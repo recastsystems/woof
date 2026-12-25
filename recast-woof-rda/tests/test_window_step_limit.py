@@ -110,3 +110,19 @@ def test_the_global_driver_does_not_start_at_a_default_the_mesh_does_not_admit(t
     with pytest.raises(RefusedInputError, match="--dt-s 25"):
         window_steps.global_step(None, fine)
     assert window_steps.global_step(30.0, fine) == 30.0 and "admits" in capsys.readouterr().out
+
+
+def test_more_levels_than_the_backward_run_holds_are_refused(tmp_path):
+    import netCDF4
+    import pytest
+
+    from woof_rda.errors import RefusedInputError
+
+    for levels, refused in ((64, False), (65, True)):
+        with netCDF4.Dataset(tmp_path / f"{levels}.nc", "w") as ds:
+            ds.createDimension("nVertLevels", levels)
+        if refused:
+            with pytest.raises(RefusedInputError, match="at most 64 levels"):
+                window_steps.refuse_too_many_levels(tmp_path / f"{levels}.nc")
+        else:
+            window_steps.refuse_too_many_levels(tmp_path / f"{levels}.nc")

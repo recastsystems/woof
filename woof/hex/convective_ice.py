@@ -12,8 +12,8 @@ carries the module is admitted as before.
 The check reads the door's own words: ``--physics KEY=VALUE`` (``config_microp_scheme`` or ``mp_physics``,
 ``config_convection_scheme`` or ``cu_physics``), ``--convection``, ``--physics-suite`` and ``--physics-namelist``,
 whether given to the forecast door or passed through ``--forecast-arg``.  Convection left to the door (``auto``) is on:
-hex turns it on at every spacing of 3 km and coarser, and in the coarse cells of every variable mesh, except for P3 and
-ISHMAEL on a limited-area mesh whose finest cell is under 4 km (woof.hex.convection_admission, 2026-12-15).
+hex turns it on at every spacing of 3 km and coarser, and in the coarse cells of every variable mesh, except on a
+limited-area mesh whose finest cell is under 4 km (woof.hex.convection_admission).
 """
 from __future__ import annotations
 
@@ -167,7 +167,7 @@ def refusal(mp_physics: int | None, convection: str, *, nominal_dx_m: float | No
             return None  # the door turns convection off on this mesh
         if explicit_ice_without_convection(min(float(nominal_dx_m), float(coarsest)), microphysics=mp_physics,
                                            limited_area=limited_area):
-            return None  # P3 and ISHMAEL on a limited-area mesh under 4 km: the door turns convection off
+            return None  # a limited-area mesh under 4 km: the door turns convection off
     from .engine_pin import feature_needs, installed_version
 
     have = installed if installed is not None else (installed_version() or "of unknown version")

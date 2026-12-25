@@ -505,7 +505,8 @@ def test_dudhia_cuda_production_adapter_smoke():
     result = adapter(
         atmosphere=atmosphere, fields=fields, state=state,
         cfg=_cfg(nx=nx, ny=ny, nz=nz, ra_lw_physics=0,
-                 ra_sw_physics=1, radt_minutes=12.0))
+                 ra_sw_physics=1, radt_minutes=12.0,
+                 solar_generation="wrf_480"))    # WRF's sun, as expected_coszen below
     cp.cuda.Stream.null.synchronize()
 
     assert isinstance(result, RadiationResult)

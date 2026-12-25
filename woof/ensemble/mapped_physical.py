@@ -20,7 +20,7 @@ class MappedPhysicalPreparation:
     def __init__(self, *, experiment_config, wps_namelist, static_input,
                  static_receipt, cpu_bridge=None, workers=1):
         from woof.case_data import optional_case_data_from_config, preparation_case_policy
-        from woof.ingest.snow_placement import snow_convention_from_config
+        from woof.ingest.snow_placement import SnowChoices
         from woof.experiment import load_experiment
         from woof.ingest.preparation_setup import PreparationSetup
         from woof.ingest.preprocess_backend import ParallelCpuPreprocessBackend
@@ -48,7 +48,7 @@ class MappedPhysicalPreparation:
                          (self.config_path,self.wps_path,static_input,static_receipt)}
         case_data = optional_case_data_from_config(self.config_path)
         self.case_policy = preparation_case_policy(case_data)
-        self.snow_convention = snow_convention_from_config(self.config_path, case_data)
+        self.snow_choices = SnowChoices.from_config(self.config_path, case_data)
         self.overlay, self.overlay_binding = load_bound_water_overlay(
             None if case_data is None else case_data.water_temperature_overlay)
         highres = load_static_highres(self.config_path)
@@ -140,7 +140,7 @@ class MappedPhysicalPreparation:
         from woof.mapped_authoring import author_input_manifest
         from woof.mapped_composition import (decode_composed_source, mapped_composition_receipt,
             composition_receipt_identity_sha256)
-        from woof.mapped_direct import _forcing_series, _forcing_valid_times, under_snow_convention
+        from woof.mapped_direct import _forcing_series, _forcing_valid_times, under_snow_choices
         from woof.mapped_source import read_input_list
         from woof.prep_handoff import preparation_arguments
         from woof.source_adapters import get_source_adapter
@@ -198,7 +198,7 @@ class MappedPhysicalPreparation:
             for_grids = getattr(snapshots, "for_grids", None)
             if for_grids is not None:
                 snapshots = for_grids((self.grid,))
-            snapshots, snow_binding = under_snow_convention(snapshots, self.snow_convention)
+            snapshots, snow_binding = under_snow_choices(snapshots, self.snow_choices)
             snapshots = overlay_snapshot_sequence(snapshots, self.overlay,
                             binding=self.overlay_binding, workers=self.workers)
             times = _forcing_valid_times(snapshots)

@@ -69,7 +69,8 @@ def test_rustwx_chooses_accumulator_mode(tmp_path, monkeypatch):
         return SimpleNamespace(returncode=0,stdout=f'RENDERED\t{picture}\n',stderr='')
     monkeypatch.setattr(rustwx.subprocess,'run',run)
     assert rustwx.run_cyclone_product_renderer(tmp_path/'rw_wrfbatch',p)['maps']==[str(picture)]
-    assert seen[0][1]=='--tc-accumulator'
+    # The version line may ask git on the way: the map program's own call is the one read.
+    assert [c[1] for c in seen if str(c[0]).endswith('rw_wrfbatch')]==['--tc-accumulator']
 
 
 def test_actual_go_rejects_nonexistent_request(config, tmp_path, capsys):

@@ -1,5 +1,8 @@
 # Physics routes in 0.4.1
 
+This page describes release 0.4.1 and is kept as its record. What runs by default today is in
+[physics suites](physics-suites.md).
+
 Every bare hex forecast uses ArWen physics, including global and limited-area
 rows. The default suite is `arwen_mpas_column` and its backend is
 `wsm6_column`. This route does not claim bitwise identity to native MPAS

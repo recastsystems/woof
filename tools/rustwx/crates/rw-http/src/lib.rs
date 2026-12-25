@@ -21,7 +21,10 @@
 //!    carry a minimum gap ([`HOST_MIN_GAP`]); every host carries the
 //!    cooldown a 429 or 503 sets, so one process being told to slow down
 //!    slows every process talking to that host.
-//! 3. **The caller's error contract is unchanged.** A final status of 400
+//! 3. **A second question for the host name.** Agents made by
+//!    [`names::agent`] ask for the name again after 1 s without an answer,
+//!    then use the last good address for up to 10 minutes; see [`names`].
+//! 4. **The caller's error contract is unchanged.** A final status of 400
 //!    or more comes back as `ureq::Error::StatusCode(code)`, exactly what a
 //!    plain `agent.get(url).call()` returns, so call sites that match on a
 //!    404 keep working.
@@ -37,6 +40,8 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub mod names;
 
 use sha2::{Digest, Sha256};
 use ureq::http::Response;
@@ -158,7 +163,7 @@ pub fn send_with(
         if let Some(host) = host.as_deref() {
             pace(host, gap);
         }
-        let outcome = match method {
+        let outcome = names::fetch(|| match method {
             Method::Get => {
                 let mut request = agent.get(url);
                 for (name, value) in headers {
@@ -173,7 +178,7 @@ pub fn send_with(
                 }
                 request.config().http_status_as_error(false).build().call()
             }
-        };
+        });
         match outcome {
             Ok(response) => {
                 let status = response.status().as_u16();

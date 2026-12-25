@@ -492,6 +492,8 @@ pub enum Derivation {
         relative_humidity: String,
         temperature: String,
         pressure: String,
+        #[serde(default, skip_serializing_if = "RelativeHumiditySaturation::is_water")]
+        saturation: RelativeHumiditySaturation,
     },
     RelativeHumidityFromDewpoint {
         dewpoint: String,
@@ -510,6 +512,23 @@ pub enum Derivation {
     },
 }
 
+/// The saturation curve a producer's relative humidity is a fraction of
+/// (`gpuwm.mapped_source.RELATIVE_HUMIDITY_SATURATIONS`).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RelativeHumiditySaturation {
+    #[default]
+    Water,
+    GfsMixed,
+    IfsMixed,
+}
+
+impl RelativeHumiditySaturation {
+    fn is_water(&self) -> bool {
+        *self == Self::Water
+    }
+}
+
 const fn standard_gravity() -> f64 {
     9.80665
 }
@@ -523,6 +542,7 @@ impl Derivation {
                 relative_humidity,
                 temperature,
                 pressure,
+                ..
             } => vec![relative_humidity, temperature, pressure],
             Self::RelativeHumidityFromDewpoint {
                 dewpoint,
@@ -2421,11 +2441,12 @@ pub fn wrf_real_contract(max_dom: u16, physics_suite: impl Into<String>) -> Targ
 /// water-temperature assembly, the masked sea-ice chain and the lake
 /// mapping), so a land cell the source leaves missing never reaches the
 /// initial state.
-pub const MASKED_WATER_STATE_FIELDS: [&str; 5] = [
+pub const MASKED_WATER_STATE_FIELDS: [&str; 6] = [
     "lake_ice_depth",
     "lake_ice_temperature",
     "lake_water_temperature",
     "sea_ice_fraction",
+    "sea_ice_thickness",
     "sea_surface_temperature",
 ];
 
@@ -2715,6 +2736,7 @@ Param| Type |Level1|Level2| Name     | Units    | Desc    |Discp|Catgy|Param|Lev
                 relative_humidity: "rh".to_owned(),
                 temperature: "temperature".to_owned(),
                 pressure: "pressure".to_owned(),
+                saturation: RelativeHumiditySaturation::default(),
             },
             Derivation::RelativeHumidityFromDewpoint {
                 dewpoint: "dewpoint".to_owned(),

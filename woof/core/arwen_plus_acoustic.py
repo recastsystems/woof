@@ -26,8 +26,8 @@ _CACHE_LOCK = threading.Lock()
 _MOD_CACHE: dict = {}
 
 
-def enabled() -> bool:
-    return arwen_plus.on(ACOUSTIC)
+def enabled(cfg=None) -> bool:
+    return arwen_plus.on(ACOUSTIC, cfg)
 
 
 def float_math() -> bool:
@@ -281,7 +281,7 @@ def get_hail_f32_kernel(name: str):
 
 
 _RRTMG_LW_F32_BLOCK = r"""
-// WOOF-ArWen+: rlw_log, rlw_exp and rlw_pow in binary32
+// ArWen+: rlw_log, rlw_exp and rlw_pow in binary32
 __device__ __forceinline__ float rlw_log(float x)
 {
     return logf(x);

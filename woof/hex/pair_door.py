@@ -583,6 +583,14 @@ def resolve_pair_request(arguments: argparse.Namespace) -> PairRequest:
     pair_out = Path(pair_argument).expanduser().absolute()
     _require_fresh(pair_out)
 
+    # The table is read here, before either leg costs anything, and a pair that names no physics takes the suite that
+    # carries the tracer in BOTH legs: the control has no table to choose it by.
+    from .point_release import PointReleaseError, prepare_arguments
+    try:
+        prepare_arguments(arguments)
+    except PointReleaseError as error:
+        raise _refuse(str(error)) from None
+
     authored = authored_forecast_argv(arguments)
 
     control_out = pair_out / "control" / "out"

@@ -128,7 +128,7 @@ _EXPECTED_HEADERS = {
     "aer_opt2": ("glibc_flt32.cuh",),
     "sstskin": ("glibc_flt32.cuh",),
 
-    "kf_old": ("glibc_flt32.cuh",),
+    "kf_old": ("glibc_flt32.cuh", "kf_closed_heat.cuh"),
     "ssib": ("glibc_flt32.cuh", "glibc_flt64.cuh"),
     "upper_wind_limiter": ("glibc_flt32.cuh",),
     # New order-five scalar eta entry, qualified against the native fork.
@@ -176,7 +176,7 @@ _EXPECTED_HEADERS = {
     # their source and option identity checks below.
     "cu_osas": ("glibc_flt64.cuh", "column_r8.cuh", "cu_osas_table_seeds.cuh"),
     "ntiedtke": ("glibc_flt32.cuh",),
-    "kfcup": ("glibc_flt32.cuh",),
+    "kfcup": ("glibc_flt32.cuh", "kf_closed_heat.cuh"),
     "pxlsm": ("glibc_flt32.cuh",),
     # The original cu6 kernel: a new module whose GPU column oracle
     # (tools/tiedtke_wrf461_oracle/check.py --gpu) grades it bitwise.
@@ -254,7 +254,7 @@ _EXPECTED_HEADERS = {
     # Kain-Fritsch: WOOF's own float32 expf/logf/powf for its WRF 4.6.1
     # column oracle (2026-10-07); the unit compiles on woof/core/kf.py's
     # own route from this same assembled source.
-    "kf": ("glibc_flt32.cuh",),
+    "kf": ("glibc_flt32.cuh", "kf_closed_heat.cuh"),
     "wsm3": ("glibc_flt32.cuh",),
     "chem_fire": ("glibc_flt32.cuh",),
     "chem_plumerise": ("glibc_flt32.cuh",),
@@ -432,6 +432,9 @@ def test_lake_compile_options_do_not_change_existing_modules(monkeypatch, strict
                      for name in ("clwrf", "gd")})
     expected.update({name: ("-std=c++17", "--fmad=false")
                      for name in ("cumulus_aerosol", "cumulus_feedback", "thompson_collision")})
+    # WRF-Chem's convective transport (00393c911f) is in the loader's
+    # _NO_FMAD_MODULES with the cumulus units it rides on, fast and strict.
+    expected["chem_convective"] = ("-std=c++17", "--fmad=false")
     expected.update({name: ("-std=c++17", "--fmad=false", "--ftz=false",
                            "-DGPUWM_MSKF_OPERATION_ORDER=1")
                      for name in ("mskf", "mskf_aerosol_replay")})
@@ -459,8 +462,7 @@ def test_lake_compile_options_do_not_change_existing_modules(monkeypatch, strict
     expected.update({name: ("-std=c++17", "--fmad=false", "--ftz=false")
                      for name in ("grims", "shcu_nscv", "deng")})
     if not strict:
-        expected["deng"] = ("-std=c++17", "--fmad=true", "--ftz=false")
-        expected["eeps"] = ("-std=c++17", "--ftz=false", "--prec-div=false")
+        expected["deng"] = ("-std=c++17", "--fmad=false", "--ftz=false", "-DGPUWM_ROUNDS_EACH_PRODUCT=1")
         expected["keps"] = ("-std=c++17", "--maxrregcount=112")
     expected.update({name: ("-std=c++17", "--fmad=false", "--ftz=false")
                      for name in ("noah_ua", "noah_mosaic_ua", "noah_ua_sfcdiags")})
@@ -470,6 +472,8 @@ def test_lake_compile_options_do_not_change_existing_modules(monkeypatch, strict
     expected.update({name: (("-std=c++17", "--ftz=false", "--fmad=false", "-DGPUWM_WRF_EXACT=1")
                             if strict else ("-std=c++17", "--ftz=false"))
                      for name in ("udm", "rcon")})
+    if not strict:                                          # contracted, UDM makes rain (woof.numerics.effective_options)
+        expected["udm"] += ("--fmad=false", "-DGPUWM_ROUNDS_EACH_PRODUCT=1")
     expected["kfcup"] = (("-std=c++17", "--fmad=false", "--ftz=false")
                           if strict else ("-std=c++17", "--fmad=true", "--ftz=false"))
     if not strict:

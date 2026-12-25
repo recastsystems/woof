@@ -18,7 +18,7 @@ def physical_renderer():
     renderer = resolve(RENDERER)
     result = subprocess.run([str(renderer), "--cf", "unused", "--help"], capture_output=True, text=True)
     if "CF physical-scale-v1" not in result.stdout + result.stderr:
-        raise S2SError("ocean maps require engine-patches/cf-physical-scale.patch and rebuilt rw_wrfbatch")
+        raise S2SError("ocean maps need a rw_wrfbatch that knows CF physical-scale-v1; the wheel's own does, tools/build_s2s_diagnostics.sh builds it from source")
     return renderer
 
 

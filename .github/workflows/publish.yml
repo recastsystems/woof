@@ -13,7 +13,13 @@ name: publish
 # No API token or secret is read. The runner proves its identity to PyPI by
 # OIDC (id-token: write).
 #
-# The job does not rebuild. It downloads the exact wheel and sdist bytes that
+# One wheel for every system: the native programs come with recast-woof-rda
+# (publish-rda.yml). The source archive is over PyPI's limit for one file and
+# is on the release page only.
+# This upload waits until recast-woof-data, recast-woof-rda and the kernel
+# packages of the exact versions the wheel asks for are on PyPI.
+#
+# The job does not rebuild. It downloads the exact wheel bytes that
 # are attached to the release, checks them against the release's SHA256SUMS,
 # and uploads those bytes, so PyPI carries the files that were proven.
 
@@ -55,8 +61,6 @@ jobs:
           mkdir -p dist
           files=(
             "recast_woof-${VERSION}-py3-none-any.whl"
-            "recast_woof-${VERSION}-py3-none-manylinux_2_28_x86_64.whl"
-            "recast_woof-${VERSION}.tar.gz"
           )
           for f in "${files[@]}"; do
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$f" --dir dist
@@ -71,6 +75,25 @@ jobs:
             [ "$want" = "$have" ] || { echo "$f digest $have does not match SHA256SUMS $want"; exit 1; }
             echo "$have  $f"
           done
+
+      - name: wait until PyPI has the packages this wheel asks for by exact version
+        run: |
+          set -euo pipefail
+          # recast-woof-data and recast-woof-rda go up at the same time by their own workflows.
+          # recast-woof goes last, so that no install meets a version whose parts are not there yet.
+          wanted=$(unzip -p dist/recast_woof-*.whl '*.dist-info/METADATA' \
+            | sed -nE 's/^Requires-Dist: ((recast-woof|gpuwm)[a-z-]*)==([0-9.]+)$/\1 \3/p')
+          [ -n "$wanted" ] || { echo "the wheel names no exact versions"; exit 1; }
+          deadline=$((SECONDS + ${WAIT_SECONDS:-1200}))
+          while read -r name version; do
+            file="${name//-/_}-${version}-py3-none-any.whl"
+            until page=$(curl -sf -H 'Accept: application/vnd.pypi.simple.v1+json' "https://pypi.org/simple/$name/") \
+                && [[ "$page" == *"$file"* ]]; do
+              [ "$SECONDS" -lt "$deadline" ] || { echo "$file is not on PyPI; start this workflow again by hand when it is"; exit 1; }
+              sleep 10
+            done
+            echo "on PyPI: $file"
+          done <<< "$wanted"
 
       - name: publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1

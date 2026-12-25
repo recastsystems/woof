@@ -12,6 +12,7 @@ import re
 import shutil
 import os
 import subprocess
+from types import SimpleNamespace
 import sys
 import textwrap
 import threading
@@ -2300,6 +2301,12 @@ def test_watcher_records_future_hour_during_long_prior_leg(tmp_path):
         "previous_leg_completed_before_remote_ready_last_modified"] is False
 
 
+def _no_stage_commands(monkeypatch):
+    """The stream's own stage commands do nothing; the card probe that prices the run keeps its own process."""
+    monkeypatch.setattr(stream, "subprocess", SimpleNamespace(
+        run=lambda argv, **kwargs: None, list2cmdline=subprocess.list2cmdline))
+
+
 class _NoLock:
     """The supervisor's UUID lock, without the file, for door tests."""
 
@@ -2352,8 +2359,7 @@ def _shared_card(monkeypatch, tmp_path, *, cotenant_mib=30000):
                         lambda **kwargs: device["total"])
     monkeypatch.setattr(preflight, "device_wide_used_bytes",
                         lambda **kwargs: device["used"])
-    monkeypatch.setattr(stream.subprocess, "run",
-                        lambda argv, **kwargs: None)
+    _no_stage_commands(monkeypatch)
     return device
 
 
@@ -2396,8 +2402,7 @@ def test_stream_prices_its_card_from_the_function_gpuwm_run_prices_from(
     monkeypatch.setattr(supervisor, "GPUFileLock", _NoLock)
     monkeypatch.setattr(supervisor, "preflight_exclusive_gpu",
                         lambda uuid, **kwargs: calls.append(kwargs))
-    monkeypatch.setattr(stream.subprocess, "run",
-                        lambda argv, **kwargs: None)
+    _no_stage_commands(monkeypatch)
 
     backend = stream.ProductionBackend(progress=lambda _: None)
     with backend.gpu_allocation(plan):

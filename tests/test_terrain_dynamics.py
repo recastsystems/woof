@@ -253,6 +253,7 @@ def test_acoustic_pgf_term4_full_geopotential_over_terrain():
 
     s, cfg = random_acoustic_state(seed=41, nz=10, ny=6, nx=12, stretch=1.2,
                                    hybrid_opt=2, hill_height=800.0)
+    cfg = dataclasses.replace(cfg, top_lid=True)   # the hand form below holds the top face as calc_php does under a lid
     before = {n: cp.asnumpy(getattr(s, n)).astype(np.float64)
               for n in ("u_pp", "v_pp", "mu_pp", "th_pp", "p_pp",
                         "ph_pp", "al_pp", "p_pp_old")}
@@ -308,6 +309,7 @@ def test_large_step_pgf_term4_full_geopotential_over_terrain():
 
     s, cfg = random_acoustic_state(seed=43, nz=10, ny=6, nx=12, stretch=1.2,
                                    hybrid_opt=2, hill_height=800.0)
+    cfg = dataclasses.replace(cfg, top_lid=True)   # as above
     s.u[...] = 0.0
     s.v[...] = 0.0
     s.w[...] = 0.0
@@ -620,11 +622,12 @@ def test_rhs_ph_hadv_order5_interior_matches_hand_coefficients():
 
 @requires_gpu
 def test_rhs_ph_hadv_order5_specified_narrowing():
-    # Specified-BC narrowing per the WRF <=6 branch, including the binding
-    # quirk that the 4th-order x rows are gated on open_xs/open_xe ONLY
-    # (module_big_step_utilities_em.F:1973, :1997): under specified BCs
-    # columns ids+2/ide-3 receive NO x advection while rows jds+2/jde-3 DO
-    # receive the 4th-order y stencil (:1819, 1850).
+    # Specified-BC narrowing per the WRF <=6 branch: rows jds+2/jde-3
+    # receive the 4th-order y stencil (:1819, 1850) and columns ids+2/ide-3
+    # the same in x.  WRF gates that x arm on open_xs/open_xe ONLY
+    # (module_big_step_utilities_em.F:1973, :1997), so its columns get
+    # nothing; strict numerics keeps that
+    # (tests/test_geopotential_edge_symmetry_gpu.py).
     import cupy as cp
     from woof.core import dycore
     from woof.core.state import mu_at_u_faces, mu_at_v_faces
@@ -654,7 +657,9 @@ def test_rhs_ph_hadv_order5_specified_narrowing():
     got, meta, cfg = hadv_of(53, "v")
     nz, ny, nx = cfg.nz, cfg.ny, cfg.nx
     hx = got[1:nz]
-    for i in (0, 2, nx - 3, nx - 1):           # spec rows + the x quirk
+    from woof.numerics import is_strict
+    third = (2, nx - 3) if is_strict() else ()
+    for i in (0, *third, nx - 1):              # spec columns
         assert np.all(hx[:, :, i] == 0.0), f"column {i} must get no x adv"
     assert np.abs(hx[:, :, 1]).max() > 0.0     # 2nd-order columns live
     assert np.abs(hx[:, :, nx - 2]).max() > 0.0
@@ -674,6 +679,17 @@ def test_rhs_ph_hadv_order5_specified_narrowing():
     np.testing.assert_allclose(hx[:, :, nx - 2], -hadv2[:, :, nx - 2],
                                rtol=2e-4, atol=2e-4 * scale,
                                err_msg=f"2nd-order col {nx - 2}")
+
+    if not third:
+        csum = fcx[:, :, :nx] + np.roll(fcx[:, :, :nx], -1, axis=2)
+        w4 = np.array([-1.0, 8.0, 0.0, -8.0, 1.0]) / 12.0
+        d4 = sum(w4[o + 2] * np.roll(ph_i, o, axis=2) for o in range(-2, 3))
+        hadv4 = (0.25 / cfg.dx) * csum * d4 / meta["msft"][None]
+        for i in (2, nx - 3):
+            scale = np.abs(hadv4[:, :, i]).max()
+            np.testing.assert_allclose(hx[:, :, i], -hadv4[:, :, i],
+                                       rtol=2e-4, atol=2e-4 * scale,
+                                       err_msg=f"4th-order column {i}")
 
     # ---- y advection only (u = 0) ----
     got, meta, cfg = hadv_of(59, "u")

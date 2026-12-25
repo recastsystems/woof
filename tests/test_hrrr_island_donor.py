@@ -52,7 +52,7 @@ _ISLAND_LATLON = ((37.70285139722228, -123.00954305541677),
 
 #: Their nearest HRRR land cell, zero-based native (i, j), and distances.
 _DONOR_NATIVE = (164, 613)
-_DONOR_CELLS = (10.98635956195316, 10.975995412961598)
+_DONOR_CELLS = (11.10643185268302, 11.09620362659715)
 
 
 def _hrrr_land() -> np.ndarray:
@@ -101,7 +101,7 @@ def test_the_fixture_is_the_run_it_names():
     rows, cols = np.nonzero(land)
     for px, py in zip(x.ravel(), y.ravel()):
         nearest = np.sqrt(np.min((cols - px) ** 2 + (rows - py) ** 2))
-        assert 8.0 < nearest < 11.0
+        assert 8.0 < nearest < 11.2
 
 
 @pytest.mark.requires_capability("masked_stencil_bridge")
@@ -124,7 +124,7 @@ def test_the_island_cells_take_the_nearest_hrrr_land_cell():
     assert report["cross_surface_donor_count"] == 0
     assert report["fallback_max_distance_cells"] == pytest.approx(
         _DONOR_CELLS[0])
-    assert report["fallback_distance_ceiling_histogram_cells"] == {"11": 2}
+    assert report["fallback_distance_ceiling_histogram_cells"] == {"12": 2}
     assert report["distant_donor_count"] == 2
     listed = report["distant_donors"]
     assert [entry["target_index"] for entry in listed] == [[0, 0], [0, 1]]
@@ -263,8 +263,8 @@ def test_the_nest_prepares_and_its_receipt_names_the_island(capsys, monkeypatch)
         assert entry["target_lon"] == pytest.approx(lon, abs=1e-9)
         assert entry["donor_hrrr_index"] == {"i": _DONOR_NATIVE[0],
                                              "j": _DONOR_NATIVE[1]}
-        assert entry["donor_lat"] == pytest.approx(37.9989, abs=1e-3)
-        assert entry["donor_lon"] == pytest.approx(-122.9931, abs=1e-3)
+        assert entry["donor_lat"] == pytest.approx(38.0022, abs=1e-3)
+        assert entry["donor_lon"] == pytest.approx(-122.9932, abs=1e-3)
         assert entry["distance_cells"] == pytest.approx(cells)
         assert entry["distance_km"] == pytest.approx(cells * 3.0)
     warning = capsys.readouterr().err

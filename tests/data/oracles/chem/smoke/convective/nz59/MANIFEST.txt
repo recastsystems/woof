@@ -1,0 +1,11 @@
+chem f4 4 24 59 1 19
+t f4 3 24 59 1
+qv f4 3 24 59 1
+p f4 3 24 59 1
+u f4 3 24 59 1
+v f4 3 24 59 1
+surface_z f4 2 24 1
+rain f4 2 24 1
+dt f4 0
+after_scav0 f4 4 24 59 1 19
+after_scav1 f4 4 24 59 1 19

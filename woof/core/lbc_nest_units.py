@@ -70,7 +70,7 @@ def one_pass_source(lbc_state_source: str) -> str:
         kernel = kernel.replace(anchor, replacement)
     kernel = kernel.replace("void state_specified_relaxation(",
                             "void state_specified_relaxation_one_pass(", 1)
-    return ("\n// The one-pass held relaxation (woof/core/lbc_nest_units.py:one_pass_source).\n"
+    return ("\n// The one-pass held relaxation (gpuwm/core/lbc_nest_units.py:one_pass_source).\n"
             + kernel + "\n")
 
 

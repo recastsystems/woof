@@ -4,7 +4,8 @@
 //! The columns come from `rw_mpas::points` -- the same linear (barycentric)
 //! interpolant the product remap draws maps with, so a sounding agrees with
 //! the map under it.  Drawing uses the map renderer's own fonts, strokes and
-//! wind barbs (`rustwx-render`); thermodynamics (parcel, CAPE/CIN) are
+//! wind barbs (`rustwx-render`); CAPE and CIN are the maps' own (wrf-core
+//! `cape_cin_core`, the soundings' parcel), the rest of the thermodynamics
 //! `wx-math`'s, through `wx-core`.
 
 use std::path::{Path, PathBuf};
@@ -29,6 +30,11 @@ use rw_mpas::weights::{
     read_mesh_cell_spacing_and_area_from_file, read_mesh_coordinates_from_file,
 };
 use wx_core::metfuncs as thermo;
+// CAPE and CIN of every parcel: the maps' function, which lifts the click soundings' parcel (renderer patch 0025).
+// THE DEFECT THIS FIXES: the points lifted wx-math's MetPy parcel, so a point's sounding and meteogram read another
+// CAPE than its map and its click sounding (60 km globe, +6 h: mixed-layer CAPE a median 84 J/kg from the click
+// sounding's at the same column).
+use wrf_core::met::thermo::cape_cin_core;
 
 const USAGE: &str = "\
 usage: rw_hex_points --mesh FILE --init FILE --history FILE... --out-dir DIR
@@ -174,6 +180,130 @@ const RED: Rgba = Rgba::new(200, 30, 36);
 const GREEN: Rgba = Rgba::new(18, 140, 54);
 const BLUE: Rgba = Rgba::new(30, 90, 190);
 const PURPLE: Rgba = Rgba::new(130, 70, 170);
+
+// ---------------------------------------------------------------------------
+// Units by place, as the maps beside these pictures (render-anywhere item 50).
+// ---------------------------------------------------------------------------
+
+use rustwx_products::plot_design::{UNITS_ENV, UNITS_PLACE_ENV, UnitSystem};
+
+/// The unit system a point's pictures are drawn in: the maps' rule (`RUSTWX_UNITS` names it; else the run's place,
+/// `RUSTWX_UNITS_PLACE`, which the render door sets so every picture of one run shares one system; else the point's
+/// own place). US customary in the United States, metric everywhere else.
+///
+/// THE BREAKAGE THIS PREVENTS (render-anywhere item 50, 22 Nov 2026): every sounding and meteogram at Suva,
+/// Matroosberg, Singapore, Longyearbyen and Lhasa read F and inches while the maps beside them read C and mm.
+fn point_units(point: &PointSpec) -> UnitSystem {
+    point_units_from(std::env::var(UNITS_ENV).ok().as_deref(), std::env::var(UNITS_PLACE_ENV).ok().as_deref(), point)
+}
+
+fn point_units_from(named: Option<&str>, place: Option<&str>, point: &PointSpec) -> UnitSystem {
+    let place = place.and_then(|text| {
+        let (lat, lon) = text.split_once(',')?;
+        let (lat, lon) = (lat.trim().parse::<f64>().ok()?, lon.trim().parse::<f64>().ok()?);
+        (lat.is_finite() && lon.is_finite() && lat.abs() <= 90.0).then_some((lat, lon))
+    });
+    let place = place.or(Some((point.lat, point.lon)));
+    UnitSystem::resolve(named, place, (point.lon, point.lon, point.lat, point.lat))
+}
+
+/// A temperature in the picture's unit, with the unit's symbol.
+fn temperature_in(c: f64, units: UnitSystem) -> f64 {
+    match units {
+        UnitSystem::Us => c_to_f(c),
+        UnitSystem::Metric => c,
+    }
+}
+
+/// A whole-number reading as the panel prints it: "-0" is printed "0" (Matroosberg's dewpoint read "-0 C").
+fn whole(v: f64) -> String {
+    let r = v.round();
+    if r == 0.0 { "0".to_string() } else { format!("{r:.0}") }
+}
+
+fn temperature_symbol(units: UnitSystem) -> &'static str {
+    match units {
+        UnitSystem::Us => "\u{b0}F",
+        UnitSystem::Metric => "\u{b0}C",
+    }
+}
+
+/// Precipitable water or precipitation (mm) as the picture prints it.
+fn water_text(mm: f64, units: UnitSystem) -> String {
+    match units {
+        UnitSystem::Us => format!("{:.2} in", mm / 25.4),
+        UnitSystem::Metric if mm.abs() < 9.95 => format!("{mm:.1} mm"),
+        UnitSystem::Metric => format!("{mm:.0} mm"),
+    }
+}
+
+/// Ground above this (m) gets surface pressure, not a sea-level pressure reduced through kilometres of rock
+/// (render-anywhere item 33: Everest's panel read MSLP 1,039.5 hPa). The maps leave out isobars above the same height
+/// (`RUSTWX_MSLP_TERRAIN_MASK_M`, engine patch 0007).
+const SEA_LEVEL_PRESSURE_MAX_GROUND_M: f64 = 1500.0;
+
+/// Ground above this (m) with no CAPE gets no storm read-outs: the 0-6 km layer of a summit is the jet stream, and
+/// "storm motion 74 kt" there names no storm (render-anywhere item 33).
+const STORM_READOUT_MAX_GROUND_M: f64 = 3000.0;
+const STORM_READOUT_MIN_CAPE: f64 = 25.0;
+
+fn storm_readouts_apply(terrain_m: f64, mucape: f64) -> bool {
+    !(terrain_m > STORM_READOUT_MAX_GROUND_M && !(mucape >= STORM_READOUT_MIN_CAPE))
+}
+
+/// The skew-T's pressure window for a column whose ground stands at `psfc_hpa`: (bottom, top, left temperature).
+/// The chart is the standard 1050-100 hPa diagram, slid up so its bottom sits just below the ground (the next 50 hPa
+/// at least 30 hPa under it), with the same log-pressure scale and skew, so a summit sounding fills the picture as a
+/// sea-level one does and the isotherms lean the same way (render-anywhere items 33 and 53: Everest's profile filled
+/// only the top 40 per cent of a chart from 1000 hPa).
+fn skewt_window(psfc_hpa: f64) -> (f64, f64, f64) {
+    const BOTTOM: f64 = 1050.0;
+    const TOP: f64 = 100.0;
+    const LEFT: f64 = -40.0;
+    let bottom = if psfc_hpa.is_finite() && psfc_hpa + 30.0 < BOTTOM {
+        (((psfc_hpa + 30.0) / 50.0).ceil() * 50.0).min(BOTTOM)
+    } else {
+        BOTTOM
+    };
+    let ratio = BOTTOM / TOP;
+    // Pixels the chart slides by (out of SKEWT_HEIGHT_PX), and the temperature the skew carries over them.
+    let slide = SKEWT_HEIGHT_PX * (BOTTOM / bottom).ln() / ratio.ln();
+    let left = LEFT - SKEW * slide * SKEWT_SPAN_C / SKEWT_WIDTH_PX;
+    (bottom, bottom / ratio, left)
+}
+
+const SKEWT_HEIGHT_PX: f64 = 910.0;
+const SKEWT_WIDTH_PX: f64 = 820.0;
+const SKEWT_SPAN_C: f64 = 90.0;
+
+/// CAPE of the most unstable parcel: the largest CAPE of any parcel that starts in the lowest 300 hPa above the
+/// column's own ground, the surface parcel included, so it is never below the surface-based CAPE.
+///
+/// THE BREAKAGE THIS PREVENTS (render-anywhere item 8): the parcel was picked by the largest equivalent potential
+/// temperature alone, and on Mount Kinabalu (690 hPa ground) and over the Barents Sea that parcel had no CAPE while
+/// the surface parcel had 52 and 30 J/kg: MUCAPE 0 under SBCAPE 52.
+fn most_unstable_cape(p_hpa: &[f64], t_c: &[f64], td_c: &[f64], agl: &[f64], psfc_hpa: f64, t2_c: f64,
+                      td2_c: f64, sbcape: f64) -> f64 {
+    let mut best = if sbcape.is_finite() { sbcape } else { 0.0 };
+    for k in 0..p_hpa.len() {
+        if !(p_hpa[k] >= psfc_hpa - 300.0) {
+            break;
+        }
+        if k + 2 >= p_hpa.len() || !(t_c[k].is_finite() && td_c[k].is_finite() && agl[k].is_finite()) {
+            continue;
+        }
+        let rest_agl: Vec<f64> = agl[k + 1..].iter().map(|z| z - agl[k]).collect();
+        let (cape, _, _, _) = thermo::cape_cin_core(
+            &p_hpa[k + 1..], &t_c[k + 1..], &td_c[k + 1..], &rest_agl, p_hpa[k], t_c[k], td_c[k].min(t_c[k]),
+            "sb", 100.0, 300.0, None,
+        );
+        if cape.is_finite() && cape > best {
+            best = cape;
+        }
+    }
+    let (mu, _, _, _) = thermo::cape_cin_core(p_hpa, t_c, td_c, agl, psfc_hpa, t2_c, td2_c, "mu", 100.0, 300.0, None);
+    if mu.is_finite() { best.max(mu) } else { best }
+}
 
 fn dewpoint_c(p_pa: f64, qv: f64) -> f64 {
     let w = qv.max(1.0e-10);
@@ -354,6 +484,7 @@ impl SkewT {
     }
 }
 
+#[derive(Clone, Copy)]
 struct SoundingIndices {
     sbcape: f64,
     sbcin: f64,
@@ -478,7 +609,7 @@ fn direction_speed_text(u: f64, v: f64) -> String {
 }
 
 fn value_text(v: f64, unit: &str) -> String {
-    if v.is_finite() { format!("{v:.0} {unit}") } else { "n/a".to_string() }
+    if v.is_finite() { format!("{} {unit}", whole(v)) } else { "n/a".to_string() }
 }
 
 fn sounding_indices(c: &Column, lat: f64) -> SoundingIndices {
@@ -493,7 +624,7 @@ fn sounding_indices(c: &Column, lat: f64) -> SoundingIndices {
     let agl: Vec<f64> = c.height_m.iter().map(|z| z - c.terrain_m).collect();
     let t2_c = c.t2_k - 273.15;
     let td2_c = dewpoint_c(c.psfc_pa, c.q2).min(t2_c);
-    let (cape, cin, lcl, _lfc) = thermo::cape_cin_core(
+    let (cape, cin, lcl, _lfc) = cape_cin_core(
         &p_hpa,
         &t_c,
         &td_c,
@@ -517,7 +648,7 @@ fn sounding_indices(c: &Column, lat: f64) -> SoundingIndices {
         }
     }
     let parcel = |kind: &str| {
-        thermo::cape_cin_core(
+        cape_cin_core(
             &p_hpa,
             &t_c,
             &td_c,
@@ -532,16 +663,19 @@ fn sounding_indices(c: &Column, lat: f64) -> SoundingIndices {
         )
     };
     let (mlcape, mlcin, _, _) = parcel("ml");
-    let (mucape, _, _, _) = parcel("mu");
+    // Never under the mixed layer's either (Kathmandu f000, engine-again rerun: ML 7 J/kg, MU 0).
+    let mucape = most_unstable_cape(&p_hpa, &t_c, &td_c, &agl, c.psfc_pa / 100.0, t2_c, td2_c, cape)
+        .max(if mlcape.is_finite() { mlcape } else { 0.0 });
     let wp = wind_profile(c);
     let nan = (f64::NAN, f64::NAN);
+    let map_profile = map_helicity_profile(c);
     let (storm_rm, storm_lm) = if wp.z.len() >= 3 && *wp.z.last().unwrap() >= 6000.0 {
-        thermo::bunkers_storm_motion(&wp.p, &wp.u, &wp.v, &wp.z)
+        let (rm, lm, _) = wrf_core::met::wind::bunkers_storm_motion(&map_profile.u, &map_profile.v, &map_profile.z);
+        (rm, lm)
     } else {
         (nan, nan)
     };
     let storm_is_right = lat >= 0.0;
-    let storm = if storm_is_right { storm_rm } else { storm_lm };
     SoundingIndices {
         sbcape: cape,
         sbcin: cin,
@@ -555,11 +689,45 @@ fn sounding_indices(c: &Column, lat: f64) -> SoundingIndices {
         mlcin,
         mucape,
         shear01_kt: bulk_shear_kt(&wp, 1000.0),
-        srh01: storm_relative_helicity(&wp, 1000.0, storm),
-        srh03: storm_relative_helicity(&wp, 3000.0, storm),
+        srh01: cyclonic_helicity(&map_profile, 1000.0, storm_is_right, storm_lm),
+        srh03: cyclonic_helicity(&map_profile, 3000.0, storm_is_right, storm_lm),
         storm_rm,
         storm_lm,
         storm_is_right,
+    }
+}
+
+/// The wind profile the maps' helicity is computed from (wrf-core `diag::srh`): the 10 m wind at the ground (0 m)
+/// with the surface pressure, then every model level, heights above ground.
+fn map_helicity_profile(c: &Column) -> WindProfile {
+    let mut w = WindProfile { z: vec![0.0], u: vec![c.u10], v: vec![c.v10], p: vec![c.psfc_pa / 100.0] };
+    for k in 0..c.height_m.len() {
+        if c.u[k].is_finite() && c.v[k].is_finite() && c.pressure_pa[k].is_finite() {
+            w.z.push(c.height_m[k] - c.terrain_m);
+            w.u.push(c.u[k]);
+            w.v.push(c.v[k]);
+            w.p.push(c.pressure_pa[k] / 100.0);
+        }
+    }
+    w
+}
+
+/// Storm-relative helicity, m2/s2, CYCLONIC POSITIVE, exactly as the maps compute it (rw_wrfbatch
+/// `compute_var_cyclonic`): north of the equator about the Bunkers (2000) right mover (wrf-core's grid
+/// path); south of it about the left mover, with the sign turned. NaN when the profile is too short.
+///
+/// THE BREAKAGE THIS PREVENTS (render-anywhere item 14, Matroosberg, 22 Nov 2026): the sounding read -307 m2/s2
+/// (left mover, raw sign) where the map beside it read +100 to +200 (right mover): one place, two numbers.
+fn cyclonic_helicity(w: &WindProfile, depth_m: f64, northern: bool, storm_lm: (f64, f64)) -> f64 {
+    if w.z.len() < 3 || *w.z.last().unwrap() < depth_m {
+        return f64::NAN;
+    }
+    if northern {
+        wrf_core::met::composite::compute_srh_with_pressure(&w.u, &w.v, &w.z, &[], 1, 1, w.z.len(), depth_m)[0]
+    } else if storm_lm.0.is_finite() && storm_lm.1.is_finite() {
+        -wrf_core::met::wind::storm_relative_helicity(&w.u, &w.v, &w.z, depth_m, storm_lm.0, storm_lm.1).2
+    } else {
+        f64::NAN
     }
 }
 
@@ -656,15 +824,21 @@ fn draw_sounding(
     let (w, h) = (1580u32, 1250u32);
     let left_w = 1100i32;
     let mut img = white(w, h);
+    let units = point_units(point);
+    let (p_bot, p_top, t_left) = skewt_window(c.psfc_pa / 100.0);
     let sk = SkewT {
         x0: 80.0,
-        y0: 140.0,
-        x1: 900.0,
+        y0: 1050.0 - SKEWT_HEIGHT_PX,
+        x1: 80.0 + SKEWT_WIDTH_PX,
         y1: 1050.0,
-        p_bot: 1050.0,
-        p_top: 100.0,
-        t_left: -40.0,
-        t_right: 50.0,
+        p_bot,
+        p_top,
+        t_left,
+        t_right: t_left + SKEWT_SPAN_C,
+    };
+    // Pressures from the chart's bottom to its top, `n` steps evenly in log pressure.
+    let ladder = |n: usize| -> Vec<f64> {
+        (0..=n).map(|i| p_bot * (p_top / p_bot).powf(i as f64 / n as f64)).collect()
     };
     let rect = sk.rect();
     let clip = (rect.0 as i32, rect.1 as i32, rect.2 as i32, rect.3 as i32);
@@ -687,7 +861,10 @@ fn draw_sounding(
     draw_text(&mut img, &when, 30, 84, SUBTLE, 2);
 
     // Isobars.
-    for p in [1000.0, 925.0, 850.0, 700.0, 600.0, 500.0, 400.0, 300.0, 250.0, 200.0, 150.0, 100.0] {
+    for p in [1000.0, 925.0, 850.0, 700.0, 600.0, 500.0, 400.0, 300.0, 250.0, 200.0, 150.0, 100.0, 70.0, 50.0, 30.0] {
+        if p > sk.p_bot + 1e-6 || p < sk.p_top - 1e-6 {
+            continue;
+        }
         let y = sk.y(p);
         draw_line_aa_width(&mut img, rect.0, y, rect.2, y, GRID, 1);
         let label = format!("{p:.0}");
@@ -695,8 +872,8 @@ fn draw_sounding(
         draw_text(&mut img, &label, rect.0 as i32 - tw - 8, y as i32 - 9, SUBTLE, 2);
     }
     // Dry adiabats.
-    let levels: Vec<f64> = (0..=190).map(|i| 1050.0 - i as f64 * 5.0).collect();
-    for theta in (240..=460).step_by(10) {
+    let levels: Vec<f64> = ladder(190);
+    for theta in (240..=600).step_by(10) {
         let pts: Vec<(f64, f64)> = levels
             .iter()
             .map(|p| {
@@ -709,7 +886,8 @@ fn draw_sounding(
         }
     }
     // Moist adiabats (pseudo-adiabats from 1000 hPa).
-    let up: Vec<f64> = (0..=180).map(|i| 1050.0 - i as f64 * 5.0).collect();
+    // From 1050 hPa up to the chart's top, whatever its bottom: each line is the standard chart's own.
+    let up: Vec<f64> = (0..=220).map(|i| 1050.0 * (sk.p_top / 1050.0).powf(i as f64 / 220.0)).collect();
     for t0 in (-12..=36).step_by(4) {
         // start at 1050 hPa with the temperature that gives t0 at 1000
         let start = thermo::moist_lapse(&[1000.0, 1050.0], t0 as f64)[1];
@@ -719,12 +897,16 @@ fn draw_sounding(
             draw_polyline_aa(&mut img, &run, Rgba::new(166, 214, 176), 1);
         }
     }
-    // Mixing-ratio lines below 600 hPa.
-    for wgkg in [1.0, 2.0, 4.0, 8.0, 12.0, 16.0, 20.0] {
+    // Mixing-ratio lines over the lowest 45 per cent of the chart's log-pressure (below 600 hPa on a sea-level chart).
+    let mix_top = sk.p_bot * (600.0f64 / 1050.0);
+    for wgkg in [0.1, 0.2, 0.5, 1.0, 2.0, 4.0, 8.0, 12.0, 16.0, 20.0] {
+        if wgkg < 1.0 && sk.p_bot > 800.0 {
+            continue;
+        }
         let w = wgkg / 1000.0;
         let pts: Vec<(f64, f64)> = (0..=45)
             .map(|i| {
-                let p = 1050.0 - i as f64 * 10.0;
+                let p = sk.p_bot - i as f64 * (sk.p_bot - mix_top) / 45.0;
                 let e = w * p / (0.621_97 + w);
                 let t = thermo::dewpoint_from_vapor_pressure(e);
                 (sk.x(t, p), sk.y(p))
@@ -733,21 +915,22 @@ fn draw_sounding(
         for run in clip_runs(&pts, rect) {
             draw_dashed(&mut img, &run, Rgba::new(176, 150, 210), 1, 6.0, 5.0);
         }
-        let p = 1040.0;
+        let p = sk.p_bot - 10.0;
         let e = w * p / (0.621_97 + w);
         let x = sk.x(thermo::dewpoint_from_vapor_pressure(e), p);
         if x > rect.0 && x < rect.2 - 10.0 {
-            draw_text(&mut img, &format!("{wgkg:.0}"), x as i32 - 4, sk.y(p) as i32 - 16, Rgba::new(140, 110, 180), 1);
+            let label = if wgkg < 1.0 { format!("{wgkg:.1}") } else { format!("{wgkg:.0}") };
+            draw_text(&mut img, &label, x as i32 - 4, sk.y(p) as i32 - 16, Rgba::new(140, 110, 180), 1);
         }
     }
     // Isotherms.
-    for t in (-120..=50).step_by(10) {
-        let pts = vec![(sk.x(t as f64, 1050.0), sk.y(1050.0)), (sk.x(t as f64, 100.0), sk.y(100.0))];
+    for t in (-160..=60).step_by(10) {
+        let pts = vec![(sk.x(t as f64, sk.p_bot), sk.y(sk.p_bot)), (sk.x(t as f64, sk.p_top), sk.y(sk.p_top))];
         let color = if t == 0 { Rgba::new(120, 160, 230) } else { GRID };
         for run in clip_runs(&pts, rect) {
             draw_polyline_aa(&mut img, &run, color, if t == 0 { 2 } else { 1 });
         }
-        let xb = sk.x(t as f64, 1050.0);
+        let xb = sk.x(t as f64, sk.p_bot);
         if xb >= rect.0 && xb <= rect.2 {
             let label = format!("{t}");
             let tw = text_width(&label, 2) as i32;
@@ -834,14 +1017,22 @@ fn draw_sounding(
 
     // Indices.
     let y0 = 1120;
+    let t2_c = (idx.t2_f - 32.0) * 5.0 / 9.0;
+    let td2_c = (idx.td2_f - 32.0) * 5.0 / 9.0;
+    let pressure_cell = if c.terrain_m > SEA_LEVEL_PRESSURE_MAX_GROUND_M {
+        ("Surface pressure", format!("{:.0} hPa", c.psfc_pa / 100.0))
+    } else {
+        ("MSLP", format!("{:.1} hPa", idx.mslp_hpa))
+    };
     let cols = [
-        ("SBCAPE", format!("{:.0} J/kg", idx.sbcape)),
-        ("SBCIN", format!("{:.0} J/kg", idx.sbcin)),
+        ("SBCAPE", format!("{} J/kg", whole(idx.sbcape))),
+        ("SBCIN", format!("{} J/kg", whole(idx.sbcin))),
         ("LCL", format!("{:.0} m AGL", idx.lcl_m)),
-        ("PW", format!("{:.2} in", idx.pw_mm / 25.4)),
+        ("PW", water_text(idx.pw_mm, units)),
         ("0-6 km shear", format!("{:.0} kt", idx.shear06_kt)),
-        ("2 m T / Td", format!("{:.0} / {:.0} \u{b0}F", idx.t2_f, idx.td2_f)),
-        ("MSLP", format!("{:.1} hPa", idx.mslp_hpa)),
+        ("2 m T / Td", format!("{} / {} {}", whole(temperature_in(t2_c, units)), whole(temperature_in(td2_c, units)),
+                               temperature_symbol(units))),
+        pressure_cell,
     ];
     let col_w = (left_w - 60) / 4;
     for (i, (name, value)) in cols.iter().enumerate() {
@@ -862,17 +1053,25 @@ fn draw_sounding(
     // Hodograph and kinematics, right column.
     let hodo = (1110.0, 140.0, 1550.0, 580.0);
     let wp = wind_profile(c);
-    draw_hodograph(&mut img, hodo, &wp, idx);
+    let storms = storm_readouts_apply(c.terrain_m, idx.mucape);
+    let nan = (f64::NAN, f64::NAN);
+    let shown = SoundingIndices {
+        storm_rm: if storms { idx.storm_rm } else { nan },
+        storm_lm: if storms { idx.storm_lm } else { nan },
+        ..*idx
+    };
+    draw_hodograph(&mut img, hodo, &wp, &shown);
     let mover = if idx.storm_is_right { "right mover" } else { "left mover" };
-    let storm = if idx.storm_is_right { idx.storm_rm } else { idx.storm_lm };
+    let storm = if idx.storm_is_right { shown.storm_rm } else { shown.storm_lm };
+    let left_out = "none";
     let table = [
         ("MLCAPE", value_text(idx.mlcape, "J/kg")),
         ("MLCIN", value_text(idx.mlcin, "J/kg")),
         ("MUCAPE", value_text(idx.mucape, "J/kg")),
         ("0-1 km shear", value_text(idx.shear01_kt, "kt")),
-        ("0-1 km helicity", value_text(idx.srh01, "m2/s2")),
-        ("0-3 km helicity", value_text(idx.srh03, "m2/s2")),
-        ("Storm motion", direction_speed_text(storm.0, storm.1)),
+        ("0-1 km helicity", if storms { value_text(idx.srh01, "m2/s2") } else { left_out.to_string() }),
+        ("0-3 km helicity", if storms { value_text(idx.srh03, "m2/s2") } else { left_out.to_string() }),
+        ("Storm motion", if storms { direction_speed_text(storm.0, storm.1) } else { left_out.to_string() }),
     ];
     for (i, (name, value)) in table.iter().enumerate() {
         let x = hodo.0 as i32 + (i as i32 % 2) * 230;
@@ -880,7 +1079,11 @@ fn draw_sounding(
         draw_text(&mut img, name, x, y, SUBTLE, 2);
         draw_text_bold(&mut img, value, x, y + 20, INK, 3);
     }
-    let note = format!("Helicity and storm motion: Bunkers {mover}");
+    let note = if storms {
+        format!("Helicity: Bunkers {mover}, cyclonic positive")
+    } else {
+        format!("No storm read-outs: no CAPE, ground above {STORM_READOUT_MAX_GROUND_M:.0} m")
+    };
     draw_text(&mut img, &note, hodo.0 as i32, 660 + 4 * 56, SUBTLE, 2);
     let mut buf = Vec::new();
     img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
@@ -909,6 +1112,10 @@ struct Series {
     v10_kt: Vec<f64>,
     mslp_hpa: Vec<f64>,
     precip_in: Vec<f64>,
+    /// Surface pressure, hPa: the pressure panel above SEA_LEVEL_PRESSURE_MAX_GROUND_M.
+    psfc_hpa: Vec<f64>,
+    /// The point's model ground, m.
+    terrain_m: f64,
 }
 
 struct Panel {
@@ -1028,17 +1235,21 @@ fn draw_meteogram(
     let tops = [150.0, 430.0, 680.0, 930.0];
     let heights = [220.0, 190.0, 190.0, 220.0];
 
-    // Temperature / dewpoint.
-    let all: Vec<f64> = s.t2_f.iter().chain(s.td2_f.iter()).copied().filter(|v| v.is_finite()).collect();
+    // Temperature / dewpoint, in the point's units (render-anywhere item 50).
+    let units = point_units(point);
+    let in_units = |f: &f64| temperature_in((*f - 32.0) * 5.0 / 9.0, units);
+    let t2: Vec<f64> = s.t2_f.iter().map(in_units).collect();
+    let td2: Vec<f64> = s.td2_f.iter().map(in_units).collect();
+    let all: Vec<f64> = t2.iter().chain(td2.iter()).copied().filter(|v| v.is_finite()).collect();
     let (lo, hi) = padded(
         all.iter().copied().fold(f64::INFINITY, f64::min),
         all.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-        10.0,
+        if units == UnitSystem::Metric { 5.0 } else { 10.0 },
     );
     let p = Panel { x0, y0: tops[0], x1, y1: tops[0] + heights[0], lo, hi };
-    panel_axes(&mut img, &p, "2 m temperature and dewpoint", "\u{b0}F", &xs);
-    let tl: Vec<(f64, f64)> = xs.iter().zip(s.t2_f.iter()).map(|(x, v)| (*x, p.y(*v))).collect();
-    let dl: Vec<(f64, f64)> = xs.iter().zip(s.td2_f.iter()).map(|(x, v)| (*x, p.y(*v))).collect();
+    panel_axes(&mut img, &p, "2 m temperature and dewpoint", temperature_symbol(units), &xs);
+    let tl: Vec<(f64, f64)> = xs.iter().zip(t2.iter()).map(|(x, v)| (*x, p.y(*v))).collect();
+    let dl: Vec<(f64, f64)> = xs.iter().zip(td2.iter()).map(|(x, v)| (*x, p.y(*v))).collect();
     draw_polyline_aa(&mut img, &dl, GREEN, 3);
     draw_polyline_aa(&mut img, &tl, RED, 3);
     for (x, y) in tl.iter().chain(dl.iter()) {
@@ -1062,25 +1273,35 @@ fn draw_meteogram(
         }
     }
 
-    // Pressure.
+    // Pressure: sea-level where the ground is low, the ground's own above SEA_LEVEL_PRESSURE_MAX_GROUND_M (item 33).
+    let high_ground = s.terrain_m > SEA_LEVEL_PRESSURE_MAX_GROUND_M;
+    let (pressure, pressure_title) = if high_ground {
+        (&s.psfc_hpa, "Surface pressure (high ground: no sea-level reduction)")
+    } else {
+        (&s.mslp_hpa, "Sea-level pressure (reduced from the surface)")
+    };
     let (lo, hi) = padded(
-        s.mslp_hpa.iter().copied().fold(f64::INFINITY, f64::min),
-        s.mslp_hpa.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        pressure.iter().copied().fold(f64::INFINITY, f64::min),
+        pressure.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         8.0,
     );
     let p = Panel { x0, y0: tops[2], x1, y1: tops[2] + heights[2], lo, hi };
-    panel_axes(&mut img, &p, "Sea-level pressure (reduced from the surface)", "hPa", &xs);
-    let pl: Vec<(f64, f64)> = xs.iter().zip(s.mslp_hpa.iter()).map(|(x, v)| (*x, p.y(*v))).collect();
+    panel_axes(&mut img, &p, pressure_title, "hPa", &xs);
+    let pl: Vec<(f64, f64)> = xs.iter().zip(pressure.iter()).map(|(x, v)| (*x, p.y(*v))).collect();
     draw_polyline_aa(&mut img, &pl, INK, 3);
 
     // Precipitation: interval bars and running total.
-    let total_max = s.precip_in.iter().copied().fold(0.0f64, f64::max);
-    let hi = if total_max < 0.1 { 0.1 } else { total_max * 1.15 };
+    let (precip, precip_unit, precip_floor): (Vec<f64>, &str, f64) = match units {
+        UnitSystem::Us => (s.precip_in.clone(), "in", 0.1),
+        UnitSystem::Metric => (s.precip_in.iter().map(|v| v * 25.4).collect(), "mm", 2.0),
+    };
+    let total_max = precip.iter().copied().fold(0.0f64, f64::max);
+    let hi = if total_max < precip_floor { precip_floor } else { total_max * 1.15 };
     let step = nice_step(hi, 4.0);
     let p = Panel { x0, y0: tops[3], x1, y1: tops[3] + heights[3], lo: 0.0, hi: (hi / step).ceil() * step };
-    panel_axes(&mut img, &p, "Precipitation: per interval (bars) and since init (line)", "in", &xs);
+    panel_axes(&mut img, &p, "Precipitation: per interval (bars) and since init (line)", precip_unit, &xs);
     for i in 1..xs.len() {
-        let amount = (s.precip_in[i] - s.precip_in[i - 1]).max(0.0);
+        let amount = (precip[i] - precip[i - 1]).max(0.0);
         if amount <= 0.0 {
             continue;
         }
@@ -1093,7 +1314,7 @@ fn draw_meteogram(
         ];
         fill_polygon(&mut img, &[ring], Rgba::new(70, 150, 90), None);
     }
-    let al: Vec<(f64, f64)> = xs.iter().zip(s.precip_in.iter()).map(|(x, v)| (*x, p.y(*v))).collect();
+    let al: Vec<(f64, f64)> = xs.iter().zip(precip.iter()).map(|(x, v)| (*x, p.y(*v))).collect();
     draw_polyline_aa(&mut img, &al, Rgba::new(20, 90, 50), 3);
 
     // Time axis.
@@ -1154,7 +1375,7 @@ fn sounding_record(slug: &str, valid_iso: &str, lead_h: f64, png: &str, idx: &So
         json_num(idx.storm_rm.1),
         json_num(idx.storm_lm.0),
         json_num(idx.storm_lm.1),
-        if idx.storm_is_right { "bunkers right mover" } else { "bunkers left mover" },
+        if idx.storm_is_right { "bunkers right mover, cyclonic positive" } else { "bunkers left mover, cyclonic positive (sign turned south of the equator)" },
         levels
     )
 }
@@ -1361,6 +1582,8 @@ fn run() -> Result<(), String> {
             v10_kt: vec![],
             mslp_hpa: vec![],
             precip_in: vec![],
+            psfc_hpa: vec![],
+            terrain_m: f64::NAN,
         })
         .collect();
     let mut soundings_json: Vec<String> = Vec::new();
@@ -1422,6 +1645,8 @@ fn run() -> Result<(), String> {
             s.wind_kt.push((c.u10 * c.u10 + c.v10 * c.v10).sqrt() * KNOTS);
             s.mslp_hpa.push(c.mslp_pa() / 100.0);
             s.precip_in.push(c.precip_mm / 25.4);
+            s.psfc_hpa.push(c.psfc_pa / 100.0);
+            s.terrain_m = c.terrain_m;
             let whole = (lead_h / args.sounding_every_hours).round() * args.sounding_every_hours;
             if draw_pictures && (lead_h - whole).abs() < 1e-6 {
                 let p = &sampler.points[k];
@@ -1550,7 +1775,7 @@ fn run() -> Result<(), String> {
                                 let s = &series[k];
                                 let list = |v: &[f64]| v.iter().map(|x| json_num(*x)).collect::<Vec<_>>().join(", ");
                                 let json = format!(
-                                    "{{\"point\": {}, \"name\": {}, \"lat\": {}, \"lon\": {}, \"nearest_km\": {}, \"local_dx_km\": {}, \"png\": {}, \"lead_hours\": [{}], \"t2_f\": [{}], \"td2_f\": [{}], \"wind10_kt\": [{}], \"mslp_hpa\": [{}], \"precip_total_in\": [{}]}}",
+                                    "{{\"point\": {}, \"name\": {}, \"lat\": {}, \"lon\": {}, \"nearest_km\": {}, \"local_dx_km\": {}, \"png\": {}, \"lead_hours\": [{}], \"t2_f\": [{}], \"td2_f\": [{}], \"wind10_kt\": [{}], \"mslp_hpa\": [{}], \"precip_total_in\": [{}], \"units_drawn\": {}}}",
                                     json_str(&p.slug()),
                                     json_str(&p.name),
                                     p.lat,
@@ -1563,7 +1788,8 @@ fn run() -> Result<(), String> {
                                     list(&s.td2_f),
                                     list(&s.wind_kt),
                                     list(&s.mslp_hpa),
-                                    list(&s.precip_in)
+                                    list(&s.precip_in),
+                                    json_str(if point_units(p) == UnitSystem::Metric { "metric" } else { "us" })
                                 );
                                 (png_bytes, line, json)
                             })
@@ -1630,6 +1856,107 @@ mod tests {
         let points = parse_points("Suva@-18.14,178.44;Matroosberg@-33.39,19.68;Singapore@1.35,103.82").unwrap();
         let southern: Vec<bool> = points.iter().map(barbs_southern).collect();
         assert_eq!(southern, vec![true, true, false]);
+    }
+
+    #[test]
+    fn soundings_and_meteograms_take_the_units_of_their_place() {
+        let points = parse_points(
+            "Suva@-18.14,178.44;Matroosberg@-33.39,19.68;Longyearbyen@78.22,15.65;Lhasa@29.65,91.13;Denver@39.74,-104.99;Taveuni@-16.84,-179.96",
+        )
+        .unwrap();
+        let units: Vec<UnitSystem> = points.iter().map(|p| point_units_from(None, None, p)).collect();
+        use UnitSystem::{Metric, Us};
+        assert_eq!(units, vec![Metric, Metric, Metric, Metric, Us, Metric]);
+        // The run's place, as the render door names it, wins over the point's own; an explicit choice over both.
+        assert_eq!(point_units_from(None, Some("37.5,-120.5"), &points[0]), Us);
+        assert_eq!(point_units_from(Some("metric"), Some("37.5,-120.5"), &points[4]), Metric);
+        assert_eq!(water_text(25.4, Metric), "25 mm");
+        assert_eq!(water_text(0.34, Metric), "0.3 mm");
+        assert_eq!(water_text(25.4, Us), "1.00 in");
+        assert!((temperature_in(100.0, Us) - 212.0).abs() < 1e-9 && temperature_in(20.0, Metric) == 20.0);
+        assert_eq!(whole(-0.3), "0");
+        assert_eq!(whole(-0.6), "-1");
+    }
+
+    /// render-anywhere items 33 and 53 (22 Nov 2026): the Everest sounding (ground 388 hPa) filled the top 40 per cent
+    /// of a chart that ran from 1050 hPa, its panel read MSLP 1,039.5 hPa and storm motion 74 kt.
+    #[test]
+    fn a_summit_chart_starts_just_below_its_ground_and_keeps_the_standard_geometry() {
+        assert_eq!(skewt_window(1013.0), (1050.0, 100.0, -40.0));
+        assert_eq!(skewt_window(1030.0).0, 1050.0);
+        let (bottom, top, left) = skewt_window(388.0);
+        assert_eq!(bottom, 450.0);
+        assert!((top - 450.0 / 10.5).abs() < 1e-9);
+        // Lhasa (650 hPa ground) and Kinabalu (690 hPa)
+        assert_eq!(skewt_window(650.0).0, 700.0);
+        assert_eq!(skewt_window(690.0).0, 750.0);
+        // The same diagram slid up: a temperature at 450 hPa sits where the standard chart puts it, less the slide.
+        let standard = SkewT { x0: 80.0, y0: 140.0, x1: 900.0, y1: 1050.0, p_bot: 1050.0, p_top: 100.0, t_left: -40.0, t_right: 50.0 };
+        let summit = SkewT { x0: 80.0, y0: 140.0, x1: 900.0, y1: 1050.0, p_bot: bottom, p_top: top, t_left: left, t_right: left + 90.0 };
+        let slide = standard.y(450.0) - summit.y(450.0);
+        for (t, p) in [(-26.0, 450.0), (-50.0, 300.0), (-60.0, 200.0)] {
+            assert!((standard.x(t, p) - summit.x(t, p)).abs() < 1e-6, "{t} C at {p} hPa");
+            assert!(((standard.y(p) - summit.y(p)) - slide).abs() < 1e-6);
+        }
+        // The summit's own -26 C sits inside the chart's bottom.
+        let x = summit.x(-26.0, bottom);
+        assert!(x > 80.0 && x < 900.0);
+    }
+
+    #[test]
+    fn storm_readouts_are_left_out_on_high_ground_with_no_cape() {
+        assert!(!storm_readouts_apply(8000.0, 0.0));
+        assert!(!storm_readouts_apply(3100.0, 8.0));
+        assert!(storm_readouts_apply(3100.0, 400.0));
+        assert!(storm_readouts_apply(10.0, 0.0));
+        assert!(storm_readouts_apply(1500.0, 0.0));
+    }
+
+    /// render-anywhere item 8 (22 Nov 2026): MUCAPE 0 under SBCAPE 52 on Mount Kinabalu, MUCAPE 0 under SBCAPE 30
+    /// over the Barents Sea. The most unstable parcel can never have less CAPE than the surface parcel or the mixed
+    /// layer's.
+    #[test]
+    fn most_unstable_cape_is_never_below_the_surface_or_mixed_layer_cape() {
+        // A family of columns: sea level and mountain ground, moist and dry surface layers, inversions aloft.
+        let mut seed = 0x2545_f491_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % 10_000) as f64 / 10_000.0
+        };
+        let mut checked = 0;
+        for _ in 0..400 {
+            let psfc = 680.0 + 340.0 * next();
+            let t2 = 5.0 + 25.0 * next();
+            let td2 = t2 - 8.0 * next();
+            let lapse = 5.0 + 4.5 * next();
+            let inversion = 4.0 * next();
+            let mut p = Vec::new();
+            let mut t = Vec::new();
+            let mut td = Vec::new();
+            let mut z = Vec::new();
+            let mut height = 9.0;
+            let mut pres = psfc - 1.0;
+            while pres > 120.0 {
+                let km = height / 1000.0;
+                let bump = if km > 0.4 && km < 1.2 { inversion } else { 0.0 };
+                let temp = t2 - lapse * km + bump;
+                p.push(pres);
+                t.push(temp);
+                td.push(temp - 2.0 - 6.0 * next() - 4.0 * km);
+                z.push(height);
+                height += 120.0 + 260.0 * km;
+                pres = psfc * (-height / 8000.0).exp();
+            }
+            let (sb, _, _, _) = thermo::cape_cin_core(&p, &t, &td, &z, psfc, t2, td2, "sb", 100.0, 300.0, None);
+            let (ml, _, _, _) = thermo::cape_cin_core(&p, &t, &td, &z, psfc, t2, td2, "ml", 100.0, 300.0, None);
+            let mu = most_unstable_cape(&p, &t, &td, &z, psfc, t2, td2, sb);
+            assert!(mu + 1e-6 >= sb, "MU {mu} < SB {sb} (psfc {psfc}, t2 {t2}, td2 {td2})");
+            assert!(mu + 1e-6 >= ml || ml < 1.0, "MU {mu} < ML {ml}");
+            checked += 1;
+        }
+        assert_eq!(checked, 400);
     }
 
     #[test]

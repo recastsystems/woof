@@ -1,4 +1,5 @@
 use super::*;
+use crate::empty_note::{EmptyNote, NO_VALUES_NOTE, empty_map_note};
 use crate::colormap::{ColormapBuildOptions, Extend, LevelDensity};
 use crate::presentation::StaticPlotStyle;
 
@@ -42,9 +43,11 @@ fn sample_projected_opts() -> RenderOpts {
         subtitle_center: None,
         subtitle_right: None,
         cbar_tick_step: None,
+        cbar_names: Vec::new(),
         colorbar_mode: crate::colormap::LegendMode::Stepped,
         chrome_scale: ChromeScale::default(),
         supersample_factor: 1,
+        supersampled_by: 1,
         supersample_sharpen: true,
         raster_sample_mode: RasterSampleMode::default(),
         domain_frame: None,
@@ -305,7 +308,7 @@ fn supersample_scaling_expands_overlay_dimensions() {
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: Some(1),
-        major_width: Some(3), rules: None, spans_km: Vec::new(),
+        major_width: Some(3), rules: None, spans_km: Vec::new(), places: None,
     }];
     opts.barbs = vec![BarbOverlay {
         direction_projection: None,
@@ -326,6 +329,7 @@ fn supersample_scaling_expands_overlay_dimensions() {
         length_px: 18.0,
     }];
     opts.streamlines = vec![StreamlineOverlay {
+        direction_projection: None,
         u: vec![10.0, 10.0, 10.0, 10.0],
         v: vec![0.0, 0.0, 0.0, 0.0],
         ny: 2,
@@ -367,6 +371,7 @@ fn wind_streamlines_draw_visible_flow_lines() {
     let mut image = blank_test_image();
     let layout = contour_test_layout();
     let overlay = StreamlineOverlay {
+        direction_projection: None,
         u: vec![10.0; 64],
         v: vec![0.0; 64],
         ny: 8,
@@ -602,7 +607,7 @@ fn bucketed_contours_match_legacy_for_sorted_levels() {
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: None,
-        major_width: None, rules: None, spans_km: Vec::new(),
+        major_width: None, rules: None, spans_km: Vec::new(), places: None,
     };
 
     let mut legacy = blank_test_image();
@@ -645,7 +650,7 @@ fn bucketed_contours_match_legacy_with_nan_corner() {
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: None,
-        major_width: None, rules: None, spans_km: Vec::new(),
+        major_width: None, rules: None, spans_km: Vec::new(), places: None,
     };
 
     let mut legacy = blank_test_image();
@@ -731,7 +736,7 @@ fn contour_labels_only_use_major_levels_when_configured() {
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: Some(2),
-        major_width: Some(2), rules: None, spans_km: Vec::new(),
+        major_width: Some(2), rules: None, spans_km: Vec::new(), places: None,
     };
 
     assert!(contour_level_gets_label(&overlay, 0));
@@ -753,7 +758,7 @@ fn contour_stroke_supports_major_width_and_dashes() {
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: Some(2),
-        major_width: Some(3), rules: None, spans_km: Vec::new(),
+        major_width: Some(3), rules: None, spans_km: Vec::new(), places: None,
     };
     assert_eq!(contour_level_width(&overlay, 0), 3);
     assert_eq!(contour_level_width(&overlay, 1), 1);
@@ -1016,16 +1021,30 @@ fn centring_on_the_plot_rows_ignores_header_width() {
         img
     };
     let map_left = |img: &RgbaImage| (0..img.width()).find(|&x| !pixel_matches_background(*img.get_pixel(x, 12), bg));
-    let (hourly, a) = center_horizontal_canvas_content_on_rows(&frame(30), bg, Some((8, 18)));
-    let (quarter, b) = center_horizontal_canvas_content_on_rows(&frame(10), bg, Some((8, 18)));
+    let (hourly, a) = center_horizontal_canvas_content_on_rows(&frame(30), bg, Some((8, 18)), None);
+    let (quarter, b) = center_horizontal_canvas_content_on_rows(&frame(10), bg, Some((8, 18)), None);
     assert_eq!(a, b, "the same shift whatever the header");
     assert_eq!(map_left(&hourly), map_left(&quarter));
     assert_eq!(map_left(&hourly), Some(30), "the plot rows are centred");
     // Every inked pixel stays on the canvas: a header reaching the left edge limits the move.
     let mut wide = frame(0);
     wide.put_pixel(0, 2, Rgba::BLACK.to_image_rgba());
-    let (_, c) = center_horizontal_canvas_content_on_rows(&wide, bg, Some((8, 18)));
+    let (_, c) = center_horizontal_canvas_content_on_rows(&wide, bg, Some((8, 18)), None);
     assert_eq!(c, -0, "no room on the left: the canvas is not moved left past its ink");
+    // The numbers beside one product's bar are wider than beside another's: centred on the bar and a fixed room for
+    // numbers, both maps stand in the same columns.
+    let numbered = |to: u32| {
+        let mut img = frame(30);
+        for y in 8..18 {
+            for x in 82..to {
+                img.put_pixel(x, y, Rgba::BLACK.to_image_rgba());
+            }
+        }
+        center_horizontal_canvas_content_on_rows(&img, bg, Some((8, 18)), Some(90))
+    };
+    let (short, d) = numbered(86);
+    let (long, e) = numbered(94);
+    assert_eq!((d, map_left(&short)), (e, map_left(&long)), "one place whatever the numbers");
 }
 
 #[test]
@@ -1089,7 +1108,7 @@ fn bucketed_contours_match_legacy_when_projected_corner_is_missing() {
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: None,
-        major_width: None, rules: None, spans_km: Vec::new(),
+        major_width: None, rules: None, spans_km: Vec::new(), places: None,
     };
     let pixel_points = vec![
         Some((0.0, 0.0)),
@@ -1138,7 +1157,7 @@ fn contour_cells_reject_projected_seam_jumps() {
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: None,
-        major_width: None, rules: None, spans_km: Vec::new(),
+        major_width: None, rules: None, spans_km: Vec::new(), places: None,
     };
     let pixel_points = vec![
         Some((0.0, 0.0)),
@@ -1174,7 +1193,7 @@ fn isobar_cell_overlay(data: Vec<f64>, nx: usize, ny: usize, levels: Vec<f64>) -
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: None,
-        major_width: None, rules: None, spans_km: Vec::new(),
+        major_width: None, rules: None, spans_km: Vec::new(), places: None,
     }
 }
 
@@ -1474,7 +1493,7 @@ fn extrema_selection_keeps_only_ranked_spaced_centers() {
         },
     ];
 
-    let selected = select_extrema_labels(lows, false, &layout);
+    let selected = select_extrema_labels(lows, false, ExtremaSpacing::of(&layout, false));
 
     assert_eq!(selected.len(), 3);
     assert!(selected.iter().any(|point| point.value == 1003.9));
@@ -1494,6 +1513,146 @@ fn contour_labels_scale_up_on_operational_sized_maps() {
     assert_eq!(contour_label_scale(&operational), 2);
     assert_eq!(contour_label_halo_width(&operational), 2);
     assert!(contour_label_size_factor(&operational) < 1.0);
+}
+
+/// A whole-globe pressure map (hex, 20 Dec 2026) marked its deepest low 11 hPa too weak and off its centre, marked
+/// three lows in all, and printed isobar values over the marks.
+#[test]
+fn a_globe_marks_each_low_at_its_own_lowest_point_and_labels_keep_clear_of_it() {
+    let mut layout = contour_test_layout();
+    (layout.map_x, layout.map_y, layout.map_w, layout.map_h) = (0, 0, 1440, 720);
+    let (nx, ny) = (360usize, 181usize);
+    let lat: Vec<f32> = (0..nx * ny).map(|k| -90.0 + (k / nx) as f32).collect();
+    let lon: Vec<f32> = (0..nx * ny).map(|k| -179.5 + (k % nx) as f32).collect();
+    // (latitude, longitude, depth): a sharp low, and five more round the globe
+    let lows = [(47.0, -169.5, 52.0), (57.5, -20.5, 40.0), (-60.0, 0.5, 45.0), (-62.0, 70.5, 44.0), (-58.0, -100.5, 38.0), (-55.0, 150.5, 36.0)];
+    let data: Vec<f64> = lat
+        .iter()
+        .zip(&lon)
+        .map(|(la, lo)| {
+            1012.0 - lows.iter().map(|(a, o, depth): &(f32, f32, f64)| {
+                let (dy, dx) = (f64::from(la - a), f64::from((lo - o + 180.0).rem_euclid(360.0) - 180.0) * f64::from(a.to_radians().cos()));
+                depth * (-((dx * dx + dy * dy).sqrt() / 4.5).powf(1.2)).exp()
+            }).sum::<f64>()
+        })
+        .collect();
+    let mut overlay = height_overlay_like(data.clone(), nx, ny);
+    overlay.spans_km = (0..ny - 1).step_by(20).map(|j| (j * nx + 5, (j + 1) * nx + 5, 111.2)).collect();
+    overlay.show_extrema = true;
+    overlay.places = crate::extrema::GridPlaces::new(&lat, &lon, nx, ny).map(std::sync::Arc::new);
+    let pixels: Vec<Option<(f32, f32)>> = lat.iter().zip(&lon).map(|(la, lo)| Some(((lo + 180.0) * 4.0, (90.0 - la) * 4.0))).collect();
+    let marks = extrema_marks(&layout, &overlay, 0, Some(&pixels), None);
+    for (a, o, _) in lows {
+        let k = (0..nx * ny).find(|k| lat[*k] == a.round() && lon[*k] == o).unwrap();
+        let least = (0..nx * ny).filter(|m| (lat[*m] - lat[k]).abs() < 4.0 && (lon[*m] - lon[k]).abs() < 4.0).map(|m| data[m]).fold(f64::INFINITY, f64::min);
+        let mark = marks.iter().find(|m| m.kind == "L" && m.value == least).unwrap_or_else(|| panic!("no L {least:.1} at {a} {o}"));
+        let ((letter, value), centre) = (mark.boxes(&layout), pixels[k].unwrap());
+        assert!((mark.py as f32 - centre.1).abs() <= 4.0, "{a} {o}: at {} not {}", mark.py, centre.1);
+        let mut placer = ContourLabelPlacer::default();
+        placer.keep_clear(letter);
+        placer.keep_clear(value);
+        assert!(!placer.can_place(LabelRect { min_x: mark.px - 5, max_x: mark.px + 5, min_y: value.min_y, max_y: value.max_y }));
+    }
+    for (n, mark) in marks.iter().enumerate() {
+        let (a, b) = mark.boxes(&layout);
+        assert!([a, b].iter().all(|r| r.min_x >= 0 && r.max_x < 1440), "{} off the map", mark.value);
+        assert!(marks[..n].iter().all(|other| !b.intersects(other.boxes(&layout).1)), "two values overprint");
+    }
+}
+
+/// The marks of a whole-globe pressure map stood away from their systems (20 Dec 2026): a low at the limb had its
+/// letter 60 pixels off so that its value fitted under it, a ridge of 1013 hPa between two deep lows was a high, and
+/// where a strong high met a weak low the low was kept.
+#[test]
+fn a_wide_maps_marks_stand_on_their_centres_and_mark_real_systems_only() {
+    let mut layout = contour_test_layout();
+    (layout.map_x, layout.map_y, layout.map_w, layout.map_h) = (0, 0, 1440, 720);
+    let (nx, ny) = (360usize, 181usize);
+    let lat: Vec<f32> = (0..nx * ny).map(|k| -90.0 + (k / nx) as f32).collect();
+    let lon: Vec<f32> = (0..nx * ny).map(|k| -179.5 + (k % nx) as f32).collect();
+    // The globe's sides close toward the poles.
+    let half = |lat: f32| 720.0 * (0.75 * lat).to_radians().cos();
+    let place = |la: f32, lo: f32| (720.0 + lo / 180.0 * half(la), (90.0 - la) * 4.0);
+    // (latitude, longitude, hPa, degrees): a low at each limb; two deep lows with a rise of 1013 hPa between them; a
+    // strong high beside a weak low.
+    let systems = [
+        (47.0, -174.5, -50.0, 5.0), (-67.0, -178.5, -44.0, 5.0), (-55.0, 173.5, -40.0, 5.0),
+        (52.0, -30.5, -48.0, 6.0), (52.0, 9.5, -46.0, 6.0), (52.0, -10.5, 8.0, 4.0),
+        (45.0, 90.5, 36.0, 9.0), (38.0, 101.5, -26.0, 2.5),
+    ];
+    let data: Vec<f64> = lat
+        .iter()
+        .zip(&lon)
+        .map(|(la, lo)| {
+            1012.0 + systems.iter().map(|(a, o, height, wide): &(f32, f32, f64, f64)| {
+                let (dy, dx) = (f64::from(la - a), f64::from((lo - o + 180.0).rem_euclid(360.0) - 180.0) * f64::from(a.to_radians().cos()));
+                height * (-((dx * dx + dy * dy).sqrt() / wide).powf(1.3)).exp()
+            }).sum::<f64>()
+        })
+        .collect();
+    let mut overlay = height_overlay_like(data.clone(), nx, ny);
+    overlay.spans_km = (0..ny - 1).step_by(20).map(|j| (j * nx + 5, (j + 1) * nx + 5, 111.2)).collect();
+    overlay.show_extrema = true;
+    overlay.places = crate::extrema::GridPlaces::new(&lat, &lon, nx, ny).map(std::sync::Arc::new);
+    let pixels: Vec<Option<(f32, f32)>> = lat.iter().zip(&lon).map(|(la, lo)| Some(place(*la, *lo))).collect();
+    let clip = RgbaImage::from_fn(1440, 720, |x, y| {
+        let inside = (x as f32 - 720.0).abs() <= half(90.0 - y as f32 / 4.0);
+        image::Rgba([0, 0, 0, if inside { 255 } else { 0 }])
+    });
+    let marks = extrema_marks(&layout, &overlay, 0, Some(&pixels), Some(&clip));
+    let list = || marks.iter().map(|m| format!("{} {:.1} ({}, {})", m.kind, m.value, m.px, m.py)).collect::<Vec<_>>().join("; ");
+    for (a, o, height, _) in systems {
+        if height.abs() < 30.0 {
+            continue;
+        }
+        let (centre, kind) = (place(a, o), if height > 0.0 { "H" } else { "L" });
+        let near = marks.iter().find(|m| m.kind == kind && (m.py as f32 - centre.1).abs() < 40.0 && (m.px as f32 - centre.0).abs() < 90.0);
+        let mark = near.unwrap_or_else(|| panic!("no {kind} at {a} {o}: {}", list()));
+        let letter = mark.boxes(&layout).0;
+        let off = (((letter.min_x + letter.max_x) / 2) as f32 - centre.0).hypot(((letter.min_y + letter.max_y) / 2) as f32 - centre.1);
+        assert!(off < 30.0, "the {kind} of {a} {o} stands {off:.0} px from it: {}", list());
+    }
+    assert!(data[((52 + 90) * nx) + 169] > data[((52 + 90) * nx) + 162] + 3.0, "the rise between the two lows is there");
+    assert!(marks.iter().all(|m| if m.kind == "H" { m.value >= 1016.0 } else { m.value <= 1010.0 }), "{}", list());
+    for (n, mark) in marks.iter().enumerate() {
+        let (letter, value) = mark.boxes(&layout);
+        assert!([letter, value].iter().all(|r| label_rect_inside_clip_mask(&layout, *r, 2, Some(&clip))), "{} is cut: {}", mark.value, list());
+        for other in &marks[..n] {
+            let (a, b) = other.boxes(&layout);
+            assert!([letter, value].iter().all(|r| !r.intersects(a) && !r.intersects(b)), "{} on {}", mark.value, other.value);
+        }
+    }
+}
+
+/// A pressure layer's overlay on a wide map, for the tests of its marks.
+fn height_overlay_like(data: Vec<f64>, nx: usize, ny: usize) -> ContourOverlay {
+    ContourOverlay {
+        data,
+        ny,
+        nx,
+        levels: (0..60).map(|k| 900.0 + 2.0 * k as f64).collect(),
+        color: Rgba::BLACK,
+        width: 1,
+        labels: true,
+        show_extrema: true,
+        pattern: crate::request::ContourLinePattern::Solid,
+        major_every: Some(2),
+        major_width: Some(2),
+        rules: Some(crate::request::ContourRules {
+            casing_px: 0,
+            halve_below_km: [0, 0],
+            min_gap_px: 4,
+            label_all_up_to: 8,
+            always_label: true,
+            min_ring_px: 12,
+            wide_from_km: 4500,
+            wide_every: 2,
+            wide_widths: (1, 1),
+            wide_marks: Some((1010, 1016)),
+        }),
+        spans_km: Vec::new(),
+        places: None,
+    }
 }
 
 #[test]
@@ -1619,7 +1778,7 @@ fn render_to_png_suppresses_contours_when_overlay_data_is_nan() {
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: None,
-        major_width: None, rules: None, spans_km: Vec::new(),
+        major_width: None, rules: None, spans_km: Vec::new(), places: None,
     }];
 
     let data = [0.5f64; 4];
@@ -2508,7 +2667,7 @@ fn dense_contour_overlay(nx: usize, ny: usize) -> ContourOverlay {
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: None,
-        major_width: None, rules: None, spans_km: Vec::new(),
+        major_width: None, rules: None, spans_km: Vec::new(), places: None,
     }
 }
 
@@ -2635,11 +2794,14 @@ fn empty_filled_map_gets_a_note_and_a_drawn_one_does_not() {
     let mut opts = sample_projected_opts();
     opts.cmap = sample_masked_cmap();
     opts.colorbar = true;
-    assert_eq!(empty_map_note(&[f64::NAN, 1.0, 5.0, 9.0], &opts).as_deref(), Some(EMPTY_MAP_NOTE));
-    opts.empty_note = Some("No 0 C level: the whole column is colder than 0 C".into());
+    assert_eq!(
+        empty_map_note(&[f64::NAN, 1.0, 5.0, 9.0], &opts).as_deref(),
+        Some("Under 10 everywhere on this map")
+    );
+    opts.empty_note = Some(EmptyNote::Missing("No 0 C level".into()));
     assert_eq!(
         empty_map_note(&[f64::NAN; 4], &opts).as_deref(),
-        Some("No 0 C level: the whole column is colder than 0 C")
+        Some("No 0 C level")
     );
     assert_eq!(empty_map_note(&[f64::NAN, 1.0, 15.0, 9.0], &opts), None);
     opts.colorbar = false;
@@ -2676,9 +2838,12 @@ fn mesh_cells_with_values_suppress_the_empty_note() {
     opts.mesh_cells = Some(layer(&[None, Some(5.0), Some(15.0)]));
     assert_eq!(empty_map_note(&placeholder, &opts), None);
     opts.mesh_cells = Some(layer(&[None, Some(5.0), Some(f64::NAN)]));
-    assert_eq!(empty_map_note(&placeholder, &opts).as_deref(), Some(EMPTY_MAP_NOTE));
+    assert_eq!(
+        empty_map_note(&placeholder, &opts).as_deref(),
+        Some("Under 10 everywhere on this map")
+    );
     opts.mesh_cells = Some(layer(&[None, None]));
-    assert_eq!(empty_map_note(&placeholder, &opts).as_deref(), Some(EMPTY_MAP_NOTE));
+    assert_eq!(empty_map_note(&placeholder, &opts).as_deref(), Some(NO_VALUES_NOTE));
 }
 
 /// An overlay with nothing to draw does not hide the note: a 500 mb chart
@@ -2701,7 +2866,7 @@ fn overlays_with_no_values_leave_the_empty_note_in_place() {
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: None,
-        major_width: None, rules: None, spans_km: Vec::new(),
+        major_width: None, rules: None, spans_km: Vec::new(), places: None,
     };
     let barbs = |u: Vec<f32>| BarbOverlay {
         direction_projection: None,
@@ -2724,12 +2889,187 @@ fn overlays_with_no_values_leave_the_empty_note_in_place() {
     let empty = [f64::NAN; 4];
     opts.contours = vec![contour(vec![f64::NAN; 4])];
     opts.barbs = vec![barbs(vec![f32::NAN; 4])];
-    assert_eq!(empty_map_note(&empty, &opts).as_deref(), Some(EMPTY_MAP_NOTE));
+    assert_eq!(empty_map_note(&empty, &opts).as_deref(), Some(NO_VALUES_NOTE));
     opts.contours = vec![contour(vec![f64::NAN, 5_640.0, f64::NAN, f64::NAN])];
+    assert_eq!(empty_map_note(&empty, &opts), None);
+    // Rotation lines over a dry radar map: values, and none that reaches the first line.
+    opts.contours = vec![contour(vec![0.0; 4])];
+    assert_eq!(empty_map_note(&empty, &opts).as_deref(), Some(crate::empty_note::NO_LINES_NOTE));
+    opts.contours = vec![contour(vec![0.0, 0.0, 0.0, 6_000.0])];
+    assert_eq!(empty_map_note(&empty, &opts), None);
+    opts.contours = vec![contour(vec![0.0; 4])];
+    opts.contours[0].show_extrema = true;
     assert_eq!(empty_map_note(&empty, &opts), None);
     opts.contours = vec![contour(vec![f64::NAN; 4])];
     opts.barbs = vec![barbs(vec![f32::NAN, 12.0, f32::NAN, f32::NAN])];
     assert_eq!(empty_map_note(&empty, &opts), None);
+}
+
+/// A product's reason is written only where it is true: a trace of snow under the first class is not "no snowfall",
+/// a plane that holds no value says nothing about snow, and a level that is missing is not a small one.
+#[test]
+fn an_empty_map_gives_the_products_reason_only_where_it_is_true() {
+    let mut opts = sample_projected_opts();
+    opts.cmap = sample_masked_cmap();
+    opts.colorbar = true;
+    opts.colorbar_units = Some("in".into());
+    let note = |opts: &RenderOpts, data: [f64; 4]| empty_map_note(&data, opts).unwrap();
+    let under = "Under 10 in everywhere on this map";
+    assert_eq!(note(&opts, [0.0; 4]), under);
+    opts.empty_note = Some(EmptyNote::Zero("No snowfall in this period".into()));
+    assert_eq!(note(&opts, [0.0; 4]), "No snowfall in this period");
+    assert_eq!(note(&opts, [0.0, 0.03, 0.0, f64::NAN]), under);
+    assert_eq!(note(&opts, [0.0, 2.0e-11, 0.0, 0.0]), "No snowfall in this period", "dust of the arithmetic");
+    assert_eq!(note(&opts, [f64::NAN; 4]), NO_VALUES_NOTE);
+    opts.empty_note = Some(EmptyNote::Missing("No 0 C level".into()));
+    assert_eq!(note(&opts, [f64::NAN; 4]), "No 0 C level");
+    assert_eq!(note(&opts, [f64::NAN, 4.0, 4.0, 4.0]), under);
+    opts.empty_note = Some(EmptyNote::Always("No equilibrium level reaches 4 km here".into()));
+    assert_eq!(note(&opts, [f64::NAN; 4]), "No equilibrium level reaches 4 km here");
+    assert_eq!(note(&opts, [2.0; 4]), "No equilibrium level reaches 4 km here");
+    // The first class of rain, and a unit with its conversion.
+    opts.empty_note = None;
+    opts.cmap.levels = vec![0.01, 20.0, 30.0];
+    opts.cmap.mask_below = Some(0.01);
+    opts.colorbar_units = Some("mm, 25.4 mm = 1 in".into());
+    assert_eq!(note(&opts, [0.004; 4]), "Under 0.01 mm everywhere on this map");
+    opts.colorbar_units = Some("fraction".into());
+    assert_eq!(note(&opts, [0.0; 4]), "Under 0.01 everywhere on this map");
+    opts.cmap.mask_below = Some(10.0);
+    // A scale that leaves its high end clear.
+    opts.empty_note = None;
+    opts.cmap.over_color = Some(Rgba::TRANSPARENT);
+    opts.cmap.levels = vec![10.0, 20.0, 30.0];
+    opts.cmap.colors = vec![Rgba::new(0, 0, 255), Rgba::TRANSPARENT];
+    assert_eq!(note(&opts, [35.0, 50.0, 60.0, 70.0]), "No value here lies in the range the map draws");
+}
+
+/// A regional map holds the whole grid of its plane: values outside the frame do not hide the note, a value beside
+/// or around the frame counts as drawn.
+#[test]
+fn values_outside_the_frame_do_not_hide_the_note() {
+    let mut opts = sample_projected_opts();
+    opts.cmap = sample_masked_cmap();
+    opts.colorbar = true;
+    let (nx, ny) = (10usize, 4usize);
+    opts.projected_grid = Some(ProjectedGrid {
+        x: (0..nx * ny).map(|k| (k % nx) as f64).collect(),
+        y: (0..nx * ny).map(|k| (k / nx) as f64).collect(),
+        ny,
+        nx,
+    });
+    let west = MapExtent { x_min: 0.0, x_max: 3.0, y_min: 0.0, y_max: 3.0 };
+    opts.map_extent = Some(west.clone());
+    opts.empty_note = Some(EmptyNote::Zero("No sea ice in this view".into()));
+    let at = |column: usize| {
+        let mut data = vec![0.0; nx * ny];
+        data[nx + column] = 25.0;
+        data
+    };
+    assert_eq!(empty_map_note(&at(8), &opts).as_deref(), Some("No sea ice in this view"));
+    assert_eq!(empty_map_note(&at(4), &opts), None, "the cell between columns 3 and 4 is at the frame");
+    assert_eq!(empty_map_note(&at(2), &opts), None);
+    // A frame inside one grid cell.
+    opts.map_extent = Some(MapExtent { x_min: 5.2, x_max: 5.8, y_min: 1.2, y_max: 1.8 });
+    assert_eq!(empty_map_note(&at(5), &opts), None);
+    // A plane with values only outside the frame has none on this map.
+    let mut outside = vec![f64::NAN; nx * ny];
+    outside[nx - 1] = 0.0;
+    opts.map_extent = Some(west);
+    assert_eq!(empty_map_note(&outside, &opts).as_deref(), Some(NO_VALUES_NOTE));
+    // Storm lines, wind barbs and mesh cells outside the frame are not on the map either.
+    let quiet = vec![0.0; nx * ny];
+    let contour = |data: Vec<f64>| ContourOverlay {
+        data,
+        ny,
+        nx,
+        levels: vec![25.0],
+        color: Rgba::BLACK,
+        width: 1,
+        labels: false,
+        show_extrema: false,
+        pattern: crate::request::ContourLinePattern::Solid,
+        major_every: None,
+        major_width: None, rules: None, spans_km: Vec::new(), places: None,
+    };
+    let mut storm = at(8);
+    storm[nx + 8] = 60.0;
+    opts.contours = vec![contour(storm)];
+    assert_eq!(empty_map_note(&quiet, &opts).as_deref(), Some("No sea ice in this view"));
+    let mut storm = at(2);
+    storm[nx + 2] = 60.0;
+    opts.contours = vec![contour(storm)];
+    assert_eq!(empty_map_note(&quiet, &opts), None);
+    opts.contours.clear();
+    let cell = |x: f64| MeshCellsOverlay {
+        cells: vec![crate::mesh_cells::MeshCell {
+            ring: vec![(x, 1.0), (x + 0.5, 1.0), (x + 0.5, 1.5), (x, 1.5)],
+            value: Some(25.0),
+        }],
+        style: crate::mesh_cells::MeshDrawStyle::from_theme(crate::theme::active_theme().mesh, 1),
+    };
+    opts.mesh_cells = Some(cell(7.0));
+    assert_eq!(empty_map_note(&quiet, &opts).as_deref(), Some("No sea ice in this view"));
+    opts.mesh_cells = Some(cell(1.0));
+    assert_eq!(empty_map_note(&quiet, &opts), None);
+}
+
+/// The note stays inside the frame that is drawn. On a domain taller than wide it was measured against the map's
+/// whole place and ran over the colour bar.
+#[test]
+fn the_empty_note_stays_inside_the_drawn_frame() {
+    let opts = sample_projected_opts();
+    let data = vec![f64::NAN; opts.projected_grid.as_ref().map_or(4, |grid| grid.nx * grid.ny)];
+    let (nx, ny) = opts.projected_grid.as_ref().map_or((2, 2), |grid| (grid.nx, grid.ny));
+    let (_, mut timing) = render_to_image_profile(&data, ny, nx, &opts);
+    (timing.map_x, timing.map_y, timing.map_w, timing.map_h) = (50, 50, 700, 600);
+    timing.domain_clip_rect = Some([200, 499, 10, 589]);
+    let blank = image::Rgba([1, 2, 3, 255]);
+    let mut img = RgbaImage::from_pixel(900, 700, blank);
+    let note = "0 % wherever all members have a value: composite reflectivity >= 75 dBZ, in none of the 3 members";
+    draw_empty_map_note(&mut img, &timing, note, &opts);
+    let drawn: Vec<u32> = img.enumerate_pixels().filter(|(_, _, pixel)| **pixel != blank).map(|(x, _, _)| x).collect();
+    let (left, right) = (drawn.iter().min().unwrap(), drawn.iter().max().unwrap());
+    assert!(*left >= 250 && *right <= 549, "note at {left}..{right}, frame at 250..549");
+}
+
+/// Reflectivity with updraft helicity contours on a quiet day: every helicity is there and none reaches the lowest
+/// contour, so nothing is drawn and the note stands; shaded helicity that is drawn takes the note away.
+#[test]
+fn contours_that_are_never_reached_leave_the_note() {
+    let mut opts = sample_projected_opts();
+    opts.cmap = sample_masked_cmap();
+    opts.colorbar = true;
+    let contour = |data: Vec<f64>| ContourOverlay {
+        data,
+        ny: 2,
+        nx: 2,
+        levels: vec![25.0, 75.0],
+        color: Rgba::BLACK,
+        width: 1,
+        labels: false,
+        show_extrema: false,
+        pattern: crate::request::ContourLinePattern::Solid,
+        major_every: None,
+        major_width: None, rules: None, spans_km: Vec::new(), places: None,
+    };
+    opts.contours = vec![contour(vec![0.0, 3.0, 0.0, 1.0])];
+    assert!(empty_map_note(&[-35.0; 4], &opts).is_some());
+    // A paintball: no fill at all, the members' lines alone.
+    assert_eq!(empty_map_note(&[f64::NAN; 4], &opts).as_deref(), Some(crate::empty_note::NO_LINES_NOTE));
+    opts.contours = vec![contour(vec![0.0, 30.0, 0.0, 1.0])];
+    assert_eq!(empty_map_note(&[-35.0; 4], &opts), None);
+    opts.contours.clear();
+    let shaded = |value: f64| crate::overlay::ContourFillOverlay {
+        data: vec![0.0, value, 0.0, 0.0],
+        ny: 2,
+        nx: 2,
+        cmap: sample_masked_cmap(),
+    };
+    opts.contour_fills = vec![shaded(25.0)];
+    assert_eq!(empty_map_note(&[-35.0; 4], &opts), None);
+    opts.contour_fills = vec![shaded(1.0)];
+    assert!(empty_map_note(&[-35.0; 4], &opts).is_some());
 }
 
 /// Dimensionless units label nothing; real units are kept as given.
@@ -3217,7 +3557,7 @@ fn ruled_ramp(left: f64, right: f64, levels: Vec<f64>, rules: crate::request::Co
         major_every: Some(2),
         major_width: Some(3),
         rules: Some(rules),
-        spans_km: Vec::new(),
+        spans_km: Vec::new(), places: None,
     };
     (layout, overlay)
 }
@@ -3233,6 +3573,7 @@ const HEIGHT_RULES: crate::request::ContourRules =
         wide_from_km: 4500,
         wide_every: 2,
         wide_widths: (2, 2),
+        wide_marks: None,
     };
 
 fn draw_ruled(layout: &Layout, overlay: &ContourOverlay, clip: Option<&RgbaImage>) -> (RgbaImage, Vec<String>) {

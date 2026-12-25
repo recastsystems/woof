@@ -57,7 +57,8 @@ steps at dt=120 s, 97.8 s of integration and 146 s wall, on a 16 GiB
 RTX 5070 Ti. Full physics throughout: WSM6 + Grell-Freitas + YSU +
 YSU-GWDO + revised-MO + NoahMP + cloud fraction + legacy RRTMG. At the
 other end, the 163,842-cell mesh has run 24 h in 720/720 steps at about
-3.07 s/step on an RTX 5090 (README, *What is proven*).
+3.07 s/step on a 32 GB card, and two arms of that run were byte-for-byte identical (a 0.4
+release measurement).
 
 Notable flags:
 
@@ -65,11 +66,13 @@ Notable flags:
   init itself is the authority for the start time, and `--start-time` is
   an assertion against it.
 - `--horiz-mixing`: default `2d_smagorinsky`, the native Registry
-  default, ported and A/B-proven; `off` is a control lane, reported as the
-  configuration native itself cannot integrate on convective cases.
-- `--stop-on-refusal`, when the model refuses to publish a step, stop and
-  write the receipt for the frames already committed instead of aborting
-  with no receipt. No validation is relaxed.
+  default (an MPAS suite takes its own deck's), ported and A/B-proven; `off`
+  is a control lane, reported as the configuration native itself cannot
+  integrate on convective cases.
+- `--stop-on-refusal`, when the forecast goes unstable, end the run as a
+  short forecast instead of a failed one: exit 0, a receipt that says when
+  and where it stopped, and maps of the frames already written. No check is
+  relaxed. It works on every physics suite.
 - `--preflight`: 6.2.
 - `--scratch`: the kernel cache. It defaults to a **sibling** of `--out`,
   never inside it, and an explicit `--scratch` inside `--out` is refused:
@@ -87,19 +90,22 @@ Run for this manual: 5/5 PASS.
 
 ## 6.2 Will it fit?: the admission gate, and `--preflight`
 
-**Before anything else, ask the card.** The door does, on every run:
+**Before anything else, ask the card.** The door does, on every run. It reads the card's multiprocessor count and its free
+memory from the driver at the moment of the decision, because the memory your desktop is already holding is part of the
+answer. What a globe of 55 levels on one card is asked for, in MiB free (0.8.0):
 
-```
-ADMISSION mesh=x1.40962 cells=40,962 card=68 SM row=measured global predicted=5,682.0 MiB margin=884.0 MiB free=9,097.0 MiB of 10,239.5 MiB -> admitted
-```
+| Card | 120 km, `gfs_v17` (default) | 120 km, `convection_permitting` | 60 km, `gfs_v17` (default) | 60 km, `convection_permitting` |
+| --- | ---: | ---: | ---: | ---: |
+| 10 GB | 13,112, refused | 8,736 | 28,877, refused | 20,605, refused |
+| 12 GB | 13,112, refused | 8,736 | 28,877, refused | 20,605, refused |
+| 16 GB | 13,112 | 8,736 | 28,877, refused | 20,605, refused |
+| 24 GB | 13,112 | 8,736 | 28,877, refused | 20,605 |
+| 32 GB | 13,112 | 8,736 | 28,877 | 24,673 |
 
-That is an RTX 3080 answering **on its own row, with no flags**: the card,
-its 68 multiprocessors and its 9,097.0 MiB free all read from the driver. The door reads the
-card's multiprocessor count from the driver at the moment of the decision
-and selects or derives that card's row; free memory is measured at the same
-moment, because the memory your desktop is already holding is part of the
-answer and is never a budget carried from a previous run or a previous
-card.
+These are the prices of a plain command, which computes in binary32. `mesoscale_reference` asks 9,442 MiB at 120 km, and
+at 60 km 28,514 MiB on a 32 GB card and 21,956 on a 24 GB card. Where a card is too small only for the work areas, the run takes smaller ones, and
+one line of the log says so. With `WOOF_HEX_FAST_DEFAULT=0` or `--numerics strict` the run computes in binary64:
+`gfs_v17` then asks 20,002 MiB at 120 km, and `convection_permitting` 5,876 to 8,858 MiB, by card.
 
 **You no longer type your card's row on the command line.** Until
 2026-08-27 you did: the door priced every card with the 170 SM part's fixed
@@ -131,33 +137,26 @@ is the concrete breakage this gate prevents, and the floor is the measured
 row (re-derived 2026-08-25 and re-fitted at the merged tip 2026-08-26) so
 the two gates are one.
 
-The refusal names the shortfall, the margin's own two components, the row it
-priced with, and the fitted alternative: this one is the same RTX 3080 and
-the same free reading, asked for the 163,842-cell `x4.163842`:
+The refusal names the memory asked for, the memory free, the shortfall and the row it priced with, and the registered
+mesh that does fit the memory measured where one does.
 
-```
-device memory admission refused --mesh x4.163842: the fitted footprint for
-163,842 cells is 17,000.2 MiB and the decision holds back 884.0 MiB, so it
-needs 17,884.2 MiB free; this device reports 9,097.0 MiB free of 10,239.5 MiB,
-short by 8,787.2 MiB. ... This card fits the registered mesh(es)
-conus-x1.2971, r4.75.11020, ... u96.64002, v15.150.38857, x1.40962 at this
-moment (68,440 cells fit) ...
-```
+**What the door does by itself before it refuses.** It takes more of the machine's idle cards where one does not hold the
+mesh or region. It leaves the default speed path out where only that does not fit. With `gfs_v17` it keeps the physics
+scratch at 1 GB on a card without room for more. On the MPAS suites the radiation takes its columns in narrower
+batches where the card has the memory asked for and little more. Nothing has to be switched on for any of these (0.8.0). A region or a globe larger than a card
+that could not hold it even empty runs on that card with the rest in the computer's memory (below); on a card others are
+using it is refused with the cards that hold it, unless asked (`--host-memory on`).
 
-When a smaller registered mesh *does* fit the memory measured, the refusal
-names it instead, and on this card that list now includes the two meshes
-the retired row refused.
-
-**On Windows, the number the door reads is not the number `nvidia-smi`
-prints.** Measured in one process on the RTX 3080 above, at one moment: the
+**On a Windows computer (WSL2), the number the door reads is not the number
+`nvidia-smi` prints.** Measured in one Windows process on a 10 GB desktop card, at one moment: the
 CUDA driver reported 9,097.0 MiB free where `nvidia-smi` reported
 6,778 MiB, a 2,319 MiB disagreement. That is WDDM: the driver reports what
 it believes it could *obtain*, including memory the OS could evict from
 other clients, not what is unallocated right now. The door reads the CUDA
 driver deliberately, because that is the allocator the run allocates
-through, but it means an admission on Windows is optimistic relative to
+through, but it means an admission on a Windows computer is optimistic relative to
 `nvidia-smi`, and on a marginal card a run can be admitted that WDDM then
-cannot deliver. If a run the door admitted dies in CuPy on Windows, this is
+cannot deliver. If a run the door admitted dies in CuPy there, this is
 the first thing to check.
 
 **The row flags are an override now, not a procedure.**
@@ -263,6 +262,47 @@ deterministically at the cadences it names, and nothing more.
 Preflight writes the same receipt a run does, with a `preflight_problems`
 list. It touches no CUDA beyond the memory and device-properties queries.
 
+### A run larger than its card: `--host-memory`
+
+To 0.7.13 a region or a globe that needs more card memory than its card has free was refused, and the only ways on were
+a smaller area or more cards. With `--host-memory on` the run's arrays are made in memory the card and the machine share
+(CUDA managed memory): what a kernel reads is brought onto the card, and what was read longest ago waits in the
+machine's own memory. A step's dynamics and its physics each read a part of the run, so what one of them does not need
+waits outside the card while the other runs. The kernels, their order and their numbers are the run's own, so the
+history is the one a card that holds the whole run writes. It is slower by what moves, so a run that fits its card never
+takes it. The door prints what it keeps where:
+
+```
+woof hex: this run needs 18,980 MiB and the card has 11,999 MiB free, so 6,981 MiB of it stays in the machine's own memory and moves as the step needs it (--host-memory on): the same forecast, slower
+```
+
+A 60 km default globe (`gfs_v17`, `x1.163842`, 55 levels, GFS start of 21 May 2024 12Z, one hour) on a 32 GB card held
+to 22,695 MiB free, the room of a 24 GB card, against the 28,877 MiB the door asks: 6,182 MiB stayed in the machine's
+memory, all 236,423,334 values of the history were equal to the run on the free card, and a step took 0.537 s against
+0.310 s (median of 10; the forecast process 130 s against 64 s). With 13,385 MiB outside (the card held to 15,492 MiB
+free) a step took 0.526 s. With the binary64 state the same globe asks 47,559 MiB, so an idle 32 GB card takes it by
+itself with 15,916 MiB outside: of twelve such hours the first stopped at its first step with an illegal memory
+access, and eleven ran to the end; in the eight whose history was read every value was finite, and a step took 3.14 to
+5.25 s (median of 10).
+The binary32 default ran to the end in each of its four runs this way (two globes, two regions).
+
+Measured on the 324 km radius `hrrrv5` region (59,265 columns, 59 levels, HRRR start of 5 January 2025 12Z, one hour, a
+32 GB card held to 16,000 and to 12,000 MiB free against the 18,980 MiB the door asks): 3,485 and 6,981 MiB stayed in
+the machine's memory, every value of both history frames (271,545,733) was equal to the run on the free card, and the
+forecast process took 36 and 57 s against 33 s with the card holding it all.
+
+It needs a CUDA card whose driver moves memory while a kernel runs (Linux; Windows and WSL do not), one card (a run on
+several cards is refused with it), and room in the machine's memory for the part beside the card: at most 80% of what
+the machine has available. A refusal for card memory names it.
+
+`--host-memory auto`, the default, takes it by itself only where the card could not hold the run even empty and less
+than 15% of the card is in use: a 60 km default globe on a 24 GB card runs this way from a plain command, and the line
+above says so. Where the card could hold the run when empty, others are using the rest, and a run in shared memory fills
+what its card has free, so it would take the room promised to them: there the run is refused as before, and
+`--host-memory on` takes it anyway. `--host-memory off` never takes it. Ensemble members do not take it by themselves.
+The regional and global commands pass it on with `--forecast-arg=--host-memory=on` (or `=off`), and judge it the same
+way before the mesh is built and anything is downloaded.
+
 ## 6.3 What the door writes
 
 On the default route (MPAS physics) `--out` receives MPAS's own stream
@@ -281,6 +321,27 @@ arwen_mpas_column`) `--out` receives, on a clean run:
   receipt, the driver's receipt embedded whole, the history files, and the
   exact `woof hex render` command for them.
 
+Every field in a `cuda-history` file has MPAS-A's name, units and
+description, so one script reads the files of both routes: `t2m`,
+`skintemp`, `hpbl`, `u10`, `uReconstructZonal`. The names this route used
+before (`t2`, `tsk`, `pblh`, `olr`, `glw`, `swdown`, `u_zonal`,
+`v_meridional`, `normal_u`) open the same data until the next release after
+0.8.0. The files also carry `mslp`, `height_500hPa`, `cape` and `cin`,
+which an MPAS suite writes in its `diag` files;
+`WOOF_HEX_COLUMN_FIELDS=off` leaves them out.
+
+The history files of every route carry the CAPE and cap that the maps and
+soundings draw, one pair for each parcel: `sbcape` and `sbcin` (the 2 m
+air), `mlcape` and `mlcin` (the mean of the lowest 100 hPa), `mucape` and
+`mucin` (the most unstable level of the lowest 300 hPa). The cap is
+negative, and missing where the parcel never rises freely. MPAS's own
+`cape` and `cin` are another parcel, lifted another way, and that cap is
+positive; each says so in its `comment`. `WOOF_HEX_PARCEL_FIELDS=off`
+leaves the six fields and those comments out. On the MPAS suites
+`WOOF_HEX_WIND_MAX=off` leaves out `wind_speed_10m_max`, the strongest
+10 m wind of the hour. `woof hex verify-mpas` sets both, because it
+compares whole files with MPAS's own.
+
 By default the door then draws the standard products itself; with
 `--no-products` it prints that command as its last line instead, so the
 next step is a paste rather than a lookup. Its form:
@@ -297,8 +358,9 @@ exactly what happened (the mesh, the physics set, dt, the init). Its
 
 - **no comparison against a native MPAS CPU run** is performed for these
   forecasts;
-- **no checkpoint is written** and restart identity is not re-established
-  per run (see 6.5);
+- a run does not compare its own checkpoints (the rolling ones of 6.5, or those
+  `--checkpoint-hours` asks for) with an uninterrupted run; that comparison was
+  measured once, and 6.5 gives it;
 - **forecast skill is not established**, these are engineering forecasts;
 - the receipt carries `gf_native_parity_claim: false` beside
   `gf_declared_divergence`, the declaration of chapter 3's GF generation
@@ -356,25 +418,63 @@ did, and the receipt says the seam was retired rather than restored
 (`physics_rollback` in the driver receipt, `transaction_rollback` in every
 step receipt). No output byte depends on it.
 
-## 6.5 Restarting a run: what exists and what does not
+## 6.5 Restarting a run
 
-**What is proven:** checkpoint/restart with bitwise-identical continuation
-is a property of the port, established in the full-physics proof harness
-(`woof/hex/drivers/run_cuda_v841_full_physics_x4.py`): a host checkpoint is taken
-mid-run in a fresh process, restored, and the restarted history file
-matches the uninterrupted run's byte for byte. The checkpoint schema is
-versioned (v3: it additionally carries GF's per-step advective-forcing
-pair, whose omission was found and closed by exactly this gate; CHANGELOG). A pre-v3 checkpoint is
-refused by name instead of resuming wrong.
+**Checkpoints without asking.** A forecast keeps rolling checkpoints of its own (`checkpoint.<valid time>.pkl` beside
+the history, listed in `rolling-checkpoints.json`): at whole forecast hours, at least a set number of steps apart (every
+hour at 3 km, every 6 hours at 15 km, once a day at 60 km), never at its last step, the newest whole one kept beside the
+one being written. The history is the same with them and without them. `WOOF_HEX_ROLLING_CHECKPOINTS=off` writes none,
+and `--checkpoint-hours` replaces them with the caller's own schedule.
 
-**What does not exist in 0.2.0:** a user-facing resume flag on the
-forecast driver. Engineering forecasts run uninterrupted and write no
-checkpoint: that is a stated dropped guarantee in every receipt. If a
-forecast stops (power, refusal, operator), you re-run it from its init;
-determinism means the re-run reproduces the original trajectory exactly up
-to where it stopped. Treat "restart" in this release as a proven property
-of the engine and a capability of the proof harness, not a workflow
-feature of the forecast lane.
+**Going on after a stop.** A run that a lost card, a full disk, a host restart or an interrupt ended goes on from its
+newest checkpoint with every hour it made kept: run the same command again in the same folder (it says in one line that
+it continues), or `woof hex resume FOLDER` with the forecast's `--out` folder or the work folder of `global`,
+`regional`, `country`, `ensemble` or `mesh-plan`. `woof hex resume FOLDER --hours N` runs a finished forecast on to N
+hours. A forecast with no checkpoint yet is run again from its start; the mesh, the analysis and the start file are
+kept, so only the forecast repeats.
+
+**An unstable step.** A step that loses stability sends the forecast back to its newest checkpoint before that time (or
+to its start) on half the step; half an hour of model time past the place that failed, it goes back to its own step. The
+same place failing again halves the step once more, from one checkpoint further back; after a second halving the
+forecast stops there, with the hours it finished drawn. Each move is one line in the log and a row of `recoveries` in
+the forecast's `forecast-request.json`. `GPUWM_HEX_RECOVERY=off` and `--stop-on-refusal` stop at the first unstable
+step, and strict numerics, which is the reference's own step, always does.
+
+**Checkpoints by hand.** `--checkpoint-hours H[,H...]` writes a checkpoint at those forecast hours, and
+`--restart-from FILE` goes on from one. The continued run's history equals an uninterrupted run's value for value
+(measured on one card with `gfs_v17` at 60 and 120 km, with fast, strict and binary32 numerics:
+[GFS v17, Restart](../gfs-v17.md#restart)). It did too on 3 km
+regions: with the default `convection_permitting` on one card, and with `hrrrv5` for a run with `--checkpoint-hours` on one
+card and a plain run on two. A plain `hrrrv5` run on one card, which keeps rolling checkpoints, goes on along another path
+of the same arithmetic and follows the straight run to rounding: on a region of 10,769 cells the 2 m temperature was
+0.014 K apart (rms) an hour later, about as far as one card and two cards are. A checkpoint belongs to its mesh and its
+physics suite: the forecast refuses one from another run by name. It resumes on any number of cards, and with another time
+step (`--dt`), from 0.8.0 on, on the MPAS suites and the default global physics alike. The checkpoint's hour has to be a
+whole number of the new steps from the start; one that is not is refused with a step that is.
+
+`--checkpoint-hours every:N` writes one each N hours of the run, its end left out, and keeps the newest two: an older one
+is removed once the next is whole on disk. `--keep-checkpoints K` keeps another count, with a list of hours as well, and
+`--keep-checkpoints 0` keeps them all. A run removes only checkpoints it wrote itself, never the one it was resumed from.
+One checkpoint of a 60 km global mesh at 55 levels is several gigabytes.
+
+With the global command, the second run is the first one with the checkpoint named, in the same work folder and to the
+same end hour. Here a five-day 120 km run (720 s steps) has stopped at hour 62, past what the automatic halving got
+through, and goes on from its hour-60 checkpoint on 360 s steps (hour 60 is 600 of them):
+
+```sh
+woof hex global --row global-120km --cycle 2026-12-20T12 --hours 120 --work-dir "$PWD/run" \
+    --checkpoint-hours every:12
+woof hex global --row global-120km --cycle 2026-12-20T12 --hours 120 --work-dir "$PWD/run" \
+    --restart-from "$PWD/run/forecast/checkpoint.2026-12-23_00.00.00.pkl" --forecast-arg=--dt=360
+```
+
+Give the checkpoint's whole path: the second command moves the earlier `forecast` folder aside before it starts, and
+finds the file there. `woof hex forecast` takes `--checkpoint-hours`, `--restart-from` and `--dt` directly. The step
+stays the shorter one to the run's end; to go back to the mesh's own step past the trouble, stop at a later checkpoint
+(`--hours`) and resume from that one without `--dt`.
+
+Restarts of runs on several cards are in [several cards on one host](12-same-host-ranks.md), and of local time stepping
+in [local time stepping](../fullstep-local-timestep.md).
 
 ## 6.6 Local time stepping: opt-in, with its measured cost
 
@@ -424,7 +524,8 @@ Conservation shape: class boundaries are refluxed (Berger–Colella on the
 acoustic mass flux), so mass and passive vapour are conservative in the
 flux and approximate at binary32 rounding, measured drifts 2.6e-11 (dry
 mass) and 6.4e-10 (passive qv) over a model hour against a 2.0e-8 bound,
-on the x4 mesh with 1,063 interface edges (README, *Limitations*). Runs
+on the x4 mesh with 1,063 interface edges (a 0.4 release measurement; the method is
+in [local time stepping](../local-timestep-lam.md)). Runs
 with the option on remain bit-reproducible run to run, so the dual-run
 corruption screen still works.
 
@@ -438,34 +539,24 @@ instrument to re-run if meshes an order of magnitude larger become real.
 
 Mid-run validation failures are refusals, not crashes (chapter 3.4). The
 one seen in practice: a vertical-velocity divergence at levels 44–47 tripped
-the 200 m/s validation bound and the case stopped rather than publish a bad
-step. `--stop-on-refusal` converts that into a receipted stop with the
-committed frames preserved. If a run refuses on *sources* (a pinned module
+the 200 m/s validation bound. Such a step is first taken again from the newest
+checkpoint on half the step (6.5, *An unstable step*); the run stops only when
+two halvings do not get past the place, when recovery is off, or under strict
+numerics. The stop message names the hour, the place, the winds and the step
+to try (chapter 8). Go on from the newest checkpoint with that step
+(`--restart-from` with `--dt`, the example in 6.5) rather than from hour 0;
+`woof hex resume FOLDER` goes on with the run's own step after any other
+stop. `--stop-on-refusal` ends such a run as a short forecast. If a
+run refuses on *sources* (a pinned module
 or seam file whose digest moved) nothing was integrated at all; restore
 the pinned bytes rather than editing the pin.
 
 ## 6.8 Limited-area forecasting: `--lbc-dir`
 
-> **This section used to open by telling you the lane could not be opened
-> with a published engine. That was true of 2.5.7, and it is no longer the
-> current answer.** Walked 2026-08-27 from an installed 0.2.0 wheel against
-> gpuwm 2.5.7: the `rw_mpas_mesh` that `woof fetch-bridges` staged had no
-> `--cull-parent` (it dropped the flag silently and then asked for `--spec`),
-> and `rw_mpas_lbc` was in no published bundle and no published source.
->
-> The engine published 2.5.8, which this distribution now requires. Measured
-> 2026-08-28 against the published artefacts: `woof fetch-bridges` on a 2.5.8
-> install stages 26 of 26 artifacts against its packaged pins, `rw_mpas_lbc`
-> among them, and `woof hex cull` drove the **staged published**
-> `rw_mpas_mesh` through two real cuts of the 40,962-cell global parent, 338
-> and 606 cells, grid, static and initial condition each written, 0.9 s.
->
-> **What is still unmeasured:** a complete boundary set written by the
-> published `rw_mpas_lbc`, and a `--lbc-dir` forecast behind it. That binary
-> runs and refuses correctly by name on inputs that do not satisfy it, and
-> nothing here has yet driven it to a written boundary file. Every
-> limited-area number in this chapter was taken with a source-built engine and
-> none has been reproduced from the published bundle.
+Most regions need none of this section by hand: `woof hex regional --point LAT,LON` cuts the mesh, builds the start and
+the boundaries from the source, runs the forecast and draws the maps with the installed engine
+([the regional guide](../hex-point-hrrr.md)). What follows is the same work step by step, for a region cut from a hex
+run made earlier.
 
 The same door runs a **limited-area** case: a mesh cut out of a global
 parent and integrated behind lateral boundary conditions instead of around
@@ -474,10 +565,9 @@ of a global case in one command; `rw_mpas_lbc` builds the boundary files
 from the parent's own history frames; `--lbc-dir <directory>` hands them to
 the forecast. Everything else on the command line is unchanged.
 
-**The physics is the whole stack, not a dycore with one tracer**: WSM6 +
-Grell-Freitas + YSU + YSU-GWDO + revised-MO + NoahMP + cloud fraction +
-legacy RRTMG, the same set the global lane runs. Measured on a 10 GiB
-RTX 3080: six hours on an
+The physics is the suite the command names, `convection_permitting` when it names none. The numbers below were measured
+with WOOF-ArWen's `arwen_mpas_column` (WSM6, Grell-Freitas, YSU, Noah-MP, legacy RRTMG). On a 10 GiB
+card: six hours on an
 11,020-cell cull, **1,080 of 1,080 steps**, 13 history frames, median
 0.271 s/step, peak **6,224 MiB**, and 343 rendered products across seven
 frames.
@@ -536,8 +626,9 @@ hour 0. The state transplant took **0.83 s** and saved **273.8 s of card,
 43 %**, against a real baseline arm on the same card and the same cull
 geometry.
 
-**Its cost is named, and it is the first hour.** The initial-condition
-stream has no slot for cloud ice, snow or graupel, so a corridor started
+**The first hour of a delayed start is its weak one.** This is about a corridor started from the parent's state inside
+a cycle; a start from HRRR, RRFS or GFS brings the source's rain, snow and ice with it. The transplant carries no cloud
+ice, snow or graupel, so a corridor started
 inside an ice cloud starts without it: hour-0 reflectivity does not
 correlate with the baseline at all. One hour later WSM6 has re-formed the
 ice and r = 0.863; theta agrees to five decimals throughout. If your first
@@ -554,7 +645,9 @@ profile on the point mesh put that phase at a fifth of every step.
 
 `--pbl-cadence SECONDS` calls the stack once every `SECONDS / dt` steps and
 holds its tendency on the steps between: the engine's positive-`bldt`
-path, ARW's `stepbl`. Radiation keeps its own 600 s cadence either way.
+path, ARW's `stepbl`. Radiation keeps its own interval either way: by default 30
+minutes at 5 km and coarser, 10 to 15 minutes on finer meshes and hourly with
+`gfs_v17`; `--radiation-seconds` sets another.
 
 ```sh
 woof hex forecast --mesh <row> --grid ... --static ... --init ...   --start-time ... --hours 1 --out <dir> --pbl-cadence 60
@@ -587,7 +680,7 @@ answers the same question from the row alone.
 
 The measurement of record (the every-step arm against 30, 60 and 120 s on
 the point mesh, per-step cost and 1 h field differences) is in
-[`docs/hex-point-hrrr.md`](../hex-point-hrrr.md): every held cadence buys
+[the regional measurements of September 2026](../regional-measurements-2026-09.md): every held cadence buys
 the same five per cent per step and every one moves the one-hour forecast
 well past the 2.6.5 to 2.7.3 seam movement, so none qualified as the
 default and the weld stays.
@@ -596,7 +689,9 @@ default and the weld stays.
 ## 6.11 Forecast presets: `--preset reference` and `--preset fast`
 
 A preset is a row of `woof.hex.forecast_preset`, and the door turns it into
-the knobs above. Two rows ship:
+the knobs above. Presets belong to the WOOF-physics suites
+(`--physics-suite arwen_mpas_column`): the MPAS suites run other schemes and
+refuse `--preset fast` by name. Two rows ship:
 
 - `reference`, the default: the proven configuration (legacy RRTMG,
   Noah-MP, revised MO and YSU, the surface layer, Noah-MP and YSU called
@@ -606,7 +701,8 @@ the knobs above. Two rows ship:
   so no mesh is refused for a cadence its timestep does not divide).
 
 ```sh
-woof hex forecast --mesh <row> --grid ... --static ... --init ...   --start-time ... --hours 3 --out <dir> --preset fast
+woof hex forecast --mesh <row> --grid ... --static ... --init ...   --start-time ... --hours 3 --out <dir> \
+  --physics-suite arwen_mpas_column --preset fast
 ```
 
 An explicit `--pbl-cadence` wins over the row, and the run receipt says
@@ -623,5 +719,5 @@ scored the same on reflectivity and precipitation thresholds, and it
 forecast 10 m wind worse on all four cases and 2 m dewpoint and temperature
 worse on three. Use it when time matters more than the near-surface
 forecast. The measurement is in
-[`docs/hex-point-hrrr.md`](../hex-point-hrrr.md), the forecast presets
-section.
+[the regional measurements of September 2026](../regional-measurements-2026-09.md),
+the forecast presets section.

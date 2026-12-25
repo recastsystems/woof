@@ -253,6 +253,15 @@ class AdaptiveMeasurement:
                 and int(getattr(run, "max_step_increase_pct", 5))
                 <= int(self.max_step_increase_pct))
 
+    def as_measured(self, run) -> dict:
+        """The Courant targets and growth of ``run``, none faster than the
+        fastest pair measured."""
+        cfl, hcfl = (max(pair[i] for pair in self.targets) for i in (0, 1))
+        return {"target_cfl": min(float(getattr(run, "target_cfl", 1.2)), cfl),
+                "target_hcfl": min(float(getattr(run, "target_hcfl", 0.84)), hcfl),
+                "max_step_increase_pct": min(int(getattr(run, "max_step_increase_pct", 5)),
+                                             int(self.max_step_increase_pct))}
+
 
 @dataclass(frozen=True)
 class StableStepMap:
@@ -653,12 +662,17 @@ class CrestWind:
     when: str
     source: str
     height_m: float
+    #: The largest ``|u| + |v|`` at any height, read for a run with the longer step only (:func:`_under_the_jet`).
+    jet_m_s: float | None = None
 
     def receipt(self) -> dict:
-        return {"crest_height_m": float(self.crest_height_m),
-                "crest_level_wind_m_s": float(self.wind_m_s),
-                "when": self.when, "source": self.source,
-                "height_m": float(self.height_m)}
+        row = {"crest_height_m": float(self.crest_height_m),
+               "crest_level_wind_m_s": float(self.wind_m_s),
+               "when": self.when, "source": self.source,
+               "height_m": float(self.height_m)}
+        if self.jet_m_s is not None:
+            row["jet_u_plus_v_m_s"] = float(self.jet_m_s)
+        return row
 
 
 def crest_band(heights: np.ndarray, crest_height: float) -> np.ndarray:
@@ -777,6 +791,16 @@ class StartWinds:
                                        levels)
         return None if found is None else (found[0], found[1], "start")
 
+    def jet(self):
+        """The largest ``|u| + |v|`` on any level (m/s)."""
+        u, v = self.fields("u"), self.fields("v")
+        best = 0.0
+        for k in range(int(u.shape[0])):
+            uk, vk = np.abs(np.asarray(u[k])), np.abs(np.asarray(v[k]))
+            both = np.maximum(uk[:, :-1], uk[:, 1:]) + np.maximum(vk[:-1, :], vk[1:, :])
+            best = max(best, float(np.max(both, where=np.isfinite(both), initial=0.0)))
+        return best
+
 
 def _face_mass(mu, low):
     """Column mass on the faces of an x-side slab.
@@ -855,6 +879,20 @@ class BoundaryWinds:
                     best = (found[0], found[1], _boundary_when(at))
         return best
 
+    def jet(self):
+        """The largest ``|u| + |v|`` on any level of the slabs over the window (m/s)."""
+        return max((self._instant_jet(interval, offset) for interval, offset, _at in self.instants()
+                    if {"u", "v", "mu"} <= set(interval.fields)), default=0.0)
+
+    def _instant_jet(self, interval, offset):
+        self._refuse_another_grid(interval.fields)
+        best = 0.0
+        for side in ("west", "east", "south", "north"):
+            normal, along, _z, _jj, _ii = self._side_winds(interval.fields, side, offset)
+            both = np.abs(normal) + np.abs(along)
+            best = max(best, float(np.max(both, where=np.isfinite(both), initial=0.0)))
+        return best
+
     def _refuse_another_grid(self, fields):
         """Refuse boundary tables or map factors off the base state's grid.
 
@@ -924,6 +962,11 @@ class BoundaryWinds:
         uncoupled wind speed and mass-level heights on the slab's mass
         cells (``(nz, rows, cells)``) and each cell's domain row and
         column (``(rows, cells)``)."""
+        normal, along, heights, jj, ii = self._side_winds(fields, side, offset)
+        return np.hypot(normal, along), heights, jj, ii
+
+    def _side_winds(self, fields, side, offset):
+        """:meth:`_side_cells` with the wind across and along the side in place of its speed."""
         from woof.ingest.lateral_bc import evaluate_boundary_side
 
         geo = self.geometry
@@ -991,13 +1034,12 @@ class BoundaryWinds:
         # Mass cells with both of their faces in the slab: all but the one
         # next to the interior.
         cells = slice(0, w - 1) if low else slice(1, w)
-        speed = np.hypot(0.5 * (normal[..., :-1] + normal[..., 1:]),
-                         0.5 * (along[..., :-1, cells]
-                                + along[..., 1:, cells]))
+        normal = 0.5 * (normal[..., :-1] + normal[..., 1:])
+        along = 0.5 * (along[..., :-1, cells] + along[..., 1:, cells])
         # Domain indices of the cells: the slab's rows run along the side
         # (rows of the domain on west and east, its columns on south and
         # north), its cells inward from the domain's edge.
-        rows = np.arange(speed.shape[-2])
+        rows = np.arange(normal.shape[-2])
         span = int(mub.shape[-1])
         inward = (np.arange(0, w - 1) if low
                   else np.arange(span - w + 1, span))
@@ -1006,7 +1048,7 @@ class BoundaryWinds:
             jj, ii = along_idx, in_idx
         else:
             jj, ii = in_idx, along_idx
-        return speed, heights[..., cells], jj, ii
+        return normal, along, heights[..., cells], jj, ii
 
 
 @dataclass(frozen=True)
@@ -1033,6 +1075,11 @@ class MemoStartWinds(StartWinds):
         if key not in self.memo:
             self.memo[key] = StartWinds.strongest(self, crest_height)
         return self.memo[key]
+
+    def jet(self):
+        if "jet" not in self.memo:
+            self.memo["jet"] = StartWinds.jet(self)
+        return self.memo["jet"]
 
 
 _UNREAD = object()
@@ -1076,6 +1123,12 @@ class MemoBoundaryWinds(BoundaryWinds):
             if found is not None and (best is None or found[0] > best[0]):
                 best = (found[0], found[1], _boundary_when(at))
         return best
+
+    def _instant_jet(self, interval, offset):
+        key = ("jet", float(interval.start_seconds), float(interval.end_seconds), float(offset))
+        if key not in self.memo:
+            self.memo[key] = BoundaryWinds._instant_jet(self, interval, offset)
+        return self.memo[key]
 
 
 def _boundary_when(seconds: float) -> str:
@@ -1270,6 +1323,12 @@ class ClockAdaptation:
     #: step seen to stop on it).  :func:`_adaptive_cap`.
     cap_per_km: float | None = None
     cap_source: str = "map"
+    #: On the adaptive clock, the Courant targets and growth this ground
+    #: was measured with, where the domain's own are faster, hold it under
+    #: WRF's own bound, and the measured ones let it run a longer step
+    #: (:meth:`AdaptiveMeasurement.as_measured`); ``None`` where it keeps
+    #: its own.
+    targets: Mapping[str, float] | None = None
     adaptive_nest_lattice: bool = False
     #: The domain runs WRF's implicit-explicit vertical advection
     #: (``zadvect_implicit = 1``, :mod:`woof.core.ieva`).  Every entry of
@@ -1325,7 +1384,7 @@ class ClockAdaptation:
     def adapted(self) -> bool:
         return (self.division != 1
                 or self.time_step_sound != self.configured_sound
-                or self.ceiling is not None)
+                or self.ceiling is not None or self.targets is not None)
 
     @property
     def advice_differs(self) -> bool:
@@ -1411,10 +1470,10 @@ class ClockAdaptation:
             return (f"time step: {self.label}'s clock is pinned, so it runs "
                     f"{self._pinned_runs()}; {what}, and the measured "
                     f"terrain clock would have run {self._advice_runs()} "
-                    "(advice only, recorded in the receipt and not applied)")
+                    f"(advice only, recorded in the receipt and not applied){self._jet_part()}")
         return (f"time step: {self.label}'s clock is pinned and runs "
                 f"{self._pinned_runs()}; {what}, and the measured terrain "
-                "clock holds that clock")
+                f"clock holds that clock{self._jet_part()}")
 
     def _no_wind(self) -> str:
         why = self.wind_note or "none of its inputs gave one"
@@ -1505,6 +1564,8 @@ class ClockAdaptation:
         if self.ceiling is None or self.cap_per_km is None:
             return ""
         seconds = _seconds_float(self.cap_per_km * self.dx / 1000.0)
+        if self.cap_source == "jet":
+            return self._jet_part()
         if self.cap_source == "adaptive held":
             return (", and on the adaptive clock every cell read held a "
                     f"longest step of {seconds}, the longest tried there")
@@ -1512,6 +1573,12 @@ class ClockAdaptation:
             return (", and on the adaptive clock a longest step longer "
                     f"than {seconds} stopped on the ground read")
         return ""
+
+    def _jet_part(self) -> str:
+        if self.cap_source != "jet":
+            return ""
+        return (f", and the wind aloft, |u| + |v| up to {self.crest.jet_m_s:.0f} m/s, "
+                f"holds a longest step of {_seconds(self.ceiling)}")
 
     def _runs(self) -> str:
         parts = []
@@ -1527,6 +1594,9 @@ class ClockAdaptation:
         if self.ceiling is not None:
             parts.append(f"an adaptive step capped at "
                          f"{_seconds(self.ceiling)}")
+        if self.targets is not None:
+            parts.append(f"the Courant targets measured there, {self.targets['target_cfl']:g} "
+                         f"and {self.targets['target_hcfl']:g}")
         return f"{self.label} runs " + " and ".join(parts)
 
     def _implicit_part(self) -> str:
@@ -1613,6 +1683,8 @@ class ClockAdaptation:
         if self.ceiling is not None:
             row["max_time_step_s"] = _rational(self.ceiling)
             row["max_time_step_from"] = self.cap_source
+        if self.targets is not None:
+            row["courant_targets"] = dict(self.targets)
         if self.adaptive and self.time_step_sound != self.configured_sound:
             row["min_time_step_sound"] = int(self.time_step_sound)
         if self.pinned:
@@ -1744,7 +1816,8 @@ def derive_clock(grid_id: int, run, dt: Fraction, slope: float,
     1, no ceiling, ``time_step_sound`` as configured.  The receipt row
     then says ``clock = "pinned"`` and what the measured rule would have
     done, so a pinned run never hides the map's verdict; it declines to
-    apply it.
+    apply it.  The one exception is the longer step ``woof domain`` writes
+    (:func:`_pinned_long_step`).
     """
 
     mode = str(getattr(run, "terrain_clock", "measured"))
@@ -1765,11 +1838,65 @@ def derive_clock(grid_id: int, run, dt: Fraction, slope: float,
             "no face reading was made for this domain"))
     if mode != "pinned":
         return measured
+    from woof.core.adaptive_clock import carries_storm_scale_step
+
+    if measured.adaptive and carries_storm_scale_step(run):
+        return _pinned_long_step(measured, run)
     return replace(
         measured, division=1, time_step_sound=measured.configured_sound,
-        ceiling=None, pinned=True,
+        ceiling=None, targets=None, pinned=True,
         advice=(int(measured.division), int(measured.time_step_sound),
                 measured.ceiling))
+
+
+def _pinned_long_step(measured: ClockAdaptation, run) -> ClockAdaptation:
+    """A pinned grid with the longer step of ``woof domain``: what the map holds, and never under WRF's own bound.
+
+    NOAA's settings for an HRRR start pin the clock, for WRF's 8 s per km.  The breakage at each end (24 Dec 2026, 3 km):
+    with the pin and 36 s a forecast over Washington's Cascades (slope 0.42, 45 m/s) went unstable within the hour, and
+    at 24 s it ran clean; under the measured clock 15 March 2025 (slope 0.16, 48 m/s) was held to 15 s, 1,440 steps in 6 h
+    where the same start took 914 at 24 s, as clean.
+    """
+    from woof.core.adaptive_clock import wrf_default_clamps
+
+    bound = Fraction(wrf_default_clamps(run.dx, run.dy)[1])
+    held = (measured.crest is not None and not measured.unheld and not measured.adaptive_unheld
+            and measured.division == 1 and (measured.ceiling is None or Fraction(measured.ceiling) >= bound))
+    advice = (int(measured.division), int(measured.time_step_sound), measured.ceiling)
+    if held:
+        ceiling, advice = measured.ceiling, (1, measured.configured_sound, None)
+        chosen = replace(measured, pinned=True, advice=advice)
+    else:
+        ceiling = bound
+        chosen = replace(measured, division=1, time_step_sound=measured.configured_sound, ceiling=bound,
+                         cap_per_km=float(bound) / (measured.dx / 1000.0), cap_source="wrf bound", targets=None,
+                         pinned=True, advice=advice)
+    if ceiling is None or measured.adaptive_span is None:
+        return chosen
+    start, low, _high = measured.adaptive_span
+    return replace(chosen, adaptive_span=(start, low, Fraction(ceiling)))
+
+
+#: ``(|u| + |v|) dt / dx`` the longer step keeps to.  Fifth-order advection under the three-stage step is stable to 1.42,
+#: and the controller's Courant number reads ``u`` and ``v`` each by itself.  3 km over the Appalachians, 13 Jan 2024,
+#: ``|u| + |v|`` 125 m/s at the start and 129 later: 24 and 30 s clean, 33 and 36 s noise at jet level within the hour.
+_JET_COURANT = 1.25
+
+
+def _under_the_jet(adaptation: ClockAdaptation, run) -> ClockAdaptation:
+    """``adaptation`` with the longer step of ``woof domain`` no longer than the wind aloft holds."""
+    from woof.core.adaptive_clock import carries_storm_scale_step
+
+    jet = None if adaptation.crest is None else adaptation.crest.jet_m_s
+    if not jet or adaptation.adaptive_span is None or not carries_storm_scale_step(run):
+        return adaptation
+    start, low, high = adaptation.adaptive_span
+    longest = Fraction(high if adaptation.ceiling is None else min(high, adaptation.ceiling))
+    held = Fraction(math.floor(_JET_COURANT * adaptation.dx / jet * 100.0), 100)
+    if held >= longest:
+        return adaptation
+    return replace(adaptation, ceiling=held, cap_per_km=float(held) / (adaptation.dx / 1000.0), cap_source="jet",
+                   adaptive_span=(start, low, held))
 
 
 def _derive_measured(grid_id: int, run, dt: Fraction, slope: float,
@@ -1836,13 +1963,13 @@ def _derive_measured(grid_id: int, run, dt: Fraction, slope: float,
 
     own = reading_for(configured_sound)
     if _holds(own, configured_per_km) and not own.beyond:
-        ceiling, cap, source = (_adaptive_ceiling(own, _held_step(own), run,
-                                                  table, dx, upper)
-                                if adaptive else (None, None, "map"))
+        ceiling, cap, source, targets = (
+            _adaptive_ceiling(own, _held_step(own), run, table, dx, upper)
+            if adaptive else (None, None, "map", None))
         return ClockAdaptation(division=1, time_step_sound=configured_sound,
                                held_per_km=own.per_km, reading=own,
                                ceiling=ceiling, cap_per_km=cap,
-                               cap_source=source, **base)
+                               cap_source=source, targets=targets, **base)
     # The configured clock already returned if it holds. Reading an unused
     # alternative here would sort every terrain face a second time at startup.
     # Keep every candidate when choosing a replacement clock.
@@ -1871,17 +1998,19 @@ def _derive_measured(grid_id: int, run, dt: Fraction, slope: float,
         held = limit = reading.most_stable_per_km
         division = (1 if held is None else
                     max(1, math.ceil(float(dt) / km / held - 1e-9)))
-    ceiling, cap, source = (_adaptive_ceiling(reading, limit, run, table,
-                                              dx, upper)
-                            if adaptive else (None, None, "map"))
+    ceiling, cap, source, targets = (
+        _adaptive_ceiling(reading, limit, run, table, dx, upper)
+        if adaptive else (None, None, "map", None))
     return ClockAdaptation(division=int(division), time_step_sound=int(count),
                            held_per_km=held, reading=reading,
                            ceiling=ceiling, limit_per_km=limit,
-                           cap_per_km=cap, cap_source=source, **base)
+                           cap_per_km=cap, cap_source=source,
+                           targets=targets, **base)
 
 
 def _adaptive_cap(reading: MapReading, limit: float | None, run,
-                  table: StableStepMap) -> tuple[float | None, str]:
+                  table: StableStepMap, *, as_measured: bool = False
+                  ) -> tuple[float | None, str]:
     """The limit, s/km, on the adaptive clock's longest step, and what
     gives it: ``"map"`` (the fixed-step reading's ``limit``, ``None`` for
     none), ``"adaptive held"`` or ``"adaptive stop"``.
@@ -1910,7 +2039,7 @@ def _adaptive_cap(reading: MapReading, limit: float | None, run,
     # crest at 45 s, uncapped and reported as configured, from a 0.47 row.
     if (limit is not None and not reading.beyond
             and reading.adaptive_held_everything_tried
-            and measured.covers(run)
+            and (as_measured or measured.covers(run))
             and reading.adaptive_per_km > limit * (1.0 + 1e-9)):
         cap, source = reading.adaptive_per_km, "adaptive held"
     stopped = reading.adaptive_stopped_per_km
@@ -1922,12 +2051,30 @@ def _adaptive_cap(reading: MapReading, limit: float | None, run,
 
 def _adaptive_ceiling(reading: MapReading, limit: float | None, run,
                       table: StableStepMap, dx: float, upper: Fraction
-                      ) -> tuple[Fraction | None, float | None, str]:
+                      ) -> tuple[Fraction | None, float | None, str,
+                                 dict | None]:
     """The ``max_time_step`` written for an adaptive domain, the limit it
-    comes from (s/km) and that limit's source (:func:`_adaptive_cap`)."""
+    comes from (s/km), that limit's source (:func:`_adaptive_cap`), and
+    the Courant targets it takes with it.
+
+    A clock with faster targets than any measured (the storm-scale step's
+    2.5 and 1.1, :func:`woof.core.adaptive_clock.with_storm_scale_step`)
+    reads the fixed steps' limit: 33 s at 3 km on gentle ground, but 15 s
+    under a 30 m/s wind over the Rockies, where the measured clock held
+    45 s.  Where that limit is under WRF's own bound (8 s per km) and the
+    measured targets allow a longer step the domain runs them, so no
+    ground runs a shorter step for having been given the longer clock."""
+    from woof.core.adaptive_clock import wrf_default_clamps
+
     cap, source = _adaptive_cap(reading, limit, run, table)
     if cap is None:
-        return None, None, source
+        return None, None, source, None
+    targets = None
+    if (table.adaptive is not None and not table.adaptive.covers(run)
+            and cap * dx / 1000.0 < wrf_default_clamps(dx, dx)[1] - 1e-9):
+        held, held_source = _adaptive_cap(reading, limit, run, table, as_measured=True)
+        if held > cap * (1.0 + 1e-9):
+            cap, source, targets = held, held_source, table.adaptive.as_measured(run)
     # A cell read saw a longer step stop (or, past the strongest wind the
     # map holds a step at, every step): that limit caps the adaptive
     # clock.  On its hundredth-of-a-second lattice, rounded down so the
@@ -1939,7 +2086,7 @@ def _adaptive_ceiling(reading: MapReading, limit: float | None, run,
     ceiling = Fraction(math.floor(cap * dx / 1000.0 * 100.0 + 1e-9), 100)
     if upper <= ceiling:
         ceiling = None
-    return ceiling, cap, source
+    return ceiling, cap, source, targets
 
 
 def _adaptive_upper(run):
@@ -1983,7 +2130,8 @@ def _divisions(exp, wanted: Mapping[int, int]) -> dict[int, tuple[int, int]]:
 
 def retime_experiment(exp, divisions: Mapping[int, int],
                       sound: Mapping[int, int],
-                      ceilings: Mapping[int, Fraction] | None = None):
+                      ceilings: Mapping[int, Fraction] | None = None,
+                      targets: Mapping[int, Mapping] | None = None):
     """The experiment with each domain's step divided and count raised.
 
     Returns ``(experiment, {grid_id: (division, ratio)})``.  The root's
@@ -2029,7 +2177,7 @@ def retime_experiment(exp, divisions: Mapping[int, int],
                 dt32 = np.float32(run.dt)
             else:
                 dt32 = by_id[parent_id] / np.float32(ratio)
-        run_fields = {}
+        run_fields = dict((targets or {}).get(gid) or {})
         if float(dt32) != float(run.dt):
             run_fields["dt"] = float(dt32)
         counted = adapted_run(run, int(sound.get(gid, 0)))
@@ -2080,7 +2228,8 @@ def adapt_experiment_clock(
         caution: Callable[[str], None] | None = None,
         table: StableStepMap | None = None,
         local: Mapping[int, object] | None = None,
-        unread: Mapping[int, str] | None = None):
+        unread: Mapping[int, str] | None = None,
+        record: Callable[[str], None] | None = None):
     """Return ``(experiment, adaptations)`` with each read domain's clock.
 
     ``slopes`` maps ``grid_id`` to the steepest slope the substep rule read
@@ -2090,6 +2239,8 @@ def adapt_experiment_clock(
     and, changed or not, for one over ground the map holds no step for or
     where the adaptive clock held no longest step tried, and for one whose
     inputs gave no crest-level wind (``unread`` maps ``grid_id`` to why).
+    ``record`` takes the line of a pinned domain whose clock the map holds
+    too, which asks nothing of the reader; without it ``announce`` does.
     """
 
     adaptations = []
@@ -2105,6 +2256,7 @@ def adapt_experiment_clock(
         adaptation = derive_clock(
             gid, dc.run, dt, float(slopes[gid]), wind, table=table,
             local=(local or {}).get(gid))
+        adaptation = _under_the_jet(adaptation, dc.run)
         if wind is None and gid in (unread or {}):
             adaptation = replace(adaptation, wind_note=str(unread[gid]))
         adaptations.append(adaptation)
@@ -2114,7 +2266,8 @@ def adapt_experiment_clock(
         adapted, plan = retime_experiment(
             exp, {a.grid_id: a.division for a in changed},
             {a.grid_id: a.time_step_sound for a in changed},
-            {a.grid_id: a.ceiling for a in changed if a.ceiling is not None})
+            {a.grid_id: a.ceiling for a in changed if a.ceiling is not None},
+            {a.grid_id: a.targets for a in changed if a.targets is not None})
         final = []
         for adaptation in adaptations:
             division, _ratio = plan[adaptation.grid_id]
@@ -2139,7 +2292,10 @@ def adapt_experiment_clock(
             # it says what it runs and what the map would have done, and
             # it says so as a caution where that differs, because the
             # map's verdict is a stop seen on measured ground.
-            say = caution if adaptation.advice_differs else announce
+            # One the map agrees with asks nothing of anyone: it goes to
+            # ``record``, the run's log.
+            say = (caution if adaptation.advice_differs else
+                   announce if record is None else record)
             if say is not None:
                 say(adaptation.pinned_sentence())
             continue
@@ -2183,10 +2339,10 @@ def adapt_experiment_clock_to_terrain(exp, slopes, winds, *, local=None,
                                       unread=None):
     """:func:`adapt_experiment_clock` in the run's own voice."""
 
-    from woof.explain import warn
+    from woof.explain import tell, warn
 
     return adapt_experiment_clock(
-        exp, slopes, winds, local=local, unread=unread,
+        exp, slopes, winds, local=local, unread=unread, record=tell,
         announce=lambda sentence: warn(sentence, _WHY),
         caution=lambda sentence: warn(sentence, _WHY))
 
@@ -2254,6 +2410,8 @@ def tree_crest_winds(exp, crests: Mapping[int, float],
     nest's own crest height.
     """
 
+    from woof.core.adaptive_clock import carries_storm_scale_step
+
     by_id = {int(dc.grid_id): dc for dc in exp.domains}
     winds = {}
     for dc in exp.domains:
@@ -2268,6 +2426,9 @@ def tree_crest_winds(exp, crests: Mapping[int, float],
         sources.extend(root_boundary_sources)
         wind = strongest_crest_wind(f"d{gid:02d}", crests[gid], sources)
         if wind is not None:
+            if carries_storm_scale_step(dc.run):
+                jets = [source.jet() for source in sources]
+                wind = replace(wind, jet_m_s=max((jet for jet in jets if jet is not None), default=None))
             winds[gid] = wind
     return winds
 
@@ -2543,6 +2704,12 @@ class SnapshotWinds:
             if best is None or found[0] > best[0]:
                 best = (found[0], found[1], when)
         return best
+
+    def jet(self):
+        """The largest ``|u| + |v|`` the forcing's wind may have on the model grid (m/s): it is not turned to that
+        grid here, so its strongest wind is taken to lie across it."""
+        found = self.strongest(math.inf)
+        return None if found is None else math.sqrt(2.0) * found[0]
 
 
 def _brackets(axis, values, *, wrap: bool):

@@ -164,6 +164,9 @@ def generate():
                     and out[-1].rsplit('\n',1)[-1].split(':;')[-1].startswith('return ')):
                 out.append('// WRF:'+str(n));continue
             out.append('// WRF:'+str(n)+'\n'+label+value)
+            if r['name'] in ('tpmix2','tpmix2dd') and value.startswith(('iptb =','ithtb =')):
+                # Air beyond the KF table goes on along its last cell (deng_support.cuh).
+                out.append('DENG_LAST_CELL(iptb,qq,tp,kfnp-1)' if value.startswith('iptb') else 'DENG_LAST_CELL(ithtb,pp,tth,kfnt-1)')
         out.append('}')
     return '\n'.join(out+['};'])+'\n'
 

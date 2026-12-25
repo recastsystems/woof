@@ -1,11 +1,11 @@
 """Locate the built Rust bridge executables outside a source checkout.
 
-A platform wheel SHIPS the compiled Rust: the fail-closed GRIB decoders
-and the CPU preprocessing library are built from the vendored
+``pip install recast-woof`` brings the compiled Rust: the fail-closed GRIB
+decoders and the CPU preprocessing library are built from the vendored
 ``tools/grib1_bridge`` workspace (``cargo build --release --locked
---offline``) and staged into :func:`packaged_bridge_dir` before the
-wheel is built, so ``pip install recast-woof`` lands a complete install on
-every platform a bundle exists for.  This module is the single
+--offline``) and shipped in the ``recast-woof-rda`` distribution, which
+``woof`` pins ``==``, so the install is complete on every platform a
+bundle exists for.  This module is the single
 resolution mechanism shared by ingest (:func:`woof.ingest.grib
 .build_rust_bridge`), ``woof doctor``, and documentation:
 
@@ -15,12 +15,12 @@ resolution mechanism shared by ingest (:func:`woof.ingest.grib
    build tree (the developer path -- ingest may also *build* there);
 3. ``<root>/libexec/bridges`` beside the package (the sealed runtime
    archive layout);
-4. :func:`packaged_bridge_dir` -- ``woof/libexec/bridges`` INSIDE the
-   installed package, which is what a platform wheel carries.  It sits
-   below the checkout rungs so a developer's own build still wins, and
-   above ``~/.woof/bridges`` because bytes shipped with this version
-   are version-matched by construction while a fetched bundle is only
-   as fresh as the last ``woof fetch-bridges``;
+4. :func:`packaged_bridge_dir` -- the installed ``recast-woof-rda`` package
+   (:mod:`woof.native_package`), read only at the version ``woof``
+   pins.  It sits below the checkout rungs so a developer's own build
+   still wins, and above ``~/.woof/bridges`` because bytes shipped with
+   this version are version-matched by construction while a fetched
+   bundle is only as fresh as the last ``woof fetch-bridges``;
 5. the user-level default directory :func:`default_bridge_dir`
    (``~/.woof/bridges/<release>-<bundle digest>`` for a pinned
    install, the flat ``~/.woof/bridges`` otherwise), which ``woof
@@ -31,8 +31,8 @@ resolution mechanism shared by ingest (:func:`woof.ingest.grib
    (:func:`legacy_bridge_candidates`), read when its bytes are this
    release's pin and never written.
 
-The ``py3-none-any`` fallback wheel -- the one pip resolves on a
-platform with no published bundle -- carries no rung 4, and every
+On a platform with no published bundle pip resolves the ``recast-woof-rda``
+wheel that holds no program, so there is no rung 4, and every
 consumer of a missing artifact must refuse BY NAME with
 :func:`artifact_remedy` rather than degrade into a Python
 reimplementation of the decoder.
@@ -248,7 +248,7 @@ BRIDGE_ABI_MARKERS = {
     # mapped_engine::ABI_CONTRACT; tests bind all three.
     "gpuwm_mapped_engine": (
         b"gpuwm-mapped-engine-abi frameset=gpuwm-mapped-frameset-v1 "
-        b"height-interfaces=1 window-fields=omega bound-clocks=window-start "
+        b"height-interfaces=1 window-fields=omega,companion bound-clocks=window-start,earlier-analysis "
         b"grib2-drt=0,2,3,4,40,41,42,50,51,61,200,40000,40010"),
     # The static-field builder cdylib (tools/rustwx/crates/static-fields),
     # the default engine for the WPS-geogrid-equivalent statics from the
@@ -877,8 +877,16 @@ def install_aware_build_hint(one_liner: str,
 
     if sources_present(crate_relative):
         return one_liner
-    return _bundle_first("\n".join(build_from_clone_hint(crate_relative)),
-                         artifact)
+    block = _bundle_first("\n".join(build_from_clone_hint(crate_relative)),
+                          artifact)
+    if artifact is not None:
+        from woof import native_package
+
+        cause = native_package.stage_cause(artifact)
+        if cause:
+            return (f"  # {cause}\n  {native_package.stage_command(artifact)}\n"
+                    "  # Or, instead of that line:\n" + _as_comments(block))
+    return block
 
 
 def install_aware_one_line_hint(one_liner: str,
@@ -900,6 +908,12 @@ def install_aware_one_line_hint(one_liner: str,
 
     if sources_present(crate_relative):
         return one_liner
+    if artifact is not None:
+        from woof import native_package
+
+        cause = native_package.stage_cause(artifact)
+        if cause:
+            return f"run `{native_package.stage_command(artifact)}`: {cause[:-1]}"
     if _offer_for(artifact) is not None:
         return ("run `woof fetch-bridges`, which stages this platform's "
                 "prebuilt artifacts under the SHA-256 pins packaged with "
@@ -1174,15 +1188,6 @@ def legacy_bridge_candidates(filename: str) -> tuple[Path, ...]:
     except (OSError, ValueError):
         return ()
     return (root / filename,)
-
-
-#: Directory INSIDE the package that a platform wheel stages its
-#: prebuilt Rust artifacts into.  Named once here because six separate
-#: resolution ladders consume it (this module, :mod:`woof.rustwx`,
-#: :mod:`woof.rustwx_fetch`, :mod:`woof.obs.nexrad`,
-#: :mod:`woof.obs.frontdoor` and :mod:`woof.obs.dealias_region`) and a
-#: seventh copy of the string is how a rung goes missing on one door.
-PACKAGED_BRIDGE_SUBDIR = ("libexec", "bridges")
 
 
 def ensure_executable(path: Path) -> Path:
@@ -1505,7 +1510,9 @@ def accept_resolved(path: Path, *, executable: bool = True) -> Path:
 #: workspace holds far more than this (vendored crates, map assets, the
 #: target directory); a vendored crate only changes when ``Cargo.lock``
 #: does, and the lock IS scanned, so the walk stays at a few hundred
-#: files instead of tens of thousands.
+#: files instead of tens of thousands.  A vendored crate this project
+#: edits is a ``[patch]`` path crate of its workspace, and those are
+#: followed (:func:`_path_dependency_roots`).
 _BUILD_INPUT_SUFFIXES = (".rs", ".toml", ".lock", ".c", ".h", ".cc",
                          ".cpp", ".cu", ".cuh")
 
@@ -1614,10 +1621,23 @@ def _path_dependency_roots(crate: Path, workspace: Path) -> list[Path]:
     never the shipped one: rw-netcdf's own suite writes its classic
     fixtures with ``netcdf-writer``, and a change there would otherwise
     condemn a reader that does not contain a byte of it.
+
+    A dependency the workspace's ``[patch]`` tables replace with a local
+    crate is followed there: ``wrf-core`` is named by its git revision in
+    every manifest and compiled from ``vendor/crates-io/wrf-core``.  Some
+    are reached only through a vendored git crate (``wx-math`` through
+    ``ecape-rs``), so those are walked too; they are not counted
+    themselves, because Cargo never compiles their edits.
     """
 
-    shared = _manifest(workspace / "Cargo.toml").get(
-        "workspace", {}).get("dependencies", {})
+    manifest = _manifest(workspace / "Cargo.toml")
+    shared = manifest.get("workspace", {}).get("dependencies", {})
+    patched = {name: spec["path"]
+               for table in manifest.get("patch", {}).values()
+               for name, spec in table.items()
+               if isinstance(spec, dict) and isinstance(spec.get("path"), str)}
+    vendored = Path(os.path.normpath(workspace / "vendor" / "crates-io"))
+    local_crates = {Path(os.path.normpath(workspace / path)) for path in patched.values()}
     roots: list[Path] = []
     pending = [crate]
     seen: set[Path] = set()
@@ -1630,7 +1650,8 @@ def _path_dependency_roots(crate: Path, workspace: Path) -> list[Path]:
         if key in seen or not (current / "Cargo.toml").is_file():
             continue
         seen.add(key)
-        roots.append(current)
+        if vendored not in current.parents or current in local_crates:
+            roots.append(current)
         manifest = _manifest(current / "Cargo.toml")
         sections = [manifest.get(name, {}) for name in (
             "dependencies", "build-dependencies")]
@@ -1641,15 +1662,19 @@ def _path_dependency_roots(crate: Path, workspace: Path) -> list[Path]:
             if not isinstance(section, dict):
                 continue
             for name, spec in section.items():
-                if not isinstance(spec, dict):
-                    continue
-                if spec.get("workspace") is True:
+                if isinstance(spec, dict) and spec.get("workspace") is True:
                     spec = shared.get(name, {})
-                relative = spec.get("path") if isinstance(spec, dict) else None
-                if isinstance(relative, str):
+                named = spec if isinstance(spec, dict) else {}
+                relative = named.get("path")
+                local = patched.get(named.get("package", name))
+                if relative is None and local is not None:
+                    pending.append(Path(os.path.normpath(workspace / local)))
+                elif isinstance(relative, str):
                     # Resolved, so a nested path dependency is named by
                     # where it is rather than by the walk that found it.
                     pending.append(Path(os.path.normpath(current / relative)))
+                elif "git" in named:
+                    pending.append(vendored / named.get("package", name))
     return roots
 
 
@@ -1996,17 +2021,22 @@ def require_current_checkout_build(path: Path) -> Path:
 
 
 def packaged_bridge_dir() -> Path:
-    """The wheel-bundled bridge directory inside this installation.
+    """The prebuilt programs that came with this installation.
 
-    ``<site-packages>/woof/libexec/bridges`` for an installed wheel and
-    ``<checkout>/woof/libexec/bridges`` in a source tree, where
-    ``tools/stage_wheel_bridges.py`` puts the built artifacts before a
-    platform wheel is built.  Distinct from ``<root>/libexec/bridges``,
-    which is BESIDE the package (the sealed-runtime archive layout) and
-    therefore cannot be package data.
+    ``<site-packages>/recast_woof_native/bridges`` of the installed
+    ``recast-woof-rda`` at the version ``woof`` pins, and
+    ``<checkout>/recast-woof-rda/recast_woof_native/bridges`` in a source tree that
+    staged its build there (``tools/stage_wheel_bridges.py``).  When the
+    package is missing or of another version this is a path that does not
+    exist, so no door loads from it.  Through 3.0.19 the directory was
+    ``woof/libexec/bridges`` inside the engine wheel, which is no longer
+    read.  Distinct from ``<root>/libexec/bridges`` beside the package,
+    the sealed-runtime archive layout.
     """
 
-    return Path(__file__).resolve().parent.joinpath(*PACKAGED_BRIDGE_SUBDIR)
+    from woof import native_package
+
+    return native_package.bridge_dir()
 
 
 def _package_parent() -> Path:
@@ -2446,8 +2476,9 @@ _REQUIRED_EXPORTS = {
 
 def _bridge_refusal(name: str, path: Path, reason: str) -> StaleBridgeError:
     override = _artifact_env_var(name)
-    remedy = ("Reinstall the matching woof platform wheel or replace this "
-              "file with the matching build.")
+    from woof import native_package
+    remedy = (f"Reinstall it ({native_package.install_command(reinstall=True)}) "
+              "or replace this file with the matching build.")
     if override and os.environ.get(override):
         remedy = f"Unset {override} or point it at the matching build."
     return StaleBridgeError(f"Native bridge {name} at {path} {reason}. {remedy}")
@@ -2563,7 +2594,7 @@ def check_startup_bridges() -> None:
 
 
 def fetched_on_demand(artifact: str | None) -> bool:
-    """Is ``artifact`` one the platform wheel leaves to the bundle?
+    """Is ``artifact`` one the recast-woof-rda wheel leaves to the bundle?
 
     True for :func:`woof.bridge_assets.on_demand_artifacts`: pinned in the
     release bundle and not carried in the wheel, so on a fresh pip install
@@ -2654,7 +2685,7 @@ def _fetch_on_demand_locked(artifact: str) -> bool:
     # "warning: rw_soundings is fetched on demand ..."), which read as
     # something wrong with a run that was doing what it should.  A failure
     # is still said, by the door's own refusal (on_demand_failure).
-    print(f"note: staging {artifact} on first use: the platform wheel does "
+    print(f"note: staging {artifact} on first use: recast-woof-rda does "
           f"not carry it, so its pinned copy is fetched from this release's "
           f"bundle into {destination}", file=sys.stderr, flush=True)
     bundle = None
@@ -2716,7 +2747,10 @@ def artifact_remedy(*, env_var: str, filename: str, subject: str,
 
     crate = _package_parent() / Path(crate_relative)
     built = crate / "target" / "release" / filename
-    if crate.is_dir():
+    # The crate's sources and not its folder: the wheel ships data files under
+    # tools/arwen-tui, and a pip user without the terminal was sent to a
+    # ``cargo build`` in that folder.
+    if sources_present(crate_relative):
         # The build line must name the crate this remedy is ABOUT.  The
         # fallback used to be CARGO_BUILD_HINT, which is frozen to
         # CRATE_RELATIVE (tools/grib1_bridge): every caller that passed
@@ -2747,11 +2781,24 @@ def artifact_remedy(*, env_var: str, filename: str, subject: str,
         f"  # OR, instead of copying, point woof at the build in place:\n"
         f"  #   {env_var}={clone_built}\n"
         f"  #   (relative to the directory you ran git clone in)")
+    from woof import native_package
+
     offer = _offer_for(artifact)
+    package = native_package.remedy(filename, artifact)
+    if package is not None:
+        # The programs came with ``pip install recast-woof`` and this install lost
+        # them: one pip line, and no build.
+        return (
+            f"{package}\n"
+            + ("  # Or stage this release's prebuilt bundle instead:\n"
+               + _as_comments("\n".join(offer)) + "\n" if offer else "")
+            + "  # Or build it from source.  Uncomment these to take it:\n"
+            + _as_comments(source_route))
     if offer is None:
         return (
             "# this install carries no Rust sources -- the wheel ships "
             "none --\n"
+            f"# and no prebuilt programs are published for this system,\n"
             f"# so {subject} must be built from a clone.  About two "
             "minutes, once:\n"
             f"{source_route}")
@@ -2759,7 +2806,7 @@ def artifact_remedy(*, env_var: str, filename: str, subject: str,
         # The expected state of a fresh pip install, so it is said as one:
         # nothing is broken, and the one-file download is the whole remedy.
         return (
-            f"# {subject} is fetched on demand: the platform wheel does not\n"
+            f"# {subject} is fetched on demand: recast-woof-rda does not\n"
             "# carry it, and this one command stages it from this release's\n"
             "# prebuilt bundle, verified against the packaged pins:\n"
             f"  woof fetch-bridges --partial --artifact {artifact}\n"

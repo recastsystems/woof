@@ -511,6 +511,10 @@ def _rk3_graph_eligible(state, cfg, acoustic: bool, mass_flux_observer, mass_flu
         return False
     if getattr(cfg, "zadvect_implicit", 0):
         return False
+    if {int(getattr(cfg, name, 1)) for name in ("moist_adv_opt", "scalar_adv_opt", "tracer_adv_opt")} - {0, 1}:
+        # The graph's pointer kernels carry the unlimited and the positive-definite last stage, not the
+        # monotonic one (2) nor WRF's WENO fluxes (3, 4, which also move theta).
+        return False
     if cfg.rk_ord != 3 or not state.has_msf:
         return False
     if cfg.open_x or cfg.open_y:
@@ -609,6 +613,13 @@ def _lbc_step_info(state, cfg):
         dtbc_val = np.float32(resident.clock.dtbc_launch_fp32)
         dtbc_start = dtbc_val
         dtbc_end = dtbc_val
+
+    from woof.ingest import lateral_outflow
+    if lateral_outflow.active(state, cfg):
+        # The outflow rule reads the step's start state: its tables are
+        # evaluated here, before the graph, which then reads them at rest.
+        dev_iv = lateral_outflow.serve_step(state, cfg)
+        dtbc_start = dtbc_end = np.float32(0.0)
 
     lbc_dt = lbc_mod.lateral_boundary_clock_dt(cfg)
     width = int(dev_iv.fields["u"].west.value.shape[-1])
@@ -1349,13 +1360,13 @@ def _do_install_hooks() -> None:
     def dtptr_launch_pd_fluxes(q, q0, ru, rv, rw, mut, coord, dx, dy, dt,
                                fxl, fxc, fyl, fyc, fzl, fzc,
                                msft=None, has_msf=None,
-                               open_x=False, open_y=False, vorder=3, horder=5):
-        if not _CTX.active:
+                               open_x=False, open_y=False, vorder=3, horder=5, weno=False):
+        if not _CTX.active:         # a recorded stage never asks for weno (_rk3_graph_eligible)
             return orig_pd_fluxes(
                 q, q0, ru, rv, rw, mut, coord, dx, dy, dt,
                 fxl, fxc, fyl, fyc, fzl, fzc,
                 msft=msft, has_msf=has_msf, open_x=open_x, open_y=open_y,
-                vorder=vorder, horder=horder,
+                vorder=vorder, horder=horder, weno=weno,
             )
         nz, ny, nx = q.shape
         if has_msf is None:
@@ -1446,12 +1457,12 @@ def _do_install_hooks() -> None:
         kern(*args)
 
     def dtptr_fast_pd_stage(state, cfg, name, q, q0_eff, ru, rv, ww, mu0, mu, dt_eff, bufs, *,
-                            implicit, boundary_x, boundary_y, boundary_forced):
+                            implicit, boundary_x, boundary_y, boundary_forced, weno=False):
         if not _CTX.active:
             return orig_fast_pd(
                 state, cfg, name, q, q0_eff, ru, rv, ww, mu0, mu, dt_eff, bufs,
                 implicit=implicit, boundary_x=boundary_x, boundary_y=boundary_y,
-                boundary_forced=boundary_forced,
+                boundary_forced=boundary_forced, weno=weno,
             )
         nz, ny, nx = q.shape
         if (implicit is not None or (name == "qv" and cfg.cu_physics == 16)

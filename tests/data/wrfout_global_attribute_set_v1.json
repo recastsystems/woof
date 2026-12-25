@@ -3,7 +3,7 @@
  "schema": "gpuwm.wrfout-global-attribute-set/v1",
  "producer": "gpuwm.runtime._global_wrf_attrs + gpuwm.io.wrfout.WrfoutWriter",
  "attribute_count": 63,
- "attribute_count_with_initial_condition": 71,
+ "attribute_count_with_initial_condition": 72,
  "global_attributes": [
   "BL_PBL_PHYSICS",
   "BOTTOM-TOP_GRID_DIMENSION",
@@ -92,6 +92,7 @@
   "GPUWM_INITIAL_CONDITION_SOURCE",
   "GPUWM_INITIAL_CONDITION_STATEMENT",
   "GPUWM_INITIAL_FORECAST_LEAD_HOURS",
+  "GPUWM_START_MODEL",
   "GPUWM_VERSION",
   "GPUWM_WRITE_COMPLETE",
   "GRIDTYPE",

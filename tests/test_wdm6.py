@@ -502,7 +502,12 @@ def test_a_mixed_nest_edge_touching_wdm6_seeds_wdm6_and_not_thompson():
             # WDM6's own triple, out of WDM6's own table.
             assert rows["nn"]["seeded_value"] == 1.0e8
             assert rows["nc"]["seeded_value"] == 0.0
-            assert rows["nr"]["seeded_value"] == 0.0
+            # Rain takes its number from the parent or from its mass: at zero
+            # WDM6 runs it as 0.06 mm drops.  Exact mode keeps the zero.
+            assert "seeded_value" not in rows.get("nr", {})
+            exact = replace(contract, carry_numbers=False)
+            assert [row["seeded_value"] for row in exact.species_actions()
+                    if row["target_field"] == "nr"] == [0.0]
             assert "wdm6" in rows["nn"]["reason"]
             assert "thompson" not in rows["nn"]["reason"]
             assert "wdm6_ccn_conc" in note
@@ -614,7 +619,8 @@ def test_the_wdm6_refl_launcher_refuses_an_unknown_hail_opt():
 def test_the_plm_remap_clamp_divergence_is_documented_at_the_site():
     """The PLM difference keeps its source citation beside the implementation."""
     source = _KERNEL.read_text(encoding="utf-8")
-    index = source.index("kt = (kt > 0) ? kt - 1 : 0;\n        if (kt == kb)")
+    # the clamp of WRF's own text; a default run looks for the top up to the lid instead (FALL_FINDS_LID)
+    index = source.index("kt = (kt > 0) ? kt - 1 : 0;\n#endif\n        if (kt == kb)")
     preamble = source[max(0, index - 1800):index]
     assert "DELIBERATE, DOCUMENTED PLM DIVERGENCE" in preamble
     for citation in ("nislfv_rain_plmr:2629", "nislfv_rain_plm6:2891"):

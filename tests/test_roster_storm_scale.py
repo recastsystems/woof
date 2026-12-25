@@ -216,6 +216,42 @@ def test_rows_at_two_starts_or_mixed_stochastic_become_several_runs(tmp_path, co
     assert receipt["failed"] == [] and [g["rows"] for g in receipt["groups"]] == [["m2", "m5"], ["m6"], ["m5c"], ["lag"]]
 
 
+def test_a_flag_no_member_run_takes_is_refused_before_the_donor_is_fetched(tmp_path, config, monkeypatch):
+    """woof go CONFIG --members 2 --data-dir DIR fetched 1.4 GB of the donor, then both runs refused the flag."""
+    monkeypatch.setattr(D.R, "prepare_gefs_donor", lambda *a, **k: pytest.fail("the donor was fetched"))
+    roster = _sixteen_like()
+    args = SimpleNamespace(config=str(config), roster="storm.json", roster_rows=None, roster_donor=None, cards="all",
+                           members_per_card="2", dry_run=False, outdir=None, data_dir=tmp_path)
+    with pytest.raises(D.RosterRefusal, match="--data-dir.*omit it"):
+        D.run_groups(args, roster, D.row_groups(roster, D.selected_rows(roster)), log=lambda *_: None,
+                     launch=lambda *a: pytest.fail("a run was started"), visible=("4",), poll_seconds=0)
+
+
+def test_a_storm_scale_dry_run_prints_each_runs_plan_and_builds_no_donor(tmp_path, config, monkeypatch):
+    monkeypatch.setattr(D.R, "prepare_gefs_donor", lambda *a, **k: pytest.fail("a dry run fetched the donor"))
+    roster = _sixteen_like()
+    groups = D.row_groups(roster, D.selected_rows(roster))
+
+    class Done:
+        def poll(self):
+            return 0
+
+    def launch(argv, env, log_path):
+        assert "--roster-donor" not in argv and "--dry-run" in argv
+        Path(log_path).write_text(f"plan of {argv[argv.index('--roster-rows') + 1]}\n", encoding="utf-8")
+        return Done()
+
+    roster_path = tmp_path / "storm.json"
+    roster_path.write_text(json.dumps(roster.document), encoding="utf-8")
+    args = SimpleNamespace(config=str(config), roster=str(roster_path), roster_rows=None, roster_donor=None,
+                           cards="all", members_per_card="2", prepare_only=False, dry_run=True, readiness=False,
+                           outdir=None)
+    monkeypatch.setattr("sys.argv", ["woof", "go", str(config), "--roster", str(roster_path), "--dry-run"])
+    said = []
+    assert D.run_groups(args, roster, groups, log=said.append, launch=launch, visible=tuple("4567"), poll_seconds=0) == 0
+    assert [line.split("plan of ")[1] for line in said if "plan of " in line] == ["m2,m5", "m6", "m5c", "lag"]
+
+
 def test_each_run_writes_where_the_pooled_maps_read_it(tmp_path, config, monkeypatch):
     """With no --outdir, every child run is given <child>-go as its --outdir: the run, given --roster, would
     otherwise write under its expanded config's name and the pooled maps found no member (the 3.0.15 roster proof:
@@ -554,3 +590,235 @@ def test_a_refs_edge_row_names_its_member(config):
            "boundary": {"source": "rrfs-ens", "cycle": "2026-09-18T12"}, "hours": 54}
     with pytest.raises(D.RosterRefusal, match="name it in start.member"):
         D.plan(_refs_rows(row), config, rows="r1", log=lambda *_: None, visible=None)
+
+
+def test_a_run_started_six_hours_earlier_does_not_ask_its_source_past_its_last_lead():
+    raw = {"experiment": {"start_time": "2026-12-20T00:00:00", "run_seconds": 172800.0},
+           "fetch": {"source": "hrrr", "cycle": "2026-12-20T00", "hours": 48}}
+    early = D._retimed(raw, datetime(2026, 12, 19, 18, tzinfo=timezone.utc), 54)
+    assert (early["fetch"]["hours"], early["experiment"]["run_seconds"]) == (48, 194400.0)
+    raw["fetch"]["source"] = "gfs"
+    assert D._retimed(raw, datetime(2026, 12, 19, 18, tzinfo=timezone.utc), 54)["fetch"]["hours"] == 54
+
+
+@pytest.mark.parametrize("typed", ["case.toml", "./case.toml", "folder/case.toml"])
+def test_the_config_typed_on_the_command_line_is_not_handed_on_beside_the_groups_own(tmp_path, monkeypatch, typed):
+    """``woof go ./case.toml --members 8`` stopped in every run with "unrecognized arguments: ./case.toml"."""
+    monkeypatch.setattr("sys.argv", ["woof", "go", typed, "--members", "8", "--dry-run"])
+    args = SimpleNamespace(config=Path(typed), roster=str(tmp_path / "r.json"))
+    line = D._child_argv(args, tmp_path / "g1.toml", [{"id": "m1"}], donor=None, per_card=2, outdir=None)
+    assert typed not in line and "--dry-run" in line and str(tmp_path / "g1.toml") in line
+
+
+def test_a_roster_of_its_own_trajectories_does_not_need_the_configs_run_to_cover_it():
+    from woof.ensemble.recipes import SourceTrajectory, build_recipe
+    cycle = datetime(2026, 12, 19, 18, tzinfo=timezone.utc)
+    window = dict(source="hrrr", cycle=cycle, start=cycle, end=cycle + timedelta(hours=54), count=1, base_seed=1,
+                  kind="member-roster", member_variants=({"name": "m7"},))
+    assert build_recipe(trajectories=(SourceTrajectory("gfs", cycle),), **window).members
+    for own in ((), (SourceTrajectory("hrrr", cycle),)):
+        with pytest.raises(ValueError, match="ends at f48"):
+            build_recipe(trajectories=own, **window)
+
+
+# -- a member that fails costs the others nothing ---------------------------------------------------------------------
+
+LAT4 = np.linspace(25.0, 33.0, 4)[:, None] * np.ones((1, 5))
+LON5 = np.linspace(-85.0, -75.0, 5)[None, :] * np.ones((4, 1))
+
+
+def _set_of_runs(tmp_path, monkeypatch, config, *, failing, codes=None, never=(), hours=3):
+    """run_groups over four pairs' rows with runs that write what `woof go --roster` writes: each member's fields hour by hour
+    (``failing``: {row: its last hour}), the run's record, and the members' filing when it ended well."""
+    from woof.ensemble import pool as P
+    rows = [{"id": f"m{n}", "engine": "regional", "start": "centre", "label": f"row {n}",
+             "stochastic": {"sppt": True, "skeb": True, "seed": n}} for n in range(1, 9)]
+    roster = R.validate({**_roster().document, "hours": 54, "rows": rows})
+    groups = D.row_groups(roster, D.selected_rows(roster))
+    requests = (SimpleNamespace(field="temperature2", units="K"),)
+    start = roster.cycle
+    seen = {"argv": []}
+
+    class Run:
+        def __init__(self, code):
+            self.code = code
+
+        def poll(self):
+            return self.code
+
+    def launch(argv, env, log_path):
+        seen["argv"].append(argv)
+        ids = argv[argv.index("--roster-rows") + 1].split(",")
+        child, out = Path(argv[argv.index("go") + 1]), Path(argv[argv.index("--outdir") + 1])
+        if set(ids) & set(never):
+            return Run(2)
+        plan = child.with_name(f"{child.stem}.roster-{roster.name}") / "roster-plan.json"
+        plan.parent.mkdir(exist_ok=True)
+        document = {"roster": roster.name, "roster_sha256": roster.sha256, "cycle": roster.document["cycle"],
+                    "start": f"{start:%Y-%m-%dT%H}", "members": [
+                        {"member_index": i, "row": rid, "label": f"row {rid[1:]}", "start": {}, "boundary": {}, "fetch": {},
+                         "hours": hours, "keepForLag": False} for i, rid in enumerate(ids)]}
+        plan.write_text(json.dumps(document))
+        folder = out / f"run-{len(seen['argv'])}"
+        for i, rid in enumerate(ids):
+            for hour in range(failing.get(rid, hours) + 1):
+                P.write_member_frames(folder / "run" / "member-pool" / "d01",
+                                      {"temperature2": np.full((1, 4, 5), 280.0 + int(rid[1:]), np.float32)}, member_ids=(i,),
+                                      valid_time=(start + timedelta(hours=hour)).strftime("%Y-%m-%d_%H:%M:%S"),
+                                      requests=requests, latitude=LAT4, longitude=LON5)
+        lost = [i for i, rid in enumerate(ids) if rid in failing]
+        (folder / "ensemble-recipe.json").write_text("{}")
+        (folder / "run" / "ensemble-run.json").write_text(json.dumps({
+            "status": "failed" if lost else "PASS", "members_completed": [i for i in range(len(ids)) if i not in lost],
+            "failed_members": [{"member_ids": [i], "error": f"member {i}: not finite"} for i in lost]}))
+        if lost:
+            (folder / "run" / "ensemble-restart.json").write_text("{}")
+        else:
+            D.file_members(folder, document, log=lambda *_: None)
+        return Run((codes or {}).get(ids[0], 1 if lost else 0))
+
+    roster_path = tmp_path / "storm.json"
+    roster_path.write_text(json.dumps(roster.document), encoding="utf-8")
+    args = SimpleNamespace(config=str(config), roster=str(roster_path), roster_rows=None, roster_donor=None, cards="all",
+                           members_per_card="2", prepare_only=False, dry_run=False, readiness=False, outdir=None)
+    monkeypatch.setattr("sys.argv", ["woof", "go", str(config), "--roster", str(roster_path)])
+    said = []
+
+    def go():
+        return D.run_groups(args, roster, groups, log=said.append, launch=launch, visible=tuple("4567"), poll_seconds=0)
+    return SimpleNamespace(go=go, said=said, root=config.parent / f"areaA54.roster-{roster.name}", start=start, seen=seen)
+
+
+def _drawn_without(monkeypatch):
+    """Stand-in reducer: which members' fields each hour was drawn from, and how many were asked for."""
+    from woof.ensemble import batch_product_output as O
+    drawn = {}
+
+    def finish(self, valid, **_):
+        frame = self.frames[valid]
+        drawn[valid[11:13]] = (tuple(frame["members_received"]), getattr(self, "members_planned", self.members),
+                               [row["member_label"] for row in self.member_metadata])
+        frame.update(status="complete", products=["x"], maps=["y"])
+        self._manifest()
+        return frame
+    monkeypatch.setattr(O.NativeDiagnosticSpool, "finish", finish)
+    import woof.rustwx
+    monkeypatch.setattr(woof.rustwx, "find_renderer", lambda *a, **k: Path("rw_ensbatch"))
+    monkeypatch.setattr(woof.rustwx, "ensemble_neighbourhood_native", lambda renderer: True)
+    return drawn
+
+
+def test_one_failed_run_does_not_cost_the_other_runs_their_maps(tmp_path, config, monkeypatch):
+    """THE BREAKAGE THIS PREVENTS (24 Dec 2026): `woof ensemble CONFIG --members 8` on 3 km runs its members in pairs, and one
+    failed member left the seven that finished without a map of any later hour; the command ended with exit code 1."""
+    drawn = _drawn_without(monkeypatch)
+    case = _set_of_runs(tmp_path, monkeypatch, config, failing={"m4": 1})
+    assert case.go() == 0, "\n".join(case.said)
+    everyone, left = tuple(range(8)), (0, 1, 2, 4, 5, 6, 7)
+    hour = [f"{case.start + timedelta(hours=h):%H}" for h in range(4)]
+    names = [f"m{n} row {n}" for n in range(1, 9)]
+    assert drawn[hour[0]] == drawn[hour[1]] == (everyone, 8, names)
+    assert drawn[hour[2]] == drawn[hour[3]] == (left, 8, [name for name in names if name != "m4 row 4"])
+    receipt = json.loads((case.root / "roster-run.json").read_text())
+    assert receipt["members_not_completed"] == ["m4"] and receipt["pooled"]["frames"] == 4
+    assert receipt["note"].startswith("7 of 8 members finished; m4 did not.")
+    assert receipt["failed_members"] == [{"row": "m4", "error": "member 1: not finite"}]
+    assert any("7 of 8 members finished" in line for line in case.said)
+    assert any("woof resume" in line for line in case.said) and any("pooled-again" in line for line in case.said)
+    assert any(line.startswith("ensemble: maps of all members together: ") and str(case.root / "pooled" / "maps") in line
+               for line in case.said)
+    pooled = json.loads((case.root / "pooled" / "pooled-products.json").read_text())
+    assert [row.get("members_left_out") for row in pooled["frames"]] == [None, None, ["m4"], ["m4"]]
+
+
+def test_a_run_that_never_started_leaves_its_members_out_from_the_first_hour(tmp_path, config, monkeypatch):
+    drawn = _drawn_without(monkeypatch)
+    case = _set_of_runs(tmp_path, monkeypatch, config, failing={}, never=("m3",))
+    assert case.go() == 0, "\n".join(case.said)
+    assert len(drawn) == 4 and all(row[:2] == ((0, 1, 4, 5, 6, 7), 8) for row in drawn.values())
+    listing = json.loads((case.root / "members.json").read_text())["members"]
+    assert [row for row in listing if row.get("finished") is False] == [
+        {"id": "m3", "label": "row 3", "finished": False}, {"id": "m4", "label": "row 4", "finished": False}]
+
+
+@pytest.mark.parametrize("failing, codes", [({f"m{n}": 1 for n in (1, 3, 5, 6, 7)}, None), ({"m3": 1, "m4": 1}, {"m3": 75})])
+def test_a_set_most_of_whose_members_fail_or_whose_source_is_late_ends_as_failed(tmp_path, config, monkeypatch, failing, codes):
+    """Five of eight: the cause is common to them. Exit code 75: the source had not posted, and the same command goes on."""
+    drawn = _drawn_without(monkeypatch)
+    case = _set_of_runs(tmp_path, monkeypatch, config, failing=failing, codes=codes)
+    assert case.go() == 1
+    assert all(row[0] == tuple(range(8)) for row in drawn.values())
+    assert "pooled" not in json.loads((case.root / "roster-run.json").read_text())
+    assert any("give the same command again" in line if codes else "3 of 8 members finished" in line for line in case.said)
+    # The list the printed command names is there and holds every member, also with too few left for maps: it ended in a
+    # traceback on members.json, which only a drawn set writes.
+    printed = [line.split("--members ")[1].split()[0] for line in case.said if "ensemble-products --members" in line]
+    from woof.ensemble import pool as P
+    assert bool(printed) is not bool(codes)
+    assert not printed or [m.identity for m in P.load_members(printed[0])] == [f"m{n}" for n in range(1, 9)]
+
+
+def test_a_run_that_was_killed_counts_only_the_members_it_recorded(tmp_path, config, monkeypatch):
+    """A run ended by the system leaves half of both members' fields and no word of failure."""
+    drawn = _drawn_without(monkeypatch)
+    case = _set_of_runs(tmp_path, monkeypatch, config, failing={"m3": 1, "m4": 1}, codes={"m3": -9})
+    write = D.file_members
+    monkeypatch.setattr(D, "file_members", lambda run, *a, **k: (
+        [path.unlink() for path in Path(run).rglob("ensemble-run.json") if "c2-go" in str(path)], write(run, *a, **k))[1])
+    assert case.go() == 0, "\n".join(case.said)
+    hour = [f"{case.start + timedelta(hours=h):%H}" for h in range(4)]
+    assert drawn[hour[1]][0] == tuple(range(8)) and drawn[hour[2]][0] == (0, 1, 4, 5, 6, 7)
+
+
+def test_the_same_command_given_again_draws_its_own_members(tmp_path, config, monkeypatch):
+    """THE BREAKAGE THIS PREVENTS (24 Dec 2026): an hour that is drawn is kept, so the second launch kept the first one's maps, and
+    the first launch's members stood in for those the second had not yet made."""
+    import os
+    import time
+    drawn = _drawn_without(monkeypatch)
+    failing = {"m4": 1}
+    case = _set_of_runs(tmp_path, monkeypatch, config, failing=failing)
+    assert case.go() == 0
+    for path in tmp_path.rglob("*"):                       # the first launch was an hour ago
+        if path.is_file():
+            os.utime(path, (time.time() - 3600,) * 2)
+    first = dict(drawn)
+    drawn.clear()
+    failing.clear()
+    assert case.go() == 0, "\n".join(case.said)
+    assert set(drawn) == set(first) and all(row[0] == tuple(range(8)) for row in drawn.values())
+    assert (case.root / "pooled-1" / "pooled-products.json").is_file()
+    receipt = json.loads((case.root / "roster-run.json").read_text())
+    assert "members_not_completed" not in receipt and receipt["pooled"]["frames"] == 4
+
+
+def test_the_hours_go_on_being_drawn_after_a_run_has_filed_its_members(tmp_path, monkeypatch):
+    """THE BREAKAGE THIS PREVENTS: once one run of the set had ended, no later hour was drawn before all had."""
+    from woof.ensemble import pool as P
+    start = datetime(2026, 11, 18, 6, tzinfo=timezone.utc)
+    roster, plans = SimpleNamespace(name="pair", cycle=start, hours=1), []
+    drawn = []
+    monkeypatch.setattr(P, "collect", lambda members, out, **kw: Path(out).mkdir(exist_ok=True) or drawn.append(kw["only"][0])
+                        or {"frames": [{"valid_time": v.isoformat()} for v in drawn]})
+
+    def write(name, hour):
+        P.write_member_frames(tmp_path / f"{name}-go" / "run-1" / "run" / "member-pool" / "d01",
+                              {"temperature2": np.full((1, 4, 5), 280.0, np.float32)}, member_ids=(0,),
+                              valid_time=(start + timedelta(hours=hour)).strftime("%Y-%m-%d_%H:%M:%S"),
+                              requests=(SimpleNamespace(field="temperature2", units="K"),), latitude=LAT4, longitude=LON5)
+    documents = {}
+    for name in ("a", "b"):
+        plan = tmp_path / f"{name}.roster-pair" / "roster-plan.json"
+        plan.parent.mkdir()
+        documents[name] = {"roster": "pair", "roster_sha256": "0" * 64, "cycle": "2026-11-18T06", "start": "2026-11-18T06",
+                           "members": [{"member_index": 0, "row": f"m{name}", "label": None, "start": {}, "boundary": {},
+                                        "fetch": {}, "hours": 1, "keepForLag": False}]}
+        plan.write_text(json.dumps(documents[name]))
+        plans.append({"group": name, "config": str(tmp_path / f"{name}.toml"), "rows": [f"m{name}"], "outdir": None})
+    hourly = D._HourlyPool(roster, plans, tmp_path, log=lambda *_: None)
+    write("a", 0), write("a", 1), write("b", 0)
+    D.file_members(tmp_path / "a-go" / "run-1", documents["a"], log=lambda *_: None)
+    hourly.poll()
+    write("b", 1)
+    hourly.poll()
+    assert hourly.failed is None and drawn == [start, start + timedelta(hours=1)]

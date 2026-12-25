@@ -71,8 +71,11 @@ pub fn wobf(t: f64) -> f64 {
 /// Lifts a saturated parcel.
 /// p: Pressure (hPa), thetam: Saturation Potential Temperature (Celsius).
 /// Uses 7 Newton-Raphson iterations.
+///
+/// At 1000 hPa the answer is `thetam` itself (SHARPpy: within 0.001 hPa).  Air at a higher pressure is solved for as
+/// any other is: returning `thetam` there gave the temperature at 1000 hPa, 1.2 C too cold at 1030 hPa.
 pub fn satlift(p: f64, thetam: f64) -> f64 {
-    if p >= 1000.0 {
+    if (p - 1000.0).abs() <= 0.001 {
         return thetam;
     }
 
@@ -227,9 +230,16 @@ pub fn get_env_at_pres(
 
 // --- Parcel Selectors ---
 
-/// Returns Mixed Layer Parcel matching SHARPpy's calculation method.
-/// Uses 1-2-1 weighting scheme (surface and top weight 1, inner levels weight 2).
-/// Returns (p_start, t_start, td_start) all in (hPa, Celsius, Celsius).
+/// The mixed-layer parcel of the lowest `depth` hPa: the pressure-weighted (mass-weighted) means of the layer's
+/// potential temperature and mixing ratio, by the trapezoid rule in pressure over the layer's own levels with the top
+/// interpolated (log-pressure), so every hPa of air weighs the same however the levels are spaced. The parcel starts
+/// at the surface pressure with the mean potential temperature and the dewpoint of the mean mixing ratio.
+/// Returns (p_start, t_start, td_start) in (hPa, Celsius, Celsius).
+///
+/// THE DEFECT THIS FIXES (hex 0.7.0, renderer patch 0024): this was SHARPpy's 1-2-1 weighting of the level VALUES
+/// (each inner level twice, the ends once) and the mixing ratio of the mean pressure and mean dewpoint, so on a model
+/// column with many thin levels near the ground that air counted several times over, and the map's mixed-layer
+/// parcel was not the sounding's (sharprs `layer_mean`, renderer patch 0023) at the same point.
 pub fn get_mixed_layer_parcel(
     p_prof: &[f64],
     t_prof: &[f64],
@@ -238,51 +248,70 @@ pub fn get_mixed_layer_parcel(
 ) -> (f64, f64, f64) {
     let sfc_p = p_prof[0];
     let top_p = sfc_p - depth;
-
-    // Surface (Bottom Bound) - Weight 1
-    let theta_sfc = (t_prof[0] + ZEROCNK) * ((1000.0 / sfc_p).powf(ROCP));
-    let td_sfc = td_prof[0];
-
-    // Top Bound (Interpolated) - Weight 1
-    let (t_top, td_top) = get_env_at_pres(top_p, p_prof, t_prof, td_prof);
-    let theta_top = (t_top + ZEROCNK) * ((1000.0 / top_p).powf(ROCP));
-
-    // Accumulators
-    let mut sum_theta = theta_sfc + theta_top;
-    let mut sum_p = sfc_p + top_p;
-    let mut sum_td = td_sfc + td_top;
-    let mut count = 2.0;
-
-    // Inner Layers - Weight 2
+    if !(depth > 0.0) || p_prof.len() < 2 {
+        return (sfc_p, t_prof[0], td_prof[0]);
+    }
+    let theta = |p: f64, t: f64| (t + ZEROCNK) * ((1000.0 / p).powf(ROCP));
+    let mut pts: Vec<(f64, f64, f64)> = vec![(sfc_p, theta(sfc_p, t_prof[0]), mixratio(sfc_p, td_prof[0]))];
     for i in 1..p_prof.len() {
         let p = p_prof[i];
         if p <= top_p {
             break;
         }
-        let t = t_prof[i];
-        let td = td_prof[i];
-        let th = (t + ZEROCNK) * ((1000.0 / p).powf(ROCP));
-
-        sum_theta += 2.0 * th;
-        sum_p += 2.0 * p;
-        sum_td += 2.0 * td;
-        count += 2.0;
+        if p < sfc_p {
+            pts.push((p, theta(p, t_prof[i]), mixratio(p, td_prof[i])));
+        }
     }
+    let (t_top, td_top) = get_env_at_pres(top_p, p_prof, t_prof, td_prof);
+    pts.push((top_p, theta(top_p, t_top), mixratio(top_p, td_top)));
+    let (mut th_sum, mut w_sum) = (0.0, 0.0);
+    for w in pts.windows(2) {
+        let dp = w[0].0 - w[1].0;
+        th_sum += 0.5 * (w[0].1 + w[1].1) * dp;
+        w_sum += 0.5 * (w[0].2 + w[1].2) * dp;
+    }
+    let (avg_theta, avg_w) = (th_sum / depth, w_sum / depth);
 
-    // Averages
-    let avg_theta = sum_theta / count;
-    let avg_p = sum_p / count;
-    let avg_td = sum_td / count;
-
-    // Parcel T: Bring Mean Theta back to Surface Pressure
-    let avg_t_k = avg_theta * ((sfc_p / 1000.0).powf(ROCP));
-    let avg_t = avg_t_k - ZEROCNK;
-
-    // Parcel Td: Calculate mixing ratio from (Mean P, Mean Td), get dewpoint at surface
-    let avg_w = mixratio(avg_p, avg_td);
+    // Parcel T: the mean theta brought back to the surface pressure; Td: the dewpoint of the mean mixing ratio there.
+    let avg_t = avg_theta * ((sfc_p / 1000.0).powf(ROCP)) - ZEROCNK;
     let parcel_td = temp_at_mixrat(avg_w, sfc_p);
 
     (sfc_p, avg_t, parcel_td)
+}
+
+#[cfg(test)]
+mod tests_mixed_layer_parcel {
+    use super::*;
+
+    /// Nine thin moist levels in the lowest 8 hPa under dry air: each hPa weighs the same, so the moist air is about a
+    /// tenth of the layer's mixing ratio; the 1-2-1 mean of level values gave the moist levels 17 of 22 votes. Evenly
+    /// spaced levels give the trapezoid of the mixing ratio itself.
+    #[test]
+    fn mixed_layer_parcel_is_pressure_weighted() {
+        let mut p = vec![1000.0, 999.0, 998.0, 997.0, 996.0, 995.0, 994.0, 993.0, 992.0];
+        let mut t = vec![25.0; 9];
+        let mut td = vec![20.0; 9];
+        for (pp, z) in [(990.0, 90.0), (950.0, 450.0), (900.0, 900.0), (850.0, 1400.0), (700.0, 3000.0)] {
+            p.push(pp);
+            t.push(25.0 - 0.0098 * z);
+            td.push(0.0);
+        }
+        let (ps, _t0, td0) = get_mixed_layer_parcel(&p, &t, &td, 100.0);
+        assert_eq!(ps, 1000.0);
+        assert!(td0 < 6.0, "the mixed-layer dewpoint is the layer's, not the lowest levels': {td0}");
+
+        let p = [1000.0, 975.0, 950.0, 925.0, 900.0, 850.0];
+        let t = [30.0, 27.0, 24.0, 21.0, 18.0, 14.0];
+        let td = [22.0, 21.0, 20.0, 18.0, 16.0, 10.0];
+        let w = (0.5 * mixratio(1000.0, 22.0) + mixratio(975.0, 21.0) + mixratio(950.0, 20.0)
+            + mixratio(925.0, 18.0) + 0.5 * mixratio(900.0, 16.0)) / 4.0;
+        let th = |p: f64, t: f64| (t + ZEROCNK) * ((1000.0 / p).powf(ROCP));
+        let theta = (0.5 * th(1000.0, 30.0) + th(975.0, 27.0) + th(950.0, 24.0) + th(925.0, 21.0)
+            + 0.5 * th(900.0, 18.0)) / 4.0;
+        let (_, t0, td0) = get_mixed_layer_parcel(&p, &t, &td, 100.0);
+        assert!((t0 - (theta - ZEROCNK)).abs() < 1e-9, "{t0}");
+        assert!((td0 - temp_at_mixrat(w, 1000.0)).abs() < 1e-9, "{td0}");
+    }
 }
 
 /// Returns Most Unstable Parcel (highest theta-e in the lowest `depth` hPa).

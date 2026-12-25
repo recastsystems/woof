@@ -64,7 +64,7 @@ OPTIONAL_SURFACE_FIELDS = {"PBLH": "m", "LCDC": "%", "MCDC": "%", "HCDC": "%"}
 def gate_optional_surface_fields(gate):
     """The optional surface payloads the native atmosphere decoder declared.
 
-    Today only the PBL height the cycle carried (HPBL); a gate that names
+    The PBL height and cloud cover the cycle carried; a gate that names
     anything else or another unit is refused, so a payload is never read
     under a meaning the decoder did not write it with.
     """
@@ -76,10 +76,22 @@ def gate_optional_surface_fields(gate):
             or len(set(fields)) != len(fields)
             or gate.get("optional_surface_units") != units):
         raise ValueError(
-            "native optional surface fields must be PBLH in m, LCDC/MCDC/HCDC in %; got "
+            "native optional surface fields must be "
+            + ", ".join(f"{name} in {unit}" for name, unit in OPTIONAL_SURFACE_FIELDS.items()) + "; got "
             f"{gate.get('optional_surface_fields')!r} with units "
             f"{gate.get('optional_surface_units')!r}")
     return fields
+
+
+def gate_leaf_water(gate):
+    """``("CNWAT",)`` where the first hour of the bridge holds the water on the leaves, else ``()``.
+
+    Only a start reads it, so a later hour may lack the file; no count of an hour's payloads includes it.
+    """
+    declared = gate.get("leaf_water")
+    if declared not in (None, "CNWAT=kg m-2"):
+        raise ValueError(f"native leaf water must be CNWAT in kg m-2; got {declared!r}")
+    return () if declared is None else ("CNWAT",)
 
 
 #: The optional hybrid-level fields a native bridge may publish, with the

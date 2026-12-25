@@ -131,6 +131,10 @@ def test_mapped_dispatch_passes_the_acquisition_flag_before_preparation(tmp_path
         captured.extend(arguments)
         raise CapturedFetch()
     monkeypatch.setattr(runplan, "_run_fetch", capture)
+    # Since 99637fb89c the chain fetches the geography tiles under the domains
+    # before the forcing; this case's namelist names no grid, and the question
+    # here is the forcing fetch's arguments.
+    monkeypatch.setattr(runplan, "_stage_geography", lambda config_path, geog_root: geog_root)
     with pytest.raises(CapturedFetch):
         runplan._staged_chain(plan, config_path=config, exp=experiment,
                              observer=_Observer(), run_dir=plan.run_dir)
@@ -337,6 +341,7 @@ def _go_chain_mp28_config(tmp_path, source):
     assert cli_main([
         "domain", "--point=47.5,-111.3", "--card", "24gb", "--ladder", "12",
         "--source", source, "--cycle", cycle, "--hours", "6",
+        "--physics-profile", "morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1",
         "--out", str(emitted)]) == 0
     written = emitted.read_text(encoding="utf-8")
     assert "\nspecified = true\n" in written, written

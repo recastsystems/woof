@@ -7,7 +7,7 @@
     woof hex hillclimb grad [RECIPE_ID] --case ID [--component NAME] [--climb DIR]
     woof hex hillclimb status [--climb DIR] [--json]
 
-A climb is one folder (default ``./hillclimb``) holding ``climb.json`` (the budget in card-hours and the stop rule),
+A climb is one folder (default ``./hillclimb``) holding ``climb.json`` (the stop rule, and a budget in card-hours when one was given),
 ``log.jsonl`` (every recipe, run, score, gradient and refusal, one JSON object a line, appended only),
 ``recipes/<recipe_id>.json`` and ``receipts/<recipe_id>.json``.  Forecast output is deleted once its receipt is
 written unless ``--keep-output`` is given: the receipt keeps each output file's SHA-256, which is what ``hillclimb
@@ -43,18 +43,24 @@ import time
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from ..case_interval import widen
 from . import options as O
+from . import pool
 from . import recipe as R
 from ..netcdf_lock import NETCDF
 
 LOG = "log.jsonl"
 CONFIG = "climb.json"
-DEFAULTS = {"budget_card_hours": 4.0, "patience": 3, "max_steps": 12, "cases": "dev", "bootstrap": 2000,
-            "seed": 20261218, "lease_vram_mib": 31600, "lease_host_mib": 40000, "est_seconds_per_case": 1800,
+#: ``budget_card_hours`` None: no limit; ``--budget`` sets one.  ``est_seconds_per_case`` None: this climb's own last
+#: runs, else the measured 60 km rate of the card (:func:`case_seconds`).
+DEFAULTS = {"budget_card_hours": None, "patience": 3, "max_steps": 12, "cases": "dev", "bootstrap": 2000,
+            "seed": 20261218, "lease_vram_mib": 31600, "lease_host_mib": 40000, "est_seconds_per_case": None,
             "max_step": 0.05, "min_step": 0.005}
-#: The environment word naming the host's card pool runner (``RUNNER NAME --cards N --vram-mib M --host-mib H --est S
-#: -- COMMAND``); unset, or not an executable, the visible card is used.  hexcore names no runner of its own.
-POOL_RUN_ENV = "WOOF_HEX_POOL_RUN"
+#: What a climb folder of woof hex 0.7.13 and before wrote for a budget nobody had asked for: 4 card-hours beside a
+#: guess of 1,800 s a case, under which one pass over the 20 default cases was refused.  Read as "not set".
+OLD_DEFAULTS = {"budget_card_hours": 4.0, "est_seconds_per_case": 1800}
+#: The environment word naming the host's card queue (:mod:`.pool`); unset, the visible card is used.
+POOL_RUN_ENV = pool.ENV
 #: Window metric of the gfs_v17 derivative door for a scorer variable (woof.hex.ad.gfs_v17_door.METRICS).
 METRIC_OF_VAR = {"t": "theta", "t2m": "theta", "temp": "theta", "temperature": "theta", "theta": "theta",
                  "q": "qv", "qv": "qv", "q2m": "qv", "td2m": "qv", "rh": "qv", "spfh": "qv",
@@ -110,7 +116,10 @@ class Climb:
         self.dir.mkdir(parents=True, exist_ok=True)
         path = self.dir / CONFIG
         stored = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-        self.config = {**DEFAULTS, **stored, **{k: v for k, v in config.items() if v is not None}}
+        kept = dict(stored)
+        if all(stored.get(key) == value for key, value in OLD_DEFAULTS.items()):
+            kept = {k: v for k, v in stored.items() if k not in OLD_DEFAULTS}
+        self.config = {**DEFAULTS, **kept, **{k: v for k, v in config.items() if v is not None}}
         if self.config != stored:
             path.write_text(json.dumps(self.config, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
@@ -141,17 +150,50 @@ class Climb:
     def spent_card_hours(self) -> float:
         return sum(float(e.get("card_seconds") or 0.0) for e in self.events() if e["kind"] in ("run", "grad")) / 3600
 
+    def left_card_hours(self) -> float | None:
+        """Card-hours left of the budget; None when no budget was given."""
+        budget = self.config.get("budget_card_hours")
+        return None if budget is None else float(budget) - self.spent_card_hours()
+
     def scored(self) -> list[dict[str, Any]]:
         return [e for e in self.events("score") if e.get("composite") is not None]
 
     def incumbent(self) -> dict[str, Any] | None:
-        """The best scored recipe so far (highest composite), or None."""
-        rows = self.scored()
-        return max(rows, key=lambda e: e["composite"]) if rows else None
+        """The best scored recipe so far, or None.
+
+        A composite is a mean over the cases it was scored on, and the cases differ in difficulty by more than recipes
+        do. Two recipes scored on the same cases are ranked by their composites; on different cases a later one takes
+        over only with a gain on the cases both ran, and with none in common the earlier one stays.  Each recipe stands
+        with its widest run and the widest are compared first: a recipe that won on three cases alone would otherwise be
+        the measure for the next one, and a recipe worse than the default on all 20 could become the best."""
+        widest: dict[Any, dict[str, Any]] = {}
+        for row in self.scored():
+            held = widest.get(row["recipe_id"])
+            if held is None or len(row.get("cases") or ()) >= len(held.get("cases") or ()):
+                widest[row["recipe_id"]] = row
+        best = None
+        for row in sorted(widest.values(), key=lambda event: -len(event.get("cases") or ())):
+            if best is None or self._beats(row, best):
+                best = row
+        return best
+
+    def _beats(self, row: Mapping[str, Any], best: Mapping[str, Any]) -> bool:
+        a, b = set(row.get("cases") or ()), set(best.get("cases") or ())
+        if a == b or not a or not b:
+            return row["composite"] > best["composite"]
+        if row["recipe_id"] == best["recipe_id"]:
+            return len(a) > len(b)
+        mean = paired_delta(self._scores(row), self._scores(best), resamples=1)["mean"]
+        return mean is not None and mean > 0.0
+
+    @staticmethod
+    def _scores(event: Mapping[str, Any]) -> dict[str, Any]:
+        receipt = json.loads(Path(event["receipt"]).read_text(encoding="utf-8"))
+        return receipt.get("scores", receipt)
 
     def stop_reason(self) -> str | None:
         cfg = self.config
-        if self.spent_card_hours() >= float(cfg["budget_card_hours"]):
+        if self.left_card_hours() is not None and self.left_card_hours() <= 0.0:
             return f"budget spent: {self.spent_card_hours():.2f} of {cfg['budget_card_hours']} card-hours"
         scores = self.scored()
         if len(scores) - 1 >= int(cfg["max_steps"]):
@@ -260,10 +302,12 @@ class Climb:
             raise ClimbError(f"the climb has stopped ({reason}); `hillclimb status` says why")
         ids = self.case_ids(cases if isinstance(cases, str) else ",".join(cases) if cases else self.config["cases"])
         est = self._estimate_seconds(len(ids))
-        left = float(self.config["budget_card_hours"]) * 3600 - self.spent_card_hours() * 3600
-        if est > left:
-            raise ClimbError(f"this run is estimated at {est / 3600:.2f} card-hours and {left / 3600:.2f} are left "
-                             "in the budget")
+        left = self.left_card_hours()
+        if left is not None and est > left * 3600:
+            raise ClimbError(f"this run is estimated at {est / 3600:.2f} card-hours and {left:.2f} are left of the "
+                             f"--budget of {self.config['budget_card_hours']}; name fewer cases, or a larger budget")
+        print(f"[hillclimb] {len(ids)} case(s), about {est / 3600:.1f} card-hours ({est / len(ids) / 60:.0f} min a case)"
+              + ("" if left is None else f", {left:.2f} left of the budget"), file=sys.stderr, flush=True)
         self.save_recipe(recipe)
         out = self.dir / "runs" / recipe.recipe_id
         if out.exists():
@@ -279,19 +323,19 @@ class Climb:
 
     def _estimate_seconds(self, n_cases: int) -> float:
         per = [float(e["seconds_per_case"]) for e in self.events("run") if e.get("seconds_per_case")]
-        return n_cases * (sum(per[-3:]) / len(per[-3:]) if per else float(self.config["est_seconds_per_case"]))
+        if per:
+            return n_cases * sum(per[-3:]) / len(per[-3:])
+        return n_cases * float(self.config.get("est_seconds_per_case") or case_seconds())
 
     def _run_cases(self, recipe: R.Recipe, ids: list[str], out: Path, *, devices, lease: bool,
                    est: float, keep_output: bool = False) -> dict[str, Any]:
-        runner = _pool_runner() if lease else None
-        if runner is None:
+        prefix = self._lease(f"hillclimb-{recipe.recipe_id}", est) if lease else []
+        if not prefix:
             t0 = time.monotonic()
             run_dir = _bench().run_cases(recipe, ids, str(out), devices=devices, keep_output=keep_output)
             return {"run_dirs": _run_dirs(run_dir, ids), "card_seconds": time.monotonic() - t0}
         result = out / "lease-result.json"
-        command = [runner, f"hillclimb-{recipe.recipe_id}", "--cards", "1",
-                   "--vram-mib", str(self.config["lease_vram_mib"]), "--host-mib", str(self.config["lease_host_mib"]),
-                   "--est", str(int(est)), "--", sys.executable, "-m", "woof.hex", "hillclimb", "run",
+        command = [*prefix, sys.executable, "-m", "woof.hex", "hillclimb", "run",
                    str(self.dir / "recipes" / f"{recipe.recipe_id}.json"), "--cases", ",".join(ids),
                    "--inside-lease", str(result)] + (["--devices", devices] if devices else []) + (
                    ["--keep-output"] if keep_output else [])
@@ -302,6 +346,10 @@ class Climb:
             raise ClimbRanError(f"the leased run of {recipe.recipe_id} exited {proc.returncode}; its log is the "
                                 "pool runner's output above")
         return json.loads(result.read_text(encoding="utf-8"))
+
+    def _lease(self, name: str, est: float) -> list[str]:
+        return pool.prefix(name, est_s=est, vram_mib=self.config["lease_vram_mib"],
+                           host_mib=self.config["lease_host_mib"])
 
     # ---- score -----------------------------------------------------------------------------------------------
     def score(self, recipe_id: str, *, run_dirs: Mapping[str, str] | None = None, card_seconds: float = 0.0,
@@ -345,11 +393,11 @@ class Climb:
                  "receipt_sha256": receipt.get("receipt_sha256"), "cases": sorted((scores.get("per_case") or {}))}
         best = self.incumbent()
         if best is not None and best["recipe_id"] != recipe_id:
-            delta = paired_delta(scores, json.loads(Path(best["receipt"]).read_text(encoding="utf-8")).get("scores", {}),
+            delta = paired_delta(scores, self._scores(best),
                                  resamples=int(self.config["bootstrap"]), seed=int(self.config["seed"]))
             event.update({"against": best["recipe_id"], "delta": delta,
                           "improves": bool(delta["ci90"][0] > 0.0) if delta.get("ci90") else
-                          bool(delta["mean"] > 0.0)})
+                          bool(delta["mean"] is not None and delta["mean"] > 0.0)})
         return self.log("score", **event)
 
     def rescore(self, recipe_id: str) -> dict[str, Any]:
@@ -401,11 +449,8 @@ class Climb:
         if chunk_cols:   # unset, the door fits its physics chunk to the card's free memory itself
             command += ["--chunk-cols", str(int(chunk_cols))]
         env = {k: v for k, v in os.environ.items() if k != O.TENDENCY_ENV}
-        runner = _pool_runner() if lease else None
-        if runner:
-            command = [runner, f"hillclimb-grad-{recipe_id}", "--cards", "1", "--vram-mib",
-                       str(self.config["lease_vram_mib"]), "--host-mib", str(self.config["lease_host_mib"]),
-                       "--est", "7200", "--"] + command
+        if lease:
+            command = self._lease(f"hillclimb-grad-{recipe_id}", 7200) + command
         t0 = time.monotonic()
         proc = subprocess.run(command, env=env)
         card_seconds = time.monotonic() - t0
@@ -483,11 +528,7 @@ class Climb:
         cycle = _bench().case_cycle(case)
         command = [*HEX_DOOR, "global", "--row", row, "--cycle", cycle, "--hours", "1", "--work-dir", str(folder),
                    "--skip", "products", "--skip", "score", "--skip", "export"]
-        runner = _pool_runner()
-        if runner:
-            command = [runner, f"hillclimb-start-{row}", "--cards", "1", "--vram-mib",
-                       str(self.config["lease_vram_mib"]), "--host-mib", str(self.config["lease_host_mib"]),
-                       "--est", "1200", "--"] + command
+        command = self._lease(f"hillclimb-start-{row}", 1200) + command
         proc = subprocess.run(command, env={k: v for k, v in os.environ.items() if k != O.TENDENCY_ENV})
         if proc.returncode != 0:
             raise ClimbError(f"the {row} start for {case} ({cycle}) exited {proc.returncode}")
@@ -501,7 +542,7 @@ class Climb:
         scored = self.scored()
         default = next((e for e in scored if e["recipe_id"] == R.default().recipe_id), None)
         return {"climb": str(self.dir), "config": self.config, "spent_card_hours": round(self.spent_card_hours(), 3),
-                "left_card_hours": round(float(self.config["budget_card_hours"]) - self.spent_card_hours(), 3),
+                "left_card_hours": None if self.left_card_hours() is None else round(self.left_card_hours(), 3),
                 "scored": len(scored), "stop": self.stop_reason(), "default": default, "incumbent": best,
                 "history": [{k: e.get(k) for k in ("recipe_id", "composite", "composite_ci90", "delta", "improves")}
                             for e in scored]}
@@ -511,11 +552,13 @@ class Climb:
 # Helpers.
 # ---------------------------------------------------------------------------------------------------------------
 
-def _pool_runner() -> str | None:
-    if os.environ.get("WOOF_HEX_HILLCLIMB_NO_LEASE"):
-        return None
-    full = os.path.expanduser(os.environ.get(POOL_RUN_ENV, "").strip())
-    return full if full and os.access(full, os.X_OK) else None
+def case_seconds(hours: float = 120.0) -> float:
+    """Card seconds of one benchmark case (a 60 km global forecast of ``hours``), from the measured rate of this card's
+    class (data/hillclimb/investigate-rates.v1.json: about 10 minutes for 120 h on a 32 GB and on a 96 GB card)."""
+    from . import investigate_plan as P
+    total = _card_mib()
+    row = P.rate("forecast", mesh="global-60km", card=P.card_class(total) if total else None)
+    return float(row.get("startup_s", 60.0)) + float(hours) * float(row.get("s_per_hour", 4.2))
 
 
 def grad_mesh(steps: int, metric: str) -> str:
@@ -660,7 +703,11 @@ def _case_composite(row: Any) -> float | None:
 
 def paired_delta(new: Mapping[str, Any], old: Mapping[str, Any], *, resamples: int = 2000,
                  seed: int = 20261218) -> dict[str, Any]:
-    """The composite's gain of ``new`` over ``old`` with a paired bootstrap over the cases both scored."""
+    """The composite's gain of ``new`` over ``old`` with a paired bootstrap over the cases both scored.
+
+    ``mean`` is the difference of the two composites when both scored the same cases. When they did not, that
+    difference is mostly the difficulty of the cases, so ``mean`` is the mean gain over the common ones (None without
+    any)."""
     a = new.get("per_case") or {}
     b = old.get("per_case") or {}
     cases = sorted(set(a) & set(b))
@@ -669,15 +716,19 @@ def paired_delta(new: Mapping[str, Any], old: Mapping[str, Any], *, resamples: i
         x, y = _case_composite(a[case]), _case_composite(b[case])
         if x is not None and y is not None:
             diffs.append(x - y)
-    mean = float(new["composite"]) - float(old["composite"])
+    same = set(a) == set(b)
+    mean = (float(new["composite"]) - float(old["composite"]) if same else
+            sum(diffs) / len(diffs) if diffs else None)
+    scope = {} if same else {"scope": f"over the {len(diffs)} cases both scored (of {len(a)} and {len(b)})"}
     if len(diffs) < 2:
-        return {"mean": mean, "n_cases": len(diffs), "ci90": None,
+        return {"mean": mean, "n_cases": len(diffs), "ci90": None, **scope,
                 "note": "fewer than two paired cases: no bootstrap range"}
     rng = random.Random(seed)
     means = sorted(sum(rng.choice(diffs) for _ in diffs) / len(diffs) for _ in range(resamples))
-    lo, hi = means[int(0.05 * resamples)], means[int(0.95 * resamples) - 1]
-    return {"mean": mean, "paired_mean": sum(diffs) / len(diffs), "n_cases": len(diffs), "ci90": [lo, hi],
-            "resamples": resamples, "seed": seed}
+    paired = sum(diffs) / len(diffs)
+    lo, hi = widen(paired, means[int(0.05 * resamples)], means[max(int(0.95 * resamples) - 1, 0)], len(diffs), 0.90)
+    return {"mean": mean, "paired_mean": paired, "n_cases": len(diffs), "ci90": [lo, hi],
+            "resamples": resamples, "seed": seed, **scope}
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -753,7 +804,10 @@ def _score(args: argparse.Namespace) -> int:
             line += f" ci90 [{ci[0]:.4f}, {ci[1]:.4f}]"
         delta = event.get("delta")
         if delta:
-            line += f"  vs {event['against']}: {delta['mean']:+.4f}"
+            line += (f"  vs {event['against']}: " +
+                     ("no case in common" if delta["mean"] is None else f"{delta['mean']:+.4f}"))
+            if delta.get("scope") and delta["mean"] is not None:
+                line += f" {delta['scope']}"
             if delta.get("ci90"):
                 line += f" (paired ci90 [{delta['ci90'][0]:+.4f}, {delta['ci90'][1]:+.4f}])"
         if "improves" in event:
@@ -778,8 +832,9 @@ def _status(args: argparse.Namespace) -> int:
         print(json.dumps(doc, indent=1, sort_keys=True))
         return 0
     best = doc["incumbent"]
-    print(f"climb {doc['climb']}: {doc['scored']} scored, {doc['spent_card_hours']} of "
-          f"{doc['config']['budget_card_hours']} card-hours spent; "
+    budget = doc["config"].get("budget_card_hours")
+    print(f"climb {doc['climb']}: {doc['scored']} scored, {doc['spent_card_hours']}"
+          f"{'' if budget is None else f' of {budget}'} card-hours spent; "
           f"{'STOPPED: ' + doc['stop'] if doc['stop'] else 'running'}")
     if best:
         print(f"incumbent {best['recipe_id']} composite {best['composite']:.4f}")
@@ -791,8 +846,8 @@ def _status(args: argparse.Namespace) -> int:
 def add_parsers(words: argparse._SubParsersAction) -> None:
     def common(p):
         p.add_argument("--climb", default="hillclimb", help="the climb folder (default ./hillclimb)")
-        p.add_argument("--budget", type=float, default=None, help="card-hours for the whole climb (default 4; "
-                                                                   "stored in climb.json on first use)")
+        p.add_argument("--budget", type=float, default=None, help="a limit in card-hours for the whole climb (none "
+                                                                   "unless given; stored in climb.json)")
 
     p = words.add_parser("propose", help="the next recipe to try (the default first, then gradient steps and "
                                          "single moves from the incumbent)")

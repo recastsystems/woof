@@ -80,6 +80,7 @@ else:
     module, func = (("wind_fitch_480", "fitch_induction_480") if args.kernel == "wrf_480"
                     else ("wind_mav", "fitch_induction"))
 kernel = get_kernel(module, func)
+air = (np.uintp(0),) if module == "wind_fitch_480" else ()  # no air density: WRF's own power
 block = max(32, 1 << (nz - 1).bit_length())
 static = (gpu(cols), gpu(ptr), gpu(ids), gpu(diam), gpu(hub), gpu(nv), gpu(ws), gpu(tc), gpu(pw),
           gpu(stc), gpu(stc2), gpu(u), gpu(v), gpu(dz), gpu(zw))
@@ -93,7 +94,7 @@ def launch():
     rate, inc = cp.zeros_like(gq), cp.zeros_like(gq)
     hout, tp = cp.zeros((nt, 10), "f4"), cp.zeros(nt, "f4")
     kernel((len(cols),), (block,), static + (gdu, gdv, gq, adv, power, thrust, rate, inc, hout, tp,
-           np.int32(nc), np.int32(nz), np.int32(nt), *meta), shared_mem=nz * 4)
+           np.int32(nc), np.int32(nz), np.int32(nt), *meta, *air), shared_mem=nz * 4)
     return dict(du=gdu, dv=gdv, qke=gq, POWER=power, THRUST=thrust)
 
 
@@ -115,7 +116,7 @@ if args.timing:
     gdu, gdv, gq = [gpu(a) for a in (du, dv, qke)]
     bufs = (gdu, gdv, gq, gq.copy(), cp.zeros((ny, nx), "f4"), cp.zeros((ny, nx), "f4"), cp.zeros_like(gq),
             cp.zeros_like(gq), cp.zeros((nt, 10), "f4"), cp.zeros(nt, "f4"))
-    tail = (np.int32(nc), np.int32(nz), np.int32(nt), *meta)
+    tail = (np.int32(nc), np.int32(nz), np.int32(nt), *meta, *air)
     for _ in range(20):
         kernel((len(cols),), (block,), static + bufs + tail, shared_mem=nz * 4)
     samples = []

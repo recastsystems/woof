@@ -42,7 +42,7 @@ def test_rrfs_ops_keeps_echoes_from_index_to_default_initial_mapping(tmp_path):
             assert all(accepts(name, f"{p / 100:g} mb") for p in levels), name
             selector, = mapping["fields"][field]["selectors"]
             assert tuple(selector[k] for k in ("discipline", "category", "parameter", "level_type")) == (0, 1, code, 100)
-    assert get_source_adapter("rrfs-public").packaged_profile == "rrfs-prslev-2dfld-grib2-v1"
+    assert get_source_adapter("rrfs-public").packaged_profile == profile
 
 
 def test_default_rrfs_keeps_echoes_in_the_packed_start(monkeypatch, tmp_path):
@@ -79,42 +79,47 @@ def test_default_rrfs_keeps_echoes_in_the_packed_start(monkeypatch, tmp_path):
             np.testing.assert_array_equal(initial.fields[code], fields[name])
 
 
-def test_rrfs_start_carries_the_five_and_rrfs_boundary_rows_carry_water_vapour_only(tmp_path):
-    """Both halves together. Breakage: 3.0.15's first start fix put the state
-    profile on the adapter row, so every RRFS boundary row also carried
-    qc, qr, qi, qs and qg (3.0.14's RRFS boundary carried water vapour only);
-    reverting the row alone would again drop the five from the start."""
-    for name in ("prslev", "2dfld"):
-        (tmp_path / name).touch()
-    path = tmp_path / "initial-inputs.json"
-    path.write_text(json.dumps({"schema": "gpuwm-initial-source-v1", "source": "rrfs",
-                                "input_files": ["prslev", "2dfld"], "supplements": {}}))
-    start = json.loads(packaged_authorities(read_initial_inputs(path)["profile"])["mapping"].read_text())
-    assert {field for field, _ in HYDRO.values()} <= set(start["fields"])
-    boundary_profile = get_source_adapter("rrfs").packaged_profile
-    assert boundary_profile == "rrfs-prslev-2dfld-grib2-v1"
-    boundary = json.loads(packaged_authorities(boundary_profile)["mapping"].read_text())
-    assert not {field for field, _ in HYDRO.values()} & set(boundary["fields"])
-    assert source_boundary_species("rrfs") == ()
-    # The fetches agree: the start takes 450 + 30 records, the boundary window 225 + 29 per lead.
-    window = resolve_request("rrfs", cycle=datetime(2026, 12, 11, 21), hours=3)
-    for obj, state in zip(window.objects, record_profile_plan(window, initial_state_profile("rrfs")).objects):
-        # A clause may name a record's second index name too (CLMR|CLWMR).
-        names = {name for clause in state.record_index["select"] for name in clause[0].split("|")}
-        edge = "|".join(clause[0] for clause in obj.record_index["select"])
-        for idx_name in HYDRO:
-            assert not re.search(rf"(^|\|){idx_name}($|\|)", edge), (obj.role, idx_name)
-            if obj.role == "prslev":
-                assert idx_name in names, idx_name
+def test_rrfs_and_rap_edges_carry_the_five_masses_their_files_hold():
+    """Breakage: the edge rows of a run from RRFS or RAP carried water vapour only, so no cloud and no rain came in
+    through the edges and the storms of the driving model stopped at them, although every file holds the five."""
+    for source, ice in (("rrfs", "ICMR"), ("rap13", "CIMIXR")):
+        profile = get_source_adapter(source).packaged_profile
+        assert profile == initial_state_profile(source)
+        assert source_boundary_species(source) == ("qc", "qr", "qi", "qs", "qg"), source
+        # Every lead of the window is fetched with the five, on every level the mapping reads.
+        levels = json.loads(packaged_authorities(profile)["mapping"].read_text())["coordinates"]["vertical"]["levels"]
+        window = resolve_request(source, cycle=datetime(2026, 12, 11, 21), hours=3)
+        rows = [obj for obj in window.objects if obj.role in ("prslev", "wrfprs")]
+        assert len({obj.lead for obj in rows}) == 4
+        for obj in rows:
+            for name in ("CLMR", ice, "RWMR", "SNMR", "GRLE"):
+                assert all(any(re.fullmatch(v, name) and re.fullmatch(l, f"{level / 100:g} mb")
+                               for v, l in obj.record_index["select"]) for level in levels), (source, obj.lead, name)
+    assert source_boundary_species("rrfs-public") == ("qc", "qr", "qi", "qs", "qg")
+    # A REFS member publishes none; the deterministic run's five are lent to its start alone.
+    assert source_boundary_species("rrfs-ens") == ()
 
 
-def test_a_plain_rrfs_run_starts_from_its_own_first_lead_read_with_the_state_profile():
-    """source = rrfs with no initial_source: the start fetch is the boundary run's own
-    first lead (same cycle and lead), taken with the state profile records."""
+def test_the_wrf_choice_keeps_the_rrfs_start_and_leaves_its_edges_with_vapour_alone():
+    """Strict numerics (cloud_fields = "wrf") gives what every release gave: the five in the start, vapour at the edges."""
+    from woof.ingest.source_cloud import edge_species, edges_left_out, left_out
+    for source in ("rrfs", "rap13", "rrfs-public"):
+        mapping = json.loads(packaged_authorities(get_source_adapter(source).packaged_profile)["mapping"].read_text())
+        assert edge_species(mapping, "source") == ("qc", "qr", "qi", "qs", "qg")
+        assert edge_species(mapping, "wrf") == ()
+        # The prepared start names the choice, so edges made one way are never taken for the other.
+        assert not left_out(mapping["name"], "wrf") and edges_left_out(mapping["name"], "wrf")
+        assert not edges_left_out(mapping["name"], "source")
+
+
+def test_an_rrfs_run_starts_from_its_own_first_frame_and_a_refs_member_from_its_lent_one():
+    """RRFS's edges read what its start reads, so no second fetch is made; a member's start still reads more."""
     from woof.initial_source import own_start_request
     hints = {"source": "rrfs", "cycle": "2026-12-11T21", "forecast_start_hour": 3,
              "hours": 3, "cadence": 1}
-    assert own_start_request(hints) == {"source": "rrfs", "cycle": "2026-12-11T21", "hours": 0,
-                                        "as_posted": False, "forecast_start_hour": 3}
-    assert own_start_request({**hints, "cycle": "latest"}) is None
-    assert own_start_request({**hints, "source": "hrrr-prs"}) is None
+    for source in ("rrfs", "rap13", "hrrr-prs"):
+        assert own_start_request({**hints, "source": source}) is None
+    member = {**hints, "source": "rrfs-ens", "cycle": "2026-12-11T18", "member": "m002"}
+    assert own_start_request(member) == {"source": "rrfs-ens", "cycle": "2026-12-11T18", "hours": 0,
+                                         "as_posted": False, "forecast_start_hour": 3, "member": "m002"}
+    assert own_start_request({**member, "cycle": "latest"}) is None

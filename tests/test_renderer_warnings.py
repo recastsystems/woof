@@ -273,6 +273,11 @@ def test_a_pass_whose_only_skips_do_not_apply_succeeds_empty():
            "gaps are never skipped)")
     assert not_applicable_skips([("qpf_1h", na)])
     assert "successful skip" in skip_notice([("qpf_1h", na)], wrote_any=False)
+    empty = ("wrfout_d01: nothing to show yet: wet-bulb globe temperature of 50 °F (10 °C) or more covers less than one "
+             "cell in a hundred of the map in these frames; name the map to draw it all the same")
+    assert not_applicable_skips([("wbgt_2m", empty), ("qpf_1h", na)])
+    note = skip_notice([("wbgt_2m", empty)], drawn={"2m_temperature"})
+    assert "wbgt_2m" in note and "50 °F" in note and "not a failure" in note
     assert not not_applicable_skips([])
     assert not not_applicable_skips([("qpf_1h", na), ("qpf_6h", gap)])
     assert "exit code is nonzero" in skip_notice([("qpf_1h", gap)],

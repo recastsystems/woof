@@ -179,9 +179,11 @@ _RUNTIME_OUTPUT_KEYS = {
         "mix_upper_bound", "tke_upper_bound", "tke_heat_flux", "tke_drag_coefficient",
         "diff_6th_opt", "diff_6th_factor", "diff_6th_slopeopt", "damp_opt",
         "zdamp", "dampcoef", "khdif", "kvdif", "non_hydrostatic",
-        "use_theta_m", "moist_adv_opt", "scalar_adv_opt", "time_step_sound",
-        "smdiv", "emdiv", "h_sca_adv_order", "top_lid", "zadvect_implicit",
-        "w_crit_cfl", "v_sca_adv_order", "v_mom_adv_order",
+        "use_theta_m", "moist_adv_opt", "scalar_adv_opt", "chem_adv_opt",
+        "tracer_adv_opt", "momentum_adv_opt", "time_step_sound",
+        "smdiv", "emdiv", "h_sca_adv_order", "h_mom_adv_order", "top_lid",
+        "zadvect_implicit", "w_crit_cfl", "v_sca_adv_order", "v_mom_adv_order",
+        "rk_ord",
     },
     "fdda": set(),
     "grib2": set(),
@@ -192,16 +194,6 @@ _RUNTIME_OUTPUT_KEYS = {
 #: shared this set only because one report once refused both.  The
 #: tiling half is a note now, so the two halves are split apart below.
 _MOVING_NEST_TILING_KEYS = frozenset({"tile_sz_x", "tile_sz_y"})
-
-#: The vortex-following half of WRF's moving-nest keys, the partition the
-#: engine's own refusal draws (woof/experiment.py:1545-1549): these steer
-#: a nest from a storm tracker whose controls are corral/max-speed shaped
-#: and have no counterpart at all.  Everything else in the loader's set is
-#: a SPECIFIED move -- a schedule of whole-parent-cell shifts, which is
-#: exactly what [[relocation.move]] rows express.
-_VORTEX_FOLLOWING_KEYS = frozenset({
-    "vortex_interval", "max_vortex_speed", "corral_dist", "track_level",
-})
 
 
 def _noah_soil_layer_count() -> int:
@@ -241,21 +233,10 @@ def _runtime_microphysics_reasons(mp) -> list[str]:
 
 
 def _moving_nest_keys() -> frozenset[str]:
-    """WRF moving-nest keys, from the loader that refuses them.
+    """WRF's moving-nest keys, from the module that translates them."""
 
-    A second hand-written copy of one concept is the drift family this
-    audit exists for, and this copy had already drifted: it omitted
-    vortex_interval and max_vortex_speed -- the two whose controls have
-    no woof equivalent at all -- so this report stayed silent about
-    exactly the pair a migrating user is most likely to have written.
-
-    Resolved on call rather than imported at module scope: this module
-    stages in the standalone preprocessing distribution and
-    woof.experiment reaches the forecast side.
-    """
-
-    from woof.experiment import _MOVING_NEST_KEYS as loader_keys
-    return frozenset(loader_keys) | _MOVING_NEST_TILING_KEYS
+    from woof.wrf_moving_nests import MOVING_NEST_KEYS
+    return frozenset(MOVING_NEST_KEYS) | _MOVING_NEST_TILING_KEYS
 
 
 @dataclass(frozen=True)
@@ -299,12 +280,11 @@ def _column(
         if default is None:
             raise KeyError(key)
         return [default] * count
-    if len(values) > count:
-        raise ValueError(
-            f"declares {len(values)} values but max_dom={count}; extra domain "
-            "values are rejected rather than truncated"
-        )
-    return list(values) + [values[-1]] * (count - len(values))
+    # wrf.exe reads the first max_dom entries; a column for a nest that is
+    # not running changes nothing (woof.namelist_import
+    # ._keep_running_domain_columns reads them the same way).
+    values = list(values[:count])
+    return values + [values[-1]] * (count - len(values))
 
 
 def _integers(values: Iterable[object], location: str) -> list[int]:
@@ -418,69 +398,40 @@ def _engine_admitted_values(switch: str) -> tuple[int, ...]:
             "smooth_option": SMOOTH_OPTION_OPTIONS}[switch]
 
 
-def _moving_nest_refusal(keys: Iterable[str]) -> str:
-    """The engine's own refusal sentence for these keys, from the engine.
+def _moving_nest_issue(domains, keys, rows) -> CompatibilityIssue:
+    """What the importer makes of the moving-nest keys, by its own function."""
 
-    The loader at :func:`woof.experiment._reject_moving_nest_keys` owns
-    what a moving-nest key breaks and what to write instead; this door
-    used to carry a degraded copy ("Use static nests or add a mapped
-    moving-domain implementation"), so the two doors described one
-    namelist differently.  The location the engine renders is
-    TOML-shaped ("[domains] of ..."), which is left as it is: making it
-    namelist-shaped means a keyword on that out-of-lane function
-    (woof/experiment.py:1535).
-    """
+    from fractions import Fraction
 
-    from woof.experiment import _reject_moving_nest_keys
+    from woof.wrf_moving_nests import MovingNestError, translate_moving_nests
 
+    root_dt = Fraction(int(_value(domains, "time_step", 60))) + Fraction(
+        int(_value(domains, "time_step_fract_num", 0)),
+        int(_value(domains, "time_step_fract_den", 1)))
     try:
-        _reject_moving_nest_keys(
-            "domains", {key: [] for key in keys}, "the WRF namelist pair")
-    except ValueError as error:
-        return str(error)
-    return ""
-
-
-def _relocation_itinerary_action(domains: dict[str, list]) -> str:
-    """The exact ``[relocation]`` rows that reproduce a specified itinerary.
-
-    WRF's specified moves are a schedule of whole-parent-cell shifts, and
-    so is :class:`woof.experiment.ScheduledRelocationMove` (at_seconds,
-    di_parent_cells, dj_parent_cells -- whole parent cells, same sign
-    convention).  ``move_interval`` is in minutes, which is the only unit
-    conversion in the paste.
-    """
-
-    grid_id: object = None
-    rows: list[str] = []
-    try:
-        count = int(_value(domains, "num_moves", 0))
-        ids = [int(value) for value in domains.get("move_id", [])]
-        minutes = [int(value) for value in domains.get("move_interval", [])]
-        shift_i = [int(value) for value in domains.get("move_cd_x", [])]
-        shift_j = [int(value) for value in domains.get("move_cd_y", [])]
-        if ids and all(value == ids[0] for value in ids):
-            grid_id = ids[0]
-        for index in range(count):
-            rows.append(
-                f"{{at_seconds = {minutes[index] * 60}, "
-                f"di_parent_cells = {shift_i[index]}, "
-                f"dj_parent_cells = {shift_j[index]}}}")
-    except (IndexError, KeyError, TypeError, ValueError):
-        grid_id, rows = None, []
-    named = "the moving nest's grid id" if grid_id is None else str(grid_id)
-    itinerary = (
-        ", ".join(rows) if rows else
-        "{at_seconds = <move_interval minutes x 60>, "
-        "di_parent_cells = <move_cd_x>, dj_parent_cells = <move_cd_y>}")
-    return (
-        "Write the same itinerary in the shipped [relocation] table: "
-        f"enabled = true, grid_id = {named}, and one [[relocation.move]] "
-        f"row per move -- {itinerary} (move_interval is minutes, "
-        "at_seconds is seconds; di_parent_cells/dj_parent_cells are "
-        "move_cd_x/move_cd_y, whole parent cells, same sign convention). "
-        "One difference you accept by doing this: WOOF-ArWen relocates at "
-        "cycle boundaries, WRF on the model clock.")
+        moving = translate_moving_nests(
+            {key: domains[key] for key in keys if key in domains},
+            grid_ids=[row["grid_id"] for row in rows],
+            parent_ids=[0] + [row["parent_id"] for row in rows[1:]],
+            ratios=[row["parent_grid_ratio"] for row in rows],
+            nx=[row["mass_nx"] for row in rows],
+            ny=[row["mass_ny"] for row in rows],
+            dx_m=[row["dx_m"] for row in rows],
+            start_offsets_s=[0.0] * len(rows), root_dt=root_dt,
+            run_seconds=float("inf"))
+    except MovingNestError as error:
+        return _issue("MOVING_NEST_UNSUPPORTED", f"&domains/{error.key}",
+                      str(error), "Change this setting; the others are carried.")
+    said = "; ".join([f"{key} -> {what}" for key, what in moving.became.items()]
+                     + [f"{key}: {why}" for key, why in moving.unused.items()]
+                     + moving.warnings)
+    return _issue(
+        "MOVING_NEST_TRANSLATED" if moving.lines else "MOVING_NEST_KEYS_UNUSED",
+        "&domains", said,
+        "Nothing to change: the importer writes this [relocation] table."
+        + "\n".join(moving.lines) if moving.lines else
+        "Nothing to change: no nest moves in this run.",
+        severity=SEVERITY_ADVISORY)
 
 
 def analyze_namelists(
@@ -1131,26 +1082,8 @@ def analyze_namelists(
         moving = sorted((set(domains) | set(geogrid)) & moving_keys)
         tiling = [key for key in moving if key in _MOVING_NEST_TILING_KEYS]
         engine_keys = [key for key in moving if key not in tiling]
-        vortex = [key for key in engine_keys if key in _VORTEX_FOLLOWING_KEYS]
-        specified = [key for key in engine_keys if key not in vortex]
-        if specified:
-            issues.append(_issue(
-                "MOVING_NEST_UNSUPPORTED", "&domains/&geogrid",
-                _moving_nest_refusal(specified),
-                _relocation_itinerary_action(domains),
-            ))
-        if vortex:
-            issues.append(_issue(
-                "MOVING_NEST_UNSUPPORTED", "&domains/&geogrid",
-                _moving_nest_refusal(vortex),
-                "The vortex-following controls have no counterpart: "
-                "WOOF-ArWen's tracker is field/threshold/cooldown shaped, not "
-                "corral/max-speed shaped, so there is nothing to write "
-                "them as. Remove them, and express the motion either as "
-                "a [[relocation.move]] itinerary or as "
-                "[relocation.follow] with [relocation.track] on a field "
-                "you name.",
-            ))
+        if engine_keys and domain_rows:
+            issues.append(_moving_nest_issue(domains, engine_keys, domain_rows))
         if tiling:
             # A note, not a refusal.  The action below says in words
             # that nothing breaks, and a finding whose own text names no
@@ -1325,12 +1258,28 @@ def analyze_namelists(
                 _column(domains, "e_vert", max_dom), "&domains/e_vert"
             )
             shared_e_vert = int(_uniform(e_vert, "&domains/e_vert"))
-            eta = [float(value) for value in domains["eta_levels"]]
+            from woof.ingest.eta import (generate_wrf_eta,
+                                          wrf_automatic_eta_requested)
+            eta = [float(value) for value in domains.get("eta_levels") or []]
             p_top_values = [
                 float(value)
                 for value in _column(domains, "p_top_requested", max_dom)
             ]
             p_top = float(_uniform(p_top_values, "&domains/p_top_requested"))
+            generated = None
+            if not eta or wrf_automatic_eta_requested(eta):
+                # WRF picks the levels; the importer writes the same ones
+                # (woof.namelist_import._generated_eta_levels).
+                try:
+                    levels, generated = generate_wrf_eta(
+                        shared_e_vert, domains=domains, p_top=p_top,
+                        base_temp=float(_value(dynamics, "base_temp", 290.0)))
+                except (OSError, RuntimeError) as error:
+                    raise ValueError(
+                        "WRF chooses these levels and the native library "
+                        f"that computes them is not installed here: {error}"
+                    ) from None
+                eta = [float(value) for value in levels]
             hybrid_opt = int(_value(dynamics, "hybrid_opt", 2))
             etac = float(_value(dynamics, "etac", 0.2))
             checked_eta = validate_explicit_eta_grid(
@@ -1358,13 +1307,18 @@ def analyze_namelists(
                     else "deferred_to_source_mapping"
                 ),
             }
+            if generated is not None:
+                vertical["generated_by_wrf_algorithm"] = {
+                    "algorithm": generated["algorithm"],
+                    "controls": generated["controls"]}
         except (KeyError, TypeError, ValueError) as error:
             issues.append(_issue(
                 "INVALID_VERTICAL_GRID", "&domains/eta_levels",
                 str(error),
-                "Provide one shared explicit strictly decreasing eta grid, "
-                "e_vert=len(eta_levels), valid p_top, and hybrid_opt=2. The "
-                "level count is arbitrary within source coverage.",
+                "Provide one shared strictly decreasing eta grid with "
+                "e_vert=len(eta_levels), or leave eta_levels out and WRF's "
+                "own generator fills it; a valid p_top, and hybrid_opt=2. "
+                "The level count is arbitrary within source coverage.",
             ))
 
         try:
@@ -1683,11 +1637,10 @@ def analyze_namelists(
             interval_fraction = Fraction(interval)
             root_steps = interval_fraction / root_dt
             timing_reasons = []
-            if root_steps.denominator != 1:
-                timing_reasons.append(
-                    f"boundary_interval_seconds = {interval} s is not a "
-                    "whole number of root-domain steps: d01 dt = "
-                    f"{root_dt} s exactly, cadence/dt = {root_steps}.")
+            from woof.experiment import boundary_seam_inside_a_step
+            refusal = boundary_seam_inside_a_step(interval, root_dt)
+            if refusal is not None:
+                timing_reasons.append(f"boundary_interval_seconds = {interval} s {refusal}.")
             root_start = starts[0]
             if ends[0] <= root_start:
                 raise ValueError("d01 end time must be later than its start")
@@ -1751,7 +1704,7 @@ def analyze_namelists(
                 "root_cadence_steps_exact": str(root_steps),
                 "constraint": (
                     "positive uniform whole-second forcing cadence; exact "
-                    "integer root steps; each delayed child start is an "
+                    "integer root steps in strict numerics; each delayed child start is an "
                     "exact parent-step boundary and forcing seam"),
                 "domains": rows,
                 "gpuwm_runtime_verdict": (

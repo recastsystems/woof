@@ -76,23 +76,22 @@ def test_the_closure_arms_are_the_only_difference_in_the_kernels():
         assert text.count("GPUWM_RUC_SNOW_CLOSURE") > 0, name
 
 
-def test_the_switch_is_refused_where_it_would_change_nothing_or_split():
+def test_the_switch_is_refused_where_it_would_change_nothing():
     validate_run_config(RunConfig(**_BASE, ruc_snow_closure=True))
+    validate_run_config(RunConfig(**_BASE, spp_lsm=1, ruc_snow_closure=True))
     with pytest.raises(ConfigurationRefused, match="does not run RUC"):
         validate_run_config(RunConfig(**{**_BASE, "sf_surface_physics": 2, "num_soil_layers": 4},
                                       ruc_snow_closure=True))
-    with pytest.raises(ConfigurationRefused, match="spp_lsm"):
-        validate_run_config(RunConfig(**_BASE, spp_lsm=1,
-                                      ruc_snow_closure=True))
 
 
-def test_the_canopy_drip_is_a_fast_door_default_only(monkeypatch):
+@pytest.mark.parametrize("name", [ruc_tier.CANOPY_DRIP_ENV, ruc_tier.GROUND_COVER_ENV])
+def test_a_land_fix_is_a_fast_door_default_only(monkeypatch, name):
     """On in a fast process that entered a WOOF-ArWen door; strict, WRF-exact, the
-    adjoint's tape and a process outside the doors keep WRF's drip."""
+    adjoint's tape and a process outside the doors keep WRF's words."""
     from woof.core import regional_speed
 
-    define = ("GPUWM_RUC_CANOPY_DRIP", 1)
-    monkeypatch.delenv(ruc_tier.CANOPY_DRIP_ENV, raising=False)
+    define = (name, 1)
+    monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv(regional_speed.FAST_DEFAULTS_ENV, raising=False)
     monkeypatch.setattr(regional_speed, "wrf_exact_requested", lambda: False)
     monkeypatch.setattr(regional_speed, "_mode_now", lambda: "fast")
@@ -100,14 +99,14 @@ def test_the_canopy_drip_is_a_fast_door_default_only(monkeypatch):
     assert define not in ruc_tier.ruc_module_defines(9)
     monkeypatch.setenv(regional_speed.FAST_DEFAULTS_ENV, "1")
     assert define in ruc_tier.ruc_module_defines(9)
-    monkeypatch.setenv(ruc_tier.CANOPY_DRIP_ENV, "0")
+    monkeypatch.setenv(name, "0")
     assert define not in ruc_tier.ruc_module_defines(9)
-    monkeypatch.delenv(ruc_tier.CANOPY_DRIP_ENV)
+    monkeypatch.delenv(name)
     monkeypatch.setattr(regional_speed, "_adjoint_attached", lambda: True)
     assert define not in ruc_tier.ruc_module_defines(9)
     monkeypatch.setattr(regional_speed, "_adjoint_attached", lambda: False)
     monkeypatch.setattr(regional_speed, "_mode_now", lambda: "strict")
     assert define not in ruc_tier.ruc_module_defines(9)
-    monkeypatch.setenv(ruc_tier.CANOPY_DRIP_ENV, "1")
+    monkeypatch.setenv(name, "1")
     with pytest.raises(ValueError, match="refused under strict"):
         ruc_tier.ruc_module_defines(9)

@@ -1,0 +1,50 @@
+# The release battery's fast leg: card test files with tests that run only in fast numerics (the arithmetic users
+# get, GPUWM_NUMERICS=fast), each of which passed whole in fast numerics when it was listed.
+#
+# WHY IT EXISTS
+#   tests/conftest.py named strict numerics for every battery process until 3.0.20, so these tests skipped at every
+#   release: at the 3.0.19 gate (E-61290cab82) the 15 tests of TEMPO's fast column among them ("fast binary32 column
+#   not selected in this process (strict numerics)").  tests/conftest.py now keeps a mode the caller names.
+#
+# HOW IT RUNS
+#   python -m tools.battery.gate_legs run --leg fast --out DIR, on a card, marker "gpu and not slow and not network".
+#   tools/release/cut/gpu_gate.py refuses a release from 3.0.21 on without its verdict, with a failure, or with a
+#   listed file that ran no test and is not named in tools/battery/whole_file_skips.txt.
+#
+#   tests/test_temf_thin_layers_gpu.py (3.1) skips whole under strict numerics, which keep WRF's fluxes; it passed whole in
+#   fast numerics on an RTX 5070 Ti, 24 Dec 2026.
+#
+# HOW IT WAS MADE (21 Dec 2026, one RTX PRO 6000)
+#   The 32 card files whose tests skip in a strict process were run in fast numerics; the 20 below passed whole.
+#   These 12 failed and stay off until their word-for-word claims are settled for binary32 (every kernel compiles in
+#   binary32 on a default run since f5759d60b2): test_acoustic_fusion, test_arwen_plus_gpu,
+#   test_ensemble_batch_acoustic_gpu, test_ensemble_batch_dycore_gpu, test_ensemble_batch_layout_dycore_gpu,
+#   test_gf_gfdrv_cuda, test_kf_wrf461_oracle, test_mynn_fill_heat_once, test_p3_cuda_gpu,
+#   test_shinhong_column_oracle, test_wsm6_process_budget, test_wsm6r_wrf461_column_exact.
+tests/test_acm2_bordered_solver_gpu.py
+tests/test_arwen_plus_windows_gpu.py
+tests/test_dycore_fast_kernels_gpu.py
+tests/test_dycore_fast_slow_gpu.py
+tests/test_ensemble_batch_glue_gpu.py
+tests/test_farms_fast_gpu.py
+tests/test_geopotential_edge_symmetry_gpu.py
+tests/test_hydro_fast_river_cuda.py
+tests/test_hydro_routing_mass_cuda.py
+tests/test_lightning_cuda.py
+tests/test_mynn_column_mass_gpu.py
+tests/test_nextgen_pet_health_cuda.py
+tests/test_pd_two_pass_apply_gpu.py
+tests/test_qnse_fast_numerics.py
+tests/test_refl_morrison_melting_switch.py
+tests/test_refl_wsm6_melting_switch.py
+tests/test_scalar_process_budget.py
+tests/test_scalar_transport_budget.py
+tests/test_tempo_closed_limiter_gpu.py
+tests/test_tempo_semi_lagrangian.py
+tests/test_wind_fast_quadrature_gpu.py
+tests/test_wsm3_remap_conservation.py
+tests/test_ysu_longstep.py
+tests/test_ysu_wrf461_wide_parity.py
+tests/test_hydro_routing_clock_cuda.py
+tests/test_rrtmg_fast_columns_gpu.py
+tests/test_temf_thin_layers_gpu.py

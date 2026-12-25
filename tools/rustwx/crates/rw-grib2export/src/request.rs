@@ -51,7 +51,9 @@ pub struct Request {
     pub gust: String,
     /// The window, in seconds, of the extrema rows (maximum and minimum
     /// updraft helicity, maximum 10 m wind speed: [`crate::catalog::EXTREMA`]).
-    /// `null` (the default) writes no extrema; 3600 writes hourly extrema.
+    /// The rain, snow and snowfall of the same window go with them
+    /// ([`crate::catalog::ACCUMULATIONS`]).  `null` writes none of these;
+    /// both front doors, live and `export-grib2`, ask for 3600.
     /// Each window is built from the running extremes the history frames
     /// of that window carry ([`crate::extrema`]).
     #[serde(default)]
@@ -128,8 +130,8 @@ pub const EXTREMA_MAX_SECONDS: u64 = 86_400;
 pub enum Definitions {
     /// The WOOF post-processor (`rw-post`), the default.
     Woof,
-    /// The renderer's own diagnostics (`rw_wrfbatch`, wrf-core `getvar`)
-    /// for the rows the renderer draws, so the GRIB2 numbers equal the map
+    /// The planes the maps are drawn from (`rw_wrfbatch`'s map store) for
+    /// the rows the renderer draws, so the GRIB2 numbers equal the map
     /// numbers; every other row stays WOOF's ([`crate::renderer`]).
     Renderer,
 }

@@ -96,7 +96,7 @@ encoding: it substitutes a grid-spacing-derived value in
 | key | value WRF substitutes for −1 |
 |---|---|
 | `starting_time_step` | `NINT(4 * MIN(dx,dy) / 1000)` |
-| `max_time_step` | `NINT(8 * MIN(dx,dy) / 1000)` |
+| `max_time_step` | `NINT(8 * MIN(dx,dy) / 1000)`; `woof domain` writes 12 s per km for a grid of 4 km or finer |
 | `min_time_step` | `NINT(3 * MIN(dx,dy) / 1000)` |
 
 ### What the `_den` companions are
@@ -148,8 +148,7 @@ spacing (the shared-clamp trap below cannot arise), and the first step
 is the `time_step` the wizard derived.  The terrain clock and the
 steep-ground substep rule still write their ceiling and substep floor at
 launch.  `--clock auto`, the door's default, is adaptive only when every
-domain's first step sits inside those fill-ins (so never on the tropical
-2.5 s per km clock, which starts under the 3 s per km floor) and every
+domain's first step sits inside those fill-ins and every
 spacing lies within the terrain clock's measured 500 m to 12 km;
 `--clock adaptive` outside the fill-ins is refused naming the domain.
 

@@ -18,7 +18,9 @@ import subprocess
 import time
 from typing import Any
 
+from . import published_static, start_corrections
 from .errors import MpasPortError
+from .member_resume import latest_checkpoint
 
 SCHEMA = "gpuwm-hex.s2s/v1"
 STAGES = ("mesh", "static", "init", "surface", "forecast", "export", "products", "diagnostics", "verify")
@@ -63,7 +65,9 @@ def surface_forecast_row(source: str) -> bool:
     which do not exist past the latest cycle; an S2S run's forcing must come from a forecast posted before
     the init. Table work, not a code path (the arbitrary acceptance test).
     """
+    from .gfs_v17_builder import canonical_source
     from .init_sources import load_table
+    source = canonical_source(source)
     row = next((r for r in load_table()["sources"] if r["id"] == source), None)
     return bool(row and (row.get("surface_series") or {}).get("forecast"))
 
@@ -108,7 +112,8 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
     base_args.hours = args.days * 24
     base_args.history_every_minutes = args.history_hours * 60
     base_args.member = None
-    base_args.s2s_door = True   # the gfs_v17 default is woof hex global's own: S2S members keep the mesh's suite
+    # The gfs_v17 default is woof hex global's own: S2S members keep the mesh's suite, with coarse_convection's scheme.
+    base_args.s2s_door = True
     value = global_plan(base_args)
     if args.row not in ("global-60km", "global-120km") and not value["row"].get("s2s"):
         raise S2SError("--row must be global-60km, global-120km or a row declaring s2s=true")
@@ -124,6 +129,8 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
             raise S2SError("--prepared-init needs YYYY-MM-DDTHH[:MEMBER]=INIT.nc")
         key, path = entry.split("=", 1)
         prepared[key] = str(Path(path).expanduser().absolute())
+    from .stochastic import ensemble_seed
+    base_seed = ensemble_seed(args.seed, start_time=args.cycle)
     members = []
     lag_counts = {}
     for index, lag in enumerate(lags, 1):
@@ -147,7 +154,7 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
             argv += ["--lead-hours", str(provenance["lead_hours"])]
         prepared_path = prepared.get(cycle + (f":{source_member}" if source_member else ""))
         run_id = f"mem{index:03d}"
-        seed = args.seed + index
+        seed = base_seed + index
         members.append({"run_id": run_id, "member": source_member, "cycle": cycle,
                         **provenance, "provenance": provenance,
                         "lag_hours": lag, "seed": seed, "init_dir": str(init_dir),
@@ -195,7 +202,7 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
         if args.surface_series:
             raise S2SError("--surface-series requires --ocean-mode prescribed")
         surface.update(owner="prognostic-ocean", source="member initialization SST/ice", path=None, forecast_cycle=None)
-    value["commands"]["forecast"] = [*value["commands"]["forecast"],
+    value["commands"]["forecast"] = [*value["commands"]["forecast"], *coarse_convection(value),
                                      *mpas_route_surface(value, surface, json.loads(args.ocean_options)),
                                      *mpas_route_history(value)]
     tc_option = {}
@@ -223,7 +230,7 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
     return {**value, **tc_option, "schema": SCHEMA, "signature": signature, "days": args.days,
             "members": members, "stages": list(STAGES), "surface_updating": True,
             "stochastic": {"sppt": members[0]["stochastic"]["sppt"],
-                           "skeb": members[0]["stochastic"]["skeb"], "seed_base": args.seed,
+                           "skeb": members[0]["stochastic"]["skeb"], "seed_base": base_seed,
                            "owner": "stochastic-physics"},
             "surface": surface, "energy": energy,
             "product_options": {"regions": getattr(args, "product_region", []),
@@ -252,32 +259,6 @@ def visible_cards(requested: str | None, environment=None) -> list[str]:
         if not requested:
             raise S2SError("nvidia-smi reports no GPU cards to launch")
     return forecast_devices(requested, environment, S2SError)
-
-
-def latest_checkpoint(member: dict, attempts: list[dict]) -> Path | None:
-    candidates = []
-    end = (datetime.strptime(member["start_time"], "%Y-%m-%d_%H:%M:%S")
-           + timedelta(hours=member["hours"])) if "start_time" in member and "hours" in member else None
-    for attempt in attempts:
-        root = Path(attempt["out"]) / member["run_id"]
-        for path in root.glob("checkpoint.*.pkl"):
-            try:
-                stamp = datetime.strptime(path.name, "checkpoint.%Y-%m-%d_%H.%M.%S.pkl")
-            except ValueError:
-                # The MPAS suite route names its checkpoint by lead (checkpoint.f024.pkl, or
-                # checkpoint.t00005400.pkl off the hour; mpasphys.checkpoint_v842), from the member's start.
-                lead = path.name[len("checkpoint."):-len(".pkl")]
-                if "start_time" not in member or not lead[1:].isdigit() or lead[:1] not in ("f", "t"):
-                    continue
-                seconds = int(lead[1:]) * (3600 if lead[0] == "f" else 1)
-                stamp = datetime.strptime(member["start_time"], "%Y-%m-%d_%H:%M:%S") + timedelta(seconds=seconds)
-            # A killed atomic write leaves .part, never a completed checkpoint.
-            # A kill after the final checkpoint but before the completion
-            # receipt still needs a restartable, strictly earlier checkpoint.
-            if path.stat().st_size and (end is None or stamp < end):
-                candidates.append((stamp, path))
-    return max(candidates, key=lambda item: item[0])[1] if candidates else None
-
 
 
 def update_manifests(value: dict, state: dict) -> None:
@@ -359,6 +340,33 @@ def _inits(value: dict, args, env: dict, status) -> dict:
             status.step(done, note=f"{run_id} init ready")
     return {"built": len(todo), "reused": len(unique) - len(todo), "processes": jobs,
             "threads_per_process": threads, "log_pattern": str(Path(value["paths"]["work"]) / "inits/*.log")}
+
+
+def coarse_convection(value: dict) -> list[str]:
+    """New Tiedtke on the default suite of a mesh of 20 km and coarser, in place of its Grell-Freitas.
+
+    THE BREAKAGE THIS PREVENTS: Grell-Freitas drifts the upper tropics on a coarse globe, and a multi-week run has the
+    longest to drift. In this suite, one 30-day member from GFS 2026-11-20 12Z against GFS analyses: +1.8 to +2.3 K
+    between 20S and 20N at 200-400 hPa at days 10 to 15, against -0.4 to -1.0 K with New Tiedtke (which cools them by
+    about 2 K by days 25 to 30; docs/declared-divergences.md). On WOOF-ArWen's column physics, whose coarse-mesh default it
+    has been since 2026-10-05, Grell-Freitas chilled them instead: -2.29 K after 48 h and -2.57 K after 72 h against
+    radiosondes at 250 hPa, -0.61 and -0.96 K with New Tiedtke.
+
+    A run that names its physics (a suite, a ``--convection``, a ``config_convection_scheme`` or a namelist) keeps it."""
+    from .convection_admission import NTIEDTKE_AT_OR_ABOVE_M, SCHEME_NTIEDTKE
+    physics = value.get("physics") or {}
+    chosen = physics.get("default") or {}
+    words = " ".join(str(word) for word in value["commands"]["forecast"])
+    if (chosen.get("route") != "mpas" or physics.get("suite") != "convection_permitting"
+            or float(chosen.get("finest_dx_m") or 0.0) < NTIEDTKE_AT_OR_ABOVE_M
+            or "config_convection_scheme" in words or "--convection" in words):
+        return []
+    physics["selectors"] = {**physics.get("selectors", {}), "config_convection_scheme": SCHEME_NTIEDTKE}
+    physics["overrides"] = {**physics.get("overrides", {}), "config_convection_scheme": SCHEME_NTIEDTKE}
+    physics["about"] = (f"MPAS-A's convection_permitting suite with New Tiedtke convection ({SCHEME_NTIEDTKE}), the "
+                        "multi-week default at 20 km and coarser; --physics-suite convection_permitting "
+                        "runs the suite as MPAS-A has it, with Grell-Freitas")
+    return ["--physics", f"config_convection_scheme={SCHEME_NTIEDTKE}"]
 
 
 def mpas_route_surface(value: dict, surface: dict, supplied_ocean: dict) -> list[str]:
@@ -625,7 +633,9 @@ def run(args) -> int:
         update_manifests(value, state)
         status = StatusWriter(work, "s2s", stages=STAGES, row=args.row)
         env = {"WOOF_HEX_MESH_ROWS": os.pathsep.join(filter(None, [value["paths"]["mesh_rows"],
-                       os.environ.get("WOOF_HEX_MESH_ROWS")])), "RAYON_NUM_THREADS": str(cores())}
+                       os.environ.get("WOOF_HEX_MESH_ROWS")])), "RAYON_NUM_THREADS": str(cores()),
+               **published_static.environment((value.get("physics") or {}).get("mode")),
+               **start_corrections.environment((value.get("physics") or {}).get("mode"))}
         score_config = Path(value["paths"]["score_config"])
         write_json(score_config, {**value["score_config"], "verification_owner": "s2s verify stage",
                    "verification_end_time":
@@ -634,6 +644,8 @@ def run(args) -> int:
         env["WOOF_HEX_OBSERVATION_CONFIG"] = str(score_config)
         selected = STAGES if args.stage == "all" else (args.stage,)
         device_environment = dict(os.environ)
+        from . import run_stop
+        stops = run_stop.take(status, command="s2s", work=work)
         try:
             for stage in selected:
                 started = time.monotonic()
@@ -684,9 +696,15 @@ def run(args) -> int:
             if stage in ("export", "diagnostics", "verify"):
                 state["stages"][stage] = {"status": "failed", "error": state["error"],
                                            "seconds": round(time.monotonic() - started, 3)}
+            if stops.record(error):
+                state["error"] = status.reason
+            else:
+                status.failed(state["error"])
             write_json(state_path, state)
             write_json(work / "s2s-receipt.json", state)
             raise
+        finally:
+            stops.release()
     return 0
 
 
@@ -721,7 +739,9 @@ def add_s2s_parser(commands) -> None:
     parser.add_argument("--hub-heights", default="80,100", help="comma-separated hub heights in metres AGL, (10,1000]")
     parser.add_argument("--energy-table", type=Path, help="table-driven turbine and horizontal PV proxy rows")
     parser.add_argument("--energy-climatology", type=Path, help="dated energy window climatology for historical energy anomalies")
-    parser.add_argument("--seed", type=int, default=1729)
+    parser.add_argument("--seed", type=int, default=None,
+                        help="seed of the members' random physics (default: made from --cycle, so another day draws "
+                             "other patterns and the same order repeats)")
     parser.add_argument("--ocean-mode", choices=("prognostic", "prescribed"), default="prognostic",
                         help="coupled mixed-layer ocean and thermodynamic ice (default); prescribed uses dated records")
     parser.add_argument("--ocean-options", default="{}", metavar="JSON",

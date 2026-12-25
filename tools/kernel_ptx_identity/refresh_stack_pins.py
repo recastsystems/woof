@@ -9,6 +9,7 @@ import argparse
 import ast
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -83,6 +84,9 @@ def main():
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--compile", action="append", default=[])
     args = parser.parse_args()
+    # As the tests that hold these pins run (tests/conftest.py): a plain process is in fast numerics.
+    if not os.environ.get("GPUWM_NUMERICS", "").strip():
+        os.environ["GPUWM_NUMERICS"] = "strict"
     from woof.core import kernels, terrain_drag
     from tools.mp8_freeze_receipt import kernel_source_path
     from tools.kernel_ptx_identity.compare import compile_ptx, ptx_functions

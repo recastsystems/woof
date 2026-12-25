@@ -26,7 +26,8 @@ _REBUILT_OWNERS = frozenset({
     "_lateral_boundary_device", "_dycore_state_workspace",
     "_ensemble_surface_state",
 })
-_REBUILT_BOUNDARY_SCRATCH = frozenset({"lbc_forcing_tables", "lbc_evaluated_tables"})
+_REBUILT_BOUNDARY_SCRATCH = frozenset({"lbc_forcing_tables", "lbc_evaluated_tables",
+                                       "lbc_outflow_tables", "lbc_outflow_weight", "lbc_outflow_shape"})
 
 
 def _native_bootstrap_scratch(state):
@@ -97,6 +98,9 @@ def native_prepared_eligibility(inputs, node=None, *, members=2, restart=None, k
         reasons.append("NextGen keeps each member's original resident hydro driver")
     if members == 1:
         reasons.append("N=1 keeps the ordinary runner and output writer")
+    from woof.core import arwen_plus
+    if arwen_plus.requested():
+        reasons.append("WOOF-ArWen+ steps each member with its own fused kernels, which the packed step has no form of")
     if len(exp.domains) != 1 or _domain_count(inputs) != 1 or exp.root.parent_id != 0:
         reasons.append("the nested native forecast graph lacks qualified member-indexed parent FORCE, child boundary clocks and feedback transactions")
     if node is not None and (node.parent is not None or node.children or node.coupler is not None):

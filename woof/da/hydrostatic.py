@@ -188,8 +188,8 @@ def _column_dphp(state, before: Mapping[str, object],
     pressure.  Returns ``(dphp, dp_hyd)``.
 
     ``mup_after`` (float64, shaped like ``state.mup``) is the ANALYSED dry
-    column mass when the increment moves it (named gap G9 of the WRF
-    analysis door: a surface-pressure increment).  The recurrence then
+    column mass when the increment moves it (a surface-pressure
+    increment of the WRF analysis door).  The recurrence then
     integrates each column at its own mass, ``P(qtot_a, mu_a) - P(qtot_b,
     mu_b)``, and the layer thickness is ``op(mu_a) alt_a - op(mu_b)
     alt_b``.  Without it the arithmetic is the fixed-mass form above,

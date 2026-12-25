@@ -459,7 +459,7 @@ fn fill_interface_heights(
 /// getvar'd, then interpolation percentage) — on a 250 m grid each stage is
 /// tens of seconds, and both import paths surface these lines in the dock.
 /// The isobaric levels the production direct chart recipes plot.  RH and
-/// absolute vorticity interpolate at these levels only: unlike the five
+/// absolute vorticity are made at these levels only: unlike the five
 /// sounding fields they feed no skew-T column, so full 37-level volumes
 /// would be pure store weight.
 pub(crate) const CHART_RECIPE_LEVELS_HPA: [u16; 6] = [200, 250, 300, 500, 700, 850];
@@ -533,10 +533,7 @@ pub fn build_iso_volumes(
     // 2-D product still publish, and the chart recipes that needed the
     // missing planes stay accurately "not stored".
     let mut recipe_volumes: Vec<IsoVolume> = Vec::new();
-    for (var, stage, volume_name, units) in [
-        ("rh", "chart-level relative humidity", "rh_chart_levels", "%"),
-        ("avo", "chart-level absolute vorticity", "avo_chart_levels", "s-1"),
-    ] {
+    for (var, stage, volume_name, units) in [("rh", "chart-level relative humidity", "rh_chart_levels", "%")] {
         progress(format!("reading WRF {var} ({stage})"));
         match read(var, stage) {
             Ok(output) => match check_native_3d_output(&output, var, nz, ny, nx) {
@@ -558,6 +555,18 @@ pub fn build_iso_volumes(
             },
             Err(err) => progress(format!("{volume_name} skipped: {err}")),
         }
+    }
+
+    // Absolute vorticity is the curl of the winds on each pressure surface (crate::isobaric_vorticity), not the
+    // model levels' own vorticity read at that pressure.
+    progress("computing absolute vorticity on the chart levels".to_string());
+    match chart_level_vorticity(file, timeidx, &pressure.data, wind_data.split_at(expected_3d), &CHART_RECIPE_LEVELS_HPA) {
+        Ok(planes) => recipe_volumes.push(IsoVolume {
+            name: "avo_chart_levels".to_string(),
+            units: "s-1".to_string(),
+            levels: planes,
+        }),
+        Err(err) => progress(format!("avo_chart_levels skipped: {err}")),
     }
 
     // The hour's LAST `getvar` is behind us, and every input the interpolator
@@ -597,6 +606,23 @@ pub fn build_iso_volumes(
         progress,
     )?;
     Ok((volumes, recipe_volumes, surface, height_note))
+}
+
+/// Absolute vorticity (1/s) at `levels` (hPa) from the native earth-relative winds: each component read at the pressure,
+/// then the curl on that surface.
+pub(crate) fn chart_level_vorticity(
+    file: &WrfFile,
+    timeidx: usize,
+    pressure_hpa: &[f64],
+    (u_earth, v_earth): (&[f64], &[f64]),
+    levels: &[u16],
+) -> Result<Vec<(u16, Vec<f32>)>, String> {
+    let (ny, nx, nz) = (file.ny, file.nx, file.nz);
+    let lat = file.xlat(timeidx).map_err(|err| format!("read XLAT: {err}"))?;
+    let lon = file.xlong(timeidx).map_err(|err| format!("read XLONG: {err}"))?;
+    let u = interpolate_field_at_levels(pressure_hpa, u_earth, nz, ny * nx, levels)?;
+    let v = interpolate_field_at_levels(pressure_hpa, v_earth, nz, ny * nx, levels)?;
+    crate::isobaric_vorticity::at_levels(&lat, &lon, &u, &v, ny, nx)
 }
 
 /// Interpolate one native `[nz, ny, nx]` field onto the given isobaric

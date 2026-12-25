@@ -37,7 +37,7 @@ def blackwell_word_fixtures():
         (row["variant"], row["kernel"]): row for row in case["kernels"]
     } for case in frozen["scenarios"]}
     extension_path = path.with_name("smag2d_wrf_word_extension.json")
-    assert hashlib.sha256(extension_path.read_bytes()).hexdigest() == "66799511860dfa095c81f87db674d1093a22923ae311df5c91b60f16c589b230"
+    assert hashlib.sha256(extension_path.read_bytes()).hexdigest() == "3fb530624b258b9a8155abd3325d35300d0f147ab04d0aab9e5820c7037312f6"
     extension = json.loads(extension_path.read_text())
     assert extension["schema"] == "smag-compiled-wrf-word-extension-v1"
     assert extension["original_fixture_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()

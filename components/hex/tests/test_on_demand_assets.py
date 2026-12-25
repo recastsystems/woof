@@ -20,7 +20,7 @@ from woof.hex.cuda_backend import aot
 def estate(tmp_path, monkeypatch):
     source = tmp_path / 'source'
     source.mkdir()
-    identity = {'nvrtc': [13, 4], 'nvrtc_library_sha256': 'f' * 64}
+    identity = {'nvrtc': [13, 4], 'nvrtc_library_sha256': 'f' * 64, 'use_ptx': False, 'use_pch': False, 'debug': '0'}
     name = 'kernel-pack-cuda13.json'
     data = json.dumps({'schema': 'gpuwm.kernel-pack/v1', 'compiler': identity, 'entries': []}).encode()
     (source / name).write_bytes(data)
@@ -156,10 +156,11 @@ def test_doctor_never_fetches_and_reports_corruption(estate, monkeypatch):
     from woof.hex import doctor
     no_network(monkeypatch)
     source, name, pins, identity = estate
+    monkeypatch.setattr(doctor, '_compiler_identity_probe', lambda: {'identity': identity})   # the install loads it
     rows = doctor.check_on_demand_assets()
     assert rows[0].status == doctor.INFO
     assert 'on demand' in rows[0].detail and 'first use' in rows[0].detail
-    assert rows[0].remedy == f'woof hex fetch-assets --only {name}'
+    assert name in rows[0].detail and not rows[0].remedy
     assert not assets.cache_root().exists()
     assets.fetch_one(name, pins, from_directory=source)
     assert doctor.check_on_demand_assets()[0].status == doctor.VERIFIED
@@ -170,7 +171,8 @@ def test_doctor_never_fetches_and_reports_corruption(estate, monkeypatch):
     assert 'sha256 mismatch' in row.detail and 'woof hex fetch-assets' in row.detail
 
 
-def test_failed_batch_leaves_no_cache_files(estate, capsys):
+def test_one_bad_file_leaves_the_others_in_the_cache(estate, capsys):
+    """THE BREAKAGE (0.7.13): one pack that could not be had threw away the 1.2 GB of the ones that had arrived."""
     source, name, pins, identity = estate
     other = 'second-pack.json'
     (source / other).write_bytes((source / name).read_bytes())
@@ -178,9 +180,11 @@ def test_failed_batch_leaves_no_cache_files(estate, capsys):
     assets.PINS.write_text(json.dumps(pins))
     original = (source / name).read_bytes()
     (source / name).write_bytes(bytes([original[0] ^ 1]) + original[1:])
-    assert assets.main(['fetch-assets', '--from', str(source)]) == 1
-    assert name in capsys.readouterr().err
-    assert not assets.cache_root().exists()
+    assert assets.main(['fetch-assets', '--all', '--from', str(source)]) == 1
+    said = capsys.readouterr()
+    assert f'{name}: failed' in said.err and 'cache unchanged' not in said.err and other in said.out
+    assert assets.asset_path(other, pins['assets'][other]).is_file()
+    assert not assets.asset_path(name, pins['assets'][name]).is_file()
 
 
 def test_doctor_sees_offline_bytes_without_staging(estate, monkeypatch):
@@ -219,9 +223,9 @@ def test_list_no_network(estate, monkeypatch, capsys):
     assert not assets.cache_root().exists()
 
 
-def test_compiler_mismatch_and_other_family_never_download(estate, monkeypatch, capsys):
+def test_other_switches_and_other_family_never_download(estate, monkeypatch, capsys):
     no_network(monkeypatch)
-    identity = {**estate[3], 'nvrtc_library_sha256': '0' * 64}
+    identity = {**estate[3], 'use_ptx': True}
     assert aot.default_pack(identity) is None
     assert aot.default_pack(identity) is None
     assert len(capsys.readouterr().err.splitlines()) == 1
@@ -240,7 +244,7 @@ def test_default_fetch_is_parallel_and_only_filters(estate, monkeypatch, capsys)
         barrier.wait()
         return original(*args, **kwargs)
     monkeypatch.setattr(assets, 'fetch_one', concurrent)
-    assert assets.main(['fetch-assets', '--from', str(source), '--json']) == 0
+    assert assets.main(['fetch-assets', '--all', '--from', str(source), '--json']) == 0
     assert len(json.loads(capsys.readouterr().out)['assets']) == 2
     monkeypatch.setattr(assets, 'fetch_one', original)
     assert assets.main(['fetch-assets', '--list', '--only', name]) == 0
@@ -252,7 +256,7 @@ def test_default_fetch_is_parallel_and_only_filters(estate, monkeypatch, capsys)
 def test_bad_offline_bytes_fail_cli(estate, capsys):
     source, name, pins, identity = estate
     (source / name).write_bytes(b'wrong')
-    assert assets.main(['fetch-assets', '--from', str(source)]) == 1
+    assert assets.main(['fetch-assets', '--all', '--from', str(source)]) == 1
     error = capsys.readouterr().err
     assert name in error and 'bytes mismatch' in error
 
@@ -370,3 +374,95 @@ def test_a_pack_the_box_image_holds_is_used_by_a_run_with_its_own_cache(estate, 
     default.mkdir(parents=True)
     (default / name).write_bytes((source / name).read_bytes())
     assert assets.resolve_pack(identity) == (default / name, None)
+
+
+@pytest.fixture
+def succeeded(estate):
+    """The pins name a new pack the release does not hold yet, and the published one before it (the bytes on the server)."""
+    source, name, pins, identity = estate
+    published = pins['assets'][name]
+    new = b'{"schema": "gpuwm.kernel-pack/v1", "compiler": {}, "entries": ["new"]}'
+    row = {**published, 'bytes': len(new), 'sha256': hashlib.sha256(new).hexdigest(),
+           'earlier': {'release_tag': 'before', 'bytes': published['bytes'], 'sha256': published['sha256']}}
+    assets.PINS.write_text(json.dumps({**pins, 'assets': {name: row}}))
+    return source, name, published, new, identity
+
+
+def test_a_pack_not_uploaded_yet_leaves_the_published_one_in_use(succeeded, server, capsys):
+    """THE BREAKAGE: a wheel that came out before its own packs would compile every kernel on every first run."""
+    source, name, published, new, identity = succeeded
+    path, reason = assets.resolve_pack(identity)
+    assert reason is None and hashlib.sha256(path.read_bytes()).hexdigest() == published['sha256']
+    pins = assets.load_pins()
+    with pytest.MonkeyPatch.context() as bare:
+        bare.delenv(assets.URL_ENV)
+        assert assets.asset_url(name, pins).endswith(f'/download/test/{name}')
+        assert assets.asset_url(name, assets.earlier_pins(name, pins)).endswith(f'/download/before/{name}')
+    with assets.inspection_only():
+        assert assets.resolve_pack(identity)[0] == path
+
+
+def test_the_packages_own_pack_comes_first(succeeded, server):
+    source, name, published, new, identity = succeeded
+    (source / name).write_bytes(new)
+    path, reason = assets.resolve_pack(identity)
+    assert reason is None and path.read_bytes() == new and len(server) == 1
+
+
+def test_with_neither_pack_the_reason_names_the_packages_own(succeeded, monkeypatch):
+    source, name, published, new, identity = succeeded
+    (source / name).unlink()
+    monkeypatch.setenv(assets.FROM_ENV, str(source))
+    path, reason = assets.resolve_pack(identity)
+    assert path is None and reason.startswith(f'{name}: offline source')
+
+
+def test_fetch_assets_takes_the_published_pack_too(succeeded, server, capsys):
+    source, name, published, new, identity = succeeded
+    assert assets.main(['fetch-assets', '--all', '--json']) == 0
+    row = json.loads(capsys.readouterr().out)['assets'][0]
+    assert row['status'] == 'staged' and row['sha256'] == published['sha256']
+
+
+def test_a_rebuilt_pack_names_the_published_one_it_succeeds(estate, tmp_path):
+    source, name, pins, identity = estate
+    nine = {**{f'k{n}': n for n in range(4)}, **identity}
+    output = tmp_path / 'out-pins.json'
+
+    def pin(tag, entries):
+        (source / name).write_text(json.dumps({'schema': 'gpuwm.kernel-pack/v1', 'compiler': nine, 'entries': entries}))
+        assets.pin(argparse.Namespace(from_directory=source, tag=tag, repository='unused/test', output=output))
+        return json.loads(output.read_text())['assets'][name]
+
+    first = pin('v1', [])
+    assert 'earlier' not in first
+    named = {'release_tag': 'v1', 'bytes': first['bytes'], 'sha256': first['sha256']}
+    assert pin('v2', [1])['earlier'] == named
+    assert pin('v2', [1, 2])['earlier'] == named  # a second build under one tag: nobody has the first
+
+
+def test_a_broken_pack_this_install_never_loads_does_not_stop_it(estate, monkeypatch):
+    """THE BREAKAGE (0.7.15 before its release): an offline folder held a broken CUDA 13 pack, and a CUDA 12 install was
+    told NOT READY and to fetch it."""
+    from woof.hex import cards, doctor
+    source, name, pins, identity = estate
+    twelve = {**identity, 'nvrtc': [12, 9]}
+    data = json.dumps({'schema': 'gpuwm.kernel-pack/v1', 'compiler': twelve, 'entries': []}).encode()
+    (source / 'kernel-pack-cuda12.json').write_bytes(data)
+    pins['assets']['kernel-pack-cuda12.json'] = {'kind': 'kernel-pack', 'bytes': len(data),
+                                                 'sha256': hashlib.sha256(data).hexdigest(),
+                                                 'select': {'nvrtc_major': 12}, 'compiler': twelve}
+    assets.PINS.write_text(json.dumps(pins))
+    (source / name).write_bytes(b'x' * len((source / name).read_bytes()))
+    monkeypatch.setenv(assets.FROM_ENV, str(source))
+    monkeypatch.setattr(cards, 'installed_architectures', lambda: ('sm_120',))
+    no_network(monkeypatch)
+    monkeypatch.setattr(doctor, '_compiler_identity_probe', lambda: {'identity': twelve})
+    found = {finding.subject: finding for finding in doctor.check_on_demand_assets()}
+    assert found['kernel-pack-cuda12.json'].status == doctor.VERIFIED
+    assert found[name].status == doctor.WARN and not found[name].required and not found[name].remedy
+    assert not doctor.blocking_gaps(list(found.values()))
+    monkeypatch.setattr(doctor, '_compiler_identity_probe', lambda: {'identity': identity})
+    found = {finding.subject: finding for finding in doctor.check_on_demand_assets()}
+    assert found[name].status == doctor.MISSING and found[name].required
+

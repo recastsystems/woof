@@ -240,6 +240,8 @@ def wait_series(directory, *, timeout=3600.0):
     Each hour is admitted only by its ready receipt (size and sha256 of the finished file); a producer failure
     (``lbc-failed.json``) or the timeout refuses by name. A folder with no schedule (``lbc-series.json``) is a
     finished set from a foreground ``lbc`` run and its files are returned as they are.
+    A folder that is not there, or holds no schedule and no boundary file, is refused: until 0.7.15 it came back as an
+    empty set, exit 0, and a script that waits before it starts a run was told its boundaries were ready.
     THE BREAKAGE THIS PREVENTS (site RRFS door on hex 0.7.0, 27 Nov 2026): init returns after the first two boundary
     hours and writes the rest in the background; a door that checked every hour at once refused a healthy run, and
     one that checked only that each file existed and was not empty would have read a file still being written."""
@@ -247,7 +249,12 @@ def wait_series(directory, *, timeout=3600.0):
     directory = Path(directory)
     document = series_document(directory)
     if document is None:
-        return sorted(directory.glob("lbc.*.nc"))
+        found = sorted(directory.glob("lbc.*.nc"))
+        if not found:
+            raise FileNotFoundError(
+                f"{directory} holds no boundary files (lbc.*.nc) and no lbc-series.json: nothing here is being waited for"
+                if directory.is_dir() else f"{directory} is not a folder; name the folder `woof hex lbc` wrote")
+        return found
     deadline = time.monotonic() + float(timeout)
     paths = []
     for valid_time in document["valid_times"]:

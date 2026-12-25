@@ -77,7 +77,7 @@ ENGINE_CRATE_RELATIVE = "tools/rw_wps"
 #: never the problem.
 ABI_MARKER = (
     b"gpuwm-mapped-engine-abi frameset=gpuwm-mapped-frameset-v1 "
-    b"height-interfaces=1 window-fields=omega bound-clocks=window-start "
+    b"height-interfaces=1 window-fields=omega,companion bound-clocks=window-start,earlier-analysis "
     b"grib2-drt=0,2,3,4,40,41,42,50,51,61,200,40000,40010")
 
 #: Output schemas the engine writes.

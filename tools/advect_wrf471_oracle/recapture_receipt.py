@@ -499,6 +499,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"--scratch {scratch} is not empty")
     staged = _stage_inputs(fixture, scratch)
     env = {k: v for k, v in os.environ.items() if not k.startswith("GPUWM_WRF_EXACT")}
+    # The tests that read a receipt name strict numerics when nobody named a mode (tests/conftest.py).  Without it here
+    # the capture pinned the binary32 text of a plain run, which no test assembles, and the receipt stayed red.
+    env["GPUWM_NUMERICS"] = os.environ.get("GPUWM_NUMERICS", "").strip() or "strict"
     command = [sys.executable, str(VALIDATOR), "--directory", str(staged), "--gpu",
                "--controls", "--mutation", "--receipt", str(staged / CAPTURED_RECEIPT),
                "--words-directory", str(staged / CAPTURED_WORDS)]

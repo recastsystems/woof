@@ -230,6 +230,22 @@ def test_topo_wind_and_gwd_opt_translate_per_domain(tmp_path):
     assert [d.run.gwd_opt for d in exp.domains] == [3, 0]
 
 
+def test_one_value_of_specified_leaves_the_nest_nested(tmp_path, capsys):
+    """WRF's own namelists write ``specified = .true.`` once; it filled the
+    nest's column and every later reading of the file said so again."""
+    import re
+    source = re.sub(r"(?m)^\s*(specified|nested)\s*=.*\n", "", _with())
+    source = re.sub(r"(?m)^\s*&bdy_control\s*\n",
+                    "&bdy_control\n specified = .true.,\n", source)
+    assert "specified = .true." in source
+    text, _ = _import(tmp_path, source)
+    root, child = tomllib.loads(text)["domain"][:2]
+    assert (root["specified"], root["nested"]) == (True, False)
+    assert (child["specified"], child["nested"]) == (False, True)
+    build_experiment(tomllib.loads(text), source="test")
+    assert "corrected to" not in capsys.readouterr().err
+
+
 def test_wrf480_gwd_keys_translate_and_refuse(tmp_path):
     """WRF v4.8.0's gwd_dx_factor / gwd_if_nonhyd reach gwdo_version
     "wrf_480"; inert without gwd_opt = 1; a non-positive factor refused."""
@@ -275,9 +291,53 @@ def test_out_of_range_values_are_refused(tmp_path):
         _import(tmp_path, _with(dynamics=" gwd_opt = 2, 0,\n"))
 
 
-def test_a_child_domain_with_terrain_drag_is_refused_by_name(tmp_path):
-    with pytest.raises(ValueError, match="grid_id = 2.*gwd_opt = 3"):
-        _import(tmp_path, _with(dynamics=" gwd_opt = 3, 3,\n"))
+def _drag(exp):
+    return [(d.run.topo_wind, d.run.gwd_opt) for d in exp.domains]
+
+
+def test_a_fixed_nest_runs_terrain_drag_with_statistics_of_its_own_grid(tmp_path):
+    """Every nest was refused: its statics were built without the statistics."""
+    from woof.static.orographic import child_static_options
+
+    text, _ = _import(tmp_path, _with(dynamics=" gwd_opt = 3, 3,\n"))
+    exp = build_experiment(tomllib.loads(text), source="test")
+    assert _drag(exp) == [(0, 3), (0, 3)]
+    assert child_static_options(exp.domains[1].run) == {"cfg": exp.domains[1].run}
+    assert child_static_options(_cfg()) == {}
+
+
+@pytest.mark.parametrize("born", ["moves", "spawns"])
+def test_a_rebuilt_nest_keeps_the_trees_drag(tmp_path, capsys, born):
+    """A nest that moves or is born mid-run ran without drag, and one that
+    asked for it was refused, though each rebuild builds the statistics of
+    its new ground (woof.static.orographic.child_static_options)."""
+    from woof.static.orographic import child_static_options
+    from test_noah_mosaic_doors import _RELOCATION_TABLES
+
+    text, _ = _import(tmp_path, _with(dynamics=" gwd_opt = 3, 3,\n"))
+    raw = tomllib.loads(text + (_RELOCATION_TABLES if born == "moves" else ""))
+    child = raw["domain"][1]
+    child.pop("gwd_opt", None)
+    if born == "spawns":
+        child["spawn"] = {"trigger": "time", "at_s": 600.0}
+    exp = build_experiment(raw, source=f"a nest that {born}")
+    assert _drag(exp) == [(0, 3), (0, 3)]
+    assert "gwd_opt" not in " ".join(capsys.readouterr().err.split())
+    assert child_static_options(exp.domains[1].run) == {"cfg": exp.domains[1].run}
+    child["gwd_opt"] = 3
+    assert _drag(build_experiment(raw, source="test")) == [(0, 3), (0, 3)]
+
+
+def test_a_nest_with_no_boundary_layer_scheme_leaves_the_trees_drag_off(tmp_path):
+    text, _ = _import(tmp_path, _with(dynamics=" gwd_opt = 3, 3,\n"))
+    raw = tomllib.loads(text)
+    child = raw["domain"][1]
+    child.pop("gwd_opt", None)
+    child.update(bl_pbl_physics=0, km_opt=3, c_s=0.25)
+    assert _drag(build_experiment(raw, source="test")) == [(0, 3), (0, 0)]
+    child["gwd_opt"] = 3
+    with pytest.raises(ValueError, match="gwd_opt"):
+        build_experiment(raw, source="test")
 
 
 def test_an_omitted_key_imports_byte_identically(tmp_path):
@@ -411,6 +471,24 @@ def test_the_selection_request_is_empty_by_default(tmp_path):
          "OL3", "OL4"})
 
 
+def test_wrf480_drag_selects_its_statistics_and_the_terrain_step(tmp_path):
+    """gwd_opt = 1 under wrf_480, as an imported WRF namelist carries it,
+    was refused here for ELVMAX, which no geography dataset holds."""
+    from woof.runtime import with_terrain_drag_statics
+    from woof.static.build import GeogSelection
+    from woof.static.orographic import (GWDO_FIELDS, orographic_paths,
+                                         required_static_fields_for)
+
+    cfg = _cfg(bl_pbl_physics=1, gwd_opt=1, gwdo_version="wrf_480")
+    chosen = with_terrain_drag_statics(GeogSelection.fallback(tmp_path), cfg)
+    assert set(chosen.orographic) == set(GWDO_FIELDS) and chosen.gwdo_480
+    assert "ELVMAX" in required_static_fields_for(cfg)
+    assert set(orographic_paths(required_static_fields_for(cfg), tmp_path)
+               ) == set(GWDO_FIELDS)
+    with pytest.raises(ValueError, match="NOT_A_FIELD"):
+        orographic_paths(("NOT_A_FIELD", "ELVMAX"), tmp_path)
+
+
 def test_standalone_static_command_builds_the_requested_drag_fields(
         tmp_path, monkeypatch):
     import woof.runtime as runtime
@@ -534,3 +612,21 @@ def test_gsl_drag_receives_the_spp_pbl_pattern_wrf_hands_it(
         np.testing.assert_array_equal(called["rstoch"], pattern[0])
     else:
         assert called["rstoch"] is None
+
+
+def test_every_real_data_start_hands_the_physics_its_terrain_statistics():
+    """The root's start did and a nest's did not, so an ERA5 run with a nest
+    stopped after its start was built ("this initialization route hands the
+    physics no static field set") once the HRRR suite had terrain drag."""
+    import ast
+    import inspect
+
+    from woof import runtime
+
+    calls = [node for node in ast.walk(ast.parse(inspect.getsource(runtime)))
+             if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "initialize_physics"
+             and any(word.arg == "ivgtyp" for word in node.keywords)]
+    assert len(calls) == 3
+    missing = [node.lineno for node in calls
+               if not any(word.arg == "terrain_drag_static" for word in node.keywords)]
+    assert missing == []

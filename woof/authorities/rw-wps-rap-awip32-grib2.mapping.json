@@ -888,6 +888,366 @@
    "missing": {
     "kind": "preserve_mask"
    }
+  },
+  "cloud_water_mixing_ratio": {
+   "selectors": [
+    {
+     "format": "grib2",
+     "discipline": 0,
+     "category": 1,
+     "parameter": 22,
+     "level_type": 100
+    }
+   ],
+   "units": {
+    "source": "kg kg-1",
+    "target": "kg kg-1"
+   },
+   "source_axes": [
+    "vertical",
+    "y",
+    "x"
+   ],
+   "target_axes": [
+    "vertical",
+    "y",
+    "x"
+   ],
+   "location": "mass",
+   "staggering": "none",
+   "missing": {
+    "kind": "reject"
+   },
+   "published_levels": {
+    "levels": [
+     10000,
+     12500,
+     15000,
+     17500,
+     20000,
+     22500,
+     25000,
+     27500,
+     30000,
+     32500,
+     35000,
+     37500,
+     40000,
+     42500,
+     45000,
+     47500,
+     50000,
+     52500,
+     55000,
+     57500,
+     60000,
+     62500,
+     65000,
+     67500,
+     70000,
+     72500,
+     75000,
+     77500,
+     80000,
+     82500,
+     85000,
+     87500,
+     90000,
+     92500,
+     95000,
+     97500,
+     100000
+    ],
+    "absent": "zero"
+   }
+  },
+  "rain_water_mixing_ratio": {
+   "selectors": [
+    {
+     "format": "grib2",
+     "discipline": 0,
+     "category": 1,
+     "parameter": 24,
+     "level_type": 100
+    }
+   ],
+   "units": {
+    "source": "kg kg-1",
+    "target": "kg kg-1"
+   },
+   "source_axes": [
+    "vertical",
+    "y",
+    "x"
+   ],
+   "target_axes": [
+    "vertical",
+    "y",
+    "x"
+   ],
+   "location": "mass",
+   "staggering": "none",
+   "missing": {
+    "kind": "reject"
+   },
+   "published_levels": {
+    "levels": [
+     10000,
+     12500,
+     15000,
+     17500,
+     20000,
+     22500,
+     25000,
+     27500,
+     30000,
+     32500,
+     35000,
+     37500,
+     40000,
+     42500,
+     45000,
+     47500,
+     50000,
+     52500,
+     55000,
+     57500,
+     60000,
+     62500,
+     65000,
+     67500,
+     70000,
+     72500,
+     75000,
+     77500,
+     80000,
+     82500,
+     85000,
+     87500,
+     90000,
+     92500,
+     95000,
+     97500,
+     100000
+    ],
+    "absent": "zero"
+   }
+  },
+  "cloud_ice_mixing_ratio": {
+   "selectors": [
+    {
+     "format": "grib2",
+     "discipline": 0,
+     "category": 1,
+     "parameter": 82,
+     "level_type": 100
+    }
+   ],
+   "units": {
+    "source": "kg kg-1",
+    "target": "kg kg-1"
+   },
+   "source_axes": [
+    "vertical",
+    "y",
+    "x"
+   ],
+   "target_axes": [
+    "vertical",
+    "y",
+    "x"
+   ],
+   "location": "mass",
+   "staggering": "none",
+   "missing": {
+    "kind": "reject"
+   },
+   "published_levels": {
+    "levels": [
+     10000,
+     12500,
+     15000,
+     17500,
+     20000,
+     22500,
+     25000,
+     27500,
+     30000,
+     32500,
+     35000,
+     37500,
+     40000,
+     42500,
+     45000,
+     47500,
+     50000,
+     52500,
+     55000,
+     57500,
+     60000,
+     62500,
+     65000,
+     67500,
+     70000,
+     72500,
+     75000,
+     77500,
+     80000,
+     82500,
+     85000,
+     87500,
+     90000,
+     92500,
+     95000,
+     97500,
+     100000
+    ],
+    "absent": "zero"
+   }
+  },
+  "snow_mixing_ratio": {
+   "selectors": [
+    {
+     "format": "grib2",
+     "discipline": 0,
+     "category": 1,
+     "parameter": 25,
+     "level_type": 100
+    }
+   ],
+   "units": {
+    "source": "kg kg-1",
+    "target": "kg kg-1"
+   },
+   "source_axes": [
+    "vertical",
+    "y",
+    "x"
+   ],
+   "target_axes": [
+    "vertical",
+    "y",
+    "x"
+   ],
+   "location": "mass",
+   "staggering": "none",
+   "missing": {
+    "kind": "reject"
+   },
+   "published_levels": {
+    "levels": [
+     10000,
+     12500,
+     15000,
+     17500,
+     20000,
+     22500,
+     25000,
+     27500,
+     30000,
+     32500,
+     35000,
+     37500,
+     40000,
+     42500,
+     45000,
+     47500,
+     50000,
+     52500,
+     55000,
+     57500,
+     60000,
+     62500,
+     65000,
+     67500,
+     70000,
+     72500,
+     75000,
+     77500,
+     80000,
+     82500,
+     85000,
+     87500,
+     90000,
+     92500,
+     95000,
+     97500,
+     100000
+    ],
+    "absent": "zero"
+   }
+  },
+  "graupel_or_hail_mixing_ratio": {
+   "selectors": [
+    {
+     "format": "grib2",
+     "discipline": 0,
+     "category": 1,
+     "parameter": 32,
+     "level_type": 100
+    }
+   ],
+   "units": {
+    "source": "kg kg-1",
+    "target": "kg kg-1"
+   },
+   "source_axes": [
+    "vertical",
+    "y",
+    "x"
+   ],
+   "target_axes": [
+    "vertical",
+    "y",
+    "x"
+   ],
+   "location": "mass",
+   "staggering": "none",
+   "missing": {
+    "kind": "reject"
+   },
+   "published_levels": {
+    "levels": [
+     10000,
+     12500,
+     15000,
+     17500,
+     20000,
+     22500,
+     25000,
+     27500,
+     30000,
+     32500,
+     35000,
+     37500,
+     40000,
+     42500,
+     45000,
+     47500,
+     50000,
+     52500,
+     55000,
+     57500,
+     60000,
+     62500,
+     65000,
+     67500,
+     70000,
+     72500,
+     75000,
+     77500,
+     80000,
+     82500,
+     85000,
+     87500,
+     90000,
+     92500,
+     95000,
+     97500,
+     100000
+    ],
+    "absent": "zero"
+   }
   }
  },
  "derivations": [
@@ -1079,11 +1439,6 @@
    "sea_ice_fraction"
   ],
   "initialization_policies": {
-   "cloud_water_mixing_ratio": "explicit_zero_with_adapter_validation",
-   "rain_water_mixing_ratio": "explicit_zero_with_adapter_validation",
-   "cloud_ice_mixing_ratio": "explicit_zero_with_adapter_validation",
-   "snow_mixing_ratio": "explicit_zero_with_adapter_validation",
-   "graupel_or_hail_mixing_ratio": "explicit_zero_with_adapter_validation",
    "vertical_velocity": "explicit_zero_with_adapter_validation"
   }
  }

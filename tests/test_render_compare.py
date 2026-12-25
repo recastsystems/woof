@@ -334,6 +334,44 @@ def test_an_hrrr_run_draws_its_comparison_sheets_by_default(tmp_path, monkeypatc
 
 
 @pytest.mark.skipif(__import__("os").name == "nt", reason="shell-script engine stand-in")
+def test_a_resumed_run_is_compared_over_every_frame_since_its_start(tmp_path, monkeypatch):
+    """THE BREAKAGE THIS PREVENTS (site, 3.0.18, HRRR 36 h stopped at 3 h and resumed with `go --restart`): the
+    comparison of a resumed run could cover only the hours after its checkpoint."""
+    import json
+
+    from woof import go_cli
+    from test_restart_colour_scales import _checkpoint, _resumed_frame
+
+    checkpoint, start, saved = _checkpoint(tmp_path, monkeypatch, tmp_path / "first")
+    run = tmp_path / "resumed" / "run"
+    later = [_resumed_frame(run, start, hour)[0] for hour in (2, 3)]
+    monkeypatch.setattr(rustwx_lanes, "require_compare_bin", lambda: _fake_engine(tmp_path))
+    ran = []
+    monkeypatch.setattr(go_cli, "_run_stage", lambda label, command, **kw: ran.append(command))
+    plan = {"source": "hrrr", "run": run, "wrfout_dir": run / "wrfout", "render": tmp_path / "png",
+            "restart": str(checkpoint)}
+    go_cli._reference_compare_stage(plan, explain=False)
+    command = ran[0]
+    listing = json.loads(Path(command[command.index("--inputs-from") + 1]).read_text())
+    assert [Path(frame).name for frame in listing["wrfout"]] == [
+        saved[0].name, saved[1].name, *(frame.name for frame in later)]
+
+
+def test_a_run_from_a_prepared_bundle_is_compared_with_the_bundles_source(tmp_path):
+    """A `go --restart` or `--prepared-root` run whose config names no [fetch] source takes the bundle's, so its
+    finalize draws the comparison sheets (site, 3.0.18: none at any hour, and nothing said why)."""
+    from types import SimpleNamespace
+
+    from woof import runplan
+
+    plan = SimpleNamespace(run_options={"restart": str(tmp_path / "gpuwmrst_d01"), "render_products": "all"})
+    forecast = tmp_path / "run" / "chain" / "run"
+    drawn = runplan._chain_render_plan(plan, forecast_dir=forecast, run_dir=tmp_path / "run", source="hrrr")
+    assert drawn["source"] == "hrrr" and drawn["restart"] == str(tmp_path / "gpuwmrst_d01")
+    assert "source" not in runplan._chain_render_plan(plan, forecast_dir=forecast, run_dir=tmp_path / "run")
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="shell-script engine stand-in")
 def test_the_compare_stage_reads_the_runs_own_download_before_fetching(tmp_path, monkeypatch):
     # WOOF 1.1 readiness g1: the stage re-downloaded the HRRR cycle the run
     # already had (724.6 s finalize, 2.7 GB); with the run's own download
@@ -506,3 +544,37 @@ def test_every_frame_goes_to_exactly_one_engine_and_every_line_is_relayed(tmp_pa
     assert len(contexts) == 4, "two later lists, two nests: the hour before each list's first frame"
     said = capsys.readouterr().out
     assert said.count("render: ") >= 6
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="shell-script engine stand-in")
+@pytest.mark.parametrize("last_frame, status", [
+    ("printf 'RENDERED\tt2m\tx\ta.png\nFINISHED rendered=1 skipped=0 failed=0\n'", 0),
+    ("printf 'SKIPPED\t*\tb\tnot a whole hour\nFINISHED rendered=0 skipped=1 failed=0\n'; echo 'comparison incomplete: rendered=0' >&2; exit 1", 1),
+    ("printf 'FAILED\tt2m\tb\tno field\nFINISHED rendered=0 skipped=0 failed=1\n'; exit 1", 1),
+    ("exit 1", 1)])
+def test_an_engine_given_only_frames_between_the_hours_does_not_fail_the_sheets(
+        tmp_path, monkeypatch, capsys, last_frame, status):
+    # Every run from HRRR with quarter-hour output said its sheets were not drawn, with all of them in place.
+    engine = tmp_path / "rw_compare"
+    engine.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$1\" = --list-products ]; then printf 'REFERENCE\thrrr\tHRRR\\n'; exit 0; fi\n"
+        "for last; do :; done\n"
+        f"if [ \"$last\" = LAST ]; then {last_frame}; exit; fi\n".replace("LAST", str(tmp_path / "LAST"))
+        + "printf 'SKIPPED\t*\tb\tnot a whole hour\\nFINISHED rendered=0 skipped=1 failed=0\\n'\n"
+        "echo 'comparison incomplete: rendered=0 skipped=1 failed=0' >&2; exit 1\n")
+    engine.chmod(0o755)
+    monkeypatch.setattr(rustwx_lanes, "require_compare_bin", lambda: engine)
+    from woof import render
+    monkeypatch.setattr(render_compare, "compare_workers", lambda frames: 2)
+    monkeypatch.setattr(render, "_claim_run_dir", lambda args, frames: None)
+    monkeypatch.setattr(render, "_publish_run_dir", lambda args: None)
+    frames = _frames(tmp_path, "d01")
+    (tmp_path / "LAST").symlink_to(frames[-1])
+    monkeypatch.setattr(render_compare, "engine_command",
+                        lambda engine, args, *, store, frames, context, size, **k: [
+                            str(engine), *(str(f) if f != LAST else str(tmp_path / "LAST") for f in frames)])
+    LAST = frames[-1]
+    assert render_compare.compare_main(_args(wrfout=frames, out=tmp_path / "sheets", products="t2m")) == status
+    said = "".join(capsys.readouterr())
+    assert "comparison incomplete" not in said

@@ -141,8 +141,40 @@ class _FailedStartReflectivity:
         return {'applied': False, 'reason': f'start reflectivity not formed: {self.error!r}'}
 
 
+#: Fields every microphysics slot forms only on a step whose ``StepFlags.diagnostics`` is set (native's ``l_diags``);
+#: between those steps the pools hold the last formed words.  The isobaric relative humidities (``relhum_*``) read
+#: ``relhum``, so they count with it.
+ALARM_FIELDS = frozenset(('refl10cm', 'refl10cm_max', 'refl10cm_1km', 'refl10cm_1km_max', 'relhum'))
+#: Running maxima that sample a reflectivity once a step, and the field each one samples.
+REFLECTIVITY_MAXIMA = {'refl10cm_1km_max': 'refl10cm_1km', 'refl10cm_compref_max': 'refl10cm_max',
+                       'wind02_max': 'refl10cm', 'wind02_integral_max': 'refl10cm'}
+#: The sampled fields a scheme forms on every step without the flag (TEMPO's 3-D reflectivity, NSSL's 1 km one).
+FORMED_EVERY_STEP = {'mp_tempo': frozenset(('refl10cm',)), 'mp_nssl2m': frozenset(('refl10cm_1km',))}
+#: The running maxima a scheme samples from the levels around 1 km alone (thompson_low_reflectivity,
+#: wsm6_low_reflectivity), at a small part of the whole column's cost, on a step without the flag.  The fork's 0-2 km
+#: winds read the reflectivity at 1 km only.
+FORMED_AT_1KM = {scheme: frozenset(('refl10cm_1km_max', 'wind02_max', 'wind02_integral_max'))
+                 for scheme in ('mp_thompson', 'mp_thompson_aerosols', 'mp_wsm6')}
+#: Schemes with a simulated reflectivity at all.
+REFLECTIVITY_SCHEMES = frozenset(('mp_thompson', 'mp_thompson_aerosols', 'mp_wsm6', 'mp_tempo', 'mp_nssl2m'))
+#: Output streams that carry a run's state to its continuation or an analysis, never forecast output.
+STATE_STREAMS = frozenset(('restart', 'da_state'))
+
+
+def is_state_stream(name, stream):
+    """A stream that carries state to a continuation or an analysis: its own schedule, never the history's."""
+    return name in STATE_STREAMS or 'input' in stream.options.get('type', '').split(';')
+
+
 class _HistoryClock:
-    """Phase history from the original epoch while retaining the other alarms."""
+    """``--history-from-minutes``: every forecast output stream starts at that lead, restart and analysis streams keep
+    their own alarms.
+
+    THE BREAKAGE THIS FIXES: only ``output`` and ``diagnostics`` were delayed, so a radar stream, the site's radar
+    columns, the gravity-wave stream and any stream a user names were written from hour 0, through the spin-up hours
+    the option exists to leave out.  Each stream's period counts from the first written lead, as history's always did.
+    The radar columns keep their marks (whole multiples of their period from the start, forecast_start.radar_marks).
+    """
 
     def __init__(self, base, streams, contract, start, initial, final, control,
                  packages, first_minutes):
@@ -150,21 +182,28 @@ class _HistoryClock:
             raise ValueError('history start must be a finite nonnegative lead minute')
         self.base = base
         self.first = initial + timedelta(minutes=first_minutes)
-        selected = {name: replace(stream, options={**stream.options,
-                    'reference_time': self.first.strftime('%Y-%m-%d_%H:%M:%S.%f')})
-                    for name, stream in streams.items()
-                    if name in ('output', 'diagnostics')}
+        self.starts, selected = {}, {}
+        for name, stream in streams.items():
+            if 'output' not in stream.options.get('type', '').split(';') or is_state_stream(name, stream):
+                continue
+            first = self.first
+            if name == 'radar':
+                from ..forecast_start import first_radar_mark
+                first = first_radar_mark(initial, first_minutes, stream.interval('output'))
+            self.starts[name] = first
+            selected[name] = replace(stream, options={**stream.options,
+                                     'reference_time': first.strftime('%Y-%m-%d_%H:%M:%S.%f')})
         self.selected = selected
         self.history = contract.alarms(selected, start, initial, final, control, packages)
 
     def due(self, name, when, direction='output'):
         if name in self.selected and direction == 'output':
-            return when >= self.first and self.history.due(name, when, direction)
+            return when >= self.starts[name] and self.history.due(name, when, direction)
         return self.base.due(name, when, direction)
 
     def reset(self, name, when, direction='output'):
         if name in self.selected and direction == 'output':
-            if when >= self.first:
+            if when >= self.starts[name]:
                 self.history.reset(name, when, direction)
         else:
             self.base.reset(name, when, direction)
@@ -180,6 +219,9 @@ class PhysicsStreams(NativePoolStreams):
     file publication. No live device/host pool view reaches the worker.
     """
 
+    #: Names of the streams the last output event wrote (windows_closed).
+    last_written = frozenset()
+
     def __init__(self, session, streams, output, *, final_time, alarms=None, diagnostics=None,
                  contract=None, history_from_minutes=0.0):
         """``contract``: the stream contract to write with; None takes the session's route row's
@@ -188,6 +230,8 @@ class PhysicsStreams(NativePoolStreams):
         contract = contract if contract is not None else stream_contract(getattr(session, 'config', None))
         from . import history_static
         history_static.mode()  # a misspelt WOOF_HEX_HISTORY_STATIC_ONCE is refused before any file is written
+        from .. import history_compression
+        history_compression.note_physics_mode(getattr(getattr(session, 'config', None), 'mode', None))
         self.session = session
         # Correct mode sets this (runtime_v842): the initial frame's surface-layer
         # diagnostics come from the first physics call (woof.hex.f000_first_call);
@@ -241,6 +285,11 @@ class PhysicsStreams(NativePoolStreams):
                               sort_keys=True, separators=(',', ':'), default=str).encode()
         seed = int.from_bytes(hashlib.sha256(identity).digest()[:4], 'big')
         self.file_ids = NativeFileIds(seed)
+        # Outside exact mode the file names the program that wrote it, its command, length and physics mode in place of
+        # the reference build's words. After the seed, so a file's id does not follow the command's spelling.
+        from ..run_header import native_header
+        if source is not None:
+            self.attrs.update(native_header(getattr(session, 'config', None), start=self.start, final=self.final))
         self.metadata_receipt = dict(file_id_seed=seed,
                                      file_id_seed_source='SHA256/32 of start, dimensions and global attributes',
                                      file_id_algorithm='GNU/Linux rand, MPAS random_id.c')
@@ -319,6 +368,75 @@ class PhysicsStreams(NativePoolStreams):
         return any('output' in s.options['type'].split(';') and
                    self.stream_fields(s) and
                    self.alarms.due(name, when) for name, s in self.streams.items())
+
+    def _alarm_field_plan(self):
+        """(streams that write an alarm field, whether a maximum samples a whole column every step, or 1 km alone)."""
+        plan = getattr(self, '_alarm_plan', None)
+        if plan is None:
+            scheme = str((getattr(getattr(self.session, 'config', None), 'selectors', None) or {})
+                         .get('microphysics', 'off'))
+            formed = FORMED_EVERY_STEP.get(scheme, frozenset())
+            low, readers, sampled = FORMED_AT_1KM.get(scheme, frozenset()), [], set()
+            for name, stream in self.streams.items():
+                if ('output' not in stream.options['type'].split(';')
+                        or (stream.interval('output') == 'none' and 'output_timelevels' not in stream.options)):
+                    continue
+                fields = self.stream_fields(stream)
+                if any(field in ALARM_FIELDS or field.startswith('relhum_') for field in fields):
+                    readers.append(name)
+                if scheme in REFLECTIVITY_SCHEMES and not is_state_stream(name, stream):
+                    sampled.update(field for field, source in REFLECTIVITY_MAXIMA.items()
+                                   if field in fields and source not in formed)
+            plan = self._alarm_plan = (tuple(readers), bool(sampled - low), bool(sampled & low))
+        return plan
+
+    def scheme_diagnostics_due(self, when):
+        """Whether the step ending at ``when`` must form the microphysics' alarm fields (``ALARM_FIELDS``).
+
+        True when any stream that writes one is due then, whatever its name, period or phase (``--history-from-minutes``
+        moves the phase), and on every step while a stream writes a running maximum of a reflectivity the scheme forms
+        only on the flag: a maximum sampled only at output times is the instantaneous value under another name.
+        A maximum the scheme samples from the levels around 1 km (``FORMED_AT_1KM``) needs no flag.
+        Alarm inspection only: nothing is reset.
+        """
+        readers, sampled, _ = self._alarm_field_plan()
+        if sampled:
+            return True
+        # A millisecond of slack: the end of the step is predicted from a stamp rounded to a microsecond.
+        when = max(when, min(when + timedelta(milliseconds=1), self.final))
+        return any(self.alarms.due(name, when) for name in readers)
+
+    def reflectivity_1km_sampled(self):
+        """Whether the steps between files sample the 1 km reflectivity for a stream that writes its maximum."""
+        return self._alarm_field_plan()[2]
+
+    def window_owner(self, field):
+        """The stream whose files close the window of a running maximum, mean or accumulation (None: no stream does).
+
+        ``diagnostics`` when it writes the field, else the writing stream with the longest period.  THE BREAKAGE THIS
+        FIXES: every stream that wrote such a field emptied it, so a 5-minute stream beside 15-minute diagnostics left
+        each diagnostics file the last five minutes of its updraft helicity, winds and precipitation, and the two
+        files of one time disagreed with a run that wrote the 15-minute files alone.  A stream that is not the owner
+        writes the window so far.  Restart and analysis streams, and the radar columns, close nothing.
+        """
+        owners = self.__dict__.setdefault('_window_owners', {})
+        if field not in owners:
+            from ..streams_v842 import interval_seconds
+            carriers = []
+            for name, stream in self.streams.items():
+                if ('output' not in stream.options.get('type', '').split(';') or name == 'radar'
+                        or is_state_stream(name, stream) or field not in self.stream_fields(stream)):
+                    continue
+                every = stream.interval('output')
+                period = float('inf') if every[:1].isdigit() and interval_seconds(every) is None else (
+                    interval_seconds(every) or 0.0)   # a calendar interval is the longest, a single write the shortest
+                carriers.append((name == 'diagnostics' and period > 0.0, period, name))
+            owners[field] = max(carriers)[2] if carriers else None
+        return owners[field]
+
+    def windows_closed(self, fields):
+        """The ``fields`` whose window the last ``write`` closed; one no stream writes follows ``diagnostics``."""
+        return tuple(name for name in fields if (self.window_owner(name) or 'diagnostics') in self.last_written)
 
     def stream_fields(self, stream):
         """``stream.fields(self.layout.packages, streams=self.streams)``, expanded once (StreamFieldCache)."""
@@ -693,16 +811,19 @@ class PhysicsStreams(NativePoolStreams):
         call = self._read_first_call(tuple(arrays)) if self.first_frame_from_first_call else None
         record = first.complete_start_frame(arrays, call, analysis=first.MPAS_ANALYSIS,
                                             placeholders=first.MPAS_PLACEHOLDERS, humidity=first.MPAS_HUMIDITY)
+        notes = {}
         if self.first_frame_from_first_call and all(name in snapshot for name in
                                                     ('t2m', 'theta', 'pressure', 'surface_pressure')):
             # The start's 2 m fields are the source's surface; f000 takes the model's own first diagnosis of the
-            # start state (woof.hex.f000_first_call.two_metre_from_first_call, render-anywhere item 7). Correct mode
+            # start state (woof.hex.f000_first_call.two_metre_from_first_call, render-anywhere item 7), then the start's
+            # own temperature at the model's ground where the start has one (two_metre_of_the_start). Correct mode
             # only. Every writer reaches this: one card, the LTS class split and same-host ranks (whose
             # _read_first_call gathers the global words on rank 0).
             for name in ('t2m', 'q2'):
                 if name in snapshot and name not in arrays:
                     arrays[name] = np.asarray(snapshot[name].values)
                     fields[name] = snapshot[name]
+            as_given = np.array(snapshot['t2m'].values, copy=True)
             record['two_metre_from_first_call'] = first.two_metre_from_first_call(
                 arrays, call, temperature='t2m', humidity='q2' if 'q2' in arrays else None,
                 theta=snapshot['theta'].values, pressure=snapshot['pressure'].values,
@@ -717,9 +838,20 @@ class PhysicsStreams(NativePoolStreams):
             for name in ('t2m', 'q2'):
                 if name in arrays:
                     record['fields'][name] = {'how': how}
+            own = first.two_metre_of_the_start(
+                arrays, getattr(self, 'start_init', None), as_given, temperature='t2m',
+                humidity='q2' if 'q2' in arrays else None, theta=snapshot['theta'].values,
+                surface_pressure=snapshot['surface_pressure'].values, potential='th2m')
+            record['two_metre_of_the_start'] = own
+            notes = {'t2m': own['temperature'], 'th2m': own['temperature'], 'q2': own.get('humidity')}
+            for name in ('t2m', 'th2m'):
+                if own['applied'] and name in arrays:
+                    record['fields'][name] = {'how': own['temperature']}
+            print(first.hour_0_line(own, as_given.size), flush=True)
         for name in record.get('fields', {}):
             item = fields[name]
-            snapshot[name] = HistoryField(arrays[name], item.dimensions, item.attrs)
+            attrs = {**item.attrs, 'hour_0': notes[name]} if notes.get(name) else item.attrs
+            snapshot[name] = HistoryField(arrays[name], item.dimensions, attrs)
         self.first_frame_receipt = record
         receipt['f000_first_call_diagnostics'] = record
         pending, self._f000_reflectivity = self._f000_reflectivity, None
@@ -839,6 +971,7 @@ class PhysicsStreams(NativePoolStreams):
     def write(self, *, step, dt, receipt):
         if self._closed:
             raise RuntimeError('MPAS output writer is closed')
+        self.last_written = frozenset()
         when = self.current_time(step=step, dt=dt)
         phases = {}
         mark = perf_counter()
@@ -980,6 +1113,7 @@ class PhysicsStreams(NativePoolStreams):
             frames_allowed=self.frames_allowed(), frame_host_bytes=int(self._frame_bytes),
             forecast_thread_seconds={name: round(float(value), 6) for name, value in phases.items()}))
         receipt['output_stage_seconds'] = self.stage_receipt()
+        self.last_written = frozenset(s.name for s in selected)
         return any(s.name == 'diagnostics' for s in selected)
 
     def _static_omissions(self, selected, when):
@@ -1090,6 +1224,9 @@ class PhysicsStreams(NativePoolStreams):
         """Queue one frame's encode (see ENCODE_WORKERS); called on the forecast thread, in frame order."""
         validate = self.output_validator() if self.output_validator is not None else None
         self._bind_file_attributes(jobs)
+        cuda = getattr(getattr(getattr(getattr(self, 'session', None), 'device_pools', None), 'cp', None), 'cuda', None)
+        # A new thread starts on card 0: the encoder's own kernels (_parcel_fields) go to the forecast's card.
+        self._forecast_card = None if cuda is None or not hasattr(cuda, 'Device') else cuda.Device().id
         previous, done = self._last_done, threading.Event()
         self._last_done = done
         self._publish_after[step] = previous
@@ -1155,13 +1292,22 @@ class PhysicsStreams(NativePoolStreams):
         records = []
         snapshot = self._native_sentinels(snapshot)
         self._bind_file_attributes(jobs)
+        if any(stream.name in ('output', 'history') for stream, _, _ in jobs):
+            parcels = self._parcel_fields(snapshot)
+            if parcels:
+                extras = {**(extras or {}), **parcels}
+        # MPAS's own CAPE and CIN say which parcel they are and that this cap is positive.
+        from .. import parcel_fields
+        notes = parcel_fields.MPAS_NOTES if parcel_fields.enabled() else {}
+        field_attrs = {**self.field_attrs, **{name: {**self.field_attrs.get(name, {}), 'comment': note}
+                                              for name, note in notes.items()}}
         for stream, target, record in jobs:
             started = perf_counter()
             stages = {}
             initial = getattr(self, 'initial_time', self.initial)
             options = dict(initial_time='' if initial is None else initial, active_packages=self.layout.packages,
                            streams=self.streams, global_attrs=self._file_attributes[target],
-                           field_attrs=self.field_attrs, scratch=self.output/'stream-scratch',
+                           field_attrs=field_attrs, scratch=self.output/'stream-scratch',
                            record_index=record,
                            registry_attributes=True)
             writer = self.contract.writer
@@ -1207,6 +1353,29 @@ class PhysicsStreams(NativePoolStreams):
                 **{name: round(float(value), 6) for name, value in stages.items()}))
         self._publish_closed(jobs, step)
         return records
+
+    def _parcel_fields(self, snapshot):
+        """The maps' surface, mixed-layer and most-unstable CAPE and cap of this frame (woof.hex.parcel_fields).
+
+        Formed on the writer thread from the frame's own words, so every writer gives them (one card, the class
+        executor and same-host ranks hand their assembled frame here) and an f000 completed by the first physics call
+        has the parcels of its completed 2 m fields.
+        """
+        from .. import parcel_fields
+        if getattr(getattr(getattr(self, 'session', None), 'device_pools', None), 'cp', None) is None or not parcel_fields.enabled():
+            return {}
+        ground_up = {}
+        for name in (*(names[0] for names in parcel_fields.INPUTS.values()), 'zgrid'):
+            if name in snapshot:
+                item = snapshot[name]
+                value = np.asarray(item.values)
+                ground_up[name] = value.T if value.ndim == 2 and tuple(item.dimensions or ())[:1] == ('nCells',) else value
+        # The heights are in the first frame only where the run writes its static fields once.
+        self._parcel_zgrid = ground_up.pop('zgrid', getattr(self, '_parcel_zgrid', None))
+        found = parcel_fields.frame_fields(ground_up, self._parcel_zgrid, device=getattr(self, '_forecast_card', None))
+        return {name: (value, ('nCells',), dict(zip(('units', 'long_name'), parcel_fields.FIELDS[name]),
+                                                missing_value=parcel_fields.MISSING))
+                for name, value in found.items()}
 
     def _publish_closed(self, jobs, step):
         """Publish each history frame the moment its file is closed for good.

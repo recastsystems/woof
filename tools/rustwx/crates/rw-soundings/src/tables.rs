@@ -109,7 +109,6 @@ pub fn label(id: &str) -> String {
             "moshe" => "MOSHE".into(),
             "lrghail" => "LRGHAIL".into(),
             "hgz_cape" => "HGZ CAPE".into(),
-            "nstp" => "NSTP".into(),
             "lscp" => "LSCP".into(),
             "wbz_height" => "WBZ height".into(),
             x => up(x),
@@ -242,7 +241,7 @@ fn cell(a: &Analysis, id: &str) -> (String, &'static str, Option<f64>) {
             ("composite", "ship") => num(d.ship, 1, ""),
             ("composite", "dcp") => num(d.dcp, 1, ""),
             ("kin", "brn_shear") => num(d.brnshear, 0, "m2/s2"),
-            ("kin", "srw_4_6km") => vec_ds(d.srw_4_5km.0, d.srw_4_5km.1),
+            ("kin", "srw_4_6km") => vec_ds(d.srw_4_6km.0, d.srw_4_6km.1),
             ("kin", "bunkers_right") => comp((p.srwind.0, p.srwind.1)),
             ("kin", "bunkers_left") => comp((p.srwind.2, p.srwind.3)),
             ("kin", "corfidi_down") => comp(d.corfidi_dn),
@@ -258,7 +257,6 @@ fn cell(a: &Analysis, id: &str) -> (String, &'static str, Option<f64>) {
             ("severe", "moshe") => num(d.modified_sherbe, 1, ""),
             ("severe", "lrghail") => num(d.lrghail, 1, ""),
             ("severe", "hgz_cape") => num(d.hgz_cape, 0, "J/kg"),
-            ("severe", "nstp") => num(d.nstp, 1, ""),
             ("severe", "lscp") => num(d.lscp, 1, ""),
             ("severe", "wbz_height") => num(d.wbz_height, 0, "m AGL"),
             _ => ("--".into(), "", None),
@@ -281,7 +279,11 @@ pub fn tables_json(a: &Analysis, blank: &[String]) -> Value {
             .filter(|id| !BLOCKED.contains(id) && !blank.iter().any(|b| b == *id))
             .map(|id| {
                 let (value, units, n) = cell(a, id);
-                let lab = if *id == "kin.bunkers_right" { a.sm_label.clone().unwrap_or_else(|| label(id)) } else { label(id) };
+                let lab = match *id {
+                    "kin.bunkers_right" => a.sm_label.clone().unwrap_or_else(|| label(id)),
+                    "severe.lscp" if a.prof.storm_left => "RSCP".into(),
+                    _ => label(id),
+                };
                 json!({"id": id, "label": lab, "value": value, "units": units, "num": n.map(|x| r(x, 3)).unwrap_or(Value::Null)})
             })
             .collect();

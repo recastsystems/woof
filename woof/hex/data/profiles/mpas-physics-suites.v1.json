@@ -139,9 +139,10 @@
       "mp_thompson_aerosols": {
         "carried": {
           "microphysics": "thompson_aero",
-          "frozen_row": "thompson_aero_column"
+          "frozen_row": "thompson_aero_column",
+          "requires_aerosol_climatology": true
         },
-        "note": "WRF mp=28 port; its water- and ice-friendly aerosol numbers start from the engine's synthetic profile, not a climatology",
+        "note": "WRF mp=28 port; its water- and ice-friendly aerosol numbers start from the analysis where it carries them, else from the monthly GOCART climatology, which the start fetches",
         "engine": {
           "mp_physics": 28
         }
@@ -440,8 +441,10 @@
         "note": "RTE+RRTMGP; needs the engine's RRTMGP coefficient assets"
       },
       "cam_lw": {
-        "refused": "WOOF's physics registry declares no CAM radiation, so a run selecting it would run another scheme, or none, under its name",
-        "follow_up": "a CAM radiation option in gpuwm/physics_registry_v2.json"
+        "engine": {
+          "ra_lw_physics": 3
+        },
+        "note": "WRF's CAM longwave (ra_lw_physics=3)"
       },
       "off": {
         "engine": {
@@ -468,8 +471,10 @@
         "note": "RTE+RRTMGP; needs the engine's RRTMGP coefficient assets"
       },
       "cam_sw": {
-        "refused": "WOOF's physics registry declares no CAM radiation, so a run selecting it would run another scheme, or none, under its name",
-        "follow_up": "a CAM radiation option in gpuwm/physics_registry_v2.json"
+        "engine": {
+          "ra_sw_physics": 3
+        },
+        "note": "WRF's CAM shortwave (ra_sw_physics=3)"
       },
       "off": {
         "engine": {
@@ -499,8 +504,10 @@
         }
       },
       "cld_fraction_thompson": {
-        "refused": "WOOF's radiation admits icloud 0 or 1 (gpuwm/config.py validate_run_config); Thompson's cloud-fraction scheme (WRF icloud=3) is not in the engine, so the run would use another cloud fraction under this name",
-        "follow_up": "icloud=3 in the engine"
+        "engine": {
+          "icloud": 3
+        },
+        "note": "Thompson's cloud fraction (WRF icloud=3)"
       },
       "cld_incidence": {
         "engine": {
@@ -536,7 +543,92 @@
       }
     }
   },
+  "settings_of_scheme": {
+    "about": "A suite's own settings that one scheme alone reads. When the run picks another scheme for that slot the setting goes with the scheme it belonged to, and a note says so; a setting the caller names is never dropped.",
+    "shalconv": {"config_convection_scheme": ["cu_gfs_sas"]},
+    "shcu_physics": {"config_pbl_scheme": ["bl_satmedmf"]},
+    "tempo_version": {"config_microp_scheme": ["mp_tempo"]},
+    "tempo_profile": {"config_microp_scheme": ["mp_tempo"]},
+    "satmedmf_options": {"config_pbl_scheme": ["bl_satmedmf"]},
+    "ruc_snow": {"config_lsm_scheme": ["sf_ruc"]}
+  },
   "pairings": [
+    {
+      "if": {
+        "config_radt_lw_scheme": [
+          "rrtmgp_lw"
+        ]
+      },
+      "then": {
+        "config_radt_sw_scheme": [
+          "rrtmgp_sw",
+          "cam_sw",
+          "off"
+        ]
+      },
+      "partner": {
+        "config_radt_sw_scheme": "rrtmgp_sw"
+      },
+      "reason": "RRTMG and RTE+RRTMGP are two forms of the engine's one radiation number (ra_rrtmg_variant), so one run has one of them in both bands",
+      "judge": "engine"
+    },
+    {
+      "if": {
+        "config_radt_sw_scheme": [
+          "rrtmgp_sw"
+        ]
+      },
+      "then": {
+        "config_radt_lw_scheme": [
+          "rrtmgp_lw",
+          "cam_lw",
+          "off"
+        ]
+      },
+      "partner": {
+        "config_radt_lw_scheme": "rrtmgp_lw"
+      },
+      "reason": "RRTMG and RTE+RRTMGP are two forms of the engine's one radiation number (ra_rrtmg_variant), so one run has one of them in both bands",
+      "judge": "engine"
+    },
+    {
+      "if": {
+        "config_radt_lw_scheme": [
+          "rrtmg_lw"
+        ]
+      },
+      "then": {
+        "config_radt_sw_scheme": [
+          "rrtmg_sw",
+          "cam_sw",
+          "off"
+        ]
+      },
+      "partner": {
+        "config_radt_sw_scheme": "rrtmg_sw"
+      },
+      "reason": "RRTMG and RTE+RRTMGP are two forms of the engine's one radiation number (ra_rrtmg_variant), so one run has one of them in both bands",
+      "judge": "engine"
+    },
+    {
+      "if": {
+        "config_radt_sw_scheme": [
+          "rrtmg_sw"
+        ]
+      },
+      "then": {
+        "config_radt_lw_scheme": [
+          "rrtmg_lw",
+          "cam_lw",
+          "off"
+        ]
+      },
+      "partner": {
+        "config_radt_lw_scheme": "rrtmg_lw"
+      },
+      "reason": "RRTMG and RTE+RRTMGP are two forms of the engine's one radiation number (ra_rrtmg_variant), so one run has one of them in both bands",
+      "judge": "engine"
+    },
     {
       "if": {
         "config_pbl_scheme": [
@@ -563,6 +655,9 @@
           "cld_fraction_mynn"
         ]
       },
+      "partner": {
+        "config_radt_cld_scheme": "cld_fraction_mynn"
+      },
       "reason": "the engine's MYNN always hands its subgrid cloud to radiation (icloud_bl=1 is part of its option identity), so a MYNN run recorded as another cloud scheme would run cld_fraction_mynn under that name"
     },
     {
@@ -576,6 +671,9 @@
           "bl_mynn",
           "bl_mynnedmf"
         ]
+      },
+      "partner": {
+        "config_radt_cld_scheme": "cld_fraction"
       },
       "reason": "cld_fraction_mynn reads MYNN's subgrid cloud, which no other boundary layer produces"
     },
@@ -605,6 +703,9 @@
           "bl_mynn",
           "bl_mynnedmf"
         ]
+      },
+      "partner": {
+        "config_sfclayer_scheme": "sf_monin_obukhov_rev"
       },
       "reason": "the column-suite seam pairs the MYNN surface layer with the MYNN boundary layer only; another boundary layer over it is WOOF's to judge, on the generic column seam",
       "judge": "engine"
@@ -1208,7 +1309,7 @@
     },
     {
       "name": "rrfs_v2_dev",
-      "describes": "Shaped after RRFS v2 as GSL runs it in real time (rrfs-workflow rrfs-mpas-jedi, config_physics_suite 'hrrrv5'): aerosol-aware Thompson, no cumulus at 3 km and New Tiedtke on the 12 km meshes, MYNN-EDMF over the MYNN surface layer, RUC on nine soil levels, the GSL orographic drag, legacy RRTMG with MYNN's subgrid cloud. The physics is WOOF's, graded against MRMS and ASOS; every known difference from RRFS v2 is listed.",
+      "describes": "A stand-in made before NOAA's own suite ran here; hrrrv5 is NOAA RRFS v2. Shaped after RRFS v2 as GSL runs it in real time (rrfs-workflow rrfs-mpas-jedi, config_physics_suite 'hrrrv5') on ArWen's columns: aerosol-aware Thompson, no cumulus at 3 km and New Tiedtke on the 12 km meshes, MYNN-EDMF over the MYNN surface layer, RUC on nine soil levels, the GSL orographic drag, legacy RRTMG with MYNN's subgrid cloud. The physics is WOOF's, graded against MRMS and ASOS; every known difference from RRFS v2 is listed.",
       "selectors": {
         "config_microp_scheme": "mp_thompson_aerosols",
         "config_convection_scheme": "off",
@@ -1230,16 +1331,19 @@
       },
       "selectors_by_mesh_source": "rrfs-workflow 8c2d53d scripts/exrrfs_fcst.sh:62-67 adds cu_ntiedtke for the meshes config.meshdep marks FCST_CONVECTION_SCHEME (conus12km, na12km); conus3km keeps the suite's off",
       "frac_seaice": true,
+      "settings": {
+        "ruc_snow": "wrf_45"
+      },
       "generation": {},
       "shaped_after": "rrfs-v2",
       "shaped_after_source": "NOAA-EMC/rrfs-workflow rrfs-mpas-jedi 8c2d53d65a28 (v2.1.4) parm/hrrrv5/namelist.atmosphere and RRFSx/MPAS-Model 1d6e370e mpas_atmphys_control.F:158-168",
       "differences_from_shaped_after": [
         "microphysics: aerosol-aware Thompson (WRF mp=28 port, wrf_461 generation) instead of TEMPO v3.0.3 with hail awareness and the ML boundary-layer droplet number",
-        "aerosols: the engine's synthetic nwfa/nifa profile instead of the GOCART-derived QNWFA_QNIFA_SIGMA_MONTHLY climatology, and no aerosol direct effect in RRTMG shortwave (RRFS v2 runs aer_opt=3)",
+        "aerosols: nwfa and nifa start from the monthly GOCART climatology, as RRFS v2's do, with no aerosol direct effect in RRTMG shortwave (RRFS v2 runs aer_opt=3)",
         "MYNN-EDMF at the engine's wrf_461 identity instead of NCAR/MYNN-EDMF c942418 (6.0.0-pre); aerosol mixing off in this row (RRFS v2 sets config_mynn_mixaerosols=1): the engine carries it as the generation selector bl_mynn_mixaerosols=1, which rrfs_v2_tempo_candidate and an imported RRFS namelist select, and selecting it here moves this row off its anchored mynn_ruc_gsl_column backend onto a synthesized one; qke is not advected (RRFS advects it)",
         "MYNN surface layer at the engine's wrf_461 variant instead of NCAR/MYNN-SFC v6.0.0",
-        "RUC at the engine's WRF soil properties and snow instead of NOAA-GSL/RUCLSM 8c9f1a8; monthly LAI and albedo off",
-        "drag: WRF's GSL drag suite (module_bl_gwdo_gsl.F, gwd_opt=3) instead of UGWP MPAS_20241223; scale awareness from one nominal dx per mesh, not len_disp/meshDensity**0.25 per cell; kpblmax from a standard-atmosphere coordinate of the nominal column",
+        "RUC at the engine's WRF 4.6.1 soil properties, with the HRRR's snow (GPUWM_HEX_RUC_SNOW=ruclsm runs WRF 4.6.1's), instead of NOAA-GSL/RUCLSM 8c9f1a8; emissivity from the land-use table",
+        "drag: WRF's GSL drag suite (module_bl_gwdo_gsl.F, gwd_opt=3) instead of UGWP MPAS_20241223; scale awareness from each cell's own spacing, len_disp/meshDensity**0.25, as MPAS; kpblmax from a standard-atmosphere coordinate of the nominal column",
         "radiation: legacy RRTMG as WOOF ports it; its cadence is the run's --radiation-seconds (RRFS v2: 15 min at 3 km, 30 min at 12 km)",
         "12 km meshes: RRFS v2 runs New Tiedtke there; the suite selects the engine's New Tiedtke (cu_physics=16) on those meshes, whose source and coupling are WOOF's, not the workflow-pinned implementation",
         "stochastic physics: deterministic forecasts default off; GPU spherical-harmonic SPPT/SKEB (synthesised at each point, any mesh) are per-member options, default on for every ensemble of more than one member",
@@ -1248,7 +1352,7 @@
     },
     {
       "name": "rrfs_v2_tempo_candidate",
-      "describes": "Experimental MPAS hex configuration with the delivered TEMPO v3.0.3 adapter and the existing selectable physics suite. Source and coupling differences are explicit.",
+      "describes": "A stand-in made before NOAA's own suite ran here; hrrrv5 is NOAA RRFS v2. Experimental MPAS hex configuration with the delivered TEMPO v3.0.3 adapter and the existing selectable physics suite. Source and coupling differences are explicit.",
       "selectors": {
         "config_microp_scheme": "mp_tempo",
         "config_convection_scheme": "off",
@@ -1270,6 +1374,9 @@
       },
       "selectors_by_mesh_source": "rrfs-workflow 8c2d53d scripts/exrrfs_fcst.sh:62-67 adds cu_ntiedtke for the meshes config.meshdep marks FCST_CONVECTION_SCHEME (conus12km, na12km); conus3km keeps the suite's off",
       "frac_seaice": true,
+      "settings": {
+        "ruc_snow": "wrf_45"
+      },
       "generation": {
         "tempo_ml_for_bl_nc": true,
         "tempo_surface_emission_before": true,
@@ -1282,7 +1389,7 @@
       "differences_from_shaped_after": [
         "TEMPO includes native optional ML subgrid cloud radii and pre-physics aerosol surface emissions. The float32 column storage, initial radius background and component coupling remain declared differences from native MPAS.",
         "MYNN mixes nwfa and nifa as RRFS v2 sets it (config_mynn_mixaerosols=1, mixnumcon=0, mixscalars=0) and the rates reach hex through the column seam. The solves are the engine's wrf_461 ones: NCAR/MYNN-EDMF c942418 additionally clips the mixed aerosol numbers at zero and bounds them to the wfa/ifa height profiles (module_bl_mynnedmf.F90:5154 and :5224-5232 for nwfa, :5244 and :5313-5321 for nifa), part of the pinned MYNN-EDMF generation difference below.",
-        "MYNN, surface layer, RUC and drag retain the inherited engine generations and interfaces, rather than the workflow-pinned component revisions.",
+        "MYNN, surface layer, RUC and drag retain the inherited engine generations and interfaces, rather than the workflow-pinned component revisions. RUC runs the HRRR's snow (GPUWM_HEX_RUC_SNOW=ruclsm runs WRF 4.6.1's).",
         "Hex dycore source is upstream v8.4.1, while the reference uses 8.3.1-noaa. Acoustic and deformation operation order differ.",
         "The 12 km candidate calls the existing New Tiedtke engine slot on its own cadence; its source and coupling are not qualified as the workflow-pinned implementation.",
         "aer_opt=3 shortwave optics take NOAA MPAS's land/water aerosol type (rural over land, maritime over water; mpas_atmphys_driver_radiation_sw.F:583-586 at 1d6e370e), held word for word to that fork's Fortran on a column deck (tests/test_rrtmg_aer3_landmask_type.py). The aerosol numbers they read come from the candidate's TEMPO and MYNN coupling, whose differences are listed above."
@@ -1365,7 +1472,7 @@
         "radiation: TEMPO's clouds reach RRTMGP through the Thompson branch of GFS_rrtmgp_cloud_mp with TEMPO's effective radii (ccpp-physics 8b1a0085 has no TEMPO branch there); SAMF's sub-grid convective cloud is smeared into the grid-mean cloud (doGP_smearclds) and not handed to RRTMGP as its own optics (doGP_sgs_cnv off)",
         "stochastics: GFS_stochastics and GFS_physics_post are called and leave the state as it is (no stochastic scheme is on in this configuration)",
         "levels: 55 by default; the 127-level grid to 79.3 km (--vertical-spec gfs-v17-l127) is offered: gfs_v17 ran 24 h on it at 120 km on a 32 GB card and at 60 km on a 96 GB card (84,199 MiB at its peak)",
-        "start: Noah-MP and NSST start cold from the GFS analysis (noahmp_init of GFS_phys_time_vary), not from a GFS restart; its water table is 2.5 m (aquifer 4900 mm) on every land cell, and GPUWM_HEX_GFS_V17_WATER_TABLE_BALANCE=1 (experimental) puts it where the 1-2 m soil layer is in balance with it",
+        "start: Noah-MP and NSST start cold from the GFS analysis (noahmp_init of GFS_phys_time_vary), not from a GFS restart; its water table is where the 1-2 m soil layer is in balance with it, at least 2.5 m up in evergreen broadleaf forest; strict numerics or GPUWM_HEX_GFS_V17_WATER_TABLE_BALANCE=0 keep noahmp_init's 2.5 m (aquifer 4900 mm) on every land cell",
         "land: with gpuwm 3.0.16 Noah-MP's Jarvis canopy resistance takes the air temperature (as Noah's sflx.f does), in fast numerics; its thermal roughness stays as NOAA wrote it; NOAA's code as written ran short vegetation on dry afternoon land to 60 to 85 C skin (GPUWM_GFS_V17_LAND_HEAT=0 or strict numerics runs it as written)",
         "restart: a resumed run continues bit for bit: its history and GFS-format files equal a straight run's (one card, GFS 2024-05-21 00Z: 60 km with the opt-in binary32 pool, 3 h against 1.5 h + 1.5 h; 120 km, 3 h against 1.8 h + 1.2 h, strict, fast and binary32 pool); the GFS-format stream's running averages and extremes continue across the resume",
         "settings: where the CCPP SCM namelist of the same suite file is not GFS v17's configuration (dt_inner, lradar, progsigma, min_seaice, cdmbgwd, do_rrtmgp, ldiag3d, fhswr, fhlwr) the value is UFS's own, from NOAA-EMC/global-workflow be3c205 or ufs-weather-model f268a330, named in its source; two are our settings: fhzero 1 (hourly buckets for the hourly history; GFS v17 runs 6) and the 55-level grid at 60 km"
@@ -2002,7 +2109,14 @@
             "call": "run_slot",
             "corrections": [
               "WB1",
-              "WB3"
+              "WB3",
+              "WB8",
+              "WB9",
+              "WB10",
+              "WB11",
+              "WB12",
+              "WB14",
+              "WB15"
             ],
             "bind": "bind_native_pools",
             "constant_aliases": {
@@ -2021,7 +2135,14 @@
             "call": "run_slot",
             "corrections": [
               "WB1",
-              "WB3"
+              "WB3",
+              "WB8",
+              "WB9",
+              "WB10",
+              "WB11",
+              "WB12",
+              "WB14",
+              "WB15"
             ],
             "bind": "bind_native_pools",
             "resources": {
@@ -2034,7 +2155,8 @@
             "module": "kessler_v842",
             "call": "run_slot",
             "corrections": [
-              "WB3"
+              "WB3",
+              "KS1"
             ],
             "bind": "bind_native_pools"
           },
@@ -2043,7 +2165,8 @@
             "call": "cuda_entry",
             "corrections": [
               "WB3",
-              "WB5"
+              "WB5",
+              "WB13"
             ],
             "bind": "bind_native"
           }
@@ -2074,22 +2197,40 @@
               "module": "kain_fritsch_v842",
               "call": "load_native_arguments",
               "attribute": "kain_fritsch_native_arguments"
-            }
+            },
+            "corrections": [
+              "KF1",
+              "KF2",
+              "WB6"
+            ]
           },
           "cu_tiedtke": {
             "module": "tiedtke_v842",
             "call": "run_slot",
-            "bind": "bind_native_pools"
+            "bind": "bind_native_pools",
+            "corrections": [
+              "CF1",
+              "TK1",
+              "WB6"
+            ]
           },
           "cu_ntiedtke": {
             "module": "ntiedtke_v842",
             "call": "run_slot",
-            "bind": "bind_native_pools"
+            "bind": "bind_native_pools",
+            "corrections": [
+              "WB6"
+            ]
           },
           "cu_grell_freitas": {
             "module": "gf_mpas_v842",
             "call": "run_slot",
-            "bind": "bind_native_pools"
+            "bind": "bind_native_pools",
+            "corrections": [
+              "WB6",
+              "WB7",
+              "CU2"
+            ]
           }
         }
       },
@@ -2110,6 +2251,13 @@
             "module": "bl_mynn_v842",
             "call": "run_slot",
             "corrections": [
+              "PB1",
+              "PB2",
+              "PB3",
+              "PB4",
+              "PB5",
+              "PB6",
+              "PB7",
               "RP1",
               "RP7",
               "RP8"
@@ -2123,7 +2271,11 @@
           },
           "bl_ysu": {
             "module": "ysu_v842",
-            "call": "launch_slot"
+            "call": "launch_slot",
+            "corrections": [
+              "PB1",
+              "PB2"
+            ]
           }
         }
       },
@@ -2146,7 +2298,8 @@
             "module": "sf_mynn_v842",
             "call": "launch_slot",
             "corrections": [
-              "RP3"
+              "RP3",
+              "RP11"
             ],
             "profiles": {
               "u3d": "u_p",
@@ -2202,6 +2355,12 @@
           "sf_noah": {
             "module": "noah_v842",
             "call": "run_slot",
+            "corrections": [
+              "LB1",
+              "RP10",
+              "RP12",
+              "SD1"
+            ],
             "bind": "bind_native_pools",
             "resources": {
               "module": "noah_v842",
@@ -2243,6 +2402,11 @@
           "sf_noah": {
             "module": "seaice_v842",
             "call": "launch_slot",
+            "corrections": [
+              "LB2",
+              "RP3",
+              "SD2"
+            ],
             "profile_pools": {
               "seaice_shared": {
                 "t3d": "t_p",
@@ -2264,6 +2428,11 @@
           "sf_noahmp": {
             "module": "seaice_v842",
             "call": "launch_slot",
+            "corrections": [
+              "LB2",
+              "RP3",
+              "SD2"
+            ],
             "profile_pools": {
               "seaice_shared": {
                 "t3d": "t_p",
@@ -2301,7 +2470,10 @@
           "bl_ugwp_gwdo": {
             "module": "ugwp_oro_v842",
             "bind": "bind_native_pools",
-            "call": "run_slot"
+            "call": "run_slot",
+            "corrections": [
+              "UG1"
+            ]
           },
           "bl_ysu_gwdo": {
             "module": "ysu_gwdo_v842",
@@ -2359,6 +2531,7 @@
           "rrtmg_lw": {
             "module": "rrtmg_lw_v842",
             "call": "radiation_lw_slot",
+            "corrections": ["RP15", "RP17"],
             "bind": "bind_native_pools",
             "resources": {
               "module": "rrtmg_lw_v842",
@@ -2384,6 +2557,14 @@
           "rrtmg_sw": {
             "module": "rrtmg_sw_v842",
             "call": "shortwave_slot",
+            "corrections": [
+              "RP9",
+              "RP13",
+              "RP14",
+              "RP15",
+              "RP17",
+              "RP18"
+            ],
             "bind": "bind_native_pools",
             "resources": {
               "module": "rrtmg_sw_v842",
@@ -2411,16 +2592,19 @@
           "cld_incidence": {
             "module": "radshared_v842",
             "call": "cloudiness_slot",
+            "corrections": ["RP16"],
             "bind": "bind_native_pools"
           },
           "cld_fraction": {
             "module": "radshared_v842",
             "call": "cloudiness_slot",
+            "corrections": ["RP16"],
             "bind": "bind_native_pools"
           },
           "cld_fraction_thompson": {
             "module": "radshared_v842",
             "call": "cloudiness_slot",
+            "corrections": ["RP16"],
             "bind": "bind_native_pools"
           }
         }
@@ -2826,7 +3010,7 @@
             "module": "rrfs.tempo_v303",
             "call": "run_slot",
             "bind": "bind_native_pools",
-            "corrections": ["TP1", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7", "TP8", "TP9"],
+            "corrections": ["TP1", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7", "TP8", "TP9", "TP10", "TP11", "TP12", "TP13", "TP14", "TP15", "TP16", "TP17", "TP18"],
             "resources": {
               "module": "rrfs.tempo_v303",
               "call": "load_resources",
@@ -2834,6 +3018,7 @@
             }
           },
           "mp_thompson": {
+            "corrections": ["WB1", "WB3", "WB8", "WB9", "WB10", "WB11", "WB12", "WB14", "WB15"],
             "module": "rrfs.thompson",
             "call": "run_slot",
             "bind": "bind_native_pools",
@@ -2844,6 +3029,7 @@
             }
           },
           "mp_wsm6": {
+            "corrections": ["WB3", "WB5", "WB13"],
             "module": "rrfs.wsm6",
             "call": "cuda_entry",
             "bind": "bind_native"
@@ -2852,6 +3038,7 @@
             "module": "rrfs.nssl_rrfs",
             "call": "run_slot",
             "bind": "bind_native_pools",
+            "corrections": ["NS1", "NS2", "NS3"],
             "initialize": "initialize"
           }
         }
@@ -2880,7 +3067,10 @@
             "call": "run_slot",
             "bind": "bind_native_pools",
             "corrections": [
-              "GL1"
+              "CF1",
+              "GL1",
+              "GL2",
+              "WB6"
             ],
             "halo_groups": [
               {
@@ -2903,12 +3093,20 @@
           "cu_ntiedtke": {
             "module": "ntiedtke_v842",
             "call": "run_slot",
-            "bind": "bind_native_pools"
+            "bind": "bind_native_pools",
+            "corrections": [
+              "WB6"
+            ]
           },
           "cu_grell_freitas": {
             "module": "gf_mpas_v842",
             "call": "run_slot",
-            "bind": "bind_native_pools"
+            "bind": "bind_native_pools",
+            "corrections": [
+              "WB6",
+              "WB7",
+              "CU2"
+            ]
           }
         }
       },
@@ -2933,7 +3131,7 @@
             "module": "rrfs.bl_mynnedmf_c942418",
             "call": "run_slot",
             "bind": "bind_native_pools",
-            "corrections": ["MY1", "MY2", "MY3", "MY4", "MY5"],
+            "corrections": ["MY1", "MY2", "MY3", "MY4", "MY5", "MY7", "MY9", "MY6", "PB1"],
             "resources": {
               "module": "rrfs.bl_mynnedmf_c942418",
               "call": "load_cuda_packet",
@@ -2947,11 +3145,13 @@
           },
           "bl_ysu": {
             "module": "ysu_v842",
-            "call": "launch_slot"
+            "call": "launch_slot",
+            "corrections": ["PB1", "PB2"]
           },
           "bl_mynn": {
             "module": "rrfs.bl_mynn",
             "call": "run_slot",
+            "corrections": ["PB1", "PB2", "PB3", "PB4", "PB5", "PB6", "PB7", "RP1", "RP7", "RP8"],
             "bind": "bind_native_pools",
             "resources": {
               "module": "bl_mynn_v842",
@@ -2983,7 +3183,7 @@
           "sf_mynnsfclay": {
             "module": "rrfs.sf_mynnsfc_v600",
             "call": "launch_slot",
-            "corrections": ["SF1"],
+            "corrections": ["SF1", "SF2"],
             "profiles": {
               "u3d": "u_p",
               "v3d": "v_p",
@@ -2998,7 +3198,7 @@
           },
           "sf_mynn": {
             "module": "rrfs.sf_mynn_rrfs",
-            "call": "launch_slot",
+            "call": "launch_slot", "corrections": ["RP11"],
             "profiles": {
               "u3d": "u_p",
               "v3d": "v_p",
@@ -3064,7 +3264,7 @@
           },
           "sf_noah": {
             "module": "rrfs.noah",
-            "call": "run_slot",
+            "call": "run_slot", "corrections": ["LB1", "RP10", "RP12", "SD1"],
             "bind": "bind_native_pools",
             "post_lsm_diagnostics": "run_native_diagnostics",
             "resources": {
@@ -3095,12 +3295,12 @@
         "cuda_entries": {
           "sf_ruc": {
             "module": "rrfs.ruc_lsm_8c9f1a8",
-            "call": "run_slot",
+            "call": "run_slot", "corrections": ["RP3"],
             "bind": "bind_native_pools"
           },
           "sf_noah": {
             "module": "rrfs.noah_seaice",
-            "call": "launch_slot",
+            "call": "launch_slot", "corrections": ["LB2", "RP3", "SD2"],
             "profile_pools": {
               "seaice_shared": {
                 "t3d": "t_p",
@@ -3139,7 +3339,10 @@
           "bl_ugwp_gwdo": {
             "module": "ugwp_oro_v842",
             "bind": "bind_native_pools",
-            "call": "run_slot"
+            "call": "run_slot",
+            "corrections": [
+              "UG1"
+            ]
           },
           "bl_ysu_gwdo": {
             "module": "ysu_gwdo_v842",
@@ -3193,6 +3396,7 @@
           "rrtmg_lw": {
             "module": "rrfs.radiation_rrfs",
             "call": "longwave_slot",
+            "corrections": ["LW1", "LW2"],
             "bind": "bind_native_pools",
             "resources": {
               "module": "rrfs.radiation_rrfs",
@@ -3218,6 +3422,7 @@
           "rrtmg_sw": {
             "module": "rrfs.radiation_rrfs",
             "call": "shortwave_slot",
+            "corrections": ["SW1", "SW2", "SW3", "SW4", "SW5"],
             "bind": "bind_native_pools",
             "resources": {
               "module": "rrfs.radiation_rrfs",
@@ -3251,27 +3456,31 @@
           "cld_incidence": {
             "module": "rrfs.radiation_rrfs",
             "call": "cloudiness_slot",
+            "corrections": ["RC3"],
             "bind": "bind_native_pools"
           },
           "cld_fraction": {
             "module": "rrfs.radiation_rrfs",
             "call": "cloudiness_slot",
+            "corrections": ["RC3"],
             "bind": "bind_native_pools"
           },
           "cld_fraction_thompson": {
             "module": "rrfs.radiation_rrfs",
             "call": "cloudiness_slot",
+            "corrections": ["RC3"],
             "bind": "bind_native_pools"
           },
           "cld_fraction_mynn": {
             "module": "rrfs.radiation_rrfs",
             "call": "cloudiness_slot",
-            "corrections": ["RC1"],
+            "corrections": ["RC1", "RC2", "RC3", "RC4"],
             "bind": "bind_native_pools"
           },
           "cld_tempo": {
             "module": "rrfs.radiation_rrfs",
             "call": "cloudiness_slot",
+            "corrections": ["RC3"],
             "bind": "bind_native_pools"
           }
         }
@@ -6217,9 +6426,15 @@
       },
       "meshes": [
         {"mesh": "conus12km", "nominal_dx_m": 12000.0, "dt": 60.0, "substeps": 2, "radt_minutes": 30, "physics": {"config_convection_scheme": "cu_ntiedtke", "config_gfl_sub3d": 1}},
+        {"mesh": "5 km", "nominal_dx_m": 5000.0, "dt": 25.0, "substeps": 4, "radt_minutes": 15, "within_factor": 1.1},
         {"mesh": "conus3km", "nominal_dx_m": 3000.0, "dt": 20.0, "substeps": 4, "radt_minutes": 15},
         {"mesh": "fwx1p25km", "nominal_dx_m": 1250.0, "dt": 12.0, "substeps": 4, "radt_minutes": 10}
       ],
+      "substeps_between_rows": {
+        "finer_than_m": 10000.0,
+        "substeps": 4,
+        "source": "NOAA runs 4 sound sub-steps on every mesh of 5 km and finer and 2 on its 12 km meshes; MPAS-A v8.4.2 made 4 its default (change 1496). THE BREAKAGE THIS ENDS (0.7.15): under 1.04 km, from 1.5 to 2.5 km and from 3.6 to 10 km no row fits, and the 2 of the fork's option list stayed: at 2.25 km and 12 s (Iowa, 21 May 2024) 2 % more ripple in the divergence of the wind and 0.5 % more rain than with 4."
+      },
       "within_factor": 1.2,
       "within_factor_source": "A row applies only to a mesh whose nominal spacing is within this factor of the row's (NOAA's three CONUS meshes and cuts of them). THE BREAKAGE THIS PREVENTS (audit-fix check, 15 Nov 2026): the nearest row went to every mesh, so a plain hrrrv5 run took 12 s on 800 m and 937.5 m meshes (the door's own steps 4 and 5 s), 60 s on 6 km (36 s), and 60 s on 25-120 km globes (150-600 s). Any other mesh keeps the door's own step, sub-steps and radiation interval",
       "physics_source": "A row's physics options are NOAA's per-mesh namelist additions: rrfs-workflow 570c81fe scripts/exrrfs_fcst.sh:62-67 adds config_convection_scheme = cu_ntiedtke and config_gfl_sub3d = 1 when FCST_CONVECTION_SCHEME is true, which workflow/config_resources/config.meshdep:12,35 sets for na12km and conus12km (not conus3km or fwx1p25km). THE BREAKAGE THIS ENDS (job cumulus, 15 Nov 2026): a plain hrrrv5 run on a 12 km mesh ran no cumulus, a named departure from NOAA's deck, so every 12 km recording linearised a model without the scheme NOAA runs there. Exact mode with it equals native 44c0849 word for word (cumulus.md 21:25Z: 0 differing words in 27 files over the hour). An option the run names (--physics config_convection_scheme=...) or a --physics-namelist decides instead",
@@ -6227,9 +6442,10 @@
     },
     "default_streams_omit": {
       "output": {
-        "fields": ["ertel_pv", "u_pv", "v_pv", "theta_pv", "vort_pv", "iLev_DT"],
+        "fields": ["ertel_pv", "u_pv", "v_pv", "theta_pv", "vort_pv", "iLev_DT", "depv_dt_lw", "depv_dt_sw", "depv_dt_bl", "depv_dt_cu",
+                   "depv_dt_mix", "dtheta_dt_mp", "depv_dt_mp", "depv_dt_diab", "depv_dt_fric", "depv_dt_diab_pv", "depv_dt_fric_pv"],
         "reason": "The fork Registry lists mpas_pv_diagnostics' fields in its default output stream; this route ports no PV diagnostics, and RRFS's operational deck (rrfs-workflow parm stream_list.atmosphere.output, the deck route's list) writes none of them. Named gap: PV on the RRFS route (owner: RRFS integrator); a deck that lists them is still refused by name.",
-        "source": "MPAS-Model-rrfs@1d6e370e src/core_atmosphere/Registry.xml:904-968 (output stream lists ertel_pv); hexcore.mpasphys.rrfs.output_diagnostics_rrfs.ForkOutputDiagnostics.produced (no PV)"
+        "source": "MPAS-Model-rrfs@1d6e370e src/core_atmosphere/Registry.xml:904-984 (output stream lists ertel_pv to iLev_DT and, at that commit alone, the PV budget depv_dt_*); hexcore.mpasphys.rrfs.output_diagnostics_rrfs.ForkOutputDiagnostics.produced (no PV)"
       }
     },
     "framework": {
@@ -6334,10 +6550,12 @@
       "base_suite": "convection_permitting",
       "mode": "correct",
       "options": {
-        "config_microp_scheme": "mp_thompson_aerosols"
+        "config_microp_scheme": "mp_thompson_aerosols",
+        "config_microp_re": true
       },
       "extensions": {
-        "config_hex_icloud_bl": true
+        "config_hex_icloud_bl": true,
+        "config_hex_convection_off_below_m": 4000
       },
       "resident_selectors": {
         "microphysics": "mp_thompson_aerosols"
@@ -6347,7 +6565,7 @@
         "nifa",
         "nwfa"
       ],
-      "status": "default for regional GFS cold-start recipe rows; explicit selection elsewhere; native and exact modes retained",
+      "status": "the default wherever the finest spacing is under 10 km, for every source and command (physics-default.v1.json); native suites and exact mode unchanged",
       "differences": [
         "MPAS-A v8.4.2 aerosol Thompson and MYNN, not the HRRR WRF implementation",
         "Noah land surface, not cycled RUC",
@@ -6363,12 +6581,14 @@
       "mode": "correct",
       "options": {
         "config_microp_scheme": "mp_thompson_aerosols",
+        "config_microp_re": true,
         "config_mynn_mixlength": 1,
         "config_mynn_closure": 2.6,
         "config_mynn_edmf_mom": 1
       },
       "extensions": {
-        "config_hex_icloud_bl": true
+        "config_hex_icloud_bl": true,
+        "config_hex_convection_off_below_m": 4000
       },
       "resident_selectors": {
         "microphysics": "mp_thompson_aerosols"
@@ -6433,7 +6653,7 @@
             "module": "rrfs.tempo_v303",
             "call": "run_slot",
             "bind": "bind_native_pools",
-            "corrections": ["TP1", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7", "TP8", "TP9"],
+            "corrections": ["TP1", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7", "TP8", "TP9", "TP10", "TP11", "TP12", "TP13", "TP14", "TP15", "TP16", "TP17", "TP18"],
             "resources": {
               "module": "rrfs.tempo_v303",
               "call": "load_resources",
@@ -6444,9 +6664,50 @@
             "module": "rrfs.nssl_rrfs",
             "call": "run_slot",
             "bind": "bind_native_pools",
+            "corrections": ["NS1", "NS2", "NS3"],
             "initialize": "initialize"
+          },
+          "mp_thompson": {
+            "module": "thompson_v842",
+            "call": "run_slot",
+            "corrections": ["WB1", "WB3", "WB8", "WB9", "WB10", "WB11", "WB12", "WB14", "WB15"],
+            "bind": "bind_native_pools",
+            "resources": {
+              "module": "table_resources_v842",
+              "call": "load_thompson_resources",
+              "attribute": "thompson_v842_resources"
+            }
+          },
+          "mp_wsm6": {
+            "module": "wsm6_v842",
+            "call": "cuda_entry",
+            "corrections": ["WB3", "WB5", "WB13"],
+            "bind": "bind_native"
+          },
+          "mp_thompson_aerosols": {
+            "module": "thompson_aero_v842",
+            "call": "run_slot",
+            "corrections": ["WB1", "WB3", "WB8", "WB9", "WB10", "WB11", "WB12", "WB14", "WB15"],
+            "bind": "bind_native_pools",
+            "constant_aliases": {
+              "R_d": "r_d",
+              "R_v": "r_v",
+              "P0": "p0"
+            },
+            "resources": {
+              "module": "thompson_aero_v842",
+              "call": "load_resources",
+              "attribute": "thompson_v842_resources"
+            }
+          },
+          "mp_kessler": {
+            "module": "kessler_v842",
+            "call": "run_slot",
+            "corrections": ["KS1", "WB3"],
+            "bind": "bind_native_pools"
           }
-        }
+        },
+        "source_identity": "MPAS-Model-rrfs@1d6e370e physics_wrf/module_mp_thompson.F, physics_wrf/module_mp_thompson_aerosols.F, physics_wrf/module_mp_thompson_cldfra3.F, physics_wrf/module_mp_radar.F, physics_wrf/module_mp_wsm6.F, physics_mmm/mp_wsm6.F90 and mpas_atmphys_init_microphysics.F's init_thompson_aerosols_forMPAS are byte-identical to MPAS-Model v8.4.2's, so the v8.4.2 CUDA slots run the fork's Thompson, aerosol-aware Thompson and WSM6. The fork's physics_wrf/module_mp_kessler.F lacks one line of v8.4.2's (es = min(es, 0.99*pressure), the cap of the saturation vapour pressure), so mp_kessler runs MPAS-Model v8.4.2's Kessler"
       },
       "convection": {
         "selector": "config_convection_scheme",
@@ -6472,7 +6733,10 @@
             "call": "run_slot",
             "bind": "bind_native_pools",
             "corrections": [
-              "GL1"
+              "CF1",
+              "GL1",
+              "GL2",
+              "WB6"
             ],
             "halo_groups": [
               {
@@ -6495,14 +6759,48 @@
           "cu_ntiedtke": {
             "module": "ntiedtke_v842",
             "call": "run_slot",
-            "bind": "bind_native_pools"
+            "bind": "bind_native_pools",
+            "corrections": [
+              "WB6"
+            ]
           },
           "cu_grell_freitas": {
             "module": "gf_mpas_v842",
             "call": "run_slot",
-            "bind": "bind_native_pools"
+            "bind": "bind_native_pools",
+            "corrections": [
+              "WB6",
+              "WB7",
+              "CU2"
+            ]
+          },
+          "cu_kain_fritsch": {
+            "module": "kain_fritsch_v842",
+            "call": "launch",
+            "bind": "bind_native_pools",
+            "resources": {
+              "module": "kain_fritsch_v842",
+              "call": "load_native_arguments",
+              "attribute": "kain_fritsch_native_arguments"
+            },
+            "corrections": [
+              "KF1",
+              "KF2",
+              "WB6"
+            ]
+          },
+          "cu_tiedtke": {
+            "module": "tiedtke_v842",
+            "call": "run_slot",
+            "bind": "bind_native_pools",
+            "corrections": [
+              "CF1",
+              "TK1",
+              "WB6"
+            ]
           }
-        }
+        },
+        "source_identity": "MPAS-Model-rrfs@1d6e370e and @44c0849: physics_wrf/module_cu_kfeta.F, physics_wrf/module_cu_tiedtke.F and the cu_kain_fritsch and cu_tiedtke cases of mpas_atmphys_driver_convection.F (driver, update_convection_step1, init_convection) are byte-identical to MPAS-Model v8.4.2's, so the v8.4.2 CUDA slots run the fork's Kain-Fritsch and Tiedtke"
       },
       "pbl": {
         "selector": "config_pbl_scheme",
@@ -6525,7 +6823,7 @@
             "module": "rrfs.bl_mynnedmf_c6d08709",
             "call": "run_slot",
             "bind": "bind_native_pools",
-            "corrections": ["MY1", "MY2", "MY3", "MY4", "MY5"],
+            "corrections": ["MY1", "MY2", "MY3", "MY4", "MY5", "MY7", "MY8", "MY9", "MY6", "PB1"],
             "resources": {
               "module": "rrfs.bl_mynnedmf_c6d08709",
               "call": "load_cuda_packet",
@@ -6537,8 +6835,25 @@
             "module": "rrfs.myj",
             "bind": "bind_native_pools",
             "call": "run_slot"
+          },
+          "bl_ysu": {
+            "module": "ysu_v842",
+            "call": "launch_slot",
+            "corrections": ["PB1", "PB2"]
+          },
+          "bl_mynn": {
+            "module": "rrfs.bl_mynn",
+            "call": "run_slot",
+            "corrections": ["PB1", "PB2", "PB3", "PB4", "PB5", "PB6", "PB7", "RP1", "RP7", "RP8"],
+            "bind": "bind_native_pools",
+            "resources": {
+              "module": "bl_mynn_v842",
+              "call": "load_mynn_resources",
+              "attribute": "mynn_v842_resources"
+            }
           }
-        }
+        },
+        "source_identity": "MPAS-Model-rrfs@1d6e370e and @44c0849: physics_wrf/module_bl_ysu.F and physics_wrf/module_sf_sfclayrev.F are byte-identical to MPAS-Model v8.4.2's, and the two pins' mpas_atmphys_driver_pbl.F differ only in their bl_mynnedmf cases, so the v8.4.2 CUDA slots run the fork's YSU and its revised MM5 surface layer, and the older MYNN (bl_mynn: MMM-physics a4baf7f in both pins, its driver cases byte-identical) runs the 1d6e370e row's port"
       },
       "surface_layer": {
         "selector": "config_sfclayer_scheme",
@@ -6562,7 +6877,7 @@
           "sf_mynnsfclay": {
             "module": "rrfs.sf_mynnsfc_v600",
             "call": "launch_slot",
-            "corrections": ["SF1"],
+            "corrections": ["SF1", "SF2"],
             "profiles": {
               "u3d": "u_p",
               "v3d": "v_p",
@@ -6577,7 +6892,7 @@
           },
           "sf_mynn": {
             "module": "rrfs.sf_mynn_rrfs",
-            "call": "launch_slot",
+            "call": "launch_slot", "corrections": ["RP11"],
             "profiles": {
               "u3d": "u_p",
               "v3d": "v_p",
@@ -6601,8 +6916,21 @@
             "module": "rrfs.myj",
             "bind": "bind_native_pools",
             "call": "run_slot"
+          },
+          "sf_monin_obukhov_rev": {
+            "module": "rrfs.sfclay_mm5",
+            "call": "run_slot",
+            "bind": "bind_native_pools",
+            "post_lsm_diagnostics": "run_native_diagnostics"
+          },
+          "sf_monin_obukhov": {
+            "module": "rrfs.sfclay_mm5",
+            "call": "run_slot",
+            "bind": "bind_native_pools",
+            "post_lsm_diagnostics": "run_native_diagnostics"
           }
-        }
+        },
+        "source_identity": "MPAS-Model-rrfs@44c0849: physics_wrf/module_sf_sfclay.F is byte-identical to MPAS-Model v8.4.2's, and mpas_atmphys_driver_sfclayer.F hands the classic and the revised MM5 layer the same columns and sea-ice split (one case for both), so rrfs.sfclay_mm5 runs the classic layer by its scheme name"
       },
       "land_surface": {
         "selector": "config_lsm_scheme",
@@ -6624,6 +6952,17 @@
             "call": "run_slot",
             "bind": "bind_native_pools",
             "post_lsm_diagnostics": "run_native_diagnostics"
+          },
+          "sf_noah": {
+            "module": "rrfs.noah",
+            "call": "run_slot", "corrections": ["LB1", "RP10", "RP12", "SD1"],
+            "bind": "bind_native_pools",
+            "post_lsm_diagnostics": "run_native_diagnostics",
+            "resources": {
+              "module": "noah_v842",
+              "call": "load_native_resources",
+              "attribute": "noah_v842_resources"
+            }
           },
           "sf_noahmp": {
             "module": "rrfs.noahmp",
@@ -6657,8 +6996,29 @@
         "cuda_entries": {
           "sf_ruc": {
             "module": "rrfs.ruc_lsm_8c9f1a8",
-            "call": "run_slot",
+            "call": "run_slot", "corrections": ["RP3"],
             "bind": "bind_native_pools"
+          },
+          "sf_noah": {
+            "module": "rrfs.noah_seaice",
+            "call": "launch_slot", "corrections": ["LB2", "RP3", "SD2"],
+            "profile_pools": {
+              "seaice_shared": {
+                "t3d": "t_p",
+                "qv3d": "qv_p",
+                "p8w3d": "pres2_hyd_p",
+                "dz8w": "dz_p",
+                "cpm_sea": "cpm_sea",
+                "chs_sea": "chs_sea",
+                "chs2_sea": "chs2_sea",
+                "cqs2_sea": "cqs2_sea",
+                "hfx_sea": "hfx_sea",
+                "lh_sea": "lh_sea",
+                "qfx_sea": "qfx_sea",
+                "qgh_sea": "qgh_sea",
+                "qsfc_sea": "qsfc_sea"
+              }
+            }
           }
         }
       },
@@ -6680,7 +7040,10 @@
           "bl_ugwp_gwdo": {
             "module": "ugwp_oro_v842",
             "bind": "bind_native_pools",
-            "call": "run_slot"
+            "call": "run_slot",
+            "corrections": [
+              "UG1"
+            ]
           },
           "bl_ysu_gwdo": {
             "module": "ysu_gwdo_v842",
@@ -6727,6 +7090,7 @@
           "rrtmg_lw": {
             "module": "rrfs.radiation_rrfs",
             "call": "longwave_slot",
+            "corrections": ["LW1", "LW2"],
             "bind": "bind_native_pools",
             "resources": {
               "module": "rrfs.radiation_rrfs",
@@ -6752,6 +7116,7 @@
           "rrtmg_sw": {
             "module": "rrfs.radiation_rrfs",
             "call": "shortwave_slot",
+            "corrections": ["SW1", "SW2", "SW3", "SW4", "SW5"],
             "bind": "bind_native_pools",
             "resources": {
               "module": "rrfs.radiation_rrfs",
@@ -6789,27 +7154,31 @@
           "cld_incidence": {
             "module": "rrfs.radiation_rrfs",
             "call": "cloudiness_slot",
+            "corrections": ["RC3"],
             "bind": "bind_native_pools"
           },
           "cld_fraction": {
             "module": "rrfs.radiation_rrfs",
             "call": "cloudiness_slot",
+            "corrections": ["RC3"],
             "bind": "bind_native_pools"
           },
           "cld_fraction_thompson": {
             "module": "rrfs.radiation_rrfs",
             "call": "cloudiness_slot",
+            "corrections": ["RC3"],
             "bind": "bind_native_pools"
           },
           "cld_fraction_mynn": {
             "module": "rrfs.radiation_rrfs",
             "call": "cloudiness_slot",
-            "corrections": ["RC1"],
+            "corrections": ["RC1", "RC2", "RC3", "RC4"],
             "bind": "bind_native_pools"
           },
           "cld_tempo": {
             "module": "rrfs.radiation_rrfs",
             "call": "cloudiness_slot",
+            "corrections": ["RC3"],
             "bind": "bind_native_pools"
           }
         }
@@ -11127,15 +11496,34 @@
         "source": "NOAA's deck: rrfs-workflow 570c81fe parm/hrrrv5/namelist.atmosphere lines 1-16 (&nhyd_model), 17-23 (&damping), 47-66 (&physics), 67-71 (&physics_mp_tempo). THE BREAKAGE THIS ENDS (MODEL-AUDIT D13, 2026-11-15): --physics-suite hrrrv5 with no namelist ran the fork Registry's defaults (no CAM filter, no Rayleigh u damping, w damping from 22 km, mynn_ess=1, mixnumcon=1, tempo_ml_for_bl_nc false, gvf_update true), so every adjoint recording linearised a configuration NOAA does not run; native 44c0849 on the 12 km cut differs in 1,917,431 of 4,135,591 history words at 15 minutes between the two. config_time_integration_order and config_monotonic equal the Registry and are left to their door flags; config_epssm (0.1 in the deck) is not written: v8.4.1 and 44c0849 ignore it (hexcore LegacyEpssmIgnored), so it would only print a warning on every run; config_dt, config_number_of_sub_steps and the radiation interval are per mesh (workflow_meshdep)"
       }
     ],
+    "coarse_cell_convection": {
+      "when": {
+        "config_physics_suite": "hrrrv5"
+      },
+      "coarsest_dx_over_m": 5000,
+      "physics": {
+        "config_convection_scheme": "cu_grell_freitas"
+      },
+      "extensions": {
+        "config_hex_convection_off_below_m": 5000
+      },
+      "about": "On a globe with cells over 5 km, scale-aware Grell-Freitas runs in those cells and no scheme in the finer ones. NOAA's 3 km deck has no convection scheme, which is right for its 3 km cells; THE BREAKAGE THIS PREVENTS (0.7.13): a 96 to 3 km zoom globe on hrrrv5 made no convective rain in its 10 to 96 km cells. A limited-area mesh, exact mode, a namelist, a mesh row with a scheme of its own (NOAA's 12 km New Tiedtke) and a scheme the run names are unchanged"
+    },
     "workflow_meshdep": {
       "when": {
         "config_physics_suite": "hrrrv5"
       },
       "meshes": [
         {"mesh": "conus12km", "nominal_dx_m": 12000.0, "dt": 60.0, "substeps": 2, "radt_minutes": 30, "physics": {"config_convection_scheme": "cu_ntiedtke", "config_gfl_sub3d": 1}},
+        {"mesh": "5 km", "nominal_dx_m": 5000.0, "dt": 25.0, "substeps": 4, "radt_minutes": 15, "within_factor": 1.1},
         {"mesh": "conus3km", "nominal_dx_m": 3000.0, "dt": 20.0, "substeps": 4, "radt_minutes": 15},
         {"mesh": "fwx1p25km", "nominal_dx_m": 1250.0, "dt": 12.0, "substeps": 4, "radt_minutes": 10}
       ],
+      "substeps_between_rows": {
+        "finer_than_m": 10000.0,
+        "substeps": 4,
+        "source": "NOAA runs 4 sound sub-steps on every mesh of 5 km and finer and 2 on its 12 km meshes; MPAS-A v8.4.2 made 4 its default (change 1496). THE BREAKAGE THIS ENDS (0.7.15): under 1.04 km, from 1.5 to 2.5 km and from 3.6 to 10 km no row fits, and the 2 of the fork's option list stayed: at 2.25 km and 12 s (Iowa, 21 May 2024) 2 % more ripple in the divergence of the wind and 0.5 % more rain than with 4."
+      },
       "within_factor": 1.2,
       "within_factor_source": "A row applies only to a mesh whose nominal spacing is within this factor of the row's (NOAA's three CONUS meshes and cuts of them). THE BREAKAGE THIS PREVENTS (audit-fix check, 15 Nov 2026): the nearest row went to every mesh, so a plain hrrrv5 run took 12 s on 800 m and 937.5 m meshes (the door's own steps 4 and 5 s), 60 s on 6 km (36 s), and 60 s on 25-120 km globes (150-600 s). Any other mesh keeps the door's own step, sub-steps and radiation interval",
       "physics_source": "A row's physics options are NOAA's per-mesh namelist additions: rrfs-workflow 570c81fe scripts/exrrfs_fcst.sh:62-67 adds config_convection_scheme = cu_ntiedtke and config_gfl_sub3d = 1 when FCST_CONVECTION_SCHEME is true, which workflow/config_resources/config.meshdep:12,35 sets for na12km and conus12km (not conus3km or fwx1p25km). THE BREAKAGE THIS ENDS (job cumulus, 15 Nov 2026): a plain hrrrv5 run on a 12 km mesh ran no cumulus, a named departure from NOAA's deck, so every 12 km recording linearised a model without the scheme NOAA runs there. Exact mode with it equals native 44c0849 word for word (cumulus.md 21:25Z: 0 differing words in 27 files over the hour). An option the run names (--physics config_convection_scheme=...) or a --physics-namelist decides instead",
@@ -11143,9 +11531,10 @@
     },
     "default_streams_omit": {
       "output": {
-        "fields": ["ertel_pv", "u_pv", "v_pv", "theta_pv", "vort_pv", "iLev_DT"],
+        "fields": ["ertel_pv", "u_pv", "v_pv", "theta_pv", "vort_pv", "iLev_DT", "depv_dt_lw", "depv_dt_sw", "depv_dt_bl", "depv_dt_cu",
+                   "depv_dt_mix", "dtheta_dt_mp", "depv_dt_mp", "depv_dt_diab", "depv_dt_fric", "depv_dt_diab_pv", "depv_dt_fric_pv"],
         "reason": "The fork Registry lists mpas_pv_diagnostics' fields in its default output stream; this route ports no PV diagnostics, and RRFS's operational deck (rrfs-workflow parm stream_list.atmosphere.output, the deck route's list) writes none of them. Named gap: PV on the RRFS route (owner: RRFS integrator); a deck that lists them is still refused by name.",
-        "source": "MPAS-Model-rrfs@1d6e370e src/core_atmosphere/Registry.xml:904-968 (output stream lists ertel_pv); hexcore.mpasphys.rrfs.output_diagnostics_rrfs.ForkOutputDiagnostics.produced (no PV)"
+        "source": "MPAS-Model-rrfs@1d6e370e src/core_atmosphere/Registry.xml:904-984 (output stream lists ertel_pv to iLev_DT and, at that commit alone, the PV budget depv_dt_*); hexcore.mpasphys.rrfs.output_diagnostics_rrfs.ForkOutputDiagnostics.produced (no PV)"
       }
     },
     "framework": {
@@ -11205,6 +11594,46 @@
           "surface_layer": "sf_mynnsfclay",
           "land_surface": "sf_ruc",
           "gwdo": "bl_ugwp_gwdo",
+          "radiation_lw": "rrtmg_lw",
+          "radiation_sw": "rrtmg_sw"
+        },
+        {
+          "microphysics": ["mp_tempo", "mp_nssl2m", "mp_thompson", "mp_wsm6", "mp_thompson_aerosols", "mp_kessler"],
+          "convection": ["off", "cu_grell_freitas_li", "cu_ntiedtke", "cu_grell_freitas", "cu_kain_fritsch", "cu_tiedtke"],
+          "pbl": "bl_mynnedmf",
+          "surface_layer": "sf_mynnsfclay",
+          "land_surface": ["sf_ruc", "sf_noah"],
+          "gwdo": ["bl_ugwp_gwdo", "off", "bl_ysu_gwdo", "bl_kim_gwdo"],
+          "radiation_lw": "rrtmg_lw",
+          "radiation_sw": "rrtmg_sw"
+        },
+        {
+          "microphysics": ["mp_tempo", "mp_nssl2m", "mp_thompson", "mp_wsm6", "mp_thompson_aerosols", "mp_kessler"],
+          "convection": ["off", "cu_grell_freitas_li", "cu_ntiedtke", "cu_grell_freitas", "cu_kain_fritsch", "cu_tiedtke"],
+          "pbl": "bl_ysu",
+          "surface_layer": ["sf_monin_obukhov_rev", "sf_monin_obukhov"],
+          "land_surface": ["sf_ruc", "sf_noah"],
+          "gwdo": ["bl_ugwp_gwdo", "off", "bl_ysu_gwdo", "bl_kim_gwdo"],
+          "radiation_lw": "rrtmg_lw",
+          "radiation_sw": "rrtmg_sw"
+        },
+        {
+          "microphysics": ["mp_tempo", "mp_nssl2m", "mp_thompson", "mp_wsm6", "mp_thompson_aerosols", "mp_kessler"],
+          "convection": ["off", "cu_grell_freitas_li", "cu_ntiedtke", "cu_grell_freitas", "cu_kain_fritsch", "cu_tiedtke"],
+          "pbl": "bl_myj",
+          "surface_layer": "sf_myj",
+          "land_surface": ["sf_ruc", "sf_noah"],
+          "gwdo": ["bl_ugwp_gwdo", "off", "bl_ysu_gwdo", "bl_kim_gwdo"],
+          "radiation_lw": "rrtmg_lw",
+          "radiation_sw": "rrtmg_sw"
+        },
+        {
+          "microphysics": ["mp_tempo", "mp_nssl2m", "mp_thompson", "mp_wsm6", "mp_thompson_aerosols", "mp_kessler"],
+          "convection": ["off", "cu_grell_freitas_li", "cu_ntiedtke", "cu_grell_freitas", "cu_kain_fritsch", "cu_tiedtke"],
+          "pbl": "bl_mynn",
+          "surface_layer": "sf_mynn",
+          "land_surface": ["sf_ruc", "sf_noah"],
+          "gwdo": ["bl_ugwp_gwdo", "off", "bl_ysu_gwdo", "bl_kim_gwdo"],
           "radiation_lw": "rrtmg_lw",
           "radiation_sw": "rrtmg_sw"
         }

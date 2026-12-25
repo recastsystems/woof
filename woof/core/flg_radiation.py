@@ -5,6 +5,8 @@ ice optics, three maximum-random cloud groups, prescribed ozone, no aerosol,
 and the mean effective ice size. Tables are resident for the adapter's life.
 """
 from __future__ import annotations
+from datetime import timedelta
+
 import numpy as np
 
 
@@ -66,7 +68,7 @@ class FLGRadiation:
         from woof.core.rrtmg_legacy import legacy_cloud_fraction_flags, _DEGRAD, _DPD
         from woof.core.flg_cloud_fraction import cal_cldfra1
         from woof.core.swint import calendar_scalars
-        from woof.core.mynn_radiation import merge_mynn_bl_clouds, mynn_bl_cloud_active, wrf_itimestep, phase_elapsed
+        from woof.core.mynn_radiation import merge_mynn_bl_clouds, mynn_bl_cloud_active, resolved_cloud_kept, wrf_itimestep, phase_elapsed
         nz,ny,nx = atmosphere['pressure'].shape
         ncol = ny*nx
         if self.latitude_deg.size != ncol:
@@ -92,7 +94,7 @@ class FLGRadiation:
             cldfra_bl=columns(fields['cldfra_bl']) if active else None,
             bl_pbl_physics=getattr(cfg,'bl_pbl_physics',0),icloud_bl=getattr(cfg,'icloud_bl',0),
             itimestep=wrf_itimestep(phase_elapsed(state),cfg.dt) if active else 1,
-            bl_mynn_version=getattr(cfg,'bl_mynn_version','wrf_461'),temperature=temp if active else None)
+            bl_mynn_version=getattr(cfg,'bl_mynn_version','wrf_461'),temperature=temp if active else None, keep_resolved=resolved_cloud_kept(cfg))
         if cfg.shcu_physics == 5:
             from woof.core.column_cumulus import merge_column_cumulus_clouds
             moist['qc'],moist['qi'],cf=merge_column_cumulus_clouds(
@@ -100,12 +102,21 @@ class FLGRadiation:
         tw = _t8w_columns(cp,temp,columns(atmosphere['z_interface']),
                           cp.asarray(state.fnm,dtype=cp.float32),cp.asarray(state.fnp,dtype=cp.float32))
         julian,xtime,gmt = calendar_scalars(self.start_time,state.elapsed_seconds,generation=getattr(cfg,'solar_generation','wrf_480'))
-        self.radconst_kernel((1,),(1,),(np.float32(julian),_DEGRAD,_DPD,self.solar))
+        generation = getattr(cfg,'solar_generation','wrf_480')
+        year = (self.start_time+timedelta(seconds=float(state.elapsed_seconds))).year
+        day,clock = np.float32(julian),np.float32(xtime)
+        if generation=='almanac':
+            # The kernel's hour angle has no equation of time of its own.
+            from woof.core.solar import almanac_solcon,almanac_sun,almanac_words
+            day = almanac_words(julian,year)[0]
+            clock = np.float32(clock+np.float32(almanac_sun(julian,year)[1]))
+        self.radconst_kernel((1,),(1,),(day,_DEGRAD,_DPD,self.solar))
+        if generation=='almanac':self.solar[1:].fill(almanac_solcon(julian,year))
         launch = (((ncol+31)//32,),(32,))
         # RAD_FLG has its own solar angle; calc_coszen includes an EOT term
         # absent from this scheme. RADT here is the requested minute value.
         minutes = np.float32(cfg.radt if cfg.radt>0 else cfg.radt_minutes)
-        self.solar_kernel(*launch,(np.int32(ncol),np.float32(xtime),minutes,np.float32(gmt),_DEGRAD,
+        self.solar_kernel(*launch,(np.int32(ncol),clock,minutes,np.float32(gmt),_DEGRAD,
             self.latitude_deg,self.longitude_deg,self.solar,self.inputs['coszen']))
         order = self.column.profile_names+self.column.layer_names+('albedo','emissivity')+self.column.scalar_names
         self.prepare_kernel(*launch,(np.int32(ncol),np.int32(nz),np.int32(int(julian)+1),
@@ -123,9 +134,14 @@ class FLGRadiation:
         diagnostic = {name:self.surface[index].reshape(ny,nx) for name,index in
                       zip(self.diagnostics,(4,5,6,7,8,9,10,11,12,13,14))}
         self.update_count += 1
-        from woof.core.wrf_radiation_clock import wrf_radiation_coszen
-        driver_coszen = wrf_radiation_coszen(self.start_time,state.elapsed_seconds,minutes,
-                                            self.latitude_deg,self.longitude_deg).reshape(ny,nx)
+        if generation=='wrf_461':
+            from woof.core.wrf_radiation_clock import wrf_radiation_coszen
+            driver_coszen = wrf_radiation_coszen(self.start_time,state.elapsed_seconds,minutes,
+                                                self.latitude_deg,self.longitude_deg).reshape(ny,nx)
+        else:
+            from woof.core.solar import solar_geometry_device
+            driver_coszen = solar_geometry_device(julian,np.float32(xtime+minutes*np.float32(.5)),gmt,
+                self.latitude_deg,self.longitude_deg,generation=generation,year=year)[1].reshape(ny,nx)
         return RadiationResult(rthratenlw=mass(self.heat_lw),rthratensw=mass(self.heat_sw),
             swdown=self.surface[0].reshape(ny,nx),glw=self.surface[1].reshape(ny,nx),
             gsw=self.surface[2].reshape(ny,nx),olr=self.surface[3].reshape(ny,nx),

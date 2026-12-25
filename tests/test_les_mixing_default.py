@@ -45,9 +45,9 @@ cross, because each line of it was nearly crossed once:
   auto semantics live in the experiment loader where "unset" is
   knowable.
 
-The recipe change (``gray_zone_advisory`` naming ``mix_isotropic = 1``)
-stands, and the cost of the remedy is still stated where the remedy is
-offered.
+The advisory names ``--les-below-m``, whose closure carries
+``mix_isotropic = 1``, and the cost of the remedy is still stated where the
+remedy is offered.
 
 CPU only, no card, no data.
 """
@@ -95,27 +95,22 @@ def test_the_recipe_without_a_mixing_length_is_the_defect():
     assert (ratio, advice) == (None, None)
 
 
-def test_the_recommended_subkm_closure_names_the_mixing_length():
+def test_the_recommended_subkm_closure_carries_the_mixing_length():
     """The product's own recipe must be a configuration that holds.
 
-    ``gray_zone_advisory`` is the only place the product tells a user how
-    to configure turbulence below a kilometre.  It recommended km_opt 3
-    or 2 with the PBL off and said nothing about ``mix_isotropic``, whose
-    default is the exposed value -- so following the printed advice at
-    250 m produced 0.702.  The recipe now carries the mixing length.
+    The advisory names ``--les-below-m``; what that option writes is the
+    recipe, so the mixing length has to be in the keys it writes.
     """
+    from woof.domain_wizard import LES_CLOSURES
+
     lines = gray_zone_advisory([3.0, 0.75, 0.25], _SHARED_CERTIFIED)
     assert len(lines) == 1, "still one accurate sentence, not a lecture"
-    recipe = lines[0]
-    # The closure it already recommended, unchanged...
-    assert "km_opt = 3" in recipe and "km_opt = 2" in recipe
-    assert "bl_pbl_physics = 0" in recipe
-    # ...and the mixing length that makes it a stable one.
-    assert "mix_isotropic = 1" in recipe
-    # Named as part of the recipe, with the criterion it satisfies, so a
-    # reader knows it is not decoration.
-    assert "mix_upper_bound*(dz_max/dx)^2" in recipe
-    assert str(EXPLICIT_HORIZONTAL_DIFFUSION_LIMIT) in recipe
+    assert "--les-below-m" in lines[0]
+    assert set(LES_CLOSURES) == {"smagorinsky", "tke"}
+    for keys in map(dict, LES_CLOSURES.values()):
+        assert keys["km_opt"] in (2, 3)
+        assert keys["bl_pbl_physics"] == 0
+        assert keys["mix_isotropic"] == 1
 
 
 def test_the_gray_zone_headline_still_leads_with_the_finding():

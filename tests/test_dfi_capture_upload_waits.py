@@ -148,7 +148,8 @@ def test_a_calibration_waits_for_the_iterations_parameters_and_gauges(monkeypatc
     stream = cp.cuda.Stream(non_blocking=True)
     for iteration in range(1, 4):
         ens = SimpleNamespace(M=members, C=columns, N=nodes, reset=lambda: None, noah=None, substeps=1, routing_dt=1.0,
-                              router=SimpleNamespace(arrays={"published": flow}, launch=idle.launch), cfe=idle, runoff=idle,
+                              router=SimpleNamespace(arrays={"published": flow}, launch=idle.launch,
+                                                     seed_segments=lambda stream: None), cfe=idle, runoff=idle,
                               rain=cp.zeros((members, columns)), pet_st=cp.zeros((members, columns)),
                               qinsur=cp.zeros(columns), pet=cp.zeros(columns))
         base = {name: idle for name in ("forcing64", "forcing32", "pet", "noah")}

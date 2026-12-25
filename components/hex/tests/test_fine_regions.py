@@ -132,8 +132,9 @@ def test_the_doors_take_each_region_as_its_own_view_points_and_export_grid(monke
     assert [(e["domain"], e["view"], e["window"]) for e in plan] == [
         (1, "mesh", regions[0]["window"]), (2, "mesh-2", regions[1]["window"])]
     points = products_door.fine_region_points(regions)
-    # Sabah has no city in REGION_CITIES, so its point is its own centre cell; Singapore's is Singapore
-    assert points == [("Core zoom centre", 6.1, 116.9), ("Singapore", 1.35, 103.82)]
+    # each region's own centre cell first, then the listed cities inside it: Sabah has none
+    assert points == [("Core zoom centre", 6.1, 116.9), ("Core zoom 2 centre", 0.48, 103.48),
+                      ("Singapore", 1.35, 103.82)]
     lat, lon, half = products_door.fine_union_centre(regions)
     assert 2.0 < lat < 4.5 and 108.0 < lon < 112.0 and half > 800.0
     assert products_door.view_title("refined-core-2") == "Core zoom 2 {spacing}"

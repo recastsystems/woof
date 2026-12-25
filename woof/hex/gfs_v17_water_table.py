@@ -26,12 +26,18 @@ soil column: an aquifer of 0 to 4999 mm, a water table 2.005 to 27 m deep (at 50
 bottom and the routine changes branch).  The soil moisture is the analysis's, untouched; only the invented aquifer
 moves.  Glacier cells (Noah-MP's glacier branch has no aquifer) keep the cold start's values.
 
-``WOOF_HEX_GFS_V17_WATER_TABLE_BALANCE=1`` turns the balance on (experimental, off by default: on a 120 km globe of
-8 Dec 2026 12Z with gpuwm 3.0.16's land fix the deepest layer gained 0.004 in 6 h against 0.052 without it, and the
-South American afternoon ran 0.06 to 0.19 K warmer at the stations and up to 9.2 K warmer in single Amazon cells).
-Unset, the start keeps the ccpp-physics cold
-start's 2.5 m everywhere, as UFS does and as 0.7.9 did. ``GPUWM_HEX_GFS_V17_UFS_WATER_TABLE=1`` keeps the cold start
-whatever the other switch says.
+The balance is the default. Evergreen broadleaf forest keeps the cold start's 2.5 m where the balance is deeper: its trees
+draw on water below the 2 m of soil the model has, and at the end of the dry season, when the analysis has that soil dry, the
+balance took it from them. 60 km globe of 8 Dec 2026 12Z, 6 h (18Z, afternoon over the Amazon), against the 2.5 m table:
+
+    1-2 m soil water, change in 6 h, land mean    0.053 with 2.5 m    0.004 balance, no forest rule    0.011 as it is now
+    outside that forest                           0.051               0.003                            0.004
+    2 m temperature in the forest                                     +0.27 K                          -0.003 K
+    mean absolute error, 165 South American       2.75 K              2.94 K                           2.82 K
+    and 2,283 stations in daylight in all         1.37 K              1.39 K                           1.38 K
+
+Strict numerics, ``WOOF_HEX_GFS_V17_WATER_TABLE_BALANCE=0`` and ``GPUWM_HEX_GFS_V17_UFS_WATER_TABLE=1`` keep the cold start's
+2.5 m on every land cell, as UFS and 0.7.13 have it.
 """
 from __future__ import annotations
 
@@ -42,25 +48,30 @@ import numpy as np
 
 #: The environment switch that keeps the ccpp-physics cold start's water table (2.5 m, 4900 mm everywhere).
 UFS_SWITCH = "GPUWM_HEX_GFS_V17_UFS_WATER_TABLE"
-#: The environment switch that turns the balance on (experimental, off by default).
+#: The environment switch of the balance: on by default, 0 keeps the cold start's.
 BALANCE_SWITCH = "WOOF_HEX_GFS_V17_WATER_TABLE_BALANCE"
+#: MODIS evergreen broadleaf forest: its roots reach water below the 2 m of soil the model has (see the module's text).
+RAINFOREST = 2
 #: The deepest GFS soil layer's node depth (m): zsoil -1.0 and -2.0.
 NODE_M = 1.5
 #: Noah-MP groundwater constants (module_sf_noahmplsm groundwater, and the cold start's zwt from wa).
 ROUS, CMIC, SMPFZ_FLOOR_MM, AQUIFER_TOP_M = 0.2, 0.80, -120000.0, 25.0 + 2.0
 #: The aquifer's range the start uses (mm): 5000 is the routine's cap, at which the table reaches the soil bottom.
 WA_MIN_MM, WA_MAX_MM = 0.0, 4999.0
+#: The cold start's aquifer (mm): a water table at 2.5 m.
+COLD_WA_MM = 4900.0
 #: Off-land fill of the start's Noah-MP fields.
 MISSING = 9.0e20
 
 
-def _on(name: str) -> bool:
-    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+def _on(name: str, default: str = "") -> bool:
+    return (os.environ.get(name, "").strip().lower() or default) in ("1", "true", "yes", "on")
 
 
 def ufs_water_table() -> bool:
-    """True (the cold start's 2.5 m, the default) unless the balance is asked for and the UFS switch is not set."""
-    return _on(UFS_SWITCH) or not _on(BALANCE_SWITCH)
+    """True (the cold start's 2.5 m) in strict numerics, with the UFS switch, or with the balance switched off."""
+    from .numerics import is_strict
+    return is_strict() or _on(UFS_SWITCH) or not _on(BALANCE_SWITCH, "1")
 
 
 def balanced_water_table(smc4, stype, vtype, table: dict):
@@ -82,6 +93,8 @@ def balanced_water_table(smc4, stype, vtype, table: dict):
     smpfz = np.maximum(SMPFZ_FLOOR_MM, CMIC * (-psisat * 1000.0 * s ** (-bexp)))
     zwt_eq = NODE_M - smpfz / 1000.0
     wa = np.clip((AQUIFER_TOP_M - zwt_eq) * 1000.0 * ROUS, WA_MIN_MM, WA_MAX_MM)
+    # Rainforest keeps the cold start's 2.5 m where the balance is deeper: the trees' own water below 2 m.
+    wa = np.where(vtype == RAINFOREST, np.maximum(wa, COLD_WA_MM), wa)
     zwt = AQUIFER_TOP_M - wa / 1000.0 / ROUS
     return np.where(ok, zwt, np.nan), np.where(ok, wa, np.nan), ok
 
@@ -119,10 +132,9 @@ def balance_start(start: Path, table_path: Path) -> dict:
 
 def first_line(entry: dict) -> str:
     if entry.get("rule") == "ufs-cold-start":
-        return (f"gfs_v17 start: water table 2.5 m on every land cell, the ccpp-physics cold start ({BALANCE_SWITCH}=1 "
-                "balances it with the 1-2 m soil layer, experimental)")
+        return "gfs_v17 start: water table 2.5 m on every land cell, the ccpp-physics cold start"
     z = entry["zwt_m"]
     return (f"gfs_v17 start: water table in balance with the 1-2 m soil layer on {entry['cells_set']} of "
             f"{entry['land_cells']} land cells (mean {z['mean']:.2f} m, 10-90% {z['p10']:.2f}-{z['p90']:.2f} m; "
             f"the cold start's 2.5 m everywhere wetted or drained that layer from the first step; "
-            f"{BALANCE_SWITCH}=1, experimental)")
+            f"{BALANCE_SWITCH}=0 keeps that)")

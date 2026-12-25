@@ -48,7 +48,10 @@ def test_tiled_launch_uses_full_fields_and_one_bounded_workspace(monkeypatch, ti
 
 @pytest.mark.gpu
 @pytest.mark.parametrize('mode', ['fast', 'strict'])
-def test_aerosol_workspace_bitwise_gpu(mode):
+def test_aerosol_workspace_gpu(mode):
+    cp = pytest.importorskip('cupy')
+    if not cp.cuda.is_available():
+        pytest.skip('needs a card')
     script = Path(__file__).resolve().parents[1] / 'tools/echo_oracles/aerosol_workspace.py'
     env = dict(os.environ, WOOF_HEX_NUMERICS=mode, GPUWM_NUMERICS=mode)
     subprocess.run([sys.executable, str(script)], env=env, check=True)

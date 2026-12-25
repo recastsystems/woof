@@ -1087,6 +1087,8 @@
   "PRECIPFR": "has no GRIB2 parameter in the WMO or NCEP tables with the same meaning and units",
   "TSNAV": "has no GRIB2 parameter in the WMO or NCEP tables with the same meaning and units",
   "RAINSH": "shallow-cumulus precipitation has no GRIB2 parameter",
+  "I_RAINC": "counted in RAINC's message, which holds the rain that fell: amount + I_RAINC x BUCKET_MM",
+  "I_RAINNC": "counted in RAINNC's message, which holds the rain that fell: amount + I_RAINNC x BUCKET_MM",
   "SR": "a fraction (0-1), and GRIB2's frozen precipitation parameter is a percentage; values are never converted",
   "SNEQVO": "has no GRIB2 parameter in the WMO or NCEP tables with the same meaning and units",
   "QSNOWXY": "has no GRIB2 parameter in the WMO or NCEP tables with the same meaning and units",

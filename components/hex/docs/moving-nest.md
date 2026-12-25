@@ -4,7 +4,9 @@
 global mesh (for example 48 km) on a moving storm. It is something MPAS-Atmosphere does not have.
 The dycore is the MPAS-exact port. The physics is whatever the case selects through the forecast
 door: ArWen physics (the 48 h runs used it, with New Tiedtke convection) or an MPAS-A v8.4.2 suite
-(see [MPAS physics on a moving region](#mpas-physics-on-a-moving-region)).
+(see [MPAS physics on a moving region](#mpas-physics-on-a-moving-region)). In this release
+`convection_permitting`, `mesoscale_reference`, `hrrrv5`, `gfs_v17`, `rrfs_v2_dev`, `rrfs_v2_tempo_candidate` and ArWen physics
+(`arwen_mpas_column`) have been run through two or more moves.
 
 How a run works:
 
@@ -47,7 +49,29 @@ the fixed arm over the next ten minutes. It passes when every balanced move is a
 conserves dry, theta and tracer mass to 1e-9. The receipt is `moving-check/moving-check.json`.
 The cause and the fix are in [moving-jolt-report.md](moving-jolt-report.md).
 
-## Run a case
+## Follow a storm in one command
+
+```bash
+woof hex moving follow --storm 2024279N21265 --cycle 2024-10-09T12 --hours 48 --out milton/
+woof hex moving follow --point 35.5,-63.0 --target low --cycle 2026-12-20T12 --hours 24 --out low/
+```
+
+`follow` writes the case (`milton/case.json`), stages its start and the storm's IBTrACS best track
+(`milton/case/`), prepares the start member, runs the moving region (`milton/run/`) and writes the
+track, the intensity table and the maps (`milton/run/moving-products/`). `--storm` alone fetches
+IBTrACS (`--ibtracs-subset`, default the last three years); `--tracks`, `--best-track`, `--point`,
+`--segment` or `--path` name the start as `moving case` takes them. `--fine-km`, `--background-km`,
+`--fine-radius-km`, `--source`, `--physics-arg`, `--geog`, `--device`, `--cards` and the forecast's own
+flags pass to their step; `--run-arg=WORD` passes any other `moving run` option. Each step is the
+command below with its defaults, and the same `follow` command continues a run that stopped. The physics flags
+(`--physics-suite`, `--physics KEY=VALUE`, `--convection` and the others that start with `--physics`) go into the case
+file, so the start, every member and every segment are made for the same suite.
+
+Memory: a default `follow` (290,562 cells, 55 levels) needs a card of more than 32 GB. On a 32 GB card it puts what does not
+fit into the computer's main memory, and with the kernels it compiled in that first run it reached 90 GB of main memory and
+was ended by the system before its first hour (24 December 2026). On such a card take a smaller region (`--fine-radius-km`).
+
+## Run a case step by step
 
 A case is one JSON file. It is the only place a storm, a date or a position appears. It holds:
 
@@ -116,14 +140,37 @@ physics namelist, as in a plain MPAS forecast) moves on that suite's own route
   on the WOOF-ArWen route. The suite's state goes with it: every physics field MPAS writes to its restart
   stream, plus the time-dependent surface diagnostics. The list is read from MPAS's own Registry,
   not kept by hand. So convection, boundary-layer, land and radiation memory continue across a move.
-- **How it is mapped.** Fields on model levels are mapped in physical height. Land, soil and sea-ice
+- **How it is mapped.** Fields on model levels are mapped in physical height. Near the ground they follow the ground:
+  temperature, vapour, wind and the rates are carried along the layers at the surface and at their own height from
+  250 m up, with a smooth step between, so the cold layer of a clear night stays on the hills. Pressure keeps
+  its own height all the way down, and the density follows from the two. Both suite routes and the start of a region from a parent use this map. Land, soil and sea-ice
   state is taken whole from one donor column with the same surface role (land or water, ice, soil
-  and vegetation class), so a column never mixes land and sea values. Wind tendencies are mapped
-  as vectors.
+  and vegetation class), so a column never mixes land and sea values. Only dry land's skin temperature is an
+  area mean, over the old cells of its kind: bare, under snow, or glacier. Land or sea ice with
+  nothing of its kind under it takes soil, snow and ice from the new member's own start. Wind tendencies are mapped
+  as vectors. The run's rain, snow and radiation so far are area means, and so are the rain and snow of the open
+  output period (`prec_acc_c`, `prec_acc_nc`, `snow_acc_nc` of the RRFS suites), so a move keeps the water of
+  the run. Open water stands on the new member's own sea surface temperature and keeps its donor's
+  departure from it (a warm or cooled layer); an ocean that evolves carries its own columns.
+- **Maps over a move.** A window of rain or snow that holds a move adds up what fell on each mesh, and
+  storm tracks and the strongest wind keep the hour that ended at the move (`woof.hex.moving_totals`).
 - **After a move** the next member starts as an MPAS restart at the move time, so its physics
   initialises as MPAS restarts it, not as a cold start.
-- **Not built:** zone carry (corridor cases) with an MPAS suite is refused by name; run such a case
-  without a corridor.
+- **Corridor cases** (and static zones, and `moving run --zone-carry`) keep their members' geometry
+  on an MPAS suite route, the default physics of a 3 km region included, and each move takes the
+  whole-domain overlap remap, which carries the physics state; the run prints which. The exact zone
+  carry outside the changed band carries no MPAS physics state, so it runs on the WOOF-ArWen route only.
+- **Corridor cases on the geometry 2 generator.** Add `"generator": {"geometry": 2}` to the case's
+  mesh block. The frame and template are generated with `--geometry 2 --rings keep`, so every ring
+  of the block, the fixed ones included, is laid as asked and the spacing grows from each ring's
+  line by the generator's ramp. Each member keeps the frame outside the seam, takes the template's
+  region rotated onto its centre, and relaxes the seam against the same ramp field. The seam starts
+  one fixed-ring cell past the radius where the ramp from the moving rings reaches the fixed ring's
+  spacing all round the centre. On the packaged `tc-wp-2025110300` corridor (3 km core, 12 and 24 km
+  fixed rings, 48 km background), that radius is 786 km; geometry 1's rings give 720 km. The start
+  member and members 150 and 450 km along its first heading came out at about 470,350 cells, each
+  with 98 per cent of its cells within 5 per cent of the size the field asks, 50 to 59
+  obtuse triangles, all in the seam, and a smallest dvEdge/dcEdge of 0.041.
 
 Measured on one card (2025-11-08 12Z western Pacific storm, 240/60 km family, 55 levels,
 convection_permitting with every scheme on the GPU, 2 h, one 357 km move at 1 h):
@@ -159,13 +206,13 @@ convection_permitting with every scheme on the GPU, 2 h, one 357 km move at 1 h)
 | Knob | Default | What it selects |
 |---|---|---|
 | `WOOF_HEX_MOVING_BALANCE` | `1` | `0` takes the previous thermodynamic remap path (the measured jolt) for comparison |
-| `WOOF_HEX_MOVING_BUDGET_GPU` | `0` | experimental: `1` takes the balance's column budget dot products on the card; a different summation order, so not word-identical to the default |
+| `WOOF_HEX_MOVING_BUDGET_GPU` | on (with the fast default; off under `--numerics strict`) | the balance's column budget dot products and diagnostics on the card, with no host copies between Newton iterations; a different summation order, so the balanced columns differ from the host sums in their last binary64 bits. `0` takes the host sums, as strict numerics always does |
 | `case --static-zones FILE` | none | experimental: fixed areas drawn by the user (a JSON list of mesh-ask zones, or a mesh-ask row; geometry 2 only) held in every member while the fine region follows. Every member spec carries them unchanged and marks the regions about the centre `"moving": true`, which the move rotates about. The start member is generated and every later member is built in the frozen far field, so a static zone the changed band does not reach keeps its cells byte for byte; on an MPAS suite route the moves take the whole-domain overlap remap (the zone carry transfers no MPAS physics state). `moving plan --case C [--at LAT,LON]` prints a member's plan-only count |
 | `run --zone-carry` | off | frozen-far-field members built from the current member, with an exact carry outside the changed zone |
 | `run --whole-domain-remap` | off | use the physical-height all-domain transfer on corridor or frozen-far-field geometry too; useful for qualifying its constrained balance correction on historical corridor cases. The controller records the route and refuses a resume with a different route. |
 | `run --prelaunch` | on | start the next member's forecast before the move so its host preparation is hidden |
 | `run --hold-for-member-seconds` | 1800 | rendezvous at every tracking frame; wait up to this many seconds for a decided member. A missing controller reply stops the run. `0` selects asynchronous decisions, which can land one check late. |
-| `run --check-minutes` | case policy, else 60 | history and tracker interval in minutes |
+| `run --check-minutes` | case policy, else 60 | history and tracker interval in minutes. On a path given ahead that is too fast for it, the run takes the longest whole part of it (1/2, 1/3, ...) that holds the storm and says so; where none does, it stops before the forecast starts |
 
 ## What is measured, and what is not
 
@@ -217,11 +264,13 @@ same-mesh resume with no controller still runs there (tests/test_moving_inactive
 - The steep-terrain remap fix on two cards: measured on one card. The remap is the same host code for
   any card count, and before the fix one and two cards agreed to four digits.
 - Several cards for a zone-carry (corridor) move: built on the same hooks, not yet run.
-- Zone carry (a corridor case, or `moving run --zone-carry`) with an MPAS suite: not built. The
-  frozen-far-field transfer carries no physics state, so such a case is refused by name; its moves
-  take the overlap remap when run without a corridor.
-- The RRFS suite takes the same route as the MPAS-A v8.4.2 suites but has not been run on a moving
-  case.
+- The exact zone carry (a corridor case, or `moving run --zone-carry`) with an MPAS suite: not built.
+  The frozen-far-field transfer carries no physics state, so on that route those moves take the
+  whole-domain overlap remap instead.
+- A whole run of a corridor case on the geometry 2 generator: its members are built (below), not yet
+  run.
+- Most suites on a moving region at 3 km: `hrrrv5` ran at 3 km, 290,562 cells, for 3 h and three moves; the others
+  (above, and `tempo_edmf`: one move, 22 Dec 2026) ran a 60 km region in a 240 km globe.
 - The 16:1 spacing contrast inside the reduced check.
 
 The former absolute `--min-dc-edge-m` admission cutoff is retired. It came
@@ -234,10 +283,12 @@ mesh/timestep combination or retire the generator and numerical-failure checks.
 Runtime anticipation extrapolates the last two valid model fixes, with the existing
 motion speed limit; a single initial position does not launch a case-motion guess.
 At each check, a revised target with no member within `min_move_km` starts a
-preparation. At most two preparations run concurrently (`--max-preparing 1`
-allows one). When both slots are busy, a next-move request replaces only the
-furthest preparation, retaining the nearer work; speculative later moves never
-evict work. Nearby in-flight targets are reused so small changes of snapped
+preparation. Preparations run concurrently up to `--max-preparing N` (any
+positive number); by default one for each 12 free cores, as many as the
+available memory holds, and two wherever it holds two. The run's state file
+records the number it took and why (`preparation_slots`). When every slot is busy, a
+next-move request replaces only the furthest preparation, retaining the nearer
+work; speculative later moves never evict work. Nearby in-flight targets are reused so small changes of snapped
 centre do not restart preparation every check. The actual
 current member remains the origin until a move executes. When a move is due, the
 nearest ready member containing the current fix within `interior_radius_km -

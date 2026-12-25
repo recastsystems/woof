@@ -1,7 +1,7 @@
 """Recapture a per-card GPU pin for THIS card, with its readings.
 
 The pins ``tests/_card_pins.py`` registers besides the phase-2 step capture
-(which ``tools/recapture_phase2_pin.py`` owns):
+(which ``tools/recapture_phase2_pin.py`` owns, with the one of the open top):
 
     coriolis_map_sina0_pin         one launch_coriolis_curvature call on the
                                    seed-1974 inputs of tests/test_coriolis_map.py
@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -153,6 +154,9 @@ def main() -> int:
     parser.add_argument("--new-card", metavar="FILE", type=str,
                         help="this card has no PINS row: with --write, create tests/data/FILE")
     args = parser.parse_args()
+    # As the tests that read these files run (tests/conftest.py): a plain process is in fast numerics.
+    if not os.environ.get("GPUWM_NUMERICS", "").strip():
+        os.environ["GPUWM_NUMERICS"] = "strict"
     import _card_pins
     card = _card()
     name, pin = card["card"], args.pin
@@ -200,7 +204,7 @@ def main() -> int:
         args.readings.parent.mkdir(parents=True, exist_ok=True)
         args.readings.write_text(json.dumps(
             {"pin": pin, "file": str((target or old_path).relative_to(ROOT)),
-             "against": str(old_path.relative_to(ROOT)), **card,
+             "against": str(old_path.relative_to(ROOT)), "numerics": os.environ["GPUWM_NUMERICS"], **card,
              "entries": report, "moved": len(moved), "total": len(report)},
             indent=2) + "\n", encoding="utf-8")
     if args.write:

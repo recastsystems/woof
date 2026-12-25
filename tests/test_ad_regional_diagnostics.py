@@ -81,7 +81,7 @@ def test_accumulated_precipitation_is_guarded():
     rec = HostRecorder()
     kernel = SimpleNamespace(name="native_precipitation_buckets",
                              module_key="woof.core.kernels:output_diagnostics")
-    args = tuple(np.zeros(3, np.float32) for _ in range(13))
+    args = tuple(np.zeros(3, np.float32) for _ in range(14))
     for phase in ("before", "after"):
         rec(phase, kernel, (), {"args": args})
     assert rec.written == set(map(id, args[5:9]))

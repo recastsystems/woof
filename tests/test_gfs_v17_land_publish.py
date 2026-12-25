@@ -130,3 +130,37 @@ def test_zero_hour_frame_takes_the_start_sea_ice(tmp_path):
     f["xice"] = np.array([0.0, 0.0, 1.0, 1.0, 0.0, 1.0], np.float32)
     mcs._seed_gfs_surface_from_start(str(path), f, NCOL)
     np.testing.assert_allclose(f["xice"], fice.astype(np.float32))
+
+
+def test_snow_cover_leaf_area_canopy_water_and_ground_heat_flux_reach_the_frame():
+    """The history had none of the four: the driver's arrays kept their launch fill (leaf area 2, the rest 0)."""
+    pool = {
+        "sea_land_ice_mask": MASK.copy(),
+        "surface_snow_area_fraction": np.array([.9, .2, .7, .7, 0., .7]),
+        "surface_snow_area_fraction_over_ice": np.full(NCOL, .8),
+        "leaf_area_index": np.array([.5, 4., 9.99e20, 9.99e20, 1., 9.99e20]),
+        "canopy_water_amount": np.array([.1, .2, 5., 5., .3, 5.]),
+        "upward_heat_flux_in_soil": np.array([30., -80., 7., 7., 0., 7.]),
+    }
+    f = _fields() | {"snowc": np.zeros((1, NCOL), np.float32), "lai": np.full((1, NCOL), 2.0, np.float32),
+                     "canwat": np.zeros((1, NCOL), np.float32), "grdflx": np.zeros((1, NCOL), np.float32)}
+    mcs._publish_gfs_surface(pool, f, NCOL)
+    np.testing.assert_allclose(f["snowc"][0], [.9, .2, 0., .8, 0., 0.], rtol=1e-6)
+    np.testing.assert_allclose(f["lai"][0], [.5, 4., 0., 0., 1., 0.], rtol=1e-6)
+    np.testing.assert_allclose(f["canwat"][0], [.1, .2, 0., 0., .3, 0.], rtol=1e-6)
+    np.testing.assert_allclose(f["grdflx"][0], [-30., 80., 0., 0., 0., 0.], rtol=1e-6)   # positive into the soil
+    # an engine field the pool has nothing for keeps the driver's own
+    mcs._publish_gfs_surface({"sea_land_ice_mask": MASK.copy()}, f, NCOL)
+    np.testing.assert_allclose(f["lai"][0], [.5, 4., 0., 0., 1., 0.], rtol=1e-6)
+
+
+def test_the_runoff_totals_reach_the_history_apart():
+    """The suite accumulates surface runoff and the sum of both; no output had either (hex 0.7.14)."""
+    pool = {"sea_land_ice_mask": MASK.copy(), "surface_runoff": np.linspace(0.0, 5.0, NCOL),
+            "total_runoff": np.linspace(0.0, 5.0, NCOL) + 0.25}
+    f = {name: np.zeros((1, NCOL), np.float32) for name in ("sfcrunoff", "udrunoff")}
+    mcs._publish_gfs_surface(pool, f, NCOL)
+    land = MASK == 1
+    np.testing.assert_allclose(f["sfcrunoff"][0, land], pool["surface_runoff"][land], rtol=1e-6)
+    np.testing.assert_allclose(f["udrunoff"][0, land], 0.25, rtol=1e-6)
+    assert not f["sfcrunoff"][0, ~land].any() and not f["udrunoff"][0, ~land].any()

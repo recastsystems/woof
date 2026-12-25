@@ -37,9 +37,10 @@ from functools import lru_cache
 from fractions import Fraction
 from typing import Mapping
 
-import cupy as cp
 import numpy as np
 
+from woof.correct_mode import (CUMULUS_DRY_MASS_POWER, CUMULUS_HOLD_SCHEMES,
+                                CUMULUS_VAPOUR_DRY_MASS_POWER, SAS_CUMULUS_SCHEMES)
 from woof.wrf_exact import ENABLED as WRF_EXACT
 
 from woof.core.mp_column_schemes import (SIX_MASS_TABLE_SCHEMES,
@@ -53,15 +54,15 @@ from woof.config import (BOULAC_PBL_SCHEME, ETA_LAYER_TKE_FIELDS, consumes_advec
 
                           NOAHMP_OPTION_VALUES,
                           NOAHMP_OPTIONS_WITHOUT_CONSUMER,
-                          RUC_OPTION_IDENTITY,
                           MRF_PBL_SCHEME, KEPS_PBL_SCHEME, SASE_PBL_SCHEME, UW_PBL_SCHEME, RunConfig,
                           mynn_mixed_number_species,
                           mynn_mixscalars_active,
                           mynn_mixscalars_driver_value,
                           radiation_enabled, radiation_scheme_ids,
                           soil_layer_count)
-from woof.core import constants as c
+from woof.core import constants as c, joined_planes
 from woof.core.column_cumulus import column_kernel_spec
+from woof.core.domain_step import domain_itimestep
 from woof.io.history_layout import _OUTPUT_FIELDS, _SASE_FLUX_DIAG_OUTPUT
 # Configuration-only predicates and name tables live in the
 # runtime-free inventory module so the VRAM estimator (and every
@@ -92,7 +93,7 @@ from woof.core.physics_inventory import (
     radiation_boundary_flux_names,
     _HMIX_K_DIAG_NAMES,
     hmix_k_diag_names,
-    inactive_les_tendency_components,
+    inactive_les_tendency_components, held_zero_cumulus_components,
     microphysics_scratch_slots,
     physics_driver_required,
     physics_enabled,
@@ -100,7 +101,7 @@ from woof.core.physics_inventory import (
     physics_reuses_pbl_composition,
 )
 from woof.core import (cumulus_clock, health_ledger, noah_forcing,
-                        noah_sfcdiags, surface_humidity, tendency_coupling)
+                        noah_sfcdiags, pbl_budget, surface_humidity, tendency_coupling)
 from woof.core.noah import (_F2D as NOAH_FIELDS_2D,
                              _F3D as NOAH_FIELDS_3D,
                              launch_noah, load_tables, noah_chklowq_myj,
@@ -171,8 +172,10 @@ from woof.core.radiation_carriers import (
     CARRIER_SOURCE_RADIATION_SCHEME,
     CARRIER_SOURCE_UNWRITTEN,
     SURFACE_RADIATION_POLICY_REQUIRED,
-    CarrierContract, CarrierContractError, consumer_carriers)
-from woof.core.state import DTYPE, DomainState
+    CarrierContract, CarrierContractError, adaptive_step, consumer_carriers)
+# CuPy, or None on a machine without it (woof.core.state): planning a physics selection imports this module and
+# touches no card, so CuPy is needed only where the card is used.
+from woof.core.state import DTYPE, DomainState, cp
 # NumPy-only authority module: the SASE closure constants are single-
 # sourced from it exactly as woof.core.sase does (no CPU-import cost).
 from woof.verify.sase_ref import (C_K as SASE_C_K,
@@ -471,6 +474,23 @@ def _sr_roundoff_envelope(
     if mp_physics in _SR_HAIL_EXPRESSION_FAMILY:
         return _wsm7_sr_roundoff_limit(dt)
     return np.float32(1.0), 0, 0
+
+
+#: The snow ratio's upper bound under default numerics.
+#: THE BREAKAGE IT PREVENTS (3.0.15 under woof hex, 15 km at 127 levels on 16 cards): TEMPO keeps the exact 1.0 above,
+#: and its frozen fraction is a quotient of two sums taken in different orders, so an all-frozen column can round a few
+#: ULPs over one. The range check then ended the forecast at 11,160 s, on a value that names no failure of the state.
+#: Under default numerics the check is a bug detector, not a proof of rounding order: anything within a thousandth of one
+#: is one. Strict numerics keeps each scheme's proved envelope. Negative and non-finite values stop both.
+_SR_DEFAULT_UPPER = np.float32(1.001)
+
+
+def _sr_upper(envelope: np.float32) -> np.float32:
+    """The bound the validator holds SR to: the scheme's envelope, or :data:`_SR_DEFAULT_UPPER` under default numerics."""
+    from woof.core.regional_speed import strict_requested
+    if strict_requested():
+        return envelope
+    return max(np.float32(envelope), _SR_DEFAULT_UPPER)
 
 
 
@@ -929,9 +949,13 @@ def _validate_native_microphysics(
             raise FloatingPointError(
                 f"microphysics {labels[name]} contains a non-finite "
                 f"value{note}")
+        # Read only on the way out: the field as it is at this drain, which a later step may have rewritten.
+        low, high = float(cp.min(sr).item()), float(cp.max(sr).item())
+        flat = int((cp.argmin(sr) if low < 0.0 else cp.argmax(sr)).item())
+        index = tuple(int(at) for at in np.unravel_index(flat, sr.shape))
         raise ValueError(
             "microphysics SR is outside its validated range "
-            f"[0, {float(sr_upper):.9g}]{note}")
+            f"[0, {float(sr_upper):.9g}]: now min={low:.9g}, max={high:.9g}, index={index}{note}")
 
     flags = validate_surface_diagnostics(
         values, active, sr_upper, status,
@@ -1255,6 +1279,32 @@ def validate_ysu_tendencies(
     for name, value in ysu.items():
         if not bool(cp.isfinite(value).all()):
             _refuse(name)
+
+
+class _RadiationIceState:
+    """The state with ``qi`` the sum of the ice classes; every other name reads and writes the state itself."""
+
+    _own = ("_state", "qi", "qi2", "qi3", "_registered_mass_slots")
+
+    def __init__(self, state, total) -> None:
+        for name, value in zip(self._own, (state, total, None, None, ())):
+            object.__setattr__(self, name, value)
+
+    def __getattr__(self, name):
+        return getattr(object.__getattribute__(self, "_state"), name)
+
+    def __setattr__(self, name, value) -> None:
+        setattr(self._state, name, value)
+
+
+def radiation_total_ice(atmosphere, state):
+    """WRF module_radiation_driver.F:1284-1304: for radiation alone, whichever scheme runs, ``qi`` is the sum of a
+    scheme's ice classes (P3 with two, Jensen ISHMAEL with three). A one-class state is returned as it came."""
+    if getattr(state, "qi2", None) is None:
+        return atmosphere, state
+    from woof.core.physics_inventory import registered_ice_mass_for_radiation
+    total = registered_ice_mass_for_radiation(state)
+    return dict(atmosphere, qi=total), _RadiationIceState(state, total)
 
 
 @_ad_seam('physics._radiation_theta_total')
@@ -2128,9 +2178,10 @@ def _prepare_atmosphere(state: DomainState) -> dict[str, cp.ndarray]:
     # Morrison states carry prognostic cloud ice; the PBL/radiation seams
     # must see it (the qi=0 feed was the audit's "YSU qi seam" finding).
     if getattr(state, "qi", None) is not None:
+        # The first class alone: WRF's PBL and cumulus read moist(P_QI)
+        # (first_rk_step_part1.F:1073,1257); radiation_total_ice adds the
+        # other classes for radiation only.
         qi = state.qi
-        if getattr(state, "qi2", None) is not None:
-            qi = qi + state.qi2
     else:
         qi = state.scratch((nz, ny, nx), "physics_qi")
         qi[...] = 0.0
@@ -2689,8 +2740,7 @@ class PhysicsDriver:
             state, shared_zero_components=("ru", "rv", "rqv", "rqc"))
         self.cumulus_tendencies = PhysicsTendencies.zeros(
             state, optional_components=cumulus_components,
-            shared_zero_components=(("ru", "rv") if cfg.cu_physics == 1
-                                    else inactive_components))
+            shared_zero_components=held_zero_cumulus_components(cfg))
         self.shallow_tendencies = None
         # Rebuilt per-driver CUDA scratch; retained CAM state lives in fields.
         self._cam_workspace = None
@@ -3106,6 +3156,7 @@ class PhysicsDriver:
              self._wsm6_minor_loops) = _sr_roundoff_envelope(
                 self.mp_physics, dt)
         shape = self.state.mup.shape
+        sr_upper = _sr_upper(self._sr_roundoff_upper)
 
         slots = dict(microphysics_scratch_slots(self.mp_physics))
         labels = _MICROPHYSICS_DIAGNOSTIC_LABELS
@@ -3124,7 +3175,7 @@ class PhysicsDriver:
                 validated = {
                     name: getattr(result, name) for name in slots}
                 invalid, below, above = _validate_native_microphysics(
-                    result, slots, self._sr_roundoff_upper,
+                    result, slots, sr_upper,
                     self.state.scratch(
                         (1,), "physics_validation_status").view(cp.uint32),
                     labels, native_signed_sr_ratio=self.mp_physics == 11)
@@ -3163,7 +3214,7 @@ class PhysicsDriver:
                 if not native:
                     below = bool(cp.any(sr < DTYPE(0.0)))
                     above = bool(
-                        cp.any(sr > DTYPE(self._sr_roundoff_upper)))
+                        cp.any(sr > DTYPE(sr_upper)))
                 if below or above:
                     sr_min = float(cp.min(sr).item())
                     sr_max = float(cp.max(sr).item())
@@ -3174,7 +3225,7 @@ class PhysicsDriver:
                     raise ValueError(
                         "microphysics SR is outside its validated range: "
                         f"min={sr_min:.9g}, max={sr_max:.9g}, index={index}, "
-                        f"allowed=[0, {float(self._sr_roundoff_upper):.9g}], "
+                        f"allowed=[0, {float(sr_upper):.9g}], "
                         f"roundoff_ulps={self._sr_roundoff_max_ulps}, "
                         f"shape={sr.shape}, accepted_updates="
                         f"{self.microphysics_updates}")
@@ -3263,6 +3314,11 @@ class PhysicsDriver:
                 name, source=source, model_time=now,
                 value=float(array.reshape(-1)[0]))
 
+    def _with_cumulus_clouds(self, atmosphere):
+        """The atmosphere radiation sees with the clouds its convection scheme carries itself (MSKF), if it does."""
+        feedback = getattr(self.cumulus_callable, "radiation_feedback", None)
+        return atmosphere if feedback is None else dict(atmosphere, cumulus_feedback=feedback)
+
     @_ad_seam('physics.PhysicsDriver._run_radiation')
     def _run_radiation(self, atmosphere: Mapping[str, cp.ndarray],
                        state: DomainState, cfg: RunConfig) -> None:
@@ -3272,12 +3328,15 @@ class PhysicsDriver:
             # (woof.core.tempo.gfs_radiation_radii); the profile is opt-in, nothing else reaches this line.
             from woof.core.tempo import gfs_radiation_radii
             gfs_radiation_radii(state, cfg, self.fields)
+        elif not getattr(self, "call_counts", {}).get("radiation", 0):
+            # No microphysics has sized the start's cloud yet (woof.core.start_sizes, WOOF_START_SIZES).
+            from woof.core.start_sizes import fill as size_the_start
+            size_the_start(state, cfg, atmosphere)
         radiation_fields = self.fields
         cloud_view = None
+        atmosphere, state = radiation_total_ice(atmosphere, state)
         radiation_state = state
-        feedback = getattr(self.cumulus_callable, "radiation_feedback", None)
-        if feedback is not None:
-            atmosphere = dict(atmosphere, cumulus_feedback=feedback)
+        atmosphere = self._with_cumulus_clouds(atmosphere)
         if int(cfg.icloud) == 3 or cfg.cu_rad_feedback:
             from woof.core.cloud_fraction import prepare_radiation_clouds
             cloud_view = prepare_radiation_clouds(
@@ -3320,11 +3379,15 @@ class PhysicsDriver:
 
                 def host(value):
                     return cp.asnumpy(value) if isinstance(value, cp.ndarray) else value
-                if getattr(cfg, 'solar_generation', 'wrf_480') == 'wrf_480':
+                if getattr(cfg, 'solar_generation', 'wrf_480') != 'wrf_461':
                     from woof.core.solar import solar_geometry_device
+                    from datetime import timedelta
                     _ds, cosine, _ha = solar_geometry_device(
                         julian, xtime + minutes * np.float32(0.5), gmt,
-                        geometry.latitude_deg, geometry.longitude_deg)
+                        geometry.latitude_deg, geometry.longitude_deg,
+                        generation=getattr(cfg, 'solar_generation', 'wrf_480'),
+                        year=(geometry.start_time + timedelta(
+                            seconds=float(state.elapsed_seconds))).year)
                 else:
                     declin, _ = radconst(julian)
                     cosine = calc_coszen(
@@ -3358,8 +3421,8 @@ class PhysicsDriver:
             # the slope stage and the land read the moved shadow.
             result = self.cloud_shadow3d.after_radiation(
                 result, atmosphere=atmosphere, fields=radiation_fields,
-                state=state, cfg=cfg, itimestep=int(np.floor(
-                    float(state.elapsed_seconds) / cfg.dt + 0.5)) + 1)
+                state=state, cfg=cfg,
+                itimestep=domain_itimestep(state, cfg.dt))
         nz, ny, nx = state.p.shape
         shape = (nz, ny, nx)
         self.rthratenlw = _checked_array(
@@ -3425,7 +3488,7 @@ class PhysicsDriver:
             # An elementwise masked store: boolean-mask assignment counts the
             # mask on the host (a D2H read every radiation step, refused
             # inside a graph capture).
-            cp.copyto(self.fields["swddni"], 0.0, where=cosine <= 0.0)
+            cp.copyto(self.fields["swddni"], DTYPE(0.0), where=cosine <= DTYPE(0.0))
             # FLG has a private solar angle distinct from the driver's
             # COSZEN. Preserve the DNI it actually computed with that angle.
             if (radiation_scheme_ids(cfg)[0] == 7 and result.flux_diagnostics
@@ -3506,7 +3569,7 @@ class PhysicsDriver:
                 continue
             self.carriers.declare(
                 name, source=CARRIER_SOURCE_RADIATION_SCHEME,
-                model_time=now)
+                model_time=now, step_seconds=adaptive_step(cfg))
         # CARRIER PROVENANCE, ledger half.  Stamped only when a ledger is
         # attached; the contract above is unconditional.
         if self.surface_moisture_ledger is not None:
@@ -3632,6 +3695,29 @@ class PhysicsDriver:
                 result.rqrcuten, shape, "cumulus rqrcuten"))
             rqs = (None if result.rqscuten is None else _checked_array(
                 result.rqscuten, shape, "cumulus rqscuten"))
+        if (getattr(cfg, "cumulus_dry_mass_coupling", False)
+                and cfg.cu_physics in CUMULUS_DRY_MASS_POWER):
+            # WB4: with the factor the column loses what it rains, on the
+            # dry mass its mixing ratios are carried on.
+            frame = atmosphere["qv"] + DTYPE(1.0)
+            if CUMULUS_DRY_MASS_POWER[cfg.cu_physics] < 0:
+                frame = DTYPE(1.0) / frame
+            rqv, rqc, rqi, rqr, rqs = (
+                None if rate is None else rate * frame
+                for rate in (rqv, rqc, rqi, rqr, rqs))
+        elif (getattr(cfg, "cumulus_dry_mass_coupling", False)
+                and cfg.cu_physics in CUMULUS_VAPOUR_DRY_MASS_POWER):
+            # WB4, Zhang-McFarlane: its cloud water carries the factor
+            # already, its vapour carries it twice.
+            rqv = rqv / (atmosphere["qv"] + DTYPE(1.0))
+        ru, rv = result.rucuten, result.rvcuten
+        if getattr(cfg, "cumulus_dry_mass_coupling", False) and cfg.cu_physics in SAS_CUMULUS_SCHEMES:
+            # WB4, the Arakawa-Schubert schemes: a layer mass of their own.
+            from woof.core.sas_budget import (LAYER_GAS_CONSTANT, SPECIFIC_HUMIDITY_SCHEMES, to_model_layers)
+            rtheta, rqv, rqc, rqi, ru, rv = to_model_layers(
+                atmosphere, gas_constant=LAYER_GAS_CONSTANT[cfg.cu_physics], rtheta=rtheta, rqv=rqv, rqc=rqc, rqi=rqi, ru=ru, rv=rv,
+                change_of_ratio_over=(float(_model_clock_dt(cfg)) * max(1, int(self.stepcu))
+                                      if cfg.cu_physics in SPECIFIC_HUMIDITY_SCHEMES else None))
         unsupported = []
         if getattr(state, "qi", None) is None and rqi is not None:
             unsupported.append("rqicuten")
@@ -3684,8 +3770,7 @@ class PhysicsDriver:
                 state, cfg, rtheta=rtheta, rqv=rqv,
                 rqc=(None if cfg.cu_physics == 99 and cfg.mp_physics == 0
                      else rqc), rqr=rqr,
-                rqi=rqi, rqs=rqs,
-                ru=result.rucuten, rv=result.rvcuten,
+                rqi=rqi, rqs=rqs, ru=ru, rv=rv,
                 shared_zero_components=(("ru", "rv") if cfg.cu_physics == 1
                     and result.rucuten is None and result.rvcuten is None else ()))
             self.cumulus_tendencies.materialize(
@@ -3803,7 +3888,8 @@ class PhysicsDriver:
         and is then decremented by DT.  WRF leaves RAINCV/PRATEC alone at
         expiry (the zeroing at 2216-2217 is commented out), so the rate
         keeps accumulating until the column's next scheme call replaces
-        it.  Under the compatibility substep integration
+        it; ``cumulus_rain_ends_with_hold`` (the default) clears it with the
+        tendencies.  Under the compatibility substep integration
         (``cfg.clock_dt > cfg.dt``) the advance runs once per clock step,
         on its final internal substep, with DT = clock_dt; because it runs
         after ``_compose_tendencies``, expiry leaves this step's already
@@ -3812,9 +3898,10 @@ class PhysicsDriver:
         number moments from an expired KF rate.  Legacy results never set
         NCA above zero, so this is a no-op for them.
         """
+        from woof.core.domain_step import domain_elapsed, domain_epoch
         if cfg.cu_physics == 99:
             from woof.core.cu99_launch import plan_step
-            plan = plan_step(elapsed=state.elapsed_seconds, dt=cfg.dt,
+            plan = plan_step(elapsed=state.elapsed_seconds, epoch=domain_epoch(state), dt=cfg.dt,
                 clock_dt=getattr(cfg, "clock_dt", 0.0),
                 cudt_minutes=cfg.cudt_minutes)
             if not plan.advance:
@@ -3829,7 +3916,7 @@ class PhysicsDriver:
             # the phase test skipped WRF's every-step advance_ppt (RAINC,
             # NCA countdown, KF expiry) on nearly every step.  Fix from
             # jacobbieker/woof pull request 278 (Apache-2.0).
-            end = float(state.elapsed_seconds) + float(cfg.dt)
+            end = domain_elapsed(state) + float(cfg.dt)
             remainder = abs(math.fmod(end, clock_dt))
             if (clock_dt > float(cfg.dt) and min(
                     remainder, clock_dt - remainder) > 1.0e-6 * clock_dt):
@@ -3845,6 +3932,21 @@ class PhysicsDriver:
             if "surface_rainncv" in getattr(self, "fields", {})
             else None)
         rain_clock = getattr(getattr(self, "cumulus_callable", None), "advance_rain_clock", None)
+        if (getattr(cfg, "cumulus_rain_ends_with_hold", False)
+                and cfg.cu_physics in CUMULUS_HOLD_SCHEMES
+                and getattr(self, "cu_raincv", None) is not None):
+            # RAINCV is the rain of this step: the buckets, the climate means and
+            # AFWA read it after the clock, so an ended event's goes one step later.
+            health_ledger.masked_clear(
+                self.cu_pratec == DTYPE(0.0), self.cu_raincv)
+        if 'cuppt' in getattr(self, "fields", {}):
+            # advance_ppt's CUPPT (module_physics_addtendc.F:2293): the rain
+            # since the last radiation call, which GFDL radiation (99) turns
+            # into convective cloud cover.  Ahead of every route below: the
+            # fused launch does not carry it, and a card run left it at zero.
+            fallen = (self.cu_pratec * dt if rain_clock is None
+                      else self.cu_raincv)
+            self.fields['cuppt'] += fallen / DTYPE(1000.0)
         if rain_clock is not None:
             self._cu_expiry_pending = True
             rain_clock(rainc=self.rainc, pending_rainbl=self._pending_rainbl,
@@ -3853,6 +3955,7 @@ class PhysicsDriver:
             cloud_clock = getattr(getattr(self, "cumulus_callable", None), "advance_cloud_clock", None)
             if cloud_clock is not None:
                 cloud_clock(nca=self.cu_nca, dt=dt, fields=self.fields)
+            self._end_rain_with_hold(cfg)
             self.finish_step()
             return
         held_raincv = self.cu_raincv if cfg.cu_physics == 14 else None
@@ -3871,11 +3974,10 @@ class PhysicsDriver:
             cloud_clock = getattr(getattr(self, "cumulus_callable", None), "advance_cloud_clock", None)
             if cloud_clock is not None:
                 cloud_clock(nca=self.cu_nca, dt=dt, fields=self.fields)
+            self._end_rain_with_hold(cfg)
             self.finish_step()
             return
         self.rainc += self.cu_pratec * dt
-        if 'cuppt' in self.fields:
-            self.fields['cuppt'] += (self.cu_pratec * dt) / DTYPE(1000.0)
         # WRF's surface driver adds convective rain to RAINBL every step
         # (module_surface_driver.F:1566, RAINBL += RAINCV + RAINNCV with
         # RAINCV = PRATEC*DT); the microphysics half arrives through
@@ -3902,7 +4004,35 @@ class PhysicsDriver:
         cloud_clock = getattr(getattr(self, "cumulus_callable", None), "advance_cloud_clock", None)
         if cloud_clock is not None:
             cloud_clock(nca=self.cu_nca, dt=dt, fields=self.fields)
+        self._end_rain_with_hold(cfg)
         self.finish_step()
+
+    def _skin_heat_with_rain(self, atmosphere, state, cfg):
+        """HFX for the sea skin (sst_skin = 1) with the heat the last step's rain and snow take.  WRF's skin gets none and
+        stood 0.15 to 0.25 C too warm in heavy rain (tests/test_sstskin_rain.py); strict numerics keeps it."""
+        from woof.core.kernels import get_kernel
+        f, fell = self.fields, self.microphysics
+        out = cp.empty_like(f["hfx"])
+        convective = self.cu_pratec if self.cu_pratec is not None else np.uintp(0)
+        get_kernel("sstskin_rain", "sstskin_with_rain_heat")(
+            ((out.size + 127) // 128,), (128,),
+            (f["xland"], f["hfx"], f["tsk"], cp.ascontiguousarray(atmosphere["temperature"][0]),
+             cp.ascontiguousarray(atmosphere["pressure"][0]), cp.ascontiguousarray(state.qv[0]), fell.rainncv, fell.sr,
+             convective, out, DTYPE(_model_clock_dt(cfg)), np.int32(out.size)))
+        return out
+
+    def _end_rain_with_hold(self, cfg) -> None:
+        """WB4: the event whose tendencies end with this step rains no more.
+
+        It has rained its RAINCV*NIC, all the water its tendencies took.
+        WRF's PRATEC falls on until the scheme's next call; see
+        ``RunConfig.cumulus_rain_ends_with_hold``.  Nothing expires under a
+        scheme without a hold, so the clear then writes nothing.
+        """
+        if not getattr(cfg, "cumulus_rain_ends_with_hold", False):
+            return
+        mask = self.cu_expiring != DTYPE(0.0)
+        health_ledger.masked_clear(mask, self.cu_pratec)
 
     def finish_step(self) -> None:
         """Finalize a KF expiry after the current RK target was composed.
@@ -4015,11 +4145,15 @@ class PhysicsDriver:
                 self, state, cfg, cu_number_rates(self, state, cfg))
 
     def accumulate_radiation_boundary_fluxes(self, cfg):
-        for name in radiation_boundary_flux_names(cfg):
-            # A driver assembled without __init__ (the carrier-contract
-            # partial test drivers) allocates no boundary fluxes.
-            if name in self.fields and "ac"+name in self.fields:
-                self.fields["ac"+name] += self.fields[name] * DTYPE(cfg.dt)
+        # A driver assembled without __init__ (the carrier-contract
+        # partial test drivers) allocates no boundary fluxes.
+        names = [name for name in radiation_boundary_flux_names(cfg)
+                 if name in self.fields and "ac"+name in self.fields]
+        if joined_planes.accumulate([self.fields["ac"+name] for name in names],
+                                    [self.fields[name] for name in names], cfg.dt):
+            return
+        for name in names:
+            self.fields["ac"+name] += self.fields[name] * DTYPE(cfg.dt)
 
     def accumulate_surface_energy(self, cfg):
         # Stock's RUC surface-driver arm (module_surface_driver.F:
@@ -4035,9 +4169,23 @@ class PhysicsDriver:
             return
         # module_surface_driver.F:2988-2990,3329-3331,4148-4150.
         # The separate product and in-place sum preserve both FP32 rounds.
-        for name, source in SURFACE_ENERGY_ACCUMULATORS.items():
-            if name in self.fields:  # partial test drivers allocate none
-                self.fields[name] += self.fields[source] * DTYPE(cfg.dt)
+        # WRF adds HFX*DT, one model step, at each surface call.  With bldt > 0
+        # the call stands for STEPBL steps, so the native total is that many
+        # times too small (a tenth of the heat at bldt = 1 min, dt = 6 s).
+        # Strict numerics keeps it; otherwise each call adds its own interval,
+        # as the land scheme and SFCEVP already do.
+        seconds = cfg.dt
+        if cfg.bldt > 0:
+            from woof.core.nwp_diagnostics import native_window
+            if not native_window():
+                seconds = self.bldt_seconds
+        pairs = [(name, source) for name, source in SURFACE_ENERGY_ACCUMULATORS.items()
+                 if name in self.fields]  # partial test drivers allocate none
+        if joined_planes.accumulate([self.fields[name] for name, _ in pairs],
+                                    [self.fields[source] for _, source in pairs], seconds):
+            return
+        for name, source in pairs:
+            self.fields[name] += self.fields[source] * DTYPE(seconds)
 
     def finish_history_mass(self, state: DomainState, cfg: RunConfig, *, muts=None) -> None:
         """Uncouple history records and held KF rates at completed acoustic mass.
@@ -4292,9 +4440,7 @@ class PhysicsDriver:
                 raise RuntimeError("MYNN surface result was not initialized")
             if atmosphere["u"].shape[0] < 2:
                 raise ValueError("MYNN surface layer requires at least 2 levels")
-            itimestep = int(np.floor(
-                (float(self.state.elapsed_seconds)-float(getattr(self.state,
-                    '_dfi_physics_epoch',0.0))) / cfg.dt + 0.5)) + 1
+            itimestep = domain_itimestep(self.state, cfg.dt)
             ice_component = (
                 (f["xice"] >= DTYPE(ice_params.xice_threshold))
                 & (f["xice"] <= DTYPE(1.0))
@@ -4317,8 +4463,10 @@ class PhysicsDriver:
                 # MYNN call starts from the exact inout fields that existed
                 # before the ice call.  The ``*_sea`` arrays are therefore
                 # hold buffers first and output staging second.
-                for name in MYNN_SURFACE_OUTPUTS:
-                    f[f"{name}_sea"][...] = f[name]
+                if not joined_planes.copy([f[f"{name}_sea"] for name in MYNN_SURFACE_OUTPUTS],
+                                          [f[name] for name in MYNN_SURFACE_OUTPUTS]):
+                    for name in MYNN_SURFACE_OUTPUTS:
+                        f[f"{name}_sea"][...] = f[name]
                 # get_local_ice_tsk :7158-7204.  Under the pinned
                 # tice2tsk_if2cold=.false. identity, MYNN's first call sees
                 # the ice component diagnosed from grid-cell TSK and SST.
@@ -4420,9 +4568,10 @@ class PhysicsDriver:
             }
             launch_mynn_surface_layer(
                 inputs, f["mol"], f["ustm"], self.mynn_sfclay_result,
-                dx=cfg.dx,
+                dx=self.cell_spacing(cfg),
                 itimestep=itimestep,
                 isfflx=cfg.isfflx,
+                isftcflx=cfg.isftcflx,
                 spp_pbl=cfg.spp_pbl,
                 pattern_spp_pbl=(self.spp_patterns["pbl"][0]
                                  if cfg.spp_pbl else None),
@@ -4462,7 +4611,8 @@ class PhysicsDriver:
                 launch_mynn_surface_layer(
                     sea_inputs, f["mol_sea"], f["ustm_sea"],
                     self.mynn_sfclay_sea_result,
-                    dx=cfg.dx, itimestep=itimestep, isfflx=cfg.isfflx,
+                    dx=self.cell_spacing(cfg), itimestep=itimestep, isfflx=cfg.isfflx,
+                    isftcflx=cfg.isftcflx,
                     spp_pbl=cfg.spp_pbl,
                     pattern_spp_pbl=(self.spp_patterns["pbl"][0]
                                      if cfg.spp_pbl else None),
@@ -4475,17 +4625,21 @@ class PhysicsDriver:
                 # immediately.  The flux/exchange fields marked "wait" in
                 # WRF remain as ice plus staged sea components until RUC's
                 # post-LSM reblend at :3543-3562.
-                one_minus_ice = DTYPE(1.0) - f["xice"]
-                for name in (
-                        "br", "gz1oz0", "mol", "psih", "psim", "rmol",
-                        "ust", "wspd", "zol", "ch", "cd", "cda", "ck",
-                        "cka", "q2", "t2", "th2", "u10", "ustm", "v10"):
-                    blended = (
-                        f[name] * f["xice"]
-                        + one_minus_ice * f[f"{name}_sea"]
-                    ).astype(DTYPE)
-                    f[name][...] = cp.where(
-                        ice_component, blended, f[name])
+                blended_names = (
+                    "br", "gz1oz0", "mol", "psih", "psim", "rmol",
+                    "ust", "wspd", "zol", "ch", "cd", "cda", "ck",
+                    "cka", "q2", "t2", "th2", "u10", "ustm", "v10")
+                if not joined_planes.blend([f[name] for name in blended_names],
+                                           [f[f"{name}_sea"] for name in blended_names],
+                                           f["xice"], ice_component):
+                    one_minus_ice = DTYPE(1.0) - f["xice"]
+                    for name in blended_names:
+                        blended = (
+                            f[name] * f["xice"]
+                            + one_minus_ice * f[f"{name}_sea"]
+                        ).astype(DTYPE)
+                        f[name][...] = cp.where(
+                            ice_component, blended, f[name])
                 # The open-water call's REGIME value is the last writer.
                 f["regime"][...] = cp.where(
                     ice_component, f["regime_sea"], f["regime"])
@@ -4502,7 +4656,7 @@ class PhysicsDriver:
                 f["tsk_save"], f["tsk"]).astype(DTYPE)
              if ice_params is not None else f["tsk"]),
             f["pblh"], f["mavail"], f["xland"], f["lakemask"],
-            self.sfclay_result, option=option, dx=cfg.dx,
+            self.sfclay_result, option=option, dx=cfg.dx, dx_field=getattr(self, "gf_dx_column", None),
             isfflx=bool(cfg.isfflx),
             isftcflx=cfg.isftcflx, iz0tlnd=cfg.iz0tlnd,
             **self._sfclay_form_drag(cfg))
@@ -4524,7 +4678,7 @@ class PhysicsDriver:
                     ust=f["ust_sea"], mol=f["mol_sea"],
                     hfx=f["hfx_sea"], qfx=f["qfx_sea"],
                     lakemask=cp.zeros_like(f["lakemask"]),
-                    option=option, dx=cfg.dx,
+                    option=option, dx=cfg.dx, dx_field=getattr(self, "gf_dx_column", None),
                     isfflx=bool(cfg.isfflx),
                     isftcflx=cfg.isftcflx, iz0tlnd=cfg.iz0tlnd,
                     # SFCLAYREV_SEAICE_WRAPPER passes var2d too
@@ -4642,7 +4796,7 @@ class PhysicsDriver:
             "hd_temf": f["hd_temf"]}
         state = {n: f[n] for n in TEMF_SFCLAY_INOUT if n != "te1"}
         state["te1"] = f["te_temf"][0]
-        launch_temf_sfclay(surface, state, {n: f[n] for n in TEMF_SFCLAY_OUTPUTS})
+        launch_temf_sfclay(surface, state, {n: f[n] for n in TEMF_SFCLAY_OUTPUTS}, dt=self.bldt_seconds)
 
     def _run_temf_pbl(self, atmosphere, cfg):
         from woof.core.temf import launch_temf_pbl, PBL_TENDENCIES
@@ -4669,7 +4823,8 @@ class PhysicsDriver:
         launch_temf_pbl(columns, atmosphere["p_interface"], surface, inout,
                         {n: f[n] for n in TEMF_PBL_STATE_3D},
                         {n: f[n] for n in TEMF_PBL_STATE_2D},
-                        rates, dt=self.bldt_seconds, workspace=workspace)
+                        rates, dt=self.bldt_seconds, workspace=workspace,
+                        air_mass=pbl_budget.air_density_applies(cfg))
         out = dict(zip(("du", "dv", "dtheta", "dqv", "dqc"),
                        (rates[n] for n in PBL_TENDENCIES)))
         self.pbl_tendencies = self._couple_pbl_slot(cfg, out, atmosphere=atmosphere)
@@ -4721,9 +4876,7 @@ class PhysicsDriver:
           first-step branches seed USTAR, QSFC, THZ0 and QZ0.
         """
         f = self.fields
-        itimestep = int(np.floor(
-            (float(self.state.elapsed_seconds) - float(getattr(
-                self.state, "_dfi_physics_epoch", 0.0))) / cfg.dt + 0.5)) + 1
+        itimestep = domain_itimestep(self.state, cfg.dt)
         # WRF hands MYJSFC tke_pbl (module_surface_driver.F:2211): the PBL
         # scheme's own TKE column, MYJ's TKE_MYJ or BouLac's TKE_PBL
         # (woof.config.ETA_LAYER_TKE_FIELDS, the table the pairing law
@@ -4797,8 +4950,7 @@ class PhysicsDriver:
           saturation value everywhere (:370).
         """
         f = self.fields
-        itimestep = int(np.floor(
-            float(self.state.elapsed_seconds) / cfg.dt + 0.5)) + 1
+        itimestep = domain_itimestep(self.state, cfg.dt)
         inputs = {
             "u1": atmosphere["u"][0], "v1": atmosphere["v"][0],
             "t1": atmosphere["temperature"][0],
@@ -4865,10 +5017,11 @@ class PhysicsDriver:
                                 if self.ruc_params is not None else 0.02),
                 # WRF's one-based NTSD: get_local_ice_tsk's first-steps SST
                 # ladder reads it (module_surface_driver.F:7167).
-                itimestep=int(np.floor(
-                    float(self.state.elapsed_seconds) / cfg.dt + 0.5)) + 1)
+                itimestep=domain_itimestep(self.state, cfg.dt))
         launch_gfs_sfclay(inputs, state, outputs,
                           isfflx=int(bool(cfg.isfflx)), seaice=seaice)
+        # SF_GFS leaves the ground's moisture availability out of FLQC, which the slab and RUC read with it in.
+        pbl_budget.gfs_moisture_exchange(cfg, f)
 
     def _couple_pbl_slot(self, cfg: RunConfig,
                          rates: Mapping[str, cp.ndarray],
@@ -4894,6 +5047,9 @@ class PhysicsDriver:
         that a PBL scheme added later cannot be wired up correctly and
         still silently starve the cumulus scheme.
         """
+        # The water a moist-mass scheme moved, on the dry mass the coupling below uses (woof.core.pbl_budget).
+        if atmosphere is not None and pbl_budget.column_water_applies(cfg):
+            pbl_budget.dry_mass_rates(cfg, self.state if state is None else state, atmosphere, rates, self.bldt_seconds)
         # WRF's gwd_opt (woof.core.terrain_drag): the orographic drag joins
         # RUBLTEN/RVBLTEN right after the PBL scheme, in the PBL driver
         # (module_pbl_driver.F:2129-2185), on the same pre-PBL winds and
@@ -4965,6 +5121,17 @@ class PhysicsDriver:
                                          out=previous)
         return couple_ysu_tendencies(active_state, cfg, active_rates)
 
+    def cell_spacing(self, cfg: RunConfig):
+        """The spacing a scheme reads: ``cfg.dx``, or the (ny, nx) plane of a host whose cells differ
+        (``gf_dx_column``, which the MPAS column seams set from ``len_disp / meshDensity**0.25``).
+
+        THE BREAKAGE THIS PREVENTS: on a 3 km zoom globe every cell of the 96 km background was told it was 3 km
+        wide, where the GSL drag suite switches mountain waves and blocking off and MYNN's surface layer has no
+        subgrid gust.
+        """
+        plane = getattr(self, "gf_dx_column", None)
+        return cfg.dx if plane is None else plane
+
     def _apply_gwd(self, drag, cfg: RunConfig,
                    rates: Mapping[str, cp.ndarray],
                    atmosphere: Mapping[str, cp.ndarray] | None) -> None:
@@ -5004,7 +5171,7 @@ class PhysicsDriver:
         drag.apply_gwd(
             atmosphere, targets[0], targets[1], sina=self.state.sina,
             cosa=self.state.cosa, xland=f["xland"], br=f["br"],
-            pblh=pblh, kpbl=kpbl, dx=float(cfg.dx),
+            pblh=pblh, kpbl=kpbl, dx=self.cell_spacing(cfg),
             dt=float(self.bldt_seconds), rstoch=rstoch)
 
     def _run_myj_pbl(self, atmosphere: Mapping[str, cp.ndarray],
@@ -5049,7 +5216,7 @@ class PhysicsDriver:
             "ust": f["ust"], "tsk": f["tsk"], "chklowq": f["chklowq"],
             "xland": f["xland"], "sice": f["xice"], "snow": f["snow"],
             "akhs": f["akhs"], "akms": f["akms"], "elflx": f["lh"],
-            "uz0": f["uz0"], "vz0": f["vz0"],
+            "uz0": f["uz0"], "vz0": f["vz0"], "hfx": f["hfx"], "qfx": f["qfx"],
             # ZINT(KTE+1)=HT (module_bl_myjpbl.F:312): MYJPBL's interface
             # heights start at the terrain height, and the float32 words
             # depend on it (tests/test_myjpbl_wrf461_parity.py).
@@ -5074,7 +5241,9 @@ class PhysicsDriver:
                 out["rqiblten"] = cp.zeros_like(out["rqcblten"])
         else:
             out = myj_pbl_step(columns, surface, state, f["tke_myj"],
-                               dtturbl=self.bldt_seconds, flqi=flqi)
+                               dtturbl=self.bldt_seconds, flqi=flqi,
+                               given_flux=pbl_budget.surface_flux_applies(cfg),
+                               dry_rates=pbl_budget.column_water_in_kernel(cfg))
         # Same validation policy as YSU and Shin-Hong, one host reduction
         # per field.  MYJ has no known WRF 0/0 of its own, so unlike
         # Shin-Hong a NaN here is a defect rather than a reproduced quirk;
@@ -5130,8 +5299,7 @@ class PhysicsDriver:
 
         f = self.fields
         st = self.state
-        itimestep = int(np.floor(
-            float(st.elapsed_seconds) / cfg.dt + 0.5)) + 1
+        itimestep = domain_itimestep(st, cfg.dt)
         shape = st.p.shape
         zero = None
 
@@ -5165,7 +5333,8 @@ class PhysicsDriver:
                    "pek_adv": st.pek_adv, "pep_adv": st.pep_adv}
         out = eeps_step(columns, surface, carried,
                         dt=float(self.bldt_seconds),
-                        first_step=(itimestep == 1))
+                        first_step=(itimestep == 1),
+                        air_density=pbl_budget.air_density_applies(cfg))
         # The column writes a fused device status into the shared health
         # ledger. Production steps report at an existing drain, with no
         # per-field reductions or host reads here.
@@ -5230,6 +5399,7 @@ class PhysicsDriver:
         state = {name: f[name] for name in QNSE_PBL_INOUT}
         if mfshconv and getattr(self, "_qnse_tile_top", None) is None:
             self._qnse_tile_top = cp.empty(1, dtype=cp.int32)
+        from woof import numerics
         out = qnse_pbl_step(
             columns, surface, state, f["tke_myj"],
             dtturbl=self.bldt_seconds, exch_h=f["exch_h"],
@@ -5238,7 +5408,14 @@ class PhysicsDriver:
                        "_tile_top": self._qnse_tile_top}
                       if mfshconv else None),
             mf_outputs=({name: f[name] for name in MFSHCONV_OUTPUTS_3D}
-                        if mfshconv else None))
+                        if mfshconv else None),
+            # WRF carries every updraft of a tile up to the tile's highest
+            # one, so RV_UP above a column's own updraft depends on how the
+            # grid is cut.  Strict numerics keeps that; by default a column
+            # stops at its own top, on one card, tiles and several cards.
+            native_tile=numerics.strict_promised(),
+            given_flux=pbl_budget.surface_flux_applies(cfg),
+            dry_rates=pbl_budget.column_water_in_kernel(cfg))
         invalid = validate_qnse_pbl_outputs(out)
         if invalid is not None:
             raise FloatingPointError(f"QNSE returned non-finite {invalid}")
@@ -5531,11 +5708,6 @@ class PhysicsDriver:
             pattern_spp_lsm=(self.spp_patterns.get("lsm")
                              if cfg.spp_lsm else None),
             field_sf=f.get("field_sf"))
-        for name, admitted in RUC_OPTION_IDENTITY.items():
-            if int(getattr(cfg, name)) != int(admitted):
-                raise ValueError(
-                    f"{name}={getattr(cfg, name)} reached the RUC runner "
-                    "outside its admitted identity")
         f["rainbl"][...] = 0.0
         self._pending_rainbl[...] = 0.0
         SurfacePrecipitationForcing.from_fields(f).clear()
@@ -5870,14 +6042,14 @@ class PhysicsDriver:
         if getattr(cfg, "shcu_physics", 0) == 3:
             for name in ("wstar", "delta"):
                 if name in out:
-                    f["shcu_" + name] = out[name]
+                    f["shcu_" + name][...] = out[name]
         f["pblh"][...] = out["hpbl"]
         f["kpbl"][...] = out["kpbl"]
         f["exch_h"][...] = out["exch_h"]
         f["exch_m"][...] = out["exch_m"]
         surface_owner = getattr(self.state, "_surface_fdda_owner", None)
         if surface_owner is not None and surface_owner.fasdas:
-            surface_owner.update_qnorm(out["dqv"][0], atmosphere["qv"][0])
+            surface_owner.update_qnorm(out["dqv"][0], atmosphere["qv"][0], cfg.dt)
         # GF's RTHBLTEN/RQVBLTEN lanes are retained inside the shared
         # coupling seam, so YSU gets them on exactly the same terms as
         # every other scheme in the PBL slot.
@@ -6013,9 +6185,7 @@ class PhysicsDriver:
         in :mod:`woof.core.mynn_pbl_runtime` next to its source anchors.
         """
         f = self.fields
-        itimestep = int(np.floor(
-            (float(self.state.elapsed_seconds)-float(getattr(self.state,
-                '_dfi_physics_epoch',0.0))) / cfg.dt + 0.5)) + 1
+        itimestep = domain_itimestep(self.state, cfg.dt)
         # Every MYNN identity knob is read off the configuration here, by
         # name, rather than inherited from a default further down.  The
         # physics registry publishes these as knobs and cites this file as
@@ -6045,7 +6215,7 @@ class PhysicsDriver:
         if column_chunk is None and getattr(self.state, "_tile_buffer", False):
             column_chunk = resolve_mynn_tile_column_chunk(int(cfg.nz), walking=True)
         out = mynn_pbl_step(
-            atmosphere, f, w=self.state.w, dx=cfg.dx,
+            atmosphere, f, w=self.state.w, dx=self.cell_spacing(cfg),
             delt=self.bldt_seconds, itimestep=itimestep,
             mp_physics=cfg.mp_physics,
             qn_scalars=qn_scalars,
@@ -6383,7 +6553,7 @@ class PhysicsDriver:
         if getattr(cfg, "shcu_physics", 0) == 3:
             for name in ("wstar", "delta"):
                 if name in out:
-                    f["shcu_" + name] = out[name]
+                    f["shcu_" + name][...] = out[name]
         f["pblh"][...] = out["hpbl"]
         f["kpbl"][...] = out["kpbl"]
         f["exch_h"][...] = out["exch_h"]
@@ -6487,7 +6657,9 @@ class PhysicsDriver:
             "wspd": f["wspd"],
         }
         out = gfs_pbl_step(columns, surface, dt=float(self.bldt_seconds),
-                           flqi=getattr(state, "qi", None) is not None)
+                           flqi=getattr(state, "qi", None) is not None,
+                           rho=(cp.ascontiguousarray(atmosphere["rho"])
+                                if pbl_budget.column_water_in_kernel(cfg) else None))
         invalid = validate_gfs_pbl_outputs(out)
         if invalid is not None:
             raise FloatingPointError(
@@ -6570,7 +6742,8 @@ class PhysicsDriver:
             cp_air=float(c.CP), g=float(c.G), outputs=outputs, **urban,
             # Correct-mode ML1 (woof/correct_mode.py), passed only when on,
             # so an exact run's call is unchanged.
-            **({"down_sign": True} if cfg.pbl_boulac_down_sign else {}))
+            **({"down_sign": True} if cfg.pbl_boulac_down_sign else {}),
+            **({"column_heat": True} if pbl_budget.boulac_heat_applies(cfg) else {}))
         f["kpbl"][...] = pbl_top_from_height(atmosphere["dz"], f["pblh"])
         self.pbl_tendencies = self._couple_pbl_slot(
             cfg, out, atmosphere=atmosphere)
@@ -6625,7 +6798,9 @@ class PhysicsDriver:
             xland=f["xland"], hfx=f["hfx"], qfx=f["qfx"],
             gz1oz0=f["gz1oz0"], wspd=f["wspd"], br=f["br"],
             dt=self.bldt_seconds,
-            flag_qi=int(cfg.mp_physics) in PBL_RQI_MICROPHYSICS)
+            flag_qi=int(cfg.mp_physics) in PBL_RQI_MICROPHYSICS,
+            p_interface=(cp.ascontiguousarray(atmosphere["p_interface"])
+                         if pbl_budget.air_density_applies(cfg) else None))
         rates = {"du": out["rublten"], "dv": out["rvblten"],
                  "dtheta": out["rthblten"], "dqv": out["rqvblten"],
                  "dqc": out["rqcblten"], "dqi": out["rqiblten"]}
@@ -6808,7 +6983,7 @@ class PhysicsDriver:
             qfx=f["qfx"], wspd=f["wspd"], pblh=f["pblh"],
             regime=f["regime"], rmol=f["rmol"], exch_h=f["exch_h"],
             exch_m=f["exch_m"], dtpbl=self.bldt_seconds,
-            xtime=itimestep)
+            xtime=itimestep, air_density=pbl_budget.air_density_applies(cfg))
         f["kpbl"][...] = out["kpbl"]
         self.pbl_tendencies = self._couple_pbl_slot(
             cfg, out, atmosphere=atmosphere)
@@ -6942,7 +7117,8 @@ class PhysicsDriver:
         out = keps_step(inputs, carried, dt=float(cfg.dt),
                         itimestep=itimestep,
                         # Correct-mode ML1, passed only when on.
-                        **({"down_sign": True} if cfg.pbl_boulac_down_sign else {}))
+                        **({"down_sign": True} if cfg.pbl_boulac_down_sign else {}),
+                        **({"column_heat": True} if pbl_budget.keps_heat_applies(cfg) else {}))
         f["exch_h"][...] = out["exch_h"]
         f["exch_m"][...] = out["exch_m"]
         for name in ("wu_tur", "wv_tur", "wt_tur"):
@@ -7261,6 +7437,8 @@ class PhysicsDriver:
             dz=dz_rep, delta=delta, dt=dt, n2=n2, dz_col=dzf, heat=heat,
             exclude_boundary_width=boundary_width, zdamp=zdamp,
             ust=f["ust"], wspd_sfc=f["wspd"], n2_moist=n2_moist_arg,
+            air=(cp.ascontiguousarray(atmosphere["rho"] / rho1[None])
+                 if pbl_budget.air_density_applies(cfg) else None),
             # SASE S3-6k SWITCH (RunConfig.sase_stable_dissipation,
             # DEFAULT False = the model as built -- the launcher then
             # gates the kernel's decay coefficient back to the literal
@@ -7468,6 +7646,11 @@ class PhysicsDriver:
         }
         mixed: dict[str, cp.ndarray] = {}
         vent_deposited = 0
+        k_heat = k_water = kv
+        thick_heat = thick_water = dzf
+        if kv is not None and pbl_budget.air_density_applies(cfg):
+            k_heat, thick_heat, k_water, thick_water = pbl_budget.mass_coordinates(
+                kv, dzf, atmosphere["rho"], atmosphere["qv"], rho1)
         for name, field in (("dtheta", theta), ("dqv", atmosphere["qv"]),
                             ("dqc", atmosphere["qc"]),
                             ("dqi", atmosphere["qi"])):
@@ -7499,6 +7682,7 @@ class PhysicsDriver:
                 # column actually holds, at the surface, as in YSU).
                 tend *= DTYPE(dt)
                 tend += field
+                k_mass, thick = (k_heat, thick_heat) if name == "dtheta" else (k_water, thick_water)
                 if name in vent_rows:
                     # SASE-M2 deposit seam (S4-5; spec C1-C3, binding):
                     # the EXPLICIT flux-form RHS deposit
@@ -7515,10 +7699,10 @@ class PhysicsDriver:
                     # kernels stay untouched.  qi takes no deposit
                     # (authority scope: theta/qv/qc only).
                     launch_vent_deposit(tend, vent_rows[name], vent_scale,
-                                        rho1, dt=dt, dz_col=dzf)
+                                        rho1, dt=dt, dz_col=thick)
                     vent_deposited += 1
                 launch_implicit_vertical_diffusion(
-                    tend, kv, dt=dt, kfac=1.0 / pr_t, dz_col=dzf,
+                    tend, k_mass, dt=dt, kfac=1.0 / pr_t, dz_col=thick,
                     **sfc_deposit.get(name, {}))
                 # SPLIT SUBGRID-FLUX DIAGNOSTIC, K_v channel
                 # (output-only).  EXACTLY HERE and nowhere else: the
@@ -7536,8 +7720,8 @@ class PhysicsDriver:
                 if flux_diag is not None and name in _SASE_FLUX_DIAG_ROWS:
                     key, fac = _SASE_FLUX_DIAG_ROWS[name]
                     launch_diff_flux_diag(
-                        tend, kv, rho1, flux_diag[key],
-                        kfac=1.0 / pr_t, fac=fac, dz_col=dzf)
+                        tend, k_mass, rho1, flux_diag[key],
+                        kfac=1.0 / pr_t, fac=fac, dz_col=thick)
                 tend -= field
                 tend *= inv_dt
             mixed[name] = tend
@@ -7616,7 +7800,8 @@ class PhysicsDriver:
         forcing = dict(self.fields)
         forcing.update(uair=cp.ascontiguousarray(atmosphere["u"][0]),
                        vair=cp.ascontiguousarray(atmosphere["v"][0]),
-                       f=self.state.f)
+                       f=self.state.f, hfx=pbl_budget.ocean_heat_flux(
+                           self.state, cfg, self.fields, atmosphere["p_interface"][0]))
         if "om_tmp" in self.fields:
             forcing["rhoair"] = cp.ascontiguousarray(atmosphere["rho"][0])
         if "ice_volume" in self.fields:
@@ -7757,8 +7942,11 @@ class PhysicsDriver:
             if (self.cam_ozone is not None
                     and self.cam_ozone.mode == "root-climatology"):
                 atmosphere = _prepare_atmosphere(state)
-                self.o3rad.set(self.cam_ozone.evaluate(
-                    atmosphere["pressure"], state.elapsed_seconds))
+                ozone = self.cam_ozone.evaluate(atmosphere["pressure"], state.elapsed_seconds)
+                if isinstance(ozone, cp.ndarray):
+                    cp.copyto(self.o3rad, ozone)       # worked out on the card
+                else:
+                    self.o3rad.set(ozone)
                 self.call_counts["cam_ozone"] += 1
                 self.carriers.declare("o3rad", source="cam_ozone",
                                       model_time=state.elapsed_seconds)
@@ -7791,7 +7979,7 @@ class PhysicsDriver:
         if self.farms is not None:
             if atmosphere is None:
                 atmosphere = _prepare_atmosphere(state)
-            self.farms.every_step(self, atmosphere, state, cfg)
+            self.farms.every_step(self, *radiation_total_ice(self._with_cumulus_clouds(atmosphere), state), cfg)
 
         # radiation_driver.F:3195-3243 integrates the held boundary fluxes
         # every model step, even when the wrapper did not run this step.
@@ -7808,6 +7996,11 @@ class PhysicsDriver:
                      "emiss", "sst", "dtw", "sstsk")
             args = tuple(f[name] for name in names) + (f["tslb"][0],)
             n = f["tsk"].size
+            from woof.numerics import is_strict
+            if not is_strict():
+                if atmosphere is None:
+                    atmosphere = _prepare_atmosphere(state)
+                args = args[:3] + (self._skin_heat_with_rain(atmosphere, state, cfg),) + args[4:]
             get_kernel("sstskin", "sstskin_column")(
                 ((n + 127) // 128,), (128,),
                 args + (DTYPE(cfg.dt), DTYPE(5.67051e-8),
@@ -8065,7 +8258,24 @@ class PhysicsDriver:
                     getattr(self, "cumulus_callable", None), "hold_pbl_height", None)
                 if hold is not None:
                     hold(self.fields["pblh"])
-                getattr(self, pbl_method)(atmosphere, cfg)
+                if int(getattr(cfg, "sf_urban_physics", 0) or 0) in (2, 3):
+                    # BEP and BEM hand every column's heat over as level sources, which WOOF_PBL_LAND_HEAT corrects too.
+                    from woof.core import heat_sources
+                    if heat_sources.buildings_apply(cfg):
+                        heat_sources.buildings(cfg, self.urban.pbl_terms, self.fields, atmosphere)
+                # WRF's land heat reaches the schemes that diffuse theta short by the ground's Exner function
+                # (woof.core.pbl_budget): they read the corrected plane, every other reader the energy flux.
+                energy_flux = self.fields["hfx"] if pbl_budget.land_heat_applies(cfg) else None
+                if energy_flux is None:
+                    getattr(self, pbl_method)(atmosphere, cfg)
+                else:
+                    self.fields["hfx"] = pbl_budget.land_heat_flux(
+                        cfg, energy_flux, self.fields["xland"], self.fields["lakemask"], atmosphere["p_interface"][0],
+                        pbl_budget.land_heat_plane(self.state, energy_flux), ht=getattr(self.state, "ht", None))
+                    try:
+                        getattr(self, pbl_method)(atmosphere, cfg)
+                    finally:
+                        self.fields["hfx"] = energy_flux
                 # "ysu" is the historical name of the PBL-slot counter and
                 # every consumer reads it, so every PBL scheme increments
                 # it.  SASE additionally carries its own key, which exists
@@ -8106,9 +8316,13 @@ class PhysicsDriver:
                 from woof.core.sfire_ideal import diagnose_moisture_surface
                 diagnose_moisture_surface(atmosphere, state.cf1, state.cf2,
                                           state.cf3, self.fields)
+            # Fuel moisture takes the rain since its last call from the
+            # run's totals, so an emptied bucket must not lower them.
+            from woof.core.bucket_totals import physics_total
             fire_surface = dict(self.fields,
-                rainc=self._zero_accumulator() if self.rainc is None else self.rainc,
-                rainnc=self.microphysics.rainnc)
+                rainc=self._zero_accumulator() if self.rainc is None
+                else physics_total(state, "rainc", self.rainc),
+                rainnc=physics_total(state, "rainnc", self.microphysics.rainnc))
             th, qv = self.fire.advance(state, cfg, atmosphere, now, float(cfg.dt), fire_surface)
             from woof.core.sfire_coupler import _launch as fire_launch
             fire_launch("sfire_stage_tendencies", th.size,
@@ -8297,15 +8511,16 @@ class PhysicsDriver:
             from woof.core.solar import solar_period_seconds
             interval = solar_period_seconds(cfg, interval)
             coszen, _ = wrf_solar_geometry(
-                (geometry.valid_time(state.elapsed_seconds) if generation == "wrf_480" else geometry.start_time), geometry.latitude_deg,
+                (geometry.valid_time(state.elapsed_seconds) if generation != "wrf_461" else geometry.start_time), geometry.latitude_deg,
                 geometry.longitude_deg,
-                hour_offset_seconds=(0.0 if generation == "wrf_480" else float(state.elapsed_seconds))
+                hour_offset_seconds=(0.0 if generation != "wrf_461" else float(state.elapsed_seconds))
                 + 0.5 * interval, generation=generation,
                 start_time=geometry.start_time, elapsed_seconds=state.elapsed_seconds)
             self.fields["coszen"][...] = cp.asarray(coszen, dtype=DTYPE)
         self.carriers.declare("coszen",
                               source=CARRIER_SOURCE_ANALYTIC_GEOMETRY,
-                              model_time=float(state.elapsed_seconds))
+                              model_time=float(state.elapsed_seconds),
+                              step_seconds=adaptive_step(cfg))
 
     def _zero_accumulator(self) -> cp.ndarray:
         """A fresh zero surface field, shaped like every other 2-D output.
@@ -8637,7 +8852,7 @@ def initialize_physics(
         thermal_inertia=None, wind_legacy_static=None, irrigation=None,
         irr_ph_field=None, seaice_inputs=None, noahmp_crop_inputs=None,
         noahmp_groundwater_inputs=None, lake_input_skin=None,
-        lake_state_carried=False) -> PhysicsDriver:
+        lake_state_carried=False, ice_thickness=None) -> PhysicsDriver:
     """Allocate and attach persistent physics state and scheme callables.
 
     An mp-only configuration also receives a driver: microphysics itself is
@@ -8659,6 +8874,9 @@ def initialize_physics(
     lake analysis freezes.  ``lake_state_carried=True`` says the land state is
     a running one (a moved nest, a downscaled child, a digital-filter pass),
     so lake ice it already runs keeps its own skin and column.
+
+    ``ice_thickness`` (m) is the source's own sea-ice thickness, 0 where it
+    has none (:func:`woof.ocean.seaice.start_thickness`).
 
     Inputs accept scalars or arrays broadcastable to ``(ny,nx)``; soil
     inputs accept scalars, four-element profiles, or ``(4,ny,nx)`` arrays.
@@ -9771,7 +9989,8 @@ def initialize_physics(
         if landuse_dataset not in ("MODIFIED_IGBP_MODIS_NOAH", "MODI-RUC"):
             raise ValueError(
                 "alb_sol=1 needs the 21-category MODIS vegetation table: "
-                f"{landuse_dataset!r} assigns different meanings to IVGTYP")
+                f"{landuse_dataset!r} assigns different meanings to IVGTYP; "
+                "write alb_sol = 0 under [shared] to run on these land classes")
         f["albsol"] = f["albedo"].copy()
         f["albbcksol"] = f["albbck"].copy()
     if "gsw" in f:
@@ -9883,6 +10102,11 @@ def initialize_physics(
             "sflx_land_columns": int(masks["sflx_land"].sum()),
             "glacier_columns": int(masks["glacier"].sum()),
         })
+    if cfg.shcu_physics == 3:
+        # The PBL's WSTAR and DELTA that GRIMS reads.  Made here, not at the
+        # first PBL call: a split or streamed run plans its fields at step 0.
+        for name in ("shcu_wstar", "shcu_delta"):
+            f[name] = cp.zeros(shape, dtype=DTYPE)
     if cfg.shcu_physics == 5:
         from woof.core.deng_contract import INTEGER
         for name in INTEGER:
@@ -10238,7 +10462,7 @@ def initialize_physics(
                              start_time=radiation_start_time if radiation_start_time is not None else noahmp_start_time,
                              inputs=lightning_inputs)
     from woof.ocean.seaice import initialize as initialize_seaice
-    initialize_seaice(driver.fields, cfg)
+    initialize_seaice(driver.fields, cfg, ice_thickness)
     # The run log states the ocean every run, chosen or not (door item 6:
     # the omitted selection used to become PWP at 48 h, unannounced).  On
     # stderr, beside the lake-state line: a tool that builds drivers and

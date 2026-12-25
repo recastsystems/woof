@@ -46,10 +46,11 @@ def test_the_gdas_query_requests_native_specific_humidity():
     def selector(url: str) -> list[str]:
         return [part for part in url.split("&")
                 if not part.startswith(("http", "file=", "dir="))]
-    # Plus the hydrometeors the packaged GDAS mapping binds, appended in
-    # the filter's own names (cloud mixing ratio is CLWMR to the filter).
-    mapped = [f"var_{name}=on" for name in ("CLWMR", "GRLE", "ICMR", "RWMR", "SNMR")]
-    assert [part.replace("var_RH=", "var_SPFH=") for part in selector(gfs)] + mapped == selector(gdas)
+    # Both ask for the hydrometeors, appended in the filter's own names
+    # (cloud mixing ratio is CLWMR to the filter).
+    hydrometeors = [f"var_{name}=on" for name in ("CLWMR", "GRLE", "ICETK", "ICMR", "RWMR", "SNMR")]
+    assert [part.replace("var_RH=", "var_SPFH=") for part in selector(gfs)] == selector(gdas)
+    assert set(hydrometeors) <= set(selector(gdas))
     assert "var_SPFH=on" in gdas and "var_RH=on" not in gdas
     assert "filter_gdas_0p25.pl" in gdas
     assert "file=gdas.t12z.pgrb2.0p25.f000" in gdas
@@ -82,10 +83,10 @@ def test_the_gdas_crop_asks_for_every_variable_its_mapping_binds():
     # mapping says GFS writes them on (50..1000 hPa, no 70 hPa): 41 levels
     # x 5 fields + 19 single-level records + 5 x 22.
     assert len(levels) == 41
-    assert fetch.container_record_count("gdas", levels) == 224 + 110
-    assert fetch.container_subset_record_count("gdas") == 334
-    # GFS decodes through its bridge and binds no mapping: unchanged.
-    assert fetch.container_subset_record_count("gfs") == 124
+    assert fetch.container_record_count("gdas", levels) == 224 + 110 + 2
+    assert fetch.container_subset_record_count("gdas") == 336
+    # GFS decodes through its bridge, which reads them too, on 21 levels.
+    assert fetch.container_subset_record_count("gfs") == 124 + 105 + 2
 
 
 def test_an_unknown_model_is_refused():

@@ -122,11 +122,11 @@ def test_member_edge_summary_groups_only_matching_trajectories():
 
     lines = _member_edge_notes([plan(0, "gfs-pressure", 25.), plan(1, "gfs-pressure", 25.),
                                 plan(2, "gfs-pressure", 0.), plan(3, "gefs", 25.)])
-    # GEFS publishes no hydrometeor masses on its boundary (RRFS does since 3.0.15).
+    # GEFS publishes cloud water alone on its boundary (since 3.0.20; RRFS all five since 3.0.15).
     assert len(lines) == 3
     assert "0, 1" in lines[0] and "5 columns either way" in lines[0]
     assert "2" in lines[1] and "linear table" in lines[1]
-    assert "gefs" in lines[2] and "inactive" in lines[2] and "25 km" in lines[2]
+    assert "gefs" in lines[2] and "(qc)" in lines[2] and "5 columns either way" in lines[2]
 
 
 def test_moving_report_keeps_each_segment_edge_receipt():
@@ -173,7 +173,8 @@ def test_ring_reports_weighted_sides_per_member(capsys):
         assert z["served_fraction_of_source_by_side"]["qr"] == {
             "west": 1., "east": None, "south": pytest.approx(80 / 81),
             "north": pytest.approx(40 / 42)}
-        assert "qr/south" in capsys.readouterr().err
+        # Told in words since 3cab79e0bf; the receipt keeps the mass/side names.
+        assert "(south edge: rain)" in capsys.readouterr().err
         members = bc.ensemble_hydrometeor_ring_receipt(
             cfg, ("qr",), {1: {(0, 1): a}, 2: {(1, 3): b}})["members"]
         assert members["1"]["near_zero"] == ["qr/south"]

@@ -16,6 +16,7 @@ def _queued_run(tmp_path, monkeypatch, config_text):
     config = tmp_path / "observation-scorecard.config.json"
     config.write_text(config_text)
     monkeypatch.setenv("WOOF_HEX_OBSERVATION_CONFIG", str(config))
+    monkeypatch.setenv(scorecard.SCORING_ENV, "background")
     queued = []
     monkeypatch.setattr(scorecard, "queue_retry", lambda run, config: queued.append(config))
     scorecard.forecast_hook(run, init=init, grid=tmp_path / "grid.nc", start="2026-10-10_00:00:00")
@@ -65,7 +66,8 @@ def test_shared_inputs_are_fetched_once_across_threads(tmp_path):
     assert got == ["object"] * 8 and calls == [1]
 
 
-def test_door_without_a_forecast_hook_queues_cpu_scoring(tmp_path, monkeypatch):
+def test_a_door_queues_the_background_scorer_only_when_the_environment_asks_for_it(tmp_path, monkeypatch):
+    monkeypatch.setenv(scorecard.SCORING_ENV, "background")
     run = tmp_path / 'forecast'
     config = tmp_path / 'config.json'
     config.write_text('{}')

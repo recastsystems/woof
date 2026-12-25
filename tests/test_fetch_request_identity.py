@@ -481,6 +481,7 @@ def _polygon_plan(folder: Path) -> Path:
     return plan_path
 
 
+@pytest.mark.usefixtures("staged_wif")
 def test_run_plan_resolve_reads_a_relative_polygon_beside_the_plan(
         tmp_path, monkeypatch, capsys):
     plan_path = _polygon_plan(tmp_path / "portable plan")
@@ -756,7 +757,7 @@ def test_a_complete_recent_gfs_folder_is_reused_without_asking_anyone(
     monkeypatch.setattr(gfs_transport, "_download",
                         _dated_gfs_download(downloads))
     out = tmp_path / "gfs"
-    fetch.fetch_gfs(cycle=cycle, hours=(0, 3), area=fetch.parse_area(AREA),
+    fetch.fetch_gfs(cycle=cycle, hours=(0, 1, 2, 3), area=fetch.parse_area(AREA),
                     out=out, progress=lambda line: None)
     before = _files(out)
 
@@ -1010,7 +1011,7 @@ def test_an_offline_gfs_rerun_names_no_host_for_files_it_only_checks(
     monkeypatch.setattr(gfs_transport, "_download",
                         _dated_gfs_download(downloads))
     out = tmp_path / "gfs"
-    fetch.fetch_gfs(cycle=datetime(2026, 1, 31, 18), hours=(0, 3),
+    fetch.fetch_gfs(cycle=datetime(2026, 1, 31, 18), hours=(0, 1, 2, 3),
                     area=fetch.parse_area(AREA), out=out,
                     progress=lambda line: None)
     capsys.readouterr()
@@ -1023,7 +1024,7 @@ def test_an_offline_gfs_rerun_names_no_host_for_files_it_only_checks(
     assert "without asking the provider" in captured.out
     assert "nomads" not in captured.err
     assert "starting (" not in captured.err
-    assert captured.err.count("is already on disk; checking it here") == 2
+    assert captured.err.count("is already on disk; checking it here") == 4
 
 
 def _never_asked(monkeypatch) -> None:
@@ -1057,7 +1058,7 @@ def test_a_damaged_gfs_crop_is_refused_by_name_before_any_host_is_asked(
     monkeypatch.setattr(gfs_transport, "_download",
                         _dated_gfs_download(downloads))
     out = tmp_path / "gfs"
-    fetch.fetch_gfs(cycle=cycle, hours=(0, 3), area=fetch.parse_area(AREA),
+    fetch.fetch_gfs(cycle=cycle, hours=(0, 1, 2, 3), area=fetch.parse_area(AREA),
                     out=out, progress=lambda line: None)
     capsys.readouterr()
     downloads.clear()

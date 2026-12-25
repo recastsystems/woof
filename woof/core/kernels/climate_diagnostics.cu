@@ -72,7 +72,7 @@ extern "C" __global__ void clwrf_output_calc(
  float *rainncvstd,
  float *cl_nsteps,
  float *cl_nsteps_wind,
- int count,float dt,float xtime,float secs,int diag_int,int wind_int,int restart) {
+ int count,float dt,float xtime,float secs,int diag_int,int wind_int,int restart,int marks,int wind_marks) {
  int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=count)return;
  float period=diag_int*60.f/dt,wp=wind_int*60.f/dt;
  bool reset=fabsf(fmodf(secs/dt,period))<.01f && !restart;
@@ -80,6 +80,11 @@ extern "C" __global__ void clwrf_output_calc(
  bool wr=fabsf(fmodf(secs/dt,wp))<.01f && !restart;
  bool wf=fabsf(fmodf((secs+dt)/dt,wp))<.01f;
  int n=(int)period,nw=(int)wp;
+ if(marks>=0){ // the host's interval clock, and the steps counted
+  reset=(marks&1) && !restart;finish=marks&2;
+  wr=(wind_marks&1) && !restart;wf=wind_marks&2;
+  n=reset?1:(int)cl_nsteps[i]+1;nw=wr?1:(int)cl_nsteps_wind[i]+1;
+ }
  cl_nsteps[i]=(float)n;cl_nsteps_wind[i]=(float)nw;
  float tt=xtime+__fdiv_rn(dt,60.f);
  cl_six(t2[i],tt,reset,finish,n,t2min[i],t2max[i],tt2min[i],tt2max[i],t2mean[i],t2std[i]);

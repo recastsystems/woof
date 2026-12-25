@@ -9,18 +9,21 @@ from __future__ import annotations
 import ctypes as ct
 import hashlib
 from pathlib import Path
+import sys
 
 import numpy as np
 
+#: ``max_ts_locs`` with no limit set: every station the file lists.
+EVERY_STATION = -1
 
-DEFAULTS = {"tslist": "", "ts_buf_size": 200, "max_ts_locs": 5,
+DEFAULTS = {"tslist": "", "ts_buf_size": 200, "max_ts_locs": EVERY_STATION,
             "max_ts_level": 15, "tslist_unstagger_winds": False}
 
 
 def validate_config(cfg):
     if not isinstance(cfg.tslist, str):
         raise ValueError("tslist must name the WRF station file")
-    for name, lower, upper in (("ts_buf_size", 1, None), ("max_ts_locs", 0, None),
+    for name, lower, upper in (("ts_buf_size", 1, None), ("max_ts_locs", EVERY_STATION, None),
                                ("max_ts_level", 1, 999)):
         value = getattr(cfg, name)
         if type(value) is not int or value < lower or (upper is not None and value > upper):
@@ -50,6 +53,43 @@ def _transform(grid, first, second, direction):
         raise RuntimeError(rust_bridge.last_error(library))
 
 
+def _names(rows, most=12):
+    """Prefix and station name of plan rows, the first ``most`` of them."""
+    words = [f"{row[9]} ({row[10].strip()})" if row[10].strip() else row[9] for row in rows]
+    return ", ".join(words[:most]) + (
+        f" and {len(words) - most} more" if len(words) > most else "")
+
+
+def skipped_stations(cfg, source, placed):
+    """Name every listed station that gets no file, or None when all do.
+
+    WRF drops both kinds without a word: a station past ``max_ts_locs`` and
+    one whose nearest cell is off the grid. Files exist only for the rest, so
+    a reader who listed twenty stations is told which ones to look for.
+    """
+    from woof.tslist_bridge import read_stations
+    rows = [row.split("\t") for row in source.splitlines()]
+    kept = {row.split("\t")[0] for row in placed.splitlines()}
+    outside = [row for row in rows if row[0] not in kept]
+    beyond = []
+    if cfg.max_ts_locs != EVERY_STATION:
+        read = {row[0] for row in rows}
+        _, everything = read_stations(cfg.tslist, EVERY_STATION, ideal=cfg.map_proj == 0)
+        beyond = [row for row in (line.split("\t") for line in everything.splitlines())
+                  if row[0] not in read]
+    if not outside and not beyond:
+        return None
+    total = len(rows) + len(beyond)
+    words = [f"station time series on domain {cfg.grid_id}: {len(kept)} of "
+             f"{total} listed station(s) get files"]
+    if outside:
+        words.append(f"off this domain: {_names(outside)}")
+    if beyond:
+        words.append(f"past max_ts_locs = {cfg.max_ts_locs}: {_names(beyond)}; "
+                     "leave max_ts_locs out to read them all")
+    return ". ".join(words)
+
+
 def placement(node, streamed=None):
     """One setup readback of selected static header metadata, never per step."""
     import cupy as cp
@@ -62,6 +102,9 @@ def placement(node, streamed=None):
     if geographic and cfg.map_proj != 0:
         _transform(node.grid, first, second, 1)
     placed = place_stations(source, first, second, cfg.nx, cfg.ny)
+    skipped = skipped_stations(cfg, source, placed)
+    if skipped is not None:
+        print(f"note: {skipped}", file=sys.stderr, flush=True)
     rows = [row.split("\t") for row in placed.splitlines()]
     ij = np.array([(int(row[1]) - 1, int(row[2]) - 1) for row in rows], dtype=np.int32).reshape(-1, 2)
     if not rows:

@@ -108,7 +108,7 @@ def test_final_output_publication_is_not_labeled_preparation():
     reporter(_heartbeat(status='finalizing:write-capsule'))
     reporter(_heartbeat(status='failed'))
     text = stream.getvalue()
-    assert 'Finishing: write capsule' in text
+    assert 'Forecast done; finishing its files' in text
     assert 'reported a failure' in text
     assert 'Preparing:' not in text
     assert 'Forecast complete' not in text

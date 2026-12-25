@@ -112,6 +112,31 @@ def test_drag_statistics_come_from_the_producer_when_it_makes_them_else_hex(tmp_
     assert calls and calls[0][0][:2] == ['--mesh', 'm']
 
 
+def test_a_gfs_v17_member_finds_its_drag_statistics_and_tables_before_the_card(tmp_path, monkeypatch):
+    """The zoom-globe door makes what gfs_v17 reads beside the start, from the geography the run named; no other suite waits."""
+    from woof.hex import gfs_v17_start, kim_gwd_static
+    from woof.hex import mesh_plan_door as door
+    calls = []
+    monkeypatch.setattr(kim_gwd_static, 'ensure', lambda grid, geog=None, log=None: calls.append(('kim', grid, geog)))
+    monkeypatch.setattr(gfs_v17_start, 'stage_gfs_v17_fix_files', lambda cycle, log=None: calls.append(('tables', cycle)))
+    grid, storm, v17 = tmp_path / 'g.nc', ['--physics-suite=convection_permitting'], ['--forecast-arg=--physics-suite=gfs_v17']
+    assert door.kim_statistics_job([storm], grid, tmp_path, '2026-12-19T12', tmp_path) is None and not calls
+    door.kim_statistics_job([storm, v17], grid, tmp_path, '2026-12-19T12', tmp_path).result()
+    assert calls == [('kim', grid, tmp_path), ('tables', '2026-12-19T12')]
+
+
+def test_a_named_geography_holds_for_every_step_of_a_command(tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+    from woof.hex import cli
+    monkeypatch.setenv('GPUWM_WPS_GEOG', '/elsewhere')
+    with cli._named_geography(SimpleNamespace(geog=tmp_path)):
+        assert os.environ['GPUWM_WPS_GEOG'] == str(tmp_path)
+    assert os.environ['GPUWM_WPS_GEOG'] == '/elsewhere'
+    with cli._named_geography(SimpleNamespace(geog=None)):
+        assert os.environ['GPUWM_WPS_GEOG'] == '/elsewhere'
+
+
 def test_the_ported_framework_initializes_gf_li_as_the_fork_does_with_nothing():
     """THE BREAKAGE (first IFS zoom-globe run, 2026-10-31 02:21Z): the forecast refused at start, "init_convection for
     GFL / Tiedtke schemes has no ported path"; the fork's init_convection (driver_convection.F at 1d6e370e and

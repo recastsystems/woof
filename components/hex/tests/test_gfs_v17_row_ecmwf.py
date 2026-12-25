@@ -11,7 +11,7 @@ import pytest
 from woof.hex import gfs_v17_builder as B
 from woof.hex.gfs_v17_rows import ecmwf as E
 
-SOURCES = ("ifs", "ifs-0p1", "ifs-gfs-top", "ifs-ens", "aifs", "aifs-ifs-soil", "aifs-ens")
+SOURCES = ("ifs", "ifs-0p1", "ifs-gfs-top", "ifs-ens", "aifs", "aifs-ifs-soil", "aifs-ens", "aifs-ens-ifs-soil")
 VALID = datetime(2026, 12, 3, tzinfo=timezone.utc)
 
 
@@ -83,7 +83,8 @@ def test_the_ifs_rows_select_snow_density_and_ice_thickness():
 
 def test_aifs_soil_ends_at_28_cm_and_is_held_down_ifs_soil_reaches_2_m():
     assert ROWS_BELOW() == {"ifs": "refuse", "ifs-0p1": "refuse", "ifs-gfs-top": "refuse", "ifs-ens": "refuse",
-                            "aifs": "hold-deepest", "aifs-ifs-soil": "refuse", "aifs-ens": "hold-deepest"}
+                            "aifs": "hold-deepest", "aifs-ifs-soil": "refuse", "aifs-ens": "hold-deepest",
+                            "aifs-ens-ifs-soil": "refuse"}
     w, _ = B.soil_layer_weights(((0, .07), (.07, .28)), below="hold-deepest")
     assert np.allclose(w[2:], [[0, 1], [0, 1]])
 

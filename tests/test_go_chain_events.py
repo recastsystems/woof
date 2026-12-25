@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from woof import chain_events, go_cli, run_stamp
+from woof import chain_events, geog_area, go_cli, run_stamp
 from woof.chain_events import (
     BOOT_STAGE, CHAIN_EVENTS_FILENAME, TTFP_DEFINITION, TTFP_FROM_MTIME,
     TTFP_FROM_RECEIPT, GoChainEvents, read_chain_events, stage_walls,
@@ -35,6 +35,8 @@ from test_go_chain import (
     _a_card_whose_free_vram_this_file_decides, gfs_config, staged_geog,
     _FakePopen, _FakeCompleted,
 )
+
+REAL_STAGE_FOR_RUN = geog_area.stage_for_run   # read before tests/conftest.py's pin
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -164,8 +166,14 @@ def _run_a_chain(tmp_path, monkeypatch, gfs_config, staged_geog, *,
                 "", encoding="utf-8")
             _write_step_log(run)
             if early_render and "--render-products" in command:
+                # The receipt names the products the runner was asked
+                # for, as the real early render's does: the default is
+                # the standard maps since f592e31e34, and a receipt for
+                # another list is (rightly) not used by the finalize stage.
                 _publish_early_render(
-                    Path(command[command.index("--render-dir") + 1]), frame)
+                    Path(command[command.index("--render-dir") + 1]), frame,
+                    render_products=command[
+                        command.index("--render-products") + 1])
         if command[:4] == [command[0], "-m", "woof.cli", "render"]:
             out = Path(command[command.index("--out") + 1])
             (out / "d01").mkdir(parents=True, exist_ok=True)
@@ -234,7 +242,8 @@ def _write_step_log(run_dir: Path) -> None:
 
 
 def _publish_early_render(render_dir: Path, frame: Path, *,
-                          published_unix_ms: int | None = None) -> None:
+                          published_unix_ms: int | None = None,
+                          render_products: str = "all") -> None:
     """What ``woof.first_products`` leaves behind, receipt included.
 
     The digests are REAL, because the finalize stage checks them before
@@ -263,7 +272,7 @@ def _publish_early_render(render_dir: Path, frame: Path, *,
         "frame": str(frame), "domain": 1,
         "frame_sha256": _sha256(frame),
         "valid_time": "2026-07-29T18:00:00",
-        "render_products": "all",
+        "render_products": render_products,
         "written": [{"name": "d01/analysis.png", "sha256": _sha256(picture)}],
         "render_seconds": 2.5,
         # A finished render records its exit; a receipt without it is not
@@ -458,6 +467,9 @@ def test_a_refused_gate_leaves_no_run_directory_behind(
     on every refusal.
     """
 
+    # Since 3.0.20 a missing tree is fetched, and only a named folder that is not there is refused; that check lives
+    # in the function tests/conftest.py replaces, so the real one is put back.
+    monkeypatch.setattr(geog_area, "stage_for_run", REAL_STAGE_FOR_RUN)
     root = tmp_path / "never"
     rc = cli_main(["go", str(gfs_config), "--outdir", str(root),
                    "--geog-root", str(tmp_path / "no-geography-here")])
@@ -539,7 +551,10 @@ def test_time_to_first_plot_is_printed_and_persisted(completed_chain):
                  if record.get("event") == "first_products_ready")
     assert ready["seconds_from_launch"] == pytest.approx(
         summary["time_to_first_plot_seconds"])
-    assert ready["render_products"] == "all"
+    # A go that names no products renders the default list (the standard
+    # maps since f592e31e34), and the early render's receipt says so.
+    from woof.go_cli import DEFAULT_RENDER_PRODUCTS
+    assert ready["render_products"] == DEFAULT_RENDER_PRODUCTS == "standard"
 
 
 def test_without_an_early_render_the_pictures_own_mtimes_answer(

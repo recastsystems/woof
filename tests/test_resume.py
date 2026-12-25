@@ -185,20 +185,22 @@ def _parse(argv):
     class _Stop(Exception):
         pass
 
-    original = cli.argparse.ArgumentParser.parse_args
+    from woof.cli_help import ForecastParser
+
+    original = ForecastParser.parse_args
 
     def capture(self, args=None, namespace=None):
         namespace = original(self, args, namespace)
         captured["args"] = namespace
         raise _Stop()
 
-    cli.argparse.ArgumentParser.parse_args = capture
+    ForecastParser.parse_args = capture
     try:
         cli.main(argv)
     except _Stop:
         pass
     finally:
-        cli.argparse.ArgumentParser.parse_args = original
+        ForecastParser.parse_args = original
     return captured["args"]
 
 
@@ -229,7 +231,7 @@ def test_cli_resume_resolves_then_dispatches_as_run(tmp_path, monkeypatch,
         seen["config"] = path
         return SimpleNamespace(name="stub-exp"), object()
 
-    def fake_run(exp, data, outdir, *, restart=None, health_debug=False):
+    def fake_run(exp, data, outdir, *, restart=None, health_debug=False, source=None):
         seen["restart"] = restart
         from types import SimpleNamespace
         return SimpleNamespace(wrfout_paths=[], completed_seconds=0.0,
@@ -968,7 +970,7 @@ def test_cli_resume_loads_the_config_the_run_recorded(tmp_path, monkeypatch,
         seen["config"] = path
         return SimpleNamespace(name="stub-exp"), object()
 
-    def fake_run(exp, data, outdir, *, restart=None, health_debug=False):
+    def fake_run(exp, data, outdir, *, restart=None, health_debug=False, source=None):
         seen["restart"] = restart
         return SimpleNamespace(wrfout_paths=[], completed_seconds=0.0,
                                nan_free=True)
@@ -1029,6 +1031,10 @@ def test_cli_resume_refuses_a_blown_up_child_that_recorded_no_config(
                         records_config=False)
     _blown_up_report(outdir)
 
+    # `resume` asks for CuPy at its front door before it reads the directory,
+    # so on an install without CuPy (the public CPU job) that door answered.
+    from woof import capabilities
+    monkeypatch.setattr(capabilities, "require_for_command", lambda command: None)
     monkeypatch.chdir(tmp_path)
     rc = cli.main(["resume", "child-settings.toml", "--outdir", str(outdir),
                    "--no-supervise"])

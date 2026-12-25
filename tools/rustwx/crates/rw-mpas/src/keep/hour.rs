@@ -10,6 +10,7 @@ use crate::convert::{RADAR_U_EARTH, RADAR_V_EARTH, WRF_GRAVITY, WRF_THETA_REFERE
 use crate::fieldmap::{FieldSource, Rank, CELL_LINEAR_FIELDS, FIELD_MAP, RECORD_FIELD_SET};
 use crate::history::{assert_mesh_agrees, expected_levels, read_init_fields, HistoryRead, MpasFrame};
 use crate::weights::OFF_MESH_FILL;
+use crate::window::Window;
 
 /// How the cells remap fills a grid point from the mesh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +43,10 @@ impl FieldSet {
                 set.insert(needs.to_string());
             }
         }
+        // One component of a wind near a pole is made from both (crate::earth_winds).
+        let partners: Vec<String> =
+            set.iter().filter_map(|name| crate::earth_winds::partner(name)).map(|(partner, _)| partner).collect();
+        set.extend(partners);
         FieldSet { names: Some(set) }
     }
 
@@ -246,7 +251,9 @@ impl<'m> HourSource<'m> {
             RADAR_U_EARTH | RADAR_V_EARTH => {
                 let source = if name == RADAR_U_EARTH { "U" } else { "V" };
                 let (values, levels) = self.source(source)?;
-                return Ok(gather(map, RemapKind::Linear, values, levels));
+                let mut out = gather(map, RemapKind::Linear, values, levels);
+                self.turn_earth_wind(map, source, RemapKind::Linear, &mut out)?;
+                return Ok(out);
             }
             _ => {}
         }
@@ -257,7 +264,9 @@ impl<'m> HourSource<'m> {
             if levels != 1 {
                 return Err(KeepError::Refusal(format!("{name} is not a surface plane")));
             }
-            return Ok(gather(map, RemapKind::Cell, values, 1));
+            let mut out = gather(map, RemapKind::Cell, values, 1);
+            self.turn_earth_wind(map, name, RemapKind::Cell, &mut out)?;
+            return Ok(out);
         };
         let levels = expected_levels(mapping, &self.frame)
             .ok_or_else(|| KeepError::MissingField(format!("{name} has no level count on this hour")))?;
@@ -278,7 +287,9 @@ impl<'m> HourSource<'m> {
                     )));
                 }
                 let kind = if CELL_LINEAR_FIELDS.contains(&name) { RemapKind::Linear } else { RemapKind::Cell };
-                gather(map, kind, source, levels)
+                let mut out = gather(map, kind, source, levels);
+                self.turn_earth_wind(map, name, kind, &mut out)?;
+                out
             }
         };
         match name {
@@ -298,6 +309,33 @@ impl<'m> HourSource<'m> {
             Rank::V3d => restagger_y(&values, levels, ny, nx),
             _ => values,
         })
+    }
+
+    /// The converter's reading of a wind near a pole on each point's own east and north (`crate::earth_winds`), with the
+    /// same cells, weights and coordinates.
+    fn turn_earth_wind(&self, map: &ViewMap, name: &str, kind: RemapKind, values: &mut [f32]) -> Result<(), KeepError> {
+        let Some((partner, east)) = crate::earth_winds::partner(name) else { return Ok(()) };
+        if !crate::earth_winds::reaches(&map.frame_meta.xlat) {
+            return Ok(());
+        }
+        let (own, levels) = self.source(name)?;
+        let Some((other, _)) = self.frame.fields.get(&partner) else { return Ok(()) };
+        let (latitude, longitude) = Window::from_spec_json(&map.frame_meta.window_spec_json)?.coordinates()?;
+        if latitude.len() != map.points() {
+            return Err(KeepError::StaleMaps(format!(
+                "view {} holds {} points and its window {}", map.name, map.points(), latitude.len()
+            )));
+        }
+        crate::earth_winds::turn_to_points(
+            values, own, other, east, levels, (&latitude, &longitude),
+            (&self.frame.latitude_degrees, &self.frame.longitude_degrees),
+            |p| match (map.cell_of_point[p], kind) {
+                (OFF_POINT, _) => None,
+                (_, RemapKind::Linear) => Some((map.linear.cells[p], map.linear.weights[p])),
+                (cell, RemapKind::Cell) => Some(([cell; 3], [1.0, 0.0, 0.0])),
+            },
+        );
+        Ok(())
     }
 
     fn source(&self, name: &str) -> Result<(&[f32], usize), KeepError> {
@@ -379,4 +417,61 @@ fn restagger_y(values: &[f32], levels: usize, ny: usize, nx: usize) -> Vec<f32> 
         dst[ny * nx..].copy_from_slice(&src[(ny - 1) * nx..ny * nx]);
     }
     out
+}
+
+#[cfg(test)]
+mod pole_tests {
+    use super::*;
+    use crate::convert::{convert_frame, tests as frames, ConvertOptions};
+    use crate::keep::{FrameMeta, LinearMap};
+    use crate::weights::MeshCoordinates;
+
+    /// The store's own reading of an hour is the work frame's, the winds around a pole included. It wrote each cell's u
+    /// and v as they were, and 28 of a frame's 257 variables were not the frame's (21 Dec 2026).
+    #[test]
+    fn a_views_winds_near_a_pole_are_the_work_frames() {
+        let (frame, mesh): (_, MeshCoordinates) = frames::wind_over_the_pole(0.0);
+        let weights = frames::polar_weights(&mesh);
+        let f32s = |values: &[f64]| values.iter().map(|&v| v as f32).collect::<Vec<f32>>();
+        let cells: Vec<u32> = weights.cell_index.iter().map(|&c| c as u32).collect();
+        let view = ViewMap {
+            name: "pole".into(),
+            nx: weights.nx,
+            ny: weights.ny,
+            linear: LinearMap {
+                cells: cells.iter().map(|&c| [c; 3]).collect(),
+                weights: vec![[1.0, 0.0, 0.0]; cells.len()],
+            },
+            cell_of_point: cells,
+            frame_meta: FrameMeta {
+                window: weights.window_name.clone(), window_spec_json: weights.window.spec_json(),
+                window_description: String::new(), grid_label: None, role: None, projection: vec![],
+                mesh_sha256: String::new(), weights_sha256: String::new(), max_nearest_cell_km: 0.0,
+                off_mesh_points: 0, boundary_zone: None,
+                xlat: f32s(&weights.target_latitude), xlong: f32s(&weights.target_longitude),
+            },
+        };
+        let path = std::env::temp_dir().join(format!("rw-mpas-store-pole-{}.nc", std::process::id()));
+        convert_frame(&frame, &weights, &path, &ConvertOptions { clobber: true, ..ConvertOptions::default() }).unwrap();
+        let file = netcrust::File::open(&path).unwrap();
+        let maps = StoreMaps::of_views(mesh, vec![view]);
+        let identity = HourIdentity {
+            path: PathBuf::new(), bytes: 0, mtime_ns: 0, writer_sha256: None, durable_mark: false, mark_mtime_ns: None,
+        };
+        let hour = HourSource { maps: &maps, frame, identity, read_seconds: 0.0 };
+        for name in ["U", "V", "U10", "V10"] {
+            assert_eq!(hour.view_field(0, name).unwrap(), file.read_f32_stored(name).unwrap().unwrap(), "{name}");
+        }
+        let _ = std::fs::remove_file(&path);
+        // A record plane and the radar pair have no row in that frame; they are held against the wind itself.
+        for (east, north) in [("MPAS_UZONAL_850HPA", "MPAS_UMERIDIONAL_850HPA"), (RADAR_U_EARTH, RADAR_V_EARTH)] {
+            let (u, v) = (hour.view_field(0, east).unwrap(), hour.view_field(0, north).unwrap());
+            for p in 0..u.len() {
+                let (eu, ev) = frames::over_the_pole(weights.target_latitude[p], weights.target_longitude[p]);
+                assert!((u[p] - eu).abs() < 0.2 && (v[p] - ev).abs() < 0.2, "{east} at {p}: ({}, {}) for ({eu}, {ev})", u[p], v[p]);
+            }
+        }
+        // Asking for one component reads both.
+        assert!(FieldSet::from_names(&["U10"]).wants("V10") && FieldSet::from_names(&[RADAR_V_EARTH]).wants("U"));
+    }
 }

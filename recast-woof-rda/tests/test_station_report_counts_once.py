@@ -38,6 +38,7 @@ def window(tmp_path, monkeypatch):
     cp.asarray, cp.float32, cp.int32 = (lambda a, dtype=None: np.asarray(a, dtype=dtype)), np.float32, np.int32
     fast, ops = ModuleType("multi_radar_obs_gpu"), ModuleType("all7_obs_operators_gpu")
     fast.build_obs_interp3d, fast.station_on_model_ground = None, lambda elev, geom, cells: np.ones(len(cells), dtype=bool)
+    fast.station_cells = lambda geom, tree, lats, lons, cos_ref, networks=None: tree.query(np.column_stack([np.asarray(lats), np.asarray(lons)]), k=1)
     for name in ("DenseSurfaceObs", "GoesGlmSlotObs", "UpperAir3DObs"):
         setattr(ops, name, lambda **kw: NS(**kw))
     monkeypatch.setitem(sys.modules, "cupy", cp)
@@ -50,20 +51,27 @@ def window(tmp_path, monkeypatch):
 
 def test_a_report_enters_one_slot_the_nearest_to_its_time(window):
     seen = Counter()
-    for ep, s in zip(SLOTS, window["sfc_slots"]):
+    assert window["sfc_slots"][3] is None                                    # only reports from after the analysis were nearest to it
+    for ep, s in zip(SLOTS[:3], window["sfc_slots"]):
         for t, ok in zip(s.t_obs, s.valid_t):
             if ok > 0:
                 when = EP + 60.0 * (float(t) - 300.0)             # the made-up temperature tells the report's time
                 seen[round(float(t) - 300.0)] += 1
                 assert abs(when - ep) == min(abs(when - x) for x in SLOTS)
-    assert seen == {-19: 1, -13: 1, -4: 1, 1: 1, -7: 2, 19: 1, -8: 1}       # -7: two rows, KMCO and MCO; -36 is too old
-    assert sum(window["sfc_info"]["obs_per_slot"]) == 9                      # ten rows of stations it may use, one too old
+    assert seen == {-19: 1, -13: 1, -4: 1, -7: 2, -8: 1}                    # -7: two rows, KMCO and MCO; -36 is too old
+    assert sum(window["sfc_info"]["obs_per_slot"]) == 7                      # ten rows of stations it may use, one too old, two too late
+
+
+def test_no_report_from_after_the_analysis(window):
+    """Two analyses of one hour share --out-dir: the 18:15 one opened the file the 18:45 one wrote (half of its reports later)."""
+    assert max(float(t) for s in window["sfc_slots"][:3] for t in s.t_obs if np.isfinite(t)) <= 300.0
+    assert list(runner.nearest_slot(EP + np.array([-1200.0, 0.0, 1.0, 1200.0, np.nan]), SLOTS, 1200.0)) == [0, 3, -1, -1, -1]
 
 
 def test_all_reports_of_a_station_weigh_as_much_as_one(window):
     for quantity in ("valid_t", "valid_qv", "valid_uv"):
         total = Counter()
-        for s in window["sfc_slots"]:
+        for s in window["sfc_slots"][:3]:
             for cell, w in zip(s.cell_idx, getattr(s, quantity)):
                 total[int(cell)] += float(w)
         assert total == pytest.approx({1: 1.0, 2: 1.0, 3: 1.0}), quantity          # CW01, KMCO with MCO, KTPA
@@ -143,6 +151,9 @@ def test_fast_engine_takes_one_report_per_station_the_nearest_to_the_analysis(tm
     often, d2 = analysis([("MCO", -23, 0.5), ("KMCO", -3, 2.0), ("KMCO", 17, 1.0), ("KTPA", -25, 0.0), ("KTPA", -5, -1.0)])
     assert np.allclose(once, often, atol=1e-4) and once[1] > 300.5 > once[2]
     assert d1["n_train_T"] == d2["n_train_T"] == 2
+    # one file serves the cycles of its hour: at 18:00 the report of 18:02 is not yet made, nearest though it is
+    later, d3 = analysis([("KMCO", -3, 2.0), ("KTPA", -5, -1.0), ("KMCO", 2, 9.0), ("KTPA", 1, 9.0)])
+    assert np.allclose(once, later, atol=1e-4) and d3["n_train_T"] == 2
 
 
 def test_the_receipts_fit_reads_the_reports_of_all_slots(tmp_path):

@@ -402,9 +402,10 @@ def test_the_documentation_anchor_check_is_listed() -> None:
 # a case skips there, and these pin exactly when it may.
 
 
-def _tree(root: Path, *, builder: bool, rules: str, files: tuple[str, ...] = ()) -> Path:
+def _tree(root: Path, *, builder: bool, rules: str | None, files: tuple[str, ...] = ()) -> Path:
     root.mkdir(parents=True, exist_ok=True)
-    (root / "RELEASE-EXCLUDE.txt").write_text(rules, encoding="utf-8")
+    if rules is not None:
+        (root / "RELEASE-EXCLUDE.txt").write_text(rules, encoding="utf-8")
     for name in files + ((SNAPSHOT_BUILDER,) if builder else ()):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text("x\n", encoding="utf-8")
@@ -448,9 +449,17 @@ def test_nothing_skips_once_the_builder_stops_marking_the_export(tmp_path: Path)
     """Rules that ship work/** leave no way to tell the trees apart, so nothing may skip."""
     tree = _tree(tmp_path / "tree", builder=False, rules="docs/private/**\n")
     assert export_skip_reason("docs/private/ledger.md", root=tree) is None
-    bare = tmp_path / "bare"
-    bare.mkdir()
-    assert export_skip_reason("docs/private/ledger.md", root=bare) is None
+
+
+def test_a_public_copy_without_the_list_names_the_file_it_does_not_hold(tmp_path: Path) -> None:
+    """THE BREAKAGE THIS PREVENTS: 3.0.20's public copy has no RELEASE-EXCLUDE.txt.  There no case was skipped, and
+    tests/test_p3_wrf461_oracle_gpu.py stopped on a missing private folder with its public cases unrun."""
+    bare = _tree(tmp_path / "bare", builder=False, rules=None, files=("docs/public/page.md",))
+    assert "reads docs/private/ledger.md, which this public copy" in export_skip_reason(
+        "docs/private/ledger.md", "docs/public/page.md", root=bare)
+    assert export_skip_reason("docs/public/page.md", root=bare) is None
+    development = _tree(tmp_path / "dev", builder=True, rules=None)
+    assert export_skip_reason("docs/private/ledger.md", root=development) is None
 
 
 def test_this_tree_is_classified_the_way_its_builder_says() -> None:

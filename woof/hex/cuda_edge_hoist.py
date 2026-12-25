@@ -29,7 +29,7 @@ Every block of a multi-card LTS run on the 60-3 km mesh (61 to 108 thousand
 columns) sat under the old size, on kernels that cost 2.7 microseconds per
 column-step where the fixed ranks beside them (over 400,000 edges) paid 1.6.
 Final-state hashes are identical either way.  Below 36,870 edges nothing was
-measured, so the element kernels stay below ``HOIST_MIN_EDGES`` = 30,000.
+measured, so the element kernels stay below ``HOIST_MIN_EDGES`` = 15,000.
 
 ``WOOF_HEX_EDGE_HOIST_CHECK=N`` also runs the element kernel on the first N
 calls of each hoisted kernel on each device and compares the two outputs word

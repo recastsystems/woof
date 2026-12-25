@@ -535,6 +535,29 @@ def test_the_wrf_time_globals_and_land_category_count_match_the_reference():
     assert int(noon_thirty["JULDAY"]) == 199
 
 
+def test_a_domain_with_a_lateral_boundary_states_how_many_rows_it_holds():
+    """A map leaves the outer blending rows out only if the file says how many there are.
+
+    THE BREAKAGE THIS PREVENTS: a 3 km Iowa run's surface-based CAPE map read 3522 J/kg (median) on
+    its west edge and 1632 twelve cells in, a false frame of severe weather round the map.
+    RED before the fix: the file stated nothing, so the renderer drew every row.
+    """
+    from dataclasses import replace
+
+    from woof.config import RunConfig
+    from woof.io.wrfout import BOUNDARY_ROWS_ATTR, boundary_rows_attrs, wrf_global_attrs
+
+    grid = SimpleNamespace(truelat1=38.5, truelat2=38.5, stand_lon=-97.5, ref_lat=35.5, ref_lon=-98.0)
+    start = datetime(2026, 7, 28, 6)
+    run = RunConfig(nx=60, ny=60, nz=20, dx=3000.0, dy=3000.0, dt=15.0, ztop=16000.0, run_seconds=3600.0)
+    assert boundary_rows_attrs(run) == {}  # periodic: no boundary, nothing to leave out
+    assert BOUNDARY_ROWS_ATTR not in wrf_global_attrs(grid, start, run=run)
+    for name in ("specified", "nested"):
+        attrs = wrf_global_attrs(grid, start, run=replace(run, **{name: True}))
+        assert attrs[BOUNDARY_ROWS_ATTR] == run.spec_bdy_width == 5
+        assert attrs[BOUNDARY_ROWS_ATTR].dtype == np.dtype(np.int32)
+
+
 def test_the_patch_extent_globals_match_the_reference_file():
     """The twelve ``*_PATCH_*`` globals WRF's own I/O layer reads.
 
@@ -604,7 +627,11 @@ def test_state_frame_from_domain_state():
     s.qv[...] = 0.004
     f = state_frame(s)
     assert set(f) == {"T", "THM", "U", "V", "W", "PH", "MU", "PHB", "MUB",
-                      "HGT", "QVAPOR", "QCLOUD", "QRAIN", "P_TOP", "ZNU", "ZNW"}
+                      "HGT", "QVAPOR", "QCLOUD", "QRAIN", "P_TOP", "ZNU", "ZNW",
+                      # the vertical grid's own numbers, as WRF writes them
+                      "FNM", "FNP", "RDNW", "RDN", "DNW", "DN", "C1H", "C2H",
+                      "C3H", "C4H", "C1F", "C2F", "C3F", "C4F",
+                      "CF1", "CF2", "CF3", "CFN", "CFN1"}
     # USE_THETA_M=0 publishes the actual dry-theta prognostic as THM.
     np.testing.assert_array_equal(f["THM"], f["T"])
     assert all(isinstance(a, np.ndarray) and a.dtype == np.float32
@@ -1241,7 +1268,8 @@ def test_per_domain_writer_builds_static_metadata_once(
     metadata_calls = []
     global_start_calls = []
 
-    def build_metadata(grid, static_fields):
+    def build_metadata(grid, static_fields, run):
+        assert run is cfg.run  # the soil layers and WRF's fixed words come from it
         metadata_calls.append((grid, static_fields))
         return metadata
 

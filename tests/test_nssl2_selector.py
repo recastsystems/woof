@@ -333,6 +333,7 @@ def test_trusted_mp18_acceptance_uses_alias_checks_without_reductions(
     driver = object.__new__(physics.PhysicsDriver)
     driver.state = SimpleNamespace(mup=np.zeros(surface, dtype=np.float32))
     driver.mp_physics = 18
+    driver._sr_roundoff_upper = physics._sr_roundoff_envelope(18, 60.0)[0]
     driver.microphysics = result
     driver._pending_rainbl = np.zeros(surface, dtype=np.float32)
     driver.microphysics_updates = 0

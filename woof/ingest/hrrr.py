@@ -366,6 +366,14 @@ def _load_verified_hrrr_native_window(
         if manifest_entries is not None and payload.relative_to(root) not in manifest_entries:
             raise ValueError(f"optional surface payload is not bound by the bridge manifest: {payload}")
         fields[name] = _map_f32(payload, (ny, nx))
+    from .native_supplements import gate_leaf_water
+    for name in gate_leaf_water(gate):
+        payload = atmosphere_dir / f"{name}.f32le"
+        if forecast_hour != available_hours[0] and not payload.is_file():
+            continue
+        if manifest_entries is not None and payload.relative_to(root) not in manifest_entries:
+            raise ValueError(f"leaf water payload is not bound by the bridge manifest: {payload}")
+        fields[name] = _map_f32(payload, (ny, nx))
     from .native_supplements import (gate_optional_hybrid_fields,
                                      gate_supplement_fields,
                                      gate_withheld_optional_hybrid_fields)
@@ -473,19 +481,30 @@ def load_hrrr_pipeline_ready_window(
 
 
 def hrrr_source_grid() -> LambertGrid:
-    """Return the HRRR grid expressed in WPS's fixed-radius coordinates.
+    """The HRRR grid where HRRR has it: 3 km on WPS's 6,370 km sphere.
 
-    Scaling ``dx`` by ``R_WPS/R_HRRR`` makes WPS's 6,370-km projection
-    geometrically identical to GRIB shape-of-Earth 6 (6,371.229 km).
+    HRRR is a WRF run, so its cells lie where WPS's sphere puts them: its
+    own geo_em's latitudes and longitudes are this grid's to a metre, and
+    its orography registers on GMTED2010 with no displacement.  The GRIB
+    header names another sphere (shape of the earth 6, 6,371.229 km).
+    Read on that one, as WPS reads it, every cell lies past its place by
+    the distance from the south-west corner times 1.9e-4: 0.5 km in
+    Colorado, 1.2 to 1.5 km in Maine, over terrain that stays put.
+
+    ``GPUWM_WRF_EXACT=1`` keeps WPS's reading (``dx`` scaled by
+    ``R_WPS / R_GRIB``).
     """
+    from woof.wrf_exact import ENABLED as wrf_exact
+
+    spacing = HRRR_WPS_EQUIVALENT_DX_M if wrf_exact else HRRR_GRID_SPACING_M
     return LambertGrid(
         ref_lat=21.138123,
         ref_lon=-122.719528,
         truelat1=38.5,
         truelat2=38.5,
         stand_lon=-97.5,
-        dx=HRRR_WPS_EQUIVALENT_DX_M,
-        dy=HRRR_WPS_EQUIVALENT_DX_M,
+        dx=spacing,
+        dy=spacing,
         e_we=1800,
         e_sn=1060,
         known_x=1.0,
@@ -496,9 +515,8 @@ def hrrr_source_grid() -> LambertGrid:
 #: On the identity route, how far (in source cells) the projected position
 #: of a target point may sit from its lattice position before the target
 #: is refused as not the native grid.  The native grid's two descriptions
-#: (WPS's sphere, where the model integrates, and the GRIB header's,
-#: which :func:`hrrr_source_grid` reproduces; hrrr_target
-#: .native_grid_identity) agree at the south-west corner and drift apart
+#: (WPS's sphere, where the model integrates and :func:`hrrr_source_grid`
+#: puts it, and the GRIB header's; hrrr_target.native_grid_identity) agree at the south-west corner and drift apart
 #: with distance from it: MEASURED 0.20 cells at the grid centre and 0.35
 #: at the north-east corner.  Half a cell is the geometric limit past
 #: which a point belongs to another cell.
@@ -1976,6 +1994,18 @@ def interpolate_hrrr_to_lambert(
     for name in ("LCDC", "MCDC", "HCDC"):
         if name in source:
             out[name] = mass_plan.apply(source[name], method="bilinear")
+    # The water on the plants' leaves, from the source's land alone as the
+    # snow is: woof.ingest.leaf_water starts the land model with it.
+    from woof.ingest.leaf_water import SOURCE_FIELD as leaves
+    if leaves in source:
+        out[leaves], coastal_repairs[leaves] = _coastal_surface_match(
+            source[leaves], mass_plan.apply(source[leaves], method="bilinear"),
+            source_land, target_land, mass_plan.iy, mass_plan.ix,
+            mass_plan.fy, mass_plan.fx, engine=engine,
+            native=stencil_native, workers=stencil_workers,
+            method="bilinear", chain=_WPS_SNOW_CHAIN, land_only=True,
+            closed_edges=sum(_EDGE_BITS[edge] for edge in _native_edges_of(snapshot)))
+        operators[leaves] = "bilinear;coastal-matching:" + "+".join(_WPS_SNOW_CHAIN)
     for name in ("QC", "QI", "QR", "QS", "QG"):
         out[name] = mass_plan.apply(source[name], method="bilinear")
     aerosol_mapping_counts = {}
@@ -2058,6 +2088,13 @@ def interpolate_hrrr_to_lambert(
         closed_edges=sum(_EDGE_BITS[edge] for edge in _native_edges_of(snapshot)),
         nearest_y=mass_plan.nearest_iy, nearest_x=mass_plan.nearest_ix)
     operators["XICE"] = "nearest;coastal-matching:" + "+".join(_WPS_SNOW_CHAIN)
+    from woof.ingest import ice_snow
+    settled = dict(source_land=source_land, target_land=target_land,
+                   target_y=mass_plan.y_host, target_x=mass_plan.x_host, chain=_WPS_SNOW_CHAIN,
+                   native=stencil_native, workers=stencil_workers)
+    for name, values in {**ice_snow.taken(source, out, **settled),
+                         **ice_snow.column(source, out, temperature="SOILT", **settled)}.items():
+        out[name] = engine.float32(values)
     source_sina, source_cosa = _source_window_rotation(snapshot)
 
     def map_grid_relative_wind(u_name, v_name):
@@ -2159,6 +2196,7 @@ def interpolate_hrrr_to_lambert(
         fields=out,
         boundary_tracers=boundary_tracers,
         withheld_fields=getattr(snapshot, "withheld_fields", None) or None,
+        condensate_in_pressure=True,
         horizontal_operators=operators,
         masked_field_repairs=coastal_repairs,
     )

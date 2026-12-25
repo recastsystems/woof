@@ -15,8 +15,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from tests.test_ensemble_percentile_containment import (DEFAULT_KINDS, NX, NY, VALID, _ensbatch, _files, _requests,
-                                                         _unavailable)
+from test_ensemble_percentile_containment import (DEFAULT_KINDS, NX, NY, VALID, _ensbatch, _files, _requests,
+                                                  _unavailable)
 
 pytestmark = pytest.mark.gpu
 
@@ -28,7 +28,7 @@ def _streamed_run(root, *, members=5, hours=3, **collector_options):
     import cupy as cp
     from woof import rustwx
     from woof.ensemble.batch_product_output import HeadlineDiagnosticCollector
-    ny, nx, nz = 20, 24, 6
+    ny, nx, nz = 20, 24, 24
     lat, lon = np.meshgrid(np.linspace(30, 40, ny, dtype=np.float32), np.linspace(-100, -88, nx, dtype=np.float32),
                            indexing="ij")
     start = datetime(2026, 12, 13, 0)
@@ -37,7 +37,10 @@ def _streamed_run(root, *, members=5, hours=3, **collector_options):
     rng = np.random.default_rng(7)
     yy, xx = np.mgrid[0:ny, 0:nx].astype(np.float32)
     hgt = (100 + 50 * np.sin(xx / 5)).astype(np.float32)
-    levels = np.linspace(0, 3000, nz + 1, dtype=np.float32)
+    levels = np.linspace(0, 15000, nz + 1, dtype=np.float32)
+    middle = 0.5 * (levels[:-1] + levels[1:])[:, None, None]
+    air = np.maximum(288.0 - 0.0068 * middle, 215.0)                          # K, over ground near 980 hPa
+    pressure = 98000.0 * np.exp(-9.81 * middle / (287.0 * 0.5 * (air + 288.0)))
     phb = np.ascontiguousarray((levels[:, None, None] + hgt[None]) * np.float32(9.80665), dtype=np.float32)
     rain = np.zeros((members, ny, nx), np.float32)
     for hour in range(hours):
@@ -45,13 +48,20 @@ def _streamed_run(root, *, members=5, hours=3, **collector_options):
             if hour:
                 rain[m] += rng.gamma(0.6, 2.0, (ny, nx)).astype(np.float32)
             speed = (3 + m + rng.random((ny, nx))).astype(np.float32)
-            shear = np.linspace(1.0, 2.5, nz, dtype=np.float32)[:, None, None]
+            shear = np.linspace(1.0, 4.0, nz, dtype=np.float32)[:, None, None]
+            column = np.ones((1, ny, nx), np.float32)
             fields = {"U10": speed * 0.8, "V10": speed * 0.6, "T2": np.full((ny, nx), 285, np.float32),
                       "Q2": np.full((ny, nx), 0.006, np.float32), "PSFC": np.full((ny, nx), 98000, np.float32),
                       "RAINNC": rain[m].copy(),
                       "U": np.pad(speed * 0.8, ((0, 0), (0, 1)), mode="edge")[None] * shear,
                       "V": np.pad(speed * 0.6, ((0, 1), (0, 0)), mode="edge")[None] * shear,
                       "PH": np.zeros((nz + 1, ny, nx), np.float32), "PHB": phb, "HGT": hgt,
+                      # The rows the gust and the severe fields are made from, a warmer and moister member each time.
+                      "T": (air + 0.3 * m) * (1.0e5 / pressure) ** (2.0 / 7.0) * column - 300.0,
+                      "P": np.zeros((nz, ny, nx), np.float32), "PB": pressure * column,
+                      "QVAPOR": (0.008 + 0.001 * m) * np.exp(-middle / 2500.0) * column,
+                      "UST": np.full((ny, nx), 0.4, np.float32), "HFX": np.full((ny, nx), 120.0, np.float32),
+                      "QFX": np.full((ny, nx), 5.0e-5, np.float32),
                       "PBLH": (400 + 100 * m + 200 * rng.random((ny, nx))).astype(np.float32)}
             fields = {k: cp.asarray(np.ascontiguousarray(v, dtype=np.float32)) for k, v in fields.items()}
             collector.submit(state=None, streamed=SimpleNamespace(history_fields=lambda f=fields: f),
@@ -119,6 +129,36 @@ def test_a_gust_failure_mid_run_drops_gust_from_that_hour_for_every_member(tmp_p
         assert any(r.get("field") == "gust" and r.get("status") == "unavailable"
                    for r in frames[valid]["product_availability"])
     assert "gust" in frames["2026-12-13_00:00:00"]["available_fields"]
+
+
+@pytest.mark.gpu
+def test_every_hour_has_the_severe_and_pressure_maps_and_a_failure_takes_only_them(tmp_path, monkeypatch):
+    """The front door's whole path: member columns to maps (20 Dec 2026 list: an ensemble had none of these)."""
+    pytest.importorskip("cupy")
+    if _ensbatch() is None:
+        pytest.skip("no rw_ensbatch of this tree on this host")
+    from woof.ensemble import severe as severe_module
+    off, _, _ = _streamed_run(tmp_path / "off", severe=False)
+    on, manifest, _ = _streamed_run(tmp_path / "on")
+    for field in ("mslp", "z500"):
+        for product in ("mean", "spread", "min", "max", "paintball", "spaghetti", "postage"):
+            assert sum(name.endswith(".png") and f"ens_{product}_{field}" in name for name in on) >= 3, (field, product)
+    for frame in manifest["frames"]:
+        assert set(severe_module.FIELDS) <= set(frame["available_fields"])
+        undrawn = {r["field"] for r in frame["product_availability"] if r["status"] == "not drawn" and r["product"] == "all"}
+        assert not undrawn & {"mslp", "z500"}
+    of_severe = lambda name: any(f"_{field}" in name for field in severe_module.FIELDS)
+    kept = {name: digest for name, digest in on.items() if name.endswith(".png") and not of_severe(name)}
+    assert kept == {name: digest for name, digest in off.items() if name.endswith(".png")}
+
+    def failed(*args, **kwargs):
+        raise ValueError("injected")
+    monkeypatch.setattr(severe_module, "diagnose", failed)
+    broken, manifest, collector = _streamed_run(tmp_path / "broken")
+    assert {n: d for n, d in broken.items() if n.endswith(".png")} == {n: d for n, d in off.items() if n.endswith(".png")}
+    assert collector.severe is False and "injected" in collector.severe_unavailable
+    rows = [r for frame in manifest["frames"] for r in frame["product_availability"] if r["field"] == "mucape"]
+    assert rows and all(r["status"] == "unavailable" and "injected" in r["reason"] for r in rows)
 
 
 @pytest.mark.gpu

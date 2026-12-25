@@ -79,9 +79,11 @@ def test_binary32_aerosol_units_carry_the_limiter_the_run_runs(monkeypatch, unit
     closed_input = _rewrite_input(monkeypatch, unit)
     _door(monkeypatch, closed="0")
     wrf_input = _rewrite_input(monkeypatch, unit)
+    from woof.core.pass_bound import bounded
     for file_name in files:
-        ordinary = (KDIR / file_name).read_text(encoding="utf-8")
-        closed = thompson_closed.patched(file_name, ordinary)
+        # The run compiles each file with its pass counts bounded (woof.core.pass_bound) on top of its form.
+        ordinary = bounded((KDIR / file_name).read_text(encoding="utf-8"))
+        closed = bounded(thompson_closed.patched(file_name, (KDIR / file_name).read_text(encoding="utf-8")))
         assert closed != ordinary, file_name
         assert closed in closed_input and ordinary not in closed_input, (unit, file_name)
         assert ordinary in wrf_input and closed not in wrf_input, (unit, file_name)

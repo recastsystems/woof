@@ -130,7 +130,9 @@ the GDAS analysis file), not an engine change.
 
 MEASURED end to end on real 2026-08-17 00Z bytes (operational NOMADS
 AIGFS pres+sfc at f000/f006, subCentre 0 on every message, plus the same
-cycle's GDAS 0.25-degree analysis): `woof prep --source aigfs` composed
+cycle's GDAS 0.25-degree analysis, the donor taken until 3.0.19; a run now
+borrows the same fields from the same cycle's GFS analysis, which posts three
+hours earlier): `woof prep --source aigfs` composed
 and initialized the 30 km demo domain in 11.9 s (decode+compose 7.5 s);
 `woof sim` ran the six-hour window to PASS in 14.8 s wall on the
 RTX 5090 (7 history frames, `prepared_content_sha256` identical across

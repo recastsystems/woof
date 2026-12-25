@@ -181,21 +181,40 @@ def _les_state(cfg, seed: int = 2026):
 REAL_CASES_ENV = "WOOF_AD_REAL_CASES"
 
 
-def real_case_folder(name: str):
+def real_case_cache():
+    """Where a real case's folder made on first use goes: ``$XDG_CACHE_HOME/woof/ad-real-cases`` (or ``~/.cache``)."""
+    import os
+    import pathlib
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return pathlib.Path(base) / "woof" / "ad-real-cases"
+
+
+def real_case_folder(name: str, *, make: bool = True):
     """The WRF-input folder (``wrfinput_d01``, ``wrfbdy_d01``, ``namelist.input``, each optionally .gz) of a real case.
 
     Looked for under ``$WOOF_AD_REAL_CASES/<name>``, then in a source tree's
-    ``tests/data/ad_regional/<name>``.  Gzipped files are expanded into a
-    temporary folder.  ``tools/ad/regional/make_real_case.py`` makes a folder
-    through the engine's own front door (``woof go CASE.toml --prepare-only``).
+    ``tests/data/ad_regional/<name>``, then in the user's cache
+    (``woof.ad.regional.realcase.cache_root``).  Gzipped files are expanded into a
+    temporary folder.  Found nowhere, the folder is made once through the
+    engine's own front door (``realcase.make``: ``woof go CASE.toml
+    --prepare-only``, which fetches the HRRR files from NOAA's public archive)
+    under ``$WOOF_AD_REAL_CASES`` when it is set, in the cache otherwise; a
+    preparation that fails raises ``FileNotFoundError`` naming what to run.
+    THE BREAKAGE THIS PREVENTS: from a pip install the three real cases the
+    commands list ended in a traceback, because their folders and the script
+    that makes them were only in the source tree.
     """
     import gzip
     import os
     import pathlib
     import shutil
+    import subprocess
+    import sys
     import tempfile
-    roots = [pathlib.Path(os.environ[REAL_CASES_ENV])] if os.environ.get(REAL_CASES_ENV) else []
+    env_root = pathlib.Path(os.environ[REAL_CASES_ENV]) if os.environ.get(REAL_CASES_ENV) else None
+    roots = [env_root] if env_root is not None else []
     roots.append(pathlib.Path(__file__).resolve().parents[3] / "tests" / "data" / "ad_regional")
+    roots.append(real_case_cache())
     for root in roots:
         d = root / name
         if not d.is_dir():
@@ -212,9 +231,38 @@ def real_case_folder(name: str):
             else:
                 raise FileNotFoundError(f"real case {name}: {d} has no {f} (or {f}.gz)")
         return out
-    raise FileNotFoundError(
-        f"real case {name}: no WRF-input folder under {' or '.join(str(r) for r in roots)}; set "
-        f"{REAL_CASES_ENV} to a folder holding {name}/ (make one with tools/ad/regional/make_real_case.py)")
+    where = env_root if env_root is not None else real_case_cache()
+    again = f"python -m woof.ad.regional.realcase {name} {where} [--geog-root WPS_GEOG]"
+    try:    # imported only to make a folder: the reference process loads this file by path from any installed woof
+        from woof.ad.regional import realcase
+    except ImportError:
+        realcase = None
+    if not make or realcase is None or name not in realcase.EXPECTED:
+        raise FileNotFoundError(
+            f"real case {name}: no WRF-input folder under {' or '.join(str(r) for r in roots)}; make it with "
+            f"`{again}`, or set {REAL_CASES_ENV} to a folder holding {name}/")
+    print(f"woof adjoint: real case {name}: making its WRF-input folder once, in {where / name}, through "
+          f"woof go --prepare-only (the HRRR files of 18Z 21 May 2024 from NOAA's public archive)",
+          file=sys.stderr, flush=True)
+    try:
+        return realcase.make(name, where)            # the engine reads GPUWM_WPS_GEOG itself
+    except (subprocess.CalledProcessError, OSError) as exc:
+        raise FileNotFoundError(
+            f"real case {name}: its WRF-input folder could not be made in {where} ({exc}); the preparation's own "
+            f"message is above. Run `{again}` once it is fixed, or set {REAL_CASES_ENV} to a folder holding "
+            f"{name}/") from exc
+
+
+def _boundary_clock(state, cfg) -> None:
+    """Give the state the boundary clock ``woof run`` gives its root.
+
+    Without one its edge was WRF's zone while the forecast's passes the model's own air out where the wind
+    leaves (``lbc_outflow``), and the derivative was that of another edge than the one forecast.
+    """
+    from woof.ingest import lateral_bc
+    bind = getattr(lateral_bc, "bind_state_clock", None)      # an older engine the gates may run has none
+    if bind is not None:
+        bind(state, cfg)
 
 
 def _build_real(case: Case):
@@ -230,6 +278,7 @@ def _build_real(case: Case):
     di = init.restore_domain(dom, grid, bundle, start_time=exp.start_time,
                              scratch_arena=None, dycore_state_workspace=None)
     di.initialize_physics()
+    _boundary_clock(di.state, dom.run)
     return di.state, dom.run
 
 
@@ -290,6 +339,7 @@ def _build_wrfinput(folder, spinup: int, cfg_overrides=None):
     state, cfg = init.state, dom.run
     if cfg_overrides:
         cfg = dataclasses.replace(cfg, **cfg_overrides)
+    _boundary_clock(state, cfg)
     for _ in range(int(spinup)):
         dycore.step(state, cfg)
     cp.cuda.Stream.null.synchronize()
@@ -457,7 +507,8 @@ def build_case(name: str, *, spinup: int | None = None, cfg_overrides: dict | No
     state_end = _state(cfg, 0.25, case.map_factor)
     lbc = build_state_lateral_boundaries([state, state_end], [0.0, 3600.0],
                                          spec_bdy_width=cfg.spec_bdy_width)
-    attach_lateral_boundaries(state, lbc)
+    attach_lateral_boundaries(state, lbc, every_interval=True)
+    _boundary_clock(state, cfg)
     del state_end
     ny, nx = cfg.ny, cfg.nx
     landmask = np.ones((ny, nx), dtype=np.float32)

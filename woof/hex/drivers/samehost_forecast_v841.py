@@ -98,6 +98,21 @@ def _whole_mesh_cell_area(mesh, proof, layouts):
         return None
 
 
+def _hour0_heights(prepared, start_step):
+    """The whole mesh's interface heights for the hour-0 frame's parcel fields (``woof.hex.parcel_fields.refresh``), as an
+    array the caller owns; None for a resumed run, which writes no hour-0 frame.
+
+    Read while the preparation is held. THE BREAKAGE THIS PREVENTS: the hour-0 frame is assembled on the history writer's
+    thread after ``host_lifetime.release_preparation`` has left ``host["prepared"]`` without its vertical coordinate, and
+    every forecast on more than one rank, on either physics route, stopped at its first frame on "SimpleNamespace object
+    has no attribute vertical" (a 120 km gfs_v17 globe on two ranks, 21 Dec 2026)."""
+    if int(start_step) != 0:
+        return None
+    import numpy as np
+
+    return np.array(prepared.vertical.zgrid, copy=True)
+
+
 def _gfs_v17_whole_mesh(group, layouts, cell_area, *, first_step, regional=False):
     """gfs_v17's set-up reductions over every column, for ranks that each hold only their own columns.
 
@@ -482,6 +497,106 @@ def visible_card_memory():
                  for device in range(count))
 
 
+def card_free_memory(count):
+    """Ordinal -> (free, total) bytes of the ``count`` visible cards before any CUDA context; {} where NVML does not say."""
+    from woof.hex.samehost_admission import cuda_card_memory, within_pool_limits
+    try:
+        import cupy as cp
+        return {device: (int(free), int(total))
+                for device, (free, total) in within_pool_limits(cuda_card_memory(cp, tuple(range(count)))).items()}
+    except Exception:  # no CuPy, no NVML answer or no device: the count rule goes on without the free memory
+        return {}
+
+
+def split_fits(request, levels, free):
+    """``fits(count)`` for :func:`woof.hex.card_choice.choose` on this route: whether each of the ``count`` freest cards
+    (``free``: bytes, freest first) holds the largest rank of the split, at the price :func:`admit_request` asks of a
+    rank alone on its card (one card: what the forecast door asks of one member). The real partition is priced again
+    before any card is used."""
+    from woof.hex import forecast_door as door
+    from woof.hex.device_admission import (admission_suite, arwen_shared_card_floor_bytes, model_for_card,
+                                          samehost_rank_model)
+    from woof.hex.mpasphys.rank_ledger import largest_rank
+
+    card = door.read_card_profile()
+    suite = admission_suite(getattr(request, "physics_suite", None))
+    margin = getattr(request, "memory_margin", None)
+
+    def fits(count):
+        if len(free) < count:
+            return False
+        local = largest_rank(int(request.cells), count)["local_cells"]
+        model = model_for_card(card, "global", levels=int(levels))
+        if count > 1:
+            model = samehost_rank_model(model, ranks=count, process_ranks=True)
+        need = max(int(model.required_bytes(local)),
+                   arwen_shared_card_floor_bytes([local], int(levels), suite, margin, card=card,
+                                                 mesh_cells=int(request.cells)) or 0)
+        return need <= free[count - 1]
+
+    return fits
+
+
+def start_levels(request):
+    """The start's own level count (55 where no start says)."""
+    from woof.hex.mesh_rows import _dimensions
+    try:
+        return int(_dimensions(Path(request.init))["nVertLevels"])
+    except (AttributeError, TypeError, OSError, KeyError, ValueError):
+        return 55
+
+
+def choose_cards(request, memory):
+    """(policy, devices): the count ``select_card_count`` gives this run and the cards it takes, the freest that nobody
+    else uses (:func:`woof.hex.card_choice.free_cards`), every visible card where those do not hold it."""
+    from woof.hex.card_choice import free_cards
+    from woof.hex.device_admission import select_card_count
+    from woof.hex.rank_processes import supported
+
+    ok, why = supported()
+    several = (ok, "" if ok else why)
+    levels = start_levels(request)
+    available = card_free_memory(len(memory))
+    if not available:
+        policy = select_card_count(request.cells, min(memory), len(memory), levels=levels, several=several)
+        return policy, tuple(range(policy["selected_cards"]))
+    everything = sorted(available, key=lambda card: (-available[card][0], card))
+    for cards in (free_cards(available), everything):
+        fits = split_fits(request, levels, [available[card][0] for card in cards])
+        policy = select_card_count(request.cells, min(memory), len(cards), levels=levels, fits=fits, several=several)
+        if policy["reason"] != "no count holds it":
+            break
+    policy["visible_cards"] = len(memory)
+    return policy, tuple(sorted(cards[:policy["selected_cards"]]))
+
+
+def resumed_cards(arguments, memory=None):
+    """(policy, devices) of a run that resumes a checkpoint: the count that wrote it, on the freest cards nobody else
+    uses (woof.hex.restart_ranks names the breakage). None without a checkpoint of this route."""
+    checkpoint = getattr(arguments, "restart_from", None)
+    if checkpoint is None or not Path(checkpoint).is_file():   # a missing file is refused by name further on
+        return None
+    from woof.hex import restart_ranks
+    count = restart_ranks.written_on(checkpoint)
+    if count is None:
+        return None
+    policy = {"selected_cards": max(count, 1), "reason": "restart",
+              "basis": f"the checkpoint was written on {max(count, 1)} card{'s' if count > 1 else ''}"}
+    if count == 0:
+        return policy, ()
+    memory = visible_card_memory() if memory is None else memory
+    if len(memory) < count:
+        if restart_ranks.any_count(checkpoint):   # cut again for the cards this machine has, chosen as for any run
+            return None
+        raise ValueError(restart_ranks.count_words(count, len(memory)))
+    from woof.hex.card_choice import free_cards
+    available = card_free_memory(len(memory))
+    order = sorted(available, key=lambda card: (-available[card][0], card)) or list(range(len(memory)))
+    idle = free_cards(available) if available else []
+    policy["visible_cards"] = len(memory)
+    return policy, tuple(sorted((idle if len(idle) >= count else order)[:count]))
+
+
 def automatic_options(arguments, request):
     """Use capacity policy rows, then the existing verified layout builder."""
     from woof.hex.device_admission import select_card_count, single_card_rows
@@ -498,25 +613,35 @@ def automatic_options(arguments, request):
         }})
         return None
 
+    resumed = resumed_cards(arguments)
     # No device query or step-loop replacement for rows that always select one.
     policy = select_card_count(request.cells, 0, 1)
-    if single_card_rows(request.cells):
+    if resumed is not None and not resumed[1]:   # one card, no ranks
+        time_ledger.emit("forecast.construct", attrs={"card_selection": resumed[0]})
+        return None
+    if resumed is None and single_card_rows(request.cells):
         grant = card_queue.granted()
         visible = grant or [token for token in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if token]
         policy.update(visible_cards=len(visible) if visible else None, card_memory_bytes=None,
                       basis="every memory tier for this mesh selects one card; no extra CUDA census")
         time_ledger.emit("forecast.construct", attrs={"card_selection": policy})
         return None
-    memory = visible_card_memory()
-    policy = select_card_count(request.cells, min(memory), len(memory))
-    time_ledger.emit("forecast.construct", attrs={"card_selection": policy})
+    memory = visible_card_memory() if resumed is None else ()
+    policy, devices = choose_cards(request, memory) if resumed is None else resumed
     count = policy["selected_cards"]
-    if count == 1:
+    time_ledger.emit("forecast.construct", attrs={"card_selection": policy})
+    if resumed is not None:
+        print(f"woof hex: {policy['basis']}, so this run resumes on {count} (cards "
+              f"{','.join(str(card) for card in devices)})", file=sys.stderr, flush=True)
+    if len(memory) > 1:
+        from woof.hex import card_choice
+        card_choice.say(card_choice.words(policy, cells=request.cells))
+    if count == 1 and resumed is None:
         return None
     from woof.hex.file_digest import sha256_file
 
     selected = built_layout_arguments(arguments, request, count)
-    selected.samehost_devices = ",".join(str(device) for device in range(count))
+    selected.samehost_devices = ",".join(str(device) for device in devices)
     selected.samehost_fingerprint_every = int(getattr(request, "fingerprint_every", 0))
     options = request_options(selected, request)
     from woof.hex.partition_topology_v841 import place_ranks
@@ -1462,8 +1587,8 @@ def _exchange_before_scalar_boundary_adjust(regional, exchanger):
     if getattr(original, "_samehost_exchange_first", False):
         return
 
-    def adjust(scalars, rk_step):
-        exchanger.round_transport(scalars)
+    def adjust(scalars, rk_step, interior_work=None):
+        exchanger.round_transport(scalars, **({} if interior_work is None else {"interior_work": interior_work}))
         return original(scalars, rk_step)
 
     adjust._samehost_exchange_first = True
@@ -1577,22 +1702,25 @@ def admit_request(request, registry, options, door):
     from woof.hex.forecast_door import stochastic_array_ledger
     from woof.hex.stochastic import StochasticConfig
     from woof.hex.cuda_backend.arch_admission import PROVEN_COMPUTE, admitted_architecture, below_floor_refusal
-    if len(options["devices"]) > 1 and StochasticConfig.parse(getattr(request, "stochastic", None)).enabled:
-        raise ValueError("partitioned stochastic forcing needs halo-aware streamfunction curl and "
-                         "global dissipation reductions; these are not implemented, so this route "
-                         "would apply inconsistent forcing between ranks. Use one global rank per member")
+    if (_lead_host_card_of_rank(options) is not None
+            and StochasticConfig.parse(getattr(request, "stochastic", None)).enabled):
+        # The ranks add their sums over the links of one machine (woof.hex.stochastic.RankSums); ranks of a second
+        # machine have none, and would each normalise the perturbations on their own part of the mesh.
+        raise ValueError("SPPT and SKEB run on the cards of one machine; this member is split over several. Name the "
+                         "cards of one machine, or give --no-sppt --no-skeb")
     for name in ("WOOF_HEX_NO_LOCAL_GPU", "GPUWM_NO_LOCAL_GPU"):
         if os.environ.get(name, "") not in ("", "0"):
             raise ValueError(f"{name} is set; same-host admission cannot open a local card")
     import cupy as cp
     from woof.hex.drivers.samehost_rank_group_v841 import executor_choice
-    from woof.hex.samehost_admission import cuda_card_memory, split_fit_words
+    from woof.hex.samehost_admission import cuda_card_memory, split_fit_words, within_pool_limits
     executor, _ = executor_choice(options.get("rank_executor"), options["devices"])
     devices = sorted(set(options["devices"]))
     lead_cards = _lead_host_card_of_rank(options)
     hip = getattr(cp.cuda.runtime, "is_hip", False)
     count = cp.cuda.runtime.getDeviceCount() if hip else None
-    memory = {} if hip else cuda_card_memory(cp, devices)
+    memory = {} if hip else within_pool_limits(cuda_card_memory(cp, devices),
+                                               options["devices"] if executor == "processes" else ())
     records, verdicts, cards = [], [], []
     levels, species, ledger_floor = rank_shape(request, options)
     run_margin = getattr(request, "memory_margin", None)
@@ -1629,6 +1757,11 @@ def admit_request(request, registry, options, door):
                     getattr(request, "stochastic", None)).items():
                 stochastic_arrays[key] = stochastic_arrays.get(key, 0) + size
         stochastic_basis = stochastic_arrays.get("harmonic_basis", 0)
+        # The coupled ocean on this card (the first rank's, or the one named for it): woof.hex.ocean_memory.
+        from woof.hex.ocean_memory import on_card
+        ocean = on_card(device, first=options["devices"][0])
+        if ocean:
+            stochastic_arrays["coupled_ocean"] = ocean
         stochastic_bytes = sum(stochastic_arrays.values())
         predicted += stochastic_bytes
         # The opt-in non-orographic drag's local-memory store, once per rank process on this card (0 when off).
@@ -1765,6 +1898,16 @@ def admit_request(request, registry, options, door):
     # Every record carries the limiter receipt; the run reads the width from them (limiter_width_of).  Not a key of
     # its own: these options are passed whole to installed(), whose keywords are fixed.
     options["admission_records"] = records
+    if len(options["devices"]) == 1 and records:
+        # One rank holding the whole mesh is priced as the member alone, with the compact physics scratch.
+        from woof.hex import physics_scratch
+        from woof.hex.device_admission import admission_suite
+        words = physics_scratch.settle(int(request.cells), int(levels or 55),
+                                       admission_suite(getattr(request, "physics_suite", None)),
+                                       required_bytes=records[0]["required_free_bytes"],
+                                       free_bytes=records[0]["measured_free_bytes"])
+        if words:
+            physics_scratch.say(words)
     return max(verdicts, key=lambda verdict: verdict.required_bytes - verdict.free_bytes)
 
 
@@ -1840,6 +1983,13 @@ def installed(forecast, *, devices, layouts_path, part_path, transport="auto", r
             if int(options.get("fullstep_lts_max_rate", 8)) != 1:
                 from woof.hex.drivers import fullstep_lts_forecast_v841 as fullstep_forecast
 
+                # THE BREAKAGE THIS PREVENTS: the driver forwards tc_climate (None when off) on every run, and
+                # the class executor takes no such keyword, so every local time stepping run on two or more
+                # cards stopped before its first step with "execute_fullstep_lts() got an unexpected keyword
+                # argument 'tc_climate'" (48 to 3 km mesh, two cards, 21 Dec 2026).  The one-card route refuses
+                # an enabled recipe by the same words.
+                if kwargs.pop("tc_climate", None) is not None:
+                    raise ValueError("TC diagnostics are not wired to the active class executor")
                 join = getattr(forecast, "join_prepared_fingerprint", None)
                 if join is not None and "host" in kwargs:
                     join(kwargs["host"])
@@ -1967,6 +2117,25 @@ def _capture_rank_arrays(proof, host, stack, step, label, download, *, resident)
     # executors scatter its owned words to global cells with every other cell field.
     from woof.hex.uh_layers import rank_history_arrays
     arrays.update(rank_history_arrays(stack))
+    # Sea-level pressure, 500 hPa height, CAPE and CIN (woof.hex.column_fields), of this partition's own columns.
+    from woof.hex.column_fields import rank_fields
+    arrays.update(rank_fields(driver, host["scalar_names"]))
+    # A frame after the start of a run without a surface or boundary layer leaves out their fields, which hold the
+    # engine's allocated zeros, and the parcels that would start from them, as one card does
+    # (woof.hex.physics_suites.fields_left_out). THE BREAKAGE THIS PREVENTS (21 Dec 2026): a held_suarez run on several
+    # cards wrote a 2 m temperature of 0 K and a calm 10 m wind after the start where the same run on one card wrote none.
+    from woof.hex.physics_suites import fields_left_out
+    left_out = fields_left_out(host.get("physics"), step)
+    # The maps' surface, mixed-layer and most-unstable CAPE and cap (woof.hex.parcel_fields), of the same columns.
+    if "t2" not in left_out:
+        from woof.hex import parcel_fields
+        leaves, _ = proof._flatten_backend_diagnostics(diagnostic, cp, lambda value, _: value)
+        arrays.update(parcel_fields.rank_fields(cp, driver, host["scalar_names"], prepared, leaves))
+    # Its strongest 10 m wind since the last whole-hour frame (woof.hex.wind_max).
+    from woof.hex import wind_max
+    arrays.update(wind_max.rank_history_arrays(stack, lead_seconds=float(state.time_seconds)))
+    for name in left_out:
+        arrays.pop(name, None)
     regional = getattr(driver, "regional_v841", None)
     if regional is not None:
         arrays = {name: value if name == "normal_u" else regional.history_slice(value)
@@ -2102,6 +2271,10 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
         import pickle
         with Path(cycling["restart_from"]).open("rb") as stream:
             checkpoint = pickle.load(stream)
+        from woof.hex import restart_resplit, restart_step
+        checkpoint = restart_step.retimed(checkpoint, dt=float(host["config"].config_dt), expected=restart_identity,
+                                          detail=restart_detail)                        # another time step wrote it
+        checkpoint = restart_resplit.for_ranks(checkpoint, layouts, restart_identity)   # another count wrote it
         start_step = restart.validate(checkpoint, expected=restart_identity, detail=restart_detail,
                                       earlier=restart.identity(host=host, grid_sha256=sha256_file(grid_path),
                                           layouts_sha256=sha256_file(layouts_path), part_sha256=sha256_file(part_path),
@@ -2129,8 +2302,14 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
                 time_seconds=clock,
                 work_dir=Path(output_root),
             )
+            vapour = [entry["state"]["scalars"][list(host["scalar_names"]).index("qv"), 0].copy()
+                      for entry in checkpoint["ranks"]]                 # the forecast's own, for RUC's skin
             restart.scatter_analysis(checkpoint, layouts, analysis_state, analysis_saved)
             del analysis_state, analysis_saved
+            from woof.hex.cycle.analysed_ground import lay_backend_ground
+            da_receipt["ground"] = lay_backend_ground(
+                [(entry["backend_state"], layout.cell_l2g) for entry, layout in zip(checkpoint["ranks"], layouts)],
+                cycling["da_analysis"], checkpoint["valid_time"], vapour)
             print(json.dumps({"samehost_da_cycling": {"analysis": str(cycling["da_analysis"]),
                                                       "ranks": len(layouts),
                                                       "valid_time": checkpoint["valid_time"]}}), flush=True)
@@ -2279,6 +2458,9 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
                     group.group.peer_visibility = p2p_plan["peer_visibility"]
                     p2p_rank_configs = p2p_plan["rank_configs"]
                     process_receipt["p2p_halo_plan"] = p2p_plan["summary"]
+            elif process_word in ("nccl", "rccl"):
+                from woof.hex.turbo_controls import p2p_halo_passed_over
+                p2p_halo_passed_over(process_word.upper())
             for rank_idx, request in enumerate(requests[1:], 1):
                 request["process_transport"] = process_word
                 if rank_idx in p2p_rank_configs:
@@ -2351,11 +2533,16 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
             transport_type = SameHostTransport
             from woof.hex import scalar_substep
             counts = None
-            if host.get("regional") is None and scalar_substep.enabled():
+            if scalar_substep.enabled():
                 # Fixed step slots are reserved before dynamics knows the scalar count.
                 # Use the per-round transport for a schedule that can grow at run time.
                 from woof.hex.mpasphys.samehost_v842 import ThreadComm
                 pipeline = "0"
+                counts = ThreadComm.world(len(contexts))
+            from woof.hex.stochastic import StochasticConfig
+            if counts is None and StochasticConfig.parse(host.get("stochastic")).enabled:
+                # The perturbations' normalisations are sums over every rank (woof.hex.stochastic.RankSums).
+                from woof.hex.mpasphys.samehost_v842 import ThreadComm
                 counts = ThreadComm.world(len(contexts))
             if pipeline == "1":
                 from woof.hex.partition_samehost_pipeline_v841 import StepSlotTransport
@@ -2444,6 +2631,10 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
         writer = forecast.BoundaryFingerprintWriter(Path(output_root) / "boundary-fingerprints.jsonl")
         group.initial_surface(host["surface_accumulators"])
         checkpoint_files = {}
+        from woof.hex.checkpoint_io import CheckpointWriter
+        from woof.hex.forecast_resume import reached as leg_reached
+        checkpoint_writer = CheckpointWriter(output_root, checkpoint_files,
+                                             rolling_steps=(cycling or {}).get("rolling_steps") or ())
         step_rows, frame_records, frame_hashes = [], {}, {}
         health, physical_gates = [], {}
         refusal = None
@@ -2458,6 +2649,9 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
         # gfs_v17 on several ranks reads the whole mesh's cell areas inside the step scope: taken here, while the
         # mesh is still held (None on one rank).
         whole_cell_area = _whole_mesh_cell_area(mesh, proof, layouts)
+        # The hour-0 frame's parcels are formed again on the writer's thread, inside the step scope: the heights are
+        # taken here too, and dropped once that frame has them.
+        hour0 = {"zgrid": _hour0_heights(host["prepared"], start_step)}
         group.local_call("release_preparation")
         from woof.hex.host_lifetime import release_preparation
         if source_host is not host:
@@ -2603,7 +2797,9 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
                             forecast.complete_f000_surface_diagnostics(snapshot, host["f000_start_humidity"]))
                         if first_call is not None:
                             snapshot["receipt"]["f000_first_call_diagnostics"] = (
-                                forecast.complete_f000_from_first_call(snapshot, first_call.take()))
+                                forecast.complete_f000_from_first_call(snapshot, first_call.take(), host.get("surface_init_path")))
+                        from woof.hex.parcel_fields import refresh
+                        refresh(snapshot["arrays"], hour0.pop("zgrid"))   # of the completed 2 m fields
                     if frame is not None:
                         frame.timings["overlay_seconds"] = round(time.perf_counter() - began, 3)
                     began = time.perf_counter()
@@ -2747,14 +2943,15 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
                     if step in captures:
                         capture(step)
                     if cycling is not None and step in cycling["checkpoint_steps"]:
-                        entries = group.call("checkpoint")
                         label = restart.checkpoint_time(schedule, step).replace(":", ".")
                         target = Path(output_root) / f"checkpoint.{label}.pkl"
-                        checkpoint_files[str(step)] = restart.write(target, entries=entries,
-                            expected=restart_identity, detail=restart_detail, step=step, schedule=schedule, dt=dt,
-                            **({} if iau is None else {"extra": {IAU_WINDOW_KEY: window_record(iau)}}))
-                        checkpoint_files[str(step)]["sha256"] = sha256_file(target)
-                        del entries
+                        if checkpoint_writer.wanted(step, target):
+                            checkpoint_writer.submit(step, target, restart.sealed(entries=group.call("checkpoint"),
+                                expected=restart_identity, detail=restart_detail, step=step, schedule=schedule, dt=dt,
+                                **({} if iau is None else {"extra": {IAU_WINDOW_KEY: window_record(iau)}})),
+                                record=lambda _held, step=step: {"step": step})
+                    if leg_reached(step * dt):
+                        raise SystemExit(0)     # a recovery's shorter steps end here (woof.hex.forecast_resume)
                     with measure_wall("step_log"):
                         print(json.dumps({"step": step, "seconds": elapsed, "samehost_ranks": len(devices)}), flush=True)
                     gc_policy.after_step(step)
@@ -2774,6 +2971,8 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
         finally:
             if first_call is not None:
                 first_call.put(None)  # no first call will come; never leave a writer waiting
+            with measure_wall("checkpoint_drain"):
+                checkpoint_writer.close()
             gc_policy.exit()
             if product_ready is not None and last_step_clock is not None:
                 product_ready.forecast_ended(*last_step_clock)
@@ -2824,6 +3023,7 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
             "stochastic_by_rank": {str(rank): row["stochastic"] for rank, row in enumerate(finals)
                                    if row.get("stochastic") is not None},
             **({"iau": iau_record} if iau_record is not None else {}),
+            **({"nudging": finals[0]["nudging"]} if finals and finals[0].get("nudging") is not None else {}),
             **({"coupled_ocean": finals[0]["coupled_ocean"]} if finals and finals[0].get("coupled_ocean") is not None else {}),
             **({"history_product_ready": product_ready.receipt()} if product_ready is not None else {}),
             "wall_accounting": {"seconds": dict(wall_categories),
@@ -2873,6 +3073,7 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
             "exchange": exchange, "field_halo_widths": FIELD_WIDTHS,
             "memory_policy": {"setup_stream": setup_stream, "halo_field_release": field_release},
             "rank_exchanges": [row.get("exchange") for row in finals],
+            "rank_fast_parts": [row.get("fast_parts") for row in finals],
             "layouts_sha256": sha256_file(layouts_path), "part_sha256": sha256_file(part_path)}
     except BaseException as error:
         if processes:

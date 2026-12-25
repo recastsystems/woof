@@ -11,11 +11,15 @@ layout (indent 2, trailing newline).
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
+# As the test that reads this runs (tests/conftest.py): a plain process is in fast numerics.
+if not os.environ.get("GPUWM_NUMERICS", "").strip():
+    os.environ["GPUWM_NUMERICS"] = "strict"
 
 from chem_gocart_checks import FIXTURES, sulfur_case  # noqa: E402
 from woof.verify.chem_oracle import load  # noqa: E402

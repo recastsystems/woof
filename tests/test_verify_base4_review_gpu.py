@@ -310,7 +310,7 @@ def test_analysis_frame_leaves_no_values_in_the_shared_refl_scratch(monkeypatch)
             slots[name] = cp.zeros(shape, dtype=cp.float32)
         return slots[name]
 
-    def diagnose(state, cfg):
+    def diagnose(state, cfg, frame=None):
         out = state.scratch(tuple(state.qv.shape), "refl_10cm")
         out.fill(-35.0)
         return out

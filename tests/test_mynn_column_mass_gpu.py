@@ -127,7 +127,7 @@ def test_fast_numerics_keep_it_too(fast_libm):
         "r = _run('gsd_41', mynn_column_mass=True)\n"
         "print(json.dumps(dict(water=float(np.abs(r['water']).mean() / r['flux'].mean()),\n"
         "                      momentum=float(np.abs(r['momentum']).mean() / r['stress'].mean()))))\n")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GPUWM_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GPUWM_", "WOOF_"))}
     env.update(GPUWM_NUMERICS="fast", WOOF_REGIONAL_FAST_LIBM=fast_libm)
     run = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1], env=env,
                          capture_output=True, text=True)

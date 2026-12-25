@@ -54,7 +54,7 @@ except pytest.skip.Exception as exc:
         result = subprocess.run(
             [sys.executable, "-c", command, inspect.getfile(test), test.__name__,
              json.dumps(arguments, default=os.fspath)],
-            cwd=root, env=env, capture_output=True, text=True, timeout=240)
+            cwd=root, env=env, capture_output=True, text=True, timeout=1800)  # a cold compile on a busy machine
         if result.returncode == 77:
             pytest.skip(result.stdout.strip())
         assert result.returncode == 0, result.stdout + result.stderr

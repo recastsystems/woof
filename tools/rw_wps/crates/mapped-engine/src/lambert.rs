@@ -127,10 +127,10 @@ impl LambertGrid {
     /// The grid a DECLARED Lambert source implies
     /// (`mapped_source.declared_lambert_source_grid`).
     ///
-    /// The declared spacing is scaled by `R_WPS / earth_radius_m`, so the
+    /// The declared spacing is scaled by `R_WPS / sphere_radius_m()`, so the
     /// geometry stays the source's while the arithmetic stays WPS's.
     pub fn from_declaration(parameters: &crate::model::LambertParameters) -> Self {
-        let scale = EARTH_RADIUS_M / parameters.earth_radius_m;
+        let scale = EARTH_RADIUS_M / parameters.sphere_radius_m();
         Self::new(
             parameters.lat1,
             wrap180_declared(parameters.lon1),

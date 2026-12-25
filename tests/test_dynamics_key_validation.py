@@ -134,11 +134,12 @@ def test_out_of_range_dynamics_value_refuses(key, value):
     assert key in str(caught.value)
 
 
-@pytest.mark.parametrize("value", [1, 2, 4, -1])
+@pytest.mark.parametrize("value", [2, 4, -1])
 def test_unimplemented_damp_opt_refuses(value):
-    """``damp_opt`` 1 and 2 are real WRF choices this tree does not
-    implement: every damping site tests ``== 3``, so asking for them
-    silently disables the damping layer the user asked for."""
+    """``damp_opt`` 2 relaxes toward an idealised sounding's base state,
+    which real.exe never writes; 4 and -1 are no WRF choice.  Accepted,
+    they would run without the damping layer the user asked for.
+    ``damp_opt`` 1 runs: tests/test_diffusive_damping_layer.py."""
 
     with pytest.raises(ValueError, match=r"damp_opt"):
         _run(damp_opt=value, zdamp=5000.0, dampcoef=0.2)

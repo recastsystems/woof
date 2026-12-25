@@ -94,6 +94,23 @@ def test_frame_rows():
     assert out["soilm"][0] == pytest.approx(0.3 * 2.0 * 1000.0)
 
 
+def test_written_temperature_is_the_models_own():
+    """MPAS: cp = 7/2 rgas = 1004.5 (mpas_constants.F). 1003 wrote air 0.08 K too cold at 500 hPa, 0.45 K at 10 hPa."""
+    p = np.array([85000.0, 50000.0, 25000.0, 1000.0, 100.0, 10.0])[:, None]
+    t = np.array([280.0, 253.0, 222.0, 227.0, 265.0, 235.0])[:, None]
+    out = g.frame_rows({"theta": t * (1.0e5 / p) ** (2.0 / 7.0), "pressure": p}, None)
+    assert np.abs(out["tmp"] - t).max() < 1.0e-3
+
+
+def test_the_lowest_height_is_above_the_ground():
+    """The breakage: hgt_hyblev1 was the height above the sea, 1,621 m over Denver for a layer middle 12 m up. GFS's
+    zlvl is the layer's height above the ground."""
+    ground = np.array([0.0, 1609.0, 2850.0])
+    zgrid = np.stack([ground, ground + 24.0, ground + 60.0])
+    out = g.frame_rows({}, zgrid)
+    np.testing.assert_allclose(out["hgt_hyblev1"], 12.0, atol=1e-4)
+
+
 def test_write_frame_names_absent_rows(tmp_path):
     pytest.importorskip("netCDF4")
     t = g.load_table()

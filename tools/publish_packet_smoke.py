@@ -54,8 +54,13 @@ def main(argv=None) -> int:
     if not re.fullmatch(r'\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?', args.version):
         parser.error('invalid release version')
     dists, out = args.dists.resolve(), args.out.resolve()
-    wheels = [dists / f'gpuwm-{args.version}-py3-none-manylinux_2_28_x86_64.whl',
-              dists / f'woof_data-{args.version}-py3-none-any.whl',
+    # The data keeps its own version while its files stay the same; a packet carries one data wheel, the one pinned.
+    data = sorted(dists.glob('woof_data-*-py3-none-any.whl'))
+    if len(data) != 1:
+        parser.error(f'the packet must carry one woof_data wheel, found {[path.name for path in data]}')
+    wheels = [dists / f'gpuwm-{args.version}-py3-none-any.whl',
+              dists / f'recast_woof_rda-{args.version}-py3-none-manylinux_2_28_x86_64.whl',
+              data[0],
               dists / f'gpuwm_kernels-{args.version}-py3-none-any.whl',
               # 141dbf24d07: woof requires the startup companion; without it
               # pip refuses the install in the pinned image.

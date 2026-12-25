@@ -16,6 +16,9 @@ use rayon::prelude::*;
 use crate::error::{MpasError, MpasResult};
 use crate::staticfile::coordframe::CoordinateRepresentation;
 use crate::static_geog::{GeogDataset, SourceGeometry, SourceKind, TileRef};
+use crate::static_mean::{
+    fill_soil_columns_without_a_sample, flush_i32, flush_i64, plane_raw_at, CellSums, MeanPolicy,
+};
 use crate::static_memory::{
     checked_len, checked_vec, checked_vec_filled, checked_vec_with, plan_tile_parallelism,
     BufferLedger, MemoryReceipt, TileParallelPlan,
@@ -26,6 +29,22 @@ use rw_store::netcdf_classic::{
 };
 
 pub const MPAS_EARTH_RADIUS_M: f64 = 6_371_229.0;
+
+pub mod albedo_place;
+
+/// The global attribute that says where the parts of a cut source pixel lie:
+/// [`SUBPIXELS_CENTRED`] in a static whose every cut field is centred on its
+/// source pixels, `albedo12m` and `snoalb` included. A file without it holds
+/// native's places: every MPAS-A static, every file built with
+/// `--native-subpixels`, every published static and every older build's.
+pub const SUBPIXELS_ATTR: &str = "rw_mpas_subpixels";
+pub const SUBPIXELS_CENTRED: &str = "centred";
+
+/// The global attribute that says how blank satellite pixels count in the plant cover and the leaf area: a file with
+/// [`BLANKS_LEFT_OUT`] takes the mean of the pixels that hold a value. A file without it counts a blank as no plants, as
+/// MPAS-A does: every MPAS-A static, every one built with `--native-subpixels`, and every older build's.
+pub const BLANKS_ATTR: &str = "rw_mpas_blank_plants";
+pub const BLANKS_LEFT_OUT: &str = "left out";
 
 /// The outermost regional boundary ring, MPAS's `nBdyLayers = 7` (five
 /// relaxation plus two specified layers). Only cells, edges and vertices at
@@ -129,10 +148,19 @@ pub struct StaticStageOptions {
     pub native_init: bool,
     /// Optional with-lakes geography, kept separate from native land-use voting.
     pub lake_mask_geog: Option<PathBuf>,
+    /// Lay the sub-pixels of a factor above 1 where native lays them (from the
+    /// pixel's centre towards the next pixel), for a file that is compared
+    /// with a native one built at the same factor. Off, every cut field is
+    /// centred on its source pixels, the two MODIS albedo fields included:
+    /// their native factor is 3 on every mesh, and native's places put them
+    /// 1.85 km south-east of where they belong ([`albedo_place`]). It also
+    /// reads the land use and soil sets as stored at 180 degrees, as native
+    /// does ([`GeogDataset::native_reading`]).
+    pub native_subpixels: bool,
 }
 impl Default for StaticStageOptions {
     fn default() -> Self {
-        Self { vegetation_ncep: false, albedo_ncep: false, snow_ncep: false, noahmp: true, gwd: true, landuse_label: None, native_init: false, lake_mask_geog: None }
+        Self { vegetation_ncep: false, albedo_ncep: false, snow_ncep: false, noahmp: true, gwd: true, landuse_label: None, native_init: false, lake_mask_geog: None, native_subpixels: false }
     }
 }
 
@@ -181,6 +209,16 @@ pub struct StaticBuildConfig {
     /// declaration rather than from a flag, so the choice travels with the
     /// mesh instead of with the command line.
     pub coordinates: CoordinateRepresentation,
+}
+
+impl StaticBuildConfig {
+    /// Whether this build puts a field in its place that native puts beside it: the parts of a cut source pixel, or
+    /// the boxes of the native drag statistics.
+    pub fn centres_a_field(&self) -> bool {
+        !self.stages.native_subpixels
+            && (self.supersample.max(self.supersample_landuse).max(self.supersample_30s) > 1
+                || (self.stages.gwd && self.native_gwd.as_ref().is_some_and(|g| g.centred)))
+    }
 }
 
 /// The `xtime` a static carries when a caller did not say.
@@ -1815,9 +1853,16 @@ struct GeogContext<'a> {
     workers: usize,
     pool: Option<&'a rayon::ThreadPool>,
     cache: &'a TileMapCache,
+    native_subpixels: bool,
 }
 
 impl GeogContext<'_> {
+    /// Open a dataset whose tiles are mapped, with its sub-pixels where this
+    /// build lays them (see [`StaticStageOptions::native_subpixels`]).
+    fn open(&self, path: &Path) -> MpasResult<GeogDataset> {
+        Ok(GeogDataset::open(path)?.native_reading(self.native_subpixels))
+    }
+
     /// The destination map for one tile, from the cache when it is there.
     fn tile_map(&self, ds: &GeogDataset, tile: &TileRef, factor: usize) -> MpasResult<Vec<i32>> {
         validate_supersample(factor)?;
@@ -1981,35 +2026,6 @@ fn map_reaches_no_cell(map: &[i32]) -> bool {
     map.iter().all(|&cell| cell < 0)
 }
 
-/// Add a run of equal-cell contributions with one atomic operation.
-///
-/// Consecutive source pixels overwhelmingly land in the same destination
-/// cell, so folding the run before touching the shared accumulator is what
-/// keeps the parallel loop from being a queue at a handful of cache lines.
-/// The fold is integer addition, which is what makes it free of consequences.
-#[inline]
-// MPAS: mpas_init_atm_static.F:1511,1537. I8KIND integer accumulation.
-fn flush_i64(target: &[AtomicI64], index: usize, acc: i64) {
-    if acc != 0 {
-        target[index].fetch_add(acc, Ordering::Relaxed);
-    }
-}
-
-#[inline]
-// MPAS: mpas_init_atm_static.F:140,1512,1538,1772. Default INTEGER counts.
-fn flush_i32(target: &[AtomicI32], index: usize, acc: i32) {
-    if acc != 0 {
-        target[index].fetch_add(acc, Ordering::Relaxed);
-    }
-}
-
-#[inline]
-fn plane_raw_at(ds: &GeogDataset, plane: &[i64], i: usize, j: usize) -> i64 {
-    let b = ds.index.tile_bdr as usize;
-    let nx = ds.index.full_tile_nx();
-    plane[(j + b) * nx + (i + b)]
-}
-
 /// MPAS: mpas_init_atm_static.F:1736-1937,2126-2182 (category criteria,
 /// accumulation, landuse/soil-category/Noah-MP texture entry points).
 fn categorical(
@@ -2041,7 +2057,7 @@ fn categorical_with(
     lake_as_water: bool,
 ) -> MpasResult<(Vec<i32>, i64, i64, GeogDataset)> {
     let mesh = ctx.mesh;
-    let ds = GeogDataset::open(path)?;
+    let ds = ctx.open(path)?;
     if ds.index.kind != SourceKind::Categorical || ds.index.nz() != 1 {
         return Err(MpasError::Refusal(format!(
             "{} must be a one-plane categorical WPS_GEOG dataset",
@@ -2172,28 +2188,6 @@ fn take_centre_seeded() -> usize {
     CENTRE_SEEDED.with(|c| c.replace(0))
 }
 
-/// One source pixel under a mean policy's missing-value rule: the word to
-/// accumulate, or nothing when the policy skips the pixel.
-/// MPAS: mpas_init_atm_static.F:564,585 converts snow's missing value to
-/// I8KIND; monthly fields compare RKIND directly at 809,828,1043,1061.
-fn mean_sample(ds: &GeogDataset, policy: MeanPolicy, raw: i64) -> Option<i64> {
-    let missing = match policy {
-        MeanPolicy::Green | MeanPolicy::Albedo => ds.index.missing_value_rkind == Some(raw as f32),
-        _ => ds.index.missing_value == Some(raw),
-    };
-    if !missing { return Some(raw); }
-    match policy {
-        MeanPolicy::Snow => None,
-        MeanPolicy::Green => Some(0),
-        MeanPolicy::Albedo => Some(8),
-        MeanPolicy::Terrain => Some(raw),
-    }
-}
-
-/// MPAS: mpas_init_atm_static.F:1506-1514,736-879,972-1113,488-640.
-#[derive(Clone, Copy)]
-enum MeanPolicy { Terrain, Green, Albedo, Snow }
-
 /// Integer accumulation followed by the RKIND assignment in each native driver.
 /// MPAS: mpas_init_atm_static.F:1559-1620,736-879,972-1113,488-640.
 fn continuous_mean(
@@ -2201,7 +2195,7 @@ fn continuous_mean(
     landmask: Option<&[i32]>, policy: MeanPolicy,
 ) -> MpasResult<(Vec<f32>, GeogDataset)> {
     let mesh = ctx.mesh;
-    let ds = GeogDataset::open(path)?;
+    let ds = ctx.open(path)?;
     if ds.index.kind != SourceKind::Continuous {
         return Err(MpasError::Refusal(format!("{} must be continuous", path.display())));
     }
@@ -2213,95 +2207,26 @@ fn continuous_mean(
     }
     let nz = ds.index.nz();
     let slots = checked_len(mesh.n_cells, nz, "continuous", "plane accumulator")?;
-    let sums = checked_vec_with(slots, "continuous", "plane accumulator", || AtomicI64::new(0))?;
-    // MPAS: mpas_init_atm_static.F:140,566,587,816,835,1050,1068,1512.
-    let count = checked_vec_with(slots, "continuous", "sample counts", || AtomicI32::new(0))?;
-    let body = |tile: &TileRef| {
-        let map = ctx.tile_map(&ds, tile, factor)?;
-        if map_reaches_no_cell(&map) { return Ok(()); }
-        let sub = factor * factor;
-        for z in 0..nz {
-            let plane = ds.read_plane(tile, z)?;
-            let mut run_slot = usize::MAX;
-            let mut acc = 0i64;
-            let mut n = 0i32;
-            for j in 0..ds.index.tile_y as usize {
-                for i in 0..ds.index.tile_x as usize {
-                    let Some(raw) = mean_sample(&ds, policy, plane_raw_at(&ds, &plane, i, j)) else { continue };
-                    let pixel = j * ds.index.tile_x as usize + i;
-                    for q in 0..sub {
-                        let c = map[pixel * sub + q];
-                        if c < 0 || landmask.map_or(false, |m| m[c as usize] == 0) { continue; }
-                        let slot = c as usize * nz + z;
-                        if slot != run_slot {
-                            if run_slot != usize::MAX {
-                                flush_i64(&sums, run_slot, acc);
-                                flush_i32(&count, run_slot, n);
-                            }
-                            run_slot = slot; acc = 0; n = 0;
-                        }
-                        acc = acc.wrapping_add(raw); n = n.wrapping_add(1);
-                    }
-                }
-            }
-            if run_slot != usize::MAX {
-                flush_i64(&sums, run_slot, acc);
-                flush_i32(&count, run_slot, n);
-            }
-        }
-        Ok(())
+    let field = CellSums {
+        ds: &ds, policy, landmask, native: ctx.native_subpixels,
+        sums: checked_vec_with(slots, "continuous", "plane accumulator", || AtomicI64::new(0))?,
+        // MPAS: mpas_init_atm_static.F:140,566,587,816,835,1050,1068,1512.
+        count: checked_vec_with(slots, "continuous", "sample counts", || AtomicI32::new(0))?,
     };
+    let body = |tile: &TileRef| field.add_tile(tile, &ctx.tile_map(&ds, tile, factor)?, factor);
     if matches!(policy, MeanPolicy::Terrain) {
-        ctx.for_each_mapped_tile(&ds, factor, |c| count[c*nz].load(Ordering::Relaxed)==0, body)?;
+        ctx.for_each_mapped_tile(&ds, factor, |c| field.count[c*nz].load(Ordering::Relaxed)==0, body)?;
     } else {
         // MPAS: mpas_init_atm_static.F:522-610,766-852,1006-1086.
         // Incomplete archives still follow the native cell/stack load order;
         // the failure must occur even when other readable tiles add samples.
         let neighbor_landmask=if matches!(policy,MeanPolicy::Green) {landmask} else {None};
         ctx.for_each_mapped_tile_policy(&ds, factor, true, neighbor_landmask,
-            |c| count[c*nz].load(Ordering::Relaxed)==0, body)?;
+            |c| field.count[c*nz].load(Ordering::Relaxed)==0, body)?;
     }
-    // A cell no pixel reached takes the pixel under its centre (see
-    // `centre_pixels`), under the policy's missing-value rule like any pixel.
-    let empty: Vec<usize> = (0..mesh.n_cells)
-        .filter(|&c| !landmask.map_or(false, |m| m[c] == 0)
-            && (0..nz).all(|z| count[c * nz + z].load(Ordering::Relaxed) == 0))
-        .collect();
-    let mut seeded = 0usize;
-    for (k, hits) in ds.centre_pixels(&mesh.lat_cell, &mesh.lon_cell, &empty) {
-        let tile = &ds.tiles[k];
-        for z in 0..nz {
-            let plane = ds.read_plane(tile, z)?;
-            for &(c, i, j) in &hits {
-                let Some(raw) = mean_sample(&ds, policy, plane_raw_at(&ds, &plane, i, j)) else { continue };
-                let slot = c * nz + z;
-                sums[slot].store(raw, Ordering::Relaxed);
-                count[slot].store(1, Ordering::Relaxed);
-                if z == 0 { seeded += 1; }
-            }
-        }
-    }
+    let seeded = field.fill_cells_without_a_sample(&mesh.lat_cell, &mesh.lon_cell)?;
     CENTRE_SEEDED.with(|c| c.set(seeded));
-    let mut out = checked_vec::<f32>(slots, "continuous", "destination field")?;
-    for c in 0..mesh.n_cells {
-        if landmask.map_or(false, |m| m[c] == 0) {
-            // MPAS: mpas_init_atm_static.F:1092-1098: no accumulated
-            // albedo samples (including water) use unscaled fillVal=8.
-            if matches!(policy,MeanPolicy::Albedo) {out[c*nz..(c+1)*nz].fill(8.0);}
-            continue;
-        }
-        for z in 0..nz {
-            let slot = c * nz + z;
-            let n = count[slot].load(Ordering::Relaxed);
-            let sum = sums[slot].load(Ordering::Relaxed);
-            out[slot] = if n == 0 && !matches!(policy, MeanPolicy::Terrain) {
-                if matches!(policy, MeanPolicy::Albedo) { 8.0 } else { 0.0 }
-            } else {
-                let scale = if matches!(policy, MeanPolicy::Green) { 1.0 } else { ds.index.scale_factor as f32 };
-                crate::static_native::scaled_mean(sum, n, scale)
-            };
-        }
-    }
+    let out = field.means()?;
     Ok((out, ds))
 }
 
@@ -2313,7 +2238,7 @@ fn soilcomp(
     landmask: &[i32],
 ) -> MpasResult<(Vec<f32>, GeogDataset)> {
     let mesh = ctx.mesh;
-    let ds = GeogDataset::open(path)?;
+    let ds = ctx.open(path)?;
     let nz = ds.index.nz();
     if nz == 0 {
         return Err(MpasError::Refusal(format!("{} has no soil components", path.display())));
@@ -2380,6 +2305,9 @@ fn soilcomp(
         Ok(())
     })?;
 
+    if !ctx.native_subpixels {
+        fill_soil_columns_without_a_sample(&ds, &mesh.lat_cell, &mesh.lon_cell, landmask, &sums, &count)?;
+    }
     let sums: Vec<i64> = sums.iter().map(|v| v.load(Ordering::Relaxed)).collect();
     let count: Vec<i32> = count.iter().map(|v| v.load(Ordering::Relaxed)).collect();
     let mut out = checked_vec::<f32>(slots, "soilcomp", "destination field")?;
@@ -3083,6 +3011,13 @@ fn write_static(
     // The coordinate frame is DECLARED, never inferred.  See
     // `staticfile::coordframe` for what an inferred one breaks.
     gattrs.extend(cfg.coordinates.declaration_attributes(mesh.sphere_radius));
+    // Said only where a field is cut and centred, so native's file keeps its bytes.
+    if cfg.centres_a_field() {
+        gattrs.push(NcAttr::text(SUBPIXELS_ATTR, SUBPIXELS_CENTRED));
+    }
+    if !cfg.stages.native_subpixels && !cfg.stages.vegetation_ncep {
+        gattrs.push(NcAttr::text(BLANKS_ATTR, BLANKS_LEFT_OUT));
+    }
 
     let mut w = NcClassicWriter::create(
         &cfg.out_path,
@@ -3438,7 +3373,8 @@ pub fn build_static_reporting(
         .transpose()?;
     let gwd_topo = GeogDataset::open(cfg.native_gwd.as_ref().map_or(&cfg.geog.terrain, |gwd| &gwd.topo))?;
     let gwd_min_rows = if !cfg.stages.gwd { 0 } else { match &native_mesh {
-        Some(native) => native.minimum_band_rows_for(cfg.native_gwd.as_ref().map_or_else(Default::default, |g| g.recipe))?,
+        Some(native) => native.minimum_band_rows_for(cfg.native_gwd.as_ref().map_or_else(Default::default, |g| g.recipe),
+            cfg.native_gwd.as_ref().is_some_and(|g| g.centred))?,
         None => crate::static_gwd::minimum_band_rows(&gwd_topo, &mesh.lat_cell, &dc_m)?,
     } };
     let gwd_rows = gwd_min_rows.max(GWD_PREFERRED_BAND_ROWS);
@@ -3540,6 +3476,7 @@ pub fn build_static_reporting(
         workers: plan.workers,
         pool: pool.as_ref(),
         cache: &cache,
+        native_subpixels: cfg.stages.native_subpixels,
     };
 
     memory.event("operators", None, "before operator construction", None, None, None, vec![]);
@@ -3779,7 +3716,7 @@ pub fn build_static_reporting(
         crate::native_gwd::compute(&native, native_mesh, gwd_band_rows, progress)?
     } else {
         let topo = GeogDataset::open(&cfg.geog.terrain)?;
-        let lu = GeogDataset::open(&cfg.geog.landuse)?;
+        let lu = GeogDataset::open(&cfg.geog.landuse)?.native_reading(cfg.stages.native_subpixels);
         crate::static_gwd::compute(
             &topo,
             &lu,
@@ -4115,6 +4052,7 @@ pub fn build_terrain_reporting(
     let ctx = GeogContext {
         mesh: &mesh, tree: &tree, max_d2: mesh.max_search_distance2(),
         workers: plan.workers, pool: pool.as_ref(), cache: &cache,
+        native_subpixels: cfg.stages.native_subpixels,
     };
     let started = Instant::now();
     take_centre_seeded();
@@ -5103,6 +5041,7 @@ mod tests {
             workers,
             pool: pool.as_ref(),
             cache: &cache,
+            native_subpixels: true,
         };
 
         let (ter, _) = continuous_mean(&ctx, &cfg.geog.terrain, cfg.supersample, None, MeanPolicy::Terrain)
@@ -5240,10 +5179,64 @@ mod tests {
     fn static_modis_water_albedo_is_native_unscaled_eight() {
         let case=SyntheticCase::build("native-water-albedo");let mesh=synthetic_mesh(8);
         let tree=KdTree::new(&mesh);let cache=TileMapCache::new(0);
-        let ctx=GeogContext {mesh:&mesh,tree:&tree,max_d2:mesh.max_search_distance2(),workers:1,pool:None,cache:&cache};
+        let ctx=GeogContext {mesh:&mesh,tree:&tree,max_d2:mesh.max_search_distance2(),workers:1,pool:None,cache:&cache,native_subpixels:true};
         let mask=vec![0;mesh.n_cells];
         let (values,_)=continuous_mean(&ctx,&case.config(PathBuf::from("unused"),1).geog.albedo,2,Some(&mask),MeanPolicy::Albedo).unwrap();
         assert_eq!(values,vec![8.0;mesh.n_cells*12]);
+    }
+
+    /// THE BREAKAGE THIS PREVENTS: the door samples 30-second terrain at 2 x 2
+    /// on a 1 km mesh and 4 x 4 on a 500 m one, and native's sub-pixels, which
+    /// run from a pixel's centre to the next pixel, put every field 232 m and
+    /// 347 m to the north-east (75 and 151 m rms of terrain in the Alps). The
+    /// two albedo fields are cut 3 x 3 on every mesh and sat 1.85 km out.
+    #[test]
+    fn a_factor_above_one_leaves_the_field_where_its_pixels_are() {
+        let dir = geog_fixture("subpixels", "continuous", 1, 2);
+        // A plane: 40 per pixel eastward and northward.
+        for tile in std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()) {
+            let name = tile.file_name().unwrap().to_str().unwrap().to_string();
+            if name == "index" { continue; }
+            let at = |r: std::ops::Range<usize>| name[r].parse::<i64>().unwrap();
+            let (xs, ys) = (at(0..5), at(12..17));
+            let words: Vec<u8> = (0..TILE * TILE)
+                .flat_map(|k| ((40 * (xs + k % TILE) + 40 * (ys + k / TILE)) as u16).to_be_bytes())
+                .collect();
+            std::fs::write(&tile, words).unwrap();
+        }
+        // Marked regional so the mapper looks every sub-pixel up; the fixture
+        // has no neighbour table for the global walk to follow.
+        let mut mesh = synthetic_mesh(4000);
+        mesh.bdy_mask_cell[0] = 1;
+        let tree = KdTree::new(&mesh);
+        let cache = TileMapCache::new(0);
+        let means = |policy: MeanPolicy, factor: usize, native_subpixels: bool| {
+            let ctx = GeogContext {
+                mesh: &mesh, tree: &tree, max_d2: mesh.max_search_distance2(),
+                workers: 1, pool: None, cache: &cache, native_subpixels,
+            };
+            continuous_mean(&ctx, &dir, factor, None, policy).unwrap().0
+        };
+        // Cells away from the band's rims and from the plane's own seam.
+        let inner: Vec<usize> = (0..mesh.n_cells)
+            .filter(|&c| mesh.lat_cell[c].abs() < 0.4 && mesh.lon_cell[c].abs() < 2.9)
+            .collect();
+        let shift = |a: &[f32], b: &[f32]| {
+            inner.iter().map(|&c| (a[c] - b[c]) as f64).sum::<f64>() / inner.len() as f64
+        };
+        for policy in [MeanPolicy::Terrain, MeanPolicy::Green, MeanPolicy::Albedo, MeanPolicy::Snow] {
+            let area_mean = means(policy, 9, false);
+            for factor in [2usize, 3, 4] {
+                let native = shift(&means(policy, factor, true), &area_mean);
+                let centred = shift(&means(policy, factor, false), &area_mean);
+                // Both sides of the plane rise, so the shift is the fraction times 80.
+                let fraction = (factor as f64 - 1.0) / (2.0 * factor as f64);
+                assert!((native + 80.0 * fraction).abs() < 2.0, "native, factor {factor}: {native}");
+                assert!(centred.abs() < 2.0, "centred, factor {factor}: {centred}");
+            }
+            assert_eq!(means(policy, 1, true), means(policy, 1, false), "at factor 1 the two are the same words");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -5377,6 +5370,7 @@ mod tests {
             workers: 1,
             pool: None,
             cache: &cache,
+            native_subpixels: true,
         };
         let copy = |from: &PathBuf, tag: &str| -> (PathBuf, usize, usize) {
             let to = std::env::temp_dir().join(format!(
@@ -5484,6 +5478,8 @@ mod tests {
             nx_global: 360,
             ny_global: 180,
             wraps_x: true,
+            centred_subpixels: false,
+            as_stored: false,
         };
         let max_d2 = mesh.max_search_distance2();
         assert!(!tile_reaches_no_cell(&mesh, &tree, max_d2, &ds, &tile, 1),
@@ -5510,6 +5506,7 @@ mod tests {
             workers: 1,
             pool: None,
             cache: &cache,
+            native_subpixels: true,
         };
         let mut refused = 0usize;
         let mut mapped = 0usize;
@@ -5548,6 +5545,7 @@ mod tests {
             workers: 1,
             pool: None,
             cache: &cache,
+            native_subpixels: true,
         };
         let (mut ter, _) =
             continuous_mean(&ctx, &cfg.geog.terrain, cfg.supersample, None, MeanPolicy::Terrain).expect("ter");
@@ -5702,6 +5700,71 @@ mod tests {
     //   RW_MPAS_REAL_WORKERS=1 RW_MPAS_REAL_OUT=ter-serial.bin \
     //   cargo test -p rw-mpas --release -- --ignored --nocapture real_inputs
 
+    /// THE BREAKAGE THIS PREVENTS: a missing albedo sample counted as 0.08 per
+    /// cent, so a land cell on a lake shore was nearly black, and one with no
+    /// sample at all had a snow albedo of zero. The mean takes the samples that
+    /// hold a value, a cell with none the nearest one, and native's form keeps
+    /// native's words.
+    #[test]
+    fn a_shore_cell_takes_its_albedo_from_the_samples_that_hold_one() {
+        let case = SyntheticCase::build("shore-albedo");
+        let mesh = synthetic_mesh(20_000);
+        let tree = KdTree::new(&mesh);
+        let cache = TileMapCache::new(0);
+        let ctx = |native_subpixels: bool| GeogContext {
+            mesh: &mesh, tree: &tree, max_d2: mesh.max_search_distance2(), workers: 1, pool: None, cache: &cache, native_subpixels,
+        };
+        let land = vec![1i32; mesh.n_cells];
+        // Make the archive's most common word its missing one, so that whole pixels under many cells hold nothing.
+        let index = std::fs::read_to_string(case.cont1.join("index")).unwrap();
+        let ds = GeogDataset::open(&case.cont1).unwrap();
+        let mut words = BTreeMap::<i64, usize>::new();
+        for tile in &ds.tiles { for word in ds.read_plane(tile, 0).unwrap() { *words.entry(word).or_default() += 1; } }
+        let (&gone, _) = words.iter().max_by_key(|(_, n)| **n).unwrap();
+        let kept: String = index.lines().filter(|l| !l.trim_start().starts_with("missing_value")).map(|l| format!("{l}\n")).collect();
+        std::fs::write(case.cont1.join("index"), format!("{kept}missing_value={gone}\n")).unwrap();
+        let scale = ds.index.scale_factor as f32;
+        let low = words.keys().filter(|&&w| w != gone).min().copied().unwrap() as f32 * scale;
+        let high = words.keys().filter(|&&w| w != gone).max().copied().unwrap() as f32 * scale;
+        let (found, _) = continuous_mean(&ctx(false), &case.cont1, 3, Some(&land), MeanPolicy::Albedo).unwrap();
+        let (native, _) = continuous_mean(&ctx(true), &case.cont1, 3, Some(&land), MeanPolicy::Albedo).unwrap();
+        assert!(native.iter().any(|&v| (v - 8.0 * scale).abs() < 1e-6), "the fixture must leave some cells without a value");
+        assert!(found.iter().all(|&v| v >= low - 1e-3 && v <= high + 1e-3), "a missing sample was counted");
+    }
+
+    /// THE BREAKAGE THIS PREVENTS: the satellite's plant cover has no value over built-up ground, and counting such a
+    /// pixel as bare gave town cells 18 per cent of cover for 47.
+    #[test]
+    fn a_town_cell_takes_its_plants_from_the_pixels_that_hold_a_value() {
+        let dir = geog_fixture("blank-plants", "continuous", 1, 2);
+        // Every pixel has 60 per cent, and two of three hold nothing: only a mean of the known ones is 60.
+        for tile in std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()) {
+            if tile.file_name().unwrap() == "index" { continue; }
+            let words: Vec<u8> = (0..TILE * TILE).flat_map(|k| (if k % 3 == 0 { 60u16 } else { 200 }).to_be_bytes()).collect();
+            std::fs::write(&tile, words).unwrap();
+        }
+        let index = std::fs::read_to_string(dir.join("index")).unwrap();
+        let kept: String = index.lines().filter(|l| !l.trim_start().starts_with("missing_value")).map(|l| format!("{l}\n")).collect();
+        std::fs::write(dir.join("index"), format!("{kept}missing_value=200\n")).unwrap();
+        let mut mesh = synthetic_mesh(4000);
+        mesh.bdy_mask_cell[0] = 1;
+        let tree = KdTree::new(&mesh);
+        let cache = TileMapCache::new(0);
+        let inner: Vec<usize> = (0..mesh.n_cells)
+            .filter(|&c| mesh.lat_cell[c].abs() < 0.4 && mesh.lon_cell[c].abs() < 2.9).collect();
+        let cover = |native_subpixels: bool| {
+            let ctx = GeogContext {
+                mesh: &mesh, tree: &tree, max_d2: mesh.max_search_distance2(),
+                workers: 1, pool: None, cache: &cache, native_subpixels,
+            };
+            let all = continuous_mean(&ctx, &dir, 1, None, MeanPolicy::Green).unwrap().0;
+            inner.iter().map(|&c| all[c]).collect::<Vec<f32>>()
+        };
+        assert!(cover(false).iter().all(|&v| v == 60.0), "a blank pixel was counted");
+        assert!(cover(true).iter().any(|&v| v < 40.0), "native counts it as no plants");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_cell_no_pixel_reaches_takes_the_pixel_under_its_centre() {
         // Two-degree fixture pixels under a 20,000-cell band mesh: most cells
@@ -5719,6 +5782,7 @@ mod tests {
             workers: 1,
             pool: None,
             cache: &cache,
+            native_subpixels: true,
         };
         let (ter, ds) =
             continuous_mean(&ctx, &case.cont1, 1, None, MeanPolicy::Terrain).expect("terrain");
@@ -5787,6 +5851,7 @@ mod tests {
             workers,
             pool: pool.as_ref(),
             cache: &cache,
+            native_subpixels: true,
         };
         let started = Instant::now();
         let (ter, ds) =
@@ -5850,6 +5915,7 @@ mod tests {
             workers,
             pool: pool.as_ref(),
             cache: &cache,
+            native_subpixels: true,
         };
         let t0 = Instant::now();
         let (a, _, _, _) = categorical(&ctx, &first, 1).expect("first categorical");

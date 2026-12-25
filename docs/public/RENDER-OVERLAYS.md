@@ -114,6 +114,21 @@ A ladder file named in a theme is found relative to the theme file. A range or
 ladder outranks the theme's `products` and `levels` colours for the same
 product.
 
+`colormaps.levels` gives a product its own colour steps and keeps its colours:
+
+```json
+{"colormaps": {"levels": {"total_precipitation_surface": [0.01, 0.1, 0.5, 1, 2, 4, 8]}}}
+```
+
+Rain, snow and surface temperature have two units: inches and degrees F on a
+map of the United States, mm, cm and degrees C elsewhere (`RUSTWX_UNITS=us` or
+`metric` sets one). The numbers of a theme's `levels`, `ranges` and ladder files
+are in inches and degrees F, and a map in the other units shows the same steps
+converted (0.1, 1 and 8 in are 2.5, 25 and 200 mm). Write
+`"colormaps": {"units": "metric", ...}` when your numbers are in mm, cm and
+degrees C. A theme that names no units gets one warning line a render when its
+steps are converted; `"units": "us"` or `"metric"` ends it. `--range` and `--ladder` are always in the units the map shows.
+
 ### Environment
 
 `RUSTWX_RANGES` and `RUSTWX_LADDERS` hold the same rows, separated by `;`

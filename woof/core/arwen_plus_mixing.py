@@ -19,11 +19,11 @@ _MOD_CACHE: dict = {}
 
 def smag_enabled(cfg) -> bool:
     return (int(getattr(cfg, "diff_opt", 0)) == 2 and int(getattr(cfg, "km_opt", 0)) == 4
-            and arwen_plus.on(PART))
+            and arwen_plus.on(PART, cfg))
 
 
 def diff6_enabled(cfg) -> bool:
-    return int(getattr(cfg, "diff_6th_opt", 0)) > 0 and arwen_plus.on(PART)
+    return int(getattr(cfg, "diff_6th_opt", 0)) > 0 and arwen_plus.on(PART, cfg)
 
 
 def _smag_module(index32: bool):
@@ -438,7 +438,7 @@ def apply_diff6_rows_batched(state, cfg, diff6_rows, mu_t, *,
 #: The fused kernels, compiled after the base unit's own text (_smag_module and _diff6_module).  They live here, not in
 #: woof/core/kernels/, so that folder holds the engine's own units only.
 _CUDA = r"""
-// WOOF-ArWen+ horizontal mixing (gpuwm/core/arwen_plus_mixing.py): experimental, read only with ARWEN_PLUS=1.
+// ArWen+ horizontal mixing (gpuwm/core/arwen_plus_mixing.py): experimental, read only with ARWEN_PLUS=1.
 //
 // Appended to the ordinary unit it stands beside, so its constants, index types and limiter are that unit's:
 // ARWEN_PLUS_SMAG_SECTION to smag2d.cu, ARWEN_PLUS_DIFF6_SECTION to diff6.cu.

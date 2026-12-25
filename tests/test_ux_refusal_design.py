@@ -41,6 +41,10 @@ from woof import fetch
 from woof.cli import main as cli_main
 
 
+#: A suite whose convection scheme has a cadence of its own to reconcile.
+MORRISON = "morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1"
+
+
 def _wizard_emit(tmp_path, *extra, name="area.toml"):
     """One real ``woof domain`` emission, the walk's own door."""
 
@@ -116,7 +120,8 @@ def test_root_dx_9_emits_a_whole_step_cudt_and_says_so(tmp_path, capsys):
     """dt = 45 s and cudt = 300 s are both wizard-derived; the wizard
     reconciles them (315 s = 7 steps) instead of exiting 2."""
 
-    rc, config = _wizard_emit(tmp_path, "--root-dx", "9")
+    rc, config = _wizard_emit(tmp_path, "--root-dx", "9", "--physics-profile", MORRISON,
+                              "--cumulus", "grid")
     printed = capsys.readouterr().out
     assert rc == 0, "the wizard refused arithmetic it derived itself"
     raw = tomllib.loads(config.read_text(encoding="utf-8"))
@@ -130,7 +135,8 @@ def test_root_dx_9_emits_a_whole_step_cudt_and_says_so(tmp_path, capsys):
 def test_root_dx_12_keeps_the_profile_cadence_verbatim(tmp_path, capsys):
     """dt = 60 s divides 300 s: nothing is adjusted, nothing is said."""
 
-    rc, config = _wizard_emit(tmp_path, "--root-dx", "12")
+    rc, config = _wizard_emit(tmp_path, "--root-dx", "12", "--physics-profile", MORRISON,
+                              "--cumulus", "grid")
     printed = capsys.readouterr().out
     assert rc == 0
     raw = tomllib.loads(config.read_text(encoding="utf-8"))
@@ -139,7 +145,7 @@ def test_root_dx_12_keeps_the_profile_cadence_verbatim(tmp_path, capsys):
 
 
 def test_cadence_snap_survives_a_clock_whose_minutes_need_searching():
-    """A tropical 7 km clock (17.5 s) has no representable cadence at
+    """A 3.5 km clock (17.5 s) has no representable cadence at
     round(300/17.5) = 17 steps; the snap must land on one whose minutes
     round-trip exactly through the float the TOML carries."""
 

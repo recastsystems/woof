@@ -15,15 +15,16 @@
 //!   reads as "light rain", and a reader who glances at two panels drawn
 //!   in the same colours will compare them as if they were the same
 //!   quantity.
-//! * **probability** -- a fraction in `[0, 1]`, on 10% steps with the
-//!   zero bin left transparent so the panel shows where the ensemble said
-//!   something rather than where it did not.
+//! * **probability** -- a fraction in `[0, 1]`, on 10% steps with a chance
+//!   of exactly zero left transparent, so the panel shows where the ensemble
+//!   said something rather than where it did not.
 //! * **counts** -- small integer tallies (radar overlap, observed levels
 //!   per column), where a continuous ramp implies a precision the integers
 //!   do not have.
 
 use rustwx_render::{
-    Color, ColorScale, DiscreteColorScale, ExtendMode, RadarColorSet, RadarTable,
+    Color, ColorScale, DiscreteColorScale, ExtendMode, LegendControls, LegendMode, LevelDensity, RadarColorSet,
+    RadarTable,
 };
 
 /// `magma`, 9 stops, dark for no spread through bright for a lot.
@@ -53,13 +54,31 @@ const PROBABILITY_COLORS: [[u8; 3]; 10] = [
     [240, 249, 33],
 ];
 
-/// The exceedance-probability ladder: 10% steps, zero transparent.
+/// The bar of the chance and spread maps: one listed colour a class, on the map and on the bar (LegendMode::FlatSteps).
+pub const FLAT_STEPS: LegendControls = LegendControls {
+    density: LevelDensity { multiplier: 1, min_source_level_count: usize::MAX },
+    mode: LegendMode::FlatSteps,
+};
+
+/// What a chance map leaves clear: a chance of zero, and nothing above it.
+///
+/// THE BREAKAGE THIS CLOSES (science check, 23 Dec 2026): every chance under 10 % was left clear, so a storm only one
+/// member had was missing: 112 of the 228 separate 40 dBZ areas of a 10-member map, 11 of 217 maps with a chance on
+/// them drawn empty, and one member of 12 (8 %) or of 16 (6 %) on no map at all.
+const ONLY_ZERO_CLEAR: f64 = 1e-12;
+
+/// The chance of members: 10% steps, a chance of zero transparent.
 ///
 /// `mask_below` is what keeps an all-zero region out of the picture: a
 /// solid dark wash over every point no member reached would say the
-/// ensemble had an opinion there.
+/// ensemble had an opinion there. Draw it cell by cell
+/// ([`crate::panel::render_panel_chance`]) under [`FLAT_STEPS`].
+///
+/// The class edges are the 32-bit numbers a map holds. THE BREAKAGE THIS CLOSES (24 Dec 2026): 7 of 10 and 9 of 10
+/// members are 0.69999999 and 0.89999998 in 32 bits, a hair under edges written as 0.7 and 0.9 in 64, and wore the
+/// colour of 60 to 70 % and of 80 to 90 %.
 pub fn probability_scale() -> ColorScale {
-    let levels: Vec<f64> = (0..=10).map(|step| f64::from(step) / 10.0).collect();
+    let levels: Vec<f64> = (0u8..=10).map(|step| f64::from(f32::from(step) / 10.0)).collect();
     ColorScale::Discrete(DiscreteColorScale {
         levels,
         colors: PROBABILITY_COLORS
@@ -67,8 +86,18 @@ pub fn probability_scale() -> ColorScale {
             .map(|[r, g, b]| Color::rgba(*r, *g, *b, 255))
             .collect(),
         extend: ExtendMode::Neither,
-        mask_below: Some(0.1),
+        mask_below: Some(ONLY_ZERO_CLEAR),
     })
+}
+
+/// The same ladder for a probability that is not a count of members (a smoothed or calibrated grid, positive almost
+/// everywhere): its lowest class stays clear, or the whole map would be washed in it.
+pub fn smooth_probability_scale() -> ColorScale {
+    let mut scale = probability_scale();
+    if let ColorScale::Discrete(ladder) = &mut scale {
+        ladder.mask_below = Some(0.1);
+    }
+    scale
 }
 
 /// The same ladder in percent (0, 10, ... 100): for maps whose title and bar speak in percent, as the site does
@@ -83,11 +112,26 @@ pub fn probability_percent_scale() -> ColorScale {
             .map(|[r, g, b]| Color::rgba(*r, *g, *b, 255))
             .collect(),
         extend: ExtendMode::Neither,
-        mask_below: Some(10.0),
+        mask_below: Some(ONLY_ZERO_CLEAR),
     })
 }
 
-/// Ensemble spread, `0 .. upper` in nine steps.
+/// An ensemble map's spread: `0 .. top` in classes of `class`, dark for little spread through bright for a lot; the
+/// top class also stands for everything above it. Drawn under [`FLAT_STEPS`] with a tick on every second class edge.
+///
+/// THE BREAKAGE THIS CLOSES (science check, 23 Dec 2026): [`spread_scale`]'s nine classes over a round top put the
+/// bar's numbers (1, 2, 3 ...) beside no class edge (1.11, 2.22, 3.33 ...).
+pub fn spread_ladder(top: f64, class: f64) -> ColorScale {
+    let classes = ((top / class).round() as usize).max(2);
+    ColorScale::Discrete(DiscreteColorScale {
+        levels: (0..=classes).map(|index| top * index as f64 / classes as f64).collect(),
+        colors: (0..classes).map(|index| ramp(&SPREAD_COLORS, index as f64 / (classes - 1) as f64)).collect(),
+        extend: ExtendMode::Max,
+        mask_below: None,
+    })
+}
+
+/// A spread, `0 .. upper` in nine steps.
 ///
 /// `upper` is the caller's, not the data's: an auto-ranged spread panel
 /// cannot be compared with the next valid time's, and the point of a
@@ -479,6 +523,7 @@ mod tests {
     #[test]
     fn every_scale_is_well_formed() {
         levels_and_colors_agree(&probability_scale(), "probability");
+        levels_and_colors_agree(&smooth_probability_scale(), "smooth probability");
         levels_and_colors_agree(&spread_scale(12.0), "spread");
         levels_and_colors_agree(&count_scale(4), "count");
         levels_and_colors_agree(&radial_velocity_scale(30.0), "radial velocity");
@@ -524,8 +569,71 @@ mod tests {
     }
 
     #[test]
-    fn zero_probability_is_transparent_not_a_dark_wash() {
-        assert_eq!(discrete(&probability_scale()).mask_below, Some(0.1));
+    fn only_a_chance_of_exactly_zero_is_clear() {
+        let options = |scale: &ColorScale| rustwx_render::build_colormap(scale, rustwx_render::ColormapBuildOptions {
+            render_density: rustwx_render::StaticPlotStyle::OperationalFast
+                .render_density(rustwx_render::RenderDensity::default()),
+            legend: FLAT_STEPS,
+        });
+        for (scale, whole) in [(probability_scale(), 1.0), (probability_percent_scale(), 100.0)] {
+            let cmap = options(&scale);
+            assert_eq!(cmap.map(0.0).a, 0, "a chance of zero is no dark wash");
+            for members in [2u32, 8, 10, 12, 16, 40, 1000] {
+                assert_eq!(cmap.map(whole * f64::from(1.0f32 / members as f32)).a, 255, "one member of {members}");
+            }
+        }
+        // k of N as a share and in percent, in a map's 32 bits: one class, the count's own.
+        for members in [2u32, 5, 8, 10, 12, 16, 20, 40, 50] {
+            for k in 1..=members {
+                let share = k as f32 / members as f32;
+                let own = discrete(&probability_scale()).colors[(10 * k / members).min(9) as usize];
+                for (scale, value) in [(probability_scale(), share), (probability_percent_scale(), share * 100.0)] {
+                    let map = options(&scale).map(f64::from(value));
+                    assert_eq!([map.r, map.g, map.b], [own.r, own.g, own.b], "{k} of {members} drawn as {value}");
+                }
+            }
+        }
+        // A smoothed or calibrated grid is positive almost everywhere: its lowest class stays clear.
+        assert_eq!(options(&smooth_probability_scale()).map(0.05).a, 0);
+        assert_eq!(options(&smooth_probability_scale()).map(0.25), options(&probability_scale()).map(0.25));
+    }
+
+    /// Every chance k of N wears the colour its class has on the bar, 100 % included. Before, 3 of 8, 7 of 8, 2, 7 and
+    /// 8 of 12 and 3, 6, 9, 11 and 14 of 16 wore the colour of the class above, and 100 % one the bar did not have.
+    #[test]
+    fn a_chance_wears_its_classs_own_colour_on_the_map_and_on_the_bar() {
+        let scale = probability_percent_scale();
+        let levels = discrete(&scale).levels;
+        for style in [rustwx_render::StaticPlotStyle::OperationalFast, rustwx_render::StaticPlotStyle::Default] {
+            let cmap = rustwx_render::build_colormap(&scale, rustwx_render::ColormapBuildOptions {
+                render_density: style.render_density(rustwx_render::RenderDensity::default()), legend: FLAT_STEPS });
+            let bar = |percent: f64| {
+                let class = levels.iter().rposition(|edge| *edge <= percent).unwrap().min(levels.len() - 2);
+                let middle = 0.5 * (levels[class] + levels[class + 1]) / 100.0;
+                rustwx_render::legend_color_at_rel(&cmap, FLAT_STEPS.mode, middle)
+            };
+            for members in 1..=40u32 {
+                for k in 1..=members {
+                    let percent = f64::from(k as f32 / members as f32 * 100.0);
+                    assert_eq!(cmap.map(percent), bar(percent), "{k} of {members}, {style:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_spread_ladders_ticks_stand_on_its_class_edges() {
+        for (top, class) in [(3.0, 0.25), (5.0, 0.5), (20.0, 2.0), (30.0, 2.5), (150.0, 15.0), (60.0, 5.0)] {
+            let scale = spread_ladder(top, class);
+            levels_and_colors_agree(&scale, "spread ladder");
+            let scale = discrete(&scale);
+            assert_eq!(*scale.levels.last().unwrap(), top);
+            let cmap = rustwx_render::build_colormap(&ColorScale::Discrete(scale.clone()),
+                rustwx_render::ColormapBuildOptions { render_density: Default::default(), legend: FLAT_STEPS });
+            for tick in rustwx_render::colorbar_ticks(&cmap, Some(2.0 * class)) {
+                assert!(scale.levels.iter().any(|edge| (edge - tick).abs() < 1e-9 * top), "{tick} of {:?}", scale.levels);
+            }
+        }
     }
 
     #[test]

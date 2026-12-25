@@ -156,6 +156,12 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Mapping, Sequence
 
+#: The largest harmonic degree a stochastic pattern is summed to: the m diagonal stays inside double range at every
+#: latitude (its smallest needed value is about 10**(-0.16 * degree)).  It holds lengths down to about 15 km.
+#: THE BREAKAGE THIS PREVENTS (22 Dec 2026): the cap was 512, and a run that asked for a 10 km pattern got one of
+#: 25 km (20 km: 27 km; 30 km: 32 km) with nothing said.
+MAX_DEGREE = 1800
+
 __all__ = [
     "CARD_TIER_ROWS",
     "ROLLBACK_ARMED_BYTES_PER_CELL",
@@ -258,8 +264,8 @@ class CoTenancyRow:
     minimum_card_bytes: int
     maximum_members: int
     #: The run the row rests on: card, mesh, suite, members side by side against one after another (wall per member,
-    #: seconds per forecast hour while stepping) and peak card MiB.  "unmeasured: ..." for a shape awaiting its run
-    #: (such a row stays at one member a card).  Empty on the rows older than E2c, which name theirs in a comment.
+    #: seconds per forecast hour while stepping) and peak card MiB.  Empty on the older rows, which name theirs in a
+    #: comment.
     receipt: str = ""
     #: The physics suite the row was measured on; None covers any suite (the older rows).  A row measured on one
     #: suite packs only that suite's members: another suite's time and memory per member differ.
@@ -285,25 +291,28 @@ CO_TENANCY_ROWS = (
     CoTenancyRow("global", 655_362, 55, 15 * 1024**3, 2),
     CoTenancyRow("global", 655_362, 55, 30 * 1024**3, 3),
     CoTenancyRow("global", 655_362, 55, 60 * 1024**3, 4),
-    # E2c (10 Dec 2026): the 3 km r480 region (hrrrv5, 59 levels) and the 96-to-3 km zoom globe at r400 (163,522 cells,
-    # hrrrv5, 59 levels).  One member a card until the 96 GB run (members side by side against one after another, same
-    # mesh) names its numbers here; a row packs more only where that run measured it faster per member.
-    CoTenancyRow("point-cull", 120_453, 59, 0, 1, suite="hrrrv5",
-                 receipt="unmeasured: the 3 km r480 region (120,453 cells, 35.5N 97.5W, 96 km background), hrrrv5, 59 levels; one "
-                         "RTX PRO 6000 96 GB run of 10 members at 1, 2 and 3 a card awaits (E2c)"),
-    CoTenancyRow(VR_GLOBE_MESH_KIND, 163_522, 59, 0, 1, suite="hrrrv5",
-                 receipt="unmeasured: the 96-to-3 km zoom globe at r400 (800 km 3 km core, 35.5N 97.5W), hrrrv5, "
-                         "59 levels; one RTX PRO 6000 96 GB run of 10 members at 1, 2 and 3 a card awaits (E2c)"),
 )
+#: ``(smallest card, members)`` for a mesh no row above covers: the counts the measured rows take on that card, on 30,120
+#: cells and on 655,362.  The members' priced memory (:func:`co_tenancy_limits`) is what holds a larger mesh to fewer.
+#: THE BREAKAGE THIS PREVENTS: a 3 km region of 120,453 cells and a zoom globe of 163,522 ran one member after another on
+#: every card, because the table had no run of either size between the two it had.
+#: A mesh of more levels than any row (:data:`CO_TENANCY_LEVELS`) stays at one: the footprint prices were measured up to it.
+CO_TENANCY_LEVELS = 59
+CO_TENANCY_CARDS = ((60 * 1024**3, 4), (30 * 1024**3, 3), (15 * 1024**3, 2), (0, 1))
 
 
 def co_tenancy_table(*, mesh_kind: str, cells: int, levels: int, card_bytes: int, suite: str | None = None) -> int:
     """The table's resident-member limit: the largest of the rows of this kind of mesh that cover the mesh (cells,
-    levels), the card (its size) and the suite (a row with no suite covers any), 1 where none does."""
+    levels), the card (its size) and the suite (a row with no suite covers any). A mesh no row covers takes its card's
+    count (:data:`CO_TENANCY_CARDS`), and the priced memory decides below it; one member above the measured levels."""
     rows = [row for row in CO_TENANCY_ROWS if row.mesh_kind == mesh_kind
             and int(cells) <= row.maximum_cells and int(levels) <= row.maximum_levels
-            and int(card_bytes) >= row.minimum_card_bytes and row.suite in (None, suite)]
-    return max((row.maximum_members for row in rows), default=1)
+            and row.suite in (None, suite)]
+    if not rows and int(levels) > CO_TENANCY_LEVELS:
+        return 1
+    if not rows:
+        return next(members for smallest, members in CO_TENANCY_CARDS if int(card_bytes) >= smallest)
+    return max((row.maximum_members for row in rows if int(card_bytes) >= row.minimum_card_bytes), default=1)
 
 
 def co_tenancy_limits(*, mesh_kind: str, cells: int, levels: int, card_bytes: int, free_bytes: int,
@@ -394,14 +403,15 @@ def harmonic_basis_bytes(cells: int, degree: int) -> int:
     """
     if type(cells) is not int or cells < 4:
         raise ValueError("a closed spherical Voronoi mesh needs at least four cells")
-    if type(degree) is not int or not 1 <= degree <= 512:
-        raise ValueError("harmonic degree must be 1..512")
+    if type(degree) is not int or not 1 <= degree <= MAX_DEGREE:
+        raise ValueError(f"harmonic degree must be 1..{MAX_DEGREE}")
     return (3*cells - 4) * ((degree + 1)**2 - 1) * 4
 
 
 def stochastic_array_ledger(cells: int, levels: int, degree: int, *,
-                            extra_scales: int = 0, skeb: bool = False) -> dict[str, int]:
-    """Logical array floor for one stochastic member on a mesh.
+                            extra_scales: int = 0, skeb: bool = False, two_ramps: bool = False) -> dict[str, int]:
+    """Logical array floor for one stochastic member on a mesh. ``two_ramps``: SPPT and the backscatter have height
+    weights of their own near the ground.
 
     Patterns are synthesised on the fly (no stored harmonic basis), so the
     mesh resource holds coordinates, topology and recurrence tables. Counts
@@ -413,8 +423,8 @@ def stochastic_array_ledger(cells: int, levels: int, degree: int, *,
     """
     if type(cells) is not int or cells < 4:
         raise ValueError("a spherical Voronoi mesh needs at least four cells")
-    if type(degree) is not int or not 1 <= degree <= 512:
-        raise ValueError("harmonic degree must be 1..512")
+    if type(degree) is not int or not 1 <= degree <= MAX_DEGREE:
+        raise ValueError(f"harmonic degree must be 1..{MAX_DEGREE}")
     if type(levels) is not int or levels < 1:
         raise ValueError("stochastic levels must be a positive integer")
     if type(extra_scales) is not int or extra_scales < 0:   # 0.7.3: no five-scale cap
@@ -443,6 +453,8 @@ def stochastic_array_ledger(cells: int, levels: int, degree: int, *,
                       forcing_curl=4*edges,
                       forcing_norm=4,
                       forcing_temperature=4*cells)
+        if two_ramps:
+            arrays.update(member_heat_taper=4*levels*cells)
     return arrays
 
 #: The vertical level count every measurement in this module was taken at.
@@ -553,18 +565,22 @@ class CardCountRow:
 # Descending counts use the visible rental allocation. A small mesh keeps
 # the existing single-card loop. Exact local halo sizes still pass the
 # shaped footprint admission before any device stack is constructed.
+EVERY_COUNT = (8, 7, 6, 5, 4, 3, 2, 1)
 CARD_COUNT_ROWS = (
     CardCountRow("small-mesh", 1, 65_535, 0, 2**63 - 1, (1,)),
-    CardCountRow("medium-small-memory", 65_536, 131_071, 0, 24 * 1024**3 - 1, (8, 4, 2, 1)),
-    CardCountRow("medium-capacity-memory", 65_536, 131_071, 24 * 1024**3, 2**63 - 1, (1,)),
-    CardCountRow("large-small-memory", 131_072, 2**63 - 1, 0, 24 * 1024**3 - 1, (8, 4, 2, 1)),
-    CardCountRow("large-medium-memory", 131_072, 2**63 - 1, 24 * 1024**3, 48 * 1024**3 - 1, (8, 4, 2, 1)),
-    CardCountRow("large-capacity-memory", 131_072, 2**63 - 1, 48 * 1024**3, 2**63 - 1, (8, 4, 2, 1)),
+    CardCountRow("medium-small-memory", 65_536, 131_071, 0, 24 * 1024**3 - 1, EVERY_COUNT),
+    CardCountRow("medium-capacity-memory", 65_536, 131_071, 24 * 1024**3, 2**63 - 1, EVERY_COUNT),
+    CardCountRow("large-small-memory", 131_072, 2**63 - 1, 0, 24 * 1024**3 - 1, EVERY_COUNT),
+    CardCountRow("large-medium-memory", 131_072, 2**63 - 1, 24 * 1024**3, 48 * 1024**3 - 1, EVERY_COUNT),
+    CardCountRow("large-capacity-memory", 131_072, 2**63 - 1, 48 * 1024**3, 2**63 - 1, EVERY_COUNT),
 )
 
 
-def select_card_count(cells: int, card_memory_bytes: int, visible_cards: int) -> dict[str, Any]:
-    """Choose a table count without CUDA or a case-specific branch."""
+def select_card_count(cells: int, card_memory_bytes: int, visible_cards: int, *, levels: int = 55, fits=None,
+                      several: tuple[bool, str] = (True, "")) -> dict[str, Any]:
+    """Choose a table count without CUDA or a case-specific branch: the count the measured splits pay for, more where
+    only that holds the run (:func:`woof.hex.card_choice.choose`; ``fits``, ``levels`` and ``several`` are its own).
+    With no ``fits`` a card under 24 GiB takes every card the row allows, as nothing here says fewer hold the run."""
     if cells < 1 or card_memory_bytes < 0 or visible_cards < 1:
         raise ValueError(
             f"cannot schedule {cells} cells on {visible_cards} visible cards "
@@ -576,8 +592,13 @@ def select_card_count(cells: int, card_memory_bytes: int, visible_cards: int) ->
     if len(rows) != 1:
         raise ValueError(f"card-count table has {len(rows)} rows for {cells} cells and {card_memory_bytes} card bytes")
     row = rows[0]
-    count = next(count for count in row.counts if count <= visible_cards)
-    return {"row": row.key, "cells": int(cells), "card_memory_bytes": int(card_memory_bytes),
+    if fits is None and row.max_card_bytes < 24 * 1024**3:
+        choice = {"selected_cards": next(count for count in row.counts if count <= visible_cards), "reason": "memory"}
+    else:
+        from .card_choice import choose
+        choice = choose(cells, visible_cards, levels=levels, fits=fits, several=several, counts=row.counts)
+    count = choice["selected_cards"]
+    return {**choice, "row": row.key, "cells": int(cells), "card_memory_bytes": int(card_memory_bytes),
             "visible_cards": int(visible_cards), "selected_cards": count,
             "basis": "scheduling row; exact local footprint admission follows"}
 
@@ -2109,6 +2130,13 @@ ARWEN_CARD_FITS: tuple[ArwenCardFit, ...] = (
                           "720 s, rc 0: the lease's processes held 11,920 MiB on one 32 GB card (170 SM) and 11,736 and "
                           "11,734 MiB on one 24 GB card (128 SM), the last on this release's code; 13,112 MiB is the "
                           "largest plus ROUTE_RUN_MARGIN; 5 Dec 2026")),
+    # THE BREAKAGE THIS ROW ENDS (woof hex 0.7.15 and earlier): under 120 km's 40,962 cells every mesh was priced as
+    # 40,962 cells, so a 240 km globe with a 60 km region (13,194 cells) asked 13,112 MiB and a 10 or 12 GB card
+    # refused it. The price now falls with the cells down to this run's.
+    ArwenCardFit(suite="gfs_v17:binary32", cells=10_242, levels=55, free_mib=7_623.0, peak_mib=6_930.0,
+                 receipt=("x1.10242 240 km, 55 levels, binary32 state, fast numerics, GFS 20 Dec 2026 12Z, 6 h, rc 0: the "
+                          "forecast process held at most 6,930 MiB on one 24 GB card (128 SM; every 1 s); 7,623 MiB is "
+                          "that plus ROUTE_RUN_MARGIN; woof hex 0.7.13; 21 Dec 2026")),
     # THE BREAKAGE THE 31,600 MiB VALUE PREVENTS (woof hex 0.7.7 on an idle RTX 5090, 12 Dec 2026): the row
     # took the free memory the door read before the 1 Dec run, 31,642.6 MiB, which is all an idle 32 GB card shows,
     # so the door refused the shape it proves on that card "short by 0.0 MiB" (the same fault the 60 km binary32
@@ -2166,9 +2194,8 @@ SUITE_STATE_SWITCHES: Mapping[str, tuple[str, str, str]] = MappingProxyType({
 class FastRouteMemoryRow:
     """What fast mode (``GPUWM_FWD_SPEED=1``) holds on a card against default numerics on the same run, measured.
 
-    Affine pricing ``fixed_mib * (1 + margin) + factor * default_bytes`` captures fixed-cap fast arenas
-    (bounded MYNN arena + budgeted transport scratch) plus linear per-cell scaling across both small
-    (r300 ~51k cells) and large (r1100 ~553k cells) meshes.
+    A run on one card is priced from ``runs``, the shapes measured on one card. A rank of a run on several cards, and
+    a shape with no measured run, takes the line ``fixed_mib * (1 + margin) + factor * default_bytes``.
     """
 
     route: str
@@ -2176,11 +2203,90 @@ class FastRouteMemoryRow:
     configuration: str
     factor: float
     receipt: str
+    #: The set of choices over the suite that the measured runs carried (None: the suite as it stands).
+    profile: str | None = None
     fixed_mib: float = 0.0
+    #: MiB of the fused boundary-layer column's work area in the measured peaks, on a card of ``area_processors``
+    #: streaming multiprocessors: the area follows the card (mpasphys.rrfs.mynn_fast_v611.work_area_bytes).
+    area_mib: float = 0.0
+    area_processors: int = 188
+    #: MiB the run holds less with small work areas beside half of ``area_mib``: the transport's smaller scratch, and
+    #: what a card short of memory leaves in the pools (woof.hex.fast_memory.SMALL_WORK).
+    small_mib: float = 0.0
+    #: The highest use seen of each shape: CuPy's pools keep more on a card with more free, so a run on a larger card can
+    #: hold more than the same run needs. The door adds ROUTE_RUN_MARGIN (10 %) to it.
+    #: Measured one-card runs, smallest first: (cells, MiB held less the boundary-layer work area, MiB of that area for
+    #: all of the cells at once). Between two runs a price lies on the line through them; below the first it is the
+    #: first's; past the last it grows by ``per_cell_mib``. The card's processors take ``area_mib`` of the area at most.
+    runs: tuple[tuple[int, float, float], ...] = ()
+    #: The same with small work areas (:meth:`small`), measured with the card held to little more than the run needs.
+    small_runs: tuple[tuple[int, float, float], ...] = ()
+    #: The same with full work areas and the radiation's narrow batches (:meth:`narrow`), on a card with little more free.
+    narrow_runs: tuple[tuple[int, float, float], ...] = ()
+    runs_levels: int = 0
+    per_cell_mib: float = 0.0
+    work_areas: str = "full"
+
+    def held_mib(self, cells: int, levels: int | None = None) -> float:
+        """What a run of ``cells`` columns holds on one card, from the measured runs, without margin.
+
+        THE BREAKAGE THIS PREVENTS (0.7.15's candidate): one line over default numerics' price, fitted to a 51,660- and
+        a 552,920-cell region, asked for 21,132 MiB for a 59,327-cell region that held 18,152 and refused a
+        ``convection_permitting`` region that held 12,196 on a card with 14,233 free."""
+        count, first, last = int(cells), self.runs[0], self.runs[-1]
+        if count <= first[0]:
+            rest, area = first[1:]
+        elif count >= last[0]:
+            rest, area = last[1] + (count - last[0]) * self.per_cell_mib, last[2] * count / last[0]
+        else:
+            low, high = next(pair for pair in zip(self.runs, self.runs[1:]) if pair[0][0] <= count <= pair[1][0])
+            share = (count - low[0]) / (high[0] - low[0])
+            rest, area = (low[i] + (high[i] - low[i]) * share for i in (1, 2))
+        deeper = max(1.0, int(levels or self.runs_levels) / self.runs_levels)
+        return (rest + min(area, self.area_mib)) * deeper
+
+    def record(self, cells: int | None = None, levels: int | None = None) -> dict[str, Any]:
+        """How a price was made, for a receipt."""
+        if self.runs and cells is not None:
+            return {"priced_from": "measured runs", "held_mib": round(self.held_mib(cells, levels), 1),
+                    "work_areas": self.work_areas}
+        return {"priced_from": "default numerics", "factor": self.factor, "fixed_mib": self.fixed_mib,
+                "work_areas": self.work_areas}
+
+    def words(self, cells: int, levels: int) -> str:
+        if self.runs:
+            past = ("" if int(cells) <= self.runs[-1][0] else
+                    f", an estimate past the largest measured run of {self.runs[-1][0]:,} columns")
+            return (f"measured runs of the binary32 default: {self.held_mib(cells, levels):,.0f} MiB at {int(cells):,} "
+                    f"columns of {int(levels)} levels{past} ({self.receipt})")
+        return f"default numerics on this shape: {self.fixed_mib:.0f} MiB + {self.factor}x its price ({self.receipt})"
+
+    def small(self) -> "FastRouteMemoryRow":
+        """This row with small work areas."""
+        return replace(self, fixed_mib=self.fixed_mib - self.area_mib / 2 - self.small_mib, area_mib=self.area_mib / 2,
+                       small_mib=0.0, runs=self.small_runs or self.runs, work_areas="small")
+
+    def narrow(self) -> "FastRouteMemoryRow":
+        """This row with full work areas and radiation batches of 1,024 columns; itself where no such run was measured."""
+        return replace(self, runs=self.narrow_runs, work_areas="full, narrow radiation") if self.narrow_runs else self
+
+    def for_card(self, card: "CardProfile | None") -> "FastRouteMemoryRow":
+        """This row on ``card``: its fixed part less the work area a card of fewer processors does not hold."""
+        if card is None or self.area_mib <= 0.0:
+            return self
+        share = min(1.0, int(card.multiprocessors) / self.area_processors)
+        return replace(self, fixed_mib=self.fixed_mib - self.area_mib * (1.0 - share), area_mib=self.area_mib * share,
+                       area_processors=int(card.multiprocessors))
 
 
-#: Fast mode's card memory against default numerics, per route, suite and configuration. A shape with no row here is
-#: priced as default numerics (unchanged). THE BREAKAGE IT PREVENTS (woof hex 0.7.3, 2026-12-03; 0.7.6, 2026-12-06):
+#: The profile word of a suite as it stands under ``--fullstep-local-timestep`` in its active mode: every rate class
+#: keeps arrays and a halo of its own, which the fixed step's runs do not hold. A moving region always runs so.
+RATE_CLASSES = "rate-classes"
+
+
+#: Fast mode's card memory against default numerics, per route, suite and configuration. A shape of the MPAS suite
+#: route with no row here is priced by FWD_SPEED_MEMORY_ELSEWHERE; the ArWen route's suites are priced from whole runs
+#: in their own state (SUITE_STATE_SWITCHES, ARWEN_CARD_FITS). THE BREAKAGE IT PREVENTS (woof hex 0.7.3, 2026-12-03; 0.7.6, 2026-12-06):
 #: one flat multiplier cannot price both small r300 (51.6k cells: 17,488-17,825 MiB fast vs 14,510 MiB default route
 #: peak) and large r1100 (552,920 cells: 86,213 MiB fast vs 74,561 MiB default route peak) once the MYNN arena
 #: (3600 MiB) and fast transport scratch (1536 MiB) are capped and CUDA graphs auto-skip above 250k cells.
@@ -2188,39 +2294,135 @@ class FastRouteMemoryRow:
 #: and r1100 (552,920 / 558,999 cells) at 86,327 / 87,154 MiB peak (94,960 / 95,869 MiB with full 10% margin).
 FWD_SPEED_MEMORY_ROWS: tuple[FastRouteMemoryRow, ...] = (
     FastRouteMemoryRow(
-        route="mpas", suite="hrrrv5", configuration="limited-area", factor=1.135, fixed_mib=1700.0,
-        receipt=("affine 2-point fit across r300 (51,660 cells, 59L, fast peak 17,825 MiB on one 96 GB card / "
-                 "17,488 MiB on one 32 GB card vs 14,510 MiB route curve) and r1100 (552,920 cells, 59L, fast peak "
-                 "86,213 MiB on one 96 GB card vs 74,561 MiB route curve) with bounded MYNN arena (3600 MiB), "
-                 "budgeted transport scratch (1536 MiB), and CUDA graph auto-skip (>250k cells): "
-                 "peak = 1700 MiB + 1.135 * default_peak, retaining full 10% ROUTE_RUN_MARGIN on both r300 "
-                 "(19,981 MiB) and r1100 (94,960-95,869 MiB on one 96 GB card); 2026-12-06")),
+        route="mpas", suite="hrrrv5", configuration="limited-area", factor=1.135, fixed_mib=1700.0, area_mib=3600.0,
+        small_mib=2_540.0, runs_levels=59, per_cell_mib=0.136,
+        runs=((10_739, 6_269.0, 803.0), (20_359, 8_195.0, 1_523.0), (31_251, 11_204.0, 2_338.0), (51_666, 15_298.0, 3_865.0),
+              (120_470, 28_533.0, 9_012.0)),
+        small_runs=((10_739, 5_051.0, 803.0), (59_327, 12_357.0, 4_438.0), (112_067, 21_130.0, 8_383.0), (120_470, 22_300.0, 9_012.0)),
+        # THE BREAKAGE THIS LINE ENDS (0.7.15): a 1.25 km region of 108,724 cells took small work areas on a 32 GB card and
+        # .183 s a step where full ones take .160 and hold 25,926 MiB there: the price of a full run was that of cards with
+        # more free, 29,529 MiB.
+        narrow_runs=((108_724, 22_671.0, 8_133.0),),
+        receipt=("0.7.15, 59 levels, 3 km, the highest use of a run with memory to spare: 7,072 MiB at 10,740 cells, 9,718 at "
+                 "20,359, 13,542 at 31,251 and 18,898 at 51,666 on a 96 GB card, 31,788 at 120,470 on a 32 GB card (18,152 "
+                 "at 59,327 there); with small work areas 13,984 at 59,327 and 22,914 at 120,470, the card held to "
+                 "14,800 and 22,000 MiB, the same bytes; with full ones and radiation batches of 1,024 columns 25,926 at "
+                 "108,724 on a 32 GB card (1.25 km), free or held to 25,000 MiB, the same bytes")),
+    FastRouteMemoryRow(
+        route="mpas", suite="convection_permitting", configuration="limited-area", factor=1.135, fixed_mib=1700.0,
+        small_mib=1_024.0, runs_levels=55, per_cell_mib=0.105,
+        runs=((10_739, 5_116.0, 0.0), (20_359, 7_018.0, 0.0), (31_251, 11_102.0, 0.0), (59_327, 14_704.0, 0.0),
+              (120_470, 21_952.0, 0.0)),
+        small_runs=((10_739, 4_198.0, 0.0), (59_327, 9_002.0, 0.0), (120_470, 17_492.0, 0.0)),
+        receipt=("0.7.15, 55 levels, 3 km, the highest use of a run with memory to spare: 5,116 MiB at 10,752 cells, 7,018 at "
+                 "20,359, 11,102 at 31,254 and 14,704 at 59,334 on a 96 GB card, 21,952 at 120,470 on a 32 GB card (12,196 "
+                 "at 59,327 there); with small work areas 4,198, 9,002 and 17,492, the card held to 10,000 MiB at "
+                 "59,327 and to 21,000 at 120,470, the same bytes")),
+    FastRouteMemoryRow(
+        route="mpas", suite="convection_permitting", configuration="limited-area", factor=1.135, fixed_mib=1700.0,
+        profile="hrrr-like-aerosol", small_mib=1_024.0, runs_levels=55, per_cell_mib=0.217,
+        runs=((10_739, 5_698.0, 0.0), (31_251, 11_102.0, 0.0), (59_327, 15_386.0, 0.0)),
+        small_runs=((10_739, 3_852.0, 0.0), (59_327, 9_634.0, 0.0)),
+        receipt=("0.7.15, the plain 3 km region (aerosol-aware Thompson), one 32 GB card, 55 levels, 1 h: "
+                 "4,830 MiB at 10,739 cells and 15,386 at 59,327, and 5,698 at 10,761 on a 96 GB card; at 31,251 cells the "
+                 "11,102 of the suite without it; with small work areas and the card held to 6,000 and "
+                 "11,500 MiB, 3,852 and 9,634, the same bytes. Past 59,327 cells it grows as it did from the first run "
+                 "to the second")),
+    FastRouteMemoryRow(
+        route="mpas", suite="hrrrv5", configuration="global", factor=1.135, fixed_mib=1700.0, area_mib=3600.0,
+        small_mib=1_024.0, runs_levels=59, per_cell_mib=0.136,
+        runs=((40_962, 11_914.0, 3_064.0), (163_842, 26_989.0, 12_256.0)),
+        small_runs=((40_962, 9_077.0, 3_064.0), (163_842, 24_867.0, 12_256.0)),
+        receipt=("0.7.15, one 32 GB card, 59 levels, 1 h: 13,190 MiB at 40,962 cells (14,978 on a 96 GB card) and 30,244 at 163,842; with small "
+                 "work areas 10,704 and 26,494, the card held to 11,000 and 26,000 MiB, the same bytes")),
+    FastRouteMemoryRow(
+        route="mpas", suite="hrrrv5", configuration="global", factor=1.135, fixed_mib=1700.0, area_mib=3600.0,
+        profile=RATE_CLASSES, small_mib=1_024.0, runs_levels=59, per_cell_mib=0.2,
+        runs=((35_778, 11_504.0, 2_676.0), (54_194, 14_688.0, 4_054.0), (111_362, 26_330.0, 8_330.0), (290_562, 61_924.0, 21_735.0)),
+        small_runs=((35_778, 11_531.0, 2_676.0), (54_194, 14_353.0, 4_054.0), (111_362, 19_697.0, 8_330.0)),
+        receipt=("0.7.15, --fullstep-lts-mode active, moving 3 km regions in a globe, 59 levels, one 96 GB card, the highest "
+                 "use of a run with memory to spare: 14,180 MiB at 35,778 cells, 18,288 at 54,194, 29,930 at 111,362 and "
+                 "65,524 at 290,562, and with small work areas 13,331, 16,153 and 21,497 at the first three, the card "
+                 "held to the price before these runs")),
+    FastRouteMemoryRow(
+        route="mpas", suite="convection_permitting", configuration="global", factor=1.135, fixed_mib=1700.0,
+        small_mib=1_024.0, runs_levels=55, per_cell_mib=0.105,
+        runs=((40_962, 7_942.0, 0.0), (163_842, 22_430.0, 0.0)),
+        small_runs=((40_962, 6_400.0, 0.0), (163_842, 18_732.0, 0.0)),
+        receipt=("0.7.15, one 32 GB card, 55 levels, 1 h: 7,942 MiB at 40,962 cells and 21,956 at 163,842 (22,430 on a 96 GB card); with small work "
+                 "areas 6,400 and 18,732, the card held to 9,200 and 18,000 MiB")),
+    FastRouteMemoryRow(
+        route="mpas", suite="mesoscale_reference", configuration="global", factor=1.135, fixed_mib=1700.0,
+        small_mib=1_024.0, runs_levels=55, per_cell_mib=0.105,
+        runs=((40_962, 9_154.0, 0.0), (163_842, 25_922.0, 0.0)),
+        small_runs=((40_962, 7_536.0, 0.0), (163_842, 19_960.0, 0.0)),
+        receipt=("0.7.15, one 32 GB card, 55 levels, 1 h: 8,584 MiB at 40,962 cells (9,154 on a 96 GB card) and 25,922 at 163,842; with small work "
+                 "areas 7,536 and 19,960, the card held to 7,200 and 19,500 MiB, the same bytes")),
 )
 
 
+#: The fast-mode price of a suite or shape with no measured run on the MPAS suite route. THE BREAKAGE IT
+#: PREVENTS (0.7.4 to 0.7.13): such a run under the switch was admitted at default numerics' price and could run out of
+#: card memory part way. A measured row replaces it.
+FWD_SPEED_MEMORY_ELSEWHERE = FastRouteMemoryRow(
+    route="mpas", suite="*", configuration="*", factor=1.135, fixed_mib=1700.0,
+    receipt="not measured on this shape: what fast mode adds to an hrrrv5 region")
+
+
+#: A caller that knows the suite of a run and not what is laid over it: priced from the suite's largest measured runs.
+ANY_PROFILE = "*"
+
+
+def _held_most(row: FastRouteMemoryRow) -> float:
+    return row.held_mib(60_000) if row.runs else 0.0
+
+
 def fwd_speed_memory_factor(route: str, suite: str | None, configuration: str,
-                            environ: Mapping[str, str] | None = None) -> tuple[float, FastRouteMemoryRow | None]:
-    """(factor, row) for a run under ``GPUWM_FWD_SPEED=1`` on a measured shape (:data:`FWD_SPEED_MEMORY_ROWS`);
-    (1.0, None) with the switch off or no row: the price is default numerics', as before."""
+                            environ: Mapping[str, str] | None = None,
+                            profile: str | None = ANY_PROFILE) -> tuple[float, FastRouteMemoryRow | None]:
+    """(factor, row) for a run under ``GPUWM_FWD_SPEED=1``: the measured shape's (:data:`FWD_SPEED_MEMORY_ROWS`), else
+    on the MPAS suite route :data:`FWD_SPEED_MEMORY_ELSEWHERE`; (1.0, None) with the switch off, whose price is
+    default numerics', and on the WOOF-ArWen route. ``profile``: the set of choices over the suite (None: none), whose own
+    measured runs price the run; without such runs it takes the suite's line.
+
+    THE BREAKAGE THIS PREVENTS (0.7.15's candidate): a plain 3 km region runs aerosol-aware Thompson, with three more
+    tracers than ``convection_permitting`` alone. It held 15,386 MiB at 59,327 cells and was asked for 13,416."""
 
     import os
     env = os.environ if environ is None else environ
     if not _switch_on(env.get("GPUWM_FWD_SPEED")):
         return 1.0, None
-    for row in FWD_SPEED_MEMORY_ROWS:
-        if row.route == route and row.suite == suite and row.configuration == configuration:
-            return row.factor, row
-    return 1.0, None
+    rows = [row for row in FWD_SPEED_MEMORY_ROWS
+            if row.route == route and row.suite == suite and row.configuration == configuration]
+    if not rows:
+        found = FWD_SPEED_MEMORY_ELSEWHERE if route == "mpas" else None
+    elif profile == ANY_PROFILE:
+        # A caller that names nothing prices a plain run. THE BREAKAGE THIS PREVENTS (0.7.15's candidate): it took the
+        # moving runs' row, and the 30 km hrrrv5 globe that runs on a 32 GB card was refused there.
+        found = max((row for row in rows if row.profile != RATE_CLASSES), key=_held_most)
+    else:
+        found = next((row for row in rows if row.profile == profile), None) or replace(
+            rows[0], profile=profile, runs=(), small_runs=(), narrow_runs=(), receipt=FWD_SPEED_MEMORY_ELSEWHERE.receipt)
+    if found is None:
+        return 1.0, None
+    from .fast_memory import narrow_radiation, small_work
+    return found.factor, (found.small() if small_work(env) else found.narrow() if narrow_radiation(env) else found)
 
 
 def apply_fwd_speed_memory(base_bytes: int, fast_factor: float, fast_row: FastRouteMemoryRow | None,
-                           *, run_margin: float | None = None) -> int:
-    """Apply affine fast-mode memory pricing ``ceil(base_bytes * factor) + ceil(fixed_mib * (1 + margin) * 1 MiB)``."""
+                           *, run_margin: float | None = None, cells: int | None = None,
+                           levels: int | None = None) -> int:
+    """What the binary32 default asks where default numerics asks ``base_bytes``. ``cells`` (and ``levels``): one run
+    alone on its card, priced from the row's measured runs where it has them; else the row's line."""
+    if cells is not None and fast_row is not None and fast_row.runs:
+        whole = 1.0 + (ROUTE_RUN_MARGIN if run_margin is None else float(run_margin))
+        return int(math.ceil(fast_row.held_mib(cells, levels) * whole * float(1 << 20)))
     scaled = int(math.ceil(base_bytes * fast_factor)) if fast_factor != 1.0 else int(base_bytes)
     fixed_mib = 0.0 if fast_row is None else float(fast_row.fixed_mib)
-    if fixed_mib <= 0.0:
+    if fixed_mib == 0.0:
         return scaled
-    margin = ROUTE_RUN_MARGIN if run_margin is None else float(run_margin)
+    # A fixed part below zero (a card with a smaller work area than the measured one) takes no margin off the price.
+    margin = 0.0 if fixed_mib < 0.0 else ROUTE_RUN_MARGIN if run_margin is None else float(run_margin)
     return scaled + int(math.ceil(fixed_mib * (1.0 + margin) * float(1 << 20)))
 
 
@@ -2260,11 +2462,48 @@ def _numerics_word(value: Any) -> str:
     return str(value or "").strip().lower()
 
 
+def planned_environment(suite: str | None, environ: Mapping[str, str] | None = None, *,
+                        numerics: str | None = None) -> dict[str, str]:
+    """A copy of this environment as the forecast door of ``suite``'s run will hold it: the numerics mode named and
+    the suite's binary32 default applied (``turbo_controls.apply_fast_default``). ``numerics``: the mode the run will
+    take (None: this process's, ``woof.hex.numerics``); strict numerics, or ``GPUWM_WRF_EXACT=1`` (an exact run, which
+    needs strict), take no default. Nothing in this process's environment changes."""
+
+    import os
+
+    env = dict(os.environ if environ is None else environ)
+    if numerics is None:
+        from . import numerics as _numerics
+        numerics = _numerics.mode()
+    mode = "strict" if (_numerics_word(numerics) == "strict"
+                        or str(env.get("GPUWM_WRF_EXACT", "") or "").strip() == "1") else "fast"
+    env["WOOF_HEX_NUMERICS"] = env["GPUWM_NUMERICS"] = mode
+    from .turbo_controls import apply_fast_default
+
+    apply_fast_default(suite, env)
+    return env
+
+
+def planned_fast_memory(suite: str | None, configuration: str, *, numerics: str | None = None,
+                        environ: Mapping[str, str] | None = None,
+                        profile: str | None = ANY_PROFILE) -> tuple[float, FastRouteMemoryRow | None]:
+    """:func:`fwd_speed_memory_factor` for an MPAS-route run that has not started, in the state it will take
+    (:func:`planned_environment`): a plan asks what the forecast door will ask."""
+
+    env = planned_environment(suite, environ, numerics=numerics)
+    if _numerics_word(env["WOOF_HEX_NUMERICS"]) == "strict":
+        return 1.0, None
+    if suite is None:
+        from .physics_default import default_suite
+        suite = default_suite()
+    return fwd_speed_memory_factor("mpas", suite, configuration, env, profile)
+
+
 def planned_admission_suite(suite: str | None, environ: Mapping[str, str] | None = None, *,
                             numerics: str | None = None) -> str | None:
     """The key a run of ``suite`` that has not started yet is priced under at its forecast door: :func:`admission_suite`
     on this environment as the forecast door will hold it, after the suite's default state is applied to a copy
-    (``turbo_controls.apply_gfs_v17_fast_default``, which the forecast and global doors call before they price the
+    (``turbo_controls.apply_fast_default``, which the forecast and global doors call before they price the
     card).  ``numerics``: the mode the run will take (None: this process's, ``woof.hex.numerics``); strict numerics, or
     ``GPUWM_WRF_EXACT=1`` (an exact run, which needs strict), keep the plain key.  Nothing in this process's
     environment changes.
@@ -2279,19 +2518,7 @@ def planned_admission_suite(suite: str | None, environ: Mapping[str, str] | None
 
     if suite is None or suite not in SUITE_STATE_SWITCHES:
         return suite
-    import os
-
-    env = dict(os.environ if environ is None else environ)
-    if numerics is None:
-        from . import numerics as _numerics
-        numerics = _numerics.mode()
-    mode = "strict" if (_numerics_word(numerics) == "strict"
-                        or str(env.get("GPUWM_WRF_EXACT", "") or "").strip() == "1") else "fast"
-    env["WOOF_HEX_NUMERICS"] = env["GPUWM_NUMERICS"] = mode
-    from .turbo_controls import apply_gfs_v17_fast_default
-
-    apply_gfs_v17_fast_default(suite, env)
-    return admission_suite(suite, env)
+    return admission_suite(suite, planned_environment(suite, environ, numerics=numerics))
 
 
 def planned_state_words(suite: str | None, environ: Mapping[str, str] | None = None, *,
@@ -2325,7 +2552,8 @@ def planned_state_words(suite: str | None, environ: Mapping[str, str] | None = N
         if _numerics_word(numerics) == "strict" or exact:
             why = "GPUWM_WRF_EXACT=1 (exact numerics, strict)" if exact else "strict numerics"
         elif gfs_v17_fast_default_held_off(env):
-            why = f"{GFS_V17_FAST_DEFAULT_MARK}=0"
+            from .turbo_controls import FAST_DEFAULT_MARK
+            why = f"{FAST_DEFAULT_MARK if _switch_off(env.get(FAST_DEFAULT_MARK)) else GFS_V17_FAST_DEFAULT_MARK}=0"
         elif _switch_off(env.get(word)):
             why = f"{word}=0"
         elif _switch_off(env.get("GPUWM_FWD_SPEED")):
@@ -2878,8 +3106,11 @@ def arwen_suite_floor_bytes(cells: int, levels: int, suite: str | None,
     (:func:`completed_shape_cap_mib`) holds it only in the room that ask leaves over its own run's peak plus the
     margin, and rises by the rest."""
 
-    return _suite_floor_bytes(cells, levels, suite, run_margin, ngw_store_bytes=ngw_store_bytes, card=card,
-                              numerics=numerics, copy_processes=1)
+    floor = _suite_floor_bytes(cells, levels, suite, run_margin, ngw_store_bytes=ngw_store_bytes, card=card,
+                               numerics=numerics, copy_processes=1)
+    # Every run this is read from held the physics' whole scratch block; a card without room for it holds a smaller one.
+    from .physics_scratch import saving_bytes
+    return None if floor is None else floor - saving_bytes(cells, levels, suite)
 
 
 def gfs_v17_step_one_copy_bytes(mesh_cells: int, levels: int, suite: str | None, *, processes: int = 1) -> int:
@@ -3141,9 +3372,13 @@ def arwen_shared_card_floor_bytes(local_cells: Sequence[int], levels: int, suite
     ``local_cells``, which is the mesh only where these ranks hold all of it), combined with the runs as in
     :func:`arwen_suite_floor_bytes`."""
 
-    return _shared_card_floor_bytes(local_cells, levels, suite, run_margin, ngw_store_bytes=ngw_store_bytes,
-                                    card=card, numerics=numerics, copy_mesh=mesh_cells,
-                                    copy_processes=len(local_cells))
+    floor = _shared_card_floor_bytes(local_cells, levels, suite, run_margin, ngw_store_bytes=ngw_store_bytes,
+                                     card=card, numerics=numerics, copy_mesh=mesh_cells,
+                                     copy_processes=len(local_cells))
+    if floor is not None and len(local_cells) == 1 and int(mesh_cells or 0) in (0, int(local_cells[0])):
+        from .physics_scratch import saving_bytes   # one process holds the whole mesh: as arwen_suite_floor_bytes
+        floor -= saving_bytes(int(local_cells[0]), levels, suite)
+    return floor
 
 
 def _shared_card_floor_bytes(local_cells: Sequence[int], levels: int, suite: str | None,

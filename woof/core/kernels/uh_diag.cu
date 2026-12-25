@@ -368,9 +368,13 @@ __global__ void uh_columns(
 // Smoother + running max (:7515-7533): interior [1, nx-2] x [1, ny-2],
 // 9-point weights 0.25/0.125/0.0625 in the authority's term order, strict
 // > against the carried maximum, gated on the column's use_column flag.
+// own_hemisphere: south of the equator (f < 0) the cyclonic sense is the
+// negative one, so the maximum is of minus the smoothed value there
+// (gpuwm.core.uh_diag.own_hemisphere).
 __global__ void uh_smooth_max(
     const real* __restrict__ uh, const real* __restrict__ usecol,
     real* __restrict__ up_heli_max,
+    const real* __restrict__ f, const int own_hemisphere,
     const int ny, const int nx) {
   const int col = blockIdx.x * blockDim.x + threadIdx.x;
   if (col >= nx * ny) return;
@@ -386,8 +390,10 @@ __global__ void uh_smooth_max(
                           uh[(cy - 1) * nx + cx + 1]);
   corner = __fadd_rn(corner, uh[(cy + 1) * nx + cx - 1]);
   corner = __fadd_rn(corner, uh[(cy - 1) * nx + cx - 1]);
-  const real uh_smth = __fadd_rn(
+  real uh_smth = __fadd_rn(
       __fadd_rn(t1, __fmul_rn(0.125f, edge)), __fmul_rn(0.0625f, corner));
+
+  if (own_hemisphere && f[cy * nx + cx] < 0.0f) uh_smth = -uh_smth;
 
   if (usecol[cy * nx + cx] != 0.0f) {
     if (uh_smth > up_heli_max[cy * nx + cx]) {

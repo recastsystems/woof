@@ -52,9 +52,9 @@ def test_runconfig_toml_admits_the_output_table(tmp_path):
     assert load_history_selection(path).preset == "minimal"
 
 
-def test_runconfig_toml_without_output_reads_the_full_default(tmp_path):
+def test_runconfig_toml_without_output_reads_the_default(tmp_path):
     path = _write(tmp_path, "run.toml", _RUN_CONFIG)
-    assert load_history_selection(path) is hs.FULL
+    assert load_history_selection(path) is hs.STANDARD
 
 
 def test_a_misspelled_output_key_refuses_at_load_config(tmp_path):
@@ -123,12 +123,28 @@ _EXPERIMENT = """
 """
 
 
-def test_experiment_toml_without_output_is_full_on_every_domain(tmp_path):
+def test_experiment_toml_without_output_leaves_out_the_scheme_internals(tmp_path):
     exp = load_experiment(_write(tmp_path, "exp.toml", _EXPERIMENT))
-    assert exp.output is hs.FULL
+    assert exp.output is hs.STANDARD
     for dc in exp.domains:
         assert dc.output is None
-        assert hs.resolve(exp.output, dc.output).writes_everything
+        assert not hs.resolve(exp.output, dc.output).keeps("EXCH_H")
+
+
+def test_an_exact_run_writes_the_full_inventory(tmp_path, monkeypatch):
+    """Its files are compared with WRF's byte for byte."""
+    from woof import correct_mode
+    monkeypatch.setattr(correct_mode, "resolution_of", lambda cfg: correct_mode.EXACT)
+    exp = load_experiment(_write(tmp_path, "exp.toml", _EXPERIMENT + """
+    [output]
+    history_drop = ["QCLOUD"]
+    """))
+    for dc in exp.domains:
+        assert hs.resolve(exp.output, dc.output).dropped(("QCLOUD", "EXCH_H")) == ("QCLOUD",)
+    exp = load_experiment(_write(tmp_path, "plain.toml", _EXPERIMENT))
+    assert exp.output is hs.FULL
+    monkeypatch.setattr(correct_mode, "STRICT", True)
+    assert load_history_selection(_write(tmp_path, "run.toml", _RUN_CONFIG)) is hs.FULL
 
 
 def test_tree_wide_output_applies_to_every_domain(tmp_path):
@@ -150,7 +166,7 @@ def test_a_domain_overrides_the_tree_wide_table_entirely(tmp_path):
         '    e_we = 31\n    e_sn = 31\n    output = { preset = "minimal" }\n')
     exp = load_experiment(_write(tmp_path, "exp.toml", text))
     d01, d02 = exp.domains
-    assert hs.resolve(exp.output, d01.output).writes_everything
+    assert hs.resolve(exp.output, d01.output).keeps("QCLOUD")
     assert hs.resolve(exp.output, d02.output).preset == "minimal"
 
 

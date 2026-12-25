@@ -35,7 +35,7 @@ cli.entry()
 def test_help_builds_without_posix_only_modules(door):
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT / "src"), os.environ.get("PYTHONPATH", "")]),
            "PYTHONIOENCODING": "cp1252"}
-    done = subprocess.run([sys.executable, "-c", _PROBE, *door, "--help"], capture_output=True, encoding="cp1252",
+    done = subprocess.run([sys.executable, "-c", _PROBE, *door, "--help-all"], capture_output=True, encoding="cp1252",
                           timeout=300, env=env, cwd=str(ROOT))
     assert done.returncode == 0, done.stderr[-2000:]
     assert "usage: woof hex" in done.stdout

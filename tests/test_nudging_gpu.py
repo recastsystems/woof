@@ -1,11 +1,10 @@
-"""Run explicitly inside a GPU pool lease: WOOF_DOWNSCALE_GPU_TEST=1 pytest ..."""
-import os
-
+"""The analysis-nudging kernels on a card."""
 import numpy as np
 import pytest
 
-pytestmark = pytest.mark.skipif(os.environ.get("WOOF_DOWNSCALE_GPU_TEST") != "1",
-                                reason="requires an explicit GPU pool lease")
+from conftest import requires_gpu
+
+pytestmark = [pytest.mark.gpu, requires_gpu]
 
 
 def test_captured_four_field_operator():

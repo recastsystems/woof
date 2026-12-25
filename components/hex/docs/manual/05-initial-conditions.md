@@ -5,6 +5,8 @@ Fortran `init_atmosphere_model`. The numerics are the Rust engine
 `rw_mpas_init`; the door finds the engine, refuses bad inputs by name before
 the engine runs, and writes a provenance receipt beside the init file.
 [`docs/init-door.md`](../init-door.md) is the door's own full reference.
+What a plain start does otherwise than the original programs, repair by repair, is on
+[`docs/start-corrections.md`](../start-corrections.md).
 
 ## 5.1 The two vertical modes
 

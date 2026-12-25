@@ -81,8 +81,13 @@ def _text_result(library, function, *args):
 
 
 def read_stations(path, maximum, *, ideal=False, library=None):
-    """Rust performs file I/O and the native fixed-column READ."""
+    """Rust performs file I/O and the native fixed-column READ.
+
+    ``maximum`` below zero reads every station of the file.
+    """
     lib = load(library)
+    if maximum < 0:
+        maximum = sys.maxsize
     mode, plan = _text_result(lib, lib.gpuwm_tslist_read,
         os.fsencode(path), maximum, bool(ideal)).split("\n", 1)
     return mode == "1", plan

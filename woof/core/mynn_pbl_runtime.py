@@ -22,7 +22,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-import cupy as cp
 import threading
 import numpy as np
 
@@ -46,7 +45,9 @@ from woof.core.mynn_pbl_scratch import (
     mynn_column_pieces,
     resolve_mynn_column_chunk,
 )
-from woof.core.state import DTYPE
+# CuPy, or None on a machine without it (woof.core.state): planning a physics selection imports this module and
+# touches no card, so CuPy is needed only where the card is used.
+from woof.core.state import DTYPE, cp
 
 
 from woof.core.physics_inventory import MYNN_PBL_STATE_3D  # noqa: F401  (one home; re-exported here)
@@ -191,7 +192,7 @@ def mynn_pbl_step(
     fields: Mapping[str, cp.ndarray],
     *,
     w: cp.ndarray,
-    dx: float,
+    dx: float | cp.ndarray,
     delt: float,
     itimestep: int,
     mp_physics: int,
@@ -400,7 +401,7 @@ def mynn_pbl_step(
         )
 
         spacing = work.one(SLOT_STAGE_DX, (n,))
-        spacing[...] = DTYPE(dx)
+        spacing[...] = DTYPE(dx) if np.ndim(dx) == 0 else dx.reshape(-1)[lo:hi]
         zeros_column = work.one(SLOT_ZERO_COLUMN, (n,))
         values = {name: stage[name] for name in ("sqv", "sqc", "sqi", "sqs")}
         values.update({name: staged(name) for name in
@@ -614,9 +615,11 @@ def validate_mynn_tendencies(out: Mapping[str, cp.ndarray]) -> None:
         _flag_launch(_nonfinite(), [out[name] for name in names],
                      flags[:len(names)])
         status = flags[len(names):len(names) + 1].view(cp.uint32)
-        status.fill(0)
-        for bit in range(len(names)):
-            status |= (flags[bit:bit + 1] != 0).astype(cp.uint32) << cp.uint32(bit)
+        from woof.core import joined_planes
+        if not joined_planes.flag_word(flags[:len(names)], status):
+            status.fill(0)
+            for bit in range(len(names)):
+                status |= (flags[bit:bit + 1] != 0).astype(cp.uint32) << cp.uint32(bit)
 
         def describe(bits: int) -> None:
             first = (bits & -bits).bit_length() - 1

@@ -44,6 +44,14 @@ def test_layers_carry_all_bands_without_draining_them():
     np.testing.assert_array_equal(layers.acc, expected)
     with pytest.raises(ValueError):
         uh_layers.restore_words(layers, {k: v[:-1] for k, v in saved.items()})
+    # A seal of several ranks or rate classes has the native dummy cell behind the mesh's; a rank takes its own cells.
+    layers.acc.fill(0)
+    uh_layers.restore_words(layers, {k: np.append(v, np.float32(0)) for k, v in saved.items()})
+    np.testing.assert_array_equal(layers.acc, expected)
+    layers.n = 2
+    layers.acc.fill(-1)
+    uh_layers.restore_words(layers, {k: v[:2] for k, v in saved.items()})
+    np.testing.assert_array_equal(layers.acc, np.column_stack([expected[:, :2], np.full(4, -1)]))
 
 
 def test_native_continuation_keeps_layer_and_convective_words_separate():

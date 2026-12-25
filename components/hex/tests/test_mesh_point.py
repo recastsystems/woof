@@ -199,25 +199,25 @@ def test_an_unmeasured_card_is_priced_as_derived_and_an_unknown_spelling_is_refu
     assert mesh_point.resolve_card("a100")["admission_card"] == "a100-80gb"
     with pytest.raises(PointPlanRefusal) as refusal:
         mesh_point.resolve_card("not-a-card")
-    assert "not a card this plan can price" in str(refusal.value)
+    assert "not a card name this plan knows" in str(refusal.value) and "--card 24gb" in str(refusal.value)
     assert mesh_point.resolve_card("10gb")["generator_card"] is None
 
 
 def test_the_timestep_is_the_largest_anchored_one_under_the_courant_limit() -> None:
     """RETIRED 2026-10-10 as an anchor choice: MPAS-A's 6 s per km, stepped
-    down to the first whole-second divisor of the radiation interval the
-    physical stability check admits; anchors are recorded, not required."""
+    down to the largest divisor of the hour the physical stability check
+    admits; anchors are recorded, not required."""
 
     chosen = mesh_point.choose_timestep(869.25, fine_dx_m=937.5)
-    assert chosen["dt_seconds"] == 5.0 and chosen["cumulus_scheme"] is None
+    assert chosen["dt_seconds"] == 5.625 and chosen["cumulus_scheme"] is None
     assert chosen["courant_limit_seconds"] == pytest.approx(8.0665, abs=1e-3)
     assert "anchor" in chosen and chosen["anchor"]["matched"] is False
     coarse = mesh_point.choose_timestep(20_000.0, fine_dx_m=15_000.0)
     assert coarse["dt_seconds"] == 90.0 and coarse["cumulus_scheme"] == "gf"
-    # 300 m: MPAS-A's rule gives 1.8 s; the largest whole-second divisor of
-    # 1800 s at or under it is 1 s, which the check admits.
+    # 300 m: MPAS-A's rule gives 1.8 s; the largest divisor of the hour at or under it that a binary32 clock
+    # holds exactly is 1.5625 s, which the check admits.
     fine = mesh_point.choose_timestep(300.0, fine_dx_m=300.0)
-    assert fine["dt_seconds"] == 1.0
+    assert fine["dt_seconds"] == 1.5625
     with pytest.raises(PointPlanRefusal) as refusal:
         mesh_point.choose_timestep(10.0, fine_dx_m=300.0)
     assert "is stable on this mesh" in str(refusal.value)
@@ -557,7 +557,7 @@ def test_the_parent_check_detects_signed_zero_bits(tmp_path, monkeypatch) -> Non
 def _generate_with(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, static_checks=(),
                    vertical_checks=(), static_refuses=(), terrain_refuses=False,
                    missing_flag=None, levels=55, static_cache=None,
-                   mislabelled_statics=()) -> tuple[dict, dict]:
+                   mislabelled_statics=(), log=None) -> tuple[dict, dict]:
     """``generate_point`` with every engine and measurement stood in for.
 
     Each stand-in writes bytes that name what they were made from (a cut
@@ -678,7 +678,7 @@ def _generate_with(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, static_ch
     (tmp_path / "spec.json").write_text(json.dumps({"n_vert_levels": levels}))
     receipt = mesh_point.generate_point(
         request, plan, out_dir=tmp_path / "out", geog=None, vertical_spec=tmp_path / "spec.json",
-        clobber=False, log=lambda *a: None,
+        clobber=False, log=log or (lambda *a: None),
     )
     return receipt, seen
 
@@ -965,3 +965,17 @@ def test_a_static_proof_requires_complete_valid_receipts(tmp_path, damage) -> No
                                         static_receipt=receipt, cut_grid=cut, log=lambda *args: None)
     assert not check["agreed"]
     assert check["why"]
+
+
+def test_no_terrain_archive_names_a_way_every_command_has(tmp_path, monkeypatch):
+    """`forecast` has no --geog, and its refusal told the user to pass it (tempo_edmf on a new mesh, 22 Dec 2026)."""
+    from woof import rustwx_static
+
+    from woof.hex.mesh_point import PointPlanRefusal, resolve_geog
+
+    monkeypatch.setattr(rustwx_static, "default_geog_root", lambda *a, **k: None)
+    with pytest.raises(PointPlanRefusal, match="GPUWM_WPS_GEOG"):
+        resolve_geog(None)
+    monkeypatch.undo()
+    monkeypatch.setenv("GPUWM_WPS_GEOG", str(tmp_path))
+    assert resolve_geog(None) == tmp_path

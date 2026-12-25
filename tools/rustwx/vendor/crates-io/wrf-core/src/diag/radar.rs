@@ -230,7 +230,8 @@ pub fn compute_dbz(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Vec<f
         validate_field_len(name, actual, n)?;
     }
 
-    let sn0 = snow_field_present(&qs);
+    // Asked of the frame, not of a band of it (WrfFile::frame_holds_nonzero).
+    let sn0 = snow_field_present(&qs) || f.frame_holds_nonzero("QSNOW", t, &qs);
     let factors = ReflectivityFactors::new();
     let options = ReflectivityOptions {
         sn0,

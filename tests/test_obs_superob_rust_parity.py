@@ -50,7 +50,8 @@ pytestmark = pytest.mark.skipif(
 #: last-bit differences of the elementary functions.
 REL_TOL = 1e-12
 
-ACCUMULATORS = ("z_linear_sum", "z_count", "z0_count", "z_max_dbz",
+ACCUMULATORS = ("z_linear_sum", "z_count", "z0_count", "z_below_count",
+                "z_max_dbz",
                 "z_sumsq_dbz", "z_sum_dbz", "vr_sum", "vr_sumsq", "vr_count",
                 "vr_min", "vr_max", "beam_east", "beam_north", "beam_up",
                 "nyquist_min", "vr_rejected")
@@ -121,6 +122,7 @@ def assert_contribution(reference, rust, report=None):
     assert reference.cc_qc == rust.cc_qc
     assert strip_library(reference.dealias) == strip_library(rust.dealias)
     assert reference.clear_air_source == rust.clear_air_source
+    assert reference.empty_gates_known == rust.empty_gates_known
 
 
 def assert_observations(reference, rust, report=None):
@@ -251,10 +253,11 @@ PARAMS = {
 
 
 @pytest.mark.parametrize("arm", sorted(PARAMS))
-@pytest.mark.parametrize("censor", [True, False])
-def test_one_volume_agrees_on_every_output(monkeypatch, arm, censor):
+@pytest.mark.parametrize("codes,censor", [(True, True), (True, False),
+                                          (False, False)])
+def test_one_volume_agrees_on_every_output(monkeypatch, arm, codes, censor):
     grid = _grid()
-    volume = _volume(grid, j=40, i=45, censor=censor)
+    volume = _volume(grid, j=40, i=45, censor=codes)
     params = PARAMS[arm]()
     reference, rust = both(monkeypatch, lambda: superob_volume(
         volume, grid, params=params, clear_air_from_censor=censor))
@@ -281,6 +284,26 @@ def test_the_merge_agrees_on_every_field(monkeypatch, z_reduce):
     assert rust.z_reduce == z_reduce
     chosen = rust.z_mean if z_reduce == "mean" else rust.z_max
     assert np.array_equal(rust.z_obs, chosen)
+
+
+def test_the_clear_air_option_leaves_the_echo_as_it_is():
+    """The option adds clear air; the echo, its mean and every count of a
+    refused measurement are the same with it and without it."""
+    grid = _grid()
+    params = PARAMS["region-global+cc"]()
+    volume = _volume(grid, j=40, i=45)
+    without, with_it = (merge_contributions(
+        [superob_volume(volume, grid, params=params,
+                        clear_air_from_censor=flag)], grid, params=params)
+        for flag in (False, True))
+    for name in FIELDS:
+        if not name.startswith("z0_"):
+            assert np.array_equal(getattr(without, name),
+                                  getattr(with_it, name)), name
+    assert without.z0_count.sum() < with_it.z0_count.sum()
+    assert without.counts[0]["gates_below_floor"] \
+        == with_it.counts[0]["gates_below_floor"]
+    assert "censor" not in without.counts[0]
 
 
 def test_the_default_reduction_is_the_linear_mean(monkeypatch):

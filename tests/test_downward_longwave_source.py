@@ -538,12 +538,275 @@ def test_the_health_census_instrument_survives_the_lw0_combinations():
     assert driver.glw_provenance == "declared"
 
 
+#: evidence/glw-source/glw_noop_probe.py and full-radiation.lane-glw.digests.txt, byte for byte.  They stood outside tests/,
+#: and the public tree does not carry evidence/: the test below failed there on a missing file.
+_NOOP_PROBE = r'''"""Byte-identity probe: a full-radiation run must be untouched by the GLW lane.
+
+Run the SAME integration under two trees and compare the printed digests.
+Anything but an exact match on every line means the lane moved a healthy,
+correctly-configured run, which is a certification event.
+
+    python glw_noop_probe.py <tree-root>
+
+The tree's ``tests`` directory is put at the FRONT of sys.path and the
+tree root right after it, so the config helper and the ``conftest`` it
+imports come from the tree under test rather than from whichever copy
+happens to be installed.  The order matters: the root carries a
+``conftest.py`` of its own (the line-ending arming hook), and with the
+root first ``import conftest`` resolved that one and ``requires_gpu``
+was not there (proof/node-reds-276).  ``woof.__file__`` is printed
+first; if it is not inside the named tree the measurement is void.
+"""
+from __future__ import annotations
+
+import hashlib
+import sys
+from datetime import datetime
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(root))
+sys.path.insert(0, str(root / "tests"))
+
+import numpy as np  # noqa: E402
+
+import woof  # noqa: E402
+
+print(f"tree            = {root}")
+print(f"woof.__file__  = {Path(woof.__file__).resolve()}")
+assert Path(woof.__file__).resolve().is_relative_to(root), "VOID: wrong tree"
+
+import cupy as cp  # noqa: E402
+
+from woof.core.diagnostics import update_diagnostics  # noqa: E402
+from woof.core.grid import make_base_state, make_vertical_coord  # noqa: E402
+from woof.core.moist import init_moist_balanced  # noqa: E402
+from woof.core.physics import initialize_physics  # noqa: E402
+from test_physics_driver import _base_config  # noqa: E402
+
+
+#: A full-radiation suite: BOTH streams on, so a longwave scheme owns GLW
+#: and writes it every radiation call.  This is precisely the "healthy,
+#: correctly-configured run" the lane may not move.
+SUITE = dict(nx=4, ny=3, nz=24, dt=60.0, time_step_sound=4,
+             mp_physics=6, ra_physics=0, ra_lw_physics=4, ra_sw_physics=4,
+             radt_minutes=12.0, bldt=0.0,
+             sf_sfclay_physics=91, sf_surface_physics=2, bl_pbl_physics=1)
+
+START = datetime(2011, 4, 26, 8)
+LAT, LON = 33.8, -87.29
+STEPS = 6
+
+
+def digest(array) -> str:
+    host = cp.asnumpy(array) if hasattr(array, "__cuda_array_interface__") \
+        else np.asarray(array)
+    return hashlib.sha256(np.ascontiguousarray(host).tobytes()).hexdigest()
+
+
+cfg = _base_config(**SUITE)
+coord = make_vertical_coord(cfg.nz)
+base = make_base_state(coord, lambda z: 298.0 + 0.004 * np.asarray(z),
+                       p_surf=cfg.p_surf, ztop=cfg.ztop)
+state = init_moist_balanced(
+    cfg, coord, base,
+    lambda z: 0.010 * np.exp(-np.asarray(z, np.float64) / 2400.0))
+state.u[...] = cp.float32(6.0)
+state.v[...] = cp.float32(0.5)
+
+landmask = np.ones((cfg.ny, cfg.nx), np.float64)
+landmask[:, -1] = 0.0
+tsk = np.full((cfg.ny, cfg.nx), 299.0)
+tsk[:, landmask[0] == 0.0] = 296.0
+soil_t = np.stack([tsk - 0.5, tsk - 1.0, tsk - 1.5, tsk - 2.0])
+soil_m = np.full((4, cfg.ny, cfg.nx), 0.31)
+soil_m[:, landmask == 0.0] = 1.0
+
+driver = initialize_physics(
+    state, cfg, landmask=landmask, tsk=tsk,
+    soil_temperature=soil_t, soil_moisture=soil_m, liquid_moisture=soil_m,
+    ivgtyp=np.where(landmask, 10, 17), isltyp=np.where(landmask, 6, 14),
+    vegfra=55.0, tmn=286.0, pblh=700.0,
+    radiation_start_time=START,
+    radiation_latitude=np.full((cfg.ny, cfg.nx), LAT),
+    radiation_longitude=np.full((cfg.ny, cfg.nx), LON))
+
+print(f"glw_provenance  = {getattr(driver, 'glw_provenance', '<absent>')}")
+print(f"ALLOC glw       = {digest(driver.fields['glw'])}")
+
+for _ in range(STEPS):
+    update_diagnostics(state)
+    driver.compute(state, cfg)
+    state.elapsed_seconds += cfg.dt
+
+print(f"steps           = {STEPS}")
+for name in sorted(driver.fields):
+    print(f"FIELD {name:<28s} {digest(driver.fields[name])}")
+for name in ("rthratenlw", "rthratensw"):
+    value = getattr(driver, name, None)
+    if value is not None:
+        print(f"TEND  {name:<28s} {digest(value)}")
+for name in ("theta", "qv", "u", "v", "w", "mup"):
+    value = getattr(state, name, None)
+    if value is not None:
+        print(f"STATE {name:<28s} {digest(value)}")
+'''
+
+_NOOP_DIGESTS = r'''tree            = <tree>
+woof.__file__  = <tree>/woof/__init__.py
+glw_provenance  = scheme
+ALLOC glw       = ee1a2ed803ea616511c0766ac303b3014f9b5a9d361b4488fa1b59c0827e6705
+steps           = 6
+FIELD acgrdflx                     27cdd62702a3740a8576ade7ad1677bdf70c68ff5f0f5dbcc8c5bdb8ba94f56c
+FIELD achfx                        7dfd074d76cf6dc2249b25f74b27c6f01c042171c33769cc70f0fa2e7227fe28
+FIELD aclhf                        6a1f67c74a4ddb6994d4908393815922fc5a6f21b9ad79b894df78ec7a24506f
+FIELD aclwdnb                      b00fcefff55c6ecec50bd519e2a2717da4db2aaf66eb40622999bad6b9360afd
+FIELD aclwdnbc                     b00fcefff55c6ecec50bd519e2a2717da4db2aaf66eb40622999bad6b9360afd
+FIELD aclwdnt                      17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD aclwdntc                     17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD aclwupb                      e504fe9cb93e2309a63517bbb01bc04c6bc7ffefd3d91fde3857ac4663c89b0a
+FIELD aclwupbc                     e504fe9cb93e2309a63517bbb01bc04c6bc7ffefd3d91fde3857ac4663c89b0a
+FIELD aclwupt                      ef1b047e86a09842cb2287042f070150b431af1748eddc2b8cbf5043224fb816
+FIELD aclwuptc                     ef1b047e86a09842cb2287042f070150b431af1748eddc2b8cbf5043224fb816
+FIELD acsnom                       17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD acsnow                       17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD acswdnb                      17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD acswdnbc                     17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD acswdnt                      17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD acswdntc                     17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD acswupb                      17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD acswupbc                     17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD acswupt                      17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD acswuptc                     17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD albbck                       8d99902e90e7202dc3822be207dfca0f90e9ac66f7afe2f3940f4d1f10a08e8e
+FIELD albedo                       8d99902e90e7202dc3822be207dfca0f90e9ac66f7afe2f3940f4d1f10a08e8e
+FIELD br                           bfd8da3fa80214a92976c9666ed80a1d634ce34aaeb47807d9237e353d3cd382
+FIELD canwat                       17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD cd                           ab41299fe7292d2fe9d7a050c898738e6cbc81d4c77a73f7911950aff8dfac60
+FIELD cda                          f4bd9b4b10943493683fc77ce9bdd4e2f81e74417abeb40ef59553ff4d8c83a7
+FIELD chklowq                      6ea78411bee8a810b9a18819c5a4ac7c827e71678cc4d1db9a0ab8c8d8a9b2e2
+FIELD chs                          0635c2f500ad118dac164aa9acb9f90f20e0a5dc2aa2084f4372fd53e22fc728
+FIELD chs2                         d5c584cfe206b0e710e0f5531ee49759697e2503c42b0065e69c6bbce1272d77
+FIELD ck                           208c3d5c44373f7ed979b621704472f38e2cfae94e54834a9248e956d5313a7e
+FIELD cka                          5a7121ce27edeeaa7a0d9fd69075ae4af129e72a364ec6a633d6c0275ec7165e
+FIELD coszen                       768cda332761026b3aede9166eaa2a586c71c9202b427776bbfed90a398cc256
+FIELD cpm                          412f7c7d3c8d95eb5ca3617d67a56b8f40f60a5e8ee345506dee7cccfb915177
+FIELD cqs2                         d5c584cfe206b0e710e0f5531ee49759697e2503c42b0065e69c6bbce1272d77
+FIELD dz8w1                        04348209e19b805340e53ca603f0549a6c8c31740a793af461b1abae56e96544
+FIELD ebal                         17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD embck                        ce1c0c34125441939ec6328afa931a4a61f18f19ae80dd2c52462f3a0aa252a7
+FIELD emiss                        0339d6dbfd670e5528f640e5ac9406a9d62699fd758dd19e0a2438bab575ac4e
+FIELD exch_h                       ff352d303ecad916fdceb9591c93f29b4699825a132efba9eace121c8055c908
+FIELD exch_m                       23ae6cc0e7f181794c5452ad0f30668ca1f6e538ba012cd2fe0252e527b97c17
+FIELD fh                           14e92c6985786e849a711ea9f0b89b56ac51dfb45f564743ab420c2943e778af
+FIELD flhc                         881b57d62f23572902619471dd139c61480876daf30e72e5a558d56c2825a47f
+FIELD flqc                         b285cac5679b553183df80617ff5586b704bcb8dcad6a7df328b6f35f82c7dbc
+FIELD fm                           ca30fe2b4c8735ab096fd8209d2e4fcbaaecc48d4753041c47838e5c3e096875
+FIELD glw                          60e0175182615fe9ca9942018e1a6964a06854f989159843cb79dc625290e753
+FIELD grdflx                       61f16e8ed06d3d840fe32dcd7a548866316a212018bba5b471c6d9ea790f81fc
+FIELD gz1oz0                       ccba154fe6b43279d6ac54fe6b8043bbc8fb658ae6a899f106a53bfea8d7d142
+FIELD hfx                          513b528097fa76e64d9a6fec56f33b2b6ab2739ce31b3738a196611adc1e4da4
+FIELD isltyp                       79307b8c4939a3ad2bcc1687161623bf646d677f7c701cbd33ad0f0019d5b62e
+FIELD ivgtyp                       d9f64bfd7af052d932ce50f35b29d5a8ec6c720495ed9d4e93a459d58ec14b1c
+FIELD kpbl                         7aa5c1c5c3c2cfe80fee1813b7630f46246156459d79d56e9e9c2648fc1c7db9
+FIELD lai                          e6a2c6508a49f74f9efec310dfe1d44a69ca1864a6b77dd37879e641b2f394aa
+FIELD lakemask                     17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD landmask                     2f63dc05b2da824ce198349b5c28ce235a6ee813835e4b1b46764e1a9320b856
+FIELD lh                           a0602127ccfad58bb1b7bb3cd1c1e12156908adcae5d732d081a0d4ef32c8e34
+FIELD lwdnb                        60e0175182615fe9ca9942018e1a6964a06854f989159843cb79dc625290e753
+FIELD lwdnbc                       60e0175182615fe9ca9942018e1a6964a06854f989159843cb79dc625290e753
+FIELD lwdnt                        17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD lwdntc                       17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD lwupb                        569330a47b3f4a2a9e14dc3c3e976fffb89e1f21a0a653a7c3c331045e25b63c
+FIELD lwupbc                       569330a47b3f4a2a9e14dc3c3e976fffb89e1f21a0a653a7c3c331045e25b63c
+FIELD lwupt                        616ace5764ae5ce1812c366d1dbb0a629a9e527de50060866fe126319c40cbd1
+FIELD lwuptc                       616ace5764ae5ce1812c366d1dbb0a629a9e527de50060866fe126319c40cbd1
+FIELD mavail                       6ea78411bee8a810b9a18819c5a4ac7c827e71678cc4d1db9a0ab8c8d8a9b2e2
+FIELD mol                          b2315885bde27082197b3d5f1d3b46621dcce7146c7b488b7de0d813afe78b77
+FIELD noahres                      8e54b65f1d525a55f1a27d080f0b625d672a49e91d3575419a03f71f7b6ce112
+FIELD p_hyd                        315cab88b38d0a9f50fb44bcde8d3b20957a0541899ecee1dd0928d9b1cd99ca
+FIELD pblh                         bdfeb4e8e26d6f7f57dffeaf6fb9d5ca87cbc14043800a13ddb06ea8418ab2b7
+FIELD potevp                       ad413cd1a0ba85f171265f73ba065684152fef65fa0d2625b78133c27223847c
+FIELD psfc                         9cd408464814d4df7b14222c3309012e00babe07d723046cb51a8f12ee780c9c
+FIELD psih                         666d8d59c9d168a4302ef21f54ed9c3b83dbab4b08d5d5f2ff075230c352c9f5
+FIELD psim                         666d8d59c9d168a4302ef21f54ed9c3b83dbab4b08d5d5f2ff075230c352c9f5
+FIELD q2                           f18f57449b31177e6c986c336acc41184f2c1c7480462c688864c1e645153286
+FIELD qfx                          1e26541c33cbbad40b3b16c3b66cc710c78046816483d15f49324536d97f2c55
+FIELD qgh                          98f54c0232c11d0a1e38c11f28f6c0fb7bea33b69d7b5d7bc990ce89e7216b10
+FIELD qsfc                         9711aa62a8d3f7ee5284f13e0433a4adbd9bad7c9475289a80fef3e98a3be2ac
+FIELD qv1                          3672caa83d4e9ca1b5e831d3555ce74ef5add3bcd13cf8d15ced0dc898cfaace
+FIELD rainbl                       17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD refd_max                     17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD regime                       f5f2e4209ec912b0ccaa6b06bca1718d0e0a385126898e5a8a47f8c1133a7d9f
+FIELD reslin                       785967549ece8b66346d3c6531889a72061867a01f4e9c2370f6967a5424cd07
+FIELD rib                          bfd8da3fa80214a92976c9666ed80a1d634ce34aaeb47807d9237e353d3cd382
+FIELD rmol                         2ff94aa92844dabd995651ecc26abb14053c5e4ce33cc7335d4d431e06d26613
+FIELD sfcprs                       1004b75bad1dfe4854e0e9781c0e6d4d3233b4dc7360b719fa98d7921f4e1ff0
+FIELD sfcrunoff                    17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD sfctmp                       fdf44e3c40154afa2527659a4fae982d2e9bb1a27e024dc3758102e88d3d88f3
+FIELD sh2o                         419a1328fe02d98d5a1a71f3717f10c768fe6949d7b142c011307e36b53f7395
+FIELD shdmax                       3ea7facca42f6f07d4e81f2c96833100b3934e62074f69db3a6d4f9140165a9e
+FIELD shdmin                       6fc7e945e6303b15e4624d4d22193d7e6f42f6bec101cbeb12cdeba5efcf758d
+FIELD smcrel                       404994c8057953ccd8502e59f3f6ca302fe1e3c99f66018035a928dcca2eef4b
+FIELD smois                        419a1328fe02d98d5a1a71f3717f10c768fe6949d7b142c011307e36b53f7395
+FIELD smstav                       66172456ea92d95778bf677ed152ad483107643b5ba485610d54f76e81dc7d14
+FIELD smstot                       c170b22a37ffba2343fe04249bfcc7d0c25585d89d4d2a0449d1836ae4706e94
+FIELD snoalb                       b89d075ccc3177f928ee97313863af87d776d1ec9836abe19633580a02b37ebd
+FIELD snopcx                       17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD snotime                      17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD snow                         17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD snowc                        17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD snowh                        17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD sr                           17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD sst                          ca7859ab66ba42265d737ff18b3ecb4fc98c63f4132d3df4f719ef6a0d7c6d8b
+FIELD sstsk                        17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD swddif                       17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD swddir                       17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD swddni                       17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD swdnb                        17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD swdnbc                       17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD swdnt                        17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD swdntc                       17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD swdown                       17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD swnorm                       17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD swupb                        17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD swupbc                       17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD swupt                        17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD swuptc                       17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD t2                           2043e798dd895dacaeb7e1e46d73218631d2df00539e2fa17eb2723f67d73f47
+FIELD th2                          886b1662bd9a8ea538a6e5ac2373d7b1b15ff3daff37a352226dee3694b92f5e
+FIELD tmn                          68f7188dcd6411ea38c5d3021fbce6a8453cec36a1319921f653cf467453b526
+FIELD tsk                          0397dfbcbf918e633ce1fb69b728f64675c62a5a47aef3a604c78a4921477632
+FIELD tslb                         96490b41c0980e7bdd2406e29c875f64dcce77c67c6aef2a18f918d995cdea90
+FIELD u10                          90ee202c14968f6dc3a4e5b9b931b44b76753c1ab93c103001c746ca0bbebb27
+FIELD udrunoff                     f8662e1512eb8ef887bad722b5d458881581583777fffedb696b5e3369c34e9b
+FIELD ust                          10f38441e1444093eb91c73e49315a2c79726eff3186eb28e17576cb0fcc3bc8
+FIELD ustm                         30a1f3c63bb67fe9400bb17a78e00ced02eaf54739c483eb981e81e9ec27d717
+FIELD v10                          fd029e6ecfe0e4fde7935db02442340cfd43dae59c0209993cb685bb53dffe0e
+FIELD vegfra                       fcc41ac0706c86b0784dd0348e805e178a8a4a604775b94f3eebc673c9f2fed9
+FIELD wspd                         40e051798918de3ef279f36b7b3b902882b1dcbc194880947a38382c0ded7024
+FIELD xice                         17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD xicem                        17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+FIELD xland                        f5f2e4209ec912b0ccaa6b06bca1718d0e0a385126898e5a8a47f8c1133a7d9f
+FIELD z0                           9010d431d4b2464fe4273ad2d695d8f59595e5d9b73b9a7f1efa9bef1bff8311
+FIELD znt                          a34a17ce77579daa8f4b52d6f4e641b13899dd6785dd879be6293bc3fe6e5149
+FIELD zol                          b8f7368e0fa60e772908cc401f730a194b555841d1c86f71d631f96f51ec6502
+TEND  rthratenlw                   68b92438e2e8f01b0d9badfe56fb90284f7a5afcb264d92404058b6ab7db319e
+TEND  rthratensw                   4cf9816ed1062189ff0c8d427fba5e912cc68fc9af76cf7f08fd255977de3b33
+STATE qv                           3bd814c1180e8993749946b48489974a999b912856305de5ba136ab09971deaa
+STATE u                            c6f1902c4cfa3c8a5d1c7daf8ac077f847ab6177d67350adf15d6cb8312b93bd
+STATE v                            8711c5b9d8351f657309eedaf24de83a92a9caf48ce942eda500595cb152572d
+STATE w                            655a3ef0465a9f30fddf25f4dde0c19a05c6f9069b83961800c1944165955273
+STATE mup                          17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1
+'''
+
+
 @pytest.mark.gpu
 @requires_gpu
-def test_the_committed_noop_digest_receipt_reproduces():
+def test_the_committed_noop_digest_receipt_reproduces(tmp_path):
     """Finding of record: the full-state byte-identity proof was run by
     hand and gated by nothing.  This test runs the committed probe
-    (evidence/glw-source/glw_noop_probe.py -- the artifact itself, as a
+    (_NOOP_PROBE above -- the artifact itself, as a
     subprocess) against THIS tree and compares every digest line with
     the committed receipt, so any future change that moves a healthy
     full-radiation run goes red here rather than at certification.
@@ -570,9 +833,10 @@ def test_the_committed_noop_digest_receipt_reproduces():
     import cupy as cp
 
     root = Path(__file__).resolve().parents[1]
+    probe = tmp_path / "glw_noop_probe.py"
+    probe.write_text(_NOOP_PROBE, encoding="utf-8", newline="\n")
     result = subprocess.run(
-        [sys.executable, str(root / "evidence" / "glw-source"
-                             / "glw_noop_probe.py"), str(root)],
+        [sys.executable, str(probe), str(root)],
         capture_output=True, text=True, timeout=600)
     if result.returncode != 0 and "cudaErrorNoDevice" in result.stderr:
         # HARNESS CONDITION, not a probe verdict: THIS process holds the
@@ -602,9 +866,7 @@ def test_the_committed_noop_digest_receipt_reproduces():
     post_glw = [line for line in lines if line.split()[:2] == ["FIELD", "glw"]]
     assert post_glw and post_glw[0].split()[-1] != by_key["ALLOC glw"]
 
-    receipt = (root / "evidence" / "glw-source"
-               / "full-radiation.lane-glw.digests.txt").read_text(
-        encoding="utf-8").splitlines()
+    receipt = _NOOP_DIGESTS.splitlines()
     props = cp.cuda.runtime.getDeviceProperties(0)
     device = (f"{props['name'].decode()} "
               f"(sm_{props['major']}{props['minor']})")
@@ -613,7 +875,7 @@ def test_the_committed_noop_digest_receipt_reproduces():
     # match byte for byte, on any card.
     assert lines[2:] == receipt[2:], (
         f"the GLW no-op probe on {device} does not reproduce "
-        f"evidence/glw-source/full-radiation.lane-glw.digests.txt")
+        f"_NOOP_DIGESTS")
 
 
 @pytest.mark.gpu

@@ -137,6 +137,39 @@ def test_a_tracer_started_as_qv_stays_qv_bit_for_bit(mixing, vorder):
     assert a.tobytes() == b.tobytes()
 
 
+@pytest.mark.parametrize("numerics_mode", ["fast", "strict"])
+@pytest.mark.parametrize("edges", [dict(), dict(open_x=True, open_y=True)], ids=["periodic", "open"])
+@pytest.mark.parametrize("option", [3, 4])
+def test_a_tracer_started_as_qv_stays_qv_with_weno_fluxes(option, edges, numerics_mode, monkeypatch):
+    """``chem_adv_opt`` 3 and 4 are WRF's advect_scalar_weno and advect_scalar_wenopd on the last stage, the moisture's own
+    under ``moist_adv_opt`` 3 and 4, with momentum WENO beside them; and they are not the positive-definite stage."""
+    import cupy as cp
+    from woof import numerics
+    from woof.core import dycore
+    from woof.core.dycore import run_steps
+    monkeypatch.setenv("GPUWM_NUMERICS", numerics_mode)
+    monkeypatch.setattr(numerics, "_mode", numerics_mode)
+    # The open edge's zero-gradient copy moves the meteorology's arrays alone, whatever the option.
+    monkeypatch.setattr(dycore, "apply_open_zero_gradient", lambda state, cfg: None)
+
+    def ends(option):
+        cfg, state = _bubble_case(km_opt=4, chem_sets="tracer_test", v_sca_adv_order=5, v_mom_adv_order=5,
+                                  h_sca_adv_order=5, h_mom_adv_order=5, momentum_adv_opt=3, **edges)
+        cfg = dataclasses.replace(cfg, moist_adv_opt=option, scalar_adv_opt=option)
+        object.__setattr__(cfg, "chem_adv_opt", option)
+        state.chem_passive_1[...] = state.qv
+        run_steps(state, cfg, 8)
+        assert float(cp.abs(state.w).max()) > 0.5
+        return cp.asnumpy(state.qv), cp.asnumpy(state.chem_passive_1)
+    water, tracer = ends(option)
+    # The open edge's moisture is limited by fused passes in a plain run, the chemistry by the ordinary ones: rounding.
+    if numerics_mode == "strict":
+        assert water.tobytes() == tracer.tobytes()
+    else:
+        np.testing.assert_allclose(tracer, water, rtol=2e-5, atol=2e-8)
+    assert (ends(1)[1] != tracer).any()
+
+
 def test_constant_k_mixes_the_chem_rows_and_keeps_their_mass():
     """The chem rows take the constant-K package's mixing: a sharp layer
     stirred by the bubble keeps less horizontal structure than in the same

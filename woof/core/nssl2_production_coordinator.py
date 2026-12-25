@@ -346,7 +346,7 @@ def run_nssl2_production_step(
 
     reduce_nssl2_precipitation(
         workspace, *precipitation.as_tuple(),
-        air_density=air_density, dt_s=dt_s)
+        air_density=air_density, dt_s=dt_s, shapes=shapes)
 
     fused_gs(workspace)
     for condensation_hook in condensation_hooks:

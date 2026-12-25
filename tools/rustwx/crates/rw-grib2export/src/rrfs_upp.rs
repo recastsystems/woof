@@ -241,7 +241,7 @@ const CARRIERS: &[&str] = &[
     "QCLOUD", "QICE", "QRAIN", "QSNOW", "QGRAUP", "QNCLOUD", "QNICE", "QNRAIN", "QNGRAUPEL", "QNGRAUP", "QNWFA", "QNIFA",
     "COMPOSITE_REFL_10CM",
     "REFL_10CM", "CLDFRA_BL", "QKE", "EL_PBL", "W", "TSLB", "SMOIS", "HGT", "PSFC", "T2", "Q2", "U10", "V10", "PBLH",
-    "RAINNCV", "SNOWNCV", "GRAUPELNCV", "RAINCV", "ISLTYP", "LANDMASK", "XLAND", "LH", "MAVAIL", "CANWAT", "RMOL", "ALBEDO",
+    "RAINNCV", "SNOWNCV", "GRAUPELNCV", "RAINCV", "ISLTYP", "LANDMASK", "XLAND", "LH", "MAVAIL", "CANWAT", "RMOL", "ALBEDO", "ALBSOL",
     "SWDOWN", "SWDDNI", "SWDDIF", "SWUPT", "OLR", "SFROFF", "UDROFF", "ACSNOW", "ACGRAUP", "ACFRAIN", "SNOWFALLAC",
     "PREC_ACC_NC", "PREC_ACC_C", "SNOW_ACC_NC", "REFC", "REFL_10CM_1KM", "REFD_MAX", "UP_HELI_MAX", "UP_HELI_MIN",
     "UP_HELI_MAX02", "UP_HELI_MIN02", "UP_HELI_MAX03", "UP_HELI_MIN03", "W_UP_MAX", "W_MEAN", "WSPD10MAX", "U10MAX",
@@ -443,6 +443,13 @@ struct Ctx<'a> {
     card: bool,
     /// The column records of this frame ([`crate::column_pass`]), when the profile asks for any.
     colpass: Option<&'a std::result::Result<crate::column_pass::Planes, String>>,
+}
+
+/// The albedo the ground had for the sun. A run with the sun-angle albedo (`alb_sol = 1`, the HRRR suite) keeps it in
+/// ALBSOL, where snow that falls or melts also goes, and its ALBEDO stays at the start's value; every other frame
+/// (WRF, MPAS, `alb_sol = 0`) has ALBEDO alone.
+fn ground_albedo(vars: &BTreeMap<String, Vec<f32>>) -> &'static str {
+    if vars.contains_key("ALBSOL") { "ALBSOL" } else { "ALBEDO" }
 }
 
 /// Why a record made on the card is left out of an export that had none.
@@ -770,7 +777,7 @@ impl<'a> Ctx<'a> {
             (_, "INST_LHTFL_ON_SURFACE") => self.s("latent_heat_flux").and_then(|p| if p.iter().any(|x| x.is_finite()) { Ok(p) } else { Err(String::new()) }).or_else(|_| self.v("LH")),
             (_, "INST_DSWRF_ON_SURFACE") => self.s("downward_shortwave"),
             (_, "INST_DLWRF_ON_SURFACE") => self.s("downward_longwave"),
-            (_, "INST_USWRF_ON_SURFACE") => self.zip2(self.v("SWDOWN"), self.v("ALBEDO"), |s, a| s * a),
+            (_, "INST_USWRF_ON_SURFACE") => self.zip2(self.v("SWDOWN"), self.v(ground_albedo(self.vars)), |s, a| s * a),
             (_, "INST_ULWRF_ON_SURFACE") => self.v("LWUPB").map_err(|_| "needs LWUPB (upward longwave at the surface), which the hrrrv5 diag stream does not write".into()),
             (_, "INST_SWDDNI_ON_SURFACE") => self.v("SWDDNI"),
             (_, "INST_SWDDIF_ON_SURFACE") => self.v("SWDDIF"),
@@ -1683,6 +1690,15 @@ mod profile_identity_tests {
             assert_eq!(named(name).window.as_deref(), Some("last-hour-label"), "{name}");
         }
         assert_eq!(named("ACM_APCP_ON_SURFACE").window, None, "precipitation keeps its run-total window");
+    }
+
+    #[test]
+    fn reflected_sunlight_uses_the_albedo_the_sun_met() {
+        assert!(CARRIERS.contains(&"ALBSOL"), "read from the frame");
+        let mut vars = BTreeMap::from([("ALBEDO".to_string(), vec![0.5f32])]);
+        assert_eq!(ground_albedo(&vars), "ALBEDO");
+        vars.insert("ALBSOL".to_string(), vec![0.2f32]);
+        assert_eq!(ground_albedo(&vars), "ALBSOL");
     }
 
     #[test]

@@ -39,7 +39,8 @@ def initialize(state, cfg):
 
 def capture_atmosphere(state, cfg, atmosphere):
     """Hydrostatic pressures held from phy_prep, as native diagnostics read."""
-    if 'p' not in _due(cfg, state.elapsed_seconds + cfg.dt):
+    from woof.core.domain_step import domain_elapsed
+    if 'p' not in _due(cfg, domain_elapsed(state) + cfg.dt):
         return
     s = state.existing_scratch
     from woof.core.kernels import get_kernel

@@ -17,6 +17,7 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2 = "0.10"
 netcrust = { path = "../../vendor/netcrust" }
+rustwx-calc = { path = "../rustwx-calc" }
 netcdf-writer = { path = "../netcdf-writer" }
 csv = "1.4"
 bzip2 = "0.5"

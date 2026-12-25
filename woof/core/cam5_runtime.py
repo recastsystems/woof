@@ -119,9 +119,12 @@ class CAMDeepConvection:
             f['cam_held_'+n][...]=out[n]
         # advance_ppt accumulates the native rain rate on every model step,
         # including steps skipped by a positive CUDT. No interval increment.
+        if getattr(state,'qi',None) is None:
+            from woof.core.cumulus_ice import into_cloud
+            out=dict(out);into_cloud(out,temperature=a['temperature'],exner=a['exner'],qv=a['qv'],cfg=cfg)
         return CumulusResult(rthcuten=out['rthcuten'],rqvcuten=out['rqvcuten'],
             rqccuten=out['rqccuten'],
-            rqicuten=out['rqicuten'] if getattr(state,'qi',None) is not None else None,
+            rqicuten=out.get('rqicuten'),
             rucuten=out['rucuten'],rvcuten=out['rvcuten'],pratec=out['pratec'],
             persistent_pratec=True,scalar_tendencies=cu_number_rates(self._driver,state,cfg))
 
@@ -154,9 +157,16 @@ def before_compose(driver,atmosphere,state,cfg):
     inputs=stable_inputs(owner,'shcu2/input/',inputs)
     out=uwshcu_step(inputs,{'cush':f['cush']},dt=cfg.dt,has_qnc=qnc is not None,
         has_qni=qni is not None,workspace=owner)
+    if cfg.uwshcu_surface_rain:
+        # The scheme returns a rate, m/s of water, and WRF's driver divides it by the step as if it were a depth (UW1).
+        out['pratesh']*=np.float32(cfg.dt)
     for n,value in out.items():f[n][...]=value
+    rqv=out['rqvshten']
+    if cfg.shallow_dry_mass_coupling:
+        # d(q/(1-q)) at constant moist mass is one dry-air factor too many; the cloud water and ice carry the right one (WB4).
+        rqv=rqv/(np.float32(1.)+a['qv'])
     driver.shallow_tendencies=couple_column_tendencies(state,cfg,ru=out['rushten'],
-        rv=out['rvshten'],rtheta=out['rthshten'],rqv=out['rqvshten'],rqc=out['rqcshten'],
+        rv=out['rvshten'],rtheta=out['rthshten'],rqv=rqv,rqc=out['rqcshten'],
         rqi=out['rqishten'] if getattr(state,'qi',None) is not None else None)
     rates={}
     if qnc is not None:rates[liquid]=out['rqcnshten']

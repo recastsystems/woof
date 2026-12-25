@@ -218,6 +218,14 @@ FEEDBACK_OPERATORS = {
 }
 
 
+def _scratch_of(state, slot):
+    """One scratch slot of a resident state or of a streamed one's store."""
+    owner = getattr(state, "_streamed_domain", None)
+    if owner is not None:
+        return owner.store.get(f"scratch/{slot}")
+    return getattr(state, "_scratch", {}).get(slot)
+
+
 def _carriers(state):
     """Registry symbol -> live array, without allocating device storage."""
     owner = getattr(state, "_streamed_domain", None)
@@ -263,6 +271,39 @@ def _carriers(state):
     return fields
 
 
+class _BucketFeedback:
+    """RAINC and RAINNC of a two-way child fed back as the rain that fell (``bucket_mm``, default numerics).
+
+    WRF averages the child's emptied amounts and takes the counter of its middle cell, so a parent cell over child
+    cells emptied a different number of times is off by whole buckets. The mean is taken of the totals instead, and
+    the parent keeps it as amount and counter. Strict numerics (and no buckets) leave WRF's exchange as it is.
+    """
+
+    def __init__(self, parent, node, reg, zone):
+        from woof.core.bucket_totals import nest_size
+        self.child_mm = nest_size(node.cfg.run)
+        self.parent_mm = None if self.child_mm is None else nest_size(parent.cfg.run)
+        self.parent, self.node, self.reg, self.zone = parent, node, reg, zone
+
+    def child_total(self, name, amount):
+        if self.parent_mm is None or name not in ("rainc", "rainnc"):
+            return amount
+        from woof.core.bucket_totals import whole
+        return whole(amount, _scratch_of(self.node.state, "i_" + name), self.child_mm)
+
+    def split_parent(self, coarse, committed):
+        if self.parent_mm is None:
+            return
+        from woof.core.bucket_totals import split
+        from woof.core.nest_interp import feedback_parent_bounds
+        ilo, ihi, jlo, jhi = feedback_parent_bounds(self.reg, spec_zone=self.zone)
+        window = (slice(jlo, jhi + 1), slice(ilo, ihi + 1))
+        for name in ("rainc", "rainnc"):
+            counts = _scratch_of(self.parent.state, "i_" + name)
+            if name in committed and counts is not None:
+                coarse[name][window], counts[window] = split(coarse[name][window], self.parent_mm)
+
+
 def feedback_physics(coupler, node, *, skip_names=()):
     """Restrict each live surface, soil and carried-physics Registry field.
 
@@ -286,12 +327,14 @@ def feedback_physics(coupler, node, *, skip_names=()):
     source, target = NestWindowSource(node.state), NestWindowSource(parent.state)
     operators = {"avg": copy_fcn, "pick": copy_fcnm, "ipick": copy_fcni}
     committed = []
+    buckets = _BucketFeedback(parent, node, reg, zone)
     for name, operator in FEEDBACK_OPERATORS.items():
         if name in skip_names:
             continue
         c, n = coarse.get(name), fine.get(name)
         if c is None or n is None:
             continue
+        n = buckets.child_total(name, n)
         if (getattr(c, "ndim", 0) not in (2, 3)
                 or getattr(n, "ndim", 0) != c.ndim):
             continue
@@ -334,6 +377,7 @@ def feedback_physics(coupler, node, *, skip_names=()):
                 target.device_to_host_bytes += int(result.nbytes)
             else:
                 dest[...] = result
+    buckets.split_parent(coarse, committed)
     coupler.feedback_sync_bytes += (source.host_to_device_bytes
                                     + target.device_to_host_bytes)
     return tuple(committed)

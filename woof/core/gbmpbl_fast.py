@@ -223,7 +223,23 @@ def paired_source(source: str) -> str:
         if source.count(pair) != 1:
             raise RuntimeError('GBM paired-solver source boundary changed')
         source = source.replace(pair, 'gb_tridag_pair(w, kte);', 1)
-    return source
+    return _thetal_from_first_layer(source)
+
+
+def _thetal_from_first_layer(source: str) -> str:
+    """Solve thetal as its departure from the lowest layer's: the round-off of 300 K, alike in every layer of a mixed
+    column, made 0.6 W/m2 of it at a 300 s step."""
+    source = _replace(source, '    for (int ip = 1;', '    const real thl_ref = w.thlx[kte];\n    for (int ip = 1;')
+    source = _replace(source, '                w.rimp1[k] = w.thlx[k];', '                w.rimp1[k] = w.thlx[k] - thl_ref;')
+    source = _replace(source, '                w.rimp1[k] = w.thlx[k]\n', '                w.rimp1[k] = (w.thlx[k] - thl_ref)\n')
+    solved = '        gb_tridag_pair(w, kte);\n'
+    return _replace(source, solved, solved + '''#if GBWS_LANES == 1                       // a warp to a column (warp_source)
+        for (int k = 1 + threadIdx.x; k <= kte; k += 32) w.uimp1[k] += thl_ref;
+        __syncwarp();
+#else
+        for (int k = 1; k <= kte; ++k) w.uimp1[k] += thl_ref;
+#endif
+''')
 
 
 def _replace(source, old, new, count=1):

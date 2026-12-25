@@ -94,40 +94,87 @@ pub fn pr92(
     cells: usize,
     threshold: f64,
 ) -> Result<Vec<f64>, String> {
-    if cells == 0
-        || nz == 0
-        || nz.checked_mul(cells) != Some(w.len())
-        || refl.len() != w.len()
-        || !threshold.is_finite()
-    {
-        return Err("PR92 needs matching nonempty native volumes and finite threshold".into());
-    }
-    if w.par_iter()
-        .chain(refl.par_iter())
-        .any(|v| !v.is_finite() || v.abs() > 1e30)
-    {
-        return Err("PR92 domain contains missing updraft or reflectivity".into());
-    }
-    let wmax = w.par_iter().copied().reduce(|| 0.0, f64::max);
-    let counts: Vec<usize> = refl
-        .par_chunks(cells)
-        .map(|row| row.iter().filter(|&&r| r > threshold).count())
-        .collect();
-    // Match WRF's strict-greater update: first level wins a tie.
-    let mut level = 0;
-    for k in 1..nz {
-        if counts[k] > counts[level] {
-            level = k;
+    Ok(Pr92Columns::of(w, refl, nz, cells, threshold)?.rates())
+}
+
+/// What [`pr92`] takes from some columns of a domain: each column's greatest updraft and the levels (a bit each) where
+/// its reflectivity is over the threshold. The columns of a domain read in parts are joined before the rate is
+/// computed, so the rate is the entire domain's however the domain is read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Pr92Columns {
+    nz: usize,
+    updraft: Vec<f64>,
+    over: Vec<u64>,
+}
+
+impl Pr92Columns {
+    pub fn of(w: &[f64], refl: &[f64], nz: usize, cells: usize, threshold: f64) -> Result<Self, String> {
+        if cells == 0
+            || nz == 0
+            || nz.checked_mul(cells) != Some(w.len())
+            || refl.len() != w.len()
+            || !threshold.is_finite()
+        {
+            return Err("PR92 needs matching nonempty native volumes and finite threshold".into());
         }
+        if w.par_iter()
+            .chain(refl.par_iter())
+            .any(|v| !v.is_finite() || v.abs() > 1e30)
+        {
+            return Err("PR92 domain contains missing updraft or reflectivity".into());
+        }
+        const PART: usize = 1024;
+        let words = nz.div_ceil(64);
+        let mut updraft = vec![0.0f64; cells];
+        let mut over = vec![0u64; cells * words];
+        updraft.par_chunks_mut(PART).zip(over.par_chunks_mut(PART * words)).enumerate().for_each(|(part, (updraft, over))| {
+            for k in 0..nz {
+                let from = k * cells + part * PART;
+                let level = from..from + updraft.len();
+                for ((i, up), (&w, &r)) in updraft.iter_mut().enumerate().zip(w[level.clone()].iter().zip(&refl[level])) {
+                    *up = up.max(w);
+                    over[i * words + k / 64] |= u64::from(r > threshold) << (k % 64);
+                }
+            }
+        });
+        Ok(Self { nz, updraft, over })
     }
-    if counts[level] == 0 {
-        return Ok(vec![0.0; cells]);
+
+    /// Add the columns `columns` of `next`, the part of the domain after this one.
+    pub fn join(&mut self, next: &Self, columns: std::ops::Range<usize>) -> Result<(), String> {
+        if self.updraft.is_empty() {
+            self.nz = next.nz;
+        }
+        if self.nz != next.nz {
+            return Err(format!("PR92 columns of {} levels against {}", next.nz, self.nz));
+        }
+        let words = self.nz.div_ceil(64);
+        self.over.extend_from_slice(&next.over[columns.start * words..columns.end * words]);
+        self.updraft.extend_from_slice(&next.updraft[columns]);
+        Ok(())
     }
-    let rate = 5.7e-6 * wmax.powf(4.5) / 60.0 / (counts[level] as f64);
-    Ok(refl[level * cells..(level + 1) * cells]
-        .par_iter()
-        .map(|&r| if r > threshold { rate } else { 0.0 })
-        .collect())
+
+    pub fn rates(&self) -> Vec<f64> {
+        let words = self.nz.div_ceil(64).max(1);
+        let over = |column: &[u64], k: usize| column[k / 64] >> (k % 64) & 1 == 1;
+        let wmax = self.updraft.par_iter().copied().reduce(|| 0.0, f64::max);
+        let counts: Vec<usize> = (0..self.nz)
+            .into_par_iter()
+            .map(|k| self.over.chunks_exact(words).filter(|column| over(column, k)).count())
+            .collect();
+        // Match WRF's strict-greater update: first level wins a tie.
+        let mut level = 0;
+        for k in 1..self.nz {
+            if counts[k] > counts[level] {
+                level = k;
+            }
+        }
+        if counts.get(level).copied().unwrap_or(0) == 0 {
+            return vec![0.0; self.updraft.len()];
+        }
+        let rate = 5.7e-6 * wmax.powf(4.5) / 60.0 / (counts[level] as f64);
+        self.over.par_chunks_exact(words).map(|column| if over(column, level) { rate } else { 0.0 }).collect()
+    }
 }
 
 #[cfg(test)]
@@ -159,6 +206,26 @@ mod tests {
         assert_eq!(down.ltg1[0], 0.);
         assert!(down.ltg2[0] > 0.);
     }
+    /// The rate of a domain read in parts is the domain's: its greatest updraft and widest level may lie in one part.
+    #[test]
+    fn pr92_of_joined_columns_is_the_rate_of_the_whole_domain() {
+        let (nz, nx, ny) = (70usize, 3usize, 8usize);
+        let cells = nx * ny;
+        let w: Vec<f64> = (0..nz * cells).map(|i| ((i * 37) % 101) as f64 * if i % cells < nx { 0.3 } else { 0.1 }).collect();
+        let refl: Vec<f64> = (0..nz * cells).map(|i| ((i * 53) % 97) as f64 * 0.4 - 5.0 + (i / cells) as f64 * 0.05).collect();
+        let whole = pr92(&w, &refl, nz, cells, 20.0).unwrap();
+        assert!(whole.iter().any(|&rate| rate > 0.0) && whole.contains(&0.0));
+        let mut joined = Pr92Columns::default();
+        for (keep, read) in [(0..3usize, 0..5usize), (3..8, 1..8)] {
+            let part = |values: &[f64]| -> Vec<f64> {
+                values.chunks(cells).flat_map(|level| level[read.start * nx..read.end * nx].to_vec()).collect()
+            };
+            let columns = Pr92Columns::of(&part(&w), &part(&refl), nz, read.len() * nx, 20.0).unwrap();
+            joined.join(&columns, (keep.start - read.start) * nx..(keep.end - read.start) * nx).unwrap();
+        }
+        assert_eq!(joined.rates(), whole);
+    }
+
     #[test]
     fn pr92_conserves_domain_rate_and_does_not_allocate_outside_widest_level() {
         let w = [10., 20., 30., 40., 50., 60.];

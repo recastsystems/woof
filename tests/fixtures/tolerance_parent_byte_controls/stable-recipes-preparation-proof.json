@@ -350,7 +350,7 @@
       "bytes": 46234,
       "git_blob": "1e576095d429b9d0c6f81a06ccdea63f297285b1",
       "path": "gpuwm/progress.py",
-      "sha256": "84f810590a21ee88e94c553fd62ea530e06a8de0dd28b4153f4b2b5b7c2ebb0c"
+      "sha256": "f23ab7814f0fe77bfcdf7109a72962d759b78ca61ff168e045cc914116329be7"
     },
     "gpuwm.simulated_radar_config": {
       "bytes": 17624,

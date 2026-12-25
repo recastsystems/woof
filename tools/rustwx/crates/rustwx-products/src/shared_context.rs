@@ -110,8 +110,8 @@ static INITIAL_CONDITION_DISCLOSURE: std::sync::RwLock<Option<String>> =
 /// Record what this run was initialized from, or clear it with `None`.
 ///
 /// The caller supplies the already-composed parenthetical body (e.g.
-/// `GFS 08/01 00Z f174`); this module owns only where it appears.  A
-/// blank string clears rather than rendering `Init 08/08 06Z ()`.
+/// `GFS 1 Aug 00Z f174`); this module owns only where it appears.  A
+/// blank string clears rather than rendering `Init 8 Aug 06Z ()`.
 pub fn set_initial_condition_disclosure(disclosure: Option<String>) {
     let value = disclosure
         .map(|text| text.trim().to_string())
@@ -380,7 +380,7 @@ pub fn set_minute_clock(clock: Option<bool>) {
 }
 
 /// Whether a whole-hour frame writes its time to the minute (`F001:00 |
-/// Valid 12/18 13:00Z`) instead of to the hour (`F001 | Valid 12/18 13Z`).
+/// Valid Thu 18 Dec 2026 13:00Z`) instead of to the hour (`F001 | ... 13Z`).
 ///
 /// THE BREAKAGE IT PREVENTS (WOOF, 2026-11-10: on the animated loops the
 /// title still jittered). Frames between hours are on the exact-time axis
@@ -465,7 +465,7 @@ pub fn model_time_subtitle_with_lead_label<S: AsRef<str>>(
 }
 
 /// [`model_time_subtitle_with_lead_label`] with the minute clock given: on,
-/// the valid time carries its minutes (`Valid 12/18 13:00Z`); the lead label
+/// the valid time carries its minutes (`... 13:00Z`); the lead label
 /// is the caller's, a window (`F000-F001`) included.
 pub fn model_time_subtitle_with_lead_label_clocked<S: AsRef<str>>(
     model: ModelId,
@@ -513,13 +513,41 @@ fn valid_time_label(
     let date = NaiveDate::parse_from_str(date_yyyymmdd, "%Y%m%d").ok()?;
     let cycle_time = date.and_hms_opt(u32::from(cycle_utc), 0, 0)?;
     let valid_time = cycle_time + Duration::hours(i64::from(forecast_hour));
-    let format = if minute_clock { "%m/%d %H:%MZ" } else { "%m/%d %HZ" };
-    Some(valid_time.format(format).to_string())
+    Some(header_valid_time(valid_time, minute_clock))
 }
 
-fn init_date_label(date_yyyymmdd: &str) -> Option<String> {
+/// A map header's valid time: `Sat 15 Feb 2014 01Z`, or `01:15Z` on the
+/// minute clock.
+///
+/// THE BREAKAGE IT PREVENTS (21 Dec 2026): every map said `Valid 02/15 01Z`,
+/// so a 2014 case saved or shared looked the same as one of this year. The
+/// year stands in the valid time, which is the last thing a narrow header
+/// drops; the `Init` token beside it is the day alone ([`header_init_day`]).
+pub fn header_valid_time(valid: chrono::NaiveDateTime, minutes: bool) -> String {
+    valid.format(if minutes { "%a %-d %b %Y %H:%MZ" } else { "%a %-d %b %Y %HZ" }).to_string()
+}
+
+/// [`header_valid_time`] of a Unix time, its minutes written when it is off
+/// the hour.
+pub fn header_valid_unix(unix_seconds: i64) -> Option<String> {
+    chrono::DateTime::from_timestamp(unix_seconds, 0)
+        .map(|time| header_valid_time(time.naive_utc(), unix_seconds.rem_euclid(3_600) != 0))
+}
+
+/// [`header_valid_time`]'s day alone, `Sat 15 Feb 2014`, for a lane that
+/// writes the clock itself.
+pub fn header_valid_day(unix_seconds: i64) -> Option<String> {
+    chrono::DateTime::from_timestamp(unix_seconds, 0).map(|time| time.format("%a %-d %b %Y").to_string())
+}
+
+/// The day of a header's `Init` token: `15 Feb`.
+pub fn header_init_day(date: NaiveDate) -> String {
+    date.format("%-d %b").to_string()
+}
+
+pub fn init_date_label(date_yyyymmdd: &str) -> Option<String> {
     let date = NaiveDate::parse_from_str(date_yyyymmdd, "%Y%m%d").ok()?;
-    Some(date.format("%m/%d").to_string())
+    Some(header_init_day(date))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -858,7 +886,7 @@ mod tests {
         set_initial_condition_disclosure(None);
         assert_eq!(
             model_time_subtitle(ModelId::Gfs, "20260424", 22, 4),
-            "Init 04/24 22Z | F004 | Valid 04/25 02Z | GFS"
+            "Init 24 Apr 22Z | F004 | Valid Sat 25 Apr 2026 02Z | GFS"
         );
     }
 
@@ -871,16 +899,16 @@ mod tests {
         set_initial_condition_disclosure(None);
         assert_eq!(
             model_time_subtitle_clocked(ModelId::Gfs, "19571218", 12, 1, true),
-            "Init 12/18 12Z | F001:00 | Valid 12/18 13:00Z | GFS"
+            "Init 18 Dec 12Z | F001:00 | Valid Wed 18 Dec 1957 13:00Z | GFS"
         );
         assert_eq!(
             model_time_subtitle_clocked(ModelId::Gfs, "19571218", 12, 1, false),
-            "Init 12/18 12Z | F001 | Valid 12/18 13Z | GFS"
+            "Init 18 Dec 12Z | F001 | Valid Wed 18 Dec 1957 13Z | GFS"
         );
         // A window label is the caller's; only the valid time gains minutes.
         assert_eq!(
             model_time_subtitle_with_lead_label_clocked(ModelId::Gfs, "19571218", 12, 1, "F000-F001", true),
-            "Init 12/18 12Z | F000-F001 | Valid 12/18 13:00Z | GFS"
+            "Init 18 Dec 12Z | F000-F001 | Valid Wed 18 Dec 1957 13:00Z | GFS"
         );
     }
 
@@ -906,15 +934,15 @@ mod tests {
     #[test]
     fn a_forecast_initialized_run_discloses_its_source_cycle_and_lead() {
         let _guard = disclosure_guard();
-        set_initial_condition_disclosure(Some("GFS 08/01 00Z f174".to_string()));
+        set_initial_condition_disclosure(Some("GFS 1 Aug 00Z f174".to_string()));
         assert_eq!(
             model_time_subtitle(ModelId::WrfGdex, "20260808", 6, 0),
-            "Init 08/08 06Z (GFS 08/01 00Z f174) | F000 | Valid 08/08 06Z | WRF"
+            "Init 8 Aug 06Z (GFS 1 Aug 00Z f174) | F000 | Valid Sat 8 Aug 2026 06Z | WRF"
         );
         // F still counts hours into THIS run, and Valid still tracks it.
         assert_eq!(
             model_time_subtitle(ModelId::WrfGdex, "20260808", 6, 3),
-            "Init 08/08 06Z (GFS 08/01 00Z f174) | F003 | Valid 08/08 09Z | WRF"
+            "Init 8 Aug 06Z (GFS 1 Aug 00Z f174) | F003 | Valid Sat 8 Aug 2026 09Z | WRF"
         );
         set_initial_condition_disclosure(None);
     }
@@ -927,7 +955,7 @@ mod tests {
         let _guard = disclosure_guard();
         set_initial_condition_disclosure(None);
         let plain = model_time_subtitle(ModelId::WrfGdex, "20260808", 6, 0);
-        assert_eq!(plain, "Init 08/08 06Z | F000 | Valid 08/08 06Z | WRF");
+        assert_eq!(plain, "Init 8 Aug 06Z | F000 | Valid Sat 8 Aug 2026 06Z | WRF");
         // A blank disclosure clears rather than rendering "Init ... ()".
         set_initial_condition_disclosure(Some("   ".to_string()));
         assert_eq!(model_time_subtitle(ModelId::WrfGdex, "20260808", 6, 0), plain);
@@ -1025,7 +1053,7 @@ mod tests {
     #[test]
     fn panel_field_default_artifact_slug_stays_on_product_slug() {
         let field = WeatherPanelField::new(WeatherProduct::StpFixed, "dimensionless", vec![1.0])
-            .with_title_override("STP (fixed layer)");
+            .with_title_override("Significant Tornado Parameter, Fixed Layer");
         assert_eq!(field.artifact_slug(), WeatherProduct::StpFixed.slug());
     }
 }

@@ -1,7 +1,7 @@
 # HREF-style ensemble products (NCEP HREF v3 product set) on the card.
 #
-# Members: convection-allowing runs read as GRIB2 frames (tools/
-# fetch_members.py), regridded to NCEP grid 227 and reduced on the GPU
+# Members: convection-allowing runs read as GRIB2 frames
+# (gpuwm/ncep_suite/href_members.py), regridded to NCEP grid 227 and reduced on the GPU
 # (kernels/href.cu); the rank sorts of the probability-matched means run
 # across all cores; records are packed with the vendored wx-core writer.
 # Methods are reimplemented from the HREF v3 ensemble-product code written

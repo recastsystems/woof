@@ -362,13 +362,13 @@ fn write_hour_from_grid_with_derived_time(
                 .grid
                 .lat_deg
                 .iter()
-                .zip(&reference.lat_deg)
+                .zip(reference.lat_deg.iter())
                 .all(|(a, b)| a.to_bits() == b.to_bits())
             && field
                 .grid
                 .lon_deg
                 .iter()
-                .zip(&reference.lon_deg)
+                .zip(reference.lon_deg.iter())
                 .all(|(a, b)| a.to_bits() == b.to_bits());
         if !coords_match {
             return Err(RwStoreError::Format(format!(
@@ -568,12 +568,12 @@ impl HourIngestWriter {
             let coords_match = existing
                 .lat
                 .iter()
-                .zip(&grid.lat_deg)
+                .zip(grid.lat_deg.iter())
                 .all(|(a, b)| a.to_bits() == b.to_bits())
                 && existing
                     .lon
                     .iter()
-                    .zip(&grid.lon_deg)
+                    .zip(grid.lon_deg.iter())
                     .all(|(a, b)| a.to_bits() == b.to_bits());
             if !coords_match {
                 return Err(RwStoreError::Meta(format!(
@@ -851,8 +851,8 @@ pub fn read_grid_2d(reader: &HourReader, grid: &GridFile, name: &str) -> RwResul
         selector: var.selector.clone(),
         grid: LatLonGrid {
             shape,
-            lat_deg: grid.lat.clone(),
-            lon_deg: grid.lon.clone(),
+            lat_deg: grid.lat.clone().into(),
+            lon_deg: grid.lon.clone().into(),
         },
         values,
         projection: grid.projection.clone(),

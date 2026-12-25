@@ -101,7 +101,9 @@ def prepare_posted_gfs_member(provider, member_index, *, input_plan,
         initialized = gfs_direct.initialize_real(met, cfg, coord, static["HGT_M"], grid=grid,
             landmask=static["LANDMASK"], p_top=exp.vertical.p_top,
             sfcp_to_sfcp=case_policy["sfcp_to_sfcp"], preprocess_backend=preprocess,
-            state_backend="preprocess", boundary_only=index != 0)
+            state_backend="preprocess", boundary_only=index != 0,
+            boundary_species=(gfs_direct.source_boundary_species("gfs")
+                              if case_policy["cloud_fields"] == "source" else ()))
         initialized.state.set_map_coriolis(static["MAPFAC_M"], static["MAPFAC_U"], static["MAPFAC_V"],
             static["F"], static["E"], sina=static["SINALPHA"], cosa=static["COSALPHA"])
         return met, initialized

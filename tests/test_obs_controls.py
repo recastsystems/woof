@@ -53,6 +53,20 @@ def test_an_arm_below_persistence_asks_for_an_investigation_not_a_verdict():
     assert "indicts the case or the scoring" in outcome["note"]
 
 
+def test_a_dry_lead_is_no_failure_against_persistence():
+    # Before, both dry maps scored 1 and "1 beats 1" was false: a right
+    # clear-air forecast stood in the list of failures.
+    outcome = controls.persistence_floor(
+        arm_primary_by_lead={"dry": {4: None, 5: None}, "wet": {4: 0.0, 5: 0.4}},
+        persistence_by_lead={4: None, 5: 0.0},
+        first_enforced_lead_hour=4)
+    beats = {(row["arm"], row["lead_hours"]): row["beats_floor"]
+             for row in outcome["rows"]}
+    assert beats == {("dry", 4): None, ("dry", 5): True,
+                     ("wet", 4): False, ("wet", 5): True}
+    assert outcome["failures"] == ["wet@4h"]
+
+
 def test_persistence_is_scored_exactly_like_an_arm():
     obs = _reflectivity_obs()
     arm = MemoryArm(obs, displacement=2)
@@ -498,7 +512,8 @@ def test_the_useful_skill_line_averages_the_scored_series():
     series = [FssResult(fss=0.4, threshold_model=30.0, threshold_obs=30.0,
                         half_width=4, observed_base_rate=rate,
                         model_base_rate=rate, fss_useful=0.5 + rate / 2.0,
-                        scored_cells=100, frequency_matched=False)
+                        scored_cells=100, frequency_matched=False,
+                        numerator=0.6, reference=1.0)
               for rate in (0.02, 0.04)]
     assert controls.useful_skill_line(series) == pytest.approx(0.515)
 

@@ -1399,40 +1399,6 @@ def advance_acoustic_step_cuda_v841(
                 out.rho_pp, out.rtheta_pp, out.ru_p, out.ru_avg, np.int32(_lpt_ru),
             ),
         )
-    from .turbo_controls import global_acoustic_fusion_enabled as _global_acoustic_fused
-    if _global_acoustic_fused() and int(nlev) <= FUSED_COLUMN_MAX_LEVELS:
-        _launch_1d(
-            _kernel(
-                "acoustic_cell_fused_global_v841",
-                kernel_cache,
-                (("nlev", nlev), ("ncells", ncells), ("nedges", nedges), ("max_edges", max_edges)),
-            ),
-            ncells,
-            (
-                np.int32(nlev), np.int32(ncells), np.int32(nedges),
-                np.int32(max_edges), np.int32(small_step), np.float32(dts),
-                counts, edges_on_cell, cells_on_edge, signs, dv_edge,
-                context.inv_area_cell,
-                _float32(forcing.theta_m, "forcing.theta_m"),
-                _float32(forcing.zz, "forcing.zz"),
-                _float32(forcing.rho_zz, "forcing.rho_zz"),
-                fzm, fzp, rdzw,
-                _float32(forcing.dss, "forcing.dss"),
-                _float32(forcing.w, "forcing.w"),
-                _float32(forcing.rw, "forcing.rw"),
-                _float32(forcing.rw_save, "forcing.rw_save"),
-                _float32(forcing.tend_rho, "forcing.tend_rho"),
-                _float32(forcing.tend_rt, "forcing.tend_rt"),
-                _float32(forcing.tend_rw, "forcing.tend_rw"),
-                coefficients.cofwr, coefficients.cofwz, coefficients.coftz,
-                coefficients.cofwt, coefficients.cofrz,
-                coefficients.a_tri, coefficients.alpha_tri, coefficients.gamma_tri,
-                context.etp, context.etm, context.ewp, context.ewm,
-                out.ru_p,
-                out.rw_p, out.rho_pp, out.rtheta_pp, out.rtheta_pp_old, out.ww_avg,
-            ),
-        )
-        return out
     _launch_1d(
         _kernel("acoustic_prepare_v841", kernel_cache),
         ncells,

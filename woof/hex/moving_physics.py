@@ -10,7 +10,7 @@ import numpy as np
 CATEGORIES = {'fields/xland', 'fields/xice', 'fields/landmask', 'fields/lakemask'}
 STATIC = {'fields/xland', 'fields/xice', 'fields/landmask', 'fields/lakemask',
           'fields/isltyp', 'fields/ivgtyp', 'fields/shdmax', 'fields/shdmin',
-          'fields/tmn', 'fields/vegfra', 'fields/albbck', 'fields/embck',
+          'fields/tmn', 'fields/vegfra', 'fields/albbck', 'fields/embck', 'fields/snoalb',
           # The surface albedo and emissivity are blended over the sea-ice fraction, and xice above is the new
           # member's own: carrying them from the old mesh pairs one cell's blended albedo with another's ice fraction,
           # and RUC's de-blend then returns an ice albedo above 1. THE BREAKAGE THIS PREVENTS (HRRR-shape setup run,
@@ -25,6 +25,20 @@ LAND_STATE = {'fields/'+name for name in (
     'tvxy','tgxy','canicexy','canliqxy','eahxy','tahxy','cmxy','chxy','fwetxy',
     'sneqvoxy','alboldxy','qsnowxy','qrainxy','wslakexy','waxy','xsaixy','taussxy',
     'isnowxy','pgsxy','tsnoxy','snicexy','snliqxy','zsnsoxy')}
+# The skin and what the surface scheme keeps with it, from the same coherent donor as the soil and snow above. RUC's
+# frozen soil water, its flag, the snow-pack temperatures and density, and the skin humidities belong to one column.
+# THE BREAKAGE THIS PREVENTS (12 km region in a 60 km globe off Cape Hatteras, GFS 15 Dec 2026 00Z, one move): the skin
+# temperature was averaged over land and water, so 1,772 water cells were more than 1 K off their sea surface
+# temperature (285 more than 5 K; 5.1 K in the Chesapeake, 109 W/m2 of latent heat at 10 m/s) for the rest of the
+# forecast, as nothing sets it again, and each further move spread it.
+WATER_SKIN = ('fields/tsk','fields/tsk_save','fields/tsk_sea','fields/sstsk')
+LAND_STATE |= {'fields/'+name for name in (
+    'sst','dtw','qsfc','znt','snowc','snotime',
+    'soilt1','tsnav','rhosnf','qvg','qcg','qsg','dew','smfr3d','keepfr3dflag','ruc_swe_lo')} | set(WATER_SKIN)
+#: Of these, what a new member's own start holds as a cold start does (woof forms Noah-MP's and RUC's when it is built).
+#: The rest (skin humidities, the water's words, RUC's fresh-snow density) is formed again in the next step.
+START_GROUND = LAND_STATE - {'fields/'+name for name in (
+    'sst','sstsk','tsk_sea','dtw','qsfc','znt','soilt1','tsnav','rhosnf','qvg','qcg','qsg','dew')}
 LAND_CATEGORIES = ('fields/xland','fields/xice','fields/isltyp','fields/ivgtyp')
 VECTOR_PAIRS=(('pbl/du','pbl/dv'),('seam/du','seam/dv'),('fields/u10','fields/v10'))+tuple(
     (f'driver/{scheme}_tendencies/ru',f'driver/{scheme}_tendencies/rv')
@@ -42,6 +56,25 @@ ATMOSPHERIC_PREFIXES = ('pbl/', 'seam/', 'state/', 'driver/pbl_tendencies/',
 def atmospheric_intensive(values, weights):
     mapper = getattr(weights, 'layer_intensive', weights.intensive)
     return mapper(values)
+
+
+#: The effective radii (microns). TEMPO's are 0 where a species is absent.
+RADII = {'state/effc', 'state/effi', 'state/effs', 'state/effr'}
+
+
+def radius_intensive(values, weights, key):
+    """An effective radius as the mean of the places that have one; 0 where no share of the new cell has.
+
+    THE BREAKAGE THIS PREVENTS (tempo_edmf, 60 km region, 22 Dec 2026): the 0 of clear air was averaged with the radii
+    of the cloud beside it. The cloud's edge got a radius below any the scheme makes, and the first radiation call after
+    the move stopped the run: "effc is outside the physical-plausibility band"."""
+    mapped = field_intensive(values, weights, key)
+    there = values != 0
+    if there.all():
+        return mapped
+    share = field_intensive(there.astype(np.float64), weights, key)
+    # a millionth of a cell's air: below it the quotient is rounding, and so is the cloud
+    return np.divide(mapped, share, out=np.zeros_like(mapped), where=share > 1e-6)
 
 
 def field_intensive(values, weights, key):
@@ -194,7 +227,8 @@ def mapped_owner_field(payload, weights, key, cache=None, *, target_mesh=None):
         if categorical and 'donors' not in cache:
             cache['donors']=largest_donors(weights)
         mapped = (carry_field(values,weights,categorical=True,donors=cache.get('donors'))
-                  if categorical else field_intensive(values,weights,key).astype(values.dtype))
+                  if categorical else
+                  (radius_intensive if key in RADII else field_intensive)(values,weights,key).astype(values.dtype))
         fields[key]=(mapped,padding,categorical)
     return fields[key]
 
@@ -246,6 +280,27 @@ def prefetch_owner_fields(payload, weights, keys, cache, *, target_mesh=None):
             fields.setdefault(key,value)
 
 
+def runs_ruc(identity) -> bool:
+    """Whether the seam's land surface is RUC: the engine seam seals its number, the column-suite seam its name."""
+    physics, selection = identity.get('physics'), identity.get('selection')
+    return ((isinstance(physics, dict) and physics.get('sf_surface_physics') == 3)
+            or (isinstance(selection, dict) and selection.get('land_surface_scheme') == 'ruc'))
+
+
+def ruc_mixes_ice(identity) -> bool:
+    """Whether RUC holds part-ice cells as means of ice and water (``fractional_seaice = 1``), on either seam.
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.8, rrfs_v2_dev, 22 Dec 2026): that suite then ran on the column-suite seam, which seals
+    ``fractional_seaice`` beside its selection and no ``physics``. Asked of ``physics`` alone, the ice of its part-ice cells would
+    have stayed behind at a move and RUC stopped with "alb must be below 1".
+    """
+    physics = identity.get('physics')
+    switch = identity.get('fractional_seaice')
+    if switch is None and isinstance(physics, dict):
+        switch = physics.get('fractional_seaice')
+    return switch == 1 and runs_ruc(identity)
+
+
 def sea_ice_threshold(identity):
     """The seam's own sea-ice classification threshold.
 
@@ -279,6 +334,10 @@ def sea_ice_threshold(identity):
         from woof.hex.drivers.run_cuda_v841_full_physics_x4 import ARWEN_XICE_THRESHOLD
         return float(ARWEN_XICE_THRESHOLD)
     fractional=identity.get('fractional_seaice')
+    if fractional is None and isinstance(identity.get('physics'),dict):
+        # A suite that hands the column seam the switch instead of a threshold has it sealed among its selectors.
+        # Breakage it fixes: rrfs_v2_dev died at its first move with the KeyError below.
+        fractional=identity['physics'].get('fractional_seaice')
     if fractional in (0,1):
         return 0.02 if int(fractional) else 0.5
     raise KeyError('seam identity seals neither xice_threshold nor fractional_seaice')
@@ -333,6 +392,42 @@ def settle_ocean_roles(fields, wet, threshold, isice, iswater, xp=np):
             changed |= new != old
         old[...] = new
     return int(xp.count_nonzero(changed))
+
+
+def donors_from_elsewhere(weights, donors, cells=None) -> np.ndarray:
+    """True for every column whose surface donor does not lie under it: the old mesh holds no cell of its kind there.
+
+    ``donors`` are old cells, one for each of ``cells`` (new cells; without it every new cell in order)."""
+    matrix = weights.overlap.tocsr()
+    if cells is not None:
+        matrix = matrix[np.asarray(cells, dtype=np.int64)]
+    donors = np.asarray(donors, dtype=np.int64)
+    column = np.repeat(np.arange(len(donors)), np.diff(matrix.indptr))
+    return np.bincount(column[matrix.indices == donors[column]], minlength=len(donors)) == 0
+
+
+def start_ground(result, start, alone, *, ruc) -> None:
+    """Give the columns ``alone`` of ``result`` the ground of the member's own ``start`` (:data:`START_GROUND`).
+
+    RUC's snow temperatures are zero in a start; they are formed as RUC's first step forms them (module_sf_ruclsm).
+    THE BREAKAGE THIS PREVENTS: a new land cell with no old land under it (an island, a cape) took the soil and the snow
+    of the nearest old land cell, up to 3,349 km away on a 240 km globe (woof.hex.mpasphys.moving_v842.start_ground).
+    """
+    columns = len(alone)
+    own = lambda key: np.asarray(start[key])[..., :columns][..., alone]
+
+    def put(key, words):
+        value = np.array(result[key])
+        value[..., :columns][..., alone] = words
+        result[key] = value
+
+    for key in sorted(START_GROUND & set(result) & set(start)):
+        put(key, own(key))
+    if ruc and {'fields/soilt1', 'fields/tsnav', 'fields/tslb', 'fields/tsk'} <= set(result) & set(start):
+        top = own('fields/tslb')[0]
+        middle = 0.5 * (own('fields/tsk') + top)
+        put('fields/soilt1', np.where(own('fields/snowc') > 0, middle, top) if 'fields/snowc' in start else top)
+        put('fields/tsnav', middle - 273.15)
 
 
 def land_state_donors(payload,weights,layout,fresh,target_mesh,cache):
@@ -412,8 +507,82 @@ def land_state_donors(payload,weights,layout,fresh,target_mesh,cache):
                    categories=list(LAND_CATEGORIES))
 
 
+#: The temperature of dry land's surface: the skin, its copies, and RUC's surface of the ground or of the snow on it.
+LAND_SKIN = ('tsk', 'tsk_save', 'skintemp', 'soilt1')
+
+
+def mean_over_like(overlap, old_kind, new_kind):
+    """``mean(old, otherwise)``: the area mean, in each new cell, over the old cells of its own kind that lie under it.
+
+    ``overlap``: old cells' area in each new cell, one row a cell of ``new_kind``.  Cells of kind 0 and cells with no old
+    cell of their kind under them keep ``otherwise``.  Dry land's skin (:data:`LAND_SKIN`) goes through a move like this:
+    THE BREAKAGE THIS PREVENTS (`rrfs_v2_dev`, a 3 km region in a 48 km globe, GFS 15 Jan 2026 00Z, 140 km): with the skin
+    of one old cell, half an hour later the skin over snow lay 0.39 K from the unmoved run's and the 2 m temperature
+    0.25 K; with the mean 0.18 and 0.16 K.  Water, ice and land without snow never enter the skin of a snow field.
+    """
+    old_kind, new_kind = np.asarray(old_kind), np.asarray(new_kind)
+    row = np.repeat(np.arange(len(new_kind)), np.diff(overlap.indptr))
+    like = (new_kind[row] > 0) & (old_kind[overlap.indices] == new_kind[row])
+    row, column, area = row[like], overlap.indices[like], overlap.data[like]
+    total = np.bincount(row, area, len(new_kind))
+
+    def mean(old, otherwise):
+        old, otherwise = np.asarray(old, np.float64)[column], np.array(otherwise, np.float64)
+        if not ((old > 100.) & (old < 400.)).all():   # a zero word or a fill value: a scheme that is off or has not run
+            return otherwise
+        return np.divide(np.bincount(row, area * old, len(new_kind)), total, out=otherwise, where=total > 0)
+    return mean
+
+
+def dry_land_kind(land, snow, glacier):
+    """0 for water and ice, else 1 for bare land, 2 for land under snow, 3 and 4 for the two on a glacier."""
+    return np.where(np.asarray(land, bool), 1 + (np.asarray(snow) > 0) + 2 * np.asarray(glacier, bool), 0)
+
+
+def settle_water_skin(result, carried_sst, fresh_sst, open_water, columns):
+    """Open water stands on the new cell's own SST; the skin keeps the donor's departure from the donor's SST.
+
+    A run whose ocean does not evolve holds the skin at the SST, and the member's own start is the analysis on its own
+    cells. Returns the number of columns whose skin moved by more than 0.1 K.
+    """
+    water=open_water.reshape(-1)[:columns]
+    own=fresh_sst.reshape(-1)[:columns].astype(np.float64);old=carried_sst.reshape(-1)[:columns].astype(np.float64)
+    changed=0
+    for key in WATER_SKIN+('fields/sst',):
+        if key not in result:continue
+        value=np.array(result[key]);flat=value.reshape(-1)
+        carried=flat[:columns].astype(np.float64)
+        # A zero word is a scheme that is off or has not run.
+        settled=np.where(water&(carried>100.)&(own>100.),own+(carried-old),carried).astype(value.dtype)
+        if key=='fields/tsk':changed=int(np.count_nonzero(abs(settled-carried)>.1))
+        flat[:columns]=settled
+        if flat.size==columns+1:flat[columns]=flat[columns-1]
+        result[key]=value
+    return changed
+
+
+def carry_lagged_heating(payload, weights, layout, cache):
+    """MPAS's rt_diabatic_tend, the last microphysics heating the next dynamics step carries, on the new columns.
+
+    THE BREAKAGE THIS PREVENTS: the move left it out, so the first step on the new region ran its acoustic steps
+    without the latent heating that every other step feels (woof.hex.lagged_heating_v841).
+    """
+    if 'lagged_heating' not in cache:
+        held=[(source.get('lagged_heating') or {}).get('rt_diabatic_tend') for source in payload['backends']]
+        if any(value is None for value in held):
+            if any(value is not None for value in held):
+                raise ValueError('some old classes carry the lagged microphysics heating and some do not')
+            cache['lagged_heating']=None
+        else:
+            values,_=gather_owner_columns(held,payload['layouts'],len(weights.source_area))
+            cache['lagged_heating']=atmospheric_intensive(values,weights).astype(np.float32)
+    whole=cache['lagged_heating']
+    return None if whole is None else np.ascontiguousarray(whole[...,np.asarray(layout.cell_l2g,dtype=np.int64)])
+
+
 def restore_remapped_backend(backend, payload, weights, layout, *, base_dt, rate, mapped_cache=None,target_mesh=None):
-    from .moving_seaice import complete_source_ice, remap_ocean_ice, SEAICE_FIELDS
+    from .moving_seaice import (complete_source_ice, remap_ocean_ice, settle_ice_surface, ICE_MEANS, ICE_OWN,
+                                SEAICE_FIELDS)
     if mapped_cache is None:
         mapped_cache = {}
     if 'ice_complete_payload' not in mapped_cache:
@@ -457,7 +626,7 @@ def restore_remapped_backend(backend, payload, weights, layout, *, base_dt, rate
     result=dict(fresh['seam']['arrays'])
     local=len(layout.cell_l2g)
     if mapped_cache is None:mapped_cache={}
-    ice_fields = None
+    ice_fields = ice_surface = None
     if SEAICE_FIELDS <= keys:
         if 'ocean_ice_fields' not in mapped_cache:
             target_landmask = mapped_cache.get('target_landmask')
@@ -465,13 +634,31 @@ def restore_remapped_backend(backend, payload, weights, layout, *, base_dt, rate
                 if not np.array_equal(layout.cell_l2g, np.arange(len(weights.target_area))):
                     raise ValueError('partitioned ice remap needs global target landmask')
                 target_landmask = fresh['seam']['arrays']['fields/landmask']
-            ice_fields, ice_receipt = remap_ocean_ice(payload, weights, target_mesh, target_landmask)
+            # RUC with fractional ice holds part-ice cells as means of ice and water: their ice goes along.
+            if ruc_mixes_ice(sources[0]['seam']['identity']):
+                mapped_cache['ice_surface'] = {}
+            carried = {} if 'ice_surface' not in mapped_cache else dict(
+                surface=mapped_cache['ice_surface'], threshold=sea_ice_threshold(sources[0]['seam']['identity']))
+            lone_water = []
+            ice_fields, ice_receipt = remap_ocean_ice(payload, weights, target_mesh, target_landmask, lone=lone_water, **carried)
+            mapped_cache['lone_water'], = lone_water
             mapped_cache['ocean_ice_fields'] = ice_fields
             mapped_cache['ocean_ice_receipt'] = ice_receipt
-        ice_fields = mapped_cache['ocean_ice_fields']
         fresh_arrays = fresh['seam']['arrays']
-        fresh_arrays['fields/xice'] = ice_fields['fields/xice'][..., layout.cell_l2g]
-        wet = ice_fields['fields/ice_ocean_mask'][..., layout.cell_l2g] > 0
+        # The columns of this class. Water with no old water under it (a lake the old mesh did not hold) keeps the ice of
+        # the member's own start. THE BREAKAGE THIS PREVENTS (rrfs_v2_dev, 60 km region in a 240 km globe, GFS 15 Jan
+        # 2026): seven small lakes in Quebec and north of it lost their ice at the move and stood open at an ice-cold skin.
+        lone = mapped_cache['lone_water'][layout.cell_l2g]
+        ice_fields = {key: value[..., layout.cell_l2g] for key, value in mapped_cache['ocean_ice_fields'].items()}
+        if lone.any():
+            for key, value in ice_fields.items():
+                own = fresh_arrays.get(key)
+                if key != 'fields/ice_ocean_mask' and own is not None:
+                    value[..., lone] = own[..., :local][..., lone]
+        ice_surface = mapped_cache.get('ice_surface')
+        had_ice = np.array(fresh_arrays['fields/xice']) >= sea_ice_threshold(sources[0]['seam']['identity'])
+        fresh_arrays['fields/xice'] = ice_fields['fields/xice']
+        wet = ice_fields['fields/ice_ocean_mask'] > 0
         if np.any(wet & (fresh_arrays['fields/lakemask'] >= .5)):
             raise ValueError('target ocean geography unexpectedly includes lake columns')
         threshold = sea_ice_threshold(sources[0]['seam']['identity'])
@@ -484,6 +671,7 @@ def restore_remapped_backend(backend, payload, weights, layout, *, base_dt, rate
         mapped_cache['settled_ocean_roles'] += settle_ocean_roles(roles, wet, threshold, isice, iswater)
         for name, value in roles.items():
             fresh_arrays['fields/'+name] = value
+    from .cuda_arwen_physics_v841 import _ISICE_TABLE
     land_donors,land_receipt=land_state_donors(payload,weights,layout,fresh['seam']['arrays'],target_mesh,mapped_cache)
     if any((b.get('surface_updates') or {}).get('ocean') is not None for b in sources):
         mapped_cache.setdefault('ocean_surface_donors', {})[id(layout)] = land_donors
@@ -493,7 +681,7 @@ def restore_remapped_backend(backend, payload, weights, layout, *, base_dt, rate
                           mapped_cache,target_mesh=target_mesh)
     for key in sorted(keys):
         if ice_fields is not None and key in ice_fields:
-            selected=ice_fields[key][..., layout.cell_l2g];padding=[];categorical=False
+            selected=ice_fields[key];padding=[];categorical=False
         elif key in LAND_STATE:
             land_fields=mapped_cache['land_sources']
             if key not in land_fields:
@@ -518,7 +706,7 @@ def restore_remapped_backend(backend, payload, weights, layout, *, base_dt, rate
             if key not in ('radiation/o33d_grid','cumulus/w0avg') and key not in SEAICE_FIELDS:
                 raise ValueError(f'unknown lazy physics carrier: {key}')
         method='largest-overlap donor' if categorical else 'conservative area overlap'
-        if key in LAND_STATE:method='local coherent Noah-MP column donor preserving land/ice/glacier role; prefer overlapping soil and vegetation matches'
+        if key in LAND_STATE:method='local coherent land-surface column donor preserving land/ice/glacier role; prefer overlapping soil and vegetation matches'
         if any(key in pair for pair in VECTOR_PAIRS):method='earth Cartesian overlap, target east/north projection'
         if hasattr(weights, 'layer_intensive') and (key in ATMOSPHERIC_FIELDS or key.startswith(ATMOSPHERIC_PREFIXES)):
             method += '; physical-height atmospheric interpolation'
@@ -532,14 +720,65 @@ def restore_remapped_backend(backend, payload, weights, layout, *, base_dt, rate
                             shape=list(selected.shape)))
     if ice_fields is not None:
         # Keep the LSM-facing tile snow consistent with its prognostic owner.
-        a=ice_fields['fields/xice'][...,layout.cell_l2g]
-        wet=ice_fields['fields/ice_ocean_mask'][...,layout.cell_l2g]>0
-        snow=np.divide(ice_fields['fields/ice_snow_mass'][...,layout.cell_l2g],a,
+        a=ice_fields['fields/xice']
+        wet=ice_fields['fields/ice_ocean_mask']>0
+        snow=np.divide(ice_fields['fields/ice_snow_mass'],a,
                        out=np.zeros_like(a),where=a>0)
         for key,value in (('fields/snow',snow),('fields/snowh',snow/330)):
             if key in result:
                 result[key]=np.where(wet,value,result[key]).astype(result[key].dtype)
                 next(item for item in receipt if item['field']==key)['method'] += '; ocean tile snow from carried ice inventory'
+        if ice_surface:
+            here={key:value[...,layout.cell_l2g] for key,value in ice_surface.items()}
+            sst=fresh['seam']['arrays'].get('fields/sst')
+            mapped_cache['ice_surface_columns']=mapped_cache.get('ice_surface_columns',0)+settle_ice_surface(
+                result,here,a,wet&~lone,had_ice,sst,threshold)
+            for item in receipt:
+                if item['field'] in ICE_MEANS or item['field'] in ICE_OWN:
+                    item['method']+='; part-ice cells: the carried ice under the carried share'
+    if 'fields/tsk' in result and 'fields/snow' in mapped_cache['land_sources']:
+        old=mapped_cache['land_sources'];threshold=sea_ice_threshold(sources[0]['seam']['identity'])
+        flat=lambda fields,name: np.asarray(fields['fields/'+name]).reshape(-1)
+        if 'land_kind' not in mapped_cache:
+            mapped_cache['land_kind']=dry_land_kind((flat(old,'xland')<1.5)&(flat(old,'xice')<threshold),flat(old,'snow'),
+                                                    flat(old,'ivgtyp')==_ISICE_TABLE)
+        kind=mapped_cache['land_kind'];new=fresh['seam']['arrays']
+        dry=(flat(new,'xland')[:local]<1.5)&(flat(new,'xice')[:local]<threshold)
+        mean=mean_over_like(weights.overlap.tocsr()[np.asarray(layout.cell_l2g,dtype=np.int64)],kind,np.where(dry,kind[land_donors],0))
+        for key in ('fields/'+name for name in LAND_SKIN):
+            if key not in result:continue
+            value=np.array(result[key]);words=value.reshape(-1)
+            words[:local]=mean(old[key].reshape(-1),words[:local])
+            if words.size==local+1:words[local]=words[local-1]
+            result[key]=words.reshape(value.shape)
+            next(item for item in receipt if item['field']==key)['method']+='; dry land: area mean over the old cells of its kind'
+    # Land with no old land under it. The ocean's ice is not here: its inventory came by overlap above.
+    ground=fresh['seam']['arrays']
+    alone=(ground['fields/xland'].reshape(-1)[:local]<1.5)&donors_from_elsewhere(weights,land_donors,layout.cell_l2g)
+    if ice_fields is not None:
+        iced=lone&(ice_fields['fields/xice'].reshape(-1)[:local]>=sea_ice_threshold(sources[0]['seam']['identity']))
+        alone=(alone&~(ice_fields['fields/ice_ocean_mask'].reshape(-1)>0))|iced
+        mapped_cache['lone_ice']=mapped_cache.get('lone_ice',0)+int(iced.sum())
+        for key in ('fields/sst','fields/sstsk','fields/tsk_sea'):          # the water under that ice, of the same start
+            if iced.any() and key in result and key in ground:
+                value=np.array(result[key]);value.reshape(-1)[:local][iced]=np.asarray(ground[key]).reshape(-1)[:local][iced]
+                result[key]=value
+    land_receipt['columns_from_the_start']=int(alone.sum())
+    if alone.any():
+        start_ground(result,ground,alone,ruc=runs_ruc(sources[0]['seam']['identity']))
+        for item in receipt:
+            if item['field'] in START_GROUND:item['method']+="; land with no old land under it: the member's own start"
+    settled=None
+    ocean_evolves=any((b.get('surface_updates') or {}).get('ocean') is not None for b in sources)
+    if 'fields/tsk' in result and 'fields/sst' in keys and 'fields/sst' in fresh['seam']['arrays'] and not ocean_evolves:
+        # An ocean service carries its own water columns and publishes the skin after this (woof.hex.moving_ocean).
+        roles=fresh['seam']['arrays']
+        threshold=sea_ice_threshold(sources[0]['seam']['identity'])
+        settled=settle_water_skin(result,np.array(result['fields/sst']),roles['fields/sst'],
+                                  (roles['fields/xland']>=1.5)&(roles['fields/xice']<threshold),local)
+        for item in receipt:
+            if item['field'] in WATER_SKIN+('fields/sst',):
+                item['method']+="; open water on the new member's own SST with the donor's departure from its SST"
     # The driver's held x-face rates depend on local column order. Rebuild
     # them from the carried physical raw PBL rates, using native interpolation.
     if 'pbl/du' in result and 'pbl/dv' in result:
@@ -575,9 +814,11 @@ def restore_remapped_backend(backend, payload, weights, layout, *, base_dt, rate
         scalars['gfs_v17_host'],gfs_receipt=carry_gfs(
             gfs_sources,fresh_gfs,payload_layouts=payload['layouts'],weights=weights,layout=layout,
             donors=land_donors,step=int(step),garbage_donor=int(donor_cell),cache=mapped_cache.setdefault('gfs_v17',{}),
-            source_mesh=payload.get('mesh'),target_mesh=target_mesh)
+            source_mesh=payload.get('mesh'),target_mesh=target_mesh,ocean_evolves=ocean_evolves)
     fresh['seam']=dict(identity=fresh['seam']['identity'],arrays=result,scalars=scalars)
     fresh['adapter']=deepcopy(sources[0]['adapter'])
+    lagged=carry_lagged_heating(payload,weights,layout,mapped_cache)
+    if lagged is not None:fresh['lagged_heating']={'rt_diabatic_tend':lagged}
     backend.restore_restart_state(fresh)
     wave_states = [source.get('waves') for source in sources]
     if any(value is not None for value in wave_states):
@@ -587,7 +828,10 @@ def restore_remapped_backend(backend, payload, weights, layout, *, base_dt, rate
             raise ValueError('moving physics owners carry different wave clocks')
         backend._wave_move_restart = (wave_states[0], payload['mesh'], weights)
     return dict(fields=receipt,land_state=land_receipt,gfs_v17_host=gfs_receipt,sea_ice=mapped_cache.get('ocean_ice_receipt'),
-                ocean_role_columns_settled=mapped_cache.get('settled_ocean_roles', 0),step_index=int(step),time_seconds=payload['time_seconds'],
+                ocean_role_columns_settled=mapped_cache.get('settled_ocean_roles', 0),
+                ice_surface_columns_settled=mapped_cache.get('ice_surface_columns', 0),
+                ice_columns_from_the_start=mapped_cache.get('lone_ice', 0),water_skin_columns_settled=settled,lagged_heating_carried=lagged is not None,
+                step_index=int(step),time_seconds=payload['time_seconds'],
                 metadata_note='backend call counters retained from coarsest owner class; cadence index rebuilt')
 
 

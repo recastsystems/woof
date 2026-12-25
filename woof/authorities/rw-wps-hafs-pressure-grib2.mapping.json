@@ -686,6 +686,26 @@
       },
       "provider": "composition_bound"
     },
+    "sea_ice_thickness": {
+      "units": {
+        "source": "m",
+        "target": "m"
+      },
+      "source_axes": [
+        "y",
+        "x"
+      ],
+      "target_axes": [
+        "y",
+        "x"
+      ],
+      "location": "surface",
+      "staggering": "none",
+      "missing": {
+        "kind": "preserve_mask"
+      },
+      "provider": "composition_bound"
+    },
     "snow_water_equivalent": {
       "units": {
         "source": "kg m-2",
@@ -705,6 +725,12 @@
         "kind": "landmask_zero_water"
       },
       "provider": "composition_bound"
+    },
+    "snow_depth": {
+      "provider": "composition_bound",
+      "units": {"source": "m", "target": "m"},
+      "source_axes": ["y", "x"], "target_axes": ["y", "x"],
+      "location": "surface", "staggering": "none", "missing": {"kind": "landmask_zero_water"}
     },
     "sea_surface_temperature": {
       "selectors": [],
@@ -1028,7 +1054,7 @@
       "sea_ice_fraction"
     ],
     "initialization_policies": {
-      "snow_depth": "explicit_zero_with_adapter_validation"
+      "snow_depth": "borrowed_from_same_cycle_analysis"
     }
   }
 }

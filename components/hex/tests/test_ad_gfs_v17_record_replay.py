@@ -9,6 +9,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+pytest.importorskip("cupy")      # the code under test imports it at module level (the public battery has no CuPy)
+
 from woof.hex.ad import gfs_v17_window as W
 from woof.hex.ad import gfs_v17_coupled as C
 from woof.hex.ad.compiled import tape as T

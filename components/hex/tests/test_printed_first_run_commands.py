@@ -63,6 +63,7 @@ def _all_pages():
 @pytest.mark.parametrize("page", FIRST_RUN_PAGES + MANUAL_PAGES)
 def test_every_printed_door_command_parses(page):
     from woof.hex.cli import build_parser, join_negative_coordinates
+    from woof.hex.option_spellings import own_words
 
     checked = 0
     for _, tokens in _commands(ROOT / page):
@@ -72,7 +73,8 @@ def test_every_printed_door_command_parses(page):
             continue  # a shape, not a command (the page says so beside it, or names a <placeholder>)
         argv = join_negative_coordinates(tokens[len(DOOR):])
         try:
-            build_parser(argv[0]).parse_args(argv)
+            parser = build_parser(argv[0])
+            parser.parse_args(own_words(parser, argv))      # as the program reads its line (cli._main_once)
         except SystemExit as stop:
             assert stop.code == 0, f"{page}: the door refuses its own printed command: {' '.join(tokens)}"
         checked += 1

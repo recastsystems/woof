@@ -20,7 +20,7 @@ constants; geopotential is con_g times the height above the cell's surface (GFS:
 xice >= 0.5, MPAS's threshold) and the vegetation type come from the engine driver after this step's PBL.  The rain
 is the seam's surface accumulation over the previous step, in metres (GFS hands the previous physics step's
 precipitation).  The orographic statistics are the mesh's own: the GSL large- and small-scale sets
-(woof.hex.ugwp_oro) and the maximum sub-grid elevation (woof.hex.kim_gwd_static, m MSL) taken above the mean
+(woof.hex.ugwp_oro) and the cell's own highest terrain (the same module, m MSL) taken above the mean
 terrain, as GFS's elvmax is.  The launch flux and the PSL length factor follow GFS's resolution ladder from the
 mesh's mean spacing (60 km -> C192: 1.5 mPa, 6).
 """
@@ -125,17 +125,17 @@ def _gsl_statistics_path(grid: Path) -> Path:
 def _mesh_statistics(grid: Path) -> tuple[dict[str, np.ndarray], np.ndarray, dict[str, str]]:
     """(GSL ls/ss statistics, elvmax m MSL, provenance) for the mesh, built on first use and cached by hex."""
     from woof.netcdf_bridge import open_dataset
-    from . import kim_gwd_static
+    from . import ugwp_oro
 
     names = tuple(f"{p}{s}" for s in ("ls", "ss") for p in
                   ("var2d", "con", "oa1", "oa2", "oa3", "oa4", "ol1", "ol2", "ol3", "ol4"))
     oro_path = _gsl_statistics_path(grid)
     ds = open_dataset(oro_path)
     oro = {k: np.asarray(ds.variables[k][:], dtype=np.float64).reshape(-1) for k in names}
-    kim_path = kim_gwd_static.ensure(grid)
-    ek = open_dataset(Path(kim_path))
-    elvmax = np.asarray(ek.variables["elvmax"][:], dtype=np.float64).reshape(-1)
-    return oro, elvmax, {"gsl_statistics": str(oro_path), "elvmax": str(kim_path)}
+    top_path = ugwp_oro.cell_maximum_for(grid, oro_path)
+    top = open_dataset(top_path)
+    elvmax = np.asarray(top.variables[ugwp_oro.CELL_MAXIMUM][:], dtype=np.float64).reshape(-1)
+    return oro, elvmax, {"gsl_statistics": str(oro_path), "elvmax": str(top_path)}
 
 
 @dataclass

@@ -248,8 +248,9 @@ class MemberSession:
                 raise MemberSessionError(f"member {spec.member_id}: the door handed no model over")
             nodes = tuple(model.walk_parent_first())
             if len(nodes) != 1:
-                raise MemberSessionError(f"member {spec.member_id}: a member session carries single-domain "
-                                         "members (an analysis into nests is the door's named gap G7)")
+                raise MemberSessionError(f"member {spec.member_id}: a member session carries members of one "
+                                         "domain; a run with nests starts from an analysis with woof run --wrfinput "
+                                         "DIR --analysis BUNDLE")
             member = self._bind(spec, inputs, model, base, analysis, storage)
         self.synchronize()
         _add(clock, "restore_s", perf_counter() - t0)
@@ -278,6 +279,7 @@ class MemberSession:
         from woof.io.restart import write_tree_restart
         from woof.io.wrfout import PerDomainWrfoutWriters
         from woof.prepared_single_domain_forecast import _CheckpointPublisher
+        from woof.start_labels import separate_start
 
         exp = inputs.experiment
         out = spec.output_directory
@@ -285,7 +287,7 @@ class MemberSession:
             model, out / "wrfout", start_time=exp.start_time,
             title=f"woof prepared {inputs.source.upper()} domain tree {exp.name}",
             initial_condition=inputs.source_identity.get("initial_condition"),
-            source=inputs.source, history_selection=exp.output,
+            source=inputs.source, initial_source=separate_start(inputs), history_selection=exp.output,
             simulated_radar=exp.simulated_radar, radar_output_dir=out)
         sink = FrameSink(spec.member_id, fields=self.frame_fields, keep=self.frames_kept)
         writers.attach_frame_sink(sink, write_files=spec.write_history_files)

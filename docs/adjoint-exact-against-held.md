@@ -26,6 +26,7 @@ finite difference divided by the adjoint's directional derivative; 1 is agreemen
 | Cloud fraction in radiation | `--cloud-fraction live\|held` | live | not measured past one step | The sensitivity of radiation to cloud fraction |
 | The 6th-order filter's limiter | `--diff6-limiter-width W` | exact (W = 0) | Grid-scale directions over 6 steps: none found. Smooth directions: agree | Smoothing did not help on the case tried |
 | Microphysics ice entry (Thompson) | the forecast option `thompson.ice_entry_blend` | off | Default forecast: none; the same jump fires at every size | It changes the forecast |
+| Traces of ice (Thompson) | `--trace-ice Q` | exact (Q = 0); `woof sensitivity`: Q = 1e-6 | 1e-8 kg/kg of ice in the cells that amplify | The derivative is that of a change of about Q kg/kg of ice |
 
 Always held, with no exact alternative: the random cloud-overlap draw, integer levels and flags (YSU's
 boundary-layer top level, the surface layer's regime, Noah's frozen-soil branch), table bin indices, and the
@@ -103,10 +104,19 @@ with the perturbation (2.0e-4, 1.7e-6 and 3.0e-7 kg/kg at 1e-4, 1e-6 and -1e-6),
 400 x 400 run domain-mean rain moved from 3.57 to 3.60 mm. Other, smaller rounding-decided thresholds remain
 with it on.
 
+**The derivative past the jump.** Where ice is there with its number, the exact derivative exists and is steep: a trace
+of ice carries up to 1.8e14 crystals a kilogram, and the tendencies follow the number. In the cells that amplify most over a
+150-step window the engine's own differences are 1.000 of the exact derivative for changes of 1e-16 to 1e-8 kg/kg of ice, 0.2
+to 0.3 at 1e-7, 0.05 to 0.12 at 1e-6 and 0.02 to 0.08 at 1e-5. `--trace-ice 1e-6` (experimental; what `woof sensitivity`
+takes by itself with Thompson) takes the derivative at 1e-6 kg/kg where a cell holds less. It changes the derivative only, never the forecast: docs/adjoint.md, "Long
+moist windows".
+
 ## How to choose
 
 - For a **sensitivity map** (where does the response depend on the start, and with what sign): exact, and
   read it as a map. Check its largest values against finite differences at a size the forecast can resolve.
+- For a gradient over **a window of moist convection** with Thompson: `--trace-ice 1e-6`, which `woof sensitivity` takes by
+  itself; in Python, `Regularisation(trace_ice=1e-6)`.
 - For a gradient that must **predict finite changes**: keep windows short, choose them between radiation
   calls, and see docs/adjoint-linear-window.md for how far one linearisation reaches.
 - Either way the transpose tests pass. They cannot tell you which to use.

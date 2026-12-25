@@ -228,6 +228,10 @@ class ShortFrameRefused(ValueError):
     refusal names it.
     """
 
+#: Derived rows that are the domain's setup: ``DomainSetup.output_statics``
+#: holds them once for the run.
+_SETUP_DERIVED = frozenset(("PB", "PHB", "P_TOP", "CF1", "CF2", "CF3", "CFN", "CFN1"))
+
 #: Frame fields this module derives on the host, with the rule named.  Every
 #: other unmatched field is reported UNAVAILABLE rather than guessed at.
 _DERIVED_RULES = {
@@ -242,7 +246,7 @@ _DERIVED_RULES = {
     "PB": "broadcast(pb)",
     "PHB": "broadcast(phb)",
     "PSFC": "z-extrapolated p (physics-free states only)",
-    "P_TOP": "setup scalar",
+    **{name: "setup scalar" for name in ("P_TOP", "CF1", "CF2", "CF3", "CFN", "CFN1")},
     # The coupled ocean's history rows publish the live diagnostic masked to
     # NaN off the open ocean (woof.core.surface_ocean.ocean_history_diagnostic),
     # a fresh array that no carrier identity can match.  Named breakage: every
@@ -354,8 +358,10 @@ def _frame_plan_on_device(state, *, include_diagnostic_pressure,
                           extra_available) -> FramePlan:
     from woof.io import wrfout
 
+    # The driver's own arrays: a surface row computed for the first frame is no array of the store (streaming fills the
+    # finished frame, StreamedRun._start_rows).
     fields = wrfout._device_state_frame(
-        state, include_diagnostic_pressure=include_diagnostic_pressure)
+        state, include_diagnostic_pressure=include_diagnostic_pressure, start_surface=False)
     manifest = physinv.carrier_manifest(state)
     carriers = {id(value): key for key, value in manifest.items()}
     extra = {str(key) for key in extra_available}
@@ -946,7 +952,7 @@ class StoreFrame:
         # dearer and all of the difference is page faulting.
         self._dst: dict[str, np.ndarray] = {}
         for name in plan.names(SOURCE_DERIVED):
-            if name in ("PB", "PHB", "P_TOP"):
+            if name in _SETUP_DERIVED:
                 continue
             self._dst[name] = np.zeros(plan.shape[name], plan.dtype[name])
         for name in plan.names(SOURCE_ZERO):
@@ -1109,7 +1115,7 @@ class StoreFrame:
                     self._dst[name][...] = np.float32(values["fire_clocks"][key])
                     out[name] = self._dst[name]
                     continue
-                if name in ("PB", "PHB", "P_TOP"):
+                if name in _SETUP_DERIVED:
                     out[name] = self._statics[name]
                 elif name in ("T", "THM"):
                     if (name == "T" and getattr(self.cfg, "use_theta_m", 0)

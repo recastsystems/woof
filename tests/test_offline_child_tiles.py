@@ -179,7 +179,7 @@ def test_the_plan_reports_the_mode_the_child_will_actually_use(
         "downscale", str(tmp_path), "--parent-domain", "3",
         "--parent-namelist", str(namelist), "--ratio", "1",
         "--i-parent-start", "4", "--j-parent-start", "4",
-        "--accept-parent-cadence",
+        "--accept-parent-cadence", "--vram-gib", "24",
         "--out", str(tmp_path / "child-run"), "--dry-run"]
 
     plain = _child_toml(tmp_path / "plain")

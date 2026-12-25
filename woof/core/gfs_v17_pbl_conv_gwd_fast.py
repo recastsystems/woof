@@ -1374,7 +1374,8 @@ extern "C" __global__ void samf_shal_prescreen_f32(
 
 def build_samf_compact_f32_source(cuh_path: Path, side_path: Path, km: int, nn: int, ntr: int, *, deep: bool):
     """Build pure-FP32 warp-tiled SAMF heavy kernel with BOTH dense and persistent-compact entry points."""
-    text = cuh_path.read_text(encoding="utf-8")
+    from woof.core import samf_books
+    text = samf_books.close(cuh_path.read_text(encoding="utf-8"), deep=deep)
     side = json.loads(side_path.read_text(encoding="utf-8"))
     env = dict(im=1, km=int(km), nn=int(nn), ntr=int(ntr), ntc=0)
     wpw = _samf_ws_bytes_f32(side, env, 32)

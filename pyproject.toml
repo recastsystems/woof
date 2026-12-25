@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "recast-woof"
-version = "1.2.11"
+version = "1.2.12"
 description = "Recast WOOF: WOOF-ArWen (WRF-ARW on NVIDIA GPUs, for regions you draw) and WOOF-HEX-A (MPAS-Atmosphere v8.4.2, NOAA's hrrrv5 configuration and, experimental, GFS v17 physics on hexagonal meshes, regional and global), with native preprocessing and maps"
 readme = "README.md"
 license = "Apache-2.0"
@@ -28,8 +28,10 @@ requires-python = ">=3.11"
 # companions of the engine it folds, pinned exactly.
 dependencies = ["numpy>=2.0", "netCDF4>=1.6", "matplotlib>=3.8",
                 "jsonschema>=4.0", "threadpoolctl>=3.1",
-                "scipy>=1.11", "pyshp>=2.3", "cdsapi>=0.7.7", "psutil>=5.9", "recast-woof-data==1.2.11",
-                "gpuwm-kernels==3.0.18", "gpuwm-kernels-startup==3.0.18",
+                "scipy>=1.11", "pyshp>=2.3", "cdsapi>=0.7.7", "psutil>=5.9", "recast-woof-data==1.2.12",
+                "gpuwm-kernels==3.1.0", "gpuwm-kernels-startup==3.1.0",
+                # (1.2.12) the native programs, and WOOF-RDA with them (recast-woof-rda/)
+                "recast-woof-rda==1.2.12",
                 # (1.1.6) hex 0.4.12's global door decodes the MPAS mesh archives with the rapidgzip
                 # command (woof.hex.global_door); gpuwm-hex declares it, this list did not, so a fresh
                 # `woof hex global` refused at its mesh stage ("rapidgzip is missing")
@@ -52,15 +54,15 @@ Repository = "https://github.com/recastsystems/woof"
 Changelog = "https://github.com/recastsystems/woof/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-# One CuPy/CUDA major per environment.
-# CuPy stays below 14.3 until the `woof hex` kernel packs serve it: they were built under CuPy 14.2.0, and 14.3 keys
-# kernels another way, so a hex run on 14.3 loads no pack and compiles every kernel before its first step. The
-# WOOF-ArWen images serve both. tests/test_kernel_pack_fresh_resolve.py holds the bound to the packs.
-gpu-cu12 = ["cupy-cuda12x[ctk]>=14.0,<14.3"]
-# (1.1.6) as engine 2.9.13: NVRTC and nvJitLink stay below 13.5, which has no prebuilt kernel pack or kernel
-# row yet; without the nvJitLink line a fresh install mixed nvJitLink 13.5 with NVRTC 13.4 and the batch
-# kernels refused ("no installed nvJitLink matches NVRTC")
-gpu-cu13 = ["cupy-cuda13x[ctk]>=14.0,<14.3", "nvidia-cuda-nvrtc>=13.0,<13.5", "nvidia-nvjitlink>=13.0,<13.5"]
+# One CuPy/CUDA major per environment. The parts of NVIDIA's toolkit a run loads are named one by one, as both engines do
+# (gpuwm 3.1, hex 0.8): CuPy's own [ctk] adds cuSPARSE, cuSOLVER and cuRAND, which no forecast loads. CuPy 14.3 and newer:
+# the prebuilt `woof hex` kernel packs serve it.  On Linux NCCL comes with them: a hex run over several cards moves its halos
+# from card to card.
+gpu-cu12 = ["cupy-cuda12x>=14.0", "cuda-toolkit[cublas,cudart,cufft,nvjitlink,nvrtc]==12.*", "recast-woof[nccl-cu12]"]
+# NVRTC and nvJitLink stay below 13.5, which has no prebuilt kernel pack of the regional engine; without the nvJitLink line a
+# fresh install mixed nvJitLink 13.5 with NVRTC 13.4 and the batch kernels refused ("no installed nvJitLink matches NVRTC")
+gpu-cu13 = ["cupy-cuda13x>=14.0", "cuda-toolkit[cublas,cudart,cufft,nvjitlink,nvrtc]==13.*", "nvidia-cuda-nvrtc>=13.0,<13.5",
+            "nvidia-nvjitlink>=13.0,<13.5", "recast-woof[nccl-cu13]"]
 gpu = ["recast-woof[gpu-cu12]"]
 # The wrf-rust Python bindings, for the renderer's Python-side helpers.
 render = ["wrf-rust>=0.2.39,<0.3"]
@@ -80,36 +82,40 @@ hydro-conus = ["py7zr>=1.0"]
 all-cu12 = ["recast-woof[gpu-cu12]", "recast-woof[render]"]
 all-cu13 = ["recast-woof[gpu-cu13]", "recast-woof[render]"]
 all = ["recast-woof[all-cu12]"]
-# (1.1.7) gpuwm-hex 0.6.1's `ad` extra, for the WOOF-HEX-A derivative commands (`woof hex tangent`, `adjoint-test`,
-# `sensitivity`, `param-grad`): the CuPy and CUDA toolkit versions the examples' recorded plans replay, and CUPTI and
-# the CUDA runtime headers the recorder builds against.  Python 3.14, in an environment of its own: it brings
-# cupy-cuda13x, and pip does not remove the cupy-cuda12x that `all-cu12` brings.
-ad = ["recast-woof[gpu-cu13]", "cupy-cuda13x==14.2.0", "cuda-toolkit==13.4.3", "nvidia-cuda-cupti>=13.0,<14",
-      "nvidia-cuda-crt>=13.0,<14"]
-# (1.1.7 round 4) gpuwm-hex 0.6.2's `torch` extra: PyTorch (BSD-3) as a dependency only, for the learned column
-# correction (WOOF_HEX_LEARNED_CORRECTION) and the networks of the surface and boundary-layer options; it rides `ad`
-# because training runs the reverse.  Off by default; no weights ship.
-torch = ["recast-woof[ad]", "torch>=2.9"]
+# The WOOF-HEX-A derivative commands (`woof hex tangent`, `adjoint-test`, `sensitivity`, `param-grad`): CUPTI and the CUDA
+# headers their recorder builds against. No single version is pinned, so it installs beside the other CUDA 13 extras.
+ad = ["recast-woof[gpu-cu13]", "nvidia-cuda-cupti>=13.0,<14", "nvidia-cuda-crt>=13.0,<14"]
+# (1.2.12) The recorded example plans replay three library files byte for byte: cuBLAS of cuda-toolkit 13.4.3 and the CuPy
+# modules of cupy-cuda13x 14.2.0 for Python 3.14. This extra pins both, for a Python 3.14 environment of its own.
+ad-example = ["recast-woof[ad]", "cupy-cuda13x==14.2.0", "cuda-toolkit==13.4.3"]
+# PyTorch (BSD-3) as a dependency only, for a forecast with a network in it (the surface-flux network, the neural boundary
+# layer, a learned correction); it goes beside a GPU extra: "recast-woof[gpu-cu13,torch]". Off by default; no weights ship.
+torch = ["torch>=2.9,<2.16"]    # 2.16 pins a cuBLAS that gpu-cu13 cannot hold (tests/test_torch_extra_resolves.py)
+# Training through WOOF-HEX-A and its reverse (woof.hex.torch_bridge).
+training = ["recast-woof[regional-torch]", "cuda-toolkit[crt,cupti]>=13.0,<14"]
 # (1.2.0) engine 3.0.8's PyTorch front for WOOF-ArWen's adjoint (woof.ad.torch, experimental, docs/ad-torch.md),
 # named apart from [torch] above, which keeps the meaning 1.1.7 shipped (the 1.2 owner's decision of 1 Dec): [torch]
 # sits in the [ad] environment, whose cuda-toolkit pin holds nvJitLink at 13.4, while this front holds it below 13.3
 # (PyTorch pins NVRTC 13.2.86; post_rename.REGIONAL_TORCH says where the engine's text is moved). Opt-in.
-regional-torch = ["recast-woof[gpu-cu13]", "torch>=2.11", "nvidia-nvjitlink<13.3"]
+regional-torch = ["recast-woof[gpu-cu13]", "torch>=2.11,<2.16", "nvidia-nvjitlink<13.3"]
 regional-torch-cu12 = ["recast-woof[gpu-cu12]", "torch>=2.4"]
-# (1.2.3) WOOF-RDA, rapid data assimilation on GPUs: experimental, off by default, its own distribution
-# (recast-woof-rda/ in this repository), pinned to this version; installed, it adds the `woof rda` door
-# and nothing else (woof/components.py OPTIONAL_COMPONENTS)
-rda = ["recast-woof-rda==1.2.11"]
+# WeatherNext 2 frames through that front (woof.ad.torch.weathernext, experimental).
+weathernext2 = ["recast-woof[regional-torch]", "transformers>=5.26"]
+weathernext2-cu12 = ["recast-woof[regional-torch-cu12]", "transformers>=5.26"]
+# (1.2.12) recast-woof-rda is a dependency of every install, because it holds the native programs; the extra
+# stays so that `pip install "recast-woof[rda]"` goes on working.  WOOF-RDA itself (`woof rda`) is experimental
+# and runs only when it is called.
+rda = ["recast-woof-rda==1.2.12"]
 # (1.2.0) gpuwm-hex 0.7.0's NCCL extras, for the multi-card and multi-host hex forecast (opt-in)
-nccl-cu12 = ["nvidia-nccl-cu12>=2.32"]
-nccl-cu13 = ["nvidia-nccl-cu13>=2.32"]
-multihost = ["nvidia-nccl-cu12>=2.32"]
+nccl-cu12 = ['nvidia-nccl-cu12>=2.27; sys_platform == "linux"']
+nccl-cu13 = ['nvidia-nccl-cu13>=2.27; sys_platform == "linux"']
+multihost = ['nvidia-nccl-cu12>=2.27; sys_platform == "linux"']
 # (1.1.6) engine 2.9.12's experimental AMD backend (opt-in, --backend amd)
 rocm = ['cupy-rocm-7-0==14.2.0; sys_platform == "linux" and platform_machine == "x86_64"']
 
 [project.scripts]
 woof = "woof.cli:main"
-woof-carried-channel = "tools.carried_physics_channel:main"
+woof-carried-channel = "woof.own_program:carried_channel"
 woof-wrf-init = "woof.source_cli:main"
 rw-wps = "woof.source_cli:main"
 woof-wrf-runtime-check = "woof.native_wrf_distribution:main"
@@ -139,7 +145,6 @@ woof = [
     "authorities/**/*",
     "data/**/*",
     # The prebuilt Rust bridges, present only in a platform wheel (setup.py).
-    "libexec/bridges/*",
     # (1.1.0 r13) engine 2.9.4's own package data: the ocean, hydro and timeline tables and the hydro kernels
     # (`woof --help` stopped on the missing woof/ocean/rows.json in the r13 install check)
     "hydro/*.json",
@@ -173,7 +178,9 @@ woof = [
 "woof.ad.gfsv17_drag_photochem" = ["*.cuh", "generated/*.cu", "generated/*.json"]
 "woof.ad.tempo_gfs" = ["*.json", "*.cuh"]
 "woof.ocean.nsst" = ["*.cu"]
-"woof.ad.regional" = ["PROVEN.json"]
+"woof.ad.regional" = ["PROVEN.json", "real_cases/*.toml"]
+"woof.ad.regional.families.lbc_outflow" = ["*.cu", "generated/*.cu", "generated/*.json"]
+"woof.table_kernels" = ["*.cu", "*.cuh"]
 "woof.ad.regional.families.dycore_core" = ["*.cu"]
 "woof.ad.regional.families.diff_lbc" = ["*.cu"]
 "woof.ad.regional.families.rrtmgp_rad" = ["*.cu"]
@@ -189,7 +196,7 @@ woof = [
 # without them) and the wave preparation's public source table
 "woof.ocean.waves.data" = ["*.json", "*.md"]
 "woof.spectral_nudging" = ["*.cu", "*.json", "WRF-NOTICE.txt"]
-"woof.ocean.surge" = ["kernels/*.cu", "examples/*.json", "examples/*.py", "*.md", "tests/*.c"]
+"woof.ocean.surge" = ["kernels/*.cu", "examples/*.json", "examples/*.py", "*.md"]
 "woof.ocean.seaice" = ["*.cu", "README.md"]
 "woof.ocean.mixed_layer" = ["*.cu", "*.md", "WRF-NOTICE.txt"]
 "woof.hydro" = ["kernels/*.cu", "kernels/t-route-LICENSE.txt", "kernels/t-route-TERMS.txt"]
@@ -228,25 +235,14 @@ docs = ["mpas-seam.md"]
 # gpuwm-kernels companion; the forecast reads none of them (ruc/oracle and urban/oracle stay here)
 woof = [
     "data/fogdes/oracle/*",
-    "data/gbmpbl/oracle/*",
     "data/gecros/oracle/*",
-    "data/gfs_pbl/oracle/*",
-    "data/keps/oracle/*",
-    # (1.2.0) as engine 3.0.8
-    "data/keps/wrf471/*",
     "data/lake/oracle/*",
-    "data/mrf/oracle/*",
-    "data/mynn/oracle/*",
-    # (1.1.7) as engine 3.0.3: the WRF 4.7.1 and 4.8.0 MYNN module images ship in the companion too
-    "data/mynn471/images/*",
-    "data/mynn480/images/*",
     "data/noah/oracle/*",
     "data/noah/seaice_oracle/*",
     "data/noah/ua_oracle/*",
     "data/nssl2/driver-oracle/*",
     "data/nssl2/fused-gs-oracle/*",
     "data/nssl2/oracle/*",
-    "data/pxlsm/oracle/*",
     "data/pxsfclay/oracle/*",
     "data/ruc/oracle_fork/*",
     "data/ruc/spp_oracle/*",

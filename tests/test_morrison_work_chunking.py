@@ -10,10 +10,9 @@ had held stopped fitting.  A forecast step therefore runs the scheme in
 ``work_chunk_columns(ncol)``-column calls (WRF's columns are independent;
 tests/test_morrison_regime_oracle.py grades the chunked calls against WRF
 word for word), and the WORK slot holds one call's columns: one volume
-plus at most NWORK * nz values -- or, on a domain small enough that NWORK
-volumes are under WORK_FLOOR_BYTES (128 MiB), the whole domain in one call:
-the chunks bought no memory there and cost the u2 user shape 21 launches of
-three kernels a step (WOOF 1.1 final canary, 1.24x its 2.8.7 twin).  CPU-only.
+plus at most NWORK * nz values, or WORK_FLOOR_BYTES (128 MiB) where that is
+more: narrower calls buy little memory there and cost a step more than half
+its time (woof/core/morrison_constants.py has the measurement).  CPU-only.
 """
 
 from __future__ import annotations
@@ -35,7 +34,7 @@ def test_forecast_chunking_keeps_work_at_one_volume():
         assert -(-ncol // chunk) <= NWORK          # at most NWORK calls
         (size,) = work_slot_shape(nz, ncol)
         assert size == NWORK * nz * chunk
-        # one volume plus slack, or the 128 MiB floor on a small domain
+        # one volume plus slack, or the 128 MiB floor
         assert size < max(nz * ncol + NWORK * nz, FLOOR_VALUES + NWORK * nz)
     # A domain past the floor keeps WRF-sized one-volume chunks.
     assert work_chunk_columns(1799 * 1059, 80) == -(-(1799 * 1059) // NWORK)

@@ -1466,10 +1466,13 @@ def bind_owned_default_column_driver(driver, cfg, atmosphere, *, members, ny, nx
         raise MemoryError(f"default native physics binding needs {required} bytes for YSU and held carriers")
     extras = BatchStorage(extras_plan, members, array_module=array_module, available_bytes=available_bytes)
     heating = extras.arrays["physics:driver:ysu_radiation_sum"].reshape(nz, members * ny, nx)
+    # The plane PhysicsDriver.compute hands YSU: the land heat it corrects (woof.core.pbl_budget), or HFX itself.
+    from woof.core import pbl_budget
+    pbl_heat = pbl_budget.land_heat_plane(driver.state, f["hfx"]) if pbl_budget.land_heat_applies(cfg) else f["hfx"]
     inputs = {"u": active["u"], "v": active["v"], "theta": active["theta"], "qv": active["qv"],
               "qc": active["qc"], "qi": active["qi"], "p": active["pressure"], "p_interface": active["p_interface"],
               "exner": active["exner"], "dz": active["dz"], "rthraten": heating,
-              "psfc": active["p_interface"][0], "znt": f["znt"], "ust": f["ust"], "hfx": f["hfx"],
+              "psfc": active["p_interface"][0], "znt": f["znt"], "ust": f["ust"], "hfx": pbl_heat,
               "qfx": f["qfx"], "wspd": f["wspd"], "br": f["br"], "psim": f["fm"], "psih": f["fh"],
               "xland": f["xland"], "u10": f["u10"], "v10": f["v10"]}
     ysu = prepare_ysu_column_batch(inputs, members=members, ny=ny, nx=nx, dt=driver.bldt_seconds,
@@ -1593,7 +1596,10 @@ def bind_owned_default_column_driver(driver, cfg, atmosphere, *, members, ny, nx
         raise ValueError("YSU's held radiation sum changed; its preallocated producer needs a new source audit")
     ast.fix_missing_locations(tree)
     namespace = dict(stock.__globals__)
-    namespace.update(launch_ysu=native_ysu, __ensemble_sum_radiation=sum_radiation)
+    # The packed launch owns YSU's outputs. THE BREAKAGE THIS PREVENTS (23 Dec 2026): the default speed switches hand the
+    # scheme reused planes (WOOF_REGIONAL_YSU_REUSE), which no packed member holds, so every packed run stopped at its
+    # first step.
+    namespace.update(launch_ysu=native_ysu, __ensemble_sum_radiation=sum_radiation, ysu_reused_output_plan=lambda shape: ())
     exec(compile(tree, "<admitted-default-ysu-column-driver>", "exec"), namespace)
     setattr(driver, "_run_ysu", MethodType(_marked_again(namespace["_run_ysu"], stock, seam_name), driver))
 

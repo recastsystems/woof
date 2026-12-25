@@ -213,8 +213,10 @@ extern "C" __global__ void mpas_cont_w_adj_f32(
 }
 
 // 5a. Nonlinear 3D convective 4D-Var forward step on exact MPAS Voronoi mesh:
-//     Advances 8 fields: (u, v, w, dth, dqv, sr, ss, sg)
-//     Note: u, v, w are total 3D winds; dth, dqv are perturbations wrt background; sr, ss, sg are sqrt(q + q_eps).
+//     Advances 8 fields: (u, v, w, dth, dqv, qr, qs, qg)
+//     u, v, w are total 3D winds; dth, dqv are perturbations wrt background; qr, qs, qg are the water itself plus its floor
+//     (q + q_eps). Their square roots must not be carried: each step mixes neighbours, and the square of a mean is less than the
+//     mean of the squares, so a storm lost water that never fell out (Oklahoma, 20 Sep 2025, 15 min: 30 % of the rain left, 51 % with q).
 extern "C" __global__ void mpas_4d_step_fwd_f32(
     const int nCells, const int nVert, const int maxEdges,
     const int* __restrict__ cellsOnCell,
@@ -232,10 +234,10 @@ extern "C" __global__ void mpas_4d_step_fwd_f32(
     const float w_damp,
     const float* __restrict__ u_in, const float* __restrict__ v_in, const float* __restrict__ w_in,
     const float* __restrict__ dth_in, const float* __restrict__ dqv_in,
-    const float* __restrict__ sr_in, const float* __restrict__ ss_in, const float* __restrict__ sg_in,
+    const float* __restrict__ qr_in, const float* __restrict__ qs_in, const float* __restrict__ qg_in,
     float* __restrict__ u_out, float* __restrict__ v_out, float* __restrict__ w_out,
     float* __restrict__ dth_out, float* __restrict__ dqv_out,
-    float* __restrict__ sr_out, float* __restrict__ ss_out, float* __restrict__ sg_out
+    float* __restrict__ qr_out, float* __restrict__ qs_out, float* __restrict__ qg_out
 ) {
     int tid = blockDim.x * blockIdx.x + threadIdx.x;
     if (tid >= nCells * nVert) return;
@@ -245,17 +247,17 @@ extern "C" __global__ void mpas_4d_step_fwd_f32(
 
     float u0 = u_in[tid], v0 = v_in[tid], w0 = w_in[tid];
     float th0 = dth_in[tid], qv0 = dqv_in[tid];
-    float sr0 = sr_in[tid], ss0 = ss_in[tid], sg0 = sg_in[tid];
+    float qr0 = qr_in[tid], qs0 = qs_in[tid], qg0 = qg_in[tid];
 
     if (wi_bdy <= 0.0f) {
         u_out[tid] = u0; v_out[tid] = v0; w_out[tid] = w0;
         dth_out[tid] = th0; dqv_out[tid] = qv0;
-        sr_out[tid] = sr0; ss_out[tid] = ss0; sg_out[tid] = sg0;
+        qr_out[tid] = qr0; qs_out[tid] = qs0; qg_out[tid] = qg0;
         return;
     }
 
     float hu = 0.0f, hv = 0.0f, hw = 0.0f, hth = 0.0f, hqv = 0.0f;
-    float hsr = 0.0f, hss = 0.0f, hsg = 0.0f;
+    float hqr = 0.0f, hqs = 0.0f, hqg = 0.0f;
     int ne = nEdgesOnCell[i];
     int base = i * maxEdges;
     for (int j = 0; j < ne; ++j) {
@@ -271,9 +273,9 @@ extern "C" __global__ void mpas_4d_step_fwd_f32(
                 hw  += fac * (w_in[nbt] - w0);
                 hth += fac * (dth_in[nbt] - th0);
                 hqv += fac * (dqv_in[nbt] - qv0);
-                hsr += fac * (sr_in[nbt] - sr0);
-                hss += fac * (ss_in[nbt] - ss0);
-                hsg += fac * (sg_in[nbt] - sg0);
+                hqr += fac * (qr_in[nbt] - qr0);
+                hqs += fac * (qs_in[nbt] - qs0);
+                hqg += fac * (qg_in[nbt] - qg0);
             }
         }
     }
@@ -293,13 +295,13 @@ extern "C" __global__ void mpas_4d_step_fwd_f32(
     float wr = w0 - vt_r;
     float ws = w0 - vt_s;
     float wg = w0 - vt_g;
-    float vsr = dt_idz * (fmaxf(0.0f, wr) * (sr_in[km] - sr0) + fmaxf(0.0f, -wr) * (sr_in[kp] - sr0));
-    float vss = dt_idz * (fmaxf(0.0f, ws) * (ss_in[km] - ss0) + fmaxf(0.0f, -ws) * (ss_in[kp] - ss0));
-    float vsg = dt_idz * (fmaxf(0.0f, wg) * (sg_in[km] - sg0) + fmaxf(0.0f, -wg) * (sg_in[kp] - sg0));
+    float vqr = dt_idz * (fmaxf(0.0f, wr) * (qr_in[km] - qr0) + fmaxf(0.0f, -wr) * (qr_in[kp] - qr0));
+    float vqs = dt_idz * (fmaxf(0.0f, ws) * (qs_in[km] - qs0) + fmaxf(0.0f, -ws) * (qs_in[kp] - qs0));
+    float vqg = dt_idz * (fmaxf(0.0f, wg) * (qg_in[km] - qg0) + fmaxf(0.0f, -wg) * (qg_in[kp] - qg0));
 
     float f = fCoriolis[i];
     float g = 9.80665f;
-    float q_load = fmaxf(0.0f, sr0*sr0 + ss0*ss0 + sg0*sg0 - 1.3e-6f);
+    float q_load = fmaxf(0.0f, qr0 + qs0 + qg0 - 1.3e-6f);
     float buoy = g * (th0 / fmaxf(200.0f, thBg[tid]) + 0.608f * qv0 - q_load);
 
     float su = dt * (f * v0);
@@ -313,9 +315,9 @@ extern "C" __global__ void mpas_4d_step_fwd_f32(
     w_out[tid]   = w0  + wi_bdy * (hw  + vw  + sw);
     dth_out[tid] = th0 + wi_bdy * (hth + vth + sth);
     dqv_out[tid] = qv0 + wi_bdy * (hqv + vqv + sqv);
-    sr_out[tid]  = sr0 + wi_bdy * (hsr + vsr);
-    ss_out[tid]  = ss0 + wi_bdy * (hss + vss);
-    sg_out[tid]  = sg0 + wi_bdy * (hsg + vsg);
+    qr_out[tid]  = qr0 + wi_bdy * (hqr + vqr);
+    qs_out[tid]  = qs0 + wi_bdy * (hqs + vqs);
+    qg_out[tid]  = qg0 + wi_bdy * (hqg + vqg);
 }
 
 // 5b. exact atomic-free reverse-mode adjoint of mpas_4d_step_fwd_f32.
@@ -337,13 +339,13 @@ extern "C" __global__ void mpas_4d_step_adj_f32(
     const float w_damp,
     const float* __restrict__ u_in, const float* __restrict__ v_in, const float* __restrict__ w_in,
     const float* __restrict__ dth_in, const float* __restrict__ dqv_in,
-    const float* __restrict__ sr_in, const float* __restrict__ ss_in, const float* __restrict__ sg_in,
+    const float* __restrict__ qr_in, const float* __restrict__ qs_in, const float* __restrict__ qg_in,
     const float* __restrict__ au_out, const float* __restrict__ av_out, const float* __restrict__ aw_out,
     const float* __restrict__ ath_out, const float* __restrict__ aqv_out,
-    const float* __restrict__ asr_out, const float* __restrict__ ass_out, const float* __restrict__ asg_out,
+    const float* __restrict__ aqr_out, const float* __restrict__ aqs_out, const float* __restrict__ aqg_out,
     float* __restrict__ au_in, float* __restrict__ av_in, float* __restrict__ aw_in,
     float* __restrict__ ath_in, float* __restrict__ aqv_in,
-    float* __restrict__ asr_in, float* __restrict__ ass_in, float* __restrict__ asg_in
+    float* __restrict__ aqr_in, float* __restrict__ aqs_in, float* __restrict__ aqg_in
 ) {
     int tid = blockDim.x * blockIdx.x + threadIdx.x;
     if (tid >= nCells * nVert) return;
@@ -353,25 +355,25 @@ extern "C" __global__ void mpas_4d_step_adj_f32(
 
     float u0 = u_in[tid], v0 = v_in[tid], w0 = w_in[tid];
     float th0 = dth_in[tid], qv0 = dqv_in[tid];
-    float sr0 = sr_in[tid], ss0 = ss_in[tid], sg0 = sg_in[tid];
+    float qr0 = qr_in[tid], qs0 = qs_in[tid], qg0 = qg_in[tid];
 
     float gu  = au_out[tid];
     float gv  = av_out[tid];
     float gw  = aw_out[tid];
     float gth = ath_out[tid];
     float gqv = aqv_out[tid];
-    float gsr = asr_out[tid];
-    float gss = ass_out[tid];
-    float gsg = asg_out[tid];
+    float gqr = aqr_out[tid];
+    float gqs = aqs_out[tid];
+    float gqg = aqg_out[tid];
 
     float au_i  = wi * au_out[tid];
     float av_i  = wi * av_out[tid];
     float aw_i  = wi * aw_out[tid];
     float ath_i = wi * ath_out[tid];
     float aqv_i = wi * aqv_out[tid];
-    float asr_i = wi * asr_out[tid];
-    float ass_i = wi * ass_out[tid];
-    float asg_i = wi * asg_out[tid];
+    float aqr_i = wi * aqr_out[tid];
+    float aqs_i = wi * aqs_out[tid];
+    float aqg_i = wi * aqg_out[tid];
 
     int ne = nEdgesOnCell[i];
     int base = i * maxEdges;
@@ -392,9 +394,9 @@ extern "C" __global__ void mpas_4d_step_adj_f32(
                 gw  -= fac * aw_i;
                 gth -= fac * ath_i;
                 gqv -= fac * aqv_i;
-                gsr -= fac * asr_i;
-                gss -= fac * ass_i;
-                gsg -= fac * asg_i;
+                gqr -= fac * aqr_i;
+                gqs -= fac * aqs_i;
+                gqg -= fac * aqg_i;
 
                 float dc = dt * (
                     au_i  * (u_nb - u0) +
@@ -402,9 +404,9 @@ extern "C" __global__ void mpas_4d_step_adj_f32(
                     aw_i  * (w_in[nbt] - w0) +
                     ath_i * (dth_in[nbt] - th0) +
                     aqv_i * (dqv_in[nbt] - qv0) +
-                    asr_i * (sr_in[nbt] - sr0) +
-                    ass_i * (ss_in[nbt] - ss0) +
-                    asg_i * (sg_in[nbt] - sg0)
+                    aqr_i * (qr_in[nbt] - qr0) +
+                    aqs_i * (qs_in[nbt] - qs0) +
+                    aqg_i * (qg_in[nbt] - qg0)
                 );
                 gu += dc * ec_i;
                 gv += dc * es_i;
@@ -425,18 +427,18 @@ extern "C" __global__ void mpas_4d_step_adj_f32(
                 float aw_nb  = wnb * aw_out[nbt];
                 float ath_nb = wnb * ath_out[nbt];
                 float aqv_nb = wnb * aqv_out[nbt];
-                float asr_nb = wnb * asr_out[nbt];
-                float ass_nb = wnb * ass_out[nbt];
-                float asg_nb = wnb * asg_out[nbt];
+                float aqr_nb = wnb * aqr_out[nbt];
+                float aqs_nb = wnb * aqs_out[nbt];
+                float aqg_nb = wnb * aqg_out[nbt];
 
                 gu  += fac * au_nb;
                 gv  += fac * av_nb;
                 gw  += fac * aw_nb;
                 gth += fac * ath_nb;
                 gqv += fac * aqv_nb;
-                gsr += fac * asr_nb;
-                gss += fac * ass_nb;
-                gsg += fac * asg_nb;
+                gqr += fac * aqr_nb;
+                gqs += fac * aqs_nb;
+                gqg += fac * aqg_nb;
 
                 float dc = dt * (
                     au_nb  * (u0 - u_nb) +
@@ -444,9 +446,9 @@ extern "C" __global__ void mpas_4d_step_adj_f32(
                     aw_nb  * (w0 - w_in[nbt]) +
                     ath_nb * (th0 - dth_in[nbt]) +
                     aqv_nb * (qv0 - dqv_in[nbt]) +
-                    asr_nb * (sr0 - sr_in[nbt]) +
-                    ass_nb * (ss0 - ss_in[nbt]) +
-                    asg_nb * (sg0 - sg_in[nbt])
+                    aqr_nb * (qr0 - qr_in[nbt]) +
+                    aqs_nb * (qs0 - qs_in[nbt]) +
+                    aqg_nb * (qg0 - qg_in[nbt])
                 );
                 gu += dc * ec_nb;
                 gv += dc * es_nb;
@@ -483,21 +485,21 @@ extern "C" __global__ void mpas_4d_step_adj_f32(
 
         float wr = w0 - vt_r;
         float cr_eff = ((k > 0 && wr > 0.0f) ? dt_idz * wr : 0.0f) + ((k + 1 < nVert && wr < 0.0f) ? dt_idz * (-wr) : 0.0f);
-        gsr -= cr_eff * asr_i;
-        if (wr > 0.0f && k > 0)              gw += dt_idz * asr_i * (sr_in[km] - sr0);
-        else if (wr < 0.0f && k + 1 < nVert) gw -= dt_idz * asr_i * (sr_in[kp] - sr0);
+        gqr -= cr_eff * aqr_i;
+        if (wr > 0.0f && k > 0)              gw += dt_idz * aqr_i * (qr_in[km] - qr0);
+        else if (wr < 0.0f && k + 1 < nVert) gw -= dt_idz * aqr_i * (qr_in[kp] - qr0);
 
         float ws = w0 - vt_s;
         float cs_eff = ((k > 0 && ws > 0.0f) ? dt_idz * ws : 0.0f) + ((k + 1 < nVert && ws < 0.0f) ? dt_idz * (-ws) : 0.0f);
-        gss -= cs_eff * ass_i;
-        if (ws > 0.0f && k > 0)              gw += dt_idz * ass_i * (ss_in[km] - ss0);
-        else if (ws < 0.0f && k + 1 < nVert) gw -= dt_idz * ass_i * (ss_in[kp] - ss0);
+        gqs -= cs_eff * aqs_i;
+        if (ws > 0.0f && k > 0)              gw += dt_idz * aqs_i * (qs_in[km] - qs0);
+        else if (ws < 0.0f && k + 1 < nVert) gw -= dt_idz * aqs_i * (qs_in[kp] - qs0);
 
         float wg = w0 - vt_g;
         float cg_eff = ((k > 0 && wg > 0.0f) ? dt_idz * wg : 0.0f) + ((k + 1 < nVert && wg < 0.0f) ? dt_idz * (-wg) : 0.0f);
-        gsg -= cg_eff * asg_i;
-        if (wg > 0.0f && k > 0)              gw += dt_idz * asg_i * (sg_in[km] - sg0);
-        else if (wg < 0.0f && k + 1 < nVert) gw -= dt_idz * asg_i * (sg_in[kp] - sg0);
+        gqg -= cg_eff * aqg_i;
+        if (wg > 0.0f && k > 0)              gw += dt_idz * aqg_i * (qg_in[km] - qg0);
+        else if (wg < 0.0f && k + 1 < nVert) gw -= dt_idz * aqg_i * (qg_in[kp] - qg0);
 
         float f = fCoriolis[i];
         float g = 9.80665f;
@@ -506,10 +508,10 @@ extern "C" __global__ void mpas_4d_step_adj_f32(
         gw -= dt * w_damp * aw_i;
         gth += dt * (g / fmaxf(200.0f, thBg[tid])) * aw_i;
         gqv += dt * (g * 0.608f) * aw_i;
-        if (sr0*sr0 + ss0*ss0 + sg0*sg0 > 1.3e-6f) {
-            gsr -= dt * g * (2.0f * sr0) * aw_i;
-            gss -= dt * g * (2.0f * ss0) * aw_i;
-            gsg -= dt * g * (2.0f * sg0) * aw_i;
+        if (qr0 + qs0 + qg0 > 1.3e-6f) {
+            gqr -= dt * g * aw_i;
+            gqs -= dt * g * aw_i;
+            gqg -= dt * g * aw_i;
         }
         gw -= dt * dThBgDz[tid] * ath_i;
         gw -= dt * dQvBgDz[tid] * aqv_i;
@@ -527,9 +529,9 @@ extern "C" __global__ void mpas_4d_step_adj_f32(
             gth += fac * ath_out[kp];
             gqv += fac * aqv_out[kp];
         }
-        float wrp = wp - vt_r; if (wrp > 0.0f) gsr += (dt_idz_p * wrp * wi) * asr_out[kp];
-        float wsp = wp - vt_s; if (wsp > 0.0f) gss += (dt_idz_p * wsp * wi) * ass_out[kp];
-        float wgp = wp - vt_g; if (wgp > 0.0f) gsg += (dt_idz_p * wgp * wi) * asg_out[kp];
+        float wrp = wp - vt_r; if (wrp > 0.0f) gqr += (dt_idz_p * wrp * wi) * aqr_out[kp];
+        float wsp = wp - vt_s; if (wsp > 0.0f) gqs += (dt_idz_p * wsp * wi) * aqs_out[kp];
+        float wgp = wp - vt_g; if (wgp > 0.0f) gqg += (dt_idz_p * wgp * wi) * aqg_out[kp];
     }
 
     if (k > 0 && wi > 0.0f) {
@@ -544,9 +546,9 @@ extern "C" __global__ void mpas_4d_step_adj_f32(
             gth += fac * ath_out[km];
             gqv += fac * aqv_out[km];
         }
-        float wrm = wm - vt_r; if (wrm < 0.0f) gsr += (dt_idz_m * (-wrm) * wi) * asr_out[km];
-        float wsm = wm - vt_s; if (wsm < 0.0f) gss += (dt_idz_m * (-wsm) * wi) * ass_out[km];
-        float wgm = wm - vt_g; if (wgm < 0.0f) gsg += (dt_idz_m * (-wgm) * wi) * asg_out[km];
+        float wrm = wm - vt_r; if (wrm < 0.0f) gqr += (dt_idz_m * (-wrm) * wi) * aqr_out[km];
+        float wsm = wm - vt_s; if (wsm < 0.0f) gqs += (dt_idz_m * (-wsm) * wi) * aqs_out[km];
+        float wgm = wm - vt_g; if (wgm < 0.0f) gqg += (dt_idz_m * (-wgm) * wi) * aqg_out[km];
     }
 
     au_in[tid]  = gu;
@@ -554,9 +556,9 @@ extern "C" __global__ void mpas_4d_step_adj_f32(
     aw_in[tid]  = gw;
     ath_in[tid] = gth;
     aqv_in[tid] = gqv;
-    asr_in[tid] = gsr;
-    ass_in[tid] = gss;
-    asg_in[tid] = gsg;
+    aqr_in[tid] = gqr;
+    aqs_in[tid] = gqs;
+    aqg_in[tid] = gqg;
 }
 
 // Experimental tangent-linear of the eight prognostic fields.
@@ -580,33 +582,33 @@ extern "C" __global__ void mpas_4d_step_tl_f32(
     const float* __restrict__ x_w,
     const float* __restrict__ x_dth,
     const float* __restrict__ x_dqv,
-    const float* __restrict__ x_sr,
-    const float* __restrict__ x_ss,
-    const float* __restrict__ x_sg,
+    const float* __restrict__ x_qr,
+    const float* __restrict__ x_qs,
+    const float* __restrict__ x_qg,
     const float* __restrict__ d_u,
     const float* __restrict__ d_v,
     const float* __restrict__ d_w,
     const float* __restrict__ d_dth,
     const float* __restrict__ d_dqv,
-    const float* __restrict__ d_sr,
-    const float* __restrict__ d_ss,
-    const float* __restrict__ d_sg,
+    const float* __restrict__ d_qr,
+    const float* __restrict__ d_qs,
+    const float* __restrict__ d_qg,
     float* __restrict__ out_u,
     float* __restrict__ out_v,
     float* __restrict__ out_w,
     float* __restrict__ out_dth,
     float* __restrict__ out_dqv,
-    float* __restrict__ out_sr,
-    float* __restrict__ out_ss,
-    float* __restrict__ out_sg
+    float* __restrict__ out_qr,
+    float* __restrict__ out_qs,
+    float* __restrict__ out_qg
 ) {
     int tid = blockDim.x * blockIdx.x + threadIdx.x;
     if (tid >= nCells * nVert) return;
     int i = tid / nVert;
     int k = tid - i * nVert;
-    const float* x[8] = {x_u,x_v,x_w,x_dth,x_dqv,x_sr,x_ss,x_sg};
-    const float* d[8] = {d_u,d_v,d_w,d_dth,d_dqv,d_sr,d_ss,d_sg};
-    float* out[8] = {out_u,out_v,out_w,out_dth,out_dqv,out_sr,out_ss,out_sg};
+    const float* x[8] = {x_u,x_v,x_w,x_dth,x_dqv,x_qr,x_qs,x_qg};
+    const float* d[8] = {d_u,d_v,d_w,d_dth,d_dqv,d_qr,d_qs,d_qg};
+    float* out[8] = {out_u,out_v,out_w,out_dth,out_dqv,out_qr,out_qs,out_qg};
     float wi = bdyWeight[i];
     if (wi <= 0.0f) {
         #pragma unroll
@@ -640,9 +642,8 @@ extern "C" __global__ void mpas_4d_step_tl_f32(
         rhs[l] += dt * invDz[tid] * sign * (
             d_w[tid] * (x[l][t] - x[l][tid]) + speed * (d[l][t] - d[l][tid]));
     }
-    float r = x_sr[tid], s = x_ss[tid], g = x_sg[tid];
-    float dl = r*r + s*s + g*g > 1.3e-6f ?
-        2.0f * (r*d_sr[tid] + s*d_ss[tid] + g*d_sg[tid]) : 0.0f;
+    float dl = x_qr[tid] + x_qs[tid] + x_qg[tid] > 1.3e-6f ?
+        d_qr[tid] + d_qs[tid] + d_qg[tid] : 0.0f;
     rhs[0] += dt * fCoriolis[i] * d_v[tid];
     rhs[1] -= dt * fCoriolis[i] * d_u[tid];
     rhs[2] += dt * (9.80665f * (d_dth[tid] / fmaxf(200.0f, thBg[tid]) + 0.608f * d_dqv[tid] - dl)
@@ -688,6 +689,7 @@ class MpasGpuGeometry:
     lon_deg: np.ndarray
     z_mid_np: np.ndarray
     z_agl_np: np.ndarray
+    land_np: object = None       # 1 where the cell is land, 0 on sea and lakes; None when the file does not say
 
     @classmethod
     def from_mpas_nc(cls, init_nc_path: str) -> "MpasGpuGeometry":
@@ -708,6 +710,7 @@ class MpasGpuGeometry:
             if zgrid.ndim == 3:
                 zgrid = zgrid[0]
             bdy = np.asarray(ds["bdyMaskCell"][:], dtype=np.int32) if "bdyMaskCell" in ds.variables else np.zeros(nCells, dtype=np.int32)
+            land = np.asarray(ds["landmask"][:]).reshape(-1).astype(np.int8) if "landmask" in ds.variables else None
 
         lat_deg = np.degrees(lat) if np.max(np.abs(lat)) <= 3.2 else lat
         lon_deg = np.degrees(lon) if np.max(np.abs(lon)) <= 6.5 else lon
@@ -777,12 +780,38 @@ class MpasGpuGeometry:
             z_mid=cp.asarray(z_mid),
             z_agl=cp.asarray(z_agl),
             lat_deg=lat_deg, lon_deg=lon_deg,
-            z_mid_np=z_mid, z_agl_np=z_agl,
+            z_mid_np=z_mid, z_agl_np=z_agl, land_np=land,
         )
 
 
+REACH_CELL_KM = 3.0          # the recipes' passes are counted on cells of this width
+
+
+def fine_cell_km(area_m2, total=None) -> float:
+    """Width (km, between the middles of neighbours) of a mesh's fine cells: a tenth of the cells are narrower. Read from
+    counts in steps of 10 m, so that a mesh split over cards (``total`` sums an array over them) gives the same number, and
+    rounded to 250 m: the 3 km mesh of 35,879 cells measures 3.02, the 1.5 km mesh of 129,565 cells 1.50. 5 km stands for all
+    coarser meshes."""
+    area = np.asarray(area_m2.get() if hasattr(area_m2, "get") else area_m2, dtype=np.float64)
+    width = np.sqrt(area * 2.0 / np.sqrt(3.0)) / 1000.0
+    n = np.bincount(np.minimum((width * 100.0).astype(np.int64), 500), minlength=501).astype(np.float64)
+    n = np.cumsum(np.asarray(total(n)) if total is not None else n)
+    return max(0.25, round((np.searchsorted(n, 0.1 * n[-1]) + 0.5) / 100.0 / 0.25) * 0.25)
+
+
+def passes_for_cells(scales, cell_km: float):
+    """The recipe's (weight, passes along, passes up) with the passes along that reach as far in km on finer cells. A pass
+    moves a value by about one cell, so reach grows with the root of the passes: on 2.25 km cells the recipe's numbers
+    covered 56 % of the area they cover on 3 km cells. Meshes of 3 km and coarser keep the recipe's own numbers."""
+    f = (REACH_CELL_KM / float(cell_km)) ** 2
+    if f <= 1.0:
+        return scales
+    return tuple((w, int(round(kh * f)), kv) for w, kh, kv in scales)
+
+
 class MultiScaleMpasB:
-    """Self-adjoint multi-scale 3D recursive-filter B^{1/2} on the MPAS Voronoi mesh."""
+    """Self-adjoint multi-scale 3D recursive-filter B^{1/2} on the MPAS Voronoi mesh. The passes along the ground are given
+    for 3 km cells and made more on finer ones (passes_for_cells); ``like`` takes its passes as they are."""
 
     def __init__(
         self,
@@ -794,9 +823,10 @@ class MultiScaleMpasB:
         ),
         alpha_h: float = 0.45,
         beta_v: float = 0.25,
+        passes_as_given: bool = False,
     ):
         self.geom = geom
-        self.scales = scales
+        self.scales = scales if passes_as_given else passes_for_cells(scales, fine_cell_km(geom.areaCell))
         self.alpha_h = float(alpha_h)
         self.beta_v = float(beta_v)
         mod = _get_dyn_mod()
@@ -840,7 +870,7 @@ class MultiScaleMpasB:
         return self.apply_sqrt(x)
 
     def like(self, scales: tuple[tuple[float, int, int], ...]) -> "MultiScaleMpasB":
-        return MultiScaleMpasB(self.geom, scales, self.alpha_h, self.beta_v)
+        return MultiScaleMpasB(self.geom, scales, self.alpha_h, self.beta_v, passes_as_given=True)
 
 
 class MpasContinuityBalance:
@@ -909,7 +939,11 @@ class Mpas4DVarTrajectory:
         self._step_fwd = mod.get_function("mpas_4d_step_fwd_f32")
         self._step_adj = mod.get_function("mpas_4d_step_adj_f32")
 
-    def step_fwd(self, st: tuple[cp.ndarray, ...], th_bg: cp.ndarray, dth_dz: cp.ndarray, dqv_dz: cp.ndarray) -> tuple[cp.ndarray, ...]:
+    def step_fwd(self, st: tuple[cp.ndarray, ...], th_bg: cp.ndarray, dth_dz: cp.ndarray, dqv_dz: cp.ndarray,
+                 wind_bg: tuple[cp.ndarray, cp.ndarray] | None = None) -> tuple[cp.ndarray, ...]:
+        """One step. The model has no pressure, so the earth's turning may act on the change of the wind only: with
+        ``wind_bg`` = (u, v) of the forecast that wind stands still, as the balanced wind does. Without it a west wind of
+        20 m/s is turned by 1.3 m/s in 15 minutes and the reports are blamed for it."""
         g = self.geom
         n = g.nCells * g.nVert
         tpb = 256
@@ -926,6 +960,10 @@ class Mpas4DVarTrajectory:
                 *st, *out,
             ),
         )
+        if wind_bg is not None:                                            # a constant: tangent and reverse stay as they are
+            turn = (np.float32(self.dt) * g.fCoriolis * g.bdyWeight)[:, None]
+            out[0][...] -= turn * wind_bg[1]
+            out[1][...] += turn * wind_bg[0]
         return out
 
     def step_tl(

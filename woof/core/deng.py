@@ -20,11 +20,11 @@ def step(driver, a, state, cfg):
         driver._deng_tables=cp.asarray(np.frombuffer(payload,dtype='<f4').copy())
     from woof.core.swint import calendar_scalars
     _,xtime,gmt=calendar_scalars(driver.tmn_start_time,state.elapsed_seconds,generation=getattr(cfg,'solar_generation','wrf_480'))
-    elapsed=float(state.elapsed_seconds)
+    from woof.core.domain_step import domain_itimestep
     constants=dict(xlv=2.5e6,xls=2.85e6,xlv0=3.15e6,xlv1=2370.,xls0=2.905e6,xls1=259.532,
                    cp=1004.5,r=287.,g=9.81,svp1=.6112,svp2=17.67,svp3=29.65,svpt0=273.15)
     inputs={name:np.float32(value) for name,value in constants.items()}
-    inputs.update(dt=np.float32(cfg.dt),ktau=np.int32(round(elapsed/cfg.dt)+1),dx=np.float32(cfg.dx),
+    inputs.update(dt=np.float32(cfg.dt),ktau=np.int32(domain_itimestep(state,cfg.dt)),dx=np.float32(cfg.dx),
                   xtime=np.float32(xtime),gmt=np.float32(gmt),adapt_step_flag=np.bool_(False))
     inputs.update(xlong=f['deng_xlong'],ht=a['z_interface'][0],pblh=f['pblh'],u=a['u'],v=a['v'],w=state.w,
                   th=a['theta'],t=a['temperature'],qv=a['qv'],qc=a['qc'],qr=state.qr,

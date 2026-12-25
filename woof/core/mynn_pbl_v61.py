@@ -87,7 +87,7 @@ MYNN_V61_FUNCS = frozenset({
 
 MYNN_V61_NOTICE = (
     "// mynn_pbl_v61: kernels/mynn_pbl.cu with the marked MYNN-V61 edits\n"
-    "// (woof/core/mynn_pbl_v61.py).  Changes from NCAR/MYNN-EDMF v6.1.1\n"
+    "// (gpuwm/core/mynn_pbl_v61.py).  Changes from NCAR/MYNN-EDMF v6.1.1\n"
     "// 2b2da61b05a8 (Apache-2.0, Copyright NOAA GSL / J. Olson), re-applied\n"
     "// to the WRF 4.6.1 lineage; upstream MYNN v6.1 fixes, not bitwise to\n"
     "// WRF.  Licensed under the Apache License, Version 2.0.\n"

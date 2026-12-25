@@ -505,7 +505,7 @@ _ANY_OLD = """TEMPO_HD bool tempo_any(const bool* l, int nz) {
 }
 """
 _ANY_NEW = """TEMPO_HD bool tempo_any(const bool* l, int nz) {
-  bool a = false;  // woof.core.tempo_fast: branch-free (sm_120), same value
+  bool a = false;  // gpuwm.core.tempo_fast: branch-free (sm_120), same value
   for (int k = 1; k <= nz; ++k) a = a | l[k];
   return a;
 }
@@ -565,7 +565,125 @@ def _tile_structs(text: str, name: str) -> str:
     return _POINTER.sub(lambda m: f"TSP<{m.group(1) or ''}{m.group(2)}> {m.group(3)}", text)
 
 
-def _float_header(text: str, name: str) -> str:
+#: snow_moments' two branches as TEMPO v3.0.3 to v3.2.5 write them, and the right way round (NCAR/TEMPO
+#: ace0eae, "Fix flipped snow moment calculation", in v3.3.0).  With ``bm_s = 2`` the mass moment is the second
+#: moment itself; the temperature fit is for any other ``bm_s``.
+_SNOW_FLIPPED = ("""  if (bm_s > 2.0 - 1.e-3 && bm_s < 2.0 + 1.e-3) {
+    loga_ = SA(1)""", """    smo2_ = tempo_pow((*smob / a_), (1.0 / b_));
+  } else {
+    smo2_ = *smob;
+  }
+""")
+_SNOW_MASS = ("""  if (bm_s > 2.0 - 1.e-3 && bm_s < 2.0 + 1.e-3) {
+    smo2_ = *smob;
+  } else {
+    loga_ = SA(1)""", """    smo2_ = tempo_pow((*smob / a_), (1.0 / b_));
+  }
+""")
+#: What a runtime's snow moments are built on: ``mass`` with the corrected rain-snow table
+#: (woof.tempo_assets.corrected_snow_tables), ``upstream`` with TEMPO v3.2.5's own.
+SNOW_MOMENTS = ("mass", "upstream")
+
+
+def corrected_snow_moments(text: str) -> str:
+    """``tempo_common.cuh`` with snow_moments' second moment taken from the mass moment."""
+    for old, new in zip(_SNOW_FLIPPED, _SNOW_MASS):
+        if text.count(old) != 1:
+            raise ValueError("TEMPO: snow_moments' bm_s branch not found once (header drift)")
+        text = text.replace(old, new)
+    return text
+
+
+#: TEMPO's saturation over ice (calc_rsif): the lines with its eighth-degree polynomial about 0 C, and the same
+#: polynomial about -60 C.  About 0 C its terms of up to 1e3 Pa cancel to less than 0.1 Pa in the cold, and in binary32
+#: the ice saturation came out 0.95 % too high on average at 193-200 K and 0.18 % at 200-210 K.  On real 60 km columns
+#: the ice took up 24 to 31 % too little vapour at 180-200 K in a step, and held 0.4 to 0.5 % too little water.  About
+#: -60 C the binary32 sum is within 1e-6 of the binary64 one at every temperature.
+_RSIF_ABOUT_0C = """\
+  const double c0 = .609868993e03, c1 = .499320233e02, c2 = .184672631e01;
+  const double c3 = .402737184e-1, c4 = .565392987e-3, c5 = .521693933e-5;
+  const double c6 = .307839583e-7, c7 = .105785160e-9, c8 = .161444444e-12;
+  double x = tmax(-80.0, t - 273.16);
+"""
+_RSIF_ABOUT_M60C = """\
+  const double c0 = 1.082305185e+00, c1 = 1.465748162e-01, c2 = 9.234564603e-03;
+  const double c3 = 3.564709394e-04, c4 = 9.371526197e-06, c5 = 1.792404434e-07;
+  const double c6 = 2.627791055e-09, c7 = 2.829182688e-11, c8 = 1.614444440e-13;
+  double x = tmax(-20.0, t - 213.16);
+"""
+
+#: The freezing of all cloud and the melting of all ice in a level, and the sums that then find nothing left.
+_TAKEN = {"tempo_processes.cuh": (("qiten[k] = qiten[k] - xri * C.global_inverse_dt;", "qiten[k] = -qi1d[k] * C.global_inverse_dt;"),
+                                  ("qcten[k] = qcten[k] - xrc * C.global_inverse_dt;", "qcten[k] = -qc1d[k] * C.global_inverse_dt;")),
+          "tempo_column.cuh": tuple((f"if (q{x}1d[k] + q{x}ten[k] * {dt} > PS(r1)) {{",
+                                     f"if (q{x}1d[k] + q{x}ten[k] * {dt} > tmax(PS(r1), 5.0e-7 * q{x}1d[k])) {{")
+                                    for x, dt in (("c", "dt_"), ("i", "dt_"), ("s", "dt_"),
+                                                  ("r", "C.global_dt"), ("g", "C.global_dt"), ("h", "C.global_dt")))}
+#: The first two under WOOF_MICRO_W30, whose step keeps the species itself and no tendency of it: already nothing left.
+_TAKEN_W30 = ("qc1d[k]+=xri; qi1d[k]=0.0;", "qi1d[k]+=xrc; qc1d[k]=0.0;")
+
+
+#: TEMPO's saturation over liquid water (calc_rslf): its eighth-degree polynomial about 0 C, and the same about -60 C.
+_RSLF = ("""\
+  const double c0 = .611583699E03, c1 = .444606896E02, c2 = .143177157e01;
+  const double c3 = .264224321e-1, c4 = .299291081e-3, c5 = .203154182e-5;
+  const double c6 = .702620698e-8, c7 = .379534310e-11, c8 = -.321582393e-13;
+  double x = tmax(-80.0, t - 273.16);
+""", """\
+  const double c0 = 1.948963800e+00, c1 = 2.450211500e-01, c2 = 1.419851787e-02;
+  const double c3 = 4.967814818e-04, c4 = 1.137696339e-05, c5 = 1.780213081e-07;
+  const double c6 = 2.190612357e-09, c7 = 1.923129796e-11, c8 = -3.215823930e-14;
+  double x = tmax(-20.0, t - 213.16);
+""")
+
+
+def liquid_saturation(text: str) -> str:
+    """tempo_common.cuh with the saturation over liquid water written about -60 C, for binary32.
+
+    THE BREAKAGE THIS PREVENTS (22 Dec 2026): about 0 C terms of up to 1e3 Pa cancel to less than 1 Pa in the cold, and in
+    binary32 the sum came out low, by 0.045 percent on average at 193-200 K and 0.02 at 200-210 K.  Haze freezes by a
+    power of that humidity: aerosol-aware TEMPO made too many ice crystals in the coldest cloud.  About -60 C the
+    binary32 sum is within 2e-6 of the binary64 one on average at every temperature."""
+    about_0, about_m60 = _RSLF
+    if text.count(about_0) != 1:
+        raise ValueError("TEMPO in binary32: calc_rslf's polynomial not found once (header drift)")
+    return text.replace(about_0, about_m60)
+
+
+def ice_saturation(text: str) -> str:
+    """tempo_common.cuh with the saturation over ice written about -60 C, for binary32 (:data:`_RSIF_ABOUT_0C`)."""
+    if text.count(_RSIF_ABOUT_0C) != 1:
+        raise ValueError("TEMPO in binary32: calc_rsif's polynomial not found once (header drift)")
+    return text.replace(_RSIF_ABOUT_0C, _RSIF_ABOUT_M60C)
+
+
+def taken_whole(text: str, name: str) -> str:
+    """The header ``name`` with a species that a step takes whole left at nothing in binary32, as binary64 leaves it.
+
+    THE BREAKAGE THIS PREVENTS (21 Dec 2026): all cloud below -38 C freezes at the end of a step and all ice melts above
+    0 C.  What is left is the rounding of ``q + dq*dt``: 1e-19 kg/kg in TEMPO's own 64 bits, which the next line drops
+    as below 1e-12, but up to 1e-9 in 32, which stayed as cloud: in 37 of 100 frozen cells at an 18 s step.  The tendency is
+    therefore written as what it is, minus the whole species, and a sum below its own rounding (5e-7 of the species, eight
+    binary32 roundings, as in woof.core.tempo_gfs_fast) counts as nothing.  The same holds for rain, snow, graupel and
+    hail that melt, freeze or evaporate whole: the trace fell at a speed of its own and gave rain and graupel a number.
+    """
+    if all(text.count(line) == 1 for line in _TAKEN_W30):
+        return text
+    for old, new in _TAKEN.get(name, ()):
+        if "(qh1d[k]" in old and "hail_check_and_update(" not in text:
+            continue                                                           # TEMPO v3.0.3 has no hail of its own
+        if text.count(old) != 1:
+            raise ValueError(f"TEMPO in binary32: {name} no longer has {old!r} once (header drift)")
+        text = text.replace(old, new)
+    return text
+
+
+def _float_header(text: str, name: str, snow_moments: str = "upstream") -> str:
+    if name == "tempo_common.cuh" and snow_moments == "mass":
+        text = corrected_snow_moments(text)
+    text = taken_whole(text, name)
+    if name == "tempo_common.cuh":
+        text = liquid_saturation(text)
     text = _tile_structs(text, name)
     if name == "tempo_common.cuh":
         if text.count(_MATH_START) != 1 or text.count(_MATH_END) != 1:
@@ -580,11 +698,13 @@ def _float_header(text: str, name: str) -> str:
         text = text.replace(_NZP_DEFINE, _NZP_DEFINE + _TILE_TYPES)
     if re.search(r"\b__(?:d(?:add|mul|div|sub|sqrt)|fma)_rn\b|__double_as|__longlong_as", _LINE_COMMENT.sub("", text)):
         raise ValueError(f"TEMPO fast: {name} carries a binary64 intrinsic the transform cannot narrow")
+    if name == "tempo_common.cuh":
+        text = ice_saturation(text)
     text = _DOUBLE.sub("float", text)
     return _FLOAT_LITERAL.sub(lambda m: m.group(1) + "f", text)
 
 
-def kernel_source(directory: Path) -> str:
+def kernel_source(directory: Path, snow_moments: str = "upstream") -> str:
     """:data:`KERNEL` with every TEMPO header of ``directory`` expanded in binary32, tiled.
 
     Non-TEMPO headers (``../glibc_flt32.cuh``, the exner's binary32 power) are
@@ -604,11 +724,12 @@ def kernel_source(directory: Path) -> str:
             seen.add(path)
             text = path.read_text(encoding="utf-8")
             if path.parent == directory:
-                text = _float_header(text, path.name)
+                text = _float_header(text, path.name, snow_moments)
             return expand(text, path.parent)
         return _QUOTED_INCLUDE.sub(one, source)
 
-    return expand(kernel, directory)
+    from woof.core.pass_bound import bounded
+    return bounded(expand(kernel, directory))
 
 
 def float_blob(blob, layout):

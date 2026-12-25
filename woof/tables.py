@@ -205,8 +205,9 @@ def _files(family, cfg):
             from woof.physics_compat import thompson_table_root
             from woof.core.thompson_contract import CLASSIC_TABLE_ASSETS, FORK_TABLE_ASSETS
             from woof.core.thompson_aerosol_contract import AEROSOL_TABLE_ASSETS, AEROSOL_TABLE_PATH_ENV
+            from woof.core.thompson_contract import classic_identity
             root = Path(thompson_table_root())
-            assets = CLASSIC_TABLE_ASSETS
+            assets = classic_identity(root)[0]  # WRF's pins, or the set this card made
             if family == "thompson-fork":
                 from woof.physics_compat import thompson_fork_table_root
                 root, assets = Path(thompson_fork_table_root()), FORK_TABLE_ASSETS
@@ -383,17 +384,36 @@ def _refuse(report):
                 companion = (f" Packaged copies come from {data_assets.COMPANION_DISTRIBUTION}; "
                              "repair an incomplete installation with `"
                              + data_assets.companion_reinstall_command() + "`.")
+        if item.scheme == "rcon":
+            from woof.rcon_tables import why_not_here
+            gap = why_not_here()
+            companion = (" Without --from, the command builds the table from WRF's own source"
+                         + ("." if gap is None else f"; this machine needs {gap} for that."))
         raise MissingTableAssets(
             f"{item.scheme} needs missing or unreadable physics table {item.path}; "
             f"refusing to advance the selected scheme without coefficients. Run `{_remedy(item)}` "
             "with a directory holding the pinned files." + companion)
 
 
+#: Families whose tables come over the network (or a long local build) the first time.
+DOWNLOADED_FAMILIES = ("thompson", "thompson28", "thompson-fork", "thompson38", "tempo")
+
+
+def not_yet_here(config_or_schemes) -> tuple[TableFile, ...]:
+    """The tables a run still has to download, from their names alone; no file is read or hashed."""
+    files = {}
+    for family, cfg in _requests(config_or_schemes):
+        if family in DOWNLOADED_FAMILIES:
+            for item in _files(family, cfg):
+                files.setdefault(item.path, item)
+    return tuple(item for item in files.values() if not item.path.is_file())
+
+
 def ensure(config_or_schemes, fetch: bool = True) -> TableStatus:
     """Return verified requirements, or a named missing/corrupt/fetch error.
 
     ``fetch=False`` only checks. With ``fetch=True`` Thompson and TEMPO keep
-    their existing first-use staging; other packaged tables can be copied from
+    their existing first-use staging and RCON's table is built; other packaged tables can be copied from
     verified installed data into an explicitly selected empty table root.
     Corrupt data is always refused, never interpreted or replaced implicitly.
     """
@@ -418,14 +438,18 @@ def _ensure(config_or_schemes, *, fetch=True, for_load=False):
                 assets = CLASSIC_TABLE_ASSETS + (AEROSOL_TABLE_ASSETS if family == "thompson28" else ())
                 require_thompson_tables(assets=assets)
             elif family == "tempo":
-                from woof.tempo_assets import ensure_tempo_tables
-                ensure_tempo_tables()
+                from woof.tempo_assets import corrected_snow_tables, ensure_tempo_tables
+                corrected_snow_tables(ensure_tempo_tables())
             elif family == "thompson-fork":
                 from woof.thompson_fork_assets import stage_thompson_fork_tables
                 stage_thompson_fork_tables(raise_errors=True)
             elif family == "thompson38":
                 from woof.thompson_density_tables import ensure_thompson_hail_tables
                 ensure_thompson_hail_tables()
+            elif family == "rcon":
+                from woof.rcon_tables import ensure_rcon_tables, why_not_here
+                if why_not_here() is None:
+                    ensure_rcon_tables()
             elif family == "satmedmf" and all(
                     item.path.name == "fpvs-f64.bin" for item in report.missing if item.scheme == family):
                 # Preserve its existing GPU generator, which verifies the exact
@@ -474,9 +498,8 @@ def _copy(item, source, replace):
     # normalization permitted by the existing table contract.
     item.path.parent.mkdir(parents=True, exist_ok=True)
     if item.canonical_lf:
-        from woof import fetch_guard
-        from woof.table_assets import _stage, _staging_path
-        with fetch_guard.hold("fetch-tables", item.path.parent):
+        from woof.table_assets import _stage, _staging_path, hold_tables
+        with hold_tables(item.path.parent):
             if item.path.exists() and not replace:
                 _refuse(TableStatus((item,), (), (), (item,)))
             raw = source.read_bytes().replace(b"\r\n", b"\n")

@@ -43,6 +43,7 @@ import shutil
 import subprocess
 import time
 
+from . import moving_ensemble
 from .products_door import ProductDoorError
 from .start_credit import for_maps, joined, on_source
 
@@ -56,7 +57,7 @@ ZOOM_SCHEMA = "gpuwm-hex.zoom-ensemble/v1"
 RECEIPT_SCHEMA = "gpuwm-hex.ensemble-products/v1"
 RECEIPT_NAME = "ensemble-products.json"
 #: Everything this stage (and the engine spool under it) writes in its output folder.
-OWN_OUTPUTS = {"d01", "maps", "members", ".convert-scratch", ".ensemble-diagnostics", "ensemble",
+OWN_OUTPUTS = {"d01", "maps", "members", ".convert-scratch", ".ensemble-diagnostics", "ensemble", "soundings",
                "ensemble-history-ledger.json", RECEIPT_NAME}
 #: The forecast domain of a hex ensemble: one mesh, one domain (the manifest's ``<domain>`` folder).
 DOMAIN = "d01"
@@ -72,34 +73,52 @@ OPTIONAL_RENDER_PRODUCTS = {"nmep": "nmep", "lpmm": "lpmm", "percentile": "perce
 #: WHAT BREAKAGE THIS PREVENTS: a new capability on by default; with the row unconditional, every hex ensemble
 #: drawn with a renderer that has percentiles would draw 30 more maps an hour and change its manifest.
 ASKED_RENDER_PRODUCTS = frozenset({"percentile"})
+#: The rows the engine types precipitation and adds up snow, sleet and rain from (``woof.ensemble.precip_type``): the
+#: frozen counters, the ground, and the height of the column the sleet test and the Kuchera ratio read.
+#: THE BREAKAGE THIS PREVENTS: they were left out of :data:`FRAME_FIELDS`, so a winter storm on a hex ensemble had
+#: chances of rain, wind and temperature and none of snow, sleet or type, though every converted frame holds the snow
+#: counter and the engine's collector draws them.
+WINTER_FRAME_FIELDS = ("SNOWNC", "GRAUPELNC", "TSK", "SNOWH", "SNOWFALLAC", "HGT", "PH", "PHB")
 #: Converted-frame variables the engine's headline collector reads (``HeadlineDiagnosticCollector._submit`` and
 #: ``woof.ensemble.visibility.diagnose``).  Only these are read from a frame; an absent one makes its field
 #: unavailable in the manifest, never invented.
-FRAME_FIELDS = ("U10", "V10", "T2", "Q2", "PSFC", "RAINNC", "RAINC", "RAINSH", "REFD_MAX", "REFL_10CM",
+FRAME_FIELDS = ("U10", "V10", "T2", "Q2", "PSFC", "RAINNC", "RAINC", "RAINSH", "REFD_MAX", "REFC", "REFL_10CM",
                 "GUST", "WIND_GUST", "UP_HELI_MAX", "UP_HELI_MAX01", "UP_HELI_MAX02", "UP_HELI_MAX03",
-                "P", "PB", "T", "QVAPOR", "QCLOUD", "QRAIN", "QICE", "QSNOW", "QGRAUP")
+                "P", "PB", "T", "QVAPOR", "QCLOUD", "QRAIN", "QICE", "QSNOW", "QGRAUP", *WINTER_FRAME_FIELDS,
+                # what the engine makes each member's gust, CAPE, helicity, shear, tornado parameter, sea-level pressure,
+                # 500 hPa height and hail from. THE BREAKAGE THIS PREVENTS: they were not handed over, so a hex ensemble
+                # had none of these maps, each listed unavailable, with every one of the rows in its frames.
+                "U", "V", "UST", "HFX", "QFX", "LH", "HAILCAST_DIAM_MAX")
 #: The rows the engine's opt-in member gust (``HeadlineDiagnosticCollector(gust=True)``, ``woof.ensemble.gust``) reads
-#: beside U10 and V10: the single-run ``10m_wind_gusts`` formula on the same converted frame (the surface field set
-#: carries U and V restaggered, PH zero, PHB g * zgrid, HGT and PBLH). Read only with ``--ensemble-gust``.
-GUST_FRAME_FIELDS = ("U", "V", "PH", "PHB", "HGT", "PBLH")
+#: beside the :data:`FRAME_FIELDS` (its heights are :data:`WINTER_FRAME_FIELDS` too): the single-run
+#: ``10m_wind_gusts`` formula on the same converted frame (the surface field set carries U and V restaggered, PH zero,
+#: PHB g * zgrid, HGT, the surface fluxes and the converter's friction velocity UST; T, QVAPOR, T2, Q2 and PSFC are read
+#: already). PBLH is what gpuwm 3.0.16 to 3.0.19 read, only when a gust map is asked for.
+GUST_FRAME_FIELDS = ("U", "V", "PH", "PHB", "HGT", "UST", "HFX", "QFX", "LH", "PBLH")
+#: The default rows the gust reads too: a percentile pass that draws gust does not leave them out.
+GUST_DEFAULT_FIELDS = ("T", "QVAPOR", "T2", "Q2", "PSFC", "U10", "V10")
 #: The 2-D planes a kept member frame holds (``woof.ensemble.family_products._read_history`` reads the
 #: reflectivity, helicity and rain ones; the rest are the other headline inputs).
 MEMBER_FRAME_FIELDS = ("REFD_MAX", "REFC", "RAINNC", "RAINC", "RAINSH", "UP_HELI_MAX", "UP_HELI_MAX01",
                        "UP_HELI_MAX02", "UP_HELI_MAX03", "T2", "Q2", "PSFC", "U10", "V10")
-#: The converter field set: ``surface`` carries the 2-D headline fields and the reflectivity the maps need.
+#: The converter field set: ``surface`` carries the 2-D headline fields and the columns the maps need, its rain, snow and
+#: graupel (visibility, precipitation type) from the converter of 0.8 (:func:`frame_field_set`).
 FIELD_SET = "surface"
 TIME_FORMAT = "%Y-%m-%d_%H:%M:%S"
-#: Where the members' frames come from (``--ensemble-frames``): ``convert`` (the default) converts every member's
-#: history again; ``export`` reads the frames the global door's own export step already converted for each member
-#: (``members/<run_id>/export``), converting only the frames no export holds. See :func:`member_export_frames`.
+#: Where the members' frames come from (``--ensemble-frames``): ``export`` (the default) reads the frames the global
+#: door's own export step already converted for each member (``members/<run_id>/export``) on the lattice asked for,
+#: converting only the frames no export holds (:func:`member_export_frames`); ``convert`` converts every member's
+#: history again.
 #: ``export-only`` is ``export`` that converts nothing: a member frame no export holds stops the stage before any
 #: conversion (the site's percentile pass, whose cost and told time rest on the export route; a refusal there is the
 #: pass skipped, never the old conversion cost behind the run's maps).
-FRAME_SOURCES = ("convert", "export", "export-only")
+FRAME_SOURCES = ("export", "convert", "export-only")
 #: The export a frame is taken from must be the converter call this stage makes itself (FIELD_SET, cdf5) with the
 #: export's remap, on one grid.
 EXPORT_REMAP = "product"
-EXPORT_FORMAT = "cdf5"
+EXPORT_FORMAT = "netcdf4"
+#: The words a receipt may have for it: before 0.7.15 an export's receipt said cdf5 of the same compressed file.
+EXPORT_FORMAT_WORDS = (EXPORT_FORMAT, "cdf5")
 
 
 class EnsembleProductsError(ProductDoorError):
@@ -284,6 +303,8 @@ def build_member_metadata(rows: list[dict], inputs: list[dict], record: dict) ->
 
 def read_ensemble(run: Path) -> tuple[dict, list[dict], list[dict]]:
     path = Path(run) / "ensemble.json" if Path(run).is_dir() else Path(run)
+    if Path(run).is_dir() and not path.is_file() and (Path(run) / moving_ensemble.RECEIPT).is_file():
+        path = Path(run) / moving_ensemble.RECEIPT
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -292,10 +313,13 @@ def read_ensemble(run: Path) -> tuple[dict, list[dict], list[dict]]:
     except (OSError, ValueError) as error:
         raise EnsembleProductsError(f"{path} is unreadable ({error}); rerun the ensemble door's last stage") from None
     schema = record.get("schema") if isinstance(record, dict) else None
-    if schema not in (REGIONAL_SCHEMA, GLOBAL_SCHEMA, ZOOM_SCHEMA):
+    if schema == moving_ensemble.SCHEMA:
+        record = moving_ensemble.record(record, path.parent)
+    elif schema not in (REGIONAL_SCHEMA, GLOBAL_SCHEMA, ZOOM_SCHEMA):
         raise EnsembleProductsError(f"{path} is schema {schema!r}, not {REGIONAL_SCHEMA}, {GLOBAL_SCHEMA} or "
                                     f"{ZOOM_SCHEMA}; give the run folder of woof hex regional --members, "
-                                    "woof hex global --members or woof hex mesh-plan --global-mesh --members")
+                                    "woof hex global --members or woof hex mesh-plan --global-mesh --members, or the "
+                                    "--out folder of woof hex moving-ensemble")
     ran, missing = _member_rows(record)
     if not ran:
         named = ", ".join(member_key(row) for row in missing[:6]) or "none listed"
@@ -305,6 +329,38 @@ def read_ensemble(run: Path) -> tuple[dict, list[dict], list[dict]]:
 
 
 # ------------------------------------------------------------------------------------------------- one member's run
+
+
+#: Engine field -> the model's word of it, for the rotation maps: the largest value since the model last started it again.
+ROTATION_WORDS = {"uh": "updraft_helicity_max", "uh01": "updraft_helicity_max_01", "uh02": "updraft_helicity_max_02",
+                  "uh03": "updraft_helicity_max_03"}
+
+
+def window_times(forecast: Path, frames: dict) -> dict:
+    """{engine field: the times the model started its largest rotation again at}: at its diagnostics files for a word
+    they carry (PhysicsStreams.window_owner), else at each history frame (uh_layers). A field in neither, or a folder
+    whose files name no time, has no row: its maps name no time.
+
+    THE BREAKAGE THIS PREVENTS (science check, 23 Dec 2026): a map of "2-5 km updraft helicity" was the largest value of
+    15 minutes, an hour or three by how often the run wrote its files, and no map said which."""
+
+    from woof.netcdf_bridge import open_dataset
+
+    def stamp(name):
+        found = re.search(r"(\d{4}-\d\d-\d\d)_(\d\d)[.:](\d\d)[.:](\d\d)", name)
+        return found and _dt.datetime.strptime(f"{found[1]}_{found[2]}:{found[3]}:{found[4]}", TIME_FORMAT)
+
+    times: dict = {}
+    # The diagnostics files last: a word both files carry is started again at those.
+    for paths in (sorted(Path(path) for path in frames.values()), sorted(Path(forecast).glob("diag.*.nc"))):
+        try:
+            with open_dataset(paths[-1]) as dataset:
+                names = set(dataset.variables)
+        except Exception:  # noqa: BLE001 - a title without its time; the maps' own reader says what is wrong with a file
+            continue
+        closed = [at for at in (stamp(path.name) for path in paths) if at is not None]
+        times.update({field: closed for field, word in ROTATION_WORDS.items() if word in names})
+    return times
 
 
 def member_inputs(row: dict) -> dict:
@@ -335,7 +391,17 @@ def member_inputs(row: dict) -> dict:
         if stamp:
             frames[stamp] = Path(path)
     return {"key": key, "forecast": forecast, "mesh": Path(mesh_text), "init": None if init is None else Path(init),
-            "start": start, "frames": frames}
+            "start": start, "frames": frames, "windows": window_times(forecast, frames)}
+
+
+def same_lattice(asked: str, exported: str, schema: str) -> bool:
+    """Whether an export made with the converter window ``exported`` holds the lattice the ensemble maps are asked for
+    (``--ensemble-window``). On a uniform globe the whole-mesh windows are one lattice; any other export must name the
+    asked window itself.
+
+    THE BREAKAGE THIS PREVENTS: a zoom globe's maps of ``refined-core`` drawn from its members' whole-globe export."""
+    whole = ("mesh", "global", "global-mesh")
+    return asked == exported or (schema == GLOBAL_SCHEMA and asked in whole and exported in whole)
 
 
 def member_export_frames(item: dict, root: Path, start: str) -> tuple[dict, dict | None]:
@@ -365,11 +431,24 @@ def member_export_frames(item: dict, root: Path, start: str) -> tuple[dict, dict
         except OSError:
             return False
 
+    def own_start(path) -> bool:
+        """The member's start, or the physics start its forecast wrote from it beside the forecast folder
+        (``<forecast>.physics-init.nc``, :func:`woof.hex.multi_member` and the forecast door), which the forecast's
+        receipt names and the door's export therefore converts against: the same heights (zgrid) the converter reads.
+
+        THE COST THIS REMOVES (8 GEFS members x global-60km gfs_v17, 21 Dec 2026): every member's export named its
+        physics start, the stage asked for ``members/<run_id>/init/init.nc``, so no export was taken and all 56 frames
+        were converted again."""
+        if path is None:
+            return item["init"] is None
+        forecast = Path(item["forecast"])
+        return same(path, item["init"]) or same(path, forecast.with_name(forecast.name + ".physics-init.nc"))
+
     stack = receipt.get("stack") or []
     if (receipt.get("field_set") != FIELD_SET or receipt.get("remap") != EXPORT_REMAP
-            or receipt.get("nc_format") != EXPORT_FORMAT or len(stack) != 1
+            or receipt.get("nc_format") not in EXPORT_FORMAT_WORDS or len(stack) != 1
             or not same(receipt.get("forecast"), item["forecast"]) or not same(receipt.get("mesh"), item["mesh"])
-            or not (item["init"] is None and receipt.get("init") is None or same(receipt.get("init"), item["init"]))
+            or not own_start(receipt.get("init"))
             or str(receipt.get("simulation_start") or "")[:19] != start[:19] or not receipt.get("window")):
         return {}, None
     by_history = {}
@@ -388,8 +467,8 @@ def member_export_frames(item: dict, root: Path, start: str) -> tuple[dict, dict
     frames = {}
     for stamp, history in item["frames"].items():
         row = by_history.get(str(Path(history).resolve()))
-        if row is None or (row.get("field_set"), row.get("remap"), row.get("nc_format")) != (
-                FIELD_SET, EXPORT_REMAP, EXPORT_FORMAT):
+        if (row is None or (row.get("field_set"), row.get("remap")) != (FIELD_SET, EXPORT_REMAP)
+                or row.get("nc_format") not in EXPORT_FORMAT_WORDS):
             continue
         frame = Path(row["frame"])
         try:
@@ -619,6 +698,31 @@ def frame_spacing(path: Path) -> float | None:
     return value if value > 0 else None
 
 
+def neighbourhood_spacing(latitude, longitude, declared: float | None) -> tuple[float | None, str | None]:
+    """``(spacing in metres, None)``, or ``(declared, why)`` when this lattice has no "within 40 km" chances and no
+    localized PMM: the engine's own rule for its own grids (``woof.ensemble.pool.lattice_spacing_m`` and the two-cell
+    floor of ``batch_products.default_neighbourhood_requests``), read from the lattice's coordinates.
+
+    THE BREAKAGE THIS PREVENTS (science check, 23 Dec 2026): the frame's ``DX`` of a latitude-longitude window is its
+    north-south spacing, so a zoom globe's 0.2 degree view counted a circle of 18 km east-west by 22 km north-south at
+    36 N under the title "within 40 km", and a 60 km globe's held the point alone."""
+
+    from woof.ensemble import batch_products
+
+    try:
+        from woof.ensemble.pool import lattice_spacing_m
+        radius = float(batch_products.DEFAULT_NEIGHBOURHOOD_KM)
+    except (ImportError, AttributeError):
+        return declared, None   # an engine without the rule keeps the declared spacing
+    try:
+        spacing = lattice_spacing_m(latitude, longitude)
+    except ValueError as error:
+        return declared, str(error)
+    if radius * 1000.0 < 2.0 * spacing:
+        return declared, f"{radius:g} km holds fewer than two cells of this {spacing / 1000.0:.1f} km grid"
+    return spacing, None
+
+
 #: Fields whose member planes are another field's planes. The engine diagnoses ``temperature2_below_freezing`` as the
 #: member's T2 itself (its own product is the "lt" 0 C probability), so its postage page rendered every member's 2 m
 #: temperature again. THE BREAKAGE THIS PREVENTS (REFS door, 8 Dec 2026): ``ens_postage_temperature2_below_freezing``
@@ -643,6 +747,34 @@ def product_requests(products: tuple, spacing_m: float | None) -> tuple:
                  else r for r in requests)
 
 
+#: The converter field set of the maps on a converter whose ``surface`` set leaves out rain, snow and graupel.
+WHOLE_FIELD_SET = "full"
+#: The rows visibility and precipitation type are read from, as such a converter's usage text does not name them.
+CONDENSATE = ("QRAIN", "QSNOW", "QGRAUP")
+
+
+def frame_field_set(convert_exe: Path) -> str:
+    """The set the members' frames are converted with: ``surface``, or ``full`` on a converter whose ``surface`` frames
+    hold no rain, snow or graupel. THE BREAKAGE THIS PREVENTS: the engine counts an absent one as zero, so the
+    visibility maps of a snowstorm or a downpour showed clear air."""
+
+    from .render_door import engine_accepts
+    return FIELD_SET if engine_accepts(convert_exe, " ".join(CONDENSATE)) else WHOLE_FIELD_SET
+
+
+def frames_hold_condensate(exported: dict[str, dict]) -> bool:
+    """Whether the frames the door exported hold rain, snow and graupel: the first of each member's is opened."""
+
+    from woof.netcdf_bridge import open_dataset
+
+    firsts = [frames[min(frames)] for frames in exported.values() if frames]
+    for path in firsts:
+        with open_dataset(path) as dataset:
+            if not set(CONDENSATE) <= set(dataset.variables):
+                return False
+    return bool(firsts)
+
+
 def percentile_only_requests(requests: tuple) -> tuple:
     """The requests that carry percentile levels, alone (``--ensemble-percentiles-only``): the other fields are
     neither reduced nor drawn."""
@@ -665,46 +797,56 @@ def neighbourhood_requests(products: tuple, spacing_m: float | None):
         raise EnsembleProductsError("the converted frames declare no grid spacing (DX), which neighbourhood "
                                     "probabilities need; reinstall the woof hex wheel")
     requests = batch_products.default_product_requests(batch_products.DEFAULT_THRESHOLDS)[0]
+    # The 24 and 48 h rain has its chance within 40 km too, as the engine's own ensembles draw it.
+    long_rain = {field: {"nmep_km": (batch_products.DEFAULT_NEIGHBOURHOOD_KM,)}
+                 for field in getattr(batch_products, "LONG_RAIN_WINDOWS", ())}
+    if long_rain:
+        return tuple(attach(requests, grid_spacing_m=spacing_m,
+                            table={**long_rain, **batch_products.DEFAULT_NEIGHBOURHOODS}))
     return tuple(attach(requests, grid_spacing_m=spacing_m))
 
 
-def read_frame(path: Path, extra: tuple = ()):
-    """(fields, latitude, longitude) of one converted frame, read by the engine's Rust NetCDF reader: the
-    :data:`FRAME_FIELDS`, and the ``extra`` rows (:data:`GUST_FRAME_FIELDS` with ``--ensemble-gust``)."""
-
-    import numpy as np
-    from woof.netcdf_bridge import open_dataset
-
-    with open_dataset(path) as dataset:
-        names = dataset.variables
-        latitude = np.asarray(names["XLAT"][:], np.float32)
-        longitude = np.asarray(names["XLONG"][:], np.float32)
-        if latitude.ndim == 3:
-            latitude, longitude = latitude[0], longitude[0]
-        fields = {}
-        for name in FRAME_FIELDS + tuple(extra):
-            if name in names:
-                values = np.asarray(names[name][:], np.float32)
-                if values.ndim >= 3 and values.shape[0] == 1:
-                    values = values[0]
-                fields[name] = np.ascontiguousarray(values)
-    return fields, latitude, longitude
-
-
 #: The 3-D rows of a converted frame the engine collector reads only for products a percentile pass never asks:
-#: visibility (the cloud and humidity columns), ice accretion and precipitation type (the rain and snow columns, beside
-#: SNOWNC, which a hex frame does not carry) and composite reflectivity from REFL_10CM (the surface frame carries
-#: REFD_MAX). ``--ensemble-percentiles-only --ensemble-frames export`` does not read them; every other pass does.
-PERCENTILE_UNUSED_FIELDS = ("P", "PB", "T", "QVAPOR", "QCLOUD", "QRAIN", "QICE", "QSNOW", "QGRAUP", "REFL_10CM")
+#: visibility (the cloud and humidity columns; T and QVAPOR are read when its gust is drawn), ice accretion and
+#: precipitation type (the rain, snow and height columns), the severe-weather fields (the wind columns), hail and
+#: composite reflectivity from REFL_10CM (the surface frame carries REFD_MAX). ``--ensemble-percentiles-only`` does not
+#: read them (those of :data:`GUST_FRAME_FIELDS` only for its gust); every other pass does.
+PERCENTILE_UNUSED_FIELDS = ("P", "PB", "T", "QVAPOR", "QCLOUD", "QRAIN", "QICE", "QSNOW", "QGRAUP", "REFL_10CM",
+                            "U", "V", "UST", "HFX", "QFX", "LH", "HAILCAST_DIAM_MAX", *WINTER_FRAME_FIELDS)
 
 
-def read_frame_once(path: Path, extra: tuple = (), skip: tuple = ()):
-    """:func:`read_frame` with every row decoded in one run of the engine's reader (``Dataset.prefetch``: the same
-    decoder under the same policy, so the same values), leaving out the rows in ``skip``.
+#: What reading a frame holds at its highest, in sizes of the rows it hands over (binary32), the reader program included:
+#: measured 24 Dec 2026 on a whole globe at 0.25 degree and 55 levels, 8.5 GB for 2.86 GB of rows and 7.1 for 2.41.
+READ_FRAME_SIZES = 3.0
 
-    THE COST THIS REMOVES (31 GEFS members x global-60km, the site's percentile pass, 14 Dec 2026): ``read_frame``
-    started one ``rw_netcdf`` run per row, 23 a surface frame with ten 3-D columns, 2.2 s a member frame, 97% of the
-    pass once the frames came from the door's export."""
+
+def frames_ahead(rows_bytes: int, read_jobs: int, available: int | None = None) -> int:
+    """How many frames of ``rows_bytes`` are read before the card needs them: up to two for each of ``read_jobs``, as
+    many as half of the free memory holds, and always one.
+
+    THE BREAKAGE THIS PREVENTS (24 Dec 2026): the number did not look at a frame's size. The whole-globe view of a
+    three-member zoom ensemble read its six frames at once, 37 GB on a computer of 31 GB, and the step was ended; a
+    longer run asked for sixteen at once."""
+
+    from . import first_look
+
+    most = 2 * read_jobs
+    if available is None:
+        available = first_look.available_memory_bytes()
+    if available is None:
+        return min(2, most)     # a system that does not say: one read, one waiting
+    return max(1, min(most, int(available / 2 / max(1.0, READ_FRAME_SIZES * rows_bytes))))
+
+
+def read_frame(path: Path, extra: tuple = (), skip: tuple = ()):
+    """(fields, latitude, longitude) of one converted frame, read by the engine's Rust NetCDF reader: the
+    :data:`FRAME_FIELDS` and the ``extra`` rows (:data:`GUST_FRAME_FIELDS` with ``--ensemble-gust``), without the rows
+    in ``skip``, every row decoded in one run of the reader (``Dataset.prefetch``;
+    an engine without it reads them one by one, the same values).
+
+    THE COST ONE RUN REMOVES (31 GEFS members x global-60km, the site's percentile pass, 14 Dec 2026): one
+    ``rw_netcdf`` run per row, 23 a surface frame with ten 3-D columns, was 2.2 s a member frame, 97% of the pass once
+    the frames came from the door's export. Until 0.7.15 the ensemble maps read every frame that way."""
 
     import numpy as np
     from woof.netcdf_bridge import open_dataset
@@ -713,18 +855,31 @@ def read_frame_once(path: Path, extra: tuple = (), skip: tuple = ()):
         names = dataset.variables
         wanted = [name for name in dict.fromkeys(("XLAT", "XLONG") + FRAME_FIELDS + tuple(extra))
                   if name in names and name not in skip]
-        dataset.prefetch(wanted)
-        latitude = np.asarray(names["XLAT"][:], np.float32)
-        longitude = np.asarray(names["XLONG"][:], np.float32)
+        if "REFL_10CM" in wanted and ("REFC" in wanted or "REFD_MAX" in wanted):
+            # The echo of an ensemble map is the model's own column maximum. THE BREAKAGE THIS PREVENTS: the engine takes
+            # a volume first, and this one's levels were each blended between cells before the maximum was taken: a 3 km
+            # Florida hour (20 Aug 2026 18:30Z) lost 16 % of its 40 dBZ area and 25 % of its 50 dBZ area.
+            wanted.remove("REFL_10CM")
+        if hasattr(dataset, "prefetch"):
+            dataset.prefetch(wanted)
+        # Each variable is let go as its row is made. THE BREAKAGE THIS PREVENTS (24 Dec 2026): a woof dataset and its
+        # variables hold each other, so an hour's decoded 64-bit values (5.7 GB of a whole globe) stayed until Python's
+        # cycle collector ran: six member hours read one at a time still took 30 GB.
+        latitude = np.asarray(names.pop("XLAT")[:], np.float32)
+        longitude = np.asarray(names.pop("XLONG")[:], np.float32)
         if latitude.ndim == 3:
             latitude, longitude = latitude[0], longitude[0]
         fields = {}
-        for name in FRAME_FIELDS + tuple(extra):
-            if name in names and name not in skip:
-                values = np.asarray(names[name][:], np.float32)
+        for name in wanted:
+            if name not in ("XLAT", "XLONG"):
+                values = np.asarray(names.pop(name)[:], np.float32)
                 if values.ndim >= 3 and values.shape[0] == 1:
                     values = values[0]
                 fields[name] = np.ascontiguousarray(values)
+    if "REFC" in fields:
+        # REFC is refl10cm_max and, where a cumulus scheme runs, that scheme's rain as echo: what the single run's map
+        # draws. The engine's collector knows the plane as REFD_MAX.
+        fields["REFD_MAX"] = fields["REFC"]
     return fields, latitude, longitude
 
 
@@ -798,6 +953,18 @@ def gust_options(batch_product_output, gust: bool) -> dict:
     return {"gust": True}
 
 
+def planned_options(batch_product_output, members: int, planned: int) -> dict:
+    """The collector keyword that makes the maps say "7 of 8 members" when members of the set have no forecast.
+
+    THE BREAKAGE THIS PREVENTS (24 Dec 2026): a chance over seven members of eight was drawn as "7 members", as if seven had
+    been asked for. An engine without the keyword (gpuwm before 3.1) draws "7 members" as before."""
+
+    collector = getattr(batch_product_output, "HeadlineDiagnosticCollector", None)
+    if planned <= members or collector is None or "members_planned" not in inspect.signature(collector).parameters:
+        return {}
+    return {"members_planned": int(planned)}
+
+
 def off_mesh_rain(fields: dict, masked_counters: bool) -> int:
     """Cells of the lattice that lie off a limited-area mesh carry no value (NaN) in every field of a converted
     frame.  The engine collector refuses a nonfinite rain counter (``member cumulative precipitation is nonfinite;
@@ -853,6 +1020,10 @@ def _cuda():
         raise EnsembleProductsError("ensemble maps diagnose and reduce the members on a CUDA card and this process "
                                     f"sees none (CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES')!r}); "
                                     "run this stage with a card (on the nodes: through the pool runner)")
+    # The reductions' CuPy kernels come from hex's packs. THE BREAKAGE THIS PREVENTS (21 Dec 2026): this stage is a
+    # process of its own that never loaded them, so the first ensemble of an install compiled 42 kernels (5.6 s).
+    from .cuda_backend import aot
+    aot.install(cupy)
     return cupy
 
 
@@ -871,7 +1042,8 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
                           convert_exe: str | None = None, renderer_exe: str | None = None,
                           valid_times: list[str] | None = None, block_hours: int = 6,
                           percentiles: bool = False, gust: bool = False, percentiles_only: bool = False,
-                          frames: str = "convert") -> dict:
+                           frames: str = "export", points: str | None = None, soundings: bool = True,
+                           brand: str | None = None, requested: tuple[float, float] | None = None) -> dict:
     """Draw the ensemble maps of ``run`` and write its manifest; returns this stage's receipt.
 
     ``percentiles`` (experimental, off by default) also draws the percentiles across members (10th, 25th, median,
@@ -887,12 +1059,14 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
     have them, for a host that draws the ensemble's other maps by another route (the site's ``woof enprod`` maps of a
     global ensemble); refused in one line when the installed engine draws no percentiles.
 
-    ``frames`` (``--ensemble-frames``): ``convert`` (default) converts every member frame from its history;
-    ``export`` takes each member frame the global door's export step already converted (:func:`member_export_frames`)
-    and converts only the rest, with the export's own converter call, so every frame is on the export's lattice; the
-    frames are read in one run of the engine's reader each, several at once (:func:`read_frame_once`).
-    The maps are the ones ``convert`` draws when the export's window is the stage's lattice (a uniform global mesh:
-    the converter's ``mesh`` and ``global-mesh`` windows are one lattice)."""
+    ``soundings``: the members' mean and all-member soundings at ``points`` (``'Name@LAT,LON;...'``; default the points
+    the members' own pictures take), every whole hour (:mod:`woof.hex.ensemble_soundings`), with ``brand`` top right.
+
+    ``frames`` (``--ensemble-frames``): ``export`` (default) takes each member frame the global door's export step
+    already converted on the lattice asked for (:func:`member_export_frames`, :func:`same_lattice`) and converts only
+    the rest, with the export's own converter call, so every frame is on one lattice; ``convert`` converts every
+    member frame from its history. The maps are the same. Either way each frame is read in one run of the engine's
+    reader, several at once (:func:`read_frame`)."""
 
     from . import render_door
 
@@ -905,16 +1079,28 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
     root = run if run.is_dir() else run.parent
     record, rows, missing = read_ensemble(run)
     out = Path(out) if out else root / "ensemble-products"
-    inputs = [member_inputs(row) for row in rows]
-    mesh = check_one_mesh(inputs)
+    moving = record["schema"] == moving_ensemble.SCHEMA
+    asked_window = window
+    if moving:
+        # Members that follow their own storms share no mesh: their frames meet on a window that stands still.
+        if strict:
+            raise EnsembleProductsError("--ensemble-frames export-only: a storm-following ensemble has no exported "
+                                        "frames; leave it out")
+        source = "convert"  # no export holds a window made from the members' own meshes
+        inputs = [moving_ensemble.member_inputs(row, record) for row in rows]
+        window = moving_ensemble.fixed_window(window, inputs, record["mesh"])
+        mesh = inputs[0]["mesh"]
+    else:
+        inputs = [member_inputs(row) for row in rows]
+        mesh = check_one_mesh(inputs)
     roster_cycle = (record.get("roster") or {}).get("cycle") if record.get("schema") == ZOOM_SCHEMA else None
     if roster_cycle:
         # A roster's members (zoom_roster) may start before its cycle (an older analysis: its hours 6-54 are the
         # product's 0-48); the product clock is the roster's cycle, and each member's frames from it are read.
-        window = _dt.datetime.strptime(str(roster_cycle), "%Y-%m-%dT%H").strftime(TIME_FORMAT)
+        cycle_start = _dt.datetime.strptime(str(roster_cycle), "%Y-%m-%dT%H").strftime(TIME_FORMAT)
         for item in inputs:
-            item["frames"] = {stamp: path for stamp, path in item["frames"].items() if stamp >= window}
-            item["start"] = window
+            item["frames"] = {stamp: path for stamp, path in item["frames"].items() if stamp >= cycle_start}
+            item["start"] = cycle_start
     start = check_one_start(inputs)
     times = sorted(set().union(*(item["frames"] for item in inputs)))
     if valid_times:
@@ -924,13 +1110,23 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
             raise EnsembleProductsError(f"no member has a frame at {', '.join(sorted(wanted))}; "
                                         "give --ensemble-valid-time as YYYY-MM-DD_HH:MM:SS of a written frame")
     manifest = out / DOMAIN / "ensemble-manifest.json"
+    asked_for = {"window": asked_window, "percentiles": bool(percentiles), "gust": bool(gust), "frames": frames,
+                 "percentiles_only": bool(percentiles_only), "valid_times": valid_times,
+                 "member_frames": bool(keep_member_frames), "points": points, "soundings": bool(soundings)}
     if manifest.exists():
-        if (out / RECEIPT_NAME).exists():
-            raise EnsembleProductsError(f"{out} already holds this ensemble's maps ({out / RECEIPT_NAME}); remove "
-                                        "that folder to draw them again, or give --ensemble-out a new folder")
+        # THE BREAKAGE THIS PREVENTS (20 Dec 2026): the ensemble doors draw these maps themselves, and the same
+        # command given by hand afterwards was refused ("already holds this ensemble's maps"). The maps asked for are
+        # kept when they are newer than every member's frames; other maps, or older ones, are set aside, not deleted.
+        own_only = set(p.name for p in out.iterdir()) <= OWN_OUTPUTS
+        if (out / RECEIPT_NAME).exists() and own_only:
+            kept = drawn_already(out / RECEIPT_NAME, inputs, asked_for)
+            if kept is not None:
+                return kept
+            drawn = _dt.datetime.fromtimestamp((out / RECEIPT_NAME).stat().st_mtime, _dt.timezone.utc)
+            out.rename(out.with_name(f"{out.name}.before-{drawn.strftime('%Y%m%dT%H%M%SZ')}"))
         # An attempt that stopped before its receipt: its own outputs only, so start the stage again from nothing
         # (the spool never mixes two rosters).
-        if set(p.name for p in out.iterdir()) <= OWN_OUTPUTS:
+        elif own_only:
             shutil.rmtree(out)
         else:
             raise EnsembleProductsError(f"{manifest} exists beside files this stage did not write; give "
@@ -961,9 +1157,33 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
         if "percentile" not in products:
             raise EnsembleProductsError(f"--ensemble-percentiles-only: {percentiles_why}")
         products = ("percentile",)
+    field_set = FIELD_SET if percentiles_only else frame_field_set(convert)
+    # export: the frames the door's export step converted, per member, and the converter call that
+    # made them (a frame no export holds is converted with it, onto the same lattice).
+    exported: dict[str, dict] = {}
+    calls: dict[str, dict] = {}
+    if source == "export":
+        for item in inputs:
+            exported[item["key"]], call = member_export_frames(item, root, start)
+            if call is not None and not same_lattice(window, call["window"], record["schema"]):
+                exported[item["key"]] = {}
+            elif call is not None:
+                calls[item["key"]] = call
+    # An older door's exported frames hold no rain, snow or graupel, which visibility and precipitation type are read
+    # from: such a run is converted here, or draws neither where nothing may be converted.
+    bare = not percentiles_only and any(exported.values()) and not frames_hold_condensate(exported)
+    if bare and not strict:
+        source, exported, calls, bare = "convert", {}, {}, False
     order = list(range(len(inputs)))
     metadata = build_member_metadata(rows, inputs, record)
     out.mkdir(parents=True, exist_ok=True)
+    pictures = None
+    # a storm-following ensemble's area holds the storm, not a list of cities: its soundings are at the points asked for
+    if soundings and not percentiles_only and (points or not moving):
+        from .ensemble_soundings import Soundings, points_for
+        from .products_door import BRAND_MODEL
+        pictures = Soundings(out, points_for(mesh, points, window, requested), start=start, domain=DOMAIN, threads=max(1, _cores() // 2),
+                             brand=brand or f"{BRAND_MODEL} \u00b7 {len(inputs)} members \u00b7 {label}")
 
     # 1-3. In blocks of hours: every member's frames of the block onto the one lattice (members side by side on the
     # host's cores), then hour by hour, member by member, through the engine's collector: GPU diagnostics, spool,
@@ -977,52 +1197,38 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
     block = max(1, int(block_hours))
     convert_seconds = 0.0
     counts = {item["key"]: 0 for item in inputs}
-
-    # --ensemble-frames export: the frames the door's export step converted, per member, and the converter call that
-    # made them (a frame no export holds is converted with it, onto the same lattice).
-    exported: dict[str, dict] = {}
-    calls: dict[str, dict] = {}
-    if source == "export":
-        for item in inputs:
-            exported[item["key"]], call = member_export_frames(item, root, start)
-            if call is not None:
-                calls[item["key"]] = call
     first_call = next(iter(calls.values()), None)
     taken_frames = {item["key"]: 0 for item in inputs}
-    # export: each frame in one run of the engine's reader, several frames read ahead on the host's cores while the
-    # card diagnoses the ones before (the collector still takes them one by one, in the same order); a percentile pass
-    # leaves out the 3-D rows nothing it draws reads.
-    skip = PERCENTILE_UNUSED_FIELDS if source == "export" and percentiles_only else ()
-    read_jobs = max(1, min(8, _cores() // 2)) if source == "export" else 0
-
-    def read(path, extra):
-        if source == "export":
-            return read_frame_once(path, extra, skip)
-        return read_frame(path, extra)
+    # Several frames are read ahead on the host's cores while the card diagnoses the ones before (the collector still
+    # takes them one by one, in the same order); a percentile pass leaves out the 3-D rows nothing it draws reads.
+    skip = PERCENTILE_UNUSED_FIELDS if percentiles_only else ("QCLOUD",) if bare else ()    # no cloud: no visibility
+    read_jobs = read_at_once = max(1, min(8, _cores() // 2))
 
     def convert_member(item, stamps):
         own = exported.get(item["key"]) or {}
         converted = {t: own[t] for t in stamps if t in own}
-        wanted = [item["frames"][t] for t in stamps if t in item["frames"] and t not in own]
-        if not wanted:
+        parts = moving_ensemble.groups(item, [t for t in stamps if t not in own])
+        if not parts:
             return item["key"], converted
         if strict:
             raise EnsembleProductsError(
-                f"member {item['key']}: {len(wanted)} of its frames are not in its export; --ensemble-frames "
-                "export-only converts none")
-        call = calls.get(item["key"]) or first_call or {"window": window, "remap": "product", "nc_format": "cdf5"}
-        work = scratch / item["key"]
-        shutil.rmtree(work, ignore_errors=True)
-        render_door.convert_frames(
-            convert, histories=wanted, mesh=item["mesh"], scratch=work, window=call["window"], field_set=FIELD_SET,
-            simulation_start=start, nc_format=call["nc_format"], init=item["init"], remap=call["remap"],
-            jobs=frame_jobs, explicit_jobs=True)
-        for path in sorted((work / "frames").glob("wrfout*")):
-            stamp = frame_time(path)
-            if stamp is None:
-                raise EnsembleProductsError(f"the converter wrote {path.name}, which names no valid time; "
-                                            "reinstall the woof hex wheel")
-            converted[stamp] = path
+                f"member {item['key']}: {sum(len(p[2]) for p in parts)} of its frames are not in its export; "
+                "--ensemble-frames export-only converts none")
+        call = calls.get(item["key"]) or first_call or {"window": window, "remap": "product", "nc_format": EXPORT_FORMAT}
+        shutil.rmtree(scratch / item["key"], ignore_errors=True)
+        for number, (own_mesh, own_init, wanted) in enumerate(parts):
+            # a storm-following member's frames of one block may be on more than one mesh
+            work = scratch / item["key"] / str(number) if len(parts) > 1 else scratch / item["key"]
+            render_door.convert_frames(
+                convert, histories=wanted, mesh=own_mesh, scratch=work, window=call["window"], field_set=field_set,
+                simulation_start=start, nc_format=call["nc_format"], init=own_init, remap=call["remap"],
+                jobs=frame_jobs, explicit_jobs=True)
+            for path in sorted((work / "frames").glob("wrfout*")):
+                stamp = frame_time(path)
+                if stamp is None:
+                    raise EnsembleProductsError(f"the converter wrote {path.name}, which names no valid time; "
+                                                "reinstall the woof hex wheel")
+                converted[stamp] = path
         return item["key"], converted
 
     started_reduce = time.monotonic()
@@ -1039,22 +1245,50 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
         (bool(too_few) or "percentile" in products)
         and "gust" in inspect.signature(batch_product_output.HeadlineDiagnosticCollector).parameters))
     frame_extra = GUST_FRAME_FIELDS if member_gust else ()
+    if member_gust:
+        skip = tuple(name for name in skip if name not in (*GUST_DEFAULT_FIELDS, *GUST_FRAME_FIELDS))
     zeroed = 0
+    totals = moving_ensemble.StillTotals() if moving else None
+    # {member: its moves whose two meshes' totals are not joined yet, in time order}
+    moves = {item["key"]: sorted(item.get("joins") or ()) for item in inputs}
+
+    def join_moves(item, stamp, fields):
+        """Before ``stamp``'s totals are read: the member's moves up to then, each from its frame on both meshes."""
+        while moves[item["key"]] and moves[item["key"]][0] <= stamp:
+            when = moves[item["key"]].pop(0)
+            older, own_mesh, own_init = item["joins"][when]
+            call = first_call or {"window": window, "remap": "product", "nc_format": EXPORT_FORMAT}
+            sides = [(older, own_mesh, own_init)]
+            if when != stamp:
+                sides.append((item["frames"][when], *item["sources"][when]))
+            read = []
+            for number, (history, side_mesh, side_init) in enumerate(sides):
+                work = scratch / f"{item['key']}-join-{number}"
+                shutil.rmtree(work, ignore_errors=True)
+                render_door.convert_frames(
+                    convert, histories=[history], mesh=side_mesh, scratch=work, window=call["window"],
+                    field_set=field_set, simulation_start=start, nc_format=call["nc_format"], init=side_init,
+                    remap=call["remap"], jobs=1, explicit_jobs=True)
+                read.append(read_frame(next((work / "frames").glob("wrfout*")), frame_extra, skip)[0])
+                shutil.rmtree(work, ignore_errors=True)
+            totals.move(item["key"], read[0], read[1] if len(read) > 1 else fields, same_time=when == stamp)
     collector = None
     summary = None
-    spacing = None
+    spacing = near_why = frame_bytes = None
 
-    def open_collector(spool_label, dx):
+    def open_collector(spool_label, dx, no_circle):
+        kinds = tuple(kind for kind in products if no_circle is None or kind not in ("nmep", "lpmm"))
         return HeadlineDiagnosticCollector(
             out, members=len(inputs), renderer=ensbatch, start_time=when, keep_member_files=keep_member_frames,
             member_order=order, member_metadata=metadata, gpu_replay=True, array_module=cupy,
-            render_products=products, requests=percentile_only_requests(product_requests(products, dx))
-            if percentiles_only else product_requests(products, dx), **spool_label,
-            **masked_options, **member_gust)
+            render_products=kinds, requests=percentile_only_requests(product_requests(kinds, dx))
+            if percentiles_only else product_requests(kinds, dx), **spool_label,
+            **masked_options, **member_gust,
+            **planned_options(batch_product_output, len(inputs), len(rows) + len(missing)))
 
     with (labelled_maps(words_on_maps) as spool_label, _environment({"WOOF_COLUMNS": "off"}),
           ThreadPoolExecutor(max_workers=workers) as pool,
-          ThreadPoolExecutor(max_workers=max(1, read_jobs)) as readers):
+          ThreadPoolExecutor(max_workers=read_jobs) as readers):
         label_on_maps = bool(spool_label)
         try:
             for at in range(0, len(times), block):
@@ -1062,19 +1296,21 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
                 began = time.monotonic()
                 converted = dict(pool.map(lambda item: convert_member(item, stamps), inputs))
                 convert_seconds += time.monotonic() - began
-                # the block's frames in the order the collector takes them, read up to 2 x read_jobs ahead
+                # beside the card's work on the same frames; joined before the block's frames are removed
+                drawing = pool.submit(pictures.draw, converted, scratch) if pictures is not None else None
+                # the block's frames in the order the collector takes them, as many read ahead as the memory holds
                 queue = [(stamp, item["key"], converted[item["key"]][stamp]) for stamp in stamps for item in inputs
                          if converted[item["key"]].get(stamp) is not None]
                 ahead: dict = {}
+                # the first frame is read alone and says how large they are
+                most_ahead = frames_ahead(frame_bytes, read_jobs) if frame_bytes else 1
 
                 def take(stamp, key, path):
-                    if not read_jobs:
-                        return read(path, frame_extra)
-                    while queue and len(ahead) < 2 * read_jobs:
+                    while queue and len(ahead) < most_ahead:
                         s_, k_, p_ = queue.pop(0)
-                        ahead[(s_, k_)] = readers.submit(read, p_, frame_extra)
+                        ahead[(s_, k_)] = readers.submit(read_frame, p_, frame_extra, skip)
                     future = ahead.pop((stamp, key), None)
-                    return future.result() if future is not None else read(path, frame_extra)
+                    return future.result() if future is not None else read_frame(path, frame_extra, skip)
 
                 for stamp in stamps:
                     valid = _dt.datetime.strptime(stamp, TIME_FORMAT)
@@ -1083,9 +1319,22 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
                         if path is None:
                             continue
                         fields, latitude, longitude = take(stamp, item["key"], path)
+                        if frame_bytes is None:
+                            frame_bytes = sum(values.nbytes for values in fields.values())
+                            most_ahead = frames_ahead(frame_bytes, read_jobs)
+                        read_at_once = min(read_at_once, max(1, most_ahead))
+                        if "QRAIN" not in fields:
+                            fields.pop("QCLOUD", None)   # no visibility from cloud water alone: listed unavailable
+                        if totals is not None:
+                            join_moves(item, stamp, fields)
+                            totals.hold(item["key"], fields)
                         if collector is None:
                             spacing = frame_spacing(path)
-                            collector = open_collector(spool_label, spacing)
+                            if {"nmep", "lpmm"} & set(products):
+                                spacing, near_why = neighbourhood_spacing(latitude, longitude, spacing)
+                            collector = open_collector(spool_label, spacing, near_why)
+                            # The rotation maps name the time their largest value is taken over.
+                            collector.member_window_times = {n: own.get("windows") or {} for n, own in enumerate(inputs)}
                         if lattice is None:
                             lattice = (latitude, longitude, item["key"])
                         elif latitude.shape != lattice[0].shape or not (
@@ -1105,9 +1354,11 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
                                          episode=0, member_id=index)
                         if path == (exported.get(item["key"]) or {}).get(stamp):
                             taken_frames[item["key"]] += 1   # the door's export: read, never removed
-                        else:
+                        elif drawing is None or drawing.done():
                             path.unlink()
                         counts[item["key"]] += 1
+                if drawing is not None:
+                    drawing.result()
                 shutil.rmtree(scratch, ignore_errors=True)
         finally:
             if collector is not None:
@@ -1123,21 +1374,27 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
     complete = [f for f in frames if f.get("status") == "complete"]
     maps = sum(len(f.get("maps") or ()) for f in complete)
     receipt = {
-        "schema": RECEIPT_SCHEMA, "ensemble": str((root / "ensemble.json").resolve()),
+        "schema": RECEIPT_SCHEMA, "ensemble": str((root / (moving_ensemble.RECEIPT if moving else "ensemble.json")).resolve()), "asked": asked_for,
         "ensemble_schema": record["schema"], "label": label, "source_credit": credit or None,
         "source": record.get("source") or record.get("row"),
         "start_time": start, "mesh": str(mesh),
-        "window": (first_call or {}).get("window", window) if source == "export" else window, "field_set": FIELD_SET,
+        "window": (first_call or {}).get("window", window) if source == "export" else window, "field_set": field_set,
         "members": [{"member_id": i, **{k: m[k] for k in ("key", "family", "row", "member_tag", "lag_hours")},
-                     "forecast": str(item["forecast"]), "frames": counts[item["key"]]}
+                     "forecast": str(item["forecast"]), "frames": counts[item["key"]],
+                     **({"meshes": len(set(item["sources"].values()))} if moving else {})}
                     for i, (m, item) in enumerate(zip(metadata, inputs))],
         "missing": [missing_reason(row, record) for row in missing],
+        **({} if totals is None else {"totals_over_moves": totals.receipt()}),
         "manifest": str(manifest.relative_to(out)), "manifest_path": str(manifest.resolve()),
         "label_on_maps": bool(label_on_maps),
         # the two binaries that rendered the maps: rw_ensbatch, and the rw_wrfbatch it launches beside itself (the
         # postage stamps and panels), each with its sha256 to set beside engine-bridges.json's source_prebuilts
         **renderer_record(ensbatch),
+        "soundings": pictures.finish() if pictures is not None else None,
         "render_products": list(products),
+        **({"visibility_not_drawn": "the exported frames hold no rain, snow or graupel; draw the maps without "
+                                    "--ensemble-frames export-only"} if bare else {}),
+        **({"neighbourhood_products_not_drawn": near_why} if near_why else {}),
         **({"percentiles": ("drawn" if "percentile" in products else
                             f"asked, but not drawn: {percentiles_why}")} if percentiles else {}),
         "frames": [{"valid_time": f.get("valid_time"), "status": f.get("status"), "maps": len(f.get("maps") or ()),
@@ -1157,7 +1414,7 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
                        "members_without_export": sorted(k for k, v in taken_frames.items() if not v)}}
            if source == "export" else {}),
         "parallelism": {"convert_members": workers, "convert_frame_jobs": frame_jobs, "hours_per_block": block,
-                        **({"frames_read_at_once": read_jobs} if source == "export" else {}),
+                        "frames_read_at_once": read_at_once,
                         "diagnostics_and_reduction": f"GPU {int(cupy.cuda.Device().id)}", "render": "Rust"},
         "collector": {k: summary.get(k) for k in ("pending_rosters", "unavailable_products", "aggregate_only")},
     }
@@ -1174,6 +1431,22 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
     return receipt
 
 
+def drawn_already(receipt: Path, inputs: list[dict], asked_for: dict) -> dict | None:
+    """The receipt of maps already drawn, with ``reused``, when they are the maps asked for (``asked_for``), of these
+    members, and newer than every member frame; None when the stage has to draw."""
+
+    try:
+        drawn = json.loads(receipt.read_text(encoding="utf-8"))
+        when = receipt.stat().st_mtime
+        newest = max(Path(path).stat().st_mtime for item in inputs for path in item["frames"].values())
+    except (OSError, ValueError):
+        return None
+    if (drawn.get("asked") != asked_for or newest > when
+            or [m.get("key") for m in drawn.get("members") or ()] != [item["key"] for item in inputs]):
+        return None
+    return {**drawn, "reused": True}
+
+
 def _record_manifest(path: Path, manifest: Path) -> None:
     """``ensemble.json``'s ``products.ensemble_manifest`` names the manifest (contract 2.7a); nothing else in it
     changes, and the file is replaced atomically."""
@@ -1188,6 +1461,14 @@ def _record_manifest(path: Path, manifest: Path) -> None:
     pending.replace(path)
 
 
+def _soundings_words(drawn: dict | None) -> str:
+    if not drawn:
+        return ""
+    if drawn.get("failed"):
+        return f"; soundings stopped after {drawn['pictures']}: {drawn['failed']}"
+    return f"; {drawn['pictures']} soundings at {len(drawn['points'])} points"
+
+
 def run_from_args(args) -> int:
     """``woof hex products --ensemble RUN``."""
 
@@ -1200,13 +1481,17 @@ def run_from_args(args) -> int:
         percentiles=bool(getattr(args, "ensemble_percentiles", False)),
         gust=bool(getattr(args, "ensemble_gust", False)),
         percentiles_only=bool(getattr(args, "ensemble_percentiles_only", False)),
-        frames=getattr(args, "ensemble_frames", None) or "convert")
+        frames=getattr(args, "ensemble_frames", None) or "export", points=getattr(args, "points", None),
+        soundings=not getattr(args, "no_points", False), brand=getattr(args, "brand", None),
+        requested=getattr(args, "requested_point", None))
     incomplete = [f["valid_time"] for f in receipt["frames"] if f["status"] != "complete"]
-    print(f"ENSEMBLE {receipt['label']}: {receipt['maps']} maps over {len(receipt['frames'])} hours, "
+    print(("KEPT (drawn since the members' last frame) " if receipt.get("reused") else "")
+          + f"ENSEMBLE {receipt['label']}: {receipt['maps']} maps over {len(receipt['frames'])} hours, "
           f"{len(receipt['members'])} members"
           + (f"; missing members: {', '.join(m['key'] for m in receipt['missing'])}" if receipt["missing"] else "")
           + (f"; hours without every member: {', '.join(incomplete)}" if incomplete else "")
           + (f"; percentiles {receipt['percentiles']}" if receipt.get("percentiles", "drawn") != "drawn" else "")
+          + _soundings_words(receipt.get("soundings"))
           + f"; manifest {Path(args.ensemble_out or Path(args.ensemble) / 'ensemble-products') / receipt['manifest']}",
           flush=True)
     return 0
@@ -1217,15 +1502,18 @@ def add_ensemble_arguments(parser) -> None:
 
     parser.add_argument("--ensemble", default=None, metavar="RUN",
                         help="experimental: an ensemble's run folder (the --work-dir of woof hex regional --members "
-                             "or global --members, holding ensemble.json): draw its ensemble maps (mean, spread, min, "
-                             "max, exceedance probability, paintball, spaghetti, postage stamps, PMM) and write "
+                             "or global --members, holding ensemble.json, or the --out of moving-ensemble): draw its ensemble maps (mean, spread, min, "
+                             "max, exceedance probability, paintball, spaghetti, postage stamps, PMM; snow and sleet "
+                             "when a member has any) and its soundings (the mean, and all members with their spread; "
+                             "--points names the places, --no-points draws none), and write "
                              "RUN/ensemble-products/d01/ensemble-manifest.json, which woof ensemble-products scores "
                              "against MRMS. Needs a CUDA card")
     parser.add_argument("--ensemble-out", default=None, metavar="DIR",
                         help="with --ensemble: where the maps and manifest go (default RUN/ensemble-products)")
     parser.add_argument("--ensemble-window", default="mesh", metavar="WINDOW",
                         help="with --ensemble: the converter window every member is drawn on (default mesh: the "
-                             "members' shared mesh)")
+                             "members' shared mesh; for a storm-following ensemble the box around every member's "
+                             "refined area)")
     parser.add_argument("--ensemble-jobs", type=int, default=None, metavar="N",
                         help="with --ensemble: members converted side by side (default: a quarter of the cores)")
     parser.add_argument("--no-member-frames", action="store_true",
@@ -1241,10 +1529,11 @@ def add_ensemble_arguments(parser) -> None:
     parser.add_argument("--ensemble-percentiles-only", action="store_true", default=False,
                         help="experimental: with --ensemble, draw only the percentile maps (as --ensemble-percentiles "
                              "draws them), for a host that draws the other ensemble maps by another route")
-    parser.add_argument("--ensemble-frames", default="convert", choices=FRAME_SOURCES,
-                        help="experimental, with --ensemble on a global ensemble: export takes each member frame the "
-                             "door's export step already converted (members/<run_id>/export) instead of converting "
-                             "its history again, and converts only the frames no export holds (default convert)")
+    parser.add_argument("--ensemble-frames", default="export", choices=FRAME_SOURCES,
+                        help="with --ensemble: export (default) takes each member frame the global door's export step "
+                             "already converted (members/<run_id>/export) and converts only the frames no export "
+                             "holds; convert converts every member's history again; export-only refuses a frame no "
+                             "export holds")
     parser.add_argument("--ensemble-gust", action="store_true",
                         help="experimental, with --ensemble: make each member's 10 m gust from its converted frame "
                              "(the single-run 10m_wind_gusts formula) so the ensemble gust maps are drawn")

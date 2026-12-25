@@ -10,14 +10,15 @@ __device__ float vi(float x,const float*z,const float*v,int n,int mode,int*error
    float slope=(v[1]-v[0])/(z[1]-z[0]);return v[0]+slope*(x-z[0]);}
  if(x>=z[n-1]){if(mode==0)return v[n-1];if(mode==2){atomicExch(error,1);return v[0];}
    float slope=(v[n-1]-v[n-2])/(z[n-1]-z[n-2]);return v[n-1]+slope*(x-z[n-1]);}
- for(int k=0;k<n-1;k++)if(x>=z[k]&&x<z[k+1]){
-   float wm=(z[k+1]-x)/(z[k+1]-z[k]),wp=(x-z[k])/(z[k+1]-z[k]);return wm*v[k]+wp*v[k+1];}
- return v[n-1];
+ // The search ends by the loop's own test alone, so the columns of a group come out of it together (one_way_out.py).
+ int k=-1;for(int j=0;j<n-1&&k<0;j++)k=x>=z[j]&&x<z[j+1]?j:-1;
+ if(k<0)return v[n-1];
+ float wm=(z[k+1]-x)/(z[k+1]-z[k]),wp=(x-z[k])/(z[k+1]-z[k]);return wm*v[k]+wp*v[k+1];
 }
 __device__ void sort_index(float*z,int*ix,int n){
  for(int i=0;i<n;i++)ix[i]=i;
  for(int i=1;i<n;i++){float key=z[i];int id=ix[i],j=i-1;
-   while(j>=0&&z[j]>key){z[j+1]=z[j];ix[j+1]=ix[j];j--;}z[j+1]=key;ix[j+1]=id;}
+   for(bool above=z[j]>key;above;above=j>=0&&z[j]>key){z[j+1]=z[j];ix[j+1]=ix[j];j--;}z[j+1]=key;ix[j+1]=id;}
 }
 extern "C" __global__ void vertical_cells(const float*t,const float*rh,const float*sh,const float*p,const float*z,
  const float*ps,const float*soilz,const float*levels,const float*zgrid,const int*isobaric,
@@ -37,19 +38,22 @@ extern "C" __global__ void vertical_cells(const float*t,const float*rh,const flo
    if(f==3)pso[c]=gfk_exp(vi(zg[0],coord,values,nf,1,error));
  }
 }
+// The 0-based cell a cellsOnEdge word names, or -1 for the stored 0 of an outer edge of a regional mesh. MPAS reads its
+// never-written cell nCells+1 there, zero in heights and density, so the wind is the one cell's own; it is never cell 1.
+__device__ __forceinline__ int edge_owner(int word,int nc){return word<1||word>nc?-1:word-1;}
 extern "C" __global__ void vertical_edges(const float*u,const float*v,const float*z,const float*levels,
  const float*angle,const int*coe,const float*zgrid,int nc,int ne,int nb,int stride,int nf,int nz,float*out,int*error){
  int e=blockIdx.x*blockDim.x+threadIdx.x;if(e>=ne*nb)return;int b=e/ne,edge=e%ne;
- int c1=min(max(coe[edge*2],1)-1,nc-1),c2=min(max(coe[edge*2+1],1)-1,nc-1);
+ int c1=edge_owner(coe[edge*2],nc),c2=edge_owner(coe[edge*2+1],nc);
  float coord[MAX_FG],values[MAX_FG],temp[MAX_FG];int ix[MAX_FG];
  float ca=glibc_cosf(angle[edge]),sa=glibc_sinf(angle[edge]);
  for(int k=0;k<nf;k++){
-   coord[k]=levels[k]==200100.0f?99999.0f:0.5f*(z[((long long)b*nc+c1)*stride+k]+z[((long long)b*nc+c2)*stride+k]);
+   coord[k]=levels[k]==200100.0f?99999.0f:0.5f*((c1<0?0.0f:z[((long long)b*nc+c1)*stride+k])+(c2<0?0.0f:z[((long long)b*nc+c2)*stride+k]));
    temp[k]=ca*u[(long long)e*stride+k]+sa*v[(long long)e*stride+k];
  }
  sort_index(coord,ix,nf);for(int k=0;k<nf;k++)values[k]=temp[ix[k]];
- const float*z1=zgrid+(long long)c1*(nz+1),*z2=zgrid+(long long)c2*(nz+1);
- for(int k=0;k<nz;k++){float target=0.25f*(z1[k]+z1[k+1]+z2[k]+z2[k+1]);out[(long long)e*nz+k]=vi(target,coord,values,nf-1,0,error);}
+ const float*z1=zgrid+(long long)max(c1,0)*(nz+1),*z2=zgrid+(long long)max(c2,0)*(nz+1);
+ for(int k=0;k<nz;k++){float target=0.25f*((c1<0?0.0f:z1[k])+(c1<0?0.0f:z1[k+1])+(c2<0?0.0f:z2[k])+(c2<0?0.0f:z2[k+1]));out[(long long)e*nz+k]=vi(target,coord,values,nf-1,0,error);}
 }
 __device__ float rslf(float p,float t){
  const float coeff[9]={0.611583699e03f,0.444606896e02f,0.143177157e01f,0.264224321e-1f,0.299291081e-3f,0.203154182e-5f,0.702620698e-8f,0.379534310e-11f,-0.321582393e-13f};
@@ -110,12 +114,15 @@ extern "C" __global__ void dynamics_cells(const float*t,const float*p,const floa
  precipout[c]=precip;surfaceout[c]=surface;
 }
 __device__ float ruval(const float*u,const float*rhoz,const int*coe,int nc,int ne,int nz,int b,int e,int k){
- int c1=min(max(coe[e*2],1)-1,nc-1),c2=min(max(coe[e*2+1],1)-1,nc-1);
- return u[((long long)b*ne+e)*nz+k]*0.5f*(rhoz[((long long)b*nc+c1)*nz+k]+rhoz[((long long)b*nc+c2)*nz+k]);
+ int c1=edge_owner(coe[e*2],nc),c2=edge_owner(coe[e*2+1],nc);
+ return u[((long long)b*ne+e)*nz+k]*0.5f*((c1<0?0.0f:rhoz[((long long)b*nc+c1)*nz+k])+(c2<0?0.0f:rhoz[((long long)b*nc+c2)*nz+k]));
 }
+// ``along``: the updraught of air that stays on the model's levels, as rw_mpas_init's repair level_updraught gives it. The
+// forecast takes the flow through a level from w as zz*(rho*w - sum of sign*(zb+sgn(flux)*coef*zb3)*flux); the original's
+// w is that flow for still air, so it has the wrong sign.
 extern "C" __global__ void w_cells(const float*u,const float*rhoz,const float*zz,const float*fzm,const float*fzp,
  const float*zb,const float*zb3,const int*coe,const int*neoc,const int*eoc,
- int nc,int ne,int nb,int nz,int maxedges,int order,float coef,float*out){
+ int nc,int ne,int nb,int nz,int maxedges,int order,float coef,int along,float*out){
  long long ix=(long long)blockIdx.x*blockDim.x+threadIdx.x;if(ix>=(long long)nb*nc*(nz+1))return;
  int k=ix%(nz+1),c=ix/(nz+1),cell=c%nc,b=c/nc;if(k==0||k==nz){out[ix]=0.0f;return;}
  float rw=0.0f;long long ck=(long long)cell*nz+k;
@@ -124,6 +131,7 @@ extern "C" __global__ void w_cells(const float*u,const float*rhoz,const float*zz
    bool side=coe[e*2]==cell+1;float ru=ruval(u,rhoz,coe,nc,ne,nz,b,e,k);
    float flux=fzm[k]*ru+fzp[k]*ruval(u,rhoz,coe,nc,ne,nz,b,e,k-1);
    float metric=fzm[k]*zz[ck]+fzp[k]*zz[ck-1];long long met=((long long)e*2+(side?0:1))*(nz+1)+k;
+   if(along){rw+=(side?1.0f:-1.0f)*(zb[met]+copysignf(1.0f,flux)*(order==3?coef:0.0f)*zb3[met])*flux;continue;}
    if(side)rw-=metric*zb[met]*flux;else rw+=metric*zb[met]*flux;
    if(order==3){float sign=ru>=0.0f?1.0f:-1.0f;if(side)rw+=sign*coef*metric*zb3[met]*flux;else rw-=sign*coef*metric*zb3[met]*flux;}
  }
@@ -134,7 +142,7 @@ extern "C" __global__ void soil_cells(const int*land,const float*ter,const float
  const float*green,const float*snoalb0,const int*veg0,const int*soil0,int isice,
  const float*soilz,const float*skin0,const float*snow0,const float*ice0,const float*st0,const float*sm0,
  const float*depth,const float*t2,const float*rh2,const float*ps,
- int nc,int nb,int ns,int deep_corrected,int fractional,float tskthreshold,
+ int nc,int nb,int ns,int deep_corrected,int fractional,float tskthreshold,int whole_share,
  int m1,int m2,float w1,float w2,float span,
  float*skin,float*tmn,float*tslb,float*smois,float*sh2o,float*ice,float*seaice,float*snow,float*snowc,float*snowh,
  float*xland,float*alb,float*veg,float*snoalb,int*vegtype,int*soiltype,float*shdmin,float*shdmax,
@@ -160,10 +168,10 @@ extern "C" __global__ void soil_cells(const int*land,const float*ter,const float
    for(int k=0;k<ns;k++){have[k+1]=__fdiv_rn(mid[k],100.0f);ti[k+1]=st[k];mi[k+1]=sm[k];}
    have[ns+1]=3.0f;ti[ns+1]=deep;mi[ns+1]=deep_corrected?mi[ns]:mi[ns-1];
    for(int l=0;l<4;l++){bool assigned=false;
-     for(int k=0;k<ns+1;k++)if(target[l]>=have[k]&&target[l]<=have[k+1]){
+     for(int k=0;k<ns+1&&!assigned;k++)if(target[l]>=have[k]&&target[l]<=have[k+1]){
        float den=have[k+1]-have[k];
        tt[l]=(ti[k]*(have[k+1]-target[l])+ti[k+1]*(target[l]-have[k]))/den;
-       mm[l]=(mi[k]*(have[k+1]-target[l])+mi[k+1]*(target[l]-have[k]))/den;assigned=true;break;
+       mm[l]=(mi[k]*(have[k+1]-target[l])+mi[k+1]*(target[l]-have[k]))/den;assigned=true;
      }
      if(!assigned)atomicAdd(errors+2,1);
    }
@@ -178,6 +186,7 @@ extern "C" __global__ void soil_cells(const int*land,const float*ter,const float
  int iv=veg0[cell],is=soil0[cell];float threshold=fractional?0.02f:0.5f;
  if(!fractional)xi=xi>=0.5f?1.0f:0.0f;
  if(xi>=threshold||(land[cell]==0&&temp<tskthreshold)){
+   if(whole_share&&xi<threshold)xi=1.0f;  // ice for its skin alone: all of the cell (rw_mpas_init's lake_ice_share)
    if(land[cell]==0)deep=271.4f;iv=isice;is=16;sa=0.75f;vf=0.0f;xl=1.0f;
    for(int k=0;k<4;k++){float mid=3.0f/4.0f/2.0f+k*(3.0f/4.0f);tt[k]=__fdiv_rn((3.0f-mid)*temp+mid*deep,3.0f);mm[k]=1.0f;hh[k]=0.0f;}
    atomicAdd(counts+3,1);

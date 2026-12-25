@@ -806,6 +806,7 @@ fn cmd_score(a: &[String]) -> Res<()> {
     let nm = member_ids.len();
     // Station values per variable for every member once: rows (lead, station, obs, values in member order).
     let mut allrows: Vec<Vec<(usize, String, f64, Vec<f64>)>> = vec![];
+    let mut lacking: Vec<String> = vec![];
     for pv in &pvars {
         let mut rows: Vec<(usize, String, f64, Vec<f64>)> = vec![];
         let text = fs::read_to_string(&pv.path).map_err(|e| format!("{}: {e}", pv.path))?;
@@ -845,8 +846,15 @@ fn cmd_score(a: &[String]) -> Res<()> {
             }
         }
         rows.retain(|r| r.0 < nl && r.2.is_finite());
+        // A member with no value anywhere does not carry the variable. It is named, and it takes no part in the common
+        // sample: one group without gusts left every other group without a gust score.
+        let carries: Vec<bool> = (0..nm).map(|m| rows.iter().any(|r| r.3[m].is_finite())).collect();
+        if !rows.is_empty() && carries.contains(&false) {
+            let names: Vec<String> = (0..nm).filter(|&m| !carries[m]).map(|m| quoted(&member_ids[m])).collect();
+            lacking.push(format!("{}:[{}]", quoted(&pv.var), names.join(",")));
+        }
         if common {
-            rows.retain(|r| r.3.iter().all(|v| v.is_finite()));
+            rows.retain(|r| r.3.iter().zip(&carries).all(|(v, &c)| !c || v.is_finite()));
         }
         allrows.push(rows);
     }
@@ -1019,7 +1027,7 @@ fn cmd_score(a: &[String]) -> Res<()> {
         }
         out += "}}";
     }
-    out += "}}\n";
+    out += &format!("}},\"points_lacking\":{{{}}}}}\n", lacking.join(","));
     fs::write(&a[1], out).map_err(|e| e.to_string())
 }
 

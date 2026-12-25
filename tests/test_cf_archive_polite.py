@@ -238,7 +238,7 @@ def test_a_refused_file_asks_again_before_any_new_file_starts(tmp_path):
             cf.transfer_all(items, transfer, 2)
         order = [path for _, path, _ in server.requests]
     assert order[-2:] == ["/f2.nc", "/f2.nc"], order  # its second ask came next, and nothing after it
-    assert order.count("/f2.nc") == 2 and len(set(order)) <= 5, order
+    assert order.count("/f2.nc") == 2, order  # files asked before its first ask are the host's scheduling
 
 
 def test_a_refusal_is_held_before_its_turn_is_freed(tmp_path, monkeypatch):

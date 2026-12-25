@@ -24,7 +24,8 @@ def _fixture(tmp_path):
     cfg = RunConfig(nx=8, ny=8, nz=nz, dx=float(group["dx"]), dy=float(group["dx"]),
                     ztop=18000., dt=float(group["dt"]), run_seconds=600.,
                     moist=True, mp_physics=group["mp_physics"], cu_physics=14,
-                    cudt_minutes=0.)
+                    cudt_minutes=0., sas_closed_budget=False,
+                    cumulus_dry_mass_coupling=False)     # WRF's own rates, word for word
     state = DomainState(cfg)
     state.mub2d[...] = cp.float32(1.e5)
     state.c1h[...] = cp.float32(1.)

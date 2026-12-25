@@ -90,8 +90,9 @@ extern "C" __global__ void catchment_exchange_monitored(
 // Noah (sf_surface_physics=2) and RUC (3) publish accumulated runoff,
 // SFCRUNOFF and UDRUNOFF in mm since the start of the run, instead of Noah-MP's
 // per-step RUNSRF/RUNSUB. The depth of one LSM call is the difference from the
-// previous call. A smaller accumulator means it restarted from zero, so its
-// whole value is the depth of this call.
+// previous call. A smaller SFCRUNOFF means the totals restarted from zero, so
+// their whole value is the depth of this call. UDRUNOFF also falls where RUC's
+// soil draws water up from its deepest level; that cell gives the rivers none.
 extern "C" __global__ void parent_accumulator_step(
     const int cells, const float *surface_total, const float *subsurface_total,
     float *surface_previous, float *subsurface_previous,
@@ -101,7 +102,7 @@ extern "C" __global__ void parent_accumulator_step(
   const float s = surface_total[i], u = subsurface_total[i];
   const float ds = s - surface_previous[i], du = u - subsurface_previous[i];
   surface_step[i] = ds < 0.f ? s : ds;
-  subsurface_step[i] = du < 0.f ? u : du;
+  subsurface_step[i] = du >= 0.f ? du : (ds < 0.f && u > 0.f ? u : 0.f);
   surface_previous[i] = s;
   subsurface_previous[i] = u;
 }

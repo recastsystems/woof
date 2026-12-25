@@ -223,6 +223,7 @@ def _under_the_anchor_clock(exp):
     historical = replace(exp, domains=tuple(replace(
         domain, run=replace(domain.run, terrain_clock="measured",
                             solar_generation="wrf_461",
+                            top_lid=True,   # every start had a lid until 3.0.20
                             hydrometeor_handover_numbers=False,
                             nest_accumulation_archive=False))
         for domain in exp.domains))
@@ -237,6 +238,8 @@ def _under_the_anchor_clock(exp):
         for key in ("hydrometeor_handover_numbers", "nest_accumulation_archive"):
             assert current_domain["run"].pop(key, None) in (None, True), key
             assert key not in historical_domain["run"], key
+        # 3.0.20 opens the model top by default, as WRF's; the anchor was made under the lid.
+        assert current_domain["run"].pop("top_lid") is False and historical_domain["run"].pop("top_lid") is True
     assert current_payload == historical_payload
     assert experiment_fingerprint(exp, _stability_anchor_catalog()) != (
         experiment_fingerprint(historical, _stability_anchor_catalog()))

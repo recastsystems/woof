@@ -21,6 +21,11 @@ model (``noah`` for GFS), so the soil-moisture index remap
 model's hydraulics by relative wetness, while the source's own layer is
 kept as published.
 
+AIFS is the other case: it publishes ECMWF's top two layers (to 28 cm) and
+borrows the two below from ECMWF's own forecast of the same time.  Source and
+donor are then on one land model (``source_shares_soil_model``), so the stacked
+column is that model's whole ladder and every layer is converted together.
+
 Which donor cycle: the latest donor cycle at or before the valid time whose
 lead reaches it, then the cycle before it (a live start can come before the
 donor posts its newest cycle).  The receipt names the cycle and lead used.
@@ -33,6 +38,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import copy
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -52,8 +58,10 @@ DONOR_LAYERS_KEY = "deep_donor_layers"
 _DONOR_KEYS = {
     "about", "source_id", "soil_model", "licence", "layers", "transport",
     "land_selector", "cycle_hours", "max_lead_hours", "horizontal",
+    "source_shares_soil_model",
 }
-_TRANSPORT_KEYS = {"url", "index_suffix", "records", "valid_from"}
+_TRANSPORT_KEYS = {"url", "index_suffix", "records", "valid_from", "index_format", "mirrors"}
+_INDEX_FORMATS = {"noaa-idx", "ecmwf-json"}
 _HORIZONTAL_KINDS = {"land_bilinear_then_nearest"}
 
 
@@ -111,9 +119,14 @@ def validate_deep_donor(value: object, primary_bounds) -> dict:
     if not isinstance(transport, Mapping) or set(transport) - _TRANSPORT_KEYS \
             or {"url", "index_suffix", "records"} - set(transport):
         raise ValueError(f"deep_donor.transport takes {sorted(_TRANSPORT_KEYS)}")
-    url = _string(transport["url"], "deep_donor.transport.url")
-    if "{cycle" not in url or "{lead" not in url:
-        raise ValueError("deep_donor.transport.url must name {cycle:...} and {lead...}")
+    for url in (transport["url"], *transport.get("mirrors", ())):
+        _string(url, "deep_donor.transport.url")
+        if "{cycle" not in url or "{lead" not in url:
+            raise ValueError("deep_donor.transport.url must name {cycle:...} and {lead...}")
+    if transport.get("index_format", "noaa-idx") not in _INDEX_FORMATS:
+        raise ValueError(f"deep_donor.transport.index_format must be one of {sorted(_INDEX_FORMATS)}")
+    if not isinstance(donor.get("source_shares_soil_model", False), bool):
+        raise ValueError("deep_donor.source_shares_soil_model must be true or false")
     records = transport["records"]
     if not isinstance(records, list) or not records or any(
             not isinstance(row, list) or len(row) != 2 for row in records):
@@ -141,7 +154,8 @@ def effective_soil_layer_contract(contract: Mapping[str, object]) -> dict:
 
     The result declares no ``deep_donor`` (its layers are in
     ``source_layers``) and carries :data:`DONOR_LAYERS_KEY` naming where the
-    donor's layers begin and whose soil model they are on.
+    donor's layers begin and whose soil model they are on.  A source on the
+    donor's own soil model needs no such mark: the column is one ladder.
     """
 
     if not has_deep_donor(contract):
@@ -152,10 +166,11 @@ def effective_soil_layer_contract(contract: Mapping[str, object]) -> dict:
     effective["source_layers"] = primary + [
         {"top": layer["top"], "bottom": layer["bottom"],
          "selectors": layer["selectors"]} for layer in donor["layers"]]
-    effective[DONOR_LAYERS_KEY] = {
-        "first_index": len(primary), "source_id": donor["source_id"],
-        "soil_model": donor["soil_model"],
-    }
+    if not donor.get("source_shares_soil_model"):
+        effective[DONOR_LAYERS_KEY] = {
+            "first_index": len(primary), "source_id": donor["source_id"],
+            "soil_model": donor["soil_model"],
+        }
     return effective
 
 
@@ -219,8 +234,41 @@ def donor_candidates(donor: Mapping[str, object], valid_time: datetime,
     return out
 
 
+def _ecmwf_index(payload: bytes, size: int):
+    """ECMWF's open-data ``.index`` (one JSON object a record, in any order)
+    as the rows the byte-range code takes: ``(param, levelist or levtype)``."""
+
+    from tools import download_hrrr_native_subset as transport
+
+    entries = sorted((json.loads(line) for line in payload.decode("utf-8").splitlines() if line.strip()),
+                     key=lambda entry: int(entry["_offset"]))
+    if not entries or int(entries[-1]["_offset"]) + int(entries[-1]["_length"]) > size:
+        raise ValueError("ECMWF index is empty or exceeds its source object")
+    return tuple(transport.IndexRow(
+        number, int(entry["_offset"]), str(entry["param"]),
+        str(entry.get("levelist") or entry["levtype"]), json.dumps(entry, sort_keys=True))
+        for number, entry in enumerate(entries, 1))
+
+
 def _fetch(donor, cycle: datetime, lead: int, root: Path, *,
            filename: str = "deep-soil.grib2") -> tuple[Path, dict]:
+    """The donor's declared records from its first archive that answers."""
+
+    urls = [donor["transport"]["url"], *donor["transport"].get("mirrors", ())]
+    errors = []
+    for url in urls:
+        try:
+            return _fetch_from(donor, str(url).format(cycle=cycle, lead=lead), cycle, lead, root,
+                               filename=filename)
+        except Exception as error:
+            if len(urls) == 1:
+                raise
+            errors.append(f"{type(error).__name__}: {error}")
+    raise RuntimeError("; ".join(errors))
+
+
+def _fetch_from(donor, url: str, cycle: datetime, lead: int, root: Path, *,
+                filename: str) -> tuple[Path, dict]:
     """The donor's declared records at one cycle and lead, by index byte ranges.
 
     ``filename`` keeps two donors' record sets apart in one cache (the
@@ -228,7 +276,6 @@ def _fetch(donor, cycle: datetime, lead: int, root: Path, *,
 
     from tools import download_hrrr_native_subset as transport
 
-    url = str(donor["transport"]["url"]).format(cycle=cycle, lead=lead)
     folder = root / str(donor["source_id"]) / f"{cycle:%Y%m%d%H}" / f"f{lead:03d}"
     destination = folder / filename
     if destination.is_file():
@@ -242,8 +289,12 @@ def _fetch(donor, cycle: datetime, lead: int, root: Path, *,
     folder.mkdir(parents=True, exist_ok=True)
     headers = transport._head(url)
     size = int(headers["content-length"])
-    index_payload, _ = transport._request_bytes(url + str(donor["transport"]["index_suffix"]))
-    rows = transport._parse_index(index_payload, size)
+    suffix = str(donor["transport"]["index_suffix"])
+    # ECMWF names the index in place of the file's own .grib2; NOAA adds to it.
+    ecmwf = donor["transport"].get("index_format") == "ecmwf-json"
+    index_payload, _ = transport._request_bytes((url.removesuffix(".grib2") if ecmwf else url) + suffix)
+    parse = _ecmwf_index if ecmwf else transport._parse_index
+    rows = parse(index_payload, size)
     wanted = {(str(variable), str(level)) for variable, level in donor["transport"]["records"]}
     selected = tuple(i for i, row in enumerate(rows) if (row.variable, row.level) in wanted)
     found = {(rows[i].variable, rows[i].level) for i in selected}
@@ -290,8 +341,12 @@ def _decode(donor, path: Path):
     try:
         fields = {field.key: field for field in stack_grib2(path, rows, scratch / "stack")}
         out = {}
-        tops = [float(layer["top"]) for layer in donor["layers"]]
         for key in ("soil_temperature", "volumetric_soil_moisture"):
+            # A layer is addressed by its top in metres, or by its number on
+            # the ordinal soil surface (GRIB2 type 151, ECMWF).
+            tops = [float(layer["selectors"][key]["level_value"]
+                          if int(layer["selectors"][key]["level_type"]) == 151 else layer["top"])
+                    for layer in donor["layers"]]
             field = fields[key]
             if field.projection is not None:
                 raise ValueError("deep soil donor: only a regular latitude/longitude donor grid is declared")
@@ -301,7 +356,7 @@ def _decode(donor, path: Path):
             for top in tops:
                 hit = np.flatnonzero(np.abs(levels - top) < 1e-6)
                 if hit.size != 1:
-                    raise ValueError(f"deep soil donor: {key} has no single layer from {top} m "
+                    raise ValueError(f"deep soil donor: {key} has no single layer at {top:g} "
                                      f"(levels {levels.tolist()})")
                 picked.append(array[hit[0]])
             out[key] = np.stack(picked)
@@ -332,6 +387,10 @@ def sample_deep_soil(contract: Mapping[str, object], *, latitude, longitude,
 
     donor = contract[DEEP_DONOR_KEY]
     root = _cache_root(cache_dir)
+    if primary_cycle is None:
+        # A start some hours into a live forecast is valid in the future; no
+        # donor cycle later than now can hold it.
+        primary_cycle = datetime.now(timezone.utc)
     errors = []
     for cycle, lead in donor_candidates(donor, valid_time, primary_cycle):
         try:

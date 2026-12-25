@@ -48,7 +48,7 @@
         "aerosol-aware Thompson (WRF mp=28 port) instead of TEMPO v3.0.3 with hail and ML droplet number",
         "MYNN-EDMF at the engine's wrf_461 identity instead of MYNN-EDMF c942418; scalar and aerosol mixing off (RRFS v2 mixes aerosols)",
         "GSL orographic drag only (WRF module_bl_gwdo_gsl port, gwd_opt=3); UGWP's non-stationary part is not run",
-        "drag scale-awareness uses one nominal dx per mesh; native MPAS uses len_disp/meshDensity**0.25 per cell",
+        "drag scale-awareness uses each cell's own spacing, len_disp/meshDensity**0.25, as native MPAS",
         "drag kpblmax from a standard-atmosphere coordinate of the nominal column",
         "RUC at the engine's wrf_45 soil properties and wrf_461 snow, monthly LAI and albedo off",
         "legacy RRTMG; MYNN's subgrid cloud reaches it through the engine's icloud_bl=1 (part of its MYNN option identity), which is MPAS's cld_fraction_mynn and is recorded so (this row recorded cld_fraction until 2026-10-06, a label the run did not execute)",

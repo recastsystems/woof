@@ -11,6 +11,7 @@ This module compiles its own source and options, leaving the legacy backend
 untouched. Source comparison is recorded in the lane source-diff receipt.
 """
 from __future__ import annotations
+from contextlib import nullcontext
 from woof.hex import physics_training_smooth as _smooth
 from woof.hex.device_memory_release import shared_card_memory
 
@@ -20,8 +21,12 @@ def _ranks_on_card(cp):
     from woof.hex.device_share import ranks_on_device
     return ranks_on_device(cp=cp)
 from woof.hex import numerics as _hex_numerics
+from woof.hex import physics_block
+from woof.hex.mpasphys.binary32_source import TRIG32, binary32, form
 
 import numpy as np
+
+from . import almanac_sun, gases_for_date, ice_size_v842
 from woof.core.rrtmg_sw import CudaSW, _pack_cuda_tables
 
 # MPAS module_ra_rrtmg_sw.F:10026-10664 argument roster.
@@ -70,6 +75,34 @@ def load_shortwave_resources(packet, device, *, engine_class=None):
     return engine
 
 
+#: Correct mode's findings of this slot (driver_v842.CORRECTIONS_V842).
+CORRECTIONS = ("RP9", "RP13", "RP14", "RP15", "RP17", "RP18")
+
+
+def ozone_above(o3input, corrections=(), finding="RP18"):
+    """``o3input`` for the prep kernel: 3 is the climatology (2) with its mean from the model top to space in the added layer."""
+    return 3 if o3input == 2 and finding in (corrections or ()) else o3input
+
+
+def solar_clock(gmt, julian, corrections=(), year=None):
+    """The start hour the hour angle is counted from: MPAS's own ``gmt``, plus the equation of time in correct mode.
+
+    ``mpas_sw_prep`` uses ``gmt`` for the hour angle only (module_ra_rrtmg_sw.F:10197-10550), and WRF adds the equation of
+    time to the same sum (module_radiation_driver.F calc_coszen), so handing the kernel the shifted hour is WRF's
+    formula with MPAS's kernel text unchanged.  Constants: WRF 4.8 calc_coszen, as WOOF-ArWen (woof.core.solar wrf_480)
+    and NOAA's RRFS MPAS (module_ra_rrtmg_sw.F at 44c0849) have them.  Minutes of true solar time ahead of the clock.
+    With RP14 the minutes are the almanac's (almanac_sun), which needs the ``year`` of ``julian``.
+    """
+    if "RP9" not in corrections:
+        return gmt
+    if "RP14" in corrections and year is not None:
+        return np.float32(float(gmt) + almanac_sun.sun(julian, year)[1] / 60.0)
+    da = 2.0 * np.pi * (float(julian) - 0.5) / 365.0
+    minutes = 229.18 * (0.000075 + 0.001868 * np.cos(da) - 0.032077 * np.sin(da)
+                        - 0.014615 * np.cos(2.0 * da) - 0.040849 * np.sin(2.0 * da))
+    return np.float32(float(gmt) + minutes / 60.0)
+
+
 # MPAS mpas_atmphys_driver_radiation_sw.F:355-624,874-948.
 def bind_native_pools(provider, call):
     """Bind f4's real native prepared buffers to the SW driver argument list."""
@@ -91,14 +124,21 @@ def bind_native_pools(provider, call):
     scalars, constants = provider["scalar_state"], provider["constants"]
     # MPAS mpas_atmphys_manager.F:28-30, exported through native table ABI.
     calendar = {name: provider.native.get_table("mpas_atmphys_manager." + name)[0][()]
-                for name in ("curr_julday", "gmt", "julday")}
+                for name in ("curr_julday", "gmt", "julday", "year")}
+    corrections = getattr(call, "corrections", ())
     controls = engine.driver_controls(call.options, xtime_s=call.time_seconds,
         dt_radtsw=scalars["dt_radtsw"],
         curr_julday=calendar["curr_julday"],
         degrad=constants["degrad"], dpd=constants["dpd"])
-    controls.update(gmt=calendar["gmt"], julday=calendar["julday"],
+    if "RP14" in corrections:
+        declination, _, sunlight = almanac_sun.sun(calendar["curr_julday"], calendar["year"])
+        controls.update(declin=np.float32(declination), solcon=np.float32(sunlight))
+    controls.update(gmt=solar_clock(calendar["gmt"], calendar["curr_julday"], corrections, calendar["year"]),
+                    julday=calendar["julday"],
                     # MPAS mpas_atmphys_vars.F:806-807 fixes this parameter.
-                    icloud=1)
+                    icloud=1, co2=gases_for_date.co2(calendar["year"], corrections),
+                    cloud_sizes=ice_size_v842.active(call, ice_size_v842.FINDING),
+                    o3input=ozone_above(controls["o3input"], corrections))
     controls.update({name: scalars[name] for name in ("has_reqc", "has_reqi", "has_reqs")})
     sounding["controls"] = controls
     if call.options["config_microp_scheme"] == "mp_thompson_aerosols":
@@ -153,13 +193,133 @@ def shortwave_slot(call):
     return out
 
 
+#: Software copies of glibc's functions and the CUDA binary32 function each becomes in a default run.
+_FAST_MATHS = {"gfk_log": "logf", "gfk_exp": "expf", "gfk_pow": "powf",
+               "glibc_sinf": "sin32", "glibc_cosf": "cos32", "sinf": "sin32", "cosf": "cos32", "glibc_asinf": "asinf"}
+_FAST_WORDS = """#define AD(a, b) ((a) + (b))
+#define SU(a, b) ((a) - (b))
+#define MU(a, b) ((a) * (b))
+#define DV(a, b) ((a) / (b))
+#define FADD(a, b) ((a) + (b))
+#define FSUB(a, b) ((a) - (b))
+#define FMUL(a, b) ((a) * (b))
+#define FDIV(a, b) ((a) / (b))
+"""
+
+
+def _cut(text, first, last, new, what):
+    """``text`` with everything from ``first`` up to ``last`` (kept) replaced by ``new``; each must occur once."""
+    if text.count(first) != 1 or text.count(last) != 1 or text.index(last) < text.index(first):
+        raise ValueError(f"shortwave {what}: the source's anchors moved")
+    return text[:text.index(first)] + new + text[text.index(last):]
+
+
+#: The two-stream layer's direct-beam reflectance and transmittance in a default run, from ``zrp`` to ``ptra``.
+#: MPAS's text divides by 1 - (k mu0)^2, and where the sun's cosine meets a layer's 1/k the two table exponentials'
+#: errors come out multiplied by its inverse: a diffuse transmittance of -0.009 for 0.120 at k mu0 = 1 - 1e-4, in
+#: binary64 as well. The factor is divided out on paper instead, so no layer is special.
+_FAST_DIRECT = """        // Meador and Weaver's (1980) direct beam with the factor (1 - k mu0) divided out by hand: both numerators
+        // hold it once. As written in the ordinary text it is divided out in the arithmetic, and near k mu0 = 1 what
+        // is left is the difference of the two exponentials' own errors over next to nothing.
+        real zrkg = zrk + zgamma1;
+        real zrk2 = 2.0f * zrk;
+        real zbeta = DV(SU(zgamma1, zrk), zrkg);
+        real zr = zrk * prmuz;
+        real zq = 1.0f - zr;
+        real ze1 = fminf(zrk * zto1, 500.0f);
+        real ze2 = fminf(DV(zto1, prmuz), 500.0f);
+        real zem1 = expf(-ze1);
+        real zem0 = expf(-ze2);
+        // (exp(-k tau) - exp(-tau / mu0)) / (1 - k mu0), smooth through 1: the series of (1 - exp(-x)) / x where the
+        // two exponentials are close.
+        real zx = ze2 * zq;
+        real zd = (fabsf(zx) < 0.25f)
+            ? zem1 * ze2 * (1.0f - zx * (1.0f / 2.0f - zx * (1.0f / 6.0f - zx * (1.0f / 24.0f
+                  - zx * (1.0f / 120.0f - zx * (1.0f / 720.0f))))))
+            : DV(zem1 - zem0, zq);
+        real zsq = zem1 * zem1;
+        real zkg3 = zrk * zgamma3;
+        real zkg4 = zrk * zgamma4;
+        real zden = (1.0f + zr) * (zrkg + (zrk - zgamma1) * zsq);
+        real zdir = rsw_etbl(exp_tbl, ze2);    // the direct beam's own word
+        if (zden > eps) {
+            real zi = DV(zw, zden);
+            pref = zi * ((za2 + zkg3) * (1.0f - zsq) + 2.0f * (zkg3 - za2 * zr) * zem1 * zd);
+            ptra = zdir - zi * ((za1 - zkg4) * (zem1 - zem0 * zsq) - (1.0f + zr) * (za1 + zkg4) * zd);
+        } else {
+            pref = eps;
+            ptra = zdir;
+        }
+
+"""
+
+
+def module_source(defines, kernels, numerics=None):
+    """The exact shortwave module text, composed with no card. ``defines``: the table preamble; ``kernels``: the
+    engine's kernel folder.
+
+    Strict numerics: glibc's log/exp/pow/sin/cos/asin (binary64 inside) and arithmetic that never contracts. A default
+    run: CUDA's binary32 functions and plain binary32 operators, and the engine's one-kernel solver beside the ordinary
+    pair, and the two-stream layer's direct beam with its resonance divided out (``_FAST_DIRECT``); the exponential
+    table of the direct beam itself and every other statement are unchanged."""
+    if form(numerics) != "fast":
+        return (defines + (kernels / "glibc_flt32.cuh").read_text()
+                + (kernels / "glibc_trig_flt32.cuh").read_text() + CUDA_SOURCE)
+    text = _cut(CUDA_SOURCE, "__device__ float rsw_d2f_rn(double y);\n",
+                "// MPAS module_ra_rrtmg_sw.F:2541-2821, invalid two-stream arithmetic.", "", "binary64 rounding helpers")
+    text = _cut(text, "// Explicit binary32 rounding and gradual underflow for GNU identity.\n",
+                "#define EQ0(x)", _FAST_WORDS, "arithmetic words")
+    text = _cut(text, "        real zrp = MU(zrk, prmuz);\n", "        real zemm = MU(zem1, zem1);\n", _FAST_DIRECT,
+                "two-stream direct beam")
+    # The engine's one-kernel solver (kernels/rrtmg_fast_sw.cu: both sweeps and the band sums, one block per column, its
+    # profiles in shared memory) reads the words and the two-stream layer defined above it.
+    return (defines + TRIG32 + binary32(text, words=_FAST_MATHS)
+            + "\n" + (kernels / "rrtmg_fast_sw.cu").read_text(encoding="utf-8"))
+
+
+def refuse_aerosol_type(types):
+    """Refuse by name a column whose aerosol type is not 1 (rural), 2 (urban) or 3 (maritime).
+
+    The native driver assigns the type at xland 1 and 2 and nowhere else (mpas_atmphys_driver_radiation_sw.F:541-545).
+    THE BREAKAGE THIS PREVENTS: at any other xland the type was whatever the memory held, and the optics tables were
+    read at that row, outside their memory: the run died without a name, or went on with a wrong aerosol."""
+    from .deferred_checks_v842 import defer
+    defer(((types < 1) | (types > 3)).astype(np.int32),
+          "short-wave aerosol: a column has no aerosol type. xland must be 1 (land or sea ice) or 2 (open water) in "
+          "every column of the start file", error=ValueError)
+
+
 def register_hex_cuda(registry):
     """Register only the MPAS namelist shortwave slot on the f4 registry."""
-    registry.register("radiation_sw", "rrtmg_sw", "hex-cuda", shortwave_slot)
+    registry.register("radiation_sw", "rrtmg_sw", "hex-cuda", shortwave_slot, corrections=CORRECTIONS)
+
+
+def _pair_bytes(columns, nl):
+    """Bytes of the arrays only the ordinary solver pair takes: 16 work profiles and six flux slabs per g-point."""
+    return 4 * int(columns) * 112 * (22 * (int(nl) + 1) + 1)
+
+
+def _one_kernel_runs(engine, nl):
+    """Whether a batch of ``nl`` layers runs the one-kernel solver, which needs none of the ordinary pair's work arrays."""
+    if not getattr(engine, "_one_kernel", False):
+        return False
+    from woof.core import rrtmg_fast
+    return rrtmg_fast.enabled() and rrtmg_fast.sw_fused_fits(nl)
+
+
+def _solver_bytes(columns, nl, one_kernel):
+    from woof.core.rrtmg_sw import sw_batched_scratch_bytes
+    held = sw_batched_scratch_bytes(int(columns), int(nl))
+    return held - (_pair_bytes(columns, nl) if one_kernel else 0)
 
 
 class MPASShortwave(CudaSW):
     """Isolated MPAS wrapper around the source-identical RRTMG compute chain."""
+
+    #: The batch's McICA slab comes from the block the column schemes share (woof.hex.physics_block).
+    _borrowed = False
+    #: The module carries the engine's one-kernel solver (a default run's text).
+    _one_kernel = False
 
     # MPAS mpas_atmphys_rrtmg_swinit.F:70-1194, complete binary-table input.
     @classmethod
@@ -210,10 +370,7 @@ class MPASShortwave(CudaSW):
             plans = None
         else:
             packed, defines, plans = self._raw_table_layout(raw_coefficients)
-        kernels = Path(legacy.__file__).parent / "kernels"
-        shared_math = (kernels / "glibc_flt32.cuh").read_text()
-        shared_trig = (kernels / "glibc_trig_flt32.cuh").read_text()
-        code = defines + shared_math + shared_trig + CUDA_SOURCE
+        code = module_source(defines, Path(legacy.__file__).parent / "kernels")
         self._shape_source = code
         self._shape_options = _hex_numerics.options(COMPILE_OPTIONS)
         self._shape_modules = {}
@@ -224,6 +381,9 @@ class MPASShortwave(CudaSW):
         from woof.certify.kernel_manifest import record_module
         record_module("woof.hex.mpasphys.rrtmg_sw_v842:rrtmg_sw", source=code,
                       options=self._shape_options, module=self.module)
+        self._one_kernel = form() == "fast"
+        if self._one_kernel:
+            self._ask_shared_memory()
         self.tab_gpu = cp.asarray(packed)
         self._host_tab = None
         if plans is not None:
@@ -236,6 +396,20 @@ class MPASShortwave(CudaSW):
         self.max_nlay = None
         self._scratch_by_stream = {}
         self._chunk_by_nlayers = {}
+
+    def _ask_shared_memory(self):
+        """Two (layers + 1, 112) profiles pass the 48 KiB a launch gets without asking from 54 layers on: ask for what this
+        card grants a block (woof.core.rrtmg_fast.sw_fused_limit); deeper columns keep the ordinary solver pair."""
+        from cupy_backends.cuda.api import driver
+        from woof.core import rrtmg_fast
+        limit = rrtmg_fast.sw_fused_limit()
+        if limit > rrtmg_fast.SW_DEFAULT_DYNAMIC_SMEM:
+            driver.funcSetAttribute(self.module.get_function("rsw_spcvmc_fused_b").ptr,
+                                    driver.CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, limit)
+
+    def _fused_sw_ok(self):
+        """The engine asks this before it launches the one-kernel solver: a default run's module carries it."""
+        return self._one_kernel
 
     def _k(self, name, shape=()):
         # This constructor owns native MPAS source and numeric options. The
@@ -393,6 +567,7 @@ class MPASShortwave(CudaSW):
                   (("p", p), ("t", t), ("qv", qv), ("dz", dz))]
         ht = self._array("ht", ht, (nc,))
         aer_type = self._array("aer_type", aer_type, (nc,), cp.int32)
+        refuse_aerosol_type(aer_type)
         if aod_opt not in (1, 2) or any(o not in (1, 2, 3) for o in (angexp_opt, ssa_opt, asy_opt)):
             raise ValueError("native aerosol option range: aod 1..2, exponent/ssa/asy 1..3")
         supplied = (angexp2d is not None, aerssa2d is not None, aerasy2d is not None)
@@ -479,7 +654,7 @@ class MPASShortwave(CudaSW):
         xland = self._array("xland", xland, (nc,))
         aod3 = cp.empty((nc, nz), dtype=cp.float32)
         aod2 = cp.empty(nc, dtype=cp.float32)
-        types = cp.empty(nc, dtype=cp.int32)
+        types = cp.zeros(nc, dtype=cp.int32)  # the driver assigns a type at xland 1 and 2 only: 0 is "none assigned"
         self._launch("mpas_sw_gt_aod", nc,
                      (np.int32(nc), np.int32(nz), *inputs, xland, aod3, aod2, types))
         out = self.aerosol_optics(p, t, qv, dz, ht, types, aod5502d=aod2, aod5503d=aod3)
@@ -557,6 +732,8 @@ class MPASShortwave(CudaSW):
         wrapper_column = 4 * (8 * nl * 112 + 15 * nl + 2 * (nl + 1)
                               + (3 * 14 * nl if aerosol else 0) + 16 * (nl + 1))
         solver_bytes = sw_batched_vram_bytes(quantum, nl, mcica_layout="column")
+        if _one_kernel_runs(self, nl):
+            solver_bytes -= _pair_bytes(quantum, nl)
         per_column = wrapper_column + (solver_bytes + quantum - 1) // quantum
         ranks = _ranks_on_card(cp)
         cap = max(quantum, cap // ranks // quantum * quantum)
@@ -584,7 +761,8 @@ class MPASShortwave(CudaSW):
         early return over cleared arrays. ``held`` (mcica_seed_rule.Held, this batch's keys) rewrites
         the seed words by the ``cell`` rule of config_radt_mcica_seed; None is MPAS's pressure rule."""
         cp = self.cp
-        m = cp.empty((8, n, nl, 112), dtype=cp.float32)
+        m = (self._scratch.take("hex_mcica", (8, n, nl, 112), np.float32) if self._borrowed
+             else cp.empty((8, n, nl, 112), dtype=cp.float32))
         m[4].fill(0)
         m[5].fill(1)
         m[6:].fill(0)
@@ -617,7 +795,8 @@ class MPASShortwave(CudaSW):
     def rrtmg_swrad(self, fields, surface, p8w, t8w, *, xtime, gmt, julday, radt,
                     degrad, declin, solcon, icloud, cldovrlp, idcor, o3input,
                     pin, o3clim, has_reqc=0, has_reqi=0, has_reqs=0,
-                    aer_opt=0, aerosol=None, column_chunk=None, consume_fields=False, mcica_seed=None):
+                    aer_opt=0, aerosol=None, column_chunk=None, consume_fields=False, mcica_seed=None, co2=None,
+                    cloud_sizes=None):
         cp = self.cp
         nc, nz = fields["p3d"].shape
         nl = nz + 1
@@ -634,6 +813,8 @@ class MPASShortwave(CudaSW):
         nozn = int(pin.size)
         pin = self._array("pin", pin, (nozn,))
         o3clim = self._array("o3clim", o3clim, (nc, nozn))
+        if o3input == 3 and nozn < 2:
+            o3input = 2
         if o3input == 2 and nozn < 2:
             # MPAS module_ra_rrtmg_vinterp.F:148-170: one-level strict
             # endpoints return normally; equality/empty tables read outside
@@ -648,10 +829,13 @@ class MPASShortwave(CudaSW):
         interfaces = cp.empty((2, nc, nl + 1), dtype=cp.float32)
         height = cp.empty((nc, nl), dtype=cp.float32)
         cosine = cp.empty(nc, dtype=cp.float32)
+        ice_size_v842.convert(cloud_sizes, f, fields_first=True)
         self._launch("mpas_sw_prep", nc,
                      tuple(np.int32(v) for v in (nc, nz, icloud, o3input, has_reqc, has_reqi, has_reqs, nozn))
                      + tuple(np.float32(v) for v in (xtime, gmt, radt, degrad, declin))
                      + (f, s, p8w, t8w, pin, o3clim, layers, interfaces, height, cosine))
+        if co2 is not None:
+            layers[4].fill(np.float32(co2))  # correct mode: the year's carbon dioxide for the kernel's 379 ppm
         # After the prep kernel only pi3d (f[3]) is read again, by mpas_sw_outputs. Keep that one
         # (nc, nz) plane and drop the twelve-field stack before the sunlit batches allocate their
         # workspace (global16 hex-fit16 2026-11-06: 412 MiB at x1.163842, held at the run's live peak).
@@ -698,7 +882,11 @@ class MPASShortwave(CudaSW):
 
                 engine = copy(self)
                 engine.tab_gpu = self._host_tab.upload()
-            with _deferred_guards():
+            slab = min(width, nd) * nl * 112 * 4
+            need = 8 * slab + _solver_bytes(min(width, nd), nl, _one_kernel_runs(self, nl))
+            lent = nullcontext() if _smooth.current() is not None else physics_block.radiation(cp, need)
+            with _deferred_guards(), lent as block:
+                engine._borrowed = block is not None
                 engine._sunlit_batches(day, nd, width, layers, interfaces, height, s, sources, nz, nl,
                                        cldovrlp, idcor, julday, cloudflag, iceflag, solcon,
                                        cosine, column_chunk, profiles, direct, heat, mcica_seed)
@@ -3236,9 +3424,22 @@ __device__ float mpas_ozone(int k,const float* lev) {
 __device__ float mpas_ozone_interp(float p,int nozn,const float* pin,const float* o3,int& upper) {
  if(p<pin[0]) return FDIV(FMUL(o3[0],p),pin[0]);
  if(p>pin[nozn-1])return o3[nozn-1];
- for(int j=upper;j<nozn-1;j++)if(pin[j]<p&&p<=pin[j+1]){upper=j;break;}
+ int at=-1;for(int j=upper;j<nozn-1&&at<0;j++)if(pin[j]<p&&p<=pin[j+1])at=j;if(at>=0)upper=at; // one way out (one_way_out)
  float dpu=FSUB(p,pin[upper]),dpl=FSUB(pin[upper+1],p);
  return FDIV(FADD(FMUL(o3[upper],dpl),FMUL(o3[upper+1],dpu)),FADD(dpl,dpu));
+}
+// Correct mode (RP18, SW5): the climatology's mean from p to space, by the same straight lines the interpolation draws; above its
+// first level the ozone falls to zero with the pressure, as there.
+__device__ float mpas_ozone_mean_above(float p,int nozn,const float* pin,const float* o3) {
+ float low=fminf(p,pin[0]);
+ float sum=FMUL(FMUL(.5f,low),FDIV(FMUL(o3[0],low),pin[0]));
+ for(int j=0;j<nozn-1&&pin[j]<p;j++){
+  float to=fminf(p,pin[j+1]),dp=FSUB(to,pin[j]);
+  float end=FADD(o3[j],FMUL(FSUB(o3[j+1],o3[j]),FDIV(dp,FSUB(pin[j+1],pin[j]))));
+  sum=FADD(sum,FMUL(FMUL(.5f,dp),FADD(o3[j],end)));
+ }
+ if(p>pin[nozn-1])sum=FADD(sum,FMUL(FSUB(p,pin[nozn-1]),o3[nozn-1]));
+ return FDIV(sum,p);
 }
 // MPAS module_ra_rrtmg_sw.F:10197-10550, radiation sounding preparation.
 extern "C" __global__ void mpas_sw_prep(
@@ -3299,7 +3500,7 @@ extern "C" __global__ void mpas_sw_prep(
   L(12,k)=rei;L(13,k)=rel;L(14,k)=res;
  }
  int upper=0;
- for(int k=nl-1;k>=0;k--)L(3,k)=o3input==2?mpas_ozone_interp(L(0,k),nozn,pin,nozn<2?oz+c*3+1:oz+c*nozn,upper):mpas_ozone(k,interfaces+c*nl1);
+ for(int k=nl-1;k>=0;k--)L(3,k)=o3input==3&&k==nl-1?mpas_ozone_mean_above(IL(0,nz),nozn,pin,oz+c*nozn):o3input>=2?mpas_ozone_interp(L(0,k),nozn,pin,nozn<2?oz+c*3+1:oz+c*nozn,upper):mpas_ozone(k,interfaces+c*nl1);
  #undef FI
  #undef SF
  #undef L
@@ -3522,11 +3723,13 @@ __device__ float mpas_sw_rh(float p,float t,float qv) {
 }
 // MPAS module_ra_rrtmg_sw_aerosols.F:453-607,609-722,724-837.
 __device__ float mpas_sw_spectral(const float table[3][8][14],int type,int band,float rh,float aod,bool multiply) {
+ // A type outside 1..3 is refused by name (refuse_aerosol_type); until that word is read the lookup stays in its table.
+ int row=min(max(type,1),3)-1;
  int ii=0;while(ii<8&&rh>MPAS_RHS[ii])ii++;
  int imin=max(0,ii-3),imax=min(7,ii+2);float total=0.f;
  for(int jj=imin;jj<=imax;jj++){
   float lj=1.f;for(int k=imin;k<=imax;k++)if(k!=jj)lj=FDIV(FMUL(lj,FSUB(rh,MPAS_RHS[k])),FSUB(MPAS_RHS[jj],MPAS_RHS[k]));
-  float term=FMUL(lj,table[type-1][jj][band]);if(multiply)term=FMUL(term,aod);total=FADD(total,term);
+  float term=FMUL(lj,table[row][jj][band]);if(multiply)term=FMUL(term,aod);total=FADD(total,term);
  }
  return total;
 }

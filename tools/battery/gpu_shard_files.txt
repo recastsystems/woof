@@ -101,6 +101,8 @@
 # subprocess route, pin and WOOF_NETWORK_TESTS=1 skip as the recipe door
 # above, and not listed here for the same reason:
 #   tests/test_ensemble_go_door_gpu.py
+# The same door without the network runs on this leg, below:
+#   tests/test_ensemble_front_door_gpu.py
 
 # SHARD 1w0: ensemble run control on the card (2.8.5, lane
 # fix/285-ens-runcontrol).  ORDER MATTERS: these two are the first ensemble
@@ -127,8 +129,17 @@
 #   member's entry must equal the second member's entry, to the byte.
 # Both read WOOF_TEST_WRF_REAL_DIRECTORY (SHARD 1w names a development machine's copy)
 # and skip without it, so the leg must export it.
+tests/test_diffusive_damping_layer.py
 tests/test_ensemble_native_decline_gpu.py
 tests/test_ensemble_member_release_gpu.py
+# `woof go CONFIG --members N` without the network: the 400 kB GFS window it
+# downloads is kept in tests/data/ensemble_door_gfs and every address is
+# closed.  One
+# member, two members with stochastic physics, and Ctrl-C, each in its own
+# `python -m woof` process (3.0.20, wave 2 item 161).
+tests/test_ensemble_front_door_gpu.py
+# The severe-storm and pressure fields of a member, made on the card (3.0.20).
+tests/test_ensemble_severe.py
 
 # SHARD 1w1: members with their own sources in one native pack (2.8.5, lane
 # 283-ensemble-batch).  A time-lagged or multi-model member used to fall back
@@ -167,6 +178,7 @@ tests/test_ensemble_batch_operators_gpu.py
 tests/test_ensemble_batch_fluxes_gpu.py
 tests/test_ensemble_batch_glue_gpu.py
 tests/test_ensemble_batch_diagnostics_gpu.py
+tests/test_headline_dewpoint_mixing_ratio.py
 tests/test_ensemble_batch_acoustic_gpu.py
 tests/test_ensemble_batch_bigstep_gpu.py
 tests/test_ensemble_batch_boundaries_gpu.py
@@ -292,6 +304,9 @@ tests/test_ad_regional_wrfinput_gpu.py
 tests/test_ad_regional_msf_gpu.py
 # 3.0.8: the PyTorch front (skips where PyTorch is not installed).
 tests/test_ad_torch_gpu.py
+# WeatherNext 2 frames to and from an ArWen domain (woof.ad.torch.weathernext): dot and Taylor tests on CPU
+# tensors; needs PyTorch (skips without it), so it runs on this leg, where the [torch] extra is installed.
+tests/test_ad_torch_weathernext.py
 # 3.0.8: SA-TKE-EDMF restarted between two boundary-layer calls continues word for word.
 tests/test_satmedmf_positive_bldt_gpu.py
 # 3.0.8: the Thompson ice-entry blend (default reproduces the captured outputs; the opt-in is continuous).
@@ -637,6 +652,7 @@ tests/test_dycore_fast_kernels_gpu.py
 # seed against the ordinary launches. Prevents a fused kernel that solves another
 # equation (a map factor divided, a ring arm added, a species dropped) passing as rounding.
 tests/test_dycore_fast_slow_gpu.py
+tests/test_geopotential_edge_symmetry_gpu.py
 tests/test_radiation_guard_any_set.py
 # Two ranks on the located per-step refresh must match the one-card run over
 # an adaptive dt change, and stop walking the inventory after its checks.
@@ -1053,6 +1069,8 @@ tests/test_urban_prepared_fraction.py
 tests/test_urban_bep_wrf471_parity.py
 tests/test_urban_bep_couple_wrf471_parity.py
 tests/test_urban_bem_wrf471_parity.py
+# The heat of buildings and fires on high ground (woof/core/heat_sources.py).
+tests/test_heat_sources_gpu.py
 # BEP_BEM against byte-unmodified WRF v4.6.1 over 26 weather regimes x every
 # urban class plus edge columns (574 urban columns), including the call in
 # which WRF itself stops.
@@ -1091,6 +1109,7 @@ tests/test_gsfcsw_gpu.py
 tests/test_pxlsm_wrf461_parity.py
 tests/test_rrtmg_sw_cuda.py
 # 3.0.16: Thompson's closed limiter, and the number TEMPO's transported ice takes.
+tests/test_cloud_schemes_keep_their_water_gpu.py
 tests/test_thompson_closed_limiter_gpu.py
 tests/test_thompson_closed_selections_gpu.py
 tests/test_transported_ice_number.py
@@ -1134,6 +1153,7 @@ tests/test_topo_radiation.py
 # arm to its pinned distance; those need a card.  The fixture-receipt rows
 # run on stage 1 with the settings file.
 tests/test_terrain_drag_wrf471_parity.py
+tests/test_cell_spacing_gpu.py
 # gwd_opt = 1 against byte-unmodified WRF v4.6.1 on the reference platform
 # (tools/gwdo_kim_wrf461_oracle): 148 columns, two grids, six (dx, dt)
 # cases, the wind-sector atan2f sample and the branch controls.  Prevents
@@ -1464,6 +1484,7 @@ tests/test_thompson_aerosol_sedim_refl.py
 tests/test_thompson_gpu.py
 tests/test_thompson_active_collision.py
 tests/test_km1_wrf461_oracle.py
+tests/test_km4_without_pbl.py
 
 # gfix/288-gpu-followups: the device rows of the six WRF 4.6.1 column
 # oracles (sixth-order filter, diff_opt = 1 coordinate mixing, 3-D and 2-D
@@ -1637,6 +1658,22 @@ tests/test_refl_morrison_melting_switch.py
 tests/test_gfs_v17_pbl_conv_gwd_fast_gpu.py
 tests/test_gfs_v17_start_indexed_gpu.py
 tests/test_ad_gfsv17_radiation_step.py
+# 3.1.0: the card halves of this release's repairs (fast CAM longwave, echo within 40 km, reducer repairs, tiled
+# member starts, ground excess, NTU size limits, sea skin under rain, start surface, thin TEMF layers, TEMPO's fast liquid
+# saturation, unstable step ends) and of WENO scalar transport against WRF.  On no list, no cut asked them.
+tests/test_cam_longwave_fast.py
+tests/test_ensemble_point_echo.py
+tests/test_ensemble_reducer_repairs_gpu.py
+tests/test_ensemble_tiled_start.py
+tests/test_ground_excess.py
+tests/test_ntu_size_limits_gpu.py
+tests/test_sstskin_rain.py
+tests/test_start_surface.py
+tests/test_temf_thin_layers_gpu.py
+tests/test_tempo_fast_liquid_saturation.py
+tests/test_unstable_step_ends.py
+tests/test_weno_scalar_wrf471_parity.py
+tests/test_weno_transport_arrays_gpu.py
 
 # SHARD 1z: the gfs_v17 fold's device legs (3.0.8; experimental, opt-in suite gfs_v17).  These files were on
 # no list, so no leg ran them.  The kernels against the pinned ccpp-physics Fortran where the test finds its
@@ -1734,6 +1771,8 @@ tests/test_case_hill2d.py
 tests/test_case_igw.py
 tests/test_chem_radiation_gpu.py
 tests/test_child_edge_relaxation_gpu.py
+tests/test_relaxed_mass_heat_gpu.py
+tests/test_strict_held_without_mixing_gpu.py
 tests/test_cli.py
 tests/test_climate_output.py
 tests/test_cloud_radiation_seams.py
@@ -1747,6 +1786,7 @@ tests/test_da_iau_forcing_gpu.py
 tests/test_davies_clock_bind.py
 tests/test_diagnostics.py
 tests/test_diff6_fork_form.py
+tests/test_diff6_scalar_strength.py
 tests/test_diffusion.py
 tests/test_domain_api_gpu.py
 tests/test_downward_longwave_source.py
@@ -1813,6 +1853,7 @@ tests/test_kfcup_runtime.py
 tests/test_ksas_lifecycle.py
 tests/test_lake_f64cr.py
 tests/test_lake_ice_physics.py
+tests/test_ice_albedo_round_trip.py
 tests/test_lake_state_binding.py
 tests/test_les_batch.py
 tests/test_may1999_smoke.py
@@ -1941,6 +1982,7 @@ tests/test_radiation_host_allocation_gpu.py
 tests/test_real74_d01.py
 tests/test_real_init.py
 tests/test_refl.py
+tests/test_moment_refl.py
 tests/test_relaxation_runtime_gpu.py
 tests/test_relocation_gpu_carry.py
 tests/test_restart.py
@@ -2088,6 +2130,7 @@ tests/test_ensemble_roster_request_gpu.py
 tests/test_ensemble_surface_recipe_gpu.py
 tests/test_etanew_mp95_gpu.py
 tests/test_etanew_radiation.py
+tests/test_farms_cumulus_clouds_gpu.py
 tests/test_farms_fast_gpu.py
 tests/test_ferrier_advect_admission.py
 tests/test_ferrier_advect_lifecycle.py
@@ -2122,6 +2165,8 @@ tests/test_health_integer_policy.py
 tests/test_host_snapshot.py
 tests/test_hydro_routed_replay_cuda.py
 tests/test_hydro_routing_clock_cuda.py
+tests/test_hydro_fast_river_cuda.py
+tests/test_hydro_routing_mass_cuda.py
 tests/test_hydro_world_door_cuda.py
 tests/test_inflow_perturbation.py
 tests/test_ingest_preflight.py
@@ -2211,6 +2256,7 @@ tests/test_nssl2_nucond_diagnostics.py
 tests/test_nssl2_qvexcess.py
 tests/test_nssl2_variants_gpu.py
 tests/test_ntiedtke_column_oracle.py
+tests/test_nudging_adaptive_clock.py
 tests/test_nudging_forecast_gpu.py
 tests/test_nudging_gpu.py
 tests/test_ocean_device_gpu.py
@@ -2341,6 +2387,133 @@ tests/test_deep_columns_gpu.py
 # off by one unit in the last place because of the file that ran before it).
 tests/test_numerics_mode_isolation_gpu.py
 
+# SHARD 1 (3.0.20): the fast default: binary32 kernels, and Thompson's CUDA graphs across nested domains and step lengths.
+tests/test_binary32_default.py
+tests/test_ad_regional_warm_gpu.py
+tests/test_joined_planes_gpu.py
+tests/test_cam_ozone_on_card_gpu.py
+tests/test_ad_regional_kernel_check_substeps_gpu.py
+tests/test_chem_ageing_coproduct_floor.py
+tests/test_chem_convective_wrf471_parity.py
+tests/test_chem_inventory_frames.py
+tests/test_classic_tables_on_card.py
+tests/test_icloud0_radiation_gpu.py
+tests/test_ozone_on_card_gpu.py
+tests/test_almanac_sun.py
+tests/test_ad_regional_kernel_check_ties_gpu.py
+tests/test_ruc_fused_upload.py
+tests/test_ad_regional_window_trust_gpu.py
+tests/test_ranked_moving_nest_gpu.py
+tests/test_tempo_snow_moments.py
+tests/test_lateral_outflow_gpu.py
+tests/test_table_kernels.py
+tests/test_hourly_windows.py
+tests/test_arwen_plus_windows_gpu.py
+tests/test_nested_thompson_defaults.py
+tests/test_physics_graph_nest_gpu.py
+# 3.0.20 files whose device cases were on no shard: the GFS v17 lid, the legacy longwave depth, the moist
+# monotonic transport, aer_opt = 1 RRTMG, adaptive surface nudging, the surge door, the cyclone ocean history and
+# the direct wrfinput store.
+tests/test_gfs_v17_lid.py
+tests/test_legacy_longwave_depth.py
+tests/test_moist_monotonic_transport.py
+tests/test_weno_scalar_transport.py
+tests/test_rrtmg_aer1.py
+tests/test_surface_nudging_adaptive_clock.py
+tests/test_surge_door.py
+tests/test_tc_ocean_history_default.py
+tests/test_wrfinput_store_direct.py
+# 3.0.20: the heat and water every boundary-layer scheme gives a column (woof/core/pbl_budget.py).
+tests/test_pbl_budget_gpu.py
+tests/test_pbl_column_budgets_gpu.py
+
+# Tests of the 3.0.20 repairs (faults found by the physics and dynamics checks of 21 and 22 Dec 2026).
+tests/test_ad_regional_outflow_edge_gpu.py
+tests/test_binary32_whole_runs_gpu.py
+tests/test_cam_ozone_follows_the_gathered_latitude_gpu.py
+tests/test_cammgmp_storm_top.py
+tests/test_chem_plumerise_process.py
+tests/test_chem_step_length.py
+tests/test_cumulus_dry_mass.py
+tests/test_cumulus_rain_ends_with_hold.py
+tests/test_diff6_theta_over_terrain.py
+tests/test_diff_opt1_base_reference.py
+tests/test_ensemble_precip_type_gpu.py
+tests/test_geopotential_order4_specified_edge_gpu.py
+tests/test_gfs_nsst_rain_gpu.py
+tests/test_gfs_v17_drag_column_rows.py
+tests/test_gfs_v17_handover_mass.py
+tests/test_gfs_v17_ngw_fast_gpu.py
+tests/test_gfs_v17_samf_water.py
+tests/test_interval_extremes_gpu.py
+tests/test_interval_totals_gpu.py
+tests/test_late_nest_intervals.py
+tests/test_late_nest_step_count_gpu.py
+tests/test_micro_budget_fast.py
+tests/test_microphysics_fast_columns_gpu.py
+tests/test_nest_edge_vertical_wind_gpu.py
+tests/test_ocean_heat_budget_gpu.py
+tests/test_one_sun_options_gpu.py
+tests/test_precipitation_buckets_gpu.py
+tests/test_qnse_tiles_equal_one_card_gpu.py
+tests/test_radiation_total_ice.py
+tests/test_relative_humidity_curve.py
+tests/test_rrtmg_fast_columns_gpu.py
+tests/test_rrtmg_two_stream_resonance_gpu.py
+tests/test_rrtmgp_fast_columns_gpu.py
+tests/test_rrtmgp_fused_clear_sky_gpu.py
+tests/test_ruc_snow_books.py
+tests/test_satmedmf_pointer_tables_gpu.py
+tests/test_sfire_budget_gpu.py
+tests/test_shared_card_scratch_gpu.py
+tests/test_split_first_call_arrays_gpu.py
+tests/test_split_row_schemes_gpu.py
+tests/test_surface_energy_interval_gpu.py
+tests/test_surge_ground_distance_gpu.py
+tests/test_surge_open_edge_gpu.py
+tests/test_surge_tide_gpu.py
+tests/test_tables_in_module_memory_gpu.py
+tests/test_tempo_closed_melting_level_gpu.py
+tests/test_tempo_fall_mass.py
+tests/test_tempo_gfs_fast_ice_saturation.py
+tests/test_tempo_gfs_fast_rain_floor.py
+tests/test_tempo_gfs_fast_used_up.py
+tests/test_thompson_closed_numbers_gpu.py
+tests/test_thompson_snow_moment_table.py
+tests/test_thompson_words_shared_card_gpu.py
+tests/test_tmn_year_end_gpu.py
+
+# Tests of the 3.0.20 repairs (faults found by the physics and dynamics checks of 21 and 22 Dec 2026).
+tests/test_thompson_fall_mass.py
+tests/test_thompson_mp8_cold_cloud.py
+
+# Tests of the 3.0.20 repairs (faults found by the physics and dynamics checks of 21 and 22 Dec 2026).
+tests/test_binary32_suites_gpu.py
+tests/test_ice_size.py
+tests/test_ice_size_gfs_v17.py
+tests/test_ice_size_gpu.py
+tests/test_start_sizes.py
+
+# Tests of the 3.0.20 repairs (faults found by the physics and dynamics checks of 21 and 22 Dec 2026).
+tests/test_kf_closed_heat.py
+tests/test_tiedtke_closed_budget.py
+
+# Tests of the 3.0.20 repairs (faults found by the physics and dynamics checks of 21 and 22 Dec 2026).
+tests/test_dynamics_fast_forms_gpu.py
+tests/test_mynn_fast_columns_gpu.py
+tests/test_mynn_resolved_cloud.py
+tests/test_scheme_fast_columns_gpu.py
+tests/test_small_fast_forms_gpu.py
+tests/test_suite_physics_fast_columns_gpu.py
+
+# Tests of the 3.0.20 repairs (faults found by the physics and dynamics checks of 21 and 22 Dec 2026).
+tests/test_ad_tempo_clear_air.py
+
+# Tests of the 3.0.20 repairs (faults found by the physics and dynamics checks of 21 and 22 Dec 2026).
+
+# Tests of the 3.0.20 repairs (faults found by the physics and dynamics checks of 21 and 22 Dec 2026).
+
+tests/test_first_forecast_of_a_process_gpu.py
 # SHARD-2-BEGIN
 tests/test_gf_deep_cuda.py
 tests/test_gf_shallow_cuda.py
@@ -2382,3 +2555,4 @@ tests/test_ntiedtke_post_run_parity.py
 tests/test_ntiedtke_prep_parity.py
 tests/test_ntiedtke_uscale_parity.py
 tests/test_ntiedtke_workspace.py
+tests/test_gf_closed_column.py

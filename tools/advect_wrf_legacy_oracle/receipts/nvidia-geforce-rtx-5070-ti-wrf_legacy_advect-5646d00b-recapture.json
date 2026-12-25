@@ -1,0 +1,506 @@
+{
+ "committed_gpu": "NVIDIA GeForce RTX 5090",
+ "compute_capability": [
+  12,
+  0
+ ],
+ "cuda_runtime": 13050,
+ "cupy": "14.3.0",
+ "environment": {
+  "cuda_driver": 13020,
+  "cuda_runtime": 13050,
+  "cupy": "14.3.0",
+  "nvrtc": [
+   13,
+   2
+  ]
+ },
+ "every_variant_reproduced": false,
+ "fixture": "tests/data/wrf_legacy_advect",
+ "gpu": "NVIDIA GeForce RTX 5070 Ti",
+ "installed": true,
+ "kernels_captured": {
+  "advection": "5646d00be31223546632a08d14698b923ce517a168570512cc27a5f5d608ad3e",
+  "openbc": "5bf7babe4a953b1a12f8ddca403f04d86fa0aed0f7684992b5eabb5d82cbca57",
+  "pd_advection": "e09d3d435b37e4205d48b39732d4f8a05d137366971566c61683bed079b0394a",
+  "pd_vertical_sl": "f7ac5ec025c07df093cda793e4892b1c144ea5b4dec68b6a5429c50456c95d64"
+ },
+ "kernels_committed": {
+  "advection": "0961d7a055989fb455bcbb1cf2254dc4dddbd7d1fae3a575dd431fd7b504c8d3",
+  "openbc": "5bf7babe4a953b1a12f8ddca403f04d86fa0aed0f7684992b5eabb5d82cbca57",
+  "pd_advection": "71cc41740ad9e3cc1e8dbb994e761cdd0e8cc9c1fc429335b045d70321bc36e3",
+  "pd_vertical_sl": "e527bf07d010b5d1400673b3eb7e534faf4bfc9a28c20a16db7237aae063b985"
+ },
+ "mode": "compiler",
+ "mutation_rejected": true,
+ "native_fix_verified": false,
+ "production_reproduced": true,
+ "production_words_compared": 2867200,
+ "production_words_different": 0,
+ "receipt": "gpu-receipt-sm120-nvrtc13.2.json",
+ "tool": "tools/advect_wrf471_oracle/recapture_receipt.py",
+ "variants": {
+  "mutation": {
+   "cases": {
+    "limiter_moisture_front": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_stored": false
+    },
+    "map_factor_extremes": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_stored": false
+    },
+    "real_interior": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_stored": false
+    },
+    "real_open_boundary": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_stored": false
+    },
+    "real_steep_terrain": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_stored": false
+    },
+    "real_west_boundary": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_stored": false
+    },
+    "southern_reflection": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_stored": false
+    },
+    "zero_nearzero_tracers": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_stored": false
+    }
+   },
+   "identical": true,
+   "words_compared": 0,
+   "words_different": 0
+  },
+  "no_fma": {
+   "cases": {
+    "limiter_moisture_front": {
+     "differing_measurements": [
+      "advect_scalar",
+      "advect_scalar_pd",
+      "advect_scalar_pd.h_tendency",
+      "advect_scalar_pd.z_tendency",
+      "advect_u",
+      "advect_v",
+      "advect_w",
+      "mono_against_pd"
+     ],
+     "identical": false,
+     "levels_identical": false,
+     "measurements_identical": false,
+     "words_stored": false
+    },
+    "map_factor_extremes": {
+     "differing_measurements": [
+      "advect_scalar",
+      "advect_scalar_pd",
+      "advect_scalar_pd.h_tendency",
+      "advect_scalar_pd.z_tendency",
+      "advect_u",
+      "advect_v",
+      "advect_w",
+      "mono_against_pd"
+     ],
+     "identical": false,
+     "levels_identical": false,
+     "measurements_identical": false,
+     "words_stored": false
+    },
+    "real_interior": {
+     "differing_measurements": [
+      "advect_scalar",
+      "advect_scalar_pd",
+      "advect_scalar_pd.h_tendency",
+      "advect_scalar_pd.z_tendency",
+      "advect_u",
+      "advect_v",
+      "advect_w",
+      "mono_against_pd"
+     ],
+     "identical": false,
+     "levels_identical": false,
+     "measurements_identical": false,
+     "words_stored": false
+    },
+    "real_open_boundary": {
+     "differing_measurements": [
+      "advect_scalar",
+      "advect_scalar_pd",
+      "advect_scalar_pd.h_tendency",
+      "advect_scalar_pd.z_tendency",
+      "advect_u",
+      "advect_v",
+      "advect_w",
+      "mono_against_pd"
+     ],
+     "identical": false,
+     "levels_identical": false,
+     "measurements_identical": false,
+     "words_stored": false
+    },
+    "real_steep_terrain": {
+     "differing_measurements": [
+      "advect_scalar",
+      "advect_scalar_pd",
+      "advect_scalar_pd.h_tendency",
+      "advect_scalar_pd.z_tendency",
+      "advect_u",
+      "advect_v",
+      "advect_w",
+      "mono_against_pd"
+     ],
+     "identical": false,
+     "levels_identical": false,
+     "measurements_identical": false,
+     "words_stored": false
+    },
+    "real_west_boundary": {
+     "differing_measurements": [
+      "advect_scalar",
+      "advect_scalar_pd",
+      "advect_scalar_pd.h_tendency",
+      "advect_scalar_pd.z_tendency",
+      "advect_u",
+      "advect_v",
+      "advect_w",
+      "mono_against_pd"
+     ],
+     "identical": false,
+     "levels_identical": false,
+     "measurements_identical": false,
+     "words_stored": false
+    },
+    "southern_reflection": {
+     "differing_measurements": [
+      "advect_scalar",
+      "advect_scalar_pd",
+      "advect_scalar_pd.h_tendency",
+      "advect_scalar_pd.z_tendency",
+      "advect_u",
+      "advect_v",
+      "advect_w",
+      "mono_against_pd"
+     ],
+     "identical": false,
+     "levels_identical": false,
+     "measurements_identical": false,
+     "words_stored": false
+    },
+    "zero_nearzero_tracers": {
+     "differing_measurements": [
+      "advect_scalar",
+      "advect_scalar_pd",
+      "advect_scalar_pd.h_tendency",
+      "advect_scalar_pd.z_tendency",
+      "advect_u",
+      "advect_v",
+      "advect_w",
+      "mono_against_pd"
+     ],
+     "identical": false,
+     "levels_identical": false,
+     "measurements_identical": false,
+     "words_stored": false
+    }
+   },
+   "identical": false,
+   "words_compared": 0,
+   "words_different": 0
+  },
+  "production": {
+   "cases": {
+    "limiter_moisture_front": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_compared": 358400,
+     "words_different": 0,
+     "words_stored": true
+    },
+    "map_factor_extremes": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_compared": 358400,
+     "words_different": 0,
+     "words_stored": true
+    },
+    "real_interior": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_compared": 358400,
+     "words_different": 0,
+     "words_stored": true
+    },
+    "real_open_boundary": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_compared": 358400,
+     "words_different": 0,
+     "words_stored": true
+    },
+    "real_steep_terrain": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_compared": 358400,
+     "words_different": 0,
+     "words_stored": true
+    },
+    "real_west_boundary": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_compared": 358400,
+     "words_different": 0,
+     "words_stored": true
+    },
+    "southern_reflection": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_compared": 358400,
+     "words_different": 0,
+     "words_stored": true
+    },
+    "zero_nearzero_tracers": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_compared": 358400,
+     "words_different": 0,
+     "words_stored": true
+    }
+   },
+   "identical": true,
+   "words_compared": 2867200,
+   "words_different": 0
+  },
+  "wrf_flux": {
+   "cases": {
+    "limiter_moisture_front": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_stored": false
+    },
+    "map_factor_extremes": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_stored": false
+    },
+    "real_interior": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_stored": false
+    },
+    "real_open_boundary": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_stored": false
+    },
+    "real_steep_terrain": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_stored": false
+    },
+    "real_west_boundary": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_stored": false
+    },
+    "southern_reflection": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_stored": false
+    },
+    "zero_nearzero_tracers": {
+     "identical": true,
+     "levels_identical": true,
+     "measurements_identical": true,
+     "words_stored": false
+    }
+   },
+   "identical": true,
+   "words_compared": 0,
+   "words_different": 0
+  },
+  "wrf_flux_no_fma": {
+   "cases": {
+    "limiter_moisture_front": {
+     "differing_measurements": [
+      "advect_scalar",
+      "advect_scalar_pd",
+      "advect_scalar_pd.h_tendency",
+      "advect_scalar_pd.z_tendency",
+      "advect_u",
+      "advect_v",
+      "advect_w",
+      "mono_against_pd"
+     ],
+     "identical": false,
+     "levels_identical": false,
+     "measurements_identical": false,
+     "words_stored": false
+    },
+    "map_factor_extremes": {
+     "differing_measurements": [
+      "advect_scalar",
+      "advect_scalar_pd",
+      "advect_scalar_pd.h_tendency",
+      "advect_scalar_pd.z_tendency",
+      "advect_u",
+      "advect_v",
+      "advect_w",
+      "mono_against_pd"
+     ],
+     "identical": false,
+     "levels_identical": false,
+     "measurements_identical": false,
+     "words_stored": false
+    },
+    "real_interior": {
+     "differing_measurements": [
+      "advect_scalar",
+      "advect_scalar_pd",
+      "advect_scalar_pd.h_tendency",
+      "advect_scalar_pd.z_tendency",
+      "advect_u",
+      "advect_v",
+      "advect_w",
+      "mono_against_pd"
+     ],
+     "identical": false,
+     "levels_identical": false,
+     "measurements_identical": false,
+     "words_stored": false
+    },
+    "real_open_boundary": {
+     "differing_measurements": [
+      "advect_scalar",
+      "advect_scalar_pd",
+      "advect_scalar_pd.h_tendency",
+      "advect_scalar_pd.z_tendency",
+      "advect_u",
+      "advect_v",
+      "advect_w",
+      "mono_against_pd"
+     ],
+     "identical": false,
+     "levels_identical": false,
+     "measurements_identical": false,
+     "words_stored": false
+    },
+    "real_steep_terrain": {
+     "differing_measurements": [
+      "advect_scalar",
+      "advect_scalar_pd",
+      "advect_scalar_pd.h_tendency",
+      "advect_scalar_pd.z_tendency",
+      "advect_u",
+      "advect_v",
+      "advect_w",
+      "mono_against_pd"
+     ],
+     "identical": false,
+     "levels_identical": false,
+     "measurements_identical": false,
+     "words_stored": false
+    },
+    "real_west_boundary": {
+     "differing_measurements": [
+      "advect_scalar",
+      "advect_scalar_pd",
+      "advect_scalar_pd.h_tendency",
+      "advect_scalar_pd.z_tendency",
+      "advect_u",
+      "advect_v",
+      "advect_w",
+      "mono_against_pd"
+     ],
+     "identical": false,
+     "levels_identical": false,
+     "measurements_identical": false,
+     "words_stored": false
+    },
+    "southern_reflection": {
+     "differing_measurements": [
+      "advect_scalar",
+      "advect_scalar_pd",
+      "advect_scalar_pd.h_tendency",
+      "advect_scalar_pd.z_tendency",
+      "advect_u",
+      "advect_v",
+      "advect_w",
+      "mono_against_pd"
+     ],
+     "identical": false,
+     "levels_identical": false,
+     "measurements_identical": false,
+     "words_stored": false
+    },
+    "zero_nearzero_tracers": {
+     "differing_measurements": [
+      "advect_scalar",
+      "advect_scalar_pd",
+      "advect_scalar_pd.h_tendency",
+      "advect_scalar_pd.z_tendency",
+      "advect_u",
+      "advect_v",
+      "advect_w",
+      "mono_against_pd"
+     ],
+     "identical": false,
+     "levels_identical": false,
+     "measurements_identical": false,
+     "words_stored": false
+    }
+   },
+   "identical": false,
+   "words_compared": 0,
+   "words_different": 0
+  }
+ },
+ "written": [
+  "gpu-receipt-sm120-nvrtc13.2.json",
+  "gpu-words-sm120-nvrtc13.2/limiter_moisture_front-production.npz",
+  "gpu-words-sm120-nvrtc13.2/map_factor_extremes-production.npz",
+  "gpu-words-sm120-nvrtc13.2/real_interior-production.npz",
+  "gpu-words-sm120-nvrtc13.2/real_open_boundary-production.npz",
+  "gpu-words-sm120-nvrtc13.2/real_steep_terrain-production.npz",
+  "gpu-words-sm120-nvrtc13.2/real_west_boundary-production.npz",
+  "gpu-words-sm120-nvrtc13.2/southern_reflection-production.npz",
+  "gpu-words-sm120-nvrtc13.2/zero_nearzero_tracers-production.npz"
+ ]
+}

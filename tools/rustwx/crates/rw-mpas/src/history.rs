@@ -1279,6 +1279,16 @@ const RECORD_SKIP: &[&str] = &[
     "t_iso_levels", "z_iso_levels", "u_iso_levels", "meshScalingDel2", "meshScalingDel4",
 ];
 
+/// (MPAS-A's name, the name the same data also has) in a history whose fields carry both (hex 0.7.15 on). Of a pair the
+/// file holds, the record keeps one plane, and none where the frame carries the field under either name.
+///
+/// THE BREAKAGE THIS PREVENTS: both names open one dataset in the file, and the store, which keeps every plane it does not
+/// map, would have kept six surface planes twice in every view of every hour.
+const SECOND_NAMES: &[(&str, &str)] = &[
+    ("t2m", "t2"), ("skintemp", "tsk"), ("hpbl", "pblh"), ("olrtoa", "olr"), ("lwdnb", "glw"), ("swdnb", "swdown"),
+    ("uReconstructZonal", "u_zonal"), ("uReconstructMeridional", "v_meridional"), ("u", "normal_u"),
+];
+
 /// Accumulated water among the record's planes: area-conservative, as the field map's own (`CONSERVATIVE_FIELDS`).
 const RECORD_CONSERVATIVE: &[&str] = &[
     "rainc", "rainnc", "snownc", "graupelnc", "hailnc", "acsnow", "sfcrunoff", "udrunoff", "acrunoff",
@@ -1410,6 +1420,12 @@ fn record_planes(
                 continue;
             }
             if RECORD_SKIP.contains(&name.as_str()) || !seen.insert(name.clone()) {
+                continue;
+            }
+            if SECOND_NAMES.iter().any(|&(second, first)| {
+                (second == name && source.variable(first).is_some())
+                    || (first == name && carriers.contains(second) && source.variable(second).is_some())
+            }) {
                 continue;
             }
             let dtype = variable.dtype().clone();
@@ -2107,10 +2123,9 @@ mod tests {
 
     /// The surface set decodes only its own rows: an unrequested profile is
     /// never read (so its non-finite value cannot refuse the frame), while
-    /// the full set still reads and refuses it.  The profile is rain (`qr`),
-    /// which no surface deliverable reads.  Cloud water (`qc`) joined the
-    /// surface set for the cloud-cover maps (2c49173f80b), so it is a
-    /// requested surface row now and cannot stand in for an unrequested one.
+    /// the full set still reads and refuses it.  The profile is the number of
+    /// rain drops (`nr`), which no surface map reads.  Cloud water (`qc`) and
+    /// rain (`qr`) ride in the surface set, for cloud cover and visibility.
     #[test]
     fn surface_read_does_not_decode_an_unrequested_nonfinite_profile() {
         use rw_store::netcdf_classic::{NcClassicWriter, NcData, NcDim, NcFormat, NcType, NcVarDef};
@@ -2137,7 +2152,7 @@ mod tests {
                 NcVarDef::new("latCell", NcType::Double, vec![0]),
                 NcVarDef::new("lonCell", NcType::Double, vec![0]),
                 NcVarDef::new("t2", NcType::Float, vec![0]),
-                NcVarDef::new("qr", NcType::Float, vec![0, 1]),
+                NcVarDef::new("nr", NcType::Float, vec![0, 1]),
             ],
             0,
         )
@@ -2146,7 +2161,7 @@ mod tests {
         writer.put("lonCell", NcData::Doubles(&[0.0, 0.01])).unwrap();
         writer.put("t2", NcData::Floats(&[280.0, 281.0])).unwrap();
         writer
-            .put("qr", NcData::Floats(&[1.0e-4, 2.0e-4, 3.0e-4, f32::NAN]))
+            .put("nr", NcData::Floats(&[1.0e-4, 2.0e-4, 3.0e-4, f32::NAN]))
             .unwrap();
         writer.finish().unwrap();
         let time = Some(Timestamp::parse("2026-01-01_00:00:00").unwrap());
@@ -2154,17 +2169,48 @@ mod tests {
             read_history_on_mesh_with_field_set(&fixture.0, None, time, None, None, "surface")
                 .expect("unrequested profile is not decoded");
         assert_eq!(surface.fields["T2"].0, [280.0, 281.0]);
-        assert!(!surface.fields.contains_key("QRAIN"));
-        assert!(!surface.absent.iter().any(|name| name == "QRAIN"));
+        assert!(!surface.fields.contains_key("QNRAIN"));
+        assert!(!surface.absent.iter().any(|name| name == "QNRAIN"));
         let error = read_history_on_mesh(&fixture.0, None, time, None, None)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("history qr is not finite"), "{error}");
+        assert!(error.contains("history nr is not finite"), "{error}");
         let unknown =
             read_history_on_mesh_with_field_set(&fixture.0, None, time, None, None, "nope")
                 .unwrap_err()
                 .to_string();
         assert!(unknown.contains("unknown history field set"), "{unknown}");
+    }
+
+    /// A field with two names in the file is one plane of the record; a field with MPAS-A's name alone, and one the map
+    /// does not know, are kept. Fails before: the second name was kept as a plane of its own.
+    #[test]
+    fn a_field_with_two_names_is_kept_once() {
+        use rw_store::netcdf_classic::{NcClassicWriter, NcData, NcDim, NcFormat, NcType, NcVarDef};
+        let path = std::env::temp_dir().join(format!("rw-mpas-two-names-{}.nc", std::process::id()));
+        let names = ["t2", "t2m", "glw", "lwdnb", "swdnb", "some_plane"];
+        let kept = |names: &[&str]| {
+            let mut vars = vec![
+                NcVarDef::new("latCell", NcType::Double, vec![0]),
+                NcVarDef::new("lonCell", NcType::Double, vec![0]),
+            ];
+            vars.extend(names.iter().map(|name| NcVarDef::new(*name, NcType::Float, vec![0])));
+            let dims = vec![NcDim::fixed("nCells", 2), NcDim::fixed("nVertLevels", 2)];
+            let mut writer = NcClassicWriter::create(&path, NcFormat::Offset64, dims, vec![], vars, 0).unwrap();
+            writer.put("latCell", NcData::Doubles(&[0.0, 0.01])).unwrap();
+            writer.put("lonCell", NcData::Doubles(&[0.0, 0.01])).unwrap();
+            for name in names {
+                writer.put(name, NcData::Floats(&[280.0, 281.0])).unwrap();
+            }
+            writer.finish().unwrap();
+            let time = Some(Timestamp::parse("2026-12-16_12:00:00").unwrap());
+            let frame = read_history_on_mesh_with_field_set(&path, None, time, None, None, "record").unwrap();
+            std::fs::remove_file(&path).unwrap();
+            frame.passthrough.iter().map(|plane| plane.mpas_name.clone()).collect::<Vec<_>>()
+        };
+        let both = kept(&names);
+        assert_eq!(both, ["some_plane"], "2 m temperature and downward longwave are in the frame already");
+        assert_eq!(kept(&["lwdnb", "some_plane"]), ["lwdnb", "some_plane"], "a name that stands alone is kept");
     }
 
     /// THE BREAKAGE THIS FIXES: TEMPO's hail words (mm) were read as the m rows HAIL_MAXK1 / HAIL_MAX2D, so a

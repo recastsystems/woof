@@ -75,3 +75,12 @@ def test_an_mpas_v842_suite_is_initialized_by_the_plain_init_and_named():
     assert init_selection("convection_permitting", None)["scalar_names"] == init_selection(None, None)["scalar_names"]
     with pytest.raises(MpasPortError, match="four soil levels"):
         init_selection("convection_permitting", "ruc")
+
+
+def test_aerosol_thompson_fetches_its_climatology_as_tempo_does():
+    """THE BREAKAGE: aerosol Thompson on the WOOF-ArWen route started from a made-up aerosol profile wherever the monthly file
+    was not already on the machine, and said nothing.  The suite and the scheme picked over another suite both ask."""
+    assert init_selection("arwen_thompson_column", None)["requires_climatology"] is True
+    picked = init_selection("arwen_mpas_column", None, overrides=["config_microp_scheme=mp_thompson_aerosols"])
+    assert "nwfa" in picked["scalar_names"] and picked["requires_climatology"] is True
+    assert init_selection("arwen_mpas_column", None)["requires_climatology"] is False

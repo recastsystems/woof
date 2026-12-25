@@ -102,6 +102,8 @@ _PROVIDERS: dict[str, tuple[str, ...]] = {
     "cftime": ("cftime",),
     "mpi4py": ("mpi4py",),
     "tomli": ("tomli",),
+    # tools/condensate_weight.py, a measurement program -- see _OPTIONAL_BY_DESIGN.
+    "eccodes": ("eccodes",),
     "h5py": ("h5py",),
     "rustmatrix": ("rustmatrix",),
     "PIL": ("pillow",),
@@ -139,6 +141,7 @@ _PROVIDERS: dict[str, tuple[str, ...]] = {
     # (1.2.3) WOOF-RDA, the `rda` extra: its own distribution, reached through the optional `woof rda` door
     "woof_rda": ("recast-woof-rda",),
     "gpuwm_kernels_startup": ("gpuwm-kernels-startup",),
+    "recast_woof_native": ("recast-woof-rda",),
     # NO public distribution provides this: the site's storm-tracker hook,
     # imported only under WOOF_TC_TRACKER -- see _OPTIONAL_BY_DESIGN.
     "woof_tools_tc_tracker": (),
@@ -177,6 +180,8 @@ _PROVIDERS: dict[str, tuple[str, ...]] = {
     "hexcore": ("woof hex",),
     "torch": ("torch",),
     "torch_harmonics": ("torch-harmonics",),
+    # tests/test_ad_torch_weathernext.py reads WeatherNext 2's own configuration ([weathernext2]).
+    "transformers": ("transformers",),
     "xarray": ("xarray",),
     # tools/hf_inventory.py, a maintainer inventory instrument -- see
     # _OPTIONAL_BY_DESIGN.
@@ -230,16 +235,14 @@ _GUARANTORS: dict[str, tuple[str, str]] = {
 _CONSTRAINTS: dict[str, tuple[str, str]] = {
     "nvidia-cuda-nvrtc": (
         "cupy-cuda13x",
-        "cupy-cuda13x[ctk] installs NVRTC through cuda-toolkit; [gpu-cu13] keeps it below 13.5 because no "
+        "cuda-toolkit installs NVRTC for CuPy; [gpu-cu13] keeps it below 13.5 because no "
         "kernel ULP row, frame recording or startup image is recorded for NVRTC 13.5 (2.9.13 GPU gate, "
         "tests/_toolchain_rows.py: no row for NVRTC 13.5 on sm_120).",
     ),
-    # (WOOF 1.1.7) [ad]: the toolkit the WOOF-HEX-A derivative examples' recorded plans replay byte for byte
     "cuda-toolkit": (
         "cupy-cuda13x",
-        "cupy-cuda13x[ctk] installs cuda-toolkit; [ad] pins it ==13.4.3 because the examples' recorded plans "
-        "replay cuBLAS of cuda-toolkit 13.4.3 byte for byte, and the derivative doors refuse another "
-        "(woof/hex/data/ad-doors.v1.json).",
+        "CuPy loads the toolkit's libraries by name and compiles with its headers and NVRTC, so nothing imports the "
+        "package itself; without it a box with only a driver cannot compile one kernel.",
     ),
     "nvidia-nvjitlink": (
         "cupy-cuda13x",
@@ -306,6 +309,12 @@ _GENERATED_SOURCE_CONSUMERS: dict[str, tuple[str, str, str]] = {
         "executable path is a .cmd. The import is inside the generated "
         "source, so no walk of the test file's own AST can see it.",
     ),
+    "recast_woof_native": (
+        "woof/native_package.py",
+        'NATIVE_PACKAGE = "recast_woof_native"',
+        "woof.native_package finds the package with find_spec and reads its "
+        "directory and VERSION; nothing in it is imported.",
+    ),
     "woof_data": (
         "woof/data_assets.py",
         'COMPANION_PACKAGE = "woof_data"',
@@ -353,6 +362,11 @@ _OPTIONAL_BY_DESIGN: dict[str, str] = {
     "zarr": (
         "(1.2.10) gpuwm-hex 0.7.12's woof/hex/hillclimb/fast_data.py imports it inside the reader of the fast "
         "training trajectories, an opt-in hillclimb tool; no forecast, render or data door reads them."
+    ),
+    "eccodes": (
+        "tools/condensate_weight.py (3.0.20) is the program that measured which sources hold the weight of their "
+        "cloud in the published pressure (docs/public/SOURCES.md); it is run by hand from a source checkout, says "
+        "what it needs, and no forecast, preparation or map door imports it."
     ),
     "compression": (
         "woof/parent_strip.py imports compression.zstd, the standard library from Python 3.14, inside a "
@@ -721,7 +735,7 @@ def _top_level_imports(path: Path):
 #: the import it excuses.
 _TEST_TREE_IMPORT_SITES: dict[str, tuple[str, ...]] = {
     "tools/recapture_card_pins.py": ("_card_pins",),
-    "tools/recapture_phase2_pin.py": ("_phase2_pin",),
+    "tools/recapture_phase2_pin.py": ("_card_pins", "_phase2_pin"),
     # The legacy RRTMG speed lane's node-side prep check (668fa4c56): it
     # drives tests/test_rrtmg_legacy_prep_device.py through pytest, and its
     # --timing arm imports that suite's synthetic-input and bit-compare
@@ -1016,6 +1030,10 @@ def test_all_covers_every_extra_a_forecast_user_needs(declaration, pyproject):
                  "a large install that must match the box CUDA build.",
         "regional-torch-cu12": "the same PyTorch front, paired with the CUDA 12 "
                       "CuPy (recast-woof[gpu-cu12]); no forecast needs it.",
+        "weathernext2": "the PyTorch front with Transformers, for WeatherNext 2 "
+                        "frames (woof.ad.torch.weathernext); no forecast needs it.",
+        "weathernext2-cu12": "the same, paired with the CUDA 12 front "
+                             "(recast-woof[torch-cu12]); no forecast needs it.",
         "publish": "maintainer-only mirror publishing, needs credentials "
                    "on a dataset repository no user has",
         "geog": "the PARITY FALLBACK for the high-resolution warp, not "
@@ -1027,6 +1045,8 @@ def test_all_covers_every_extra_a_forecast_user_needs(declaration, pyproject):
                 "aggregate but tests/test_static_highres_warp_routing.py, "
                 "which makes rasterio/pyproj/affine unimportable and "
                 "requires the default terrain build to still answer.",
+        "ad-example": "(1.2.12) the example plans' own library versions, for a Python 3.14 environment of its own; "
+                      "it pins CuPy 14.2.0 where [ad] takes any",
         "ad": "(WOOF 1.1.7) WOOF-HEX-A's derivative commands: a Python 3.14 "
               "environment of its own, pinning cupy-cuda13x and cuda-toolkit "
               "to what the recorded plans replay. [all-cu12] brings "
@@ -1037,6 +1057,8 @@ def test_all_covers_every_extra_a_forecast_user_needs(declaration, pyproject):
                  "network options: PyTorch on top of [ad], so it is excused "
                  "for [ad]'s reason (two CuPy packages beside [all-cu12]), and "
                  "every option it serves is off by default.",
+        "training": "the PyTorch front for training through the engine, for [regional-torch]'s reason; it brings "
+                    "the CUDA 13 CuPy, so [all-cu12] cannot carry it beside its own.",
         "nccl-cu12": "(WOOF 1.2.0) gpuwm-hex 0.7.0's NCCL wheel for multi-card and "
                      "multi-host WOOF-HEX-A forecasts; a single-card forecast never "
                      "loads it, and a run that needs it refuses by name.",

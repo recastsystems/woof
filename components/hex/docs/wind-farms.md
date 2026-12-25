@@ -31,11 +31,16 @@ The MPAS physics route requires `bl_mynn`, with its default every-step PBL
 cadence. The WOOF-ArWen route uses the same forcing with `bl_pbl_physics=5` and
 `bldt=0`. Other PBL schemes have no coupled turbine TKE carrier and are
 refused. A held PBL tendency would repeat momentum drag without matching
-TKE and is also refused. The initial implementation uses resident,
-single-rank, complete-globe cell ownership. Culled boundaries and partitioned
-cells are refused because the turbine inventory does not yet carry their
-outside-domain and rank ownership. The ordinary 96-to-3-km zoom globe has
-complete ownership and is supported.
+TKE and is also refused. Turbines run on a whole globe on one card. A region
+(`regional`, `country`) and a run over two or more cards are refused, because
+the turbine inventory does not yet carry their outside-domain and card
+ownership. The ordinary 96-to-3-km zoom globe on one card is supported.
+
+Every one of these refusals is made by the plan, before the mesh is built or
+a start is downloaded: `global --wind-farms` and the `--forecast-arg=--wind-farms=...`
+of `zoom`, `mesh-plan`, `regional` and `country` are read with the run's
+physics, region and card count, and the plan stops with the reason. A globe whose
+core fits one card runs turbines with `--cards 1` or a smaller `--radius-km`.
 
 History includes cell power `POWER`, `TURBINE_POWER`, `TURBINE_HUB_WIND`,
 `FARM_POWER`, `FARM_HUB_WIND`, the full `WIND_TKE_SOURCE`, and its column

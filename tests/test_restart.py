@@ -32,6 +32,7 @@ from types import SimpleNamespace
 import zipfile
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -714,7 +715,7 @@ def test_rrtmgp_table_containers_are_explicitly_classified():
          # legacy-RRTMG adapter containers (all rebuild-on-load; see the
          # classification comments in woof/io/restart.py)
          "_C", "_sw_tables", "_cuda_sw", "_ozone_climo",
-         "_night_outputs", "_ozone",
+         "_ozone",
          # the RRTM+Dudhia (1/1) composition's rebuild-on-load
          # sub-adapters and the RRTM coefficient bundle (1.9.1 D3; see
          # woof/io/restart.py and tests/test_radiation_callable_manifest)
@@ -857,7 +858,7 @@ def test_mixed_phase_kf_held_inventory_is_eager_before_first_due_call(
         canonical_state_digest, validate_inventory_growth)
 
     cfg = _cfg(moist=True, mp_physics=10, bl_pbl_physics=1,
-               cu_physics=1, bldt=0.0)
+               cu_physics=1, bldt=0.0, cumulus_dry_mass_coupling=False)
     state, driver = _shim_driver_state(cfg, monkeypatch)
     shape = state.p.shape
     clock = SimpleNamespace(dtbc_fp32=np.float32(cfg.dt))
@@ -876,7 +877,7 @@ def test_mixed_phase_kf_held_inventory_is_eager_before_first_due_call(
             "rqrcuten", "rqscuten"))
     }
     driver.cumulus_callable = lambda **_kwargs: CumulusResult(**rates)
-    driver._run_cumulus({}, state, cfg)
+    driver._run_cumulus({"qv": state.qv}, state, cfg)      # WB4 weighs the rates with the vapour
     driver._compose_tendencies(cfg)
 
     after = set(restart._driver_manifest(driver))
@@ -1822,8 +1823,8 @@ def test_restore_rejects_config_mismatch(monkeypatch, tmp_path):
 
     fresh = _shim_state(cfg, monkeypatch)
     _fill_setup(fresh)
-    with pytest.raises(restart.RestartMismatchError, match="dt"):
-        restart.restore_restart(path, fresh, replace(cfg, dt=30.0))
+    with pytest.raises(restart.RestartMismatchError, match="epssm"):
+        restart.restore_restart(path, fresh, replace(cfg, epssm=0.31))
     with pytest.raises(restart.RestartMismatchError, match="mp_physics"):
         restart.restore_restart(path, fresh, replace(cfg, mp_physics=10))
     # Run-length knobs are the sanctioned difference between the writing
@@ -1831,6 +1832,8 @@ def test_restore_rejects_config_mismatch(monkeypatch, tmp_path):
     restart.restore_restart(
         path, fresh, replace(cfg, run_seconds=999.0, output_interval_s=50.0,
                              restart_interval_s=100.0))
+    # So is the step of a fixed-step run.
+    restart.restore_restart(path, fresh, replace(cfg, dt=30.0, time_step_sound=6))
 
 
 def test_restore_rejects_setup_fingerprint_mismatch(monkeypatch, tmp_path):
@@ -1846,16 +1849,19 @@ def test_restore_rejects_setup_fingerprint_mismatch(monkeypatch, tmp_path):
         restart.restore_restart(path, fresh, cfg)
 
 
-def test_strict_feedback_base_roundtrip_keeps_preparation_guard(monkeypatch, tmp_path):
+@pytest.mark.parametrize('strict', [False, True])
+def test_feedback_base_roundtrip_keeps_preparation_guard(monkeypatch, tmp_path, strict):
     import woof.wrf_exact as exact
-    from woof.state_serialization_contract import FEEDBACK_BASE_ATTRS, retain_feedback_setup
-    monkeypatch.setattr(exact, 'ENABLED', True)
+    from woof.state_serialization_contract import (
+        FEEDBACK_BASE_ATTRS, FEEDBACK_TERRAIN_ATTRS, retain_feedback_setup)
+    monkeypatch.setattr(exact, 'ENABLED', strict)
+    names = FEEDBACK_BASE_ATTRS + (() if strict else FEEDBACK_TERRAIN_ATTRS)
     cfg = _cfg(moist=True, mp_physics=1, terrain_opt=1)
     source = _shim_state(cfg, monkeypatch)
     _fill_setup(source)
     original = restart.setup_fingerprint(source)
-    retain_feedback_setup(source)
-    for index, name in enumerate(FEEDBACK_BASE_ATTRS):
+    retain_feedback_setup(source, {name: getattr(source, name) for name in names})
+    for index, name in enumerate(names):
         getattr(source, name)[...] += np.float32(index + 1)
     source.set_base_geopotential(source.phb)
     source._feedback_base_children = {'2': [2, 2]}
@@ -1864,7 +1870,7 @@ def test_strict_feedback_base_roundtrip_keeps_preparation_guard(monkeypatch, tmp
     fresh = _shim_state(cfg, monkeypatch)
     _fill_setup(fresh)
     restart.restore_restart(path, fresh, cfg)
-    for name in FEEDBACK_BASE_ATTRS:
+    for name in names:
         assert getattr(fresh, name).tobytes() == getattr(source, name).tobytes()
     assert fresh._feedback_base_children == {'2': [2, 2]}
     assert fresh.dphb_resid.tobytes() == source.dphb_resid.tobytes()
@@ -2741,9 +2747,9 @@ def test_sealed_extension_binds_checkpoint_endpoint_setup_config_and_physics(
     with pytest.raises(restart.RestartMismatchError, match="immutable setup"):
         restart._validate_restart(
             path, changed_setup, cfg, sealed_forcing_extension=True)
-    with pytest.raises(restart.RestartMismatchError, match="dt"):
+    with pytest.raises(restart.RestartMismatchError, match="epssm"):
         restart._validate_restart(
-            path, live, replace(cfg, dt=cfg.dt * 2),
+            path, live, replace(cfg, epssm=0.31),
             sealed_forcing_extension=True)
 
     tampered = _rewrite_header(
@@ -2963,6 +2969,51 @@ def test_sealed_tree_restart_extends_root_and_restores_rebuilt_child(
     assert resumed_child.coupler.valid is False
 
 
+def _radiation_named_by_its_pair(monkeypatch):
+    """The radiation setup identity of a host fixture, which has no RRTMG driver attached."""
+    from woof.config import radiation_scheme_ids
+
+    monkeypatch.setattr(restart, "_radiation_setup_identity",
+                        lambda driver, cfg: {"scheme_ids": dict(zip(("lw", "sw"), radiation_scheme_ids(cfg)))})
+
+
+def test_a_nested_runs_checkpoint_goes_on_in_a_fresh_folder_from_its_own_config(
+        monkeypatch, tmp_path):
+    """A two-domain tree's checkpoint continues under the configuration the run was started with.
+
+    THE BREAKAGE THIS PREVENTS (site, 3.0.18, HRRR 3-1 km ladder): the checkpoint holds the run's resolved
+    configuration -- radiation as its longwave/shortwave pair, a cumulus interval of 0 with cumulus off -- and the
+    prepared tree compared it with the configuration file before that resolution, so a nested run's own restart in a
+    fresh folder was refused ("cudt_minutes: restart=0.0 run=5.0; ra_lw_physics: restart=4 run=-1 ...").
+    """
+    _radiation_named_by_its_pair(monkeypatch)
+    written = dict(ra_physics=0, ra_lw_physics=4, ra_sw_physics=4, cu_physics=0, cudt_minutes=0.0)
+    as_filed = dict(ra_physics=4, ra_lw_physics=-1, ra_sw_physics=-1, cu_physics=0, cudt_minutes=5.0)
+    source, start = _sealed_tree_fixture(
+        monkeypatch, forcing_count=2, run_seconds=7200.0, payload_seed=31, run_overrides=written)
+    root_path = restart.write_tree_restart(tmp_path / "first", source, start + timedelta(seconds=3600))
+    resumed, _ = _sealed_tree_fixture(
+        monkeypatch, forcing_count=2, run_seconds=7200.0, payload_seed=91, run_overrides=as_filed)
+    info = restart.restore_tree_restart(root_path, resumed)
+    assert info.elapsed_ticks == 3600
+    for grid in (0, 1):
+        np.testing.assert_array_equal(tuple(resumed.walk_parent_first())[grid].state.u,
+                                      tuple(source.walk_parent_first())[grid].state.u)
+
+
+def test_a_nested_runs_checkpoint_still_refuses_another_radiation(monkeypatch, tmp_path):
+    _radiation_named_by_its_pair(monkeypatch)
+    written = dict(ra_physics=0, ra_lw_physics=4, ra_sw_physics=4, cu_physics=0, cudt_minutes=0.0)
+    source, start = _sealed_tree_fixture(
+        monkeypatch, forcing_count=2, run_seconds=7200.0, payload_seed=31, run_overrides=written)
+    root_path = restart.write_tree_restart(tmp_path / "first", source, start + timedelta(seconds=3600))
+    resumed, _ = _sealed_tree_fixture(
+        monkeypatch, forcing_count=2, run_seconds=7200.0, payload_seed=91,
+        run_overrides=dict(ra_physics=1, ra_lw_physics=-1, ra_sw_physics=-1, cu_physics=0, cudt_minutes=5.0))
+    with pytest.raises(restart.RestartMismatchError, match="ra_lw_physics"):
+        restart.restore_tree_restart(root_path, resumed)
+
+
 def test_reproducible_single_domain_restart_keeps_unique_generation_paths(
         monkeypatch, tmp_path):
     from woof.stream import _checkpoint_set
@@ -3088,8 +3139,11 @@ _VOLATILE_CHECKPOINT_HEADER = ("created", "producer", "checkpoint_set_id",
 #: and the restart identity bind (COSZEN and HRANG change).  That the
 #: default moves the solar binding and nothing else is
 #: test_the_wrf480_solar_default_moves_only_the_solar_binding below.
+#: And the model top: from 3.0.20 (4acdea8bad3) a file that says nothing
+#: leaves it open, and every digest below was pinned with it sealed.
 _PINNED_UNDER_MEASURED_CLOCK = {"terrain_clock": "measured",
-                                "solar_generation": "wrf_461"}
+                                "solar_generation": "wrf_461",
+                                "top_lid": True}
 
 #: The format stamp every historical digest in this file and its two
 #: per-change siblings was harvested under.  v6 declared the 2.7.0 break
@@ -3590,7 +3644,11 @@ def test_the_wrf480_solar_default_moves_only_the_solar_binding(
         live, live_arrays = default[member]
         old, old_arrays = legacy[member]
         assert live_arrays == old_arrays
-        assert live["config"]["solar_generation"] == "wrf_480"
+        # 3.0.20 (895da6e6450): the default is the almanac's sun; a strict
+        # process (the battery's default numerics) keeps WRF 4.8's.
+        from woof import correct_mode, numerics
+        assert live["config"]["solar_generation"] == (
+            "almanac" if correct_mode.CORRECT_KEYS_DEFAULT and not numerics.strict_promised() else "wrf_480")
         assert "solar_generation" not in old["config"]
         for scoped in ("ysu_version", "noahmp_snow_age",
                        "urban_water_balance"):
@@ -4275,7 +4333,35 @@ def test_the_configuration_digest_ignores_an_output_only_switch(name):
             != restart._configuration_fingerprint(off))
 
 
-@pytest.mark.parametrize("change", ["dt", "nest_position", "inputs"])
+def test_a_tree_goes_on_at_a_longer_or_shorter_fixed_step(monkeypatch, tmp_path):
+    """The 1 h checkpoint of a 10 s run, continued at 20 s."""
+    source, start = _sealed_tree_fixture(
+        monkeypatch, forcing_count=2, run_seconds=7200.0, payload_seed=31)
+    _bind_tree_identity(source)
+    root_path = restart.write_tree_restart(
+        tmp_path, source, start + timedelta(seconds=3600))
+    resumed, _ = _sealed_tree_fixture(
+        monkeypatch, forcing_count=2, run_seconds=7200.0, payload_seed=61,
+        run_overrides={"dt": 20.0, "time_step_sound": 6})
+    _bind_tree_identity(resumed)
+    for node in resumed.walk_parent_first():
+        node.clock.spec.step_ticks = 20
+    resumed.schedule.period_ticks = 20
+    info = restart.restore_tree_restart(root_path, resumed)
+    assert info.elapsed_ticks == 3600
+    assert [node.clock.step_count for node in resumed.walk_parent_first()] == [180, 180]
+    assert np.array_equal(resumed.root.state.thp, source.root.state.thp, equal_nan=True)
+
+    resumed, _ = _sealed_tree_fixture(
+        monkeypatch, forcing_count=2, run_seconds=7200.0, payload_seed=61,
+        run_overrides={"dt": 7.0})
+    _bind_tree_identity(resumed)
+    resumed.schedule.period_ticks = 7
+    with pytest.raises(restart.RestartMismatchError, match="5 s, 6 s, 8 s fit"):
+        restart.restore_tree_restart(root_path, resumed)
+
+
+@pytest.mark.parametrize("change", ["epssm", "nest_position", "inputs"])
 def test_an_output_only_switch_does_not_hide_a_tree_identity_change(
         monkeypatch, tmp_path, change):
     """Beside a switched diagnostic, a real change still refuses by name."""
@@ -4286,8 +4372,8 @@ def test_an_output_only_switch_does_not_hide_a_tree_identity_change(
         tmp_path, source, start + timedelta(seconds=3600))
 
     overrides = {"nwp_diagnostics": 1, "hmix_k_diag": True}
-    if change == "dt":
-        overrides["dt"] = 20.0
+    if change == "epssm":
+        overrides["epssm"] = 0.31
     resumed, _ = _sealed_tree_fixture(
         monkeypatch, forcing_count=2, run_seconds=7200.0, payload_seed=61,
         run_overrides=overrides)
@@ -4307,9 +4393,9 @@ def test_an_output_only_switch_does_not_hide_a_tree_identity_change(
         restart.restore_tree_restart(root_path, resumed)
 
     message = str(refused.value)
-    if change == "dt":
+    if change == "epssm":
         # The member's own config walk names the field first.
-        assert "dt: restart=10.0 run=20.0" in message
+        assert "epssm: restart=" in message and "run=0.31" in message
     else:
         named = ("experiment_identity" if change == "nest_position"
                  else "inputs")
@@ -5168,8 +5254,8 @@ def test_restart_interval_validation():
     assert _restart_outer_steps(cfg) is None                    # default off
     assert _restart_outer_steps(
         replace(cfg, restart_interval_s=21600.0)) == 360
-    with pytest.raises(ValueError, match="restart_interval_s"):
-        _restart_outer_steps(replace(cfg, restart_interval_s=90.5))
+    # 90.5 s of 60 s steps: written on the first step at or after each.
+    assert _restart_outer_steps(replace(cfg, restart_interval_s=90.5)) == Fraction(181, 120)
 
     import tempfile
     text = (REPO_ROOT / "configs" / "real74_d01.toml").read_text(

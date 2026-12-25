@@ -163,14 +163,15 @@ def test_legacy_rrtmg_engine_bounds_inside_and_outside():
         "legacy RRTMG shortwave": 64,
     }
 
-    with pytest.raises(PhysicsVerticalPreflightError) as caught:
-        validate_resolved_physics_vertical_levels(
-            _selection(64, **selector), p_top=26000.0)
-    message = str(caught.value)
-    assert "legacy RRTMG longwave" in message
-    assert "64+65=129" in message
-    assert "legacy RRTMG shortwave" not in message
-    # SW storage scales with the layer count; the independent LW128 bound remains.
+    # 3.0.20: the 129th layer runs, and so does every column the acoustic
+    # solver admits under any top below 1000 hPa.  Up to 3.0.19 the longwave
+    # march was compiled for 128 layers, 115 model levels at the usual top.
+    for levels, top in ((64, 26000.0), (116, 5000.0), (1024, 5000.0), (1024, 99_000.0)):
+        receipt = validate_resolved_physics_vertical_levels(
+            _selection(levels, **selector), p_top=top)
+        lw = next(check for check in receipt["checks"] if check["component"] == "legacy RRTMG longwave")
+        assert lw["total_layers"] <= lw["maximum"] == 1280
+    # SW storage scales with the layer count.
     receipt = validate_resolved_physics_vertical_levels(
         _selection(79, **selector), p_top=5000.0)
     sw = next(check for check in receipt['checks'] if check['component'] == 'legacy RRTMG shortwave')

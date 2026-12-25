@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _clean(monkeypatch, **env):
-    for name in [k for k in os.environ if k.startswith("GPUWM_")]:
+    for name in [k for k in os.environ if k.startswith(("GPUWM_", "WOOF_"))]:
         monkeypatch.delenv(name)
     for name, value in {"GPUWM_NUMERICS": "fast", **env}.items():
         monkeypatch.setenv(name, value)
@@ -70,7 +70,7 @@ def test_on_it_runs_both_generations_and_keeps_the_columns_water(version, fast_l
         "  qke_min=float(r['fields']['qke'].min()), qke_max=float(r['fields']['qke'].max()),\n"
         "  finite=bool(all(np.isfinite(v).all() for v in r['out'].values())),\n"
         "  plumes=float((r['fields']['maxmf'] != 0).mean()))))\n")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GPUWM_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GPUWM_", "WOOF_"))}
     env.update(GPUWM_NUMERICS="fast", WOOF_REGIONAL_FAST_LIBM=fast_libm, WOOF_MYNN_W30="1")
     run = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True)
     assert run.returncode == 0, run.stderr[-3000:]
@@ -110,7 +110,7 @@ def test_turbulence_energy_keeps_the_limits_of_the_scheme_it_replaces(version, h
         "from woof.core import mynn_w30\n"
         "q = r['fields']['qke']\n"
         "print(json.dumps(dict(lo=float(q.min()), hi=float(q.max()), n=mynn_w30.limits_record())))\n")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GPUWM_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GPUWM_", "WOOF_"))}
     env.update(GPUWM_NUMERICS="fast", WOOF_MYNN_W30="1")
     run = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True)
     assert run.returncode == 0, run.stderr[-3000:]
@@ -140,7 +140,7 @@ def test_a_column_that_cannot_go_on_stops_with_its_cause(spoil, cause):
         f"    a, s = c0(seed); {spoil}; return a, s\n"
         "t._columns = bad\n"
         "t._run('gsd_41', calls=2)\n")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GPUWM_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GPUWM_", "WOOF_"))}
     env.update(GPUWM_NUMERICS="fast", WOOF_MYNN_W30="1")
     run = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True)
     assert run.returncode != 0

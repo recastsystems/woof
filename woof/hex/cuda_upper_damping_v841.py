@@ -57,6 +57,10 @@ EDDY_BAND_DEGREES = 2.0
 EDDY_WEIGHT_UNIT_M2 = 1.0e4
 EDDY_WIND_SCALE = 4096.0
 EDDY_WIND_LIMIT = 2000.0
+#: Latitudes in the band sums, radians in units of 2**-22 (1.5 m on the sphere): under the wind's own integer range.
+EDDY_LATITUDE_SCALE = 4194304.0
+#: Interpolation shares in the band sums, units of 2**-20.
+EDDY_SHARE_SCALE = 1048576.0
 
 
 class EddyZonalBands:
@@ -67,7 +71,18 @@ class EddyZonalBands:
     Rayleigh layer toward zero also brakes the mean jet, which is a spurious angular-momentum sink (Shepherd,
     Semeniuk and Koshyk 1996, JGR 101; Shepherd and Shaw 2004, JAS 61).  The band of an edge is its latitude in
     ``EDDY_BAND_DEGREES`` rows; a band mean is the dcEdge*dvEdge-weighted mean of the edges' eastward and northward
-    wind (normal and tangential velocity rotated by angleEdge).  The sums are exact: each edge's weight is
+    wind (normal and tangential velocity rotated by angleEdge).
+
+    THE BREAKAGE THIS PREVENTS (21 Dec 2026): the mean was held constant across each band, so the jet's own change
+    with latitude inside a band was damped as if it were an eddy, and the top wind was pulled toward a staircase with
+    a riser every 222 km.  On the 120 km globe with the zonal-mean wind of a real start (18 Dec 2026, 29 km, -25 to
+    +53 m/s), a flow with no eddy in it at all, up to 3.2 m/s was called an eddy.  :meth:`at_edges` therefore reads
+    the mean at each edge's own latitude: linear between the bands' mean latitudes, and to zero at the poles, where a
+    zonal flow is zero.  The node values are solved (``node_values``) so that this line has each band's own mean: with
+    the band means themselves as node values it lies below every peak, and the sponge wore the same jet down by up to
+    0.21 m/s a day (2 m/s in 10 days).  The same flow now leaves 0.14 m/s at most, and no band mean moves.
+
+    The sums are exact: each edge's weight is
     dcEdge*dvEdge in whole hectares and its wind is held in 1/4096 m/s, both as 64-bit integers, so a band sum does
     not depend on the order its edges are added in, and a split mesh's ranks get the one-card means word for word.
     ``reducer`` (one host call per stage: a rank's per-band integer sums in, the sums over every rank out) is
@@ -97,6 +112,24 @@ class EddyZonalBands:
         self.weight_sum = self._reduce(self._band_sums(self.weight[None, :])).astype(cp.float64) * EDDY_WIND_SCALE
         if not bool(cp.all(self.weight_sum > 0)):
             raise ValueError("the eddy sponge needs every latitude band to hold edges: a global mesh")
+        # Each band's mean latitude, by the same exact sums, so a split mesh's ranks hold the one-card words.
+        rows = cp.rint(lat[:owned] * EDDY_LATITUDE_SCALE).astype(cp.int64)[self.order]
+        centre = (self._reduce(self._band_sums((rows * self.weight)[None, :])).astype(cp.float64)
+                  / (self.weight_sum / EDDY_WIND_SCALE) / EDDY_LATITUDE_SCALE).reshape(-1)
+        pole = cp.asarray([0.5 * np.pi], dtype=cp.float64)
+        nodes = cp.concatenate((-pole, centre, pole))
+        self.below = cp.clip(cp.searchsorted(nodes, lat, side="right") - 1, 0, bands)
+        self.above_share = cp.clip((lat - nodes[self.below]) / (nodes[self.below + 1] - nodes[self.below]), 0.0, 1.0)
+        # band means -> node values: the inverse of (node value -> mean of the line over the band), three diagonals
+        below, share = self.below[:owned][self.order], self.above_share[:owned][self.order]
+        first = below == owned_band[self.order]
+        high = cp.rint(share * EDDY_SHARE_SCALE).astype(cp.int64) * self.weight
+        low = self.weight * int(EDDY_SHARE_SCALE) - high
+        rows = cp.stack((cp.where(first, low, 0), cp.where(first, high, low), cp.where(first, 0, high)))
+        rows = cp.asnumpy(self._reduce(self._band_sums(rows))).astype(np.float64)
+        rows /= rows.sum(axis=0)
+        matrix = np.diag(rows[1]) + np.diag(rows[0, 1:], -1) + np.diag(rows[2, :-1], 1)
+        self.node_values = cp.asarray(np.linalg.inv(matrix).T)
 
     def _band_sums(self, values):
         cp = self.cp
@@ -118,11 +151,18 @@ class EddyZonalBands:
         means = sums.astype(cp.float64) / self.weight_sum
         return means[:levels], means[levels:]
 
+    def at_edges(self, means):
+        """(levels, bands) band means -> (levels, nEdges): the zonal mean at every edge's own latitude."""
+        cp = self.cp
+        zero = cp.zeros((means.shape[0], 1), dtype=cp.float64)
+        nodes = cp.concatenate((zero, means @ self.node_values, zero), axis=1)
+        return nodes[:, self.below] * (1.0 - self.above_share) + nodes[:, self.below + 1] * self.above_share
+
 
 def apply_rayleigh_eddy_cuda(tendency, rho, normal, tangential, *, bands, levels, days, solved=None):
     """tend_ru -= rho_edge * (u - u_zonal_mean) * c(k) on the top ``levels`` levels, c rising linearly to 1/days.
 
-    ``u_zonal_mean`` is the edge-normal component of the band's mean wind vector.  The ramp is MPAS-A v8.4's own
+    ``u_zonal_mean`` is the edge-normal component of the zonal-mean wind vector at the edge's latitude.  The ramp is MPAS-A v8.4's own
     Rayleigh ramp (config_number_rayleigh_damp_u_levels), applied to the departure from the zonal mean instead of
     to the whole wind.
     """
@@ -139,7 +179,7 @@ def apply_rayleigh_eddy_cuda(tendency, rho, normal, tangential, *, bands, levels
     east = un * bands.cos - vt * bands.sin
     north = un * bands.sin + vt * bands.cos
     mean_east, mean_north = bands.zonal_means(east, north)
-    reference = (mean_east[:, bands.band] * bands.cos + mean_north[:, bands.band] * bands.sin).astype(cp.float32)
+    reference = (bands.at_edges(mean_east) * bands.cos + bands.at_edges(mean_north) * bands.sin).astype(cp.float32)
     coefficient = ((cp.arange(levels, dtype=cp.float64) + 1.0) / (levels * float(days) * 86400.0)).astype(cp.float32)
     tendency[k0:, :count] -= rho[k0:, :count] * (un[:, :count] - reference[:, :count]) * coefficient[:, None]
     return tendency

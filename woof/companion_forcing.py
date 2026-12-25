@@ -364,7 +364,10 @@ def main(args):
 def register_cli(subparsers):
     parser = subparsers.add_parser("companion-forcing", help="create an ERA5 cadence/member forcing candidate without acquisition or Run")
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--request", type=Path)
-    mode.add_argument("--schedule-request", type=Path)
-    mode.add_argument("--capabilities", action="store_true")
+    mode.add_argument("--request", type=Path,
+                      help="a JSON request (256 KiB at most) that edits the forcing source, cadence or member of a saved configuration")
+    mode.add_argument("--schedule-request", type=Path,
+                      help="a JSON request (256 KiB at most) that changes the run's duration through the configuration and forcing records")
+    mode.add_argument("--capabilities", action="store_true",
+                      help="print the forcing providers, products, cadences and members this command accepts, and stop")
     parser.set_defaults(func=main)

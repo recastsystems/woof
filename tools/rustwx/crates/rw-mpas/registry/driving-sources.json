@@ -29,6 +29,12 @@
         "vapour-mixing-ratio": "qv",
         "cloud-mixing-ratio": "qc",
         "rain-mixing-ratio": "qr",
+        "ice-mixing-ratio": "qi",
+        "snow-mixing-ratio": "qs",
+        "graupel-mixing-ratio": "qg",
+        "ice-number": "ni",
+        "rain-number": "nr",
+        "cloud-number": "nc",
         "edge-normal-wind": "u",
         "vertical-velocity": "w",
         "valid-time": "xtime"
@@ -56,6 +62,12 @@
         "vapour-mixing-ratio": "qv",
         "cloud-mixing-ratio": "qc",
         "rain-mixing-ratio": "qr",
+        "ice-mixing-ratio": "qi",
+        "snow-mixing-ratio": "qs",
+        "graupel-mixing-ratio": "qg",
+        "ice-number": "ni",
+        "rain-number": "nr",
+        "cloud-number": "nc",
         "edge-normal-wind": "normal_u",
         "vertical-velocity": "w"
       }

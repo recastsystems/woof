@@ -1264,18 +1264,16 @@ modification statement, is woof/core/kernels/tempo/NOTICE-TEMPO.txt.
 tempo/tempo_common.cuh's device log10 is not TEMPO's code: it transcribes
 FDLIBM's e_log10.c and is covered by the FDLIBM notice above.
 
-The NextGen example manifest woof/data/hydro/demos.v1.json identifies inputs
-from NOAA-OWP/t-route at 12a8eae0cdfed437143c590659fa7077605a5e70.
-The repository software Apache-2.0 licence and NOAA disclaimer are retained in
-licenses/LICENSE-t-route-Apache-2.0.txt and
-licenses/NOTICE-t-route-NOAA-terms.md. Dataset-specific licence verification
-is recorded separately in the example receipt; no NOAA endorsement is implied.
-No native t-route source or executable is included with this example manifest.
-The v201 example dataset has no verified source-specific licence here and its
-acquisition is held. Lynker hydrofabric v2.2 data is CC BY-NC-SA 4.0 and is
-restricted to noncommercial development/referee work, excluded from shipped
-data, demo kits and default downloads. The public demo awaits a separately
-verified public-domain hydrofabric recipe or NOAA dataset.
+The river demo table woof/data/hydro/demos.v2.json names places and forecast
+cycles only; it identifies no river data. The river network of a run is built on
+the user's machine from the provider rows of
+woof/data/hydro/fabric-providers.v1.json, which record each source's terms.
+The NOAA-OWP/t-route software licence (Apache-2.0) and NOAA disclaimer are
+retained in licenses/LICENSE-t-route-Apache-2.0.txt and
+licenses/NOTICE-t-route-NOAA-terms.md; no NOAA endorsement is implied. No native
+t-route source or executable is included. Lynker hydrofabric v2.2 data is
+CC BY-NC-SA 4.0 and is restricted to noncommercial development/referee work,
+excluded from shipped data, demo kits and default downloads.
 
 NextGen reservoir kernels
 ------------------------

@@ -380,3 +380,43 @@ def test_a_netcdf_mesh_whose_read_fails_is_refused_naming_the_read_error(tmp_pat
     assert kim.mesh_digest(other) == hashlib.sha256(b"mock-mesh-bytes").hexdigest()
     # the console prints an MpasPortError's sentence and exits 2 (no traceback)
     assert issubclass(UgwpOroError, MpasPortError) and issubclass(kim.KimGwdStaticError, MpasPortError)
+
+
+def test_two_runs_that_build_the_same_mesh_file_at_once_both_finish(tmp_path, monkeypatch):
+    """Two first runs on one machine build the same cached file together: one temporary name between them made the
+    second stop with "No such file or directory" when the first had moved the file into place."""
+    import os
+    import stat
+    import threading
+    from woof.hex import engines
+
+    if os.name != "posix":
+        pytest.skip("shell stubs")
+    exe = tmp_path / "rw_mpas_static"
+    exe.write_text("""#!/bin/sh
+case "$1" in --help) echo "--gwd-recipe"; exit 0;; esac
+while [ $# -gt 0 ]; do case "$1" in --out) out=$2; shift;; --receipt) rec=$2; shift;; esac; shift; done
+: > "$STARTED/$$"
+n=0; while [ "$(ls "$STARTED" | wc -l)" -lt 2 ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)); done
+echo field > "$out"; echo "{}" > "$rec"; sleep 0.3
+""", encoding="utf-8")
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    (tmp_path / "started").mkdir()
+    monkeypatch.setenv("STARTED", str(tmp_path / "started"))
+    monkeypatch.setattr(engines, "resolve", lambda spec, explicit=None: exe)
+    monkeypatch.setattr(kim, "mesh_digest", lambda mesh: "0" * 64)
+    out, ends = tmp_path / "cache" / "mesh-x.gwd-kim2026.nc", []
+
+    def run():
+        try:
+            ends.append(kim.build(tmp_path / "grid.nc", out, log=lambda text: None)["output_sha256"])
+        except Exception as error:
+            ends.append(error)
+
+    both = [threading.Thread(target=run) for _ in range(2)]
+    for thread in both:
+        thread.start()
+    for thread in both:
+        thread.join()
+    assert ends == [hashlib.sha256(b"field\n").hexdigest()] * 2, ends
+    assert sorted(f.name for f in out.parent.iterdir()) == [out.name, out.name + ".json"]

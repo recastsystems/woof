@@ -212,6 +212,54 @@ pub fn resolve_site_from(
     }
 }
 
+/// The site id the volume header states, when it states one: bytes 20..24
+/// of the Archive-II header, four ASCII letters or digits.
+pub fn header_icao(raw: &[u8]) -> Option<&str> {
+    let bytes = raw.get(20..24)?;
+    if bytes.iter().all(|b| b.is_ascii_alphanumeric()) {
+        std::str::from_utf8(bytes).ok()
+    } else {
+        None
+    }
+}
+
+/// Take the site from the volume's archive key when its header has none.
+///
+/// The AR2V header carries the ICAO at bytes 20..24.  The legacy
+/// `ARCHIVE2.` header (1991 through 2008, the Message-1 era) leaves those
+/// bytes zero, and `wx_radar` then takes four characters of the header's
+/// own file name instead: `IVE2`, out of `ARCHIVE2.026`.  That is no site,
+/// so every legacy volume was refused at site resolution, or packed under
+/// `IVE2` when the caller passed `--site-latlon`.  The archive key
+/// (`KTLX19990503_233134.gz`) is the only statement of the site such a
+/// volume carries, so it is read from the volume's file name; a header with
+/// no site and a name that is not a key is refused by name.
+pub fn settle_station_id(
+    file: &mut Level2File,
+    raw: &[u8],
+    volume_path: &Path,
+) -> Result<(), Box<dyn Error>> {
+    if header_icao(raw).is_some() {
+        return Ok(());
+    }
+    let name = volume_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    match parse_volume_key(&name) {
+        Some(key) => {
+            file.station_id = key.site;
+            Ok(())
+        }
+        None => Err(boxed_error(format!(
+            "the volume header names no site (bytes 20..24 are not an ICAO id, as in every \
+             legacy ARCHIVE2 volume before 2009) and the file name {name:?} is not an archive \
+             key such as KTLX19990503_233134.gz to take it from. Keep the file under its \
+             archive key"
+        ))),
+    }
+}
+
 /// The gate geometry one moment uses across a whole sweep.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MomentLayout {
@@ -359,7 +407,8 @@ pub struct DecodeRequest<'a> {
 pub fn build_pack(request: &DecodeRequest<'_>) -> Result<(PackMeta, Vec<u8>), Box<dyn Error>> {
     // Strict: the observation front door refuses a volume that contradicts
     // itself rather than publishing the part of it that happened to decode.
-    let file = Level2File::parse_strict(request.raw).map_err(boxed_error)?;
+    let mut file = Level2File::parse_strict(request.raw).map_err(boxed_error)?;
+    settle_station_id(&mut file, request.raw, request.volume_path)?;
     crate::pack::validate_decoded(&file)?;
     let site = resolve_site_from(&file.station_id, request.site_override, file.vol_site.as_ref())?;
     let valid_time = volume_time(file.volume_date, file.volume_time).ok_or_else(|| {

@@ -1,3 +1,5 @@
+#define GPUWM_OWN_WIDTHS 1
+// Compiled as written on both physics routes: a step's change is smaller than the last place of a 32-bit temperature.
 // Original implementation from equations, Apache-2.0.
 // Price, Weller and Pinkel (1986), DOI:10.1029/JC091iC07p08411.
 // Accessible algorithm: HYCOM PWP technical note, pp. 1-2,

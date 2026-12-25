@@ -1,0 +1,5 @@
+# Switches that say a program or library is built, not that a card is held. run.sh sets them because its builders make
+# the programs; tests/conftest.py does not turn them on from HEX_TEST_CUDA=1.
+HEX_STOCHASTIC_RUST_TESTS=1
+HEX_STOCHASTIC_NETCDF_TESTS=1
+WOOF_HEX_REQUIRE_GEOMETRY_TESTS=1

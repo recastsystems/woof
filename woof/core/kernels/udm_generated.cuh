@@ -509,7 +509,12 @@ delz[0+(k-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))] = delz1[0+(i-(ims))*(1)+(k-(
 // source:778
 den[0+(k-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))] = den1[0+(i-(ims))*(1)+(k-(kms))*(1*((ime)-(ims)+1))];
 // source:779
+#ifdef UDM_DENSITY_AS_GIVEN
+// repair, not WRF's: the density handed in is the dry air's already; WRF takes the vapour off a second time
+dend[0+(k-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))] = den[0+(k-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))];
+#else
 dend[0+(k-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))] = tc_div(((tc_div(p[0+(k-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))],t[0+(k-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))])-(den[0+(k-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))]*rv))),((rd-rv)));
+#endif
 // source:780
 denfac[0+(k-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))] = tc_sqrt(tc_div(den0,den[0+(k-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))]));
 // source:781
@@ -1038,6 +1043,11 @@ adjust_number_concent(ktopqc,kdim,(&qci[0+(kts-(kts))*(1)+(i-(its))*(1*((kte)-(k
 ktop = tc_max(ktopqc,ktopqi);
 // source:996
 cldf_diag(1,kdim,(&t[0+(kts-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))]),(&p[0+(kts-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))]),(&q[0+(kts-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))]),(&qci[0+(kts-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))+(1-(1))*(1*((kte)-(kts)+1)*((ite)-(its)+1))]),(&qci[0+(kts-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))+(2-(1))*(1*((kte)-(kts)+1)*((ite)-(its)+1))]),(&dxmeter[0+(i-(its))*(1)]),(&cldf[0+(kts-(kts))*(1)]),ktop);
+#if !GPUWM_WRF_EXACT
+// repair, not WRF's: a level without cloud has fraction zero, its contents are those of the whole cell and are not divided
+// below, but the heat of melting and freezing is multiplied by the fraction: snow melting under the cloud cooled nothing
+for(k=kte; k>=kts; k+=(-1)) { if((cldf[0+(k-(kts))*(1)]<=0.f)) cldf[0+(k-(kts))*(1)] = 1.f; }
+#endif
 // source:999
 for(k=ktop; k>=kts; k+=(-1)) {
 // source:1001
@@ -2143,7 +2153,13 @@ pidep[0+(k-(kts))*(1)] = tc_div((((4.f*di[0+(k-(kts))*(1)])*ni[0+(k-(kts))*(1)])
 // source:1867
 supice[0+(k-(kts))*(1)] = (satrdt[0+(k-(kts))*(1)]-prevp[0+(k-(kts))*(1)]);
 // source:1868
+#if !GPUWM_WRF_EXACT
+// repair, not WRF's: ice at or below qcmin has no size here, so its rate is zero and has no sign; dry air took the growth
+// branch, it used the whole deficit, and snow beside any trace of ice could not sublimate
+if((rh_ice[0+(k-(kts))*(1)]<1.f)) {
+#else
 if((pidep[0+(k-(kts))*(1)]<0.f)) {
+#endif
 // source:1869
 pidep[0+(k-(kts))*(1)] = tc_max(tc_max(pidep[0+(k-(kts))*(1)],(satrdt[0+(k-(kts))*(1)]*.5f)),supice[0+(k-(kts))*(1)]);
 // source:1870
@@ -2713,7 +2729,12 @@ t[0+(k-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))] = (t[0+(k-(kts))*(1)+(i-(its))*
 // source:2265
 hvalue = tc_max(qmin,qci[0+(k-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))+(1-(1))*(1*((kte)-(kts)+1)*((ite)-(its)+1))]);
 // source:2266
+#ifdef UDM_CLOSED_WATER
+// repair, not WRF's: what hail collects leaves the cloud water, as at the cold levels
+source = ((((((praut[0+(k-(kts))*(1)]+pracw[0+(k-(kts))*(1)])+paacw[0+(k-(kts))*(1)])+paacw[0+(k-(kts))*(1)])+phacw[0+(k-(kts))*(1)]))*dtcld);
+#else
 source = ((((((praut[0+(k-(kts))*(1)]+pracw[0+(k-(kts))*(1)])+paacw[0+(k-(kts))*(1)])+paacw[0+(k-(kts))*(1)])-phacw[0+(k-(kts))*(1)]))*dtcld);
+#endif
 // source:2267
 if((source>hvalue)) {
 // source:2268
@@ -4498,6 +4519,10 @@ nr[0+(k-(kts))*(1)] = (nr1d[0+(k-(kts))*(1)]*rho[0+(k-(kts))*(1)]);
 #if !GPUWM_WRF_EXACT
 // repair, not WRF's: rain at or below nrmin takes the number adjust_number_concent gives it
 if((nr1d[0+(k-(kts))*(1)]<=nrmin)) { float qrk=qr1d[0+(k-(kts))*(1)],nrk=nr1d[0+(k-(kts))*(1)],rhok=rho[0+(k-(kts))*(1)]; adjust_number_concent(1,1,&qrk,&nrk,&rhok,pidnr,drcoeff,qrmin,nrmin,nrmax,di1000,drmin,drmax); nr[0+(k-(kts))*(1)] = (nrk*rhok); }
+// repair, not WRF's: the scheme's drops are counted per cubic metre already and are N lambda^2 D exp(-lambda D),
+// where this radar routine takes N lambda^3 D^2 exp(-lambda D)/2.  Same water and count: the echo of the first is
+// 8.75/5.6 that of the second, and the echo goes as 1/N.
+nr[0+(k-(kts))*(1)] = 0.64f*(nr[0+(k-(kts))*(1)]/rho[0+(k-(kts))*(1)]);
 #endif
 // source:3753
 lamr = udm_pow((tc_div((((xam_r*xcrg[0+(3-(1))*(1)])*xorg2)*nr[0+(k-(kts))*(1)]),rr[0+(k-(kts))*(1)])),xobmr);

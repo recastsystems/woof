@@ -42,6 +42,7 @@ def initial_perturbation_callback(value, *, member_id, seed, previous=None,
                  if model is not None else [(getattr(cfg, "grid_id", None), state, cfg)])
         from woof.ensemble.batch_perturbation import initialize_member_winds
         from woof.ensemble.surface_recipe import _advanced
+        from woof.ensemble.tiled_start import carrier_store, winds
         for domain_id, selected, run in nodes:
             if selected is None:
                 raise ValueError("uniform-wind initialization supplied no initialized state")
@@ -59,7 +60,9 @@ def initial_perturbation_callback(value, *, member_id, seed, previous=None,
                 print(f"WARNING ensemble member {member_id}: uncalibrated spread, WRF default amplitudes; "
                       "uniform-wind uses its recorded illustrative engine amplitude",
                       file=sys.stderr, flush=True)
-                receipt = initialize_member_winds(state=selected, cfg=run,
+                store = carrier_store(selected, model=model, domain_id=domain_id,
+                                      prepared_case=kwargs.get("prepared_case"))
+                receipt = initialize_member_winds(state=selected if store is None else winds(store), cfg=run,
                     member_indices=(member_id,), seeds=(seed,),
                     phase="after_physics_before_step", amplitude=value["amplitude"],
                     array_module=array_module)

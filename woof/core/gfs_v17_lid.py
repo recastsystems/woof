@@ -1,26 +1,26 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Experimental, opt-in: radiation layers above the gfs_v17 model lid (``WOOF_GFS_V17_RAD_LID_LAYERS=N``).
+"""Radiation layers above the gfs_v17 model top (``WOOF_GFS_V17_RAD_LID_LAYERS``; on by default where they matter).
 
 GFS v17's RRTMGP group (woof.core.gfs_radiation, a port of ccpp-physics' GFS_rrtmgp_pre / rrtmgp_lw_main /
 rrtmgp_sw_main) has no layer above the model top, because operational GFS runs to 0.01 hPa. On MPAS's 55-level grid
-the lid is at about 11 hPa, so the radiation column ends there: the ozone above it (tens of Dobson units) neither
-absorbs the sunlight that reaches the top layer nor emits down into it, and the top layer warms about 2.1 K in 6 h
-(60 km, GFS 2024-05-21 00Z; the attribution to the radiation is in the gfs_v17 records: shortwave +3.25 K/6h,
-longwave -2.58 K/6h in the top layer).
+the top is at about 11 hPa, so the radiation column ended there: the ozone above it (tens of Dobson units) neither
+absorbed the sunlight that reaches the top layer nor emitted down into it, and the top layer warmed about 2 K in the
+first 6 h (60 km, GFS 2024-05-21 00Z).
 
-With ``N`` set, the radiation is built for ``nlev + N`` layers and the column handed to it is closed above the lid
-with ``N`` clear layers, evenly spaced in log pressure from the model-top interface to RRTMGP's lowest table
-pressure: temperature from WRF's upper-atmosphere climatology (the table woof.core.rrtmgp uses for its own
+With ``N`` layers the radiation is built for ``nlev + N`` layers and the column handed to it is closed above the
+model top with ``N`` clear layers, evenly spaced in log pressure from the model-top interface to RRTMGP's lowest
+table pressure: temperature from WRF's upper-atmosphere climatology (the table woof.core.rrtmgp uses for its own
 above-model layers) shifted to meet the model's top-layer temperature, ozone from the RRTMGP trace-gas climatology
 scaled to meet the model's top-layer ozone, water vapour held at the top layer's value, no condensate and no aerosol.
 The heating rates of the model's own layers, the surface fluxes and the top-of-atmosphere fluxes (now at the closed
-top) are what the run gets; the added layers' heating rates are dropped. Default (unset or 0): the radiation is
-built and run exactly as before, byte for byte.
+top) are what the run gets; the added layers' heating rates are dropped.
 
-Scope: the binary64 state (woof.core.gfs_v17_host) and the binary32 state's standard radiation
-(``WOOF_GFS_V17_FP32_POOL=1``). Refused by name: strict numerics (a proof mode against GFS's Fortran, which has no
-such layers), the binary32 RRTMGP v2 route (``GPUWM_RRTMGP_FAST_FLOAT`` / ``GPUWM_FWD_SPEED=1``), and the GFS v17
-radiation derivative twin (it differentiates the radiation as GFS runs it).
+Unset, a run whose model top is above ``DEFAULT_TOP_PA`` (1 hPa) in pressure gets ``DEFAULT_LAYERS``; a model that
+reaches higher, such as GFS's own 127 levels, keeps GFS's column, and so does strict numerics, the byte for byte
+reference to GFS's Fortran. ``0`` turns the layers off; ``1`` to ``32`` sets their number. Every non-strict radiation
+takes them: the binary64 state, the binary32 state's standard radiation, and the binary32 RRTMGP v2 route, which
+closes the column inside its own kernels (gfs_rrtmgp_fast.cu). The radiation derivative differentiates GFS's own
+column and refuses a set switch by name.
 """
 from __future__ import annotations
 
@@ -30,16 +30,22 @@ import numpy as np
 
 ENV = "WOOF_GFS_V17_RAD_LID_LAYERS"
 MAX_LAYERS = 32
+#: Added when the switch is unset and the model top is above this pressure (Pa): 1 hPa has under 1 Dobson unit over it.
+DEFAULT_LAYERS = 4
+DEFAULT_TOP_PA = 100.0
 
 #: The keys of a radiation call's column dict that carry one value per layer (woof.core.gfs_radiation.run).
 _LAYER_KEYS = ("prsl", "tgrs", "q", "o3", "qc", "qi", "qr", "qs", "effc", "effi", "effs", "cnvw")
 _CONDENSATE = ("qc", "qi", "qr", "qs", "cnvw")
 
 
-def lid_layers(numerics: str | None = None) -> int:
-    """The number of layers to add above the lid: 0 (the default) when ``WOOF_GFS_V17_RAD_LID_LAYERS`` is unset."""
+def lid_layers(numerics: str | None = None, top_pa: float | None = None) -> int:
+    """The number of layers to add above a model top at ``top_pa`` (Pa); unset, the default for that top."""
     raw = os.environ.get(ENV, "").strip()
-    if raw in ("", "0"):
+    if raw == "":
+        deep = numerics != "strict" and top_pa is not None and float(top_pa) > DEFAULT_TOP_PA
+        return DEFAULT_LAYERS if deep else 0
+    if raw == "0":
         return 0
     if not raw.isdigit() or not 1 <= int(raw) <= MAX_LAYERS:
         raise ValueError(f"{ENV} must be a whole number from 0 to {MAX_LAYERS}, got {raw!r}")
@@ -56,19 +62,39 @@ def refuse_in_derivative(where: str) -> None:
                          "without layers above the model lid. Unset it for derivative runs.")
 
 
-def refuse_on_fast_float(numerics: str | None = None) -> None:
-    if lid_layers(numerics):
-        raise ValueError(f"{ENV} is not built for the binary32 RRTMGP v2 route (GPUWM_RRTMGP_FAST_FLOAT=1 or "
-                         "GPUWM_FWD_SPEED=1): unset it, or set GPUWM_RRTMGP_FAST_FLOAT=0 to keep the standard "
-                         "radiation with the added layers")
+def build(cls, nlev: int, *, numerics: str | None = None, top_pa: float | None = None, **kw):
+    """The standard radiation of a run, with the cloud form when ``WOOF_GFS_RRTMGP_W30=1`` asks for it
+    (gfs_radiation_w30): ``cls(nlev, **kw)`` when no layer is added, else the wrapper that closes the column.
+
+    THE BREAKAGE THIS PREVENTS (gpuwm 3.0.16 to 3.0.19): only the binary32 route composed the cloud form, so a run on
+    the standard radiation radiated NOAA's cloud with the switch set and its receipt naming it."""
+    from woof.core import gfs_radiation_w30, ice_size
+    n = lid_layers(numerics, top_pa)
+    rad = cls(nlev + n, **kw)
+    if numerics != "strict" and gfs_radiation_w30.enabled():
+        gfs_radiation_w30.attach(rad)
+    if ice_size.gfs_v17(numerics):
+        ice_size.attach_gfs_v17(rad)
+    return LidClosedRadiation(rad, nlev, n) if n else rad
 
 
-def build(cls, nlev: int, *, numerics: str | None = None, **kw):
-    """``cls(nlev, **kw)`` when the switch is off (the default, unchanged); else the lid-closing wrapper."""
-    n = lid_layers(numerics)
-    if not n:
-        return cls(nlev, **kw)
-    return LidClosedRadiation(cls(nlev + n, **kw), nlev, n)
+def build_v2(cls, nlev: int, *, numerics: str | None = None, top_pa: float | None = None, **kw):
+    """The binary32 RRTMGP v2 radiation, which closes the column inside its own kernels: compiled for
+    ``nlev + n_lid`` layers, with ``nlay`` the model's."""
+    n = lid_layers(numerics, top_pa)
+    rad = cls(nlev + n, **kw)
+    rad.nlay, rad.n_lid = int(nlev), n
+    return rad
+
+
+def climatology() -> tuple:
+    """``(ln p, temperature, ln p, ozone volume mixing ratio)`` above the model top, pressure ascending (Pa, K)."""
+    from woof.core import rrtmgp as R
+    order = np.argsort(R._WRF_LW_PPROF_HPA)
+    trace = R.load_trace_climatology()
+    o_order = np.argsort(trace.pressure_layer_pa)
+    return (np.log(R._WRF_LW_PPROF_HPA[order] * 100.0), np.asarray(R._WRF_LW_TPROF_K[order]),
+            np.log(np.asarray(trace.pressure_layer_pa)[o_order]), np.asarray(trace.ozone_vmr)[o_order])
 
 
 class LidClosedRadiation:
@@ -102,13 +128,9 @@ class LidClosedRadiation:
     # -- the closed column --------------------------------------------------------------------------------
     def _climatology(self):
         if self._climo is None:
-            from woof.core import rrtmgp as R
             cp = self._inner.cp
-            order = np.argsort(R._WRF_LW_PPROF_HPA)
-            tclim = (cp.asarray(np.log(R._WRF_LW_PPROF_HPA[order] * 100.0)), cp.asarray(R._WRF_LW_TPROF_K[order]))
-            trace = R.load_trace_climatology()
-            o_order = np.argsort(trace.pressure_layer_pa)
-            oclim = (cp.asarray(np.log(trace.pressure_layer_pa[o_order])), cp.asarray(trace.ozone_vmr[o_order]))
+            tlogp, tprof, ologp, oprof = (cp.asarray(a) for a in climatology())
+            tclim, oclim = (tlogp, tprof), (ologp, oprof)
             object.__setattr__(self, "_climo", (tclim, oclim))
         return self._climo
 

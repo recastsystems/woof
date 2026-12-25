@@ -183,6 +183,157 @@ ids = [0, 1]
 domains = [4]
 """
 
+#: A plain HRRR-physics nest, both grids split: 500 x 450 at 3 km with 900 x 840 at 1 km.
+_NEST = """
+[experiment]
+name = "wtx_3km_1km_20260526"
+start_time = 2026-05-26T16:00:00
+run_seconds = 3600.0
+feedback = 0
+smooth_option = 0
+blend_width = 5
+spec_bdy_width = 5
+restart_interval_s = 3600.0
+
+[projection]
+map_proj = "lambert"
+ref_lat = 31.31880208341601
+ref_lon = -101.15280254086383
+truelat1 = 38.5
+truelat2 = 38.5
+stand_lon = -97.5
+
+[shared]
+nz = 49
+ztop = 20000.0
+p_top = 5000.0
+eta_levels = [
+    1.0, 0.9978, 0.99519, 0.99212, 0.98849,
+    0.98422, 0.97918, 0.97325, 0.96627, 0.95808,
+    0.94846, 0.93719, 0.92402, 0.90866, 0.89079,
+    0.87006, 0.84612, 0.81857, 0.78706, 0.75124,
+    0.7108, 0.66556, 0.61547, 0.56067, 0.50519,
+    0.45474, 0.40886, 0.36713, 0.32918, 0.29466,
+    0.26328, 0.23473, 0.20877, 0.18516, 0.16369,
+    0.14417, 0.12641, 0.11026, 0.09557, 0.08222,
+    0.07007, 0.05902, 0.04898, 0.03984, 0.03153,
+    0.02398, 0.0171, 0.01085, 0.00517, 0.0,
+]
+hybrid_opt = 2
+etac = 0.2
+base_temp = 290.0
+time_step_sound = 4
+emdiv = 0.01
+hypsometric_opt = 2
+h_sca_adv_order = 5
+smdiv = 0.1
+moist_adv_opt = 1
+w_damping = 1
+damp_opt = 3
+zdamp = 5000.0
+dampcoef = 0.2
+khdif = 0.0
+kvdif = 0.0
+spec_zone = 1
+relax_zone = 4
+bldt = 0.0
+nwp_diagnostics = 1
+uh_layers = 1
+aer_init_opt = 1
+bl_mynn_gsd41_unsquared_qtke = false
+bl_mynn_mixlength = 2
+bl_mynn_version = "gsd_41"
+bl_pbl_physics = 5
+diff_6th_opt = 2
+diff_6th_slopeopt = 1
+epssm = 0.5
+km_opt = 4
+moist = true
+moist_cq = true
+morr_rimed_ice = 1
+mosaic_lu = 0
+mosaic_soil = 0
+mp_physics = 28
+mynn_sfclay_variant = "gsl_wrf39"
+num_soil_layers = 9
+ra_lw_physics = 4
+ra_physics = 0
+ra_rrtmg_variant = "rrtmg_legacy"
+ra_sw_physics = 4
+scalar_pblmix = 1
+sf_sfclay_physics = 5
+sf_surface_physics = 3
+sf_urban_physics = 0
+terrain_opt = 1
+thompson_fork_snow_fall = "wrf_39_noaa"
+thompson_version = "wrf_39_noaa"
+top_lid = true
+wif_input_opt = 1
+wrf_rrtmg_compatibility = "wrf-rrtmg-4-4-legacy-v1"
+wsm6_hail_opt = 0
+ruc_irrigation = "wrf_45"
+ruc_snow = "wrf_45"
+rdlai2d = true
+usemonalb = true
+terrain_clock = "pinned"
+diff_6th_form = "noaa_wrf39"
+diff_6th_factor2 = 0.04
+mp_zero_out = 2
+mp_zero_out_thresh = 1e-12
+mp_zero_out_all = 1
+upper_wind_limiter_form = "noaa_wrf39"
+alb_sol = 1
+mix_full_fields = false
+ruc_soilprop = "wrf_45"
+ruc_qvg_cold_start = "air"
+ruc_2m_diagnostic = "log_profile"
+map_proj = 1
+use_adaptive_time_step = true
+max_step_increase_pct = 5
+
+[[domain]]
+grid_id = 1
+parent_id = 0
+i_parent_start = 1
+j_parent_start = 1
+parent_grid_ratio = 1
+parent_time_step_ratio = 1
+nx = 500
+ny = 450
+time_step = 15
+dx = 3000.0
+specified = true
+nested = false
+history_interval_s = 3600.0
+radt = 15.0
+cu_physics = 0
+cudt_minutes = 0.0
+diff_6th_factor = 0.08
+v_sca_adv_order = 5
+v_mom_adv_order = 5
+
+[[domain]]
+grid_id = 2
+parent_id = 1
+i_parent_start = 101
+j_parent_start = 86
+parent_grid_ratio = 3
+parent_time_step_ratio = 3
+nx = 900
+ny = 840
+specified = false
+nested = true
+history_interval_s = 1800.0
+epssm = 0.5
+radt = 15.0
+cu_physics = 0
+diff_6th_factor = 0.08
+
+[devices]
+count = 2
+ids = [0, 1]
+"""
+
 
 @pytest.fixture(autouse=True)
 def _a_gpuwm_process(monkeypatch):
@@ -207,9 +358,8 @@ def test_the_200m_tree_on_two_96gb_cards_is_admitted_at_the_weighted_cut(tree):
     rows = {row["card"]: row for row in even["cards"]}
     # d01-d03 are priced as the one tree the runner builds on card 0, not grid by grid.
     assert rows[0]["resident_tree_shared_credit_bytes"] > 10 * GIB
-    # The even cut still does not fit beside the parents ...
-    gate = devices_gate(even, budgets=budgets)
-    assert gate["refuse"] and "card 0: REFUSED" in gate["verdict"]
+    # The even cut does not fit beside the parents at its full price ...
+    assert rows[0]["total_bytes"] > BUDGET
     # ... so the tree is cut by the memory left on each card and admitted there.
     cut, fitted = fit_tree_cut(tree, even, budgets, **pricing)
     assert cut is not tree and cut.devices.shares is not None
@@ -360,6 +510,18 @@ def price_the_box_runs(path):
             "cards": [card["total_bytes"] for card in fitted["cards"]]}
 
 
+def _in_a_fast_process(function, path, **switches):
+    """A price under fast numerics, which a process fixes once: it comes from a process of its own."""
+    code = ("import json, sys; import test_split_tree_admits_fitted_cut as t; "
+            f"print(json.dumps(t.{function}(sys.argv[1])))")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ARWEN_PLUS", "GPUWM_FWD_SPEED"))}
+    env.update(GPUWM_NUMERICS="fast", WOOF_FAST_DEFAULTS="1",
+               PYTHONPATH=os.pathsep.join([str(ROOT), str(ROOT / "tests")]), **switches)
+    done = subprocess.run([sys.executable, "-c", code, str(path)], env=env, capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr[-2000:]
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
 def test_the_box_receipts_are_reproduced_to_the_byte(tree, tmp_path):
     """Three recorded runs on two 96 GB cards, 1505 x 1135 x 118, priced here as their receipts priced them.
 
@@ -371,24 +533,49 @@ def test_the_box_receipts_are_reproduced_to_the_byte(tree, tmp_path):
     given = _as_the_box_ran(replace(tree, devices=replace(tree.devices, shares=(0.44, 0.56))))
     strict2 = estimate_devices_tree(given, split_ids=(4,), forcing_intervals=6, forcing_interval_seconds=3600.0)
     assert [card["total_bytes"] for card in _d04(strict2)["cards"]] == [75819645812, 93999181744]
-    assert [row["total_bytes"] for row in strict2["grids"][:3]] == [10909439644, 14753396002, 20037328719]
-    # The other two ran fast numerics, which a process fixes once: their prices come from a process of their own.
+    # The parents hold one forcing interval on the card; the recorded runs held all six.  A parent without convection
+    # holds one zero array for its five cumulus tendencies, not five (tests/test_cumulus_zero_backing.py).
+    assert [row["total_bytes"] for row in strict2["grids"][:3]] == [10807115884, 14422539315, 19551841060]
+    # The other two ran fast numerics as it was before 3.0.20: no ArWen+, and none of the fast acoustic step's arrays
+    # (3,474,580 bytes on each card), both on by default since.  The tables of the edge the wind leaves by (3.0.20's
+    # default) are priced with them, 95 MB on each of d04's cards, and move the fitted cut from 43/57 to 44/56.
     path = tmp_path / "les200.toml"
     path.write_text(_TREE)
-    code = ("import json, sys; import test_split_tree_admits_fitted_cut as t; "
-            "print(json.dumps(t.price_the_box_runs(sys.argv[1])))")
-    env = {**os.environ, "GPUWM_NUMERICS": "fast", "WOOF_FAST_DEFAULTS": "1", "GPUWM_FWD_SPEED": "1",
-           "PYTHONPATH": os.pathsep.join([str(ROOT), str(ROOT / "tests")])}
-    done = subprocess.run([sys.executable, "-c", code, str(path)], env=env, capture_output=True, text=True, timeout=300)
-    assert done.returncode == 0, done.stderr[-2000:]
-    priced = json.loads(done.stdout.strip().splitlines()[-1])
-    assert priced == {"even": [86156094312, 86129159644], "resident": [11124201053, 15241696185, 20833452997],
-                      "shares": [43.0, 57.0], "fitted": [75366731112, 96918522844],
-                      "cards": [98967373260, 96918522844]}
+    priced = _in_a_fast_process("price_the_box_runs", path, GPUWM_FWD_SPEED="1", ARWEN_PLUS="0", GPUWM_DYCORE_FAST_ACOUSTIC="0")
+    assert priced == {"even": [86251131572, 86224242784], "resident": [11042828103, 14942545224, 20388739694],
+                      "shares": [44.0, 56.0], "fitted": [76998434972, 95476939384],
+                      "cards": [100012893384, 95476939384]}
     need = dict(enumerate(priced["even"]))
     assert fit_split_cut(tree.devices, need_bytes=need, free_bytes=AT_BIRTH, grid=(1, 2)).shares == (45.0, 55.0)
     # A price is an upper bound: the three parents held 17.93 GiB live at the birth.
     assert priced["cards"][0] - priced["fitted"][0] > AT_START[0] - AT_BIRTH[0]
+
+
+def price_the_plain_nest(path):
+    """The split nest's price as a plain run makes it on two cards of :data:`PROFILE`."""
+    from woof.core.devices_memory import estimate_devices_tree
+    from woof.core.mynn_pbl_scratch import mynn_pricing_memory
+    from woof.core.preflight import profile_from_device_probe
+    from woof.experiment import load_experiment
+    profile = profile_from_device_probe({"profile": PROFILE})
+    # MYNN's column block follows the card's memory: named here, so a machine without the card gives the same price.
+    with mynn_pricing_memory(total_bytes=97887 * 2 ** 20, free_bytes=AT_START[0]):
+        price = estimate_devices_tree(load_experiment(path), split_ids=(1, 2), forcing_intervals=1,
+                                      forcing_interval_seconds=3600.0, source="hrrr", profiles={0: profile, 1: profile})
+    return [card["total_bytes"] for card in price["cards"]]
+
+
+def test_a_split_nest_is_priced_as_its_plain_run_was(tmp_path):
+    """The 3.0.20 default, WOOF-ArWen+ included: a 3 km and 1 km nest run on two 96 GB cards on 21 Dec 2026.
+
+    Its run printed 25.91 and 25.45 GiB, and `woof check` the same; WOOF-ArWen+'s work arrays are in both.  Since then the
+    domains without convection hold one zero array for the cumulus tendencies: 25.69 and 25.21 GiB."""
+    pytest.importorskip("cupy", reason="a part's work planes are priced from its own module")
+    path = tmp_path / "nest.toml"
+    path.write_text(_NEST)
+    plain = _in_a_fast_process("price_the_plain_nest", path)
+    assert plain == [27580670081, 27069705397]
+    assert all(a > b for a, b in zip(plain, _in_a_fast_process("price_the_plain_nest", path, ARWEN_PLUS="0")))
 
 
 def test_the_run_admits_the_cut_and_the_birth_takes_it(tree, monkeypatch, capsys):
@@ -423,10 +610,10 @@ def test_an_admitted_tree_is_not_refused_at_its_birth(tree, monkeypatch):
     """The gate charges one CUDA context and kernel backing per card; so does the birth.
 
     Before, the birth asked for the nest's own on top of the one the parents hold: a tree admitted with less than
-    that to spare was refused hours in.  Here the parents use every byte they were priced at."""
-    from woof.core.devices_memory import birth_need_bytes
+    that to spare was refused hours in.  Here the parents use every byte they must hold."""
+    from woof.core.devices_memory import birth_minimum_bytes, birth_need_bytes
     tight = None
-    for free in range(int(88.0 * GIB), int(95.0 * GIB), GIB // 8):
+    for free in range(int(78.0 * GIB), int(95.0 * GIB), GIB // 8):
         cards = _Cards({0: free, 1: free}, monkeypatch)
         monkeypatch.setenv("WOOF_NO_MEMORY_GATE", "1")
         admission = _admit(tree)
@@ -434,15 +621,40 @@ def test_an_admitted_tree_is_not_refused_at_its_birth(tree, monkeypatch):
             tight = free
             break
     assert tight is not None, "no card size in the range admits the tree"
-    parents = admission["card_bytes"]["0"] - birth_need_bytes(_d04(admission))[0]
+    # Admitted between the least it runs with and its full price, where no frame copies are made.
+    assert tight < admission["card_bytes"]["0"] and admission["short_cards"] == [0, 1]
+    need, least = birth_need_bytes(_d04(admission)), birth_minimum_bytes(_d04(admission))
+    parents = admission["card_minimum_bytes"]["0"] - least[0]
     assert parents > 0
     cards.free = {0: tight - parents, 1: tight}
-    need = birth_need_bytes(_d04(admission))
     assert _d04(admission)["cards"][0]["total_bytes"] > need[0]         # the shared floor
     assert "held_floor_bytes" not in _d04(admission)["cards"][1]        # nothing lives there yet
     options, row = _birth(tree, admission)
-    assert list(options.shares) == admission["fitted_shares"] and row is _d04(admission)
-    assert all(need[card] <= cards.free[card] for card in need)
+    assert all(size <= cards.free[card] for card, size in birth_minimum_bytes(row).items())
+
+
+def test_a_split_tree_is_refused_below_what_it_must_hold_not_below_its_full_price(tree):
+    """The recorded 43/57 cut priced 92.1 and 90.3 GiB a card and peaked at 80,753 and 78,085 MiB."""
+    from woof.core.devices_memory import devices_gate, estimate_devices_tree
+    given = _as_the_box_ran(replace(tree, devices=replace(tree.devices, shares=(43.0, 57.0))))
+    price = estimate_devices_tree(given, split_ids=(4,), forcing_intervals=6, forcing_interval_seconds=3600.0)
+    for row, peak in zip(price["cards"], (80753, 78085)):
+        assert peak << 20 < row["minimum_bytes"] < row["total_bytes"]
+        # The least is closer to the measured peak than the full price is, by more than a third.
+        assert row["minimum_bytes"] - (peak << 20) < 0.67 * (row["total_bytes"] - (peak << 20))
+    between = {row["card"]: (row["minimum_bytes"] + row["total_bytes"]) // 2 for row in price["cards"]}
+    gate = devices_gate(price, budgets=between)
+    assert not gate["refuse"] and "runs from" in gate["verdict"]
+    short = {row["card"]: row["minimum_bytes"] - 1 for row in price["cards"]}
+    gate = devices_gate(price, budgets=short)
+    assert gate["refuse"] and "needs at least" in gate["verdict"]
+
+
+def test_a_card_admitted_below_its_full_price_makes_no_frame_copies():
+    from woof.core.devices_memory import FRAME_SNAPSHOT_LIMIT_BYTES, frame_snapshot_limits
+    options = DeviceOptions(count=3, ids=(0, 1, 0), domains=(4,))
+    assert frame_snapshot_limits(options, None) is None and frame_snapshot_limits(options, ()) is None
+    assert frame_snapshot_limits(options, [0]) == (0, FRAME_SNAPSHOT_LIMIT_BYTES, 0)
 
 
 def test_given_shares_and_a_fitting_even_cut_leave_the_birth_and_the_receipt_alone(tree, monkeypatch):

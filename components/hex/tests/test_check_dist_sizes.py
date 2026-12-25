@@ -14,8 +14,8 @@ SPEC.loader.exec_module(sizes)
 
 
 @pytest.mark.parametrize("size,status,code", [
-    (94_999_999, "PASS", 0), (95_000_000, "WARN", 0), (99_999_999, "WARN", 0),
-    (100_000_000, "FAIL", 1), (100_000_001, "FAIL", 1),
+    (99_999_999, "PASS", 0), (100_000_000, "WARN", 0), (104_857_599, "WARN", 0),
+    (104_857_600, "FAIL", 1), (104_857_601, "FAIL", 1),
 ])
 def test_exact_cap_and_warning_boundaries(tmp_path, capsys, size, status, code):
     path = tmp_path / "boundary.tar"
@@ -27,8 +27,8 @@ def test_exact_cap_and_warning_boundaries(tmp_path, capsys, size, status, code):
         stream.truncate(size)  # sparse padding, with a valid tar end marker
     assert sizes.main([str(path)]) == code
     output = capsys.readouterr().out
-    assert f"{status} {path}: {size} B; margin {100_000_000 - size} B" in output
-    assert ("WARNING:" in output) == (size >= 95_000_000)
+    assert f"{status} {path}: {size} B; margin {104_857_600 - size} B" in output
+    assert ("WARNING:" in output) == (size >= 100_000_000)
     assert "member" in output
 
 

@@ -80,10 +80,16 @@ def restore_words(layers, words):
     if layers is None or not any(key in words for key in _CHECKPOINT_KEYS):
         return  # Older checkpoints did not include these layers.
     rows = [words.get(key) for key in _CHECKPOINT_KEYS]
-    if any(row is None or row.shape != layers.acc.shape[1:] or row.dtype != layers.acc.dtype
-           for row in rows):
+    # The history's cells, the same with the native dummy cell behind them (a seal of several ranks or rate classes), or
+    # a rank's own cells alone.  THE BREAKAGE THIS FIXES (0.7.13): only the first was taken, so a run on same-host ranks
+    # stopped at every resume from a seal.
+    extent = layers.acc.shape[1]
+    known = (extent, extent + 1, getattr(layers, "n", extent))
+    if any(row is None or row.ndim != 1 or row.size not in known or row.size != rows[0].size
+           or row.dtype != layers.acc.dtype for row in rows):
         raise ValueError("incomplete or incompatible checkpoint updraft-helicity layers")
-    layers.acc[...] = layers.cp.asarray(np.stack(rows))
+    cells = min(rows[0].size, extent)
+    layers.acc[:, :cells] = layers.cp.asarray(np.stack([row[:cells] for row in rows]))
 
 UNITS = "m2 s-2"
 
@@ -95,7 +101,8 @@ extern "C" __global__ void uh_layers_update(
     const float* __restrict__ vort, const long long vstride,
     const float* __restrict__ w, const long long wstride,
     const float* __restrict__ z, const long long zstride,
-    const float* __restrict__ area, const float* __restrict__ cyc, float* __restrict__ acc)
+    const float* __restrict__ area, const float* __restrict__ cyc, float* __restrict__ acc,
+    const long long ostride)
 {
     const int c = blockDim.x * blockIdx.x + threadIdx.x;
     if (c >= n) return;
@@ -123,7 +130,7 @@ extern "C" __global__ void uh_layers_update(
         }
     }
     #pragma unroll
-    for (int b = 0; b < 4; b++) acc[(long long)b * n + c] = fmaxf(r[b], acc[(long long)b * n + c]);
+    for (int b = 0; b < 4; b++) acc[(long long)b * ostride + c] = fmaxf(r[b], acc[(long long)b * ostride + c]);
 }
 """
 
@@ -222,6 +229,11 @@ class UpdraftHelicityLayers:
             sign[:lat.size] = np.where(lat < 0.0, np.float32(-1.0), np.float32(1.0))
         self.cyclonic = cp.asarray(sign)
         self.hemisphere_signed = lat_cell is not None
+        # One row per band, each the history's cell extent (n_out) long; the kernel steps between rows by n_out, not
+        # by the cells it computes. THE BREAKAGE THIS PREVENTS (a held_suarez region on two cards against one, 21 Dec
+        # 2026): a limited-area partition computes one cell fewer than its history extent (the garbage column), and
+        # a row step of n put band b's words b cells off their cells, so the 0-1, 0-2 and 0-3 km maxima on several
+        # cards differed from one card's by up to 1.58 m2 s-2 at hour 0; the 2-5 km row, the first, was unmoved.
         self.acc = cp.zeros((len(BANDS), self.n_out), dtype=cp.float32)
         self._kernel = cp.RawKernel(_SOURCE, "uh_layers_update")
         self._zgrid = None
@@ -276,7 +288,7 @@ class UpdraftHelicityLayers:
             np.int32(self.n), np.int32(nl), np.int32(self.degree),
             self.offsets, self.entries, self.kite,
             vort, np.int64(vort.shape[1]), w, np.int64(w.shape[1]), z, np.int64(z.shape[1]),
-            self.area, self.cyclonic, self.acc))
+            self.area, self.cyclonic, self.acc, np.int64(self.acc.shape[1])))
         self.updates += 1
 
     def take(self) -> dict[str, np.ndarray]:

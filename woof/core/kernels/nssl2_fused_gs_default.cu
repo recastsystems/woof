@@ -6,6 +6,30 @@
 // from the one state loaded at kernel entry, WRF's shared limiters rescale the
 // named rates, and the prognostics are advanced once at the end.
 
+// Three WRF statements that nssl2_fused_gs.cu already corrects and this older
+// form still copied (module_mp_nssl_2mom.F, v4.6.1 to v4.8.0).  Fast numerics
+// takes the corrected ones; the forms graded against stock WRF keep WRF's.
+//   :16806 the cross term of rain collected by cloud ice reads the GRAUPEL
+//          diameter, xdia(lh,3), where the kernel needs the rain's;
+//   :16877 the one-moment rain rate, an ELSE that closes on the wrong IF, runs
+//          for two-moment rain wherever T > 270.15 K, with no limit on the
+//          number of ice crystals that can freeze a drop;
+//   :16522 the density of rain frozen on graupel is computed and then
+//          overwritten by the cloud-rime density.
+#ifndef NSSL2_GS_CORRECTED
+#define NSSL2_GS_CORRECTED 0
+#endif
+// The share of what wants to leave rain, snow and hail that can leave them in this step.  WRF takes what arrives off what
+// is there instead of adding it (:22446, :22554, :22627 of 4.8.0), so a category that gains much is told to lose less than
+// it holds, or to gain from its own losses; and the sums of rain, vapour, ice and graupel that WRF formed before the snow
+// and hail limits keep the unlimited terms, which makes water.  NSSL2_LIMITS_COUNT_ARRIVALS (gpuwm.core.kernels, not in
+// strict numerics) adds what arrives and carries the limits into those sums.
+#ifdef NSSL2_LIMITS_COUNT_ARRIVALS
+#define NSSL2_SHARE(HAVE, ARRIVES, LEAVES) (-((HAVE) + (ARRIVES) * dt) / ((LEAVES) * dt))
+#else
+#define NSSL2_SHARE(HAVE, ARRIVES, LEAVES) ((-(HAVE) + (ARRIVES) * dt) / ((LEAVES) * dt))
+#endif
+
 namespace {
 
 constexpr int QV = 0;
@@ -974,19 +998,23 @@ __device__ __forceinline__ void diagnose_rain_freezing(
         const float relative_velocity = sqrtf(
             (rain_velocity - ice_velocity) * (rain_velocity - ice_velocity)
             + 0.04f * rain_velocity * ice_velocity);
-        float graupel_diameter = 1.0e-9f;
+#if NSSL2_GS_CORRECTED
+        const float cross_diameter = rain_mean_diameter;
+#else
+        float cross_diameter = 1.0e-9f;            // graupel's, as WRF has it
         if (s.qg > QD_MIN && s.ng > CXMIN) {
             const float graupel_volume = rho * s.qg
                 / (particles.graupel_density * s.ng);
-            graupel_diameter =
+            cross_diameter =
                 powf(graupel_volume * (6.0f / PI), 1.0f / 3.0f);
         }
+#endif
         const float gamma_ice = tgammaf(1.3429f);
         const float one_sixth = 1.0f / 6.0f;
         const float mass_geometry = tgammaf(1.6858f)
                 * ice_diameter * ice_diameter
             + 48.0f * gamma_ice * powf(one_sixth, 4.0f / 3.0f)
-                * graupel_diameter * ice_diameter
+                * cross_diameter * ice_diameter
             + 120.0f * powf(one_sixth, 5.0f / 3.0f)
                 * rain_mean_diameter * rain_mean_diameter;
         const float number_geometry = tgammaf(1.6858f)
@@ -1017,7 +1045,9 @@ __device__ __forceinline__ void diagnose_rain_freezing(
         r->qiacrf = dense_fraction * r->qiacr;
         r->ciacrf = dense_fraction * r->ciacrf;
         r->viacrf = __fdiv_rn(rho * r->qiacrf, 900.0f);
-    } else {
+    }
+#if !NSSL2_GS_CORRECTED
+    else {
         // Source-exact dangling-ELSE behavior at WRF 16754-16886: this
         // nominal "single-moment rain" branch pairs with the outer
         // iacr/efficiency/temperature gate.  Therefore it executes for the
@@ -1038,6 +1068,7 @@ __device__ __forceinline__ void diagnose_rain_freezing(
         r->qiacrf = r->qiacr;
         r->viacrf = __fdiv_rn(rho * r->qiacrf, 900.0f);
     }
+#endif
 
     const float freezing_total = r->qrfrz + r->qiacr + r->qsacr;
     float maximum_freezing = fmaxf(0.0f, freezing_total);
@@ -1418,9 +1449,17 @@ __device__ __forceinline__ void diagnose_frozen_collection(
             // WRF 16518-16523 computes a rain-rime density and then
             // overwrites it with clamp(rimdn_g), so the earlier cloud-rime
             // diagnosis (or its 500 default) is the observable divisor.
+#if NSSL2_GS_CORRECTED
+            const float rain_rime_density = 300.0f * powf(__fdiv_rn(
+                -(0.5e6f * rain_diameter) * (0.60f * relative_velocity),
+                s.temperature - 273.15f), 0.44f);
+            r->vhacr = rho * r->qhacr
+                / fminf(900.0f, fmaxf(170.0f, rain_rime_density));
+#else
             r->vhacr = rho * r->qhacr /
                 fminf(900.0f, fmaxf(
                     170.0f, r->graupel_cloud_rime_density));
+#endif
         }
     }
 
@@ -2748,8 +2787,7 @@ __device__ __forceinline__ void assemble_and_limit(
     a->pns_d = -r->chacs - r->chlacs - r->chcns
         + warm * r->csmlr + r->csshr + r->cssbv - r->csacs;
     if (s.ns + dt * (a->pns_i + a->pns_d) < 0.0f) {
-        const float fraction = (-s.ns + a->pns_i * dt)
-            / (a->pns_d * dt);
+        const float fraction = NSSL2_SHARE(s.ns, a->pns_i, a->pns_d);
         a->pns_d *= fraction;
         r->chacs *= fraction;
         r->chlacs *= fraction;
@@ -2772,8 +2810,7 @@ __device__ __forceinline__ void assemble_and_limit(
     a->pnh_i = 0.4375f * r->chlcnhhl;
     a->pnh_d = warm * r->chlmlr + r->chlsbv - r->chcnhl;
     if (s.nh + dt * (a->pnh_i + a->pnh_d) < 0.0f) {
-        const float fraction = (-s.nh + a->pnh_i * dt)
-            / (a->pnh_d * dt);
+        const float fraction = NSSL2_SHARE(s.nh, a->pnh_i, a->pnh_d);
         a->pnh_d *= fraction;
         r->chlmlr *= fraction;
         r->chlsbv *= fraction;
@@ -2799,6 +2836,17 @@ __device__ __forceinline__ void assemble_and_limit(
         // Exact WRF quirk: pin the aggregate; do not recompute it from the
         // scaled named rates (qiihr is not scaled).
         a->pqc_d = -s.qc * dt_inverse;
+#ifdef NSSL2_SHED_WHAT_ARRIVES
+        // Not WRF's: snow, graupel and hail collect less cloud than first reckoned, so they shed that much less.  WRF
+        // sheds the first reckoning; the difference came off their ice, melted without heat.
+        const float missing = 1.0f - fraction;
+        r->qsshr = fminf(0.0f, r->qsshr + missing * r->qsacw);
+        r->qhshr = fminf(0.0f, r->qhshr + missing * r->qhacw);
+        r->qhlshr = fminf(0.0f, r->qhlshr + missing * r->qhlacw);
+        r->vhshdr = fminf(0.0f, r->vhshdr + missing * r->vhacw);
+        r->vhlshdr = fminf(0.0f, r->vhlshdr + missing * r->vhlacw);
+        r->qrshr = r->qsshr + r->qhshr + r->qhlshr;
+#endif
         r->qiacw *= fraction;
         r->qwfrz *= fraction;
         r->qwfrzp *= fraction;
@@ -2832,8 +2880,7 @@ __device__ __forceinline__ void assemble_and_limit(
         - r->qhlacr - r->qwcnr + fminf(0.0f, r->qrcev);
     if (a->pqr_d < 0.0f
             && -(a->pqr_d + a->pqr_i) * dt > s.qr) {
-        const float fraction =
-            (-s.qr + a->pqr_i * dt) / (a->pqr_d * dt);
+        const float fraction = NSSL2_SHARE(s.qr, a->pqr_i, a->pqr_d);
         const float old_qrcev = r->qrcev;
         a->pqv_i += fminf(0.0f, old_qrcev)
             - fraction * fminf(0.0f, old_qrcev);
@@ -2860,7 +2907,13 @@ __device__ __forceinline__ void assemble_and_limit(
         a->pqr_d = cold * (-r->qiacr - r->qrfrz - r->qsacr)
             - r->qhacr - r->qhlacr - r->qwcnr
             + fminf(0.0f, r->qrcev);
-        if (r->qrcev != 0.0f) {
+#ifdef NSSL2_LIMITS_COUNT_ARRIVALS
+        a->pqr_d -= warm * r->qsacr;
+        const bool renew_vapour = true;
+#else
+        const bool renew_vapour = r->qrcev != 0.0f;
+#endif
+        if (renew_vapour) {
             a->pqv_i = -fminf(0.0f, r->qrcev)
                 - fminf(0.0f, r->qhcev) - fminf(0.0f, r->qhlcev)
                 - fminf(0.0f, r->qscev) - r->qhsbv - r->qhlsbv
@@ -2882,8 +2935,13 @@ __device__ __forceinline__ void assemble_and_limit(
         + r->qsshr + r->qssbv + fminf(0.0f, r->qscev) - r->qsmul;
     if (a->pqs_d < 0.0f
             && s.qs + dt * (a->pqs_i + a->pqs_d) < 0.0f) {
-        const float fraction = (-s.qs + a->pqs_i * dt)
-            / (a->pqs_d * dt);
+        const float fraction = NSSL2_SHARE(s.qs, a->pqs_i, a->pqs_d);
+#ifdef NSSL2_LIMITS_COUNT_ARRIVALS
+        const float stays = 1.0f - fraction;
+        a->pqr_i += stays * (warm * r->qsmlr + r->qsshr);
+        a->pqv_i += stays * (r->qssbv + fminf(0.0f, r->qscev));
+        a->pqi_i -= stays * r->qsmul;
+#endif
         a->pqs_d *= fraction;
         r->qhacs *= fraction;
         r->qhlacs *= fraction;
@@ -2910,8 +2968,15 @@ __device__ __forceinline__ void assemble_and_limit(
     a->pqh_d = r->qhlshr + warm * r->qhlmlr + r->qhlsbv
         + fminf(0.0f, r->qhlcev) - r->qhlmul1 - r->qhcnhl;
     if (s.qh + dt * (a->pqh_i + a->pqh_d) < 0.0f) {
-        const float fraction = (-s.qh + a->pqh_i * dt)
-            / (a->pqh_d * dt);
+        const float fraction = NSSL2_SHARE(s.qh, a->pqh_i, a->pqh_d);
+#ifdef NSSL2_LIMITS_COUNT_ARRIVALS
+        const float stays = 1.0f - fraction;
+        a->pqr_i += stays * (warm * r->qhlmlr + r->qhlshr);
+        a->pqv_i += stays * (r->qhlsbv + fminf(0.0f, r->qhlcev));
+        a->pqi_i -= stays * r->qhlmul1;
+        a->pqg_i -= stays * r->qhcnhl;
+        r->qhlshr *= fraction;
+#endif
         a->pqh_d *= fraction;
         r->qhlmlr *= fraction;
         r->qhlsbv *= fraction;

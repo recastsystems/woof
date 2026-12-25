@@ -961,6 +961,7 @@ def sim_command(bundle: dict, *, experiment_config: Path,
                 render_dir: Path | None = None,
                 tiles=None, stream_init: str | None = None, devices: int | None = None, devices_options=None,
                 simulated_radar=None, edge_hold=None,
+                branch_config: Path | None = None,
                 memory_gate: bool = True,
                 keep_checkpoints: int | None = None) -> list[str]:
     """The exact runner command this prepared tree needs.
@@ -993,6 +994,8 @@ def sim_command(bundle: dict, *, experiment_config: Path,
     stream_flags += devices_flags(layout, options=devices_options)
     if edge_hold is not None:
         stream_flags += ["--edge-hold", str(edge_hold)]
+    if branch_config is not None:
+        stream_flags += ["--branch-config", str(branch_config)]
     from woof.simulated_radar_config import execution_flags as radar_flags
     try:
         stream_flags += radar_flags(simulated_radar)

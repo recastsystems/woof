@@ -274,8 +274,8 @@ def engine_outputs(arrays, meta, arm):
     nx, ny, nz = meta["nx"], meta["ny"], meta["nz"]
     km_opt = ARMS[arm]["km_opt"]
     state, cfg = engine_state(arrays, meta, arm)
-    # WRF t_init: captured from the initial thermal field exactly as a
-    # forecast's first step does, then the state moves to the case's theta.
+    # WRF t_init is the base state's theta - 300 K: the case's own, given as the base a forecast's first step stores.
+    state._setup_thb = cp.asarray(arrays["t_init"]) + cp.float32(300.0)
     dycore.initialize_coordinate_reference(state, cfg)
     state.thp = cp.asarray(arrays["t2"])
     state.thp0 = state.thp

@@ -710,6 +710,7 @@ def memory_review(config, *, experiment=None, cadence=None):
             "peak_envelope_bytes": int(phases.peak_envelope_bytes),
             "refuse": bool(gate["refuse"]),
             "warn": bool(gate["warn"] or gate["refuse"] or gate.get("free_bytes") is None
+                         or not phases.ingest_priced
                          or gate.get("preparation_warning")),
             "verdict": gate["verdict"], "probe_reason": gate.get("probe_reason"),
             "ingest_priced": bool(phases.ingest_priced), "breakdown": breakdown, "sizing": sizing,

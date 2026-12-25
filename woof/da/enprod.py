@@ -76,6 +76,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import shutil
 import sys
 from dataclasses import dataclass, field as dataclass_field
 from pathlib import Path
@@ -197,40 +198,25 @@ def __getattr__(name: str):
         return experimental_stamp()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-#: What this suite does with a non-finite member value.  ONE policy, named
-#: and applied identically by every product, because the two ways it used
-#: to be handled implicitly were both wrong in the same direction --
-#: quietly:
+#: What this suite does with a non-finite member value, NaN and +/-Inf
+#: alike.  One policy, applied by every product:
 #:
-#: ``"mask"`` (the default) -- MASKED AND COUNTED.  A non-finite value is
-#:   not data -- NaN and +/-Inf alike, which is what ``np.isfinite`` means
-#:   and what every reduction here uses -- so it is excluded from every
-#:   reduction at that grid point
-#:   and the DENOMINATOR shrinks with it.  A point where no member is
-#:   finite is NaN in the output: there is nothing to say there, and
-#:   saying nothing is the answer.  The coverage this leaves is recorded
-#:   in the provenance and printed on the panel, which is what answers the
-#:   real objection to nan-aware statistics -- not that they exclude
-#:   missing members, but that they do it without disclosing the count.
+#: ``"mask"`` (the default) -- a cell where any member has no value is
+#:   empty, as it is in the maps the ensemble run draws itself
+#:   (:mod:`woof.ensemble.batch_products`), and the map says how many
+#:   cells are empty because some members have no value there.  THE
+#:   BREAKAGE THIS PREVENTS: the members that had a value were averaged
+#:   and counted alone, so a chance of 100 percent resting on one member
+#:   could not be told from one resting on ten.
 #:
-#: ``"refuse"`` -- fail closed.  Any non-finite value anywhere in the
-#:   member stack refuses the whole product, naming the members and the
-#:   point counts.  For an operational sheet where a silently masked
-#:   member is worse than no sheet at all.
-#:
-#: What is NOT on offer is the old implicit behaviour, where ``NaN >
-#: threshold`` evaluated ``False`` and an invalid member was counted as a
-#: MISS against the full ensemble denominator.  That understated
-#: probability and broke the advertised radius monotonicity outright: a
-#: one-member probe of ``[10, NaN, 0]`` at threshold 5 gave ``[1, 0, 0]``
-#: at radius 0 and ``[0, 0, 0]`` at radius 1, because ``np.maximum``
-#: propagated the NaN across the neighborhood.
+#: ``"refuse"`` -- any non-finite value anywhere in the member stack
+#:   refuses the whole product, naming the members and the point counts.
 NAN_POLICIES = ("mask", "refuse")
 DEFAULT_NAN_POLICY = "mask"
 
 #: How the probability-matched mean breaks ties in the ensemble mean.
 #:
-#: ``"flat-index"`` (the default) -- Ebert's algorithm exactly: the pooled
+#: ``"flat-index"`` -- Ebert's algorithm exactly: the pooled
 #:   intensity distribution is preserved value for value, and points whose
 #:   means are equal receive their pooled values in flat-index order.
 #:   That order is deterministic and carries NO information: a four-cell
@@ -241,34 +227,37 @@ DEFAULT_NAN_POLICY = "mask"
 #:   what it claims to be, and the tie statistics are reported so a reader
 #:   can see how much of a panel is plateau.
 #:
-#: ``"average"`` -- every point in a tie group receives the mean of the
-#:   pooled values that group was allotted.  No artificial gradient, at
-#:   the cost of the exact pooled distribution (and, on a tied maximum, of
-#:   the retained ensemble maximum).  Offered because on a field with a
-#:   large exact floor the artifact is visible and the distribution claim
-#:   is not what the reader is using.
-PMM_TIE_RULES = ("flat-index", "average")
-DEFAULT_PMM_TIE_RULE = "flat-index"
+#: ``"average"`` (the default) -- every point in a tie group receives the
+#:   mean of the pooled values that group was allotted, as in the maps the
+#:   ensemble run draws itself
+#:   (:func:`woof.ensemble.batch_products.probability_matched_mean`).  No
+#:   artificial gradient, at the cost of the exact pooled distribution
+#:   (and, on a tied maximum, of the retained ensemble maximum).  As there
+#:   (and in NOAA's HREF code), a point gets no more than its strongest
+#:   member and no less than its weakest.
+PMM_TIE_RULES = ("average", "flat-index")
+DEFAULT_PMM_TIE_RULE = "average"
 
-#: Paintball member colours.  40 entries (matplotlib ``tab20`` + ``tab20b``)
-#: covers the 30-member target with headroom.  Held as literal hex rather
-#: than pulled from matplotlib so member->colour assignment is testable
-#: without the render extra installed, and so the mapping cannot shift
-#: under a matplotlib release.
+#: Paintball member colours: 40 entries, taken by member number, the same
+#: list as ``rustwx_ensemble::PAINTBALL_PALETTE`` (which says how they were
+#: chosen).  Held as literal hex rather than pulled from matplotlib so
+#: member->colour assignment is testable without the render extra installed,
+#: and so the mapping cannot shift under a matplotlib release.
 PAINTBALL_PALETTE = (
-    "#1f77b4", "#aec7e8", "#ff7f0e", "#ffbb78", "#2ca02c",
-    "#98df8a", "#d62728", "#ff9896", "#9467bd", "#c5b0d5",
-    "#8c564b", "#c49c94", "#e377c2", "#f7b6d2", "#7f7f7f",
-    "#c7c7c7", "#bcbd22", "#dbdb8d", "#17becf", "#9edae5",
-    "#393b79", "#5254a3", "#6b6ecf", "#9c9ede", "#637939",
-    "#8ca252", "#b5cf6b", "#cedb9c", "#8c6d31", "#bd9e39",
-    "#e7ba52", "#e7cb94", "#843c39", "#ad494a", "#d6616b",
-    "#e7969c", "#7b4173", "#a55194", "#ce6dbd", "#de9ed6",
+    "#3a3a3a", "#1177bb", "#779900", "#ff5500", "#ff00ee",
+    "#771133", "#664400", "#005533", "#4400cc", "#449988",
+    "#ee1155", "#8877aa", "#aa8855", "#aa2200", "#aa2299",
+    "#556600", "#224477", "#7755ff", "#553366", "#bb7788",
+    "#008833", "#0099bb", "#aa6644", "#663322", "#7788ee",
+    "#007777", "#ff4499", "#aa4466", "#887700", "#779966",
+    "#334411", "#cc7700", "#bb66aa", "#ee0011", "#556699",
+    "#aa2233", "#bb00ee", "#996611", "#dd6655", "#bb66ff",
 )
 
 #: Probability shading ladder: 10% steps, with zero left transparent so
 #: the plot shows where the ensemble said something, not where it did not.
-_PROB_LEVELS = tuple(np.round(np.arange(0.1, 1.001, 0.1), 3))
+#: The first class begins just above zero: one member of 12 or 16 is a chance too, and only zero is left clear.
+_PROB_LEVELS = (1e-9, *(float(level) for level in np.round(np.arange(0.1, 1.001, 0.1), 3)))
 
 
 class EnsembleRefusal(RuntimeError):
@@ -333,13 +322,17 @@ def _extract_precip(wrf, wrffile, timeidx):
     does it; a file carrying neither bucket is an error, not a zero.
     """
 
+    from woof.core.bucket_totals import refill_file
+
     buckets = []
     for name in ("RAINC", "RAINNC"):
         try:
-            buckets.append(
-                np.asarray(wrf.getvar(wrffile, name, timeidx=timeidx)))
+            amount = np.asarray(wrf.getvar(wrffile, name, timeidx=timeidx))
         except Exception:
             continue
+        # What the run emptied into its bucket counters is part of the total.
+        buckets.append(refill_file(getattr(wrffile, "path", None), name, amount,
+                                   timeidx))
     if not buckets:
         raise RuntimeError(
             "neither RAINC nor RAINNC is present; there is no "
@@ -393,25 +386,25 @@ FIELDS: dict[str, FieldSpec] = {
         unit_slug="dbz", default_threshold=40.0, extract=_extract_refl,
         cmap="turbo", nws_scale=True, pmm_in_all=True),
     "uh": FieldSpec(
-        name="uh", title="updraft helicity", units="m2 s-2",
+        name="uh", title="max 2-5 km updraft helicity since the last output", units="m2 s-2",
         unit_slug="m2s2", default_threshold=75.0, extract=_extract_uh,
         cmap="YlOrRd"),
     # The low-level layers (WOOF uh-layers, 2026-11-02): an export carries them when its run wrote them; the Rust
     # engine's own rows (rw_ensbatch) name the same fields.
     "uh01": FieldSpec(
-        name="uh01", title="0-1 km updraft helicity", units="m2 s-2",
+        name="uh01", title="max 0-1 km updraft helicity since the last output", units="m2 s-2",
         unit_slug="m2s2", default_threshold=10.0, extract=_uh_layer("UP_HELI_MAX01"),
         cmap="YlOrRd", default_thresholds=(10.0, 20.0, 40.0)),
     "uh02": FieldSpec(
-        name="uh02", title="0-2 km updraft helicity", units="m2 s-2",
+        name="uh02", title="max 0-2 km updraft helicity since the last output", units="m2 s-2",
         unit_slug="m2s2", default_threshold=50.0, extract=_uh_layer("UP_HELI_MAX02"),
         cmap="YlOrRd", default_thresholds=(25.0, 50.0, 75.0)),
     "uh03": FieldSpec(
-        name="uh03", title="0-3 km updraft helicity", units="m2 s-2",
+        name="uh03", title="max 0-3 km updraft helicity since the last output", units="m2 s-2",
         unit_slug="m2s2", default_threshold=50.0, extract=_uh_layer("UP_HELI_MAX03"),
         cmap="YlOrRd", default_thresholds=(25.0, 50.0, 75.0)),
     **{f"uh{suffix}": FieldSpec(
-        name=f"uh{suffix}", title=f"0-{top} km updraft helicity", units="m2 s-2",
+        name=f"uh{suffix}", title=f"max 0-{top} km updraft helicity since the last output", units="m2 s-2",
         unit_slug="m2s2", default_threshold=25.0,
         extract=_extract_uh_band(f"UP_HELI_MAX{suffix}"), cmap="YlOrRd")
        for suffix, top in (("01", 1), ("02", 2), ("03", 3))},
@@ -478,9 +471,7 @@ def missingness_report(stack, *, member_numbers=None,
     """What is missing from this member stack, and how much is left.
 
     Computed once per field per valid time and carried into the caption
-    and the provenance.  A masked reduction that does not publish its
-    denominator is exactly the thing the original propagate-NaN policy
-    was right to refuse; publishing it is what makes masking accurate.
+    and the provenance.
     """
 
     array = _as_stack(stack, nan_policy=nan_policy,
@@ -501,6 +492,10 @@ def missingness_report(stack, *, member_numbers=None,
         "members_affected": affected,
         "min_finite_members": int(per_point.min()),
         "fully_missing_points": int((per_point == 0).sum()),
+        #: Cells some members have and some do not: empty on the map,
+        #: though the ensemble has something there.
+        "partly_missing_points": int(((per_point > 0)
+                                      & (per_point < n_members)).sum()),
         #: Fraction of the (members x points) cells that carried data.
         "coverage": float(finite.sum() / total) if total else 0.0,
     }
@@ -515,9 +510,9 @@ def coverage_caption(report: dict) -> str | None:
     shown = ", ".join(str(number) for number in affected[:6])
     if len(affected) > 6:
         shown += f", +{len(affected) - 6} more"
-    missing_points = report.get("fully_missing_points", 0)
-    tail = ("" if not missing_points
-            else f"; {missing_points} point(s) blank (no finite member)")
+    missing_points = (report.get("fully_missing_points", 0)
+                      + report.get("partly_missing_points", 0))
+    tail = f"; {missing_points} point(s) blank (a member has no value there)"
     return (f"MASKED: {report['nonfinite_values']} non-finite value(s) from "
             f"member(s) {shown}; coverage {100.0 * report['coverage']:.1f}% "
             f"of member-points, min {report['min_finite_members']} of "
@@ -527,47 +522,48 @@ def coverage_caption(report: dict) -> str | None:
 def _finite_counts(array: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """``(finite-member array with non-finite entries zeroed, counts)``.
 
-    The one place ``mask`` decides what "excluded from the reduction"
-    means, so mean and spread cannot drift apart about it.
-
-    ``np.nansum`` is NOT that place, and using it was the bug: it ignores
-    NaN and propagates INFINITY.  The policy counts every non-finite value
-    as missing -- :func:`missingness_report` classifies with
-    ``np.isfinite`` -- so a stack of ``[1.0, 2.0, +Inf]`` reported
-    ``nonfinite_values=1`` and ``min_finite_members=2`` on the panel while
-    the mean and the spread it stamped that coverage onto were both
-    ``+Inf``.  A product that contradicts its own coverage stamp is worse
-    than one that has none.
-
-    Zero is the right substitution precisely because the DENOMINATOR is
-    the finite count and not the member count: an excluded member
-    contributes nothing to the sum and nothing to the divisor.
+    Every non-finite value is missing, infinities included, as
+    :func:`missingness_report` counts them.  ``np.nansum`` ignores NaN and
+    propagates INFINITY: a stack of ``[1.0, 2.0, +Inf]`` drew a mean and a
+    spread of ``+Inf`` under a panel that called the point two thirds
+    covered.
     """
 
     finite = np.isfinite(array)
     return np.where(finite, array, 0.0), finite.sum(axis=0)
 
 
+def counted_values(field: str, stack) -> np.ndarray:
+    """The members as the mean, the spread and the matched mean count them.
+
+    The table of the maps the ensemble run draws itself
+    (``woof.ensemble.batch_products.COUNTED_FROM``): echo counts from
+    0 dBZ.  THE BREAKAGE THIS PREVENTS: the cloud schemes write "no echo"
+    as 0 (NSSL), -20, -35 or -99 dBZ, and one NSSL member of ten made a
+    spread of 11 dB with nothing in the sky.
+    """
+
+    from woof.ensemble.batch_products import counted_from
+    array = np.asarray(stack, dtype=float)
+    lowest = counted_from(field)
+    return np.where(np.isfinite(array) & (array < lowest), lowest, array)
+
+
 def ensemble_mean(stack, *, nan_policy: str = DEFAULT_NAN_POLICY,
                   member_numbers=None) -> np.ndarray:
     """Arithmetic mean over the member axis, under the stated NaN policy.
 
-    ``mask`` averages the finite members at each point and leaves points
-    with no finite member NaN; the denominator it used is published in
-    :func:`missingness_report` and on the panel, which is the whole
-    difference between this and a bare ``np.nanmean``.  EVERY non-finite
-    value is excluded, infinities included -- see :func:`_finite_counts`.
-    ``refuse`` fails the product outright.
+    ``mask`` leaves a point NaN where any member has no finite value (an
+    infinity is no value).  ``refuse`` fails the product outright.
     """
 
     array = _as_stack(stack, nan_policy=nan_policy,
                       member_numbers=member_numbers)
     if nan_policy == "refuse":
         return array.mean(axis=0)
-    with np.errstate(invalid="ignore"):
-        values, counts = _finite_counts(array)
-        out = values.sum(axis=0) / np.where(counts > 0, counts, 1)
-        return np.where(counts > 0, out, np.nan)
+    values, counts = _finite_counts(array)
+    return np.where(counts == array.shape[0],
+                    values.sum(axis=0) / array.shape[0], np.nan)
 
 
 def ensemble_max(stack, *, nan_policy: str = DEFAULT_NAN_POLICY,
@@ -575,9 +571,10 @@ def ensemble_max(stack, *, nan_policy: str = DEFAULT_NAN_POLICY,
     """Member maximum at each point, under the stated NaN policy.
 
     The "ensemble max" map (max composite reflectivity, max updraft
-    helicity).  ``mask`` takes the maximum over the finite members only,
-    infinities excluded exactly as in :func:`ensemble_mean`, and leaves a
-    point no member has NaN.  ``refuse`` fails the product outright.
+    helicity).  ``mask`` leaves a point NaN where any member has no finite
+    value, as :func:`ensemble_mean` does: the strongest of some members is
+    not the strongest of the ensemble.  ``refuse`` fails the product
+    outright.
     Mirrors ``rustwx_ensemble::ensemble_max``.
     """
 
@@ -587,7 +584,7 @@ def ensemble_max(stack, *, nan_policy: str = DEFAULT_NAN_POLICY,
         return array.max(axis=0)
     finite = np.isfinite(array)
     out = np.where(finite, array, -np.inf).max(axis=0)
-    return np.where(finite.any(axis=0), out, np.nan)
+    return np.where(finite.all(axis=0), out, np.nan)
 
 
 def ensemble_spread(stack, *, ddof: int = 1,
@@ -599,8 +596,7 @@ def ensemble_spread(stack, *, ddof: int = 1,
     population, and every spread/skill comparison in the literature is
     the n-1 form.  Two members are the minimum; one member has no
     spread, and reporting 0.0 for it would read as perfect agreement.
-    Under ``mask`` that minimum is applied PER POINT: a point with one
-    finite member is NaN, not zero.
+    Under ``mask`` a point where any member has no finite value is NaN.
     """
 
     array = _as_stack(stack, nan_policy=nan_policy,
@@ -614,7 +610,7 @@ def ensemble_spread(stack, *, ddof: int = 1,
     with np.errstate(invalid="ignore", divide="ignore"):
         finite = np.isfinite(array)
         counts = finite.sum(axis=0)
-        usable = counts > ddof
+        usable = counts == array.shape[0]
         mean = ensemble_mean(array, nan_policy="mask")
         # The deviation is taken only where the member is finite, and the
         # excluded members contribute a hard zero to the sum of squares.
@@ -729,7 +725,12 @@ def exceedance_probability(stack, threshold: float, *,
                            radius_cells: float = 0.0,
                            nan_policy: str = DEFAULT_NAN_POLICY,
                            member_numbers=None) -> np.ndarray:
-    """Fraction of members exceeding ``threshold``; strictly greater.
+    """Fraction of members at or above ``threshold``.
+
+    On the limit counts, as in the maps the ensemble run draws itself and
+    as the site's list words it.  THE BREAKAGE THIS PREVENTS: ten members
+    that all stand on the limit had a chance of 0 percent here and 100
+    there.
 
     With a radius, this is the neighborhood-maximum ensemble probability
     (NMEP): each member is first reduced to its neighborhood maximum, and
@@ -737,25 +738,10 @@ def exceedance_probability(stack, threshold: float, *,
     the neighborhood maximum of the probability field instead would let
     one member's hit be reported at full ensemble confidence.
 
-    Under ``mask`` the DENOMINATOR at a point is the number of members
-    that have a finite value AT THAT POINT -- its own value, not its
-    neighborhood's.  Two things follow, and both are deliberate:
-
-    * counting a non-finite member as a non-exceedance against the full
-      roster understated the probability, and because ``np.maximum`` then
-      spread the NaN over the neighborhood it turned hits into misses:
-      the probe ``[10, NaN, 0]`` at threshold 5 fell from ``1`` at radius
-      0 to ``0`` at radius 1;
-    * fixing the voting roster to the point rather than to the disc keeps
-      the denominator independent of the radius, which is what makes the
-      advertised structural monotonicity EXACT rather than approximate.
-      A denominator that grew with the radius would let a probability
-      fall as the radius rose even with the masking right, and this
-      product's one structural promise would still be false.
-
-    So: a member with no valid forecast at a grid point does not vote on
-    that grid point at any radius, and a point where no member votes is
-    NaN at every radius.
+    Under ``mask`` a point where any member has no finite value OF ITS OWN
+    is NaN at every radius, and a neighbour without one is skipped.  Tying
+    the empty cells to the point rather than to the disc is what makes the
+    advertised monotonicity in the radius EXACT rather than approximate.
     """
 
     array = _as_stack(stack, nan_policy=nan_policy,
@@ -767,15 +753,15 @@ def exceedance_probability(stack, threshold: float, *,
             member = neighborhood_max(member, radius_cells,
                                       nan_policy=nan_policy)
         reduced[index] = member
+    # In the 32 bits a history holds: a member at 30 C is 303.149994 K there,
+    # under 303.15 in 64 bits, and it is on the limit.
+    reduced, threshold = reduced.astype(np.float32), np.float32(threshold)
     if nan_policy == "refuse":
-        return (reduced > threshold).mean(axis=0)
-    votes = np.isfinite(array)
-    exceeds = np.where(np.isfinite(reduced), reduced, -np.inf) > threshold
-    hits = (votes & exceeds).sum(axis=0)
-    counts = votes.sum(axis=0)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        return np.where(counts > 0, hits / np.where(counts > 0, counts, 1),
-                        np.nan)
+        return (reduced >= threshold).mean(axis=0)
+    hits = (np.where(np.isfinite(reduced), reduced, -np.inf)
+            >= threshold).sum(axis=0)
+    return np.where(np.isfinite(array).all(axis=0),
+                    hits / array.shape[0], np.nan)
 
 
 def probability_matched_mean(stack, *,
@@ -798,8 +784,8 @@ def probability_matched_mean(stack, *,
     The result has the mean's structure and the members' amplitude
     statistics.  Ties in the mean resolve by :data:`PMM_TIE_RULES`.
 
-    **Missingness stays where it is.**  A point with no finite member is
-    NaN in the output and takes no pooled value; the pooled distribution
+    **Missingness stays where it is.**  A point where a member has no
+    finite value is NaN in the output and takes no pooled value; the pooled distribution
     is drawn from the finite values only, and the every-M-th stride
     becomes "n_assignable values spread evenly through the finite pool",
     which reduces to Ebert's exact stride when nothing is missing.  The
@@ -825,8 +811,10 @@ def probability_matched_mean(stack, *,
     if n_assign == 0:
         return out.reshape(mean.shape)
 
-    values = array.reshape(-1)
-    pool = np.sort(values[np.isfinite(values)])[::-1]
+    # Only the points every member holds, the ones the ranks are made over: a
+    # whole-map member's values from outside another member's region are not
+    # dealt to the points inside it.
+    pool = np.sort(array[:, np.isfinite(mean)], axis=None)[::-1]
     if pool.size == 0:
         return out.reshape(mean.shape)
     # Evenly spaced draws from the pooled distribution: with a complete
@@ -850,6 +838,13 @@ def probability_matched_mean(stack, *,
         sizes = np.bincount(group, minlength=group.max() + 1)
         picked = (sums / sizes)[group]
     out[finite_index[order]] = picked
+    if tie_rule == "average":
+        # THE BREAKAGE THIS PREVENTS (22 Dec 2026): the ranks are made over
+        # the whole map at once, and one member's 58.8 mm of rain in
+        # Mississippi was drawn in Kansas, where no member had more than 40.8.
+        members = array.reshape(array.shape[0], -1)[:, finite_index]
+        out[finite_index] = np.clip(out[finite_index], members.min(axis=0),
+                                    members.max(axis=0))
     return out.reshape(mean.shape)
 
 
@@ -1978,7 +1973,7 @@ def render_max(stack, spec, *, lat, lon, plt, context, out_png, dpi,
     fig, axis = _figure(plt, lat, lon)
     mesh, ticks = _shaded_mesh(axis, lon, lat, values, spec)
     _finish(fig, axis, mesh,
-            title=f"ensemble max {spec.title}\n{context}",
+            title=f"ensemble max {spec.title.removeprefix('max ')}\n{context}",
             cbar_label=spec.units, out_png=out_png, dpi=dpi, ticks=ticks)
     plt.close(fig)
 
@@ -2019,10 +2014,10 @@ def render_probability(stack, spec, *, threshold, radius_km, radius_cells,
     else:
         scope = " at the grid point"
     _finish(fig, axis, mesh,
-            title=f"probability {spec.title} > {threshold:g} {spec.units}"
+            title=f"probability {spec.title} >= {threshold:g} {spec.units}"
                   f"{scope}\n{context}",
             cbar_label="fraction of members", out_png=out_png, dpi=dpi,
-            ticks=_PROB_LEVELS)
+            ticks=_PROB_LEVELS[1:])
     plt.close(fig)
 
 
@@ -2054,7 +2049,7 @@ def render_paintball(stack, spec, members, *, threshold, lat, lon, plt,
         # still earns a legend entry: "member 12 drew nothing" is a fact
         # about the forecast, and dropping it from the key would make the
         # reader count the colours to notice.
-        if np.nanmax(values) > threshold and np.nanmin(values) <= threshold:
+        if np.nanmax(values) >= threshold and np.nanmin(values) <= threshold:
             axis.contour(lon, lat, values, levels=[float(threshold)],
                          colors=[color], linewidths=0.9)
         handles.append(Line2D([0], [0], color=color, linewidth=1.4))
@@ -2062,7 +2057,7 @@ def render_paintball(stack, spec, members, *, threshold, lat, lon, plt,
     ncol = max(1, math.ceil(len(members) / 12))
     _finish_legend(
         fig, axis, handles, labels,
-        title=f"paintball {spec.title} > {threshold:g} {spec.units}"
+        title=f"paintball {spec.title} >= {threshold:g} {spec.units}"
               f"\n{context}",
         out_png=out_png, dpi=dpi, ncol=ncol)
     plt.close(fig)
@@ -2133,23 +2128,25 @@ def expand_requests(fields, products, thresholds, radii, *,
     return requests
 
 
-def radius_in_cells(radius_km: float | None,
-                    spacing_m: float | None) -> float:
+def radius_in_cells(radius_km: float | None, latitude, longitude) -> float:
     """Kilometres of neighborhood radius -> grid cells.
 
-    A file that declares no DX cannot be given a neighborhood at all: the
-    radius would be in unknown units, and guessing one is how a 5 km
-    neighborhood becomes a 5-cell one on a 250 m nest -- a 20x error that
-    produces a perfectly plausible-looking plot.
+    The cell is the middle ground distance between neighbours over the
+    whole grid (:func:`woof.ensemble.pool.lattice_spacing_m`), the rule of
+    the maps the ensemble run draws itself and of ``rw_ensbatch``.  A grid
+    whose cells are not square has no such radius and is refused by name:
+    a guessed one produces a perfectly plausible-looking plot.
     """
 
     if radius_km is None or radius_km <= 0.0:
         return 0.0
-    if spacing_m is None or spacing_m <= 0.0:
+    from woof.ensemble.pool import lattice_spacing_m
+    try:
+        spacing_m = lattice_spacing_m(latitude, longitude)
+    except ValueError as problem:
         raise EnsembleRefusal(
-            f"a {radius_km:g} km neighborhood needs the grid spacing, and "
-            f"these wrfouts declare no usable DX global attribute")
-    return float(radius_km) * 1000.0 / float(spacing_m)
+            f"a {radius_km:g} km neighborhood: {problem}") from problem
+    return float(radius_km) * 1000.0 / spacing_m
 
 
 def run_suite(root, *, fields, products, thresholds, radii, domain,
@@ -2165,10 +2162,8 @@ def run_suite(root, *, fields, products, thresholds, radii, domain,
 
     DEPRECATED FALLBACK under the render law: :func:`run_suite_rust` is
     the product tier and ``--engine auto`` reaches it by default.  This
-    path stays because two of its options have no Rust equivalent
-    (``--domain``, ``--dpi``) and because a checkout that has not built
-    the workspace must still be able to look at its ensemble -- with the
-    reason it fell back printed, never assumed.
+    path is reached by naming it, ``--engine matplotlib``, for a checkout
+    that has not built the workspace.
 
 
     Roster problems refuse up front (:class:`EnsembleRefusal`) -- an
@@ -2282,8 +2277,7 @@ def run_suite(root, *, fields, products, thresholds, radii, domain,
                     notes=(coverage.get(request.field), override_note))
                 _draw(request, spec, stack, members, lat=lat, lon=lon,
                       plt=plt, context=context, out_png=out_png, dpi=dpi,
-                      spacing_m=spacing_m, nan_policy=nan_policy,
-                      tie_rule=tie_rule)
+                      nan_policy=nan_policy, tie_rule=tie_rule)
             except (EnsembleRefusal, RuntimeError, ValueError, OSError,
                     KeyError) as exc:
                 failures.append(
@@ -2295,9 +2289,11 @@ def run_suite(root, *, fields, products, thresholds, radii, domain,
 
 
 def _draw(request: ProductRequest, spec: FieldSpec, stack, members, *,
-          lat, lon, plt, context, out_png, dpi, spacing_m,
+          lat, lon, plt, context, out_png, dpi,
           nan_policy=DEFAULT_NAN_POLICY,
           tie_rule=DEFAULT_PMM_TIE_RULE) -> None:
+    if request.product in ("mean", "spread", "pmm"):
+        stack = counted_values(spec.name, stack)
     if request.product == "mean":
         render_mean(stack, spec, lat=lat, lon=lon, plt=plt, context=context,
                     out_png=out_png, dpi=dpi, nan_policy=nan_policy)
@@ -2313,7 +2309,7 @@ def _draw(request: ProductRequest, spec: FieldSpec, stack, members, *,
                    out_png=out_png, dpi=dpi, nan_policy=nan_policy,
                    tie_rule=tie_rule)
     elif request.product == "prob":
-        cells = radius_in_cells(request.radius_km, spacing_m)
+        cells = radius_in_cells(request.radius_km, lat, lon)
         render_probability(stack, spec, threshold=request.threshold,
                            radius_km=request.radius_km, radius_cells=cells,
                            lat=lat, lon=lon, plt=plt, context=context,
@@ -2366,8 +2362,12 @@ def write_synthetic_ensemble(root, *, n_members: int = 5, nx: int = 24,
     root.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
     yy, xx = np.mgrid[0:ny, 0:nx].astype(float)
-    lat = np.tile(np.linspace(38.0, 40.0, ny)[:, None], (1, nx))
-    lon = np.tile(np.linspace(-98.0, -95.0, nx)[None, :], (ny, 1))
+    # The coordinates have the spacing the file states: a neighbourhood is
+    # counted in cells of it, and the reader measures it from these two.
+    from woof.static.projection import EARTH_RADIUS_M
+    cell = np.degrees(dx / EARTH_RADIUS_M)
+    lat = np.tile((39.0 + cell * (np.arange(ny) - (ny - 1) / 2))[:, None], (1, nx))
+    lon = np.tile((-96.5 + cell / np.cos(np.radians(39.0)) * (np.arange(nx) - (nx - 1) / 2))[None, :], (ny, 1))
 
     # The PRODUCTION global-attribute profile, not a bare GRID_ID.
     #
@@ -2732,7 +2732,7 @@ def enprod_main(args: argparse.Namespace) -> int:
             outdir=args.out, source_label=args.source_label,
             accept_status=accept_status, nan_policy=args.nan_policy,
             tie_rule=args.pmm_tie_rule, domain=args.domain,
-            layout_scale=scale, specs=specs)
+            layout_scale=scale, specs=specs, pmm_named=pmm_explicit)
     provenance: dict = {}
     try:
         written, failures = run_suite(
@@ -2870,11 +2870,71 @@ def _rust_delivery_facts(manifest, *, domain: str | None,
     return token, day
 
 
+def _shared_hours(manifest, *, domain: str | None,
+                  timeidx: int | None
+                  ) -> list[tuple[str | None, dict[int, tuple[Path, int]]]]:
+    """``[(valid time, {member: (its file, the index inside it)})]``.
+
+    Every valid time all members hold, in time order, or the one
+    ``timeidx`` names among them.  The breakage it prevents (23 Dec 2026):
+    'all' drew the first hour only, and with one member an hour short the
+    mean mixed two hours, because the engine takes one place in the list
+    for every member.  Here a member is matched by its clock.
+    """
+
+    from woof.ensemble import wrfout_inventory
+
+    series: dict[int, dict[str, tuple[Path, int]]] = {}
+    for member in manifest.members:
+        found: dict[str, tuple[Path, int]] = {}
+        for path in _wrfout_candidates(Path(member.directory)):
+            if domain is not None and wrfout_inventory.domain_token(path) != domain:
+                continue
+            try:
+                stamps = wrfout_inventory.wrfout_valid_times(path)
+            except Exception:  # noqa: BLE001 - the engine names it
+                # A file this cannot read is the engine's to refuse, with
+                # its own sentence: one call for the whole roster.
+                return [(None, {})]
+            for index, stamp in enumerate(stamps):
+                if stamp in found:
+                    raise EnsembleRefusal(
+                        f"member {member.number}: {stamp} is in "
+                        f"{found[stamp][0].name} and in {path.name}; refusing "
+                        f"to choose which frame is the forecast")
+                found[stamp] = (Path(path), index)
+        series[member.number] = found
+    shared = sorted(set.intersection(*(set(found) for found in series.values())))
+    if not shared:
+        raise EnsembleRefusal("the members share no valid time at all; there "
+                              "is nothing to ensemble")
+    for number, found in series.items():
+        surplus = sorted(set(found) - set(shared))
+        if surplus:
+            warn(f"member {number} holds {', '.join(surplus)}, which not every "
+                 f"member has; drawing the {len(shared)} valid time(s) all of "
+                 f"them hold")
+    if timeidx is not None:
+        if not 0 <= timeidx < len(shared):
+            raise EnsembleRefusal(f"--timeidx {timeidx} is out of range; the "
+                                  f"members share {len(shared)} valid time(s)")
+        shared = [shared[timeidx]]
+    hours = [(stamp, {number: found[stamp] for number, found in series.items()})
+             for stamp in shared]
+    for stamp, files in hours:
+        if len({index for _, index in files.values()}) != 1:
+            raise EnsembleRefusal(f"{stamp} lies at different places inside "
+                                  f"the members' files; write one valid time "
+                                  f"per file")
+    return hours
+
+
 def run_suite_rust(ens_root, *, fields, products, thresholds, radii,
                    timeidx, outdir, source_label, accept_status,
                    nan_policy, tie_rule, domain: str | None = None,
                    width: int | None = None, height: int | None = None,
-                   layout_scale: float | None = None, specs=None) -> int:
+                   layout_scale: float | None = None, specs=None,
+                   pmm_named: bool = True) -> int:
     """Drive ``rw_ensbatch`` once per (field, threshold, radius).
 
     With no ``width``/``height`` every canvas is planned from the members'
@@ -2903,11 +2963,17 @@ def run_suite_rust(ens_root, *, fields, products, thresholds, radii,
     skipped_rows: list[tuple[str, str]] = []
     families: dict[str, str] = {}
     frames = None if timeidx is None else int(timeidx)
+    hours: list[tuple[str | None, dict[int, tuple[Path, int]]]] = [(None, {})]
     try:
         roster = load_manifest(ens_root, accept_status=accept_status,
                                domain=domain)
         domain_token_value, valid_day = _rust_delivery_facts(
             roster, domain=domain, frames=frames)
+        try:
+            hours = _shared_hours(roster, domain=domain, timeidx=frames)
+        except EnsembleRefusal as exc:
+            print(f"enprod: {exc}", file=sys.stderr)
+            return 2
     except EnsembleRefusal as exc:
         roster = None
         if _manifest_schema(manifest) == V2_MANIFEST_SCHEMA:
@@ -2935,65 +3001,91 @@ def run_suite_rust(ens_root, *, fields, products, thresholds, radii,
         engine_out.mkdir(parents=True, exist_ok=True)
         if roster is not None and roster.schema == V2_MANIFEST_SCHEMA:
             manifest = engine_roster(roster, store_root)
-        for name in fields:
-            # The ENGINE's own row when it could be asked: a threshold
-            # and a unit slug kept in two places meant one panel's
-            # threshold read 30 degrees Celsius here and 303 kelvin
-            # there.
-            spec = (specs or FIELDS)[name]
-            field_thresholds = thresholds or ((1000.0, 400.0) if name in ("visibility", "fog_prob") else (spec.default_thresholds or (spec.default_threshold,)))
-            for threshold in field_thresholds:
-                for radius_km in (radii or (0.0,)):
-                    paths, problems, skipped, report = (
-                        rustwx_lanes.run_ensemble_renderer(
-                            engine_path, manifest, store_root=store_root,
-                            out_dir=engine_out, field=name,
-                            products=",".join(products),
-                            threshold=threshold,
-                            neighborhood_km=radius_km, frames=frames,
-                            nan_policy=nan_policy, pmm_tie_rule=tie_rule,
-                            accept_status=",".join(accept_status),
-                            source_label=source_label, domain=domain,
-                            width=width, height=height,
-                            layout_scale=layout_scale))
-                    for product, path in _rendered_pairs(report, paths):
-                        try:
-                            ensemble_key = ensemble_token(
-                                product, threshold=threshold,
-                                unit_slug=spec.unit_slug, radius_km=radius_km)
-                        except ValueError:
-                            ensemble_key = f"ens-{product}"
-                        filename = product_filename(
-                            name, ensemble_key, domain_token_value, valid_day)
-                        target = render_layout.place(
-                            outdir, domain=domain_token_value,
-                            product=f"{name}-{ensemble_key}", day=valid_day,
-                            filename=filename)
-                        if target.exists():
-                            # Two panels resolving to one delivered name
-                            # would be two forecasts and one file, and
-                            # the second write would report success while
-                            # destroying the first.  The engine's own
-                            # name is what tells them apart, so it stays.
-                            filename = f"{target.stem}_{Path(path).stem}.png"
-                        delivered, note = render_layout.deliver(
-                            outdir, path,
-                            domain=domain_token_value,
-                            product=f"{name}-{ensemble_key}",
-                            day=valid_day, filename=filename)
-                        if note:
-                            print(f"enprod: {note}", file=sys.stderr)
-                        families[str(Path(delivered).resolve())] = \
-                            f"{name}-{ensemble_key}"
-                        written.append(delivered)
-                    failures.extend(problems)
-                    skipped_rows.extend(skipped)
-                    for slug, reason in skipped:
-                        print(f"enprod: skipped {slug}: {reason}")
-                    for key in ("members", "coverage", "pmm_ties",
-                                "paintball_legend"):
-                        if key in report:
-                            print(f"enprod: {key} {report[key]}")
+        for stamp, files in hours:
+            hour_store, stamp_name, members = store_root, valid_day, None
+            if stamp is not None:
+                valid_day = render_layout.valid_day(stamp) or render_layout.UNDATED
+                stamp_name = stamp
+                # Each member's own file of this hour, in a store of its own:
+                # the engine counts places in the store it reads, and a whole
+                # series would be read again for every hour drawn.
+                hour_store = store_root / stamp.replace(":", "-")
+                members = {number: path for number, (path, _) in files.items()}
+                frames = next(iter(files.values()))[1]
+            for name in fields:
+                # The ENGINE's own row when it could be asked: a threshold
+                # and a unit slug kept in two places meant one panel's
+                # threshold read 30 degrees Celsius here and 303 kelvin
+                # there.
+                spec = (specs or FIELDS)[name]
+                field_thresholds = thresholds or ((1000.0, 400.0) if name in ("visibility", "fog_prob") else (spec.default_thresholds or (spec.default_threshold,)))
+                for threshold in field_thresholds:
+                    for radius_km in (radii or (0.0,)):
+                        # Only a chance changes with the limit and the
+                        # circle, and a paintball with the limit; the
+                        # others were drawn again for each one.
+                        first_radius = radius_km == (radii or (0.0,))[0]
+                        first_limit = threshold == field_thresholds[0]
+                        asked = [product for product in products
+                                 if (product != "pmm" or pmm_named
+                                     or getattr(spec, "pmm_in_all", False))
+                                 and (product == "prob"
+                                 or (product == "paintball" and first_radius)
+                                 or (first_radius and first_limit))]
+                        if not asked:
+                            continue
+                        paths, problems, skipped, report = (
+                            rustwx_lanes.run_ensemble_renderer(
+                                engine_path, manifest, store_root=hour_store,
+                                out_dir=engine_out, field=name,
+                                products=",".join(asked),
+                                threshold=threshold,
+                                neighborhood_km=radius_km, frames=frames,
+                                nan_policy=nan_policy, pmm_tie_rule=tie_rule,
+                                accept_status=",".join(accept_status),
+                                source_label=source_label, domain=domain,
+                                members=members, width=width, height=height,
+                                layout_scale=layout_scale))
+                        for product, path in _rendered_pairs(report, paths):
+                            try:
+                                ensemble_key = ensemble_token(
+                                    product, threshold=threshold,
+                                    unit_slug=spec.unit_slug, radius_km=radius_km)
+                            except ValueError:
+                                ensemble_key = f"ens-{product}"
+                            filename = product_filename(
+                                name, ensemble_key, domain_token_value, stamp_name)
+                            target = render_layout.place(
+                                outdir, domain=domain_token_value,
+                                product=f"{name}-{ensemble_key}", day=valid_day,
+                                filename=filename)
+                            if target in written or (stamp is None and target.exists()):
+                                # Two panels resolving to one delivered name
+                                # would be two forecasts and one file, and
+                                # the second write would report success while
+                                # destroying the first.  The engine's own
+                                # name is what tells them apart, so it stays.
+                                filename = f"{target.stem}_{Path(path).stem}.png"
+                            delivered, note = render_layout.deliver(
+                                outdir, path,
+                                domain=domain_token_value,
+                                product=f"{name}-{ensemble_key}",
+                                day=valid_day, filename=filename)
+                            if note:
+                                print(f"enprod: {note}", file=sys.stderr)
+                            families[str(Path(delivered).resolve())] = \
+                                f"{name}-{ensemble_key}"
+                            written.append(delivered)
+                        failures.extend(problems)
+                        skipped_rows.extend(skipped)
+                        for slug, reason in skipped:
+                            print(f"enprod: skipped {slug}: {reason}")
+                        for key in ("members", "coverage", "pmm_ties",
+                                    "paintball_legend"):
+                            if key in report:
+                                print(f"enprod: {key} {report[key]}")
+            if stamp is not None:
+                shutil.rmtree(hour_store, ignore_errors=True)
     for path in written:
         print(f"enprod: {path}")
     _publish_receipt(outdir, engine="rust",
@@ -3086,19 +3178,23 @@ def register_cli(subparsers) -> None:
     parser.add_argument(
         "--products", default="all", metavar="LIST",
         help=f"comma-separated products: {', '.join(PRODUCTS)}, or 'all' "
-             f"(default)")
+             f"(default).  'all' draws pmm, the probability-matched mean, "
+             f"of echo and precipitation only; of another field it is drawn "
+             f"when pmm is named")
     parser.add_argument(
         "--threshold", default="", metavar="LIST",
         help="comma-separated thresholds in the field's own "
              "units; default is the field's own (refl 40 dBZ, uh 75 "
-             "m2 s-2; visibility strictly below 1000 and 400 m). Every threshold gets its own probability and "
-             "paintball plot")
+             "m2 s-2; a member on the threshold counts; visibility "
+             "strictly below 1000 and 400 m). Every threshold gets its own "
+             "probability and paintball plot")
     parser.add_argument(
         "--neighborhood-km", default="0", metavar="LIST",
         help="comma-separated neighborhood radii in km for the "
              "probability product (default 0 = point probability).  Each "
              "member uses its maximum (minimum for visibility) within the radius before "
-             "the ensemble fraction is taken")
+             "the ensemble fraction is taken.  Refused on a grid whose "
+             "cells are not square, such as a global latitude-longitude one")
     parser.add_argument(
         "--domain", metavar="dNN",
         help="which domain to plot when members hold more than one "
@@ -3121,32 +3217,34 @@ def register_cli(subparsers) -> None:
         "--accept-status", default=",".join(DEFAULT_ACCEPT_STATUS),
         metavar="LIST",
         help=f"comma-separated manifest member statuses to accept "
-             f"(default {','.join(DEFAULT_ACCEPT_STATUS)}); any other "
-             f"status is a refusal naming the members")
+             f"(default {','.join(DEFAULT_ACCEPT_STATUS)}); a member with "
+             f"any other status, such as FAILED, is left out with a warning "
+             f"that names it, and the maps say how many members they are "
+             f"made of")
     parser.add_argument(
         "--nan-policy", default=DEFAULT_NAN_POLICY, choices=NAN_POLICIES,
         help="what to do with a non-finite member value -- NaN or "
-             f"+/-Inf (default {DEFAULT_NAN_POLICY}): 'mask' excludes it "
-             "from every reduction at that point, shrinks the denominator "
-             "with it, and stamps the resulting coverage on the panel; "
-             "'refuse' fails the whole product naming the members")
+             f"+/-Inf (default {DEFAULT_NAN_POLICY}): 'mask' leaves the "
+             "cell empty and the map says how many cells are empty because "
+             "some members have no value there; 'refuse' fails the whole "
+             "product naming the members")
     parser.add_argument(
         "--pmm-tie-rule", default=DEFAULT_PMM_TIE_RULE,
         choices=PMM_TIE_RULES,
         help="how the probability-matched mean resolves equal means "
-             f"(default {DEFAULT_PMM_TIE_RULE}): 'flat-index' is Ebert's "
-             "algorithm exactly and paints a deterministic but "
-             "meaningless row-major gradient across a plateau; 'average' "
-             "gives every point in a tie the group's mean intensity and "
-             "gives up the exact pooled distribution")
+             f"(default {DEFAULT_PMM_TIE_RULE}): 'average' gives every "
+             "point in a tie the group's mean intensity and stays between "
+             "the weakest and the strongest member there, as the maps of the "
+             "ensemble run itself do; 'flat-index' is Ebert's algorithm "
+             "exactly and paints a deterministic but meaningless row-major "
+             "gradient across a plateau")
     parser.add_argument(
         "--engine", default="auto", choices=("auto", "rust", "matplotlib"),
         help="which renderer draws the panels (default auto).  The render "
-             "law puts weather fields on the Rust renderer; 'auto' uses "
-             "rw_ensbatch when this checkout has built it and falls back "
-             "to matplotlib with the reason named, 'rust' refuses rather "
-             "than substituting, and 'matplotlib' selects the fallback "
-             "outright")
+             "law puts weather fields on the Rust renderer: 'auto' and "
+             "'rust' use rw_ensbatch and refuse, with the way to build or "
+             "fetch it, where it is missing; 'matplotlib' is the old route, "
+             "used only when it is named")
     parser.add_argument(
         "--make-fixture", type=Path, metavar="DIR",
         help="write a synthetic ensemble (members + manifest) to DIR and "

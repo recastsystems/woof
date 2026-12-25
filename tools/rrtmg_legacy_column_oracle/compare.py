@@ -16,11 +16,11 @@ from pathlib import Path
 
 import numpy as np
 
-#: WRF record -> WOOF output.  rthratensw_wrapper is RRTMG_SWRAD's own
-#: heating rate; the driver's published RTHRATENSW is RTHRATEN - RTHRATENLW
-#: and is compared separately (PUBLISHED).
-PAIRS = {"rthratenlw": "rthratenlw", "rthratensw_wrapper": "rthratensw",
-         "rthraten": "rthraten", "glw": "glw", "olr": "olr", "gsw": "gsw",
+#: WRF record -> WOOF output.  The driver's published RTHRATENSW is
+#: RTHRATEN - RTHRATENLW, and WOOF publishes that residual too (PUBLISHED);
+#: WRF's rthratensw_wrapper record, RRTMG_SWRAD's own rate, has no output
+#: here to compare with.
+PAIRS = {"rthratenlw": "rthratenlw", "rthraten": "rthraten", "glw": "glw", "olr": "olr", "gsw": "gsw",
          "swdown": "swdown", "coszen": "coszen", "cldfra": "cldfra",
          "swddir": "swddir", "swddif": "swddif", "o3rad": "o3rad"}
 PUBLISHED = {"rthratensw": "rthratensw"}

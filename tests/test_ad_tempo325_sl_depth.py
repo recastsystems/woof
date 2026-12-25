@@ -44,6 +44,22 @@ def test_generated_source_has_no_fixed_substep_limit():
     assert gen_src.count("if (substeps_sedi > sl_max_sub)") == 2
 
 
+def test_generated_source_compiles_without_a_card():
+    """Every kernel of the fast adjoint compiles: a helper the forward gains reaches the copies that hold
+    sedimentation alone, whose work has none of its fields (seen when the fall got the layers' own air)."""
+    nvrtc = pytest.importorskip("cupy.cuda").nvrtc
+    try:
+        nvrtc.getVersion()
+    except Exception as error:  # noqa: BLE001 - a machine without NVRTC
+        pytest.skip(f"no NVRTC here: {error}")
+    from woof.ad.gfs_v17.analytical import tempo325_ad_fast as TF
+    from woof.nvrtc_cache_key import compile_program
+    source, _ = TF.generate_fast_f32_source(check=True)
+    ptx = compile_program(source, ("-std=c++17", "-DTEMPO_NZ_MAX=8", "-DTEMPO_GEN=325", "-DSEDI_BLOCK=64",
+                                   "-arch=compute_80"), name="tempo325_twin.cu")
+    assert ptx
+
+
 def _deep_rain_case(cp, nz: int, ncol: int):
     """Columns with heavy rain and graupel over thin bottom layers: TEMPO's fall-speed CFL count
     reaches well past 10 semi-Lagrangian sub-steps at a 600 s time step."""

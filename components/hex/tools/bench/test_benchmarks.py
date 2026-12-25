@@ -26,7 +26,9 @@ def test_generated_page_matches_ledger():
     assert "](../benchmarks/receipts/submitted-60-cold.json)" not in rendered
     assert "[measured:" not in rendered and "TODO" not in rendered
     kentucky = _sections(rendered)["Kentucky regional scaling and capacity"]
-    assert "No 250 m two-card forecast has completed on record." in kentucky
+    # The 250 m two-card domain ran with the 0.7.4 work (docs/manual/12-same-host-ranks.md); the page says so.
+    assert "No 250 m two-card forecast has completed on record." not in kentucky
+    assert "0.7073 s per 1 s step" in " ".join(kentucky.split())
     assert "The weighted 381 km cut has no two-card timing on record." in kentucky
 
 
@@ -38,13 +40,27 @@ def test_unfilled_slot_in_the_regional_section_is_refused(tmp_path):
         (tmp_path / entry["receipt"]).write_bytes((page.TABLE.parent / entry["receipt"]).read_bytes())
     path = tmp_path / page.TABLE.name
     path.write_bytes(page.TABLE.read_bytes())
-    section = (page.TABLE.parent / "kentucky-regional.md.in").read_text()
-    for slot in ("[measured: big two-card peaks]", "**TODO: commit and receipt**"):
-        (tmp_path / "kentucky-regional.md.in").write_text(section + "\n" + slot + "\n")
-        with pytest.raises(ValueError, match="unfilled measurement slot"):
-            page.render(path)
-    (tmp_path / "kentucky-regional.md.in").write_text(section)
+    for prose in page.TABLE.parent.glob("*.md.in"):
+        (tmp_path / prose.name).write_bytes(prose.read_bytes())
+    for name in ("kentucky-regional.md.in", "gfs_v17-60km.md.in"):
+        section = (page.TABLE.parent / name).read_text()
+        for slot in ("[measured: big two-card peaks]", "**TODO: commit and receipt**"):
+            (tmp_path / name).write_text(section + "\n" + slot + "\n")
+            with pytest.raises(ValueError, match="unfilled measurement slot"):
+                page.render(path)
+        (tmp_path / name).write_text(section)
     assert page.render(path) == page.render(page.TABLE)
+
+
+def test_a_sections_prose_comes_from_its_source_file():
+    """THE BREAKAGE (3f5f3b500): a paragraph on the time to the first file and map was added to the generated ledger
+    by hand, so the page no longer matched what the renderer writes and the next render would have dropped it."""
+
+    note = (page.TABLE.parent / "gfs_v17-60km.md.in").read_text().rstrip()
+    rendered = page.render(page.TABLE)
+    sixty = _sections(rendered)["gfs_v17 at 60 km"]
+    assert note in sixty and rendered.count(note) == 1
+    assert "first map came at 152.2 s" in " ".join(sixty.split())
 
 
 def _sections(text):

@@ -29,8 +29,13 @@ passes (module_cumulus_driver.F:1274-1296, first_rk_step_part1.F:1562-1700):
     ICHOICE_DEEP = clos_choice, ISHALLOW_G3 = ishallow.
 Outputs: RTHCUTEN, RQVCUTEN, RQCCUTEN, RQICUTEN, RUCUTEN, RVCUTEN, RAINCV
 (pratec * dt), PRATEC, HTOP, HBOT, GD_CLOUD/GD_CLOUD2 and the shallow k22/kbcon/
-ktop/xmb words. Unlike GFDRV, GFL has no four-cell edge band and convects in
-every column of the tile, so no edge mask is applied.
+ktop/xmb words. Unlike GFDRV, WRF v4.8.0's GFL has no four-cell edge band and
+convects in every column of the tile. Strict numerics and a strict WRF process do
+the same; every other run leaves the band out (:func:`convecting_columns`).
+
+The column's heat is closed under gf_closed_column, the default (woof/core/gf_closed_column.py): WRF v4.8.0
+melts the precipitation that formed as ice without having frozen it, hands ice out with the heat of a
+liquid, and adds the heat of a loss of wind that is never taken from the wind.
 
 Not carried by WRF v4.8.0's GFL:
   * SPP (``spp_conv``): the GFL call passes no pattern. validate_spp_config
@@ -62,6 +67,37 @@ _SURF_OUT = ("htop", "hbot", "xmb_shallow", "raincv", "pratec")
 _INT_OUT = ("k22_shallow", "kbcon_shallow", "ktop_shallow")
 
 
+#: WRF's GFDRV, G3 and GD write no convection in these outermost cells of a
+#: grid with specified, nested or open sides (module_cu_gd.F:181-194).
+_EDGE_BAND = 4
+
+
+def convecting_columns(cfg, ny: int, nx: int) -> np.ndarray | None:
+    """[ny, nx] bool, True where the scheme runs; ``None`` is every column.
+
+    The breakage this prevents: the boundary zone is pulled back to the driving
+    model every step, so the scheme never uses its instability up there.  Over
+    the tropical sea (12 km, 20 December 2026, 12 h) the four outer rows
+    collected 13 mm of convective rain where the rows inside had 3.4 mm.
+    """
+
+    from woof import numerics
+    from woof.wrf_exact import ENABLED
+
+    # Strict numerics computes what WRF v4.8.0 computes for the same namelist,
+    # and its GFL convects in every column of the tile (module_cu_gfl_wrf.F90:
+    # itf = min(ite,ide-1), jtf = min(jte,jde-1), j_loop over jts..jtf): no band.
+    if ENABLED or numerics.peek() == "strict" or min(ny, nx) <= 2 * _EDGE_BAND:
+        return None
+    forced = bool(getattr(cfg, "specified", False) or getattr(cfg, "nested", False))
+    inside = np.ones((ny, nx), dtype=bool)
+    if forced or getattr(cfg, "open_x", False):
+        inside[:, :_EDGE_BAND] = inside[:, -_EDGE_BAND:] = False
+    if forced or getattr(cfg, "open_y", False):
+        inside[:_EDGE_BAND] = inside[-_EDGE_BAND:] = False
+    return None if inside.all() else inside
+
+
 class GrellFreitasLi:
     """Stateless ``cu_physics=3`` (WRF v4.8.0 GFL) callable for :class:`PhysicsDriver`.
 
@@ -79,6 +115,16 @@ class GrellFreitasLi:
     def __init__(self):
         self._driver = None
         self._scalars = {}
+        self._inside = None
+
+    def _convecting(self, cfg, ny, nx):
+        """:func:`convecting_columns` on the device, built once for a grid."""
+        key = (ny, nx, *(bool(getattr(cfg, name, False)) for name in ("specified", "nested", "open_x", "open_y")))
+        if self._inside is None or self._inside[0] != key:
+            import cupy as cp
+            inside = convecting_columns(cfg, ny, nx)
+            self._inside = (key, None if inside is None else cp.asarray(inside))
+        return self._inside[1]
 
     def _scalar(self, name, value, dtype):
         """A one-word device argument kept for the run; a new value is written on the device (no host copy)."""
@@ -157,6 +203,7 @@ class GrellFreitasLi:
         import cupy as cp
         from woof.core import gfl_873b414 as gfl
         from woof.core.gf import _native_result_type
+        from woof.core.gf_closed_column import closes_column, ice_heat, onto_model_layers
 
         flag = getattr(cfg, "spp_conv", 0) if spp_conv is None else spp_conv
         if flag:
@@ -167,6 +214,8 @@ class GrellFreitasLi:
         ncol = ny * nx
         active = (None if self._driver is None
                   else getattr(self._driver, "gf_active_column", None))
+        if active is None:
+            active = self._convecting(cfg, ny, nx)
         index = None if active is None else _active_index(self, active, ny, nx)
         n = ncol if index is None else int(index.size)
 
@@ -238,7 +287,8 @@ class GrellFreitasLi:
                    "ishallow_g3": (int(cfg.ishallow), cp.int32)}
         for name, (value, dtype) in scalars.items():
             f[name] = self._scalar(name, value, dtype)
-        gfl.launch_lane_columns(f, ncol=n, nz=nz)
+        closed = closes_column(cfg)
+        gfl.launch_lane_columns(f, ncol=n, nz=nz, closed_heat=closed)
 
         # Every level output back to WRF's [nz, ny, nx] in one fused unpack (inactive columns 0).
         lev = _unpack_lanes(level, len(_LEVEL_IN), _LEVEL_OUT, ncol=ncol, n=n, index=index,
@@ -262,12 +312,18 @@ class GrellFreitasLi:
         history_rates = {"rqicuten": rqi, "rucuten": grid(lev["rucuten"]),
                          "rvcuten": grid(lev["rvcuten"])}
         if getattr(state, "qi", None) is None:
-            from woof.wrf_exact import ENABLED
+            from woof.core.gf import wrf_publication
             # As for GF: stock cumulus_driver passes RQICUTEN even without prognostic
             # ice; addtendc leaves that cold slot unused under F_QI.
-            if not ENABLED:
+            if not wrf_publication():
                 rqc = cp.ascontiguousarray(rqc + rqi)
             rqi = None
+        elif closed:
+            # Condensate handed out as ice brings the heat that froze it.
+            rthcuten = ice_heat(rthcuten, rqi, atmosphere["exner"])
+        if closed:
+            rthcuten, rqvcuten, rqc, rqi = onto_model_layers(
+                (rthcuten, rqvcuten, rqc, rqi), atmosphere["pressure"], atmosphere["p_interface"])
         rainc = plane(sca["raincv"])
         if cfg.cu_rad_feedback:
             from woof.core.g3 import run_g3_diag
@@ -417,4 +473,5 @@ def _itimestep(state, cfg) -> int:
     f_thresh, which the WRF driver then sets to 0 (module_cu_gfl_wrf.F90:268-271).
     """
     dt = float(_model_clock_dt(cfg))
-    return int(round(float(getattr(state, "elapsed_seconds", 0.0)) / dt)) + 1 if dt > 0 else 1
+    from woof.core.domain_step import domain_itimestep
+    return domain_itimestep(state, dt) if dt > 0 and hasattr(state, "elapsed_seconds") else 1

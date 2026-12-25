@@ -45,7 +45,8 @@ def test_a_table_source_fetch_with_auto_reaches_its_transfer(tmp_path, monkeypat
     monkeypatch.setattr(fetch_routes, "run_plan", transfer)
     with pytest.raises(TransferReached):
         fetch.fetch_main(args)
-    assert plans[0].source_id == "rap" and plans[0].objects
+    # A typed plain ``rap`` asks for the publisher's 13 km files.
+    assert plans[0].source_id == "rap13" and plans[0].objects
 
 
 def _container_dispatch(tmp_path, monkeypatch, source, archive, mode):

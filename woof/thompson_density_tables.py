@@ -5,14 +5,16 @@ rain-graupel table, ``qr_acr_qg_mp38V1.dat`` -- one slab per graupel bulk
 density rho_g(1:9) = 50..800 kg m-3 (module_mp_thompson.F:4117-4125,
 :4192-4273) -- beside the three v4.6.1 caches it shares with mp=8/28.  WRF
 does not ship it: ``thompson_init`` computes it on first use when
-``write_thompson_mp38table`` is set, and so does WOOF, through the same
-Thompson table path the WRF 3.9 fork set takes
+``write_thompson_mp38table`` is set, and so does WOOF: on the card, in
+seconds and to the same bytes (:mod:`woof.table_kernels`).  Where no card
+answers it is computed on the processor through the same Thompson table
+path the WRF 3.9 fork set takes
 (:mod:`woof.thompson_fork_build`): hash-pinned public WRF source, a small
 pinned Fortran harness, unchanged ``thompson_init`` arithmetic, and the result held to its size and SHA-256 pin
 (:data:`woof.core.thompson_contract.HAIL_TABLE_ASSETS`) before anything
 reads it.  Bytes that differ from the pin are refused, never installed.
 
-THE ONE DIFFERENCE FROM THE FORK BUILD IS PARALLELISM, AND IT CANNOT MOVE A
+THE ONE DIFFERENCE BETWEEN THE TWO PROCESSOR BUILDS IS PARALLELISM, AND IT CANNOT MOVE A
 BIT.  The table integrates 9 x 37 x 37 x 37 x 37 size-distribution pairs
 over 100 x 100 size bins, about three quarters of an hour on one CPU.  WRF
 itself distributes exactly that loop over MPI ranks (DM_PARALLEL: each rank
@@ -47,13 +49,12 @@ import subprocess
 import tempfile
 from functools import lru_cache
 
-from woof import fetch_guard
 from woof.core.thompson_contract import (
     HAIL_GENERATED_TABLE_FILES, HAIL_MP38_TABLE_FILE, HAIL_TABLE_ASSETS,
     TableAsset, validate_table_assets,
 )
 from woof.table_assets import (
-    TableAssetError, classify_assets, fetch_asset_from_url,
+    TableAssetError, classify_assets, classify_for_staging, fetch_asset_from_url, hold_tables, install_table,
 )
 
 HAIL_TABLE_SOURCE_ROOT_ENV = "WOOF_THOMPSON_HAIL_TABLE_SOURCE_ROOT"
@@ -237,33 +238,35 @@ def splice_table_shares(share_files: list[Path], output: Path) -> None:
             handle.close()
 
 
-def _command(script: Path, work: Path, workers: int) -> list[str]:
+def linux_build_gap() -> str | None:
+    """What this machine lacks for a Fortran table build, or None."""
     if os.name == "nt":
-        distro = os.environ.get("WOOF_THOMPSON_FORK_WSL_DISTRO",
-                                "Ubuntu-24.04")
-        if shutil.which("wsl.exe") is None:
-            raise FileNotFoundError(
-                "The hail-aware Thompson table build needs WSL Ubuntu with "
-                "gfortran and dpkg-deb, or a directory holding the pinned "
-                f"{HAIL_MP38_TABLE_FILE} ({HAIL_TABLE_SOURCE_ROOT_ENV})")
-        prefix = ["wsl.exe", "-d", distro, "--"]
-        convert = lambda path: subprocess.check_output(  # noqa: E731
-            [*prefix, "wslpath", "-a", "-u",
-             str(path.resolve()).replace("\\", "/")], text=True).strip()
-        return [*prefix, "bash", convert(script), convert(work),
-                str(workers)]
-    if platform.system() != "Linux" or platform.machine() not in (
-            "x86_64", "AMD64"):
-        raise FileNotFoundError(
-            "The hail-aware Thompson table build needs Linux x86_64 with "
-            "gfortran and dpkg-deb, or a directory holding the pinned "
-            f"{HAIL_MP38_TABLE_FILE} ({HAIL_TABLE_SOURCE_ROOT_ENV})")
+        return None if shutil.which("wsl.exe") else "WSL Ubuntu with gfortran and dpkg-deb"
+    if platform.system() != "Linux" or platform.machine() not in ("x86_64", "AMD64"):
+        return "Linux x86_64 with gfortran and dpkg-deb"
     if shutil.which("gfortran") is None or shutil.which("dpkg-deb") is None:
-        raise FileNotFoundError(
-            "The hail-aware Thompson table build needs GNU Fortran "
-            "(gfortran) and dpkg-deb, or a directory holding the pinned "
-            f"{HAIL_MP38_TABLE_FILE} ({HAIL_TABLE_SOURCE_ROOT_ENV})")
-    return ["bash", str(script), str(work), str(workers)]
+        return "GNU Fortran (gfortran) and dpkg-deb"
+    return None
+
+
+def linux_build_command(script: Path, work: Path, workers: int, what: str,
+                        otherwise: str = "") -> list[str]:
+    """The command that runs a table build here: bash, or bash in WSL on Windows."""
+    gap = linux_build_gap()
+    if gap is not None:
+        raise FileNotFoundError(f"{what} needs {gap}{otherwise}")
+    if os.name != "nt":
+        return ["bash", str(script), str(work), str(workers)]
+    prefix = ["wsl.exe", "-d", os.environ.get("WOOF_THOMPSON_FORK_WSL_DISTRO", "Ubuntu-24.04"), "--"]
+    convert = lambda path: subprocess.check_output(  # noqa: E731
+        [*prefix, "wslpath", "-a", "-u", str(path.resolve()).replace("\\", "/")], text=True).strip()
+    return [*prefix, "bash", convert(script), convert(work), str(workers)]
+
+
+def _command(script: Path, work: Path, workers: int) -> list[str]:
+    return linux_build_command(
+        script, work, workers, "The hail-aware Thompson table build",
+        f", or a directory holding the pinned {HAIL_MP38_TABLE_FILE} ({HAIL_TABLE_SOURCE_ROOT_ENV})")
 
 
 def prepare_reference_runtime(work: Path) -> Path:
@@ -370,10 +373,26 @@ def build_hail_table(work: Path, classic_root: Path, *, log_path: Path,
 
 
 def _link_or_copy(source: Path, target: Path) -> None:
+    """``source`` under the name ``target``, linked or copied beside it first: a stopped copy leaves no half table."""
+    temporary = target.with_name(f".{target.name}.staging-{os.getpid()}")
+    temporary.unlink(missing_ok=True)
     try:
-        os.link(source, target)
-    except OSError:
-        shutil.copyfile(source, target)
+        try:
+            os.link(source, temporary)
+        except OSError:
+            shutil.copyfile(source, temporary)
+            install_table(temporary, target)
+        else:
+            os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _make_on_card(root: Path, absent) -> str | None:
+    """Make the set on this machine's card and install what is absent; None, or why it was not used."""
+    from woof.table_kernels import build_in_child
+    from woof.thompson_fork_assets import install_from_card
+    return install_from_card("wrf_461_hail", root, absent, HAIL_TABLE_ASSETS, build_in_child)
 
 
 def ensure_thompson_hail_tables(root=None, *, source_dir=None) -> Path:
@@ -381,7 +400,8 @@ def ensure_thompson_hail_tables(root=None, *, source_dir=None) -> Path:
 
     All four hail-aware generated assets are checked against their own
     size and SHA-256 pins. A supplied source must match the complete set.
-    First use rebuilds WRF's scalar tables locally. Classic caches are
+    First use makes them on the card, or without one rebuilds WRF's scalar
+    tables on the processor. Classic caches are
     reused only when their bytes also match the hail-aware pins.
     Existing wrong bytes are refused without overwrite.
     """
@@ -391,8 +411,8 @@ def ensure_thompson_hail_tables(root=None, *, source_dir=None) -> Path:
     if root is None:
         root = thompson_hail_table_root()
     root = Path(root)
-    with fetch_guard.hold("fetch-tables", root):
-        _valid, invalid, absent = classify_assets(root, HAIL_TABLE_ASSETS)
+    with hold_tables(root):
+        _valid, invalid, absent = classify_for_staging(root, HAIL_TABLE_ASSETS)
         if invalid:
             raise TableAssetError(
                 "hail-aware Thompson cache contains different bytes; "
@@ -406,7 +426,8 @@ def ensure_thompson_hail_tables(root=None, *, source_dir=None) -> Path:
             validate_table_assets(source, HAIL_TABLE_ASSETS)
             for asset in absent:
                 _link_or_copy(source / asset.filename, root / asset.filename)
-        else:
+        elif (failure := _make_on_card(root, absent)) is not None:
+            print(f"woof: not made on the card ({failure}); building them on the processor", flush=True)
             work = root / f".hail-build-{os.getpid()}"
             try:
                 build_hail_table(work, Path(thompson_table_root()),

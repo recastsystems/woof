@@ -8,11 +8,11 @@
 //! | plane | function |
 //! |---|---|
 //! | precip_mm, precip_conv_mm | rustwx-calc `surface::total_precip` (the renderer's `apcp`: RAINC + RAINNC + RAINSH; RAINC + RAINSH) |
-//! | mslp_hpa | wrf-core `slp` (WRF frames) or rw-mpas Shuell (frames converted from MPAS, `MPAS_BRIDGE_SCHEMA`), then rustwx-calc `mslp_smoothing::display_mslp`, as the renderer draws it |
+//! | mslp_hpa | rw-mpas Shuell, then rustwx-calc `mslp_smoothing::display_mslp`, as the renderer draws it |
 //! | cloud_low_pct, cloud_mid_pct, cloud_high_pct | wrf-core `cloudfrac` |
 //! | sbcape_jkg, sbcin_jkg, mlcape_jkg, mucape_jkg | wrf-core `sbcape`, `sbcin`, `mlcape`, `mucape` |
 //! | freezing_level_agl_m | wrf-core `freezing_level` |
-//! | gust_ms | rustwx-calc `surface::gust_10m` on wrf-core `height_agl`, `wspd`, `wspd10` and PBLH |
+//! | gust_ms | rw-post `group_e::gust::plane` on the frame's winds, stability and turbulence (the map's and the GRIB2 file's gust) |
 //! | wspd80_ms, wdir80_deg, wspd100_ms, wdir100_deg | rustwx-calc `hubwind::interpolate` (the hub-height products' interpolation) |
 //! | visibility_m | rustwx-calc `visibility::compute_visibility` |
 //! | refl_comp_dbz | rustwx-calc `surface::composite_reflectivity_from_dbz` on REFL_10CM, else the model's REFC |
@@ -23,17 +23,18 @@
 //!
 //! A plane whose inputs the frame does not carry is left out and named in the notes' `absent`, never filled.
 //!
-//! The wrf-core planes (slp, cloudfrac, the four CAPE planes, freezing_level, wspd) are computed here, on every core,
+//! The wrf-core planes (cloudfrac, the four CAPE planes, freezing_level, wspd) are computed here, on every core,
 //! by wrf-core's own arithmetic in its order on the inputs its `getvar` reads (the vendored wrf-core of this
 //! workspace), so each stored value is the one `getvar` gives; the tests hold each to `getvar` bit for bit
 //! (`crate::cape` for CAPE; `exact_tests` here, on a real frame named by RW_COLUMNS_WRFOUT). WHAT BREAKAGE THIS
 //! PREVENTS: through `getvar` the section copied each 3-D field into wrf-core's cache on one thread, read QCLOUD and
-//! QICE again on one thread, walked the grid on one thread for slp, cloud, the freezing level and wind speed, and ran
+//! QICE again on one thread, walked the grid on one thread for cloud, the freezing level and wind speed, and ran
 //! the four CAPE planes as three separate parcel passes: about 9.5 s of a 12 km CONUS frame's 10 s on 24 threads.
 //!
 //! Memory: the caller hands over the grid's pressure, temperature and height (moved, not copied); the section adds
 //! the temperature in K, QVAPOR and the height above ground, and each 3-D field is dropped once its last plane is
 //! made, so about nine 3-D fields are held at once (the grid itself is seven).
+use rw_post::group_e::gust;
 use crate::input;
 use crate::store::Res;
 use rayon::prelude::*;
@@ -111,7 +112,7 @@ fn notes_table() -> Map<String, Value> {
         ("graupel_mm", "graupel since the start, liquid water equivalent (GRAUPELNC)"),
         ("hail_mm", "hail since the start, liquid water equivalent (HAILNC)"),
         ("snow_depth_m", "snow depth on the ground (SNOWH)"),
-        ("mslp_hpa", "sea-level pressure as the map draws it: the reduction (wrf-core slp, or NCEP Shuell on frames converted from MPAS), smoothed over ground above 500 m"),
+        ("mslp_hpa", "sea-level pressure as the map draws it: the NCEP Shuell reduction, smoothed over rough ground"),
         ("cloud_low_pct", "low cloud (surface to 800 hPa), wrf-core cloudfrac: 100 where any level holds cloud water or ice above 1e-6 kg/kg, else 0"),
         ("cloud_mid_pct", "mid cloud (800 to 450 hPa), wrf-core cloudfrac"),
         ("cloud_high_pct", "high cloud (above 450 hPa), wrf-core cloudfrac"),
@@ -120,7 +121,7 @@ fn notes_table() -> Map<String, Value> {
         ("mlcape_jkg", "mixed-layer CAPE (wrf-core mlcape)"),
         ("mucape_jkg", "most-unstable CAPE (wrf-core mucape)"),
         ("freezing_level_agl_m", "height above ground of the first 0 C crossing going up (wrf-core freezing_level); 0 where the ground is below freezing"),
-        ("gust_ms", "10 m gust at the hour: the wind at the top of the boundary layer mixed down (the map's gust)"),
+        ("gust_ms", "10 m gust at the hour: the strongest boundary-layer wind its turbulence can bring down (the surface layer's turbulence where the run carries no turbulence energy), at most the 10 m wind and 7.71 times the surface layer's turbulent wind; the map's and the GRIB2 file's gust"),
         ("wspd80_ms", "wind speed 80 m above ground (the hub-height products' interpolation)"),
         ("wdir80_deg", "wind direction 80 m above ground, degrees the wind blows from"),
         ("wspd100_ms", "wind speed 100 m above ground"),
@@ -128,9 +129,9 @@ fn notes_table() -> Map<String, Value> {
         ("visibility_m", "visibility at the surface (Stoelinga-Warner hydrometeor extinction with the RUC humidity limit, capped at 90 km)"),
         ("refl_comp_dbz", "composite (column maximum) reflectivity"),
         ("ptype_rain", "1 where the map's precipitation type at this time is rain (a rain-snow mix sets rain and snow), else 0: the lowest level's fall flux of rain, snow and graupel at least 0.1 mm/h, frozen share at most 0.3 (0.3 to 0.7: the mix), 2 m air above 0 C"),
-        ("ptype_freezing_rain", "1 where the map's precipitation type at this time is freezing rain (frozen share of the fall flux at most 0.3, 2 m air at or below 0 C), else 0"),
+        ("ptype_freezing_rain", "1 where the map's precipitation type at this time is freezing rain (frozen share of the fall flux at most 0.3, 2 m air at or below 0 C or the ground below it; or the liquid of a mix with snow where the 2 m air is at or below 0 C), else 0"),
         ("ptype_ice_pellets", "1 where the map's precipitation type at this time is ice pellets (sleet: frozen share at least 0.7, more graupel than snow, a melting layer within 3 km above a sub-freezing 2 m), else 0"),
-        ("ptype_snow", "1 where the map's precipitation type at this time is snow (frozen share at least 0.7 and not ice pellets; or the rain-snow mix), else 0"),
+        ("ptype_snow", "1 where the map's precipitation type at this time is snow (frozen share at least 0.7 and not ice pellets; or a mix with rain or freezing rain), else 0"),
         ("warm_layer_aloft", "1 where 2 m air is at or below 0 C and some model level within 3 km above the ground is warmer than 0 C (the melting layer the ice-pellet rule needs), else 0"),
         ("snow_ratio_kuchera", "the Kuchera snow-to-liquid ratio at this time: 12 + (271.16 K - Tmax), or 12 + 2 (271.16 K - Tmax) when Tmax is warmer, floored at 0, where Tmax is the warmest model level from the ground up to 500 hPa (the snow_kuchera_window map's ratio)"),
         ("swdown_wm2", "downward shortwave radiation at the surface at the hour"),
@@ -176,9 +177,12 @@ pub fn compute(f: &WrfFile, path: &Path, ti: usize, g: Kept<'_>) -> Res<Surface>
     let names2 = [
         "RAINC", "RAINNC", "RAINSH", "SNOWNC", "GRAUPELNC", "HAILNC", "SNOWH", "SWDOWN", "PBLH", "REFC", "WSPD10MAX",
         "GUST_EST_MAX", "COSALPHA", "SINALPHA", "UP_HELI_MAX", "UP_HELI_MAX01", "UP_HELI_MAX02", "UP_HELI_MAX03",
-        "NAM_CRAIN", "NAM_CFRZR", "NAM_CICEP", "NAM_CSNOW",
+        "NAM_CRAIN", "NAM_CFRZR", "NAM_CICEP", "NAM_CSNOW", "UST", "HFX", "QFX", "LH",
+        "I_RAINC", "I_RAINNC",
     ];
     let mut two = input::read_whole(f, path, ti, &names2)?;
+    // Rain the run emptied into its bucket counters is part of its totals.
+    crate::input::refill_buckets(f, &mut two)?;
     // The run's own categorical type, when the frame carries all four planes (the NAM route's column copy: its NCEP-style
     // dominant type, the planes of its GRIB2 CRAIN, CFRZR, CICEP and CSNOW records): [rain, freezing rain, ice pellets,
     // snow], 0/1, NaN where a plane is missing.
@@ -241,33 +245,26 @@ pub fn compute(f: &WrfFile, path: &Path, ti: usize, g: Kept<'_>) -> Res<Surface>
     }
     // wrf-core's temperature, in its order: (T + 300) * (p / P0)^kappa.
     let tk: Vec<f64> = theta.par_iter().zip(p.par_iter()).with_min_len(crate::CELLS_PER_TASK).map(|(th, pr)| (th + 300.0) * (pr / P0).powf(KAPPA)).collect();
+    // The gust's virtual potential temperature (stage 6), while the potential temperature is held.
+    let thv: Vec<f32> = theta.par_iter().zip(qv.par_iter()).with_min_len(crate::CELLS_PER_TASK).map(|(th, q)| gust::theta_v(th + 300.0, *q)).collect();
     drop(theta);
     // wrf-core's height_agl, in its order: height_msl - terrain.
     let hagl: Vec<f64> = z.par_iter().enumerate().with_min_len(crate::CELLS_PER_TASK).map(|(idx, hv)| hv - terrain[idx % n]).collect();
     lap(&mut stages, "seed_ms");
 
     // 3. Sea-level pressure, the map's: the reduction, then the smoothing over high ground.
-    let reduced: Result<Vec<f32>, String> = if f.global_attr_str("MPAS_BRIDGE_SCHEMA").is_ok() {
-        Ok((0..n)
-            .into_par_iter()
-            .with_min_len(crate::CELLS_PER_TASK)
-            .map(|ij| rw_mpas::mslp::shuell_mslp_pa(ps[ij], terrain[ij], tk[ij], qv[ij], z[ij]) as f32)
-            .collect())
-    } else {
-        isolate("slp", || Ok(sea_level_pa(&p, &tk, &qv, &z, n, nz))).map(|v| plane32(&v))
-    };
+    let mut values: Vec<f32> = (0..n)
+        .into_par_iter()
+        .with_min_len(crate::CELLS_PER_TASK)
+        .map(|ij| rw_mpas::mslp::shuell_mslp_pa(ps[ij], terrain[ij], tk[ij], qv[ij], z[ij]) as f32)
+        .collect();
     drop(z);
-    match reduced {
-        Ok(mut values) => {
-            let terrain32: Vec<f32> = terrain.iter().map(|z| *z as f32).collect();
-            let lat32: Vec<f32> = lat.iter().map(|v| *v as f32).collect();
-            let lon32: Vec<f32> = lon.iter().map(|v| *v as f32).collect();
-            rustwx_calc::mslp_smoothing::display_mslp(&mut values, &terrain32, &lat32, &lon32, nx, ny);
-            // Stored in hPa: the map's Pa word divided by 100 (one f32 rounding).
-            planes.push(Plane { name: "mslp_hpa", units: "hPa", data: values.iter().map(|v| (*v as f64 / 100.0) as f32).collect() });
-        }
-        Err(e) => miss(&mut absent, &["mslp_hpa"], e),
-    }
+    let terrain32: Vec<f32> = terrain.iter().map(|z| *z as f32).collect();
+    let lat32: Vec<f32> = lat.iter().map(|v| *v as f32).collect();
+    let lon32: Vec<f32> = lon.iter().map(|v| *v as f32).collect();
+    rustwx_calc::mslp_smoothing::display_mslp(&mut values, &terrain32, &lat32, &lon32, nx, ny);
+    // Stored in hPa: the map's Pa word divided by 100 (one f32 rounding).
+    planes.push(Plane { name: "mslp_hpa", units: "hPa", data: values.iter().map(|v| (*v as f64 / 100.0) as f32).collect() });
     lap(&mut stages, "mslp_ms");
 
     // 4. Instability: wrf-core's sbcape, sbcin, mlcape and mucape, the same numbers, in one pass over the columns
@@ -397,25 +394,40 @@ pub fn compute(f: &WrfFile, path: &Path, ti: usize, g: Kept<'_>) -> Res<Surface>
                 }
                 Err(e) => miss(&mut absent, &["wspd80_ms", "wdir80_deg", "wspd100_ms", "wdir100_deg"], e),
             }
-            match two.get("PBLH") {
-                Some(pblh) => {
-                    let gust = (|| {
-                        // wrf-core's wspd (grid-relative speed of the destaggered wind, its expression) and wspd10.
-                        let wspd: Vec<f64> = ud
-                            .par_iter()
-                            .zip(vd.par_iter())
-                            .with_min_len(crate::CELLS_PER_TASK)
-                            .map(|(u, v)| (u * u + v * v).sqrt())
-                            .collect();
-                        let w10 = getvar(f, ti, "wspd10", None, n, 1)?;
-                        Ok::<_, String>(sfc::gust_10m(&hagl, &wspd, pblh, &w10, nz, n))
-                    })();
-                    match gust {
-                        Ok(v) => planes.push(Plane { name: "gust_ms", units: "m/s", data: v }),
-                        Err(e) => miss(&mut absent, &["gust_ms"], e),
-                    }
-                }
-                None => miss(&mut absent, &["gust_ms"], "the frame carries no PBLH".into()),
+            let gust = (|| {
+                let narrow = |v: &[f64]| -> Vec<f32> { v.iter().map(|x| *x as f32).collect() };
+                let tke = gust::choose_tke(n, nz, |name| {
+                    Ok(input::read_whole(f, path, ti, &[name])?.remove(name).map(|v| narrow(&v)))
+                })?;
+                let (h, ua, va) = (narrow(&hagl), narrow(&ud), narrow(&vd));
+                let (sp, a10, b10, a2, r2) = (narrow(ps), narrow(u10), narrow(v10), narrow(t2), narrow(q2));
+                let plane = |name: &str| two.get(name).map(|v| narrow(v));
+                let (ust, hfx, qfx, lh) = (plane("UST"), plane("HFX"), plane("QFX"), plane("LH"));
+                gust::plane(
+                    &gust::GustInputs {
+                        cells: n,
+                        nz,
+                        theta_v: &thv,
+                        height_agl: &h,
+                        u: &ua,
+                        v: &va,
+                        tke: tke.as_ref().map(|t| t.0.as_slice()),
+                        psfc: &sp,
+                        u10: &a10,
+                        v10: &b10,
+                        ust: ust.as_deref(),
+                        t2: Some(&a2),
+                        q2: Some(&r2),
+                        hfx: hfx.as_deref(),
+                        qfx: qfx.as_deref(),
+                        lh: lh.as_deref(),
+                    },
+                    None,
+                )
+            })();
+            match gust {
+                Ok((v, _)) => planes.push(Plane { name: "gust_ms", units: "m/s", data: v }),
+                Err(e) => miss(&mut absent, &["gust_ms"], e),
             }
         } else {
             miss(&mut absent, &["gust_ms", "wspd80_ms", "wdir80_deg", "wspd100_ms", "wdir100_deg"], "U/V are not on the staggered grid".into());
@@ -454,7 +466,9 @@ pub fn compute(f: &WrfFile, path: &Path, ti: usize, g: Kept<'_>) -> Res<Surface>
     match (q.get("QRAIN"), q.get("QSNOW")) {
         (Some(qr), Some(qs)) if qr.len() >= n && qs.len() >= n => {
             let qg = q.get("QGRAUP").filter(|g| g.len() >= n).map(Vec::as_slice);
-            let [rain, fzra, pellets, snow] = rustwx_calc::ptype::classify(qr, qs, qg, t2, ps, &warm_aloft, n);
+            let skin = f.has_var("TSK").then(|| getvar(f, ti, "TSK", None, n, 1)).transpose()?;
+            let [rain, fzra, pellets, snow] =
+                rustwx_calc::ptype::classify(qr, qs, qg, t2, ps, skin.as_deref(), &warm_aloft, n);
             planes.push(Plane { name: "ptype_rain", units: "0/1", data: rain });
             planes.push(Plane { name: "ptype_freezing_rain", units: "0/1", data: fzra });
             if qg.is_some() {
@@ -498,62 +512,6 @@ pub fn compute(f: &WrfFile, path: &Path, ti: usize, g: Kept<'_>) -> Res<Surface>
     notes.retain(|k, _| held.contains(k.as_str()) || ["psfc_hpa", "orog_m", "t2_c", "td2_c", "u10_ms", "v10_ms"].contains(&k.as_str()));
     notes.insert("absent".into(), Value::Object(absent));
     Ok(Surface { planes, notes: Value::Object(notes), stages })
-}
-
-/// wrf-core's `slp` in Pa, as `getvar(.., "slp", units "Pa")` gives it (diag::pressure::compute_slp, wrf-python's
-/// reduction, then its hPa value times 100): its arithmetic and constants, per column on every core.
-fn sea_level_pa(pres: &[f64], tk: &[f64], qv: &[f64], z: &[f64], nxy: usize, nz: usize) -> Vec<f64> {
-    const G_SLP: f64 = 9.81;
-    const RD_SLP: f64 = 287.0;
-    const USSALR: f64 = 0.0065;
-    const PCONST: f64 = 10000.0;
-    const TC: f64 = 273.16 + 17.5;
-    (0..nxy)
-        .into_par_iter()
-        .with_min_len(crate::CELLS_PER_TASK / 8)
-        .map(|ij| {
-            let p_sfc = pres[ij];
-            let mut klo = 0usize;
-            let mut found = false;
-            for k in 0..nz {
-                if (p_sfc - pres[k * nxy + ij]) >= PCONST {
-                    klo = k;
-                    found = true;
-                    break;
-                }
-            }
-            if !found {
-                klo = nz - 1;
-            }
-            let khi = if klo > 0 { klo - 1 } else { klo + 1 };
-            let plo = pres[klo * nxy + ij];
-            let phi = pres[khi * nxy + ij];
-            let qlo = qv[klo * nxy + ij].max(0.0);
-            let qhi = qv[khi * nxy + ij].max(0.0);
-            let tlo = tk[klo * nxy + ij] * (1.0 + 0.608 * qlo);
-            let thi = tk[khi * nxy + ij] * (1.0 + 0.608 * qhi);
-            let zlo = z[klo * nxy + ij];
-            let zhi = z[khi * nxy + ij];
-            let p_at_pconst = p_sfc - PCONST;
-            let (t_at_pconst, z_at_pconst) = if (plo - phi).abs() < 1.0 {
-                (tlo, zlo)
-            } else {
-                let frac = (p_at_pconst.ln() - phi.ln()) / (plo.ln() - phi.ln());
-                (thi + frac * (tlo - thi), zhi + frac * (zlo - zhi))
-            };
-            let t_surf = t_at_pconst * (p_sfc / p_at_pconst).powf(USSALR * RD_SLP / G_SLP);
-            let mut t_sea_level = t_at_pconst + USSALR * z_at_pconst;
-            if t_surf <= TC && t_sea_level >= TC {
-                t_sea_level = TC;
-            } else {
-                t_sea_level = TC - 0.005 * (t_surf - TC) * (t_surf - TC);
-            }
-            let z_sfc = z[ij];
-            let hpa = 0.01 * (p_sfc * (2.0 * G_SLP * z_sfc / (RD_SLP * (t_sea_level + t_surf))).exp());
-            // getvar's unit conversion, hPa -> Pa (units::convert_value).
-            hpa * 100.0
-        })
-        .collect()
 }
 
 /// wrf-core's `freezing_level` (diag::extra::compute_freezing_level): the height above ground of the first 0 C
@@ -648,7 +606,7 @@ mod route_type_tests {
 mod exact_tests {
     use super::*;
 
-    /// On a real history frame (`RW_COLUMNS_WRFOUT`, time 0): the temperature, height above ground, slp (Pa),
+    /// On a real history frame (`RW_COLUMNS_WRFOUT`, time 0): the temperature, height above ground,
     /// freezing level and wind speed made here are wrf-core's getvar values bit for bit, from the parallel grid's
     /// own pressure, temperature and height (the inputs the column store hands the section).
     #[test]
@@ -670,7 +628,6 @@ mod exact_tests {
         assert!(same(&tk, &f.temperature(0).unwrap()), "temperature");
         assert!(same(&hagl, &f.height_agl(0).unwrap()), "height_agl");
         assert!(same(&g.p, &f.full_pressure(0).unwrap()) && same(&g.t, &f.temperature_c(0).unwrap()) && same(&g.z, &f.height_msl(0).unwrap()));
-        assert!(same(&sea_level_pa(&g.p, &tk, &qv, &g.z, n, nz), &get("slp", Some("Pa"))), "slp");
         assert!(same(&freezing_level(&g.t, &hagl, n, nz), &get("freezing_level", None)), "freezing_level");
         let ud = f.u_destag(0).unwrap();
         let vd = f.v_destag(0).unwrap();

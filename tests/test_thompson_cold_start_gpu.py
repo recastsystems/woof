@@ -57,7 +57,7 @@ def test_cold_start_numbers_and_receipt_bits(mp, device_alt, monkeypatch):
 
 
 @pytest.mark.parametrize("species", ["rain", "ice", "cloud"])
-def test_cold_start_extreme_seed_bits(species):
+def test_cold_start_extreme_seed_bits(species, monkeypatch):
     cp = _cupy()
     from woof.ingest.closure_device import gathered_numbers
     from woof.ingest.real import _cold_start_rain_ice_number, _cold_start_droplet_number
@@ -87,6 +87,20 @@ def test_cold_start_extreme_seed_bits(species):
     np.testing.assert_array_equal(np.isfinite(actual), np.isfinite(expected))
     finite = np.isfinite(expected)
     np.testing.assert_array_equal(actual[finite].view(np.uint32), expected[finite].view(np.uint32))
+    if species == "rain":
+        # A default run compiles the kernel in binary32: a trace of cold rain (6.4e-27 kg/kg at 247 K, from an ICON-D2
+        # start) got an infinite number there and the start was refused.
+        from woof import fp32_source
+        from woof.core import kernels
+        module = cp.RawModule(code=fp32_source.rewrite(kernels.module_source("thompson_cold_start")), options=("-std=c++17",))
+        monkeypatch.setattr("woof.ingest.closure_device.get_kernel", lambda unit, name: module.get_function(name))
+        mass = np.array([6.418245e-27, 1e-15, 1e-30, 1e-38, 1e-44, 1e-20, 2e-5], dtype=np.float32)
+        alt, temp = np.full(7, 1.5424847, np.float32), np.full(7, 247.2162, np.float32)
+        zero = np.zeros(7, np.float32)
+        got = gathered_numbers("rain", mass, zero, alt, temp, zero, zero + 1)[0].get()
+        want, _, _ = _cold_start_rain_ice_number("rain", mass, zero, alt, temp)
+        np.testing.assert_allclose(got[:-1], want[:-1], rtol=1e-5)
+        assert np.isfinite(got).all()
 
 
 @pytest.mark.parametrize("alt", [0.0, np.nan])

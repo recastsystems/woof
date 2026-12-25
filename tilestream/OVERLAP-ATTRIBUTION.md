@@ -12,8 +12,8 @@ rather than suspected. The instrument was `tilestream/overlap_attrib.py`
 ## The venue, stated first because the ratios depend on it
 
 Node 4: RTX 5080 16 GB, sm_120, CUDA 13.1 (runtime 13.0.20), cupy-cuda13x
-14.1.1, python 3.12.  The gpu-mutex was held by this lane
-(`/workspace/gpu-mutex/holder`) and `nvidia-smi` showed zero other compute
+14.1.1, python 3.12.  This lane held the card alone (an exclusive lock),
+and `nvidia-smi` showed zero other compute
 processes for every number below.
 
 * **`asyncEngineCount == 2`, not 1.**  The old box's central constraint does

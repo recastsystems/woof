@@ -10,6 +10,8 @@ nz - 3 (``phi[5]`` with eight levels), which output nz - 5 reads too.
 Each case runs one launch of the kernel on a small domain with random fields, and compares the coloured reverse
 with the same generated reverse run with atomic additions (``make_bwd(..., atomic=True)``), word for word, and
 checks the dot test <TL dx, w> = <dx, AD w> on the coloured one.  On 3.0.9 the coloured gradients lose additions.
+The two closures run over sloping ground with the slope cap on.  Their neighbours' reads there are of the base state,
+which is held constant, so ``wrf_tke_km``'s passes stay column-local.
 A second check needs no card: the pass schedule itself never puts two threads that read a common input word into
 one pass, for the stencil each kernel reads (read off the forward source).
 """
@@ -59,7 +61,24 @@ def test_the_colour_strides_cover_the_boundary_reads(kname):
                 assert not (own & top_reads), (sk, k)
 
 
+def test_the_passes_of_every_coloured_kernel_cover_its_whole_grid():
+    """The passes' limits are the kernel's own nz, ny, nx, wherever they stand among its arguments.
+
+    Breakage this prevents: they were counted from the end of the argument list, so the switch ``slope_cap``, added
+    last, made the reverse of ``wrf_smag3d_km`` and ``wrf_tke_km`` cover two columns in x: a gradient without the
+    eddy coefficients' part nearly everywhere, and only the per-kernel dot test showed it."""
+    H = _h()
+    for kname in H.COLOR_SPECS:
+        specs = H._meta("smag2d")[kname]
+        pre = [{"nz": 50, "ny": 48, "nx": 40}.get(sp["name"], 1) if sp["type"] == "int" else None for sp in specs]
+        assert H._thread_limits(specs, pre, (52, 52, 48)) == (51, 49, 41), kname
+        assert H._thread_limits(specs, pre, (52, 48, 40)) == (51, 48, 40), kname
+
+
 # ------------------------------------------------------------------------------------------------ on a card
+CLOSURES = ("wrf_smag3d_km", "wrf_tke_km")
+
+
 def _launch(kname, nz, ny, nx, boundary_x, boundary_y, seed):
     """A launch of ``kname`` on random fields: (meta, pre_args) as the recorder hands them to the handlers."""
     import cupy as cp
@@ -73,12 +92,13 @@ def _launch(kname, nz, ny, nx, boundary_x, boundary_y, seed):
         n, role = sp["name"], sp["role"]
         if sp["type"] == "int":
             val = {"nz": nz, "ny": ny, "nx": nx, "phb3d": 1, "boundary_x": boundary_x, "boundary_y": boundary_y,
-                   "moist": 0, "thb3d": 1, "has_qc": 0, "has_qi": 0}[n]
+                   "moist": 0, "thb3d": 1, "has_qc": 0, "has_qi": 0, "isotropic": 0, "slope_cap": 1}[n]
             pre.append(val)
             continue
         if role == "passive_scalar":
             pre.append({"rdx": 1.0 / 200.0, "rdy": 1.0 / 200.0, "dx": 200.0, "dy": 200.0,
-                        "cf1": 1.5, "cf2": -0.6, "cf3": 0.1}[n])
+                        "cf1": 1.5, "cf2": -0.6, "cf3": 0.1, "c_s": 0.25, "c_k": 0.15, "prandtl": 1.0 / 3.0,
+                        "dt": 60.0, "mix_upper_bound": 0.1, "tke_seed": 1.0e-6}[n])
             continue
         if n in one_d:
             a = (-0.02 - 0.01 * rng.random(nz + 2)) if n in ("dn", "dnw") else 0.5 + 0.0 * rng.random(nz + 2)
@@ -86,6 +106,8 @@ def _launch(kname, nz, ny, nx, boundary_x, boundary_y, seed):
             a = np.ones((ny + 2, nx + 2))
         elif n == "phb":
             a = (np.arange(nz + 2)[:, None, None] * 2000.0 + np.zeros((nz + 2, ny + 2, nx + 2)))
+            if kname in CLOSURES:   # rises of up to two layer depths between neighbouring cells
+                a = a + 4000.0 * rng.random((ny + 2, nx + 2))
         elif n == "php":
             a = rng.standard_normal((nz + 2, ny + 2, nx + 2)) * 5.0
         elif n in ("alt",):
@@ -94,6 +116,10 @@ def _launch(kname, nz, ny, nx, boundary_x, boundary_y, seed):
             a = 5.0 + 20.0 * rng.random((nz + 2, ny + 2, nx + 2))
         elif n in ("thp", "thb"):
             a = 290.0 + np.arange(nz + 2)[:, None, None] * 2.0 + rng.standard_normal((nz + 2, ny + 2, nx + 2))
+        elif n == "tke":
+            a = 0.5 + 20.0 * rng.random((nz + 2, ny + 2, nx + 2))
+        elif n == "bn2":
+            a = 1.0e-4 * rng.random((nz + 2, ny + 2, nx + 2))
         elif n == "p":
             a = 90000.0 - np.arange(nz + 2)[:, None, None] * 2000.0 + 0.0 * rng.random((nz + 2, ny + 2, nx + 2))
         else:
@@ -112,7 +138,9 @@ def _random_like(cp, rng, a):
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("kname,bx,by,nz", [("wrf_smag_vd_u", 0, 1, 6), ("wrf_smag_vd_v", 1, 0, 6),
-                                            ("wrf_calc_n2", 0, 0, 8)])
+                                            ("wrf_calc_n2", 0, 0, 8), ("wrf_smag3d_km", 0, 0, 6),
+                                            ("wrf_smag3d_km", 1, 1, 6), ("wrf_tke_km", 0, 0, 6),
+                                            ("wrf_tke_km", 1, 1, 6)])
 @pytest.mark.parametrize("seed", [1, 2])
 def test_the_coloured_reverse_equals_the_atomic_reverse_and_is_the_transpose(kname, bx, by, nz, seed):
     cp = pytest.importorskip("cupy")

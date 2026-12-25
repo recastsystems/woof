@@ -37,7 +37,8 @@ template <int NCAT> __device__ void p3_reflectivity_body(
     const float* __restrict__ th, const float* __restrict__ pres,
     const float* __restrict__ qi2, const float* __restrict__ qir2,
     const float* __restrict__ ni2, const float* __restrict__ qib2,
-    const float* __restrict__ itab, float* __restrict__ zdbz, int n)
+    const float* __restrict__ itab, const float* __restrict__ qv,
+    float* __restrict__ zdbz, int n)
 {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= n) return;
@@ -45,7 +46,12 @@ template <int NCAT> __device__ void p3_reflectivity_body(
     // Atmospheric variables as the step forms them (:2293-2295, :2322-2323).
     const float tm = r_pow(pres[c] * 1.0e-5f, P3_RD * P3_INV_CP);
     const float t = th[c] * tm;
+#ifdef P3_DRY_DENSITY
+    // The density the step forms in fast numerics (p3.cu, P3_DRY_DENSITY).
+    const float rho = pres[c] / (P3_RD_MODEL * t * (1.0f + P3_RVOVRD * fmaxf(qv[c], 0.0f)));
+#else
     const float rho = pres[c] / (P3_RD * t);
+#endif
     const float inv_rho = 1.0f / rho;
     float ze_ice = 1.0e-22f, ze_rain = 1.0e-22f;                     // :2286-2287
 
@@ -106,17 +112,17 @@ template <int NCAT> __device__ void p3_reflectivity_body(
 extern "C" __global__ void p3k_reflectivity(
     const float* qr, const float* nr, const float* qi, const float* qir,
     const float* ni, const float* qib, const float* th, const float* pres,
-    const float* itab, float* zdbz, int n)
+    const float* itab, const float* qv, float* zdbz, int n)
 { p3_reflectivity_body<1>(qr,nr,qi,qir,ni,qib,th,pres,
-                          nullptr,nullptr,nullptr,nullptr,itab,zdbz,n); }
+                          nullptr,nullptr,nullptr,nullptr,itab,qv,zdbz,n); }
 
 extern "C" __global__ void p3k_reflectivity_c2(
     const float* qr, const float* nr, const float* qi, const float* qir,
     const float* ni, const float* qib, const float* th, const float* pres,
     const float* qi2, const float* qir2, const float* ni2, const float* qib2,
-    const float* itab, float* zdbz, int n)
+    const float* itab, const float* qv, float* zdbz, int n)
 { p3_reflectivity_body<2>(qr,nr,qi,qir,ni,qib,th,pres,
-                          qi2,qir2,ni2,qib2,itab,zdbz,n); }
+                          qi2,qir2,ni2,qib2,itab,qv,zdbz,n); }
 // WRF module_mp_p3.F:4795-4846, three-moment closure on local values.
 // No prognostic or lookup table is modified by this diagnostic.
 extern "C" __global__ void p3k_reflectivity_3mom(
@@ -125,13 +131,18 @@ extern "C" __global__ void p3k_reflectivity_3mom(
     const float* __restrict__ ni, const float* __restrict__ qib,
     const float* __restrict__ th, const float* __restrict__ pres,
     const float* __restrict__ qzi, const float* __restrict__ itab3,
-    float* __restrict__ zdbz, int n)
+    const float* __restrict__ qv, float* __restrict__ zdbz, int n)
 {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= n) return;
     const float tm = r_pow(pres[c] * 1.0e-5f, P3_RD * P3_INV_CP);
     const float t = th[c] * tm;
+#ifdef P3_DRY_DENSITY
+    // The density the step forms in fast numerics (p3.cu, P3_DRY_DENSITY).
+    const float rho = pres[c] / (P3_RD_MODEL * t * (1.0f + P3_RVOVRD * fmaxf(qv[c], 0.0f)));
+#else
     const float rho = pres[c] / (P3_RD * t);
+#endif
     const float inv_rho = 1.0f / rho;
     float ze_ice = 1.0e-22f, ze_rain = 1.0e-22f;
     const float q_r = qr[c];

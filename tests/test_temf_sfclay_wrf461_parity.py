@@ -188,16 +188,18 @@ def _compile_unit(source: str):
 def _launch_with(kernel):
     import cupy as cp
 
+    from woof.core.kernels import fast_fix_text
     from woof.core.physics_inventory import (TEMF_SFCLAY_CARRIED,
                                               TEMF_SFCLAY_INPUTS,
                                               TEMF_SFCLAY_COLUMN_OUTPUTS)
+    step = (np.float32(0),) if fast_fix_text("temf_sfclay") else ()            # a plain run's kernel takes the step
 
     def launch(inputs, carried, outputs):
         n = int(inputs["psfc"].size)
         args = ([inputs[k] for k in TEMF_SFCLAY_INPUTS]
                 + [carried[k] for k in TEMF_SFCLAY_CARRIED]
                 + [outputs[k] for k in TEMF_SFCLAY_COLUMN_OUTPUTS])
-        kernel(((n + 127) // 128,), (128,), tuple(args) + (np.int32(n),))
+        kernel(((n + 127) // 128,), (128,), tuple(args) + step + (np.int32(n),))
         cp.cuda.runtime.deviceSynchronize()
     return launch
 
@@ -342,6 +344,7 @@ def test_driver_uses_shared_pbl_storage_and_carries_surface_state():
     driver = object.__new__(PhysicsDriver)
     driver.fields = f
     driver.state = SimpleNamespace()
+    driver.bldt_seconds = 0.0   # no step: the recorded WRF words, which know no limit
     f["temf_tskold"] = cp.zeros((1,ncol), np.float32)
     cfg = RunConfig(nx=8, ny=8, nz=4, dx=1000., dy=1000., ztop=4000., dt=1., run_seconds=8., sf_sfclay_physics=10, bl_pbl_physics=10)
     expected_wm = f["wm_temf"].copy()

@@ -138,6 +138,31 @@ def _segmented(key, pieces, options):
     return Unit(key, "".join(text for _label, text in pieces), options, segs)
 
 
+def _noah_rain_pieces(name, pieces):
+    """woof.core.noah_precip_heat.counted_once, noah_ice_snow.density_kept and noah_rain.limited, done in the labelled piece that holds each
+    edited line, so the census reads the inserted text where it stands.  THE BREAKAGE THIS PREVENTS: outside strict
+    numerics the loader edits Noah's composed text, so the census's own composition no longer matched it and every
+    census reader stopped ("census source for noah drifted"), the binary32 check and the rounding audit among them."""
+    from woof.core import noah_ice_snow, noah_precip_heat, noah_rain
+    if name in noah_precip_heat.UNITS and noah_precip_heat.applies():
+        for edits in noah_precip_heat.EDITS.values():
+            for old, new, _count in edits:
+                pieces = [(label, text.replace(old, new)) for label, text in pieces]
+    if name in noah_ice_snow.UNITS and noah_ice_snow.applies():
+        for old, new, _count in noah_ice_snow.EDITS.values():
+            pieces = [(label, text.replace(old, new)) for label, text in pieces]
+    if name not in noah_rain.UNITS or not noah_rain.applies():
+        return pieces
+    out = []
+    for label, text in pieces:
+        for edits in noah_rain.EDITS.values():
+            for old, new in edits:
+                if text.count(old) == 1:
+                    text = text.replace(old, new)
+        out.append((label, text))
+    return out
+
+
 def _preamble_pieces(kdir: Path):
     from woof.core.constants import CUDA_DEFINES
     defines = "".join(f"#define {k} {float(v)!r}f\n"
@@ -237,6 +262,10 @@ def production_units(root) -> list[Unit]:
                 if referee_correctly_rounded_trig():
                     matches.append(("<SAS correctly rounded trig>",
                                     "\n#undef wrf_atan_f32\n#define wrf_atan_f32 glibc_atanf\n"))
+            if name in getattr(K, "_FAST_FIX_HEADER_DEFINES", {}) and not K._sas_strict_numerics():
+                # Loader text (K._extra_header_text): the macros a plain run's repairs turn on in this unit's headers.
+                matches.append(("<fast fixes>", "".join(
+                    f"#define {macro} 1\n" for macro in K._FAST_FIX_HEADER_DEFINES[name])))
             if name == "temf_sfclay":
                 from woof.core.temf_constants import cuda_table
                 matches.append(("<TEMF constants>", cuda_table()))
@@ -276,12 +305,33 @@ def production_units(root) -> list[Unit]:
                 matches = [(n, K._flg_column_noinline(text)) for n, text in matches]
             if not ENABLED and name in ("flg_column", "flg_driver"):
                 matches.append(("<FLG default math>", K._flg_fast_math_aliases()))
+            if K._resolve_fast_libm(name):
+                # A default run's fast libm (on by default since 56e6908606): the loader follows each shim header of
+                # a fast-libm unit with regional_speed's aliases to CUDA's libm, and rewrites the libm calls of two
+                # headers (K._extra_header_text, use_fast_libm).  Attribute both to that code, byte for byte.
+                from woof.core import regional_speed
+                for n, text in list(matches):
+                    defines = regional_speed.fast_libm_defines_for_header(name, n)
+                    if defines:
+                        matches.append(("<regional fast libm>", defines))
+                    if n == "noahmp_leaves.cu":
+                        matches.append((n, regional_speed.rewrite_noahmp_fast_libm(text)))
+                    if n in ("sfclay.cu", "sfclay_classic.cuh"):
+                        matches.append((n, regional_speed.rewrite_sfclay_rescue_fast_libm(text)))
+            from woof.core import micro_w30, thompson_closed
+            if micro_w30.enabled() or thompson_closed.enabled():
+                # The loader's closed Thompson aerosol header (K._extra_header_text), as a default run composes it.
+                matches.extend((n, thompson_closed.patched(n, text)) for n, text in list(matches)
+                               if n == "thompson_aerosol_common.cuh")
             if not ENABLED and name == "smag2d":
                 # smag2d's default composition is glibc_flt32.cuh with the
                 # loader's own gfk_exp rewrite (K._smag2d_default_gfk_exp);
                 # attribute it to that file, through that same function.
                 matches = [(n, K._smag2d_default_gfk_exp(text) if n == "glibc_flt32.cuh" else text)
                            for n, text in matches]
+            # An ordinary run compiles its headers with every pass count bounded (K._extra_header_text).
+            from woof.core.pass_bound import bounded
+            matches = [(n, bounded(text)) for n, text in matches]
             matches = [(n, text) for n, text in matches
                        if text and remaining.startswith(text)]
             if not matches:
@@ -353,8 +403,8 @@ def production_units(root) -> list[Unit]:
             if not is_strict():
                 define = "GPUWM_DENG_FAST" if name == "deng" else "GPUWM_MSKF_FAST"
                 prefix.append(("<" + define + ">", "#define " + define + " 1\n"))
-        unit = _segmented(f"kernels:{name}", prefix + pre + extra + unit_piece(name),
-                          K.module_options(name))
+        pieces = _noah_rain_pieces(name, prefix + pre + extra + unit_piece(name))
+        unit = _segmented(f"kernels:{name}", pieces, K.module_options(name))
         if unit.source != K.module_source(name, kernel_dir=kdir):
             raise AssertionError(f"census source for {name} drifted")
         units.append(unit)
@@ -391,7 +441,8 @@ def production_units(root) -> list[Unit]:
     from woof.core import p3_device as P3
     # By file name in this tree: the imported package's paths name another
     # tree whenever woof is installed beside the one scanned (A193).
-    p3 = _segmented("p3_device", pre + [
+    dry = [("define", "#define P3_DRY_DENSITY 1\n")] if P3.dry_air_density() else []
+    p3 = _segmented("p3_device", pre + dry + [
         kfile(P3._LIBM_SOURCE.name), kfile(P3._P3_SOURCE.name)],
         tuple(P3.DEFAULT_OPTIONS))
     assert p3.source == P3.p3_source(kernel_dir=kdir)

@@ -32,43 +32,44 @@ def _no_cards(monkeypatch):
     monkeypatch.setattr(global_door, "_visible_cards", lambda: [])
 
 
-@pytest.mark.parametrize("row, flags, step, fits, misses", [
-    # TEMPO over an ArWen-route suite: the 150 s default cap (data/global-runs.v1.json microphysics_step_caps).
-    ("global-60km", ["--forecast-arg=--physics-suite=tempo_edmf"], 150.0, 5, 6),
-    ("global-60km", ["--forecast-arg=--physics-suite=rrfs_v2_tempo_candidate"], 150.0, 5, 6),
-    ("global-120km", ["--forecast-arg=--physics=config_microp_scheme=mp_tempo"], 150.0, 5, 6),
+@pytest.mark.parametrize("row, flags, step, fits, other", [
+    # TEMPO over an ArWen-route suite: the mesh's own step (it was held to 150 s to 0.7.15).
+    ("global-60km", ["--forecast-arg=--physics-suite=tempo_edmf"], 360.0, 6, 5),
+    ("global-60km", ["--forecast-arg=--physics-suite=rrfs_v2_tempo_candidate"], 360.0, 6, 5),
+    ("global-120km", ["--forecast-arg=--physics=config_microp_scheme=mp_tempo"], 720.0, 12, 10),
     ("global-120km", ["--forecast-arg=--physics-suite=tempo_edmf", "--forecast-arg=--radiation-seconds=3600"],
-     150.0, 5, 12),
-    # Grell-Freitas on the legacy road takes the morrison arm's 300 s cap.
-    ("global-120km", ["--forecast-arg=--convection=gf"], 300.0, 5, 12),
-    # gfs_v17 (open item 7): exempt from the TEMPO cap, hourly radiation.
+     720.0, 12, 10),
+    # Grell-Freitas on the legacy road takes the morrison arm's 300 s cap; named alone it is laid over the MPAS set.
+    ("global-120km", ["--forecast-arg=--physics-suite=arwen_mpas_column", "--forecast-arg=--convection=gf"], 300.0, 5, 12),
+    ("global-120km", ["--forecast-arg=--convection=gf"], 720.0, 12, 10),
+    # gfs_v17 (open item 7): hourly radiation.
     ("global-120km", ["--forecast-arg=--physics-suite=gfs_v17"], 720.0, 12, 10),
     ("global-60km", ["--forecast-arg=--physics-suite=gfs_v17"], 360.0, 6, 5),
     ("global-60km", ["--forecast-arg=--physics-suite=gfs_v17", "--vertical-spec", "gfs-v17-l127"], 360.0, 6, 5),
     ("global-15km", ["--forecast-arg=--physics-suite=gfs_v17"], 90.0, 3, 1),
-    # An explicit step is the caller's, above the cap included.
+    # An explicit step is the caller's.
     ("global-120km", ["--forecast-arg=--physics-suite=tempo_edmf", "--forecast-arg=--dt=360"], 360.0, 6, 5),
     ("global-60km", ["--forecast-arg=--physics-suite=gfs_v17", "--forecast-arg=--dt=300"], 300.0, 5, 6),
 ])
-def test_a_history_interval_is_checked_against_the_forecast_doors_step(tmp_path, row, flags, step, fits, misses):
+def test_a_history_interval_is_checked_against_the_forecast_doors_step(tmp_path, row, flags, step, fits, other):
     value = _plan(tmp_path, row, *flags, "--history-every-minutes", str(fits))
     assert value["step"]["dt_seconds"] == step
     assert value["history_every_minutes"] == fits
-    with pytest.raises(global_door.GlobalDoorError, match=f"in whole {step:g} s steps"):
-        _plan(tmp_path, row, *flags, "--history-every-minutes", str(misses))
+    if any("--dt=" in flag for flag in flags):   # the caller's own step is never moved
+        with pytest.raises(global_door.GlobalDoorError, match=f"in whole {step:g} s steps"):
+            _plan(tmp_path, row, *flags, "--history-every-minutes", str(other))
+        return
+    moved = _plan(tmp_path, row, *flags, "--history-every-minutes", str(other))   # a default step moves down to fit
+    assert step / 2 <= moved["step"]["dt_seconds"] < step and other * 60.0 % moved["step"]["dt_seconds"] == 0.0
 
 
 def test_the_door_step_reads_the_forecast_flags_as_the_forecast_door_does():
     step = global_door.forecast_door_step
-    assert step(["--physics-suite", "tempo_edmf"], nominal_dx_m=60000.0)["dt_seconds"] == 150.0
+    assert step(["--physics-suite", "tempo_edmf"], nominal_dx_m=60000.0)["dt_seconds"] == 360.0
     assert step(["--physics-suite", "gfs_v17"], nominal_dx_m=120000.0)["dt_seconds"] == 720.0
-    assert step(["--physics-suite", "gfs_v17", "--radiation-seconds", "1800"], nominal_dx_m=120000.0)["dt_seconds"] == 600.0
-    # tempo_profile=gfs_v17 takes GFS v17's long-step rule on any ArWen-route suite carrying TEMPO.
-    assert step(["--physics-suite", "tempo_edmf", "--physics", "tempo_profile=gfs_v17"],
-                nominal_dx_m=60000.0)["dt_seconds"] == 360.0
-    # An MPAS-A suite sub-steps its own microphysics: no cap.
+    assert step(["--physics-suite", "gfs_v17", "--radiation-seconds", "1800"], nominal_dx_m=120000.0)["dt_seconds"] == 720.0
     assert step(["--physics-suite", "hrrrv5"], nominal_dx_m=60000.0)["dt_seconds"] == 360.0
-    # The legacy road: no suite, no microphysics cap; --convection gf takes the morrison arm's cap, which no engine
+    # The legacy road: no suite; --convection gf takes the morrison arm's cap, which no engine
     # retires.
     assert step(["--convection", "gf"], nominal_dx_m=120000.0)["dt_seconds"] == 300.0
     # Flags the forecast door refuses resolve to None, and the forecast door says why.
@@ -120,7 +121,7 @@ except Scheduled as scheduled:
     ("global-60km", ["--forecast-arg=--physics-suite=gfs_v17", "--vertical-spec", "gfs-v17-l127"]),
     ("global-120km", []),
     ("global-120km", ["--forecast-arg=--physics=config_microp_scheme=mp_tempo"]),
-    ("global-120km", ["--forecast-arg=--convection=gf"]),
+    ("global-120km", ["--forecast-arg=--physics-suite=arwen_mpas_column", "--forecast-arg=--convection=gf"]),
     ("global-120km", ["--forecast-arg=--physics-suite=tempo_edmf", "--forecast-arg=--physics=tempo_profile=gfs_v17"]),
     ("global-120km-high-top", ["--forecast-arg=--physics-suite=tempo_edmf", "--forecast-arg=--radiation-seconds=3600"]),
     ("global-60km-morrison", ["--forecast-arg=--physics-suite=arwen_mpas_column",
@@ -132,7 +133,7 @@ def test_the_plans_step_is_the_step_the_forecast_door_schedules(tmp_path, row, f
     One process per case: the engine registers a species row per TEMPO configuration once per process."""
     pytest.importorskip("woof")
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(
-        [str(Path(global_door.__file__).resolve().parents[1]), os.environ.get("PYTHONPATH", "")])}
+        [str(Path(global_door.__file__).resolve().parents[2]), os.environ.get("PYTHONPATH", "")])}
     done = subprocess.run([sys.executable, "-c", _CROSS, row, str(tmp_path), json.dumps(flags)],
                           capture_output=True, text=True, env=env, timeout=600)
     assert done.returncode == 0, done.stderr[-2000:]

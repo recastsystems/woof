@@ -1746,6 +1746,9 @@ void state_relax_bwd_field_and_mass(
     } else if (kind == LBC_W || kind == LBC_PHI) {
         double mass = current_mu_d(mub2d, mup, j0, i0, mnx);
         double ch = (double)c1f[k] * mass + (double)c2f[k];
+#ifdef LBC_W_OVER_MAP
+        if (kind == LBC_W && has_msf) cot_cpl /= (double)msft[(size_t)j0 * nx + i0];
+#endif
         if (grad_active_field) grad_active_field[idx] += cot_cpl * ch;
         cot_mass[idx] = cot_cpl * (double)c1f[k] * (double)active_field[idx];
     } else if (kind == LBC_THETA) {
@@ -1960,7 +1963,11 @@ void state_relax_jvp(
         double mass = current_mu_d(mub2d, mup, jj, ii, mnx), dm = d_cur_mu(jj, ii);
         if (kind == LBC_W || kind == LBC_PHI) {
             double ch = (double)c1f[k] * mass + (double)c2f[k], dch = (double)c1f[k] * dm;
-            return dch * (double)active_field[id2] + ch * dactive_field[id2];
+            double dc = dch * (double)active_field[id2] + ch * dactive_field[id2];
+#ifdef LBC_W_OVER_MAP
+            if (kind == LBC_W && has_msf) dc /= (double)msft[(size_t)jj * nx + ii];
+#endif
+            return dc;
         }
         double ch = (double)c1h[k] * mass + (double)c2h[k], dch = (double)c1h[k] * dm;
         if (kind == LBC_THETA) {

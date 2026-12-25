@@ -45,4 +45,5 @@ def test_the_help_names_the_mpas_suite_route():
     parser = argparse.ArgumentParser(prog="woof hex forecast")
     add_forecast_arguments(parser)
     text = " ".join(parser.format_help().split())
-    assert "With --physics-suite (the MPAS suite route) an explicit word becomes config_convection_scheme" in text
+    assert "An explicit word replaces the convection scheme of the set the run takes" in text
+    assert "gf (cu_grell_freitas), ntiedtke (cu_ntiedtke) or an MPAS name" in text

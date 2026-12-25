@@ -35,6 +35,9 @@ from woof.ingest.lake_temperature import (
     LAKE_FIELDS, LAKE_ICE_COVER_THRESHOLD, map_ice_free_lake_water,
     map_lake_ice,
 )
+from woof.ingest import ice_snow
+from woof.ingest import leaf_water
+from woof.ingest.open_water import beyond_wps, water_skin
 from woof.ingest.source_coverage import (
     SourceCoverageRefusal,
     SourceProjectionRefusal,
@@ -85,6 +88,10 @@ class HorizontalSnapshot:
     water_temperature: np.ndarray | None = None
     water_temperature_source: np.ndarray | None = None
     water_temperature_receipt: Mapping[str, object] | None = None
+    #: The inland water cells whose skin temperature is the 2 m air's, because
+    #: the source has no water within INLAND_WATER_SOURCE_REACH_M; None when
+    #: there is none (woof.ingest.lake_ice reads it).
+    skin_from_air: np.ndarray | None = None
     #: Source metadata can select direct specific-humidity initialization.
     #: Unmarked sources retain WRF's established RH interpolation default.
     specific_humidity_authority: bool = False
@@ -148,6 +155,12 @@ class HorizontalSnapshot:
     #: (every mapped snapshot): the initializer reads it off ``PRES``
     #: (:func:`woof.ingest.real.source_column_assembly`).
     source_levels: str | None = None
+    #: Whether the source's pressure holds the weight of its cloud and rain
+    #: (:data:`woof.ingest.source_cloud.CONDENSATE_IN_PRESSURE`).
+    condensate_in_pressure: bool = False
+    #: The source's id when the soil table has a row for its frozen soil
+    #: (woof/ingest/frozen_soil.py).
+    soil_source: str | None = None
 
     def __post_init__(self) -> None:
         if self.source_levels not in (None, "isobaric", "model"):
@@ -357,6 +370,7 @@ def source_coordinate_transform(snapshot):
         return identity, False
     from woof.ingest.source_coverage import lattice_identity
     from woof.mapped_source import declared_projected_source_grid
+    from woof.source_coverage import source_sphere_radius_m
     from woof.static.projection import EARTH_RADIUS_M
 
     parameters = projection["parameters"]
@@ -379,7 +393,9 @@ def source_coordinate_transform(snapshot):
         if parameters.get("same_grid_pairing") == "identity":
             lattice = lattice_identity(
                 y_index, x_index, nx=nx, ny=ny,
-                sphere_scale=float(parameters["earth_radius_m"]) / EARTH_RADIUS_M)
+                sphere_scale=source_sphere_radius_m(
+                    parameters["earth_radius_m"], parameters["shape_of_earth"])
+                / EARTH_RADIUS_M)
             if lattice is not None:
                 y_index, x_index = lattice
         return (y_index * dy / unit, x_index * dx / unit)
@@ -406,6 +422,7 @@ def declared_grid_pairing(declaration, grid) -> str | None:
         return None
     from woof.ingest.source_coverage import lattice_identity
     from woof.mapped_source import declared_lambert_source_grid
+    from woof.source_coverage import source_sphere_radius_m
     from woof.static.projection import EARTH_RADIUS_M
 
     parameters = declaration["parameters"]
@@ -417,7 +434,9 @@ def declared_grid_pairing(declaration, grid) -> str | None:
         np.asarray(y, dtype=np.float64) - 1.0,
         np.asarray(x, dtype=np.float64) - 1.0,
         nx=int(parameters["nx"]), ny=int(parameters["ny"]),
-        sphere_scale=float(parameters["earth_radius_m"]) / EARTH_RADIUS_M)
+        sphere_scale=source_sphere_radius_m(
+                    parameters["earth_radius_m"], parameters["shape_of_earth"])
+                / EARTH_RADIUS_M)
     return None if lattice is None else "identity"
 
 
@@ -1459,17 +1478,19 @@ def rotate_grid_to_earth_gpu(u_grid, v_grid, sinalpha, cosalpha):
 
 
 def lambert_rotation(grid: ProjectedGrid, stagger="mass"):
-    """Float64 ``(SINALPHA, COSALPHA)`` on one staggering.
+    """Float64 ``(sin, cos)`` a wind is turned with, on one staggering.
 
-    Delegates to the grid's own get_rotang transcription
-    (:meth:`woof.static.projection.ProjectedGrid.rotation_m`/``_u``/
-    ``_v``), so every projection carries its own convention: Lambert
-    ``cone * wrap(stand_lon - lon)``, polar stereographic
-    ``wrap(stand_lon - lon)``, Mercator identically zero.  (Name kept
+    Delegates to the grid
+    (:meth:`woof.static.projection.ProjectedGrid.wind_rotation`), so every
+    projection carries its own convention: Lambert
+    ``hemi * cone * wrap(stand_lon - lon)``, polar stereographic
+    ``hemi * wrap(stand_lon - lon)``, Mercator identically zero, as metgrid
+    turns them (rotate_winds_module.F:173,224).  The stored SINALPHA has no
+    ``hemi`` in strict numerics: geogrid's field leaves it out.  (Name kept
     for compatibility; it predates the worldwide projections.)
     """
     if stagger == "mass":
-        return grid.rotation_m()
+        return grid.wind_rotation(0) if hasattr(grid, "wind_rotation") else grid.rotation_m()
     if stagger == "u":
         return grid.rotation_u()
     if stagger == "v":
@@ -1477,11 +1498,16 @@ def lambert_rotation(grid: ProjectedGrid, stagger="mass"):
     raise ValueError("stagger must be 'mass', 'u', or 'v'")
 
 
-def _era5_rh_to_water_gpu(relative_humidity, temperature):
-    """WPS v4.6 ``ungrib/src/rrpr.F:fix_gfs_rh`` mixed-phase RH to liquid RH.
+def _era5_rh_to_water_gpu(relative_humidity, temperature, curve="gfs_mixed"):
+    """Mixed-phase RH to liquid RH, which is what real.exe assumes.
 
-    ECMWF/ERA5 RH is saturation-blended over ice below freezing; real.exe
-    assumes RH with respect to liquid.  Below 273.15 K WPS multiplies RH by
+    ``ifs_mixed`` is ECMWF's own curve: water above 273.16 K, ice below
+    250.16 K, quadratic between, on the IFS's two Tetens formulas.
+
+    ``gfs_mixed`` is WPS v4.6 ``ungrib/src/rrpr.F:fix_gfs_rh``, NCEP's.  WPS
+    applies it to ECMWF's RH too, where it leaves 1 to 4 % too much vapour
+    between 250 and 273 K (T, r and q of ECMWF's forecast of 21 Dec 2026).
+    Below 273.15 K WPS multiplies RH by
     ``r/ews`` where ``ews`` is Bolton 1980 liquid saturation vapor pressure
     (hPa), ``eis`` is Murphy and Koop 2005 ice saturation vapor pressure
     (hPa), and ``r`` blends linearly from liquid at 273.15 K to pure ice at
@@ -1501,8 +1527,25 @@ def _era5_rh_to_water_gpu(relative_humidity, temperature):
     if out.size:
         get_kernel("horizontal", "horizontal_rh_water")(
             ((out.size + 255) // 256,), (256,),
-            (rh, t, out, np.int64(out.size), np.float64(20.0)))
+            (rh, t, out, np.int64(out.size),
+             np.float64(_RH_CURVE_BLEND_K[curve])))
     return out
+
+
+#: The kernel's blend argument by curve: the width of NCEP's linear blend,
+#: or 0 for ECMWF's quadratic one.
+_RH_CURVE_BLEND_K = {"gfs_mixed": 20.0, "ifs_mixed": 0.0}
+
+
+def relative_humidity_curve(convention: str) -> str:
+    """The saturation curve of a source's declared mixed-phase RH convention.
+
+    ``era5_mixed`` is ECMWF's; ``GPUWM_WRF_EXACT=1`` keeps WPS's reading of
+    it on NCEP's curve.
+    """
+    from woof.wrf_exact import ENABLED as wrf_exact
+
+    return "ifs_mixed" if convention == "era5_mixed" and not wrf_exact else "gfs_mixed"
 
 
 _RENAMES = {
@@ -1557,7 +1600,7 @@ _LAND_FIELDS = {
     "GFS_ST000010", "GFS_ST010040", "GFS_ST040100", "GFS_ST100200",
     "GFS_SM000010", "GFS_SM010040", "GFS_SM040100", "GFS_SM100200",
     MAPPED_SOIL_TEMPERATURE, MAPPED_SOIL_MOISTURE,
-    "SNOW", "SNOWH",
+    "SNOW", "SNOWH", *leaf_water.FIELDS,
 }
 _MASKED_SEARCH_RADIUS = 8
 _SNOW_FAMILY = {"SNOW", "SNOWH", "SNOW_EC"}
@@ -2206,6 +2249,10 @@ class _InlandReach:
     def reach(self):
         return self.limited, self.cells
 
+    def unanswered(self, values):
+        """The cells the reach left without a value, on the target grid."""
+        return np.any(self.limited.ravel()[None, :] & ~np.isfinite(values), axis=0).reshape(self.shape)
+
     def fill(self, values, snapshot, statics, target_y, target_x, *,
              native, workers):
         """Put the 2 m air temperature on the targets the reach left NaN."""
@@ -2249,9 +2296,10 @@ def inland_water_reach(snapshot, target_land, target_lat, statics=None, *,
     ``whole_source_search`` is a mask of target cells a route keeps on
     metgrid's whole-array water search: they are never limited by the
     reach, whatever else classes them as inland water.  The GFS route
-    hands it its land-use lakes by default (``gfs_lake_skin = "wps"``),
-    so a lake GFS does not resolve takes WPS's answer, the nearest GFS
-    water, as real.exe's TSK does without ``use_tavg_for_tsk``.
+    hands it its land-use lakes under ``gfs_lake_skin = "wps"`` (strict
+    numerics and ``wrf_compat``), so a lake GFS does not resolve takes
+    WPS's answer, the nearest GFS water, as real.exe's TSK does without
+    ``use_tavg_for_tsk``.
     """
     lake = None if statics is None else statics.lake
     if lake is not None and np.shape(lake) != np.shape(target_land):
@@ -2521,6 +2569,7 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
                                 backend="cuda", workers=None,
                                 cpu_bridge=None,
                                 inland_water_search=None,
+                                inland_statics=None,
                                 target_lake=None,
                                 snow_statics=None,
                                 ) -> HorizontalSnapshot:
@@ -2562,11 +2611,15 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
     for a route that declares no ``water_temperature_statics`` here (GFS
     settles them later): a lake is inland water for the 2 m air
     (:func:`inland_air_reach`) even where it touches the domain's edge.
+    ``inland_statics`` are that route's water statics for its lakes' skin
+    temperature alone: which cells are lakes, and the daily-mean 2 m air
+    temperature an unresolved one takes.
 
     ``snow_statics`` (:class:`woof.ingest.snow_placement.SnowStatics`) is
     the grid's terrain and land ice, for a snapshot whose source has its
-    snow placed by height (``snapshot.snow_placement``).  Every other
-    snapshot ignores it.
+    snow placed by height (``snapshot.snow_placement``), and for ERA5's
+    native fields, whose snow is placed where the route passes it and is
+    WPS's average where it does not.  Every other snapshot ignores it.
     """
     from woof.ingest.preprocess_backend import resolve_preprocess_backend
 
@@ -2614,6 +2667,7 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
                 relative_humidity_convention=relative_humidity_convention,
                 backend=backend, workers=workers, cpu_bridge=cpu_bridge,
                 inland_water_search=inland_water_search,
+                inland_statics=inland_statics,
                 target_lake=target_lake, snow_statics=snow_statics)
 
     def operand(name, values):
@@ -2621,6 +2675,8 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
                 if isinstance(snapshot, WindowedAtmosphericSnapshot) else values)
 
     source_fields = snapshot.fields
+    if inland_statics is None:
+        inland_statics = water_temperature_statics
     masked_names = _MATCH_SURFACE_FIELDS | _WATER_FIELDS | _LAND_FIELDS
     if masked_names.intersection(source_fields) and "LANDSEA" not in source_fields:
         raise ValueError("LANDSEA is required to interpolate masked fields")
@@ -2682,6 +2738,8 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
     masked_repairs: dict[str, dict[str, int]] = {}
     # The land cells no soil field could reach any source land from.
     soil_no_source_land = np.zeros(mass_lat.shape, dtype=bool)
+    # The inland water whose skin is the 2 m air's.
+    skin_from_air = None
 
     def wind_pair(u_name, v_name, u_output, v_output):
         if u_name not in source_fields or v_name not in source_fields:
@@ -2702,8 +2760,14 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
         operators[u_output] = operators[v_output] = "parabolic"
 
     handled: set[str] = set()
+    wps_leaf_water = () if beyond_wps() else (leaf_water.WPS_FIELD,)
     for name, raw in source_fields.items():
         if name in handled:
+            continue
+        if name == ice_snow.THICKNESS:
+            # Mapped from the source's ice to the target's, below, once the
+            # target's ice is settled.
+            handled.add(name)
             continue
         if name in LAKE_FIELDS:
             # Lake state has its own phase/validity contract below. Mapping
@@ -2795,6 +2859,13 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
                 target_active_host = np.ones(mass_lat.shape, dtype=bool)
                 chain = _WPS_SST_CHAIN
                 fill = 0.0
+            elif name in wps_leaf_water:
+                # METGRID.TBL CANWAT: four_pt, unmasked, fill_missing=0.
+                source_valid_host = np.ones(
+                    (len(snapshot.latitude), len(snapshot.longitude)), dtype=bool)
+                target_active_host = np.ones(mass_lat.shape, dtype=bool)
+                chain = ("four_pt",)
+                fill = 0.0
             else:
                 if target_land is None or source_land is None:
                     raise ValueError(
@@ -2817,7 +2888,9 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
                 else:
                     source_valid_host = source_land_host
                     target_active_host = target_land_host
-                    if name in _SNOW_FAMILY:
+                    if name in _SNOW_FAMILY or name in leaf_water.FIELDS:
+                        # Leaf water as snow: from land alone, 0 where no land is near, so a coastal cell
+                        # is not thinned by the water beside it.
                         chain = _WPS_SNOW_CHAIN
                         fill = 0.0
                     else:
@@ -2865,7 +2938,7 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
                     mode, donors, targets = (
                         "skin", source_land_host, target_land_host)
                     count_keys = _SKIN_COUNT_KEYS
-                elif name in _LAND_FIELDS:
+                elif name in _LAND_FIELDS and name not in wps_leaf_water:
                     if name in _LAND_QUANTITY:
                         _refuse_land_layers_not_in_their_unit(
                             layers, name=name, layer_numbers=layer_numbers,
@@ -2888,7 +2961,7 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
                 soil = mode == "land" and name in _SOIL_FAMILY_FIELDS
                 inland = (inland_water_reach(
                     snapshot, target_land_host, mass_lat,
-                    water_temperature_statics,
+                    inland_statics,
                     whole_source_search=inland_water_search)
                           if mode == "skin" else None)
                 # Soil takes no fractional donor: WPS parity (ungrib
@@ -2909,9 +2982,30 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
                     physical_range=bounds, workers=chain_workers,
                     reach=None if inland is None else inland.reach)
                 values, counts = called[0], called[1]
+                own_water = None
+                if mode == "skin" and beyond_wps(getattr(
+                        inland_statics, "policy", None)):
+                    # A cell the source calls water but has land in: its skin
+                    # temperature is both together, so the water takes the
+                    # water's (woof.ingest.open_water).
+                    own_water = water_skin(
+                        layers[0], _as_host_float64(source_landsea),
+                        target_y, target_x, native=native,
+                        workers=chain_workers)
+                if own_water is not None:
+                    wet = native.wps_masked_chain(
+                        own_water[None], donors, partial_land_host,
+                        target_y, target_x, targets, chain, mode=mode,
+                        fill_value=fill, physical_range=bounds,
+                        workers=chain_workers,
+                        reach=None if inland is None else inland.reach)
+                    values = np.where(targets.ravel()[None, :], values, wet[0])
                 if inland is not None:
+                    if mode == "skin":
+                        from_air = inland.unanswered(values)
+                        skin_from_air = from_air if from_air.any() else None
                     values = inland.fill(
-                        values, snapshot, water_temperature_statics,
+                        values, snapshot, inland_statics,
                         target_y, target_x, native=native,
                         workers=chain_workers)
                 mapped = []
@@ -2953,7 +3047,10 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
                         f"{temperature_name} is required for {name} convention conversion")
                 # WPS ungrib repairs each RH/TT pair, including its surface
                 # pseudo-level, BEFORE metgrid interpolates either field.
-                field = engine.era5_rh_to_water(field, source_fields[temperature_name])
+                curve = relative_humidity_curve(relative_humidity_convention)
+                field = engine.era5_rh_to_water(
+                    field, source_fields[temperature_name],
+                    **({} if curve == "gfs_mixed" else {"curve": curve}))
             method = regular_horizontal_method(name, field.ndim)
             operators[output_name] = method
             mapped_from = operand(name, field)
@@ -3019,9 +3116,26 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
             else:
                 out[name + "_SFC"] = out[name][int(np.argmax(snapshot.levels_hpa))]
 
+    def snow_geometry():
+        from woof.ingest.snow_placement import source_positions
+        rows, columns = masked_target_coordinates()
+        return dict(
+            y=rows, x=columns, land=_as_host_bool(target_land), statics=snow_statics,
+            positions=source_positions(snapshot.latitude, snapshot.longitude,
+                                       projected=snapshot.projection is not None),
+            around=(snapshot.projection is None and
+                    global_longitude_period_columns(snapshot.longitude) == len(snapshot.longitude)))
+
+    def take_placed_snow(placed, counts, name, source):
+        from woof.ingest.snow_placement import announce_placement
+        for field_name, values in placed.items():
+            out[field_name] = engine.float32(values.astype(np.float32))
+        if counts:
+            masked_repairs[name] = {**masked_repairs.get(name, {}), **counts}
+            announce_placement(counts, source=source, shape=mass_lat.shape)
+
     if snapshot.snow_placement is not None and "SNOW" in out:
-        from woof.ingest.snow_placement import announce_placement, place_snow_by_height
-        from woof.ingest.soil_contract import MAPPED_SOIL_TEMPERATURE
+        from woof.ingest.snow_placement import place_snow_by_height
         if snow_statics is None:
             # Without the terrain the snow of one mountain point would stay
             # spread over every valley round it, in round spots.
@@ -3033,14 +3147,20 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
             {name: _as_host_float64(out[name]) for name in
              ("SNOW", "SNOWH", "SKINTEMP", "SOURCE_OROGRAPHY", soil_name) if name in out},
             {name: source_fields[name] for name in
-             ("SNOW", "LANDSEA", "SKINTEMP", "SOURCE_OROGRAPHY", soil_name)},
-            y=masked_target_coordinates()[0], x=masked_target_coordinates()[1],
-            land=_as_host_bool(target_land), statics=snow_statics, soil_name=soil_name)
-        for name, values in placed.items():
-            out[name] = engine.float32(values.astype(np.float32))
-        if placement_counts:
-            masked_repairs["SNOW"] = {**masked_repairs.get("SNOW", {}), **placement_counts}
-            announce_placement(placement_counts, source=snapshot.snow_placement, shape=mass_lat.shape)
+             ("SNOW", "SNOWH", "LANDSEA", "SKINTEMP", "SOURCE_OROGRAPHY", soil_name) if name in source_fields},
+            soil_name=soil_name, **snow_geometry())
+        take_placed_snow(placed, placement_counts, "SNOW", snapshot.snow_placement)
+    elif snow_statics is not None and "SNOW_EC" in source_fields:
+        from woof.ingest.snow_placement import (
+            announce_averaged_era5_snow, era5_snow_can_be_placed, place_era5_snow)
+        if era5_snow_can_be_placed(source_fields):
+            placed, placement_counts = place_era5_snow(
+                {name: _as_host_float64(values) for name, values in out.items()
+                 if name in _LAND_FIELDS or name in ("SKINTEMP", "LANDSEA", "SOURCE_OROGRAPHY")},
+                source_fields, gravity=_WPS_GRAVITY_MS2, **snow_geometry())
+            take_placed_snow(placed, placement_counts, "SNOW_EC", "ERA5")
+        else:
+            announce_averaged_era5_snow()
 
     if fractional_recovery:
         signature = (mass_lat.shape, tuple(sorted(fractional_recovery.items())))
@@ -3095,6 +3215,8 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
             lake_ice=(None if lake_ice is None else (
                 np.nan_to_num(lake_ice.fraction, nan=0.0)
                 >= LAKE_ICE_COVER_THRESHOLD)),
+            ice_fraction=next((_as_host_float64(out[key]) for key in
+                               ("XICE", "SEAICE") if key in out), None),
             source_sst=(None if source_sst is None
                         else _as_host_float64(source_sst)),
             source_lat=np.asarray(snapshot.latitude, dtype=np.float64),
@@ -3149,6 +3271,22 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
             water_temperature_receipt, seen=_REPORTED_WATER_TEMPERATURE,
             scope=mass_lat.shape)
 
+    if (source_land is not None
+            and {"SNOW", ice_snow.THICKNESS, MAPPED_SOIL_TEMPERATURE} & (set(out) | set(source_fields))):
+        # After the ice is settled: the snow the source has on its ice, how
+        # thick that ice is, and its temperatures.
+        target_y, target_x = masked_target_coordinates()
+        settled = dict(
+            source_land=source_land, target_land=target_land,
+            target_y=target_y, target_x=target_x, chain=_WPS_SNOW_CHAIN,
+            native=masked_chain[0], workers=masked_chain[1],
+            policy=getattr(water_temperature_statics, "policy", None))
+        for name, values in {**ice_snow.taken(source_fields, out, **settled),
+                             **ice_snow.thickness(source_fields, out, **settled),
+                             **ice_snow.column(source_fields, out, temperature=MAPPED_SOIL_TEMPERATURE,
+                                               **settled)}.items():
+            out[name] = engine.float32(values)
+
     return HorizontalSnapshot(
         valid_time=snapshot.valid_time,
         levels_hpa=snapshot.levels_hpa,
@@ -3156,9 +3294,12 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
         water_temperature=water_temperature,
         water_temperature_source=water_temperature_source,
         water_temperature_receipt=water_temperature_receipt,
+        skin_from_air=skin_from_air,
         specific_humidity_authority=getattr(
             snapshot, "specific_humidity_authority", False),
         analyzed_species=getattr(snapshot, "analyzed_species", None),
+        condensate_in_pressure=bool(getattr(snapshot, "condensate_in_pressure", False)),
+        soil_source=getattr(snapshot, "soil_source", None),
         specific_humidity_undershoot_floor=specific_humidity_undershoot_floor,
         horizontal_operators=operators,
         masked_field_repairs=masked_repairs,

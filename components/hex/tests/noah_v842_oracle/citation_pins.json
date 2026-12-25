@@ -6398,7 +6398,7 @@
       "first_line": 2295,
       "last_line": 2295,
       "window_sha256": "e4bcac122c328c2dc8e13e5bba57c1b17386547fb7c916e3f0a7a2c6def77580",
-      "occurrences": 1,
+      "occurrences": 2,
       "published_at": [
         "hexcore/mpasphys/noah_v842.py:992"
       ]
@@ -6409,7 +6409,7 @@
       "first_line": 2296,
       "last_line": 2296,
       "window_sha256": "8b10287863a9dad9851585549ea3cd747be143319793091dd1dd8e72c0c62310",
-      "occurrences": 1,
+      "occurrences": 2,
       "published_at": [
         "hexcore/mpasphys/noah_v842.py:993"
       ]
@@ -9280,7 +9280,7 @@
       "first_line": 3253,
       "last_line": 3253,
       "window_sha256": "0b949d38a79a80aabdd19b259c16336c184730e0b6c38bf245f10f30c2b14e96",
-      "occurrences": 1,
+      "occurrences": 3,
       "published_at": [
         "hexcore/mpasphys/noah_v842.py:1422"
       ]

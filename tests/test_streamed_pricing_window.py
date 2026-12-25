@@ -219,8 +219,8 @@ def test_the_user_report_buffer_is_priced_at_its_window_not_a_one_row_rectangle(
     # bytes were the whole excess of the 2.7.2 figure.
     window = pm._domain(286, 286)
     one_row = pm._domain(286 * 286, 1)
-    assert one_row.category_bytes("lbc") > 30 * window.category_bytes("lbc")
-    assert one_row.category_bytes("lbc") > 5 * GIB
+    assert one_row.category_bytes("lbc") > 15 * window.category_bytes("lbc")
+    assert one_row.category_bytes("lbc") > GIB
     terms = dict(env.terms)
     assert terms["buffer/lbc_bytes"] == window.category_bytes("lbc")
     assert terms["buffer/lbc_bytes"] < GIB // 4

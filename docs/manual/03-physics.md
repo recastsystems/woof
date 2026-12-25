@@ -32,13 +32,13 @@ declared one.
 | Kessler | 1 | supported | warm-rain certified slice; idealized + runtime gates |
 | WSM6 | 6 | supported | runtime-supported slice; historical WRF comparisons reported reflectivity correlation 0.977 at F2 and 0.815 at F5 on d03, but the run date, engine revision and receipt are not published here. These are not current-release or observation scores |
 | Thompson | 8 | wrf-matched-run (historical) | one matched 6 h four-domain comparison against WRF v4.6.1 to 500 m on 2026-07-28, with legacy RRTMG and unequal initial states (t=0 FAIL). Its tables do not measure later kernel changes or a different radiation tuple; no observation score. WRF tables are SHA-256-checked at load |
-| Milbrandt-Yau 2-moment | 9 | implemented-unverified | no oracle has been run; line-by-line transcription, column smoke with water budget closing to 1.3e-4 relative or better on three seeding layouts, plus a mutation control; graupel and hail separate categories, all twelve moments transported |
+| Milbrandt-Yau 2-moment | 9 | implemented-unverified | column oracle bit-identical to WRF v4.6.1's own `mp_milbrandt2mom_driver` on every output field for 603 columns, default and strict builds; no forecast-trajectory comparison against WRF; line-by-line transcription, column smoke with water budget closing to 1.3e-4 relative or better on three seeding layouts, plus a mutation control; graupel and hail separate categories, all twelve moments transported |
 | Morrison 2-moment | 10 | implemented-unverified | 28-column oracle vs unmodified WRF `MP_MORR_TWO_MOMENT`: theta within 154 ULP; hydrometeor fields cross branch points and are not bitwise |
 | WDM5 double-moment warm rain | 14 | implemented-unverified | Stock WRF 4.6.1 diagnostic fixture: 60,260 words, zero differences under strict numerics. Real-input replay and forecast qualification are separate gates. [Conformance notes](../wdm5_oracle_known_deltas.md) |
 | WDM6 | 16 | implemented-unverified | no oracle comparison has been run; column smoke only. |
 | WDM7 warm rain with hail | 26 | implemented-unverified | Separate CUDA unit with hail mass and accumulators. Stock WRF diagnostic fixture: 91,080 words, zero differences under strict numerics. [Conformance notes](../wdm7_oracle_known_deltas.md) |
 | NSSL 2-moment | 18 | wrf-matched-run-candidate (its default variant) / implemented-unverified (other variants) | full CUDA port with fused-process oracles and a 500 m WRF comparison accepted by the project, with no published receipt linked here; explicitly not the default and not an observation-validation result |
-| Thompson aerosol-aware | 28 | implemented-unverified | 22 WRF column fixtures, 23 quantities each, flat 2.0e-6 relative and 2.0e-4 dB gate: 18 clear the flat gate, 3 miss it field by field, and 1 clears only under one named allowance. These are component comparisons, not successful forecast-scale gates [docs/public/PHYSICS.md:186, 396-414; tests/test_thompson_aerosol_adapter.py] |
+| Thompson aerosol-aware | 28 | implemented-unverified | the microphysics of the default suite from 1 to 4 km (`thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1`, with the WRF 3.9 fork's tables; docs/public/PHYSICS.md, The default template suite); 22 WRF column fixtures, 23 quantities each, flat 2.0e-6 relative and 2.0e-4 dB gate: 18 clear the flat gate, 3 miss it field by field, and 1 clears only under one named allowance. These are component comparisons, not successful forecast-scale gates [docs/public/PHYSICS.md:186, 396-414; tests/test_thompson_aerosol_adapter.py] |
 | P3 one-category | 50 | implemented-unverified | column oracle vs unmodified WRF 4.6.1 `module_mp_p3.F` (v4.5.2, -O0 -ffp-contract=off, correctly rounded tgammaf/log10f): 0 ULP on all 22 fields, every step, 78 columns in nine regimes plus the thirteen older fixtures, every device arm, default and strict builds alike (tools/p3_wrf461_oracle); two declared WRF-defect divergences, not copied (WRF's first-call 0/0 in sup/supi; WRF's float32 overflow to NaN in immersion freezing on a real-forecast column); runs on the card by default (`p3_backend` = cuda/fused/reference, device arms byte-identical to each other); no matched WRF forecast run, no obs comparison |
 
 P3 facts a modeller needs: an mp=50 run has no `QSNOW`, no `QGRAUP`, and no
@@ -47,8 +47,8 @@ P3 facts a modeller needs: an mp=50 run has no `QSNOW`, no `QGRAUP`, and no
 bulk rime density is `QIR/QIB` bounded to 50-900 kg/m3, and `QIR`/`QIB` are
 advected, mixed, forced across nest edges, and checkpointed on the same footing as
 `QICE`. The checkpoint binds the lookup table's SHA-256, so a resume onto different
-table bytes is refused rather than continued. Selectors 51/52/53 are refused by
-name with the physics each adds [docs/public/PHYSICS.md:189-264].
+table bytes is refused rather than continued. Selectors 51, 52 and 53 add prognostic droplet number, a second ice category and
+three-moment ice; each has its own row in docs/public/PHYSICS.md.
 
 NSSL variant handling illustrates the arbitrary-not-per-model posture: WRF's
 `mp_physics` 17/19/21/22 are compatibility spellings WRF rewrites onto 18 plus
@@ -134,11 +134,33 @@ selector `tempo_precision` (in woof hex, `--physics tempo_precision=mixed` on
 `tempo_edmf`); the developer word `WOOF_TEMPO_MIXED_PRECISION=1`
 selects `"mixed"` for a run that names nothing.
 
+### Cloud sizes in the radiation (3.1)
+
+The radius a microphysics scheme hands over is turned into the size the radiation's table is laid out in, for every scheme and
+both radiation codes, so that a cloud keeps its projected area. On by default in fast numerics (`WOOF_ICE_SIZE`); strict
+numerics, `GPUWM_WRF_EXACT=1` and `physics.mode = "exact"` look the radius up as WRF does. What it changes, and four days
+against satellite and stations: docs/regional-fast.md.
+
+### Resolved cloud beside MYNN's (3.1)
+
+Where MYNN gives a layer no cloud, above its own tropopause above all, the radiation keeps the fraction of the cloud the grid
+resolves (`WOOF_MYNN_RESOLVED_CLOUD`, on by default in fast numerics). WRF takes such a layer as clear air. docs/regional-fast.md.
+
+### The first radiation call (3.1)
+
+Radiation runs before the microphysics in a step. The cloud of the start gets its scheme's own particle sizes before the first
+radiation call (Thompson, TEMPO, WSM5, WSM6, WSM7, NSSL and, since 3.1, WSM3, WDM5, WDM6, WDM7, WSM6R, Goddard's 4ICE, RCON,
+Morrison, P3 and ISHMAEL; `WOOF_START_SIZES`, on by default in fast numerics); WRF's first call takes all snow as flakes of
+10 microns. docs/regional-fast.md.
+
 ### Mass and ice number (3.0.16)
 
-Two fixes are on by default in fast numerics at WOOF-ArWen's own doors. Strict numerics and `GPUWM_WRF_EXACT=1` run the
-schemes as WRF and NCAR wrote them. The regional adjoint records the closed Thompson limiter a forecast runs and
-differentiates it (docs/adjoint.md); TEMPO's ice-number fix has no derivative and stays off under its tape.
+These fixes are on by default in fast numerics at WOOF-ArWen's own doors. Strict numerics and `GPUWM_WRF_EXACT=1` leave them
+out. For `mp_physics = 8` only `GPUWM_WRF_EXACT=1` runs WRF's own words: `GPUWM_NUMERICS=strict` alone runs the default
+form of the scheme without these fixes, and keeps its slow fall of heavy ice: on a built column of such ice 20 percent
+less reaches the ground in one 18 s step than in WRF, and 34 percent less in the WRF 3.9 generation of `mp_physics = 28`.
+The regional adjoint records the closed Thompson limiter a forecast runs and differentiates it (docs/adjoint.md); TEMPO's
+ice-number fix has no derivative and stays off under its tape.
 
 - **Closed mass limiting in Thompson** (`mp_physics` 8, 28 and 38; `woof/core/thompson_closed.py`). WRF bounds each
   collection rate on its own, so a call can put more graupel into a cell than it took from rain and snow. Each source
@@ -149,6 +171,40 @@ differentiates it (docs/adjoint.md); TEMPO's ice-number fix has no derivative an
   mass, and its heat of fusion (334,000 J per kg) now goes to the air.
   `WOOF_THOMPSON_CLOSED=0` keeps WRF's limiter. TEMPO has had a closed limiter since 3.0.6
   (`tempo_rain_snow_limiter`).
+- **Melting in dry air in Milbrandt-Yau** (3.1; `mp_physics` 9). A melting particle takes heat from the air and gives off
+  vapour. WRF weighs the vapour as a mixing ratio where the balance needs a density: a fifth too little at 1000 hPa, 13 %
+  too much at 700 and twice too much at 400. The default has the density, as the scheme's own wet growth has it, so snow,
+  graupel and hail melt at the same wet bulb at every height. Strict numerics keeps WRF's words.
+- **Rain and snow in Thompson** (3.1). `qr_acr_qs` works snow's second moment out from its mass through a fit meant for
+  another mass law, while every step takes it straight, content / 0.069. The two then disagree on the size of the same
+  snow. The default reads a table made with the step's own moment (`woof.table_kernels.rain_snow`): between 0 and -2.5 C
+  rain and snow collect each other 14 % slower than with WRF's table and make a quarter less graupel, at -10 C 5 % and 7 %.
+  The restart record does not name it: a forecast resumed from an older checkpoint reads the new table from there on.
+- **Rain lost on its way down in Thompson** (3.1). WRF's falls take the density of the newest temperature and vapour, while the
+  model keeps each layer's dry air; what leaves one layer is then not what the next one gets. In the default every fall
+  uses the dry air the step began with, by the model's gas constants (`woof/core/kernels/thompson_fall.cu`). Columns with
+  rain, snow, graupel and ice lost 0.05 % of their rain in 18 s and 0.35 % in 60 s, and 0.16 % and 0.59 % with the HRRR
+  suite's version; now the ground gets what the layers lose to 1 part in 10 million.
+- **Melting in dry air in Thompson** (3.1; `mp_physics` 8, 28, 29 and 38). Snow and graupel melt by the heat the air brings
+  less the heat their vapour carries off. WRF weighs the vapour as a mixing ratio where its density belongs: at 500 hPa and
+  3 C ice stayed dry in air only 0.63 times as dry as the balance allows, at 1000 hPa it melted in air 1.25 times as dry.
+  Now both begin where the heat balances, to 0.6 %. NCAR repaired it in TEMPO in November 2026.
+- **Fog in long steps in Thompson** (3.1; the same schemes). Cloud water falls in one pass however long the step is, so a
+  thin layer could hand on more than it held, and water was made: 0.001 of 0.029 mm in one step of 300 s with 10 m layers.
+  Steps of 60 s or less made none. The fall now stops at the layer's depth.
+  Both need no switch. `WOOF_THOMPSON_CLOSED=0` leaves them out for 8, 28 and 38, and so does strict numerics; the run
+  receipt lists them as `WB14` and `WB15`.
+- **MYNN of WRF 4.8.0** (3.1; `bl_mynn_version = "wrf_480"`). The cloud in a plume and in a downdraft was 1 K too warm at
+  700 hPa with 4 g/kg, which cost it 6 % of its cloud and 0.6 K of buoyancy; the scheme also cut the water-friendly aerosol
+  over the sea to 6e8 per kg (not reached: no run here mixes aerosol with this version yet). `MY7` and `MY8` in the receipt.
+- **Clouds of MYNN's plumes** (3.1; every MYNN before WRF 4.8.0, so the HRRR suite too). The scheme weighed the cloud of a
+  rising plume with `thl + Lv/cp qc`, its potential temperature is `thl + Lv/(cp exner) qc`: with 1.3 g/kg of cloud at 850 hPa
+  the plume was 0.16 K too heavy, with 2.4 g/kg at 700 hPa 0.64 K. NCAR put the exner in for WRF 4.8.0. `MY10` in the receipt.
+- **Cloud that freezes below -38 C in Thompson 8** (3.1). WRF's Thompson takes its fixed 100 droplets per cm3 twice
+  from a cloud that the step has already frozen, so its droplet number can fall below zero and take crystals out of the
+  ice. The default holds that number at zero or above, and never freezes droplets smaller than 1 micron on average. On
+  built columns at 195-234 K WRF's ice number is 3 percent lower after one 18 s step, and in an hour of frozen updraft 9 percent.
+  `GPUWM_WRF_EXACT=1` keeps WRF's arithmetic.
 - **A number for ice the transport left without one** (TEMPO, `mp_physics = 900`;
   `woof.core.microphysics.renumber_transported_ice`). The positive-definite transport can cut the ice number of a cell
   to zero and leave its mass, and TEMPO sizes such ice at 5 microns. It takes `make_IceNumber` instead, WRF's own
@@ -156,6 +212,46 @@ differentiates it (docs/adjoint.md); TEMPO's ice-number fix has no derivative an
   cloud-ice path after 30 minutes was 0.220 kg m-2 without it and 0.0029 with it, from 0.0024 at the start; on the
   convective case the cloud ice warmer than -15 C after 2 h fell from 0.0032 to 0.00006 kg m-2. It is the in-run half
   of correct-mode finding HN1 and follows `hydrometeor_handover_numbers`.
+
+Eight more schemes depart from WRF's text in fast numerics (3.1) where that text lets a trace, or a zero, decide what a
+whole step does. Strict numerics keeps WRF's lines:
+
+- **A trace of cloud ice in dry air** (WSM5, WSM6, WSM7, WDM5, WDM6, WDM7 and UDM; `mp_physics` 4, 6, 24, 14, 16, 26, 27).
+  In WRF any cloud ice at all, down to 1e-45 kg/kg, stops snow and graupel from sublimating in that cell for the step. On
+  two sets of built columns that kept up to 1.1e-4 kg/kg of snow, and the air up to 0.30 K too warm, in one 18 s step.
+- **Rain with mass and no drops** (WDM5, WDM7). In dry air WRF's cap turns its missing evaporation into a loss of vapour
+  that ice then grows on: up to 2.9e-4 kg/kg of ice and 1.2 K in one step.
+- **Melting below a cloud** (UDM). In a level below cloud top without cloud of its own the heat of melting and freezing is
+  multiplied by a cloud fraction of zero, so melting snow did not cool the air: up to 0.24 K left out in one step.
+- **Rain from warm cloud** (WDM5, WDM6, WDM7). WRF makes a new raindrop 81.7 micrometres wide (3.5e9 drops for each kg of
+  rain) and gives every drop of 82 or less back to the cloud in the same step, so a cloud without ice made no rain. Here a
+  new drop is 82.03 micrometres (3.46e9 for each kg), and small drops go back to the cloud only where the air is below
+  saturation, the one place where evaporation can have shrunk them. Twenty minutes of a built 3 g/kg warm cloud gave
+  0.0 mm by WRF's lines, 3.7 mm (WDM5) and 5.2 mm (WDM6, WDM7) by these, and 4.9 mm in WSM6 and in Morrison.
+- **The air's density** (UDM). The scheme takes the vapour out of the density it is given; woof hands it the dry density,
+  which has none in it. It was taken out twice, and 1.4 % of a test storm's rain was missing from the water budget; now
+  0.0000 %.
+- **A trace of snow in moist air** (SBU-YLin, 13). It took the whole excess of vapour in one step: up to 1.6e-4 kg/kg of
+  snow and 0.44 K.
+
+Fast numerics also gives the ground the water a column loses, to 0.1 % of its rain in every option, on real 3 km storm
+columns and on built extremes (3.1). Water made by WRF's text, in per cent of the rain on 400 storm columns at 5, 20 and
+60 s steps, and the statement that was at fault:
+
+- **NTU** (56): 1.2. It fell through moist air with contents per kg of dry air, dropped particles too few to count, and hail
+  in wet growth neither froze nor shed what it collected.
+- **RCON** (29) and **Thompson 4.4** (8 with `thompson_version = "wrf_44"`): a collision put more graupel into a level than
+  rain, ice and snow lost, 5 and up to 331 on built columns.
+- **CAM 5.1** (11): 7.1, 2.0 and 0.5. Its layers weighed their cloud and rain as air.
+- **WSM6, WDM5, WDM6, WDM7** (6, 14, 16, 26): the two layers under the model top lost their water whenever anything fell in
+  the column. New rain in the WDM schemes went back to cloud by the last bit of the humidity.
+- **UDM** (27): cloud water that hail sheds was counted with the wrong sign.
+- **Ishmael** (55): 1.3. Ice and rain fell through the density after the step's own heating.
+- **NSSL** (18): cloud ice and droplets that settled on the ground were in no total; with shape parameters away from their
+  defaults the surface rain was too small by the step times the density.
+- **Bin scheme** (30): in 32 bit its collisions lost digits, and runs at 5 s steps stopped.
+- **Goddard 4-ice, Ferrier, NSSL, Ishmael** (7, 5, 15, 95, 18, 55): melting or freezing without its heat, 0.2 to 2.2 K in
+  one 60 s step.
 
 `WOOF_MICRO_W30=1` (experimental, opt-in, off by default; `woof/core/micro_w30.py`) runs TEMPO v3.2.5 and classic
 Thompson with a rewritten sedimentation and, in TEMPO, coupled limiting of every process's mass and number and one
@@ -225,10 +321,10 @@ The two 4/4 paths are firewalled: a restart written under one refuses to resume
 under the other, and the RTE+RRTMGP path is byte-unchanged by the legacy port's
 existence. The legacy variant implements exactly one WRF mode combination
 (`icloud=1`, McICA maximum-random overlap, CAM ozone climatology, year-formula
-greenhouse gases, zero aerosol); everything else fails closed. Measured cost, a
-scheme-choice number: legacy RRTMG runs 34.8 wall-seconds per simulated minute
-where RTE+RRTMGP runs 18.7 on the same three-domain stack (radt 12/3/1, same card
-and window) [docs/public/PHYSICS.md:1040-1048; docs/public/HARDWARE.md:503].
+greenhouse gases, zero aerosol); everything else fails closed. The one timing of
+the two side by side (34.8 against 18.7 wall-seconds per simulated minute on a
+three-domain stack, radt 12/3/1) was taken before legacy RRTMG's present kernels
+and does not say what they cost now.
 
 The 1/1 pair is a composition, not a fifth adapter: the RRTM longwave adapter and
 the existing Dudhia shortwave adapter run and merge, mirroring the way WRF's
@@ -340,7 +436,7 @@ transfer varies on cloud timescales, not grid scales, so nothing about halving d
 makes a shorter radiation interval more correct; WRF's own namelist guidance says to
 set `radt` once for the coarsest domain and use the same value for every nest. The
 wizard's `radt_ladder_minutes` returns the root's `radt` for every domain
-[woof/domain_wizard.py:2567-2599]. The rule it replaced, `radt = max(1.0, dx_km)`
+[woof/domain_wizard.py:2686-2718]. The rule it replaced, `radt = max(1.0, dx_km)`
 per nest (shipped in v2.4.1), was wrong in both directions: under the 12-minute
 suites a 12-3-1-0.5 ladder emitted 12/3/1/1, radiation once a simulated minute on
 both sub-km rungs, and the floor flattened the bottom of the ladder (1 km and 500 m

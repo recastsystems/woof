@@ -2,8 +2,9 @@
 
 The set is published as four release assets of every release from 2.8.7 on
 (``thompson-wrf39-noaa-<table>``; tools/release/cut/identities.py names them
-and the cut uploads them).  A machine with no named source downloads them
-from its own release, then from the first release that carried them, each
+and the cut uploads them).  A machine with a card makes
+them there in seconds, to the same bytes (woof.table_kernels).  One without a
+card and without a named source downloads them from its own release, then from the first release that carried them, each
 file verified against :data:`woof.core.thompson_contract.FORK_TABLE_ASSETS`
 before it is installed.  The set can also come from a local directory
 (``--from``, ``WOOF_THOMPSON_FORK_TABLE_SOURCE_ROOT``), from
@@ -28,7 +29,8 @@ from woof.core.thompson_contract import (
     validate_table_assets,
 )
 from woof.table_assets import (
-    TableAssetError, classify_assets, fetch_asset_from_dir, fetch_asset_from_url,
+    TableAssetError, classify_assets, classify_for_staging, fetch_asset_from_dir, fetch_asset_from_url,
+    hold_tables,
 )
 
 FORK_TABLE_SOURCE_ROOT_ENV = "WOOF_THOMPSON_FORK_TABLE_SOURCE_ROOT"
@@ -135,6 +137,31 @@ def _fetch_published(root: Path, absent, base: str) -> None:
         fetch_asset_from_url(root, asset, base + "/" + published_asset_name(asset))
 
 
+def _make_on_card(root: Path, absent) -> str | None:
+    """Make the set on this machine's card and install what is absent; None, or why it was not used."""
+    from woof.table_kernels import build_in_child
+    return install_from_card("wrf_39_noaa", root, absent, FORK_TABLE_ASSETS, build_in_child)
+
+
+def install_from_card(name: str, root: Path, absent, assets, build) -> str | None:
+    """``build`` the ``name`` set beside ``root``, hold every file to its pin, then move the absent ones in."""
+    root.mkdir(parents=True, exist_ok=True)
+    work = root / (".card-build-" + secrets.token_hex(8))
+    print(f"woof: making the {name} Thompson tables on the card "
+          f"({sum(asset.bytes for asset in assets) / 1e6:.0f} MB on disk, once)", flush=True)
+    try:
+        failure = build(name, work)
+        if failure is None:
+            validate_table_assets(work, assets)
+            for asset in absent:
+                os.replace(work / asset.filename, root / asset.filename)
+        return failure
+    except (OSError, ValueError, TableAssetError) as error:
+        return str(error)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def _build_source(work: Path, log: Path) -> Path:
     from woof.thompson_fork_build import build_canonical_fork_tables
     return build_canonical_fork_tables(work, log_path=log)
@@ -195,13 +222,13 @@ def ensure_thompson_fork_tables(root=None, *, source_dir=None) -> Path:
     key = str(root.resolve())
     if _verified_in_process(root, key):
         return root
-    with fetch_guard.hold("fetch-tables", root):
+    with hold_tables(root):
         # Another thread of this process may have verified it while this
         # one waited; the signature is re-read under the lock.
         signature = _signature(root)
         if signature is not None and _VERIFIED_ROOTS.get(key) == signature:
             return root
-        _valid, invalid, absent = classify_assets(root, FORK_TABLE_ASSETS)
+        _valid, invalid, absent = classify_for_staging(root, FORK_TABLE_ASSETS)
         if invalid:
             raise TableAssetError(
                 "fork Thompson cache contains different bytes; refusing "
@@ -216,6 +243,17 @@ def ensure_thompson_fork_tables(root=None, *, source_dir=None) -> Path:
         owned_work = None
         published_errors: list[str] = []
         if source is None and not mirror:
+            failure = _make_on_card(root, absent)
+            if failure is None:
+                validate_table_assets(root, FORK_TABLE_ASSETS)
+                fetch_guard.atomic_write_text(root / "fork-table-acquisition.json", json.dumps({
+                    "schema": 1, "table_set": FORK_TABLE_SET_ID, "reference_source": FORK_REFERENCE_SOURCE,
+                    "acquired_from": "made on this machine's card (woof.table_kernels)",
+                    "assets": [{"filename": asset.filename, "bytes": asset.bytes, "sha256": asset.sha256}
+                               for asset in FORK_TABLE_ASSETS]}, indent=2) + "\n")
+                _VERIFIED_ROOTS[key] = _signature(root)
+                return root
+            print(f"woof: not made on the card ({failure}); downloading them", flush=True)
             for published in _published_bases():
                 root.mkdir(parents=True, exist_ok=True)
                 try:

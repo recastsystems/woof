@@ -77,9 +77,28 @@ def test_native_success_products_use_mpas_frames_and_real_start(tmp_path, monkey
     assert len(seen) == 1
 
 
+def test_the_local_time_stepping_switch_alone_runs_it(tmp_path):
+    """0.7.13 and earlier read the switch alone as the measuring mode, which speeds nothing up."""
+    args = _namespace(tmp_path)
+    args.fullstep_local_timestep = True
+    argv = door.build_driver_argv(door.resolve_request(args, registry=_registry()))
+    assert argv[argv.index('--fullstep-lts-mode') + 1] == 'active'
+
+
+def test_measuring_switches_are_listed_as_developer_options():
+    import argparse
+    parser = argparse.ArgumentParser()
+    door.add_forecast_arguments(parser)
+    group = next(g for g in parser._action_groups if g.title == "developer options")
+    names = {name for action in group._group_actions for name in action.option_strings}
+    assert {"--fullstep-lts-mode", "--local-timestep", "--local-timestep-classing"} <= names
+    assert "--fullstep-local-timestep" not in names
+
+
 def test_fullstep_shadow_is_separate_and_forwarded(tmp_path):
     args = _namespace(tmp_path)
     args.fullstep_local_timestep = True
+    args.fullstep_lts_mode = 'shadow'
     request = door.resolve_request(args,registry=_registry())
     argv = door.build_driver_argv(request)
     assert '--fullstep-local-timestep' in argv
@@ -135,6 +154,7 @@ def test_fullstep_active_resolves_on_several_cards(tmp_path):
 def test_fullstep_shadow_still_refuses_more_than_one_card(tmp_path):
     args = _namespace(tmp_path)
     args.fullstep_local_timestep = True
+    args.fullstep_lts_mode = 'shadow'
     args.samehost_devices = '0,1'
     with pytest.raises(door.ForecastDoorRefusal,match='halo duplicates'):
         door.resolve_request(args,registry=_registry())
@@ -368,7 +388,10 @@ def test_defaults_are_the_pinned_configuration() -> None:
     parser = argparse.ArgumentParser()
     door.add_forecast_arguments(parser)
     arguments = parser.parse_args([])
-    # Fixed means default: the proven lane is what a bare run gets.
+    # Fixed means default: the proven lane is what a bare run gets. The parser leaves it unset so that a typed value can
+    # be told from the default (the MPAS suites' own decks set it), and the ArWen route fills it in.
+    assert arguments.horiz_mixing is None
+    door.fill_flag_defaults(arguments)
     assert arguments.horiz_mixing == "2d_smagorinsky"
     assert arguments.local_timestep is False
     # None means "the model's own margin", which is the default now: the
@@ -1393,7 +1416,7 @@ def test_a_source_table_on_the_frozen_row_refuses_as_never_read(tmp_path):
     table.write_text("# epoch lat lon alt on rate src\n")
     message = _refusal(_namespace(tmp_path, source_table=table))
     assert "carries no point source" in message
-    assert "never read" in message
+    assert "--physics-suite convection_permitting" in message
 
 
 def _provider_row_name() -> str:

@@ -2,14 +2,13 @@
 
 Breakage it prevents: a run whose soundings have no store for an output hour (a frame off the cadence that ended
 the run, a grid whose frames were never queued), a failed store write that stops the model loop, and a run that
-ends successfully with hours that have no sounding (a write that failed was a warning only).
+ends without saying which hours have no sounding and how to write them.
 """
 from __future__ import annotations
 
 from pathlib import Path
 
-from woof.live_columns import (ColumnStoreIncomplete, LiveColumns, columns_enabled, on_cadence,
-                                require_complete)
+from woof.live_columns import LiveColumns, columns_enabled, on_cadence
 
 
 def frame(domain: int, stamp: str) -> Path:
@@ -51,13 +50,12 @@ def test_a_failed_frame_is_written_again_and_the_rest_are_written():
     assert warned == ["columns_retry"]
     assert summary["files"] == 2 and summary["failed"] == [] and summary["missing"] is None
     assert [r["hour"] for r in summary["retried"]] == ["2024-04-26 18:00Z"]
-    require_complete(summary)
 
 
-def test_an_hour_that_fails_twice_is_named_and_fails_the_run():
+def test_an_hour_that_fails_twice_is_named_with_the_command_that_writes_it():
     """THE BREAKAGE (a live hex cycle, 2026-11-23): 17 of 164 whole-globe column writes aborted on a worker stack
     overflow and each was a warning, so the cycle ended successfully with hours that had no soundings."""
-    import pytest
+    from woof.products_missing import columns_row
 
     warned = []
 
@@ -75,9 +73,11 @@ def test_an_hour_that_fails_twice_is_named_and_fails_the_run():
     assert summary["files"] == 1 and len(summary["failed"]) == 1
     assert summary["missing"] == ("soundings missing for 1 hour(s): 2024-04-26 18:00Z: RuntimeError: column store "
                                   "not written: soundings: stack overflow")
-    with pytest.raises(ColumnStoreIncomplete, match="2024-04-26 18:00Z: RuntimeError: column store not written"):
-        require_complete(summary)
-    require_complete(None)   # WOOF_COLUMNS=off: no store, nothing missing
+    row = columns_row(summary, "/run")
+    assert row["products"] == "soundings" and row["hours"] == ["2024-04-26 18:00Z"]
+    assert row["why"] == summary["missing"]
+    assert row["draw"].startswith("woof soundings ") and "--columns" in row["draw"]
+    assert columns_row(None, "/run") is None   # WOOF_COLUMNS=off: no store, nothing missing
 
 
 def test_an_install_without_the_sounding_renderer_writes_no_store_and_fails_nothing():
@@ -102,9 +102,8 @@ def test_an_install_without_the_sounding_renderer_writes_no_store_and_fails_noth
     assert tries == ["wrfout_d01_2024-04-26_18_00_00"]
     assert summary["failed"] == [] and summary["missing"] is None and summary["files"] == 0
     assert "rw_soundings" in summary["unavailable"]
-    require_complete(summary)
 
-    # A write that fails for any other reason is still retried, and still fails the run when it fails twice.
+    # A write that fails for any other reason is still retried, and still named when it fails twice.
     def flaky(path, out, threads=None):
         raise FileNotFoundError("a frame removed under the writer")
 
@@ -121,9 +120,9 @@ def test_an_install_without_the_sounding_renderer_writes_no_store_and_fails_noth
     assert s["failed"] == [] and s["missing"] is None and s["unavailable"]
 
 
-def test_a_go_run_exits_failed_on_an_hour_without_a_sounding(tmp_path, monkeypatch, capsys):
-    """`woof go`'s runner: a store hour that fails twice makes the runner's exit status 1, with the one line on
-    stderr; one that fails once and is written again leaves it 0."""
+def test_a_go_run_names_an_hour_without_a_sounding_and_succeeds(tmp_path, monkeypatch, capsys):
+    """`woof go`'s runner: a store hour that fails twice is named on stderr and in the run's record, with the
+    command that writes it; the forecast's exit status stays 0."""
     import woof.live_columns as live_columns
     from woof import prepared_single_domain_forecast as runner
 
@@ -139,14 +138,17 @@ def test_a_go_run_exits_failed_on_an_hour_without_a_sounding(tmp_path, monkeypat
         raise RuntimeError("column store not written: stack overflow")
 
     monkeypatch.delenv("WOOF_COLUMNS", raising=False)
-    for writer, status in ((flaky, 0), (broken, 1)):
+    from woof import products_missing
+
+    for writer, missing in ((broken, 1), (flaky, 0)):
         monkeypatch.setattr(live_columns, "_default_writer", lambda timeout, writer=writer: writer)
         columns = runner._route_owned_columns(outdir=tmp_path, observer=None)
         runner._columns_sink(columns)(domain=1, valid_time=None, path=frame(1, "2024-04-26_18_00_00"))
-        assert runner._columns_exit(runner._finish_owned_columns(columns)) == status
+        assert runner._columns_exit(runner._finish_owned_columns(columns)) == 0
+        assert len(products_missing.read(tmp_path)) == missing
     err = capsys.readouterr().err
-    assert ("prepared forecast: soundings missing for 1 hour(s): 2024-04-26 18:00Z: RuntimeError: column store "
-            "not written: stack overflow") in err
+    assert ("not drawn: soundings (soundings missing for 1 hour(s): 2024-04-26 18:00Z: RuntimeError: column store "
+            "not written: stack overflow)") in err and "woof soundings" in err
     assert runner._columns_exit(None) == 0
 
 

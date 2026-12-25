@@ -6314,11 +6314,15 @@ def cuda_options(*, columns=False):
     return CUDA_OPTIONS + includes
 
 
-def cuda_source(math_source, storage_transport_source=None, *, columns=False):
-    """Exact source shared by CPU compilation and the resident loader."""
+def cuda_source(math_source, storage_transport_source=None, *, columns=False, numerics=None):
+    """Exact source shared by CPU compilation and the resident loader: NOAA's words in strict numerics, else with
+    the default's own forms (smoke_default)."""
     storage = native_storage_source() if storage_transport_source is None else storage_transport_source
     prefix = '#define SDKERNEL __global__\n#define SDGUARD if(blockIdx.x || threadIdx.x) return\n'
     graph = CUDA_SOURCE
+    if (numerics or _hex_numerics.mode()) != 'strict':
+        from .smoke_default import source as default_forms
+        graph = default_forms(graph)
     if columns:
         from .smoke_columns import source
         from woof.hip_backend import requested
@@ -6409,7 +6413,8 @@ class SmokeState:
         # RawKernel injects --ftz=true. Native GNU preserves subnormals; use
         # the low-level compiler with an explicit --ftz=false instead.
         import hashlib
-        source = cuda_source(math_source, storage_transport_source, columns=columns)
+        from ..binary32_source import default_text
+        source = default_text(cuda_source(math_source, storage_transport_source, columns=columns))
         self.columns = columns
         self._column_count = 1
         self._tile = 1

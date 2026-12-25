@@ -162,7 +162,7 @@ plain `--init` run does:
 |---|---|---|
 | direct insertion | `--iau off`, the default without `increment.nc` | `--init analysis.nc` |
 | IAU | `--iau on`, the default with `increment.nc` | `--init` is the background (analysis minus increment, written into the work directory); the increment enters over `iau.window_s` (or `--iau-window-seconds`) by `--iau-route` |
-| DA-cycling restart | `--restart-from` | the checkpoint's physics with the analysis's dycore state; `--init` is the original run's init |
+| DA-cycling restart | `--restart-from` | the analysis's air, and its skin, soil and snow where they differ from the forecast's own; all other physics from the checkpoint. `--init` is the original run's init. With `--iau on` the checkpoint goes on and the increment brings the air over the window |
 | remap | `--remap ROW` | the analysis (and the background) moved onto the target mesh with the moving nest's operators (`woof.hex.analysis_remap`); the run is then on the target. `--grid`/`--static` name the bundle's mesh, `--remap-grid`/`--remap-static`/`--remap-template` the target's. A limited-area target takes its boundaries from `--lbc-dir`, made from the parent forecast with rw_mpas_lbc |
 
 What the door derives (the fetched bundle, the background, remapped files, the carried row)
@@ -226,7 +226,10 @@ IAU on every door:
   SHA-256 of the increment it admits). A restart with the same increment continues that window,
   so the increment is admitted once across the restart; a restart with a new increment (a
   DA-cycling restart with `--iau on`: the checkpoint is the background and the bundle's
-  `increment.nc` is admitted on the native route) begins a new window at the restart. Exact mode
+  `increment.nc` is admitted on the native route) begins a new window at the restart, also where
+  the checkpoint carries a window that is over (0.8.0), so analyses can follow one another. A new
+  increment inside an open window is refused: the rest of the open one would be lost. An increment
+  brings the air alone; `--iau off` also takes the analysis's skin, soil and snow. Exact mode
   on the native route keeps MPAS-A v8.4.2's own rule, a new window at every run start (IN3). The
   hex route forms analysis minus `--init`, which is not a restarted run's background, so a new
   window on a restart takes the MPAS increment file and is refused by name on the hex route.

@@ -562,11 +562,9 @@ def installed_comparator() -> Path | None:
     tool are skipped.
     """
     from woof.hex import engines
-    candidates = [Path(__file__).resolve().parent / "libexec" / engines.executable_name("rw_mpas_static")]
-    package = engines._gpuwm_package_dir()
-    if package is not None:
-        name = engines.executable_name("rw_mpas_static")
-        candidates += [package / "libexec" / "bridges" / name, package.parent / "libexec" / "bridges" / name]
+    name = engines.executable_name("rw_mpas_static")
+    candidates = [Path(__file__).resolve().parent / "libexec" / name]
+    candidates += [folder / name for folder in engines.gpuwm_program_dirs()]
     for path in candidates:
         if not path.is_file() or not os.access(path, os.X_OK):
             continue
@@ -936,7 +934,10 @@ def verify(args: argparse.Namespace) -> dict[str, Any]:
         # The header proof compares every file's container with native MPAS's (compare_sample_headers), so the
         # proof run writes history and diagnostics in the deck's own io_type, not lossless NetCDF-4
         # (woof.hex.history_compression, the default of every other run).
-        run_env = {**os.environ, "GPUWM_HISTORY_COMPRESSION": "none"}
+        # Whole files are compared, names and attributes included, so the run writes MPAS's own fields alone: without
+        # the maps' parcel fields (and the comments they put on MPAS's cape and cin) and the strongest 10 m wind.
+        run_env = {**os.environ, "GPUWM_HISTORY_COMPRESSION": "none", "WOOF_HEX_PARCEL_FIELDS": "off",
+                   "WOOF_HEX_WIND_MAX": "off"}
         with (work / "hex.log").open("w") as log:
             completed = subprocess.run(argv, cwd=run_inputs, stdout=log, stderr=subprocess.STDOUT, check=False,
                                        env=run_env)

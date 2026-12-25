@@ -5,6 +5,7 @@ Brought from fork jacobbieker/woof PR 488 (Apache-2.0).
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from woof.hex.cuda_backend import cupy_cache
@@ -62,3 +63,13 @@ def test_the_forecast_driver_binds_the_box_cache():
     text = Path(driver.__file__).read_text()
     assert "images = forecast_directory(cache_root)" in text
     assert "KernelCache(capability=capability, cache_dir=cache_root)" not in text
+
+
+def test_the_local_step_route_binds_the_box_cache_too():
+    """A folder per class under the scratch: no segment of a moving run found an image of the one before."""
+    import woof.hex.drivers.fullstep_lts_forecast_v841 as driver
+
+    text = Path(driver.__file__).read_text(encoding="utf-8")
+    assert text.count("images = forecast_directory(cache_root)") == 2                      # one card, several cards
+    used = re.findall(r"cache_dir=([^)]*\)?)\)", text)
+    assert len(used) == 7 and all("images" in name for name in used), used

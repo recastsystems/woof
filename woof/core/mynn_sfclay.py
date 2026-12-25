@@ -13,7 +13,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-import cupy as cp
 import numpy as np
 
 from woof.core.kernels import get_kernel, get_kernel_int_defines
@@ -23,7 +22,9 @@ from woof.core.mynn_surface import (
     _INPUT_NAMES as MYNN_SURFACE_INPUTS,
     mynn_sfclay_variant_form,
 )
-from woof.core.state import DTYPE
+# CuPy, or None on a machine without it (woof.core.state): planning a physics selection imports this module and
+# touches no card, so CuPy is needed only where the card is used.
+from woof.core.state import DTYPE, cp
 
 
 from woof.core.physics_inventory import MYNN_SURFACE_OUTPUTS  # noqa: F401  (one home; re-exported here)
@@ -153,7 +154,7 @@ def seed_mynn_surface_first_step(
 def _validate_options(
     dx: float, itimestep: int, isfflx: int, isftcflx: int
 ) -> None:
-    if not np.isfinite(dx) or dx <= 0.0:
+    if not isinstance(dx, cp.ndarray) and (not np.isfinite(dx) or dx <= 0.0):
         raise ValueError("dx must be positive and finite")
     if isinstance(itimestep, bool) or not isinstance(itimestep, int) \
             or itimestep < 1:
@@ -218,6 +219,9 @@ def launch_mynn_surface_layer(
     ``anisotropic`` (``pbl3d_opt = 1``) compiles the same unit with
     ``MYNN_SFCLAY_ANISO``: stability functions whose slopes follow the
     turbulence's anisotropy over stable land (woof.core.pbl3d).
+
+    ``dx`` is the grid spacing, or a contiguous float32 plane of it on a mesh
+    whose cells differ (``MYNN_SFCLAY_DX2D``).
     """
 
     _validate_options(dx, itimestep, isfflx, isftcflx)
@@ -239,6 +243,11 @@ def launch_mynn_surface_layer(
             )
     ocean_args = ()
     defines = MYNN_SFCLAY_DEFINES[variant]
+    dx_plane = isinstance(dx, cp.ndarray)
+    if dx_plane:
+        if dx.shape != shape or dx.dtype != DTYPE or not dx.flags.c_contiguous:
+            raise ValueError("a dx plane must be contiguous float32 on the surface grid")
+        defines += (("MYNN_SFCLAY_DX2D", 1),)
     if anisotropic:
         defines += (("MYNN_SFCLAY_ANISO", 1),)
     if ocean_z0 is not None:
@@ -265,7 +274,7 @@ def launch_mynn_surface_layer(
     elif ocean_z0 is not None:
         from woof.core.kernels import get_kernel_int_defines
         kernel = get_kernel_int_defines("mynn_surface", "mynn_surface_column", defines, (1, 1, n))
-    elif anisotropic:
+    elif anisotropic or dx_plane:
         from woof.core.kernels import get_kernel_int_defines
         kernel = get_kernel_int_defines("mynn_surface", "mynn_surface_column", defines, (1, 1, n))
     else:
@@ -273,8 +282,8 @@ def launch_mynn_surface_layer(
     kernel(
         (blocks,),
         (_TPB,),
-        arrays + ocean_args + (
-            DTYPE(dx), np.int32(itimestep), np.int32(isfflx),
+        arrays + ocean_args + ((dx,) if dx_plane else ()) + (
+            DTYPE(0.0 if dx_plane else dx), np.int32(itimestep), np.int32(isfflx),
             np.int32(isftcflx), np.int32(n),
         ) + ((pattern_spp_pbl,) if stochastic else ()),
     )

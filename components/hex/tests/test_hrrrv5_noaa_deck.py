@@ -54,9 +54,37 @@ def test_a_mesh_far_from_noaas_keeps_the_doors_own_step(mesh):
     # 800 m took NOAA's 1.25 km step (12 s, the door's is 4 s) and the 120 km globe its 12 km step (60 s, the door's 600 s)
     config, text = _route(mesh)
     assert namelist_option(text, "nhyd_model", "config_dt") is None
-    assert namelist_option(text, "nhyd_model", "config_number_of_sub_steps") is None
+    fine = mesh.startswith(("r0.8", "v6.75"))
+    assert namelist_option(text, "nhyd_model", "config_number_of_sub_steps") == (4 if fine else None)
     assert config.options["config_mynn_ess"] == 0
     assert namelist_option(text, "damping", "config_mpas_cam_coef") == 2.0
+
+
+def _spacing(tmp_path, metres, **given):
+    netCDF4 = pytest.importorskip("netCDF4")
+    init = tmp_path / "init.nc"
+    with netCDF4.Dataset(init, "w") as ds:
+        ds.createDimension("nEdges", 3)
+        ds.createVariable("dcEdge", "f8", ("nEdges",))[:] = [metres] * 3
+    config, text = _route(None, init=str(init), **given)
+    return config, [namelist_option(text, "nhyd_model", "config_" + name) for name in ("dt", "number_of_sub_steps")]
+
+
+@pytest.mark.parametrize("pin", [None, "rrfs"])
+@pytest.mark.parametrize("metres, dt, substeps", [
+    (937.5, None, 4), (1500.0, 12.0, 4), (1875.0, None, 4), (2250.0, None, 4), (3000.0, 20.0, 4), (3750.0, None, 4),
+    (5000.0, 25.0, 4), (6000.0, None, 4), (8000.0, None, 4), (12000.0, 60.0, 2), (15000.0, None, None)])
+def test_every_mesh_finer_than_10_km_runs_four_sound_sub_steps(tmp_path, pin, metres, dt, substeps):
+    # To 0.7.15 the spacings between NOAA's rows ran the 2 of the fork's option list: three of the site's five spacings
+    # and the 2.25 km forecasts, where other runs took 4.
+    config, step = _spacing(tmp_path, metres, physics_pin_set=pin)
+    assert step == [dt, substeps]
+    if metres == 5000.0:
+        assert config.options["config_radtlw_interval"] == "00:15:00"
+    assert _spacing(tmp_path, metres, physics_pin_set=pin, acoustic_substeps=2)[1][1] is None
+    from woof.hex.physics_default import suite_deck_step
+    row = suite_deck_step({"suite": "hrrrv5"}, metres)           # what the doors say and price
+    assert (row and row["dt_seconds"]) == dt
 
 
 def test_a_run_with_only_an_init_file_takes_its_meshes_row(tmp_path):

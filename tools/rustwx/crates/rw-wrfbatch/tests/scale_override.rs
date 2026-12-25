@@ -42,6 +42,8 @@ fn frame(dir: &Path) -> PathBuf {
     let lat = schema.def_var("XLAT", NcType::Float, &[time, y, x]).unwrap();
     let lon = schema.def_var("XLONG", NcType::Float, &[time, y, x]).unwrap();
     let refl = schema.def_var("MPAS_REFL10CM_1KM", NcType::Float, &[time, y, x]).unwrap();
+    let rain = schema.def_var("RAINNC", NcType::Float, &[time, y, x]).unwrap();
+    schema.put_var_attr(rain, "units", AttrValue::Text("mm".into())).unwrap();
     let path = dir.join("wrfout_d01_2012-03-02_22_00_00");
     let mut writer = NcWriter::create(&path, schema).unwrap();
     writer.write_record(0, times, VarData::Char(b"2012-03-02_22:00:00")).unwrap();
@@ -54,6 +56,9 @@ fn frame(dir: &Path) -> PathBuf {
         .map(|i| 80.0 * ((i % NX) as f32 / (NX - 1) as f32 + (i / NX) as f32 / (NY - 1) as f32) / 2.0)
         .collect();
     writer.write_record(0, refl, VarData::F32(&values)).unwrap();
+    // 5 mm in the west, 30 mm in the middle, 90 mm in the east.
+    let fallen: Vec<f32> = (0..cells).map(|i| [5.0, 30.0, 90.0][(i % NX) * 3 / NX]).collect();
+    writer.write_record(0, rain, VarData::F32(&fallen)).unwrap();
     writer.finish().unwrap();
     path
 }
@@ -146,6 +151,16 @@ fn a_range_or_ladder_redraws_the_bar_from_every_door_and_nothing_else_moves() {
 
 /// The PNG a render of `product` writes.
 fn render_product(root: &Path, arm: &str, input: &Path, product: &str, args: &[&str]) -> Vec<u8> {
+    render_product_in(root, arm, input, product, args, "us")
+}
+
+/// [`render_product`] in the units `RUSTWX_UNITS` names.
+fn render_product_in(root: &Path, arm: &str, input: &Path, product: &str, args: &[&str], units: &str) -> Vec<u8> {
+    render_said(root, arm, input, product, args, units).0
+}
+
+/// [`render_product_in`], with what the program said on stderr.
+fn render_said(root: &Path, arm: &str, input: &Path, product: &str, args: &[&str], units: &str) -> (Vec<u8>, String) {
     let out = root.join(arm);
     let output = Command::new(env!("CARGO_BIN_EXE_rw_wrfbatch"))
         .args(["--products", product, "--layout", "fixed", "--width", "900", "--height", "700"])
@@ -157,13 +172,14 @@ fn render_product(root: &Path, arm: &str, input: &Path, product: &str, args: &[&
         .env_remove("RUSTWX_THEME")
         .env_remove("RUSTWX_RANGES")
         .env_remove("RUSTWX_LADDERS")
+        .env("RUSTWX_UNITS", units)
         .arg(input)
         .output()
         .unwrap();
     assert!(output.status.success(), "{arm}: {}", String::from_utf8_lossy(&output.stderr));
     let pngs: Vec<PathBuf> = walk(&out).into_iter().filter(|p| p.extension().is_some_and(|e| e == "png")).collect();
     assert_eq!(pngs.len(), 1, "{arm}: one map, got {pngs:?}\n{}", String::from_utf8_lossy(&output.stdout));
-    fs::read(&pngs[0]).unwrap()
+    (fs::read(&pngs[0]).unwrap(), String::from_utf8_lossy(&output.stderr).into_owned())
 }
 
 #[test]
@@ -176,6 +192,38 @@ fn a_range_reaches_a_generic_product_whose_name_is_spelled_with_escapes() {
     let plain = render_product(&root, "plain", &input, "var:T@k1", &[]);
     let ranged = render_product(&root, "ranged", &input, "var:T@k1", &["--range", "var:T@k1=-5:5"]);
     assert_ne!(plain, ranged, "the range reached var:T@k1");
+}
+
+/// THE BREAKAGE THIS PREVENTS (22 Dec 2026): a theme's rain steps in inches were the steps of a map in millimetres, so
+/// a storm outside the United States was one patch of the last colour.
+#[test]
+fn a_themes_inch_steps_colour_a_metric_rain_map_as_they_colour_the_us_one() {
+    let scratch = Scratch::new("scale-override-units", "");
+    let root = scratch.0.clone();
+    let input = frame(&root);
+    let theme = root.join("theme.json");
+    let steps = "[0.01,0.05,0.1,0.25,0.5,0.75,1.0,1.5,2.0,3.0,4.0,5.0,6.0,8.0]";
+    fs::write(&theme, format!(r#"{{"extends":"woof-light","colormaps":{{"levels":{{"total_precipitation_surface":{steps}}}}}}}"#))
+        .unwrap();
+    let args = ["--theme", theme.to_str().unwrap()];
+    let map = |arm: &str, units: &str| {
+        let (png, said) = render_said(&root, arm, &input, "total_qpf", &args, units);
+        (image::load_from_memory(&png).unwrap().to_rgb8(), said.matches("names no units").count())
+    };
+    let ((us, us_lines), (metric, metric_lines)) = (map("us", "us"), map("metric", "metric"));
+    assert_eq!((us_lines, metric_lines), (0, 1), "one line, for the converted map alone");
+    assert_eq!(us.dimensions(), metric.dimensions());
+    assert_ne!(us, metric, "the title and the bar name another unit");
+    // The middle of the map, clear of the title and the bar.
+    let (width, height) = us.dimensions();
+    let middle = |image: &image::RgbImage| {
+        image::imageops::crop_imm(image, width / 5, height * 2 / 5, width * 2 / 5, height / 5).to_image()
+    };
+    let (us, metric) = (middle(&us), middle(&metric));
+    let colours: std::collections::BTreeSet<[u8; 3]> = us.pixels().map(|pixel| pixel.0).collect();
+    assert!(colours.len() > 2, "the map shows its rain: {colours:?}");
+    let other = us.pixels().zip(metric.pixels()).filter(|(us, metric)| us != metric).count();
+    assert!(other * 20 < us.pixels().len(), "{other} of {} pixels have another colour in mm", us.pixels().len());
 }
 
 #[test]

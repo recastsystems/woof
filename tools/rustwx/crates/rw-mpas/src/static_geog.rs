@@ -148,6 +148,14 @@ pub struct GeogDataset {
     pub nx_global: i64,
     pub ny_global: i64,
     pub wraps_x: bool,
+    /// Sub-pixels lie evenly about their pixel's centre instead of running
+    /// from it ([`crate::static_native::tile_latlon_centred`]).
+    pub centred_subpixels: bool,
+    /// Every pixel is read as stored: no repair at 180 degrees, as MPAS
+    /// init_atmosphere reads it. For a build whose file is compared with
+    /// native's ([`GeogDataset::native_reading`]); [`SEAM_REPAIR_ENV`] is the
+    /// same switch for a whole process.
+    pub as_stored: bool,
 }
 
 /// Everything about a dataset that decides where a source pixel lands.
@@ -177,6 +185,7 @@ pub struct SourceGeometry {
     nx_global: i64,
     ny_global: i64,
     wraps_x: bool,
+    centred_subpixels: bool,
 }
 
 /// MPAS: mpas_parse_geoindex.F:45-231 (mpas_parse_index).
@@ -329,7 +338,7 @@ impl GeogDataset {
             TileRef { xs, xe, ys:1, ye:tile_y,
                 path:path.join(format!("{xs:05}-{xe:05}.00001-{tile_y:05}")) }
         }).collect();
-        let dataset=Self { path:path.into(),index,tiles,nx_global:2*tile_x,ny_global:tile_y,wraps_x:true };
+        let dataset=Self { path:path.into(),index,tiles,nx_global:2*tile_x,ny_global:tile_y,wraps_x:true,centred_subpixels:false,as_stored:false };
         for tile in &dataset.tiles { dataset.validate_tile_file(tile)?; }
         Ok(dataset)
     }
@@ -485,6 +494,8 @@ impl GeogDataset {
             nx_global,
             ny_global,
             wraps_x,
+            centred_subpixels: false,
+            as_stored: false,
         })
     }
 
@@ -502,12 +513,18 @@ impl GeogDataset {
             nx_global: self.nx_global,
             ny_global: self.ny_global,
             wraps_x: self.wraps_x,
+            centred_subpixels: self.centred_subpixels,
         }
     }
 
     /// MPAS: mpas_geotile_manager.F:731-773.
     pub fn tile_to_latlon(&self, tile: &TileRef, i: usize, j: usize, factor: usize) -> (f32, f32) {
-        crate::static_native::tile_latlon(self.index.known_lat as f32, self.index.known_lon as f32,
+        let place = if self.centred_subpixels {
+            crate::static_native::tile_latlon_centred
+        } else {
+            crate::static_native::tile_latlon
+        };
+        place(self.index.known_lat as f32, self.index.known_lon as f32,
             self.index.dy as f32, self.index.dx as f32, tile.xs, tile.ys, i, j, factor)
     }
 
@@ -527,6 +544,53 @@ impl GeogDataset {
         };
         let y = self.index.known_y + (lat_deg - self.index.known_lat) / self.index.dy;
         (x, y)
+    }
+
+    /// The nearest source pixel that holds a value, for land cells whose own samples hold none (a lake shore, an
+    /// island the archive has as water): the same shape as [`Self::centre_pixels`]. `holds` reads the first plane. A
+    /// cell with no value within `reach` pixels is left out. One plane is held at a time.
+    pub(crate) fn nearest_value_pixels(
+        &self, latitudes: &[f64], longitudes: &[f64], cells: &[usize], reach: i64, holds: &dyn Fn(i64) -> bool,
+    ) -> MpasResult<BTreeMap<usize, Vec<(usize, usize, usize)>>> {
+        // Per cell: its place in pixels, how many columns `reach` is there, and a column's width against a row's height.
+        let place = |c: usize| {
+            let (x, y) = self.latlon_rad_to_source_xy(latitudes[c], longitudes[c]);
+            let narrow = latitudes[c].cos().max(1e-3) * (self.index.dx / self.index.dy).abs();
+            let columns = ((reach as f64 / narrow).ceil() as i64).min(self.nx_global / 2);
+            (x, y, columns, narrow)
+        };
+        let column = |ix: i64| if self.wraps_x && self.nx_global > 0 { (ix - 1).rem_euclid(self.nx_global) + 1 } else { ix };
+        let mut best: BTreeMap<usize, (f64, usize, usize, usize)> = BTreeMap::new();
+        let declared = self.plane_bytes() * self.index.nz() as u64;
+        for (k, tile) in self.tiles.iter().enumerate() {
+            let mut plane: Option<Vec<i64>> = None;
+            for &c in cells {
+                let (x, y, columns, narrow) = place(c);
+                if !(x.is_finite() && y.is_finite()) { continue; }
+                let (ix, iy) = (x.round() as i64, y.round() as i64);
+                let (j0, j1) = ((iy - reach).max(tile.ys), (iy + reach).min(tile.ye));
+                if j0 > j1 { continue; }
+                for gx in ix - columns..=ix + columns {
+                    let col = column(gx);
+                    if col < tile.xs || col > tile.xe { continue; }
+                    if plane.is_none() {
+                        if !std::fs::metadata(&tile.path).is_ok_and(|m| m.len() >= declared) { break; }
+                        plane = Some(self.read_plane(tile, 0)?);
+                    }
+                    let words = plane.as_ref().expect("read above");
+                    let (b, nx) = (self.index.tile_bdr as usize, self.index.full_tile_nx());
+                    for jy in j0..=j1 {
+                        let (i, j) = ((col - tile.xs) as usize, (jy - tile.ys) as usize);
+                        if !holds(words[(j + b) * nx + i + b]) { continue; }
+                        let d2 = (jy as f64 - y).powi(2) + ((gx as f64 - x) * narrow).powi(2);
+                        if d2 <= (reach * reach) as f64 && best.get(&c).is_none_or(|&(d, ..)| d2 < d) { best.insert(c, (d2, k, i, j)); }
+                    }
+                }
+            }
+        }
+        let mut by_tile = BTreeMap::<usize, Vec<_>>::new();
+        for (c, (_, k, i, j)) in best { by_tile.entry(k).or_default().push((c, i, j)); }
+        Ok(by_tile)
     }
 
     /// Group nearest source pixels by tile for cells that received no raster votes.
@@ -640,6 +704,19 @@ impl GeogDataset {
         Ok(plane)
     }
 
+    /// This dataset the way native reads it, or the way this build reads it.
+    ///
+    /// One word decides both halves of native's form, where a cut pixel's
+    /// parts lie and what the columns at 180 degrees hold. THE BREAKAGE THIS
+    /// PREVENTS (22 Dec 2026): `--native-subpixels` moved the parts and left
+    /// the repairs on, so the static of a 60 km globe asked for in native's
+    /// form differed from native's in the cells at 180 degrees.
+    pub fn native_reading(mut self, native: bool) -> Self {
+        self.centred_subpixels = !native;
+        self.as_stored = native;
+        self
+    }
+
     /// Whether [`GeogDataset::seam_changes`] applies: a land-use dataset
     /// (categorical, naming its land-use table in `mminlu`, so never a soil
     /// set) that wraps the globe in one plane of whole tiles with no border,
@@ -655,6 +732,7 @@ impl GeogDataset {
             && i.nz() == 1
             && self.seam_columns().is_some()
             && !self.seam_wet_classes().is_empty()
+            && !self.as_stored
             && !seam_repair_switched_off()
     }
 
@@ -673,6 +751,7 @@ impl GeogDataset {
             && i.nz() == 1
             && i.isoilwater.is_some_and(|w| w >= 0)
             && self.seam_columns().is_some()
+            && !self.as_stored
             && !seam_repair_switched_off()
     }
 
@@ -1832,6 +1911,19 @@ tile_z=1
         assert!(clean.soil_void().unwrap().is_none());
         let land_use = soil_globe("soil-landuse", 30, "mminlu=\"USGS\"\n");
         assert!(!land_use.soil_void_applies());
+    }
+
+    #[test]
+    fn native_reading_reads_the_line_as_stored() {
+        let mut grid = seam_globe();
+        for row in &mut grid[4..8] { row[23] = LAKE; row[0] = ICE; }
+        let open = || seam_dataset("seam-native", &grid, "mminlu=\"MODIFIED_IGBP_MODIS_NOAH\"\n");
+        let native = open().native_reading(true);
+        assert!(native.as_stored && !native.centred_subpixels && !native.seam_repair_applies());
+        assert_eq!(seam_read_all(&native), grid);
+        let ours = open().native_reading(false);
+        assert!(ours.centred_subpixels && ours.seam_repair_applies());
+        assert_eq!(seam_read_all(&ours), seam_globe());
     }
 
     #[test]

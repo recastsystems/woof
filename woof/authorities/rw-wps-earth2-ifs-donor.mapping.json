@@ -628,6 +628,18 @@
           "format": "grib2",
           "discipline": 0,
           "category": 1,
+          "parameter": 254,
+          "level_type": 1,
+          "center": 98,
+          "subcenter": 0,
+          "master_table_version": 34,
+          "local_table_version": 1,
+          "scale": 1000.0
+        },
+        {
+          "format": "grib2",
+          "discipline": 0,
+          "category": 1,
           "parameter": 60,
           "level_type": 1
         }
@@ -635,6 +647,35 @@
       "units": {
         "source": "kg m-2",
         "target": "kg m-2"
+      },
+      "source_axes": [
+        "y",
+        "x"
+      ],
+      "target_axes": [
+        "y",
+        "x"
+      ],
+      "location": "surface",
+      "staggering": "none",
+      "missing": {
+        "kind": "reject"
+      }
+    },
+    "snow_density": {
+      "optional": true,
+      "selectors": [
+        {
+          "format": "grib2",
+          "discipline": 0,
+          "category": 1,
+          "parameter": 61,
+          "level_type": 1
+        }
+      ],
+      "units": {
+        "source": "kg m-3",
+        "target": "kg m-3"
       },
       "source_axes": [
         "y",
@@ -851,7 +892,7 @@
       "graupel_or_hail_mixing_ratio": "explicit_zero_with_adapter_validation",
       "vertical_velocity": "explicit_zero_with_adapter_validation",
       "snow_water_equivalent": "borrowed_from_same_cycle_analysis",
-      "snow_depth": "not_published_in_aifs_single_surface_set",
+      "snow_depth": "borrowed_from_same_cycle_analysis",
       "sea_ice_fraction": "borrowed_from_same_cycle_analysis"
     }
   }

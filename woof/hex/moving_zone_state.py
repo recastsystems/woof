@@ -174,6 +174,7 @@ def remap_zone_atmosphere(payload, zone, sub, *, source_mesh, target_prepared, h
     from woof.hex.driver import DrySavedDiagnostics, _pressure_exner, _pressure_perturbation, _normal_velocity
     from woof.hex.acoustic import edge_signs_on_cells
     from woof.hex.rust_hostprep import correct_vertical_momentum
+    from .moving_balance import extend_below_ground
     from .moving_vertical import HeightConservativeMap
     from .moving_state import reconstruct_cartesian, mass_flux_divergence
     from .moving_velocity import recover_vertical_velocity
@@ -202,10 +203,17 @@ def remap_zone_atmosphere(payload, zone, sub, *, source_mesh, target_prepared, h
                                      endpoint_alignment=(height != 'absolute'), domain_reconciliation='global')
     rho = np.empty((nl, nt), dtype=np.float32)
     rho[:, ct] = old['rho'][:, cs]
-    rho[:, zt], mass = zone_map.conserved(old['rho'][:, zs])
+    # Products are given with their density, as the whole-globe map takes them (HeightConservativeMap.mass_intensive): the
+    # air lent below a donor's ground keeps its temperature, vapour and wind, and the lowest air follows the new ground.
+    density, heat_product = old['rho'][:, zs], old['rho_theta'][:, zs]
+    lent = dict(rho=density, rho_theta=heat_product)
+    if 'exner' in old:
+        lent.update(exner=old['exner'][:, zs], scalars=old['scalars'][:, :, zs])
+    extend_below_ground(zone_map, lent, [i for i, name in enumerate(payload['scalar_names']) if name in MOIST_SPECIES])
+    rho[:, zt], mass = zone_map.conserved(density, density=density)
     rho_theta = np.empty_like(rho)
     rho_theta[:, ct] = old['rho_theta'][:, cs]
-    rho_theta[:, zt], heat = zone_map.conserved(old['rho_theta'][:, zs])
+    rho_theta[:, zt], heat = zone_map.conserved(heat_product, density=density)
     if np.any(rho[:, zt] <= 0) or np.any(rho_theta[:, zt] <= 0):
         raise ValueError('zone remap produced non-positive mass or theta mass')
     scalars = np.empty((old['scalars'].shape[0], nl, nt), dtype=np.float32)
@@ -214,7 +222,7 @@ def remap_zone_atmosphere(payload, zone, sub, *, source_mesh, target_prepared, h
     for index in range(old['scalars'].shape[0]):
         scalars[index][:, ct] = old['scalars'][index][:, cs]
         product = old['rho'][:, zs].astype(np.float64) * old['scalars'][index][:, zs]
-        tracer_mass.append(zone_map.mass_intensive(product))
+        tracer_mass.append(zone_map.mass_intensive(product, density=density))
         scalars[index][:, zt] = (tracer_mass[-1] / rho_zone).astype(np.float32)
     balance = None
     if balance_columns:
@@ -237,7 +245,7 @@ def remap_zone_atmosphere(payload, zone, sub, *, source_mesh, target_prepared, h
     vector *= old['rho'][:, :, None]
     target_vector = np.zeros((nl, nt, 3))
     for axis in range(3):
-        target_vector[:, zt, axis] = zone_map.mass_intensive(vector[:, zs, axis])
+        target_vector[:, zt, axis] = zone_map.mass_intensive(vector[:, zs, axis], density=density)
     target_vector[:, ct] = vector[:, cs]
     del vector
     centres = np.stack([arrays[name] for name in ('xCell', 'yCell', 'zCell')], axis=-1).astype(np.float64)

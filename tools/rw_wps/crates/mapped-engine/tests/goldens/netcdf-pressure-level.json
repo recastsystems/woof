@@ -532,33 +532,33 @@
           "y",
           "x"
         ],
-        "maximum": 0.0005664647100712887,
-        "minimum": 5.971386752388791e-05,
+        "maximum": 0.00038506009301772135,
+        "minimum": 3.70144677166479e-05,
         "nonfinite": 0,
         "shape": [
           37,
           6,
           9
         ],
-        "sum": 0.3575236309187644,
-        "sum_absolute": 0.3575236309187644,
-        "sum_square": 8.983231969764652e-05
+        "sum": 0.24829854048821975,
+        "sum_absolute": 0.24829854048821975,
+        "sum_square": 4.5383357424456984e-05
       },
       "specific_humidity_2m": {
         "axes": [
           "y",
           "x"
         ],
-        "maximum": 0.0035098158714346917,
-        "minimum": 0.001703365270046234,
+        "maximum": 0.0035155986426592656,
+        "minimum": 0.0016978199737106754,
         "nonfinite": 0,
         "shape": [
           6,
           9
         ],
-        "sum": 0.13573219807875558,
-        "sum_absolute": 0.13573219807875558,
-        "sum_square": 0.0003563510081057896
+        "sum": 0.13564591287800953,
+        "sum_absolute": 0.13564591287800953,
+        "sum_square": 0.0003561057495560809
       }
     },
     {
@@ -604,48 +604,48 @@
           "y",
           "x"
         ],
-        "maximum": 0.7585227906154042,
-        "minimum": 0.009737019803249569,
+        "maximum": 0.6079095858132124,
+        "minimum": 0.009733456447965637,
         "nonfinite": 0,
         "shape": [
           37,
           6,
           9
         ],
-        "sum": 115.30017962516396,
-        "sum_absolute": 115.30017962516396,
-        "sum_square": 38.41038161706096
+        "sum": 100.43058367117301,
+        "sum_absolute": 100.43058367117301,
+        "sum_square": 25.75541943650128
       },
       "specific_humidity_2m": {
         "axes": [
           "y",
           "x"
         ],
-        "maximum": 0.006900240728255897,
-        "minimum": 0.0035559103445022304,
+        "maximum": 0.006955601135033168,
+        "minimum": 0.0035621509063087464,
         "nonfinite": 0,
         "shape": [
           6,
           9
         ],
-        "sum": 0.2738097900114584,
-        "sum_absolute": 0.2738097900114584,
-        "sum_square": 0.0014404299752196687
+        "sum": 0.2752228511074654,
+        "sum_absolute": 0.2752228511074654,
+        "sum_square": 0.0014563292454796985
       }
     }
   ],
   "libm_relative_tolerance": 1e-12,
   "mapping": "configs/rw-wps-era5-netcdf.mapping.json",
-  "mapping_sha256": "d2c9ee08e45478a64e4d2bba689e9bad1d2e97bde713477ee2a4de26e31d7ad3",
+  "mapping_sha256": "8b1f53ed5ac15e8bcbcf380e79d25840664a2bf0109b6d43a3230ee50166a50f",
   "materialization": {
     "frame_count": 2,
     "frame_header_sha256": [
-      "62a8eac49ef2ad850cca9f2bb13f1c179481ac38564e48b2860238a8e7058368",
-      "81235fd0b9d78f7c56e27b3ba1eea051609f77b9e9701a6383f1f02bc10d15a3"
+      "4603f9359f8fe60db848171f8c774010312bfbd2b0df2e61eaa8edbdb5b17099",
+      "6f8cd95f6c4fed6e3396c4516e837ee93851655d3636f5f8042020b6b2b488a9"
     ],
     "frame_header_sha256_masked": [
-      "9162a40d1f5172dfff252dcd60e350fc9865a53aa82ccae42e4abc54a0dc2ac8",
-      "e9f5d36e21166a301ef842374bc97393366490c22d354366d0bb42b536ecbba3"
+      "43fcdfcc4870eb289c8d4907fd5ddeb12ef82985e57866111b1cac625dec5bce",
+      "0c88bb6b148f387f075122504da03e303cecca310865dfd41b01a00baabfea3f"
     ],
     "frame_header_sha256_portable": [
       "f524fe5d06905939d42f2d75984e2e9f41f13c0582671ee8a1dfd442af3ac132",
@@ -657,11 +657,11 @@
   "per_box": {
     "note": "the two header digests and the array digest of every libm-dependent field are exact identities of this box; the statistics beside them are this box's values, and are compared within 1e-12 relative",
     "recorded_on": {
-      "machine": "AMD64",
-      "node": "test-desktop",
-      "python": "3.13.7",
-      "release": "11",
-      "system": "Windows"
+      "machine": "x86_64",
+      "node": "test-linux",
+      "python": "3.13.15",
+      "release": "7.0.0-38-generic",
+      "system": "Linux"
     },
     "values": [
       "materialization.frame_header_sha256",

@@ -35,11 +35,11 @@ def test_the_ranked_road_no_longer_refuses_mosaic():
                                             sf_surface_mosaic=1))
 
 
-def test_slope_radiation_is_still_refused_on_ranks():
-    from woof.core.devices import DevicesRefused, validate_ranked_physics
-    with pytest.raises(DevicesRefused, match="slope_rad = 1"):
-        validate_ranked_physics(SimpleNamespace(grid_id=2, chem_sets="", slope_rad=1,
-                                                sf_surface_mosaic=1))
+def test_slope_radiation_runs_on_ranks_beside_mosaic():
+    # Each slab's halo is as wide as the shadow scan (woof.core.devices).
+    from woof.core.devices import validate_ranked_physics
+    validate_ranked_physics(SimpleNamespace(grid_id=2, chem_sets="", slope_rad=1,
+                                            sf_surface_mosaic=1))
 
 
 def test_the_physics_page_says_mosaic_streams_and_splits():

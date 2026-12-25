@@ -113,26 +113,17 @@ def test_a_row_without_members_runs_generated_identities_on_one_shared_start(tmp
         zoom_ensemble_door(off).plan(table, resolve_source(table, "gfs"), Cycle.parse("2026-12-09T00"), 0)
 
 
-def test_a_vr_globe_reads_no_uniform_globe_co_tenancy_row():
-    # The breakage: as "global" a 92,818-cell zoom member read the uniform rows (3 a 32 GB card).
+def test_a_vr_globe_packs_what_the_priced_memory_holds(monkeypatch):
+    # The breakage: a zoom member of any size ran one to a card, whatever the card held.
+    import woof.hex.global_door as global_door
+
     card = 32 * 1024**3
-    kwargs = dict(cells=92_818, levels=55, card_bytes=card, free_bytes=card, solo_required_bytes=10 << 30)
-    assert device_admission.co_tenancy_limits(mesh_kind="global", **kwargs)[0] == 3
-    assert device_admission.co_tenancy_limits(mesh_kind=global_ensemble.ZOOM_MESH_KIND, **kwargs)[0] == 1
     value = {"mesh": {"cells": 92_818}, "vertical": {"n_vert_levels": 59}, "commands": {"forecast": ["forecast"]}}
     args = Namespace(members_per_card="auto", devices=None)
-    original = global_ensemble.memory_group_limit
-    global_ensemble.memory_group_limit = lambda *a, **k: pytest.fail("a table limit of 1 needs no card probe")
-    try:
-        import woof.hex.global_door as global_door
-        saved = global_door._visible_cards
-        global_door._visible_cards = lambda: [card]
-        try:
-            assert global_ensemble.group_limit(value, args, mesh_kind="vr-globe") == 1
-        finally:
-            global_door._visible_cards = saved
-    finally:
-        global_ensemble.memory_group_limit = original
+    monkeypatch.setattr(global_door, "_visible_cards", lambda: [card])
+    for held, packed in ((1, 1), (2, 2), (7, 3)):
+        monkeypatch.setattr(global_ensemble, "memory_group_limit", lambda *a, held=held, **k: held)
+        assert global_ensemble.group_limit(value, args, mesh_kind=global_ensemble.ZOOM_MESH_KIND) == packed
 
 
 def test_first_look_takes_the_zoom_region_views_and_nothing_else_changes(tmp_path, monkeypatch):
@@ -328,6 +319,33 @@ def test_the_record_says_a_member_ran_the_moment_its_forecast_ends(tmp_path, mon
     assert [m["outcome"] for m in zoom.members] == ["ran", "ran"]
 
 
+@pytest.mark.parametrize("words,on", [(("--members", "1", "--lagged", "0,3"), True), (("--members", "1"), False)])
+def test_a_member_whose_partner_was_refused_at_the_plan_keeps_its_random_physics(tmp_path, monkeypatch, words, on):
+    # GEFS posts no 21Z cycle, so the 3 h lag is left out at the plan; the member left ran without SPPT and SKEB (0.7.15).
+    table = load_table()
+    _, zoom = door(tmp_path, *words)
+    zoom.plan(table, resolve_source(table, "gefs"), Cycle.parse("2026-12-09T00"), 0)
+    zoom.stages["prepare"] = {}
+    zoom.status = type("Status", (), {"__getattr__": lambda self, name: lambda *a, **k: None})()
+
+    def forecasts(value, members, args, status, env, live=False, ensemble=None, group_size=None, prefix="",
+                  mesh_kind="global"):
+        for m in members:
+            global_ensemble._bind_stochastic(m, args, ensemble or members)
+            m.update(forecast_returncode=0, forecast=str(tmp_path / "f"), group="g01")
+        return {"groups": [{"group": "g01", "seconds": 1.0}], "members_per_group": 1, "cards_per_member": 1,
+                "cards": ["0"], "cards_unused": []}
+
+    monkeypatch.setattr(global_ensemble, "run_forecasts", forecasts)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    for name in ("_member_products", "_view_windows", "_ensemble_products"):
+        monkeypatch.setattr(zoom, name, lambda *a, **k: {})
+    zoom.env = {}
+    zoom.run({"paths": {"work": str(tmp_path / "run")}})
+    member, = [m for m in zoom.members if m.get("forecast_returncode") == 0]
+    assert member["stochastic"]["sppt"] is on and member["stochastic"]["skeb"] is on
+
+
 def test_zoom_queue_help_describes_behavior_with_or_without_the_flag(capsys):
     import inspect
 
@@ -336,3 +354,154 @@ def test_zoom_queue_help_describes_behavior_with_or_without_the_flag(capsys):
         parse("--help")
     assert result.value.code == 0
     assert "zoom ensembles already queue ready members" in " ".join(capsys.readouterr().out.split())
+
+
+def test_the_door_prices_every_suite_of_the_ensemble_before_it_builds_the_mesh(tmp_path, monkeypatch, capsys):
+    """The whole command as far as its plan: each member's suite is priced and the dearest one stands.  The tests of the
+    parts all passed while the command itself stopped on a name that a merge had taken away."""
+    from woof.hex import card_fit, engines, mesh_plan_door
+    from woof.hex.swath import sizing
+
+    class Planned(Exception):
+        pass
+
+    priced = []
+    real = card_fit.predict
+
+    def predict(cells, **row):
+        priced.append(row["suite"])
+        return real(cells, **row)
+
+    def stop(*_words, **_names):
+        raise Planned
+
+    monkeypatch.setattr(card_fit, "predict", predict)
+    monkeypatch.setattr(engines, "resolve", lambda *_a, **_k: Path("rw_mpas_mesh"))
+    monkeypatch.setattr(sizing, "dry_run", lambda *_a, **_k: {"predicted_cells": 60_000})
+    monkeypatch.setattr(mesh_plan_door, "globe_plan_lines", stop)
+    arguments = parse("--generate", "--run", "--out-dir", str(tmp_path / "run"), "--source", "gfs", "--cycle",
+                      "2026-12-09T00", "--hours", "1", "--members", "1-2", "--member-physics",
+                      "hrrrv5,convection_permitting", "--geog", str(tmp_path))
+    with pytest.raises(Planned):
+        mesh_plan_door.run_mesh_plan(arguments)
+    assert {"hrrrv5", "convection_permitting"} <= set(priced)
+    assert "zoom ensemble: 2 member(s)" in capsys.readouterr().out
+
+
+def test_members_of_a_zoom_globe_run_their_own_physics(tmp_path, monkeypatch):
+    """One zoom globe, three suites: a start for each kind of init, a forecast command, levels and runtime row for each
+    suite, and a card group of one suite.  --member-physics was not a word of the door."""
+    from types import SimpleNamespace
+
+    from woof.hex import mesh_plan_door
+
+    table = load_table()
+    words = ["--members", "1-4", "--member-physics", "hrrrv5,convection_permitting,mesoscale_reference"]
+    with pytest.raises(ZoomEnsembleRefusal, match="names each member's suite"):
+        door(tmp_path, *words, "--physics-suite", "hrrrv5")
+    with pytest.raises(ZoomEnsembleRefusal, match="--member-physics"):
+        door(tmp_path, "--member-physics", "hrrrv5")
+    arguments, _ = door(tmp_path, *words)
+    assert arguments.physics_suite == "hrrrv5"          # what the one-member checks read
+    zoom = zoom_ensemble_door(arguments)                # the door asks twice
+    gfs = resolve_source(table, "gfs")
+    members = zoom.plan(table, gfs, Cycle.parse("2026-12-09T00"), 0)
+    assert zoom.suites() == ["hrrrv5", "convection_permitting", "mesoscale_reference"]
+    # hrrrv5's own start, and one start for MPAS-A's two suites.
+    assert {name: item["members"] for name, item in zoom.inputs.items()} == {
+        "gfs-2026-12-09T00-f000-hrrrv5": ["mem001", "mem004"], "gfs-2026-12-09T00-f000": ["mem002", "mem003"]}
+    off = ["--stochastic", '{"sppt": false, "skeb": false}']
+    three = zoom_ensemble_door(door(tmp_path, "--members", "1-3", *words[2:], *off)[0])
+    assert len(three.plan(table, gfs, Cycle.parse("2026-12-09T00"), 0)) == 3
+    with pytest.raises(ZoomEnsembleRefusal, match="repeat one forecast"):
+        zoom_ensemble_door(door(tmp_path, *words, *off)[0]).plan(table, gfs, Cycle.parse("2026-12-09T00"), 0)
+
+    # The starts: a producer's fork static is read by the starts of its own suite alone.
+    used = {}
+
+    def stage(argv, name, folder, reap_after=None):
+        out = Path(argv[argv.index("--out-dir") + 1])
+        if "--from-decoded" in argv:
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "init.nc").write_bytes(b"init")
+            used[out.parent.name] = argv[argv.index("--static") + 1]
+            if "--physics-suite" in argv:
+                (out / "init.nc.rrfs-static.nc").write_bytes(b"fork static")
+                (out / "ugwp_oro_data.nc").write_bytes(b"drag")
+        return {"returncode": 0, "wall_seconds": 0.1, "log": str(folder / f"{name}.log")}
+
+    zoom._stage = stage
+    zoom.init_words = lambda suite: ["--physics-suite", suite] if suite else []
+    zoom.start(["py"], ["--physics-suite", "hrrrv5"], {})
+    static = tmp_path / "mesh.static.nc"
+    zoom.static_built(tmp_path / "mesh.grid.nc", static, tmp_path / "v.json")
+    zoom.wait_prepared()
+    assert set(used.values()) == {str(static)}
+    assert zoom.shared["producer_static"].endswith("-hrrrv5/init/init.nc.rrfs-static.nc")
+    assert zoom.sharing[""]["shared"]["producer_static"] is None and zoom.sharing[""]["ready"].is_set()
+
+    # The forecasts: one command, one level count and one runtime row for each suite.
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-a")
+    monkeypatch.setattr(mesh_plan_door, "orographic_statistics_job", lambda *_: None)
+    seen = {}
+    monkeypatch.setattr(global_ensemble, "run_forecasts", lambda value, feed, *_, **__: seen.update(
+        {m["run_id"]: (m["forecast_physics"], m["forecast_value"], m["forecast_env"]) for m in members}) or
+        (_ for _ in ()).throw(RuntimeError("the forecasts are not this test's")))
+    receipt = {}
+    plans = {suite: {"words": [f"--physics-suite={suite}"], "levels": levels, "env": {"ROWS": suite}}
+             for suite, levels in (("hrrrv5", 59), ("convection_permitting", 55), ("mesoscale_reference", 55))}
+    with pytest.raises(RuntimeError, match="not this test's"):
+        mesh_plan_door._run_zoom_ensemble(
+            zoom, arguments, extra=["--physics-suite=hrrrv5"], root=tmp_path / "run", grid=tmp_path / "mesh.grid.nc",
+            static=static, geog=tmp_path, row=SimpleNamespace(name="hex-vr-x", n_cells=100_000), levels=59,
+            cycle=SimpleNamespace(start_time="2026-12-09_00:00:00"), issued_label="2026-12-09T00", spec_sha="s", dt=12.0,
+            finest=3000.0, courant_limit=None, measured_fit={}, prefix=["py"], receipt=receipt, plans=plans)
+    assert [seen[f"mem00{n}"][0] for n in range(1, 5)] == [
+        "hrrrv5", "convection_permitting", "mesoscale_reference", "hrrrv5"]
+    argv = {suite: value["commands"]["forecast"] for suite, value, _ in seen.values()}
+    assert all(f"--physics-suite={suite}" in words for suite, words in argv.items()) and len(argv) == 3
+    assert {suite: value["vertical"]["n_vert_levels"] for suite, value, _ in seen.values()} == {
+        "hrrrv5": 59, "convection_permitting": 55, "mesoscale_reference": 55}
+    # hrrrv5's GSL drag reads its own start's file.
+    assert argv["hrrrv5"][argv["hrrrv5"].index("--orographic-statistics") + 1].endswith(
+        "-hrrrv5/init/ugwp_oro_data.nc")
+    assert "--orographic-statistics" not in argv["convection_permitting"]
+    assert set(receipt["physics"]["members"]) == set(plans)
+    assert {row["key"]: row["physics_suite"] for row in zoom.record()["members"]}["mem003"] == "mesoscale_reference"
+
+
+@pytest.mark.parametrize("source, spec, keys", [("hrrr-gfs", "1-3", ["mem001", "mem002", "mem003"]),
+                                                ("hrrr-gefs", "1-3", ["gep01", "gep02", "gep03"])])
+def test_a_blend_starts_at_any_hour_its_inside_source_does(tmp_path, source, spec, keys):
+    # THE BREAKAGE: "every member was refused: lag 0 selects an unpublished cycle" at 20 of the day's 24 hours, while
+    # the same single forecast, HRRR of 15 UTC over the outside run of 12 UTC, was accepted.
+    table = load_table()
+    _, zoom = door(tmp_path, "--members", spec, "--boundary-cycle", "2026-12-09T12")
+    zoom.common = ["--boundary-cycle", "2026-12-09T12"]
+    members = zoom.plan(table, resolve_source(table, source), Cycle.parse("2026-12-09T15"), 0)
+    assert [m["key"] for m in zoom.alive()] == keys and not zoom.missing
+    assert {(m["source_cycle"], m["lead_hours"], m["outside"]["cycle"], m["outside"]["lead_hours"])
+            for m in members} == {("2026-12-09T15", 0, "2026-12-09T12", 3)}
+    argv = zoom._item_argv(next(iter(zoom.inputs.values())))
+    assert argv[argv.index("--cycle") + 1] == "2026-12-09T15" and argv.count("--boundary-cycle") == 1
+
+
+def test_a_lagged_blend_takes_the_outside_run_before_an_hour_the_outside_has_none(tmp_path):
+    table = load_table()
+    _, zoom = door(tmp_path, "--members", "1-2", "--lagged", "0,3")
+    zoom.plan(table, resolve_source(table, "hrrr-gefs"), Cycle.parse("2026-12-09T12"), 0)
+    assert [m["key"] for m in zoom.alive()] == ["gep01", "gep02", "gep01-l03", "gep02-l03"]
+    argv = {name: zoom._item_argv(item) for name, item in zoom.inputs.items()}
+    plain, late = argv[zoom.member("gep01")["input"]], argv[zoom.member("gep01-l03")["input"]]
+    assert "--boundary-cycle" not in plain      # the outside starts at 12 UTC itself: the command is what it was
+    assert late[late.index("--cycle") + 1] == "2026-12-09T09" and late[late.index("--lead-hours") + 1] == "3"
+    assert late[late.index("--boundary-cycle") + 1] == "2026-12-09T06"
+    assert zoom.member("gep01-l03")["outside"] == {"row": "gefs", "cycle": "2026-12-09T06", "lead_hours": 6}
+    assert zoom.member("gep01-l03")["provenance"]["source_member"] == 1
+
+
+def test_a_blend_whose_outside_run_has_no_such_hour_is_refused_by_name(tmp_path):
+    table = load_table()
+    _, zoom = door(tmp_path, "--members", "1-2", "--boundary-cycle", "2026-12-09T12")
+    with pytest.raises(ZoomEnsembleRefusal, match="gefs: lead 1 is outside"):       # GEFS posts every third hour
+        zoom.plan(table, resolve_source(table, "hrrr-gefs"), Cycle.parse("2026-12-09T13"), 0)

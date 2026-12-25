@@ -523,9 +523,9 @@ def run(outdir=None) -> dict:
     from woof.core.grid import make_base_state, make_vertical_coord
     from woof.config import validate_run_config
 
-    # This idealized case has no PBL, so km_opt=4 selects the ported WRF
-    # vertical_diffusion_2 stresses and surface-flux branch in addition to
-    # horizontal Smagorinsky diffusion.
+    # This idealized case has no PBL, so km_opt=4 selects vertical_diffusion_2's
+    # surface-flux branch in addition to horizontal Smagorinsky diffusion, and
+    # under strict numerics its interior stresses too.
     cfg = validate_run_config(default_config())
     coord = make_vertical_coord(cfg.nz)
     base = make_base_state(coord, lambda z: wk82_sounding(z)[0],

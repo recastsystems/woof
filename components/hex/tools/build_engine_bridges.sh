@@ -221,7 +221,7 @@ crate = hex_root / "tools/rustwx/crates/rw-sfc-series"
 record["bridges"]["rw_sfc_series"] = {
     "sha256": sha(out / "rw_sfc_series"), "bytes": (out / "rw_sfc_series").stat().st_size,
     "sources": {str(path.relative_to(crate)): sha(path) for path in sorted(crate.rglob("*")) if path.is_file()}}
-record["bridges"]["rw_wrfbatch"] = json.loads((out / "s2s-renderer-build/provenance.json").read_text())
+record["bridges"]["rw_wrfbatch"] = json.loads((out / "renderer/provenance.json").read_text())
 record["chemistry_converter"] = json.loads((out / "converter-build/provenance.json").read_text())
 record["surface_reader"] = {
     "sha256": sha(out / "librw_surface.so"), "bytes": (out / "librw_surface.so").stat().st_size,

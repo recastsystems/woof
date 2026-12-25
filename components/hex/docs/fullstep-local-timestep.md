@@ -1,10 +1,16 @@
 # Full-step local time stepping
 
-The full-step switch is separate from acoustic local time stepping. It defaults
-off. An enabled request defaults to `shadow`: the native fixed integrator still
-advances every column, and an instance-local observer records the actual
-split-averaged mass flux supplied to each scalar RK stage. This route is an
-admission instrument, with no qualified speed or forecast skill claim.
+`--fullstep-local-timestep` steps every size class of a variable mesh at its own
+whole step, physics included, so coarse cells take longer steps than fine ones.
+It is off unless asked for. The door predicts the plan against the fixed step
+from the mesh and runs the quicker one ("On the MPAS suite route", below), so the
+switch never costs a run time.
+
+`--fullstep-lts-mode shadow` is the measuring mode, a developer option: the
+native fixed integrator still advances every column, and an instance-local
+observer records the actual split-averaged mass flux supplied to each scalar RK
+stage. It speeds nothing up. Before 0.8.0 the switch alone meant this mode.
+The acoustic ladder `--local-timestep` is a separate developer option.
 
 An LTS request uses one card by default, even on a large mesh with several
 visible cards. Automatic capacity selection never opts LTS into multiple
@@ -22,7 +28,8 @@ one-card only. LTS itself remains off unless requested. Phase-one-ahead
 physics is not enabled by this stage-4 integration.
 
 ```
-woof hex forecast ... --fullstep-local-timestep --fullstep-lts-mode shadow
+woof hex forecast ... --fullstep-local-timestep
+woof hex forecast ... --fullstep-local-timestep --fullstep-lts-mode shadow   # measure only
 ```
 
 The pilot supports one resident card, RK2, three dynamics splits, any even
@@ -50,9 +57,10 @@ attached. Fixed receipts and native numerical source files stay unchanged.
 The two dry identity pilot arms compare the evolved prognostic and saved arrays;
 they do not qualify physics sidecars, output files or radiation events.
 
-`--fullstep-lts-mode active` runs a full-physics forecast with every rate class
-on its own whole step, on one card or on several cards of one host
-(`--samehost-devices`; section "Several cards"). It is not the default. A mesh
+`--fullstep-local-timestep` (the same as adding `--fullstep-lts-mode active`) runs
+a full-physics forecast with every rate class on its own whole step, on one card
+or on several cards of one host (`--samehost-devices`; section "Several cards").
+It is not on without the switch. A mesh
 that classes entirely at rate one, or a forced maximum rate of one, uses the
 unchanged native route (the same-host ranks when several cards are given). The
 shadow still refuses more than one card: the partitioned shadow cannot count
@@ -148,6 +156,12 @@ kernel or pinned numerical source is edited. The classes step FINE FIRST:
   (the forecast door always uses the matched flux), restores the earlier
   coupling as a diagnostic arm.
 
+* **Divergence damping.** MPAS takes the same share of the divergence out in every acoustic sub-step, whatever its
+  length, so a class of rate r with the fixed step's coefficient damped r times less a second. Each class now takes
+  r times the coefficient (`fullstep_lts_classes.class_step_config`): the fixed step's damping a second on the same
+  cells, and a uniform mesh's at that spacing and step. Before (0.7.13 and earlier), noise in the winds of 24 km cells
+  at rate 8 kept four times the fixed step's divergence after 12 minutes.
+
 An earlier coarse-first arrangement (a coarse class stepping before its finer
 neighbour, reading an extrapolated halo) failed within thirty base steps in
 every overlap layout tried; it is not in the tree.
@@ -207,6 +221,17 @@ edges before the native low-order, scale, limit and finish kernels read them.
   which are the three times the scalar stages read. A coarser owner supplies
   its frozen accepted state, and the scratch zone is reset at the owner's step
   boundaries as for the dynamics.
+* **Passes.** The fixed step moves its scalars in up to eight passes when the
+  vertical Courant number of the step, or the share of a layer's mass that
+  leaves it, passes 1. Each class does the same over its own, longer step
+  (`woof.hex.fullstep_lts_scalar_substep`; 0.7.13 and earlier always took one
+  pass per class step). The halo of a pass is read at that pass's own times,
+  between the finer class's start, middle and end; an interface packet enters
+  the coarse cell in equal shares; the blocks of a class cut over cards agree
+  on the largest count. A class step that needs one pass runs the launches it
+  ran before. The run's log names the class, the count and the length of a
+  pass, and the receipt (`scalar_passes`) counts them.
+  `WOOF_HEX_SCALAR_SUBSTEP=0` turns the passes off here and on the fixed step.
 
 Classes are still static. With `--transport` the initial admission also asks
 that the initial fluxes carry no more than 0.9 of any level's dry mass out of
@@ -322,7 +347,7 @@ cells at the native step limit, and winds that grow during a run have no
 margin; the rate-8 cap had been hiding that as well. Classes are static;
 re-admission during a run is not built.
 
-#### Full physics at top rate 16 stops: the door keeps 8
+#### Full physics at top rate 16: the earlier stops, and why the door keeps 8
 
 48-3 km patch mesh, GFS 2026-10-03 12Z, base step 18.75 s, through the
 forecast door with `--fullstep-lts-mode active`:
@@ -333,15 +358,25 @@ forecast door with `--fullstep-lts-mode active`:
 | 16, matched flux | 6 h passed; a 24 h run is stopped by the validation flag (non-finite) at step 1984, 10.3 h; the same step on two boxes |
 | 16, matched momentum flux without the matched heat flux | stopped at step 1168, 6.1 h |
 | 16, earlier coupling (c06273b) | stopped at step 2112, 11.0 h |
+| 16, a build before 0.8.0, ArWen physics, each class moving its scalars in the fixed step's passes | 15 h passed (2,880 steps, largest vertical velocity 3.0 m/s at the end); the rate-16 class took 2 to 4 passes on all 180 of its steps, the rate-8 class 2 on 26 of its 360 |
+| 16, a build before 0.8.0, ArWen physics, one pass per class step (`WOOF_HEX_SCALAR_SUBSTEP=0`) | 15 h passed (2,880 steps, largest vertical velocity 4.1 m/s at the end) |
+| 16, a build before 0.8.0, `convection_permitting` (MPAS suite route: one pass per class step) | 15 h passed (180 steps of the rate-16 class) |
 
-Every top-rate-16 run with physics stops, with either coupling, inside a class
+Every top-rate-16 run with physics before the passes stopped, with either coupling, inside a class
 step with physics and without a rising vertical velocity before it (4 to 7 m/s
 in the last two hours). The dry dynamics with transport ran the same mesh and
-date 24 h at top rate 16. So this is not the interface instability above. The
-cause is not found; nothing with physics had run at rate 16 before, and the
-rate-16 class steps its column physics at 300 s. The door's top rate therefore
-defaults to 8 and the guard in `drivers/fullstep_lts_forecast_v841.py` names
-this breakage; 16 and 32 remain selectable.
+date 24 h at top rate 16. So this is not the interface instability above.
+On a December 2026 build before 0.8.0 the case no longer stopped: it ran 15 h at top rate 16 with WOOF-ArWen
+physics, with the classes' scalar passes and without them, and with
+`convection_permitting` (the last three rows). The
+cause of the earlier stops is not found. The classes now move their scalars in
+the passes the fixed step takes (up to eight, when the vertical Courant number
+of the scalar step or the share of a layer's mass that leaves it passes 1;
+`woof.hex.fullstep_lts_scalar_substep`, the receipt's `scalar_passes`): at 300 s
+the rate-16 class needs 2 to 4 on every one of its steps. The door's top rate
+still defaults to 8: its coarsest class at 16 runs at the native step limit
+with no margin for winds that grow (above). The guard in `drivers/fullstep_lts_forecast_v841.py` says so; 16
+and 32 remain selectable, and a run that names one prints this before it starts.
 
 ## Column physics per class (stage "physics and clocks", one device)
 
@@ -355,7 +390,7 @@ hands it the request when the mode is active and the top rate is above one.
   acoustic and donor bounds at the class step, buffered and graded. It is the
   rule the dry and transport stages measured; the instrument
   `tools/run_fullstep_lts_dry.py` now calls the same function. The door's top
-  rate defaults to 8 (a full-physics run at top rate 16 stops non-finite after 6 to 11 h, see above; 16 and 32 are selectable). A
+  rate defaults to 8 (earlier full-physics runs at top rate 16 stopped non-finite after 6 to 11 h; a December 2026 build before 0.8.0 ran that case 15 h, see above; 16 and 32 are selectable). A
   mesh that classes entirely at rate one is handed back to the unchanged
   native executor before any class object exists, so on a uniform mesh "on"
   is "off".
@@ -439,7 +474,8 @@ run, as on the native route.
 analysis with the native `jedi_contract.recouple_da_cycling`, places it on
 every local column of every class (owned, scratch and halo) and builds the
 interface from that state exactly as a cold start does; every class's physics
-backend resumes from the checkpoint. `--jedi-background` writes
+backend resumes from the checkpoint, with the analysis's skin, soil and snow
+where they differ (`woof.hex.cycle.analysed_ground`). `--jedi-background` writes
 `mpasout.<label>.nc` with the native writer on global views assembled from
 each class's owned columns.
 
@@ -653,11 +689,18 @@ independent of the history cadence.
 
 Full-step LTS runs on the MPAS-physics route as on the WOOF-ArWen route (`woof.hex.mpasphys.lts_v842`):
 
-* `--fullstep-local-timestep --fullstep-lts-mode active` steps every rate class at its own whole step with the
+* `--fullstep-local-timestep` steps every rate class at its own whole step with the
   MPAS suite as each class's physics. The coordinator is the same `FullStepLtsActive` (mailboxes, matched
   interface flux, reflux). Each class runs the ported route on its own local mesh, and the physics runs on every
   local column. Class 0 writes the global history and diag frames from every class's owned words.
-* `--fullstep-local-timestep` alone is the shadow: the same observer as on the WOOF-ArWen route, on the fixed step.
+* `--fullstep-lts-mode shadow` with it only measures: the same observer as on the WOOF-ArWen route, on the fixed step.
+* The classes on this route move their scalars in one pass per class step: the class seam is the same-host ranks'
+  one, which takes no scalar sub-steps (the run says so in its first lines). The WOOF-ArWen route's classes take them.
+
+Memory with LTS against the fixed step, on the 96 -> 3 km Iowa zoom (102,914 cells, GFS 2024-05-21 12Z, 1 h, one
+card, CuPy pool peaks sampled every 5 s): `convection_permitting` 16,531 MiB against 14,849 MiB, `mesoscale_reference`
+16,269 against 15,828, `arwen_mpas_column` 16,198 against 16,962. `gfs_v17` on the same mesh (2 h, the card's own
+count for the process) held 29,292 MiB against 23,414 (docs/gfs-v17.md).
 
 Measured on a 54,422-cell 3-to-192 km variable mesh (one card, 1 h, GFS 2026-10-24 00Z, four classes at
 rates 1/2/4/8): the MPAS route's LTS-minus-fixed difference matches the WOOF-ArWen route's band by band (surface
@@ -674,8 +717,8 @@ where it already fits), and predicts every plan and the fixed step from the per-
 route, one row per route in `woof/hex/data/fullstep-lts-step-cost.v1.json`. It runs the cheapest. A lower top class
 sets `--fullstep-lts-max-rate` and its step; where the fixed step wins, the run is the plain fixed run (the fixed
 step's own timestep, no LTS argument left). `fullstep-lts-choice.json` beside the frames records every prediction.
-One card, closed meshes and runs without a moving region only; `WOOF_HEX_FULLSTEP_LTS_FORCE=1` runs LTS at the top
-class anyway.
+The door chooses on one card, closed meshes and runs without a moving region only; elsewhere the run takes the LTS
+it asked for. `WOOF_HEX_FULLSTEP_LTS_FORCE=1` runs LTS at the top class anyway.
 
 Measured on the 96 -> 3 km zoom globe (149,322 cells, GFS 2025-05-19 18Z, 3 h, one RTX 5090 per arm, hex 0.4.9 fold
 tree, seconds per forecast hour, warm hours 2-3; each LTS arm ran at the same time as its fixed arm on a second card):
@@ -699,7 +742,15 @@ The class clock moves a default step so that the coarsest class's step lands on 
 mesh's own top class (`woof.hex.fullstep_lts_census`), at most `--fullstep-lts-max-rate` (default 8, the executors' default), so the 96 -> 3 km
 zoom globe steps 15 s (8 x 15 s = 120 s), not 12.5 s.
 
-Refused by name on this route: `--local-timestep` (the acoustic ladder needs RK3 with six sub-steps and no FCT
-limiter), several cards, restart, DA cycling, IAU, stochastic forcing, chemistry, the balance series, nest
-triggers, timed surface updating, limited-area meshes and the forked RRFS dycore. A moving segment keeps the
-fixed step on this route (its move hooks are single-mesh).
+Runs on the classes on this route: several cards (`--samehost-devices`, every class cut into blocks, one per
+card), stochastic forcing on one card, checkpoints and resumes (`--checkpoint-hours`, `--restart-from`) on one
+card, a limited-area mesh whose lateral boundaries are bound by `--lbc-dir` and `config_apply_lbcs`, a moving
+segment on one card (the move hooks at macro boundaries), and dycore rows other than MPAS-A v8.4.2, the forked
+RRFS dycore included (the run prints that the class coordinator was measured on the v8.4.2 row only). A moving
+region on several cards keeps the fixed step on the same-host ranks.
+
+Refused by name on this route, each with its breakage (`woof.hex.mpasphys.lts_v842.admission_refusal` and the
+forecast door): `--local-timestep` (the acoustic ladder needs RK3 with six sub-steps and no FCT limiter), DA
+cycling, IAU, the JEDI background, chemistry, the balance series, nest triggers, a native-file restart
+(`config_do_restart`), timed surface updating (`config_sst_update`), a limited-area mesh without its lateral
+boundaries bound, stochastic forcing on several cards, and the shadow mode on several cards.

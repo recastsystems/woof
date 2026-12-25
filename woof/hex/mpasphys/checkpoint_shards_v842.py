@@ -132,8 +132,11 @@ def manifest(*, route, session, layout, partitions, mesh, vertical, names, step,
     from .moving_v842 import TIME_FORMAT, _manager_state
     frozen = copy(route)
     # The run's cycling hooks and controller hold live objects and play no part in the payload; earlier receipts
-    # are this run's, not the checkpoint's.
+    # and the rolling checkpoints' roster are this run's, not the checkpoint's (a resumed run reads the roster from
+    # its folder).
     frozen.cycling, frozen.control, frozen.checkpoints = None, None, []
+    if hasattr(frozen, '_rolling_files'):
+        frozen._rolling_files = None
     model_seconds = route.offset_seconds + step * dt
     valid = (datetime.strptime(route.origin_time, TIME_FORMAT)
              + timedelta(seconds=model_seconds)).strftime(TIME_FORMAT)

@@ -41,12 +41,14 @@ extern "C" __global__ void fullstep_column_transport(
 
 class CudaColumnTransportMonitor:
     """Fixed-size scratch; never retain a source/flux array after observe."""
-    def __init__(self, cp, mesh, n_levels):
+    def __init__(self, cp, mesh, n_levels, *, n_cells_solve=None):
+        """``n_cells_solve``: a region's own cells; its card arrays carry one column more, which is no air."""
         from .cuda_transport import _geometry
         counts, edges, _, _, signs, dv, area, width = _geometry(mesh)
         self.cp = cp
         self.geometry = counts, edges, signs, dv, area
         self.nc, self.ne, self.nk, self.width = int(area.size), int(dv.size), int(n_levels), width
+        self.solve = self.nc if n_cells_solve is None else int(n_cells_solve)
         self.out = cp.empty((3, self.nc), dtype=cp.float64)
         self.level = cp.empty(self.nc, dtype=cp.int32)
         self.kernel = cp.RawKernel(CUDA_COLUMN_TRANSPORT, 'fullstep_column_transport', options=('--std=c++11',))
@@ -61,7 +63,8 @@ class CudaColumnTransportMonitor:
         self.kernel(((self.nc+127)//128,), (128,),
             (np.int32(self.nk), np.int32(self.nc), np.int32(self.ne), np.int32(self.width),
              *self.geometry, *values, self.out, self.level))
-        bad = cp.flatnonzero(~cp.isfinite(self.out[0]))
+        out = self.out[:, :self.solve]
+        bad = cp.flatnonzero(~cp.isfinite(out[0]))
         if bad.size:
             raise ValueError(f'cell={int(bad[0].item())}: a finite local bound or conservative flux cannot be formed')
-        return self.out, self.level
+        return out, self.level[:self.solve]

@@ -32,10 +32,6 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from woof.hrrr_route_inputs import (
-    ROUTE_DEFAULT_PHYSICS_PROFILE as _HRRR_ROUTE_DEFAULT_PHYSICS_PROFILE,
-)
-
 #: The sources the wizard accepts, in the order the prompt offers them.
 #: GFS leads because it is the only one of the three that a new install
 #: can fetch with no account and no manual step: HRRR is CONUS-only and
@@ -53,7 +49,10 @@ DEFAULT_HOURS = 6
 #: Where the emitted TOML goes when the reader just presses Enter.
 DEFAULT_OUT_DIR = "configs"
 
-#: The nest ladder a bare session emits: one 12 km domain.
+#: The ladder a bare session names for a source coarser than 3 km: one
+#: 12 km domain.  A source whose own grid is 3 km or finer gets one 3 km
+#: domain, by the flags door's own rule
+#: (:func:`woof.domain_wizard.default_root_dx_m`).
 #:
 #: ``auto`` -- the deepest ladder that fits the card, four domains down
 #: to 500 m on a large one -- is the right answer for someone who asked
@@ -72,57 +71,32 @@ DEFAULT_OUT_DIR = "configs"
 #: the documented first run rather than a private variant of it.
 DEFAULT_LADDER = "12"
 
-#: The physics a bare session emits, per source.
-#:
-#: Without one the wizard emits the product default suite, which is not
-#: one of the shipped runner profiles, so the prepared single-domain
-#: runner refuses it and ``woof go`` refuses it earlier and says so.
-#: The short front door therefore names a profile, and names the
-#: strongest one its source's route can actually RUN.  For gfs and era5
-#: that is ``morrison-mp10-...``, the registry's only ``wrf-matched-run``
-#: template with full lw+sw radiation and FIRST-LIGHT section 3a's own
-#: worked example.
-#:
-#: For hrrr it is not.  This table gave hrrr the Morrison suite too, and
-#: that suite is refused at emission by the nested HRRR route's own
-#: physics gate -- ``d01 cu_physics=1 (the route requires 0)``, because
-#: HRRR's 3 km grid is convection permitting and Kain-Fritsch would
-#: parameterize convection it already resolves.  A bare hrrr session
-#: therefore emitted a config its own route would not take.  The entry is
-#: now the strongest ROUTE-ADMISSIBLE full-radiation suite: Thompson mp8
-#: with RTE+RRTMGP longwave and shortwave and no cumulus, which matches
-#: :data:`woof.domain_wizard.HRRR_DEFAULT_PROFILE` -- the two doors
-#: agree, as they must.  The same composition on the legacy RRTMG
-#: engines, which is what this entry named while that was the route's
-#: default, stays selectable by id.
-#:
-#: ``tests/test_domain_interactive.py`` re-derives every entry from the
-#: generated registry -- offered by that source's route, admitted by that
-#: route's physics gate, and the strongest maturity that survives both --
-#: so this table cannot quietly outlive the facts it is quoting.
-DEFAULT_PHYSICS_PROFILE_BY_SOURCE = {
-    "gfs": "morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1",
-    "hrrr": _HRRR_ROUTE_DEFAULT_PHYSICS_PROFILE,
-    "era5": "morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1",
-}
+
+def default_grid_argv(source: str) -> list[str]:
+    """The grid flags a bare session supplies for ``source``."""
+
+    from woof.domain_wizard import ROOT_DX_M, default_root_dx_m
+
+    root_m = default_root_dx_m(source)
+    if root_m == ROOT_DX_M:
+        return ["--ladder", DEFAULT_LADDER]
+    return ["--root-dx", f"{root_m / 1000.0:g}"]
 
 
 def default_physics_profile(source: str) -> str:
     """The profile a bare session emits for ``source``.
 
-    The table above names the three sources this prompt OFFERS, each with
-    the strongest suite its own route admits.  Any other registered source
-    a reader types gets the flags door's own default, so the two doors
-    cannot hand out different physics for the same source -- and a source
-    reachable by flags is never unreachable here for want of a table row.
+    The flags door's own default at the grid this session supplies, so the
+    two doors cannot hand out different physics for the same source.  A
+    table of three ids stood here and named the HRRR suite for a 12 km
+    HRRR grid, which left that grid with no convection scheme.
     """
 
-    from woof.domain_wizard import resolved_physics_profile
+    from woof.domain_wizard import default_root_dx_m, resolved_physics_profile
 
     key = source.lower()
-    if key in DEFAULT_PHYSICS_PROFILE_BY_SOURCE:
-        return DEFAULT_PHYSICS_PROFILE_BY_SOURCE[key]
-    return resolved_physics_profile(key, None)
+    return resolved_physics_profile(
+        key, None, finest_dx_m=default_root_dx_m(key))
 
 
 class PromptAborted(Exception):
@@ -340,13 +314,13 @@ def collect(*, printer=print) -> list[str]:
     profile = default_physics_profile(source)
     argv = ["domain", f"--point={point}", "--source", source,
             "--cycle", cycle, "--hours", str(int(hours)),
-            "--ladder", DEFAULT_LADDER, "--physics-profile", profile,
+            *default_grid_argv(source), "--physics-profile", profile,
             "--out", out]
     # Said out loud, because these two are the only answers the session
     # supplied that the reader did not: a default that changes what runs
     # has to be visible at the moment it is chosen, not discovered in
     # the emitted file.
-    printer(f"  ladder: {DEFAULT_LADDER} km, one domain -- the shape "
+    printer(f"  ladder: {default_grid_argv(source)[-1]} km, one domain -- the shape "
             "`woof go` runs end to end (pass --ladder for nests).")
     printer(f"  physics: {profile} (pass --physics-profile for another).")
     if source in {"gfs", "gdas"}:
@@ -390,7 +364,8 @@ def printable_command(argv: list[str]) -> str:
 
 __all__ = [
     "DEFAULT_HOURS", "DEFAULT_LADDER", "DEFAULT_OUT_DIR",
-    "DEFAULT_PHYSICS_PROFILE_BY_SOURCE", "DEFAULT_SOURCE", "SOURCES",
-    "PromptAborted", "collect", "default_physics_profile",
+    "DEFAULT_SOURCE", "SOURCES",
+    "PromptAborted", "collect", "default_grid_argv",
+    "default_physics_profile",
     "detected_vram_gib", "is_interactive", "printable_command",
 ]

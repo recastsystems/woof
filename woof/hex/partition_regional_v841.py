@@ -219,6 +219,7 @@ class PartitionLbcPoolV841:
         self._cut_after = not isinstance(pool, LbcPool)
         if not self._cut_after:
             share_lbc_reads(pool, layout)
+            pool._held_layout = layout
 
     @property
     def interval_end(self):

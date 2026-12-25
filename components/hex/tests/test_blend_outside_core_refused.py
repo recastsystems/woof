@@ -46,6 +46,9 @@ class OutsideCore(unittest.TestCase):
 
     def test_the_door_goes_past_the_check_inside_hrrr(self):
         import tempfile
+        from woof.hex import engines
+        from site_support import engine_bridge_or_skip
+        engine_bridge_or_skip(engines.MESH, "the zoom door's own mesh plan")   # the door prices the mesh with it first
         with tempfile.TemporaryDirectory() as folder:
             arguments = build_parser().parse_args(door("35.500,-97.500", Path(folder)))
             seen = []

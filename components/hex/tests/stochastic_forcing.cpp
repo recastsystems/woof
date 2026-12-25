@@ -48,7 +48,7 @@ int main() {
         launch(cells*levels,[&] {
             force_cells(t,qv.data(),rho.data(),taper,pattern,unused,unused,
                         -10,2,6,1,4,1,cells,levels,1,0,has_qv,logit,.8f,0,
-                        0,nullptr,nullptr,nullptr,0,0,0,0,0.f,nullptr);
+                        0,nullptr,nullptr,nullptr,0,0,0,0,0.f,nullptr,taper,0,nullptr);
         });
         launch(edges*levels,[&] {
             force_edges(momentum.data(),rho.data(),taper,unused,pattern,unused,
@@ -58,8 +58,8 @@ int main() {
         for (int k=0; k<levels; ++k) {
             double factors[cells];
             for (int c=0; c<cells; ++c) {
-                // Independent soft-bound expression c*tanh(r/c) from exponentials.
-                const double r=pattern[c], e=exp(2*r/.8);
+                // Independent soft-bound expression c*tanh(r/(2*c)) from exponentials: the logistic curve.
+                const double r=pattern[c], e=exp(r/.8);
                 double perturbation=(logit ? .8*(e-1)/(e+1)
                     : std::clamp(r,-.8,.8))*taper[k*4+c];
                 factors[c]=1+perturbation;
@@ -166,12 +166,13 @@ int main() {
     // and densities prevent an unweighted mean or missing density factor
     // from passing. Zero dissipation leaves all tendencies exactly zero.
     const float thermal[]={-1,1,-1,.5f}, area[]={1,2,3,4}; // Weighted mean is 0.
-    float uniform_taper[12], density[12], theta[12]={}, qv[12]={};
+    // The heat reads its own height weight, not SPPT's (nothing here).
+    float uniform_taper[12], no_taper[12]={}, density[12], theta[12]={}, qv[12]={};
     for (int i=0; i<12; ++i) { uniform_taper[i]=.6f; density[i]=.8f+.1f*i; }
     launch(cells*levels,[&] {
-        force_cells(theta,qv,density,uniform_taper,pattern,thermal,diss,
+        force_cells(theta,qv,density,no_taper,pattern,thermal,diss,
                     cells,1,cells,1,cells,1,cells,levels,0,1,0,0,1,.007f,
-                    0,nullptr,nullptr,nullptr,0,0,0,0,0.f,nullptr);
+                    0,nullptr,nullptr,nullptr,0,0,0,0,0.f,nullptr,uniform_taper,0,nullptr);
     });
     for (int k=0; k<levels; ++k) {
         double mean=0, variance=0, expected=0;

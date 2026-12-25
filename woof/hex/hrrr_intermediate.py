@@ -21,7 +21,8 @@ is the engine's own, driven, not re-implemented:
 * REGRID -- the rw_wps projected-intermediate entry builds the engine's
   FP64 Lambert donor geometry and keeps donors separate from FP32 fractions.
   It calls the selected engine library's exact-donor WPS overlapping-parabolic
-  operator. Rust rotates source winds to earth coordinates before movement;
+  operator, and its four-point one for cloud, precipitation and their numbers
+  (``_atmosphere_method``). Rust rotates source winds to earth coordinates before movement;
 * SOIL -- Rust interpolates the source row's depth nodes to the engine's
   declared layer midpoints in FP64, rounds once to FP32 and moves by nearest;
 * WRITE -- Rust writes WPS version-5 records and checks the complete file with
@@ -68,7 +69,9 @@ the one row it ships because the plan of record names the file that way.
 
 from __future__ import annotations
 
+from .met_names import met_glob, met_name
 import argparse
+import contextlib
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from dataclasses import dataclass, field
@@ -80,6 +83,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import shutil
 import socket
 import sys
 from threading import Condition, Event
@@ -91,6 +95,7 @@ import numpy as np
 
 from .errors import MpasPortError
 from .netcdf_lock import NETCDF
+from .water_start import LAKE_SKIN
 
 INTERMEDIATE_SCHEMA = "gpuwm-hex.intermediate/v1"
 WPS_VERSION = 5
@@ -106,6 +111,11 @@ KM_PER_DEG = 111.195
 
 class IntermediateRefusal(MpasPortError):
     """The intermediate cannot be written, and the message says why."""
+
+
+class CompanionRefusal(IntermediateRefusal):
+    """The fetch or compose with a companion's cloud and precipitation failed: a start that did not ask for them by name
+    is built as published instead (packaged_intermediate.build_packaged_intermediates)."""
 
 
 # ---------------------------------------------------------------------------
@@ -161,6 +171,12 @@ class SourceRow:
     soil_node_names: tuple[tuple[str, str], ...] = ()
     #: WPS field names that are never negative (mixing ratios, numbers).
     nonnegative: tuple[str, ...] = ()
+    #: The window fields the heights of the source's levels are integrated from (:func:`hydrostatic_heights`), for a
+    #: source whose published level heights are not the heights of its published level pressures. Empty: as published.
+    hydrostatic_heights: Mapping[str, Any] = field(default_factory=dict)
+    #: The window fields (relative humidity, specific humidity, temperature, surface pressure) at 2 m of a source whose
+    #: published relative humidity is not that of its published vapour (:func:`two_metre_humidity`). Empty: as published.
+    two_metre_humidity: tuple[str, ...] = ()
 
     def hour_files(self, root: Path, cycle: datetime, hour: int) -> tuple[Path, Path]:
         atmosphere, soil = self.grib_names
@@ -202,6 +218,7 @@ SOURCE_ROWS: Mapping[str, SourceRow] = {
             "SKINTEMP": ("SKINTEMP", "K", "Skin temperature", "parabolic"),
             "SOILHGT": ("SOILHGT", "m", "Terrain field of source analysis", "parabolic"),
             "SNOW": ("SNOW", "kg m-2", "Water equivalent snow depth", "bilinear"),
+            "SNOWH": ("SNOD", "m", "Snow depth, as published", "bilinear"),
             "LANDSEA": ("LANDSEA", "proprtn", "Land/Sea flag (1=land, 0 or 2=sea)", "nearest"),
             "XICE": ("SEAICE", "proprtn", "Ice flag", "nearest"),
         },
@@ -233,8 +250,64 @@ SOURCE_ROWS: Mapping[str, SourceRow] = {
         soil_node_names=tuple((f"SOILT{cm:03d}", f"SOILM{cm:03d}")
                               for cm in (0, 1, 4, 10, 30, 60, 100, 160, 300)),
         nonnegative=("QC", "QR", "QI", "QS", "QG", "QNC", "QNI", "QNR"),
+        hydrostatic_heights={
+            "height": "HGT", "pressure": "PRES", "temperature": "TT", "specific_humidity": "SPFH",
+            "condensate": ("QC", "QR", "QI", "QS", "QG"), "surface_pressure": "PSFC", "terrain": "SOILHGT",
+        },
+        two_metre_humidity=("RH2", "Q2", "T2", "PSFC"),
     ),
 }
+
+
+def hydrostatic_heights(row: SourceRow) -> dict[str, Any] | None:
+    """The projected entry's order to integrate the level heights from pressure, temperature and water, or None.
+
+    THE FAULT THIS FIXES (every HRRR start and boundary up to 0.7.14): HRRR's native file is written by UPP, which
+    puts each layer interface at the mean of the two mid-layer pressures around it, each mid-layer height halfway
+    between two such interfaces, and leaves out the weight of cloud and rain. The lowest level is given at 10.7 m
+    where its pressure sits at 8.6 m, and levels aloft are up to 100 m out. The init takes the lowest level's
+    pressure at its published height and integrates upward from there, so (2024-05-21 12Z, 3 km, Iowa) the surface
+    pressure started 0.4 hPa too high on average and the air at 6 km 0.18 K too warm; with the heights of HRRR's own
+    pressure the averages are -0.02 hPa and 0.03 K.
+
+    The gravity and gas constants are the model's own (:mod:`woof.hex.init_balance`), so its hydrostatic column passes
+    through the source's pressures. Strict numerics keeps the published heights, as WPS and native MPAS read them.
+    """
+    from . import numerics
+    from .init_balance import G, RD, RV
+
+    if not row.hydrostatic_heights or numerics.is_strict():
+        return None
+    return {**row.hydrostatic_heights, "gravity": G, "dry_gas_constant": RD, "vapour_gas_constant": RV}
+
+
+def relative_humidity_for_the_start(specific_humidity, temperature, pressure):
+    """The relative humidity (%) from which the init's own formula gives back this vapour.
+
+    The init knows 2 m vapour only through relative humidity: ``q2 = 0.01 rh2 rs(t2m, psfc)`` with the saturation of
+    mpas_init_atm_cases.F:5248-5251 (rw-mpas ``diagnose_q2``). This is that line turned round, so it is not capped at 100.
+    """
+    q, t, p = (np.asarray(value, np.float64) for value in (specific_humidity, temperature, pressure))
+    saturation = 611.2 * np.exp(17.27 * (t - 273.16) / (t - 35.86))
+    return (100.0 * np.maximum(q, 0.0) / (1.0 - q) * (p - saturation) / (0.622 * saturation)).astype(np.float32)
+
+
+def two_metre_humidity(row: SourceRow, sources: Mapping[str, str], path: Path) -> Path | None:
+    """``path``, written with the 2 m relative humidity of the source's own vapour; None where the published one stays.
+
+    THE FAULT THIS FIXES (every HRRR start up to 0.7.15): the relative humidity HRRR publishes at 2 m is not that of the
+    specific humidity and dew point it publishes beside it, and the start made its 2 m vapour from it. East of 100 W the
+    dew point of hour 0 was 1.05 C too high on 20 August 2026 16Z, 1.24 too high on 20 April 18Z and 0.86 too low on
+    23 December 00Z, on the map, the meteogram and in the scores of that hour. Strict numerics keeps the published
+    record, as WPS and native MPAS read it.
+    """
+    from . import numerics
+
+    if not row.two_metre_humidity or numerics.is_strict():
+        return None
+    _, vapour, temperature, pressure = (np.fromfile(sources[name], "<f4") for name in row.two_metre_humidity)
+    relative_humidity_for_the_start(vapour, temperature, pressure).astype("<f4").tofile(path)
+    return path
 
 
 def source_row(name: str) -> SourceRow:
@@ -578,11 +651,13 @@ def cap_coverage_refusal(row: SourceRow, centre: tuple[float, float], reach_km: 
         return None
     side = max(over, key=lambda name: float(over[name].max()))
     cells = float(over[side].max())
-    return (f"the region reaches {float(reach_km):.0f} km from {float(centre[0]):g},{float(centre[1]):g} (its cut "
-            f"and boundary rings) and leaves {row.description or row.name}'s grid on its {side} side, by "
-            f"{cells:.0f} grid cells ({int(outside.sum())} of 1441 points on that circle are outside); "
-            f"nothing was built or downloaded. Move the point inward, make --radius-km smaller, or start from a "
-            f"source that covers the region")
+    if outside.all():
+        return (f"{row.name.upper()} does not cover {float(centre[0]):g},{float(centre[1]):g}. Use --source gfs, which "
+                "covers the globe. Nothing was built or downloaded.")
+    return (f"{row.name.upper()} does not cover the whole region: with its boundary rings it reaches "
+            f"{float(reach_km):.0f} km from {float(centre[0]):g},{float(centre[1]):g}, past the {side} side of the "
+            f"{row.name.upper()} grid by about {cells * 6370.0 / float(grid.rebydx):.0f} km. Use --source gfs, move the "
+            "point inward or make --radius-km smaller. Nothing was built or downloaded.")
 
 
 def clip_to_source(target: LatLonTarget, row: SourceRow,
@@ -1005,7 +1080,7 @@ def _native_projected_entry():
 
 def _field_spec(source: str, name: str, units: str, description: str, method: str,
                 nonnegative: Sequence[str] = ()) -> dict[str, str]:
-    transform = {"SPECHUMD": "nonnegative", "SNOW": "nonnegative",
+    transform = {"SPECHUMD": "nonnegative", "SNOW": "nonnegative", "SNOD": "nonnegative",
                  "LANDSEA": "land", "SEAICE": "fraction"}.get(name, "none")
     if name in nonnegative:
         # The parabolic operator overshoots below zero beside a sharp cloud edge; a mixing ratio or a number
@@ -1013,6 +1088,19 @@ def _field_spec(source: str, name: str, units: str, description: str, method: st
         transform = "nonnegative"
     return dict(source=source, field=name, units=units, description=description,
                 method=method, transform=transform)
+
+
+def _atmosphere_method(name: str, row: SourceRow) -> str:
+    """How a 3-D field moves to the first-guess grid: cloud, precipitation and their numbers from four points, as
+    WPS's own METGRID.TBL has them (interp_option=four_pt), everything else by the overlapping parabola.
+
+    THE BREAKAGE THIS PREVENTS (HRRR 2024-05-21 12Z, 3 km Iowa region): the parabola takes a zero for a missing value
+    and returns zero wherever one of its two middle points is clear, so 57 per cent of the points at a cloud edge
+    came out empty and the start had 6 per cent less cloud water and 12 per cent fewer droplets than HRRR, never
+    more.  Strict numerics keeps the words it had."""
+    from . import numerics
+
+    return "bilinear" if name in row.nonnegative and not numerics.is_strict() else "parabolic"
 
 
 class ProjectedMetPlan:
@@ -1152,17 +1240,22 @@ def regrid_hour(
             raise IntermediateRefusal(f"{name} is not a decoder window file; the native entry reads authenticated window bytes")
         sources[name] = str(filename)
     receipt_path = path.with_name(path.name + ".native.json")
+    humidity = two_metre_humidity(row, sources, path.with_name(path.name + ".rh2.f32le"))
+    if humidity is not None:
+        sources[row.two_metre_humidity[0]] = str(humidity)
     spec = {
         "output": str(path), "receipt": str(receipt_path),
         "valid_time": snapshot.valid_time.strftime("%Y-%m-%d_%H:%M:%S"),
         "forecast_hour": float(snapshot.forecast_hour), "map_source": row.map_source,
         "target": target.as_dict(), "levels": row.levels, "workers": plan.workers,
         "sources": sources,
-        "atmosphere": [_field_spec(source, *metadata, "parabolic", row.nonnegative)
+        "atmosphere": [_field_spec(source, *metadata, _atmosphere_method(metadata[0], row), row.nonnegative)
                        for source, metadata in row.atmosphere_3d.items()] +
                       [_field_spec(name, name, "kg-1", "Analysis aerosol number", "parabolic", (name,))
                        for name in aerosol],
-        "surface": [_field_spec(source, *metadata) for source, metadata in row.surface.items()],
+        # SKINTEMP twice: a lake of a few points takes a share of the ground's in the first (water_start.LAKE_SKIN).
+        "surface": [_field_spec(source, *metadata) for source, metadata in row.surface.items()] +
+                   [_field_spec("SKINTEMP", LAKE_SKIN, "K", "Skin temperature, nearest point", "nearest")],
         "wind_3d": row.wind_3d, "wind_10m": row.wind_10m,
         "soil": soil_spec(row, pieces, soil_set),
         "admission": {"land": next(k for k, v in row.surface.items() if v[0] == "LANDSEA"),
@@ -1171,12 +1264,29 @@ def regrid_hour(
                       "humidity": [k for k, v in row.atmosphere_3d.items() if v[0] == "SPECHUMD"]
                                   + [k for k, v in row.surface.items() if v[0] == "SPECHUMD"]},
     }
+    heights = hydrostatic_heights(row)
+    if heights is not None:
+        spec["hydrostatic_heights"] = heights
     encoded = json.dumps(spec, separators=(",", ":")).encode("utf-8")
     error = ctypes.create_string_buffer(4096)
-    code = plan.entry(encoded, len(encoded), plan.geometry, error, len(error))
+    try:
+        code = plan.entry(encoded, len(encoded), plan.geometry, error, len(error))
+    finally:
+        if humidity is not None:
+            humidity.unlink(missing_ok=True)
     if code:
         raise IntermediateRefusal(error.value.decode("utf-8", errors="replace"))
-    return json.loads(receipt_path.read_text(encoding="utf-8")), plan
+    written = json.loads(receipt_path.read_text(encoding="utf-8"))
+    if humidity is not None:
+        written["two_metre_relative_humidity"] = "from the published specific humidity, temperature and pressure"
+    if heights is not None and written.get("heights") != "hydrostatic":
+        # An older entry reads past a key it does not know and writes the published heights.
+        raise IntermediateRefusal(
+            f"the installed woof's projected MET entry wrote {row.name}'s published level heights: it predates "
+            "hydrostatic heights, and the start's surface pressure would be 0.2 to 0.4 hPa too high. Install the "
+            "woof release this woof hex names, or build tools/rw_wps with cargo build --release -p "
+            "projected-intermediate (--numerics strict keeps the published heights)")
+    return written, plan
 
 # ---------------------------------------------------------------------------
 # the writer
@@ -1378,30 +1488,67 @@ def _ensure_hour(request: IntermediateRequest, hour: int, log: Callable[[str], N
         raise IntermediateRefusal(f"source row {row.name} has no fetch transport for missing hour {hour}")
     import importlib
     from woof.fetch import select_fetch_engine
+    from . import fetch_words
 
     module, function = row.fetch_function.split(":", 1)
     fetch = getattr(importlib.import_module(module), function)
     requests = _fetch_requests(fetch, row)
-    choice = select_fetch_engine("rust", progress=log)
     root = Path(request.out_dir).absolute() / "fetch" / f"f{hour:02d}"
     root.mkdir(parents=True, exist_ok=True)
+    if _hour_fetched(row, root, request.cycle, hour, requests):
+        return root                     # downloaded beside the mesh stage (regional_door._start_source_prefetch)
+    choice = select_fetch_engine("rust", progress=log)
+    cache = Path(request.out_dir).absolute() / "fetch-cache" / f"f{hour:02d}"
     ledger = Path(request.out_dir).absolute() / "timeline.jsonl"
     _ledger_emit(ledger, "fetch.intermediate.hour", "begin", {"hour": hour})
     started = time.perf_counter()
     try:
-        fetch(cycle=request.cycle, hours=(hour,), area=None, out=root, workers=request.workers,
-              file_workers=1, engine=choice.engine, engine_bin=choice.binary,
-              engine_selection=choice.selection, transport="s3", progress=log,
-              cache_dir=Path(request.out_dir).absolute() / "fetch-cache", **requests)
+        with fetch_words.listening(f"fetch {row.name} f{hour:02d}", log, after=fetch_words.QUIET_AFTER_S) as heard:
+            fetch(cycle=request.cycle, hours=(hour,), area=None, out=root, workers=request.workers,
+                  file_workers=1, engine=choice.engine, engine_bin=choice.binary,
+                  engine_selection=choice.selection, transport="s3", progress=log,
+                  cache_dir=cache, **requests)
     except Exception:
         _ledger_emit(ledger, "fetch.intermediate.hour", "end",
                      {"hour": hour, "seconds": time.perf_counter() - started, "status": "failed"})
         raise
     _ledger_emit(ledger, "fetch.intermediate.hour", "end",
-                 {"hour": hour, "seconds": time.perf_counter() - started, "status": "complete"})
+                 {"hour": hour, "seconds": time.perf_counter() - started, "waited_s": heard.waited_s,
+                  "status": "complete"})
     if not all(path.is_file() for path in row.hour_files(root, request.cycle, hour)):
         raise IntermediateRefusal(f"fetch completed without both source files for hour {hour}; no decode can start")
+    (root / HOUR_FETCHED).write_text(json.dumps(_fetched_record(row, root, request.cycle, hour, requests)),
+                                     encoding="utf-8")
+    # THE BREAKAGE THIS PREVENTS (0.7.13): the download cache of every hour stayed in the work folder beside the files
+    # made from it, two more copies of each: 2.0 GB beside 1.0 GB for two HRRR hours. The hour is whole on disk here.
+    shutil.rmtree(cache, ignore_errors=True)
+    with contextlib.suppress(OSError):
+        cache.parent.rmdir()            # when no other hour is being fetched
     return root
+
+
+#: The file that says an hour's download finished, with its files' sizes and the records asked for.
+HOUR_FETCHED = "hour-fetched.json"
+
+
+def _fetched_record(row, root: Path, cycle: datetime, hour: int, requests: Mapping[str, Any]) -> dict[str, Any]:
+    return {"files": {path.name: path.stat().st_size for path in row.hour_files(root, cycle, hour)},
+            "requests": json.loads(json.dumps(requests))}
+
+
+def _hour_fetched(row, root: Path, cycle: datetime, hour: int, requests: Mapping[str, Any]) -> bool:
+    try:
+        kept = json.loads((root / HOUR_FETCHED).read_text(encoding="utf-8"))
+        return kept == _fetched_record(row, root, cycle, hour, requests)
+    except (OSError, ValueError):
+        return False
+
+
+def _drop_fetched_hour(out_dir: Path, root: Path) -> None:
+    """Remove a boundary hour's download once its intermediate is written; the start hour's stays, as on the table road
+    (regional_door._stage_intermediate_from_table). Files the caller staged (``--grib-dir``) are never touched."""
+    if root.parent == Path(out_dir) / "fetch":
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def _admit_hour(row, grib_root, cycle, hour, admissions):
@@ -1430,11 +1577,24 @@ def _cancel_producer(producer):
     producer.cancel()
 
 
+@contextlib.contextmanager
+def _told_when_it_ends(stop):
+    """The thread that fetches ahead is told when the hours' loop ends early, a Ctrl-C included.
+
+    THE BREAKAGE THIS PREVENTS (0.7.13 to 0.8.0's first walk, 24 Dec 2026): Ctrl-C while the first HRRR hour was decoded left
+    that thread waiting for an hour nobody would read, and the run ended only after the 60 s limit on a stop."""
+    try:
+        yield
+    except BaseException:
+        stop.set()
+        raise
+
+
 def build_intermediates(request: IntermediateRequest, *, log: Callable[[str], None] = print) -> dict[str, Any]:
     row = request.source
     out_dir = Path(request.out_dir).expanduser().absolute()
     out_dir.mkdir(parents=True, exist_ok=True)
-    if any(out_dir.glob(f"{request.prefix}:*")):
+    if any(out_dir.glob(met_glob(request.prefix))):
         raise IntermediateRefusal(f"{out_dir} holds intermediate hours; pass a fresh --out-dir so completion markers cannot describe an earlier run")
     pieces = _engine_pieces(row)
     decoder = resolve_decoder(row, request.decoder)
@@ -1449,6 +1609,7 @@ def build_intermediates(request: IntermediateRequest, *, log: Callable[[str], No
     decoded_hours: list[dict[str, Any]] = []
     plan = None
     operator = None
+    level_heights = "as published"
     ledger = out_dir / "timeline.jsonl"
     if len(request.hours) < 2 or request.hours != tuple(range(request.hours[0], request.hours[-1]+1)):
         raise IntermediateRefusal("the decoder series requires at least two contiguous hours; a missing boundary interval cannot be published")
@@ -1506,7 +1667,8 @@ def build_intermediates(request: IntermediateRequest, *, log: Callable[[str], No
             with condition:
                 condition.notify_all()
     try:
-        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="intermediate-fetch") as prefetch:
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="intermediate-fetch") as prefetch, \
+                _told_when_it_ends(stop):
             producer.start()
             fetched = prefetch.submit(fetch_series)
             for index, hour in enumerate(request.hours):
@@ -1535,7 +1697,7 @@ def build_intermediates(request: IntermediateRequest, *, log: Callable[[str], No
                         continue
                     snapshot = decoded_window_files(row, staging, request.cycle, hour, window)
                     valid = request.cycle + timedelta(hours=hour)
-                    path = out_dir / f"{request.prefix}:{valid:%Y-%m-%d_%H}"
+                    path = out_dir / met_name(request.prefix, f"{valid:%Y-%m-%d_%H}")
                     regrid_start = time.perf_counter()
                     written, plan = regrid_hour(row, pieces, snapshot, request.target,
                                                backend=backend, path=path, plan=plan,
@@ -1543,6 +1705,7 @@ def build_intermediates(request: IntermediateRequest, *, log: Callable[[str], No
                     attrs["regrid_s"] = time.perf_counter() - regrid_start
                     written["regrid_seconds"] = attrs["regrid_s"]
                     operator = written["operator"]
+                    level_heights = written.get("heights", "as published")
                     marker = path.with_name(path.name + ".ready.json")
                     temporary = marker.with_name(marker.name + ".partial")
                     completion = {"schema": "gpuwm-hex.intermediate.hour/v1", "hour": hour,
@@ -1557,6 +1720,8 @@ def build_intermediates(request: IntermediateRequest, *, log: Callable[[str], No
                                  {**attrs, "path": str(path), "marker": str(marker), "sha256": written["sha256"]})
                     log(f"WROTE {path.name}: {written['field_records']} records, "
                         f"{written['bytes'] / 1e6:.1f} MB, {attrs['regrid_s']:.3f} s")
+                    if index:
+                        _drop_fetched_hour(out_dir, predicted[hour])
                     del snapshot
                 except Exception:
                     _ledger_emit(ledger, "prep.intermediate.hour", "end", {**attrs, "status": "failed"})
@@ -1575,6 +1740,9 @@ def build_intermediates(request: IntermediateRequest, *, log: Callable[[str], No
         if plan is not None:
             plan.close()
         raise IntermediateRefusal(f"posted decoder/MET pipeline failed: {error}; log {out_dir / 'logs' / 'decode.log'}") from error
+    except BaseException:       # Ctrl-C: the decoder ends with this process, without a word of its own
+        _cancel_producer(producer)
+        raise
     manifest = _write_manifest(native)
     decoded = {"seconds": sum(item["seconds"] for item in decoded_hours), "hours": decoded_hours,
                "native": str(native), "manifest": str(manifest), "manifest_sha256": sha256_file(manifest),
@@ -1594,13 +1762,14 @@ def build_intermediates(request: IntermediateRequest, *, log: Callable[[str], No
         "decode": decoded,
         "regrid": {
             "operator": operator,
+            "level_heights": level_heights,
             "engine": "rw_wps projected-intermediate, using gpuwm_indexed_interp_f32 "
                       "and the engine projected plan's FP64 donors and rotation seed",
             "soil": ("the source's own soil nodes, moved by nearest neighbour, under the row's node names"
                      if request.soil_set == "nodes" else
                      "Rust FP64 node interpolation to the declared layer midpoints, "
                      "moved by nearest neighbour"),
-            "categorical": "nearest neighbour (LANDSEA, SEAICE)",
+            "categorical": "nearest neighbour (LANDSEA, SEAICE, LAKESKIN)",
         },
         "soil_set": request.soil_set,
         "physics_suite": request.physics_suite,
@@ -1623,8 +1792,8 @@ def build_intermediates(request: IntermediateRequest, *, log: Callable[[str], No
                     "surface": sorted({spec[0] for spec in row.surface.values()}),
                     "decoder_extras": list(row.decoder_extras),
                     "analyzed_aerosol_requested": bool(row.analyzed_aerosol)},
-        "not_carried": ["SNOWH", "PMSL"],
-        "why_not_carried": "the row maps no snow depth and the engine's window carries no "
+        "not_carried": ["PMSL"],
+        "why_not_carried": "the engine's window carries no "
                            "mean-sea-level pressure; neither init requires one.  Both inits read the "
                            "hydrometeor and number records: the RRFS producer always, the MPAS-A init "
                            "(rw_mpas_init) under the init door's --first-guess-hydrometeors (default yes; "
@@ -1695,10 +1864,10 @@ def add_intermediate_parser(commands: Any) -> None:
     parser.add_argument("--lead-hours", type=int, default=0, metavar="L",
                         help="the series starts at lead L of --cycle (a time-lagged start); --hours must then run "
                              "from L (default 0)")
-    parser.add_argument("--start-condensate", choices=("source", "companion"), default="source",
-                        help="source: the row's own condensate as published (a REFS member has none: it starts dry); "
-                             "companion: the row's declared companion lends its cloud and precipitation "
-                             "(experimental; rrfs-ens only)")
+    parser.add_argument("--start-condensate", choices=("auto", "source", "companion"), default="auto",
+                        help="auto (default): the row's declared companion lends its cloud and precipitation when it "
+                             "has one (rrfs-ens, whose files carry none), else the row's own; source: as published; "
+                             "companion: refused when the row has none or it cannot be used")
     parser.add_argument("--source-cache", type=Path, default=None, metavar="DIR",
                         help="a fetch cache for companion objects shared between members of one cycle and lead")
     from woof.storm_merge import add_arguments
@@ -1714,7 +1883,7 @@ def _packaged_extras(arguments: argparse.Namespace) -> dict[str, Any]:
         extras["member"] = int(arguments.member)
     if int(getattr(arguments, "lead_hours", 0) or 0):
         extras["lead_hours"] = int(arguments.lead_hours)
-    if (getattr(arguments, "start_condensate", None) or "source") != "source":
+    if (getattr(arguments, "start_condensate", None) or "auto") != "auto":
         extras["condensate"] = arguments.start_condensate
     if getattr(arguments, "source_cache", None) is not None:
         extras["source_cache"] = Path(arguments.source_cache)
@@ -1729,7 +1898,7 @@ def _refuse_member_words_off_their_road(arguments: argparse.Namespace, row: dict
     if getattr(arguments, "member", None) is not None and row.get("members") is None:
         raise IntermediateRefusal(f"--member {arguments.member}: {row['id']} declares no members, so the member "
                                   "would be ignored")
-    if (getattr(arguments, "start_condensate", None) or "source") == "companion":
+    if getattr(arguments, "start_condensate", None) == "companion":
         raise IntermediateRefusal(f"--start-condensate companion: {row['id']} has no companion that carries cloud "
                                   "and precipitation")
     lead = int(getattr(arguments, "lead_hours", 0) or 0)
@@ -1910,10 +2079,15 @@ def add_lbc_parser(commands: Any) -> None:
     parser.add_argument("--oned-underflow", choices=("preserve", "reproduce-ifx-ftz"), default="preserve")
     parser.add_argument("--physics-mode", choices=("correct", "exact"), default="correct",
                         help="correct (default): boundary winds extrapolate like the initial conditions "
-                             "(IN4), every boundary file must carry its valid time (IN5) and first-guess "
-                             "relative humidity below 0 is read as 0 (IN6); exact: "
+                             "(IN4), every boundary file must carry its valid time (IN5), first-guess "
+                             "relative humidity below 0 is read as 0 (IN6) and the driving model's cloud, rain, "
+                             "ice, snow and graupel are carried (IN7); exact: "
                              "native init_atmosphere v8.4.2 case 9.  An rw_mpas_lbc without "
-                             "--physics-mode writes case 9 and the door receipt names IN4-IN6 as gaps")
+                             "--physics-mode writes case 9 and the door receipt names IN4-IN7 as gaps")
+    parser.add_argument("--first-guess-hydrometeors", choices=("yes", "no"), default=None,
+                        help="carry the driving model's cloud water, cloud ice, rain, snow and graupel on every "
+                             "boundary time (default: what the start's receipt beside --grid says it took, else "
+                             "yes; no under strict numerics)")
     parser.add_argument("--lbc-exe", type=Path, default=None, metavar="FILE")
     parser.add_argument("--workers", type=int, default=None, metavar="N",
                         help="rw_mpas_lbc processes writing boundary times at once (default: one per time, "
@@ -1968,6 +2142,7 @@ def _run_producer_lbc(arguments: argparse.Namespace, producer, grid: Path) -> in
     THE BREAKAGE IT PREVENTS: a region on hrrrv5 got rw_mpas_lbc's MPAS-A v8.4.2 boundaries (Noah-era
     fields, no hydrometeor or aerosol rows) for an init on the RRFS fork's L60 grid."""
 
+    from .lbc_producer import boundary_hydrometeors
     from .mpasphys.rrfs.cold_start_rrfs import RrfsInitError, run_rrfs_lbc
 
     if getattr(arguments, "stream", False):
@@ -1991,7 +2166,8 @@ def _run_producer_lbc(arguments: argparse.Namespace, producer, grid: Path) -> in
                               nfglevels=int(arguments.nfglevels), out_dir=out_dir,
                               worker=getattr(arguments, "rrfs_worker", None),
                               wif_climatology=getattr(arguments, "wif_climatology", None),
-                              recipe=getattr(arguments, "boundary_recipe", None))
+                              recipe=getattr(arguments, "boundary_recipe", None),
+                              hydrometeors=boundary_hydrometeors(arguments, grid)["requested"])
     except RrfsInitError as error:
         raise IntermediateRefusal(str(error)) from error
     files = [Path(path) for path in record["files"]]
@@ -2116,13 +2292,13 @@ def run_lbc(arguments: argparse.Namespace) -> int:
         raise IntermediateRefusal(f"--grid {grid} is not a file")
     suite = getattr(arguments, "physics_suite", None)
     if suite:
-        from .mpasphys.rrfs.cold_start_rrfs import RrfsInitError, producer_for_suite
+        from .mpasphys.rrfs.cold_start_rrfs import RrfsInitError, producer_for_suite, producer_of_start
         try:
             producer = producer_for_suite(suite, pin_set=getattr(arguments, "physics_pin_set", None))
         except RrfsInitError as error:
             raise IntermediateRefusal(str(error)) from error
         if producer is not None:
-            return _run_producer_lbc(arguments, producer, grid)
+            return _run_producer_lbc(arguments, producer_of_start(producer, grid), grid)
     from .mpasphys.rrfs.cold_start_rrfs import RrfsInitError, require_boundary_producer
     try:
         require_boundary_producer(getattr(arguments, "boundary_recipe", None), None)
@@ -2158,8 +2334,9 @@ def run_lbc(arguments: argparse.Namespace) -> int:
     refusal = first_guess_moisture_refusal([path for _, path in times], arguments.use_spechumd)
     if refusal:
         raise IntermediateRefusal(refusal)
-    from .lbc_producer import lbc_physics_mode
-    physics, correct_record = lbc_physics_mode(engine, getattr(arguments, "physics_mode", "correct"))
+    from .lbc_producer import boundary_hydrometeors, lbc_physics_mode
+    hydrometeors = boundary_hydrometeors(arguments, grid)
+    physics, correct_record = lbc_physics_mode(engine, getattr(arguments, "physics_mode", "correct"), hydrometeors)
     out_dir = Path(arguments.out_dir).expanduser().absolute()
     out_dir.mkdir(parents=True, exist_ok=True)
     receipt = out_dir / "lbc-receipt.json"
@@ -2248,7 +2425,7 @@ def run_lbc(arguments: argparse.Namespace) -> int:
         **_boundary_digests(times, files),
         "engine_receipt": str(receipt) if receipt.is_file() else None,
         # Correct mode only (an exact door receipt is the one written before the key existed).
-        **({"correct_mode": correct_record} if correct_record else {}),
+        **({"correct_mode": correct_record, "first_guess_hydrometeors": hydrometeors} if correct_record else {}),
     }
     (out_dir / "lbc-door-receipt.json").write_text(
         json.dumps(door_receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n",

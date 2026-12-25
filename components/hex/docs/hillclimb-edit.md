@@ -165,7 +165,10 @@ edit to where the first-order change of the measure is largest (or most positive
 proposal to `RUN/aim/aim.json`; `add_member: true` runs it as a member named `aimed`. Every place is scored by the
 edit its member is given: the temperature, the vapour, the density of the rebuilt column and the balanced wind
 (`predicted_parts`). The wind of a `balanced` edit can outweigh its temperature and turn the sign of the answer. The
-prediction is for the end of the aim's window and to first order; the member's run is the answer. On one case (gradient
+prediction is for the end of the aim's window and to first order; the member's run is the answer. `aim.json` gives that
+hour (`predicted_for_hour`) and whether a history frame stands there (`history_frame_then`). With the defaults none
+does: 4 steps at 120 km end at 48 minutes and the first frame is at 6 h. `measure.steps` 5 with
+`base.history_every_hours` 1 gives one at 1 h. On one case (gradient
 at 120 km, edits at 60 km, 36 minutes) three edits gave 0.84, 1.15 and 1.39 of what was predicted, each with its sign. A `balanced` or
 `hydrostatic` edit needs the gradient's density and wind fields to have passed the check; with `"balance": "none"` the
 temperature is enough. `aim.mesh` takes the gradient on another global

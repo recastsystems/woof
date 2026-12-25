@@ -500,6 +500,37 @@
     "kind": "reject"
    }
   },
+  "sea_ice_thickness": {
+   "optional": true,
+   "selectors": [
+    {
+     "format": "grib2",
+     "discipline": 10,
+     "category": 2,
+     "parameter": 1,
+     "level_type": 1,
+     "level_value": 0,
+     "pdt": 1
+    }
+   ],
+   "units": {
+    "source": "m",
+    "target": "m"
+   },
+   "source_axes": [
+    "y",
+    "x"
+   ],
+   "target_axes": [
+    "y",
+    "x"
+   ],
+   "location": "surface",
+   "staggering": "none",
+   "missing": {
+    "kind": "reject"
+   }
+  },
   "snow_water_equivalent": {
    "selectors": [
     {
@@ -528,6 +559,42 @@
    "staggering": "none",
    "missing": {
     "kind": "landmask_zero_water"
+   }
+  },
+  "canopy_water": {
+   "optional": true,
+   "selectors": [
+    {
+     "format": "grib2",
+     "discipline": 2,
+     "category": 0,
+     "parameter": 196,
+     "center": 7,
+     "subcenter": 2,
+     "master_table_version": 2,
+     "local_table_version": 1,
+     "level_type": 1,
+     "level_value": 0,
+     "pdt": 1
+    }
+   ],
+   "units": {
+    "source": "kg m-2",
+    "target": "kg m-2"
+   },
+   "source_axes": [
+    "y",
+    "x"
+   ],
+   "target_axes": [
+    "y",
+    "x"
+   ],
+   "location": "surface",
+   "staggering": "none",
+   "missing": {
+    "kind": "value",
+    "value": 0.0
    }
   },
   "snow_depth": {
@@ -717,6 +784,68 @@
    "missing": {
     "kind": "preserve_mask"
    }
+  },
+  "cloud_water_mixing_ratio": {
+   "selectors": [
+    {
+     "format": "grib2",
+     "discipline": 0,
+     "category": 1,
+     "parameter": 22,
+     "level_type": 100,
+     "pdt": 1
+    }
+   ],
+   "units": {
+    "source": "kg kg-1",
+    "target": "kg kg-1"
+   },
+   "source_axes": [
+    "vertical",
+    "y",
+    "x"
+   ],
+   "target_axes": [
+    "vertical",
+    "y",
+    "x"
+   ],
+   "location": "mass",
+   "staggering": "none",
+   "missing": {
+    "kind": "reject"
+   },
+   "published_levels": {
+    "levels": [
+     1000,
+     2000,
+     3000,
+     5000,
+     7000,
+     10000,
+     15000,
+     20000,
+     25000,
+     30000,
+     35000,
+     40000,
+     45000,
+     50000,
+     55000,
+     60000,
+     65000,
+     70000,
+     75000,
+     80000,
+     85000,
+     90000,
+     92500,
+     95000,
+     97500,
+     100000
+    ],
+    "absent": "zero"
+   }
   }
  },
  "derivations": [
@@ -901,7 +1030,6 @@
    "sea_ice_fraction"
   ],
   "initialization_policies": {
-   "cloud_water_mixing_ratio": "explicit_zero_with_adapter_validation",
    "rain_water_mixing_ratio": "explicit_zero_with_adapter_validation",
    "cloud_ice_mixing_ratio": "explicit_zero_with_adapter_validation",
    "snow_mixing_ratio": "explicit_zero_with_adapter_validation",

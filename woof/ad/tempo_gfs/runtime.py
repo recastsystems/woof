@@ -121,7 +121,8 @@ def ctx_for(rt, cfg, dt: float, first_call: bool = False) -> np.ndarray:
     ctx["re_snow_flag"] = int(cfg.re_snow)
     ctx["max_hail_diameter_flag"] = int(cfg.max_hail_diameter)
     ctx["first_call_main"] = int(first_call)
-    ctx["rain_snow_closed_flag"] = tr._CLOSED_FLAG[tr.rain_snow_limiter(cfg.rain_snow_limiter)]
+    host = rt.host_constants
+    ctx["rain_snow_closed_flag"] = tr.closed_flag(tr.rain_snow_limiter(cfg.rain_snow_limiter, host), host)
     ctx["hailhyperaware_flag"] = int(cfg.hailaware and cfg.hailhyperaware)
     ctx["diagnostic_aerosols_flag"] = 0
     return ctx

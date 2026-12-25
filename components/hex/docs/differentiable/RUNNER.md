@@ -265,6 +265,10 @@ Required: `--config` (plan, relative to cwd), `--steps N`, `--out DIR`, `--bstor
     reads each plane's own dot with one more reverse a plane. `AD_DOT_PLANES_CAP=1` keeps the 2e5 cap in the planes.
   - `AD_DOT_LOCAL_TOPOLOGY=0` (replay, per-launch dots): the stored topology tables instead of the run's own mesh's;
     a stored table of another mesh is refused by name.
+  - `AD_TEMPO_CLEAR_AIR=Q` (kg/kg, default 1e-6): TEMPO's derivative to a condensate a cell holds no more than Q of is read with
+    more of it in place (cloud water Q, rain 30 Q, ice 10 Q, snow and graupel 30 Q), two further passes over the same
+    columns: cloud water and rain in one, ice, snow and graupel in the other. `0` is the image's own derivative there, exactly 0 in
+    clear air, and one pass (COMPILED-REVERSE.md, "Condensate added to clear air").
 - **Diagnostics** (never a proof):
   - `AD_ZERO_DERIV=f,..`: a launch's outputs act as constants both ways (bisection).
   - `AD_SUBNORMAL=f,..`, with `AD_CENSUS_DUMP=DIR`: a shadow census before and after a launch.

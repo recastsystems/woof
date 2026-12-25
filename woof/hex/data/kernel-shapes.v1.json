@@ -146,6 +146,276 @@
      ]
     }
    ]
+  },
+  {
+   "row": "global-240km",
+   "door": "gpuwm-hex global --row global-240km",
+   "mesh": "x1.10242",
+   "levels": 55,
+   "max_edges": 10,
+   "requests": [
+    {
+     "module": "woof.hex.cuda_horizontal_v841",
+     "kernel": "vertex_diagnostics_v841_f32",
+     "dimensions": [
+      [
+       "nlev",
+       55
+      ],
+      [
+       "nedges",
+       30720
+      ],
+      [
+       "nvertices",
+       20480
+      ],
+      [
+       "vertex_degree",
+       3
+      ]
+     ]
+    },
+    {
+     "module": "woof.hex.cuda_dynamics_v841",
+     "kernel": "vector_momentum_hoist_v841_f32",
+     "dimensions": [
+      [
+       "nlev",
+       55
+      ],
+      [
+       "ncells",
+       10242
+      ],
+      [
+       "nedges",
+       30720
+      ],
+      [
+       "max_edges2",
+       10
+      ]
+     ]
+    },
+    {
+     "module": "woof.hex.cuda_acoustic_v841",
+     "kernel": "acoustic_ru_v841",
+     "dimensions": [
+      [
+       "nlev",
+       55
+      ],
+      [
+       "nedges",
+       30720
+      ],
+      [
+       "ncells",
+       10242
+      ]
+     ]
+    },
+    {
+     "module": "woof.hex.cuda_acoustic_v841",
+     "kernel": "acoustic_rs_ts_chunk_v841",
+     "dimensions": [
+      [
+       "nlev",
+       55
+      ],
+      [
+       "ncells",
+       10242
+      ],
+      [
+       "nedges",
+       30720
+      ],
+      [
+       "max_edges",
+       10
+      ]
+     ]
+    },
+    {
+     "module": "woof.hex.cuda_transport_v841",
+     "kernel": "transport_edge_values_hoist_v841",
+     "dimensions": [
+      [
+       "ntracers",
+       2
+      ],
+      [
+       "nlev",
+       55
+      ],
+      [
+       "ncells",
+       10242
+      ],
+      [
+       "nedges",
+       30720
+      ],
+      [
+       "width",
+       10
+      ]
+     ]
+    },
+    {
+     "module": "woof.hex.cuda_transport_v841",
+     "kernel": "transport_edge_values_hoist_v841",
+     "dimensions": [
+      [
+       "ntracers",
+       3
+      ],
+      [
+       "nlev",
+       55
+      ],
+      [
+       "ncells",
+       10242
+      ],
+      [
+       "nedges",
+       30720
+      ],
+      [
+       "width",
+       10
+      ]
+     ]
+    }
+   ]
   }
- ]
+ ],
+ "moving": {
+  "about": "What a run whose region moves asks for (gpuwm-hex moving run and moving follow; the default suite at 55 levels, hrrrv5 at 59). Its texts leave the mesh's cells, edges and vertices out, so these serve every region: one module for each combination of the values. ntracers is the count of tracers a transport step carries: only those present in the region, so every count up to the suites' most. width is the slots of an edge's transport stencil, max_edges2 those of its momentum stencil; they follow the most edges of a cell in the mesh.",
+  "carrier_levels": [
+   59
+  ],
+  "requests": [
+   {
+    "module": "woof.hex.cuda_acoustic_v841",
+    "kernel": "acoustic_ru_v841",
+    "dimensions": [
+     [
+      "nlev",
+      [
+       55,
+       59
+      ]
+     ]
+    ]
+   },
+   {
+    "module": "woof.hex.cuda_acoustic_v841",
+    "kernel": "acoustic_ru_chunk_v841",
+    "dimensions": [
+     [
+      "nlev",
+      [
+       55,
+       59
+      ]
+     ]
+    ]
+   },
+   {
+    "module": "woof.hex.cuda_acoustic_v841",
+    "kernel": "acoustic_rs_ts_chunk_v841",
+    "dimensions": [
+     [
+      "nlev",
+      [
+       55,
+       59
+      ]
+     ],
+     [
+      "max_edges",
+      [
+       10
+      ]
+     ]
+    ]
+   },
+   {
+    "module": "woof.hex.cuda_acoustic_v841",
+    "kernel": "acoustic_column_solve_fused_v841",
+    "dimensions": [
+     [
+      "nlev",
+      [
+       55,
+       59
+      ]
+     ]
+    ]
+   },
+   {
+    "module": "woof.hex.cuda_dynamics_v841",
+    "kernel": "vector_momentum_hoist_v841_f32",
+    "dimensions": [
+     [
+      "nlev",
+      [
+       55,
+       59
+      ]
+     ],
+     [
+      "max_edges2",
+      [
+       10,
+       11,
+       12,
+       13
+      ]
+     ]
+    ]
+   },
+   {
+    "module": "woof.hex.cuda_transport_v841",
+    "kernel": "transport_edge_values_hoist_v841",
+    "dimensions": [
+     [
+      "ntracers",
+      [
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       8,
+       9,
+       10,
+       11,
+       12,
+       13
+      ]
+     ],
+     [
+      "nlev",
+      [
+       55,
+       59
+      ]
+     ],
+     [
+      "width",
+      [
+       13
+      ]
+     ]
+    ]
+   }
+  ]
+ }
 }

@@ -89,7 +89,7 @@ fn run() -> Result<(), String> {
         }
         let v = grib_core::grib2::unpack_message(msg).map_err(|e| e.to_string())?;
         let (scale, units, factor) = match f[1] {
-            "prob" => (scales::probability_scale(), "probability".to_string(), 0.01f32),
+            "prob" => (scales::smooth_probability_scale(), "probability".to_string(), 0.01f32),
             "refl" => (scales::reflectivity_scale(), "dBZ".to_string(), 1.0),
             r if r.starts_with("recipe:") => {
                 // recipe:<slug>[@factor], e.g. recipe:total_qpf@0.03937 (mm to the ladder's inches)
@@ -119,7 +119,9 @@ fn run() -> Result<(), String> {
             display_units: units,
             scale,
             cbar_tick_step: None,
-            legend: LegendControls { density: LevelDensity::default(), mode: LegendMode::Stepped },
+            legend: if f[1] == "prob" { scales::FLAT_STEPS } else {
+                LegendControls { density: LevelDensity::default(), mode: LegendMode::Stepped }
+            },
             render_density: RenderDensity::default(),
             subtitle_left: format!("valid {valid} | +{lead} h"),
             subtitle_center: None,

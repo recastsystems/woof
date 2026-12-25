@@ -846,3 +846,34 @@ def test_cf_archive_files_that_match_are_used_and_a_stopped_binding_does_not_end
         settled.release()
     assert taken == [items[0]["url"]]
     assert stamps(folder) == before and moved(folder) == []
+
+
+def test_gfs_records_of_an_earlier_version_are_taken_again(tmp_path):
+    """A GFS folder of 3.0.20 or earlier holds no cloud and no rain, which 3.1 reads: a run that went on in it started
+    with a clear sky (24 December 2026).  The run's files go in a folder of its own and the old ones stay."""
+    from woof.fetch_examine import examine_gfs
+
+    folder, name = tmp_path / "D", "gfs.t20z.pgrb2.0p25.f000"
+    folder.mkdir()
+    body = Host().whole(0, "wrfprs")
+    (folder / name).write_bytes(body)
+    today = fetch.gfs_record_selection("gfs", (500.0, 1000.0))
+    old = {**today, "select": [["|".join(sorted(set(today["select"][0][0].split("|")) - {"CLMR", "CLWMR", "ICMR", "RWMR"})),
+                                today["select"][0][1]]]}
+
+    def look(selection):
+        receipt = {"schema": "gpuwm-fetch-manifest-v1", "source": "gfs", "cycle": CYCLE.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                   "area": None, "mode": fetch.GFS_RECORDS_MODE, "forecast_hours": [0], "record_selection": selection,
+                   "files": [{"name": name, "role": "gfs-records", "forecast_hour": 0, "bytes": len(body),
+                              "sha256": hashlib.sha256(body).hexdigest()}]}
+        (folder / "fetch-manifest.json").write_text(json.dumps(receipt))
+        found = examine_gfs(folder, source="gfs", cycle=CYCLE, area=None, hours=(0,),
+                            mode_of=lambda _folder: fetch.GFS_RECORDS_MODE)
+        return found, fetch.cached_request_complete(folder, source="gfs", cycle=CYCLE, area=None, hours=(0,))
+
+    found, whole = look(today)
+    assert found.ours and list(found.usable) == [name] and whole
+    found, whole = look(old)
+    assert not found.ours and not whole
+    assert found.refused == {name: "an earlier woof fetched it without CLMR, CLWMR, ICMR, RWMR, which this version reads"}
+    assert (folder / name).read_bytes() == body

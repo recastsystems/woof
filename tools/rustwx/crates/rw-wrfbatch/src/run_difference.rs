@@ -28,7 +28,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use chrono::Timelike;
 
 use rustwx_render::difference::{self, DifferenceLabels, DrawnDifference};
 use rustwx_products::shared_context::TitleProvenance;
@@ -291,6 +290,8 @@ pub(super) fn run(mut args: Args) -> Result<(), String> {
         a_index,
     )?;
     let import_a_ms = import_a_started.elapsed().as_millis();
+    // Run A less run B is taken cell by cell, so both are cut alike.
+    rusty_weather::render_all::share_boundary_rows(&[&a.imported.run, &b.imported.run]);
     let (a_nx, a_ny, a_hash) = store_grid(&a.store_root, &a.imported)?;
     let (b_nx, b_ny, b_hash) = store_grid(&b.store_root, &b.imported)?;
     if (a_nx, a_ny) != (b_nx, b_ny) {
@@ -554,14 +555,8 @@ fn compose_sheet(
     ];
     let title = format!("{} minus {}", labels.a, labels.b);
     // Spelled as the panels' own headers spell a valid time.
-    let subtitle = chrono::DateTime::from_timestamp(valid, 0)
-        .map(|time| {
-            if time.minute() == 0 {
-                format!("Valid {}", time.format("%m/%d %HZ"))
-            } else {
-                format!("Valid {}", time.format("%m/%d %H:%MZ"))
-            }
-        })
+    let subtitle = rustwx_products::shared_context::header_valid_unix(valid)
+        .map(|time| format!("Valid {time}"))
         .unwrap_or_else(|| format!("Valid {}", format_valid(valid)));
     let canvas = crate::sheet::compose_legs(&title, Some(&subtitle), &legs)?;
     let stem = item

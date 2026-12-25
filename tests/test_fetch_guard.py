@@ -14,6 +14,7 @@ from pathlib import Path, PureWindowsPath
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 
 import pytest
@@ -300,6 +301,48 @@ def test_the_budget_runs_from_the_holders_last_progress(tmp_path,
     assert "refuses rather than interleave" in str(busy)
     assert "shown no progress for 2 s" in str(busy)
     assert any("no progress for 2 s" in line for line in lines), lines
+
+
+@pytest.mark.parametrize("arrives_for_s, taken", [(7.0, True), (0.0, False)])
+def test_a_geography_folders_waiter_outlasts_a_slow_download_not_a_dead_one(tmp_path, arrives_for_s, taken):
+    """The door a first HRRR ensemble takes: ``hold("fetch-geog", root)`` with nothing else said.
+
+    The breakage: member 2 gave up after its 600 s while member 1's 1.11 GB static fields still arrived at 2 MB/s, and the
+    ensemble ended with one member of two (25 Dec 2026). Here the budget is 3 s and the file grows for 7.
+    """
+    root, flag = tmp_path / "WPS_GEOG", tmp_path / "held.flag"
+    part = root / "static_sources" / "row" / "fields.grib2.part"
+    part.parent.mkdir(parents=True)
+    child = _spawn_holder("fetch-geog", root, flag, 60)
+    release = flag.with_suffix(".release")
+    done = threading.Event()
+
+    def download():
+        end = time.monotonic() + arrives_for_s
+        while time.monotonic() < end and not done.is_set():
+            with part.open("ab") as stream:
+                stream.write(b"x" * 4096)
+            time.sleep(0.1)
+        if taken:
+            release.write_text("go", encoding="utf-8")
+
+    writer = threading.Thread(target=download)
+    try:
+        _await_flag(flag, child)
+        writer.start()
+        waiting = fetch_guard.hold("fetch-geog", root, timeout_s=3.0, progress=lambda *_: None)
+        if taken:
+            began = time.monotonic()
+            with waiting:
+                assert time.monotonic() - began > 5.0
+        else:
+            with pytest.raises(fetch_guard.FetchLockBusy, match="shown no progress for 3 s"):
+                waiting.acquire()
+    finally:
+        done.set()
+        writer.join(timeout=30)
+        release.write_text("go", encoding="utf-8")
+        child.wait(timeout=60)
 
 
 def test_a_zero_budget_still_fails_fast_with_a_progress_probe(tmp_path):

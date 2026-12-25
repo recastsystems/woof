@@ -117,15 +117,16 @@ def test_optional_aerosol_probe_outputs_are_not_forecast_residents():
         "condensation_rate"))
 
 
-def test_itemized_card_budget_refuses_one_byte_short():
-    """Correcting alias prices must preserve the hard allocation refusal."""
+def test_a_card_is_refused_one_byte_below_what_it_must_hold():
+    """The full price keeps the pool margin and snapshots; the refusal is at the least the card runs from."""
     from woof.core.devices_memory import devices_gate
 
     exp = replace(experiment_from_run_config(_config(), datetime(2026, 1, 1)),
                   devices=DeviceOptions(count=2))
     with mynn_pricing_memory(total_bytes=32 * pf.GIB, free_bytes=32 * pf.GIB):
         price = estimate_devices(exp, vram_gib=32)
-    budgets = {row["card"]: row["total_bytes"] for row in price["cards"]}
+    budgets = {row["card"]: row["minimum_bytes"] for row in price["cards"]}
+    assert all(row["minimum_bytes"] < row["total_bytes"] for row in price["cards"])
     assert not devices_gate(price, budgets=budgets)["refuse"]
     budgets[1] -= 1
     gate = devices_gate(price, budgets=budgets)
@@ -429,7 +430,7 @@ def test_rank_carriers_keep_logical_tendencies_when_resident_backings_are_shared
     resident = pf.physics_array_shapes(cfg)
     for stack in ("pbl_tendencies", "cumulus_tendencies"):
         for component in ("ru", "rtheta", "rqv", "rqc"):
-            del resident[f"{stack}/{component}"]
+            resident.pop(f"{stack}/{component}", None)  # no convection: already one backing
     monkeypatch.setattr(pf, "physics_array_shapes", lambda _: resident)
 
     assert inventory_shapes(cfg) == logical

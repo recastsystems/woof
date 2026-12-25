@@ -46,7 +46,8 @@ from typing import Mapping, NamedTuple
 import numpy as np
 
 from woof import physics_mode as physics_mode_module
-from woof.core.devices import DeviceOptions, DEVICES_OFF, validate_device_road
+from woof.core.devices import (DeviceOptions, DEVICES_OFF, tiles_beside_split,
+                                validate_device_road)
 from woof.core import streaming as streaming_module
 from woof.io import history_selection as history_selection_module
 from woof import simulated_radar_config as simulated_radar_module
@@ -316,7 +317,7 @@ _DOMAIN_RUN_OVERRIDES = (
     # Grell-Freitas with another cumulus choice a [shared] value reaches
     # the Grell-Freitas domains only (see tree_runs_grell below).
     # cugd_avedx joins them for Grell 3D (cu_physics = 5) on the same terms.
-    "cu_physics", "shcu_physics", "icloud_bl", "cudt_minutes", "bmj_rad_feedback", "clos_choice", "ishallow", "cugd_avedx",
+    "cu_physics", "shcu_physics", "icloud_bl", "cudt_minutes", "bmj_rad_feedback", "cu_rad_feedback", "clos_choice", "ishallow", "cugd_avedx",
     "kf_edrates",
     "maxiens", "maxens", "maxens2", "maxens3", "ensdim", "cu_diag", "convtrans_avglen_m",
     # The SAS-family keys, on the Grell keys' terms (tree_runs_sas below):
@@ -373,7 +374,7 @@ _DOMAIN_RUN_OVERRIDES = (
     "dampcoef", "zdamp",
     "emdiv", "smdiv",
     "khdif", "kvdif", "diff_opt", "mix_full_fields",
-    "h_sca_adv_order", "moist_adv_opt",
+    "h_sca_adv_order", "moist_adv_opt", "scalar_adv_opt",
     "tracer_opt", "tracer_adv_opt", "tracer_mix2_off",
     "tracer_mix6_off", "tracer_pblmix",
     "dm_has_traj", "trajectory_input",
@@ -1127,10 +1128,11 @@ def _quicklook(dom: dict, *, grid_id: int, source: str,
     if not isinstance(table, dict):
         raise ValueError(f"{where} must be an inline TABLE, e.g. quicklook = "
                          "{ every_s = 300.0 }, got " + repr(table))
-    unknown = sorted(set(table) - {"every_s", "history_vars"})
+    known = ("begin_s", "end_s", "every_s", "history_vars")
+    unknown = sorted(set(table) - set(known))
     if unknown:
         raise ValueError(f"unknown key(s) {unknown} in {where}; known keys: "
-                         "['every_s', 'history_vars']")
+                         f"{list(known)}")
     every = table.get("every_s")
     if (isinstance(every, bool) or not isinstance(every, (int, float))
             or not math.isfinite(float(every)) or float(every) <= 0):
@@ -1150,8 +1152,20 @@ def _quicklook(dom: dict, *, grid_id: int, source: str,
         {"history_vars": list(names)}, source=where)
     # The quick-look form of the same selection: T and PHB only when named
     # (history_selection.QUICKLOOK_UNFORCED_FIELDS says why).
+    # The window (WRF's auxhistN_begin / _end): quick-look frames only
+    # between these two times from the domain's start; full frames go on.
+    window = {}
+    for key in ("begin_s", "end_s"):
+        value = table.get(key)
+        if value is None:
+            continue
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(float(value)) or float(value) < 0):
+            raise ValueError(f"{where}: {key} must be a non-negative number of "
+                             f"seconds from the domain's start, got {value!r}")
+        window[key] = float(value)
     selection = history_selection_module.QuickLookSelection(
-        history_vars=checked.history_vars, source=checked.source)
+        history_vars=checked.history_vars, source=checked.source, **window)
     return every, float(history_interval_s), selection
 
 
@@ -1675,6 +1689,9 @@ class ExperimentConfig:
         context = (streaming_module.FollowerWindowMemoryContext(
             tuple(sorted(follower_slots.items())),
             follower_slots.get(int(self.root.grid_id), ())) if follower_slots else None)
+        tiles, domains = tiles_beside_split(self.devices, self.tiles, self.domains)
+        object.__setattr__(self, "tiles", tiles)
+        object.__setattr__(self, "domains", domains)
         validate_device_road(self.devices, self.tiles, self.domains)
         if self.tiles.enabled or any(dc.tiles is not None and dc.tiles.enabled
                                      for dc in self.domains):
@@ -1986,6 +2003,10 @@ def build_experiment_from_config_tables(raw: dict, *, source: str,
         from woof.physics_source_defaults import fill_omitted_generation_selectors
         fill_omitted_generation_selectors(raw, fetch_table)
     case_table = raw.pop("case_data", None)
+    if fetch_table is not None or case_table is not None:
+        from woof.written_settings import fill_omitted_physics
+        fill_omitted_physics(raw, source=(fetch_table or {}).get("source"),
+                             where=source)
     if case_table is not None:
         from woof.case_data import build_case_data
         build_case_data(case_table, source=source, base_dir=base_dir,
@@ -2115,21 +2136,11 @@ def _reject_moving_nest_keys(table_name: str, entries: dict,
     if present:
         raise ValueError(
             f"WRF moving-nest key(s) {present} in [{table_name}] of "
-            f"{source} are rejected: they drive nest motion from INSIDE "
-            "the integration -- WRF's specified moves land on whole parent "
-            "cells too, but on the model's own schedule, rebuilding the "
-            "donor tables as it runs -- and woof's SINT donor "
-            "index/weight tables are built once per placement generation, "
-            "which is what makes a move's overlap transplant bitwise and "
-            "its donor alignment checkable. A nest that follows weather is "
-            "expressed here as DISCRETE relocation instead -- whole parent "
-            "cells at cycle boundaries -- through the [relocation] table "
-            "(enabled = true): [[relocation.move]] for a specified "
-            "itinerary, or [relocation.follow] with [relocation.track] for "
-            "storm following. The vortex controls have no equivalent at "
-            "all: woof's tracker is field/threshold/cooldown shaped, not "
-            "corral/max-speed shaped, so translating them would substitute "
-            "different physics under the same key. Remove the key(s).")
+            f"{source} are namelist keys, not configuration keys. Here a "
+            "nest moves through the [relocation] table (enabled = true): "
+            "[[relocation.move]] rows for a list of moves, or "
+            "[relocation.follow] to follow a storm. `woof import-namelist` "
+            "writes that table from these keys in a WRF namelist.")
 
 
 def _build_relocation(raw: dict, source: str, domains,
@@ -2577,35 +2588,6 @@ def _refuse_unservable_track(relocation, domains, source, *, root_dt,
                     "prognostic column and is valid at every boundary.")
 
 
-def _refuse_moving_slope_radiation(domains, relocation, source) -> None:
-    """slope_rad on a nest that moves: refused until the move carries it.
-
-    A relocation rebuilds the nest cold at its new placement and carries
-    only the radiation carriers the land-surface consumer matrix names
-    (woof.core.physics_continuation.relocatable_carriers).  The held
-    slope-radiation state (the diffuse fraction, the radiation-time solar
-    geometry and the shadow of woof.core.topo_radiation) is not among
-    them, so after every move the land surface would take the flat flux
-    until the next radiation call instead of the one WRF gives it.
-    """
-    moving = set()
-    if relocation is not None and getattr(relocation, "enabled", False)             and (getattr(relocation, "moves", ())
-                 or getattr(relocation, "follow", None) is not None):
-        moving.add(int(relocation.grid_id))
-    moving.update(int(dc.grid_id) for dc in domains
-                  if getattr(dc, "follow", None) is not None)
-    for dc in domains:
-        if int(dc.grid_id) in moving and int(dc.run.slope_rad) == 1:
-            raise ValueError(
-                f"[[domain]] grid_id = {int(dc.grid_id)} of {source} moves "
-                "and sets slope_rad = 1: a move rebuilds the nest and "
-                "carries only the land-surface radiation carriers "
-                "(woof.core.physics_continuation), not the held slope "
-                "radiation state, so after every move its land surface "
-                "would take the flat shortwave until the next radiation "
-                "call.  Set slope_rad = 0 on the moving nest.")
-
-
 def _refuse_rebuilt_nest_shortwave_interpolation(domains, relocation,
                                                  source) -> None:
     """RETIRED: swint_opt = 1 on a nest rebuilt mid-run is served.
@@ -2659,8 +2641,18 @@ def _refuse_rebuilt_nest_noah_mosaic(domains, relocation, source) -> None:
                 "sf_surface_mosaic = 0.")
 
 
-def _refuse_rebuilt_nest_lake(domains, relocation, source) -> None:
-    """A rebuilt lake nest must not silently cold-start its heat storage."""
+#: What a nest that moves or is born mid-run runs without: its rebuild does
+#: not carry lake heat storage.  Its terrain drag it keeps: every rebuild
+#: builds the sub-grid orographic statistics of its new ground (the case-data
+#: footprint build and the spawn build through
+#: woof.static.orographic.child_static_options, the prepared routes from
+#: the statics corridor, which builds them with the nest's own options), and
+#: the driver rebuilt on it takes them (``terrain_drag_static``).
+REBUILT_NEST_RUNS_WITHOUT = ("sf_lake_physics",)
+
+
+def _rebuilt_nest_ids(domains, relocation) -> set[int]:
+    """The nests the run rebuilds: moved by schedule or tracker, or spawned."""
     rebuilt = set()
     if relocation is not None and getattr(relocation, "enabled", False) \
             and (getattr(relocation, "moves", ())
@@ -2669,6 +2661,45 @@ def _refuse_rebuilt_nest_lake(domains, relocation, source) -> None:
     rebuilt.update(int(dc.grid_id) for dc in domains
                    if getattr(dc, "follow", None) is not None
                    or getattr(dc, "spawn", None) is not None)
+    return rebuilt
+
+
+def _leave_unusable_tree_settings_off(raw: dict, dom: dict, grid_id: int, kw: dict,
+                                      source) -> None:
+    """A domain takes 0 for a tree-wide setting it cannot run, where only
+    ``[shared]`` sets it.
+
+    The default suite sets the lake model and terrain drag for the whole tree.
+    A following nest cannot carry either through a rebuild, and a nest at LES
+    spacing runs no boundary-layer scheme for the drag to act through, so a
+    file ``woof domain`` wrote was refused for a setting its author never
+    chose.  The domain's own table still decides: a value it states is refused
+    by name."""
+    from woof.config import KEPS_PBL_SCHEME
+    if ("bl_pbl_physics" in dom
+            and int(dom["bl_pbl_physics"] or 0) in (0, KEPS_PBL_SCHEME)):
+        for key in ("topo_wind", "gwd_opt"):
+            if key not in dom and kw.get(key):
+                kw[key] = 0
+    table = raw.get("relocation")
+    moved = (isinstance(table, dict) and table.get("enabled") is True
+             and table.get("grid_id") == grid_id
+             and (table.get("move") or "follow" in table))
+    if moved or "follow" in dom or "spawn" in dom:
+        off = [key for key in REBUILT_NEST_RUNS_WITHOUT if key not in dom and kw.get(key)]
+        kw.update(dict.fromkeys(off, 0))
+        if off:
+            warn(f"domain grid_id = {grid_id} of {source} moves or is spawned "
+                 f"mid-run, so it runs without {' and '.join(off)}, which "
+                 "[shared] sets for the whole tree; the fixed domains keep "
+                 "them", why="the nest rebuild does not carry the lake "
+                 "column's heat.",
+                 once=True)
+
+
+def _refuse_rebuilt_nest_lake(domains, relocation, source) -> None:
+    """A rebuilt lake nest must not silently cold-start its heat storage."""
+    rebuilt = _rebuilt_nest_ids(domains, relocation)
     for dc in domains:
         if int(dc.grid_id) in rebuilt and int(getattr(dc.run, "sf_lake_physics", 0)) == 1:
             raise ValueError(
@@ -2676,33 +2707,8 @@ def _refuse_rebuilt_nest_lake(domains, relocation, source) -> None:
                 "or is spawned mid-run with sf_lake_physics = 1: the nest "
                 "rebuild does not carry lake water, ice, snow and sediment "
                 "heat storage. Keep this lake domain fixed and present "
-                "from the start; otherwise its lake state would be reset.")
-
-
-def _refuse_child_terrain_drag(domains, source) -> None:
-    """topo_wind / gwd_opt on a child domain: refused until its statics route
-    builds the orographic statistics.
-
-    The root's preparation adds VAR_SSO, CON, VAR, OA1-4, OL1-4 and the GSL
-    sets to its static build (woof.static.orographic); a child's statics
-    come from the nest initializers (woof.ingest.nest_init and its
-    siblings), which do not ask for them yet, so the child's physics would
-    find no statistics to drag with and the run would stop at the child's
-    birth instead of before the first step.
-    """
-    for dc in domains:
-        if getattr(dc, "parent_id", None) in (None, 0)                 or int(dc.grid_id) == 1:
-            continue
-        for name in ("topo_wind", "gwd_opt"):
-            value = int(getattr(dc.run, name, 0) or 0)
-            if value:
-                raise ValueError(
-                    f"[[domain]] grid_id = {int(dc.grid_id)} of {source} "
-                    f"sets {name} = {value}: a child's statics are built by "
-                    "the nest initializer, which does not add the sub-grid "
-                    "orographic statistics the terrain drag reads, so the "
-                    "child would stop at its birth.  Set it on the root "
-                    "(grid_id = 1), or run the child as its own root.")
+                "from the start, or take sf_lake_physics out of its table; "
+                "otherwise its lake state would be reset.")
 
 
 def _refuse_windowed_stash_watch(domains, source) -> None:
@@ -3150,6 +3156,28 @@ def _check_cadence(label: str, seconds: Fraction, dt: Fraction, grid_id,
             f"dt = {dt} s exactly, {seconds}/({dt}) = {steps}.")
 
 
+def _say_rounded_cadence(label: str, seconds: float, dt: Fraction, grid_id,
+                         source: str, what: str) -> None:
+    """Say that a cadence rings on the first step at or after each interval.
+
+    wrf.exe's alarm rings on the first step whose time has reached it, so
+    hourly output at a 54 s step (WRF's 6 x dx at 9 km) is written at
+    01:00:18, 02:00:36, 03:00:00.  Through 3.0.19 the loader refused it.
+    """
+    steps = Fraction(seconds) / dt
+    if seconds <= 0 or steps.denominator == 1:
+        return
+    if steps < 1:
+        raise ValueError(
+            f"{label} = {seconds:g} s on domain grid_id={grid_id} of {source} "
+            f"is shorter than one of its steps ({float(dt):g} s), and nothing "
+            "is written between steps.")
+    warn(f"{label} = {seconds:g} s on domain grid_id={grid_id} of {source} is "
+         f"{float(steps):.2f} steps of {float(dt):g} s: {what} is written on the "
+         "first step at or after each interval, as WRF does, and named for "
+         "that step's time")
+
+
 def wrf_physics_cadences(run, dt: Fraction) -> dict[str, dict[str, object]]:
     """The physics cadences of one fixed-step domain that wrf.exe rounds.
 
@@ -3263,6 +3291,26 @@ def _check_whole_second_cadence(label: str, seconds: Fraction, grid_id,
             "replace the earlier.")
 
 
+def boundary_seam_inside_a_step(interval_seconds: int, step: Fraction, *, grid: str = "d01") -> str | None:
+    """Why this run cannot take a boundary interval its steps do not divide, or None when it can.
+
+    Fast numerics enters each new boundary record at its own time wherever the step falls
+    (:meth:`woof.core.clock.DomainClock.mark_force`), and an adaptive clock lands on it.  Strict numerics promises
+    WRF's arithmetic, and WRF resets its boundary clock only where a step starts on the boundary time: with 54 s steps
+    and hourly boundaries its edges run one hour ahead of the forecast in the second hour and two in the third.
+    """
+    steps = Fraction(interval_seconds) / step
+    if steps.denominator == 1:
+        return None
+    from woof.numerics import strict_promised
+    if not strict_promised():
+        return None
+    return (f"is not a whole number of root-domain steps: {grid} dt = {step} s exactly, cadence/dt = {steps}. "
+            "Strict numerics follows WRF, whose boundary clock is reset only by a step that starts on the boundary "
+            "time; with this step its boundaries would run a whole interval ahead. Choose a time_step that divides "
+            "the interval, or fast numerics, which takes this one")
+
+
 def validate_boundary_timing(
         exp: ExperimentConfig, boundary_interval_seconds: int, *,
         source: str = "boundary forcing",
@@ -3270,9 +3318,9 @@ def validate_boundary_timing(
     """Validate the structural hierarchy/forcing timing contract.
 
     There is no whole-hour requirement.  The decoded boundary cadence must
-    be a positive integer number of seconds and an exact number of root
-    steps, because the root Davies clock resets only at top-of-step interval
-    seams.  A delayed child start must additionally be an exact parent-step
+    be a positive integer number of seconds; the root's steps need not divide
+    it, except in strict numerics (:func:`boundary_seam_inside_a_step`).
+    A delayed child start must additionally be an exact parent-step
     boundary and an exact boundary-forcing seam.  History output cadence is
     independent and is deliberately absent from this contract.
 
@@ -3292,14 +3340,10 @@ def validate_boundary_timing(
             "boundary_interval_seconds must be a positive integer number "
             f"of seconds for {source}, got {boundary_interval_seconds!r}.")
     interval = Fraction(boundary_interval_seconds)
-    root_steps = interval / exp.dt_exact(exp.root.grid_id)
-    if root_steps.denominator != 1:
-        raise ValueError(
-            f"boundary_interval_seconds = {boundary_interval_seconds} s "
-            f"for {source} is not a whole number of root-domain steps: "
-            f"d{exp.root.grid_id:02d} dt = "
-            f"{exp.dt_exact(exp.root.grid_id)} s exactly, cadence/dt = "
-            f"{root_steps}.")
+    refusal = boundary_seam_inside_a_step(
+        boundary_interval_seconds, exp.dt_exact(exp.root.grid_id), grid=f"d{exp.root.grid_id:02d}")
+    if refusal is not None:
+        raise ValueError(f"boundary_interval_seconds = {boundary_interval_seconds} s for {source} {refusal}.")
     live_born = {int(grid_id) for grid_id in live_born_children}
     for dc in exp.domains[1:]:
         offset = exp.domain_start_offset_exact(dc.grid_id)
@@ -3692,10 +3736,10 @@ def build_experiment(raw: dict, source: str) -> ExperimentConfig:
         raw.get("tiles"), source=source)
 
     # ---- [output] ---------------------------------------------------
-    # ABSENT is the FULL contract, and it is the shared FULL object
-    # rather than a fresh one: writing every variable the run produces is
-    # what every run before this surface existed did, byte for byte, and
-    # a trimmed tape is a thing a user asks for.  Like [tiles] it
+    # ABSENT is the shared STANDARD object rather than a fresh one: every
+    # variable the run produces except the schemes' own internals.  An
+    # exact-physics run writes the full inventory instead
+    # (history_selection.whole_tape, below).  Like [tiles] it
     # contributes nothing to the restart identity -- see the `output`
     # field's docstring on ExperimentConfig.
     output = history_selection_module.HistorySelection.from_mapping(
@@ -3890,6 +3934,12 @@ def build_experiment(raw: dict, source: str) -> ExperimentConfig:
             f"entirely also works, and lets the table speak alone.")
 
     spec_zone = shared.get("spec_zone", RunConfig.spec_zone)
+    # Unstated, the relaxation zone is the rest of the boundary zone, as
+    # wrf.exe sets it (share/module_check_a_mundo.F:246-251): 4 at the
+    # default width of 5, 9 at spec_bdy_width = 10, which ran 4.
+    if ("relax_zone" not in shared and type(spec_zone) is int
+            and spec_bdy_width - spec_zone >= 2):
+        shared["relax_zone"] = spec_bdy_width - spec_zone
     relax_zone = shared.get("relax_zone", RunConfig.relax_zone)
     if spec_bdy_width < spec_zone + relax_zone:
         raise ValueError(
@@ -3956,6 +4006,8 @@ def build_experiment(raw: dict, source: str) -> ExperimentConfig:
                     shared.get("cu_physics", RunConfig.cu_physics)))
         in SAS_PGCON_SCHEMES
         for dom in domain_tables)
+    from woof.written_settings import (say_unused, settle_cadences,
+                                        settle_radiation_label)
     for index, dom in enumerate(domain_tables):
         _reject_moving_nest_keys("domain", dom, source)
         _reject_domain_vertical_keys(dom, dom.get("grid_id", index + 1),
@@ -4435,6 +4487,9 @@ def build_experiment(raw: dict, source: str) -> ExperimentConfig:
         for key in _DOMAIN_RUN_OVERRIDES:
             if key in dom:
                 kw[key] = dom[key]
+        settle_cadences(kw, (shared, dom))
+        settle_radiation_label(kw, str(source))
+        _leave_unusable_tree_settings_off(raw, dom, grid_id, kw, source)
         # WRF's adaptive nest steps at its parent's step over
         # parent_time_step_ratio.  The starting/min/max bounds are per-domain
         # keys, and a [shared] value reached every child verbatim: under the
@@ -4459,6 +4514,10 @@ def build_experiment(raw: dict, source: str) -> ExperimentConfig:
         # one arm -- a tree whose domains ran different ledger entries
         # could not be compared across its own nest boundary.
         kw.update(physics_mode.settings)
+        if (physics_mode.mode == "exact" and "solar_generation" not in shared
+                and "solar_generation" not in dom):
+            # Exact mode is WRF's arithmetic, its sun included.
+            kw["solar_generation"] = "wrf_480"
         if tree_runs_sase and kw.get("bl_pbl_physics") != SASE_PBL_SCHEME:
             for key, default in SASE_FAIL_CLOSED_DEFAULTS.items():
                 if key not in dom:
@@ -4551,9 +4610,12 @@ def build_experiment(raw: dict, source: str) -> ExperimentConfig:
         # The adaptive driver shortens the root step to every domain's
         # history alarm and divides that step down the hierarchy. Its
         # varying steps need not divide the declared history interval.
+        # With fixed steps the clock writes on the first step at or after
+        # each interval, as wrf.exe does; one that is not a whole number of
+        # steps is said, not refused.
         if not run.use_adaptive_time_step:
-            _check_cadence("history_interval_s", Fraction(history_interval_s),
-                           dt_ex, grid_id, source)
+            _say_rounded_cadence("history_interval_s", history_interval_s,
+                                 dt_ex, grid_id, source, "output")
         _check_whole_second_cadence(
             "history_interval_s", Fraction(history_interval_s), grid_id,
             source)
@@ -4563,9 +4625,13 @@ def build_experiment(raw: dict, source: str) -> ExperimentConfig:
         if not run.use_adaptive_time_step:
             _warn_wrf_physics_cadences(run, dt_ex, grid_id, source)
         if is_root:
-            _check_cadence("restart_interval_s",
-                           Fraction(restart_interval_s), dt_ex, grid_id,
-                           source)
+            if run.use_adaptive_time_step:
+                _check_cadence("restart_interval_s",
+                               Fraction(restart_interval_s), dt_ex, grid_id,
+                               source)
+            else:
+                _say_rounded_cadence("restart_interval_s", restart_interval_s,
+                                     dt_ex, grid_id, source, "a checkpoint")
             _check_whole_second_cadence(
                 "restart_interval_s", Fraction(restart_interval_s), grid_id,
                 source)
@@ -4677,6 +4743,8 @@ def build_experiment(raw: dict, source: str) -> ExperimentConfig:
                     "row. The measured nested km_opt=2 tree had a "
                     "km_opt=4 parent (measured 2026-08-02).")
 
+    say_unused([dc.run for dc in domains], (shared, *domain_tables), str(source))
+
     # SASE on a domain tree, uniform or per domain.  Each SASE domain runs
     # its own closure on its own state: the prognostic subgrid energy
     # e_sgs is allocated per DomainState and is not a nest-forced field,
@@ -4728,11 +4796,9 @@ def build_experiment(raw: dict, source: str) -> ExperimentConfig:
     from woof.core.nest_lifecycle import validate_follow_tracks
     domains = validate_follow_tracks(domains, relocation, source)
     _refuse_windowed_stash_watch(domains, source)
-    _refuse_moving_slope_radiation(domains, relocation, source)
     _refuse_rebuilt_nest_noah_mosaic(domains, relocation, source)
     _refuse_rebuilt_nest_shortwave_interpolation(domains, relocation, source)
     _refuse_rebuilt_nest_lake(domains, relocation, source)
-    _refuse_child_terrain_drag(domains, source)
     from woof.core.attribute_tracking import validate_attribute_domains
     validate_attribute_domains(domains, relocation)
     experiment = ExperimentConfig(
@@ -4768,8 +4834,21 @@ def build_experiment(raw: dict, source: str) -> ExperimentConfig:
     # door shares -- rather than leaving the user to discover it hours
     # later at render time with a directory of missing PNGs.  It is a
     # WARNING and not a refusal: shedding a product to get the disk back
-    # is exactly what the surface is for.  A full-default tree resolves
-    # to FULL on every domain and this loop says nothing.
+    # is exactly what the surface is for.  A default tree resolves to
+    # STANDARD on every domain and this loop says nothing.
+    from woof import correct_mode
+    if correct_mode.resolution_of(experiment.root.run).mode == correct_mode.PHYSICS_MODE_EXACT:
+        tables = {int(row.get("grid_id", index + 1)): row.get("output")
+                  for index, row in enumerate(raw.get("domain") or ())}
+        experiment = _dc_replace(
+            experiment,
+            output=history_selection_module.whole_tape(experiment.output, raw.get("output")),
+            domains=tuple(
+                dc if dc.output is None else _dc_replace(
+                    dc, output=history_selection_module.whole_tape(dc.output, tables.get(dc.grid_id) or {}))
+                for dc in experiment.domains))
+    from woof.radiation_phase import default_phase
+    experiment = _dc_replace(experiment, domains=default_phase(experiment.domains, raw))
     for dc in experiment.domains:
         selection = history_selection_module.resolve(
             experiment.output, dc.output)
@@ -5078,7 +5157,8 @@ def ucm_first_level_refusal(experiment: ExperimentConfig, *,
         eta = getattr(run, "eta_levels", None) or vertical.eta_levels
         if not eta:
             continue  # idealized: no real-data ladder; the step-1 check stands
-        from woof.core.urban_tables import ucm_canopy_heights
+        from woof.core.urban_tables import (URBPARM_CLASS_OF_ISURBAN,
+                                             ucm_canopy_heights)
         lcz = int(run.use_wudapt_lcz)
         base_temp = float(run.base_temp)
         za_base = 0.5 * _first_layer_depth(float(eta[1]), vertical, base_temp)
@@ -5088,6 +5168,13 @@ def ucm_first_level_refusal(experiment: ExperimentConfig, *,
             "tbl_dir": getattr(run, "urban_table_dir", "") or None,
         }
         heights = ucm_canopy_heights(lcz, **table_options)
+        if not lcz:
+            # Without Local Climate Zone land cover every city cell is the one
+            # URBPARM class urban_var_init gives ISURBAN; the commercial
+            # class's 10.2 m canopy refused every default grid, and no cell
+            # ever has that class.
+            heights = {k: h for k, h in heights.items()
+                       if k == URBPARM_CLASS_OF_ISURBAN}
         over = {k: h for k, h in heights.items() if h >= za_warm}
         if not over:
             continue
@@ -5106,11 +5193,13 @@ def ucm_first_level_refusal(experiment: ExperimentConfig, *,
                 lo = mid
             else:
                 hi = mid
-        tallest_urbparm = max(ucm_canopy_heights(0, **table_options).values())
+        urbparm_canopy = ucm_canopy_heights(
+            0, **table_options)[URBPARM_CLASS_OF_ISURBAN]
         remedies = [
             (f"land cover whose urban classes stay below the level: NLCD "
-             f"with use_wudapt_lcz = 0 (the three URBPARM classes, the "
-             f"tallest canopy {tallest_urbparm:.1f} m)") if lcz else None,
+             f"with use_wudapt_lcz = 0 (every city cell is URBPARM class "
+             f"{URBPARM_CLASS_OF_ISURBAN}, a canopy of {urbparm_canopy:.1f} m)")
+            if lcz else None,
             (f"a first model level above the canopy: a lowest layer at "
              f"least {target:.0f} m deep, which on this grid is "
              f"eta_levels[1] = {lo:.4f} or lower (now {float(eta[1]):.4f})"),
@@ -5644,6 +5733,11 @@ def _drop_inert_public_run_keys(run_document: dict) -> None:
         drop_default_sms_selectors, drop_default_surface_port_keys)
     drop_default_surface_port_keys(run_document)
     drop_default_sms_selectors(run_document)
+    # Asked while every key is still here.  0 stays in the document of a run
+    # that would otherwise compute radiation on the output's own step.
+    from woof.radiation_phase import unstated_phase
+    if run_document.get("ra_call_offset", 0) == unstated_phase(run_document):
+        run_document.pop("ra_call_offset", None)
     for name, default in (("rk_ord", 3), ("momentum_adv_opt", 1)):
         if run_document.get(name, default) == default:
             run_document.pop(name, None)
@@ -5682,7 +5776,7 @@ def _drop_inert_public_run_keys(run_document: dict) -> None:
                           ("ruc_qvg_cold_start", "wrf"),
                           ("ruc_2m_diagnostic", "flux"),
                           ("ruc_snow", "wrf_461"),
-                          ("ra_call_offset", 0), ("swint_opt", 0), ("aer_opt", 0), ("couple_farms", False), ("cu_rad_feedback",False), ("rrtmg_aer3_source","operational_fork"),
+                          ("swint_opt", 0), ("aer_opt", 0), ("couple_farms", False), ("cu_rad_feedback",False), ("rrtmg_aer3_source","operational_fork"),
                           ("alb_sol", 0),
                           ("thompson_version", "wrf_461"),
                           ("thompson_table_dir", None),
@@ -5913,6 +6007,10 @@ def _public_config_value(value):
                 document.pop("formats", None)
             if value.icechunk_store is None:
                 document.pop("icechunk_store", None)
+            # A quick-look stream without a window keeps its pre-window bytes.
+            for name in ("begin_s", "end_s"):
+                if name in document and document[name] is None:
+                    document.pop(name)
         if (isinstance(value, HistorySelection)
                 and not document.get("full_history_interval_s")):
             # The between-hours subset (S4, HRRR-shaped sub-hourly history)
@@ -5969,7 +6067,11 @@ def _nudging_from_tables(raw, domains):
         for dc in domains:
             controls = options.for_domain(dc.grid_id)
             if controls is not None:
-                controls.check_step(float(dc.run.dt), where=f"d{dc.grid_id:02d}")
+                step = float(dc.run.dt)
+                if dc.run.use_adaptive_time_step:
+                    from woof.spectral_nudging.live_clock import largest_step
+                    step = largest_step(dc.run)
+                controls.check_step(step, where=f"d{dc.grid_id:02d}")
     return options
 
 

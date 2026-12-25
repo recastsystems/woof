@@ -20,8 +20,14 @@ moves the scalars in N sub-steps of dt/N with the same averaged fluxes, the dens
 taken linearly from the step's start to its end (the continuity the averaged fluxes satisfy), each sub-step the same
 three stages and limiter. A step at or under 1 runs exactly as before: same launches, same words.
 
-Scope: global route, correct physics mode (the default), one card or cooperating same-host ranks. An exact-mode run (native MPAS-A, which takes
-no sub-steps; :func:`follow_native_exact`), a regional run, a run without rank agreement and a forward watched by a derivative recorder keep one transport step.
+Scope: globes and regions, correct physics mode (the default), one card or cooperating same-host ranks. An exact-mode run (native MPAS-A, which takes
+no sub-steps; :func:`follow_native_exact`), a run without rank agreement or with rate classes and a forward watched by a derivative recorder keep one
+transport step, and so does a region on the reference step (``GPUWM_FWD_SPEED=0``).
+
+THE BREAKAGE A REGION'S SUB-STEPS PREVENT (0.7.4 to 0.7.15, 2.25 km over Iowa, HRRR, 21 May 2024 12Z, 2 h at 20 s): storms pass a
+Courant number of 1 at 12 to 20 s, and a region moved its scalars in one step whatever it was: where a cell gave more than it held and was
+set back to zero, 0.47 % of the cloud ice and 0.02 % of the snow was water made from nothing, below 0.0001 % with the sub-steps. The specified zone (rings 6 and 7) never chooses the
+count: its values come from the boundary file. Its rim is pulled for the length of each part, to the boundary of that part's time.
 ``WOOF_HEX_SCALAR_SUBSTEP=0`` turns it off. Strict numerics (``--numerics strict``, the proof mode against native
 MPAS-A) leaves it off unless ``WOOF_HEX_SCALAR_SUBSTEP=1`` asks for it: native MPAS-A v8.4.2 always moves its
 scalars in one transport step, so a strict run that sub-steps can never be native's words. THE BREAKAGE THIS
@@ -43,6 +49,8 @@ import dataclasses
 import math
 import os
 from typing import Any
+
+from .regional_v841 import N_RELAX_ZONE
 
 ENV = "WOOF_HEX_SCALAR_SUBSTEP"
 COURANT_LIMIT = 1.0
@@ -84,7 +92,7 @@ _COURANT_MAX_SRC = r"""
 extern "C" __global__ void hex_scalar_vertical_courant_max(
     const float* __restrict__ ww, const float* __restrict__ rho0, const float* __restrict__ rho1,
     const double* __restrict__ rdzw, const double dt, const double limit, const int nlev, const long long ncells,
-    const long long owned, const int cap,
+    const long long owned, const int* __restrict__ ring, const int last_ring, const int cap,
     const int nedges, const int width, const float* uh, const int* counts, const int* edges,
     const float* signs, const float* dv, const float* area, int* __restrict__ out_max)
 {
@@ -95,7 +103,7 @@ extern "C" __global__ void hex_scalar_vertical_courant_max(
     for (long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
         int k = (int)(i / ncells);
         long long c = i - (long long)k * ncells;
-        if (c >= owned) continue;
+        if (c >= owned || (ring && ring[c] > last_ring)) continue;   // a region's specified zone is set from the edge file
         double fbot = fabs((double)ww[(long long)k * ncells + c]);
         double ftop = fabs((double)ww[(long long)(k + 1) * ncells + c]);
         double r = fmin((double)rho0[i], (double)rho1[i]);
@@ -147,6 +155,35 @@ extern "C" __global__ void hex_scalar_vertical_courant_max(
 _MAX_KERNEL: dict = {}
 
 
+def _count_word(cp):
+    """The precision the count is formed in: binary32 in a default run, binary64 under strict numerics and with the
+    default held off (mpasphys.binary32_source.form)."""
+    from .mpasphys.binary32_source import form
+    return cp.float32 if form() == "fast" else cp.float64
+
+
+def _count_source(word, source: str) -> str:
+    from .mpasphys.binary32_source import binary32
+    return binary32(source) if word().itemsize == 4 else source
+
+
+def _compiled(cp, held: dict, source: str, entry: str):
+    """(word, ``entry`` of ``source`` in this run's precision), compiled once per card and precision."""
+    word = _count_word(cp)
+    dev = (int(cp.cuda.runtime.getDevice()), word().itemsize)
+    if dev not in held:
+        held[dev] = cp.RawModule(code=_count_source(word, source)).get_function(entry)
+    return word, held[dev]
+
+
+def _max_kernel(cp):
+    return _compiled(cp, _MAX_KERNEL, _COURANT_MAX_SRC, "hex_scalar_vertical_courant_max")
+
+
+def _per_cell_kernel(cp):
+    return _compiled(cp, _KERNEL, _COURANT_SRC, "hex_scalar_vertical_courant_ceil")
+
+
 def follow_native_exact() -> bool:
     """Exact physics mode reproduces native MPAS-A v8.4.2, whose split transport moves every scalar once per model step
     whatever its vertical Courant number: an exact run takes one transport step per model step. Called by the forecast
@@ -181,13 +218,23 @@ class SubstepPlan:
     count: int = 1
     needed: int = 1
     reason: str = "at or under the limit"
+    region: Any = None
 
     def window(self, index: int, rho_old: Any, rho_new: Any, schedule: Any):
-        """(density at the sub-step's start, at its end, the schedule of a 1/count step); the step itself when 1."""
+        """(density at the sub-step's start, at its end, the schedule of a 1/count step); the step itself when 1.
+        A region is told which part it is in: its rim is pulled for the part's length, to the boundary of the part's
+        time (cuda_regional_forecast_v841.scalar_pull_times)."""
+        if self.region is not None:
+            self.region.scalar_part = (index, self.count)
         if self.count == 1:
             return rho_old, rho_new, schedule
         start, end = density_window(index, self.count, rho_old, rho_new)
         return start, end, scaled_schedule(schedule, self.count)
+
+    def close(self) -> None:
+        """The step's scalars have moved: a region's rim pull is a whole step's again."""
+        if self.region is not None:
+            self.region.scalar_part = (0, 1)
 
 
 def density_window(index: int, n: int, rho_old: Any, rho_new: Any):
@@ -219,8 +266,11 @@ def substeps_needed(cp: Any, ww: Any, rho_old: Any, rho_new: Any, rdzw: Any, dt:
 
 
 def _transport_counts(cp, ww, rho_old, rho_new, rdzw, dt, *, owned_cells, horizontal=None,
-                      limit=COURANT_LIMIT, cap=MAX_SUBSTEPS + 1):
-    """Vertical and outgoing donor counts with one device read. The latter applies only to limited transport."""
+                      limit=COURANT_LIMIT, cap=MAX_SUBSTEPS + 1, rings=None):
+    """Vertical and outgoing donor counts with one device read. The latter applies only to limited transport.
+
+    ``rings``: a region's bdyMaskCell. Rings 6 and 7 are set from the boundary file after the transport, and their
+    outer stencils reach outside the mesh: they never choose the count."""
     nlev, ncells = int(rho_old.shape[0]), int(rho_old.shape[-1])
     if tuple(ww.shape) != (nlev + 1, ncells) or tuple(rho_new.shape) != (nlev, ncells):
         raise ValueError(f"scalar sub-step: mass flux {tuple(ww.shape)} and density {tuple(rho_old.shape)} "
@@ -233,13 +283,9 @@ def _transport_counts(cp, ww, rho_old, rho_new, rdzw, dt, *, owned_cells, horizo
     owned = ncells if owned_cells is None else int(owned_cells)
     if not 0 < owned <= ncells:
         raise ValueError(f"scalar sub-step: {owned} owned columns out of {ncells}")
-    dev = int(cp.cuda.runtime.getDevice())
-    kern = _MAX_KERNEL.get(dev)
-    if kern is None:
-        kern = cp.RawModule(code=_COURANT_MAX_SRC).get_function("hex_scalar_vertical_courant_max")
-        _MAX_KERNEL[dev] = kern
-    rd = rdzw if (getattr(rdzw, "dtype", None) == cp.float64 and isinstance(rdzw, cp.ndarray)
-                  and rdzw.ndim == 1 and rdzw.flags.c_contiguous) else cp.asarray(rdzw, dtype=cp.float64).reshape(-1)
+    word, kern = _max_kernel(cp)
+    rd = rdzw if (getattr(rdzw, "dtype", None) == word and isinstance(rdzw, cp.ndarray)
+                  and rdzw.ndim == 1 and rdzw.flags.c_contiguous) else cp.asarray(rdzw, dtype=word).reshape(-1)
     if int(rd.size) != nlev:
         raise ValueError(f"scalar sub-step: rdzw has {int(rd.size)} levels, density {nlev}")
     if horizontal is None:
@@ -253,11 +299,14 @@ def _transport_counts(cp, ww, rho_old, rho_new, rdzw, dt, *, owned_cells, horizo
                 or signs.shape != edges.shape):
             raise ValueError("scalar sub-step: horizontal flux and mesh extents disagree")
         geometry = (int(dv.size), width, uh, counts, edges, signs, dv, area)
+    if rings is not None and (rings.dtype != cp.int32 or int(rings.size) < min(owned, ncells) or not rings.flags.c_contiguous):
+        raise ValueError(f"scalar sub-step: the ring table {tuple(rings.shape)} does not cover {owned} columns")
+    zone = (0, 0) if rings is None else (rings, N_RELAX_ZONE)
     out = cp.ones((2,), dtype=cp.int32)  # per caller, including two callers on one card
     total = nlev * ncells
     blocks = max(1, min((total + 255) // 256, 4096))
     kern((blocks,), (256,),
-         (ww, rho_old, rho_new, rd, float(dt), float(limit), int(nlev), int(ncells), owned, int(cap), *geometry, out))
+         (ww, rho_old, rho_new, rd, word(dt), word(limit), int(nlev), int(ncells), owned, *zone, int(cap), *geometry, out))
     return tuple(map(int, out.get()))
 
 
@@ -265,18 +314,14 @@ def substeps_needed_per_cell(cp: Any, ww: Any, rho_old: Any, rho_new: Any, rdzw:
                              limit: float = COURANT_LIMIT, cap: int = MAX_SUBSTEPS + 1) -> Any:
     """Every (layer, cell)'s count as the 0.7.5 kernel wrote it: the reference :func:`substeps_needed` is held to."""
     nlev, ncells = int(rho_old.shape[0]), int(rho_old.shape[-1])
-    rd = cp.asarray(rdzw, dtype=cp.float64).reshape(-1)
+    word, kern = _per_cell_kernel(cp)
+    rd = cp.asarray(rdzw, dtype=word).reshape(-1)
     if int(rd.size) != nlev:
         raise ValueError(f"scalar sub-step: rdzw has {int(rd.size)} levels, density {nlev}")
-    dev = int(cp.cuda.runtime.getDevice())
-    kern = _KERNEL.get(dev)
-    if kern is None:
-        kern = cp.RawModule(code=_COURANT_SRC).get_function("hex_scalar_vertical_courant_ceil")
-        _KERNEL[dev] = kern
     out = cp.empty((nlev, ncells), dtype=cp.int32)
     total = nlev * ncells
     kern(((total + 255) // 256,), (256,),
-         (ww, rho_old, rho_new, rd, float(dt), float(limit), int(nlev), int(ncells), int(cap), out))
+         (ww, rho_old, rho_new, rd, word(dt), word(limit), int(nlev), int(ncells), int(cap), out))
     return out
 
 
@@ -287,8 +332,7 @@ def _cooperates(exchange):
 
 def plan(driver: Any, ww: Any, rho_old: Any, rho_new: Any, schedule: Any, *, uh: Any = None) -> SubstepPlan:
     """The sub-step plan of one transport step on ``driver`` (a hex v8.4.1 CUDA driver)."""
-    if getattr(driver, "regional_v841", None) is not None:
-        return SubstepPlan(reason="regional route: unchanged")
+    region = getattr(driver, "regional_v841", None)
     if not enabled():
         return SubstepPlan(reason=f"{ENV}=0")
     try:
@@ -303,20 +347,22 @@ def plan(driver: Any, ww: Any, rho_old: Any, rho_new: Any, schedule: Any, *, uh:
     exchange = getattr(driver, "halo_exchanger_v841", None)
     if exchange is not None and not _cooperates(exchange):
         if not getattr(driver, "_scalar_substep_multirank_said", False):
-            print(f"hex scalar transport: sub-steps are not taken on several cards (the count would have to agree "
-                  f"across ranks); one transport step per model step ({ENV})", flush=True)
+            print(f"hex scalar transport: sub-steps are not taken with rate classes, or with ranks that cannot agree "
+                  f"on their count; one transport step per model step ({ENV})", flush=True)
             driver._scalar_substep_multirank_said = True
         return SubstepPlan(reason="several cards: unchanged")
     import cupy as cp
     rdzw = getattr(driver, "_scalar_substep_rdzw", None)
     if rdzw is None:
-        rdzw = cp.asarray(driver.atmosphere.vertical.rdzw, dtype=cp.float64)
+        rdzw = cp.asarray(driver.atmosphere.vertical.rdzw, dtype=_count_word(cp))
         driver._scalar_substep_rdzw = rdzw
     try:
-        owned = None if exchange is None else exchange.tables.n_owned_cells
+        owned = (exchange.tables.n_owned_cells if exchange is not None else
+                 None if region is None else int(region.n_cells_solve))
         limited = uh is not None and (driver.config.config_monotonic or driver.config.config_positive_definite)
         counts = _transport_counts(cp, ww, rho_old, rho_new, rdzw, float(schedule.full_timestep),
-                                   owned_cells=owned, horizontal=(driver.atmosphere.mesh, uh) if limited else None)
+                                   owned_cells=owned, horizontal=(driver.atmosphere.mesh, uh) if limited else None,
+                                   rings=None if region is None else region.bdy_mask_cell)
     except ValueError as error:
         if not getattr(driver, "_scalar_substep_layout_said", False):
             print(f"hex scalar transport: sub-steps not taken on this layout ({error}); one transport step per "
@@ -325,7 +371,9 @@ def plan(driver: Any, ww: Any, rho_old: Any, rho_new: Any, schedule: Any, *, uh:
         if exchange is None:
             return SubstepPlan(reason=f"layout: {error}")
         counts = None
-    return _choose(driver, exchange, counts, float(schedule.full_timestep))
+    chosen = _choose(driver, exchange, counts, float(schedule.full_timestep))
+    chosen.region = region
+    return chosen
 
 
 def _choose(driver, exchange, counts, dt):
@@ -392,7 +440,7 @@ def substep_transport(native: Any, counter: Any, *, need_fn: Any = None, copy: A
         import cupy as cp
         r = getattr(counter, "_scalar_substep_rdzw", None)
         if r is None:
-            r = cp.asarray(rdzw, dtype=cp.float64)
+            r = cp.asarray(rdzw, dtype=_count_word(cp))
             counter._scalar_substep_rdzw = r
         exchange = getattr(counter, "halo_exchanger_v841", None)
         owned = None if exchange is None else exchange.tables.n_owned_cells
@@ -494,11 +542,11 @@ def install(driver: Any) -> str:
     if not enabled():
         return f"{ENV}=0: not installed"
     if getattr(driver, "regional_v841", None) is not None:
-        return "regional route: not installed"
+        return "regional route: not installed (the fast step sub-steps a region; the reference step takes one)"
     exchange = getattr(driver, "halo_exchanger_v841", None)
     if exchange is not None and not _cooperates(exchange):
-        print(f"hex scalar transport: sub-steps are not taken on several cards (the count would have to agree "
-              f"across ranks); one transport step per model step ({ENV})", flush=True)
+        print(f"hex scalar transport: sub-steps are not taken with rate classes, or with ranks that cannot agree "
+              f"on their count; one transport step per model step ({ENV})", flush=True)
         return "several cards: not installed"
     import types
     from . import cuda_driver as _cd

@@ -18,7 +18,8 @@ The file has native MPAS axes `Time`, `nCells`, and `StrLen=64`:
 Records have a uniform positive interval, normally six hours. Cells follow
 the original init file order. The consumer gathers reordered and partitioned
 columns on the GPU. It reads monthly `greenfrac`, `albedo12m`, and `landmask`
-from the native init file.
+from the native init file, or the albedo from the small file the run makes beside it when the start's albedo lies in
+MPAS-A's places ([where albedo lies](manual/04-meshes-and-static.md#where-albedo-and-the-drag-statistics-lie)).
 
 Optional `snowh` and per-record provenance JSON sidecars or character
 variables may accompany the series. This consumer reads only `sst` and

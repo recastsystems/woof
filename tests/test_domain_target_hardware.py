@@ -102,8 +102,10 @@ def test_domain_target_hardware_reaches_every_fit_and_emitted_check(
     assert "Host RAM: n/a" in output or "Host RAM: unknown" in output
     exp = dw.experiment_from_text(out.read_text(encoding="utf-8"), source=str(out))
     # A 3 km finest grid (12-3, or 12 with a ratio-4 nest) takes the
-    # storm-scale suite: Thompson mp28, MYNN, no cumulus.
-    assert (exp.root.run.mp_physics, exp.root.run.bl_pbl_physics, exp.root.run.cu_physics) == (28, 5, 0)
+    # storm-scale suite: Thompson mp28, MYNN, no cumulus.  The 12 km parent is
+    # too coarse to resolve convection and runs Grell-Freitas.
+    assert (exp.root.run.mp_physics, exp.root.run.bl_pbl_physics, exp.root.run.cu_physics) == (28, 5, 3)
+    assert [dc.run.cu_physics for dc in exp.domains[1:]] == [0]
     assert out.with_suffix(".namelist.wps").is_file()
 
 

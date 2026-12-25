@@ -491,10 +491,11 @@ def _module(nlev: int, device_id: int, native_dx: bool = False) -> Any:
     """Compile MPAS physics_mmm/bl_gwdo.F90:55-643 with contraction disabled."""
     import cupy as cp
     from cupy.cuda.compiler import compile_using_nvrtc
+    from .binary32_source import default_text
     # CuPy RawKernel appends -ftz=true after caller options. Direct NVRTC
     # preserves strict IEEE/subnormals; same path as shared terrain_drag.py.
     with cp.cuda.Device(device_id):
-        binary, _ = compile_using_nvrtc(kernel_source(nlev, native_dx), _hex_numerics.options(COMPILE_OPTIONS),
+        binary, _ = compile_using_nvrtc(default_text(kernel_source(nlev, native_dx)), _hex_numerics.options(COMPILE_OPTIONS),
                                         filename="ysu_gwdo_v842.cu", cache_in_memory=True)
         module = cp.cuda.function.Module()
         module.load(binary.encode() if isinstance(binary, str) else binary)

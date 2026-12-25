@@ -494,7 +494,8 @@ def register_cli(subparsers) -> None:
         if action == "sync-processed-frame-v2":
             command.add_argument("--cache-root", required=True, help="owned bounded local cache for compact native fields")
             command.add_argument("--sequence", type=int, help="exact committed sequence; omit for latest")
-            command.add_argument("--profile", choices=("viewer-2d-v1", "full-science-v1"), default="viewer-2d-v1")
+            command.add_argument("--profile", choices=("viewer-2d-v1", "full-science-v1"), default="viewer-2d-v1",
+                                 help="the native processing profile: viewer-2d-v1 (default, compact) or full-science-v1")
             command.add_argument("--products", help="render catalog selectors separated by commas; an empty value takes the node's own default set")
             command.add_argument("--prefetch-sequences", help="up to eight committed loop sequences separated by commas")
             command.add_argument("--expected-run-id", help="require this exact native producer run identity")
@@ -540,11 +541,16 @@ def register_cli(subparsers) -> None:
             command.add_argument("--wps-namelist", help="existing remote WPS authority this plan's run option is relocated onto")
             command.add_argument("--restart", help="existing remote checkpoint this plan's run option is relocated onto")
             command.add_argument("--device", help="card index or full GPU UUID on the node; omit to take the node's own default")
-            command.add_argument("--expected-plan-sha256", required=True)
-            command.add_argument("--expected-config-sha256", required=True)
+            command.add_argument("--expected-plan-sha256", required=True,
+                                 help="the plan's reviewed SHA-256; a plan changed since then is refused")
+            command.add_argument("--expected-config-sha256", required=True,
+                                 help="the configuration's reviewed SHA-256; a configuration changed since then is refused")
         if action == "start-plan":
-            command.add_argument("--bundle-id", required=True)
+            command.add_argument("--bundle-id", required=True,
+                                 help="the staged plan bundle's id, as review-plan printed it")
             command.add_argument("--source-inputs-file", help="completed local review whose selected raw inputs must still match")
             for name in ("bundle", "plan", "config", "input"):
-                command.add_argument(f"--expected-{name}-sha256", required=True)
+                command.add_argument(f"--expected-{name}-sha256", required=True,
+                                     help=f"the {name} SHA-256 that review-plan printed; a {name} changed since review "
+                                          "is refused")
         command.set_defaults(func=remote_main)

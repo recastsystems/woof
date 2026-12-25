@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 
-LIBRARY = "libhex_geometry_math.so"
+LIBRARY = "hex_geometry_math.dll" if os.name == "nt" else "libhex_geometry_math.so"
 FLAGS = ("-O2", "-fPIC", "-ffp-contract=off", "-fno-fast-math")
 SOURCES = ("geometry_host_math.cpp", "cuda_host_shim.h", "glibc_trig_flt32.cuh",
            "core-math/atan2f.c")

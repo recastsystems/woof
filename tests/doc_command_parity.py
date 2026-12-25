@@ -187,7 +187,9 @@ def user_facing_docs() -> list[Path]:
                          cwd=REPO_ROOT, capture_output=True, check=True)
     found = []
     for name in out.stdout.decode("utf-8").split("\0"):
-        if not name.endswith(".md"):
+        # A page the index still names but the tree no longer holds (a copy
+        # of the tree beside an older index) is not a page anyone reads.
+        if not name.endswith(".md") or not (REPO_ROOT / name).is_file():
             continue
         if name == "README.md":
             found.append(REPO_ROOT / name)

@@ -21,8 +21,8 @@ The three rebindings, and what each is for:
   The replacement launches each rate class over its own index list with that
   class's ``dts``, and only on the sub-steps that class is active for.
 * ``driver.horizontal.divergence_damping_3d`` -- the post-acoustic 3-D
-  divergence damping.  Its coefficient is ``2 * smdiv * len_disp / dts``, so it
-  is per class, and it must run only on the edges that just advanced.
+  divergence damping.  It must run only on the edges that just advanced, each
+  class with the coefficient of the finest cells' sub-step (see the method).
 * ``driver._vertical_coefficients`` and ``driver._recover_candidate`` -- the
   implicit vertical coefficients depend on ``dts**2``, and the ``ru_avg`` /
   ``ww_avg`` time averages must be divided by the sub-step count each entity
@@ -668,14 +668,23 @@ class LocalTimestepAttachment:
         )
         solve_count = horizontal.ncells if n_cells_solve is None else int(n_cells_solve)
         out = rho_u_perturbation if bool(in_place) else rho_u_perturbation.copy()
-        for edges, size, effective in self._active_edge_lists:
-            # Formed as the shared kernel forms it (cuda_horizontal), with the
-            # class step dts * rate in place of dts.
-            base = np.float32(2.0) * np.float32(float(config_smdiv)) * np.float32(length)
-            step = np.float32(float(dts) * effective)
-            coefficient = np.float32(
-                base * (np.float32(1.0) / step) if native_stored_inverse else base / step
-            )
+        # Formed as the shared kernel forms it (cuda_horizontal), with the finest
+        # cells' sub-step dts for every class.  The coefficient multiplies the
+        # pressure change of the sub-step just taken, and a class of rate r takes
+        # one r times as long: its change is r times larger, so with this
+        # coefficient it damps the divergence as fast as the fixed step does.  It
+        # stays inside the fixed step's own bound at the finest cells, because a
+        # class of rate r holds only edges at least r times the finest (lts_v841).
+        # THE BREAKAGE THIS PREVENTS (every --local-timestep run up to 0.7.15's
+        # candidate): the coefficient was divided by the class step dts * r, so
+        # each sub-step took the same share out and a class damped r times less a
+        # second than the fixed step on the same cells.
+        base = np.float32(2.0) * np.float32(float(config_smdiv)) * np.float32(length)
+        step = np.float32(float(dts))
+        coefficient = np.float32(
+            base * (np.float32(1.0) / step) if native_stored_inverse else base / step
+        )
+        for edges, size, _ in self._active_edge_lists:
             ltsk.launch(
                 "divergence_damping_lts",
                 size,

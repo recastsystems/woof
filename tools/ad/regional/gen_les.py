@@ -157,11 +157,11 @@ def build_generator(target_dir: Path) -> Path:
     return exe
 
 
-def generate(generator: Path, out_dir: Path) -> list[str]:
+def generate(generator: Path, out_dir: Path, entries=ENTRIES) -> list[str]:
     out_dir.mkdir(parents=True, exist_ok=True)
     written: list[str] = []
     with tempfile.TemporaryDirectory(prefix="gpuwm-ad-les-") as tmp:
-        for e in ENTRIES:
+        for e in entries:
             text = forward_text(e["module"])
             src = Path(tmp) / f"{e['stem']}.cu"
             src.write_bytes(prepare(e["module"], text).encode("utf-8"))

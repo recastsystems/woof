@@ -201,9 +201,10 @@ def _source_identity() -> dict[str, object]:
     and ``installed_wheel`` carries the identity pip actually installed.
     """
 
+    import woof
     from woof import runtime_manifest
 
-    identity = runtime_manifest.provenance(Path(__file__).resolve().parents[1])
+    identity = runtime_manifest.provenance(Path(woof.__file__).resolve().parents[1])
     return {"commit": identity.get("git_commit"), **identity}
 
 

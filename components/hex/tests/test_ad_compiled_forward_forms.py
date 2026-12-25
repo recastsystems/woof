@@ -86,3 +86,49 @@ def test_ranks_in_threads_leave_the_environment_as_it_was(monkeypatch):
 def test_the_forecast_never_imports_the_switch():
     for path in SRC.glob("cuda_*.py"):
         assert "forward_forms" not in path.read_text(), path
+
+
+def test_each_species_is_transported_itself_while_a_step_is_observed(monkeypatch):
+    """The transport computes one of the species that are zero everywhere and copies its result to the others. The copy
+    has no rule, so every such species but the first lost its transport's derivative: on a real 240 km start with no
+    snow, 0.5 g/kg of snow added to the lowest 20 levels of a 12 degree cap changed the mean there by 3.71e-4 kg/kg
+    after two steps and the gradient predicted 0."""
+    from woof.hex import cuda_transport_v841 as transport
+
+    class Array:
+        shape = (6, 45, 100)
+
+        def view(self, _dtype):
+            raise AssertionError("the transport classified the species")
+
+    class Stream:
+        def is_capturing(self):
+            return False
+
+    class Module:
+        uint32 = "uint32"
+        cuda = type("cuda", (), {"get_current_stream": staticmethod(Stream)})
+        ReductionKernel = staticmethod(lambda *a, **k: None)
+
+    monkeypatch.delenv("WOOF_HEX_TRANSPORT_ZERO_REUSE", raising=False)
+    monkeypatch.setattr(transport, "_ZERO_CLASSIFIER", None)
+    monkeypatch.setattr(transport, "_ZERO_LEVEL_REDUCER", None)
+    with pytest.raises(AssertionError, match="classified"):      # the forecast's default looks for zero species
+        transport._species_work(Module, Array(), Array(), None, 3, None)
+    with ff.unfused_forward():
+        assert transport._species_work(Module, Array(), Array(), None, 3, None) == ([(0, 3), (3, 6)], [])
+    assert "WOOF_HEX_TRANSPORT_ZERO_REUSE" not in os.environ
+
+
+def test_the_observed_step_holds_the_launch_size(monkeypatch):
+    """A new width of the transport made the forward try five launch sizes three times each, and the observed step stored
+    all 30 launches: 2,169 MiB of tape for 1,170."""
+    from woof.hex import cuda_edge_hoist as hoist
+    monkeypatch.delenv("WOOF_HEX_HOIST_LPT", raising=False)
+
+    def launch(*_a, **_k):
+        raise AssertionError("a trial launch")
+
+    with ff.unfused_forward():
+        assert hoist.levels_per_thread("transport", 100, 55, launch, None) == 8
+    assert "WOOF_HEX_HOIST_LPT" not in __import__("os").environ

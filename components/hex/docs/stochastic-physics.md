@@ -7,7 +7,7 @@ names (`do_sppt`, `config_sppt_*`) are read only as configuration.
 
 | Piece | Method | Reference |
 | --- | --- | --- |
-| SPPT | The net physics tendency (theta, qv, edge momentum) is multiplied by `1+r`. `r` is a smooth random pattern, clipped so `1+r` stays in [0,2]. It is tapered to zero near the ground and in the stratosphere. Where the perturbed humidity tendency would supersaturate the air or make the humidity negative, the unperturbed tendencies are used at that point. | Buizza, Miller & Palmer (1999), QJRMS 125, 2887-2908; Palmer et al. (2009), ECMWF Tech. Memo. 598 |
+| SPPT | The net physics tendency (theta, qv, edge momentum) is multiplied by `1+r`. `r` is a smooth random pattern, clipped so `1+r` stays in [0,2]. It is reduced in the lowest levels and goes to zero in the stratosphere. Where the perturbed humidity tendency would supersaturate the air or make the humidity negative, the unperturbed tendencies are used at that point. | Buizza, Miller & Palmer (1999), QJRMS 125, 2887-2908; Palmer et al. (2009), ECMWF Tech. Memo. 598 |
 | Multi-scale SPPT | Up to five independent patterns, each with its own amplitude, length, time scale and seed, are summed. | Palmer et al. (2009) |
 | SKEB | A streamfunction pattern's rotational wind, scaled so it injects a fraction of the dissipated kinetic energy back into the flow. A thermal pattern does the same for temperature. | Shutts (2005), QJRMS 131, 3079-3102; Berner et al. (2009), JAS 66, 603-626 |
 | Pattern | Real spherical-harmonic coefficients follow AR(1) in time, with a Gaussian variance spectrum. | Weaver & Courtier (2001), QJRMS 127, 1815-1846 (Gaussian correlation on the sphere) |
@@ -24,7 +24,8 @@ names (`do_sppt`, `config_sppt_*`) are read only as configuration.
   `exp(-dt/time_s)`, with a stationary first draw.
 - **Truncation.** `degree: 0` (the default) picks the smallest degree whose
   omitted variance is below 1e-4: 55 at 500 km, 61 at 450 km, 182 at 150 km,
-  capped at 512.
+  1367 at 20 km. The largest is 1800, which holds 15 km; a shorter length is
+  refused. A short pattern costs more to sum (degree squared a point).
 - **Synthesis.** The harmonics are summed on the GPU at every mesh cell and
   vertex (the `harmonic_sum` kernel, one thread per point). No
   points-by-modes basis is stored, so the same law holds unchanged on a
@@ -35,7 +36,9 @@ names (`do_sppt`, `config_sppt_*`) are read only as configuration.
 - **Seeds.** Philox4x32-10 (Random123, BSD; `licenses/LICENSE-Random123.txt`)
   draws the innovations from a per-member seed:
   `sha256(schema, member, seed)`. Members, reorderings and restarts therefore
-  reproduce the same words with the same build.
+  reproduce the same words with the same build. An ensemble that is given no
+  seed makes it from the time its forecasts start: another day draws other
+  patterns, and the same order repeats.
 - **Restart.** The checkpoint holds the coefficients, the clock and the draw
   counter (schema `gpuwm-hex.stochastic/v3`). A restart with different
   stochastic settings is refused.
@@ -43,18 +46,45 @@ names (`do_sppt`, `config_sppt_*`) are read only as configuration.
 ## SPPT details
 
 - **Bound.** The default is a hard clip `|r| <= clip` (clip 1). `logit: true`
-  (or `config_sppt_logit`) selects a smooth bound of the same range,
-  `clip*tanh(r/clip)`, whose slope at zero is one.
+  (or `config_sppt_logit`) selects a smooth bound of the same range, the
+  logistic curve `clip*tanh(r/(2*clip))`. Its slope at zero is one half:
+  an amplitude of 0.8 written for it gives a factor whose size (standard
+  deviation) is 0.35. NOAA's published ensemble output has this curve. Up
+  to 0.7.13 the slope was one and the same setting gave 0.56.
 - **Vertical taper.** It rises linearly from 0 at the ground to 1 at
   `surface_m` (500 m; the lowest level is always 0). It falls linearly to 0
   between `top_start_m` and `top_end_m` (18 and 25 km by default, 15 and
   27 km for RRFS).
+- **Lowest levels as NOAA has them (`surface_levels`).** A list of weights
+  for the lowest levels, in place of the rise to `surface_m`: `[0, 0.5]` is
+  nothing in the lowest level, half in the second and all of it from the
+  third up. `config_sppt_sfclimit` and the RRFS settings below use it. SKEB
+  keeps the rise to `surface_m`. A run that gives its own `surface_m` or
+  `surface_profile` keeps those.
 - **Moisture guard (`moist_guard`, on by default).** The guard forms the
   state after one step with the perturbed tendencies, using MPAS's equation
   of state, `p = p0*(zz*Rd*rho_zz*theta_m/p0)**(cp/cv)`. If the perturbed
   qv would be above saturation over water (Bolton 1980) or below zero, both
   the theta and qv tendencies at that point keep their unperturbed values.
   The receipt counts the reverted points on the first calls.
+- **Water and heat.** The factor changes what the physics gives the air and
+  leaves the ground's evaporation and heat flux as they are, so by itself
+  it makes or loses water and heat. On a closed mesh (a globe, a zoom
+  globe) its additions are brought to zero in all at every step: each one
+  gives back the same share of its own size, one share for water and one for
+  dry heating. ECMWF's ensemble has had such a correction since 2016. With
+  local time steps the share comes from the step before. Measured on a
+  120 km globe (GFS start of 21 May 2024, 24 h): without the correction a
+  draw and its opposite both gained water, 0.12 and 0.34 mm, and both lost
+  heat, 6 and 14 W/m2; with it the sums are zero and the amounts by place
+  stay within 15 percent. A region has open
+  sides and is not corrected: one sign of the pattern may cover all of it,
+  and what a member gains or loses there is part of its perturbation.
+  Measured with the `hrrrv5` settings at 3 km: over Iowa (21 May 2024, 6 h)
+  a member gained or lost 0.13 to 0.29 mm of water where the ground gave
+  1.0 mm; over Florida (20 August 2026, an afternoon, 1.75 h) 0.26 to
+  0.28 mm of 0.67. The mean of a draw and its opposite is within 0.05 mm
+  of zero in all four pairs.
 - **Edges.** The edge factor is the mean of the two adjacent cell factors.
   On a limited-area boundary edge it is the one existing cell's factor.
 - **Not perturbed.** Density, other species, and the lagged microphysics
@@ -105,18 +135,33 @@ admits `--stochastic`, `--sppt` and `--skeb`.
   one member, GEFS-sourced ones included. `--no-sppt` and `--no-skeb` turn
   them off. This follows the spread-skill run below; before it, they were on
   only below ten source members.
+- **A member over several cards.** SPPT and SKEB run on a member split over
+  the cards of one machine: every card draws the same pattern from the
+  member's seed, and the sums that normalise it are added across the cards
+  once a step. One card and the split ranks add the same float32 products in
+  float64 and round once, so under `--numerics strict` the split member is the
+  unsplit one word for word: a 120 km `gfs_v17` globe with SPPT and SKEB
+  (20 Dec 2026 12Z, 1 h, frames every 10 minutes) gave 0 differing words in
+  surface pressure, theta, vapour, wind, w, both rains, 2 m temperature,
+  heat flux and boundary-layer height on two ranks of one card and on two
+  cards. A member split over several machines is refused with them on.
 - **MPAS namelist (`&nam_stochy`).** `do_sppt`, `do_skeb`,
   `config_sppt_N`, `config_sppt_lscale_N`, `config_sppt_tau_N` and
-  `config_iseed_spptN` set the scales (N = 1..5). `config_sppt_logit` sets
-  the smooth bound and `config_sppt_sfclimit` the surface taper.
+  `config_iseed_spptN` set the scales (N = 1..5). A length written there is
+  the distance `L` in `exp(-(r/L)**2)`, as NOAA's published ensemble output
+  shows; this page's `length_m` is `L/sqrt(2)`, so 450 km there is
+  318.2 km here. `config_sppt_logit` sets
+  the smooth bound and `config_sppt_sfclimit` the weights of the lowest
+  levels.
   `config_sppt_hgt_top1/2` set the stratospheric taper, `config_spptint` the
   update interval (0 = every step) and `config_stochini` whether a restart
   must carry the state. Any other active stochastic option is refused by
   name.
 - **RRFS v2 (hrrrv5) ensemble settings.** NOAA's published RRFS v2
   namelist (`verification/source-namelists/rrfs-v2-hrrrv5-namelist.atmosphere`)
-  sets one SPPT scale: amplitude 0.8, 450 km, 6 h, smooth bound, surface
-  limit, taper 15-27 km, update every step. SKEB is off.
+  sets one SPPT scale: amplitude 0.8, 450 km (318.2 km as `length_m`), 6 h,
+  smooth bound, surface limit, taper 15-27 km, update every step. SKEB is
+  off.
   `do_sppt = .true.` in that deck runs exactly those values.
   On every RRFS suite row (`mpasphys_rrfs` and its re-pins; `hrrrv5` runs on
   `mpasphys_rrfs_44c0849`) they are also the base that `--sppt`, `--skeb` and
@@ -130,11 +175,16 @@ admits `--stochastic`, `--sppt` and `--skeb`.
 The synthesis is one kernel per pattern update. Its measured time is in the
 evidence receipt beside the step time; with `config_spptint = 0` it runs
 every step. The memory ledger (`device_admission.stochastic_array_ledger`)
-holds coordinates, topology, recurrence tables, tapers, the moisture metric
+holds coordinates, topology, recurrence tables, tapers (a second one for SKEB
+where SPPT has its own lowest levels), the moisture metric
 and patterns. There is no basis term: at x1.40962 with degree 48, the stored
 basis that this replaces was 1.18 GB per member.
 
 ## Measured (2026-10-29)
+
+These runs came before the strength and the width of the RRFS settings were
+mended (0.8): with them the random factor was 1.6 times as large and its
+pattern 1.4 times as wide as NOAA's.
 
 Evidence folder: `HEX-STOCHASTIC-PHYSICS-2026-10-29` (receipts and maps).
 

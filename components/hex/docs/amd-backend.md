@@ -14,7 +14,7 @@ not a measured ROCm 7.2 installation. The engine's `docs/amd-backend.md` records
 build and a separately labelled installation recipe, without the extras.
 
 Physical evidence is limited to a single MI300X, gfx942, ROCm 7.2.4, measured in
-November 2026 on woof hex 0.4 with gpuwm 2.9; the AMD path has not been measured again on 0.7.6.
+November 2026 on woof hex 0.4 with gpuwm 2.9. No later release has been measured on an AMD card.
 Strict dry native-init hex matched all 90,662,766 float32 state words after
 two dt2 outer steps. A full-physics 18-step WOOF-suite forecast completed;
 steps 2–6 averaged 0.500902 s on MI300X versus 0.411100 s on RTX 5090,

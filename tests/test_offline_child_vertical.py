@@ -282,6 +282,66 @@ def test_a_deeper_child_lateral_boundary_lands_on_the_child_ladder(tmp_path):
     assert snapshot.fields["w"].shape[0] == 17
 
 
+def _vertical_acceleration(znw, *, mu, phi, theta, qv, p_top=P_TOP):
+    """What the vertical momentum equation starts with, at interior interfaces.
+
+    Pressure from the geopotential's layer thickness (hypsometric_opt 2, the
+    default) and the equation of state, its gradient against the weight of
+    the air and vapour between two layers.
+    """
+    hy = compute_hybrid_coeffs(np.asarray(znw, dtype=np.float64), 2, 0.2,
+                               float(c.P0), p_top)
+    full = hy["c3f"] * mu + hy["c4f"] + p_top
+    half = hy["c3h"] * mu + hy["c4h"] + p_top
+    alt = np.diff(phi) / (half * np.log(full[:-1] / full[1:]))
+    pressure = c.P0 * (c.RD * theta * (1.0 + c.RVOVRD * qv)
+                       / (c.P0 * alt)) ** (c.CP / c.CV)
+    weight = (half[:-1] - half[1:]) * (1.0 + 0.5 * (qv[:-1] + qv[1:]))
+    return c.G * ((pressure[:-1] - pressure[1:]) / weight - 1.0)
+
+
+@pytest.mark.parametrize("levels, stretch", [(32, 1.8), (45, 2.0)])
+def test_a_deeper_child_starts_with_its_parents_vertical_balance(
+        tmp_path, levels, stretch):
+    """Refining the ladder must not switch the hydrostatic balance off.
+
+    Rebinning the layer thickness gave every child layer inside one parent
+    layer the same pressure: no gradient between them, a start state falling
+    at 9.8 m/s2 there, and the same in every boundary frame.
+    """
+    path = tmp_path / "parent.nc"
+    parent_znw = _deep_history(path, datetime(1974, 4, 3, 12), nz=16)
+    with netCDF4.Dataset(path) as dataset:
+        column = {name: np.asarray(dataset[name][0, :, 5, 5], dtype=np.float64)
+                  for name in ("PHB", "PH", "T", "QVAPOR")}
+    parent = _vertical_acceleration(
+        parent_znw, mu=MUB, phi=column["PHB"] + column["PH"],
+        theta=column["T"] + 300.0, qv=column["QVAPOR"])
+    child_znw = _ladder(levels, stretch)
+    initial = interpolate_parent_initial_state(
+        path, _placement(), source_mp_physics=8, backend="cpu",
+        child_eta_levels=child_znw)
+    fields = {name: np.asarray(initial.fields[name], dtype=np.float64)
+              for name in ("PHB", "PH", "T")}
+    qv = np.asarray(initial.microphysics["qv"], dtype=np.float64)[:, 2, 2]
+    child = _vertical_acceleration(
+        child_znw, mu=MUB, phi=(fields["PHB"] + fields["PH"])[:, 2, 2],
+        theta=fields["T"][:, 2, 2] + 300.0, qv=qv)
+    # The parent column of this fixture is itself off balance (its thickness
+    # leaves the vapour out).  Its departure is carried, and in the first and
+    # last layer, which have no slope, over half the distance: twice at most.
+    assert np.abs(child).max() < 2.0 * np.abs(parent).max() + 0.05
+
+    # The boundary frame is the same column on the same balance.
+    frame = interpolate_parent_boundary_snapshot(
+        path, _placement(), source_mp_physics=8, backend="cpu",
+        child_eta_levels=child_znw)
+    hy = compute_hybrid_coeffs(child_znw, 2, 0.2, float(c.P0), P_TOP)
+    ring = (np.asarray(frame.fields["phi"], dtype=np.float64)
+            / (hy["c1f"] * MUB + hy["c2f"])[:, None, None])
+    np.testing.assert_allclose(ring, fields["PH"], rtol=0, atol=0.05)
+
+
 # --------------------------------------------------------------------------
 # The three parameters that must stay shared.
 # --------------------------------------------------------------------------
@@ -314,18 +374,13 @@ def test_the_child_ladder_count_must_match_the_child_config(tmp_path):
 # The radiation ceiling, per domain.
 # --------------------------------------------------------------------------
 
-def test_offline_child_refuses_a_ladder_its_radiation_cannot_run(tmp_path):
-    """nz=120 + legacy RRTMG + the parent's p_top=5000 Pa exceeds its 128-layer cap.
+def test_offline_child_builds_a_deep_ladder_under_legacy_rrtmg(tmp_path):
+    """nz=120 + legacy RRTMG + the parent's p_top=5000 Pa builds: 120+13 layers.
 
-    Since 3.0.8 the default RTE+RRTMGP route has no layer ceiling (its bound is the kernels' 32-bit indices), so
-    the refusal is held on the scheme whose ceiling still binds, legacy RRTMG longwave at RLW_MAXLAY = 128, and
-    the same ladder under RTE+RRTMGP builds.
-
-    Reachable only once a child may carry its own nz.  ``RunConfig`` has no
-    p_top of its own, so ``validate_run_config`` runs the p_top=None branch
-    of the vertical preflight and the cap-layer arithmetic is skipped; the
-    run would then die at the first radiative call, after the fetch and the
-    whole preparation had been paid for.
+    Up to 3.0.19 this was refused: legacy RRTMG longwave was compiled for
+    128 layers (RLW_MAXLAY).  Since f3095e151f its kernels are built for the
+    run's depth (128 to 1,280 layers), which holds every column the acoustic
+    solver admits, so the same ladder builds under it as under RTE+RRTMGP.
     """
     path = tmp_path / "parent.nc"
     _deep_history(path, datetime(1974, 4, 3, 12), nz=8, p_top=5000.0)
@@ -333,15 +388,12 @@ def test_offline_child_refuses_a_ladder_its_radiation_cannot_run(tmp_path):
     initial = interpolate_parent_initial_state(
         path, _placement(), physics_binding=_physics_binding(tmp_path),
         backend="cpu", child_eta_levels=child_znw)
-    with pytest.raises(OfflineChildContractError) as excinfo:
-        build_offline_child_domain_state(
-            initial,
-            _cfg(120, eta_levels=child_znw, ra_lw_physics=4, ra_sw_physics=4,
-                 ra_rrtmg_variant="rrtmg_legacy"),
-            array_module=np)
-    message = str(excinfo.value)
-    assert "legacy RRTMG longwave" in message and "<= 128" in message
-    assert "got 120+" in message
+    legacy = build_offline_child_domain_state(
+        initial,
+        _cfg(120, eta_levels=child_znw, ra_lw_physics=4, ra_sw_physics=4,
+             ra_rrtmg_variant="rrtmg_legacy"),
+        array_module=np)
+    assert legacy.qv.shape[0] == 120
     state = build_offline_child_domain_state(
         initial, _cfg(120, eta_levels=child_znw, ra_lw_physics=4, ra_sw_physics=4), array_module=np)
     assert state.qv.shape[0] == 120

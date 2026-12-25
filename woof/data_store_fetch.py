@@ -524,9 +524,14 @@ def fetch(plan, *, cache_root=None, progress=print, client_factory=None, files=N
 
 
 def is_listed_emission(row) -> bool:
-    """A published-listing emission source (RAVE): hourly files named by the
-    publisher's monthly index, fetched by :mod:`woof.chem_source_netcdf`,
-    not by a data-store request."""
+    """An emission source fetched from its publisher's own files, not by a
+    data-store request: hourly files named by a monthly index (RAVE,
+    :mod:`woof.chem_source_netcdf`), or an annual inventory's pinned
+    archives (EDGAR, :mod:`woof.chem_inventory_frames`)."""
+    from woof.chem_inventory_frames import is_inventory
+
+    if getattr(row, "variables", None) and is_inventory(row):
+        return True
     return (getattr(row, "acquisition", None) is None
             and isinstance(getattr(row, "grid", None), Mapping)
             and isinstance(row.grid.get("listing"), Mapping))
@@ -547,6 +552,12 @@ def fetch_listed_emission(row, *, start, end, cache=None, progress=print):
     from datetime import datetime, timedelta, timezone
     from woof import chem_source_netcdf
     from woof.chem_emission_frames import source_cache_dir
+    from woof.chem_inventory_frames import fetch as fetch_inventory, is_inventory
+
+    if is_inventory(row):
+        files = list(fetch_inventory(row, cache=cache).values())
+        progress(f"emission: {row.name} {len(files)} annual field(s)")
+        return files
 
     def utc(text):
         value = datetime.fromisoformat(str(text).replace("Z", "+00:00"))

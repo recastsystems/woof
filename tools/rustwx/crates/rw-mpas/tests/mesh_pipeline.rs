@@ -756,3 +756,37 @@ fn the_rebuild_route_names_its_source_by_digest_and_not_by_path() {
     let _ = std::fs::remove_file(&one);
     let _ = std::fs::remove_file(&two);
 }
+
+/// Spread of the cells of an even globe about its mean spacing: the rms of
+/// `h/mean - 1`, and `max/min`, from the cell areas.
+fn evenness(request: &GenerateRequest) -> (usize, f64, f64) {
+    let out = generate(request, |_| {}).unwrap_or_else(|e| panic!("generate refused: {e}"));
+    let h: Vec<f64> = out.mesh.area_cell.iter().map(|a| (2.0 * a / 3f64.sqrt()).sqrt()).collect();
+    let mean = h.iter().sum::<f64>() / h.len() as f64;
+    let rms = (h.iter().map(|v| (v / mean - 1.0).powi(2)).sum::<f64>() / h.len() as f64).sqrt();
+    let (lo, hi) = h.iter().fold((f64::INFINITY, 0.0f64), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    assert_eq!(out.receipt.mesh.coordination_defect, 12);
+    (h.len(), rms, hi / lo)
+}
+
+/// THE BREAKAGE THIS PREVENTS (measured 2026-12-21): the sweeps of an even
+/// globe stop on the mean residual, and what the subdivided icosahedron leaves
+/// at the width of its faces was still there when they did, more of it the
+/// finer the globe. A globe asked for at 120 km held cells of 93 to 126 km
+/// (4.2 % rms), one at 60 km 42.7 to 65.3 (6.3 %). The published even globes
+/// are 1.75 to 1.81 % from 480 km down to 30 km, and max/min 1.15 to 1.30.
+#[test]
+fn an_even_globe_is_as_even_as_the_published_ones_at_every_size() {
+    for (background_km, cells) in [(240.0, 10_212), (120.0, 40_932)] {
+        let request = GenerateRequest {
+            spec: MeshSpec::uniform(background_km),
+            geometry: rw_mpas::mesh::Geometry::V2,
+            ..Default::default()
+        };
+        let (n, rms, ratio) = evenness(&request);
+        eprintln!("{background_km} km: {n} cells, spacing rms {:.2} %, max/min {ratio:.3}", 100.0 * rms);
+        assert_eq!(n, cells, "the count is the snap's own");
+        assert!(rms < 0.02, "{background_km} km: rms {rms}");
+        assert!(ratio < 1.25, "{background_km} km: max/min {ratio}");
+    }
+}

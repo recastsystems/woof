@@ -43,7 +43,7 @@ BALANCED_HALO_VERSION = "2"
 #: The METIS 5.1.0 build this wheel carries in woof/hex/libexec (tools/build_gpmetis.py).
 BUNDLED_METIS = "hex_gpmetis"
 #: What a host without a bundled partitioner runs to get one, named in the refusal.
-METIS_INSTALL = ("pip install --force-reinstall --no-deps woof hex (the Linux wheel carries hex_gpmetis); "
+METIS_INSTALL = ("pip install --force-reinstall --no-deps recast-woof (the Linux wheel carries hex_gpmetis); "
                  "or install METIS's gpmetis: sudo apt-get install metis (Debian/Ubuntu), "
                  "sudo dnf install metis (RHEL/Rocky/Alma 8-9 with EPEL), conda install -c conda-forge metis")
 

@@ -1267,7 +1267,6 @@ tests/test_acoustic_npref.py
 
 # The P3 mixed-edge named refusal (2.6.0) lives beside the WDM6 and
 # Thompson-aerosol ones in this module, and no leg ran it at all.
-tests/test_microphysics_transition.py
 
 # ARWEN-MCP: the MCP-over-stdio demo proof.  Speaks the real protocol to
 # the real server process, which shells out to the real CLI doors --
@@ -1816,7 +1815,6 @@ tests/test_namelist_lcz_import.py
 # slope/shadow port's CPU rows (fixture, libm seam, health and restart class).
 tests/test_namelist_gaps.py
 tests/test_smooth_cg_topo.py
-tests/test_topo_radiation.py
 # A158 (lane 281-zadvect-implicit): WRF's implicit-explicit vertical
 # advection, zadvect_implicit.  Its CPU rows: the namelist import, the named
 # refusals and the memory pricing; the WRF 4.7.1 kernel check and the
@@ -2197,6 +2195,7 @@ tests/test_preparation_fingerprints.py
 tests/test_ruc_mosaic.py
 tests/test_ruc_mosaic_options.py
 tests/test_ruc_mosaic_doors.py
+tests/test_ruc_moisture_adjustment.py
 
 # Lake controls prevent changed defaults, omitted bathymetry, restart setting
 # drift and non-horizontal lake state that the resident-rank copier cannot carry.
@@ -3003,6 +3002,7 @@ tests/test_urban_slucm_regime_wrf461.py
 tests/test_urban_water_balance.py
 tests/test_urban_wrf480_table_bounds.py
 tests/test_urban_wrf480_tables.py
+tests/test_uv_lines_on_the_pages.py
 tests/test_wrfinput_mp_names.py
 tests/test_wsm3_admission.py
 tests/test_wsm3_wrf461_column_exact.py
@@ -3168,6 +3168,9 @@ tests/test_cf_archive_polite.py
 tests/test_hrrr_suite_declared_card_memory.py
 # 3.0.8: the wofs ensemble's arms follow the base suite (a Morrison base keeps the old recipe byte for byte).
 tests/test_wofs_arms_follow_base.py
+# 3.0.20: a plain ensemble is built like the storm-scale set, and its severe-storm and pressure fields.
+tests/test_ensemble_plain_roster.py
+tests/test_ensemble_severe.py
 # 3.0.8: the observed lake start, lake by lake from an ordered list of sources (opt-in).
 tests/test_lake_state_auto.py
 # 3.0.8: DWD objects on kept-alive connections, ten at a time, 24 on a slow hour, 429/503 waited out.
@@ -3190,6 +3193,9 @@ tests/test_refl_morrison_melting_switch.py
 # 3.0.8: a fresh install of every GPU extra starts from shipped kernel images; the PyTorch extras pin their own NVRTC
 # (13.2.86, 12.8.93), which no pack held, so their first runs compiled every kernel.
 tests/test_kernel_pack_fresh_resolve.py
+# 3.0.19: 522 shipped kernel rows matched no source of the tree in 3.0.17 and 3.0.18, so their schemes compiled at every
+# first run unseen; every shipped row now has a call in the tree that composes its source.
+tests/test_kernel_pack_sources.py
 # 3.0.8: the whole first-run kernel pack of each fresh-resolve compiler is a pinned release asset fetched on first use
 # beside the bridges bundle (WOOF_BRIDGE_ASSET_URL_BASE, or a local folder); missing, the shipped images serve.
 tests/test_kernel_images.py
@@ -3339,7 +3345,6 @@ tests/test_relocation_static_identity.py
 tests/test_relocation_track_runner.py
 tests/test_remote_entry_doors.py
 tests/test_route_round_trip_fields.py
-tests/test_rrtmg_mcica_overlap_boundary.py
 tests/test_run_disk_budget.py
 tests/test_runplan_estimate_readings.py
 tests/test_runplan_mapped_corridor.py
@@ -4431,7 +4436,6 @@ tests/test_nest_spawn_pressure.py
 tests/test_nest_streamed_transition_edge.py
 tests/test_netcdf_bridge_prefetch.py
 tests/test_nextgen_default_policy.py
-tests/test_nextgen_demo_cli.py
 tests/test_nextgen_numerics_policy.py
 tests/test_nextgen_reservoir_numerics.py
 tests/test_nextgen_restore_pool.py
@@ -4498,7 +4502,6 @@ tests/test_obs_dealias_region.py
 tests/test_obs_forwarded_options.py
 tests/test_obs_fss.py
 tests/test_obs_grid_writer.py
-tests/test_obs_nowcast_score.py
 tests/test_obs_parallel_native.py
 tests/test_obs_promotion.py
 tests/test_obs_radar_geometry.py
@@ -4758,6 +4761,7 @@ tests/test_seal_wrf_direct_proof.py
 tests/test_settings_identity.py
 tests/test_setup_digest_bytes.py
 tests/test_setup_targets.py
+tests/test_setup_targets_killed_worker.py
 tests/test_sfgfs_asset.py
 tests/test_sfgfs_wrf461_parity.py
 tests/test_sfire_product_eligibility.py
@@ -4928,6 +4932,7 @@ tests/test_tuning_update.py
 tests/test_twentycrv3_direct.py
 tests/test_udm_doors.py
 tests/test_uh_layers.py
+tests/test_uh_either_hemisphere.py
 tests/test_unproven_refusals_run.py
 tests/test_update_cli.py
 tests/test_upgrade_notes.py
@@ -5070,6 +5075,7 @@ tests/test_noahmp_gfs_option_sets.py
 # RCON (mp_physics = 29) start and ring numbers: real.exe's own rows, the refusal of an older preparation, the
 # closure price, and the first frame's reflectivity (3.0.17).
 tests/test_rcon_start_numbers.py
+tests/test_rcon_tables.py
 # 3.0.17: relax_theta_inflow_only (experimental, opt-in): off by default and absent from every identity,
 # refused under strict numerics, and read only by the composed one-pass kernel (lbc_state.cu stays WRF).
 tests/test_relax_theta_inflow_only.py
@@ -5118,6 +5124,245 @@ tests/test_udm_refl_numberless_rain.py
 # 3.0.18: WDM6 and WDM7 rain with mass and no drop number (prevents the cell's snow and graupel echo being written
 # as -35 dBZ in the first frame of a start from HRRR).
 tests/test_wdm_refl_numberless_rain.py
+# WOOF_AD_STAB_PRESET=6h and the Noah-MP and drag holds: each part, its override and its refusal without WOOF_AD_STABILIZE=1,
+# with every pair an exact transpose and unset as before (prevents a preset or hold that moves the default derivative).
+tests/test_ad_gfs_v17_stabilize_preset_cpu.py
+# 3.0.19: HRRR version 1 cycles (before 2016-08-23 14Z) ask for no cloud, ice or rain numbers (prevents the
+# 2016-01-01 00Z fetch refusing with 150 selectors matching no index record).
+tests/test_hrrr_v1_cycles.py
+# The engine referee leg's table stays in step with the oracle tests it feeds (tools/engine_referee, CPU).
+tests/test_engine_referee.py
+# 3.0.19: the case-file route's named restart components (prevents a refused resume that cannot say which setting or input
+# file moved).
+tests/test_case_route_fingerprint_components.py
+# 3.0.19: the gfs_v17 start's soil water (prevents Noah-MP's first step freezing the analysis's excess liquid and warming
+# frozen soil by kelvins in hour 1).
+tests/test_gfs_v17_soil_liquid.py
+# 3.0.19: roster rows from a run's forecast hour (prevents a member that starts hours before the others when its row asks
+# for the older run's forecast).
+tests/test_roster_lead_hours.py
+# 3.0.19: the strict leg's file list (prevents the tests that grade the strict WRF arithmetic skipping at every gate).
+tests/test_strict_files_manifest.py
+# 3.0.19: snow at the start (prevents a source table that leaves the snow or sea ice its files publish unread, and a
+# start that begins on bare ground without saying so).
+tests/test_source_snow_depth.py
+# 3.0.19: the HRRR suite snow scheme from every start (prevents thin melting snow holding the whole cell near 0 C in a
+# start that is not from HRRR).
+# 3.0.20: recast-woof-rda carries the programs (prevents a woof wheel whose programs are missing, of another version, or
+# left behind by 3.0.19), the forwarders at the old path, and the names published companions import from woof.
+tests/test_native_package.py
+tests/test_native_forwarders.py
+tests/test_published_companion_imports.py
+# 3.0.20, first use and starts: the health check's first lines and exit code, the files of older cards, the ensemble
+# commands the documents print, a stopped ensemble taken up again, the Grell-Freitas suite's price, and the solar terms
+# of a run's first history file.
+tests/test_doctor_first_hour.py
+tests/test_older_card_packs.py
+tests/test_documented_ensemble_commands.py
+tests/test_resume_ensemble.py
+tests/test_grell_freitas_suite.py
+tests/test_history_first_file_solar_split.py
+tests/test_gui_card_sizes.py
+tests/test_lane_products_agree_with_renderer.py
+tests/test_killed_stage_words.py
+tests/test_forecast_clock_words.py
+tests/test_quiet_healthy_run.py
+tests/test_moist_monotonic_transport.py
+tests/test_weno_scalar_transport.py
+tests/test_gui_continue_run.py
+tests/test_shipped_soil_temperature.py
+tests/test_branch_from_go_run.py
+tests/test_era5_continues.py
+tests/test_go_handoff.py
+tests/test_late_source_continuation.py
+tests/test_output_between_steps.py
+tests/test_storm_surface_flux.py
+tests/test_wizard_clock_and_cumulus.py
+tests/test_written_settings.py
+tests/test_fire_danger_command.py
+tests/test_column_cloud_start.py
+tests/test_source_cloud_fields.py
+tests/test_noah_precip_heat.py
+tests/test_ruc_drainage.py
+tests/test_ruc_leaf_transpiration.py
+tests/test_noah_ice_snow.py
+tests/test_noah_rain_on_snow.py
+tests/test_kernel_pack_other_nvrtc.py
+tests/test_first_light_page.py
+tests/test_namelist_values_page.py
+tests/test_settings_page.py
+tests/test_two_way_option.py
+tests/test_surface_nudging_adaptive_clock.py
+tests/test_legacy_longwave_depth.py
+tests/test_command_line_names.py
+tests/test_noahmp_and_rrfs_suites.py
+tests/test_readme_card_table.py
+# 3.0.20: the binary32 form of every kernel is compiled (prevents a default run that takes a kernel in binary64, or stops at
+# a module that does not load, because the rewritten text of one unit is wrong).
+tests/test_binary32_every_kernel.py
+tests/test_moment_refl.py
+tests/test_history_static_words.py
+tests/test_hrrr_suite_physics_settings.py
+tests/test_static_source_soil_cells.py
+tests/test_map_units.py
+tests/test_wrf_example_namelists.py
+tests/test_wrf_moving_nests.py
+tests/test_wrf_output_streams.py
+tests/test_hydro_demo.py
+tests/test_px_soil_start.py
+tests/test_compressed_checkpoints.py
+tests/test_first_run_tables.py
+tests/test_open_water_start.py
+tests/test_preparation_scratch.py
+tests/test_radiation_on_output_times.py
+tests/test_ruc_ground_cover.py
+tests/test_ruc_ground_vapour_and_heat.py
+tests/test_standard_maps.py
+tests/test_suite_switches_filled.py
+tests/test_start_labels.py
+tests/test_surge_door.py
+tests/test_wrfinput_store_direct.py
+tests/test_gpu_libraries.py
+tests/test_card_release.py
+tests/test_products_missing.py
+tests/test_restart_continuation.py
+tests/test_geog_area.py
+tests/test_offline_recipe.py
+tests/test_static_fields_entry_points.py
+tests/test_lateral_outflow.py
+tests/test_ad_regional_documented_defaults.py
+tests/test_ad_regional_price.py
+tests/test_ad_regional_real_case_first_use.py
+tests/test_ad_regional_window_trust.py
+tests/test_earth2_greenwich_area.py
+tests/test_geog_wrf_soil_folders.py
+tests/test_ground_under_snow.py
+tests/test_moving_nest_new_ground.py
+tests/test_own_folders.py
+tests/test_px_tavgsfc.py
+tests/test_soil_texture_once.py
+tests/test_twentycrv3_member_snow.py
+tests/test_canada_soil_ice.py
+tests/test_source_cloud_rows.py
+tests/test_eeps_wizard_price.py
+tests/test_rrtmg_speed_printed.py
+tests/test_seaice_import_and_notice.py
+tests/test_progress_frame_pause.py
+tests/test_sensitivity_suite_goes_to_hex.py
+tests/test_storm_scale_profile.py
+tests/test_sounding_light_frames.py
+tests/test_binary32_struct_routines.py
+tests/test_ad_regional_measures.py
+tests/test_data_page_agrees_with_routes.py
+tests/test_earlier_cycle.py
+tests/test_ensemble_member_count.py
+tests/test_fetch_tables_config.py
+tests/test_history_clock_stamp.py
+tests/test_install_pages_agree.py
+tests/test_manual_options_agree.py
+tests/test_nest_pages_agree.py
+tests/test_no_soundings_switch.py
+tests/test_nwpsuite_many_boxes.py
+tests/test_observation_verify_doors.py
+tests/test_physics_default_suite_doc.py
+tests/test_physics_doc_registry_claims.py
+tests/test_public_tree_has_no_drafts.py
+tests/test_readme_names_this_release.py
+tests/test_tc_ocean_history_default.py
+tests/test_torch_extra_resolves.py
+tests/test_convection_by_grid.py
+tests/test_go_one_forecast.py
+tests/test_hourly_edges.py
+tests/test_latest_without_a_source.py
+tests/test_ladder_physics_by_spacing.py
+tests/test_rrfs_retro_record_subset.py
+tests/test_two_card_tests_not_run.py
+tests/test_cumulus_zero_backing.py
+tests/test_hrrr_preparation_priced.py
+tests/test_plain_source_names.py
+tests/test_sounding_station_codes.py
+tests/test_cli_manual_names_this_release.py
+tests/test_cli_options_go_help.py
+tests/test_install_page_is_arwen.py
+tests/test_land_surface_warnings_match_code.py
+tests/test_manual_version_claims.py
+tests/test_physics_doc_gf_version.py
+tests/test_readme_news_names_this_release.py
+tests/test_ruc_column_solver_label.py
+tests/test_scale_aware_cumulus_advice.py
+tests/test_smoke_cost_is_scoped.py
+tests/test_ad_regional_reference_record.py
+tests/test_ice_verify_run_folder.py
+tests/test_quicklook_window.py
+tests/test_start_air.py
+tests/test_maps_not_drawn_exit.py
+tests/test_joined_planes_cpu_import.py
+tests/test_strict_exact_gates.py
+tests/test_strict_numerics_wrf_defaults.py
+tests/test_strict_vapour_ring.py
+tests/test_review_tables_parsed_once.py
+# Tests of the 3.0.20 repairs (faults found by the physics and dynamics checks of 21 and 22 Dec 2026).
+tests/test_altimeter_station_pressure.py
+tests/test_cammgmp_storm_top.py
+tests/test_condensate_weight_in_source_pressure.py
+tests/test_g3_closed_column.py
+tests/test_gd_closed_column.py
+tests/test_gf_closed_column.py
+tests/test_gfs_v17_handover_mass.py
+tests/test_history_window_clock.py
+tests/test_hrrr_cells_on_wrf_sphere.py
+tests/test_hrrr_start_snow_analysis.py
+tests/test_interval_clock_arithmetic.py
+tests/test_late_nest_intervals.py
+tests/test_namelist_short_columns.py
+tests/test_nest_edge_wind_position.py
+tests/test_nssl2_gs_forms_agree.py
+tests/test_plain_runs_divide_exactly.py
+tests/test_precipitation_buckets.py
+tests/test_radiation_total_ice.py
+tests/test_relative_humidity_curve.py
+tests/test_slab_history_split.py
+tests/test_soil_donor_own_soil.py
+tests/test_southern_wind_rotation.py
+tests/test_split_whole_domain_physics.py
+tests/test_tempo_fast_liquid_saturation.py
+tests/test_tempo_fast_taken_whole.py
+tests/test_tempo_gfs_fast_rain_floor.py
+tests/test_thompson_mp8_cold_cloud.py
+tests/test_uwshcu_cloud_base_root.py
+tests/test_wdm5_rain_has_drops.py
+# Tests of the 3.0.20 repairs (faults found by the physics and dynamics checks of 21 and 22 Dec 2026).
+tests/test_start_lost_numbers.py
+tests/test_start_precipitation_at_ground.py
+tests/test_start_two_metre_temperature.py
+tests/test_tempo_fall_mass.py
+tests/test_tempo_limit_order.py
+tests/test_thompson_fall_mass.py
+tests/test_thompson_snow_moment_table.py
+tests/test_wsm_trace_ice.py
+# Tests of the 3.0.20 repairs (faults found by the physics and dynamics checks of 21 and 22 Dec 2026).
+tests/test_ice_size.py
+tests/test_ice_size_gfs_v17.py
+tests/test_ruc_heat_books.py
+# Tests of the 3.0.20 repairs (faults found by the physics and dynamics checks of 21 and 22 Dec 2026).
+tests/test_sas_closed_budget.py
+# Tests of the 3.0.20 repairs (faults found by the physics and dynamics checks of 21 and 22 Dec 2026).
+tests/test_cold_saturation.py
+tests/test_every_fast_form_is_proven.py
+tests/test_mynn_resolved_cloud.py
+tests/test_ice_snow_start.py
+# Tests of the 3.0.20 repairs (faults found by the physics and dynamics checks of 21 and 22 Dec 2026).
+tests/test_ad_tempo_clear_air.py
+tests/test_frozen_soil.py
+# Tests of the 3.0.20 repairs (faults found by the physics and dynamics checks of 21 and 22 Dec 2026).
+tests/test_mynn_zolrib_root.py
+# Tests of the 3.0.20 repairs (faults found by the physics and dynamics checks of 21 and 22 Dec 2026).
+tests/test_analyzed_aerosol_door.py
+tests/test_leaf_water_start.py
+tests/test_loop_exits.py
+tests/test_kernel_lane_exits.py
+# Stored test values written by hand come from the arithmetic their tests run in (23 Dec 2026).
+tests/test_receipt_tools_run_as_their_tests.py
 tests/test_hex_mpas_route_imports.py
 tests/test_wheel_packed_data.py
 # 1.2.10: SSiB prepares on a route that declares a soil mesh (prevents KeyError wrf_reference stopping every SSiB
@@ -5134,6 +5379,30 @@ tests/test_woof_settings_in_data_tables.py
 # 1.2.10: the renderer behind `woof hex render` (prevents the hex helper archive carrying a renderer without WOOF's map
 # fixes, which every other renderer test passed).
 tests/test_hex_renderer_map_work.py
-# 1.2.10: `woof go` on a machine with no geography (prevents a first forecast stopping until a second command is run by
-# hand, and a check or a dry run that downloads).
-tests/test_go_fetches_its_geography.py
+# 3.1.0: the processor halves of this release's repairs (24 Dec 2026).
+tests/test_boundary_seam_inside_a_step.py
+tests/test_cam_longwave_fast.py
+tests/test_ensemble_file_description.py
+tests/test_ensemble_maxima_since.py
+tests/test_ensemble_point_echo.py
+tests/test_ensemble_reducer_repairs.py
+tests/test_ground_excess.py
+tests/test_ice_share.py
+tests/test_config_source.py
+tests/test_kf_table_edge.py
+tests/test_milbrandt_melting_balance.py
+tests/test_mynn480_plume_and_sea.py
+tests/test_mynn_plume_buoyancy.py
+tests/test_mynnsfc_part_ice_open_water.py
+tests/test_offline_child_ice_thickness.py
+tests/test_ruc_surface_moisture.py
+tests/test_sstskin_rain.py
+tests/test_tempo_graupel_volume.py
+tests/test_tempo_melting_balance.py
+tests/test_thompson28_counts_its_drops.py
+tests/test_thompson_melting_and_fog.py
+tests/test_unstable_step_ends.py
+tests/test_weno_everywhere_doors.py
+tests/test_weno_scalar_wrf471_parity.py
+tests/test_lake_snow_start.py
+tests/test_kernel_companion_terms.py

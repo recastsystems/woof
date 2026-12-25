@@ -212,6 +212,22 @@ def test_a_block_is_judged_only_where_its_differences_are_resolved():
     assert rd.judge_block(0.0, [0.0, 0.0, 0.0]) == "not resolved"
 
 
+def test_two_differences_below_the_measures_own_rounding_are_not_judged():
+    """THE BREAKAGE IT PREVENTS (22 Dec 2026): the same command failed and passed by whether two differences of 9e-8 of a
+    measure of 283.1 happened to agree."""
+    from woof.hex.ad.compiled import regional_moist_door as rd
+    rounding = rd.j_rounding(283.1128624, 8957 * 20)
+    assert 3.5e-8 < rounding < 4.5e-8
+    ad, first, second = 6.831934e-08, [-3.446124e-07, 4.390125e-08, 4.486978e-08], [-2.280231e-06, 4.350858e-08, 3.905206e-08]
+    assert rd.judge_block(ad, first) == "outside"                               # what it read before
+    assert {rd.judge_block(ad, fds, rounding=rounding) for fds in (first, second)} == {"not resolved"}
+    # a gradient far too large on a block that hardly moves the measure: what it claims is far above the rounding
+    for claim, fd in ((1e-4, 1e-9), (1e-6, 1e-8), (0.2, 0.0)):
+        assert rd.judge_block(claim, [fd] * 3, rounding=rounding) == "outside"
+    # a wrong derivative of a block that moves the measure still fails: rho_u, 1.7e-4 of it, 15 % off
+    assert rd.judge_block(8.179202e-05, [6.86e-05, 6.995e-05, 6.984e-05], rounding=rounding) == "outside"
+
+
 def test_the_card_price_is_the_measured_peak_plus_the_margin():
     from woof.hex.ad.compiled import regional_moist_door as rd
     assert rd.card_need(30120, 59) == int(24_564 * 2**20 * 1.10)

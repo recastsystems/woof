@@ -97,8 +97,20 @@ def test_actual_874_by_574_geometry_keeps_science_and_moves_only_ingest_off_gpu(
         wide_host_bytes - 16 * preparation_workers.WORKER_SCRATCH_BYTES)
     # The original eight-worker calibration remains smaller here than the
     # old whole-device workspace. Extra host workers have their own price.
-    assert cpu.ingest.host_preprocess_bytes < (
-        cpu.ingest.alloc_estimate_bytes + cpu.ingest.boundary_frame_bytes)
+    # Both were set when a GFS start's edges carried water vapour alone.
+    # Since 748ded8f62 they carry the five masses GFS publishes (qc, qr, qi,
+    # qs, qg), priced on the host on top of the calibration (float64 series,
+    # frames and tables) and not yet measured, so the comparison is held on
+    # the vapour-only edges it was calibrated on.
+    from woof import boundary_fields
+    carried = boundary_fields.source_boundary_species
+    monkeypatch.setattr(
+        boundary_fields, "source_boundary_species",
+        lambda source: () if str(source).strip().lower() == "gfs" else carried(source))
+    vapour = pf.estimate_phases(exp, source="gfs", profile=profile(), machine=machine).ingest
+    assert vapour.host_preprocess_bytes < (
+        vapour.alloc_estimate_bytes + vapour.boundary_frame_bytes)
+    monkeypatch.setattr(boundary_fields, "source_boundary_species", carried)
     assert cuda.ingest.host_preprocess_bytes == cuda.ingest.host_preprocess_floor_bytes == 0
     # Native GFS decoder retention has no measured row; unknown RAM cannot
     # become zero merely because its interpolation runs on the CPU.

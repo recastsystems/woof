@@ -160,7 +160,7 @@ def test_preflight_prices_actual_coefficients_and_evaluation_scratch():
     bounds = _boundaries()
     estimate = estimate_experiment(exp, forcing_interval_seconds=100,
         forcing_intervals=2, lateral_boundaries=bounds)
-    shapes = lbc.boundary_storage_shapes(bounds)
+    shapes = lbc.boundary_storage_shapes(bounds, streaming=True)
     items = {item.name:item for item in estimate.domains[0].items}
     for name, shape in shapes.items():
         assert items[name].shape == shape

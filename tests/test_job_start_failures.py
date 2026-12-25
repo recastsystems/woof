@@ -131,6 +131,7 @@ def _drive(monkeypatch, engine, *, stop_request_at=None, rundir=None):
     monkeypatch.setattr(agent.time, "sleep", sleep)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the supervisor runs on Linux machines; Windows has no SIGKILL")
 def test_an_engine_that_answers_no_signal_is_killed_after_two_graces(tmp_path, monkeypatch):
     import signal
 

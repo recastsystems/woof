@@ -78,3 +78,87 @@ def test_supervisor_locks_all_member_cards_before_one_worker_and_releases_them(t
     assert events == [("lock", "GPU-0abc"), ("lock", "GPU-1abc"),
         ("preflight", "GPU-0abc"), ("preflight", "GPU-1abc"),
         ("worker", "GPU-0abc,GPU-1abc"), ("release", "GPU-1abc"), ("release", "GPU-0abc")]
+
+
+def test_split_members_lease_the_split_cards_for_one_worker(tmp_path, monkeypatch):
+    """``woof run`` takes an ensemble whose members run split over ``[devices]``."""
+    from woof import supervisor
+    from test_supervisor import _install_scripted_supervisor
+    config, _, processes = _install_scripted_supervisor(monkeypatch, tmp_path,
+        [[{"status": "complete", "step": 1, "exit": 0}]])
+    config.write_text("[experiment]\nname='fake'\n[ensemble]\nmembers=4\n[devices]\ncount=2\nids=[2,0]\n")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    monkeypatch.setattr(supervisor, "query_gpus", lambda: cards()[:3])
+    locked, seen = [], []
+    class Lock:
+        def __init__(self, uuid, **kwargs):
+            self.uuid = uuid
+        def __enter__(self):
+            locked.append(self.uuid)
+        def __exit__(self, *error):
+            pass
+    monkeypatch.setattr(supervisor, "GPUFileLock", Lock)
+    monkeypatch.setattr(supervisor, "preflight_exclusive_gpu",
+                        lambda uuid, **kwargs: seen.append((uuid, kwargs.get("ranked_worker"))))
+    popen = supervisor.subprocess.Popen
+    def launch(*args, **kwargs):
+        seen.append(("worker", kwargs["env"]["CUDA_VISIBLE_DEVICES"]))
+        return popen(*args, **kwargs)
+    monkeypatch.setattr(supervisor.subprocess, "Popen", launch)
+    result = supervisor.supervise_experiment(config, tmp_path / "out", poll_seconds=.05)
+    assert result.heartbeat.status == "complete" and len(processes) == 1
+    assert locked == ["GPU-0abc", "GPU-2abc"]
+    assert seen == [("GPU-2abc", True), ("GPU-0abc", True),
+                    ("worker", "GPU-0abc,GPU-1abc,GPU-2abc")]
+
+
+def test_the_run_door_hands_a_split_experiment_to_its_ensemble_session(monkeypatch, tmp_path):
+    """Each member opens its own ranks, so the session gets the ``[devices]`` table whole."""
+    from types import SimpleNamespace
+    from woof import runtime
+    from woof.core.devices import DeviceOptions
+    from woof.ensemble import runtime_context
+    handed = []
+    session = SimpleNamespace(run_experiment=lambda runner, exp, data, **options:
+                              handed.append((runner, exp.devices.count, options["output_directory"])) or "ran")
+    monkeypatch.setattr(runtime_context, "current_session", lambda: session)
+    monkeypatch.setattr("woof.core.storm_scale_fast.validate_experiment_door", lambda exp: None)
+    monkeypatch.setattr("woof.core.arwen_plus.activate", lambda: None)
+    monkeypatch.setattr("woof.core.arwen_plus.validate_experiment", lambda exp: None)
+    monkeypatch.setattr("woof.experiment._bind_physics_params", lambda exp, route: exp)
+    exp = SimpleNamespace(devices=DeviceOptions(count=2))
+    assert runtime.run_experiment(exp, None, tmp_path) == "ran"
+    assert handed == [(runtime.run_experiment, 2, tmp_path)]
+
+
+def test_the_input_doors_share_a_card_when_slots_are_asked(monkeypatch, tmp_path):
+    """THE BREAKAGE THIS PREVENTS: WOOF_GPU_SLOTS=4 at `woof run --wrfinput` still took the exclusive lock, and the
+    second run was told to set the very thing that was set."""
+    from woof import supervisor
+    from woof.ensemble.supervised_devices import input_device_lease
+
+    seen = {}
+
+    class Slot:
+        def __init__(self, uuid, **kwargs):
+            seen.update(kwargs, uuid=uuid)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *error):
+            return None
+
+        def admission_reservation(self, reservation):
+            return reservation + 5
+
+    monkeypatch.setenv(supervisor.GPU_SLOTS_ENV, "4")
+    monkeypatch.setattr(supervisor, "GPUSlotLock", Slot)
+    monkeypatch.setattr(supervisor, "GPUFileLock", lambda *a, **k: pytest.fail("the exclusive lock was taken"))
+    monkeypatch.setattr(supervisor, "select_gpu", lambda uuid: cards()[0])
+    monkeypatch.setattr(supervisor, "preflight_exclusive_gpu",
+                        lambda uuid, *, reservation_bytes, **k: seen.update(priced=reservation_bytes))
+    with input_device_lease(None, gpu_uuid=None, reservation_bytes=100, allow_shared_gpu=False, run_id="r") as mask:
+        assert mask == "GPU-0abc"
+    assert seen["slots"] == 4 and seen["reservation_bytes"] == 100 and seen["priced"] == 105

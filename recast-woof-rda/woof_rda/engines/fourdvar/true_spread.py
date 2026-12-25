@@ -97,6 +97,8 @@ def vertical_step(nz: int, beta: float) -> np.ndarray:
 
 def hexagonal_diagonal(kh: int, alpha: float) -> float:
     """The diagonal of kh passes of mpas_sym_diffuse_h_f32 on an endless mesh of hexagons."""
+    if kh > 200:          # the bell curve the passes tend to, within 0.06 %: counted out, 1,440 passes (1 km cells) take minutes
+        return float(np.sqrt(3.0) / 2.0 / (np.pi * alpha * kh))
     n = 2 * kh + 3
     x = np.zeros((n, n))
     x[kh + 1, kh + 1] = 1.0
@@ -184,8 +186,10 @@ def bilinear_variance(G: np.ndarray, i0: np.ndarray, w1: np.ndarray) -> np.ndarr
 class LargeParts:
     """Several coarse-grid parts as one: field j (0 u, 1 v, 2 theta, 3 vapour) = sum of sigma_part,j(z) * N * S_part v_part."""
 
-    def __init__(self, make: Any, parts: Sequence[Mapping[str, Any]], z_m: np.ndarray) -> None:
-        """make(dx_km, corr_km) gives a SynopticCoarseB on this mesh; z_m is one column of heights above ground."""
+    def __init__(self, make: Any, parts: Sequence[Mapping[str, Any]], z_m: np.ndarray, z_cells: Optional[np.ndarray] = None) -> None:
+        """make(dx_km, corr_km) gives a SynopticCoarseB on this mesh; z_m is one column of heights above ground (column_heights),
+        for the depth; z_cells (cells, levels) are each cell's own, for the spread. The model's levels lie closer over high
+        ground: read at one column's heights a spread given by height was up to 10 % off at 2,000 m and 32 % at 3,265 m."""
         import cupy as cp
 
         self.items = []
@@ -202,14 +206,18 @@ class LargeParts:
                       * bilinear_variance(cp.asnumpy(B.Gx), cp.asnumpy(B.ix0_d), cp.asnumpy(B.wx1_d)))
             up = [(cp.asnumpy(b.Gz).astype(np.float64) ** 2).sum(axis=1) for b in by_field]
             n_h = cp.asarray((1.0 / np.sqrt(across)).astype(np.float32))[:, None]
-            sig = [cp.asarray((by_height(part[k], z_m) / np.sqrt(up[j])).astype(np.float32))[None, :] for j, k in enumerate(FIELDS)]
+            heights = lambda value: z_m[None, :] if z_cells is None or not isinstance(value, list) else z_cells
+            # these wait in main memory and come to the card for their field: twelve of them are 0.32 GiB on 120,000 cells
+            sig = [(by_height(part[k], heights(part[k])) / np.sqrt(up[j])).astype(np.float32) for j, k in enumerate(FIELDS)]
             self.items.append((by_field, n_h, sig))
         self.coarse_size = int(sum(B[0].coarse_size for B, _, _ in self.items))
 
     def fwd(self, v: Any, j: int) -> Any:
+        import cupy as cp
+
         out, a = None, 0
         for B, n_h, sig in self.items:
-            x = B[j].fwd(v[a:a + B[j].coarse_size]) * n_h * sig[j]
+            x = B[j].fwd(v[a:a + B[j].coarse_size]) * n_h * cp.asarray(sig[j])
             out = x if out is None else out + x
             a += B[j].coarse_size
         return out
@@ -217,18 +225,25 @@ class LargeParts:
     def adj(self, x: Any, j: int) -> Any:
         import cupy as cp
 
-        return cp.concatenate([B[j].adj(cp.ascontiguousarray(x * n_h * sig[j])).ravel() for B, n_h, sig in self.items])
+        return cp.concatenate([B[j].adj(cp.ascontiguousarray(x * n_h * cp.asarray(sig[j]))).ravel() for B, n_h, sig in self.items])
 
 
 def column_heights(z_agl: Any) -> np.ndarray:
-    """One column of heights above ground for the whole mesh: its first cell's own layers count from its own ground."""
-    return np.asarray(z_agl[0], dtype=np.float64)
+    """One column of heights above ground for the whole mesh: that of the cell in the middle, half of the cells having thicker layers."""
+    z = np.asarray(z_agl, dtype=np.float64)
+    return z[middle_cell(z[:, z.shape[1] // 2])]
+
+
+def middle_cell(height: np.ndarray) -> int:
+    return int(np.argsort(height, kind="stable")[(height.size - 1) // 2])
 
 
 def column_of_all_ranks(comm: Any, z_agl: Any, own: np.ndarray) -> np.ndarray:
-    """column_heights when the cells are split: the rank that owns global cell 0 gives its column to all."""
-    z = np.asarray(z_agl, dtype=np.float64)
-    here = np.flatnonzero(np.asarray(own) == 0)
+    """column_heights when the cells are split: the rank that owns the middle cell gives its column to all."""
+    z, own = np.asarray(z_agl, dtype=np.float64), np.asarray(own, dtype=np.int64)
+    level = np.zeros(int(comm.allreduce_sum_f64(np.array([float(own.size)]))[0]))
+    level[own] = z[: own.size, z.shape[1] // 2]
+    here = np.flatnonzero(own == middle_cell(np.asarray(comm.allreduce_sum_f64(level))))
     return np.asarray(comm.allreduce_sum_f64(z[here[0]] if here.size else np.zeros(z.shape[1])), dtype=np.float64)
 
 

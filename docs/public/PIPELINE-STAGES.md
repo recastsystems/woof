@@ -198,16 +198,13 @@ an explicit field/level/cadence contract instead of a built-in one:
 files. `woof prep --show-source mapped` prints what that route
 declares and, accurately, what it does not certify.
 
-> **Known limit, stated plainly.** Preparing an arbitrary source with
-> your own mapping works. **Running the result does not yet.** The
-> forecast stage certifies only the *packaged* mapping -- the one the
-> `20crv3` route uses -- by pinning its mapping, composition and
-> provenance authorities to digests shipped with this distribution. A
-> mapping you authored fails that pin, and there is no second
-> certificate for a caller-supplied one yet. `woof sim` detects this
-> case and says so at the door rather than deep in a hash comparison.
-> It is not a flag you are missing. Today the route that prepares *and*
-> runs end to end is `woof prep --source 20crv3`.
+A preparation from your own mapping runs too: `woof sim` names its source
+`mapped` when the copied mapping, composition and manifest match no packaged
+profile, and the forecast stage binds those documents through the bundle's own
+receipts and the sealed cache identity instead of a shipped digest. The
+packaged routes (`20crv3` and the rest) are additionally pinned to the
+documents this distribution ships. [Forecasting from your own
+mapping](MAPPED-FORECAST.md) gives the two commands.
 
 If you already have a WRF namelist pair and no woof config,
 `woof import-namelist namelist.wps namelist.input --output experiment.toml`

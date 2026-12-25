@@ -1,3 +1,5 @@
+diff --git a/gpuwm/core/kernels/thompson.cu b/gpuwm/core/kernels/thompson.cu
+index 59a59bdc1..6a24f21cd 100644
 --- a/gpuwm/core/kernels/thompson.cu
 +++ b/gpuwm/core/kernels/thompson.cu
 @@ -5,6 +5,61 @@
@@ -62,7 +64,7 @@
  __device__ __constant__ float thompson_sa[10] = {
      5.065339f, -0.062659f, -3.032362f, 0.029469f, -0.000285f,
      0.31255f, 0.000204f, 0.003199f, 0.0f, -0.015952f
-@@ -4162,31 +4217,70 @@ extern "C" __global__ void thompson_warm_frozen_source_network(
+@@ -4177,31 +4232,70 @@ extern "C" __global__ void thompson_warm_frozen_source_network(
      // paired collision transfers.  Number rates intentionally remain held
      // when a mass limiter scales its corresponding process.
  const double bdt=(double)dt/rho;
@@ -153,10 +155,10 @@
      autoconversion_rate *= a0; autoconversion_number_rate *= a0;
      rain_cloud_rate *= a1;
      snow_cloud_rate *= a2;
-@@ -4197,11 +4291,11 @@ const double bdt=(double)dt/rho;
-     graupel_vapor_rate *= a7; graupel_vapor_number_rate *= a7;
-     rain_snow_rain_rate *= a8; rain_snow_snow_rate *= a8; rain_snow_graupel_rate *= a8; rain_snow_number_rate *= a8;
-     rain_graupel_rain_rate *= a9; rain_graupel_graupel_rate *= a9; rain_graupel_number_rate *= a9; rain_graupel_rain_number_rate *= a9;
+@@ -4220,11 +4314,11 @@ const double bdt=(double)dt/rho;
+     // positive takes drops, negative gives the drops of melting graupel
+     rain_graupel_rain_number_rate = fmin((double)(rain_number * inverse_dt),
+         rain_graupel_rain_number_rate * (rain_graupel_rain_number_rate > 0.0 ? (br < 1.0 ? a9 / br : a9) : a9));
 -    const double newc=leftc+bdt*(fmax(0.0,-autoconversion_rate)+fmax(0.0,-rain_cloud_rate)+fmax(0.0,-snow_cloud_rate)+fmax(0.0,-graupel_cloud_rate));
 -    const double newr=leftr+bdt*(fmax(0.0,autoconversion_rate)+fmax(0.0,rain_cloud_rate)+fmax(0.0,snow_melt_rate)+fmax(0.0,graupel_melt_rate)+fmax(0.0,+rain_snow_rain_rate)+fmax(0.0,+rain_graupel_rain_rate));
 -    const double news=lefts+bdt*(fmax(0.0,snow_cloud_rate)+fmax(0.0,-snow_melt_rate)+fmax(0.0,snow_vapor_rate)+fmax(0.0,+rain_snow_snow_rate));
@@ -170,7 +172,7 @@
  
      // Preserve WRF's two independent post-conservation branch decisions.
      // Snow fallout blends with the rain velocity only for actual same-call
-@@ -7888,44 +7982,105 @@ const double raw=nucleation_rate+ice_rate+ice_to_snow_rate+snow_rate+graupel_rat
+@@ -7919,44 +8013,105 @@ const double raw=nucleation_rate+ice_rate+ice_to_snow_rate+snow_rate+graupel_rat
      const double sv=raw==0.0 ? 1.0 : (raw*sat<=0.0 ? 0.0 : (fabs(raw)>fabs(sat) ? sat/raw : 1.0));
      nucleation_rate *= sv; ice_rate *= sv; ice_to_snow_rate *= sv; snow_rate *= sv; graupel_rate *= sv; nucleation_number_rate *= sv; ice_number_rate *= sv;
      const double bdt=(double)dt/rho;
@@ -305,10 +307,10 @@
 +    const double leftv=(dv>=qv[idx] ? 0.0 : qv[idx]-dv)+bdt*(thc_pos(nucleation_rate)*(bv-a5)+thc_pos(ice_rate)*(bv-a6)+thc_pos(ice_to_snow_rate)*(bv-a7)+thc_pos(snow_rate)*(bv-a8)+thc_pos(graupel_rate)*(bv-a9));
 +    const double leftc=(dc>=(include_cold_cloud ? qc[idx] : 0.0f) ? 0.0 : (include_cold_cloud ? qc[idx] : 0.0f)-dc)+bdt*(thc_pos(cloud_autoconversion_rate)*(bc-a12)+thc_pos(cloud_rain_accretion_rate)*(bc-a13)+thc_pos(cloud_freezing_rate)*(bc-a14)+thc_pos(snow_riming_rate)*(bc-a15)+thc_pos(graupel_riming_rate)*(bc-a16)+thc_pos(snow_graupel_conversion_rate)*(bc-a17));
 +#endif
-     rain_snow_rain_rate *= a0; rain_snow_category_rate *= a0; rain_snow_graupel_rate *= a0; rain_snow_number_rate *= a0;
-     rain_graupel_rain_rate *= a1; rain_graupel_graupel_rate *= a1; rain_graupel_number_rate *= a1;
-     rain_ice_rain_rate *= a2; rain_ice_ice_rate *= a2; rain_ice_graupel_rate *= a2; rain_ice_ice_number_rate *= a2; rain_ice_rain_number_rate *= a2;
-@@ -7946,12 +8101,12 @@ const double raw=nucleation_rate+ice_rate+ice_to_snow_rate+snow_rate+graupel_rat
+     rain_snow_rain_rate *= a0; rain_snow_category_rate *= a0; rain_snow_graupel_rate *= a0;
+     // Numbers.  A species whose mass runs out in the call has lost the drops or crystals its rates took, so
+     // its own bound (b*) does not slow the number leaving it, as in WRF; only a bound of the partner does.
+@@ -7987,12 +8142,12 @@ const double raw=nucleation_rate+ice_rate+ice_to_snow_rate+snow_rate+graupel_rat
      snow_graupel_conversion_rate *= a17; snow_graupel_conversion_number_rate *= a17;
      snow_hm_rate *= a18;
      graupel_hm_rate *= a19;

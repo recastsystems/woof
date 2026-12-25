@@ -2,7 +2,7 @@
   "schema": "diffusion-cache-source-extension-v1",
   "generator_sha256": "64137180ae6676e0c581a0298c92c4e5b67897a5f30d200ed2ebe4fecd036d90",
   "numerics": "strict",
-  "device": "b'NVIDIA GeForce RTX 5090'",
+  "device": "b'NVIDIA RTX PRO 6000 Blackwell Server Edition'",
   "nvrtc_version": [
     13,
     4
@@ -36,8 +36,8 @@
     "bytes": 10626
   },
   "after": {
-    "bytes": 15379,
-    "sha256": "3be19459b1b968b3a2faab4174977b65bcd8ba3eea25445604db2dfe7f811232"
+    "bytes": 15944,
+    "sha256": "0eaee71b4527585445eb26aee29d293cf106c782e21143588c1344a203c5eca7"
   },
   "fields": {
     "horizontal-driver": {

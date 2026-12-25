@@ -14,7 +14,7 @@ import numpy as np
 
 from woof.core import gfs_v17_bind as B
 
-from .pool import DerivPool, dot, pool_shapes, record_slot
+from .pool import DerivPool, HostDraws, dot, pool_shapes, record_slot
 
 EPS = np.finfo(np.float64).eps
 
@@ -368,6 +368,141 @@ def _xp(a):
     return cupy
 
 
+def _departs(h, dp, dm, h2, dp2, dm2, rd):
+    """Words the forward itself shows on a switch between the sizes ``h`` and ``h2``: the second difference departs
+    from its h^2 scaling beyond its rounding (_on_switch) AND by more than a tenth of itself.  A kink's second
+    difference scales as h and a jump's not at all, so either departs by nine tenths; a smooth forward departs by its
+    own h^4 term, a hundredth of it or less, which _on_switch alone calls a switch wherever the rounding is small."""
+    xp = _xp(dp)
+    q = (h2 / h) ** 2
+    d2, d1 = xp.abs(dp2 - dm2), q * xp.abs(dp - dm)
+    dep = xp.abs((dp2 - dm2) - q * (dp - dm))
+    return (dep > 4 * rd) & (dep > 0.1 * xp.maximum(d1, d2))
+
+
+def _own_rounding(sizes, per_size):
+    """The rounding of a forward that cancels inside, a word, read from the second difference at the three smallest sizes.
+
+    y = (Y + f) - Y rounds like Y, many times eps |y|, so its second difference departs from h^2 by the same amount at
+    every small size.  A kink's departure falls with the size instead: at the smallest pair of sizes it is a tenth of the
+    pair above, or less.  The rounding taken here is the departure of the upper pair, but no more than three times that of
+    the smallest pair, so a kink is given at most a third of what it shows one size up and every pair above still sees it.
+
+    THE BREAKAGE THIS PREVENTS: with 8 eps |y| alone (contradiction) every word of such an output was called a switch and
+    left out, nothing was read over all words, and a tangent 1e-5 too large passed for 11 of 12 directions."""
+    if len(sizes) < 3:
+        return 0.0
+    xp = _xp(per_size[sizes[-1]][2])
+    dep = []
+    for h, h2 in ((sizes[-3], sizes[-2]), (sizes[-2], sizes[-1])):
+        dp, dm, dp2, dm2 = per_size[h][2], per_size[h][3], per_size[h2][2], per_size[h2][3]
+        dep.append(xp.abs((dp2 - dm2) - (h2 / h) ** 2 * (dp - dm)))
+    return xp.minimum(dep[0], 3.0 * dep[1])
+
+
+def contradiction(t, sizes, per_size, rnd, out_cols=None, quantum=None, bar: float = 1e-6):
+    """Whether the forward's differences, read over words chosen WITHOUT the tangent, say that the tangent is off by
+    more than ``bar`` of the pair's ratio <difference, TL> / <TL, TL>.  Returns None, or the finding.
+
+    ``per_size[h]`` is slot_gates' record of the size (centred difference, |y|, the two one-sided differences, |y|
+    with the state's, live words), ``rnd`` the forward's measured rounding of a centred difference, ``out_cols`` the columns on a
+    zero or a tie of the input, ``quantum`` the forward's own step a word (0 where it shows none).  The words left
+    out are those columns, filler words, words that move in steps, and words the forward shows on a switch at any size
+    (_departs).  Every other word is kept at every size, whether or not it agrees with the tangent.
+
+    A finding is an estimate (a centred difference, or the Richardson value of two sizes) that is resolved, stands
+    off 1 by more than the bar, and is CONFIRMED by the Richardson value at the next smaller size: the same gap within
+    a quarter, its rounding under half of it.  Truncation falls a hundredfold a decade, a Richardson value's ten
+    thousandfold, and a switch crossed inside the step comes and goes with the size, so neither confirms itself.  The
+    centred difference may not confirm: its truncation at one size can equal a Richardson value's at the size above
+    (sin(45 x): -3.4e-6 at 1e-4 and at 1e-3).  A kink too weak beside the forward's curvature
+    for _departs stays among the kept words and moves every size alike; what such kinks can carry is bounded from
+    the same second differences (``hidden`` below) and both gaps must exceed the bar by more than that.  As for a wrong
+    word (_wrong_words) the finding is dropped when a still smaller size that resolves the gap, or two consecutive
+    larger ones, agree with the tangent.
+
+    WHY.  At each size slot_gates drops the words that differ from the tangent and keeps the best size.  Among 256
+    words of 2e10 + exp(10 x) with a tangent 1e-5 too large, the size 1e-3 has words whose truncation cancels the
+    error and words whose rounding covers it; with the rest set aside, unexplained, it read 0.99999944 and the pair
+    PASSED, for one random direction and not for another, although the Richardson value of 1e-2 and 1e-3 read
+    0.99998999 and the size 1e-4 read 0.9999903 over all words.  With a tangent 1e-4 too large so many words are set
+    aside that for some directions no size is resolved on the rest, and the pair passed as "within rounding" at the
+    smallest sizes.  THE BREAKAGE THIS PREVENTS: both passes, for any direction."""
+    if float(_xp(t).sum(t * t)) <= 0.0 or len(sizes) < 3:
+        return None
+    # with 8 eps |y| as a word's rounding, and with the word's own (_own_rounding): the finding that shows more of the error
+    found = [_contradiction(t, sizes, per_size, rnd, out_cols, quantum, bar, own)
+             for own in (0.0, _own_rounding(sizes, per_size))]
+    return max(filter(None, found), key=lambda f: f["dev"], default=None)
+
+
+def _contradiction(t, sizes, per_size, rnd, out_cols, quantum, bar: float, own):
+    """:func:`contradiction` over the words that a rounding of ``own`` a word, at least 8 eps |y|, leaves off a switch."""
+    xp = _xp(t)
+    tt = float(xp.sum(t * t))
+    keep = xp.ones(t.shape, dtype=bool)
+    if out_cols is not None:
+        keep = keep & ~out_cols
+    if quantum is not None:
+        keep = keep & (quantum == 0)
+    for h in sizes:
+        keep = keep & per_size[h][5]
+    left = []                                       # by size: the second difference's departure from h^2 beyond rounding
+    for h, h2 in zip(sizes, sizes[1:]):
+        _, _, dp, dm, y3 = per_size[h][:5]
+        _, _, dp2, dm2, y32 = per_size[h2][:5]
+        # binary64's own rounding, not the forward's measured one: a kink nearer than the smallest sizes leaves the
+        # straight-line fit that measures it (_measured_rounding), so it would count itself as rounding and stay unseen
+        rd = 8 * EPS * xp.maximum(y3, y32) + 1e-300
+        keep = keep & ~_departs(h, dp, dm, h2, dp2, dm2, xp.maximum(rd, own))
+        dep = xp.abs((dp2 - dm2) - (h2 / h) ** 2 * (dp - dm))
+        left.append(xp.where(dep > 4 * rd, dep, 0.0))
+    tk = xp.where(keep, t, 0.0)
+    norm = tt ** 0.5
+    central = []                                    # (gap of the ratio, its rounding bound), by size
+    for h in sizes:
+        fd, ymag = per_size[h][:2]
+        gap = float(xp.sum(xp.where(keep, fd - t, 0.0) * tk)) / tt
+        ys = xp.where(tk != 0, xp.maximum(EPS * ymag, 0.5 * rnd), 0.0)
+        central.append((gap, float(xp.sum(ys * ys)) ** 0.5 / h / norm))
+    found = [[(g, e, "central")] for g, e in central]
+    for k in range(1, len(sizes)):
+        q2 = (sizes[k - 1] / sizes[k]) ** 2
+        (gq, eq), (g, e) = central[k - 1], central[k]
+        found[k].append(((q2 * g - gq) / (q2 - 1.0), (q2 * e + eq) / (q2 - 1.0), "richardson"))
+
+    # the share of the ratio the kept words' own switches can carry at size k.  A kink or a jump inside h but outside
+    # h2 = h / q leaves h^2 scaling by 1 / q^2 of its second difference and moves the centred difference by that second
+    # difference over 2 h, so by (q / 2) departure / h2.  One inside h2 too departs by nine tenths of itself, except in a
+    # narrow band of distances near h2 where the two sizes happen to scale as h^2: the next pair of sizes sees that one,
+    # so the bounds of both sizes are taken together
+    def hidden(k):
+        if k >= len(left):
+            return 0.0
+        q = sizes[k] / sizes[k + 1]
+        return float(xp.sum(xp.abs(tk) * left[k])) * 0.5 * q / sizes[k + 1] / tt
+
+    def agrees(j, gap):
+        return abs(central[j][0]) <= 0.5 * abs(gap) and central[j][1] <= 0.25 * abs(gap)
+
+    best = None
+    for k in range(len(sizes) - 1):
+        for gap, err, kind in found[k]:
+            if not (np.isfinite(gap) and abs(gap) > bar and err < 1e-6):
+                continue
+            g2, e2, _ = found[k + 1][1]
+            confirmed = (abs(g2 - gap) <= 0.25 * abs(gap) and e2 <= 0.5 * abs(gap)
+                         and min(abs(gap), abs(g2)) - hidden(k) - hidden(k + 1) > bar)
+            if not confirmed or any(agrees(j, gap) for j in range(k + 2, len(sizes))) \
+                    or any(agrees(j, gap) and agrees(j + 1, gap) for j in range(k - 1)):
+                continue
+            if best is None or err < best["noise_over_tl"]:
+                best = {"h": sizes[k], "dev": abs(gap), "ratio": 1.0 + gap, "estimate": kind, "noise_over_tl": err,
+                        "confirmed_at": sizes[k + 1], "confirmed_ratio": 1.0 + g2, "words_kept": int(xp.sum(keep & (t != 0))),
+                        "words_left_out": int(xp.sum(~keep & (t != 0)))}
+    return best
+
+
 def _integral(a) -> bool:
     """Every word of ``a`` is a whole number (a level index carried in a real array)."""
     xp = _xp(a)
@@ -519,7 +654,7 @@ def slot_gates(binding, twin, pre: dict, ctx, *, sizes=(1e-2, 1e-3, 1e-4, 1e-5, 
     shapes["__own__"] = own
     inputs = [n for n in twin.inputs_for(snap) if B.get(pre, n) is not None]
     outputs = [n for n in twin.outputs_for(snap) if B.get(post, n) is not None]
-    rng = cp.random.default_rng(seed)
+    rng = HostDraws(cp, seed)
     res = {"slot": twin.slot, "inputs": inputs, "outputs": outputs, "switches_held": twin.switches,
            "columns": int(B.get(pre, "physics_timestep_initial_air_temperature").shape[-1]), "pairs": []}
 
@@ -574,7 +709,7 @@ def slot_gates(binding, twin, pre: dict, ctx, *, sizes=(1e-2, 1e-3, 1e-4, 1e-5, 
     hp_all = {}
     if hp is not None and not word:
         from . import hp_judge as _judge
-        rng0 = cp.random.default_rng(seed)
+        rng0 = HostDraws(cp, seed)
         largest = dict.fromkeys(outputs, 0.0)
         for name0 in inputs:
             x0 = B.get(pre, name0)
@@ -701,6 +836,8 @@ def slot_gates(binding, twin, pre: dict, ctx, *, sizes=(1e-2, 1e-3, 1e-4, 1e-5, 
                 quantum = cp.where(stepped, quantum, cp.where(still, field_q, 0.0))
             filler = 0                                   # filler output words that carry a tangent
             prev = None                                  # (h, fd, noise, badp, ymag) of the next larger size
+            prev_expl = None                             # that size's explained switch points
+            clean = False                                # a reading inside the bar with no unexplained word set aside
             explained = {}                               # size -> switch columns, where every differing point is explained
             for k, h in enumerate(done):
                 fd, ymag, dp, dm, ymag3, live, _ = fds[h][o]
@@ -730,8 +867,8 @@ def slot_gates(binding, twin, pre: dict, ctx, *, sizes=(1e-2, 1e-3, 1e-4, 1e-5, 
                     h3 = done[k + 2] if k + 2 < len(done) else None
                     nxt = fds[h3][o] if h3 is not None else None
                     rd_k = cp.maximum(cp.maximum(8 * EPS * cp.maximum(ymag3, ymag32), rnd1), 1e-300)
-                    expl = _explained(t, h, dp, dm, h2, dp2, dm2, h3, nxt, rd_k, at_zero=at_zero)
-                    unexpl = badp & ~_cols(expl)
+                    expl = _cols(_explained(t, h, dp, dm, h2, dp2, dm2, h3, nxt, rd_k, at_zero=at_zero))
+                    unexpl = badp & ~expl
                     # the tangent wrong on a smooth forward: never a switch point (columns on a zero or a tie of the
                     # perturbed input are left to the switch rules above and counted, res["columns_on_a_zero_or_tie"])
                     tol2 = (1e-6 * cp.maximum(cp.abs(fd2), cp.abs(t)) + cp.maximum(64 * EPS * ymag2, 2 * rnd) / h2
@@ -743,6 +880,7 @@ def slot_gates(binding, twin, pre: dict, ctx, *, sizes=(1e-2, 1e-3, 1e-4, 1e-5, 
                     if bool(cp.any(wr)):
                         flags.append((k + 1, wr, cp.where(wr, _cols(fd2 - t), 0.0)))
                 else:
+                    expl = None
                     unexpl = badp
                 nun = int(cp.sum(unexpl))
                 if npts and not nun:
@@ -778,8 +916,9 @@ def slot_gates(binding, twin, pre: dict, ctx, *, sizes=(1e-2, 1e-3, 1e-4, 1e-5, 
                     ent["unexplained_examples"] = examples
                 if resolved_off and r_off is not None:
                     dev = abs(r_off - 1.0)
+                    clean = clean or (nun == 0 and dev <= 1e-6)
                     if best is None or dev < best[0]:
-                        best = (dev, h, badc, "central")
+                        best = (dev, h, badc, "central", nun)
                 # Richardson extrapolation of this size and the next larger one, (q^2 FD(h) - FD(qh)) / (q^2 - 1):
                 # it removes the centred difference's h^2 truncation term, which at a resolved size can by itself
                 # exceed the 1e-6 bar for a correct tangent of small sensitivity.  Its rounding is bounded the same
@@ -805,14 +944,17 @@ def slot_gates(binding, twin, pre: dict, ctx, *, sizes=(1e-2, 1e-3, 1e-4, 1e-5, 
                     noise_r = (q2 * float(cp.sqrt(cp.sum(ys * ys))) / h
                                + float(cp.sqrt(cp.sum(yq * yq))) / hq) / (q2 - 1.0)
                     res_r = tgg > 0 and tgg ** 0.5 > 1e6 * noise_r
+                    nur = int(cp.sum(badr if prev_expl is None else badr & ~prev_expl))
                     ent["richardson"] = {"with_h": hq, "ratio_off_switch": rr, "resolved": bool(res_r),
-                                         "switch_points": int(cp.sum(badr)),
+                                         "switch_points": int(cp.sum(badr)), "switch_points_unexplained": nur,
                                          "noise_over_tl": noise_r / max(tgg ** 0.5, 1e-300)}
                     if res_r and rr is not None:
                         dev = abs(rr - 1.0)
+                        clean = clean or (nur == 0 and dev <= 1e-6)
                         if best is None or dev < best[0]:
-                            best = (dev, h, cp.any(badr, axis=0), "richardson")
+                            best = (dev, h, cp.any(badr, axis=0), "richardson", nur)
                 prev = (h, fd, noise, badp, ymag)
+                prev_expl = expl
                 row["by_size"].append(ent)
             if filler:
                 row["tangent_on_filler_words"] = filler
@@ -890,8 +1032,23 @@ def slot_gates(binding, twin, pre: dict, ctx, *, sizes=(1e-2, 1e-3, 1e-4, 1e-5, 
                         f"differences {', '.join('%.6e' % v_ for v_ in ex[0]['fd_by_size'].values())})")
                 # a pair fails on them; below both bars the words are counted and listed, never dropped unseen
                 res.setdefault("pairs_with_wrong_words" if fails else "pairs_with_counted_wrong_words", []).append(line)
+            con = None
+            if (best is None or best[4]) and not clean:
+                # no reading is resolved, or the best one holds only with unexplained words set aside, and none holds
+                # without: neither may overrule a converged value over words chosen from the forward alone
+                con = contradiction(t, done, {h_: fds[h_][o] for h_ in done}, rnd, out_cols=tie, quantum=quantum)
+            if con is not None and (best is None or con["dev"] > best[0]):
+                was = ("no size was resolved on the words left" if best is None else
+                       f"h {best[1]:g} read {best[0]:.2e} only with {best[4]} unexplained words set aside")
+                res.setdefault("pairs_contradicted_over_all_words", []).append(
+                    f"{name} -> {o}: {con['estimate']} at h {con['h']:g} reads the ratio {con['ratio']:.8f} over "
+                    f"{con['words_kept']} words, h {con['confirmed_at']:g} confirms {con['confirmed_ratio']:.8f}; {was}")
+                con["overrules"] = was
+                best = (con["dev"], con["h"], None if best is None else best[2], con["estimate"], 0)
+            else:
+                con = None
             if best is not None:
-                row["best"] = {"h": best[1], "dev": best[0], "estimate": best[3]}
+                row["best"] = con or {"h": best[1], "dev": best[0], "estimate": best[3]}
                 if best[0] > 1e-6 and hp is not None:
                     # over the bar on binary64 differences: the same pair in higher precision, where the centred
                     # difference carries neither rounding nor, at these sizes, truncation (pair_in_higher_precision)
@@ -907,7 +1064,7 @@ def slot_gates(binding, twin, pre: dict, ctx, *, sizes=(1e-2, 1e-3, 1e-4, 1e-5, 
                                 f"precision {dev_hp:.2e} over the smooth words ({got[0]['agree']} of "
                                 f"{got[0]['words']} words agree, {got[0]['switch_inside_the_larger_step']} on a "
                                 f"switch inside the step)")
-                            best = (dev_hp, 1e-10, cp.asarray(got[1]), "higher precision")
+                            best = (dev_hp, 1e-10, cp.asarray(got[1]), "higher precision", 0)
                 worst = max(worst, best[0])
                 if best[2] is not None and bool(cp.any(best[2])):
                     switch_cols.update(cp.asnumpy(cp.nonzero(best[2])[0]).tolist())
@@ -1077,7 +1234,7 @@ def step_gates(step, pre: dict, ctx, *, inputs, sizes=(1e-4, 1e-5, 1e-6, 1e-7), 
         if tw is not None:
             outs += [o for o in tw.outputs_for(snap) if B.get(base, o) is not None]
     outputs = list(dict.fromkeys(outs))
-    rng = cp.random.default_rng(seed)
+    rng = HostDraws(cp, seed)
     v = DerivPool(shapes)
     for n in inputs:
         x = B.get(pre, n)

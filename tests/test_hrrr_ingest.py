@@ -9,7 +9,6 @@ import numpy as np
 import pytest
 
 from woof.ingest.hrrr import (
-    HRRR_WPS_EQUIVALENT_DX_M,
     _build_masked_bilinear_stencil,
     _gate_forecast_hours,
     _wps_oned_cpu,
@@ -179,16 +178,18 @@ def test_every_payload_is_still_verified_when_the_hashing_runs_in_parallel(
             root, 0, expected_manifest_sha256=manifest_hash)
 
 
-def test_radius_corrected_aligned_d01_maps_to_integer_hrrr_indices():
+def test_an_aligned_d01_maps_to_integer_hrrr_indices():
+    """The reference point is HRRR cell (885, 419), counted from one, of an independent Lambert
+    projection on the 6,370 km sphere."""
     source = hrrr_source_grid()
     target = LambertGrid(
-        ref_lat=35.5028506728143,
-        ref_lon=-98.002166928566,
+        ref_lat=35.505048389447964,
+        ref_lon=-97.99653687276177,
         truelat1=38.5,
         truelat2=38.5,
         stand_lon=-97.5,
-        dx=HRRR_WPS_EQUIVALENT_DX_M,
-        dy=HRRR_WPS_EQUIVALENT_DX_M,
+        dx=3000.0,
+        dy=3000.0,
         e_we=200,
         e_sn=200,
     )

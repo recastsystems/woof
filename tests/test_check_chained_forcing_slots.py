@@ -1,16 +1,13 @@
-"""`woof check` prices the forcing slots the chained `woof go` forecast holds.
+"""`woof check` prices the one forcing interval every forecast holds.
 
-Breakage this prevents: on a 96 GB RTX PRO 6000 (94.42 GiB free measured on
-test host, 2026-10-19) `woof check` refused the full-grid CONUS HRRR recipe by
-0.50 GiB because it priced every hourly hrrr-prs boundary interval on the
-card, while `woof go` runs that one-domain, one-card forecast chained and
-holds one forcing slot (go_cli memory gate, since 9deedbc5066).  The two
-gates disagreed about one card.
+Breakage this prevents: on a 96 GB RTX PRO 6000 (94.42 GiB free) `woof check`
+refused the full-grid CONUS HRRR recipe by 0.50 GiB because it priced every hourly
+boundary interval on the card, while `woof go` holds one.  Nested and split runs
+kept the whole schedule until 3.0.20, in the run and in the price.
 """
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -27,14 +24,24 @@ def _exp(domains=1, devices_enabled=False):
                            devices=SimpleNamespace(enabled=devices_enabled))
 
 
-def test_one_domain_one_card_chained_holds_one_slot():
+def test_every_route_holds_one_slot():
     assert chained_resident_forcing_slots(_exp(), environ={}) == 1
+    assert chained_resident_forcing_slots(_exp(), environ={"WOOF_CHAINED_PREP": "0"}) == 1
+    assert chained_resident_forcing_slots(_exp(domains=2), environ={}) == 1
+    assert chained_resident_forcing_slots(_exp(devices_enabled=True), environ={}) == 1
 
 
-def test_whole_schedule_when_not_chained_nested_or_split():
-    assert chained_resident_forcing_slots(_exp(), environ={"WOOF_CHAINED_PREP": "0"}) is None
-    assert chained_resident_forcing_slots(_exp(domains=2), environ={}) is None
-    assert chained_resident_forcing_slots(_exp(devices_enabled=True), environ={}) is None
+def test_a_nested_forecasts_price_does_not_grow_with_its_length():
+    from dataclasses import replace
+
+    from woof.core.preflight import estimate_experiment
+    from woof.experiment import load_experiment
+
+    exp = load_experiment(ROOT / "configs" / "cyclone_nest_slots_12km.toml")
+    prices = {hours: estimate_experiment(
+        replace(exp, run_seconds=3600.0 * hours),
+        forcing_interval_seconds=3600.0).peak_envelope_bytes for hours in (18, 48)}
+    assert len(exp.domains) > 1 and prices[18] == prices[48]
 
 
 def _check(env_extra):
@@ -50,13 +57,4 @@ def test_check_admits_full_hrrr_on_one_96gb_card_as_go_does():
     assert chained.returncode == 0, chained.stdout + chained.stderr
     assert "fits the 93.92 GiB budget" in chained.stdout
     whole = _check({"WOOF_CHAINED_PREP": "0"})
-    assert whole.returncode != 0, whole.stdout
-    # The whole schedule's envelope still fits at the walked MYNN width, so
-    # the check prices that width, as the run's resident door does: it
-    # narrows on the envelope alone (9aca366421, item 3 review).  The
-    # allocation-estimate leg is what fails, so the check still refuses.
-    assert "fits the 93.92 GiB budget" in whole.stdout
-    assert "priced at the narrowest MYNN column width" not in whole.stdout
-    # The leg is named for the platform's budget (wddm on Windows, vram
-    # elsewhere); the Windows-only spelling failed this test on Linux.
-    assert re.search(r"alloc_estimate_le_(wddm|vram)_budget: FAIL", whole.stdout), whole.stdout
+    assert whole.returncode == 0, whole.stdout + whole.stderr

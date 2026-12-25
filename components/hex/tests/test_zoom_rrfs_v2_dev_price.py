@@ -103,7 +103,8 @@ def test_ensemble_members_are_priced_as_the_door_prices_one_alone(monkeypatch, s
     assert limit == most and limit * solo <= 96_691.6
 
 
-def test_zoom_ensemble_members_run_one_a_card(monkeypatch):
+def test_zoom_ensemble_members_pack_by_their_own_measured_price(monkeypatch):
+    """A 650 km core held 35,933 MiB of a 96 GB card: two members fit it, never the four a card of that size may take."""
     import argparse
 
     from woof.hex import global_door
@@ -111,4 +112,4 @@ def test_zoom_ensemble_members_run_one_a_card(monkeypatch):
     monkeypatch.setattr(ge, "_probe_cards", lambda devices: [dict(_PRO6000)])
     monkeypatch.setattr(global_door, "_visible_cards", lambda: [int(97_887 * MIB)])
     assert ge.group_limit(_value(284_354), argparse.Namespace(devices=None, members_per_card="auto"),
-                          ge.ZOOM_MESH_KIND) == 1
+                          ge.ZOOM_MESH_KIND) == 2

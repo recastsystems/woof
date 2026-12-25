@@ -1,14 +1,15 @@
 """CUDA wiring fixtures; these tests are not native-run proof."""
 from datetime import datetime
 from types import SimpleNamespace
-import os
 import numpy as np
 import pytest
 
-pytestmark = pytest.mark.skipif(os.environ.get('WOOF_DOWNSCALE_GPU_TEST') != '1', reason='explicit GPU test opt-in')
+from conftest import requires_gpu
+
+pytestmark = [pytest.mark.gpu, requires_gpu]
 
 
-def fixture(monkeypatch, tmp_path, *, zero=0, upper=False, dimensions=(5, 7, 9), fasdas=False):
+def fixture(monkeypatch, tmp_path, *, zero=0, upper=False, dimensions=(5, 7, 9), fasdas=False, adaptive=False):
     import cupy as cp
     from woof.spectral_nudging.config import NudgingConfig
     from woof.spectral_nudging.surface_forecast import SurfaceForecast
@@ -49,7 +50,7 @@ def fixture(monkeypatch, tmp_path, *, zero=0, upper=False, dimensions=(5, 7, 9),
     monkeypatch.setattr(bridge, 'Dataset', Dataset)
     path = tmp_path/'forcing'; path.write_bytes(b'constructed CUDA wiring fixture')
     cfg = SimpleNamespace(nx=nx, ny=ny, nz=nz, dx=3000., dt=15., specified=True,
-        nested=False, sf_sfclay_physics=91, use_adaptive_time_step=False)
+        nested=False, sf_sfclay_physics=91, use_adaptive_time_step=adaptive)
     controls = NudgingConfig(enabled=True, mode='grid', convention='wrf', grid_sfdda=2 if fasdas else 1,
         sgfdda_interval_m=180, sgfdda_end_h=6, rinblw=250,
         guv_sfc=.0003, gt_sfc=.0003, gq_sfc=.0003, guv=.0003 if upper else 0.,

@@ -87,7 +87,7 @@ def test_permanent_404_is_not_retried(tmp_path, monkeypatch):
 
 def test_single_file_table_fetch_retries_504(flaky_server, tmp_path):
     """fetch_url (one pinned table, e.g. OZONE_PLEV.TBL) is tried again as fetch_pinned's files are. THE BREAKAGE
-    (0.7.10 release door, a development machine): a regional forecast stopped at "OZONE_PLEV.TBL: could not fetch ... Connection reset
+    (0.7.10 release door): a regional forecast stopped at "OZONE_PLEV.TBL: could not fetch ... Connection reset
     by peer"; this path tried once."""
     url, calls = flaky_server
     target = rb.fetch_url("OZONE_PLEV.TBL", url + "/OZONE_PLEV.TBL", _row()["sha256"], tmp_path / "OZONE_PLEV.TBL",

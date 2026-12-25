@@ -19,5 +19,28 @@
         "source": "gefs-reforecast-weekly"
       }
     ]
+  },
+  "names": {
+    "rap": {
+      "valid_from": "2021-04-26T00:00:00",
+      "source": "rap13",
+      "grid": "RAP's own 13 km grid",
+      "otherwise": "rap-awip32",
+      "otherwise_grid": "the 32 km files"
+    },
+    "ifs": {
+      "valid_from": "2026-10-20T12:00:00",
+      "source": "ecmwf-open-data-0p1",
+      "grid": "ECMWF's 0.1 degree files",
+      "otherwise": "ecmwf-open-data",
+      "otherwise_grid": "the 0.25 degree files"
+    },
+    "ecmwf": {
+      "valid_from": "2026-10-20T12:00:00",
+      "source": "ecmwf-open-data-0p1",
+      "grid": "ECMWF's 0.1 degree files",
+      "otherwise": "ecmwf-open-data",
+      "otherwise_grid": "the 0.25 degree files"
+    }
   }
 }

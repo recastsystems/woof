@@ -17,7 +17,7 @@ CRATE = ROOT / "tools" / "rustwx" / "crates" / "rw-href"
 
 
 def test_the_href_table_has_the_three_lpmm_rows():
-    table = CRATE / "tables" / "href_conus_v3.tsv"
+    table = ROOT / "woof" / "data" / "ncep_suite" / "href_conus_v3.tsv"
     with table.open(newline="") as fh:
         rows = [r for r in csv.reader(fh, delimiter="\t") if r]
     lpmm = sorted((r[0], r[2], r[20]) for r in rows if len(r) > 20 and r[1] == "lpmm")

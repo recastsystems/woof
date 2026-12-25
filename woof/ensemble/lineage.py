@@ -34,10 +34,15 @@ def validate_record(row, member=None):
     return deepcopy(row)
 
 
-def family_weights(value=None, *, families=()):
-    """Validate mass or default to each family's fraction of members."""
+def family_weights(value=None, *, families=(), member_weights=None):
+    """Validate mass or default to each family's share of the members: of their number, or of their own weights where
+    they have any. (By number alone, the family maps of weighted members gave AI 0.10 each where the run gave 0.16.)"""
     counts = Counter(families)
     if value is None or value == {}:
+        if member_weights is not None and any(w != member_weights[0] for w in member_weights):
+            total = math.fsum(member_weights)
+            return {key: math.fsum(w for w, family in zip(member_weights, families) if family == key) / total
+                    for key in sorted(counts)}
         total = sum(counts.values())
         return {key: count / total for key, count in sorted(counts.items())} if total else {}
     if isinstance(value, str):
@@ -191,11 +196,13 @@ def build_lineage(base, *, model=None, receipt=None, family_weight=1.0, stochast
     return validate_record(record)
 
 
-def weight_records(records, weights=None):
+def weight_records(records, weights=None, member_weights=None):
     """Assign family mass while preserving legacy v1 records on load."""
     records = [validate_record(row) for row in records]
     families = [row["parent_family"] for row in records if row["schema"] == SCHEMA]
-    selected = family_weights(weights, families=families)
+    if len(families) != len(records) or len(member_weights or ()) != len(records):
+        member_weights = None
+    selected = family_weights(weights, families=families, member_weights=member_weights)
     for row in records:
         if row["schema"] == SCHEMA:
             row["family_weight"] = selected[row["parent_family"]]
@@ -203,13 +210,34 @@ def weight_records(records, weights=None):
     return tuple(records), selected
 
 
+def family_member_weights(records, masses, member_weights=None):
+    """Each member's weight when its family carries ``masses[family]``, or None when the members' own shares are those
+    masses already (a plain run then has no weights, and its maps keep their bytes).
+
+    A family's mass is divided among its members by their own weights, equally without any.
+
+    THE BREAKAGE THIS PREVENTS (ten members, 23 Dec 2026): --family-weights ai=0.8,physics=0.2 was written into each
+    member's record and read by no map of the run: chances of 40 dBZ up to 24 points off what was asked."""
+    families = [row.get("parent_family") for row in records]
+    own = [1.0] * len(families) if member_weights is None else [float(w) for w in member_weights]
+    if not families or len(own) != len(families) or not set(families) <= set(masses or ()):
+        return None
+    held = {name: math.fsum(w for w, family in zip(own, families) if family == name) for name in set(families)}
+    total, mass = math.fsum(own), math.fsum(masses[name] for name in held)
+    if all(math.isclose(held[name] / total, masses[name] / mass, rel_tol=0, abs_tol=1e-9) for name in held):
+        return None
+    if any(held[name] == 0 and masses[name] > 0 for name in held):
+        raise ValueError("a family with mass needs a member with weight")
+    return [masses[family] / mass * (w / held[family] if held[family] else 0.0) for w, family in zip(own, families)]
+
+
 def trajectory_records(trajectories, *, base_seed=0, variants=(), stochastic=None, weights=None):
-    from woof.ensemble.seeds import member_seed
+    from woof.ensemble.seeds import variant_seed
     records = []
     for i, item in enumerate(trajectories):
         variant = variants[i] if variants else {}
         base = {"member": i, "source": item["source"], "cycle": str(item["cycle"]),
-                "rung": "source-member", "seed": member_seed(base_seed, i),
+                "rung": "source-member", "seed": variant_seed(base_seed, i, variants),
                 "physics_arm": variant.get("name", "base"), "physics": variant.get("physics", {}),
                 "surface": variant.get("surface", {})}
         if item.get("member") is not None:
@@ -217,7 +245,7 @@ def trajectory_records(trajectories, *, base_seed=0, variants=(), stochastic=Non
         if variant.get("wind"):
             base["perturbation"] = {"kind": "uniform-wind", "amplitude_m_s": variant["wind"]}
         records.append(build_lineage(base, model=item.get("model"), receipt=item.get("parent_receipt"), stochastic=stochastic))
-    return weight_records(records, weights)
+    return weight_records(records, weights, [item["weight"] for item in trajectories if "weight" in item])
 
 
 def lineage_summary(records):

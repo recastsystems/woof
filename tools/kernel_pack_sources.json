@@ -1,0 +1,3645 @@
+{
+ "schema": "gpuwm-kernel-pack-sources-v1",
+ "sources": {
+  "002d9f60cb09ae199e03a521624f601456e41230052fc37a46013ffb26df0b3f": {
+   "call": [
+    "composed",
+    "composed:rrtmg_sw"
+   ],
+   "mode": "door"
+  },
+  "0090239b738cf3519263cab46b1458a9a5302aaec7ee7d733eab37079c47165a": {
+   "call": [
+    "defines",
+    "acoustic",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      48
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      60
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "018b5529c88425cea904edd4b2cfee3151a6c39efb1475dbf7f1df95c5171d25": {
+   "call": [
+    "literal",
+    "woof/core/start_surface.py",
+    "start_surface_air"
+   ],
+   "mode": "door"
+  },
+  "027745f7cd1c90a9dd80eb5918696236515ffc90408e1e2e495fc4d64ec4f0f9": {
+   "call": [
+    "module",
+    "mynn_pbl"
+   ],
+   "mode": "door"
+  },
+  "02f938e2a5a40a8bdc5321b0b964441d6523d77635efb5a9dee9e51df94bd590": {
+   "call": [
+    "module",
+    "uh_diag"
+   ],
+   "mode": "door"
+  },
+  "04cf66f0491ce4162a60df9c64008dee0ed35b3fcc29c3abdfafdae5aa3d7f87": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ],
+     [
+      "MYNN_COLUMN_MASS",
+      1
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "051a6449048c76e4c6d2b92fc104f73ee47a40315a63491145d6d311bd43ac80": {
+   "call": [
+    "call",
+    "core.dycore",
+    "_couple_momentum_faces_kernel",
+    true,
+    "y",
+    true
+   ],
+   "kernel": "6b9ab098ff98a8fcd6da6593405055cdd4cfddbe1031e0542b5fa60ddf7deab8",
+   "mode": "door"
+  },
+  "06a42fc941ba5e47a56e5a5e62e0531ea331efd85cdc64b31944a9158f1ef3b2": {
+   "call": [
+    "call",
+    "core.rrtmg_lw",
+    "_gpu_module"
+   ],
+   "mode": "door-plus"
+  },
+  "06e452921a52e9c7a6fc57eeb6ba56a3dbf8f4920f7c3630621ac863eb96bbba": {
+   "call": [
+    "call",
+    "core.mynn_pbl_gpu",
+    "_validation_batch_kernel",
+    "mynn_pbl_nonfinite",
+    10
+   ],
+   "mode": "door"
+  },
+  "0816f9007b2be0242cc3169dcc51c05f3dd26bbb039bcb07d3829c461d503395": {
+   "call": [
+    "adjoint",
+    "f64",
+    35,
+    [],
+    "Thompson"
+   ],
+   "mode": "door"
+  },
+  "09a8565214c8550d78b4d3eb0ff3009aeafc1cc8fb9fceaa5b007883370928cb": {
+   "call": [
+    "module",
+    "ysu_validation"
+   ],
+   "mode": "door"
+  },
+  "0c999772a7501e5dc39e2660adb78e43481086f66266e981748c9fbd868e47a3": {
+   "call": [
+    "module",
+    "rrtmg_legacy_solar"
+   ],
+   "mode": "door"
+  },
+  "0cdf027df63eff2c3c1982f17d35bbe172e8881c5fd54a7e0fd64632b24d3131": {
+   "call": [
+    "call",
+    "core.dycore",
+    "_omega_column_kernel",
+    false
+   ],
+   "kernel": "65bc48f52015d709dd0d6a7a285ef23f580a9959320d7dd924cc7b5873c21d89",
+   "mode": "door"
+  },
+  "0dba92091ed97eccb7eb4a53d8113c4adf2f8a36bf9d58ffd19a380e6c241c6e": {
+   "call": [
+    "module",
+    "swint"
+   ],
+   "mode": "door"
+  },
+  "0de26b48e2a5e205ea5f68fe62a50f55b1d99a155b1fdbca939ff52a5b31bc69": {
+   "call": [
+    "call",
+    "core.rrtmg_lw",
+    "_gpu_module_fast",
+    128
+   ],
+   "mode": "door-plus"
+  },
+  "0e51ecf64dc477bd9f7b5b97502824d4452d4f2832dfafc1d90fc75e26e18a7a": {
+   "call": [
+    "module",
+    "held_heating"
+   ],
+   "mode": "door"
+  },
+  "0fe098e69c31745a9b176b814c53fab9aba5a25b6af44b784433fffee8461be0": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ],
+     [
+      "MYNN_COLUMN_MASS",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      32000
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "119057823e1264f0738e764db823fe1a17d5f53ca99f483565ca6984aff2fedb": {
+   "call": [
+    "module",
+    "mynn_scalar_mix"
+   ],
+   "mode": "door"
+  },
+  "12dd27bacab2fd98ab6ff4af1dc4e449b2ab4c02dbd3c096bf5f4d226be648a9": {
+   "call": [
+    "literal",
+    "woof/core/microphysics_aerosol.py",
+    "thompson_aa_working_axpy"
+   ],
+   "mode": "door"
+  },
+  "15695e6a9772d74ad51a236bd1523f13b3e0a0d68ef6c1097f7c4694114ed24b": {
+   "call": [
+    "module",
+    "deng"
+   ],
+   "mode": "door"
+  },
+  "15ed92d1e797d5091f0e838c3ed63d03cc4ce58a81b3cfdb1d655c44a2fde8eb": {
+   "call": [
+    "call",
+    "core.arwen_plus_rk3_slow",
+    "_module"
+   ],
+   "mode": "door"
+  },
+  "16013455ea6aa72995756fa13312dbeb7eb10fb1fd92d42e69db50be9e488d52": {
+   "call": [
+    "call",
+    "core.mynn_pbl_gpu",
+    "_nonpositive"
+   ],
+   "kernel": "ba2ba89766975da63979d86720207288ef0ecf6f4ab0c05590588eee2b1b2b32",
+   "mode": "door"
+  },
+  "169ce10cd3624f7f97d6765b49d7d91c9a49816d8f365986336fffeed3c0c9dc": {
+   "call": [
+    "call",
+    "core.mynn_pbl_gpu",
+    "_validation_batch_kernel",
+    "mynn_pbl_nonfinite",
+    28
+   ],
+   "mode": "door"
+  },
+  "16e957f0b510bbcf5a66bb5694f9aceade9a2379dfe6ef772485002851d598a2": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ],
+     [
+      "MYNN_COLUMN_MASS",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      35280
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "17c423155a22adc52777455cfe8d73a840cc7a4f68d041bc618de310cc062d1d": {
+   "call": [
+    "call",
+    "core.dycore",
+    "_couple_momentum_faces_kernel",
+    false,
+    "x",
+    true
+   ],
+   "kernel": "dec0ef71405e41967ce5cb415bfb94c19b41f30e17993f61e420f8878fb70e10",
+   "mode": "door"
+  },
+  "196b18e82b525820bdc7b16346d0c9aa4a192e9d76095f8f2bc57767fb6b4b59": {
+   "call": [
+    "module",
+    "rrtmgp_gas"
+   ],
+   "mode": "door-binary64"
+  },
+  "19d5f683d271cd88be954ea1926c5f93af2ed9cc8a1d2f432c59e3ee4fd0804f": {
+   "call": [
+    "defines",
+    "acoustic",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      160
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      200
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "19f6f965adeed19ee08273434ee447951e58734dc3a8b1e45e7f99c8519627de": {
+   "call": [
+    "module",
+    "gsd_helicity"
+   ],
+   "mode": "door"
+  },
+  "1a249e40cf60078a12d2c6c1d5c07e28a9aa5ca726cdb384a0a76017559fb944": {
+   "call": [
+    "module",
+    "rrtmg_aer3"
+   ],
+   "mode": "door"
+  },
+  "1a4e5f32bad51e4f67213451e5799721d5de18115757942849e4bc7fe565d1d9": {
+   "call": [
+    "module",
+    "pd_advection"
+   ],
+   "mode": "door"
+  },
+  "1b245235f7041601e6e2438ecd7ffafcc293537ae737900858f60f95f28cd00e": {
+   "call": [
+    "defines",
+    "thompson_aerosol_sed",
+    [
+     [
+      "THOMPSON_AA_WRF39",
+      1
+     ],
+     [
+      "THOMPSON_AA_GRAPH_STEP",
+      1
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "1b53325672020df4cf76802bef6f8553893b35745b3b1d670b32589021e2d5c8": {
+   "call": [
+    "module",
+    "advection"
+   ],
+   "mode": "door"
+  },
+  "1b6645041214c929e6a0ab960722d54f2081c2aacd5ec9e9e91d987ac5c8cccb": {
+   "call": [
+    "module",
+    "vert_interp"
+   ],
+   "mode": "door"
+  },
+  "1c9e7b188824b46bbb4ba7afb3102509fd5284228900afa2fe9f1befda0ef341": {
+   "call": [
+    "module",
+    "gfdleta_table_runtime"
+   ],
+   "mode": "door"
+  },
+  "1ce06d860b5d3c316228e5778bd88933611d86f98972fe43ac8fb55c625953e8": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ],
+     [
+      "MYNN_COLUMN_MASS",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      256
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "1cfd712fc10c1507c25188d288615eba634a4c71e1305b948fc39b551cdb20cd": {
+   "call": [
+    "adjoint",
+    "f32",
+    35,
+    [],
+    "6th-order filter and boundaries"
+   ],
+   "mode": "door"
+  },
+  "1d9040dabb757c4d7fef1bd76913fd1dc7fc495b1a409bb87093ff9aa16f104a": {
+   "call": [
+    "module",
+    "lbc_time"
+   ],
+   "mode": "door"
+  },
+  "1ed30a98533f11bd6403a46bdb8ec179401678313e8cd37417a67c3e36f095f7": {
+   "call": [
+    "defines",
+    "acoustic",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      35
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      32
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      32
+     ]
+    ]
+   ],
+   "mode": "fast"
+  },
+  "208a578f1160bf20e3ad199f5ca155cb327fc298e04b285579be1c7dcfcc1e4e": {
+   "call": [
+    "module",
+    "refl"
+   ],
+   "mode": "door"
+  },
+  "2199b1a665bcdd95b21eafe82c0e8a9988eedfec35d06f7631054882aa556768": {
+   "call": [
+    "call",
+    "core.mynn_pbl_gpu",
+    "_nonpositive"
+   ],
+   "kernel": "ba2ba89766975da63979d86720207288ef0ecf6f4ab0c05590588eee2b1b2b32",
+   "mode": "door"
+  },
+  "227570e6ef136c0a752909b216a0a4f3ae21f921146ba1bfd9b2f0350d382c17": {
+   "call": [
+    "module",
+    "lbc_state"
+   ],
+   "mode": "door"
+  },
+  "2292cca646e826a960d15e54f334e87a57248efff484089ff97373190ac69825": {
+   "call": [
+    "defines",
+    "mynn_surface",
+    [
+     [
+      "MYNN_SFCLAY_GSL_WRF39",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      35280
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "233391c535605271d70b32dc5ce85321cb0ed633340dae3fe2cd3ebcf08ab6ba": {
+   "call": [
+    "module",
+    "lbc_flow"
+   ],
+   "mode": "door"
+  },
+  "2479f49ddd72be6f9a8026bbdf42a915ab208fc51474059d4a01a27e9710368b": {
+   "call": [
+    "module",
+    "dycore"
+   ],
+   "mode": "door"
+  },
+  "25d96668b473b220a79b5d431247af3587e1747b07157a43e778237044fd1fb0": {
+   "call": [
+    "module",
+    "smag2d"
+   ],
+   "mode": "door"
+  },
+  "25fa88607133f21054944d5bb0a63bc6e5cffdea9fbb98d74c2286d2b85e6e74": {
+   "call": [
+    "module",
+    "tke_budget"
+   ],
+   "mode": "door-binary64"
+  },
+  "295baa730d4390dcf78887ad82569fcef9dc60d7e1e37f0bc1cef863bcfc1332": {
+   "call": [
+    "module",
+    "ieva"
+   ],
+   "mode": "door"
+  },
+  "2bb1f42e683d383bb8d22d411fb07a2267e80041f81dc4a4b0d4457335616f15": {
+   "call": [
+    "composed",
+    "composed:smag_deform_fast"
+   ],
+   "mode": "door"
+  },
+  "2c73041c10fe584e66a9aabb2cc4ef2c0020699eeccf52bce88abafba372814e": {
+   "call": [
+    "composed",
+    "composed:rrtmg_sw"
+   ],
+   "mode": "door-binary64"
+  },
+  "2ca1dc2dd4c7de23259b026e8b728e8587cbdda612181cd1e29154016fcd9b69": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ],
+     [
+      "MYNN_COLUMN_MASS",
+      1
+     ],
+     [
+      "MYNN_FILL_HEAT_ONCE",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      15680
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "2d972c063b44c1d173b417ad5ccd49cc2596771f29eba95c017ef8325489020b": {
+   "call": [
+    "no_ftz",
+    "mskf",
+    [
+     [
+      "KF_CLOSED_HEAT",
+      1
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "2ef09713f78dd27527a1edad29e06469a336c37d713d300ae9f2edf9b7673f19": {
+   "call": [
+    "module",
+    "udm"
+   ],
+   "mode": "door"
+  },
+  "2f17982e7d2313b945014772a7f93f897fbde6ecd66bb5b4c8ab338df0e74c66": {
+   "call": [
+    "composed",
+    "composed:lbc_nest"
+   ],
+   "mode": "door"
+  },
+  "2f8c6e2a1ce6661dabcc7770b03992b21e8324b5c33da9151ca16d523a4fd484": {
+   "call": [
+    "defines",
+    "lbc_state",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      128
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      160
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "31637574b07f74f9d1017475a9a51008628a6a3da2f8a7a2b193f580ff434455": {
+   "call": [
+    "defines",
+    "lbc_state",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      112
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      140
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "32138ced67acd9ddde1a1d39c802345d910926e881ee69a7216efc9018627918": {
+   "call": [
+    "module",
+    "real_init"
+   ],
+   "mode": "door"
+  },
+  "321f3ff02dcef9108017c4b2510f85479135e9fa601d36b8601253e974e6b11e": {
+   "call": [
+    "composed",
+    "direct:rrtmg_mcica_wrf"
+   ],
+   "mode": "door"
+  },
+  "33cb57ec95df054d07096762fa852a4a3665b9cfd7934ef43ad60c8616fb0d88": {
+   "call": [
+    "call",
+    "core.moist",
+    "_update_scalar_kernel",
+    false,
+    false,
+    false,
+    true
+   ],
+   "kernel": "cb07438afa0813c30acaaa6b05988636a3fbb287cecf9abd1f5c474c5a7c455c",
+   "mode": "door"
+  },
+  "3521864d13ba52f25615aa0469c2c3085110fbda1b7a8cf54cdf8ea89141ad72": {
+   "call": [
+    "module",
+    "nssl2_driver_support"
+   ],
+   "mode": "door"
+  },
+  "36971db2011497075d3580880a7818c7543642fb0ebd26ab97fbfa026b719ec4": {
+   "call": [
+    "spec",
+    "core.pbl_budget",
+    "_LAND_HEAT"
+   ],
+   "kernel": "797a2befe961ae8057a2ca32aef31e9f84f8ae6cdbf46e5cd197178d5e9f6c35",
+   "mode": "door"
+  },
+  "36f7a4dccc8c66be225e16fdd6088f0fafa7a357ac1aba9b4a99f98af297c370": {
+   "call": [
+    "module",
+    "rrtmgp_validation"
+   ],
+   "mode": "door-binary64"
+  },
+  "3763f1ad16f88db45e6107469fa983144b8f696241f2fd028269c22e024c3d7b": {
+   "call": [
+    "fast",
+    "rrtmgp_rte",
+    [
+     [
+      "RRTMGP_MAX_LAYERS",
+      50
+     ],
+     [
+      "RRTMGP_FAST_MATH",
+      1
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "37bd2350bf2fcc865454d6af20f706dfe1630534798b4cba89b464762dcccbf5": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      256
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "389473ba28b5e7cfa4f64a40fa285bed886f02927eb9f70aca62fd4470ce31a0": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "MYNN_COLUMN_MASS",
+      1
+     ],
+     [
+      "MYNN_FILL_HEAT_ONCE",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      256
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "394fbdc5b7099866d4b7d59451a5ee8b78c66f5488c917c000e56d8f126cc40d": {
+   "call": [
+    "call",
+    "core.gfl_873b414",
+    "cuda_source",
+    true
+   ],
+   "mode": "door"
+  },
+  "398ef2d3de9fd28c12978fb04295bb6ccb8f5de7ee12234fc0e389d0a444351e": {
+   "call": [
+    "adjoint",
+    "f32",
+    35,
+    [],
+    "acoustic winds"
+   ],
+   "mode": "door"
+  },
+  "39e6b2b8d669233f7b3715801beef21680c88dfcb4a9abfeae9890009ebc96f1": {
+   "call": [
+    "call",
+    "core.arwen_plus_acoustic",
+    "get_hail_f32_kernel",
+    "nwp_hail"
+   ],
+   "mode": "door"
+  },
+  "3a04d17711d88d954442b2226a783348f65e19c24ccfd82bacf95554c746f04d": {
+   "call": [
+    "adjoint",
+    "f32",
+    35,
+    [],
+    "radiation"
+   ],
+   "mode": "door"
+  },
+  "3bbd107222c58b610935004f38499fbbf456f4516121693252f7226e5ba74bee": {
+   "call": [
+    "defines",
+    "rrtmgp_rte",
+    [
+     [
+      "RRTMGP_MAX_LAYERS",
+      36
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "3d61d77af12a99e3347917a34f9962c83b72e6a83d651c3486256e6f249ce1a4": {
+   "call": [
+    "defines",
+    "ieva",
+    [
+     [
+      "IEVA_KMAX",
+      65
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "3d7752a426b18b54b83880d81138ca32ecf15d671424c760a31dcac71fd6ff90": {
+   "call": [
+    "composed",
+    "composed:eos_fast"
+   ],
+   "mode": "door"
+  },
+  "3e874978a9bc8d2ff9928f4f7e76a6ea6e37c11ce92493bdf4ba0f77c59053cd": {
+   "call": [
+    "module",
+    "kf_validation"
+   ],
+   "mode": "door"
+  },
+  "3ed646f1b007e074c1d8131a7dd532d476f9b6b7970160d2efe78a8dd6812f83": {
+   "call": [
+    "defines",
+    "diagnostics",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      16
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      16
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "3f56829b86b2ca044f9c58a74a8c3bd7c4aaaf3b52c7abd5288340eda6f9117f": {
+   "call": [
+    "defines",
+    "lbc_state",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      32
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      32
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "40e9e6cb687a54a8f1489aa6d92aa496ed6a646e3a506b4a34030dcbd5d00a16": {
+   "call": [
+    "module",
+    "diagnostics"
+   ],
+   "mode": "door"
+  },
+  "412e31d146e3be6868150f9b39e33959b4e5b1d3b6d3ad2f69046d292e1f681d": {
+   "call": [
+    "fast",
+    "wsm6",
+    [
+     [
+      "WSM6_FAST_F32",
+      1
+     ],
+     [
+      "WSM6_MIN_BLOCKS",
+      5
+     ],
+     [
+      "WSM6_PLM_SURFACE",
+      1
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "4177a75b8e36096e8684bd348171cdbd5404dc47251523033958d2553ed5fa6d": {
+   "call": [
+    "call",
+    "core.mynn_pbl_gpu",
+    "_validation_batch_kernel",
+    "mynn_pbl_nonfinite",
+    20
+   ],
+   "mode": "door"
+  },
+  "41f634dc321ecf3d8facf14fc87f467c3d3a0aaacdb0520f2e4e0c52af64de7d": {
+   "call": [
+    "module",
+    "ysu"
+   ],
+   "mode": "door"
+  },
+  "436ad0297cb5a22964697724a4ddde7a9b308e56a1275059129e6afc8bb3d6bf": {
+   "call": [
+    "module",
+    "lbc_outflow"
+   ],
+   "mode": "door"
+  },
+  "43beaaaf82bc505150cb1d9124a356b60b89013a393a9d394d9dd9667f169a70": {
+   "call": [
+    "literal",
+    "woof/core/microphysics.py",
+    "thompson_negative_vapour_fill"
+   ],
+   "mode": "door"
+  },
+  "4439b4776b84a1e3d56c28b38b07982a1cb6b8f8f759be927cf93265100ee7fb": {
+   "call": [
+    "defines",
+    "mynn_surface",
+    [
+     [
+      "MYNN_SFCLAY_GSL_WRF39",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      32000
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "449f1950c5b9ce900a700fa5a5629070bc86f79ca1ca99926d628a18ef650deb": {
+   "call": [
+    "call",
+    "core.mynn_pbl_gpu",
+    "_nonpositive"
+   ],
+   "kernel": "ba2ba89766975da63979d86720207288ef0ecf6f4ab0c05590588eee2b1b2b32",
+   "mode": "door"
+  },
+  "44a5cad4d5fbaca58734665b4f4c4fd41f92520bce32aae54b5cebec1d56ee02": {
+   "call": [
+    "call",
+    "table_kernels",
+    "source"
+   ],
+   "mode": "door"
+  },
+  "451085f8d690b14517671fbb770a2f7e84d7b802339d1697b50fd9783c93520e": {
+   "call": [
+    "call",
+    "core.mynn_pbl_gpu",
+    "_validation_batch_kernel",
+    "mynn_pbl_nonfinite",
+    6
+   ],
+   "mode": "door"
+  },
+  "45963ecbc73cb36c614f58da6ebd752841f61cb7866af20423f2382aa95527d8": {
+   "call": [
+    "adjoint",
+    "f32",
+    35,
+    [],
+    "elementwise"
+   ],
+   "mode": "door"
+  },
+  "476c9e1cdca5442202c0f36ff56ec138475478a412c57bcc9f18b70086c48656": {
+   "call": [
+    "composed",
+    "composed:terrain_drag"
+   ],
+   "mode": "door"
+  },
+  "482060d8ded0d1b9151b5e3d349925b4eb72f5d507015b0dd5c59809b4b8caf4": {
+   "call": [
+    "call",
+    "core.mynn_pbl_gpu",
+    "_validation_batch_kernel",
+    "mynn_pbl_nonpositive",
+    7
+   ],
+   "mode": "door"
+  },
+  "48c1c1347228aae75757b4b2e67c78cfe9098198fc3e108b5da29fba3028fd4f": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      15680
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "48f8b781d3c46d085fc8b46ac050e29d1d710b9a029c75998cf910f48aeef363": {
+   "call": [
+    "module",
+    "rrtmgp_cloud"
+   ],
+   "mode": "door-binary64"
+  },
+  "491ad0c1d8be48bbe0f6ac647222ec0935339adc96939b01e3d6ca0b52656af9": {
+   "call": [
+    "defines",
+    "thompson_aerosol_cold",
+    [
+     [
+      "THOMPSON_AA_WRF39",
+      1
+     ],
+     [
+      "THOMPSON_AA_GRAPH_STEP",
+      1
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "4db37e8462c353a39102ec14ae6b9284c8de31916ec348715af2f3c7e586f2ff": {
+   "call": [
+    "module",
+    "surface_w"
+   ],
+   "mode": "door"
+  },
+  "4e2efb07c6703d37bc4af43ee803547bed391f54c31931e037a2c6fcc202f365": {
+   "call": [
+    "module",
+    "sfclay"
+   ],
+   "mode": "fast"
+  },
+  "4f1dd775baae537be89106774d708626698683de16cc7e8a7560d2a6b80776d9": {
+   "call": [
+    "defines",
+    "mynn_surface",
+    [
+     [
+      "MYNN_SFCLAY_GSL_WRF39",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      2880
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "4f41c137c166a790dc7b0556df1c171ccac4864e06f896ddc541bb8f4d8af8b0": {
+   "call": [
+    "defines",
+    "lbc_state",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      16
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      16
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "505e5ce3a03a28482fc4d520dd60b82682e290885c1ffeb1920b87b1b18fb67e": {
+   "call": [
+    "module",
+    "coriolis_map"
+   ],
+   "mode": "door"
+  },
+  "506efbce8528e1c4a3fd5022fe9b831d78d66abc9a28ca9d7a6bd0af9dcd229a": {
+   "call": [
+    "module",
+    "face_mass"
+   ],
+   "mode": "door"
+  },
+  "50c767dc7bca9cee430165ee0eaefa3c4b6ce2a4b436ba543059e7b16ca5548c": {
+   "call": [
+    "module",
+    "rrtmgp_mcica"
+   ],
+   "mode": "door"
+  },
+  "53eff2fdd39ded50105e76cfa042c94d775bbd5ff62bd17781f582f976b7e556": {
+   "call": [
+    "module",
+    "rcon"
+   ],
+   "mode": "door"
+  },
+  "5524940f27ad7451d813c958fdd8bdb82764c4004dfe8074b95e91d83f2a89e0": {
+   "call": [
+    "module",
+    "gfdleta_co2_init"
+   ],
+   "mode": "door"
+  },
+  "5652f3756a8855ff0715ece84196168fc10f37da070cc1a779cdb3ffae30ac25": {
+   "call": [
+    "call",
+    "core.noahmp_slab_libm",
+    "_module"
+   ],
+   "mode": "door"
+  },
+  "57318c6e6a8457e6a621f54cce79bb86dfbef6c3604f76cf162673a4ddeba24e": {
+   "call": [
+    "no_ftz",
+    "mskf",
+    [
+     [
+      "GPUWM_MSKF_NO_AEROSOL",
+      1
+     ]
+    ]
+   ],
+   "mode": "strict"
+  },
+  "576f619ca4c28e4f8ad7bcab1d7bd6f8686d6469e6a56510aeade63598b48e8d": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "MYNN_BOULAC_DOWN_SIGN",
+      1
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "57cadb4876fce9f34058b7e5b456b70cf15b581b6ac1b8da88b551942b67136a": {
+   "call": [
+    "module",
+    "irrigation"
+   ],
+   "mode": "door"
+  },
+  "5814f94a881b6124fef6d83d2224646cfe0fbf0f8ca9e2077a33e6c1e25ba4be": {
+   "call": [
+    "module",
+    "lake"
+   ],
+   "mode": "door"
+  },
+  "599aeba9c894a6f220339a016ae7dba44aeea015792d2acd37c96615d553971e": {
+   "call": [
+    "joined_acoustic",
+    true,
+    true,
+    false,
+    49,
+    128,
+    160
+   ],
+   "mode": "door"
+  },
+  "59af9356ed9b9024765039351f5b271e5abe5c6aee688c7d02754cce7d4da3af": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ],
+     [
+      "MYNN_COLUMN_MASS",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      15680
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "5be3b7f6be119686e3458d5e32b72ff3cf1b5d54ae4fb35c04cce633e92505af": {
+   "call": [
+    "module",
+    "gfdleta_init"
+   ],
+   "mode": "door"
+  },
+  "5bf7babe4a953b1a12f8ddca403f04d86fa0aed0f7684992b5eabb5d82cbca57": {
+   "call": [
+    "module",
+    "openbc"
+   ],
+   "mode": "door"
+  },
+  "5d0e7356e7bef98a6d7200ce7ac8d3204e3756761211343dacb9791eb459c488": {
+   "call": [
+    "module",
+    "rrtmg_mcica_wrf"
+   ],
+   "mode": "door"
+  },
+  "5d7aea73ed3494ed472397a00fdab84809332ce1bd243263e347000da5ec55ea": {
+   "call": [
+    "module",
+    "nwp_windows"
+   ],
+   "mode": "door"
+  },
+  "5db806876f830d72f306e8a74baae392c53f5d6bf23119bbd5016f3718803733": {
+   "call": [
+    "adjoint",
+    "f32",
+    35,
+    [],
+    "Smagorinsky"
+   ],
+   "mode": "door"
+  },
+  "5e903734960e76a249f2a60ebbbc48a1ca8dbc921e4bc9853d43492f8d589b0e": {
+   "call": [
+    "adjoint",
+    "f32",
+    35,
+    [],
+    "surface layer"
+   ],
+   "mode": "door"
+  },
+  "5eac6c1d672997df599c3ee8dc59f5d6aa8539525638f98b1c1e3846ce1c87e3": {
+   "call": [
+    "module",
+    "health"
+   ],
+   "mode": "door"
+  },
+  "5eb38c614f1a5c8b188f2f1f9a7c9cc4613dd4ac4dc04076a00e120c8cf333d2": {
+   "call": [
+    "defines",
+    "mynn_surface",
+    [
+     [
+      "MYNN_SFCLAY_GSL_WRF39",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      15680
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "6202f7fa04555f65d7896f61ff0208a9a843cc9bc148312a38c3817726823df8": {
+   "call": [
+    "call",
+    "ad.regional.families.lbc_outflow.handlers",
+    "_module",
+    "ad"
+   ],
+   "mode": "door"
+  },
+  "63264d13b22b3c4422f0d76af5419bdf6ea5112453af0a9af1b75f6ad1a97b77": {
+   "call": [
+    "defines",
+    "thompson_aerosol_state",
+    [
+     [
+      "THOMPSON_AA_WRF39",
+      1
+     ],
+     [
+      "THOMPSON_AA_GRAPH_STEP",
+      1
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "6350381525c91d554af3244e53088b804d8760d2a4d0ec4915edb77dbe6510e6": {
+   "call": [
+    "call",
+    "core.mynn_pbl_gpu",
+    "_nonpositive"
+   ],
+   "kernel": "ba2ba89766975da63979d86720207288ef0ecf6f4ab0c05590588eee2b1b2b32",
+   "mode": "door"
+  },
+  "646302744e5d4ce50d29f82c03caf5e67b33c079988ffbadec63e8cbe789d0d5": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_FAST_MATH",
+      1
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "64c16e571a4426685bf6c0a35889dfc8951740b20af685a45ec1f3143e2f3190": {
+   "call": [
+    "call",
+    "core.cumulus_clock",
+    "_advance_kernel"
+   ],
+   "mode": "door"
+  },
+  "65ec23ee7c2b1871289d7f40341abc31acde7f1fe714fef79c1dd0a0cebe6592": {
+   "call": [
+    "call",
+    "core.physics",
+    "_phy_prep_heights_kernel",
+    true
+   ],
+   "kernel": "7f5078c1748d706a190a3a7a518e69311d4061da34eb5c7f5548ed3bd4acbf7a",
+   "mode": "door"
+  },
+  "678bb399d3b7b1e03850ba68a67ec29020d2e09b200bc072efab95710ee34821": {
+   "call": [
+    "adjoint",
+    "f32",
+    35,
+    [],
+    "dycore"
+   ],
+   "mode": "door"
+  },
+  "67d071de199b605fa39afee1703d6a914c031f1bcad6967bede9b28ea6de33ae": {
+   "call": [
+    "module",
+    "noah"
+   ],
+   "mode": "adjoint"
+  },
+  "68cacdd21a6b29c426696b25bb91fe56619a996ab62b8ba723d94e36ed5331f9": {
+   "call": [
+    "literal",
+    "woof/core/noah_forcing.py",
+    "noah_forcing"
+   ],
+   "mode": "door"
+  },
+  "69bc3e15c179c2651654665e9c1413a2929f0de7ac99969b0c156deb419ea250": {
+   "call": [
+    "joined_acoustic",
+    true,
+    true,
+    false,
+    49,
+    160,
+    200
+   ],
+   "mode": "door"
+  },
+  "6c93f74692c09257b0da1b5dce02994bf2287ba22927f8c6a2f98a986c8f5b14": {
+   "call": [
+    "call",
+    "core.moist",
+    "_update_scalar_kernel",
+    false,
+    true,
+    true,
+    false
+   ],
+   "kernel": "d37ad0fe73d64eab913aeec8e0824138cbcd3011077361856f3af3c04f8bd07a",
+   "mode": "door"
+  },
+  "6cb8c12496e68e844413c69b94fc87078df4540c9be62bc29931cff6b2c41a1e": {
+   "call": [
+    "adjoint",
+    "f32",
+    35,
+    [],
+    "Smagorinsky branches"
+   ],
+   "mode": "fast"
+  },
+  "6d416898b02ba8deccb22bcfb48a5f122f1d83618a8b9cc04dcb5bd41af76765": {
+   "call": [
+    "literal_kernel",
+    "woof/core/physics.py",
+    "gpuwm_compose_pbl_radiation_cumulus"
+   ],
+   "kernel": "9ca3f044f0ddb0627c36ab5f00bc0be0662b370f8f63e5cd1ad97cab0d71663c",
+   "mode": "door"
+  },
+  "6d4f5e9fb3c13a5636cd770cc04c4dd509e2b81d08978c87df190d3a670ef8df": {
+   "call": [
+    "call",
+    "ensemble.severe",
+    "source"
+   ],
+   "mode": "door"
+  },
+  "6d6152d9fef6b51b5c379da9284ea097c681c730e2770e49b5364d006e898e0d": {
+   "call": [
+    "literal_kernel",
+    "woof/core/health_ledger.py",
+    "gpuwm_masked_clear"
+   ],
+   "kernel": "f26456e16978b18d3c691755ba233e438c7b80e03e71e7dfbab110818be6858c",
+   "mode": "door"
+  },
+  "6df7cc5efdb4b9ebecf231dcfbd80f5cde4c7ba98ba87018b8f7418b6d80a157": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      35280
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "6e4b0649b3b9c476533dd230a6fe18e71f6baa3c19dc1473b4d8fff98f7cb241": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      32000
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "6e986833e8eeba5a3d4492172462d19df3322a274402dc21c867f3834c63f74c": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      20480
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "6f098f70e9688d51772809ffd1308f570d698259da7b148b062e916ba0fb950e": {
+   "call": [
+    "defines",
+    "advection",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      128
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      160
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "707f5472b7de0271bb46fb4d08075c50b292c9df1bd81a2db0e594cd3cbad47a": {
+   "call": [
+    "defines",
+    "lbc_state",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      48
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      60
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "71e9d3b83a6880f8d2d5fe19d29e5c2586fdd99274e2e4e37907d8535e36af97": {
+   "call": [
+    "call",
+    "core.dycore",
+    "_couple_momentum_kernel",
+    true,
+    false
+   ],
+   "kernel": "a760d7b2ed843e4a4493b186ccd4072c26a70eb7faabb935a647901e75b8ac00",
+   "mode": "door"
+  },
+  "72b7511f7688d3c3eb29bb9e5819038681876755b491a06972faad0555b1b53a": {
+   "call": [
+    "defines",
+    "lbc_state",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      168
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      210
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "73035dede3a8aed971c405c07faf2478201bf22bcec82b1d2cfd24f4845e1d99": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ],
+     [
+      "MYNN_BOULAC_DOWN_SIGN",
+      1
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "769ee7a5b39c0025a9c745b5add8d24ee44ecafd771cea34bf9e5e93cea2073a": {
+   "call": [
+    "defines",
+    "lbc_state",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      35
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      32
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      32
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "7770b919deeabac959b6107c533700815c69b3161cff13d03a3d9ac2c21f6686": {
+   "call": [
+    "defines",
+    "mynn_surface",
+    [
+     [
+      "MYNN_SFCLAY_GSL_WRF39",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      20480
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "78a58662193d4980899375a956005311311a96306dbe15263d5d43fb8924cf95": {
+   "call": [
+    "defines",
+    "acoustic",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      112
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      140
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "78e2fc415ed62dbdc51f1a118d5fc9aa879026802a129888e91be0e6b2cd83c7": {
+   "call": [
+    "module",
+    "thompson_fall"
+   ],
+   "mode": "door"
+  },
+  "792b0719c397d2062efd30a63d39ab46b851b2872972791c8f76ee4c5b481053": {
+   "call": [
+    "thompson_aerosol_f32",
+    "thompson_aerosol_state"
+   ],
+   "mode": "door"
+  },
+  "796bcb26860c14468d7e3a2ec985a2f80514549d6bb8ca34150a9426ea98b328": {
+   "call": [
+    "composed",
+    "composed:scalar_pack[3]"
+   ],
+   "mode": "door"
+  },
+  "7c2168c4d6f0f00240993c4d71d43e897e7752a899521aed6c876af299065013": {
+   "call": [
+    "composed",
+    "composed:thompson_f32_fast_pow"
+   ],
+   "mode": "door"
+  },
+  "7d88eb0f2ef04e2a53768092e45ca681565aeb92c40be3bc8d5073423b6dcd5e": {
+   "call": [
+    "module",
+    "joined_planes"
+   ],
+   "mode": "door"
+  },
+  "7e5fa7ed604885de3b6f23784e7487039c62a44ed5580a624121b5be3d7dc105": {
+   "call": [
+    "defines",
+    "acoustic",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      128
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      160
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "7f671a4aae7b9b82513c0e57eda1ce0d3dd0ef06fee35884cc11ddef5c7fc86c": {
+   "call": [
+    "call",
+    "hydro.routed_init",
+    "replay_source",
+    false
+   ],
+   "mode": "door"
+  },
+  "8294040fa082271661d0173ed1ab1c2089b623597688f8d1bb20c3f8381078be": {
+   "call": [
+    "ruc_fused",
+    9,
+    "wrf_45",
+    "wrf_45"
+   ],
+   "mode": "door"
+  },
+  "82c1aabfe067b944f29f9d856a19e6253757c6abde3f2b9b0cefbd6f851f53da": {
+   "call": [
+    "module",
+    "real_init_math"
+   ],
+   "mode": "door"
+  },
+  "8347852549f6026be2c26dd6ad3591b825ee2071db249f749021cb98a04455d8": {
+   "call": [
+    "adjoint",
+    "f32",
+    35,
+    [],
+    "sums"
+   ],
+   "mode": "door"
+  },
+  "8353bc7b9c569394c4bb332a3ce5f20347801ff1790c7ca3de16a52f3660e2d6": {
+   "call": [
+    "defines",
+    "lbc_state",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      35
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      32
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      33
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "8408f5f43acf1c4ba0d70276e8488fb47ad479508da16d3e66b83c8561abf15f": {
+   "call": [
+    "call",
+    "hydro.troute_mc",
+    "_module",
+    0,
+    false
+   ],
+   "mode": "door"
+  },
+  "858de9601fec0b82edb34c4e094247c813a8cb5a4c7457cf917a2c7bfe440e77": {
+   "call": [
+    "module",
+    "rk_bookkeeping"
+   ],
+   "mode": "door"
+  },
+  "85d3fa5d2d00f36c7201a71a7c18b9abff9cf53cae65cc82ca97492be50053f8": {
+   "call": [
+    "module",
+    "bandwidth_glue"
+   ],
+   "mode": "door"
+  },
+  "867fe4fa70446b9768609671f4b0a33cc8cac06b8b2aea50f516b70b7ba0be87": {
+   "call": [
+    "literal_kernel",
+    "woof/core/ruc_fused.py",
+    "gpuwm_ruc_sfcdiags_exner_powers"
+   ],
+   "kernel": "947100f1018ebd6a66f0da65f29ce4e433e595fc23879f0613fbb59a3adf77bd",
+   "mode": "door"
+  },
+  "87049d6f03fb5d5b820850edb06db5db839d79a0e9a5c1e37ae4d6c562ce7d12": {
+   "call": [
+    "defines",
+    "refl",
+    [
+     [
+      "REFL_KMAX",
+      49
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "8740f52a4f35d3783c890d4fa184217ffa6963094a8310ead773333672da85f8": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ],
+     [
+      "MYNN_COLUMN_MASS",
+      1
+     ],
+     [
+      "MYNN_FILL_HEAT_ONCE",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      256
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "87977c71b92c019cc182f63a0e64a22913dce7cc8c446e215a6269b91792cfad": {
+   "call": [
+    "module",
+    "solar_eclipse"
+   ],
+   "mode": "door-binary64"
+  },
+  "87ef41ee13b585e56b5ac5ef5ba4455b8305dff68894215f4c511505e044e5f2": {
+   "call": [
+    "call",
+    "core.physics",
+    "_phy_prep_destagger_uv_kernel"
+   ],
+   "kernel": "ec66b2ce3a0b169d816d9df3792ffe08f0ff1884c77401b494dfef5ff4fa771f",
+   "mode": "door"
+  },
+  "881e8db08dda5e2f3189df3175b3c49b8d66eabb4f863af6db0fa9e3039842b4": {
+   "call": [
+    "module",
+    "sfclay_dx2d"
+   ],
+   "mode": "door"
+  },
+  "8a1835a69abfaf782ffe6af9699d36991d608059d931da612171f15adb4d7234": {
+   "call": [
+    "call",
+    "core.moist",
+    "_pd_fold_kernel",
+    3
+   ],
+   "kernel": "17a7dfe0880030360518d0333b13564db3c94c1b831046bc44ee39abd3ef4747",
+   "mode": "door"
+  },
+  "8ae63e21302aad40b6655a43b0cf3991ba51bf44b4af9d6404700002e4813db4": {
+   "call": [
+    "literal",
+    "woof/core/mynn471_gpu.py",
+    "mynn471_copy"
+   ],
+   "mode": "door"
+  },
+  "8cd9c7eb78c0429e8ee14730e95249921225dd29648e158312f4d2855f2bc5cd": {
+   "call": [
+    "literal",
+    "woof/core/ruc_fused.py",
+    "ruc_latch_refusal"
+   ],
+   "mode": "door"
+  },
+  "8e8a177c2dd76b44fd64b388a4dc3cbbf02f7b101379020d11f5e01a4948da9c": {
+   "call": [
+    "defines",
+    "lbc_state",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      35
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      33
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      32
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "8f3a2fb5c4ed3b30956afafb9e5b73054ae27094b76defd62c7b520f1a1c584c": {
+   "call": [
+    "joined_acoustic",
+    true,
+    true,
+    false,
+    49,
+    112,
+    140
+   ],
+   "mode": "door"
+  },
+  "90c48b98a08fa87fc1cabfe41cb0ba7c6ef52e74817f4502c08d494ecacfb905": {
+   "call": [
+    "module",
+    "diff6_seam"
+   ],
+   "mode": "door"
+  },
+  "90ef506a21c34f5aaa1a7180de146c20128b9631594c0dde9abaeaca3e3e1f5b": {
+   "call": [
+    "defines",
+    "rrtmgp_rte",
+    [
+     [
+      "RRTMGP_MAX_LAYERS",
+      50
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "922c5771c011c5c76798942be260c4d82f5dd35e4e0d11e6518d92a7b8c63048": {
+   "call": [
+    "adjoint",
+    "f32",
+    35,
+    [],
+    "Thompson"
+   ],
+   "mode": "door"
+  },
+  "92bafa231832b4ff8a02985c41c28149bd7bee7bc3fb21518dd669c03bd0c801": {
+   "call": [
+    "defines",
+    "smag2d",
+    [
+     [
+      "GPUWM_SMAG_INDEX32",
+      1
+     ]
+    ]
+   ],
+   "mode": "fast"
+  },
+  "932fd5980a325932f54d02eded7581a6e471f2d5be5ebac5285273170a07ea64": {
+   "call": [
+    "no_ftz",
+    "mskf",
+    [
+     [
+      "GPUWM_MSKF_NO_AEROSOL",
+      1
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "938419a99b3ffc2a13cf46f2773ef050d795e077916ab3a76b69d0ff70f9cec2": {
+   "call": [
+    "defines",
+    "advection",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      35
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      32
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      32
+     ]
+    ]
+   ],
+   "mode": "door-binary64"
+  },
+  "940284239d89860890c592c5e850c2891a5f0960d03698573a77f020e2b5ad77": {
+   "call": [
+    "module",
+    "microphysics_validation"
+   ],
+   "mode": "door"
+  },
+  "9528d4f10ab1fdaa8acf7f3f8d0b9200923e423585a42a7627553646965cd761": {
+   "call": [
+    "joined_acoustic",
+    true,
+    false,
+    false,
+    49,
+    168,
+    210
+   ],
+   "mode": "door"
+  },
+  "954b4283f84f00e22d3641b473142887654d02161f30cb53d631147799001b42": {
+   "call": [
+    "module",
+    "gfdleta_column"
+   ],
+   "mode": "door"
+  },
+  "97821f83aadd18d35942c5f3940a3c042e94ab81b4de36bdf320506a45f08bcf": {
+   "call": [
+    "module",
+    "nwp_hail"
+   ],
+   "mode": "door"
+  },
+  "9834f0af0ea0b8a979d243f9e0e0dbd6c9d9c136bae86ba031729c7abe67bac7": {
+   "call": [
+    "literal_kernel",
+    "woof/ingest/lateral_bc.py",
+    "gpuwm_relaxed_mass_heat"
+   ],
+   "kernel": "6c2a3ebb8dbbbe3eebf272a561df18ea03fd01ac61d0644632f81c0ed4c03856",
+   "mode": "door"
+  },
+  "99ab650546ee849aa042b97093c767ec5ebec76dc2e6756f7aa38d8bb423a61b": {
+   "call": [
+    "module",
+    "thompson"
+   ],
+   "mode": "door-adjoint"
+  },
+  "99e6e7e37a05b05a189ee95451ae5d6a0eb0eccff1eec9db90afb10ede379780": {
+   "call": [
+    "module",
+    "wsm6"
+   ],
+   "mode": "door"
+  },
+  "9b45eef9c156e02aa310ca817f7331d065b5dbb7daa683640652b2d6c1ace9da": {
+   "call": [
+    "fast",
+    "rrtmgp_rte",
+    [
+     [
+      "RRTMGP_MAX_LAYERS",
+      62
+     ],
+     [
+      "RRTMGP_FAST_MATH",
+      1
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "9bf27281d3d3004c45745517aef30bdcab1d7ac8ba70a8f0e53bdd6ff2af43d2": {
+   "call": [
+    "call",
+    "core.arwen_plus_mixing",
+    "_smag_module",
+    true
+   ],
+   "mode": "door"
+  },
+  "9c3aeac6d52543731797c380a963cc9fa8365a4e8d24ccee399994d3f1846937": {
+   "call": [
+    "call",
+    "core.mynn_pbl_gpu",
+    "_validation_batch_kernel",
+    "mynn_pbl_nonfinite",
+    50
+   ],
+   "mode": "door"
+  },
+  "9ee4fc3af31fe2dbdb987c037b7e1808027c6b60f2b8cf171e6b9e35f97bdbfc": {
+   "call": [
+    "module",
+    "sfclay"
+   ],
+   "mode": "door"
+  },
+  "a0a8e710c007a257bb6eec86be2ff45556a3f53b7042e7724cb512b875004f69": {
+   "call": [
+    "composed",
+    "direct:rrtmg_mcica_cloudy"
+   ],
+   "mode": "door"
+  },
+  "a13636196e595cba934c2e82c980bae2a74902845182e9750efeb3edecb520df": {
+   "call": [
+    "call",
+    "core.cumulus_clock",
+    "_clear_kernel"
+   ],
+   "mode": "door"
+  },
+  "a22c2caa70c28a76e92bb6e1b9eb22fd2dab39200767927b198fe8d009dfcd38": {
+   "call": [
+    "module",
+    "upper_wind_limiter"
+   ],
+   "mode": "door"
+  },
+  "a4e2987e9f2b6dee595de933be361e8cd18e0ef755e4fabfdd14e1cfd909fb52": {
+   "call": [
+    "literal",
+    "woof/ad/regional/reference.py",
+    "diff6_limiter_state"
+   ],
+   "mode": "door"
+  },
+  "a59151c343837439c17835b37004554216f8c80a55325665def2f3ddcb7b7225": {
+   "call": [
+    "call",
+    "core.arwen_plus_acoustic",
+    "acoustic_source"
+   ],
+   "mode": "door"
+  },
+  "a64663eaf15049b40d9ef14918841d6b84713eec0ab2e0ce71e87ab750d90894": {
+   "call": [
+    "adjoint",
+    "f32",
+    35,
+    [],
+    "acoustic columns"
+   ],
+   "mode": "door"
+  },
+  "a73cf473793b7e482d43d697488abda9a88e58486e1364d82f3513722d6f01d5": {
+   "call": [
+    "module",
+    "thompson_cold_start"
+   ],
+   "mode": "door"
+  },
+  "a7bac0cb407ef6308a116f6cdc1f46a70c7a412e715b6710fb4a87b3d71c333e": {
+   "call": [
+    "module",
+    "noah"
+   ],
+   "mode": "door"
+  },
+  "a995ae9f4e06a290dcd8569ed46608959646196b73e16841892c5fe6d0b7b2ee": {
+   "call": [
+    "module",
+    "mynn_surface"
+   ],
+   "mode": "door"
+  },
+  "aa8bee473eaf213c2efc202cbd4385512eb9d52f442bab312019e4efb0d4b837": {
+   "call": [
+    "defines",
+    "smag2d",
+    [
+     [
+      "GPUWM_SMAG_INDEX32",
+      1
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "af290ea316d449f062e8ecfc85df9f3b85652e81ef2f3addfbe17edf3650d53a": {
+   "call": [
+    "module",
+    "mskf"
+   ],
+   "mode": "strict"
+  },
+  "b05714507af445e42cd0758b329fae48cb629dd70b42a5daa6f7dd84bd42407e": {
+   "call": [
+    "composed",
+    "direct:rrtmg_legacy_adapter"
+   ],
+   "mode": "door"
+  },
+  "b112716ce32f59ef7ee54518c8d1958f1d86250153e951f7d7781f14bce66027": {
+   "call": [
+    "defines",
+    "diagnostics",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      35
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      32
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      32
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "b123059ce857fb9a90a10a5532501b4a699b8c89937201af0f9aec0ac919f118": {
+   "call": [
+    "module",
+    "advection"
+   ],
+   "mode": "door-binary64"
+  },
+  "b12d14312ff9f155470bcdf6ae50e12b3ded4feec657fa9d9e7ec830518a42aa": {
+   "call": [
+    "defines",
+    "acoustic",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      168
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      210
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "b1a60daecc5473be5fd24a3ce4e62765ab171c2d9a96c93c4225c9d60140a4c8": {
+   "call": [
+    "module",
+    "ysu_480"
+   ],
+   "mode": "fast"
+  },
+  "b1db2fc9b83c554da5e0980459ff52026e9df76f11fb2730746e186cdcc72de7": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "b34f1b261afd4f556701f4c178e843ac42bb9f233913029d97e6f18377adceec": {
+   "call": [
+    "adjoint",
+    "f32",
+    35,
+    [],
+    "radiative transfer"
+   ],
+   "mode": "door"
+  },
+  "b36afffb5d6fbc382fb2912a66922f973914493a34c80ed54aad5ce08aec4ed8": {
+   "call": [
+    "noahmp",
+    "noahmp_libm_slab",
+    true
+   ],
+   "mode": "door-binary64"
+  },
+  "b3893d4a34409d7ced15b2fd031e52f0848666b49b9d5366353f8851b346391e": {
+   "call": [
+    "joined_acoustic",
+    false,
+    true,
+    false
+   ],
+   "mode": "fast"
+  },
+  "b5affc591657b200aed4996aed167489d2f25b5ceb9b60ca456946a4122bf7e8": {
+   "call": [
+    "composed",
+    "composed:noah_sfcdiags"
+   ],
+   "mode": "door-binary64"
+  },
+  "b66932587312bfebf40ce71e8d354336f308f69c4089ac2cae9866991472400a": {
+   "call": [
+    "call",
+    "core.dycore",
+    "_couple_momentum_faces_kernel",
+    true,
+    "x",
+    true
+   ],
+   "kernel": "141c5b77ef7c520ebb6acccb4d96d36764e4c69a1f122737cfadffacf877d74a",
+   "mode": "door"
+  },
+  "b6cf1faf61e81600e620ad3ac62896ef9e901e50c12a6a94823a092cce7181fc": {
+   "call": [
+    "module",
+    "ysu_480"
+   ],
+   "mode": "door"
+  },
+  "b751195222cb7afba8c426649fc0b19914a2981b49b949c1bde4e47241ddad6c": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ],
+     [
+      "MYNN_COLUMN_MASS",
+      1
+     ],
+     [
+      "MYNN_FILL_HEAT_ONCE",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      35280
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "b7a72203db35c1c8a5fb050d821728ab3fac30f875c1bf0af052ff6bdd6c0837": {
+   "call": [
+    "composed",
+    "composed:nextgen_reservoirs"
+   ],
+   "mode": "door"
+  },
+  "b88262b27ba3f06cb67d4f72528fadacd8f5b1e68ed32950ab5f4a9bb9db3bab": {
+   "call": [
+    "literal_kernel",
+    "woof/ingest/lateral_bc.py",
+    "gpuwm_relaxed_mass_heat"
+   ],
+   "kernel": "6c2a3ebb8dbbbe3eebf272a561df18ea03fd01ac61d0644632f81c0ed4c03856",
+   "mode": "door"
+  },
+  "b8967a50f5c8ba410d33043163531e9c77b068fe2d52eec09f159702dfbac0b7": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ],
+     [
+      "MYNN_COLUMN_MASS",
+      1
+     ],
+     [
+      "MYNN_FILL_HEAT_ONCE",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      2880
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "b9514775aebe0d3582b0a90c3e1aff94e076354d0877d2e470aa20787f887b1b": {
+   "call": [
+    "defines",
+    "vert_interp",
+    [
+     [
+      "WRF_VI_MAX_LEVELS",
+      64
+     ],
+     [
+      "WRF_VI_GROUND_FLOOR",
+      1
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "b9d88f69e23de47a9c248d83a7792ff15beab855fb537a7ff6b70944e7f9dd53": {
+   "call": [
+    "call",
+    "core.arwen_plus_acoustic",
+    "get_sumflux_kernel",
+    "copy_sumflux_vec4"
+   ],
+   "mode": "door"
+  },
+  "bb909d7f7416529fe71b70d106dbd978f5c17af2348d79848dc85aeed116f0c4": {
+   "call": [
+    "module",
+    "noah_init"
+   ],
+   "mode": "door"
+  },
+  "bc03ed595bacc546d8e041fbb1d11b5bb3b3b90760ef06ea1dd1f0f18b4de931": {
+   "call": [
+    "module",
+    "spec_bdy"
+   ],
+   "mode": "door"
+  },
+  "bc91d4c527fc8f370f3d5598f0379c7e096d9fa9b5306d5d78cc4f2647fcdeea": {
+   "call": [
+    "module",
+    "wrf_cold_start_w"
+   ],
+   "mode": "door"
+  },
+  "bcbec696c8cad79ef66bdde7ed40ce6ee7d982dc716a0481be2f0cb043ca6be4": {
+   "call": [
+    "module",
+    "smag2d"
+   ],
+   "mode": "fast"
+  },
+  "be41f8092a63933c6165f67e59f03afaa89bacbd6ffbf1a5ddcef367f38e4bcc": {
+   "call": [
+    "module",
+    "diff6"
+   ],
+   "mode": "door"
+  },
+  "be6544d41a12fc59327ae95463804b7ab6fa95dca1689218358ab629728b7672": {
+   "call": [
+    "defines",
+    "mynn_surface",
+    [
+     [
+      "MYNN_SFCLAY_GSL_WRF39",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      256
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "bf76449662a72111ec8733ee93404ec17c5f06cb6a352db8aa1f11d607f40a87": {
+   "call": [
+    "defines",
+    "acoustic",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      16
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      16
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "bfaf1c937dbfdf71b5a07ff070160443db826169831942c087f4516eb0150c48": {
+   "call": [
+    "module",
+    "wsm6r"
+   ],
+   "mode": "door"
+  },
+  "c04d04015af94c4dea63d605b3bbb19838e0b389525c533188441517e3b3be91": {
+   "call": [
+    "module",
+    "ishmael"
+   ],
+   "mode": "door"
+  },
+  "c25843a2116d67f405b7229f3b2122df22bede9297ce93547dc59006be969d92": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ],
+     [
+      "MYNN_COLUMN_MASS",
+      1
+     ],
+     [
+      "MYNN_FILL_HEAT_ONCE",
+      1
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "c38dd2f90e1d20bfed53391bfaef70c847d9d08236d9793da08d645f00d09a60": {
+   "call": [
+    "defines",
+    "rrtmgp_rte",
+    [
+     [
+      "RRTMGP_MAX_LAYERS",
+      49
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "c4150962a624c56e16dcc42887dbdc1881102e6c8f2642180719b81545ba8411": {
+   "call": [
+    "call",
+    "core.physics",
+    "_phy_prep_heights_kernel",
+    false
+   ],
+   "kernel": "3b95733fb96861b16111e8d524e9187e01daa59de62b847f6e834c4bb4e1cdaa",
+   "mode": "door"
+  },
+  "c440ae5f79e0d955d073355d0bfcd7fa7bd6567de26da5f2a61e5f4e676e1934": {
+   "call": [
+    "module",
+    "hail"
+   ],
+   "mode": "door-binary64"
+  },
+  "c4cd49dc2b2fa470e0f2b9a1cea098b748e24db45bad0906dd0dd20e7a85619e": {
+   "call": [
+    "composed",
+    "composed:p3_reflectivity"
+   ],
+   "mode": "door"
+  },
+  "c4da346612efbcb414bad661bac4ae4716318732e32f826304335ea84e9c263a": {
+   "call": [
+    "adjoint",
+    "f32",
+    35,
+    [],
+    "acoustic"
+   ],
+   "mode": "door"
+  },
+  "c5a628123a2824da08695693faac971861d62465a5878dd96520248bb320a9a9": {
+   "call": [
+    "module",
+    "mynn_pbl"
+   ],
+   "mode": "door-plus"
+  },
+  "c6212785956b530fca3351607dfca7d36012cc393bd0489935cad7ae4424e589": {
+   "call": [
+    "defines",
+    "thompson_aerosol_sat",
+    [
+     [
+      "THOMPSON_AA_WRF39",
+      1
+     ],
+     [
+      "THOMPSON_AA_GRAPH_STEP",
+      1
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "c8483dc2642cde37c9b2dde75ca9e3c275ceeeec10517d56580fbe0f11340fba": {
+   "call": [
+    "module",
+    "wdm7"
+   ],
+   "mode": "door"
+  },
+  "c9cb829e230edf8bf08ecf4359337ee73bcca53ca272637d6e537c825072dae5": {
+   "call": [
+    "adjoint",
+    "f32",
+    35,
+    [],
+    "advection"
+   ],
+   "mode": "door"
+  },
+  "ca9152de8158c9e78a9c5e12d4170123ec143bf7cfb3a930eea503eea502a03f": {
+   "call": [
+    "module",
+    "nssl2_fused_gs"
+   ],
+   "mode": "door"
+  },
+  "cb3d79e8ac4898559a012a7e3f09fd8acaac94b979d0f6539ea92b0480448dc7": {
+   "call": [
+    "joined_acoustic",
+    true,
+    true,
+    false,
+    49,
+    48,
+    60
+   ],
+   "mode": "door"
+  },
+  "cb9c16c58061a93bc7434a6532307ed5e96eaf3a93c2994435959eaf8e61d40e": {
+   "call": [
+    "call",
+    "core.kf",
+    "_kf_module",
+    0,
+    1,
+    null,
+    true
+   ],
+   "mode": "door"
+  },
+  "cc8a29ac1e58b20750bb2c05cb1bbc446ba04f1de3a97e3cce64335eefa53863": {
+   "call": [
+    "defines",
+    "advection",
+    [
+     [
+      "GPUWM_ADVECTION_RECIPROCAL",
+      1
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "ccef701f1f1ddc3fda00b3e023a28874c32e62e1b63b5a02adebd7de47bb51f6": {
+   "call": [
+    "literal",
+    "woof/core/gfl.py",
+    "gfl_pack_lanes"
+   ],
+   "mode": "door"
+  },
+  "cd9204678c7aa64af8ebc8ed3936e95a53150f783b7dcf32d63db0e2bb93fbb9": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      2880
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "cea476cd413f7c952a8b16ecbf7a90b9cd67f5bc9c3f24141dde763222b6ed68": {
+   "call": [
+    "module",
+    "shcu_nscv"
+   ],
+   "mode": "door"
+  },
+  "cfe5d4f20414e19ceccf78e7b65c0a8da654afa503637b74f79d8042b16dc4f9": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "d17b458b8482bf34c22bb0f5313b1a030aa0d787349b0afd83c04ca91e083ba3": {
+   "call": [
+    "call",
+    "core.moist",
+    "_pd_fold_kernel",
+    1
+   ],
+   "kernel": "4d52b4d32b18cfeda9376cc4eceab52ad98c843cd4670576d1c2efefe1ee6b1c",
+   "mode": "door"
+  },
+  "d3ef1171efded8d228185ecf8f2614c3f0bcd13d0e571629a9274e1fe5026b97": {
+   "call": [
+    "module",
+    "acoustic"
+   ],
+   "mode": "door"
+  },
+  "d485901b7d3b47a000e648293a622a5279a74e83898b73c168c298f79c7db026": {
+   "call": [
+    "call",
+    "core.dycore",
+    "_omega_column_kernel",
+    true
+   ],
+   "kernel": "0692a498633fecfac05c47c42aa1c6fa4c1040b75c2f9f4b2b7f60bb7c51919f",
+   "mode": "door"
+  },
+  "d4c1442ae180397e26e7573c3e2405a9191b2f36f335f2c4bf3b0cd3714dbe85": {
+   "call": [
+    "module",
+    "acoustic"
+   ],
+   "mode": "fast"
+  },
+  "d563bd9519a9b954f9d1144cf9229529b89a68a0d4b394ff51dc513763d20add": {
+   "call": [
+    "call",
+    "hydro.runoff",
+    "compile_unit",
+    false
+   ],
+   "mode": "door"
+  },
+  "d5b716294578079afb85512cf73e9b38e6ec3b3fc4dffba572d585d89b3f1fd0": {
+   "call": [
+    "composed",
+    "composed:dycore_slow_fast"
+   ],
+   "mode": "door"
+  },
+  "d6bf68d8f547f0b69e9e1622cea716990ab72c4435a60befb665b20da369c7bc": {
+   "call": [
+    "module",
+    "gfdleta_tables"
+   ],
+   "mode": "door"
+  },
+  "d6c2f8eef706990b5f89111d5a1e14c7276f27741bc82b6f9079ad2c4ab28605": {
+   "call": [
+    "call",
+    "core.dycore",
+    "_couple_momentum_kernel",
+    false,
+    false
+   ],
+   "kernel": "0bda26109eded60e17dd0b3663179b5c1a73545afbf71c3affd0eaa2e43a4e46",
+   "mode": "door"
+  },
+  "d9a82219ee6d750287f5eea377b519f7a7efb5f64c4def4ccac590467f103799": {
+   "call": [
+    "composed",
+    "direct:rrtmg_legacy_prep"
+   ],
+   "mode": "door"
+  },
+  "db89873921ef1f248d4980d38f111be2bd458f1e24741daf9eb5508cb9ba4023": {
+   "call": [
+    "call",
+    "core.physics",
+    "_phy_prep_mass_kernel",
+    [
+     "qv",
+     "qc",
+     "qr",
+     "qi",
+     "qs",
+     "qg"
+    ]
+   ],
+   "kernel": "42a20d09e760ca42f2ee1c23161bdb4753f98a2e7421cec9dd6815e4b33d770c",
+   "mode": "door"
+  },
+  "dca406d0b86992f15e1a4f809c8c48bf68dd26a5da12cf6f6190386371f197c5": {
+   "call": [
+    "module",
+    "gfdleta_column"
+   ],
+   "mode": "strict-2.43"
+  },
+  "dd39bd2bdfd40ff545a2aff0c49f7a0128c191da3a29c1b4fcc9f5f1dc2baa14": {
+   "call": [
+    "defines",
+    "lbc_state",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      160
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      200
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "dda6f0605b050790e1c484acf59c8b67970a1b9995c5c3e207348a7688023248": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ],
+     [
+      "MYNN_COLUMN_MASS",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      20480
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "de111053104f3625a29df060e5d07bf5d0caf476e309fad19e1c8d44f3ebea46": {
+   "call": [
+    "literal_kernel",
+    "woof/core/refl.py",
+    "refl10cm_thompson_dry"
+   ],
+   "kernel": "ed39546098d19e37254c4a7e24598579d639744fc7378a82ed9e96c2ef1976ac",
+   "mode": "door"
+  },
+  "de6774e7425e6d8d602d8ce20d62f66aa29bc970e372adf0b276e725862146b7": {
+   "call": [
+    "call",
+    "core.mynn_pbl_gpu",
+    "_validation_batch_kernel",
+    "mynn_pbl_nonfinite",
+    4
+   ],
+   "mode": "door"
+  },
+  "de7220706d3ca2f736f43e912dbdcee9f6a73037c8ba80b096eaab23b7020bde": {
+   "call": [
+    "module",
+    "horizontal"
+   ],
+   "mode": "door"
+  },
+  "df414e0803a5f65374ff191272339bd304c1b9f8ff4bf79b7027d32da98fb5b0": {
+   "call": [
+    "defines",
+    "rrtmgp_rte",
+    [
+     [
+      "RRTMGP_MAX_LAYERS",
+      63
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "df4668ed02810ab627e7c26e4e24d20bacf9504ecdc950eaabfa7fd17e49322d": {
+   "call": [
+    "defines",
+    "rrtmgp_rte",
+    [
+     [
+      "RRTMGP_MAX_LAYERS",
+      62
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "dfc35bc04c141299c1f388772b707853d0e9a97bf55dba4c0cf700b0a7cc9c83": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ],
+     [
+      "MYNN_COLUMN_MASS",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      2880
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "dfc3ce947719b0ccf7eab9368b81b9b0ec914d9ad01c30e63ef289d3cc190bfa": {
+   "call": [
+    "literal",
+    "woof/core/thompson_cloud_booking.py",
+    "thompson_cloud_column_water_fast"
+   ],
+   "mode": "door"
+  },
+  "e1e886573bc4708ab84e91e7bc818207a41309c16e15154bdd47311882171f82": {
+   "call": [
+    "module",
+    "morrison"
+   ],
+   "mode": "door"
+  },
+  "e2c6f6a4722ba9f40b635fe492ba9c094f5b3bdbb14ac18bb8b360e23f60a1cf": {
+   "call": [
+    "call",
+    "hydro.noahowp.coupling",
+    "compile_unit",
+    false
+   ],
+   "mode": "door"
+  },
+  "e3bf69cd521ed814b1d25350dc81a07c43b1bb8934d0a77197c261cd981b9d86": {
+   "call": [
+    "module",
+    "saxpy"
+   ],
+   "mode": "door"
+  },
+  "e5638f4740c7f3e250af9d697aada592b96a58a4fbeb90f9b52703de741ec9fa": {
+   "call": [
+    "composed",
+    "composed:nest_force_fast_interp"
+   ],
+   "mode": "door"
+  },
+  "e5e5ea38e5443219f4df31af0a5cf5c74c8054c7f2d5fa212677b004cd36a8e0": {
+   "call": [
+    "call",
+    "core.moist",
+    "_pd_fold_kernel",
+    2
+   ],
+   "kernel": "fe3f393140b750691385331551f2c93bf57a4e6a4ab2d3491042a0bf7af37594",
+   "mode": "door"
+  },
+  "e6002bb63a6f43b0dbd5ee423cd05a444efb55c1d87ad6d84ea9b9c2e6c593b1": {
+   "call": [
+    "call",
+    "core.mynn_pbl_gpu",
+    "_nonpositive"
+   ],
+   "kernel": "ba2ba89766975da63979d86720207288ef0ecf6f4ab0c05590588eee2b1b2b32",
+   "mode": "door"
+  },
+  "e68cbf0414c26c4345614e9af610e5bb71c5d3cff0f61fd2fa72676013176598": {
+   "call": [
+    "no_ftz",
+    "mskf",
+    [
+     [
+      "GPUWM_MSKF_NO_AEROSOL",
+      1
+     ],
+     [
+      "KF_CLOSED_HEAT",
+      1
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "e7bb3cc09b7c5ba345e8721f6b2b9a69205aa04d33832eff0ca38e5fc781f689": {
+   "call": [
+    "module",
+    "rrtmg_legacy_solar"
+   ],
+   "mode": "fast"
+  },
+  "e7f659608b5685db519583a91bf5fd1e55fb9c8559d52ea716d55676ff8bff51": {
+   "call": [
+    "call",
+    "core.arwen_plus_advection",
+    "_kernels",
+    0
+   ],
+   "mode": "door"
+  },
+  "ea57c61e2bf34b442a0354c3fc224c400fc83bbf5068357159749157ed2ad6ff": {
+   "call": [
+    "module",
+    "thompson"
+   ],
+   "mode": "door"
+  },
+  "ea8cd34f5e8994412a534db1ceeb03158d5dfd9fadb163c33091e8a63d8a344c": {
+   "call": [
+    "defines",
+    "mynn_surface",
+    [
+     [
+      "MYNN_SFCLAY_GSL_WRF39",
+      1
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "eaf7d2364423e35e43befaf95520b934d6406580943febdbf1e5c32c99d393ee": {
+   "call": [
+    "module",
+    "gfdleta_co2_init"
+   ],
+   "mode": "strict-2.43"
+  },
+  "ece1d812a56ff44a5379371b5b8c82f3795d536163d51f8311b26df43ef31250": {
+   "call": [
+    "defines",
+    "lbc_state",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      36
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      32
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      32
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "ef074ffb6eff31d99974d25e1af3c0c47c0c47be2bbb547af7e5bbd44e0b3224": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ],
+     [
+      "MYNN_COLUMN_MASS",
+      1
+     ],
+     [
+      "MYNN_FILL_HEAT_ONCE",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      32000
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "ef358038ad24967ccfab48a8ef022fab368626d65627722d43769165999f5b6f": {
+   "call": [
+    "module",
+    "solar_albedo"
+   ],
+   "mode": "door"
+  },
+  "f00bb1e5a3903c54c4e427570c95239651e0389927687462b5bcc3ec26d52291": {
+   "call": [
+    "defines",
+    "thompson_aerosol_warm",
+    [
+     [
+      "THOMPSON_AA_WRF39",
+      1
+     ],
+     [
+      "THOMPSON_AA_GRAPH_STEP",
+      1
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "f1fa815dfb805bde48c1e8285c27e94053025c07820cf0a5773b5456fd3db3c6": {
+   "call": [
+    "composed",
+    "composed:rrtmg_sw_fast"
+   ],
+   "mode": "door"
+  },
+  "f3d861766643e63b19223504adb07a0c0e22434e3a08f02c387c85ae77d200cd": {
+   "call": [
+    "call",
+    "core.moist",
+    "_update_scalar_kernel",
+    false,
+    false,
+    true,
+    false
+   ],
+   "kernel": "27d791fc7fc333e717176993151198e35a927eba099b331fbb061ae2d1357a59",
+   "mode": "door"
+  },
+  "f46bbc6b6a9e42c570572ce9edf0bafb60d911961af160c64d3128633f7917ae": {
+   "call": [
+    "call",
+    "core.hail_fast",
+    "_kernel",
+    "hailcast_active"
+   ],
+   "mode": "door-plus"
+  },
+  "f48b2a53f2fdb022dcb4bad0b12966eb0e3f75a6d7ca84579a86cc04544df78a": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "ARWEN_PLUS_MYNN",
+      1
+     ],
+     [
+      "MYNN_COLUMN_MASS",
+      1
+     ],
+     [
+      "MYNN_FILL_HEAT_ONCE",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      1
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      20480
+     ]
+    ]
+   ],
+   "mode": "door-plus"
+  },
+  "f4958de3298bfcd764a5fd848aedfbb13938043ab91132db419408951c0a061e": {
+   "call": [
+    "module",
+    "diffusion"
+   ],
+   "mode": "door"
+  },
+  "f496ebdbcd5575834c2cf349ef6d1d50b02d4a746b4b3591ce82681ab2f826b0": {
+   "call": [
+    "defines",
+    "mynn_pbl",
+    [
+     [
+      "MYNN_GSD41",
+      1
+     ],
+     [
+      "MYNN_FAST_MATH",
+      1
+     ],
+     [
+      "MYNN_COLUMN_MASS",
+      1
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "f545595876ec7ee04566120090dd54933f95bcc52486cd6b5f5c923f70ed7c47": {
+   "call": [
+    "adjoint",
+    "f32",
+    35,
+    [],
+    "positive-definite advection"
+   ],
+   "mode": "door"
+  },
+  "f5d7f1c9a235de85dd0d2416956ce42540f996c507a0fa6fe51af687cf387864": {
+   "call": [
+    "call",
+    "core.dycore",
+    "_couple_momentum_faces_kernel",
+    false,
+    "y",
+    true
+   ],
+   "kernel": "ed591c4fd2e1bd78ac86b202e56fc76e2effea1960bbf97b31ffb8ae7708edfa",
+   "mode": "door"
+  },
+  "f777bb07921f383aad986ffa3768ca7f6a189910a458cb3e5c0d4dc11c9a0b99": {
+   "call": [
+    "module",
+    "nest"
+   ],
+   "mode": "door"
+  },
+  "f790869c2fe17667ca3059ab3736d838415d61b594d7fb548b5a30cf529e0057": {
+   "call": [
+    "joined_acoustic",
+    false,
+    true,
+    false
+   ],
+   "mode": "door"
+  },
+  "f79ac0cf007bb8e5e6156ada543414418fdb5a425985a10f05695cc10196a3f2": {
+   "call": [
+    "adjoint",
+    "f32",
+    35,
+    [],
+    "Noah"
+   ],
+   "mode": "door"
+  },
+  "f8323c282bf188a2e3edc8091bd0f8a6d52bfa413e640602e49f701e403ebff8": {
+   "call": [
+    "literal",
+    "woof/core/deferred_device_checks.py",
+    "gpuwm_any_set"
+   ],
+   "mode": "door"
+  },
+  "f86f6df280d7013d2b71dfa0cbd8133c4c97e47638e93d6f3daf98086d5583b6": {
+   "call": [
+    "fast",
+    "rrtmgp_rte",
+    [
+     [
+      "RRTMGP_MAX_LAYERS",
+      63
+     ],
+     [
+      "RRTMGP_FAST_MATH",
+      1
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "fa42d757b211f33157ef13e24cdd4b8fd743794024ddb4d2bf012bc07fddaab1": {
+   "call": [
+    "module",
+    "nest_microphysics"
+   ],
+   "mode": "door-binary64"
+  },
+  "fa6272cf81debbeefdbb54d8d1a0a564c9f788f07d60087ef8e6c0b15491a30b": {
+   "call": [
+    "adjoint",
+    "f32",
+    35,
+    [],
+    "YSU"
+   ],
+   "mode": "door"
+  },
+  "fa8010b451be3f134363440083687af0cb181b802d19b517dcb44e6f8d12662b": {
+   "call": [
+    "call",
+    "core.physics",
+    "_phy_prep_column_kernel"
+   ],
+   "kernel": "4f74682fbe0782893c698c86a129669b1f4d8f657afe33bd8e9d795469b73385",
+   "mode": "door"
+  },
+  "fc180ac356a766b27ef9619d47dbf3d07f480013ebbc9a4c7fa19c0e31ef3dc8": {
+   "call": [
+    "module",
+    "mskf"
+   ],
+   "mode": "door"
+  },
+  "fc3db76bd0348c61e3595f82977302a0848e2a54222ddc71d104f8c5035c6393": {
+   "call": [
+    "module",
+    "nssl2"
+   ],
+   "mode": "door"
+  },
+  "fc71658f132d51f32d284b3a3f98f52dae8d6acce3199880ee047460225996af": {
+   "call": [
+    "literal",
+    "woof/core/tendency_coupling.py",
+    "couple_mass_rates"
+   ],
+   "mode": "door"
+  },
+  "fc72808b322c0fe738d4081262785c1f0fdfd45748098eb3f1ad2eebccff352f": {
+   "call": [
+    "defines",
+    "advection",
+    [
+     [
+      "GPUWM_SHAPE_NZ",
+      49
+     ],
+     [
+      "GPUWM_SHAPE_NY",
+      16
+     ],
+     [
+      "GPUWM_SHAPE_NX",
+      16
+     ]
+    ]
+   ],
+   "mode": "door"
+  },
+  "feac71d17599d25b3ff53387df8c9864e9461cedbbd3791cca6551883e151637": {
+   "call": [
+    "module",
+    "kf"
+   ],
+   "mode": "door"
+  }
+ }
+}

@@ -712,6 +712,11 @@ pub struct ContourRules {
     pub wide_from_km: u32,
     pub wide_every: usize,
     pub wide_widths: (u32, u32),
+    /// A wide map marks no L above the first of these values and no H below the
+    /// second, in the field's units: a pressure of 1013 hPa between two deep
+    /// lows is a maximum, and no high.  None marks by the surroundings alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wide_marks: Option<(i32, i32)>,
 }
 
 /// A translucent banded fill drawn beneath a contour layer: a value at or
@@ -955,6 +960,10 @@ pub struct MapRenderRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legend_crop_step: Option<f64>,
     pub cbar_tick_step: Option<f64>,
+    /// Words the colour bar carries at these values in place of its numbers: a map whose bands are kinds of a thing
+    /// (rain, sleet, snow), not amounts. Empty -- every other map -- labels the bar with its own ticks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cbar_names: Vec<(f64, String)>,
     #[serde(default)]
     pub render_density: RenderDensity,
     #[serde(default)]
@@ -1024,13 +1033,13 @@ pub struct MapRenderRequest {
     #[serde(default)]
     pub wind_streamlines: Vec<WindStreamlineLayer>,
     pub semantics: Option<ProductSemantics>,
-    /// The note the map carries when the field has no value the colour
-    /// scale draws (for example "No 0 C level: ..."). `None` uses the
-    /// renderer's generic note. See `render::empty_map_note`.
+    /// The product's reason for a map with nothing to draw (for example "No 0 C level: ..."), and when it is true.
+    /// Where it is not, or with `None`, the note says what the values and the scale show. See
+    /// `empty_note::empty_map_note`.
     #[serde(default)]
-    pub empty_note: Option<String>,
-    /// A key naming the map's line sets (an ensemble's members on a paintball or spaghetti map), each label in its
-    /// own colour. A map with no colour bar draws it in the bar's slot beside the map (`crate::line_key`), never over
+    pub empty_note: Option<crate::empty_note::EmptyNote>,
+    /// A key naming the map's line sets (an ensemble's members on a paintball or spaghetti map), each label after a
+    /// short piece of its line. A map with no colour bar draws it in the bar's slot beside the map (`crate::line_key`), never over
     /// the map, and keeps a colour-bar map's map box. Empty -- every other map -- draws and serialises nothing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub line_key: Vec<LineKeyEntry>,
@@ -1051,9 +1060,13 @@ pub struct MapRenderRequest {
     /// difference is in progress; `None` differences `field`. Never drawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub difference_field: Option<Field2D>,
+    /// The two units this product is drawn in and which of them `field` and `scale` are in, for a theme's colour
+    /// steps (`crate::map_units`). `None` for a product with one unit everywhere. Never drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<crate::map_units::MapUnits>,
 }
 
-/// One label of a map's line key and the colour its text is drawn in.
+/// One label of a map's line key and the colour of its line, a short piece of which is drawn before the label.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LineKeyEntry {
     pub label: String,
@@ -1085,6 +1098,7 @@ impl MapRenderRequest {
             subtitle_right: None,
             legend_crop_step: None,
             cbar_tick_step: None,
+            cbar_names: Vec::new(),
             render_density: RenderDensity::default(),
             legend: LegendControls::default(),
             chrome_scale: ChromeScale::default(),
@@ -1113,6 +1127,7 @@ impl MapRenderRequest {
             member_plan: None,
             fill_title: None,
             difference_field: None,
+            units: None,
         }
     }
 
@@ -1132,7 +1147,7 @@ impl MapRenderRequest {
         request.cbar_tick_step = product.default_tick_step();
         request.semantics = Some(product.semantics());
         request.visual_mode = product.default_visual_mode();
-        request.empty_note = product.empty_note().map(str::to_string);
+        request.empty_note = product.empty_note();
         request.product_metadata = Some(
             core::ProductKeyMetadata::new(product.display_title())
                 .with_native_units(request.field.units.clone()),
@@ -1157,6 +1172,7 @@ impl MapRenderRequest {
         request.cbar_tick_step = product.default_tick_step();
         request.semantics = Some(product.semantics());
         request.visual_mode = product.default_visual_mode();
+        request.empty_note = product.empty_note();
         request.product_metadata = Some(
             core::ProductKeyMetadata::new(product.display_title())
                 .with_category("derived")
@@ -1369,8 +1385,8 @@ impl From<core::LatLonGrid> for LatLonGrid {
     fn from(value: core::LatLonGrid) -> Self {
         Self {
             shape: value.shape.into(),
-            lat_deg: value.lat_deg,
-            lon_deg: value.lon_deg,
+            lat_deg: std::sync::Arc::unwrap_or_clone(value.lat_deg),
+            lon_deg: std::sync::Arc::unwrap_or_clone(value.lon_deg),
         }
     }
 }
@@ -1379,8 +1395,8 @@ impl From<LatLonGrid> for core::LatLonGrid {
     fn from(value: LatLonGrid) -> Self {
         Self {
             shape: value.shape.into(),
-            lat_deg: value.lat_deg,
-            lon_deg: value.lon_deg,
+            lat_deg: value.lat_deg.into(),
+            lon_deg: value.lon_deg.into(),
         }
     }
 }
@@ -1465,7 +1481,7 @@ mod tests {
             request.scale,
             ColorScale::Weather(crate::weather::WeatherPreset::Ecape)
         ));
-        assert_eq!(request.title.as_deref(), Some("MLECAPE"));
+        assert_eq!(request.title.as_deref(), Some("Mixed-Layer Entraining CAPE"));
         assert_eq!(request.cbar_tick_step, Some(500.0));
         assert_eq!(
             request
@@ -1589,7 +1605,7 @@ mod tests {
             crate::weather::DerivedProductStyle::BulkShear06km,
         );
 
-        assert_eq!(request.title.as_deref(), Some("0-6 KM BULK SHEAR"));
+        assert_eq!(request.title.as_deref(), Some("0-6 km Bulk Shear"));
         assert_eq!(request.cbar_tick_step, Some(5.0));
         assert_eq!(
             request

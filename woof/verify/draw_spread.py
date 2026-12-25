@@ -148,11 +148,14 @@ def stats(values) -> dict:
     n = len(vals)
     if n == 0:
         return dict(n=0, mean=None, sd=None, min=None, max=None, cv=None)
-    mean = sum(vals) / n
+    # math.fsum, the correctly rounded sum: the same bits on every Python.  The built-in
+    # sum() of floats is compensated from 3.12 and plain before, and on 3.11 it put
+    # 12 of the published moist-oracle statistics one unit in the last place off.
+    mean = math.fsum(vals) / n
     if n < 2:
         return dict(n=n, mean=mean, sd=None, min=min(vals), max=max(vals),
                     cv=None)
-    var = sum((v - mean) ** 2 for v in vals) / (n - 1)
+    var = math.fsum((v - mean) ** 2 for v in vals) / (n - 1)
     sd = math.sqrt(var)
     return dict(n=n, mean=mean, sd=sd, min=min(vals), max=max(vals),
                 cv=(sd / abs(mean) if mean else None))

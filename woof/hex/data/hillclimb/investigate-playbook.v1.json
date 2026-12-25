@@ -620,10 +620,17 @@
       },
       {
         "patterns": [
-          "wind",
+          "(strongest|peak|maximum|max|highest)( 10 ?m)? (wind|gust)",
           "gust"
         ],
         "kind": "wind10_max",
+        "feature": "wind"
+      },
+      {
+        "patterns": [
+          "wind"
+        ],
+        "kind": "wind10_mean",
         "feature": "wind"
       },
       {
@@ -654,7 +661,8 @@
       "rain_centroid_lon": "qv",
       "rain_centroid_lat": "qv",
       "t2m_box": "theta",
-      "wind10_max": "ps"
+      "wind10_max": "ps",
+      "wind10_mean": "ps"
     },
     "adjoint_levels": {
       "qv": "1-15",
@@ -666,17 +674,39 @@
     "starts",
     "forecast"
   ],
+  "unmeasured": {
+    "about": "What no measure of this release describes. A question about one is refused by name: answered with another measure it would read as an answer.",
+    "rows": [
+      {
+        "asks": "a storm's track",
+        "patterns": [
+          "\\btrack(s|ed)?\\b",
+          "\\b(storm|hurricane|typhoon|cyclone|low)('s)? path\\b",
+          "\\bpath of the (storm|hurricane|typhoon|cyclone|low)\\b"
+        ]
+      },
+      {
+        "asks": "a front",
+        "patterns": [
+          "(?<!in )\\bfront(s|al)?\\b(?! (of|door)\\b)",
+          "\\bdry ?-?lines?\\b"
+        ]
+      },
+      {
+        "asks": "when something happens",
+        "patterns": [
+          "\\btoo (early|late|fast|slow|soon|quick(ly)?|slowly)\\b",
+          "\\btiming\\b",
+          "\\barriv(e|es|ed|al|ing)\\b",
+          "\\bhours? (early|late|earlier|later)\\b",
+          "\\bwhen (did|does|do|will|would|is|was)\\b"
+        ]
+      }
+    ]
+  },
   "outside": {
     "about": "Questions the templates do not answer, and the nearest template offered instead.",
     "rows": [
-      {
-        "patterns": [
-          "hurricane track",
-          "tropical cyclone track"
-        ],
-        "nearest": "starts",
-        "why": "storm-following moving nests are not an investigate template; a start comparison of the low's track is the nearest"
-      },
       {
         "patterns": [
           "radar",
@@ -730,7 +760,8 @@
     "words": {
       "low_depth": "a low",
       "rain_box": "rain",
-      "wind10_max": "10 m wind",
+      "wind10_max": "the strongest 10 m wind",
+      "wind10_mean": "10 m wind",
       "t2m_box": "2 m temperature"
     }
   },
@@ -746,7 +777,7 @@
           "rain_box"
         ],
         "asks": "would another start have caught the rain",
-        "why": "an analysis carries no rain to judge the starts by"
+        "instead": "What caused the rain there can be asked: its amount is measured (`--measure rain_box`)"
       },
       {
         "kinds": [
@@ -765,8 +796,19 @@
         "measures": [
           "wind10_max"
         ],
-        "asks": "what caused the wind",
+        "asks": "what caused the strongest wind",
         "why": "the one that was run (20 Dec 2026) was judged by the strongest wind in the circle, which is one point of the map, and its answer did not say what the edits did to the wind around it",
+        "instead": "About a low it can be asked"
+      },
+      {
+        "kinds": [
+          "cause"
+        ],
+        "measures": [
+          "wind10_mean"
+        ],
+        "asks": "what caused the wind",
+        "why": "it is judged by the mean 10 m wind speed in the circle, and no such question has been run from start to finish yet",
         "instead": "About a low it can be asked"
       },
       {
@@ -774,7 +816,8 @@
           "start"
         ],
         "measures": [
-          "wind10_max"
+          "wind10_max",
+          "wind10_mean"
         ],
         "asks": "would another start have caught the wind",
         "instead": "About a low it can be asked"

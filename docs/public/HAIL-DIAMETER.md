@@ -14,9 +14,17 @@ PSD tail, rather than WRF diag_nwp's 50 diameter-bin interpolation. It does not
 apply WRF diag_nwp's 75 mm bin ceiling. There is no reflectivity, updraft-helicity
 or graupel-mass regression in this calculation.
 
-The spherical PSD table supports Lin, WSM6, WSM6R, WDM6, WSM7, Thompson,
-aerosol-aware Thompson, Milbrandt, Morrison and NSSL two-moment. Unsupported
-PSDs do not emit PSD diameter fields. HAILCAST remains available with other
+The spherical PSD table supports Lin, WSM6, WSM6R, WDM6, WSM7, WDM7, UDM, both
+Goddard schemes, Thompson, aerosol-aware Thompson, hail-aware Thompson (with
+its own number and volume), Milbrandt, Morrison, aerosol Morrison and NSSL
+two-moment. NTU's gamma distributions take their shape from the scheme's second
+moments. P3 (`mp_physics` 50 to 53) has no graupel or hail of its own: its ice
+counts where rime is at least half of the mass, and the size is that of a solid
+stone (900 kg/m3) of the particle's mass. A scheme with neither graupel, hail
+nor rimed ice emits no PSD diameter fields. With `nwp_diagnostics = 1` WRF's own
+calculation fills the fields for the schemes it covers (Lin, WSM6, WDM6,
+Milbrandt, Morrison, Thompson and Goddard GCE) and this table fills the rest,
+where WRF writes zeros. HAILCAST remains available with other
 moist schemes and reads their available hydrometeor categories. A missing
 hydrometeor category supplies zero concentration.
 

@@ -431,13 +431,14 @@ def _horizontal_plan(backend, source_row, fields, lat_axis, lon_axis, target):
             f"source {source_row.name!r} is on a Lambert grid and its row names "
             "no grid.earth_radius_m; the projection would place it on the "
             "wrong sphere")
+    from woof.source_coverage import source_sphere_radius_m
     from woof.static.lambert import EARTH_RADIUS_M, LambertGrid
 
     def wrap(value):
         return ((float(value) + 180.0) % 360.0) - 180.0
 
     nx, ny = int(projection["nx"]), int(projection["ny"])
-    spacing = float(projection["dlon"]) * EARTH_RADIUS_M / float(radius)
+    spacing = float(projection["dlon"]) * EARTH_RADIUS_M / source_sphere_radius_m(radius)
     grid = LambertGrid(ref_lat=float(projection["lat1"]), ref_lon=wrap(projection["lon1"]),
                        truelat1=float(projection["latin1"]),
                        truelat2=float(projection["latin2"]),

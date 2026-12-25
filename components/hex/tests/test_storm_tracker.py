@@ -260,3 +260,75 @@ def test_policy_avoids_excluded_centre():
     assert d.move
     d2 = p.decide(3 * 3600, fixes, (12.0, 130.0), excluded=[d.centre])
     assert d2.move and st.distance_km(*d2.centre, *d.centre) >= 1.0 and d2.dwell_minutes >= 60
+
+
+def test_the_boundary_dewpoint_is_never_above_the_temperature():
+    from woof.hex.storm_tracker import surface_scalar
+    surface = {'t2': np.array([253.15, 303.15]), 'q2': np.array([0.00125, 0.010]), 'psfc': np.array([97000.0, 97000.0])}
+    td = surface_scalar(surface, 'dewpoint')
+    assert td[0] == 253.15 and 280.0 < td[1] < 290.0
+
+
+def _sounding():
+    """A warm-season column: dry mixing ratio, theta from MPAS's own exner (cp = 7/2 rgas)."""
+    p = np.linspace(98000.0, 10000.0, 60)
+    t = np.where(p > 70000.0, 303.0 * (p / 98000.0) ** 0.24, 303.0 * (7.0 / 9.8) ** 0.24 * (p / 70000.0) ** 0.19)
+    r = np.where(p > 85000.0, 0.016, 0.016 * (p / 85000.0) ** 4)
+    return p, t, r
+
+
+def _cape(p, t, r):
+    from woof.hex.storm_tracker import mlcape_and_shear
+    column = {'pressure': p, 'theta': t * (1.0e5 / p) ** (2.0 / 7.0), 'qv': r, 'u': 0 * p, 'v': 0 * p}
+    return mlcape_and_shear({**{k: v[None] for k, v in column.items()}, 'psfc': np.array([98500.0]),
+                             'terrain': np.array([0.0])})[0][0]
+
+
+def test_cape_reads_the_models_temperature():
+    """The buoyancy uses the air temperature the model holds. cp 1003 made the air aloft 0.1 K too cold."""
+    from woof.hex import storm_tracker as st
+    assert st.RD / st.CP == pytest.approx(2.0 / 7.0, rel=1e-12)
+    p, t, r = _sounding()
+    # The same column in independent arithmetic: parcel from Bolton's theta-e, level by level.
+    kappa, eps = 2.0 / 7.0, 0.622
+    q = r / (1.0 + r)
+    tv = t * (1.0 + 0.608 * q)
+    ps = 98500.0
+    z = np.concatenate([[287.0 * tv[0] / 9.80616 * np.log(ps / p[0])],
+                        287.0 * tv[0] / 9.80616 * np.log(ps / p[0])
+                        + np.cumsum(287.0 * 0.5 * (tv[1:] + tv[:-1]) / 9.80616 * np.log(p[:-1] / p[1:]))])
+    edges = [ps] + [float(np.sqrt(a * b)) for a, b in zip(p[:-1], p[1:])] + [float(p[-1])]
+    mass = np.array([max(low - max(high, ps - 10000.0), 0.0) for low, high in zip(edges[:-1], edges[1:])])
+    theta_ml, r_ml = (((t * (1.0e5 / p) ** kappa) * mass).sum() / 10000.0, (r * mass).sum() / 10000.0)
+    ts = theta_ml * (ps / 1.0e5) ** kappa
+    tl = 2840.0 / (3.5 * np.log(ts) - np.log(r_ml * ps / (eps + r_ml) / 100.0) - 4.805) + 55.0
+    pl = ps * (tl / ts) ** (1.0 / kappa)
+    rs = lambda a, b: eps * 611.2 * np.exp(17.67 * (a - 273.15) / (a - 29.65)) / (b - 611.2 * np.exp(17.67 * (a - 273.15) / (a - 29.65)))
+    te = lambda a, b, c, d: a * (1.0e5 / b) ** (0.2854 * (1 - 0.28 * c)) * np.exp((3.376 / d - 0.00254) * 1e3 * c * (1 + 0.81 * c))
+    def bisect(f, a, b):
+        for _ in range(60):
+            a, b = (0.5 * (a + b), b) if f(0.5 * (a + b)) < 0.0 else (a, 0.5 * (a + b))
+        return a
+
+    target, cape, below, last = te(ts, ps, r_ml, tl), 0.0, 0.0, None
+    for k in range(p.size):
+        if p[k] < pl:
+            tp = bisect(lambda a: te(a, p[k], rs(a, p[k]), a) - target, 150.0, 350.0)
+            rp = rs(tp, p[k])
+        else:
+            tp, rp = theta_ml * (p[k] / 1.0e5) ** kappa, r_ml
+        b = 9.80616 * (tp * (1.0 + 0.608 * rp / (1.0 + rp)) - tv[k]) / tv[k]
+        b = max(b, 0.0) if p[k] >= 10000.0 else 0.0
+        cape += (b if last is None else 0.5 * (b + last)) * (z[k] - below)
+        below, last = z[k], b
+    assert cape > 1000.0
+    assert _cape(p, t, r) == pytest.approx(cape, rel=2e-3)
+
+
+def test_the_boundary_dewpoint_takes_the_mixing_ratio_as_given():
+    """q2 is the model's 2 m mixing ratio: e = r p / (0.622 + r)."""
+    from woof.hex.storm_tracker import surface_scalar
+    r, p = 0.018, 98000.0
+    ln = np.log(r * p / (0.622 + r) / 611.2)
+    td = surface_scalar({'t2': np.array([303.0]), 'q2': np.array([r]), 'psfc': np.array([p])}, 'dewpoint')
+    assert td[0] == pytest.approx(273.15 + 243.5 * ln / (17.67 - ln), abs=1e-6)

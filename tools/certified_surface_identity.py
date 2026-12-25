@@ -152,6 +152,9 @@ def run_profiles():
 
 
 def main():
+    # tests/conftest.py runs every test in strict numerics, so a receipt
+    # written in fast numerics, a plain process's default, can never pass.
+    os.environ.setdefault("GPUWM_NUMERICS", "strict")
     print(json.dumps(run_profiles(), sort_keys=True, indent=2))
 
 

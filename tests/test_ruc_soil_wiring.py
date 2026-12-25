@@ -173,6 +173,9 @@ def test_no_lsm_keeps_surface_preparation_without_initializing_soil(source):
 def test_a_ruc_config_initializes_on_ruc_levels_not_noah_layers(source) -> None:
     """The blocker, closed and checked on all three wired source modes."""
     fields = _SOURCES[source]()
+    # Bare ground: under snow the 0 m level is the source's soil and not the
+    # skin (tests/test_ground_under_snow.py).
+    fields["SNOW"] = np.zeros_like(fields["SNOW"])
     shape = fields["LANDSEA"].shape
     state = preprocess_land_surface_soil(
         fields, sf_surface_physics=_RUC, soil_type=_soil_type(shape))
@@ -412,17 +415,16 @@ def test_noah_and_noahmp_soil_is_bitwise_what_it_was(scheme, source) -> None:
     fields = _SOURCES[source]()
     soil_type = _soil_type(fields["LANDSEA"].shape)
 
-    # The seam's one change for a Noah geometry is the land-state remap of
-    # the SOURCE moisture (woof/ingest/land_state.py): a foreign soil
-    # model's moisture (ERA5's HTESSEL) is index-remapped onto Noah's
-    # hydraulics first; a Noah source (GFS) and HRRR's RUC (the table's
-    # ruc -> noah copy pair) are passed as is.  After that it is
+    # The seam reads the SOURCE moisture through the land-state table
+    # (woof/ingest/land_state.py): into Noah every source here is passed as
+    # is: a Noah source (GFS), HRRR's RUC and ERA5's HTESSEL (the table's
+    # ruc -> noah and htessel -> noah copy pairs).  After that it is
     # preprocess_noah_soil itself, byte for byte.
     from woof.ingest.land_state import convert_source_soil_moisture
 
     converted, receipt = convert_source_soil_moisture(
         fields, sf_surface_physics=scheme, soil_type=soil_type)
-    assert (converted is fields) == (source in ("gfs", "hrrr")), receipt
+    assert converted is fields, receipt
     reference = preprocess_noah_soil(converted, soil_type=soil_type)
     through_seam = preprocess_land_surface_soil(
         fields, sf_surface_physics=scheme, soil_type=soil_type)

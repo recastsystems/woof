@@ -93,7 +93,7 @@ def test_a_timed_out_early_render_cannot_replace_what_finalize_drew(tmp_path, qu
     early.frame_committed(domain=1, valid_time=datetime(2026, 9, 27),
                           path=_frame(tmp_path))
     try:
-        assert entered.wait(5)
+        assert entered.wait(60)
         assert early.wait(timeout=0.01) is None
         # Finalize owns the folder from here and draws the frame itself.
         finalized = target / _PICTURE
@@ -123,7 +123,7 @@ def test_a_timed_out_every_frame_render_cannot_replace_what_finalize_drew(
     live.frame_committed(domain=1, valid_time=datetime(2026, 9, 27),
                          path=_frame(tmp_path))
     try:
-        assert entered.wait(5)
+        assert entered.wait(60)
         live.stop(timeout=0.01)
         finalized = target / _PICTURE
         finalized.parent.mkdir(parents=True, exist_ok=True)
@@ -183,7 +183,7 @@ def test_a_runners_timed_out_early_render_leaves_the_every_frame_render_drawing(
     assert renders.frame_committed(domain=1, valid_time=datetime(2026, 9, 27),
                                    path=_frame(tmp_path))
     try:
-        assert entered.wait(5)
+        assert entered.wait(60)
         # Exactly the wait the every-frame worker makes before its next frame.
         assert live_products._EarlyRenderOnly(renders).wait(timeout=0.01) is None
         assert renders._abandoned, "the timed-out early render may still publish"

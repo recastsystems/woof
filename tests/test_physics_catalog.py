@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from woof import physics_catalog as pc
-from woof.gui.jobs import Refused, Runner, engine_argv
+from woof.gui.jobs import QUERY_TIMEOUT_S, Refused, Runner, engine_argv
 from woof.gui.server import build_server, serve_in_thread
 from woof.physics_menu import shipped_profiles
 from woof.physics_registry import physics_registry
@@ -102,8 +102,8 @@ def test_a_pbl_choice_brings_the_surface_layer_it_needs():
     # every source and spacing because the choice left behind a part of the
     # suite that belonged to the scheme it replaced.
     ("thompson-mp8-ysu-mm5-noah-rrtmg-legacy-v1", "pbl", "myj", {"sf_sfclay_physics": 2}),
-    ("wsm6-mynn-mynn-noah-rte-rrtmgp-implemented-unverified-v1", "pbl", "ysu", {"sf_sfclay_physics": 1}),
-    ("wsm6-mynn-mynn-noah-rte-rrtmgp-implemented-unverified-v1", "pbl", "shinhong", {"sf_sfclay_physics": 1}),
+    ("wsm6-mynn-mynn-noah-rte-rrtmgp-v1", "pbl", "ysu", {"sf_sfclay_physics": 1}),
+    ("wsm6-mynn-mynn-noah-rte-rrtmgp-v1", "pbl", "shinhong", {"sf_sfclay_physics": 1}),
     ("thompson-mp8-ysu-mm5-noah-rte-rrtmgp-v1", "microphysics", "lin-mp2",
      {"ra_rrtmg_variant": "rrtmg_legacy", "wrf_rrtmg_compatibility": "wrf-rrtmg-4-4-legacy-v1"}),
     ("thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1", "microphysics", "thompson-mp8",
@@ -206,26 +206,23 @@ def test_the_run_manifest_records_the_stated_suite():
     assert unstated["suite"] is None
 
 
-class CatalogRunner(FakeRunner):
-    """Answers ``physics-catalog`` in this process with the engine's own output."""
+#: How long a reader here waits for an answer: longer than the server gives its engine, so a slow machine is
+#: answered or refused by the server and no answer is left running behind the test that asked for it.
+ANSWER_S = QUERY_TIMEOUT_S + 60
 
-    def query(self, argv, *, cwd=None, timeout=0, log=None):
+
+class CatalogRunner(FakeRunner):
+    """Answers ``physics-catalog`` as the page does: a process of the engine for each question.
+
+    An answer made inside this process swapped the process's printed text, so a question whose reader had given up
+    put its own answer where the next question looked for the catalogue ("No physics preset called ...").
+    """
+
+    def query(self, argv, *, cwd=None, timeout=QUERY_TIMEOUT_S, log=None):
         if "physics-catalog" not in argv:
             return super().query(argv, cwd=cwd, timeout=timeout, log=log)
         self.queries.append(list(argv))
-        tail = argv[argv.index("physics-catalog") + 1:]
-        args = SimpleNamespace(json="--json" in tail, check=None, preset=None, source=None)
-        for flag in ("check", "preset", "source"):
-            if f"--{flag}" in tail:
-                setattr(args, flag, tail[tail.index(f"--{flag}") + 1])
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            code = pc.main(args)
-        document = json.loads(out.getvalue())
-        if code != 0:
-            # What Runner.query does with a nonzero exit.
-            raise Refused(str(document.get("error") or f"The command exited {code}."), document)
-        return document
+        return Runner().query(argv, cwd=cwd, timeout=timeout, log=log)
 
 
 @pytest.fixture()
@@ -240,14 +237,15 @@ def gui(tmp_path):
 
 def test_the_gui_serves_the_catalog_and_the_check(gui):
     server, _ = gui
-    response, body = request(server, "GET", "/api/physics", timeout=60)
+    response, body = request(server, "GET", "/api/physics", timeout=ANSWER_S)
     assert response.status == 200 and body["scheme_count"] == pc.catalog()["scheme_count"]
     assert "physics-catalog --json" in body["command"]
     response, body = request(server, "POST", "/api/physics/check",
-                             body={"choices": {"pbl": "myj", "surface_layer": "revised-mm5"}}, timeout=60)
+                             body={"choices": {"pbl": "myj", "surface_layer": "revised-mm5"}}, timeout=ANSWER_S)
     assert response.status == 200 and body["check"]["valid"] is False
     assert body["check"]["neighbours"]
-    response, body = request(server, "POST", "/api/physics/check", body={"choices": {"pbl": "nope"}}, timeout=60)
+    response, body = request(server, "POST", "/api/physics/check", body={"choices": {"pbl": "nope"}},
+                             timeout=ANSWER_S)
     assert response.status == 400 and "nope" in body["message"]
 
 
@@ -255,14 +253,14 @@ def test_a_preset_on_create_states_its_suite_and_spacing_in_the_plan(gui):
     server, _ = gui
     row = next(r for r in pc.presets() if r["dx_km"] >= 0.5)
     draft = {**DRAFT, "dx_km": None, "preset": row["id"], "dry_run": True}
-    response, body = request(server, "POST", "/api/create/start", body=draft, timeout=60)
+    response, body = request(server, "POST", "/api/create/start", body=draft, timeout=ANSWER_S)
     assert response.status == 200, body
     intent = body["plan"]["config"]["intent"]
     assert intent["physics_profile"] == row["suite"] and intent["root_dx_km"] == row["dx_km"]
     small = next((r for r in pc.presets() if r["dx_km"] < 0.5), None)
     if small is not None:
         response, body = request(server, "POST", "/api/create/start",
-                                 body={**draft, "preset": small["id"]}, timeout=60)
+                                 body={**draft, "preset": small["id"]}, timeout=ANSWER_S)
         assert response.status == 400 and small["id"] in body["message"]
 
 
@@ -270,7 +268,7 @@ def test_radiation_by_stream_is_composed_as_the_capability_door_composes_it():
     verdict = pc.check({"choices": {"radiation": {"longwave": 4, "shortwave": 1}}})
     assert verdict["valid"], verdict.get("refusal")
     assert verdict["resolved"]["radiation"] == "independent-4-1"
-    too_deep = pc.check({"nz": 200})
+    too_deep = pc.check({"nz": 2000})
     assert not too_deep["valid"] and "\n" not in too_deep["words"]
 
 
@@ -288,9 +286,9 @@ def test_the_gui_answers_unknown_names_and_sources_with_a_400(gui):
     server, _ = gui
     for body in ({"preset": "bogus"}, {"source": "nosuch"}, {"choices": {"pbl": "nope"}},
                  {"settings": {"mp_physcs": 50}}):
-        response, answer = request(server, "POST", "/api/physics/check", body=body, timeout=60)
+        response, answer = request(server, "POST", "/api/physics/check", body=body, timeout=ANSWER_S)
         assert response.status == 400, (body, answer)
-    response, answer = request(server, "GET", "/api/physics?source=nosuch", timeout=60)
+    response, answer = request(server, "GET", "/api/physics?source=nosuch", timeout=ANSWER_S)
     assert response.status == 400 and "nosuch" in answer["message"] and answer["fix"]
 
 
@@ -326,12 +324,15 @@ def test_a_mix_no_suite_names_comes_with_the_lines_that_run_it():
     assert shared["mp_physics"] == 50
     again = pc.check({"settings": shared, "dx_km": 12})
     assert again["valid"] and again["resolved"] == verdict["resolved"]
-    assert verdict["changed_from_suite"] == {"mp_physics": 50}
+    # The coarse default runs the HRRR fork's Thompson, so another
+    # microphysics takes the fork's own switches back out with it.
+    changed = verdict["changed_from_suite"]
+    assert changed["mp_physics"] == 50 and "cu_physics" not in changed and "bl_pbl_physics" not in changed
 
 
 def test_a_named_set_is_said_by_its_plain_name_not_its_id():
-    # One scheme changed from the default lands on another registered set, which the words name by its label.
-    verdict = pc.check({"choices": {"microphysics": "nssl2-mp18"}, "dx_km": 12})
+    # One scheme changed from a suite lands on another registered set, which the words name by its label.
+    verdict = pc.check({"suite": pc.default_suite(), "choices": {"microphysics": "nssl2-mp18"}, "dx_km": 12})
     named = verdict["named_suite"]
     assert verdict["valid"] and named and named != pc.default_suite(), verdict.get("refusal")
     label = physics_registry()["templates"][named]["label"]
@@ -435,11 +436,11 @@ def test_the_check_runs_the_cumulus_the_emitter_writes_at_that_spacing():
     assert not [a for a in fine["advisories"] if a["headline"].startswith("CUMULUS")]
     assert fine["cumulus_retired"] is None and fine["changed_from_suite"] == {}
     coarse = pc.check({"dx_km": 12})
-    assert coarse["resolved"]["cumulus"] == "kain-fritsch" and coarse["cumulus_retired"] is None
+    assert coarse["resolved"]["cumulus"] == "grell-freitas" and coarse["cumulus_retired"] is None
     # A mix on the 3 km default runs without cumulus too.
     mix = pc.check({"dx_km": 3, "choices": {"microphysics": "p3-mp50"}})
     assert mix["resolved"]["cumulus"] == "off"
-    # The coarse default, Morrison with Kain-Fritsch, named at 3 km.
+    # A suite with its own cumulus, Morrison with Kain-Fritsch, named at 3 km.
     suite = pc.default_suite()
     # Naming the suite, or choosing cumulus, keeps it, as --physics-profile
     # and Create's physics_profile do; the advisory then says what it costs.
@@ -541,7 +542,8 @@ def test_a_mix_goes_into_a_fitted_file_and_changes_only_its_own_line(tmp_path, c
                            source=None, emit=False, into=str(fitted), out=str(out))
     assert pc.main(args) == 0, capsys.readouterr().err
     after = out.read_text(encoding="utf-8")
-    assert _runs(out, "mp_physics") == [50, 50] and _runs(out, "cu_physics") == [1, 0]
+    # Its 4.04 km nest is as coarse as its root for convection: both convect.
+    assert _runs(out, "mp_physics") == [50, 50] and _runs(out, "cu_physics") == [1, 1]
     # The one line the mix changes, and nothing else of the file.
     assert len(after.splitlines()) == len(before.splitlines())
     assert [(old, new) for old, new in zip(before.splitlines(), after.splitlines()) if old != new] == \
@@ -621,14 +623,14 @@ def test_every_preset_runs_from_create_and_a_day_only_one_is_asked_the_night_doo
     night = {**DRAFT, "dx_km": None, "preset": day_only["id"], "cycle": "2026-06-21T06", "hours": 6,
              "lat": 35.0, "lon": -97.0}
     for path, body in (("/api/create/fit", night), ("/api/create/start", {**night, "name": "night1"})):
-        response, answer = request(server, "POST", path, body=body, timeout=120)
+        response, answer = request(server, "POST", path, body=body, timeout=ANSWER_S)
         assert response.status == 422, answer
         assert "local night" in answer["message"] and "daylight" in answer["fix"]
     assert not runner.launched and not (server.api.root / "night1").exists()
     day = {**night, "cycle": "2026-06-21T18", "hours": 3}
-    response, answer = request(server, "POST", "/api/create/fit", body=day, timeout=120)
+    response, answer = request(server, "POST", "/api/create/fit", body=day, timeout=ANSWER_S)
     assert response.status == 200, answer
-    response, answer = request(server, "POST", "/api/create/start", body={**day, "name": "day1"}, timeout=120)
+    response, answer = request(server, "POST", "/api/create/start", body={**day, "name": "day1"}, timeout=ANSWER_S)
     assert response.status in (200, 202), answer
     assert runner.launched
 
@@ -636,7 +638,7 @@ def test_every_preset_runs_from_create_and_a_day_only_one_is_asked_the_night_doo
 class SuiteRunner(CatalogRunner):
     """The catalog runner, with the source offering every shipped suite as New forecast lists them."""
 
-    def query(self, argv, *, cwd=None, timeout=0, log=None):
+    def query(self, argv, *, cwd=None, timeout=QUERY_TIMEOUT_S, log=None):
         if "--physics-profiles" in argv:
             suites = sorted(shipped_profiles())
             return {"sources": [{"source_id": "gfs", "default_profile_id": suites[0],
@@ -658,36 +660,38 @@ def composer(tmp_path):
 
 def test_a_composed_physics_choice_lands_in_the_plan_and_beside_it(composer):
     server, runner = composer
-    # At 12 km, where an NSSL pick on the source's default matches a named
-    # suite; finer than 4 km the base is the storm-scale suite and a pick is
-    # a mix of schemes (the next tests).
-    body = {**DRAFT, "name": "mix1", "dx_km": 12, "physics_choices": {"microphysics": "nssl2-mp18"}}
-    expected = pc.check({"choices": {"microphysics": "nssl2-mp18"}, "dx_km": 12, "source": "gfs"})["named_suite"]
+    # At 12 km a pick of the default's own cumulus names that suite.  (The
+    # RAP suite without its cumulus once named the 3 km suite; it now runs
+    # RAP's own radt, w_damping and epssm, so that pick is a mix of schemes,
+    # as a pick of microphysics is: the next tests.)
+    picks = {"cumulus": "grell-freitas"}
+    body = {**DRAFT, "name": "mix1", "dx_km": 12, "physics_choices": picks}
+    expected = pc.check({"choices": picks, "dx_km": 12, "source": "gfs"})["named_suite"]
     assert expected
-    response, answer = request(server, "POST", "/api/create/start", body={**body, "dry_run": True}, timeout=120)
+    response, answer = request(server, "POST", "/api/create/start", body={**body, "dry_run": True}, timeout=ANSWER_S)
     assert response.status == 200, answer
     assert answer["plan"]["config"]["intent"]["physics_profile"] == expected
-    assert answer["physics"]["suite"] == expected and answer["physics"]["resolved"]["microphysics"] == "nssl2-mp18"
+    assert answer["physics"]["suite"] == expected and answer["physics"]["resolved"]["cumulus"] == "grell-freitas"
     assert not (server.api.root / "mix1").exists()
-    response, answer = request(server, "POST", "/api/create/start", body=body, timeout=120)
+    response, answer = request(server, "POST", "/api/create/start", body=body, timeout=ANSWER_S)
     assert response.status == 200, answer
     rundir = server.api.root / "mix1"
     plan = json.loads((rundir / "plan.json").read_text(encoding="utf-8"))
     kept = json.loads((rundir / "gui-physics.json").read_text(encoding="utf-8"))
     assert plan["config"]["intent"]["physics_profile"] == expected == kept["suite"]
-    assert kept["choices"] == {"microphysics": "nssl2-mp18"}
+    assert kept["choices"] == picks
     # The run's article names the suite and its schemes, citing the file the choice was kept in.
-    response, article = request(server, "GET", "/api/wiki/run/mix1", timeout=60)
+    response, article = request(server, "GET", "/api/wiki/run/mix1", timeout=ANSWER_S)
     assert response.status == 200, article
     fact = next(f for f in article["facts"] if f["id"] == "physics")
-    assert kept["label"] in fact["text"] and "microphysics nssl2-mp18" in fact["text"]
+    assert kept["label"] in fact["text"] and "cumulus grell-freitas" in fact["text"]
     assert "run-file:gui-physics.json" in fact["cite"]
 
 
 def test_a_composed_set_that_does_not_run_is_refused_before_anything_is_written(composer):
     server, runner = composer
     refused = {**DRAFT, "name": "mix2", "physics_choices": {"pbl": "myj", "surface_layer": "revised-mm5"}}
-    response, answer = request(server, "POST", "/api/create/start", body=refused, timeout=120)
+    response, answer = request(server, "POST", "/api/create/start", body=refused, timeout=ANSWER_S)
     assert response.status == 422 and "sf_sfclay_physics=2" in answer["message"], answer
     assert "Physics step" in answer["fix"]
     assert not runner.launched
@@ -708,7 +712,7 @@ def test_a_mix_no_named_set_matches_starts_with_its_schemes_in_the_experiment(co
     server, runner = composer
     place = {"source": "gfs", "cycle": "2026-09-24T18", "hours": 1, "lat": 35.5, "lon": -97.5, "dx_km": 3}
     response, answer = request(server, "POST", "/api/physics/check",
-                               body={**place, "choices": THOMPSON_MYJ_ETA}, timeout=120)
+                               body={**place, "choices": THOMPSON_MYJ_ETA}, timeout=ANSWER_S)
     assert response.status == 200, answer
     assert answer["check"]["valid"] and answer["check"]["named_suite"] is None, answer["check"]
     # The check says what a plan carries to run it, and that New forecast starts it.
@@ -716,7 +720,7 @@ def test_a_mix_no_named_set_matches_starts_with_its_schemes_in_the_experiment(co
     assert answer["check"]["on_create_page"] is True
     body = {**DRAFT, **place, "name": "mix3", "width_km": 300, "height_km": 300,
             "physics_choices": THOMPSON_MYJ_ETA}
-    response, answer = request(server, "POST", "/api/create/start", body={**body, "dry_run": True}, timeout=120)
+    response, answer = request(server, "POST", "/api/create/start", body={**body, "dry_run": True}, timeout=ANSWER_S)
     assert response.status == 200, answer
     intent = answer["plan"]["config"]["intent"]
     assert intent["physics_choices"] == THOMPSON_MYJ_ETA
@@ -728,14 +732,14 @@ def test_a_mix_no_named_set_matches_starts_with_its_schemes_in_the_experiment(co
     # 3 km resolves storms, as the check said: the source's default set's cumulus is off here.
     assert root.cu_physics == 0 and answer["physics"]["resolved"]["cumulus"] == "off"
     assert not (server.api.root / "mix3").exists()
-    response, answer = request(server, "POST", "/api/create/start", body=body, timeout=120)
+    response, answer = request(server, "POST", "/api/create/start", body=body, timeout=ANSWER_S)
     assert response.status == 200, answer
     rundir = server.api.root / "mix3"
     plan = json.loads((rundir / "plan.json").read_text(encoding="utf-8"))
     kept = json.loads((rundir / "gui-physics.json").read_text(encoding="utf-8"))
     assert plan["config"]["intent"]["physics_choices"] == kept["choices"] == THOMPSON_MYJ_ETA
     assert kept["suite"] is None and kept["base_suite"] == pc.default_suite("gfs", 3000.0)
-    response, article = request(server, "GET", "/api/wiki/run/mix3", timeout=60)
+    response, article = request(server, "GET", "/api/wiki/run/mix3", timeout=ANSWER_S)
     fact = next(f for f in article["facts"] if f["id"] == "physics")
     assert fact["text"].startswith("Picked schemes, no named set") and "pbl myj" in fact["text"]
 
@@ -744,19 +748,19 @@ def test_a_mix_is_sized_as_it_runs_and_a_refused_one_as_the_forms_set(composer):
     server, runner = composer
     sized, answer_resolve = [], runner.query
 
-    def query(argv, *, cwd=None, timeout=0, log=None):
+    def query(argv, *, cwd=None, timeout=QUERY_TIMEOUT_S, log=None):
         if "--resolve" in argv:
             sized.append(json.loads(Path(argv[argv.index("--resolve") - 1]).read_text(encoding="utf-8")))
         return answer_resolve(argv, cwd=cwd, timeout=timeout, log=log)
 
     runner.query = query
     body = {**DRAFT, "dx_km": 3, "physics_choices": THOMPSON_MYJ_ETA}
-    response, answer = request(server, "POST", "/api/create/fit", body=body, timeout=120)
+    response, answer = request(server, "POST", "/api/create/fit", body=body, timeout=ANSWER_S)
     assert response.status == 200, answer
     assert sized[-1]["config"]["intent"]["physics_choices"] == THOMPSON_MYJ_ETA
     response, answer = request(server, "POST", "/api/create/fit",
                                body={**body, "physics_choices": {"pbl": "myj", "surface_layer": "revised-mm5"}},
-                               timeout=120)
+                               timeout=ANSWER_S)
     assert response.status == 200, answer
     assert "physics_choices" not in sized[-1]["config"]["intent"]
 
@@ -813,7 +817,7 @@ def test_the_run_gets_the_cumulus_the_physics_step_showed(composer, tmp_path, ch
     assert verdict["valid"]
     shown = verdict["resolved"]["cumulus"]
     assert (shown == "off") == (cumulus == 0)
-    response, answer = request(server, "POST", "/api/create/start", body={**body, "dry_run": True}, timeout=120)
+    response, answer = request(server, "POST", "/api/create/start", body={**body, "dry_run": True}, timeout=ANSWER_S)
     assert response.status == 200, answer
     intent = answer["plan"]["config"]["intent"]
     assert intent.get("physics_profile") == verdict["named_suite"]
@@ -839,10 +843,9 @@ def test_a_plan_leaving_cumulus_to_the_grid_does_not_assert_the_suite_it_departs
 
     from woof.runplan import _asserted_profile, build_plan, generate_intent_config
 
-    # The named suite with Kain-Fritsch that the same pick matches on the
-    # coarse default (at 3 km the pick is a mix of schemes on the storm-scale
-    # suite and names none).
-    suite = pc.check({"choices": {"microphysics": "nssl2-mp18"}, "dx_km": 12, "source": "gfs"})["named_suite"]
+    # The named suite with Kain-Fritsch that this pick makes of Morrison's.
+    suite = pc.check({"suite": pc.default_suite(), "choices": {"microphysics": "nssl2-mp18"},
+                      "dx_km": 12, "source": "gfs"})["named_suite"]
     assert suite
     polygon = tmp_path / "region.geojson"
     from woof.gui.api import region_polygon
@@ -907,7 +910,7 @@ def test_the_wizard_writes_picked_schemes_on_every_size_it_tries_and_keeps_a_nes
     exp = load_experiment(out)
     assert [d.run.mp_physics for d in exp.domains] == [8, 8]
     assert [d.run.cu_physics for d in exp.domains] == [3, 0]
-    assert "# PHYSICS MIX: cumulus grell-freitas, microphysics thompson-mp8 replace" in out.read_text(encoding="utf-8")
+    assert "# PHYSICS MIX: cumulus Grell-Freitas, microphysics Thompson / MP8 replace" in out.read_text(encoding="utf-8")
     assert "no suite is asserted" in printed.getvalue()
     refused = build_parser().parse_args([
         "domain", "--point", "35.5,-97.5", "--source", "gfs", "--cycle", "2026-09-24T18", "--hours", "1",

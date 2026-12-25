@@ -55,13 +55,14 @@ def _recorded_step(cp):
         shape = (value.shape[0], 1, m) if value.ndim == 2 else (1, m)
         fields[name] = cp.ascontiguousarray(cp.asarray(value).reshape(shape))
     assert set(STATE) <= set(fields)
+    fields["grdflx"] = cp.zeros((1, m), cp.float32)   # written since the recording, never read
     land_use = SimpleNamespace(isice=int(rec["isice"]), iswater=int(rec["iswater"]))
     driver = SimpleNamespace(fields=fields, bldt_seconds=float(rec["bldt_seconds"]),
                              noahmp_params=SimpleNamespace(xice_threshold=float(rec["threshold"]),
                                                            land_use=land_use))
     cfg = SimpleNamespace(seaice_ocean_heat_flux=float(rec["seaice_ocean_heat_flux"]),
                           seaice_new_ice_thickness=float(rec["seaice_new_ice_thickness"]),
-                          fractional_seaice=int(rec["fractional_seaice"]))
+                          fractional_seaice=int(rec["fractional_seaice"]), sf_surface_physics=4)
     atmosphere = {"temperature": cp.asarray(rec["before__air"]).reshape(1, 1, m),
                   "qv": cp.asarray(rec["before__qair"]).reshape(1, 1, m)}
     step(driver, atmosphere, cfg)

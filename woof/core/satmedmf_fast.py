@@ -333,13 +333,19 @@ def kernel_source(options: str = "hr4") -> str:
     ))
 
 
+def compile_options():
+    """No ``--use_fast_math``: its division leans one way.  Measured 22 Dec 2026 on 3,072 built columns against the column in
+    64 bits, hr4: with the option the heating was 0.013 K a day low on average, without it 0.005.  What is left comes from
+    32 bits themselves: the 64-bit column that a plain run compiles in 32 bits had the same."""
+    maxr = os.environ.get("WOOF_SATMEDMF_MAXRREG", "128")
+    return ("-std=c++17",) + ((f"--maxrregcount={maxr}",) if maxr and maxr != "0" else ())
+
+
 @cuda_cache(maxsize=None, ready=True)
 def _fast_module(options: str = "hr4"):
     import cupy as cp
     src = kernel_source(options)
-    maxr = os.environ.get("WOOF_SATMEDMF_MAXRREG", "128")
-    opts = ("-std=c++17",) + (() if options in _ACCURATE_LIBM else ("--use_fast_math",)) \
-        + ((f"--maxrregcount={maxr}",) if maxr and maxr != "0" else ())
+    opts = compile_options()
     mod = cp.RawModule(code=src, options=opts, backend="nvrtc")
     from woof.certify.kernel_manifest import record_module
     key = "woof.core.satmedmf_fast:satmedmf_column_physics_f32" + ("" if options == "hr4" else f"[{options}]")

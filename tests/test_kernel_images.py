@@ -35,6 +35,9 @@ def staged(tmp_path, monkeypatch):
     monkeypatch.delenv("WOOF_BRIDGE_ASSET_URL_BASE", raising=False)
     monkeypatch.delenv("WOOF_AOT", raising=False)
     monkeypatch.delenv("WOOF_AOT_PACK", raising=False)
+    monkeypatch.delenv(kernel_images.FETCH_ENV, raising=False)
+    # The images here are sm_120's, whatever card runs the test: an older card reads files of its own.
+    monkeypatch.setattr("woof.cards.installed_architectures", lambda: ("sm_120",))
     release = tmp_path / "release"
     name = "gpuwm-kernel-images-v0-test.json.xz"
     write(release / name, IDENTITY, [_row("cupy.cache.shipped"), _row("cupy.cache.whole")])

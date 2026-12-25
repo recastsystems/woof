@@ -48,7 +48,7 @@ FORWARD_SHA256 = {
     "woof/core/kernels/glibc_flt64.cuh": "a14aff39d4acc74d9c782726d17d0bf7ef726c40235ddeb86d6a1a0bd7c4fcb8",
     "woof/core/kernels/glibc_flt32.cuh": "a8676c8fe5c52073cdb730bb615f71e728ae8e5f1497a74f543476c4aa94e4cb",
     "woof/core/kernels/gfs_sice_ocean.cu": "c0a3fc94ceaa044637e7a73e4c7c3b00b39ea1a9da324afd7fdb3ef04f9f0d09",
-    "woof/ocean/nsst/nsst.cu": "71d94b13c9d64058dffd8d8d2b09145f968cc1ed4c858f367b6e2f51ded72aa1",
+    "woof/ocean/nsst/nsst.cu": "8f204c2138fd196386c41afe322756317bbafb5532a250cc6a758d8e5cacd0c3",
     "woof/ad/headers/ad_dual_rev.cuh": "85b7d2826f5e72d66f3dc0352d0d8ff62cbf0eb771edb4e6d6a34315ee3dfcbe",
 }
 

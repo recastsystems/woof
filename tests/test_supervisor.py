@@ -607,6 +607,8 @@ def test_runtime_heartbeat_durability_work_runs_once_per_new_artifact(
         progress(
             model_elapsed_seconds=60.0 * step, outer_step=step,
             last_durable_wrfout=wrfout, last_checkpoint=checkpoint)
+        if progress._checkpoint_check is not None:
+            progress._checkpoint_check.thread.join()
     assert calls == {"fsync": 1, "checkpoint": 1}
 
 

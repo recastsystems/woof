@@ -207,12 +207,15 @@ def test_a_streamed_periodic_g3_domain_is_refused_by_name():
     2x2 and 3x3 tiles): rthcuten and the G3 carriers differed from the
     resident run.  A specified-boundary domain is clamped and is not refused.
     """
+    import dataclasses
     from types import SimpleNamespace
 
+    from woof.config import RunConfig
     from woof.core.streaming import StreamingRefused, attach
 
     def cfg(**over):
-        base = dict(grid_id=2, slope_rad=0, sf_surface_mosaic=0, cu_physics=5,
+        base = {f.name: f.default for f in dataclasses.fields(RunConfig) if f.default is not dataclasses.MISSING}
+        base.update(grid_id=2, nx=96, ny=80, nz=50, dt=12.0, slope_rad=0, sf_surface_mosaic=0, cu_physics=5,
                     open_x=False, open_y=False, specified=False, nested=False)
         base.update(over)
         return SimpleNamespace(**base)

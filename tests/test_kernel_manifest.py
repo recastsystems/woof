@@ -84,6 +84,8 @@ SITE_FILES = (
     # Noah-MP compile site moved from a RawModule in noahmp_kernel_sources.py
     # to direct NVRTC here, recording source, options and image.
     "woof/core/ieee_module.py",
+    # The first history frame's friction velocity and surface fluxes (3.1).
+    "woof/core/start_surface.py",
 )
 
 #: Two cached loaders, nest interpolation, and the one Noah-MP compile
@@ -112,7 +114,8 @@ SITE_FILES = (
 # golden/wrf-fixes (2.9.0 round 2): Noah-MP's RawModule site left for direct
 # NVRTC (ieee_module.py, counted above) and the urban no-FTZ loader
 # (kernels/__init__.py _load_urban_module_without_ftz) joined: 30 - 1 + 1.
-EXPECTED_SITE_COUNT = 30
+# 3.1: the first history frame's lowest layer (start_surface.py) joins: 31.
+EXPECTED_SITE_COUNT = 31
 
 #: ``cp.RawModule`` constructors under ``gpuwm/`` that are NOT manifest
 #: sites, each with the reason.  Closed and literal: a new constructor

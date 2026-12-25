@@ -1,6 +1,7 @@
 """Compose existing mesh, init, forecast, products and score doors from data."""
 from __future__ import annotations
 
+from .met_names import met_name
 import json
 import os
 import signal
@@ -493,6 +494,26 @@ def refuse_producer_geog_missing(args, value):
     refuse_missing_static_geog(found[1], root, word("--deep-soil-temperature"))
 
 
+def _blend_start(args, value, status):
+    """The blend row's inside source over the region's start, in place (regional_door.blend_over_start)."""
+    from .cli import main
+    from .regional_door import RegionalRefusal, blend_over_start
+
+    root, blend = args.work_dir.resolve(), value["blend"]
+    # The suite the outside start was made for: RUC's start has nine soil levels, and an inside half made without the
+    # suite has Noah's four, so a blend on rrfs_v2_dev stopped at their soil.
+    start = value["commands"].get("producer_init") or value["commands"]["init"]
+    try:
+        return blend_over_start(
+            blend["source"], value["row"]["init_source"], cycle=args.cycle, lead=int(getattr(args, "lead_hours", 0) or 0),
+            grid=root / "mesh.grid.nc", static=root / "mesh.static.nc", init=Path(value["paths"]["init"]),
+            out_dir=root / "blend", member=blend["member"], outside_member=blend["outside_member"],
+            workers=args.endpoint_workers, geog=args.geog, run=main, note=status.note,
+            suite=start[start.index("--physics-suite") + 1] if "--physics-suite" in start else None)
+    except RegionalRefusal as error:
+        raise MpasPortError(str(error)) from None
+
+
 def _prepare_region(args, value, status, state=None):
     from .lbc_producer import produce_source_endpoints
     refuse_producer_geog_missing(args, value)   # before the first source hour is fetched
@@ -556,7 +577,9 @@ def _prepare_region_stages(args, value, status, source, state=None):
     # 15.5 min here building the whole parent globe's static for a 600 km region); the whole parent's static
     # only when the halo does not hold.
     from .region_static import build_parent_static
+    from .albedo_place import builder_words
     center = mesh.get("point_deg") or row["geometry"].get("center_deg")
+    form = builder_words(getattr(args, "forecast_arg", None))
 
     def halo_static():
         if not center:
@@ -565,7 +588,7 @@ def _prepare_region_stages(args, value, status, source, state=None):
             return build_parent_static(
                 parent_grid=grid, region=root / "region.json", center_deg=tuple(center), geog=args.geog,
                 mesh_exe=Path(engine("rw_mpas_mesh")), static_exe=Path(engine("rw_mpas_static")), out=static,
-                receipt=parent / "static-receipt.json", work=parent, run=run_or_fetch)
+                receipt=parent / "static-receipt.json", work=parent, run=lambda argv: run_or_fetch([*argv, *form]))
         except Exception as error:  # the whole parent's static below still builds the region, as before
             return {"built": False, "why": f"{type(error).__name__}: {error}"}
     halo = measured("halo-static", halo_static)
@@ -573,7 +596,7 @@ def _prepare_region_stages(args, value, status, source, state=None):
     if not halo["built"]:
         print(f"woof hex country: the region's halo static was not used ({halo.get('why')}); building the "
               f"whole parent's static", file=sys.stderr)
-        measured("static", lambda: run_or_fetch([engine("rw_mpas_static"), "--grid", str(grid),
+        measured("static", lambda: run_or_fetch([engine("rw_mpas_static"), "--grid", str(grid), *form,
                           *static_geog_argv(args.geog), "--out", str(static),
                           "--receipt", str(parent / "static-receipt.json"), "--clobber"]))
     producer = "producer_init" in value["commands"]
@@ -610,9 +633,17 @@ def _prepare_region_stages(args, value, status, source, state=None):
         lbc_source=f"{row['init_source']} source table endpoints in {root / 'lbc'}", admission=cut_admission,
         dt_seconds=mesh["dt_seconds"])
     mesh_rows.write_rows(root / "mesh-rows.json", [registered, cut])
+    if not producer:
+        # THE BREAKAGE THIS PREVENTS (a 12 km region from GFS on rrfs_v2_dev, 22 Dec 2026): the rows were written with
+        # Noah's four soil levels whatever the start held, and the forecast door refuses a RUC region whose row says
+        # four, so every such region stopped after its preparation. The start's own counts, as `regional` stamps them.
+        from .regional_door import _sync_mesh_rows_to_init
+        _sync_mesh_rows_to_init(root / "mesh-rows.json", root / "mesh.init.nc", log=status.note)
     if value.get("boundary_window"):
         timings["boundary_window"] = measured("boundary-window",
                                               lambda: _check_boundary_window(value, root / "mesh.grid.nc"))
+    if value.get("blend") and not producer:
+        measured("blend", lambda: _blend_start(args, value, status))
     if state is not None:
         return _start_boundary_stream(args, value, source, state, timings, measured)
     measured("boundary-endpoints", source.future.result)
@@ -636,6 +667,12 @@ def _prepare_region_stages(args, value, status, source, state=None):
         rc = measured("producer-init", lambda: main(_producer_init_argv(args, value)))
         if rc:
             return rc
+        if value.get("blend"):
+            measured("blend", lambda: _blend_start(args, value, status))
+        command = value["commands"]["producer_init"]
+        _carry_surface(Path(value["paths"]["init"]), row_id=row["init_source"],
+                       suite=command[command.index("--physics-suite") + 1], cycle=args.cycle,
+                       lead=int(getattr(args, "lead_hours", 0) or 0))
     boundary = list(value["commands"]["lbc"])
     guess = _measured_first_guess(root / "boundary-met", value["boundary_first_guess"])
     boundary[boundary.index("--nfglevels") + 1] = str(guess["nfglevels"])
@@ -645,6 +682,17 @@ def _prepare_region_stages(args, value, status, source, state=None):
                                                          value["start_first_guess"]),
                    boundary_first_guess=guess)
     return measured("lbc", lambda: main(boundary))
+
+
+def _carry_surface(init: Path, **start) -> dict | None:
+    """HRRR's surface on the finished start. A refusal removes the start, as in ``regional``: the carry may have written a part
+    of it, and a start left there would look whole."""
+    from .hrrr_surface_carry import CarryRefusal, start_carry
+    try:
+        return start_carry(init, **start)
+    except CarryRefusal:
+        init.unlink(missing_ok=True)
+        raise
 
 
 #: Boundary hours a streamed region has ready before its forecast starts: the start and the next hour, the two files
@@ -824,6 +872,21 @@ def country_endpoint_workers(requested=None, cpus=None) -> int:
 
 def plan(args):
     args.endpoint_workers = country_endpoint_workers(getattr(args, "endpoint_workers", None))
+    from .mesh_point import no_effect_lines
+    for line in no_effect_lines(args):
+        print(f"country: {line}", file=sys.stderr, flush=True)
+    if str(args.cycle).lower() == "latest":
+        # The newest cycle of the row's own source that holds the run and, where they are its own, its edges.
+        from .init_sources import load_table as _sources
+        from .regional_door import RegionalRefusal, _ruc_soil_row, newest_cycle, resolve_regional_source as _resolve
+        row, _products, _data = region_request(args)
+        _, source = _resolve(getattr(args, "source", None) or row["init_source"],
+                             _sources(getattr(args, "source_table", None)))
+        source = _ruc_soil_row(args, _sources(getattr(args, "source_table", None)), source)
+        try:
+            newest_cycle(args, source, args.hours if "geometry" in row else 0)
+        except RegionalRefusal as error:
+            raise MpasPortError(str(error)) from error
     try:
         issued = datetime.strptime(args.cycle, "%Y-%m-%dT%H")
     except ValueError as error:
@@ -831,6 +894,9 @@ def plan(args):
     lead = int(getattr(args, "lead_hours", 0) or 0)
     if lead < 0:
         raise MpasPortError(f"--lead-hours {lead} is negative; it is the forecast hour of --cycle the run starts from")
+    if not 0.0 < float(args.hours) < float("inf"):
+        raise MpasPortError(f"--hours {args.hours:g} is not a forecast length: pass a number of hours above 0. Nothing was "
+                            "built or downloaded.")
     row, products, data_dir = region_request(args)
     from .init_sources import load_table, resolve_source
     if "geometry" in row:
@@ -840,29 +906,45 @@ def plan(args):
     source_table = load_table(getattr(args, "source_table", None))
     from .regional_door import resolve_regional_source
     _, source = resolve_regional_source(getattr(args, "source", None) or row["init_source"], source_table)
+    from .regional_door import _ruc_soil_row
+    source = _ruc_soil_row(args, source_table, source)
     from .init_sources import require_engine_for
     require_engine_for(source)
     row = copy.deepcopy(row)
-    row["init_source"] = source["id"]
+    blend = blend_member = None
+    member = getattr(args, "member", None)
     if "geometry" in row and source.get("blend"):
-        # THE BREAKAGE THIS PREVENTS: a blend row has no first guess and no boundary cadence of its own (its halves
-        # are two other rows), so a region asked for with one ended in "declares no forecast cadence for its
-        # boundaries", or with --boundary-source in a Python traceback (KeyError 'first_guess').
-        blend = source["blend"]
-        raise MpasPortError(
-            f"{source['id']} is a blended start ({blend['inside']} inside, {blend['outside']} outside), not a source a "
-            f"region is built from. Build the region from a global source first (--source gfs), then blend its start: "
-            f"woof hex init-source --source {source['id']} --cycle {args.cycle} --grid WORK/mesh.grid.nc "
-            "--static WORK/mesh.static.nc --outside-init WORK/mesh.init.nc --out-dir BLEND (on a producer suite such "
-            "as hrrrv5 the region's init is WORK/rrfs-init/init.nc; add the same --physics-suite), and run the "
-            "forecast from BLEND/init.nc with the region's own boundaries (docs/init-sources.md, Blended starts). "
-            "Nothing was built")
+        # A blend row has no first guess and no boundary cadence of its own: the region runs its outside row for the
+        # start and the edges, and its inside source is laid over that start before the boundaries (_blend_start),
+        # as `regional` does.
+        from .regional_door import RegionalRefusal, blend_halves
+        blend = source["id"]
+        try:
+            source, blend_member, member = blend_halves(source, member, getattr(args, "outside_member", None), source_table)
+        except RegionalRefusal as error:
+            raise MpasPortError(str(error)) from None
+        require_engine_for(source)
+    row["init_source"] = source["id"]
+    # The run and lead of the region's own start: a blend's outside half may come from an earlier run than its inside half,
+    # which keeps --cycle and --lead-hours (_blend_start).
+    run_cycle = args.cycle
+    if blend is not None:
+        from .regional_door import outside_run
+        ordered = issued, lead
+        try:
+            issued, lead = outside_run(blend, source, issued, lead, boundary_source=getattr(args, "boundary_source", None),
+                                       boundary_cycle=getattr(args, "boundary_cycle", None), source_table=source_table)
+        except RegionalRefusal as error:
+            raise MpasPortError(str(error)) from None
+        run_cycle = args.cycle if ordered == (issued, lead) else f"{issued:%Y-%m-%dT%H}"
     if "geometry" not in row and source.get("coverage") == "limited_area":
         raise MpasPortError(f"{source['id']} covers a limited area; choose a country with regional geometry")
     if "geometry" not in row and (getattr(args, "boundary_source", None) or getattr(args, "boundary_cycle", None)):
         raise MpasPortError("boundary source and cycle apply to a country with regional geometry")
-    from .init_sources import admit_cycle
+    from .global_door import forecast_arg_physics
+    from .init_sources import admit_column_top, admit_cycle
     admit_cycle(source, issued)
+    admit_column_top(source, issued, forecast_arg_physics(getattr(args, "forecast_arg", None)).get("suite"))
     root = args.work_dir.resolve()
     mesh = row["mesh"]
     grid = args.grid or root / "mesh.grid.nc"
@@ -873,9 +955,9 @@ def plan(args):
     # The run starts at the cycle's forecast hour --lead-hours (0: the cycle itself): the init is that hour's
     # forecast and every boundary endpoint reads the same cycle further on (lbc_producer.source_endpoint_commands).
     start = (issued + timedelta(hours=lead)).strftime("%Y-%m-%d_%H:00:00")
-    issued_label = f"{args.cycle} f{lead:03d}" if lead else args.cycle
+    issued_label = f"{run_cycle} f{lead:03d}" if lead else run_cycle
     common = ["--grid", str(grid), "--static", str(static)]
-    initialization = ["init-source", "--source", row["init_source"], "--cycle", args.cycle,
+    initialization = ["init-source", "--source", row["init_source"], "--cycle", run_cycle,
                       "--out-dir", str(root / "init"), *common, "--vertical-spec", str(vertical)]
     if lead:
         initialization += ["--lead-hours", str(lead)]
@@ -883,8 +965,8 @@ def plan(args):
         initialization += ["--staged", str(staged)]
     if getattr(args, "source_table", None):
         initialization += ["--table", str(args.source_table)]
-    if getattr(args, "member", None) is not None:
-        initialization += ["--member", str(args.member)]
+    if member is not None:
+        initialization += ["--member", str(member)]
     if getattr(args, "earth2_input", None) is not None:
         initialization += ["--earth2-input", str(Path(args.earth2_input).expanduser().absolute())]
     # A named suite (--forecast-arg=--physics-suite=NAME) takes the step the forecast door gives that
@@ -895,7 +977,14 @@ def plan(args):
     # No physics named: the hex default MPAS suite by mesh (woof.hex.physics_default), written here so the
     # step rule below and the region's init completion see the suite the forecast runs.
     extra = ensure([str(item) for item in getattr(args, "forecast_arg", None) or ()], mesh.get("fine_dx_m"))
+    from .mpasphys.forecast_v842 import forecast_args_slot_refusal
+    refusal = forecast_args_slot_refusal(extra, limited_area=True, nominal_dx_m=mesh.get("fine_dx_m"))
+    if refusal is not None:
+        # The forecast door's own refusal, read before the mesh and any download, as `regional` and `global` read it.
+        raise MpasPortError(refusal + " Nothing was built or downloaded.")
     named = forecast_arg_physics(extra)
+    from .physics_default import say
+    say("country", getattr(args, "forecast_arg", None), mesh.get("fine_dx_m"))
     # The cold init is built for the profile the forecast runs: a named profile's init row (hrrr-like and
     # hrrr-like-aerosol take nc, nifa and nwfa from the monthly aerosol climatology) is forwarded to init-source, as
     # the point and zoom-globe doors forward it (mesh_plan_door, physics_default.init_flags). THE BREAKAGE THIS
@@ -906,6 +995,10 @@ def plan(args):
     profile_flags = init_flags(extra)
     if "--physics-profile" in profile_flags:
         initialization += profile_flags
+    else:
+        # A suite with other soil layers than the plain start (RUC: nine): the start is made for it at once.
+        from .global_door import start_suite_flags
+        initialization += start_suite_flags(extra)
     from .physics_default import door_step
     step = door_step(named, mesh["dt_seconds"], mesh.get("fine_dx_m"))
     forecast = ["forecast", "--mesh", mesh["id"], *common, "--init", str(init),
@@ -929,7 +1022,11 @@ def plan(args):
                     *label_argv(args)]
     # Explicit regional views do not discover a refined-core centre in the
     # products door. Bind point products to this row instead of global cities.
-    if "--points" not in products and "--no-points" not in products:
+    if "geometry" in row and row["geometry"]["kind"] == "cap" and "product_points" not in row:
+        # A region about a point: that point first, then the listed cities on its mesh (products_door).
+        from .point_products import requested_argv
+        product_argv += requested_argv(mesh["point_deg"])
+    elif "--points" not in product_argv and "--no-points" not in products:
         points = row.get("product_points", [{"name": row["id"], "point_deg": mesh["point_deg"]}])
         product_argv += ["--points", ";".join(
             f"{point['name']}@{point['point_deg'][0]},{point['point_deg'][1]}" for point in points)]
@@ -979,7 +1076,7 @@ def plan(args):
                   if windows(boundary_source) and boundary_source.get("coverage") != "limited_area" else None)
         endpoints = [] if projected_boundary else source_endpoint_commands(
             source=boundary_source["id"], cycle=boundary_issued.strftime("%Y-%m-%dT%H"), hours=args.hours,
-            out_dir=root / "boundary-source", staged=args.staged, member=getattr(args, "member", None),
+            out_dir=root / "boundary-source", staged=args.staged, member=member,
             table=getattr(args, "source_table", None), lead_hours=boundary_lead,
             boundary_interval_hours=getattr(args, "boundary_interval_hours", None), remap_window=window,
             earth2_input=getattr(args, "earth2_input", None))
@@ -1027,7 +1124,11 @@ def plan(args):
             cut[cut.index("--parent-init"):cut.index("--parent-init") + 2] = []
             boundary[boundary.index("--grid") + 1] = str(init)
             from .mpasphys.rrfs.cold_start_rrfs import producer_pin_arguments
+            from .physics_default import producer_land
             pin = producer_pin_arguments(forecast)
+            land = producer_land(forecast, producer)
+            # Noah's start reads the source's four soil layers, which is what an intermediate told no suite writes.
+            told = [] if land else ["--physics-suite", producer]
             boundary += ["--physics-suite", producer, *pin]
             forecast[forecast.index("--init") + 1] = str(init)
             start_met = root / ("start-met" if split else "boundary-met")
@@ -1036,22 +1137,21 @@ def plan(args):
                 if projected_start:
                     extra["start_intermediate"] = [
                         "intermediate", "--source", projected_start, "--grid", str(root / "mesh.grid.nc"),
-                        "--cycle", args.cycle, "--hours", str(lead), "--grib-dir", str(root / "start-grib"),
-                        "--out-dir", str(start_met), "--workers", str(args.endpoint_workers),
-                        "--physics-suite", producer]
+                        "--cycle", run_cycle, "--hours", str(lead), "--grib-dir", str(root / "start-grib"),
+                        "--out-dir", str(start_met), "--workers", str(args.endpoint_workers), *told]
                 else:
                     extra["start_endpoints"] = source_endpoint_commands(
-                        source=source["id"], cycle=args.cycle, hours=1, out_dir=root / "start-source",
-                        staged=args.staged, member=getattr(args, "member", None),
+                        source=source["id"], cycle=run_cycle, hours=1, out_dir=root / "start-source",
+                        staged=args.staged, member=member,
                         table=getattr(args, "source_table", None), lead_hours=lead,
                         earth2_input=getattr(args, "earth2_input", None))[:1]
             if projected_boundary:
-                extra["boundary_intermediate"] += ["--physics-suite", producer]
-            producer_init = ["init", "--met", str(start_met / ("MET:" + start[:13])),
+                extra["boundary_intermediate"] += told
+            producer_init = ["init", "--met", str(start_met / met_name("MET", start[:13])),
                              "--static", str(root / "mesh.static.nc"), "--grid", str(root / "mesh.grid.nc"),
                              "--out", str(init), "--start-time", start,
                              "--nfglevels", str(fg["nfglevels"]), "--nfgsoillevels", str(fg["nfgsoillevels"]),
-                             "--physics-suite", producer, *pin]
+                             "--physics-suite", producer, *pin, *land]
             if getattr(args, "deep_soil_temperature", None):
                 producer_init += ["--deep-soil-temperature", args.deep_soil_temperature]
             extra["producer_init"] = producer_init
@@ -1076,13 +1176,14 @@ def plan(args):
     # forecast runs, before that receipt exists (the same name the receipt gives, the mesh row and the cycle).
     from .products_door import case_token
     product_argv += ["--case", case_token(None, Path(forecast[forecast.index("--grid") + 1]), start, mesh["id"])]
-    return {"schema": "gpuwm-hex.country-plan/v1", "row": row, "cycle": args.cycle, "lead_hours": lead,
+    return {"schema": "gpuwm-hex.country-plan/v1", "row": row, "cycle": run_cycle, "lead_hours": lead,
             "start_time": start,
             **({"boundary_recipe": {"name": args.boundary_recipe,
                  **({"applied": False, "reason": "this country row has no lateral boundaries"}
                     if "geometry" not in row else {})}}
                if getattr(args, "boundary_recipe", None) else {}),
             "paths": {"grid": str(grid), "static": str(static), "init": str(init), "spec": str(spec)},
+            **({"blend": {"source": blend, "member": blend_member, "outside_member": member}} if blend else {}),
             "commands": {"init": initialization, "forecast": forecast, "products": product_argv, "score": score, **{k: v for k, v in extra.items() if k != "start_endpoints"}},
             **({"boundary_endpoints": endpoints,
                 "boundary_source": boundary_source["id"],
@@ -1093,6 +1194,36 @@ def plan(args):
                 "start_first_guess": dict(source["first_guess"]),
                 "boundary_first_guess": dict(boundary_source["first_guess"]), **stream_plan} if "geometry" in row else {}),
             "scorecard": config}
+
+
+def refuse_another_order(root: Path, value) -> None:
+    """Refuse an order of another row, cycle, lead, source or member in a folder whose start was made for the first.
+
+    THE BREAKAGE THIS PREVENTS (as in ``regional_door.refuse_another_run``): a row on its own whole mesh kept grid, static
+    file and start wherever they were there, so a second cycle ordered into the folder forecast the first one's start and
+    country-plan.json named the second. A cut region is prepared anew each time and does not come here."""
+    if "geometry" in value["row"]:
+        return
+    try:
+        held = json.loads((root / "country-plan.json").read_text(encoding="utf-8"))
+        before = _start_words(held)
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    now = _start_words(value)
+    kept = {"mesh": Path(value["paths"]["grid"]).is_file()}
+    differ = [f"{name} {before.get(name)!r}, asked for {now.get(name)!r}" for name in {**before, **now}
+              if before.get(name) != now.get(name) and kept.get(name, Path(value["paths"]["init"]).is_file())]
+    if differ:
+        raise MpasPortError(f"{root} holds a start made for something else: {'; '.join(differ[:4])}. Give this order a "
+                            "--work-dir of its own, or delete that folder")
+
+
+def _start_words(plan) -> dict[str, str]:
+    """What a country folder's mesh and start are made from, in the words of its country-plan.json."""
+    argv = [str(word) for word in plan["commands"]["init"]]
+    return {"mesh": plan["row"]["mesh"]["id"],
+            **{flag[2:]: argv[argv.index(flag) + 1] for flag in ("--source", "--cycle", "--lead-hours", "--member",
+                                                                 "--earth2-input", "--physics-suite") if flag in argv}}
 
 
 def _prepare(args, value, status, state=None):
@@ -1129,7 +1260,9 @@ def _prepare(args, value, status, state=None):
             return result
         # The root woof fetch-geog stages (static_geog_argv), as the global door
         # does; with none found the static helper owns missing-archive diagnostics.
+        from .albedo_place import builder_words
         run_or_fetch([str(resolve_engine("rw_mpas_static")), "--grid", str(paths["grid"]),
+                      *builder_words(getattr(args, "forecast_arg", None)),
                       *static_geog_argv(args.geog),
                       "--out", str(paths["static"]),
                       "--receipt", str(root / "static-receipt.json")], runner=build_static)
@@ -1155,11 +1288,10 @@ def first_look(value, root):
 
     THE BREAKAGE THIS PREVENTS (WOOF hex region runs on woof hex 0.4.4, 2026-10-24): the country door had no first
     look, so a region run showed no map until its forecast and its full products pass had both ended, while global
-    runs streamed every hour. The draws take the products pass's own view and label flags, without point soundings
-    (the full pass draws those at the row's points)."""
+    runs streamed every hour. The draws take the products pass's own view, label and point flags."""
     from .first_look import FirstLook
     forecast, products = value["commands"]["forecast"], value["commands"]["products"]
-    flags, skip = [], {"--out", "--case", "--points"}
+    flags, skip = [], {"--out", "--case"}
     rest = products[2:]
     i = 0
     while i < len(rest):
@@ -1171,7 +1303,7 @@ def first_look(value, root):
     return FirstLook(root / "forecast", grid=forecast[forecast.index("--grid") + 1],
                      init=forecast[forecast.index("--init") + 1], start_time=forecast[forecast.index("--start-time") + 1],
                      out=products[products.index("--out") + 1], case=products[products.index("--case") + 1],
-                     extra=[*flags, "--no-points"])
+                     extra=flags)
 
 
 def _run_stage(name, args, value, status, stages=(), state=None):
@@ -1184,13 +1316,11 @@ def _run_stage(name, args, value, status, stages=(), state=None):
         raise MpasPortError("country stages need 'country --stage prepare' first; the mesh has no registered byte identity")
     config = root / "observation-scorecard.config.json"
     if name == "score":
+        from .global_door import _say_score
         from .observation_scorecard import door_scorecard
-        joined = door_scorecard(root / "forecast", config)
-        if joined is not None:
-            status.note(joined["note"])
-            print(json.dumps(joined), flush=True)
-            state["scoring"] = joined
-            return {**joined, "returncode": 0}
+        scoring = state["scoring"] = door_scorecard(root / "forecast", config, say=_say_score("country", status))
+        status.note(scoring["note"])
+        return {**scoring, "returncode": 0}
     command = list(value["commands"][name])
     if name == "forecast" and "producer_init" in value["commands"] and "--orographic-statistics" not in command:
         # The producer's GSL drag statistics win when it made them (the RRFS default, geography with topo_ugwp);
@@ -1201,15 +1331,12 @@ def _run_stage(name, args, value, status, stages=(), state=None):
     if name == "products" and state.get("live_receipt") is not None:
         command += ["--live-frames", str(state["live_receipt"])]  # the hours drawn live keep their maps
     if name == "forecast" and "--out" in command:
-        out = Path(command[command.index("--out") + 1])
-        if out.is_dir() and any(out.glob("*.nc")):
-            # The step is run again from its start (a boundary hour that failed mid-forecast, a lost card): the forecast
-            # never overwrites a history file, so an earlier attempt's frames are taken away first. THE BREAKAGE THIS
-            # PREVENTS: the retry of a streamed region whose boundary hour failed at hour 9 stopped at its f000 frame
-            # on FileExistsError instead of running again.
-            import shutil
-            shutil.rmtree(out)
-            status.note(f"an earlier attempt's forecast output in {out} removed; the forecast runs again from its start")
+        # The step run again (a boundary hour that failed mid-forecast, a lost card, a longer --hours) goes on from the
+        # forecast's newest checkpoint. THE BREAKAGE THIS PREVENTS: the rerun of a region removed its whole forecast
+        # folder, every finished hour and the checkpoint included, and began again at hour 0.
+        from .forecast_resume import settle
+        if not settle(command, status.note):
+            return {"returncode": 0, "forecast": "finished before; kept"}
     status.note("woof hex " + " ".join(command))
     look = first_look(value, root) if name == "forecast" and "products" in stages else None
     if look is not None:
@@ -1240,10 +1367,13 @@ def run_country(args):
     if args.stage == "plan":
         print(json.dumps(value, indent=2))
         return 0
-    stages = [name for name in STAGES if (args.stage == "all" or args.stage == name)
+    # The scorecard fetches gigabytes of observations and other forecasts, so a run is scored only with --score.
+    stages = [name for name in STAGES if (args.stage == name or args.stage == "all"
+                                          and (name != "score" or getattr(args, "score", False)))
               and name not in args.skip]
     root = args.work_dir.resolve()
     root.mkdir(parents=True, exist_ok=True)
+    refuse_another_order(root, value)
     (root / "country-plan.json").write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
     config = root / "observation-scorecard.config.json"
     config.write_text(json.dumps(value["scorecard"], indent=2) + "\n", encoding="utf-8")
@@ -1256,21 +1386,27 @@ def run_country(args):
                "parallelism": {"endpoint_workers": args.endpoint_workers, "rayon_threads": os.environ.get("RAYON_NUM_THREADS")},
                "stages": {}}
     rows_env = os.pathsep.join(filter(None, [str(root / "mesh-rows.json"), os.environ.get("WOOF_HEX_MESH_ROWS")]))
-    env = {"WOOF_HEX_MESH_ROWS": rows_env, "WOOF_HEX_OBSERVATION_CONFIG": str(config)}
+    from . import start_corrections
+    from .global_door import forecast_arg_physics
+    env = {"WOOF_HEX_MESH_ROWS": rows_env, "WOOF_HEX_OBSERVATION_CONFIG": str(config),
+           **start_corrections.environment(forecast_arg_physics(getattr(args, "forecast_arg", None)).get("mode"))}
     if "score" in set(args.skip or []):
-        # --skip score: the forecast door queues no automatic scorer either (observation_scorecard.SCORING_ENV).
+        # --skip score: no background scorer either, should the environment ask for one (observation_scorecard.SCORING_ENV).
         env["WOOF_HEX_OBSERVATION_SCORING"] = "off"
     saved = {key: os.environ.get(key) for key in env}
     os.environ.update(env)
     state: dict = {}
-    terminate = None
-    if value.get("boundary_stream") and threading_main():
-        # A stop (SIGTERM from the host) unwinds through the finally below, so the streamed boundary hours'
-        # downloads, which run in their own sessions, end with the door instead of outliving it.
-        def stop_here(signum, frame):
-            raise SystemExit(128 + signum)
-        terminate = signal.signal(signal.SIGTERM, stop_here)
+    # A stop (Ctrl-C, or SIGTERM from the host) unwinds through the finally below, so the streamed boundary hours'
+    # downloads, which run in their own sessions, end with the door instead of outliving it.
+    from . import run_screen, run_stop
+    stops = run_stop.take(status, command="country", work=root,
+                          receipt=lambda reason: receipt.__setitem__("stopped", reason))
+    screen = run_screen.show(status, command="country", work=root, hours=getattr(args, "hours", None), forecast=root / "forecast",
+                             maps=root / "products")
     try:
+        if "forecast" in stages and "products" in stages:
+            from .drawing_programs import launch_check
+            receipt["drawing_programs"] = launch_check()
         for name in stages:
             started = time.monotonic()
             status.stage(name)
@@ -1284,25 +1420,36 @@ def run_country(args):
                     timing["boundary_stream"] = _end_boundary_stream(
                         state, forecast_ok=result is not None and result["returncode"] == 0)
             timing.update(result)
+            if name == "products" and result["returncode"] != 0 and "forecast" in stages:
+                # The forecast is whole on disk: the run is a success that names what was not drawn.
+                from .drawing_programs import finished_without
+                undrawn = finished_without(root / "forecast", result["returncode"], out=root / "products")
+                timing["products_missing"] = receipt["products_missing"] = undrawn["products_missing"]
+                state["undrawn"] = undrawn["words"]
+                continue
             if result["returncode"] != 0:
                 why = stream_refusal(timing.get("boundary_stream")) if name == "forecast" else None
                 if why:
                     # Refused as the preparation refused before streaming: the run reads the endpoint's own sentence
                     # (and its class: a provider's 503 or reset stays transient and is run again).
                     raise MpasPortError(why)
-                status.failed(f"the {name} stage exited {result['returncode']}")
+                from .forecast_stop import words as stopped_words
+                unstable = stopped_words(value["commands"]["forecast"]) if name == "forecast" else None
+                if unstable:
+                    receipt["failed"] = unstable
+                status.failed(unstable or f"the {name} stage exited {result['returncode']}")
                 return result["returncode"]
             if name == "forecast":
                 # The forecast is the last GPU stage (products and score are CPU work): a card queue gets its
                 # card back now instead of after them (woof.hex.card_lease).
                 from .card_lease import gpu_work_done
                 timing["card_given_back"] = gpu_work_done()
-                if "score" in stages:
-                    from .observation_scorecard import door_scorecard
-                    timing["observation_scoring"] = state["scoring"] = door_scorecard(root / "forecast", config)
-        from .observation_scorecard import say_scoring, stages_done_text
-        status.done(f"{args.row} {args.cycle}: {stages_done_text(stages, state.get('scoring'))}")
+        from .observation_scorecard import say_scoring, say_unscored, stages_done_text
+        status.done(f"{args.row} {args.cycle}: {stages_done_text(stages, state.get('scoring'))}"
+                    + (f"; {state['undrawn']}" if state.get("undrawn") else ""))
         say_scoring("country", stages, state.get("scoring"))   # the terminal's last line
+        if "forecast" in stages and "score" not in stages and "score" not in set(args.skip or []):
+            say_unscored("country", root / "forecast", config)
         return 0
     except MpasPortError as error:
         status.refused(str(error))
@@ -1312,24 +1459,21 @@ def run_country(args):
         status.failed(f"{type(error).__name__}: {error}")
         receipt["failed"] = f"{type(error).__name__}: {error}"
         raise
+    except BaseException as error:
+        stops.record(error)
+        raise
     finally:
         if "boundary_stream" in state:
             # A preparation or forecast that stopped early: the streamed hours' downloads and writer end with it.
             receipt["boundary_stream"] = _end_boundary_stream(state, forecast_ok=False)
-        if terminate is not None:
-            signal.signal(signal.SIGTERM, terminate)
+        screen.close()
+        stops.release()
         for key, previous in saved.items():
             if previous is None:
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = previous
         (root / "country-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-
-
-def threading_main() -> bool:
-    """Whether this is the main thread (only it may set a signal handler)."""
-    import threading
-    return threading.current_thread() is threading.main_thread()
 
 
 def add_country_parser(commands):
@@ -1348,18 +1492,21 @@ def add_country_parser(commands):
                                 "or GeoJSON, read as `regional --shape` reads it")
     parser.add_argument("--radius-km", type=float)
     parser.add_argument("--fine-dx-m", type=float, default=None,
-                        help="with --point or --polygon: the region's spacing, a rung of the halving ladder "
-                             "under --background-km (default the table's 30 km)")
+                        help="with --point or --polygon: the region's cell size, in metres (default the table's 30 km)")
     parser.add_argument("--background-km", type=float, default=None,
-                        help="with --fine-dx-m: the ladder's coarsest spacing (default the table's 120 km)")
+                        help="with --fine-dx-m: the cell size far from the region (default the table's 120 km)")
     parser.add_argument("--background-fit", choices=("exact", "nearest", "finer", "coarser"), default=None,
-                        help="with --fine-dx-m: when it does not halve into --background-km, keep the fine spacing "
-                             "and move the background onto its ladder (default exact: refuse, naming both)")
+                        help="with --geometry 1 only: when --fine-dx-m does not halve into --background-km, move the "
+                             "background to a spacing that does (default exact: refuse, naming both). No effect under the "
+                             "default geometry, which builds every spacing as asked")
     from . import mesh_ask as _mesh_ask
     _mesh_ask.add_generator_arguments(parser)
     parser.add_argument("--source", help="init-source row override, used for init and every boundary endpoint")
     parser.add_argument("--source-table", type=Path)
     parser.add_argument("--member", type=int)
+    parser.add_argument("--outside-member", type=int, default=None, metavar="N",
+                        help="with a blended --source whose two halves are both ensembles (refs-gefs): the outside row's "
+                             "member; --member names the inside row's")
     parser.add_argument("--earth2-input", type=Path, default=None, metavar="DIR",
                         help="a generated source (earth2-*): the sealed forecast folder (woof fetch --source "
                              "earth2-<model>) the start and every boundary endpoint read, with no inference of their "
@@ -1369,12 +1516,16 @@ def add_country_parser(commands):
                              "Default: half the CPUs this process may use, at least 2 and at most 8 "
                              "(country_endpoint_workers)")
     parser.add_argument("--table", type=Path, default=TABLE)
-    parser.add_argument("--cycle", required=True, help="YYYY-MM-DDTHH, the init cycle")
+    parser.add_argument("--cycle", required=True,
+                        help="YYYY-MM-DDTHH, the init cycle, or latest: the newest one the source has posted")
+    from .global_cycle import add_cycle_arguments
+    add_cycle_arguments(parser)
     parser.add_argument("--lead-hours", type=int, default=0, metavar="H",
                         help="start from this forecast hour of --cycle (a forecast source's own cadence, e.g. GFS "
                              "2026-10-23T18 --lead-hours 348): the init is that hour and the boundaries follow it")
     parser.add_argument("--boundary-source", help="source for regional lateral boundaries")
-    parser.add_argument("--boundary-cycle", metavar="YYYY-MM-DDTHH", help="cycle for regional lateral boundaries")
+    parser.add_argument("--boundary-cycle", metavar="YYYY-MM-DDTHH", help="cycle for regional lateral boundaries; for a named blend (hrrr-gfs) also the run its "
+                             "outside half starts from")
     parser.add_argument("--boundary-interval-hours", type=int, default=None, metavar="H",
                         help="boundary step of a table source on a geometry row. Default: the finest step the "
                              "source posts over the run (GFS 1 h to 120 h, IFS and GEFS 3 h)")
@@ -1384,7 +1535,11 @@ def add_country_parser(commands):
                              "it runs; off waits for every hour before the forecast, as before")
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--stage", choices=("plan", "all", *STAGES), default="all",
-                        help="run all stages (default), one named stage, or print the plan")
+                        help="run all stages (default; score only with --score), one named stage, or print the plan")
+    parser.add_argument("--score", action="store_true",
+                        help="after the other stages, compare the run with radiosondes, stations, radar rain and the GFS "
+                             "and IFS forecasts, inside this command. It says first what it downloads and stops when the "
+                             "disk is short. --stage score does it for a finished run")
     parser.add_argument("--skip", action="append", default=[], choices=STAGES, metavar="STAGE",
                         help="leave a stage out; repeat to leave out several")
     parser.add_argument("--grid", type=Path)
@@ -1409,7 +1564,6 @@ def add_country_parser(commands):
                              "(default era5; islscp-i is NOAA's soiltemp_1deg, licence unclear)")
     from .mpasphys.rrfs.cold_start_rrfs import add_boundary_recipe_argument
     add_boundary_recipe_argument(parser)
-    parser.add_argument("--forecast-arg", action="append", default=[], metavar="ARG",
-                        help="a flag for the forecast door, e.g. --forecast-arg=--physics-suite=rrfs_v2_dev "
-                             "(`woof hex physics list`); repeat for several")
+    from .forecast_flags import add_forecast_arg
+    add_forecast_arg(parser)
     parser.set_defaults(handler=run_country)

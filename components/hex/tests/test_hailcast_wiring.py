@@ -162,6 +162,20 @@ def test_a_rank_with_no_words_writes_none_of_the_frame():
     assert hailcast.gather_to_rank0(comm, 0, [0, 1, 2], 3, 6, words) == {}
 
 
+def test_a_rank_that_writes_its_own_file_keeps_its_own_words(monkeypatch):
+    """THE BREAKAGE THIS GUARDS (0.7.15): with one file a rank, rank 0 got the words of the whole mesh for a file of its
+    own cells, and the run stopped at its first frame."""
+    monkeypatch.setenv("WOOF_HEX_PER_RANK_OUTPUT", "1")
+    words = {"wind_speed_10m_max": (np.array([5., 6., 7., 99.], np.float32), ("nCells",), "m s-1")}
+    agree = SimpleNamespace(allgather=lambda value: [value, True])
+    for rank in (0, 1):
+        got = hailcast.gather_to_rank0(agree, rank, [3, 4, 5, 2], 3, 6, words)
+        np.testing.assert_array_equal(got["wind_speed_10m_max"][0], [5., 6., 7.])
+        assert got["wind_speed_10m_max"][1:] == (("nCells",), "m s-1")
+    other_off = SimpleNamespace(allgather=lambda value: [value, False])
+    assert hailcast.gather_to_rank0(other_off, 0, [3, 4, 5, 2], 3, 6, words) == {}
+
+
 def _rank_halo(comm, owned):
     table = SimpleNamespace(n_local_cells=owned + 2)
     execution = SimpleNamespace(comm=comm, rank=0, tables=[table], partition=SimpleNamespace(
@@ -207,3 +221,45 @@ def test_the_seal_carries_the_count_and_a_resume_takes_it(monkeypatch, capsys):
     d.resume_accumulators(words)
     assert resumed == [["updraft_helicity_max"]] and d.hailcast.resumed == [hailcast.CARRY + "dur"]
     assert "hailcast: resumed from the seal (dur)" in capsys.readouterr().err
+
+
+_SPECIES = ("qv", "qc", "qr", "qi", "qs", "qg")
+
+
+class _Keep(_Stub):
+    def update(self, arrays, *, seconds, dt):
+        self.arrays = dict(arrays)
+        super().update(arrays, seconds=seconds, dt=dt)
+
+
+def _species_run(monkeypatch, carried):
+    """One step of a 3 km run whose scalars hold only ``carried``: every other species has MPAS's index -1."""
+    monkeypatch.delenv(hailcast.ENV, raising=False)
+    monkeypatch.setattr(hailcast, "Hailcast", _Keep)
+    monkeypatch.setattr(hailcast, "check_shared", lambda: None)
+    d, _ = _diagnostics([3000., 3000.], tempo=False, scheme="off")
+    nl, n = 4, 2
+    fields = {"scalars": np.stack([np.full((nl, n), i + 1, np.float32) for i in range(len(carried))])}
+    d.session.layout.indices = {("state", f"index_{q}"): (carried.index(q) + 1 if q in carried else -1)
+                                for q in _SPECIES}
+    d.authority = lambda pool, name: fields.get(name, np.zeros((nl + 1, n), np.float32))
+    row = hailcast.attach_mpas(d, SimpleNamespace(streams={}))
+    d.when = datetime(2026, 12, 19, 12, 0, 18)
+    d._update_convective()
+    return row, d.hailcast.arrays
+
+
+def test_a_physics_free_run_folds_its_moisture_and_stays_on(monkeypatch):
+    """THE BREAKAGE THIS GUARDS (a physics-free 1 h run on a 3 km region, 21 Dec 2026): index -1 of an absent
+    species became scalars[-2] past the end of the qv-only array, and HAILCAST switched itself off at the first step
+    ("Index -2 is out of bounds for axis 0 with size 1")."""
+    row, arrays = _species_run(monkeypatch, ["qv"])
+    assert row["enabled"]
+    assert [q for q in _SPECIES if q in arrays] == ["qv"]
+
+
+def test_a_scheme_without_ice_reads_no_other_species_as_ice(monkeypatch):
+    """Kessler carries qv, qc and qr: ice, snow and graupel are absent (read as zero), never another species' words."""
+    row, arrays = _species_run(monkeypatch, ["qv", "qc", "qr"])
+    assert [q for q in _SPECIES if q in arrays] == ["qv", "qc", "qr"]
+    assert [float(arrays[q].min()) for q in ("qv", "qc", "qr")] == [1.0, 2.0, 3.0]

@@ -77,11 +77,25 @@ int main() {
         blockIdx.x=0; threadIdx.x=i;
         force_cells(theta_t,qv_t,rho,taper,pattern,unused,unused,
                     0,1,0,1,0,1,2,1,1,0,1,0,1.f,0,
-                    1,rtheta,q,zz,0,1,0,1,600.f,&reverted);
+                    1,rtheta,q,zz,0,1,0,1,600.f,&reverted,taper,0,nullptr);
     }
     const bool guard_ok=reverted==1 && theta_t[0]==1e-3f && qv_t[0]==1e-5f
         && fabs(theta_t[1]-1.8e-3f)<1e-9f && fabs(qv_t[1]-1.8e-5f)<1e-11f;
-    std::cout << std::setprecision(10) << "{\"degree_cases\":" << cases << ",\"points\":" << points
+    // The guard's saturation point, bisected through the actual guard with no tendency, against the state's own
+    // temperature and pressure (MPAS: cp = 7/2 Rd, cv = cp - Rd), theta 310 K at three densities.
+    double worst_saturation=0;
+    for (double density: {.9, .7, .5}) {
+        double low=0, high=.05;
+        for (int step=0; step<60; ++step) {
+            const double q0=.5*(low+high);
+            if (stoch_moist_safe(0.f, float(density), float(density*310*(1+461.6/287*q0)), float(q0), 0.f, 0.f, 1.f, 1.f))
+                low=q0; else high=q0;
+        }
+        const double p=1e5*pow(287*density*310*(1+461.6/287*low)/1e5, 1.4), t=310*pow(p/1e5, 2./7);
+        const double e=611.2*exp(17.67*(t-273.15)/(t-29.65)), saturation=.62198*e/(p-e);
+        worst_saturation=std::max(worst_saturation, fabs(low/saturation-1));
+    }
+    std::cout << std::setprecision(10) << "{\"max_saturation_error\":" << worst_saturation << ",\"degree_cases\":" << cases << ",\"points\":" << points
               << ",\"max_relative_synthesis_error\":" << worst_relative
               << ",\"guard_reverted\":" << reverted << ",\"guard_ok\":" << (guard_ok ? "true" : "false")
               << "}\n";

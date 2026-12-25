@@ -2,10 +2,10 @@
   "decode": {
     "mapping": {
       "name": "rw-wps-aigfs-gdas-hybrid-grib2.mapping.json",
-      "sha256": "50f2bbaccaba1cf65e7fc36d9a359e078fec5bf611ef8305fe524c97cbe79cd5"
+      "sha256": "a12cf1d8eb8453387d3f0c28e23c0d1626c0155d2d5938771d11f05978933c55"
     },
     "refusal": {
-      "message": "fields ['land_fraction', 'sea_ice_fraction', 'skin_temperature', 'snow_depth', 'snow_water_equivalent', 'soil_temperature', 'specific_humidity_2m', 'terrain_height', 'volumetric_soil_moisture'] are composition_bound: this mapping cannot materialize alone, because those values live in another packaged source's decode; a cross-source composition must bind each of them to a contributing source",
+      "message": "fields ['land_fraction', 'sea_ice_fraction', 'sea_ice_thickness', 'skin_temperature', 'snow_depth', 'snow_water_equivalent', 'soil_temperature', 'specific_humidity_2m', 'terrain_height', 'volumetric_soil_moisture'] are composition_bound: this mapping cannot materialize alone, because those values live in another packaged source's decode; a cross-source composition must bind each of them to a contributing source",
       "type": "ValueError"
     },
     "schema": "gpuwm-mapped-parity-digest-v2",
@@ -189,6 +189,7 @@
             "land_fraction",
             "northward_wind_10m",
             "sea_ice_fraction",
+            "sea_ice_thickness",
             "skin_temperature",
             "snow_depth",
             "snow_water_equivalent",
@@ -215,10 +216,10 @@
       ],
       "mapping": {
         "name": "rw-wps-aigfs-gdas-hybrid-grib2.mapping.json",
-        "sha256": "50f2bbaccaba1cf65e7fc36d9a359e078fec5bf611ef8305fe524c97cbe79cd5"
+        "sha256": "a12cf1d8eb8453387d3f0c28e23c0d1626c0155d2d5938771d11f05978933c55"
       },
       "materialization": {
-        "error": "fields ['land_fraction', 'sea_ice_fraction', 'skin_temperature', 'snow_depth', 'snow_water_equivalent', 'soil_temperature', 'specific_humidity_2m', 'terrain_height', 'volumetric_soil_moisture'] are composition_bound: this mapping cannot materialize alone, because those values live in another packaged source's decode; a cross-source composition must bind each of them to a contributing source",
+        "error": "fields ['land_fraction', 'sea_ice_fraction', 'sea_ice_thickness', 'skin_temperature', 'snow_depth', 'snow_water_equivalent', 'soil_temperature', 'specific_humidity_2m', 'terrain_height', 'volumetric_soil_moisture'] are composition_bound: this mapping cannot materialize alone, because those values live in another packaged source's decode; a cross-source composition must bind each of them to a contributing source",
         "error_type": "ValueError",
         "verdict": "INCOMPLETE"
       },

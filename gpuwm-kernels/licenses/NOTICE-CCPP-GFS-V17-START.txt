@@ -1,0 +1,6 @@
+woof/core/kernels/gfs_v17_start.cu (noahmp_cold_start, find_eq_smc) is a CUDA port of the Noah-MP cold start in
+ufs-community/ccpp-physics, physics/Interstitials/UFS_SCM_NEPTUNE/GFS_phys_time_vary.fv3.F90 (commit 8b1a00854f,
+lines 383-643 and 674-693), and woof/data/gfs_v17/noahmptable.tbl is that repository's
+physics/SFC_Models/Land/Noahmp/noahmptable.tbl. ccpp-physics is distributed under the Apache License, Version 2.0
+(https://github.com/ufs-community/ccpp-physics/blob/main/LICENSE); NOAA/NCEP code. This is the in-tree Noah-MP of
+ccpp-physics, not the UCAR-licensed NCAR/noahmp v5.

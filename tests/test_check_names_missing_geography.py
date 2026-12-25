@@ -69,8 +69,8 @@ def test_a_prepared_bundle_is_not_asked(monkeypatch, capsys, tmp_path):
     assert "BLOCKER" not in capsys.readouterr().err
 
 
-def test_domain_without_staged_geography_creates_config_and_names_next_step(tmp_path):
-    """A fresh install can create the file fetch-geog needs next."""
+def test_domain_without_staged_geography_creates_config_and_names_the_download(tmp_path):
+    """A fresh install can run the file at once: go fetches the tiles under it, and the size is said here."""
     config = tmp_path / "fresh.toml"
     env = dict(os.environ, GPUWM_CASE_DATA_ROOT=str(tmp_path / "case-data"),
                GPUWM_NO_LOCAL_GPU="1", CUDA_VISIBLE_DEVICES="")
@@ -84,16 +84,9 @@ def test_domain_without_staged_geography_creates_config_and_names_next_step(tmp_
     assert done.returncode == 0, printed
     assert config.is_file()
     assert not (tmp_path / "case-data" / "WPS_GEOG").exists()
-    assert printed.count(f"woof fetch-geog --config {config}") == 1
-    from woof.geog_assets import archive_for, geography_for_run
-
-    for dataset in geography_for_run(config)["datasets"]:
-        for child in archive_for(dataset).index_subdirs or ("",):
-            path = f"{dataset}/{child}/index" if child else f"{dataset}/index"
-            assert printed.count(path) == 1, path
-    assert "next step" in printed
-    assert "woof check FAILED" not in printed
-    assert "woof check: PASS (rc 0)" not in printed
+    assert "woof go fetches this run's own tiles first" in printed
+    assert "woof fetch-geog" not in printed and "missing geography" not in printed
+    assert "woof check: PASS (rc 0)" in printed
 @pytest.mark.parametrize("declared", ["staged", "${TEST_WOFS_GEOG}"])
 def test_check_uses_the_configured_geography_root(monkeypatch, tmp_path, declared):
     args = _args(tmp_path)

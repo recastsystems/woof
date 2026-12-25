@@ -1,6 +1,6 @@
 {
   "schema": "gpuwm-cross-source-hybrid-provenance-v1",
-  "source": "NCEP AIGFS (GraphCast-based 0.25-degree deterministic AI forecast, operational NOMADS line) hybridized with the SAME CYCLE's GDAS 0.25-degree analysis for the land-surface state AIGFS does not publish",
+  "source": "NCEP AIGFS (GraphCast-based 0.25-degree deterministic AI forecast, operational NOMADS line) hybridized with the SAME CYCLE's NCEP 0.25-degree analysis (GFS f000, or GDAS f000) for the land-surface state AIGFS does not publish",
   "contributing_sources": {
     "primary_atmosphere": {
       "product": "NCEP Artificial Intelligence Global Forecast System (AIGFS) v1.x, operational GRIB2",
@@ -15,14 +15,14 @@
       "supplies": "the complete 13-level atmosphere (T, q, u, v, gh on 50..1000 hPa), 2 m temperature, 10 m wind and mean-sea-level pressure -- every field that advances between leads"
     },
     "physical_analysis_surface": {
-      "product": "NCEP GDAS 0.25-degree pgrb2 analysis (f000) of the SAME cycle as the primary",
-      "front_doors": "https://nomads.ncep.noaa.gov/pub/data/nccf/com/gfs/prod/gdas.<YYYYMMDD>/<CC>/atmos/gdas.t<CC>z.pgrb2.0p25.f000 and the noaa-gfs-bdp-pds AWS mirror; full files, no idx subsetting",
+      "product": "NCEP GFS 0.25-degree pgrb2 analysis (f000) of the SAME cycle as the primary; a GDAS f000 of that cycle, the same product of the later analysis, binds through the same mapping",
+      "front_doors": "https://nomads.ncep.noaa.gov/pub/data/nccf/com/gfs/prod/gfs.<YYYYMMDD>/<CC>/atmos/gfs.t<CC>z.pgrb2.0p25.f000 and the noaa-gfs-bdp-pds AWS mirror; the fetch takes the 15 bound records by the .idx beside the object",
       "identity": {
         "centre": 7,
         "subcentre": 0,
         "same_grid": "regular_ll 1440x721 at 0.25 degrees, GDT 0, north-to-south rows, longitude origin 0 -- byte-identical grid header family to the primary, which is what exact_coordinate_subset alignment requires"
       },
-      "mapping": "gdas-pgrb2-0p25-analysis-donor-grib2-native (rw-wps-gdas-pgrb2-donor.mapping.json), the checked-in GFS pressure-level table with ONE table-data change: 2 m specific humidity is DIRECTLY selected (0.1.0 at heightAboveGround 2 m, MEASURED present in gdas.t00z.pgrb2.0p25.f000) instead of derived from 2 m RH, because a borrowed field must be directly selected in the donor -- a derived donor field is not decodable in a partitioned donor decode and refuses by name",
+      "mapping": "gdas-pgrb2-0p25-analysis-donor-grib2-native (rw-wps-gdas-pgrb2-donor.mapping.json), the checked-in GFS pressure-level table with ONE table-data change: 2 m specific humidity is DIRECTLY selected (0.1.0 at heightAboveGround 2 m, MEASURED present in gdas.t00z.pgrb2.0p25.f000 and in gfs.t12z.pgrb2.0p25.f000) instead of derived from 2 m RH, because a borrowed field must be directly selected in the donor -- a derived donor field is not decodable in a partitioned donor decode and refuses by name",
       "supplies": "terrain_height, land_fraction, skin_temperature, specific_humidity_2m, the four-layer 0-10/10-40/40-100/100-200 cm soil temperature and volumetric moisture column, snow_water_equivalent, snow_depth and sea_ice_fraction",
       "clock": "source_cycle_analysis_broadcast: exactly one donor ANALYSIS record whose valid time must BE the primary source cycle, carried unchanged to every lead; the carried times are named in the composition receipt, and a donor from any other cycle refuses by naming the source-cycle rule"
     }

@@ -256,12 +256,16 @@ fn run(args: Args) -> Result<(), String> {
     let lead = string_attribute(&nc, "lead").unwrap_or_default();
     let legend = LegendControls {
         density: LevelDensity::default(),
-        mode: if args.scale == "low" { LegendMode::Thresholds } else { LegendMode::Stepped },
+        mode: match args.scale.as_str() {
+            "low" => LegendMode::Thresholds,
+            "severe" => LegendMode::Stepped,
+            _ => scales::FLAT_STEPS.mode,
+        },
     };
     let (scale, units, factor) = match args.scale.as_str() {
         "severe" => (severe_scale(), "%".to_string(), 100.0f32),
         "low" => (low_scale(), "%".to_string(), 100.0f32),
-        _ => (scales::probability_scale(), "probability".to_string(), 1.0f32),
+        _ => (scales::smooth_probability_scale(), "probability".to_string(), 1.0f32),
     };
     let mut rendered = 0usize;
     let mut failed = 0usize;

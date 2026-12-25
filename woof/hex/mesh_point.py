@@ -56,12 +56,16 @@ cell for cell.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import math
+import re
 from pathlib import Path
 import subprocess
+import sys
 import time
 from typing import Any, Mapping, Sequence
 
@@ -156,10 +160,25 @@ CARD_ALIASES: Mapping[str, tuple[str, str | None, int]] = {
     # that measured 16 GB class; its step times are priced as the 70-SM card's, the slower one (it has 84).
     # THE BREAKAGE THIS PREVENTS (a runner, 9 Dec 2026): `--card rtx-5080` was refused by name.
     "rtx-5080": ("16gib-70sm", "rtx-5070-ti", 16_303),
+    # 0.7.15: the memory sizes with no measured row, each priced as the card of that size with the most
+    # multiprocessors, since the work arrays grow with them.
+    # THE BREAKAGE THIS PREVENTS (0.7.13): `--card 12gb` was refused by name, and 12 GB is what most desktop cards have.
+    "8gb": ("8gib-48sm", None, 8_192),
+    "8gib": ("8gib-48sm", None, 8_192),
+    "8gib-48sm": ("8gib-48sm", None, 8_192),
+    "12gb": ("12gib-80sm", None, 12_288),
+    "12gib": ("12gib-80sm", None, 12_288),
+    "12gib-80sm": ("12gib-80sm", None, 12_288),
+    "40gb": ("a100-40gb", None, 40_960),
+    "48gb": ("l40s", None, 46_068),
+    "48gib": ("l40s", None, 46_068),
+    "80gb": ("h100-80gb", None, 81_559),
 }
 
 #: 0.7.3: published multiprocessor counts and resident threads per multiprocessor of cards with no measured row.
 DERIVED_CARDS: Mapping[str, tuple[str, int, int]] = {
+    "8gib-48sm": ("NVIDIA 8 GB card (8,192 MiB, 48 multiprocessors)", 48, 1536),
+    "12gib-80sm": ("NVIDIA 12 GB card (12,288 MiB, 80 multiprocessors)", 80, 1536),
     "a100-80gb": ("NVIDIA A100 80GB (81,920 MiB, sm_80)", 108, 2048),
     "a100-40gb": ("NVIDIA A100 40GB (40,960 MiB, sm_80)", 108, 2048),
     "l40s": ("NVIDIA L40S (46,068 MiB, sm_89)", 142, 1536),
@@ -464,20 +483,79 @@ def predicted_cull_cells(
     }
 
 
+#: Cards by their published name: the memory the driver reports, in MiB.  Each is priced as the class of its size
+#: (:data:`CLASS_FOR_MEMORY`), against its own memory.
+#: THE BREAKAGE THIS PREVENTS (woof hex 0.7.13): ``--card rtx-3090`` and ``--card rtx-4080`` were refused by name,
+#: though ``--card 24gb`` and ``--card 16gb`` priced the same cards.
+PUBLISHED_CARDS: Mapping[str, int] = {
+    "rtx-2060": 6_144, "rtx-2070": 8_192, "rtx-2080": 8_192, "rtx-2080-ti": 11_264, "titan-rtx": 24_576,
+    "gtx-1080-ti": 11_264,
+    "rtx-3060": 12_288, "rtx-3060-ti": 8_192, "rtx-3070": 8_192, "rtx-3070-ti": 8_192, "rtx-3080-12gb": 12_288,
+    "rtx-3080-ti": 12_288, "rtx-3090": 24_576, "rtx-3090-ti": 24_564,
+    "rtx-4060": 8_188, "rtx-4060-ti": 8_188, "rtx-4060-ti-16gb": 16_380, "rtx-4070": 12_282,
+    "rtx-4070-super": 12_282, "rtx-4070-ti": 12_282, "rtx-4070-ti-super": 16_376, "rtx-4080": 16_376,
+    "rtx-4080-super": 16_376, "rtx-4090-laptop": 16_376, "rtx-4090-laptop-gpu": 16_376, "rtx-4080-laptop-gpu": 12_282,
+    "rtx-5060": 8_151, "rtx-5060-ti": 8_151, "rtx-5060-ti-16gb": 16_311, "rtx-5070": 12_227,
+    "rtx-5090-laptop": 24_463, "rtx-5090-laptop-gpu": 24_463, "rtx-5080-laptop-gpu": 16_303,
+    "rtx-a4000": 16_376, "rtx-a4500": 20_470, "rtx-a5000": 24_564, "rtx-a5500": 24_564, "rtx-a6000": 49_140,
+    "rtx-2000-ada": 16_380, "rtx-4000-ada": 20_475, "rtx-4500-ada": 24_570, "rtx-5000-ada": 32_760,
+    "rtx-6000-ada": 49_140, "rtx-pro-4000": 24_467, "rtx-pro-4500": 32_623, "rtx-pro-5000": 48_935,
+    "quadro-rtx-6000": 24_576, "quadro-rtx-8000": 49_152,
+    "t4": 15_360, "tesla-t4": 15_360, "a10": 23_028, "a10g": 23_028, "a40": 46_068, "l4": 23_034, "l40": 46_068,
+    "v100": 16_384, "v100-16gb": 16_384, "v100-32gb": 32_768, "h100-nvl": 95_830, "gh200": 97_871, "h200-nvl": 143_771,
+}
+
+#: The class a card of a given memory is priced as: the first row its memory is not over.
+CLASS_FOR_MEMORY: Sequence[tuple[int, str]] = (
+    (8_192, "8gb"), (10_240, "10gb"), (12_288, "12gb"), (16_384, "16gb"), (24_576, "24gb"), (32_768, "32gb"),
+    (40_960, "40gb"), (49_152, "48gb"), (81_920, "80gb"), (98_304, "96gb"), (143_771, "h200"), (196_608, "b200"),
+)
+
+
+def card_key(name: str) -> str:
+    """A card's name as ``--card`` spells it: ``NVIDIA GeForce RTX 3090`` is ``rtx-3090``."""
+
+    words = str(name).strip().lower().replace("_", " ").replace("-", " ").split()
+    return "-".join(word for word in words if word not in ("nvidia", "geforce", "generation", "graphics", "tesla")
+                    or word == "tesla" and len(words) == 1)
+
+
+def card_of_memory(requested: str, memory_mib: float) -> dict[str, Any]:
+    """A card priced by its memory alone: as the class of its size, against its own memory."""
+
+    memory = float(memory_mib)
+    row = next((key for most, key in CLASS_FOR_MEMORY if memory <= most), CLASS_FOR_MEMORY[-1][1])
+    admission_key, mesh_key, nameplate = CARD_ALIASES[row]
+    usable, basis = card_usable_mib(admission_key, float(nameplate))
+    if memory < nameplate:
+        # A little less memory than the class: the driver keeps what it keeps on the class's own card.
+        usable, basis = usable - (nameplate - memory), f"{basis}, less the {nameplate - memory:,.0f} MiB this card lacks"
+    return {"requested": requested, "admission_card": admission_key, "generator_card": mesh_key,
+            "nameplate_mib": int(memory), "usable_mib": usable, "usable_basis": basis, "priced_as": row}
+
+
 def resolve_card(key: str | None) -> dict[str, Any] | None:
-    """A ``--card`` spelling resolved onto the two pricing tables."""
+    """A ``--card`` spelling resolved onto the two pricing tables: a class, a card's name, or a memory size (``20gb``)."""
 
     if key is None:
         return None
     normalized = str(key).strip().lower()
     if normalized not in CARD_ALIASES:
-        raise PointPlanRefusal(
-            f"--card {key!r} is not a card this plan can price.  Known "
-            f"spellings: {', '.join(sorted(CARD_ALIASES))}.  A card is a row "
-            f"in woof.hex.mesh_point.CARD_ALIASES joined to a measured row of "
-            f"woof.hex.device_admission; a card nobody measured is refused "
-            f"rather than given another card's number"
-        )
+        named = card_key(normalized)
+        size = re.fullmatch(r"(\d+(?:\.\d+)?)-?gi?b", named)
+        if named in CARD_ALIASES:
+            normalized = named
+        elif named in PUBLISHED_CARDS:
+            return card_of_memory(str(key), PUBLISHED_CARDS[named])
+        elif size and 4.0 <= float(size.group(1)) <= 192.0:
+            return card_of_memory(str(key), 1024.0 * float(size.group(1)))
+        else:
+            from difflib import get_close_matches
+            near = get_close_matches(named, [*CARD_ALIASES, *PUBLISHED_CARDS], n=3, cutoff=0.6)
+            raise PointPlanRefusal(
+                f"--card {key!r} is not a card name this plan knows{' (close: ' + ', '.join(near) + ')' if near else ''}. "
+                "Give the card's memory instead, for example --card 24gb, or leave --card out to price the card in this "
+                "computer")
     admission_key, mesh_key, nameplate_mib = CARD_ALIASES[normalized]
     usable_mib, usable_basis = card_usable_mib(admission_key, nameplate_mib)
     return {
@@ -490,6 +568,31 @@ def resolve_card(key: str | None) -> dict[str, Any] | None:
     }
 
 
+def installed_card() -> dict[str, Any] | None:
+    """The card in this computer a plan that names none is priced on: the one with most free memory among those nobody
+    uses, against what is free on it now.  None where no card can be read (:func:`woof.hex.card_choice.visible_memory`)."""
+
+    from . import card_choice
+    from .cards import installed_cards
+
+    memory = card_choice.visible_memory()
+    if not memory:
+        return None
+    first = card_choice.free_cards(memory)[0]
+    free, total = (value / card_choice.MIB for value in memory[first])
+    # Another reading of the same card, for its name alone: a card with the same memory.
+    names = {card.name for card in installed_cards() if abs(card.memory_bytes / card_choice.MIB - total) < 64.0}
+    name = names.pop() if len(names) == 1 else f"{total / 1024.0:.0f} GB card"
+    if card_key(name) in CARD_ALIASES:
+        card = resolve_card(card_key(name))
+        card["requested"] = name
+    else:
+        card = card_of_memory(name, total)
+    card.update(nameplate_mib=int(total), usable_mib=round(free, 1), ordinal=first, cards_here=len(memory),
+                usable_basis=f"free on this computer's {name} now")
+    return card
+
+
 #: The free memory the forecast door read on an idle card of each class before a run: what it admits against.  The
 #: nameplate (nvidia-smi's total) is not: the driver keeps part of it and the run's CUDA context another part.
 #: THE BREAKAGE IT PREVENTS (woof hex 0.7.6 user walk, 8 Dec 2026): `mesh-plan --card rtx-5070-ti` priced a 3 km
@@ -497,6 +600,11 @@ def resolve_card(key: str | None) -> dict[str, Any] | None:
 #: 15,841.8 MiB CUDA total on that idle card and refused the built 51,801-cell mesh needing 15,979.2 MiB.
 CARD_IDLE_FREE_MIB: Mapping[str, tuple[float, str]] = {
     "16gib-70sm": (15_610.5, "RTX 5070 Ti, idle: 15,610.5 MiB free of a 15,841.8 MiB CUDA total, 8 Dec 2026"),
+    # Read beside other processes: 9,749.8 MiB free of a 24,100.7 MiB CUDA total while they held 13,802 MiB. A
+    # 60 km convection_permitting globe asks 24,152 MiB with full work areas, so a plan that read the 24,576 MiB
+    # nameplate kept them where the door takes the small ones, and the front page said the globe needs 32 GB.
+    "24gib-128sm": (23_551.8, "RTX 4090, with the card's other processes gone: 23,551.8 MiB free of a 24,100.7 MiB "
+                              "CUDA total, 21 Dec 2026"),
     "32gib-170sm": (31_642.6, "RTX 5090, idle: 31,642.6 MiB free of a 32,149.8 MiB CUDA total, 1 Dec 2026"),
     "96gib-188sm": (96_691.6, "96 GB RTX PRO 6000, idle: 96,691.6 MiB free, 5 Dec 2026"),
 }
@@ -519,11 +627,13 @@ def card_usable_mib(admission_key: str, nameplate_mib: float) -> tuple[float, st
 def device_verdict(
     cells: float, card: Mapping[str, Any], *, budget_mib: float | None = None,
     levels: int | None = None, suite: str | None = None, physics=(), run_margin: float | None = None,
+    profile: str | None = "*",
 ) -> dict[str, Any]:
     """The limited-area admission row applied to the predicted cull."""
 
     from . import device_admission
 
+    laid_over = profile                       # the physics laid over the suite; ``profile`` names the card below
     key = str(card["admission_card"])
     if key == "24gib-128sm":
         # The CUDA properties of the 4090, not a borrowed 5090 footprint.
@@ -562,13 +672,15 @@ def device_verdict(
     }
     if levels is not None or suite is not None or key == "b200":
         from .card_fit import regional_single_card
+        from .mesh_ask import PLAN_SUITES
         from .physics_default import default_suite
 
-        levels = levels if levels is not None else device_admission.MODEL_VERTICAL_LEVELS
         suite = suite or default_suite()
+        levels = levels if levels is not None else dict(PLAN_SUITES).get(suite, device_admission.MODEL_VERTICAL_LEVELS)
         receipt.update(regional_single_card(cells, profile, levels=levels, suite=suite, physics=physics,
                                            budget_mib=budget_bytes / device_admission.MIB,
-                                           total_mib=float(card["nameplate_mib"]), run_margin=run_margin),
+                                           total_mib=float(card["nameplate_mib"]), run_margin=run_margin,
+                                           profile=laid_over),
                        levels=levels, suite=suite)
     return receipt
 
@@ -577,7 +689,7 @@ def regional_memory_options(arguments) -> dict[str, Any]:
     """The levels and forecast options named at the planner door."""
     from .forecast_door import add_forecast_arguments, memory_margin
     from .mesh_plan_door import suite_forecast_args
-    from .mpasphys.memory_admission import compact_physics_options
+    from .mpasphys.memory_admission import compact_physics_options, run_profile
     from .vertical_spec import VerticalSpec
 
     spec = getattr(arguments, "vertical_spec", None)
@@ -589,6 +701,8 @@ def regional_memory_options(arguments) -> dict[str, Any]:
         forecast, _ = parser.parse_known_args(flags)
         options.update(suite=forecast.physics_suite, physics=compact_physics_options(forecast),
                        run_margin=memory_margin(forecast))
+        if forecast.physics_suite:                      # named, it runs as it stands or with what the words lay over it
+            options["profile"] = run_profile(forecast)
     return options
 
 
@@ -616,17 +730,107 @@ def max_radius_for_cells(
     return round(low, 1)
 
 
+def circle_cells(asked: Mapping[str, Any]) -> float | None:
+    """The cells of a region around one circle, its boundary rings included, summed along a radius; None for any other
+    region."""
+
+    import numpy as np
+
+    from . import mesh_ask
+
+    cut = (asked.get("cut") or {}).get("region") or {}
+    if len(asked["zones"]) != 1 or asked["zones"][0]["shape"]["kind"] != "cap" or cut.get("kind") != "cap":
+        return None
+    lat, lon = (float(value) for value in cut["center_deg"])
+    rings = mesh_ask.boundary_ring_reach_km(asked) / mesh_ask.RING_REACH_SCALE
+    edges = np.linspace(0.0, float(cut["radius_km"]) + rings, 2001)
+    middle = 0.5 * (edges[1:] + edges[:-1])
+    spacing = mesh_ask.field_spacing_km(asked, lat - np.copysign(np.degrees(middle / EARTH_RADIUS_KM), lat),
+                                        np.full(middle.shape, lon))
+    ring = 2.0 * math.pi * EARTH_RADIUS_KM * np.sin(middle / EARTH_RADIUS_KM) * np.diff(edges)
+    return float(np.sum(ring / (HEXAGON_AREA_FACTOR * np.asarray(spacing, float) ** 2)))
+
+
+def largest_region(row: Mapping[str, Any], cells: int, *, counted: float | None = None, geometry: int | None = 2,
+                   ramp_onset: float | None = None) -> dict[str, Any] | None:
+    """The largest region like ``row`` (one circle, a cut around it) that ``cells`` cells hold: its radius in whole km
+    and its cells; None where the row is another shape or nothing over 10 km fits. ``counted``: the cells the row itself
+    holds by a better count than this sum. A rim that is a share of the radius stays that share.
+
+    THE BREAKAGE THIS PREVENTS (0.7.15's candidate): a 16 GB card was told that a 58,812-cell region does not fit and
+    that 40,106 cells would, a number no option of a regional forecast takes."""
+
+    from . import mesh_ask
+
+    zones = row.get("zones") or ()
+    if len(zones) != 1 or (zones[0].get("shape") or {}).get("kind") != "cap" or not row.get("domain"):
+        return None
+    asked_radius, rim = float(zones[0]["shape"]["radius_km"]), float(row["domain"]["rim_km"])
+    share = rim / asked_radius if abs(rim / asked_radius - (DEFAULT_CULL_PAD_SCALE - 1.0)) < 1e-6 else None
+
+    def held(radius: float) -> float | None:
+        zone = {**zones[0], "shape": {**zones[0]["shape"], "radius_km": radius}}
+        domain = {**row["domain"], "rim_km": rim if share is None else share * radius}
+        return circle_cells(mesh_ask.expand({**row, "zones": [zone], "domain": domain}, geometry=geometry,
+                                            ramp_onset=ramp_onset))
+
+    whole = held(asked_radius)
+    if not whole:
+        return None
+    scale = 1.0 if counted is None else float(counted) / whole
+    low, high = 10.0, 4000.0
+    if held(low) * scale > cells:
+        return None
+    while high - low > 0.5:
+        middle = 0.5 * (low + high)
+        low, high = (middle, high) if held(middle) * scale <= cells else (low, middle)
+    radius = math.floor(low)
+    return {"radius_km": radius, "cells": int(round(held(radius) * scale))}
+
+
+def largest_point_region(point: tuple[float, float], *, fine_dx_m: float, background_km: float, cells: int,
+                         ) -> dict[str, Any] | None:
+    """:func:`largest_region` for a region the regional door builds from a point and two spacings."""
+
+    row = arguments_row(argparse.Namespace(
+        point=f"{point[0]},{point[1]}", radius_km=100.0, fine_dx_m=fine_dx_m, background_km=background_km,
+        transition_factor=DEFAULT_TRANSITION_FACTOR, ring_factor=DEFAULT_RING_FACTOR,
+        cull_pad_scale=DEFAULT_CULL_PAD_SCALE), globe=False)
+    return largest_region(row, cells)
+
+
+def named_region(name: str) -> dict[str, Any] | None:
+    """The point and the spacings a region's mesh name carries (:func:`cull_row_name`), or None."""
+
+    import re
+
+    found = re.fullmatch(r"q(\d+(?:\.\d+)?)\.(\d+(?:\.\d+)?)\.\d+\.([ns])(\d+\.\d+)([ew])(\d+\.\d+)", str(name))
+    if found is None:
+        return None
+    fine, background, ns, lat, ew, lon = found.groups()
+    return {"point": (float(lat) * (1 if ns == "n" else -1), float(lon) * (1 if ew == "e" else -1)),
+            "fine_dx_m": float(fine) * 1000.0, "background_km": float(background)}
+
+
+def largest_region_words(found: Mapping[str, Any] | None) -> str:
+    """The one sentence a refusal adds; empty without a region."""
+
+    return "" if not found else (f"The largest region of this kind that fits has a radius of about {found['radius_km']:,} "
+                                 f"km (--radius-km {found['radius_km']}, about {found['cells']:,} cells).")
+
+
 def choose_timestep(minimum_dc_edge_m: float, *, fine_dx_m: float) -> dict[str, Any]:
     """The timestep a generated row declares: MPAS-A's rule, made stable.
 
     RETIRED 2026-10-10: this chose the largest ANCHORED timestep under the
     old 0.90 x 125 m/s Courant policy and refused a mesh no anchor fitted
     ("no anchored timestep fits this mesh").  It now takes MPAS-A's 6 s per
-    km of the fine spacing, rounded down to divide the 1800 s radiation
-    interval (woof.hex.mpas_defaults.default_dt_seconds), and steps down
-    through the whole-second divisors of that interval until the physical
+    km of the fine spacing, rounded down to divide the hour
+    (woof.hex.mpas_defaults.default_dt_seconds), and steps down through the
+    divisors of the hour (mpas_defaults.steps_under) until the physical
     stability check (woof.hex.timestep_admission) admits it on this mesh's
-    real min(dcEdge).  Whether the result matches a registered anchor is
+    real min(dcEdge).  Under 1 s it steps down to half the rule's step and no
+    further: a mesh that needs less has a degenerate edge, and says so.  Whether the result matches a registered anchor is
     recorded, not required.
     """
 
@@ -637,20 +841,22 @@ def choose_timestep(minimum_dc_edge_m: float, *, fine_dx_m: float) -> dict[str, 
         TimestepAdmissionError, admit_timestep, edge_length_authority,
     )
 
-    authority = edge_length_authority(np.asarray([float(minimum_dc_edge_m)]))
+    authority = edge_length_authority(np.asarray([float(minimum_dc_edge_m)]), nominal_m=float(fine_dx_m))
     cadence = mpas_defaults.DEFAULT_RADIATION_SECONDS
     first = mpas_defaults.default_dt_seconds(float(fine_dx_m), radiation_seconds=cadence)
     sub_3km = float(fine_dx_m) < convection_admission.CONVECTION_OFF_BELOW_M
     scheme = None if sub_3km else "gf"
-    candidates = [first["dt_seconds"]] + [
-        float(seconds) for seconds in range(int(first["dt_seconds"]) - 1, 0, -1)
-        if cadence % seconds == 0.0
-    ]
-    for dt in candidates:
+    least = min(1.0, first["dt_seconds"] / 2.0)
+    for dt in mpas_defaults.steps_under(first["dt_seconds"], mpas_defaults.HOUR_SECONDS):
+        if dt < least:
+            break
+        said = io.StringIO()   # the check's own lines, for the step that is taken and not for each one passed over
         try:
-            admitted = admit_timestep(dt, authority)
+            with contextlib.redirect_stdout(said):
+                admitted = admit_timestep(dt, authority)
         except TimestepAdmissionError:
             continue
+        print(said.getvalue(), end="", flush=True)
         return {
             "dt_seconds": float(dt),
             "rule": first["rule"],
@@ -663,9 +869,9 @@ def choose_timestep(minimum_dc_edge_m: float, *, fine_dx_m: float) -> dict[str, 
             ),
         }
     raise PointPlanRefusal(
-        f"no whole-second timestep that divides the {cadence:g} s radiation "
-        f"interval is stable on this mesh (min dcEdge {minimum_dc_edge_m:.1f} "
-        f"m): even 1 s exceeds the advective or acoustic Courant limit "
+        f"no timestep that divides the hour is stable on this mesh (min "
+        f"dcEdge {minimum_dc_edge_m:.1f} m): even {least:g} s "
+        f"exceeds the acoustic Courant limit "
         f"(woof.hex.timestep_admission).  The mesh's smallest edge is "
         f"degenerate; regenerate it or coarsen --fine-dx-m"
     )
@@ -699,6 +905,8 @@ class PointRequest:
     #: (``--geometry 2 --rings keep``): given to every build and dry run.
     generator_words: tuple[str, ...] = ()
     memory_options: Mapping[str, Any] | None = None
+    #: The mesh row ``ask`` was expanded from.
+    row: Mapping[str, Any] | None = None
 
     @property
     def fine_km(self) -> float:
@@ -837,6 +1045,23 @@ def expand_arguments(arguments: argparse.Namespace, *, globe: bool | None = None
         raise PointPlanRefusal(str(error)) from error
 
 
+def no_effect_lines(arguments: argparse.Namespace) -> list[str]:
+    """One line for each mesh option given that the geometry of this mesh does not read.
+
+    THE BREAKAGE THIS PREVENTS (0.7.13): ``--ring-factor``, ``--hold-fine`` and ``--background-fit`` belong to the older
+    geometry; under the default one they changed nothing and nothing said so."""
+
+    if arguments_geometry(arguments) != 2:
+        return []
+    why = {"--ring-factor": "the default geometry has no rings; --transition-factor sets how fast the cells grow",
+           "--hold-fine": "the default geometry always holds the fine spacing over the whole area asked",
+           "--background-fit": "the default geometry builds every spacing as asked"}
+    given = {"--ring-factor": float(getattr(arguments, "ring_factor", None) or DEFAULT_RING_FACTOR) != DEFAULT_RING_FACTOR,
+             "--hold-fine": bool(getattr(arguments, "hold_fine", False)),
+             "--background-fit": getattr(arguments, "background_fit", None) not in (None, "exact")}
+    return [f"{word} has no effect here: {why[word]} (--geometry 1 reads it)" for word in why if given[word]]
+
+
 def arguments_geometry(arguments: argparse.Namespace) -> int:
     """The generator geometry a door's own words name (``mesh_ask.DEFAULT_GEOMETRY`` when none is named), refused in the row's words."""
 
@@ -882,6 +1107,7 @@ def ask_request(row: Mapping[str, Any], arguments: argparse.Namespace) -> PointR
         ask=asked,
         generator_words=tuple((asked.get("generator") or {}).get("words", ())),
         memory_options=regional_memory_options(arguments),
+        row=row,
     )
 
 
@@ -1109,6 +1335,11 @@ def plan_point(request: PointRequest) -> dict[str, Any]:
             max_radius_for_cells(int(verdict["cells_that_fit"]), request,
                                  attained_fine_km=attained_km)
             if request.shape is None and request.ask is None else None)
+        if request.row is not None and request.ask is not None and not verdict["fits"]:
+            generator = request.ask.get("generator") or {}
+            verdict["largest_region"] = largest_region(
+                request.row, int(verdict["cells_that_fit"]), counted=cull["predicted_cells"],
+                geometry=int(generator.get("geometry", 1)), ramp_onset=generator.get("ramp_onset"))
     generator = (request.ask or {}).get("generator") if request.ask is not None else None
     ramp = bool(generator) and int(generator.get("geometry", 1)) == 2
     priced: dict[str, Any] = {}
@@ -1234,6 +1465,10 @@ def _report(plan: Mapping[str, Any]) -> list[str]:
                f", a core of up to {device['max_core_radius_km_on_this_card']:g} km at this "
                f"spacing and pad"),
         ])
+        if device.get("work_areas") == "small":
+            lines.append("  work areas       small on this card: the same forecast, a little slower (docs/fast-mode.md)")
+        if device.get("largest_region"):
+            lines.append(f"  what fits        {largest_region_words(device['largest_region'])}")
         if device.get("pool_pressure"):
             from .device_admission import full_speed_limit_words
 
@@ -1374,8 +1609,9 @@ def resolve_geog(explicit: Path | None) -> Path:
     else:
         ladder = "$GPUWM_WPS_GEOG (woof is not importable here, so its ladder cannot be read)"
     raise PointPlanRefusal(
-        f"no WPS_GEOG archive was found; pass --geog, or stage one with "
-        f"`woof fetch-geog --datasets mesh`.  Looked at: {ladder}"
+        f"no WPS_GEOG archive was found; name its folder with --geog, or in "
+        f"GPUWM_WPS_GEOG for a command that has no --geog (`forecast`), or stage "
+        f"one with `woof fetch-geog --datasets mesh`.  Looked at: {ladder}"
     )
 
 
@@ -1439,7 +1675,8 @@ def _admission(label: str, mesh: Any, dv_edge: Any, dc_edge: Any, *, fine_dx_m: 
             f"the generated pair is refused on its cell coordination and is NOT "
             f"registered: {error}"
         ) from error
-    authority = edge_length_authority(np.asarray(dc_edge, dtype=np.float64))
+    from .start_wind import step_words
+    authority = edge_length_authority(np.asarray(dc_edge, dtype=np.float64), nominal_m=float(fine_dx_m))
     chosen = choose_timestep(authority.minimum_m, fine_dx_m=fine_dx_m)
     try:
         timestep = admit_timestep(chosen["dt_seconds"], authority, policy=CourantPolicy())
@@ -1449,8 +1686,7 @@ def _admission(label: str, mesh: Any, dv_edge: Any, dc_edge: Any, *, fine_dx_m: 
         f"ADMIT {label}: dual edges {dual.as_dict().get('minimum_ratio', '?')}, "
         f"coordination {coordination.as_dict().get('histogram', '?')}, "
         f"min dcEdge {authority.minimum_m:.3f} m, dt {chosen['dt_seconds']:g} s "
-        f"(Courant limit {chosen['courant_limit_seconds']:.3f} s, "
-        f"{chosen['margin']:.3f}x)"
+        f"({step_words(chosen['dt_seconds'], chosen['courant_limit_seconds'])})"
     )
     return {
         "dual_edge_admission": dual.as_dict(),
@@ -1946,6 +2182,74 @@ def static_coordinate_errors(grid: Path, static: Path) -> list[str]:
     ]
 
 
+#: The mesh build's steps in plain words, read off its own log lines: (pattern, words). Every other line (the checks,
+#: the cuts' receipts, the halo) goes to the build log only (:class:`BuildSteps`).
+PLAIN_STEPS = (
+    (re.compile(r"^GENERATE \S+ written in ([\d.]+) s"), "the cells are built ({0} s)"),
+    (re.compile(r"^STATIC \S+ written in ([\d.]+) s"), "terrain, land use and soil are laid on the cells ({0} s)"),
+    (re.compile(r"^ADMIT \S+: .* dt ([\d.]+) s"),
+     "the cells pass their checks (the mesh admits a step of {0} s; the forecast says the step it runs)"),
+    (re.compile(r"^ROW \S+ -> \S+ \(([\d,]+) cells"), "the region is cut: {0} cells"),
+    (re.compile(r"^VERTICAL \S+ from "), "the levels are built"),
+    (re.compile(r"^RECEIPT (\S+point-generate\.json)"), "the mesh is ready"),
+)
+
+
+def plain_step(line: str) -> str | None:
+    """A build log line's plain words, or None for a line that stays in the log."""
+    for pattern, words in PLAIN_STEPS:
+        found = pattern.search(str(line))
+        if found:
+            return words.format(*found.groups())
+    return None
+
+
+class BuildSteps(io.TextIOBase):
+    """The mesh build's console: one plain line for each finished step with the time since the build began; every
+    line, the checks included, in ``<out>/logs/mesh-build.log``.
+
+    THE BREAKAGE THIS PREVENTS (row 9113 of the 20 Dec 2026 list): a regional mesh build printed "HALO STATIC HOLDS:
+    values carried at most 0 rings" and "coordination 5: 450, 6: 70106", which tell a forecaster nothing about what is
+    happening or how long it has taken."""
+
+    def __init__(self, path: Path, console, *, clock: bool = True) -> None:
+        super().__init__()
+        self.clock = clock
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.console = console
+        self.started = time.monotonic()
+        self._handle = self.path.open("a", encoding="utf-8")
+        self._pending = ""
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, text: str) -> int:
+        self._handle.write(text)
+        self._pending += text
+        while "\n" in self._pending:
+            line, _, self._pending = self._pending.partition("\n")
+            words = plain_step(line)
+            if words:
+                self.console.write(f"mesh: {words}"
+                                   + (f"; {time.monotonic() - self.started:.0f} s in\n" if self.clock else "\n"))
+                self.console.flush()
+        return len(text)
+
+    def __call__(self, *parts: Any) -> None:
+        self.write(" ".join(str(part) for part in parts) + "\n")
+
+    def flush(self) -> None:
+        self._handle.flush()
+
+    def close(self) -> None:
+        if not self.closed:
+            super().close()          # flushes, while the log is still open
+        if not self._handle.closed:
+            self._handle.close()
+
+
 def generate_point(
     request: PointRequest,
     plan: Mapping[str, Any],
@@ -1955,6 +2259,7 @@ def generate_point(
     vertical_spec: Path | None,
     clobber: bool,
     static_exe: Path | None = None,
+    native_subpixels: bool = False,
     n_levels: int = DEFAULT_LEVELS,
     log=print,
     parent_static: bool = False,
@@ -1998,13 +2303,22 @@ def generate_point(
     from .door_geography import stage_door_geography
     stage_door_geography(geog)
     geog_root = resolve_geog(geog)
-    from .static_cache import geography_cycle_refusal
-    cycle = geography_cycle_refusal(geog_root)
-    if cycle:
-        raise PointPlanRefusal(cycle)
     out_dir = Path(out_dir).expanduser().absolute()
     out_dir.mkdir(parents=True, exist_ok=True)
     logs = out_dir / "logs"
+    if log is print:
+        # A build on the console: one plain line a step, the checks in the build log (BuildSteps).
+        console = sys.stdout
+        steps = BuildSteps(logs / "mesh-build.log", console)
+        console.write(f"mesh: building; every check is in {steps.path}\n")
+        try:
+            with contextlib.redirect_stdout(steps):
+                return generate_point(request, plan, out_dir=out_dir, geog=geog, vertical_spec=vertical_spec,
+                                      clobber=clobber, static_exe=static_exe, native_subpixels=native_subpixels,
+                                      n_levels=n_levels, log=steps,
+                                      parent_static=parent_static, halo_km=halo_km)
+        finally:
+            steps.close()
     stem = f"point-{row_token(request.point)}-{request.fine_dx_m:g}m-r{request.radius_km:g}km"
     if request.shape is not None:
         import hashlib
@@ -2055,6 +2369,9 @@ def generate_point(
         options = ["--nominal-dx-m", repr(float(request.fine_dx_m))]
         if terrain_only:
             options.append("--terrain-only")
+        # MPAS-A's own file, its cut pixels up to half a pixel out of place, for an exact run (woof.hex.albedo_place).
+        native = ["--native-subpixels"] if native_subpixels else []
+        options += native
         supersample = thirty_second_supersample(on_grid)
         if supersample > 1:
             options += ["--supersample-30s", str(supersample)]
@@ -2069,6 +2386,7 @@ def generate_point(
                 argv.append("--clobber")
             if terrain_only:
                 argv.append("--terrain-only")
+            argv += native
             if supersample > 1:
                 argv += ["--supersample-30s", str(supersample)]
             done = _run(argv, what="rw_mpas_static", log=logs / f"{leg}.log")
@@ -2411,42 +2729,42 @@ def add_point_arguments(parser: argparse.ArgumentParser) -> None:
              "clockwise from north (default 0)")
     group.add_argument(
         "--fine-dx-m", type=float, default=937.5, metavar="M",
-        help="fine spacing in metres; must be a rung of the halving ladder "
-             "under --background-km (default 937.5)")
+        help="the cell size of the fine area, in metres: any size (default 937.5)")
     group.add_argument(
         "--radius-km", type=float, default=100.0, metavar="KM",
-        help="radius of the fine core (default 100)")
+        help="how far the fine area reaches from the point (default 100)")
     group.add_argument(
         "--background-km", type=float, default=DEFAULT_BACKGROUND_KM, metavar="KM",
-        help=f"global background spacing (default {DEFAULT_BACKGROUND_KM:g})")
+        help=f"the cell size far from the fine area (default {DEFAULT_BACKGROUND_KM:g})")
     group.add_argument(
         "--transition-factor", type=float, default=DEFAULT_TRANSITION_FACTOR, metavar="X",
-        help=f"each rung's ramp as a multiple of its own spacing (default {DEFAULT_TRANSITION_FACTOR:g})")
+        help="how slowly the cells grow away from the fine area, in cells: a larger number grows them slower and makes "
+             f"more of them (default {DEFAULT_TRANSITION_FACTOR:g}: 3.7 %% a cell)")
     group.add_argument(
         "--ring-factor", type=float, default=DEFAULT_RING_FACTOR, metavar="X",
-        help=f"how many ramps of the next finer rung a cap sits outside it (default {DEFAULT_RING_FACTOR:g})")
+        help="with --geometry 1 only: how many ramps of the next finer rung a ring sits outside it (default "
+             f"{DEFAULT_RING_FACTOR:g}). No effect under the default geometry, which has no rings")
     group.add_argument(
         "--background-fit", choices=("exact", "nearest", "finer", "coarser"), default=None,
-        help="what to do when --fine-dx-m does not halve into --background-km: keep the fine "
-             "spacing and move the background onto its ladder, to the nearest rung, the finer or "
-             "the coarser one (default exact: refuse, naming both)")
+        help="with --geometry 1 only: what to do when --fine-dx-m does not halve into --background-km: move the "
+             "background to the nearest, the finer or the coarser spacing that does (default exact: refuse, naming "
+             "both). No effect under the default geometry, which builds every spacing as asked")
     group.add_argument(
         "--growth-per-cell", type=float, default=None, metavar="G",
-        help="grade by the steepest growth a ramp asks for, as a fraction a cell (0.08 is 8 %%); "
-             "the ramp scale is 2/G cells.  Instead of --transition-factor")
+        help="how fast the cells grow away from the fine area, as a fraction a cell (0.04 is 4 %%). Instead of "
+             "--transition-factor")
     group.add_argument(
         "--ramp-cells", type=float, default=None, metavar="N",
-        help="the width of each ring's ramp to the next, in cells of its own spacing "
-             "(twice the ramp scale).  Instead of --transition-factor")
+        help="the number of cells over which the spacing doubles (with --geometry 1, the width of each ring's ramp to "
+             "the next, in its own cells). Instead of --transition-factor")
     group.add_argument(
         "--ring-cells", type=float, default=None, metavar="N",
-        help="the flat width of each ring, in cells of its own spacing (0: a ramp with no "
-             "plateau).  Instead of --ring-factor")
+        help="with --geometry 1 only: the flat width of each ring, in its own cells (0: none). Instead of "
+             "--ring-factor")
     group.add_argument(
         "--hold-fine", action="store_true",
-        help="hold the fine spacing on the whole radius or outline asked (the fine region is "
-             "drawn 1.5 ramp scales outside it); without it the ramp ends AT the radius and the "
-             "fine spacing holds to about two ramp scales inside")
+        help="with --geometry 1 only: hold the fine spacing on the whole radius asked. The default geometry always "
+             "does")
     group.add_argument(
         "--rim-km", type=float, default=None, metavar="KM",
         help="limited-area cut: its distance outside the core's outline (default: the pad)")
@@ -2482,6 +2800,11 @@ def add_point_arguments(parser: argparse.ArgumentParser) -> None:
              "from this gpuwm-hex.vertical-spec/v1 declaration and cull it, so "
              "the cull can be initialised from a regional source")
     group.add_argument("--static-exe", type=Path, default=None, metavar="FILE")
+    group.add_argument(
+        "--native-subpixels", action="store_true",
+        help="with --generate: make MPAS-A's own static for a run in --physics-mode exact. MPAS-A lays the parts of a cut "
+             "pixel from its centre towards the next one: both albedo fields 1.85 km south-east on every mesh, and "
+             "terrain, soil and vegetation up to half a 30-second pixel north-east under 1.31 km")
     group.add_argument(
         "--parent-static", action="store_true",
         help="with --generate: build the geography and the vertical grid on the "
@@ -2540,6 +2863,7 @@ def run_point(arguments: argparse.Namespace) -> int:
         out_dir=arguments.out_dir, geog=arguments.geog,
         vertical_spec=arguments.vertical_spec, clobber=bool(arguments.clobber),
         static_exe=arguments.static_exe,
+        native_subpixels=arguments.native_subpixels,
         parent_static=bool(getattr(arguments, "parent_static", False)),
         halo_km=float(getattr(arguments, "halo_km", DEFAULT_HALO_KM)),
     )

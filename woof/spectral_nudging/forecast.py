@@ -14,7 +14,8 @@ def attach(state, run_config, config: NudgingConfig, analyses, *,
     """Attach at initialization or a synchronized forcing/restart seam.
 
     Off returns before importing CUDA or accessing state/analysis. Enabled
-    initially supports a fixed time step, resident domain, fast numerics.
+    supports a resident domain and fast numerics, on a fixed or an adaptive
+    time step (live_clock.py).
     A restart must reconstruct the graph from the restored state clock and
     the same analysis endpoints; this object is not serialized.
     """
@@ -23,8 +24,12 @@ def attach(state, run_config, config: NudgingConfig, analyses, *,
     import cupy as cp
     from woof.wrf_exact import DIAGNOSTICS_ENABLED
     from .gpu import FieldBinding, SpectralNudger
-    if DIAGNOSTICS_ENABLED or run_config.use_adaptive_time_step:
-        raise ValueError('spectral nudging requires fast numerics and a fixed time step')
+    if DIAGNOSTICS_ENABLED:
+        raise ValueError('spectral nudging requires fast numerics')
+    live = bool(run_config.use_adaptive_time_step)
+    if live:
+        from .live_clock import largest_step
+        config.check_step(largest_step(run_config))
     if getattr(state, '_spectral_nudging_graph', None) is not None:
         raise ValueError('nudging already attached; replace its forcing interval at a seam')
     if not (run_config.specified or run_config.nested):
@@ -102,7 +107,7 @@ def attach(state, run_config, config: NudgingConfig, analyses, *,
              weights.get(name), getattr(state, 'nudging_tendency_'+name, None))
     plan = SpectralNudger(config, bindings, elapsed_seconds=state.elapsed_seconds,
              dt_seconds=run_config.dt, interval_start=interval_start,
-             interval_end=interval_end, record_before=before, record_after=after)
+             interval_end=interval_end, record_before=before, record_after=after, live=live)
     plan.forecast_storage = (module, physical, previous, heights, pbl, pbl_height, weights)
     # Store the native graph directly. The published dispatcher performs one
     # Cython graph.launch; there is no Python scheme callback in the step path.

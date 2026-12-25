@@ -24,38 +24,71 @@ impl Land {
     }
 }
 pub fn say_none() {
-    eprintln!("fire indices: no land mask in the inputs or the state, so maps colour open water too; --land-mask FILE.nc gives one");
+    eprintln!(
+        "fire indices: no land mask in the inputs or the state, so maps colour open water too; --land-mask FILE.nc gives one"
+    );
 }
 /// The file's own land mask at its first time, or None when it has none.
 fn read(n: &netcrust::File, ny: usize, nx: usize) -> Result<Option<Vec<f32>>> {
     let vars = n.variables()?;
     let standard = |v: &&netcrust::Variable| {
-        v.attribute("standard_name").and_then(|a| a.as_string()).is_some_and(|s| STANDARD_NAMES.contains(&s))
+        v.attribute("standard_name")
+            .and_then(|a| a.as_string())
+            .is_some_and(|s| STANDARD_NAMES.contains(&s))
     };
-    let Some(v) = vars.iter().find(standard).or_else(|| vars.iter().find(|v| NAMES.contains(&v.name()))) else {
+    let Some(v) = vars
+        .iter()
+        .find(standard)
+        .or_else(|| vars.iter().find(|v| NAMES.contains(&v.name())))
+    else {
         return Ok(None);
     };
     let shape = v.shape();
     if shape.len() < 2 || shape[shape.len() - 2..] != [ny, nx] {
-        return Err(format!("{} is {shape:?}, not [latitude {ny}, longitude {nx}]", v.name()).into());
+        return Err(format!(
+            "{} is {shape:?}, not [latitude {ny}, longitude {nx}]",
+            v.name()
+        )
+        .into());
     }
     let selections = shape.iter().enumerate().map(|(i, &size)| {
-        if i + 2 < shape.len() { NcSliceInfoElem::Index(0) } else { NcSliceInfoElem::Slice { start: 0, end: size as u64, step: 1 } }
+        if i + 2 < shape.len() {
+            NcSliceInfoElem::Index(0)
+        } else {
+            NcSliceInfoElem::Slice {
+                start: 0,
+                end: size as u64,
+                step: 1,
+            }
+        }
     });
     let number = |key: &str, or: f64| v.attribute(key).and_then(|a| a.as_f64()).unwrap_or(or);
-    let percent = v.attribute("units").and_then(|a| a.as_string()).is_some_and(|units| units == "%");
+    let percent = v
+        .attribute("units")
+        .and_then(|a| a.as_string())
+        .is_some_and(|units| units == "%");
     let scale = number("scale_factor", 1.) / if percent { 100. } else { 1. };
     let offset = number("add_offset", 0.) / if percent { 100. } else { 1. };
-    let values = n.read_array_f64_slice(v.name(), &NcSliceInfo { selections: selections.collect() })?.into_values();
-    values.into_iter().map(|raw| {
-        let land = raw * scale + offset;
-        // Packed masks miss 0 and 1 by their rounding.
-        if (-1e-3..=1.001).contains(&land) {
-            Ok(Some(land.clamp(0., 1.) as f32))
-        } else {
-            Err(format!("{} holds {land}, not a land fraction from 0 to 1", v.name()).into())
-        }
-    }).collect()
+    let values = n
+        .read_array_f64_slice(
+            v.name(),
+            &NcSliceInfo {
+                selections: selections.collect(),
+            },
+        )?
+        .into_values();
+    values
+        .into_iter()
+        .map(|raw| {
+            let land = raw * scale + offset;
+            // Packed masks miss 0 and 1 by their rounding.
+            if (-1e-3..=1.001).contains(&land) {
+                Ok(Some(land.clamp(0., 1.) as f32))
+            } else {
+                Err(format!("{} holds {land}, not a land fraction from 0 to 1", v.name()).into())
+            }
+        })
+        .collect()
 }
 /// The mask named on the command line, or else the first one among the forcing files. One that was named must fit; a
 /// forcing file's own that does not is left out, and said.
@@ -64,18 +97,32 @@ fn supplied(r: &Request, named: Option<&Path>, lat: &[f64], lon: &[f64]) -> Resu
     if let Some(p) = named {
         let n = netcrust::open(p)?;
         if n.read_f64("latitude")? != lat || n.read_f64("longitude")? != lon {
-            return Err(format!("{}: the land mask is not on the forcing's latitude and longitude", p.display()).into());
+            return Err(format!(
+                "{}: the land mask is not on the forcing's latitude and longitude",
+                p.display()
+            )
+            .into());
         }
-        let values = read(&n, ny, nx).map_err(|e| format!("{}: {e}", p.display()))?.ok_or_else(|| {
-            format!("{}: no land mask: name it {}, or give it the standard name {}", p.display(), NAMES.join(", "), STANDARD_NAMES.join(" or "))
-        })?;
+        let values = read(&n, ny, nx)
+            .map_err(|e| format!("{}: {e}", p.display()))?
+            .ok_or_else(|| {
+                format!(
+                    "{}: no land mask: name it {}, or give it the standard name {}",
+                    p.display(),
+                    NAMES.join(", "),
+                    STANDARD_NAMES.join(" or ")
+                )
+            })?;
         return Ok(Some(Land::new(values, "--land-mask", p, hash(p)?)));
     }
     for p in &r.inputs {
         match read(&netcrust::open(p)?, ny, nx) {
             Ok(Some(values)) => return Ok(Some(Land::new(values, "input", p, hash(p)?))),
             Ok(None) => {}
-            Err(e) => eprintln!("fire indices: {}: its land mask is left out: {e}", p.display()),
+            Err(e) => eprintln!(
+                "fire indices: {}: its land mask is left out: {e}",
+                p.display()
+            ),
         }
     }
     Ok(None)
@@ -83,7 +130,11 @@ fn supplied(r: &Request, named: Option<&Path>, lat: &[f64], lon: &[f64]) -> Resu
 /// The mask of this run: the one supplied, or the one its starting state carries.
 pub fn find(r: &Request, named: Option<&Path>, st: &State) -> Result<Option<Land>> {
     let land = supplied(r, named, &st.latitude, &st.longitude)?;
-    if land.is_some() { Ok(land) } else { carried(r, st) }
+    if land.is_some() {
+        Ok(land)
+    } else {
+        carried(r, st)
+    }
 }
 fn carried(r: &Request, st: &State) -> Result<Option<Land>> {
     match (&st.land_mask, &r.state_in) {
@@ -117,22 +168,43 @@ pub fn complete(doc: Value, r: &Request, named: Option<&Path>) -> Result<Value> 
     }
     match rewrite(old, &lat, &lon, doc.clone(), r, &land) {
         Ok(new) => {
-            eprintln!("fire indices: added the land mask to {}; every index value is as it was", r.output.display());
+            eprintln!(
+                "fire indices: added the land mask to {}; every index value is as it was",
+                r.output.display()
+            );
             Ok(new)
         }
         Err(e) => {
-            eprintln!("fire indices: the land mask was not added to {}: {e}", r.output.display());
+            eprintln!(
+                "fire indices: the land mask was not added to {}: {e}",
+                r.output.display()
+            );
             Ok(doc)
         }
     }
 }
-fn rewrite(old: netcrust::File, lat: &[f64], lon: &[f64], mut doc: Value, r: &Request, land: &Land) -> Result<Value> {
-    let beside = |p: &Path| p.with_file_name(format!("{}.partial", p.file_name().unwrap_or_default().to_string_lossy()));
+fn rewrite(
+    old: netcrust::File,
+    lat: &[f64],
+    lon: &[f64],
+    mut doc: Value,
+    r: &Request,
+    land: &Land,
+) -> Result<Value> {
+    let beside = |p: &Path| {
+        p.with_file_name(format!(
+            "{}.partial",
+            p.file_name().unwrap_or_default().to_string_lossy()
+        ))
+    };
     let (output, receipt) = (beside(&r.output), beside(&r.receipt));
     if output.exists() || receipt.exists() {
         return Err("an incomplete earlier output is in the way".into());
     }
-    let _cleanup = (PendingOutput(output.clone()), PendingOutput(receipt.clone()));
+    let _cleanup = (
+        PendingOutput(output.clone()),
+        PendingOutput(receipt.clone()),
+    );
     let (mut w, tv, vv) = writer(&output, lat, lon, &r.member, &r.nfdrs, Some(&land.values))?;
     for (t, stamp) in old.read_f64("time")?.into_iter().enumerate() {
         w.write_record(t as u64, tv, VarData::F64(&[stamp]))?;

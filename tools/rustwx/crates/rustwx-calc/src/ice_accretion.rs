@@ -67,7 +67,7 @@ pub fn freezing_rain_increment(
     {
         return missing;
     }
-    let cold = temperature2_k < 273.15 || skin_temperature_k.is_some_and(|x| x < 273.15);
+    let cold = temperature2_k < 273.15 || skin_temperature_k.is_some_and(|x| (x as f32) < 273.15f32);
     if !freezing_rain || !cold || precipitation_mm == 0.0 {
         return IceAccretionIncrement {
             freezing_rain_mm: 0.0,
@@ -142,6 +142,12 @@ mod tests {
         assert!(
             freezing_rain_increment(2.54, 1.0, true, 274.0, Some(272.0), 0.0, 5.0).radial_ice_mm
                 > 0.0
+        );
+        // Melting snow, 273.15 K as a binary32 field stores it, is not below freezing.
+        assert_eq!(
+            freezing_rain_increment(2.54, 1.0, true, 274.0, Some(f64::from(273.15f32)), 0.0, 5.0)
+                .radial_ice_mm,
+            0.0
         );
         assert_eq!(fram_ice_liquid_ratio(0.0, 0.0, 0.0), 0.0);
         assert!(

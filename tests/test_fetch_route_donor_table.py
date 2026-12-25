@@ -128,3 +128,29 @@ def test_a_time_lagged_hrrr_request_takes_its_soil_donor_at_its_own_start(tmp_pa
 def test_an_unknown_donor_lead_origin_is_a_table_error():
     with pytest.raises(ValueError, match="lead_origin"):
         fetch_routes._donor_lead_origin({"lead_origin": "valid_time"})
+
+
+def test_icon_eu_takes_its_sea_ice_from_the_newest_gfs_analysis_already_posted():
+    """ICON-EU publishes no sea ice, starts every 3 h and posts before GFS's run of the same hour.
+
+    Breakage it prevents: every ICON-EU start had open sea where there is ice, and a same-hour donor would have been
+    missing at 03, 09, 15 and 21 UTC and late at the others.
+    """
+    from woof import source_readiness
+
+    for hour, donor_time in ((0, datetime(2026, 1, 19, 18)), (3, datetime(2026, 1, 20, 0)),
+                             (6, datetime(2026, 1, 20, 0)), (21, datetime(2026, 1, 20, 18))):
+        cycle = datetime(2026, 1, 20, hour)
+        plan = fetch_routes.resolve_request("icon-eu", cycle=cycle, hours=3)
+        (donor,) = plan.donors
+        assert (donor.source, donor.role, donor.cycle, tuple(donor.leads)) == ("gfs", "seaice_data", donor_time, (0,))
+        assert [list(row) for row in donor.records["select"]] == [["ICEC|ICETK", "surface"]]
+        # What a start waits for is that analysis, not the one of the start's own hour.
+        window = source_readiness.resolve_window("icon-eu", cycle, 3)
+        assert source_readiness._need_cycle(window, "gfs") == donor_time
+        assert source_readiness._need_cycle(window, "icon-eu") == cycle
+
+
+def test_an_unknown_donor_cycle_is_a_table_error():
+    with pytest.raises(ValueError, match="donor cycle"):
+        fetch_routes._donor_cycle_rule({"cycle": "yesterday"})

@@ -157,6 +157,57 @@ def test_fetch_from_url_verifies_sha256_not_just_size(tmp_path):
     assert final.read_bytes() == payload
 
 
+def test_the_second_of_two_first_fetches_waits_while_the_first_one_writes(tmp_path, monkeypatch):
+    """Two forecasts started together on a new machine: the second stopped after a flat wait with the first still at it."""
+    import threading
+    import time
+    monkeypatch.setenv("GPUWM_FETCH_LOCK_TIMEOUT_S", "3")
+    payload = b"\x00\x01" * 4096
+    asset = _asset_for(payload)
+    source, root = tmp_path / "src", tmp_path / "root"
+    source.mkdir(), root.mkdir()
+    (source / asset.filename).write_bytes(payload)
+    held = threading.Event()
+
+    def first():
+        with table_assets.hold_tables(root):
+            held.set()
+            for step in range(20):                                  # 5 s of a slow download, longer than the budget
+                (root / "download.rwpart").write_bytes(b"x" * step)
+                time.sleep(0.25)
+            table_assets.fetch_asset_from_dir(root, asset, source)
+
+    writer = threading.Thread(target=first)
+    writer.start()
+    assert held.wait(30)
+    try:
+        assert table_assets.fetch_asset_from_dir(root, asset, tmp_path / "src").read_bytes() == payload
+    finally:
+        writer.join()
+
+
+def test_every_door_to_the_tables_waits_for_the_first_starts_bytes():
+    """TEMPO's set is 973 MB: a door with the flat 600 s wait stops the second start on a line under 1.6 MB/s."""
+    package = Path(table_assets.__file__).parent
+    flat = [path.name for path in sorted(package.rglob("*.py")) if 'hold("fetch-tables"' in path.read_text(encoding="utf-8")]
+    assert flat == ["table_assets.py"], flat
+
+
+def test_a_file_another_process_installed_meanwhile_is_taken(tmp_path, monkeypatch):
+    """A process with another temporary folder has a lock of its own, so the two meet at the file itself."""
+    payload = b"\x00\x01" * 4096
+    asset = _asset_for(payload)
+
+    def other_was_first(kind, **options):
+        if kind == "hash":
+            return {"sha256": hashlib.sha256(Path(options["input"]).read_bytes()).hexdigest()}
+        (tmp_path / asset.filename).write_bytes(payload)
+        raise table_assets.GeogFetchError("refusing to replace an existing file")
+
+    monkeypatch.setattr(table_assets, "_rw_asset", other_was_first)
+    assert table_assets.fetch_asset_from_url(tmp_path, asset, "https://example.invalid/x").read_bytes() == payload
+
+
 def test_classify_assets_partitions_valid_invalid_absent(tmp_path):
     good = b"good" * 1000
     asset_ok = _asset_for(good, "ok.dat")

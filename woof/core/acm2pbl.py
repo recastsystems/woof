@@ -59,12 +59,14 @@ G, R_D, R_V, CP, EP_1 = (_driver_constant(n)
                          for n in ("G", "R_D", "R_V", "CP", "EP_1"))
 
 
-def module_source(*, kernel_text: str | None = None) -> str:
+def module_source(*, kernel_text: str | None = None, air_density: bool = False) -> str:
     """The exact source string NVRTC compiles.
 
     ``kernel_text`` replaces acm2pbl.cu's text (the planted-constant check
     in tests/test_acm2_wrf461_parity.py compiles an edited copy through
-    this same assembly); ``None`` is the shipped kernel.
+    this same assembly); ``None`` is the shipped kernel.  ``air_density``
+    (woof.core.pbl_budget, GPUWM_PBL_AIR_DENSITY) mixes with the mass of
+    each layer.
     """
     from woof.core.kernels import _preamble
 
@@ -75,7 +77,8 @@ def module_source(*, kernel_text: str | None = None) -> str:
     from woof.core.physics_inventory import ACM2_BLOCK, ACM2WS_SLOTS
 
     defines = (f"#define ACM2_BLOCK {ACM2_BLOCK}\n"
-               f"#define ACM2WS_SLOTS {ACM2WS_SLOTS}\n")
+               f"#define ACM2WS_SLOTS {ACM2WS_SLOTS}\n"
+               + ("#define ACM2_AIR_MASS 1\n" if air_density else ""))
     table = constants_table()
     constants = "\n".join(
         f"#define {row['macro']:<11} {row['literal']}" for row in table["kernel"])
@@ -113,8 +116,8 @@ def compile_module(source: str, device: int):
 
 
 @lru_cache(maxsize=None)
-def _module(device: int):
-    return compile_module(module_source(), device)
+def _module(device: int, air_density: bool = False):
+    return compile_module(module_source(air_density=air_density), device)
 
 
 class AcmFatal(FloatingPointError):
@@ -143,7 +146,8 @@ def _describe_status(word, plane, *, first=None, deferred=False):
 
 def acm2_pbl_step(*, u, v, theta, t, qv, qc, qi, rho, dz8w, ust, hfx, qfx,
                   wspd, pblh, regime, rmol, exch_h, exch_m, dtpbl: float,
-                  xtime: int, ep1=EP_1, g=G, rd=R_D, cpd=CP, module=None):
+                  xtime: int, ep1=EP_1, g=G, rd=R_D, cpd=CP, module=None,
+                  air_density: bool = False):
     """One ACMPBL call over every column.
 
     3-D inputs are ``(nz, ...)`` float32 on the device, bottom level first,
@@ -203,7 +207,7 @@ def acm2_pbl_step(*, u, v, theta, t, qv, qc, qi, rho, dz8w, ust, hfx, qfx,
     status[1] = np.iinfo(np.int32).max
     device = cp.cuda.Device()
     if module is None:
-        module = _module(device.id)
+        module = _module(device.id, bool(air_density))
     kernel = module.get_function("acm2_pbl_column")
     # One tile of columns in flight at a time, so the workspace is the
     # tile's (woof.core.preflight.acm2pbl_column_workspace_bytes prices

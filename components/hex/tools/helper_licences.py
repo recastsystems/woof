@@ -54,8 +54,8 @@ PROGRAMS = (("S", "hex_obs_scorecard", "the observation scorer (rust/obs-scoreca
              "the bundled engine bridges (crate rw-mpas)"),
             ("O", "rw_igra2", "the IGRA2 radiosonde door (crate rw-obs)"),
             # rw_hex_points and rw_wxtiles ride beside the renderer (setup.py s2s_renderer_bridge). The tile packer is
-            # crate rw-wxtiles, which renderer patch 0015 adds; it links only crates rw-wrfbatch already links.
-            # rw_hexpath (crate rw-hexpath) rides beside the renderer too (hex 0.7.0, renderer patch 0017); every
+            # crate rw-wxtiles, which engine-patches/renderer.patch adds; it links only crates rw-wrfbatch already links.
+            # rw_hexpath (crate rw-hexpath) rides beside the renderer too (hex 0.7.0, engine-patches/renderer.patch); every
             # third-party crate it links is one rw-wrfbatch links.
             ("W", "rw_wrfbatch, rw_ensbatch, rw_hex_points, rw_wxtiles and rw_hexpath",
              "the renderer, the ensemble renderer and the sounding renderer (crate rw-wrfbatch), the data-tile "
@@ -63,7 +63,7 @@ PROGRAMS = (("S", "hex_obs_scorecard", "the observation scorer (rust/obs-scoreca
             # THE BREAKAGE THIS PREVENTS (hex 0.7.0): the wheel ships rw_soundings beside the renderer (setup.py
             # s2s_renderer_bridge), crate rw-soundings, whose closure is not rw-wrfbatch's.
             ("K", "rw_soundings", "the column-store and sounding writer (crate rw-soundings)"),
-            # THE BREAKAGE THIS PREVENTS (hex 0.7.0, renderer patch 0017): the wheel ships rw_mpas_columns beside the
+            # THE BREAKAGE THIS PREVENTS (hex 0.7.0, engine-patches/renderer.patch): the wheel ships rw_mpas_columns beside the
             # renderer, crate rw-columns, which links the renderer's crates and the sounding writer's egui stack. Every
             # third-party crate it links is one [W] or [K] links, so its row lists their union (the renderer's source
             # carries no rw-columns crate until the patch is applied).
@@ -387,47 +387,22 @@ def identity(engine: Path) -> tuple[str, str]:
     return rev, lock
 
 
-SCORER_COMMIT: str | None = None
+def scorer_identity(engine: Path) -> tuple[str, str]:
+    """(engine by name, Cargo.lock sha256) of the scorer's engine: its release and the git tree of tools/rustwx.
 
-
-def public_identity(engine: Path, commit: str | None = None) -> tuple[str, str]:
-    """(commit, Cargo.lock sha256) of the scorer's engine, named by its public commit.
-
-    THE BREAKAGE THIS PREVENTS (woof hex 0.7.1 seal, 3 Dec 2026): the release side ran this tool against the
-    private engine source the release was sealed from, so the scorer line named the private commit (7e598eb6da),
-    which the public repository does not have, while publish.yml builds the scorer against the public tag of the
-    declared floor (99fba5c0bc for v3.0.9); the line was then set by hand.  The public commit is now the default:
-    the checkout's tag v<engine version> (the engine publish packet's tag, fetched into the checkout), taken when
-    its tools/rustwx tree is the checkout's, or the commit given with --scorer-commit under the same condition.
-    A checkout with no such tag (or a source export) keeps its own identity, and the tool says so."""
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.1 seal, 3 Dec 2026): run against the private engine source, the tool named
+    the private commit, which the public repository does not have. The public commit exists only once the engine is
+    released, and this list is inside the wheel that is checked before that (0.7.15). The tree of tools/rustwx is the same
+    in both and is all the scorer is built from: ``git rev-parse v<version>:tools/rustwx`` in the public repository."""
     rev, lock = identity(engine)
     if not (engine / ".git").exists():
-        return rev, lock
-
-    def git(*args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["git", "-C", str(engine), *args], capture_output=True, text=True)
-
-    if commit is None:
-        import re
-        match = re.search(r'^version\s*=\s*"([^"]+)"', (engine / "pyproject.toml").read_text(encoding="utf-8"),
-                          re.M) if (engine / "pyproject.toml").is_file() else None
-        tag = git("rev-parse", "--verify", "-q", f"refs/tags/v{match.group(1)}^{{commit}}") if match else None
-        if tag is None or tag.returncode != 0:
-            print(f"helper_licences: no public tag v{match.group(1) if match else '?'} in {engine}; the scorer "
-                  f"line names the checkout's own commit {rev} (pass --scorer-commit for a public one)",
-                  file=sys.stderr)
-            return rev, lock
-        public = tag.stdout.strip()
-    else:
-        resolved = git("rev-parse", "--verify", "-q", f"{commit}^{{commit}}")
-        if resolved.returncode != 0:
-            raise SystemExit(f"--scorer-commit {commit} is not a commit in {engine}")
-        public = resolved.stdout.strip()
-    ours, theirs = git("rev-parse", "HEAD:tools/rustwx"), git("rev-parse", f"{public}:tools/rustwx")
-    if ours.returncode != 0 or theirs.returncode != 0 or ours.stdout != theirs.stdout:
-        raise SystemExit(f"public commit {public} has another tools/rustwx tree than the checkout {rev}: "
-                         "the scorer is not built from it")
-    return public, lock
+        return f"woof commit {rev}", lock
+    match = re.search(r'^version\s*=\s*"([^"]+)"', (engine / "pyproject.toml").read_text(encoding="utf-8"), re.M)
+    if match is None:
+        raise SystemExit(f"{engine}/pyproject.toml names no version")
+    tree = subprocess.run(["git", "-C", str(engine), "rev-parse", "HEAD:tools/rustwx"], check=True, capture_output=True,
+                          text=True).stdout.strip()
+    return f"woof v{match.group(1)}, tools/rustwx tree {tree}", lock
 
 
 def crate_source(name, version, source, engines):
@@ -465,6 +440,14 @@ def supplement_notice(notice, sets, engines, work):
             grant = package.get("license")
             if not isinstance(grant, str):
                 raise SystemExit(f"{name} {version}: no SPDX licence in resolved manifest")
+            # THE BREAKAGE THIS PREVENTS (0.7.15): gpuwm 3.0.20 builds its edited copy of wx-math as 0.3.6+arwen, which
+            # vendors no licence file, so the tool stopped. An edited copy keeps the published version's grant and text.
+            published = (name, version.partition("+")[0])
+            if version.endswith("+arwen") and notice["inventory"].get(published, ("",))[0] == grant:
+                notice["inventory"][(name, version)] = notice["inventory"][published]
+                if published in notice["untexted"]:
+                    notice["untexted"][(name, version)] = notice["untexted"][published]
+                continue
             texts = [p for p in path.iterdir() if p.is_file() and
                      re.match(r"(?i)^(?:licen[cs]e|copying|copyright|notice)(?:[._-]|$)", p.name)]
             if package.get("license-file"):
@@ -520,7 +503,7 @@ def render(engines: dict[str, Path], notice_sha: str, notice: dict, sets: dict, 
     out += [f"  [{key}]  {label}: {what}\n" for key, label, what in PROGRAMS]
     out.append("\nThe remaining Rust helpers link the Rust standard library only.\n"
                "NOTICE section 12 also names the C libraries the helpers link.\n")
-    bridges, scorer = identity(engines["B"]), public_identity(engines["S"], SCORER_COMMIT)
+    bridges, scorer = identity(engines["B"]), scorer_identity(engines["S"])
     pin_sha = hashlib.sha256((TREE / "src/hexcore/data/engine-bridges.json").read_bytes()).hexdigest()
     out.append(f"\nWHAT IT COVERS\n{'-' * 14}\n"
                f"  woof commit             {bridges[0]}\n"
@@ -531,11 +514,11 @@ def render(engines: dict[str, Path], notice_sha: str, notice: dict, sets: dict, 
     out.append("\nThe source identity above is the resolved build workspace. The hashed bridge\n"
                "manifest retains each binary's own source identity and lock override;\n"
                "its top-level identity is the fallback for entries without an override.\n")
-    if scorer != bridges:
-        out.append(f"  scorer resolved against  woof commit {scorer[0]},\n"
+    if scorer[1] != bridges[1]:
+        out.append(f"  scorer resolved against  {scorer[0]},\n"
                    f"                           Cargo.lock sha256 {scorer[1]}\n")
-    energy = scorer if engines["E"] == engines["S"] else identity(engines["E"])
-    if energy != scorer:
+    energy = identity(engines["E"])
+    if engines["E"] != engines["S"]:
         out.append(f"  [E] resolved against     woof commit {energy[0]},\n"
                    f"                           Cargo.lock sha256 {energy[1]}\n")
     for extra in engines.get("B+", ()):
@@ -633,17 +616,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--store-engine", type=Path,
                         help="the woof source the globe store writer is built from (engine-bridges.json "
                              "source_prebuilts.files.rw_mpas_store gpuwm_source_rev), when it is another one")
-    parser.add_argument("--scorer-commit",
-                        help="the public engine commit the scorer line names (default: the scorer checkout's tag "
-                             "v<its version>, when its tools/rustwx tree is the checkout's)")
     parser.add_argument("--out", type=Path, default=OUTPUT)
     parser.add_argument("--source-notice", type=Path,
                         help="bridge notice from the sealed engine wheel when the build source export omits licenses/")
     parser.add_argument("--closures-json", type=Path, help="write the per-program Cargo dependency closures")
     parser.add_argument("--check", action="store_true", help="compare with --out instead of writing it")
     args = parser.parse_args(argv)
-    global SCORER_COMMIT
-    SCORER_COMMIT = args.scorer_commit
     engine = args.engine.resolve()
     engines = {key: engine for key, _, _ in PROGRAMS}
     engines["S"] = (args.scorer_engine or args.engine).resolve()

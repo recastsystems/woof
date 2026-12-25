@@ -88,7 +88,12 @@ pub(super) fn composite_sheet(
     let (first_recipe, first) = *members.first().ok_or("a composite product names no component")?;
 
     let labels: Vec<String> = members.iter().map(|(component, field)| member_label(component, field)).collect();
-    let title = direct_panel_title_for_request(request, recipe.title);
+    // A yes/no sheet says so once, in its title; its panels name their layers.
+    let yes_no = members.iter().any(|(component, field)| drawn_yes_no(component, field));
+    let title = direct_panel_title_for_request(
+        request,
+        if yes_no { rustwx_models::CLOUD_YES_NO_LEVELS_TITLE } else { recipe.title },
+    );
     let units = member_units(first_recipe, first);
     let subtitle_left = request.subtitle_left_override.clone().unwrap_or_else(|| {
         model_time_subtitle(request.model, &request.date_yyyymmdd, latest.cycle.hour_utc, request.forecast_hour)
@@ -135,7 +140,7 @@ pub(super) fn composite_sheet(
 /// What a member map is called over its panel: its own title, the domain left to the sheet's header.
 fn member_label(component: &PlotRecipe, field: &SelectedField2D) -> String {
     let title = if drawn_yes_no(component, field) {
-        rustwx_models::cloud_yes_no_title(component.slug).to_string()
+        rustwx_models::cloud_yes_no_layer(component.slug).to_string()
     } else {
         static_title_with_suffix(component.title)
     };

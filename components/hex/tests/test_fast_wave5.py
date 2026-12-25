@@ -23,7 +23,7 @@ _SOURCES_071 = {
     ("transport", "_TARGET_DENSITY_SOURCE"): "4162756f5e20656584a79adc751b920a45af91ac0f86f033e051f9b2db91c38c",
     ("transport", "_FAST_TRANSPORT_RK12_SOURCE"): "5885a336dc3e97023617deb40b0b3a6b0e5d23e1950f4dedbeea1fae703c45f4",
     ("transport", "_FAST_TRANSPORT_FCT_SOURCE"): "a01da24288a022e7718c397344d61d3ec04122791e0205613450c81e743bdc1e",
-    ("transport", "_FAST_TRANSPORT_FCT_SPLIT_SOURCE"): "da76f3c857a8d681cf0b557df79213b05359050c7f6a58940d86945eafc598ec",
+    ("transport", "_FAST_TRANSPORT_FCT_SPLIT_SOURCE"): "5b0411562834cdaf1bb0ae96e4c8e4d2c2ec4b27cc5010ff5ea3d5dcf1fd2d72",
     ("dycore", "_FAST_DYCORE_SOURCE"): "81fd52e0688b2a2dd3982841f253c25703814cd5d60315acaefe4ee52f49de29",
 }
 
@@ -127,7 +127,8 @@ def test_switch_off_sources_are_the_release_sources():
     from woof.hex import cuda_dycore_fast_v841 as D, cuda_transport_fast_v841 as T
     modules = {"transport": T, "dycore": D}
     for (mod, name), want in _SOURCES_071.items():
-        got = hashlib.sha256(getattr(modules[mod], name).encode()).hexdigest()
+        # LT1 (woof.hex.limited_rings): the last ring the limited step writes is the kernel's argument, 2 in 0.7.8's text
+        got = hashlib.sha256(getattr(modules[mod], name).replace("if (bmc > regional) {", "if (bmc > 2) {").encode()).hexdigest()
         assert got == want, f"{mod}.{name} moved: the switch-off route must compile the release's own source"
 
 
@@ -303,12 +304,12 @@ def _record_launches():
 
 
 #: sha256 of those launch lists (name, module key, source, blocks, argument count) read from 0.7.8 before the Wave-5
-#: kernels were merged (e44ddfcf3), by this same recorder.
+#: kernels were merged (e44ddfcf3), by this same recorder; the two of the transport again with LT1's last ring in the text.
 _LAUNCHES_WITHOUT_WAVE5 = {
     "diagnostics": "52d57197e138f9c41f0779e032359d2dfdec239b3f315a83f916d94c70a4f963",
     "momentum": "c91569cc438eeb84aa1045bb944c2389ce2a121047569e6f5501e91ad8037704",
-    "transport, one card": "01bfa92b23f57d683a102b9dc20649a9f4f2e588d61c14348d78a29df7ce68f6",
-    "transport, a rank": "c5e19b2bb595b85feeda6172c0fd2160216be91869d43caa7a66f9b025b41474",
+    "transport, one card": "05a68515a22c2e45b6ba7cc156ff86bf1d617cae9bac0d713466e528f7a1a33e",
+    "transport, a rank": "e4624f1440ff2e178e8abbf6891fefacd84e632b1142b6de19ccffbfa56bac3e",
 }
 
 

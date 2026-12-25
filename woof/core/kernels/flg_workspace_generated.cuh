@@ -1878,15 +1878,18 @@ return;
 }
 bet=b[(1-1)*(1)];
 u[(1-1)*(1)]=FG_DV(r[(1-1)*(1)],bet);
-for(j=2;((1)>0?j<=n:j>=n);j+=1){
+bool solving=true;
+for(j=2;((1)>0?j<=n:j>=n)&&solving;j+=1){
 gam[(j-1)*(1)]=FG_DV(c[((j-1)-1)*(1)],bet);
 bet=FG_SU(b[(j-1)*(1)],FG_MU(a[(j-1)*(1)],gam[(j-1)*(1)]));
 if((bet==0.f)){
 *error=1;
-return;
+solving=false;
+continue;
 }
 u[(j-1)*(1)]=FG_DV(FG_SU(r[(j-1)*(1)],FG_MU(a[(j-1)*(1)],u[((j-1)-1)*(1)])),bet);
 }
+if(!solving)return;
 for(j=(n-1);(((-1))>0?j<=1:j>=1);j+=(-1)){
 u[(j-1)*(1)]=FG_SU(u[(j-1)*(1)],FG_MU(gam[((j+1)-1)*(1)],u[((j+1)-1)*(1)]));
 }

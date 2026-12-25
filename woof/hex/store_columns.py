@@ -36,7 +36,7 @@ COLUMNS_DIR = "columns"
 INDEX_FILE = "columns/index.json"
 EXE = "rw_mpas_columns"
 #: rw-columns' ``COLUMN_FIELDS``, in its order: what ``write`` writes when it is not given ``--fields``
-#: (docs/s2s/engine-patches/0017-renderer-globe-line.patch; a test holds the two the same).
+#: (tools/engine_lists.py holds the two the same in the recipe that builds the program).
 COLUMN_FIELDS = ("temperature", "theta", "u", "v", "w", "rh", "qv", "pressure", "qc", "qi", "qs", "qr", "qg",
                  "reflectivity")
 #: The fields no column set goes without: a sounding's inputs (rw-columns ``cell_inputs``: pressure, temperature, qv,

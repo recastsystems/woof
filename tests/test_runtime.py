@@ -731,7 +731,8 @@ def test_single_domain_implicit_trace_gases_keep_experiment_column_chunk(
     times = (exp.start_time, exp.start_time + timedelta(hours=6))
     catalog = SimpleNamespace(
         valid_times=times, excluded_valid_times=(), inventory=())
-    snapshots = {valid_time: object() for valid_time in times}
+    # A snapshot names the water masses its source analysed, which its edge frames carry (be41259984): none here.
+    snapshots = {valid_time: SimpleNamespace(analyzed_species=None) for valid_time in times}
     prepared = runtime.prepare_experiment_case(
         exp, data, input_catalog=catalog, forcing_by_time=snapshots)
 

@@ -19,7 +19,7 @@ use crate::request::{Arrays, SoArray};
 use crate::{Result, SuperobFailure};
 
 /// Bump when the request or buffer contract changes shape.
-pub const SUPEROB_ABI_VERSION: u32 = 1;
+pub const SUPEROB_ABI_VERSION: u32 = 2;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn gpuwm_superob_abi_version() -> u32 {

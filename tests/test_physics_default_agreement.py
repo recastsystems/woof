@@ -305,8 +305,17 @@ def test_every_door_names_one_default_and_the_run_takes_every_suite_a_door_choos
         # A source whose own default is this suite takes it on every grid.
         assert all(sub_km for sub_km, _finer in below), (source, below)
     elif THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID in row["profiles"]:
-        # The spacing override binds below 1 km when the source default differs.
-        assert all(sub_km == finer for sub_km, finer in below), (source, below)
+        # The spacing override binds below 1 km when the source default differs, unless the
+        # source's storm-scale suite is already Thompson, MYNN and RUC: a 500 m nest then keeps
+        # the run's suite on every grid (adding it moved the whole tree to another suite).
+        from woof.domain_wizard import profile_switches
+        from woof.physics_menu import spacing_default_rows
+
+        storm = spacing_default_rows(source)[-1]
+        switches = profile_switches(storm["profile_id"])
+        keeps = bool(storm["admitted"] and int(switches["mp_physics"]) in (8, 28)
+                     and int(switches["bl_pbl_physics"]) == 5 and int(switches["sf_surface_physics"]) == 3)
+        assert all(sub_km == (finer and not keeps) for sub_km, finer in below), (source, below)
 
 
 #: Local DA rungs (gpuwm.local_da.derive_rung): rung 1 runs 3 km and rung 10 is the first at 750 m.

@@ -6,6 +6,7 @@ from pathlib import Path
 from woof.ensemble.physical_store import (
     FIELD_SCHEMA, canonical_grid_sha256, digest_file, validate_field_contract,
 )
+from woof.ingest.source_cloud import COLUMN_CLOUD_FIELDS
 
 # The regular-source join and horizontal mapper explicitly implement this
 # table. A source's validated canonical contract supplies every target unit.
@@ -16,10 +17,12 @@ _OUTPUTS = {
     "skin_temperature": "SKINTEMP", "air_temperature_2m": "T2", "specific_humidity_2m": "Q2",
     "eastward_wind_10m": "U10", "northward_wind_10m": "V10", "land_fraction": "LANDSEA",
     "snow_water_equivalent": "SNOW", "snow_depth": "SNOWH", "sea_ice_fraction": "XICE",
+    "sea_ice_thickness": "ICETK", "canopy_water": "CNWAT", "canopy_water_wps": "CANWAT",
     "sea_surface_temperature": "SST", "lake_water_temperature": "LAKE_WATER_TEMP",
     "soil_temperature": "RW_SOIL_TEMPERATURE", "volumetric_soil_moisture": "RW_SOIL_MOISTURE",
     "cloud_water_mixing_ratio": "QC", "cloud_ice_mixing_ratio": "QI",
     "rain_water_mixing_ratio": "QR", "snow_mixing_ratio": "QS", "graupel_or_hail_mixing_ratio": "QG",
+    **COLUMN_CLOUD_FIELDS,
 }
 _HYDROMETEORS = {"cloud_water_mixing_ratio", "cloud_ice_mixing_ratio", "rain_water_mixing_ratio",
                   "snow_mixing_ratio", "graupel_or_hail_mixing_ratio"}

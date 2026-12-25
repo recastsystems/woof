@@ -3,7 +3,8 @@
 //! on the GPU at every committed fine-domain step, before any nest relocation.
 use crate::{
     annotate::{parse_color, LineSpec, MapOverlays, PointSpec},
-    panel::{layout_path, render_panel_with_unobserved_bounds, PanelRequest},
+    ensemble_look::limit_words,
+    panel::{layout_path, render_panel_chance_bounds, render_panel_with_unobserved_bounds, PanelRequest},
     scales,
 };
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -16,16 +17,6 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
 };
-
-// Preserve rare positive probabilities in a 100-child ensemble. The generic
-// 10% display cutoff would erase one- to nine-child events.
-fn cyclone_probability_scale() -> ColorScale {
-    let mut scale = scales::probability_scale();
-    if let ColorScale::Discrete(ref mut discrete) = scale {
-        discrete.mask_below = Some(1e-12);
-    }
-    scale
-}
 
 // These sparse shore-only fields retain the geographic context outside their
 // finite stencil. Zero remains a real duration/onset value, not a missing event.
@@ -348,6 +339,12 @@ mod tests {
     }
 
     #[test]
+    fn a_wind_limit_is_in_knots() {
+        assert_eq!(wind_limit_words(threshold()), "64 kt");
+        assert_eq!(wind_limit_words(onshore_threshold()), "19.4 kt (10 m/s)");
+    }
+
+    #[test]
     fn atcf_best_retains_special_fix_minutes() {
         assert_eq!(
             super::best_time("2022092819", "05").unwrap(),
@@ -448,8 +445,14 @@ fn draw(
     let unobserved: Vec<_> = values.iter().map(|v| !v.is_finite()).collect();
     let coverage = (slug == "eyewall-observed").then_some(unobserved.as_slice());
     let bounds = rusty_weather::batch_render::native_grid_domain_from_coordinates(lat,lon)?.bounds;
-    let result = render_panel_with_unobserved_bounds(
-        PanelRequest {
+    // A chance of members is drawn as every other ensemble chance is: each cell in its own class's colour, nothing
+    // blended with the cells beside it, and words on a map where no member reaches the limit.
+    let chance = units == "%";
+    let none_reach = if chance {
+        crate::ensemble_products::zero_probability_note(
+            &values, r.members.len(), "10 m wind", ">=", &format!("{:.2}", r.wind_threshold_m_s), "m/s")
+    } else { None };
+    let request = PanelRequest {
             lat_deg: lat,
             lon_deg: lon,
             projection: None,
@@ -460,10 +463,9 @@ fn draw(
             title,
             display_units: units.into(),
             scale,
-            cbar_tick_step: None,
-            legend: LegendControls {
-                density: LevelDensity::default(),
-                mode: LegendMode::Stepped,
+            cbar_tick_step: chance.then_some(10.0),
+            legend: if chance { scales::FLAT_STEPS } else {
+                LegendControls { density: LevelDensity::default(), mode: LegendMode::Stepped }
             },
             render_density: RenderDensity::default(),
             subtitle_left: subtitle,
@@ -476,10 +478,9 @@ fn draw(
             overlays,
             annotations: None,
             out_path: path,
-        },
-        coverage,
-        bounds,
-    )?;
+        };
+    let result = if chance { render_panel_chance_bounds(request, bounds, none_reach) }
+        else { render_panel_with_unobserved_bounds(request, coverage, bounds) }?;
     println!("RENDERED\t{}", result.display());
     Ok(result)
 }
@@ -709,35 +710,22 @@ fn run(path: &Path) -> Result<(), String> {
             common(m, m.common_wind.full_coverage_wind.as_deref().unwrap_or("time_max_wind10"))
         })
         .collect::<Result<_, String>>()?;
-    let probability: Vec<f32> = (0..cells)
-        .into_par_iter()
-        .map(|i| {
-            if winds.iter().any(|w| !w[i].is_finite()) {
-                f32::NAN
-            } else {
-                r.members
-                    .iter()
-                    .zip(&winds)
-                    .filter(|(_, w)| w[i] >= r.wind_threshold_m_s)
-                    .map(|(m, _)| m.weight)
-                    .sum::<f64>() as f32
-            }
-        })
-        .collect();
+    let weights: Vec<f64> = r.members.iter().map(|m| m.weight).collect();
+    let probability = wind_chance_percent(&weights, &winds, r.wind_threshold_m_s);
     draw(
         &r,
         "wind64-time-max-probability",
         format!(
-            "{}: P(max W10 >= {:.2} m/s)",
-            r.experiment_label, r.wind_threshold_m_s
+            "{}: Chance of 10 m wind >= {} at any time",
+            r.experiment_label, wind_limit_words(r.wind_threshold_m_s)
         ),
         valid,
         &lat,
         &lon,
         shape,
         probability,
-        "fraction",
-        cyclone_probability_scale(),
+        "%",
+        scales::probability_percent_scale(),
         None,
         true,
     )?;
@@ -799,8 +787,8 @@ fn run(path: &Path) -> Result<(), String> {
         &r,
         "coastal-onshore-duration",
         format!(
-            "{}: weighted onshore duration (>= {} m/s)",
-            r.experiment_label, r.onshore_threshold_m_s
+            "{}: weighted onshore duration (>= {})",
+            r.experiment_label, wind_limit_words(r.onshore_threshold_m_s)
         ),
         valid,
         &lat,
@@ -816,8 +804,8 @@ fn run(path: &Path) -> Result<(), String> {
         &r,
         "coastal-onshore-onset",
         format!(
-            "{}: earliest onshore onset (>= {} m/s)",
-            r.experiment_label, r.onshore_threshold_m_s
+            "{}: earliest onshore onset (>= {})",
+            r.experiment_label, wind_limit_words(r.onshore_threshold_m_s)
         ),
         valid,
         &lat,
@@ -975,6 +963,36 @@ fn render_accumulator(path: &Path) -> Result<(), String> {
             &valid, &lat, &lon, shape, vec![f32::NAN;cells], "", scales::probability_scale(), Some(&layers), false)?;
     }
     Ok(())
+}
+
+/// A wind limit of these maps in knots like every wind map ("64 kt", "19.4 kt (10 m/s)"); they said "32.92 m/s".
+fn wind_limit_words(stored: f32) -> String {
+    let (number, units) = limit_words(f64::from(stored), "m/s", Some((rustwx_products::viewer::UnitConvert::MsToKnots, "kt")));
+    format!("{number} {units}")
+}
+/// The chance in percent, by the members' weights, that the wind reaches `limit`; none where a member has no value.
+fn wind_chance_percent(weights: &[f64], winds: &[Vec<f32>], limit: f32) -> Vec<f32> {
+    (0..winds.first().map_or(0, Vec::len)).into_par_iter().map(|cell| {
+        if winds.iter().any(|wind| !wind[cell].is_finite()) { return f32::NAN; }
+        let reached: f64 = weights.iter().zip(winds).filter(|(_, wind)| wind[cell] >= limit).map(|(weight, _)| weight).sum();
+        (100.0 * reached) as f32
+    }).collect()
+}
+
+/// Each count of ten members wears its own class. As a share of one, 7 and 9 of 10 wore the class below.
+#[test]
+fn a_wind_chance_wears_its_own_class() {
+    let winds: Vec<Vec<f32>> = (0..10usize)
+        .map(|member| (0..=10usize).map(|cell| if member < cell { 40.0 } else { 20.0 }).collect()).collect();
+    let chances = wind_chance_percent(&[0.1; 10], &winds, 32.92);
+    let scale = scales::probability_percent_scale().resolved_discrete();
+    for (count, chance) in chances.iter().enumerate() {
+        let class = scale.levels.partition_point(|edge| *edge <= f64::from(*chance)) - 1;
+        assert_eq!(class.min(9), count.min(9), "{count} of 10 is {chance} %");
+    }
+    let mut gap = winds.clone();
+    gap[3][5] = f32::NAN;
+    assert!(wind_chance_percent(&[0.1; 10], &gap, 32.92)[5].is_nan());
 }
 
 fn minimum_pressure_scale(values:&[f32]) -> ColorScale {

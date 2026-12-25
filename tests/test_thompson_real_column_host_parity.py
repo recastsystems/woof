@@ -290,7 +290,8 @@ def _run_tool(tmp_path, script_name, *args, exact=False):
             pytest.skip("the classic Thompson table set is not staged "
                         "(freezeH2O.dat is not packaged):\n" + tail)
         raise AssertionError(f"{script_name} failed:\n" + tail)
-    return json.loads(done.stdout)
+    # Where the table set is not on the machine yet, the tool says so in lines of its own before the answer.
+    return json.loads(done.stdout[done.stdout.index("{"):])
 
 
 def _run_check(tmp_path, fixture=_FIXTURE):

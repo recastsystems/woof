@@ -112,6 +112,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from woof import own_folders
 from woof.explain import layered, split as _split_message
 from woof.stage_timing import (ledger_main, bind_ledger, ForecastLedger,
                                register_ledger_observer, current_ledger, end_admission)
@@ -144,6 +145,11 @@ PHYSICS_PROFILES_SCHEMA = "gpuwm.run-plan.physics-profiles.v1"
 
 EVENTS_FILENAME = "events.jsonl"
 MANIFEST_FILENAME = "run-manifest.json"
+#: The configuration as the run read it, byte for byte.  Breakage it prevents:
+#: a restart with the launched file edited where a restart may change it
+#: (docs/public/RESTARTS.md) had no copy left of the text the prepared inputs
+#: are bound to, and was refused.
+RUN_CONFIG_FILENAME = "run-config.toml"
 
 #: The five stages a run passes through, in order.  ``fetch`` is skipped
 #: when the plan declares no ``[fetch]``; every other stage always runs
@@ -243,6 +249,15 @@ WARNING_CODES = {
     "chain_stage_failed":
         "one stage of a chained run failed; the chain's own reader is "
         "told which stage before the run's terminal event",
+    "drawing_program_unusable":
+        "said before any model step: the program that draws this run's maps "
+        "is missing or does not load on this system (the message says why); "
+        "the forecast runs and its files are kept",
+    "products_missing":
+        "the forecast is complete and some of its products were not drawn; "
+        "the message names them, why, and the command that draws each from "
+        "the finished run (`products` holds the same rows, as does "
+        "products-missing.json in the run folder)",
     "secondary_source_behind":
         "a source lead timed out after preparation or forecast already "
         "failed; the first failure remains the run's cause, and the "
@@ -301,17 +316,17 @@ WARNING_CODES = {
     "columns_not_written":
         "one committed frame's any-point column store file was not "
         "written after two tries (the frame is named); the model and its "
-        "other frames go on, and the finished run fails at finalize with "
-        "one line naming each hour without a sounding and why",
+        "other frames go on, and the finished run names each hour without a "
+        "sounding and why (products_missing)",
     "columns_retry":
         "one committed frame's any-point column store write failed (the "
         "frame and the cause are named) and is being written once more; "
         "nothing is lost unless columns_not_written follows",
     "columns_unavailable":
-        "this install has no sounding renderer (rw_soundings is not built, "
-        "not staged and could not be fetched; the message says which and "
-        "how to get it), so the run writes no any-point column store; the "
-        "run's outcome is its forecast's",
+        "this install has no usable sounding renderer (rw_soundings is not "
+        "built, not staged and could not be fetched, or does not load on "
+        "this system; the message says which), so the run writes no any-point "
+        "column store; the run's outcome is its forecast's",
     "live_products_empty":
         "a frame drawn as it landed produced no picture; the end-of-run "
         "render draws it with the rest",
@@ -625,6 +640,13 @@ class StageExitError(RuntimeError):
             message = f"{stage} stopped by {status}."
         else:
             message = f"{stage} failed (exit {code})."
+        # A kill leaves no sentence of its own: say whether memory ran out
+        # and what to lower.
+        from woof.killed_stage import killed_words
+
+        killed = killed_words(stage, int(code))
+        if killed is not None:
+            message += " " + killed
         super().__init__(message)
 
 
@@ -888,7 +910,7 @@ def build_plan(raw: Mapping[str, Any], *, source: str,
     _reject_unknown(options, known_options, "run plan 'run_options'")
     resolved_options: dict[str, Any] = {}
     for key in sorted(known_options):
-        if key in ("devices", "edge_hold") and key not in options:
+        if key in ("devices", "edge_hold", "bound_config", "columns") and key not in options:
             continue
         if key in options:
             resolved_options[key] = _run_option(key, options[key], base)
@@ -898,6 +920,10 @@ def build_plan(raw: Mapping[str, Any], *, source: str,
             "scope": "run_options", "key": key,
             "value": _RUN_OPTION_DEFAULTS[key], "basis": "schema_default"})
 
+    if resolved_options.get("bound_config") and not resolved_options.get("prepared_root"):
+        raise PlanError("run_options.bound_config names the config an existing prepared_root "
+                        "was made from, for a plan whose own config is a branch of it; "
+                        "this plan names no prepared_root.")
     if "edge_hold" in options and not resolved_options.get("prepared_root"):
         raise PlanError("run_options.edge_hold needs a prepared_root. "
                         "For a new preparation set lbc_hydrometeor_envelope_km in [shared].")
@@ -1226,6 +1252,11 @@ def intent_arguments(intent: Mapping[str, Any], *, out: Path
             # takes, not as Python's spelling of a dict.
             arguments.extend((flag, json.dumps(value, sort_keys=True, separators=(",", ":"))))
             continue
+        if key == "source":
+            # A front end picks a row of the source list; the plain name of
+            # a model would be read as "its finest grid" at the wizard's door.
+            from woof.source_adapters import written_source_name
+            value = written_source_name(str(value))
         arguments.extend((flag, str(value)))
     arguments.extend(("--out", str(out)))
     return arguments
@@ -1244,6 +1275,9 @@ _RUN_OPTION_DEFAULTS: dict[str, Any] = {
     "wps_namelist": None,
     "health_debug": False,
     "verify_visuals": True,
+    # false: the forecast writes no sounding store (woof go --no-soundings).
+    # Absent is not resolved, so a plan that omits it keeps its bytes.
+    "columns": True,
     "grib2": False,
     "data_dir": None,
     "initial_inputs": None,
@@ -1282,6 +1316,9 @@ _RUN_OPTION_DEFAULTS: dict[str, Any] = {
     # with the source row's budget.
     "as_posted": None,
     "late_after_minutes": None,
+    # `woof go --when-late`: what a lead later than its budget does
+    # ("stop" or "previous-cycle"), winning over [fetch] when_late.
+    "when_late": None,
     # `woof go --cycle`: the cycle the run starts from, winning over the
     # config's [fetch] cycle (or an intent's cycle) the way --transport
     # does; `latest` is resolved once, up front, under the run's posting
@@ -1322,7 +1359,7 @@ def _run_option(key: str, value: object, base: Path) -> Any:
             return bindings(value, base=base)
         except ValueError as error:
             raise PlanError(str(error)) from error
-    if key in ("dry_run", "health_debug", "grib2", "verify_visuals"):
+    if key in ("dry_run", "health_debug", "grib2", "verify_visuals", "columns"):
         if not isinstance(value, bool):
             raise PlanError(f"{label} must be true or false")
         return value
@@ -1405,6 +1442,12 @@ def _run_option(key: str, value: object, base: Path) -> Any:
             # A zero budget fails every lead a second late.
             raise PlanError(f"{label} must be a positive number of minutes")
         return float(value)
+    if key == "when_late":
+        from woof.earlier_cycle import WHEN_LATE
+
+        if value is not None and value not in WHEN_LATE:
+            raise PlanError(f"{label} = {value!r} must be one of {list(WHEN_LATE)}")
+        return value
     if key == "transport":
         if value is None:
             return None
@@ -1426,7 +1469,8 @@ def _run_option(key: str, value: object, base: Path) -> Any:
             return normalize_arguments(value, base)
         except ValueError as exc:
             raise PlanError(str(exc)) from exc
-    if key in ("restart", "data_dir", "geog_root", "prepared_root", "wps_namelist", "initial_inputs"):
+    if key in ("restart", "data_dir", "geog_root", "prepared_root", "wps_namelist", "initial_inputs",
+               "bound_config"):
         return None if value is None else str(_absolute(value, base, label))
     raise PlanError(f"{label} is not a run option this build understands")
 
@@ -1489,9 +1533,7 @@ def prepared_chain_for_source(source: str, *, source_root=None) -> str:
 def prepares_on_gfs_route(source, *, source_root=None) -> bool:
     """Does a launch of this source prepare on the GFS route (woof.gfs_direct)?
 
-    That route alone reads ``[ingest] gfs_lake_ice`` and its two GFS
-    siblings; `woof domain` writes the key and `woof go --lake-ice`
-    accepts the flag exactly when this answers yes (door item 7).  Read
+    That route alone reads ``[ingest] gfs_lake_skin``.  Read
     off the source's registry row through :func:`prepared_chain_for_source`,
     so the two doors and the launch agree by construction.
     """
@@ -1503,6 +1545,22 @@ def prepares_on_gfs_route(source, *, source_root=None) -> bool:
             str(source), source_root=source_root) == "prepared:go"
     except PlanError:
         return False
+
+
+def start_reads_lake_ice(source, *, source_root=None) -> bool:
+    """Does a start of this source read ``[ingest] lake_ice`` (woof.ingest.lake_ice)?
+
+    Every route that prepares a start does.  `woof go --lake-ice` accepts
+    the flag when this answers yes.
+    """
+
+    if not source:
+        return False
+    try:
+        prepared_chain_for_source(str(source), source_root=source_root)
+    except PlanError:
+        return False
+    return True
 
 
 def candidate_route_chain(source: object) -> str:
@@ -1909,8 +1967,6 @@ def streaming_decision(exp, *, chain: str) -> dict[str, Any] | None:
             # splits it (woof sim relays the table); what it cannot split
             # is refused here by name, before any stage runs.
             validate_tree_devices(exp)
-        elif getattr(getattr(exp, "relocation", None), "enabled", False):
-            refuse_unrouted_devices(exp, f"run-plan {chain} moving nests")
     except ValueError as error:
         raise PlanError(str(error)) from error
     options = getattr(exp, "tiles", None) or streaming.OFF
@@ -2541,6 +2597,8 @@ class RunObserver:
         #: tree runner does not publish it at all.
         self._last_model_seconds: float | None = None
         self._render_summary: dict[str, Any] | None = None
+        #: What the render stage could not draw (:func:`_finish_render`).
+        self.products_missing: list[dict[str, Any]] = []
         # An events sink without a file (an embedding caller, a test double)
         # gets a ledger that records only when WOOF_TIME_LEDGER names one.
         events_path = getattr(events, "path", None)
@@ -3751,6 +3809,12 @@ def resolve_plan(plan: RunPlan, *, generate_into: Path | None = None,
             exp, (raw.get("fetch") or {}).get("source"))
         if uncovered is not None:
             raise PlanError(uncovered)
+        # The source's own aerosol asked of a source that has none.
+        from woof.preparation_assets import experiment_aerosol_refusal
+
+        lacking = experiment_aerosol_refusal(exp, fetch_hints.get("source"), fetch_hints.get("cycle"))
+        if lacking is not None:
+            raise PlanError(lacking)
 
     # A moving nest, decided and REPORTED before anything is fetched.
     # The chain is read off the config's own [fetch] table, which is
@@ -4428,11 +4492,13 @@ def _execute_experiment_route(plan: RunPlan, *, exp, data, config_path,
         observer.arm_first_products(render_plan)
     restart = plan.run_options.get("restart")
     with _preparation_relay(observer):
+        from woof.core.preflight import config_forcing_source
         summary = runtime.run_experiment(
             exp, data, plan.run_dir,
             restart=None if restart is None else Path(restart),
             progress_callback=observer,
-            health_debug=bool(plan.run_options.get("health_debug")))
+            health_debug=bool(plan.run_options.get("health_debug")),
+            source=config_forcing_source(Path(config_path)))
     if render_plan is not None:
         _finish_render(render_plan, observer=observer)
     return {
@@ -4617,6 +4683,11 @@ class _GoObserver:
         # exited (a render's leftover working stores, today): the stage's
         # own stderr is captured and never reaches this stream.
         self._observer.warn(code, message, stage=label, **fields)
+    def products_missing(self, *, rows) -> None:
+        """What `woof go`'s own chain could not draw, for the run's record."""
+
+        self._observer.products_missing = [*getattr(self._observer, "products_missing", ()), *rows]
+
     def warn(self, code: str, message: str, **fields: Any) -> None:
         """A chain stage's warning, onto the run's own event stream."""
 
@@ -4631,6 +4702,14 @@ class _GoObserver:
         if label == "prepare" and ok and self._head_ready:
             self._head_ready = False
             self._observer.events.emit("prepare_sealed", stage=label)
+        if not ok and label == "render":
+            # The forecast is whole on disk: what was not drawn is named at
+            # the end of the run (woof.products_missing).
+            self._observer.warn(
+                "chain_stage_failed",
+                f"`woof {self._door}` stage {label!r} exited {exit_code}; the forecast is complete and its "
+                "files are kept", stage=label, exit_code=exit_code)
+            return
         if not ok:
             if self.failure is None:
                 self.failure = {"stage": label, "exit_code": exit_code}
@@ -4714,6 +4793,11 @@ class _GoObserver:
     def frame_submitted(self, **fields) -> None:
         self._observer.frame_submitted(**fields)
 
+    def frame_paused(self, **fields) -> None:
+        hook = getattr(self._observer, "frame_paused", None)
+        if hook is not None:
+            hook(**fields)
+
     def output_committed(self, **fields) -> None:
         self._observer.output_committed(**fields)
 
@@ -4764,7 +4848,7 @@ def _pinned_fetch_hints(plan: RunPlan, hints: Mapping[str, Any], *,
     # `--late-after-minutes`), and so does the cycle (`--cycle`): a plan
     # executed with one runs a config re-timed to it (:func:`plan_at_cycle`),
     # and a query mode asks about the same window without writing one.
-    for key in ("as_posted", "late_after_minutes", "cycle"):
+    for key in ("as_posted", "late_after_minutes", "when_late", "cycle"):
         if key == "cycle" and not pin_cycle:
             continue
         value = plan.run_options.get(key)
@@ -4772,6 +4856,7 @@ def _pinned_fetch_hints(plan: RunPlan, hints: Mapping[str, Any], *,
             merged[key] = value
     if merged.get("as_posted") is False:
         merged.pop("late_after_minutes", None)
+        merged.pop("when_late", None)
     return merged
 
 
@@ -4803,6 +4888,10 @@ def _fetch_arguments_from_hints(hints: Mapping[str, Any],
                 arguments.append("--" + key.replace("_", "-"))
             continue
         arguments += ["--" + key.replace("_", "-"), str(value)]
+    if hints.get("source") == "era5" and hints.get("era5_provider") is None:
+        # A table that names no provider names the CDS file as its forcing; the
+        # command's own default is the keyless store, which writes another.
+        arguments += ["--era5-provider", "cds"]
     from woof import fetch_endpoints
     from woof.fetch import GFS_CONTAINER_SOURCES
     if (fetch_endpoints.policy_uses_aws(str(hints.get("source", "")))
@@ -5088,6 +5177,13 @@ def _clear_forecast_output(forecast_dir: Path, *,
     return output
 
 
+#: What the page writes into a run's folder before the engine starts there.
+#: The folder is this launch's own; anything else in it is an earlier run's.
+#: Breakage it prevents: a plan the page wrote for a prepared bundle was
+#: refused for the plan file itself.
+PAGE_LAUNCH_RECORDS = ("plan.json", "commands.log", "gui-job.json", "wiki-run.json")
+
+
 def _validate_prepared_output(plan: RunPlan, *, require_empty: bool = False,
                               launch_files: tuple[Path, ...] = ()) -> None:
     """An explicit bundle launch owns new output, never an input's directory."""
@@ -5110,6 +5206,7 @@ def _validate_prepared_output(plan: RunPlan, *, require_empty: bool = False,
                 "Choose a fresh sibling output directory; the existing run is kept.")
     if require_empty and output.exists():
         allowed = {path.resolve() for path in launch_files}
+        allowed.update(output / name for name in PAGE_LAUNCH_RECORDS)
         held = [path for path in output.iterdir()
                 if not (path.is_file() and not path.is_symlink() and path.resolve() in allowed)]
         if held:
@@ -5195,8 +5292,12 @@ def _existing_prepared_forecast(plan: RunPlan, *, config_path: Path,
     restart = plan.run_options.get("restart")
     wps = plan.run_options.get("wps_namelist")
     forecast_dir = run_dir / "chain" / "run"
+    # A `woof branch` of a go run: this plan's config is the branch's copy,
+    # and the bundle stays bound to the config it was prepared from.
+    bound = plan.run_options.get("bound_config")
     command = stage_cli.sim_command(
-        bundle, experiment_config=config_path,
+        bundle, experiment_config=config_path if bound is None else Path(bound),
+        **({} if bound is None else {"branch_config": config_path}),
         wps_namelist=None if wps is None else Path(wps),
         outdir=forecast_dir, physics_profile=plan.run_options.get("physics_profile"),
         progress_format="jsonl", restart=None if restart is None else Path(restart),
@@ -5206,12 +5307,13 @@ def _existing_prepared_forecast(plan: RunPlan, *, config_path: Path,
         **({"edge_hold": plan.run_options["edge_hold"]} if "edge_hold" in plan.run_options else {}),
         tiles=tiles)
     observer.arm_first_products(_chain_render_plan(
-        plan, forecast_dir=forecast_dir, run_dir=run_dir))
+        plan, forecast_dir=forecast_dir, run_dir=run_dir, source=bundle.get("source")))
     observer.enter_stage("forecast", phase="restore" if restart else "forecast")
     # No retry/supersede: the runner claims a new output directory itself.
     _staged_forecast(command[3:], layout=bundle["layout"], observer=observer)
     result = dict(_chain_render(plan, forecast_dir=forecast_dir,
-                                run_dir=run_dir, observer=observer))
+                                run_dir=run_dir, observer=observer,
+                                source=bundle.get("source")))
     result.update(prepared_root=str(bundle["document"].parent),
                   source=bundle["source"])
     return result
@@ -5343,6 +5445,7 @@ def _hrrr_chain(plan: RunPlan, *, config_path: Path, exp,
         from woof.geog_assets import geog_root_from_tables
 
         geog_root = geog_root_from_tables(raw, base_dir=config_path.parent)
+    geog_root = _stage_geography(config_path, geog_root)
     _stage_static_sources(raw, geog_root, base_dir=config_path.parent)
     # Not created here, and deliberately so: the preparer refuses an
     # --output-root that already exists ("refusing existing output
@@ -5448,7 +5551,7 @@ def _hrrr_chain(plan: RunPlan, *, config_path: Path, exp,
     # shorter alarm used to schedule its separate quick-look stream.
     cadence = int(exp.root.full_history_interval_s or exp.root.history_interval_s)
     prepare = [
-        sys.executable, "-m", "tools.prepare_hrrr_wrf",
+        sys.executable, *own_folders.command("tools.prepare_hrrr_wrf"),
         "--source-root", str(data_dir),
         # As posted the seal writes the source manifest from the leads'
         # markers; otherwise the preparation binds the fetch's.
@@ -5485,6 +5588,13 @@ def _hrrr_chain(plan: RunPlan, *, config_path: Path, exp,
         prepare += ["--forecast-start-hour", str(int(lead))]
     def preparation(built=None):
         try:
+            if len(exp.domains) > 1:
+                # Nests are built from the decoded fields a finished run
+                # drops, so this folder's earlier preparation is made again.
+                from woof import stage_reuse
+                from woof.preparation_scratch import decoded_source_dropped
+                if decoded_source_dropped(prep_root):
+                    stage_reuse.supersede(prep_root)
             return _prepare_stage(
                 prep_root, arguments=prepare,
                 # As posted there is no source manifest before the seal; the
@@ -6320,7 +6430,7 @@ def _hrrr_tree_forecast(*, tree_root: Path, config_path: Path,
         raise StageExitError("forecast", code)
 
 
-def _chain_render_plan(plan: RunPlan, *, forecast_dir: Path,
+def _chain_render_plan(plan: RunPlan, *, forecast_dir: Path, source: str | None = None,
                        run_dir: Path) -> dict[str, Any]:
     """The plan dict a staged chain's render stage runs on.
 
@@ -6342,8 +6452,12 @@ def _chain_render_plan(plan: RunPlan, *, forecast_dir: Path,
             # (go_cli._reference_compare_stage).  Without it a staged
             # chain -- the route `woof go` takes for HRRR -- drew no
             # comparison sheets at all.
-            **({"source": source}
-               if (source := _plan_fetch_source(plan)) is not None else {}),
+            # A run from a prepared bundle (--prepared-root, --restart) whose
+            # config names no [fetch] source takes the bundle's: THE BREAKAGE
+            # THIS PREVENTS (site, 3.0.18): after `go --restart` no compare
+            # sheet was drawn at any hour, and nothing said why.
+            **({"source": named}
+               if (named := _plan_fetch_source(plan) or source) is not None else {}),
             **({"restart": plan.run_options["restart"]}
                if plan.run_options.get("restart") is not None else {})}
 
@@ -6370,34 +6484,58 @@ def _plan_fetch_source(plan: RunPlan) -> str | None:
 
 
 def _chain_render(plan: RunPlan, *, forecast_dir: Path, run_dir: Path,
-                  observer: RunObserver) -> Mapping[str, Any]:
+                  observer: RunObserver, source: str | None = None) -> Mapping[str, Any]:
     """go's render stage against a staged chain's output, then the summary."""
 
-    render_plan = _chain_render_plan(plan, forecast_dir=forecast_dir, run_dir=run_dir)
+    # The forecast has finished: what only its preparation read goes first,
+    # so the maps have that room.
+    from woof.preparation_scratch import drop_decoded_source
+    freed = drop_decoded_source(run_dir / "chain" / "hrrr-root-prep")
+    if freed:
+        print(f"removed {freed / 1e9:.1f} GB of decoded source fields the preparation no longer needs", file=sys.stderr)
+    render_plan = _chain_render_plan(plan, forecast_dir=forecast_dir, run_dir=run_dir, source=source)
     _finish_render(render_plan, observer=observer)
     return _chain_summary(forecast_dir.parent, observer=observer)
 
 
 def _finish_render(render_plan: dict, *, observer: RunObserver,
-                   door: str = "go") -> None:
-    """Finish the shared render stage and refuse an unfulfilled request.
+                   door: str = "go") -> dict | None:
+    """Finish the shared render stage; returns and records on ``observer`` what it could not draw.
 
     ``door`` is the command the reader typed, carried down to the one
     line the stage addresses them with -- this function serves
     ``woof go`` and ``woof downscale``, and a failure under one must
     not name the other.
     """
-    from woof.go_cli import _render_stage, printable, render_command
+    from woof.card_release import give_back
+    from woof.go_cli import draw_finished_run
 
+    # The forecast is whole on disk and the pictures are CPU work.
+    give_back(declare=door != "standby")  # a standby host keeps its card for the next cycle
     observer.enter_stage("finalize", phase="render")
-    rendered = _render_stage(render_plan, explain=False,
-                             observer=_GoObserver(observer, door=door),
-                             door=door)
-    if not rendered and str(render_plan.get("render_products") or "").strip().lower() != "none":
-        raise PlanError(
-            "Forecast completed, but requested pictures were not produced. "
-            "Next: run woof setup, then render the saved forecast:\n  "
-            + printable(render_command(render_plan)))
+    _, missing = draw_finished_run(render_plan, explain=False,
+                                   observer=_GoObserver(observer, door=door),
+                                   door=door)
+    if missing is not None:
+        observer.products_missing = [*getattr(observer, "products_missing", ()), missing]
+    return missing
+
+
+def _stage_geography(config_path, geog_root) -> Path:
+    """The tree this run's statics are built from: the one named, or its own tiles beside it.
+
+    ``woof go`` fetched them before it launched; a plan run without it fetches them here."""
+    from woof.go_cli import geography_refusal
+    if geography_refusal(Path(geog_root), config=config_path) is None:
+        return Path(geog_root)
+    from woof.geog_area import stage_for_run
+    from woof.geog_assets import GeogFetchError
+    try:
+        return stage_for_run(Path(geog_root), config_path,
+                             progress=lambda line: print(f"note: {line}", flush=True))
+    except (GeogFetchError, OSError) as error:
+        print(f"note: geography: this run's tiles could not be fetched: {error}", flush=True)
+        return Path(geog_root)
 
 
 def _stage_static_sources(raw, geog_root, *, base_dir) -> None:
@@ -7021,6 +7159,7 @@ def _staged_chain(plan: RunPlan, *, config_path: Path, exp,
         from woof.geog_assets import geog_root_from_tables
 
         geog_root = geog_root_from_tables(raw, base_dir=config_path.parent)
+    geog_root = _stage_geography(config_path, geog_root)
     _stage_static_sources(raw, geog_root, base_dir=config_path.parent)
     # The WPS namelist the mapped preparation binds by digest: the one a
     # door wrote beside the config under its own stem, or, where there is
@@ -7055,9 +7194,9 @@ def _staged_chain(plan: RunPlan, *, config_path: Path, exp,
     initial_hints = initial_fetch_request(raw.get("fetch", {}))
     if (initial_hints is None and initial_inputs is None
             and not (raw.get("fetch") or {}).get("initial_source")):
-        # A plain RRFS run: its start is its own first lead read with the
-        # state profile (the five condensates); its boundary rows keep water
-        # vapour only, as in 3.0.14.
+        # A plain run from a REFS member: its start is its own first lead read
+        # with the state profile (the deterministic run's five condensates);
+        # the member publishes none, so its edges carry water vapour only.
         initial_hints = own_start_request(hints)
     blend = initial_blend_name(raw.get("fetch", {}))
     if (raw.get("fetch") or {}).get("initial_source") and initial_inputs is None:
@@ -7080,6 +7219,7 @@ def _staged_chain(plan: RunPlan, *, config_path: Path, exp,
         # An analysis is one complete object set, never a streaming window.
         initial_hints["as_posted"] = False
         initial_hints.pop("late_after_minutes", None)
+        initial_hints.pop("when_late", None)
         # The start takes its state profile's records (RRFS: the five
         # condensates and 2 m RH); the boundary fetch keeps the route's own.
         state_profile = initial_state_profile(initial_hints["source"])
@@ -7842,6 +7982,9 @@ def _execute_prepared_route(plan: RunPlan, *, exp, data, config_path,
     elif plan.run_options.get("late_after_minutes") is not None:
         tokens += ["--late-after-minutes",
                    f"{float(plan.run_options['late_after_minutes']):g}"]
+    if (plan.run_options.get("when_late") is not None
+            and plan.run_options.get("as_posted") is not False):
+        tokens += ["--when-late", str(plan.run_options["when_late"])]
     args = build_parser().parse_args(tokens)
     # Not a `woof go` CLI flag: it is stamped onto the namespace that
     # go_main reads, the same way go_main reads --outdir.  Adding a flag
@@ -7854,6 +7997,7 @@ def _execute_prepared_route(plan: RunPlan, *, exp, data, config_path,
     # `woof go --section` is the typed spelling of the same value.
     args.render_section = plan.run_options.get("render_section")
     args.grib2 = bool(plan.run_options.get("grib2"))
+    args.no_soundings = plan.run_options.get("columns") is False
     # No tree keyword any more: `woof go` itself dispatches a
     # multi-domain config to the tree runner, so this front door and
     # the interactive one now enter the same chain by the same call.
@@ -7872,6 +8016,11 @@ def _execute_prepared_route(plan: RunPlan, *, exp, data, config_path,
         # become one frame up, and what the desktop then read back from
         # the worker's receipt as "failed").
         raise ChainInterrupted(chain_observer.current_stage or "the chain")
+    from woof.products_missing import MAPS_NOT_DRAWN_EXIT
+    if code == MAPS_NOT_DRAWN_EXIT:
+        # A finished forecast whose maps are missing: go relayed the rows
+        # (products_missing), and this door's own end exits with the same code.
+        code = 0
     if code:
         if chain_observer.failure is not None:
             failure = chain_observer.failure
@@ -7908,7 +8057,7 @@ ROUTES: dict[str, Route] = {
                 "manifest, preparation, forecast and render, in the "
                 "documented order (what `woof go CONFIG` executes) -- "
                 "for sources the config-driven route cannot decode",
-        run_options=frozenset({*_RUN_OPTION_DEFAULTS, "data_dir", "edge_hold",
+        run_options=frozenset({*_RUN_OPTION_DEFAULTS, "data_dir", "edge_hold", "bound_config",
                                "geog_root", "physics_profile",
                                "render_products"}),
         needs_case_data=False,
@@ -7920,7 +8069,8 @@ ROUTES: dict[str, Route] = {
                 "this process (what `woof run CONFIG` executes)",
         run_options=frozenset(_RUN_OPTION_DEFAULTS)
         - {"data_dir", "physics_profile", "prepared_root", "wps_namelist", "supplement",
-           "transport", "as_posted", "late_after_minutes", "cycle", "forecast_tiles",
+           "transport", "as_posted", "late_after_minutes", "when_late", "cycle",
+           "forecast_tiles",
            # The staged chain's separately fetched analysis; this route reads
            # its [case_data] inputs only, so a plan naming one is refused
            # rather than silently ignored.
@@ -7938,14 +8088,16 @@ def _intent_check_grid(intent: Mapping[str, Any]) -> dict[str, Any]:
     """The physics check's grid keys for an intent: its root, and with nests its finest spacing and domain count.
 
     The root is ``root_dx_km``, or the wizard's own 12 km root (every
-    ``ladder``'s, and a bare intent's), so the check reads the root's
+    ``ladder``'s and ``chain``'s), or for a bare intent the grid the wizard
+    gives its source (3 km for a 3 km source), so the check reads the root's
     schemes where the run has them rather than at its 3 km probe spacing.
     The finest spacing and domain count come from the ``ladder`` or the
     ``chain``; a single grid, and ``auto`` before its fit chose a depth,
     carry the root alone.
     """
 
-    from woof.domain_wizard import LADDER_RATIOS, ROOT_DX_M, finest_spacing_m
+    from woof.domain_wizard import (LADDER_RATIOS, ROOT_DX_M,
+                                     default_root_dx_m, finest_spacing_m)
 
     ladder = intent.get("ladder")
     chain = intent.get("chain")
@@ -7954,7 +8106,9 @@ def _intent_check_grid(intent: Mapping[str, Any]) -> dict[str, Any]:
     else:
         values = chain if isinstance(chain, (list, tuple)) else str(chain or "").split(",")
         ratios = tuple(int(value) for value in values if str(value).strip())
-        root_m = float(intent.get("root_dx_km") or ROOT_DX_M / 1000.0) * 1000.0
+        unstated = (default_root_dx_m(str(intent["source"]))
+                    if intent.get("source") and not ratios else ROOT_DX_M)
+        root_m = float(intent.get("root_dx_km") or unstated / 1000.0) * 1000.0
     root = {"dx_km": root_m / 1000.0}
     if not ratios or min(ratios) < 1:
         return root
@@ -8280,6 +8434,16 @@ def missing_inputs_refusal(missing: Sequence[Mapping[str, Any]], *,
 
 
 @ledger_main
+def _keep_run_config(plan: RunPlan) -> None:
+    """Write :data:`RUN_CONFIG_FILENAME`.  A wizard intent is generated into
+    the run folder already; a file that cannot be read is named by the plan's
+    own resolution, a moment later."""
+
+    if plan.config_kind != "intent":
+        with contextlib.suppress(OSError, PlanError):
+            (plan.run_dir / RUN_CONFIG_FILENAME).write_bytes(plan.config_bytes())
+
+
 def execute_plan(plan: RunPlan, *, events: EventStream) -> int:
     """Run one plan to completion, or to its ``failed`` event.
 
@@ -8307,6 +8471,7 @@ def execute_plan(plan: RunPlan, *, events: EventStream) -> int:
     manifest_path = write_manifest(
         plan, run_dir=run_dir, events_path=events.path, run_id=run_id,
         started_at_utc=started_at_utc)
+    _keep_run_config(plan)
     native_parent = _PREPARED_PARENT.get()
     if native_parent is not None:
         native_parent.attach(plan, events, manifest_path)
@@ -8477,6 +8642,11 @@ def execute_plan(plan: RunPlan, *, events: EventStream) -> int:
         from woof.live_columns import columns_enabled
         if columns_enabled(plan.run_options):
             observer.arm_columns(run_dir / "columns", experiment=exp, restart=plan.run_options.get("restart"))
+        # Before the fetch and any model step: a map program that cannot be used here is said now.
+        from woof.products_missing import launch_check
+        for line in launch_check(render_products=(_experiment_render_products(plan) if plan.route == "experiment"
+                                                  else plan.run_options.get("render_products"))):
+            observer.warn("drawing_program_unusable", line)
         heartbeat.starting()
 
         if fetch_arguments is not None:
@@ -8555,10 +8725,14 @@ def execute_plan(plan: RunPlan, *, events: EventStream) -> int:
         stage = "finalize"
         observer.enter_stage("finalize")
         grib2_summary = observer.stop_grib2()
-        # Every grid's last frame too when the run ended off the hour; the files are already on disk. An hour
-        # still without its sounding after two tries ends the run here, its one line the failure's message.
-        from woof.live_columns import require_complete
-        require_complete(observer.stop_columns())
+        # Every grid's last frame too when the run ended off the hour; the files are already on disk. What the
+        # drawing programs could not make is named here and in the run folder; the forecast is complete.
+        from woof import products_missing
+        missing = [*observer.products_missing,
+                   *[row for row in [products_missing.columns_row(observer.stop_columns(), run_dir)] if row]]
+        products_missing.write(run_dir, missing)
+        if missing:
+            observer.warn("products_missing", products_missing.sentence(missing), products=missing)
         receipts = _receipts(run_dir)
         observer.finish_stage(receipts=receipts)
         heartbeat.complete(_finite_seconds(
@@ -8576,9 +8750,12 @@ def execute_plan(plan: RunPlan, *, events: EventStream) -> int:
             # published no products early.
             first_products_seconds=observer.first_products_seconds,
             summary=dict(summary),
+            **({"products_missing": missing} if missing else {}),
             **({"grib2_summary": grib2_summary} if grib2_summary is not None else {}),
             **({"render_summary": observer._render_summary} if observer._render_summary is not None else {}))
-        return 0
+        # Maps asked for and none drawn: still the completed event above, and
+        # the exit status says the maps are missing (woof.products_missing).
+        return products_missing.exit_code(missing)
     except BaseException as error:  # noqa: BLE001 - every exit is an event
         interrupted = _is_interrupt(error)
         if observer is not None:
@@ -9673,21 +9850,11 @@ def estimate_plan(plan: RunPlan) -> dict[str, Any]:
     free = (int(free) if isinstance(free, int) and not isinstance(free, bool)
             else None)
     machine = _estimate_planner_machine(exp, probe, profile)
-    # THE FORCING SLOTS THE CARD HOLDS, as `woof check` and the `woof go`
-    # gate price this file (chained_resident_forcing_slots): a one-domain,
-    # one-card run starts on its chained preparation's head and streams the
-    # root's intervals through one device slot.  Pricing the whole schedule
-    # here put this document above the check's figure for the same file on
-    # the same card (2,773,472 B on the six-hour HRRR fixture).  A case
-    # that supplies its forcing ([case_data]) is not prepared by a chain and
-    # holds every interval it supplies (case_forcing_schedule above), counted
-    # or not yet.
+    # The card holds one forcing interval on every route
+    # (chained_resident_forcing_slots); the ingest keeps the whole schedule.
     from woof.ingest.boundary_stream import chained_resident_forcing_slots
-    resident_slots = (chained_resident_forcing_slots(exp)
-                      if "case_data" not in raw else None)
-    retained = (intervals if resident_slots is None
-                else resident_slots if intervals is None
-                else min(int(intervals), resident_slots))
+    resident_slots = chained_resident_forcing_slots(exp)
+    retained = resident_slots
     phases = estimate_phases(
         exp, source=None, boundary_source=boundary_source,
         machine=machine, profile=profile, vram_gib=capacity,
@@ -10499,7 +10666,7 @@ def probe_environment(*, readiness: bool = True) -> dict[str, Any]:
     else:
         try:
             from woof import capabilities
-            from woof.doctor import blocking_gaps, collect_checks
+            from woof.doctor import blocking_gaps, collect_checks, next_steps
 
             checks = collect_checks()
             # READY MEANS VERIFIED READY.  This field used to be
@@ -10523,7 +10690,9 @@ def probe_environment(*, readiness: bool = True) -> dict[str, Any]:
                 "gaps": sum(1 for check in checks
                             if check.status == "missing"),
                 "blocking_gaps": len(blocking_gaps(checks)),
-                "ready": not blocking_gaps(checks) and not unmet,
+                # A forecast is refused at its start without the geography,
+                # which doctor calls the next step rather than a fault.
+                "ready": not blocking_gaps(checks) and not next_steps(checks) and not unmet,
                 "unmet_run_requirements": [
                     {"module": item.module,
                      "distribution": item.distribution,

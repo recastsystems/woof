@@ -1,5 +1,6 @@
 """Two complete real-source steps and Rust histories against ordinary runs."""
 
+import time
 from dataclasses import fields, is_dataclass, replace
 from datetime import timedelta
 from types import SimpleNamespace
@@ -14,6 +15,34 @@ pytestmark = [pytest.mark.gpu, requires_gpu]
 
 #: The largest card measured too small for the ten-member arm: 16 GiB class.
 _TEN_MEMBER_SHORT_CARD_BYTES = 1 << 34
+#: What the ten-member arm takes: 21,554 MiB read from the driver on a 32 GB card.
+_TEN_MEMBER_ROOM_BYTES = 22 << 30
+_ROOM_WAIT_SECONDS = 1200
+
+
+def _card_free_bytes():
+    """What the driver has free once this process has given its own idle blocks back.
+
+    CuPy's pools keep what the smaller arms released, and the driver counts it as used: without this the ten-member
+    arm would wait for its own memory as if other jobs held it."""
+    import gc
+    import cupy as cp
+    gc.collect()
+    cp.get_default_memory_pool().free_all_blocks()
+    cp.get_default_pinned_memory_pool().free_all_blocks()
+    return cp.cuda.runtime.memGetInfo()[0]
+
+
+def _wait_for_room(needed, free_bytes, *, wait_s=_ROOM_WAIT_SECONDS, clock=time.monotonic, sleep=time.sleep):
+    """Return once ``needed`` bytes of the card are free; fail by name when they are not within ``wait_s``.
+
+    The breakage (25 Dec 2026): the ten-member arm began beside two other jobs of one card and ended out of memory
+    with 19.6 GB of its own, before it had compared a byte."""
+    deadline = clock() + wait_s
+    while (free := int(free_bytes())) < needed:
+        assert clock() < deadline, (f"the ten-member arm takes {needed} bytes and this card had {free} free "
+                                    f"after {wait_s} s; other jobs hold the rest")
+        sleep(5)
 
 
 def _driver_arrays(driver):
@@ -153,6 +182,8 @@ def test_real_complete_member_graph_and_rust_history_are_byte_identical(prepared
         if total <= _TEN_MEMBER_SHORT_CARD_BYTES:
             pytest.skip(f"ten members with ten resident ordinary references need more device memory "
                         f"than this card's {total} bytes; the one- and four-member arms carry the identity here")
+        if total >= _TEN_MEMBER_ROOM_BYTES:
+            _wait_for_room(_TEN_MEMBER_ROOM_BYTES, _card_free_bytes)
     inputs = _with_terrain_acoustics(prepared_real)
     # Every step produces and consumes the same stock microphysics-time
     # reflectivity handoff. A second output must not reuse a pending stash.

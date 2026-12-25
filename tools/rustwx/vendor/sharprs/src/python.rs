@@ -474,7 +474,7 @@ fn cape_cin(prof: &PyProfile) -> PyResult<(f64, f64)> {
 
 /// Significant Tornado Parameter (fixed layer).
 ///
-/// STP = (CAPE/1500) * ((2000-LCL)/1000) * (SRH/150) * (EBWD/12) * ((200+CIN)/150)
+/// STP = (CAPE/1500) * ((2000-LCL)/1000) * (SRH/150) * (BWD6/20) * ((200+CIN)/150)
 #[pyfunction]
 fn stp_fixed(prof: &PyProfile) -> PyResult<f64> {
     let p = &prof.inner;
@@ -492,10 +492,7 @@ fn stp_fixed(prof: &PyProfile) -> PyResult<f64> {
     let shear_kts = calc_bulk_shear(p, 0.0, 6000.0);
     let shear_ms = shear_kts * 0.514444;
 
-    let lcl_term = ((2000.0 - lcl_h) / 1000.0).clamp(0.0, 1.0);
-    let cin_term = ((200.0 + cin) / 150.0).clamp(0.0, 1.0);
-
-    Ok((cape / 1500.0) * lcl_term * (srh / 150.0) * (shear_ms / 12.0).clamp(0.0, 1.5) * cin_term)
+    Ok(crate::params::composites::stp_fixed(cape, lcl_h, srh, shear_ms, cin).unwrap_or(f64::NAN))
 }
 
 /// Supercell Composite Parameter.

@@ -222,9 +222,17 @@ def _base_env(o, card: str) -> dict:
         # a recording keeps every block it allocated: a memory-pressure pool release in one recording and not the
         # other leaves the plan's table pointers in freed blocks (a step-10 hash failure on a shared card).
         "WOOF_HEX_POOL_RELEASE": "0", "GPUWM_HEX_LMEM_RELEASE": "0",
+        # each scheme's work area is its own array: the sealer reads an array's first write from its own allocation
+        "GPUWM_HEX_PHYSICS_BLOCK": "0",
         # hoisted edge/cell kernels pick levels-per-thread by timing at first call: same bits, different launch words,
         # a timing race between A and B (44 'frame_rule_needed' words on x1.40962). A recording pins it.
         "WOOF_HEX_HOIST_LPT": os.environ.get("WOOF_HEX_HOIST_LPT", "15"),
+        # a species that is zero everywhere is transported like every other: the forecast copies one such result to the
+        # rest, and a recording of that copy hands every absent species' sensitivity to the first one.
+        "WOOF_HEX_TRANSPORT_ZERO_REUSE": "0",
+        # the strongest winds of every step (deferred_checks_v842.watch_winds) are read for a stop's message and by
+        # nothing the forecast computes: a kind the window has no rule for, and no use for, stays out of the plan.
+        "WOOF_HEX_STEP_WINDS": "0",
         "WOOF_KERNEL_PLAN": "on", "WOOF_KERNEL_PLAN_CATALOG": "off",
         "WOOF_KERNEL_PLAN_WORKERS": str(o.compile_workers), "WOOF_HEX_HOSTPREP_PROCESSES": "4",
         "WOOF_HEX_ASSEMBLE_THREADS": "4", "CUPY_CACHE_SAVE_CUDA_SOURCE": "1",

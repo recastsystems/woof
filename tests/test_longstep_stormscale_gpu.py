@@ -164,17 +164,20 @@ def test_three_separable_switches_and_profile(monkeypatch):
     assert ssf.multirate_physics_enabled() is False
     assert ssf.sparse_radiation_enabled() is True
 
-    # Named fast profile composes all 3 cleanly; explicit =0 keeps a member OFF.
+    # Named fast profile composes the long step and multi-rate physics; explicit =0 keeps a member OFF.
+    # Sparse radiation is not in it (timed on two 3 km cases it saved nothing); its own switch adds it.
     _clear_env(monkeypatch)
     monkeypatch.setenv("WOOF_STORM_SCALE_FAST", "1")
     assert ssf.ieva_long_step_enabled() is True
     assert ssf.multirate_physics_enabled() is True
-    assert ssf.sparse_radiation_enabled() is True
+    assert ssf.sparse_radiation_enabled() is False
     assert multirate.pbl_steps() == 2
     assert multirate.mp_steps() == 1
-    monkeypatch.setenv("WOOF_SPARSE_RADIATION", "0")
-    assert ssf.sparse_radiation_enabled() is False
+    monkeypatch.setenv("WOOF_MULTIRATE_PHYSICS", "0")
+    assert ssf.multirate_physics_enabled() is False
     assert ssf.ieva_long_step_enabled() is True
+    monkeypatch.setenv("WOOF_SPARSE_RADIATION", "1")
+    assert ssf.sparse_radiation_enabled() is True
 
     # Invalid boolean token is refused.
     _clear_env(monkeypatch)
@@ -189,7 +192,6 @@ def test_three_separable_switches_and_profile(monkeypatch):
     ("WOOF_SPARSE_RADIATION", ssf.sparse_radiation_enabled),
     ("WOOF_STORM_SCALE_FAST", ssf.ieva_long_step_enabled),
     ("WOOF_STORM_SCALE_FAST", ssf.multirate_physics_enabled),
-    ("WOOF_STORM_SCALE_FAST", ssf.sparse_radiation_enabled),
 ])
 def test_refused_under_strict_wrf_exact_and_adjoint(monkeypatch, env_var, checker):
     # --numerics strict
@@ -555,6 +557,7 @@ def test_live_gpu_mid_cadence_fresh_process_restart_bitexact(tmp_path):
         "OMP_NUM_THREADS": "2",
         "GPUWM_NUMERICS": "fast",
         "WOOF_STORM_SCALE_FAST": "1",
+        "WOOF_SPARSE_RADIATION": "1",
         "WOOF_MULTIRATE_PBL_STEPS": "5",
         "WOOF_MULTIRATE_PBL_EXTRAP": "ab2",
         "WOOF_MULTIRATE_MP_STEPS": "2",

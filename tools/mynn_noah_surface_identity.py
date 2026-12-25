@@ -12,6 +12,7 @@ from __future__ import annotations
 from datetime import datetime
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -120,6 +121,9 @@ def run_identity() -> dict[str, object]:
 
 
 def main() -> None:
+    # As the test that reads this runs (tests/conftest.py): a plain process is in fast numerics.
+    if not os.environ.get("GPUWM_NUMERICS", "").strip():
+        os.environ["GPUWM_NUMERICS"] = "strict"
     print(json.dumps(run_identity(), sort_keys=True, indent=2))
 
 

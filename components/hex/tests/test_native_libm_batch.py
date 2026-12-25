@@ -64,8 +64,9 @@ def test_missing_compiler_preserves_scalar_path(monkeypatch, tmp_path):
         pytest.skip("GNU libm required")
     batch._library.cache_clear()
     monkeypatch.setenv("WOOF_HEX_NATIVE_CPU_CACHE", str(tmp_path))
-    # Compile the strict authority before removing only the optional batch compiler.
+    # Compile the strict authority before removing only the optional batch compiler, and the wheel's prebuilt bridge.
     function = authority("sinf")
+    monkeypatch.setattr(batch, "packaged_name", lambda key: "absent")
     monkeypatch.setattr(shutil, "which", lambda name: None)
     try:
         values = np.linspace(0, 2, 4097, dtype=np.float32)

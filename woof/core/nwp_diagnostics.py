@@ -93,7 +93,7 @@ def sample_helicity(state, cfg):
         state.msfu, state.msfv, state.ht, state.dn, state.dnw, state.fnm, state.fnp,
         state.cf1, state.cf2, state.cf3, np.float32(1)/np.float32(cfg.dx),
         np.float32(1)/np.float32(cfg.dy), state.scratch(plane, "uh_diag_col"),
-        state.scratch(plane, "uh_diag_use"), state.existing_scratch("up_heli_max"))
+        state.scratch(plane, "uh_diag_use"), state.existing_scratch("up_heli_max"), f=state.f)
 
 
 def native_max_time_step(cfg):
@@ -119,6 +119,71 @@ def native_max_time_step(cfg):
     return value
 
 
+def native_window() -> bool:
+    """Whether W_MEAN keeps WRF's window arithmetic: the sum of column means divided by
+    ``idump`` at ``MOD(itimestep, idump) == 0`` (module_diag_nwp.F:220, 360-363, WRF 4.8).
+
+    Strict numerics (``GPUWM_WRF_EXACT=1`` included) promises WRF's computation, so it keeps it."""
+    from woof.numerics import strict_promised
+    from woof.wrf_exact import ENABLED
+    return bool(ENABLED) or strict_promised()
+
+
+def hourly_reflectivity_due(cfg) -> bool:
+    """Does this microphysics call feed the hourly maximum reflectivity?
+
+    REFD_MAX is the largest lowest-level reflectivity of the interval.  WRF
+    computes reflectivity at every step while ``nwp_diagnostics = 1``
+    (solve_em.F:379 sets diag_flag) but only with ``do_radar_ref = 1``
+    (module_mp_thompson.F:1450), and strict numerics keeps that gate.  A fast
+    run with the hourly maxima on computes it for every scheme that has one,
+    so a storm that passed between two output times is not missing.
+    """
+    if not cfg.nwp_diagnostics or cfg.gsd_diagnostics:
+        return False
+    if cfg.do_radar_ref == 1:
+        return True
+    from woof.numerics import strict_promised
+    if strict_promised():
+        return False
+    from woof.core.physics_inventory import REFL_10CM_MICROPHYSICS
+    return cfg.mp_physics in REFL_10CM_MICROPHYSICS
+
+
+def window_weight(start_s, dt, interval_s, *, since_frame=None, fixed_step=False):
+    """The share of the history interval so far that this step covers.
+
+    ``start_s`` is the model time at the step's start: the clock advances after
+    the step's end diagnostics.  1 on the interval's first step, ``dt/interval``
+    on its last: the weight that keeps a running mean the time mean of the
+    interval, whatever the steps were.  It needs no counter, so a run resumed
+    inside an interval keeps its mean.
+
+    ``since_frame`` is the time from the latest history frame to the step's
+    start, from the domain's own clock (``DomainClock.history_window_elapsed``).
+    The model time alone does not say it: hourly frames at a 54 s step fall at
+    3618 s, and a nest born at 660 s with hourly frames writes at 3600 s.
+    Without a clock (the direct step interface) a fixed step's frames are its
+    first steps at or after each interval.
+    """
+    if since_frame is not None:
+        before = since_frame
+    elif fixed_step:
+        def frame(count):
+            return float(np.ceil(count * interval_s / dt - 0.01)) * dt
+        count = np.floor(start_s / interval_s + 1.e-9)
+        if frame(count) > start_s + 0.01 * dt:
+            count -= 1
+        before = max(start_s - frame(count), 0.0)
+    else:
+        before = start_s % interval_s
+        if interval_s - before < 0.01 * dt:
+            return 1.0
+    if before < 0.01 * dt:
+        return 1.0
+    return dt / (before + dt)
+
+
 def update(state, cfg):
     """Native end-of-step reset, non-PSD windows, then scheme-specific PSD."""
     if not active(cfg):
@@ -138,6 +203,11 @@ def update(state, cfg):
     step = getattr(state, "_nwp_itimestep", None)
     if step is None:  # Direct step API without an enclosing DomainClock.
         step = int(np.floor((state.elapsed_seconds-epoch) / cfg.dt + .5)) + 1
+    # Strict mode keeps the native window arithmetic, W_MEAN's divisor included.
+    weight = 0. if native_window() else window_weight(
+        float(state.elapsed_seconds)-epoch, float(cfg.dt), float(cfg.output_interval_s),
+        since_frame=getattr(state, "_history_window", (None,))[0],
+        fixed_step=not cfg.use_adaptive_time_step)
     # refl is read at its lowest level only, so the 2D zero stands in for it.
     get_kernel("nwp_windows", "nwp_window_resident")(((n+127)//128,), (128,),
         (state.w, s("nwp_below_400hpa"), state.znw, rho if qg is None else qg,
@@ -146,7 +216,8 @@ def update(state, cfg):
          zero if refl is None else refl, *(s(name.lower()) for name in FIELDS[:9]),
          np.int32(cfg.nz), np.int32(cfg.ny), np.int32(cfg.nx), np.float32(cfg.dt),
          np.float32(state.elapsed_seconds/60), np.int32(minutes), np.int32(step),
-         np.int32(cfg.use_adaptive_time_step), np.int32(native_max_time_step(cfg))))
+         np.int32(cfg.use_adaptive_time_step), np.int32(native_max_time_step(cfg)),
+         np.float32(weight)))
     mp = cfg.mp_physics
     kw = {}
     if mp in (8, 28, 38):

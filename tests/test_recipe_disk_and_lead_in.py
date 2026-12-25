@@ -64,8 +64,9 @@ def test_the_ef4_layout_is_priced_at_the_whole_figure_it_wrote(tmp_path, monkeyp
     row = next(r for r in document["recipes"][0]["cards"] if r["card_gb"] == 12)
     assert "the download is extra" not in row["disk_basis"]
     assert row["download"]["source"] == "hrrr"
+    # That run fetched whole objects, before the archive subset was the default.
     fit = {"domains": [EF4_GRID], "physics": row["physics"]["profile"], "restart_interval_s": 3600.0,
-           "fetch": EF4_REQUEST, "chain": "prepared:hrrr"}
+           "fetch": dict(EF4_REQUEST, mode="full-file"), "chain": "prepared:hrrr"}
     projected = design.projection(fit, 15 * 3600.0, 3600.0, 3600.0)
     assert projected["download"]["bytes"] >= 0.95 * EF4_DOWNLOAD
     assert projected["total_bytes"] >= _ef4_floor(), projected["total_bytes"]

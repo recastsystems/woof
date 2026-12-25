@@ -522,6 +522,13 @@
       "source_axes": ["y", "x"], "target_axes": ["y", "x"],
       "location": "surface", "staggering": "none", "missing": {"kind": "reject"}
     },
+    "snow_depth": {
+      "optional": true,
+      "selectors": [{"format": "grib2", "discipline": 0, "category": 1, "parameter": 11, "level_type": 1}],
+      "units": {"source": "m", "target": "m"},
+      "source_axes": ["y", "x"], "target_axes": ["y", "x"],
+      "location": "surface", "staggering": "none", "missing": {"kind": "reject"}
+    },
     "snow_density": {
       "optional": true,
       "selectors": [{"format": "grib2", "discipline": 0, "category": 1, "parameter": 61, "level_type": 1}],
@@ -534,6 +541,26 @@
       "units": {
         "source": "1",
         "target": "1"
+      },
+      "source_axes": [
+        "y",
+        "x"
+      ],
+      "target_axes": [
+        "y",
+        "x"
+      ],
+      "location": "surface",
+      "staggering": "none",
+      "missing": {
+        "kind": "preserve_mask"
+      }
+    },
+    "sea_ice_thickness": {
+      "provider": "composition_bound",
+      "units": {
+        "source": "m",
+        "target": "m"
       },
       "source_axes": [
         "y",
@@ -674,7 +701,16 @@
       "missing": {
         "kind": "preserve_mask"
       }
-    }
+    },
+    "cloud_liquid_water_path": {"optional": true, "selectors": [{"format": "grib2", "discipline": 0, "category": 1, "parameter": 69, "level_type": 1, "pdt": 1}], "units": {"source": "kg m-2", "target": "kg m-2"}, "source_axes": ["y", "x"], "target_axes": ["y", "x"], "location": "surface", "staggering": "none", "missing": {"kind": "reject"}},
+    "cloud_ice_path": {"optional": true, "selectors": [{"format": "grib2", "discipline": 0, "category": 1, "parameter": 70, "level_type": 1, "pdt": 1}], "units": {"source": "kg m-2", "target": "kg m-2"}, "source_axes": ["y", "x"], "target_axes": ["y", "x"], "location": "surface", "staggering": "none", "missing": {"kind": "reject"}},
+    "rain_water_path": {"optional": true, "selectors": [{"format": "grib2", "discipline": 0, "category": 1, "parameter": 45, "level_type": 1, "pdt": 1}], "units": {"source": "kg m-2", "target": "kg m-2"}, "source_axes": ["y", "x"], "target_axes": ["y", "x"], "location": "surface", "staggering": "none", "missing": {"kind": "reject"}},
+    "total_water_path": {"optional": true, "selectors": [{"format": "grib2", "discipline": 0, "category": 1, "parameter": 51, "level_type": 1, "pdt": 1}], "units": {"source": "kg m-2", "target": "kg m-2"}, "source_axes": ["y", "x"], "target_axes": ["y", "x"], "location": "surface", "staggering": "none", "missing": {"kind": "reject"}},
+    "water_vapour_path": {"optional": true, "selectors": [{"format": "grib2", "discipline": 0, "category": 1, "parameter": 64, "level_type": 1, "pdt": 1}], "units": {"source": "kg m-2", "target": "kg m-2"}, "source_axes": ["y", "x"], "target_axes": ["y", "x"], "location": "surface", "staggering": "none", "missing": {"kind": "reject"}},
+    "total_cloud_cover": {"optional": true, "selectors": [{"format": "grib2", "discipline": 0, "category": 6, "parameter": 1, "level_type": 1, "pdt": 1}, {"format": "grib2", "discipline": 0, "category": 6, "parameter": 192, "level_type": 1, "pdt": 1, "center": 98, "subcenter": 0, "master_table_version": 32, "local_table_version": 1}, {"format": "grib2", "discipline": 0, "category": 6, "parameter": 192, "level_type": 1, "pdt": 1, "center": 98, "subcenter": 0, "master_table_version": 34, "local_table_version": 1}], "units": {"source": "1", "target": "1"}, "source_axes": ["y", "x"], "target_axes": ["y", "x"], "location": "surface", "staggering": "none", "missing": {"kind": "reject"}},
+    "low_cloud_cover": {"optional": true, "selectors": [{"format": "grib2", "discipline": 0, "category": 6, "parameter": 193, "level_type": 1, "pdt": 1, "center": 98, "subcenter": 0, "master_table_version": 32, "local_table_version": 1}, {"format": "grib2", "discipline": 0, "category": 6, "parameter": 193, "level_type": 1, "pdt": 1, "center": 98, "subcenter": 0, "master_table_version": 34, "local_table_version": 1}], "units": {"source": "1", "target": "1"}, "source_axes": ["y", "x"], "target_axes": ["y", "x"], "location": "surface", "staggering": "none", "missing": {"kind": "reject"}},
+    "medium_cloud_cover": {"optional": true, "selectors": [{"format": "grib2", "discipline": 0, "category": 6, "parameter": 194, "level_type": 1, "pdt": 1, "center": 98, "subcenter": 0, "master_table_version": 32, "local_table_version": 1}, {"format": "grib2", "discipline": 0, "category": 6, "parameter": 194, "level_type": 1, "pdt": 1, "center": 98, "subcenter": 0, "master_table_version": 34, "local_table_version": 1}], "units": {"source": "1", "target": "1"}, "source_axes": ["y", "x"], "target_axes": ["y", "x"], "location": "surface", "staggering": "none", "missing": {"kind": "reject"}},
+    "high_cloud_cover": {"optional": true, "selectors": [{"format": "grib2", "discipline": 0, "category": 6, "parameter": 195, "level_type": 1, "pdt": 1, "center": 98, "subcenter": 0, "master_table_version": 32, "local_table_version": 1}, {"format": "grib2", "discipline": 0, "category": 6, "parameter": 195, "level_type": 1, "pdt": 1, "center": 98, "subcenter": 0, "master_table_version": 34, "local_table_version": 1}], "units": {"source": "1", "target": "1"}, "source_axes": ["y", "x"], "target_axes": ["y", "x"], "location": "surface", "staggering": "none", "missing": {"kind": "reject"}}
   },
   "derivations": [
     {
@@ -1020,6 +1056,12 @@
         "second_level_type": 151,
         "second_level_value": 4
       }
-    }
+    },
+    {"record": {"discipline": 0, "category": 1, "parameter": 69, "level_type": 1, "second_level_type": 8, "pdt": 1}, "reads_as": {"discipline": 0, "category": 1, "parameter": 69}},
+    {"record": {"discipline": 0, "category": 1, "parameter": 70, "level_type": 1, "second_level_type": 8, "pdt": 1}, "reads_as": {"discipline": 0, "category": 1, "parameter": 70}},
+    {"record": {"discipline": 0, "category": 1, "parameter": 45, "level_type": 1, "second_level_type": 8, "pdt": 1}, "reads_as": {"discipline": 0, "category": 1, "parameter": 45}},
+    {"record": {"discipline": 0, "category": 1, "parameter": 51, "level_type": 1, "second_level_type": 8, "pdt": 1}, "reads_as": {"discipline": 0, "category": 1, "parameter": 51}},
+    {"record": {"discipline": 0, "category": 1, "parameter": 64, "level_type": 1, "second_level_type": 8, "pdt": 1}, "reads_as": {"discipline": 0, "category": 1, "parameter": 64}},
+    {"record": {"discipline": 0, "category": 6, "parameter": 192, "level_type": 1, "second_level_type": 8, "pdt": 1}, "reads_as": {"discipline": 0, "category": 6, "parameter": 1}}
   ]
 }

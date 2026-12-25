@@ -114,17 +114,19 @@ def test_the_schedule_defaults_are_mpas_a_registry_defaults():
 
 @pytest.mark.parametrize("nominal, dt", [
     (15_000.0, 90.0), (30_000.0, 180.0), (60_000.0, 360.0), (25_000.0, 150.0),
-    (3_000.0, 18.0), (937.5, 5.0), (120_000.0, 600.0),
+    (3_000.0, 18.0), (937.5, 5.625), (120_000.0, 720.0),
 ])
 def test_the_default_timestep_is_six_seconds_per_km(nominal, dt):
     chosen = mpas_defaults.default_dt_seconds(nominal)
     assert chosen["dt_seconds"] == dt
     assert chosen["source"] == "mesh"
-    assert 1800.0 % chosen["dt_seconds"] == 0.0
+    assert 3600.0 % chosen["dt_seconds"] == 0.0
 
 
-def test_the_default_timestep_divides_a_named_radiation_interval():
-    assert mpas_defaults.default_dt_seconds(15_000.0, radiation_seconds=600.0)["dt_seconds"] == 75.0
+def test_the_default_timestep_divides_a_named_radiation_interval_only_where_asked():
+    assert mpas_defaults.default_dt_seconds(15_000.0, radiation_seconds=600.0)["dt_seconds"] == 90.0
+    assert mpas_defaults.default_dt_seconds(
+        15_000.0, radiation_seconds=600.0, whole_radiation=True)["dt_seconds"] == 75.0
 
 
 def test_resolve_dt_spells_auto_row_and_seconds():

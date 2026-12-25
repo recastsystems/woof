@@ -53,13 +53,13 @@ def test_shadow_catches_changed_rain_and_signed_zero():
              tables={}, dt_microp=1, has_reqc=True, has_reqi=True, has_reqs=True)
 
     def baseline(fields, surface, tables, **kwargs):
-        assert kwargs["corrections"] == ("WB3",)
+        assert kwargs["corrections"] == ("WB3", "WB8")
         fields["qv"][0] = -0.
         surface["rainncv"][2] = 1.
 
     token = _shadow.set(b)
     try:
-        compare = shadow_driver(baseline, fields, p, "", ("WB1", "WB3"))
+        compare = shadow_driver(baseline, fields, p, "", ("WB1", "WB3", "WB8"))
         p["surface"]["cloudncv"].fill(2.)
         compare()
     finally:

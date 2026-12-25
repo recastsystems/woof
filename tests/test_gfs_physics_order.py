@@ -20,7 +20,9 @@ cp = pytest.importorskip("cupy")
 _BASE = dict(nx=6, ny=5, nz=30, dx=12000.0, dy=12000.0, ztop=18000.0, dt=120.0,
              run_seconds=0.0, moist=True, mp_physics=10, bldt=0.0, cu_physics=3,
              cu_gf_version="wrf_461", cudt_minutes=0.0, bl_pbl_physics=1,
-             sf_sfclay_physics=91, shcu_physics=4)
+             sf_sfclay_physics=91, shcu_physics=4,
+             # The rates a scheme hands back are read as they are: the default recounts its vapour over dry air.
+             cumulus_dry_mass_coupling=False)
 
 
 def _driver(cfg):

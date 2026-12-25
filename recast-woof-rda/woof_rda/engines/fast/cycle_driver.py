@@ -409,7 +409,7 @@ def query_gpu_free_vram_gib(gpu_ids: Sequence[int]) -> Dict[int, float]:
     try:
         out = subprocess.check_output(
             ["nvidia-smi", "-i", idx_arg, "--query-gpu=index,uuid,memory.free", "--format=csv,noheader,nounits"],
-            text=True, stderr=subprocess.STDOUT, timeout=10.0,
+            text=True, stderr=subprocess.STDOUT, timeout=120.0,
         )
     except Exception as exc:
         raise InsufficientVramError(f"GPU VRAM CHECK FAILED: unable to query nvidia-smi for GPUs {list(gpu_ids)} ({exc})") from exc
@@ -602,32 +602,63 @@ def no_station_notes(obs_counts: Dict[str, int], station_file: Optional[Path]) -
     if int(obs_counts.get("asos") or 0) > 0:
         return []
     why = "No station reports were available" if station_file is None else "None of the station reports could be used"
-    wind = int(obs_counts.get("radar_wind_profile_obs") or 0) > 0
-    return [f"{why}: the analysis used {'radar and radar wind profiles, and no surface stations' if wind else 'radar only'}."]
+    return [f"{why}: the analysis used radar only."]
 
 
-def count_radar_wind_profile_obs(vr_nc_path: Path) -> Tuple[int, int]:
-    """Count real radar radial-wind profile observations: unique (site, 500m-height-bin, 2min-slot) levels
-    and active radar sites directly from radar_vr.nc4 (never hardcoded site count)."""
+def radar_file_times(p: Path) -> np.ndarray:
+    """The times (epoch seconds) of the reports in a radar file; none in an empty one."""
+    try:
+        with _NC_LOCK, nc.Dataset(str(p), "r") as ds:
+            t = np.ma.filled(np.ma.asarray(ds.groups["MetaData"]["dateTime"][:], dtype=np.float64), np.nan)
+    except (OSError, RuntimeError, KeyError, IndexError) as exc:
+        raise RefusedInputError(f"UNREADABLE RADAR FILE: {p} ({type(exc).__name__}: {exc})") from exc
+    return t[np.isfinite(t)]
+
+
+def refuse_radar_of_another_day(p: Path, tb: dt.datetime, te: dt.datetime) -> None:
+    """A window's folder is named by hour and minute only, so last week's w15_1700_1715Z has the right name and none of today's
+    reports: the cycle ran on, used no radar and said nothing."""
+    t = radar_file_times(p)
+    if t.size and not np.any((t >= tb.timestamp() - 600.0) & (t <= te.timestamp() + 600.0)):
+        first, last = (dt.datetime.fromtimestamp(float(x), dt.timezone.utc) for x in (t.min(), t.max()))
+        raise RefusedInputError(
+            f"RADAR FILE OF ANOTHER TIME: {p} holds reports from {first:%Y-%m-%d %H:%MZ} to {last:%Y-%m-%d %H:%MZ}; "
+            f"this analysis reads {tb:%Y-%m-%d %H:%MZ} to {te:%Y-%m-%d %H:%MZ}. Build the radar files for this day."
+        )
+
+
+def require_boundary_files(lbc_dir: Path, start_dt: dt.datetime, end_dt: dt.datetime) -> None:
+    """The forecast reads the boundary file at or after its last minute. A folder that ends too early stopped the forecast only
+    after every search was done."""
+    times = []
+    for p in sorted(lbc_dir.glob("lbc.*.nc")):
+        try:
+            times.append(dt.datetime.strptime(p.name, "lbc.%Y-%m-%d_%H.%M.%S.nc").replace(tzinfo=dt.timezone.utc))
+        except ValueError:
+            continue
+    if not times:
+        return                                                             # other names: the forecast reads them its own way
+    every = min((b - a for a, b in zip(times, times[1:])), default=dt.timedelta(hours=1))
+    missing = start_dt.replace(minute=0, second=0, microsecond=0) if times[0] > start_dt else None
+    if missing is None and times[-1] < end_dt:
+        missing = times[-1] + every
+    if missing is not None:
+        raise MissingDataError(
+            f"MISSING BOUNDARY FILE for {missing:%Y-%m-%d %H:%MZ}: {lbc_dir} holds {times[0]:%Y-%m-%d %H:%MZ} to "
+            f"{times[-1]:%Y-%m-%d %H:%MZ}, and this forecast runs from {start_dt:%H:%MZ} to {end_dt:%Y-%m-%d %H:%MZ}"
+        )
+
+
+def count_radar_sites(vr_nc_path: Path) -> int:
+    """How many radars gave a wind report (never a number written into the code)."""
     if not vr_nc_path.is_file():
-        return 0, 0
+        return 0
     _FILE_TRACKER.record(vr_nc_path, "analysis")
     with _NC_LOCK, nc.Dataset(str(vr_nc_path), "r") as ds:
         md = ds.groups["MetaData"]
-        hgts = np.asarray(md["height"][:], dtype=np.float64)
-        t_ep = np.asarray(md["dateTime"][:], dtype=np.float64)
-        if "stationIdentification" in md.variables:
-            sids = np.asarray(md["stationIdentification"][:])
-            sid_list = [s.decode() if isinstance(s, (bytes, bytearray)) else str(s) for s in sids]
-        else:
-            sid_list = ["RADAR"] * len(hgts)
-    if len(hgts) == 0:
-        return 0, 0
-    z_bin = np.rint(hgts / 500.0).astype(np.int64)
-    t_bin = np.rint(t_ep / 120.0).astype(np.int64)
-    prof_keys = set(zip(sid_list, z_bin.tolist(), t_bin.tolist()))
-    active_sites = len(set(sid_list))
-    return len(prof_keys), active_sites
+        if "stationIdentification" not in md.variables:
+            return int(md["height"].size > 0)
+        return len({s.decode() if isinstance(s, (bytes, bytearray)) else str(s) for s in md["stationIdentification"][:]})
 
 
 class GpuVramMonitor:
@@ -655,7 +686,7 @@ class GpuVramMonitor:
             try:
                 out = subprocess.check_output(
                     ["nvidia-smi", "-i", idx_arg, "--query-gpu=index,uuid,memory.used", "--format=csv,noheader,nounits"],
-                    text=True, stderr=subprocess.DEVNULL, timeout=5.0,
+                    text=True, stderr=subprocess.DEVNULL, timeout=30.0,
                 )
                 for gi, mb in smi_values_by_card(out.strip(), by_smi):
                     if gi in self.peak_mib and mb > self.peak_mib[gi]:
@@ -850,7 +881,7 @@ def extract_c2_frame(hist_nc: Path, diag_nc: Optional[Path], grid_idx: np.ndarra
         if "q2" in dh.variables and "surface_pressure" in dh.variables:
             q2 = np.maximum(1e-6, np.asarray(dh["q2"][0], dtype=np.float64)[grid_idx])
             ps = np.asarray(dh["surface_pressure"][0], dtype=np.float64)[grid_idx]
-            ev = (q2 * ps) / (0.622 + 0.378 * q2)
+            ev = (q2 * ps) / (0.622 + q2)          # q2 is kg vapour per kg dry air
             ln_e = np.log(np.maximum(1.0, ev) / 611.2)
             out["td2m"] = ((243.5 * ln_e) / (17.67 - ln_e)).reshape(shape_2d).astype(np.float32)
         else:
@@ -1022,6 +1053,42 @@ def temperature_scale_of_the_cycle(
     return f"2m_temperature={lo}:{hi}:1"
 
 
+def convert_window(wesn: Tuple[float, float, float, float]) -> str:
+    """The converter's window, ``region:LAT,LON,WIDTH_KM,HEIGHT_KM``, that covers the whole map of a latitude and longitude box.
+
+    THE BREAKAGE THIS PREVENTS (13 July 2026, Florida and Georgia): the window was the box measured through its middle. On
+    the map the box is wider at the edge nearer the equator and its parallels are bowed, so a white margin of 3 % stood
+    on each side and storms ended at it in a straight line."""
+    west, east, south, north = wesn
+    lat, lon = 0.5 * (south + north), 0.5 * (west + east)
+    widest = 0.0 if south < 0.0 < north else min(abs(south), abs(north))
+    half = math.radians(0.5 * (east - west))
+    bow = 6371.0 * 0.5 * half * half * abs(math.sin(math.radians(lat)) * math.cos(math.radians(lat)))
+    width = max(400.0, (east - west) * 111.32 * math.cos(math.radians(widest)) * 1.05)
+    height = max(400.0, ((north - south) * 111.32 + 2.0 * bow) * 1.05)
+    return f"region:{lat:.4f},{lon:.4f},{width:.1f},{height:.1f}"
+
+
+def forecast_area_argument(mesh_grid_nc: Path, work: Path) -> List[str]:
+    """``--overlays FILE`` for the renderer: the edge of the cells a region's maps draw, the ground past it grey, as on the
+    maps of ``woof hex``. Nothing on a globe.
+
+    THE BREAKAGE THIS PREVENTS (13 July 2026, 3 km, Florida and Georgia): the map window is a box, the region a circle whose
+    outer seven rows are not drawn, and the corners of the box were white like dry ground.
+
+    The words "outside the line: no forecast" are left out: with them the temperature map's line is too long, and the renderer
+    moves its valid time, in whole hours, to a row the minutes are not stamped on (_stamp_lead_minutes_header)."""
+    from woof.hex import forecast_area
+
+    with _NC_LOCK:
+        area = forecast_area.overlay(mesh_grid_nc)
+    if area is None:
+        return []
+    path = Path(work) / "forecast-area.json"
+    path.write_text(json.dumps({"areas": [{k: v for k, v in area.items() if k != "note"}]}) + "\n", encoding="utf-8")
+    return ["--overlays", str(path)]
+
+
 def render_site_products_parallel(
     fc_dir: Path,
     mesh_grid_nc: Path,
@@ -1042,11 +1109,7 @@ def render_site_products_parallel(
     rw_batch = str(resolve_bridge("rw_wrfbatch"))
 
     w_s, e_s, s_s, n_s = [float(x) for x in bounds_wesn.split(",")]
-    c_lat_w = 0.5 * (s_s + n_s)
-    c_lon_w = 0.5 * (w_s + e_s)
-    width_km = max(400.0, (e_s - w_s) * 111.32 * math.cos(math.radians(c_lat_w)))
-    height_km = max(400.0, (n_s - s_s) * 111.32)
-    mpas_window = f"region:{c_lat_w:.4f},{c_lon_w:.4f},{width_km:.1f},{height_km:.1f}"
+    mpas_window = convert_window((w_s, e_s, s_s, n_s))
     t0_mpas = t0_dt.strftime("%Y-%m-%d_%H:%M:%S")
     t0_hdr = t0_dt.strftime("%Y-%m-%d %H:%MZ")
     pub_root = cycle_dir / "public" / out_subdir
@@ -1061,6 +1124,7 @@ def render_site_products_parallel(
         scale = temperature_scale_of_the_cycle((fc_dir, *also_drawn), mesh_grid_nc, (w_s, e_s, s_s, n_s), t0_dt, site_leads)
         if scale:
             env["RUSTWX_SCALES"] = scale
+    area_argument = forecast_area_argument(Path(mesh_grid_nc), tmp_root)
 
     def render_one_lead(lead: int) -> Tuple[int, List[Dict[str, Any]], Optional[str]]:
         vt = t0_dt + dt.timedelta(minutes=lead)
@@ -1102,6 +1166,7 @@ def render_site_products_parallel(
             "--footer-title", footer_title,
             "--footer-valid", valid_hdr,
             "--radar-colors", "standard",
+            *area_argument,
             str(wrf_p),
         ], capture_output=True, text=True, env=env)
         if r2.returncode != 0:
@@ -1267,7 +1332,6 @@ def write_status_files(
         "assimilated_observations": [
             {"key": "radar_reflectivity", "label": "Radar reflectivity", "count": int(obs_counts.get("radar_z", 0))},
             {"key": "radar_radial_velocity", "label": "Radar radial velocity", "count": int(obs_counts.get("radar_vr", 0))},
-            {"key": "radar_wind_profiles", "label": "Radar wind profile observations", "count": int(obs_counts.get("radar_wind_profile_obs", 0))},
             {"key": "surface_stations", "label": "Surface weather stations", "count": int(obs_counts.get("asos", 0))},
         ],
         "unavailable_observations": [
@@ -1324,7 +1388,7 @@ def prune_old_warm_states(out_dir: Path, keep_n: int) -> List[str]:
         if ws_p.is_file():
             try:
                 ws = json.loads(ws_p.read_text(encoding="utf-8"))
-                for k in ("anchor_init_nc", "restart_checkpoint_pkl", "ctrl_restart_checkpoint_pkl", "analysis_t0_nc"):
+                for k in ("anchor_init_nc", "control_init_nc", "restart_checkpoint_pkl", "ctrl_restart_checkpoint_pkl", "analysis_t0_nc"):
                     v = ws.get(k)
                     if v:
                         protected.add(Path(v).resolve())
@@ -1415,6 +1479,30 @@ def run_control_continuing_gpu(
     return round(time.time() - t0, 2)
 
 
+def slots_read_elsewhere(n_slots: int, read_before: bool, last: bool) -> set:
+    """The window's slots whose sweeps another analysis reads: the first when an analysis stands at the window's start, the last
+    when the T0 analysis follows. Sweeps read three times pull three times as hard as their error allows."""
+    return ({0} if read_before else set()) | ({n_slots - 1} if last else set())
+
+
+def grid_if_weighed(grid: Any, w_z: float, w_comp: float) -> Any:
+    """The grid at the window's end for the window's water analysis, if the recipe gives it weight. With weight 0 it must not be
+    handed on: as a map of deep storms alone it doubles the spread of snow and holds graupel back everywhere else, and the start
+    of 20 Aug 2026 got 18.5 Mt of snow from it (5.0 Mt before, 5.3 without the grid)."""
+    return grid if w_z > 0.0 or w_comp > 0.0 else None
+
+
+def control_start(warm_state: Optional[Dict[str, Any]], init_nc: Path) -> Tuple[Optional[Path], str]:
+    """The start file of the forecast without reports: the first cycle's own, carried from cycle to cycle. ``anchor_init_nc`` of a
+    warm state is the first analysis, so a control begun from it holds the reports it is meant to leave out."""
+    if warm_state is None:
+        return init_nc, ""
+    kept = warm_state.get("control_init_nc")
+    if kept and Path(kept).is_file():
+        return Path(kept), ""
+    return None, "No comparison forecast without the reports was made: the file the first cycle started from is gone."
+
+
 def load_warm_start_state(warm_start_arg: Path) -> Dict[str, Any]:
     """Load warm_state.json from either a cycle directory or a parent out_dir containing checkpoint.json."""
     if not warm_start_arg.exists():
@@ -1488,6 +1576,7 @@ def run_cycle(args: argparse.Namespace) -> int:
     p2a_cfg = slv["polish_2a"]
     p2c_cfg = slv["polish_2c_asos"]
     p2b_cfg = slv["polish_2b"]
+    write_limits = slv.get("write_limits")
 
     public_label = args.public_label or str(cfg.get("public_product_label", DEFAULT_PUBLIC_BRAND))
     check_site_word_guard(public_label, "--public-label")
@@ -1583,6 +1672,8 @@ def run_cycle(args: argparse.Namespace) -> int:
         prefix = "Latest national hourly analysis" if is_now else "National hourly analysis"
         start_source_desc = f"{prefix} ({t_start_window:%Y-%m-%d %H:%MZ})"
     check_site_word_guard(start_source_desc, "start_analysis_source")
+    fc_hours = float(cfg["cycling"]["forecast_hours"])
+    require_boundary_files(Path(mesh_info["lbc_dir"]), t_start_window, t0_dt + dt.timedelta(hours=fc_hours))
 
     # 3e. Validate offline obs upfront (if --obs-dir provided)
     obs_dir = args.obs_dir
@@ -1594,6 +1685,8 @@ def run_cycle(args: argparse.Namespace) -> int:
             wdir = obs_dir / wname
             assert_file_exists(wdir / "radar_z.nc4", f"obs.{wname}.radar_z")
             assert_file_exists(wdir / "radar_vr.nc4", f"obs.{wname}.radar_vr")
+            for name in ("radar_z.nc4", "radar_vr.nc4"):
+                refuse_radar_of_another_day(wdir / name, tb, te)
         stations_or_none(obs_dir, t0_dt, t_start_window)
 
     # 3f. Parse GPUs & enforce upfront VRAM gate (exit code 5 on failure)
@@ -1624,7 +1717,7 @@ def run_cycle(args: argparse.Namespace) -> int:
     ctrl_exec: Optional[cf.ThreadPoolExecutor] = None
     stage_timings: Dict[str, Any] = {}
     obs_counts: Dict[str, int] = {
-        "radar_z": 0, "radar_vr": 0, "radar_wind_profile_obs": 0, "radar_sites_active": 0, "asos": 0,
+        "radar_z": 0, "radar_vr": 0, "radar_sites_active": 0, "asos": 0,
     }
 
     try:
@@ -1647,6 +1740,7 @@ def run_cycle(args: argparse.Namespace) -> int:
             build_mpas_kdtree,
             load_nexrad_3d_as_mrms_grid,
             load_nexrad_window_slots,
+            reports_used,
         )
         from woof_rda.engines.fast.nl4dvar_solver_gpu import (
             NL4DVarConfig,
@@ -1732,7 +1826,6 @@ def run_cycle(args: argparse.Namespace) -> int:
         tree = build_mpas_kdtree(geom)
         prep_s = record_stage("prep", t_prep, {"nCells": geom.nCells, "nVert": geom.nVert, "profile": args.profile, "warm_start": is_warm})
 
-        fc_hours = float(cfg["cycling"]["forecast_hours"])
         common_hist_min = int(cfg["cycling"]["history_every_minutes"])
         dt_4d = float(prof["dt_s"])
         lookback_s = float(cfg["observations"]["radar_lookback_sec"])
@@ -1748,11 +1841,15 @@ def run_cycle(args: argparse.Namespace) -> int:
                 prev_ctrl_ckpt = _pcc
         ctrl_ckpt_save = (cycle_dir / "ctrl_restart_checkpoint.pkl") if (args.checkpoint_mode == "warm") else None
         t0_hours_from_anchor = (t0_dt - anchor_start_dt).total_seconds() / 3600.0
-        if ctrl_gpu is not None and not args.skip_ctrl:
+        control_init_nc, control_note = control_start(warm_state, Path(mesh_info["init_nc"]))
+        want_ctrl = ctrl_gpu is not None and not args.skip_ctrl
+        if want_ctrl and control_init_nc is None:
+            print(f"[fast] note: {control_note}", flush=True)
+        if want_ctrl and control_init_nc is not None:
             ctrl_exec = cf.ThreadPoolExecutor(max_workers=1)
             ctrl_fut = ctrl_exec.submit(
                 run_control_continuing_gpu,
-                ctrl_gpu, mesh_info, cfg, anchor_init_nc, orig_start_mpas,
+                ctrl_gpu, mesh_info, cfg, control_init_nc, orig_start_mpas,
                 t0_hours_from_anchor, total_hours_from_anchor, common_hist_min, ctrl_fc_dir,
                 dt_4d, args.profile, prev_ctrl_ckpt, ctrl_ckpt_save,
             )
@@ -1795,10 +1892,9 @@ def run_cycle(args: argparse.Namespace) -> int:
 
             _FILE_TRACKER.record(wdir / "radar_z.nc4", "analysis")
             _FILE_TRACKER.record(wdir / "radar_vr.nc4", "analysis")
-            prof_obs_n, n_sites_w = count_radar_wind_profile_obs(wdir / "radar_vr.nc4")
-            obs_counts["radar_wind_profile_obs"] += prof_obs_n
-            active_sites_max = max(active_sites_max, n_sites_w)
+            active_sites_max = max(active_sites_max, count_radar_sites(wdir / "radar_vr.nc4"))
 
+            last = c_idx == n_cycles - 1                                   # the T0 analysis follows and reads the last sweeps itself
             z_slots, vr_slots = load_nexrad_window_slots(
                 wdir, geom, tree, slot_epochs, half_slot_sec=half_slot,
                 sigma_z_echo=float(sa_cfg["sigma_z_echo"]),
@@ -1808,9 +1904,17 @@ def run_cycle(args: argparse.Namespace) -> int:
                 w_vr=float(sa_cfg["w_nexrad_vr"]),
                 start_nc=cur_init,
             )
+            read_before = c_idx > 0 or (warm_state is not None and bool(warm_state.get("radar_used_at_t0", True)))
+            off = slots_read_elsewhere(n_slots, read_before, last)
+            for s in off:
+                z_slots[s] = vr_slots[s] = None
+            # The wind part takes from the end grid where the upward flow may move; its other terms are the T0 analysis's own
+            # when that follows. The water part does not get it (grid_if_weighed).
             nexrad_grid_end = load_nexrad_3d_as_mrms_grid(wdir, geom, tree, te.timestamp(), lookback_sec=lookback_s)
-            obs_counts["radar_z"] += sum((s.interp.nObs if s else 0) for s in z_slots)
-            obs_counts["radar_vr"] += sum((s.interp.nObs if s else 0) for s in vr_slots)
+            spans = [(slot_epochs[s] - half_slot, slot_epochs[s] + half_slot) for s in range(n_slots) if s not in off]
+            at_t0 = lambda back, after: [(te.timestamp() - back, te.timestamp() + after)] if last else []
+            obs_counts["radar_z"] += reports_used(wdir, geom, tree, "radar_z", spans + at_t0(lookback_s, 60.0))
+            obs_counts["radar_vr"] += reports_used(wdir, geom, tree, "radar_vr", spans + at_t0(*[float(p2a_cfg["half_slot_sec"])] * 2))
             obs_counts["radar_sites_active"] = active_sites_max
 
             bg_gpu = load_bg_state_gpu(cur_init, geom)
@@ -1826,7 +1930,7 @@ def run_cycle(args: argparse.Namespace) -> int:
                 scales_dyn=sa_scales_dyn, scales_hyd=sa_scales_hyd,
                 w_nexrad_z=float(sa_cfg["w_nexrad_z"]), w_nexrad_vr=float(sa_cfg["w_nexrad_vr"]),
                 w_mrms_z=float(sa_cfg["w_mrms_z"]), w_mrms_comp=float(sa_cfg["w_mrms_comp"]),
-                w_cloud_rh=float(sa_cfg["w_cloud_rh"]), w_core_dyn=float(sa_cfg["w_core_dyn"]),
+                w_cloud_rh=0.0 if last else float(sa_cfg["w_cloud_rh"]), w_core_dyn=0.0 if last else float(sa_cfg["w_core_dyn"]),
                 w_up_scale=float(sa_cfg["w_up_scale"]), th_buoy_scale=float(sa_cfg["th_buoy_scale"]),
                 w_asos=float(sa_cfg["w_asos"]),
                 huber_vr=float(sa_cfg["huber_vr"]),
@@ -1835,7 +1939,7 @@ def run_cycle(args: argparse.Namespace) -> int:
             )
             an_a, diag_a = solve_nl4dvar_window(geom, bg_gpu, [None] * n_slots, vr_slots, slot_step_idx, nexrad_grid_end, None, cfg_a, verify_grad=False)
             an_mid = cdir / f"an_{tb:%H%M}_stageA.nc"
-            write_nl4dvar_analysis_to_init(cur_init, an_mid, an_a, bg_gpu, geom, stamp_mpas=tb.strftime("%Y-%m-%d_%H:%M:%S"))
+            write_nl4dvar_analysis_to_init(cur_init, an_mid, an_a, bg_gpu, geom, stamp_mpas=tb.strftime("%Y-%m-%d_%H:%M:%S"), limits=write_limits)
 
             bg_b = load_bg_state_gpu(an_mid, geom)
             cfg_b = NL4DVarConfig(
@@ -1855,9 +1959,10 @@ def run_cycle(args: argparse.Namespace) -> int:
                 jb_weight=float(sb_cfg["jb_weight"]),
                 freeze_dyn=True, freeze_hyd=False, nexrad_only_grid=True,
             )
-            an_b, diag_b = solve_nl4dvar_window(geom, bg_b, z_slots, [None] * n_slots, slot_step_idx, nexrad_grid_end, None, cfg_b, verify_grad=False)
+            grid_b = grid_if_weighed(nexrad_grid_end, cfg_b.w_mrms_z, cfg_b.w_mrms_comp)
+            an_b, diag_b = solve_nl4dvar_window(geom, bg_b, z_slots, [None] * n_slots, slot_step_idx, grid_b, None, cfg_b, verify_grad=False)
             an_beg = cdir / f"an_{tb:%H%M}_full.nc"
-            write_nl4dvar_analysis_to_init(an_mid, an_beg, an_b, bg_b, geom, stamp_mpas=tb.strftime("%Y-%m-%d_%H:%M:%S"))
+            write_nl4dvar_analysis_to_init(an_mid, an_beg, an_b, bg_b, geom, stamp_mpas=tb.strftime("%Y-%m-%d_%H:%M:%S"), limits=write_limits)
             da_wall = record_stage(f"{cname}_da", t_da)
 
             del bg_gpu, an_a, bg_b, an_b, z_slots, vr_slots, nexrad_grid_end
@@ -1930,6 +2035,7 @@ def run_cycle(args: argparse.Namespace) -> int:
             w_vr=float(p2a_cfg["w_nexrad_vr"]),
             start_nc=cur_init,
         )
+        radar_at_t0 = nexrad_grid_t0 is not None or vr_t0[0] is not None
         p2a_scales_dyn = tuple(tuple(x) for x in p2a_cfg["scales_dyn"])
         p2a_scales_hyd = tuple(tuple(x) for x in p2a_cfg["scales_hyd"])
         bg_2a = load_bg_state_gpu(cur_init, geom)
@@ -1954,7 +2060,7 @@ def run_cycle(args: argparse.Namespace) -> int:
         )
         an_2a, diag_2a = solve_nl4dvar_window(geom, bg_2a, [None], vr_t0, [0], nexrad_grid_t0, None, cfg_2a, verify_grad=False)
         an_2a_nc = pdir / "an_t0_2a.nc"
-        write_nl4dvar_analysis_to_init(cur_init, an_2a_nc, an_2a, bg_2a, geom, stamp_mpas=t0_dt.strftime("%Y-%m-%d_%H:%M:%S"))
+        write_nl4dvar_analysis_to_init(cur_init, an_2a_nc, an_2a, bg_2a, geom, stamp_mpas=t0_dt.strftime("%Y-%m-%d_%H:%M:%S"), limits=write_limits)
 
         an_2c_nc = pdir / "an_t0_2c.nc"
         diag_2c = apply_meso_asos_dual_3dvar(
@@ -1967,6 +2073,8 @@ def run_cycle(args: argparse.Namespace) -> int:
         )
         obs_counts["asos"] = int(diag_2c.get("n_train_T", 0) + diag_2c.get("n_train_W", 0))
         notes = no_station_notes(obs_counts, asos_train_p)
+        if want_ctrl and control_init_nc is None:
+            notes.append(control_note)
         for line in notes:
             print(f"[fast] note: {line}", flush=True)
 
@@ -1992,7 +2100,7 @@ def run_cycle(args: argparse.Namespace) -> int:
         an_2b, diag_2b = solve_nl4dvar_window(geom, bg_2b, [None], [None], [0], nexrad_grid_t0, None, cfg_2b, verify_grad=False)
         save_ckpt = (args.checkpoint_mode == "warm")
         final_an_nc = (cycle_dir / "analysis_t0.nc") if save_ckpt else (shm_run / "analysis_t0.nc")
-        ins_2b = write_nl4dvar_analysis_to_init(an_2c_nc, final_an_nc, an_2b, bg_2b, geom, stamp_mpas=t0_dt.strftime("%Y-%m-%d_%H:%M:%S"))
+        ins_2b = write_nl4dvar_analysis_to_init(an_2c_nc, final_an_nc, an_2b, bg_2b, geom, stamp_mpas=t0_dt.strftime("%Y-%m-%d_%H:%M:%S"), limits=write_limits)
         polish_s = record_stage("polish", t_pol)
         del bg_2a, an_2a, bg_2b, an_2b, nexrad_grid_t0, vr_t0
         cp.get_default_memory_pool().free_all_blocks()
@@ -2130,8 +2238,10 @@ def run_cycle(args: argparse.Namespace) -> int:
                 "valid_time_utc": t0_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "anchor_start_utc": anchor_start_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "anchor_init_nc": str(anchor_persist),
+                "control_init_nc": str(control_init_nc.resolve()) if control_init_nc is not None else None,
                 "analysis_t0_nc": str(final_an_nc),
                 "restart_checkpoint_pkl": str(ckpt_persist),
+                "radar_used_at_t0": bool(radar_at_t0),
                 "ctrl_restart_checkpoint_pkl": str(ctrl_ckpt_save) if (ctrl_ckpt_save and ctrl_ckpt_save.is_file()) else None,
                 "profile": args.profile,
                 "dt_s": dt_4d,

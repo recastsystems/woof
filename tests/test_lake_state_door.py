@@ -445,6 +445,8 @@ def test_the_wrfinput_door_prints_a_lake_plan_line_and_its_dry_run_carries_it(tm
     assert ('woof run --wrfinput: lake state: a resume takes its lakes from the WRF restart files (wrfrst); '
             'no lake analysis is fetched') in capsys.readouterr().out
     # `woof go --wrfinput DIR --dry-run`: the same lines, one per domain.
+    # These files hold lakes only; that a dry run refuses a file without its moisture has its own test.
+    monkeypatch.setattr('woof.wrfinput_forecast.refuse_incomplete_wrfinput', lambda run: None)
     assert wrfinput_go._dry_run(resolved({1: south, 2: across}), tmp_path, tmp_path / 'out3') == 0
     plan = json.loads(capsys.readouterr().out)['lake_state_plan']
     assert plan[0] == OUTSIDE.replace('lake state: ', 'lake state: d01: ')

@@ -799,6 +799,56 @@ class PaceEstimate:
         }
 
 
+def largest_whole_grid(nx: int, ny: int, columns: int) -> tuple[int, int]:
+    """The largest grid of ``nx`` by ``ny``'s shape within ``columns``."""
+    nx, ny, columns = int(nx), int(ny), int(columns)
+    if nx * ny <= columns:
+        return nx, ny
+    scale = math.sqrt(columns / (nx * ny))
+    return max(1, int(nx * scale)), max(1, int(ny * scale))
+
+
+def spill_note(exp, *, streamed, machine=None) -> str | None:
+    """What spilling this forecast to host memory costs, before it starts.
+
+    One clause for the launch line: the expected hours, the hours the same
+    grid would take whole on a card that holds it, and the largest grid of
+    this shape that stays on this card.  ``None`` on the resident road, or
+    where no rate names the physics.  The step of a spilled run is the one
+    figure a reader cannot guess: a run that answers in twenty minutes on
+    the card took eight times as long through host memory, and the first
+    sign of it was the wait.
+    """
+    if streamed is None:
+        return None
+    estimate = estimate_pace(exp, streamed=streamed, machine=machine)
+    if estimate is None or estimate.road != "streamed":
+        return None
+    root = exp.domains[0].run
+    note = (f"this domain spills to host memory: expect "
+            f"{_span(estimate.wall_seconds_low, estimate.wall_seconds_high)} "
+            f"for this {_duration(estimate.run_seconds)} forecast")
+    whole = resident_step_seconds(root)
+    if whole is not None:
+        # The nests are inside both figures; only the root's road differs.
+        nests_low = (estimate.wall_seconds_low
+                     - estimate.seconds_per_step_low * estimate.steps)
+        nests_high = (estimate.wall_seconds_high
+                      - estimate.seconds_per_step_high * estimate.steps)
+        note += (" against "
+                 + _span(whole[0] * estimate.steps + nests_low,
+                         whole[1] * estimate.steps + nests_high)
+                 + " on a card that holds it whole")
+    if estimate.resident_column_limit:
+        nx, ny = largest_whole_grid(root.nx, root.ny,
+                                    estimate.resident_column_limit)
+        note += (f"; the largest grid of this shape that stays on this card "
+                 f"is {nx} x {ny}, against {int(root.nx)} x {int(root.ny)}")
+        if len(exp.domains) > 1:
+            note += " before its nests"
+    return note
+
+
 def estimate_pace(exp, *, streamed=UNPRICED, machine=None,
                   pinned_bytes_per_second: int | None = None,
                   conservative: bool = False

@@ -15,7 +15,9 @@ exporting does not download or run model checkpoints.
 The fixed grids below come from the packaged
 [`profiles.json`](../../woof/data/ml_export/profiles.json).
 HEALPix uses DLESyM's `HEALPIX_PAD_XY` ordering; the HRRR profile uses
-Lambert geometry with metre-valued `dx` and `dy`.
+Lambert geometry with metre-valued `dx` and `dy`. Its cells are where HRRR computes
+them, on the 6,370 km sphere; the `hrrr_x` and `hrrr_y` labels are Earth2Studio's
+own and name the same cells.
 
 <!-- BEGIN GENERATED earth2-profiles -->
 
@@ -24,7 +26,7 @@ Lambert geometry with metre-valued `dx` and `dy`.
 | `e2s-latlon-0.25` | `latlon` | `lat`, `lon` | 721 x 1440 | `lat0`=`90.0`; `lon0`=`0.0`; `dlat`=`-0.25`; `dlon`=`0.25` |
 | `e2s-healpix` | `healpix` | `face`, `height`, `width` | 12 x 64 x 64 | `nside`=`64`; `ordering`=`HEALPIX_PAD_XY` |
 | `e2s-native` | `native` | `y`, `x` |  |  |
-| `e2s-hrrr-3km` | `lambert` | `hrrr_y`, `hrrr_x` | 1059 x 1799 | `lat0`=`21.138123`; `lon0`=`237.280472`; `truelat1`=`38.5`; `truelat2`=`38.5`; `stand_lon`=`262.5`; `dx`=`3000.0`; `dy`=`3000.0`; `radius`=`6371229.0` |
+| `e2s-hrrr-3km` | `lambert` | `hrrr_y`, `hrrr_x` | 1059 x 1799 | `lat0`=`21.138123`; `lon0`=`237.280472`; `truelat1`=`38.5`; `truelat2`=`38.5`; `stand_lon`=`262.5`; `dx`=`3000.0`; `dy`=`3000.0`; `radius`=`6370000.0` |
 
 <!-- END GENERATED earth2-profiles -->
 

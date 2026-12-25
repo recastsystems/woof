@@ -154,9 +154,11 @@ IMPLEMENTED: dict[str, dict] = {
         "consuming_read": "woof/wind_table.py",
         "description": "WRF turbine coordinates: Fitch 0 geographic / 1 domain indices; MAV 1 xy / 2 geographic."},
     "solar_generation": {
-        "type": "string", "enum": ["wrf_480", "wrf_461"], "default": "wrf_480",
+        "type": "string", "enum": ["almanac", "wrf_480", "wrf_461"], "default": "almanac",
         "component_id": "radiation",
-        "warnings": ["wrf_480 uses WRF 4.8 calc_coszen: julian minus 0.5, coefficient 0.040849. wrf_461 retains julian minus 1 and coefficient 0.04089 for reproduction. A change refuses an incompatible restart."]},
+        # 3.0.20 moved the default to the almanac sun; until then it was this.
+        "compatible_previous_defaults": [{"enum": ["wrf_480", "wrf_461"], "default": "wrf_480"}],
+        "warnings": ["almanac places the sun by the Astronomical Almanac (0.01 degree) and gives it 1361 W m-2. wrf_480 uses WRF 4.8 calc_coszen: julian minus 0.5, coefficient 0.040849. wrf_461 retains julian minus 1 and coefficient 0.04089 for reproduction. A change refuses an incompatible restart."]},
     "ysu_version": {
         "type": "string", "enum": ["wrf_480", "wrf_461"], "default": "wrf_480",
         "component_id": "pbl", "read_when": {"bl_pbl_physics": 1},
@@ -197,7 +199,9 @@ IMPLEMENTED: dict[str, dict] = {
                      "model. A flip is refused on restart because TAUSS and "
                      "the following dawn's BATS albedo would change."]},
     "scalar_adv_opt": {
-        "type": "integer", "enum": [1], "default": 1,
+        "type": "integer", "enum": [0, 1, 2, 3, 4], "default": 1,
+        "compatible_previous_enums": [[1], [0, 1, 2]],
+        "note": "Transport of the scalar array (number concentrations, hail and graupel volume, aerosol): 0 ordinary, 1 positive definite, 2 monotonic, 3 WENO fifth order, 4 WENO fifth order with the positive-definite limiter.",
         "consuming_read": "woof/core/moist.py"},
     "traj_opt": {
         "type":"integer", "enum":[0,1], "default":0,
@@ -215,7 +219,9 @@ IMPLEMENTED: dict[str, dict] = {
         "type": "integer", "enum": [0, 2], "default": 0,
         "per_domain": True, "consuming_read": "woof/core/moist.py"},
     "tracer_adv_opt": {
-        "type": "integer", "enum": [0, 1], "default": 1,
+        "type": "integer", "enum": [0, 1, 3, 4], "default": 1,
+        "compatible_previous_enums": [[0, 1]],
+        "note": "Transport of the passive tracers: 0 ordinary, 1 positive definite, 3 WENO fifth order, 4 WENO fifth order with the positive-definite limiter.",
         "per_domain": True, "consuming_read": "woof/core/moist.py"},
     "tracer_mix2_off": {
         "type": "boolean", "default": False, "per_domain": True,
@@ -381,7 +387,9 @@ IMPLEMENTED: dict[str, dict] = {
                         "description": "WRF logical retained under coordinate diffusion; that operator always mixes theta relative to its initial field."},
     "diff_6th_thresh": {"type": "number", "minimum": 0.0, "default": 0.10},
     # upper-level damping
-    "damp_opt": {"type": "integer", "enum": [0, 3], "default": 0},
+    "damp_opt": {"type": "integer", "enum": [0, 1, 3], "default": 0,
+        "compatible_previous_enums": [[0, 3]],
+        "note": "0: none; 1: WRF's diffusive upper layer (cal_dampkm), with diff_opt 1 and km_opt 2 or 4, or diff_opt 2 and km_opt 1 to 5; 3: the implicit w damper. WRF's 2 needs an idealised base state real.exe does not write."},
     "zdamp": {"type": "number", "minimum": 0.0, "default": 5000.0},
     "dampcoef": {"type": "number", "minimum": 0.0, "default": 0.2},
     "w_damping": {"type": "integer", "enum": [0, 1], "default": 0},
@@ -405,8 +413,12 @@ IMPLEMENTED: dict[str, dict] = {
         "description": "WRF Runge-Kutta stage schedule; RK2 has a retained native real-input stage and scalar-update replay plus a two-hour forecast. See docs/dynamics-options.md."},
     "momentum_adv_opt": {"type": "integer", "enum": [1, 3], "default": 1,
         "description": "1: ordinary momentum transport; 3: WRF WENO momentum transport on the final RK stage. Retained strict replay and measured forecast cost: docs/dynamics-options.md."},
-    "moist_adv_opt": {"type": "integer", "enum": [0, 1], "default": 1},
-    "tke_adv_opt": {"type": "integer", "enum": [1], "default": 1},
+    "moist_adv_opt": {"type": "integer", "enum": [0, 1, 2, 3, 4], "default": 1,
+        "note": "Transport of water vapour and condensate: 0 ordinary, 1 positive definite, 2 monotonic, 3 WENO fifth order, 4 WENO fifth order with the positive-definite limiter.",
+        "compatible_previous_enums": [[0, 1], [0, 1, 2]]},
+    "tke_adv_opt": {"type": "integer", "enum": [1, 3, 4], "default": 1,
+        "note": "Transport of prognostic subgrid TKE (km_opt 2 and 5): 1 positive definite, 3 WENO fifth order, 4 WENO fifth order with the positive-definite limiter.",
+        "compatible_previous_enums": [[1]]},
     "sfs_opt": {"type": "integer", "enum": [0], "default": 0},
     "m_opt": {"type": "integer", "enum": [0, 1], "default": 0,
         "description": "WRF subfilter stress history output. Retained strict raw and production geometry replay; measured 1.119862x default mixing stage; see docs/dynamics-options.md."},
@@ -521,7 +533,8 @@ IMPLEMENTED: dict[str, dict] = {
     "aer_opt": {"type": "integer", "enum": [0, 1, 2, 3], "default": 0,
                 "implementation_rows": {"aeropt1": {
                     "value": 1, "state": ["aerodm"], "outputs": ["AODTOT"],
-                    "doors": {"ra_sw_physics": 4, "ra_rrtmg_variant": "rrtmg_legacy", "nested": False},
+                    "doors": {"ra_sw_physics": 4, "ra_rrtmg_variant": "rrtmg_legacy"},
+                    "nests": "fast numerics: each nest evaluates the climatology on its own grid; strict numerics refuses a nest (WRF forces domain 1's aerod into it, Registry.EM_COMMON:1273-1279 df=(p2c))",
                     "authority": "WRF 4.6.1 Registry.EM_COMMON:3240 and phys/module_radiation_driver.F:1826",
                     "rrtmgp": "refused: no checked six-type mapping"},
                     "aeropt2": {
@@ -609,7 +622,8 @@ IMPLEMENTED: dict[str, dict] = {
                  "description": "WRF 4.6.1 skin SST adjustment; carries SSTSK (K) and DTW (C), writes TSK over water",
                  "runtime_read_site": "woof/core/physics.py"},
     "isfflx": {"type": "integer", "enum": [0, 1], "default": 1},
-    "isftcflx": {"type": "integer", "enum": [0, 1, 2], "default": 0},
+    "isftcflx": {"type": "integer", "enum": [0, 1, 2, 3], "default": 0,
+                 "compatible_previous_enums": [[0, 1, 2]]},
     "iz0tlnd": {"type": "integer", "enum": [0, 1, 2], "default": 0},
     # Land-surface vegetation and albedo switches.  Noah's kernel branches
     # are at noah.cu:1036/:1111/:1112/:1116/:1117 (usemonalb, rdlai2d) and
@@ -732,6 +746,17 @@ IMPLEMENTED: dict[str, dict] = {
         "component_id": "land_surface", "read_when": {"sf_surface_physics": 3},
         "warnings": ["RUC weighted soil parameters use SOILCTOP. WRF's default "
                      "is 0; 1 requires category fractions."]},
+    "flag_sm_adj": {
+        # Declared as it was while 1 was refused, so that a preparation made
+        # by an earlier release keeps its registry identity.
+        "type": "integer", "enum": [0, 1], "per_domain": False,
+        "consuming_read": "woof/core/physics.py",
+        "warnings": ["real.exe's Noah-to-RUC soil moisture adjustment, read once by the "
+                     "soil start (share/module_soil_pre.F:2063-2124). At 1 a source on "
+                     "soil layers (GFS, ECMWF, ERA5) has its moisture scaled to its own "
+                     "bucket on RUC's levels, with a drier top where the column is wetter "
+                     "with depth, in place of the soil-moisture index remap. A source on "
+                     "soil levels (HRRR, RAP, RRFS) is never adjusted. WRF's default is 0."]},
     "ruc_soilprop": {
         "type": "string", "enum": ["wrf_45", "wrf_461"], "default": "wrf_45",
         "component_id": "land_surface", "read_when": {"sf_surface_physics": 3},
@@ -1083,7 +1108,9 @@ TIGHTEN: dict[str, dict] = {
     # and the NOAA WRFV3.9 fork's second factor (fork
     # Registry.EM_COMMON:2629, &dynamics, max_domains, default 0.04).
     "diff_6th_form": {
-        "type": "string", "enum": ["wrf_461", "noaa_wrf39"],
+        "type": "string", "enum": ["wrf_461", "noaa_wrf39", "wrf_461_whole_step"],
+        # a preparation of 3.0.19 or older, made before the whole-step form, is still taken
+        "compatible_previous_enums": [["wrf_461", "noaa_wrf39"]],
         "default": "wrf_461",
         "consuming_read": "woof/core/dycore.py",
         "warnings": [
@@ -1095,7 +1122,9 @@ TIGHTEN: dict[str, dict] = {
             "v4.1.21) filters the moist and scalar arrays with "
             "diff_6th_factor2 on the full step and runs the filter to the "
             "domain edge on zero-gradient halo copies; at HRRR's 0.12/0.04 "
-            "that is nine times weaker on moisture. An imported namelist "
+            "that is nine times weaker on moisture. wrf_461_whole_step "
+            "(experimental) is wrf_461 with every row on the full step, so "
+            "moisture is filtered as hard as heat. An imported namelist "
             "that names diff_6th_factor2 selects noaa_wrf39."]},
     "upper_wind_limiter_form": {
         "type": "string", "enum": ["wrf_461", "noaa_wrf39"],
@@ -1163,7 +1192,7 @@ TIGHTEN: dict[str, dict] = {
         "verification_scope": "retained-native-call-replay-and-real-forecast",
         "verification_scope_note": "Strict WRF 4.7.1 real-input replay: trigger2 0/8955000 words, trigger3 0/6740100, no exclusions. Kept captures, command and limits: woof/data/fog_kfeta/verification.json. Real forecasts and viewed Rust maps do not establish observation skill.",
         "description": "KF trigger: 1 vertical velocity (default), 2 moisture-advection perturbations, 3 relative humidity. Triggers 2/3 require cu_physics=1 (WRF 4.7.1 README.namelist:868). Retained interleaved real-forecast complete CU1 costs: trigger2 0.8193x, trigger3 1.0417x trigger1; woof/data/fog_kfeta/stage-ratios.json."},
-    "top_lid": {"type": "boolean", "default": True},
+    "top_lid": {"type": "boolean", "default": False},
     "morr_rimed_ice": {"type": "integer", "enum": [0, 1], "default": 1},
     "aercu_opt": {"type":"integer", "minimum":0, "default":0,
                   "component_id":"microphysics", "per_domain":False,
@@ -1652,6 +1681,14 @@ NEST_COLUMNS: dict[str, list[dict]] = {
 }
 
 
+#: The soil-ingest warning's last sentence, true until the soil start read
+#: the setting.
+_RETIRED_SOIL_ADJUSTMENT_WARNING = (
+    " flag_sm_adj stays refused at the LSMRUC seam for a different reason: it "
+    "is a real.exe knob, and remap_soil_to_ruc_levels(moisture_adjustment="
+    "True) implements it at max_ulp 0.")
+
+
 def _surface_coupling_warnings(registry: dict) -> None:
     """Replace the v1.1 surface-seam restrictions retired in v1.2."""
     land = registry["components"]["land_surface"]["options"]
@@ -1705,7 +1742,8 @@ def _surface_coupling_warnings(registry: dict) -> None:
     ruc[9] = (
         "Mosaic land-use and soil accept 0/1, default 0, and read LANDUSEF "
         "and SOILCTOP. spp_lsm accepts 0/1 and needs a member-owned SPP "
-        "pattern; flag_sm_adj remains at 0. "
+        "pattern. flag_sm_adj accepts 0/1, default 0, and is read by the "
+        "soil start alone. "
         "The sea-ice threshold follows fractional_seaice: 0.5 at 0 (the "
         "default), 0.02 at 1, read by the seam, the fused driver, land-use "
         "initialisation and the CLM lake. rdlai2d and usemonalb are read "
@@ -1732,6 +1770,14 @@ def _surface_coupling_warnings(registry: dict) -> None:
         ruc_option["constraints"].setdefault("admitted_setting_values_reasons", {})[key] = (
             "WRF RUC SOILVEGIN selects dominant parameters at 0 and weighted "
             "category parameters at 1; other values select neither branch")
+    ruc_option["constraints"]["required_settings"].pop("flag_sm_adj", None)
+    ruc_option["constraints"]["admitted_setting_values"]["flag_sm_adj"] = [0, 1]
+    ruc_option["constraints"]["admitted_setting_values_reasons"]["flag_sm_adj"] = (
+        "real.exe scales a layer source's soil moisture at 1 and leaves it at "
+        "0; no other value selects a branch")
+    ruc[2] = ruc[2].replace(_RETIRED_SOIL_ADJUSTMENT_WARNING,
+                            " flag_sm_adj = 1 runs real.exe's adjustment there, at max_ulp 0 "
+                            "against the same oracle.")
     ruc_option["constraints"]["required_settings"].pop("ruc_soilprop", None)
     ruc_option["constraints"]["admitted_setting_values"]["ruc_soilprop"] = ["wrf_45", "wrf_461"]
     ruc_option["constraints"]["admitted_setting_values_reasons"]["ruc_soilprop"] = (
@@ -1817,22 +1863,33 @@ def _surface_coupling_warnings(registry: dict) -> None:
         registry["runner_routes"][route]["expert_warnings"][2] = route_text
 
     template = registry["templates"][
-        "wsm6-ysu-mm5-noahmp-no-radiation-expert-only-v1"]
+        "wsm6-ysu-mm5-noahmp-no-radiation-v1"]
     template["warnings"][0] = (
-        "EXPERT ONLY. The throughput reason this template was originally "
-        "gated on is retired: the whole column runs on the device and is "
-        "bitwise against the scalar authority. It stays expert-only because "
-        "no woof/WRF forecast trajectory comparison exists. Dudhia supplies "
+        "Noah-MP's whole column runs on the device, word for word against the "
+        "scalar authority. No woof/WRF forecast trajectory comparison of "
+        "the scheme exists. Dudhia supplies "
         "the carried COSZEN at radiation cadence; a radiation-free Noah-MP "
         "run instead seeds that carrier once from explicit geometry.")
+    full_radiation = registry["templates"]["wsm6-mynn-mynn-noahmp-rte-rrtmgp-v1"]
+    for row in (template, full_radiation):
+        row["label"] = row["label"].replace(" (expert only)", "")
+    full_radiation["warnings"] = [
+        text.replace(
+            "EXPERT ONLY. The throughput reason this template was originally gated on is retired: the whole column runs "
+            "on the device and is bitwise against the scalar authority. It stays expert-only because no woof/WRF "
+            "forecast trajectory comparison exists. ",
+            "Noah-MP's whole column runs on the device, word for word against the scalar authority. No woof/WRF "
+            "forecast trajectory comparison of the scheme exists. "
+        ).replace("-expert-only-v1", "-v1").replace("EXPERT ONLY. WRF owns", "WRF owns")
+        for text in full_radiation["warnings"]]
 
     templates = registry["templates"]
     mynn_noah = templates[
-        "wsm6-mynn-mynn-noah-no-radiation-implemented-unverified-v1"]
+        "wsm6-mynn-mynn-noah-no-radiation-v1"]
     mynn_ruc_id = (
-        "wsm6-mynn-mynn-ruc-no-radiation-implemented-unverified-v1")
+        "wsm6-mynn-mynn-ruc-no-radiation-v1")
     mynn_ruc = copy.deepcopy(templates[
-        "wsm6-ysu-mm5-ruc-no-radiation-implemented-unverified-v1"])
+        "wsm6-ysu-mm5-ruc-no-radiation-v1"])
     mynn_ruc["components"]["pbl"] = "mynn"
     mynn_ruc["components"]["surface_layer"] = "mynn"
     mynn_ruc["label"] = (
@@ -1856,17 +1913,16 @@ def _surface_coupling_warnings(registry: dict) -> None:
     templates[mynn_ruc_id] = mynn_ruc
 
     mynn_noahmp_id = (
-        "wsm6-mynn-mynn-noahmp-no-radiation-expert-only-v1")
+        "wsm6-mynn-mynn-noahmp-no-radiation-v1")
     mynn_noahmp = copy.deepcopy(template)
     mynn_noahmp["components"]["pbl"] = "mynn"
     mynn_noahmp["components"]["surface_layer"] = "mynn"
     mynn_noahmp["label"] = (
-        "WSM6 + MYNN PBL + MYNN surface layer + Noah-MP + Dudhia SW "
-        "(expert only)")
+        "WSM6 + MYNN PBL + MYNN surface layer + Noah-MP + Dudhia SW")
     mynn_noahmp["warnings"] = [
         mynn_noah["warnings"][0],
         (
-            "EXPERT ONLY. WRF owns the write-back sequence explicitly: MYNN "
+            "WRF owns the write-back sequence explicitly: MYNN "
             "surface first, Noah-MP flux/state write-back second, and the "
             "Noah-MP category/fraction 2-m diagnostic post-pass last. The "
             "existing Noah-MP glacier, sea-ice and verification-status warnings "
@@ -1889,8 +1945,8 @@ def _surface_coupling_warnings(registry: dict) -> None:
     for source_id in ("era5", "hrrr"):
         declared = tree_route_ruc.setdefault(source_id, [])
         for template_id in (
-                "wsm6-ysu-mm5-ruc-no-radiation-implemented-unverified-v1",
-                "wsm6-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1"):
+                "wsm6-ysu-mm5-ruc-no-radiation-v1",
+                "wsm6-mynn-mynn-ruc-rte-rrtmgp-v1"):
             if template_id not in declared:
                 declared.append(template_id)
 
@@ -1899,14 +1955,14 @@ def _surface_coupling_warnings(registry: dict) -> None:
     for route in registry["runner_routes"].values():
         for declared in route.get("source_template_ids", {}).values():
             if (
-                "wsm6-ysu-mm5-ruc-no-radiation-implemented-unverified-v1"
+                "wsm6-ysu-mm5-ruc-no-radiation-v1"
                 in declared
                 and mynn_ruc_id not in declared
             ):
                 declared.append(mynn_ruc_id)
         for declared in route.get("expert_template_ids", {}).values():
             if (
-                "wsm6-ysu-mm5-noahmp-no-radiation-expert-only-v1"
+                "wsm6-ysu-mm5-noahmp-no-radiation-v1"
                 in declared
                 and mynn_noahmp_id not in declared
             ):
@@ -5993,7 +6049,7 @@ def _consumer_rows(registry: dict) -> None:
     from woof import checkpoint_identity as ci
     from woof import physics_vertical_contract as vertical
     from woof.core import microphysics_transition as transition
-    from woof.core import refl
+    from woof.core import moment_refl, refl
     from woof.core import rrtmg_legacy
     from woof.core import rrtmgp
     from woof.core.nssl2_contract import DEFAULT_RESTART_FIELDS
@@ -6126,12 +6182,11 @@ def _consumer_rows(registry: dict) -> None:
                 route = {"reflectivity_route": "scheme-diagnostic",
                          "reflectivity_route_reason":
                              _REFLECTIVITY_SCHEME_DIAGNOSTIC[mp]}
-            elif mp == 11:
+            elif mp in moment_refl.SCHEMES:
                 route = {"reflectivity_route": "unrouted",
                          "reflectivity_route_reason": (
-                             "CAMMGMP never writes REFL_10CM; its initialized "
-                             "zero field is retained by woof.core.refl. "
-                             "No radar reflectivity H(x) is bound for mp_physics=11")}
+                             "woof.core.moment_refl fills REFL_10CM for history; "
+                             f"no radar reflectivity H(x) is bound for mp_physics={mp}")}
             elif mp in obsop.NATIVE_Z_NOT_SEPARABLE_FROM_THE_STEP:
                 route = {"reflectivity_route": "native-not-separable",
                          "reflectivity_route_reason": (
@@ -6183,10 +6238,7 @@ def _consumer_rows(registry: dict) -> None:
         else:
             rows["reflectivity_input_species"] = None
             rows["reflectivity_native_reason"] = (
-                ("CAMMGMP never writes REFL_10CM in WRF; retain initialized zeros"
-                 if mp == 11 else
-                 "ETAMP_NEW never writes REFL_10CM in WRF; retain initialized zeros"
-                 if mp == 95 else "the scheme produces REFL_10CM itself; recorded at "
+                ("the scheme produces REFL_10CM itself; recorded at "
                  f"woof.core.refl.SCHEME_NATIVE_REFL_10CM[{mp}]")
                 if mp else "no microphysics, no reflectivity")
         # Cloud optics: the RTE+RRTMGP coupling name (None where the
@@ -6328,6 +6380,8 @@ def _consumer_rows(registry: dict) -> None:
                 option["extensions"]["numerical_generations"] = {
                     key: {"restart_algorithm_identity": identity}
                     for key, identity in ci.SAS_ALGORITHM_IDENTITIES.items()}
+            if component_id == "cumulus" and value == 16:
+                rows["restart_algorithm_identity"] = ci.NTIEDTKE_ALGORITHM_IDENTITIES["fast"]
             if component_id == "cumulus" and option_id == "kiaps-sas":
                 # This file describes the shipped default and all proof
                 # generations. Its bytes must not follow build-time math.
@@ -6455,7 +6509,7 @@ def _madwrf_metadata(registry: dict) -> None:
     """WRF 4.7.1 empty MP96 package and optional MAD-WRF tracer driver."""
     import dataclasses
     from woof.wrf_physics_inventory import _INVENTORIES
-    from woof.core.refl import SCHEME_ABSENT_REFL_10CM
+    from woof.core.refl import SCHEME_NATIVE_REFL_10CM
     from woof.checkpoint_identity import MICROPHYSICS_ALGORITHM_IDENTITIES
     from woof.core import rrtmgp as _rrtmgp
     inv = _INVENTORIES[96]
@@ -6471,11 +6525,11 @@ def _madwrf_metadata(registry: dict) -> None:
         "ring_guard": {"state_fields":["thp","qv","qc","qi","qs"],
                        "surface_slots":[]},
         "reflectivity_input_species":None,
-        "reflectivity_native_reason":SCHEME_ABSENT_REFL_10CM[96],
+        "reflectivity_native_reason":SCHEME_NATIVE_REFL_10CM[96],
         "radar_da": {"clear_air_floor_dbz":None,"clear_air_floor_status":"unread",
-                     "clear_air_floor_reason":"The empty native MP96 arm has no reflectivity diagnostic",
+                     "clear_air_floor_reason":"no clear-air floor is bound for mp_physics=96",
                      "reflectivity_route":"unrouted",
-                     "reflectivity_route_reason":"MADWRF_MP never writes REFL_10CM"},
+                     "reflectivity_route_reason":"woof.core.moment_refl fills REFL_10CM for history; no radar H(x) is bound for mp_physics=96"},
         "nest_transition": {"mixed_edge_ported":False,"mass_fields":["qv","qc","qi","qs"],
                             "moment_fields":[],"refusal":"No qualified MAD-WRF mixed-scheme nest edge"},
         "offline_child": {"same_scheme":False,"refusal":"No qualified MAD-WRF offline-child route"},
@@ -6703,7 +6757,7 @@ _ASSET_RESOLUTION_LADDERS = {
     },
     "wrf-cam3-tables-v1": {"data_relative":"cam3", "root_environment_override":"WOOF_CAM_TABLE_ROOT", "staged_root":"~/.woof/tables/cam3"},
     # RCON's initialized table stream: the two rungs woof.core.rcon
-    # table_root() walks.  Not packaged and not built by any shipped tool.
+    # table_root() walks.  Not packaged; woof.rcon_tables builds it.
     "wrf471-rcon-initialized-tables-v1": {
         "root_environment_override": "WOOF_RCON_TABLE_ROOT",
         "staged_root": "~/.woof/tables/rcon",
@@ -6961,15 +7015,16 @@ def _urban_component(registry: dict) -> None:
                 "vertical_level_bounds": None}
             # Selected in a run's [shared] table.  WRF runs one urban
             # selector on every domain, so the per-domain override lists
-            # exclude it (_PER_DOMAIN_EXCLUSION_REASONS) and no template
-            # names it yet.
-            row["reachability"] = {
-                "state": "unreachable",
-                "blocker": (
-                    "selected by sf_urban_physics in a run's [shared] "
-                    "table; WRF runs one urban selector on every domain, "
-                    "so no per-domain route override offers it and no "
-                    "registered template names it yet")}
+            # exclude it (_PER_DOMAIN_EXCLUSION_REASONS).  The city suite
+            # (_SUITELESS_TEMPLATES) names the single-layer canopy.
+            if value != 1:
+                row["reachability"] = {
+                    "state": "unreachable",
+                    "blocker": (
+                        "selected by sf_urban_physics in a run's [shared] "
+                        "table; WRF runs one urban selector on every domain, "
+                        "so no per-domain route override offers it and no "
+                        "registered template names it yet")}
             row["constraints"] = {
                 "admitted_setting_values": {"use_wudapt_lcz": [0, 1], "num_urban_hi": [15]},
                 "admitted_setting_values_reasons": {
@@ -10786,7 +10841,7 @@ def build(registry: dict) -> dict:
         if not warning.startswith("DEVIATION from WRF, affecting MYNN PBL")
     ]
     template = registry["templates"][
-        "wsm6-mynn-mynn-noah-no-radiation-implemented-unverified-v1"]
+        "wsm6-mynn-mynn-noah-no-radiation-v1"]
     template["warnings"] = [
         warning.replace(
             "the CUDA-versus-CPU ULP spread and the withheld snow species",
@@ -11017,8 +11072,15 @@ def build(registry: dict) -> dict:
     _microphysics_arm_siblings(registry)
     _mynn_source_version_templates(registry)
     _thompson_fork_source_template(registry)
+    _rap_coarse_template(registry)
+    # -1, every station of the file, is the default since 3.0.20
+    # (woof/core/tslist.py); a knob whose declared default the configuration
+    # does not hold counted as a changed setting of every earlier preparation.
+    if "max_ts_locs" in registry["parameters"]:   # a rebuild that starts from an old release's file has no such row
+        registry["parameters"]["max_ts_locs"].update(default=-1, minimum=-1)
     _monthly_surface_template(registry)
     _solar_monthly_surface_template(registry)
+    _open_top(registry)
 
     # Owner-ratified declaration: the GFS runner has always advertised this
     # profile and retains the existing Noah-MP route acknowledgement.
@@ -11026,7 +11088,7 @@ def build(registry: dict) -> dict:
         "tools.prepared_single_domain_forecast"]
     gfs_expert = gfs_route.setdefault(
         "expert_template_ids", {}).setdefault("gfs", [])
-    noahmp_id = "wsm6-ysu-mm5-noahmp-no-radiation-expert-only-v1"
+    noahmp_id = "wsm6-ysu-mm5-noahmp-no-radiation-v1"
     if noahmp_id not in gfs_expert:
         gfs_expert.append(noahmp_id)
     # EVERY SOURCE THIS ROUTE SUPPORTS, not gfs alone.  A route that
@@ -11416,7 +11478,78 @@ def build(registry: dict) -> dict:
         row = registry["parameters"].get(key)
         if isinstance(row, dict):
             row["consuming_read"] = reader
+    _land_surface_warnings_from_code(registry)
     return registry
+
+
+#: Noah-MP knobs whose admitted values the warning below names; each is read
+#: from ``woof.config.NOAHMP_OPTION_VALUES`` at build time.
+_NOAHMP_WARNED_KNOBS = ("opt_crop", "opt_irr", "opt_irrm", "opt_infdv", "opt_tdrn")
+
+
+def _values_text(values) -> str:
+    values = sorted(int(v) for v in values)
+    if len(values) > 2 and values == list(range(values[0], values[-1] + 1)):
+        return f"{values[0]}-{values[-1]}"
+    return "/".join(str(v) for v in values)
+
+
+def _land_surface_warnings_from_code(registry):
+    """Three land-surface warnings, written from the code they describe.
+
+    Each had been written once and then left behind by the code (item 382 of
+    20 Dec 2026): RUC's said SFCEVP was double counted "on purpose" and a user
+    "must halve it", where the CUDA driver (ruc_fused_driver.cuh, the
+    ``sfcevp`` line) and the host column (woof/core/ruc.py) accumulate it
+    once; RUC's named the microphysics with their own SR as (1, 6, 8, 10, 18),
+    where woof.core.physics.microphysics_scheme_sr_available admits many more,
+    28 among them; Noah-MP's said crop, irrigation, infiltration and tile
+    drainage were "admitted at 0 only", where NOAHMP_OPTION_VALUES admits more.
+    The sentences are rebuilt from those sources on every build, so the next
+    change to them reaches the registry with it.
+    """
+    from woof.config import NOAHMP_OPTION_VALUES
+    from woof.core.physics import microphysics_scheme_sr_available
+
+    options = registry["components"]["land_surface"]["options"]
+    ruc = options["ruc-lsm"]["warnings"]
+    noahmp = options["noah-mp"]["warnings"]
+
+    with_sr = [mp for mp in range(0, 256) if microphysics_scheme_sr_available(mp)]
+    for prefix, text in (
+        (("SR reaches RUC",),
+         "SR reaches RUC as the microphysics scheme's own frozen fraction under mp_physics "
+         + ", ".join(str(mp) for mp in with_sr)
+         + " (woof.core.physics.microphysics_scheme_sr_available). Under any other "
+           "microphysics, and with none, woof uses WRF's own no-SR proxy (T(k=1) <= "
+           "273.15), so SR is exactly 0 or exactly 1, while RUC consumes it as a "
+           "continuous fraction at :654-660: precipitation is then all-rain or all-snow "
+           "with no mixed phase, visible in new-snow density and in the melt/refreeze "
+           "budget near 0 C. frpcpn=True itself is not a divergence: WRF sets it "
+           "whenever SR is PRESENT (module_surface_driver.F:3448-3452) and ARW always "
+           "passes it."),
+        (("SFCEVP",),
+         "SFCEVP is accumulated once per step, qfx*dt. module_sf_ruclsm.F adds qfx*dt at "
+         ":1095 and again at :1116 with nothing in between changing qfx, so WRF reports "
+         "twice the accumulated surface moisture flux; woof does not copy that defect, "
+         "in the CUDA driver (woof/core/kernels/ruc_fused_driver.cuh) and in the host "
+         "column (woof/core/ruc.py) alike. SFCEVP is the water budget as it stands; "
+         "compared with a WRF RUC run, WRF's SFCEVP is twice woof's."),
+    ):
+        hits = [i for i, w in enumerate(ruc) if w.startswith(prefix)]
+        assert len(hits) == 1, (prefix, hits)
+        ruc[hits[0]] = text
+    admitted = "; ".join(f"{name} {_values_text(NOAHMP_OPTION_VALUES[name])}"
+                         for name in _NOAHMP_WARNED_KNOBS)
+    hits = [i for i, w in enumerate(noahmp)
+            if w.startswith("The pinned option identity is the exact WRF Registry default")]
+    assert len(hits) == 1, hits
+    noahmp[hits[0]] = (
+        "The pinned option identity is the exact WRF Registry default, and every knob "
+        "defaults to it. woof.config.NOAHMP_OPTION_VALUES lists the other values each "
+        f"knob admits; for crop, irrigation, infiltration and tile drainage: {admitted}. "
+        "num_soil_layers is 4 only. woof.config.NOAHMP_OPTION_IDENTITY_EVIDENCE gives "
+        "the evidence behind each admitted value and where it is not bitwise to WRF.")
 
 
 #: Every template whose id says "no-radiation" and whose radiation component
@@ -11424,12 +11557,12 @@ def build(registry: dict) -> dict:
 #: registry below rather than trusted as a list, so a seventh one cannot be
 #: added quietly.
 _NO_RADIATION_NAMED_TEMPLATE_IDS = (
-    "wsm6-mynn-mynn-noah-no-radiation-implemented-unverified-v1",
-    "wsm6-mynn-mynn-noahmp-no-radiation-expert-only-v1",
-    "wsm6-mynn-mynn-ruc-no-radiation-implemented-unverified-v1",
+    "wsm6-mynn-mynn-noah-no-radiation-v1",
+    "wsm6-mynn-mynn-noahmp-no-radiation-v1",
+    "wsm6-mynn-mynn-ruc-no-radiation-v1",
     "wsm6-ysu-mm5-noah-no-radiation-v1",
-    "wsm6-ysu-mm5-noahmp-no-radiation-expert-only-v1",
-    "wsm6-ysu-mm5-ruc-no-radiation-implemented-unverified-v1",
+    "wsm6-ysu-mm5-noahmp-no-radiation-v1",
+    "wsm6-ysu-mm5-ruc-no-radiation-v1",
 )
 
 #: The sentence every one of them now carries, verbatim.
@@ -12325,17 +12458,34 @@ def _radiation_arm_siblings(registry: dict) -> None:
 #: it from the option rows the composition selects, and the build refuses
 #: a row whose id names a maturity the derivation does not reach.
 _MICROPHYSICS_ARM_SIBLINGS = (
-    ("lin-mp2-ysu-mm5-noah-rrtmg-legacy-implemented-unverified-v1",
+    ("lin-mp2-ysu-mm5-noah-rrtmg-legacy-v1",
      "thompson-mp8-ysu-mm5-noah-rrtmg-legacy-v1", "lin-mp2",
      "implemented-unverified", "Purdue Lin + YSU + MM5 + Noah + legacy RRTMG",
      ("Lin has strict 72-column oracle evidence; the coupled suite has no observation qualification.",),
      ("tools.hrrr_single_domain_benchmark",),
      ("tools.prepared_single_domain_forecast",)),
+    # NOAA's RRFS v2 storm-scale set: TEMPO, MYNN and RUC. First of the RUC rows, so that the Thompson row below is
+    # inserted before it and stays the one right after its WSM6 base.
+    (
+        "tempo-mynn-mynn-ruc-rte-rrtmgp-v1",
+        "wsm6-mynn-mynn-ruc-rte-rrtmgp-v1",
+        "tempo",
+        "implemented-unverified",
+        "RRFS v2 style: TEMPO + MYNN PBL + MYNN surface layer + RUC LSM + RTE+RRTMGP",
+        (
+            "The schemes of NOAA's RRFS v2: TEMPO cloud physics with hail-aware graupel, MYNN mixing and the RUC land "
+            "surface, with radiation by day and night. It is not a copy of NOAA's system, whose dynamics, options and "
+            "data assimilation are its own.",
+            "TEMPO's published tables (about 1 GB) are downloaded on first use.",
+        ),
+        # No WRF option runs TEMPO, so no native WRF namelist exists for the benchmark route to replay.
+        ("tools.hrrr_single_domain_benchmark",),
+    ),
     # (new id, base id, microphysics option, maturity the id names,
     #  label, lead warnings)
     (
-        "thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1",
-        "wsm6-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1",
+        "thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-v1",
+        "wsm6-mynn-mynn-ruc-rte-rrtmgp-v1",
         "thompson-mp8",
         "implemented-unverified",
         "Thompson + MYNN PBL + MYNN surface layer + RUC LSM + RTE+RRTMGP",
@@ -12347,7 +12497,7 @@ _MICROPHYSICS_ARM_SIBLINGS = (
             "receipt covers the composed suite; its first stock-WRF-paired "
             "t0/case receipt is what moves the label.",
             "This template differs from "
-            "wsm6-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1 in "
+            "wsm6-mynn-mynn-ruc-rte-rrtmgp-v1 in "
             "exactly ONE component, the microphysics (WSM6 -> Thompson), so "
             "the pair isolates it; every other component and parameter is "
             "transcribed from that template, and it is offered on exactly "
@@ -12357,14 +12507,14 @@ _MICROPHYSICS_ARM_SIBLINGS = (
             "for low cloud, fog and stratus, where the night-time longwave "
             "cooling is the process being forecast.",
             "RADIATION IS THE ONLY DIFFERENCE from "
-            "thompson-mp8-mynn-mynn-ruc-dudhia-implemented-unverified-v1: "
+            "thompson-mp8-mynn-mynn-ruc-dudhia-v1: "
             "ra_lw_physics 0 -> 4, ra_sw_physics 1 -> 4 and radt 1.0 -> 12.0. "
             "This row is nocturnally valid and that one is not.",
         ),
     ),
     (
-        "thompson-mp8-mynn-mynn-ruc-dudhia-implemented-unverified-v1",
-        "wsm6-mynn-mynn-ruc-no-radiation-implemented-unverified-v1",
+        "thompson-mp8-mynn-mynn-ruc-dudhia-v1",
+        "wsm6-mynn-mynn-ruc-no-radiation-v1",
         "thompson-mp8",
         "implemented-unverified",
         "Thompson + MYNN PBL + MYNN surface layer + RUC LSM + Dudhia SW",
@@ -12374,7 +12524,7 @@ _MICROPHYSICS_ARM_SIBLINGS = (
             "the implemented-unverified ceiling its weakest members set. No "
             "receipt covers the composed suite.",
             "This template differs from "
-            "wsm6-mynn-mynn-ruc-no-radiation-implemented-unverified-v1 in "
+            "wsm6-mynn-mynn-ruc-no-radiation-v1 in "
             "exactly ONE component, the microphysics (WSM6 -> Thompson), so "
             "the pair isolates it; every other component and parameter is "
             "transcribed from that template, and it is offered on exactly "
@@ -12386,7 +12536,7 @@ _MICROPHYSICS_ARM_SIBLINGS = (
             "local night refuses to load unless [experiment] declares "
             "acknowledgements = [\"asymmetric-radiation-nocturnal-window-v1\"]. "
             "For fog and stratus choose "
-            "thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1, "
+            "thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-v1, "
             "which runs both streams.",
         ),
     ),
@@ -12421,7 +12571,7 @@ def _thompson_fork_source_template(registry: dict) -> None:
 def _mynn_source_version_templates(registry: dict) -> None:
     """A source version is an explicit composition, never a global default."""
     template_id = "thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1"
-    base_id = "thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1"
+    base_id = "thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-v1"
     template = copy.deepcopy(registry["templates"][base_id])
     template["components"]["microphysics"] = "thompson-aerosol-mp28"
     template["parameters"].update({
@@ -12435,6 +12585,9 @@ def _mynn_source_version_templates(registry: dict) -> None:
         "ra_rrtmg_variant": "rrtmg_legacy",
         "wrf_rrtmg_compatibility": "wrf-rrtmg-4-4-legacy-v1",
         "radt": 15.0,
+        # hrrr_wrf.nl; the MYNN base row's 0.08 filtered wind and heat a
+        # third less than HRRR does.
+        "diff_6th_factor": 0.12,
     })
     # The suite runs HRRR's NOAA WRFV3.9 fork Thompson (thompson_version =
     # "wrf_39_noaa"), not WRF 4.6.1's; its label says so (a user who swapped
@@ -12463,10 +12616,82 @@ def _mynn_source_version_templates(registry: dict) -> None:
                 declared.insert(declared.index(base_id) + 1, template_id)
 
 
+def _open_top(registry: dict) -> None:
+    """Every named suite has WRF's open top, as NOAA's HRRR does.
+
+    22 of the 51 suites, the 3 km default among them, sealed the model top
+    (w = 0 there), the default RunConfig carried until 3.0.20.
+    """
+    registry["parameters"]["top_lid"]["default"] = False
+    for template in registry["templates"].values():
+        if "top_lid" in template.get("parameters", {}):
+            template["parameters"]["top_lid"] = False
+
+
+RAP_COARSE_PROFILE_ID = "thompson-mp28-mynn-gsd41-mynn-ruc-grell-freitas-rrtmg-legacy-v1"
+
+
+def _rap_coarse_template(registry: dict) -> None:
+    """The RAP configuration: the HRRR suite with Grell-Freitas cumulus.
+
+    The default for a plain regional run whose finest grid is 4 km or
+    coarser (:data:`woof.physics_menu.COARSE_GRID_PROFILE_ID`).  One
+    component moves from the HRRR suite, so a paired run isolates it.
+    Declared beside the HRRR suite on every route that declares it, except
+    the native benchmark route (one immutable template, refused below).
+    """
+    base_id = THOMPSON_FORK_SOURCE_PROFILE_ID
+    template = copy.deepcopy(registry["templates"][base_id])
+    template["components"]["cumulus"] = "grell-freitas"
+    # RAP's filter strength is HRRR's: rap_wrf.nl (NCO rap.v5.1.25) runs
+    # diff_6th_factor = 0.12, as hrrr_wrf.nl does, so the base row's stands.
+    # The rest of its dynamics and radiation cadence are RAP's own, from the
+    # same file: radt = 20 min on its 13 km grid (the suite's radt does not
+    # scale with spacing), w_damping = 1 and epssm = 0.1.
+    template["parameters"]["radt"] = 20.0
+    template["parameters"]["w_damping"] = 1
+    template["parameters"]["epssm"] = 0.1
+    template["label"] = (
+        "RAP: HRRR WRFV3.9 aerosol Thompson + GSD v4.1 MYNN + MYNN surface + RUC + "
+        "Grell-Freitas + legacy RRTMG")
+    template["maturity"] = _composition_ceiling(registry, template["components"])
+    template["warnings"] = [
+        "This template differs from " + base_id + " in exactly ONE component, "
+        "the cumulus scheme (Grell-Freitas in place of none), and in RAP's own "
+        "radiation cadence (radt 20 min), vertical-velocity damping (w_damping 1) "
+        "and acoustic off-centring (epssm 0.1), as rap_wrf.nl runs them.",
+        "The default for a plain run whose finest grid is 4 km or coarser. "
+        "Basis: one 12 km case (GFS 25 Nov 2026 12Z, 12 h, about 1,100 "
+        "stations an hour): dewpoint RMSE 2.43 K against 3.64 K for the "
+        "Morrison suite, wind 1.64 against 1.82 m/s, temperature 1.49 "
+        "against 1.50 K; radar FSS at 27 km slightly lower (20 dBZ 0.758 "
+        "against 0.777). One case, not a skill campaign.",
+        *[warning for warning in template.get("warnings", [])
+          if not warning.startswith(_BASE_DESCRIBING_WARNING_PREFIXES)],
+    ]
+    registry["templates"][RAP_COARSE_PROFILE_ID] = template
+    for route_id, route in registry["runner_routes"].items():
+        for key in ("source_template_ids", "expert_template_ids"):
+            for source_id, declared in route.get(key, {}).items():
+                if RAP_COARSE_PROFILE_ID in declared:
+                    declared.remove(RAP_COARSE_PROFILE_ID)
+                if route_id == _NATIVE_BENCHMARK_ROUTE:
+                    continue
+                if (key == "source_template_ids"
+                        and route_id == "tools.prepared_single_domain_forecast"):
+                    from woof.prepared_single_domain_forecast import _SOURCE_PHYSICS_PROFILES
+                    offered = _SOURCE_PHYSICS_PROFILES.get(source_id, ())
+                    if RAP_COARSE_PROFILE_ID in offered and base_id in declared:
+                        declared.insert(declared.index(base_id) + 1, RAP_COARSE_PROFILE_ID)
+                    continue
+                if base_id in declared:
+                    declared.insert(declared.index(base_id) + 1, RAP_COARSE_PROFILE_ID)
+
+
 def _monthly_surface_template(registry: dict) -> None:
     """A named surface configuration with its prescribed fields selected."""
     template_id = "thompson-mp8-mynn-mynn-ruc-monthly-rrtmg-legacy-v1"
-    base_id = "thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1"
+    base_id = "thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-v1"
     template = copy.deepcopy(registry["templates"][base_id])
     template["label"] = (
         "Thompson + MYNN + RUC monthly LAI/albedo and fractional sea ice + legacy RRTMG")
@@ -12657,6 +12882,46 @@ _SUITELESS_TEMPLATES = (
         ("Composition candidate: cu_physics=93 is column-verified, but no "
          "forecast or observation receipt qualifies this composed suite. "
          "The stock WRF water closure count is used in both arithmetic modes.",),
+    ),
+
+    (
+        "thompson-mp8-ysu-mm5-noah-ucm-rte-rrtmgp-v1",
+        "thompson-mp8-ysu-mm5-noah-rte-rrtmgp-v1",
+        {"urban": "slucm"},
+        {},
+        "City: Thompson + YSU + classic MM5 + Noah with the single-layer urban canopy + RTE+RRTMGP",
+        (
+            "Composition candidate: each scheme has WRF column evidence; no observation-based score covers "
+            "this composed suite.",
+            "City cells of the default land cover are URBPARM class 2 (high-density residential, a canopy of "
+            "8.1 m). WRF stops at the first step on a city cell whose first model level is inside the canopy: "
+            "woof domain gives this suite a lowest layer 23 m deep, which clears it in any weather.",
+        ),
+    ),
+
+    (
+        "thompson-mp8-ysu-mm5-noahmp-rte-rrtmgp-v1",
+        "thompson-mp8-ysu-mm5-noah-rte-rrtmgp-v1",
+        {"land_surface": "noah-mp"},
+        {},
+        "Thompson + YSU + classic MM5 + Noah-MP + RTE+RRTMGP",
+        (
+            "Composition candidate: each scheme has WRF column evidence; no matched WRF forecast or observation-based "
+            "score covers this composed suite.",
+            "This template differs from thompson-mp8-ysu-mm5-noah-rte-rrtmgp-v1 in exactly one component, the land "
+            "surface (Noah -> Noah-MP), so a paired run isolates it.",
+        ),
+    ),
+    (
+        "thompson-mp8-mynn-mynn-noahmp-rte-rrtmgp-v1",
+        "thompson-mp8-ysu-mm5-noah-rte-rrtmgp-v1",
+        {"pbl": "mynn", "surface_layer": "mynn", "land_surface": "noah-mp"},
+        {},
+        "Thompson + MYNN PBL + MYNN surface layer + Noah-MP + RTE+RRTMGP",
+        (
+            "Composition candidate: each scheme has WRF column evidence; no matched WRF forecast or observation-based "
+            "score covers this composed suite.",
+        ),
     ),
 
     # (new id, base id, component moves, extra parameters, label, warnings)
@@ -12886,12 +13151,21 @@ for _composition_suite_id, _off_the_benchmark_because in (
         ("wsm6-ysu-mm5-noah-nsas-rrtmg-legacy-v1",
          "no matched native WRF forecast of this composition exists, so "
          "there is no namelist contract to gate its replay against"),
-        ("lin-mp2-ysu-mm5-noah-rrtmg-legacy-implemented-unverified-v1",
+        ("lin-mp2-ysu-mm5-noah-rrtmg-legacy-v1",
          "no native run of this composition exists, so there is no "
          "namelist contract to gate its replay against"),
         ("ccpp-tke-edmf-thompson-mm5-noah-gf-rte-v1",
          "CCPP is a non-WRF closure, so no native WRF namelist contract can replay this composition"),
         ("wsm6-eeps-mm5-noah-dudhia-sw-v1",
+         "no native run of this composition exists, so there is no "
+         "namelist contract to gate its replay against"),
+        ("thompson-mp8-ysu-mm5-noah-ucm-rte-rrtmgp-v1",
+         "no native run of this composition exists, so there is no "
+         "namelist contract to gate its replay against"),
+        ("thompson-mp8-ysu-mm5-noahmp-rte-rrtmgp-v1",
+         "no native run of this composition exists, so there is no "
+         "namelist contract to gate its replay against"),
+        ("thompson-mp8-mynn-mynn-noahmp-rte-rrtmgp-v1",
          "no native run of this composition exists, so there is no "
          "namelist contract to gate its replay against"),
         ("wdm5-mp14-ysu-mm5-noah-grell-freitas-rte-rrtmgp-v1",
@@ -13463,15 +13737,15 @@ def _misc_rcon_component(registry):
             "assets": [{"filename": TABLE_FILENAME, "bytes": TABLE_BYTES, "sha256": TABLE_SHA256}],
             "root_environment_override": "WOOF_RCON_TABLE_ROOT",
             "redistributed_by_gpuwm": False,
-            "regenerable": False,
+            "regenerable": True,
             "resolution": dict(_ASSET_RESOLUTION_LADDERS["wrf471-rcon-initialized-tables-v1"]),
             "source": "WRF v4.7.1 RCON initialization: the scheme's lookup tables as the native build holds them after its init, written as one stream",
-            "note": "Not distributed with woof, and no shipped tool builds it: it is written from a native WRF 4.7.1 build. `woof fetch-tables --schemes rcon --from DIR` verifies a copy by size and SHA-256 and installs it.",
+            "note": "The first run builds it from WRF 4.7.1's public source on Linux or WSL with gfortran, and `woof fetch-tables --schemes rcon` builds it ahead of time; `--from DIR` installs a copy. The size and SHA-256 are checked either way.",
         }],
         "constraints": {"required_settings": {"moist": True},
                         "required_settings_reasons": {"moist": "RCON advances vapor, five condensate classes and number moments."}},
         "extensions": {"preset_scope_reason": "Strict replay and a three-hour forecast pass. The measured microphysics stage costs 1.885431x MP28 on the GPU, outside the 1.2x speed bar, so it is an explicit component override and never a default."},
-        "warnings": ["Requires the native initialized RCON table stream, validated by size and SHA-256. Set WOOF_RCON_TABLE_ROOT to its directory. Strict real-input replay: 0/25246820 words, no exclusions. A three-hour forecast passes. Measured microphysics stage cost is 1.885431x MP28; the native 1.053748x profile does not explain the GPU excess, which is an open speed defect."]}
+        "warnings": ["The first run builds the scheme's 381 MB table file from WRF's source, which takes a few minutes and needs gfortran. Strict real-input replay: 0/25246820 words, no exclusions. A three-hour forecast passes. Measured microphysics stage cost is 1.885431x MP28; the native 1.053748x profile does not explain the GPU excess, which is an open speed defect."]}
 
 
 def _misc_udm_component(registry):

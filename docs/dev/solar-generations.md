@@ -1,6 +1,12 @@
 # WRF solar generations
 
-`solar_generation = "wrf_480"` is the generic default. `wrf_461` preserves
+`solar_generation = "almanac"` is the default since 3.1.0 outside strict and exact runs: the
+Astronomical Almanac's sun and 1361 W m-2 over the square of its distance
+(`almanac_solcon`), fed to the same kernels as a day of the year and minutes that make
+WRF's formulas give it (`woof/core/solar.py`, `almanac_words`). Against the IAU SOFA
+ephemeris on every day of 2024 to 2027 the declination is within 0.004 degree, the
+equation of time within 0.05 minute and the sunlight at the top of the air within
+0.25 W m-2. `"wrf_480"` is the strict default and what an imported namelist naming WRF 4.8 or later runs. `wrf_461` preserves
 the earlier solar consumer arithmetic for reproduction. The corrected path
 uses the shared float32 device sun, WOOF math, explicit single-rounded
 operations and the shared no-FTZ loader. No atmospheric radiation scheme,

@@ -7,6 +7,7 @@ preserve each source column total, including when vertical surfaces differ.
 """
 from __future__ import annotations
 import os
+import threading
 import numpy as np
 
 #: The deepest source column a map takes.  ``sample_layer`` stores a source LAYER INDEX (0..ns-1) in one byte, and
@@ -38,6 +39,20 @@ HEIGHT_REMAPS = {
     'absolute-local': dict(endpoint_alignment=False, domain_reconciliation='local'),
 }
 DEFAULT_HEIGHT_REMAP = 'absolute'
+
+#: How far over the new ground (m) an absolute-height map takes the air along the layers: wholly at the ground, not at all
+#: from this height up, a smooth step between. Temperature, vapour, wind and the rates of the lowest air belong to the
+#: ground under them, not to a height above the sea. Pressure (the heat product) stays at its own height all the way down,
+#: and the density follows from the two (``HeightConservativeMap._carrier_layers``).
+#:
+#: THE BREAKAGE THIS PREVENTS (storm-following 3 km run of 22 Dec 2026, its first move): old cells with lower ground gave
+#: a new cell the air from above their cold surface layer, and old cells with higher ground gave no colder air for it, so
+#: every move warmed the air over uneven ground at night. Snow-covered land was 0.5 K too warm at 2 m half an hour after
+#: the move and 0.4 K two hours after. At one instant (GFS of 15 Jan 2026 00Z, a 3 km region in a 48 km globe moved
+#: 140 km), the lowest layer's potential temperature against the new mesh's own start, mean and mean distance: over snow
+#: +0.22 and 0.32 K before, +0.01 and 0.28 K with this; over bare land +0.16 and 0.28 K before, 0.00 and 0.24 K with it.
+#: A deeper step gave up accuracy between 70 and 150 m, a shallower one left more of the warming there.
+NEAR_GROUND_M = 250.
 
 
 def height_remap_options(name=None):
@@ -71,19 +86,71 @@ def _select_backend(backend):
     return "cuda" if cp.cuda.runtime.getDeviceCount() else "cpu"
 
 
-#: 0.7.4: the remap's 128 eps bounds are roundoff proofs; an excess up to this factor over them is a line, and beyond it
-#: (a corrupted map or column, not rounding) the remap still refuses.  2**15 x 128 eps is about 9e-10 of the size.
+#: 0.7.4: the 128 eps bounds of a map's TOTALS are roundoff proofs of a sum over the whole mesh; an excess up to this
+#: factor over them is a line, and beyond it (a corrupted map, not rounding) the remap still refuses.  2**15 x 128 eps
+#: is about 9e-10 of the size, near the worst case of a plain sum over ten million layer masses (N x 2**-53, 1.1e-9).
+#: A column's reversal has its own derived bound (:func:`reversal_allowance`) and no such factor.
 _GROSS_OVER_ROUNDOFF = 2.0**15
-_GROSS_RELATIVE = _GROSS_OVER_ROUNDOFF*128*np.finfo(np.float64).eps
+
+#: The largest relative error of one binary64 operation, rounded to nearest.
+UNIT_ROUNDOFF = float(np.finfo(np.float64).eps)/2
 
 
-def _positive_cumulative_roundoff(cumulative, *, absolute_height=False):
+def reversal_allowance(donors=1, reach=0., *, absolute_height=False):
+    """How far binary64 rounding can turn a positive column's cumulative mass back between two heights, as a share of
+    the larger of the column's two endpoints.  ``donors`` n and ``reach`` g are numbers or one word per target column.
+
+    A target column's cumulative mass at a height is the sum, over its n donors in their stored order, of overlap area
+    times the donor's cumulative mass at that height, ``(C + m (z - z_k)) + (s/2) ((z - c)^2 - (z_k - c)^2)`` with the
+    layer's stored running sum C, mean m, limited slope s, lower interface z_k and centre c.  Without rounding it never
+    falls with height.  With u = 2^-53 the error of one operation, two heights can come out in the wrong order by at
+    most the sum of these, each a share of S, the larger endpoint:
+
+    * the ordered sum: each term passes n roundings at each of the two heights.  The terms' sizes add to at most S on
+      a terrain-aligned map, and to 3 S at absolute heights, where a donor with higher ground lends negative mass
+      below it: 2 n u, or 6 n u.
+    * one donor's expression above errs by at most 6 u of that donor's column at each height: 12 u.
+    * one source interface between the two heights.  The layer below it ends above the running sum stored for the layer
+      above it by the rounding of that sum, of the mean and of the stored centre: (3 + 2 g) u, with g the donor's
+      largest centre height over layer depth.  Only one interface counts, because the stored sums themselves never
+      fall: rounding keeps the order of a sum of positive numbers, however deep the column is.
+    * absolute heights only: below its ground a donor without the hydrostatic extension carries its lowest layer's line
+      on, and that expression errs by at most 10 u of the mass it lends at each height; the donors lend at most 2 S: 40 u.
+
+    Multiply-adds joined by the compiler round less often and stay inside it.  At a move of a 12 km region in a 60 km
+    globe (177,474 cells, at most 9 donors) it is 1.4e-14 to 3.6e-14 of the column, and the largest reversal binary64
+    made there was 4e-16.  A larger reversal than the bound is not rounding: the products were not computed in binary64,
+    or the column or the map is corrupt.  THE BREAKAGE IT NAMES is in ``moving_cuda_work.BINARY64_OPTIONS``: binary32
+    products turned cloud ice columns of that move back by up to 4e-7 of their mass.
+    """
+    count = 2.*(3. if absolute_height else 1.)*np.asarray(donors, dtype=np.float64)
+    share = (count + (55. if absolute_height else 15.) + 2.*np.asarray(reach, dtype=np.float64))*UNIT_ROUNDOFF
+    return share/(1.-share)
+
+
+def refuse_reversal(relative, allowance, first=0):
+    """Stop on the column whose reversal is furthest over its allowance, and say what the size means.
+
+    ``first`` is the map's column that ``relative`` starts at.
+    """
+    allowance = np.broadcast_to(np.asarray(allowance, dtype=np.float64), np.shape(relative))
+    column = int(np.argmax(np.asarray(relative)/allowance))
+    raise ValueError(
+        'positive cumulative reversal exceeds FP64 arithmetic allowance: target column '
+        f'{first + column} turns back by {float(relative[column]):.3g} of its mass, and binary64 rounding of its donors can turn '
+        f'it back by {float(allowance[column]):.3g} at most, so its products were not computed in binary64, or the '
+        'column or the overlap map is corrupt')
+
+
+def _positive_cumulative_roundoff(cumulative, *, absolute_height=False, allowance=None, first=0):
     """Close a positive column's cumulative integrals within FP64 roundoff.
 
     Positive limited profiles have monotone cumulative mass. Independent
     evaluations near an empty layer can reverse that ordering by a few ulps.
     Reconcile only those bounded arithmetic discrepancies, keeping both
     endpoints unchanged, before differencing into layer masses.
+    ``allowance`` is :func:`reversal_allowance` of the columns (None: one donor's);
+    ``first`` is the map's column a block starts at.
     """
     bottom, top = cumulative[0], cumulative[-1]
     if np.any(top < bottom) or (not absolute_height and (np.any(top < 0) or np.any(bottom != 0))):
@@ -94,14 +161,12 @@ def _positive_cumulative_roundoff(cumulative, *, absolute_height=False):
     corrected = np.maximum.accumulate(np.clip(cumulative, bottom[None, :], top[None, :]), axis=0)
     change = abs(corrected-cumulative)
     scale = np.maximum(abs(bottom), abs(top))
-    allowance = 128*np.finfo(np.float64).eps*scale
-    # 0.7.4: between the 128 eps roundoff bound and a gross change (1e-9 of the column) it is one line; a gross change
-    # (a corrupted column, a reversal far beyond rounding) still refuses.
-    if np.any(change > _GROSS_RELATIVE*scale[None, :]):
-        raise ValueError('positive cumulative reversal exceeds FP64 arithmetic allowance')
-    if np.any(change > allowance[None, :]):
-        print('woof hex: moving region: a cumulative column reversal is above 128 eps of its size (largest '
-              f'{float(change.max()):.3g}); corrected and recorded', flush=True)
+    if allowance is None:
+        allowance = reversal_allowance(absolute_height=absolute_height)
+    if np.any(change > (allowance*scale)[None, :]):
+        largest = change.max(axis=0)
+        refuse_reversal(np.divide(largest, scale, out=np.where(largest > 0, np.inf, 0.), where=scale != 0),
+                        allowance, first)
     return corrected, dict(changed_interfaces=int(np.count_nonzero(change)),
         maximum_integrated_adjustment=float(change.max()),
         maximum_column_relative_adjustment=float(np.max(np.divide(change,scale[None,:],
@@ -109,16 +174,20 @@ def _positive_cumulative_roundoff(cumulative, *, absolute_height=False):
         column_endpoints_preserved=True)
 
 
-def positive_cumulative_roundoff(cumulative, *, absolute_height=False):
+def positive_cumulative_roundoff(cumulative, *, absolute_height=False, allowance=None):
     """Reconcile independent columns in bounded parallel blocks, preserving bytes."""
     from .host_parallel import run_blocks, MIN_PARALLEL_ELEMENTS, threads
     if cumulative.size < MIN_PARALLEL_ELEMENTS or threads() == 1:
-        return _positive_cumulative_roundoff(cumulative, absolute_height=absolute_height)
+        return _positive_cumulative_roundoff(cumulative, absolute_height=absolute_height, allowance=allowance)
+    if allowance is None:
+        allowance = reversal_allowance(absolute_height=absolute_height)
+    allowance = np.broadcast_to(np.asarray(allowance, dtype=np.float64), cumulative.shape[1:])
     corrected = np.empty_like(cumulative)
     receipts = []
     def reconcile(block):
         values, receipt = _positive_cumulative_roundoff(
-            cumulative[:, block], absolute_height=absolute_height)
+            cumulative[:, block], absolute_height=absolute_height, allowance=allowance[block],
+            first=block.start or 0)
         corrected[:, block] = values
         receipts.append(receipt)
     run_blocks(reconcile, cumulative.shape[1], elements=cumulative.size)
@@ -194,6 +263,8 @@ class HeightConservativeMap:
         self.last_domain_reconciliation=None
         self.execution_timings=[]
         self.below_ground=None
+        self._heat=self._heat_layers=self._carrier=None
+        self._carrier_lock=threading.Lock()
         self.source_zgrid=np.asarray(source_zgrid,dtype=np.float64)
         self.target_zgrid=np.asarray(target_zgrid,dtype=np.float64)
         self.source_dzw=np.asarray(source_dzw,dtype=np.float64)
@@ -258,6 +329,7 @@ class HeightConservativeMap:
         if not endpoint_alignment:
             self.receipt['vertical_remap'].update(method='absolute physical-height limited layer integration with explicit global terrain-domain reconciliation',
                 total_column_conservation=False,global_conservation=True,
+                near_ground_depth_m=NEAR_GROUND_M if len(self.near_ground()) else 0.,
                 terrain_domain_reconciliation='positive products scaled uniformly; signed products receive a uniform computational-density correction; field-specific amounts retained')
             if domain_reconciliation=='local':
                 self.receipt['vertical_remap'].update(
@@ -265,6 +337,34 @@ class HeightConservativeMap:
                     total_column_conservation=True,
                     terrain_domain_reconciliation='each target column retains its horizontal-overlap source integral; only lower support layers reconciled',
                     domain_support_depth_m=self.domain_support_depth_m)
+
+    def near_ground(self):
+        """The share of each of the lowest layers taken along the layers (layer, target cell): :data:`NEAR_GROUND_M`.
+
+        No layer on a terrain-aligned map, which follows the ground all the way up, nor between two different sets of
+        nominal levels, where one layer number is not one height above the ground.
+        """
+        held=getattr(self,'_near_ground',None)
+        if held is None:
+            held=np.zeros((0,len(self.target_area)))
+            if not self.endpoint_alignment and np.array_equal(self.source_dzw,self.target_dzw):
+                centres=.5*(self.target_zgrid[:-1]+self.target_zgrid[1:])-self.target_zgrid[0]
+                x=np.clip(centres/NEAR_GROUND_M,0.,1.)
+                share=1.-x*x*(3.-2.*x)
+                held=share[:int(np.count_nonzero(share.any(axis=1)))]
+            self._near_ground=held
+        return held
+
+    def follow_temperature(self,heat):
+        """Name the heat product (density times theta) of the coming move: :meth:`_carrier_layers` reads it."""
+        self._carrier=self._heat_layers=None
+        self._heat=None if self.endpoint_alignment else heat
+
+    def _near_ground_ratio(self,result,values,density,own):
+        """What a product is per unit of mass in the lowest layers: the donors' mean along the layer at the ground, the
+        height map's own at :data:`NEAR_GROUND_M` and above, and a smooth step between.  ``own`` is the height map's mass."""
+        share=self.near_ground();n=len(share)
+        return (1.-share)*(result[:n]/own)+share*self.intensive(np.asarray(values[:n],dtype=np.float64)/density[:n])
 
     def intensive(self,values):
         """Surface/land fields have no atmospheric vertical coordinate."""
@@ -289,6 +389,7 @@ class HeightConservativeMap:
         remap (including terrain-domain reconciliation) to a rate is wrong.
         Interpolate each donor in height, then take its area-weighted mean.
         Outside the donor's centre range retain its nearest endpoint value.
+        The lowest layers follow the ground (:data:`NEAR_GROUND_M`).
         Extra axes between level and cell are carried independently.
         """
         values = np.asarray(values, dtype=np.float64)
@@ -322,6 +423,9 @@ class HeightConservativeMap:
                     source[upper, j, self.cols] - source[k, j, self.cols])
                 result[level, j] = np.bincount(self.rows, weights=self.areas * carried,
                     minlength=len(self.target_area)) / self.target_area
+        share = self.near_ground(); near = len(share)
+        if near:
+            result[:near] = (1. - share)[:, None] * result[:near] + share[:, None] * self.horizontal.intensive(source[:near])
         return result.reshape((len(self.target_dzw), *middle, len(self.target_area)))
 
     def interface_intensive(self, values):
@@ -402,6 +506,60 @@ class HeightConservativeMap:
         initialization cooled it by the same 15 K. Its surface pressure ran
         at 1.0 Pa/s for 30 min after the move against 0.46-0.59 in the
         fixed run.
+
+        A product given with its density follows the ground in its lowest
+        layers (:data:`NEAR_GROUND_M`).
+        """
+        if receipt is None:
+            receipt={}
+        values=np.asarray(values)
+        n=len(self.near_ground()) if density is not None else 0
+        if not n:
+            result,column=self._layer_products(values,density,receipt)
+        else:
+            density=np.asarray(density)
+            if values is density:
+                result,column=self._carrier_layers(density,receipt)
+            else:
+                own,lowest=self._carrier_layers(density)
+                held=self._heat_layers if values is self._heat else None
+                if held is None:
+                    result,column=self._layer_products(values,density,receipt)
+                else:
+                    self._heat_layers=None
+                    result,column=held[:2];receipt.update(held[2])
+                result[:n]=self._near_ground_ratio(result,values,density,own)*lowest
+        return self._reconciled(values,result,column,receipt)
+
+    def _carrier_layers(self,density,receipt=None):
+        """The carrier's mass on the target, before its total is reconciled.
+
+        In the lowest layers it is the heat product at its own height, which is the pressure there, over the temperature
+        of the new ground (:meth:`follow_temperature`).  THE BREAKAGE THIS PREVENTS (the same move, 22 Dec 2026): with the
+        height map's own mass the colder air had too low a pressure for the column above it, and the column balance after
+        the map (moving_balance.project_columns) put the pressure right by warming that air again: the lowest layer over
+        land came out 0.35 K too warm with the temperature of the new ground as without it.
+
+        The lowest layers are kept for the products of the same move: the height map's own mass and the carried one, which
+        is what a call without a ``receipt`` gives, integrated here if they are not held.
+        """
+        with self._carrier_lock:
+            if receipt is None and self._carrier is not None and self._carrier[0] is density:
+                return self._carrier[1:]
+            result,column=self._layer_products(density,density,{} if receipt is None else receipt)
+            n=len(self.near_ground());own=result[:n].copy()
+            if self._heat is not None:
+                receipts={}
+                heat,integral=self._layer_products(self._heat,density,receipts)
+                self._heat_layers=(heat,integral,receipts)
+                result[:n]=heat[:n]/self._near_ground_ratio(heat,self._heat,density,own)
+            self._carrier=(density,own,result[:n].copy())
+            return self._carrier[1:] if receipt is None else (result,column)
+
+    def _layer_products(self,values,density,receipt):
+        """``(layer means, column integrals)`` of one product at its own heights, before its total is reconciled.
+
+        The column integrals are None where the card kept them; only the local reconciliation reads them.
         """
         values=np.asarray(values,dtype=np.float64)
         if values.shape!=(len(self.source_dzw),len(self.source_area)):
@@ -423,9 +581,8 @@ class HeightConservativeMap:
             # Profiles, integral, positive roundoff and layer difference on the card, word for word the host
             # path below (moving_vertical_cuda.device_layer_result); the totals and the rescale stay here.
             from .moving_vertical_cuda import device_layer_result
-            if receipt is None:
-                receipt={}
             receipt['domain']=None
+            target_cumulative=None
             result, receipt['positivity'] = device_layer_result(self, values, density, positive)
         else:
             means, slopes, cumulative = _source_profiles(self, values, density, positive)
@@ -459,19 +616,24 @@ class HeightConservativeMap:
                 # above-top extrapolation can change a column's carried mass.
                 target_cumulative[-1]=np.bincount(self.rows,weights=self.areas*cumulative[-1,self.cols],
                                                  minlength=len(self.target_area))
-            if receipt is None:
-                receipt={}
             receipt['positivity']=None
             receipt['domain']=None
             if positive:
                 target_cumulative,receipt['positivity']=positive_cumulative_roundoff(
-                    target_cumulative, absolute_height=not self.endpoint_alignment)
+                    target_cumulative, absolute_height=not self.endpoint_alignment,
+                    allowance=self.column_reversal_allowance())
             result=np.diff(target_cumulative,axis=0)/(self.target_dzw[:,None]*self.target_area)
+        return result,None if target_cumulative is None else target_cumulative[-1]
+
+    def _reconciled(self,values,result,column,receipt):
+        """``result`` with the source's total: an absolute-height map loses and gains air at the ground."""
+        values=np.asarray(values,dtype=np.float64)
+        positive=bool(np.all(values>=0))
         if not self.endpoint_alignment:
             before=self.totals(values,source=True)[0]
             raw=self.totals(result,source=False)[0]
             if self.domain_reconciliation=='local':
-                return self._reconcile_local_columns(values,result,target_cumulative[-1],before,raw,receipt)
+                return self._reconcile_local_columns(values,result,column,before,raw,receipt)
             if positive:
                 if raw<=0 and before!=0:raise ValueError('positive absolute-height integral is not positive')
                 factor=1. if before==raw==0 else before/raw
@@ -500,6 +662,7 @@ class HeightConservativeMap:
         """
         if self.endpoint_alignment:
             return
+        self._carrier=self._heat_layers=None   # the air lent below a donor's ground changes with it
         theta=np.asarray(theta,dtype=np.float64)[0]
         exner=np.asarray(exner,dtype=np.float64)[0]
         loading=np.ones_like(theta) if loading is None else np.asarray(loading,dtype=np.float64)[0]
@@ -535,6 +698,16 @@ class HeightConservativeMap:
         run_tasks([lambda level=level: layer(level) for level in range(len(self.sample_height))], workers=4)
         if np.any(self.below_ground<0):
             raise ValueError('sub-ground extension produced negative mass')
+
+    def column_reversal_allowance(self):
+        """:func:`reversal_allowance` of every target column of this map: the processor's and the card's one bound."""
+        held = getattr(self, '_column_reversal_allowance', None)
+        if held is None:
+            reach = np.zeros(len(self.target_area))
+            np.maximum.at(reach, self.rows, (abs(self.source_centres)/self.source_dz).max(axis=0)[self.cols])
+            held = self._column_reversal_allowance = reversal_allowance(
+                np.bincount(self.rows, minlength=len(reach)), reach, absolute_height=not self.endpoint_alignment)
+        return held
 
     def _lowest_density_slope(self, density):
         """The lowest-layer physical density slope :meth:`mass_intensive` uses for ``density``."""

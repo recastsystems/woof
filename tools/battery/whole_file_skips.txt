@@ -1,0 +1,65 @@
+# Card test files that may skip every test at a release, each with what it reads and why no leg has it yet.
+#
+# tools/release/cut/gpu_gate.py (from 3.0.21) refuses a release in which a file of tools/battery/gpu_shard_files.txt
+# ran no test, unless the strict leg or the fast leg (tools/battery/gate_legs.py) ran it, or it is named here with
+# its reason; a file of the strict or the fast list that runs no test fails its leg unless it is named here.
+# Before that check the nudging and surface FDDA files skipped at every release for want of a variable no gate set,
+# while must_run_gates.txt said a leg ran them; a file that stops running now has to be named here.
+# A row leaves this list when the gate machines hold what it reads.  Started from the 3.0.19 gate (E-61290cab82).
+#
+# References built from pinned WRF or CCPP Fortran (tools/*_oracle/build.sh): not yet staged on the gate machines.
+tests/test_cammgmp_wrf461_parity.py  # CAMMGMP oracle fixture cases.bin (tools/cammgmp oracle build)
+tests/test_camzm_launcher_wrf461_parity.py  # CAMZM_ORACLE_DIR (tools/camzm_wrf461_oracle/build.sh output)
+tests/test_cldfra2_coupled_gpu.py  # WOOF_CLDFRA2_COUPLED_ROOT (coupled_build.sh output)
+tests/test_cldfra2_gpu.py  # WRF_SOURCE_ROOT, the pinned public WRF source for the Fortran oracle
+tests/test_gfs_mp_post.py  # GFS_MP_POST_ORACLE_LIBRARY and GFS_MP_POST_COLUMNS (tools/gfs_mp_post_oracle/build.py)
+tests/test_gfs_nsst_columns.py  # WOOF_NSST_REF, the Fortran NSST record
+tests/test_noahmp_btran_options.py  # WOOF_NOAHMP_NATIVE_LSM, the pinned public WRF v4 Noah-MP source
+tests/test_rrtmg_lw_cuda.py  # RRTMG LW oracle fixtures (tools/rrtmg_wrf461_oracle/lw_build.sh)
+tests/test_rrtmg_lw_speed_identity.py  # LW_SPEED_INPUTS and LW_SPEED_ORACLE (tools/rrtmg_wrf461_oracle)
+tests/test_satmedmf_ccpp_oracle.py  # SATMEDMF_ORACLE_LIBRARY (tools/satmedmf_ccpp_oracle build)
+tests/test_satmedmf_gfsv17.py  # SATMEDMF_GFSV17_ORACLE_LIBRARY (tools/satmedmf_ccpp_oracle/build_gfsv17.py)
+tests/test_sfclay_noftz_regression.py  # a fresh Fortran stream; its portable unit fixtures grade the regression on every leg
+tests/test_sfire_regime_receipt.py  # SFIRE_REGIME_FIXTURES, the corrected native corpus
+tests/test_tempo_column_oracle_gpu.py  # TEMPO_ORACLE_DIR and TEMPO_TABLE_DIR
+tests/test_uwpbl_caleddy_wrf471_parity.py  # UWPBL_ORACLE_DIR (tools/uwpbl_wrf471_oracle/build.sh output)
+tests/test_uwpbl_driver_wrf471_parity.py  # UWPBL_ORACLE_DIR (tools/uwpbl_wrf471_oracle/build.sh output)
+tests/test_uwpbl_eddy_wrf471_parity.py  # UWPBL_ORACLE_DIR (tools/uwpbl_wrf471_oracle/build.sh output)
+tests/test_uwpbl_vdiff_wrf471_parity.py  # UWPBL_ORACLE_DIR (tools/uwpbl_wrf471_oracle/build.sh output)
+tests/test_uwshcu_wrf461_parity.py  # UWSHCU_ORACLE_DIR (tools/uwshcu_wrf461_oracle/build.sh output)
+tests/test_phy_prep_thermodynamics.py  # WRF_SOURCE_ROOT and gfortran for the live WRF expression (strict leg)
+tests/test_smallstep_wrf_exact.py  # WOOF_SMALLSTEP_ORACLE_LIB, the compiled unmodified WRF small-step oracle (strict leg)
+tests/test_thompson_aerosol_libm.py  # its oracle was captured on glibc 2.39; the gate hosts run glibc 2.43
+#
+# Real inputs or retained runs.
+tests/test_ad_gfs_v17_step.py  # WOOF_GFS_V17_POOL, a reference-harness 00_pool_before_get_prs_fv3.nc
+tests/test_ad_regional_wrfinput_gpu.py  # WOOF_AD_WRFINPUT, a real 3 km WRF-input start folder
+tests/test_cam_runtime_gpu.py  # the real WRF CAM assets
+tests/test_coupled_radar_initialization_gpu.py  # a captured call and its stock recording
+tests/test_coupled_slope_initialization_gpu.py  # real native input or captured terrain with its stock hash
+tests/test_ensemble_nested_concurrent_gpu.py  # WOOF_TEST_NESTED_PREPARED_ROOT and WOOF_TEST_NESTED_EXPERIMENT_CONFIG, a retained sealed tree
+tests/test_gfs_radiation_inputs.py  # WOOF_GFS_FIX_DIR, the GFS fix files
+tests/test_may1999_smoke.py  # the staged May 1999 ERA5 and WPS resources
+tests/test_mskf_forecast_restart_identity.py  # the coupled public MSKF input pair
+tests/test_nextgen_lake_prepare_cuda.py  # NEXTGEN_LAKE_FRAGMENT, a nextgen-reservoir-prepare --fabric output
+tests/test_noahowp_clock_cuda.py  # a Rust-prepared Noah-OWP initial packet
+tests/test_offline_child_mosaic_execution.py  # an archived mosaic parent and child initialization
+tests/test_real74_d01.py  # the WRF_1974_MP55 reference bundle
+tests/test_rrtmg_legacy_forecast.py  # the read-only 1974 reference bundle
+tests/test_thompson_default_adapter_composition.py  # WOOF_THOMPSON_TABLE_ROOT with the validated classic tables
+#
+# The card or machine shape.
+tests/test_acoustic_nz_tiers.py  # the CUDA toolkit (nvcc), which the gate hosts do not install
+tests/test_ruc_nzs_tier.py  # the CUDA toolkit (nvcc), which the gate hosts do not install
+tests/test_lin_frame_arithmetic.py  # its frame recording was measured at sm120 with NVRTC 12.9.86
+tests/test_mynn_noah_surface_identity.py  # its digest was captured on an RTX 4090; the gate cards are a 5090 and a 5070 Ti
+tests/test_surface_certified_identity.py  # its digests were captured on an RTX 4090; the gate cards are a 5090 and a 5070 Ti
+tests/test_sfire_smoke_two_cards_gpu.py  # two physical cards in one process
+tests/test_wrfout_device_gpu.py  # two visible cards in one process
+#
+# Opt-in runs that measure rather than check.
+tests/test_noahmp_device_column_cost.py  # WOOF_NOAHMP_WIDTH_SWEEP=1, a width sweep
+tests/test_noahmp_frame_provenance.py  # a fresh process that reads the real card, opt-in
+#
+# Process shapes no leg starts yet.
+tests/test_advect_wrf_exact.py  # a process with exact advection selected before import

@@ -5354,6 +5354,7 @@ tp = (((p-plutop))*rdpr);
 qq = (tp-truncf(tp));
 // WRF:4465
 iptb = (((int)(tp))+1);
+DENG_LAST_CELL(iptb,qq,tp,kfnp-1)
 // WRF:4473
 bth = ((((the0k((iptb+1))-the0k(iptb)))*qq)+the0k(iptb));
 // WRF:4474
@@ -5362,6 +5363,7 @@ tth = (((thes-bth))*rdthk);
 pp = (tth-truncf(tth));
 // WRF:4476
 ithtb = (((int)(tth))+1);
+DENG_LAST_CELL(ithtb,pp,tth,kfnt-1)
 // WRF:4477
 if(((((iptb>=220)||(iptb<=1))||(ithtb>=250))||(ithtb<=1))) {
 // WRF:4480
@@ -5714,6 +5716,7 @@ tp = (((p-plutop))*rdpr);
 qq = (tp-truncf(tp));
 // WRF:4785
 iptb = (((int)(tp))+1);
+DENG_LAST_CELL(iptb,qq,tp,kfnp-1)
 // WRF:4792
 bth = ((((the0k((iptb+1))-the0k(iptb)))*qq)+the0k(iptb));
 // WRF:4793
@@ -5722,6 +5725,7 @@ tth = (((thes-bth))*rdthk);
 pp = (tth-truncf(tth));
 // WRF:4795
 ithtb = (((int)(tth))+1);
+DENG_LAST_CELL(ithtb,pp,tth,kfnt-1)
 // WRF:4796
 if(((((iptb>=220)||(iptb<=1))||(ithtb>=250))||(ithtb<=1))) {
 // WRF:4798

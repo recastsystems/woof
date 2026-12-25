@@ -146,10 +146,20 @@ def test_another_ensembles_edges_under_one_member_read_the_start_members_number(
     assert value["member"] == 3 and value["boundary_member"] == 7
 
 
+def test_an_hrrr_start_with_another_sources_boundaries_asks_for_the_two_hours_its_decoder_takes(tmp_path, engine_ok):
+    _, value = _plan(tmp_path, "--source", "hrrr", "--cycle", "2026-07-28T12", "--hours", "12", "--boundary-source", "ifs")
+    start, edges = door._met_series(value)
+    assert door._series_hours(start) == (0, 1) and door._series_hours(edges) == (0, 12)
+    _, value = _plan(tmp_path, "--source", "hrrr", "--cycle", "2026-07-28T12", "--hours", "12")
+    assert door._series_hours(value) == (0, 12)
+
+
 def test_plain_starts_keep_their_words(tmp_path):
     _, value = _plan(tmp_path, "--source", "rrfs", "--cycle", "2026-12-07T00", "--hours", "6")
     assert door._series_words(value) == [] and door._series_hours(value) == (0, 6)
-    start, _ = door._met_series(value)
+    assert value["boundary_source"]["id"] == "rrfs" and len(door._met_series(value)) == 1
+    _, split = _plan(tmp_path, "--source", "rrfs", "--boundary-source", "gfs", "--cycle", "2026-12-07T00", "--hours", "6")
+    start, _ = door._met_series(split)
     assert door._series_words(start) == [] and door._series_hours(start) == (0, 0)
     assert door.member_brand_argv(SimpleNamespace(brand=None), value) == []
     _, gefs = _plan(tmp_path, "--source", "gefs", "--member", "3", "--cycle", "2026-11-11T12", "--hours", "6")
@@ -178,7 +188,7 @@ def test_stage_passes_member_and_lead_to_the_intermediate_door(tmp_path, engine_
     assert argv[-4:] == ["--lead-hours", "6", "--member", "3"]
     # the intermediate door parses the same words
     parsed = build_parser().parse_args(argv)
-    assert parsed.member == 3 and parsed.lead_hours == 6 and parsed.start_condensate == "source"
+    assert parsed.member == 3 and parsed.lead_hours == 6 and parsed.start_condensate == "auto"
 
 
 class _Target:
@@ -327,3 +337,139 @@ def test_every_refs_row_waits_for_its_companion_as_the_site_does():
     rows = {row["id"]: row for row in load_table()["sources"]}
     for rid in ("rrfs-ens", "rrfs-ens-ak", "rrfs-ens-hi", "rrfs-ens-pr"):
         assert rows[rid]["posting"]["lag_minutes"] >= 112, rid
+
+
+# ---------------------------------------------------------------------------
+# a REFS member takes the deterministic run's cloud and precipitation by default
+# ---------------------------------------------------------------------------
+def _compose_of(calls):
+    return [call for call in calls if call[3] != "fetch"]
+
+
+def test_a_member_takes_the_companions_clouds_unless_told_not_to():
+    """THE BREAKAGE: REFS files carry no cloud and no precipitation, and the companion that has them was off by
+    default, so every member spent its first hours building the storms already on the map."""
+    rows = _rows()
+    companion = "rrfs-ens-member-companion-condensate-grib2-v1"
+    assert packaged.condensate_profile(rows["rrfs-ens"]) == packaged.condensate_profile(rows["rrfs-ens"], "auto") == companion
+    assert packaged.condensate_profile(rows["rrfs-ens"], "source") is None
+    assert "rrfs-ens" in packaged.lending_rows() and "rrfs" not in packaged.lending_rows()
+    # Every other row keeps its own profile.
+    assert packaged.condensate_profile(rows["rrfs"]) == rows["rrfs"]["intermediate"]["profile"]
+    assert packaged.dry_start_line(rows["rrfs"]) is None and packaged.dry_start_line(rows["rrfs-ens"]) is None
+    for argv in (["regional", "--source", "rrfs-ens", "--work-dir", "w"], ["intermediate", "--source", "rrfs-ens", "--grib-dir", "g",
+                                                        "--cycle", "2026-12-07T00", "--out-dir", "o"]):
+        assert build_parser().parse_args(argv).start_condensate == "auto"
+
+
+@pytest.mark.parametrize("map_", ["ak", "hi", "pr"])
+def test_a_member_on_the_other_maps_takes_the_rrfs_of_its_own_map(monkeypatch, map_):
+    """THE BREAKAGE: the three maps beside CONUS had no companion profile, so a member there always began with no cloud
+    and no rain.  gpuwm 3.1.0 packages one for each; an earlier woof still starts dry, and the line names the upgrade."""
+    import woof.source_authorities as authorities
+    from woof.hex.hrrr_intermediate import IntermediateRefusal
+    name, lent = f"rrfs-ens-{map_}", f"rrfs-ens-{map_}-member-companion-condensate-grib2-v1"
+    row = _rows()[name]
+    monkeypatch.setattr(authorities, "packaged_profile_ids", lambda: (lent,))
+    assert packaged.condensate_profile(row) == lent and packaged.dry_start_line(row) is None
+    assert name in packaged.lending_rows() and packaged.condensate_profile(row, "source") is None
+    monkeypatch.setattr(authorities, "packaged_profile_ids", lambda: ())
+    assert packaged.condensate_profile(row) == row["intermediate"].get("profile")
+    assert name not in packaged.lending_rows() and "woof 3.1.0 or later" in packaged.dry_start_line(row)
+    with pytest.raises(IntermediateRefusal, match="woof 3.1.0 or later"):
+        packaged.condensate_profile(row, "companion")
+
+
+def test_an_explicit_dry_start_and_split_edges_travel_by_name(tmp_path, engine_ok):
+    _, value = _plan(tmp_path, "--source", "rrfs-ens", "--member", "3", "--cycle", "2026-12-07T00", "--hours", "6",
+                     "--start-condensate", "source", "--boundary-member", "m001")
+    assert value["start_condensate"] == "source"
+    start, edges = door._met_series(value)
+    assert door._series_words(start) == ["--member", "3", "--start-condensate", "source"]
+    # Edges of their own stay as published, whatever the start takes.
+    _, value = _plan(tmp_path, "--source", "rrfs-ens", "--member", "3", "--cycle", "2026-12-07T00", "--hours", "6",
+                     "--boundary-member", "m001")
+    start, edges = door._met_series(value)
+    assert door._series_words(start) == ["--member", "3"]
+    assert door._series_words(edges) == ["--member", "1", "--start-condensate", "source"]
+
+
+def test_the_download_beside_the_mesh_takes_the_records_the_start_reads(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(door.subprocess, "run", lambda argv, **k: seen.append(argv) or SimpleNamespace(returncode=0))
+    base = ["rrfs-ens", str(tmp_path / "grib"), "2026-12-06T18", str(tmp_path / "met"), "16", "0", "1", "--member=3"]
+    door._prefetch_source(base)
+    door._prefetch_source([*base, "--start-condensate=source"])
+    assert seen[0][seen[0].index("--record-profile") + 1] == "rrfs-ens-member-companion-condensate-grib2-v1"
+    assert "--record-profile" not in seen[1]
+
+
+def _build_member(tmp_path, said, **words):
+    from datetime import datetime
+    return packaged.build_packaged_intermediates(
+        source="rrfs-ens", grib_dir=tmp_path / "grib", cycle=datetime(2026, 12, 6, 18), hours=(6, 7),
+        target=_Target(), out_dir=tmp_path / "met", workers=2, log=said.append, physics_suite="hrrrv5",
+        member=3, lead_hours=6, **words)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="WPS intermediate names carry ':', which NTFS reads as a stream")
+def test_a_companion_that_cannot_be_used_leaves_a_dry_start_and_one_line(tmp_path, engine_ok, monkeypatch):
+    calls = _fake_engine(tmp_path, monkeypatch, leads=[6, 7])
+    good = packaged.subprocess.run
+
+    def run(argv, **words):
+        if argv[3] != "fetch" and "--profile" in argv:
+            calls.append(list(argv))
+            return SimpleNamespace(returncode=2, stdout="",
+                                   stderr="woof source-intermediate: the compose needs 27.0 GB, 12.0 GB is free\n")
+        return good(argv, **words)
+
+    monkeypatch.setattr(packaged.subprocess, "run", run)
+    said = []
+    receipt = _build_member(tmp_path, said)
+    assert receipt["condensate"] == "source" and receipt["condensate_fallback"].startswith("the compose needs 27.0 GB")
+    lines = [line for line in said if line.startswith("START ")]
+    assert len(lines) == 1 and "as published, with no cloud or precipitation" in lines[0] and "27.0 GB" in lines[0]
+    fetches = [call for call in calls if call[3] == "fetch"]
+    assert "--record-profile" in fetches[0] and "--record-profile" not in fetches[1]
+    assert fetches[1][fetches[1].index("--out") + 1].endswith("as-published")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="WPS intermediate names carry ':', which NTFS reads as a stream")
+def test_the_companion_asked_for_by_name_still_stops_when_it_cannot_be_had(tmp_path, engine_ok, monkeypatch):
+    _fake_engine(tmp_path, monkeypatch, leads=[6, 7])
+    good = packaged.subprocess.run
+    monkeypatch.setattr(packaged.subprocess, "run", lambda argv, **words: (
+        SimpleNamespace(returncode=2, stdout="", stderr="woof source-intermediate: 12.0 GB is free\n")
+        if "--profile" in argv and argv[3] != "fetch" else good(argv, **words)))
+    with pytest.raises(IntermediateRefusal, match="12.0 GB is free"):
+        _build_member(tmp_path, [], condensate="companion")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="WPS intermediate names carry ':', which NTFS reads as a stream")
+@pytest.mark.parametrize("last, told", [
+    ("RuntimeError: deep soil donor gfs unavailable\n", "Could not prepare rrfs-ens; see "),
+    ("woof source-intermediate: the source ends at 50 hPa\n", "the source ends at 50 hPa")])
+def test_the_engine_banner_is_never_the_composes_refusal(tmp_path, engine_ok, monkeypatch, last, told):
+    """THE BREAKAGE (24 Dec 2026): a NAM start that could not reach GFS for the air above 50 hPa gave "gpuwm 3.0.20 --
+    editable source at ..." as its reason, the one line of the compose that began with its name."""
+    _fake_engine(tmp_path, monkeypatch, leads=[6, 7])
+    good = packaged.subprocess.run
+    banner = "woof source-intermediate: woof 3.0.20 -- installed wheel at /v/woof\n"
+    monkeypatch.setattr(packaged.subprocess, "run", lambda argv, **words: (
+        SimpleNamespace(returncode=1, stdout="", stderr=banner + last)
+        if "--profile" in argv and argv[3] != "fetch" else good(argv, **words)))
+    with pytest.raises(IntermediateRefusal) as said:
+        _build_member(tmp_path, [], condensate="companion")
+    assert str(said.value).startswith(told)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="WPS intermediate names carry ':', which NTFS reads as a stream")
+def test_a_member_built_without_the_word_is_wet(tmp_path, engine_ok, monkeypatch):
+    calls = _fake_engine(tmp_path, monkeypatch, leads=[6, 7])
+    said = []
+    receipt = _build_member(tmp_path, said)
+    assert receipt["condensate"] == "companion" and "condensate_fallback" not in receipt
+    compose = _compose_of(calls)[0]
+    assert compose[compose.index("--profile") + 1] == "rrfs-ens-member-companion-condensate-grib2-v1"
+    assert not [line for line in said if line.startswith("START ")]

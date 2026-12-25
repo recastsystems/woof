@@ -108,23 +108,53 @@ def parse_lead(text: str, cycle: str | None) -> tuple[float | None, str | None]:
 
 
 def parse_region(text: str) -> tuple[dict | None, str | None]:
-    """A region from the question's words: 'at 52N 30W', a named place (the longest name that appears)."""
+    """A region from the question's words: 'at 52N 30W', or the smallest place it names (a city before its state)."""
     t = text.lower()
     m = re.search(r"(\d+(?:\.\d+)?)\s*°?\s*([ns])[\s,]+(\d+(?:\.\d+)?)\s*°?\s*([ew])\b", t)
     if m:
         lat = float(m.group(1)) * (1 if m.group(2) == "n" else -1)
         lon = float(m.group(3)) * (1 if m.group(4) == "e" else -1)
         return {"circle": {"lat": lat, "lon": lon, "radius_km": 600.0}}, f"'{m.group(0)}'"
-    best = None
-    for place in places():
-        for name in place["names"]:
-            if re.search(r"\b" + re.escape(name) + r"\b", t) and (best is None or len(name) > len(best[0])):
-                best = (name, place)
-    if best:
-        p = best[1]
-        return {"circle": {"lat": p["lat"], "lon": p["lon"], "radius_km": p["radius_km"]}, "name": best[0]}, \
-            f"'{best[0]}' (places table)"
+    found = [(m.start(), m.end(), name, place) for place in places() for name in place["names"]
+             for m in re.finditer(r"(?<!\w)" + re.escape(name) + r"(?!\w)", t)]
+    # "mexico" inside "new mexico" is not a second place, and "southeast texas" is a part of Texas, not the Southeast.
+    found = [f for f in found if not any(g is not f and g[0] <= f[0] and f[1] <= g[1] for g in found)
+             and not (f[2] in ("northeast", "southeast") and any(g[0] == f[1] + 1 for g in found))]
+    if found:
+        _, _, name, p = min(found, key=lambda f: (f[3]["radius_km"], f[0]))
+        return {"circle": {"lat": p["lat"], "lon": p["lon"], "radius_km": p["radius_km"]}, "name": name}, \
+            f"'{name}' (places table)"
     return None, None
+
+
+#: Words after "in", "over", "near" ... that are not the name of a place.
+_NOT_A_PLACE = frozenset("""
+this that these those it its a an the my our your his her their there here which what where when all any some each every both most more
+analysis analyses forecast forecasts run runs model models start starts hour hours day days time times night morning evening afternoon week
+weekend month season year spring summer autumn fall winter today tomorrow yesterday general advance fact detail order part place places area
+areas region regions case cases land water sea ocean seas oceans snow rain rainfall ice ground surface air mountains mountain terrain coast
+coastline valley country state city world globe earth north south east west northern southern eastern western central middle center centre
+pressure temperature temperatures wind winds depth strength intensity size total amount low lows high highs storm storms cyclone front track
+january february march april may june july august september october november december monday tuesday wednesday thursday friday saturday sunday
+first last next previous about than then zero one two three four five six twelve half between response comparison error errors truth reality
+gfs ifs icon aifs era5 gefs ecmwf dwd ncep noaa utc hpa warm cold dry wet end beginning tropics tropical hemisphere latitude latitudes
+""".split())
+
+
+def unknown_place(text: str) -> str | None:
+    """A place the question names that the table does not hold, or None.  Asked only when no known place was found.
+
+    THE BREAKAGE THIS PREVENTS (0.7.13): "why was the storm in Oklahoma too weak?" was planned on whichever low of the globe had
+    the largest pressure error, and nothing said the place was not known."""
+    named = r"[A-Z][\w'.\-]*[a-z][\w'\-]*"
+    before = r"(?:in|near|over|around|across|outside|off|at|hit|of|from|for|to|toward|towards)"
+    for m in re.finditer(r"\b" + before + r"\s+(?:the\s+)?(" + named + r"(?:\s+" + named + r")*)", text or ""):
+        if not {w.lower() for w in m.group(1).split()} <= _NOT_A_PLACE:
+            return m.group(1)
+    for m in re.finditer(r"\b(?:in|near|over|around|across|outside)\s+(?:the\s+)?([a-z][a-z'\-]{2,})\b", text or ""):
+        if m.group(1) not in _NOT_A_PLACE:
+            return m.group(1)
+    return None
 
 
 def refers_back(text: str) -> bool:
@@ -135,7 +165,7 @@ def refers_back(text: str) -> bool:
 #: The units a measure's amount is in, first choice first; a distance in km is a mesh or a shift, not an amount.
 MEASURE_UNITS = {"low_depth": ("hPa",), "high_strength": ("hPa",), "ps_box": ("hPa",), "rain_box": ("mm",),
                  "rain_centroid_lon": ("km", "deg"), "rain_centroid_lat": ("km", "deg"), "t2m_box": ("K",),
-                 "wind10_max": ("m/s", "kt")}
+                 "wind10_max": ("m/s", "kt"), "wind10_mean": ("m/s", "kt")}
 
 
 def parse_amount(text: str, measure: str | None = None) -> dict | None:
@@ -175,6 +205,17 @@ def parse_sources(text: str) -> list[str]:
         if re.search(r"\b" + word + r"\b", t) and row not in out:
             out.append(row)
     return out
+
+
+#: The clause of a what-if that names its edit: from "if", or from a verb that opens the question, to the question after it.
+_EDIT_CLAUSE = re.compile(r"(?:\b(?:what\s+)?if\b|^\s*(?:warm|cool|heat|chill|dry|moisten|raise|lower|increase|decrease|add|remove|take away|"
+                          r"insert|shift|move)\b).*?(?=[:;?]|,\s*(?:how|what|does|do|would|will|is|where|when)\b|$)", re.S)
+
+
+def without_the_edit(text: str) -> str:
+    """A what-if's words less the clause that names its edit.  THE BREAKAGE THIS PREVENTS (20 Dec 2026): "what if the sea surface were 2 K
+    warmer?" was planned on the 2 m temperature, read from "warmer", which is the edit and not what is asked about."""
+    return _EDIT_CLAUSE.sub(" ", text, count=1)
 
 
 def parse_edits(text: str, region: dict | None) -> list[dict]:
@@ -243,6 +284,12 @@ def parse_question(text: str, fields: Mapping[str, Any] | None = None, case: Map
         else:
             q["kind"], q["template"] = "forecast", "forecast"
             q["assumed"].append("no kind of question was recognised; a forecast and its measure are shown")
+    if not fields.get("measure") and q["template"] != "whatif":
+        for row in book["unmeasured"]["rows"]:
+            hit = _search(row["patterns"], t)
+            if hit:
+                q["unmeasured"] = {"asks": row["asks"], "words": hit}
+                break
     if q.get("outside"):
         q["template"] = q["outside"]["nearest"]
         q["kind"] = next((k["id"] for k in book["kinds"] if k["template"] == q["template"]), q["template"])
@@ -255,7 +302,8 @@ def parse_question(text: str, fields: Mapping[str, Any] | None = None, case: Map
             q["cycle"] = f"{m.group(1)}T{m.group(2)}"
             q["parsed"].append({"field": "cycle", "value": q["cycle"], "from": f"'{m.group(0)}'"})
     q["source"] = fields.get("source") or case.get("source") or DEFAULT_CASE["source"]
-    q["mesh"] = fields.get("mesh") or case.get("mesh") or DEFAULT_CASE["mesh"]
+    if fields.get("mesh") or case.get("mesh"):       # else the plan takes the finest its card holds (case_mesh_for)
+        q["mesh"] = fields.get("mesh") or case.get("mesh")
     mentioned = parse_sources(t)
     if fields.get("other_sources") is not None:
         q["other_sources"] = list(fields["other_sources"])
@@ -288,8 +336,9 @@ def parse_question(text: str, fields: Mapping[str, Any] | None = None, case: Map
         q["measure"] = {"kind": "t850"}
         q["parsed"].append({"field": "measure", "value": "t850", "from": "850 hPa temperature"})
     else:
+        asked = without_the_edit(t) if q["template"] == "whatif" else t
         for rule in rules:
-            hit = _search(rule["patterns"], t)
+            hit = _search(rule["patterns"], asked)
             if hit:
                 q["measure"] = {"kind": rule["kind"], "feature": rule["feature"]}
                 q["parsed"].append({"field": "measure", "value": rule["kind"], "from": f"the words '{hit}'"})
@@ -313,6 +362,8 @@ def parse_question(text: str, fields: Mapping[str, Any] | None = None, case: Map
         q["region"] = fields["region"]
     else:
         region, words = parse_region(t)
+        if not region and unknown_place(text) is not None:
+            q["unknown_place"] = unknown_place(text)
         if q["template"] == "bias" and not region:
             for name, bounds in (("northern hemisphere", (20, 90)), ("southern hemisphere", (-90, -20))):
                 if name in t:
@@ -324,9 +375,15 @@ def parse_question(text: str, fields: Mapping[str, Any] | None = None, case: Map
             q["parsed"].append({"field": "region", "value": region, "from": words})
         elif re.search(r"\b(this|that|the) (low|storm|cyclone|system|high)\b", t) or \
                 q["measure"]["kind"] in ("low_depth", "high_strength"):
-            q["region"] = {"auto": "worst_low"}
-            q["assumed"].append("the low is not placed: the plan takes the low whose depth at the lead differs "
-                                "most from the analysis (a supervisor may name another with --at LAT,LON)")
+            q["region"] = {"auto": "worst_low"}       # of the question's own feature: a question about a high takes a high
+            it = "high" if q["measure"]["kind"] == "high_strength" else "low"
+            if re.search(rf"\b(deepest|strongest|lowest|highest)\b[^.?!]{{0,24}}\b{it}\b", t, re.I):   # the question says which one
+                q["region"] = {"auto": "deepest"}
+                q["assumed"].append(f"the {it} is not placed: the plan takes the {'strongest' if it == 'high' else 'deepest'} {it} of the forecast "
+                                    "at the lead, as asked (a supervisor may name another with --at LAT,LON)")
+            else:
+                q["assumed"].append(f"the {it} is not placed: the plan takes the {it} whose {'strength' if it == 'high' else 'depth'} at the lead differs "
+                                    "most from the analysis (a supervisor may name another with --at LAT,LON)")
         else:
             q["missing"] = ["region"]
     if q["template"] == "whatif":
@@ -440,6 +497,24 @@ def forecast_need(steps: Sequence[Mapping[str, Any]]) -> tuple[int, str]:
                 and s["kind"] not in ("sensitivity", "param_grad", "maps")), default=(0, ""))
 
 
+#: The forecasts a question may be asked of, finest first.
+CASE_MESHES = ("global-60km", "global-120km")
+
+
+def case_mesh_for(card: Mapping[str, Any]) -> tuple[str, str]:
+    """The row of a question that names none: the finest of CASE_MESHES whose forecast this card holds, and the words that say so when it is
+    not the first.  THE BREAKAGE THIS PREVENTS (20 Dec 2026): every question on a 24 GB card was refused, because the plan always took the
+    60 km forecast, while the card holds the 120 km one."""
+    from .investigate_steps import FORECAST_MIB
+    free = int(card["total_mib"]) - 700 if card.get("total_mib") else None
+    for row in CASE_MESHES:
+        if free is None or FORECAST_MIB[row] <= free:
+            return row, "" if row == CASE_MESHES[0] else (
+                f"the forecast is taken at {MESHES[row]['dx_km']:g} km: this card has {free:,} MiB for it, and the "
+                f"{MESHES[CASE_MESHES[0]]['dx_km']:g} km one asks for {FORECAST_MIB[CASE_MESHES[0]]:,}")
+    return row, ""               # none fits: refuse_a_forecast_too_large names the smallest
+
+
 def refuse_a_forecast_too_large(steps: Sequence[Mapping[str, Any]], card: Mapping[str, Any]) -> None:
     """THE BREAKAGE THIS PREVENTS (20 Dec 2026): a 24 GB card was planned the 60 km forecast, which asks for a 32 GB card."""
     need, row = forecast_need(steps)
@@ -484,7 +559,7 @@ def gradient_mesh_for(card_total_mib: int | None, case_mesh: str = "global-60km"
         longest = max((t["longest"] for t in tried), default=0.0)
         ran = sorted({m for r in G.WINDOWS_RUN if r.door == door for m in r.metrics or ()} - {"theta_m"})
         raise PlanError(f"a gradient window of {window_h or 0:g} h is not run: " + "; ".join(f"{t['row']}: {t['not_run']}" for t in tried)
-                        + (f". Plan again with --set window_h={longest:g}" if longest else
+                        + (f". Plan again with --set window_h={longest:g}" if longest and abs(longest * 2 - round(longest * 2)) < 1e-9 else
                            f". A gradient was run for {', '.join(ran)} (docs/hillclimb-investigate.md). Asking whether another start would have "
                            "caught it takes no gradient" if ran else ""))
     tried = [t for t in tried if "price_mib" in t]
@@ -600,7 +675,8 @@ def quote_step(step: Mapping[str, Any], card: str, measured: Sequence[Mapping[st
         gradient_s = float(r.get("startup_s", 300.0)) + steps * float(r.get("s_per_step", 60.0))
         return {"card_s": round(gradient_s + check_s), "cpu_s": 0, "rate": r, "check_s": round(check_s)}
     if kind == "truth":
-        r = rate("init", mesh=mesh, source=step.get("source"), measured=measured)
+        rain = step.get("source") == "mrms"
+        r = rate("rain_truth", measured=measured) if rain else rate("init", mesh=mesh, source=step.get("source"), measured=measured)
         return {"card_s": 0, "cpu_s": 0 if step.get("cached") else round(float(r.get("seconds", 60.0))), "rate": r}
     if kind == "edit_set":
         from .edit_spec import NOISE_AUTO_MEMBERS
@@ -636,7 +712,9 @@ def check_no_future_data(plan: Mapping[str, Any]) -> dict:
                 bad.append(row)
             rows.append(row)
         elif step["kind"] == "truth":
-            rows.append({"step": step["id"], "input": f"{step['source']} analysis valid {step['cycle']}",
+            from . import investigate_rain as RAIN
+            what = f"{RAIN.WORDS}, {step['hours']:g} h to {step['cycle']}" if step["source"] == RAIN.SOURCE else f"{step['source']} analysis valid {step['cycle']}"
+            rows.append({"step": step["id"], "input": what,
                          "role": "truth only: read after the forecast, never an input to one"})
         elif step["kind"] in ("midrun_start", "restart_members"):
             rows.append({"step": step["id"], "input": "the run's own state at the window's start", "role": "start"})
@@ -689,6 +767,61 @@ def refuse_a_question_not_run(q: Mapping[str, Any]) -> None:
                     + f"What can be asked: {offer_words()} (`woof hex hillclimb investigate templates`)")
 
 
+def refuse_a_question_it_would_misread(q: Mapping[str, Any]) -> None:
+    """A question about something no measure describes, or about a place the table does not hold, is refused by name: planned anyway it
+    would answer another question."""
+    if q.get("unmeasured"):
+        row = q["unmeasured"]
+        raise PlanError(f"Not planned: this asks about {row['asks']} ('{row['words']}'), and no measure of this release describes that. "
+                        f"What can be asked: {offer_words()}. To ask one of those of the same case, word the question so or give --measure")
+    if q.get("unknown_place"):
+        raise PlanError(f"Not planned: '{q['unknown_place']}' is not in the table of places. Give the point with --at LAT,LON "
+                        "(--radius-km N sets how far around it to look, 600 when left out), or name the state, country or sea it is in")
+
+
+def judged_by_rain(q: Mapping[str, Any]) -> bool:
+    """Whether the rain that fell, not an analysis, is this question's truth: a comparison of starts about an amount of rain."""
+    return q["template"] == "starts" and q["measure"]["kind"] == "rain_box"
+
+
+def refuse_a_rain_not_known(q: Mapping[str, Any], case: Mapping[str, Any]) -> None:
+    """A question judged by the rain that fell is refused where no radar mosaic is read, or before its last hour's rain is out.
+    THE BREAKAGE THIS PREVENTS: forecasts run for a question whose truth step then finds nothing to judge them by."""
+    from . import investigate_rain as RAIN
+    from .investigate import default_cycle
+    why = RAIN.outside(q.get("region") or {})
+    if why:
+        raise PlanError(f"whether another start would have caught this rain is judged by the rain that fell: {why}. Nothing has run.")
+    now, lead = _utc(), float(case["lead_h"])
+    if lead < 1 or lead != int(lead):
+        raise PlanError(f"the rain that fell is read in whole hours, and this question ends at hour {lead:g}. Nothing has run.")
+    newest = default_cycle("start", lead, now, truth_h=RAIN.POSTED_H)
+    if datetime.strptime(case["cycle"], "%Y-%m-%dT%H") > datetime.strptime(newest, "%Y-%m-%dT%H"):
+        ahead = datetime.strptime(case["valid"], "%Y-%m-%dT%H") > now
+        raise PlanError(f"this question is judged by the rain that fell by the hour it ends at, {case['valid']}Z, which "
+                        f"{'is still ahead' if ahead else 'is not all out yet'}. Nothing has run. Take an earlier start: --cycle {newest} is the "
+                        f"newest whose rain to hour {lead:g} is known.")
+
+
+def refuse_an_hour_not_analysed(template: Mapping[str, Any], case: Mapping[str, Any]) -> None:
+    """A question judged by the analysis of its last hour is refused while that analysis is not out (the clock of the default cycle,
+    :func:`investigate.default_cycle`). A question whose analysis is optional (a forecast) runs, and says that nothing was compared.
+    THE BREAKAGE THIS PREVENTS: with a --cycle whose last hour is still ahead, "what caused this" and "would another start have caught
+    it" ran their forecasts and then failed at the analysis step."""
+    if not any(s.get("kind") == "truth" and not s.get("optional") for s in template["steps"]):
+        return
+    from .investigate import default_cycle
+    now = _utc()
+    newest = default_cycle("cause", float(case["lead_h"]), now)      # "cause": a question about an error, whose hour has to be past
+    if datetime.strptime(case["cycle"], "%Y-%m-%dT%H") <= datetime.strptime(newest, "%Y-%m-%dT%H"):
+        return
+    ahead = datetime.strptime(case["valid"], "%Y-%m-%dT%H") > now
+    raise PlanError(f"this question is judged by the analysis of the hour it ends at, {case['valid']}Z, which "
+                    f"{'is still ahead' if ahead else 'has not been posted yet'}. Nothing has run. Either take an earlier start: --cycle {newest} is the "
+                    f"newest whose hour {case['lead_h']:g} has been analysed. Or ask for the forecast alone: \"how deep is the low near LAT LON at "
+                    f"{case['lead_h']:g} h?\" runs from {case['cycle']}Z now and compares nothing.")
+
+
 def make_plan(question: Mapping[str, Any], *, session: Any = None, card: Mapping[str, Any] | None = None,
               hex_command: Sequence[str] = ("woof hex",), overrides: Mapping[str, Any] | None = None) -> dict:
     """The plan for one question: steps (each with its exact command where it is one), its quote, its stated test,
@@ -720,9 +853,18 @@ def make_plan(question: Mapping[str, Any], *, session: Any = None, card: Mapping
         if all(abs((h * 60.0) / minutes - round((h * 60.0) / minutes)) < 1e-9 for h in (lead, values["window_start_h"])):
             hist = minutes
             break
-    case = {"mesh": q.get("mesh", DEFAULT_CASE["mesh"]), "cycle": cycle, "source": values["source"],
+    mesh, coarser = (q["mesh"], "") if q.get("mesh") else case_mesh_for(card)
+    if coarser and coarser not in q.get("assumed", []):       # an edited plan is made again from the same question
+        q["assumed"] = [*q.get("assumed", []), coarser]
+    dx = f"{MESHES[mesh]['dx_km']:g} km"
+    case = {"mesh": mesh, "cycle": cycle, "source": values["source"],
             "suite": DEFAULT_CASE["suite"], "lead_h": lead, "history_every_minutes": hist,
             "valid": (datetime.strptime(cycle, "%Y-%m-%dT%H") + timedelta(hours=lead)).strftime("%Y-%m-%dT%H")}
+    by_rain = judged_by_rain(q)
+    if by_rain:
+        refuse_a_rain_not_known(q, case)
+    else:
+        refuse_an_hour_not_analysed(template, case)
     if any(s.get("kind") == "gradient_run" for s in template["steps"]):      # before the window's own refusal, which names a shorter window
         refuse_a_forecast_too_large([{"kind": "base", "row": case["mesh"], "card": True}], card)
     reach = SOURCE_REACH_HOURS.get(case["source"])
@@ -736,9 +878,17 @@ def make_plan(question: Mapping[str, Any], *, session: Any = None, card: Mapping
         steps.append(step)
         return step
 
+    if by_rain:          # before the forecasts, so a gap in the radars' rain stops the question before any card time
+        from . import investigate_rain as RAIN
+        hours = min(24.0, lead)
+        add({"kind": "truth", "row": case["mesh"], "source": RAIN.SOURCE, "cycle": case["valid"], "hours": hours, "region": q["region"], "card": False,
+             "about": f"the {hours:g} h of {RAIN.WORDS} to the lead, averaged over the mesh's cells: truth only"})
+
     grad = None
     for spec in template["steps"]:
         kind = spec["kind"]
+        if kind == "truth" and by_rain:
+            continue
         if kind == "base":
             sources = values.get(spec["each"], []) if spec.get("each") else [_fmt(spec.get("source", "{source}"), values)]
             for src in sources:
@@ -765,7 +915,7 @@ def make_plan(question: Mapping[str, Any], *, session: Any = None, card: Mapping
                      # only when asked (--products); every report draws its own maps
                      "background": bool(spec.get("background")),
                      "products": bool(q.get("products")) and src == case["source"] and not member,
-                     "card": True, "about": f"60 km gfs_v17 forecast from the {src}{':' + member if member else ''} start"})
+                     "card": True, "about": f"{dx} gfs_v17 forecast from the {src}{':' + member if member else ''} start"})
         elif kind == "truth":
             if spec.get("optional") and datetime.strptime(case["valid"], "%Y-%m-%dT%H") > _utc():
                 continue                  # the hour has not been analysed yet: the forecast is compared with nothing, and says so
@@ -812,12 +962,12 @@ def make_plan(question: Mapping[str, Any], *, session: Any = None, card: Mapping
             members = values.get("members") or spec.get("members")
             add({"kind": "restart_members", "row": case["mesh"], "members": list(members), "count": len(members) + 1,
                  "at_h": values["window_start_h"], "hours": window, "cycle": cycle, "card": True,
-                 "about": f"{len(members)} members resumed from the 60 km run at hour {values['window_start_h']:g} "
+                 "about": f"{len(members)} members resumed from the {dx} run at hour {values['window_start_h']:g} "
                           "with the aimed edits, and the same restart with no edit as their control"})
         elif kind == "recipe_trial":
             add({"kind": "recipe_trial", "row": case["mesh"], "source": case["source"], "cycle": cycle, "hours": lead,
                  "history_every_minutes": hist, "card": True, "step": float(values.get("multiplier_step", 0.1)),
-                 "about": "the 60 km forecast again with one physics multiplier changed by the step the gradient points to"})
+                 "about": f"the {dx} forecast again with one physics multiplier changed by the step the gradient points to"})
         elif kind == "edit_set":
             add({"kind": "edit_set", "row": case["mesh"], "source": case["source"], "cycle": cycle, "hours": lead,
                  "members": [{"name": f"m{i + 1}", "edits": [e]} for i, e in enumerate(q.get("edits", [])[:5])],
@@ -866,13 +1016,15 @@ def make_plan(question: Mapping[str, Any], *, session: Any = None, card: Mapping
     alternatives = []
     for alt in template.get("alternatives", []):
         about = alt["about"]
+        if by_rain and "truth_sources" in alt["set"]:
+            continue                                                  # a choice of analyses, and none is read
         if alt["id"] == "no-decoy" and test.get("judged_by"):
             about = "the two signed members only (cheaper; the test then reads only whether they move it in opposite directions)"
         alternatives.append({"id": alt["id"], "about": about, "set": alt["set"]})
     plan = {
         "schema": PLAN_SCHEMA, "created_utc": _utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
         "question": q, "kind": q["kind"], "template": template_id, "title": template["title"],
-        "why": _why(q, template, compared), "case": case, "card": {k: v for k, v in card.items() if k != "name"},
+        "why": _why(q, template, compared, dx), "case": case, "card": {k: v for k, v in card.items() if k != "name"},
         "values": values, "steps": steps,
         "quote": {"total_s": card_s + cpu_s, "card_s": card_s, "cpu_s": cpu_s, "rows": rows, "projected": projected,
                   "words": _quote_words(card_s, cpu_s, card.get("class"), projected),
@@ -893,16 +1045,16 @@ def make_plan(question: Mapping[str, Any], *, session: Any = None, card: Mapping
     return plan
 
 
-def _why(q: Mapping[str, Any], template: Mapping[str, Any], compared: bool = True) -> str:
+def _why(q: Mapping[str, Any], template: Mapping[str, Any], compared: bool = True, dx: str = "60 km") -> str:
     said = next((p["from"] for p in q.get("parsed", []) if p["field"] in ("kind", "template")), None)
     said = f"The question's kind ({q['kind']}) was read from {said}" if said else \
         f"No kind of question was recognised; the playbook's default ({q['template']}) was taken"
     of = gradient_is_of(q["measure"]["kind"])
     cause = ("An adjoint names what in the state drives the measure, and which way; edits placed by it, "
-             "against a decoy, show whether that is real in the full 60 km model.")
+             f"against a decoy, show whether that is real in the full {dx} model.")
     if of["words"]:
         cause = (f"An adjoint names what in the state drives the {of['of']}; edits placed there, against a decoy, show whether the "
-                 "measure itself responds in the full 60 km model.")
+                 f"measure itself responds in the full {dx} model.")
     words = {"cause": cause,
              "starts": "Running the same model from other centres' starts separates an error that came in with the "
                        "start from one the model makes from any start.",

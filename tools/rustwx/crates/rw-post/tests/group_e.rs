@@ -416,6 +416,7 @@ fn gpu_is_bitwise_identical_to_the_cpu_reference() {
     for opt in [
         Options::default(),
         Options { earth_winds: true, gust: GustMethod::MixedLayerTke },
+        Options { earth_winds: false, gust: GustMethod::Lower },
     ] {
         let cpu = group_e::compute_cpu(&c, opt).unwrap();
         let n = c.ncell();

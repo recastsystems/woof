@@ -1570,6 +1570,12 @@ fn project_ring_at_seam(
 /// projects onto the intended edge of the plane.
 const SEAM_EDGE_EPSILON_DEG: f64 = 1.0e-9;
 
+/// A vertex this close to the cut, in degrees, lies on it.  A basemap ring cut
+/// at the date line holds vertices at 180 W and 180 E, and interpolating
+/// towards one gives -179.99999999999997 as often as 180: without the snap the
+/// two rounding cases of one vertex lie on opposite edges of the plane.
+const SEAM_SNAP_DEG: f64 = 1.0e-7;
+
 /// Splits a densified lon/lat ring where it crosses the cut meridian
 /// `seam_deg`.  Returns `None` when it never does (the caller keeps the
 /// ring untouched), otherwise one closed-along-the-cut piece per side run.
@@ -1578,30 +1584,46 @@ fn split_lonlat_ring_at_seam(dense: &[(f64, f64)], seam_deg: f64) -> Option<Vec<
         return None;
     }
     let central = seam_deg - 180.0;
-    let mut walk = dense.to_vec();
-    if dense.first() != dense.last() {
-        walk.push(dense[0]);
+    // Longitudes relative to the plane's centre, in (-180, 180]; a vertex on
+    // the cut is 180 exactly and is placed just inside the eastern edge.
+    //
+    // THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.6 to 0.7.13, a whole globe
+    // drawn about 0): Wrangel Island's western part has vertices at 180 W.
+    // One came out of the interpolation as -179.99999999999997, the next as
+    // 180, no crossing was found between them, and the piece held a segment
+    // from one edge of the map to the other. The land mask of the
+    // sea-surface temperature and sea-ice maps turned over along it: a false
+    // line over the Arctic Ocean at about 71.5 N.
+    let relative = |lon: f64| {
+        let rel = normalize_longitude_deg(lon - central);
+        if 180.0 - rel.abs() < SEAM_SNAP_DEG { 180.0 } else { rel }
+    };
+    let placed = |rel: f64| central + if rel == 180.0 { 180.0 - SEAM_EDGE_EPSILON_DEG } else { rel };
+    let mut walk: Vec<(f64, f64)> = dense.iter().map(|&(lon, lat)| (relative(lon), lat)).collect();
+    if walk.first() != walk.last() {
+        walk.push(walk[0]);
     }
-    let mut pieces: Vec<Vec<(f64, f64)>> = vec![vec![walk[0]]];
+    let touches = walk.iter().any(|point| point.0 == 180.0);
+    let mut pieces: Vec<Vec<(f64, f64)>> = vec![vec![(placed(walk[0].0), walk[0].1)]];
     for pair in walk.windows(2) {
         let (a, b) = (pair[0], pair[1]);
-        let rel_a = normalize_longitude_deg(a.0 - central);
+        let rel_a = a.0;
         let delta = wrapped_longitude_delta_deg(a.0, b.0);
         let reached = rel_a + delta;
-        let (bound, exit_rel, enter_rel) = if reached > 180.0 {
+        let (bound, exit_rel, enter_rel) = if reached > 180.0 + SEAM_EDGE_EPSILON_DEG {
             (
                 180.0,
                 180.0 - SEAM_EDGE_EPSILON_DEG,
                 -180.0 + SEAM_EDGE_EPSILON_DEG,
             )
-        } else if reached <= -180.0 {
+        } else if reached <= -180.0 + SEAM_EDGE_EPSILON_DEG {
             (
                 -180.0,
                 -180.0 + SEAM_EDGE_EPSILON_DEG,
                 180.0 - SEAM_EDGE_EPSILON_DEG,
             )
         } else {
-            pieces.last_mut().expect("one piece is always open").push(b);
+            pieces.last_mut().expect("one piece is always open").push((placed(b.0), b.1));
             continue;
         };
         let t = if delta.abs() > 0.0 {
@@ -1614,10 +1636,11 @@ fn split_lonlat_ring_at_seam(dense: &[(f64, f64)], seam_deg: f64) -> Option<Vec<
             .last_mut()
             .expect("one piece is always open")
             .push((central + exit_rel, lat));
-        pieces.push(vec![(central + enter_rel, lat), b]);
+        pieces.push(vec![(central + enter_rel, lat), (placed(b.0), b.1)]);
     }
     if pieces.len() < 2 {
-        return None;
+        // Never crossed. A ring with a vertex on the cut lies on its eastern side and is drawn there.
+        return touches.then_some(pieces);
     }
     // The walk is closed, so the last run continues straight into the first.
     let first = pieces.remove(0);
@@ -1636,13 +1659,11 @@ fn split_lonlat_ring_at_seam(dense: &[(f64, f64)], seam_deg: f64) -> Option<Vec<
 /// Its one piece enters the plane at one edge and leaves it at the other at the same latitude, so the straight
 /// closing segment between them ran across the whole map at that latitude, and the fill between that line and the
 /// pole was lost. The piece is closed through the pole instead: down the cut on the exit edge, along the pole line,
-/// and up the cut on the entry edge. A piece whose two ends already sit at the pole, or that holds the pole line on
-/// the cut, is left as it was.
+/// and up the cut on the entry edge. A piece whose two ends already sit at the pole is left as it was.
 ///
 /// THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.6, 8 Dec 2026, a 60 km gfs_v17 globe drawn about 175 W): the Antarctic
 /// land polygon stopped at a straight line near 76 S, so the sea-ice map's land mask left the interior open and the
-/// fill drawn under the land showed as a streaked band of ice south of it; at the usual centre, 0, the ring is cut at
-/// the pole and nothing changes.
+/// fill drawn under the land showed as a streaked band of ice south of it.
 fn close_pole_ring_through_its_pole(pieces: &mut [Vec<(f64, f64)>], dense: &[(f64, f64)], central: f64) {
     const AT_POLE_DEG: f64 = 89.999;
     const STEP_DEG: f64 = 1.0;
@@ -1656,12 +1677,10 @@ fn close_pole_ring_through_its_pole(pieces: &mut [Vec<(f64, f64)>], dense: &[(f6
         let rel_end = normalize_longitude_deg(end.0 - central);
         let on_opposite_edges =
             rel_start.abs() > 179.0 && rel_end.abs() > 179.0 && rel_start.signum() != rel_end.signum();
-        // The basemap's Antarctica holds the pole line itself, as two vertices at 180 W and 180 E: where the cut is
-        // that meridian (the usual centre, 0), the piece already runs along the pole and is left as it was.
-        let holds_pole_on_cut = piece.iter().any(|p| {
-            p.1.abs() >= AT_POLE_DEG && normalize_longitude_deg(p.0 - central).abs() > 180.0 - 1.0e-6
-        });
-        if !on_opposite_edges || holds_pole_on_cut || (start.1.abs() >= AT_POLE_DEG && end.1.abs() >= AT_POLE_DEG) {
+        // The basemap's Antarctica holds the pole line itself, as two vertices at 180 W and 180 E. Where the cut is
+        // that meridian (the usual centre, 0) both lie on the eastern edge, down the cut to the pole and back up it:
+        // no area, so the piece is closed through the pole like any other.
+        if !on_opposite_edges || (start.1.abs() >= AT_POLE_DEG && end.1.abs() >= AT_POLE_DEG) {
             continue;
         }
         let toward = |from: f64| -> Vec<f64> {
@@ -2035,6 +2054,56 @@ mod tests {
                 .expect("unchanged off-seam cell"));
     }
 
+    /// Whether `point` lies inside `rings` by the fill's own even-odd rule.
+    fn inside_even_odd(rings: &[Vec<(f64, f64)>], point: (f64, f64)) -> bool {
+        let mut inside = false;
+        for ring in rings {
+            for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+                if (a.1 > point.1) != (b.1 > point.1)
+                    && point.0 < (b.0 - a.0) * (point.1 - a.1) / (b.1 - a.1) + a.0
+                {
+                    inside = !inside;
+                }
+            }
+        }
+        inside
+    }
+
+    /// The whole-globe land outlines, drawn about any centre, never step across the map: the western part of Wrangel
+    /// Island has vertices at 180 W, one of which came out of the interpolation as -179.99999999999997 and the next as
+    /// 180, and the sea-surface temperature and sea-ice maps drew a line over the Arctic Ocean at about 71.5 N.
+    #[test]
+    fn no_land_outline_of_the_whole_globe_steps_across_the_map() {
+        let wrangel = vec![
+            (-180.0, 71.51571433642827), (-179.87187500000003, 71.55762), (-179.02, 71.5555), (-177.5779, 71.2694),
+            (-177.6635, 71.1327), (-178.6937, 70.8930), (-180.0, 70.83219920854673), (-180.0, 71.51571433642827),
+        ];
+        let mut rings = vec![wrangel];
+        let root = crate::checked_in_natural_earth_110m_root().expect("the basemap is in the source tree");
+        for polygon in crate::features::load_polygons_from_shapefile(&root.join("ne_110m_admin_0_countries.shp"))
+            .expect("the countries")
+        {
+            rings.extend(polygon);
+        }
+        assert!(rings.len() > 200, "{} rings", rings.len());
+        for central in [0.0, -175.0, 175.0, -100.0, 137.77, 1.4] {
+            let projector = ProjectionSpec::Robinson { central_meridian_deg: central }
+                .build_projector(None, None, &[-80.0, 80.0], &[-180.0, 180.0])
+                .expect("robinson projector");
+            let edge = projector.project(0.0, central + 179.999).0 - projector.project(0.0, central - 179.999).0;
+            let pole = projector.project(89.9, central).1;
+            for ring in &rings {
+                for piece in project_densified_ring(projector, ring, 2.0) {
+                    for (a, b) in piece.iter().zip(piece.iter().cycle().skip(1)) {
+                        let along_the_pole = a.1.abs() >= pole && b.1.abs() >= pole;
+                        assert!(along_the_pole || (a.0 - b.0).abs() < 0.5 * edge.abs(),
+                            "about {central}: a land outline runs from {a:?} to {b:?}");
+                    }
+                }
+            }
+        }
+    }
+
     /// gpuwm-hex 0.7.6 (8 Dec 2026): a globe drawn about 175 W cut the Antarctic ring once, and its closing segment ran
     /// straight across the map near 76 S, so the land mask stopped there and the sea-ice fill under the land showed.
     #[test]
@@ -2065,13 +2134,15 @@ mod tests {
                 assert!(pieces.iter().flatten().all(|p| p.1.abs() < 89.0), "{seam}: {pieces:?}");
             }
         }
-        // a ring already cut at the pole (the basemap's Antarctica at the usual centre) gets nothing added
+        // a ring that holds the pole line itself (the basemap's Antarctica at the usual centre) covers the pole too
         let mut at_pole = vec![(-180.0, -90.0)];
         at_pole.extend((0..=72).map(|k| (-180.0 + 5.0 * k as f64, -70.0)));
         at_pole.push((180.0, -90.0));
         let central_zero = split_lonlat_ring_at_seam(&at_pole, 180.0).expect("cut at 180");
-        let pole_points: usize = central_zero.iter().map(|piece| piece.iter().filter(|p| p.1 <= -89.999).count()).sum();
-        assert_eq!(pole_points, 2, "only the ring's own pole vertices: {central_zero:?}");
+        for lon in [-179.0, -90.0, 0.0, 90.0, 179.0] {
+            assert!(inside_even_odd(&central_zero, (lon, -80.0)), "{lon} E 80 S is Antarctica: {central_zero:?}");
+            assert!(!inside_even_odd(&central_zero, (lon, -60.0)), "{lon} E 60 S is sea");
+        }
         // the same ring drawn about 175 W is closed through the pole on the cut at 5 E
         let shifted = split_lonlat_ring_at_seam(&at_pole, central + 180.0).expect("cut at 5 E");
         assert!(shifted.iter().flatten().any(|p| p.1 == -90.0 && normalize_longitude_deg(p.0 - central).abs() > 179.0));

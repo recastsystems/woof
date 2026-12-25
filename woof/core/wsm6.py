@@ -23,6 +23,8 @@ adapter module of its own.
 
 from __future__ import annotations
 
+import threading
+
 import numpy as np
 import cupy as cp
 
@@ -412,7 +414,8 @@ def _launch_wsm6_fast_graph(
     The column kernel in binary32 (``WSM6_FAST_F32``), at most 96 registers a thread
     (``WSM6_MIN_BLOCKS`` = 5 blocks a multiprocessor), reading the step from a device word,
     so one CUDA graph per field set replays every step whatever the step is.  The column
-    workspace is kept per card and size instead of allocated per call.
+    workspace is kept per card, thread and size instead of allocated per call, and a thread
+    that steps on several streams (tile buffers) takes turns on it (column_scratch.take_turn).
     """
     dev_id = int(cp.cuda.Device().id)
     ncol = ny * nx
@@ -429,7 +432,9 @@ def _launch_wsm6_fast_graph(
         raise ValueError(f"WSM6 tile {tile} must be a multiple of "
                          f"{_COLUMN_TPB} columns when it splits the mesh")
     ws_n = _tile_blocks(tile) * _COLUMN_TPB * wsm6_workspace_rows(nz)
-    ws_key = (dev_id, ws_n)
+    from woof.core import column_scratch
+    column_scratch.take_turn("wsm6 workspace")
+    ws_key = (dev_id, threading.get_ident(), ws_n)
     ws = _WSM6_WS_CACHE.get(ws_key)
     if ws is None:
         ws = cp.empty(ws_n, dtype=DTYPE)

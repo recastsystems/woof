@@ -28,7 +28,7 @@ from woof.source_coverage import (COVERAGE_WINDOW_TYPES, RotatedLatLonWindow,
                                    _root_coverage_gap)
 
 DATA = Path(__file__).parent / "data"
-ROWS = {"rap13": "rap-wrfprs-grib2-v1", "rap-native-na": "rap-wrfnat-grib2-v1"}
+ROWS = {"rap13": "rap-wrfprs-state-grib2-v1", "rap-native-na": "rap-wrfnat-grib2-v1"}
 #: Every row on a rotated lat-lon grid: ECCC's two regional GEM rows had no
 #: declared window, so a plan outside them failed only after the download.
 ROTATED = {**ROWS, "gem-hrdps": "gem-hrdps-grib2-v1", "gem-rdps": "gem-rdps-grib2-v1"}
@@ -137,16 +137,18 @@ def test_a_boundary_fetch_takes_the_mapped_records_of_a_real_index(day):
     assert [obj.key for obj in plan.objects] == [
         f"rap.{day}/rap.t18z.wrfprsf00.grib2", f"rap.{day}/rap.t18z.wrfprsf01.grib2"]
     taken = _taken(plan.objects[0].record_index["select"], records)
-    # 5 fields x 39 levels, 7 records at the surface (WEASD is listed twice:
-    # the water equivalent and its accumulation), 2 m T and q, 10 m wind and
-    # 18 soil nodes.
-    assert len(taken) == 225
+    # 10 fields x 39 levels, 7 records at the surface (WEASD is listed twice:
+    # the water equivalent and its accumulation), 2 m T, q and RH, 10 m wind
+    # and 18 soil nodes.
+    assert len(taken) == 421
     assert ("TMP", "1013.2 mb") not in taken
     for name in ("HGT", "TMP", "SPFH", "UGRD", "VGRD"):
         assert sum(record[0] == name and record[1].endswith(" mb") for record in taken) == 39
     for name in ("TSOIL", "SOILW"):
         assert sum(record[0] == name for record in taken) == 9
-    assert not {record[0] for record in taken} & {"CLMR", "CLWMR", "CIMIXR", "RWMR", "SNMR", "GRLE"}
+    water = {"20211210": "CLWMR", "20240521": "CLMR"}[day]
+    for name in (water, "CIMIXR", "RWMR", "SNMR", "GRLE"):
+        assert sum(record[0] == name for record in taken) == 39, name
 
 
 @pytest.mark.parametrize("day", INDEXES)
@@ -168,13 +170,12 @@ def test_a_start_takes_the_condensates_under_either_index_name(day):
     assert ("RH", "2 m above ground") in taken
 
 
-def test_a_rap13_start_carries_the_five_and_its_boundary_rows_water_vapour():
+def test_a_rap13_start_and_its_edges_carry_the_five():
     start = json.loads(packaged_authorities(initial_state_profile("rap13"))["mapping"].read_text())
-    edge = json.loads(packaged_authorities("rap-wrfprs-grib2-v1")["mapping"].read_text())
-    assert set(HYDRO) <= set(start["fields"]) and not set(HYDRO) & set(edge["fields"])
-    assert source_boundary_species("rap13") == ()
-    assert own_start_request({"source": "rap13", "cycle": "2024-05-21T18", "hours": 6}) == {
-        "source": "rap13", "cycle": "2024-05-21T18", "hours": 0, "as_posted": False}
+    assert set(HYDRO) <= set(start["fields"])
+    assert source_boundary_species("rap13") == ("qc", "qr", "qi", "qs", "qg")
+    # The start is the window's own first frame: no second fetch.
+    assert own_start_request({"source": "rap13", "cycle": "2024-05-21T18", "hours": 6}) is None
     # The hybrid-level row carries them at the start and at the edges.
     assert source_boundary_species("rap-native-na") == ("qc", "qr", "qi", "qs", "qg")
     native = json.loads(packaged_authorities("rap-wrfnat-grib2-v1")["mapping"].read_text())

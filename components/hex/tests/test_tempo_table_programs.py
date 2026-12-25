@@ -48,6 +48,12 @@ def _constants():
     return tables
 
 
+def test_the_table_program_takes_no_arc_tangent_from_the_c_library():
+    """THE BREAKAGE THIS PREVENTS (20 Dec 2026): glibc 2.36 (Debian 12) rounds atan differently from 2.39 and 2.43 for some arguments, and
+    one of the 770,560 binary64 table words moved with it. The other functions the program takes give the same words under all three."""
+    assert b'\0atan\0' not in _tools()['tempo_table_compute'].read_bytes()
+
+
 @pytest.mark.parametrize('hail,melt', sorted(INIT_SHA256))
 def test_tempo_tables_are_the_reference_words_on_this_host(hail, melt):
     tools, tables = _tools(), _constants()

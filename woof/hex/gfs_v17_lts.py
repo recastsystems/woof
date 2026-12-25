@@ -21,20 +21,12 @@ lines say so. The MPAS history, products and maps are written as for any other s
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-#: Opt-in switches for the two gfs_v17 paths that have no passing forecast on a card yet (EXPERIMENTAL).
-ACTIVE_LTS_SWITCH = "GPUWM_HEX_GFS_V17_ACTIVE_LTS"
-MOVING_SWITCH = "WOOF_HEX_GFS_V17_MOVING"
 SUITE = "gfs_v17"
-
-
-def _switched_on(environ: Mapping[str, str], name: str) -> bool:
-    return str(environ.get(name, "")).strip().lower() in ("1", "true", "yes", "on")
 
 
 def names_gfs_v17(physics_args: Sequence[str]) -> bool:
@@ -49,51 +41,33 @@ def names_gfs_v17(physics_args: Sequence[str]) -> bool:
     return False
 
 
-def moving_refusal(physics_args: Sequence[str] = (), environ: Mapping[str, str] | None = None, *,
-                   suite: str | None = None) -> str | None:
-    """The refusal of gfs_v17 in a moving region, or None (another suite, or the experimental switch is on).
+def moving_note(physics_args: Sequence[str] = ()) -> str | None:
+    """What a moving case with gfs_v17 is told before anything is built, or None (another suite).
 
-    THE BREAKAGE THIS PREVENTS: the first real gfs_v17 moving run (60 km with a 15 km region, GFS 3 Dec 2026 00Z,
-    4 Dec) moved once and then gave NaN in 13 columns of its middle class eight steps later: the move averaged
-    fields that hold fill values where their surface type is absent. The fix (woof.hex.moving_gfs_v17: such fields
-    and surface-type fields take the coherent surface donor, which must hold the new cell's GFS surface type) has
-    CPU tests and no passing forecast on a card yet, so a plain moving run with gfs_v17 is refused, not run."""
-    environ = os.environ if environ is None else environ
-    if suite != SUITE and not names_gfs_v17(physics_args):
+    Until 0.7.14 the pair was refused: its first run (4 Dec 2026) gave NaN in 13 columns after the first move, because
+    the move averaged fields that hold fill values where their surface type is absent. The move carries them by surface
+    type since (woof.hex.moving_gfs_v17), and a 15 km region in a 60 km globe ran 3 h with 5 moves and no non-finite
+    value (docs/gfs-v17.md)."""
+    if not names_gfs_v17(physics_args):
         return None
-    if _switched_on(environ, MOVING_SWITCH):
-        return None
-    return ("gfs_v17 in a moving region is refused in this release: its first real run (60 km with a 15 km region, "
-            "GFS 3 Dec 2026 00Z) gave NaN in 13 columns after the first move, and the fix to the move's carry of the "
-            "GFS state has no passing forecast on a card yet. What runs: gfs_v17 on a fixed variable-resolution or "
-            "zoom globe whose fine region covers the path, or this moving region with its default physics (leave "
-            f"out --physics-suite=gfs_v17). {MOVING_SWITCH}=1 runs it anyway (experimental).")
+    return ("woof hex: gfs_v17 in a moving region is experimental: it has been run for hours with several moves, and "
+            "not scored against observations. Leave out --physics-suite=gfs_v17 for the moving region's default physics.")
 
 
-def active_lts_refusal(suite: str | None, arguments: Any, environ: Mapping[str, str] | None = None) -> str | None:
-    """The refusal of gfs_v17 under ACTIVE local time stepping, or None.
+def active_lts_note(suite: str | None, arguments: Any) -> str | None:
+    """What a gfs_v17 run under active local time stepping is told before it starts, or None.
 
-    The shadow observer (``--fullstep-local-timestep`` without ``--fullstep-lts-mode active``) runs the fixed step
-    and is not refused: on the 60-15 km globe (GFS 3 Dec 2026 00Z, 3 h) it wrote the fixed-step run's history byte
-    for byte. A moving segment (the moving controller's launch switches set) meets :func:`moving_refusal`.
-
-    THE BREAKAGE THIS PREVENTS: each class's own GFS host (its own start columns, the drag's whole-mesh setup
-    gathered from every class) has CPU tests and one 30-minute segment on a card, inside the moving run above, and
-    no whole forecast that was looked at; a plain run asking for it is refused rather than run unproven."""
-    environ = os.environ if environ is None else environ
+    Until 0.7.14 the pair was refused. Each step class has its own GFS host over its own columns of the start, and the
+    drag's whole-mesh setup is gathered from every class (this module); a moving region has run that way since 0.7.12
+    and a fixed mesh was run beside its fixed step for 0.7.15, then scored against MRMS rain on a 96 to 3 km zoom
+    (docs/gfs-v17.md)."""
     if suite != SUITE or not getattr(arguments, "fullstep_local_timestep", False):
         return None
-    from .fullstep_lts_admission import moving_launch_switches
-
-    if moving_launch_switches(environ):
-        return moving_refusal(environ=environ, suite=suite)
-    if getattr(arguments, "fullstep_lts_mode", None) != "active" or _switched_on(environ, ACTIVE_LTS_SWITCH):
+    if getattr(arguments, "fullstep_lts_mode", None) != "active":
         return None
-    return ("gfs_v17 under active local time stepping (--fullstep-lts-mode active) is refused in this release: "
-            "each class's GFS host has CPU tests and no whole forecast on a card yet. What runs: the same mesh at "
-            "the fixed step (leave out --fullstep-local-timestep), or the shadow observer (--fullstep-local-timestep "
-            "alone), which writes the fixed step's history byte for byte. "
-            f"{ACTIVE_LTS_SWITCH}=1 runs it anyway (experimental).")
+    return ("woof hex: gfs_v17 with local time stepping is experimental: on one 96 to 3 km zoom its 24 h rain over the "
+            "3 km area scored close to the fixed step's against MRMS, and it holds more card memory than the fixed "
+            "step. Leave out --fullstep-local-timestep for the fixed step.")
 
 
 HISTORY_NOTE = ("gfs_v17 with local time stepping: the GFS-format history stream (gfs-sfcf/atmf files) is not "
@@ -136,9 +110,10 @@ def register_class(host: Mapping[str, Any], local_host: Mapping[str, Any], layou
     if path is None:
         return False
     from woof.core import gfs_v17_host
-    from woof.hex import turbo_controls
+    from woof.hex import gfs_v17_class_memory, turbo_controls
 
     turbo_controls.lift_engine_fwd_speed_shape_list()
+    gfs_v17_class_memory.share_aerosol_months()
     cells, total = class_cells(host, layout, int(local_host["constructor_values"]["n_columns"]))
     gfs_v17_host.register_start_file(path, cells=cells, nmesh=total)
     return True

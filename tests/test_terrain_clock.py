@@ -1050,8 +1050,8 @@ def test_a_3km_conus_adaptive_run_is_capped_where_20_s_stopped():
 def test_a_3km_conus_adaptive_run_on_the_wizard_s_15_s_step():
     """The same CONUS ground under the configuration `woof domain` writes
     at 3 km by default (``--clock auto``: the adaptive clock on a 15 s
-    time_step, max_time_step -1), read through the experiment the run
-    writes.  At 30 and 40 m/s the cap is 15 s on four substeps, as from
+    time_step), read through the experiment the run writes, with the
+    max_time_step of -1 it wrote before the storm-scale step.  At 30 and 40 m/s the cap is 15 s on four substeps, as from
     12 s.  At 50 and 60 m/s four substeps hold 13.5 s, which would halve
     the 15 s step, and six hold 15 s, so the clock takes at least six
     substeps with its step capped at 15 s; before the 3 km rows were
@@ -1064,7 +1064,8 @@ def test_a_3km_conus_adaptive_run_on_the_wizard_s_15_s_step():
     exp = _wizard_experiment([(60, 60)], (), 3000.0, clock="auto")
     assert exp.domains[0].run.use_adaptive_time_step
     assert exp.dt_exact(1) == Fraction(15)
-    assert exp.domains[0].run.max_time_step == -1
+    exp = replace(exp, domains=(replace(exp.domains[0], run=replace(
+        exp.domains[0].run, max_time_step=-1, target_cfl=1.2, target_hcfl=0.84)),))
     # wind: (cap, substeps, division)
     expected = {20.0: (None, 4, 1), 30.0: (None, 4, 1),
                 40.0: (Fraction(15), 4, 1), 50.0: (Fraction(15), 6, 1),
@@ -1647,22 +1648,53 @@ def _faster(run, **settings):
     return SimpleNamespace(**{**vars(run), **settings})
 
 
-def test_a_clock_faster_than_the_one_measured_keeps_the_fixed_step_cap():
+def test_a_clock_faster_than_the_one_measured_runs_the_measured_targets_there():
     """The entries held at CFL targets up to 1.4 / 0.98 with 5 percent
     growth.  A clock with a higher target or faster growth was never run
-    on that ground, so its entries do not lift its cap."""
+    on that ground, so its entries do not lift its cap.  The storm-scale
+    step woof domain writes (targets 2.5 and 1.1) was held to the fixed
+    steps' 15 s there, half of what the slower targets run, so the domain
+    takes the measured targets and keeps its longer step."""
     base = _Run(dx=2250.0, dy=2250.0, use_adaptive_time_step=True,
                 max_time_step=30)
     for faster in (_faster(base, target_cfl=1.5),
                    _faster(base, max_step_increase_pct=51)):
         adaptation = tc.derive_clock(1, faster, Fraction(10), 0.30,
                                      _wind(24.0, crest=3595.0))
-        assert adaptation.ceiling == Fraction(15)
-        assert adaptation.cap_source == "map"
+        assert adaptation.ceiling is None
+        assert adaptation.cap_source == "adaptive held"
+        assert adaptation.status == "ADAPTED"
+        assert adaptation.targets["max_step_increase_pct"] == 5
+        assert adaptation.targets["target_cfl"] in (1.2, 1.4)
+        assert adaptation.receipt()["courant_targets"] == adaptation.targets
+        assert "so d01 runs the Courant targets measured there" in adaptation.sentence()
+        # Where the clock's own entries saw a step stop, the targets stay and the cap is written.
+        jet = tc.derive_clock(1, faster, Fraction(10), 0.30, _wind(90.0, crest=3595.0))
+        assert jet.targets is None and jet.ceiling < 30
     measured = _faster(base, target_cfl=1.4, target_hcfl=0.98,
                        max_step_increase_pct=5)
-    assert tc.derive_clock(1, measured, Fraction(10), 0.30,
-                           _wind(24.0, crest=3595.0)).ceiling is None
+    held = tc.derive_clock(1, measured, Fraction(10), 0.30,
+                           _wind(24.0, crest=3595.0))
+    assert held.ceiling is None and held.targets is None
+
+
+def test_the_storm_scale_step_keeps_36_s_over_the_rockies_on_the_measured_targets():
+    """The file `woof domain` writes at 3 km, over the 3 km CONUS ground
+    under a 30 m/s crest wind: 15 s before the targets followed the ground,
+    24 s before the storm-scale step."""
+    exp = _wizard_experiment([(60, 60)], (), 3000.0, clock="auto")
+    assert (exp.domains[0].run.max_time_step, exp.domains[0].run.target_cfl) == (36, 2.5)
+    adapted, (adaptation,) = tc.adapt_experiment_clock(
+        exp, {1: 0.356}, {1: _wind(30.0, crest=3932.0)})
+    run = adapted.domains[0].run
+    assert adaptation.ceiling is None and run.max_time_step == 36
+    assert (run.target_cfl, run.target_hcfl, run.max_step_increase_pct) == (1.4, 0.98, 5)
+    assert run.zadvect_implicit == 1
+    # Gentle ground leaves the file's own targets, up to the 11 s per km
+    # the fixed steps held there.
+    flat, _ = tc.adapt_experiment_clock(exp, {1: 0.05}, {1: _wind(20.0, crest=500.0)})
+    run = flat.domains[0].run
+    assert (run.target_cfl, run.target_hcfl, run.max_time_step) == (2.5, 1.1, 33)
 
 
 def _steep_2250(**settings):
@@ -2247,8 +2279,7 @@ def test_the_pinned_mode_never_reaches_a_measured_fingerprint():
 def test_a_pinned_run_reads_a_tree_prepared_under_the_measured_clock():
     """Preparation never reads terrain_clock, so it is skipped outright in
     the prepared-cache comparison: a tree prepared under "measured" (or
-    before the field) serves a pinned run at the same dt, in both
-    directions.  The step itself still binds."""
+    before the field) serves a pinned run in both directions, at any step."""
     from woof.ingest.prepared_cache import (
         DEFAULT_TOLERANT_IDENTITY_FIELDS, PREPARATION_INERT_RUN_FIELDS,
         compare_prepared_domain_config, effective_prepared_domain_config)
@@ -2268,7 +2299,7 @@ def test_a_pinned_run_reads_a_tree_prepared_under_the_measured_clock():
     _tolerated, differing = compare_prepared_domain_config(
         effective_prepared_domain_config(measured),
         effective_prepared_domain_config(moved))
-    assert differing == ["run.dt"]
+    assert differing == []
 
 
 @pytest.mark.parametrize("dx, slope, crest, wind, dt, expected_counts, expected_sound", [

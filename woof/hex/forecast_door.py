@@ -70,7 +70,6 @@ from .device_admission import (
 )
 from .physics_backend_admission import (
     DEFAULT_BACKEND,
-    registered_backend_names,
     resolve_backend,
 )
 from . import engine_pin
@@ -184,7 +183,7 @@ PROJECT_ROOT = checkout_root()
 #: in the repository's ``tools/`` through 0.3.1, which a wheel does not
 #: carry, so ``woof hex forecast`` refused on every install with "needs the
 #: woof hex SOURCE CHECKOUT" -- the forecast was not reachable from
-#: ``pip install woof hex``.  Loaded from here, the drivers and the modules
+#: ``pip install recast-woof``.  Loaded from here, the drivers and the modules
 #: they verify by SHA-256 are always one copy.
 DRIVERS_DIR = Path(__file__).resolve().parent / "drivers"
 
@@ -330,6 +329,9 @@ class AdmissionVerdict:
     diagnostic_bytes: int = 0
     #: Set when the suite's measured one-card runs priced the run (device_admission.arwen_suite_floor_bytes).
     suite_runs: dict[str, Any] | None = None
+    #: What the rate classes of the local time step hold against the fixed step (card_fit.active_lts_share); every
+    #: number above carries it.
+    rate_classes_share: float = 1.0
 
     def as_dict(self) -> dict[str, Any]:
         record: dict[str, Any] = {
@@ -392,7 +394,7 @@ def admission_verdict(
     ``suite`` (the ArWen-route run's physics suite) and ``run_margin`` (``--memory-margin``): a suite with measured
     one-card runs is never priced under them (device_admission.arwen_suite_floor_bytes).  ``ngw_bytes``: the part of
     ``diagnostic_bytes`` that is the opt-in drag's local-memory store, so a run with the drag is also never priced
-    under the suite's runs with it on.  ``run_mode`` (:func:`door_run_mode`: ``fixed`` or ``shadow``): the ask is
+    under the suite's runs with it on.  ``run_mode`` (:func:`door_run_mode`: ``fixed``, ``shadow`` or ``active``): the ask is
     also never under the measured one-card runs of that step on graded globes at this card's memory
     (card_fit.door_run_floor_mib)."""
 
@@ -422,6 +424,12 @@ def admission_verdict(
                                + ("the --memory-margin share" if run_margin is not None else "ROUTE_RUN_MARGIN"),
                       "runs": arwen_suite_runs_words(int(cells), int(getattr(model, "levels", 55)), priced, run_margin),
                       "footprint_required_bytes": int(required)}
+        from .physics_scratch import COMPACT_MIB, saving_bytes
+        saving = saving_bytes(int(cells), int(getattr(model, "levels", 55)), priced)
+        if saving:
+            suite_runs["basis"] += (f", less {saving / MIB:,.0f} MiB of physics scratch: a card without room for it keeps "
+                                    f"{COMPACT_MIB:,} MiB (woof.hex.physics_scratch)")
+            suite_runs["compact_scratch_saving_bytes"] = int(saving)
         # gfs_v17 on woof before 3.0.18: the floor carries the drag coordinate's step-1 copy, named here so the
         # ADMISSION lines and a refusal say what it is (device_admission.gfs_v17_step_one_copy_bytes).
         from .device_admission import gfs_v17_step_one_copy_bytes, gfs_v17_step_one_copy_price_words
@@ -491,20 +499,33 @@ def admission_verdict(
                                   + array_bytes + diagnostic_bytes)}
                 required = by_runs
                 predicted = required - margin
+    from .card_fit import active_lts_share
+    share = active_lts_share(suite, run_mode)
+    held_back = margin
+    if share > 1.0:
+        # Everything the decision names is of the run in its rate classes, so predicted and margin add up to what is
+        # asked. THE BREAKAGE THIS PREVENTS (0.7.15): the margin stayed the fixed step's, and a moving gfs_v17 run
+        # was REFUSED with predicted 15,511 MiB, margin 3,203 MiB and 20,824 MiB free (it asks 20,827).
+        predicted, required = int(round(predicted * share)), int(round(required * share))
+        held_back = required - predicted
+        if suite_runs is not None:
+            for name in ("required_bytes", "margin_zero_bytes", "footprint_required_bytes"):
+                suite_runs[name] = int(round(suite_runs[name] * share))
+            suite_runs["basis"] += f", times {share:.2f} for the rate classes of the local time step"
+            suite_runs["rate_classes_share"] = share
     admitted = int(free_bytes) >= required
-    fitted_cells = model.max_cells(max(0, int(free_bytes) - diagnostic_bytes), margin)
+    fitted_cells = model.max_cells(max(0, int(int(free_bytes) / share) - diagnostic_bytes), margin)
     if array_bytes:
         # The additional allocation grows with the candidate mesh too.
         low, high = 0, fitted_cells
         while low < high:
             middle = (low + high + 1) // 2
             arrays_at_middle = stochastic_array_bytes(max(4, middle), stochastic, levels=model.levels)
-            if required_free_bytes(middle, model, margin) + arrays_at_middle + diagnostic_bytes <= int(free_bytes):
+            if (required_free_bytes(middle, model, margin) + arrays_at_middle + diagnostic_bytes) * share <= int(free_bytes):
                 low = middle
             else:
                 high = middle - 1
         fitted_cells = low
-    headroom_bytes = margin
     alternatives = tuple(
         sorted(
             row.name
@@ -517,7 +538,7 @@ def admission_verdict(
         mesh=mesh,
         cells=int(cells),
         predicted_bytes=predicted,
-        headroom_bytes=int(headroom_bytes),
+        headroom_bytes=int(held_back),
         required_bytes=required,
         free_bytes=int(free_bytes),
         total_bytes=int(total_bytes),
@@ -527,6 +548,7 @@ def admission_verdict(
         model_provenance=model.provenance,
         model=model,
         suite_runs=suite_runs,
+        rate_classes_share=share,
         stochastic_basis_bytes=basis_bytes,
         stochastic_array_bytes=array_bytes,
         diagnostic_bytes=diagnostic_bytes,
@@ -539,6 +561,7 @@ def require_admitted(verdict: AdmissionVerdict) -> None:
 
     if verdict.admitted:
         return
+    from . import host_memory
     model = verdict.model or FOOTPRINT_MODEL
     runs = verdict.suite_runs
     if runs is not None and verdict.required_bytes == runs["required_bytes"]:
@@ -561,7 +584,7 @@ def require_admitted(verdict: AdmissionVerdict) -> None:
             + (f" {runs['switch']}." if runs.get("switch") else "")
             + (f" Another physics route: {runs['other_route']}." if runs.get("other_route") else "")
             + " Run it on more cards (--samehost-devices, or the global door's --devices), on a larger card or one "
-            f"with more free memory{margin}. Forecast has not started.")
+            f"with more free memory{margin}.{host_memory.words()} Forecast has not started.")
     from .compact_memory import CompactFootprintModel
     if isinstance(model, CompactFootprintModel):
         raise _refuse(
@@ -569,8 +592,11 @@ def require_admitted(verdict: AdmissionVerdict) -> None:
             f"{model.route}/{model.suite}): estimated peak {_mib(verdict.predicted_bytes)}, "
             f"reserve {_mib(verdict.headroom_bytes)}, required {_mib(verdict.required_bytes)}; "
             f"available now {_mib(verdict.free_bytes)}, short by {_mib(verdict.shortfall_bytes)}. "
-            "Use a smaller mesh or a card with more free memory. Forecast has not started.")
-    if verdict.headroom_bytes == model.margin_bytes():
+            f"Use a smaller mesh or a card with more free memory.{host_memory.words()} Forecast has not started.")
+    if verdict.rate_classes_share > 1.0:
+        margin_detail = (f"{_mib(verdict.headroom_bytes)}, the fixed step's times {verdict.rate_classes_share:.2f} for "
+                         "the rate classes of the local time step, as the footprint is")
+    elif verdict.headroom_bytes == model.margin_bytes():
         margin_detail = "; ".join(
             f"{name}: {_mib(term['bytes'])} for {term['absorbs']}"
             for name, term in model.margin_terms().items())
@@ -667,7 +693,10 @@ def measure_device_memory() -> tuple[int, int]:
             "Check the driver and that no other process has the card in an "
             "exclusive compute mode."
         ) from None
-    return int(free), int(total)
+    # A storm-following process that continues after a move already holds a part of what the next segment is priced at.
+    from .samehost_admission import within_pool_limit
+    resident = sys.modules.get("woof.hex.mpasphys.moving_resident_v842")
+    return within_pool_limit(int(free) + (resident.held_card_bytes() if resident is not None else 0), int(total)), int(total)
 
 
 def read_device_compute() -> tuple[int, int]:
@@ -942,12 +971,12 @@ def admit_device(
 
 def door_run_mode(request: Any) -> str | None:
     """Which measured one-card runs the door's ask is held to (:func:`admission_verdict` ``run_mode``): ``shadow``
-    for ``--fullstep-local-timestep`` in its shadow mode, ``fixed`` for the fixed step, None for the other time
-    steppers (``--local-timestep``, ``--fullstep-lts-mode active``), which no such run measured."""
+    for ``--fullstep-local-timestep`` in its shadow mode, ``active`` in its active mode (card_fit.active_lts_share),
+    ``fixed`` for the fixed step, None for ``--local-timestep``, which no such run measured."""
     if getattr(request, "local_timestep", False):
         return None
     if getattr(request, "fullstep_local_timestep", False):
-        return "shadow" if (getattr(request, "fullstep_lts_mode", None) or "shadow") == "shadow" else None
+        return str(getattr(request, "fullstep_lts_mode", None) or "shadow")
     return "fixed"
 
 
@@ -1533,9 +1562,9 @@ def _schedule(hours: float, history_every_minutes: float, dt_seconds: float,
     if abs(raw_steps - round(raw_steps)) > 1e-9:
         raise _refuse(
             f"--hours {hours} is not a whole number of steps on mesh {mesh}, "
-            f"whose timestep for this run is {dt_seconds:.0f} s: it is "
+            f"whose timestep for this run is {dt_seconds:.9g} s: it is "
             f"{raw_steps:.4f} steps.  A partial step cannot be integrated, so "
-            f"choose a length that divides by {dt_seconds:.0f} s (for example "
+            f"choose a length that divides by {dt_seconds:.9g} s (for example "
             f"{max(1, int(raw_steps)) * dt_seconds / 3600.0:g} hours)."
         )
     steps = int(round(raw_steps))
@@ -1570,8 +1599,11 @@ def resolve_physics_backend(arguments: argparse.Namespace):
     """The backend row a request selects, or a refusal naming what exists."""
 
     if getattr(arguments, "chemistry_config", None) is not None:
-        from .chem_transport import configure, admit_arguments
+        from .chem_transport import configure, admit_arguments, suite_carries
         admit_arguments(arguments)
+        if suite_carries(arguments):
+            # the suite's own column with the tracers after its species: resolve_door_physics decides the row
+            return resolve_backend(DEFAULT_BACKEND)
         selected = configure(arguments.chemistry_config)
         arguments.physics_backend = selected.name
         return selected
@@ -1697,7 +1729,7 @@ def _command_line_overrides(arguments: argparse.Namespace) -> dict[str, Any]:
 
 def _limited_area(arguments: Any) -> bool:
     """Whether the run is a limited-area one: it is handed a boundary series.  The convection decision reads this
-    (P3 and ISHMAEL on a limited-area mesh under 4 km, woof.hex.convection_admission), and every place that decides it
+    (none on a limited-area mesh under 4 km, woof.hex.convection_admission), and every place that decides it
     reads it the same way: the door from ``--lbc-dir``, the bind from the request's, the driver from its own."""
 
     return getattr(arguments, "lbc_dir", None) is not None
@@ -1783,6 +1815,13 @@ def resolve_door_physics(
             engine_checkout=engine_checkout)
     except PhysicsSelectionRefusal as error:
         raise _refuse(f"physics suite: {error}") from error
+    if getattr(arguments, "chemistry_config", None) is not None:
+        from .chem_transport import carry, suite_carries
+        if suite_carries(arguments):
+            try:
+                physics = carry(physics, arguments.chemistry_config)
+            except (ConfigurationRefusal, OSError, ValueError) as error:
+                raise _refuse(str(error)) from error
     explicit_backend = getattr(arguments, "physics_backend", None)
     if explicit_backend not in (None, DEFAULT_BACKEND) and explicit_backend != physics.backend_row:
         raise _refuse(
@@ -1921,32 +1960,21 @@ def _physics_mode_fields(arguments: argparse.Namespace,
     return {"physics_mode": mode, "physics_correct_skip": skip}
 
 
-def default_radiation_seconds(physics: Any) -> float:
+def default_radiation_seconds(physics: Any, *, nominal_dx_m: float | None = None, dt_seconds: float | None = None,
+                              mode: str | None = None) -> float:
     """The radiation interval of a run that names none (no --radiation-seconds, no namelist interval): the resolved
-    suite row's own (``radiation_seconds``; gfs_v17: GFS v17's hourly radiation), else MPAS-A's
-    config_radtlw_interval = config_radtsw_interval = 00:30:00 (Registry.xml:2316, 2321).
+    suite row's own (``radiation_seconds``; gfs_v17: GFS v17's hourly radiation), else the one for the mesh's spacing
+    (``mpas_defaults.radiation_seconds_for``: MPAS-A's 30 minutes at 5 km and coarser, 10 to 15 minutes below; exact
+    mode keeps MPAS-A's Registry default, config_radtlw_interval = 00:30:00, Registry.xml:2316, 2321, on every mesh).
 
     THE BREAKAGE THIS PREVENTS (woof hex 0.7.0, 1 Dec 2026): ``--physics-suite gfs_v17`` handed the driver 1800 s
     although the suite's row says GFS v17's radiation runs every hour."""
     from .physics_suites import suite_radiation_seconds
 
     seconds = suite_radiation_seconds(getattr(physics, "suite", None)) if physics is not None else None
-    return float(seconds) if seconds is not None else float(mpas_defaults.DEFAULT_RADIATION_SECONDS)
-
-
-def fixed_radiation_notice(physics: Any, radiation_seconds: float) -> str | None:
-    """One line when a gfs_v17 run names a radiation interval its physics group does not take; None otherwise.
-
-    THE BREAKAGE THIS PREVENTS (woof hex 0.7.0 to 0.7.7): woof's GFS v17 group calls its radiation on its own table's
-    period, 3600 s (fhswr = fhlwr), whatever interval the door hands it, so ``--radiation-seconds 1800`` ran the same
-    hourly radiation while the docs said the option overrode it. The named interval still bounds the time step."""
-    if getattr(physics, "suite", None) != "gfs_v17":
-        return None
-    own = default_radiation_seconds(physics)
-    if float(radiation_seconds) == own:
-        return None
-    return (f"woof hex: gfs_v17 calls its radiation every {own:g} s, the period of GFS v17's own table; the named "
-            f"interval of {float(radiation_seconds):g} s does not change that and only bounds the time step")
+    if seconds is not None:
+        return float(seconds)
+    return mpas_defaults.radiation_seconds_for(None if mode == "exact" else nominal_dx_m, dt_seconds)
 
 
 def default_step_selectors(physics: Any, arguments: argparse.Namespace) -> dict[str, str]:
@@ -1968,14 +1996,18 @@ def default_step_selectors(physics: Any, arguments: argparse.Namespace) -> dict[
             else convection}
 
 
+#: The end of the name of an own mesh's row file, after the run's output folder: ``runs/out`` has ``runs/out.own-mesh-rows.json``.
+OWN_MESH_ROWS = ".own-mesh-rows.json"
+
+
 def register_own_mesh(arguments: argparse.Namespace, mesh: str | None) -> str | None:
     """Describe a mesh of the user's own from its files and put its row where the run reads rows (0.7.3).
 
     Until 0.7.3 a mesh that was not a shipped row, or one written by hex's own generator, fetcher or cull, was refused
     ("without one the door cannot size the run").  Every value a row holds is in the grid, static and init files, and
     the bind measures the geometry and Courant number on them as it does for every row.  The row is written to
-    ``own-mesh-rows.json`` beside --out (never in --scratch, which the door reclaims) and named in $WOOF_HEX_MESH_ROWS, so the
-    driver process finds it.  Returns the row's name, or None when the files to read it from were not given."""
+    ``OUT.own-mesh-rows.json`` beside --out (never in --scratch, which the door reclaims) and named in $WOOF_HEX_MESH_ROWS, so
+    the driver process finds it.  Returns the row's name, or None when the files to read it from were not given."""
 
     from . import mesh_rows
 
@@ -1995,11 +2027,21 @@ def register_own_mesh(arguments: argparse.Namespace, mesh: str | None) -> str | 
         return None
     # Beside --out, never in --scratch: resolve_request reclaims --scratch afterwards and refuses a tree it did not
     # claim itself, so a rows file written there stopped every own-mesh run given --scratch (0.7.6 walk).
-    folder = Path(getattr(arguments, "out", None) or ".").expanduser().absolute().parent
-    rows_file = Path(folder) / "own-mesh-rows.json"
+    # THE BREAKAGE THIS PREVENTS: the file was own-mesh-rows.json for every run of that folder, so a second run took the
+    # first one's row away and the first was refused at its bind ("neither None nor ...static.nc declares nVertLevels").
+    out = Path(getattr(arguments, "out", None) or ".").expanduser().absolute()
+    rows_file = out.with_name(out.name + OWN_MESH_ROWS)
     mesh_rows.write_rows(rows_file, [row])
+
+    def earlier(piece: str) -> bool:
+        """An own-mesh file of this name from another run of this process: two files with one name are refused."""
+        try:
+            return piece.endswith(OWN_MESH_ROWS) and [held.name for held in mesh_rows.read_rows(Path(piece))] == [name]
+        except mesh_rows.MeshRowRefusal:
+            return False
+
     present = [piece for piece in os.environ.get(mesh_rows.MESH_ROWS_ENVIRONMENT, "").split(os.pathsep)
-               if piece and Path(piece).resolve() != rows_file.resolve()]
+               if piece and Path(piece).resolve() != rows_file.resolve() and not earlier(piece)]
     os.environ[mesh_rows.MESH_ROWS_ENVIRONMENT] = os.pathsep.join([str(rows_file), *present])
     print(f"woof hex: mesh {name!r} is not among the registered rows; its dimensions ({row.n_cells} cells, "
           f"{row.n_levels} levels, {row.n_soil_levels} soil levels) and spacing ({row.nominal_dx_m:g} m finest) were "
@@ -2013,14 +2055,16 @@ def resolve_request(
     registry: Mapping[str, MeshRow] | None = None,
 ) -> ForecastRequest:
     """Every check that can be made before an expensive byte is read."""
+    from .config_fullstep_lts import take_door_mode
+    take_door_mode(arguments)
+    fill_flag_defaults(arguments)
     if getattr(arguments, "local_timestep", False) and getattr(arguments, "physics_suite", None) == "gfs_v17":
         # THE BREAKAGE THIS PREVENTS: the --local-timestep driver has no gfs_v17 wiring (no per-class cells for its
         # whole-mesh set-up sums, no carrier for its own state), so such a run would not be GFS v17 physics. The
-        # full-step driver (--fullstep-local-timestep) has the wiring: woof.hex.gfs_v17_lts admits it (shadow
-        # observer) or refuses it by name (active classes) further down.
+        # full-step driver (--fullstep-local-timestep) has the wiring (woof.hex.gfs_v17_lts).
         raise _refuse("gfs_v17 does not run with local time stepping through --local-timestep: that driver has no "
-                      "gfs_v17 wiring. Run gfs_v17 at the fixed step, or with --fullstep-local-timestep (the shadow "
-                      "observer), or name another suite.")
+                      "gfs_v17 wiring. Run gfs_v17 at the fixed step, or with --fullstep-local-timestep "
+                      "(experimental), or name another suite.")
     backend_row = resolve_physics_backend(arguments)
 
     repo = resolve_repo(getattr(arguments, "repo", None))
@@ -2067,12 +2111,15 @@ def resolve_request(
         arguments, mesh, getattr(row, "nominal_dx_m", None), coarsest_dx_m=getattr(row, "coarsest_dx_m", None))
     if physics is not None:
         backend_row = resolve_backend(physics.backend_row)
+        for sentence in physics.adjusted:
+            print(f"woof hex forecast: {sentence}", file=sys.stderr, flush=True)
     if (getattr(arguments, "lbc_dir", None) is not None
-            and backend_row.name == "mynn_ruc_gsl_column"
+            and (backend_row.name == "mynn_ruc_gsl_column"
+                 or (physics is not None and physics.selectors.get("config_lsm_scheme") == "sf_ruc"))
             and bool(getattr(row, "regional", False))
             and int(getattr(row, "n_soil_levels", 0) or 0) != 9):
         raise _refuse(
-            f"physics backend mynn_ruc_gsl_column requires 9 RUC soil levels; "
+            f"physics backend {backend_row.name} requires 9 RUC soil levels; "
             f"limited-area mesh row {mesh!r} declares {row.n_soil_levels}. "
             "Use a 9-soil producer row (such as hrrrv5) or choose a 4-soil MPAS/Noah route; "
             "the forecast was refused before reading files or opening CUDA.")
@@ -2133,10 +2180,10 @@ def resolve_request(
                 "for one run; give one")
         radiation_seconds = namelist_seconds
     if radiation_seconds is None:
-        radiation_seconds = default_radiation_seconds(physics)
-    notice = fixed_radiation_notice(physics, radiation_seconds)
-    if notice:
-        print(notice, flush=True)
+        radiation_seconds = default_radiation_seconds(
+            physics, nominal_dx_m=getattr(row, "nominal_dx_m", None),
+            dt_seconds=mpas_defaults.named_step_seconds(getattr(arguments, "dt", None)),
+            mode=getattr(arguments, "physics_mode", None))
     schedule = resolve_schedule(arguments, imported_namelist)
     dynamics_overrides, dynamics_override_sources = resolve_dynamics_overrides(
         arguments, imported_namelist)
@@ -2177,39 +2224,40 @@ def resolve_request(
                   + (f" (this engine lacks {', '.join(dt_selection['engine_lacks'])})"
                      if dt_selection.get("engine_lacks") else "")
                   + "; --dt SECONDS runs a step of your choosing", file=sys.stderr, flush=True)
+    if max_wind_m_s is None:
+        # The step from the start's own strongest wind where the default step is over the estimate at 125 m/s
+        # (woof.hex.start_wind): a default step the start's winds break is shortened; a step the caller or a namelist
+        # named is kept, and the stability check speaks of the start's wind rather than an assumed one.
+        from .start_wind import wind_step, wind_step_words
+        chosen = wind_step(float(dt_selection["dt_seconds"]), init=getattr(arguments, "init", None),
+                           static=getattr(arguments, "static", None), radiation_seconds=float(radiation_seconds),
+                           order=schedule.get("order"), substeps=schedule.get("substeps"))
+        if chosen is not None and chosen["bound_m_s"] is not None:
+            max_wind_m_s = float(chosen["bound_m_s"])
+            if chosen["changed"] and dt_selection.get("source") in ("explicit", "namelist", "lts class clock"):
+                chosen = dict(chosen, changed=False, dt_seconds=float(dt_selection["dt_seconds"]))
+            if chosen["changed"]:
+                dt_selection = dict(dt_selection, dt_seconds=chosen["dt_seconds"],
+                                    source="the start's strongest wind", start_wind=chosen)
+            else:
+                dt_selection = dict(dt_selection, start_wind=chosen)
+            if chosen["changed"] or chosen["holds_m_s"] >= chosen["bound_m_s"]:
+                print(wind_step_words(chosen), file=sys.stderr, flush=True)
     coupled_window = _coupled_window_seconds()
     if coupled_window is not None:
         # The coupled ocean takes the physics step's window sums: a default step that does not divide the window
         # takes the largest that does, before the caps below read it (woof.hex.ocean_coupled.coupled_step).
         dt_selection = _coupled_step(dt_selection, coupled_window, float(radiation_seconds))
     if physics is not None:
-        # TEMPO picked over an ArWen-route suite goes non-physical at long steps on this engine
-        # (woof.hex.global_door.microphysics_step_cap says what was measured and when it retires): a default
-        # step takes its cap and an explicit longer step is refused by name.  MPAS-A's own suites take the
-        # MPAS route, which sub-steps microphysics itself, and are not capped.
-        from .global_door import GlobalDoorError, microphysics_step_cap
         from .physics_suites import mpas_suite_names
 
-        if physics.suite not in mpas_suite_names():
-            try:
-                # Decided 1 Dec 2026 06:00Z: no existing suite's default step moves; the long default step (one
-                # TEMPO call per 300 s inner step) belongs to gfs_v17.  Any other suite's DEFAULT step keeps the
-                # 150 s cap; an explicit --dt above it runs sub-cycled on an engine that can.
-                from .global_door import GFS_V17_PROFILE, PROFILE_WORD
-                long_default = ((getattr(physics, "settings", None) or {}).get(PROFILE_WORD) == GFS_V17_PROFILE
-                                or (physics_overrides or {}).get(PROFILE_WORD) == GFS_V17_PROFILE)
-                # gfs_v17's TEMPO (tempo_profile gfs_v17) runs GFS's own long-step rule and is not capped.
-                micro_selection = microphysics_step_cap(
-                    dt_selection, physics.selectors, radiation_seconds=float(radiation_seconds),
-                    long_default=long_default, profile=GFS_V17_PROFILE if long_default else None)
-            except GlobalDoorError as error:
-                raise _refuse(str(error)) from None
+        if physics.suite not in mpas_suite_names():   # those take the MPAS route, which sub-steps microphysics itself
             # TEMPO over a long step (woof.core.tempo_substep, on by default; global_door.microphysics_inner_step):
             # above 150 s the semi-Lagrangian sedimentation and one call per 300 s inner step (one call at 360 s);
             # at or under 150 s the one explicit call it always was, and nothing is passed.
-            from .global_door import microphysics_inner_step
+            from .global_door import GlobalDoorError, microphysics_inner_step
             try:
-                inner = microphysics_inner_step(float(micro_selection["dt_seconds"]), physics.selectors,
+                inner = microphysics_inner_step(float(dt_selection["dt_seconds"]), physics.selectors,
                                                 physics_overrides,
                                                 settings=getattr(physics, "settings", None))
             except GlobalDoorError as error:
@@ -2229,7 +2277,7 @@ def resolve_request(
                         arguments, mesh, getattr(row, "nominal_dx_m", None),
                         coarsest_dx_m=getattr(row, "coarsest_dx_m", None))
                     backend_row = resolve_backend(physics.backend_row)
-                micro_selection = dict(micro_selection, microphysics_inner_step=inner)
+                dt_selection = dict(dt_selection, microphysics_inner_step=inner)
                 calls = inner["calls_per_step"]
                 how = (f"{inner['sedimentation']} sedimentation"
                        + (f", decfl {inner['decfl']}" if inner["decfl"] is not None else ""))
@@ -2237,22 +2285,14 @@ def resolve_request(
                       f"{'once' if calls == 1 else f'{calls} times'} a step at {inner['call_seconds']:g} s "
                       f"({how}; inner step {inner['inner_seconds']:g} s, {inner['source']})",
                       file=sys.stderr, flush=True)
-            if str(micro_selection.get("arm", "")).startswith("microphysics "):
-                print(f"woof hex: timestep {micro_selection['dt_seconds']:g} s, under the "
-                      f"{micro_selection['arm']} cap of {micro_selection['cap_seconds']:g} s on the WOOF-ArWen route "
-                      f"(the default was {float(dt_selection['dt_seconds']):g} s): TEMPO over a WOOF-ArWen-route "
-                      "suite goes non-physical at longer steps on this engine; --dt SECONDS at or under the cap "
-                      "runs a step of your choosing", file=sys.stderr, flush=True)
-            dt_selection = micro_selection
     if coupled_window is not None:
         # A cap above can land between the window's divisors; the step it gives is moved down the same way.
         dt_selection = _coupled_step(dt_selection, coupled_window, float(radiation_seconds))
-    # gfs_v17 under active local time stepping, or in a moving region, is refused by name until a card run passes
-    # (woof.hex.gfs_v17_lts.active_lts_refusal); the shadow observer and the fixed step run.
-    from .gfs_v17_lts import active_lts_refusal
-    gfs_v17_refusal = active_lts_refusal(getattr(physics, "suite", None), arguments)
-    if gfs_v17_refusal is not None:
-        raise _refuse(gfs_v17_refusal)
+    dt_selection = _output_step(arguments, dt_selection, coupled_window)
+    from .gfs_v17_lts import active_lts_note
+    lts_note = active_lts_note(getattr(physics, "suite", None), arguments)
+    if lts_note is not None:
+        print(lts_note, file=sys.stderr, flush=True)
     fixed_selection = dt_selection
     dt_selection = lts_step(arguments, dt_selection, float(radiation_seconds))
     # The ArWen route measured the MPAS route's loss on the same mesh (HEX-LTS-REGRESSION-2026-10-27): LTS runs
@@ -2261,7 +2301,8 @@ def resolve_request(
                                lts_choice(arguments, route="arwen", fixed_dt=float(fixed_selection["dt_seconds"]),
                                           lts_dt=float(dt_selection["dt_seconds"])))
     dt_selection["registered_row_dt_seconds"] = float(row.dt_seconds)
-    dt_seconds = float(dt_selection["dt_seconds"])
+    from .forecast_resume import step_of
+    dt_seconds = step_of(float(dt_selection["dt_seconds"]))   # half of it while the forecast recovers
     # The preset is a ROW (woof.hex.forecast_preset) and resolves into the
     # knob this door already has: the surface/PBL cadence at this row's
     # timestep.  An explicit --pbl-cadence is the user's own selection and
@@ -2335,13 +2376,18 @@ def resolve_request(
             "deep path for an expensive run because a mistyped one then looks "
             "like a successful new directory."
         )
-    if out.exists() and not preflight:
+    from .forecast_resume import continues, frames, newest
+    if out.exists() and not preflight and not continues(out, getattr(arguments, "restart_from", None)):
+        if out.is_dir() and not frames(out) and newest(out) is None:
+            raise _refuse(
+                f"--out {out} exists already, with no forecast in it.  This suite's run makes its folder itself.  Remove "
+                "the folder if it holds nothing to keep, or give a path that does not exist yet."
+            )
         raise _refuse(
-            f"--out {out} exists.  A forecast writes its history frames and "
-            "its receipt into a fresh directory so a second run cannot be "
-            "read as the first one's continuation, or silently mix frames "
-            "from two trajectories.  Give an unused path, or move the "
-            "existing one aside."
+            f"--out {out} exists and holds another forecast, or this one with no checkpoint to go on from.  A forecast "
+            "writes its hours into its own folder so two runs are never mixed.  Give an unused path, or move the "
+            "existing one aside.  (A forecast that stopped goes on with its own command again, or with "
+            f"`woof hex resume {out}`.)"
         )
 
     scratch = Path(
@@ -2491,9 +2537,8 @@ def resolve_request(
                 f"--source-table {source_argument} was given, but "
                 f"--physics-backend {backend_row.name} carries no point "
                 "source and no appended scalars to release into; the table "
-                "would be accepted and never read.  A point source selects "
-                "a row that declares one: "
-                f"{[name for name in registered_backend_names() if resolve_backend(name).appended_scalar_names]}"
+                "would be accepted and never read.  Name a suite that carries the "
+                "tracer: --physics-suite convection_permitting, mesoscale_reference or hrrrv5"
             )
             if collected is None:
                 raise _refuse(problem)
@@ -2952,7 +2997,8 @@ def microphysics_table_problem(backend_row) -> str | None:
         # An engine without the TEMPO port (woof before 2.8.8) has neither
         # module; refuse here, before the card, instead of an ImportError.
         try:
-            from woof.tempo_assets import ensure_tempo_tables
+            import woof.tempo_assets  # noqa: F401
+            from .table_store import ensure_tempo_tables
         except ImportError as error:
             return (f"--physics-backend {backend_row.name} needs a woof engine that "
                     f"carries the TEMPO port (gpuwm 2.8.8 or later): {error}")
@@ -3044,14 +3090,14 @@ def resolve_orographic_statistics(arguments, physics, mesh, grid, collected, bac
         given = next((folder / f"{mesh}.ugwp_oro_data.nc" for folder in folders
                       if (folder / f"{mesh}.ugwp_oro_data.nc").is_file()),
                      folders[0] / f"{mesh}.ugwp_oro_data.nc")
-        if not given.is_file():
+        from .ugwp_oro import UgwpOroError, ensure, superseded
+        if not given.is_file() or superseded(given):
             # RRFS publishes this file for its own meshes only; every other mesh
             # gets it built from the 30" terrain the static reads (hexcore.
             # ugwp_oro), or fetched from the preparation store beside the
             # static. A preflight only reports; the real bind builds it.
             if collected is not None:
                 return Path(given).expanduser().absolute()
-            from .ugwp_oro import UgwpOroError, ensure
             try:
                 ensure(grid, given)
             except UgwpOroError as error:
@@ -3214,7 +3260,7 @@ def stochastic_array_ledger(cells: int, options: str | None, *, levels: int = 55
         return {}
     return ledger(cells, levels, config_max_degree(config),
                   extra_scales=len(config.sppt_scales) if config.sppt else 0,
-                  skeb=config.skeb)
+                  skeb=config.skeb, two_ramps=bool(config.surface_limit and config.surface_levels))
 
 
 def stochastic_array_bytes(cells: int, options: str | None, *, levels: int = 55,
@@ -3243,11 +3289,14 @@ def ngw_store_bytes(request: ForecastRequest) -> int:
 
 
 def run_allowance_bytes(request: ForecastRequest) -> int:
-    """Device bytes a one-card run adds beyond its footprint row: the TC climate workspace (``--tc-climate``) and
-    the opt-in non-orographic drag's local-memory store (``--ngw``, :func:`woof.hex.arwen_ngw.admission_bytes`).
-    0 for a run with neither, so its admission is the sum it always was."""
+    """Device bytes a one-card run adds beyond its footprint row: the TC climate workspace (``--tc-climate``), the
+    coupled ocean (:mod:`woof.hex.ocean_memory`) and the opt-in non-orographic drag's local-memory store (``--ngw``,
+    :func:`woof.hex.arwen_ngw.admission_bytes`). 0 for a run with none, so its admission is the sum it always was."""
 
-    total = tc_workspace_bytes(request, levels=request.model.levels) if request.tc_climate is not None else 0
+    from .ocean_memory import on_card
+    total = on_card(0)
+    if request.tc_climate is not None:
+        total += tc_workspace_bytes(request, levels=request.model.levels)
     model = request.model
     card = getattr(model, "card", None)
     if card is not None:
@@ -3259,6 +3308,11 @@ def run_allowance_bytes(request: ForecastRequest) -> int:
                   flush=True)
         total += ngw
     return total
+
+
+def _ocean_bytes(device: int) -> int:
+    from .ocean_memory import on_card
+    return on_card(device)
 
 
 def _ngw_floor_bytes(request: ForecastRequest, floor_model: Any) -> int:
@@ -3301,6 +3355,7 @@ def build_driver_argv(request: ForecastRequest) -> list[str]:
             stochastic_array_bytes(request.cells, request.stochastic,
                                    levels=floor_model.levels if floor_model is not None else 55) +
             tc_workspace_bytes(request, levels=floor_model.levels if floor_model is not None else 55) +
+            _ocean_bytes(0) +
             _ngw_floor_bytes(request, floor_model)),
     ]
     if request.stochastic is not None:
@@ -3521,6 +3576,8 @@ def start_detached_products(request: ForecastRequest,
     print(f"PRODUCTS detached pid={child.pid} log={log_path} "
           f"out={request.out / 'products'}", flush=True)
     print("PRODUCTS $ " + " ".join(command), flush=True)
+    print(f"The maps are still being drawn, by process {child.pid}, on the CPU; it uses no card and ends by itself. "
+          "--no-products-detached draws them before the command returns.", flush=True)
     return 0
 
 
@@ -3552,8 +3609,9 @@ def start_store_follower(arguments: argparse.Namespace, *, out: Path, mesh: Path
                "--out", str(Path(out) / "products"), "--forecast-pid", str(os.getpid()),
                "--forecast-done", str(Path(out) / FORECAST_ENDED),
                "--log", str(Path(out) / "store.log"),
-               # Half the cores: the forecast's host side keeps the rest.
-               "--cpu-threads", str(max(2, len(os.sched_getaffinity(0)) // 2))]
+               # Half the cores: the forecast's host side keeps the rest. All of them once the forecast has ended.
+               "--cpu-threads", str(max(2, len(os.sched_getaffinity(0)) // 2)),
+               "--cpu-threads-ended", str(len(os.sched_getaffinity(0)))]
     if init is not None:
         command += ["--init", str(init)]
     if start:
@@ -3574,7 +3632,9 @@ def start_store_follower(arguments: argparse.Namespace, *, out: Path, mesh: Path
     try:
         child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, env=environment, start_new_session=True,
-                                 preexec_fn=lambda: os.nice(10))
+                                 # Behind the forecast in the line for cores.
+                                 **({"creationflags": subprocess.BELOW_NORMAL_PRIORITY_CLASS} if os.name == "nt" else
+                                    {"preexec_fn": lambda: os.nice(10)}))
     except OSError as error:
         print(f"STORE follower not started: {error}; the product door keeps the store when the forecast ends",
               flush=True)
@@ -3588,6 +3648,67 @@ def start_store_follower(arguments: argparse.Namespace, *, out: Path, mesh: Path
 
 # The store followers this process started, with the forecast folder each follows (finish_store_followers).
 _STORE_FOLLOWERS: list = []
+# The map followers this process started: the forecast folder each draws, and its process (run_default_products).
+_MAP_FOLLOWERS: dict = {}
+
+
+def start_map_follower(arguments: argparse.Namespace, *, out: Path, mesh: Path | None, init: Path | None,
+                       start: str | None, case: str | None) -> int | None:
+    """Draw each hour's maps as the forecast writes it (woof.hex.map_follower, a CPU-only process of its own started
+    before the forecast), and the whole-run maps once it has ended. Returns the follower's process id, or ``None``
+    when the run draws no maps here (``--no-products``, ``--no-products-detached``, a preflight, a moving segment, no
+    start time) or the follower cannot start; the product stage then starts after the forecast as before.
+
+    THE BREAKAGE THIS PREVENTS (0.7.13, a 60 km globe, 2 h, warm caches, 21 Dec 2026): the maps were drawn only by a
+    product process started after the last hour, so the first map came at 152.2 s, 68 s after the first history file
+    (84.4 s) and after the whole forecast (103.8 s); a 24 h run drew no map before its 24th hour. The global, country
+    and variable-resolution doors drew each hour as it was written already (woof.hex.first_look)."""
+
+    import subprocess
+
+    from .fullstep_lts_admission import moving_launch_switches
+
+    if (getattr(arguments, "preflight", False) or getattr(arguments, "no_products", False)
+            or not getattr(arguments, "products_detached", True) or mesh is None or init is None or not start
+            or moving_launch_switches()):
+        return None
+    from .products_door import ProductDoorError, case_token, label_argv, resolve_points_exe
+    from . import render_door
+
+    extra = [*label_argv(arguments), *([] if getattr(arguments, "store", True) else ["--no-store"])]
+    try:
+        resolve_points_exe(None, render_door.resolve_convert_exe(None))
+    except ProductDoorError:
+        extra.append("--no-points")  # as products_command_for_this_install: the maps are drawn without it
+    except MpasPortError:
+        pass  # no converter: each draw refuses by name, and the product stage after the forecast says so again
+    case = case or case_token(None, Path(mesh), str(start))
+    command = [sys.executable, "-m", "woof.hex.map_follower", "--forecast", str(out), "--grid", str(mesh),
+               "--init", str(init), "--start-time", str(start), "--case", case, "--forecast-pid", str(os.getpid()),
+               "--extra", json.dumps(extra)]
+    from .card_lease import CPU_ONLY
+    try:
+        child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, env=dict(os.environ, **CPU_ONLY), start_new_session=True,
+                                 **({"creationflags": subprocess.BELOW_NORMAL_PRIORITY_CLASS} if os.name == "nt" else
+                                    {"preexec_fn": lambda: os.nice(10)}))
+    except OSError as error:
+        print(f"MAPS follower not started: {error}; the maps are drawn when the forecast ends", flush=True)
+        return None
+    _MAP_FOLLOWERS[Path(out).resolve()] = child
+    print(f"MAPS follower pid={child.pid} draws each hour's maps as it is written, then the whole-run maps: "
+          f"log={Path(out) / 'first-look.log'}", flush=True)
+    return child.pid
+
+
+def _map_follower_alive(out: Path | None) -> int | None:
+    """The process id of this run's map follower while it runs, else None."""
+    if out is None or not _MAP_FOLLOWERS:
+        return None
+    child = _MAP_FOLLOWERS.get(Path(out).resolve())
+    if child is None or child.poll() is not None:  # one that ended early is reaped here, never read as running
+        return None
+    return child.pid
 # The signal that stopped this door, when one did (woof.hex.stop_signal): the forecast's end mark names it.
 from .stop_signal import STOPPED_BY as _STOPPED_BY  # noqa: E402
 
@@ -3636,14 +3757,25 @@ def finish_store_followers(rc: Any, why: str) -> None:
             continue
         mark = {"schema": "gpuwm-hex.forecast-ended/v1", "rc": rc, "state": "completed" if completed else "died",
                 "why": why, "utc": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")}
+        told = True
         try:
             tmp = out / (FORECAST_ENDED + ".tmp")
             tmp.write_text(json.dumps(mark, indent=1) + "\n", encoding="utf-8")
             os.replace(tmp, out / FORECAST_ENDED)
         except OSError as error:
+            told = False
             print(f"STORE could not write {out / FORECAST_ENDED}: {error}; the follower sees this process end instead",
                   flush=True)
         if completed:
+            continue
+        if not told:
+            # Untold, the follower waits for this process to end, so waiting for it here would hold the card until its
+            # idle limit. THE BREAKAGE THIS PREVENTS (0.7.15): a region that died on a full memory disk held a home
+            # card for 2 h 13 min with "STORE still keeping the hours on disk", follower and door each waiting for the
+            # other, and no hour on disk to keep.
+            print(f"FORECAST {why}: the store follower pid={child.pid} keeps the whole hours on disk once this door has "
+                  f"exited (log {out / 'store.log'}); this door does not wait for it. If it is stopped too, "
+                  f"`woof hex store {out} --after-forecast` keeps them", flush=True)
             continue
         if stopped:
             print(f"FORECAST {why}: the store follower pid={child.pid} keeps the whole hours on disk by itself "
@@ -3730,7 +3862,18 @@ def run_default_products(request: ForecastRequest, history: Sequence[Path],
     # pool on one device, while the other ranks' pools and every card's CUDA
     # context live until the process exits.  So the process exits.
     if getattr(arguments, "products_detached", True):
-        return start_detached_products(request, history, command)
+        follower = _map_follower_alive(getattr(request, "out", None))
+        if follower is None:
+            return start_detached_products(request, history, command)
+        from .map_follower import COMMAND_FILE
+        target = Path(request.out) / COMMAND_FILE
+        part = target.with_name(target.name + ".part")
+        part.write_text(json.dumps({"command": [str(item) for item in command]}) + "\n", encoding="utf-8")
+        part.replace(target)
+        print(f"PRODUCTS the maps follower pid={follower} draws the whole-run maps now, after the hours it drew: "
+              f"log={Path(request.out) / 'products.log'}", flush=True)
+        print("PRODUCTS $ " + " ".join(command), flush=True)
+        return 0
     released = release_device_memory()
     if released is not None:
         if "error" in released:
@@ -3753,7 +3896,8 @@ def run_default_products(request: ForecastRequest, history: Sequence[Path],
         print("NEXT " + " ".join(command), flush=True)
         return 2
     if code != 0:
-        print("PRODUCTS incomplete; rerun: " + " ".join(command), flush=True)
+        print("PRODUCTS incomplete; the forecast is complete and its files are kept. Draw what is missing, without "
+              "running the model again: " + " ".join(command), flush=True)
     return code
 
 
@@ -3954,6 +4098,7 @@ def build_receipt(
         "numerics": _hex_numerics_receipt(),
         # every speed switch in force, only when the user set one (a plain run's receipt has no such key)
         **speed_switches_receipt(),
+        **fast_parts_receipt(),
         "architecture": None if architecture is None else dict(architecture),
         # ``None`` when the card could not be read at all, which is the one
         # case where the door has no row to report rather than the wrong one.
@@ -4260,6 +4405,15 @@ def _run_preflight(request: ForecastRequest, registry: Mapping[str, MeshRow],
             card_problems.append(str(error))
             print(f"ARCHITECTURE REFUSED {error}", flush=True)
 
+    # What the gfs_v17 start is made from, beside the init: the driver's preflight reads the init alone.
+    from .gfs_v17_start import missing_analysis
+
+    missing = missing_analysis(request.init, request.physics_resolution)
+    if missing and no_card:
+        print(f"START NOTE {missing}; the host that runs the forecast needs it", flush=True)
+    elif missing:
+        print(f"START REFUSED {missing}", flush=True)
+
     driver_receipt: dict[str, Any] | None = None
     driver_argv: list[str] = []
     start_read: str | None = None
@@ -4296,6 +4450,8 @@ def _run_preflight(request: ForecastRequest, registry: Mapping[str, MeshRow],
             problems.append(f"the driver's preflight exited {rc}")
         start_read = "read" if rc == 0 else "refused"
         print(f"START {start_read} by the driver's preflight ({request.init})", flush=True)
+    if missing and not no_card:
+        problems.append(missing)
     problems.extend(card_problems)
 
     status = "preflight_passed" if not problems else "preflight_refused"
@@ -4340,7 +4496,7 @@ def announce_physics_mode(config: Any, arguments: argparse.Namespace) -> None:
               else "namelist config_physics_mode or the door default for an MPAS suite route")
     print(f"PHYSICS MODE {config.mode} ({source}); corrections applied: "
           f"{', '.join(sorted(config.corrections)) or 'none'}; --physics-mode exact runs native "
-          "MPAS v8.4.2 bit for bit", file=sys.stderr, flush=True)
+          "MPAS v8.4.2 (with --numerics strict bit for bit)", file=sys.stderr, flush=True)
     warning = config.gap_warning()
     if warning:
         print(warning, file=sys.stderr, flush=True)
@@ -4352,8 +4508,8 @@ def speed_switches_receipt(environ: Mapping[str, str] | None = None) -> dict[str
     The record is :func:`woof.hex.turbo_controls.speed_switches_in_force`: every speed or numerics switch in force,
     by name.  A speed switch is one of the front door's members, the switches outside it (``OUTSIDE_FRONT_DOOR``),
     the fast parts, the fast-path size knobs or a ``GPUWM_HEX_FAST_*`` name.  The words the door sets itself as the
-    ``gfs_v17`` binary32 default (``GFS_V17_FAST_DEFAULT``, under ``WOOF_HEX_GFS_V17_FAST_DEFAULT=1``) are not a
-    user's, so a plain run's receipt is the one it wrote before the key existed.
+    binary32 default (``FAST_DEFAULT``, under ``WOOF_HEX_FAST_DEFAULT=1``) are not a user's, so a plain run's
+    receipt is the one it wrote before the key existed.
 
     THE GAP THIS CLOSES (0.7.10 card proof, 120 km gfs_v17): a run with ``WOOF_HEX_FAST_WAVE5=1`` named the switch in
     no receipt and no log line, so a run of record could not show it ran the Wave-5 kernels.  turbo_controls says
@@ -4362,20 +4518,28 @@ def speed_switches_receipt(environ: Mapping[str, str] | None = None) -> dict[str
     """
 
     from .turbo_controls import (
-        FAST_FRONT_DOOR_MEMBERS, FAST_PART_SWITCHES, FAST_PATH_KNOBS, FORWARD_SPEED_PREFIXES, GFS_V17_FAST_DEFAULT,
-        GFS_V17_FAST_DEFAULT_MARK, OUTSIDE_FRONT_DOOR, speed_switches_in_force,
+        FAST_DEFAULT, FAST_DEFAULT_MARK, FAST_FRONT_DOOR_MEMBERS, FAST_PART_SWITCHES, FAST_PATH_KNOBS,
+        FORWARD_SPEED_PREFIXES, OUTSIDE_FRONT_DOOR, speed_switches_in_force,
     )
 
     env = os.environ if environ is None else environ
     in_force = speed_switches_in_force(env)
     speed = ({row[0] for row in FAST_FRONT_DOOR_MEMBERS} | {row[0] for row in OUTSIDE_FRONT_DOOR}
              | set(FAST_PART_SWITCHES) | set(FAST_PATH_KNOBS))
-    door_default = (dict(GFS_V17_FAST_DEFAULT)
-                    if str(env.get(GFS_V17_FAST_DEFAULT_MARK, "") or "").strip() == "1" else {})
+    door_default = ({**dict(FAST_DEFAULT), FAST_DEFAULT_MARK: "1"}
+                    if str(env.get(FAST_DEFAULT_MARK, "") or "").strip() == "1" else {})
     named = [name for name, value in in_force.items()
              if name.startswith("WOOF_HEX_") and (name in speed or name.startswith(FORWARD_SPEED_PREFIXES))
              and door_default.get(name) != value]
     return {"speed_switches": in_force} if named else {}
+
+
+def fast_parts_receipt() -> dict[str, Any]:
+    """``{"fast_parts_not_taken": {part: why}}`` when this process's run left a fast part out, else ``{}``."""
+    from woof.hex.turbo_controls import fast_parts_not_taken
+
+    left = fast_parts_not_taken()
+    return {"fast_parts_not_taken": left} if left else {}
 
 
 def _hex_numerics_receipt() -> dict[str, Any]:
@@ -4421,7 +4585,7 @@ def mpas_suite_lts_refusal(arguments: argparse.Namespace, environ=None) -> str |
         return ("--local-timestep is the acoustic rate ladder, which needs RK3 with six acoustic sub-steps and no "
                 "FCT limiter; the MPAS suite route steps MPAS-A's RK2 schedule with monotonic FCT transport.  Run "
                 "full-step local time stepping on this route instead: --fullstep-local-timestep "
-                "--fullstep-lts-mode active (or the shadow observer without --fullstep-lts-mode)")
+                "(or the measuring mode, --fullstep-lts-mode shadow)")
     knobs = {name: getattr(arguments, name, None) for name in
              ("fullstep_lts_mode", "fullstep_lts_max_rate", "fullstep_lts_buffer_rings")}
     if not getattr(arguments, "fullstep_local_timestep", False):
@@ -4456,43 +4620,73 @@ def mpas_suite_lts_refusal(arguments: argparse.Namespace, environ=None) -> str |
 def run_forecast(arguments: argparse.Namespace) -> int:
     from . import training_smooth
     from woof.output_formats import command_scope
-    from .turbo_controls import apply_gfs_v17_fast_default
+    from .turbo_controls import announce_fast_parts_off, apply_fast_default
     from .wave_options import environment as wave_environment
-    # gfs_v17 runs the binary32 fast path by default (0.7.6) unless WOOF_HEX_GFS_V17_FAST_DEFAULT=0, GPUWM_FWD_SPEED
-    # is set or numerics are strict; set before anything reads the switches (the history codec, admission, the
-    # engine), so the run is the one GPUWM_FWD_SPEED=1 with the three binary32 GFS columns gives.
-    apply_gfs_v17_fast_default(getattr(arguments, "physics_suite", None))
+    # Every suite runs the binary32 fast path by default (0.7.15; gfs_v17 since 0.7.6) unless WOOF_HEX_FAST_DEFAULT=0,
+    # GPUWM_FWD_SPEED is set or numerics are strict; set before anything reads the switches (the history codec,
+    # admission, the engine), so the run is the one GPUWM_FWD_SPEED=1 gives.
+    apply_fast_default(getattr(arguments, "physics_suite", None))
+    announce_fast_parts_off()
+    # The local time stepping switch alone runs it (config_fullstep_lts.take_door_mode).
+    from .config_fullstep_lts import take_door_mode, top_rate_warning
+    take_door_mode(arguments)
+    grib2 = getattr(arguments, "grib2", False) and not getattr(arguments, "preflight", False)
+    if grib2:
+        from .grib2_door import exporter
+        exporter()   # a missing exporter is named now, not when the forecast has ended
+    if top_rate_warning(arguments):
+        print("woof hex: " + top_rate_warning(arguments), flush=True)
     # SIGTERM stops this forecast at its next safe point, store follower or not (woof.hex.stop_signal).
     _stop_on_sigterm()
     rc: Any = None
     why = "the forecast completed"
+    # The same command in a forecast's own folder goes on from its checkpoint (woof.hex.forecast_resume).
+    from . import forecast_resume
+    ended = forecast_resume.enter(arguments)
+    if ended is not None:
+        return ended
+    if not getattr(arguments, "preflight", False) and not getattr(arguments, "no_products", False):
+        # A drawing program that does not load is said now, not after the last step (woof.hex.drawing_programs).
+        from .drawing_programs import launch_check
+        launch_check()
     try:
         with wave_environment(arguments), command_scope(arguments, engine="woof hex") as scope:
             result = training_smooth.run(arguments, _run_forecast_with_outputs)
             rc = scope.finish(result) if scope else result
             if rc != 0:
                 why = f"the forecast door returned {rc}"
+            else:
+                forecast_resume.finished(arguments)
+                if grib2:
+                    from .grib2_door import after_forecast
+                    after_forecast(Path(arguments.out), detached=getattr(arguments, "products_detached", True))
             return rc
     except SystemExit as error:
         rc = error.code if isinstance(error.code, int) else 1
-        why = f"stopped (exit {rc}{', SIGTERM' if rc == 143 else ''})"
+        why = f"stopped (exit {rc}{', SIGTERM' if rc == 143 else ', Ctrl-C' if rc == 130 else ''})"
+        if rc == 0:
+            forecast_resume.after_leg(arguments)
         raise
     except BaseException as error:
         rc = 1
         why = f"{type(error).__name__}: {str(error)[:300]}"
+        if not _STOPPED_BY and not forecast_resume.after_failure(arguments, error):
+            draw_finished_hours(arguments)
         raise
     finally:
         if _STOPPED_BY:
-            # A SIGTERM ended the forecast, whatever the driver made of the exit it raised.
-            rc, why = 128 + _STOPPED_BY[0], "stopped by SIGTERM"
+            # A SIGTERM or Ctrl-C ended the forecast, whatever the driver made of the exit it raised.
+            import signal
+            by = "Ctrl-C" if _STOPPED_BY[0] == signal.SIGINT else signal.Signals(_STOPPED_BY[0]).name
+            rc, why = 128 + _STOPPED_BY[0], f"stopped by {by}"
             # Where it stopped and how long it took, beside the history it closed (woof.hex.stop_signal).
             try:
                 from .stop_signal import write_receipt
                 stopped_receipt = write_receipt(getattr(arguments, "out", None))
                 if stopped_receipt:
-                    print(f"FORECAST stopped by SIGTERM: {stopped_receipt}", flush=True)
+                    print(f"FORECAST stopped by {by}: {stopped_receipt}", flush=True)
             except OSError as error:
-                print(f"FORECAST stopped by SIGTERM; its receipt was not written: {error}", flush=True)
+                print(f"FORECAST stopped by {by}; its receipt was not written: {error}", flush=True)
         # The run's vertical grid beside its history, once (woof.hex.run_vertical), however the forecast ended; its
         # own failure is one line and never replaces the forecast's outcome.
         try:
@@ -4502,6 +4696,36 @@ def run_forecast(arguments: argparse.Namespace) -> int:
         # Whatever ended the forecast, the hours it wrote are kept before this door returns (finish_store_followers).
         if _STORE_FOLLOWERS:
             finish_store_followers(rc if rc is not None else 1, why)
+
+
+def draw_finished_hours(arguments: argparse.Namespace) -> None:
+    """The maps of the hours a forecast finished before it stopped, drawn as a whole forecast's are.
+
+    THE BREAKAGE THIS PREVENTS: the products stage ran only after a forecast that returned 0, so one that stopped at
+    hour 40 of 48 left 40 hours of output and no map of any of them."""
+
+    if getattr(arguments, "preflight", False) or getattr(arguments, "no_products", False):
+        return
+    out = getattr(arguments, "out", None)
+    if out is None or getattr(arguments, "members", None) is not None or not Path(out).is_dir():
+        return
+    from types import SimpleNamespace
+    out = Path(out).resolve()
+    frames = history_files(out)
+    if len(frames) < 2:
+        return
+    try:
+        if (out / "native-physics-request.json").is_file():
+            native_default_products(arguments)
+            return
+        sources = getattr(arguments, "_run_vertical_sources", None)
+        grid = getattr(arguments, "grid", None) or (sources[0] if sources else None)
+        if sources is None or grid is None:
+            return
+        run_default_products(SimpleNamespace(out=out, grid=Path(grid), init=Path(sources[0]),
+                                             start_time=arguments.start_time), frames, arguments)
+    except Exception as error:  # noqa: BLE001 -- the forecast's own failure is what the run reports
+        print(f"PRODUCTS of the finished hours not drawn: {type(error).__name__}: {error}", flush=True)
 
 
 def write_run_vertical(arguments: argparse.Namespace) -> Path | None:
@@ -4559,7 +4783,8 @@ def _history_codecs_built() -> tuple[str, ...]:
 def history_codec_environment(arguments: argparse.Namespace):
     """``--history-codec`` for the whole forecast, on both routes (one variable every writer reads), restored after.
 
-    Without the flag nothing is set and the writers keep their own default (``deflate``, the file of today)."""
+    Without the flag nothing is set and the writers take their own default (``history_compression.default_codec``:
+    ``deflate-fast``, or ``deflate`` in strict numerics and in an exact run)."""
     codec = getattr(arguments, "history_codec", None)
     if codec is None:
         yield
@@ -4589,9 +4814,9 @@ def mpas_route_codec_refusal() -> str | None:
     (``restart_v842.bridge_codecs``), so a rebuilt bridge lifts this refusal with no change here."""
     from . import history_compression
 
-    codec = history_compression.history_codec()
-    if codec == "deflate" or history_compression.mode() == "none":
-        return None  # the default codec, or uncompressed histories: no codec is asked of the bridge
+    codec = history_compression.named_codec()
+    if codec in (None, "deflate") or history_compression.mode() == "none":
+        return None  # no codec named (the default asks only for what the bridge writes), or uncompressed histories
     from . import restart_v842
 
     try:
@@ -4604,12 +4829,33 @@ def mpas_route_codec_refusal() -> str | None:
     return (f"--history-codec {codec} ({HISTORY_CODEC_ENVIRONMENT}={codec}) cannot be written on the MPAS physics route "
             f"(where this run's suite runs): its history writer, the bundled rw_mpas_stream ({bridge}), was built without that "
             f"codec (its --abi names: {', '.join(sorted(written))}), so the run would stop at its first history write. "
-            f"Run without --history-codec {codec} on this route (the default deflate keeps every value), or use it on "
+            f"Run without --history-codec {codec} on this route (zlib is then written, with the same values), or use it on "
             f"the engine-column route (--physics-suite tempo_edmf), whose writer has it")
 
 
+@contextmanager
+def history_ozone_environment(arguments: argparse.Namespace):
+    """``--history-ozone`` for the whole forecast (the variable every history writer reads), restored after.
+
+    Without the flag nothing is set and the writers take ``mpasphys.history_static.default_mode``."""
+    word = getattr(arguments, "history_ozone", None)
+    if word is None:
+        yield
+        return
+    from .mpasphys import history_static
+    before = os.environ.get(history_static.ENVIRONMENT)
+    os.environ[history_static.ENVIRONMENT] = history_static.OZONE_WORDS[word]
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop(history_static.ENVIRONMENT, None)
+        else:
+            os.environ[history_static.ENVIRONMENT] = before
+
+
 def _run_forecast_with_outputs(arguments: argparse.Namespace) -> int:
-    with history_codec_environment(arguments):
+    with history_codec_environment(arguments), history_ozone_environment(arguments):
         return _run_forecast_with_codec(arguments)
 
 
@@ -4619,9 +4865,7 @@ def _run_forecast_with_codec(arguments: argparse.Namespace) -> int:
     # and every segment process decides the same route.  --physics-suite arwen_mpas_column is the ArWen route.
     from . import physics_default
     defaulted = physics_default.apply(arguments)
-    if defaulted is not None:
-        print(f"woof hex: physics {defaulted['suite']} on the MPAS route (this door's default; "
-              f"--physics-suite {physics_default.arwen_suite()} runs ArWen physics)", file=sys.stderr, flush=True)
+    physics_default.say_namespace(arguments, defaulted)
     # Resolve the ocean selector once at the door. No new step dispatcher.
     from .ocean_pwp import forecast_environment
     with forecast_environment(arguments):
@@ -4629,27 +4873,144 @@ def _run_forecast_with_codec(arguments: argparse.Namespace) -> int:
 
 
 def uh_layers_choice(arguments: Any) -> str | None:
-    """``--uh-layers`` as given; else "on" for a limited-area run (a boundary series, :func:`_limited_area`) when
-    ``WOOF_HEX_UH_LAYERS`` is unset; else None (the environment, or the route's own 2-5 km maximum).
+    """``--uh-layers`` as given; else, when ``WOOF_HEX_UH_LAYERS`` is unset, "on" for a limited-area run (a boundary
+    series, :func:`_limited_area`) and for any mesh with cells of :data:`UH_LAYERS_FINEST_KM` or finer (a zoom globe);
+    else None (the environment, or the route's own 2-5 km maximum).
 
     THE BREAKAGE THIS PREVENTS (woof hex 0.7.8 HX7 rrfs door, 16 Dec 2026, and every regional run since 0.4.14): a
     region lists the 0-1, 0-2 and 0-3 km updraft helicity maps and their two reflectivity overlays (nine maps,
     products_door.REGIONAL_EXTRA_PRODUCTS), but its forecast wrote only the 2-5 km maximum, so every one of them was
     "not stored: updraft_helicity_0m_to_1000m_agl" (and 2000 m, 3000 m): `woof hex regional --source rrfs` over Mille
     Lacs had 181 maps and named those nine unavailable. A limited-area run now writes the layers it lists maps for.
-    A global run is unchanged (it lists none of them), and ``--uh-layers off`` or ``WOOF_HEX_UH_LAYERS=0`` keeps a
-    region's old history. The layers are diagnostics: no prognostic word changes."""
+    ``--uh-layers off`` or ``WOOF_HEX_UH_LAYERS=0`` keeps a run's old history. The layers are diagnostics: no
+    prognostic word changes. THE BREAKAGE THE MESH RULE PREVENTS (0.7.13): a 96 to 3 km zoom globe lists the same nine
+    maps over its fine region, and its forecast wrote the 2-5 km maximum alone, so all nine were unavailable."""
 
     given = getattr(arguments, "uh_layers", None)
     if given is not None:
         return given
     from .uh_layers import ENV as _UH_ENV
-    if _limited_area(arguments) and not os.environ.get(_UH_ENV, "").strip():
+    if os.environ.get(_UH_ENV, "").strip():
+        return None
+    if _limited_area(arguments):
         return "on"
-    return None
+    finest = finest_cell_km(getattr(arguments, "grid", None) or getattr(arguments, "init", None))
+    return "on" if finest is not None and finest <= UH_LAYERS_FINEST_KM else None
+
+
+#: A mesh with cells this fine resolves rotating updrafts, and its products list the 0-1, 0-2 and 0-3 km maps.
+UH_LAYERS_FINEST_KM = 4.0
+
+
+def finest_cell_km(path: Any) -> float | None:
+    """The spacing of the smallest cell of the mesh in ``path`` (its grid or init file), in km on the Earth, read from
+    ``areaCell`` alone; None when the file does not say."""
+
+    if path is None or not Path(path).is_file():
+        return None
+    try:
+        import netCDF4
+        with NETCDF, netCDF4.Dataset(str(path), "r") as dataset:
+            smallest = float(dataset.variables["areaCell"][:].min())
+            radius = float(getattr(dataset, "sphere_radius", 6371229.0))
+    except (OSError, KeyError, ValueError, AttributeError):
+        return None
+    if not (smallest > 0.0 and radius > 0.0):
+        return None
+    # A hexagon of area A has its neighbours sqrt(2 A / sqrt(3)) away.
+    return (2.0 * smallest / 3.0 ** 0.5) ** 0.5 * (6371229.0 / radius) / 1000.0
+
+
+def _set_checkpoints(arguments: argparse.Namespace) -> None:
+    """The run's checkpoint hours as a list, and how many it keeps, for every process of either route."""
+    from . import checkpoint_io
+
+    asked = getattr(arguments, "checkpoint_hours", None)
+    try:
+        keep = checkpoint_io.keep_count(asked, getattr(arguments, "keep_checkpoints", None))
+        if getattr(arguments, "members", None) is None:      # a roster's members have their own lengths
+            arguments.checkpoint_hours = checkpoint_io.hours_list(asked, getattr(arguments, "hours", None))
+        else:
+            checkpoint_io.every(asked)
+    except ValueError as error:
+        raise ForecastDoorRefusal(str(error)) from None
+    # Set either way, so no outer value leaks in.
+    os.environ[checkpoint_io.KEEP_ENV] = str(keep)
+
+
+def _admit_alone(request, registry):
+    """The verdict on a run alone on its card: at its price, else with its rest in the machine's memory, else, for a later
+    segment of a moving run, with a little less free than its price (woof.hex.moving_control.later_segment_verdict)."""
+    from .moving_control import later_segment_verdict
+
+    margin = getattr(request, "memory_margin", None)
+    return later_segment_verdict(_beside_the_card(admit_device(
+        mesh=request.mesh, cells=request.cells, headroom_bytes=request.headroom_bytes,
+        registry=registry, model=request.model, stochastic=request.stochastic,
+        suite=getattr(request, "physics_suite", None), run_margin=margin,
+        diagnostic_bytes=run_allowance_bytes(request), ngw_bytes=ngw_store_bytes(request),
+        run_mode=door_run_mode(request),
+    )), margin)
+
+
+#: A region that follows a storm on the ArWen suite, 102,914 cells of 55 levels in rate classes (24 Dec 2026): asked for
+#: 11,069 MiB, it held up to 32,128 of a free 32 GB card, and with 11,496 MiB free it stopped before its first map.
+MOVING_ARWEN_ASKED_MIB, MOVING_ARWEN_HELD_MIB = 11_069, 32_128
+
+
+def moving_memory_line(request, admission) -> str | None:
+    """What a storm-following run of the WOOF-ArWen suite is told before its first step, or None.
+
+    THE BREAKAGE THIS NAMES: its price is that of the fixed step, so a card with room for the price lets it on and the run
+    then ends out of card memory. No least amount that works is measured yet, so nothing is refused here."""
+    from .physics_default import arwen_suite
+
+    if (not os.environ.get("WOOF_HEX_MOVING_CONTROL") or os.environ.get("WOOF_HEX_MOVING_CHECKPOINT_IN")
+            or getattr(request, "physics_suite", None) not in (None, arwen_suite()) or door_run_mode(request) != "active"):
+        return None
+    if int(admission.free_bytes) >= int(admission.required_bytes) * MOVING_ARWEN_HELD_MIB / MOVING_ARWEN_ASKED_MIB:
+        return None
+    return (f"note: this run may need more card memory than the {admission.required_bytes / MIB:,.0f} MiB asked for. A "
+            "storm-following region of 102,914 cells on this physics suite held 25,000 to 32,000 MiB of a free 32 GB card, "
+            "and with 11,500 MiB free it stopped before its first map. If this run stops with 'out of card memory', take a "
+            "smaller region or a larger card with nothing else on it.")
+
+
+def _settle_scratch(request, admission) -> None:
+    """The physics scratch the card has room for (woof.hex.physics_scratch), once the run is admitted.
+
+    THE BREAKAGE THIS PREVENTS (0.7.15's candidate): a pre-launched segment, admitted only after the member it replaces had
+    left, never came here. Priced with the compact block, it took the large one: 1,492 MiB more at 110,000 cells."""
+    from . import physics_scratch
+    from .device_admission import admission_suite
+
+    words = physics_scratch.settle(int(request.cells), int(getattr(request.model, "levels", 55) or 55),
+                                   admission_suite(getattr(request, "physics_suite", None)),
+                                   required_bytes=int(admission.required_bytes), free_bytes=int(admission.free_bytes))
+    if words:
+        physics_scratch.say(words)
+
+
+def _beside_the_card(verdict: AdmissionVerdict) -> AdmissionVerdict:
+    """A verdict that refuses, or the run admitted with its rest in the machine's memory (woof.hex.host_memory)."""
+    from . import host_memory
+
+    try:
+        return host_memory.admit(verdict)
+    except ValueError as error:
+        raise ForecastDoorRefusal(str(error)) from None
+
+
+def host_memory_switch(arguments: Any) -> str:
+    """--host-memory as the run takes it: ``auto`` is ``off`` for ensemble members, which share one card by memory."""
+    asked = str(getattr(arguments, "host_memory", None) or "off")
+    return "off" if asked == "auto" and getattr(arguments, "members", None) is not None else asked
 
 
 def _run_forecast_with_ocean(arguments: argparse.Namespace) -> int:
+    # Set either way, so no outer value leaks in.
+    os.environ["WOOF_HEX_HOST_MEMORY"] = host_memory_switch(arguments)
+    _set_checkpoints(arguments)
     if getattr(arguments, "members", None) is not None:
         from .multi_member import run_members
         return run_members(arguments, sys.modules[__name__])
@@ -4766,6 +5127,20 @@ def driver_floor_refusal(error: BaseException, admission: Any, driver_argv: Sequ
             f"{_mib(required or 0)} and the driver's floor asked {_mib(floor or 0)}: the two gates disagree, "
             "which is a defect (they must be one sum, device_admission.required_free_bytes); report both "
             "numbers.")
+
+
+def memory_words(error: BaseException, arguments: Any, *, out: Any = None, mpas_suites: bool = False) -> str | None:
+    """The sentence of a run that ran out of memory (:mod:`woof.hex.out_of_memory`); None for any other error."""
+
+    from . import out_of_memory
+
+    found = out_of_memory.find(error)
+    if found is None:
+        return None
+    named = getattr(arguments, "samehost_devices", None)
+    return out_of_memory.words(found, out=out if out is not None else getattr(arguments, "out", None),
+                               mpas_suites=mpas_suites, cards=len(str(named).split(",")) if named else 1,
+                               regional=getattr(arguments, "lbc_dir", None) is not None)
 
 
 def prewarm_native_kernels(config=None) -> None:
@@ -5026,6 +5401,16 @@ def _coupled_window_seconds() -> float | None:
     return coupled_window_seconds()
 
 
+def _output_step(arguments: argparse.Namespace, selection: Mapping[str, Any], coupled_window: float | None) -> dict[str, Any]:
+    """A step nobody named, on this run's own history times and its end (:func:`mpas_defaults.fit_output`)."""
+    fitted = mpas_defaults.fit_output(selection, mpas_defaults.output_interval_seconds(
+        getattr(arguments, "history_every_minutes", None), getattr(arguments, "history_from_minutes", None),
+        getattr(arguments, "hours", None), coupled_window))
+    if fitted.get("output_fit") and not selection.get("output_fit"):
+        print(mpas_defaults.output_fit_line(fitted), file=sys.stderr, flush=True)
+    return fitted
+
+
 def _coupled_step(selection: Mapping[str, Any], window_s: float, radiation_seconds: float) -> dict[str, Any]:
     from .ocean_coupled import CoupledOceanRefusal, coupled_step
     try:
@@ -5046,11 +5431,17 @@ def bind_native_step(arguments: argparse.Namespace, native_text: str) -> str:
     spacing, dividing the radiation interval).  A namelist ``config_dt`` still decides, and an explicit
     ``--dt`` naming a different step is refused as two steps for one run.
     """
+    from .forecast_resume import step_of
     from .mpasphys.forecast_v842 import namelist_option, set_namelist_options
     from .mpasphys.driver_v842 import interval_seconds
 
     requested = getattr(arguments, "dt", None)
     named = namelist_option(native_text, "nhyd_model", "config_dt")
+    # How the user named the step, for the check below (start_step_check): None is a default step, NOAA's deck included.
+    arguments._named_step = ("--dt" if str(requested if requested is not None else "auto").strip().lower()
+                             not in ("", "auto", "row") else
+                             None if named is None or _workflow_set(arguments, "nhyd_model", "config_dt")
+                             else "the namelist's config_dt")
     if named is not None:
         text = None if requested is None else str(requested).strip().lower()
         if text not in (None, "", "auto", "row") and float(text) != float(named):
@@ -5059,7 +5450,9 @@ def bind_native_step(arguments: argparse.Namespace, native_text: str) -> str:
         if coupled_window is not None:
             _coupled_step({"dt_seconds": float(named), "source": "namelist"}, coupled_window, None)
         mpas_lts_choice(arguments, fixed_dt=float(named), lts_dt=float(named))
-        return native_text
+        taken = step_of(float(named))
+        return native_text if taken == float(named) else set_namelist_options(
+            native_text, {"nhyd_model": {"config_dt": taken}})
     registry = load_registry(resolve_repo(getattr(arguments, "repo", None)))
     row = registry.get(getattr(arguments, "mesh", None))
     nominal_dx_m = None if getattr(row, "nominal_dx_m", None) is None else float(row.nominal_dx_m)
@@ -5082,16 +5475,66 @@ def bind_native_step(arguments: argparse.Namespace, native_text: str) -> str:
     coupled_window = _coupled_window_seconds()
     if coupled_window is not None:
         fixed = _coupled_step(fixed, coupled_window, radiation_seconds)
+    fixed = _output_step(arguments, fixed, coupled_window)
     selection = lts_step(arguments, fixed, radiation_seconds)
     # "fixed": the plain fixed-step run (the step a run without LTS takes, no LTS argument left for any reader);
     # "lts": the step of the top class the choice took.
     selection = chosen_step(arguments, fixed, selection,
                             mpas_lts_choice(arguments, fixed_dt=float(fixed["dt_seconds"]),
                                             lts_dt=float(selection["dt_seconds"])))
-    dt = float(selection["dt_seconds"])
+    dt = step_of(float(selection["dt_seconds"]))   # half of it while the forecast recovers (woof.hex.forecast_resume)
     print(f"woof hex: MPAS suite timestep {dt:g} s ({selection.get('source')}: {selection.get('rule', '')})",
           file=sys.stderr, flush=True)
     return set_namelist_options(native_text, {"nhyd_model": {"config_dt": dt}})
+
+
+def native_step_refusal(arguments: argparse.Namespace, config: Any, native_text: str) -> str | None:
+    """Why the MPAS suite route's step cannot run on this mesh and start, or None (woof.hex.start_step_check).
+
+    Asked of the finished namelist text, so a step from ``--dt``, from a namelist and from the door's own rule are
+    held to one check, with the schedule (order, acoustic sub-steps, splits) the run takes."""
+    from . import start_step_check
+    from .fullstep_lts_census import read_mesh_edges
+    from .mpasphys.driver_v842 import interval_seconds
+    from .mpasphys.forecast_v842 import namelist_option
+
+    step = namelist_option(native_text, "nhyd_model", "config_dt")
+    if step is None:
+        return None
+    arguments._model_step_seconds = float(step)    # what --dt sets: the step an unstable run's message is about
+    source = next((path for path in (getattr(arguments, name, None) for name in ("static", "grid", "init"))
+                   if path is not None and Path(path).is_file()), None)
+    edges = read_mesh_edges(source)
+    if edges is None or not edges[0].size:
+        return None
+    wanted = {"config_time_integration_order": int, "config_number_of_sub_steps": int,
+              "config_dynamics_split_steps": int, "config_split_dynamics_transport": bool,
+              "config_coef_3rd_order": float, "config_smdiv": float, "config_len_disp": float}
+    schedule = {name: namelist_option(native_text, "nhyd_model", name) for name in wanted}
+    missing = {name: kind for name, kind in wanted.items() if schedule[name] is None}
+    if missing:
+        schedule.update(start_step_check.registry_defaults(config, missing))
+    radiation = namelist_option(native_text, "physics", "config_radtlw_interval")
+    max_wind = getattr(arguments, "max_wind", None)
+    if max_wind is not None and not 0.0 < float(max_wind) < float("inf"):
+        return (f"--max-wind {float(max_wind)!r} is not a positive finite speed in m/s, so the stability estimate has "
+                "no wind to bound the step with")
+    return start_step_check.refusal(
+        dt_seconds=float(step), dc_edge_m=edges[0], source=f"dcEdge of {Path(source).name}",
+        init=getattr(arguments, "init", None), named_step=getattr(arguments, "_named_step", None),
+        order=int(schedule["config_time_integration_order"]), substeps=int(schedule["config_number_of_sub_steps"]),
+        splits=int(schedule["config_dynamics_split_steps"]),
+        split_transport=_namelist_value_matches(schedule["config_split_dynamics_transport"], True),
+        coef_3rd_order=float(schedule["config_coef_3rd_order"]), smdiv=float(schedule["config_smdiv"]),
+        len_disp_m=float(schedule["config_len_disp"]), nominal_m=start_step_check.nominal_spacing(source),
+        radiation_seconds=(float(interval_seconds(radiation)) if radiation not in (None, "", "none") else None),
+        max_wind_m_s=max_wind)
+
+
+def _workflow_set(arguments: Any, group: str, option: str) -> bool:
+    """Whether the namelist holds this option because the suite's deck wrote it (forecast_v842._workflow_namelist),
+    not because the run named it: a flag the user types decides over the deck."""
+    return (group.casefold(), option.casefold()) in (getattr(arguments, "_workflow_options", None) or ())
 
 
 #: The door's dycore schedule flags and the MPAS &nhyd_model option each one names.
@@ -5099,6 +5542,7 @@ NATIVE_SCHEDULE_FLAGS = (
     ("acoustic_substeps", "--acoustic-substeps", "config_number_of_sub_steps"),
     ("time_integration_order", "--time-integration-order", "config_time_integration_order"),
     ("monotonic", "--monotonic", "config_monotonic"),
+    ("horiz_mixing", "--horiz-mixing", "config_horiz_mixing"),
 )
 
 
@@ -5131,10 +5575,11 @@ def bind_native_dynamics(arguments: argparse.Namespace, native_text: str) -> str
         given = getattr(arguments, attribute, None)
         if given is None:
             continue
-        value = bool(given) if attribute == "monotonic" else int(given)
+        value = (bool(given) if attribute == "monotonic" else str(given) if attribute == "horiz_mixing"
+                 else int(given))
         named = namelist_option(native_text, "nhyd_model", option)
-        if named is not None:
-            if _namelist_value(named) != value:
+        if named is not None and not _workflow_set(arguments, "nhyd_model", option):
+            if not _namelist_value_matches(named, value):
                 raise ValueError(f"{flag} {given} and the namelist {option} {named} name two values for one run")
             continue
         options[option] = value
@@ -5146,8 +5591,9 @@ def bind_native_dynamics(arguments: argparse.Namespace, native_text: str) -> str
     return bind_native_dynamics_overrides(arguments, native_text)
 
 
-#: The door's upper-damping flags, the MPAS &damping option each one names and the flag's default (forecast
-#: parser), which is also MPAS-A v8.4.2's Registry default (Registry.xml:291-325).
+#: The door's upper-damping flags, the MPAS &damping option each one names and MPAS-A v8.4.2's Registry default for it
+#: (Registry.xml:291-325), which the ArWen route runs when the flag is not given.  The parser's own default is None, so
+#: a typed value counts even when it equals the Registry's.
 NATIVE_DAMPING_FLAGS = (
     ("cam_coefficient", "--cam-coefficient", "config_mpas_cam_coef", 0.0),
     ("cam_damping_levels", "--cam-damping-levels", "config_number_cam_damping_levels", 4),
@@ -5155,9 +5601,79 @@ NATIVE_DAMPING_FLAGS = (
     ("damping_start_m", "--damping-start-m", "config_zd", 22000.0),
 )
 
+#: The value each unset dynamics flag takes on the ArWen route (the parser leaves them None).
+ARWEN_FLAG_DEFAULTS = {**{attribute: default for attribute, _flag, _option, default in NATIVE_DAMPING_FLAGS},
+                       "horiz_mixing": "2d_smagorinsky"}
+
+
+def fill_flag_defaults(arguments: argparse.Namespace) -> None:
+    """The WOOF-ArWen route's value for each dynamics flag nobody typed."""
+    for attribute, default in ARWEN_FLAG_DEFAULTS.items():
+        if getattr(arguments, attribute, None) is None:
+            setattr(arguments, attribute, default)
+
+
+#: Forecast flags the MPAS suite route has no use for: ``(attribute, its unset values, sentence)``.  A flag given any
+#: other value is refused with its sentence, so no run takes the card with a setting it does not run.
+#: tests/test_mpas_route_flags.py holds the whole parser to it: every flag is read on this route, refused here, or
+#: named in NATIVE_IDLE_FLAGS.
+NATIVE_REFUSED_FLAGS = (
+    ("preset", (None, forecast_preset.DEFAULT_PRESET),
+     "--preset {value} holds the surface layer, land surface and boundary layer of the engine-column suite between calls "
+     "(YSU over Noah-MP, the schemes it was measured with); the MPAS suites run other schemes. {instead}, or name "
+     "--physics-suite arwen_mpas_column for the preset"),
+    ("fingerprint_every", (None, 0), "--fingerprint-every records the engine-column route's boundary fingerprints; the "
+     "MPAS suites record none"),
+    ("boundary_fingerprint_every", (None, 0), "--boundary-fingerprint-every records the engine-column route's boundary "
+     "fingerprints; the MPAS suites record none"),
+    ("samehost_fingerprint_every", (None, 0), "--samehost-fingerprint-every records the engine-column route's boundary "
+     "fingerprints; the MPAS suites record none"),
+    ("invariant", (None,), "--invariant names the engine-column route's vertical grid file; the MPAS suites read an "
+     "invariant stream: --stream-input invariant={value}"),
+    ("no_invariant", (None, False), "--no-invariant is the engine-column route's; the MPAS suites read the vertical grid "
+     "from the start unless an invariant stream is bound, so there is nothing to turn off"),
+    ("local_timestep_classing", (None,), "--local-timestep-classing needs --local-timestep, which the MPAS suites do not "
+     "run; full-step local time stepping is --fullstep-local-timestep"),
+)
+
+#: Flags that change nothing on this route and are said, not refused: other commands pass them on every run, or they only
+#: tune a flag this route refuses by itself.
+NATIVE_IDLE_FLAGS = {
+    "gpuwm_checkout": "--gpuwm-checkout is not used: the MPAS suites run no engine seam files",
+    "local_timestep_rates": None,
+    "local_timestep_buffer_rings": None,
+}
+
+
+def _instead_of_the_preset(config: Any) -> str:
+    """What a run on the MPAS suites can name in place of a preset that holds the boundary layer.
+
+    THE BREAKAGE THIS PREVENTS (to 0.7.15): hrrrv5 and the other suites of NOAA's code were sent to
+    config_pbl_interval, which they refuse."""
+    suite = getattr(config, "suite", None) or "this suite"
+    if getattr(config, "table_key", "mpasphys_v842") == "mpasphys_v842":
+        return f"--physics config_pbl_interval=00:00:30 holds {suite}'s own between calls"
+    return f"{suite} calls its land and boundary layer at every step and has no such setting: leave --preset out"
+
+
+def native_unread_flags(arguments: argparse.Namespace, config: Any = None) -> str | None:
+    """The refusal for a flag the MPAS suite route does not run, or None; prints a line for one it only ignores.
+
+    THE BREAKAGE THIS PREVENTS (review of 20 Dec 2026, item 679): ``--preset fast``, ``--horiz-mixing off``
+    and ``--max-wind`` were read only in resolve_request, which this route never reaches, so each
+    was accepted and gave exactly the bare run, with no message."""
+    problems = [text.format(value=getattr(arguments, attribute), instead=_instead_of_the_preset(config))
+                for attribute, unset, text in NATIVE_REFUSED_FLAGS if getattr(arguments, attribute, None) not in unset]
+    if problems:
+        return "; ".join(problems)
+    for attribute, text in NATIVE_IDLE_FLAGS.items():
+        if text and getattr(arguments, attribute, None) is not None:
+            print(f"woof hex: {text}", file=sys.stderr, flush=True)
+    return None
+
 
 def bind_native_damping(arguments: argparse.Namespace, native_text: str) -> str:
-    """The MPAS suite route's upper damping: each door flag set off its default becomes its &damping option.
+    """The MPAS suite route's upper damping: each door flag given becomes its &damping option.
 
     MPAS-A v8.4.2 reads config_mpas_cam_coef and config_number_cam_damping_levels (the CAM viscosity floor in
     the top levels, mpas_atm_time_integration.F:6400-6402), config_rayleigh_damp_u with
@@ -5167,20 +5683,23 @@ def bind_native_damping(arguments: argparse.Namespace, native_text: str) -> str:
     THE BREAKAGE THIS PREVENTS (woof hex 0.6.1; fork jacobbieker/woof PR 509): this route returns before
     resolve_request, the only reader of these four flags, so --cam-coefficient, --cam-damping-levels,
     --rayleigh-u and --damping-start-m were accepted and never run (on x1.40962 the history was byte-identical
-    with and without them), and a high-top declaration's damping could not run on the MPAS suite.  A flag at its
-    default leaves the namelist (or the Registry default, the same value) in charge; a namelist naming a
+    with and without them), and a high-top declaration's damping could not run on the MPAS suite.  A flag not given
+    leaves the namelist, the suite's deck or the Registry default in charge; the user's own namelist naming a
     different value is refused as two values for one run.
+    A typed value always counts (review of 20 Dec 2026, item 671): on hrrrv5, whose deck sets all four,
+    ``--cam-coefficient 0``, ``--no-rayleigh-u`` and ``--damping-start-m 22000`` were taken for "not given" and NOAA's
+    full damping ran without a word.
     """
     from .mpasphys.forecast_v842 import namelist_option, set_namelist_options
 
     options: dict[str, Any] = {}
     for attribute, flag, option, default in NATIVE_DAMPING_FLAGS:
-        given = getattr(arguments, attribute, default)
-        if given is None or given == default:
+        given = getattr(arguments, attribute, None)
+        if given is None:
             continue
         value = type(default)(given)
         named = namelist_option(native_text, "damping", option)
-        if named is not None:
+        if named is not None and not _workflow_set(arguments, "damping", option):
             if not _namelist_value_matches(named, value):
                 raise ValueError(f"{flag} {given} and the namelist {option} {named} name two values for one run")
             continue
@@ -5190,6 +5709,26 @@ def bind_native_damping(arguments: argparse.Namespace, native_text: str) -> str:
               + " (explicit flags)", file=sys.stderr, flush=True)
         native_text = set_namelist_options(native_text, {"damping": options})
     return native_text
+
+
+def check_dynamics_names(arguments: argparse.Namespace) -> None:
+    """Refuse a ``--dynamics`` name no dycore configuration of this engine has (the WOOF-ArWen route's early check; what a
+    run's own configuration carries is judged again when the request is resolved)."""
+    items = getattr(arguments, "dynamics", None)
+    if not items:
+        return
+    import importlib
+    from dataclasses import fields
+    from .config import _V841_DYCORE_BINDINGS
+    from .mpasphys.option_words import closest
+    driver = importlib.import_module("woof.hex.drivers.run_cuda_v841_forecast")
+    known = {binding.attribute for binding in _V841_DYCORE_BINDINGS.values()}
+    for local in (False, True):
+        known |= {item.name for item in fields(driver.build_forecast_config(
+            dt_seconds=60.0, horiz_mixing="2d_smagorinsky", local_timestep=local))}
+    wrong = [key for key in driver.parse_dynamics_overrides(items) if key not in known]
+    if wrong:
+        raise ValueError(" ".join(f"--dynamics has no option {key}.{closest(key, known)}" for key in wrong))
 
 
 #: The namelist groups ``--dynamics`` reaches on the MPAS suite route: the dycore's own.  The other groups a
@@ -5212,6 +5751,7 @@ def native_dynamics_overrides(arguments: argparse.Namespace) -> dict[str, tuple[
     from dataclasses import MISSING, fields
     from .config import _V841_DYCORE_BINDINGS
     from .mpasphys.config_v842 import NativeMpasDycoreConfigV842
+    from .mpasphys.option_words import closest
 
     driver = importlib.import_module("woof.hex.drivers.run_cuda_v841_forecast")
     overrides = driver.parse_dynamics_overrides(items)
@@ -5238,7 +5778,7 @@ def native_dynamics_overrides(arguments: argparse.Namespace) -> dict[str, tuple[
         raise ValueError(
             f"--dynamics sets {sorted(uncarried)}, and the MPAS suite route's dycore carries no such option "
             f"(its &{'/&'.join(NATIVE_DYNAMICS_GROUPS)} fields, woof.hex.mpasphys.config_v842), so the value "
-            "would be recorded and not run")
+            "would be recorded and not run." + "".join(closest(key, carried) for key in sorted(uncarried)))
     return resolved
 
 
@@ -5263,7 +5803,7 @@ def bind_native_dynamics_overrides(arguments: argparse.Namespace, native_text: s
     options: dict[str, dict[str, Any]] = {}
     for key, (group, value) in resolved.items():
         named = namelist_option(native_text, group, key)
-        if named is not None:
+        if named is not None and not _workflow_set(arguments, group, key):
             if _namelist_value_matches(named, value):
                 continue
             raise ValueError(f"--dynamics {key}={value!r} and the namelist {key} {named!r} name two values "
@@ -5330,8 +5870,9 @@ def admit_native_device(arguments, config) -> AdmissionVerdict:
         levels = len(dataset.dimensions['nVertLevels'])
     card = read_card_profile()
     configuration = 'limited-area' if getattr(arguments, 'lbc_dir', None) else 'global'
-    from .mpasphys.memory_admission import compact_physics_options, qualified_defaults, single_context_model
-    armed = bool(getattr(arguments, 'stop_on_refusal', False))
+    from .mpasphys.memory_admission import (compact_physics_options, qualified_defaults, run_profile,
+                                            single_context_model)
+    armed = False   # this route stops at the refused step and keeps no rollback copy (--stop-on-refusal: forecast_stop)
     physics = compact_physics_options(arguments)
     model = (single_context_model(card, levels, cells, configuration=configuration, suite=config.suite,
                                   rollback_armed=armed, physics=physics) if physics is not None else None)
@@ -5364,23 +5905,45 @@ def admit_native_device(arguments, config) -> AdmissionVerdict:
     arguments._native_pool_pressure_warned = False
 
     from .device_admission import apply_fwd_speed_memory, fwd_speed_memory_factor
-    fast_factor, fast_row = fwd_speed_memory_factor('mpas', config.suite, configuration)
+    laid_over = run_profile(arguments)
+    fast_factor, fast_row = fwd_speed_memory_factor('mpas', config.suite, configuration, profile=laid_over)
     if fast_row is not None:
-        _fixed_desc = f"{fast_row.fixed_mib:g} MiB + " if fast_row.fixed_mib > 0.0 else ""
-        print(f"memory: fast mode (GPUWM_FWD_SPEED=1) is priced at {_fixed_desc}{fast_factor}x default numerics on "
-              f"this shape (measured: {fast_row.receipt})", flush=True)
+        fast_row = fast_row.for_card(card)
+        print(f"memory: priced from {fast_row.words(cells, levels)}", flush=True)
+
+    ocean = _ocean_bytes(0)
 
     def priced(fraction, columns=cells, *, footprint=model):
-        extra = (verdict.stochastic_array_bytes if columns == cells else
-                 stochastic_array_bytes(max(4, columns), getattr(arguments, 'stochastic', None), levels=levels))
+        extra = ocean + (verdict.stochastic_array_bytes if columns == cells else
+                         stochastic_array_bytes(max(4, columns), getattr(arguments, 'stochastic', None), levels=levels))
         base_req = route_required_free_bytes(columns, footprint, margin, route='mpas', suite=config.suite,
                                              run_margin=fraction)
-        return apply_fwd_speed_memory(base_req, fast_factor, fast_row, run_margin=fraction) + extra
+        return apply_fwd_speed_memory(base_req, fast_factor, fast_row, run_margin=fraction, cells=columns,
+                                      levels=levels) + extra
 
-    required = priced(run_margin)
-    predicted = (apply_fwd_speed_memory(model.predict_bytes(cells), fast_factor, fast_row, run_margin=0.0)
-                 + verdict.stochastic_array_bytes)
+    required, fast_words = priced(run_margin), ""
+    if fast_row is not None and required > free:
+        from . import fast_memory
+        asked = required
+        while required > free and fast_memory.give_back(row=fast_row):  # binary32 on every card; ``priced`` reads both names
+            fast_factor, fast_row = fwd_speed_memory_factor('mpas', config.suite, configuration, profile=laid_over)
+            fast_row = fast_row.for_card(card)
+            required = priced(run_margin)
+            if required <= free:
+                words = fast_memory.small_words if fast_memory.small_work() else fast_memory.narrow_words
+                fast_memory.say(words(asked, required, free))
+        if required > free:
+            taken, fast_factor, fast_row = (fast_factor, fast_row), 1.0, None
+            plain, (fast_factor, fast_row) = priced(run_margin), taken
+            if plain <= free:
+                fast_words = (f" The fast path asks {_mib(required)} with small work areas: {fast_memory.SWITCH}=0 runs "
+                              f"this mesh here in {_mib(plain)}, in binary64 and slower.")
+    predicted = (apply_fwd_speed_memory(model.predict_bytes(cells), fast_factor, fast_row, run_margin=0.0, cells=cells,
+                                        levels=levels)
+                 + verdict.stochastic_array_bytes + ocean)
     peak = predicted if new_footprint else priced(0.0)
+    if ocean:
+        print(json.dumps({"coupled_ocean_card_bytes": ocean}), flush=True)
     if required != verdict.required_bytes or new_footprint:
         verdict = replace(verdict, required_bytes=required, admitted=free >= required,
             predicted_bytes=predicted if new_footprint else required-verdict.headroom_bytes,
@@ -5414,7 +5977,7 @@ def admit_native_device(arguments, config) -> AdmissionVerdict:
                   memory_margin=default_margin if run_margin is None else run_margin,
                   memory_margin_explicit=run_margin is not None)
     if fast_row is not None:
-        record.update(fwd_speed_memory_factor=fast_factor, fwd_speed_memory_fixed_mib=fast_row.fixed_mib,
+        record.update(fwd_speed_memory=fast_row.record(cells, levels),
                       fwd_speed_memory_row=fast_row.receipt)
     if pressure is not None:
         record.update(pressure)
@@ -5422,11 +5985,20 @@ def admit_native_device(arguments, config) -> AdmissionVerdict:
     (out/'device-memory-before-prewarm.json').write_text(encoded)
     (out/'device-memory-admission.json').write_text(encoded)
     if not verdict.admitted:
+        verdict = _beside_the_card(verdict)
+    if not verdict.admitted:
+        from .moving_control import later_segment_verdict
+        verdict = later_segment_verdict(verdict, run_margin)
+    if not verdict.admitted:
         raise _refuse(one_card_refusal(mesh=str(arguments.mesh), cells=cells, levels=levels, suite=config.suite,
                                        free=free, total=total, required=required, peak=peak, priced=priced,
                                        fitted_cells=verdict.fitted_cells, regional=configuration == 'limited-area',
                                        run_margin=default_margin if run_margin is None else run_margin,
-                                       pressure=pressure))
+                                       pressure=pressure) + fast_words)
+    from .compact_memory import settle_radiation
+    narrow = settle_radiation(required_bytes=required, free_bytes=free)
+    if narrow:
+        print(narrow, file=sys.stderr, flush=True)
     if pressure is not None:
         print_pool_pressure(pressure, required, free, levels, card, config.suite)
         arguments._native_pool_pressure_warned = True
@@ -5459,21 +6031,22 @@ def one_card_refusal(*, mesh, cells, levels, suite, free, total, required, peak,
     more cards (priced by the rank ledger) or the explicit --memory-margin, with the largest value that admits."""
 
     import math
-    cards = ("For a split regional run, pass --samehost-devices 0,1; the forecast prices its actual halos. "
-             if regional else "")
+    from . import host_memory
+    cards = ""
+    door = "regional" if regional else "global"
     try:
         from .mpasphys.rank_ledger import cards_needed
-        need = {} if regional else cards_needed(int(cells), int(levels), suite=suite, card_free_bytes=int(free))
+        need = cards_needed(int(cells), int(levels), suite=suite, card_free_bytes=int(free), regional=regional)
         count = need.get("cards") if isinstance(need, Mapping) else None
         row = next((row for row in need.get("by_cards", ()) if row.get("cards") == count), {}) if count else {}
         if count and count > 1 and row.get("required_bytes"):
-            cards = (f"It needs {count} cards: woof hex global --devices {','.join(str(i) for i in range(count))} "
+            cards = (f"It needs {count} cards like this one: woof hex {door} --devices "
+                     f"{','.join(str(i) for i in range(count))} "
                      f"(the rank ledger asks {_mib(int(row['required_bytes']))} free on each). ")
     except Exception:  # the ledger's card count is a courtesy here; the refusal stands without it
         pass
     if not cards:
-        cards = ("It needs two or more cards (woof hex global --devices 0,1; `woof hex global --stage plan` prints "
-                 "how many). ")
+        cards = f"It needs two or more cards (woof hex {door} --devices 0,1). "
     override = "No margin fits it on this card: even with none it is short."
     if peak <= free:
         fraction = math.floor(((free / peak) - 1.0) * 1000.0) / 1000.0
@@ -5486,6 +6059,15 @@ def one_card_refusal(*, mesh, cells, levels, suite, free, total, required, peak,
     fit = (f"At {levels} levels, up to {fitted_cells:,} cells fit the current budget under this estimate. "
            if fitted_cells else f"No smaller mesh at {levels} levels fits within this estimate's range. "
            if fitted_cells is not None else "")
+    if regional and fitted_cells:
+        from .mesh_point import PointPlanRefusal, largest_point_region, largest_region_words, named_region
+
+        region = named_region(mesh)
+        try:                                                    # the built mesh counts within 1 % of the sum
+            found = largest_point_region(cells=int(fitted_cells * 0.99), **region) if region else None
+        except (PointPlanRefusal, MpasPortError, KeyError, ValueError):
+            found = None
+        fit += f"{largest_region_words(found)} " if found else ""
     if pressure is not None:
         from .device_admission import full_speed_limit_words
 
@@ -5493,7 +6075,7 @@ def one_card_refusal(*, mesh, cells, levels, suite, free, total, required, peak,
     return (f"Not enough GPU memory on one card: {mesh} ({cells:,} columns, {levels} levels, {suite} on the MPAS "
             f"route) peaks at {_mib(peak)} on one card, and the door keeps {run_margin * 100:g}% over that peak for what a "
             f"run adds beyond the measured one (a product pass, a history frame, an extra physics step), so it needs "
-            f"{_mib(required)} free; this card has {_mib(free)} free of {_mib(total)}. {fit}{cards}{override} "
+            f"{_mib(required)} free; this card has {_mib(free)} free of {_mib(total)}. {fit}{cards}{override}{host_memory.words()} "
             "Forecast has not started.")
 
 
@@ -5566,9 +6148,116 @@ def ngw_mpas_route_refusal(native_config: Any) -> str | None:
             "run none; name such a suite, or the WOOF-ArWen route's --physics-suite tempo_edmf")
 
 
+def _free_on_card(device: int) -> int | None:
+    """Free bytes of one visible card before any CUDA context, or None where no card answers."""
+
+    try:
+        import cupy as cp
+        from .samehost_admission import cuda_card_memory
+        return int(cuda_card_memory(cp, (int(device),))[int(device)][0])
+    except Exception:  # the run's own admission says what a missing card is
+        return None
+
+
+def _init_shape(arguments: Any) -> tuple[int, int] | None:
+    """(cells, levels) of the run's start, or None where it cannot be read: the run itself then says what is wrong
+    with that file, in its own words."""
+
+    from .mesh_rows import _dimensions
+    try:
+        shape = _dimensions(Path(arguments.init))
+        return int(shape["nCells"]), int(shape["nVertLevels"])
+    except (AttributeError, KeyError, OSError, TypeError):
+        return None
+
+
+def _checkpoint_count(arguments: Any) -> None:
+    """Refuse a checkpoint that resumes only on the count that wrote it before the partition is built or a card is
+    priced."""
+
+    checkpoint = getattr(arguments, "restart_from", None)
+    if checkpoint is None or getattr(arguments, "hosts", None) or not Path(checkpoint).is_file():
+        return
+    from . import restart_ranks
+    from .drivers.samehost_forecast_v841 import device_list
+    written, asked = restart_ranks.written_on(checkpoint), len(device_list(arguments.samehost_devices))
+    if written is not None and written != asked and not restart_ranks.any_count(checkpoint):
+        raise ValueError(restart_ranks.count_words(written, asked))
+
+
+def bind_one_named_card(arguments: Any) -> None:
+    """``--devices N`` with one card is a one-card run on that card, on the MPAS suite route.
+
+    THE BREAKAGE THIS PREVENTS (22 Dec 2026): ``woof hex forecast --physics-suite hrrrv5 --devices 0`` was admitted
+    as a list of ranks and stopped with "same-host MPAS physics needs at least two rank devices". The global door
+    hands one named card on the same way."""
+
+    named = [card.strip() for card in str(getattr(arguments, "samehost_devices", None) or "").split(",") if card.strip()]
+    if (len(named) != 1 or getattr(arguments, "hosts", None) or os.environ.get("WOOF_HEX_HOSTS")
+            or getattr(arguments, "samehost_layouts", None) or getattr(arguments, "samehost_part", None)):
+        return
+    from .global_door import GlobalDoorError, one_card_visible
+    try:
+        os.environ["CUDA_VISIBLE_DEVICES"] = one_card_visible(named[0])
+    except GlobalDoorError as error:
+        raise ValueError(str(error)) from None
+    arguments.samehost_devices = None
+
+
+def _host_memory(arguments: Any, cells: int, levels: int, *, route: str, preflight: bool = False) -> None:
+    """This computer's own memory against what the run holds (:mod:`woof.hex.host_need`): refused in one sentence where
+    it cannot hold it, said where it is short, and kept free from the kernel compiles ahead of the run."""
+
+    from . import host_need
+
+    named = getattr(arguments, "samehost_devices", None)
+    ranks = len(str(named).split(",")) if named else 1
+    if ranks > 1:
+        from .card_choice import restart_warning
+        warning = restart_warning(cells, str(named).split(","))
+        if warning:
+            print(warning, file=sys.stderr, flush=True)
+    found = host_need.check(cells, route=route, ranks=ranks, levels=levels)
+    if found.get("refusal") and not preflight:
+        raise _refuse(found["refusal"] + " Forecast has not started.")
+    if found.get("note"):
+        host_need.say(found["note"])
+    host_need.hold(cells, route=route, ranks=ranks, levels=levels)
+
+
+def _write_traceback(out: Path) -> None:
+    """The handled error's whole traceback beside the run, for whoever has to read the check itself."""
+    import traceback
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "forecast-traceback.log").write_text(traceback.format_exc(), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _suite_run(arguments: argparse.Namespace, run: Any) -> int:
+    """The MPAS suite route's forecast. One that goes unstable ends with its sentence (woof.hex.forecast_stop); under
+    ``--stop-on-refusal`` it is a short forecast instead: exit 0, the receipt says where it stopped, and the frames
+    already written get their maps. THE BREAKAGE THIS PREVENTS (0.7.13): this route never read that flag."""
+    try:
+        return run()
+    except Exception as error:
+        from . import forecast_stop
+        stopped = forecast_stop.at_door(arguments.out, error, dt=getattr(arguments, "_model_step_seconds", None))
+        if stopped is None:
+            raise
+        _write_traceback(Path(arguments.out))
+        if not getattr(arguments, "stop_on_refusal", False):
+            raise stopped from error
+        print(f"woof hex: {stopped}", file=sys.stderr, flush=True)
+        return 0
+
+
 def _run_forecast(arguments: argparse.Namespace) -> int:
     """The ``woof hex forecast`` handler.  Returns the process exit code."""
 
+    from .forecast_stop import forget
+    forget(getattr(arguments, "out", None))
     if (getattr(arguments, "samehost_partition", None) is not None
             or getattr(arguments, "samehost_column_costs", None) is not None
             or getattr(arguments, "samehost_column_cost_model", None) is not None):
@@ -5588,6 +6277,11 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
             # onto the coupling window or refuses a named one, both before the ocean is built.
             _dt_preflight = None
         _coupled_door_preflight(dt_seconds=_dt_preflight)
+        from .ocean_memory import own_card_refusal
+        named = str(getattr(arguments, "samehost_devices", None) or "0").split(",")
+        refusal = own_card_refusal([card for card in named if card.strip().isdigit()], _free_on_card)
+        if refusal is not None:
+            raise _refuse(refusal)
     from .mpasphys.forecast_v842 import native_route, run_forecast as run_native_physics
     bind_ngw_flag(arguments)
     # --analysis: check the bundle against the run and rewrite it into the door's own
@@ -5601,16 +6295,36 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
             arguments, registry_loader=lambda: load_registry(resolve_repo(getattr(arguments, "repo", None))))
     except AnalysisDoorRefusal as error:
         raise _refuse(str(error)) from None
+    if getattr(arguments, "init", None):
+        from .start_settings import print_settings
+        print_settings(arguments.init, getattr(arguments, "mesh", None))
     try:
         # An MPAS suite route that names no mode runs correct (correct mode is the
         # standard; the default is correct, gaps listed loudly, never refused).
-        # --physics-mode exact runs native MPAS v8.4.2 bit for bit; every proof names it.
+        # --physics-mode exact runs native MPAS v8.4.2, with --numerics strict bit for bit; every proof names both.
         # A scheme the named suite cannot run, with the suite that runs it (the outer doors say the same sentence).
         from .scheme_routes import door_flags, require as require_scheme_route
         require_scheme_route(door_flags(arguments))
+        from .point_release import prepare_arguments as prepare_source_table
+        prepare_source_table(arguments)
         native_config, native_text = native_route(arguments, default_mode=PHYSICS_MODE_DEFAULT)
+        from .point_release import suite_refusal as source_table_refusal
+        if said := source_table_refusal(arguments, native_config):
+            raise ValueError(said)
+        from . import nudging
+        from .mpasphys.lts_v842 import lts_requested
+        refusal = None
+        if lts_requested(arguments) or getattr(arguments, "local_timestep", False):
+            refusal = "it runs with one time step for the whole mesh; leave out the local time step"
+        elif getattr(arguments, "hosts", None) or os.environ.get("WOOF_HEX_HOSTS"):
+            refusal = "it runs on the cards of one machine, which add their averages; this run names several machines"
+        nudging.bind(arguments, lbc_dir=getattr(arguments, "lbc_dir", None), refusal=refusal)
+        from .physics_guide import stand_in_note
+        if note := stand_in_note(getattr(arguments, "physics_suite", None)):
+            print(f"woof hex forecast: {note}", file=sys.stderr, flush=True)
         require_forecast_inputs(arguments, native=native_config is not None)
         if native_config is not None:
+            bind_one_named_card(arguments)
             bind_route_stochastic(arguments, native_config)
             ngw_refusal = ngw_mpas_route_refusal(native_config)
             if ngw_refusal is not None:
@@ -5708,18 +6422,11 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
                 raise ValueError(lts_refusal)
             # Retired (hex parity run group 7, #25): --balance-series is sampled on this route too
             # (mpasphys.runtime_v842, the same woof.hex.iau_forcing.BalanceSeries on the dycore's own state).
-            if getattr(arguments, "source_table", None) is not None:
-                # THE BREAKAGE THIS PREVENTS (hex parity run group 7, #27): this route returns before
-                # resolve_request, the only reader of --source-table, so `pair --physics-suite ...` ran a treatment
-                # leg byte-identical to its control (80 of 80 history variables) and no receipt named the table.
-                # The ArWen route refuses the table the same way on every in-tree row (resolve_run_row).
-                raise ValueError(
-                    f"--source-table {arguments.source_table} was given, but the MPAS suite route carries no "
-                    "point source and no seam to release one into; the table would be accepted and never read. "
-                    "A point source runs on a --physics-backend row that declares one (none of the in-tree rows "
-                    "does), without --physics-suite")
             if getattr(arguments, "tc_climate", None) is not None:
                 raise ValueError("--tc-climate currently requires the WOOF-ArWen forecast executor")
+            unread = native_unread_flags(arguments, native_config)
+            if unread is not None:
+                raise ValueError(unread)
             _pbl_cadence = getattr(arguments, "pbl_cadence", None)
             if _pbl_cadence is not None and str(_pbl_cadence).strip().lower() != "auto":
                 # THE BREAKAGE THIS PREVENTS (16 Dec 2026): resolve_request, the only reader of --pbl-cadence, runs
@@ -5755,6 +6462,11 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
                 # is built (woof.hex.lbc_stream.verify_ahead; WOOF_HEX_LBC_VERIFY_AHEAD=0 turns it off).
                 from .lbc_stream import verify_ahead
                 verify_ahead(arguments.lbc_dir)
+            if not _preflight:
+                # Every download of the route, made before the card is asked for or held.
+                from .mpasphys.resources_build import stage_before_card
+                stage_before_card(native_config, named_source=(getattr(arguments, "mpas_source", None)
+                                                               or os.environ.get("MPAS_SOURCE")))
             _card_problems: list[str] = []
             admission = None
             if _no_card:
@@ -5770,9 +6482,11 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
                     print(f"ADMISSION NOT MEASURED {error}", flush=True)
             announce_physics_mode(native_config, arguments)
             if getattr(native_config, "mode", None) == "exact":
-                # native MPAS-A takes one scalar transport step per model step (woof.hex.scalar_substep)
-                from .scalar_substep import follow_native_exact
-                follow_native_exact()
+                # native MPAS-A takes one scalar transport step per model step (woof.hex.scalar_substep) and its limited
+                # step stops at ring 2 of a region's edge (woof.hex.limited_rings)
+                from . import limited_rings, scalar_substep
+                scalar_substep.follow_native_exact()
+                limited_rings.follow_native_exact()
             announce_cpu_slots(native_config)
             announce_mynn_version(native_config)
             if not _no_card and not _card_problems:
@@ -5781,9 +6495,15 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
                     from .mpasphys.memory_admission import admit as admit_native_memory
                     admission = admit_native_memory(arguments)
                 print(json.dumps({"native_memory_admission": admission}), file=sys.stderr, flush=True)
+                shape = _init_shape(arguments)
+                if shape is not None:
+                    _host_memory(arguments, *shape, route="mpas", preflight=_preflight)
                 prewarm_native_kernels(native_config)
             native_text = bind_native_step(arguments, native_text)
             native_text = bind_native_dynamics(arguments, native_text)
+            step_refusal = native_step_refusal(arguments, native_config, native_text)
+            if step_refusal is not None:
+                raise ValueError(step_refusal)
             if getattr(arguments, "orographic_statistics", None) is None:
                 arguments.orographic_statistics = mpas_route_orographic_statistics(arguments, native_config)
             arguments._native_timeline = True
@@ -5796,8 +6516,14 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
                 arguments, out=Path(arguments.out).resolve(), mesh=Path(native_grid) if native_grid else None,
                 init=Path(arguments.init) if getattr(arguments, "init", None) else None,
                 start=(getattr(arguments, "start_time", None) if _moving() else None), case=None)
+            start_map_follower(
+                arguments, out=Path(arguments.out).resolve(), mesh=Path(native_grid) if native_grid else None,
+                init=Path(arguments.init) if getattr(arguments, "init", None) else None,
+                start=getattr(arguments, "start_time", None), case=None)
+            from . import smoke_inputs
             try:
-                rc = run_native_physics(arguments, native_config, native_text)
+                smoke_inputs.start(arguments)
+                rc = _suite_run(arguments, lambda: run_native_physics(arguments, native_config, native_text))
                 if _preflight and rc == 0:
                     print(f"START read by the MPAS route's preflight ({getattr(arguments, 'init', None)})", flush=True)
                     if _card_problems:
@@ -5820,10 +6546,14 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
                         shutil.copyfile(source, Path(receipt).expanduser())
                 return rc
             finally:
+                smoke_inputs.stop()
                 write_kernel_plan_receipt(getattr(arguments, "out", None))
                 write_lts_choice_receipt(arguments)
-    except (ValueError, OSError, RuntimeError) as error:
-        raise _refuse(str(error)) from error
+    except (ValueError, OSError, RuntimeError, MemoryError) as error:
+        from .forecast_stop import ForecastStopped
+        if isinstance(error, ForecastStopped):
+            raise
+        raise _refuse(memory_words(error, arguments, mpas_suites=True) or str(error)) from error
     started = time.monotonic()
     request = resolve_request(arguments)
     from .fullstep_lts_admission import forecast_moving_route, moving_route_refusal
@@ -5838,11 +6568,16 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
     from .speculative_contract import validate_output
     validate_output(request.out)
     registry = load_registry(request.repo)
+    if not getattr(arguments, "no_card", False):
+        from .drivers.samehost_forecast_v841 import start_levels
+        _host_memory(arguments, int(request.cells), start_levels(request), route="arwen",
+                     preflight=bool(getattr(arguments, "preflight", False)))
     samehost_options = None
     samehost = None
     if getattr(arguments, "samehost_devices", None) is not None:
         samehost = importlib.import_module("woof.hex.drivers.samehost_forecast_v841")
         try:
+            _checkpoint_count(arguments)
             samehost_options = samehost.request_options(arguments, request)
         except (ValueError, OSError, RuntimeError) as error:
             raise _refuse(str(error)) from error
@@ -5956,18 +6691,17 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
     # the mesh hashing nor a CUDA context on a run that cannot start.
     if samehost_options is None:
         request = _with_resolved_model(request)
-        admission = admit_device(
-            mesh=request.mesh, cells=request.cells, headroom_bytes=request.headroom_bytes,
-            registry=registry, model=request.model,
-            stochastic=request.stochastic,
-            suite=getattr(request, "physics_suite", None), run_margin=getattr(request, "memory_margin", None),
-            diagnostic_bytes=run_allowance_bytes(request), ngw_bytes=ngw_store_bytes(request),
-            run_mode=door_run_mode(request),
-        )
+        admission = _admit_alone(request, registry)
     else:
+        if os.environ.get("WOOF_HEX_HOST_MEMORY") == "on":
+            raise _refuse("--host-memory on is for a run on one card; this one is on several: leave it out, or name one card")
         admission = samehost.admit_request(request, registry, samehost_options, sys.modules[__name__])
         request = _pinned_for_driver(request)
     _print_admission(request, admission)
+    if samehost_options is None and admission.admitted and (told := moving_memory_line(request, admission)):
+        print(told, file=sys.stderr, flush=True)
+    if samehost_options is None and admission.admitted:
+        _settle_scratch(request, admission)
     if (not admission.admitted and samehost_options is None
             and os.environ.get("WOOF_HEX_MOVING_CHECKPOINT_WAIT")):
         # A pre-launched move segment starts while the member it replaces still
@@ -5979,19 +6713,12 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
         from . import moving_control
 
         def _readmit(request=request):
-            verdict = admit_device(
-                mesh=request.mesh, cells=request.cells, headroom_bytes=request.headroom_bytes,
-                registry=registry, model=request.model,
-                stochastic=request.stochastic,
-                suite=getattr(request, "physics_suite", None), run_margin=getattr(request, "memory_margin", None),
-                diagnostic_bytes=run_allowance_bytes(request), ngw_bytes=ngw_store_bytes(request),
-                run_mode=door_run_mode(request),
-            )
-            return verdict
+            return _admit_alone(request, registry)
 
         def _require(verdict, request=request):
             _print_admission(request, verdict)
             require_admitted(verdict)
+            _settle_scratch(request, verdict)
 
         moving_control.defer_admission(_readmit, _require)
         print("ADMISSION DEFERRED pre-launched move segment: decided again once the "
@@ -6098,9 +6825,11 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
     arguments._run_vertical_sources = (request.init, request.invariant, request.static)
     driver_argv = build_driver_argv(request)
     time_ledger.emit("prep.door", "end")
+    run_case = store_case_token(request, bind_receipt, admission)
     start_store_follower(arguments, out=request.out, mesh=Path(request.grid) if request.grid else None,
-                         init=Path(request.init) if request.init else None, start=request.start_time,
-                         case=store_case_token(request, bind_receipt, admission))
+                         init=Path(request.init) if request.init else None, start=request.start_time, case=run_case)
+    start_map_follower(arguments, out=request.out, mesh=Path(request.grid) if request.grid else None,
+                       init=Path(request.init) if request.init else None, start=request.start_time, case=run_case)
     # The driver's validate_destination requires BOTH roots absent and creates
     # them itself; a door that pre-creates them kills every admitted run with
     # FileExistsError immediately after admission (measured on the RTX 3080,
@@ -6118,7 +6847,8 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
                                                  "driver_argv": list(driver_argv)}):
                 rc = int(driver.main(driver_argv))
     except MemoryError as error:
-        raise _refuse(driver_floor_refusal(error, admission, driver_argv)) from None
+        raise _refuse(memory_words(error, arguments, out=request.out)
+                      or driver_floor_refusal(error, admission, driver_argv)) from None
     except ForecastDoorRefusal:
         raise
     except Exception as error:
@@ -6139,6 +6869,13 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
             cause_note += f"  Full traceback: {trace_path}."
         except OSError:
             pass
+        ran_out = memory_words(error, arguments, out=request.out)
+        if ran_out is not None:
+            raise _refuse(f"{ran_out} Full traceback: {trace_path}.") from None
+        from . import forecast_stop
+        stopped = forecast_stop.at_door(request.out, error, dt=float(request.dt_seconds))
+        if stopped is not None:
+            raise stopped from error
         raise _refuse(
             f"the forecast driver stopped with {type(error).__name__}: {error}"
             f"{cause_note}"
@@ -6223,13 +6960,18 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
     from .wave_options import add_arguments as add_wave_arguments
     add_wave_arguments(parser)
     parser.add_argument("--fullstep-local-timestep", action=argparse.BooleanOptionalAction, default=False,
-                        help="Full-step local time stepping. Mode shadow (the default mode) only measures: "
-                             "fixed numerics remain in use. Mode active steps every rate class of a "
-                             "variable mesh at its own whole step, physics included. Uses one card "
-                             "unless --samehost-devices explicitly requests multi-card active LTS")
-    parser.add_argument("--fullstep-lts-mode", choices=("shadow", "active"), default=None)
-    parser.add_argument("--fullstep-lts-max-rate", type=int, choices=(1,2,4,8,16,32), default=None)
-    parser.add_argument("--fullstep-lts-buffer-rings", type=int, default=None)
+                        help="local time stepping: every size class of a variable mesh at its own whole step, "
+                             "physics included, so coarse cells take longer steps than fine ones. The door "
+                             "predicts the plan against the fixed step from the mesh and runs the quicker one. "
+                             "One card unless --devices names more")
+    parser.add_argument("--fullstep-lts-max-rate", type=int, choices=(1,2,4,8,16,32), default=None,
+                        help="the coarsest class's step as a multiple of the finest's (default 8; 16 and 32 are "
+                             "experimental: a full-physics run at 16 went non-finite at 6 to 11 h)")
+    developer = parser.add_argument_group("developer options", "measuring modes and switches with no speed gain")
+    developer.add_argument("--fullstep-lts-mode", choices=("shadow", "active"), default=None,
+                           help="active (the default with --fullstep-local-timestep) runs it; shadow only measures: "
+                                "every column keeps the fixed step and the possible rates are counted")
+    developer.add_argument("--fullstep-lts-buffer-rings", type=int, default=None)
     parser.add_argument("--boundary-fingerprint-every", type=int, default=0, metavar="STEPS",
                         help="record the existing committed-state fingerprints every N steps (0 disables)")
     """Wire the ``forecast`` subcommand's arguments onto ``parser``.
@@ -6252,7 +6994,8 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
     add_partition_arguments(parser)
     parser.add_argument("--samehost-transport", choices=("auto", "peer", "staged", "nccl"), default="auto",
                         help="same-host halo copy route (nccl: NCCL point-to-point between rank processes, card to "
-                             "card where the box allows it; the route --hosts always takes)")
+                             "card where the box allows it, the route --hosts always takes; peer: that where every "
+                             "pair of cards reaches the other, else host memory, and the run says which)")
     parser.add_argument("--hosts", default=None, metavar="HOST:CARDS[,HOST:CARDS...]",
                         help="run the forecast's ranks on several hosts, on either physics route (the MPAS-physics "
                              "route, and the engine-column route: tempo_edmf and the WOOF-ArWen suites), one process per "
@@ -6318,7 +7061,7 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
              "batch and may declare extra prognostic scalars and a point "
              "source; an unregistered name is refused naming the rows "
              "this installation carries")
-    parser.add_argument("--physics-profile", help="opt-in MPAS experiment row (for example hrrr-like); defaults stay unchanged")
+    parser.add_argument("--physics-profile", help="a set of choices over an MPAS suite: hrrr-like-aerosol (the default under 10 km) or hrrr-like")
     parser.add_argument(
         "--physics-suite", default=None, metavar="NAME",
         help="named physics suite (`woof hex physics list`). With no physics "
@@ -6347,8 +7090,10 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
              "turns v1 into v2), config_autophysics_pbl=v2|v3_bowen|v2_warm_night (the GPUWM_HEX_SURFACE_FLUX_NET, "
              "GPUWM_HEX_NEURAL_PBL, GPUWM_HEX_NEURAL_PBL_DRY_GATE and GPUWM_HEX_AUTOPHYSICS_PBL words take the "
              "same values; woof.hex.mpasphys.rrfs.closures). Recorded as an "
-             "override in the receipt. With no --physics-suite it overrides the WOOF-ArWen "
-             "suite (arwen_mpas_column); name an MPAS suite to override on the MPAS route")
+             "override in the receipt. With no --physics-suite it is laid over the default set for the "
+             "mesh's spacing and changes nothing else; a cloud or convection scheme only WOOF-ArWen's physics has "
+             "(mp_p3, mp_tempo, mp_nssl2m) runs there (arwen_mpas_column) with that set's boundary layer and land. "
+             "The line the run prints first names the whole set")
     parser.add_argument(
         "--ngw", action="store_true", default=False,
         help="EXPERIMENTAL, off by default: UGWP v1's non-stationary (non-orographic) gravity-wave drag, the same "
@@ -6356,6 +7101,12 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
              "tempo_edmf) it is added to phase one after the orographic drag (woof.hex.arwen_ngw); its launch "
              "flux is --physics config_knob_ugwp_tauamp=PA (default 0.13e-3). On an MPAS suite route the key "
              "is MPAS's own namelist option. Off, the forecast is byte-identical to a run without it")
+    parser.add_argument(
+        "--smoke", nargs="?", const="day-before", default=None, choices=("day-before", "observed"),
+        help="wildfire smoke on an RRFS suite (hrrrv5): turns on NOAA's smoke scheme with the settings of NOAA's RRFS "
+             "workflow and feeds it NOAA's RAVE satellite fires, fetched for each hour. A forecast hour takes the "
+             "fires of the same hour of the day before the start; 'observed' takes the hour itself, for a past case. "
+             "North America only, one card (docs/smoke.md)")
     parser.add_argument(
         "--physics-namelist", type=Path, default=None, metavar="FILE",
         help="an MPAS namelist.atmosphere whose physics the run takes "
@@ -6373,7 +7124,8 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
              "WOOF-ArWen route the engine's corrections (woof.hex.correct_mode: WB4 New Tiedtke dry-mass "
              "coupling, WB5 WSM6 conservative surface integral).  A finding the run cannot apply is listed "
              "as a named gap in the receipt (correct_mode.gaps) and printed at startup, never refused. "
-             "'exact' reproduces the matched arithmetic bit for bit; every identity proof names it. "
+             "'exact' leaves the fixes out; with --numerics strict it reproduces native bit for bit, and every "
+             "identity proof names both. "
              "Same key as the namelist's config_physics_mode in &nhyd_model")
     parser.add_argument(
         "--physics-pin-set", default=None,
@@ -6428,11 +7180,9 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
                         help="opt-in Fitch turbine drag and TKE from the shared turbine tables")
     parser.add_argument(
         "--source-table", type=Path, default=None, metavar="FILE",
-        help="a point-source table the selected row's seam releases from "
-             "(one waypoint per line); recorded in the receipt and pinned "
-             "by its bytes into the run's identity. Refused on a row that "
-             "carries no point source, because the table would be "
-             "accepted and never read")
+        help="release a passive tracer at a point or along a track: a text table, one waypoint a line, columns time, "
+             "lat, lon, height_m (above ground), rate_kg_s. The history holds the plume, its column mass and its "
+             "concentration at the ground")
     parser.add_argument(
         "--start-time", default=None, metavar="YYYY-MM-DD_HH:MM:SS",
         help="asserted against the init's config_start_time; the init is "
@@ -6443,10 +7193,11 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--dt", default=None, metavar="{auto,row,SECONDS}",
         help="model timestep. 'auto' (the default) is MPAS-A's rule, 6 s per "
-             "km of the mesh's nominalMinDc rounded down to divide the "
-             "radiation interval (15 km -> 90 s, 30 km -> 180 s, 60 km -> "
-             "360 s); 'row' is the timestep the mesh row was registered "
-             "with; a number is used as given. The bind measures it against "
+             "km of the mesh's nominalMinDc rounded down to divide the hour "
+             "and the history interval (15 km -> 90 s, 3.75 km -> 22.5 s, "
+             "250 m -> 1.5 s); 'row' is the timestep the mesh row was "
+             "registered with, moved down only where a history time would "
+             "fall between two steps; a number is used as given. The bind measures it against "
              "the mesh's real dcEdge and refuses only an unstable step")
     parser.add_argument(
         "--time-integration-order", type=int, choices=(2, 3), default=None,
@@ -6459,16 +7210,27 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--radiation-seconds", type=float, default=None,
         help="radiation cadence in seconds (default 1800, MPAS-A's "
-             "config_radtlw/sw_interval 00:30:00, or the "
-             "--physics-namelist's radiation interval)")
+             "config_radtlw/sw_interval 00:30:00 at 5 km and coarser, 10 to 15 min on finer meshes; 3600 on gfs_v17, "
+             "GFS's own; or the --physics-namelist's radiation interval)")
     parser.add_argument(
         "--monotonic", action=argparse.BooleanOptionalAction, default=None,
         help="the native flux-corrected scalar limiter (default on, MPAS-A "
              "Registry.xml:239); --no-monotonic turns it off")
-    parser.add_argument("--cam-coefficient",type=float,default=0.0)
-    parser.add_argument("--cam-damping-levels",type=int,default=4)
-    parser.add_argument("--rayleigh-u",action="store_true")
-    parser.add_argument("--damping-start-m",type=float,default=22000.0)
+    parser.add_argument(
+        "--cam-coefficient", type=float, default=None, metavar="C",
+        help="extra horizontal viscosity in the top levels (MPAS's config_mpas_cam_coef); 0 turns it off. Default: the "
+             "suite's own, 2.0 on hrrrv5 (NOAA's deck) and 0 elsewhere")
+    parser.add_argument(
+        "--cam-damping-levels", type=int, default=None, metavar="N",
+        help="how many top levels --cam-coefficient acts on (default: 8 on hrrrv5, else 4)")
+    parser.add_argument(
+        "--rayleigh-u", action=argparse.BooleanOptionalAction, default=None,
+        help="damp the horizontal wind in the top six levels (MPAS's config_rayleigh_damp_u); --no-rayleigh-u turns it "
+             "off (default: on for hrrrv5, else off)")
+    parser.add_argument(
+        "--damping-start-m", type=float, default=None, metavar="M",
+        help="height where the damping of vertical wind under the model top begins (MPAS's config_zd; default: 16000 on "
+             "hrrrv5, else 22000). --dynamics config_xnutr=0 turns that damping off")
     parser.add_argument(
         "--max-wind", type=float, default=None, metavar="M_PER_S",
         help="the largest horizontal wind the timestep stability estimate "
@@ -6487,15 +7249,22 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
         "--history-every-minutes", type=float, default=None, metavar="M",
         help="history cadence; must divide the run into whole steps")
     parser.add_argument("--history-from-minutes", type=float, default=0.0,
-                        help="write scheduled history frames starting at this lead minute")
+                        help="write forecast output starting at this lead minute: history, diagnostics, radar "
+                             "and every other output stream; restart and analysis files keep their own times")
     parser.add_argument(
         "--history-codec", choices=HISTORY_CODECS, default=None,
-        help="how history files are compressed, on both physics routes (sets WOOF_HEX_HISTORY_CODEC). deflate "
-             "(default): shuffle + zlib level 1, the file of today. deflate-fast: the same filters and HDF5 filter "
-             "id with faster deflate streams; values identical, bytes differ; every netCDF reader opens it. On the "
-             "MPAS-physics route it needs a stream bridge (rw_mpas_stream) whose --abi names the codec, and is "
-             "refused by name before step 1 otherwise. zstd: only when built, and its readers need the HDF5 zstd "
-             "filter")
+        help="how history files are compressed, on both physics routes (sets WOOF_HEX_HISTORY_CODEC). "
+             "deflate-fast (default): shuffle + libdeflate level 1, an ordinary deflate file that every netCDF "
+             "reader opens. deflate (default with --numerics strict or --physics-mode exact): shuffle + zlib, level "
+             "4 on the MPAS-physics route and level 1 on the WOOF-ArWen-physics route; the same values, about half a "
+             "percent smaller, more than twice the processor time. zstd: only when built, and its readers need the "
+             "HDF5 zstd filter")
+    parser.add_argument(
+        "--history-ozone", choices=("first", "every"), default=None,
+        help="which history files of an MPAS-physics run carry the monthly ozone climatology (ozmixm, pin), which "
+             "never changes in a forecast and is 21 to 27 percent of a file. first (default): the first file only; "
+             "each later file names it in its static_fields_file attribute. every (default with --numerics strict "
+             "or --physics-mode exact): all of them")
     parser.add_argument("--history-field", action="append", default=None, metavar="NAME",
                         help="add a Registry field to MPAS's default output (history) stream on the MPAS-physics "
                              "route (repeatable); a named --streams file is held as written. On the WOOF-ArWen-physics "
@@ -6556,10 +7325,12 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
                              "writes each firing to <out>/nest-triggers.jsonl for `add-nest --watch`")
     parser.add_argument("--uh-layers", choices=("on", "off"), default=None,
                         help="running-max updraft helicity (m2 s-2, reset each history frame). Default: on for a "
-                             "limited-area run (--lbc-dir), else the 2-5 km maximum (updraft_helicity_max) on both "
+                             "limited-area run (--lbc-dir) and for a mesh with cells of 4 km or finer, else the 2-5 km maximum (updraft_helicity_max) on both "
                              "physics routes (MPAS's own on the MPAS route). on: also 0-1, 0-2 and 0-3 km AGL "
                              "(updraft_helicity_max_01/_02/_03; or WOOF_HEX_UH_LAYERS=1). off: none of these on the "
                              "WOOF-ArWen route (or WOOF_HEX_UH_LAYERS=0)")
+    from .nudging import add_options as add_nudging_options
+    add_nudging_options(parser)
     parser.add_argument("--stochastic", default=None, metavar="JSON",
                         help="per-member SPPT/SKEB configuration, default off; see stochastic.py")
     parser.add_argument("--sppt", action=argparse.BooleanOptionalAction, default=None,
@@ -6569,7 +7340,7 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
                         help="stochastic kinetic-energy backscatter (Shutts 2005; Berner et al. 2009); "
                              "overrides the skeb key of --stochastic")
     parser.add_argument("--members", type=Path, default=None, metavar="JSON",
-                        help="opt-in roster of 1 to 4 resident point-cull members on one card")
+                        help="opt-in roster of resident members on one card: as many as its memory holds, at any mesh size and level count")
     parser.add_argument("--member-buffers", choices=("auto", "nvme"), default="auto",
                         help="shared read-only tables: checked shm with NVMe fallback, or NVMe")
     parser.add_argument(
@@ -6593,7 +7364,7 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
         help="label recorded in the receipt")
     parser.add_argument(
         "--horiz-mixing", choices=("2d_smagorinsky", "2d_fixed", "off"),
-        default="2d_smagorinsky",
+        default=None,
         help="horizontal mixing lane; the default is the native Registry "
              "deformation-based 2-D Smagorinsky. 'off' is the pre-mixing "
              "control lane, reported as the configuration native itself "
@@ -6601,22 +7372,15 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
              "Registry's zero eddy viscosities runs as 'off' (default: 2d_smagorinsky)")
     parser.add_argument(
         "--convection", default="auto", metavar="SCHEME",
-        help="Cumulus selection. With --physics-suite (the MPAS suite route) an explicit "
-             "word becomes config_convection_scheme (gf is cu_grell_freitas, ntiedtke is "
-             "cu_ntiedtke, or an MPAS name) and auto keeps the suite's own scheme. With no "
-             "suite named, a scheme other than auto selects the WOOF-ArWen route: auto, off, gf, ntiedtke, or any cumulus "
-             "option of WOOF's physics registry by MPAS name, registry option "
-             "id or cu_physics number (kain-fritsch, cu_tiedtke, 6). "
-             "The default 'auto' switches the cumulus "
-             "scheme off where the bound mesh's finest spacing is below 3 km, "
-             "with no flag passed: Grell-Freitas is called every model step, "
-             "so a fine mesh's short step calls it up to 24 times as often as "
-             "the proven 120 s, which measured as a different solution "
-             "(vertical velocity still climbing past 80 m/s at 2 h), and "
-             "convection is resolved explicitly at those spacings. 'off' and "
-             "'gf' are explicit A/B arms and record themselves as explicit; "
-             "'ntiedtke' selects New Tiedtke, which is also what 'auto' "
-             "picks at 20 km and coarser (default: auto)")
+        help="Cumulus selection. An explicit word replaces the convection scheme of the set the run takes, "
+             "the default one included, and changes nothing else: off, gf (cu_grell_freitas), ntiedtke "
+             "(cu_ntiedtke) or an MPAS name, or the name, option id or cu_physics number WOOF's physics registry "
+             "gives a scheme (kain-fritsch, 6). A scheme only WOOF-ArWen's physics has (gfs-sas) runs there with the "
+             "set's other schemes. "
+             "The default 'auto' keeps the set's own scheme, off where the mesh resolves its own storms: in every "
+             "cell finer than 4 km in the storm physics that is the default under 10 km; on WOOF-ArWen's sets on a "
+             "region finer than 4 km and in cells finer than 3 km of a globe, with New Tiedtke at 20 km and coarser "
+             "(default: auto)")
     parser.add_argument(
         "--preset", choices=forecast_preset.preset_names(),
         default=forecast_preset.DEFAULT_PRESET,
@@ -6642,9 +7406,11 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
              "number of steps or it is refused by name, it changes the "
              "forecast, and it records itself as an explicit selection with "
              "its calls per hour in the receipt. Radiation keeps its own "
-             "600 s cadence either way. Measured on the point mesh in "
+             "interval either way (--radiation-seconds; by default 30 "
+             "minutes at 5 km and coarser, 10 to 15 minutes on finer "
+             "meshes, hourly with gfs_v17). Measured on the point mesh in "
              "docs/hex-point-hrrr.md (default: the preset's)")
-    parser.add_argument(
+    developer.add_argument(
         "--local-timestep", action="store_true",
         help="OPT-IN, default off: advance coarse columns on fewer, longer "
              "acoustic sub-steps. Native v8.4.1 has none, so this is a "
@@ -6653,14 +7419,14 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
              "cull every driven boundary cell is held at rate 1, and on the "
              "culls mesh-plan makes that leaves one class: the run is then "
              "bit-identical to the default (measured 2026-09-14)")
-    parser.add_argument(
+    developer.add_argument(
         "--local-timestep-rates", default="1,3", metavar="LADDER",
         help="acoustic rate ladder; strictly increasing, starts at 1 "
              "(default: 1,3)")
-    parser.add_argument(
+    developer.add_argument(
         "--local-timestep-buffer-rings", type=int, default=1, metavar="N",
         help="rings demoted to the finer rate at a class boundary (default: 1)")
-    parser.add_argument(
+    developer.add_argument(
         "--local-timestep-classing", default=None, metavar="NPZ",
         help="A/B INSTRUMENT, not a feature: per-cell acoustic rates from a "
              ".npz (key cell_rate) instead of the grid file's dcEdge, so a "
@@ -6683,6 +7449,12 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
              "pass, history frame or physics step and can die on one, and the door prints a warning when it "
              "admits under the default. Runs over several cards are priced by the rank ledger and do not read it")
     parser.add_argument(
+        "--host-memory", choices=("auto", "on", "off"), default="auto",
+        help="on: a run that needs more memory than its card has free keeps the rest in the machine's own memory and moves "
+             "it as the step needs it: the same forecast, slower (docs/manual/06-forecast.md, 6.2). One card, Linux. auto "
+             "(the default) does so by itself only where the card could not hold the run even empty and is idle; off "
+             "refuses")
+    parser.add_argument(
         "--device-fixed-mib", type=float, default=None, metavar="MIB",
         help="this card's measured fixed footprint term; supply with --device-bytes-per-cell to replace the "
              "shipped row. On single-card MPAS, both terms describe the whole-run peak before the run margin")
@@ -6691,9 +7463,13 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
         help="this card's measured per-cell slope; supply with "
              "--device-fixed-mib")
     parser.add_argument(
-        "--checkpoint-hours", default=None, metavar="H[,H...]",
+        "--checkpoint-hours", default=None, metavar="H[,H...]|every:N",
         help="forecast hours (between frames is experimental) at which to write a restart "
-             "checkpoint; the driver resolves them")
+             "checkpoint, or every:N for one each N hours of the run, its end left out")
+    parser.add_argument(
+        "--keep-checkpoints", type=int, default=None, metavar="N",
+        help="keep only the newest N checkpoints this run writes; an older one is removed once a newer one is whole on "
+             "disk (default 2 with --checkpoint-hours every:N, all of a list; 0 keeps all)")
     parser.add_argument(
         "--restart-from", type=Path, default=None, metavar="PKL",
         help="resume from a checkpoint this run wrote; --start-time/--hours "
@@ -6701,7 +7477,8 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--da-analysis", type=Path, default=None, metavar="NC",
         help="DA-cycling restart: with --restart-from, replace the dycore "
-             "state by this analysis; physics resumes from the checkpoint")
+             "state by this analysis; the ground takes the analysis's skin, soil and snow where they "
+             "differ, all other physics resumes from the checkpoint")
     parser.add_argument(
         "--jedi-background", action="store_true",
         help="at every history frame also write the JEDI background file")
@@ -6715,9 +7492,9 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
              "9 selects RUC or the driver-labelled interim mapping")
     parser.add_argument(
         "--stop-on-refusal", action="store_true",
-        help="when the model refuses to publish a step, stop and write the "
-             "receipt for the frames already committed instead of aborting "
-             "with none. No validation is relaxed")
+        help="when the forecast goes unstable, end the run as a short forecast instead of a failed one: exit 0, a "
+             "receipt that says where and when it stopped, and maps of the frames already written. No check is "
+             "relaxed. The WOOF-ArWen-physics route keeps a rollback copy on the card for it; the MPAS suites need none")
     parser.add_argument(
         "--iau-analysis", type=Path, default=None, metavar="INIT",
         help="incremental analysis update: --init is the background and this file the analysis "
@@ -6750,6 +7527,8 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
              "product set (maps on every view the mesh has, soundings, "
              "meteograms) into <out>/products; prints the products command "
              "instead")
+    from .grib2_door import add_argument as add_grib2_argument
+    add_grib2_argument(parser, more=" on the run's own grid, into <out>/export when the forecast has ended")
     parser.add_argument(
         "--store", action=argparse.BooleanOptionalAction, default=True,
         help="keep the run's store (every hour on every view of the mesh with the 'globe' keep profile's planes, or "
@@ -6763,10 +7542,13 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
              "the 'globe' keep profile. Neither imports the ECAPE family")
     parser.add_argument(
         "--products-detached", action=argparse.BooleanOptionalAction, default=True,
-        help="the product stage runs as its own CPU-only process (log: "
-             "<out>/products.log) and this command returns as soon as the "
-             "receipt is written, so the cards are released while the maps "
-             "draw (the default). --no-products-detached runs it inside this "
+        help="the product stage runs as its own CPU-only process, started "
+             "with the forecast: it draws each hour's maps as the hour is "
+             "written (log: <out>/first-look.log) and the whole-run maps once "
+             "the forecast has ended (log: <out>/products.log), and this "
+             "command returns as soon as the receipt is written, so the cards "
+             "are released while the maps draw (the default). "
+             "--no-products-detached runs the stage after the forecast inside this "
              "command instead, which keeps this process -- and every card it "
              "holds -- alive until the products are on disk")
     from .products_door import add_label_arguments

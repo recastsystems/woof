@@ -112,7 +112,7 @@ from pathlib import Path
 
 import numpy as np
 
-from woof import colour_scales, explain, render_georef, render_layout, run_stamp
+from woof import colour_scales, explain, map_units, render_georef, render_layout, run_stamp
 from woof.cli_numbers import positive_int
 from woof.io.history_selection import PRODUCT_HISTORY_INPUTS
 from woof.science_core import SCIENCE_CORE_REQUIREMENT
@@ -196,18 +196,24 @@ def default_source_label() -> str:
     ``woof version`` and the render receipt carry the full story.
     """
 
+    from woof.rustwx import with_source_credit
+
+    return with_source_credit(_plain_source_label())
+
+
+def _plain_source_label() -> str:
+    """:func:`default_source_label` without a run's credit."""
+
     from woof.provenance import UNKNOWN_VERSION
     from woof.provenance_gate import executing_version
-
-    from woof.rustwx import with_source_credit
 
     try:
         version = executing_version()
     except Exception:                                   # noqa: BLE001
-        return with_source_credit(DEFAULT_SOURCE_LABEL)
+        return DEFAULT_SOURCE_LABEL
     if not version or version == UNKNOWN_VERSION:
-        return with_source_credit(DEFAULT_SOURCE_LABEL)
-    return with_source_credit(f"{DEFAULT_SOURCE_LABEL} {version}")
+        return DEFAULT_SOURCE_LABEL
+    return f"{DEFAULT_SOURCE_LABEL} {version}"
 
 
 #: The global attribute in which a history file names the model that made
@@ -248,6 +254,20 @@ def _file_model_label(path) -> str | None:
     return label
 
 
+def _file_start_attributes(path) -> dict[str, str]:
+    """The start model and credit a file states (:mod:`woof.start_labels`)."""
+
+    from woof.start_labels import START_CREDIT_ATTRIBUTE, START_MODEL_ATTRIBUTE
+
+    try:
+        with _netcdf_read(path) as ds:
+            names = ds.ncattrs()
+            return {name: str(ds.getncattr(name))
+                    for name in (START_MODEL_ATTRIBUTE, START_CREDIT_ATTRIBUTE) if name in names}
+    except Exception:                                   # noqa: BLE001
+        return {}
+
+
 def source_label_for(path) -> str:
     """The source line of the maps drawn from ``path``.
 
@@ -257,12 +277,19 @@ def source_label_for(path) -> str:
     WOOF 3.0.5", the renderer's brand and version, while the tape says
     ArWen Global made it (gpuwm 3.0.5; ``gpuwm-global render`` passed its
     own label and was right).  A file that names no model (the engine's
-    own regional output, stock WRF) keeps exactly the label it had.
+    own regional output, stock WRF) keeps the renderer's.
+
+    After it, what the run started from and the credit that data asks for,
+    when the file states them (:mod:`woof.start_labels`).
     """
 
     from woof.rustwx import with_source_credit
+    from woof.start_labels import start_line, with_start_line
 
     named = _file_model_label(path) if path is not None else None
+    start = _file_start_attributes(path) if path is not None else {}
+    if start_line(start):
+        return with_start_line(named if named is not None else _plain_source_label(), start)
     return with_source_credit(named) if named is not None else default_source_label()
 
 
@@ -541,13 +568,17 @@ def _render_precip(wf, timeidx, lat, lon, *, plt, wrf, context,
                    out_png: Path, dpi: int) -> None:
     from matplotlib.colors import BoundaryNorm
 
+    from woof.core.bucket_totals import refill_file
+
     buckets = []
     for name in ("RAINC", "RAINNC"):
         try:
-            buckets.append(
-                np.asarray(wrf.getvar(wf, name, timeidx=timeidx)))
+            amount = np.asarray(wrf.getvar(wf, name, timeidx=timeidx))
         except Exception:
             continue
+        # What the run emptied into its bucket counters is part of the total.
+        buckets.append(refill_file(getattr(wf, "path", None), name, amount,
+                                   timeidx))
     if not buckets:
         raise RuntimeError(
             "neither RAINC nor RAINNC is present; there is no "
@@ -673,7 +704,8 @@ RUST_PRODUCT_ALIAS_FILL_SELECTORS = {
 def parse_products_rust(spec: str) -> str:
     """CLI product spec -> the rust renderer's ``--products`` value.
 
-    ``all`` expands to the renderer's own inspected catalog (its "all"),
+    ``standard`` is the default set and ``all`` the renderer's own
+    inspected catalog (both expanded by the renderer),
     the four shared names map through :data:`RUST_PRODUCT_ALIASES`, and
     unknown tokens pass through as catalog slugs for the renderer's own
     strict validation -- so ``--products sbcape,srh_0_1km`` works without
@@ -684,29 +716,29 @@ def parse_products_rust(spec: str) -> str:
     stays inside its section and duplicates are whole products, never
     level numbers.  ``all`` stands for every named product the frames
     can draw, so a named product beside it adds nothing and is folded
-    into it (the engine refuses a keyword beside a named product in one
-    list).  What ``all`` does not draw keeps its place beside it: the
+    into it.  What ``all`` does not draw keeps its place beside it: the
     ``variables`` keyword and the storeless families (``xsec:``,
     ``mesh:``), which the engine splits off before the store list and
     the render door answers per term.
     """
 
-    from woof.rustwx import (EXPERIMENTAL_KEYWORD, MESH_PREFIXES, SECTION_PREFIX,
-                              VARIABLES_KEYWORD, product_spec_terms)
+    from woof.rustwx import (EXPERIMENTAL_KEYWORD, HEAT_AND_COLD_MAPS, MESH_PREFIXES, SECTION_PREFIX,
+                              STANDARD_KEYWORD, STANDARD_WINDOWS_KEYWORD, VARIABLES_KEYWORD, product_spec_terms)
 
     slugs: list[str] = []
     for token in product_spec_terms(spec):
         slug = RUST_PRODUCT_ALIASES.get(token, token)
-        if slug.lower() in ("all", EXPERIMENTAL_KEYWORD):
+        if slug.lower() in ("all", STANDARD_KEYWORD, STANDARD_WINDOWS_KEYWORD, EXPERIMENTAL_KEYWORD):
             slug = slug.lower()
         if slug not in slugs:
             slugs.append(slug)
     if not slugs:
         raise ValueError("no products requested")
     if "all" in slugs:
-        # `experimental` is kept beside `all`: all leaves the experimental rows out, and the keyword adds them.
+        # `experimental` is kept beside `all`: all leaves the experimental rows out, and the keyword adds them. So is
+        # a heat stress or wind chill map: all leaves an empty one out, and its name draws it.
         slugs = [slug for slug in slugs
-                 if slug in ("all", EXPERIMENTAL_KEYWORD) or slug.startswith(SECTION_PREFIX)
+                 if slug in ("all", EXPERIMENTAL_KEYWORD, *HEAT_AND_COLD_MAPS) or slug.startswith(SECTION_PREFIX)
                  or slug.lower().startswith(MESH_PREFIXES)
                  or slug.lower() == VARIABLES_KEYWORD]
     return ",".join(slugs)
@@ -748,7 +780,7 @@ def parse_products(spec: str) -> tuple[str, ...]:
 
     names: list[str] = []
     for token in product_spec_terms(spec):
-        if token == "all":
+        if token in ("all", render_layout.DEFAULT_RENDER_PRODUCTS):
             names.extend(name for name in PRODUCTS if name not in names)
             continue
         if token not in PRODUCTS:
@@ -1012,7 +1044,7 @@ def history_killed_products(paths, product_tokens) -> dict[str, str]:
     killed: dict[str, str] = {}
     for token in product_tokens:
         token = str(token).strip()
-        if token == "all":
+        if token in ("all", render_layout.DEFAULT_RENDER_PRODUCTS):
             continue
         requirements = PRODUCT_HISTORY_INPUTS.get(token)
         if not requirements:
@@ -1509,7 +1541,14 @@ def _history_identity_attribute(name: str) -> bool:
              "I_PARENT_START", "J_PARENT_START", "PARENT_GRID_RATIO", "DX", "DY",
              "MAP_PROJ", "TRUELAT1", "TRUELAT2", "STAND_LON", "CEN_LAT",
              "CEN_LON", "MOAD_CEN_LAT", "POLE_LAT", "POLE_LON", "HYBRID_OPT", "ETAC",
-             "DT", "TITLE"}
+             "TITLE"}
+    # DT is the step the domain is taking when the frame is written: an
+    # adaptive clock stamps its live step on every frame, as WRF stamps
+    # grid%dt (aa3a2e49ce).  Counted as identity it made each change of
+    # step a new series, so a windowed product had no earlier whole hour
+    # to fold: a 12 km GFS run's go render drew qpf_total only at F002 to
+    # F004, where neighbouring frames shared a step ("windowed
+    # accumulations need more than one stored whole-hour frame").
     # A running ledger (GPUWM_CHEM_LEDGER: the smoke budget, rewritten at
     # every history write) is per-frame state like the carrier ledger, not
     # identity.  Counted as identity it made every frame of a smoke run its
@@ -2255,9 +2294,9 @@ def _place_engine_map(png: Path, outdir: Path, domain: str,
               f"engine output: {png}", file=sys.stderr)
         return png
     filed_domain, product, day = parsed
-    # The delivered name drops the domain and product tokens, because
-    # the two folders it is about to sit in spell exactly those and a
-    # frame carrying them twice cost a measured delivery 310 characters
+    # The delivered name drops the domain token (and a long product's),
+    # because the two folders it is about to sit in spell exactly those and
+    # a frame carrying them twice cost a measured delivery 310 characters
     # -- past MAX_PATH for every tool the recipient opens it WITH, which
     # `fs_path` does nothing about.  Done here, at the organisation
     # step, rather than in the engine: the vendored crate stays
@@ -2286,6 +2325,13 @@ def _place_engine_map(png: Path, outdir: Path, domain: str,
         spelled = render_layout.fs_path(target)
         Path(spelled).parent.mkdir(parents=True, exist_ok=True)
         os.replace(render_layout.fs_path(png), spelled)
+        # Drawn again in a folder an older version filled: the same picture
+        # under the name without its product goes, or every map stands twice.
+        older = render_layout.name_without_product(
+            target.name, domain=filed_domain, product=product)
+        if older is not None and older != target.name:
+            for twin in (older, older[:-len(".png")] + ".thumb.jpg"):
+                Path(render_layout.fs_path(target.with_name(twin))).unlink(missing_ok=True)
     except OSError as error:
         print(f"render: warning: left flat, could not move into layout "
               f"({error}): {png}", file=sys.stderr)
@@ -2763,8 +2809,10 @@ def _unresolvable_renderer_refusal(reason: str) -> str:
     exit is not the same as taking it (1.8.8 refusal sweep).
     """
 
-    from woof import rustwx
+    from woof import native_package, rustwx
 
+    command = native_package.stage_command(rustwx.RENDERER_NAME)
+    cause = native_package.stage_cause(rustwx.RENDERER_NAME)
     # The reason may itself be a LAYERED message -- the provenance
     # clause is one -- and nesting two `[[explain]]` marks in one string
     # truncates this remedy at the inner mark for every consumer that
@@ -2786,9 +2834,12 @@ def _unresolvable_renderer_refusal(reason: str) -> str:
         f"not usable here: {reason}\n"
         "  Weather-field product plots come from the real Rust renderer, "
         "so this is refused rather than drawn by something else.\n"
-        "  remedy: woof fetch-bridges\n"
-        f"  # stages {rustwx.RENDERER_NAME} and the basemap assets it "
-        "draws from\n"
+        + (f"  {cause}\n" if cause else "")
+        + f"  remedy: {command}\n"
+        + (f"  # brings {rustwx.RENDERER_NAME} and the other native "
+           "programs\n" if cause else
+           f"  # stages {rustwx.RENDERER_NAME} and the basemap assets it "
+           "draws from\n") +
         f"  #   ... or, from a checkout: {rustwx.CARGO_BUILD_HINT}\n"
         f"  #   ... or set {rustwx.RENDERER_ENV} to a built binary you "
         "mean to use\n"
@@ -2867,11 +2918,13 @@ def _resolve_engine(requested: str) -> tuple[str, str]:
         # subset on this identical tree.  Refusing to choose for the
         # caller is not the same as refusing to tell them what the
         # choices are (1.8.8 refusal sweep).
+        from woof import native_package
+
         raise RuntimeError(
             f"--engine rust: the renderer at {renderer} failed its "
             f"contract check: {reason}\n"
             f"  Rebuild the renderer ({rustwx.CARGO_BUILD_HINT}), stage "
-            f"one with `woof fetch-bridges`, or pass --engine matplotlib "
+            f"one with `{native_package.stage_command(rustwx.RENDERER_NAME)}`, or pass --engine matplotlib "
             f"to take the named workaround outright.")
     raise RuntimeError(_unresolvable_renderer_refusal(
         f"the renderer at {renderer} failed its contract check: {reason}"))
@@ -3032,7 +3085,7 @@ def matplotlib_workaround_notice(engine: str) -> str | None:
 
     if engine != "matplotlib":
         return None
-    from woof import bridges, rustwx
+    from woof import bridges, native_package, rustwx
 
     fix = bridges.install_aware_one_line_hint(
         rustwx.CARGO_BUILD_HINT, rustwx.RUSTWX_CRATE_RELATIVE)
@@ -3040,7 +3093,8 @@ def matplotlib_workaround_notice(engine: str) -> str | None:
             f"reserves weather-field product plots for {_RENDERER_SUBJECT}; "
             f"{len(PRODUCTS)} of the rust catalog's "
             f"{_RUST_CATALOG_PRODUCTS} products are renderable this way. "
-            f"Stage the real engine with `woof fetch-bridges`, or build "
+            "Stage the real engine with "
+            f"`{native_package.stage_command(rustwx.RENDERER_NAME)}`, or build "
             f"it: {fix}")
 
 
@@ -3098,6 +3152,10 @@ def inactive_domain_skips(skipped) -> bool:
 #: history is written every 3 h.
 NOT_APPLICABLE_SKIP = "not-applicable: "
 
+#: How it opens the reason of a map a set of maps leaves out because it would be empty (rustwx-products
+#: ``heat_and_cold::NOTHING_TO_SHOW``): the wet bulb globe temperature in January, wind chill in July.
+NOTHING_TO_SHOW_SKIP = "nothing to show yet: "
+
 
 def not_applicable_skips(skipped) -> bool:
     """Whether every skip is a product that does not apply to these inputs.
@@ -3111,7 +3169,7 @@ def not_applicable_skips(skipped) -> bool:
     """
     return bool(skipped) and all(
         detail.startswith("inactive-fire-domain: IFIRE=0 ")
-        or NOT_APPLICABLE_SKIP in detail
+        or NOT_APPLICABLE_SKIP in detail or NOTHING_TO_SHOW_SKIP in detail
         for _product, detail in skipped)
 
 
@@ -4163,7 +4221,12 @@ def render_main(args: argparse.Namespace) -> int:
         code = grib2_export.invoke(grib2_exe, request_for(args.wrfout, args.grib2_out))
         if code:
             return code
-    return 0 if not failures and (written or not_applicable_skips(door_skips + skipped)) else 1
+    if failures or not (written or not_applicable_skips(door_skips + skipped)):
+        return 1
+    # A finished run that lacked its maps has them now.
+    from woof.products_missing import drawn
+    drawn(args.out, soundings=False)
+    return 0
 
 
 def _section_size(value: str) -> tuple[int, int]:
@@ -4262,9 +4325,11 @@ def register_cli(subparsers) -> None:
     parser.add_argument("--hubwind-config", type=Path, default=None, metavar="JSON|TOML",
                         help="hub heights, turbine, exceedance and ramp settings; JSON options or [hubwind] TOML")
     parser.add_argument(
-        "--products", default="all", metavar="LIST",
-        help="comma-separated products: "
-             f"{', '.join(PRODUCTS)}, or 'all' (default); with the rust "
+        "--products", default=render_layout.DEFAULT_RENDER_PRODUCTS, metavar="LIST",
+        help="comma-separated products, or a set: 'standard' (default), about "
+             "thirty maps a forecaster opens first, leaving out the ones with "
+             "nothing on them; 'standard,NAME' adds to it; 'all', every map "
+             f"these files can draw. Short names: {', '.join(PRODUCTS)}; with the rust "
              "engine these are "
              + ", ".join(f"{name}={slug}" for name, slug
                          in RUST_PRODUCT_ALIASES.items())
@@ -4396,6 +4461,7 @@ def register_cli(subparsers) -> None:
              "environment spelling).  Omitted, the engine draws its own "
              "look and the PNGs are byte-identical")
     colour_scales.add_argument(parser)
+    map_units.add_argument(parser)
     parser.add_argument(
         "--scale-hold", metavar="DIR", default=None, dest="scale_hold",
         help="where the run holds each map's colour scale from its first "

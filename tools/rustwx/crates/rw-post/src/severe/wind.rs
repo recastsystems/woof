@@ -5,8 +5,9 @@
 // - Right-moving supercell motion, internal-dynamics method: Wea.
 //   Forecasting 15 (2000) 61-79.  V_mean = 0-6 km non-pressure-weighted
 //   mean wind; S = (5.5-6 km mean) - (0-0.5 km mean); C = V_mean +
-//   D (S x k)/|S| with D = 7.5 m/s; |S| = 0 gives C = V_mean.  Right mover
-//   everywhere (D14).
+//   D (S x k)/|S| with D = 7.5 m/s; |S| = 0 gives C = V_mean.  The right
+//   mover; a frame's southern columns come here in a mirror, where it is
+//   their left mover (`super::compute_cyclonic`).
 // - Storm-relative helicity: 16th Conf. on Severe Local Storms (1990)
 //   588-592, SRH = -int k . ((V - C) x dV/dz) dz, as the standard discrete
 //   sum over the profile points from 10 m to the layer top (interpolated).
@@ -48,13 +49,6 @@ const BUNKERS_D: f64 = 7.5;
 /// 0-0.5 km layer mean (the [R24] shear vector).  Twin:
 /// `SHEAR06_LAYER_MEANS` in kernels/severe_c.cu; change both together.
 pub const SHEAR06_LAYER_MEANS: bool = false;
-
-/// RULED (RULINGS.md item 4, 2026-10-05: STP floored at zero, SPC practice;
-/// negative STP has no meaning).  true (the ruled default): floored at 0.
-/// false: the fixed-layer STP product as published, negative where SRH is
-/// negative.  Twin: `STP_FLOOR_ZERO` in
-/// kernels/severe_c.cu; change both together.
-pub const STP_FLOOR_ZERO: bool = true;
 
 // RULED (RULINGS.md item 2, 2026-10-05: Bunkers (2000) internal-dynamics
 // method, 0-6 km non-pressure-weighted mean wind, 7.5 m/s deviation, SPC
@@ -185,34 +179,14 @@ pub fn winds(col: &WindColumn) -> [f64; 10] {
     out
 }
 
-/// Fixed-layer significant tornado parameter.
+/// Fixed-layer significant tornado parameter: the project's one, [`sharprs::params::composites::stp_fixed`], never below
+/// 0 (RULINGS.md item 4). The card kernel `woof_severe_indices_v1` (`STP_FLOOR_ZERO` 1) is its twin, bit for bit
+/// (tests/severe.rs).
 pub fn stp(sbcape: f64, sbcin: f64, sb_lcl: f64, srh01: f64, bwd06: f64) -> f64 {
     if !(sbcape.is_finite() && sbcin.is_finite() && sb_lcl.is_finite() && srh01.is_finite() && bwd06.is_finite()) {
         return f64::NAN;
     }
-    let lcl_term = if sb_lcl < 1000.0 {
-        1.0
-    } else if sb_lcl > 2000.0 {
-        0.0
-    } else {
-        (2000.0 - sb_lcl) / 1000.0
-    };
-    let shear_term = if bwd06 < 12.5 {
-        0.0
-    } else if bwd06 > 30.0 {
-        1.5
-    } else {
-        bwd06 / 20.0
-    };
-    let cin_term = if sbcin > -50.0 {
-        1.0
-    } else if sbcin < -200.0 {
-        0.0
-    } else {
-        (200.0 + sbcin) / 150.0
-    };
-    let stp = (sbcape / 1500.0) * lcl_term * (srh01 / 150.0) * shear_term * cin_term;
-    if STP_FLOOR_ZERO && stp < 0.0 { 0.0 } else { stp }
+    sharprs::params::composites::stp_fixed(sbcape, sb_lcl, srh01, bwd06, sbcin).unwrap_or(f64::NAN)
 }
 
 /// Energy-helicity index, 0-1 km.

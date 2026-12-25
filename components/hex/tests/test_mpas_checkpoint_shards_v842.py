@@ -232,3 +232,23 @@ def test_rank_zero_waits_for_this_seals_shards_not_a_stale_one(tmp_path):
     shards.write_json(directory / 'rank0001.pkl.json', dict(token='old', name='rank0001.pkl', bytes=1, sha256='x'))
     with pytest.raises(TimeoutError, match=r'ranks \[0, 1\]'):
         writer._peers(directory, 'new')
+
+
+def test_a_rolling_checkpoints_roster_stays_out_of_the_sealed_route(tmp_path, monkeypatch):
+    """THE BREAKAGE THIS PREVENTS (card, 21 Dec 2026): a 2-card region stopped at its first rolling checkpoint: the
+    route pickled into the manifest held the run's rolling roster, whose printer was a lambda ("AttributeError: Can't
+    get local object 'Rolling.__init__.<locals>.<lambda>'")."""
+    import pickle
+    from woof.hex.mpasphys import moving_v842
+    from woof.hex.rolling_checkpoint import Rolling
+    route, _ = resolve_route(SimpleNamespace(checkpoint_hours='0.1', history_every_minutes=6), TEXT)
+    route.resolve_schedule(Fraction(720), Fraction(60), [])
+    route.begin('2026-10-17_00:00:00')
+    roster = route.rolling_files(tmp_path)
+    monkeypatch.setattr(moving_v842, '_manager_state', lambda session: {})
+    sealed = shards.manifest(route=route, session=SimpleNamespace(config=SimpleNamespace(suite='convection_permitting')),
+                             layout=SimpleNamespace(dimensions=dict(nCells=CELLS)), partitions=partitions(), mesh=None,
+                             vertical=None, names=[], step=0, dt=60.0, token='t', metadata={})
+    assert pickle.loads(sealed['route'])._rolling_files is None and route._rolling_files is roster
+    again = pickle.loads(pickle.dumps(Rolling(tmp_path)))
+    assert again.folder == tmp_path and again.files == []

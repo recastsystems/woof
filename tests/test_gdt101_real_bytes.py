@@ -26,6 +26,8 @@ from woof import source_normalization as norm
 
 FIXTURE = (Path(__file__).with_name("fixtures")
            / "icon-global-2026091512-headers.json")
+# The column cloud, rain and snow and the three cloud covers, from a later run: DWD keeps a run for a day.
+CLOUD_FIXTURE = FIXTURE.with_name("icon-global-v1-2026122100-cloud-headers.json")
 MISSING_OCTET = 0xFF
 MISSING_WORD = 0xFFFF_FFFF
 
@@ -57,11 +59,12 @@ def surface(scale_octet: int, raw: int) -> float:
 
 @pytest.fixture(scope="module")
 def fixture():
-    document = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    assert document["schema"] == "gpuwm-source-real-byte-headers-v1"
-    assert document["licence"] == "CC BY 4.0"
-    assert document["objects"]
-    return document
+    documents = [json.loads(path.read_text(encoding="utf-8")) for path in (FIXTURE, CLOUD_FIXTURE)]
+    for document in documents:
+        assert document["schema"] == "gpuwm-source-real-byte-headers-v1"
+        assert document["licence"] == "CC BY 4.0"
+        assert document["objects"]
+    return {"objects": [{**row, "cycle": document["cycle"]} for document in documents for row in document["objects"]]}
 
 
 @pytest.fixture(scope="module")
@@ -97,10 +100,11 @@ def test_the_fixture_covers_every_field_the_document_declares(fixture, spec):
     named = set()
     for row in fixture["objects"]:
         named.add(norm.parse_object(spec, Path("/f") / row["object"]).field)
-    assert named == set(spec.fields), sorted(set(spec.fields) - named)
+    # H_ICE (3.0.20, the sea ice's own thickness) came after these objects were captured.
+    assert named == set(spec.fields) - {"H_ICE"}, sorted(set(spec.fields) - named)
 
 
-@pytest.mark.parametrize("index", range(26))
+@pytest.mark.parametrize("index", range(33))
 def test_every_real_object_carries_the_declared_identity(fixture, spec, index):
     row = fixture["objects"][index]
     obj = norm.parse_object(spec, Path("/not-downloaded") / row["object"])
@@ -112,7 +116,8 @@ def test_every_real_object_carries_the_declared_identity(fixture, spec, index):
     # Only product template 0 is addressed by a seven-value selector; an
     # ensemble or statistically-processed template would need its own.
     assert seen["product_template"] == 0
-    assert seen["reference_time"] == (2026, 9, 15, 12, 0, 0)
+    cycle = row["cycle"]
+    assert seen["reference_time"] == (int(cycle[:4]), int(cycle[4:6]), int(cycle[6:8]), int(cycle[8:]), 0, 0)
 
     declared = obj.selector
     assert (seen["discipline"], seen["category"], seen["parameter"]) == declared[:3]

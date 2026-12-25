@@ -75,6 +75,68 @@ def test_fast_and_runtime_kernels_define_the_same_entry_points():
     assert not runtime_only & set(re.findall(r'extern "C" __global__ void (\w+)\(', tf.KERNEL))
 
 
+def _a_default_run(monkeypatch):
+    from woof import fp32, numerics
+    from woof.core import regional_speed as rs
+    monkeypatch.setattr(numerics, "_mode", None)
+    monkeypatch.setenv("GPUWM_NUMERICS", "fast")
+    monkeypatch.delenv(fp32.ENV, raising=False)
+    monkeypatch.setenv(rs.FAST_DEFAULTS_ENV, "1")
+    monkeypatch.setattr(fp32, "_HELD", [])
+    assert fp32.active()
+    return fp32
+
+
+def test_the_plain_column_is_as_written_in_every_thread_of_a_default_run(monkeypatch):
+    """THE BREAKAGE THIS PREVENTS (woof hex, gfs_v17, before 3.0.20's cut): a flag of the process kept this text in
+    binary64 while the main thread compiled it.  A second run compiled the same text in another thread, in binary32: each
+    of its constants was read at half its offset, and the ground had 12.6 W/m2 too much sun."""
+    import threading
+    tr, fp32 = _runtime(), _a_default_run(monkeypatch)
+    monkeypatch.setenv(fp32.ENV, "all")                                # a default run leaves this unit out of its list
+    options = (f"-I{tr.kernel_dir('v3.2.5')}", "-DTEMPO_NZ_MAX=64", "-DTEMPO_GEN=325")
+    assert fp32.source_for(tr._KERNEL, options) != tr._KERNEL          # the bare text is narrowed ...
+    text, seen = tr.plain_column_text(tr._KERNEL), []
+    assert text.endswith(tr._KERNEL)
+    thread = threading.Thread(target=lambda: seen.append(fp32.source_for(text, options)))
+    thread.start()
+    thread.join()
+    assert seen == [text]                                              # ... the text a run compiles is not, in any thread
+
+
+def test_the_radii_module_holds_its_own_kernels_and_no_others():
+    """THE BREAKAGE THIS PREVENTS: the first GFS v17 run without shipped images compiled TEMPO's whole binary64 column for
+    its cloud sizes, 182 s on an RTX 50 card, and started none of it."""
+    tr = _runtime()
+    names = lambda text: re.findall(r'extern "C" __global__ void (\w+)', text)
+    for code in (tr._KERNEL, tr.composed_source(tr._KERNEL, tr.kernel_dir("v3.2.5"))):
+        text = tr.radii_text(code)
+        assert sorted(names(text)) == sorted(tr.RADII_ENTRY_POINTS) and len(names(code)) == 13
+        # what is kept is word for word the column's own, in its order
+        kept = iter(code.splitlines())
+        assert all(line in kept for line in text.splitlines())
+    with pytest.raises(ValueError, match="another shape"):
+        tr.radii_text(tr._KERNEL.replace("void tempo_gfs_radii(", "void tempo_gfs_sizes("))
+
+
+def test_no_flag_of_the_process_decides_how_a_forecast_kernel_is_compiled():
+    """The one hold left is the regional adjoint's, put on before its first kernel and never taken off."""
+    from pathlib import Path
+    import woof
+    root = Path(woof.__file__).parent
+    asks = [f"{path.relative_to(root).as_posix()}: {line.strip()}" for path in sorted(root.rglob("*.py"))
+            for line in path.read_text(encoding="utf-8").splitlines() if re.search(r"fp32\.(hold|release)_binary64\(", line)]
+    assert len(asks) == 1 and asks[0].startswith("ad/regional/session.py: fp32.hold_binary64("), asks
+
+
+def test_strict_compiles_the_plain_column_as_it_stands(monkeypatch):
+    tr = _runtime()
+    from woof import fp32
+    monkeypatch.delenv(fp32.ENV, raising=False)
+    monkeypatch.setenv("GPUWM_NUMERICS", "strict")
+    assert tr.plain_column_text(tr._KERNEL) is tr._KERNEL
+
+
 @pytest.mark.parametrize("name,anchor,drifted", [
     ("tempo_common.cuh", "struct TempoTend {", "struct TempoTend  {"),
     ("tempo_common.cuh", '#include "../glibc_flt64.cuh"', '#include "../glibc_flt64x.cuh"'),

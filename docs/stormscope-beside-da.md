@@ -188,8 +188,7 @@ planned physics fifteen-minute output clocks. The ordinary full-grid row
 is used because regional Flash is not yet expressible. The last three
 hours extend beyond the upstream three-hour evaluation described in the
 prior audit; report them separately. No persistence-baseline forecast was
-scored by this lane. The existing nowcast FSS/persistence verifier remains
-available for a later time-sequence experiment.
+scored by this lane.
 
 ## Reuse of the heating evaluation
 

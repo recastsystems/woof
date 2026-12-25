@@ -218,8 +218,10 @@ def parent_strip_accumulations(parent_node, child_dc,
         return {}, receipt
     # Both host-importable: this runs, and is tested, where cupy is absent
     # (the NumPy SINT is the device kernel's host twin).
+    from woof.core.bucket_totals import MM_SLOTS, nest_size, whole
     from woof.core.nest_interp import register_nest, sint
 
+    bucket_mm = nest_size(parent_node.cfg.run)
     reg = register_nest(
         nri=child_dc.parent_grid_ratio, nrj=child_dc.parent_grid_ratio,
         i_parent_start=child_dc.i_parent_start,
@@ -239,7 +241,10 @@ def parent_strip_accumulations(parent_node, child_dc,
         if tuple(value.shape[-2:]) != (int(reg.nyp), int(reg.nxp)):
             receipt.setdefault("not_parent_extent", {})[slot] = list(value.shape)
             return None
-        return value
+        # The parent's run total: what it emptied into its bucket counter is
+        # rain the child's new ground has had too.
+        counter = MM_SLOTS.get(slot)
+        return value if counter is None else whole(value, existing(counter), bucket_mm)
 
     strip: dict[str, np.ndarray] = {}
     def interpolate(value):
@@ -556,8 +561,55 @@ def relocatable_carriers() -> tuple[str, ...]:
     return tuple(sorted(names))
 
 
+def relocated_radiation_fields() -> tuple[str, ...]:
+    """The carriers, and what slope_rad holds beside SWDOWN between radiation calls."""
+    from woof.core.topo_radiation import HELD_FIELDS
+
+    return relocatable_carriers() + HELD_FIELDS
+
+
+def relocated_scheme_fields() -> tuple[str, ...]:
+    """What the boundary-layer, surface-layer and land schemes keep between steps.
+
+    They live in ``driver.fields`` beside the carriers.  A rebuilt driver
+    starts them cold: MYNN's turbulence spun up again from zero over the whole
+    nest at every move, and radiation, which takes MYNN's cloud from the same
+    fields, saw a clear sky until its next call.
+    """
+    from woof.core import physics_inventory as inventory
+    from woof.core.noahmp_runtime import (
+        NOAHMP_GROUNDWATER_2D, NOAHMP_STATE_2D, NOAHMP_STATE_INT_2D,
+        NOAHMP_STATE_SNOW_3D, NOAHMP_STATE_SNOWSOIL_3D)
+    from woof.core.ruc_runtime import RUC_STATE_2D, RUC_STATE_3D
+
+    return tuple(dict.fromkeys((
+        *inventory.MYNN_PBL_STATE_3D, *inventory.MYJ_PBL_STATE_3D,
+        *inventory.EEPS_PBL_STATE_3D, *inventory.MFSHCONV_STATE_3D,
+        *inventory.UWPBL_STATE_FULL, *inventory.UWPBL_STATE_2D,
+        *inventory.UWPBL_HELD_3D, *inventory.TEMF_PBL_STATE_3D,
+        *inventory.TEMF_PBL_STATE_2D, *inventory.TEMF_SFCLAY_STATE_2D,
+        *inventory.BOULAC_STATE_3D, *inventory.UWSHCU_STATE_2D,
+        *inventory.GBMPBL_STATE_3D, *inventory.KEPS_STATE_3D,
+        "exch_h", "exch_m", "pblh", "kpbl",
+        "hfx", "qfx", "lh", "mol", "rmol", "zol", "wstar",
+        *RUC_STATE_2D, *RUC_STATE_3D,
+        *NOAHMP_STATE_2D, *NOAHMP_GROUNDWATER_2D, *NOAHMP_STATE_INT_2D,
+        *NOAHMP_STATE_SNOW_3D, *NOAHMP_STATE_SNOWSOIL_3D,
+        *relocated_totals())))
+
+
+def relocated_totals() -> tuple[str, ...]:
+    """Running totals in ``driver.fields``: new ground starts at zero, as rain does."""
+    from woof.core.physics_inventory import (
+        RADIATION_BOUNDARY_FLUXES, SURFACE_ENERGY_ACCUMULATORS)
+
+    return (*("ac" + name for name in RADIATION_BOUNDARY_FLUXES),
+            *SURFACE_ENERGY_ACCUMULATORS, "sfcrunoff", "udrunoff", "acrunoff",
+            "acsnow", "acsnom", "snowfallac", "sfcevp", "potevp")
+
+
 def capture_carriers(driver, *, store=None, scalars=None) -> dict[str, object]:
-    """Device copies of the outgoing child's carriers, plus its ledger.
+    """Copies of the outgoing child's carriers, plus its ledger.
 
     Called from the preparer's ``capture_outgoing`` seam while the
     outgoing child is still whole.  A carrier the configuration never
@@ -569,7 +621,7 @@ def capture_carriers(driver, *, store=None, scalars=None) -> dict[str, object]:
     contract = None
     if driver is not None:
         driver_fields = getattr(driver, "fields", None) or {}
-        for name in relocatable_carriers():
+        for name in relocated_radiation_fields():
             value = driver_fields.get(name)
             if value is not None:
                 if store is None:
@@ -579,6 +631,13 @@ def capture_carriers(driver, *, store=None, scalars=None) -> dict[str, object]:
                     if key not in store:
                         raise ValueError(f"streamed radiation is missing canonical carrier {key}")
                     fields[name] = _host(store[key]).copy()
+        for name in relocated_scheme_fields():
+            value = driver_fields.get(name)
+            if store is not None:
+                value = store.get("fields/" + name)
+            if name not in fields and getattr(value, "ndim", 0) >= 2:
+                # On the host: a dozen of these have every model level.
+                fields[name] = np.array(_host(value), copy=True, order="C")
         carriers = getattr(driver, "carriers", None)
         if carriers is not None and store is None:
             contract = carriers.state()
@@ -591,8 +650,11 @@ def capture_carriers(driver, *, store=None, scalars=None) -> dict[str, object]:
 
 
 def shift_carriers(captured: dict[str, np.ndarray], plan,
-                   fill) -> dict[str, np.ndarray]:
+                   fill, ground=None) -> dict[str, np.ndarray]:
     """Index-space shift of every captured carrier, strip donor-filled.
+
+    ``ground`` (:class:`woof.ingest.moved_ground.ParentGround`) then puts
+    the parent's value on the strip for every carrier the parent holds.
 
     ``fill`` is the move's own :class:`~woof.ingest.relocation_init.
     DonorFillPlan` -- the one the land-surface continuation fields
@@ -610,14 +672,31 @@ def shift_carriers(captured: dict[str, np.ndarray], plan,
             "allocation fill is what the carrier contract refuses -- so "
             "the strip must come from a real donor column")
     shifted: dict[str, np.ndarray] = {}
+    totals = frozenset(relocated_totals())
+    donors = _host(fill.donor_flat).ravel()
+    strip = np.flatnonzero(donors != np.arange(donors.size))
     for name, value in captured.items():
+        if value.ndim < 2:
+            # The call's solar declination: one number for the whole nest.
+            shifted[name] = value
+            continue
         staged = _array_module(value).zeros_like(value)
         window = plan.window(value.shape)
         if window is None:
             continue
         (dst_j, src_j), (dst_i, src_i) = window
         staged[..., dst_j, dst_i] = value[..., src_j, src_i]
-        shifted[name] = fill.apply(staged)
+        if isinstance(staged, np.ndarray) and staged.shape[-2:] == fill.donor_flat.shape:
+            if name not in totals:
+                flat = staged.reshape(staged.shape[:-2] + (-1,))
+                flat[..., strip] = flat[..., donors[strip]]
+            shifted[name] = staged
+        else:
+            shifted[name] = fill.apply(staged)
+        if ground is not None:
+            # New ground, and the old edge ring, from the parent's ground of the same kind where it holds the field
+            # (woof/ingest/moved_ground.py); the nearest old column above is kept for the rest.
+            ground.fill(name, shifted[name])
     return shifted
 
 
@@ -636,7 +715,7 @@ def restore_carriers(driver, shifted: dict[str, np.ndarray],
     absent: list[str] = []
     fields = getattr(driver, "fields", None)
     fields = {} if fields is None else fields
-    for name in relocatable_carriers():
+    for name in dict.fromkeys(relocated_radiation_fields() + relocated_scheme_fields()):
         staged = shifted.get(name)
         if staged is None:
             continue
@@ -681,6 +760,7 @@ __all__ = [
     "accumulation_ring", "capture_carriers", "capture_continuation",
     "continuation_slots", "new_placement_continuation",
     "parent_strip_accumulations",
-    "relocatable_carriers", "restore_carriers", "restore_continuation",
+    "relocatable_carriers", "relocated_radiation_fields", "relocated_scheme_fields",
+    "relocated_totals", "restore_carriers", "restore_continuation",
     "seed_birth_accumulations", "shift_carriers", "shift_continuation",
 ]

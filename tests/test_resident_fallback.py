@@ -232,6 +232,14 @@ def test_the_fallback_line_and_receipt_name_the_road_the_price_and_the_free_memo
     assert receipt["line"] == line
 
 
+def test_a_road_with_no_tile_budget_of_its_own_has_a_receipt():
+    """THE BREAKAGE THIS PREVENTS (3.1): a WRF-input run the card had no room for, whose domain goes straight into the host
+    store, ended with "int() argument must be ... not 'NoneType'" instead of streaming."""
+    refusal = ResidentMemoryRefused("refused", need_bytes=3 * GIB, free_bytes=GIB, terms={"model state": GIB})
+    line, receipt = resident_fallback_receipt(refusal, road="streamed", tile_budget_bytes=None)
+    assert receipt["tile_vram_budget_bytes"] is None and receipt["line"] == line
+
+
 class _Streamed(Exception):
     """The streamed road's planning, reached after the fallback."""
 

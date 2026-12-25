@@ -24,6 +24,7 @@ def _mesh():
         cellsOnVertex=np.array([[1, 2, 3], [1, 2, 3], [2, 1, 3]]),
         kiteAreasOnVertex=np.array([[1.0, 2.0, 0.5], [3.0, 1.5, 0.5], [0.25, 0.75, 0.5]]),
         areaCell=np.array([2.0, 4.0, 1.0]),
+        latCell=np.radians([40.0, 41.0, 42.0]),
     )
 
 
@@ -96,3 +97,20 @@ def test_every_table_row_arms_on_the_sources_both_routes_now_form(field, tmp_pat
         trigger = nest_triggers.LoopTrigger(table, run_dir=tmp_path, run_start="2025-05-19_12:00:00", dt_s=20.0,
                                             geometry=geometry, xp=np, available_sources=sources)
         assert set(trigger.needed_sources()) <= set(sources)
+
+
+def test_a_southern_storm_fires_the_helicity_trigger():
+    """The mirrored storm (vorticity and latitude with the other sign) reads the same helicity; it read 0 south of the equator."""
+    driver, w, _zgrid, vort = _driver()
+    w[...], vort[...] = np.abs(w), np.abs(vort)          # rising, counterclockwise air
+    south = _mesh()
+    south.latCell = -south.latCell
+    made = {}
+    for name, mesh in (("north", _mesh()), ("south", south)):
+        if name == "south":
+            vort *= -1.0
+        sources = nest_look_dycore.DycoreLookSources(np, needed=["updraft_helicity_max"], cells=np.array([0, 1]),
+                                                     owned_cells=2, qv_index=None, mesh=mesh)
+        made[name] = np.array(sources.form(driver)["updraft_helicity_max"])
+    assert made["north"].max() > 0.0
+    np.testing.assert_array_equal(made["north"], made["south"])

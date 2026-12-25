@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from ..case_interval import widen
 from . import bench, bench_receipt, compare
 from .bench_common import (bench_root, canonical_json, case_by_id, cases_table_sha256, load_cases, load_scorer,
                            select_cases, sha256_text)
@@ -189,8 +190,12 @@ def contrast(arms, coefficients):
     delta = sum(terms.values())
     per_case = {c: float(v) for c, v in zip(arms[0], delta[1:1+n])}
 
+    low, high = scorer["bootstrap"]["interval"]
+
     def interval(arr):
-        return np.percentile(arr[1+n:], scorer["bootstrap"]["interval"]).tolist() if n > 1 else None
+        if n < 2:
+            return None
+        return list(widen(float(arr[0]), *map(float, np.percentile(arr[1+n:], [low, high])), n, (high - low) / 100.0))
 
     return {"scores": [float(sum(v.values())[0]) for v in values],
             "composite_delta": float(delta[0]), "pooled_ci90": interval(delta),

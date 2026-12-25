@@ -64,6 +64,25 @@ def action(line,symbols,n):
     if line.startswith("goto "): return "goto hail_label_"+line[5:].strip()+";"
     if line.startswith("call "): return lake.expr(line[5:],symbols)+";"
     return lake.action(line,symbols,n)
+#: WRF leaves four loops from the middle: the two bracket searches, the wet-bulb iteration and the stone's own flight.
+#: Columns that leave so can stay apart from the rest of their group of 32 on the card (woof/loop_exits.py); here a
+#: flag ends each loop at the same turn, before anything after the exit is worked out.
+ONE_WAY_OUT=(
+    (r"for\(i=1; i<=\(itel-1\); i\+=1\) \{", r"for(i=1; i<=(itel-1) && ifout==1; i+=1) {", 2),
+    (r"(ifout = 0;\n)// WRF:\d+\nbreak;\n", r"\1", 2),
+    (r"while\(\(wcnt<11\)\) \{", r"bool more = true;\nwhile((wcnt<11) && more) {", 1),
+    (r"(>0\.0001f\)\)\) \{\n// WRF:\d+\n)break;\n", r"\1more = false;\n", 1),
+    (r"while\(\(sec<tau\)\) \{", r"{ bool aloft = true;\nwhile((sec<tau) && aloft) {", 1),
+    (r"\{ goto hail_label_[123]00; \}", r"{ aloft = false; } else {", 3),
+    (r"(tsm2 = tsm1;\n// WRF:\d+\n)\}\n", r"\1} } }\n} }\n", 1),
+    (r"// WRF:\d+\nhail_label_[123]00:;\n", "", 3),
+)
+def one_way_out(text):
+    for written, one_way, count in ONE_WAY_OUT:
+        text, found = re.subn(written, one_way, text)
+        if found != count:
+            raise ValueError(f"HAILCAST: {written} found {found} times, {count} expected")
+    return text
 def generate(form="wrf_461"):
     f = FORMS[form]
     assert hashlib.sha256(f["source"].read_bytes()).hexdigest()==f["pin"], "Upstream changed"
@@ -149,7 +168,7 @@ def generate(form="wrf_461"):
         out.append("}")
     out.insert(6, f"static constexpr int COLUMN_WORKSPACE_ARRAYS={workspace_slots};")
     out.append("};")
-    return "\n".join(out)+"\n"
+    return one_way_out("\n".join(out)+"\n")
 if __name__=="__main__":
     for form, f in FORMS.items():
         (ROOT/"woof/core/kernels"/f["header"]).write_bytes(generate(form).encode())

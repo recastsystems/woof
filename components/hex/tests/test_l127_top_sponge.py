@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from woof.hex import global_door
+from woof.hex import forecast_door, global_door
 from woof.hex.cli import build_parser
 from woof.hex.vertical_spec import (PACKAGED_SPECS, SPONGE_SCHEMA, VerticalSpec, VerticalSpecError,
                                    resolve_spec_path, unsponged_high_lid_note)
@@ -36,6 +36,8 @@ UNCHANGED = {
          "--dynamics", "config_rayleigh_damp_u_timescale_days=5.0", "--radiation-seconds", "1800",
          "--physics", "config_radt_lw_scheme=rrtmg_lw", "--physics", "config_radt_sw_scheme=rrtmg_sw",
          "--rayleigh-u"]),
+    "src/hexcore/data/countries/l59-v1.json": (
+        "623a88d18ede9eaac264ce0058a325ec963116af349c80a9bd70046373953e02", []),
     "src/hexcore/data/countries/tc55-v1.json": (
         "4c29da6c94c2728b87502f98119112a492f7bb89f4960e839e031d3b42808e36", []),
     "src/hexcore/data/profiles/rrfs-l60-v1.json": (
@@ -130,6 +132,7 @@ def test_the_old_declaration_still_plans_as_it_did_and_says_what_it_lacks(tmp_pa
     assert value["vertical"]["sha256"] == UNCHANGED["tests/data/l127-v1.json"][0]
     assert value["vertical"]["mesh_name"].endswith("-v3defdea27783")
     parsed = build_parser().parse_args(value["commands"]["forecast"])
+    forecast_door.fill_flag_defaults(parsed)     # what the run fills in for the flags the plan leaves out
     assert parsed.cam_coefficient == 0.0 and not parsed.rayleigh_u and parsed.damping_start_m == 22000
     err = capsys.readouterr().err
     assert "no wind sponge" in err and "l127-v3" in err
@@ -141,17 +144,22 @@ def test_the_default_row_plans_with_no_sponge_and_no_note(tmp_path, monkeypatch,
     assert value["vertical"]["sha256"] == UNCHANGED["src/hexcore/data/countries/tc55-v1.json"][0]
     assert value["vertical"]["mesh_name"] == "hex-x1.40962-native"
     parsed = build_parser().parse_args(value["commands"]["forecast"])
+    forecast_door.fill_flag_defaults(parsed)     # what the run fills in for the flags the plan leaves out
     assert parsed.cam_coefficient == 0.0 and not parsed.rayleigh_u and parsed.damping_start_m == 22000
     assert "no wind sponge" not in capsys.readouterr().err
 
 
-def test_the_regional_door_refuses_controls_it_would_not_run(tmp_path):
+def test_the_regional_door_runs_the_controls_a_grid_declares(tmp_path):
+    """0.7.13 refused them: the regional forecast did not pass a grid's upper damping."""
     from woof.hex import regional_door
     base = ["regional", "--point", "45.75,-75.75", "--cycle", "2026-10-07T18", "--hours", "6", "--source", "gfs",
             "--work-dir", str(tmp_path / "run")]
     for spec in (V2, Path(global_door.DATA) / "countries/s2s80-v1.json"):
-        with pytest.raises(regional_door.RegionalRefusal, match="does not carry"):
-            regional_door.plan(build_parser().parse_args([*base, "--vertical-spec", str(spec)]))
+        value = regional_door.plan(build_parser().parse_args([*base, "--vertical-spec", str(spec)]))
+        declared = VerticalSpec.from_file(spec).forecast_arguments()
+        carried = regional_door.vertical_forecast_argv(value)
+        assert declared and carried and set(carried) <= set(declared)
+        assert not any("rayleigh_damp_eddy" in word for word in carried)     # it relaxes toward the zonal mean
     value = regional_door.plan(build_parser().parse_args([*base, "--vertical-spec", str(V1)]))
     assert value["paths"]["vertical_spec"] == str(V1.resolve())
 

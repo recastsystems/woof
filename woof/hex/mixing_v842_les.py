@@ -4078,8 +4078,9 @@ def _module(device_id: int, prognostic_viscosity_floor=True, warp_levels=False):
     # CuPy RawModule appends forced FTZ after caller options, erasing native
     # subnormal tendencies. Direct NVRTC preserves the explicit strict flags.
     with cp.cuda.Device(device_id):
+        from .mpasphys.binary32_source import default_text
         binary, _ = compiler.compile_using_nvrtc(
-            _cuda_source(prognostic_viscosity_floor),
+            default_text(_cuda_source(prognostic_viscosity_floor)),
             options=_hex_numerics.options(CUDA_OPTIONS + (("-DLES_WARP_LEVELS=1",) if warp_levels else ())),
             arch=_compilation_target(device_id, xp=cp))
         module = cp.cuda.function.Module()

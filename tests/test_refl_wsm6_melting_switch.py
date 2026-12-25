@@ -135,6 +135,82 @@ def test_an_explicit_switch_wins_on_either_side():
 
 
 # --------------------------------------------------------------------------
+# a forecast's history frames
+# --------------------------------------------------------------------------
+
+def _run(mode="correct", mp_physics=8):
+    from woof import correct_mode
+    from woof.config import RunConfig
+    return RunConfig(nx=8, ny=6, nz=4, dx=1000.0, dy=1000.0, ztop=10000.0, dt=1.0,
+                     run_seconds=10.0, moist=True, mp_physics=mp_physics,
+                     **correct_mode.resolve(mode).settings)
+
+
+@pytest.mark.parametrize("wsm6", (False, True))
+def test_the_start_frame_has_no_melting_term(wsm6):
+    """Iowa derecho start of 15 Jul 2024 18Z: 1,905 cells of 30 dBZ or more
+    with the term, 307 without, 276 on MRMS."""
+    from woof import correct_mode
+    from woof.core.refl import START_FRAME, refl_melting_for
+    from woof import numerics
+    if correct_mode.STRICT or numerics.strict_promised():
+        pytest.skip("a strict process keeps WRF's melting term")
+    state = _state_of("woof.core.state")
+    assert refl_melting_for(state, _run(), frame=START_FRAME, wsm6=wsm6) is False
+    assert refl_melting_for(state, _run("exact"), frame=START_FRAME, wsm6=wsm6) is True
+
+
+def test_later_frames_drop_wsm6s_term_and_keep_thompsons():
+    from woof import correct_mode
+    from woof.core.refl import FORECAST_FRAME, refl_melting_for
+    from woof import numerics
+    if correct_mode.STRICT or numerics.strict_promised():
+        pytest.skip("a strict process keeps WRF's melting term")
+    state = _state_of("woof.core.state")
+    assert refl_melting_for(state, _run(), frame=FORECAST_FRAME) is True
+    assert refl_melting_for(state, _run(), frame=FORECAST_FRAME, wsm6=True) is False
+    assert refl_melting_for(state, _run("exact"), frame=FORECAST_FRAME, wsm6=True) is True
+    # an operator's call names no frame and keeps WRF's routine
+    assert refl_melting_for(state, _run(), wsm6=True) is True
+
+
+@pytest.mark.parametrize("mp_physics", (6, 8, 28))
+def test_the_first_history_frame_reaches_the_scheme_without_the_term(monkeypatch, mp_physics):
+    """analysis_refl_10cm to the scheme's launch, on a host stand-in for the card."""
+    import sys
+    from types import SimpleNamespace
+    from woof import correct_mode
+    from woof.core import refl, state_reflectivity, thompson_aerosol_state
+    from woof import numerics
+    if correct_mode.STRICT or numerics.strict_promised():
+        pytest.skip("a strict process keeps WRF's melting term")
+    monkeypatch.setitem(sys.modules, "cupy", np)
+    seen = []
+
+    def launch(*args, melting=None, **kwargs):
+        seen.append(melting)
+        next(a for a in reversed(args) if isinstance(a, np.ndarray))[...] = 0.0
+    monkeypatch.setattr(refl, "launch_refl10cm_wsm6", launch)
+    monkeypatch.setattr(refl, "launch_refl10cm_thompson", launch)
+    monkeypatch.setattr(thompson_aerosol_state, "launch_aa_refl10cm", launch)
+    monkeypatch.setattr(thompson_aerosol_state, "launch_aerosol_exner",
+                        lambda p, out: out.fill(1.0))
+    monkeypatch.setattr(state_reflectivity, "_thompson_graupel_number",
+                        lambda state, t, p, **kw: (state.thp, state.p, state.thp))
+    shape = (3, 4, 5)
+    buffers = {}
+    state = _state_of("woof.core.state", thb=np.full(3, 300.0, np.float32), **{
+        name: np.ones(shape, np.float32)
+        for name in ("p", "thp", "alt", "qv", "qc", "qr", "qi", "qs", "qg", "nr", "ni", "nc", "nwfa", "nifa")})
+    state.scratch = lambda size, name: buffers.setdefault(name, np.empty(size, np.float32))
+    state._streamed_domain = None
+    cfg = _run(mp_physics=mp_physics)
+    state_reflectivity.diagnose(state, cfg, frame=refl.START_FRAME)
+    state_reflectivity.diagnose(state, cfg)
+    assert seen == [False, True]
+
+
+# --------------------------------------------------------------------------
 # device path (GPU)
 # --------------------------------------------------------------------------
 
@@ -165,6 +241,49 @@ def test_device_no_melt_path_matches_the_float64_mirror():
                 ref = np_refl10cm_wsm6_column(
                     *(f[:, j, i] for f in fields), melting=melting)
                 np.testing.assert_allclose(got[:, j, i], ref, atol=2e-3)
+
+
+@pytest.mark.parametrize("mp_physics", (2, 14, 16, 26))
+def test_the_start_frame_of_the_schemes_without_a_switch_is_their_dry_echo(mp_physics):
+    """WDM5, WDM6, WDM7 and Lin through compute_refl_10cm: the start frame is the sum of the echoes of the rain, the
+    snow and the graupel each alone in the air, where nothing can melt; an operator's call keeps WRF's bright band."""
+    from woof import correct_mode
+    from woof.core.refl import FORECAST_FRAME, START_FRAME, compute_refl_10cm
+    cp = pytest.importorskip("cupy")
+    from woof import numerics
+    if correct_mode.STRICT or numerics.strict_promised():
+        pytest.skip("a strict process keeps WRF's melting term")
+    try:
+        cp.cuda.runtime.getDeviceCount()
+    except Exception:  # pragma: no cover - CPU-only host
+        pytest.skip("no CUDA device")
+    nz, ny, nx = 30, 3, 5
+    qv, qr, qs, qg, t, p = (cp.asarray(np.broadcast_to(a[:, None, None], (nz, ny, nx)), dtype=cp.float32)
+                            for a in _melting_column(nz))
+    species = {"qr": qr, "qs": qs, "qg": qg, "nr": cp.where(qr > 0, 5.0e3, 0.0).astype(cp.float32)}
+
+    def echo(frame, only=None):
+        state = _state_of("woof.core.state", p=p, qv=qv, **{
+            name: a if only in (None, name) or (name == "nr" and only == "qr") else cp.zeros_like(a)
+            for name, a in species.items()})
+        state.scratch = lambda size, name: cp.empty(size, cp.float32)
+        kept = t.copy(), p.copy()
+        out = cp.asnumpy(compute_refl_10cm(state, _run(mp_physics=mp_physics), temperature=t, pressure=p,
+                                           frame=frame)).astype(np.float64)
+        assert (t == kept[0]).all() and (p == kept[1]).all(), "the caller's fields are not written"
+        return out
+
+    start, wrf = echo(START_FRAME), echo(None)
+    parts = [10.0 ** (echo(None, name) / 10.0) for name in (("qr", "qs") if mp_physics == 14 else ("qr", "qs", "qg"))]
+    dry = 10.0 * np.log10(sum(parts))
+    loud = dry > -20.0
+    assert loud.any()
+    np.testing.assert_allclose(start[loud], dry[loud], atol=0.02)
+    warm = cp.asnumpy(t) > 273.15
+    assert (wrf - start)[warm & loud].max() > 3.0, "WRF's own routine has the bright band here"
+    np.testing.assert_allclose(start[~warm], wrf[~warm], atol=0.0)
+    later = echo(FORECAST_FRAME)
+    np.testing.assert_array_equal(later, wrf if mp_physics == 2 else start)
 
 
 # --------------------------------------------------------------------------

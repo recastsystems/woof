@@ -238,7 +238,7 @@ fn built_in_plot_recipes_cover_current_direct_atmos_surface_and_radar_maps() {
 #[test]
 fn grib_field_spec_exposes_typed_product_metadata() {
     let metadata = FIELD_500_TEMP.product_metadata();
-    assert_eq!(metadata.display_name, "500mb Temperature");
+    assert_eq!(metadata.display_name, "500 hPa Temperature");
     assert_eq!(metadata.category.as_deref(), Some("pressure"));
     assert_eq!(metadata.native_units.as_deref(), Some("K"));
     let provenance = metadata
@@ -252,7 +252,7 @@ fn grib_field_spec_exposes_typed_product_metadata() {
     );
 
     let smoke_metadata = FIELD_SMOKE_MASS_DENSITY_8M.product_metadata();
-    assert_eq!(smoke_metadata.display_name, "8m AGL Smoke Mass Density");
+    assert_eq!(smoke_metadata.display_name, "8 m AGL Smoke Mass Density");
     assert_eq!(smoke_metadata.category.as_deref(), Some("native"));
     assert_eq!(smoke_metadata.native_units.as_deref(), Some("kg/m^3"));
 
@@ -675,8 +675,8 @@ fn dewpoint_and_700mb_recipe_blockers_are_explicit() {
         gfs_dewpoint,
         vec![PlotRecipeBlocker {
             field_key: "dewpoint_700mb",
-            field_label: "700mb Dewpoint",
-            reason: "700mb Dewpoint is not present in the GFS 0.25-degree pgrb2 file currently wired by rustwx-models; keep it blocked until a verified direct field or derived dewpoint path is implemented".to_string(),
+            field_label: "700 hPa Dewpoint",
+            reason: "700 hPa Dewpoint is not present in the GFS 0.25-degree pgrb2 file currently wired by rustwx-models; keep it blocked until a verified direct field or derived dewpoint path is implemented".to_string(),
         }]
     );
     let err = plot_recipe_fetch_plan("700mb_dewpoint_height_winds", ModelId::Gfs).unwrap_err();
@@ -688,8 +688,8 @@ fn dewpoint_and_700mb_recipe_blockers_are_explicit() {
         ecmwf_dewpoint,
         vec![PlotRecipeBlocker {
             field_key: "dewpoint_700mb",
-            field_label: "700mb Dewpoint",
-            reason: "700mb Dewpoint is not present in the ECMWF open-data 'oper' pressure product currently wired by rustwx-models; use RH/TMP or add derived dewpoint support for this model".to_string(),
+            field_label: "700 hPa Dewpoint",
+            reason: "700 hPa Dewpoint is not present in the ECMWF open-data 'oper' pressure product currently wired by rustwx-models; use RH/TMP or add derived dewpoint support for this model".to_string(),
         }]
     );
 }
@@ -736,7 +736,7 @@ fn absolute_vorticity_recipe_retains_explicit_primary_blocker() {
             recipe: "500mb_absolute_vorticity_height_winds",
             model: ModelId::EcmwfOpenData,
             reason,
-        } if reason == "500mb Absolute Vorticity: 500mb Absolute Vorticity is not present in the ECMWF open-data 'oper' pressure product currently wired by rustwx-models"
+        } if reason == "500 hPa Absolute Vorticity: 500 hPa Absolute Vorticity is not present in the ECMWF open-data 'oper' pressure product currently wired by rustwx-models"
     ));
 
     let ecmwf_blockers = plot_recipe_fetch_blockers(
@@ -748,8 +748,8 @@ fn absolute_vorticity_recipe_retains_explicit_primary_blocker() {
         ecmwf_blockers,
         vec![PlotRecipeBlocker {
             field_key: "absolute_vorticity_500mb",
-            field_label: "500mb Absolute Vorticity",
-            reason: "500mb Absolute Vorticity is not present in the ECMWF open-data 'oper' pressure product currently wired by rustwx-models".to_string(),
+            field_label: "500 hPa Absolute Vorticity",
+            reason: "500 hPa Absolute Vorticity is not present in the ECMWF open-data 'oper' pressure product currently wired by rustwx-models".to_string(),
         }]
     );
 
@@ -764,7 +764,7 @@ fn absolute_vorticity_recipe_retains_explicit_primary_blocker() {
             recipe: "300mb_absolute_vorticity_height_winds",
             model: ModelId::EcmwfOpenData,
             reason,
-        } if reason == "300mb Absolute Vorticity: 300mb Absolute Vorticity is not present in the ECMWF open-data 'oper' pressure product currently wired by rustwx-models"
+        } if reason == "300 hPa Absolute Vorticity: 300 hPa Absolute Vorticity is not present in the ECMWF open-data 'oper' pressure product currently wired by rustwx-models"
     ));
 }
 
@@ -1459,8 +1459,8 @@ fn global_models_get_explicit_native_recipe_blockers() {
         reflectivity_1km,
         vec![PlotRecipeBlocker {
             field_key: "radar_reflectivity_1km_agl",
-            field_label: "1km AGL Reflectivity",
-            reason: "1km AGL Reflectivity is not wired for model 'gfs'; rustwx-models only has native convective product fetch planning for HRRR/RRFS-A right now".to_string(),
+            field_label: "1 km AGL Reflectivity",
+            reason: "1 km AGL Reflectivity is not wired for model 'gfs'; rustwx-models only has native convective product fetch planning for HRRR/RRFS-A right now".to_string(),
         }]
     );
 
@@ -3532,4 +3532,26 @@ fn temperature_600_recipe_tracks_model_support() {
     for selector in &selectors {
         assert!(needs.contains(selector), "{selector}");
     }
+}
+
+/// A map title is words a forecaster reads: no variable codes, no scheme code names, one spelling of a level.
+/// "PSD maximum hail diameter at lowest model level", "Lightning threat LTG1", "LSM snow depth", "2m AGL" beside
+/// "10 m" and "500mb" beside "500 hPa" were all default maps (20 Dec 2026).
+#[test]
+fn a_map_title_is_plain_words_in_one_spelling() {
+    const CODES: &[&str] = &["PSD", "LSM", "LTG1", "LTG2", "LTG3", "PR92", "QMD", "QPF", "MSLP", "IVT", "IWV", "UH", "RH", "Vapour", "Std"];
+    let mut bad = Vec::new();
+    for recipe in built_in_plot_recipes() {
+        let title = recipe.title;
+        let words: Vec<&str> = title.split(|c: char| !(c.is_alphanumeric() || c == '.')).filter(|w| !w.is_empty()).collect();
+        let glued = words.iter().any(|w| {
+            let digits = w.trim_start_matches(|c: char| c.is_ascii_digit());
+            digits.len() < w.len() && matches!(digits, "m" | "mb" | "h" | "km" | "hPa")
+        });
+        if glued || words.iter().any(|w| CODES.contains(w) || *w == "mb") || title.contains(['^', '<', '>', '_']) {
+            bad.push(format!("{}: {title}", recipe.slug));
+        }
+        assert!(title.chars().next().is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit()), "{title}");
+    }
+    assert!(bad.is_empty(), "{} title(s) carry a code or a second spelling:\n{}", bad.len(), bad.join("\n"));
 }

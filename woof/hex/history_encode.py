@@ -18,7 +18,7 @@ in the file:
   deflate filter entries return the precomputed bytes after comparing every byte.
 
 HDF5 places a chunk in the file when it leaves the chunk cache, so which chunks may go straight in follows
-from the variable's chunk size against its chunk cache (:func:`direct_chunks`).  With the default codec the
+from the variable's chunk size against its chunk cache (:func:`direct_chunks`).  With the ``deflate`` codec the
 file is therefore the file HDF5 writes on one thread, byte for byte; the 15 km L127 frame of 26 Nov keeps its
 SHA-256 (529e1137...).  With ``deflate-fast`` (libdeflate level 1) the chunks, filters, attributes and values
 are the same and the compressed bytes differ.
@@ -132,7 +132,7 @@ def cache_order(library, shape: tuple[int, int], chunks: list[int], cache: tuple
     block = np.zeros((cc, lc) if three_d else (cc,), dtype=np.float32)
     tags = (ctypes.c_uint64 * max(1, total))()
     with NETCDF, Dataset("hex-history-cache-order.nc", "w", format="NETCDF4_CLASSIC", diskless=True, persist=False) as ds:
-        ds.createDimension("Time", 1)
+        ds.createDimension("Time", None)   # as the frame has it: the axis decides where HDF5's cache puts a chunk
         ds.createDimension("cells", cells)
         dims = ("Time", "cells")
         if three_d:

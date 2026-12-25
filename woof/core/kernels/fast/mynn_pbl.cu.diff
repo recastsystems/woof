@@ -514,7 +514,7 @@
      const real tiny = 1.0e-30f;
      unsigned word = __float_as_uint(x);
      unsigned magnitude = word & 0x7FFFFFFFu;
-@@ -4006,6 +4420,298 @@
+@@ -4006,6 +4420,301 @@
      real landsea = landsea_a[column], ts = ts_a[column];
      real psig_shcu = psig_shcu_a[column];
  
@@ -798,11 +798,14 @@
 +                else if (q1 >= -1.7f) fng = expf(-0.4f * (q1 - 1.0f));
 +                else if (q1 >= -2.5f) fng = 3.0f + expf(-3.8f * (q1 + 1.7f));
 +                else fng = fminf(23.9f + expf(-1.6f * (q1 + 2.5f)), 60.0f);
-+                real cw = fminf(0.4f, cldfra_bl_o[base + k]);
-+                vt_o[base + k] = qww - cw * beta * bb * fng - 1.0f;
-+                vq_o[base + k] = alpha + cw * beta * a_cb * fng - tv0;
++                vt_o[base + k] = qww - 1.5f * aup * beta * bb * fng - 1.0f;
++                vq_o[base + k] = alpha + 1.5f * aup * beta * a_cb * fng - tv0;
 +            }
 +        }
++        // module_bl_mynn.F:6771-6773: a plume that never condensed carries a negative mass flux.
++        real maxqc = 0.0f;
++        for (int k = 0; k < ktop; ++k) maxqc = fmaxf(maxqc, edmf_qc_o[base + k]);
++        if (ktop > 0 && maxqc < 1.0e-8f) maxmf = -maxmf;
 +        maxwidth_o[column] = maxwidth;
 +        ktop_o[column] = ktop;
 +        ztop_o[column] = ztop;

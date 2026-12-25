@@ -35,8 +35,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-GENERATED = ROOT / "src" / "hexcore" / "ad" / "compiled" / "kernels" / "generated"
-FORWARD = ROOT / "src" / "hexcore" / "ad" / "external_tendency.py"
+GENERATED = ROOT.parents[1] / "woof" / "hex" / "ad" / "compiled" / "kernels" / "generated"
+FORWARD = ROOT.parents[1] / "woof" / "hex" / "ad" / "external_tendency.py"
 KERNEL = "external_tendency_f32"
 STEM = "mpas_external_tendency"
 FILES = (f"{STEM}_tl.cu", f"{STEM}_ad.cu", f"{STEM}_ad_meta.json")

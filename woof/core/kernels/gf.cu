@@ -794,32 +794,40 @@ __device__ void gfd_cup_kbcon(float cap_inc, int iloop, int *k22_io,
     if (iloop == 5) kbcon = k22;
     gfd_kbcon_fill_hcot(hcot, start_level, hkb, kbmax, nz, z_cup, entr_rate,
                         heo);
-    for (;;) {
+    // One way out: a break here can leave neighbouring columns out of step on
+    // some cards (gpuwm/loop_exits.py).
+    bool searching = true;
+    while (searching) {
         float hetest = hcot[kbcon];
         if (hetest < hes_cup[kbcon]) {
             kbcon += 1;
-            if (kbcon > kbmax + 2) { *ierr_io = 3; break; }
-            continue;
+            if (kbcon > kbmax + 2) { *ierr_io = 3; searching = false; }
+        } else if (kbcon - k22 == 1) {
+            searching = false;
+        } else if (iloop == 5 && (kbcon - k22) <= 2) {
+            searching = false;
+        } else {
+            float pbcdif = FADD(-p_cup[kbcon], p_cup[k22]);
+            float plus = GMAX(K_TWENTYFIVE,
+                              FSUB(cap_max, FMUL((float)(iloop - 1), cap_inc)));
+            if (iloop == 5) {
+                plus = K_P150;
+                if (cap_max > K_P200) pbcdif = FADD(-p_cup[kbcon], cap_max);
+            }
+            if (pbcdif <= plus) {
+                searching = false;
+            } else {
+                k22 += 1;
+                kbcon = k22 + 1;
+                float x_add = FADD(FMUL(K_XLV, zqexec), FMUL(K_CP, ztexec));
+                hkb = gfd_get_cloud_bc(he_cup, k22, x_add, 1);
+                start_level = k22;
+                gfd_kbcon_fill_hcot(hcot, start_level, hkb, kbmax, nz, z_cup,
+                                    entr_rate, heo);
+                if (iloop == 5) kbcon = k22;
+                if (kbcon > kbmax + 2) { *ierr_io = 3; searching = false; }
+            }
         }
-        if (kbcon - k22 == 1) break;
-        if (iloop == 5 && (kbcon - k22) <= 2) break;
-        float pbcdif = FADD(-p_cup[kbcon], p_cup[k22]);
-        float plus = GMAX(K_TWENTYFIVE,
-                          FSUB(cap_max, FMUL((float)(iloop - 1), cap_inc)));
-        if (iloop == 5) {
-            plus = K_P150;
-            if (cap_max > K_P200) pbcdif = FADD(-p_cup[kbcon], cap_max);
-        }
-        if (pbcdif <= plus) break;
-        k22 += 1;
-        kbcon = k22 + 1;
-        float x_add = FADD(FMUL(K_XLV, zqexec), FMUL(K_CP, ztexec));
-        hkb = gfd_get_cloud_bc(he_cup, k22, x_add, 1);
-        start_level = k22;
-        gfd_kbcon_fill_hcot(hcot, start_level, hkb, kbmax, nz, z_cup,
-                            entr_rate, heo);
-        if (iloop == 5) kbcon = k22;
-        if (kbcon > kbmax + 2) { *ierr_io = 3; break; }
     }
     *k22_io = k22;
     *hkb_io = hkb;
@@ -1501,7 +1509,14 @@ __device__ void gfd_cup_output_ens_3d(float *xf_ens, int *ierr_io,
             xf_ens[nn] = FMUL(sig, xf_ens[nn]);
         pre = FSUB(pre, FMUL(xmb, dtpwd));
     }
+#ifdef GF_CLOSED_BUDGET
+    // Rain is what formed LESS what evaporated on the way down, as pr_ens has it.
+    // WRF negates the evaporated sum once too often (module_cu_gf_deep.F:3346,
+    // 3348) and adds it to the rain, which makes water out of nothing.
+    pre = FADD(pre, FMUL(xmb, pwtot));
+#else
     pre = FADD(-pre, FMUL(xmb, pwtot));
+#endif
     *pre_out = pre;
 }
 
@@ -1544,12 +1559,12 @@ __device__ void gfd_get_inversion_layers(int ierr, GfColC p_cup,
     int ix = 1;
     int k = ilev;
     while (ilev < kend_p3) {
-        for (int kk = k; kk <= kend_p3 + 2; kk++) {
+        bool searching = true;
+        for (int kk = k; kk <= kend_p3 + 2 && searching; kk++) {
             if (sec[kk] < sec[kk + 1] && sec[kk] < sec[kk - 1]) {
                 k_inv[ix] = kk;
                 ix = IMIN(5, ix + 1);
-                ilev = kk + 1;
-                break;
+                searching = false;
             }
             ilev = kk + 1;
         }
@@ -1557,10 +1572,11 @@ __device__ void gfd_get_inversion_layers(int ierr, GfColC p_cup,
     }
     int kadd = 0;
     int ken = gfd_maxloc_int(k_inv, 1, nz);
-    for (int kx = 1; kx <= ken; kx++) {
+    bool more = true;
+    for (int kx = 1; kx <= ken && more; kx++) {
         int kk = k_inv[kx + kadd];
-        if (kk == 1) break;
-        if (dtempdz[kk] < dtempdz[kk - 1] && dtempdz[kk] < dtempdz[kk + 1]) {
+        more = kk != 1;
+        if (more && dtempdz[kk] < dtempdz[kk - 1] && dtempdz[kk] < dtempdz[kk + 1]) {
             kadd += 1;
             for (int kj = kx; kj <= ken; kj++) {
                 if (k_inv[kj + kadd] > 1) k_inv[kj] = k_inv[kj + kadd];
@@ -2153,7 +2169,7 @@ __device__ void gfd_deep_column(
             int ki = jmini;
             hcdo[ki] = heso_cup[ki];
             float dh = K_ZERO;
-            for (int k = ki - 1; k >= 1; k--) {
+            for (int k = ki - 1; k >= 1 && ierr == 0; k--) {
                 hcdo[k] = heso_cup[jmini];
                 float dz = FSUB(zo_cup[k + 1], zo_cup[k]);
                 dh = FADD(dh, FMUL(dz, FSUB(hcdo[k], heso_cup[k])));
@@ -2164,7 +2180,6 @@ __device__ void gfd_deep_column(
                     } else {
                         ierr = 9;
                         keep_going = false;
-                        break;
                     }
                     // CUP_gf continues this descending pass after a valid
                     // origin adjustment. Later levels use the updated jmini
@@ -2752,7 +2767,13 @@ __device__ void gfd_deep_column(
     (void)xmb_out;
 
     // ---- :1803-1821 : dissipative heating --------------------------------
+    // GF_CLOSED_BUDGET leaves it out: the scheme's wind tendencies are given to
+    // the wind by neither WRF (phy_cu_ten) nor this engine, so no wind is lost.
+#ifdef GF_CLOSED_BUDGET
+    if (0) {
+#else
     if (ierr == 0) {
+#endif
         float dts = K_ZERO;
         float fpi = K_ZERO;
         for (int k = 1; k <= ktop; k++) {
@@ -3981,10 +4002,16 @@ extern "C" __global__ GF_DRV_LAUNCH_BOUNDS void gf_gfdrv_stage(
         qshall[k] = FADD(q2d[k], FMUL(rqvblten[k], dtf));
         // dhdt and omeg: real(8) constants, whole right-hand side in
         // double, one rounding on the store (:416, :471).
+#ifdef GF_CLOSED_BUDGET
+        // summed over dp/g, the moist air; the boundary layer gives its vapour per dry air
+        const float vapour_supply = FDIV(rqvblten[k], FADD(K_ONE, q2d[k]));
+#else
+        const float vapour_supply = rqvblten[k];
+#endif
         dhdt[k] = gfk_d2f_rn(
             DADD(DMUL(DMUL(GFS_CP_D, (double)rthblten[k]),
                       (double)pi_a[k]),
-                 DMUL(GFS_XLV_D, (double)rqvblten[k])));
+                 DMUL(GFS_XLV_D, (double)vapour_supply)));
         omeg[k] = gfk_d2f_rn(
             DMUL(DMUL(-GFS_G_D, (double)rho[k]), (double)w[k]));
         if (tn_f[k] < K_TMIN) tn_f[k] = t[k];

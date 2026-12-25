@@ -156,10 +156,15 @@ def aerosol_kernel(module: str, func: str,
     route; empty, every route is exactly the shipped one.
     """
     deep = tuple(deep)
-    if _HAIL_AWARE.get():
-        return (_hail_module(module, deep) if deep
-                else _hail_module(module)).get_function(func)
-    if _ACTIVE_VERSION.get() == "wrf_39_noaa":
+    if _HAIL_AWARE.get() or _ACTIVE_VERSION.get() == "wrf_39_noaa":
+        # On the default path the unit carries the replayed graph's step words (thompson_f32.GRAPH_STEP_DEFINE);
+        # strict numerics compiles the text it always has.
+        from woof.core.thompson_f32 import GRAPH_STEP_DEFINE, enabled
+        if enabled():
+            deep += (GRAPH_STEP_DEFINE,)
+        if _HAIL_AWARE.get():
+            return (_hail_module(module, deep) if deep
+                    else _hail_module(module)).get_function(func)
         return get_kernel_int_defines(module, func, WRF39_DEFINES + deep)
     if not func.startswith("thompson_aa_probe_") and module != "thompson_aerosol_probe":
         # WOOF_THOMPSON_F32 (3.0.12): the unit's binary32 form ("<module>_f32").  Named

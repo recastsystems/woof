@@ -132,6 +132,16 @@ def reduce_family_frame(fields, requests, roster, *, available_bytes, array_modu
         del products, selected
 
 
+def cell_size_m(latitude, longitude, dx_m=None):
+    """The size of a grid cell in metres: ``dx_m`` where the caller names it, else the ground distance between the
+    grid's own points; None on a grid whose two spacings differ (its boxes have no one length).
+
+    THE BREAKAGE THIS PREVENTS (23 Dec 2026): every grid's boxes were named for 3 km cells, so a box of 21 cells on a
+    1 km nest was filed as 63 km wide."""
+    from woof.ensemble.batch_products import _spacing_near_centre
+    return float(dx_m) if dx_m is not None else _spacing_near_centre(np.asarray(latitude), np.asarray(longitude))
+
+
 def score_reflectivity(forecasts, observed, observed_valid, *, dx_m,
                        thresholds=(30., 40.), half_widths=(0, 1, 3, 5, 10)):
     """Use the existing Rust masked FSS and contingency kernels.
@@ -141,6 +151,7 @@ def score_reflectivity(forecasts, observed, observed_valid, *, dx_m,
     """
     from woof.verify.obs.fss import masked_fss, box_length_m
     from woof.verify.obs.contingency import score_field
+    lengths = {width: None if dx_m is None else box_length_m(width, dx_m) for width in half_widths}
     valid = np.asarray(observed_valid, bool) & np.isfinite(observed)
     for values in forecasts.values():
         valid &= np.isfinite(values)
@@ -158,14 +169,14 @@ def score_reflectivity(forecasts, observed, observed_valid, *, dx_m,
                         fss=None, threshold_model=float(threshold), threshold_obs=float(threshold),
                         half_width_cells=width, observed_base_rate=None, model_base_rate=None,
                         fss_useful=None, scored_cells=0, frequency_matched=False,
-                        box_length_m=box_length_m(width, dx_m), score_status="no-common-valid-cells"))
+                        box_length_m=lengths[width], score_status="no-common-valid-cells"))
                 continue
             table = score_field(observed, values, threshold=threshold, valid=valid)
             for width in half_widths:
                 row = dict(family=family, statistic=statistic, **table,
                            **masked_fss(values, observed, valid=valid, threshold=threshold,
                                         half_width=width, boundary="zero").record())
-                row["box_length_m"] = box_length_m(width, dx_m)
+                row["box_length_m"] = lengths[width]
                 row["score_status"] = "scored" if row["total"] else "no-common-valid-cells"
                 row = {key: None if isinstance(value, float) and not math.isfinite(value) else value
                        for key, value in row.items()}
@@ -281,6 +292,7 @@ def requested_render_products(request, *, outputs):
 
 def _read_history(path):
     """Rust reads stored diagnostic words; composition stays on the GPU."""
+    from woof.core.bucket_totals import refill_dataset
     from woof.netcdf_bridge import open_dataset
     with open_dataset(path) as dataset:
         names = dataset.variables
@@ -294,13 +306,16 @@ def _read_history(path):
             for name in candidates:
                 if name in names:
                     values = np.asarray(names[name][:], np.float32)
+                    # Rain a run with bucket_mm emptied into its counters is part of its total.
+                    values = refill_dataset(dataset, name, values, record=slice(None))
                     if values.shape[0] == 1 and values.ndim > 2:
                         values = values[0]
                     result[field] = values
                     break
         for name in ("RAINC", "RAINSH"):
             if name in names and "rain_total" in result:
-                result[name] = np.asarray(names[name][:], np.float32).squeeze(axis=0)
+                result[name] = refill_dataset(dataset, name, np.asarray(names[name][:], np.float32),
+                                              record=slice(None)).squeeze(axis=0)
         result["latitude"] = np.asarray(names["XLAT"][:], np.float32).reshape(result["refl"].shape[-2:])
         result["longitude"] = np.asarray(names["XLONG"][:], np.float32).reshape(result["refl"].shape[-2:])
     return result
@@ -388,7 +403,7 @@ def _read_input(item):
                 if len(variable.shape) == 3}
 
 
-def run_products(run, out, *, member_map=None, dx_m=3000., offline=False,
+def run_products(run, out, *, member_map=None, dx_m=None, offline=False,
                  mrms_cache=None, renderer=None, hours=None, all_frames=False,
                  render_fields=None, neighbourhood=False, half_widths=(0, 1, 3, 5, 10)):
     from woof import rustwx
@@ -419,6 +434,16 @@ def run_products(run, out, *, member_map=None, dx_m=3000., offline=False,
     # instant is named only when every one of them is still dry there.
     from woof.ensemble.batch_product_output import totals_stamp
     totals_from = {}
+    # When each frame's running maxima began, where the run's own records say so (its manifest's frames, a branched set's
+    # rows): the rotation maps name their period from it, as the run's own do.
+    from woof.ensemble.maxima_periods import attribute as maxima_attribute, merged
+    maxima_from = {}
+    for frame in (receipt.get("frames", []) if "completed" not in receipt
+                  else [frame for member in members for frame in member.get("frames") or ()]):
+        key = (f'd{frame["grid_id"]:02d}-episode-{frame["episode"]:03d}' if "grid_id" in frame
+               else frame.get("domain", source.parent.name), _clock(frame["valid_time"]))
+        maxima_from[key] = merged(maxima_from.get(key), {name: since and totals_stamp(since)
+                                  for name, since in (frame.get("maxima_since") or {}).items()})
     with ThreadPoolExecutor(max_workers=available_cpu_count()) as readers:
         # History precipitation accumulates from the run's earliest retained
         # instant even when a later hour alone is requested for rendering.
@@ -473,7 +498,8 @@ def run_products(run, out, *, member_map=None, dx_m=3000., offline=False,
                 caches[bbox] = MrmsCompositeCache(cache_root, bbox=bbox, offline=offline)
             cache = caches[bbox]
             from_manifest = bool(isinstance(receipt, dict) and receipt.get("products"))
-            requests, missing = manifest_product_requests(receipt, set.intersection(*(set(a) for a in arrays)), dx_m=dx_m,
+            spacing = cell_size_m(lat, lon, dx_m)
+            requests, missing = manifest_product_requests(receipt, set.intersection(*(set(a) for a in arrays)), dx_m=spacing,
                                                         neighbourhood=neighbourhood)
             if not any(request.field == "refl" for request in requests):
                 raise ValueError("family MRMS comparison requires retained composite or volume reflectivity")
@@ -502,6 +528,7 @@ def run_products(run, out, *, member_map=None, dx_m=3000., offline=False,
                             for i in order if (domain, i) in rain_origin})
                     if domain in totals_from:
                         attrs["totals_since"] = totals_from[domain]
+                    attrs.update(maxima_attribute(maxima_from.get((domain, valid)), {request.field}))
                     write_product_frame(path, products, valid_time=valid, latitude=lat, longitude=lon,
                                         global_attrs=dict(attrs, input_receipt=str(source.resolve())))
                     paths.setdefault(name, {})[request.field] = str(path)
@@ -535,7 +562,7 @@ def run_products(run, out, *, member_map=None, dx_m=3000., offline=False,
                 plan = build_plan(source_latitude=obslat, source_longitude=obslon,
                     destination_latitude=lat, destination_longitude=lon, method="nearest", max_distance_m=4500.)
                 obs, obsvalid = apply_plan(plan, observed.array("values"), observed.array("valid").astype(bool))
-                scores = score_reflectivity(forecasts, obs, obsvalid, dx_m=dx_m, half_widths=half_widths)
+                scores = score_reflectivity(forecasts, obs, obsvalid, dx_m=spacing, half_widths=half_widths)
                 result["scores"].extend(dict(row, valid_time=valid, domain=domain) for row in scores)
                 frame["observation"] = scan.record()
                 frame["regrid"] = plan.record()
@@ -629,14 +656,27 @@ def render_field_sheet(out, domain, valid, field, field_maps, renderer):
 
 
 def add_arguments(parser):
-    parser.add_argument("run", type=Path)
-    parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--member-map", type=Path)
-    parser.add_argument("--dx-m", type=float, default=3000.)
-    parser.add_argument("--mrms-cache", type=Path)
-    parser.add_argument("--offline", action="store_true")
-    parser.add_argument("--renderer", type=Path)
-    parser.add_argument("--valid-time", action="append")
+    parser.add_argument("run", type=Path,
+                        help="the finished ensemble: its ensemble-set.json, ensemble-manifest.json or their folder")
+    parser.add_argument("--out", type=Path, required=True,
+                        help="folder for the product frames, pictures and family-products.json")
+    parser.add_argument("--member-map", type=Path,
+                        help="JSON naming each member's family and weight, for a run whose receipts predate "
+                             "them: {\"0\": {\"family\": \"ai\", \"family_weight\": 0.5}, ...}")
+    parser.add_argument("--dx-m", type=float, default=None,
+                        help="grid spacing in metres for the box widths of the radar score, and for the neighbourhood "
+                             "products when the manifest gives none (default: measured from each grid's own points)")
+    parser.add_argument("--mrms-cache", type=Path,
+                        help="folder of MRMS composite frames to read and fill (default OUT/mrms-cache)")
+    parser.add_argument("--offline", action="store_true",
+                        help="read MRMS frames only from the cache; a valid time not in it stops the run "
+                             "instead of being fetched")
+    parser.add_argument("--renderer", type=Path,
+                        help="the Rust ensemble renderer to use (default: the installed one, or "
+                             "WOOF_ENSEMBLE_RENDERER)")
+    parser.add_argument("--valid-time", action="append",
+                        help="a valid time to process, YYYY-MM-DDTHH:MM:SS; repeatable (default: every "
+                             "whole hour the members hold)")
     parser.add_argument("--all-frames", action="store_true",
                         help="process every retained exact-clock frame, including sub-hourly times")
     parser.add_argument("--render-fields", default=None,

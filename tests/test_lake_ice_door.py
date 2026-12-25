@@ -97,13 +97,14 @@ def test_wps_asks_for_nothing_even_with_lakes(monkeypatch):
 
 def test_the_note_names_a_switch_this_route_can_use():
     assert "[case_data]" not in lake_ice.WPS_SWITCH
-    assert "[ingest] gfs_lake_ice" in lake_ice.WPS_SWITCH
+    assert "[ingest] lake_ice" in lake_ice.WPS_SWITCH
     assert "--lake-ice wps" in lake_ice.WPS_SWITCH
 
 
 def test_a_gfs_config_takes_the_switch_in_ingest(tmp_path):
     from woof.case_data import (
-        gfs_preparation_policy_from_config, optional_case_data_from_config)
+        cloud_fields_choice, gfs_preparation_policy_from_config,
+        optional_case_data_from_config)
     from woof.experiment import load_experiment
 
     config = _quickstart(tmp_path, '[ingest]\ngfs_lake_ice = "wps"\n'
@@ -112,7 +113,8 @@ def test_a_gfs_config_takes_the_switch_in_ingest(tmp_path):
     policy = gfs_preparation_policy_from_config(
         config, optional_case_data_from_config(config))
     assert policy == {"gfs_snow_convention": "raw", "gfs_lake_skin": "wps",
-                      "gfs_lake_ice": "wps"}
+                      "gfs_lake_ice": "wps", "lake_ice": "wps", "snow_depth": "source",
+                      "cloud_fields": cloud_fields_choice()}
     (tmp_path / "bare").mkdir()
     bare = _quickstart(tmp_path / "bare")
     assert gfs_preparation_policy_from_config(bare, None)["gfs_lake_ice"] == "observed"
@@ -157,9 +159,9 @@ def test_go_lake_ice_writes_the_key_into_a_restated_copy(tmp_path, capsys):
                            data_dir=None)
     out, restated = go_cli._at_flag_lake_ice(args, config, payload)
     assert out == tmp_path / "out" / "lake-ice" / "wps" / config.name
-    assert restated["ingest"] == {"gfs_lake_ice": "wps"}
+    assert restated["ingest"] == {"lake_ice": "wps"}
     assert args.config == out
-    assert "gfs_lake_ice = 'wps'" in capsys.readouterr().out
+    assert "lake_ice = 'wps'" in capsys.readouterr().out
     # Asked again for what it already states: the same file runs.
     assert go_cli._at_flag_lake_ice(args, out, restated) == (out, restated)
     # Absent: nothing happens.
@@ -177,9 +179,9 @@ def test_go_lake_ice_is_refused_where_nothing_would_read_it(tmp_path):
     args.prepared_root = None
     with pytest.raises(go_cli.GoRefusal, match=r"\[case_data\]"):
         go_cli._at_flag_lake_ice(args, tmp_path / "x.toml", {"case_data": {}})
-    with pytest.raises(go_cli.GoRefusal, match="does not prepare on that route"):
+    with pytest.raises(go_cli.GoRefusal, match="no preparation starts from 'nowhere'"):
         go_cli._at_flag_lake_ice(args, tmp_path / "x.toml", {
-            "fetch": {"source": "hrrr", "cycle": "2026-01-15T00"}})
+            "fetch": {"source": "nowhere", "cycle": "2026-01-15T00"}})
 
 
 def test_the_go_parser_takes_lake_ice():
@@ -229,7 +231,7 @@ def test_gpuwm_domain_writes_the_switch_into_a_gfs_config(tmp_path, source, writ
         profile=THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID)
     raw = tomllib.loads(text)
     if written:
-        assert raw["ingest"] == {"gfs_lake_ice": "observed"}
+        assert raw["ingest"] == {"lake_ice": "observed"}
         assert "--lake-ice wps" in text
     else:
         assert "ingest" not in raw
@@ -237,19 +239,21 @@ def test_gpuwm_domain_writes_the_switch_into_a_gfs_config(tmp_path, source, writ
 
 
 def test_a_gfs_key_on_another_route_is_said_once():
-    """Door item 7 follow-up: [ingest] gfs_lake_ice on an HRRR, RAP or ERA5
-    config was read by nothing and the run said nothing.  go now says so,
-    once, naming the key and the source; on the GFS route it says nothing."""
+    """Door item 7 follow-up: a key of [ingest] that the source's route reads
+    by nothing is said once, naming the key and the source."""
     from woof import go_cli
 
-    hrrr = {"fetch": {"source": "hrrr", "cycle": "2026-01-15T00"},
+    hrrr = {"fetch": {"source": "nowhere", "cycle": "2026-01-15T00"},
             "ingest": {"gfs_lake_ice": "wps"}}
     note = go_cli.unread_gfs_ingest_note(hrrr)
-    assert note.startswith("go: WARNING [ingest] gfs_lake_ice = 'wps': only the GFS route")
-    assert "source 'hrrr' does not prepare on it" in note and "changes nothing" in note
+    assert note.startswith("go: WARNING [ingest] gfs_lake_ice = 'wps': no preparation starts from 'nowhere'")
+    assert "changes nothing" in note
+    # Every start reads it, under either name.
+    for source in ("hrrr", "rrfs", "rap", "ecmwf-open-data", "icon-global", "gem-gdps"):
+        assert go_cli.unread_gfs_ingest_note({"fetch": {"source": source}, "ingest": {"lake_ice": "wps"}}) is None
     both = go_cli.unread_gfs_ingest_note(
         {**hrrr, "ingest": {"gfs_lake_ice": "wps", "gfs_snow_convention": "raw"}})
-    assert "gfs_snow_convention = 'raw'" in both and "these keys" in both
+    assert "gfs_snow_convention = 'raw'" in both and "gfs_lake_ice = 'wps'" in both and len(both.splitlines()) == 2
     case = go_cli.unread_gfs_ingest_note({"case_data": {}, "ingest": {"gfs_lake_skin": "wps"}})
     assert "names no [fetch] source" in case
     # Read where it is read, and silent where nothing GFS is declared.
@@ -261,18 +265,24 @@ def test_a_gfs_key_on_another_route_is_said_once():
     assert go_cli.unread_gfs_ingest_note({"fetch": hrrr["fetch"]}) is None
 
 
-def test_go_prints_the_note_and_the_dry_run_lake_ice_line_only_on_gfs():
+def test_go_prints_the_note_and_the_dry_run_lake_ice_line(tmp_path, monkeypatch):
     """The note sits beside the --lake-ice flag's own handling, so a launch
     and a dry run both print it; the dry run's IMS lake-ice line is printed
-    on the GFS route only (it named a fetch another route never makes)."""
+    for every start that asks for the analysis, and for no other."""
     import inspect
     from woof import go_cli
 
     source = inspect.getsource(go_cli)
     flag = source.index("config, payload = _at_flag_lake_ice(args, config, payload)")
     assert "unread_gfs_ingest_note(payload" in source[flag:flag + 300]
-    dry = source.index("lake_ice = (lake_ice_sentence(plan[\"config\"]) if prepares_on_gfs_route(")
-    assert dry > 0
+    from woof import numerics
+    monkeypatch.setattr(numerics, "peek", lambda: "fast")
+    config = _quickstart(tmp_path)
+    for asks in ("gfs", "gdas", "ecmwf-open-data", "icon-global", "gem-hrdps"):
+        assert "observed" in go_cli.lake_ice_sentence(config, asks), asks
+    for own in ("hrrr", "hrrr-ak", "rrfs"):
+        said = go_cli.lake_ice_sentence(config, own)
+        assert "the source's own, and for lakes it holds below freezing without ice" in said, own
 
 
 def test_go_lake_state_writes_the_source_into_every_domain_of_a_restated_copy(tmp_path, capsys):
@@ -313,5 +323,18 @@ def test_go_lake_state_is_refused_where_nothing_would_read_it(tmp_path):
     with pytest.raises(go_cli.GoRefusal, match="prepared bundle"):
         go_cli._at_flag_lake_state(args, tmp_path / "x.toml", {"fetch": {}})
     args.prepared_root = None
-    with pytest.raises(go_cli.GoRefusal, match=r"\[case_data\]"):
-        go_cli._at_flag_lake_state(args, tmp_path / "x.toml", {"case_data": {}})
+    with pytest.raises(go_cli.GoRefusal, match=r"no \[fetch\] source"):
+        go_cli._at_flag_lake_state(args, tmp_path / "x.toml", {"fetch": {}})
+
+
+def test_go_lake_state_reaches_a_config_that_names_its_own_files(tmp_path):
+    """Refused through 3.0.19: a copy of an ERA5 configuration could not carry its input paths."""
+    from woof import go_cli
+
+    config = tmp_path / "era5.toml"
+    config.write_text('[case_data]\nforcing = ["data/combined.nc"]\n\n[[domain]]\ngrid_id = 1\n', encoding="utf-8")
+    args = SimpleNamespace(lake_state="observed", lake_state_path=None, prepared_root=None,
+                           restart=None, outdir=tmp_path / "out", config=config, data_dir=None)
+    _out, restated = go_cli._at_flag_lake_state(args, config, tomllib.loads(config.read_text(encoding="utf-8")))
+    assert restated["domain"][0]["lake_state_source"] == "observed"
+    assert restated["case_data"]["forcing"] == [str(tmp_path.resolve() / "data" / "combined.nc")]

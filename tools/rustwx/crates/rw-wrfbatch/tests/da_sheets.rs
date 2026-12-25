@@ -297,7 +297,8 @@ fn stamp_sheet_lays_out_stamps_paintball_maximum_and_pmm() {
     assert_sheet(&png, 6, 2, 0);
     assert_eq!(receipt["thresholds"], serde_json::json!([35.0, 45.0]));
     assert_eq!(receipt["rows"][0]["member_numbers"], serde_json::json!([0, 1, 2, 3]));
-    assert!(stdout.contains("PAINTBALL_LEGEND\t0=#1f77b4 1=#aec7e8"), "{stdout}");
+    let colour = rustwx_ensemble::member_color;
+    assert!(stdout.contains(&format!("PAINTBALL_LEGEND\t0={} 1={}", colour(0), colour(1))), "{stdout}");
 }
 
 #[test]

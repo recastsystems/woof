@@ -256,85 +256,24 @@ A configuration written by hand, or by an older release, may carry
 `restart_interval_s = 0.0`. That run writes no checkpoint and cannot be a
 parent, so set a positive interval, such as `3600.0`, before running it.
 
-### 3. Request the bytes
+### 3. Fetch the bytes
+
+Run the fetch line step 1 printed. It carries the provider the config was
+written for: Google's public store, which needs no key, or the Copernicus CDS on
+a computer with a CDS key when that store does not hold the dates yet.
 
 ```bash
 woof fetch --source era5 --cycle 2024-05-06T00 --hours 12 \
   --area 34.30,-104.39,43.63,-91.61 --out era5-raw
 ```
 
-Use the `--area` the wizard printed in step 1, **widened**. This command
-downloads nothing -- ERA5 acquisition is manual because the Copernicus CDS
-API needs a personal account key that woof will not embed. It writes:
+The download is checked before it is published: the times, the fields, the 37
+levels, and that the grid covers the box you asked for. A fetch that stops goes
+on where it stopped. `--write-cds-request` writes the CDS request and a script to
+run it by hand instead ([DATA.md](DATA.md)); CDS snaps the box inward to its
+grid, so ask for a quarter of a degree more on each side there.
 
-```
-fetch era5: wrote era5-raw\era5-cds-request.json
-fetch era5: wrote era5-raw\era5-cds-retrieve.py (runs the retrieval)
-```
-
-**Ask for more area than the wizard prints.** CDS snaps the requested box
-inward to its grid. Requesting `34.30,-104.39,43.63,-91.61` delivered
-`lat [34.5, 43.5] lon [-104.25, -91.75]` -- smaller on all four sides. The
-preflight catches it later, but only after the download:
-
-```
-[spatial-coverage] domain point lat/lon=(34.0024, -105.184) lies outside forcing lat [34.5, 43.5] lon [-104.25, -91.75]
-```
-
-### 4. Retrieve, with the CDS client
-
-`era5-cds-retrieve.py`, written beside the request, runs both requests and
-concatenates their output. It resolves every path from its own location, so
-the working directory does not matter and the files land in `--out`:
-
-```bash
-pip install cdsapi
-python era5-raw/era5-cds-retrieve.py
-```
-
-The command is printed by step 3, with your absolute path filled in.
-
-The client reads your key from `~/.cdsapirc` in the home directory of
-**whichever interpreter runs it**. If you retrieve from WSL on a Windows
-box, that is WSL's home, not `C:\Users\<you>`. `woof sources era5` reports
-the Windows path and whether a key is present there, so on a WSL retrieval
-its "no key" line can be correct about Windows and irrelevant to the run.
-The fetch step prints the WSL form too, with the path already translated to
-`/mnt/c/...`:
-
-```bash
-wsl sh -c "python3 -u /mnt/c/wx/era5-demo/era5-raw/era5-cds-retrieve.py"
-```
-
-Run it in the foreground. `nohup ... &` inside `wsl sh -c` does not
-survive: the job dies when `wsl.exe` returns and no log is written.
-
-Measured on this walk: 95 s for a 2-time, 9x9-point request; both parts plus
-`era5-combined.grib` written into `--out`, nothing in the shell's directory.
-
-### 5. Validate
-
-```bash
-woof fetch --source era5 --validate era5-combined.grib --area 34.30,-104.39,43.63,-91.61
-```
-
-The retrieval prints this command with your own `--area` already in it.
-`era5 validation: PASS` lists the GRIB1 envelope count, the valid times, the
-pressure ladder, the surface inventory, **and the delivered grid**:
-
-```
-ok: grid 9x9, 0.25 x 0.25 deg, lat [39.00, 41.00] lon [-99.00, -97.00]
-ok: the delivered grid covers the requested box lat [39.00, 41.00] lon [-99.00, -97.00]
-```
-
-With `--area` given, a delivered box that falls more than one grid cell
-short of the requested one on any edge is a FAIL, naming the edge and the
-shortfall -- so the wrong-box file is caught here instead of at `woof
-check` or mid-run. One cell of tolerance is the CDS's own inward snap
-(step 3). Without `--area` the extent is still reported, followed by a line
-saying it was checked against nothing.
-
-### 7. Check, then run the parent
+### 4. Check, then run the parent
 
 Order matters: `woof check` refuses before the bytes exist, so it comes
 after retrieval, not before.
@@ -369,7 +308,7 @@ woof go: demo.toml declares a [case_data] table, which is the ERA5 config-driven
 That is the POSIX spelling. In Windows PowerShell the remedy prints as
 `woof check demo.toml; if ($?) { woof run demo.toml }`.
 
-### 8. Derive and run the child
+### 5. Derive and run the child
 
 Which domain to downscale from: `woof downscale-parent demo-run` prints, as
 JSON, every domain the run wrote with its grid spacing and frame count
@@ -404,9 +343,11 @@ it. A refused run gives back only what it still owns: a folder it
 created is removed, an empty folder it adopted is left empty, and a
 folder another run has taken over is left alone.
 
-**Pass `--vram-gib` or `--card` here too.** `woof downscale --card`
-defaults to `24gb` while `woof domain` measures the local card, so a
-10 GiB owner who omits it gets a child sized for a card they do not have.
+**The child is sized for the card in this machine.** Like `woof domain`,
+`woof downscale` measures the local card and what is free on it; pass
+`--card` or `--vram-gib` to plan for another machine. Where no card can be
+read, a child whose size you gave is priced on a 24 GB card, with a line
+saying so, and a child to be fitted is refused.
 
 **You do not need to check the derived placement by hand.** For a 120 x 96
 child at ratio 3 inside a 60 x 48 parent, centred, the tool printed
@@ -568,7 +509,8 @@ woof downscale RUNDIR --parent-domain 3 \
   --max-boundary-interval-seconds 900 --out child-run
 ```
 
-`--card` takes the same tiers `woof domain` does
+Leave both out to size for the card in this machine. `--card` takes the
+same tiers `woof domain` does
 (`12gb|16gb|24gb|32gb`, [HARDWARE.md](HARDWARE.md)) and `--vram-gib N`
 covers anything between them; both feed the same budget model. Point mode
 writes the derived TOML to `<out>/child.toml` for reuse, and inherits the
@@ -670,13 +612,13 @@ refused before the first step.
 
 ### A drawn extent on the measured card
 
-`--child-size NX,NY` with `--auto-vram` prices the extent you chose on the
-card in front of you: the door measures the local card once, prices the
-given child on it (`memory.basis` is `measured-local`, `gpu_sizing` carries
-the measurement) and reports `memory.fits`. The same holds for
-`--child-config` beside `--auto-vram`. Only `--card` and `--vram-gib` are
-exclusive with measuring, because a measured card and a declared capacity
-are two answers to one budget.
+`--child-size NX,NY` prices the extent you chose on the card in front of
+you: the door measures the local card once, prices the given child on it
+(`memory.basis` is `measured-local`, `gpu_sizing` carries the measurement)
+and reports `memory.fits`. The same holds for `--child-config`.
+`--auto-vram` states the same choice outright. Only `--card` and
+`--vram-gib` replace the measurement, because a measured card and a
+declared capacity are two answers to one budget.
 
 An extent that reaches past the parent's interior around the point is not
 refused: it shrinks to the largest centered extent the parent holds there,
@@ -711,7 +653,7 @@ will run.
 
 ### Perimeter strips for fixed nests
 
-A new fixed-step `run --met-em` or `go --met-em` saves the parent columns
+A new `run --met-em` or `go --met-em` saves the parent columns
 needed for the four edges of each active direct child of d01. This uses
 `max_dom` in the producing namelist. A single-domain run writes no strip
 unless you declare an offline child. Use `--child-strip off` to disable
@@ -761,9 +703,19 @@ The default cadence is approximately one minute, shortened to a whole
 number of parent steps that divides the remaining forecast. With a 4 s
 parent step, 15 steps give 60 s. Use `--strip-steps 30` for 120 s on that
 clock to reduce storage, or `--strip-steps 1` for every step.
-Use a fixed parent time step and align the start with a full history.
-Allow the last record to bracket the child's end time. Each interval
-must contain a whole number of child steps.
+Align the start with a full history.
+Allow the last record to bracket the child's end time. The step chosen
+for the child divides each interval. Strict numerics needs that; fast
+numerics also takes a step that passes a record's time.
+
+On the variable clock (what `woof domain` writes by default) the records
+stay evenly spaced: every 60 s, or the largest part of a minute that meets
+each history time and the end of the run. A record that falls inside a
+parent step is read from the straight line between the two parent states
+around it, which is how a live nest takes its edges, and a record the parent
+lands on is the parent's own state. The parent's steps do not change. The
+child then runs a fixed step of its own spacing, a whole part of the record
+interval. `--strip-steps N` counts the configured step there.
 
 Keep the completed `perimeter-*.gstrip` beside the regular histories.
 `--parent-strip auto` looks there for the requested box. The child
@@ -873,11 +825,12 @@ What is refused, before anything in the folder changes:
   physics setup before it overwrites anything;
 * a missing frame before the checkpoint, which the continued run would
   not write again;
-* `--dry-run` with `--restart` (a review plans a new child), a following
-  child (`--follow`, a chain of separate segments) and a child split
-  across cards (`--devices`), which have not been continued from a
-  checkpoint and checked against an unbroken run; those are run again
-  from their start.
+* `--dry-run` with `--restart` (a review plans a new child), and a
+  following child (`--follow`, a chain of separate segments), which is
+  run again from its start.
+
+A child split across cards (`--devices`) continues the same way: its
+checkpoint is the whole child, restored before the slabs are cut.
 
 A streamed child (`--tiles on` or `auto`) continues the same way: the
 restore happens before its tile store is filled, so the store starts from
@@ -899,7 +852,8 @@ holds `--out`. A child and a forecast share one price per product from
 horizontal-grid brackets and held outside them. A windowed product is
 charged only on the whole-hour frames that close its window.
 `pictures_per_frame` is still the count per frame: it
-is one for each product `--render-products` names, every product a local
+is one for each product `--render-products` names, the maps of the standard
+set for `standard` (the default), every product a local
 run of that length can draw for `all`, and none for `none`, so a shorter list is a
 smaller figure. Measured frame by frame, a 250 m child's pictures averaged
 0.36 MB and a 3 km parent's 0.68 MB. `download_bytes` and
@@ -1038,6 +992,10 @@ Two regimes:
   maximum crosses 0 dBZ between F+1.5 and F+2.0; exactly there,
   reflectivity correlation collapses 0.845 -> 0.262 and CSI at 20 dBZ is
   near zero. Both runs make storms -- in different places.
+
+This is the run a perimeter strip replaces: declare the child on the parent
+(`--strip-point` or `--child-strip`, above) and its edges come from every
+minute of the parent instead of every hour.
 
 Run cost: 4,320 child steps, 66.3 min wall, 7.98 GiB pool peak, no
 non-finite values, receipts complete.
@@ -1312,12 +1270,12 @@ gets one, because the TOML is where `km_opt` and `bl_pbl_physics` live; a
 child arrives at LES spacing still running its parent's boundary-layer
 scheme.
 
-Two things it will refuse, both by name: a bare level count with no stretch
-(a uniform ladder under a stretched parent is a different atmosphere, not a
-finer sampling of one), and a ladder whose depth its own radiation cannot run
-(RRTMGP tops out at model plus cap layers <= 128, so `nz = 120` at
-`p_top = 5000 Pa` is refused at preparation rather than at the first radiative
-call).
+It refuses a bare level count with no stretch, by name: a uniform ladder under a
+stretched parent is a different atmosphere, not a finer sampling of one. Depth
+is not limited by the radiation: legacy RRTMG and RRTMGP both compile to the
+run's own level count, `nz = 120` at `p_top = 5000 Pa` included. Only
+`GPUWM_WRF_EXACT=1` with RRTMGP, and the GSFC shortwave (`ra_sw_physics = 2`),
+stop at 128 layers.
 
 Those three coordinate parameters stay shared with the parent deliberately: they
 are what make the endpoints coincide, and a per-domain `p_top` would leave the
@@ -1366,8 +1324,6 @@ atmosphere, so the parent's history is not read for ozone and needs no
   vertical remap; `p_top`, `hybrid_opt` and `etac` stay shared with the
   parent, and a level count given without a stretch is refused rather than
   filled in with a uniform ladder.
-- **`woof downscale --card` defaults to `24gb`** while `woof domain`
-  measures the local card.
 - **A parent needs a checkpoint from the history domain you downscale.**
   Configurations from `woof domain` checkpoint hourly; one written by
   hand with `restart_interval_s = 0.0` writes none, so set a positive

@@ -231,14 +231,14 @@ def test_stated_top_lid_imports_as_stated(tmp_path, spelled, expected):
 
 
 def test_omitted_top_lid_is_open_even_for_a_shipped_profile_suite(tmp_path):
-    # Thompson/YSU/MM5/Noah with RRTMG is a shipped single-domain profile
-    # whose certified lid is rigid; a WRF namelist that omits top_lid still
-    # describes WRF's open top, and gets it.
+    # Thompson/YSU/MM5/Noah with RRTMG is a shipped single-domain profile.
+    # A WRF namelist that omits top_lid describes WRF's open top, and gets
+    # it; the profile, whose lid was sealed until 3.0.20, now says the same.
     from woof.physics_compat import implicit_runtime_switches
     suite = dict(mp_physics=8, sf_sfclay_physics=1, sf_surface_physics=2,
                  bl_pbl_physics=1, cu_physics=0, num_soil_layers=4,
                  ra_lw_physics=4, ra_sw_physics=4)
-    assert implicit_runtime_switches(**suite)["top_lid"] is True
+    assert implicit_runtime_switches(**suite)["top_lid"] is False
     inp = (INPUT_TEXT.replace("mp_physics = 10, 10", "mp_physics = 8, 8")
            .replace("sf_sfclay_physics = 91, 91", "sf_sfclay_physics = 1, 1")
            .replace("bl_pbl_physics = 11, 11", "bl_pbl_physics = 1, 1")

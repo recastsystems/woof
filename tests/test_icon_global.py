@@ -91,11 +91,11 @@ def test_source_alias_is_global_not_eu(alias, spec):
 def test_reference_three_hour_inventory_and_no_eu_levels(spec):
     plan = request(6)
     assert plan.leads == (0, 3, 6)
-    assert len(plan.objects) == 352
-    assert len(plan.primary_files) == 352
+    assert len(plan.objects) == 376
+    assert len(plan.primary_files) == 376
     objects = norm.validate_inventory(
         spec, [Path("/not-downloaded") / name for name in plan.primary_files])
-    assert len(objects) == 352
+    assert len(objects) == 376
     invariants = {name for name, row in spec.fields.items()
                   if row["kind"] == "time-invariant"}
     assert invariants == {"CLAT", "CLON", "HSURF", "FR_LAND"}
@@ -463,21 +463,21 @@ def test_the_plan_call_carries_the_declared_mesh_identity(staged):
 
 def test_atomic_normalization_and_warm_cache_reuse(staged):
     directory, provenance = normalize_staged(staged)
-    assert len(provenance["normalization"]["outputs"]) == 118
+    assert len(provenance["normalization"]["outputs"]) == 126
     # One plan, one call per wind pair (both components at one lead and
     # level) and one per other field; coordinates are not output.
     pairs = sum(1 for o in staged[0] if o.field in ("U", "U_10M"))
     assert pairs == len(staged[4].levels_for("U")) + 1  # one lead: every level, and 10 m
-    assert len(staged[2]) == 1 + pairs + (118 - 2 * pairs)
+    assert len(staged[2]) == 1 + pairs + (126 - 2 * pairs)
     assert sum(1 for c in staged[2] if c[1] == "apply-vector") == pairs
-    assert len((directory / "inputs.txt").read_text().splitlines()) == 118
+    assert len((directory / "inputs.txt").read_text().splitlines()) == 126
     before = len(staged[2])
     assert normalize_staged(staged) == (directory, provenance)
     assert len(staged[2]) == before
     assert not list(staged[3].glob(".normalizing-*"))
     assert (provenance["normalization"]["request"]["converter"]["sha256"]
             == norm._sha(staged[1]))
-    assert len(provenance["normalization"]["request"]["inputs"]) == 120
+    assert len(provenance["normalization"]["request"]["inputs"]) == 128
     # The normalization document is sealed beside the other three authorities.
     assert set(provenance["normalization"]["request"]["authorities"]) == {
         "mapping", "composition", "provenance", "normalization"}
@@ -548,7 +548,7 @@ def test_namespace_dry_run_neither_reads_data_nor_resolves_native_binary(
         raise AssertionError("dry run tried native conversion")
     monkeypatch.setattr(norm, "normalize", fail)
     result = norm.normalize_namespace(spec, args)
-    assert result["dry_run"] and result["input_count"] == 352
+    assert result["dry_run"] and result["input_count"] == 376
     assert not (tmp_path / "not-downloaded").exists()
 
 
@@ -565,7 +565,7 @@ def test_namespace_switches_manifest_inputs_and_provenance_together(
         author_input_manifest=tmp_path / "manifest" / "input.json",
         input_list=None)
     result = norm.normalize_namespace(spec, args)
-    assert result["output_count"] == 118
+    assert result["output_count"] == 126
     assert args.mapped_inputs != original_paths
     assert all(p.exists() for p in original_paths)
     assert all("regular-lat-lon" in p.name for p in args.mapped_inputs)
@@ -591,6 +591,35 @@ def test_namespace_switches_manifest_inputs_and_provenance_together(
     assert "regular-lat-lon" in args.supplement[0]
     assert (args.input_list.read_text().splitlines()
             == [str(p) for p in args.mapped_inputs])
+
+
+def test_a_borrowed_field_travels_beside_the_normalized_files(staged, tmp_path, monkeypatch):
+    """ICON-EU's start borrows sea ice from GFS: a second supplement and a second provenance document.
+
+    Breakage it prevents: the stage took exactly one supplement, so an ICON-EU start with the ice it borrows stopped
+    with "expects exactly its native HSURF supplement", and its provenance document would have been dropped.
+    """
+    objects, bridge, _, _, spec = staged
+    monkeypatch.setattr(norm, "_resolve_bridge", lambda _spec: bridge)
+    composition = tmp_path / "composition.json"
+    composition.write_text('{"field_sources": {"seaice": {"data_role": "seaice_data"}}}')
+    hsurf = next(o.path for o in objects if o.field == "HSURF")
+    ice = f"seaice_data={tmp_path / 'gfs.f000'}"
+    provenance = [f"{spec.roles['provenance']}=packaged.json", "seaice_provenance=ice.json"]
+
+    def arguments(*supplement):
+        return SimpleNamespace(
+            wps_namelist=wps(tmp_path / "namelist.wps", end="2026-09-15_00:00:00"), composition=composition,
+            mapped_inputs=[o.path for o in objects], supplement=list(supplement), provenance=list(provenance),
+            dry_run=False, author_input_manifest=tmp_path / "manifest" / "input.json", input_list=None)
+
+    args = arguments(f"{spec.roles['terrain']}={hsurf}", ice)
+    result = norm.normalize_namespace(spec, args)
+    assert "regular-lat-lon" in args.supplement[0] and args.supplement[1:] == [ice]
+    assert args.provenance == [f"{spec.roles['provenance']}={result['provenance']}", "seaice_provenance=ice.json"]
+    # A supplement nothing declares is still refused.
+    with pytest.raises(ValueError, match="exactly its native"):
+        norm.normalize_namespace(spec, arguments(f"{spec.roles['terrain']}={hsurf}", "other=file"))
 
 
 def test_packaged_profile_selects_normalizer_and_owns_supplement_role(tmp_path, spec):

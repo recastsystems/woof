@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 
 import numpy as np
+import pytest
 
 from woof.resume import discover_checkpoint_sets, retire_superseded_checkpoints
 
@@ -129,3 +130,33 @@ def test_named_checkpoints_all_stay_unless_a_number_was_asked_for(monkeypatch):
         assert checkpoint_retention() == 1
     with retention_scope(None, named=None):
         assert checkpoint_retention() == 1
+
+
+@pytest.mark.parametrize("command", (
+    ["run", "forecast.toml"], ["resume", "forecast.toml"],
+    ["branch", "forecast.toml", "--from-run", "done", "--outdir", "new"]))
+def test_run_resume_and_branch_keep_the_newest_set_as_go_does(monkeypatch, command):
+    """They kept every hourly set and had no option, and the guide said none is ever removed."""
+    import os
+
+    from woof import cli, resume
+
+    seen = []
+    settle = resume.choose_retention
+
+    def stop_after(keep, *, named=None):
+        settle(keep, named=named)
+        seen.append(resume.checkpoint_retention())
+        raise SystemExit(0)
+
+    monkeypatch.setattr(resume, "choose_retention", stop_after)
+    monkeypatch.delenv(resume.KEEP_CHECKPOINTS_ENV, raising=False)
+    for asked in ([], ["--keep-checkpoints", "3"], ["--keep-checkpoints", "0"]):
+        with pytest.raises(SystemExit):
+            cli.main([*command, *asked])
+        assert resume.KEEP_CHECKPOINTS_ENV not in os.environ
+    monkeypatch.setenv(resume.KEEP_CHECKPOINTS_ENV, "5")
+    with pytest.raises(SystemExit):
+        cli.main(command)
+    assert seen == [1, 3, None, 5]
+    assert os.environ[resume.KEEP_CHECKPOINTS_ENV] == "5"

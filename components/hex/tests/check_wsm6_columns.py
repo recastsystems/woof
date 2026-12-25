@@ -22,7 +22,7 @@ HERE = Path(__file__).with_name("wsm6_oracle")
 
 
 def kernel(tmp, nz, mode):
-    changes = ("WB5", "WB3") if mode == "correct" else ()
+    changes = tuple(wsm.CORRECT_MODE_SOURCE) if mode == "correct" else ()
     text = wsm.cuda_source(
         (HERE / "host_math.hpp").read_text(),
         max_levels=nz,

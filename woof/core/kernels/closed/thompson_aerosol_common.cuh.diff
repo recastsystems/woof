@@ -1,7 +1,16 @@
 diff --git a/gpuwm/core/kernels/thompson_aerosol_common.cuh b/gpuwm/core/kernels/thompson_aerosol_common.cuh
-index e609961ec6..8c07fd52a4 100644
+index e609961ec..ca0d12176 100644
 --- a/gpuwm/core/kernels/thompson_aerosol_common.cuh
 +++ b/gpuwm/core/kernels/thompson_aerosol_common.cuh
+@@ -2856,7 +2856,7 @@ __device__ __forceinline__ void thompson_aa_wrf_level_state(
+     L->rhof = sqrtf(aaf_fd(AAF_RHO_NOT, L->rho));
+     L->rhof2 = sqrtf(L->rhof);
+     L->qvs = thompson_rslf(L->pres, L->temp);
+-    L->delQvs = fmaxf(0.0f, aaf_fs(thompson_rslf(L->pres, 273.15f), L->qv));
++    L->delQvs = aaf_fm(L->rho, fmaxf(0.0f, aaf_fs(thompson_rslf(L->pres, 273.15f), L->qv)));  // as vapour density (NCAR/TEMPO #74)
+     L->qvsi = tempc <= 0.0f ? thompson_rsif(L->pres, L->temp) : L->qvs;
+     L->satw = aaf_fd(L->qv, L->qvs);
+     L->sati = aaf_fd(L->qv, L->qvsi);
 @@ -3004,7 +3004,6 @@ __device__ __forceinline__ void thompson_aa_wrf_warm_loop(
          const float taud = aaf_fa(aaf_fm(0.5f, aaf_fa(td, fabsf(td))), AAF_R1);
          const float tau = aaf_fd(3.72f, aaf_fm(L->rc, taud));
@@ -26,7 +35,7 @@ index e609961ec6..8c07fd52a4 100644
              L->pnc_scw = (double)aaf_fm(aaf_fm(aaf_fm(aaf_fm(
                  L->rhof, AAF_T1_QS_QC), L->Ef_sw), L->nc), L->smoe);
              L->pnc_scw = fmin((double)aaf_fm(L->nc, odts), L->pnc_scw);
-@@ -3278,10 +3275,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+@@ -3278,18 +3275,11 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
                      - T->tcs_racs1[i] - T->tms_sacr1[i];
                  L->prg_rcs = T->tmr_racs1[i] + T->tcr_sacr1[i]
                      + T->tcs_racs1[i] + T->tms_sacr1[i];
@@ -36,8 +45,8 @@ index e609961ec6..8c07fd52a4 100644
 -                                  L->prg_rcs);
                  L->pnr_rcs = T->tnr_racs1[i] + T->tnr_racs2[i]
                      + T->tnr_sacr1[i] + T->tnr_sacr2[i];
-                 L->pnr_rcs = fmin((double)aaf_fm(L->nr, odts), L->pnr_rcs);
-@@ -3289,7 +3282,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+-                L->pnr_rcs = fmin((double)aaf_fm(L->nr, odts), L->pnr_rcs);
+-                L->png_rcs = L->pnr_rcs;
              } else {
                  L->prs_rcs = -T->tcs_racs1[i] - T->tms_sacr1[i]
                      + T->tmr_racs2[i] + T->tcr_sacr2[i];
@@ -45,21 +54,32 @@ index e609961ec6..8c07fd52a4 100644
                  L->prr_rcs = -L->prs_rcs;
              }
          }
-@@ -3298,13 +3290,11 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+@@ -3298,16 +3288,12 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
                                              L->idx_r);
              if (L->twet < AAF_T0) {
                  L->prg_rcg = T->tmr_racg[i] + T->tcr_gacr[i];
 -                L->prg_rcg = fmin((double)aaf_fm(L->rr, odts), L->prg_rcg);
                  L->prr_rcg = -L->prg_rcg;
                  L->pnr_rcg = T->tnr_racg[i] + T->tnr_gacr[i];
-                 L->pnr_rcg = fmin((double)aaf_fm(L->nr, odts), L->pnr_rcg);
+-                L->pnr_rcg = fmin((double)aaf_fm(L->nr, odts), L->pnr_rcg);
              } else {
                  L->prr_rcg = T->tcg_racg[i];
 -                L->prr_rcg = fmin((double)aaf_fm(L->rg, odts), L->prr_rcg);
                  L->prg_rcg = -L->prr_rcg;
                  L->png_rcg = T->tnr_racg[i];
-                 L->png_rcg = fmin((double)aaf_fm(L->ng, odts), L->png_rcg);
-@@ -3349,7 +3339,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+-                L->png_rcg = fmin((double)aaf_fm(L->ng, odts), L->png_rcg);
+                 L->pnr_rcg = -1.5 * T->tnr_gacr[i];
+             }
+         }
+@@ -3335,7 +3321,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+                 L->pri_rfz = aaf_dm(T->tpi_qrfz[i], (double)odts);
+                 L->pni_rfz = aaf_dm(T->tni_qrfz[i], (double)odts);
+                 L->pnr_rfz = aaf_dm(T->tnr_qrfz[i], (double)odts);
+-                L->pnr_rfz = fmin((double)aaf_fm(L->nr, odts), L->pnr_rfz);
+             } else if (L->rr > AAF_R1 && L->temp < AAF_HGFR) {
+                 L->pri_rfz = (double)aaf_fm(L->rr, odts);
+                 L->pni_rfz = (double)aaf_fm(L->nr, odts);
+@@ -3349,7 +3334,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
                  * (size_t)(L->idx_IN - 1)));
              if (L->rc > 1.0e-6f) {
                  L->pri_wfz = aaf_dm(T->tpi_qcfz[i], (double)odts);
@@ -67,25 +87,30 @@ index e609961ec6..8c07fd52a4 100644
                  L->pni_wfz = aaf_dm(T->tni_qcfz[i], (double)odts);
                  L->pni_wfz = fmin(fmin((double)aaf_fm(L->nc, odts),
                                         aaf_dd(L->pri_wfz,
-@@ -3392,8 +3381,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+@@ -3392,10 +3376,7 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
                  aaf_fm(aaf_fm(0.5f, L->t1_subl), L->diffu), L->ssati),
                  L->rvs), 1.0f), 1.0f), L->ni), L->ilami);
              if (L->pri_ide < 0.0) {
 -                L->pri_ide = fmax(fmax((double)aaf_fm(-L->ri, odts),
 -                                       L->pri_ide), (double)L->rate_max);
                  L->pni_ide = aaf_dm(L->pri_ide, (double)L->oxmi);
-                 L->pni_ide = fmax((double)aaf_fm(-L->ni, odts), L->pni_ide);
+-                L->pni_ide = fmax((double)aaf_fm(-L->ni, odts), L->pni_ide);
              } else {
-@@ -3413,8 +3400,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+                 L->pri_ide = fmin(L->pri_ide, (double)L->rate_max);
+                 const double t = T->tpi_ide[(L->idx_i - 1)
+@@ -3413,11 +3394,7 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
                  const size_t i = (size_t)(L->idx_i - 1)
                      + (size_t)64 * (size_t)(L->idx_i1 - 1);
                  L->prs_iau = aaf_dm(T->tps_iaus[i], (double)odts);
 -                L->prs_iau = fmin((double)aaf_fm(aaf_fm(L->ri, 0.99f), odts),
 -                                  L->prs_iau);
                  L->pni_iau = aaf_dm(T->tni_iaus[i], (double)odts);
-                 L->pni_iau = fmin((double)aaf_fm(aaf_fm(L->ni, 0.95f), odts),
-                                   L->pni_iau);
-@@ -3434,8 +3419,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+-                L->pni_iau = fmin((double)aaf_fm(aaf_fm(L->ni, 0.95f), odts),
+-                                  L->pni_iau);
+             }
+         }
+ 
+@@ -3434,8 +3411,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
                         aaf_fm(aaf_fm(aaf_fm(AAF_T2_QS_SD, L->rhof2), L->vsc2),
                                L->smof)));
              if (L->prs_sde < 0.0) {
@@ -94,7 +119,7 @@ index e609961ec6..8c07fd52a4 100644
              } else {
                  L->prs_sde = fmin(L->prs_sde, (double)L->rate_max);
              }
-@@ -3457,8 +3440,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+@@ -3457,8 +3432,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
                                thompson_aa_pow(L->ilamg,
                                                (double)AAF_CGE11_5))));
              if (L->prg_gde < 0.0) {
@@ -103,7 +128,12 @@ index e609961ec6..8c07fd52a4 100644
                  L->png_gde = aaf_dd(aaf_dm(L->prg_gde, (double)L->ng),
                                      (double)L->rg);
              } else {
-@@ -3486,7 +3467,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+@@ -3481,12 +3454,10 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+                     L->rhof, AAF_T1_QR_QC), 0.95f), L->ri), L->N0_r), k4);
+                 L->pnr_rci = aaf_dm(aaf_dm((double)aaf_fm(aaf_fm(aaf_fm(
+                     L->rhof, AAF_T1_QR_QC), 0.95f), L->ni), L->N0_r), k4);
+-                L->pnr_rci = fmin((double)aaf_fm(L->nr, odts), L->pnr_rci);
+                 L->pni_rci = aaf_dm(L->pri_rci, (double)L->oxmi);
                  L->prr_rci = aaf_dm(aaf_dm((double)aaf_fm(aaf_fm(aaf_fm(
                      L->rhof, AAF_T2_QR_QI), 0.95f), L->ni), L->N0_r),
                      aaf_rain_kernel(L->ilamr, -7.0));
@@ -111,7 +141,7 @@ index e609961ec6..8c07fd52a4 100644
                  L->prg_rci = aaf_da(L->pri_rci, L->prr_rci);
              }
          }
-@@ -3553,8 +3533,7 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+@@ -3553,8 +3524,7 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
                                     aaf_fs(L->twet, AAF_T0)),
                      aaf_da(L->prr_rcs, L->prs_scw)));
              }
@@ -121,7 +151,7 @@ index e609961ec6..8c07fd52a4 100644
              if (L->prr_sml > 0.0) {
                  L->pnr_sml = aaf_dm(aaf_dm((double)aaf_fd(L->smo0, L->rs),
                                             L->prr_sml),
-@@ -3566,7 +3545,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+@@ -3566,7 +3536,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
                      aaf_fa(aaf_fm(AAF_T1_QS_SD, L->smo1),
                             aaf_fm(aaf_fm(aaf_fm(AAF_T2_QS_SD, L->rhof2),
                                           L->vsc2), L->smof)));
@@ -129,7 +159,7 @@ index e609961ec6..8c07fd52a4 100644
              }
          }
          if (L->L_qg) {
-@@ -3589,8 +3567,7 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+@@ -3589,8 +3558,7 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
                                               L->vsc2),
                                thompson_aa_pow(L->ilamg,
                                                (double)AAF_CGE11_5))));
@@ -139,7 +169,7 @@ index e609961ec6..8c07fd52a4 100644
              if (L->prr_gml > 0.0) {
                  L->pnr_gml = aaf_dm(aaf_dd(aaf_dm(L->prr_gml, (double)L->ng),
                                             (double)L->rg),
-@@ -3610,7 +3587,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+@@ -3610,7 +3578,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
                                                   L->rhof2),
                                    thompson_aa_pow(L->ilamg,
                                                    (double)AAF_CGE11_5))));
@@ -147,7 +177,7 @@ index e609961ec6..8c07fd52a4 100644
                  L->png_gde = aaf_dd(aaf_dm(L->prg_gde, (double)L->ng),
                                      (double)L->rg);
              }
-@@ -3629,95 +3605,71 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+@@ -3629,95 +3596,81 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
  __device__ __forceinline__ void thompson_aa_wrf_conserve(
      ThompsonAaLevel* L, float odts)
  {
@@ -280,29 +310,39 @@ index e609961ec6..8c07fd52a4 100644
 +    const double a20=fmin(fmin(fmin(1.0,(fmax(0.0,-(-L->prr_rci))>0.0 ? br : 1.0)),(fmax(0.0,-(-L->pri_rci))>0.0 ? bi : 1.0)),(fmax(0.0,-(+L->prg_rci))>0.0 ? bg : 1.0));
 +    const double a21=fmin(fmin(fmin(1.0,(fmax(0.0,-(+L->prr_rcs))>0.0 ? br : 1.0)),(fmax(0.0,-(+L->prs_rcs))>0.0 ? bs : 1.0)),(fmax(0.0,-(+L->prg_rcs))>0.0 ? bg : 1.0));
 +    const double a22=fmin(fmin(1.0,(fmax(0.0,-(+L->prr_rcg))>0.0 ? br : 1.0)),(fmax(0.0,-(+L->prg_rcg))>0.0 ? bg : 1.0));
-+    L->prr_wau *= a0; L->pnr_wau *= a0; L->pnc_wau *= a0;
-+    L->prr_rcw *= a1; L->pnc_rcw *= a1;
-+    L->pri_wfz *= a2; L->pni_wfz *= a2;
-+    L->prs_scw *= a3; L->pnc_scw *= a3;
++    // Numbers.  A species whose mass runs out in the call has lost the drops or crystals its rates took, so
++    // its own bound (b*) does not slow the number leaving it, as in WRF; only a bound of the partner does.
++    // The number present bounds each rate once, after the factor.
++    L->prr_wau *= a0; L->pnr_wau *= a0;
++    L->prr_rcw *= a1;
++    L->pri_wfz *= a2;
++    L->prs_scw *= a3;
 +    L->prg_scw *= a4; L->png_scw *= a4;
-+    L->prg_gcw *= a5; L->pnc_gcw *= a5;
-+    L->pri_rfz *= a6; L->pni_rfz *= a6;
-+    L->prg_rfz *= a7; L->pnr_rfz *= a7;
++    L->prg_gcw *= a5;
++    L->pri_rfz *= a6; L->pni_rfz *= (br < 1.0 ? a6 / br : a6);
++    L->prg_rfz *= a7; L->pnr_rfz = fmin((double)aaf_fm(L->nr, odts), L->pnr_rfz * (br < 1.0 ? a7 / br : a7));
 +    L->pri_inu *= a8; L->pni_inu *= a8;
 +    L->pri_iha *= a9; L->pni_iha *= a9;
-+    L->pri_ide *= a10; L->pni_ide *= a10;
++    L->pri_ide *= a10; L->pni_ide = fmax((double)aaf_fm(-L->ni, odts), L->pni_ide * a10);
 +    L->prs_ide *= a11;
 +    L->prs_sde *= a12;
 +    L->prg_gde *= a13; L->png_gde *= a13;
-+    L->prs_iau *= a14; L->pni_iau *= a14;
-+    L->prs_sci *= a15; L->pni_sci *= a15;
++    L->prs_iau *= a14; L->pni_iau = fmin((double)aaf_fm(aaf_fm(L->ni, 0.95f), odts), L->pni_iau * (bi < 1.0 ? a14 / bi : a14));
++    L->prs_sci *= a15; L->pni_sci *= (bi < 1.0 ? a15 / bi : a15);
 +    L->prr_sml *= a16; L->pnr_sml *= a16;
 +    L->prr_gml *= a17; L->pnr_gml *= a17;
 +    L->prs_ihm *= a18;
 +    L->prg_ihm *= a19;
-+    L->prr_rci *= a20; L->pri_rci *= a20; L->prg_rci *= a20; L->pnr_rci *= a20; L->pni_rci *= a20;
-+    L->prr_rcs *= a21; L->prs_rcs *= a21; L->prg_rcs *= a21; L->pnr_rcs *= a21; L->png_rcs *= a21;
-+    L->prr_rcg *= a22; L->prg_rcg *= a22; L->pnr_rcg *= a22; L->png_rcg *= a22;
++    L->prr_rci *= a20; L->pri_rci *= a20; L->prg_rci *= a20;
++    L->pni_rci *= (bi < 1.0 ? a20 / bi : a20);
++    L->pnr_rci = fmin((double)aaf_fm(L->nr, odts), L->pnr_rci * (br < 1.0 ? a20 / br : a20));
++    L->prr_rcs *= a21; L->prs_rcs *= a21; L->prg_rcs *= a21;
++    L->pnr_rcs = fmin((double)aaf_fm(L->nr, odts), L->pnr_rcs * (br < 1.0 ? a21 / br : a21));
++    L->png_rcs = L->pnr_rcs;
++    L->prr_rcg *= a22; L->prg_rcg *= a22;
++    // positive takes drops, negative gives the drops of melting graupel
++    L->pnr_rcg = fmin((double)aaf_fm(L->nr, odts), L->pnr_rcg * (L->pnr_rcg > 0.0 ? (br < 1.0 ? a22 / br : a22) : a22));
++    L->png_rcg = fmin((double)aaf_fm(L->ng, odts), L->png_rcg * (bg < 1.0 ? a22 / bg : a22));
 +    L->pri_ihm=L->prs_ihm+L->prg_ihm;
 +    L->pni_ihm=L->pri_ihm/AAF_XM0I;
  }

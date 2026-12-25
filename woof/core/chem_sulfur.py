@@ -59,7 +59,7 @@ def launch_solar_init(lat, lon, dt, gmt, julday, *, tcosz=None, ttday=None):
     The caller owns their restart/carry classification. No hidden state.
     Polar night retains WRF's zero tcosz; the step retains its 0/0 OH.
     """
-    from woof.core.kernels import get_kernel
+    from woof.core.chem_forms import chem_kernel
     import cupy as cp
     shape = _solar_fields(lat, lon)
     dt = timestep(dt)
@@ -70,14 +70,14 @@ def launch_solar_init(lat, lon, dt, gmt, julday, *, tcosz=None, ttday=None):
         ttday = cp.empty(shape, dtype=cp.float32)
     field(tcosz, shape, "tcosz"); field(ttday, shape, "ttday")
     nc = lat.size
-    get_kernel("chem_sulfur", "chem_sulfur_solar_init")(
+    chem_kernel("chem_sulfur", "chem_sulfur_solar_init", "CHEM_REAL_STEP")(
         ((nc+127)//128,), (128,), (lat, lon, tcosz, ttday, np.int32(nc), dt, gmt, julday))
     return tcosz, ttday
 
 
 def launch_solar_step(lat, lon, curr_secs, gmt, julday, *, cossza=None):
     """Driver float64 clock, then float32 szangle. One temporary 2-D output."""
-    from woof.core.kernels import get_kernel
+    from woof.core.chem_forms import chem_kernel
     import cupy as cp
     shape = _solar_fields(lat, lon)
     curr_secs = np.float64(curr_secs)
@@ -88,7 +88,7 @@ def launch_solar_step(lat, lon, curr_secs, gmt, julday, *, cossza=None):
         cossza = cp.empty(shape, dtype=cp.float32)
     field(cossza, shape, "cossza")
     nc = lat.size
-    get_kernel("chem_sulfur", "chem_sulfur_solar_step")(
+    chem_kernel("chem_sulfur", "chem_sulfur_solar_step", "CHEM_REAL_STEP")(
         ((nc+127)//128,), (128,),
         (lat, lon, cossza, np.int32(nc), curr_secs, gmt, julday))
     return cossza
@@ -105,7 +105,7 @@ def launch_sulfur(species, role_row, temp, rho, backg_oh, backg_h2o2,
     an ice-only package does not override gd_cldf. No 3-D workspace is needed.
     Device role_row is trusted output from pack/upload_parameters.
     """
-    from woof.core.kernels import get_kernel
+    from woof.core.chem_forms import chem_kernel
     shape, pointers = columns(species)
     nz, ny, nx = shape
     dt = timestep(dt)
@@ -119,7 +119,7 @@ def launch_sulfur(species, role_row, temp, rho, backg_oh, backg_h2o2,
     for label, a in (("cossza", cossza), ("tcosz", tcosz), ("ttday", ttday)):
         field(a, (ny, nx), label)
     nc = ny * nx
-    get_kernel("chem_sulfur", "chem_sulfur_gocart")(
+    chem_kernel("chem_sulfur", "chem_sulfur_gocart", "CHEM_REAL_STEP")(
         ((nc+127)//128,), (128,),
         (pointers, role_row, temp, rho, qc if qc is not None else np.uint64(0),
          qi if qi is not None else np.uint64(0),

@@ -98,6 +98,24 @@ def test_gfs_v17_nonsolar_heat_flux_emissivity_sh_lh_signs():
     assert out["acc_q_ns"][3] == 0.0
 
 
+def test_the_sea_gets_the_runoff_over_the_ground_and_through_the_soil():
+    """0.7.14 took the first flux of the GFS physics it found and left out the water that drains from the soil."""
+    fluxes = {"surface_runoff_flux": np.array([1.0e-4, 0.0, -1.0e-9]), "subsurface_runoff_flux": np.array([2.0e-4, 5.0e-5, 0.0])}
+    np.testing.assert_allclose(OC._raw_runoff_increment_gfs(None, fluxes, 120.0, np), [0.036, 0.006, 0.0], atol=1e-15)
+
+
+def test_water_that_the_soil_draws_up_is_not_sent_to_the_sea_twice():
+    """RUC's drainage total falls and rises again; the increments of the total sent it to the sea both times."""
+    from types import SimpleNamespace
+
+    service = SimpleNamespace(owned={OC.PREFIX + "runoff_prev": np.zeros(2)})
+    sent = np.zeros(2)
+    for drained in (1.0, 0.8, 1.0, 1.3, 1.25):
+        sent += OC._raw_runoff_increment_noahmp(service, {"sfcrunoff": np.array([0.5, 0.0]), "udrunoff": np.array([drained, -drained])}, np)
+    np.testing.assert_allclose(sent, [1.8, 0.0], atol=1e-12)
+    assert OC_MPAS.runoff_above_highest is OC.runoff_above_highest
+
+
 def test_gfs_v17_freshwater_precip_minus_evap_and_runoff():
     gf = _gfs_pool()
     owned = np.array([True, True, True, False, True])

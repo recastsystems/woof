@@ -402,6 +402,13 @@ class PhysicsSelectionRefusal(ConfigurationRefusal):
         return partial(type(self), context=self._selection_context), (self.refusals,)
 
 
+class UnknownSuiteRefusal(PhysicsSelectionRefusal):
+    """A suite name nobody carries: said once, in plain words, with the nearest suite (woof.hex.physics_guide)."""
+
+    def __str__(self) -> str:
+        return "--physics-suite: " + self.refusals[0].reason
+
+
 # ---------------------------------------------------------------------------
 # overrides
 # ---------------------------------------------------------------------------
@@ -491,6 +498,8 @@ class ResolvedPhysics:
     engine_physics: Mapping[str, Any] | None = None
     #: Engine settings the request named beyond the nine selectors.
     settings: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
+    #: What the resolution filled in or left out for the caller's picks (_take_partners), a sentence each.
+    adjusted: tuple[str, ...] = ()
     #: WOOF's RunConfig assignment each selector's row names, by selector key
     #: (every seam; the cumulus is left to the convection decision).  What a
     #: receipt labels a selection from when no mapping was handed over.
@@ -547,13 +556,12 @@ def _starting_point(suite: str | None, mesh: str | None) -> tuple[str, str, dict
     if name in mpas:
         selectors = dict(mpas[name])
         return name, "mpas", selectors, {key: f"MPAS suite {name}" for key in selectors}, None
-    raise PhysicsSelectionRefusal(
+    from .physics_guide import nearest, unknown_suite
+    raise UnknownSuiteRefusal(
         [OptionRefusal(
             "config_physics_suite", name,
-            "no suite carries this name, so nothing says which schemes the run "
-            f"would execute; hex suites {list(suite_names())}, MPAS suites "
-            f"{list(mpas)}",
-            "a row in data/profiles/mpas-physics-suites.v1.json",
+            unknown_suite(name),
+            f"--physics-suite {nearest(name) or DEFAULT_SUITE}",
         )],
         context=name,
     )
@@ -596,6 +604,36 @@ def _engine_setting(key: str, value: Any, table: Mapping[str, Any], engine_check
             f"one of {list(keys) + list(table['generation_selectors'])}, "
             "or an engine setting with --gpuwm-checkout naming the engine"))
     return _REFUSED
+
+
+def _take_partners(table, selectors, origins, settings, given, notes) -> list[str]:
+    """Fill in what a picked scheme decides: the only partner it runs with, and the suite's words for the one it replaced.
+    Returns the selectors it changed.
+
+    THE BREAKAGE THIS PREVENTS (0.7.13): ``--physics config_pbl_scheme=bl_mynn`` was refused until
+    ``config_radt_cld_scheme=cld_fraction_mynn`` was named too, the only cloud scheme MYNN runs with; and ``gfs_v17``
+    with its convection off was refused over ``shalconv``, a setting of the suite's own convection scheme. A scheme or
+    setting the caller names is never changed."""
+    changed: list[str] = []
+    if "override" not in origins.values():
+        return changed
+    for pairing in table["pairings"]:
+        partner = pairing.get("partner")
+        if not partner or not all(selectors[key] in values for key, values in pairing["if"].items()):
+            continue
+        broken = any(selectors[key] not in values for key, values in pairing["then"].items())
+        if broken and all(origins.get(key) != "override" for key in partner):
+            for key, value in partner.items():
+                because = ", ".join(f"{name}={selectors[name]}" for name in (*pairing["if"], *pairing["then"])
+                                    if origins.get(name) == "override")
+                notes.append(f"{key}={value} goes with {because} (the suite has {key}={selectors[key]})")
+                selectors[key], origins[key] = value, "partner"
+                changed.append(key)
+    for name, owners in table["settings_of_scheme"].items():
+        if name in settings and name not in given and isinstance(owners, Mapping) and any(
+                selectors[key] not in schemes for key, schemes in owners.items()):
+            notes.append(f"{name}={settings.pop(name)!r} is the suite's setting of a scheme this run replaced; left out")
+    return changed
 
 
 def resolve_physics(
@@ -650,6 +688,13 @@ def resolve_physics(
         typed = _engine_setting(key, value, table, engine_checkout, keys, refusals)
         if typed is not _REFUSED:
             settings[key] = typed
+    if "ruc_snow" in settings:
+        # WOOF_HEX_RUC_SNOW names one form for every suite with RUC. ``ruclsm``, which strict numerics keeps, is the
+        # snow of WRF 4.6.1: the engine's own default, so the suite then runs its anchored row with no setting.
+        from .mpasphys.rrfs import ruc_snow_hrrr
+        from .numerics import is_strict
+        if ruc_snow_hrrr.form(numerics="strict" if is_strict() else "fast") != "hrrr":
+            settings.pop("ruc_snow")
 
     for key, value in given.items():
         if key in keys or key in aliases:
@@ -723,10 +768,15 @@ def resolve_physics(
             f"it sets the non-stationary drag's launch flux and {_NGW_KEY} is off, so it would be recorded "
             "and never read", f"{_NGW_KEY}=true with it, or leave it out"))
 
+    notes: list[str] = []
+    adjusted: list[str] = []
+
     # Each selector: a table spelling, else an option of WOOF's registry.
     rows: dict[str, Mapping[str, Any]] = {}
-    notes: list[str] = []
-    for key in keys:
+    unread = list(keys)
+    while unread or (not refusals and (unread := _take_partners(
+            table, selectors, origins, settings, given, adjusted))):
+        key = unread.pop(0)
         value = selectors[key]
         option = options[key].get(value)
         if option is None:
@@ -771,8 +821,7 @@ def resolve_physics(
             refusals.append(OptionRefusal(key, selectors[key], option["refused"], option["follow_up"]))
             continue
         rows[key] = option
-        if "note" in option:
-            notes.append(f"{key}={selectors[key]!r}: {option['note']}")
+    notes.extend(f"{key}={selectors[key]!r}: {rows[key]['note']}" for key in keys if "note" in rows.get(key, {}))
 
     for component in rows.values():
         for key, value in component.get("carried", {}).get("generation_defaults", {}).items():
@@ -807,6 +856,7 @@ def resolve_physics(
             "surface_layer_scheme": ("config_sfclayer_scheme", "surface_layer_scheme"),
             "radiation_scheme": ("config_radt_lw_scheme", "radiation_scheme"),
         }
+        left_out: list[str] = []
         for gen, value in generation.items():
             gen_row = gen_rows[gen]
             key, slot = slot_keys[gen_row["slot"]]
@@ -815,6 +865,9 @@ def resolve_physics(
                 refusals.append(OptionRefusal(
                     gen, value, f"the engine admits only {list(gen_row['values'])}",
                     f"{gen} in {list(gen_row['values'])}"))
+            elif runs not in gen_row["schemes"] and gen not in given:
+                # The suite's own word for a scheme the caller replaced.
+                left_out.append(gen)
             elif runs not in gen_row["schemes"]:
                 refusals.append(OptionRefusal(
                     gen, value,
@@ -822,6 +875,9 @@ def resolve_physics(
                     f"run's {gen_row['slot']} is {runs!r}, so it "
                     "would be recorded and never read",
                     f"select a {gen_row['slot']} it is a generation of"))
+
+        for gen in left_out:
+            adjusted.append(f"{gen}={generation.pop(gen)!r} is the suite's setting of a scheme this run replaced; left out")
 
     seam = backend = None
     profile = None
@@ -924,7 +980,8 @@ def resolve_physics(
         backend_row=str(backend),
         column_profile=profile,
         differences=differences,
-        notes=tuple(notes),
+        notes=(*adjusted, *notes),
+        adjusted=tuple(adjusted),
         engine_physics=None if engine_physics is None else MappingProxyType(dict(engine_physics)),
         settings=MappingProxyType(dict(settings)),
         engine_assignments=MappingProxyType({
@@ -975,6 +1032,10 @@ def _engine_profile(*, table, selectors, rows, settings, generation, frac_seaice
                 continue
             physics[field_name] = value
             owner[field_name] = key
+    bands = {"ra_lw_physics", "ra_sw_physics"} - physics.keys()
+    if len(bands) == 1 and "ra_physics" in physics:
+        # RRTMG's one number covers both bands; beside another scheme's band each is named (woof refuses the mixture).
+        physics[bands.pop()] = physics.pop("ra_physics")
     for field_name, value in {**generation, **settings}.items():
         if field_name in physics and physics[field_name] != value:
             refusals.append(OptionRefusal(
@@ -994,6 +1055,13 @@ def _engine_profile(*, table, selectors, rows, settings, generation, frac_seaice
                 "config_frac_seaice=false with sf_noahmp"))
         else:
             physics["fractional_seaice"] = 1
+    # MYNN's mass flux carries the shallow convection, so Grell-Freitas runs its deep arm alone beside it, as NOAA's HRRR
+    # and RRFS run them and as the engine requires (WRF v4.6.1's check_a_mundo refuses the two shallow schemes together).
+    # THE BREAKAGE THIS PREVENTS (0.7.13): MYNN on hex's ArWen physics at a spacing where Grell-Freitas runs (TEMPO asked
+    # for on a plain 3 km region, or --physics config_pbl_scheme=bl_mynn on arwen_mpas_column) was planned and prepared,
+    # then refused when the forecast began, because the constructor added MPAS's hardwired shallow arm (ishallow=1).
+    if int(physics.get("bl_pbl_physics", 0)) == 5 and int(physics.get("bl_mynn_edmf", 1)) > 0:
+        physics.setdefault("ishallow", 0)
 
     # The cumulus: the hex resolution rule decides ``auto`` at the mesh bind;
     # an explicit scheme is WOOF's cu_physics, registered so the config name,
@@ -1011,6 +1079,9 @@ def _engine_profile(*, table, selectors, rows, settings, generation, frac_seaice
         if decided != "auto":
             plan_physics["cu_physics"] = convection_admission.cu_physics_for_constructor_scheme(
                 None if decided == "off" else decided)
+        if decided == "gf":
+            # The engine judges what the constructor hands it: MPAS's shallow arm unless the selection names it.
+            plan_physics.setdefault("ishallow", 1)
     else:
         number = int(cumulus["engine"]["cu_physics"])
         label = selectors["config_convection_scheme"]
@@ -1323,3 +1394,33 @@ def _register_backend_row(profile: Mapping[str, Any]) -> None:
             "registered mesh and a scored forecast against MRMS and ASOS."
         ),
     ))
+
+
+#: What a surface layer computes into a history frame, and what a boundary layer does. With the scheme off (the `none`
+#: and `held_suarez` suites) the engine still exports them at their allocated zeros, on one card, on same-host ranks
+#: and in rate classes alike. THE BREAKAGE THIS PREVENTS (a 1 h
+#: held_suarez run on a 3 km region and on a 120 km globe, 21 Dec 2026): every frame after the start carried a 2 m
+#: temperature of 0 K and a calm 10 m wind everywhere, drawn as maps of -273 C and as soundings from 0 K. A frame after
+#: the start leaves them out; the start's own (hour 0) stay.
+SURFACE_LAYER_FIELDS = ("t2", "q2", "th2", "u10", "v10", "ust", "znt")
+BOUNDARY_LAYER_FIELDS = ("pblh",)
+
+
+def fields_no_scheme_computes(physics: Any) -> tuple[str, ...]:
+    """The history fields of :data:`SURFACE_LAYER_FIELDS` and :data:`BOUNDARY_LAYER_FIELDS` this run's selection
+    computes none of (its surface layer or boundary layer named ``off``), else ``()``."""
+
+    selectors = getattr(physics, "selectors", None) or {}
+    off = lambda key: str(selectors.get(key, "")).strip().lower() == "off"   # noqa: E731
+    return ((*SURFACE_LAYER_FIELDS,) if off("config_sfclayer_scheme") else ()) + (
+        (*BOUNDARY_LAYER_FIELDS,) if off("config_pbl_scheme") else ())
+
+
+
+
+def fields_left_out(physics: Any, step: int) -> tuple[str, ...]:
+    """The fields a history frame at ``step`` leaves out: none at the start (hour 0 carries the start's own surface
+    fields), else :func:`fields_no_scheme_computes`. One card, same-host ranks and rate classes all read this, so a run
+    on several cards writes the frames one card writes."""
+
+    return fields_no_scheme_computes(physics) if step else ()

@@ -366,11 +366,15 @@ def _resolve(arguments: Any, *, source: Any, iau: Any, remap: Any, restart: Any,
                               "window_seconds": arguments.iau_window_seconds, "increment": str(bundle.increment),
                               "window_source": "--iau-window-seconds" if window is not None else "manifest iau.window_s"}
         receipt["start"] = ("DA-cycling restart with IAU (--restart-from, --iau on): the checkpoint is the background "
-                            "and the bundle's increment is admitted over a window that begins at the restart")
+                            "and the bundle's increment is admitted over a window that begins at the restart; an "
+                            "increment brings the air, the ground goes on from the checkpoint")
+        print("ANALYSIS --iau on: the increment brings the air alone; skin, soil and snow go on from the checkpoint. "
+              "--iau off takes them from the analysis too.", file=sys.stderr, flush=True)
         return receipt
     if restart is not None:
         arguments.da_analysis = bundle.analysis
-        receipt["start"] = "DA-cycling restart (--restart-from): checkpoint physics, analysis dycore state"
+        receipt["start"] = ("DA-cycling restart (--restart-from): the analysis's air, skin, soil and snow; all other physics "
+                            "from the checkpoint")
         return receipt
     if bundle.form != "init":
         raise _refuse(f"the bundle's analysis is in {bundle.form} form, which carries no reference state of "

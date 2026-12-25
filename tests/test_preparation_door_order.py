@@ -205,7 +205,7 @@ def test_the_experiment_door_decides_before_it_allocates(card, monkeypatch,
 
     ones = np.ones((ny, nx), dtype=np.float32)
     monkeypatch.setattr(runtime, "case_static_fields",
-                        lambda *_a, **_k: {"LANDMASK": ones,
+                        lambda *_a, **_k: {"LANDMASK": ones, "HGT_M": ones,
                                            "LU_INDEX": ones})
     monkeypatch.setattr(runtime, "WaterTemperatureStatics", SimpleNamespace(
         for_route=lambda **_k: None))

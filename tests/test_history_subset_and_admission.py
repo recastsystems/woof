@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from woof.io.history_selection import FULL, HistorySelection
+from woof.io.history_selection import FULL, STANDARD, HistorySelection
 from woof.io import wrfout
 
 
@@ -30,12 +30,13 @@ def test_full_frames_at_the_interval_and_the_subset_between():
     assert selection.for_lead(None) is selection
     between = selection.for_lead(900.0)
     assert set(between.select(produced)) == {"T", "PHB", "REFL_10CM", "T2", "RAINNC"}
-    assert selection.writes_everything  # whole hours stay the full history
+    assert selection.select(produced) == tuple(produced)  # whole hours stay the default history
 
 
 def test_no_interval_keeps_every_frame_as_before():
     assert FULL.for_lead(900.0) is FULL
-    assert HistorySelection.from_mapping(None) is FULL
+    assert HistorySelection.from_mapping(None) is STANDARD
+    assert STANDARD.for_lead(900.0) is STANDARD
 
 
 def test_a_between_subset_without_its_interval_is_refused():

@@ -220,11 +220,40 @@ def test_new_forecast_on_busy_3080_agrees_with_run_admission(
     raw = tomllib.loads(out.read_text(encoding="utf-8"))
     assert raw["domain"][0]["nx"] < 436
     assert raw["domain"][0]["dx"] == 12000
-    assert raw["shared"]["mp_physics"] == 10
+    assert raw["shared"]["mp_physics"] == 28
     assert raw["experiment"]["run_seconds"] == 10800
     # Admission must still notice a later drop; sizing does not disable it.
     probe["free_bytes"] = 4 * GIB
     assert memory_gate({"config": out})["refuse"]
+
+
+@pytest.mark.parametrize("free_gib", [6.5, 7.0, 7.72])
+def test_the_coarse_suite_on_a_busy_card_is_priced_at_that_cards_mynn_width(
+        tmp_path, monkeypatch, capsys, free_gib):
+    """The 3.0.11 refusal: the wizard sized a plain 12 km run of the Grell-Freitas suite that run admission then
+    called too big.  The wizard priced MYNN's columns at the width the measured card walks, admission at the
+    widest any card walks (6.16 against 6.80 GiB for a 6.50 GiB budget with 7.0 GiB free)."""
+    from woof.core import preflight
+    from woof.go_cli import memory_gate
+
+    probe = dict(total_bytes=10 * GIB, free_bytes=int(free_gib * GIB),
+                 profile=dict(name="NVIDIA GeForce RTX 3080", multiprocessor_count=68,
+                              max_threads_per_multiprocessor=1536,
+                              default_stack_limit_bytes=1024, bare_context_bytes=182452224))
+    monkeypatch.setattr(domain_wizard, "device_memory_probe_subprocess", lambda: probe)
+    monkeypatch.setattr(preflight, "device_memory_probe_subprocess", lambda: probe)
+    monkeypatch.setattr(preflight, "device_physical_total_bytes", lambda: probe["total_bytes"])
+    monkeypatch.setattr(preflight, "live_device_local_memory_profile",
+                        lambda: preflight.profile_from_device_probe(probe))
+    out = tmp_path / "coarse.toml"
+    assert cli_main(["domain", "--point=28,-90", "--root-dx=12", "--source=gfs", "--cycle=2026-09-05T18",
+                     "--hours=3", "--out", str(out), "--physics-profile",
+                     "thompson-mp28-mynn-gsd41-mynn-ruc-grell-freitas-rrtmg-legacy-v1"]) == 0
+    capsys.readouterr()
+    assert tomllib.loads(out.read_text(encoding="utf-8"))["domain"][0]["cu_physics"] == 3
+    gate = memory_gate({"config": out})
+    assert not gate["refuse"] and not gate["warn"], gate["verdict"]
+    assert gate["phases"].peak_envelope_bytes <= int((free_gib - 0.5) * GIB)
 
 
 def test_bare_wizard_under_no_local_gpu_refuses_naming_the_variable(

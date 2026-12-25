@@ -54,6 +54,8 @@ def test_shell_comparison_failure_exits_nonzero(tmp_path, arm, monkeypatch):
     bash = _posix_bash()
     if bash is None:
         pytest.skip("requires bash")
+    if not (TOOL / "run_case.sh").is_file():
+        pytest.skip("run_case.sh is not in the public tree")
     monkeypatch.syspath_prepend(TOOL)
     # Another oracle's layout.py may be loaded on this worker (tests/test_gsfcgce4ice_oracle.py imports its own).
     for name in ("layout", "columns"):

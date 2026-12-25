@@ -302,6 +302,16 @@ class ColumnPlan:
         self.err = cp.zeros(chunk, cp.int32)
 
 
+def columns_per_block(capability: str) -> int:
+    """Columns launched together: 32, and one on a card before compute capability 10.0.
+
+    THE BREAKAGE THIS PREVENTS: every loop of the transcribed scheme can end by an error return, and on those cards the
+    columns of a group of 32 can part there and then share an address (tools/kernel_lane_exits.py names bep_bem_columns
+    on 9.0 with NVRTC 12.9).  A column by itself has nothing to part from; the numbers do not depend on the shape.
+    """
+    return 32 if int(capability) >= 100 else 1
+
+
 def launch_bep_bem_columns(dev: Mapping, cls: Mapping, *, gmt, julday,
                            declin_urb, dt, itimestep, num_urban_hi,
                            workspace_bytes: int = 256 << 20,
@@ -350,6 +360,7 @@ def launch_bep_bem_columns(dev: Mapping, cls: Mapping, *, gmt, julday,
                "ny": np.int32(ny), "nx": np.int32(nx),
                "num_urban_hi": np.int32(num_urban_hi)}
     kernel = _bem_module().get_function("bep_bem_columns")
+    block = columns_per_block(cp.cuda.Device().compute_capability)
     for part in plan.parts:
         count = int(part.size)
         err = plan.err[:count]
@@ -357,7 +368,7 @@ def launch_bep_bem_columns(dev: Mapping, cls: Mapping, *, gmt, julday,
         args += tuple(dev[name] for name in COLUMN_ARRAY_ARGUMENTS)
         args += tuple(scalars[name] for name in COLUMN_SCALAR_ARGUMENTS)
         args += (plan.ws, np.int32(plan.words), err)
-        kernel(((count + 31) // 32,), (32,), args)
+        kernel(((count + block - 1) // block,), (block,), args)
         # A uint32 status word, as the health ledger's slots are: err is
         # int32 (non-negative codes) and cupy refuses to OR an int32 word
         # into a uint32 slot, which crashed option 3 on the first step of

@@ -17,8 +17,10 @@ import re
 from types import MappingProxyType
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
+from . import ice_size_v842, sunshine_v842
 from ..config import parse_fortran_namelist
 from ..physics_suites import load_table
+from .option_words import check_cloud_words, closest
 
 SCHEMA = "mpas-port.physics-driver-v842/v1"
 _RELEASED_TENDENCIES = object()
@@ -42,23 +44,30 @@ PHYSICS_MODES = ("exact", "correct")
 _ENGINE_OWNER = "woof engine with woof.correct_mode (engine 2.9.0 and later)"
 _LBC_OWNER = "woof engine rw_mpas_lbc with --physics-mode (engine 2.9.0 and later)"
 _IAU_OWNER = "hex IAU door (woof.hex.iau_v842 correct kernels wired into the forecast)"
+_ALBEDO_OWNER = "hex static builder and forecast start (woof.hex.albedo_place)"
 #: The slot implementations named more than once in the table below.
 _PBL_MYNN = "hex MYNN-EDMF boundary-layer port (bl_mynn)"
+_PBL_YSU = "hex YSU boundary-layer port (bl_ysu)"
 _SFCLAY_MM5 = "hex MM5 surface-layer port (sf_monin_obukhov, sf_monin_obukhov_rev)"
+_LSM_NOAH = "hex Noah land-surface port (sf_noah)"
 _MP_WSM6 = "hex WSM6 microphysics port (mp_wsm6)"
+_GWDO_UGWP = "hex UGWP orographic drag port (bl_ugwp_gwdo)"
 CORRECTIONS_V842: Mapping[str, Mapping[str, Any]] = MappingProxyType({
     # RP1: bl_mynn_post.F multiplies condensate by 1+sqv (not 1/(1-sqv)) and bl_mynn_pre.F divides snow by
     # 1+qs: with zero MYNN tendencies cloud water is lost every call (1.7 % per 900 s at dt 20 s).
     "RP1": {"slots": {"pbl": ("bl_mynn",)},
             "owners": {"pbl": _PBL_MYNN},
             "breakage": "MYNN removes cloud water, ice and snow on every call even with zero tendencies"},
-    # RP3: mpas_atmphys_lsm_shared.F:42-52 feeds the blended skin temperature back as the ice temperature;
+    # RP3: mpas_atmphys_lsm_shared.F:42-52 feeds the blended skin temperature of a part-ice cell back as the ice's own,
+    # so the ice surface starts each step from the mean of ice and water (half ice at 250 K: from 260.7 K);
     # the surface layer's ice part uses the blend too (mpas_atmphys_driver_sfclayer.F:428).
     "RP3": {"slots": {"seaice": None, "surface_layer": None},
             "owners": {"seaice": "hex sea-ice port (seaice slot)",
                        "surface_layer": {"sf_mynn": "hex MYNN surface-layer port (sf_mynn)",
                                          "sf_monin_obukhov": _SFCLAY_MM5, "sf_monin_obukhov_rev": _SFCLAY_MM5}},
-            "breakage": "fractional sea-ice cells lose their ice temperature between calls (up to 29 K)"},
+            "breakage": "on cells only partly under sea ice the ice surface starts each step from the mean of ice and "
+                        "water, as MPAS-A v8.4.2 does, so it is too warm in cold air; whole ice, open water and land "
+                        "are not touched"},
     # RP7: mynn_tendencies (bl_mynn_subroutines.F90:3102) takes the lowest layer's pressure thickness as the full
     # surface pressure minus the hydrostatic interface pressure; a near-surface non-hydrostatic deficit makes it
     # zero or negative and moisture_check (F90:4149-4150) divides by it (bl_mynn_v842.MYNN_TEXT_CORRECTIONS).
@@ -76,6 +85,89 @@ CORRECTIONS_V842: Mapping[str, Mapping[str, Any]] = MappingProxyType({
             "breakage": "with config_mynn_mixlength = 1 (the hrrr-like profile) the BouLac downward mixing length is "
                         "short by twice the distance a parcel travels into a layer of equal theta (NCAR/MYNN-EDMF "
                         "issue 93)"},
+    # PB1, PB2: pbl_budget_v842 has the derivations.
+    "PB1": {"slots": {"pbl": ("bl_ysu", "bl_mynn")},
+            "owners": {"pbl": {"bl_ysu": _PBL_YSU, "bl_mynn": _PBL_MYNN}},
+            "breakage": "over Noah and Noah-MP land the column warms by the surface heat flux times "
+                        "(psfc/1000 hPa)^0.286: 5 % of the heat is lost at 840 hPa and 14 % at 590 hPa"},
+    "PB2": {"slots": {"pbl": ("bl_ysu", "bl_mynn")},
+            "owners": {"pbl": {"bl_ysu": _PBL_YSU, "bl_mynn": _PBL_MYNN}},
+            "breakage": "the boundary layer's water rates are per unit of moist air and are multiplied by the mass of "
+                        "the dry air (YSU), or count the vapour's own mass twice (MYNN), so the column gains about 1 % "
+                        "less or more water than the surface evaporated"},
+    # PB3, PB4: bl_mynn_v842.MYNN_TEXT_CORRECTIONS has the derivations.
+    "PB3": {"slots": {"pbl": ("bl_mynn",)},
+            "owners": {"pbl": _PBL_MYNN},
+            "breakage": "MYNN deletes every downward surface vapour flux: dew and frost form on the ground and never "
+                        "leave the air, about half a millimetre of water in a night"},
+    "PB4": {"slots": {"pbl": ("bl_mynn",)},
+            "owners": {"pbl": _PBL_MYNN},
+            "breakage": "MYNN gives the column 1.0 to 1.3 % more heat, water and drag than the surface scheme passed it"},
+    # PB5: bl_mynn_v842.MYNN_TEXT_CORRECTIONS has the derivation.
+    "PB5": {"slots": {"pbl": ("bl_mynn",)},
+            "owners": {"pbl": _PBL_MYNN},
+            "breakage": "MYNN warms a layer twice for the cloud water and ice it fills in: in a column that gains cloud "
+                        "the layer hit most, near the top of the boundary layer, warms about 0.65 K an hour too fast, "
+                        "and the heat of no surface or cloud goes into the air (24 W/m2, mean of 1,600 real columns)"},
+    # PB6: bl_mynn.F90:975-978 cuts the heat of friction by exp(-100 hPa / p) at every height and adds it to theta as if it
+    # were temperature, and mynn_tendencies solves for the whole of theta in 32 bits (mynn_heat_solve).
+    "PB6": {"slots": {"pbl": ("bl_mynn",)},
+            "owners": {"pbl": _PBL_MYNN},
+            "breakage": "MYNN's heat solve warms a column by rounding (about 2 W/m2 in the first half hour), and a fifth of the "
+                        "heat of friction, 1.2 to 1.9 W/m2, does not arrive"},
+    # PB7: bl_mynn_v842.MYNN_TEXT_CORRECTIONS has the derivation.
+    "PB7": {"slots": {"pbl": ("bl_mynn",)},
+            "owners": {"pbl": _PBL_MYNN},
+            "breakage": "a cloudy plume of MYNN is too heavy, by 0.22 K with 1.9 g/kg of cloud at 850 hPa and 0.72 K with 2.7 g/kg at "
+                        "700 hPa, so it stops rising too low"},
+    # RP9: module_ra_rrtmg_sw.F and module_ra_cam.F take the hour angle from mean solar time (gmt + xtime + longitude)
+    # and leave out the equation of time, which WRF (module_radiation_driver.F calc_coszen), ArWen and NOAA's RRFS
+    # MPAS add.  The sun is up to 16.4 minutes late in early November and 14.2 minutes early in mid February.
+    "RP9": {"slots": {"radiation_sw": ("rrtmg_sw", "cam_sw")},
+            "owners": {"radiation_sw": {"rrtmg_sw": "hex RRTMG shortwave port (rrtmg_sw)",
+                                        "cam_sw": "hex CAM shortwave port (cam_sw)"}},
+            "breakage": "the sun runs on mean solar time, up to 16 minutes late in early November and 14 minutes early "
+                        "in mid February, so mornings warm late or early by as much"},
+    # RP13: the driver scales the surface shortwave by the sun's angle every step (sunshine_v842), for either
+    # shortwave scheme of the v8.4.2 suites.  WRF (swint_opt = 1) and GFS (dcyc2t3) do the same.
+    "RP13": {"slots": {"radiation_sw": ("rrtmg_sw", "cam_sw")},
+             "owners": {"radiation_sw": "the driver's every-step sunshine on the GPU"},
+             "breakage": "the sunshine at the ground stands still between radiation calls and jumps at each one, so "
+                         "the ground warms in steps of 10 to 30 minutes"},
+    # RP14: radconst (mpas_atmphys_driver_radiation_sw.F:1009-1050) moves the sun along a circular orbit from a fixed
+    # 22 March with a tilt of 23.5 degrees, and takes 1370 W m-2.  ArWen's default sun is the almanac's too.
+    "RP14": {"slots": {"radiation_sw": ("rrtmg_sw", "cam_sw")},
+             "owners": {"radiation_sw": {"rrtmg_sw": "hex RRTMG shortwave port (rrtmg_sw)",
+                                         "cam_sw": "hex CAM shortwave port (cam_sw)"}},
+             "breakage": "the noon sun stands up to 1.2 degrees too low in the north from late September to mid October "
+                         "(2 % of the noon sunlight at 40 N, 5 % at 60 N) and too high in the south, and the sunlight "
+                         "reaching the top of the air is 0.7 % too strong all year"},
+    # RP15: both RRTMG drivers hold 379 ppm of carbon dioxide, 2005's air (module_ra_rrtmg_lw.F:11674,
+    # module_ra_rrtmg_sw.F:10145).
+    "RP15": {"slots": {"radiation_lw": ("rrtmg_lw",), "radiation_sw": ("rrtmg_sw",)},
+             "owners": {"radiation_lw": "hex RRTMG longwave port (rrtmg_lw)",
+                        "radiation_sw": "hex RRTMG shortwave port (rrtmg_sw)"},
+             "breakage": "every forecast has the carbon dioxide of 2005, a tenth less than today's: 0.5 W m-2 more "
+                         "longwave out to space and 0.3 to 0.6 W m-2 less down to the ground"},
+    # RP16: radiation runs before microphysics in a step, so its first call reads the effective radii as allocated, zero
+    # (mpas_atmphys_driver_radiation_lw.F:414-454), and RRTMG takes every snowflake as 10 microns.
+    "RP16": {"slots": {"cloudiness": ("cld_incidence", "cld_fraction", "cld_fraction_thompson")},
+             "owners": {"cloudiness": "the start state's Thompson particle sizes on the GPU (thompson_start_sizes)"},
+             "breakage": "snow aloft is 20 to 50 times too opaque to radiation until the second radiation call: "
+                         "23 W m-2 too little longwave out to space over a storm"},
+    # RP17: the drivers hand RRTMG a radius where its ice table wants Fu's generalized size (module_ra_rrtmg_lw.F:12071-12127,
+    # module_ra_rrtmg_sw.F:10444-10488), and Thompson's snow as solid spheres of its own diameter (ice_size_v842).
+    "RP17": {"slots": {"radiation_lw": ("rrtmg_lw",), "radiation_sw": ("rrtmg_sw",)},
+             "owners": {"radiation_lw": "hex RRTMG longwave port (rrtmg_lw)",
+                        "radiation_sw": "hex RRTMG shortwave port (rrtmg_sw)"},
+             "breakage": "cloud ice is 1.54 times too thick to sunshine and to the heat of the ground, and snow of 300 "
+                         "microns six times too thin"},
+    # RP18: module_ra_rrtmg_sw.F:10344-10376 gives its one layer above the model top the ozone found at half that layer's
+    # pressure, 11 hPa under a 22.8 hPa top, where ozone is richest.
+    "RP18": {"slots": {"radiation_sw": ("rrtmg_sw",)},
+             "owners": {"radiation_sw": "hex RRTMG shortwave port (rrtmg_sw)"},
+             "breakage": "the layer the sun solver adds above the model top holds up to a fifth too much ozone, so the ground gets "
+                         "1.0 W/m2 too little sun under a clear high sun"},
     # RP4: refused at resolution, see resolve_namelist (native correct mode refuses it too).
     "RP4": {"slots": {}, "owners": {},
             "breakage": "config_mynn_tkeadvect resets TKE to the never-advected qke_adv every call"},
@@ -88,6 +180,50 @@ CORRECTIONS_V842: Mapping[str, Mapping[str, Any]] = MappingProxyType({
     "RP6": {"slots": {"land_surface": ("sf_noahmp",)},
             "owners": {"land_surface": "hex Noah-MP land-surface port (sf_noahmp)"},
             "breakage": "config_pbl_interval integrates the surface and PBL schemes interval/dt times too long"},
+    # RP10: SFLX gives a city cell a ground of 3.24 W/m/K, 5 % green cover and a leaf resistance of 400 s/m
+    # (module_sf_noahlsm.F:437-444, DF1 and DF1N there); no soil here conducts half as well (noah_ground).
+    "RP10": {"slots": {"land_surface": ("sf_noah",)},
+             "owners": {"land_surface": _LSM_NOAH},
+             "breakage": "a city cell's surface is tied to the warm ground below it, so cities run about 5 C too warm on "
+                         "clear nights"},
+    # RP11: sf_mynn.F90 lets z/L of the lowest layer go to 20 in stable air (stable_surface has the limit and its source).
+    "RP11": {"slots": {"surface_layer": ("sf_mynn",)},
+             "owners": {"surface_layer": "hex MYNN surface-layer port (sf_mynn)"},
+             "breakage": "over calm, cold ground the MYNN surface layer lets the exchange of heat fall to almost "
+                         "nothing, so the ground cools without the air above it and the 2 m temperature runs too cold"},
+    # RP12: SNOPAC and its glacial twin (module_sf_noahlsm.F:3253, module_sf_noahlsm_glacial_only.F:963) set the snow
+    # surface to the temperature that balances the step's fluxes; snow there has no heat capacity (noah_ground).
+    "RP12": {"slots": {"land_surface": ("sf_noah",)},
+             "owners": {"land_surface": _LSM_NOAH},
+             "breakage": "the surface of a snow cover holds no heat, so on a calm clear night it falls to the balance of "
+                         "one step's fluxes in that step (7.4 C in the first 18 s over northern New York, 3 February "
+                         "2026) and swings by degrees with each change of wind or cloud"},
+    # LB1: SNOPAC and its glacial twin (module_sf_noahlsm.F:3236, module_sf_noahlsm_glacial_only.F:959) subtract the heat of
+    # rain and snowfall, FLX1, from a balance whose factor RR holds it already (noah_ground).
+    "LB1": {"slots": {"land_surface": ("sf_noah",)},
+            "owners": {"land_surface": _LSM_NOAH},
+            "breakage": "rain and snowfall give a snow surface their heat twice: 6 mm/h of rain in air 1.65 C warmer than the "
+                        "snow warms it by 11.6 W/m2 too much, about 0.12 mm of melt an hour, and snowfall colder than the "
+                        "pack cools it twice"},
+    # LB2: the same line of the sea-ice column (module_sf_noah_seaice.F:927; seaice_v842).
+    "LB2": {"slots": {"seaice": None},
+            "owners": {"seaice": "hex sea-ice port (seaice slot)"},
+            "breakage": "rain and snowfall give the surface of sea ice their heat twice, as on Noah's snow (LB1)"},
+    # SD1: SFLX_GLACIAL (module_sf_noahlsm_glacial_only.F:279-282) replaces the density SNOW_NEW has just worked out (noah_ground).
+    "SD1": {"slots": {"land_surface": ("sf_noah",)},
+            "owners": {"land_surface": _LSM_NOAH},
+            "breakage": "any snowfall on a cold ice sheet, 0.1 mm too, sets the density of the whole pack to 200 kg/m3, so a "
+                        "pack of 330 kg/m3 gets 1.65 times deeper in one step and holds back 3.2 times more heat"},
+    # SD2: the same lines of SFLX_SEAICE (module_sf_noah_seaice.F; seaice_v842).
+    "SD2": {"slots": {"seaice": ("sf_noah", "sf_noahmp")},
+            "owners": {"seaice": "hex sea-ice port (seaice slot)"},
+            "breakage": "any snowfall on snow-covered sea ice sets the density of the whole pack to 200 kg/m3, so the pack grows "
+                        "deeper in one step and the surface of Antarctic ice was 0.46 K too cold after 6 hours"},
+    # UG1: the small-scale drag of bl_ugwp.F:673-675 divides by 1 + var_temp2*deltim with the model's step (ugwp_oro_v842).
+    "UG1": {"slots": {"gwdo": ("bl_ugwp_gwdo",)},
+            "owners": {"gwdo": _GWDO_UGWP},
+            "breakage": "the drag of small hills on calm nights depends on the time step: 37 % more at 12 s than at 20 s, "
+                        "14 % less at 25 s"},
     # Findings that act OUTSIDE the MPAS suite route: the ArWen column route's engine corrections and the
     # IAU and boundary doors' findings.  One finding table for every route.  "slots" and "owners" stay empty
     # because no MPAS physics slot implements them, so the suite
@@ -130,6 +266,24 @@ CORRECTIONS_V842: Mapping[str, Mapping[str, Any]] = MappingProxyType({
             "breakage": "the sixteen-point horizontal stencil returns relative humidity below zero beside air at "
                         "0 %, and the boundary files carry negative water vapour, with the density and theta_m "
                         "built from it"},
+    "IN7": {"slots": {}, "owners": {},
+            "hex_route": {"route": "lbc", "slot": "lateral_boundary",
+                          "lives": "engine (rw_mpas_lbc --first-guess-hydrometeors)", "owner": _LBC_OWNER,
+                          "what": "the driving model's cloud water, cloud ice, rain, snow and graupel on every "
+                                  "boundary time"},
+            "breakage": "every boundary file holds zero cloud and rain, so a front's cloud and precipitation stop at "
+                        "the edge of the region and the air inside has to make them again"},
+    # AL1: mpas_geotile_manager.F:765 lays the 3 x 3 parts of a 0.05-degree pixel from its centre towards the next one;
+    # mpas_init_atm_gwd.F:730-785 counts the drag statistics' box from the pixel after the nearest pixel edge.
+    "AL1": {"slots": {}, "owners": {},
+            "hex_route": {"route": "start", "slot": "surface_albedo", "lives": "hexcore.albedo_place",
+                          "owner": _ALBEDO_OWNER,
+                          "what": "ground albedo and largest snow albedo lie on their own MODIS pixels, and the drag "
+                                  "statistics are taken from terrain around their own cell"},
+            "breakage": "ground albedo and largest snow albedo sit 1.85 km south-east of their place on every mesh: "
+                        "up to 34 W/m2 of absorbed sun in the wrong valley of a 1 km Alpine mesh; the terrain boxes of "
+                        "the drag statistics lie 0.9 to 1.4 km north and east of their cell, so in 3 km cells the "
+                        "terrain's standard deviation is 26 to 31 % wrong"},
     # WB3 (cluster mpas-water-budget): precip_to_MPAS divides rho_p by (1+qv), but microphysics_from_MPAS
     # already made rho_p the DRY density (zz*rho_zz), so precipitable water is 0.6 % low on average.  Every
     # microphysics implementation computes the diagnostic, so every one must declare it.
@@ -145,9 +299,92 @@ CORRECTIONS_V842: Mapping[str, Mapping[str, Any]] = MappingProxyType({
                                   "(wsm6_conservative_surface)"},
             "breakage": "WSM6 books the below-ground part of the falling cell at the flat mean while the remap "
                         "moves it with a sloped profile, so column plus surface water is not conserved"},
+    # WB13: WSM6's fall looks for the layer that holds a model layer's top in the layers below the lid only
+    # (mp_wsm6.F90:1932-1940, :2202-2210).
+    "WB13": {"slots": {"microphysics": ("mp_wsm6",)},
+             "owners": {"microphysics": _MP_WSM6},
+             "breakage": "where ice, snow or graupel reaches the lid of the model, WSM6's fall empties the top one or two "
+                         "layers at every step and their water is gone, neither in the column nor on the ground"},
+    # WB6: a mass-flux scheme's budget closes on its own moist layer mass dp/g; the driver adds its tendencies to
+    # mixing ratios on dry mass (convection_water has the derivation).  WB4 is the ArWen column route's row.
+    "WB6": {"slots": {"convection": ("cu_ntiedtke", "cu_grell_freitas", "cu_kain_fritsch", "cu_tiedtke")},
+            "owners": {"convection": "hex convection slots (convection_water)"},
+            "breakage": "the water a cumulus scheme takes from the column and the rain it gives differ by the "
+                        "layer's vapour, 1 to 2 per cent of the convective rain in warm air, and the two Tiedtke "
+                        "schemes are supplied with 1 to 2 per cent too much vapour there, Grell-Freitas's "
+                        "boundary-layer closure with up to 1.8"},
+    # KF1: MPAS calls Kain-Fritsch only when it is due, and the scheme then asks its own clock (kain_fritsch_v842).
+    "KF1": {"slots": {"convection": ("cu_kain_fritsch",)},
+            "owners": {"convection": "hex Kain-Fritsch convection (kain_fritsch_v842)"},
+            "breakage": "with a convection interval of three steps or more Kain-Fritsch works at the first step and never "
+                        "again, so its convective rain ends within the first hour"},
+    # KF2: Kain-Fritsch checks its column's water and never its heat (kain_fritsch_heat has the derivation).
+    "KF2": {"slots": {"convection": ("cu_kain_fritsch",)},
+            "owners": {"convection": "hex Kain-Fritsch convection (kain_fritsch_heat)"},
+            "breakage": "Kain-Fritsch loses 5 W/m2 of heat where it rains, 29 W/m2 and more in one raining column of twenty: "
+                        "the air under a storm's downdraft ends up too cold"},
+    # TK1: the older Tiedtke's rain, snow and heat of freezing (tiedtke_budget has the derivation).
+    "TK1": {"slots": {"convection": ("cu_tiedtke",)},
+            "owners": {"convection": "hex Tiedtke convection (tiedtke_budget)"},
+            "breakage": "the older Tiedtke scheme's downdrafts evaporate more rain than its clouds make, which adds 3 to 4 "
+                        "per cent to its convective rain from nothing, and the freezing of its lifted cloud water cools "
+                        "the column by 2 W/m2 where deep convection runs"},
+    # CF1: the dynamics forms the winds' moistening and heating for Grell-Freitas and New Tiedtke only
+    # (convection_forcing has the derivation).
+    "CF1": {"slots": {"convection": ("cu_tiedtke",)},
+            "owners": {"convection": "hex convection forcing (convection_forcing)"},
+            "breakage": "the older Tiedtke scheme is never told what vapour the winds bring, so its test for deep "
+                        "convection is hardly ever met and the tropics rain from shallow and mid-level clouds only"},
+    # WB7: Grell-Freitas's plumes book what crosses each layer's faces (gf_plume_budget has the derivation).
+    "WB7": {"slots": {"convection": ("cu_grell_freitas",)},
+            "owners": {"convection": "hex Grell-Freitas convection (gf_plume_budget)"},
+            "breakage": "shallow convection makes 0.1 mm/h of water and 57 W/m2 of heat where it runs, deep convection "
+                        "30 to 51 W/m2: the layers under cloud base are charged with other air than the plume is given"},
+    "CU2": {"slots": {"convection": ("cu_grell_freitas",)},
+            "owners": {"convection": "hex Grell-Freitas convection (gf_plume_budget)"},
+            "breakage": "the cloud a storm leaves in air colder than 258 K is handed over as ice without the heat its "
+                        "freezing gives, which the air pays when that ice melts: 0.2 to 0.3 W/m2 over the globe"},
     "WB1": {"slots": {"microphysics": ("mp_thompson", "mp_thompson_aerosols")},
             "owners": {"microphysics": "hex Thompson cloud sedimentation"},
             "breakage": "cloud droplets fall through the lowest face without a separate surface record"},
+    "WB9": {"slots": {"microphysics": ("mp_thompson", "mp_thompson_aerosols")},
+            "owners": {"microphysics": "hex Thompson freezing of cloud droplets below -38 C"},
+            "breakage": "the number of a cloud that evaporated below -38 C is minus the whole droplet number, and freezing "
+                        "the trace of water that rounding leaves takes as many crystals from the ice of the layer"},
+    "WB8": {"slots": {"microphysics": ("mp_thompson", "mp_thompson_aerosols")},
+            "owners": {"microphysics": "hex Thompson closed collection (thompson_v842)"},
+            "breakage": "Thompson's depletion limiters cut one part of a collection and leave the parts it feeds, so "
+                        "a step makes water and heat where rain, snow and ice compete; and cloud water that snow or "
+                        "graupel collects at or above 0 C becomes ice without its heat of fusion"},
+    "WB11": {"slots": {"microphysics": ("mp_thompson", "mp_thompson_aerosols")},
+             "owners": {"microphysics": "hex Thompson order of the depletion limits (thompson_v842)"},
+             "breakage": "at 0 C and warmer rain's limit counts the graupel it sweeps up and melts before graupel's own "
+                         "limit cuts it, so rain ends below zero and is set to zero: water made just above 0 C in dry "
+                         "air at steps of 90 s and more"},
+    "WB12": {"slots": {"microphysics": ("mp_thompson", "mp_thompson_aerosols")},
+             "owners": {"microphysics": "hex Thompson rain-snow table (thompson_v842)"},
+             "breakage": "the lookup table of rain and snow collecting each other is built with another second moment of snow "
+                         "than the step uses, so near 0 C they collect each other 14 per cent too fast and make 24 per "
+                         "cent too much graupel (5 and 7 per cent at -10 C)"},
+    "WB14": {"slots": {"microphysics": ("mp_thompson", "mp_thompson_aerosols")},
+             "owners": {"microphysics": "hex Thompson melting balance (thompson_v842)"},
+             "breakage": "the heat that drying takes from melting snow and graupel is worked with a mixing ratio where the "
+                         "balance needs vapour per volume: a third too much drying at 600 hPa, so in dry air above 0 C they "
+                         "melt too slowly there, or not at all where they should, and a fifth too little at sea level"},
+    "WB15": {"slots": {"microphysics": ("mp_thompson", "mp_thompson_aerosols")},
+             "owners": {"microphysics": "hex Thompson cloud sedimentation"},
+             "breakage": "cloud water falls in one pass, so at steps of several minutes fog in the thin lowest layers passes on "
+                         "more than it holds and the rest is made from nothing"},
+    "KS1": {"slots": {"microphysics": ("mp_kessler",)},
+            "owners": {"microphysics": "hex Kessler microphysics port (mp_kessler)"},
+            "breakage": "the rain falling into a layer is divided by the distance between mass levels, not by the "
+                        "layer's depth, so on stretched levels the water the column gives up is not the rain at the "
+                        "ground"},
+    "WB10": {"slots": {"microphysics": ("mp_thompson", "mp_thompson_aerosols")},
+            "owners": {"microphysics": "hex Thompson fallout (thompson_v842)"},
+            "breakage": "Thompson lets rain fall by a density of the air it recomputes from the new temperature while the "
+                        "model keeps the layer's air, so 0.1 per cent of the rain is lost on its way down, up to 3.5 per "
+                        "cent under a strong updraft"},
     "WB3": {"slots": {"microphysics": None},
             "owners": {"microphysics": {"mp_wsm6": _MP_WSM6,
                                         "mp_thompson": "hex Thompson microphysics port (mp_thompson)",
@@ -503,23 +740,65 @@ def _active_corrections(selectors: Mapping[str, str], options: Mapping[str, Any]
         return selectors[slot] != "off" and backends[slot] != Backend.OFF
     active = set()
     if on("pbl") and selectors["pbl"] == "bl_mynn":
+        active.update(("PB3", "PB4"))
         active.add("RP1")
         active.add("RP7")
+        active.update(("PB5", "PB6", "PB7"))
         if int(options.get("config_mynn_mixlength", 2)) == 1:
             active.add("RP8")
+    if on("pbl") and selectors["pbl"] in ("bl_ysu", "bl_mynn"):
+        active.add("PB2")
+        if on("land_surface") and selectors["land_surface"] in ("sf_noah", "sf_noahmp"):
+            active.add("PB1")
+    if on("gwdo") and selectors["gwdo"] == "bl_ugwp_gwdo":
+        active.add("UG1")
+    if on("radiation_sw"):
+        active.update(("RP9", "RP13", "RP14"))
+    if on("radiation_sw") and selectors["radiation_sw"] == "rrtmg_sw":
+        active.add("RP18")
+    if any(on(slot) and selectors[slot] == scheme for slot, scheme in (("radiation_lw", "rrtmg_lw"),
+                                                                       ("radiation_sw", "rrtmg_sw"))):
+        active.add("RP15")
+        # The sizes come from the CUDA Thompson's own text and constants; WSM6's first call keeps native's sizes.
+        if (on("cloudiness") and selectors["microphysics"] in ("mp_thompson", "mp_thompson_aerosols")
+                and backends["microphysics"] == Backend.HEX_CUDA and options.get("config_microp_re", False)):
+            active.add("RP16")
+        if on("microphysics") and selectors["microphysics"] in ice_size_v842.ROWS and options.get("config_microp_re", False):
+            active.add("RP17")
+    if on("seaice"):
+        active.add("LB2")
+    if on("seaice") and selectors["seaice"] in ("sf_noah", "sf_noahmp"):
+        active.add("SD2")
     if on("seaice") and on("land_surface") and options.get("config_frac_seaice", False):
         active.add("RP3")
     if on("pbl") and selectors["pbl"] == "bl_mynn" and options.get("config_mynn_tkeadvect", False):
         active.add("RP4")
+    if on("land_surface") and selectors["land_surface"] == "sf_noah":
+        active |= {"LB1", "RP10", "RP12", "SD1"}
+    if on("surface_layer") and selectors["surface_layer"] == "sf_mynn":
+        active.add("RP11")
     if interval_seconds(options.get("config_pbl_interval", "none")) is not None and (
             on("pbl") or on("surface_layer") or on("land_surface")):
         active.add("RP6")
+    if on("convection") and selectors["convection"] in CORRECTIONS_V842["WB6"]["slots"]["convection"]:
+        active.add("WB6")
+    if on("convection") and selectors["convection"] == "cu_kain_fritsch" and (
+            interval_seconds(options.get("config_conv_interval", "none")) is not None):
+        active.add("KF1")
+    if on("convection") and selectors["convection"] == "cu_kain_fritsch":
+        active.add("KF2")
+    if on("convection") and selectors["convection"] == "cu_tiedtke":
+        active |= {"CF1", "TK1"}
+    if on("convection") and selectors["convection"] == "cu_grell_freitas":
+        active |= {"WB7", "CU2"}
     if on("microphysics"):
         active.add("WB3")
         if selectors["microphysics"] in ("mp_thompson", "mp_thompson_aerosols"):
-            active.add("WB1")
+            active |= {"WB1", "WB8", "WB9", "WB10", "WB11", "WB12", "WB14", "WB15"}
     if on("microphysics") and selectors["microphysics"] == "mp_wsm6":
-        active.add("WB5")
+        active |= {"WB5", "WB13"}
+    if on("microphysics") and selectors["microphysics"] == "mp_kessler":
+        active.add("KS1")
     return frozenset(active - skip)
 
 
@@ -624,7 +903,7 @@ def resolve_namelist(text: str, *, backends: Mapping[str, str] | None = None,
     for name, value in supplied.items():
         key = name.casefold()
         if key not in options:
-            raise ValueError(f"MPAS v8.4.2 Registry has no physics option {name!r}")
+            raise ValueError(f"MPAS v8.4.2 Registry has no physics option {name!r}.{closest(name, options)}")
         kind = spec["registry_defaults"][key]["type"]
         valid = ((kind == "character" and isinstance(value, str))
                  or (kind == "logical" and isinstance(value, bool))
@@ -636,6 +915,7 @@ def resolve_namelist(text: str, *, backends: Mapping[str, str] | None = None,
     # config_radt_mcica_seed: a misspelled rule refuses here, by name, before any card (mcica_seed_rule.mode).
     from .mcica_seed_rule import mode as _mcica_seed_mode
     _mcica_seed_mode(options)
+    check_cloud_words(options)
     suite = options["config_physics_suite"].strip()
     if suite not in spec["suite_routes"]:
         raise ValueError(f"{suite!r} has no MPAS v8.4.2 driver suite route")
@@ -783,6 +1063,8 @@ class StepFlags:
     rain_bucket: bool = False
     radiation_bucket: bool = False
     diagnostics: bool = False
+    #: Not a native alarm: form the 1 km reflectivity and its running maximum on a step without ``diagnostics``.
+    reflectivity_1km: bool = False
 
 
 class PhysicsManager:
@@ -832,6 +1114,13 @@ class PhysicsManager:
                    if (p := interval_seconds(streams.get(s, "none"))) is not None]
         if periods:
             self.alarms["diagnostics"] = Alarm(min(periods), Fraction(0))
+        #: Outside exact mode: whether the step about to run must form the microphysics' alarm fields for a stream
+        #: (runtime_v842.scheme_diagnostics_due sets it before each step; advance consumes it).  Never checkpointed:
+        #: the writer's own alarms decide it.
+        self.stream_diagnostics = False
+        #: Outside exact mode: whether a stream writes the running maximum of the 1 km reflectivity and the scheme
+        #: can form that level alone (runtime_v842.reflectivity_1km_due), so the steps between files sample it.
+        self.stream_reflectivity_1km = False
 
     def _add(self, name: str, interval: str, *, delayed: bool = False,
              required: bool = False) -> None:
@@ -878,7 +1167,15 @@ class PhysicsManager:
             and self._ring("radiation_bucket", now, lookahead=True)
         self._ring("diagnostics", now)
         alarm = self.alarms.get("diagnostics")
-        flags["diagnostics"] = alarm is not None and alarm.ringing(now, self.dt)
+        # The alarm above follows only the output and diagnostics streams, at their shortest interval and from the
+        # start of the run, as native does.  THE BREAKAGE THIS FIXES: a stream of another name written more often, at
+        # another period or from a later start got the reflectivity and relative humidity of the last ring (5-minute
+        # radar files with 15-minute diagnostics: two files in three were copies).  Exact mode keeps native's alarm.
+        flags["diagnostics"] = (alarm is not None and alarm.ringing(now, self.dt)) or (
+            self.stream_diagnostics and getattr(c, "mode", "exact") != "exact")
+        flags["reflectivity_1km"] = (self.stream_reflectivity_1km and not flags["diagnostics"]
+                                     and getattr(c, "mode", "exact") != "exact")
+        self.stream_diagnostics = self.stream_reflectivity_1km = False
         # RP6 (correct mode): config_pbl_interval is the time between calls to the surface-layer, ocean
         # mixed-layer, land-surface, sea-ice, PBL and gravity wave drag schemes, which all step by dt_pbl;
         # between calls their state and tendencies are held, as WRF does with bldt/STEPBL
@@ -930,6 +1227,8 @@ class SlotCall:
     #: The run's MMM-physics choice (mmm_version.resolve: version, kim_tofd, tofd_factor) for YSU and the
     #: revised MM5 surface layer; None is the a4baf7f pin (module replays, library resolutions).
     mmm: Mapping[str, Any] | None = None
+    #: False until this process has called the boundary layer once: what it leaves behind is not of this run's air yet.
+    boundary_layer_ran: bool = True
 
 
 class DriverHooks(Protocol):
@@ -1166,6 +1465,8 @@ class NativeDriverHooks:
                     operations.update(("allocate_" + stem, "deallocate_" + stem))
             if o["config_bucket_update"] != "none" and o["config_bucket_radt"] > 0:
                 operations.add("update_radiation_diagnostics")
+            if sunshine_v842.wanted(config):
+                operations.add("scale_surface_sunshine")
             if config.active("radiation_lw") or config.active("radiation_sw"):
                 operations.add("deallocate_cloudiness")
                 if config.active("cloudiness"):
@@ -1282,6 +1583,9 @@ class PhysicsDriver:
         options = dict(c.execution_options)
         if slot == "gwdo" and c.active("ngw") and not c.native_embedded("ngw"):
             options["config_ngw_scheme"] = False
+        if slot == "oml":
+            # rainncv is one dynamics step's; this slot's own dt is the boundary-layer interval
+            options["dynamics_dt"] = float(self.manager.dt)
         service = next((name for name, row in load_table()["mpasphys_v842"].get("services", {}).items()
                         if slot is None and operation in row["operations"]), None)
         glue_backend = c.service_backends.get(service, Backend.NATIVE_CPU)
@@ -1359,6 +1663,9 @@ class PhysicsDriver:
         if flags.radiation_lw:
             glue("allocate_radiation_lw")
             run("radiation_lw")
+        # RP13, SW3 (correct mode): the surface shortwave follows the sun between radiation calls.
+        if sunshine_v842.wanted(c):
+            glue("scale_surface_sunshine")
         if c.options["config_bucket_update"] != "none" and c.options["config_bucket_radt"] > 0:
             glue("update_radiation_diagnostics")
         if c.active("radiation_sw") or c.active("radiation_lw"):

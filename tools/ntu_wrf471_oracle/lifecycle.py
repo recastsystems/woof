@@ -32,6 +32,8 @@ def exercise(capture, scratch, receipt):
     names=('thp','qv','qc','qr')+ntu.NTU_SPECIES
     fixed={name:cp.asarray(host[key]) for name,key in
            (('p','P'),('dz','DZ'),('pii','PII'),('w','W'))}
+    # The captures hold no specific volume: the dry air's density from the gas law.
+    fixed['rho_dry']=cp.asarray((host['P']/(287.0*host['TH']*host['PII']*(1.0+1.608*host['QV']))).astype('f4'))
     slots=dict(zip(ntu._FIELD2,ntu.PRECIPITATION_SLOTS))
     def setup(state):
         for i,name in enumerate(restart.STATE_SETUP_ARRAYS):

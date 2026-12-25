@@ -151,10 +151,16 @@ def describe():
         },
     }
     for model, distribution, module, commit, entrypoint, requirements in (
-        ("hex", "woof hex", "hexcore.simulated_radar",
-         "edd87c72eae24187bf860f1d763874b0873bd9c8",
-         "woof hex forecast ... --simulated-radar radar.toml --radar-window WINDOW",
-         ["companion forecast door forwards both radar arguments",
+        # woof hex has no radar option on its forecast door and no
+        # hexcore.simulated_radar module (wave2/hex, 21 Dec 2026); the commit
+        # this row used to name is in no hex history.  What it has is a radar
+        # column stream: WOOF_HEX_RADAR_MINUTES=5|10 makes the forecast write
+        # the columns rw_mpas_convert field_set=full reads between histories
+        # (woof/hex/forecast_start.py radar_streams), for a radar consumer.
+        ("hex", "woof hex", "hexcore.simulated_radar", None,
+         "none: woof hex forecast takes no radar option; WOOF_HEX_RADAR_MINUTES=5 or 10 "
+         "writes radar column frames between histories for a radar consumer",
+         ["a woof hex forecast option that forwards a radar request (woof hex has none)",
           "rw_mpas_convert field_set=full with the run mesh and initial vertical coordinate",
           "engine/companion compatibility admission for the installed artifacts"]),
         ("global", "gpuwm-global", "arwen_global.simulated_radar",

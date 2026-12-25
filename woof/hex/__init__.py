@@ -9,6 +9,13 @@ a package-wide numerical-equivalence, production-physics, or GPU claim.
 Modules carry their own frozen-source citations and exact refusal boundaries.
 """
 
+import sys as _sys
+
+if _sys.platform == "win32":        # before anything below reads os: Windows' own answers for the POSIX calls (windows_host)
+    from .windows_host import install as _install_windows_host
+
+    _install_windows_host()
+
 from collections.abc import Mapping
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _distribution_version

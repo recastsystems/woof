@@ -124,7 +124,9 @@ extern "C" __global__ void rla_scale(
 // supplied masks from the PRE-merge qc/qi, then the fraction replacement
 // (after the first timestep), then the mass merge, then the unsized radii.
 // cldfra, re_cloud and re_ice may be null (not present); every array is
-// (n,) in the same column-major-free flat order.
+// (n,) in the same column-major-free flat order.  replace_cldfra: 1 is
+// WRF's, 2 keeps the resolved cloud's fraction where MYNN has none
+// (gpuwm.core.mynn_radiation.resolved_cloud_kept).
 extern "C" __global__ void rla_mynn(
     long long n,
     float* __restrict__ qc, float* __restrict__ qi,
@@ -146,7 +148,7 @@ extern "C" __global__ void rla_mynn(
     bool ice_low = e < qi_below;
     bool supplied_liquid = liq_low && cloudy && (cb > 0.0f);
     bool supplied_ice = ice_low && cloudy && (ib > 0.0f);
-    if (cldfra != nullptr && replace_cldfra) cldfra[i] = fb;
+    if (cldfra != nullptr && (replace_cldfra == 1 || (replace_cldfra == 2 && cloudy))) cldfra[i] = fb;
     qc[i] = (liq_low && cloudy) ? RLA_AD(c, cb) : c;
     qi[i] = (ice_low && cloudy) ? RLA_AD(e, ib) : e;
     if (re_cloud != nullptr && supplied_liquid) re_cloud[i] = 0.0f;

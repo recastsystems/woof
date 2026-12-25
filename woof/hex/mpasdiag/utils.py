@@ -56,6 +56,15 @@ class DiagnosticsUtils:
                     return True
         return False
 
+    def window_closes(self, field_name: str) -> bool:
+        """Whether this output event ends the window of a running maximum, mean or accumulation.
+
+        Native: any due stream that writes the field ends it (field_will_be_written).  A provider that
+        names one owner per field sets ``windows`` (ResidentOutputDiagnostics, outside exact mode).
+        """
+        windows = getattr(self, 'windows', None)
+        return self.field_will_be_written(field_name) if windows is None else windows(field_name)
+
     def stream_inclusion_count(self, field_name: str,
                                direction: Direction = Direction.INPUT_OUTPUT,
                                include_inactive: bool = False) -> int:

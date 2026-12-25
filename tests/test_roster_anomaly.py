@@ -268,3 +268,36 @@ def test_each_time_judges_its_moisture_on_its_own_levels_when_times_interleave(t
         assert [entry["field"] for entry in row["moisture_detail"]] == ["SPFH", "Q2"], row["valid_time"]
     written = json.loads(anomaly.write_receipt().read_text(encoding="utf-8"))
     assert [row["valid_time"] for row in written["times"]] == sorted(row["valid_time"] for row in written["times"])
+
+
+def test_the_pattern_wind_is_turned_to_the_grid_as_the_starts_own_winds_are(tmp_path):
+    """THE BREAKAGE THIS PREVENTS (21 Dec 2026): the donor's eastward and northward wind was added to winds along the
+    grid without turning it, 6 degrees off at the corners of a 1500 km domain and 23 degrees over the lower 48."""
+    from woof.static.lambert import LambertGrid
+    grid = LambertGrid(33.0, -80.0, 28.0, 38.0, -80.0, 100000.0, 100000.0, NX + 1, NY + 1)
+    lat, lon = (np.asarray(value, dtype=np.float64) for value in grid.latlon_mass())
+    member, met = _anomaly(tmp_path), _met()
+    out = member.apply(met, lat, lon, start_time=START, rotation=grid.rotation_m())
+    # The true east and north of one step along the grid's rows, from the map's own latitudes and longitudes.
+    east = np.cos(np.radians(lat)) * np.gradient(lon, axis=1)
+    north = np.gradient(lat, axis=1)
+    length = np.hypot(east, north)
+    along = (DELTA["UU"] * east + DELTA["VV"] * north) / length
+    across = (DELTA["VV"] * east - DELTA["UU"] * north) / length
+    assert np.degrees(np.abs(np.arctan2(north, east))).max() > 3.0
+    level = 2                                                       # 850 hPa
+    du = out.fields["UU"][level].astype(np.float64) - met.fields["UU"][level]
+    dv = out.fields["VV"][level].astype(np.float64) - met.fields["VV"][level]
+    assert np.abs(du[:, 2:-2] - 0.5 * (along[:, 2:-1] + along[:, 1:-2])).max() < 1e-4
+    assert np.abs(dv[1:-1, 1:-1] - 0.5 * (across[1:] + across[:-1])[:, 1:-1]).max() < 1e-4
+    du10 = out.fields["U10"].astype(np.float64)[:, 2:-2]
+    surface = (DELTA["U10"] * east + DELTA["V10"] * north) / length
+    assert np.abs(du10 - 0.5 * (surface[:, 2:-1] + surface[:, 1:-2])).max() < 1e-4
+
+
+def test_the_preparation_hands_the_pattern_its_grids_turning():
+    import inspect
+    from woof import mapped_direct
+    source = inspect.getsource(mapped_direct)
+    call = source[source.index("met = anomaly.apply("):][:240]
+    assert "rotation=grid.rotation_m()" in call

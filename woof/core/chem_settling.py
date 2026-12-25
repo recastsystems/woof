@@ -54,7 +54,7 @@ def launch_settling(rows, parameters, *, temp, pressure, dz, rho, qv, dt,
     dust diagnostics. The returned workspace/nsteps may be reused next call.
     Positive dz, pressure, temperature and rho are the caller's met contract.
     """
-    from woof.core.kernels import get_kernel
+    from woof.core.chem_forms import chem_kernel
     import cupy as cp
     rows = list(rows)
     shape = temp.shape
@@ -96,7 +96,7 @@ def launch_settling(rows, parameters, *, temp, pressure, dz, rho, qv, dt,
             _pointers(accumulators),_pointers(velocities),temp,pressure,dz,rho,qv,
             workspace,nsteps,*map(np.int32,(nz,ny*nx,nr,arm=="gerber")),
             np.float32(dt),np.float32(gravity),np.float32(dyn_visc))
-    get_kernel("chem_settling","chem_settling_gocart")(((ny*nx+127)//128,),(128,),args)
+    chem_kernel("chem_settling","chem_settling_gocart","CHEM_REAL_STEP")(((ny*nx+127)//128,),(128,),args)
     return {"workspace":workspace,"nsteps":nsteps}
 
 

@@ -5,13 +5,15 @@ import pytest
 from woof.core import kernels
 
 BASE_SOURCES = {
+    # RE-PINNED for 3.0.20: the three NSSL units below moved on purpose (8d7d2ff47c, 8fa535d40c, 634f5f7c9b, 6181318cb6: the
+    # exact unit's corrections, rain and cloud ice at the ground, shedding held to what was collected).
     # The CCN override and the graupel number bound each have their
     # own macro. The production fast path enables the latter whenever
     # frozen fields are present. Check the original source separately.
-    'nssl2_nucond_default.cu': 'ee7af417f2d1c11dc05bbc81f79c51cb81e13558982349c85afe88a630a22a93',
+    'nssl2_nucond_default.cu': '38d4f42e989e75728791331c22c9290efdc3acf74e91b03226d022b73a078cc6',
     'nssl2_default.cu': '37173f1bcc9ec0fd6c6f4afe060c0d984bcd14abc5d4841d05aa62e6ac85d3ea',
-    'nssl2_fused_gs_default.cu': '07dff4bf34509e89b75683a83d356c4691b6eab1aa96140af3e6fa5b00fe429b',
-    'nssl2_driver_support_default.cu': '5f0c1fa888b7d350fa6c8274d932f3f5721c08e59f9ee06d93312d62dbdcf4bb',
+    'nssl2_fused_gs_default.cu': '58188012e94f09df136911e911d1231603fbf42ba7b251d2149f45be50799459',
+    'nssl2_driver_support_default.cu': '761ea636e4b0ade3fefc7f2634d24f6c12119df324db5e71967ec080ac83ab75',
     'nssl2_diagnostics_default.cu': 'a95ae9e0bc3dd20a13865cfa6d1148d2a78ee5d7c17c9c1bca9a0c8dbdf19868',
     # ysu_default.cu since b00a0b9ecb1: ae709149b5a reworded a measured-on
     # comment (an export hit) and the calm-column early exit was removed
@@ -30,8 +32,8 @@ BASE_SOURCES = {
 
 # The 2.8.9 sources with variable CCN and the graupel bound disabled.
 DEFAULT_COMPILED = {
-    'nssl2_nucond_default.cu': 'b4819a1e912924fe2e30c33897585e3a46c32e89dcb3ab43eb1ee32b212b6db1',
-    'nssl2_driver_support_default.cu': '12f193c6918056b995577930304867cd8369a46ab1facfcde589d244cbd6eca8',
+    'nssl2_nucond_default.cu': 'ea80562e412b1d4d46c3ad4c957c32fad91abcb3e1499eaf71af0c1e6624bb12',
+    'nssl2_driver_support_default.cu': 'f4d7e1cb607d874956a24f7fdf034aec916d0fcebf55ff95fe0396643553aeb4',
 }
 
 

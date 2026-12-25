@@ -518,7 +518,8 @@ def test_the_runner_prices_the_child_on_the_card_whatever_the_tiles_setting(
                   - profile.reservation_bytes(widest_other))
     workspace = 4 * math.prod(hail.workspace_shape(child.nz, child.nx * child.ny))
     assert review.peak_envelope_bytes > (
-        14 * GIB - frame_left + math.ceil(1.13 * workspace))
+        # 3.0.20 stopped keeping, and pricing, held arrays: 71 MB on this child.
+        14 * GIB - 71 * 10 ** 6 - frame_left + math.ceil(1.13 * workspace))
 
     # The card was read on both settings, before the decision, and the
     # runner's record names it, off included: this block is what
@@ -723,7 +724,8 @@ def test_shallow_child_prices_one_complete_interval_and_the_retained_pool(fast_c
     tables = next(i for i in estimate.domains[0].items if i.name == "lbc_forcing_tables")
     # All 22 fields, four sides, value and tendency.
     assert tables.nbytes == 55_491_296
-    assert estimate.alloc_estimate_bytes >= 3_663_185_920
+    # 3,663,185,920 B until 3.0.20 stopped keeping, and pricing, held arrays (-2.1 MB on this child).
+    assert estimate.alloc_estimate_bytes >= 3_661_000_000
     assert estimate.peak_envelope_bytes == (
         estimate.alloc_estimate_bytes + estimate.non_pool_device_bytes)
 
@@ -738,7 +740,8 @@ def test_child_price_grows_with_work_and_preserves_streamed_plan(fast_cuda):
     cfg = _fine_child(nx=735, ny=696, sf_surface_mosaic=0)
     price = _fine_price(cfg, mode="on", budget=16 * GIB)
     assert price.mode == "streamed"
-    assert 13147 * 2**20 <= price.decision.resident_bytes <= 1.15 * 12847 * 2**20
+    # 13,147 MiB until 3.0.20 stopped keeping, and pricing, held arrays; 13,094 MiB since.
+    assert 13090 * 2**20 <= price.decision.resident_bytes <= 1.15 * 12847 * 2**20
     exp = experiment_from_run_config(cfg, downscale_pricing.PRICING_EPOCH)
     reference = preflight.estimate_experiment(exp, profile=price.estimate.local_memory_profile)
     assert price.options.resident_snapshot_bytes == downscale_pricing.resident_snapshot_bytes(

@@ -23,6 +23,8 @@ from woof import source_normalization as norm
 from woof.source_cycles import cycle_grid_for
 
 FIXTURE = Path(__file__).with_name("fixtures") / "icon-d2-2026092712-headers.json"
+#: The ice thickness of both ICONs, from the v1 tree.
+ICE_THICKNESS = FIXTURE.with_name("icon-ice-thickness-2026122200-headers.json")
 NORMALIZER = "icon-d2-gdt101-model-level-v1"
 CYCLE = datetime(2026, 9, 27, 12)
 MODEL_LEVELS = tuple(range(1, 66))
@@ -142,9 +144,9 @@ def test_a_fetched_window_is_exactly_the_inventory_the_normalization_accepts(spe
     plan = fetch_routes.resolve_request("icon-d2", cycle=CYCLE, hours=3)
     paths = [Path("/not-downloaded") / name for name in plan.primary_files]
     objects = norm.validate_inventory(spec, paths)
-    assert len(objects) == len(paths) == 675 * 4 + 71
+    assert len(objects) == len(paths) == 675 * 4 + 72
     assert ({o.field for o in objects if o.kind == "time-invariant"}
-            == {"clat", "clon", "fr_ice", "fr_land", "hsurf", "hhl"})
+            == {"clat", "clon", "fr_ice", "h_ice", "fr_land", "hsurf", "hhl"})
     assert {o.level for o in objects if o.field == "t"} == set(MODEL_LEVELS)
     assert all(o.level is None for o in objects if o.kind == "single-level")
     assert {o.lead for o in objects if o.lead is not None} == {0, 1, 2, 3}
@@ -207,9 +209,9 @@ def test_a_download_is_priced_from_its_measured_row():
 
     estimate = download_budget.download_estimate(
         {"source": "icon-d2", "cycle": "2026-09-27T12", "hours": 3})
-    assert estimate["objects"] == 675 * 4 + 71
+    assert estimate["objects"] == 675 * 4 + 72
     assert estimate["bytes"] == pytest.approx(
-        675 * 4 * 628500 + 69 * 208600 + 2 * 415200, rel=1e-6)
+        675 * 4 * 628500 + 70 * 208600 + 2 * 415200, rel=1e-6)
 
 
 # ---------------------------------------------------------------------------
@@ -271,6 +273,9 @@ def test_the_fixture_covers_every_field_the_document_declares(fixture, spec):
     model = json.loads(FIXTURE.with_name("icon-d2-model-level-headers.json")
                        .read_text(encoding="utf-8"))
     named.update(row["field"] for row in model)
+    ice = json.loads(ICE_THICKNESS.read_text(encoding="utf-8"))["objects"]
+    named.update(norm.parse_object(spec, Path("/f") / row["object"]).field for row in ice
+                 if row["object"].startswith("icon-d2"))
     assert named == set(spec.fields), sorted(set(spec.fields) - named)
 
 

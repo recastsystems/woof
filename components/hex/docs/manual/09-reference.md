@@ -5,7 +5,7 @@
 | command | what it does | needs |
 | --- | --- | --- |
 | `woof hex version` | report the installed distribution, version, package path | nothing |
-| `woof hex doctor [--explain] [--json]` | report every estate this install can reach; exit 1 while a required one is missing | nothing |
+| `woof hex doctor [--explain] [--json]` | say whether this machine can run a forecast and what to type next; exit 1 when it cannot | nothing |
 | `woof hex mesh-check --grid G --static S` | validate a mesh pair; print dimensions and SHA-256 digests; a regional cull gains a `regional` receipt block; `--grid-only --grid G` validates a grid before its static exists | the pair (or the grid alone) |
 | `woof hex oracle-gate --grid G --static S --fixtures DIR` | replay the source-extracted Fortran M1 fixtures against a mesh | a source checkout's oracle fixtures |
 | `woof hex cull --parent-grid G --parent-static S --parent-init I --region R` | cut a limited-area grid, static and init out of a global case; `init` refuses a regional grid by name, so this is how a limited-area case gets an init at all | `rw_mpas_mesh`, the global triple, one region row |
@@ -16,7 +16,7 @@
 | `woof hex render ...` | history → product PNGs (chapter 7) | `rw_mpas_convert`, `rw_wrfbatch` |
 | `woof mesh ...` | generate a grid + static pair (chapter 4; engine door) | `rw_mpas_mesh`, `rw_mpas_static`, WPS_GEOG |
 | `woof fetch-bridges` | stage the engine's published binary bundle into `~/.woof/bridges` | network |
-| `woof fetch-geog --root DIR [--list]` | stage / inventory the WPS_GEOG archive | network, ~28 GiB unpacked |
+| `woof fetch-geog --root DIR [--list]` | stage / inventory the WPS_GEOG archive | network, about 32 GB of disk |
 
 Under the forecast door (chapter 6):
 `tools/run_cuda_v841_forecast_mesh.py` (registered-mesh runner, with
@@ -43,7 +43,7 @@ the shape, the knees and the inversion. `--device-fixed-mib` /
 ledger you have run; they are no longer the remedy of first resort, and
 they are one row that must be given together.
 
-`woof hex --help` and `<door> --help` are the authoritative flag lists;
+`woof hex --help-all` and `<door> --help-all` are the authoritative flag lists;
 chapter 5.3 tabulates the init switches, chapter 7.5 the render selection.
 
 What each door has been measured on, and what a run past it does since 0.7.4 (one line instead of a refusal), is
@@ -75,11 +75,30 @@ the woof bridge directories; the prebuilt wheel carries three there,
 `rw_mpas_geometry`, `rw_mpas_stream` and `rw_mpas_static`, because no released
 woof carries the versions this release needs ([engine bridges](../engine-bridges.md)).
 
-Other variables: `WOOF_HEX_NO_LOCAL_GPU=1` / `GPUWM_NO_LOCAL_GPU=1` ban
-device contact; `GPUWM_WPS_GEOG` names the geog root for `woof mesh`;
-`WOOF_HEX_STEP_STALL_S` is how long a map step may do nothing before it is
-stopped and named (seconds, 600; 0 turns it off; [the product
-door](../products-door.md)).
+The other switches a user may want. An option on the command line, where there is one, wins over the environment:
+
+| switch | option | what it does |
+|---|---|---|
+| `WOOF_HEX_FAST_DEFAULT=0` | `--fast off` | runs the default of woof hex 0.7.13 in place of the binary32 default ([fast mode](../fast-mode.md)) |
+| `WOOF_HEX_NUMERICS=strict` | `--numerics strict` | the proof mode, byte for byte with native MPAS-A |
+| `WOOF_HEX_START_NUMBERS=zero` | `--noaa-settings` sets it with the rest | an RRFS start leaves the counts of drops and ice at zero where the source has mass alone, as NOAA's does ([hrrrv5 and NOAA's RRFS v2](../hrrrv5-and-noaa.md)) |
+| `WOOF_HEX_RUC_SNOW=ruclsm` | | RUC's snow as NOAA-GSL's code has it, in place of the HRRR's ([physics suites](../physics-suites.md)) |
+| `WOOF_HEX_RUC_TRANSPIRATION=ruclsm` | `--noaa-settings` sets it with the rest | RUC's plant coefficient as NOAA-GSL's code has it, in place of the leaf area's; `crop` scales crops and grassland alone, `fao56` adds FAO-56's water stress (experimental) ([physics suites](../physics-suites.md)) |
+| `WOOF_HEX_RUC_WATER=ruclsm` | `--noaa-settings` sets it with the rest | RUC's water on land as NOAA-GSL's code has it: melt of patchy snow lost, dew taken twice by the soil, wet bare soil giving more than the air receives, and what drains at the bottom in no output ([physics suites](../physics-suites.md)) |
+| `WOOF_HEX_RUC_GROUND_COVER=0` | `--noaa-settings` sets it with the rest | the soil under plants joined to the skin with the bare soil's conductivity, as NOAA-GSL's code has it ([physics suites](../physics-suites.md)) |
+| `WOOF_HEX_RUC_GROUND_STEP=ruclsm` | `--noaa-settings` sets it with the rest | RUC's ground as NOAA-GSL's code has it: 2 to 8 % too little vapour over wet ground, heat lost or made between dry and wet soil, and the heat of only a part of the dew and of the frost on snow ([physics suites](../physics-suites.md)) |
+| `WOOF_HEX_RUC_HEAT=whole` | experimental, off | RUC's soil and snow keep the heat that enters them where soil freezes or thaws and under thin or patchy snow ([physics suites](../physics-suites.md)) |
+| `WOOF_HEX_STABLE_SURFACE=mynn` | | the MYNN surface layer's own limit in calm, cold air ([physics suites](../physics-suites.md)) |
+| `WOOF_HEX_HISTORY_CODEC` | `--history-codec` | how history files are compressed |
+| `WOOF_HEX_SCREEN=full` | | every line of every stage on the screen, not in the output log |
+| `WOOF_HEX_CACHE_ROOT` | | the folder that holds every cache; [caches](../caches.md) has a switch for each one |
+| `WOOF_HEX_STEP_STALL_S` | | how long a map step may do nothing before it is stopped and named (seconds, 600; 0 turns it off; [the product door](../products-door.md)) |
+| `WOOF_HEX_LICENCE_OPT_IN` | `--licence-opt-in` | accepts the licence of a scheme that is not Apache-2.0 |
+| `WOOF_HEX_NO_LOCAL_GPU=1` | | no command touches a GPU of this machine (`GPUWM_NO_LOCAL_GPU=1` as well) |
+| `GPUWM_WPS_GEOG` | `--geog` | the folder of the WPS geography |
+
+A `WOOF_HEX_` or `GPUWM_FWD_` name that is set and that nothing in the release reads gets one line at the start of the
+command, with the nearest name there is. The members of fast mode are in [fast mode](../fast-mode.md).
 
 ## 9.3 The mesh registry
 
@@ -150,21 +169,20 @@ by omission.
 ## 9.6 Names that matter
 
 - Distribution and command: `woof hex`. Import namespace: `woof.hex`,
-  renamed from `mpas_port` at 0.2.0 and settled there (README, *The import
-  namespace*). There is no alias shim.
-- Engine versions: It runs on the published gpuwm 3.0.14, 3.0.15, 3.0.16,
-  3.0.17 and 3.0.18 (`gpuwm>=3.0.14,<4`). Any 3.x from the minimum installs, so installing
-  woof hex never downgrades an engine you already have, and no engine is
-  refused for being newer than the ones tested. `woof hex doctor` says
-  whether the installed engine is one of them and names the features it is too
-  old for (section 9.7).
+  renamed from `mpas_port` at 0.2.0 and settled there ([kernel packs](../kernel-packs.md#the-import-namespace),
+  *The import namespace*). There is no alias shim.
+- Engine versions: It runs on the published gpuwm 3.1.0 (`gpuwm>=3.1.0,<4`).
+  Any 3.x from the minimum installs, so installing woof hex never downgrades an
+  engine you already have, and no engine is refused for being newer than the one
+  tested. Beside an older one every command that needs the engine stops and
+  prints the line that updates it, and `woof hex doctor` says the same.
 - Engine bytes: the sixteen-file seam manifest in `woof.hex.engine_pin` is a
   record, not a wall. A forecast runs on an engine whose files match no
   measured row, and its receipt records the comparison (`arwen_engine_pin`:
   declared version, measured version, the moved and absent files). An engine
   whose radiation helper files no row holds runs its own radiation path, with
   one line and the digests recorded. An engine that is not on PyPI (a local
-  version such as `3.0.14+x.1`, which the range resolves) is named as itself
+  version such as `3.1.0+x.1`, which the range resolves) is named as itself
   when a measured row in `woof.hex.engine_pin.ADMITTED_ENGINES` holds its
   version and bytes. A tree passed as `--gpuwm-checkout` may be any woof that
   carries `woof/core/mpas_column_batch.py`. The x4 full-physics proof keeps
@@ -180,23 +198,15 @@ by omission.
   terms forbid sale). No default runs code that cannot be sold: a selection
   of `config_lsm_scheme='sf_noahmp'` is refused unless the run names the
   terms with `--licence-opt-in ucar-noahmp` (`WOOF_HEX_LICENCE_OPT_IN`), and
-  such a run says so on its console and in `physics.licence_opt_in`. The Noah-MP that runs by default is the WOOF-ArWen
-  suite's WRF-lineage v4.x (WRF public-domain notice), not MPAS-bitwise. This
+  such a run says so on its console and in `physics.licence_opt_in`. A region or a forecast that names
+  no physics runs MPAS-A's Noah; the Noah-MP of the WOOF-ArWen suites and of `gfs_v17` is the WRF-lineage v4.x (WRF
+  public-domain notice), not MPAS-bitwise. This
   is not the version available from LANS and UCAR, and neither they nor their
   contributors endorse it.
 
 ## 9.7 What needs a newer woof
 
-The minimum runs everything not in this table.
+Every feature of this release runs on the minimum.
 
-| Feature | Needs | With an older woof it |
-|---|---|---|
-| WeatherNext 2 and WeatherNext 2 Cyclones starts (the `earth2-weathernext2` and `earth2-weathernext-cyclones` sources) | gpuwm 3.0.18 | is refused by name before any download |
-| P3 or ISHMAEL microphysics (`mp_p3`) with a convection scheme | gpuwm 3.0.16 | is refused by name before any download |
-| `gfs_v17` land in full sun: Noah-MP's canopy resistance on the air temperature | gpuwm 3.0.16 | runs NOAA's land code as written: short vegetation on dry afternoon land can reach 60 to 85 C skin (docs/gfs-v17.md) |
-| Ensemble percentile and gust maps (`--ensemble-percentiles`) | gpuwm 3.0.16 | draws the other ensemble maps, and the receipt says why the percentiles are absent; `--ensemble-percentiles-only` is refused |
-| ICON, ICON-EU and ICON-D2 starts on a suite with the RUC land surface (`rrfs_v2_dev`, `hrrrv5`) | gpuwm 3.0.15 | is refused by name before any download |
-| `eofK` members in a zoom roster | gpuwm 3.0.15 | is refused by name; a member number works |
-
-The versions, this table and the checks that act on them come from one file,
+The versions and the checks that act on them come from one file,
 `woof/hex/data/engine-support.v1.json`.

@@ -286,6 +286,23 @@ def test_members_of_one_configuration_share_one_tag(monkeypatch):
     assert tag != kernel_plan.default_tag_text(member(1, "2023-07-09_19:00:00")[:-1] + ["900"])
 
 
+def test_every_segment_of_a_moving_run_has_one_tag(monkeypatch):
+    """Each region's own name, files and remaining hours made a plan of its own, which no later segment could find."""
+    from woof.hex.moving_control import CONTROL_ENV
+
+    monkeypatch.setenv("WOOF_HEX_NUMERICS", "fast")
+    def segment(member, hours, dt="18.75"):
+        return ["forecast", "--mesh", member, "--grid", f"/m/{member}.grid.nc", "--static", f"/m/{member}.static.nc",
+                "--init", f"/m/{member}.init.nc", "--hours", hours, "--dt", dt, "--physics-suite=gfs_v17"]
+    monkeypatch.delenv(CONTROL_ENV, raising=False)
+    assert kernel_plan.default_tag_text(segment("start", "6")) != kernel_plan.default_tag_text(segment("mn1", "6"))
+    monkeypatch.setenv(CONTROL_ENV, "/run/segment-001/control")
+    tag = kernel_plan.default_tag_text(segment("start", "6"))
+    assert tag == kernel_plan.default_tag_text(segment("mn05850e27650", "5.5"))
+    assert tag != kernel_plan.default_tag_text(segment("start", "6", dt="20"))
+    assert tag != kernel_plan.default_tag_text(segment("start", "6")[:-1])
+
+
 def _cupy_program(tag):
     """CuPy's cached route names its program after the disk entry: <sha1>.cubin.cu."""
     import hashlib
@@ -491,7 +508,7 @@ def test_aot_covered_plan_does_not_bind_unused_warm_headers(monkeypatch, plan_di
     row = dict(source_sha256=aot.source_hash("packed"), options=[], arch="sm_89",
                compiler_route="direct-nvrtc", compile_request=dict(filename="kern.cu"))
     monkeypatch.setattr(aot, "Pack", lambda: SimpleNamespace(
-        reason=None if pack_valid else "compiler_mismatch", rows=[row], _architectures={"sm_89"}))
+        reason=None if pack_valid else "compiler_mismatch", rows=[row], holds=lambda sm: pack_valid and sm == "sm_89"))
     monkeypatch.setattr(kernel_plan, "_catalog_rows", lambda arch: [])
     restored = []
     def restore(arguments, arch):
@@ -821,8 +838,10 @@ def test_compile_pool_default_is_capped_by_available_memory(monkeypatch):
     per worker within compile_memory.SHARE of the available memory; the
     variable sets the count instead."""
     from woof.ingest import preparation_workers
+    from woof.hex import cpu_budget
     monkeypatch.delenv(kernel_plan.WORKERS_ENVIRONMENT, raising=False)
     monkeypatch.setattr(kernel_plan.os, "sched_getaffinity", lambda pid: set(range(32)), raising=False)
+    monkeypatch.setattr(cpu_budget, "cgroup_cpus", lambda *a, **k: None)      # the quota of a container running this test
     monkeypatch.setattr(preparation_workers, "host_available_bytes", lambda *a, **k: 16 << 30)
     assert kernel_plan._workers() == 8              # 16 GiB * 0.5 / 1 GiB
     monkeypatch.setattr(preparation_workers, "host_available_bytes", lambda *a, **k: 1 << 29)

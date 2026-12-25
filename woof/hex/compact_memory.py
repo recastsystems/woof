@@ -124,9 +124,74 @@ def default_workspace_policy():
     return not any(os.environ.get(key) for key in overrides)
 
 
+def _peak_at(row, cells):
+    """A row's measured peak at ``cells``, straight between its samples."""
+    points = [(point['cells'], point['peak_bytes']) for point in row['samples']]
+    if len(points) == 1:
+        return float(points[0][1])
+    index = next((i for i in range(1, len(points)) if cells <= points[i][0]), len(points) - 1)
+    (x0, y0), (x1, y1) = points[index-1:index+1]
+    return y0 + (y1 - y0) * (cells - x0) / (x1 - x0)
+
+
+#: The measured rows are runs whose radiation took at most 1,024 columns at a time (November 2026). Since 0.7.10 it takes
+#: up to 4,096 where memory is free, which holds more: 120 km, 55 levels, convection_permitting, one hour on a 24 GB card
+#: of 128 multiprocessors held 7,422 to 8,950 MiB with wide batches and 6,586 with narrow ones, every history value the
+#: same (211,034,304 of them). A card with less than this over the price takes narrow batches (:func:`settle_radiation`).
+#: THE BREAKAGE IT PREVENTS (0.7.13): a card with just the memory asked for was asked the narrow run's price and began a
+#: wide one, which had to find its room in what the rest of the run left.
+WIDE_RADIATION_MIB = 2_364
+RADIATION_WIDE = 'WOOF_HEX_RADIATION_WIDE'
+
+
+def settle_radiation(*, required_bytes, free_bytes, environ=None):
+    """Narrow radiation batches for an MPAS-suite run, globe or region, whose card has the price free and no room for
+    wide ones: the words, or None where nothing changes. A width the user named stays."""
+    env = os.environ if environ is None else environ
+    if (str(env.get(RADIATION_WIDE, '')).strip()
+            or free_bytes >= required_bytes + WIDE_RADIATION_MIB * MIB):
+        return None
+    env[RADIATION_WIDE] = '0'
+    return (f'woof hex: {free_bytes / MIB:,.0f} MiB is free on the card, so the radiation takes 1,024 columns at a time '
+            'instead of 4,096: the same forecast, value for value')
+
+
+def _carried_row(rows, multiprocessors):
+    """The row of a card nobody measured, from the measured cards of its kind (same suite, shape, numerics and threads a
+    multiprocessor), or None.
+
+    THE BREAKAGE IT PREVENTS (0.7.13): 120 km with convection_permitting was asked 5,876 MiB on the one 16 GB card that
+    was measured and 10,078 MiB on every other small card, so a 10 GB card (9,097 MiB free) was refused a run the manual
+    shows it doing. What differs between two cards at one shape is what their threads hold (kernel stacks and per-thread
+    scratch), which grows with the multiprocessors: a card with no more of them than a measured one holds no more than
+    it did, and one between two measured cards lies between them. A card larger than all of them keeps the older price.
+    The margin is the route's 10 per cent, not a measured card's 256 MiB: a 24 GB card was asked 8,085 MiB for the
+    120 km run that held 6,586 there (:data:`WIDE_RADIATION_MIB`)."""
+    rows = [row for row in rows if row['samples'][-1].get('status') != 'out_of_memory']
+    above = min((row for row in rows if row['card_sm'] >= multiprocessors), key=lambda row: row['card_sm'], default=None)
+    if above is None:
+        return None
+    below = max((row for row in rows if row['card_sm'] < multiprocessors), key=lambda row: row['card_sm'], default=None)
+    cells = [point['cells'] for point in above['samples']]
+    if below is None:
+        samples = [{'cells': size, 'peak_bytes': _peak_at(above, size)} for size in cells]
+        basis = f"the measured {above['card_sm']}-SM card, which holds no less"
+    else:
+        low = max(above['samples'][0]['cells'], below['samples'][0]['cells'])
+        high = min(above['samples'][-1]['cells'], below['samples'][-1]['cells'])
+        cells = sorted({size for size in cells + [point['cells'] for point in below['samples']] if low <= size <= high})
+        share = (multiprocessors - below['card_sm']) / (above['card_sm'] - below['card_sm'])
+        samples = [{'cells': size, 'peak_bytes': _peak_at(below, size)
+                    + max(0.0, _peak_at(above, size) - _peak_at(below, size)) * share} for size in cells]
+        basis = f"between the measured {below['card_sm']}-SM and {above['card_sm']}-SM cards"
+    return {**above, 'samples': samples, 'run_margin_fraction': ROUTE_RUN_MARGIN, 'card_sm': multiprocessors,
+            'provenance': f"{multiprocessors} SM, not measured: {basis}; {above['provenance']}"}
+
+
 def compact_model(card, configuration, levels, *, route, suite=None, rollback_armed=False,
                   cells=None, physics=(), whole_run=None):
-    """Return a qualified row, never borrow it for another card or suite."""
+    """The measured row of this card, else the rows of other cards carried to its size (:func:`_carried_samples`);
+    never another suite's, shape's or numerics' row. None where neither prices the run."""
     from . import numerics
     from .device_admission import ROLLBACK_ARMED_BYTES_PER_CELL
     if not default_workspace_policy():
@@ -135,20 +200,22 @@ def compact_model(card, configuration, levels, *, route, suite=None, rollback_ar
     if suite is None:
         from .physics_default import default_suite
         suite = 'arwen_mpas_column' if route == 'arwen' else default_suite()
-    matches = [row for row in measured_rows()
+    alike = [row for row in measured_rows()
         if row['route'] == route and row['suite'] == suite
         and (whole_run is None or (row.get('run_margin_fraction') is not None) == whole_run)
         and any(tuple(sorted(options)) == physics
                 for options in (row.get('physics', ()), *row.get('physics_variants', ())))
         and row.get('numerics', 'fast') == arithmetic
         and row['configuration'] == configuration and row['levels'] == int(levels)
-        and row['card_sm'] == card.multiprocessors
         and row['card_threads_per_sm'] == card.max_threads_per_sm
-        and row['card_name_contains'] in card.name
         and (row.get('only_cells') is None or cells == row['only_cells'])
         and cells is not None
         and row['samples'][0]['cells'] <= cells
         and (cells <= row['samples'][-1]['cells'] or row['samples'][-1].get('status') == 'out_of_memory')]
+    matches = [row for row in alike if row['card_sm'] == card.multiprocessors and row['card_name_contains'] in card.name]
+    if not matches and whole_run is not True:
+        carried = _carried_row(alike, card.multiprocessors)
+        matches = [] if carried is None else [carried]
     if not matches:
         return None
     row, = matches

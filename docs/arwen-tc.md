@@ -106,7 +106,7 @@ Equation sources and observational curve provenance are cited beside each
 implementation. Spectral-wave coupling belongs to a separate capability.
 
 For hurricane wind maps, the stock 60 kt legend is too narrow. The native
-renderer theme accepts an explicit `colormaps.levels` row in displayed units;
+renderer theme accepts an explicit `colormaps.levels` row (here in kt);
 use the same row for every arm and time, for example:
 
 ```json

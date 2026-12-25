@@ -167,9 +167,10 @@ RESTART_AND_IMPORT: dict[str, tuple[str, ...]] = {
         "is preserved.",
 
         "A namelist that omits input_from_file, or gives it a short "
-        "per-domain column, keeps WRF's Registry default of .true. for "
-        "the omitted entries on import-namelist, run --wrfinput and "
-        "run --met-em. Explicit values retain their normal validation.",
+        "per-domain column, starts every domain from its own file on "
+        "import-namelist, run --wrfinput and run --met-em. (WRF's Registry "
+        "default is .false., a nest started from its parent; the import "
+        "says so.) Explicit values retain their normal validation.",
 
         "use_theta_m = 1 in an imported namelist is no longer refused on the "
         "met_em and wrfinput doors. 2.7.0 to 2.9.11 emitted it as 0, "

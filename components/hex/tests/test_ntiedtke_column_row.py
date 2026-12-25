@@ -443,3 +443,19 @@ def test_an_engine_without_per_cell_dx_is_refused_on_a_variable_mesh(monkeypatch
     monkeypatch.setenv(row.SCALE_AWARE_ENV, "off")
     with pytest.raises(row.NtiedtkeRowError, match="carries the switch"):
         row.run_ntiedtke_column_batch(**uniform)
+
+
+def test_the_per_column_switch_reaches_the_engine_as_one_boolean_per_column():
+    """convection_admission.column_switch: cells under 3 km run no scheme; without it nothing sealed changes."""
+    values = _mapping(scheme="gf", cumulus_seconds=60.0)
+    plain = SealedArwenConstructorV841.from_mapping(dict(values))
+    assert "cumulus_active_column" not in plain.arwen_kwargs()
+    spacing = np.full(values["n_columns"], 12000.0, np.float32)
+    spacing[:2] = 1000.0
+    sealed = SealedArwenConstructorV841.from_mapping(
+        {**values, "dx_column_m": spacing, "cumulus_off_below_m": 3000.0})
+    kwargs = sealed.arwen_kwargs()
+    assert "cumulus_off_below_m" not in kwargs
+    assert kwargs["cumulus_active_column"].tolist() == [False, False] + [True] * (values["n_columns"] - 2)
+    assert sealed.identity_sha256 != plain.identity_sha256
+    assert set(kwargs) - set(plain.arwen_kwargs()) == {"cumulus_active_column"}

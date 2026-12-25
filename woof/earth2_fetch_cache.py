@@ -173,8 +173,8 @@ def _verify(spec, path, *, explicit_input=False):
     # bounds select cycle positions; the authored parent is checked separately.
     crop = area
     if spec["area"] is not None:
-        crop = [max(-90., area[0] - .5), (area[1] - .5) % 360,
-                min(90., area[2] + .5), (area[3] + .5) % 360]
+        from woof.earth2_run import crop_box
+        crop = crop_box(area)
     if not (explicit_input and area is None) and not covers_area(request["area"], crop):
         raise ValueError("fetch cache area differs; available area does not cover the requested domain")
     receipt["input_coverage"] = dict(available_area=request["area"], requested_area=crop,

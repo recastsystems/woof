@@ -77,10 +77,64 @@ pub fn checked_in_us_counties_5m_root() -> Option<PathBuf> {
 }
 
 fn workspace_basemap_subdir(name: &str) -> Option<PathBuf> {
-    basemap_root_candidates()
+    let found = basemap_root_candidates()
         .into_iter()
         .map(|root| root.join(name))
-        .find(|path| path.exists())
+        .find(|path| path.exists());
+    if found.is_none() && name.starts_with("natural_earth") {
+        say_once_when_no_basemap();
+    }
+    found
+}
+
+/// The places the renderer looks for its border data, in words.
+fn basemap_places() -> String {
+    let var = |name: &str| {
+        std::env::var_os(name)
+            .map(|value| PathBuf::from(value).display().to_string())
+            .unwrap_or_else(|| "unset".to_string())
+    };
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.display().to_string()))
+        .unwrap_or_else(|| "unknown".to_string());
+    let cwd = std::env::current_dir()
+        .map(|dir| dir.display().to_string())
+        .unwrap_or_else(|_| "unknown".to_string());
+    format!(
+        "RUSTWX_BASEMAP_DIR ({}), RUSTWX_ASSETS_DIR/basemap ({}), assets/basemap above the renderer ({exe}) and \
+         assets/basemap or basemap above the working folder ({cwd})",
+        var("RUSTWX_BASEMAP_DIR"),
+        var("RUSTWX_ASSETS_DIR")
+    )
+}
+
+/// The line a run that finds no border data prints, or `None` when one of `candidates` holds the Natural Earth sets.
+/// THE BREAKAGE THIS PREVENTS (maps-fields, 21 Dec 2026): the renderer run on its own from a build folder outside the
+/// source tree, with RUSTWX_BASEMAP_DIR unset, drew every map of a 3 km frame without a coastline, border or county
+/// line and said nothing. A folder without the coastline files in it (a copy that left the .shp files out, 23 Dec 2026)
+/// did the same.
+pub fn no_basemap_line(candidates: &[PathBuf], places: &str) -> Option<String> {
+    let found = candidates
+        .iter()
+        .any(|root| ["natural_earth_10m/ne_10m_coastline.shp", "natural_earth_110m/ne_110m_coastline.shp"]
+            .iter().any(|file| root.join(file).is_file()));
+    (!found).then(|| {
+        format!(
+            "BASEMAP none found under {places}: maps are drawn without coastlines, borders or county lines; set \
+             RUSTWX_BASEMAP_DIR to the basemap folder (assets/basemap of the source tree or the gpuwm-data companion)"
+        )
+    })
+}
+
+/// Said once a run, on stderr, and the maps are still drawn.
+fn say_once_when_no_basemap() {
+    static SAID: OnceLock<()> = OnceLock::new();
+    SAID.get_or_init(|| {
+        if let Some(line) = no_basemap_line(&basemap_root_candidates(), &basemap_places()) {
+            eprintln!("{line}");
+        }
+    });
 }
 
 fn basemap_root_candidates() -> Vec<PathBuf> {
@@ -835,6 +889,29 @@ const WHITE_COUNTY_CORE: Rgba = Rgba {
     b: 184,
     a: 220,
 };
+
+#[cfg(test)]
+mod no_basemap_tests {
+    use super::*;
+
+    #[test]
+    fn a_renderer_with_no_border_data_says_where_it_looked_and_the_bundled_assets_say_nothing() {
+        let empty = std::env::temp_dir().join(format!("rustwx-no-basemap-{}", std::process::id()));
+        std::fs::create_dir_all(&empty).unwrap();
+        let places = "RUSTWX_BASEMAP_DIR (unset), RUSTWX_ASSETS_DIR/basemap (unset), assets/basemap above the \
+                      renderer (/opt/bin) and assets/basemap or basemap above the working folder (/tmp)";
+        let line = no_basemap_line(std::slice::from_ref(&empty), places).expect("no border data: the line");
+        assert!(line.starts_with("BASEMAP none found under RUSTWX_BASEMAP_DIR (unset)"), "{line}");
+        assert!(line.contains("above the renderer") && line.contains("above the working folder"), "{line}");
+        std::fs::create_dir_all(empty.join("natural_earth_10m")).unwrap();
+        assert!(no_basemap_line(std::slice::from_ref(&empty), places).is_some(), "a folder without its files draws no borders");
+        let bundled = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/basemap");
+        assert!(bundled.join("natural_earth_10m").is_dir(), "{}", bundled.display());
+        assert_eq!(no_basemap_line(&[empty.clone(), bundled], places), None);
+        assert!(basemap_places().starts_with("RUSTWX_BASEMAP_DIR ("));
+        let _ = std::fs::remove_dir_all(&empty);
+    }
+}
 
 #[cfg(test)]
 mod tests {

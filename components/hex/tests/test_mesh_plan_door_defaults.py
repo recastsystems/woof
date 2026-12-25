@@ -22,7 +22,7 @@ from woof.hex import mesh_rows
 from woof.hex.cli import build_parser
 from woof.hex.errors import MpasPortError
 
-EARLIER = "--physics-suite convection_permitting --forecast-arg=--physics-profile=hrrr-like-aerosol"
+EARLIER = "--physics-suite convection_permitting"  # 15 km cells: the plain set (the storm physics is for under 10 km)
 
 
 def _args(tmp_path, *extra, card="96gb"):
@@ -53,7 +53,7 @@ def test_a_plain_zoom_globe_from_gfs_runs_gfs_v17_by_the_global_rule_and_words(t
             "(the GFS analysis itself).") in line
     assert f"{EARLIER} runs the mesh's earlier default instead." in line
     choice = receipt["physics_choice"]
-    assert choice["suite"] == "gfs_v17" and choice["earlier"] == "convection_permitting + hrrr-like-aerosol"
+    assert choice["suite"] == "gfs_v17" and choice["earlier"] == "convection_permitting"
     assert choice["line"] in line
 
 
@@ -64,7 +64,7 @@ def test_the_global_door_keeps_its_own_words(monkeypatch, capsys):
     assert global_door.global_default_suite(args, {"route": "mpas"}, {"nominal_dx_m": 60000.0}) == "gfs_v17"
     err = capsys.readouterr().err
     assert err.startswith("woof hex global: physics gfs_v17 (GFS v17), the default for a global run from --source gfs")
-    assert "--forecast-arg=--physics-suite=convection_permitting runs the mesh's earlier default instead." in err
+    assert "--physics-suite convection_permitting runs the mesh's earlier default instead." in err
 
 
 def test_a_named_suite_wins_and_prices_what_was_named(tmp_path, monkeypatch, capsys):
@@ -76,10 +76,12 @@ def test_a_named_suite_wins_and_prices_what_was_named(tmp_path, monkeypatch, cap
 
 
 def test_a_start_with_no_gfs_v17_row_keeps_the_earlier_default_and_says_why(tmp_path, monkeypatch, capsys):
-    receipt = _plan(tmp_path, monkeypatch)  # a plan with no --source: no start is known yet
-    assert receipt["prediction_before_generation"]["physics"]["suite"] == "convection_permitting"
-    assert ("woof hex mesh-plan: physics convection_permitting, the mesh's default; no --source is named"
-            in capsys.readouterr().err)
+    # A plan with no --source is priced on the start its run would take (here GFS: an 1,800 km core is wider than
+    # HRRR's map), so on that start's physics.  THE BREAKAGE (0.7.13): it was priced on convection_permitting, 10,062
+    # MiB, where the GFS run of the same mesh asks 14,972.
+    receipt = _plan(tmp_path, monkeypatch)
+    assert receipt["prediction_before_generation"]["physics"]["suite"] == "gfs_v17"
+    assert "physics     gfs_v17, as a run from gfs takes (--source names another start)" in capsys.readouterr().out
     args = SimpleNamespace(command="mesh-plan", global_mesh=True, forecast_arg=[], physics_row=None, source="hrrr")
     assert global_door.global_default_suite(args, {"route": "mpas"}, {"nominal_dx_m": 15000.0}, source="hrrr") is None
     assert "gfs_v17 is the default only from a source with a gfs_v17 start" in capsys.readouterr().err
@@ -92,7 +94,7 @@ def test_a_refusal_for_the_default_names_the_earlier_default(tmp_path, monkeypat
         mesh_plan_door.run_global_mesh(_args(tmp_path, "--generate", "--source", "gfs", card="32gb"))
     words = str(refused.value)
     assert "gfs_v17 is this run's default, not a suite it named" in words
-    assert f"{EARLIER} runs the mesh's earlier default (convection_permitting + hrrr-like-aerosol)" in words
+    assert f"{EARLIER} runs the mesh's earlier default (convection_permitting)" in words
 
 
 def _bind(tmp_path, monkeypatch, order):

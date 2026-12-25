@@ -6,7 +6,7 @@ below): a run that names no suite, namelist or physics option and takes a row wh
 first line of such a run says so and names the mesh's earlier default suite as the way back. A source with no
 `gfs_v17` start (regional sources), the generated `earth2-*` rows (their start is experimental and runs when named:
 the model's atmosphere on ERA5's surface and soil of the inference cycle, `woof/hex/gfs_v17_rows/earth2.py`) and a run
-with local time stepping keep the mesh's earlier default, and the first line says why. Naming a suite (`--forecast-arg=--physics-suite=NAME`) always wins.
+with local time stepping keep the mesh's earlier default, and the first line says why. Naming a suite (`--physics-suite NAME`) always wins.
 Other doors (`forecast`, `regional`, `moving`) run gfs_v17 only when it is named.
 
 ## Running it
@@ -16,10 +16,10 @@ Other doors (`forecast`, `regional`, `moving`) run gfs_v17 only when it is named
 ```
 woof fetch-geog      # once per machine: the geography the static stage reads (see the installation guide)
 woof hex global --row global-60km --cycle 2024-05-21T00 --hours 6 --work-dir global60 \
-    --forecast-arg=--physics-suite=gfs_v17 --forecast-arg=--radiation-seconds=3600
+    --physics-suite gfs_v17 --radiation-seconds 3600
 ```
 
-The global door builds the mesh and initial conditions, runs the forecast and renders maps under the work directory. The suite sets hourly radiation itself. For another grid and its initial conditions, pass `--physics-suite gfs_v17` directly to the forecast door. [Global workflow and file layout](global-door.md)
+The global door builds the mesh and initial conditions, runs the forecast and renders maps under the work directory. The suite sets hourly radiation itself; `--radiation-seconds` names another interval, taken to the nearest whole number of time steps. For another grid and its initial conditions, pass `--physics-suite gfs_v17` directly to the forecast door. [Global workflow and file layout](global-door.md)
 
 - **Rows:** `global-120km` (x1.40962), `global-60km` (x1.163842), `global-30km` (x1.655362) and `global-15km`
   (x1.2621442) take the suite the same way; 60 km is the shape this release was measured at, 120 km is the quick one.
@@ -33,7 +33,11 @@ The global door builds the mesh and initial conditions, runs the forecast and re
   cells and the forecast process writes each file from every rank's rows (since 0.7.4; a resumed run on several
   ranks continues the averages, extremes and bucket amounts its rank checkpoints carry). The surface state both
   streams carry is the GFS physics' own at every frame, 0 h included: snow, the soil layers and the sea-ice
-  concentration (`xice`, and `icec` and the ice class of `land` in `gfs-sfcf`), from any start source.
+  concentration (`xice`, and `icec` and the ice class of `land` in `gfs-sfcf`), from any start source. The ordinary
+  history also has the physics' own friction velocity and roughness (`ust`, `znt`), snow cover, leaf area, canopy
+  water and ground heat flux (`snowc`, `lai`, `canwat`, `grdflx`, the last positive into the soil; from the first step
+  on), the water that has left the land since the start, over the ground and at the bottom of the soil (`sfcrunoff`,
+  `udrunoff`, mm; `ssrun_acc` and `watr_acc` in `gfs-sfcf`), and the vegetation the run steps on (`ivgtyp`, `vegfra`, `shdmin`, `shdmax`, in per cent), since 0.8.0.
   Every frame carries the init's water mask `xland` (1 land, 2 water) and the sea-surface temperature `sst` as
   MPAS-A writes it, 0 K over land (since 0.7.6), so the map door adds the sea-surface temperature map to a view
   over open sea and draws it over water only, as on the MPAS physics rows; a coupled-ocean run's `sst` is the
@@ -43,12 +47,12 @@ The global door builds the mesh and initial conditions, runs the forecast and re
 
 ### Choose a mesh and cards
 
-| Global mesh | Default GFS state, 55 levels | Other configurations |
+| Global mesh | Default run (binary32 state), 55 levels | Binary64 state (`WOOF_HEX_FAST_DEFAULT=0`) and other configurations |
 |---|---|---|
-| 120 km, 40,962 cells | One 32 GB card | The 127-level grid also fits this class. With the binary32 state (`GPUWM_FWD_SPEED=1`) one 24 GB card: plain 6 h runs of 5 Dec 2026 held 11,734 to 11,920 MiB, and the door asks 13,112 MiB free (0.7.6; 0.7.5 asked 18,521.8), 13,120.8 MiB with the step-1 copy below (0.7.12, gpuwm 3.0.14 to 3.0.17). |
-| 60 km, 163,842 cells | One 96 GB card demonstrated. A 48 GB card is projected from the measured peak. | The default run (binary32 state) fits one 32 GB card that nothing else uses: two 24 h runs held 28,262 and 28,306 MiB, and the door asks 31,600 MiB free (0.7.8). Use a 96 GB card for 127 levels with the default state. |
-| 30 km, 655,362 cells | Two or three 96 GB cards on one host | One rank per card. A single 96 GB card cannot hold the default state. |
-| 15 km, 2,621,442 cells | Plan for eight 96 GB cards on one host | The default-state admission estimate rules out six. Eight is a sizing estimate from the door's pricing; no 15 km run of the default state has completed. Fast mode (`GPUWM_FWD_SPEED=1`, binary32 state) is admitted on four 96 GB cards of one host. |
+| 120 km, 40,962 cells | One 24 GB card: plain 6 h runs of 5 Dec 2026 held 11,734 to 11,920 MiB, and the door asks 13,112 MiB free. | One 32 GB card, also for the 127-level grid. |
+| 60 km, 163,842 cells | One 32 GB card: two 24 h runs held 28,262 and 28,306 MiB. Since 0.8.0 the door asks 28,877 MiB free (31,600 before), so a display on the same card is no obstacle. | One 96 GB card, also for 127 levels. A 48 GB card is projected for 55 levels from the measured peak. |
+| 30 km, 655,362 cells | Two 96 GB cards on one host, one rank per card | Two or three 96 GB cards on one host. A single one cannot hold the binary64 state. |
+| 15 km, 2,621,442 cells | Four 96 GB cards on one host, one rank per card. A 6 h run from GFS 23 Dec 2026 12Z held at most 91,805 to 92,253 of 97,887 MiB on its cards, took 1.7 s a step of 90 s, and held up to 348 GB of the machine's main memory while it wrote an output time (about 250 GB between them). | Plan for eight 96 GB cards on one host. The admission estimate rules out six; eight is a sizing estimate from the door's pricing, and no 15 km run of the binary64 state has completed. |
 
 ### Forward-speed mode
 
@@ -58,16 +62,17 @@ Known issue with gpuwm 3.0.14 and 3.0.15, partly corrected in gpuwm 3.0.16: `gfs
 
 gpuwm 3.0.16 corrects the first, on by default in fast numerics: the canopy resistance takes the lowest-level air temperature. The thermal roughness stays as NOAA wrote it, because with the damping the 2 m temperature over all land was further from the stations at 4 h and 6 h, by day and by night. `WOOF_GFS_V17_LAND_HEAT=0` or `--numerics strict` runs NOAA's code as written, and a run receipt records the switch when it is set. On the 60 km run above, the corrected land against the code as written, 4 h in (16Z): at 19 stations of north-east Brazil the 2 m temperature error falls from +3.2 to +2.4 K (mean absolute error 3.41 to 2.67 K; NOAA's GFS +0.1 K), and Teresina goes from 45.1 to 40.3 C. Over 11,539 daytime land cells the 2 m temperature comes closer to NOAA's GFS (rms 2.12 to 1.92 K) and the mean latent heat rises from 113 to 136 W/m2. The skin passes 65 C on 16 of those cells, where 77 did as written; the hottest is 78.5 C, not 86.4 C. The winter United States by day is unchanged (6 h in, +0.47 K against +0.46 K at 2,016 stations; GFS +0.41 K). Not cured by it: inland north-east Brazil is still warm, and at 13.5 S 43.2 W the 2 m temperature rises from 42.5 to 44.0 C (NOAA's GFS 38.0 C). Measured on this case only.
 
+gpuwm 3.1.0 corrects the rest of what was found. NOAA's Noah-MP table gives woody savanna the stomatal resistance of dry shrubland and lets both savannas' leaf area fall to a mid-latitude winter's, so they stopped evaporating; and it takes the lowest level's wind alone as the wind that carries heat off the ground, so calm 60 km cells in full sun overheated. Forecasts now take the values GFS's Noah land model holds for the savannas and add the wind of thermals over hot ground ([woof's docs/gfs-v17.md](https://github.com/recastsystems/arwen/blob/main/docs/gfs-v17.md) has both). Three dry-season days at 60 km, the 2 m temperature of daytime savanna cells minus NOAA's GFS, 3.0.19 against 3.1.0: 8 Dec 2026 +1.3 to +0.4 K (3 h in), 1 Oct 2025 +0.9 to -0.3 K (10 h), 5 May 2025 +1.4 to 0.0 K (10 h); savanna cells more than 5 K above GFS fall from 166 to 26 and from 127 to 14. Against stations of southern Africa ten hours in, the mean absolute error falls from 2.39 to 2.00 K on 1 Oct 2025 (GFS 1.84 K) and from 1.75 to 1.33 K on 5 May 2025 (GFS 1.38 K). `WOOF_GFS_V17_LAND_HEAT=0` and strict numerics keep NOAA's code and table.
+
 - `gfs_v17` 60 km (x1.163842) on one card.
 - `gfs_v17` 30 km (x1.655362) on two cards of one host (`--devices 0,1`).
 - `gfs_v17` 15 km (x1.2621442) on four cards of one host (`--devices 0,1,2,3`).
 - `hrrrv5` at 59 levels on two regional meshes: the 59,419-cell California mesh (3 km over Los Angeles to 6.8 km) on one card, and the 2,341,818-cell CONUS 3 km mesh on eight cards of one host.
 
-From 0.7.6 a plain `gfs_v17` run takes this fast path by default: the binary32 GFS pool, fast forward physics, the binary32 boundary layer and convection columns, dynamics kernels and history I/O, as `GPUWM_FWD_SPEED=1` does, with the experimental parts that move values off unless named ([fast mode](fast-mode.md), "The gfs_v17 default"). Its first line says "binary32, the gfs_v17 default". `WOOF_HEX_GFS_V17_FAST_DEFAULT=0` runs the binary64 state, the default of 0.7.5 and the same bytes as before; `GPUWM_FWD_SPEED=0` and `--numerics strict` do too. Against the binary64 state on a 120 km 48 h run from GFS 2024-05-21 00Z, every global and band RMSE against GFS analyses (z500, t850, mean sea level pressure, 2 m temperature and humidity, 10 m wind) is within 0.03, and at 60 km from GFS 2026-12-08 12Z the two states agree to 0.1 K at the hottest land cells. The smaller-memory pool alone is available separately as `WOOF_GFS_V17_FP32_POOL=1`. In the table below "Default" is the binary64 state (`WOOF_HEX_GFS_V17_FAST_DEFAULT=0` since 0.7.6) and "Fast" the binary32 path, the default since 0.7.6.
+From 0.7.6 a plain `gfs_v17` run takes this fast path by default: the binary32 GFS pool, fast forward physics, the binary32 boundary layer and convection columns, dynamics kernels and history I/O, as `GPUWM_FWD_SPEED=1` does (docs/fast-mode.md). Since 0.8.0 it also takes the parts that move values in the table below, which 0.7.6 to 0.7.13 kept off unless named. Its first line says "binary32, the gfs_v17 default". `WOOF_HEX_GFS_V17_FAST_DEFAULT=0` runs the binary64 state, the default of 0.7.5 and the same bytes as before; `GPUWM_FWD_SPEED=0` and `--numerics strict` do too. Against the binary64 state on a 120 km 48 h run from GFS 2024-05-21 00Z, every global and band RMSE against GFS analyses (z500, t850, mean sea level pressure, 2 m temperature and humidity, 10 m wind) is within 0.03, and at 60 km from GFS 2026-12-08 12Z the two states agree to 0.1 K at the hottest land cells. The smaller-memory pool alone is available separately as `WOOF_GFS_V17_FP32_POOL=1`. In the table below "Default" is the binary64 state (`WOOF_HEX_GFS_V17_FAST_DEFAULT=0` since 0.7.6) and "Fast" the binary32 path, the default since 0.7.6.
 
-`GPUWM_FWD_SPEED=1` is also the one switch that turns on every experimental fast part added since; each has its own
-switch, which turns it on alone with `=1` and keeps it off under `GPUWM_FWD_SPEED=1` with `=0`, and strict numerics
-refuses each by name (0.7.6):
+These parts came later. Since 0.8.0 a plain run takes them; each has its own switch, which turns it on alone with `=1`
+and keeps it off with `=0`, and strict numerics refuses each by name:
 
 | Switch | What it does | What it moves (measured) |
 |---|---|---|
@@ -85,6 +90,22 @@ Where the kernels only restructure, they give the words of the kernels they repl
 
 `WOOF_HEX_HISTORY_WRITER_NICE=N` (experimental, off by default; N from 1 to 19, Linux) runs both history writer processes, the native writer and the GFS-format writer, at batch scheduling and niceness N, set before their compression threads start, so that their compression yields a busy CPU to the forecast's own host threads. Its effect on the forecast's step time has not been measured. Unset or 0 leaves the writers at the forecast's priority. The files written are the same bytes either way.
 
+### Cloud in the radiation at each layer's own fraction (experimental, off by default)
+
+NOAA's code hands RRTMGP's cloud sampling (McICA) two random streams drawn from one seed, so the draw that decides the
+overlap also decides the cloud: a layer of 50% cloud under cloud, at overlap 0.5, is radiated as cloudy on 75% of the
+g-points. It also hands the sampling the grid-mean water, so a cloudy subcolumn of a layer of fraction f carries f times
+the water of its cloud. A plain `gfs_v17` run keeps NOAA's code as written, the code graded against its Fortran
+("How it was checked against NOAA's Fortran", below).
+
+`WOOF_GFS_RRTMGP_W30=1` (WOOF 1.2.12 and later) radiates each layer at its own fraction: each g-point keeps its rank
+with the overlap probability of the interface above the layer and draws a new one otherwise, from a counter-based
+generator keyed by the same seeds. It divides the four water paths by the fraction, gives the top layer its cloud, and
+in the shortwave combines cloud, rain and snow before one delta scaling. woof applies it to the binary32 radiation of a
+default run and to the binary64 radiation alike, and refuses it under `--numerics strict` by name. Forecast values
+change; woof's own page states that no skill has been measured with it. The run's receipt records the word with the
+other speed and numerics switches. `WOOF_GFS_RRTMGP_W30=0` or unset keeps NOAA's sampling.
+
 ### Time per forecast hour
 
 The following untraced runs reserved every card for the forecast (RESERVED-CARD). Each used the 21 May 2024 00 UTC cycle, 55 levels and NVIDIA RTX PRO 6000 Blackwell Server Edition cards (96 GB). Default used binary64 physics state and fast used binary32. The rate is the mean of the summed integration-step times per forecast hour over the hours shown. The runs wrote hourly history; the rates exclude output and initialization. [Run receipts and source digests](receipts/gfs-v17-global-timings.json)
@@ -100,7 +121,7 @@ The 0.7.6 plain default (the binary32 fast path) on 60 km, 55 levels, 360 s, GFS
 
 On the table's own cycle, 21 May 2024 00 UTC, with the same mesh (60 km, 163,842 cells, 55 levels, 360 s), one RTX PRO 6000 Blackwell Server Edition card (96 GB), gpuwm 3.0.13 and a warm kernel cache, the mean hourly sum of step times over hours 2 to 6 of a 6 h run: the 0.7.6 plain default 3.27 s/h, the mean of two runs (3.280 and 3.262 s/h) whose history files are bit for bit equal; `GPUWM_FWD_SPEED=1` alone 3.273 s/h; the default with `WOOF_HEX_FAST_NATIVE_MATH=1` and `WOOF_HEX_FAST_GFS_FOLD=1` 3.385 s/h; the binary64 state (`WOOF_HEX_GFS_V17_FAST_DEFAULT=0`) 7.480 s/h. A run with the scalar sub-steps turned off ran 3.004 s/h; that is a timing only, not a setting this release offers: its values differ from the default's (2 m temperature by up to 11 K at 6 h). Step times leave out writing the history files.
 
-The 60 km default runs used engine `fbf7a4d20d` and hex `0037af998`. The fast runs used engine `fc79a989c9` and hex `d21609d25`. The 30 km runs used engine `c8344a268a` and hex `4aae3584d` for both modes. The 30 km warm pair's receipts are [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/verification-30-b30-def-warm.json) and [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/verification-30-b30-fwd-warm.json). The timing table covers the 60 km shape and the 30 km two-card shape only. At 15 km the default binary64 state was refused at admission on four 96 GB cards. Known issue: on one machine, four-card 15 km runs with the binary32 state ended in a host reset three times while the host's other cards were busy, and completed with those cards idle; the cause is not yet found.
+The 60 km default runs used engine `fbf7a4d20d` and hex `0037af998`. The fast runs used engine `fc79a989c9` and hex `d21609d25`. The 30 km runs used engine `c8344a268a` and hex `4aae3584d` for both modes. The 30 km warm pair's receipts are [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.8.0/tree/benchmarks/receipts/verification-30-b30-def-warm.json) and [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.8.0/tree/benchmarks/receipts/verification-30-b30-fwd-warm.json). The timing table covers the 60 km shape and the 30 km two-card shape only. At 15 km the default binary64 state was refused at admission on four 96 GB cards. Known issue: on one machine, four-card 15 km runs with the binary32 state ended in a host reset three times while the host's other cards were busy, and completed with those cards idle; the cause is not yet found, and the forecast warns before such a run ([known issues](known-issues.md#memory-and-cards)).
 
 ### Cards, memory and time
 
@@ -125,33 +146,33 @@ their range; the first hour is longer because the kernels compile on first use.
 What a card holds, by memory class:
 
 - **32 GB class:** 120 km at 55 levels and at 127 levels with the default state, and 60 km at 55 levels with the binary32
-  state, which a plain run takes (fast numerics). 60 km needs the card to itself: the door asks 31,600 MiB free, where an
-  idle card reads about 31,642. Two 24 h runs of 0.7.8 completed there, holding 28,262 MiB (GFS 4 Dec 2026 00Z) and
-  28,306 MiB (GFS 11 Dec 2026 00Z). The first is the start that ran out of memory twice on 0.7.5, after which 0.7.5 to
+  state, which a plain run takes (fast numerics). 60 km asks 28,877 MiB free, where an idle card reads about 31,642; up
+  to 0.7.13 it asked 31,600 and needed the card to itself. A run with less than 31,600 MiB free keeps 1,024 MiB of
+  physics scratch in place of 3,747 and takes its columns in turns, which gives the same forecast; one with more keeps
+  the large block. One hour (GFS 20 Dec 2026 12Z) with the small block and the array memory held to 26,500 MiB completed
+  at 27,776 MiB; with the small block and with the large one all 234,784,972 values of the history were the same. A card
+  with much more free is used further: the same hour held 29,742 and 31,960 MiB on a 96 GB card.
+  `WOOF_FAST_ARENA_CAP_MIB` sets the block by hand, and the run is then asked the old figure. Two 24 h runs of 0.7.8
+  completed on a 32 GB card, holding 28,262 MiB (GFS 4 Dec 2026 00Z) and 28,306 MiB (GFS 11 Dec 2026 00Z). The first is the start that ran out of memory twice on 0.7.5, after which 0.7.5 to
   0.7.7 refused a 32 GB card. With the binary64 state or strict numerics 60 km is still refused there, before the start.
-  A mesh a little larger than the 60 km one asks that shape's 31,600 MiB plus the rise to the next measured size,
+  A mesh a little larger than the 60 km one asks that shape's 28,877 MiB plus the rise to the next measured size,
   about 0.115 MiB a column (0.7.12; 0.7.11 asked the whole curve plus the margin at one column more). A 60 km globe with
-  a 1 x 1 degree 30 km box (164,098 cells) was asked 31,629.4 MiB and ran there through `mesh-plan --global-mesh
+  a 1 x 1 degree 30 km box (164,098 cells) was asked 31,629.4 MiB by 0.7.12 and ran there through `mesh-plan --global-mesh
   --generate --run` (GFS 2026-12-18 00Z, 1 h): the forecast held 27,406 MiB and the whole command 26,331 MiB of host
-  memory. The 60 km globe with the 30 km CONUS box (184,939 cells) asks 34,020.7 MiB (34,026.7 MiB with the step-1 copy
-  below): a 48 GB card.
+  memory. The 60 km globe with the 30 km CONUS box (184,939 cells) asks 31,297.7 MiB (34,020.7 up to 0.7.13), so an
+  idle 32 GB card holds it by its price; it has not been run on one.
+- **24 GB class:** 60 km at 55 levels runs with what the card cannot hold in the machine's own
+  memory, taken by itself on a card that could not hold it even empty (`--host-memory`, docs/manual/06-forecast.md):
+  one hour on a 32 GB card held to 22,695 MiB free kept 6,182 MiB outside the card, wrote every history value equal to
+  the run on the free card, and stepped in 0.537 s against 0.310 s.
 - **48 GB class:** 60 km at 55 levels with the default state, by its measured peak (40,923 MiB); not run on such a card.
 - **96 GB class:** 60 km at 127 levels (84,199 MiB at its peak); the door refuses a 32 GB card at that shape with
   either state.
-- **30 km and 15 km** need several 96 GB cards ("Several cards", below): 30 km holds about 83 GB a card on two.
+- **30 km and 15 km** need several 96 GB cards ("Several cards", below): 30 km holds about 83 GB a card on two, 15 km up to
+  97 GB (92,253 MiB) a card on four, and 15 km also needs 350 GB of main memory.
 
 The door prices `gfs_v17` from runs like these and refuses, by name and before the forecast starts, a card too small
 for the run, naming the switch or the card class that runs it.
-
-**The drag coordinate's step-1 copy (0.7.12, gpuwm 3.0.14 to 3.0.17).** The drag's vertical coordinate comes from the
-vertical grid and is registered at the first step of every `gfs_v17` forecast. gpuwm 3.0.14 to 3.0.17 copy it into one
-interface field of the whole mesh in the state's width and hold it through the first step's physics: 35.0 MiB at 60 km
-and 560.0 MiB at 15 km in binary32, 70.0 and 1,120.0 MiB in binary64, and on several cards that whole-mesh field in
-every rank process. No run the price reads held it, so the door, `mesh-plan` and the same-host gate add it to the price
-after the margin, and the `ADMISSION` lines and a refusal name it. A completed shape's ask holds it in the room that ask
-leaves over its run's peak plus the margin: at 60 km in binary32, 31,600 MiB leaves 463 MiB over 28,306 MiB plus 10 per
-cent, so 60 km still asks 31,600 MiB. gpuwm 3.0.18 reads the coordinate's one column without the copy, and nothing is
-added.
 
 ### Several cards
 
@@ -169,20 +190,21 @@ twice holds two ranks). Measured on this release's code with the default binary6
   (sha256-equal).
 - **One rank** is unchanged by the multi-rank code (6 files, 1,171,469,640 values, 0 different).
 
-Not measured: a resume on four ranks at 30 km, four ranks on four cards at 30 km, the binary32 state on three or more
-ranks, and 15 km. A run on several ranks writes the GFS-format files from every rank's cells (0.7.4). A resume on
-several ranks starts in the same work directory (the door first waits for the earlier run's store follower to end) or
+The binary32 default ran at 15 km on four ranks on four cards (6 h, GFS 23 Dec 2026 12Z).
+
+Not measured: a resume on four ranks at 30 km, four ranks on four cards at 30 km, and a resume at 15 km. A run on several
+ranks writes the GFS-format files from every rank's cells (0.7.4). A resume on several ranks starts in the same work directory (the door first waits for the earlier run's store follower to end) or
 in another one: at 60 km on two ranks both wrote the straight run's 2 h history file (sha256-equal).
 
 For example, to save a checkpoint halfway through a six-hour global forecast, then replay hours four through six, keep the cycle, mesh, rank layout and end hour the same in both commands. List CUDA device IDs as they appear to the process. Supply the full checkpoint path so the door can still find it after moving the previous forecast aside.
 
 ```sh
 woof hex global --row global-30km --cycle 2024-05-21T00 --hours 6 \
-    --devices 0,1 --work-dir run30 --forecast-arg=--physics-suite=gfs_v17 \
-    --forecast-arg=--checkpoint-hours=3
+    --devices 0,1 --work-dir run30 --physics-suite gfs_v17 \
+    --checkpoint-hours 3
 woof hex global --row global-30km --cycle 2024-05-21T00 --hours 6 \
-    --devices 0,1 --work-dir run30 --forecast-arg=--physics-suite=gfs_v17 \
-    --forecast-arg=--restart-from="$PWD/run30/forecast/checkpoint.2024-05-21_03.00.00.pkl"
+    --devices 0,1 --work-dir run30 --physics-suite gfs_v17 \
+    --restart-from "$PWD/run30/forecast/checkpoint.2024-05-21_03.00.00.pkl"
 ```
 
 ### Restart
@@ -191,19 +213,23 @@ A `gfs_v17` run stopped at a checkpoint and resumed continues bit for bit: its h
 resume equal, value for value, those of a run that went straight through (one card, GFS 2024-05-21 00Z; 60 km with
 the binary32 state, 3 h against 1.5 h + resume + 1.5 h; 120 km, 3 h against 1.8 h + resume + 1.2 h, in strict
 numerics, in fast numerics and with the binary32 state). The GFS-format stream's running averages, extremes and
-bucket amounts continue across the resume. Write a checkpoint at a history hour, then resume from it with the same
+bucket amounts continue across the resume. A checkpoint resumes on any count of cards, and a plain resume takes the
+count that wrote it (0.8.0; one written before resumes on its own count only). It resumes with another time step too
+(`--dt`, 0.8.0): the state, the held radiation, the land and the running averages go on, and the clock and the steps
+between two radiation calls are counted again. Write a checkpoint at a history hour, then resume from it with the same
 command:
 
 ```
 woof hex global --row global-120km --cycle 2024-05-21T00 --hours 3 --work-dir "$PWD/RUN" \
-    --forecast-arg=--physics-suite=gfs_v17 --forecast-arg=--radiation-seconds=3600 \
-    --forecast-arg=--checkpoint-hours=2
+    --physics-suite gfs_v17 --radiation-seconds 3600 \
+    --checkpoint-hours 2
 woof hex global --row global-120km --cycle 2024-05-21T00 --hours 3 --work-dir "$PWD/RUN" \
-    --forecast-arg=--physics-suite=gfs_v17 --forecast-arg=--radiation-seconds=3600 \
-    --forecast-arg=--restart-from="$PWD/RUN/forecast/checkpoint.2024-05-21_02.00.00.pkl"
+    --physics-suite gfs_v17 --radiation-seconds 3600 \
+    --restart-from "$PWD/RUN/forecast/checkpoint.2024-05-21_02.00.00.pkl"
 ```
 
-The checkpoint path is given whole (absolute): the door rewrites it when it moves the run aside. After a successful resume, compare the last hourly history in the new forecast directory with the file for the same valid time in the previous directory. On one rank this also applies to the GFS-format stream.
+The checkpoint path is given whole (absolute): the door rewrites it when it moves the run aside. The hours before the
+resume are linked back into `forecast/`, so the maps, the export and the scoring take the whole run. After a successful resume, compare the last hourly history in the new forecast directory with the file for the same valid time in the previous directory. On one rank this also applies to the GFS-format stream.
 
 ### Card families (compute capability)
 
@@ -229,8 +255,10 @@ the drag's orographic statistics) and the prognostic ozone. The init stage build
 
 The pinned list (file, URL, size, sha256) is `woof/data/gfs_v17/radiation_fix_manifest.v1.json` in woof. Files are
 cached under `~/.cache/woof/gfs_v17/`; `WOOF_GFS_RADIATION_DATA=DIR` points at a local copy instead, and
-`WOOF_OFFLINE=1` never fetches. `python -m woof.core.gfs_radiation_fix --stage --months M1 M2` stages everything
-ahead of time for a machine without internet. A missing or damaged file stops the start before a card is taken,
+`WOOF_OFFLINE=1` never fetches. The missing files are downloaded side by side, with their size said first and a line
+every few seconds on how far they are; `woof hex physics-resources fetch --cycle YYYY-MM-DDTHH` does it ahead of a
+start, and `woof hex doctor` lists what is not here yet. `python -m woof.core.gfs_radiation_fix --stage --months M1 M2`
+stages the radiation, photochemistry and aerosol files for a machine without internet. A missing or damaged file stops the start before a card is taken,
 naming the file, its URL and the folder it looked in. No file of NOAA's fix set is inside a wheel.
 
 ### Starting from other init sources
@@ -250,7 +278,7 @@ holds, with the NSST profile cold-started, and says which year.
 |---|---|---|
 | `ifs`, `ifs-0p1`, `ifs-gfs-top`, `ifs-ens` | `ecmwf.py` | ice concentration, ice thickness, canopy water, roughness from GFS; snow depth from IFS snow density; ozone climatology |
 | `aifs`, `aifs-ens` | `ecmwf.py` | as IFS; below AIFS's two soil layers (0.28 m) the deepest is held down to 2 m; snow depth is AIFS snow water over GFS's own snow density |
-| `aifs-ifs-soil` | `ecmwf.py` | as IFS, with IFS soil; snow depth as AIFS |
+| `aifs-ifs-soil`, `aifs-ens-ifs-soil` | `ecmwf.py` | as IFS, with IFS soil; snow depth as AIFS |
 | `gefs` (one member or `--members`) | `gefs.py` | roughness from GFS; the member's own ozone |
 | `icon` | `icon.py` | ice thickness, canopy water, roughness from GFS; ozone climatology; ICON's own soil type for the moisture scaling |
 | `cfs`, `gfs-gdex` | `cfs_gdex.py` | canopy water, ice thickness, 2 m temperature and humidity, roughness from GFS, and snow depth from GFS where the file has no SNOD record; ozone climatology. CFS publishes SNOD over land only: snow water on water and sea ice takes GFS v17's sea-ice snow density (330 kg m-3), land snow water with zero depth GFS v17's Noah-MP cold-start rule (depth = snow water / 1000 kg m-3) |
@@ -268,10 +296,10 @@ need gpuwm 3.0.11 (its CO2 tables for 1957-2019).
 
 ### Levels
 
-- **55 levels** (the door's default MPAS grid at 60 km, lid near 11 hPa). Its top layer warms: in a 5-day 60 km run
-  (GFS 2024-05-21 00Z, on the branches this release folds) the layer's mean potential temperature rose over the five
-  days, most of it on the first, because the radiation sees an open lid there; the run stayed stable. That run's
-  layer series was not kept, so no figure is given here.
+- **55 levels** (the door's default MPAS grid at 60 km, lid near 11 hPa). With gpuwm 3.1.0 the radiation closes the
+  column above the lid with four clear layers, ozone included, and the top layer keeps its temperature: -0.04 K over the
+  globe in 6 h (60 km, GFS 8 Dec 2026 12Z). With 3.0.19 and earlier it warms, 0.8 K over the globe and 1.2 K in the
+  tropics on the same forecast. `WOOF_GFS_V17_RAD_LID_LAYERS` sets another number of layers.
 - **127 levels to 79.3 km** (`--vertical-spec gfs-v17-l127` on the global door): GFS v17's layers as an MPAS height
   grid, hybrid up to 30 km, with the spec's own top sponge. `gfs_v17` on it ran 24 h at 60 km on the branches this
   release folds (woof hex 714dbf21f with woof c291d215e8; x1.163842, 360 s, GFS 2024-05-21 00Z, the binary64 state,
@@ -284,7 +312,7 @@ need gpuwm 3.0.11 (its CO2 tables for 1957-2019).
   the binary32 state.
   ```
   woof hex global --row global-60km --cycle 2024-05-21T00 --hours 24 --work-dir global60-l127 --vertical-spec gfs-v17-l127 \
-      --forecast-arg=--physics-suite=gfs_v17 --forecast-arg=--radiation-seconds=3600
+      --physics-suite gfs_v17 --radiation-seconds 3600
   ```
 
   The same words with `--row global-120km --hours 1` ran from a fresh install of this release's wheels (exit status
@@ -296,9 +324,25 @@ need gpuwm 3.0.11 (its CO2 tables for 1957-2019).
   hourly frame and reached 4.71 (gpuwm 3.0.9 + woof hex 0.7.1, GFS 2024-05-21 00Z, frames to +28 h); the transport's
   limiter is monotone only at or under 1, and total ozone rose 142.5 DU in one hour in the column of that 4.71. A run of
   the same command had stopped at step 415 (+41.5 h) with a negative hydrometeor. Since 0.7.4 a step past 1 moves its
-  scalars in ceil(C) sub-steps (at most 8) with the step's averaged fluxes; a step at or under 1 is unchanged. One card
-  only; `WOOF_HEX_SCALAR_SUBSTEP=0` turns it off. `--numerics strict` (the proof mode against native MPAS-A, which
+  scalars in ceil(C) sub-steps (at most 8) with the step's averaged fluxes; a step at or under 1 is unchanged. One card,
+  or local time stepping, where each step class counts its own, and since 0.8.0 regions on one card and on several;
+  `WOOF_HEX_SCALAR_SUBSTEP=0` turns it off. `--numerics strict` (the proof mode against native MPAS-A, which
   never sub-steps its scalars) leaves it off unless `WOOF_HEX_SCALAR_SUBSTEP=1` asks for it (0.7.6).
+
+### Sea temperature and sea ice through the run
+
+Since 0.8.0 dated surface records reach the GFS surface fields, and the global door gives a run longer than 24 hours the
+records of a forecast by default ([which one](global-door.md#sea-temperature-and-sea-ice)). Up to 0.7.13 a `gfs_v17` run
+kept the start's sea temperature and ice to its last hour; a series given to it was read, and its receipt said so, but
+the GFS physics never saw it.
+
+- **Sea temperature.** A GFS record holds the skin temperature, its daytime warm layer included, and NSST makes that layer
+  itself. So a record moves the foundation temperature by the records' change over 24 hours, at the record nearest 06
+  local solar time: each cell once a day, the first time a day after the start. A coast cell whose records swing by more
+  than 5 K in a day holds land in its interpolation and stays as it is.
+- **Sea ice.** The ice fraction follows the records' change. New ice starts 0.2 m thick at its freezing point (271.2 K);
+  where the records lose the ice, water at that point is left.
+- The receipt's `gfs_sea_records` lists every record used, with the cells moved and the ice formed and melted.
 
 ### Coupled ocean and sea ice (experimental, opt-in)
 
@@ -331,21 +375,21 @@ the foundation temperature and NSST's skin layer stays on top (`WOOF_GFS_V17_OCE
   at default and fast numerics, each on one 96 GB card (peak 85,735 MiB at default numerics; 0.7.6 and later).
 - **Card memory, 1 degree:** a 1-degree ocean (30 levels, 270 x 360) beside the 60 km atmosphere (x1.163842, 55 levels, 360 s,
   `WOOF_GFS_V17_FP32_POOL=1`, GFS 2024-05-21 00Z) ran 6 h on one 32 GB card, 27,074 MiB at its peak (1 Dec 2026).
-  The atmosphere alone needs an idle 32 GB card at 60 km (the 32 GB class, above); the coupled run was not repeated on 0.7.8.
+  The atmosphere alone asks 28,877 MiB at 60 km (the 32 GB class, above); the coupled run was not repeated on 0.7.8.
 - **Checked from this release's wheels:** with `WOOF_GFS_V17_OCEAN_GRID` naming a file that is not there, a 120 km
   run stops at its first step naming the variable and the path ('no tripolar grid file there'). No coupled run was
   made from this release's wheels.
 
 ### Variable meshes, local time stepping and moving regions
 
-What runs in this release, and what is refused by name:
+What runs in this release:
 
 | | Plain run | Evidence (GFS 3 Dec 2026 00Z, 3 h, one RTX PRO 6000) |
 |---|---|---|
 | Per-cell drag rows on a variable mesh | on | 60-15 km globe, 210,178 cells: runs to 3 h; a uniform 60 km mesh gives the same bytes as before |
-| Shadow local time stepping (`--fullstep-local-timestep`) | runs | writes the fixed step's history byte for byte |
-| Active local time stepping (`--fullstep-lts-mode active`) | refused by name | CPU tests only; `GPUWM_HEX_GFS_V17_ACTIVE_LTS=1` runs it |
-| Moving region | refused by name | a 15 km region in a 60 km globe ran 3 h with 5 moves and no non-finite value; experimental, `WOOF_HEX_GFS_V17_MOVING=1` runs it |
+| Shadow local time stepping (`--fullstep-local-timestep --fullstep-lts-mode shadow`) | runs | writes the fixed step's history byte for byte |
+| Local time stepping (`--fullstep-local-timestep`) | runs when named, experimental | 192 to 3 km globe, 40,418 cells, GFS 19 May 2025 18Z, 6 h on an RTX 5090: no non-finite value, the same storm lines as the fixed step's run beside it, 16.5 s against 31.5 s per forecast hour on a shared card, 23,740 against 14,304 MiB held (before the classes shared the aerosol climatology); scored against MRMS on a 96 to 3 km zoom below |
+| Moving region | runs when named, experimental | a 60 km region in a 240 km globe went through its two moves on this release; on an earlier build a 15 km region in a 60 km globe ran 3 h with 5 moves and no non-finite value |
 
 
 - **Drag on a variable mesh.** GFS sets two gravity-wave drag settings by grid size (the C48 to C3072 rows of
@@ -359,6 +403,22 @@ What runs in this release, and what is refused by name:
   start, and the drag's whole-mesh setup is gathered from every class before the first step. The GFS-format history
   files (`gfs-sfcf`/`gfs-atmf`) are not written under local time stepping; the run says so in its first lines. MPAS
   history, products and maps are written as usual.
+  Scored against MRMS on one case: the 96 to 3 km zoom globe centred on Iowa (102,914 cells, four step classes,
+  GFS 21 May 2024 12Z, 24 h). Over the 3 km area (20,204 cells) it rains 9.87 mm where the fixed step rains 9.96 mm
+  and MRMS 16.60 mm; the fractions skill score at 50 km is 0.882 against 0.907 at 5 mm and 0.612 against 0.634 at
+  10 mm. The 3 km area's rain is grid-scale in both runs (9.97 and 10.07 mm grid-scale, 0.09 mm convective at 24 h).
+  In the coarser cells, which take two to eight times the step, more of the rain comes from the convection scheme:
+  cells of 36 km and more 0.85 mm grid-scale and 2.01 mm convective, against 2.29 and 1.36 mm with the fixed step.
+  The 60 km globe with gfs_v17 on the fixed step moves its rain the same way when only the step changes (GFS
+  19 Dec 2026 12Z, 12 h, global means): 0.48 mm grid-scale and 1.01 mm convective at a 144 s step, 0.92 and
+  0.69 mm at 18 s. The coarser cells' split follows their longer step, as GFS physics' split does on any mesh;
+  the class executor does not make it.
+  Memory: the classes of one card read one copy of the radiation aerosol climatology (1,713 MiB) and share one
+  scratch buffer, where each class had held its own (four copies on that mesh). The run held 29,292 MiB at
+  its peak against 23,414 MiB for the fixed step (two hours of the same case, one card); the plan and the forecast's
+  memory check ask for 29,708 MiB. CuPy's own pool held less (20,888 MiB against 22,187 MiB); the difference sits
+  outside it. On the same mesh `arwen_mpas_column`'s pool held at most 16,198 MiB with local time stepping and
+  16,962 MiB without (1 h).
 - **Moving regions** (`woof hex moving case ... --physics-arg=--physics-suite=gfs_v17`). Each member's init records
   its own analysis and grid, so the member's own `gfs_v17` start is built for its mesh. At a move, the GFS physics
   state is carried to the new member one table row at a time (`woof.hex.moving_gfs_v17`): place-fixed fields come
@@ -411,10 +471,11 @@ Each of these is also listed in the row (`differences_from_shaped_after`) and in
   land mean 0.340 to 0.385 in 6 h, the layers above under 0.001). The start door puts each land cell's water table
   where the start's own 1-2 m layer is in balance with it instead (no flux at the start; a table 2.005 to 27 m deep,
   the aquifer's range below the soil), and says so in its first lines and in the start receipt's `water_table`.
-  This is experimental and off by default: `WOOF_HEX_GFS_V17_WATER_TABLE_BALANCE=1` turns it on; unset, the start keeps
-  `noahmp_init`'s 2.5 m as before. On a 120 km globe with gpuwm 3.0.16 the deepest layer then gained 0.004 in 6 h
-  against 0.052 without it, and the South American afternoon ran 0.06 to 0.19 K warmer at the stations (up to 9.2 K in
-  single Amazon cells). The soil moisture itself is the analysis's.
+  Evergreen broadleaf forest keeps the 2.5 m where the balance is deeper, because its trees draw on water below the 2 m
+  of soil the model has. On a 60 km globe of 8 December 2026 12Z the 1-2 m layer gains 0.011 of water in 6 h over land
+  (0.004 outside that forest) against 0.053 with 2.5 m everywhere. The mean absolute error of 2 m temperature at hour 6
+  is slightly larger with it: 1.38 K against 1.37 K at 2,283 stations in daylight, 2.82 K against 2.75 K at the 165 in
+  South America (one start). The soil moisture itself is the analysis's. Strict numerics and `WOOF_HEX_GFS_V17_WATER_TABLE_BALANCE=0` keep `noahmp_init`'s 2.5 m.
 - A `gfs_v17` run resumed from a checkpoint continues bit for bit ("Restart", above).
 - Two settings are ours, not GFS v17's: `fhzero` 1 (hourly buckets for the hourly history; GFS v17 runs 6) and the
   55-level grid at 60 km (GFS v17 runs 127 layers, offered as `--vertical-spec gfs-v17-l127`).
@@ -440,8 +501,8 @@ The row names the file and line of each value.
 | `tend_opt_deep_conv` | 1 | physics_order=gfs_v17_group | GFS default (GFS_typedefs) |
 | `tend_opt_shal_conv` | 1 | physics_order=gfs_v17_group | GFS default (GFS_typedefs) |
 | `tend_opt_mp` | 1 | phase two after the dycore (MPAS-in-UFS microphysics group) | GFS default (GFS_typedefs) |
-| `fhswr` | 3600.0 | the row's radiation_seconds 3600, the doors' default for this suite; woof's GFS v17 group always calls its radiation hourly, and a named `--radiation-seconds` only bounds the time step | GFS default (GFS_typedefs) |
-| `fhlwr` | 3600.0 | the row's radiation_seconds 3600, the doors' default for this suite; woof's GFS v17 group always calls its radiation hourly, and a named `--radiation-seconds` only bounds the time step | GFS default (GFS_typedefs) |
+| `fhswr` | 3600.0 | the row's radiation_seconds 3600, the doors' default for this suite (`--radiation-seconds` overrides) | GFS default (GFS_typedefs) |
+| `fhlwr` | 3600.0 | the row's radiation_seconds 3600, the doors' default for this suite (`--radiation-seconds` overrides) | GFS default (GFS_typedefs) |
 | `imp_physics` | 88 | mp_physics=900, tempo_profile=gfs_v17 | CCPP SCM namelist |
 | `dt_inner` | 300.0 | tempo_profile=gfs_v17: the door's dt_inner is the model step unless --physics tempo_inner_seconds is given; at the 360 s step nint(360/300) = 1 call, the same as dt_inner 300 | global-workflow (the step, at most 300 s) |
 | `sedi_semi` | true | tempo_profile=gfs_v17 (TEMPO's own semi-Lagrangian sedimentation) | CCPP SCM namelist |
@@ -518,7 +579,7 @@ The row names the file and line of each value.
 | `ico2` | 2 | physics_order=gfs_v17_group: the GFS radiation group (every 3600 s) | CCPP SCM namelist |
 | `isol` | 2 | physics_order=gfs_v17_group: the GFS radiation group (every 3600 s) | CCPP SCM namelist |
 | `active_gases` | h2o_co2_o3_n2o_ch4_o2 | physics_order=gfs_v17_group: the GFS radiation group (every 3600 s) | CCPP SCM namelist |
-| `tracers` | qv, qc, qr, qi, qs, qg, ni, nr, sgs_tke, o3mr | physics_order=gfs_v17_group: woof.core.gfs_state tracer table | UFS field table of its suite test |
+| `tracers` | qv, qc, qr, qi, qs, qg, ni, nr, sgs_tke, o3mr; smoke, dust and sea salt after them with `--chemistry-config` ([aerosol transport](chemistry-transport.md)) | physics_order=gfs_v17_group: woof.core.gfs_state tracer table | UFS field table of its suite test |
 | `levels_operations` | 127 | --vertical-spec gfs-v17-l127 (opt-in) | global-workflow (LEVS 128 interfaces) |
 | `levels_default_60km` | 55 | door default L55 | our setting |
 | `fhzero` | 1.0 | the GFS history stream (WOOF_HEX_GFS_FHZERO, default 1) | our setting: hourly buckets (GFS v17: 6) |
@@ -649,8 +710,8 @@ In the derivative commands `sensitivity` turns these options on by itself for a 
 ([which window gets what](hillclimb-investigate.md#the-adjoints-window)); otherwise they are chosen by environment. `WOOF_AD_STABILIZE=1`
 turns on the SAMF, TEMPO and SA-TKE-EDMF holds with trajectory-only damping of the moist increments, and the commands
 price its extra card memory (15 per cent more than the plain window); with an engine that has them,
-`GPUWM_AD_STAB_NOAHMP_HELD_PHASE_CHANGE=1` and `GPUWM_AD_STAB_DRAG_HELD_ORO=1` add the Noah-MP and drag holds.
-With a woof that carries the six-hour preset (`WOOF_AD_STAB_PRESET`; gpuwm 3.0.14 to 3.0.18 do not), `--ad-preset 6h` on a derivative command is the six-hour window setting: the stabilisation with both of these holds and stronger damping ([GFS v17 sensitivity](gfs-v17-sensitivity.md#six-hour-preset-experimental)).
+`WOOF_AD_STAB_NOAHMP_HELD_PHASE_CHANGE=1` and `WOOF_AD_STAB_DRAG_HELD_ORO=1` add the Noah-MP and drag holds.
+`--ad-preset damped` (`WOOF_AD_STAB_PRESET=6h`; `6h` was its word until 0.8.0) on a derivative command is the stabilisation with both of these holds and stronger damping, run over 2 steps and not shown over hours ([GFS v17 sensitivity](gfs-v17-sensitivity.md#damped-preset-experimental)).
 
 `adjoint-test` says so in its verdict line, which begins `WOOF_AD_STABILIZE=1: the gradient is the derivative of the
 held and damped model`. Its dot, squares-pair, species and zero checks are unchanged: they hold the stabilised adjoint

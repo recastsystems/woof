@@ -44,10 +44,12 @@ def prepare(directory):
         receipt['input']=dict(path=str(source.resolve()),sha256=hashlib.sha256(source.read_bytes()).hexdigest())
     else:
         from woof.core.global_ideal_init import initialize
-        random=cp.random.random((cfg.nz,cfg.ny,cfg.nx),dtype=cp.float32)
+        import numpy as np
+        # Drawn on the host: cupy's generator needs cuRAND, which the GPU extras leave out.
+        random=cp.asarray(np.random.default_rng().random((cfg.nz,cfg.ny,cfg.nx),dtype=np.float32))
         raw=initialize(cfg.nx,cfg.ny,cfg.nz,ztop=cfg.ztop,hybrid_opt=cfg.hybrid_opt,
                        etac=cfg.etac,random_samples=random)
-        receipt['rng']='GPU float32 uniform samples; native Fortran random_seed sequence is unspecified'
+        receipt['rng']='float32 uniform samples; native Fortran random_seed sequence is unspecified'
     scalars=cp.asnumpy(cp.asarray(raw['scalars']))
     cfg=replace(cfg,dx=float(scalars[1]),dy=float(scalars[2]))
     state=bind(DomainState(cfg),cfg,raw)

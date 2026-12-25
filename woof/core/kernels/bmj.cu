@@ -220,8 +220,8 @@ __device__ void bmj_spline(int nold, const float* xold, const float* yold,
     do {                                               /* label 300 */
         xk = xnew[k1 - 1];
         bool found = false;
-        for (k2 = 2; k2 <= nold; ++k2) {
-            if (xold[k2 - 1] > xk) { kold = k2 - 1; found = true; break; }
+        for (k2 = 2; k2 <= nold && !found; ++k2) {     /* one way out of every search (gpuwm/loop_exits.py) */
+            if (xold[k2 - 1] > xk) { kold = k2 - 1; found = true; }
         }
         if (!found) {
             ynew[k1 - 1] = yold[nold - 1];
@@ -554,11 +554,11 @@ extern "C" __global__ void bmj_column(
     pbtmx = FSUB(PRS(lmh), BMJ_PONE);
     capecnv = 0.0f; pspcnv = 0.0f; thbtcnv = 0.0f;
     lbotcnv = lbot; ltopcnv = lbot;
+    bool buoyant, rising;
     psp = 0.0f; thbt = 0.0f; pbot = 0.0f; ptop = 0.0f; ltop = lmh;
 
-    for (kb = lmh; kb >= 1; --kb) {                    /* max_buoy_loop */
+    for (kb = lmh; kb >= 1 && !(PRS(kb) < pelevfc); --kb) {  /* max_buoy_loop */
         pkl = PRS(kb);
-        if (pkl < pelevfc) break;
         lbot = lmh;
         ltop = lmh;
         qbt = W(S_Q, kb);
@@ -619,7 +619,7 @@ extern "C" __global__ void bmj_column(
         /* Below cloud base, :736 */
         if (kb > lbot) {
             bool jumped = false;
-            for (l = kb - 1; l >= lbot + 1; --l) {
+            for (l = kb - 1; l >= lbot + 1 && !jumped; --l) {
                 pup = PRS(l);
                 tup = FDIV(thbt, W(S_APE, l));
                 dp = FSUB(plo, pup);
@@ -630,7 +630,7 @@ extern "C" __global__ void bmj_column(
                 W(S_DTV, l) = FADD(trmlo, trmup);
                 dentpy = FADD(FMUL(W(S_DTV, l), dp), dentpy);
                 W(S_CPE, l) = dentpy;
-                if (dentpy < capetrigr) { jumped = true; break; }
+                if (dentpy < capetrigr) jumped = true;
                 plo = pup;
                 trmlo = trmup;
             }
@@ -678,7 +678,8 @@ extern "C" __global__ void bmj_column(
         plo = pup;
         trmlo = trmup;
         /* In cloud above cloud base, :810 */
-        for (l = lbot - 1; l >= 1; --l) {
+        buoyant = true;
+        for (l = lbot - 1; l >= 1 && buoyant; --l) {
             pup = PRS(l);
             tup = bmj_ttblex(tab, !(pup < BMJ_PLQ), pup, W(S_THES, l), c);
             qup = FMUL(FDIV(BMJ_PQ0, pup), gfk_exp(FDIV(FMUL(BMJ_A2, FSUB(tup, BMJ_A3)), FSUB(tup, BMJ_A4))));
@@ -691,17 +692,15 @@ extern "C" __global__ void bmj_column(
             W(S_DTV, l) = FADD(trmlo, trmup);
             dentpy = FADD(FMUL(W(S_DTV, l), dp), dentpy);
             W(S_CPE, l) = dentpy;
-            if (dentpy < capetrigr) goto L170;
+            if (dentpy < capetrigr) buoyant = false;
             plo = pup;
             trmlo = trmup;
         }
 L170:
         ltp1 = kb;
         cape = 0.0f;
-        for (l = kb; l >= 1; --l) {
-            if (W(S_CPE, l) < capetrigr) {
-                break;
-            } else if (W(S_CPE, l) > cape) {
+        for (l = kb; l >= 1 && !(W(S_CPE, l) < capetrigr); --l) {
+            if (W(S_CPE, l) > cape) {
                 ltp1 = l;
                 cape = W(S_CPE, l);
             }
@@ -786,9 +785,7 @@ L170:
     therky = W(S_THERK, lbm1);
     apekxy = W(S_APE, lbm1);
     {
-        bool frozen = false;
-        for (l = lbm1; l >= ltop; --l) {
-            if (TT(l + 1) < tfrz) { frozen = true; break; }
+        for (l = lbm1; l >= ltop && !(TT(l + 1) < tfrz); --l) {
             trefkx = FDIV(FADD(FMUL(FSUB(therky, therkx), stabdl), FMUL(trefkx, apekxx)), apekxy);
             W(S_TREFK, l) = trefkx;
             apekxx = apekxy;
@@ -803,7 +800,7 @@ L170:
             l0 = l;
             pk0 = PRS(l0);
         }
-        if (frozen) {
+        if (l >= ltop) {                                 /* it met the freezing level */
             /* TEMPERATURE REFERENCE PROFILE ABOVE FREEZING LEVEL, :1021 */
             l0m1 = l0 - 1;
             rdp0t = FDIV(1.0f, FSUB(pk0, pkt));
@@ -941,8 +938,8 @@ L170:
             if (PRS(l) <= ptpk) ltop = l + 1;
         }
         ltp1 = lbot;
-        for (l = lbot - 1; l >= ltop; --l) {
-            if (W(S_DTV, l) > 0.0f) ltp1 = l; else break;
+        for (l = lbot - 1; l >= ltop && W(S_DTV, l) > 0.0f; --l) {
+            ltp1 = l;
         }
         ltop = min(ltp1, lbot);
         ptop = PRS(ltop);
@@ -983,12 +980,13 @@ L600:
     }
     if (FDIV(rhavg, sumdp) > rhshmax) {
         ltsh = ltop;
-        for (l = ltop - 1; l >= 1; --l) {
+        rising = true;
+        for (l = ltop - 1; l >= 1 && rising; --l) {
             rhavg = FADD(rhavg, FDIV(FMUL(W(S_DPRS, l), W(S_Q, l)), W(S_QSATK, l)));
             sumdp = FADD(sumdp, W(S_DPRS, l));
-            if (W(S_CPE, l) > 0.0f) ltsh = l; else break;
-            if (FDIV(rhavg, sumdp) <= rhshmax) break;
-            if (PRS(l) <= BMJ_PSHU) break;
+            if (W(S_CPE, l) > 0.0f) ltsh = l; else rising = false;
+            if (FDIV(rhavg, sumdp) <= rhshmax) rising = false;
+            if (PRS(l) <= BMJ_PSHU) rising = false;
         }
         ltop = ltsh;
     }

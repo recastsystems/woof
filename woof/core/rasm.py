@@ -45,7 +45,7 @@ def _bound_clock(cfg):
     # Native diurnal rejects a rounded finish outside a three-hour clock
     # boundary. Keep that calendar check for fractional/non-dividing steps.
     return not WRF_EXACT and (not cfg.diurnal_diag or
-                             (cfg.dt==int(cfg.dt) and 10800%cfg.dt==0))
+                             (not getattr(cfg,"use_adaptive_time_step",False) and cfg.dt==int(cfg.dt) and 10800%cfg.dt==0))
 
 def _hold_dry_theta(state):
     """Hold WRF's ``th_phy_m_t0`` of the lowest level: dry theta less 300 K at the start of the step.
@@ -90,6 +90,37 @@ def alarm(seconds,dt,interval, *, monthly=False, now=None):
     return (_nint(f(f(x*f(60))/d))%divisor==0,
             _nint(f(f(f(x+f(d/f(60)))*f(60))/d))%divisor==0)
 
+def mean_minutes(cfg):
+    """The averaging interval in minutes; the marks of a month are the hours."""
+    if cfg.mean_freq==5:return 60.
+    return cfg.mean_interval*{1:1,2:60,3:3600,4:86400}[cfg.mean_freq]/60.
+
+def _marks(state,cfg,minutes=None):
+    """(reset, finish) from the interval clock, None where the native step count decides.
+
+    The mean restarts on the domain's own intervals, as its history frames do;
+    the diurnal bins (no ``minutes``) are hours of the day and keep the run's.
+    """
+    from woof.core.output_diagnostics import domain_marks,interval_marks
+    marks=(interval_marks(cfg,state.elapsed_seconds,180.) if minutes is None
+           else domain_marks(state,cfg,minutes))
+    return None if marks<0 else (bool(marks&1),bool(marks&2))
+
+def _months(cfg,now):
+    """(reset, finish) of the calendar month around the step from ``now``.
+
+    WRF tests now-INT(dt) and now+INT(dt); the last step of a month with a
+    fractional step never satisfies the second and the mean stays a sum.
+    """
+    from woof.core.nwp_diagnostics import native_window
+    if native_window():
+        off=timedelta(seconds=int(cfg.dt))
+        return now.month!=(now-off).month,now.month!=(now+off).month
+    dt=float(cfg.dt);early=timedelta(seconds=.01*dt)
+    back=timedelta(seconds=(.01 if getattr(cfg,"use_adaptive_time_step",False) else .99)*dt)
+    begins=lambda at:(at+early).month!=(at-back).month
+    return begins(now),begins(now+timedelta(seconds=dt))
+
 def update(state,cfg):
     if not active(cfg): return
     if _bound_clock(cfg):return _update_bound(state,cfg)
@@ -102,7 +133,9 @@ def update(state,cfg):
     s=state.existing_scratch
     if cfg.mean_diag:
         interval=cfg.mean_interval*{1:1,2:60,3:3600,4:86400,5:1}[cfg.mean_freq]
-        reset,finish=alarm(state.elapsed_seconds,cfg.dt,interval,monthly=cfg.mean_freq==5,now=now)
+        reset,finish=(_months(cfg,now) if cfg.mean_freq==5 else
+                      _marks(state,cfg,mean_minutes(cfg)) or
+                      alarm(state.elapsed_seconds,cfg.dt,interval))
         import cupy as cp
         pb=state.pb[0] if state.pb.ndim==3 else state.pb[0]
         s('rasm_pb')[...] = pb
@@ -110,9 +143,11 @@ def update(state,cfg):
         rasm_mean(surface,dict(t=s('rasm_theta'),p=s('rasm_p'),pb=s('rasm_pb'),moist=state.qv[0],ht=state.ht),
             {k:s('rasm_'+k+'_mean') for k in MEANS},s(COUNTERS[0]),reset=reset,finish=finish,_validated=True)
     if cfg.diurnal_diag:
-        reset,finish=alarm(state.elapsed_seconds,cfg.dt,10800)
-        rm,fm=alarm(state.elapsed_seconds,cfg.dt,1,monthly=True,now=now)
-        hour=(now+timedelta(seconds=int(cfg.dt))).hour
+        marks=_marks(state,cfg)
+        reset,finish=marks or alarm(state.elapsed_seconds,cfg.dt,10800)
+        rm,fm=_months(cfg,now)
+        # A marked finish is the step that reaches the hour, whole or in part.
+        hour=(now+timedelta(seconds=int(cfg.dt) if marks is None else 1.01*cfg.dt)).hour
         if finish and hour%3: raise RuntimeError('native RASM cannot select this diurnal cycle')
         cycle=hour//3 or 8
         rasm_diurnal(surface,{k:s('rasm_'+k+'_dtmp') for k in SURFACE},
@@ -157,16 +192,22 @@ def _update_bound(state,cfg):
     _,_,grid,block,mean,diurnal,integers=calls
     seconds=np.float32(state.elapsed_seconds)
     rm=fm=cycle=integers[0]
+    marks=None
+    if mean is not None and cfg.mean_freq!=5:
+        marks=_marks(state,cfg,mean_minutes(cfg))
     if cfg.diurnal_diag or cfg.mean_freq==5:
         now=state.physics.native_diagnostic_epoch+timedelta(seconds=state.elapsed_seconds)
-        off=timedelta(seconds=int(cfg.dt));after=now+off
-        rm=integers[now.month!=(now-off).month]
-        fm=integers[now.month!=after.month]
+        after=now+timedelta(seconds=int(cfg.dt))
+        reset,finish=_months(cfg,now)
+        rm=integers[reset];fm=integers[finish]
         cycle=integers[after.hour//3 or 8]
     if mean is not None:
         fn,args=mean
         args[17]=getattr(state,'_rasm_theta_bound',args[17])
         args[-7]=seconds;args[-3]=rm;args[-2]=fm
+        if marks is not None:
+            # The kernel's calendar branch takes the two flags as they are.
+            args[-4]=integers[1];args[-3]=integers[marks[0]];args[-2]=integers[marks[1]]
         fn(grid,block,args)
     if diurnal is not None:
         fn,args=diurnal

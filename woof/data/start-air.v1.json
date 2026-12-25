@@ -1,0 +1,172 @@
+{
+ "schema": "gpuwm-start-air-v1",
+ "purpose": "The low-level water vapour of a start from a regional analysis where it covers the domain (gpuwm.ingest.start_air). Defect it fixes: GFS and ECMWF starts carried their own model's vapour near the ground; at 13 Pensacola stations on 19 Dec 2026 their own 2 m dew point stood 1.7 and 2.0 F above the observations and HRRR's 0.2 F below, and a GFS start with HRRR's soil and land settings still ran +4.7 F of afternoon dew point against +0.1 F from HRRR's own start (the RUC-EVAPORATION-2026-12-20 result).",
+ "opt_in_env": "GPUWM_START_AIR",
+ "default": "off: experimental in 3.0.20; GPUWM_START_AIR=on turns it on",
+ "donors": [
+  {
+   "id": "hrrr-f00-air",
+   "description": "HRRR's own 3 km analysis (wrfprs f00): specific humidity at 2 m and on the pressure levels 1000 to 400 hPa, and surface pressure, on the HRRR CONUS grid, from the NOAA HRRR archive on AWS.",
+   "own_sources": [
+    "hrrr",
+    "rrfs",
+    "rap",
+    "refs"
+   ],
+   "valid_from": "2014-09-30T00:00:00Z",
+   "coverage_box": {
+    "comment": "lat/lon box around the HRRR CONUS grid corners, as the soil donor's; a domain with no point inside is not fetched for",
+    "lat": [
+     21.0,
+     53.0
+    ],
+    "lon": [
+     -134.2,
+     -60.8
+    ]
+   },
+   "margin_km": 30,
+   "taper_km": 150,
+   "edge_rows": 10,
+   "depth_hpa": [
+    150,
+    300
+   ],
+   "transport": {
+    "url": "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.{cycle:%Y%m%d}/conus/hrrr.t{cycle:%H}z.wrfprsf00.grib2",
+    "index_suffix": ".idx"
+   },
+   "records": [
+    {
+     "variable": "SPFH",
+     "level": "1000 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "975 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "950 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "925 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "900 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "875 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "850 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "825 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "800 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "775 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "750 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "725 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "700 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "675 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "650 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "625 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "600 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "575 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "550 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "525 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "500 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "475 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "450 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "425 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "400 mb"
+    },
+    {
+     "variable": "SPFH",
+     "level": "2 m above ground"
+    },
+    {
+     "variable": "PRES",
+     "level": "surface"
+    }
+   ],
+   "grib2": {
+    "isobaric_humidity": {
+     "discipline": 0,
+     "category": 1,
+     "parameter": 0,
+     "level_type": 100
+    },
+    "humidity_2m": {
+     "discipline": 0,
+     "category": 1,
+     "parameter": 0,
+     "level_type": 103
+    },
+    "surface_pressure": {
+     "discipline": 0,
+     "category": 3,
+     "parameter": 0,
+     "level_type": 1
+    },
+    "earth_radius_m": 6370000.0
+   }
+  }
+ ]
+}

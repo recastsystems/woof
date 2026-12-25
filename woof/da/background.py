@@ -196,7 +196,7 @@ _LEGACY_BACKGROUND_DEFAULTS: Mapping[str, BackgroundSource] = MappingProxyType({
         publication_lag_seconds=_gfs_lag,
         horizon_hours=_gfs_horizon,
         coverage_bounded=False,
-        initial_hydrometeors="explicit zero (WRF Vtable.GFS parity)",
+        initial_hydrometeors="GFS cloud water, cloud ice, rain, snow and graupel; explicit zero under [ingest] cloud_fields = wrf",
         coverage_fallback=None,
         plans_on_posting_row=False,
     ),

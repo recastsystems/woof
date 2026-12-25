@@ -14,7 +14,7 @@ collector fields in a pool folder (``member_pool``), which the door files as
 ``members/<row id>/pool/`` with ``members/<row id>/roster-member.json`` once
 the run ends, for the pooled collector (:mod:`woof.ensemble.pool`).
 
-Without ``--roster`` nothing here runs and every door is unchanged.
+A plain member count on a 3 to 4 km domain inside HRRR's grid is one of these rosters too (:func:`plain_roster`).
 """
 from __future__ import annotations
 
@@ -22,7 +22,9 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
+import re
 
 from woof.ensemble import roster as R
 
@@ -38,7 +40,7 @@ def add_arguments(parser):
     parser.add_argument("--roster", type=Path, default=None, metavar="ROSTER.json",
                         help="EXPERIMENTAL: run the regional rows of a gpuwm.roster.v1 member roster as this "
                              "ensemble's members (implies --recipe member-roster): a roster file, or a "
-                             "shipped table's name (storm-scale-8, storm-scale-16) stamped with this "
+                             "shipped table's name (storm-scale-N, N up to 64) stamped with this "
                              "config's start, area and length")
     parser.add_argument("--roster-rows", default=None, metavar="ID,ID",
                         help="only these regional rows of --roster (default: every regional row)")
@@ -63,18 +65,185 @@ def _packaged_path(name):
     return PACKAGED_ROSTERS / f"roster-{name}.json"
 
 
-def packaged_roster(name, cycle, *, domain=None, hours=None):
+#: Any size of the storm-scale set: ``storm-scale-N``.  8 and 16 are the shipped files; another N takes its first N
+#: rows, and past 16 the rows :func:`_more_rows` writes, for any count.
+_STORM_SCALE = re.compile(r"storm-scale-([1-9][0-9]*)")
+#: Lengths and grids a plain member count is built this way for (:func:`plain_roster`): the ECMWF edges a row takes
+#: start 6 h earlier and reach 90 h, and the starts are 3 km analyses.
+PLAIN_HOURS, PLAIN_DX_M = 84, 4000.0
+#: The [fetch] sources whose plain ensembles are built this way: the models the set's own starts and edges come from.
+PLAIN_SOURCES = ("hrrr", "hrrr-prs", "hrrr-native", "gfs", "gfs-pressure", "rrfs")
+
+
+def _more_rows(first, count):
+    """Rows ``first`` to ``count`` of a storm-scale set past the shipped sixteen, in the same terms: GEFS patterns 4 to
+    9, toward and away, then HRRR and RRFS starts under stochastic physics alone, each with the next physics pair."""
+    arms = ("nssl2m-mynn", "thompson-ysu", "morrison-ysu", "thompson-myj", "nssl2m-ysu", "morrison-myj", None)
+    words = {"nssl2m": "NSSL two-moment", "thompson": "Thompson", "morrison": "Morrison"}
+    rows = []
+    for number in range(first, count + 1):
+        k = number - first
+        arm = arms[k % len(arms)]
+        row = {"id": f"m{number}", "engine": "regional", "start": "centre",
+               "stochastic": {"sppt": True, "skeb": True, "seed": number}}
+        if k < 12:
+            pattern, sign = 4 + k // 2, 1 if k % 2 == 0 else -1
+            row["perturbation"] = {"kind": "anomaly", "donor": "gefs", "member": f"eof{pattern}", "sign": sign,
+                                   "scale": 1.0, "at": ["start", "boundaries"]}
+            label = f"HRRR start nudged {'toward' if sign > 0 else 'away from'} GEFS pattern {pattern}"
+        elif k % 2:
+            row["start"] = {"initialSource": "rrfs-gfs", "cycle": "C"}
+            row["boundary"] = {"source": "gfs-pressure", "cycle": "C-6"}
+            label = "RRFS start with stochastic physics"
+        else:
+            label = "HRRR start with stochastic physics"
+        if arm is not None:
+            row["physics"] = arm
+            micro, pbl = arm.split("-")
+            label += f", {words[micro]} and {pbl.upper()}"
+        rows.append({"id": row.pop("id"), "label": label, **row})
+    return rows
+
+
+def _row_needs(row):
+    """``{(source, hours before the start)}``: the analyses and edge runs one storm-scale row reads."""
+    from woof.initial_source import initial_source_inside
+    back = lambda token: int(str(token)[2:] or 0)           # "C" or "C-6"
+    start = {"initialSource": "hrrr-gfs", "cycle": "C"} if row["start"] == "centre" else row["start"]
+    edges = row.get("boundary") or {"source": "gfs-pressure", "cycle": "C-6"}
+    needs = {(initial_source_inside(start["initialSource"]), back(start["cycle"])), (edges["source"], back(edges["cycle"]))}
+    if (row.get("perturbation") or {}).get("donor") == "gefs":
+        needs.add(("gefs", 6))
+    return needs
+
+
+def _posted(source, cycle, *, now=None, probe=None):
+    """Whether ``source`` has a run at ``cycle``: its archive's dates, and for a cycle past its posting time the server's
+    own answer.  An unheard server, or a run of the last half day (the fetch waits for it), counts as there."""
+    from woof import fetch_routes
+    from woof.fetch import probe_cycle_window
+    if source == "gefs" and cycle < datetime(2020, 9, 24):
+        return False            # GEFS v12's half-degree files begin 23 Sep 2020
+    try:
+        fetch_routes.publication_era(fetch_routes.route_for(source), cycle)
+    except (ValueError, KeyError):
+        return False
+    now = now or datetime.now(timezone.utc).replace(tzinfo=None)
+    if now - cycle < timedelta(hours=12):
+        return True
+    try:
+        return (probe or probe_cycle_window)(source, cycle, (0,))["available"] is not False
+    except (OSError, ValueError):
+        return True
+
+
+def storm_scale_document(count, *, posted=None):
+    """The storm-scale table of ``count`` members: the shipped rows in order, then :func:`_more_rows`.
+
+    ``posted(source, hours before the start)`` says which runs exist: a row that reads one that does not is passed over
+    for the next, so a past case from before RRFS has HRRR starts in those places.  None keeps every row."""
+    if count < 1:
+        raise RosterRefusal(f"a storm-scale set has at least one member, not {count}")
+    shipped = PACKAGED_ROSTERS / "roster-storm-scale-16.json"
+    document = json.loads(shipped.read_text(encoding="utf-8"))
+    rows = document["rows"] + _more_rows(len(document["rows"]) + 1, 2 * max(count, len(document["rows"])))
+    kept = [row for row in rows if posted is None or all(posted(*need) for need in sorted(_row_needs(row)))]
+    if len(kept) < count:
+        raise RosterRefusal(f"the start has the runs of {len(kept)} storm-scale members, not {count}")
+    document.update(roster=f"storm-scale-{count}", rows=kept[:count],
+                    label=f"Storm-scale WOOF-ArWen ensemble of {count}; the cycle, domain and length are stamped from the "
+                          "run's own config")
+    return document
+
+
+def _packaged_document(name, *, posted=None):
+    """A shipped roster's document by name, or any storm-scale size's; None for a name that is neither."""
+    match = _STORM_SCALE.fullmatch(str(name))
+    path = _packaged_path(name)
+    if path.is_file() and posted is None:
+        return json.loads(path.read_text(encoding="utf-8"))
+    return storm_scale_document(int(match.group(1)), posted=posted) if match else None
+
+
+def plain_roster(args, raw, config, count, *, probe=None):
+    """``(document, why)``: the storm-scale set a plain member count runs as, or ``(None, reason)`` for the source's own
+    ladder (:mod:`woof.ensemble.wofs_recipe`).
+
+    A plain count is ``--members N`` with no recipe and no ladder control.  On a 3 to 4 km domain inside HRRR's grid it is
+    built as the storm-scale set is: HRRR and RRFS starts of the hour, GEFS patterns on the start and the edges,
+    stochastic physics, ECMWF edges, a 6 h earlier start and a second physics.
+
+    THE BREAKAGE THIS CLOSES (20 Dec 2026 list): a plain ensemble was the source's own runs up to 24 h old, then copies
+    of them with a uniform wind offset of at most 0.5 m/s and small soil and sea changes."""
+    from woof.domain_wizard import source_coverage_refusal
+    from woof.ensemble import wofs_recipe as W
+    from woof.ensemble.door import stochastic_switches
+    if count < 2:
+        return None, "one member"
+    chosen = {"wind_amplitude": W.DEFAULT_WIND_AMPLITUDE, "physics_arms": W.DEFAULT_PHYSICS, "no_surface_fill": False,
+              "max_lag_hours": W.DEFAULT_MAX_LAG_HOURS, "ensemble_seed": W.DEFAULT_SEED, "family_weights": None,
+              "restart_roster": None, "member": None, "trajectories": None}
+    set_by_hand = [name for name, value in chosen.items() if getattr(args, name, None) not in (None, value)]
+    if set_by_hand or stochastic_switches(args):
+        return None, "ladder or stochastic controls are given"
+    fetch, clock = raw.get("fetch") or {}, _config_clock(config)
+    if str(fetch.get("source")) not in PLAIN_SOURCES or fetch.get("member") or fetch.get("forecast_start_hour"):
+        return None, f"{fetch.get('source')} members"
+    if fetch.get("initial_source") not in (None, *PLAIN_SOURCES, "hrrr-gfs", "rrfs-gfs"):
+        return None, f"a start from {fetch.get('initial_source')}"
+    if raw.get("storm_nests") or raw.get("devices"):
+        return None, "nests or a domain split across cards"
+    domain, hours = _config_frame(config)
+    if domain is None or clock is None or hours is None or not 1 <= hours <= PLAIN_HOURS:
+        return None, "more than one domain, or a length that is not 1 to 84 whole hours"
+    if clock[0].hour % 6 or clock[0].minute or clock[0].second:
+        return None, "a start between the 00, 06, 12 and 18 UTC runs"
+    from woof.experiment import load_experiment
+    run = load_experiment(config).domains[0].run
+    if float(run.dx) > PLAIN_DX_M or source_coverage_refusal(
+            raw["projection"], int(run.nx), int(run.ny), source="hrrr-prs", root_dx_m=float(run.dx)):
+        return None, "a grid coarser than 4 km or outside HRRR's"
+    start, answers, silent = clock[0].replace(tzinfo=None), {}, []
+
+    def ask(source, cycle, leads):
+        """One run's publication. THE BREAKAGE THIS PREVENTS (24 Dec 2026): without a network every run was asked for three
+        times with pauses, 80 s before the first line, and ``--no-probe`` ("ask no host") asked all the same."""
+        from woof.fetch import probe_cycle_window
+        from woof.fetch_endpoints import settled_object_answer
+        if getattr(args, "no_probe", False):
+            return {"available": None}
+        once = lambda url: settled_object_answer(url, backoff_s=())
+        answer = probe_cycle_window(source, cycle, leads, **({"probe": once} if silent else {}))
+        if answer["available"] is None and answer.get("checks"):
+            silent.append(source)            # not heard, and asked again already: the next runs are asked once
+        return answer
+
+    def posted(source, hours_before):
+        key = (source, hours_before)
+        if key not in answers:
+            answers[key] = _posted(source, start - timedelta(hours=hours_before), probe=probe or ask)
+        return answers[key]
+
+    if not posted("hrrr-native", 0):
+        return None, f"no HRRR run at {start:%Y-%m-%dT%H}Z"
+    try:
+        return storm_scale_document(count, posted=posted), None
+    except RosterRefusal as refusal:
+        return None, str(refusal)
+
+
+def packaged_roster(name, cycle, *, domain=None, hours=None, document=None):
     """A shipped roster table stamped at ``cycle`` (its rows name times as C, C-6, ...).
 
     ``domain`` (lat, lon, widthKm, heightKm) and ``hours`` stamp the run's own area and length over the table's: a
     shipped table run with the table's own area would build its GEFS donor patterns over that area, not the run's,
     and with the table's 48 h it would rewrite a shorter config to 48 h.  A row with its own length (a member started
-    earlier, which runs longer to the same end) keeps its offset from the table's length.
+    earlier, which runs longer to the same end) keeps its offset from the table's length.  ``document`` is the table
+    itself when the caller made it (:func:`plain_roster`).
     """
-    path = _packaged_path(name)
-    if not path.is_file():
+    document = _packaged_document(name) if document is None else deepcopy(document)
+    if document is None:
         return None
-    document = json.loads(path.read_text(encoding="utf-8"))
     document["cycle"] = cycle.strftime("%Y-%m-%dT%H")
     if domain is not None:
         document["regional"]["domain"] = dict(domain)
@@ -114,8 +283,8 @@ def _config_frame(config):
 
 def _roster_argument(args, log=print):
     """``--roster`` as a file, or a shipped roster's name stamped at the config's start and written beside it."""
-    path = Path(args.roster)
-    if path.is_file() or path.suffix == ".json" or not _packaged_path(path.name).is_file():
+    path, document = Path(args.roster), getattr(args, "_roster_document", None)
+    if path.is_file() or path.suffix == ".json" or (document is None and _packaged_document(path.name) is None):
         return R.load(path)
     import tomllib
     config = Path(args.config).resolve()
@@ -125,7 +294,7 @@ def _roster_argument(args, log=print):
         raise RosterRefusal(f"--roster {path.name} is stamped at the config's start, and {config.name} names none")
     start = start if hasattr(start, "strftime") else datetime.fromisoformat(str(start))
     domain, hours = _config_frame(config)
-    roster = packaged_roster(path.name, start, domain=domain, hours=hours)
+    roster = packaged_roster(path.name, start, domain=domain, hours=hours, document=document)
     stamped = config.with_name(f"{config.stem}.{path.name}-{start:%Y%m%d%H}.json")
     stamped.write_text(json.dumps(roster.document, indent=1) + "\n", encoding="utf-8")
     area = (f", {domain['widthKm']:g} x {domain['heightKm']:g} km at {domain['lat']:g}, {domain['lon']:g}"
@@ -202,8 +371,49 @@ def card_plan(members, cards="all", members_per_card="auto", *, visible=None):
     return used, per_card, receipt
 
 
-def _physics(roster, row):
-    from woof.ensemble.wofs_recipe import PHYSICS_ARMS, THOMPSON_BASE_PHYSICS_ARMS
+#: The parser's defaults of the card flags: a flag at its default asks nothing.
+_CARDS_DEFAULT, _PER_CARD_DEFAULT = "all", "auto"
+#: go flags only a checkpoint branch launch reads: ``(flag, attribute, default)``.
+_BRANCH_FLAGS = (("--member-sharing", "member_sharing", "auto"), ("--branch-hours", "branch_hours", 1.),
+                 ("--branch-surface", "branch_surface", False))
+
+
+def place_ordinary_members(args, request, *, visible=visible_cards):
+    """``--cards`` and ``--members-per-card`` on an ordinary ensemble: its request with the cards and the most members
+    a card takes at once.
+
+    THE BREAKAGE THIS PREVENTS (20 Dec 2026 list): the flags were read by checkpoint branches and rosters only, so
+    ``--cards 0`` was dropped without a word and members landed on every visible card.  With neither flag the request
+    is returned as it is and the packer places members by free memory.  A checkpoint-only flag is refused by name."""
+    named = [flag for flag, name, default in _BRANCH_FLAGS if getattr(args, name, default) not in (None, default)]
+    if named:
+        raise RosterRefusal(f"{' and '.join(named)} belong to checkpoint branches: add --branch-from PARENTS.json, "
+                            "or leave them out")
+    cards = getattr(args, "cards", None)
+    per_card = getattr(args, "members_per_card", None)
+    cards_named = cards not in (None, _CARDS_DEFAULT)
+    cap_named = per_card is not None and str(per_card).strip().lower() != _PER_CARD_DEFAULT
+    if not (cards_named or cap_named) or getattr(args, "_roster_plan", None) is not None:
+        return request
+    if request is None:
+        raise RosterRefusal("--cards and --members-per-card place the members of an ensemble, and this run is one "
+                            "forecast: choose its card with CUDA_VISIBLE_DEVICES=N, or spread its domain over several "
+                            "with [devices] in the config")
+    from woof.ensemble.request import EnsembleRequest
+    seen = visible()
+    placed = {}
+    if cap_named:
+        ids, most, _ = card_plan(request.members, cards, per_card, visible=seen)
+        placed["max_ordinary_members_per_device"] = most
+        if ids is not None:
+            placed["member_device_ids"] = list(ids)
+    elif seen is not None:
+        placed["member_device_ids"] = list(named_cards(cards, seen))
+    return EnsembleRequest.from_mapping({**request.receipt(), **placed})
+
+
+def _physics(roster, row, raw):
+    from woof.ensemble.wofs_recipe import PHYSICS_ARMS, THOMPSON_BASE_PHYSICS_ARMS, member_physics
     name = row.get("physics")
     default = (roster.document.get("regional") or {}).get("physics")
     if name is None or name == default or name == "base":
@@ -212,7 +422,7 @@ def _physics(roster, row):
     if name not in arms:
         raise RosterRefusal(f"row {row['id']}: physics {name!r} is not a regional physics arm; the arms are "
                             f"{sorted(k for k in arms if k != 'base')} or the roster's own {default!r}")
-    return dict(arms[name])
+    return member_physics(raw, arms[name])
 
 
 def _surface(row):
@@ -260,7 +470,7 @@ def _start(roster, row):
             raise RosterRefusal(
                 f"row {row['id']}: a lagged analysis start (initialSource with cycleLagHours) reads an analysis "
                 "source at a forecast lead, which the initial-source route does not take in this build; "
-                "name the earlier cycle's own run as a source row, or run the row as its own run at its cycle")
+                "name the earlier run in cycle and its forecast hour in leadHours")
         return "initial", start
     return "own", start
 
@@ -277,6 +487,7 @@ def _boundary(roster, row, kind, start):
     if boundary["source"] != start["source"]:
         raise RosterRefusal(f"row {row['id']}: a model's own start ({start['source']}) takes that model's own "
                             f"edges, not {boundary['source']}; name the analysis with initialSource to pair them")
+    # The run that made the start: cycle itself (a leadHours start reads that run's forecast), or cycleLagHours before it.
     lag = int(start.get("cycleLagHours") or 0)
     if roster.time(boundary["cycle"]) != roster.time(start["cycle"]) - timedelta(hours=lag):
         raise RosterRefusal(f"row {row['id']}: its edges come from the run that made its start "
@@ -285,14 +496,16 @@ def _boundary(roster, row, kind, start):
 
 
 def row_start_time(roster, row):
+    """When the row's member starts (its run's cycle plus ``leadHours``)."""
     kind, start = _start(roster, row)
-    return roster.time(start["cycle"])
+    return roster.start_time(start)
 
 
 def _fetch(roster, row, base_fetch, hours, anomaly_path, expanded_dir, raw, experiment, *, rows_dir=None):
     kind, start = _start(roster, row)
     boundary = _boundary(roster, row, kind, start)
-    start_time = roster.time(start["cycle"])
+    start_time = roster.start_time(start)
+    lead = int(start.get("leadHours") or 0)
     if kind == "initial":
         boundary_time = roster.time(boundary["cycle"])
         lag = int((start_time - boundary_time).total_seconds() // 3600)
@@ -301,7 +514,12 @@ def _fetch(roster, row, base_fetch, hours, anomaly_path, expanded_dir, raw, expe
         fetch = {key: value for key, value in base_fetch.items()
                  if key not in ("member", "anomaly", "boundary_cycle_offset_hours", "boundary_lead_offset_hours",
                                 "boundary_cycle_fixed", "initial_source", "forecast_start_hour",
-                                "initial_member", "initial_inputs")}
+                                "initial_member", "initial_lead_hours", "initial_inputs")}
+        if base_fetch.get("source") != boundary["source"]:
+            # CONFIG's cadence, crop box and product are its own source's (a HRRR config's hourly files and box refused
+            # GFS edges); this source's own replace them.
+            fetch = {**_source_fetch(boundary["source"], raw, experiment),
+                     **{key: value for key, value in fetch.items() if key in ("out", "engine", "processors")}}
         fetch.update(source=boundary["source"], cycle=start_time.strftime("%Y-%m-%dT%H"), hours=int(hours),
                      initial_source=start["initialSource"], boundary_cycle_fixed=True)
         if start.get("member") is not None:
@@ -315,6 +533,10 @@ def _fetch(roster, row, base_fetch, hours, anomaly_path, expanded_dir, raw, expe
                 raise RosterRefusal(f"row {row['id']}: edges from {boundary['source']} come from one of its "
                                     "members; name it in start.member (m001-m005)")
             fetch["member"] = str(start["member"])
+        if "leadHours" in start:
+            # The start is the named run's forecast valid at the member's start, not the analysis of that hour. It is
+            # part of the member's [fetch], so of its downloads, its preparation and its restart identity.
+            fetch["initial_lead_hours"] = lead
         if start.get("analysis") is not None:
             # A start read from local files (a woof hex export of an analysis run): absolute, as the
             # member's config is written again in its own folder.
@@ -323,23 +545,18 @@ def _fetch(roster, row, base_fetch, hours, anomaly_path, expanded_dir, raw, expe
             fetch["boundary_cycle_offset_hours"] = -lag
             fetch["boundary_lead_offset_hours"] = lag
     else:
-        from woof.ensemble.recipe_door import _crop_box
-        from woof.source_adapters import get_source_adapter
-        lag = int(start.get("cycleLagHours") or 0)
+        lag = int(start.get("cycleLagHours") or 0) or lead
         cycle = start_time - timedelta(hours=lag)
-        adapter = get_source_adapter(start["source"])
-        cadence = adapter.forcing_interval_seconds
-        fetch = {"source": start["source"], "cycle": cycle.strftime("%Y-%m-%dT%H"), "hours": int(hours),
-                 **({} if cadence is None or adapter.acquisition_owner
-                    else {"cadence": max(1, int(cadence) // 3600)}),
+        fetch = {**_source_fetch(start["source"], raw, experiment),
+                 "cycle": cycle.strftime("%Y-%m-%dT%H"), "hours": int(hours),
                  **({"forecast_start_hour": lag} if lag else {})}
         if "out" in base_fetch:
             fetch["out"] = base_fetch["out"]
-        area = _crop_box(raw, experiment, start["source"])
-        if area is not None:
-            fetch["area"] = area
         if start.get("member") is not None:
             fetch["member"] = str(start["member"])
+    # Edges come every ``cadence`` hours: a length between two of them reads on to the next, and the run ends on time.
+    cadence = max(1, int(fetch.get("cadence") or 1))
+    fetch["hours"] = -(-int(fetch["hours"]) // cadence) * cadence
     if anomaly_path is not None:
         # Absolute: each member's config is written again in its own folder.
         fetch["anomaly"] = str(Path(anomaly_path).resolve())
@@ -350,6 +567,17 @@ def _fetch(roster, row, base_fetch, hours, anomaly_path, expanded_dir, raw, expe
         # Two REFS rows of one cycle are two trajectories, not one shared download.
         trajectory["member"] = fetch["member"]
     return fetch, trajectory, boundary
+
+
+def _source_fetch(source, raw, experiment):
+    """What a ``[fetch]`` table takes from its source alone: the source, its forcing cadence and its crop box."""
+    from woof.ensemble.recipe_door import _crop_box
+    from woof.source_adapters import get_source_adapter
+    adapter = get_source_adapter(source)
+    cadence, area = adapter.forcing_interval_seconds, _crop_box(raw, experiment, source)
+    return {"source": source,
+            **({} if cadence is None or adapter.acquisition_owner else {"cadence": max(1, int(cadence) // 3600)}),
+            **({} if area is None else {"area": area})}
 
 
 def _member_source(source):
@@ -488,12 +716,16 @@ def plan(roster, config, *, rows=None, donor=None, dry_run=False, log=print, car
             raise RosterRefusal(f"regional anomaly rows take the gefs donor in this build; rows name {sorted(donors)}")
         donor_path = Path(donor).resolve() if donor else expanded_dir / "donors" / "gefs" / "donor.json"
         perturbed = max(roster.row_hours(row) for row in anomalies)
-        if not donor_path.is_file():
-            if dry_run:
-                raise RosterRefusal("a dry run fetches nothing, and the roster's GEFS donor is not prepared: "
-                                    "python -m woof.ensemble.roster donor ROSTER.json --out DIR "
-                                    f"--run-hours {hours}, then --roster-donor DIR/donor.json")
+        if dry_run and donor is not None and not donor_path.is_file():
+            raise RosterRefusal(f"--roster-donor {donor_path} names a file that is not there")
+        if dry_run and not donor_path.is_file():
+            # A dry run downloads nothing: the plan names the rows whose GEFS pattern the run itself fetches.
+            log(f"roster: the run fetches GEFS {roster.stamp(roster.document['donors']['gefs']['cycle'])}Z for the "
+                f"start and edge patterns of {', '.join(row['id'] for row in anomalies)}")
+            donor_path = None
+        elif not donor_path.is_file():
             R.prepare_gefs_donor(roster, donor_path.parent, extra_hours=max(0, hours - perturbed), log=log)
+    if donor_path is not None:
         store = R.DonorStore(donor_path)
         table = roster.document["donors"]["gefs"]
         first = int((roster.time(table["validAt"]) - roster.time(table["cycle"])).total_seconds() // 3600)
@@ -514,7 +746,7 @@ def plan(roster, config, *, rows=None, donor=None, dry_run=False, log=print, car
     for index, row in enumerate(selected):
         anomaly_path = None
         perturbation = row.get("perturbation") or {}
-        if perturbation.get("kind") == "anomaly":
+        if perturbation.get("kind") == "anomaly" and selection is not None:
             member = R.resolve_member(perturbation["member"], selection)
             anomaly_path = R.write_member_anomaly(
                 donor_path, member, int(perturbation["sign"]), float(perturbation["scale"]),
@@ -524,9 +756,18 @@ def plan(roster, config, *, rows=None, donor=None, dry_run=False, log=print, car
                                  for p in selection["patterns"]]}, row=row["id"], moisture_bound="pair")
         fetch, trajectory, boundary = _fetch(roster, row, raw["fetch"], hours, anomaly_path, config.parent,
                                              raw, experiment, rows_dir=expanded_dir)
-        variant = {"name": row["id"], "physics": _physics(roster, row), "surface": _surface(row)}
+        variant = {"name": row["id"], "physics": _physics(roster, row, raw), "surface": _surface(row)}
         if anomaly_path is not None:
             variant["anomaly"] = R.anomaly_identity(anomaly_path)["declaration_sha256"]
+        elif perturbation.get("kind") == "anomaly":
+            # Planned, not fetched: the declared pattern keeps this member distinct from its plus or minus twin.
+            variant["anomaly"] = hashlib.sha256(json.dumps(perturbation, sort_keys=True).encode()).hexdigest()
+        if any(_stochastic_key(row)):
+            # The row's own number, so its noise is the same whichever run and place it steps in (seeds.variant_seed).
+            # With the member's start time in it, as WRF's rand_seed has: the number alone gave each member the same noise
+            # in every forecast cycle, so its errors never averaged out over many days.
+            begin = roster.start_time(_start(roster, row)[1])
+            variant["seed"] = int(f"{begin:%Y%m%d%H}") * 1_000_000 + int(row["stochastic"]["seed"])
         fetches.append(fetch)
         trajectories.append(trajectory)
         variants.append(variant)
@@ -587,11 +828,34 @@ def expand(args, *, log=print):
         raise RosterRefusal(f"--roster runs the member-roster recipe, not --recipe {recipe}")
     if getattr(args, "members", None) is not None or getattr(args, "trajectories", None) is not None:
         raise RosterRefusal("--roster names every member; drop --members and --trajectories")
+    if getattr(args, "_roster_document", None) is not None and (
+            getattr(args, "dry_run", False) or getattr(args, "readiness", False)):
+        # A plain count's dry run or readiness answer leaves nothing beside CONFIG, as the ladder's does.
+        from woof.ensemble.wofs_recipe import _expansion_wrote
+        config = Path(args.config).resolve()
+        ours = tuple(config.stem + word for word in ("-g", ".roster-", ".storm-scale-"))
+        held = {path.name for path in config.parent.iterdir()}
+        try:
+            return _expand(args, log)
+        finally:
+            _expansion_wrote(*(path for path in config.parent.iterdir()
+                               if path.name not in held and path.name.startswith(ours)))
+    return _expand(args, log)
+
+
+def _expand(args, log):
+    if getattr(args, "readiness", False):
+        import sys
+        def log(line):                  # the document has standard output to itself
+            print(line, file=sys.stderr, flush=True)
     try:
         roster = _roster_argument(args, log=log)
     except R.RosterError as error:
         raise RosterRefusal(str(error)) from None
     groups = row_groups(roster, selected_rows(roster, getattr(args, "roster_rows", None)))
+    if getattr(args, "readiness", False):
+        args._roster_groups_code = answer_readiness(args, roster, [row for _, _, rows in groups for row in rows])
+        return {"roster": roster.name, "groups": len(groups)}
     if len(groups) == 1 and _config_clock(args.config) != (groups[0][0], max(
             roster.row_hours(row) for row in groups[0][2])):
         # One run, but not at the config's own start or length (--roster-rows m7, the 6 h earlier member):
@@ -617,14 +881,54 @@ def expand(args, *, log=print):
     return document
 
 
+def answer_readiness(args, roster, rows):
+    """``--readiness`` for a roster: every row's download window in one document (``woof.go_cli.members_readiness``).
+
+    Several starts are several launches, and each answered for itself in its own log; a poll read nothing."""
+    from types import SimpleNamespace
+    import tomllib
+    from woof import go_cli
+    from woof.experiment import load_experiment
+    config = Path(args.config).resolve()
+    raw, experiment = tomllib.loads(config.read_text(encoding="utf-8-sig")), load_experiment(config)
+    windows = []
+    for index, row in enumerate(rows):
+        fetch, _, _ = _fetch(roster, row, raw["fetch"], roster.row_hours(row), None, config.parent, raw, experiment)
+        cycle = datetime.fromisoformat(fetch["cycle"]) + timedelta(hours=int(fetch.get("boundary_cycle_offset_hours", 0)))
+        windows.append((SimpleNamespace(index=index, trajectory=SimpleNamespace(
+            source=fetch["source"], cycle=cycle.replace(tzinfo=timezone.utc), member=fetch.get("member"))), fetch))
+    posting = go_cli._recipe_posting(args)
+    flag = posting.pop("transport", None)
+    document, code = go_cli.members_readiness(
+        "storm-scale" if getattr(args, "_roster_document", None) is not None else "member-roster",
+        datetime.fromisoformat(roster.document["cycle"]).replace(tzinfo=timezone.utc), windows, raw, posting, flag,
+        no_probe=bool(getattr(args, "no_probe", False)))
+    return go_cli._print_members_readiness(document, code)
+
+
 def _sha256(path):
     with open(path, "rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def file_members(run_dir, document, *, log=print):
-    """After a roster run: ``members/<row>/pool/`` and ``members/<row>/roster-member.json`` for every row."""
+def _run_record(run_dir):
+    """A run's own account of its members (``ensemble-run.json``), or {} where it wrote none."""
+    for path in (Path(run_dir) / "run" / "ensemble-run.json", Path(run_dir) / "ensemble-run.json"):
+        if path.is_file():
+            return json.loads(path.read_text(encoding="utf-8"))
+    return {}
+
+
+def file_members(run_dir, document, *, log=print, ended_well=True):
+    """After a roster run: ``members/<row>/pool/`` and ``members/<row>/roster-member.json`` for every row.
+
+    ``ended_well`` False: the run failed, and only the members it recorded as completed count. A member whose forecast failed is filed as ``failed`` and its fields stay where the run writes them (``held`` in its
+    record), so `woof resume` goes on with them. THE BREAKAGE THIS PREVENTS (24 Dec 2026): a run that goes on without a
+    member ends as finished, and the failed member's half forecast would have been filed as a whole one."""
     run_dir = Path(run_dir)
+    ran = _run_record(run_dir)
+    done = ran.get("members_completed", None if ended_well else ())
+    errors = {int(index): row.get("error") for row in ran.get("failed_members") or () for index in row["member_ids"]}
     # The collector writes <run>/member-pool/<domain>/<member>/pool.json (pool.write_member_frames).
     found = {}
     for index_path in sorted(run_dir.rglob("member-pool/*/*/pool.json")):
@@ -642,7 +946,8 @@ def file_members(run_dir, document, *, log=print):
         source = found.get(member["member_index"], run_dir / "absent")
         target = out / member["row"]
         target.mkdir(exist_ok=True)
-        if source.is_dir() and not (target / "pool").exists():
+        finished = done is None or member["member_index"] in done
+        if finished and source.is_dir() and not (target / "pool").exists():
             source.rename(target / "pool")
         pool = target / "pool"
         receipt = None
@@ -660,8 +965,14 @@ def file_members(run_dir, document, *, log=print):
                   "stochastic": member.get("stochastic"), "physics": member.get("physics"),
                   "hours": member["hours"], "keepForLag": member["keepForLag"],
                   "pool": {"path": "pool", "index_sha256": _sha256(index)} if index.is_file() else None,
-                  "outcome": "succeeded" if index.is_file() else "no pool"}
-        (target / "roster-member.json").write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+                  "outcome": "failed" if not finished else "succeeded" if index.is_file() else "no pool"}
+        if not finished:
+            record.update(pool=None, error=errors.get(member["member_index"]),
+                          held=Path(os.path.relpath(source, target)).as_posix() if source.is_dir() else None)
+        # In one step: the hourly maps of a set of runs read it while this run writes it.
+        pending = target / "roster-member.json.pending"
+        pending.write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+        pending.replace(target / "roster-member.json")
         filed.append(record["outcome"])
     log(f"roster: filed {len(filed)} member(s) under {out}: {filed}")
     return out
@@ -713,7 +1024,15 @@ def file_resumed(args, *, log=print):
 GROUPS_SCHEMA = "gpuwm.roster-run.v1"
 #: Flags a group's child run takes from this command line with their values; the door writes its own
 #: --roster-rows, --roster-donor, --cards, --members-per-card and --outdir for each child.
-_OWN_FLAGS = {"--roster-rows": 1, "--roster-donor": 1, "--cards": 1, "--members-per-card": 1, "--outdir": 1}
+_OWN_FLAGS = {"--roster-rows": 1, "--roster-donor": 1, "--cards": 1, "--members-per-card": 1, "--outdir": 1,
+              "--members": 1, "--cycle": 1, "--source": 1, "--init": 1, "--center": 1, "--hours": 1, "--extent-km": 1,
+              "--spacing-km": 1, "--levels": 1}
+
+
+def _own_name(name: str) -> str:
+    """The name ``woof go`` itself gives an option typed under another command's name for it."""
+    from woof.cli_help import SAME_OPTION
+    return next((held for names in SAME_OPTION if name in names for held in names if held in _OWN_FLAGS), name)
 
 
 def _config_clock(config):
@@ -750,7 +1069,12 @@ def _retimed(raw, start, hours):
         raise RosterRefusal(f"the config names its start and length in {len(moved)} tables; the roster door "
                             "moves exactly one (start_time and run_seconds)")
     changed["fetch"]["cycle"] = start.strftime("%Y-%m-%dT%H")
-    changed["fetch"]["hours"] = int(hours)
+    # This window is the config's own source's; each member's download has its own table, checked by itself. A run of the
+    # members started six hours earlier is six hours longer, and past 42 hours that ran beyond HRRR's last lead (48),
+    # so the whole set was refused although those members take only their start from HRRR.
+    from woof.domain_wizard import _named_cycle_horizon
+    last = _named_cycle_horizon(str(changed["fetch"].get("source")), changed["fetch"]["cycle"])
+    changed["fetch"]["hours"] = int(hours) if last is None else min(int(hours), int(last))
     return changed
 
 
@@ -759,21 +1083,25 @@ def _child_argv(args, config, rows, *, donor, per_card, outdir):
     import sys
     argv = list(sys.argv[1:])
     tail = []
-    if "go" in argv:
-        after = argv[argv.index("go") + 1:]
+    # `woof ensemble` is the same launch by another name (woof.ensemble.wofs_recipe.prepare_launch).
+    command = next((word for word in argv if word in ("go", "ensemble")), None)
+    if command is not None:
+        after = argv[argv.index(command) + 1:]
         skip = 0
         for index, token in enumerate(after):
             if skip:
                 skip -= 1
                 continue
-            name = token.split("=", 1)[0]
+            name = _own_name(token.split("=", 1)[0])
             if name in _OWN_FLAGS:
                 skip = 0 if "=" in token else _OWN_FLAGS[name]
                 continue
             if name == "--roster":
                 skip = 0 if "=" in token else 1
                 continue
-            if token == str(args.config):
+            # As paths: ./case.toml, or a\\case.toml typed with a slash, is the same file. It was handed on beside the
+            # group's own config, and every run stopped with "unrecognized arguments".
+            if Path(token) in (Path(args.config), Path(getattr(args, "_launch_config", None) or args.config)):
                 continue
             tail.append(token)
     else:
@@ -803,10 +1131,13 @@ def run_groups(args, roster, groups, *, log=print, launch=None, visible=None, po
     left a place on.  With no card each group is one run, one after another.  Every group's members are filed as usual; then one
     ``gpuwm.pooled-products.v1`` set over all members is drawn by valid time from the roster's cycle, with the
     totals of a member from an earlier start counted from the roster's cycle (:mod:`woof.ensemble.pool`).
+
+    A member whose forecast fails does not cost the others their maps: while at least half of the members, and at least
+    two, finish, the hours it did not reach are drawn from those that did ("9 of 10 members"), and the command ends as
+    finished (exit code 0) with a note that names it. THE BREAKAGE THIS PREVENTS (24 Dec 2026): one failed run of eight
+    left the other seven, forecast to their end, without a map of any later hour.
     ``launch(argv, env, log_path)`` returns a process with ``poll()``; tests pass their own.
     """
-    import math
-    import os
     import subprocess
     import time
     import tomllib
@@ -821,10 +1152,23 @@ def run_groups(args, roster, groups, *, log=print, launch=None, visible=None, po
         raise RosterRefusal("--cycle re-times one config, and this roster runs at two starts or with mixed stochastic "
                             "physics as several runs: write the config at the cycle (woof domain --cycle) and run "
                             "--roster on it")
+    # What each run would refuse is refused here: --data-dir passed this door, 1.4 GB of the donor were downloaded, and
+    # then every run ended on it.
+    from woof.go_cli import GoRefusal, _refuse_recipe_unconsumed
+    try:
+        _refuse_recipe_unconsumed(args)
+    except GoRefusal as refused:
+        raise RosterRefusal(str(refused)) from refused
     dry = bool(getattr(args, "dry_run", False) or getattr(args, "readiness", False))
     prepare_only = bool(getattr(args, "prepare_only", False))
     root = config.parent / f"{config.stem}.roster-{roster.name}"
     (root / "logs").mkdir(parents=True, exist_ok=True)
+    if not dry and not prepare_only and (root / "pooled").is_dir():
+        # THE BREAKAGE THIS PREVENTS: an hour that is drawn is kept, so the same command given again kept the maps of the
+        # launch before it, "9 of 10 members" included, and drew only the hours those had not reached.
+        number = next(n for n in range(1, 10000) if not (root / f"pooled-{n}").exists())
+        (root / "pooled").rename(root / f"pooled-{number}")
+        log(f"roster: the maps of the launch before this one are now in {root / f'pooled-{number}'}")
     anomalies = [row for _, _, rows in groups for row in _anomaly_rows(rows)]
     donor = getattr(args, "roster_donor", None)
     # The donor is built beside the runs that need none (the plain, lower-boundary and earlier-start pairs step
@@ -832,11 +1176,9 @@ def run_groups(args, roster, groups, *, log=print, launch=None, visible=None, po
     donor_build = None
     if anomalies and donor is None:
         donor = root / "donors" / "gefs" / "donor.json"
-        if not donor.is_file():
-            if dry:
-                raise RosterRefusal("a dry run fetches nothing, and the roster's GEFS donor is not prepared: "
-                                    "python -m woof.ensemble.roster donor ROSTER.json --out DIR, then "
-                                    "--roster-donor DIR/donor.json")
+        if dry and not donor.is_file():
+            donor = None    # each run's own dry run names the rows whose pattern the run fetches (plan)
+        elif not donor.is_file():
             import threading
             longest = max(max(roster.row_hours(row) for row in rows) for _, _, rows in groups
                           if _anomaly_rows(rows))
@@ -881,7 +1223,7 @@ def run_groups(args, roster, groups, *, log=print, launch=None, visible=None, po
                           "places": 0 if cards is None else len(chunk),
                           "needs_donor": bool(_anomaly_rows(chunk)),
                           "log": str(root / "logs" / f"{name}.log"),
-                          "outdir": str(child_out),
+                          "outdir": str(child_out), "started": None,
                           "argv": _child_argv(args, child, chunk, donor=donor, per_card=per_card,
                                               outdir=child_out)})
     log(f"roster: {roster.name} as {len(plans)} runs from one command: " + "; ".join(
@@ -966,6 +1308,10 @@ def run_groups(args, roster, groups, *, log=print, launch=None, visible=None, po
                 row["exit_code"] = int(code)
                 row["seconds"] = round(time.time() - row["started"], 1)
                 log(f"roster: {name} ended with exit {code} after {row['seconds']} s (log {row['log']})")
+                if dry and Path(row["log"]).is_file():
+                    # The plan is what a dry run is for: each run's own is printed here, not left in its log file.
+                    for line in Path(row["log"]).read_text(encoding="utf-8", errors="replace").splitlines():
+                        log(f"  {name}: {line}")
                 if assigned is not None:
                     for card, count in assigned.items():
                         places[card] += count
@@ -993,21 +1339,128 @@ def run_groups(args, roster, groups, *, log=print, launch=None, visible=None, po
                "cards": None if cards is None else [visible[c] for c in cards],
                "donor": None if donor is None else str(donor), "groups": plans, "failed": failed}
     code = 1 if failed else 0
-    if not failed and not dry and not prepare_only:
+    lost, note = {}, None
+    # A source that posts late (exit 75) ends the set, as it ends one run: the command is given again once it has posted.
+    late = [row for row in plans if row.get("exit_code") == 75]
+    drawable = not dry and not prepare_only and not late
+    if late and not dry and not prepare_only:
+        log(f"roster: a source of {', '.join(rid for row in late for rid in row['rows'])} had not posted in time: give the "
+            f"same command again once it has (see {late[0]['log']})")
+    if drawable:
+        from woof.ensemble.execution import may_lose
+        lost, rows = _members_not_finished(roster, plans, log=log), [rid for row in plans for rid in row["rows"]]
+        if lost:
+            gone = [rid for rid in rows if rid in lost]
+            note = (f"{len(rows) - len(gone)} of {len(rows)} members finished; {', '.join(gone)} did not. ")
+            drawable = len(gone) <= may_lose(len(rows))
+            note += (f"The maps of the hours {'it' if len(gone) == 1 else 'they'} did not reach are drawn from the others"
+                     if drawable else "That is too few for maps of the later hours")
+            receipt.update(members_not_completed=gone, note=note,
+                           failed_members=[{"row": rid, "error": lost[rid]} for rid in gone])
+    if drawable:
         try:
-            receipt["pooled"] = _pool_groups(roster, plans, root, config, log=log, hourly=hourly)
+            receipt["pooled"] = _pool_groups(roster, plans, root, config, log=log, hourly=hourly, lost=lost)
+            if all(any(rid in lost for rid in row["rows"]) for row in plans if row.get("exit_code")):
+                code = 0                          # each run that failed is told by its failed member
+            # The maps of all members lie beside the config, not under --outdir, which holds each run's own: say where.
+            log(f"ensemble: maps of all members together: {root / 'pooled' / 'maps'}; "
+                f"each run's own: {', '.join(str(_case_root(row)) for row in plans)}")
         except (OSError, ValueError, RuntimeError) as error:
             receipt["pooled"] = {"refused": str(error)}
             log(f"roster: pooled products not drawn: {error}")
             code = 1
     (root / "roster-run.json").write_text(json.dumps(receipt, indent=1, default=str) + "\n", encoding="utf-8")
-    if failed:
+    if note is not None:
+        log(f"roster: {note}")
+        for rid, why in lost.items():
+            log(f"roster: {rid} did not finish: {why}")
+        again = _again(getattr(args, "roster", None), plans, root, lost)
+        if again:
+            log("roster: these commands run what failed again and draw every hour from all members:")
+            for line in again:
+                log(f"  {line}")
+    if failed and code:
         log(f"roster: {len(failed)} of {len(plans)} runs failed: {failed}; see {root / 'logs'}")
     return code
 
 
 def _case_root(row):
     return Path(row["outdir"]) if row.get("outdir") else Path(row["config"]).with_name(Path(row["config"]).stem + "-go")
+
+
+def _of_this_launch(row, pattern):
+    """Files under a run's folder written since it was started, oldest first: an earlier launch's run folders stay
+    beside it, and their members are not this set's."""
+    if row.get("started", 0.0) is None:
+        return []                                 # not started yet: whatever is there is an earlier launch's
+    since, found = float(row.get("started", 0.0)) - 5.0, []
+    for path in _case_root(row).rglob(pattern):
+        try:
+            found.append((path.stat().st_mtime, str(path)))
+        except FileNotFoundError:                 # filed meanwhile (file_members moves a member's folder)
+            continue
+    return [Path(path) for when, path in sorted(found) if when >= since]
+
+
+def _plan_document(roster, row):
+    """The plan a run of the set wrote for its own rows, or None before it did."""
+    config = Path(row["config"])
+    path = config.with_name(f"{config.stem}.roster-{roster.name}") / "roster-plan.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
+def _filed(row):
+    """``{row id: (its member folder, its record)}`` of the members a run has filed in this launch, the newest of each."""
+    records = [(path.parent, json.loads(path.read_text(encoding="utf-8")))
+               for path in _of_this_launch(row, "members/*/roster-member.json")]
+    return {record["row"]: (folder, record) for folder, record in records}
+
+
+def _members_not_finished(roster, plans, *, log=print):
+    """``{row id: why}`` of the set's members whose forecasts did not finish, once every run has ended.
+
+    A run that failed did not file its members, so they are filed here: of a pair on one card the other member went on to
+    its end, and its fields count."""
+    lost = {}
+    for row in plans:
+        if row.get("exit_code"):
+            document = _plan_document(roster, row)
+            folders = _of_this_launch(row, "ensemble-recipe.json")
+            if document is not None and folders:
+                try:
+                    file_members(folders[-1].parent, document, log=log, ended_well=False)
+                except (RosterRefusal, OSError, ValueError) as error:
+                    log(f"roster: {row['group']}: {error}")
+        filed = _filed(row)
+        for rid in row["rows"]:
+            record = filed[rid][1] if rid in filed else {}
+            if record.get("outcome") == "failed" or row.get("exit_code") and record.get("outcome") != "succeeded":
+                lost[rid] = record.get("error") or row.get("refused") or f"see {row['log']}"
+    return lost
+
+
+def _again(roster_path, plans, root, lost):
+    """The commands that run the failed members again and then draw the whole set, for those whose runs can go on."""
+    words = []
+    for row in plans:
+        seals = _of_this_launch(row, "ensemble-restart.json")
+        if seals and any(rid in lost for rid in row["rows"]):
+            folder = seals[-1].parent
+            folder = folder.parent if (folder.parent / "ensemble-recipe.json").is_file() else folder
+            words.append(f"woof resume {row['config']} --outdir {folder}")
+    if not words:
+        return []
+    # The folders the members lie in once resumed. THE BREAKAGE THIS PREVENTS: with too few members left for maps
+    # members.json was never written, and the command printed here ended on a file that was not there.
+    listing = root / "members-again.json"
+    members = []
+    for row in plans:
+        filed = _filed(row)
+        members += [{"pool": str(filed[rid][0]), "id": rid} if rid in filed else {"id": rid, "finished": False}
+                    for rid in row["rows"]]
+    listing.write_text(json.dumps({"members": members}, indent=1) + "\n", encoding="utf-8")
+    return [*words, f"woof ensemble-products --members {listing} --lattice {roster_path} "
+                              f"--out {root / 'pooled-again'}"]
 
 
 class _HourlyPool:
@@ -1026,19 +1479,14 @@ class _HourlyPool:
         from woof.ensemble import pool as P
         members = []
         for row in self.plans:
-            config = Path(row["config"])
-            document = config.with_name(f"{config.stem}.roster-{self.roster.name}") / "roster-plan.json"
-            if not document.is_file():
+            plan_document = _plan_document(self.roster, row)
+            if plan_document is None:
                 return None
-            plan_document = json.loads(document.read_text(encoding="utf-8"))
             lag = int((self.roster.cycle - datetime.strptime(plan_document["start"], "%Y-%m-%dT%H").replace(
                 tzinfo=timezone.utc)).total_seconds() // 3600)
             found = {}
-            if filed:
-                for path in sorted(_case_root(row).rglob("members/*/roster-member.json"), key=lambda p: p.stat().st_mtime):
-                    found[json.loads(path.read_text(encoding="utf-8"))["row"]] = path.parent / "pool"
-            else:
-                for path in sorted(_case_root(row).rglob("member-pool/*/*/pool.json"), key=lambda p: p.stat().st_mtime):
+            if not filed:
+                for path in _of_this_launch(row, "member-pool/*/*/pool.json"):
                     try:
                         index = int(json.loads(path.read_text(encoding="utf-8"))["member_index"])
                     except (OSError, ValueError, KeyError):
@@ -1046,6 +1494,9 @@ class _HourlyPool:
                     rows = {m["member_index"]: m["row"] for m in plan_document["members"]}
                     if index in rows:
                         found[rows[index]] = path.parent
+            # A run that ended has filed its members. THE BREAKAGE THIS PREVENTS: from then on this found no pool for them,
+            # and no later hour was drawn while the other runs still stepped.
+            found.update({rid: folder / "pool" for rid, (folder, _) in _filed(row).items() if (folder / "pool").is_dir()})
             for member in plan_document["members"]:
                 folder = found.get(member["row"])
                 if folder is None or not (folder / "pool.json").is_file():
@@ -1060,6 +1511,7 @@ class _HourlyPool:
         from woof.ensemble import pool as P
         if self.failed is not None:
             return
+        members = ()
         try:
             members = self.members(filed=filed)
             if not members:
@@ -1080,28 +1532,34 @@ class _HourlyPool:
                 (self.out / "pooled-products.json").write_text(json.dumps(receipt, indent=1) + "\n",
                                                                 encoding="utf-8")
         except (OSError, ValueError, RuntimeError, KeyError) as error:
+            if isinstance(error, FileNotFoundError) and not filed and (
+                    not members or any(not (member.path / "pool.json").is_file() for member in members)):
+                return                            # a run ended and filed its members meanwhile: the next look finds them there
             self.failed = str(error)
             self.log(f"roster: hourly pooled products stopped: {error}")
 
 
-def _pool_groups(roster, plans, root, config, *, log=print, hourly=None):
-    """Every group's filed members as one pooled product, by valid time from the roster's cycle."""
+def _pool_groups(roster, plans, root, config, *, log=print, hourly=None, lost=()):
+    """Every group's filed members as one pooled product, by valid time from the roster's cycle.
+
+    ``lost`` (row ids): members whose forecasts failed. The hours they did not reach are drawn from the others."""
     from woof.ensemble import pool as P
     members = []
+    labels = {row["id"]: row.get("label") for row in roster.rows} if lost else {}
     for row in plans:
-        case_root = Path(row["outdir"]) if row.get("outdir") else Path(row["config"]).with_name(
-            Path(row["config"]).stem + "-go")
-        records = sorted(case_root.rglob("members/*/roster-member.json"), key=lambda p: p.stat().st_mtime)
-        newest = {}
-        for path in records:
-            newest[json.loads(path.read_text(encoding="utf-8"))["row"]] = path.parent
-        missing = [rid for rid in row["rows"] if rid not in newest]
+        newest = _filed(row)
+        missing = [rid for rid in row["rows"] if rid not in newest and rid not in lost]
         if missing:
-            raise ValueError(f"group {row['group']} filed no member for rows {missing} under {case_root}")
-        members += [{"pool": str(newest[rid]), "id": rid} for rid in row["rows"]]
+            raise ValueError(f"group {row['group']} filed no member for rows {missing} under {_case_root(row)}")
+        for rid in row["rows"]:
+            folder, record = newest.get(rid, (None, {}))
+            if rid in lost and not record.get("held") and record.get("outcome") != "succeeded":
+                members.append({"id": rid, "label": record.get("label") or labels.get(rid), "finished": False})
+            else:
+                members.append({"pool": str(folder), "id": rid})
     listing = root / "members.json"
     listing.write_text(json.dumps({"members": members}, indent=1) + "\n", encoding="utf-8")
-    if hourly is not None and hourly.failed is None:
+    if hourly is not None and hourly.failed is None and not lost:
         # The hours the runs had not all written while they stepped, from the filed pools.
         hourly.poll(filed=True)
         if hourly.failed is None:
@@ -1112,7 +1570,9 @@ def _pool_groups(roster, plans, root, config, *, log=print, hourly=None):
     if (root / "pooled" / "d01" / "ensemble-manifest.json").is_file():
         # Hours drawn while the runs stepped stand; the rest are drawn into the same output.
         end = roster.cycle + timedelta(hours=roster.hours)
-        only = sorted(v for v in set.intersection(*(set(m.frames) for m in pooled)) if roster.cycle <= v <= end)
+        only = sorted(v for v in set.intersection(*(set(m.frames) for m in pooled if m.finished))
+                      if roster.cycle <= v <= end)
     receipt = P.collect(pooled, root / "pooled", start=roster.cycle, hours=roster.hours, log=log, only=only)
     return {"members": str(listing), "out": str(root / "pooled"), "frames": len(receipt["frames"]),
-            "rebased": receipt.get("accumulations")}
+            "rebased": receipt.get("accumulations"),
+            **({"members_left_out": sorted(lost)} if lost else {})}

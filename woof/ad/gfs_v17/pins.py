@@ -156,8 +156,9 @@ def check(registered, out=print) -> int:
 def write(twins) -> dict:
     pins = load()
     for t in twins:
-        pins[t.slot] = {engine_spelling(item): digest(item) for item in t.forward}   # (WOOF) the engine's bytes
-    PINS.write_text(json.dumps(pins, indent=1, sort_keys=True) + "\n")
+        pins[t.slot] = {item: digest(item) for item in t.forward}
+    # Bytes, not text: written on Windows as text, every line ended in CRLF and the whole file moved.
+    PINS.write_bytes((json.dumps(pins, indent=1, sort_keys=True) + "\n").encode("utf-8"))
     return pins
 
 

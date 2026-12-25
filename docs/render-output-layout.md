@@ -27,9 +27,9 @@ examples in this page are written relative to the run folder.
 out/myarea/png/
   d02-3km/
     composite_reflectivity/
-      1974-04-03/  arwen_wrf_19740403_22z_f000.png
-                   arwen_wrf_19740403_22z_f001.png
-      1974-04-04/  arwen_wrf_19740403_22z_f002.png
+      1974-04-03/  arwen_wrf_19740403_22z_f000_composite_reflectivity.png
+                   arwen_wrf_19740403_22z_f001_composite_reflectivity.png
+      1974-04-04/  arwen_wrf_19740403_22z_f002_composite_reflectivity.png
     2m_temperature/
       1974-04-03/  ...
   d04-100m/
@@ -68,11 +68,11 @@ out/myarea/png/
   d05-500m/
     episode-001/
       composite_reflectivity/
-        1974-04-03/  arwen_wrf_19740403_18z_f000.png
-                     arwen_wrf_19740403_18z_f001.png
+        1974-04-03/  arwen_wrf_19740403_18z_f000_composite_reflectivity.png
+                     arwen_wrf_19740403_18z_f001_composite_reflectivity.png
     episode-002/
       composite_reflectivity/
-        1974-04-03/  arwen_wrf_19740403_18z_f001.png
+        1974-04-03/  arwen_wrf_19740403_18z_f001_composite_reflectivity.png
 ```
 
 Note the last two lines: the same filename appears in both episodes.
@@ -247,6 +247,16 @@ than a tenth of its span) draws the domain's own frame instead, and the
 renderer says so. A wider box, or any box with an explicit `--size`, is
 drawn as asked.
 
+The outer rows of a regional domain or a nest hold its lateral boundary,
+blended toward the model or the parent that drives it, and are neither
+model's forecast. Each history file states how many there are in the global
+attribute `GPUWM_BOUNDARY_ROWS` (`spec_bdy_width`, 5 by default), and the
+renderer leaves them off every map: the map is framed on the rest of the
+domain, and the highs, lows and largest values it marks are looked for there.
+The history file itself keeps every row. A periodic or global domain, a
+file that states no such number (one written before this attribute, or by
+another model) and a grid of 20 rows or fewer are drawn whole.
+
 `woof render --diff RUN_A RUN_B --products t2 --out pictures` draws
 run A minus run B. Each input is a history folder or one history frame.
 Frames pair by domain and valid time, and the native renderer checks the
@@ -413,7 +423,7 @@ What is dropped, and why:
 | the catalog says | example | what happens |
 | --- | --- | --- |
 | `renderable` | `2m_temperature` | asked for |
-| `missing-fields` | `10m_wind_gusts`, no `wind_gust_10m_agl` stored | dropped, the missing selectors named |
+| `missing-fields` | `visibility` from a history without rain and snow | dropped, the missing selectors named |
 | `blocked` | `qpf_6h` on a two-hour run | dropped, "6-h QPF requires forecast hour >= 6" |
 | `excluded` | `qpf_1h` on a single frame | dropped, "windowed accumulations need more than one stored whole-hour frame" |
 | no row, `var:` family | `var:SNOWH` | dropped: the generic catalog enumerates the store's 2-D variables, so a missing row is proof -- but only when the listing carried generic rows at all; one that carried none enumerated nothing, and the term is forwarded for the renderer to answer |
@@ -426,9 +436,8 @@ Whether a forwarded product costs you the render depends on its
 family, which is why every refused product is dropped and not only
 the dangerous ones.  Measured on 2.7.5: a forwarded `missing-fields`
 or `blocked` product is SKIPPED by the renderer and does not change
-the exit code -- `10m_wind_gusts`, `precipitation_type` and
-`cloud_cover` forwarded onto a downscaled child, and `qpf_6h` onto a
-two-hour store, all exit 0.  A forwarded `var:` term the store has no
+the exit code -- products whose fields a downscaled child did not
+store, and `qpf_6h` onto a two-hour store, all exit 0.  A forwarded `var:` term the store has no
 variable for, a `mesh:` or `xsec:` term FAIL it, and so did a fixed-hour
 windowed product on an exact-time ordinal axis before 2.8.0 (the
 `windowed-ordinal-axis` code): a thirteen-frame sub-hourly series with
@@ -443,9 +452,18 @@ cannot draw.  A slug spelled out BESIDE a group still is, because a
 named slug is a promise.
 
 What the engine expands a keyword to is read off the imported store.
-`all` is every NAMED product the frames can draw: the stored 2-D
+`standard`, what a render draws when nobody names a product, is about
+thirty maps a forecaster opens first: radar, rain and snow, the surface,
+the upper air, storm ingredients. A map of snow, rotation, lightning,
+smoke or hail is left out until there is some to show, and the render says
+so. `standard,NAME` adds a product to the set. `all` is every NAMED product the frames can draw: the stored 2-D
 variables are left out, and they are the `variables` keyword, each
-filed under the variable's own name (`var_wrf_t2`).  `all` and
+filed under the variable's own name (`var_wrf_t2`).  One stored variable
+is in `standard` and `all`: `var:wrf_precip_type_rate`, the falling rain, snow, ice
+pellets and freezing rain on one map, each in its own colours by rate.
+Both draw it in place of the yes/no type maps (`precipitation_type`,
+`categorical_rain` and the other three), which draw only when named;
+frames without its field keep those.  `all` and
 `windowed` keep only the windows the run's last stored frame closes, so
 an 18 h run is not asked for `qpf_24h` or any 24-48 h window; named
 explicitly, such a window is refused on every frame with the run's

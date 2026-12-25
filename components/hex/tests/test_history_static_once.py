@@ -1,5 +1,6 @@
-"""Static once (opt-in): a history stream writes its fields without a Time axis in its first file only
-(mpasphys.history_static). Unset, every history file carries every field of its stream, as 0.6.2 writes.
+"""Static once: a history stream writes its fields without a Time axis in its first file only
+(mpasphys.history_static). The ozone climatology is written so by default. Strict numerics, which this battery runs,
+and exact mode carry every field in every file, as 0.6.2 writes; tests/test_history_defaults.py has the default.
 
 THE COST THIS REMOVES (North America 3 km hrrrv5, 30 Nov 2026): 57.3 GB of every 166.4 GB hourly frame were fields
 that never change (the ozone climatology ozmixm alone 38.1 GB), copied, gathered and compressed again every hour.
@@ -42,7 +43,7 @@ def _definition(name):
     return _REGISTRY['fields'][name]
 
 
-def test_the_table_is_opt_in_and_names_only_fields_without_a_time_axis(monkeypatch):
+def test_the_table_names_only_fields_without_a_time_axis(monkeypatch):
     stream = _rrfs_output(NAMES)
     monkeypatch.delenv(history_static.ENVIRONMENT, raising=False)
     assert history_static.mode() == 'off'
@@ -159,18 +160,21 @@ def _session(start):
     return SimpleNamespace(native=native, layout=layout), values, reads, clock
 
 
-@pytest.mark.parametrize('arm', ['unset', 'on', 'off', 'exact'])
+@pytest.mark.parametrize('arm', ['strict', 'default', 'on', 'off', 'exact'])
 def test_the_first_history_file_is_whole_and_later_ones_leave_the_climatology_out(tmp_path, bridge, monkeypatch,
                                                                                     arm):
-    """Unset (the default), '0' and exact mode: every file holds the first file's variable list. Only the opt-in
-    ('1') leaves the climatology out of later files."""
+    """A plain run and '1' leave the climatology out of later files. With '0', in strict numerics and in exact mode
+    every file holds the first file's variable list."""
+    from woof.hex import numerics
     from woof.hex.mpasphys.forecast_v842 import Stream
     from woof.hex.mpasphys.streams_output_v842 import PhysicsStreams
     from woof.hex.restart_v842 import read_stream
     monkeypatch.delenv(history_static.ENVIRONMENT, raising=False)
+    if arm in ('default', 'exact'):
+        monkeypatch.setattr(numerics, '_mode', 'fast')
     if arm == 'off':
         monkeypatch.setenv(history_static.ENVIRONMENT, '0')
-    if arm in ('on', 'exact'):
+    if arm == 'on':
         monkeypatch.setenv(history_static.ENVIRONMENT, '1')
     state, values, reads, clock = _session(START)
     if arm == 'exact':
@@ -186,7 +190,7 @@ def test_the_first_history_file_is_whole_and_later_ones_leave_the_climatology_ou
             writer.write(step=hour * 60, dt=60, receipt=receipt)
     files = sorted(tmp_path.glob('history.*.nc'))
     assert len(files) == 3
-    leaves_out = arm == 'on'
+    leaves_out = arm in ('on', 'default')
     first_list = None
     for index, path in enumerate(files):
         with read_stream(path, scratch=tmp_path/f'read{index}') as output:
@@ -228,8 +232,8 @@ def test_the_frozen_defaults_write_the_first_files_variable_list_at_every_output
     """The two frozen defaults' history variable lists at F000, F001 and the last hour, recorded from fresh-install
     runs of the 0.7.0 candidate before static once (4f3e87af8; the layout of 0.6.2, whose writer omits nothing):
     every output time carries F000's list (132 names on the 60 km global default, 149 on the 3 km hrrrv5 regional).
-    With the switch unset the writer leaves nothing out of any later file, so each output time's list is the
-    recorded one; the opt-in leaves out exactly the ozone climatology."""
+    In strict numerics the writer leaves nothing out of any later file, so each output time's list is the recorded
+    one; the default leaves out exactly the ozone climatology."""
     import json
     record = json.loads(LAYOUT.read_text())[case]
     files = record['files']
@@ -243,5 +247,6 @@ def test_the_frozen_defaults_write_the_first_files_variable_list_at_every_output
     for hour, names in files.items():
         written = first if hour == 'F000' else sorted(set(first) - omit)
         assert written == names, (case, hour, sorted(set(names) - set(written)))
-    monkeypatch.setenv(history_static.ENVIRONMENT, '1')
+    from woof.hex import numerics
+    monkeypatch.setattr(numerics, '_mode', 'fast')
     assert history_static.omitted(stream, first, _definition) == {'ozmixm', 'pin'}

@@ -3,7 +3,10 @@ import base64
 import hashlib
 import json
 import os
+import re
 import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -106,7 +109,7 @@ def test_default_compiler_families_and_explicit_pack(tmp_path, monkeypatch, majo
     from woof.hex.kernel_pack import write
     primary = tmp_path / "kernel-pack-cuda13.json"
     sidecar = tmp_path / "kernel-pack-cuda12.json"
-    identities = {n: {"nvrtc": [n, 9]} for n in (12, 13)}
+    identities = {n: {"nvrtc": [n, 9], "use_ptx": False, "use_pch": False, "debug": "0"} for n in (12, 13)}
     write(primary, identities[13], [row()])
     write(sidecar, identities[12], [row()])
     from woof.hex import assets
@@ -124,14 +127,13 @@ def test_default_compiler_families_and_explicit_pack(tmp_path, monkeypatch, majo
     if explicit == "environment":
         monkeypatch.setenv("WOOF_HEX_AOT_PACK", str(primary))
     selected = Pack(primary if explicit == "argument" else None, identity=identities[major])
-    if explicit:
-        assert selected.reason == "pack_invalid_or_compiler_mismatch"
-    else:
-        assert selected.reason is None
-        assert selected.compiler == identities[major]
-    # A filename cannot admit a different minor compiler or corrupt envelope.
+    # A pack that is named serves too: its images are finished, whatever compiler is installed.
+    assert selected.reason is None
+    assert selected.compiler == identities[major]
+    assert selected.built == identities[13 if explicit else major]
+    # Another release of the same CUDA major takes the same file; a corrupt envelope is never read.
     if major == 12 and not explicit:
-        assert Pack(identity={"nvrtc": [12, 8]}).reason == "pack_missing"
+        assert Pack(identity={**identities[12], "nvrtc": [12, 8]}).built == identities[12]
 
         primary.unlink()
         assert Pack(identity=identities[12]).reason is None
@@ -213,6 +215,37 @@ def test_rrfs_mynn_surface_inventory_matches_live_compile_request(monkeypatch, m
     assert matches[0]["physics_family"] == "rrfs_sf_mynnsfc"
 
 
+def test_the_packs_hold_the_text_a_default_run_compiles():
+    """THE BREAKAGE THIS PREVENTS: a scheme that turns its text into binary32 at the compile call asks for another image than
+    the text the inventory names, and every such scheme compiled in the first default run."""
+    from woof.fp32 import source_for
+    from woof.hex.cuda_backend import aot_build
+    from woof.hex.mpasphys.binary32_source import default_text
+    rows = aot_build.physics_inventory("fast")
+    held = {row["source"] for row in rows}
+    with aot_build._engine_as("fast", "1"):
+        for row in aot_build._physics_rows("fast"):             # the texts as the schemes write them
+            text = row["source"] if row["physics_family"] in aot_build.OWN_FORM_FAMILIES else default_text(row["source"], "fast")
+            if row.get("compiler_route") != "raw-nvrtc":        # woof's own repairs, made on the way to the compiler
+                text = source_for(text, tuple(row["options"]))
+            assert text in held, row["physics_family"]
+    for row in rows:
+        assert row["module_key"].endswith(row["source_sha256"]) and row["source_sha256"] == source_hash(row["source"])
+    assert aot_build.OWN_FORM_FAMILIES <= {row["physics_family"] for row in rows}
+
+
+@pytest.mark.parametrize("catalog", ["compiler-recipes.json", "compiler-recipes-cuda12.json"])
+def test_the_recorded_single_kernels_are_the_ones_a_run_compiles(catalog):
+    """THE BREAKAGE THIS PREVENTS (0.8.0's first packs): the count of a step's water parts changed after it was recorded, the
+    packs held the older text, and the first run of every suite compiled that one kernel itself."""
+    from woof.hex import gfs_history, scalar_substep
+    from woof.hex.cuda_backend import aot_build
+    from woof.hex.mpasphys.binary32_source import binary32
+    held = {row["source"] for row in json.loads((Path(aot_build.__file__).parents[1] / "data" / catalog).read_text(encoding="utf-8"))}
+    assert binary32(scalar_substep._COURANT_MAX_SRC) in held
+    assert catalog != "compiler-recipes.json" or gfs_history._FOLD_SOURCE in held
+
+
 def test_direct_physics_inventory_covers_both_surface_variants_and_numerics():
     """Wheel discovery must include the raw NVRTC sites omitted by the old AST scan."""
     from woof.hex.cuda_backend.aot_build import physics_inventory
@@ -220,36 +253,49 @@ def test_direct_physics_inventory_covers_both_surface_variants_and_numerics():
         rows = physics_inventory(mode)
         families = [row["physics_family"] for row in rows]
         # Fast numerics also runs TEMPO as the phase modules P and S (tempo_phase_v303); strict never compiles them.
-        fast_only = ({"tempo_rrfs_phase", "tempo_rrfs_tail", "tempo_rrfs_phase_v325", "tempo_rrfs_tail_v325"}
+        # The binary32 hrrrv5 columns (aot_build._fast_column_rows) run under fast numerics only too.
+        fast_only = ({"tempo_rrfs_phase", "tempo_rrfs_tail", "tempo_rrfs_phase_v325", "tempo_rrfs_tail_v325",
+                      "rrfs_ruc_lsm_fast", "rrfs_sf_mynnsfc_fast", "ugwp_oro_fast", "rrfs_mynnedmf_fast"}
                      if mode == "fast" else set())
         # TEMPO's state reflectivity (tempo_refl_v303) asks for its strict text under both numerics; a fast process
         # selects it without --fmad=false (the engine drops it), so each mode declares its own row.
         both_modes = {"tempo_rrfs_refl", "tempo_rrfs_refl_v325", "regional_lbc", "rrfs_ruc_lsm"}
         assert set(families) == {"bl_mynn_adapter", "bl_mynn", "bl_mynnedmf", "sf_mynn", "sfclay_mm5",
-                                 "rrtmg_lw", "rrtmg_sw", "noah_shared_tables", "gf_mpas", "thompson", "thompson_workspace", "thompson_aero_workspace", "tempo_rrfs", "tempo_rrfs_v325",
+                                 "rrtmg_lw", "rrtmg_sw", "noah_shared_tables", "gf_mpas", "thompson", "thompson_workspace", "thompson_aero_workspace", "thompson_low_reflectivity", "wsm6_low_reflectivity", "tempo_rrfs", "tempo_rrfs_v325",
                                  "rrfs_sfclay_mm5", "rrfs_sf_mynnsfc", "noah_seaice", "rrfs_noah_seaice",
                                  "wsm6", "wsm6_workspace", "rrfs_wsm6_radar", "rrfs_wsm6_relhum", "ntiedtke", "ysu", "ysu_gwdo", "kim_gwdo", "ugwp_ngw",
-                                 "rrfs_smoke", "nssl_rrfs", "rrfs_cu_gfl_bf6a4b0", *fast_only, *both_modes}
-        assert families.count("sf_mynn") == families.count("sfclay_mm5") == 2
-        assert families.count("rrfs_sf_mynnsfc") == 4
-        assert families.count("rrfs_ruc_lsm") == 2 and families.count("regional_lbc") == 1
+                                 "rrfs_smoke", "nssl_rrfs", "rrfs_cu_gfl_bf6a4b0", "rrtmg_cloud_sizes", "rrfs_part_ice_skin", "tempo_rrfs_start_sizes", "nssl_rrfs_start_sizes", "thompson_start_sizes", "mynn_rrfs_start_cover",
+                                 *fast_only, *both_modes}
+        # The schemes that make their binary32 text at the compile call are there in both of fast numerics' forms too.
+        forms = 2 if mode == "fast" else 1
+        assert families.count("sfclay_mm5") == 2 * forms and families.count("sf_mynn") == 3 * forms
+        assert families.count("rrfs_sf_mynnsfc") == 4 * forms
+        assert families.count("rrfs_ruc_lsm") == 2 * forms and families.count("regional_lbc") == 1
         # MYNN: exact text and every correct-mode text set (RP7, the MPAS-route default).
         from woof.hex.mpasphys.bl_mynn_v842 import MYNN_TEXT_CORRECTIONS
-        assert families.count("bl_mynn") == 2 ** len(MYNN_TEXT_CORRECTIONS) >= 2
-        assert all(families.count(name) == 1 for name in
-                   ("rrfs_sfclay_mm5", "noah_seaice", "rrfs_noah_seaice", "rrfs_wsm6_relhum"))
-        assert all(families.count(name) == 2 for name in ("wsm6_workspace", "rrfs_wsm6_radar", "thompson"))
-        # WSM6: the exact text and the correct-mode text (WB3, WB5), at 55 and 59 levels.
-        assert families.count("wsm6") == 4
-        assert all(row["compiler_route"] == ("raw-nvrtc" if row["physics_family"] in {"gf_mpas", "rrfs_smoke", "nssl_rrfs", "rrfs_cu_gfl_bf6a4b0"}
+        # A column with a binary32 form is there in both of fast numerics' forms: the default, and the binary64
+        # statements a run takes with WOOF_HEX_FAST_DEFAULT=0 (binary32_source.form).
+        assert families.count("bl_mynn") == forms * (1 + 2 ** len(set(MYNN_TEXT_CORRECTIONS) - {"PB3", "PB4", "PB5", "PB6", "PB7"})) >= 2
+        assert families.count("bl_mynn_adapter") == forms and families.count("thompson") == 2 * forms
+        assert all(families.count(name) == forms for name in
+                   ("rrfs_sfclay_mm5", "rrfs_noah_seaice", "thompson_low_reflectivity", "wsm6_low_reflectivity"))
+        assert families.count("rrfs_wsm6_relhum") == forms    # no binary64 word, but the saturation fit is written about -60 C
+        assert families.count("rrtmg_cloud_sizes") == 1       # no binary64 word: one text serves both forms
+        # Noah: the exact text and the correct-mode text (LB1, RP10, RP12, SD1), the same on the MPAS and the RRFS route.
+        assert families.count("noah_shared_tables") == 2 * forms
+        # noah_seaice: the exact text and the correct-mode texts for whole ice (LB2, SD2) and part ice (LB2, RP3, SD2).
+        assert families.count("noah_seaice") == 3 * forms
+        assert all(families.count(name) == 2 * forms for name in ("wsm6_workspace", "rrfs_wsm6_radar"))
+        # WSM6: the exact text and the correct-mode text (WB3, WB5, WB13), at 55 and 59 levels.
+        assert families.count("wsm6") == 4 * forms
+        assert all(row["compiler_route"] == ("raw-nvrtc" if row["physics_family"] in {"gf_mpas", "rrfs_smoke", "nssl_rrfs", "rrfs_cu_gfl_bf6a4b0", "rrfs_mynnedmf_fast"}
                                                else "direct-nvrtc") for row in rows)
         expected = "--fmad=false" if mode == "strict" else "--fmad=true"
         refl = {"tempo_rrfs_refl", "tempo_rrfs_refl_v325"}
         assert all(expected in row["options"] for row in rows if mode == "strict" or row["physics_family"] not in refl)
         assert all(not any(option.startswith("--fmad") for option in row["options"])
                    for row in rows if mode == "fast" and row["physics_family"] in refl)
-        noah = next(row for row in rows if row["physics_family"] == "noah_shared_tables")
-        assert "--ftz=false" in noah["options"]
+        assert all("--ftz=false" in row["options"] for row in rows if row["physics_family"] == "noah_shared_tables")
         from woof.hex.mpasphys import ugwp_ngw_v842 as ngw
         row = next(row for row in rows if row["physics_family"] == "ugwp_ngw")
         assert row["source"] == ngw.cuda_source(59)
@@ -271,14 +317,18 @@ def test_inventory_declares_the_direct_modules_a_fresh_install_compiled_at_every
     module in every rank and worker process (8 x 1.8 s), the RUC land surface (7.3 s) and TEMPO's reflectivity
     (2.2 s) at every run, with the pack present; none of the three is cached on disk."""
     from woof.hex import numerics
+    from woof.fp32 import source_for
     from woof.hex.cuda_backend.aot import recipe
-    from woof.hex.cuda_backend.aot_build import physics_inventory, selection
+    from woof.hex.cuda_backend.aot_build import _engine_as, physics_inventory, selection
     from woof.hex.cuda_regional_v841 import CUDA_REGIONAL_SOURCE, REGIONAL_CUDA_OPTIONS
     from woof.hex.mpasphys.rrfs import ruc_lsm_8c9f1a8 as ruc, tempo_refl_v303 as refl
     rows = physics_inventory(mode)
 
     def served(family, source, options, **request):
-        # what the direct bridge selects on: "nvrtc.direct.<digest>", the final options, the compile request
+        # what the direct bridge selects on: "nvrtc.direct.<digest>" of the text the engine compiles, the final options, the
+        # compile request
+        with _engine_as(mode, "1" if mode == "fast" else "0"):
+            source = source_for(source, tuple(options))
         asked = recipe({"source": source, "options": list(options), "route": "direct-nvrtc",
                         "filename": "kern.cu", **request})
         matches = [row for row in rows if selection(row) == selection(asked)]
@@ -495,8 +545,12 @@ def test_cached_banner_checks_library_bytes_not_just_version(monkeypatch):
     probes = []
     monkeypatch.setattr(compile_platform, "nvrtc_banner", lambda: probes.append(True) or "probe")
     monkeypatch.setattr(compile_platform, "nvrtc_library", lambda: {"status": "resolved", "sha256": current["sha"]})
-    selected = SimpleNamespace(rows=[{"nvrtc_banner": banner}],
-                               compiler={"nvrtc": [13, 3], "nvrtc_library_sha256": current["sha"]})
+    here = {"nvrtc": [13, 3], "nvrtc_library_sha256": current["sha"]}
+    # Images of another NVRTC build serve here, and their banner is not this library's.
+    cache_compiler_banner(SimpleNamespace(rows=[{"nvrtc_banner": banner}], compiler=here,
+                                          built={"nvrtc": [13, 3], "nvrtc_library_sha256": "c" * 64}))
+    assert compile_platform.nvrtc_banner() == "probe" and probes.pop()
+    selected = SimpleNamespace(rows=[{"nvrtc_banner": banner}], compiler=here, built=here)
     cache_compiler_banner(selected)
     assert compile_platform.nvrtc_banner() == banner and probes == []
     current["sha"] = "b" * 64
@@ -519,20 +573,38 @@ def test_options_are_portable_across_install_roots():
     assert local_options(a, roots=("/venv-a/lib/python3.12/site-packages",)) == first
 
 
-def test_compiler_mismatch_names_the_pack_compiler_and_the_remedy(tmp_path, monkeypatch, capsys):
+def test_the_toolkits_header_folder_does_not_hold_an_image_back(tmp_path, monkeypatch):
+    """THE BREAKAGE: an install that takes CUDA from the system names its folder in every request CuPy writes itself, the
+    packs name the pip wheel's, and each of those kernels compiled on first use."""
+    from woof.hex.cuda_backend import aot
+    pip = "-I@SITE@/nvidia/cu13/include"
+    shipped = {**row(), "options": ["-I@SITE@/cupy/_core/include", pip, "--fmad=false"]}
+    selected = pack(tmp_path, monkeypatch, [shipped])
+    monkeypatch.setattr(aot, "_toolkit_folders", lambda: ("-I/usr/local/cuda/include",))
+    ask = lambda *options: selected.select("hexcore.test", "source", list(options), "sm_120")[1]
+    assert ask("-I@SITE@/cupy/_core/include", pip, "--fmad=false") is None
+    assert ask("-I@SITE@/cupy/_core/include", "-I/usr/local/cuda/include", "--fmad=false") is None
+    assert ask("-I@SITE@/cupy/_core/include", "-I@SITE@/nvidia/cuda_runtime/include", "--fmad=false") is None
+    assert ask("-I@SITE@/cupy/_core/include", "--fmad=false") is None
+    # Every other option still counts, another header folder too.
+    assert ask("-I@SITE@/cupy/_core/include", pip, "--fmad=true") == "options_mismatch"
+    assert ask("-I@SITE@/cupy/_core/include", "-I/opt/mine", "--fmad=false") == "options_mismatch"
+    assert ask(pip, "--fmad=false") == "options_mismatch"
+
+
+def test_a_pack_of_other_cupy_switches_is_refused_and_says_so(tmp_path, monkeypatch, capsys):
     from woof.hex.cuda_backend import aot
     from woof.hex.kernel_pack import write
     monkeypatch.delenv("WOOF_HEX_AOT", raising=False)
     monkeypatch.setattr(aot, "_WARNED", set())
     path = tmp_path / "pack.json"
-    write(path, {"cupy": "14.2.0", "cupy_package": "cupy-cuda13x==14.2.0",
-                 "nvrtc_package": "nvidia-cuda-nvrtc==13.4.92"}, [row()])
-    selected = Pack(path, identity={"cupy": "14.3.0", "cupy_package": "cupy-cuda13x==14.3.0",
-                                    "nvrtc_package": "nvidia-cuda-nvrtc==13.5.1"})
+    built = {"cupy": "14.2.0", "nvrtc": [13, 4], "use_ptx": False, "use_pch": False, "debug": "0"}
+    write(path, built, [row()])
+    selected = Pack(path, identity={**built, "debug": "1"})
     assert selected.reason == "pack_invalid_or_compiler_mismatch"
     error = capsys.readouterr().err
-    assert "pip install cupy-cuda13x==14.2.0 nvidia-cuda-nvrtc==13.4.92" in error
-    assert "cupy-cuda13x==14.3.0" in error
+    assert "other CuPy compile switches" in error and "CUPY_CUDA_COMPILE_WITH_DEBUG" in error
+    assert "DEFECT" not in error
 
 
 def test_rows_without_source_text_select_by_digest(tmp_path, monkeypatch):
@@ -559,14 +631,14 @@ def test_pack_image_refuses_a_cubin_that_fails_its_digest():
     assert Pack.image({**shipped, "cubin_sha256": "0" * 64}) is None
 
 
-@pytest.mark.parametrize("family", ["12", "13", "13.0", "13.2", "13.4", "13.4.59"])
+@pytest.mark.parametrize("family", ["12", "13.4"])
 def test_shipped_pack_covers_every_declared_module_on_every_architecture(family):
     """THE BREAKAGE: a kernel edited without rebuilding the pack JITs on every fresh box.
 
     Checked per numerics mode with the exact options the pack selects on: a pack holding only
     strict rows misses every hex kernel of a default (fast) run (2026-10-16).
     Rebuild every pack with: python tools/build_kernel_packs.py <tree> --out <dir> --base <previous packs>
-    --tag kernel-packs-v<version> (one venv per NVRTC; only changed kernels compile).
+    --tag kernel-packs-v<version> (one venv per CUDA major; only changed kernels compile).
     """
     from woof.hex.cuda_backend.aot import ARCHITECTURES
     from woof.hex.cuda_backend.aot_build import inventory
@@ -577,16 +649,40 @@ def test_shipped_pack_covers_every_declared_module_on_every_architecture(family)
     if path is None:
         path = assets.asset_path(name, pin)
     if not path.is_file():
-        pytest.skip("optional release-asset inventory needs staged or private checkout packs")
+        from site_support import absent_or_skip
+        absent_or_skip(name, f"woof hex fetch-assets --only {name}")
     assets.verify(path, pin)
     document = json.loads(path.read_text())
+
+    def asked(options):
+        # The CUDA headers' folder is the installed wheel's (cu13 in a CUDA 13 environment, cuda_runtime in a CUDA 12
+        # one); this compares every family's pack from one environment.
+        return tuple(re.sub(r"(/nvidia/)(cu1[23]|cuda_runtime)(/include)$", r"\1CUDA\3", option) for option in options)
+
     held = {(e["arguments"]["module_key"], e["arguments"]["source_sha256"],
-             tuple(e["arguments"]["options"]), e["arguments"]["arch"]) for e in document["entries"]}
+             asked(e["arguments"]["options"]), e["arguments"]["arch"]) for e in document["entries"]}
     for mode in ("fast", "strict"):
         missing = sorted({row["module_key"] for row in inventory(numerics=mode, compiler_family=int(family.split(".")[0]))
                           for arch in ARCHITECTURES
-                          if (row["module_key"], row["source_sha256"], tuple(row["options"]), arch) not in held})
+                          if (row["module_key"], row["source_sha256"], asked(row["options"]), arch) not in held})
         assert not missing, f"kernel pack is stale for {mode} numerics: {missing}"
+
+
+def test_packs_are_built_with_the_newest_measured_gpuwm():
+    """THE BREAKAGE: packs built with gpuwm 3.0.0 held its longwave unit, which no woof since 3.0.13 asks for."""
+    import importlib.util
+    from packaging.requirements import Requirement
+    from packaging.version import Version
+    from pathlib import Path
+    from woof.hex import engine_pin
+    tree = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location("build_kernel_packs", tree / "tools" / "build_kernel_packs.py")
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+    wanted = Requirement(builder.engine_requirement(tree))
+    version = Version(str(wanted.specifier).removeprefix("=="))
+    assert version == max(Version(row.version) for row in engine_pin.PUBLISHED_ENGINES if row.on_pypi)
+    assert Requirement(engine_pin.gpuwm_requirement()).specifier.contains(version)
 
 
 @pytest.mark.parametrize("catalog", ["compiler-recipes.json", "compiler-recipes-cuda12.json"])
@@ -601,6 +697,25 @@ def test_recorded_direct_units_are_held_under_both_numerics(catalog):
     from woof.hex.cuda_backend.aot_build import catalog_numerics_gaps, catalog_path, read_catalog
     rows = read_catalog(catalog_path(Path(woof.hex.__file__).parent / "data", catalog))
     assert not catalog_numerics_gaps(rows)
+
+
+def test_a_unit_one_numerics_mode_alone_launches_needs_no_row_in_the_other():
+    """The fused fast acoustic kernel is launched only by fast runs and the plain one only by strict runs (0.7.15's
+    recordings of the same suites under both): neither is a gap, while any other fast-only unit still is."""
+    from woof.hex.cuda_backend.aot_build import (FAST_ONLY_DYCORE_ENTRIES, STRICT_ONLY_DYCORE_ENTRIES,
+                                                numerics_gaps)
+    def direct(name, options):
+        return {"route": "direct-nvrtc", "filename": "kern.cu", "source": f'extern "C" __global__ void {name}(float*x){{}}',
+                "options": options}
+    fast, strict = ["--fmad=true", "-DHEX_NUMERICS_FAST=1"], ["--fmad=false", "--ftz=false"]
+    assert "acoustic_coefficients_fast_v841" in FAST_ONLY_DYCORE_ENTRIES
+    assert "acoustic_coefficients_v841" in STRICT_ONLY_DYCORE_ENTRIES
+    assert not FAST_ONLY_DYCORE_ENTRIES & STRICT_ONLY_DYCORE_ENTRIES
+    rows = [direct("acoustic_coefficients_fast_v841", fast), direct("acoustic_coefficients_v841", strict),
+            direct("gwdo", fast)]
+    kw = dict(fast_only={("kern.cu", FAST_ONLY_DYCORE_ENTRIES)}, strict_only={("kern.cu", STRICT_ONLY_DYCORE_ENTRIES)})
+    assert numerics_gaps(rows, **kw) == [("strict", "kern.cu", ("gwdo",))]
+    assert len(numerics_gaps(rows)) == 3
 
 
 def test_numerics_gaps_pair_units_by_file_and_entry_point():
@@ -687,8 +802,10 @@ def test_catalog_recipe_binds_a_system_toolkit_include(monkeypatch):
 
 def test_cached_program_filename_binds_installed_headers(monkeypatch):
     from woof.hex import kernel_plan
+    from woof.hex.cuda_backend import aot_build
     from woof.hex.cuda_backend.aot import recipe
     from woof.hex.cuda_backend.aot_build import cached_program_filename
+    monkeypatch.setattr(aot_build, "_adds_headers_itself", lambda: False)  # CuPy 14.2 and earlier
     captured = []
     monkeypatch.setattr(kernel_plan, "_cupy_extra_sources", lambda: (None, "headers"))
     def entry(arguments, target, extra):
@@ -704,6 +821,10 @@ def test_cached_program_filename_binds_installed_headers(monkeypatch):
     with pytest.raises(ValueError, match="headers differ"):
         cached_program_filename(recorded, (), "120")
     assert len(captured) == 1
+    # CuPy 14.3 passes no header text: its key is formed from the source, the options and its own header groups.
+    monkeypatch.setattr(aot_build, "_adds_headers_itself", lambda: True)
+    monkeypatch.setattr(kernel_plan, "_cupy_entry", lambda arguments, target: "-".join((arguments["source"], *arguments["options"], target)))
+    assert cached_program_filename(recorded, ("-ftz=true",), "120") == "source--ftz=true-120.cu"
 
 
 @pytest.mark.parametrize("mode,expected", [("fast", ("-std=c++17",)),
@@ -734,7 +855,8 @@ def family_packs(tmp_path, monkeypatch):
     pins = {'schema': assets.SCHEMA, 'release_assets': {}, 'assets': {}}
     paths = {}
     for major in (12, 13):
-        identity = {'nvrtc': [major, 4], 'nvrtc_library_sha256': str(major) * 32}
+        identity = {'nvrtc': [major, 4], 'nvrtc_library_sha256': str(major) * 32, 'use_ptx': False, 'use_pch': False,
+                    'debug': '0'}
         path = tmp_path / f'kernel-pack-cuda{major}.json'
         write(path, identity, [row()])
         paths[major] = path
@@ -758,7 +880,7 @@ def test_installed_toolchain_selects_matching_pinned_pack(monkeypatch, major, fa
     selected = aot.Pack()
     assert selected.reason is None and len(selected.rows) > 0
     assert selected.compiler == identity
-    assert aot.Pack(family_packs[25-major]).reason == 'pack_invalid_or_compiler_mismatch'
+    assert aot.Pack(family_packs[25-major]).reason is None      # named by its path, it serves as well
 
 
 def test_pack_override_and_disabled_mode_preserve_refusals(monkeypatch, family_packs):
@@ -767,20 +889,35 @@ def test_pack_override_and_disabled_mode_preserve_refusals(monkeypatch, family_p
     identity = compiler_of(family_packs[12])
     monkeypatch.setattr(aot, 'compiler_identity', lambda: identity)
     monkeypatch.setenv('WOOF_HEX_AOT_PACK', str(family_packs[13]))
+    assert aot.Pack().built == compiler_of(family_packs[13])
+    monkeypatch.setattr(aot, 'compiler_identity', lambda: {**identity, 'use_ptx': True})
     assert aot.Pack().reason == 'pack_invalid_or_compiler_mismatch'
+    monkeypatch.setattr(aot, 'compiler_identity', lambda: identity)
     assert aot.Pack(family_packs[12]).reason is None
     monkeypatch.setenv('WOOF_HEX_AOT', 'off')
     assert aot.Pack().reason == 'aot_disabled'
 
 
-def test_selected_family_still_requires_exact_nvrtc_library(monkeypatch, family_packs):
+@pytest.mark.parametrize("loaded,major", [([12, 0], 12), ([12, 9], 12), ([13, 0], 13), ([13, 5], 13), ([14, 1], 13)])
+def test_any_nvrtc_of_a_cuda_major_takes_its_pack(monkeypatch, family_packs, capsys, loaded, major):
+    """THE BREAKAGE (NVRTC 13.5.79, 7 Dec 2026): ``cupy-cuda13x[ctk]`` installed a compiler newer than every pack, and
+    every kernel compiled before the first step."""
     from woof.hex.cuda_backend import aot
     from woof.hex.kernel_pack import compiler_of
-    identity = {**compiler_of(family_packs[12]), 'nvrtc_library_sha256': '0' * 64}
+    identity = {**compiler_of(family_packs[12]), 'nvrtc': loaded, 'nvrtc_library_sha256': '0' * 64}
     monkeypatch.setattr(aot, '_WARNED', set())
-    assert aot.Pack(identity=identity).reason == 'pack_missing'
-    # An explicit path still goes through the codec's exact compiler check.
-    assert aot.Pack(family_packs[12], identity=identity).reason == 'pack_invalid_or_compiler_mismatch'
+    selected = aot.Pack(identity=identity)
+    assert selected.reason is None and selected.compiler == identity
+    assert selected.built == compiler_of(family_packs[major])
+    assert selected.select("hexcore.test", "source", ["--fmad=false"], "sm_120")[1] is None
+    assert "DEFECT" not in capsys.readouterr().err
+
+
+def test_a_cuda_major_older_than_every_pack_has_none(monkeypatch, family_packs):
+    from woof.hex.cuda_backend import aot
+    from woof.hex.kernel_pack import compiler_of
+    monkeypatch.setattr(aot, '_WARNED', set())
+    assert aot.Pack(identity={**compiler_of(family_packs[12]), 'nvrtc': [11, 8]}).reason == 'pack_missing'
 
 
 
@@ -1076,7 +1213,7 @@ def test_compile_workers_end_with_the_process_that_opened_them(end):
 
 
 @pytest.mark.parametrize('mode', ['strict', 'fast'])
-@pytest.mark.parametrize('corrections', [frozenset(), frozenset({'RP7'})])
+@pytest.mark.parametrize('corrections', [frozenset(), frozenset({'RP7', 'PB3', 'PB4', 'PB5', 'PB6', 'PB7'})])
 def test_mynn_inventory_matches_the_forecast_source(mode, corrections, monkeypatch):
     import sys
     import types
@@ -1096,7 +1233,7 @@ def test_mynn_inventory_matches_the_forecast_source(mode, corrections, monkeypat
 
 
 @pytest.mark.parametrize('mode', ['strict', 'fast'])
-@pytest.mark.parametrize('corrections', [frozenset(), frozenset({'RP7'})])
+@pytest.mark.parametrize('corrections', [frozenset(), frozenset({'RP7', 'PB3', 'PB4', 'PB5', 'PB6', 'PB7'})])
 def test_pinned_replay_mynn_inventory_selects_its_own_source(mode, corrections, monkeypatch):
     import sys
     import types
@@ -1130,3 +1267,191 @@ def test_replay_mynn_header_refuses_wrong_pin_before_compiling(tmp_path):
                             text=True, capture_output=True)
     assert result.returncode == 2
     assert 'MYNN replay math header SHA-256 mismatch' in result.stderr
+
+
+class _AskedModules:
+    """Stands in for the kernel cache: records what each launcher asks for."""
+
+    def __init__(self):
+        self.asked = {}
+
+    def raw_kernel(self, name, source, *, module_key, options=()):
+        assert not options
+        self.asked[module_key] = source
+        return object()
+
+
+def test_the_inventory_holds_every_module_the_fast_dynamics_ask_for():
+    """THE BREAKAGE THIS PREVENTS (hex 0.7.6 to 0.7.13): the fast dynamics, transport and acoustic modules were left out of
+    the inventory by name, so no pack held them and a new install compiled them before its first step."""
+    from woof.hex import cuda_acoustic_fast_v841 as acoustic, cuda_dycore_fast_v841 as dycore, cuda_transport_fast_v841 as transport
+    from woof.hex.cuda_backend.aot_build import inventory
+
+    cache = _AskedModules()
+    dycore._get_kernel("recover_cells_fast_v841", cache)
+    dycore._get_wind_fp32_kernel(cache)
+    acoustic._get_l59_kernel("acoustic_column_solve_l59_sn_avg", cache)
+    transport._get_target_kernel(cache)
+    for nt in range(1, transport._PACK_CHUNK_MAX + 1):
+        for name, split in (("transport_edge_values_hybrid_v841", False), ("fct_mono_edge_and_residual_hybrid_v841", False),
+                            ("fct_mono_edge_and_residual_hybrid_v841", True)):
+            transport._get_kernel(name, nt, cache, split_fct=split)
+    assert len(cache.asked) == 4 + 3 * transport._PACK_CHUNK_MAX
+    listed = dict(row for module in (dycore, acoustic, transport) for row in module.pack_modules())
+    assert {key: listed.get(key) for key in cache.asked} == cache.asked
+
+    rows = {mode: {row["module_key"]: row["source"] for row in inventory(numerics=mode, catalogs=False)} for mode in ("fast", "strict")}
+    assert {key: rows["fast"].get(key) for key in listed} == listed
+    assert not set(listed) & set(rows["strict"])
+
+
+def test_no_module_a_default_run_uses_is_left_out_of_the_inventory_by_name(monkeypatch):
+    """AOT_FIRST_USE_ONLY hides a module from the packs and from every check that reads the inventory, so it is for
+    opt-in code only: proof instruments, and the listed columns, whose switches are off by default."""
+    from pathlib import Path
+    import woof.hex
+
+    root = Path(woof.hex.__file__).parent
+    marked = sorted(str(path.relative_to(root)).replace("\\", "/") for path in root.rglob("*.py")
+                    if re.search(r"(?m)^AOT_FIRST_USE_ONLY\s*=", path.read_text(encoding="utf-8-sig")))
+    assert marked == ["ad/f64_comparison.py", "ad/f64_kernel_gen.py", "cuda_listed_columns_v841.py"]
+    from woof.hex import cuda_listed_columns_v841 as listed, cuda_transport_fast_v841 as transport
+    monkeypatch.delenv(listed.SWITCH, raising=False)
+    monkeypatch.delenv("WOOF_HEX_FAST_TR_OVERLAP", raising=False)
+    assert not listed.switched_on() and not transport.transport_overlap_asked()
+
+
+def test_the_binary32_columns_ask_for_the_rows_the_inventory_declares(monkeypatch):
+    """Each fast hrrrv5 column's own compile call, caught at the compiler, is one inventory row."""
+    pytest.importorskip("cupy")
+    from woof.hex import numerics
+    from woof.hex.cuda_backend import aot
+    from woof.hex.cuda_backend.aot import recipe
+    from woof.hex.cuda_backend.aot_build import physics_inventory, selection
+    from woof.hex.mpasphys.rrfs import mynn_fast_v611 as mynn
+
+    monkeypatch.setattr(numerics, "mode", lambda: "fast")
+    rows = physics_inventory("fast")
+    asked = []
+    monkeypatch.setattr(aot, "raw_image", lambda source, options, arch, *, filename: asked.append(
+        recipe({"source": source, "options": list(options), "route": "raw-nvrtc", "filename": filename})) or b"")
+    from woof.hex.mpasphys.rrfs.bl_mynnedmf_v611 import CORRECTIONS
+    for corrections in ((), CORRECTIONS):                       # exact mode's text and a plain run's
+        for hrrrv5_only in (True, False):
+            assert mynn.fast_image("120", hrrrv5_only=hrrrv5_only, corrections=corrections) == b""
+    held = [selection(row) for row in rows if row["physics_family"] == "rrfs_mynnedmf_fast"]
+    assert sorted(map(repr, map(selection, asked))) == sorted(map(repr, held)) and len(set(map(repr, held))) == 4
+
+
+def test_the_engine_program_of_a_gfs_v17_start_runs_with_the_packs(monkeypatch, tmp_path):
+    """The packs are in force before the engine's program starts, and it sees its own arguments."""
+    import types
+    from woof.hex.cuda_backend import aot, packed_engine
+    order = []
+    monkeypatch.setitem(sys.modules, "cupy", types.ModuleType("cupy"))
+    monkeypatch.setattr(aot, "install", lambda cp, pack=None: order.append(os.environ["WOOF_HEX_AOT_RECORD"]))
+    monkeypatch.setenv("WOOF_HEX_AOT_RECORD", "run.json")
+    (tmp_path / "engine_program.py").write_text("import sys, builtins\nbuiltins._seen = (__name__, sys.argv[1:])\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["x"])
+    packed_engine.main(["engine_program", "--init", "a.nc"])
+    import builtins
+    assert order == ["run.json.engine_program.json"]      # not over the forecast's own record
+    assert builtins._seen == ("__main__", ["--init", "a.nc"])
+    del builtins._seen
+    text = (Path(packed_engine.__file__).parents[1] / "gfs_v17_start.py").read_text(encoding="utf-8")
+    assert '"woof.hex.cuda_backend.packed_engine", "woof.gfs_v17_start"' in text
+
+
+def test_every_process_of_a_run_adds_its_requests_to_the_one_record(tmp_path):
+    """A door's stages and an ensemble's member groups each write the record at their exit: the last no longer replaces it."""
+    from woof.hex.cuda_backend import aot
+    from woof.hex.kernel_pack import _load
+
+    def rows(*names):
+        made = [{"source": f"extern \"C\" __global__ void {n}() {{}}", "options": ["-arch=sm_120"]} for n in names]
+        return {hashlib.sha256(json.dumps(r, sort_keys=True).encode()).hexdigest(): r for r in made}
+
+    target = tmp_path / "out" / "global-ens.gpu-cu12.record.json"
+    aot.save_record(target, {"compiler": "a"}, rows("pair_step", "shared"))
+    aot.save_record(target, {"compiler": "b"}, rows("compact_step", "shared"))   # the lone member, then the door
+    aot.save_record(target, {"compiler": "b"}, rows())
+    held = sorted(e["arguments"]["source"].split("void ")[1].split("(")[0] for e in _load(target)["entries"])
+    assert held == ["compact_step", "pair_step", "shared"]
+    target.write_text("not a record")                                               # a broken file is replaced
+    aot.save_record(target, {}, rows("again"))
+    assert [e["arguments"]["source"] for e in _load(target)["entries"]] == ['extern "C" __global__ void again() {}']
+
+
+@pytest.mark.parametrize("wrapped", ["_gpuwm_numerics_fast", "_gpuwm_wrf_exact", None])
+@pytest.mark.parametrize("route", ["cached", "direct", "direct_image"])
+def test_the_pack_is_asked_for_the_text_the_engine_compiles(monkeypatch, route, wrapped):
+    """woof rewrites some units on their way to the compiler, further in than the lookup. Asked for the text before that, the
+    pack gave an image without the engine's repairs (0.7.15, 22 Dec 2026). The compiler still gets the request as it was made."""
+    import sys
+    from woof import fp32
+    from woof.hex.cuda_backend import aot
+
+    monkeypatch.setattr(fp32, "source_for", lambda source, options=(): source.replace("as written", "repaired"))
+    monkeypatch.setattr(aot, "cache_compiler_banner", lambda selected: None)
+    monkeypatch.setattr(aot, "mark", lambda *args, **kwargs: None)
+    asked, compiled = [], []
+
+    def select(key, source, *args, **kwargs):
+        asked.append((key, source))
+        return None, "module_missing"
+
+    selected = SimpleNamespace(rows=[{"compile_request": {}}], select=select, image=lambda row: None,
+                               load=lambda cp, folder, key, source, *a, **k: (*select(key, source), None))
+    monkeypatch.setattr(aot, "Pack", lambda: selected)
+
+    def compile_(source, *args, **kwargs):
+        compiled.append(source)
+        return b"image", None
+
+    compiler = SimpleNamespace(_compile_with_cache_cuda=compile_, compile_using_nvrtc=compile_, **({wrapped: True} if wrapped else {}))
+    monkeypatch.setitem(sys.modules, "cupy.cuda", SimpleNamespace(compiler=compiler))
+    if route == "direct_image":
+        aot.direct_image("as written", ("--std=c++17",), "120", filename="unit.cu")
+    else:
+        aot._bridge(SimpleNamespace(), selected)
+        call = compiler._compile_with_cache_cuda if route == "cached" else compiler.compile_using_nvrtc
+        call("as written", ("--std=c++17",), "120")
+    text = "repaired" if wrapped else "as written"
+    prefix = "cupy.cache." if route == "cached" else "nvrtc.direct."
+    assert asked == [(prefix + source_hash(text), text)]
+    assert compiled == ["as written"]
+
+
+def test_the_recorder_writes_the_text_the_engine_compiles(monkeypatch):
+    """A catalog row is compiled word for word, so it has to hold what the engine's own compile gets."""
+    import sys
+    from woof import fp32
+    from woof.hex.cuda_backend import aot
+
+    monkeypatch.setattr(fp32, "source_for", lambda source, options=(): source.replace("as written", "repaired"))
+    monkeypatch.setenv("WOOF_HEX_AOT_RECORD", "unused-single-file.json")
+    monkeypatch.setattr(aot, "_RECORDED", {})
+    monkeypatch.setattr(__import__("atexit"), "register", lambda function: None)
+    compiler = SimpleNamespace(_compile_with_cache_cuda=lambda *a, **k: None, _gpuwm_numerics_fast=True,
+                               compile_using_nvrtc=lambda *a, **k: (b"image", None))
+    monkeypatch.setitem(sys.modules, "cupy.cuda", SimpleNamespace(compiler=compiler))
+    aot._install_recorder()
+    compiler._compile_with_cache_cuda("cached, as written", ("--std=c++17",), "120")
+    compiler.compile_using_nvrtc("direct, as written", ("--std=c++17",), "120", "unit.cu")
+    assert sorted(row["source"] for row in aot._RECORDED.values()) == ["cached, repaired", "direct, repaired"]
+
+
+@pytest.mark.parametrize("numerics", ["fast", "strict"])
+def test_the_declared_units_stand_in_the_text_the_engine_compiles(numerics):
+    """25 units of a plain run were listed as hex wrote them and asked for with woof's repairs: no pack served them."""
+    from woof.fp32 import source_for
+    from woof.hex.cuda_backend import aot_build
+
+    rows = [row for row in aot_build.inventory(numerics=numerics, catalogs=False) if row.get("compiler_route") != "raw-nvrtc"]
+    assert rows
+    for words in ("0", "1") if numerics == "fast" else ("0",):
+        with aot_build._engine_as(numerics, words):
+            changed = [row["module_key"] for row in rows if source_for(row["source"], tuple(row["options"])) != row["source"]]
+        assert not changed
+    assert all(row["source_sha256"] == source_hash(row["source"]) for row in rows)

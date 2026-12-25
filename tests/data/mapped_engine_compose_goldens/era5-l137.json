@@ -83,7 +83,7 @@
   },
   "composition": {
     "name": "rw-wps-era5-model-level-l137-grib2.composition.json",
-    "sha256": "f8018559badbe5d974f19406d2b33b1d60942b726c58ced2d08fbcb20cf3833f"
+    "sha256": "faf53840fcf62ef3a65209ce51f9949a93c276fc4f09b6c39175616db8832a90"
   },
   "contributing_sources": [
     {
@@ -196,7 +196,7 @@
       ],
       "mapping": {
         "path": "rw-wps-era5-plev-surface-donor.mapping.json",
-        "sha256": "a16c6a9b615d5999030051aa3fb2170de7993467580c4f44840eebd0f1ec5e69"
+        "sha256": "f19f5ceccf2ff5a8d146dd95fc4684c62c5ef5d7ea045f541a9f4a80386fd2fa"
       },
       "provenance": {
         "path": "rw-wps-era5-model-level-l137-grib2.provenance.json",
@@ -1787,7 +1787,7 @@
   "header_rule": "gpuwm-portable-frame-header-v1",
   "mapping": {
     "name": "rw-wps-era5-model-level-l137-grib2.mapping.json",
-    "sha256": "65cfca7fc9fc6be102c796bd481126fe9e22491df8342fbaa1ff54b087fb09c6"
+    "sha256": "905b9fc86df796ca4f45ba397e780d5a310ca39a8ea7e3f760d02c15cf1886d7"
   },
   "measured_on": {
     "machine": "x86_64",

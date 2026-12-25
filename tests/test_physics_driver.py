@@ -18,6 +18,12 @@ from conftest import requires_gpu
 from woof.config import RunConfig, load_config
 
 
+#: WRF's own cumulus bookkeeping: rates taken as they come, and rain that
+#: outlives the hold.  The repaired books have tests/test_cumulus_dry_mass.py.
+WRF_CUMULUS_BOOKS = {"cumulus_dry_mass_coupling": False,
+                     "cumulus_rain_ends_with_hold": False}
+
+
 def _base_config(**overrides):
     values = dict(nx=6, ny=2, nz=16, dx=2000.0, dy=2000.0,
                   ztop=8000.0, dt=10.0, run_seconds=0.0,
@@ -713,6 +719,7 @@ def test_radiation_and_cumulus_contracts_hold_and_accumulate_rainc():
         return result
 
     state, cfg, driver = _full_state(
+        **WRF_CUMULUS_BOOKS,
         sf_sfclay_physics=0, sf_surface_physics=0, bl_pbl_physics=0,
         dt=60.0, ra_physics=90, cu_physics=1,
         radt_minutes=12.0, cudt_minutes=5.0,
@@ -808,6 +815,7 @@ def test_cumulus_nca_results_accumulate_rainc_every_step_into_wrfout():
             pratec=cp.full((ny, nx), 3.0e-4, cp.float32))
 
     state, cfg, driver = _full_state(
+        **WRF_CUMULUS_BOOKS,
         sf_sfclay_physics=0, sf_surface_physics=0, bl_pbl_physics=0,
         dt=60.0, cu_physics=1, cudt_minutes=5.0, cumulus=cumulus)
 
@@ -876,6 +884,7 @@ def test_cumulus_clock_arithmetic_follows_model_clock_under_substeps():
             pratec=cp.full((ny, nx), 3.0e-4, cp.float32))
 
     state, cfg, driver = _full_state(
+        **WRF_CUMULUS_BOOKS,
         sf_sfclay_physics=0, sf_surface_physics=0, bl_pbl_physics=0,
         dt=7.5, clock_dt=60.0, cu_physics=1, cudt_minutes=5.0,
         cumulus=cumulus)
@@ -1451,6 +1460,7 @@ def test_native_kf_validation_preserves_field_order_and_inputs(monkeypatch, sche
     from woof.core.physics import _NativeKFCumulusResult, _is_native_kf_result
 
     state, cfg, driver = _full_state(
+        **WRF_CUMULUS_BOOKS,
         mp_physics=10, cu_physics=scheme, nz=40, bl_pbl_physics=0,
         sf_sfclay_physics=0, sf_surface_physics=0)
     owner = driver.cumulus_callable

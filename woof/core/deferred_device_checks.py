@@ -101,15 +101,14 @@ def deferred():
     if parent is not None:
         parent.extend(sink)
         return
-    flat = cp.concatenate([cp.ravel(value).astype(cp.float64)
-                           for value, _ in sink])
-    host = cp.asnumpy(flat)
+    # The values' own bytes in one array and one read: no value is converted on the card.
+    host = cp.asnumpy(cp.concatenate([cp.ravel(value).view(cp.uint8) for value, _ in sink]))
     offset = 0
     for value, verdict in sink:
-        size = int(value.size)
-        part = host[offset:offset + size].astype(value.dtype).reshape(value.shape)
+        size = int(value.nbytes)
+        part = np.frombuffer(host[offset:offset + size].tobytes(), dtype=value.dtype).reshape(value.shape)
         offset += size
-        verdict(np.asarray(part))
+        verdict(np.array(part))
 
 
 __all__ = ["any_set", "check", "deferred"]

@@ -7,8 +7,6 @@ Activated ONLY under ``WOOF_HEX_FAST_DYCORE=1`` (default OFF).
 
 from __future__ import annotations
 
-AOT_FIRST_USE_ONLY = "opt-in GPUWM_FWD_SPEED=1 fast dycore kernels compiled on first use for width-specialized launches"
-
 import re
 import threading
 import weakref
@@ -1932,6 +1930,7 @@ def _w5_dycore_source() -> str:
 
 
 _FAST_DYCORE_SOURCE_W5 = _w5_dycore_source()
+DYCORE_MODULE_KEY = "hexcore.cuda_dycore_fast_v841.v6"
 DYCORE_W5_MODULE_KEY = "hexcore.cuda_dycore_fast_v841.w5"
 _W5_ONLY_KERNELS = frozenset(("pv_edge_upv_rho_w5_v841", "vector_momentum_upv_w5_v841"))
 #: One (normal velocity, pv_edge, packed (u, pv) pair) per (horizontal operator, stream): the pair the Wave-5
@@ -2122,7 +2121,7 @@ def _get_kernel(name: str, kernel_cache: Any | None) -> Any:
                 if w5:
                     k = cache.raw_kernel(name, _FAST_DYCORE_SOURCE_W5, module_key=DYCORE_W5_MODULE_KEY)
                 else:
-                    k = cache.raw_kernel(name, _FAST_DYCORE_SOURCE, module_key="hexcore.cuda_dycore_fast_v841.v6")
+                    k = cache.raw_kernel(name, _FAST_DYCORE_SOURCE, module_key=DYCORE_MODULE_KEY)
                 _KERNELS[key] = k
     return k
 
@@ -2885,8 +2884,13 @@ def recover_candidate_fast(
     owned_edges: int | None = None,
     check_valid: bool = True,
     copy_unchanged_diag: bool = False,
+    listed: Any | None = None,
+    rest: list[Any] | None = None,
 ) -> tuple[Any, Any, Any, Any]:
-    """Pure-FP32 (0 .f64 ops!) fused recovery + deferred final damp + owned-only validation."""
+    """Pure-FP32 (0 .f64 ops!) fused recovery + deferred final damp + owned-only validation.
+
+    With ``listed`` (woof.hex.cuda_listed_columns_v841) the edge winds and w are formed only where the neighbours wait
+    for them, and the call that forms the others is appended to ``rest``: the caller runs it inside its exchange."""
     cp = driver.cp
     mesh = driver.atmosphere.mesh
     nlev, ncells, nedges = driver.nlev, driver.ncells, driver.nedges
@@ -2961,20 +2965,22 @@ def recover_candidate_fast(
         dc_f, d_old_zero, inv_tm, rt_cur, rt_prev = np.float32(0.0), 0, dummy_f32, dummy_f32, dummy_f32
         has_fd = 0
 
-    _launch_1d(
-        _get_kernel("recover_edges_and_u_fast_v841", kc),
-        nedges * nchunks,
-        (
-            np.int32(nlev), np.int32(ncells), np.int32(nedges),
-            np.int32(own_e), np.int32(chk),
-            np.float32(inv_ac), np.int32(write_flux),
-            np.int32(has_fd), np.int32(d_old_zero), np.int32(1 if write_ru_p_back else 0),
-            np.float32(dc_f),
-            mesh.cells_on_edge, rho, saved_state.rho_u, acoustic.ru_p, acoustic.ru_avg,
-            inv_tm, rt_cur, rt_prev,
-            ru, flux_u, u, validation_flag, np.int32(lpt),
-        ),
+    edge_arguments = (
+        np.int32(nlev), np.int32(ncells), np.int32(nedges),
+        np.int32(own_e), np.int32(chk),
+        np.float32(inv_ac), np.int32(write_flux),
+        np.int32(has_fd), np.int32(d_old_zero), np.int32(1 if write_ru_p_back else 0),
+        np.float32(dc_f),
+        mesh.cells_on_edge, rho, saved_state.rho_u, acoustic.ru_p, acoustic.ru_avg,
+        inv_tm, rt_cur, rt_prev,
+        ru, flux_u, u, validation_flag, np.int32(lpt),
     )
+    if listed is None:
+        _launch_1d(_get_kernel("recover_edges_and_u_fast_v841", kc), nedges * nchunks, edge_arguments)
+    else:
+        from . import cuda_listed_columns_v841 as columns
+        edge_kernel = columns.kernel(columns.EDGES, kc)
+        columns.launch(edge_kernel, nchunks, listed.edges_first, edge_arguments)
     if regional is not None:
         regional_u_overwrite = regional.overwrite_speczone_rho_u(ru, stage)
         regional.overwrite_speczone_u(u, regional_u_overwrite)
@@ -2990,20 +2996,28 @@ def recover_candidate_fast(
     vert = driver.atmosphere.vertical
     cf1, cf2, cf3 = float(vert.cf1), float(vert.cf2), float(vert.cf3)
     nchunks_w = (nlev + 1 + lpt - 1) // lpt
-    _launch_1d(
-        _get_kernel("recover_interfaces_and_w_fast_v841", kc),
-        ncells * nchunks_w,
-        (
-            np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(max_used),
-            np.int32(own_c), np.int32(chk),
-            np.float32(inv_ac), np.int32(write_flux),
-            np.float32(cf1), np.float32(cf2), np.float32(cf3),
-            mesh.n_edges_on_cell, edges_sm, signs_sm,
-            rho, ru, saved_state.rho_w, acoustic.rw_p, acoustic.ww_avg,
-            driver.atmosphere.vertical.zz, driver.atmosphere.vertical.fzm, driver.atmosphere.vertical.fzp,
-            zb_pair_sm, rw, flux_w, w, validation_flag, np.int32(lpt),
-        ),
+    cell_arguments = (
+        np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(max_used),
+        np.int32(own_c), np.int32(chk),
+        np.float32(inv_ac), np.int32(write_flux),
+        np.float32(cf1), np.float32(cf2), np.float32(cf3),
+        mesh.n_edges_on_cell, edges_sm, signs_sm,
+        rho, ru, saved_state.rho_w, acoustic.rw_p, acoustic.ww_avg,
+        driver.atmosphere.vertical.zz, driver.atmosphere.vertical.fzm, driver.atmosphere.vertical.fzp,
+        zb_pair_sm, rw, flux_w, w, validation_flag, np.int32(lpt),
     )
+    if listed is None:
+        _launch_1d(_get_kernel("recover_interfaces_and_w_fast_v841", kc), ncells * nchunks_w, cell_arguments)
+    else:
+        cell_kernel = columns.kernel(columns.INTERFACES, kc)
+        columns.launch(cell_kernel, nchunks_w, listed.cells_first, cell_arguments)
+
+        def form_the_rest() -> None:
+            # The specified zone is in the first lists, so its overwrites below and above are done once.
+            columns.launch(edge_kernel, nchunks, listed.edges_rest, edge_arguments)
+            columns.launch(cell_kernel, nchunks_w, listed.cells_rest, cell_arguments)
+
+        rest.append(form_the_rest)
     if regional is not None:
         regional.zero_speczone_w(w)
 
@@ -3044,12 +3058,8 @@ def warm_fast_dycore_caches(driver: Any) -> None:
     if getattr(driver, "horizontal", None) is not None:
         from .cuda_horizontal_fast_v841 import warm_del2_del4_cache
         warm_del2_del4_cache(driver.horizontal)
-    from .cuda_acoustic_fast_v841 import _get_k_dss_min, _get_verified_edge_partition
-    try:
-        driver.atmosphere.vertical._fast_dss_warmed = True
-    except Exception:
-        pass
-    _get_k_dss_min(driver.atmosphere.vertical.dss, driver.nlev, vertical=driver.atmosphere.vertical)
+    from .cuda_acoustic_fast_v841 import _get_verified_edge_partition, warm_k_dss_min
+    warm_k_dss_min(driver.atmosphere.vertical.dss, driver.nlev)
     hx = getattr(driver, "halo_exchanger_v841", None)
     if hx is not None:
         try:
@@ -3248,3 +3258,9 @@ def launch_vorticity_only_fast(
         ),
     )
     return vorticity
+
+
+def pack_modules() -> list[tuple[str, str]]:
+    """(module key, source) of every module a fast run asks the kernel cache for: woof.hex.cuda_backend.aot_build puts
+    them in the prebuilt packs. The Wave-5 source is left out: it runs only when WOOF_HEX_FAST_WAVE5=1 names it."""
+    return [(DYCORE_MODULE_KEY, _FAST_DYCORE_SOURCE), (WIND_FP32_MODULE_KEY, _FAST_WIND_FP32_SOURCE)]

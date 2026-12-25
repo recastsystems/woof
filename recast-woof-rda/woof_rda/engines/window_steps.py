@@ -91,8 +91,24 @@ def window_step_choices(wanted_s: float, limit_s: float, slot_s: float, tries: i
     return tuple(out[:tries])
 
 
+MOST_LEVELS = 64
+
+
+def refuse_too_many_levels(mesh_nc: Path | str) -> None:
+    """The compiled backward run holds its columns in arrays of 64 levels; with more it gave no slope at all for the
+    tracers and wrote past the column of the sound waves, and the analysis was wrong without a word."""
+    import netCDF4
+
+    with netCDF4.Dataset(str(mesh_nc)) as ds:
+        levels = len(ds.dimensions["nVertLevels"]) if "nVertLevels" in ds.dimensions else 0
+    if levels > MOST_LEVELS:
+        raise RefusedInputError(f"4D-Var runs on meshes of at most {MOST_LEVELS} levels; {Path(mesh_nc).name} has {levels}. "
+                                "Make the mesh with a --vertical-spec of fewer levels")
+
+
 def plan_window_steps(model: Mapping[str, Any], mesh_nc: Path | str) -> WindowStepPlan:
     """The steps for one recipe (its model block) on one mesh."""
+    refuse_too_many_levels(mesh_nc)
     limit = mesh_step_limit(mesh_nc, acoustic_substeps=int(model.get("n_acoustic_sub_steps", 4)))
     window_s = int(round(float(model.get("window_minutes", 15)) * 60.0))
     slot_s = math.gcd(window_s, max(1, int(round(float(model.get("slot_interval_minutes", 5)) * 60.0))))

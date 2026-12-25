@@ -16,7 +16,9 @@ from __future__ import annotations
 from functools import lru_cache
 import os
 import numpy as np
-from .moving_cuda_work import independent_stream, shared_geometry
+from .moving_cuda_work import BINARY64_OPTIONS, independent_stream, shared_geometry
+
+CUMULATIVE_OPTIONS = BINARY64_OPTIONS
 
 
 @lru_cache(maxsize=1)
@@ -53,7 +55,7 @@ def _kernel():
         }
         out[i]=sum;
     }
-    ''', 'cumulative_integral', options=('--fmad=false',))
+    ''', 'cumulative_integral', options=CUMULATIVE_OPTIONS)
 
 
 @shared_geometry('_cuda_cumulative_geometry')
@@ -125,9 +127,9 @@ def _below_ground_values(weights):
     return cache
 
 
-# Fast numerics rewrites kernel options, so explicit rounded intrinsics keep the
-# host's multiply, add and donor accumulation separate even with --fmad=true.
-INTERFACE_OPTIONS = ('--fmad=false',)
+# Explicit rounded intrinsics keep the host's multiply, add and donor accumulation
+# separate even where a caller compiles this unit with --fmad=true.
+INTERFACE_OPTIONS = BINARY64_OPTIONS
 
 
 @lru_cache(maxsize=1)
@@ -181,7 +183,7 @@ def interface_integral(weights, values):
     return cp.asnumpy(out)
 
 
-RATE_OPTIONS = ('--fmad=false',)
+RATE_OPTIONS = BINARY64_OPTIONS
 
 
 @lru_cache(maxsize=1)
@@ -364,6 +366,20 @@ def layer_integral_device(weights, source):
         _rate_kernels()[1](((out.size+127)//128,), (128,), (*arrays, source, out,
             np.int32(ns), np.int32(nt), np.int32(source_levels), np.int32(target_levels),
             np.int32(middle), np.int64(len(weights.areas))))
+    share = weights.near_ground()
+    if len(share):
+        # The lowest layers follow the ground (moving_vertical.NEAR_GROUND_M). Each step below is its own rounded
+        # operation, as the host's.
+        from .moving_horizontal_cuda import _kernel as horizontal_kernel
+        geometry, near = _cumulative_geometry(weights), len(share)
+        along = cp.empty((near, middle, nt), dtype=cp.float64)
+        horizontal_kernel()(((along.size+255)//256,), (256,), (*geometry['arrays'][:3], geometry['target_area'],
+            source, along, np.int64(ns), np.int64(nt), np.int64(near*middle)))
+        share = cp.asarray(np.ascontiguousarray(share))[:, None]
+        lowest = (1. - share)*out[:near]
+        along *= share
+        lowest += along
+        out[:near] = lowest
     return out
 
 
@@ -391,7 +407,7 @@ def layer_integral_device(weights, source):
 PROFILES_ENV = "WOOF_HEX_MOVING_DEVICE_PROFILES"
 #: The kernel's own options; a fast-numerics run rewrites --fmad=false to --fmad=true (the arithmetic above holds
 #: either way: tests/test_moving_vertical_cuda.py compiles it both ways).
-PROFILE_OPTIONS: tuple[str, ...] = ('--fmad=false',)
+PROFILE_OPTIONS: tuple[str, ...] = BINARY64_OPTIONS
 
 
 def device_profiles_enabled() -> bool:
@@ -453,7 +469,7 @@ def _profile_kernels():
     }
 
     extern "C" __global__ void finish_layers(
-        double *cumulative, const double *denominator, double *result,
+        double *cumulative, const double *denominator, const double *share, double *result,
         int *flags, long long *changed, double *largest, double *relative,
         const int levels, const long long nt, const int positive, const int absolute_height) {
         const long long j = (long long)blockIdx.x * blockDim.x + threadIdx.x;
@@ -463,7 +479,7 @@ def _profile_kernels():
             int flag = 0;
             if(top < bottom || (!absolute_height && (top < 0 || bottom != 0))) flag |= 1;
             const double scale = np_max(fabs(bottom), fabs(top));
-            const double allowance = __dmul_rn(128.0*2.220446049250313e-16, scale);
+            const double allowance = __dmul_rn(share[j], scale);
             long long count = 0;
             double big = 0., rel = 0.;
             double run = 0.;
@@ -501,7 +517,9 @@ def _profile_geometry(weights):
         arrays = dict(dz=weights.source_dz, centres=weights.source_centres, dzw=weights.source_dzw,
                       reach=np.zeros(len(weights.source_area)) if reach is None else reach,
                       # The host's denominator array, word for word (NumPy's outer product).
-                      denominator=weights.target_dzw[:, None]*weights.target_area)
+                      denominator=weights.target_dzw[:, None]*weights.target_area,
+                      # The host's bound of a column's reversal, word for word (moving_vertical.reversal_allowance).
+                      allowance=weights.column_reversal_allowance())
         cache = dict(device=device, **{k: cp.asarray(np.ascontiguousarray(v, dtype=np.float64))
                                         for k, v in arrays.items()})
         weights._cuda_profile_geometry = cache
@@ -540,7 +558,7 @@ def device_layer_result(weights, values, density, positive):
     largest = cp.zeros(nt, dtype=cp.float64)
     relative = cp.zeros(nt, dtype=cp.float64)
     finish(((nt + threads - 1)//threads,), (threads,), (
-        target, geometry['denominator'], result, flags, changed, largest, relative,
+        target, geometry['denominator'], geometry['allowance'], result, flags, changed, largest, relative,
         np.int32(levels), np.int64(nt), np.int32(bool(positive)), np.int32(not weights.endpoint_alignment)))
     positivity = None
     if positive:
@@ -551,7 +569,10 @@ def device_layer_result(weights, values, density, positive):
         if bool(checked[0]):
             raise ValueError('positive cumulative endpoints are invalid')
         if bool(checked[1]):
-            raise ValueError('positive cumulative reversal exceeds FP64 arithmetic allowance')
+            from .moving_vertical import refuse_reversal
+            # A column of no mass that still turns back has no share to report: it counts as wholly wrong.
+            share = cp.where(((flags & 2) != 0) & (relative == 0), cp.inf, relative)
+            refuse_reversal(cp.asnumpy(share), weights.column_reversal_allowance())
         positivity = dict(changed_interfaces=int(checked[2]),
                           maximum_integrated_adjustment=float(checked[3]),
                           maximum_column_relative_adjustment=float(checked[4]),

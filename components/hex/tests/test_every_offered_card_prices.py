@@ -49,3 +49,13 @@ def test_a_derived_card_is_labelled_derived_once(capsys):
     out = capsys.readouterr().out
     assert out.count("--card l40s: no measured row; priced from its published CUDA properties (derived)") == 1
     assert mesh_point.admission_profile("l40s").name.startswith("NVIDIA L40S")
+
+
+@pytest.mark.parametrize("size", ["8gb", "10gb", "12gb", "16gb", "24gb", "32gb", "40gb", "48gb", "80gb", "96gb"])
+def test_a_card_can_be_named_by_its_memory(size):
+    """THE BREAKAGE (0.7.13): ``mesh-plan --card 12gb`` stopped with "not a card this plan can price"."""
+
+    card = mesh_point.resolve_card(size)
+    gib = int(size[:-2])
+    assert (gib - 3.1) * 1024 < card["nameplate_mib"] <= gib * 1024
+    assert card["usable_mib"] <= card["nameplate_mib"]

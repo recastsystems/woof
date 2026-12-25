@@ -26,7 +26,9 @@ def emit_namelist(tmp_path, documents, extra=""):
     wps.write_text(documents["wps"], encoding="utf-8")
     inp.write_text(documents["input"].replace("&physics\n", "&physics\n" + extra),
                    encoding="utf-8")
-    emitted, _ = import_namelists(wps, inp)
+    # The recorded parent wrote RTE+RRTMGP for radiation 4 on its own; today
+    # it is asked for (an import that says nothing keeps WRF's RRTMG).
+    emitted, _ = import_namelists(wps, inp, rrtmg_variant="rte-rrtmgp")
     return emitted
 
 

@@ -129,7 +129,10 @@ __device__ void fsbm_launch(int itimestep, R dt, R dx, R dy, const int* dims,
    }
    return;
  }
- if (mode == 1 && gid >= nc) return;
+ // The whole column stands under one condition, with a place behind it that every thread reaches. Its many exits from loops
+ // can leave the columns of a group of 32 apart on the RTX 30 and 40 series, A100 and H100; an address the compiler keeps once
+ // for the group would then be moved by each part. Under a condition it keeps none (tools/kernel_lane_exits.py).
+ if (mode != 1 || gid < nc) {
  int col = mode == 1 ? (int)gid : 0;
  int d[18]; for (int j=0;j<18;++j) d[j]=dims[j];
  if (mode == 1) {
@@ -142,6 +145,8 @@ __device__ void fsbm_launch(int itimestep, R dt, R dx, R dy, const int* dims,
                      work+5*n, work+6*n, sub, sub+nz+2, kz+col};
  double* out = tally + 17*col;
  status[col] = fsbm_tile<R>(T,F,itimestep,dt,dx,dy,d,S,X,out,mode);
+ }
+ if (mode == 1) __syncwarp();
 }
 extern "C" __global__ void fsbm_tile_f32(int step, float dt, float dx, float dy,
  const int* dims, const unsigned long long* tp, int ikr, const int* flags,

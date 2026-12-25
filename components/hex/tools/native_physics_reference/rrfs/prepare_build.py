@@ -17,6 +17,19 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from rrfs.diagnostic_flags import DIAGNOSTICS, checked_flags
 PINS = json.loads((HERE / 'pins.json').read_text())
+# Noah-MP v5.0 (its licence allows no sale) is neither exported nor compiled: the hrrrv5 suite's land model is RUC, and
+# hex's Apache-2.0 interface stub stands where the fork's own driver files name it. A run that asks for it stops by name.
+NOAHMP = 'src/core_atmosphere/physics/physics_noahmp'
+STUB = HERE.parent / 'backend/rrfs/licence_stub_noahmp.F90'
+STUB_MAKE = """# hex's Apache-2.0 interface stub in place of Noah-MP v5.0; every stub routine stops the run by name.
+all: licence_stub_noahmp.o
+licence_stub_noahmp.o: licence_stub_noahmp.F90
+\t$(FC) $(CPPFLAGS) $(COREDEF) $(FFLAGS) -c licence_stub_noahmp.F90 $(CPPINCLUDES) $(FCINCLUDES) -I../../../../../framework -I../../..
+driver_lib: licence_stub_noahmp.o
+\tar -ru ../../../libphys.a licence_stub_noahmp.o
+clean:
+\trm -f *.o *.mod
+"""
 
 
 def git(source, *args):
@@ -28,12 +41,26 @@ def export(source, destination, commit, expected_head=None):
         raise ValueError(f'wrong pin: {source}')
     if git(source, 'status', '--porcelain', '--untracked-files=no'):
         raise ValueError(f'tracked source modified: {source}')
-    process = subprocess.Popen(['git', '-C', str(source), 'archive', commit], stdout=subprocess.PIPE)
+    process = subprocess.Popen(['git', '-C', str(source), 'archive', commit, '--', '.', f':(exclude){NOAHMP}'],
+                               stdout=subprocess.PIPE)
     with tarfile.open(fileobj=process.stdout, mode='r|') as archive:
         archive.extractall(destination, filter='data')
     process.stdout.close()
     if process.wait():
         raise RuntimeError(f'export failed: {source}')
+
+
+def licence_stub(destination):
+    """The interface stub and its make files where the fork keeps Noah-MP v5.0."""
+    folder = destination / NOAHMP
+    if folder.exists():
+        raise ValueError(f'{folder} is on disk; the export must leave it out')
+    for part in ('utility', 'src', 'drivers/mpas', 'parameters'):
+        (folder / part).mkdir(parents=True)
+    (folder / 'drivers/mpas' / STUB.name).write_text(STUB.read_text())
+    (folder / 'drivers/mpas/Makefile').write_text(STUB_MAKE)
+    for part in ('utility', 'src'):
+        (folder / part / 'Makefile').write_text('all:\n\t@true\nsrc_lib utility_lib clean:\n\t@true\n')
 
 
 def add_diagnostic_flags(text, diagnostic='bounds-snan'):
@@ -71,6 +98,7 @@ def prepare(source, destination, recipe, tables, reference='primary', diagnostic
             inactive[relative] = pin
             continue
         export(module_source, destination / relative, pin, PINS['submodules'].get(relative))
+    licence_stub(destination)
     # Use f0's pinned MPAS-Data, not checkout_data_files.sh's network fallback.
     import shutil
     target = destination / 'src/core_atmosphere/physics/physics_wrf/files'
@@ -132,7 +160,7 @@ tempo_v3_program.o: ../physics/physics_noaa/TEMPO/tools/build_tables.F90 tempo_v
                    for path, old in originals.items())
     (destination / 'build-source.diff').write_text(diff)
     manifest = dict(PINS, fork=commit, reference=reference, submodules=submodules,
-                    inactive_submodules=inactive, stochastic_physics=False,
+                    inactive_submodules=inactive, stochastic_physics=False, noahmp='interface stub (Noah-MP v5.0 absent)',
                     recipe=recipe, diagnostic=diagnostic, source=str(source.resolve()),
                     table_files={p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(target.iterdir()) if p.is_file()})
     (destination / 'SOURCE-PINS.json').write_text(json.dumps(manifest, indent=2) + '\n')

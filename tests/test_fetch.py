@@ -224,15 +224,21 @@ def test_area_parses_corner_order_free_and_rejects_junk():
             fetch.parse_area(bad)
 
 
-def test_area_nomads_box_uses_0_360_and_widens_over_greenwich():
+def test_area_nomads_box_uses_0_360_and_one_signed_box_over_greenwich():
+    """Over 0 degrees NOMADS is asked for the box, not the band: 41 columns, not 1440 (21 Dec 2026)."""
     box = fetch.parse_area("30,-100,40,-90").as_nomads()
     assert box == {"left_lon": 260.0, "right_lon": 270.0,
                    "bottom_lat": 30.0, "top_lat": 40.0}
     area = fetch.parse_area("40,-10,50,10")
     wrapped = area.as_nomads()
-    assert (wrapped["left_lon"], wrapped["right_lon"]) == (0.0, 360.0)
+    assert (wrapped["left_lon"], wrapped["right_lon"]) == (-10.0, 10.0)
     assert area.longitude_span_degrees == 20.0
-    assert area.nomads_longitude_amplification == 18.0
+    assert area.nomads_longitude_amplification is None
+    assert "leftlon=-10&rightlon=10&" in gfs_transport.nomads_query(
+        datetime(2026, 12, 21), 0, **wrapped)
+    # A box ending on 0 degrees, and one starting there, are the box too.
+    assert fetch.parse_area("40,-10,50,0").as_nomads()["left_lon"] == -10.0
+    assert fetch.parse_area("40,0,50,10").as_nomads()["left_lon"] == 0.0
 
 
 def test_area_longitude_pair_wider_than_180_crosses_the_antimeridian():
@@ -748,7 +754,7 @@ def test_fetch_gfs_concurrent_failure_names_the_hour_and_keeps_prefix(
 
     monkeypatch.setattr(gfs_transport, "_download", download)
     out = tmp_path / "gfs"
-    with pytest.raises(ValueError, match="f003, expected 124"):
+    with pytest.raises(ValueError, match="f003, expected 231"):
         fetch.fetch_gfs(
             cycle=datetime(2026, 7, 28, 6), hours=(0, 3, 6),
             area=fetch.parse_area("30,-100,40,-90"), out=out,
@@ -761,8 +767,13 @@ def test_fetch_gfs_concurrent_failure_names_the_hour_and_keeps_prefix(
         "gfs-subset", "series", "checksums", "input-list", "prep-command"]
 
 
-def test_fetch_gfs_discloses_prime_meridian_full_band_amplification(
+def test_fetch_gfs_asks_one_box_over_the_prime_meridian(
         tmp_path, monkeypatch):
+    """A western-Europe box is fetched as that box, not the whole band.
+
+    Until 21 Dec 2026 it widened to leftlon=0&rightlon=360, 18x the longitudes of this box (at 42-52 N one
+    field was 96,119 bytes against 2,491 for -5..5).
+    """
     urls = []
 
     def download(url, destination, **kwargs):
@@ -782,25 +793,11 @@ def test_fetch_gfs_discloses_prime_meridian_full_band_amplification(
         dict(parse_qsl(urlsplit(url).query, keep_blank_values=True))
         for url in urls]
     assert {(query["leftlon"], query["rightlon"])
-            for query in queries} == {("0", "360")}
-    notes = [line for line in lines if "NOTE" in line]
-    assert len(notes) == 1
-    assert "requested box lat 40..50, lon -10..10" in notes[0]
-    assert "fetched band lat 40..50, lon 0..360" in notes[0]
-    assert "18x longitude-span amplification" in notes[0]
-    assert "compressed-byte amplification is data-dependent" in notes[0]
-    # The widening is a handled condition, not a failure, and the line has
-    # to say so: field reports read the bare disclosure as a warning that
-    # something had gone wrong with the fetch.
-    assert notes[0].endswith(
-        "informational only -- the ingest interpolates the domain out of "
-        "the wider band, so the only cost is download size and the run "
-        "continues unchanged")
+            for query in queries} == {("-10", "10")}
+    assert not [line for line in lines if "NOTE" in line]
     manifest = json.loads(manifest_path.read_text())
-    assert manifest["nomads_area"]["left_lon"] == 0.0
-    assert manifest["nomads_area"]["right_lon"] == 360.0
-    assert manifest["longitude_span_amplification"] == 18.0
-    assert "18x longitude-span amplification" in manifest["notes"]
+    assert (manifest["nomads_area"]["left_lon"], manifest["nomads_area"]["right_lon"]) == (-10.0, 10.0)
+    assert "longitude_span_amplification" not in manifest
 
     # An equal-width dateline crop is expressible as one narrow [0,360]
     # interval and must not inherit the Greenwich widening disclosure.
@@ -1149,7 +1146,7 @@ def test_fetch_gfs_fails_closed_on_record_count_drift(tmp_path, monkeypatch):
         destination.write_bytes(_grib2_stream(7))
 
     monkeypatch.setattr(gfs_transport, "_download", short)
-    with pytest.raises(ValueError, match="expected 124"):
+    with pytest.raises(ValueError, match="expected 231"):
         fetch.fetch_gfs(
             cycle=datetime(2026, 7, 28, 6), hours=(0, 3),
             area=fetch.parse_area("30,-100,40,-90"), out=tmp_path / "gfs",
@@ -1166,7 +1163,7 @@ def test_fetch_gfs_rejects_a_corrupt_existing_file(tmp_path, monkeypatch):
     loose = tmp_path / "loose"
     loose.mkdir()
     (loose / "gfs.t06z.pgrb2.0p25.f000.subset.grib2").write_bytes(
-        _grib2_stream(124) + b"junk")
+        _grib2_stream(fetch.GFS_SUBSET_RECORD_COUNT) + b"junk")
     with pytest.raises(ValueError, match="carries no readable"):
         fetch.fetch_gfs(out=loose, **kwargs)
     # Under a matching receipt the file is read, and a corrupt one fails
@@ -1174,7 +1171,7 @@ def test_fetch_gfs_rejects_a_corrupt_existing_file(tmp_path, monkeypatch):
     out = tmp_path / "gfs"
     fetch.fetch_gfs(out=out, **kwargs)
     stale = out / "gfs.t06z.pgrb2.0p25.f000.subset.grib2"
-    stale.write_bytes(_grib2_stream(124) + b"junk")
+    stale.write_bytes(_grib2_stream(fetch.GFS_SUBSET_RECORD_COUNT) + b"junk")
     with pytest.raises(ValueError, match="GRIB indicator"):
         fetch.fetch_gfs(out=out, **kwargs)
 
@@ -1613,7 +1610,7 @@ def test_era5_validation_fails_closed_on_transport_defects(tmp_path):
 def test_cli_fetch_era5_template_flow(tmp_path, capsys):
     rc = cli.main([
         "fetch", "--source", "era5", "--cycle", "1974-04-03T00",
-        "--hours", "12", "--area", "30,-100,40,-90",
+        "--hours", "12", "--area", "30,-100,40,-90", "--write-cds-request",
         "--out", str(tmp_path)])
     assert rc == 0
     out = capsys.readouterr().out
@@ -1667,7 +1664,8 @@ def test_era5_request_writes_a_runnable_retrieval_script(tmp_path, capsys):
     out = tmp_path / "era5-raw"
     rc = cli.main([
         "fetch", "--source", "era5", "--cycle", "1974-04-03T00",
-        "--hours", "12", "--area", "30,-100,40,-90", "--out", str(out)])
+        "--hours", "12", "--area", "30,-100,40,-90", "--write-cds-request",
+        "--out", str(out)])
     assert rc == 0
     script = out / fetch.ERA5_RETRIEVE_NAME
     assert script.is_file()
@@ -1812,7 +1810,7 @@ def test_cli_fetch_argument_contracts(tmp_path, capsys):
     # ERA5 latest resolves an analysis window and emits a request document;
     # it does not probe or retrieve anything from the keyed job API.
     assert cli.main(["fetch", "--source", "era5", "--cycle", "latest",
-                     "--hours", "6", "--area", "30,-100,40,-90",
+                     "--hours", "6", "--area", "30,-100,40,-90", "--write-cds-request",
                      "--out", str(tmp_path / "era5-latest")]) == 0
     assert (tmp_path / "era5-latest" / "era5-cds-request.json").is_file()
 
@@ -1827,7 +1825,7 @@ def test_cli_fetch_gfs_end_to_end_with_mocked_transport(tmp_path,
                    "--out", str(out)])
     assert rc == 0
     printed = capsys.readouterr().out
-    assert printed.count("fetch gfs f0") == 3
+    assert printed.count("fetch gfs f0") == 7       # hourly, the default to f120
     assert fetch.FETCH_MANIFEST_NAME in printed
     assert (out / "gfs-series.tsv").is_file()
 
@@ -1944,10 +1942,10 @@ def test_refetch_hours_extension_still_resumes(tmp_path, monkeypatch,
     capsys.readouterr()
     assert cli.main(base + ["--hours", "6"]) == 0
     printed = capsys.readouterr().out
-    assert "verified -- skipped" in printed          # f000/f003 resumed
+    assert "verified -- skipped" in printed          # f000-f003 resumed
     assert "f006" in printed
     manifest = json.loads((out / fetch.FETCH_MANIFEST_NAME).read_text())
-    assert manifest["forecast_hours"] == [0, 3, 6]
+    assert manifest["forecast_hours"] == [0, 1, 2, 3, 4, 5, 6]
 
 
 def test_gfs_interrupt_manifests_verified_prefix_and_resumes(
@@ -2081,9 +2079,9 @@ def test_gfs_resume_rejects_a_swapped_file_by_manifest_digest(
     capsys.readouterr()
     target = out / "gfs.t06z.pgrb2.0p25.f000.subset.grib2"
     swapped = bytearray(target.read_bytes())
-    swapped[4] ^= 0x01  # reserved byte: still 124 valid envelopes
+    swapped[4] ^= 0x01  # reserved byte: still as many valid envelopes
     target.write_bytes(bytes(swapped))
-    assert fetch.count_grib2_messages(target) == 124
+    assert fetch.count_grib2_messages(target) == fetch.GFS_SUBSET_RECORD_COUNT
 
     rc = cli.main(base)
     assert rc == 2
@@ -2121,7 +2119,7 @@ def test_front_door_manifest_feeds_the_gfs_verifier_unedited(
     bridge, wps, config = _front_door_inputs(tmp_path)
     rc = cli.main([
         "fetch", "--source", "gfs", "--cycle", "2026-07-28T06",
-        "--hours", "3", "--area", "30,-100,40,-90", "--out", str(out),
+        "--hours", "3", "--cadence", "3", "--area", "30,-100,40,-90", "--out", str(out),
         "--author-front-door-manifest", "--bridge", str(bridge),
         "--wps-namelist", str(wps), "--experiment-config", str(config)])
     assert rc == 0
@@ -2531,6 +2529,11 @@ def test_native_auto_transport_waits_again_before_any_unverified_download(monkey
         return "nomads"
 
     class Loop:
+        # The as-posted loop names the leads it takes from an earlier cycle
+        # (c7eea09257); none is late here.
+        def from_earlier(self, lead):
+            return False
+
         def wait_again(self, waited, error):
             assert waited == (18,) and isinstance(error, fetch._HrrrPrefixNotPosted)
             calls.append("posting_wait")

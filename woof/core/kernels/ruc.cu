@@ -415,15 +415,20 @@ void ruc_soil_phase_partition(
 
     for (int level = 0; level < RUC_NZS; ++level) {
         int index = level * ncolumn + column;
+#ifdef GPUWM_RUC_HEAT_BOOKS
+        tav[index] = zero;             // soiliqw and soilice hold the state's
+#else /* GPUWM_RUC_HEAT_BOOKS */
         soiliqw[index] = zero;
         soilice[index] = zero;
         tav[index] = zero;
+#endif /* GPUWM_RUC_HEAT_BOOKS */
         soilmoism[index] = zero;
         soiliqwm[index] = zero;
         soilicem[index] = zero;
         lwsat[index] = zero;
         fwsat[index] = zero;
 
+#ifndef GPUWM_RUC_HEAT_BOOKS
         real temperature = tso[index];
         real tln = gfk_log(__fdiv_rn(temperature, freeze));
         if (tln < zero) {
@@ -454,6 +459,7 @@ void ruc_soil_phase_partition(
         } else {
             soiliqw[index] = soilmois[index];
         }
+#endif /* ! GPUWM_RUC_HEAT_BOOKS */
     }
 
     for (int level = 0; level < RUC_NZS_M1; ++level) {
@@ -484,6 +490,7 @@ void ruc_soil_phase_partition(
             liquid = fminf(liquid, middle_moisture);
             real ice = __fdiv_rn(
                 __fsub_rn(middle_moisture, liquid), riw);
+#ifndef GPUWM_RUC_HEAT_BOOKS
             if (keepfr[index] == one) {
                 real memory = __fmul_rn(
                     half, __fadd_rn(smfrkeep[index], smfrkeep[below]));
@@ -494,6 +501,7 @@ void ruc_soil_phase_partition(
                 fwsat[index] = __fsub_rn(dqm, liquid);
                 lwsat[index] = __fadd_rn(liquid, qmin);
             }
+#endif /* ! GPUWM_RUC_HEAT_BOOKS */
             soiliqwm[index] = liquid;
             soilicem[index] = ice;
         } else {
@@ -502,6 +510,7 @@ void ruc_soil_phase_partition(
         }
     }
 
+#ifndef GPUWM_RUC_HEAT_BOOKS
     if (update_smfrkeep) {
         for (int level = 0; level < RUC_NZS; ++level) {
             int index = level * ncolumn + column;
@@ -510,6 +519,7 @@ void ruc_soil_phase_partition(
                 : __fdiv_rn(soilmois[index], riw);
         }
     }
+#endif /* ! GPUWM_RUC_HEAT_BOOKS */
 }
 
 
@@ -714,8 +724,10 @@ void ruc_soil_properties(
             __fmul_rn(
                 __fmul_rn(__fsub_rn(dqm, middle_moisture), heat_air),
                 1.2f));
+#ifndef GPUWM_RUC_HEAT_BOOKS
         capacity = __fsub_rn(
             capacity, __fmul_rn(__fmul_rn(detal, 1.0e3f), xlmelt));
+#endif /* ! GPUWM_RUC_HEAT_BOOKS */
         cap[index] = capacity;
 
         real ice = __fmul_rn(riw, middle_ice);
@@ -841,7 +853,13 @@ void ruc_transpiration(
     }
 
     real leaf_area = lai[column];
+#ifdef GPUWM_RUC_LEAF_TRANSPIRATION
+    // The plant coefficient by leaf area, the authors' own alternative (module_sf_ruclsm.F, transf, in a comment).
+    real pctot = leaf_area > 4.0f ? 0.8f
+        : fminf(0.8f, fmaxf(pc[column], __fmul_rn(pc[column], leaf_area)));
+#else /* GPUWM_RUC_LEAF_TRANSPIRATION */
     real pctot = leaf_area > 4.0f ? 0.8f : pc[column];
+#endif /* GPUWM_RUC_LEAF_TRANSPIRATION */
     real temperature = tabs[column];
     real exponent = temperature <= 302.15f
         ? __fmul_rn(-0.41f, __fsub_rn(temperature, 282.05f))
@@ -1019,6 +1037,13 @@ void ruc_soil_moisture_step(
         soilmois_out[index] = soilmois_in[index];
         soiliqw_out[index] = soiliqw_in[index];
     }
+#ifdef GPUWM_RUC_DRAINAGE
+    // The lower level's share of what falls by weight across a layer, twice: 1 is WRF's, the mean of both levels.
+    real below[RUC_NZS];
+    for (int level = 0; level < RUC_NZS; ++level) below[level] = 1.0f;
+    bool overdrawn = false, shared = false;
+solve:
+#endif /* GPUWM_RUC_DRAINAGE */
     real cosmc[RUC_NZS] = {0.0f};
     real rhsmc[RUC_NZS] = {0.0f};
     cosmc[0] = 0.0f;
@@ -1032,6 +1057,24 @@ void ruc_soil_moisture_step(
         real x2 = __fmul_rn(
             __fmul_rn(2.0f, dtdzs[first]),
             diffu[(kn - 1) * ncolumn + column]);
+#ifdef GPUWM_RUC_DRAINAGE
+        real q4 = __fadd_rn(
+            x4,
+            __fmul_rn(
+                __fmul_rn(__fsub_rn(2.0f, below[kn - 2]), hydro[(kn - 2) * ncolumn + column]), dtdzs2[kn - 2]));
+        real q2 = __fsub_rn(
+            x2,
+            __fmul_rn(
+                __fmul_rn(below[kn - 1], hydro[kn * ncolumn + column]), dtdzs2[kn - 2]));
+        real denominator = __fadd_rn(1.0f, x2);
+        denominator = __fadd_rn(denominator, x4);
+        // What this level gives the one below by its own weight, less what it pulls from the one above; WRF's cancel.
+        denominator = __fadd_rn(
+            denominator,
+            __fmul_rn(
+                __fmul_rn(__fsub_rn(__fsub_rn(2.0f, below[kn - 1]), below[kn - 2]), hydro[(kn - 1) * ncolumn + column]),
+                dtdzs2[kn - 2]));
+#else /* GPUWM_RUC_DRAINAGE */
         real q4 = __fadd_rn(
             x4,
             __fmul_rn(
@@ -1042,6 +1085,7 @@ void ruc_soil_moisture_step(
                 hydro[kn * ncolumn + column], dtdzs2[kn - 2]));
         real denominator = __fadd_rn(1.0f, x2);
         denominator = __fadd_rn(denominator, x4);
+#endif /* GPUWM_RUC_DRAINAGE */
         denominator = __fsub_rn(
             denominator, __fmul_rn(q2, cosmc[step - 1]));
         cosmc[step] = __fdiv_rn(q4, denominator);
@@ -1063,16 +1107,29 @@ void ruc_soil_moisture_step(
     real r1 = cosmc[RUC_NZS_M2];
     real r2 = rhsmc[RUC_NZS_M2];
     real r3 = __fdiv_rn(diffu[column], dzs);
+#ifdef GPUWM_RUC_DRAINAGE
+    real r4 = __fadd_rn(r3, __fmul_rn(__fmul_rn(__fsub_rn(2.0f, below[0]), hydro[column]), 0.5f));
+    real r5 = __fsub_rn(
+        r3, __fmul_rn(__fmul_rn(below[0], hydro[ncolumn + column]), 0.5f));
+#else /* GPUWM_RUC_DRAINAGE */
     real r4 = __fadd_rn(r3, __fmul_rn(hydro[column], 0.5f));
     real r5 = __fsub_rn(
         r3, __fmul_rn(hydro[ncolumn + column], 0.5f));
+#endif /* GPUWM_RUC_DRAINAGE */
     real r6 = __fmul_rn(qkms_a[column], ras_a[column]);
     real total_liquid = prcp_a[column];
     total_liquid = __fsub_rn(
         total_liquid, __fdiv_rn(drip_a[column], delt));
+#ifdef GPUWM_RUC_SOIL_BOOKS
+    // The whole dew of the bare part: the resistance to evaporation in umveg is not in the flux the air gives.
+    total_liquid = __fsub_rn(
+        total_liquid,
+        __fmul_rn(__fmul_rn(__fsub_rn(one, vegfrac), dew_a[column]), ras_a[column]));
+#else /* GPUWM_RUC_SOIL_BOOKS */
     total_liquid = __fsub_rn(
         total_liquid,
         __fmul_rn(__fmul_rn(umveg, dew_a[column]), ras_a[column]));
+#endif /* GPUWM_RUC_SOIL_BOOKS */
     total_liquid = __fsub_rn(total_liquid, smelt_a[column]);
     real flux = total_liquid;
 
@@ -1166,6 +1223,15 @@ void ruc_soil_moisture_step(
     real qtot = __fadd_rn(qvatm_a[column], qcatm_a[column]);
     real r9 = transp[column];
     real r10 = __fsub_rn(qtot, qsg_a[column]);
+#ifdef GPUWM_RUC_SOIL_BOOKS
+    // Dew is in total_liquid above, and where snow lies the pack takes the frost and gives the vapour.  Bare ground gives
+    // what the air receives (edir1): in proportion to the new moisture, as below, it gives more past field capacity,
+    // where the air's share is whole.
+    if (snowfrac_a[column] <= 0.0f && qvatm_a[column] < qsg_a[column]) {
+        flux = __fadd_rn(flux, __fmul_rn(r8, __fsub_rn(qvg_a[column], qvatm_a[column])));
+    }
+    r8 = 0.0f;
+#endif /* GPUWM_RUC_SOIL_BOOKS */
     real denominator, numerator, candidate, saturated_flux;
     if (r10 <= 0.0f) {
         denominator = __fsub_rn(r4, __fmul_rn(r5, r1));
@@ -1197,6 +1263,10 @@ void ruc_soil_moisture_step(
     }
     if (candidate < 0.0f) {
         soilmois_out[column] = minimum;
+#ifdef GPUWM_RUC_DRAINAGE
+        overdrawn = true;
+        runoff2 = __fmul_rn(__fsub_rn(candidate, minimum), denominator);
+#endif /* GPUWM_RUC_DRAINAGE */
     } else if (candidate > dqm) {
         soilmois_out[column] = dqm;
         runoff = __fadd_rn(
@@ -1212,6 +1282,29 @@ void ruc_soil_moisture_step(
         candidate = __fadd_rn(
             __fmul_rn(cosmc[coefficient], soilmois_out[previous]),
             rhsmc[coefficient]);
+#ifdef GPUWM_RUC_DRAINAGE
+        // A layer held at saturation gives up its surplus, and gives the layer below less than the solve let it give.  A
+        // layer the solve would leave with less than nothing is filled from below by as much.
+        if (candidate < 0.0f || candidate > dqm) {
+            overdrawn = overdrawn || candidate < 0.0f;
+            soilmois_out[index] = candidate < 0.0f ? minimum : dqm;
+            real surplus = __fsub_rn(candidate, soilmois_out[index]);
+            if (level < RUC_NZS_M1) {
+                real x2 = __fmul_rn(__fmul_rn(2.0f, dtdzs[2 * level - 1]), diffu[index]);
+                real less = __fmul_rn(x2, __fsub_rn(1.0f, cosmc[coefficient - 1]));
+                less = __fadd_rn(less, __fmul_rn(dtdzs2[level - 1], __fadd_rn(
+                    __fmul_rn(__fsub_rn(2.0f, below[level]), hydro[index]),
+                    __fmul_rn(__fmul_rn(below[level], hydro[index + ncolumn]), cosmc[coefficient - 1]))));
+                surplus = __fmul_rn(__fmul_rn(surplus, __fadd_rn(1.0f, less)),
+                    __fsub_rn(zshalf[level + 1], zshalf[level]));
+            } else {
+                surplus = __fmul_rn(surplus, __fsub_rn(zsmain[level], zshalf[level]));
+            }
+            runoff2 = __fadd_rn(runoff2, __fdiv_rn(surplus, delt));
+        } else {
+            soilmois_out[index] = fminf(dqm, fmaxf(minimum, candidate));
+        }
+#else /* GPUWM_RUC_DRAINAGE */
         if (candidate < 0.0f) {
             soilmois_out[index] = minimum;
         } else if (candidate > dqm) {
@@ -1227,7 +1320,39 @@ void ruc_soil_moisture_step(
         } else {
             soilmois_out[index] = fminf(dqm, fmaxf(minimum, candidate));
         }
+#endif /* GPUWM_RUC_DRAINAGE */
     }
+#ifdef GPUWM_RUC_DRAINAGE
+    // Of what falls by weight across a layer WRF takes half at the lower level's rate, also out of an upper level that holds
+    // next to nothing: dry sand over wet sand gave water it did not have.  Such a column is solved again, and there the lower
+    // level draws no more than diffusion brings back up, so that no level falls below nothing by its weight.
+    if (overdrawn && !shared) {
+        shared = true;
+        overdrawn = false;
+        bool less = false;
+        for (int level = 0; level < RUC_NZS_M1; ++level) {
+            const real reach = __fsub_rn(zsmain[level + 1], zsmain[level]);
+            const real pull = __fmul_rn(__fmul_rn(0.5f, reach), hydro[(level + 1) * ncolumn + column]);
+            const real spread = diffu[level * ncolumn + column];
+            if (pull > spread) {
+                below[level] = __fdiv_rn(spread, pull);
+                less = true;
+            }
+        }
+        if (less) goto solve;
+    }
+    // The deepest level keeps its moisture, so what the solve moves into it leaves the soil; drawn up, it comes back.
+    {
+        int deepest = RUC_NZS_M1 * ncolumn + column, above = deepest - ncolumn;
+        real drainage = __fmul_rn(
+            __fdiv_rn(diffu[above], __fsub_rn(zsmain[RUC_NZS_M1], zsmain[RUC_NZS_M2])),
+            __fsub_rn(soilmois_out[above], soilmois_in[deepest]));
+        real gravity = __fadd_rn(
+            __fmul_rn(__fmul_rn(__fsub_rn(2.0f, below[RUC_NZS_M2]), hydro[above]), soilmois_out[above]),
+            __fmul_rn(__fmul_rn(below[RUC_NZS_M2], hydro[deepest]), soilmois_in[deepest]));
+        runoff2 = __fadd_rn(runoff2, __fadd_rn(drainage, __fmul_rn(0.5f, gravity)));
+    }
+#endif /* GPUWM_RUC_DRAINAGE */
     real availability = __fdiv_rn(
         soilmois_out[column], __fsub_rn(reference, qmin));
     availability = __fmul_rn(
@@ -1241,6 +1366,34 @@ void ruc_soil_moisture_step(
 }
 
 
+#ifdef GPUWM_RUC_GROUND_VAPOUR
+// RUC's table holds 0.62198 e.  The scheme divides it by the pressure p and sets the result beside the air's mixing ratio, which
+// is 0.62198 e/(p - e), so the ground is taken for drier than it is: 2 percent at 20 C, 4 at 30 C.  An entry in this form, divided by
+// the pressure, is the mixing ratio.  The floor stands for one breakage: the search for the skin may pass the boiling point on its
+// way, where e is above p; without it the ratio changes sign there, the search leaves the table and the run stops.
+__device__ __forceinline__ real ruc_vapour_entry(real entry, real pp) {
+    return entry / fmaxf(0.1f, 1.0f - entry / (0.62198f * pp));
+}
+struct RucVapourTable {
+    const real* entries; real pp;
+    __device__ __forceinline__ real operator[](int at) const { return ruc_vapour_entry(entries[at], pp); }
+};
+#endif /* GPUWM_RUC_GROUND_VAPOUR */
+#ifdef GPUWM_RUC_LEVEL_HEAT
+// WRF divides the heat that crosses a layer by that layer's own heat capacity.  The level it enters has half of the layer above it and
+// half of the one below, so where wetness changes with depth one level gained another heat than its neighbour gave.
+__device__ __forceinline__ void ruc_level_heat(real& x1, real& x2, real upper, real lower, real above, real below) {
+    const real level = (above + below) / (upper * above + lower * below);
+    x1 *= upper * level;
+    x2 *= lower * level;
+}
+// A column with frost keeps WRF's division.  The capacity holds the heat of freezing there, and the same change is most of the closed
+// heat step, an option because it scored worse against stations on calm winter nights.
+__device__ __forceinline__ bool ruc_thawed(const real* soil, int stride) {
+    for (int level = 0; level < RUC_NZS; ++level) if (!(soil[level * stride] >= 273.15f)) return false;
+    return true;
+}
+#endif /* GPUWM_RUC_LEVEL_HEAT */
 // module_sf_ruclsm.F:vilka.  Returns false instead of calling WRF's fatal
 // handler when an invalid surface state leaves the pinned lookup table.
 __device__ __forceinline__
@@ -1249,10 +1402,17 @@ bool ruc_vilka(
     real d1,
     real d2,
     real pp,
+#ifdef GPUWM_RUC_GROUND_VAPOUR
+    const real* __restrict__ entries,
+#else /* GPUWM_RUC_GROUND_VAPOUR */
     const real* __restrict__ table,
+#endif /* GPUWM_RUC_GROUND_VAPOUR */
     real* qs,
     real* ts)
 {
+#ifdef GPUWM_RUC_GROUND_VAPOUR
+    const RucVapourTable table{entries, pp};
+#endif /* GPUWM_RUC_GROUND_VAPOUR */
     real raw_index = __fsub_rn(tn, 173.15f);
     raw_index = __fdiv_rn(raw_index, 0.05f);
     raw_index = __fadd_rn(raw_index, 1.0f);
@@ -1300,6 +1460,32 @@ bool ruc_vilka(
 }
 
 
+#ifdef GPUWM_RUC_GROUND_COVER
+// Heat between the skin and the soil passes through the plants, live or dead,
+// that cover the ground (ruc_tier.ground_cover).  RUC joins its skin to the
+// soil 1 cm down with the bare soil's conductivity under any cover.  Here the
+// covered part of a vegetated cell has the plants' own conductance of
+// 10 W/m2/K in series with the soil's: 85 % of grass, crops and forest, half
+// of shrubs and tundra, nothing of towns and bare ground, barren tundra
+// included.  Returned as a
+// diffusivity and put in the place of the soil's own first one, so the skin
+// solve, the soil solve and the ground heat flux see the same number and the
+// heat that leaves the soil is the heat that arrives.
+__device__ __forceinline__ real ruc_covered_diffusivity(
+    real diffusivity, real capacity, real vegfrac, int land, int classes)
+{
+    // USGS has 24 classes or more, the MODIS set 20 or 21 (VEGPARM.TBL)
+    const bool usgs = classes > 21;
+    const bool open = usgs ? land == 1 || land == 19 || (land >= 23 && land <= 27)
+                           : land == 13 || land == 15 || land == 16 || land == 20;
+    const bool shrubs = usgs ? land == 8 || land == 9 || (land >= 20 && land <= 22)
+                             : land == 6 || land == 7 || land == 18 || land == 19;
+    const real plants = 10.0f, cover = vegfrac <= 0.02f || open ? 0.0f : shrubs ? 0.5f : 0.85f;
+    const real soil = diffusivity * capacity /
+        (ruc_soil_layer_depth[1] - ruc_soil_layer_depth[0]);
+    return diffusivity * ((1.0f - cover) + cover * plants / (plants + soil));
+}
+#endif /* GPUWM_RUC_GROUND_COVER */
 // Full snow-free module_sf_ruclsm.F:soiltemp heat and skin solve.
 extern "C" __global__
 void ruc_soil_temperature_step(
@@ -1378,6 +1564,9 @@ void ruc_soil_temperature_step(
     real cotso[RUC_NZS] = {0.0f};
     real rhtso[RUC_NZS] = {0.0f};
     rhtso[0] = tso_in[RUC_NZS_M1 * ncolumn + column];
+#ifdef GPUWM_RUC_LEVEL_HEAT
+    const bool thawed = ruc_thawed(tso_in + column, ncolumn);
+#endif /* GPUWM_RUC_LEVEL_HEAT */
     for (int step = 0; step < RUC_NZS_M2; ++step) {
         int kn = RUC_NZS_M1 - step;
         int first = 2 * kn - 3;
@@ -1385,6 +1574,10 @@ void ruc_soil_temperature_step(
             dtdzs[first - 1], thdif[(kn - 2) * ncolumn + column]);
         real x2 = __fmul_rn(
             dtdzs[first], thdif[(kn - 1) * ncolumn + column]);
+#ifdef GPUWM_RUC_LEVEL_HEAT
+        if (thawed) ruc_level_heat(x1, x2, cap[(kn - 2) * ncolumn + column], cap[(kn - 1) * ncolumn + column],
+                                   zsmain[kn - 1] - zsmain[kn - 2], zsmain[kn] - zsmain[kn - 1]);
+#endif /* GPUWM_RUC_LEVEL_HEAT */
         real ft = __fadd_rn(
             tso_in[(kn - 1) * ncolumn + column],
             __fmul_rn(
@@ -1486,6 +1679,12 @@ void ruc_soil_temperature_step(
     real qs1;
     valid = ruc_vilka(tn, aa1, bb, pp, tbq, &qs1, &ts1);
 #endif /* GPUWM_RUC_SNOW_CLOSURE */
+#ifdef GPUWM_RUC_LEVEL_HEAT
+    // The air gives its dew to leaves and soil alike; WRF warms the skin by the share the leaves and the drying soil would evaporate.
+    if (valid && qvatm_a[column] > qs1)
+        valid = ruc_vilka(tn, xlv * (fkq + r210) / tdenom / pp, bb + xlv * qvatm_a[column] * (fkq - (fkq * umveg + c)) / tdenom,
+                          pp, tbq, &qs1, &ts1);
+#endif /* GPUWM_RUC_LEVEL_HEAT */
     real tx2 = __fmul_rn(qvatm_a[column], __fsub_rn(one, h));
     real q1 = __fadd_rn(tx2, __fmul_rn(h, qs1));
 #ifndef GPUWM_RUC_SNOW_CLOSURE
@@ -1568,6 +1767,9 @@ void ruc_soil_temperature_step(
 // Final snow-free WRF soil bookkeeping and surface-flux diagnostics.  The
 // prognostic heat and water solves remain in their separately oracled kernels;
 // this kernel preserves the source ordering around their returned values.
+#ifdef GPUWM_RUC_HEAT_BOOKS
+__device__ float ruc_heat_lowered(float tabs, float conflx, float cp);   // ruc_heat.cuh
+#endif /* GPUWM_RUC_HEAT_BOOKS */
 extern "C" __global__
 void ruc_soil_finalize(
     const real* __restrict__ soilice,
@@ -1591,6 +1793,9 @@ void ruc_soil_finalize(
     const real* __restrict__ tkms,
     const real* __restrict__ rho,
     const real* __restrict__ tabs,
+#ifdef GPUWM_RUC_HEAT_BOOKS
+    const real* __restrict__ conflx,
+#endif /* GPUWM_RUC_HEAT_BOOKS */
     const real* __restrict__ patm,
     const real* __restrict__ qkms,
     const real* __restrict__ qvatm,
@@ -1644,6 +1849,7 @@ void ruc_soil_finalize(
     const real dzstop = __fdiv_rn(one, __fsub_rn(zsmain[1], zsmain[0]));
 // <<< RUC_NZS DZSTOP <<<
 
+#ifndef GPUWM_RUC_HEAT_BOOKS
     for (int level = 0; level < RUC_NZS; ++level) {
         int index = level * ncolumn + column;
         if (soilice[index] > zero) {
@@ -1652,10 +1858,15 @@ void ruc_soil_finalize(
                 ? one : zero;
         }
     }
+#endif /* ! GPUWM_RUC_HEAT_BOOKS */
 
     real hft = __fmul_rn(tkms[column], cp_air);
     hft = __fmul_rn(hft, rho[column]);
+#ifdef GPUWM_RUC_HEAT_BOOKS
+    hft = __fmul_rn(-hft, __fsub_rn(ruc_heat_lowered(tabs[column], conflx[column], cp_air), soilt[column]));
+#else /* GPUWM_RUC_HEAT_BOOKS */
     hft = __fmul_rn(-hft, __fsub_rn(tabs[column], soilt[column]));
+#endif /* GPUWM_RUC_HEAT_BOOKS */
     // Same substitution, and this is the site that was MEASURED to diverge:
     // hfx moved 1 ULP on 1 of 512 warm columns and 2 ULP on 13 of 4,096,
     // which no 64-column gate could see.  See _RUC_PROVISIONAL_TRANSCENDENTALS.
@@ -1702,10 +1913,14 @@ void ruc_soil_finalize(
         eeta = __fmul_rn(total_evaporation, 1.0e3f);
     }
 
+#ifdef GPUWM_RUC_HEAT_BOOKS
+    real soil_heat = s_out[column];        // from the heat step
+#else /* GPUWM_RUC_HEAT_BOOKS */
     real soil_heat = __fmul_rn(thdif[column], cap[column]);
     soil_heat = __fmul_rn(soil_heat, dzstop);
     soil_heat = __fmul_rn(
         soil_heat, __fsub_rn(tso[column], tso[ncolumn + column]));
+#endif /* GPUWM_RUC_HEAT_BOOKS */
     real balance = __fsub_rn(rnet[column], hft);
     balance = __fsub_rn(balance, __fmul_rn(xlv, eeta));
     balance = __fsub_rn(balance, soil_heat);
@@ -2615,11 +2830,19 @@ void ruc_snow_preparation(
 #endif /* GPUWM_RUC_SNOW_CLOSURE */
     } else {
 #ifndef GPUWM_RUC_SNOW_CLOSURE
+#ifdef GPUWM_RUC_CANOPY_DRIP
+        real shed = fmaxf(zero, cst);
+#endif /* GPUWM_RUC_CANOPY_DRIP */
         cst = zero;
         drip = zero;
         interw = zero;
         intersn = zero;
         infwater = prcpms;
+#ifdef GPUWM_RUC_CANOPY_DRIP
+        // The plants are gone (cover of 1% and less).  WRF drops what their
+        // leaves still held, up to 0.5 mm once; here it reaches the ground.
+        infwater = __fadd_rn(infwater, __fdiv_rn(shed, delt));
+#endif /* GPUWM_RUC_CANOPY_DRIP */
 #else /* GPUWM_RUC_SNOW_CLOSURE */
         // Sea ice has no vegetation or canopy-water sink.
         if (cst!=0) snwe=nanf("");
@@ -2640,8 +2863,13 @@ void ruc_snow_preparation(
     if (newsn > zero) {
 #ifndef GPUWM_RUC_SNOW_CLOSURE
         snwe = fmaxf(zero, __fsub_rn(__fadd_rn(snwe, newsn), intersn));
+#ifdef GPUWM_RUC_HEAT_BOOKS
+        if (drip > zero) {
+            {                          // rain that drips from leaves onto snow reaches the ground as rain
+#else /* GPUWM_RUC_HEAT_BOOKS */
         if (drip > zero) {
             if (snow_mosaic == one) {
+#endif /* GPUWM_RUC_HEAT_BOOKS */
                 dripliq = __fmul_rn(drip, intwratio);
                 dripsn = __fsub_rn(drip, dripliq);
                 snwe = __fadd_rn(snwe, dripsn);
@@ -2654,9 +2882,13 @@ void ruc_snow_preparation(
 #endif /* GPUWM_RUC_CANOPY_DRIP */
                 dripliq = zero;
                 dripsn = zero;
+#ifdef GPUWM_RUC_HEAT_BOOKS
+            }
+#else /* GPUWM_RUC_HEAT_BOOKS */
             } else {
                 snwe = __fadd_rn(snwe, drip);
             }
+#endif /* GPUWM_RUC_HEAT_BOOKS */
         }
 #else /* GPUWM_RUC_SNOW_CLOSURE */
         snwe=__fadd_rn(snwe,newsn);
@@ -2752,6 +2984,19 @@ void ruc_snow_preparation(
             }
         }
 
+#ifdef GPUWM_RUC_HEAT_BOOKS
+        // RUC's cover is what the sky sees: 32 kg/m2 of snow for all of it, however deep they lie.  The rest of a cell is not
+        // all open ground: 22 kg/m2 of new snow lie 33 cm deep, and what shows above them is plants.  The ground's own cover
+        // goes by the depth and RUC's own density: tanh(h / (2.5 z0 (rho / rho_new)^m)), Niu and Yang 2007 (J. Geophys. Res.
+        // 112, D21101), with z0 = 0.01 m, rho_new = 100 kg/m3 and m = 1 as in CLM 4.0; 1 / (2.5 * 0.01 / 100) = 4000.  snowfrac
+        // is the ground's cover until the two parts are one cell again, snfr the share of it where the sky sees snow.
+        if (seaice < 0.5f && snow_mosaic == one) {
+            const real seen = snowfrac;
+            snowfrac = fmaxf(seen, ruc_tanhf_glibc(__fdiv_rn(4000.0f * snhei, rhosn)));
+            if (snowfrac >= 0.75f) { snow_mosaic = zero; snowfrac = seen; }
+            else snfr = __fdiv_rn(seen, snowfrac);
+        }
+#endif /* GPUWM_RUC_HEAT_BOOKS */
         if (seaice < 0.5f) {
 #ifndef GPUWM_RUC_SNOW_CLOSURE
             // :1682-1737 snow on soil.
@@ -2759,7 +3004,11 @@ void ruc_snow_preparation(
         snow_mosaic = zero; // One thermodynamic skin, fractional optics.
 #endif /* GPUWM_RUC_SNOW_CLOSURE */
             if (snow_mosaic == one) {
+#ifdef GPUWM_RUC_HEAT_BOOKS
+                albsn = alb_snow_free + (alb_snow - alb_snow_free) * snfr;
+#else /* GPUWM_RUC_HEAT_BOOKS */
                 albsn = alb_snow;
+#endif /* GPUWM_RUC_HEAT_BOOKS */
                 // :1690-1696 is unreachable: :1662 clears snow_mosaic
                 // whenever keep_snow_albedo is set, so this test can never
                 // pass.  Transcribed to stay faithful.
@@ -2767,7 +3016,11 @@ void ruc_snow_preparation(
                 if (GPUWM_RUC_SNOW_V461 && keep_snow_albedo > 0.9f && albsn < 0.4f) {
                     albsn = 0.7f;
                 }
+#ifdef GPUWM_RUC_HEAT_BOOKS
+                emiss = emiss_snowfree + (emissn - emiss_snowfree) * snfr;
+#else /* GPUWM_RUC_HEAT_BOOKS */
                 emiss = emissn;
+#endif /* GPUWM_RUC_HEAT_BOOKS */
             } else {
                 albsn = fmaxf(
                     __fmul_rn(keep_snow_albedo, alb_snow),
@@ -3451,7 +3704,11 @@ void ruc_snow_sea_ice_step(
             __fmul_rn(snowfrac, freeze),
             __fmul_rn(
                 __fsub_rn(one, snowfrac), fminf(ice_cap, soilt)));
+#ifdef GPUWM_RUC_GROUND_VAPOUR
+        qsg = __fdiv_rn(ruc_vapour_entry(ruc_qsn_lookup(soiltfrac, tbq), pp), pp);
+#else /* GPUWM_RUC_GROUND_VAPOUR */
         qsg = __fdiv_rn(ruc_qsn_lookup(soiltfrac, tbq), pp);
+#endif /* GPUWM_RUC_GROUND_VAPOUR */
         epot = -__fmul_rn(qkms, __fsub_rn(qvatm, qsg));
         real q1 = __fmul_rn(epot, ras);
         if (q1 <= zero) {
@@ -3590,7 +3847,11 @@ void ruc_snow_sea_ice_step(
     // module_sf_ruclsm.F:4419-4428.
     dew = zero;
     pp = __fmul_rn(patm, thousand);
+#ifdef GPUWM_RUC_GROUND_VAPOUR
+    qsg = __fdiv_rn(ruc_vapour_entry(ruc_qsn_lookup(soilt, tbq), pp), pp);
+#else /* GPUWM_RUC_GROUND_VAPOUR */
     qsg = __fdiv_rn(ruc_qsn_lookup(soilt, tbq), pp);
+#endif /* GPUWM_RUC_GROUND_VAPOUR */
     epot = -__fmul_rn(fq, __fsub_rn(qvatm, qsg));
     if (epot < zero) {
         dew = -epot;
@@ -3850,7 +4111,11 @@ void ruc_snow_temperature_step(
     real* __restrict__ storage_out,
     int* __restrict__ ilnb_out,
 #ifndef GPUWM_RUC_SNOW_CLOSURE
+#ifdef GPUWM_RUC_SNOW_BOOKS
+    const real* __restrict__ cover_a, const bool* __restrict__ mosaic_a, int ncolumn)
+#else /* GPUWM_RUC_SNOW_BOOKS */
     int ncolumn)
+#endif /* GPUWM_RUC_SNOW_BOOKS */
 #else /* GPUWM_RUC_SNOW_CLOSURE */
     const real* cst_a, const real* mean_a, double* mass, const real* mavail_a, int ncolumn)
 #endif /* GPUWM_RUC_SNOW_CLOSURE */
@@ -4027,6 +4292,9 @@ void ruc_snow_temperature_step(
         double idx=20.*(t+100.);
         int m=min(4999,int(idx));
         q=(tbq[m]+(idx-m)*(double(tbq[m+1])-tbq[m]))/(1000.*patm_a[i]);
+#ifdef GPUWM_RUC_GROUND_VAPOUR
+        q=q/fmax(0.1,1.-q/0.62198);
+#endif /* GPUWM_RUC_GROUND_VAPOUR */
         double pot=fk*(q-qvatm_a[i]);
         double demand=pot>0 ? fs*(1-veg)*pot : fs*pot;
         double vapor=fmin(demand,rate);
@@ -4073,11 +4341,18 @@ void ruc_snow_temperature_step(
     }
 #ifndef GPUWM_RUC_SNOW_CLOSURE
     rhtso[0] = tso[RUC_NZS_M1];
+#ifdef GPUWM_RUC_LEVEL_HEAT
+    const bool thawed = ruc_thawed(tso, 1);
+#endif /* GPUWM_RUC_LEVEL_HEAT */
     for (int step = 0; step < RUC_NZS_M2; ++step) {
         int kn = RUC_NZS_M1 - step;
         int first = 2 * kn - 3;
         real x1 = __fmul_rn(dtdzs[first - 1], thdif[(kn - 2) * ncolumn + column]);
         real x2 = __fmul_rn(dtdzs[first], thdif[(kn - 1) * ncolumn + column]);
+#ifdef GPUWM_RUC_LEVEL_HEAT
+        if (thawed) ruc_level_heat(x1, x2, cap[(kn - 2) * ncolumn + column], cap[(kn - 1) * ncolumn + column],
+                                   zsmain[kn - 1] - zsmain[kn - 2], zsmain[kn] - zsmain[kn - 1]);
+#endif /* GPUWM_RUC_LEVEL_HEAT */
         real ft = __fadd_rn(
             tso[kn - 1],
             __fmul_rn(x1, __fsub_rn(tso[kn - 2], tso[kn - 1])));
@@ -4207,6 +4482,12 @@ void ruc_snow_temperature_step(
         __fmul_rn(transum, drycan), zshalf[root_count]);
     real can = __fadd_rn(wetcan, trans);
     real umveg = __fsub_rn(one, vegfrac);
+#ifdef GPUWM_RUC_SNOW_BOOKS
+    // What the air takes from the snow, and the frost it leaves there, is the share the plants leave free, over the
+    // covered part of a snow mosaic (ruc_snow_soil_finalize's edir1); the pack loses and gains that much.
+    real snow_ras = __fmul_rn(ras, umveg);
+    if (mosaic_a[column]) snow_ras = __fmul_rn(snow_ras, cover_a[column]);
+#endif /* GPUWM_RUC_SNOW_BOOKS */
     real d1 = cotso[RUC_NZS_M2];
     real d2 = rhtso[RUC_NZS_M2];
     real tn = soilt;
@@ -4314,6 +4595,15 @@ void ruc_snow_temperature_step(
             failed = true;
             break;
         }
+#ifdef GPUWM_RUC_LEVEL_HEAT
+        // Frost settles on leaves and snow alike; WRF warms the skin by the share on the snow and what the leaves' pores would give.
+        if (qvatm > qs1
+            && !ruc_vilka(tn, xlvm * (fkq + r210) / tdenom / pp, bb + xlvm * qvatm * (fkq - (evaporation + c)) / tdenom,
+                          pp, tbq, &qs1, &ts1)) {
+            failed = true;
+            break;
+        }
+#endif /* GPUWM_RUC_LEVEL_HEAT */
         real tq2 = qvatm;
         real tx2 = __fmul_rn(tq2, __fsub_rn(one, h));
         real q1 = __fadd_rn(tx2, __fmul_rn(h, qs1));
@@ -4405,7 +4695,11 @@ void ruc_snow_temperature_step(
                 __fmul_rn(snowfrac, freeze),
                 __fmul_rn(__fsub_rn(one, snowfrac), soilt));
             qsg = fminf(
+#ifdef GPUWM_RUC_GROUND_VAPOUR
+                qsg, __fdiv_rn(ruc_vapour_entry(ruc_qsn_lookup(soiltfrac, tbq), pp), pp));
+#else /* GPUWM_RUC_GROUND_VAPOUR */
                 qsg, __fdiv_rn(ruc_qsn_lookup(soiltfrac, tbq), pp));
+#endif /* GPUWM_RUC_GROUND_VAPOUR */
 #ifdef GPUWM_SNOW_WRF461
             qvg = __fadd_rn(
                 __fmul_rn(snowfrac, qsg),
@@ -4484,6 +4778,9 @@ void ruc_snow_temperature_step(
                 fmaxf(
                     0.08f,
                     __fmul_rn(__fdiv_rn(snwepr, 0.10f), 0.13f)));
+#ifdef GPUWM_RUC_SNOW_BOOKS
+            real ras = snow_ras;
+#endif /* GPUWM_RUC_SNOW_BOOKS */
 #ifndef GPUWM_SNOW_WRF461
             {
                 // Branch :5652-5698, straight-line: the cap does not scale
@@ -4582,6 +4879,9 @@ void ruc_snow_temperature_step(
             // branch updates any pack and never zeroes one here.
             if (snhei != zero && (beta == one || !GPUWM_RUC_SNOW_V461)) {
                 epot = -__fmul_rn(qkms, __fsub_rn(qvatm, qsg));
+#ifdef GPUWM_RUC_SNOW_BOOKS
+                real ras = snow_ras;
+#endif /* GPUWM_RUC_SNOW_BOOKS */
                 snwe = fmaxf(
                     zero,
                     __fsub_rn(
@@ -4702,7 +5002,11 @@ void ruc_snow_temperature_step(
         snwe = fmaxf(zero, __fsub_rn(snwe, __fmul_rn(smeltg, delt)));
         snhei = __fdiv_rn(__fmul_rn(snwe, thousand), rhosn);
         // The branch keeps the bottom melt water out of smelt.
+#ifdef GPUWM_RUC_SNOW_BOOKS
+        smelt = __fadd_rn(smelt, smeltg);
+#else /* GPUWM_RUC_SNOW_BOOKS */
         if (GPUWM_RUC_SNOW_V461) smelt = __fadd_rn(smelt, smeltg);
+#endif /* GPUWM_RUC_SNOW_BOOKS */
         if (snhei > zero) tso[0] = soiltfrac;
     }
 
@@ -4996,6 +5300,9 @@ void ruc_snow_soil_finalize(
     const real* __restrict__ tkms_a,
     const real* __restrict__ rho_a,
     const real* __restrict__ tabs_a,
+#ifdef GPUWM_RUC_HEAT_BOOKS
+    const real* __restrict__ conflx_a,
+#endif /* GPUWM_RUC_HEAT_BOOKS */
     const real* __restrict__ patm_a,
     const real* __restrict__ qkms_a,
     const real* __restrict__ qvatm_a,
@@ -5042,6 +5349,7 @@ void ruc_snow_soil_finalize(
         snom_in[column],
         __fmul_rn(__fmul_rn(smelt_a[column], delt), 1.0e3f));
 
+#ifndef GPUWM_RUC_HEAT_BOOKS
     // :3688-3696 latch keepfr where rain fell on frozen soil.
     for (int level = 0; level < RUC_NZS; ++level) {
         int index = level * ncolumn + column;
@@ -5052,10 +5360,15 @@ void ruc_snow_soil_finalize(
         }
     }
 
+#endif /* ! GPUWM_RUC_HEAT_BOOKS */
     // :3699-3701 t3/upflux/xinet are assigned and never read.
     real sensible = __fmul_rn(
         __fmul_rn(tkms_a[column], cp_air), rho_a[column]);
+#ifdef GPUWM_RUC_HEAT_BOOKS
+    sensible = __fmul_rn(sensible, __fsub_rn(ruc_heat_lowered(tabs_a[column], conflx_a[column], cp_air), soilt));
+#else /* GPUWM_RUC_HEAT_BOOKS */
     sensible = __fmul_rn(sensible, __fsub_rn(tabs_a[column], soilt));
+#endif /* GPUWM_RUC_HEAT_BOOKS */
     real hft = -sensible;
     real exner = ruc_powf_rn(__fdiv_rn(reference, patm_a[column]), rovcp);
     hfx_out[column] = -__fmul_rn(sensible, exner);

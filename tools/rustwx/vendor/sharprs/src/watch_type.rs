@@ -113,6 +113,7 @@ pub struct WatchParams {
     /// Effective-layer Significant Tornado Parameter (with CIN constraint).
     pub stp_eff: f64,
     /// Fixed-layer STP.
+    /// Without the CIN term, as SHARPpy's rule was written: the rule has CIN limits of its own.
     pub stp_fixed: f64,
     /// 4–6 km storm-relative wind speed (kts).
     pub srw_4_6km: f64,

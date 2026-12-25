@@ -240,3 +240,216 @@ def test_door_says_which_land_source_it_used(tmp_path, monkeypatch, capsys):
     out = C.door_carry(tmp_path / "init.nc", row_id="hrrr", suite="hrrrv5", cycle="2024011612", lead=0)
     assert out["land_source"].startswith("FALLBACK")
     assert "LAND SOURCE: FALLBACK" in capsys.readouterr().err
+
+
+def test_a_region_start_records_the_carry_and_the_files_new_digest(tmp_path, monkeypatch):
+    import json
+    init = tmp_path / "init.nc"
+    init.write_bytes(b"as the producer wrote it")
+    provenance = tmp_path / "init.nc.provenance.json"
+    provenance.write_text(json.dumps({"physics_suite": "hrrrv5", "output": {"sha256": "old"}}))
+    asked = []
+
+    def carry(path, **words):
+        asked.append(words)
+        Path(path).write_bytes(b"with HRRR's cover")
+        return {"word": "carry", "carried": True}
+    monkeypatch.setattr(C, "door_carry", carry)
+    monkeypatch.setenv("WOOF_HEX_HRRR_SURFACE", "table")
+    C.start_carry(init, row_id="hrrr", suite="hrrrv5", cycle="2026-07-28T12", lead=3)
+    assert asked == [{"row_id": "hrrr", "suite": "hrrrv5", "cycle": "2026072812", "lead": 3, "word": "table"}]
+    asked.clear()
+    monkeypatch.delenv("WOOF_HEX_HRRR_SURFACE", raising=False)   # HRRR's own land unless the table is asked for
+    assert C.start_carry(init, row_id="hrrr", suite="hrrrv5", cycle="2026-07-28T12", lead=3)["carried"]
+    assert asked == [{"row_id": "hrrr", "suite": "hrrrv5", "cycle": "2026072812", "lead": 3, "word": "carry"}]
+    record = json.loads(provenance.read_text())
+    import hashlib
+    assert record["output"]["sha256"] == hashlib.sha256(init.read_bytes()).hexdigest()
+    assert record["hrrr_surface"]["carried"] and record["physics_suite"] == "hrrrv5"
+    for row, suite in (("gfs", "hrrrv5"), ("hrrr", "mesoscale_reference"), ("hrrr", None)):
+        assert C.start_carry(init, row_id=row, suite=suite, cycle="2026-07-28T12", lead=0) is None
+    assert len(asked) == 1
+    monkeypatch.setenv("WOOF_HEX_HRRR_SURFACE", "live")
+    with pytest.raises(C.CarryRefusal, match="'live' is not one of carry, table, rrfs"):
+        C.start_carry(init, row_id="hrrr", suite="hrrrv5", cycle="2026-07-28T12", lead=0)
+
+
+@pytest.mark.parametrize("word, source, suite, carried", [
+    (None, "hrrr", "hrrrv5", True), ("carry", "hrrr", "hrrrv5", True), ("table", "hrrr", "hrrrv5", True),
+    (None, "hrrr", "convection_permitting", False), ("carry", "gfs", "hrrrv5", False)])
+def test_the_regional_door_carries_hrrrs_land_unless_the_table_is_asked_for(tmp_path, monkeypatch, word, source, suite, carried):
+    import argparse
+    from woof.hex import regional_door as door
+    from test_regional_gfs_v17_start_receipt import _decoded_lead, _init_stage, _region
+    args, value = _region(tmp_path, f"--forecast-arg=--physics-suite={suite}")
+    _decoded_lead(tmp_path, value)
+    if source == "hrrr":
+        value["source"] = dict(value["source"], id="hrrr")
+    asked = []
+    monkeypatch.setattr(C, "door_carry", lambda init, **words: asked.append(words) or {"word": "carry", "carried": False})
+    monkeypatch.delenv("WOOF_HEX_HRRR_SURFACE", raising=False)
+    if word:
+        monkeypatch.setenv("WOOF_HEX_HRRR_SURFACE", word)
+    _init_stage(tmp_path, monkeypatch, args, value)
+    assert [words["row_id"] for words in asked] == (["hrrr"] if carried else [])
+
+
+@pytest.mark.parametrize("word, strict, depth", [(None, False, 0.5), ("source", False, 0.5), ("mpas", False, 0.25), (None, True, 0.5)])
+def test_the_old_snow_depth_can_still_be_asked_for(tmp_path, monkeypatch, word, strict, depth):
+    """The breakage: an hrrrv5 start took HRRR's depth from this step even with WOOF_HEX_SNOW_DEPTH=mpas. The blend rows,
+    which call the door itself, keep HRRR's pair under strict numerics, as before the word existed."""
+    from woof.hex import numerics
+    monkeypatch.setattr(numerics, "is_strict", lambda: strict)
+    monkeypatch.delenv("WOOF_HEX_SNOW_DEPTH", raising=False)
+    if word:
+        monkeypatch.setenv("WOOF_HEX_SNOW_DEPTH", word)
+    init = tmp_path / "init.nc"
+    _soil_start(init, np.array([41.0]), np.array([-93.0]), np.array([1]), C.RRFS_DEPTHS_M)
+    monkeypatch.setattr(C, "decode", lambda grib, work: (_hrrr_snow_fields(50.0, 0.5), HRRR))
+    assert C.door_carry(init, row_id="hrrr", suite="hrrrv5", cycle="2026020300", lead=0, grib=init)["carried"]
+    with netCDF4.Dataset(init) as d:
+        assert float(d["snow"][0][0]) == pytest.approx(50.0)
+        assert float(d["snowh"][0][0]) == pytest.approx(depth)
+        assert float(d["vegfra"][0][0]) == pytest.approx(12.0)  # the green cover comes either way
+
+
+def _lat_lon_of(i, j, sphere_m):
+    """The point at fractional cell (i, j) of HRRR's grid laid out on a sphere of ``sphere_m`` (the inverse projection)."""
+    t1, lov = math.radians(38.5), math.radians(262.5)
+    n = math.sin(t1)
+    big_f = sphere_m * math.cos(t1) * math.tan(math.pi / 4 + t1 / 2) ** n / n
+    la1, lo1 = math.radians(21.138123), math.radians(237.280472)
+    rho1 = big_f / math.tan(math.pi / 4 + la1 / 2) ** n
+    x = rho1 * math.sin(n * (lo1 - lov)) + 3000.0 * i
+    y = -rho1 * math.cos(n * (lo1 - lov)) + 3000.0 * j
+    lat = 2 * math.atan((big_f / math.hypot(x, y)) ** (1 / n)) - math.pi / 2
+    return math.degrees(lat), math.degrees(lov + math.atan2(x, -y) / n) - 360.0
+
+
+def test_hrrrs_cells_are_on_wrfs_sphere_and_its_domain_is_centred():
+    centre = np.array([38.5]), np.array([-97.5])          # HRRR's own domain centre: the middle of 1799 x 1059 cells
+    i, j = C.lambert_ij(*centre, HRRR, C.SPHERE_M["hrrr"])
+    assert abs(i[0] - 899) < 1e-3 and abs(j[0] - 529) < 1e-3
+    i, j = C.lambert_ij(*centre, HRRR, 6371229.0)         # the header's sphere puts it 0.6 km off
+    assert np.hypot(i[0] - 899, j[0] - 529) * 3 > 0.5
+
+
+@pytest.mark.parametrize("source,cell", [("hrrr", 1700), ("rrfs", 1701)])
+def test_the_carry_reads_the_cell_the_point_lies_in(tmp_path, monkeypatch, source, cell):
+    """0.35 of a cell east of cell 1700 on WRF's sphere. On the header's sphere, RRFS's own, that is nearest 1701, whose
+    value an HRRR start took before."""
+    lat, lon = _lat_lon_of(1700.35, 1000.0, 6370000.0)
+    cover = np.broadcast_to(np.arange(1799, dtype="f8") - 1650.0, (1059, 1799))
+    fields = {C.LAND: np.ones((1059, 1799)), (2, 0, 4): cover}
+    monkeypatch.setattr(C, "decode", lambda grib, work: (fields, HRRR))
+    monkeypatch.setitem(C.SPECS, "rrfs", tuple(s for s in C.SPECS["rrfs"] if s[4] is None))    # its surface records only
+    init = tmp_path / "init.nc"
+    _start(init, np.array([lat]), np.array([lon]), np.array([1]), np.array([0.0]))
+    C.carry(init, tmp_path / "x.grib2", work=tmp_path, source=source)
+    with netCDF4.Dataset(init) as d:
+        assert float(d["vegfra"][0, 0]) == cell - 1650.0
+
+
+def _analysis(monkeypatch, water=(180.0,), depth=(0.9,), readable=True):
+    """A stand-in for woof's carried snow analysis; the list of the hours and snow it was asked with."""
+    ingest = pytest.importorskip("woof.ingest.snow_analysis")
+    from woof.hex import numerics, snow_analysis, snow_depth
+    asked = []
+
+    def carried(lat, lon, when, *, spacing_m, land, neighbours, water: np.ndarray, depth):
+        asked.append((when.strftime("%Y%m%d%H"), np.array(water)))
+        if readable is not True and len(asked) > readable:
+            return None, None, {"analysis": "none: no network"}
+        return np.where(land, WATER[:len(lat)], water), np.where(land, DEPTH[:len(lat)], depth), {
+            "analysis": "snodas-conus", "analysis_time": "2026-02-03T06Z", "land_cells_covered": int(land.sum()),
+            "water_mean_before_kg_m2": float(np.mean(water)), "water_mean_after_kg_m2": float(WATER[0])}
+
+    WATER, DEPTH = np.resize(np.array(water, float), 64), np.resize(np.array(depth, float), 64)
+    monkeypatch.setattr(ingest, "snow_on_a_mesh", carried, raising=False)
+    monkeypatch.setattr(numerics, "is_strict", lambda: False)
+    monkeypatch.delenv(snow_analysis.ENV, raising=False)
+    monkeypatch.delenv(snow_depth.ENV, raising=False)
+    return asked
+
+
+def _mesh_start(path, lats, lons, land):
+    """A RUC start with the mesh fields the snow analysis reads."""
+    _soil_start(path, np.asarray(lats), np.asarray(lons), np.asarray(land), C.RRFS_DEPTHS_M)
+    with netCDF4.Dataset(path, "r+") as d:
+        d.createDimension("maxEdges", 6)
+        d.createVariable("areaCell", "f8", ("nCells",))[:] = 7.8e6
+        d.createVariable("cellsOnCell", "i4", ("nCells", "maxEdges"))[:] = 0
+        d["snow"][0, :], d["snowh"][0, :] = 30.0, 0.15
+
+
+@pytest.mark.parametrize("word", ["carry", "rrfs"])
+def test_the_snow_analysis_is_still_in_the_start_after_the_carry(tmp_path, monkeypatch, word):
+    """The breakage: a start from HRRR on hrrrv5 or an RRFS suite took the US snow analysis from its init and then HRRR's
+    own thin snow from this step: 85 mm fell to 30 mm over Colorado on 22 Dec 2026, and the record still named the
+    analysis."""
+    from woof.hex.snow_analysis import observed_snow
+    asked = _analysis(monkeypatch)
+    init = tmp_path / "init.nc"
+    _mesh_start(init, [41.0, 41.0], [-93.0, -92.0], [1, 0])
+    assert observed_snow(init, "2026-02-03_03:00:00")["applied"]
+    fields = _hrrr_snow_fields(20.0, 0.25) if word == "carry" else _rrfs_fields(20.0)
+    monkeypatch.setattr(C, "decode", lambda grib, work: (fields, HRRR))
+    monkeypatch.setattr(C, "fetch_records", lambda *a, **k: init)
+    got = C.door_carry(init, row_id="hrrr", suite="hrrrv5", cycle="2026020300", lead=3, word=word)
+    with netCDF4.Dataset(init) as d:
+        assert float(d["snow"][0][0]) == pytest.approx(180.0) and float(d["snowh"][0][0]) == pytest.approx(0.9)
+        assert float(d["snowc"][0][0]) == 1.0
+        assert float(d["snow"][0][1]) == pytest.approx(30.0)                  # water keeps what it had
+        assert float(d["vegfra"][0][0]) == pytest.approx(12.0)                # the rest of the carry stays
+    assert got["carried"] and got["observed_snow"]["applied"]
+    assert [hour for hour, _ in asked] == ["2026020303"] * 2                  # the hour of the start, not of the cycle
+    assert asked[1][1][0] == pytest.approx(20.0)                              # laid over the snow the carry wrote
+
+
+def test_the_record_says_so_when_the_analysis_could_not_be_laid_again(tmp_path, monkeypatch):
+    """The breakage: the init's record kept observed_snow as applied over a start that held HRRR's own snow."""
+    import json
+    from woof.hex.snow_analysis import observed_snow
+    _analysis(monkeypatch, readable=1)
+    init = tmp_path / "init.nc"
+    _mesh_start(init, [41.0], [-93.0], [1])
+    provenance = tmp_path / "init.nc.provenance.json"
+    provenance.write_text(json.dumps({"observed_snow": observed_snow(init, "2026-02-03_00:00:00"), "output": {}}))
+    monkeypatch.setattr(C, "decode", lambda grib, work: (_hrrr_snow_fields(20.0, 0.25), HRRR))
+    monkeypatch.setattr(C, "fetch_records", lambda *a, **k: init)
+    monkeypatch.delenv("WOOF_HEX_HRRR_SURFACE", raising=False)
+    C.start_carry(init, row_id="hrrr", suite="hrrrv5", cycle="2026-02-03T00", lead=0)
+    record = json.loads(provenance.read_text())
+    assert record["observed_snow"]["applied"] is False and "no network" in record["observed_snow"]["reason"]
+    with netCDF4.Dataset(init) as d:
+        assert float(d["snow"][0][0]) == pytest.approx(20.0)
+
+
+def test_snow_the_carry_did_not_write_is_not_corrected_twice(tmp_path, monkeypatch):
+    """Beyond the analysis's edge the source's snow is multiplied, so a second pass is kept to the cells the carry wrote."""
+    from woof.hex.snow_analysis import observed_snow
+    _analysis(monkeypatch, water=(180.0, 60.0), depth=(0.9, 0.3))
+    init = tmp_path / "init.nc"
+    _mesh_start(init, [41.0, 10.0], [-93.0, -93.0], [1, 1])                  # inside HRRR's grid, and outside it
+    observed_snow(init, "2026-02-03_00:00:00")
+    _analysis(monkeypatch, water=(180.0, 120.0), depth=(0.9, 0.6))           # what a second correction would give
+    monkeypatch.setattr(C, "decode", lambda grib, work: (_hrrr_snow_fields(20.0, 0.25), HRRR))
+    C.door_carry(init, row_id="hrrr", suite="hrrrv5", cycle="2026020300", lead=0, grib=init)
+    with netCDF4.Dataset(init) as d:
+        assert list(np.round(d["snow"][0], 3)) == [180.0, 60.0]
+
+
+def test_a_country_start_that_refuses_the_carry_is_removed(tmp_path, monkeypatch):
+    """The breakage: `country` ended in a traceback and left a start with half of its snow where the next step reads it."""
+    from woof.hex import country_door
+    from woof.hex.errors import MpasPortError
+    init = tmp_path / "mesh.init.nc"
+    init.write_bytes(b"half")
+
+    def refuse(path, **start):
+        raise C.CarryRefusal("the snow analysis could not be laid over the carried snow: disk full")
+
+    monkeypatch.setattr(C, "start_carry", refuse)
+    with pytest.raises(MpasPortError, match="disk full"):  # the kind the command line prints as one sentence
+        country_door._carry_surface(init, row_id="hrrr", suite="hrrrv5", cycle="2026-12-22T21", lead=0)
+    assert not init.exists()

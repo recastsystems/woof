@@ -295,8 +295,35 @@ def escaping_path_dependencies(workspace: Path) -> list[Path]:
                     f"the repository at {REPOSITORY_ROOT}.  This runner "
                     "stages the tree by copying repository-relative paths "
                     "and cannot reach that.")
-            outside[resolved] = None
+            outside[_enclosing_workspace(resolved, workspace)] = None
     return list(outside)
+
+
+def _enclosing_workspace(crate: Path, workspace: Path) -> Path:
+    """The cargo workspace *crate* belongs to, or *crate* when it has none.
+
+    tools/rustwx/crates/rw-netcdf reaches ../../../rw_wps/crates/wrf-surface,
+    whose manifest says ``edition.workspace = true``.  Cargo reads that from
+    tools/rw_wps/Cargo.toml, so a copy of the crate directory alone failed
+    every run's ``cargo metadata`` with "error inheriting `edition` from
+    workspace root manifest's `workspace.package.edition`" before one mutant
+    was tested.  The enclosing workspace is staged whole instead (its own
+    ``target`` is skipped like the main one's).  A workspace that would
+    contain the one being mutated is never chosen: staging it would put the
+    mutated tree inside a second copy of itself.
+    """
+
+    for parent in crate.parents:
+        if parent == REPOSITORY_ROOT or REPOSITORY_ROOT not in parent.parents:
+            break
+        manifest = parent / "Cargo.toml"
+        if (manifest.is_file()
+                and re.search(r"(?m)^\[workspace\]",
+                              manifest.read_text(encoding="utf-8"))):
+            if parent == workspace or parent in workspace.parents:
+                break
+            return parent
+    return crate
 
 
 def _long(path: Path) -> str:

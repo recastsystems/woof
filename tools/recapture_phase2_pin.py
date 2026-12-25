@@ -1,4 +1,12 @@
-"""Recapture the phase-2 step pin for THIS card, with its readings.
+"""Recapture a whole-step pin for THIS card, with its readings.
+
+``--pin phase2_step_regression`` (the default) is the capture under a closed
+model top; ``--pin open_top_step_regression`` is the same four builders with
+nothing said about the top, the default a run gets
+(``tests/test_coriolis_map.py::test_a_whole_step_under_the_default_top_is_the_stored_one``).
+
+It runs in strict numerics unless GPUWM_NUMERICS names another mode, because
+the tests that read the files do (tests/conftest.py).
 
 The capture pins ``PIN_STEPS`` full dycore steps of the four
 ``tests/_phase2_pin.py`` builders, compared bitwise by
@@ -30,7 +38,7 @@ capability, the driver and the commit, which is what the ledger in
 ``tests/test_coriolis_map.py`` must then quote.  A card with no committed
 file is refused ``--write`` unless ``--new-card`` names the file to create
 under tests/data; its readings are taken against the reference card's file
-(``REFERENCE_CARD``) or ``--against CARD``, and the ``PIN_FILES`` row to
+(``REFERENCE_CARD``) or ``--against CARD``, and the ``PINS`` row to
 add is printed.
 """
 
@@ -38,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -48,14 +57,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 
 
-def capture() -> dict[str, np.ndarray]:
+def capture(top=None) -> dict[str, np.ndarray]:
+    """Every entry of the four builders; ``top`` is their model top (None: the closed one)."""
     import cupy as cp
     import _phase2_pin as pin
     from woof.core.dycore import run_steps
 
     entries: dict[str, np.ndarray] = {}
     for case, build in pin.CASES.items():
-        s, cfg = build()
+        s, cfg = build() if top is None else build(top=top)
         if case == "dry_flat":                 # as the test exercises it
             s.set_map_coriolis(msft=np.ones((cfg.ny, cfg.nx)),
                                f=np.zeros((cfg.ny, cfg.nx)))
@@ -129,6 +139,8 @@ def _nvrtc() -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--pin", default="phase2_step_regression",
+                        choices=("phase2_step_regression", "open_top_step_regression"))
     parser.add_argument("--write", action="store_true",
                         help="replace this card's capture with the current tree's answer")
     parser.add_argument("--readings", type=Path,
@@ -138,29 +150,36 @@ def main() -> int:
                              "instead of this card's own")
     parser.add_argument("--new-card", metavar="FILE", type=str,
                         help="this card has no committed file: with --write, "
-                             "create tests/data/FILE and print the PIN_FILES row")
+                             "create tests/data/FILE and print the PINS row")
     args = parser.parse_args()
+    # The tests that read these files run in strict numerics, and a file made in fast numerics, a plain process's
+    # default, differs from their answer on the same card (tests/test_receipt_tools_run_as_their_tests.py).
+    if not os.environ.get("GPUWM_NUMERICS", "").strip():
+        os.environ["GPUWM_NUMERICS"] = "strict"
+    import _card_pins as cards
     import _phase2_pin as pin
     card = _card()
     name = card["card"]
-    own = pin.pin_path(name)
+    rows = cards.PINS[args.pin]
+    own = cards.path(args.pin, name)
     if args.against is not None:
-        old_path = pin.pin_path(args.against)
+        old_path = cards.path(args.pin, args.against)
         if old_path is None:
-            parser.error(f"--against {args.against!r} names no card in PIN_FILES "
-                         f"({sorted(pin.PIN_FILES)})")
-    elif own is not None:
-        old_path = own
+            parser.error(f"--against {args.against!r} names no card of {args.pin} ({sorted(rows)})")
     else:
-        old_path = pin.pin_path(pin.REFERENCE_CARD)
+        old_path = own or cards.reference_path(args.pin)
     print(f"card {name!r} (compute capability {card['compute_capability']}, "
           f"driver {card['driver']}), commit {card['commit']}")
-    print(f"readings against {old_path.relative_to(ROOT)}"
-          + ("" if old_path == own else
-             f" ({args.against or pin.REFERENCE_CARD}; this card has no committed file)"))
-    with np.load(old_path) as data:
-        old = {k: data[k] for k in data.files}
-    new = capture()
+    if old_path is None:
+        print(f"the first capture of {args.pin}: there is no file to read it against")
+        old = {}
+    else:
+        print(f"readings against {old_path.relative_to(ROOT)}"
+              + ("" if old_path == own else
+                 f" ({args.against or cards.REFERENCE_CARD}; this card has no committed file)"))
+        with np.load(old_path) as data:
+            old = {k: data[k] for k in data.files}
+    new = capture() if args.pin == pin.PIN_NAME else capture(top={})
     report = readings(old, new)
     moved = [k for k, v in report.items() if v.get("status") != "held"]
     for key in sorted(report):
@@ -175,26 +194,27 @@ def main() -> int:
     print(f"{len(moved)} of {len(report)} entries moved")
     target = own
     if args.write and target is None:
-        target = pin.declared_pin_path(name)
+        target = cards.declared_path(args.pin, name)
         if target is None and not args.new_card:
-            print(f"no committed capture and no PIN_FILES row for {name!r}; "
+            print(f"no committed capture and no PINS row for {name!r}; "
                   "pass --new-card FILE to create one (and add its row with "
                   "its reading)", file=sys.stderr)
             return 2
         if target is None:
-            target = pin.PIN_DIR / args.new_card
+            target = cards.PIN_DIR / args.new_card
     if args.readings is not None:
         args.readings.parent.mkdir(parents=True, exist_ok=True)
         args.readings.write_text(json.dumps(
-            {"pin": str((target or old_path).relative_to(ROOT)),
-             "against": str(old_path.relative_to(ROOT)), **card,
+            {"pin": str((target or old_path).relative_to(ROOT)) if target or old_path else args.pin,
+             "against": str(old_path.relative_to(ROOT)) if old_path else None,
+             "numerics": os.environ["GPUWM_NUMERICS"], **card,
              "entries": report, "moved": len(moved), "total": len(report)},
             indent=2) + "\n", encoding="utf-8")
     if args.write:
         np.savez(target, **new)
         print(f"wrote {target}")
-        if name not in pin.PIN_FILES:
-            print(f"add to tests/_phase2_pin.py PIN_FILES: {name!r}: {target.name!r}")
+        if target.name not in rows.values():
+            print(f"add to tests/_card_pins.py PINS[{args.pin!r}]: {name!r}: {target.name!r}")
     return 0
 
 

@@ -28,7 +28,6 @@ def test_real_adapter_routes_cold_condensate_from_its_kernel(ice_active, monkeyp
     from types import SimpleNamespace as NS
     from woof.core import gf
     from woof.verify.gf_oracle import load_gf_oracle
-    from woof.wrf_exact import ENABLED
     fixture=load_gf_oracle()
     col=int(np.flatnonzero(np.any(fixture.levels["rqicuten"] != 0,axis=1))[0])
     lev=fixture.levels; sf=fixture.surface
@@ -62,7 +61,7 @@ def test_real_adapter_routes_cold_condensate_from_its_kernel(ice_active, monkeyp
     liquid=saved[0][0,gf._OUT_LEV.index("rqccuten"),:,None,None]
     ice=saved[0][0,gf._OUT_LEV.index("rqicuten"),:,None,None]
     assert bool(cp.any(ice != 0).item()), "the selected column must exercise cold routing"
-    expected=liquid if ENABLED or ice_active else liquid+ice
+    expected=liquid if gf.wrf_publication() or ice_active else liquid+ice
     cp.testing.assert_array_equal(result.rqccuten.view(cp.uint32),expected.view(cp.uint32))
     if ice_active:
         cp.testing.assert_array_equal(result.rqicuten.view(cp.uint32),ice.view(cp.uint32))
@@ -205,6 +204,7 @@ def test_native_gf_validation_keeps_order_ownership_and_deferral(monkeypatch):
     from woof.core.physics import initialize_physics
 
     cfg = RunConfig(
+        cumulus_dry_mass_coupling=False,           # the callable's own words, no atmosphere
         nx=4, ny=2, nz=16, dx=12000.0, dy=12000.0, ztop=9000.0,
         dt=60.0, run_seconds=0.0, moist=True, mp_physics=10, bl_pbl_physics=1,
         sf_sfclay_physics=91, cu_physics=3, cu_gf_version="wrf_461", cudt_minutes=0.0)

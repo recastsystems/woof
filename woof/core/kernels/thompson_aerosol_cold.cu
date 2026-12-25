@@ -670,6 +670,22 @@ extern "C" __global__ void thompson_aa_cold_network(
 {
     const int idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= size) return;
+    // A CELL THAT IS NOT A NUMBER IS LEFT AS IT IS.  THE BREAKAGE THIS
+    // PREVENTS (3 km, a 45 s step made unstable on purpose, 21 Dec 2026):
+    // with the cloud water of one cell infinite this kernel ran for more than
+    // 17 minutes and held the card, so the step never ended and the health
+    // check after it never named the cell.  Left as it is, the cell keeps its
+    // non-finite state and the health check names the field and the cell.
+    // A finite cell takes no other path.
+    if (!(isfinite(qc[idx]) && isfinite(qi[idx]) && isfinite(qs[idx])
+          && isfinite(qg[idx]) && isfinite(qr[idx]) && isfinite(nr[idx])
+          && isfinite(ni[idx]) && isfinite(temperature[idx])
+          && isfinite(pressure[idx]) && isfinite(qv[idx])
+          && isfinite(nc_entry[idx]) && isfinite(nwfa_entry[idx])
+          && isfinite(nifa_entry[idx]))) {
+        snow_velocity_boost[idx] = 1.0f;
+        return;
+    }
     const bool accumulate_rain_ice = niten != nullptr;
 #if defined(THOMPSON_AA_HAIL)
     // The hail-aware column is always the accumulator form: its graupel

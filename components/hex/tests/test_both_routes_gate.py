@@ -171,3 +171,87 @@ def test_the_lts_speed_leg_fails_when_lts_is_not_faster_by_its_margin(route, tmp
     # no warm interval (a run that died after f001) is a red, not a pass
     missing = gate.run_check(ctx, {**check, "lts": "none/forecast"}, tmp_path, {"steps": []})
     assert not missing["ok"] and missing["lts"] is None
+
+
+def test_a_release_gate_needs_a_full_passing_run_of_this_source(tmp_path):
+    """tools/battery/g0.sh is red without one: nothing ran this leg for six weeks of releases."""
+    gate = _gate()
+    legs = [leg["id"] for leg in gate.load_legs()["legs"]]
+    records = [{"leg": leg, "route": route, "ok": True} for leg in legs for route in ("arwen", "mpas")]
+    receipt = {"source_identity": gate.source_identity(), "records": records}
+    path = tmp_path / "both-routes.json"
+
+    def verdict(value):
+        path.write_text(json.dumps(value))
+        return gate.main(["--check", str(path)])
+
+    assert verdict(receipt) == 0
+    assert verdict({**receipt, "records": records[1:]}) == 1                                    # a leg not run
+    assert verdict({**receipt, "records": [{**records[0], "ok": False}, *records[1:]]}) == 1    # a leg failed
+    assert verdict({**receipt, "source_identity": "0" * 64}) == 1                               # other source
+    assert gate.main(["--check", str(tmp_path / "missing.json")]) == 1
+    script = (gate.TREE / "tools" / "battery" / "g0.sh").read_text()
+    assert "both_routes_gate.py --check" in script and "rc=1" in script
+
+
+def _door_line(cells, predicted_mib, margin_mib, verdict="admitted"):
+    """One ADMISSION line in the forecast door's own format (read from its source, not copied)."""
+    import re
+
+    source = (TREE / ".." / ".." / "woof" / "hex" / "forecast_door.py").read_text(encoding="utf-8")
+    found = re.search(r'"(ADMISSION mesh=\{mesh\}[^"]*)"\s*"([^"]*)"\s*"([^"]*)"\.format', source)
+    assert found, "the forecast door's ADMISSION line moved: read it again in tools/both_routes_gate.py"
+    mib = lambda value: f"{value:,.1f} MiB"   # forecast_door._mib
+    return "".join(found.groups()).format(mesh="x1.163842", cells=cells, card="a 96 GB card", row="measured global",
+                                          predicted=mib(predicted_mib), margin=mib(margin_mib), free=mib(90000.0),
+                                          total=mib(97887.0), verdict=verdict)
+
+
+def test_a_run_that_peaks_above_what_its_door_admitted_turns_the_gate_red(tmp_path):
+    """Item 870 of the wave-2 hunt: the checks of the card-memory tables against their measurements skipped at every
+    gate (their receipts are held out of the public tree), so today's tables were checked against nothing.  Each
+    family's run records the door's requirement beside its own sampled peak, and a peak above it is a red."""
+    gate = _gate()
+    log = tmp_path / "forecast.log"
+    log.write_text("start\n" + _door_line(163842, 9800.0, 1500.0) + "\nstep 1\n", encoding="utf-8")
+    assert gate.door_admissions(log) == [{"cells": 163842, "predicted_mib": 9800.0, "required_mib": 11300.0}]
+    refused = tmp_path / "refused.log"
+    refused.write_text(_door_line(163842, 9800.0, 1500.0, verdict="REFUSED") + "\n", encoding="utf-8")
+    assert gate.door_admissions(refused) == []
+
+    fits = {"steps": [{"name": "forecast", "peak_vram_mib_sampled": 11200, "admissions": gate.door_admissions(log)}]}
+    over = {"steps": [{"name": "forecast", "peak_vram_mib_sampled": 11400, "admissions": gate.door_admissions(log)}]}
+    assert gate.memory_problems(fits) == []
+    assert gate.memory_problems(over) == [
+        "forecast: the door admitted 163,842 cells at 11,300.0 MiB and the run peaked at 11,400 MiB; a card with "
+        "exactly the admitted memory free runs out of it"]
+
+    # The native route's door prints its admission as a record on stderr (forecast_door: native_memory_admission).
+    # These are the numbers of a 1 h x1.40962 run on a 96 GB card (21 Dec 2026): required 9,160,569,652 B, peak 8,248.
+    source = (TREE / ".." / ".." / "woof" / "hex" / "forecast_door.py").read_text(encoding="utf-8")
+    assert 'print(json.dumps({"native_memory_admission": admission}), file=sys.stderr' in source
+    native = tmp_path / "native.log"
+    one_card = {"route": "mpas", "levels": 55, "local_cells": [40962], "owned_cells": [40962], "devices": [0],
+                "required_bytes": {"0": 9160569652}, "free_bytes": {"0": 73108357120}}
+    two_cards = {**one_card, "local_cells": [20481, 20481], "devices": [0, 1],
+                 "required_bytes": {"0": 5000000000, "1": 5000000000}}
+    native.write_text("\n".join(["start", json.dumps({"native_memory_admission": one_card}),
+                                 json.dumps({"native_memory_admission": None}),
+                                 json.dumps({"native_memory_admission": two_cards}), "step 1"]), encoding="utf-8")
+    assert gate.door_admissions(native) == [{"cells": 40962, "required_mib": 8736.2}]
+    measured = {"steps": [{"name": "forecast", "peak_vram_mib_sampled": 8248, "admissions": gate.door_admissions(native)}]}
+    assert gate.memory_problems(measured) == []
+    measured["steps"][0]["peak_vram_mib_sampled"] = 8800
+    assert gate.memory_problems(measured) == [
+        "forecast: the door admitted 40,962 cells at 8,736.2 MiB and the run peaked at 8,800 MiB; a card with "
+        "exactly the admitted memory free runs out of it"]
+
+    legs = [leg["id"] for leg in gate.load_legs()["legs"]]
+    records = [{"leg": leg, "route": route, "ok": True, "steps": []} for leg in legs for route in ("arwen", "mpas")]
+    path = tmp_path / "both-routes.json"
+    path.write_text(json.dumps({"source_identity": gate.source_identity(),
+                                "records": [{**records[0], **over}, *records[1:]]}))
+    assert gate.main(["--check", str(path)]) == 1
+    path.write_text(json.dumps({"source_identity": gate.source_identity(),
+                                "records": [{**records[0], **fits}, *records[1:]]}))
+    assert gate.main(["--check", str(path)]) == 0

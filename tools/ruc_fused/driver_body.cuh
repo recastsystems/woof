@@ -202,6 +202,11 @@ extern "C" __global__ void ruc_driver_prologue(
         D_P(soilice,k)=Q(B(D_P(soilm1d,k),D_P(soiliqw,k)),0.9f);
         D_P(smfrkeep,k)=D_P(smfr3d,k); D_P(keepfr,k)=D_P(keepfr3dflag,k);
     }
+#ifdef GPUWM_RUC_HEAT_BOOKS
+    if(ktau==1 && land && !ice)
+        ruc_heat_begin(RucHeatSoil{D_F(rhocs),1004.5f,4.183e6f,D_F(dqm),D_F(qmin),D_F(psis),D_F(bclh)},RUC_NZS,RucHeatRow{d_soilm1d+i,n},
+            RucHeatRow{d_soiliqw+i,n},RucHeatRow{d_soilice+i,n},RucHeatRow{d_smfrkeep+i,n},RucHeatRow{d_tso1d+i,n},RucHeatRow{d_keepfr+i,n});
+#endif /* GPUWM_RUC_HEAT_BOOKS */
     D_F(lmavail)=land ? d_max(0.00001f,d_min(1.0f,Q(D_P(soilm1d,0),B(D_F(ref),D_F(qmin))))):0.0f;
     D_F(sat)=5.0e-4f; D_F(cn)=cn;
     D_F(snoh)=D_F(snflx)=D_F(s)=D_F(sublim)=D_F(evapl)=0.0f;
@@ -289,6 +294,10 @@ extern "C" __global__ void ruc_driver_epilogue(
         // category the whole cell, which is WRF's arithmetic on a one-hot
         // LANDUSEF.  Its gates read the leaf area index SOILVEGIN left in
         // the scratch, table or 2-D, and the dominant category.
+#ifdef GPUWM_RUC_DRAINAGE
+        // LSMRUC takes this water from nowhere.  It counts as drawn up from below, so the runoff total falls by it.
+        float drawn=0.0f;                                                 // m
+#endif /* GPUWM_RUC_DRAINAGE */
         if(irrigation==1) {
             if(mosaic_lu) {
                 float croparea=landusef[(crop-1)*n+i];
@@ -299,6 +308,9 @@ extern "C" __global__ void ruc_driver_epilogue(
                     float cropfr=d_min(1.0f,A(croparea,M(0.4f,naturalarea)));
                     for(int k=0;k<integer[3*n+i];++k) {
                         float newsm=A(M(cropsm,cropfr),M(B(1.0f,cropfr),D_P(soilm1d,k)));
+#ifdef GPUWM_RUC_DRAINAGE
+                        if(D_P(soilm1d,k)<newsm) drawn=A(drawn,M(B(newsm,D_P(soilm1d,k)),B(half[k+1],half[k])));
+#endif /* GPUWM_RUC_DRAINAGE */
                         if(D_P(soilm1d,k)<newsm) D_P(soilm1d,k)=newsm;
                     }
                 }
@@ -310,16 +322,26 @@ extern "C" __global__ void ruc_driver_epilogue(
                 float cropsm=B(M(1.1f,D_F(wilt)),D_F(qmin));
                 float floor=M(cropsm,croparea);
                 for(int k=0;k<integer[3*n+i];++k) {
+#ifdef GPUWM_RUC_DRAINAGE
+                    if(D_P(soilm1d,k)<floor) drawn=A(drawn,M(B(floor,D_P(soilm1d,k)),B(half[k+1],half[k])));
+#endif /* GPUWM_RUC_DRAINAGE */
                     if(D_P(soilm1d,k)<floor) D_P(soilm1d,k)=floor;
                 }
             } else if(integer[i]==natural && D_F(lai)>0.7f) {
                 float cropsm=B(M(1.2f,D_F(wilt)),D_F(qmin));
                 float floor=M(M(cropsm,naturalarea),0.4f);
                 for(int k=0;k<integer[3*n+i];++k) {
+#ifdef GPUWM_RUC_DRAINAGE
+                    if(D_P(soilm1d,k)<floor) drawn=A(drawn,M(B(floor,D_P(soilm1d,k)),B(half[k+1],half[k])));
+#endif /* GPUWM_RUC_DRAINAGE */
                     if(D_P(soilm1d,k)<floor) D_P(soilm1d,k)=floor;
                 }
             }
         }
+#ifdef GPUWM_RUC_HEAT_BOOKS
+        // Irrigation is water: what of a level is not ice is liquid.
+        for(int k=0;k<RUC_NZS;++k) if(D_F(seaice)<0.5f) D_P(soiliqw,k)=fmaxf(D_P(soilm1d,k)-0.9f*D_P(smfrkeep,k),0.0f);
+#endif /* GPUWM_RUC_HEAT_BOOKS */
         float available=0.0f,maximum=0.0f;
         for(int k=0;k<RUC_NZS-1;++k) {
             float thickness=B(half[k+1],half[k]);
@@ -330,12 +352,19 @@ extern "C" __global__ void ruc_driver_epilogue(
         available=A(available,M(A(D_F(qmin),D_P(soilm1d,RUC_NZS-1)),bottom));
         maximum=A(maximum,M(A(D_F(qmin),D_F(dqm)),bottom));
         float sr=M(M(D_F(runoff1),dt),1000.0f),ur=M(M(D_F(runoff2),dt),1000.0f);
+#ifdef GPUWM_RUC_DRAINAGE
+        ur=B(ur,M(drawn,1000.0f));
+#endif /* GPUWM_RUC_DRAINAGE */
         D_F(sfcrunoff)=A(D_F(sfcrunoff),sr); D_F(udrunoff)=A(D_F(udrunoff),ur);
         D_F(acrunoff)=A(D_F(acrunoff),sr); D_F(smavail)=M(available,1000.0f);
         D_F(smmax)=M(maximum,1000.0f);
         for(int k=0;k<RUC_NZS;++k) {
             D_P(soilmois,k)=A(D_P(soilm1d,k),D_F(qmin));
             D_P(sh2o,k)=d_min(A(D_P(soiliqw,k),D_F(qmin)),D_P(soilmois,k));
+#ifdef GPUWM_RUC_HEAT_BOOKS
+            if(k<RUC_NZS-1 && D_F(seaice)<0.5f) ruc_heat_words(RucHeatSoil{D_F(rhocs),1004.5f,4.183e6f,D_F(dqm),D_F(qmin),D_F(psis),D_F(bclh)},
+                D_P(soilmois,k),D_P(sh2o,k),0.9f*D_P(smfrkeep,k),D_P(tso1d,k),D_P(keepfr,k));
+#endif /* GPUWM_RUC_HEAT_BOOKS */
             D_P(tso,k)=k==RUC_NZS-1 ? D_F(tbot):D_P(tso1d,k);
             D_P(smfr3d,k)=D_P(smfrkeep,k); D_P(keepfr3dflag,k)=D_P(keepfr,k);
         }

@@ -18,13 +18,17 @@ def analyzed_aerosol_domains(experiment) -> tuple[int, ...]:
     # TEMPO under use_rap_aero_icbc reads the same pair.  Named breakage:
     # without it the fetch and decoder skipped HRRR's QNWFA/QNIFA for TEMPO
     # and the initializer refused every frame ("carries no number fields").
+    return tuple(int(domain.grid_id) for domain in experiment.domains if reads_analyzed_aerosol(domain.run))
+
+
+def reads_analyzed_aerosol(run) -> bool:
+    """:func:`analyzed_aerosol_domains`' question for one domain's settings."""
+
     from woof.boundary_fields import tempo_analyzed_aerosol_boundaries
-    return tuple(
-        int(domain.grid_id) for domain in experiment.domains
-        if (int(domain.run.mp_physics) == 28
-            and (bool(domain.run.use_rap_aero_icbc)
-                 or str(domain.run.mp28_aerosol_source) == "analysis"))
-        or tempo_analyzed_aerosol_boundaries(domain.run))
+
+    return ((int(run.mp_physics) == 28
+             and (bool(run.use_rap_aero_icbc) or str(run.mp28_aerosol_source) == "analysis"))
+            or tempo_analyzed_aerosol_boundaries(run))
 
 
 def analyzed_aerosol_fetch_hints(experiment, fetch_hints):
@@ -45,6 +49,74 @@ def analyzed_aerosol_fetch_hints(experiment, fetch_hints):
     return {**fetch_hints, "analyzed_aerosol": True}
 
 
+#: The analysed aerosol's two records (PMTF and PMTC on 50 levels) add this much to an HRRR hour.
+HRRR_AEROSOL_MB_PER_HOUR = 59
+#: The two numbers as a mapping names them.
+_AEROSOL_ROLES = ("water_friendly_aerosol_number", "ice_friendly_aerosol_number")
+
+
+def _publishes_analyzed_aerosol(source) -> bool | None:
+    """Whether ``source`` has both analysed aerosol numbers; None for one without a mapping here to read it from."""
+
+    import json
+
+    from woof.source_adapters import get_source_adapter
+    from woof.source_authorities import packaged_authorities
+
+    if _hrrr_native(source):
+        return True
+    if source in ("gfs", "era5"):   # decoded by their own routes, which read no aerosol
+        return False
+    try:
+        profile = get_source_adapter(source).packaged_profile
+        if profile is None:
+            return None
+        fields = json.loads(packaged_authorities(profile)["mapping"].read_bytes()).get("fields") or {}
+    except (KeyError, ValueError, OSError):
+        return None
+    return all(role in fields for role in _AEROSOL_ROLES)
+
+
+def analyzed_aerosol_refusal(source, cycle=None) -> str | None:
+    """One line when ``source`` (at ``cycle``) has no analysed aerosol, said before anything is downloaded.
+
+    THE BREAKAGE THIS PREVENTS: ``mp28_aerosol_source = "analysis"`` with GFS downloaded the whole window and stopped in
+    the preparation; with an HRRR cycle before version 2 the fetch said that the cycle was not in the archive.
+    """
+
+    asked = "the source's own aerosol is asked for (mp28_aerosol_source = \"analysis\", use_rap_aero_icbc or --analyzed-aerosol)"
+    way_out = "or leave that out: the start then takes the monthly climatology"
+    if _publishes_analyzed_aerosol(source) is False:
+        return f"{asked}, and {source} has none: use hrrr or rap-native, {way_out}"
+    hour = _cycle_hour(cycle)
+    if _hrrr_native(source) and hour is not None and hour < HRRR_NUMBERS_FROM:
+        return (f"{asked}, and HRRR has it since {HRRR_NUMBERS_FROM}Z only, and the cycle is {hour}Z: "
+                f"use a later cycle, {way_out}")
+    return None
+
+
+def experiment_aerosol_refusal(experiment, source, cycle=None) -> str | None:
+    """:func:`analyzed_aerosol_refusal` where a domain of ``experiment`` asks for the source's own aerosol."""
+
+    return analyzed_aerosol_refusal(source, cycle) if source and analyzed_aerosol_domains(experiment) else None
+
+
+def _hrrr_native(source) -> bool:
+    from woof.source_adapters import get_source_adapter
+
+    try:
+        return get_source_adapter(source).runner == "hrrr_f00_f12_v1"
+    except (KeyError, ValueError):
+        return False
+
+
+def analyzed_aerosol_note(source) -> str:
+    """What starting from the source's own aerosol costs, for the plan and the fetch."""
+
+    cost = f", about {HRRR_AEROSOL_MB_PER_HOUR} MB more to download per forecast hour" if _hrrr_native(source) else ""
+    return f"aerosol: {source}'s own analysis starts it and feeds its edges{cost}"
+
+
 #: What an HRRR start reads beyond the default native inventory: HRRR's own
 #: vertical velocity (carried as W, woof.ingest.real
 #: CARRIED_VERTICAL_VELOCITY_POLICY) and its own cloud-droplet, cloud-ice and
@@ -57,6 +129,39 @@ def analyzed_aerosol_fetch_hints(experiment, fetch_hints):
 #: 8.5 % of the start against 2.7 % with HRRR's own numbers, and the start
 #: had no vertical motion anywhere.
 HRRR_START_EXTRAS = ("OMEGA", "QNC", "QNI", "QNR")
+
+#: The cloud, ice and rain numbers of HRRR_START_EXTRAS, and the first cycle
+#: whose native files carry them.  HRRR version 1 published none: the
+#: wrfnat indexes of 2014 to 2016 have no NCONCD, NCCICE or SPNCR up to
+#: 23 Aug 2016 11Z and have them from 14Z.  THE BREAKAGE THIS PREVENTS
+#: (2016-01-01 00Z, 15 Dec 2026): a default fetch of a version-1 cycle asked
+#: for the numbers, 150 selectors matched nothing, and the fetch refused.
+HRRR_NUMBERS = ("QNC", "QNI", "QNR")
+HRRR_NUMBERS_FROM = "2016-08-23T14"
+
+
+def _cycle_hour(cycle) -> str | None:
+    """``cycle`` as ``YYYY-MM-DDTHH`` (UTC), or None when it names no hour ("latest", None)."""
+    from datetime import datetime, timezone
+
+    if isinstance(cycle, datetime):
+        if cycle.tzinfo is not None:
+            cycle = cycle.astimezone(timezone.utc)
+        return cycle.strftime("%Y-%m-%dT%H")
+    text = str(cycle or "").strip()
+    if len(text) >= 13 and text[4] == "-" and text[10] in "T ":
+        return text[:10] + "T" + text[11:13]
+    return None
+
+
+def hrrr_start_extras(cycle=None) -> tuple[str, ...]:
+    """HRRR_START_EXTRAS that HRRR publishes for ``cycle``: without the
+    numbers before HRRR_NUMBERS_FROM (HRRR version 1); all of them for a
+    cycle not named."""
+    hour = _cycle_hour(cycle)
+    if hour is not None and hour < HRRR_NUMBERS_FROM:
+        return tuple(name for name in HRRR_START_EXTRAS if name not in HRRR_NUMBERS)
+    return HRRR_START_EXTRAS
 
 
 def hrrr_start_fetch_hints(fetch_hints):
@@ -72,7 +177,7 @@ def hrrr_start_fetch_hints(fetch_hints):
 
     if candidate_route_chain(fetch_hints["source"]) != "prepared:hrrr":
         return fetch_hints
-    return {**fetch_hints, "native_extras": ",".join(HRRR_START_EXTRAS)}
+    return {**fetch_hints, "native_extras": ",".join(hrrr_start_extras(fetch_hints.get("cycle")))}
 
 
 def hrrr_start_decoder_extras(series, posting=None) -> tuple[str, ...]:
@@ -99,20 +204,25 @@ def hrrr_start_decoder_extras(series, posting=None) -> tuple[str, ...]:
     if series is None:
         return ()
     fetched = ()
+    record = {}
     try:
         if posting is not None:
             from woof.ingest.boundary_stream import (
                 POSTING_SCHEDULE_NAME, read_replaced_json)
-            fetched = read_replaced_json(
-                Path(posting) / POSTING_SCHEDULE_NAME).get("native_extras") or ()
+            record = read_replaced_json(Path(posting) / POSTING_SCHEDULE_NAME)
         else:
             first = Path(series).read_text().splitlines()[0].split("\t")[1]
             manifest = Path(first).parent / "fetch-manifest.json"
-            fetched = json.loads(manifest.read_text()).get("native_extras") or ()
-    except (OSError, IndexError, ValueError):
+            record = json.loads(manifest.read_text())
+        fetched = record.get("native_extras") or ()
+    except (OSError, IndexError, ValueError, AttributeError):
         pass
     extras = tuple(name for name in HRRR_START_EXTRAS if name in fetched)
-    if len(extras) < len(HRRR_START_EXTRAS):
+    published = hrrr_start_extras(record.get("cycle") if isinstance(record, dict) else None)
+    if published != HRRR_START_EXTRAS and set(extras) == set(published):
+        print("HRRR start: HRRR version 1 (cycles before 23 Aug 2016 14Z) published no cloud, ice or rain numbers; "
+              "the start has none, as WRF started from it would", file=sys.stderr)
+    elif len(extras) < len(HRRR_START_EXTRAS):
         lacking = ", ".join(name for name in HRRR_START_EXTRAS if name not in extras)
         print(f"HRRR start: the files were fetched without {lacking}. Without OMEGA the start has no vertical motion; "
               "without QNC, QNI and QNR it has no cloud, ice or rain numbers. woof fetch brings them "
@@ -264,6 +374,42 @@ def stage_wif_for_run(domains, *, say=print) -> str | None:
     if wif_climatology._download_wif_dataset(root) == 0:
         return None
     return wif_staging_refusal(domains, root)
+
+
+def stage_tables_for_run(experiment, *, say=print) -> str | None:
+    """Download the coefficient tables ``experiment``'s physics reads, before the run takes a card.
+
+    The doors that call :func:`stage_wif_for_run` call this beside it.  With every table in place it
+    costs a few file lookups.  Otherwise it names the files and their size in one line and runs the same
+    pinned downloads the first model step would have started (:func:`woof.tables.ensure`), with their
+    progress on this terminal.  Returns None when the tables are in place, else the refusal.
+
+    Breakage it closes: a first 3 km run fetched freezeH2O.dat (243 MiB) from inside its kernel pre-warm.
+    The terminal said "compiling GPU kernels" for over two minutes, go stopped the pre-warm at 30 s with
+    the download part way, and the forecast began it again with the card held (3.0.19).
+    """
+    from woof import tables
+    from woof.geog_assets import GeogFetchError
+    from woof.table_assets import TableAssetError
+
+    missing = tables.not_yet_here(experiment)
+    if not missing:
+        return None
+    families = tuple(dict.fromkeys(item.scheme for item in missing))
+    say(f"tables: the {', '.join(TABLE_SCHEME_NAMES.get(name, name) for name in families)} scheme reads "
+        f"{', '.join(item.path.name for item in missing)} "
+        f"({sum(item.bytes for item in missing) / 1e6:.0f} MB on disk, once); making or fetching them before the forecast")
+    try:
+        tables._ensure_for_load(families)
+    except (OSError, ValueError, RuntimeError, TableAssetError, GeogFetchError) as error:
+        return (f"the physics tables this forecast reads could not be put in place: {error}. A download that "
+                "was cut off goes on where it stopped when the command is repeated.")
+    return None
+
+
+#: How the doors name a table family to a person.
+TABLE_SCHEME_NAMES = {"thompson": "Thompson", "thompson28": "aerosol-aware Thompson",
+                      "thompson-fork": "HRRR Thompson", "thompson38": "hail-aware Thompson", "tempo": "TEMPO"}
 
 
 def wif_pending_note(domains) -> str | None:

@@ -52,7 +52,7 @@ WRF source: https://github.com/wrf-model/WRF at v4.7.1 (f52c197ed39d).
 |---|---|---|
 | `0` | no microphysics | imports |
 | `1` | Kessler scheme | imports |
-| `2` | Lin et al. scheme | imports with `--rrtmg-variant rrtmg_legacy` (WRF's own RRTMG) |
+| `2` | Lin et al. scheme | imports |
 | `3` | WSM 3-class simple ice scheme | imports |
 | `4` | WSM 5-class scheme | imports |
 | `5` | Ferrier (new Eta) microphysics, operational High-Resolution Window version | imports |
@@ -76,7 +76,7 @@ WRF source: https://github.com/wrf-model/WRF at v4.7.1 (f52c197ed39d).
 | `27` | UDM 7-class scheme, double moments in qnc and qnr plus qnn | imports |
 | `28` | aerosol-aware Thompson scheme with water- and ice-friendly aerosol climatology | imports |
 | `29` | rcon_mp_scheme | imports |
-| `30` | fast_khain_lynn_shpund | imports with `--rrtmg-variant rrtmg_legacy` (WRF's own RRTMG) |
+| `30` | fast_khain_lynn_shpund | imports |
 | `32` | full_khain_lynn | refused: namelist.input &physics: mp_physics=32 (full Khain-Lynn spectral bin microphysics, package full_khain_lynn) is not ported. It carries mass and number in dozens of size bins per hydrometeor class; the fast spectral bin scheme (mp_physics=30) is a different, reduced scheme and is not run in its place. |
 | `38` | thompsongh | imports |
 | `40` | morr_tm_aero | imports |
@@ -85,9 +85,9 @@ WRF source: https://github.com/wrf-model/WRF at v4.7.1 (f52c197ed39d).
 | `52` | p3_2category | imports |
 | `53` | p3_1cat_3mom | imports |
 | `55` | jensen_ishmael | imports |
-| `56` | ntu | imports with `--rrtmg-variant rrtmg_legacy` (WRF's own RRTMG) |
+| `56` | ntu | imports |
 | `95` | etampnew | imports |
-| `96` | madwrf_mp | imports with `--rrtmg-variant rrtmg_legacy` (WRF's own RRTMG) |
+| `96` | madwrf_mp | imports |
 | `97` | gsfcgcescheme | imports |
 | `98` | lscondscheme | refused: namelist.input &physics: mp_physics=98 (large-scale condensation, package lscondscheme) is not ported. It removes supersaturation as instantaneous rain with no cloud or ice species; no woof scheme runs it, and none is run in its place. |
 | `99` | mkesslerscheme | refused: namelist.input &physics: mp_physics=99 (modified Kessler, package mkesslerscheme) is not ported. Its warm-rain rates differ from Kessler (mp_physics=1), which is not run in its place. |
@@ -175,7 +175,7 @@ WRF source: https://github.com/wrf-model/WRF at v4.7.1 (f52c197ed39d).
 | `5` | Community Land Model version 4 (CLM4), adapted from CAM | refused: &physics sf_surface_physics = 5: no woof mapping (implemented: [0, 1, 2, 3, 4, 7, 8]). CLM4 (WRF clmscheme) is not ported in this release. Nothing is substituted for it; choose one of the implemented values. |
 | `6` | Community Terrestrial Systems Model (CTSM). See doc/README.CTSM for info on running this option. | refused: &physics sf_surface_physics = 6: no woof mapping (implemented: [0, 1, 2, 3, 4, 7, 8]). CTSM (WRF ctsmscheme) needs NCAR's external CTSM library, which this engine does not carry. Nothing is substituted for it; choose one of the implemented values. |
 | `7` | Pleim-Xiu LSM | imports; companions: `num_soil_layers=2`, `sf_sfclay_physics=7`, `bl_pbl_physics=7` |
-| `8` | Simplified Simple Biosphere Model (SSiB) | imports with `--rrtmg-variant rrtmg_legacy` (WRF's own RRTMG); companions: `num_soil_layers=3`, `fractional_seaice=1` |
+| `8` | Simplified Simple Biosphere Model (SSiB) | imports; companions: `num_soil_layers=3`, `fractional_seaice=1` |
 
 ## `sf_urban_physics`
 
@@ -201,7 +201,7 @@ WRF source: https://github.com/wrf-model/WRF at v4.7.1 (f52c197ed39d).
 | `0` | no longwave radiation | imports; companions: `sf_surface_physics=0`, `num_soil_layers=5` |
 | `1` | rrtm scheme | imports |
 | `3` | cam scheme | imports |
-| `4` | rrtmg scheme | imports as RRTMG -> RTE+RRTMGP; `--rrtmg-variant rrtmg_legacy` runs WRF's own RRTMG |
+| `4` | rrtmg scheme | imports as WRF's own RRTMG; `--rrtmg-variant rte-rrtmgp` runs RTE+RRTMGP in its place |
 | `5` | Goddard longwave scheme | imports |
 | `7` | FLG (UCLA) scheme | imports |
 | `14` | rrtmg-k scheme from KIAPS | refused: &physics ra_lw_physics = 14: no ratified woof mapping (implemented: [0, 1, 3, 4, 5, 7, 31, 99]). WRF RRTMG-K longwave is not ported; RRTMG (4, with ra_rrtmg_variant = rrtmg_legacy for WRF's transcription) is the nearest scheme and is a different k-distribution. Nothing is substituted for it; choose one of the implemented values. |
@@ -217,7 +217,7 @@ WRF source: https://github.com/wrf-model/WRF at v4.7.1 (f52c197ed39d).
 | `1` | Dudhia scheme | imports |
 | `2` | Goddard short wave | imports |
 | `3` | cam scheme | imports |
-| `4` | rrtmg scheme | imports as RRTMG -> RTE+RRTMGP; `--rrtmg-variant rrtmg_legacy` runs WRF's own RRTMG |
+| `4` | rrtmg scheme | imports as WRF's own RRTMG; `--rrtmg-variant rte-rrtmgp` runs RTE+RRTMGP in its place |
 | `5` | Goddard shortwave scheme | imports |
 | `7` | FLG (UCLA) scheme | imports |
 | `14` | rrtmg-k scheme from KIAPS | refused: &physics ra_sw_physics = 14: no ratified woof mapping (implemented: [0, 1, 2, 3, 4, 5, 7, 99]). WRF RRTMG-K shortwave is not ported; RRTMG (4, with ra_rrtmg_variant = rrtmg_legacy for WRF's transcription) is the nearest scheme and is a different k-distribution. Nothing is substituted for it; choose one of the implemented values. |

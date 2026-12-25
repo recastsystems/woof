@@ -103,6 +103,8 @@ pub enum RenderStyle {
     /// Sleet and freezing-rain liquid in inches on the ice-accretion ladder
     /// (0.01-2 in), the ensemble's colours for the same amounts.
     WeatherIceLiquid,
+    /// Snow lying on the ground, inches, on its own ladder (0.1 to 180 in).
+    WeatherSnowDepth,
     WeatherSnowDepthChange,
     WeatherHail,
     WeatherCategorical,
@@ -985,7 +987,7 @@ const fn field_spec(
 
 const FIELD_500_HEIGHT: GribFieldSpec = field_spec(
     "height_500mb",
-    "500mb Height",
+    "500 hPa Height",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -998,7 +1000,7 @@ const FIELD_500_HEIGHT: GribFieldSpec = field_spec(
 
 const FIELD_AIGEFS_SPR_500_HEIGHT_STDDEV: GribFieldSpec = field_spec(
     "aigefs_spread_height_500mb_stddev",
-    "AI-GEFS 500mb Height Spread",
+    "AI-GEFS 500 hPa Height Spread",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1011,7 +1013,7 @@ const FIELD_AIGEFS_SPR_500_HEIGHT_STDDEV: GribFieldSpec = field_spec(
 
 const FIELD_HGEFS_SPR_500_HEIGHT_STDDEV: GribFieldSpec = field_spec(
     "hgefs_spread_height_500mb_stddev",
-    "HGEFS 500mb Height Spread",
+    "HGEFS 500 hPa Height Spread",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1024,7 +1026,7 @@ const FIELD_HGEFS_SPR_500_HEIGHT_STDDEV: GribFieldSpec = field_spec(
 
 const FIELD_HREF_SPRD_500_HEIGHT: GribFieldSpec = field_spec(
     "href_spread_height_500mb",
-    "HREF 500mb Height Spread",
+    "HREF 500 hPa Height Spread",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1037,7 +1039,7 @@ const FIELD_HREF_SPRD_500_HEIGHT: GribFieldSpec = field_spec(
 
 const FIELD_HREF_MEAN_500_HEIGHT: GribFieldSpec = field_spec(
     "href_mean_height_500mb",
-    "HREF 500mb Height Mean",
+    "HREF 500 hPa Height Mean",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1047,7 +1049,7 @@ const FIELD_HREF_MEAN_500_HEIGHT: GribFieldSpec = field_spec(
 
 const FIELD_REFS_SPRD_500_HEIGHT: GribFieldSpec = field_spec(
     "refs_spread_height_500mb",
-    "REFS 500mb Height Spread",
+    "REFS 500 hPa Height Spread",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1060,7 +1062,7 @@ const FIELD_REFS_SPRD_500_HEIGHT: GribFieldSpec = field_spec(
 
 const FIELD_GEFS_AVG_500_HEIGHT: GribFieldSpec = field_spec(
     "gefs_mean_height_500mb",
-    "GEFS 500mb Height Mean",
+    "GEFS 500 hPa Height Mean",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1070,7 +1072,7 @@ const FIELD_GEFS_AVG_500_HEIGHT: GribFieldSpec = field_spec(
 
 const FIELD_GEFS_SPR_500_HEIGHT_STDDEV: GribFieldSpec = field_spec(
     "gefs_spread_height_500mb_stddev",
-    "GEFS 500mb Height Spread",
+    "GEFS 500 hPa Height Spread",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1083,7 +1085,7 @@ const FIELD_GEFS_SPR_500_HEIGHT_STDDEV: GribFieldSpec = field_spec(
 
 const FIELD_700_HEIGHT: GribFieldSpec = field_spec(
     "height_700mb",
-    "700mb Height",
+    "700 hPa Height",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(700),
@@ -1096,7 +1098,7 @@ const FIELD_700_HEIGHT: GribFieldSpec = field_spec(
 
 const FIELD_850_HEIGHT: GribFieldSpec = field_spec(
     "height_850mb",
-    "850mb Height",
+    "850 hPa Height",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(850),
@@ -1109,7 +1111,7 @@ const FIELD_850_HEIGHT: GribFieldSpec = field_spec(
 
 const FIELD_500_TEMP: GribFieldSpec = field_spec(
     "temperature_500mb",
-    "500mb Temperature",
+    "500 hPa Temperature",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1119,7 +1121,7 @@ const FIELD_500_TEMP: GribFieldSpec = field_spec(
 
 const FIELD_GEFS_AVG_500_TEMP: GribFieldSpec = field_spec(
     "gefs_mean_temperature_500mb",
-    "GEFS 500mb Temperature Mean",
+    "GEFS 500 hPa Temperature Mean",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1129,7 +1131,7 @@ const FIELD_GEFS_AVG_500_TEMP: GribFieldSpec = field_spec(
 
 const FIELD_GEFS_SPR_500_TEMP_STDDEV: GribFieldSpec = field_spec(
     "gefs_spread_temperature_500mb_stddev",
-    "GEFS 500mb Temperature Spread",
+    "GEFS 500 hPa Temperature Spread",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1142,7 +1144,7 @@ const FIELD_GEFS_SPR_500_TEMP_STDDEV: GribFieldSpec = field_spec(
 
 const FIELD_AIGEFS_SPR_500_TEMP_STDDEV: GribFieldSpec = field_spec(
     "aigefs_spread_temperature_500mb_stddev",
-    "AI-GEFS 500mb Temperature Spread",
+    "AI-GEFS 500 hPa Temperature Spread",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1155,7 +1157,7 @@ const FIELD_AIGEFS_SPR_500_TEMP_STDDEV: GribFieldSpec = field_spec(
 
 const FIELD_HGEFS_SPR_500_TEMP_STDDEV: GribFieldSpec = field_spec(
     "hgefs_spread_temperature_500mb_stddev",
-    "HGEFS 500mb Temperature Spread",
+    "HGEFS 500 hPa Temperature Spread",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1168,7 +1170,7 @@ const FIELD_HGEFS_SPR_500_TEMP_STDDEV: GribFieldSpec = field_spec(
 
 const FIELD_HREF_SPRD_500_TEMP: GribFieldSpec = field_spec(
     "href_spread_temperature_500mb",
-    "HREF 500mb Temperature Spread",
+    "HREF 500 hPa Temperature Spread",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1181,7 +1183,7 @@ const FIELD_HREF_SPRD_500_TEMP: GribFieldSpec = field_spec(
 
 const FIELD_HREF_MEAN_500_TEMP: GribFieldSpec = field_spec(
     "href_mean_temperature_500mb",
-    "HREF 500mb Temperature Mean",
+    "HREF 500 hPa Temperature Mean",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1191,7 +1193,7 @@ const FIELD_HREF_MEAN_500_TEMP: GribFieldSpec = field_spec(
 
 const FIELD_REFS_SPRD_500_TEMP: GribFieldSpec = field_spec(
     "refs_spread_temperature_500mb",
-    "REFS 500mb Temperature Spread",
+    "REFS 500 hPa Temperature Spread",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1204,7 +1206,7 @@ const FIELD_REFS_SPRD_500_TEMP: GribFieldSpec = field_spec(
 
 const FIELD_850_TEMP: GribFieldSpec = field_spec(
     "temperature_850mb",
-    "850mb Temperature",
+    "850 hPa Temperature",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(850),
@@ -1217,7 +1219,7 @@ const FIELD_850_TEMP: GribFieldSpec = field_spec(
 // people read over high ground.
 const FIELD_600_TEMP: GribFieldSpec = field_spec(
     "temperature_600mb",
-    "600mb Temperature",
+    "600 hPa Temperature",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(600),
@@ -1227,7 +1229,7 @@ const FIELD_600_TEMP: GribFieldSpec = field_spec(
 
 const FIELD_600_HEIGHT: GribFieldSpec = field_spec(
     "height_600mb",
-    "600mb Height",
+    "600 hPa Height",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(600),
@@ -1237,7 +1239,7 @@ const FIELD_600_HEIGHT: GribFieldSpec = field_spec(
 
 const FIELD_600_U: GribFieldSpec = field_spec(
     "u_600mb",
-    "600mb U Wind",
+    "600 hPa U Wind",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(600),
@@ -1247,7 +1249,7 @@ const FIELD_600_U: GribFieldSpec = field_spec(
 
 const FIELD_600_V: GribFieldSpec = field_spec(
     "v_600mb",
-    "600mb V Wind",
+    "600 hPa V Wind",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(600),
@@ -1257,7 +1259,7 @@ const FIELD_600_V: GribFieldSpec = field_spec(
 
 const FIELD_700_TEMP: GribFieldSpec = field_spec(
     "temperature_700mb",
-    "700mb Temperature",
+    "700 hPa Temperature",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(700),
@@ -1267,7 +1269,7 @@ const FIELD_700_TEMP: GribFieldSpec = field_spec(
 
 const FIELD_700_DEWPOINT: GribFieldSpec = field_spec(
     "dewpoint_700mb",
-    "700mb Dewpoint",
+    "700 hPa Dewpoint",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(700),
@@ -1277,7 +1279,7 @@ const FIELD_700_DEWPOINT: GribFieldSpec = field_spec(
 
 const FIELD_850_DEWPOINT: GribFieldSpec = field_spec(
     "dewpoint_850mb",
-    "850mb Dewpoint",
+    "850 hPa Dewpoint",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(850),
@@ -1287,7 +1289,7 @@ const FIELD_850_DEWPOINT: GribFieldSpec = field_spec(
 
 const FIELD_500_RH: GribFieldSpec = field_spec(
     "rh_500mb",
-    "500mb Relative Humidity",
+    "500 hPa Relative Humidity",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1300,7 +1302,7 @@ const FIELD_500_RH: GribFieldSpec = field_spec(
 
 const FIELD_GEFS_AVG_500_RH: GribFieldSpec = field_spec(
     "gefs_mean_rh_500mb",
-    "GEFS 500mb Relative Humidity Mean",
+    "GEFS 500 hPa Relative Humidity Mean",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1310,7 +1312,7 @@ const FIELD_GEFS_AVG_500_RH: GribFieldSpec = field_spec(
 
 const FIELD_GEFS_SPR_500_RH_STDDEV: GribFieldSpec = field_spec(
     "gefs_spread_rh_500mb_stddev",
-    "GEFS 500mb Relative Humidity Spread",
+    "GEFS 500 hPa Relative Humidity Spread",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1323,7 +1325,7 @@ const FIELD_GEFS_SPR_500_RH_STDDEV: GribFieldSpec = field_spec(
 
 const FIELD_700_RH: GribFieldSpec = field_spec(
     "rh_700mb",
-    "700mb Relative Humidity",
+    "700 hPa Relative Humidity",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(700),
@@ -1336,7 +1338,7 @@ const FIELD_700_RH: GribFieldSpec = field_spec(
 
 const FIELD_850_RH: GribFieldSpec = field_spec(
     "rh_850mb",
-    "850mb Relative Humidity",
+    "850 hPa Relative Humidity",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(850),
@@ -1349,7 +1351,7 @@ const FIELD_850_RH: GribFieldSpec = field_spec(
 
 const FIELD_500_ABSOLUTE_VORTICITY: GribFieldSpec = field_spec(
     "absolute_vorticity_500mb",
-    "500mb Absolute Vorticity",
+    "500 hPa Absolute Vorticity",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1362,7 +1364,7 @@ const FIELD_500_ABSOLUTE_VORTICITY: GribFieldSpec = field_spec(
 
 const FIELD_700_ABSOLUTE_VORTICITY: GribFieldSpec = field_spec(
     "absolute_vorticity_700mb",
-    "700mb Absolute Vorticity",
+    "700 hPa Absolute Vorticity",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(700),
@@ -1375,7 +1377,7 @@ const FIELD_700_ABSOLUTE_VORTICITY: GribFieldSpec = field_spec(
 
 const FIELD_850_ABSOLUTE_VORTICITY: GribFieldSpec = field_spec(
     "absolute_vorticity_850mb",
-    "850mb Absolute Vorticity",
+    "850 hPa Absolute Vorticity",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(850),
@@ -1388,7 +1390,7 @@ const FIELD_850_ABSOLUTE_VORTICITY: GribFieldSpec = field_spec(
 
 const FIELD_500_U: GribFieldSpec = field_spec(
     "u_500mb",
-    "500mb U Wind",
+    "500 hPa U Wind",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1398,7 +1400,7 @@ const FIELD_500_U: GribFieldSpec = field_spec(
 
 const FIELD_500_V: GribFieldSpec = field_spec(
     "v_500mb",
-    "500mb V Wind",
+    "500 hPa V Wind",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1408,7 +1410,7 @@ const FIELD_500_V: GribFieldSpec = field_spec(
 
 const FIELD_GEFS_AVG_500_U: GribFieldSpec = field_spec(
     "gefs_mean_u_500mb",
-    "GEFS 500mb U Wind Mean",
+    "GEFS 500 hPa U Wind Mean",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1418,7 +1420,7 @@ const FIELD_GEFS_AVG_500_U: GribFieldSpec = field_spec(
 
 const FIELD_GEFS_AVG_500_V: GribFieldSpec = field_spec(
     "gefs_mean_v_500mb",
-    "GEFS 500mb V Wind Mean",
+    "GEFS 500 hPa V Wind Mean",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(500),
@@ -1428,7 +1430,7 @@ const FIELD_GEFS_AVG_500_V: GribFieldSpec = field_spec(
 
 const FIELD_700_U: GribFieldSpec = field_spec(
     "u_700mb",
-    "700mb U Wind",
+    "700 hPa U Wind",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(700),
@@ -1438,7 +1440,7 @@ const FIELD_700_U: GribFieldSpec = field_spec(
 
 const FIELD_700_V: GribFieldSpec = field_spec(
     "v_700mb",
-    "700mb V Wind",
+    "700 hPa V Wind",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(700),
@@ -1448,7 +1450,7 @@ const FIELD_700_V: GribFieldSpec = field_spec(
 
 const FIELD_850_U: GribFieldSpec = field_spec(
     "u_850mb",
-    "850mb U Wind",
+    "850 hPa U Wind",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(850),
@@ -1458,7 +1460,7 @@ const FIELD_850_U: GribFieldSpec = field_spec(
 
 const FIELD_850_V: GribFieldSpec = field_spec(
     "v_850mb",
-    "850mb V Wind",
+    "850 hPa V Wind",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(850),
@@ -1468,7 +1470,7 @@ const FIELD_850_V: GribFieldSpec = field_spec(
 
 const FIELD_200_HEIGHT: GribFieldSpec = field_spec(
     "height_200mb",
-    "200mb Height",
+    "200 hPa Height",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(200),
@@ -1481,7 +1483,7 @@ const FIELD_200_HEIGHT: GribFieldSpec = field_spec(
 
 const FIELD_300_HEIGHT: GribFieldSpec = field_spec(
     "height_300mb",
-    "300mb Height",
+    "300 hPa Height",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(300),
@@ -1494,7 +1496,7 @@ const FIELD_300_HEIGHT: GribFieldSpec = field_spec(
 
 const FIELD_250_HEIGHT: GribFieldSpec = field_spec(
     "height_250mb",
-    "250mb Height",
+    "250 hPa Height",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(250),
@@ -1507,7 +1509,7 @@ const FIELD_250_HEIGHT: GribFieldSpec = field_spec(
 
 const FIELD_200_TEMP: GribFieldSpec = field_spec(
     "temperature_200mb",
-    "200mb Temperature",
+    "200 hPa Temperature",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(200),
@@ -1517,7 +1519,7 @@ const FIELD_200_TEMP: GribFieldSpec = field_spec(
 
 const FIELD_300_TEMP: GribFieldSpec = field_spec(
     "temperature_300mb",
-    "300mb Temperature",
+    "300 hPa Temperature",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(300),
@@ -1527,7 +1529,7 @@ const FIELD_300_TEMP: GribFieldSpec = field_spec(
 
 const FIELD_250_TEMP: GribFieldSpec = field_spec(
     "temperature_250mb",
-    "250mb Temperature",
+    "250 hPa Temperature",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(250),
@@ -1537,7 +1539,7 @@ const FIELD_250_TEMP: GribFieldSpec = field_spec(
 
 const FIELD_200_RH: GribFieldSpec = field_spec(
     "rh_200mb",
-    "200mb Relative Humidity",
+    "200 hPa Relative Humidity",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(200),
@@ -1550,7 +1552,7 @@ const FIELD_200_RH: GribFieldSpec = field_spec(
 
 const FIELD_300_RH: GribFieldSpec = field_spec(
     "rh_300mb",
-    "300mb Relative Humidity",
+    "300 hPa Relative Humidity",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(300),
@@ -1563,7 +1565,7 @@ const FIELD_300_RH: GribFieldSpec = field_spec(
 
 const FIELD_200_ABSOLUTE_VORTICITY: GribFieldSpec = field_spec(
     "absolute_vorticity_200mb",
-    "200mb Absolute Vorticity",
+    "200 hPa Absolute Vorticity",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(200),
@@ -1576,7 +1578,7 @@ const FIELD_200_ABSOLUTE_VORTICITY: GribFieldSpec = field_spec(
 
 const FIELD_300_ABSOLUTE_VORTICITY: GribFieldSpec = field_spec(
     "absolute_vorticity_300mb",
-    "300mb Absolute Vorticity",
+    "300 hPa Absolute Vorticity",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(300),
@@ -1589,7 +1591,7 @@ const FIELD_300_ABSOLUTE_VORTICITY: GribFieldSpec = field_spec(
 
 const FIELD_200_U: GribFieldSpec = field_spec(
     "u_200mb",
-    "200mb U Wind",
+    "200 hPa U Wind",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(200),
@@ -1599,7 +1601,7 @@ const FIELD_200_U: GribFieldSpec = field_spec(
 
 const FIELD_200_V: GribFieldSpec = field_spec(
     "v_200mb",
-    "200mb V Wind",
+    "200 hPa V Wind",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(200),
@@ -1609,7 +1611,7 @@ const FIELD_200_V: GribFieldSpec = field_spec(
 
 const FIELD_300_U: GribFieldSpec = field_spec(
     "u_300mb",
-    "300mb U Wind",
+    "300 hPa U Wind",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(300),
@@ -1619,7 +1621,7 @@ const FIELD_300_U: GribFieldSpec = field_spec(
 
 const FIELD_300_V: GribFieldSpec = field_spec(
     "v_300mb",
-    "300mb V Wind",
+    "300 hPa V Wind",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(300),
@@ -1629,7 +1631,7 @@ const FIELD_300_V: GribFieldSpec = field_spec(
 
 const FIELD_250_U: GribFieldSpec = field_spec(
     "u_250mb",
-    "250mb U Wind",
+    "250 hPa U Wind",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(250),
@@ -1639,7 +1641,7 @@ const FIELD_250_U: GribFieldSpec = field_spec(
 
 const FIELD_250_V: GribFieldSpec = field_spec(
     "v_250mb",
-    "250mb V Wind",
+    "250 hPa V Wind",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(250),
@@ -1649,7 +1651,7 @@ const FIELD_250_V: GribFieldSpec = field_spec(
 
 const FIELD_2M_TEMP: GribFieldSpec = field_spec(
     "temperature_2m_agl",
-    "2m AGL Temperature",
+    "2 m Temperature",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -1659,7 +1661,7 @@ const FIELD_2M_TEMP: GribFieldSpec = field_spec(
 
 const FIELD_GEFS_AVG_2M_TEMP: GribFieldSpec = field_spec(
     "gefs_mean_temperature_2m_agl",
-    "GEFS 2m AGL Temperature Mean",
+    "GEFS 2 m Temperature Mean",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -1669,7 +1671,7 @@ const FIELD_GEFS_AVG_2M_TEMP: GribFieldSpec = field_spec(
 
 const FIELD_GEFS_SPR_2M_TEMP_STDDEV: GribFieldSpec = field_spec(
     "gefs_spread_temperature_2m_agl_stddev",
-    "GEFS 2m AGL Temperature Spread",
+    "GEFS 2 m Temperature Spread",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -1682,7 +1684,7 @@ const FIELD_GEFS_SPR_2M_TEMP_STDDEV: GribFieldSpec = field_spec(
 
 const FIELD_GEFS_AVG_2M_RH: GribFieldSpec = field_spec(
     "gefs_mean_relative_humidity_2m_agl",
-    "GEFS 2m AGL Relative Humidity Mean",
+    "GEFS 2 m Relative Humidity Mean",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -1692,7 +1694,7 @@ const FIELD_GEFS_AVG_2M_RH: GribFieldSpec = field_spec(
 
 const FIELD_GEFS_SPR_2M_RH_STDDEV: GribFieldSpec = field_spec(
     "gefs_spread_relative_humidity_2m_agl_stddev",
-    "GEFS 2m AGL Relative Humidity Spread",
+    "GEFS 2 m Relative Humidity Spread",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -1724,7 +1726,7 @@ const fn qmd_height_agl_stat_field_spec(
 
 const FIELD_QMD_2M_TEMP_MEAN: GribFieldSpec = field_spec(
     "qmd_temperature_2m_agl_mean",
-    "NBM QMD 2m AGL Temperature Mean",
+    "NBM 2 m Temperature Mean",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -1734,7 +1736,7 @@ const FIELD_QMD_2M_TEMP_MEAN: GribFieldSpec = field_spec(
 
 const FIELD_QMD_2M_TEMP_STDDEV: GribFieldSpec = field_spec(
     "qmd_temperature_2m_agl_stddev",
-    "NBM QMD 2m AGL Temperature Std Dev",
+    "NBM 2 m Temperature Standard Deviation",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -1747,7 +1749,7 @@ const FIELD_QMD_2M_TEMP_STDDEV: GribFieldSpec = field_spec(
 
 const FIELD_QMD_2M_TEMP_P05: GribFieldSpec = field_spec(
     "qmd_temperature_2m_agl_p05",
-    "NBM QMD 2m AGL Temperature P05",
+    "NBM 2 m Temperature 5th Percentile",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -1757,7 +1759,7 @@ const FIELD_QMD_2M_TEMP_P05: GribFieldSpec = field_spec(
 
 const FIELD_QMD_2M_TEMP_P10: GribFieldSpec = field_spec(
     "qmd_temperature_2m_agl_p10",
-    "NBM QMD 2m AGL Temperature P10",
+    "NBM 2 m Temperature 10th Percentile",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -1767,7 +1769,7 @@ const FIELD_QMD_2M_TEMP_P10: GribFieldSpec = field_spec(
 
 const FIELD_QMD_2M_TEMP_P25: GribFieldSpec = field_spec(
     "qmd_temperature_2m_agl_p25",
-    "NBM QMD 2m AGL Temperature P25",
+    "NBM 2 m Temperature 25th Percentile",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -1777,7 +1779,7 @@ const FIELD_QMD_2M_TEMP_P25: GribFieldSpec = field_spec(
 
 const FIELD_QMD_2M_TEMP_P50: GribFieldSpec = field_spec(
     "qmd_temperature_2m_agl_p50",
-    "NBM QMD 2m AGL Temperature P50",
+    "NBM 2 m Temperature 50th Percentile",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -1787,7 +1789,7 @@ const FIELD_QMD_2M_TEMP_P50: GribFieldSpec = field_spec(
 
 const FIELD_QMD_2M_TEMP_P75: GribFieldSpec = field_spec(
     "qmd_temperature_2m_agl_p75",
-    "NBM QMD 2m AGL Temperature P75",
+    "NBM 2 m Temperature 75th Percentile",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -1797,7 +1799,7 @@ const FIELD_QMD_2M_TEMP_P75: GribFieldSpec = field_spec(
 
 const FIELD_QMD_2M_TEMP_P90: GribFieldSpec = field_spec(
     "qmd_temperature_2m_agl_p90",
-    "NBM QMD 2m AGL Temperature P90",
+    "NBM 2 m Temperature 90th Percentile",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -1807,7 +1809,7 @@ const FIELD_QMD_2M_TEMP_P90: GribFieldSpec = field_spec(
 
 const FIELD_QMD_2M_TEMP_P95: GribFieldSpec = field_spec(
     "qmd_temperature_2m_agl_p95",
-    "NBM QMD 2m AGL Temperature P95",
+    "NBM 2 m Temperature 95th Percentile",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -1817,7 +1819,7 @@ const FIELD_QMD_2M_TEMP_P95: GribFieldSpec = field_spec(
 
 const FIELD_QMD_PROB_2M_TEMP_BELOW_270P928K: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_probability_temperature_2m_agl_lt_270p928k",
-    "NBM QMD Probability 2m AGL Temperature < 270.928 K",
+    "NBM Probability of 2 m Temperature Below 28 °F",
     CanonicalField::Temperature,
     2,
     FieldProduct::Probability(ProbabilitySelection::below_milli(270_928)),
@@ -1826,7 +1828,7 @@ const FIELD_QMD_PROB_2M_TEMP_BELOW_270P928K: GribFieldSpec = qmd_height_agl_stat
 
 const FIELD_QMD_PROB_2M_TEMP_BELOW_273P15K: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_probability_temperature_2m_agl_lt_273p15k",
-    "NBM QMD Probability 2m AGL Temperature < 273.15 K",
+    "NBM Probability of 2 m Temperature Below 32 °F",
     CanonicalField::Temperature,
     2,
     FieldProduct::Probability(ProbabilitySelection::below_milli(273_150)),
@@ -1835,7 +1837,7 @@ const FIELD_QMD_PROB_2M_TEMP_BELOW_273P15K: GribFieldSpec = qmd_height_agl_stat_
 
 const FIELD_QMD_PROB_2M_TEMP_ABOVE_299P817K: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_probability_temperature_2m_agl_gt_299p817k",
-    "NBM QMD Probability 2m AGL Temperature > 299.817 K",
+    "NBM Probability of 2 m Temperature Above 80 °F",
     CanonicalField::Temperature,
     2,
     FieldProduct::Probability(ProbabilitySelection::above_milli(299_817)),
@@ -1844,7 +1846,7 @@ const FIELD_QMD_PROB_2M_TEMP_ABOVE_299P817K: GribFieldSpec = qmd_height_agl_stat
 
 const FIELD_QMD_PROB_2M_TEMP_ABOVE_305P372K: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_probability_temperature_2m_agl_gt_305p372k",
-    "NBM QMD Probability 2m AGL Temperature > 305.372 K",
+    "NBM Probability of 2 m Temperature Above 90 °F",
     CanonicalField::Temperature,
     2,
     FieldProduct::Probability(ProbabilitySelection::above_milli(305_372)),
@@ -1853,7 +1855,7 @@ const FIELD_QMD_PROB_2M_TEMP_ABOVE_305P372K: GribFieldSpec = qmd_height_agl_stat
 
 const FIELD_QMD_PROB_2M_TEMP_ABOVE_310P928K: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_probability_temperature_2m_agl_gt_310p928k",
-    "NBM QMD Probability 2m AGL Temperature > 310.928 K",
+    "NBM Probability of 2 m Temperature Above 100 °F",
     CanonicalField::Temperature,
     2,
     FieldProduct::Probability(ProbabilitySelection::above_milli(310_928)),
@@ -1862,7 +1864,7 @@ const FIELD_QMD_PROB_2M_TEMP_ABOVE_310P928K: GribFieldSpec = qmd_height_agl_stat
 
 const FIELD_QMD_PROB_2M_TEMP_ABOVE_316P483K: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_probability_temperature_2m_agl_gt_316p483k",
-    "NBM QMD Probability 2m AGL Temperature > 316.483 K",
+    "NBM Probability of 2 m Temperature Above 110 °F",
     CanonicalField::Temperature,
     2,
     FieldProduct::Probability(ProbabilitySelection::above_milli(316_483)),
@@ -1871,7 +1873,7 @@ const FIELD_QMD_PROB_2M_TEMP_ABOVE_316P483K: GribFieldSpec = qmd_height_agl_stat
 
 const FIELD_QMD_2M_DEWPOINT_MEAN: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_dewpoint_2m_agl_mean",
-    "NBM QMD 2m AGL Dewpoint Mean",
+    "NBM 2 m Dewpoint Mean",
     CanonicalField::Dewpoint,
     2,
     FieldProduct::EnsembleMean,
@@ -1880,7 +1882,7 @@ const FIELD_QMD_2M_DEWPOINT_MEAN: GribFieldSpec = qmd_height_agl_stat_field_spec
 
 const FIELD_QMD_2M_DEWPOINT_STDDEV: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_dewpoint_2m_agl_stddev",
-    "NBM QMD 2m AGL Dewpoint Std Dev",
+    "NBM 2 m Dewpoint Standard Deviation",
     CanonicalField::Dewpoint,
     2,
     FieldProduct::EnsembleStandardDeviation,
@@ -1889,7 +1891,7 @@ const FIELD_QMD_2M_DEWPOINT_STDDEV: GribFieldSpec = qmd_height_agl_stat_field_sp
 
 const FIELD_QMD_2M_DEWPOINT_P05: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_dewpoint_2m_agl_p05",
-    "NBM QMD 2m AGL Dewpoint P05",
+    "NBM 2 m Dewpoint 5th Percentile",
     CanonicalField::Dewpoint,
     2,
     FieldProduct::Percentile(5),
@@ -1898,7 +1900,7 @@ const FIELD_QMD_2M_DEWPOINT_P05: GribFieldSpec = qmd_height_agl_stat_field_spec(
 
 const FIELD_QMD_2M_DEWPOINT_P10: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_dewpoint_2m_agl_p10",
-    "NBM QMD 2m AGL Dewpoint P10",
+    "NBM 2 m Dewpoint 10th Percentile",
     CanonicalField::Dewpoint,
     2,
     FieldProduct::Percentile(10),
@@ -1907,7 +1909,7 @@ const FIELD_QMD_2M_DEWPOINT_P10: GribFieldSpec = qmd_height_agl_stat_field_spec(
 
 const FIELD_QMD_2M_DEWPOINT_P25: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_dewpoint_2m_agl_p25",
-    "NBM QMD 2m AGL Dewpoint P25",
+    "NBM 2 m Dewpoint 25th Percentile",
     CanonicalField::Dewpoint,
     2,
     FieldProduct::Percentile(25),
@@ -1916,7 +1918,7 @@ const FIELD_QMD_2M_DEWPOINT_P25: GribFieldSpec = qmd_height_agl_stat_field_spec(
 
 const FIELD_QMD_2M_DEWPOINT_P50: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_dewpoint_2m_agl_p50",
-    "NBM QMD 2m AGL Dewpoint P50",
+    "NBM 2 m Dewpoint 50th Percentile",
     CanonicalField::Dewpoint,
     2,
     FieldProduct::Percentile(50),
@@ -1925,7 +1927,7 @@ const FIELD_QMD_2M_DEWPOINT_P50: GribFieldSpec = qmd_height_agl_stat_field_spec(
 
 const FIELD_QMD_2M_DEWPOINT_P75: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_dewpoint_2m_agl_p75",
-    "NBM QMD 2m AGL Dewpoint P75",
+    "NBM 2 m Dewpoint 75th Percentile",
     CanonicalField::Dewpoint,
     2,
     FieldProduct::Percentile(75),
@@ -1934,7 +1936,7 @@ const FIELD_QMD_2M_DEWPOINT_P75: GribFieldSpec = qmd_height_agl_stat_field_spec(
 
 const FIELD_QMD_2M_DEWPOINT_P90: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_dewpoint_2m_agl_p90",
-    "NBM QMD 2m AGL Dewpoint P90",
+    "NBM 2 m Dewpoint 90th Percentile",
     CanonicalField::Dewpoint,
     2,
     FieldProduct::Percentile(90),
@@ -1943,7 +1945,7 @@ const FIELD_QMD_2M_DEWPOINT_P90: GribFieldSpec = qmd_height_agl_stat_field_spec(
 
 const FIELD_QMD_2M_DEWPOINT_P95: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_dewpoint_2m_agl_p95",
-    "NBM QMD 2m AGL Dewpoint P95",
+    "NBM 2 m Dewpoint 95th Percentile",
     CanonicalField::Dewpoint,
     2,
     FieldProduct::Percentile(95),
@@ -1952,7 +1954,7 @@ const FIELD_QMD_2M_DEWPOINT_P95: GribFieldSpec = qmd_height_agl_stat_field_spec(
 
 const FIELD_QMD_PROB_2M_DEWPOINT_BELOW_273P15K: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_probability_dewpoint_2m_agl_lt_273p15k",
-    "NBM QMD Probability 2m AGL Dewpoint < 273.15 K",
+    "NBM Probability of 2 m Dewpoint Below 32 °F",
     CanonicalField::Dewpoint,
     2,
     FieldProduct::Probability(ProbabilitySelection::below_milli(273_150)),
@@ -1961,7 +1963,7 @@ const FIELD_QMD_PROB_2M_DEWPOINT_BELOW_273P15K: GribFieldSpec = qmd_height_agl_s
 
 const FIELD_QMD_PROB_2M_DEWPOINT_ABOVE_288P706K: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_probability_dewpoint_2m_agl_gt_288p706k",
-    "NBM QMD Probability 2m AGL Dewpoint > 288.706 K",
+    "NBM Probability of 2 m Dewpoint Above 60 °F",
     CanonicalField::Dewpoint,
     2,
     FieldProduct::Probability(ProbabilitySelection::above_milli(288_706)),
@@ -1970,7 +1972,7 @@ const FIELD_QMD_PROB_2M_DEWPOINT_ABOVE_288P706K: GribFieldSpec = qmd_height_agl_
 
 const FIELD_QMD_PROB_2M_DEWPOINT_ABOVE_291P483K: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_probability_dewpoint_2m_agl_gt_291p483k",
-    "NBM QMD Probability 2m AGL Dewpoint > 291.483 K",
+    "NBM Probability of 2 m Dewpoint Above 65 °F",
     CanonicalField::Dewpoint,
     2,
     FieldProduct::Probability(ProbabilitySelection::above_milli(291_483)),
@@ -1979,7 +1981,7 @@ const FIELD_QMD_PROB_2M_DEWPOINT_ABOVE_291P483K: GribFieldSpec = qmd_height_agl_
 
 const FIELD_QMD_PROB_2M_DEWPOINT_ABOVE_294P261K: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_probability_dewpoint_2m_agl_gt_294p261k",
-    "NBM QMD Probability 2m AGL Dewpoint > 294.261 K",
+    "NBM Probability of 2 m Dewpoint Above 70 °F",
     CanonicalField::Dewpoint,
     2,
     FieldProduct::Probability(ProbabilitySelection::above_milli(294_261)),
@@ -1988,7 +1990,7 @@ const FIELD_QMD_PROB_2M_DEWPOINT_ABOVE_294P261K: GribFieldSpec = qmd_height_agl_
 
 const FIELD_QMD_PROB_2M_DEWPOINT_ABOVE_297P039K: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_probability_dewpoint_2m_agl_gt_297p039k",
-    "NBM QMD Probability 2m AGL Dewpoint > 297.039 K",
+    "NBM Probability of 2 m Dewpoint Above 75 °F",
     CanonicalField::Dewpoint,
     2,
     FieldProduct::Probability(ProbabilitySelection::above_milli(297_039)),
@@ -1997,7 +1999,7 @@ const FIELD_QMD_PROB_2M_DEWPOINT_ABOVE_297P039K: GribFieldSpec = qmd_height_agl_
 
 const FIELD_QMD_2M_RH_P05: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_relative_humidity_2m_agl_p05",
-    "NBM QMD 2m AGL Relative Humidity P05",
+    "NBM 2 m Relative Humidity 5th Percentile",
     CanonicalField::RelativeHumidity,
     2,
     FieldProduct::Percentile(5),
@@ -2006,7 +2008,7 @@ const FIELD_QMD_2M_RH_P05: GribFieldSpec = qmd_height_agl_stat_field_spec(
 
 const FIELD_QMD_2M_RH_P10: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_relative_humidity_2m_agl_p10",
-    "NBM QMD 2m AGL Relative Humidity P10",
+    "NBM 2 m Relative Humidity 10th Percentile",
     CanonicalField::RelativeHumidity,
     2,
     FieldProduct::Percentile(10),
@@ -2015,7 +2017,7 @@ const FIELD_QMD_2M_RH_P10: GribFieldSpec = qmd_height_agl_stat_field_spec(
 
 const FIELD_QMD_2M_RH_P25: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_relative_humidity_2m_agl_p25",
-    "NBM QMD 2m AGL Relative Humidity P25",
+    "NBM 2 m Relative Humidity 25th Percentile",
     CanonicalField::RelativeHumidity,
     2,
     FieldProduct::Percentile(25),
@@ -2024,7 +2026,7 @@ const FIELD_QMD_2M_RH_P25: GribFieldSpec = qmd_height_agl_stat_field_spec(
 
 const FIELD_QMD_2M_RH_P50: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_relative_humidity_2m_agl_p50",
-    "NBM QMD 2m AGL Relative Humidity P50",
+    "NBM 2 m Relative Humidity 50th Percentile",
     CanonicalField::RelativeHumidity,
     2,
     FieldProduct::Percentile(50),
@@ -2033,7 +2035,7 @@ const FIELD_QMD_2M_RH_P50: GribFieldSpec = qmd_height_agl_stat_field_spec(
 
 const FIELD_QMD_2M_RH_P75: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_relative_humidity_2m_agl_p75",
-    "NBM QMD 2m AGL Relative Humidity P75",
+    "NBM 2 m Relative Humidity 75th Percentile",
     CanonicalField::RelativeHumidity,
     2,
     FieldProduct::Percentile(75),
@@ -2042,7 +2044,7 @@ const FIELD_QMD_2M_RH_P75: GribFieldSpec = qmd_height_agl_stat_field_spec(
 
 const FIELD_QMD_2M_RH_P90: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_relative_humidity_2m_agl_p90",
-    "NBM QMD 2m AGL Relative Humidity P90",
+    "NBM 2 m Relative Humidity 90th Percentile",
     CanonicalField::RelativeHumidity,
     2,
     FieldProduct::Percentile(90),
@@ -2051,7 +2053,7 @@ const FIELD_QMD_2M_RH_P90: GribFieldSpec = qmd_height_agl_stat_field_spec(
 
 const FIELD_QMD_2M_RH_P95: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_relative_humidity_2m_agl_p95",
-    "NBM QMD 2m AGL Relative Humidity P95",
+    "NBM 2 m Relative Humidity 95th Percentile",
     CanonicalField::RelativeHumidity,
     2,
     FieldProduct::Percentile(95),
@@ -2060,7 +2062,7 @@ const FIELD_QMD_2M_RH_P95: GribFieldSpec = qmd_height_agl_stat_field_spec(
 
 const FIELD_AIGEFS_SPR_2M_TEMP_STDDEV: GribFieldSpec = field_spec(
     "aigefs_spread_temperature_2m_agl_stddev",
-    "AI-GEFS 2m AGL Temperature Spread",
+    "AI-GEFS 2 m Temperature Spread",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -2073,7 +2075,7 @@ const FIELD_AIGEFS_SPR_2M_TEMP_STDDEV: GribFieldSpec = field_spec(
 
 const FIELD_HGEFS_SPR_2M_TEMP_STDDEV: GribFieldSpec = field_spec(
     "hgefs_spread_temperature_2m_agl_stddev",
-    "HGEFS 2m AGL Temperature Spread",
+    "HGEFS 2 m Temperature Spread",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -2086,7 +2088,7 @@ const FIELD_HGEFS_SPR_2M_TEMP_STDDEV: GribFieldSpec = field_spec(
 
 const FIELD_HREF_SPRD_2M_TEMP: GribFieldSpec = field_spec(
     "href_spread_temperature_2m_agl",
-    "HREF 2m AGL Temperature Spread",
+    "HREF 2 m Temperature Spread",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -2099,7 +2101,7 @@ const FIELD_HREF_SPRD_2M_TEMP: GribFieldSpec = field_spec(
 
 const FIELD_HREF_MEAN_2M_TEMP: GribFieldSpec = field_spec(
     "href_mean_temperature_2m_agl",
-    "HREF 2m AGL Temperature Mean",
+    "HREF 2 m Temperature Mean",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -2109,7 +2111,7 @@ const FIELD_HREF_MEAN_2M_TEMP: GribFieldSpec = field_spec(
 
 const FIELD_REFS_SPRD_2M_TEMP: GribFieldSpec = field_spec(
     "refs_spread_temperature_2m_agl",
-    "REFS 2m AGL Temperature Spread",
+    "REFS 2 m Temperature Spread",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -2122,7 +2124,7 @@ const FIELD_REFS_SPRD_2M_TEMP: GribFieldSpec = field_spec(
 
 const FIELD_2M_DEWPOINT: GribFieldSpec = field_spec(
     "dewpoint_2m_agl",
-    "2m AGL Dewpoint",
+    "2 m Dewpoint",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -2132,7 +2134,7 @@ const FIELD_2M_DEWPOINT: GribFieldSpec = field_spec(
 
 const FIELD_HREF_SPRD_2M_DEWPOINT: GribFieldSpec = field_spec(
     "href_spread_dewpoint_2m_agl",
-    "HREF 2m AGL Dewpoint Spread",
+    "HREF 2 m Dewpoint Spread",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -2145,7 +2147,7 @@ const FIELD_HREF_SPRD_2M_DEWPOINT: GribFieldSpec = field_spec(
 
 const FIELD_HREF_MEAN_2M_DEWPOINT: GribFieldSpec = field_spec(
     "href_mean_dewpoint_2m_agl",
-    "HREF 2m AGL Dewpoint Mean",
+    "HREF 2 m Dewpoint Mean",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -2155,7 +2157,7 @@ const FIELD_HREF_MEAN_2M_DEWPOINT: GribFieldSpec = field_spec(
 
 const FIELD_REFS_SPRD_2M_DEWPOINT: GribFieldSpec = field_spec(
     "refs_spread_dewpoint_2m_agl",
-    "REFS 2m AGL Dewpoint Spread",
+    "REFS 2 m Dewpoint Spread",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -2168,7 +2170,7 @@ const FIELD_REFS_SPRD_2M_DEWPOINT: GribFieldSpec = field_spec(
 
 const FIELD_2M_RH: GribFieldSpec = field_spec(
     "relative_humidity_2m_agl",
-    "2m AGL Relative Humidity",
+    "2 m Relative Humidity",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -2181,7 +2183,7 @@ const FIELD_2M_RH: GribFieldSpec = field_spec(
 
 const FIELD_10M_U: GribFieldSpec = field_spec(
     "u_10m_agl",
-    "10m AGL U Wind",
+    "10 m U Wind",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(10),
@@ -2191,7 +2193,7 @@ const FIELD_10M_U: GribFieldSpec = field_spec(
 
 const FIELD_10M_V: GribFieldSpec = field_spec(
     "v_10m_agl",
-    "10m AGL V Wind",
+    "10 m V Wind",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(10),
@@ -2208,7 +2210,7 @@ const FIELD_10M_V: GribFieldSpec = field_spec(
 /// rendered it until `10m_wind_speed_and_direction` existed.
 const FIELD_10M_WIND_SPEED: GribFieldSpec = field_spec(
     "wind_speed_10m_agl",
-    "10m AGL Wind Speed",
+    "10 m Wind Speed",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(10),
@@ -2218,7 +2220,7 @@ const FIELD_10M_WIND_SPEED: GribFieldSpec = field_spec(
 
 const FIELD_GEFS_AVG_10M_U: GribFieldSpec = field_spec(
     "gefs_mean_u_10m_agl",
-    "GEFS 10m AGL U Wind Mean",
+    "GEFS 10 m U Wind Mean",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(10),
@@ -2228,7 +2230,7 @@ const FIELD_GEFS_AVG_10M_U: GribFieldSpec = field_spec(
 
 const FIELD_GEFS_AVG_10M_V: GribFieldSpec = field_spec(
     "gefs_mean_v_10m_agl",
-    "GEFS 10m AGL V Wind Mean",
+    "GEFS 10 m V Wind Mean",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(10),
@@ -2238,7 +2240,7 @@ const FIELD_GEFS_AVG_10M_V: GribFieldSpec = field_spec(
 
 const FIELD_10M_WIND_GUST: GribFieldSpec = field_spec(
     "wind_gust_10m_agl",
-    "10m AGL Wind Gust",
+    "10 m Wind Gust",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(10),
@@ -2257,7 +2259,7 @@ const FIELD_10M_WIND_GUST: GribFieldSpec = field_spec(
 
 const FIELD_QMD_10M_WIND_GUST_MEAN: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_wind_gust_10m_agl_mean",
-    "NBM QMD 10m AGL Wind Gust Mean",
+    "NBM 10 m Wind Gust Mean",
     CanonicalField::WindGust,
     10,
     FieldProduct::EnsembleMean,
@@ -2266,7 +2268,7 @@ const FIELD_QMD_10M_WIND_GUST_MEAN: GribFieldSpec = qmd_height_agl_stat_field_sp
 
 const FIELD_QMD_10M_WIND_GUST_STDDEV: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_wind_gust_10m_agl_stddev",
-    "NBM QMD 10m AGL Wind Gust Std Dev",
+    "NBM 10 m Wind Gust Standard Deviation",
     CanonicalField::WindGust,
     10,
     FieldProduct::EnsembleStandardDeviation,
@@ -2275,7 +2277,7 @@ const FIELD_QMD_10M_WIND_GUST_STDDEV: GribFieldSpec = qmd_height_agl_stat_field_
 
 const FIELD_QMD_PROB_10M_WIND_GUST_ABOVE_17P4911MS: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_probability_wind_gust_10m_agl_gt_17p4911ms",
-    "NBM QMD Probability 10m AGL Wind Gust > 17.4911 m/s",
+    "NBM Probability of 10 m Wind Gust Above 34 kt",
     CanonicalField::WindGust,
     10,
     FieldProduct::Probability(ProbabilitySelection::above_milli(17_491)),
@@ -2284,7 +2286,7 @@ const FIELD_QMD_PROB_10M_WIND_GUST_ABOVE_17P4911MS: GribFieldSpec = qmd_height_a
 
 const FIELD_QMD_PROB_10M_WIND_GUST_ABOVE_21P0922MS: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_probability_wind_gust_10m_agl_gt_21p0922ms",
-    "NBM QMD Probability 10m AGL Wind Gust > 21.0922 m/s",
+    "NBM Probability of 10 m Wind Gust Above 41 kt",
     CanonicalField::WindGust,
     10,
     FieldProduct::Probability(ProbabilitySelection::above_milli(21_092)),
@@ -2293,7 +2295,7 @@ const FIELD_QMD_PROB_10M_WIND_GUST_ABOVE_21P0922MS: GribFieldSpec = qmd_height_a
 
 const FIELD_QMD_PROB_10M_WIND_GUST_ABOVE_24P6933MS: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_probability_wind_gust_10m_agl_gt_24p6933ms",
-    "NBM QMD Probability 10m AGL Wind Gust > 24.6933 m/s",
+    "NBM Probability of 10 m Wind Gust Above 48 kt",
     CanonicalField::WindGust,
     10,
     FieldProduct::Probability(ProbabilitySelection::above_milli(24_693)),
@@ -2302,7 +2304,7 @@ const FIELD_QMD_PROB_10M_WIND_GUST_ABOVE_24P6933MS: GribFieldSpec = qmd_height_a
 
 const FIELD_QMD_PROB_10M_WIND_GUST_ABOVE_28P8089MS: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_probability_wind_gust_10m_agl_gt_28p8089ms",
-    "NBM QMD Probability 10m AGL Wind Gust > 28.8089 m/s",
+    "NBM Probability of 10 m Wind Gust Above 56 kt",
     CanonicalField::WindGust,
     10,
     FieldProduct::Probability(ProbabilitySelection::above_milli(28_809)),
@@ -2311,7 +2313,7 @@ const FIELD_QMD_PROB_10M_WIND_GUST_ABOVE_28P8089MS: GribFieldSpec = qmd_height_a
 
 const FIELD_QMD_PROB_10M_WIND_GUST_ABOVE_32P9244MS: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_probability_wind_gust_10m_agl_gt_32p9244ms",
-    "NBM QMD Probability 10m AGL Wind Gust > 32.9244 m/s",
+    "NBM Probability of 10 m Wind Gust Above 64 kt",
     CanonicalField::WindGust,
     10,
     FieldProduct::Probability(ProbabilitySelection::above_milli(32_924)),
@@ -2320,7 +2322,7 @@ const FIELD_QMD_PROB_10M_WIND_GUST_ABOVE_32P9244MS: GribFieldSpec = qmd_height_a
 
 const FIELD_QMD_10M_WIND_GUST_P05: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_wind_gust_10m_agl_p05",
-    "NBM QMD 10m AGL Wind Gust P05",
+    "NBM 10 m Wind Gust 5th Percentile",
     CanonicalField::WindGust,
     10,
     FieldProduct::Percentile(5),
@@ -2329,7 +2331,7 @@ const FIELD_QMD_10M_WIND_GUST_P05: GribFieldSpec = qmd_height_agl_stat_field_spe
 
 const FIELD_QMD_10M_WIND_GUST_P10: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_wind_gust_10m_agl_p10",
-    "NBM QMD 10m AGL Wind Gust P10",
+    "NBM 10 m Wind Gust 10th Percentile",
     CanonicalField::WindGust,
     10,
     FieldProduct::Percentile(10),
@@ -2338,7 +2340,7 @@ const FIELD_QMD_10M_WIND_GUST_P10: GribFieldSpec = qmd_height_agl_stat_field_spe
 
 const FIELD_QMD_10M_WIND_GUST_P25: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_wind_gust_10m_agl_p25",
-    "NBM QMD 10m AGL Wind Gust P25",
+    "NBM 10 m Wind Gust 25th Percentile",
     CanonicalField::WindGust,
     10,
     FieldProduct::Percentile(25),
@@ -2347,7 +2349,7 @@ const FIELD_QMD_10M_WIND_GUST_P25: GribFieldSpec = qmd_height_agl_stat_field_spe
 
 const FIELD_QMD_10M_WIND_GUST_P50: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_wind_gust_10m_agl_p50",
-    "NBM QMD 10m AGL Wind Gust P50",
+    "NBM 10 m Wind Gust 50th Percentile",
     CanonicalField::WindGust,
     10,
     FieldProduct::Percentile(50),
@@ -2356,7 +2358,7 @@ const FIELD_QMD_10M_WIND_GUST_P50: GribFieldSpec = qmd_height_agl_stat_field_spe
 
 const FIELD_QMD_10M_WIND_GUST_P75: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_wind_gust_10m_agl_p75",
-    "NBM QMD 10m AGL Wind Gust P75",
+    "NBM 10 m Wind Gust 75th Percentile",
     CanonicalField::WindGust,
     10,
     FieldProduct::Percentile(75),
@@ -2365,7 +2367,7 @@ const FIELD_QMD_10M_WIND_GUST_P75: GribFieldSpec = qmd_height_agl_stat_field_spe
 
 const FIELD_QMD_10M_WIND_GUST_P90: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_wind_gust_10m_agl_p90",
-    "NBM QMD 10m AGL Wind Gust P90",
+    "NBM 10 m Wind Gust 90th Percentile",
     CanonicalField::WindGust,
     10,
     FieldProduct::Percentile(90),
@@ -2374,7 +2376,7 @@ const FIELD_QMD_10M_WIND_GUST_P90: GribFieldSpec = qmd_height_agl_stat_field_spe
 
 const FIELD_QMD_10M_WIND_GUST_P95: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_wind_gust_10m_agl_p95",
-    "NBM QMD 10m AGL Wind Gust P95",
+    "NBM 10 m Wind Gust 95th Percentile",
     CanonicalField::WindGust,
     10,
     FieldProduct::Percentile(95),
@@ -2383,7 +2385,7 @@ const FIELD_QMD_10M_WIND_GUST_P95: GribFieldSpec = qmd_height_agl_stat_field_spe
 
 const FIELD_QMD_10M_WIND_SPEED_MEAN: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_wind_speed_10m_agl_mean",
-    "NBM QMD 10m AGL Wind Speed Mean",
+    "NBM 10 m Wind Speed Mean",
     CanonicalField::WindSpeed,
     10,
     FieldProduct::EnsembleMean,
@@ -2392,7 +2394,7 @@ const FIELD_QMD_10M_WIND_SPEED_MEAN: GribFieldSpec = qmd_height_agl_stat_field_s
 
 const FIELD_QMD_10M_WIND_SPEED_STDDEV: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_wind_speed_10m_agl_stddev",
-    "NBM QMD 10m AGL Wind Speed Std Dev",
+    "NBM 10 m Wind Speed Standard Deviation",
     CanonicalField::WindSpeed,
     10,
     FieldProduct::EnsembleStandardDeviation,
@@ -2401,7 +2403,7 @@ const FIELD_QMD_10M_WIND_SPEED_STDDEV: GribFieldSpec = qmd_height_agl_stat_field
 
 const FIELD_QMD_PROB_10M_WIND_SPEED_ABOVE_8P7456MS: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_probability_wind_speed_10m_agl_gt_8p7456ms",
-    "NBM QMD Probability 10m AGL Wind Speed > 8.7456 m/s",
+    "NBM Probability of 10 m Wind Speed Above 17 kt",
     CanonicalField::WindSpeed,
     10,
     FieldProduct::Probability(ProbabilitySelection::above_milli(8_746)),
@@ -2410,7 +2412,7 @@ const FIELD_QMD_PROB_10M_WIND_SPEED_ABOVE_8P7456MS: GribFieldSpec = qmd_height_a
 
 const FIELD_QMD_PROB_10M_WIND_SPEED_ABOVE_11P3177MS: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_probability_wind_speed_10m_agl_gt_11p3177ms",
-    "NBM QMD Probability 10m AGL Wind Speed > 11.3177 m/s",
+    "NBM Probability of 10 m Wind Speed Above 22 kt",
     CanonicalField::WindSpeed,
     10,
     FieldProduct::Probability(ProbabilitySelection::above_milli(11_318)),
@@ -2419,7 +2421,7 @@ const FIELD_QMD_PROB_10M_WIND_SPEED_ABOVE_11P3177MS: GribFieldSpec = qmd_height_
 
 const FIELD_QMD_PROB_10M_WIND_SPEED_ABOVE_15P4333MS: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_probability_wind_speed_10m_agl_gt_15p4333ms",
-    "NBM QMD Probability 10m AGL Wind Speed > 15.4333 m/s",
+    "NBM Probability of 10 m Wind Speed Above 30 kt",
     CanonicalField::WindSpeed,
     10,
     FieldProduct::Probability(ProbabilitySelection::above_milli(15_433)),
@@ -2428,7 +2430,7 @@ const FIELD_QMD_PROB_10M_WIND_SPEED_ABOVE_15P4333MS: GribFieldSpec = qmd_height_
 
 const FIELD_QMD_PROB_10M_WIND_SPEED_ABOVE_17P4911MS: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_probability_wind_speed_10m_agl_gt_17p4911ms",
-    "NBM QMD Probability 10m AGL Wind Speed > 17.4911 m/s",
+    "NBM Probability of 10 m Wind Speed Above 34 kt",
     CanonicalField::WindSpeed,
     10,
     FieldProduct::Probability(ProbabilitySelection::above_milli(17_491)),
@@ -2437,7 +2439,7 @@ const FIELD_QMD_PROB_10M_WIND_SPEED_ABOVE_17P4911MS: GribFieldSpec = qmd_height_
 
 const FIELD_QMD_PROB_10M_WIND_SPEED_ABOVE_24P6933MS: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_probability_wind_speed_10m_agl_gt_24p6933ms",
-    "NBM QMD Probability 10m AGL Wind Speed > 24.6933 m/s",
+    "NBM Probability of 10 m Wind Speed Above 48 kt",
     CanonicalField::WindSpeed,
     10,
     FieldProduct::Probability(ProbabilitySelection::above_milli(24_693)),
@@ -2446,7 +2448,7 @@ const FIELD_QMD_PROB_10M_WIND_SPEED_ABOVE_24P6933MS: GribFieldSpec = qmd_height_
 
 const FIELD_QMD_10M_WIND_SPEED_P05: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_wind_speed_10m_agl_p05",
-    "NBM QMD 10m AGL Wind Speed P05",
+    "NBM 10 m Wind Speed 5th Percentile",
     CanonicalField::WindSpeed,
     10,
     FieldProduct::Percentile(5),
@@ -2455,7 +2457,7 @@ const FIELD_QMD_10M_WIND_SPEED_P05: GribFieldSpec = qmd_height_agl_stat_field_sp
 
 const FIELD_QMD_10M_WIND_SPEED_P10: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_wind_speed_10m_agl_p10",
-    "NBM QMD 10m AGL Wind Speed P10",
+    "NBM 10 m Wind Speed 10th Percentile",
     CanonicalField::WindSpeed,
     10,
     FieldProduct::Percentile(10),
@@ -2464,7 +2466,7 @@ const FIELD_QMD_10M_WIND_SPEED_P10: GribFieldSpec = qmd_height_agl_stat_field_sp
 
 const FIELD_QMD_10M_WIND_SPEED_P25: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_wind_speed_10m_agl_p25",
-    "NBM QMD 10m AGL Wind Speed P25",
+    "NBM 10 m Wind Speed 25th Percentile",
     CanonicalField::WindSpeed,
     10,
     FieldProduct::Percentile(25),
@@ -2473,7 +2475,7 @@ const FIELD_QMD_10M_WIND_SPEED_P25: GribFieldSpec = qmd_height_agl_stat_field_sp
 
 const FIELD_QMD_10M_WIND_SPEED_P50: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_wind_speed_10m_agl_p50",
-    "NBM QMD 10m AGL Wind Speed P50",
+    "NBM 10 m Wind Speed 50th Percentile",
     CanonicalField::WindSpeed,
     10,
     FieldProduct::Percentile(50),
@@ -2482,7 +2484,7 @@ const FIELD_QMD_10M_WIND_SPEED_P50: GribFieldSpec = qmd_height_agl_stat_field_sp
 
 const FIELD_QMD_10M_WIND_SPEED_P75: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_wind_speed_10m_agl_p75",
-    "NBM QMD 10m AGL Wind Speed P75",
+    "NBM 10 m Wind Speed 75th Percentile",
     CanonicalField::WindSpeed,
     10,
     FieldProduct::Percentile(75),
@@ -2491,7 +2493,7 @@ const FIELD_QMD_10M_WIND_SPEED_P75: GribFieldSpec = qmd_height_agl_stat_field_sp
 
 const FIELD_QMD_10M_WIND_SPEED_P90: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_wind_speed_10m_agl_p90",
-    "NBM QMD 10m AGL Wind Speed P90",
+    "NBM 10 m Wind Speed 90th Percentile",
     CanonicalField::WindSpeed,
     10,
     FieldProduct::Percentile(90),
@@ -2500,7 +2502,7 @@ const FIELD_QMD_10M_WIND_SPEED_P90: GribFieldSpec = qmd_height_agl_stat_field_sp
 
 const FIELD_QMD_10M_WIND_SPEED_P95: GribFieldSpec = qmd_height_agl_stat_field_spec(
     "qmd_wind_speed_10m_agl_p95",
-    "NBM QMD 10m AGL Wind Speed P95",
+    "NBM 10 m Wind Speed 95th Percentile",
     CanonicalField::WindSpeed,
     10,
     FieldProduct::Percentile(95),
@@ -2509,7 +2511,7 @@ const FIELD_QMD_10M_WIND_SPEED_P95: GribFieldSpec = qmd_height_agl_stat_field_sp
 
 const FIELD_HREF_SPRD_10M_WIND_SPEED: GribFieldSpec = field_spec(
     "href_spread_wind_speed_10m_agl",
-    "HREF 10m AGL Wind Speed Spread",
+    "HREF 10 m Wind Speed Spread",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(10),
@@ -2522,7 +2524,7 @@ const FIELD_HREF_SPRD_10M_WIND_SPEED: GribFieldSpec = field_spec(
 
 const FIELD_HREF_MEAN_10M_WIND_SPEED: GribFieldSpec = field_spec(
     "href_mean_wind_speed_10m_agl",
-    "HREF 10m AGL Wind Speed Mean",
+    "HREF 10 m Wind Speed Mean",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(10),
@@ -2532,7 +2534,7 @@ const FIELD_HREF_MEAN_10M_WIND_SPEED: GribFieldSpec = field_spec(
 
 const FIELD_REFS_SPRD_10M_WIND_SPEED: GribFieldSpec = field_spec(
     "refs_spread_wind_speed_10m_agl",
-    "REFS 10m AGL Wind Speed Spread",
+    "REFS 10 m Wind Speed Spread",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(10),
@@ -2545,7 +2547,7 @@ const FIELD_REFS_SPRD_10M_WIND_SPEED: GribFieldSpec = field_spec(
 
 const FIELD_SREF_PROB_2M_TEMP_BELOW_FREEZING: GribFieldSpec = field_spec(
     "sref_probability_temperature_2m_agl_lt_273k",
-    "SREF Probability 2m Temperature < 273 K",
+    "SREF Probability of 2 m Temperature Below 273 K",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -2558,7 +2560,7 @@ const FIELD_SREF_PROB_2M_TEMP_BELOW_FREEZING: GribFieldSpec = field_spec(
 
 const FIELD_SREF_PROB_2M_TEMP_ABOVE_298P8K: GribFieldSpec = field_spec(
     "sref_probability_temperature_2m_agl_gt_298p8k",
-    "SREF Probability 2m Temperature > 298.8 K",
+    "SREF Probability of 2 m Temperature Above 298.8 K",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -2571,7 +2573,7 @@ const FIELD_SREF_PROB_2M_TEMP_ABOVE_298P8K: GribFieldSpec = field_spec(
 
 const FIELD_SREF_PROB_850MB_TEMP_BELOW_FREEZING: GribFieldSpec = field_spec(
     "sref_probability_temperature_850mb_lt_273k",
-    "SREF Probability 850mb Temperature < 273 K",
+    "SREF Probability of 850 hPa Temperature Below 273 K",
     ProductFamily::Pressure,
     GribLevelKind::IsobaricHpa,
     Some(850),
@@ -2584,7 +2586,7 @@ const FIELD_SREF_PROB_850MB_TEMP_BELOW_FREEZING: GribFieldSpec = field_spec(
 
 const FIELD_SREF_PROB_VISIBILITY_BELOW_ONE_MILE: GribFieldSpec = field_spec(
     "sref_probability_visibility_surface_lt_1609m",
-    "SREF Probability Visibility < 1609 m",
+    "SREF Probability of Visibility Below 1 mi",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -2597,7 +2599,7 @@ const FIELD_SREF_PROB_VISIBILITY_BELOW_ONE_MILE: GribFieldSpec = field_spec(
 
 const FIELD_SREF_PROB_VISIBILITY_BELOW_402M: GribFieldSpec = field_spec(
     "sref_probability_visibility_surface_lt_402m",
-    "SREF Probability Visibility < 402 m",
+    "SREF Probability of Visibility Below 1/4 mi",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -2610,7 +2612,7 @@ const FIELD_SREF_PROB_VISIBILITY_BELOW_402M: GribFieldSpec = field_spec(
 
 const FIELD_SREF_PROB_VISIBILITY_BELOW_804M: GribFieldSpec = field_spec(
     "sref_probability_visibility_surface_lt_804m",
-    "SREF Probability Visibility < 804 m",
+    "SREF Probability of Visibility Below 1/2 mi",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -2623,7 +2625,7 @@ const FIELD_SREF_PROB_VISIBILITY_BELOW_804M: GribFieldSpec = field_spec(
 
 const FIELD_SREF_PROB_VISIBILITY_BELOW_3218M: GribFieldSpec = field_spec(
     "sref_probability_visibility_surface_lt_3218m",
-    "SREF Probability Visibility < 3218 m",
+    "SREF Probability of Visibility Below 2 mi",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -2636,7 +2638,7 @@ const FIELD_SREF_PROB_VISIBILITY_BELOW_3218M: GribFieldSpec = field_spec(
 
 const FIELD_SREF_PROB_VISIBILITY_BELOW_4827M: GribFieldSpec = field_spec(
     "sref_probability_visibility_surface_lt_4827m",
-    "SREF Probability Visibility < 4827 m",
+    "SREF Probability of Visibility Below 3 mi",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -2649,7 +2651,7 @@ const FIELD_SREF_PROB_VISIBILITY_BELOW_4827M: GribFieldSpec = field_spec(
 
 const FIELD_SREF_PROB_VISIBILITY_BELOW_8046M: GribFieldSpec = field_spec(
     "sref_probability_visibility_surface_lt_8046m",
-    "SREF Probability Visibility < 8046 m",
+    "SREF Probability of Visibility Below 5 mi",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -2662,7 +2664,7 @@ const FIELD_SREF_PROB_VISIBILITY_BELOW_8046M: GribFieldSpec = field_spec(
 
 const FIELD_SREF_PROB_VISIBILITY_BELOW_9654M: GribFieldSpec = field_spec(
     "sref_probability_visibility_surface_lt_9654m",
-    "SREF Probability Visibility < 9654 m",
+    "SREF Probability of Visibility Below 6 mi",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -2675,7 +2677,7 @@ const FIELD_SREF_PROB_VISIBILITY_BELOW_9654M: GribFieldSpec = field_spec(
 
 const FIELD_SREF_PROB_10M_WIND_SPEED_ABOVE_12P89MS: GribFieldSpec = field_spec(
     "sref_probability_wind_speed_10m_agl_gt_12p89ms",
-    "SREF Probability 10m Wind Speed > 12.89 m/s",
+    "SREF Probability of 10 m Wind Speed Above 25 kt",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(10),
@@ -2688,7 +2690,7 @@ const FIELD_SREF_PROB_10M_WIND_SPEED_ABOVE_12P89MS: GribFieldSpec = field_spec(
 
 const FIELD_SREF_PROB_10M_WIND_SPEED_ABOVE_17P5MS: GribFieldSpec = field_spec(
     "sref_probability_wind_speed_10m_agl_gt_17p5ms",
-    "SREF Probability 10m Wind Speed > 17.5 m/s",
+    "SREF Probability of 10 m Wind Speed Above 34 kt",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(10),
@@ -2701,7 +2703,7 @@ const FIELD_SREF_PROB_10M_WIND_SPEED_ABOVE_17P5MS: GribFieldSpec = field_spec(
 
 const FIELD_SREF_PROB_10M_WIND_SPEED_ABOVE_25P78MS: GribFieldSpec = field_spec(
     "sref_probability_wind_speed_10m_agl_gt_25p78ms",
-    "SREF Probability 10m Wind Speed > 25.78 m/s",
+    "SREF Probability of 10 m Wind Speed Above 50 kt",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(10),
@@ -2714,7 +2716,7 @@ const FIELD_SREF_PROB_10M_WIND_SPEED_ABOVE_25P78MS: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_2M_TEMP_BELOW_273P15K: GribFieldSpec = field_spec(
     "refs_probability_temperature_2m_agl_lt_273p15k",
-    "REFS Probability 2m Temperature < 273.15 K",
+    "REFS Probability of 2 m Temperature Below 32 °F",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -2727,7 +2729,7 @@ const FIELD_REFS_PROB_2M_TEMP_BELOW_273P15K: GribFieldSpec = field_spec(
 
 const FIELD_HREF_PROB_2M_TEMP_BELOW_273P15K: GribFieldSpec = field_spec(
     "href_probability_temperature_2m_agl_lt_273p15k",
-    "HREF Probability 2m Temperature < 273.15 K",
+    "HREF Probability of 2 m Temperature Below 32 °F",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -2740,7 +2742,7 @@ const FIELD_HREF_PROB_2M_TEMP_BELOW_273P15K: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_2M_DEWPOINT_ABOVE_291P48K: GribFieldSpec = field_spec(
     "refs_probability_dewpoint_2m_agl_gt_291p48k",
-    "REFS Probability 2m Dewpoint > 291.48 K",
+    "REFS Probability of 2 m Dewpoint Above 65 °F",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -2753,7 +2755,7 @@ const FIELD_REFS_PROB_2M_DEWPOINT_ABOVE_291P48K: GribFieldSpec = field_spec(
 
 const FIELD_HREF_PROB_2M_DEWPOINT_ABOVE_291P48K: GribFieldSpec = field_spec(
     "href_probability_dewpoint_2m_agl_gt_291p48k",
-    "HREF Probability 2m Dewpoint > 291.48 K",
+    "HREF Probability of 2 m Dewpoint Above 65 °F",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -2766,7 +2768,7 @@ const FIELD_HREF_PROB_2M_DEWPOINT_ABOVE_291P48K: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_2M_DEWPOINT_ABOVE_294P26K: GribFieldSpec = field_spec(
     "refs_probability_dewpoint_2m_agl_gt_294p26k",
-    "REFS Probability 2m Dewpoint > 294.26 K",
+    "REFS Probability of 2 m Dewpoint Above 70 °F",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -2779,7 +2781,7 @@ const FIELD_REFS_PROB_2M_DEWPOINT_ABOVE_294P26K: GribFieldSpec = field_spec(
 
 const FIELD_HREF_PROB_2M_DEWPOINT_ABOVE_294P26K: GribFieldSpec = field_spec(
     "href_probability_dewpoint_2m_agl_gt_294p26k",
-    "HREF Probability 2m Dewpoint > 294.26 K",
+    "HREF Probability of 2 m Dewpoint Above 70 °F",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -2792,7 +2794,7 @@ const FIELD_HREF_PROB_2M_DEWPOINT_ABOVE_294P26K: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_PWAT_ABOVE_25MM: GribFieldSpec = field_spec(
     "refs_probability_precipitable_water_gt_25mm",
-    "REFS Probability Precipitable Water > 25 mm",
+    "REFS Probability of Precipitable Water Above 25 mm",
     ProductFamily::Surface,
     GribLevelKind::EntireAtmosphere,
     None,
@@ -2805,7 +2807,7 @@ const FIELD_REFS_PROB_PWAT_ABOVE_25MM: GribFieldSpec = field_spec(
 
 const FIELD_HREF_PROB_PWAT_ABOVE_25MM: GribFieldSpec = field_spec(
     "href_probability_precipitable_water_gt_25mm",
-    "HREF Probability Precipitable Water > 25 mm",
+    "HREF Probability of Precipitable Water Above 25 mm",
     ProductFamily::Surface,
     GribLevelKind::EntireAtmosphere,
     None,
@@ -2818,7 +2820,7 @@ const FIELD_HREF_PROB_PWAT_ABOVE_25MM: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_PWAT_ABOVE_37P5MM: GribFieldSpec = field_spec(
     "refs_probability_precipitable_water_gt_37p5mm",
-    "REFS Probability Precipitable Water > 37.5 mm",
+    "REFS Probability of Precipitable Water Above 37.5 mm",
     ProductFamily::Surface,
     GribLevelKind::EntireAtmosphere,
     None,
@@ -2831,7 +2833,7 @@ const FIELD_REFS_PROB_PWAT_ABOVE_37P5MM: GribFieldSpec = field_spec(
 
 const FIELD_HREF_PROB_PWAT_ABOVE_37P5MM: GribFieldSpec = field_spec(
     "href_probability_precipitable_water_gt_37p5mm",
-    "HREF Probability Precipitable Water > 37.5 mm",
+    "HREF Probability of Precipitable Water Above 37.5 mm",
     ProductFamily::Surface,
     GribLevelKind::EntireAtmosphere,
     None,
@@ -2844,7 +2846,7 @@ const FIELD_HREF_PROB_PWAT_ABOVE_37P5MM: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_PWAT_ABOVE_50MM: GribFieldSpec = field_spec(
     "refs_probability_precipitable_water_gt_50mm",
-    "REFS Probability Precipitable Water > 50 mm",
+    "REFS Probability of Precipitable Water Above 50 mm",
     ProductFamily::Surface,
     GribLevelKind::EntireAtmosphere,
     None,
@@ -2857,7 +2859,7 @@ const FIELD_REFS_PROB_PWAT_ABOVE_50MM: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_QPF_ABOVE_1MM: GribFieldSpec = field_spec(
     "refs_probability_total_qpf_gt_1mm",
-    "REFS Probability Total QPF > 1 mm",
+    "REFS Probability of Total Precipitation Above 1 mm",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -2870,7 +2872,7 @@ const FIELD_REFS_PROB_QPF_ABOVE_1MM: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_QPF_ABOVE_2MM: GribFieldSpec = field_spec(
     "refs_probability_total_qpf_gt_2mm",
-    "REFS Probability Total QPF > 2 mm",
+    "REFS Probability of Total Precipitation Above 2 mm",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -2883,7 +2885,7 @@ const FIELD_REFS_PROB_QPF_ABOVE_2MM: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_QPF_ABOVE_5MM: GribFieldSpec = field_spec(
     "refs_probability_total_qpf_gt_5mm",
-    "REFS Probability Total QPF > 5 mm",
+    "REFS Probability of Total Precipitation Above 5 mm",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -2896,7 +2898,7 @@ const FIELD_REFS_PROB_QPF_ABOVE_5MM: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_QPF_ABOVE_10MM: GribFieldSpec = field_spec(
     "refs_probability_total_qpf_gt_10mm",
-    "REFS Probability Total QPF > 10 mm",
+    "REFS Probability of Total Precipitation Above 10 mm",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -2909,7 +2911,7 @@ const FIELD_REFS_PROB_QPF_ABOVE_10MM: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_QPF_ABOVE_12P7MM: GribFieldSpec = field_spec(
     "refs_probability_total_qpf_gt_12p7mm",
-    "REFS Probability Total QPF > 12.7 mm",
+    "REFS Probability of Total Precipitation Above 12.7 mm",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -2922,7 +2924,7 @@ const FIELD_REFS_PROB_QPF_ABOVE_12P7MM: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_QPF_ABOVE_25MM: GribFieldSpec = field_spec(
     "refs_probability_total_qpf_gt_25mm",
-    "REFS Probability Total QPF > 25 mm",
+    "REFS Probability of Total Precipitation Above 25 mm",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -2935,7 +2937,7 @@ const FIELD_REFS_PROB_QPF_ABOVE_25MM: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_QPF_ABOVE_25P4MM: GribFieldSpec = field_spec(
     "refs_probability_total_qpf_gt_25p4mm",
-    "REFS Probability Total QPF > 25.4 mm",
+    "REFS Probability of Total Precipitation Above 25.4 mm",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -2948,7 +2950,7 @@ const FIELD_REFS_PROB_QPF_ABOVE_25P4MM: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_QPF_ABOVE_50MM: GribFieldSpec = field_spec(
     "refs_probability_total_qpf_gt_50mm",
-    "REFS Probability Total QPF > 50 mm",
+    "REFS Probability of Total Precipitation Above 50 mm",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -2961,7 +2963,7 @@ const FIELD_REFS_PROB_QPF_ABOVE_50MM: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_QPF_ABOVE_50P8MM: GribFieldSpec = field_spec(
     "refs_probability_total_qpf_gt_50p8mm",
-    "REFS Probability Total QPF > 50.8 mm",
+    "REFS Probability of Total Precipitation Above 50.8 mm",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -2974,7 +2976,7 @@ const FIELD_REFS_PROB_QPF_ABOVE_50P8MM: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_QPF_ABOVE_76P2MM: GribFieldSpec = field_spec(
     "refs_probability_total_qpf_gt_76p2mm",
-    "REFS Probability Total QPF > 76.2 mm",
+    "REFS Probability of Total Precipitation Above 76.2 mm",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -2987,7 +2989,7 @@ const FIELD_REFS_PROB_QPF_ABOVE_76P2MM: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_QPF_ABOVE_100MM: GribFieldSpec = field_spec(
     "refs_probability_total_qpf_gt_100mm",
-    "REFS Probability Total QPF > 100 mm",
+    "REFS Probability of Total Precipitation Above 100 mm",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -3000,7 +3002,7 @@ const FIELD_REFS_PROB_QPF_ABOVE_100MM: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_QPF_ABOVE_127MM: GribFieldSpec = field_spec(
     "refs_probability_total_qpf_gt_127mm",
-    "REFS Probability Total QPF > 127 mm",
+    "REFS Probability of Total Precipitation Above 127 mm",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -3013,7 +3015,7 @@ const FIELD_REFS_PROB_QPF_ABOVE_127MM: GribFieldSpec = field_spec(
 
 const FIELD_HREF_PROB_PWAT_ABOVE_50MM: GribFieldSpec = field_spec(
     "href_probability_precipitable_water_gt_50mm",
-    "HREF Probability Precipitable Water > 50 mm",
+    "HREF Probability of Precipitable Water Above 50 mm",
     ProductFamily::Surface,
     GribLevelKind::EntireAtmosphere,
     None,
@@ -3026,7 +3028,7 @@ const FIELD_HREF_PROB_PWAT_ABOVE_50MM: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_VISIBILITY_BELOW_1600M: GribFieldSpec = field_spec(
     "refs_probability_visibility_surface_lt_1600m",
-    "REFS Probability Visibility < 1600 m",
+    "REFS Probability of Visibility Below 1600 m",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -3039,7 +3041,7 @@ const FIELD_REFS_PROB_VISIBILITY_BELOW_1600M: GribFieldSpec = field_spec(
 
 const FIELD_HREF_PROB_VISIBILITY_BELOW_1600M: GribFieldSpec = field_spec(
     "href_probability_visibility_surface_lt_1600m",
-    "HREF Probability Visibility < 1600 m",
+    "HREF Probability of Visibility Below 1600 m",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -3052,7 +3054,7 @@ const FIELD_HREF_PROB_VISIBILITY_BELOW_1600M: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_VISIBILITY_BELOW_3200M: GribFieldSpec = field_spec(
     "refs_probability_visibility_surface_lt_3200m",
-    "REFS Probability Visibility < 3200 m",
+    "REFS Probability of Visibility Below 3200 m",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -3065,7 +3067,7 @@ const FIELD_REFS_PROB_VISIBILITY_BELOW_3200M: GribFieldSpec = field_spec(
 
 const FIELD_HREF_PROB_VISIBILITY_BELOW_3200M: GribFieldSpec = field_spec(
     "href_probability_visibility_surface_lt_3200m",
-    "HREF Probability Visibility < 3200 m",
+    "HREF Probability of Visibility Below 3200 m",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -3078,7 +3080,7 @@ const FIELD_HREF_PROB_VISIBILITY_BELOW_3200M: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_VISIBILITY_BELOW_8049M: GribFieldSpec = field_spec(
     "refs_probability_visibility_surface_lt_8049m",
-    "REFS Probability Visibility < 8049 m",
+    "REFS Probability of Visibility Below 5 mi",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -3091,7 +3093,7 @@ const FIELD_REFS_PROB_VISIBILITY_BELOW_8049M: GribFieldSpec = field_spec(
 
 const FIELD_HREF_PROB_VISIBILITY_BELOW_6400M: GribFieldSpec = field_spec(
     "href_probability_visibility_surface_lt_6400m",
-    "HREF Probability Visibility < 6400 m",
+    "HREF Probability of Visibility Below 6400 m",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -3104,7 +3106,7 @@ const FIELD_HREF_PROB_VISIBILITY_BELOW_6400M: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_10M_WIND_SPEED_ABOVE_15P4MS: GribFieldSpec = field_spec(
     "refs_probability_wind_speed_10m_agl_gt_15p4ms",
-    "REFS Probability 10m Wind Speed > 15.4 m/s",
+    "REFS Probability of 10 m Wind Speed Above 30 kt",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(10),
@@ -3117,7 +3119,7 @@ const FIELD_REFS_PROB_10M_WIND_SPEED_ABOVE_15P4MS: GribFieldSpec = field_spec(
 
 const FIELD_HREF_PROB_10M_WIND_SPEED_ABOVE_15P4MS: GribFieldSpec = field_spec(
     "href_probability_wind_speed_10m_agl_gt_15p4ms",
-    "HREF Probability 10m Wind Speed > 15.4 m/s",
+    "HREF Probability of 10 m Wind Speed Above 30 kt",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(10),
@@ -3130,7 +3132,7 @@ const FIELD_HREF_PROB_10M_WIND_SPEED_ABOVE_15P4MS: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_10M_WIND_SPEED_ABOVE_20P6MS: GribFieldSpec = field_spec(
     "refs_probability_wind_speed_10m_agl_gt_20p6ms",
-    "REFS Probability 10m Wind Speed > 20.6 m/s",
+    "REFS Probability of 10 m Wind Speed Above 40 kt",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(10),
@@ -3143,7 +3145,7 @@ const FIELD_REFS_PROB_10M_WIND_SPEED_ABOVE_20P6MS: GribFieldSpec = field_spec(
 
 const FIELD_HREF_PROB_10M_WIND_SPEED_ABOVE_20P6MS: GribFieldSpec = field_spec(
     "href_probability_wind_speed_10m_agl_gt_20p6ms",
-    "HREF Probability 10m Wind Speed > 20.6 m/s",
+    "HREF Probability of 10 m Wind Speed Above 40 kt",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(10),
@@ -3156,7 +3158,7 @@ const FIELD_HREF_PROB_10M_WIND_SPEED_ABOVE_20P6MS: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_10M_WIND_SPEED_ABOVE_25P72MS: GribFieldSpec = field_spec(
     "refs_probability_wind_speed_10m_agl_gt_25p72ms",
-    "REFS Probability 10m Wind Speed > 25.72 m/s",
+    "REFS Probability of 10 m Wind Speed Above 50 kt",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(10),
@@ -3169,7 +3171,7 @@ const FIELD_REFS_PROB_10M_WIND_SPEED_ABOVE_25P72MS: GribFieldSpec = field_spec(
 
 const FIELD_HREF_PROB_10M_WIND_SPEED_ABOVE_25P72MS: GribFieldSpec = field_spec(
     "href_probability_wind_speed_10m_agl_gt_25p72ms",
-    "HREF Probability 10m Wind Speed > 25.72 m/s",
+    "HREF Probability of 10 m Wind Speed Above 50 kt",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(10),
@@ -3182,7 +3184,7 @@ const FIELD_HREF_PROB_10M_WIND_SPEED_ABOVE_25P72MS: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_UH_ABOVE_25: GribFieldSpec = field_spec(
     "refs_probability_updraft_helicity_2to5km_gt_25",
-    "REFS Probability 2-5 km Updraft Helicity > 25",
+    "REFS Probability of 2-5 km Updraft Helicity Above 25 m²/s²",
     ProductFamily::Native,
     GribLevelKind::HeightAboveGroundLayer,
     None,
@@ -3195,7 +3197,7 @@ const FIELD_REFS_PROB_UH_ABOVE_25: GribFieldSpec = field_spec(
 
 const FIELD_HREF_PROB_UH_ABOVE_25: GribFieldSpec = field_spec(
     "href_probability_updraft_helicity_2to5km_gt_25",
-    "HREF Probability 2-5 km Updraft Helicity > 25",
+    "HREF Probability of 2-5 km Updraft Helicity Above 25 m²/s²",
     ProductFamily::Native,
     GribLevelKind::HeightAboveGroundLayer,
     None,
@@ -3208,7 +3210,7 @@ const FIELD_HREF_PROB_UH_ABOVE_25: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_UH_ABOVE_75: GribFieldSpec = field_spec(
     "refs_probability_updraft_helicity_2to5km_gt_75",
-    "REFS Probability 2-5 km Updraft Helicity > 75",
+    "REFS Probability of 2-5 km Updraft Helicity Above 75 m²/s²",
     ProductFamily::Native,
     GribLevelKind::HeightAboveGroundLayer,
     None,
@@ -3221,7 +3223,7 @@ const FIELD_REFS_PROB_UH_ABOVE_75: GribFieldSpec = field_spec(
 
 const FIELD_HREF_PROB_UH_ABOVE_75: GribFieldSpec = field_spec(
     "href_probability_updraft_helicity_2to5km_gt_75",
-    "HREF Probability 2-5 km Updraft Helicity > 75",
+    "HREF Probability of 2-5 km Updraft Helicity Above 75 m²/s²",
     ProductFamily::Native,
     GribLevelKind::HeightAboveGroundLayer,
     None,
@@ -3234,7 +3236,7 @@ const FIELD_HREF_PROB_UH_ABOVE_75: GribFieldSpec = field_spec(
 
 const FIELD_REFS_PROB_UH_ABOVE_150: GribFieldSpec = field_spec(
     "refs_probability_updraft_helicity_2to5km_gt_150",
-    "REFS Probability 2-5 km Updraft Helicity > 150",
+    "REFS Probability of 2-5 km Updraft Helicity Above 150 m²/s²",
     ProductFamily::Native,
     GribLevelKind::HeightAboveGroundLayer,
     None,
@@ -3247,7 +3249,7 @@ const FIELD_REFS_PROB_UH_ABOVE_150: GribFieldSpec = field_spec(
 
 const FIELD_HREF_PROB_UH_ABOVE_150: GribFieldSpec = field_spec(
     "href_probability_updraft_helicity_2to5km_gt_150",
-    "HREF Probability 2-5 km Updraft Helicity > 150",
+    "HREF Probability of 2-5 km Updraft Helicity Above 150 m²/s²",
     ProductFamily::Native,
     GribLevelKind::HeightAboveGroundLayer,
     None,
@@ -3276,7 +3278,7 @@ const FIELD_TERRAIN_HEIGHT: GribFieldSpec = field_spec(
 
 const FIELD_MSLP: GribFieldSpec = field_spec(
     "pressure_reduced_to_mean_sea_level",
-    "MSLP",
+    "Sea Level Pressure",
     ProductFamily::Surface,
     GribLevelKind::MeanSeaLevel,
     None,
@@ -3292,7 +3294,7 @@ const FIELD_MSLP: GribFieldSpec = field_spec(
 
 const FIELD_GEFS_AVG_MSLP: GribFieldSpec = field_spec(
     "gefs_mean_pressure_reduced_to_mean_sea_level",
-    "GEFS MSLP Mean",
+    "GEFS Sea Level Pressure Mean",
     ProductFamily::Surface,
     GribLevelKind::MeanSeaLevel,
     None,
@@ -3305,7 +3307,7 @@ const FIELD_GEFS_AVG_MSLP: GribFieldSpec = field_spec(
 
 const FIELD_GEFS_SPR_MSLP_STDDEV: GribFieldSpec = field_spec(
     "gefs_spread_pressure_reduced_to_mean_sea_level_stddev",
-    "GEFS MSLP Spread",
+    "GEFS Sea Level Pressure Spread",
     ProductFamily::Surface,
     GribLevelKind::MeanSeaLevel,
     None,
@@ -3318,7 +3320,7 @@ const FIELD_GEFS_SPR_MSLP_STDDEV: GribFieldSpec = field_spec(
 
 const FIELD_AIGEFS_SPR_MSLP_STDDEV: GribFieldSpec = field_spec(
     "aigefs_spread_pressure_reduced_to_mean_sea_level_stddev",
-    "AI-GEFS MSLP Spread",
+    "AI-GEFS Sea Level Pressure Spread",
     ProductFamily::Surface,
     GribLevelKind::MeanSeaLevel,
     None,
@@ -3331,7 +3333,7 @@ const FIELD_AIGEFS_SPR_MSLP_STDDEV: GribFieldSpec = field_spec(
 
 const FIELD_HGEFS_SPR_MSLP_STDDEV: GribFieldSpec = field_spec(
     "hgefs_spread_pressure_reduced_to_mean_sea_level_stddev",
-    "HGEFS MSLP Spread",
+    "HGEFS Sea Level Pressure Spread",
     ProductFamily::Surface,
     GribLevelKind::MeanSeaLevel,
     None,
@@ -3344,7 +3346,7 @@ const FIELD_HGEFS_SPR_MSLP_STDDEV: GribFieldSpec = field_spec(
 
 const FIELD_HREF_SPRD_MSLP: GribFieldSpec = field_spec(
     "href_spread_pressure_reduced_to_mean_sea_level",
-    "HREF MSLP Spread",
+    "HREF Sea Level Pressure Spread",
     ProductFamily::Surface,
     GribLevelKind::MeanSeaLevel,
     None,
@@ -3357,7 +3359,7 @@ const FIELD_HREF_SPRD_MSLP: GribFieldSpec = field_spec(
 
 const FIELD_HREF_MEAN_MSLP: GribFieldSpec = field_spec(
     "href_mean_pressure_reduced_to_mean_sea_level",
-    "HREF MSLP Mean",
+    "HREF Sea Level Pressure Mean",
     ProductFamily::Surface,
     GribLevelKind::MeanSeaLevel,
     None,
@@ -3370,7 +3372,7 @@ const FIELD_HREF_MEAN_MSLP: GribFieldSpec = field_spec(
 
 const FIELD_REFS_SPRD_MSLP: GribFieldSpec = field_spec(
     "refs_spread_pressure_reduced_to_mean_sea_level",
-    "REFS MSLP Spread",
+    "REFS Sea Level Pressure Spread",
     ProductFamily::Surface,
     GribLevelKind::MeanSeaLevel,
     None,
@@ -3579,7 +3581,7 @@ const FIELD_HIGH_CLOUD_COVER: GribFieldSpec = field_spec(
 
 const FIELD_TOTAL_QPF: GribFieldSpec = field_spec(
     "total_qpf",
-    "Total QPF",
+    "Total Precipitation",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -3589,7 +3591,7 @@ const FIELD_TOTAL_QPF: GribFieldSpec = field_spec(
 
 const FIELD_GEFS_AVG_6H_QPF: GribFieldSpec = field_spec(
     "gefs_mean_6h_qpf",
-    "GEFS 6h QPF Mean",
+    "GEFS 6 h Precipitation Mean",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -3599,7 +3601,7 @@ const FIELD_GEFS_AVG_6H_QPF: GribFieldSpec = field_spec(
 
 const FIELD_GEFS_SPR_6H_QPF_STDDEV: GribFieldSpec = field_spec(
     "gefs_spread_6h_qpf_stddev",
-    "GEFS 6h QPF Spread",
+    "GEFS 6 h Precipitation Spread",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -3612,7 +3614,7 @@ const FIELD_GEFS_SPR_6H_QPF_STDDEV: GribFieldSpec = field_spec(
 
 const FIELD_AIGEFS_SPR_6H_QPF_STDDEV: GribFieldSpec = field_spec(
     "aigefs_spread_6h_qpf_stddev",
-    "AI-GEFS 6h QPF Spread",
+    "AI-GEFS 6 h Precipitation Spread",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -3625,7 +3627,7 @@ const FIELD_AIGEFS_SPR_6H_QPF_STDDEV: GribFieldSpec = field_spec(
 
 const FIELD_HGEFS_SPR_6H_QPF_STDDEV: GribFieldSpec = field_spec(
     "hgefs_spread_6h_qpf_stddev",
-    "HGEFS 6h QPF Spread",
+    "HGEFS 6 h Precipitation Spread",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -3650,7 +3652,7 @@ const FIELD_POP: GribFieldSpec = field_spec(
 
 const FIELD_CATEGORICAL_RAIN: GribFieldSpec = field_spec(
     "categorical_rain",
-    "Categorical Rain",
+    "Rain at the Valid Time",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -3660,7 +3662,7 @@ const FIELD_CATEGORICAL_RAIN: GribFieldSpec = field_spec(
 
 const FIELD_CATEGORICAL_FREEZING_RAIN: GribFieldSpec = field_spec(
     "categorical_freezing_rain",
-    "Categorical Freezing Rain",
+    "Freezing Rain at the Valid Time",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -3672,7 +3674,7 @@ const FIELD_CATEGORICAL_FREEZING_RAIN: GribFieldSpec = field_spec(
 
 const FIELD_CATEGORICAL_ICE_PELLETS: GribFieldSpec = field_spec(
     "categorical_ice_pellets",
-    "Categorical Ice Pellets",
+    "Sleet at the Valid Time",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -3684,7 +3686,7 @@ const FIELD_CATEGORICAL_ICE_PELLETS: GribFieldSpec = field_spec(
 
 const FIELD_CATEGORICAL_SNOW: GribFieldSpec = field_spec(
     "categorical_snow",
-    "Categorical Snow",
+    "Snow at the Valid Time",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -3693,7 +3695,7 @@ const FIELD_CATEGORICAL_SNOW: GribFieldSpec = field_spec(
 );
 
 const FIELD_FOG_FLAG: GribFieldSpec = field_spec(
-    "fog_flag_surface", "Low Visibility (< 1000 m)", ProductFamily::Surface,
+    "fog_flag_surface", "Low Visibility (Below 1000 m)", ProductFamily::Surface,
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::FogFlag)), &[],
 );
 
@@ -3732,7 +3734,7 @@ const FIELD_REFS_SPRD_VISIBILITY: GribFieldSpec = field_spec(
 
 const FIELD_SIMULATED_IR: GribFieldSpec = field_spec(
     "simulated_infrared_brightness_temperature",
-    "Simulated IR Satellite",
+    "Simulated Infrared Satellite",
     ProductFamily::Native,
     GribLevelKind::NominalTop,
     None,
@@ -3744,7 +3746,7 @@ const FIELD_SIMULATED_IR: GribFieldSpec = field_spec(
 
 const FIELD_ISOTHERM_HEIGHT_0C: GribFieldSpec = field_spec(
     "isotherm_height_0c",
-    "0 C Isotherm Height",
+    "Height of 0 °C",
     ProductFamily::Native,
     GribLevelKind::Isotherm,
     Some(0),
@@ -3754,7 +3756,7 @@ const FIELD_ISOTHERM_HEIGHT_0C: GribFieldSpec = field_spec(
 
 const FIELD_ISOTHERM_HEIGHT_MINUS10C: GribFieldSpec = field_spec(
     "isotherm_height_minus10c",
-    "-10 C Isotherm Height",
+    "Height of -10 °C",
     ProductFamily::Native,
     GribLevelKind::Isotherm,
     Some(-10),
@@ -3764,7 +3766,7 @@ const FIELD_ISOTHERM_HEIGHT_MINUS10C: GribFieldSpec = field_spec(
 
 const FIELD_ISOTHERM_HEIGHT_MINUS20C: GribFieldSpec = field_spec(
     "isotherm_height_minus20c",
-    "-20 C Isotherm Height",
+    "Height of -20 °C",
     ProductFamily::Native,
     GribLevelKind::Isotherm,
     Some(-20),
@@ -3790,7 +3792,7 @@ const FIELD_SUPERCOOLED_WATER_PATH: GribFieldSpec = field_spec(
 
 const FIELD_SUPERCOOLED_WATER_PATH_0_3KM: GribFieldSpec = field_spec(
     "supercooled_water_path_0_3km",
-    "Supercooled Liquid Water Path, 0 to 3 km AGL",
+    "Supercooled Liquid Water Path, 0-3 km AGL",
     ProductFamily::Native,
     GribLevelKind::HeightAboveGroundLayer,
     None,
@@ -3800,7 +3802,7 @@ const FIELD_SUPERCOOLED_WATER_PATH_0_3KM: GribFieldSpec = field_spec(
 
 const FIELD_SUPERCOOLED_WATER_PATH_3_6KM: GribFieldSpec = field_spec(
     "supercooled_water_path_3_6km",
-    "Supercooled Liquid Water Path, 3 to 6 km AGL",
+    "Supercooled Liquid Water Path, 3-6 km AGL",
     ProductFamily::Native,
     GribLevelKind::HeightAboveGroundLayer,
     None,
@@ -3810,7 +3812,7 @@ const FIELD_SUPERCOOLED_WATER_PATH_3_6KM: GribFieldSpec = field_spec(
 
 const FIELD_CLOUD_FRACTION_COLUMN_MAX: GribFieldSpec = field_spec(
     "cloud_fraction_column_max",
-    "Radiation Cloud Fraction, Column Maximum",
+    "Cloud Fraction, Column Maximum",
     ProductFamily::Native,
     GribLevelKind::ColumnMaximum,
     None,
@@ -3871,53 +3873,53 @@ const FIELD_SNOW_KUCHERA: GribFieldSpec = field_spec(
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::SnowfallKuchera)), &[],
 );
 const FIELD_SNOW_NBM_RATIO: GribFieldSpec = field_spec("snow_nbm_window", "NBM-ratio snowfall depth, window total", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::SnowfallNbmRatio)), &[]);
-const FIELD_SNOWFALL_LIQUID_EQUIVALENT: GribFieldSpec = field_spec("snowfall_liquid_equivalent", "Snowfall liquid equivalent, window total", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::SnowfallLiquidEquivalent)), &[]);
+const FIELD_SNOWFALL_LIQUID_EQUIVALENT: GribFieldSpec = field_spec("snowfall_liquid_equivalent", "Snowfall (Liquid), window total", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::SnowfallLiquidEquivalent)), &[]);
 // The last 24 h of each since-start snowfall, and the liquid since the start by precipitation type: the single run's
 // copies of the ensemble's winter fields (rw-wrfbatch ptype_series), drawn with the ensemble's titles and colours.
 const FIELD_SNOW_10TO1_24H: GribFieldSpec = field_spec("snowfall_10to1_24h", "24 h snowfall, 10:1", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::Snowfall10to1Day)), &[]);
-const FIELD_SNOW_KUCHERA_24H: GribFieldSpec = field_spec("snowfall_kuchera_24h", "24 h snowfall, Kuchera ratio", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::SnowfallKucheraDay)), &[]);
+const FIELD_SNOW_KUCHERA_24H: GribFieldSpec = field_spec("snowfall_kuchera_24h", "24 h Snowfall, Kuchera Ratio", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::SnowfallKucheraDay)), &[]);
 const FIELD_SNOW_MODEL_24H: GribFieldSpec = field_spec("snowfall_explicit_24h", "24 h snowfall, model snow", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::ModelSnowfallDay)), &[]);
-const FIELD_SNOW_NBM_24H: GribFieldSpec = field_spec("snowfall_nbm_24h", "24 h snowfall, NBM snow ratio", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::SnowfallNbmRatioDay)), &[]);
-const FIELD_SNOW_LIQUID_ACCUMULATION: GribFieldSpec = field_spec("snow_liquid_accumulation", "Snow since the start (liquid)", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::SnowLiquidAccumulation)), &[]);
-const FIELD_ICE_PELLETS_ACCUMULATION: GribFieldSpec = field_spec("ice_pellets_accumulation", "Sleet since the start (liquid)", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::IcePelletsAccumulation)), &[]);
-const FIELD_FREEZING_RAIN_ACCUMULATION: GribFieldSpec = field_spec("freezing_rain_accumulation", "Freezing rain since the start (liquid)", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::FreezingRainAccumulation)), &[]);
-const FIELD_RAIN_ACCUMULATION: GribFieldSpec = field_spec("rain_accumulation", "Rain since the start (not freezing)", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::RainAccumulation)), &[]);
+const FIELD_SNOW_NBM_24H: GribFieldSpec = field_spec("snowfall_nbm_24h", "24 h Snowfall, NBM Snow Ratio", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::SnowfallNbmRatioDay)), &[]);
+const FIELD_SNOW_LIQUID_ACCUMULATION: GribFieldSpec = field_spec("snow_liquid_accumulation", "Snow Since the Start (Liquid)", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::SnowLiquidAccumulation)), &[]);
+const FIELD_ICE_PELLETS_ACCUMULATION: GribFieldSpec = field_spec("ice_pellets_accumulation", "Sleet Since the Start (Liquid)", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::IcePelletsAccumulation)), &[]);
+const FIELD_FREEZING_RAIN_ACCUMULATION: GribFieldSpec = field_spec("freezing_rain_accumulation", "Freezing Rain Since the Start (Liquid)", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::FreezingRainAccumulation)), &[]);
+const FIELD_RAIN_ACCUMULATION: GribFieldSpec = field_spec("rain_accumulation", "Rain Since the Start (Not Freezing)", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::RainAccumulation)), &[]);
 
-const FIELD_SNOW_DEPTH_TOTAL: GribFieldSpec = field_spec("snow_depth_total", "LSM snow depth", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::SnowDepth)), &[]);
+const FIELD_SNOW_DEPTH_TOTAL: GribFieldSpec = field_spec("snow_depth_total", "Snow Depth", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::SnowDepth)), &[]);
 
-const FIELD_SNOW_DEPTH_CHANGE: GribFieldSpec = field_spec("snow_depth_change", "LSM snow depth change", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::SnowDepthChange)), &[]);
+const FIELD_SNOW_DEPTH_CHANGE: GribFieldSpec = field_spec("snow_depth_change", "Snow Depth Change", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::SnowDepthChange)), &[]);
 
 
 const FIELD_HAILMAXSURFACE: GribFieldSpec = field_spec(
-    "hail_max_surface", "PSD maximum hail diameter at lowest model level", ProductFamily::Surface,
+    "hail_max_surface", "Maximum Hail Size at the Lowest Model Level", ProductFamily::Surface,
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::HailMaxSurface)), &[],
 );
 const FIELD_HAILMAXCOLUMN: GribFieldSpec = field_spec(
-    "hail_max_column", "PSD maximum hail diameter over column", ProductFamily::Surface,
+    "hail_max_column", "Maximum Hail Size in the Column", ProductFamily::Surface,
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::HailMaxColumn)), &[],
 );
 const FIELD_HAILMAXSURFACERUN: GribFieldSpec = field_spec(
-    "hail_max_surface_run", "Run maximum PSD surface hail diameter", ProductFamily::Surface,
+    "hail_max_surface_run", "Maximum Hail Size at the Lowest Model Level Since the Start", ProductFamily::Surface,
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::HailMaxSurfaceRun)), &[],
 );
 const FIELD_HAILMAXCOLUMNRUN: GribFieldSpec = field_spec(
-    "hail_max_column_run", "Run maximum PSD column hail diameter", ProductFamily::Surface,
+    "hail_max_column_run", "Maximum Hail Size in the Column Since the Start", ProductFamily::Surface,
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::HailMaxColumnRun)), &[],
 );
 const FIELD_HAILCASTMAX: GribFieldSpec = field_spec(
-    "hail_max_hailcast", "HAILCAST maximum surviving ice diameter", ProductFamily::Surface,
+    "hail_max_hailcast", "Maximum Hail Size at the Ground (HAILCAST)", ProductFamily::Surface,
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::HailcastMax)), &[],
 );
 const FIELD_HAILCASTMEAN: GribFieldSpec = field_spec(
-    "hail_max_hailcast_mean", "HAILCAST mean surviving ice diameter", ProductFamily::Surface,
+    "hail_max_hailcast_mean", "Mean Hail Size at the Ground (HAILCAST)", ProductFamily::Surface,
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::HailcastMean)), &[],
 );
 const FIELD_HAILCASTSTD: GribFieldSpec = field_spec(
-    "hail_max_hailcast_std", "HAILCAST diameter standard deviation", ProductFamily::Surface,
+    "hail_max_hailcast_std", "Hail Size Standard Deviation at the Ground (HAILCAST)", ProductFamily::Surface,
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::HailcastStd)), &[],
 );
 const FIELD_HAILCASTRUN: GribFieldSpec = field_spec(
-    "hail_max_hailcast_run", "Run maximum HAILCAST diameter", ProductFamily::Surface,
+    "hail_max_hailcast_run", "Maximum Hail Size at the Ground Since the Start (HAILCAST)", ProductFamily::Surface,
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::HailcastRun)), &[],
 );
 
@@ -3933,7 +3935,7 @@ const FIELD_GRAUPEL_COLUMN_MAX: GribFieldSpec = field_spec(
 
 const FIELD_2M_THETA_E: GribFieldSpec = field_spec(
     "theta_e_2m_agl",
-    "2m AGL Theta-e",
+    "2 m Theta-e",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -3943,7 +3945,7 @@ const FIELD_2M_THETA_E: GribFieldSpec = field_spec(
 
 const FIELD_2M_HEAT_INDEX: GribFieldSpec = field_spec(
     "heat_index_2m_agl",
-    "2m AGL Heat Index",
+    "2 m Heat Index",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -3953,7 +3955,7 @@ const FIELD_2M_HEAT_INDEX: GribFieldSpec = field_spec(
 
 const FIELD_2M_WIND_CHILL: GribFieldSpec = field_spec(
     "wind_chill_2m_agl",
-    "2m AGL Wind Chill",
+    "2 m Wind Chill",
     ProductFamily::Surface,
     GribLevelKind::HeightAboveGround,
     Some(2),
@@ -3997,7 +3999,7 @@ const FIELD_CLOUD_COVER_LEVELS: GribFieldSpec = field_spec(
 
 const FIELD_ONE_HOUR_QPF: GribFieldSpec = field_spec(
     "one_hour_qpf",
-    "1h QPF",
+    "1 h Precipitation",
     ProductFamily::Surface,
     GribLevelKind::Surface,
     None,
@@ -4022,7 +4024,7 @@ const FIELD_PRECIPITATION_TYPE: GribFieldSpec = field_spec(
 
 const FIELD_1KM_VERTICAL_VELOCITY: GribFieldSpec = field_spec(
     "vertical_velocity_1km_agl",
-    "1 km AGL Vertical Velocity (upward positive)",
+    "1 km AGL Vertical Velocity (Positive Is Rising)",
     ProductFamily::Native,
     GribLevelKind::HeightAboveGround,
     Some(1000),
@@ -4032,7 +4034,7 @@ const FIELD_1KM_VERTICAL_VELOCITY: GribFieldSpec = field_spec(
 
 const FIELD_3KM_VERTICAL_VELOCITY: GribFieldSpec = field_spec(
     "vertical_velocity_3km_agl",
-    "3 km AGL Vertical Velocity (upward positive)",
+    "3 km AGL Vertical Velocity (Positive Is Rising)",
     ProductFamily::Native,
     GribLevelKind::HeightAboveGround,
     Some(3000),
@@ -4042,7 +4044,7 @@ const FIELD_3KM_VERTICAL_VELOCITY: GribFieldSpec = field_spec(
 
 const FIELD_1KM_REFLECTIVITY: GribFieldSpec = field_spec(
     "radar_reflectivity_1km_agl",
-    "1km AGL Reflectivity",
+    "1 km AGL Reflectivity",
     ProductFamily::Native,
     GribLevelKind::HeightAboveGround,
     Some(1000),
@@ -4132,7 +4134,7 @@ const FIELD_UH_0TO3KM: GribFieldSpec = field_spec(
 
 const FIELD_SMOKE_MASS_DENSITY_8M: GribFieldSpec = field_spec(
     "smoke_mass_density_8m_agl",
-    "8m AGL Smoke Mass Density",
+    "8 m AGL Smoke Mass Density",
     ProductFamily::Native,
     GribLevelKind::HeightAboveGround,
     Some(8),
@@ -4159,7 +4161,7 @@ const FIELD_COLUMN_INTEGRATED_SMOKE: GribFieldSpec = field_spec(
 );
 
 const FIELD_PM25_SFC: GribFieldSpec = field_spec(
-    "pm25_near_surface", "Lowest-Level Dry PM2.5", ProductFamily::Native,
+    "pm25_near_surface", "Near-Surface PM2.5 (Dry)", ProductFamily::Native,
     GribLevelKind::Surface, None,
     Some(FieldSelector::surface(CanonicalField::Pm25Dry)), &[],
 );
@@ -4174,7 +4176,7 @@ const FIELD_OZONE_SFC: GribFieldSpec = field_spec(
     Some(FieldSelector::surface(CanonicalField::OzoneConcentration)), &[],
 );
 const FIELD_AOD550: GribFieldSpec = field_spec(
-    "aod_550", "550 nm Aerosol Optical Depth", ProductFamily::Native,
+    "aod_550", "Aerosol Optical Depth (550 nm)", ProductFamily::Native,
     GribLevelKind::EntireAtmosphere, None,
     Some(FieldSelector::entire_atmosphere(CanonicalField::AerosolOpticalDepth550)),
     &["AOTK:entire atmosphere"],
@@ -4191,54 +4193,54 @@ const FIELD_500_OMEGA: GribFieldSpec = field_spec(
     Some(FieldSelector::isobaric(CanonicalField::Omega, 500)), &["VVEL:500 mb"],
 );
 const FIELD_100_WIND: GribFieldSpec = field_spec(
-    "wind_100m", "100 m AGL Wind Speed", ProductFamily::Native,
+    "wind_100m", "100 m Wind Speed", ProductFamily::Native,
     GribLevelKind::HeightAboveGround, Some(100),
     Some(FieldSelector::height_agl(CanonicalField::WindSpeed, 100)), &["WIND:100 m above ground"],
 );
 
 // Native model-level moisture transport products.
-const FIELD_IVTMAGNITUDE: GribFieldSpec = field_spec("ivt_1000_300", "IVT 1000-300 hPa", ProductFamily::Native, GribLevelKind::EntireAtmosphere, None, Some(FieldSelector::entire_atmosphere(CanonicalField::IvtMagnitude)), &[]);
-const FIELD_IVTEASTWARD: GribFieldSpec = field_spec("ivt_eastward_1000_300", "Eastward IVT 1000-300 hPa", ProductFamily::Native, GribLevelKind::EntireAtmosphere, None, Some(FieldSelector::entire_atmosphere(CanonicalField::IvtEastward)), &[]);
-const FIELD_IVTNORTHWARD: GribFieldSpec = field_spec("ivt_northward_1000_300", "Northward IVT 1000-300 hPa", ProductFamily::Native, GribLevelKind::EntireAtmosphere, None, Some(FieldSelector::entire_atmosphere(CanonicalField::IvtNorthward)), &[]);
-const FIELD_INTEGRATEDWATERVAPOUR: GribFieldSpec = field_spec("integrated_water_vapour", "Integrated Water Vapour Surface to Model Top", ProductFamily::Native, GribLevelKind::EntireAtmosphere, None, Some(FieldSelector::entire_atmosphere(CanonicalField::IntegratedWaterVapour)), &[]);
-const FIELD_FULLCOLUMNIVTEASTWARD: GribFieldSpec = field_spec("ivt_eastward_full_column", "Eastward Water Vapour Flux Surface to Model Top", ProductFamily::Native, GribLevelKind::EntireAtmosphere, None, Some(FieldSelector::entire_atmosphere(CanonicalField::FullColumnIvtEastward)), &[]);
-const FIELD_FULLCOLUMNIVTNORTHWARD: GribFieldSpec = field_spec("ivt_northward_full_column", "Northward Water Vapour Flux Surface to Model Top", ProductFamily::Native, GribLevelKind::EntireAtmosphere, None, Some(FieldSelector::entire_atmosphere(CanonicalField::FullColumnIvtNorthward)), &[]);
-const FIELD_FULLCOLUMNIVTMAGNITUDE: GribFieldSpec = field_spec("ivt_full_column", "Water Vapour Flux Surface to Model Top", ProductFamily::Native, GribLevelKind::EntireAtmosphere, None, Some(FieldSelector::entire_atmosphere(CanonicalField::FullColumnIvtMagnitude)), &[]);
+const FIELD_IVTMAGNITUDE: GribFieldSpec = field_spec("ivt_1000_300", "Water Vapor Transport, 1000-300 hPa", ProductFamily::Native, GribLevelKind::EntireAtmosphere, None, Some(FieldSelector::entire_atmosphere(CanonicalField::IvtMagnitude)), &[]);
+const FIELD_IVTEASTWARD: GribFieldSpec = field_spec("ivt_eastward_1000_300", "Eastward Water Vapor Transport, 1000-300 hPa", ProductFamily::Native, GribLevelKind::EntireAtmosphere, None, Some(FieldSelector::entire_atmosphere(CanonicalField::IvtEastward)), &[]);
+const FIELD_IVTNORTHWARD: GribFieldSpec = field_spec("ivt_northward_1000_300", "Northward Water Vapor Transport, 1000-300 hPa", ProductFamily::Native, GribLevelKind::EntireAtmosphere, None, Some(FieldSelector::entire_atmosphere(CanonicalField::IvtNorthward)), &[]);
+const FIELD_INTEGRATEDWATERVAPOUR: GribFieldSpec = field_spec("integrated_water_vapour", "Total Column Water Vapor", ProductFamily::Native, GribLevelKind::EntireAtmosphere, None, Some(FieldSelector::entire_atmosphere(CanonicalField::IntegratedWaterVapour)), &[]);
+const FIELD_FULLCOLUMNIVTEASTWARD: GribFieldSpec = field_spec("ivt_eastward_full_column", "Eastward Water Vapor Transport, Surface to Model Top", ProductFamily::Native, GribLevelKind::EntireAtmosphere, None, Some(FieldSelector::entire_atmosphere(CanonicalField::FullColumnIvtEastward)), &[]);
+const FIELD_FULLCOLUMNIVTNORTHWARD: GribFieldSpec = field_spec("ivt_northward_full_column", "Northward Water Vapor Transport, Surface to Model Top", ProductFamily::Native, GribLevelKind::EntireAtmosphere, None, Some(FieldSelector::entire_atmosphere(CanonicalField::FullColumnIvtNorthward)), &[]);
+const FIELD_FULLCOLUMNIVTMAGNITUDE: GribFieldSpec = field_spec("ivt_full_column", "Water Vapor Transport, Surface to Model Top", ProductFamily::Native, GribLevelKind::EntireAtmosphere, None, Some(FieldSelector::entire_atmosphere(CanonicalField::FullColumnIvtMagnitude)), &[]);
 
 const FIELD_WBGT: GribFieldSpec = field_spec(
-    "wbgt_2m", "Outdoor WBGT, radiation balance", ProductFamily::Surface,
+    "wbgt_2m", "Wet-Bulb Globe Temperature, Outdoors", ProductFamily::Surface,
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::Wbgt)), &[],
 );
 const FIELD_HOTDRYWINDY: GribFieldSpec = field_spec(
-    "hot_dry_windy", "Hot Dry Windy, instantaneous", ProductFamily::Surface,
+    "hot_dry_windy", "Hot-Dry-Windy Index", ProductFamily::Surface,
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::HotDryWindy)), &[],
 );
 const FIELD_HAINESLOW: GribFieldSpec = field_spec(
-    "haines_low", "Haines index, low elevation", ProductFamily::Surface,
+    "haines_low", "Haines Index, Low Elevation", ProductFamily::Surface,
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::HainesLow)), &[],
 );
 const FIELD_HAINESMID: GribFieldSpec = field_spec(
-    "haines_mid", "Haines index, middle elevation", ProductFamily::Surface,
+    "haines_mid", "Haines Index, Middle Elevation", ProductFamily::Surface,
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::HainesMid)), &[],
 );
 const FIELD_HAINESHIGH: GribFieldSpec = field_spec(
-    "haines_high", "Haines index, high elevation", ProductFamily::Surface,
+    "haines_high", "Haines Index, High Elevation", ProductFamily::Surface,
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::HainesHigh)), &[],
 );
 const FIELD_LIGHTNINGTHREAT1: GribFieldSpec = field_spec(
-    "lightning_threat_1", "Lightning threat LTG1", ProductFamily::Surface,
+    "lightning_threat_1", "Lightning Threat From Graupel Flux", ProductFamily::Surface,
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::LightningThreat1)), &[],
 );
 const FIELD_LIGHTNINGTHREAT2: GribFieldSpec = field_spec(
-    "lightning_threat_2", "Lightning threat LTG2", ProductFamily::Surface,
+    "lightning_threat_2", "Lightning Threat From Column Ice", ProductFamily::Surface,
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::LightningThreat2)), &[],
 );
 const FIELD_LIGHTNINGTHREAT3: GribFieldSpec = field_spec(
-    "lightning_threat_3", "Lightning threat LTG3", ProductFamily::Surface,
+    "lightning_threat_3", "Lightning Threat, Combined", ProductFamily::Surface,
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::LightningThreat3)), &[],
 );
 const FIELD_PR92FLASHRATE: GribFieldSpec = field_spec(
-    "pr92_flash_rate", "PR92 maximum-updraft flash rate", ProductFamily::Surface,
+    "pr92_flash_rate", "Lightning Flash Rate From Updraft Speed", ProductFamily::Surface,
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::Pr92FlashRate)), &[],
 );
 
@@ -4269,6 +4271,23 @@ pub fn cloud_yes_no_title(slug: &str) -> &'static str {
         _ => CLOUD_YES_NO_TITLE,
     }
 }
+
+/// The name a yes/no cloud plane takes over its panel on the cloud levels sheet, whose title carries
+/// [`CLOUD_YES_NO_MARK`] once for all three ([`CLOUD_YES_NO_LEVELS_TITLE`]).
+///
+/// THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.8 globe, Europe view, 16 Dec 2026): each panel carried the whole
+/// "(cloud water or ice: yes/no)"; the middle one ran to two lines and stood above the other two.
+pub fn cloud_yes_no_layer(slug: &str) -> &'static str {
+    match slug {
+        "low_cloud_cover" => "Low cloud",
+        "middle_cloud_cover" => "Middle cloud",
+        "high_cloud_cover" => "High cloud",
+        _ => "Cloud",
+    }
+}
+
+/// The cloud levels sheet's title when its planes are yes/no.
+pub const CLOUD_YES_NO_LEVELS_TITLE: &str = "Cloud Levels (cloud water or ice: yes/no)";
 
 /// The note those maps carry instead of [`recipe_note`]'s.
 pub const CLOUD_YES_NO_NOTE: &str = "This run wrote no cloud fraction: cells with cloud water or ice (low below 2 km above the ground, middle 2-6 km, high above; total any). Add --history-field cldfrac_bl --history-field cldfrac for fractions.";
@@ -4306,11 +4325,11 @@ pub fn recipe_note(slug: &str) -> Option<&'static str> {
 // as itself (rw-wrfbatch `push_model_own_planes`). Before these rows they were
 // drawable only as generic `var:` maps, which the globe does not tile.
 const FIELD_MODEL_CAPE: GribFieldSpec = field_spec(
-    "model_cape", "Model CAPE (the model's own diagnostic)", ProductFamily::Surface,
+    "model_cape", "CAPE (Model's Own Calculation)", ProductFamily::Surface,
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::ModelCape)), &[],
 );
 const FIELD_MODEL_CIN: GribFieldSpec = field_spec(
-    "model_cin", "Model CIN (the model's own diagnostic)", ProductFamily::Surface,
+    "model_cin", "CIN (Model's Own Calculation)", ProductFamily::Surface,
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::ModelCin)), &[],
 );
 const FIELD_OLR: GribFieldSpec = field_spec(
@@ -4319,25 +4338,26 @@ const FIELD_OLR: GribFieldSpec = field_spec(
     Some(FieldSelector::nominal_top(CanonicalField::OutgoingLongwaveRadiationFlux)), &[],
 );
 // The model's own grid-scale snow accumulation since the run began (SNOWNC, MPAS `snownc`), liquid equivalent in
-// mm, one frame's own value: the globe's `nc` (its old hand-drawn lane drew the same quantity as a generic plane).
+// mm, one frame's own value. `nc` was its name until 21 Dec 2026 and still asks for it; a map folder named `nc`
+// said nothing of snow.
 const FIELD_GRID_SCALE_SNOW: GribFieldSpec = field_spec(
-    "grid_scale_snow_accumulation", "Grid-scale snow accumulation, run total (liquid equivalent)",
+    "grid_scale_snow_accumulation", "Grid-Scale Snow Since the Start (Liquid)",
     ProductFamily::Surface, GribLevelKind::Surface, None,
     Some(FieldSelector::surface(CanonicalField::GridScaleSnowAccumulation)), &[],
 );
 
 const PLOT_RECIPES: &[PlotRecipe] = &[
     PlotRecipe {
-        slug: "nc", title: "Grid-scale snow accumulation, run total (liquid equivalent)",
+        slug: "snow_accumulation_liquid", title: "Grid-Scale Snow Since the Start (Liquid)",
         filled: FIELD_GRID_SCALE_SNOW, contours: None, barbs_u: None, barbs_v: None,
         style: RenderStyle::WeatherSnowfall,
     },
     PlotRecipe {
-        slug: "cape", title: "Model CAPE (the model's own diagnostic)", filled: FIELD_MODEL_CAPE,
+        slug: "cape", title: "CAPE (Model's Own Calculation)", filled: FIELD_MODEL_CAPE,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherCape,
     },
     PlotRecipe {
-        slug: "cin", title: "Model CIN (the model's own diagnostic)", filled: FIELD_MODEL_CIN,
+        slug: "cin", title: "CIN (Model's Own Calculation)", filled: FIELD_MODEL_CIN,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherCin,
     },
     PlotRecipe {
@@ -4345,54 +4365,54 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherOlr,
     },
     PlotRecipe {
-        slug: "wbgt_2m", title: "Outdoor WBGT, radiation balance", filled: FIELD_WBGT,
+        slug: "wbgt_2m", title: "Wet-Bulb Globe Temperature, Outdoors", filled: FIELD_WBGT,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherWbgt,
     },
     PlotRecipe {
-        slug: "hot_dry_windy", title: "Hot Dry Windy, instantaneous", filled: FIELD_HOTDRYWINDY,
+        slug: "hot_dry_windy", title: "Hot-Dry-Windy Index", filled: FIELD_HOTDRYWINDY,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherHdw,
     },
     PlotRecipe {
-        slug: "haines_low", title: "Haines index, low elevation", filled: FIELD_HAINESLOW,
+        slug: "haines_low", title: "Haines Index, Low Elevation", filled: FIELD_HAINESLOW,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherHaines,
     },
     PlotRecipe {
-        slug: "haines_mid", title: "Haines index, middle elevation", filled: FIELD_HAINESMID,
+        slug: "haines_mid", title: "Haines Index, Middle Elevation", filled: FIELD_HAINESMID,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherHaines,
     },
     PlotRecipe {
-        slug: "haines_high", title: "Haines index, high elevation", filled: FIELD_HAINESHIGH,
+        slug: "haines_high", title: "Haines Index, High Elevation", filled: FIELD_HAINESHIGH,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherHaines,
     },
     PlotRecipe {
-        slug: "lightning_threat_1", title: "Lightning threat LTG1", filled: FIELD_LIGHTNINGTHREAT1,
+        slug: "lightning_threat_1", title: "Lightning Threat From Graupel Flux", filled: FIELD_LIGHTNINGTHREAT1,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherLightningThreat,
     },
     PlotRecipe {
-        slug: "lightning_threat_2", title: "Lightning threat LTG2", filled: FIELD_LIGHTNINGTHREAT2,
+        slug: "lightning_threat_2", title: "Lightning Threat From Column Ice", filled: FIELD_LIGHTNINGTHREAT2,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherLightningThreat,
     },
     PlotRecipe {
-        slug: "lightning_threat_3", title: "Lightning threat LTG3", filled: FIELD_LIGHTNINGTHREAT3,
+        slug: "lightning_threat_3", title: "Lightning Threat, Combined", filled: FIELD_LIGHTNINGTHREAT3,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherLightningThreat,
     },
     PlotRecipe {
-        slug: "pr92_flash_rate", title: "PR92 maximum-updraft flash rate", filled: FIELD_PR92FLASHRATE,
+        slug: "pr92_flash_rate", title: "Lightning Flash Rate From Updraft Speed", filled: FIELD_PR92FLASHRATE,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherFlashRate,
     },
 
     PlotRecipe { slug: "850mb_specific_humidity", title: "850 hPa Specific Humidity", filled: FIELD_850_Q,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherSpecificHumidity },
-    PlotRecipe { slug: "500mb_omega", title: "500 hPa Omega (negative is ascent)", filled: FIELD_500_OMEGA,
+    PlotRecipe { slug: "500mb_omega", title: "500 hPa Vertical Velocity (Negative Is Rising)", filled: FIELD_500_OMEGA,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherOmega },
-    PlotRecipe { slug: "100m_wind_speed", title: "100 m AGL Wind Speed", filled: FIELD_100_WIND,
+    PlotRecipe { slug: "100m_wind_speed", title: "100 m Wind Speed", filled: FIELD_100_WIND,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherWinds },
     PlotRecipe {
         slug: "smoke_near_surface", title: "Near-Surface Smoke", filled: FIELD_SMOKE_MASS_DENSITY_8M,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::AirQualityPm25,
     },
     PlotRecipe {
-        slug: "pm25_near_surface", title: "Lowest-Level Dry PM2.5", filled: FIELD_PM25_SFC,
+        slug: "pm25_near_surface", title: "Near-Surface PM2.5 (Dry)", filled: FIELD_PM25_SFC,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::AirQualityPm25,
     },
     PlotRecipe {
@@ -4400,17 +4420,17 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::DustConcentration,
     },
     PlotRecipe {
-        slug: "ozone_near_surface", title: "Lowest-Level Ozone (instantaneous)", filled: FIELD_OZONE_SFC,
+        slug: "ozone_near_surface", title: "Near-Surface Ozone", filled: FIELD_OZONE_SFC,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::AirQualityOzone,
     },
     PlotRecipe {
-        slug: "aod_550", title: "550 nm Aerosol Optical Depth", filled: FIELD_AOD550,
+        slug: "aod_550", title: "Aerosol Optical Depth (550 nm)", filled: FIELD_AOD550,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::AerosolOpticalDepth,
     },
 
     PlotRecipe {
         slug: "200mb_height_winds",
-        title: "200mb Height / Winds",
+        title: "200 hPa Height / Winds",
         filled: FIELD_200_HEIGHT,
         contours: Some(FIELD_200_HEIGHT),
         barbs_u: Some(FIELD_200_U),
@@ -4419,7 +4439,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "300mb_height_winds",
-        title: "300mb Height / Winds",
+        title: "300 hPa Height / Winds",
         filled: FIELD_300_HEIGHT,
         contours: Some(FIELD_300_HEIGHT),
         barbs_u: Some(FIELD_300_U),
@@ -4428,7 +4448,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "250mb_height_winds",
-        title: "250mb Height / Winds",
+        title: "250 hPa Height / Winds",
         filled: FIELD_250_HEIGHT,
         contours: Some(FIELD_250_HEIGHT),
         barbs_u: Some(FIELD_250_U),
@@ -4437,7 +4457,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "500mb_height_winds",
-        title: "500mb Height / Winds",
+        title: "500 hPa Height / Winds",
         filled: FIELD_500_HEIGHT,
         contours: Some(FIELD_500_HEIGHT),
         barbs_u: Some(FIELD_500_U),
@@ -4446,7 +4466,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "gefs_avg_500mb_height_winds",
-        title: "GEFS 500mb Height / Winds Mean",
+        title: "GEFS 500 hPa Height / Winds Mean",
         filled: FIELD_GEFS_AVG_500_HEIGHT,
         contours: Some(FIELD_GEFS_AVG_500_HEIGHT),
         barbs_u: Some(FIELD_GEFS_AVG_500_U),
@@ -4455,7 +4475,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "gefs_spr_500mb_height_stddev",
-        title: "GEFS 500mb Height Spread",
+        title: "GEFS 500 hPa Height Spread",
         filled: FIELD_GEFS_SPR_500_HEIGHT_STDDEV,
         contours: None,
         barbs_u: None,
@@ -4464,7 +4484,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "700mb_height_winds",
-        title: "700mb Height / Winds",
+        title: "700 hPa Height / Winds",
         filled: FIELD_700_HEIGHT,
         contours: Some(FIELD_700_HEIGHT),
         barbs_u: Some(FIELD_700_U),
@@ -4473,7 +4493,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "850mb_height_winds",
-        title: "850mb Height / Winds",
+        title: "850 hPa Height / Winds",
         filled: FIELD_850_HEIGHT,
         contours: Some(FIELD_850_HEIGHT),
         barbs_u: Some(FIELD_850_U),
@@ -4482,7 +4502,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "200mb_temperature_height_winds",
-        title: "200mb Temperature / Height / Winds",
+        title: "200 hPa Temperature / Height / Winds",
         filled: FIELD_200_TEMP,
         contours: Some(FIELD_200_HEIGHT),
         barbs_u: Some(FIELD_200_U),
@@ -4491,7 +4511,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "300mb_temperature_height_winds",
-        title: "300mb Temperature / Height / Winds",
+        title: "300 hPa Temperature / Height / Winds",
         filled: FIELD_300_TEMP,
         contours: Some(FIELD_300_HEIGHT),
         barbs_u: Some(FIELD_300_U),
@@ -4500,7 +4520,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "250mb_temperature_height_winds",
-        title: "250mb Temperature / Height / Winds",
+        title: "250 hPa Temperature / Height / Winds",
         filled: FIELD_250_TEMP,
         contours: Some(FIELD_250_HEIGHT),
         barbs_u: Some(FIELD_250_U),
@@ -4509,7 +4529,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "500mb_temperature_height_winds",
-        title: "500mb Temperature / Height / Winds",
+        title: "500 hPa Temperature / Height / Winds",
         filled: FIELD_500_TEMP,
         contours: Some(FIELD_500_HEIGHT),
         barbs_u: Some(FIELD_500_U),
@@ -4518,7 +4538,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "gefs_avg_500mb_temperature_height_winds",
-        title: "GEFS 500mb Temperature / Height / Winds Mean",
+        title: "GEFS 500 hPa Temperature / Height / Winds Mean",
         filled: FIELD_GEFS_AVG_500_TEMP,
         contours: Some(FIELD_GEFS_AVG_500_HEIGHT),
         barbs_u: Some(FIELD_GEFS_AVG_500_U),
@@ -4527,7 +4547,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "gefs_spr_500mb_temperature_stddev",
-        title: "GEFS 500mb Temperature Spread",
+        title: "GEFS 500 hPa Temperature Spread",
         filled: FIELD_GEFS_SPR_500_TEMP_STDDEV,
         contours: None,
         barbs_u: None,
@@ -4536,7 +4556,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "850mb_temperature_height_winds",
-        title: "850mb Temperature / Height / Winds",
+        title: "850 hPa Temperature / Height / Winds",
         filled: FIELD_850_TEMP,
         contours: Some(FIELD_850_HEIGHT),
         barbs_u: Some(FIELD_850_U),
@@ -4545,7 +4565,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "700mb_temperature_height_winds",
-        title: "700mb Temperature / Height / Winds",
+        title: "700 hPa Temperature / Height / Winds",
         filled: FIELD_700_TEMP,
         contours: Some(FIELD_700_HEIGHT),
         barbs_u: Some(FIELD_700_U),
@@ -4554,7 +4574,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "600mb_temperature_height_winds",
-        title: "600mb Temperature / Height / Winds",
+        title: "600 hPa Temperature / Height / Winds",
         filled: FIELD_600_TEMP,
         contours: Some(FIELD_600_HEIGHT),
         barbs_u: Some(FIELD_600_U),
@@ -4563,7 +4583,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "2m_relative_humidity",
-        title: "2m AGL Relative Humidity",
+        title: "2 m Relative Humidity",
         filled: FIELD_2M_RH,
         contours: None,
         barbs_u: None,
@@ -4572,7 +4592,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "2m_relative_humidity_10m_winds",
-        title: "2m AGL Relative Humidity / 10m Winds",
+        title: "2 m Relative Humidity / 10 m Winds",
         filled: FIELD_2M_RH,
         contours: Some(FIELD_MSLP),
         barbs_u: Some(FIELD_10M_U),
@@ -4581,7 +4601,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "2m_temperature",
-        title: "2m AGL Temperature",
+        title: "2 m Temperature",
         filled: FIELD_2M_TEMP,
         contours: None,
         barbs_u: None,
@@ -4590,7 +4610,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_temperature_mean",
-        title: "NBM QMD 2m AGL Temperature Mean",
+        title: "NBM 2 m Temperature Mean",
         filled: FIELD_QMD_2M_TEMP_MEAN,
         contours: None,
         barbs_u: None,
@@ -4599,7 +4619,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_temperature_stddev",
-        title: "NBM QMD 2m AGL Temperature Std Dev",
+        title: "NBM 2 m Temperature Standard Deviation",
         filled: FIELD_QMD_2M_TEMP_STDDEV,
         contours: None,
         barbs_u: None,
@@ -4608,7 +4628,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_temperature_p05",
-        title: "NBM QMD 2m AGL Temperature P05",
+        title: "NBM 2 m Temperature 5th Percentile",
         filled: FIELD_QMD_2M_TEMP_P05,
         contours: None,
         barbs_u: None,
@@ -4617,7 +4637,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_temperature_p10",
-        title: "NBM QMD 2m AGL Temperature P10",
+        title: "NBM 2 m Temperature 10th Percentile",
         filled: FIELD_QMD_2M_TEMP_P10,
         contours: None,
         barbs_u: None,
@@ -4626,7 +4646,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_temperature_p25",
-        title: "NBM QMD 2m AGL Temperature P25",
+        title: "NBM 2 m Temperature 25th Percentile",
         filled: FIELD_QMD_2M_TEMP_P25,
         contours: None,
         barbs_u: None,
@@ -4635,7 +4655,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_temperature_p50",
-        title: "NBM QMD 2m AGL Temperature P50",
+        title: "NBM 2 m Temperature 50th Percentile",
         filled: FIELD_QMD_2M_TEMP_P50,
         contours: None,
         barbs_u: None,
@@ -4644,7 +4664,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_temperature_p75",
-        title: "NBM QMD 2m AGL Temperature P75",
+        title: "NBM 2 m Temperature 75th Percentile",
         filled: FIELD_QMD_2M_TEMP_P75,
         contours: None,
         barbs_u: None,
@@ -4653,7 +4673,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_temperature_p90",
-        title: "NBM QMD 2m AGL Temperature P90",
+        title: "NBM 2 m Temperature 90th Percentile",
         filled: FIELD_QMD_2M_TEMP_P90,
         contours: None,
         barbs_u: None,
@@ -4662,7 +4682,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_temperature_p95",
-        title: "NBM QMD 2m AGL Temperature P95",
+        title: "NBM 2 m Temperature 95th Percentile",
         filled: FIELD_QMD_2M_TEMP_P95,
         contours: None,
         barbs_u: None,
@@ -4671,7 +4691,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_prob_2m_temperature_below_270p928k",
-        title: "NBM QMD Probability 2m AGL Temperature < 270.928 K",
+        title: "NBM Probability of 2 m Temperature Below 28 °F",
         filled: FIELD_QMD_PROB_2M_TEMP_BELOW_270P928K,
         contours: None,
         barbs_u: None,
@@ -4680,7 +4700,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_prob_2m_temperature_below_273p15k",
-        title: "NBM QMD Probability 2m AGL Temperature < 273.15 K",
+        title: "NBM Probability of 2 m Temperature Below 32 °F",
         filled: FIELD_QMD_PROB_2M_TEMP_BELOW_273P15K,
         contours: None,
         barbs_u: None,
@@ -4689,7 +4709,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_prob_2m_temperature_above_299p817k",
-        title: "NBM QMD Probability 2m AGL Temperature > 299.817 K",
+        title: "NBM Probability of 2 m Temperature Above 80 °F",
         filled: FIELD_QMD_PROB_2M_TEMP_ABOVE_299P817K,
         contours: None,
         barbs_u: None,
@@ -4698,7 +4718,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_prob_2m_temperature_above_305p372k",
-        title: "NBM QMD Probability 2m AGL Temperature > 305.372 K",
+        title: "NBM Probability of 2 m Temperature Above 90 °F",
         filled: FIELD_QMD_PROB_2M_TEMP_ABOVE_305P372K,
         contours: None,
         barbs_u: None,
@@ -4707,7 +4727,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_prob_2m_temperature_above_310p928k",
-        title: "NBM QMD Probability 2m AGL Temperature > 310.928 K",
+        title: "NBM Probability of 2 m Temperature Above 100 °F",
         filled: FIELD_QMD_PROB_2M_TEMP_ABOVE_310P928K,
         contours: None,
         barbs_u: None,
@@ -4716,7 +4736,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_prob_2m_temperature_above_316p483k",
-        title: "NBM QMD Probability 2m AGL Temperature > 316.483 K",
+        title: "NBM Probability of 2 m Temperature Above 110 °F",
         filled: FIELD_QMD_PROB_2M_TEMP_ABOVE_316P483K,
         contours: None,
         barbs_u: None,
@@ -4725,7 +4745,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_dewpoint_mean",
-        title: "NBM QMD 2m AGL Dewpoint Mean",
+        title: "NBM 2 m Dewpoint Mean",
         filled: FIELD_QMD_2M_DEWPOINT_MEAN,
         contours: None,
         barbs_u: None,
@@ -4734,7 +4754,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_dewpoint_stddev",
-        title: "NBM QMD 2m AGL Dewpoint Std Dev",
+        title: "NBM 2 m Dewpoint Standard Deviation",
         filled: FIELD_QMD_2M_DEWPOINT_STDDEV,
         contours: None,
         barbs_u: None,
@@ -4743,7 +4763,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_dewpoint_p05",
-        title: "NBM QMD 2m AGL Dewpoint P05",
+        title: "NBM 2 m Dewpoint 5th Percentile",
         filled: FIELD_QMD_2M_DEWPOINT_P05,
         contours: None,
         barbs_u: None,
@@ -4752,7 +4772,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_dewpoint_p10",
-        title: "NBM QMD 2m AGL Dewpoint P10",
+        title: "NBM 2 m Dewpoint 10th Percentile",
         filled: FIELD_QMD_2M_DEWPOINT_P10,
         contours: None,
         barbs_u: None,
@@ -4761,7 +4781,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_dewpoint_p25",
-        title: "NBM QMD 2m AGL Dewpoint P25",
+        title: "NBM 2 m Dewpoint 25th Percentile",
         filled: FIELD_QMD_2M_DEWPOINT_P25,
         contours: None,
         barbs_u: None,
@@ -4770,7 +4790,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_dewpoint_p50",
-        title: "NBM QMD 2m AGL Dewpoint P50",
+        title: "NBM 2 m Dewpoint 50th Percentile",
         filled: FIELD_QMD_2M_DEWPOINT_P50,
         contours: None,
         barbs_u: None,
@@ -4779,7 +4799,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_dewpoint_p75",
-        title: "NBM QMD 2m AGL Dewpoint P75",
+        title: "NBM 2 m Dewpoint 75th Percentile",
         filled: FIELD_QMD_2M_DEWPOINT_P75,
         contours: None,
         barbs_u: None,
@@ -4788,7 +4808,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_dewpoint_p90",
-        title: "NBM QMD 2m AGL Dewpoint P90",
+        title: "NBM 2 m Dewpoint 90th Percentile",
         filled: FIELD_QMD_2M_DEWPOINT_P90,
         contours: None,
         barbs_u: None,
@@ -4797,7 +4817,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_dewpoint_p95",
-        title: "NBM QMD 2m AGL Dewpoint P95",
+        title: "NBM 2 m Dewpoint 95th Percentile",
         filled: FIELD_QMD_2M_DEWPOINT_P95,
         contours: None,
         barbs_u: None,
@@ -4806,7 +4826,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_prob_2m_dewpoint_below_273p15k",
-        title: "NBM QMD Probability 2m AGL Dewpoint < 273.15 K",
+        title: "NBM Probability of 2 m Dewpoint Below 32 °F",
         filled: FIELD_QMD_PROB_2M_DEWPOINT_BELOW_273P15K,
         contours: None,
         barbs_u: None,
@@ -4815,7 +4835,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_prob_2m_dewpoint_above_288p706k",
-        title: "NBM QMD Probability 2m AGL Dewpoint > 288.706 K",
+        title: "NBM Probability of 2 m Dewpoint Above 60 °F",
         filled: FIELD_QMD_PROB_2M_DEWPOINT_ABOVE_288P706K,
         contours: None,
         barbs_u: None,
@@ -4824,7 +4844,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_prob_2m_dewpoint_above_291p483k",
-        title: "NBM QMD Probability 2m AGL Dewpoint > 291.483 K",
+        title: "NBM Probability of 2 m Dewpoint Above 65 °F",
         filled: FIELD_QMD_PROB_2M_DEWPOINT_ABOVE_291P483K,
         contours: None,
         barbs_u: None,
@@ -4833,7 +4853,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_prob_2m_dewpoint_above_294p261k",
-        title: "NBM QMD Probability 2m AGL Dewpoint > 294.261 K",
+        title: "NBM Probability of 2 m Dewpoint Above 70 °F",
         filled: FIELD_QMD_PROB_2M_DEWPOINT_ABOVE_294P261K,
         contours: None,
         barbs_u: None,
@@ -4842,7 +4862,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_prob_2m_dewpoint_above_297p039k",
-        title: "NBM QMD Probability 2m AGL Dewpoint > 297.039 K",
+        title: "NBM Probability of 2 m Dewpoint Above 75 °F",
         filled: FIELD_QMD_PROB_2M_DEWPOINT_ABOVE_297P039K,
         contours: None,
         barbs_u: None,
@@ -4851,7 +4871,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_relative_humidity_p05",
-        title: "NBM QMD 2m AGL Relative Humidity P05",
+        title: "NBM 2 m Relative Humidity 5th Percentile",
         filled: FIELD_QMD_2M_RH_P05,
         contours: None,
         barbs_u: None,
@@ -4860,7 +4880,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_relative_humidity_p10",
-        title: "NBM QMD 2m AGL Relative Humidity P10",
+        title: "NBM 2 m Relative Humidity 10th Percentile",
         filled: FIELD_QMD_2M_RH_P10,
         contours: None,
         barbs_u: None,
@@ -4869,7 +4889,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_relative_humidity_p25",
-        title: "NBM QMD 2m AGL Relative Humidity P25",
+        title: "NBM 2 m Relative Humidity 25th Percentile",
         filled: FIELD_QMD_2M_RH_P25,
         contours: None,
         barbs_u: None,
@@ -4878,7 +4898,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_relative_humidity_p50",
-        title: "NBM QMD 2m AGL Relative Humidity P50",
+        title: "NBM 2 m Relative Humidity 50th Percentile",
         filled: FIELD_QMD_2M_RH_P50,
         contours: None,
         barbs_u: None,
@@ -4887,7 +4907,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_relative_humidity_p75",
-        title: "NBM QMD 2m AGL Relative Humidity P75",
+        title: "NBM 2 m Relative Humidity 75th Percentile",
         filled: FIELD_QMD_2M_RH_P75,
         contours: None,
         barbs_u: None,
@@ -4896,7 +4916,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_relative_humidity_p90",
-        title: "NBM QMD 2m AGL Relative Humidity P90",
+        title: "NBM 2 m Relative Humidity 90th Percentile",
         filled: FIELD_QMD_2M_RH_P90,
         contours: None,
         barbs_u: None,
@@ -4905,7 +4925,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_2m_relative_humidity_p95",
-        title: "NBM QMD 2m AGL Relative Humidity P95",
+        title: "NBM 2 m Relative Humidity 95th Percentile",
         filled: FIELD_QMD_2M_RH_P95,
         contours: None,
         barbs_u: None,
@@ -4914,7 +4934,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_10m_wind_gust_mean",
-        title: "NBM QMD 10m AGL Wind Gust Mean",
+        title: "NBM 10 m Wind Gust Mean",
         filled: FIELD_QMD_10M_WIND_GUST_MEAN,
         contours: None,
         barbs_u: None,
@@ -4923,7 +4943,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_10m_wind_gust_stddev",
-        title: "NBM QMD 10m AGL Wind Gust Std Dev",
+        title: "NBM 10 m Wind Gust Standard Deviation",
         filled: FIELD_QMD_10M_WIND_GUST_STDDEV,
         contours: None,
         barbs_u: None,
@@ -4932,7 +4952,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_prob_10m_wind_gust_above_17p4911ms",
-        title: "NBM QMD Probability 10m AGL Wind Gust > 17.4911 m/s",
+        title: "NBM Probability of 10 m Wind Gust Above 34 kt",
         filled: FIELD_QMD_PROB_10M_WIND_GUST_ABOVE_17P4911MS,
         contours: None,
         barbs_u: None,
@@ -4941,7 +4961,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_prob_10m_wind_gust_above_21p0922ms",
-        title: "NBM QMD Probability 10m AGL Wind Gust > 21.0922 m/s",
+        title: "NBM Probability of 10 m Wind Gust Above 41 kt",
         filled: FIELD_QMD_PROB_10M_WIND_GUST_ABOVE_21P0922MS,
         contours: None,
         barbs_u: None,
@@ -4950,7 +4970,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_10m_wind_gust_p05",
-        title: "NBM QMD 10m AGL Wind Gust P05",
+        title: "NBM 10 m Wind Gust 5th Percentile",
         filled: FIELD_QMD_10M_WIND_GUST_P05,
         contours: None,
         barbs_u: None,
@@ -4959,7 +4979,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_10m_wind_gust_p10",
-        title: "NBM QMD 10m AGL Wind Gust P10",
+        title: "NBM 10 m Wind Gust 10th Percentile",
         filled: FIELD_QMD_10M_WIND_GUST_P10,
         contours: None,
         barbs_u: None,
@@ -4968,7 +4988,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_10m_wind_gust_p25",
-        title: "NBM QMD 10m AGL Wind Gust P25",
+        title: "NBM 10 m Wind Gust 25th Percentile",
         filled: FIELD_QMD_10M_WIND_GUST_P25,
         contours: None,
         barbs_u: None,
@@ -4977,7 +4997,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_10m_wind_gust_p50",
-        title: "NBM QMD 10m AGL Wind Gust P50",
+        title: "NBM 10 m Wind Gust 50th Percentile",
         filled: FIELD_QMD_10M_WIND_GUST_P50,
         contours: None,
         barbs_u: None,
@@ -4986,7 +5006,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_10m_wind_gust_p75",
-        title: "NBM QMD 10m AGL Wind Gust P75",
+        title: "NBM 10 m Wind Gust 75th Percentile",
         filled: FIELD_QMD_10M_WIND_GUST_P75,
         contours: None,
         barbs_u: None,
@@ -4995,7 +5015,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_10m_wind_gust_p90",
-        title: "NBM QMD 10m AGL Wind Gust P90",
+        title: "NBM 10 m Wind Gust 90th Percentile",
         filled: FIELD_QMD_10M_WIND_GUST_P90,
         contours: None,
         barbs_u: None,
@@ -5004,7 +5024,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_10m_wind_gust_p95",
-        title: "NBM QMD 10m AGL Wind Gust P95",
+        title: "NBM 10 m Wind Gust 95th Percentile",
         filled: FIELD_QMD_10M_WIND_GUST_P95,
         contours: None,
         barbs_u: None,
@@ -5013,7 +5033,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_prob_10m_wind_gust_above_24p6933ms",
-        title: "NBM QMD Probability 10m AGL Wind Gust > 24.6933 m/s",
+        title: "NBM Probability of 10 m Wind Gust Above 48 kt",
         filled: FIELD_QMD_PROB_10M_WIND_GUST_ABOVE_24P6933MS,
         contours: None,
         barbs_u: None,
@@ -5022,7 +5042,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_prob_10m_wind_gust_above_28p8089ms",
-        title: "NBM QMD Probability 10m AGL Wind Gust > 28.8089 m/s",
+        title: "NBM Probability of 10 m Wind Gust Above 56 kt",
         filled: FIELD_QMD_PROB_10M_WIND_GUST_ABOVE_28P8089MS,
         contours: None,
         barbs_u: None,
@@ -5031,7 +5051,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_prob_10m_wind_gust_above_32p9244ms",
-        title: "NBM QMD Probability 10m AGL Wind Gust > 32.9244 m/s",
+        title: "NBM Probability of 10 m Wind Gust Above 64 kt",
         filled: FIELD_QMD_PROB_10M_WIND_GUST_ABOVE_32P9244MS,
         contours: None,
         barbs_u: None,
@@ -5040,7 +5060,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_10m_wind_speed_mean",
-        title: "NBM QMD 10m AGL Wind Speed Mean",
+        title: "NBM 10 m Wind Speed Mean",
         filled: FIELD_QMD_10M_WIND_SPEED_MEAN,
         contours: None,
         barbs_u: None,
@@ -5049,7 +5069,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_10m_wind_speed_stddev",
-        title: "NBM QMD 10m AGL Wind Speed Std Dev",
+        title: "NBM 10 m Wind Speed Standard Deviation",
         filled: FIELD_QMD_10M_WIND_SPEED_STDDEV,
         contours: None,
         barbs_u: None,
@@ -5058,7 +5078,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_prob_10m_wind_speed_above_8p7456ms",
-        title: "NBM QMD Probability 10m AGL Wind Speed > 8.7456 m/s",
+        title: "NBM Probability of 10 m Wind Speed Above 17 kt",
         filled: FIELD_QMD_PROB_10M_WIND_SPEED_ABOVE_8P7456MS,
         contours: None,
         barbs_u: None,
@@ -5067,7 +5087,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_prob_10m_wind_speed_above_11p3177ms",
-        title: "NBM QMD Probability 10m AGL Wind Speed > 11.3177 m/s",
+        title: "NBM Probability of 10 m Wind Speed Above 22 kt",
         filled: FIELD_QMD_PROB_10M_WIND_SPEED_ABOVE_11P3177MS,
         contours: None,
         barbs_u: None,
@@ -5076,7 +5096,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_10m_wind_speed_p05",
-        title: "NBM QMD 10m AGL Wind Speed P05",
+        title: "NBM 10 m Wind Speed 5th Percentile",
         filled: FIELD_QMD_10M_WIND_SPEED_P05,
         contours: None,
         barbs_u: None,
@@ -5085,7 +5105,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_10m_wind_speed_p10",
-        title: "NBM QMD 10m AGL Wind Speed P10",
+        title: "NBM 10 m Wind Speed 10th Percentile",
         filled: FIELD_QMD_10M_WIND_SPEED_P10,
         contours: None,
         barbs_u: None,
@@ -5094,7 +5114,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_10m_wind_speed_p25",
-        title: "NBM QMD 10m AGL Wind Speed P25",
+        title: "NBM 10 m Wind Speed 25th Percentile",
         filled: FIELD_QMD_10M_WIND_SPEED_P25,
         contours: None,
         barbs_u: None,
@@ -5103,7 +5123,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_10m_wind_speed_p50",
-        title: "NBM QMD 10m AGL Wind Speed P50",
+        title: "NBM 10 m Wind Speed 50th Percentile",
         filled: FIELD_QMD_10M_WIND_SPEED_P50,
         contours: None,
         barbs_u: None,
@@ -5112,7 +5132,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_10m_wind_speed_p75",
-        title: "NBM QMD 10m AGL Wind Speed P75",
+        title: "NBM 10 m Wind Speed 75th Percentile",
         filled: FIELD_QMD_10M_WIND_SPEED_P75,
         contours: None,
         barbs_u: None,
@@ -5121,7 +5141,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_10m_wind_speed_p90",
-        title: "NBM QMD 10m AGL Wind Speed P90",
+        title: "NBM 10 m Wind Speed 90th Percentile",
         filled: FIELD_QMD_10M_WIND_SPEED_P90,
         contours: None,
         barbs_u: None,
@@ -5130,7 +5150,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_10m_wind_speed_p95",
-        title: "NBM QMD 10m AGL Wind Speed P95",
+        title: "NBM 10 m Wind Speed 95th Percentile",
         filled: FIELD_QMD_10M_WIND_SPEED_P95,
         contours: None,
         barbs_u: None,
@@ -5139,7 +5159,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_prob_10m_wind_speed_above_15p4333ms",
-        title: "NBM QMD Probability 10m AGL Wind Speed > 15.4333 m/s",
+        title: "NBM Probability of 10 m Wind Speed Above 30 kt",
         filled: FIELD_QMD_PROB_10M_WIND_SPEED_ABOVE_15P4333MS,
         contours: None,
         barbs_u: None,
@@ -5148,7 +5168,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_prob_10m_wind_speed_above_17p4911ms",
-        title: "NBM QMD Probability 10m AGL Wind Speed > 17.4911 m/s",
+        title: "NBM Probability of 10 m Wind Speed Above 34 kt",
         filled: FIELD_QMD_PROB_10M_WIND_SPEED_ABOVE_17P4911MS,
         contours: None,
         barbs_u: None,
@@ -5157,7 +5177,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "nbm_qmd_prob_10m_wind_speed_above_24p6933ms",
-        title: "NBM QMD Probability 10m AGL Wind Speed > 24.6933 m/s",
+        title: "NBM Probability of 10 m Wind Speed Above 48 kt",
         filled: FIELD_QMD_PROB_10M_WIND_SPEED_ABOVE_24P6933MS,
         contours: None,
         barbs_u: None,
@@ -5166,7 +5186,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "aigefs_spr_2m_temperature_stddev",
-        title: "AI-GEFS 2m AGL Temperature Spread",
+        title: "AI-GEFS 2 m Temperature Spread",
         filled: FIELD_AIGEFS_SPR_2M_TEMP_STDDEV,
         contours: None,
         barbs_u: None,
@@ -5175,7 +5195,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "aigefs_spr_500mb_height_stddev",
-        title: "AI-GEFS 500mb Height Spread",
+        title: "AI-GEFS 500 hPa Height Spread",
         filled: FIELD_AIGEFS_SPR_500_HEIGHT_STDDEV,
         contours: None,
         barbs_u: None,
@@ -5184,7 +5204,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "aigefs_spr_500mb_temperature_stddev",
-        title: "AI-GEFS 500mb Temperature Spread",
+        title: "AI-GEFS 500 hPa Temperature Spread",
         filled: FIELD_AIGEFS_SPR_500_TEMP_STDDEV,
         contours: None,
         barbs_u: None,
@@ -5193,7 +5213,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "aigefs_spr_mslp_stddev",
-        title: "AI-GEFS MSLP Spread",
+        title: "AI-GEFS Sea Level Pressure Spread",
         filled: FIELD_AIGEFS_SPR_MSLP_STDDEV,
         contours: None,
         barbs_u: None,
@@ -5202,7 +5222,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "aigefs_spr_6h_qpf_stddev",
-        title: "AI-GEFS 6h QPF Spread",
+        title: "AI-GEFS 6 h Precipitation Spread",
         filled: FIELD_AIGEFS_SPR_6H_QPF_STDDEV,
         contours: None,
         barbs_u: None,
@@ -5211,7 +5231,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "hgefs_spr_2m_temperature_stddev",
-        title: "HGEFS 2m AGL Temperature Spread",
+        title: "HGEFS 2 m Temperature Spread",
         filled: FIELD_HGEFS_SPR_2M_TEMP_STDDEV,
         contours: None,
         barbs_u: None,
@@ -5220,7 +5240,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "hgefs_spr_500mb_height_stddev",
-        title: "HGEFS 500mb Height Spread",
+        title: "HGEFS 500 hPa Height Spread",
         filled: FIELD_HGEFS_SPR_500_HEIGHT_STDDEV,
         contours: None,
         barbs_u: None,
@@ -5229,7 +5249,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "hgefs_spr_500mb_temperature_stddev",
-        title: "HGEFS 500mb Temperature Spread",
+        title: "HGEFS 500 hPa Temperature Spread",
         filled: FIELD_HGEFS_SPR_500_TEMP_STDDEV,
         contours: None,
         barbs_u: None,
@@ -5238,7 +5258,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "hgefs_spr_mslp_stddev",
-        title: "HGEFS MSLP Spread",
+        title: "HGEFS Sea Level Pressure Spread",
         filled: FIELD_HGEFS_SPR_MSLP_STDDEV,
         contours: None,
         barbs_u: None,
@@ -5247,7 +5267,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "hgefs_spr_6h_qpf_stddev",
-        title: "HGEFS 6h QPF Spread",
+        title: "HGEFS 6 h Precipitation Spread",
         filled: FIELD_HGEFS_SPR_6H_QPF_STDDEV,
         contours: None,
         barbs_u: None,
@@ -5256,7 +5276,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_sprd_2m_temperature",
-        title: "HREF 2m AGL Temperature Spread",
+        title: "HREF 2 m Temperature Spread",
         filled: FIELD_HREF_SPRD_2M_TEMP,
         contours: None,
         barbs_u: None,
@@ -5265,7 +5285,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_sprd_2m_dewpoint",
-        title: "HREF 2m AGL Dewpoint Spread",
+        title: "HREF 2 m Dewpoint Spread",
         filled: FIELD_HREF_SPRD_2M_DEWPOINT,
         contours: None,
         barbs_u: None,
@@ -5274,7 +5294,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_sprd_10m_wind_speed",
-        title: "HREF 10m AGL Wind Speed Spread",
+        title: "HREF 10 m Wind Speed Spread",
         filled: FIELD_HREF_SPRD_10M_WIND_SPEED,
         contours: None,
         barbs_u: None,
@@ -5283,7 +5303,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_sprd_mslp",
-        title: "HREF MSLP Spread",
+        title: "HREF Sea Level Pressure Spread",
         filled: FIELD_HREF_SPRD_MSLP,
         contours: None,
         barbs_u: None,
@@ -5301,7 +5321,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_sprd_500mb_height",
-        title: "HREF 500mb Height Spread",
+        title: "HREF 500 hPa Height Spread",
         filled: FIELD_HREF_SPRD_500_HEIGHT,
         contours: None,
         barbs_u: None,
@@ -5310,7 +5330,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_sprd_500mb_temperature",
-        title: "HREF 500mb Temperature Spread",
+        title: "HREF 500 hPa Temperature Spread",
         filled: FIELD_HREF_SPRD_500_TEMP,
         contours: None,
         barbs_u: None,
@@ -5319,7 +5339,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_mean_2m_temperature",
-        title: "HREF 2m AGL Temperature Mean",
+        title: "HREF 2 m Temperature Mean",
         filled: FIELD_HREF_MEAN_2M_TEMP,
         contours: None,
         barbs_u: None,
@@ -5328,7 +5348,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_mean_2m_dewpoint",
-        title: "HREF 2m AGL Dewpoint Mean",
+        title: "HREF 2 m Dewpoint Mean",
         filled: FIELD_HREF_MEAN_2M_DEWPOINT,
         contours: None,
         barbs_u: None,
@@ -5337,7 +5357,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_mean_10m_wind_speed",
-        title: "HREF 10m AGL Wind Speed Mean",
+        title: "HREF 10 m Wind Speed Mean",
         filled: FIELD_HREF_MEAN_10M_WIND_SPEED,
         contours: None,
         barbs_u: None,
@@ -5346,7 +5366,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_mean_mslp",
-        title: "HREF MSLP Mean",
+        title: "HREF Sea Level Pressure Mean",
         filled: FIELD_HREF_MEAN_MSLP,
         contours: None,
         barbs_u: None,
@@ -5382,7 +5402,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_mean_500mb_height",
-        title: "HREF 500mb Height Mean",
+        title: "HREF 500 hPa Height Mean",
         filled: FIELD_HREF_MEAN_500_HEIGHT,
         contours: None,
         barbs_u: None,
@@ -5391,7 +5411,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_mean_500mb_temperature",
-        title: "HREF 500mb Temperature Mean",
+        title: "HREF 500 hPa Temperature Mean",
         filled: FIELD_HREF_MEAN_500_TEMP,
         contours: None,
         barbs_u: None,
@@ -5400,7 +5420,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_sprd_2m_temperature",
-        title: "REFS 2m AGL Temperature Spread",
+        title: "REFS 2 m Temperature Spread",
         filled: FIELD_REFS_SPRD_2M_TEMP,
         contours: None,
         barbs_u: None,
@@ -5409,7 +5429,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_sprd_2m_dewpoint",
-        title: "REFS 2m AGL Dewpoint Spread",
+        title: "REFS 2 m Dewpoint Spread",
         filled: FIELD_REFS_SPRD_2M_DEWPOINT,
         contours: None,
         barbs_u: None,
@@ -5418,7 +5438,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_sprd_10m_wind_speed",
-        title: "REFS 10m AGL Wind Speed Spread",
+        title: "REFS 10 m Wind Speed Spread",
         filled: FIELD_REFS_SPRD_10M_WIND_SPEED,
         contours: None,
         barbs_u: None,
@@ -5427,7 +5447,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_sprd_mslp",
-        title: "REFS MSLP Spread",
+        title: "REFS Sea Level Pressure Spread",
         filled: FIELD_REFS_SPRD_MSLP,
         contours: None,
         barbs_u: None,
@@ -5463,7 +5483,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_sprd_500mb_height",
-        title: "REFS 500mb Height Spread",
+        title: "REFS 500 hPa Height Spread",
         filled: FIELD_REFS_SPRD_500_HEIGHT,
         contours: None,
         barbs_u: None,
@@ -5472,7 +5492,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_sprd_500mb_temperature",
-        title: "REFS 500mb Temperature Spread",
+        title: "REFS 500 hPa Temperature Spread",
         filled: FIELD_REFS_SPRD_500_TEMP,
         contours: None,
         barbs_u: None,
@@ -5481,7 +5501,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_uh_2to5km_above_25",
-        title: "REFS Probability 2-5 km Updraft Helicity > 25",
+        title: "REFS Probability of 2-5 km Updraft Helicity Above 25 m²/s²",
         filled: FIELD_REFS_PROB_UH_ABOVE_25,
         contours: None,
         barbs_u: None,
@@ -5490,7 +5510,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_uh_2to5km_above_75",
-        title: "REFS Probability 2-5 km Updraft Helicity > 75",
+        title: "REFS Probability of 2-5 km Updraft Helicity Above 75 m²/s²",
         filled: FIELD_REFS_PROB_UH_ABOVE_75,
         contours: None,
         barbs_u: None,
@@ -5499,7 +5519,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_uh_2to5km_above_150",
-        title: "REFS Probability 2-5 km Updraft Helicity > 150",
+        title: "REFS Probability of 2-5 km Updraft Helicity Above 150 m²/s²",
         filled: FIELD_REFS_PROB_UH_ABOVE_150,
         contours: None,
         barbs_u: None,
@@ -5508,7 +5528,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_2m_temperature_below_273p15k",
-        title: "REFS Probability 2m Temperature < 273.15 K",
+        title: "REFS Probability of 2 m Temperature Below 32 °F",
         filled: FIELD_REFS_PROB_2M_TEMP_BELOW_273P15K,
         contours: None,
         barbs_u: None,
@@ -5517,7 +5537,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_2m_dewpoint_above_291p48k",
-        title: "REFS Probability 2m Dewpoint > 291.48 K",
+        title: "REFS Probability of 2 m Dewpoint Above 65 °F",
         filled: FIELD_REFS_PROB_2M_DEWPOINT_ABOVE_291P48K,
         contours: None,
         barbs_u: None,
@@ -5526,7 +5546,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_2m_dewpoint_above_294p26k",
-        title: "REFS Probability 2m Dewpoint > 294.26 K",
+        title: "REFS Probability of 2 m Dewpoint Above 70 °F",
         filled: FIELD_REFS_PROB_2M_DEWPOINT_ABOVE_294P26K,
         contours: None,
         barbs_u: None,
@@ -5535,7 +5555,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_pwat_above_25mm",
-        title: "REFS Probability Precipitable Water > 25 mm",
+        title: "REFS Probability of Precipitable Water Above 25 mm",
         filled: FIELD_REFS_PROB_PWAT_ABOVE_25MM,
         contours: None,
         barbs_u: None,
@@ -5544,7 +5564,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_pwat_above_37p5mm",
-        title: "REFS Probability Precipitable Water > 37.5 mm",
+        title: "REFS Probability of Precipitable Water Above 37.5 mm",
         filled: FIELD_REFS_PROB_PWAT_ABOVE_37P5MM,
         contours: None,
         barbs_u: None,
@@ -5553,7 +5573,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_pwat_above_50mm",
-        title: "REFS Probability Precipitable Water > 50 mm",
+        title: "REFS Probability of Precipitable Water Above 50 mm",
         filled: FIELD_REFS_PROB_PWAT_ABOVE_50MM,
         contours: None,
         barbs_u: None,
@@ -5562,7 +5582,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_qpf_above_1mm",
-        title: "REFS Probability Total QPF > 1 mm",
+        title: "REFS Probability of Total Precipitation Above 1 mm",
         filled: FIELD_REFS_PROB_QPF_ABOVE_1MM,
         contours: None,
         barbs_u: None,
@@ -5571,7 +5591,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_qpf_above_2mm",
-        title: "REFS Probability Total QPF > 2 mm",
+        title: "REFS Probability of Total Precipitation Above 2 mm",
         filled: FIELD_REFS_PROB_QPF_ABOVE_2MM,
         contours: None,
         barbs_u: None,
@@ -5580,7 +5600,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_qpf_above_5mm",
-        title: "REFS Probability Total QPF > 5 mm",
+        title: "REFS Probability of Total Precipitation Above 5 mm",
         filled: FIELD_REFS_PROB_QPF_ABOVE_5MM,
         contours: None,
         barbs_u: None,
@@ -5589,7 +5609,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_qpf_above_10mm",
-        title: "REFS Probability Total QPF > 10 mm",
+        title: "REFS Probability of Total Precipitation Above 10 mm",
         filled: FIELD_REFS_PROB_QPF_ABOVE_10MM,
         contours: None,
         barbs_u: None,
@@ -5598,7 +5618,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_qpf_above_12p7mm",
-        title: "REFS Probability Total QPF > 12.7 mm",
+        title: "REFS Probability of Total Precipitation Above 12.7 mm",
         filled: FIELD_REFS_PROB_QPF_ABOVE_12P7MM,
         contours: None,
         barbs_u: None,
@@ -5607,7 +5627,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_qpf_above_25mm",
-        title: "REFS Probability Total QPF > 25 mm",
+        title: "REFS Probability of Total Precipitation Above 25 mm",
         filled: FIELD_REFS_PROB_QPF_ABOVE_25MM,
         contours: None,
         barbs_u: None,
@@ -5616,7 +5636,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_qpf_above_25p4mm",
-        title: "REFS Probability Total QPF > 25.4 mm",
+        title: "REFS Probability of Total Precipitation Above 25.4 mm",
         filled: FIELD_REFS_PROB_QPF_ABOVE_25P4MM,
         contours: None,
         barbs_u: None,
@@ -5625,7 +5645,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_qpf_above_50mm",
-        title: "REFS Probability Total QPF > 50 mm",
+        title: "REFS Probability of Total Precipitation Above 50 mm",
         filled: FIELD_REFS_PROB_QPF_ABOVE_50MM,
         contours: None,
         barbs_u: None,
@@ -5634,7 +5654,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_qpf_above_50p8mm",
-        title: "REFS Probability Total QPF > 50.8 mm",
+        title: "REFS Probability of Total Precipitation Above 50.8 mm",
         filled: FIELD_REFS_PROB_QPF_ABOVE_50P8MM,
         contours: None,
         barbs_u: None,
@@ -5643,7 +5663,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_qpf_above_76p2mm",
-        title: "REFS Probability Total QPF > 76.2 mm",
+        title: "REFS Probability of Total Precipitation Above 76.2 mm",
         filled: FIELD_REFS_PROB_QPF_ABOVE_76P2MM,
         contours: None,
         barbs_u: None,
@@ -5652,7 +5672,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_qpf_above_100mm",
-        title: "REFS Probability Total QPF > 100 mm",
+        title: "REFS Probability of Total Precipitation Above 100 mm",
         filled: FIELD_REFS_PROB_QPF_ABOVE_100MM,
         contours: None,
         barbs_u: None,
@@ -5661,7 +5681,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_qpf_above_127mm",
-        title: "REFS Probability Total QPF > 127 mm",
+        title: "REFS Probability of Total Precipitation Above 127 mm",
         filled: FIELD_REFS_PROB_QPF_ABOVE_127MM,
         contours: None,
         barbs_u: None,
@@ -5670,7 +5690,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_visibility_below_1600m",
-        title: "REFS Probability Visibility < 1600 m",
+        title: "REFS Probability of Visibility Below 1600 m",
         filled: FIELD_REFS_PROB_VISIBILITY_BELOW_1600M,
         contours: None,
         barbs_u: None,
@@ -5679,7 +5699,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_visibility_below_3200m",
-        title: "REFS Probability Visibility < 3200 m",
+        title: "REFS Probability of Visibility Below 3200 m",
         filled: FIELD_REFS_PROB_VISIBILITY_BELOW_3200M,
         contours: None,
         barbs_u: None,
@@ -5688,7 +5708,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_visibility_below_8049m",
-        title: "REFS Probability Visibility < 8049 m",
+        title: "REFS Probability of Visibility Below 5 mi",
         filled: FIELD_REFS_PROB_VISIBILITY_BELOW_8049M,
         contours: None,
         barbs_u: None,
@@ -5697,7 +5717,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_10m_wind_speed_above_15p4ms",
-        title: "REFS Probability 10m Wind Speed > 15.4 m/s",
+        title: "REFS Probability of 10 m Wind Speed Above 30 kt",
         filled: FIELD_REFS_PROB_10M_WIND_SPEED_ABOVE_15P4MS,
         contours: None,
         barbs_u: None,
@@ -5706,7 +5726,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_10m_wind_speed_above_20p6ms",
-        title: "REFS Probability 10m Wind Speed > 20.6 m/s",
+        title: "REFS Probability of 10 m Wind Speed Above 40 kt",
         filled: FIELD_REFS_PROB_10M_WIND_SPEED_ABOVE_20P6MS,
         contours: None,
         barbs_u: None,
@@ -5715,7 +5735,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "refs_prob_10m_wind_speed_above_25p72ms",
-        title: "REFS Probability 10m Wind Speed > 25.72 m/s",
+        title: "REFS Probability of 10 m Wind Speed Above 50 kt",
         filled: FIELD_REFS_PROB_10M_WIND_SPEED_ABOVE_25P72MS,
         contours: None,
         barbs_u: None,
@@ -5724,7 +5744,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_prob_uh_2to5km_above_25",
-        title: "HREF Probability 2-5 km Updraft Helicity > 25",
+        title: "HREF Probability of 2-5 km Updraft Helicity Above 25 m²/s²",
         filled: FIELD_HREF_PROB_UH_ABOVE_25,
         contours: None,
         barbs_u: None,
@@ -5733,7 +5753,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_prob_uh_2to5km_above_75",
-        title: "HREF Probability 2-5 km Updraft Helicity > 75",
+        title: "HREF Probability of 2-5 km Updraft Helicity Above 75 m²/s²",
         filled: FIELD_HREF_PROB_UH_ABOVE_75,
         contours: None,
         barbs_u: None,
@@ -5742,7 +5762,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_prob_uh_2to5km_above_150",
-        title: "HREF Probability 2-5 km Updraft Helicity > 150",
+        title: "HREF Probability of 2-5 km Updraft Helicity Above 150 m²/s²",
         filled: FIELD_HREF_PROB_UH_ABOVE_150,
         contours: None,
         barbs_u: None,
@@ -5751,7 +5771,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_prob_2m_temperature_below_273p15k",
-        title: "HREF Probability 2m Temperature < 273.15 K",
+        title: "HREF Probability of 2 m Temperature Below 32 °F",
         filled: FIELD_HREF_PROB_2M_TEMP_BELOW_273P15K,
         contours: None,
         barbs_u: None,
@@ -5760,7 +5780,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_prob_2m_dewpoint_above_291p48k",
-        title: "HREF Probability 2m Dewpoint > 291.48 K",
+        title: "HREF Probability of 2 m Dewpoint Above 65 °F",
         filled: FIELD_HREF_PROB_2M_DEWPOINT_ABOVE_291P48K,
         contours: None,
         barbs_u: None,
@@ -5769,7 +5789,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_prob_2m_dewpoint_above_294p26k",
-        title: "HREF Probability 2m Dewpoint > 294.26 K",
+        title: "HREF Probability of 2 m Dewpoint Above 70 °F",
         filled: FIELD_HREF_PROB_2M_DEWPOINT_ABOVE_294P26K,
         contours: None,
         barbs_u: None,
@@ -5778,7 +5798,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_prob_pwat_above_25mm",
-        title: "HREF Probability Precipitable Water > 25 mm",
+        title: "HREF Probability of Precipitable Water Above 25 mm",
         filled: FIELD_HREF_PROB_PWAT_ABOVE_25MM,
         contours: None,
         barbs_u: None,
@@ -5787,7 +5807,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_prob_pwat_above_37p5mm",
-        title: "HREF Probability Precipitable Water > 37.5 mm",
+        title: "HREF Probability of Precipitable Water Above 37.5 mm",
         filled: FIELD_HREF_PROB_PWAT_ABOVE_37P5MM,
         contours: None,
         barbs_u: None,
@@ -5796,7 +5816,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_prob_pwat_above_50mm",
-        title: "HREF Probability Precipitable Water > 50 mm",
+        title: "HREF Probability of Precipitable Water Above 50 mm",
         filled: FIELD_HREF_PROB_PWAT_ABOVE_50MM,
         contours: None,
         barbs_u: None,
@@ -5805,7 +5825,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_prob_visibility_below_1600m",
-        title: "HREF Probability Visibility < 1600 m",
+        title: "HREF Probability of Visibility Below 1600 m",
         filled: FIELD_HREF_PROB_VISIBILITY_BELOW_1600M,
         contours: None,
         barbs_u: None,
@@ -5814,7 +5834,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_prob_visibility_below_3200m",
-        title: "HREF Probability Visibility < 3200 m",
+        title: "HREF Probability of Visibility Below 3200 m",
         filled: FIELD_HREF_PROB_VISIBILITY_BELOW_3200M,
         contours: None,
         barbs_u: None,
@@ -5823,7 +5843,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_prob_visibility_below_6400m",
-        title: "HREF Probability Visibility < 6400 m",
+        title: "HREF Probability of Visibility Below 6400 m",
         filled: FIELD_HREF_PROB_VISIBILITY_BELOW_6400M,
         contours: None,
         barbs_u: None,
@@ -5832,7 +5852,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_prob_10m_wind_speed_above_15p4ms",
-        title: "HREF Probability 10m Wind Speed > 15.4 m/s",
+        title: "HREF Probability of 10 m Wind Speed Above 30 kt",
         filled: FIELD_HREF_PROB_10M_WIND_SPEED_ABOVE_15P4MS,
         contours: None,
         barbs_u: None,
@@ -5841,7 +5861,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_prob_10m_wind_speed_above_20p6ms",
-        title: "HREF Probability 10m Wind Speed > 20.6 m/s",
+        title: "HREF Probability of 10 m Wind Speed Above 40 kt",
         filled: FIELD_HREF_PROB_10M_WIND_SPEED_ABOVE_20P6MS,
         contours: None,
         barbs_u: None,
@@ -5850,7 +5870,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "href_prob_10m_wind_speed_above_25p72ms",
-        title: "HREF Probability 10m Wind Speed > 25.72 m/s",
+        title: "HREF Probability of 10 m Wind Speed Above 50 kt",
         filled: FIELD_HREF_PROB_10M_WIND_SPEED_ABOVE_25P72MS,
         contours: None,
         barbs_u: None,
@@ -5859,7 +5879,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "sref_prob_2m_temperature_below_273k",
-        title: "SREF Probability 2m Temperature < 273 K",
+        title: "SREF Probability of 2 m Temperature Below 273 K",
         filled: FIELD_SREF_PROB_2M_TEMP_BELOW_FREEZING,
         contours: None,
         barbs_u: None,
@@ -5868,7 +5888,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "sref_prob_2m_temperature_above_298p8k",
-        title: "SREF Probability 2m Temperature > 298.8 K",
+        title: "SREF Probability of 2 m Temperature Above 298.8 K",
         filled: FIELD_SREF_PROB_2M_TEMP_ABOVE_298P8K,
         contours: None,
         barbs_u: None,
@@ -5877,7 +5897,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "sref_prob_850mb_temperature_below_273k",
-        title: "SREF Probability 850mb Temperature < 273 K",
+        title: "SREF Probability of 850 hPa Temperature Below 273 K",
         filled: FIELD_SREF_PROB_850MB_TEMP_BELOW_FREEZING,
         contours: None,
         barbs_u: None,
@@ -5886,7 +5906,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "sref_prob_visibility_below_1609m",
-        title: "SREF Probability Visibility < 1609 m",
+        title: "SREF Probability of Visibility Below 1 mi",
         filled: FIELD_SREF_PROB_VISIBILITY_BELOW_ONE_MILE,
         contours: None,
         barbs_u: None,
@@ -5895,7 +5915,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "sref_prob_visibility_below_402m",
-        title: "SREF Probability Visibility < 402 m",
+        title: "SREF Probability of Visibility Below 1/4 mi",
         filled: FIELD_SREF_PROB_VISIBILITY_BELOW_402M,
         contours: None,
         barbs_u: None,
@@ -5904,7 +5924,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "sref_prob_visibility_below_804m",
-        title: "SREF Probability Visibility < 804 m",
+        title: "SREF Probability of Visibility Below 1/2 mi",
         filled: FIELD_SREF_PROB_VISIBILITY_BELOW_804M,
         contours: None,
         barbs_u: None,
@@ -5913,7 +5933,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "sref_prob_visibility_below_3218m",
-        title: "SREF Probability Visibility < 3218 m",
+        title: "SREF Probability of Visibility Below 2 mi",
         filled: FIELD_SREF_PROB_VISIBILITY_BELOW_3218M,
         contours: None,
         barbs_u: None,
@@ -5922,7 +5942,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "sref_prob_visibility_below_4827m",
-        title: "SREF Probability Visibility < 4827 m",
+        title: "SREF Probability of Visibility Below 3 mi",
         filled: FIELD_SREF_PROB_VISIBILITY_BELOW_4827M,
         contours: None,
         barbs_u: None,
@@ -5931,7 +5951,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "sref_prob_visibility_below_8046m",
-        title: "SREF Probability Visibility < 8046 m",
+        title: "SREF Probability of Visibility Below 5 mi",
         filled: FIELD_SREF_PROB_VISIBILITY_BELOW_8046M,
         contours: None,
         barbs_u: None,
@@ -5940,7 +5960,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "sref_prob_visibility_below_9654m",
-        title: "SREF Probability Visibility < 9654 m",
+        title: "SREF Probability of Visibility Below 6 mi",
         filled: FIELD_SREF_PROB_VISIBILITY_BELOW_9654M,
         contours: None,
         barbs_u: None,
@@ -5949,7 +5969,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "sref_prob_10m_wind_speed_above_12p89ms",
-        title: "SREF Probability 10m Wind Speed > 12.89 m/s",
+        title: "SREF Probability of 10 m Wind Speed Above 25 kt",
         filled: FIELD_SREF_PROB_10M_WIND_SPEED_ABOVE_12P89MS,
         contours: None,
         barbs_u: None,
@@ -5958,7 +5978,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "sref_prob_10m_wind_speed_above_17p5ms",
-        title: "SREF Probability 10m Wind Speed > 17.5 m/s",
+        title: "SREF Probability of 10 m Wind Speed Above 34 kt",
         filled: FIELD_SREF_PROB_10M_WIND_SPEED_ABOVE_17P5MS,
         contours: None,
         barbs_u: None,
@@ -5967,7 +5987,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "sref_prob_10m_wind_speed_above_25p78ms",
-        title: "SREF Probability 10m Wind Speed > 25.78 m/s",
+        title: "SREF Probability of 10 m Wind Speed Above 50 kt",
         filled: FIELD_SREF_PROB_10M_WIND_SPEED_ABOVE_25P78MS,
         contours: None,
         barbs_u: None,
@@ -5976,7 +5996,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "2m_temperature_10m_winds",
-        title: "2m AGL Temperature / 10m Winds",
+        title: "2 m Temperature / 10 m Winds",
         filled: FIELD_2M_TEMP,
         contours: Some(FIELD_MSLP),
         barbs_u: Some(FIELD_10M_U),
@@ -5985,7 +6005,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "gefs_avg_2m_temperature_10m_winds",
-        title: "GEFS 2m AGL Temperature / 10m Winds Mean",
+        title: "GEFS 2 m Temperature / 10 m Winds Mean",
         filled: FIELD_GEFS_AVG_2M_TEMP,
         contours: Some(FIELD_GEFS_AVG_MSLP),
         barbs_u: Some(FIELD_GEFS_AVG_10M_U),
@@ -5994,7 +6014,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "gefs_spr_2m_temperature_stddev",
-        title: "GEFS 2m AGL Temperature Spread",
+        title: "GEFS 2 m Temperature Spread",
         filled: FIELD_GEFS_SPR_2M_TEMP_STDDEV,
         contours: None,
         barbs_u: None,
@@ -6003,7 +6023,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "gefs_avg_2m_relative_humidity",
-        title: "GEFS 2m AGL Relative Humidity Mean",
+        title: "GEFS 2 m Relative Humidity Mean",
         filled: FIELD_GEFS_AVG_2M_RH,
         contours: None,
         barbs_u: None,
@@ -6012,7 +6032,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "gefs_spr_2m_relative_humidity_stddev",
-        title: "GEFS 2m AGL Relative Humidity Spread",
+        title: "GEFS 2 m Relative Humidity Spread",
         filled: FIELD_GEFS_SPR_2M_RH_STDDEV,
         contours: None,
         barbs_u: None,
@@ -6021,7 +6041,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "2m_dewpoint",
-        title: "2m AGL Dewpoint",
+        title: "2 m Dewpoint",
         filled: FIELD_2M_DEWPOINT,
         contours: None,
         barbs_u: None,
@@ -6030,7 +6050,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "2m_dewpoint_10m_winds",
-        title: "2m AGL Dewpoint / 10m Winds",
+        title: "2 m Dewpoint / 10 m Winds",
         filled: FIELD_2M_DEWPOINT,
         contours: Some(FIELD_MSLP),
         barbs_u: Some(FIELD_10M_U),
@@ -6039,7 +6059,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "mslp_10m_winds",
-        title: "MSLP / 10m Winds",
+        title: "Sea Level Pressure / 10 m Winds",
         filled: FIELD_MSLP,
         contours: Some(FIELD_MSLP),
         barbs_u: Some(FIELD_10M_U),
@@ -6048,7 +6068,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "gefs_avg_mslp_10m_winds",
-        title: "GEFS MSLP / 10m Winds Mean",
+        title: "GEFS Sea Level Pressure / 10 m Winds Mean",
         filled: FIELD_GEFS_AVG_MSLP,
         contours: Some(FIELD_GEFS_AVG_MSLP),
         barbs_u: Some(FIELD_GEFS_AVG_10M_U),
@@ -6057,7 +6077,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "gefs_spr_mslp_stddev",
-        title: "GEFS MSLP Spread",
+        title: "GEFS Sea Level Pressure Spread",
         filled: FIELD_GEFS_SPR_MSLP_STDDEV,
         contours: None,
         barbs_u: None,
@@ -6094,7 +6114,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
         // It depends on ONE frame: three planes from the hour being
         // rendered, no accumulator, no window, no neighbour.
         slug: "10m_wind_speed_and_direction",
-        title: "10m AGL Wind Speed and Direction",
+        title: "10 m Wind Speed and Direction",
         filled: FIELD_10M_WIND_SPEED,
         contours: None,
         barbs_u: Some(FIELD_10M_U),
@@ -6107,7 +6127,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     // uvmet/uvmet10 (rotated) under these selectors, never grid ua/va.
     PlotRecipe {
         slug: "10m_u_wind",
-        title: "10m AGL U Wind Component",
+        title: "10 m U Wind Component",
         filled: FIELD_10M_U,
         contours: None,
         barbs_u: Some(FIELD_10M_U),
@@ -6116,7 +6136,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "10m_v_wind",
-        title: "10m AGL V Wind Component",
+        title: "10 m V Wind Component",
         filled: FIELD_10M_V,
         contours: None,
         barbs_u: Some(FIELD_10M_U),
@@ -6125,7 +6145,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "850mb_u_wind",
-        title: "850mb U Wind Component",
+        title: "850 hPa U Wind Component",
         filled: FIELD_850_U,
         contours: None,
         barbs_u: Some(FIELD_850_U),
@@ -6134,7 +6154,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "850mb_v_wind",
-        title: "850mb V Wind Component",
+        title: "850 hPa V Wind Component",
         filled: FIELD_850_V,
         contours: None,
         barbs_u: Some(FIELD_850_U),
@@ -6143,7 +6163,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "700mb_u_wind",
-        title: "700mb U Wind Component",
+        title: "700 hPa U Wind Component",
         filled: FIELD_700_U,
         contours: None,
         barbs_u: Some(FIELD_700_U),
@@ -6152,7 +6172,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "700mb_v_wind",
-        title: "700mb V Wind Component",
+        title: "700 hPa V Wind Component",
         filled: FIELD_700_V,
         contours: None,
         barbs_u: Some(FIELD_700_U),
@@ -6161,7 +6181,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "500mb_u_wind",
-        title: "500mb U Wind Component",
+        title: "500 hPa U Wind Component",
         filled: FIELD_500_U,
         contours: None,
         barbs_u: Some(FIELD_500_U),
@@ -6170,7 +6190,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "500mb_v_wind",
-        title: "500mb V Wind Component",
+        title: "500 hPa V Wind Component",
         filled: FIELD_500_V,
         contours: None,
         barbs_u: Some(FIELD_500_U),
@@ -6179,7 +6199,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "10m_wind_gusts",
-        title: "10m AGL Wind Gusts",
+        title: "10 m Wind Gusts",
         filled: FIELD_10M_WIND_GUST,
         contours: None,
         barbs_u: None,
@@ -6187,23 +6207,23 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
         style: RenderStyle::WeatherWindGust,
     },
     PlotRecipe {
-        slug: "ivt_column", title: "Integrated Vapor Transport (model column)", filled: FIELD_IVT,
+        slug: "ivt_column", title: "Water Vapor Transport, Whole Column", filled: FIELD_IVT,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherIvt,
     },
     PlotRecipe {
-        slug: "ivt_column_eastward", title: "Eastward Integrated Vapor Transport (model column)", filled: FIELD_IVT_U,
+        slug: "ivt_column_eastward", title: "Eastward Water Vapor Transport, Whole Column", filled: FIELD_IVT_U,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherRh,
     },
     PlotRecipe {
-        slug: "ivt_column_northward", title: "Northward Integrated Vapor Transport (model column)", filled: FIELD_IVT_V,
+        slug: "ivt_column_northward", title: "Northward Water Vapor Transport, Whole Column", filled: FIELD_IVT_V,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherRh,
     },
     PlotRecipe {
-        slug: "ivt_vectors", title: "Integrated Vapor Transport / Direction (model column)", filled: FIELD_IVT,
+        slug: "ivt_vectors", title: "Water Vapor Transport Vectors, Whole Column", filled: FIELD_IVT,
         contours: None, barbs_u: Some(FIELD_IVT_U), barbs_v: Some(FIELD_IVT_V), style: RenderStyle::WeatherIvt,
     },
     PlotRecipe {
-        slug: "925mb_height_winds", title: "925mb Height / Winds", filled: FIELD_925_HEIGHT,
+        slug: "925mb_height_winds", title: "925 hPa Height / Winds", filled: FIELD_925_HEIGHT,
         contours: Some(FIELD_925_HEIGHT), barbs_u: Some(FIELD_925_U), barbs_v: Some(FIELD_925_V),
         style: RenderStyle::WeatherHeight,
     },
@@ -6290,7 +6310,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "cloud_cover_levels",
-        title: "Cloud Cover, Levels",
+        title: "Cloud Cover by Level",
         filled: FIELD_CLOUD_COVER_LEVELS,
         contours: None,
         barbs_u: None,
@@ -6299,7 +6319,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "fog_flag",
-        title: "Low Visibility (< 1000 m)",
+        title: "Low Visibility (Below 1000 m)",
         filled: FIELD_FOG_FLAG,
         contours: None,
         barbs_u: None,
@@ -6317,7 +6337,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "simulated_ir_satellite",
-        title: "Simulated IR Satellite",
+        title: "Simulated Infrared Satellite",
         filled: FIELD_SIMULATED_IR,
         contours: None,
         barbs_u: None,
@@ -6329,7 +6349,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     // carries them, so a fetch plan for one is a table row still to write.
     PlotRecipe {
         slug: "isotherm_height_0c",
-        title: "0 C Isotherm Height",
+        title: "Height of 0 °C",
         filled: FIELD_ISOTHERM_HEIGHT_0C,
         contours: None,
         barbs_u: None,
@@ -6338,7 +6358,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "isotherm_height_minus10c",
-        title: "-10 C Isotherm Height",
+        title: "Height of -10 °C",
         filled: FIELD_ISOTHERM_HEIGHT_MINUS10C,
         contours: None,
         barbs_u: None,
@@ -6347,7 +6367,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "isotherm_height_minus20c",
-        title: "-20 C Isotherm Height",
+        title: "Height of -20 °C",
         filled: FIELD_ISOTHERM_HEIGHT_MINUS20C,
         contours: None,
         barbs_u: None,
@@ -6370,7 +6390,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "supercooled_water_path_0_3km",
-        title: "Supercooled Liquid Water Path, 0 to 3 km AGL",
+        title: "Supercooled Liquid Water Path, 0-3 km AGL",
         filled: FIELD_SUPERCOOLED_WATER_PATH_0_3KM,
         contours: None,
         barbs_u: None,
@@ -6379,7 +6399,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "supercooled_water_path_3_6km",
-        title: "Supercooled Liquid Water Path, 3 to 6 km AGL",
+        title: "Supercooled Liquid Water Path, 3-6 km AGL",
         filled: FIELD_SUPERCOOLED_WATER_PATH_3_6KM,
         contours: None,
         barbs_u: None,
@@ -6388,7 +6408,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "cloud_fraction_column_max",
-        title: "Radiation Cloud Fraction, Column Maximum",
+        title: "Cloud Fraction, Column Maximum",
         filled: FIELD_CLOUD_FRACTION_COLUMN_MAX,
         contours: None,
         barbs_u: None,
@@ -6432,68 +6452,68 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
         style: RenderStyle::WeatherHydrometeorMixingRatio,
     },
     PlotRecipe {
-        slug: "snowfall_window", title: "Model snowfall, window total",
+        slug: "snowfall_window", title: "Model Snowfall, window total",
         filled: FIELD_MODEL_SNOWFALL, contours: None, barbs_u: None, barbs_v: None,
         style: RenderStyle::WeatherSnowfall,
     },
     PlotRecipe {
-        slug: "snow_10to1_window", title: "10:1 snowfall (snow and sleet), window total",
+        slug: "snow_10to1_window", title: "10:1 Snowfall (Snow and Sleet), window total",
         filled: FIELD_SNOW_10TO1, contours: None, barbs_u: None, barbs_v: None,
         style: RenderStyle::WeatherSnowfall,
     },
     PlotRecipe {
-        slug: "snow_kuchera_window", title: "Kuchera snowfall, window total",
+        slug: "snow_kuchera_window", title: "Kuchera Snowfall, window total",
         filled: FIELD_SNOW_KUCHERA, contours: None, barbs_u: None, barbs_v: None,
         style: RenderStyle::WeatherSnowfall,
     },
     PlotRecipe {
-        slug: "snow_nbm_window", title: "NBM-ratio snowfall, window total",
+        slug: "snow_nbm_window", title: "NBM-Ratio Snowfall, window total",
         filled: FIELD_SNOW_NBM_RATIO, contours: None, barbs_u: None, barbs_v: None,
         style: RenderStyle::WeatherSnowfall,
     },
-    PlotRecipe { slug: "snowfall_liquid_equivalent", title: "Snowfall liquid equivalent, window total", filled: FIELD_SNOWFALL_LIQUID_EQUIVALENT, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherQpf },
+    PlotRecipe { slug: "snowfall_liquid_equivalent", title: "Snowfall (Liquid), window total", filled: FIELD_SNOWFALL_LIQUID_EQUIVALENT, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherQpf },
     // The ensemble's titles (rw-wrfbatch ensemble_products field_title) and colours: snowfall on the snowfall ladder,
     // snow and rain liquid on the precipitation ladder, sleet and freezing rain liquid on the ice ladder (0.01-2 in).
-    PlotRecipe { slug: "snowfall_10to1_24h", title: "24 h snowfall, 10:1 (snow and sleet)", filled: FIELD_SNOW_10TO1_24H, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherSnowfall },
-    PlotRecipe { slug: "snowfall_kuchera_24h", title: "24 h snowfall, Kuchera ratio", filled: FIELD_SNOW_KUCHERA_24H, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherSnowfall },
-    PlotRecipe { slug: "snowfall_explicit_24h", title: "24 h snowfall, model snow (land model density)", filled: FIELD_SNOW_MODEL_24H, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherSnowfall },
-    PlotRecipe { slug: "snowfall_nbm_24h", title: "24 h snowfall, NBM snow ratio", filled: FIELD_SNOW_NBM_24H, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherSnowfall },
-    PlotRecipe { slug: "snow_liquid_accumulation", title: "Snow since the start (liquid)", filled: FIELD_SNOW_LIQUID_ACCUMULATION, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherQpf },
-    PlotRecipe { slug: "ice_pellets_accumulation", title: "Sleet since the start (liquid)", filled: FIELD_ICE_PELLETS_ACCUMULATION, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherIceLiquid },
-    PlotRecipe { slug: "freezing_rain_accumulation", title: "Freezing rain since the start (liquid)", filled: FIELD_FREEZING_RAIN_ACCUMULATION, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherIceLiquid },
-    PlotRecipe { slug: "rain_accumulation", title: "Rain since the start (not freezing)", filled: FIELD_RAIN_ACCUMULATION, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherQpf },
-    PlotRecipe { slug: "snow_depth_total", title: "LSM snow depth", filled: FIELD_SNOW_DEPTH_TOTAL, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherSnowfall },
-    PlotRecipe { slug: "snow_depth_change", title: "LSM snow depth change", filled: FIELD_SNOW_DEPTH_CHANGE, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherSnowDepthChange },
+    PlotRecipe { slug: "snowfall_10to1_24h", title: "24 h Snowfall, 10:1 (Snow and Sleet)", filled: FIELD_SNOW_10TO1_24H, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherSnowfall },
+    PlotRecipe { slug: "snowfall_kuchera_24h", title: "24 h Snowfall, Kuchera Ratio", filled: FIELD_SNOW_KUCHERA_24H, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherSnowfall },
+    PlotRecipe { slug: "snowfall_explicit_24h", title: "24 h Snowfall, Model Snow (Land Model Density)", filled: FIELD_SNOW_MODEL_24H, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherSnowfall },
+    PlotRecipe { slug: "snowfall_nbm_24h", title: "24 h Snowfall, NBM Snow Ratio", filled: FIELD_SNOW_NBM_24H, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherSnowfall },
+    PlotRecipe { slug: "snow_liquid_accumulation", title: "Snow Since the Start (Liquid)", filled: FIELD_SNOW_LIQUID_ACCUMULATION, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherQpf },
+    PlotRecipe { slug: "ice_pellets_accumulation", title: "Sleet Since the Start (Liquid)", filled: FIELD_ICE_PELLETS_ACCUMULATION, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherIceLiquid },
+    PlotRecipe { slug: "freezing_rain_accumulation", title: "Freezing Rain Since the Start (Liquid)", filled: FIELD_FREEZING_RAIN_ACCUMULATION, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherIceLiquid },
+    PlotRecipe { slug: "rain_accumulation", title: "Rain Since the Start (Not Freezing)", filled: FIELD_RAIN_ACCUMULATION, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherQpf },
+    PlotRecipe { slug: "snow_depth_total", title: "Snow Depth", filled: FIELD_SNOW_DEPTH_TOTAL, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherSnowDepth },
+    PlotRecipe { slug: "snow_depth_change", title: "Snow Depth Change", filled: FIELD_SNOW_DEPTH_CHANGE, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherSnowDepthChange },
     PlotRecipe {
-        slug: "hail_max_surface", title: "PSD maximum hail diameter at lowest model level", filled: FIELD_HAILMAXSURFACE,
+        slug: "hail_max_surface", title: "Maximum Hail Size at the Lowest Model Level", filled: FIELD_HAILMAXSURFACE,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherHail,
     },
     PlotRecipe {
-        slug: "hail_max_column", title: "PSD maximum hail diameter over column", filled: FIELD_HAILMAXCOLUMN,
+        slug: "hail_max_column", title: "Maximum Hail Size in the Column", filled: FIELD_HAILMAXCOLUMN,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherHail,
     },
     PlotRecipe {
-        slug: "hail_max_surface_run", title: "Run maximum PSD surface hail diameter", filled: FIELD_HAILMAXSURFACERUN,
+        slug: "hail_max_surface_run", title: "Maximum Hail Size at the Lowest Model Level Since the Start", filled: FIELD_HAILMAXSURFACERUN,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherHail,
     },
     PlotRecipe {
-        slug: "hail_max_column_run", title: "Run maximum PSD column hail diameter", filled: FIELD_HAILMAXCOLUMNRUN,
+        slug: "hail_max_column_run", title: "Maximum Hail Size in the Column Since the Start", filled: FIELD_HAILMAXCOLUMNRUN,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherHail,
     },
     PlotRecipe {
-        slug: "hail_max_hailcast", title: "HAILCAST maximum surviving ice diameter", filled: FIELD_HAILCASTMAX,
+        slug: "hail_max_hailcast", title: "Maximum Hail Size at the Ground (HAILCAST)", filled: FIELD_HAILCASTMAX,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherHail,
     },
     PlotRecipe {
-        slug: "hail_max_hailcast_mean", title: "HAILCAST mean surviving ice diameter", filled: FIELD_HAILCASTMEAN,
+        slug: "hail_max_hailcast_mean", title: "Mean Hail Size at the Ground (HAILCAST)", filled: FIELD_HAILCASTMEAN,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherHail,
     },
     PlotRecipe {
-        slug: "hail_max_hailcast_std", title: "HAILCAST diameter standard deviation", filled: FIELD_HAILCASTSTD,
+        slug: "hail_max_hailcast_std", title: "Hail Size Standard Deviation at the Ground (HAILCAST)", filled: FIELD_HAILCASTSTD,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherHail,
     },
     PlotRecipe {
-        slug: "hail_max_hailcast_run", title: "Run maximum HAILCAST diameter", filled: FIELD_HAILCASTRUN,
+        slug: "hail_max_hailcast_run", title: "Maximum Hail Size at the Ground Since the Start (HAILCAST)", filled: FIELD_HAILCASTRUN,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherHail,
     },
     PlotRecipe {
@@ -6516,7 +6536,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "total_qpf",
-        title: "Total QPF",
+        title: "Total Precipitation",
         filled: FIELD_TOTAL_QPF,
         contours: None,
         barbs_u: None,
@@ -6525,7 +6545,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "gefs_avg_6h_qpf",
-        title: "GEFS 6h QPF Mean",
+        title: "GEFS 6 h Precipitation Mean",
         filled: FIELD_GEFS_AVG_6H_QPF,
         contours: None,
         barbs_u: None,
@@ -6534,7 +6554,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "gefs_spr_6h_qpf_stddev",
-        title: "GEFS 6h QPF Spread",
+        title: "GEFS 6 h Precipitation Spread",
         filled: FIELD_GEFS_SPR_6H_QPF_STDDEV,
         contours: None,
         barbs_u: None,
@@ -6543,7 +6563,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "1h_qpf",
-        title: "1h QPF",
+        title: "1 h Precipitation",
         filled: FIELD_ONE_HOUR_QPF,
         contours: None,
         barbs_u: None,
@@ -6561,7 +6581,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "categorical_rain",
-        title: "Categorical Rain",
+        title: "Rain at the Valid Time",
         filled: FIELD_CATEGORICAL_RAIN,
         contours: None,
         barbs_u: None,
@@ -6570,7 +6590,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "categorical_freezing_rain",
-        title: "Categorical Freezing Rain",
+        title: "Freezing Rain at the Valid Time",
         filled: FIELD_CATEGORICAL_FREEZING_RAIN,
         contours: None,
         barbs_u: None,
@@ -6579,7 +6599,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "categorical_ice_pellets",
-        title: "Categorical Ice Pellets",
+        title: "Sleet at the Valid Time",
         filled: FIELD_CATEGORICAL_ICE_PELLETS,
         contours: None,
         barbs_u: None,
@@ -6588,7 +6608,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "categorical_snow",
-        title: "Categorical Snow",
+        title: "Snow at the Valid Time",
         filled: FIELD_CATEGORICAL_SNOW,
         contours: None,
         barbs_u: None,
@@ -6606,7 +6626,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "2m_theta_e_10m_winds",
-        title: "2m AGL Theta-e / 10m Winds",
+        title: "2 m Theta-e / 10 m Winds",
         filled: FIELD_2M_THETA_E,
         contours: None,
         barbs_u: Some(FIELD_10M_U),
@@ -6615,7 +6635,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "2m_heat_index",
-        title: "2m AGL Heat Index",
+        title: "2 m Heat Index",
         filled: FIELD_2M_HEAT_INDEX,
         contours: None,
         barbs_u: None,
@@ -6624,7 +6644,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "2m_wind_chill",
-        title: "2m AGL Wind Chill",
+        title: "2 m Wind Chill",
         filled: FIELD_2M_WIND_CHILL,
         contours: None,
         barbs_u: None,
@@ -6633,7 +6653,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "700mb_dewpoint_height_winds",
-        title: "700mb Dewpoint / Height / Winds",
+        title: "700 hPa Dewpoint / Height / Winds",
         filled: FIELD_700_DEWPOINT,
         contours: Some(FIELD_700_HEIGHT),
         barbs_u: Some(FIELD_700_U),
@@ -6642,7 +6662,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "850mb_dewpoint_height_winds",
-        title: "850mb Dewpoint / Height / Winds",
+        title: "850 hPa Dewpoint / Height / Winds",
         filled: FIELD_850_DEWPOINT,
         contours: Some(FIELD_850_HEIGHT),
         barbs_u: Some(FIELD_850_U),
@@ -6651,7 +6671,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "200mb_rh_height_winds",
-        title: "200mb RH / Height / Winds",
+        title: "200 hPa Relative Humidity / Height / Winds",
         filled: FIELD_200_RH,
         contours: Some(FIELD_200_HEIGHT),
         barbs_u: Some(FIELD_200_U),
@@ -6660,7 +6680,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "300mb_rh_height_winds",
-        title: "300mb RH / Height / Winds",
+        title: "300 hPa Relative Humidity / Height / Winds",
         filled: FIELD_300_RH,
         contours: Some(FIELD_300_HEIGHT),
         barbs_u: Some(FIELD_300_U),
@@ -6669,7 +6689,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "500mb_rh_height_winds",
-        title: "500mb RH / Height / Winds",
+        title: "500 hPa Relative Humidity / Height / Winds",
         filled: FIELD_500_RH,
         contours: Some(FIELD_500_HEIGHT),
         barbs_u: Some(FIELD_500_U),
@@ -6678,7 +6698,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "gefs_avg_500mb_rh_height_winds",
-        title: "GEFS 500mb RH / Height / Winds Mean",
+        title: "GEFS 500 hPa Relative Humidity / Height / Winds Mean",
         filled: FIELD_GEFS_AVG_500_RH,
         contours: Some(FIELD_GEFS_AVG_500_HEIGHT),
         barbs_u: Some(FIELD_GEFS_AVG_500_U),
@@ -6687,7 +6707,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "gefs_spr_500mb_rh_stddev",
-        title: "GEFS 500mb RH Spread",
+        title: "GEFS 500 hPa Relative Humidity Spread",
         filled: FIELD_GEFS_SPR_500_RH_STDDEV,
         contours: None,
         barbs_u: None,
@@ -6696,7 +6716,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "700mb_rh_height_winds",
-        title: "700mb RH / Height / Winds",
+        title: "700 hPa Relative Humidity / Height / Winds",
         filled: FIELD_700_RH,
         contours: Some(FIELD_700_HEIGHT),
         barbs_u: Some(FIELD_700_U),
@@ -6705,7 +6725,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "850mb_rh_height_winds",
-        title: "850mb RH / Height / Winds",
+        title: "850 hPa Relative Humidity / Height / Winds",
         filled: FIELD_850_RH,
         contours: Some(FIELD_850_HEIGHT),
         barbs_u: Some(FIELD_850_U),
@@ -6714,7 +6734,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "200mb_absolute_vorticity_height_winds",
-        title: "200mb Absolute Vorticity / Height / Winds",
+        title: "200 hPa Absolute Vorticity / Height / Winds",
         filled: FIELD_200_ABSOLUTE_VORTICITY,
         contours: Some(FIELD_200_HEIGHT),
         barbs_u: Some(FIELD_200_U),
@@ -6723,7 +6743,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "300mb_absolute_vorticity_height_winds",
-        title: "300mb Absolute Vorticity / Height / Winds",
+        title: "300 hPa Absolute Vorticity / Height / Winds",
         filled: FIELD_300_ABSOLUTE_VORTICITY,
         contours: Some(FIELD_300_HEIGHT),
         barbs_u: Some(FIELD_300_U),
@@ -6732,7 +6752,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "500mb_absolute_vorticity_height_winds",
-        title: "500mb Absolute Vorticity / Height / Winds",
+        title: "500 hPa Absolute Vorticity / Height / Winds",
         filled: FIELD_500_ABSOLUTE_VORTICITY,
         contours: Some(FIELD_500_HEIGHT),
         barbs_u: Some(FIELD_500_U),
@@ -6741,7 +6761,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "700mb_absolute_vorticity_height_winds",
-        title: "700mb Absolute Vorticity / Height / Winds",
+        title: "700 hPa Absolute Vorticity / Height / Winds",
         filled: FIELD_700_ABSOLUTE_VORTICITY,
         contours: Some(FIELD_700_HEIGHT),
         barbs_u: Some(FIELD_700_U),
@@ -6750,7 +6770,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "850mb_absolute_vorticity_height_winds",
-        title: "850mb Absolute Vorticity / Height / Winds",
+        title: "850 hPa Absolute Vorticity / Height / Winds",
         filled: FIELD_850_ABSOLUTE_VORTICITY,
         contours: Some(FIELD_850_HEIGHT),
         barbs_u: Some(FIELD_850_U),
@@ -6759,7 +6779,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "1km_vertical_velocity",
-        title: "1 km AGL Vertical Velocity (upward positive)",
+        title: "1 km AGL Vertical Velocity (Positive Is Rising)",
         filled: FIELD_1KM_VERTICAL_VELOCITY,
         contours: None,
         barbs_u: None,
@@ -6768,7 +6788,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "3km_vertical_velocity",
-        title: "3 km AGL Vertical Velocity (upward positive)",
+        title: "3 km AGL Vertical Velocity (Positive Is Rising)",
         filled: FIELD_3KM_VERTICAL_VELOCITY,
         contours: None,
         barbs_u: None,
@@ -6777,7 +6797,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "1km_reflectivity",
-        title: "1km AGL Reflectivity",
+        title: "1 km AGL Reflectivity",
         filled: FIELD_1KM_REFLECTIVITY,
         contours: None,
         barbs_u: None,
@@ -6795,7 +6815,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "composite_reflectivity_uh",
-        title: "Composite Reflectivity / UH",
+        title: "Composite Reflectivity / Updraft Helicity",
         filled: FIELD_COMPOSITE_REFLECTIVITY,
         contours: Some(FIELD_UH),
         barbs_u: None,
@@ -6840,7 +6860,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "composite_reflectivity_uh0to1km",
-        title: "Composite Reflectivity / UH 0-1 km",
+        title: "Composite Reflectivity / Updraft Helicity 0-1 km",
         filled: FIELD_COMPOSITE_REFLECTIVITY,
         contours: Some(FIELD_UH_0TO1KM),
         barbs_u: None,
@@ -6849,7 +6869,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "composite_reflectivity_uh0to2km",
-        title: "Composite Reflectivity / UH 0-2 km",
+        title: "Composite Reflectivity / Updraft Helicity 0-2 km",
         filled: FIELD_COMPOSITE_REFLECTIVITY,
         contours: Some(FIELD_UH_0TO2KM),
         barbs_u: None,
@@ -6858,7 +6878,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "composite_reflectivity_uh0to3km",
-        title: "Composite Reflectivity / UH 0-3 km",
+        title: "Composite Reflectivity / Updraft Helicity 0-3 km",
         filled: FIELD_COMPOSITE_REFLECTIVITY,
         contours: Some(FIELD_UH_0TO3KM),
         barbs_u: None,
@@ -6867,7 +6887,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "1km_reflectivity_uh2to5km",
-        title: "1km AGL Reflectivity / UH 2-5 km",
+        title: "1 km AGL Reflectivity / Updraft Helicity 2-5 km",
         filled: FIELD_1KM_REFLECTIVITY,
         contours: Some(FIELD_UH),
         barbs_u: None,
@@ -6876,7 +6896,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "1km_reflectivity_uh0to1km",
-        title: "1km AGL Reflectivity / UH 0-1 km",
+        title: "1 km AGL Reflectivity / Updraft Helicity 0-1 km",
         filled: FIELD_1KM_REFLECTIVITY,
         contours: Some(FIELD_UH_0TO1KM),
         barbs_u: None,
@@ -6885,7 +6905,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "1km_reflectivity_uh0to2km",
-        title: "1km AGL Reflectivity / UH 0-2 km",
+        title: "1 km AGL Reflectivity / Updraft Helicity 0-2 km",
         filled: FIELD_1KM_REFLECTIVITY,
         contours: Some(FIELD_UH_0TO2KM),
         barbs_u: None,
@@ -6894,7 +6914,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "1km_reflectivity_uh0to3km",
-        title: "1km AGL Reflectivity / UH 0-3 km",
+        title: "1 km AGL Reflectivity / Updraft Helicity 0-3 km",
         filled: FIELD_1KM_REFLECTIVITY,
         contours: Some(FIELD_UH_0TO3KM),
         barbs_u: None,
@@ -6903,7 +6923,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "smoke_pm25_native",
-        title: "PM2.5 Smoke",
+        title: "Near-Surface Smoke (PM2.5)",
         filled: FIELD_SMOKE_MASS_DENSITY_8M,
         contours: None,
         barbs_u: None,
@@ -6919,19 +6939,19 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
         barbs_v: None,
         style: RenderStyle::WeatherTemperature,
     },
-    PlotRecipe { slug: "ivt", title: "IVT 1000-300 hPa and Transport Direction", filled: FIELD_IVTMAGNITUDE, contours: Some(FIELD_IVTMAGNITUDE), barbs_u: Some(FIELD_IVTEASTWARD), barbs_v: Some(FIELD_IVTNORTHWARD), style: RenderStyle::WeatherRh },
+    PlotRecipe { slug: "ivt", title: "Water Vapor Transport Vectors, 1000-300 hPa", filled: FIELD_IVTMAGNITUDE, contours: Some(FIELD_IVTMAGNITUDE), barbs_u: Some(FIELD_IVTEASTWARD), barbs_v: Some(FIELD_IVTNORTHWARD), style: RenderStyle::WeatherRh },
 
-    PlotRecipe { slug: "ar_outline", title: "AR Threshold: IVT >= 250 kg m-1 s-1", filled: FIELD_IVTMAGNITUDE, contours: Some(FIELD_IVTMAGNITUDE), barbs_u: None, barbs_v: None, style: RenderStyle::WeatherRh },
+    PlotRecipe { slug: "ar_outline", title: "Atmospheric River Outline (Water Vapor Transport of 250 kg/m/s or More)", filled: FIELD_IVTMAGNITUDE, contours: Some(FIELD_IVTMAGNITUDE), barbs_u: None, barbs_v: None, style: RenderStyle::WeatherRh },
 
-    PlotRecipe { slug: "iwv", title: "Integrated Water Vapour Surface to Model Top", filled: FIELD_INTEGRATEDWATERVAPOUR, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherRh },
+    PlotRecipe { slug: "iwv", title: "Total Column Water Vapor", filled: FIELD_INTEGRATEDWATERVAPOUR, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherRh },
 
-    PlotRecipe { slug: "freezing_level", title: "Lowest 0 C Isotherm Height MSL", filled: FIELD_ISOTHERM_HEIGHT_0C, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherRh },
+    PlotRecipe { slug: "freezing_level", title: "Freezing Level Height Above Sea Level", filled: FIELD_ISOTHERM_HEIGHT_0C, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherRh },
 
-    PlotRecipe { slug: "ivt_full_column", title: "Water Vapour Flux Surface to Model Top", filled: FIELD_FULLCOLUMNIVTMAGNITUDE, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherRh },
-    PlotRecipe { slug: "ivt_eastward_1000_300", title: "Eastward IVT 1000-300 hPa", filled: FIELD_IVTEASTWARD, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherRh },
-    PlotRecipe { slug: "ivt_northward_1000_300", title: "Northward IVT 1000-300 hPa", filled: FIELD_IVTNORTHWARD, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherRh },
-    PlotRecipe { slug: "ivt_eastward_full_column", title: "Eastward Water Vapour Flux Surface to Model Top", filled: FIELD_FULLCOLUMNIVTEASTWARD, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherRh },
-    PlotRecipe { slug: "ivt_northward_full_column", title: "Northward Water Vapour Flux Surface to Model Top", filled: FIELD_FULLCOLUMNIVTNORTHWARD, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherRh },
+    PlotRecipe { slug: "ivt_full_column", title: "Water Vapor Transport, Surface to Model Top", filled: FIELD_FULLCOLUMNIVTMAGNITUDE, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherRh },
+    PlotRecipe { slug: "ivt_eastward_1000_300", title: "Eastward Water Vapor Transport, 1000-300 hPa", filled: FIELD_IVTEASTWARD, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherRh },
+    PlotRecipe { slug: "ivt_northward_1000_300", title: "Northward Water Vapor Transport, 1000-300 hPa", filled: FIELD_IVTNORTHWARD, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherRh },
+    PlotRecipe { slug: "ivt_eastward_full_column", title: "Eastward Water Vapor Transport, Surface to Model Top", filled: FIELD_FULLCOLUMNIVTEASTWARD, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherRh },
+    PlotRecipe { slug: "ivt_northward_full_column", title: "Northward Water Vapor Transport, Surface to Model Top", filled: FIELD_FULLCOLUMNIVTNORTHWARD, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherRh },
 
     // Globe chart rows (27 Nov 2026): the same analyses as `mslp_10m_winds`, `NNNmb_height_winds`,
     // `500mb_absolute_vorticity_height_winds` and `2m_temperature_10m_winds`, filled on one smooth ladder from a
@@ -6941,7 +6961,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     // selector still finds the older row first.
     PlotRecipe {
         slug: "mslp_10m_wind_speed",
-        title: "MSLP Isobars / 10m Wind Speed",
+        title: "Sea Level Pressure / 10 m Wind Speed",
         filled: FIELD_MSLP,
         contours: Some(FIELD_MSLP),
         barbs_u: Some(FIELD_10M_U),
@@ -6950,7 +6970,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "500mb_height_wind_speed",
-        title: "500mb Heights / Wind Speed",
+        title: "500 hPa Height / Wind Speed",
         filled: FIELD_500_HEIGHT,
         contours: Some(FIELD_500_HEIGHT),
         barbs_u: Some(FIELD_500_U),
@@ -6959,7 +6979,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "300mb_height_wind_speed",
-        title: "300mb Heights / Wind Speed",
+        title: "300 hPa Height / Wind Speed",
         filled: FIELD_300_HEIGHT,
         contours: Some(FIELD_300_HEIGHT),
         barbs_u: Some(FIELD_300_U),
@@ -6968,7 +6988,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "250mb_height_wind_speed",
-        title: "250mb Heights / Wind Speed",
+        title: "250 hPa Height / Wind Speed",
         filled: FIELD_250_HEIGHT,
         contours: Some(FIELD_250_HEIGHT),
         barbs_u: Some(FIELD_250_U),
@@ -6977,7 +6997,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "500mb_cyclonic_vorticity_height_winds",
-        title: "500mb Abs. Vorticity (Cyclonic +)",
+        title: "500 hPa Cyclonic Vorticity / Height / Winds",
         filled: FIELD_500_ABSOLUTE_VORTICITY,
         contours: Some(FIELD_500_HEIGHT),
         barbs_u: Some(FIELD_500_U),
@@ -6986,7 +7006,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     },
     PlotRecipe {
         slug: "2m_temperature_mslp_isobars",
-        title: "2m Temperature / MSLP Isobars",
+        title: "2 m Temperature / Sea Level Pressure",
         filled: FIELD_2M_TEMP,
         contours: Some(FIELD_MSLP),
         barbs_u: Some(FIELD_10M_U),
@@ -7826,16 +7846,17 @@ fn days_in_month(year: i32, month: u32) -> u32 {
 fn build_agent() -> ureq::Agent {
     rustls::crypto::CryptoProvider::install_default(rustls_rustcrypto::provider()).ok();
     let crypto = std::sync::Arc::new(rustls_rustcrypto::provider());
-    ureq::Agent::config_builder()
-        .tls_config(
-            ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::Rustls)
-                .root_certs(ureq::tls::RootCerts::WebPki)
-                .unversioned_rustls_crypto_provider(crypto)
-                .build(),
-        )
-        .build()
-        .new_agent()
+    rw_http::names::agent(
+        ureq::Agent::config_builder()
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::Rustls)
+                    .root_certs(ureq::tls::RootCerts::WebPki)
+                    .unversioned_rustls_crypto_provider(crypto)
+                    .build(),
+            )
+            .build(),
+    )
 }
 
 fn availability_probe_ok(agent: &ureq::Agent, resolved: &ResolvedUrl) -> bool {
@@ -8981,6 +9002,7 @@ fn canonical_recipe_token(value: &str) -> String {
         // `10 m wind` arrive here in this form too.
         "10m_wind" | "10m_winds" | "wind_10m" | "10m_wind_speed" | "surface_wind"
         | "surface_winds" => "10m_wind_speed_and_direction".to_string(),
+        "nc" => "snow_accumulation_liquid".to_string(),
         _ => normalized,
     }
 }

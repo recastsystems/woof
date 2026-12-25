@@ -282,7 +282,11 @@ def test_fit_keeps_a_domain_whose_preparation_fits_the_host(small_host, monkeypa
                   vram_gib=64., point_extent_km=20000.)
     assert small_host["bytes"] == 16 * wizard.GIB
     dims, exp = wizard.fit_ladder(**kwargs, tiles="auto")
-    assert dims[0][0] * dims[0][1] >= 902 * 720
+    # 3.0.20's GFS starts and edges carry cloud water, ice, rain, snow and
+    # graupel (748ded8f62), and the preparation is priced for them: 902x720
+    # moved from 16,151,919,064 to 16,773,209,944 B, over this host's target,
+    # so the fit is 888x710, still above the measured 15.32e9 B preparation.
+    assert dims[0][0] * dims[0][1] >= 888 * 710
     phases = wizard._sizing_phases(exp, free_bytes=free, source="gfs", vram_gib=64.)
     host_target = small_host["bytes"] - wizard.fit_headroom_bytes(small_host["bytes"])
     assert 15_315_107_840 <= phases.host_preparation_bytes <= host_target

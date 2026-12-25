@@ -52,7 +52,10 @@ def build_case():
     cfg = RunConfig(
         nx=3, ny=1, nz=NZ, dx=12000.0, dy=12000.0, ztop=16000.0,
         dt=30.0, run_seconds=0.0, moist=True, mp_physics=10, cu_physics=1,
-        cudt_minutes=CUDT_MINUTES, use_adaptive_time_step=True)
+        cudt_minutes=CUDT_MINUTES, use_adaptive_time_step=True,
+        # WRF's own bookkeeping: its rain runs on past the end of the hold, and its column loses heat.
+        cumulus_dry_mass_coupling=False, cumulus_rain_ends_with_hold=False,
+        kf_closed_heat=False)
     coord = make_vertical_coord(cfg.nz)
 
     def theta(z):

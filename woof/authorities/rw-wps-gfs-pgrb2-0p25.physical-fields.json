@@ -96,6 +96,76 @@
       "operation": "native overlapping-parabolic horizontal interpolation; earth-relative winds rotated to the target y direction",
       "source_units": "m s-1"
     },
+    "field__QC": {
+      "units": "kg kg-1",
+      "dimensions": [
+        "level",
+        "y",
+        "x"
+      ],
+      "basis": "scalar",
+      "source_fields": [
+        "QC"
+      ],
+      "operation": "native bilinear horizontal interpolation of the GFS cloud water mixing ratio; a level GFS does not write it on holds zero",
+      "source_units": "kg kg-1"
+    },
+    "field__QR": {
+      "units": "kg kg-1",
+      "dimensions": [
+        "level",
+        "y",
+        "x"
+      ],
+      "basis": "scalar",
+      "source_fields": [
+        "QR"
+      ],
+      "operation": "native bilinear horizontal interpolation of the GFS rain mixing ratio; a level GFS does not write it on holds zero",
+      "source_units": "kg kg-1"
+    },
+    "field__QI": {
+      "units": "kg kg-1",
+      "dimensions": [
+        "level",
+        "y",
+        "x"
+      ],
+      "basis": "scalar",
+      "source_fields": [
+        "QI"
+      ],
+      "operation": "native bilinear horizontal interpolation of the GFS cloud ice mixing ratio; a level GFS does not write it on holds zero",
+      "source_units": "kg kg-1"
+    },
+    "field__QS": {
+      "units": "kg kg-1",
+      "dimensions": [
+        "level",
+        "y",
+        "x"
+      ],
+      "basis": "scalar",
+      "source_fields": [
+        "QS"
+      ],
+      "operation": "native bilinear horizontal interpolation of the GFS snow mixing ratio; a level GFS does not write it on holds zero",
+      "source_units": "kg kg-1"
+    },
+    "field__QG": {
+      "units": "kg kg-1",
+      "dimensions": [
+        "level",
+        "y",
+        "x"
+      ],
+      "basis": "scalar",
+      "source_fields": [
+        "QG"
+      ],
+      "operation": "native bilinear horizontal interpolation of the GFS graupel mixing ratio; a level GFS does not write it on holds zero",
+      "source_units": "kg kg-1"
+    },
     "field__PSFC": {
       "units": "Pa",
       "dimensions": [
@@ -227,6 +297,32 @@
       ],
       "operation": "native WPS masked land/sea interpolation chain; source units retained",
       "source_units": "1"
+    },
+    "field__CNWAT": {
+      "units": "kg m-2",
+      "dimensions": [
+        "y",
+        "x"
+      ],
+      "basis": "scalar",
+      "source_fields": [
+        "CNWAT"
+      ],
+      "operation": "source land points to target land points by the WPS masked chain, 0 where there is none; source units retained",
+      "source_units": "kg m-2"
+    },
+    "field__ICETK": {
+      "units": "m",
+      "dimensions": [
+        "y",
+        "x"
+      ],
+      "basis": "scalar",
+      "source_fields": [
+        "ICETK"
+      ],
+      "operation": "source sea-ice points to target sea-ice points by the WPS masked chain, 0 where there is none; source units retained",
+      "source_units": "m"
     },
     "field__LANDSEA": {
       "units": "1",

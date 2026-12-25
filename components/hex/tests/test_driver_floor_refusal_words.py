@@ -34,6 +34,44 @@ def test_a_real_disagreement_is_still_reported():
     assert "the two gates disagree" in words
 
 
-def test_an_error_without_the_number_falls_back_to_the_argument():
-    words = driver_floor_refusal(MemoryError("out of memory"), _admission(), ["--required-free-bytes", str(PER_CARD)])
-    assert words.startswith("the card's free device memory fell between")
+def test_an_allocation_that_failed_inside_the_run_is_the_runs_own(tmp_path):
+    """It was blamed on another program: the sentence above, for a run that itself held the card."""
+    from woof.hex import out_of_memory
+    from woof.hex.forecast_door import memory_words
+
+    assert out_of_memory.find(ERROR) is None                      # the start-time floor keeps its own sentence
+    assert memory_words(ValueError("bad namelist"), SimpleNamespace(out=tmp_path)) is None
+    inner = MemoryError("Out of memory allocating 1,073,741,824 bytes (allocated so far: 30,000,000,000 bytes).")
+    seam = RuntimeError("the physics seam is retired and the run stops at the last boundary")
+    seam.__cause__ = inner
+    (tmp_path / "history.2026-12-08_03.00.00.nc").touch()
+    (tmp_path / "history.2026-12-08_00.00.00.nc").touch()
+    for error in (inner, seam, RuntimeError("rank 1 stopped: OutOfMemoryError: Out of memory allocating 5 bytes")):
+        words = memory_words(error, SimpleNamespace(out=tmp_path, lbc_dir=None, samehost_devices="0,1"))
+        assert words.startswith("The forecast ran out of card memory while it ran")
+        assert "valid at 2026-12-08 03:00 UTC" in words and "--devices 0,1,2,3" in words
+        assert "Another process" not in words and "seam" not in words
+
+
+def test_what_makes_it_fit_follows_the_run(tmp_path, monkeypatch):
+    from woof.hex import out_of_memory
+
+    found = out_of_memory.find(MemoryError("Out of memory allocating 8 bytes"))
+    monkeypatch.setenv("GPUWM_FWD_SPEED", "1")
+    words = out_of_memory.words(found, out=tmp_path, mpas_suites=True, regional=True,
+                                use=lambda: (20 * 1024 * MIB, 3 * 1024 * MIB, 24 * 1024 * MIB))
+    assert "GPUWM_FWD_SPEED=0" in words and "--radius-km" in words and "no history file yet" in words
+    assert "held 20,480 MiB of the card's 24,576 MiB" in words and "nvidia-smi" in words
+    host = out_of_memory.words(out_of_memory.find(MemoryError("Unable to allocate 3.1 GiB for an array")), out=tmp_path)
+    assert host.startswith("The forecast ran out of this computer's memory")
+
+
+def test_the_mpas_suites_say_it_too(tmp_path, monkeypatch):
+    """The MPAS suite route let the error through as a bare traceback."""
+    import inspect
+
+    from woof.hex import forecast_door
+
+    source = inspect.getsource(forecast_door)
+    handler = source.split("    except (ValueError, OSError, RuntimeError, MemoryError) as error:\n", 1)[1].split("\n    started", 1)[0]
+    assert "raise _refuse(memory_words(error, arguments, mpas_suites=True) or str(error)) from error" in handler

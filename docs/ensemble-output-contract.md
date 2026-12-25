@@ -15,8 +15,9 @@ The run-level manifest may link these domain manifests.
 | `events` | Named weather conjunctions, with every field, stored unit, float32 threshold and comparison declared. |
 | `unavailable_products` | Diagnostics missing from the configured physics or incomplete accumulation windows. This never changes physics. |
 | `frames[].valid_time`, `domain` | Exact output clock and forecast domain. Parent and child domains have separate grids. |
-| `frames[].status` | `pending` until every member at this time has arrived and all declared files and Rust maps are finished; then `complete`. |
-| `members_received`, `members_expected` | Explicit roster coverage. A pending frame has no public probabilities. A failed member is never dropped from the denominator. |
+| `frames[].status` | `pending` until every member at this time has arrived and all declared files and Rust maps are finished; then `complete`. `unavailable` when the members' grids at this time cannot be put together, with the `reason`: a storm-following nest that stands elsewhere in each member, or one that only some members have ("1 of 2 members had this nest at this time"). |
+| `members_received`, `members_expected` | Explicit roster coverage. A pending frame has no public probabilities. |
+| `frames[].members_left_out` | Only on an hour drawn after a member failed: the members that did not finish. The hour's `member_order` then lists the members it was drawn from, its chances are shares of those, and `members_received` is shorter than `members_expected`. |
 | `frames[].diagnostic_files` | Pending private scratch paths and the member indices they contain. They are never probability products or member histories. |
 | `frames[].products` | Completed CDF5 aggregate files at `<domain>/ensemble/products/ensemble_<valid>.nc`. |
 | `frames[].maps` | Finished Rust PNGs at `maps/<domain>/<product>/<valid-day>/`. |
@@ -25,10 +26,25 @@ The run-level manifest may link these domain manifests.
 
 The aggregate file uses `ensemble_contract=gpuwm-resident-ensemble-products.v1`,
 `ensemble_members=N`, `valid_time`, `spread_ddof=1`, and
-`probability_scale=fraction`. Every field has `*_mean`, `*_spread`, `*_min`,
+`probability_scale=fraction`. A file drawn after a member failed has
+`ensemble_members` for the members in it and `ensemble_members_planned` for the
+members asked for; its maps say "9 of 10 members". Every field has `*_mean`, `*_spread`, `*_min`,
 `*_max`, and `*_finite_count` on `(south_north,west_east)`. Spread is zero
 for one member. Any nonfinite member masks the aggregate cell; finite count
 records coverage. Forecast member arrays are const inputs to reductions.
+Echo below 0 dBZ counts as 0 dBZ in the mean, the spread and the matched
+means of `refl`, whatever number a cloud scheme writes for "no echo"; the
+smallest and largest member, chances and stamps keep the members' own
+values. A probability-matched mean draws only from the cells every member
+holds, and never above the strongest or below the weakest member of the cell.
+Relative humidity counts at or below its limits.
+
+Every variable has a `long_name` and, where its values belong to a time, a
+`valid_period` ("from 2026-12-22_21:00:00 to 2026-12-23_00:00:00"); planes
+name `XLAT XLONG` as their `coordinates`. `forecast_start` and `grid_spacing_m`
+are file attributes. What an hour leaves out is listed with its reason in the
+file attribute `ensemble_left_out`, and limits left out of a field also in
+`not_reached` of its `*_thresholds`.
 
 Threshold fields have `*_thresholds` and `*_probability`, with an explicit
 comparison (`ge`, `gt`, `le`, or `lt`). Paintball is `uint64` membership words:
@@ -38,7 +54,9 @@ including sparse individual replay. The native reader keeps integer
 words exact, including bits above 53. Optional `*_spaghetti` stores four
 threshold corner bits per member cell. Optional `*_members` contains only
 the requested two-dimensional headline diagnostic, used for Rust postage
-stamp pages of up to 16 members. When member labels or `parent_family`
+stamp pages of up to 16 members and for spaghetti maps, which draw each
+member's own line at the limit from its values; its `ensemble_product` is `spaghetti_source` where a field was asked for
+its lines and not its stamps, and no stamps are drawn from it then. When member labels or `parent_family`
 metadata are present, `*_members` carries JSON string attributes
 `member_labels` and `member_families`: a stamp's title names the member
 and its subtitle line the family, falling back to `Member N` only when
@@ -50,7 +68,15 @@ a physics arm other than the base, and a perturbation
 (`gfs 06Z thompson-ysu wind 1.5 m/s`). The record's own `label`, its
 canonical JSON identity, is never a title. These planes exist only in the private
 render-source CDF5 cache and are removed after rendering and durable manifest
-publication. The public aggregate CDF5 omits them. These fields are not member wrfouts.
+publication. The public aggregate CDF5 omits them, so a spaghetti map cannot be drawn from it again (the renderer
+says `NOT_DRAWN`). These fields are not member wrfouts.
+
+The global attribute `maxima_since` is a JSON object that gives, for each field that holds a largest value over a time
+(`uh`, `uh01`, `uh02`, `uh03`, `hail`, `ltg3`), the time stamp that stretch began at, and the maps' titles name it:
+"1 h max 2-5 km updraft helicity". It is the member's frame before this one, or with `gsd_diagnostics = 1` the last mark
+of `reset_interval1` for rotation and lightning. Hail is kept to the full hour, so its stretch begins at the member's last
+earlier frame on a full hour of the run. A field whose members differ, and a domain's first frame, have none, and
+those titles name no time. `frames[].maxima_since` in the manifest and in a member pool's `pool.json` holds the same.
 
 `NativeDiagnosticSpool.submit(fields, member_ids=..., valid_time=...)` accepts
 contiguous resident float32 `(pack_member,y,x)` diagnostics. It writes small
@@ -77,8 +103,13 @@ the live physics diagnostics. Streamed fields come from the actual host or
 deferred store frame. The stale resident state of a streamed domain is never
 used. The callback completes before another sweep may change its borrowed
 fields. Surface wind, precipitation, composite reflectivity, dewpoint and
-relative humidity are diagnosed on the GPU. Gust requires a real gust field;
-a running maximum of 10 m wind is never renamed as gust.
+relative humidity are diagnosed on the GPU. Gust is made on the GPU from each
+member's wind, height and turbulence energy (`QKE` or `TKE_PBL`, the rows its
+own history file has; without them the surface layer's, from its friction
+velocity and fluxes) by the single-run map's formula, at most the similarity
+gust of its surface layer (`woof.ensemble.gust`); a member's own gust field is used when it writes one,
+and a running maximum of 10 m wind is never renamed as gust, in the maps or in
+the station scores (`woof.verify.ensemble`).
 
 `capture_rain_counters(fields, valid_time=..., grid_id=..., episode=...,
 member_id=..., latitude=..., longitude=...)` observes only the original
@@ -101,8 +132,14 @@ owned paths. Coordinate changes use their own domain/grid manifest and maps.
 The runner resolves diagnostics from the actual configured physics. Rolling
 QPF windows have exact start/end output times; an incomplete window is listed
 as unavailable rather than labeled as a full accumulation. The headline
-threshold table supports QPF, surface wind and gust, reflectivity, temperature,
-dewpoint, relative humidity and updraft helicity. Compound conditions use the
+threshold table supports QPF over 1 to 48 h, surface wind and gust,
+reflectivity, temperature, dewpoint, relative humidity, updraft helicity, snow,
+sleet, ice, snow depth and precipitation type. Every frame carries which winter
+weather and rain amounts its members reach (`signs`): a frame with no winter
+weather in any member leaves the snow, sleet and type maps out, and a rain
+amount no member reaches is left out, each listed in `left_out` rows of the
+product availability. The chance of an event within 40 km of a point is reduced
+with the other statistics by the Rust reducer. Compound conditions use the
 same complete-roster denominator. Threshold changes alter products only.
 `HeadlineDiagnosticCollector(events={name: conditions})` accepts conjunctions
 of `ThresholdCondition(field, units, threshold, comparison)` terms. Conditions
@@ -169,7 +206,29 @@ each original member's time, step, attempt and checkpoint ownership. A
 partial member checkpoint does not represent a restart of the whole roster.
 Only the enclosing run publishes completion after its products are durable.
 
-`ensemble-run.json` ends in one of three states. `PASS` is a completed roster.
+`ensemble-run.json` ends in one of three states. `PASS` is a finished run.
+A member that fails does not end it: the other members go on, the hours the
+failed member did not reach are drawn at the end from the members that
+finished, and the record keeps `PASS` with `members_not_completed`,
+`failed_members` and a sentence in `note` ("9 of 10 members finished; member 3
+(Member 4 on the maps) did not. ..."). The hours every member had reached keep
+their maps of all ten.
+With checkpoints on, `woof resume` runs the failed member again from its last
+checkpoint and then draws those hours from every member. The run does end as
+`failed` when fewer than half of the members (or fewer than two) could still
+finish, when a source lead is late, when the maps themselves fail, for a source
+that is still being posted, for NextGen reaches, and when the first member of an
+automatic run without checkpoints fails.
+
+A named roster that runs as several runs counts over the whole set. A run of two
+members ends as `failed` when one of them fails; the other goes on to its end,
+and the command files both: `members/<row>/roster-member.json` says `succeeded`
+or `failed`, and a failed member's record names where its fields are (`held`) and
+its error. The set then ends as finished (exit code 0) by the same rule, with
+`members_not_completed`, `failed_members` and `note` in `roster-run.json`, and
+`members_left_out` beside each hour of `pooled/pooled-products.json` that was
+drawn without a member.
+
 `failed` names what failed: `failed_members` lists each failing batch with its
 original member IDs, card, wave, execution mode, error type and error text.
 The error text begins with `member N:` (or `members N, M:` for a pack) when

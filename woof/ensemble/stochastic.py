@@ -94,6 +94,8 @@ class StochasticConfig:
 
     ``backscatter`` is m2 s-3, ``timescale_s`` seconds, ``lengthscale_m``
     metres. ``stddev`` and ``cutoff_sigma`` apply to gridpoint patterns.
+    WRF's SKEBS draws unit-variance noise where its energy formula takes a
+    variance of 1/12, so about 11 times ``backscatter`` enters the wind.
     WRF SKEBS also clips using the SPPT threshold, 2 * 0.5 by default.
     """
 
@@ -156,6 +158,28 @@ def _launch(name: str, size: int, args: tuple, *, block_size: int = 128) -> None
     _kernel(name)(((size + block_size - 1) // block_size,), (block_size,), args)
 
 
+def _forced_power(squares) -> float:
+    """The squared weights summed over the modes that are forced, from their non-negative wavenumbers.
+
+    A mode off both axes stands for four and one on an axis for two.  WRF multiplies every one by four
+    (module_stoch.F SETUP_RAND_PERTURB, ``ZGAMMAN=4.0*ZGAMMAN``), which counts the axes twice.  THE BREAKAGE THIS
+    PREVENTS (21 Dec 2026): on a limited area most of SPPT's 150 km pattern is in the few longest waves, on the axes, so
+    a pattern asked for a standard deviation of 0.5 had 0.35 on a 300 to 600 km domain, 0.40 on 1500 km and 0.45 over
+    the lower 48.  Strict runs keep WRF's sum.
+    """
+    import cupy as cp
+    ny, nx = squares.shape
+
+    def counts(n):
+        held = np.full(n, 2.0)
+        held[0] = 1.0
+        held[n // 2 + 1:] = 0.0             # the negative wavenumbers, counted with the positive
+        if n % 2 == 0:
+            held[n // 2] = 1.0
+        return cp.asarray(held)
+    return float((counts(ny) @ (squares @ counts(nx))).item())
+
+
 class WrfStochasticPattern:
     """One member's spectral process, kept entirely on its current CUDA device.
 
@@ -216,8 +240,12 @@ class WrfStochasticPattern:
         if kind == 0:
             # A common log shift cancels algebraically between ZCHI and
             # sqrt(ZGAMMAN), preserving the WRF spectrum on small domains.
-            gamma = float(cp.sum(cp.exp(2.0 * (gamma_terms - shift)),
-                                 dtype=cp.float64).item()) * 4.0
+            squares = cp.exp(2.0 * (gamma_terms - shift))
+            from woof import wrf_exact
+            if wrf_exact.ENABLED:
+                gamma = float(cp.sum(squares, dtype=cp.float64).item()) * 4.0
+            else:
+                gamma = _forced_power(squares)
             if not math.isfinite(gamma) or gamma <= 0:
                 raise ValueError("WRF spectral normalization contains no finite forced modes")
             f0 = cfg.stddev * math.sqrt(

@@ -51,6 +51,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shlex
+import threading
 import time
 from time import perf_counter
 from types import MappingProxyType
@@ -169,7 +170,18 @@ ROUTE_TABLE_SHA256 = (
     # water and snow density, and the GFS f000 that lends sea ice lends snow
     # water too, to AIFS single and to IFS cycles before 2025-11-20 12Z.
     # The GEFS halves take the snow water and depth that GEFS publishes.
-    "e4f453e8215fd43d3b866fa2051ee4ebd7df2d3878dd1e5e6e169e41e11a16e7"
+    # Moved by fix/w2-a-ensemble: icon-eu borrows its sea ice from the newest
+    # GFS analysis at least three hours before the start.
+    # Moved by fix/w2-a-tests-speed: AIGFS, AIGEFS and both HAFS routes take
+    # their land surface from the same cycle's GFS f000, by its .idx, and
+    # post lead by lead (they waited for the GDAS file, three hours later);
+    # the HAFS posting times are measured.
+    # Moved by fix/w3-a-minor-2: rrfs-public takes the live rrfs pair's two
+    # record selections from its one retrospective file, by its .idx.
+    # Moved by fix/ifs-open-levels: the IFS open-data publication of
+    # 2024-02-28 06Z to 2024-03-05 06Z refuses with its soil gap named as
+    # well as its missing levels (one soil temperature layer, no moisture).
+    "db6542e9739d3a0176b3118c41fd09fbba1e8b99c0aaf2e12ae3e050ed435e42"
 )
 
 #: Sources whose acquisition predates the route table and keeps its own
@@ -302,6 +314,25 @@ class ComposeRow:
 
 
 DONOR_LEAD_ORIGINS = ("cycle", "window_start")
+
+
+#: Which run of the donor a request takes: ``same``, its own cycle; ``earlier_analysis``, the donor's newest 00, 06,
+#: 12 or 18 UTC run at least three hours before it, which has posted by the time the request's own run has.
+DONOR_CYCLES = ("same", "earlier_analysis")
+
+
+def donor_cycle(row, cycle: datetime) -> datetime:
+    if row.cycle == "same":
+        return cycle
+    latest = cycle - timedelta(hours=3)
+    return latest.replace(hour=latest.hour // 6 * 6, minute=0, second=0, microsecond=0)
+
+
+def _donor_cycle_rule(row) -> str:
+    rule = str(row.get("cycle", "same"))
+    if rule not in DONOR_CYCLES:
+        raise ValueError(f"donor cycle {rule!r} is not one of {DONOR_CYCLES}")
+    return rule
 
 
 def _donor_lead_origin(row) -> str:
@@ -941,7 +972,7 @@ def _build_routes() -> Mapping[str, Route]:
             donors=tuple(
                 DonorRow(source=str(row["source"]), role=str(row["role"]),
                          leads=tuple(int(lead) for lead in row["leads"]),
-                         cycle=str(row.get("cycle", "same")),
+                         cycle=_donor_cycle_rule(row),
                          why=str(row.get("why", "")),
                          lead_origin=_donor_lead_origin(row),
                          records=_donor_records(source_id, row))
@@ -1283,7 +1314,7 @@ def local_input_remedy(source: str) -> str:
         f"{supplement['match'][0]} is what `woof fetch --source "
         f"{supplement['fetch']['source']} --cycle CYCLE --hours HOURS "
         "--area AREA"
-        + (" --retrieve" if supplement_fetch_retrieves(supplement["fetch"])
+        + (" --era5-provider cds --retrieve" if supplement_fetch_retrieves(supplement["fetch"])
            else "")
         + " --out DIR` writes there"
         for supplement in layout["supplements"] if supplement["fetch"]]
@@ -2382,7 +2413,7 @@ def resolve_request(source: str, *, cycle: datetime, hours: int,
                 primary=row.primary, lead=lead, parts=parts))
 
     donors = tuple(
-        DonorRequest(source=row.source, role=row.role, cycle=cycle,
+        DonorRequest(source=row.source, role=row.role, cycle=donor_cycle(row, cycle),
                      leads=(row.leads if row.lead_origin == "cycle"
                             else tuple(leads[0] + lead for lead in row.leads)),
                      why=row.why, records=row.records)
@@ -2703,6 +2734,47 @@ def _download_along_ladder(plan: FetchPlan, obj: PlannedObject, dest: Path, *,
     return {**entry, "endpoint": endpoint.name}
 
 
+class _TakenEarlier(Exception):
+    """The gate gave up on this lead's own cycle while its object was moving."""
+
+
+def _from_earlier_cycle(plan: FetchPlan, obj: PlannedObject, dest: Path, *,
+                        lead_gate, group: int, magic: str, fetch, opener,
+                        progress, records: bool) -> dict | None:
+    """``obj`` from the cycle before when its lead is late, or ``None``.
+
+    The gate chose that cycle (``woof fetch --when-late previous-cycle``).
+    The object is that cycle's own for the same valid time, moved as any
+    other and dated for this run's cycle (:mod:`woof.earlier_cycle`).  It is
+    not the object the box store or a companion cache keeps under this key.
+    """
+
+    from woof import earlier_cycle
+
+    chosen = getattr(lead_gate, "earlier", {}).get(group)
+    if chosen is None or obj.lead != group:
+        return None
+    if magic != "GRIB":
+        raise earlier_cycle.CannotStandIn(
+            f"{plan.source_id} f{group:03d} is late, and its files are not "
+            "GRIB2, so an earlier cycle's cannot be dated for this run")
+    its = chosen.window.plan
+    ours = [one for one in plan.objects if one.role == obj.role and one.lead == group]
+    twins = [one for one in its.objects
+             if one.role == obj.role and one.lead == chosen.lead]
+    if len(ours) != len(twins):
+        raise earlier_cycle.CannotStandIn(
+            f"{plan.source_id}: {chosen.cycle:%Y-%m-%dT%H}Z f{chosen.lead:03d} "
+            f"has {len(twins)} {obj.role} files where f{group:03d} has {len(ours)}")
+    rungs = its.ladder or (its.host,)
+    entry = _download_along_ladder(
+        its, twins[ours.index(obj)], dest, magic=magic, fetch=fetch, opener=opener,
+        progress=progress, records=records,
+        ladder=(tuple(rung for rung in rungs if rung.name == chosen.endpoint)
+                + tuple(rung for rung in rungs if rung.name != chosen.endpoint)))
+    return earlier_cycle.take_file(dest, dest, entry, earlier=chosen, cycle=plan.cycle)
+
+
 def _probe_transfer_ladders(
         plan: FetchPlan, objects: Sequence[PlannedObject], *, probe,
         workers: int, progress) -> tuple[dict[str, tuple[Endpoint, ...]],
@@ -2841,12 +2913,72 @@ def _verified_reuse(dest: Path, entry: dict | None, *, magic: str) -> bool:
     return digest == entry.get("sha256")
 
 
+def _selection_digest(obj: PlannedObject) -> str | None:
+    """Names the records OBJ's file row takes by its ``.idx``; None for a file row that takes none that way."""
+    index = obj.record_index
+    if not index or index.get("format") != "ncep-idx" or obj.member_index is not None:
+        return None
+    return hashlib.sha256(json.dumps(index["select"]).encode("utf-8")).hexdigest()[:16]
+
+
+def _with_selection(obj: PlannedObject, entry: Mapping[str, object]) -> dict:
+    digest = _selection_digest(obj)
+    return {**entry, **({"record_select": digest} if digest else {})}
+
+
+def _lacking_records(path: Path, plan: FetchPlan, obj: PlannedObject, entry: Mapping[str, object]) -> list[str]:
+    """The index names of fields this version cannot start without and the file at PATH does not hold.
+
+    A file of selected records holds what the version that fetched it read.
+    Breakage this prevents: RRFS files of 3.0.20 and earlier hold no cloud and
+    no rain, 3.1 reads both at the edges, and a run that went on in such a
+    folder called the files already present and then stopped in preparation
+    ("... names cloud_ice_mixing_ratio, which the frame ... does not carry").
+    Only fields the packaged mapping refuses to miss count, so a folder that
+    still serves is still used without a network.
+    """
+    digest = _selection_digest(obj)
+    if digest is None or "selected_records" not in entry or entry.get("record_select") == digest:
+        return []
+    from woof.fetch import PROFILE_IDX_NAMES
+    from woof.record_index import grib2_parameters
+    from woof.source_adapters import get_source_adapter
+    from woof.source_authorities import packaged_authorities
+    try:
+        profile = plan.record_profile or get_source_adapter(plan.source_id).packaged_profile
+        if profile is None:
+            return []
+        mapping = json.loads(packaged_authorities(profile)["mapping"].read_bytes())
+        held = grib2_parameters(_io_path(path))
+    except (OSError, ValueError, KeyError):
+        return []
+    clauses = [clause[0] for clause in obj.record_index["select"]]
+    lacking = set()
+    for field in (mapping.get("fields") or {}).values():
+        codes = {(row.get("discipline"), row.get("category"), row.get("parameter"))
+                 for row in field.get("selectors") or () if row.get("format") == "grib2"}
+        names = {PROFILE_IDX_NAMES[code] for code in codes if code in PROFILE_IDX_NAMES}
+        if ((field.get("missing") or {}).get("kind") == "reject" and names and not codes & held
+                and any(re.fullmatch(clause, name) for clause in clauses for name in names)):
+            lacking |= names
+    return sorted(lacking)
+
+
 def _reusable_entry(out: Path, plan: FetchPlan, obj: PlannedObject,
-                    prior: Mapping[str, dict]) -> dict | None:
-    """The receipt entry OBJ is reused from, or None when it must move."""
+                    prior: Mapping[str, dict], outgrown: dict | None = None) -> dict | None:
+    """The receipt entry OBJ is reused from, or None when it must move.
+
+    ``outgrown`` collects the whole files an earlier version fetched without
+    records this one needs, by path, with the names they lack.
+    """
     known = _recovery_entry(out, plan, obj) or prior.get(obj.relpath)
-    if _verified_reuse(out / obj.relpath, known, magic=_magic_for(plan, obj.role)):
+    if not _verified_reuse(out / obj.relpath, known, magic=_magic_for(plan, obj.role)):
+        return None
+    lacking = _lacking_records(out / obj.relpath, plan, obj, known)
+    if not lacking:
         return known
+    if outgrown is not None:
+        outgrown[obj.relpath] = lacking
     return None
 
 
@@ -2869,6 +3001,27 @@ def request_cached(plan: FetchPlan, out: Path) -> bool:
     with ThreadPoolExecutor(max_workers=max(1, min(len(plan.objects), os.cpu_count() or 1))) as pool:
         return all(pool.map(lambda obj: _reusable_entry(out, plan, obj, prior) is not None,
                             plan.objects))
+
+
+def request_stored(plan: FetchPlan, out: Path) -> bool:
+    """Whether the box store (:mod:`woof.fetch_store`) holds every object of PLAN, each whole as stored.
+
+    Read-only, like :func:`request_cached`.  A yes means :func:`run_plan` links every object from the store and
+    asks no host for any of them, so the caller skips the posting wait and the publication check.  THE BREAKAGE
+    THIS PREVENTS (AIGFS 2026-12-21T00Z on the four-card machine, 21 Dec 2026): with all four objects in the store,
+    ``woof go`` into a new folder spent 24 s of its fetch stage asking NOMADS whether each lead was posted, and
+    only then linked the files in under a second; a longer window waited minutes the same way.
+    """
+    if not plan.objects:
+        return False
+    store = fetch_store.store_root(out)
+    if store is None:
+        return False
+    for obj in plan.objects:
+        slot = _box_store_slot(store, plan, obj)
+        if slot is None or fetch_store.stored_entry(slot) is None:
+            return False
+    return True
 
 
 #: What an unpinned request records where it used to record one host.
@@ -3090,7 +3243,7 @@ def run_plan(plan: FetchPlan, *, out: Path, force: bool = False,
     if store is not None:
         try:
             store.mkdir(parents=True, exist_ok=True)
-            fetch_store.prune(store)
+            fetch_store.prune_behind(store)
         except OSError as error:
             progress(f"fetch {plan.source_id}: the box store {store} is not usable ({error}); "
                      "fetching into this folder alone")
@@ -3110,7 +3263,7 @@ def run_plan(plan: FetchPlan, *, out: Path, force: bool = False,
             _write_json(_recovery_path(out, obj), {
                 "request": _request_identity(plan), "key": obj.key, "file": entry})
             return entry
-        known = _reusable_entry(out, plan, obj, prior)
+        known = _reusable_entry(out, plan, obj, prior, outgrown)
         if known is not None:
             return {**known, "adopted": False, "reused": True,
                     "downloaded": False}
@@ -3130,6 +3283,7 @@ def run_plan(plan: FetchPlan, *, out: Path, force: bool = False,
 
     reuse: dict[str, dict] = {}
     pending: list[PlannedObject] = []
+    outgrown: dict[str, list[str]] = {}
     verification_workers = max(1, min(len(plan.objects), os.cpu_count() or 1))
     verification_started = perf_counter()
     with ThreadPoolExecutor(max_workers=verification_workers) as pool:
@@ -3140,6 +3294,10 @@ def run_plan(plan: FetchPlan, *, out: Path, force: bool = False,
             reuse[obj.relpath] = known
         else:
             pending.append(obj)
+    if outgrown:
+        progress(f"fetch {plan.source_id}: {len(outgrown)} file{'' if len(outgrown) == 1 else 's'} here came from an "
+                 f"earlier woof, without {', '.join(sorted(set().union(*outgrown.values())))}, which this version "
+                 "reads; fetching them again")
     slots = {obj.relpath: _box_store_slot(store, plan, obj) for obj in pending}
     # Objects the box store already holds ask no host anything.
     asking = [obj for obj in pending
@@ -3167,6 +3325,24 @@ def run_plan(plan: FetchPlan, *, out: Path, force: bool = False,
         return (tuple(rung for rung in rungs if rung.name == name)
                 + tuple(rung for rung in rungs if rung.name != name))
 
+    def earlier(obj, dest, magic, group) -> dict | None:
+        entry = _from_earlier_cycle(
+            plan, obj, dest, lead_gate=lead_gate, group=group, magic=magic,
+            fetch=fetch, opener=opener, progress=progress, records=records)
+        return entry and {**entry, "reused": False, "adopted": False, "downloaded": True}
+
+    def received(obj, entry) -> dict:
+        from woof import earlier_cycle
+
+        entry = {**entry, "relpath": obj.relpath, "role": obj.role, "lead": obj.lead}
+        with noting:
+            earlier_cycle.note(out, source=plan.source_id, cycle=plan.cycle, entries={
+                obj.relpath: {**entry, "forecast_hour": obj.lead}})
+        _write_json(_recovery_path(out, obj), {
+            "request": _request_identity(plan), "key": obj.key, "file": entry})
+        return entry
+
+    noting = threading.Lock()
     adopted = sum(bool(entry.get("adopted")) for entry in reuse.values())
     reused = len(reuse) - adopted
     jobs = []
@@ -3192,13 +3368,19 @@ def run_plan(plan: FetchPlan, *, out: Path, force: bool = False,
         if cached is not None:
 
             def _shared(obj=obj, dest=dest, magic=magic, relpath=obj.relpath, role=obj.role, lead=obj.lead,
-                        rungs=rungs, slot=cached) -> dict:
+                        rungs=rungs, slot=cached, group=groups[len(jobs)]) -> dict:
+                if getattr(lead_gate, "takes_earlier", False):
+                    lead_gate(group)
+                early = earlier(obj, dest, magic, group)
+                if early is not None:
+                    return received(obj, early)
+
                 def download() -> dict:
                     return _download_along_ladder(plan, obj, dest, magic=magic, fetch=fetch, opener=opener,
                                                   progress=progress, ladder=rungs, records=records)
 
                 entry = _through_companion_cache(slot, dest, download, progress=progress, source=plan.source_id)
-                entry = {**entry, "relpath": relpath, "role": role, "lead": lead}
+                entry = {**_with_selection(obj, entry), "relpath": relpath, "role": role, "lead": lead}
                 _write_json(_recovery_path(out, obj), {
                     "request": _request_identity(plan), "key": obj.key, "file": entry})
                 return entry
@@ -3213,13 +3395,25 @@ def run_plan(plan: FetchPlan, *, out: Path, force: bool = False,
                  group=groups[len(jobs)], slot=slots.get(obj.relpath)) -> dict:
             if lead_gate is not None:
                 rungs = _headed(rungs, lead_gate(group))
-            if dest.exists():
+            # A whole file that only lacks records stays until its successor has landed on it.
+            if dest.exists() and relpath not in outgrown:
                 from woof.fetch_guard import quarantine
                 aside = quarantine(dest)
                 progress(f"fetch {plan.source_id}: moved rejected file aside to {aside.name}")
 
+            def early() -> dict | None:
+                while True:
+                    try:
+                        return earlier(obj, dest, magic, group)
+                    except ValueError as error:
+                        # One cycle further back, or the lead's own stop.
+                        lead_gate.refetch(group, error)
+
             def download(rungs=rungs) -> dict:
                 while True:
+                    if obj.lead == group in getattr(lead_gate, "earlier", {}):
+                        # Never kept in the box store under this object's key.
+                        raise _TakenEarlier
                     try:
                         return _download_along_ladder(
                             plan, obj, dest, magic=magic, fetch=fetch,
@@ -3235,14 +3429,17 @@ def run_plan(plan: FetchPlan, *, out: Path, force: bool = False,
                             raise
                         rungs = _headed(rungs, lead_gate.refetch(group, error))
 
-            if slot is None:
-                entry = {**download(), "reused": False, "adopted": False, "downloaded": True}
-            else:
-                entry = fetch_store.through(
-                    slot, dest, download, name=f"fetch {plan.source_id}: {obj.relpath}",
-                    publish=lambda landed, obj=obj: _store_keyed(obj, landed),
-                    stopped=fetch_pool.raise_if_stopped, progress=progress)
-            entry = {**entry, "relpath": relpath, "role": role, "lead": lead}
+            try:
+                if slot is None:
+                    entry = {**download(), "reused": False, "adopted": False, "downloaded": True}
+                else:
+                    entry = fetch_store.through(
+                        slot, dest, download, name=f"fetch {plan.source_id}: {obj.relpath}",
+                        publish=lambda landed, obj=obj: _store_keyed(obj, landed),
+                        stopped=fetch_pool.raise_if_stopped, progress=progress)
+            except _TakenEarlier:
+                return received(obj, early())
+            entry = {**_with_selection(obj, entry), "relpath": relpath, "role": role, "lead": lead}
             _write_json(_recovery_path(out, obj), {
                 "request": _request_identity(plan), "key": obj.key, "file": entry})
             return entry

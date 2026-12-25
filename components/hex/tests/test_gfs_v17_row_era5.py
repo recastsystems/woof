@@ -294,3 +294,19 @@ def test_the_builder_takes_the_row_end_to_end(tmp_path):
     report = B.build_donor(B.row_for("era5"), sf, full, tmp_path / "out.nc", remap=cpu_remap, soil_table=soil_table())
     assert report["substitutes"] == B.row_for("era5").substitutes
     assert report["soil"]["moisture_scaled_points"] == 6 and report["soil"]["moisture_unscaled_points"] == 0
+
+
+def test_a_start_made_again_in_the_same_folder_reads_the_store_again(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from woof import zarr_bridge
+    from woof.hex.gfs_v17_rows import era5
+
+    def extract(request, *, request_path, output, progress):
+        if output.exists():
+            raise RuntimeError(f"rw_zarr: output already exists: {output}")
+        output.write_bytes(b"density")
+    monkeypatch.setattr(zarr_bridge, "extract_regular_zarr", extract)
+    monkeypatch.delenv("WOOF_OFFLINE", raising=False)
+    for _ in range(2):
+        path = era5.fetch_arco_extras(datetime(2026, 11, 27, tzinfo=timezone.utc), ["snow_density"], tmp_path / "snow-density.nc")
+        assert path.read_bytes() == b"density"

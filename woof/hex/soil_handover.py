@@ -169,7 +169,7 @@ def _raw_record(stream, endian):
     return body
 
 
-def _encoded_field(source, field, values, name, endian, map_source):
+def _encoded_field(source, field, values, name, endian, map_source, *, units=None, description=None):
     """Retain the original grid header, including non-latlon projections."""
     with source.open("rb") as stream:
         stream.seek(field.record_offset)
@@ -179,9 +179,31 @@ def _encoded_field(source, field, values, name, endian, map_source):
     meta = bytearray(records[1])
     meta[28:60] = map_source.encode("ascii").ljust(32, b" ")
     meta[60:69] = name.encode("ascii").ljust(9, b" ")
+    if units is not None:
+        meta[69:94] = units.encode("ascii").ljust(25, b" ")
+    if description is not None:
+        meta[94:140] = description.encode("ascii").ljust(46, b" ")
     records[1] = bytes(meta)
     records[-1] = np.asarray(values, dtype=endian+"f4").tobytes(order="F")
     return b"".join(struct.pack(endian+"i", len(r))+r+struct.pack(endian+"i", len(r)) for r in records)
+
+
+def _half_given_water(reader, t, q):
+    """Columns off land that have one of soil temperature and soil water at every node and none of the other.
+
+    THE BREAKAGE THIS PREVENTS (RRFS, 19 Dec 2026 06Z): nine points in Whitefish Bay, Lake Superior, had a soil
+    temperature (the 269.2 K of ice) and no soil water, and every hrrrv5 start over the Great Lakes stopped at "soil
+    column partly missing". Nothing on water reads the soil. A land point like that is still refused, and so is a
+    first guess without a land mask.
+    """
+    missing_t, missing_q = t < WPS_MISSING_BELOW, q < WPS_MISSING_BELOW
+    half = ((missing_t.all(axis=0) & ~missing_q.any(axis=0)) | (missing_q.all(axis=0) & ~missing_t.any(axis=0)))
+    if not half.any():
+        return half
+    for mask in reader.iter_fields(include={"LANDSEA"}):
+        if mask.values.shape == half.shape:
+            return half & (np.abs(mask.values) < 0.5)
+    return np.zeros_like(half)
 
 
 def prepare_soil_met(source, destination, *, target_depths=RUC_DEPTHS_M):
@@ -216,16 +238,21 @@ def prepare_soil_met(source, destination, *, target_depths=RUC_DEPTHS_M):
             raise ValueError(f"soil field {f.field} has unsupported units {f.units!r}")
     t = np.stack([selected[a].values for a, _ in names])
     q = np.stack([selected[b].values for _, b in names])
+    with WpsIntermediateReader(source) as reader:
+        half = _half_given_water(reader, t, q)
+    if half.any():
+        t, q = np.where(half, t.dtype.type(-1.0e30), t), np.where(half, q.dtype.type(-1.0e30), q)
     t, q, receipt = remap_column(t, q, z, bounds, target_depths)
     receipt.update(source_met=str(source), source_representation=representation,
                    source_map_source=first.map_source, selected_fields=sorted(wanted),
                    discarded_fields=[f.field for f in soil if f.field not in wanted],
                    n_fg_soil_levels=9, applied=True)
+    receipt["water_columns_with_half_a_soil"] = int(half.sum())
     encoding = first.map_source if first.map_source in _RUC_SOURCES else "NCEP RAP Model"
     receipt["soil_transport_map_source"] = encoding
     receipt["soil_transport_note"] = "worker RAP/RUC node dialect; donor identity is source_map_source"
     # Already exactly what the worker expects: no rewrite or extra copy.
-    if representation == "ruc-node-names" and len(soil) == 18:
+    if representation == "ruc-node-names" and len(soil) == 18 and not half.any():
         receipt["rewritten"] = False
         return source, 9, receipt
     offsets = [f.record_offset for f in headers]+[source.stat().st_size]

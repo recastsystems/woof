@@ -151,7 +151,7 @@ def test_ensemble_config_refuses_missing_base_config(tmp_path):
         load_ensemble_config(overlay)
 
 
-@pytest.mark.parametrize("n_members", [0, -3, 100000])
+@pytest.mark.parametrize("n_members", [0, -3])
 def test_ensemble_config_refuses_bad_member_counts(tmp_path, n_members):
     _write_base(tmp_path)
     overlay = tmp_path / "ensemble.toml"

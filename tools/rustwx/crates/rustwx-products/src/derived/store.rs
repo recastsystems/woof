@@ -78,6 +78,29 @@ pub fn compute_store_derived_grids(
     Ok(grids)
 }
 
+/// The non-heavy recipe grids named in `slugs`, from one shared pass over the prepared inputs: the compute of
+/// [`compute_store_derived_grids`] for an importer that holds the other recipes' planes from diagnostics of its own.
+/// The wrfout import is one: its core has no lifted index, DCAPE, 0-3 km EHI or the catalog's virtual-temperature
+/// lapse rates, and asks for those alone.
+pub fn compute_store_derived_grids_for(
+    surface: &SurfaceFields,
+    pressure: &PressureFields,
+    slugs: &[&str],
+) -> Result<Vec<StoreDerivedGrid>, Box<dyn std::error::Error>> {
+    let recipes = slugs
+        .iter()
+        .map(|slug| DerivedRecipe::parse(slug).map_err(std::io::Error::other))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut computed = compute_derived_fields_generic(surface, pressure, &recipes)?;
+    let mut grids = Vec::with_capacity(recipes.len());
+    for recipe in recipes {
+        let query =
+            derived_query_field_from_computed(surface.nx, surface.ny, recipe, &mut computed)?;
+        grids.push(StoreDerivedGrid { slug: recipe.slug(), units: query.units, values: query.values });
+    }
+    Ok(grids)
+}
+
 /// One derived grid in its stored form: the recipe slug, display units,
 /// and f32 values — the exact `as f32` cast the render lane applies when
 /// it builds its raster input, applied per recipe so the full f64 grid set

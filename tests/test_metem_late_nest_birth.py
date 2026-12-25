@@ -132,11 +132,11 @@ def test_an_evolved_state_without_its_reference_is_still_refused():
         initialize_coordinate_reference(_HostState(elapsed=2700.0), CFG)
 
 
-def test_a_nest_not_started_takes_its_reference_from_its_own_theta():
+def test_a_nest_not_started_takes_its_reference_from_its_own_base():
     state = _HostState(elapsed=2700.0)
     initialize_coordinate_reference(state, CFG, evolved=False)
     np.testing.assert_array_equal(state._scratch["diff1_theta_initial"],
-                                  state.thp + state.thb.reshape((-1, 1, 1)) - c.T0)
+                                  np.broadcast_to(state.thb.reshape((-1, 1, 1)) - c.T0, state.thp.shape))
 
 
 def test_an_existing_reference_is_never_replaced():
@@ -151,7 +151,7 @@ def test_a_nest_born_mid_run_takes_its_reference_at_birth():
     born = _HostState(elapsed=3600.0)
     _capture_birth_coordinate_reference(born, CFG)
     np.testing.assert_array_equal(born._scratch["diff1_theta_initial"],
-                                  born.thp + born.thb.reshape((-1, 1, 1)) - c.T0)
+                                  np.broadcast_to(born.thb.reshape((-1, 1, 1)) - c.T0, born.thp.shape))
     other = _HostState(elapsed=3600.0)
     _capture_birth_coordinate_reference(other, replace_cfg(diff_opt=2))
     assert other._scratch == {}

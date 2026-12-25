@@ -1,8 +1,9 @@
 # Weather models in one PyTorch program
 
 Experimental, opt-in. An ordinary forecast does not import PyTorch. Install
-`recast-woof[torch]` in a separate environment with a supported CUDA driver. Keep
-PyTorch and CuPy on the same CUDA major. The optional Transformers adapter
+`recast-woof[training]` in an environment of its own; it needs a driver that serves
+CUDA 13. A forecast that only runs a trained network needs `recast-woof[gpu,torch]`.
+Keep PyTorch and CuPy on the same CUDA major. The optional Transformers adapter
 uses Transformers 5.26.0. It loads a local folder and runs no remote Python.
 
 ## Start with an installed wheel

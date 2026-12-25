@@ -202,14 +202,12 @@ def test_time_step_sound_is_state_not_identity_under_an_adaptive_clock():
             == restart._configuration_fingerprint(grown))
 
 
-def test_a_fixed_clock_still_binds_the_acoustic_substep_count():
-    """Where it really is a setting, it is still compared to the bit."""
+def test_a_fixed_clock_reports_a_changed_acoustic_substep_count(capsys):
+    """Where it really is a setting it is named, and it stays in the digest."""
     live = _run_cfg(time_step_sound=4)
     grown = _run_cfg(time_step_sound=6)
-    with pytest.raises(restart.RestartMismatchError,
-                       match="time_step_sound"):
-        restart._require_config_match(
-            dataclasses.asdict(grown), live, "checkpoint")
+    restart._require_config_match(dataclasses.asdict(grown), live, "checkpoint")
+    assert "time_step_sound 6 -> 4" in " ".join(capsys.readouterr().err.split())
     assert (restart._configuration_fingerprint(live)
             != restart._configuration_fingerprint(grown))
 

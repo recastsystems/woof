@@ -114,21 +114,12 @@ def wrf_vertical_route(source_levels: int) -> dict[str, object]:
     }
 
 
-#: The kernel define of ``RunConfig.vinterp_ground_floor`` (experimental,
-#: opt-in): its own module, whose text the kernel loader edits in memory
+#: The kernel define of ``RunConfig.vinterp_ground_floor``: its own module,
+#: whose text the kernel loader edits in memory
 #: (woof.core.kernels.VINTERP_GROUND_FLOOR_EDITS), so vert_interp.cu and
-#: every module a run without the key launches are unchanged.
+#: every module a strict run launches are unchanged.  The CPU bridge has the
+#: same rule (tools/grib1_bridge lib.rs, vertical_plan.rs).
 _WRF_VI_GROUND_FLOOR_DEFINE = VINTERP_GROUND_FLOOR_DEFINE
-
-#: Why the CPU routes refuse ``vinterp_ground_floor``: the packaged Rust
-#: bridge (tools/grib1_bridge vertical_plan.rs) carries real.exe's stencil
-#: alone, and a run must not get a different initial state from the backend
-#: that happened to prepare it.
-GROUND_FLOOR_CPU_REFUSAL = (
-    "vinterp_ground_floor = true is built on the CUDA vertical operator "
-    "only: the CPU preprocessing bridge (and the CPU route a column deeper "
-    "than the top CUDA tier takes) carries real.exe's stencil alone.  Run "
-    "the preparation on a card, or set vinterp_ground_floor = false.")
 
 
 def _wrf_vert_kernel(tier: int, ground_floor: bool = False):
@@ -165,7 +156,7 @@ def _deep_column_bridge(column_levels: int):
 
 def _bridge_vertical(bridge, values, sfc_value, source, sfc_pressure, target,
                      *, interp_in_logp, extrap, force_sfc_in_vinterp,
-                     zap_close_levels, vboundb):
+                     zap_close_levels, vboundb, ground_floor=False):
     """Run a descending, validated column set on the CPU bridge; device out."""
 
     cp = _cupy()
@@ -173,7 +164,8 @@ def _bridge_vertical(bridge, values, sfc_value, source, sfc_pressure, target,
         values, sfc_value, source, sfc_pressure, target,
         interp_in_logp=bool(interp_in_logp), extrap=extrap,
         force_sfc_in_vinterp=int(force_sfc_in_vinterp),
-        zap_close_levels=float(zap_close_levels), vboundb=int(vboundb))
+        zap_close_levels=float(zap_close_levels), vboundb=int(vboundb),
+        ground_floor=bool(ground_floor))
     return cp.asarray(output, dtype=cp.float32)
 
 
@@ -248,7 +240,7 @@ def _wrf_vert_interp_gpu_prepared(
         values_are_finite=False, ground_floor=False):
     """Apply values to a pressure geometry validated exactly once.
 
-    ``ground_floor`` is ``RunConfig.vinterp_ground_floor`` (experimental):
+    ``ground_floor`` is ``RunConfig.vinterp_ground_floor``:
     :func:`woof.verify.npref.np_wrf_real_vert_interp` says what it does.
     """
     cp = _cupy()
@@ -274,14 +266,13 @@ def _wrf_vert_interp_gpu_prepared(
     values = cp.ascontiguousarray(values)
     sfc_value = cp.ascontiguousarray(sfc_value)
     if plan.kernel_level_tier is None:
-        if ground_floor:
-            raise ValueError(GROUND_FLOOR_CPU_REFUSAL)
         return _bridge_vertical(
             plan.cpu_bridge, values, sfc_value, plan.source,
             plan.surface_pressure, plan.target,
             interp_in_logp=interp_in_logp, extrap=extrap,
             force_sfc_in_vinterp=force_sfc_in_vinterp,
-            zap_close_levels=zap_close_levels, vboundb=vboundb)
+            zap_close_levels=zap_close_levels, vboundb=vboundb,
+            ground_floor=ground_floor)
     output = cp.empty(plan.target.shape, dtype=cp.float32)
     nsource, ny, nx = plan.source_shape
     ntarget = int(plan.target.shape[0])
@@ -443,13 +434,12 @@ def wrf_vert_interp_gpu(field, surface_value, source_pressure,
     sfc_pressure = cp.ascontiguousarray(sfc_pressure)
     target = cp.ascontiguousarray(target)
     if tier is None:
-        if ground_floor:
-            raise ValueError(GROUND_FLOOR_CPU_REFUSAL)
         return _bridge_vertical(
             bridge, values, sfc_value, source, sfc_pressure, target,
             interp_in_logp=interp_in_logp, extrap=extrap,
             force_sfc_in_vinterp=force_sfc_in_vinterp,
-            zap_close_levels=zap_close_levels, vboundb=vboundb)
+            zap_close_levels=zap_close_levels, vboundb=vboundb,
+            ground_floor=ground_floor)
     output = cp.empty(target.shape, dtype=cp.float32)
     nsource, ny, nx = values.shape
     ntarget = target.shape[0]

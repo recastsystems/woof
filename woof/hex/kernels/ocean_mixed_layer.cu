@@ -1,3 +1,6 @@
+#define GPUWM_OWN_WIDTHS 1
+// Compiled as written. In 32 bits a 50 m layer gained 0.125 C in ten days of +25 W/m2 where 0.101 C is right: one
+// step's change is smaller than the last place of a 32-bit temperature.
 // Original conservative column coupling, Apache-2.0.
 // Wind entrainment uses the WRF public-domain OML bulk-energy family.
 // No horizontal ocean or ice dynamics; columns are native Voronoi cells.
@@ -28,7 +31,8 @@ extern "C" __global__ void ocean_step(
    const double stress=rhoair*double(ust[i])*ust[i];
    const double t=temp[i];
    const double qsw=(1-p[11])*sw[i];
-   const double qnon=p[14]*(lw[i]-5.67051e-8*t*t*t*t)-water_hfx[i]-water_lh[i];
+   const double qnon=p[14]*(lw[i]-5.67051e-8*t*t*t*t)-water_hfx[i]-water_lh[i]
+       -fmax(0.0,double(rain[i])*double(frozen[i]))*p[3]/dt; // the snow it melts
    const double freshwater=double(rain[i])/1000.0/dt-water_lh[i]/(2.5e6*1000.0);
    pwp_advance(columns+((long long)i)*4*int(pp[0]), pp, dt, coriolis[i],
        stress*wind_u[i]/speed, stress*wind_v[i]/speed, qsw,qnon,freshwater,
@@ -75,7 +79,9 @@ extern "C" __global__ void ocean_step(
  double surface_melt=fmax(0.0,(qa+conductive)*dt);
  const double snow_melt=fmin(swe,surface_melt/(1000*L));
  swe-=snow_melt; surface_melt-=snow_melt*1000*L;
- const double waterq=(1-aw)*sw[i]+eps*(lw[i]-sigma*T*T*T*T)-water_hfx[i]-water_lh[i];
+ // snow on open water melts in it: its heat comes out of the layer, as the snow on the ice (swe, above) does not
+ const double waterq=(1-aw)*sw[i]+eps*(lw[i]-sigma*T*T*T*T)-water_hfx[i]-water_lh[i]
+     -fmax(0.0,double(rain[i])*double(frozen[i]))*L/dt;
  const double qb=fmin(fmax(0.0,rho*cw*cb*fmax(0.001,double(ust[i]))*(T-tf)),
                        fmax(0.0,rho*cw*H*(T-tf)/dt));
  double ocean_heat=((1-A)*waterq-A*qb)*dt;
@@ -83,6 +89,9 @@ extern "C" __global__ void ocean_step(
  V-=ice_heat/(rhoi*L);
  if(V<0) { ocean_heat-=V*rhoi*L; V=0; }
  T+=ocean_heat/(rho*cw*H);
+ // The last ice is gone: the snow still on it falls into the water and melts there.
+ double dropped=0;
+ if(V<=0 && A>0 && swe>0) { dropped=A*swe*1000*L; T-=dropped/(rho*cw*H); swe=0; }
  // Exact inertial rotation avoids secular explicit-Euler energy growth.
  const double speed=fmax(1.e-10,hypot(double(wind_u[i]),double(wind_v[i])));
  const double tau=0.25*double(ust[i])*ust[i]/rho;
@@ -112,7 +121,7 @@ extern "C" __global__ void ocean_step(
  temp[i]=T; depth[i]=H; hu[i]=U; hv[i]=W;
  volume[i]=V; area[i]=nextA; ice_temp[i]=Ts; snow_water[i]=swe;
  basal[i]=A*qb;
- const double external=((1-A)*waterq+A*qa)*dt-A*snow_melt*1000*L;
+ const double external=((1-A)*waterq+A*qa)*dt-A*snow_melt*1000*L-dropped;
  net_flux[i]=external/dt;
  energy[i]+=external; entrainment[i]+=added;
  const double newE=rho*cw*double(depth[i])*(double(temp[i])-tf)-rhoi*L*double(volume[i]);

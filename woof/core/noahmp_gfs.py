@@ -30,9 +30,18 @@ LAND HEAT.  With GFS v17's words the pinned source closes the canopy of short ve
 skin on dry afternoon land.  NOAA's own compiled Fortran does the same on the same columns, so this is the scheme,
 not the port.  The kernel carries one correction under the option word HEAT, in the form NOAA's source uses for the
 same quantity elsewhere (LAND_HEAT in tools/noahmp_gfs/f2cu_noahmp.py names the lines): the Jarvis canopy resistance
-takes the lowest-level air temperature, as the same form in Noah's sflx.f does, not the leaf's.  The thermal
+takes the lowest-level air temperature, as the same form in Noah's sflx.f does, not the leaf's.  With it go two
+rows of the vegetation table (noahmp_gfs_tables.land_tables): woody savanna's minimum resistance and both savannas'
+least leaf area are the values NOAA's operational Noah holds for those types.  The thermal
 roughness is NOAA's as written.  On in every fast-numerics run.  Strict numerics and ``WOOF_GFS_V17_LAND_HEAT=0`` run the source as
 written, which is what the word-for-word figures below are of.
+
+LAND WATER.  NOAA's driver turns the land's latent heat into water with the heat of vaporisation (noahmpdrv.F90 line 1526);
+the land model made that heat with the heat of sublimation where the ground or the canopy is frozen, and with a slightly
+different heat of vaporisation elsewhere.  The air was handed 1.1376 times the water snow and frozen soil lost and 1.0042
+times it elsewhere, in NOAA's own compiled Fortran too.  Under the option word WATER (LAND_WATER in
+tools/noahmp_gfs/f2cu_noahmp.py) the air is handed the water the land model itself took out of its canopy, plants and
+ground.  On in every fast-numerics run; strict numerics and ``WOOF_GFS_V17_LAND_WATER=0`` run the source as written.
 
 PRECISION.  ``"f64"`` (strict): binary64, no contraction, the engine's glibc-equal exp/log/pow
 (glibc_flt64.cuh) and fdlibm log10 on it, so a call reproduces gfortran -O2 -fdefault-real-8 word for word on
@@ -64,25 +73,42 @@ GFS_V17_OPTIONS = {
     "RSF": 4, "SOIL": 1, "PEDO": 1, "CROP": 0, "GLA": 2, "Z0M": 1,
     # not a GFS word: the engine's land heat correction (LAND HEAT above)
     "HEAT": 1,
+    # not a GFS word: the air is handed the water the land gives up (LAND WATER above)
+    "WATER": 1,
 }
 
 #: The same words on the pinned source as NOAA wrote it: what the Fortran reference ran.
-SOURCE_OPTIONS = dict(GFS_V17_OPTIONS, HEAT=0)
+SOURCE_OPTIONS = dict(GFS_V17_OPTIONS, HEAT=0, WATER=0)
 
 #: ``0`` runs the pinned source as written; unset, a fast-numerics run takes the land heat correction.
 LAND_HEAT_ENV = "WOOF_GFS_V17_LAND_HEAT"
+
+#: ``0`` hands the air NOAA's number; unset, a fast-numerics run hands it the water the land gives up.
+LAND_WATER_ENV = "WOOF_GFS_V17_LAND_WATER"
+
+#: The engine's correction words and the switch of each.
+CORRECTIONS = {"HEAT": LAND_HEAT_ENV, "WATER": LAND_WATER_ENV}
 
 
 def land_heat() -> bool:
     """Whether this process runs Noah-MP with the land heat correction.  The forward, its binary32 forms and the
     tangent-linear and adjoint all ask here, so a run's derivative is of the land its forecast ran."""
+    return _correction(LAND_HEAT_ENV)
+
+
+def land_water() -> bool:
+    """Whether this process hands the air the water Noah-MP takes from the land; asked where :func:`land_heat` is."""
+    return _correction(LAND_WATER_ENV)
+
+
+def _correction(env: str) -> bool:
     from woof.core import regional_speed
-    raw = os.environ.get(LAND_HEAT_ENV, "").strip()
+    raw = os.environ.get(env, "").strip()
     if raw not in ("", "0", "1"):
-        raise ValueError(f"{LAND_HEAT_ENV} takes 1 or 0, got {raw!r}")
+        raise ValueError(f"{env} takes 1 or 0, got {raw!r}")
     strict = regional_speed.strict_requested()
     if raw == "1" and strict:
-        raise ValueError(f"{LAND_HEAT_ENV}=1 is refused under strict numerics: those runs are NOAA's GFS v17 "
+        raise ValueError(f"{env}=1 is refused under strict numerics: those runs are NOAA's GFS v17 "
                          "land model as written")
     return raw == "1" if raw else not strict
 
@@ -98,7 +124,7 @@ OPTION_VALUES = {
     "DVEG": (1, 2, 3, 4, 5, 6, 7, 8, 9), "CRS": (1, 2), "BTR": (1, 2, 3), "RUN": (1, 2, 3, 4), "SFC": (1, 2, 3, 4),
     "FRZ": (1, 2), "INF": (1, 2), "RAD": (1, 2, 3), "ALB": (1, 2), "SNF": (1, 2, 3, 4, 5), "TBOT": (1, 2),
     "STC": (1, 2, 3), "TRS": (1, 2, 3, 4), "DIAG": (1, 2, 3), "RSF": (1, 2, 3, 4), "SOIL": (1,), "PEDO": (1,),
-    "CROP": (0,), "GLA": (1, 2), "Z0M": (1, 2), "HEAT": (0, 1),
+    "CROP": (0,), "GLA": (1, 2), "Z0M": (1, 2), "HEAT": (0, 1), "WATER": (0, 1),
 }
 
 #: ``(word, value)`` -> why the GFS driver cannot run it.  Each is a Noah-MP option whose code is in the land model
@@ -149,8 +175,8 @@ def requested_options() -> dict:
     if not raw:
         return {}
     asked = parse_options(raw)
-    if "HEAT" in asked:
-        raise ValueError(f"{OPTIONS_ENV} does not set HEAT: the land heat correction is {LAND_HEAT_ENV}'s word")
+    for word in CORRECTIONS.keys() & asked.keys():
+        raise ValueError(f"{OPTIONS_ENV} does not set {word}: that correction is {CORRECTIONS[word]}'s word")
     return asked
 
 
@@ -159,8 +185,8 @@ def use_options(options: dict | None) -> dict:
     in this process and in every process it starts.  Checked here; sets :data:`OPTIONS_ENV`, which every build of
     the forward and the derivative read.  Returns the option set the forecast will run."""
     words = check_options({str(k).upper(): int(v) for k, v in (options or {}).items()})
-    if "HEAT" in words:
-        raise ValueError(f"use_options does not set HEAT: the land heat correction is {LAND_HEAT_ENV}'s word")
+    for word in CORRECTIONS.keys() & words.keys():
+        raise ValueError(f"use_options does not set {word}: that correction is {CORRECTIONS[word]}'s word")
     if words:
         os.environ[OPTIONS_ENV] = ",".join(f"{k}={v}" for k, v in words.items())
     else:
@@ -169,20 +195,20 @@ def use_options(options: dict | None) -> dict:
 
 
 def suite_options() -> dict:
-    """The option words this process runs Noah-MP with: GFS v17's (the land heat word as :func:`land_heat` says)
-    with the words of :data:`OPTIONS_ENV` over them."""
-    opts = dict(GFS_V17_OPTIONS if land_heat() else SOURCE_OPTIONS)
+    """The option words this process runs Noah-MP with: GFS v17's (the correction words as :func:`land_heat` and
+    :func:`land_water` say) with the words of :data:`OPTIONS_ENV` over them."""
+    opts = dict(GFS_V17_OPTIONS, HEAT=int(land_heat()), WATER=int(land_water()))
     opts.update(requested_options())
     return opts
 
 
 def is_gfs_v17_set(opts: dict) -> bool:
-    """True for the GFS v17 set, with the land heat correction or without it."""
-    return opts in (GFS_V17_OPTIONS, SOURCE_OPTIONS)
+    """True for the GFS v17 set, with the engine's land corrections or without them."""
+    return dict(opts, **{w: 1 for w in CORRECTIONS}) == GFS_V17_OPTIONS
 
 
 def _changed_words(opts: dict) -> str:
-    return " ".join(f"{k}={v}" for k, v in opts.items() if k != "HEAT" and GFS_V17_OPTIONS.get(k) != v)
+    return " ".join(f"{k}={v}" for k, v in opts.items() if k not in CORRECTIONS and GFS_V17_OPTIONS.get(k) != v)
 
 
 class OptionSetNotDifferentiated(ValueError):
@@ -256,7 +282,7 @@ class NoahmpGFS:
         self.layout = json.loads((KDIR / "noahmp_gfs_layout.json").read_text())
         tm = json.loads((KDIR / "noahmp_gfs_table_map.json").read_text())
         tabs = _tables.build_tables(table_file or (KDIR / "noahmptable.tbl"), self.layout, tm)
-        rec = _tables.pack_tables(tabs, self.layout, fp32=(precision == "f32"))
+        rec = _tables.pack_tables(_tables.land_tables(tabs, opts), self.layout, fp32=(precision == "f32"))
         self.d_tables = cp.asarray(rec.view(np.uint8))
         self.d_fpvs = cp.asarray(_tables.fpvs_table().view(np.uint8))
         src = (KDIR / "noahmp_gfs_gen.cuh").read_text()

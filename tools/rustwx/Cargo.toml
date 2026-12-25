@@ -78,6 +78,8 @@ members = [
 ## physical data.  Do not re-vendor a second copy here.
 exclude = [
     "vendor/bowecho",
+    "vendor/crates-io/wrf-core",
+    "vendor/crates-io/wx-math",
     "vendor/recast-radar-tools",
     "vendor/ecape-rs",
     "vendor/metrust",
@@ -117,6 +119,16 @@ ureq = { version = "3", default-features = false, features = ["rustls-no-provide
 cudarc = { path = "vendor/crates-io/cudarc-0.19.8" }
 hdf5-reader = { path = "vendor/netcrust/vendor/hdf5-reader" }
 netcdf-reader = { path = "vendor/netcrust/vendor/netcdf-reader" }
+
+# The vendored crates that carry this project's own changes (VENDOR.md) are local crates. Taken from the vendored
+# registry Cargo holds them immutable: an ordinary build after an update kept the old reader and the old diagnostics
+# until somebody ran `cargo clean`. Cargo follows a local crate's files itself. wx-math is 0.3.6+arwen because the
+# workspace has a second wx-math 0.3.6 (vendor/wx-math), and a lock cannot hold two local crates of one version.
+[patch."https://github.com/FahrenheitResearch/wrf-rust.git"]
+wrf-core = { path = "vendor/crates-io/wrf-core" }
+
+[patch."https://github.com/FahrenheitResearch/metrust-py.git"]
+wx-math = { path = "vendor/crates-io/wx-math" }
 
 [profile.release]
 lto = "thin"

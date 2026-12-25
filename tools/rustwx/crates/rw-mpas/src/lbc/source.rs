@@ -122,6 +122,18 @@ pub enum Role {
     CloudMixingRatio,
     #[serde(rename = "rain-mixing-ratio")]
     RainMixingRatio,
+    #[serde(rename = "ice-mixing-ratio")]
+    IceMixingRatio,
+    #[serde(rename = "snow-mixing-ratio")]
+    SnowMixingRatio,
+    #[serde(rename = "graupel-mixing-ratio")]
+    GraupelMixingRatio,
+    #[serde(rename = "ice-number")]
+    IceNumber,
+    #[serde(rename = "rain-number")]
+    RainNumber,
+    #[serde(rename = "cloud-number")]
+    CloudNumber,
     #[serde(rename = "edge-normal-wind")]
     EdgeNormalWind,
     #[serde(rename = "vertical-velocity")]
@@ -149,6 +161,12 @@ impl Role {
             Role::VapourMixingRatio => "vapour-mixing-ratio",
             Role::CloudMixingRatio => "cloud-mixing-ratio",
             Role::RainMixingRatio => "rain-mixing-ratio",
+            Role::IceMixingRatio => "ice-mixing-ratio",
+            Role::SnowMixingRatio => "snow-mixing-ratio",
+            Role::GraupelMixingRatio => "graupel-mixing-ratio",
+            Role::IceNumber => "ice-number",
+            Role::RainNumber => "rain-number",
+            Role::CloudNumber => "cloud-number",
             Role::EdgeNormalWind => "edge-normal-wind",
             Role::VerticalVelocity => "vertical-velocity",
             Role::ValidTime => "valid-time",
@@ -191,6 +209,15 @@ impl Role {
                 "an absent condensate slot is written as zero, which is the reference's own \
                  behaviour; this role is optional"
             }
+            Role::IceMixingRatio
+            | Role::SnowMixingRatio
+            | Role::GraupelMixingRatio
+            | Role::IceNumber
+            | Role::RainNumber
+            | Role::CloudNumber => {
+                "an absent species is left out of the boundary file, and the child's own \
+                 microphysics has it alone; this role is optional"
+            }
             Role::EdgeNormalWind => {
                 "a boundary with no wind is a wall, and the child would spin its own circulation \
                  against it"
@@ -225,6 +252,17 @@ pub const PROGNOSTIC_REQUIRED: [Role; 15] = [
     Role::VapourMixingRatio,
     Role::EdgeNormalWind,
     Role::VerticalVelocity,
+];
+
+/// The optional roles written beyond the native three, and the species each one is in the boundary file
+/// ([`crate::lbc::emit::LBC_HYDROMETEORS`]).
+pub const PROGNOSTIC_HYDROMETEORS: [(Role, &str); 6] = [
+    (Role::IceMixingRatio, "qi"),
+    (Role::SnowMixingRatio, "qs"),
+    (Role::GraupelMixingRatio, "qg"),
+    (Role::IceNumber, "ni"),
+    (Role::RainNumber, "nr"),
+    (Role::CloudNumber, "nc"),
 ];
 
 /// One row of the registry.

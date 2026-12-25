@@ -394,6 +394,7 @@ pub struct SeaiceCounts {
 pub fn physics_init_seaice<T: std::ops::IndexMut<usize, Output=f32> + AsRef<[f32]>>(
     frac_seaice: bool,
     tsk_seaice_threshold: f32,
+    whole_share: bool,
     isice_lu: i32,
     landmask: &[i32],
     skintemp: &[f32],
@@ -433,6 +434,9 @@ pub fn physics_init_seaice<T: std::ops::IndexMut<usize, Output=f32> + AsRef<[f32
             counts.converted_to_land += 1;
             if landmask[c] == 0 {
                 tmn[c] = SEAICE_TMN;
+            }
+            if whole_share && xice[c] < threshold {
+                xice[c] = 1.0;
             }
             ivgtyp[c] = isice_lu;
             isltyp[c] = 16;

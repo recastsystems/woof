@@ -39,6 +39,8 @@ do_plumerise=plumerise_opt>0;
 call_plume=do_plumerise && plumerisefire_frq>0;
 if(call_plume)call_plume=(sd_mod(int(curr_secs),sd_max(1,60*plumerisefire_frq))==0 || ktau==2);
 '''
+    from .smoke_default import phase_clock
+    common = phase_clock(text, common)
     functions = []
     for name, chunk in zip(PHASES, chunks):
         setup = 'state.wrapper_failed=false;\n' if name == 'prepare' else common

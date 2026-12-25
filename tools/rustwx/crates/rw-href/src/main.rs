@@ -3,7 +3,7 @@
 //! href.tCCz.<domain>.<type>.fFF.grib2 files with wgrib2-style .idx files.
 //!
 //!   rw_href --work DIR --cycle YYYYMMDDHH --hours 1-48 --out DIR
-//!           [--table tables/href_conus_v3.tsv] [--slots a,b,..] [--device 0]
+//!           [--table href_conus_v3.tsv] [--slots a,b,..] [--device 0]
 //!           [--grid 227|212] [--layout href|sref] [--step H] [--bucket-h B]
 //!
 //! --layout sref writes NCEP SREF's ensprod shape instead: whole-run files
@@ -11,7 +11,8 @@
 //! --step hour appended in order, one .idx), on the --grid product grid, from
 //! members whose precipitation buckets are --bucket-h hours long.
 //!
-//! Members are frames written by tools/fetch_members.py under
+//! `gpuwm href` drives it: the tables are gpuwm/data/ncep_suite/ and the
+//! members are frames written by gpuwm/ncep_suite/href_members.py under
 //! DIR/members/<slot>/.  Every member's provenance is in the run receipt.
 
 mod gpu;

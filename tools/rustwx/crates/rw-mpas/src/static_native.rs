@@ -18,6 +18,25 @@ pub fn tile_latlon(known_lat: f32, known_lon: f32, dy: f32, dx: f32,
     (lat * RAD_PER_DEG, lon * RAD_PER_DEG)
 }
 
+/// The same, with the `factor` x `factor` sub-pixels laid evenly about the
+/// source pixel's centre, which is where `known_lat`/`known_lon` and every
+/// later step of `dy`/`dx` point.
+///
+/// THE BREAKAGE THIS PREVENTS (measured 2026-12-21, GMTED2010 30 s over the
+/// Alps): the native sub-pixels run from the pixel's centre towards the next
+/// one, so their mean lies `(factor - 1) / (2 factor)` of a pixel to the north
+/// and east of it and the whole field moves that far. A 1 km mesh (factor 2)
+/// got its terrain 232 m out of place, 75 m rms and 391 m at worst off the
+/// cells' own area mean; a 500 m mesh (factor 4) 347 m, 151 m rms and 797 m.
+/// Centred they are 27 and 21 m rms. At factor 1 the two are the same bits.
+pub fn tile_latlon_centred(known_lat: f32, known_lon: f32, dy: f32, dx: f32,
+                           xs: i64, ys: i64, i: usize, j: usize, factor: usize) -> (f32, f32) {
+    let back = 0.5 * (factor as f32 - 1.0);
+    let lat = known_lat + (((ys - 1) * factor as i64 + j as i64) as f32 - back) * dy / factor as f32;
+    let lon = known_lon + (((xs - 1) * factor as i64 + i as i64) as f32 - back) * dx / factor as f32;
+    (lat * RAD_PER_DEG, lon * RAD_PER_DEG)
+}
+
 /// MPAS: mpas_geotile_manager.F:1106-1119 (mpas_latlon_to_xyz).
 pub fn xyz(radius: f32, lat: f32, lon: f32) -> [f32; 3] {
     [radius * lon.cos() * lat.cos(), radius * lon.sin() * lat.cos(), radius * lat.sin()]

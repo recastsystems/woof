@@ -117,8 +117,12 @@ the cards. `woof resume` and `woof branch` continue one checkpointed
 trajectory, take neither recipe flag, and refuse a config that selects a
 recipe.
 
-A member's fetch, preparation or forecast that fails ends the run with one
-line and that stage's exit code: 75 for a source lead that has not posted
+A member's fetch or preparation that fails ends the run with one line and that
+stage's exit code. A member whose forecast fails does not: the others go on, and
+the run ends as finished with a note that names it, as long as at least half of
+the members, and at least two, finish
+([Regional research ensembles](public/ENSEMBLE.md)). A run that does end early
+gives one line and its stage's exit code too: 75 for a source lead that has not posted
 within its budget (launch the same command again once it posts), 130 for a
 Ctrl-C, and a stop signal's own code (143 for SIGTERM). `ensemble-recipe.json`
 then says `failed` or `interrupted` and names the stage, the member and the
@@ -129,13 +133,13 @@ or wave. The error class and text are the member's own, also when the runner
 returned a code rather than raising.
 
 A member count with no recipe (`woof ensemble CONFIG --members 4`, or
-`[ensemble] members = 4`) takes the automatic choice through the same doors:
-the operational ensemble the source's adapter row declares. The door prints
-the member plan and runs those members. Where the row declares none, or the
-ensemble does not post the window's valid times, the door exits 2 before any
-download and names the two recipes above as the remedy. N members never run
-one input: they would be N copies of one forecast, with zero spread and
-probabilities of 0 or 1.
+`[ensemble] members = 4`) takes the automatic choice through the same doors.
+At 4 km or finer inside HRRR's grid that is the storm-scale set of that size;
+elsewhere it is the source's own ladder (its members, then its earlier runs up
+to 12 h old, then perturbed copies under stochastic physics): see
+[Regional research ensembles](public/ENSEMBLE.md). The door prints every
+member. N members never run one input: they would be N copies of one forecast,
+with zero spread and probabilities of 0 or 1.
 
 A plain member count is a recipe run, so every flag in the table above and
 every `woof run` refusal above applies to it unchanged: `--cycle` re-times

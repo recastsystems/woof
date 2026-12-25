@@ -35,7 +35,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from .mpi_v842 import RankExecution, local_inputs, round_sequence, write_rank_receipt
+from .mpi_v842 import RankExecution, fork_limiter_width, local_inputs, round_sequence, write_rank_receipt
 from .partition_v842 import _REFERENCES
 from .streams_output_v842 import PhysicsStreams
 
@@ -134,7 +134,7 @@ class RankHalo:
         self.seconds = 0.0
         self.bytes = 0
 
-    def exchange(self, label, fields):
+    def exchange(self, label, fields, **later):
         execution = self.execution
         table = execution.tables[execution.rank]
         real = []
@@ -147,7 +147,7 @@ class RankHalo:
             real.append((name, array, kind))
         started = time.perf_counter()
         moved = execution.transport.exchange(execution.rank,
-            f'{execution.step_label()}:halo:{label}:{self.count}', real)
+            f'{execution.step_label()}:halo:{label}:{self.count}', real, **later)
         self.count += 1
         self.seconds += time.perf_counter() - started
         if moved:
@@ -249,14 +249,22 @@ class SameHostRankExecution(RankExecution):
         # MPAS post_transport wrapper issues Round P immediately before any halo scalar reader,
         # and initialized() exchanges all start-level fields before step 1.
         skip_d1 = opt_active and not has_outer_scalar_writers
-        skip_final_d = opt_active
+        # WOOF_HEX_FAST_TR_OVERLAP in a region: P follows the last D at once and sends the same scalars to every halo
+        # column (bind_coupling's post_transport, which the driver asks for by name), so that D is left out.
+        from ..cuda_transport_fast_v841 import transport_overlap_asked
+        skip_final_d = opt_active or (
+            is_regional and n_species > 0 and transport_overlap_asked() and fwd_speed_enabled() and fast_dycore_enabled()
+            and getattr(dycore.config, 'dycore_variant', None) is None
+            and bool(getattr(dycore.config, 'config_scalar_advection', True)))
         trim_round_b = opt_active
-        # The limiter width the door chose once for every rank (memory_admission.admit), so all ranks agree.
+        # The limiter width the door chose once for every rank (memory_admission.admit), so all ranks agree; the
+        # fork's comes from the largest rank, which every rank knows.
+        fork_width = fork_limiter_width(dycore, self.tables)
         sequence = round_sequence(
             dycore.config,
             n_species,
             regional=is_regional,
-            width=getattr(self, 'limiter_species_per_pass', None),
+            width=getattr(self, 'limiter_species_per_pass', None) if fork_width is None else fork_width,
             skip_d1=skip_d1,
             skip_final_d=skip_final_d,
         )
@@ -332,11 +340,19 @@ class SameHostRankExecution(RankExecution):
 
         The dycore steps every local column; this runs after stochastic forcing
         and IAU, so the halo carries the owners' complete sources.
+
+        GPUWM_HEX_FAST_B_OVERLAP: where the driver says so (``open_round`` of the exchanger is a list) the round's fence
+        goes there, and the sub-step's start, which reads no source, is formed while the sources travel.
         """
         fields = [(f'physics/source_{name}', getattr(sources, name), 'edge' if name == 'rho_u' else 'cell')
                   for name in ('rho', 'rho_u', 'rho_theta', 'scalars', 'diabatic_theta')
                   if getattr(sources, name) is not None]
-        self.physics_halo.exchange('sources', fields)
+        later = {}
+        if getattr(self.exchanger, 'open_round', None) is not None:
+            from ..partition_process_transport_v841 import ProcessHaloTransport
+            if type(self.transport) is ProcessHaloTransport:
+                later['open_fences'] = self.exchanger.open_round
+        self.physics_halo.exchange('sources', fields, **later)
         return sources
 
     def stochastic_partition(self):
@@ -351,6 +367,16 @@ class SameHostRankExecution(RankExecution):
         return SimpleNamespace(owned_cells=int(self.partition.n_owned_cells),
                                owned_edges=int(self.partition.n_owned_edges),
                                ranks=len(self.partitions), allreduce=self._allreduce)
+
+    def nudging_part(self):
+        """This rank's owned cells and edges and the sum over the ranks (woof.hex.nudging ``part``)."""
+        own = self.partition
+        # What it owns is all it forces: exchange_sources gives the halo its owners' words afterwards.
+        return SimpleNamespace(rank=int(self.rank), allreduce=self._allreduce,
+                               owned_cells=int(own.n_owned_cells), owned_edges=int(own.n_owned_edges),
+                               cells=np.asarray(own.cell_l2g)[:int(own.n_owned_cells)],
+                               edges=np.asarray(own.edge_l2g)[:int(own.n_owned_edges)],
+                               whole_cells=int(own._global_cells), whole_edges=int(own._global_edges))
 
     def _allreduce(self, value):
         # float64 partial sums, added in rank order: every rank gets the same words.
@@ -672,12 +698,13 @@ def _release_restored(moving, moving_state):
     """
     import gc
     mib = 0.0
-    for key in ('restored', 'accumulators', 'window', 'ocean_pwp'):
+    for key in ('restored', 'accumulators', 'period_totals', 'window', 'ocean_pwp'):
         value = moving_state.get(key)
         if value is None:
             continue
         try:
-            mib += sum(int(getattr(v, 'nbytes', 0)) for v in (value.values() if isinstance(value, dict) else [value]))
+            mib += sum(int(getattr(v[0] if isinstance(v, tuple) else v, 'nbytes', 0))
+                       for v in (value.values() if isinstance(value, dict) else [value]))
         except Exception:
             pass
         moving_state[key] = {} if key == 'restored' else None
@@ -808,6 +835,8 @@ def run_samehost_ranks(arguments, config, layout, payload, streams, start, stop,
     _per_rank_start.refuse_unsupported(layout, config)
     _start_shards_dir = _per_rank_start.shard_dir()
     _diet_start = _per_rank_start.enabled()
+    if _start_shards_dir is not None and getattr(moving, 'rolling_only', False):
+        moving = None   # ranks started from their own prepared shards carry no global identity to seal under
     _direct_start_ready = (
         _start_shards_dir is not None
         and (_start_shards_dir / 'manifest.json').is_file()
@@ -852,6 +881,8 @@ def run_samehost_ranks(arguments, config, layout, payload, streams, start, stop,
                                                       partitions=partitions)
             from .cycling_v842 import recouple_analysis
             inputs, analysis_receipt = recouple_analysis(arguments, layout, inputs, work_dir=job/'da-cycling')
+            if analysis_receipt is not None:
+                analysis_receipt['ground'] = moving.ground_receipt
             from . import per_rank_start
             diet_start = per_rank_start.enabled()
             shared_future = None
@@ -1032,25 +1063,15 @@ def executor_choice(arguments):
     GIL a plain install ran 4 cards slower than 2 and 8 cards about 14x slower than 2 (8x RTX 5090, 2026-10-28).
     ``--samehost-ranks threads`` (or WOOF_HEX_SAMEHOST_RANKS=threads) keeps the one-process executor.
     """
-    from ..rank_processes import supported
+    from ..rank_processes import THREADS_ARE_SLOW, supported
     requested = (getattr(arguments, 'samehost_ranks', None) or os.environ.get('WOOF_HEX_SAMEHOST_RANKS')
                  or 'auto').strip().lower()
     if requested not in ('auto', 'processes', 'threads'):
         raise ValueError(f'unknown same-host rank executor {requested!r} (auto, processes or threads)')
     if requested == 'threads':
         return 'threads', 'requested'
-    # Card-to-card halo copies exist only on the threads executor: ProcessHaloTransport moves every packet through a
-    # shared host buffer. Breakage this prevents: on the default process executor --samehost-transport peer was
-    # accepted and silently ignored (halos host-staged, peer_bytes 0), so a P2P/NVLink box asked for peer got staged.
-    # Retire this when ProcessHaloTransport copies device to device (hex-mc-scaling, rrfs/mc-scale2).
-    peer = requested_transport(arguments) == 'peer'
-    if peer and requested == 'processes':
-        raise ValueError('--samehost-transport peer needs --samehost-ranks threads: one process per card moves '
-                         'halos through host memory, not card to card')
-    if peer:
-        print('woof hex: --samehost-transport peer: same-host ranks run as threads of one process '
-              '(card-to-card halo copies)', file=sys.stderr, flush=True)
-        return 'threads', 'requested peer halo transport (process ranks stage halos through the host)'
+    # --samehost-transport peer runs one process per card too, its card-to-card copies through NCCL (halo_choice).
+    # Breakage this prevents: it used to move the run to rank threads, the mode slower than one card.
     from .. import multihost
     if requested_transport(arguments) == 'nccl' or multihost.current():
         # NCCL halos (one host or several) run one process per card: an NCCL communicator has one rank per process.
@@ -1068,15 +1089,16 @@ def executor_choice(arguments):
         return 'processes', 'requested'
     if available:
         return 'processes', 'default (one process per card)'
-    print(f'woof hex: same-host ranks run as threads of one process: {why}', file=sys.stderr, flush=True)
+    print(f'woof hex: same-host ranks run as threads of one process: {why}. {THREADS_ARE_SLOW}', file=sys.stderr,
+          flush=True)
     return 'threads', why
 
 
 def halo_choice(arguments, session, executor, devices=None):
     """'nccl' (NCCL point-to-point, any number of hosts) or 'process' (shared host memory, one host).
 
-    ``auto`` on process ranks on CUDA is woof.hex.samehost_auto's rule (NCCL on peer-connected cards with NCCL
-    installed, else the shared host buffer, said in one line): the WOOF-ArWen route resolves the same way.
+    ``auto`` and ``peer`` on process ranks on CUDA are woof.hex.samehost_auto's rule (NCCL on peer-connected cards
+    with NCCL installed, else the shared host buffer, said in one line): the WOOF-ArWen route resolves the same way.
     """
     requested = requested_transport(arguments)
     if session is not None:
@@ -1088,7 +1110,7 @@ def halo_choice(arguments, session, executor, devices=None):
         if executor != 'processes':
             raise ValueError('--samehost-transport nccl needs one process per card')
         return 'nccl'
-    if requested == 'auto' and executor == 'processes' and devices is not None and not _hip():
+    if requested in ('auto', 'peer') and executor == 'processes' and devices is not None and not _hip():
         from ..samehost_auto import resolve_process_transport
         return 'nccl' if resolve_process_transport(devices)[0] == 'nccl' else 'process'
     return 'process'

@@ -1,6 +1,6 @@
 {
   "source": "gpuwm/core/kernels/shcu_nscv.cu",
-  "source_sha256": "e3e865996debefa75d5ca3d718e00847836140636326364ba3586dc329b51c4b",
+  "source_sha256": "979585f37080f74f46195c9aca43eb4fbb7c1ff6374ec61421ec8038bcf055a0",
   "scalar_type": "float",
   "kernels": [
     {

@@ -52,24 +52,11 @@ fn stats(a: &[f64], b: &[f64]) -> (usize, f64, f64, f64, f64, f64, f64) {
     (n, mean, rms, cov / (va * vb).sqrt(), max, ma, mb)
 }
 
-/// The renderer's 10 m gust (wrf_process::push_gust_10m), same arithmetic.
+/// The renderer's 10 m gust, the plane its map draws.
 fn gust(f: &WrfFile) -> Option<Vec<f64>> {
-    let hagl = compute_var(f, "height_agl", 0, None).ok()?;
-    let wspd = compute_var(f, "wspd", 0, None).ok()?;
-    let pblh = compute_var(f, "PBLH", 0, None).ok()?;
-    let w10 = compute_var(f, "wspd10", 0, None).ok()?;
-    let nz = hagl.shape[0];
-    let cells = pblh.data.len();
-    Some((0..cells).map(|i| {
-        let zpbl = pblh.data[i];
-        let wind10 = w10.data[i];
-        if !zpbl.is_finite() || !wind10.is_finite() { return f64::NAN; }
-        let mut k = 0;
-        while k + 1 < nz && hagl.data[k * cells + i] < zpbl { k += 1; }
-        let top = wspd.data[k * cells + i];
-        let damp = 1.0 - (zpbl.max(0.0) / 2000.0).min(0.5);
-        (wind10 + (top - wind10) * damp).max(wind10)
-    }).collect())
+    let cells = compute_var(f, "PSFC", 0, None).ok()?.data.len();
+    let plane = rw_wrfbatch::wrf_process::gust_10m_plane(f, 0, cells).ok()?;
+    Some(plane.into_iter().map(f64::from).collect())
 }
 
 fn main() {

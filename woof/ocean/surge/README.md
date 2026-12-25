@@ -1,6 +1,7 @@
 # GPU storm surge
 
-`python -m woof.ocean.surge run CONFIG.json --out OUTPUT` runs the entire
+`woof surge FORECAST_FOLDER` runs it from a finished forecast (docs/public/SURGE.md).
+`woof surge CONFIG.json --out OUTPUT` runs a case file. `python -m woof.ocean.surge run CONFIG.json --out OUTPUT` runs the entire
 regular latitude/longitude grid solver, writes NetCDF water levels and coastal
 inundation, verifies supplied NOAA gauges, and renders maps through
 `woof.rustwx` and `rw_wrfbatch`. `prepare` exposes the same Rust input contract. If rendering is interrupted,
@@ -8,17 +9,16 @@ inundation, verifies supplied NOAA gauges, and renders maps through
 completes NetCDF products and maps from the completed native integration.
 Maxima are stored at the final time and cover the complete run period.
 
-Build `tools/rw-bathy` with `cargo build --release --manifest-path
-tools/rw-bathy/Cargo.toml`, then place `rw_bathy` on PATH or set
-`WOOF_RW_BATHY`. A CUDA toolkit and GPU are required. The door caches a native
-library built for the installed GPU; a prebuilt library can be selected with
-`WOOF_SURGE_LIBRARY`. The existing renderer resolver selects `rw_wrfbatch`.
+`rw_bathy` comes with this release's native programs (`woof fetch-bridges`); a source checkout builds it with
+`cargo build --release --manifest-path tools/rw-bathy/Cargo.toml`, and `GPUWM_RW_BATHY` names another copy. A GPU is
+required. The kernels are compiled at run time (NVRTC on NVIDIA, hiprtc on AMD) and cached with the engine's
+other kernels, so no CUDA toolkit is needed. The existing renderer resolver selects `rw_wrfbatch`.
 No atmospheric model has a special adapter.
 
 Inputs are local NetCDF files and explicit variable names in JSON. Paths are
 relative to the JSON file. Bathymetry is finite elevation positive upward in
 metres on monotone one-dimensional latitude and longitude axes; it must cover
-the solver grid. Supply its actual vertical datum, source and license. Forcing
+the solver grid. `elevation_units` states the units of a file that names none. Supply its actual vertical datum, source and license. Forcing
 is U10 and V10 in metres per second and sea-level pressure in Pa with dimensions
 `[time,latitude,longitude]`, regular axes, epoch seconds, and complete temporal
 coverage. Source and license are required. Rust reads, checks, normalizes,
@@ -33,15 +33,17 @@ pressure 101325 Pa. Atmospheric forcing is mandatory, including calm cases.
 `open_boundary_mask` has west/east/south/north bits 1/2/4/8, default all open;
 zero gives reflecting walls. Initially dry boundary cells reflect. Supply
 `tide_levels_m` at every atmospheric time for an optional spatially uniform
-astronomical open-boundary tide. An omitted tide is zero. Open wet cells use
-Flather radiation with prescribed tide and inverse-barometer elevation.
+astronomical open-boundary tide. An omitted tide is zero. At an open edge the
+water outside stands at the prescribed tide plus the inverse-barometer level and
+carries the tide's own current: with a tide the same sea runs a second time without
+weather, its edge held at the tide, which about doubles the run time.
 
 The original finite-volume implementation uses hydrostatic MUSCL
 reconstruction, HLL fluxes, SSPRK2, conservative draining of shared faces,
 wind stress, pressure gradients, Coriolis, spherical metrics and implicit
 Manning drag. The timestep is reduced on the GPU from the full wet state.
-The native driver enqueues 64 explicit timesteps per batch without CUDA graphs;
-Python never steps cells or advances time.
+The driver enqueues 64 explicit timesteps between host reads without CUDA graphs;
+every cell update and the clock itself are kernels.
 Mass, boundary exchange, negative depth, wet land and maximum speed are
 recorded every 600 simulated seconds and at the end.
 
@@ -103,11 +105,12 @@ Use the creation device and the caller's current stream. Arrays must remain
 alive until that stream completes; order stream changes with caller events.
 There are no per-step allocations, host field copies, synchronization calls
 or CUDA graphs. Initial construction reads the bathymetric depth bound and
-builds/caches the native library; `nvcc` and CuPy are required. Set
-`WOOF_SURGE_DEVICE_CACHE` to choose its build cache.
+compiles the kernels through CuPy's run-time compiler and cache.
 
 The incremental solver reuses the standalone hydrostatic MUSCL/HLL fluxes
-and positive draining limiter, with metric `grid.dx/dy`, SSPRK2, implicit
+and positive draining limiter, with every cell measured on the ground from its
+neighbours' `latitude/longitude` (`grid.dx/dy` where the planes hold no
+coordinates), SSPRK2, implicit
 Manning friction, local-latitude Coriolis, pressure gradients and the
 **supplied** wind stresses (no second wind-drag diagnosis). Earth-relative
 stress is rotated using `cosalpha/sinalpha`. Finite-depth radiation stress
@@ -121,7 +124,7 @@ Scalar options and defaults: `dry=.001`, `manning=.025`, `initial_level=0`,
 `boundary_level=initial_level`, `reference_pressure=101325`, `boundary_mask=15`
 (open west/east/south/north bits 1/2/4/8), `cfl=.4`, `max_dt=30`,
 `max_velocity=100`, `max_surface_rise=100`. Open ocean-connected wet boundaries
-use Flather radiation with inverse-barometer pressure and the supplied scalar
+meet still water at the inverse-barometer level plus the supplied scalar
 boundary level. The scalar boundary level is constant in this ABI; the
 standalone door retains its time-varying tide series.
 
@@ -132,12 +135,10 @@ surface-rise envelope. No host CFL polling is needed. The device int32
 1e-6 m, actual CFL exceeding its bound, and invalid forcing/wave input.
 Inspect them when collecting output; nonzero counts invalidate that run.
 For extreme non-weather flows, increase the velocity/rise envelopes before
-constructing the solver. This incremental metric-grid implementation does
+constructing the solver. This incremental implementation does
 not claim bitwise identity to the standalone spherical-grid integration.
 
 `tests/test_device.py` exercises the real interface on a non-default stream:
 six 192x256 states advanced for 40 s each, wind/pressure analytic checks,
 wave stress, rotation, wetting/drying, persistent outputs and rejected host
-or wrong-dtype inputs. The optional `tests/device_guard.c` preload guard
-intercepts native host transfers and synchronization; the delivered proof
-enabled it and checked that every intercepted copy used the caller stream.
+or wrong-dtype inputs.

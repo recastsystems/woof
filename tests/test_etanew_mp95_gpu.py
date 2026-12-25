@@ -99,7 +99,7 @@ def test_full_dynamics_restart_continuation_is_byte_identical(tmp_path):
         if a is not None:
             assert cp.asnumpy(a).tobytes()==cp.asnumpy(getattr(fresh,name)).tobytes(),name
 
-def test_real_tree_history_alarms_do_not_request_unavailable_radar():
+def test_every_history_frame_of_a_real_tree_gets_its_reflectivity():
     from datetime import datetime
     cp=pytest.importorskip('cupy')
     from test_restart import _physics_state
@@ -121,9 +121,14 @@ def test_real_tree_history_alarms_do_not_request_unavailable_radar():
     model._resumed=False; model._resume_committed_history_grid_ids=frozenset()
     model._scratch_arena=model._dycore_state_workspace=model._io_manager=None
     model._last_checkpoint=None
-    times=[]
+    times,peaks=[],[]
+    def frame(_tree,node,_ticks):
+        times.append(node.clock.elapsed_seconds)
+        if len(times)>1:
+            from woof.core.refl import consume_refl_10cm
+            peaks.append(float(consume_refl_10cm(state).max()))
     report=execute_experiment(model,experiment=exp,pool_trim_per_period=False,
-        history_handler=lambda _tree,node,_ticks: times.append(node.clock.elapsed_seconds))
+        history_handler=frame)
     assert report.steps==3 and times==[0.,10.,20.,30.]
-    assert driver.refl_10cm is None
+    assert driver.refl_10cm is None and len(peaks)==3 and all(-35<=peak<80 for peak in peaks)
     assert bool(cp.all(cp.isfinite(state.qt)))

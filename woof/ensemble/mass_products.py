@@ -37,6 +37,14 @@ def reduce_set(root, receipt):
             counted.setdefault((frame['grid_id'], frame['episode']), set()).add(frame.get('totals_since'))
     since = {key: {'totals_since': totals_stamp(next(iter(named)))} for key, named in counted.items()
              if len(named) == 1 and None not in named}
+    # The rotation maps name their period the same way.
+    from woof.ensemble.maxima_periods import attribute as maxima_attribute, merged
+    maxima = {}
+    for member in members:
+        for frame in member['frames']:
+            key = (frame['grid_id'], frame['episode'], frame['valid_time'])
+            maxima[key] = merged(maxima.get(key), {name: totals_stamp(at)
+                                 for name, at in (frame.get('maxima_since') or {}).items()})
     weights = cp.asarray([member.get('weight', 1/len(members)) for member in members], dtype=cp.float64)
     weights /= weights.sum()
     from woof.ensemble.family_products import family_roster, reduce_family_frame
@@ -88,7 +96,8 @@ def reduce_set(root, receipt):
                         family_path = root/'products'/f'd{grid:02d}'/'families'/family/field/(valid.replace(':', '-')+'.nc')
                         family_path.parent.mkdir(parents=True, exist_ok=True)
                         write_product_frame(family_path, reduced, valid_time=valid, latitude=lat, longitude=lon,
-                                            global_attrs=dict(attrs or {}, **since.get((grid, episode), {})))
+                                            global_attrs=dict(attrs or {}, **since.get((grid, episode), {}),
+                                                **maxima_attribute(maxima.get((grid, episode, valid)), {field})))
                         drawn = renders.submit(rustwx.run_ensemble_product_renderer, renderer, family_path,
                             out_dir=root/'maps'/'families'/family, fields=(field,), domain=f'd{grid:02d}',
                             products=('mean', 'prob', 'pmm'), source_label=family)
@@ -103,7 +112,8 @@ def reduce_set(root, receipt):
                                         'GPUWM_ENSEMBLE_PROVENANCE': json.dumps([m['provenance']['label'] for m in members]),
                                         'member_probability_weights': json.dumps(cp.asnumpy(weights).tolist()),
                                         'family_weights': json.dumps(roster['family_weights'] if roster else {}),
-                                        **since.get((grid, episode), {})})
+                                        **since.get((grid, episode), {}),
+                                        **maxima_attribute(maxima.get((grid, episode, valid)), {field})})
                 maps = renders.submit(rustwx.run_ensemble_product_renderer, renderer, product_path,
                     out_dir=root/'maps', fields=(field,), domain=f'd{grid:02d}',
                     products=('prob', 'paintball', 'pmm') if field in ('refl', 'rain_total') else ('prob', 'paintball'))

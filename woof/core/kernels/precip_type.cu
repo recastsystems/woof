@@ -1,7 +1,7 @@
 // Saved-frame precipitation type and amounts by type, one ensemble member frame.
 // Counters mm, temperatures K, pressures Pa, geopotential m2 s-2. Forecast state is const.
 // The type is the lowest-level fall-flux classifier of rw_wrfbatch::push_precip_type (snow, ice pellets,
-// rain, and a mixed rain-snow class), with the freezing-rain gate of saved_frame_ice (ice_accretion.cu:
+// rain, and a mix: snow with rain, or with freezing rain where T2 <= 273.15 K), with the freezing-rain gate of saved_frame_ice (ice_accretion.cu:
 // T2 or skin below 273.15 K), so ptype_freezing_rain agrees with freezing_rain_total. Amounts follow the
 // right-endpoint rule of saved_frame_ice: an interval's precipitation takes the type at its end.
 // TYPED LIQUIDS (rw-wrfbatch ptype_series::typed_split, 24 Nov 2026): the interval's precipitation is split by the type
@@ -10,6 +10,12 @@
 // counts: ens-ptype check r3 defect 2, a cold mix's liquid was "rain"), and the snowfalls count only what their titles say: 10:1 snow
 // and sleet, Kuchera and NBM snow, model snow in the share of the frozen water typed snow. Missing history stays
 // missing: a nonfinite or decreasing counter gives NaN, never zero.
+// ICE AT THE GROUND (rustwx-calc ptype.rs NO_ICE_AT_K): where the 2 m air is 3 C or more nothing is snow, sleet or freezing
+// rain, and the interval's frozen water is rain: ice that lands there is hail or melting graupel. THE BREAKAGE (22 Dec 2026,
+// ten 3 km members over Oklahoma): up to 1.4 in of 10:1 snow was drawn under storms where no member was below 10 C.
+// ICE BEFORE RAIN (ptype_series::typed_split_keeping_ice): an interval that ends as freezing rain or rain gives its frozen
+// water to sleet, as the single run does. THE BREAKAGE (5 Jan 2025, 18 h against HRRR's own every-step amounts): the
+// ensemble's freezing rain was 20 % too much and its sleet 36 % too little.
 // ONE ARITHMETIC WITH THE SINGLE RUN (ens-ptype check r2, defect 2): a member's map must be the single run's map of the
 // same member (rw_wrfbatch ptype_series, which hex members and single runs use). The tests and constants are wrf-core's
 // and ptype_series': temperature (T + 300) (p / 1e5)^0.2857142857, height above ground (PH + PHB destaggered) / 9.80665
@@ -84,6 +90,7 @@ extern "C" __global__ void saved_frame_precip_type(
         }
         if (!(tmax > 0)) column = false;
     }
+    const bool warm = t2[i] >= 276.15f;      // 3 C in the 32 bits of the histories, as rustwx-calc has it
     // --- type at the frame time ---
     float fs = 0.0f, fip = 0.0f, ffz = 0.0f, fr = 0.0f;
     double liquid_share = 0.0;       // share of the interval's precipitation that fell as rain (not freezing)
@@ -95,16 +102,18 @@ extern "C" __global__ void saved_frame_precip_type(
         double total = rr + ss + gg;
         double rate = p / (287.04 * t) * total * 3600.0;
         if (total > 0 && rate >= 0.1) {
-            double frozen = (ss + gg) / total;
+            double frozen = warm ? 0.0 : (ss + gg) / total;
             if (frozen >= 0.7) {
                 if (!column) { fs = fip = missing; }
                 else if (gg > ss && t <= 273.15 && warm_aloft) { fip = 1.0f; pellets = true; }
                 else fs = 1.0f;
             } else if (frozen <= 0.3) {
-                if (t <= 273.15 || (have_skin && (double)skin[i] < 273.15)) ffz = 1.0f;
+                if (t <= 273.15 || (!warm && have_skin && skin[i] < 273.15f)) ffz = 1.0f;
                 else { fr = 1.0f; liquid_share = 1.0; }
             } else {
-                fr = 1.0f; fs = 1.0f; liquid_share = (double)(float)(rr / total);
+                fs = 1.0f;
+                if (t <= 273.15) ffz = 1.0f;       // no rain falls as rain into freezing air (rustwx-calc ptype.rs)
+                else { fr = 1.0f; liquid_share = (double)(float)(rr / total); }
             }
         }
     }
@@ -117,13 +126,14 @@ extern "C" __global__ void saved_frame_precip_type(
     bool precipitation = isfinite(dp) && dp >= 0;
     bool typed = precipitation && sampled && isfinite(fip) && isfinite(fs) && counters;
     double add = hours > 0 ? dp : 0.0;
-    double frozen = fmin(fmax(dsn + dgr, 0.0), add);
+    double frozen = warm ? 0.0 : fmin(fmax(dsn + dgr, 0.0), add);
     double t_ra = 0.0, t_ip = 0.0, t_sn = 0.0;          // freezing rain is saved_frame_ice's
     if (typed && add > 0) {
-        if (ffz >= 0.5f) { }
+        if (ffz >= 0.5f && fs >= 0.5f) t_sn = frozen;
+        else if (ffz >= 0.5f) t_ip = frozen;
         else if (fip >= 0.5f) t_ip = add;
         else if (fr >= 0.5f && fs >= 0.5f) { t_sn = frozen; if (t > 273.15) t_ra = add - frozen; }
-        else if (fr >= 0.5f) t_ra = add;
+        else if (fr >= 0.5f) { t_ip = frozen; t_ra = add - frozen; }
         else if (fs >= 0.5f) t_sn = add;
         else { t_sn = frozen; if (t > 273.15) t_ra = add - frozen; }
     }

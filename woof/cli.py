@@ -67,6 +67,20 @@ from woof.explain import (add_explain_flag, explain_enabled, layered,
 from woof.verify import cases
 
 
+#: Help for the single-layer urban controls (CONFIGURATION.md, "urban_*" rows).
+URBAN_CLI_HELP = {
+    "generation": "single-layer urban numerical generation (omitted: wrf_471 unless the input "
+                  "names one; wrf_480 adds the vegetated canyon ground and tree physics of WRF 4.8)",
+    "treeoption": "WRF 4.8 URBPARM TREEOPTION override (default: the table's); 1 runs the "
+                  "vegetation and tree solve; needs --urban-ucm-generation wrf_480",
+    "ttscheme": "WRF 4.8 URBPARM TTscheme override (default: the table's): 0 diagnoses the tree "
+                "temperature, 1 carries it as a prognostic; needs --urban-ucm-generation wrf_480",
+    "fvg": "vegetated ground fraction of the canyon, 0 to 1 (default: the table's); needs "
+           "--urban-ucm-generation wrf_480 and does not by itself turn on the tree solve",
+    "table_dir": "folder of URBPARM tables to use in place of the bundled ones; their hashes "
+                 "bind the restart identity",
+}
+
 def _lazy_register(module):
     """Load command modules when their parser is requested."""
     def register(*args, **kwargs):
@@ -95,8 +109,6 @@ def _check_geography(args) -> str | None:
     (2.9.2 box door test).  The one function go refuses by,
     :func:`woof.go_cli.geography_refusal`, answers here too, with the same
     ``woof fetch-geog --config`` remedy, so check and go cannot disagree.
-    Where go fetches what is missing itself, check says what and how large
-    and passes: it downloads nothing.
     A prepared bundle (``--prepared-root``) carries its statics and is not
     asked, as go does not ask it.
     """
@@ -109,16 +121,25 @@ def _check_geography(args) -> str | None:
     except Exception:
         return None  # check_main names a config it cannot read
     from woof.geog_assets import config_geog_root
-    from woof.go_cli import GoRefusal, geography_fetch_note, geography_to_fetch
+    from woof.go_cli import geography_refusal
 
     try:
         root = config_geog_root(Path(args.config))
-        datasets = geography_to_fetch(root, config=Path(args.config))
-        if datasets:
-            print("woof check: " + geography_fetch_note(root, datasets), file=sys.stderr)
-        return None
-    except GoRefusal as refused:
-        return str(refused)
+        refusal = geography_refusal(root, config=Path(args.config))
+        if refusal is None:
+            return None
+        # `woof go` fetches the tiles under this run's domains itself, so
+        # their absence is a line about the download and not a blocker.
+        from woof.geog_area import fetch_note
+        from woof.geog_assets import GeogFetchError
+        import tomllib
+        if "case_data" not in tomllib.loads(Path(args.config).read_text(encoding="utf-8-sig")):
+            try:
+                print(f"woof check: {fetch_note(root, Path(args.config))}", file=sys.stderr)
+                return None
+            except (GeogFetchError, OSError, ValueError):
+                pass        # the tiles cannot be worked out, so the refusal stands
+        return refusal
     except FileNotFoundError:
         # The datasets a run reads come from its WPS namelist.  A
         # configuration that names a namelist (or forcing) not on disk has
@@ -307,6 +328,27 @@ kernels_register_cli = _lazy_register("woof.kernel_warm_pack")
 spectral_register_cli = _lazy_register("woof.verify.spectral_cli")
 cells_register_cli = _lazy_register("woof.cells.cli")
 
+#: `woof verify KIND ...`: the observation scorers, each a module whose
+#: own parser takes the rest of the line.  `verify CASE` grades a benchmark
+#: case; these score a finished run against observations.
+OBSERVATION_VERIFIERS = {
+    "ice": ("woof.ensemble.ice_accretion", ("verify",),
+            "freezing rain and ice accretion against ASOS and mPING reports"),
+    "sst": ("woof.ocean.mixed_layer.verify", (),
+            "sea-surface temperature against OISST and NDBC buoys"),
+    "sea-ice": ("woof.ocean.seaice.verify", (),
+                "sea-ice extent against the daily NOAA/NIC IMS analysis"),
+    "haze": ("woof.aeronet_verify", (),
+             "smoke and haze AOD550 against AERONET Level 2 stations"),
+}
+
+
+def _observation_verify(kind: str, rest: list[str]) -> int:
+    from importlib import import_module
+    module, lead, _ = OBSERVATION_VERIFIERS[kind]
+    result = import_module(module).main([*lead, *rest])
+    return 0 if result is None else int(result)
+
 #: Discovered verification cases: name -> case module exposing
 #: ``run(outdir) -> dict`` and ``GATES``.  Membership comes from the
 #: registry, and a module is imported only when it is indexed, so building
@@ -334,7 +376,7 @@ _GATES = cases.GateMapping()
 #: story the product leads with, and every documented example was CONUS
 #: with a positive latitude, so the failure was invisible until someone
 #: pointed the wizard at Sydney.
-_COORDINATE_FLAGS = frozenset({"--point", "--area", "--strip-point"})
+_COORDINATE_FLAGS = frozenset({"--point", "--center", "--area", "--strip-point"})
 
 
 def _looks_like_coordinates(value: str, *, max_fields: int = 4) -> bool:
@@ -452,7 +494,7 @@ _LONG_RUNNING_COMMANDS = frozenset({
     "prep", "sim", "warm-kernels", "fire-ideal",
     # `woof ensemble` is `go` by another name; argparse stores the name
     # the reader typed, so the alias needs its own row to get the notice.
-    "ensemble",
+    "ensemble", "surge",
 })
 
 
@@ -623,6 +665,8 @@ def _register_run_parser(sub):
                           "adds the new winter maps and the ensemble's winter types")
     from woof.colour_scales import add_argument as add_scale_argument
     add_scale_argument(run)
+    from woof.map_units import add_argument as add_units_argument
+    add_units_argument(run)
     from woof.verification_visuals import add_argument as add_verification_argument
     add_verification_argument(run)
     run.add_argument("--benchmark", action="store_true",
@@ -637,36 +681,38 @@ def _register_run_parser(sub):
                           "born from its parent's state then, its terrain and land state from that met_em")
     run.add_argument("--soil-source", type=Path, default=None, metavar="DIR",
                      help="WRF inputs: original met_em and Vtable directory for automatic soil-water recovery; defaults to the input directory")
+    from woof.rrtmg_choice import RRTMG_VARIANT_HELP
     run.add_argument("--rrtmg-variant", choices=("rrtmg_legacy", "rte-rrtmgp"), default=None,
-                     help="WRF inputs: preserve legacy RRTMG by default; choose rte-rrtmgp to change radiation")
+                     help="WRF inputs: " + RRTMG_VARIANT_HELP)
     from woof.ingest.lake_state import add_lake_state_arguments
     from woof.wrfinput_door import add_edge_advection_argument, add_edge_hold_argument
     add_edge_hold_argument(run)
     add_edge_advection_argument(run)
     add_lake_state_arguments(run, prefix="WRF and met_em inputs: ")
-    run.add_argument("--qv-relaxation-mass", choices=("standard", "step_start"),
-                     help="WRF inputs only. Experimental step_start relaxes vapor "
-                          "with step-start dry mass. A 209 km rain band persisted "
-                          "in a 3 km test. Default is standard.")
     run.add_argument("--thompson-version", choices=("wrf_461", "wrf_44"), default=None,
                      help="WRF inputs: override the classic Thompson generation selected from producer TITLE")
-    run.add_argument("--urban-ucm-generation", choices=("wrf_471","wrf_480"), default=None)
-    run.add_argument("--urban-treeoption", type=int, choices=(0,1), default=None)
-    run.add_argument("--urban-ttscheme", type=int, choices=(0,1), default=None)
-    run.add_argument("--urban-fvg", type=float, default=None)
-    run.add_argument("--urban-table-dir", default=None)
+    run.add_argument("--urban-ucm-generation", choices=("wrf_471","wrf_480"), default=None,
+                     help="WRF inputs: " + URBAN_CLI_HELP["generation"])
+    run.add_argument("--urban-treeoption", type=int, choices=(0,1), default=None,
+                     help="WRF inputs: " + URBAN_CLI_HELP["treeoption"])
+    run.add_argument("--urban-ttscheme", type=int, choices=(0,1), default=None,
+                     help="WRF inputs: " + URBAN_CLI_HELP["ttscheme"])
+    run.add_argument("--urban-fvg", type=float, default=None,
+                     help="WRF inputs: " + URBAN_CLI_HELP["fvg"])
+    run.add_argument("--urban-table-dir", default=None,
+                     help="WRF inputs: " + URBAN_CLI_HELP["table_dir"])
     run.add_argument("--vertical-grid", default=None,
                      help="met_em: native, wrf-auto, or explicit:PATH eta grid")
     run.add_argument("--vertical-levels", type=int, default=None,
                      help="met_em: requested level count for the selected vertical grid")
     run.add_argument("--tiles", choices=("on", "auto"), default=None,
-                     help="met_em: write [tiles] mode into the run's configuration, as "
+                     help="met_em and WRF inputs: write [tiles] mode into the run's configuration, as "
                           "woof downscale --tiles does: 'on' always streams each domain "
                           "through host memory a tile at a time, 'auto' streams a domain "
                           "only when tilestream.autoplan says the card cannot hold it. "
                           "Absent: no [tiles] table (a CONFIG carries its own)")
     run.add_argument("--tiles-vram-gib", type=float, default=None, metavar="GIB",
-                     help="met_em, with --tiles: the card memory the tile planner may use "
+                     help="with --tiles: the card memory the tile planner may use "
                           "([tiles] vram_budget_bytes), for a card shared with other work; "
                           "absent, all of its free memory")
     run.add_argument("--run-seconds", type=float, default=None,
@@ -789,6 +835,7 @@ def build_parser(*, render_only: bool = False, preset_only: bool = False,
     _lazy_register("woof.hf_fetch")(sub)
     fire_static_register_cli(sub)
     _lazy_register("woof.fire_ignition")(sub)
+    _lazy_register("woof.fire_danger")(sub)
     fire_ideal_register_cli(sub)
     les_batch_register_cli(sub)
     ideal_plan_register_cli(sub)
@@ -823,6 +870,7 @@ def build_parser(*, render_only: bool = False, preset_only: bool = False,
     ml_export_register_cli(sub)
     _lazy_register("woof.earth2_export")(sub)
     _lazy_register("woof.soundings")(sub)
+    _lazy_register("woof.ncep_suite.doors")(sub)
     scoreboard_register_cli(sub)
     grib2_export_register_cli(sub)
     # Experimental and opt-in: the same history as radar-display volumes.
@@ -852,6 +900,7 @@ def build_parser(*, render_only: bool = False, preset_only: bool = False,
     race_register_cli(sub)
     hydro_register_cli(sub)
     _lazy_register("woof.ocean.door")(sub)
+    _lazy_register("woof.ocean.surge.door")(sub)
     # Registered beside `go` because it IS `go`, on a fixed course, with a
     # clock and a sealed capsule around it.  The internal bench surface:
     # release-facing pages carry capability statements, this one carries
@@ -909,8 +958,11 @@ def build_parser(*, render_only: bool = False, preset_only: bool = False,
                      help="emit the registry as JSON for a front end")
     ver = sub.add_parser(
         "verify", help="run a benchmark or code-verification case and check its gates")
-    ver.add_argument("case", choices=sorted(_CASES),
-                     help="benchmark or code-verification case to run (no observation scoring)")
+    ver.add_argument("case", choices=sorted(_CASES) + sorted(OBSERVATION_VERIFIERS),
+                     help="benchmark or code-verification case to run and grade; or an observation "
+                          "scorer for a finished run: " + "; ".join(
+                              f"{kind}: {text}" for kind, (_, _, text) in sorted(OBSERVATION_VERIFIERS.items()))
+                          + " (woof verify KIND --help names its inputs)")
     ver.add_argument("--outdir", type=Path, default=None, metavar="OUT",
                      help="directory for the PNG and wrfout NetCDF output "
                           "(omit to compute metrics only)")
@@ -932,11 +984,11 @@ def build_parser(*, render_only: bool = False, preset_only: bool = False,
     resume = sub.add_parser(
         "resume",
         help="continue a run from its newest valid gpuwmrst checkpoint "
-             "(sugar over run --restart; same config, same outdir)")
+             "(a run woof go started continues through woof go)")
     from woof.output_formats import add_arguments as add_output_arguments
     add_output_arguments(resume)
     resume.add_argument("config", type=Path, metavar="CONFIG",
-                        help="the SAME config the interrupted run used; "
+                        help="the run's folder, or the SAME config the interrupted run used; "
                              "the restart identity check refuses any "
                              "other. An argument that is not a readable "
                              "file is tried with the .toml extension a "
@@ -945,6 +997,11 @@ def build_parser(*, render_only: bool = False, preset_only: bool = False,
                              "in --outdir recorded for itself "
                              "(child.toml, experiment.toml or "
                              "captured-config-<run id>.toml)")
+    from woof.cli_numbers import positive_float
+    resume.add_argument("--hours", type=positive_float, default=None, metavar="N",
+                        help="run the forecast to hour N, past the end it was "
+                             "configured with: only the added hours are fetched "
+                             "and computed")
     resume.add_argument("--from", dest="from_checkpoint", default="latest",
                         metavar="CKPT|latest",
                         help="explicit gpuwmrst_*.npz checkpoint, or "
@@ -952,8 +1009,11 @@ def build_parser(*, render_only: bool = False, preset_only: bool = False,
                              "in --outdir whose members validate")
     resume.add_argument("--outdir", type=Path, default=Path("out/run"),
                         metavar="OUT",
-                        help="the interrupted run's wrfout/checkpoint "
-                             "directory (default out/run)")
+                        help="the interrupted run's folder: the wrfout/checkpoint "
+                             "directory (default out/run), or for a forecast "
+                             "woof go started its run-... folder or the case "
+                             "folder that holds it (looked for in "
+                             "<config-stem>-go beside CONFIG when not given)")
     # Compose with the existing memory-preflight registrar above; Task 15
     # owns only the run parser's supervision flags and dispatch helper.
     supervisor_register_cli = _lazy_register("woof.supervisor")
@@ -978,12 +1038,17 @@ def build_parser(*, render_only: bool = False, preset_only: bool = False,
                      help="WRF namelist.input (domains/physics/dynamics/"
                           "bdy_control)")
     imp.add_argument("--domain-sound-steps", action="store_true",
-                     help="Experimental, off by default. Import fixed-step WRF "
-                          "time_step_sound per domain (tested with 4,6). "
-                          "Zero, missing and adaptive counts stay automatic.")
+                     help="No effect since 3.1, kept for older commands: "
+                          "every import runs each domain on its own "
+                          "time_step_sound, or on WRF's rule for its step and "
+                          "spacing where the namelist gives none.")
     imp.add_argument("--output", type=Path, default=None, metavar="PATH",
                      help="write experiment TOML (WPS + WRF) or JSON (global ideal) here "
                           "(omit to print the report only)")
+    imp.add_argument("--source", default=None, metavar="NAME",
+                     help="the model whose files start and drive the run (hrrr, "
+                          "rrfs, gfs; woof sources lists them): writes the [fetch] "
+                          "table, so woof go runs the file as it is")
     imp.add_argument("--geogrid-tbl", type=Path, default=None, metavar="PATH",
                      help="GEOGRID.TBL (file or directory) whose HGT_M "
                           "smooth_option/smooth_passes set every domain's "
@@ -1002,13 +1067,11 @@ def build_parser(*, render_only: bool = False, preset_only: bool = False,
                      help="[experiment].name for the resolved TOML "
                           "(default derived from start time and domain "
                           "count)")
+    from woof.rrtmg_choice import RRTMG_VARIANT_HELP
     imp.add_argument("--rrtmg-variant", default=None,
                      choices=("rte-rrtmgp", "rrtmg_legacy"),
                      dest="rrtmg_variant",
-                     help="implementation for a WRF RRTMG 4/4 request: "
-                          "RTE+RRTMGP by default, or legacy RRTMG when "
-                          "the namelist selects GSD MYNN or aer_opt 1, 2 or 3; "
-                          "an explicit choice retains its implementation")
+                     help=RRTMG_VARIANT_HELP)
     # No argparse default: the report records WHAT chose the line, and
     # "nobody did, the importer's default applied" is one of the answers.
     from woof.namelist_import import wrf_version_argument
@@ -1043,10 +1106,14 @@ def build_parser(*, render_only: bool = False, preset_only: bool = False,
                           "the tile planner may use")
     imp.add_argument("--urban-ucm-generation", choices=("wrf_471", "wrf_480"), default=None,
                      help="single-layer urban numerical generation; omitted imports retain wrf_471")
-    imp.add_argument("--urban-treeoption", type=int, choices=(0,1), default=None)
-    imp.add_argument("--urban-ttscheme", type=int, choices=(0,1), default=None)
-    imp.add_argument("--urban-fvg", type=float, default=None)
-    imp.add_argument("--urban-table-dir", default=None)
+    imp.add_argument("--urban-treeoption", type=int, choices=(0,1), default=None,
+                     help=URBAN_CLI_HELP["treeoption"])
+    imp.add_argument("--urban-ttscheme", type=int, choices=(0,1), default=None,
+                     help=URBAN_CLI_HELP["ttscheme"])
+    imp.add_argument("--urban-fvg", type=float, default=None,
+                     help=URBAN_CLI_HELP["fvg"])
+    imp.add_argument("--urban-table-dir", default=None,
+                     help=URBAN_CLI_HELP["table_dir"])
     imp.add_argument("--ack", action="append", default=[], metavar="ID",
                      help="declared-experiment acknowledgement id to "
                           "write into [experiment].acknowledgements of "
@@ -1084,6 +1151,9 @@ def build_parser(*, render_only: bool = False, preset_only: bool = False,
                  "hf-fetch"):
         if name in sub.choices:
             add_licence_argument(sub.choices[name])
+    from woof.cli_help import register_developer
+    register_developer(sub)
+    add_explain_flag(sub.choices["dev"])
     return parser
 
 
@@ -1123,7 +1193,8 @@ def main(argv: list[str] | None = None) -> int:
     # flush; a `print` streams because the door said so.
     line_buffer_stdout()
     from woof.earth2_licensing import check_argv, licence_scope, _values
-    tokens = list(sys.argv[1:] if argv is None else argv)
+    from woof.cli_help import developer_tokens
+    tokens = developer_tokens(list(sys.argv[1:] if argv is None else argv))
     try:
         from woof.backend import consume_backend_option
         tokens = consume_backend_option(
@@ -1132,17 +1203,25 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as error:
         print(f"woof: {error}", file=sys.stderr)
         return 2
+    if len(tokens) > 1 and tokens[1].endswith(".toml"):
+        from woof.toml_document import why_unreadable
+        broken = why_unreadable(tokens[1])
+        if broken is not None:
+            print(f"woof {tokens[0]}: {broken}", file=sys.stderr)
+            return 2
     from woof.removed_commands import removed_command
     removed = removed_command(tokens)
     if removed is not None:
         print(removed, file=sys.stderr)
         return 2
     from woof.core import arwen_plus
+    from woof.resume import retention_restored
     from woof.verification_visuals import verification_scope
     # None: `woof run --no-verify-visuals` sets the variable for its routes
     # in _dispatch_argv; this gives it back when the call returns.
     with explain_scope(False), licence_scope(_values(tokens, "--accept-licence")), \
-            verification_scope(None), arwen_plus.environment_scope():
+            verification_scope(None), arwen_plus.environment_scope(), \
+            retention_restored():
         return _dispatch_argv(tokens)
 
 
@@ -1168,6 +1247,14 @@ def _dispatch_argv(argv: list[str] | None = None) -> int:
         # here made that door ask for --members (test_gap5_ensemble_products_refuses_a_mismatched_renderer_pair).
         from woof.ensemble.pool import main as pooled_products
         return pooled_products(tokens[1:])
+    if tokens[:1] == ["sensitivity"] and any(
+            token == "--suite" or token.startswith("--suite=") for token in tokens[1:]):
+        # The GFS v17 window's gradient is woof hex's: the words go there whole, before this parser asks for the
+        # regional adjoint's --steps and --measure (woof.ad.cli.sensitivity_suite_main).
+        from woof.ad.cli import sensitivity_suite_main
+        return sensitivity_suite_main(tokens)
+    if tokens[:1] == ["verify"] and len(tokens) > 1 and tokens[1] in OBSERVATION_VERIFIERS:
+        return _observation_verify(tokens[1], tokens[2:])
     if (len(tokens) > 1 and tokens[0] == "go"
             and Path(tokens[1]).is_dir()
             and (Path(tokens[1]) / "namelist.input").is_file()):
@@ -1268,6 +1355,13 @@ def _dispatch_argv(argv: list[str] | None = None) -> int:
         # variable, so the process environment carries the flag to all of
         # them, worker processes included; main() gives it back on return.
         os.environ["WOOF_VERIFY_VISUALS"] = "0"
+    if args.command in ("run", "resume", "branch"):
+        # The rule `woof go`, `sim` and `downscale` keep, carried to the
+        # supervised worker by the environment.  These three kept every set
+        # and had no option, so an hourly checkpoint filled the disk.
+        from woof.resume import choose_retention
+        choose_retention(args.keep_checkpoints,
+                         named=getattr(args, "checkpoint_at", None))
     if hasattr(args, "output_format"):
         from woof.output_formats import options as output_options, require_binary
         try:
@@ -1289,7 +1383,10 @@ def _dispatch_argv(argv: list[str] | None = None) -> int:
         if (args.restart_from is not None and args.wrfinput is None
                 and args.config is None and args.met_em is None):
             args.wrfinput = Path(args.restart_from).parent
-        if args.render_products is not None and args.wrfinput is None and args.met_em is None:
+        from woof.go_handoff import is_go_config
+        _through_go = args.config is not None and is_go_config(args.config)
+        if (args.render_products is not None and args.wrfinput is None and args.met_em is None
+                and not _through_go):
             parser.error("the CONFIG run route does not consume --products; use woof go CONFIG --products for a TOML forecast")
         if args.restart_from is not None and args.wrfinput is None:
             parser.error("--restart-from continues a WRF run; it pairs with --wrfinput DIR "
@@ -1297,7 +1394,7 @@ def _dispatch_argv(argv: list[str] | None = None) -> int:
         if sum(value is not None for value in (args.config, args.wrfinput, args.met_em)) != 1:
             parser.error("run requires exactly one of CONFIG, --wrfinput DIR or --met-em DIR")
         if (args.render_products is not None and args.wrfinput is None
-                and args.met_em is None):
+                and args.met_em is None and not _through_go):
             parser.error("--products requires --wrfinput or --met-em: the CONFIG run route does not consume this plot selection and would ignore the request")
         if args.edge_advect_minutes is not None and args.wrfinput is None:
             parser.error("--edge-advect-minutes requires --wrfinput")
@@ -1315,8 +1412,6 @@ def _dispatch_argv(argv: list[str] | None = None) -> int:
             # the lake analysis would still be requested.
             parser.error("--lake-state is for --wrfinput or --met-em; set lake_state_source "
                          "(and lake_state_path) in CONFIG")
-        if args.qv_relaxation_mass is not None and args.wrfinput is None:
-            parser.error("--qv-relaxation-mass requires --wrfinput. Set qv_relaxation_mass in CONFIG.")
         if args.thompson_version is not None and (args.config is not None or args.met_em is not None):
             parser.error("--thompson-version is for WRF folders; set thompson_version in CONFIG")
         if getattr(args, "checkpoint_at", None) is not None and args.wrfinput is None:
@@ -1341,10 +1436,9 @@ def _dispatch_argv(argv: list[str] | None = None) -> int:
             parser.error("--vertical-grid is for --met-em inputs")
         if getattr(args, "tiles_vram_gib", None) is not None and getattr(args, "tiles", None) is None:
             parser.error("--tiles-vram-gib sizes the [tiles] table --tiles writes; give --tiles too")
-        if getattr(args, "tiles", None) is not None and args.met_em is None:
-            # CONFIG carries its own [tiles] table (docs/public/TILES.md),
-            # and the --wrfinput door does not write one.
-            parser.error("--tiles is for --met-em inputs; a CONFIG sets [tiles] in its own table")
+        if getattr(args, "tiles", None) is not None and args.config is not None:
+            # CONFIG carries its own [tiles] table (docs/public/TILES.md).
+            parser.error("--tiles is for --met-em and --wrfinput inputs; a CONFIG sets [tiles] in its own table")
         if args.wrfinput is None:
             # Breakage it prevents: the CONFIG and met_em routes have no
             # analysis hook, so the bundle would be read by nothing and an
@@ -1782,8 +1876,10 @@ def _dispatch(args) -> int:
 def _dispatch_with_outputs(args) -> int:
     # `--scale` (go, run, downscale, render): every render this process
     # starts inherits the user's scales (woof.colour_scales).
-    from woof import colour_scales
+    from woof import colour_scales, map_units
     colour_scales.install(args)
+    # `--units` on the same doors (woof.map_units).
+    map_units.install(args)
     if args.command in ("check", "fetch", "stream", "fetch-geog", "domain", "render",
                         "enprod", "downscale", "doctor", "fetch-tables",
                         "fetch-bridges", "setup", "prep", "sim", "go", "adapt",
@@ -1912,6 +2008,14 @@ def _dispatch_with_outputs(args) -> int:
             except ValueError as error:
                 print(f"woof import-namelist: {error}", file=sys.stderr)
                 return 2
+        from woof import config_source
+        if args.source is not None:
+            try:
+                toml_text = config_source.with_source(
+                    toml_text, args.source, label=str(args.output or args.input))
+            except ValueError as error:
+                print(f"woof import-namelist: --source {args.source}: {error}", file=sys.stderr)
+                return 2
         if args.output is not None:
             args.output.parent.mkdir(parents=True, exist_ok=True)
             # Atomic publication: a mid-write failure must never leave a
@@ -1922,6 +2026,7 @@ def _dispatch_with_outputs(args) -> int:
             os.replace(tmp, args.output)
             print(f"import-namelist: wrote {args.output}")
         print(report.format())
+        print(config_source.next_step(toml_text, args.output, source=args.source))
         return 0
 
     if args.command == "resume":
@@ -1936,9 +2041,27 @@ def _dispatch_with_outputs(args) -> int:
                                   offline_child_run_at,
                                   resolve_resume_checkpoint,
                                   resolve_resume_experiment)
+        if Path(args.config).is_dir():
+            # The run's own folder names the run and holds its configuration.
+            from woof import go_handoff
+            if Path(args.outdir) == Path("out/run"):
+                args.outdir = Path(args.config)
+            args.config = go_handoff.recorded_config(args.config) or args.config
         child = offline_child_run_at(args.outdir)
         if child is not None:
             raise ValueError(offline_child_resume_refusal(child))
+        # An ensemble next: its restart roster continues every member.
+        from woof.ensemble.restart_roster import find_rosters, resume_run
+        default_outdir = Path(args.outdir) == Path("out/run")
+        rosters = ([Path(args.restart_roster).resolve()] if getattr(args, "restart_roster", None) is not None else
+                   find_rosters(args.outdir, config=args.config if default_outdir else None))
+        if rosters:
+            code = resume_run(args, rosters)
+            if code is not None:
+                return code
+            # Its members are prepared by the run route itself: its own dispatch below, with args.restart_roster set.
+            args.config = resolve_resume_experiment(args.config, args.outdir).path
+    if args.command == "resume" and getattr(args, "restart_roster", None) is None:
         experiment = resolve_resume_experiment(args.config, args.outdir)
         # A recipe is refused here, before a checkpoint is looked for, a
         # card locked or a worker started (the breakage is named there).
@@ -1960,16 +2083,18 @@ def _dispatch_with_outputs(args) -> int:
                 command=f"woof {args.command}"))
             args.config = experiment.path
         _refuse_members_of_one_checkpoint(args)
-        import tomllib
-        from woof.experiment import is_experiment_toml
-
-        continuation = tomllib.loads(experiment.path.read_text(encoding="utf-8"))
-        if "case_data" not in continuation and is_experiment_toml(experiment.path):
-            raise ValueError(
-                "prepared-route forecasts resume with woof go CONFIG --restart CHECKPOINT, "
-                "CONFIG being the configuration the run was launched with: go finds the "
-                "prepared bundle and WPS namelist the checkpoint's run used. Resume's "
-                "declared-input route cannot reconstruct that preparation's identity.")
+        # A forecast `woof go` started continues through go, which holds the
+        # prepared bundle and the namelist its checkpoint was written under.
+        from woof import go_handoff
+        command = go_handoff.resume_command(args, experiment.path)
+        if command is not None:
+            return main(command)
+        if args.hours is not None:
+            from woof.companion_setups import run_longer
+            args.config = Path(run_longer(
+                args.config, args.hours,
+                Path(args.outdir) / go_handoff.LONGER_FOLDER / f"{args.hours:g}h" / Path(args.config).name,
+            )["config_path"])
         # Locate only; every safety property of the resume (manifest
         # validation, config/setup/physics identity, complete tree set)
         # is the run machinery's own and runs on the path set here.
@@ -2004,6 +2129,11 @@ def _dispatch_with_outputs(args) -> int:
         plan = prepare_branch_from_cli(args)
         if args.prepare_only:
             return 0
+        if plan.prepared is not None:
+            # A `woof go` run's checkpoint: its inputs are the prepared
+            # bundle, which `woof run` below cannot read.
+            from woof.branch import go_command
+            return main(go_command(plan, args))
         args.config = plan.config_path
         args.restart = plan.checkpoint
         # Fall through to the run dispatch below.
@@ -2047,6 +2177,13 @@ def _dispatch_with_outputs(args) -> int:
             # was not even refused.
             recipe_door.refuse_unsupervised(args)
             return recipe_door.run_recipe_ensemble(args, request)
+        # A configuration that names its download and no prepared inputs is
+        # woof go's: it was refused here for a [case_data] table that
+        # `woof domain` never writes for its source.
+        from woof import go_handoff
+        command = go_handoff.run_command(args)
+        if command is not None:
+            return main(command)
 
     if (args.command == "run" and getattr(args, "member_pool", None)
             and (args.wrfinput is None or args.met_em is not None)):
@@ -2088,18 +2225,14 @@ def _dispatch_with_outputs(args) -> int:
                                **{key: getattr(args, key) for key in ("lake_state", "lake_state_path", "edge_hold", "edge_advect_minutes")
                                   if getattr(args, key, None) is not None},
                                **({} if getattr(args,"thompson_version",None) is None else {"thompson_version":args.thompson_version}),
-                               **({} if args.qv_relaxation_mass is None else {
-                                   "scheme_selectors": {"qv_relaxation_mass": args.qv_relaxation_mass}}),
                                **({} if args.wrfinput is None else {"urban_ucm_generation":args.urban_ucm_generation,"urban_controls":urban_controls}),
                                allow_shared_gpu=args.allow_shared_gpu,
+                               **{key: getattr(args, key) for key in ("tiles", "tiles_vram_gib")
+                                  if getattr(args, key, None) is not None},
                                **({} if ensemble_request is None else
                                   {"ensemble_request": ensemble_request.receipt()}),
                                **({"vertical_grid":args.vertical_grid,
-                                   "vertical_levels":args.vertical_levels,
-                                   **({} if getattr(args, "tiles", None) is None
-                                      else {"tiles": args.tiles}),
-                                   **({} if getattr(args, "tiles_vram_gib", None) is None
-                                      else {"tiles_vram_gib": args.tiles_vram_gib})}
+                                   "vertical_levels":args.vertical_levels}
                                   if args.met_em is not None else
                                   ({} if args.soil_source is None else {"soil_source": args.soil_source})),
                                **({"restart_from": args.restart_from}
@@ -2173,9 +2306,11 @@ def _dispatch_with_outputs(args) -> int:
             with production_run_scope(request, output_directory=args.outdir,
                                       **({"restart_roster": args.restart_roster}
                                          if getattr(args, "restart_roster", None) is not None else {})):
+                from woof.core.preflight import payload_forcing_source
                 summary = runtime.run_experiment(exp, data, args.outdir,
                                                  restart=args.restart,
-                                                 health_debug=args.health_debug)
+                                                 health_debug=args.health_debug,
+                                                 source=payload_forcing_source(config_authority.payload))
             print({"experiment": exp.name, "outdir": str(args.outdir),
                    "wrfout_count": len(summary.wrfout_paths),
                    "completed_seconds": summary.completed_seconds,

@@ -203,6 +203,49 @@ def _build_spherical_interp_csr(
     return sparse.csr_matrix((w.reshape(-1), (rows, idx.reshape(-1))), shape=(n_dst, n_src), dtype=np.float64)
 
 
+def smooth_interp_weights(
+    src_xyz: np.ndarray, dst_xyz: np.ndarray, *, reach_spacings: float = 1.9, k: int = 16
+) -> Tuple[np.ndarray, np.ndarray]:
+    """``(idx, w)`` of shape ``(n_dst, k)``, rows summing to one, from evenly spread points ``src`` to ``dst``.
+
+    The weight falls smoothly to zero at ``reach_spacings`` point spacings, so a point enters or leaves without a step.
+    With the 4 nearest points weighted by 1/distance2 the field stepped wherever the 4th one changed: on 15 km cells one
+    pair of neighbours in twenty differed 3 to 8 times as much as the field asks for, and the wind fitted the slope of
+    its own pressure field by 0.78 only (0.95 here).
+    """
+    n = int(src_xyz.shape[0])
+    k_eff = min(int(k), n)
+    d, idx = cKDTree(np.asarray(src_xyz, dtype=np.float64)).query(np.asarray(dst_xyz, dtype=np.float64), k=k_eff)
+    d = np.asarray(d, dtype=np.float64).reshape(-1, k_eff)
+    idx = np.asarray(idx, dtype=np.int64).reshape(-1, k_eff)
+    q = np.minimum(d / (float(reach_spacings) * math.sqrt(4.0 * math.pi / n)), 1.0)
+    w = (1.0 - q) ** 4 * (4.0 * q + 1.0)
+    return idx, w / np.sum(w, axis=1, keepdims=True)
+
+
+def tangent_basis(xyz: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Unit east and north arrows ``(n, 3)`` at unit-sphere points (at a pole: the ones of longitude 0)."""
+    x = np.asarray(xyz, dtype=np.float64)
+    lon = np.arctan2(x[:, 1], x[:, 0])
+    z = np.clip(x[:, 2], -1.0, 1.0)
+    r = np.sqrt(np.maximum(1.0 - z * z, 0.0))
+    east = np.stack([-np.sin(lon), np.cos(lon), np.zeros_like(lon)], axis=-1)
+    north = np.stack([-z * np.cos(lon), -z * np.sin(lon), r], axis=-1)
+    return east, north
+
+
+def wind_interp_weights(
+    src_xyz: np.ndarray, dst_xyz: np.ndarray, idx: np.ndarray, w: np.ndarray
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Weights ``(n_dst, k)`` that read a wind given as east/north parts at ``src``: ``u = sum(uu*u_s + uv*v_s)``,
+    ``v = sum(vu*u_s + vv*v_s)``. Each source's wind is an arrow in space, split into east and north where it is read;
+    read part by part instead, a wind across a pole came out in the wrong direction poleward of 85 degrees."""
+    es, ns = tangent_basis(src_xyz)
+    ed, nd = tangent_basis(dst_xyz)
+    dot = lambda a, b: np.einsum("ijk,ik->ij", a[idx], b)
+    return w * dot(es, ed), w * dot(ns, ed), w * dot(es, nd), w * dot(ns, nd)
+
+
 def _build_symmetric_spherical_smoother(
     xyz: np.ndarray,
     length_km: float,
@@ -230,9 +273,20 @@ def _build_symmetric_spherical_smoother(
     return 0.5 * (W + W.T)
 
 
-def _build_vertical_cholesky(nz: int, L_v: float) -> np.ndarray:
-    """Lower-triangular Cholesky square root of vertical Gaussian correlation."""
-    idx = np.arange(int(nz), dtype=np.float64)
+def _build_vertical_cholesky(nz: int, L_v: float, p_ref_pa: Optional[np.ndarray] = None) -> np.ndarray:
+    """Lower-triangular Cholesky square root of vertical Gaussian correlation.
+
+    With ``p_ref_pa`` the reach is a distance in log pressure, the one ``L_v`` levels span at 500 hPa, the same at every
+    height. Counted in level numbers it shrinks with the thin levels near the ground: the balanced temperature
+    ``-(1/R_d) d(phi)/d(ln p)`` then had a spread of 2.7 K near 900 hPa (0.9 K at 500), more than radiosonde and
+    forecast together differ.
+    """
+    if p_ref_pa is not None and int(nz) > 2:
+        z = -np.log(np.maximum(np.asarray(p_ref_pa, dtype=np.float64), 10.0))
+        k = min(max(int(np.argmin(np.abs(z + math.log(50000.0)))), 1), int(nz) - 2)
+        idx = z / (0.5 * abs(z[k + 1] - z[k - 1]))       # one unit = one level at 500 hPa
+    else:
+        idx = np.arange(int(nz), dtype=np.float64)
     diff = (idx[:, None] - idx[None, :]) / max(float(L_v), 0.25)
     C = np.exp(-0.5 * diff * diff) + 1e-6 * np.eye(int(nz), dtype=np.float64)
     return np.linalg.cholesky(C)
@@ -334,11 +388,24 @@ class BalancedSphericalB:
 
         self.node_xyz, self.node_lat, self.node_lon = fibonacci_sphere_nodes(self.n_nodes)
         self.W_smooth = _build_symmetric_spherical_smoother(self.node_xyz, self.cfg.length_km)
-        self.L_v = _build_vertical_cholesky(self.n_levels, self.cfg.L_v)
+        self.L_v = _build_vertical_cholesky(self.n_levels, self.cfg.L_v, p_ref_pa)
         self.G_east, self.G_north = build_tangent_plane_gradient_operators(
             self.node_xyz, self.node_lat, self.node_lon
         )
-        self.P_interp = _build_spherical_interp_csr(self.node_xyz, mesh_xyz, k=4)
+        idx_nn, w_nn = smooth_interp_weights(self.node_xyz, mesh_xyz)
+        self.P_interp = sparse.csr_matrix(
+            (w_nn.reshape(-1), idx_nn.reshape(-1), np.arange(0, idx_nn.size + 1, idx_nn.shape[1])),
+            shape=(self.n_cells, self.n_nodes),
+        )
+        k_nn = self.P_interp.indices.size // self.n_cells
+        parts = wind_interp_weights(
+            self.node_xyz, mesh_xyz, self.P_interp.indices.reshape(self.n_cells, k_nn),
+            self.P_interp.data.reshape(self.n_cells, k_nn),
+        )
+        self.P_uu, self.P_uv, self.P_vu, self.P_vv = (
+            sparse.csr_matrix((p.reshape(-1), self.P_interp.indices, self.P_interp.indptr), shape=self.P_interp.shape)
+            for p in parts
+        )
         self.D_thermo = _build_thermal_wind_vertical_diff(self.n_levels, p_ref_pa=p_ref_pa)
 
         sin_lat = np.sin(self.node_lat)
@@ -392,8 +459,8 @@ class BalancedSphericalB:
         # Interpolate from Fibonacci nodes to MPAS cells
         PT = self.P_interp.T
         return {
-            "u": u_node @ PT,
-            "v": v_node @ PT,
+            "u": u_node @ self.P_uu.T + v_node @ self.P_uv.T,
+            "v": u_node @ self.P_vu.T + v_node @ self.P_vv.T,
             "T": T_node @ PT,
             "qv": qv_u @ PT,
             "p_sfc": self.P_interp @ Ps_node,
@@ -404,8 +471,10 @@ class BalancedSphericalB:
         nz, nn = self.n_levels, self.n_nodes
         P = self.P_interp
 
-        u_node_b = np.asarray(dx_bar["u"], dtype=np.float64) @ P
-        v_node_b = np.asarray(dx_bar["v"], dtype=np.float64) @ P
+        ub = np.asarray(dx_bar["u"], dtype=np.float64)
+        vb = np.asarray(dx_bar["v"], dtype=np.float64)
+        u_node_b = ub @ self.P_uu + vb @ self.P_vu
+        v_node_b = ub @ self.P_uv + vb @ self.P_vv
         T_node_b = np.asarray(dx_bar["T"], dtype=np.float64) @ P
         qv_u_b = np.asarray(dx_bar["qv"], dtype=np.float64) @ P
         Ps_node_b = P.T @ np.asarray(dx_bar["p_sfc"], dtype=np.float64)

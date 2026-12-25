@@ -857,10 +857,12 @@ def test_open_sheared_flow_uniform_with_dissipation(axis):
         def compute(self, _state, _cfg):
             return self.tendencies
 
+    # The residuals above were measured under a rigid lid, the default then; an open top (the default since 3.0.20) lets
+    # the pulse's waves through it and leaves 0.02 m/s of w that no lateral boundary made.
     n_along, n_across, nz = 20, 4, 10
     dx, ztop, dt, nsteps = 1000.0, 10000.0, 6.0, 500
     diss = dict(km_opt=4, c_s=0.25, diff_6th_opt=2, diff_6th_factor=0.12,
-                emdiv=0.01, bl_pbl_physics=1)
+                emdiv=0.01, bl_pbl_physics=1, top_lid=True)
     if axis == "x":
         cfg = RunConfig(nx=n_along, ny=n_across, nz=nz, dx=dx, dy=dx,
                         ztop=ztop, dt=dt, run_seconds=0.0, open_x=True,

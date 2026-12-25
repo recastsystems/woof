@@ -95,6 +95,17 @@ _EP_1 = np.float32(_R_V / _R_D - np.float32(1.0))
 _PI = np.float32(3.141592653)
 
 
+#: Compiles the drag kernels with one spacing per column (TD_DX_COLUMN).
+_DX_COLUMN = "#define TD_DX_COLUMN 1\n"
+
+
+def _spacing(cp, dx, shape):
+    """``dx`` as a kernel takes it, and whether it is a plane: one spacing per column on a mesh whose cells differ."""
+    if np.ndim(dx) == 0:
+        return np.float32(dx), False
+    return _f32(cp, dx, shape, "dx"), True
+
+
 def _compose(names) -> str:
     from woof.core.kernels import _preamble
 
@@ -114,7 +125,7 @@ def gwdo480_module_source() -> str:
 
 
 @lru_cache(maxsize=None)
-def _module(device: int):
+def _module(device: int, dx_column: bool = False):
     """NVRTC directly, -fmad=false and --ftz=false, one module per device.
 
     Not ``cupy.RawModule``: CuPy appends ``-ftz=true`` after the caller's
@@ -135,19 +146,19 @@ def _module(device: int):
     from woof.certify.kernel_manifest import record_module
     from woof.kernel_compile_notice import observe_module_compile
 
-    source = module_source()
+    source = (_DX_COLUMN if dx_column else "") + module_source()
     with cp.cuda.Device(device), observe_module_compile(MODULE_KEY):
         ptx, _ = compiler.compile_using_nvrtc(
             source, MODULE_OPTIONS, None, "terrain_drag.cu")
         module = cp.cuda.function.Module()
         module.load(ptx.encode() if isinstance(ptx, str) else ptx)
-    record_module(MODULE_KEY, source=source, options=MODULE_OPTIONS,
+    record_module(MODULE_KEY + (":dx_column" if dx_column else ""), source=source, options=MODULE_OPTIONS,
                   module=None)
     return module
 
 
 @lru_cache(maxsize=None)
-def _gwdo480_module(device: int):
+def _gwdo480_module(device: int, dx_column: bool = False):
     """WRF v4.8.0 gwd_opt = 1, loaded exactly as :func:`_module` loads its
     unit (NVRTC directly, -fmad=false and --ftz=false, one per device)."""
     import cupy as cp
@@ -156,27 +167,27 @@ def _gwdo480_module(device: int):
     from woof.certify.kernel_manifest import record_module
     from woof.kernel_compile_notice import observe_module_compile
 
-    source = gwdo480_module_source()
+    source = (_DX_COLUMN if dx_column else "") + gwdo480_module_source()
     with cp.cuda.Device(device), observe_module_compile(GWDO480_MODULE_KEY):
         ptx, _ = compiler.compile_using_nvrtc(
             source, MODULE_OPTIONS, None, "terrain_drag_gwdo480.cu")
         module = cp.cuda.function.Module()
         module.load(ptx.encode() if isinstance(ptx, str) else ptx)
-    record_module(GWDO480_MODULE_KEY, source=source, options=MODULE_OPTIONS,
+    record_module(GWDO480_MODULE_KEY + (":dx_column" if dx_column else ""), source=source, options=MODULE_OPTIONS,
                   module=None)
     return module
 
 
-def _kernel(name: str):
+def _kernel(name: str, dx_column: bool = False):
     import cupy as cp
 
-    return _module(cp.cuda.Device().id).get_function(name)
+    return _module(cp.cuda.Device().id, dx_column).get_function(name)
 
 
-def _gwdo480_kernel():
+def _gwdo480_kernel(dx_column: bool = False):
     import cupy as cp
 
-    return _gwdo480_module(cp.cuda.Device().id).get_function(
+    return _gwdo480_module(cp.cuda.Device().id, dx_column).get_function(
         "gwdo480_column")
 
 
@@ -362,7 +373,8 @@ def launch_gwdo(atmosphere: Mapping[str, object], du, dv, *, var, con, oa,
         dsy = cp.zeros(shape2, dtype=cp.float32)
 
     n = ny * nx
-    _kernel("gwdo_column")(
+    dx, plane = _spacing(cp, dx, shape2)
+    _kernel("gwdo_column", plane)(
         ((n + _BLOCK - 1) // _BLOCK,), (_BLOCK,),
         (col["u"], col["v"], col["temperature"], col["qv"], col["pressure"],
          col["p_interface"], col["exner"], col["z"],
@@ -371,7 +383,7 @@ def launch_gwdo(atmosphere: Mapping[str, object], du, dv, *, var, con, oa,
          _f32(cp, cosa, shape2, "cosa"), du, dv,
          dtx if dtx is not None else _NULL, dty if dty is not None else _NULL,
          dsx if dsx is not None else _NULL, dsy if dsy is not None else _NULL,
-         np.float32(dx), np.float32(dt), _G, _CP, _R_D, _EP_1, _PI,
+         dx, np.float32(dt), _G, _CP, _R_D, _EP_1, _PI,
          np.int32(nz), np.int32(ny), np.int32(nx)))
     if diagnostics is not None:
         diagnostics.update(DTAUX3D=dtx, DTAUY3D=dty, DUSFCG=dsx, DVSFCG=dsy)
@@ -401,7 +413,8 @@ def _launch_gwdo480(atmosphere, du, dv, *, var, con, oa, ol, omax, sina,
         dsx = cp.zeros(shape2, dtype=cp.float32)
         dsy = cp.zeros(shape2, dtype=cp.float32)
     n = ny * nx
-    _gwdo480_kernel()(
+    dx, plane = _spacing(cp, dx, shape2)
+    _gwdo480_kernel(plane)(
         ((n + _BLOCK - 1) // _BLOCK,), (_BLOCK,),
         (col["u"], col["v"], col["temperature"], col["qv"], col["pressure"],
          col["p_interface"], col["exner"], col["z"],
@@ -411,7 +424,7 @@ def _launch_gwdo480(atmosphere, du, dv, *, var, con, oa, ol, omax, sina,
          du, dv,
          dtx if dtx is not None else _NULL, dty if dty is not None else _NULL,
          dsx if dsx is not None else _NULL, dsy if dsy is not None else _NULL,
-         np.float32(dx), np.float32(dt), np.float32(dx_factor),
+         dx, np.float32(dt), np.float32(dx_factor),
          np.int32(1 if if_nonhyd else 0), _G, _CP, _R_D, _EP_1, _PI,
          np.int32(nz), np.int32(ny), np.int32(nx)))
     if diagnostics is not None:
@@ -434,6 +447,7 @@ def launch_gwdo_gsl(atmosphere: Mapping[str, object], du, dv, *, ls, ss,
     ``rstoch`` is the (ny, nx) lowest level of the SPP PBL pattern under
     spp_pbl = 1 (WRF's ``rstoch1D = pattern_spp_pbl(i,kts,j)``), which
     perturbs VAR, VARSS and the two variance caps; ``None`` is spp_pbl = 0.
+    ``dx`` is the grid spacing or a (ny, nx) plane of it.
     ``diagnostics``, when a dict, receives the eight DTAUX3D_*/DTAUY3D_*
     components and eight column stresses DUSFCG_*/DVSFCG_* (gwd_diags = 1).
     """
@@ -455,7 +469,8 @@ def launch_gwdo_gsl(atmosphere: Mapping[str, object], du, dv, *, ls, ss,
         dtau = cp.zeros((8, nz, ny, nx), dtype=cp.float32)
         dsfc = cp.zeros((8, ny, nx), dtype=cp.float32)
     n = ny * nx
-    _kernel("gwdo_gsl_column")(
+    dx, plane = _spacing(cp, dx, shape2)
+    _kernel("gwdo_gsl_column", plane)(
         ((n + _BLOCK - 1) // _BLOCK,), (_BLOCK,),
         (col["u"], col["v"], col["temperature"], col["qv"], col["pressure"],
          col["p_interface"], col["exner"], col["z"], col["dz"],
@@ -473,7 +488,7 @@ def launch_gwdo_gsl(atmosphere: Mapping[str, object], du, dv, *, ls, ss,
          rstoch if rstoch is not None else _NULL, du, dv,
          dtau if dtau is not None else _NULL,
          dsfc if dsfc is not None else _NULL,
-         np.float32(dx), np.float32(dt), _G, _CP, _R_D, _EP_1, _PI,
+         dx, np.float32(dt), _G, _CP, _R_D, _EP_1, _PI,
          np.int32(kpblmax), np.int32(nz), np.int32(ny), np.int32(nx)))
     if diagnostics is not None:
         for m, comp in enumerate(GSL_DIAGNOSTIC_NAMES):

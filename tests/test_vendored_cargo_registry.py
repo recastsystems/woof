@@ -164,6 +164,39 @@ def test_every_locked_dependency_is_vendored(relative: str) -> None:
         "tools/rustwx/VENDOR.md; never overwrite the shared registry")
 
 
+def _files_digest(crate: Path) -> str:
+    """Of the per-file checksums; Cargo refuses a vendored file that does not match its own, so an edit moves them."""
+    import hashlib
+    files = json.loads((crate / ".cargo-checksum.json").read_text(encoding="utf-8"))["files"]
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def test_a_vendored_crate_we_edit_is_a_local_crate() -> None:
+    """A vendored crate that carries our own changes must be a ``[patch]`` path crate, so Cargo follows its files.
+
+    Breakage this prevents: Cargo holds a crate from the vendored registry immutable.  After an update in place the
+    ordinary build of install.sh kept the old wrf-core and wx-math (old CAPE parcel, dew point, vorticity and netCDF-4
+    reader) and said nothing.  A local crate has no ``source`` in the lock.
+
+    ``tests/data/vendored_crate_files.json`` holds the digest of every other vendored crate as it stood on 22 Dec 2026.
+    A crate that is not in it (added since) passes; add its row with the crate."""
+    import tomllib
+    workspace = _ROOT / "tools/rustwx"
+    manifest = tomllib.loads((workspace / "Cargo.toml").read_text(encoding="utf-8"))
+    local = {spec["path"] for table in manifest["patch"].values() for spec in table.values()}
+    lock = tomllib.loads((workspace / "Cargo.lock").read_text(encoding="utf-8"))["package"]
+    for name in ("wrf-core", "wx-math"):
+        path = "vendor/crates-io/" + name
+        version = tomllib.loads((workspace / path / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+        entries = [package for package in lock if package["name"] == name and package["version"] == version]
+        assert path in local and len(entries) == 1 and "source" not in entries[0], (name, entries)
+    recorded = json.loads((_ROOT / "tests/data/vendored_crate_files.json").read_text(encoding="utf-8"))
+    registry = workspace / "vendor/crates-io"
+    edited = [name for name, digest in recorded.items() if (registry / name / ".cargo-checksum.json").is_file()
+              and "vendor/crates-io/" + name not in local and _files_digest(registry / name) != digest]
+    assert not edited, f"edited in place: {edited}. Name each under [patch] in tools/rustwx/Cargo.toml, as wx-math is"
+
+
 def test_the_vendored_registry_check_can_fail(tmp_path: Path) -> None:
     """The control, on both axes: absent crate AND wrong version.
 

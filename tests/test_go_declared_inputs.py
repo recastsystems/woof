@@ -171,7 +171,8 @@ def test_human_launch_uses_existing_runtime_and_shared_render_stage(
         early = launch_seams[0][1]
         assert early["wrfout_dir"] == out and early["render"] == out / "png"
         command = launch_seams[-1][1]
-        assert command[command.index("--products") + 1] == (products or "all")
+        # The standard maps are the default since 3.0.20 (0b46531f5b).
+        assert command[command.index("--products") + 1] == (products or "standard")
         assert sum(Path(value).name.startswith("wrfout_d") for value in command) == 2
         assert (out / "png/fixture.png").is_file()
 
@@ -192,28 +193,23 @@ def test_experiment_run_plan_keeps_its_no_render_default(
     assert [entry[0] for entry in launch_seams] == expected
 
 
-@pytest.mark.parametrize('stage', [
-    pytest.param("render", id='render'),
-])
-def test_declared_failure_is_actionable_and_preserves_details(
-        tmp_path, monkeypatch, capsys, launch_seams, stage):
+def test_a_finished_forecast_without_its_pictures_is_a_success_that_names_them(
+        tmp_path, monkeypatch, capsys, launch_seams):
     config = case(tmp_path)
-    out = tmp_path / "failed"
-    if stage == "forecast":
-        monkeypatch.setattr(runtime, "run_experiment", _stub_run_experiment(fail_at="forecast"))
-    else:
-        monkeypatch.setattr(go_cli, "_render_stage", lambda *a, **k: False)
+    out = tmp_path / "undrawn"
+    monkeypatch.setattr(go_cli, "_render_stage", lambda *a, **k: False)
+    # 69: products_missing.MAPS_NOT_DRAWN_EXIT, the forecast kept and its maps not drawn.
     assert main(["go", str(config), "--outdir", str(out), "--run-stamp", "off",
-                 "--no-memory-gate"]) == 1
+                 "--no-memory-gate"]) == 69
     output = capsys.readouterr()
-    assert "Details:" in output.err and "go: complete" not in output.out
+    assert "go: complete" in output.out
+    assert "not drawn: maps" in output.err and "woof render" in output.err
+    assert "go: exit 69" in output.err
     assert (out / "launch.log").is_file()
     assert list(out.glob("wrfout_d*"))
     events = runplan.read_events(out / runplan.EVENTS_FILENAME)
-    assert events[-1]["event"] == "failed"
-    if stage == "render":
-        assert "requested pictures were not produced" in output.err
-        assert "render the saved forecast" in output.err
+    assert events[-1]["event"] == "completed"
+    assert events[-1]["products_missing"][0]["products"].startswith("maps")
 
 
 def test_declared_missing_inputs_keep_existing_runplan_gate(tmp_path, launch_seams, capsys):

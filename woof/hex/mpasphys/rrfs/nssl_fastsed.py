@@ -40,6 +40,22 @@ _SED_CALL = ("f_sediment1d(dtp, nx, ny, nz, an, na, nor, nor, xfall, dn1, dz2d, 
              "timesed1, timesed2, timesed3, zmaxsed, timesetvt);")
 
 
+#: The largest error word of a column's 32 lanes, in every lane. THE BREAKAGE THIS PREVENTS: ``__reduce_max_sync`` exists
+#: from compute capability 8.0 on, so on a 7.5 card the NSSL kernels did not compile at all; there the five exchanges of
+#: a butterfly give the same integer.
+WARP_MAX_ERROR = """#ifdef __CUDA_ARCH__
+#if __CUDA_ARCH__ >= 800 || defined(__HIP_DEVICE_COMPILE__)
+column.native_error=__reduce_max_sync(0xffffffffu,column.native_error);
+#else
+for (int hop=16; hop>0; hop>>=1) {
+  const int other=__shfl_xor_sync(0xffffffffu,column.native_error,hop);
+  if (other>column.native_error) column.native_error=other;
+}
+#endif
+#endif
+"""
+
+
 def fall_mode() -> str:
     """``point`` (default): one fall-speed thread per point; ``column``: the column thread walks its levels."""
     mode = os.environ.get("WOOF_HEX_NSSL_SEDFALL", "point")
@@ -433,8 +449,8 @@ def apply(body: str, entry: str, mode: str | None = None) -> tuple[str, str]:
     pb = _one(pb, "NsslColumn column{{},arena};", "NsslColumn column{{},arena}; column.fast_column=workspace_column;",
               "phase body column")
     tail = "if constexpr(Phase == 0) { context.globals=column; } else {"
-    pb = _one(pb, tail, "if constexpr(Phase == 6) {\n#ifdef __CUDA_ARCH__\ncolumn.native_error=__reduce_max_sync(0xffffffffu,"
-              "column.native_error);\n#endif\nif (NSSL_FAST_LANE != 0) return;\n}\n" + tail, "phase body tail")
+    pb = _one(pb, tail, "if constexpr(Phase == 6) {\n" + WARP_MAX_ERROR + "if (NSSL_FAST_LANE != 0) return;\n}\n" + tail,
+              "phase body tail")
     entry = entry[:b] + pb + entry[b_end:]
     k = entry.index('extern "C" __global__ void nssl_sediment(')
     kernel = entry[k:_block_end(entry, k)]

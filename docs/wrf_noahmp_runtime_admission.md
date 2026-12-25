@@ -421,7 +421,7 @@ The cold-start row above is a unit measurement. This is the same claim made
 against the artifact: `woof run` on a bare config, no flags, on the card.
 
 The configuration is the expert template's own physics
-(`wsm6-ysu-mm5-noahmp-no-radiation-expert-only-v1`: mp 6, YSU, classic MM5,
+(`wsm6-ysu-mm5-noahmp-no-radiation-v1`: mp 6, YSU, classic MM5,
 Noah-MP, Dudhia SW with no longwave, `radt` 1.0) at the smallest geometry
 that admits it (one 250 x 200 12 km domain, 49 levels, two 60 s steps)
 initialised from real ERA5 bytes through the real preparation chain. 50,000

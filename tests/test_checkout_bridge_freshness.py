@@ -120,6 +120,53 @@ def test_a_dependency_this_binary_compiles_in_counts_as_its_own_source(checkout)
     assert bridges.checkout_build_status(binary).current is False
 
 
+def test_a_patched_vendored_crate_counts_as_a_source(checkout):
+    """Breakage this prevents: a checkout updated in place kept the old wrf-core, and with it the old CAPE, dew point
+    and netCDF-4 reader, because its manifests name the crate by a git revision and nothing looked at the files."""
+    workspace, binary = checkout
+    manifest = workspace / "crates" / "rw-netcdf" / "Cargo.toml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+        "[dependencies]\n", '[dependencies]\nwrf-core = { git = "https://example.invalid/wrf.git", rev = "93bd" }\n'),
+        encoding="utf-8")
+    root = workspace / "Cargo.toml"
+    root.write_text(root.read_text(encoding="utf-8") + '\n[patch."https://example.invalid/wrf.git"]\n'
+                    'wrf-core = { path = "vendor/crates-io/wrf-core" }\n', encoding="utf-8")
+    source = _write(workspace / "vendor/crates-io/wrf-core/src/lib.rs", "")
+    _write(workspace / "vendor/crates-io/wrf-core/Cargo.toml", '[package]\nname = "wrf-core"\nversion = "0.1.0"\n')
+    for path in (manifest, root, source, source.parent.parent / "Cargo.toml"):
+        _touch(path, 1_999_999_000)
+    assert bridges.require_current_checkout_build(binary) == binary
+    _touch(source, 2_000_086_400)
+    with pytest.raises(bridges.StaleCheckoutBuildError, match="wrf-core"):
+        bridges.require_current_checkout_build(binary)
+
+
+def test_a_patched_crate_behind_a_vendored_git_crate_counts_as_a_source(checkout):
+    """Breakage this prevents: wx-math carries the CAPE parcel and is reached only through vendored git crates, so a
+    program with the old one passed as current.  The vendored crate between them does not count: Cargo holds it
+    immutable, no build would ever clear the refusal."""
+    workspace, binary = checkout
+    manifest = workspace / "crates" / "rw-netcdf" / "Cargo.toml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+        "[dependencies]\n", '[dependencies]\necape-rs = { git = "https://example.invalid/ecape.git", rev = "82" }\n'),
+        encoding="utf-8")
+    root = workspace / "Cargo.toml"
+    root.write_text(root.read_text(encoding="utf-8") + '\n[patch."https://example.invalid/met.git"]\n'
+                    'wx-math = { path = "vendor/crates-io/wx-math" }\n', encoding="utf-8")
+    between = _write(workspace / "vendor/crates-io/ecape-rs/src/lib.rs", "")
+    _write(workspace / "vendor/crates-io/ecape-rs/Cargo.toml", '[package]\nname = "ecape-rs"\nversion = "0.1.4"\n'
+           '[dependencies.wx-math]\ngit = "https://example.invalid/met.git"\nrev = "1b"\n')
+    source = _write(workspace / "vendor/crates-io/wx-math/src/thermo.rs", "")
+    _write(workspace / "vendor/crates-io/wx-math/Cargo.toml", '[package]\nname = "wx-math"\nversion = "0.3.6"\n')
+    for path in (manifest, root, source, source.parent.parent / "Cargo.toml"):
+        _touch(path, 1_999_999_000)
+    _touch(between, 2_000_086_400)
+    assert bridges.require_current_checkout_build(binary) == binary
+    _touch(source, 2_000_086_400)
+    with pytest.raises(bridges.StaleCheckoutBuildError, match="wx-math"):
+        bridges.require_current_checkout_build(binary)
+
+
 def test_a_crate_only_the_suite_compiles_does_not_condemn_this_binary(checkout):
     """Dev dependencies build the tests, never the shipped binary."""
 

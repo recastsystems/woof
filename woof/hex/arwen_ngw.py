@@ -22,10 +22,9 @@ HOW IT COUPLES (mpas_atmphys_driver_gwdo.F:474-514,648-683 at MPAS f34984b, the 
     Julian day of the step start, formed as MPAS forms it; the run's physics step as ``dtp``.
   * Rain: MPAS hands the scheme ``raincv`` and ``rainncv`` (mm in the last cumulus and microphysics calls); here it
     is the surface rain the seam accumulated over the previous step (RAINC + RAINNC at this step's boundary minus
-    the same at the previous one).  The first step after a start has none, as MPAS's first call.  A restart does
-    not carry the previous boundary, so the first step after a restart has none either: a restarted run's drag
-    differs from the continuous run's in that step's raining columns (documented; restart and local time stepping
-    have not been run with the drag on).
+    the same at the previous one).  The first step after a start has none, as MPAS's first call.  A checkpoint
+    carries the last boundary (its time and the accumulated rain there, :func:`rain_boundary`), so the first step
+    after a restart sees the same rain as the continuous run's step.
   * Output: the scheme's u, v and dry-theta rates added to the step's phase-one ``du``, ``dv`` and ``dtheta``,
     after the orographic drag, as MPAS adds them to RUBLTEN/RVBLTEN/RTHBLTEN.
   * The limb climatology ``ugwp_limb_tau.nc`` is read (pinned by SHA-256 from the RRFS fork, the file the RRFS
@@ -394,6 +393,77 @@ class ArwenNgwDrag:
             "gpu_seconds_after_first_call": self.gpu_seconds,
             "timed_calls": self.timed_calls,
         }
+
+
+#: The backend restart key (``cuda_arwen_physics_v841`` ``restart_state``) that carries each opt-in drag's last rain
+#: boundary, by the drag's backend attribute: this module's ``_ngw_drag`` and ``woof.hex.arwen_gfs_drag``'s
+#: ``_gfs_v17_drag``, which samples its rain the same way.  Present only when a drag is attached.
+RESTART_KEY = "drag_rain_boundary"
+RAIN_DRAGS = (("ngw", "_ngw_drag"), ("gfs_v17_drag", "_gfs_v17_drag"))
+
+
+def rain_boundary(drag: Any) -> dict[str, Any] | None:
+    """A drag's last sampled rain boundary, for a checkpoint: its time (s from the start) and the seam's accumulated
+    surface rain there (mm, a host copy); None before the drag's first step.
+
+    THE BREAKAGE THIS PREVENTS (hex 0.7.15): a checkpoint did not carry it, so the first drag call after a restart had
+    no previous boundary and saw no rain, and a restarted run with ``--ngw`` (or ``gfs_v17_drag``) differed from the
+    continuous one from that step on, in its raining (mostly tropical) columns."""
+
+    boundary = getattr(drag, "_boundary", None)
+    if boundary is None:
+        return None
+    seconds, total = boundary
+    if total is not None:
+        total = np.ascontiguousarray(total.get() if hasattr(total, "__cuda_array_interface__") else total)
+    return {"seconds": float(seconds), "rain_mm": total}
+
+
+def restore_rain_boundary(drag: Any, state: Mapping[str, Any] | None, *, seam: Any, cp: Any) -> None:
+    """Give a drag on a restored seam the boundary :func:`rain_boundary` wrote, so its first step after the restart
+    differences the same two boundaries as the continuous run's step.  ``None`` (a checkpoint written before the drag's
+    first step, or one that predates the key) leaves it with no boundary, as at a start."""
+
+    drag._previous = None
+    if state is None:
+        drag._boundary = None
+        return
+    if not isinstance(state, Mapping) or set(state) != {"seconds", "rain_mm"}:
+        raise ValueError(f"restart {RESTART_KEY} must hold seconds and rain_mm")
+    rain = state["rain_mm"]
+    if rain is not None:
+        rain = np.asarray(rain)
+        now = drag._cumulative_rain(seam)
+        if now is None or tuple(now.shape) != tuple(rain.shape):
+            raise ValueError(f"restart {RESTART_KEY}: rain of shape {rain.shape} does not match this run's "
+                             f"{None if now is None else tuple(now.shape)}; it would be differenced against other columns")
+        rain = cp.asarray(np.ascontiguousarray(rain)).astype(now.dtype, copy=False)
+    seconds = float(state["seconds"])
+    elapsed = float(getattr(seam, "elapsed_seconds", seconds))
+    if seconds > elapsed:
+        raise ValueError(f"restart {RESTART_KEY}: a boundary at {seconds:g} s lies after the checkpoint's "
+                         f"{elapsed:g} s")
+    drag._boundary = (seconds, rain)
+
+
+def restart_payload(backend: Any) -> dict[str, Any]:
+    """``{RESTART_KEY: {name: boundary}}`` for each drag attached to ``backend``; ``{}`` when none is."""
+
+    drags = {name: getattr(backend, attribute, None) for name, attribute in RAIN_DRAGS}
+    held = {name: rain_boundary(drag) for name, drag in drags.items() if drag is not None}
+    return {RESTART_KEY: held} if held else {}
+
+
+def restore_payload(backend: Any, payload: Mapping[str, Any], *, cp: Any) -> None:
+    """Restore each attached drag's boundary from a backend restart ``payload`` (:func:`restart_payload`)."""
+
+    held = payload.get(RESTART_KEY) or {}
+    if not isinstance(held, Mapping):
+        raise ValueError(f"restart {RESTART_KEY} must be a mapping of drags")
+    for name, attribute in RAIN_DRAGS:
+        drag = getattr(backend, attribute, None)
+        if drag is not None:
+            restore_rain_boundary(drag, held.get(name), seam=backend._seam, cp=cp)
 
 
 def attach(backend: Any, host: Mapping[str, Any]) -> dict[str, Any] | None:

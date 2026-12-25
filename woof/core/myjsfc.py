@@ -47,7 +47,6 @@ from typing import Callable, NamedTuple
 
 from woof.core.device_cache import cuda_cache
 
-import cupy as cp
 import numpy as np
 
 from woof.core.kernels import get_kernel, get_kernel_int_defines
@@ -57,7 +56,9 @@ from woof.core.myjsfc_tables import build_psi_tables, build_qnse_psi_tables
 # prices the same names this launcher binds without importing cupy.
 from woof.core.physics_inventory import (MYJ_SFCLAY_INOUT,
                                           MYJ_SFCLAY_OUTPUTS)
-from woof.core.state import DTYPE
+# CuPy, or None on a machine without it (woof.core.state): planning a physics selection imports this module and
+# touches no card, so CuPy is needed only where the card is used.
+from woof.core.state import DTYPE, cp
 
 _TPB = 128
 

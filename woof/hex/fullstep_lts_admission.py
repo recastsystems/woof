@@ -241,7 +241,7 @@ def admit_mesh_rates(
     """
 
     from .fullstep_lts import buffer_rates, geometric_rates
-    from .fullstep_lts_classes import DYADIC, grade_rates, planes_per_step, cell_spacing, inner_edges
+    from .fullstep_lts_classes import DYADIC, grade_rates, planes_per_step, cell_spacing
 
     acoustic_dt = float(dt) / planes_per_step(acoustic_substeps)
 
@@ -250,16 +250,7 @@ def admit_mesh_rates(
     info: dict[str, Any] = {"source": "cell minimum dcEdge over the mesh minimum, dyadic"}
     regional = bool(np.any(coe < 0))
     zone = boundary_zone(mesh, coe, n_cells) if regional else None
-    if regional:
-        # geometric_rates refuses the absent-cell sentinel of a limited-area
-        # mesh's outer edges; this is its ladder on the incident-edge minimum
-        spacing_geo = cell_spacing(dc, coe, n_cells)
-        rates = np.ones(n_cells, dtype=np.int32)
-        for rate in DYADIC[1:]:
-            if rate <= int(max_rate):
-                rates[spacing_geo >= spacing_geo.min() * rate] = rate
-    else:
-        rates = geometric_rates(dc, coe, n_cells, int(max_rate))
+    rates = geometric_rates(dc, coe, n_cells, int(max_rate))
     info["geometric_cells"] = {str(r): int(np.count_nonzero(rates == r)) for r in DYADIC}
     # Convection-permitting cells keep the base step.  Classes are admitted once,
     # from the initial state, and every bound below scales with the cell's
@@ -319,7 +310,7 @@ def admit_mesh_rates(
                        "acoustic_substeps": int(acoustic_substeps)}
     if target_transport is not None:
         info["targets"]["transport_donor_initial_state"] = float(target_transport)
-    rates = buffer_rates(rates, inner_edges(coe))
+    rates = buffer_rates(rates, coe)
     for mask, rate in demote:
         rates = np.where(np.asarray(mask, dtype=bool), np.minimum(rates, int(rate)), rates).astype(np.int32)
     if zone is not None:

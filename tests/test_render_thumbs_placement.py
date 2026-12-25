@@ -32,8 +32,8 @@ def test_an_engine_map_and_its_thumbnail_are_placed_together(tmp_path):
     engine.write_bytes(b"\x89PNG")
     (nested / "rustwx_wrf_20261128_0z_f001_d01-3km_2m_temperature.thumb.jpg").write_bytes(b"\xff\xd8")
     placed = _place_engine_output(engine, nested, "d01-3km", render_layout.NESTED)
-    assert placed == nested / "d01-3km" / "2m_temperature" / "2026-11-28" / "arwen_wrf_20261128_00z_f001.png"
-    assert (placed.parent / "arwen_wrf_20261128_00z_f001.thumb.jpg").read_bytes() == b"\xff\xd8"
+    assert placed == nested / "d01-3km" / "2m_temperature" / "2026-11-28" / "arwen_wrf_20261128_00z_f001_2m_temperature.png"
+    assert (placed.parent / "arwen_wrf_20261128_00z_f001_2m_temperature.thumb.jpg").read_bytes() == b"\xff\xd8"
     assert sorted(p.name for p in nested.iterdir()) == ["d01-3km"]
 
 
@@ -43,4 +43,4 @@ def test_without_a_thumbnail_placement_is_unchanged(tmp_path):
     engine = nested / "rustwx_wrf_20261128_0z_f001_d01-3km_2m_temperature.png"
     engine.write_bytes(b"\x89PNG")
     placed = _place_engine_output(engine, nested, "d01-3km", render_layout.NESTED)
-    assert sorted(p.name for p in placed.parent.iterdir()) == ["arwen_wrf_20261128_00z_f001.png"]
+    assert sorted(p.name for p in placed.parent.iterdir()) == ["arwen_wrf_20261128_00z_f001_2m_temperature.png"]

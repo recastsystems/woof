@@ -34,6 +34,7 @@ pub mod grid;
 pub mod group_d;
 pub mod renderer;
 pub mod request;
+pub mod soil;
 /// The RRFS v2 field-set writer (prslev, natlev, testbed; NAM's sets by profile) and its GPU extras.
 #[cfg(any(windows, target_os = "linux"))]
 pub mod rrfs_gpu;

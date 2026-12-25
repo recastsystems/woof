@@ -18,6 +18,11 @@ const MSG31_HEADER_SIZE: usize = 32;
 const GENERIC_BLOCK_NAME_SIZE: usize = 4;
 /// Moment block header, up to the first gate.
 const MOMENT_HEADER_SIZE: usize = 28;
+/// Every message other than a Message 31 occupies one fixed record of this
+/// many bytes, the 12-byte CTM header included.
+const LEGACY_RECORD_BYTES: usize = 2432;
+/// Message-1 (legacy digital radar data) header, before the gates.
+const MSG1_HEADER_SIZE: usize = 100;
 
 /// Message-31 VOL block layouts this decoder has read, as
 /// `(version major, version minor, LRTUP)`.
@@ -329,14 +334,15 @@ impl Level2File {
 
         // A volume that framed cleanly and yielded nothing is not an empty
         // volume, it is a volume this decoder failed to read: the message
-        // walk found no Message-31 anywhere.  The renderer can draw zero
-        // sweeps, but an observation front door that publishes one has
-        // published nothing and called it READY.
+        // walk found no radial (Message 31, or the legacy Message 1)
+        // anywhere.  The renderer can draw zero sweeps, but an observation
+        // front door that publishes one has published nothing and called it
+        // READY.
         if mode.is_strict() && all_radials.is_empty() {
             return Err(format!(
                 "corrupt Level-II volume: {} bytes of message stream carried no Message-31 \
-                 radial. Either the framing was misread or the volume holds no moment data; \
-                 neither is an observation set",
+                 radial and no legacy Message-1 radial. Either the framing was misread or the \
+                 volume holds no moment data; neither is an observation set",
                 data.len()
             ));
         }
@@ -565,6 +571,10 @@ impl Level2File {
 
         let msg_header = Self::read_message_header(cursor)?;
 
+        if msg_header.message_type == 1 {
+            return Self::read_message_1(cursor, data, start_pos, &msg_header, strict);
+        }
+
         if msg_header.message_type != 31 {
             let next_pos = start_pos + 2432;
             if next_pos <= data.len() {
@@ -748,6 +758,236 @@ impl Level2File {
             vol_site,
             radial,
         ))
+    }
+
+    /// Message 1: the legacy Digital Radar Data message (ICD 2620002).
+    ///
+    /// It was the only radial format in the archive until Build 10 moved the
+    /// RDA to Message 31 in 2008, so every volume from 1991 through 2008 is
+    /// made of these.  A reader that knows only Message 31 steps over every
+    /// one of them and finds no radar at all.
+    ///
+    /// The layout of the 100-byte header that follows the 16-byte message
+    /// header (byte offsets into it).  The values quoted are those of
+    /// KTLX 1999-05-03 23:31:34Z, VCP 11, the volume the tests read:
+    ///
+    /// ```text
+    ///  0..4   collection time      u32  ms past midnight UTC
+    ///  4..6   collection date      u16  days, 1970-01-01 = 1
+    ///  8..10  azimuth angle        u16  binary angle, x 180/32768 deg
+    /// 12..14  radial status        u16  0..4, as in Message 31
+    /// 14..16  elevation angle      u16  binary angle
+    /// 16..18  elevation number     u16
+    /// 18..20  REF first gate       i16  m, range to the gate centre (0)
+    /// 20..22  Doppler first gate   i16  m (-375)
+    /// 22..24  REF gate size        u16  m (1000)
+    /// 24..26  Doppler gate size    u16  m (250)
+    /// 26..28  REF gate count       u16  (460 on the surveillance cut)
+    /// 28..30  Doppler gate count   u16  (920 on the Doppler cut)
+    /// 30..32  sector number        u16  (1..3)
+    /// 36..38  REF pointer          u16  bytes from the start of this header (100)
+    /// 38..40  velocity pointer     u16
+    /// 40..42  width pointer        u16
+    /// 42..44  velocity resolution  u16  2 = 0.5 m/s, 4 = 1.0 m/s
+    /// 44..46  VCP                  u16  (11)
+    /// 46..60  spare and playback pointers
+    /// 60..62  Nyquist velocity     i16  /100 m/s (0 on a surveillance cut)
+    /// ```
+    ///
+    /// Gates are one byte each: 0 below threshold, 1 range folded, and
+    /// otherwise REF = (N - 66) / 2 dBZ, velocity = (N - 129) x resolution,
+    /// width = (N - 129) / 2 m/s.  These are the codings Py-ART and BowEcho's
+    /// `nexrad_io` read.  The pointer base was settled on the bytes: the
+    /// header's spare words at 84..100 are zero in all 5,853 radials of the
+    /// 1999 volume, and its REF gates start at byte 100 as the pointer says.
+    ///
+    /// Doppler gates whose centre lies behind the antenna (-375 and -125 m in
+    /// the legacy layout) are not a place, and [`MomentData`]'s range axis is
+    /// unsigned, so they are dropped and the axis starts at the first gate at
+    /// or beyond the antenna (125 m).  That is the 250-m gate grid Message 31
+    /// puts its first velocity gate on (2,125 m).
+    ///
+    /// A legacy volume has no VOL block, so no radial states the radar's own
+    /// position; a consumer that needs it goes to a site table.  A velocity
+    /// resolution other than 2 or 4 is refused in strict mode and the moment
+    /// left out in lenient mode: decoding it at a guessed step would halve or
+    /// double every velocity in the radial.
+    fn read_message_1(
+        cursor: &mut Cursor<&Vec<u8>>,
+        data: &[u8],
+        start_pos: usize,
+        msg_header: &MessageHeader,
+        strict: bool,
+    ) -> Result<MessageOutcome, String> {
+        let record_end = start_pos + LEGACY_RECORD_BYTES;
+        let step_over = |cursor: &mut Cursor<&Vec<u8>>| {
+            if record_end <= data.len() {
+                cursor.set_position(record_end as u64);
+                MessageOutcome::Skipped
+            } else {
+                MessageOutcome::EndOfData
+            }
+        };
+
+        // The size counts halfwords from the message header on.  A legacy
+        // message also lives inside one fixed 2432-byte record, so a size
+        // that runs past the record is reading the next radial.
+        let declared_bytes = msg_header.message_size as usize * 2;
+        let body_start = start_pos + 12 + MSG_HEADER_SIZE;
+        let body_end = start_pos + 12 + declared_bytes;
+        if declared_bytes < MSG_HEADER_SIZE + MSG1_HEADER_SIZE
+            || body_end > record_end
+            || body_end > data.len()
+        {
+            if strict {
+                return Err(format!(
+                    "corrupt Level-II volume: the Message-1 radial at offset {start_pos} declares \
+                     {declared_bytes} bytes; a legacy radial needs at least {} for its two \
+                     headers and must end inside its own {LEGACY_RECORD_BYTES}-byte record and \
+                     inside the {}-byte volume",
+                    MSG_HEADER_SIZE + MSG1_HEADER_SIZE,
+                    data.len()
+                ));
+            }
+            return Ok(step_over(cursor));
+        }
+        let body = &data[body_start..body_end];
+        let u16_at = |at: usize| u16::from_be_bytes([body[at], body[at + 1]]);
+        let i16_at = |at: usize| i16::from_be_bytes([body[at], body[at + 1]]);
+
+        let collection_time_ms = u32::from_be_bytes([body[0], body[1], body[2], body[3]]);
+        let collection_date = u16_at(4);
+        let azimuth = legacy_binary_angle_deg(u16_at(8));
+        let elevation = legacy_binary_angle_deg(u16_at(14));
+        let narrow = |name: &str, value: u16| -> Result<u8, String> {
+            u8::try_from(value).map_err(|_| {
+                format!(
+                    "corrupt Level-II volume: the Message-1 radial at offset {start_pos} declares \
+                     {name} {value}, which does not fit the one-byte field Message 31 gives it; \
+                     truncating it would file the radial under another cut"
+                )
+            })
+        };
+        let (radial_status, elevation_number, sector) = match (
+            narrow("radial status", u16_at(12)),
+            narrow("elevation number", u16_at(16)),
+            narrow("sector number", u16_at(30)),
+        ) {
+            (Ok(status), Ok(number), Ok(sector)) => (status, number, sector),
+            (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
+                if strict {
+                    return Err(error);
+                }
+                return Ok(step_over(cursor));
+            }
+        };
+        let nyquist_velocity = match i16_at(60) {
+            raw if raw > 0 => Some(f32::from(raw) / 100.0),
+            _ => None,
+        };
+
+        let surveillance = (i16_at(18), u16_at(22), u16_at(26));
+        let doppler = (i16_at(20), u16_at(24), u16_at(28));
+        let velocity_scale = match u16_at(42) {
+            2 => Some(2.0f32),
+            4 => Some(1.0f32),
+            _ => None,
+        };
+        let wanted = [
+            (RadarProduct::Reflectivity, u16_at(36), surveillance, Some(2.0f32), 66.0f32),
+            (RadarProduct::Velocity, u16_at(38), doppler, velocity_scale, 129.0),
+            (RadarProduct::SpectrumWidth, u16_at(40), doppler, Some(2.0), 129.0),
+        ];
+
+        let mut moments = Vec::with_capacity(wanted.len());
+        for (product, pointer, (first_gate_m, gate_size, gate_count), scale, offset) in wanted {
+            // A zero pointer or a zero count is how the RDA says the moment
+            // is absent: the surveillance cut carries no Doppler gates and
+            // the Doppler cut no reflectivity.
+            if pointer == 0 || gate_count == 0 {
+                continue;
+            }
+            let start = pointer as usize;
+            let end = start + gate_count as usize;
+            let refusal = if start < MSG1_HEADER_SIZE || end > body.len() {
+                Some(format!(
+                    "corrupt Level-II volume: the Message-1 radial at offset {start_pos} points \
+                     its {product:?} gates at bytes {start}..{end}, outside its own {}-byte body \
+                     after the {MSG1_HEADER_SIZE}-byte header. Reading them would take the \
+                     header's or the next radial's bytes as this radial's gates",
+                    body.len()
+                ))
+            } else if gate_size == 0 {
+                Some(format!(
+                    "corrupt Level-II volume: the Message-1 radial at offset {start_pos} gives \
+                     its {product:?} gates a spacing of 0 m, which puts every gate at one range"
+                ))
+            } else if scale.is_none() {
+                Some(format!(
+                    "corrupt Level-II volume: the Message-1 radial at offset {start_pos} carries \
+                     velocity at resolution code {}; the legacy codes are 2 (0.5 m/s) and 4 \
+                     (1.0 m/s), and any other step would scale every velocity wrongly",
+                    u16_at(42)
+                ))
+            } else {
+                None
+            };
+            if let Some(error) = refusal {
+                if strict {
+                    return Err(error);
+                }
+                continue;
+            }
+            let scale = scale.unwrap_or(1.0);
+
+            // Gates centred behind the antenna are not a place: drop them.
+            let size = i32::from(gate_size);
+            let behind = if first_gate_m < 0 {
+                ((-i32::from(first_gate_m) + size - 1) / size) as usize
+            } else {
+                0
+            };
+            if behind >= gate_count as usize {
+                continue;
+            }
+            let first_gate_range = (i32::from(first_gate_m) + behind as i32 * size) as u16;
+            let raw = &body[start + behind..end];
+
+            let mut decoded = Vec::with_capacity(raw.len());
+            let mut censored = Vec::with_capacity(raw.len());
+            for &word in raw {
+                let (value, code) = match word {
+                    0 => (f32::NAN, censor::BELOW_THRESHOLD),
+                    1 => (f32::NAN, censor::RANGE_FOLDED),
+                    _ => ((f32::from(word) - offset) / scale, censor::MEASURED),
+                };
+                decoded.push(value);
+                censored.push(code);
+            }
+            moments.push(MomentData {
+                product,
+                gate_count: raw.len() as u16,
+                first_gate_range,
+                gate_size,
+                data: decoded,
+                censor: censored,
+            });
+        }
+
+        cursor.set_position(record_end.min(data.len()) as u64);
+
+        let radial = RadialData {
+            azimuth,
+            elevation,
+            // The legacy RDA collected one-degree radials only.
+            azimuth_spacing: 1.0,
+            nyquist_velocity,
+            radial_status,
+            collection_time_ms,
+            collection_date,
+            moments,
+        };
+        Ok(MessageOutcome::Radial(elevation_number, sector, None, radial))
     }
 
     /// The last byte offset any of this radial's blocks may touch.
@@ -1288,6 +1528,11 @@ impl Level2File {
 
         sweeps
     }
+}
+
+/// A legacy (Message 1) binary angle in degrees: 180 degrees is 32768.
+fn legacy_binary_angle_deg(raw: u16) -> f32 {
+    f32::from(raw) * (180.0 / 32768.0)
 }
 
 #[cfg(test)]
@@ -2329,5 +2574,253 @@ mod tests {
         assert_eq!(sweeps[0].start_status, 3);
         // Not 2 or 4, so consumers know this cut didn't end cleanly
         assert_eq!(sweeps[0].end_status, 3);
+    }
+
+    // ---- Message 1: the legacy (pre-2008) radial ------------------------
+
+    /// One legacy Message-1 radial as a whole 2432-byte record, laid out the
+    /// way `read_message_1` documents it.  Defaults are the first radial of
+    /// KTLX 1999-05-03 23:31:34Z.
+    struct LegacyRadial {
+        status: u16,
+        elevation_number: u16,
+        azimuth_code: u16,
+        elevation_code: u16,
+        reflectivity: Vec<u8>,
+        velocity: Vec<u8>,
+        width: Vec<u8>,
+        resolution: u16,
+        nyquist_cms: i16,
+        reflectivity_pointer: Option<u16>,
+        declared_halfwords: u16,
+    }
+
+    impl LegacyRadial {
+        fn surveillance(status: u16) -> Self {
+            Self {
+                status,
+                elevation_number: 1,
+                azimuth_code: 38_784, // 213.046875 deg
+                elevation_code: 88,   // 0.4833984375 deg
+                reflectivity: vec![0, 1, 66, 130, 193],
+                velocity: Vec::new(),
+                width: Vec::new(),
+                resolution: 0,
+                nyquist_cms: 0,
+                reflectivity_pointer: None,
+                declared_halfwords: 1208,
+            }
+        }
+
+        fn doppler(status: u16) -> Self {
+            Self {
+                status,
+                elevation_number: 2,
+                azimuth_code: 40_176, // 220.693359375 deg
+                elevation_code: 88,
+                reflectivity: Vec::new(),
+                // Gates centred at -375, -125, 125, 375, 625, 875 m.
+                velocity: vec![200, 200, 0, 1, 129, 181],
+                width: vec![200, 200, 0, 1, 133, 139],
+                resolution: 2,
+                nyquist_cms: 2610,
+                reflectivity_pointer: None,
+                declared_halfwords: 1208,
+            }
+        }
+
+        fn build(&self) -> Vec<u8> {
+            let mut record = vec![0u8; LEGACY_RECORD_BYTES];
+            record[12..14].copy_from_slice(&self.declared_halfwords.to_be_bytes());
+            record[15] = 1;
+            let body = &mut record[12 + MSG_HEADER_SIZE..];
+            let put = |body: &mut [u8], at: usize, value: u16| {
+                body[at..at + 2].copy_from_slice(&value.to_be_bytes())
+            };
+            body[0..4].copy_from_slice(&84_694_136u32.to_be_bytes());
+            put(body, 4, 10_715);
+            put(body, 6, 4_660);
+            put(body, 8, self.azimuth_code);
+            put(body, 12, self.status);
+            put(body, 14, self.elevation_code);
+            put(body, 16, self.elevation_number);
+            put(body, 18, 0);
+            put(body, 20, (-375i16) as u16);
+            put(body, 22, 1000);
+            put(body, 24, 250);
+            put(body, 26, self.reflectivity.len() as u16);
+            put(body, 28, self.velocity.len().max(self.width.len()) as u16);
+            put(body, 30, 1);
+            let mut next = MSG1_HEADER_SIZE as u16;
+            let mut place = |body: &mut [u8], at: usize, gates: &[u8], forced: Option<u16>| {
+                if gates.is_empty() {
+                    return;
+                }
+                let pointer = forced.unwrap_or(next);
+                put(body, at, pointer);
+                let start = pointer as usize;
+                if start + gates.len() <= body.len() {
+                    body[start..start + gates.len()].copy_from_slice(gates);
+                }
+                next += gates.len() as u16;
+            };
+            place(body, 36, &self.reflectivity, self.reflectivity_pointer);
+            place(body, 38, &self.velocity, None);
+            place(body, 40, &self.width, None);
+            put(body, 42, self.resolution);
+            put(body, 44, 11);
+            body[60..62].copy_from_slice(&self.nyquist_cms.to_be_bytes());
+            record
+        }
+    }
+
+    /// The legacy `ARCHIVE2.` header: the date and time words, and bytes
+    /// 20..24 left zero, as every real one leaves them.
+    fn legacy_volume(records: &[Vec<u8>]) -> Vec<u8> {
+        let mut raw = Vec::from(&b"ARCHIVE2.026"[..]);
+        raw.resize(VOLUME_HEADER_SIZE, 0);
+        raw[14..16].copy_from_slice(&10_715u16.to_be_bytes());
+        raw[16..20].copy_from_slice(&84_694_000u32.to_be_bytes());
+        for record in records {
+            raw.extend_from_slice(record);
+        }
+        raw
+    }
+
+    fn legacy_split_cut(surveillance: LegacyRadial, doppler: LegacyRadial) -> Vec<u8> {
+        let mut status_2 = LegacyRadial::surveillance(2);
+        status_2.reflectivity = surveillance.reflectivity.clone();
+        let mut doppler_end = LegacyRadial::doppler(2);
+        doppler_end.resolution = doppler.resolution;
+        let mut metadata = vec![0u8; LEGACY_RECORD_BYTES];
+        metadata[15] = 2; // an RDA status message, stepped over
+        legacy_volume(&[
+            surveillance.build(),
+            metadata,
+            status_2.build(),
+            doppler.build(),
+            doppler_end.build(),
+        ])
+    }
+
+    #[test]
+    fn a_legacy_message_1_volume_decodes_under_both_modes() {
+        // Before 2026-12-18 every Message-1 record was stepped over, so a
+        // volume from 1991-2008 decoded to nothing: strict refused it as
+        // "no Message-31 radial" and the renderer drew an empty volume.
+        let raw = legacy_split_cut(LegacyRadial::surveillance(3), LegacyRadial::doppler(0));
+        let file = Level2File::parse_strict(&raw).unwrap();
+        assert_eq!(Level2File::parse(&raw).unwrap().sweeps.len(), 2);
+        assert_eq!(file.vol_site, None, "a legacy volume states no position");
+        assert_eq!((file.volume_date, file.volume_time), (10_715, 84_694_000));
+        assert_eq!(file.sweeps.len(), 2);
+
+        let surveillance = &file.sweeps[0];
+        assert_eq!(surveillance.elevation_number, 1);
+        assert_eq!((surveillance.start_status, surveillance.end_status), (3, 2));
+        assert_eq!(surveillance.radials.len(), 2);
+        assert_eq!(surveillance.nyquist_velocity, None);
+        let radial = &surveillance.radials[0];
+        assert_eq!(radial.azimuth, 213.046875);
+        assert_eq!(radial.elevation, 0.483_398_44);
+        assert_eq!(radial.azimuth_spacing, 1.0);
+        assert_eq!((radial.collection_date, radial.collection_time_ms), (10_715, 84_694_136));
+        assert_eq!(radial.moments.len(), 1);
+        let reflectivity = &radial.moments[0];
+        assert_eq!(reflectivity.product, RadarProduct::Reflectivity);
+        assert_eq!(
+            (reflectivity.gate_count, reflectivity.first_gate_range, reflectivity.gate_size),
+            (5, 0, 1000)
+        );
+        assert!(reflectivity.data[0].is_nan() && reflectivity.data[1].is_nan());
+        assert_eq!(&reflectivity.data[2..], &[0.0, 32.0, 63.5]);
+        assert_eq!(
+            reflectivity.censor,
+            vec![
+                censor::BELOW_THRESHOLD,
+                censor::RANGE_FOLDED,
+                censor::MEASURED,
+                censor::MEASURED,
+                censor::MEASURED
+            ]
+        );
+
+        let doppler = &file.sweeps[1];
+        assert_eq!(doppler.elevation_number, 2);
+        assert_eq!((doppler.start_status, doppler.end_status), (0, 2));
+        assert_eq!(doppler.nyquist_velocity, Some(26.1));
+        let radial = &doppler.radials[0];
+        assert_eq!(radial.azimuth, 220.693_36);
+        let products: Vec<_> = radial.moments.iter().map(|m| m.product).collect();
+        assert_eq!(products, vec![RadarProduct::Velocity, RadarProduct::SpectrumWidth]);
+        for moment in &radial.moments {
+            // The two gates centred behind the antenna are dropped; the
+            // axis starts at 125 m on the 250-m grid.
+            assert_eq!(
+                (moment.gate_count, moment.first_gate_range, moment.gate_size),
+                (4, 125, 250)
+            );
+            assert_eq!(moment.data.len(), 4);
+            assert_eq!(&moment.censor[..2], &[censor::BELOW_THRESHOLD, censor::RANGE_FOLDED]);
+        }
+        assert_eq!(&radial.moments[0].data[2..], &[0.0, 26.0]);
+        assert_eq!(&radial.moments[1].data[2..], &[2.0, 5.0]);
+    }
+
+    #[test]
+    fn legacy_velocity_at_one_metre_resolution_is_not_halved() {
+        let mut doppler = LegacyRadial::doppler(0);
+        doppler.resolution = 4;
+        let file = Level2File::parse_strict(&legacy_split_cut(
+            LegacyRadial::surveillance(3),
+            doppler,
+        ))
+        .unwrap();
+        let velocity = &file.sweeps[1].radials[0].moments[0];
+        assert_eq!(velocity.product, RadarProduct::Velocity);
+        assert_eq!(&velocity.data[2..], &[0.0, 52.0]);
+        // Width keeps its own fixed 0.5 m/s coding.
+        assert_eq!(&file.sweeps[1].radials[0].moments[1].data[2..], &[2.0, 5.0]);
+    }
+
+    #[test]
+    fn a_legacy_velocity_resolution_outside_the_two_codes_is_refused_not_guessed() {
+        let mut doppler = LegacyRadial::doppler(0);
+        doppler.resolution = 3;
+        let raw = legacy_split_cut(LegacyRadial::surveillance(3), doppler);
+        let err = Level2File::parse_strict(&raw).unwrap_err();
+        assert!(err.contains("resolution code 3"), "{err}");
+        // Lenient leaves velocity out of that radial and keeps the rest.
+        let file = Level2File::parse(&raw).unwrap();
+        let products: Vec<_> =
+            file.sweeps[1].radials[0].moments.iter().map(|m| m.product).collect();
+        assert_eq!(products, vec![RadarProduct::SpectrumWidth]);
+    }
+
+    #[test]
+    fn a_legacy_gate_pointer_outside_its_own_body_is_refused() {
+        // Into the header, and past the end of the declared body.
+        for pointer in [40u16, 2_398] {
+            let mut surveillance = LegacyRadial::surveillance(3);
+            surveillance.reflectivity_pointer = Some(pointer);
+            let raw = legacy_split_cut(surveillance, LegacyRadial::doppler(0));
+            let err = Level2File::parse_strict(&raw).unwrap_err();
+            assert!(err.contains("outside its own 2400-byte body"), "{pointer}: {err}");
+            let file = Level2File::parse(&raw).unwrap();
+            assert!(file.sweeps[0].radials[0].moments.is_empty(), "{pointer}");
+        }
+    }
+
+    #[test]
+    fn a_legacy_size_that_runs_past_its_record_is_refused() {
+        let mut surveillance = LegacyRadial::surveillance(3);
+        surveillance.declared_halfwords = 1_300;
+        let raw = legacy_split_cut(surveillance, LegacyRadial::doppler(0));
+        let err = Level2File::parse_strict(&raw).unwrap_err();
+        assert!(err.contains("Message-1 radial at offset 24 declares 2600 bytes"), "{err}");
+        // Lenient steps over that one record and reads the rest.
+        let file = Level2File::parse(&raw).unwrap();
+        let radials: usize = file.sweeps.iter().map(|s| s.radials.len()).sum();
+        assert_eq!(radials, 3);
     }
 }

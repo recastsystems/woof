@@ -129,28 +129,23 @@ def discover_active_volume(sess: requests.Session, site: str) -> Tuple[str, int,
     return site, best_vol, best_chunks
 
 
+def list_volume(sess: requests.Session, site: str, vol: int) -> List[Tuple[str, str, int]]:
+    """(published, key, bytes) of every part of one volume, oldest first."""
+    vroot = _s3_list_xml(sess, f"{site}/{vol}/", max_keys=250)
+    return sorted((c.find("s3:LastModified", S3_NS).text, c.find("s3:Key", S3_NS).text, int(c.find("s3:Size", S3_NS).text))
+                  for c in vroot.findall(".//s3:Contents", S3_NS))
+
+
 def poll_site_volume(sess: requests.Session, site: str, vol: int) -> Tuple[str, int, List[Tuple[str, str, int]]]:
     """Fast poll of active volume (and next volume if current ended with -E)."""
-    def list_vol(v: int) -> List[Tuple[str, str, int]]:
-        vroot = _s3_list_xml(sess, f"{site}/{v}/", max_keys=250)
-        out = []
-        for c in vroot.findall(".//s3:Contents", S3_NS):
-            out.append((
-                c.find("s3:LastModified", S3_NS).text,
-                c.find("s3:Key", S3_NS).text,
-                int(c.find("s3:Size", S3_NS).text),
-            ))
-        out.sort()
-        return out
-
-    chunks = list_vol(vol)
+    chunks = list_volume(sess, site, vol)
     next_vol = (vol % 999) + 1
     if chunks and chunks[-1][1].endswith("-E"):
-        next_chunks = list_vol(next_vol)
+        next_chunks = list_volume(sess, site, next_vol)
         if next_chunks:
             return site, next_vol, next_chunks
     elif not chunks:
-        next_chunks = list_vol(next_vol)
+        next_chunks = list_volume(sess, site, next_vol)
         if next_chunks:
             return site, next_vol, next_chunks
     return site, vol, chunks

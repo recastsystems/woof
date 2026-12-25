@@ -27,6 +27,7 @@ import os
 import numpy as np
 
 from . import closures as _closures
+from . import part_ice_skin
 from . import ruc_lsm_8c9f1a8 as ruc
 from .glue_plan import CopyPlan
 
@@ -183,6 +184,7 @@ class ResidentRucSlot:
             self.surface_flux = SurfaceFlux(provider, table)
         self.scalars, landuse = _scalars(facade, provider, call, entry)
         self.dt = ruc._native_interval(provider) if entry != _DIAG else None
+        self.own_ice_skin = entry == _ICE and part_ice_skin.applies(call)
         cp = self.cp
         tables = provider.__dict__.setdefault('_rrfs_ruc_tables', {})
         if landuse is None:
@@ -268,6 +270,8 @@ class ResidentRucSlot:
             required += [('diag_physics', name) for name in ruc.ICE_FINISH_FIELDS if name != 'tsk']
             required += [('physics', name + '_sea') for name in ruc.ICE_FINISH_FIELDS]
             required += [('sfc_input', 'sfc_albbck'), ('diag_physics', 'sfc_emiss')]
+            if self.own_ice_skin:
+                required.append(('sfc_input', 'sst'))
         return tuple(dict.fromkeys(required))
 
     # ------------------------------------------------------------------ build (once per storage layout)
@@ -402,6 +406,10 @@ class ResidentRucSlot:
                 launches.append(_Boundary('drivers_correct_tsk_over_seaice', correction, self.tables, workspace,
                                           errors[2:3]))
                 self.tsk_ice = (result['soilt'], correction['tsk_ice'])
+                if self.own_ice_skin:
+                    self.part_ice = dict(mean=result['soilt'], sst=sfc('sst')[..., cells], ice=result['xice'],
+                                         threshold=scalars['xice_threshold'], own=correction['tsk_ice'],
+                                         water=correction['tsk_sea'])
                 for name in ruc.ICE_FINISH_FIELDS:
                     if name not in ('tsk',) and name not in result:
                         result[name] = cp.empty_like(diag(name)[..., cells])
@@ -506,6 +514,8 @@ class ResidentRucSlot:
             boundary(work_for(boundary))            # drivers_seaice_prepare
             boundary = next(boundaries)
             boundary(work_for(boundary))            # drivers_correct_tsk_over_seaice
+            if self.own_ice_skin:
+                part_ice_skin.separate(**self.part_ice)
             cp.copyto(*self.tsk_ice)
         self.main(work_for(self.main))
         if self.blend is not None:

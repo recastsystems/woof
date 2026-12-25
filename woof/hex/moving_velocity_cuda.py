@@ -2,10 +2,10 @@
 from functools import lru_cache
 import threading
 import numpy as np
-from .moving_cuda_work import independent_stream
+from .moving_cuda_work import BINARY64_OPTIONS, independent_stream
 
 _LOCK = threading.RLock()
-OPTIONS = ('--fmad=false', '--ftz=false')
+OPTIONS = (*BINARY64_OPTIONS, '--ftz=false')
 
 
 @lru_cache(maxsize=2)

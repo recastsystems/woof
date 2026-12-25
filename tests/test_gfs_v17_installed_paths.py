@@ -27,6 +27,7 @@ import os
 import re
 import shutil
 import threading
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -471,3 +472,58 @@ def test_notice_promises_fetching_and_checking_only_for_manifest_files():
     if "soil" in fetched.lower():
         assert "soil" in listed, "NOTICE says soil colour is fetched and checked; the manifest lists no soil file"
     assert "--soil-color-tile" in text and "SOIL_COLOR_PINS" in text
+
+
+class _TableServer:
+    """Answers with ``payload``; ``script`` says what each early request gets instead."""
+
+    def __init__(self, payload, script=()):
+        self.payload, self.script, self.asked = payload, list(script), 0
+
+    def __call__(self, request, timeout=None):
+        import http.client
+        self.asked += 1
+        fault = self.script.pop(0) if self.script else None
+        if fault == "dropped":
+            raise http.client.RemoteDisconnected("Remote end closed connection without response")
+        if isinstance(fault, int):
+            raise urllib.error.HTTPError(request.full_url, fault, "refused", {}, None)
+        body = self.payload[:len(self.payload) // 2] if fault == "cut short" else self.payload
+        answer = io.BytesIO(body)
+        answer.headers = {"Content-Length": str(len(self.payload))}
+        return answer
+
+
+def _small_table(monkeypatch, payload):
+    fix = grf
+    entry = {"runtime_name": "small_table.txt", "url": "https://tables.invalid/small_table.txt",
+             "bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
+    monkeypatch.setattr(fix, "manifest_entry", lambda name, manifest=None: entry)
+    for name in _ENV:
+        monkeypatch.delenv(name, raising=False)
+    waits = []
+    monkeypatch.setattr("time.sleep", waits.append)
+    return fix, entry, waits
+
+
+def test_a_table_download_the_server_drops_is_asked_for_again(tmp_path, monkeypatch):
+    payload = b"solar constant\n" * 100
+    fix, entry, waits = _small_table(monkeypatch, payload)
+    server = _TableServer(payload, ["dropped", "cut short", 503])
+    got = fix._stage_entry(entry, tmp_path / "tables", urlopen_fn=server, allow_network=True)
+    assert got.read_bytes() == payload
+    assert server.asked == 4 and waits == [2.0, 4.0, 8.0]
+    assert [p.name for p in (tmp_path / "tables").iterdir()] == ["small_table.txt"]
+
+
+def test_a_wrong_or_missing_table_is_not_asked_for_again(tmp_path, monkeypatch):
+    payload = b"solar constant\n" * 100
+    fix, entry, waits = _small_table(monkeypatch, payload)
+    wrong = _TableServer(b"another table!\n" * 100)
+    with pytest.raises(ValueError):
+        fix._stage_entry(entry, tmp_path / "tables", urlopen_fn=wrong, allow_network=True)
+    missing = _TableServer(payload, [404])
+    with pytest.raises(urllib.error.HTTPError):
+        fix._stage_entry(entry, tmp_path / "tables", urlopen_fn=missing, allow_network=True)
+    assert (wrong.asked, missing.asked, waits) == (1, 1, [])
+    assert not list((tmp_path / "tables").iterdir())

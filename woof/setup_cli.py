@@ -254,10 +254,10 @@ def setup_main(args) -> int:
     skipped_geog = not getattr(args, "with_geog", False)
 
     def blocking(found):
-        # The geography tree setup skipped on purpose (said just above) is
-        # doctor's blocking gap, not a failure of this command.
-        return [check for check in blocking_gaps(found)
-                if not (skipped_geog and unfetched_geography(check))]
+        # A geography tree setup skipped on purpose (said just above) is
+        # the reader's next step; one it was asked for is this command's.
+        return blocking_gaps(found) + [check for check in found
+                                       if not skipped_geog and unfetched_geography(check)]
 
     if failed:
         if not asked_failed and not blocking(checks):

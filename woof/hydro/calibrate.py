@@ -38,8 +38,8 @@ FULL_COLUMN_TABLE = Path(__file__).parents[1] / "data" / "hydro" / "calibration-
 
 def register_cli(commands):
     parser = commands.add_parser("calibrate", help="fit CFE/routing parameters to gauges on the GPU (ES-MDA ensemble)")
-    parser.add_argument("request", type=Path)
-    parser.add_argument("--device", type=int, default=0)
+    parser.add_argument("request", type=Path, help="the calibration request JSON")
+    parser.add_argument("--device", type=int, default=0, help="the card to run on (default 0)")
     parser.set_defaults(func=lambda args: calibrate(json.loads(args.request.read_text()), device=args.device))
 
 
@@ -245,7 +245,7 @@ class StackedEnsemble:
                 selection_sha256=f"stacked-{sel['rows']}", mapping_sha256="stacked", validated_mapping=True))
         self.router.bind_level_hooks(hooks)
         self.router_state0 = {k: v.copy() for k, v in self.router._base_arrays.items()
-                              if k in ("state", "previous", "diagnostics", "boundary_previous", "boundary_current")}
+                              if k in ("state", "previous", "diagnostics", "boundary_previous", "boundary_current", "segments")}
         # the shared stages carry resident state too (forcing clocks, Noah-OWP slab, PET): every run
         # restarts them from their prepared values; the read-only forcing frames are not copied
         self.shared_state0 = {}
@@ -373,6 +373,7 @@ def _run(cp, ens, base, U, table, zone_of, nz, hours, gauge_nodes, stream):
         mult = _build_multipliers(cp, table, U, zone_of, nz, M, C)
         ens.reset()
         _apply(cp, ens, table, mult)
+        ens.router.seed_segments(stream=stream)   # water in the reaches under each member's roughness
     stream.synchronize()
     G = gauge_nodes.size
     idx = (gauge_nodes[None, :] + (cp.arange(M, dtype=cp.int32) * N)[:, None]).ravel()
@@ -459,6 +460,16 @@ def _blocks(cp, x, windows, block):
         y = x[a:a + T * block]
         out.append(cp.log(y.reshape(T, block, *y.shape[1:]).mean(1)))
     return out[0] if len(out) == 1 else cp.concatenate(out)
+
+
+def _regularized_solve(cp, a, noise, right):
+    """``(a.T @ a + noise I)^-1 right`` through the M x M system of the members (the Woodbury identity).
+
+    With M members and D observations, M is tens and D hundreds to thousands, so the small system is the cheap one, and
+    the host solves it: cupy's own solve needs cuSOLVER, 338 MB no forecast loads, which the GPU extras leave out."""
+    import numpy as np
+    small = cp.asnumpy(a @ a.T) + float(noise) * np.eye(a.shape[0])
+    return (right - a.T @ cp.asarray(np.linalg.solve(small, cp.asnumpy(a @ right)))) / float(noise)
 
 
 def calibrate(request, *, device=0):
@@ -601,7 +612,6 @@ def calibrate(request, *, device=0):
                 Um, gm = U.mean(0), g.mean(0)
                 dU, dg = U - Um, g - gm
                 Cug = dU.T @ dg / (M - 1)
-                Cgg = dg.T @ dg / (M - 1)
                 if localization == "correlation":
                     # correlation-based adaptive localization (Luo, Bhakta and Naevdal 2018, SPE J 23(2):
                     # 396-427, for ES-MDA): a parameter-observation covariance is kept only where its
@@ -616,7 +626,7 @@ def calibrate(request, *, device=0):
                                            "kept_fraction_per_parameter": keep.mean(1).get().tolist()}
                 rng = np.random.default_rng(state["seed"] + 7919 * state["iteration"])
                 pert = y[None, :] + math.sqrt(alpha) * sigma * cp.asarray(rng.standard_normal((M, D)))
-                K = cp.linalg.solve(Cgg + alpha * sigma ** 2 * cp.eye(D), (pert - g).T)    # (D, M)
+                K = _regularized_solve(cp, dg / math.sqrt(M - 1), alpha * sigma ** 2, (pert - g).T)    # (D, M)
                 U = U + (Cug @ K).T
                 state["U"] = U.get().tolist()
                 row["nonfinite_members"] = int(bad.sum())

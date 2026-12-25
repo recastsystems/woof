@@ -28,9 +28,13 @@ them on a storm-scale nest and leave its parent alone. Then run the file as
 any other: `woof go my-domain.toml`. The log names each option that is on. None
 of the three changes the prepared start or boundaries.
 
-A run split across cards (`[devices]`) or streamed in tiles (`[tiles]`) refuses
-`pbl3d_opt` and `cloud_shadow_3d` by name: both read neighbouring columns a
-slab does not hold. `p3_wet_ice_refl` reads one cell at a time and runs there.
+A run streamed in tiles (`[tiles]`) refuses `pbl3d_opt` and `cloud_shadow_3d`
+by name: both read neighbouring columns a tile does not hold. A run split across
+cards (`[devices]`) refuses `cloud_shadow_3d`, whose ray to a low sun crosses
+more columns than a slab's halo, and runs `pbl3d_opt`: its terms reach one column
+either way and QKE crosses the seam every step, so a split run gives the
+resident run's numbers (Norway, 3 km, 300 x 240, 30 min: every field of the
+history equal). `p3_wet_ice_refl` reads one cell at a time and runs in both.
 Packed ensembles run members with any of the three on the ordinary member
 driver.
 

@@ -82,12 +82,11 @@ def test_resume_in_place_waits_for_the_follower(tmp_path):
         assert follower.pid in global_door._live_followers(forecast)
         status = _Status()
         began = time.monotonic()
-        command = global_door._resume_aside(["forecast", "--restart-from", str(forecast / "checkpoint.f001.pkl")],
-                                            forecast, status)
+        global_door._wait_for_followers(forecast, status)
         assert time.monotonic() - began >= 2.0
         assert follower.poll() is not None
         assert "waiting for the previous run's store follower" in status.notes[0]
-        assert not forecast.exists() and "resumed-from-" in command[-1]
+        assert (forecast / "checkpoint.f001.pkl").is_file()
     finally:
         follower.kill()
 

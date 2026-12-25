@@ -37,13 +37,28 @@ __device__ __forceinline__ void f480_drag(float s,int t,int nt,const int* nv,con
  }
  tk=factor*(ct-pc);if(tk<0.f)tk=0.f;
 }
-// Same argument list as fitch_induction so the resident farm swaps entry points only.
+// The model's air (fast numerics; rho null keeps WRF, whose power is that of its curve's reference density at
+// any elevation).  Air of density 1.225*air drives the machine like the reference air at speed*air^(1/3)
+// (IEC 61400-12-1, equal-power wind); cut-in and cut-out stay at the wind itself.
+__device__ __forceinline__ float f480_air(const float* rho,int kbot,int ktop,int c,int nc,float h,float z1,float z2){
+ if(!rho)return 1.f;
+ float a=rho[(ktop==0?0:kbot)*nc+c],b=rho[ktop*nc+c];
+ return __fdiv_rn(ktop==0?a:a+(b-a)*(h-z1)/(z2-z1),1.225f);
+}
+__device__ __forceinline__ void f480_drag_air(float s,float air,int t,int nt,const int* nv,const float* ws,const float* tc,
+ const float* pw,const float* diam,const float* stc,const float* stc2,float factor,int clamp,float& tk,float& pc,float& ct){
+ int n=nv[t];float at=s;
+ if(s>ws[t] && s<ws[(n-1)*nt+t])at=fmaxf(nextafterf(ws[t],s),fminf(s*cbrtf(air),fmaxf(s,ws[(n-2)*nt+t])));
+ f480_drag(at,t,nt,nv,ws,tc,pw,diam,stc,stc2,factor,clamp,tk,pc,ct);
+ if(s>0.f){float x=at/s;pc=pc*(x*x*x/air);tk=fmaxf(0.f,factor*(ct-pc));}
+}
+// The argument list of fitch_induction, then rho, so the resident farm swaps entry points only.
 extern "C" __global__ void fitch_original_480(
  const int* cols,const int* ptr,const int* ids,const float* diam,const float* hub,const int* nv,
  const float* ws,const float* tc,const float* pw,const float* stc,const float* stc2,
  const float* u,const float* v,const float* dz,const float* zw,
  float* du,float* dv,float* qke,float* adv,float* power,float* thrust,float* tke,float* tinc,
- float* hubout,float* turbine,int nc,int nz,int nt,float dx,float dt,float factor){
+ float* hubout,float* turbine,int nc,int nz,int nt,float dx,float dt,float factor,const float* rho){
  int c=cols[blockIdx.x],k=threadIdx.x;extern __shared__ float ps[];
  float pk=0.f,tkall=0.f,thall=0.f;
  for(int it=ptr[c];it<ptr[c+1];++it){int t=ids[it];float lo=hub[t]-diam[t]/2.f,hi=hub[t]+diam[t]/2.f;
@@ -60,7 +75,9 @@ extern "C" __global__ void fitch_original_480(
   if(ktop==0)sp=__fsqrt_rn(u[c]*u[c]+v[c]*v[c])*hub[t]/z1;
   else{float s1=__fsqrt_rn(u[kbot*nc+c]*u[kbot*nc+c]+v[kbot*nc+c]*v[kbot*nc+c]);
    float s2=__fsqrt_rn(u[ktop*nc+c]*u[ktop*nc+c]+v[ktop*nc+c]*v[ktop*nc+c]);sp=s1+((s2-s1)/(z2-z1))*(hub[t]-z1);}
-  float tk,pc,ct;f480_drag(sp,t,nt,nv,ws,tc,pw,diam,stc,stc2,factor,0,tk,pc,ct);
+  float air=f480_air(rho,kbot,ktop,c,nc,hub[t],z1,z2);
+  float tk,pc,ct;if(rho)f480_drag_air(sp,air,t,nt,nv,ws,tc,pw,diam,stc,stc2,factor,0,tk,pc,ct);
+  else f480_drag(sp,t,nt,nv,ws,tc,pw,diam,stc,stc2,factor,0,tk,pc,ct);
   float p1=.5f*1.23f*f480_cube(sp)*area*pc;
   float ta=0.f,speed=0.f,p2k=0.f;
   if(k<nz && k>=bot && k<=top){int p=k*nc+c;float a1=fmaxf(zw[p]-lo-zw[c],0.f),a2=fminf(zw[p+nc]-lo-zw[c],diam[t]);
@@ -72,10 +89,11 @@ extern "C" __global__ void fitch_original_480(
    float delta=f480_cube(speed)*ta*tk*dt/dz[p]*ec;qke[p]=qke[p]+delta;tkall=tkall+delta;
    du[p]=du[p]-.5f*u[p]*ct*speed*ta/dz[p]*ec;
    dv[p]=dv[p]-.5f*v[p]*ct*speed*ta/dz[p]*ec;}
-  if(k==0){pk=p1+pk;thall=.5f*1.23f*(sp*sp)*area*ct+thall;hubout[10*t]=sp;turbine[t]=p1;}
+  if(k==0 && !rho){pk=p1+pk;thall=.5f*1.23f*(sp*sp)*area*ct+thall;hubout[10*t]=sp;turbine[t]=p1;}
+  if(k==0 && rho){p1=p1*air;pk=p1+pk;thall=.5f*1.225f*(sp*sp)*area*ct*air+thall;hubout[10*t]=sp;turbine[t]=p1;}
   __syncthreads();
  }
- if(k<nz){tinc[k*nc+c]=tkall;tke[k*nc+c]=tkall/dt;adv[k*nc+c]=qke[k*nc+c];}
+ if(k<nz){tinc[k*nc+c]=.5f*tkall;tke[k*nc+c]=.5f*tkall/dt;adv[k*nc+c]=qke[k*nc+c];}  // of TKE: tkall is QKE, twice it
  if(k==0){power[c]=pk;thrust[c]=thall;}
 }
 // windfarm_induction=1 branch of the same 4.8.0 module (Fraunhofer IWES MIT lines).
@@ -102,7 +120,7 @@ extern "C" __global__ void fitch_induction_480(
  const float* ws,const float* tc,const float* pw,const float* stc,const float* stc2,
  const float* u,const float* v,const float* dz,const float* zw,
  float* du,float* dv,float* qke,float* adv,float* power,float* thrust,float* tke,float* tinc,
- float* hubout,float* turbine,int nc,int nz,int nt,float dx,float dt,float factor){
+ float* hubout,float* turbine,int nc,int nz,int nt,float dx,float dt,float factor,const float* rho){
  int c=cols[blockIdx.x],k=threadIdx.x;extern __shared__ float ps[];
  float pk=0.f,tkall=0.f,thall=0.f;int count=ptr[c+1]-ptr[c];
  for(int it=ptr[c];it<ptr[c+1];++it){int t=ids[it];float lo=hub[t]-diam[t]/2.f,hi=hub[t]+diam[t]/2.f;
@@ -121,11 +139,13 @@ extern "C" __global__ void fitch_induction_480(
   if(ktop==0)base=__fsqrt_rn(u[c]*u[c]+v[c]*v[c])*hub[t]/z1;
   else{float s1=__fsqrt_rn(u[kbot*nc+c]*u[kbot*nc+c]+v[kbot*nc+c]*v[kbot*nc+c]);
    float s2=__fsqrt_rn(u[ktop*nc+c]*u[ktop*nc+c]+v[ktop*nc+c]*v[ktop*nc+c]);base=s1+((s2-s1)/(z2-z1))*(hub[t]-z1);}
-  float sp=base/f480_powi(1.f-a,count),tk,pc,ct;
-  f480_drag(sp,t,nt,nv,ws,tc,pw,diam,stc,stc2,factor,1,tk,pc,ct);
+  float sp=base/f480_powi(1.f-a,count),tk,pc,ct,air=f480_air(rho,kbot,ktop,c,nc,hub[t],z1,z2);
+  if(rho)f480_drag_air(sp,air,t,nt,nv,ws,tc,pw,diam,stc,stc2,factor,1,tk,pc,ct);
+  else f480_drag(sp,t,nt,nv,ws,tc,pw,diam,stc,stc2,factor,1,tk,pc,ct);
   a=(.5f*(1.f-__fsqrt_rn(1.f-ct)))*area/(diam[t]*dx*fminf(fabsf(1.f/glibc_cosf(angle)),fabsf(1.f/glibc_sinf(angle))));
   float scale=f480_powi(1.f-a,count);sp=base/scale;
-  f480_drag(sp,t,nt,nv,ws,tc,pw,diam,stc,stc2,factor,1,tk,pc,ct);
+  if(rho)f480_drag_air(sp,air,t,nt,nv,ws,tc,pw,diam,stc,stc2,factor,1,tk,pc,ct);
+  else f480_drag(sp,t,nt,nv,ws,tc,pw,diam,stc,stc2,factor,1,tk,pc,ct);
   float p1=.5f*1.23f*f480_cube(sp)*area*pc;
   float ta=0.f,speed=0.f,p2k=0.f;
   if(k<nz && k>=bot && k<=top){int p=k*nc+c;float a1=fmaxf(zw[p]-lo-zw[c],0.f),a2=fminf(zw[p+nc]-lo-zw[c],diam[t]);
@@ -137,9 +157,10 @@ extern "C" __global__ void fitch_induction_480(
    float delta=f480_cube(speed)*ta*tk*dt/dz[p]*ec;qke[p]=qke[p]+delta;tkall=tkall+delta;
    du[p]=du[p]-.5f*(u[p]/scale)*ct*speed*ta/dz[p]*ec;
    dv[p]=dv[p]-.5f*(v[p]/scale)*ct*speed*ta/dz[p]*ec;}
-  if(k==0){pk=p1+pk;thall=.5f*1.23f*(sp*sp)*area*ct+thall;hubout[10*t]=sp;turbine[t]=p1;}
+  if(k==0 && !rho){pk=p1+pk;thall=.5f*1.23f*(sp*sp)*area*ct+thall;hubout[10*t]=sp;turbine[t]=p1;}
+  if(k==0 && rho){p1=p1*air;pk=p1+pk;thall=.5f*1.225f*(sp*sp)*area*ct*air+thall;hubout[10*t]=sp;turbine[t]=p1;}
   __syncthreads();
  }
- if(k<nz){tinc[k*nc+c]=tkall;tke[k*nc+c]=tkall/dt;adv[k*nc+c]=qke[k*nc+c];}
+ if(k<nz){tinc[k*nc+c]=.5f*tkall;tke[k*nc+c]=.5f*tkall/dt;adv[k*nc+c]=qke[k*nc+c];}  // of TKE: tkall is QKE, twice it
  if(k==0){power[c]=pk;thrust[c]=thall;}
 }

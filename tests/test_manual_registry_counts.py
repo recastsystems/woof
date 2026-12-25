@@ -77,14 +77,11 @@ def test_section_5_8_counts_are_the_registry(sources):
 
 def test_section_9_1_counts_are_the_registry(sources, physics):
     text = _text("09-limits-and-roadmap.md")
-    assert (f"**{len(sources['refused'])} of {sources['total']} registered "
-            "sources have no one-command launch.**") in text
-    assert f"launches {len(sources['prepared'])} sources on the prepared route" in text
-    names = ", ".join(f"`{s}`" for s in ("hrrr", "gfs", "era5"))
+    # The page sends the reader to `woof sources` for each row's state; it no longer repeats counts that every new
+    # source made stale.
+    assert "**Not every registered source has a one-command launch.** `woof sources`" in text and sources["refused"]
     assert sorted(sources["certified"]) == sorted(("hrrr", "gfs", "era5"))
-    assert f"{len(sources['certified'])} rows ({names}) are `certified_stock_wrf`" in text
-    other = sources["status"]["runnable_mapping_not_stock_wrf_certified"]
-    assert f"the other {other} runnable rows" in text
+    assert "A few rows are `certified_stock_wrf`; most runnable rows are `runnable_mapping_not_stock_wrf_certified`" in text
     m = physics["maturity"]
     assert (f"**{m['implemented-unverified']} of {physics['implemented']} "
             "implemented physics options carry implemented-unverified** "

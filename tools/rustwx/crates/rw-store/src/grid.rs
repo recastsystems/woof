@@ -741,8 +741,8 @@ mod tests {
         GridFile {
             nx: grid.shape.nx,
             ny: grid.shape.ny,
-            lat: grid.lat_deg.clone(),
-            lon: grid.lon_deg.clone(),
+            lat: grid.lat_deg.to_vec(),
+            lon: grid.lon_deg.to_vec(),
             projection: None,
             hash: String::new(),
         }
@@ -856,7 +856,7 @@ mod tests {
         assert_eq!(hash_one, hash_two, "identical grids must hash identically");
 
         let mut mutated = regular_grid();
-        mutated.lon_deg[123] += 0.001;
+        std::sync::Arc::make_mut(&mut mutated.lon_deg)[123] += 0.001;
         let hash_three = write_grid(&dir.join("three.rwg"), &mutated, None).unwrap();
         assert_ne!(
             hash_one, hash_three,

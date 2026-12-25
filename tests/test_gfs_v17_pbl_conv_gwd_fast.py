@@ -211,11 +211,40 @@ def test_samf_can_compact_guard_matrix():
     assert t16._samf_can_compact_from_scal({}, deep=True, km=55, extents={"ten_t": (1, 56, 1)}) is False
 
 
+def _nvrtc_libraries() -> list[str]:
+    """NVRTC libraries at the places an install puts them, without walking a tree.
+
+    THE BREAKAGE THIS PREVENTS: this used ``glob("/usr/lib/**/libnvrtc.so*",
+    recursive=True)``.  A recursive glob follows links to folders, and LLVM 18's
+    Ubuntu package links ``/usr/lib/llvm-18/build/Release`` back to its parent, so
+    on a host with it installed the walk never ends: the release suite of
+    21 Dec 2026 stood at 99 % for hours with one worker inside it.
+    """
+    import ctypes.util
+    import os
+    import sys
+
+    named = os.environ.get("WOOF_NVRTC_LIBRARY")
+    found = [named] if named and Path(named).is_file() else []
+    folders = [Path(sys.prefix) / "lib"]
+    for variable in ("CUDA_PATH", "CUDA_HOME"):
+        if os.environ.get(variable):
+            folders += [Path(os.environ[variable]) / "lib64", Path(os.environ[variable]) / "lib"]
+    folders += [Path("/usr/local/cuda/lib64"), Path("/usr/lib/x86_64-linux-gnu"), Path("/usr/lib64")]
+    for entry in sys.path:
+        folders.append(Path(entry or ".") / "nvidia" / "cuda_nvrtc" / "lib")
+        folders.append(Path(entry or ".") / "nvidia" / "cu13" / "lib")
+    for folder in folders:
+        found += sorted(glob.glob(str(folder / "libnvrtc.so*")))
+    system = ctypes.util.find_library("nvrtc")
+    if system:
+        found.append(system)
+    return [path for path in dict.fromkeys(found) if "builtins" not in Path(path).name]
+
+
 def test_nvrtc_zero_f64_ptx_compute_120_and_103():
     """CPU-only NVRTC PTX check: 0 user binary64 (.f64) ops across ALL fast PBL, convection and drag units on sm_120 & sm_103."""
-    libs = (
-        glob.glob("/usr/lib/**/libnvrtc.so*", recursive=True)
-    )
+    libs = _nvrtc_libraries()
     if not libs:
         pytest.skip("libnvrtc.so not available in CPU environment")
     lib = ctypes.CDLL(libs[0])

@@ -703,6 +703,18 @@ struct SurfaceSnapshotWindowSpec {
     window_label: &'static str,
 }
 
+/// The quantity of a 2 m window drawn in degrees (temperature or dewpoint) and whether the window is its range
+/// (maximum less minimum); None for every other window.
+pub(crate) fn surface_window_degrees(product: HrrrWindowedProduct) -> Option<(rustwx_core::CanonicalField, bool)> {
+    let spec = surface_snapshot_window_spec(product)?;
+    let quantity = match spec.field {
+        SurfaceSnapshotField::Temp2m => rustwx_core::CanonicalField::Temperature,
+        SurfaceSnapshotField::Dewpoint2m => rustwx_core::CanonicalField::Dewpoint,
+        SurfaceSnapshotField::Rh2m | SurfaceSnapshotField::Vpd2m => return None,
+    };
+    Some((quantity, spec.operation == SurfaceSnapshotWindowOp::Range))
+}
+
 fn surface_snapshot_window_spec(product: HrrrWindowedProduct) -> Option<SurfaceSnapshotWindowSpec> {
     use HrrrWindowedProduct::*;
     let (field, operation, start, end, window_hours, window_label) = match product {
@@ -1241,12 +1253,8 @@ pub(crate) fn qpf_window_hours(product: HrrrWindowedProduct) -> Option<u32> {
 }
 
 pub(crate) fn wind10m_scale() -> rustwx_render::DiscreteColorScale {
-    palette_scale(
-        WeatherPalette::Winds,
-        (10..=70).map(|value| value as f64).collect(),
-        ExtendMode::Both,
-        None,
-    )
+    // The gust map's bar, with light wind white rather than cut out.
+    DiscreteColorScale { extend: ExtendMode::Both, mask_below: None, ..crate::plot_design::strong_wind_scale() }
 }
 
 pub(crate) fn temp2m_scale() -> DiscreteColorScale {

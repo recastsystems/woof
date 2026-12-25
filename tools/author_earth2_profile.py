@@ -85,6 +85,7 @@ _BORROWED = {
 _BORROWED.update({
     "surface_pressure": ("surface", "Pa", "reject"),
     "snow_depth": ("surface", "m", "reject"),
+    "snow_density": ("surface", "kg m-3", "reject"),
 })
 
 
@@ -262,6 +263,8 @@ def profile_mapping(table, profile_id):
     if humidity_derivation:
         document["derivations"].append({
             "name": "humidity-from-rh", "operation": humidity_derivation,
+            # The curve the model's relative humidity is a fraction of: its training analysis's.
+            "saturation": profile["humidity_saturation"],
             "relative_humidity": "relative_humidity",
             "temperature": "air_temperature", "pressure": "air_pressure",
         })
@@ -319,6 +322,7 @@ def donor_mapping():
         "sea_surface_temperature": surface("SST", "K", missing="preserve_mask"),
         "sea_ice_fraction": surface("SEAICE", "1", missing="preserve_mask"),
         "snow_water_equivalent": surface("SNOW_EC", "m", "kg m-2", 1000.0),
+        "snow_density": {"optional": True, **surface("SNOW_DEN", "kg m-3")},
     }
     target = _target(
         "gpuwm/WRF-real ECMWF ERA5 (Google ARCO public Zarr as gpuwm fetch writes it), "
@@ -331,7 +335,7 @@ def donor_mapping():
         "graupel_or_hail_mixing_ratio": "explicit_zero_with_adapter_validation",
         "vertical_velocity": "explicit_zero_with_adapter_validation",
         "snow_water_equivalent": "published_snow_depth_water_equivalent",
-        "snow_depth": "not_selected",
+        "snow_depth": "from_published_snow_water_and_density",
         "sea_ice_fraction": "published_sea_ice_cover",
     }
     return {
@@ -461,15 +465,14 @@ def physical_donor(table, donor_id):
         donor["target"]["soil_layer_count"] = len(spec["soil_layers"].get("source_layers", spec["soil_layers"].get("source_nodes", [])))
     if "vertical_levels_pa" in spec:
         donor["coordinates"]["vertical"]["levels"] = spec["vertical_levels_pa"]
-    # A companion that states its own sea ice and snow water lists them after
-    # the base's fields, and holds a snow depth only where a profile borrows
-    # it (the others make the depth from the snow water).  IFS, AIFS and HAFS
-    # starts pin the GDAS companion for their sea ice, so snow fields the
+    # A companion that states its own sea ice and snow lists them after the
+    # base's fields, and holds a snow depth only where a profile borrows it.
+    # IFS, AIFS and HAFS starts pin the GDAS companion too, so the fields the
     # base table gains must not change it.
     overrides = copy.deepcopy(spec.get("field_overrides", {}))
     borrowed = {field for profile in table["profiles"].values() if profile.get("donor") == donor_id
                 for field in profile["companion_analysis"]["fields"]}
-    for name in ("sea_ice_fraction", "snow_water_equivalent"):
+    for name in ("sea_ice_fraction", "snow_water_equivalent", "snow_depth"):
         if name in overrides:
             donor["fields"].pop(name, None)
     policies = donor["target"]["initialization_policies"]
@@ -478,8 +481,12 @@ def physical_donor(table, donor_id):
             policies.pop(name, None)
             policies[name] = "source_available_but_not_yet_semantically_bound"
     donor["fields"].update(overrides)
+    if "sea_ice_thickness" in donor["fields"]:  # none over open water and land; every profile that borrows it says so
+        donor["fields"]["sea_ice_thickness"]["missing"] = {"kind": "preserve_mask"}
     donor.setdefault("derivations", []).extend(spec.get("derivations_append", []))
     policies["snow_water_equivalent"] = "borrowed_from_same_cycle_analysis"
+    if "snow_depth" in overrides or "snow_density" in overrides:
+        policies["snow_depth"] = "borrowed_from_same_cycle_analysis"
     policies["sea_ice_fraction"] = "borrowed_from_same_cycle_analysis"
     return donor
 

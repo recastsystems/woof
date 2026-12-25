@@ -118,6 +118,10 @@ def _run_rank(rank, request, local, comm, output_comm, halo_links, devices_here,
     execution.multihost_mirror_ranks = None if holder is None else holder.get('mirror_ranks')
     execution.multihost_mirror = bool(holder is not None and holder.get('mirror_leader'))
     device = devices_here[rank]
+    # THE BREAKAGE THIS PREVENTS (audit of woof hex 0.7.13): only the thread executor bound a rank to its card's CPUs,
+    # so a rank process, the default on Linux, ran wherever the scheduler put it and WOOF_HEX_RANK_AFFINITY did nothing.
+    from ..partition_samehost_v841 import _bind_rank_thread
+    execution.cpu_affinity = _bind_rank_thread(cp, device, rank)
     from ..device_share import rank_process_card
     with rank_process_card(device, int((request.get('card_ranks') or {}).get(rank, 1)),
                            request.get('card_share_dir')):
@@ -259,6 +263,9 @@ def run_process_ranks(*, arguments, config, layout, streams, start, stop, dt, st
             group.peer_visibility = p2p_plan['peer_visibility']
             p2p_rank_configs = p2p_plan['rank_configs']
             receipt['p2p_halo_plan'] = p2p_plan['summary']
+    elif halo == 'nccl':
+        from ..turbo_controls import p2p_halo_passed_over
+        p2p_halo_passed_over('NCCL')
     shared = dict(arguments=arguments, config=config, partitions=partitions, field_indices=indices,
                   streams=streams, start=start, stop=stop, dt=dt, steps=steps, out=out, devices=list(devices),
                   numerics=numerics.mode(), moving=moving_state, global_layout=layout,

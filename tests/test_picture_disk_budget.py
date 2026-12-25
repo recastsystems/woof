@@ -40,10 +40,15 @@ def test_picture_estimate_uses_horizontal_grid_size(tmp_path):
     assert small["picture_bytes"] < large["picture_bytes"]
 
 
-def test_default_picture_estimate_matches_measured_small_grid(tmp_path):
-    # Complete two-frame default inventories are retained in the fixture.
-    predicted = projection(tmp_path, None)["picture_bytes"]
+def test_the_estimate_of_every_map_matches_the_measured_small_grid(tmp_path):
+    # Complete two-frame inventories of every map are retained in the fixture.
+    predicted = projection(tmp_path, "all")["picture_bytes"]
     assert 87_000_000 <= predicted <= 130_000_000
+
+
+def test_a_run_that_names_no_map_is_charged_for_the_standard_set(tmp_path):
+    assert projection(tmp_path, None)["picture_bytes"] == projection(tmp_path, "standard")["picture_bytes"]
+    assert projection(tmp_path, None)["picture_bytes"] < projection(tmp_path, "all")["picture_bytes"] / 2
 
 
 def test_projection_covers_complete_measured_runs_without_old_inflation(tmp_path):

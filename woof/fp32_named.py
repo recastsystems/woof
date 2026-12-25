@@ -1,0 +1,168 @@
+"""The kernels a default run compiles in binary32 (:mod:`woof.fp32`).
+
+A kernel is in :data:`MEASURED` when it ran in both widths on real columns and in whole forecasts whose mean rain, 2 m
+temperature and surface fluxes differ from the binary64 forecast by no more than rounding-size noise in the start does.
+A unit is rewritten only when every kernel in it is here, so a new unit, or a new kernel in a listed one, keeps the
+widths it is written in until it is measured.  ``WOOF_BINARY32=all`` compiles any unit in binary32 for that purpose.
+Kernels measured to be wrong are in :data:`woof.fp32.WRONG_IN_BINARY32`, each with its number.
+
+Two units of a plain run are left out for a measured reason: with ``vertical_interpolate_logp`` and ``rls_radconst`` (the
+start's interpolation and the solar constant) in binary32 the rain of the Morrison suite moved by more than the noise.
+Both run once or once a radiation call and cost nothing.
+"""
+#: Ran in both widths, with the same fields.
+MEASURED = frozenset("""
+    acm2_pbl_column advance_frame_phi_w_ring advance_mu_th advance_mu_th_msf_fast advance_w_phi
+    advance_w_phi_msf_fast bmj_column boulac_column calc_coefs calc_cq cam_aerosol_inputs cam_background_levels
+    cam_fill_parameters cam_monthly_ozone chem_ageing_gocart chem_mp_niwfa chem_prep chem_settling_gocart
+    cold_start_alt cold_start_numbers cold_start_surface cold_start_temperature column_cumulus_cloud_merge
+    dudhia_sw_column eeps_column ensemble_field_products ensemble_spaghetti_cells farms_cloud_fraction farms_column
+    farms_column_fast fer_hires_column fer_hires_init_scalars fer_hires_init_tables finish_sumflux flux_div_scalar
+    flux_div_scalar_shfl flux_div_u flux_div_v flux_div_w gbmpbl_column gbmpbl_roots_probe gfs_pbl_columns
+    gfs_pbl_finite goddard_bands_columns goddard_cloud_columns goddard_interface_temperature goddard_prepare_columns
+    goddard_publish_columns gpuwm_refl10cm_morrison_dry gsd_columns gsd_hail_probe gsd_lightning3 gsd_prepare
+    gsd_reflectivity gsfc4ice_column gsfc4ice_consat gsfcsw_columns_kernel gwdo480_column gwdo_column
+    gwdo_gsl_column hail_duration hail_prepare hail_psd hail_psd_moments hailcast_columns hailcast_columns_wrf39
+    horizontal_divide horizontal_regular horizontal_rh_water horizontal_rotate ieva_mut_new ieva_solve_ph
+    ieva_solve_s ieva_solve_u ieva_solve_v ieva_solve_w ieva_ww_split k_canwater k_expf_sweep k_infil k_powf_sweep
+    k_soilwater k_srt k_sstep k_vegeflux_masked k_water k_water_expf k_water_powf kessler_column kf_column
+    kf_w0avg_update lin_column madwrf_cldinit madwrf_nudge mfshconv_column microphysics_edge_field milbrandt2_zet
+    mo_exner mo_finalize mo_process mo_sediment_64 mp8_to_mp18_mass_diagnosed_field mrf_column myjpbl_column
+    myjsfc_column myjurb_column mynn_surface_column mynn_surface_seed nest_bdy_interp1_all_sides_cdtbuf nest_sint
+    nmp_slab_expf nmp_slab_logf nmp_slab_powf nmp_slab_tanhf noah_column noah_column_urban noah_sfcdiags
+    noahmp_bare_flux noahmp_bareflux_esat_probe noahmp_bareflux_libm_probe noahmp_driver_noahmp_init noahmp_leaf_atm
+    noahmp_leaf_thermoprop noahmp_phenology noahmp_precip_heat noahmp_radiation_batch_night_age noahmp_snow_combine
+    noahmp_snow_combo noahmp_snow_compact noahmp_snow_divide noahmp_snow_expf_native_probe noahmp_snow_expf_probe
+    noahmp_snow_sneqv_misassociated noahmp_snow_snowfall noahmp_snow_snowh2o noahmp_snow_snowwater
+    noahmp_thermal_phasechange noahmp_thermal_tsnosoi nssl2_driver_gather_initialize
+    nssl2_driver_reduce_precipitation nssl2_driver_scatter nssl2_effective_radius_concentration
+    nssl2_fill_velocity_gamma nssl2_fused_gs nssl2_prepare_fused_gs nssl2_radardd02 nssl2_sediment_all_parallel_64
+    ntiedtke_adjust ntiedtke_closure ntiedtke_cloud_depth ntiedtke_convert ntiedtke_cuascn ntiedtke_cuddrafn
+    ntiedtke_cudlfsn ntiedtke_cudtdqn ntiedtke_cududvn ntiedtke_cuflxn ntiedtke_cuinin ntiedtke_cutypen
+    ntiedtke_fused ntiedtke_ke_dissipation ntiedtke_mfub ntiedtke_midlevel ntiedtke_momentum_profile
+    ntiedtke_momentum_rescale ntiedtke_post_conversion ntiedtke_post_run ntiedtke_prep ntiedtke_updraft_scale
+    nwp_hail p3k_reflectivity p3k_reflectivity_3mom qnsepbl_column qnsesfc_column refl10cm_thompson_column
+    refl10cm_wdm5_column refl10cm_wdm6_column rlw_probe rrtmg_aer3_sw_optics rrtmgp_append_lw_profile
+    rrtmgp_append_profile_fp32 rrtmgp_clear_upper_layers rrtmgp_cloud_optics rrtmgp_gas_vmr_fill
+    rrtmgp_interpolation_prepass rrtmgp_prepare_sw_inputs rrtmgp_solver_temperatures rrtmgp_store_model_flux_pair
+    rrtmgp_validate_call rsw_cldprmc rsw_cldprmc_b rsw_inatm_layers rsw_inatm_layers_b rsw_laysolfr_b rsw_post
+    rsw_post_b rsw_setcoef rsw_setcoef_b rsw_sfluxzen rsw_sfluxzen_b rsw_spc_accum rsw_spc_accum_b
+    rsw_spcvmc_fused_b rsw_spcvmc_gpt rsw_spcvmc_gpt_b rsw_taumol rsw_taumol_b ruc_driver_commit ruc_driver_epilogue
+    ruc_driver_prologue ruc_qsn ruc_sea_ice_step ruc_sfctmp_stage0 ruc_sfctmp_stage1 ruc_sfctmp_stage2
+    ruc_snow_layer_thresholds ruc_snow_preparation ruc_snow_sea_ice_step ruc_snow_soil_canopy_setup
+    ruc_snow_soil_finalize ruc_snow_soil_prepare_moisture ruc_snow_temperature_step ruc_soil_canopy_setup
+    ruc_soil_finalize ruc_soil_moisture_step ruc_soil_phase_partition ruc_soil_prepare_moisture ruc_soil_properties
+    ruc_soil_temperature_step ruc_surface_parameters ruc_tanhf_glibc_array ruc_transpiration saved_frame_ice
+    sbu_ylin_column sfclay_column shinhong_column shinhong_column_topo slab_columns solar_eclipse ssib_surface_step
+    swint_coszen_loc swint_interp swint_update temf_pbl_column temf_sfclay_column terrain_flux terrain_lateral
+    terrain_pbl_top terrain_update thompson_aa_cloud_sediment_levels_64_with_masks thompson_aa_cold_network
+    thompson_aa_droplet_evap_probe thompson_aa_effective_radius thompson_aa_entry_cloud_number
+    thompson_aa_entry_snapshot thompson_aa_exner thompson_aa_final_phase_cleanup thompson_aa_init_profile
+    thompson_aa_micro_columns thompson_aa_ncten_balance thompson_aa_probe_cold_warm_loop
+    thompson_aa_rain_evaporation thompson_aa_rain_evaporation_probe thompson_aa_saturation_adjust
+    thompson_aa_state_finalize_with_columns thompson_aa_surface_emission thompson_aa_tau1_density
+    thompson_aa_warm_source_network thompson_aa_working_number thompson_aa_wrf39_graupel_finalize
+    thompson_aa_wrf39_graupel_intercept thompson_aa_wrf39_graupel_sediment_64 thompson_aa_wrf39_ice_sediment_64
+    thompson_aa_wrf39_rain_sediment_64 thompson_aa_wrf39_snow_sediment_64 thompson_aa_wrf39_start_emission
+    thompson_aa_wrf39_warm_snow_boost thompson_adapter_entry thompson_adapter_finish thompson_adapter_masks
+    thompson_adapter_prepare thompson_classic_graupel_number_finalize thompson_classic_graupel_number_init
+    thompson_cloud_saturation_adjust_with_presence thompson_cloud_sediment_levels_64_with_density_and_masks
+    thompson_effective_radius thompson_final_phase_cleanup_with_columns thompson_frozen_vapor_cloud_network
+    thompson_graupel_fallout_column_mask thompson_graupel_sediment_levels_64_with_density_and_column_mask_and_shadow
+    thompson_hydrometeor_column_mask thompson_ice_sediment_levels_64_with_density
+    thompson_rain_evaporation_with_density_history_and_presence thompson_rain_sediment_levels_64_with_presence
+    thompson_set_graph_dt thompson_set_graph_dt_active
+    thompson_snow_sediment_levels_64_with_rain_profile_and_presence thompson_warm_frozen_source_network
+    tiedtke_column tke_budget_accumulate topo_wind_static ucm_column_test ucm_noah_after_lsm ucm_noahmp_after_lsm
+    ucm_overrides upper_wind_limiter urban_bep_class_init urban_bep_column urban_bep_couple urban_bep_sfcdiag
+    urban_bep_view_init wdm5_column wdm6_column wdm7_column wsm3_column wsm5_column wsm5_refl10cm_column
+    wsm6_refl10cm_column wsm6r_column wsm6r_effective_radii ysu_column
+""".split())
+#: Of the same units, kernels those forecasts did not launch: other column heights, output options and probes.  They are
+#: compiled with their unit.
+BESIDE = frozenset("""
+    accumulate_sumflux advance_exact_frame_mu_t advance_mu_th_msf advance_nested_phi_w advance_specified_phi_w
+    advance_uv advance_w_phi_msf apply_emdiv gsfcgce_refl_column horizontal_cast horizontal_envelope
+    horizontal_nearest k_esat k_ragrb k_sfcdif1 k_stomata k_vegeflux k_vegeflux_stc3 kf_trigger2_tpart
+    kf_trigger3_dtrh_probe mo_refl10cm mo_sediment_256 morrison_aero_finalize morrison_aero_process
+    morrison_aero_sediment name nest_adjust_tempqv nest_bdy_interp1 nest_bdy_interp1_all_sides nest_blend_terrain
+    nest_copy_fcn nest_smooth_i nest_smooth_j noah_column_fasdas noah_column_irrigation noah_column_urban_fasdas
+    noah_initialize_sh2o noah_mosaic_column noah_mosaic_ucm_column noahmp_driver_snow_init noahmp_energy_assembly
+    noahmp_energy_tanhf_probe noahmp_glacier_column noahmp_leaf_csnow noahmp_leaf_esat noahmp_leaf_rosr12
+    noahmp_leaf_tdfcnd noahmp_leaf_wdfcnd1 noahmp_leaf_wdfcnd2 noahmp_rad_albedo noahmp_rad_groundalb
+    noahmp_rad_libm_probe noahmp_rad_snow_age noahmp_rad_snowalb_class noahmp_rad_surrad noahmp_rad_twostream
+    noahmp_radiation_batch noahmp_thermal_frh2o noahmp_thermal_hrt noahmp_thermal_hstep noahmp_thermal_rosr12_probe
+    noahmp_tsnosoi_core nssl2_cd_gs_counts nssl2_cd_gs_finish nssl2_cd_gs_groups nssl2_cd_gs_prefix
+    nssl2_cd_sediment nssl2_cloud_sediment_256 nssl2_cloud_sediment_64 nssl2_graupel_sediment_256
+    nssl2_graupel_sediment_64 nssl2_graupel_sediment_cached_256 nssl2_gs_init_tables nssl2_hail_sediment_256
+    nssl2_hail_sediment_64 nssl2_hail_sediment_cached_256 nssl2_ice_sediment_256 nssl2_ice_sediment_64
+    nssl2_rain_sediment_256 nssl2_rain_sediment_64 nssl2_snow_sediment_256 nssl2_snow_sediment_64 p3k_probe_infix
+    p3k_probe_rn p3k_reflectivity_c2 pxlsm_initialize_sh2o refl10cm_kessler_cell refl10cm_lin_column
+    refl10cm_morrison_aero_column refl10cm_morrison_column refl10cm_wsm6_column relocation_nearest_donor rlw_cldprmc
+    rlw_cldprmc_coalesced rlw_inatm rlw_inatm_coalesced rlw_rtrn_accum rlw_rtrn_accum_coalesced rlw_rtrn_accum_rows
+    rlw_rtrn_cloudy_layers rlw_rtrn_final rlw_rtrn_final_coalesced rlw_rtrn_march rlw_rtrn_march_accum_fused
+    rlw_rtrn_march_accum_ordered rlw_rtrn_march_coalesced rlw_rtrn_march_inline rlw_rtrn_prol
+    rlw_rtrn_prol_coalesced rlw_rtrn_prol_gpoints rlw_rtrn_secdiff rlw_rtrn_secdiff_coalesced rlw_setcoef
+    rlw_setcoef_layers rlw_taugb1 rlw_taugb10 rlw_taugb11 rlw_taugb12 rlw_taugb13 rlw_taugb14 rlw_taugb15
+    rlw_taugb16 rlw_taugb2 rlw_taugb3 rlw_taugb4 rlw_taugb5 rlw_taugb6 rlw_taugb7 rlw_taugb8 rlw_taugb9
+    rlw_taumol_batched rlw_taut rlw_taut_coalesced rrtmg_aer3_smoke_sw_optics rrtmg_aer3_typed_sw_optics
+    rrtmg_smoke_aod rrtmg_smoke_dry_density rrtmg_smoke_posted_inverse rrtmgp_append_profile_fp64
+    rrtmgp_finalize_cloud_lw rrtmgp_finalize_cloud_sw rrtmgp_gas_optics rrtmgp_gas_optics_reference
+    rrtmgp_interpolation_inline_reference rrtmgp_planck_sources rrtmgp_prepare_sw_inputs_fp64
+    thompson_aa_cloud_sediment_256 thompson_aa_cloud_sediment_256_diagnostic
+    thompson_aa_cloud_sediment_256_with_masks thompson_aa_cloud_sediment_256_with_rain thompson_aa_cloud_sediment_64
+    thompson_aa_cloud_sediment_64_diagnostic thompson_aa_cloud_sediment_64_with_masks
+    thompson_aa_cloud_sediment_64_with_rain thompson_aa_effective_radius_metres thompson_aa_entry_warm_mask
+    thompson_aa_graupel_number_finalize thompson_aa_graupel_number_init thompson_aa_graupel_sediment_256
+    thompson_aa_graupel_sediment_64 thompson_aa_graupel_sediment_levels_64 thompson_aa_hail_exner
+    thompson_aa_hail_graupel_entry thompson_aa_hail_graupel_sediment_256 thompson_aa_hail_graupel_sediment_64
+    thompson_aa_hail_graupel_terminal thompson_aa_hail_size thompson_aa_hail_size_maximum
+    thompson_aa_ice_sediment_accumulate_256 thompson_aa_ice_sediment_accumulate_64
+    thompson_aa_probe_frozen_constants thompson_aa_probe_warm_frozen_rates thompson_aa_probe_warm_rates
+    thompson_aa_rain_sediment_accumulate_256 thompson_aa_rain_sediment_accumulate_64 thompson_aa_refl10cm
+    thompson_aa_snow_sediment_256 thompson_aa_snow_sediment_64 thompson_aa_snow_sediment_levels_64
+    thompson_aa_state_finalize thompson_aa_surface_precipitation thompson_aa_terminal_rain_ice
+    thompson_aa_working_cloud thompson_aa_wrf39_graupel_sediment_256 thompson_aa_wrf39_ice_sediment_256
+    thompson_aa_wrf39_rain_sediment_256 thompson_aa_wrf39_snow_sediment_256 thompson_cloud_freezing
+    thompson_cloud_saturation_adjust thompson_cloud_saturation_adjust_with_density
+    thompson_cloud_saturation_adjust_with_history thompson_cloud_saturation_adjust_with_state
+    thompson_cloud_sediment_256 thompson_cloud_sediment_256_with_density
+    thompson_cloud_sediment_256_with_density_and_masks thompson_cloud_sediment_256_with_density_and_rain
+    thompson_cloud_sediment_64 thompson_cloud_sediment_64_with_density
+    thompson_cloud_sediment_64_with_density_and_masks thompson_cloud_sediment_64_with_density_and_rain
+    thompson_cold_cloud_source_network thompson_cold_rain_snow_graupel_network thompson_cold_rain_source_network
+    thompson_final_phase_cleanup thompson_frozen_vapor_network thompson_graupel_cloud_riming
+    thompson_graupel_melting thompson_graupel_sediment_256 thompson_graupel_sediment_256_with_density
+    thompson_graupel_sediment_256_with_density_and_column_mask
+    thompson_graupel_sediment_256_with_density_and_column_mask_and_shadow thompson_graupel_sediment_256_with_number
+    thompson_graupel_sediment_256_with_number_and_density thompson_graupel_sediment_64
+    thompson_graupel_sediment_64_with_density thompson_graupel_sediment_64_with_density_and_column_mask
+    thompson_graupel_sediment_64_with_density_and_column_mask_and_shadow thompson_graupel_sediment_64_with_number
+    thompson_graupel_sediment_64_with_number_and_density thompson_graupel_sublimation thompson_ice_autoconversion
+    thompson_ice_deposition thompson_ice_nucleation thompson_ice_sediment_256 thompson_ice_sediment_256_with_density
+    thompson_ice_sediment_64 thompson_ice_sediment_64_with_density thompson_microphysics_columns
+    thompson_rain_evaporation thompson_rain_evaporation_with_density
+    thompson_rain_evaporation_with_density_and_graupel_melt_marker thompson_rain_evaporation_with_density_history
+    thompson_rain_evaporation_with_state thompson_rain_freezing thompson_rain_graupel_collection
+    thompson_rain_ice_collection thompson_rain_sediment_256 thompson_rain_sediment_256_with_density
+    thompson_rain_sediment_256_with_presence thompson_rain_sediment_64 thompson_rain_sediment_64_with_density
+    thompson_rain_sediment_64_with_presence thompson_rain_self_collection thompson_rain_snow_collection
+    thompson_snow_cloud_riming thompson_snow_ice_collection thompson_snow_melting thompson_snow_rime_conversion
+    thompson_snow_sediment_256 thompson_snow_sediment_256_with_density thompson_snow_sediment_256_with_melt_rain
+    thompson_snow_sediment_256_with_melt_rain_and_density thompson_snow_sediment_256_with_melt_rain_and_state
+    thompson_snow_sediment_256_with_melt_rain_and_state_and_boost thompson_snow_sediment_256_with_rain_profile
+    thompson_snow_sediment_256_with_rain_profile_and_presence thompson_snow_sediment_256_with_state
+    thompson_snow_sediment_256_with_state_and_boost thompson_snow_sediment_64 thompson_snow_sediment_64_with_density
+    thompson_snow_sediment_64_with_melt_rain thompson_snow_sediment_64_with_melt_rain_and_density
+    thompson_snow_sediment_64_with_melt_rain_and_state thompson_snow_sediment_64_with_melt_rain_and_state_and_boost
+    thompson_snow_sediment_64_with_rain_profile thompson_snow_sediment_64_with_rain_profile_and_presence
+    thompson_snow_sediment_64_with_state thompson_snow_sediment_64_with_state_and_boost thompson_snow_sublimation
+    thompson_warm_autoconversion thompson_warm_process_network thompson_warm_rain_collection
+    thompson_warm_saturation_adjust update_mudf wrf_stock_aer3_diagnostics wrf_stock_aer3_diagnostics_fast
+    wrf_stock_aer3_optics wsm6_column ysu_column_bep ysu_column_topo zero_sumflux
+""".split())
+#: Of the same units, kernels no program of the package launches.
+NOT_LAUNCHED = frozenset("""
+    bmj_init_tables cam_solar_finish gsfcsw_math_probe rsw_witness_bind sbu_ylin_helpers sfclay_classic_atanf_probe
+    sfclay_classic_table shinhong_partition_probe shinhong_tanhf_probe
+""".split())

@@ -423,6 +423,10 @@ pub fn build_from_parent(cfg: &ParentConfig) -> MpasResult<ParentReceipt> {
         fg_interval_seconds: cfg.fg_interval_seconds,
         oned_underflow: Underflow::Preserve,
         physics_mode: crate::lbc::PhysicsMode::Exact,
+        first_guess_hydrometeors: false,
+        column_cloud: false,
+        condensate_load: false,
+        corrections: Default::default(),
         attr_overrides: cfg.attr_overrides.clone(),
         provenance: format!(
             "{} | route=parent-native source-row={} parent-grid={} one-cell-edges={}",
@@ -920,6 +924,19 @@ fn build_one_time(
         }
     }
 
+    // Ice, snow, graupel and the numbers, where the parent publishes them.  Written as zeros they would
+    // drive a two-moment child's edge towards mass with no number, so an absent one is left out instead.
+    let mut extra_p: Vec<(&'static str, Vec<Vec<f32>>)> = Vec::new();
+    for (role, species) in crate::lbc::source::PROGNOSTIC_HYDROMETEORS {
+        if row.name_of(role).is_none() {
+            continue;
+        }
+        match optional_cells(role)? {
+            Some(columns) => extra_p.push((species, columns)),
+            None => receipt.roles_absent.push(role.label().to_string()),
+        }
+    }
+
     let u_flat = reader.read(row, Role::EdgeNormalWind)?;
     let u_p = split_columns(
         u_flat,
@@ -952,7 +969,7 @@ fn build_one_time(
     }
 
     // The vertical remap, per child cell.
-    type Cols = (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, usize);
+    type Cols = (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, usize, Vec<Vec<f32>>);
     let cells: Vec<Cols> = (0..n_cells)
         .into_par_iter()
         .map(|c| {
@@ -1013,6 +1030,16 @@ fn build_one_time(
                     .collect(),
             };
 
+            let extra: Vec<Vec<f32>> = extra_p
+                .iter()
+                .map(|(_, src)| {
+                    remap(src, Extrap::Constant, &mut scratch)
+                        .into_iter()
+                        .map(|v| clamp(v, &mut clamped))
+                        .collect()
+                })
+                .collect();
+
             // Vertical velocity lives on the layer interfaces, and its own top
             // and bottom are the child's rigid lid and ground: the reference
             // stream writes zero there and so does this.
@@ -1031,7 +1058,7 @@ fn build_one_time(
                 .unwrap_or(wscratch[pz]);
             }
 
-            (qv, qc, qr, rho, theta, w, clamped)
+            (qv, qc, qr, rho, theta, w, clamped, extra)
         })
         .collect();
     receipt.negative_mixing_ratios_clamped = cells.iter().map(|c| c.6).sum();
@@ -1063,7 +1090,11 @@ fn build_one_time(
     let mut lbc_rho = Vec::with_capacity(n_cells * nz);
     let mut lbc_theta = Vec::with_capacity(n_cells * nz);
     let mut lbc_w = Vec::with_capacity(n_cells * nzp1);
-    for (qv, qc, qr, rho, theta, w, _) in &cells {
+    let mut lbc_extra: Vec<Vec<f32>> = extra_p.iter().map(|_| Vec::with_capacity(n_cells * nz)).collect();
+    for (qv, qc, qr, rho, theta, w, _, extra) in &cells {
+        for (flat, column) in lbc_extra.iter_mut().zip(extra) {
+            flat.extend_from_slice(column);
+        }
         lbc_qv.extend_from_slice(qv);
         lbc_qc.extend_from_slice(qc);
         lbc_qr.extend_from_slice(qr);
@@ -1084,6 +1115,7 @@ fn build_one_time(
         qv: &lbc_qv,
         qc: &lbc_qc,
         qr: &lbc_qr,
+        extra: extra_p.iter().map(|(species, _)| *species).zip(lbc_extra.iter().map(Vec::as_slice)).collect(),
         u: &lbc_u,
         w: &lbc_w,
         rho: &lbc_rho,

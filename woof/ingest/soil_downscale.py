@@ -817,20 +817,37 @@ INGEST_TABLE_ROWS = key_rows(
            "downscale the initial land soil state below the forcing's "
            "mesh; false keeps WPS's plain interpolation"),
     # The GFS route's three preparation choices (woof.case_data.
-    # gfs_preparation_policy).  They lived only in [case_data], which a
+    # gfs_preparation_policy); gfs_snow_convention acts on every route whose
+    # snow water is NCEP's.  They lived only in [case_data], which a
     # `woof domain` / `woof go` GFS config does not carry and cannot
     # carry without declaring the ERA5 route's forcing, Vtable and the rest,
     # so on the prepared GFS route the switches could not be set at all
     # (door item 7, 2026-11-12).  [case_data] still accepts them.
+    KeyRow("cloud_fields", "string", "source",
+           "cloud water, cloud ice, rain, snow and graupel of a start and its "
+           "edges: source takes what the source publishes; wrf takes only what "
+           "its WPS Vtable reads, so a GFS, ERA5 or ECMWF start is clear, and is "
+           "the default under strict numerics and wrf_compat"),
     KeyRow("gfs_lake_ice", "string", "observed",
-           "GFS route lake ice: observed starts lakes the IMS analysis sees "
-           "frozen as ice; wps keeps the forcing's ice and fetches nothing"),
-    KeyRow("gfs_lake_skin", "string", "wps",
-           "GFS route lake skin temperature: wps takes the nearest GFS "
-           "water; air_temperature takes 2 m air past the inland-water reach"),
+           "the name lake_ice had while the GFS route alone read it; still read"),
+    KeyRow("gfs_lake_skin", "string", "air_temperature",
+           "GFS route lake skin temperature: air_temperature gives a lake with "
+           "no GFS water near it the day's mean 2 m air; wps takes the nearest "
+           "GFS water however far, and is the default under strict numerics "
+           "and wrf_compat"),
     KeyRow("gfs_snow_convention", "string", "wps",
-           "GFS route snow: wps doubles WEASD and derives SNOWH; raw keeps "
-           "the decoded WEASD and SNOD"),
+           "snow water of NCEP's global files, read or borrowed: wps doubles "
+           "WEASD, as WPS does; raw keeps the published WEASD and SNOD"),
+    KeyRow("lake_ice", "string", "observed",
+           "lake ice of a start: observed freezes the lakes the daily IMS "
+           "analysis sees frozen; wps keeps the source's own ice and fetches "
+           "nothing. Unset, a source with lake ice of its own keeps it, and so "
+           "does every source but GFS under strict numerics and wrf_compat"),
+    KeyRow("snow_depth", "string", "source",
+           "snow depth of a start: source takes the depth or density the "
+           "source or its lender publishes; wrf lays GFS's, ERA5's and a "
+           "lent snow water at real.exe's 200 kg/m3, and is the default "
+           "under water_temperature_policy = wrf_compat"),
 )
 INGEST_TABLE_KEYS = tuple(INGEST_TABLE_ROWS)
 
@@ -838,9 +855,12 @@ INGEST_TABLE_KEYS = tuple(INGEST_TABLE_ROWS)
 #: default.  Kept equal to the [case_data] spellings (woof.case_data
 #: GFS_LAKE_ICE_CHOICES / GFS_LAKE_SKIN_CHOICES, tests/test_lake_ice.py).
 INGEST_TABLE_CHOICES = {
+    "cloud_fields": ("source", "wrf"),
     "gfs_lake_ice": ("observed", "wps"),
-    "gfs_lake_skin": ("wps", "air_temperature"),
+    "gfs_lake_skin": ("air_temperature", "wps"),
     "gfs_snow_convention": ("wps", "raw"),
+    "lake_ice": ("observed", "wps"),
+    "snow_depth": ("source", "wrf"),
 }
 
 
@@ -984,10 +1004,13 @@ def soil_mesh_plan_from_case(source_snapshot, target, case_data=None, *,
         # A projected source declares its spacing and the sphere it is
         # measured on (mapping.grid.parameters, required on every
         # projected mapping).
+        from woof.source_coverage import source_sphere_radius_m
+
         parameters = projection["parameters"]
         return SoilMeshPlan.from_nominal_spacing(
             (parameters["dx_m"], parameters["dy_m"]), target_spacing_m,
-            source_earth_radius_m=parameters["earth_radius_m"],
+            source_earth_radius_m=source_sphere_radius_m(
+                parameters["earth_radius_m"], parameters["shape_of_earth"]),
             target_earth_radius_m=EARTH_RADIUS_M,
             enabled=resolved_enabled)
     if projection is not None:

@@ -971,7 +971,7 @@ def prepare_streamed_restart(path, store, cfg, *, scalars, setup,
         temp = path.with_name(path.name + ".tmp")
         try:
             # np.savez's archive, byte for byte, from every core.
-            from woof.io.parallel_npz import write_npz
+            from woof.io.restart import write_npz
             write_npz(temp, body)
             restart.fsync_file(temp)
             os.replace(temp, path)
@@ -1030,7 +1030,7 @@ def validate_streamed_restart(path, store, cfg, *, setup, template_state,
     sibling, without reopening any input file. The existing single-domain
     reader calls that method immediately after validation.
     """
-    from woof.io import restart
+    from woof.io import restart, restart_continuation
 
     from tilestream import physics_inventory as _physinv
 
@@ -1065,13 +1065,15 @@ def validate_streamed_restart(path, store, cfg, *, setup, template_state,
     # They join the same exact member/shape/dtype validation before mutation.
     whole_store = _store_arrays(store)
     arrays = _checkpoint_carriers(whole_store, extra_scratch_slots)
+    longer_run = restart_continuation.longer(header, cfg)
     with domain_header_view(setup, template_state, arrays, elapsed) as view:
         stream_header = header.get(restart.BOUNDARY_STREAM_HEADER_KEY)
         preserved_prefix = isinstance(stream_header, dict)
         if preserved_prefix:
             live_head = getattr(getattr(view.lateral_boundaries, "intervals", None),
                                 "head_sha256", None)
-            if live_head is not None and live_head != stream_header.get("head_sha256"):
+            if (live_head is not None and live_head != stream_header.get("head_sha256")
+                    and not longer_run):
                 raise RestartRefused(
                     f"restart file {path} was written against the prepared head "
                     f"{stream_header.get('head_sha256')}, and this run streams "
@@ -1083,10 +1085,14 @@ def validate_streamed_restart(path, store, cfg, *, setup, template_state,
                 restart._require_preserved_forcing_prefix(
                     header, restart._stored_prefix_view(header, view, path=path),
                     cfg, path=path, elapsed=elapsed)
+        elif (longer_run and restart_continuation.same_start_and_forcing(
+                header, view, elapsed)):
+            live_setup = header["setup_fingerprint"]
         else:
             live_setup = restart.setup_fingerprint(view)
-        live_phys = restart._json_sha256(
-            restart.physics_setup_identity(view, cfg))
+        with _as_refusal(f"restart file {path} was written on a different "
+                         "resolved physics setup"):
+            restart._require_physics_setup_match(header, view, cfg, path)
         live_clock = restart.root_external_lbc_clock_identity(view, cfg)
         # woof's own scheme-specific FILE refusals, against the store's
         # domain-shaped slots: an mp28 file that omits an aerosol tracer or
@@ -1123,11 +1129,6 @@ def validate_streamed_restart(path, store, cfg, *, setup, template_state,
             f"({header['setup_fingerprint'][:16]} vs {live_setup[:16]}): "
             "base state / coordinates / map factors / LBC tables.  Rebuild "
             "the identical preparation before restoring.")
-    if header["physics_setup_fingerprint"] != live_phys:
-        raise RestartRefused(
-            f"restart file {path} was written on a different resolved "
-            f"physics setup ({header['physics_setup_fingerprint'][:16]} vs "
-            f"{live_phys[:16]})")
 
     manifest = header["array_manifest"]
     if set(stored) != set(manifest):

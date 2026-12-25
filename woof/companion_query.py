@@ -59,5 +59,5 @@ def _json_value(value):
 
 def register_cli(subparsers):
     parser = subparsers.add_parser("companion-query", help="read saved configuration and native domain outlines as JSON")
-    parser.add_argument("config", type=Path)
+    parser.add_argument("config", type=Path, help="the saved experiment configuration to read")
     parser.set_defaults(func=main)

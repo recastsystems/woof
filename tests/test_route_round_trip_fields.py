@@ -511,6 +511,22 @@ def test_slope_radiation_and_terrain_shading_reach_both_halves(tmp_path):
         assert native[key] == stock[key]
 
 
+@pytest.mark.parametrize("settings", [
+    {"moist_adv_opt": 3, "scalar_adv_opt": 3}, {"moist_adv_opt": 4, "scalar_adv_opt": 4}, {"moist_adv_opt": 2}, {"scalar_adv_opt": 2},
+    {"momentum_adv_opt": 3}, {"h_mom_adv_order": 3}, {"damp_opt": 1},
+    {"momentum_adv_opt": 3, "moist_adv_opt": 4, "scalar_adv_opt": 4, "h_mom_adv_order": 5, "v_mom_adv_order": 5,
+     "h_sca_adv_order": 5, "v_sca_adv_order": 5}])
+def test_the_transport_choices_reach_both_halves(tmp_path, settings):
+    """The pair said the usual transport whatever the TOML chose, so the route refused every other choice."""
+
+    exp, paths = _emit(tmp_path, "transport", **settings)
+    for domain, replayed in zip(exp.domains, _replay(paths).domains):
+        assert {key: getattr(replayed.run, key) for key in settings} == settings
+    native, stock = (parse_namelist(paths[half])["dynamics"] for half in ("namelist_input", "stock_namelist_input"))
+    # An order at WRF's default is not written.
+    assert all(native.get(key) == stock.get(key) for key in settings)
+
+
 def test_noah_mosaic_reaches_both_halves(tmp_path):
     from woof.companion_domains import candidate_wps_text
 
@@ -817,3 +833,40 @@ def test_a_default_emission_names_neither_option(tmp_path):
         text = paths[half].read_text(encoding="utf-8")
         assert " use_theta_m                         = 0,\n" in text
         assert "do_avgflx_em" not in text
+
+
+def test_the_cam_radiation_keeps_the_pairs_fixed_gases(tmp_path):
+    """The native half leaves ghg_input out, which stands for 0.  The importer
+    read 1 there for CAM (WRF v4's default), so every HRRR start with the CAM
+    radiation was refused: "ghg_input: config 0 vs namelist 1"."""
+    exp, paths = _emit(tmp_path, "cam", ra_lw_physics=3, ra_sw_physics=3,
+                       swint_opt=0, aer_opt=0, rrtmg_cloud_optics_form="wrf_461",
+                       wrf_rrtmg_compatibility="none")
+    native = parse_namelist(paths["namelist_input"])
+    assert "ghg_input" not in native["physics"]
+    assert exp.root.run.ghg_input == 0
+
+
+def test_the_time_varying_gases_are_written_in_both_halves(tmp_path):
+    """A suite with the CAM radiation asks for ghg_input = 1; the native half
+    had no word for it, so every HRRR start of it was refused: "ghg_input:
+    config 1 vs namelist 0" (24 December 2026)."""
+    from woof.hrrr_hierarchy_direct import _require_raw_stock_delta
+
+    for name, radiation in (("cam", 3), ("rrtmg", 4)):
+        exp, paths = _emit(tmp_path, name, ra_lw_physics=radiation, ra_sw_physics=radiation,
+                           swint_opt=0, aer_opt=0, rrtmg_cloud_optics_form="wrf_461",
+                           wrf_rrtmg_compatibility="none", ghg_input=1)
+        assert exp.root.run.ghg_input == 1
+        for half in ("namelist_input", "stock_namelist_input"):
+            assert parse_namelist(paths[half])["physics"]["ghg_input"] == [1]
+    assert "physics.ghg_input" not in _require_raw_stock_delta(
+        paths["namelist_input"], paths["stock_namelist_input"])["allowed_deltas"]
+
+
+def test_the_radii_switch_of_madwrf_is_written(tmp_path):
+    """use_mp_re = 0 (MAD-WRF's cloud scheme) was left out of the pair and read
+    back as WRF's default of 1, so every HRRR start with that scheme was refused."""
+    exp, paths = _emit(tmp_path, "radii", use_mp_re=0, aer_opt=0)
+    for half in ("namelist_input", "stock_namelist_input"):
+        assert parse_namelist(paths[half])["physics"]["use_mp_re"] == [0]

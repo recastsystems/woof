@@ -88,9 +88,13 @@ def lts_run_facts(history):
             "memory_pool_peak_bytes_per_card": record.get("memory_pool_peak_bytes_per_card")}
 
 
-def read_manifest(path, count=20, resolution=60, *, forecast_only=False):
+def read_manifest(path, count=20, resolution=60, *, forecast_only=False, forecast_flags=()):
+    """The manifest's members. ``forecast_flags``: the command line's own, added after the manifest's for every
+    member (a member's own flags still come last)."""
     path = Path(path).resolve()
     data = json.loads(path.read_text(encoding="utf-8"))
+    if forecast_flags:
+        data["forecast_flags"] = [*data.get("forecast_flags", []), *(str(flag) for flag in forecast_flags)]
     if data.get("schema") != SCHEMA:
         raise EnsembleRefusal(f"{path}: expected {SCHEMA}; an untyped roster could mix cycles or meshes")
     if count < 1 or (count < 2 and not forecast_only):
@@ -154,7 +158,7 @@ def read_manifest(path, count=20, resolution=60, *, forecast_only=False):
         # is manifest rows, not a second launcher.
         row["forecast_flags"] = row.get("forecast_flags", [])
         check_flags(row["forecast_flags"], f"member {name}")
-        from .stochastic import member_options, member_number
+        from .stochastic import ensemble_seed, member_options, member_number
         source_count = data.get("source_members", count)
         explicit = {}
         # Finish the shared scope before applying member overrides. A shared
@@ -167,7 +171,7 @@ def read_manifest(path, count=20, resolution=60, *, forecast_only=False):
                     explicit.update(json.loads(flags[i+1]))
                 elif flag.startswith('--stochastic='):
                     explicit.update(json.loads(flag.split('=',1)[1]))
-        seed = explicit.pop("seed", data.get("stochastic_seed", 53))
+        seed = ensemble_seed(explicit.pop("seed", None), data.get("stochastic_seed"), start_time=data["start_time"])
         identity = explicit.pop("member", member_number(name))
         row["stochastic"] = member_options(identity, seed=seed,
             source_members=source_count, ensemble_size=count, **explicit)
@@ -256,30 +260,33 @@ def validate_inputs(data, members=None, state_hashes=None, reference_path=None):
                 "levels": len(reference.dimensions["nVertLevels"]), "nominal_km": nominal}
 
 
-def recenter(paths, analysis, output, humidity="additive"):
+def recenter(paths, analysis, output, humidity="relative"):
     """Analysis plus member-minus-mean on the GPU (:func:`woof.hex.recentre.recentre_files`), one file per member.
 
-    ``humidity="relative"`` (opt-in here) takes the perturbation of every non-negative quantity (vapour, condensate,
-    snow water and depth on the ground) as a ratio: q = analysis_q * member_q / mean q (analysis_q where every member
-    has none), never negative and centred on the analysis exactly (the members' mean ratio is 1). It reads a negative
+    ``humidity="relative"`` (the default, as on ``recentre`` and ``regional``) takes the perturbation of every non-negative quantity (vapour, condensate,
+    snow water and depth on the ground) as a ratio: vapour = analysis * member / mean; condensate and snow =
+    analysis * (member + analysis) / (mean + analysis), so that one member never gets the rain of all (analysis where every
+    member has none). Never negative and centred on the analysis exactly (the members' mean ratio is 1). It reads a negative
     vapour value in a start as zero: the init door writes some (30 Nov 2026 on the same globe: 19,583 cell-levels down
     to -0.31 g/kg in the RRFS-GFS start and 137,791 to 226,102 down to -0.48 g/kg in each GEFS start, levels 12-40),
     and a ratio of negative values is not a humidity. THE BREAKAGE IT PREVENTS (30 Nov 2026, 27 Nov 06Z, 1,618,298-cell
     24/3 km globe): an RRFS-GFS blended analysis plus GEFS 0.5 degree member-minus-mean perturbations made qv negative
     in 270,283 to 354,830 of 95,479,582 cell-levels per member (levels 8-58, down to -2.4 g/kg), where the analysis is
-    drier than the GEFS spread, so the additive default refused every member. Every other field stays additive and
-    refused as before; number concentrations move as a ratio (woof.hex.recentre.FIELD_KINDS).
+    drier than the GEFS spread, so the additive form, the default here until 0.7.15, refused every member. Every
+    other field is additive; number concentrations move as a ratio (woof.hex.recentre.FIELD_KINDS). ``specific`` (also
+    spelled ``additive``) adds the perturbation of water and snow too.
 
     Reject inadmissible humidity/density instead of clipping perturbations.  The caller runs the regular cold-start
     door which rebuilds coupled fields.  The arithmetic is the GPU's; no card refuses in one line (no CPU path).
     The facts (fields, spread before and after, device) are written to ``output/recentre-receipt.json``.
     """
-    from .recentre import recentre_files
-    if humidity not in ("additive", "relative"):
-        raise EnsembleRefusal(f"recenter humidity must be additive or relative, not {humidity!r}")
+    from .recentre import HUMIDITY, humidity_word, recentre_files
+    humidity = humidity_word(humidity)
+    if humidity not in HUMIDITY:
+        raise EnsembleRefusal(f"recenter humidity must be relative or specific, not {humidity!r}")
     output = Path(output); output.mkdir()
     targets = [output / f"member-{index+1:03d}.nc" for index in range(len(paths))]
-    facts = recentre_files(paths, analysis, targets, humidity={"additive": "specific"}.get(humidity, humidity),
+    facts = recentre_files(paths, analysis, targets, humidity=humidity,
                            labels=[f"member {index+1}" for index in range(len(paths))])
     write_json(output / "recentre-receipt.json", facts)
     return targets
@@ -798,14 +805,14 @@ def export_ensemble(data, output, receipt, hours, io_workers):
 def run_ensemble(args):
     # THE BREAKAGE IT PREVENTS: --recenter-humidity relative with no --analysis recentres nothing, so the members
     # would run unrecentred while the command line says they were recentred as a ratio.
-    if getattr(args, "recenter_humidity", "additive") != "additive" and not args.analysis:
+    if getattr(args, "recenter_humidity", None) is not None and not args.analysis:
         raise EnsembleRefusal(f"--recenter-humidity {args.recenter_humidity} sets how --analysis recentres the members; "
                               "without --analysis nothing is recentred")
     from woof.output_formats import argument_values, options
     output_rows, output_store = options(args)
     started = time.monotonic()
     data = read_manifest(args.manifest, args.members, args.resolution_km,
-                         forecast_only=args.forecast_only)
+                         forecast_only=args.forecast_only, forecast_flags=getattr(args, "forecast_arg", None) or ())
     if args.forecast_only and (args.discard_history or args.export_hours is not None or args.analysis):
         raise EnsembleRefusal("--forecast-only retains histories for scoring after command closure; "
                               "it cannot discard them, export JEDI states or recenter")
@@ -880,7 +887,7 @@ def run_ensemble(args):
     try:
         if args.analysis:
             new = recenter([r["init"] for r in data["members"]], args.analysis, output / "recentered",
-                           humidity=args.recenter_humidity)
+                           humidity=args.recenter_humidity or "relative")
             for row, path in zip(data["members"], new):
                 row["init"] = str(path)
                 row["source"] += f"; recentered on {args.analysis} sha256={digest(args.analysis)}"
@@ -1237,10 +1244,10 @@ def add_ensemble_parser(commands):
     parser.add_argument("--cycle-hours", type=float, default=1)
     parser.add_argument("--members-per-card", default="auto", help="auto from existing footprint model, or a positive integer")
     parser.add_argument("--analysis", type=Path, help="hex analysis in the forecast mesh order; recenter perturbations")
-    parser.add_argument("--recenter-humidity", choices=("additive", "relative"), default="additive",
-                        help="experimental, opt-in; with --analysis: water vapour, condensate and snow on the ground "
-                             "recentred additively (default) or as a ratio to the members' mean, which keeps a dry "
-                             "analysis plus a moister member spread non-negative")
+    from .recentre import HUMIDITY, humidity_word
+    parser.add_argument("--recenter-humidity", type=humidity_word, choices=HUMIDITY, default=None,
+                        help="with --analysis: vapour, cloud and snow move as a ratio (relative, the "
+                             "default; never negative) or additively (specific; a negative member is refused)")
     parser.add_argument("--gpuwm-checkout", type=Path, help="pinned physics engine checkout; normal seam checks apply")
     parser.add_argument("--io-workers", type=int, default=8, help="isolated CPU export processes (default 8)")
     parser.add_argument("--history-every-minutes", type=int, default=60,
@@ -1268,4 +1275,6 @@ def add_ensemble_parser(commands):
     parser.add_argument("--export-dir", type=Path, default=None, help="frame mode: where MPAS-JEDI member files go (default --out)")
     parser.add_argument("--extract-grid-deg", type=float, default=None,
                         help="frame mode: regrid extracts to a global lat-lon grid of this step (compressed)")
+    from .forecast_flags import add_forecast_arg
+    add_forecast_arg(parser)
     parser.set_defaults(handler=run_ensemble)

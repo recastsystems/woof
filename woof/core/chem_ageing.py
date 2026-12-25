@@ -64,7 +64,7 @@ def launch_ageing(species, params, dt, *, workspace=None):
     The caller may retain and reuse it. Returns the workspace used.
     Device parameter arrays are trusted output from pack/upload_parameters.
     """
-    from woof.core.kernels import get_kernel
+    from woof.core.chem_forms import chem_kernel
     import cupy as cp
     shape, pointers = columns(species)
     n, (nz, ny, nx) = len(species), shape
@@ -79,7 +79,7 @@ def launch_ageing(species, params, dt, *, workspace=None):
           or workspace.dtype != np.float64 or not workspace.flags.c_contiguous):
         raise ValueError(f"workspace must be contiguous float64 with shape {wshape}")
     nc = ny * nx
-    get_kernel("chem_ageing", "chem_ageing_gocart")(
+    chem_kernel("chem_ageing", "chem_ageing_gocart", "CHEM_REAL_STEP")(
         ((nc+127)//128,), (128,),
         (pointers, *args, workspace, np.int32(n), np.int32(nz), np.int32(nc), dt))
     return workspace
@@ -169,11 +169,38 @@ def step(ctx, dt, ktau):
     if cache is None:
         ordered, dicts = participants(ctx.table)
         cache = chem.gocart_ageing_cache = (
-            ordered, upload_parameters(pack_parameters(dicts)))
-    ordered, params = cache
+            ordered, upload_parameters(pack_parameters(dicts)),
+            coproduct_targets(dicts))
+    ordered, params, targets = cache
     if not ordered:
         return
     workspace = getattr(chem, "gocart_ageing_work", None)
     workspace = launch_ageing([ctx.field(r) for r in ordered], params, dtstepc,
                              workspace=workspace)
     chem.gocart_ageing_work = workspace
+    floor_coproduct_targets([ctx.field(ordered[i]) for i in targets])
+
+
+def coproduct_targets(dicts):
+    """Indices, into :func:`participants`' rows, of the rows a co-product
+    lands on (oc2 under GOCART)."""
+    return tuple(sorted({d["aging"]["coproduct"]["to"] for d in dicts
+                         if "coproduct" in d.get("aging", {})}))
+
+
+def floor_coproduct_targets(fields):
+    """Keep a co-product's target at or above zero, in place.
+
+    WRF adds BC ageing's OC co-product with no floor
+    (module_gocart_aerosols.F:70, oc2 += 8*dBC2).  In a cell that holds
+    hydrophilic BC but no hydrophobic BC, BC1's floored loss
+    (max(c*exp(-kt), 1e-32) above a smaller c) is negative, dBC2 is about
+    -1e-32 and OC2 at its 1e-32 floor ends near -9e-32 (-3.7e-23 ug/kg),
+    which the forecast's health gate refuses (every species >= 0): a 12 km
+    smoke and EDGAR run stopped at hour 2.  Only such values change, to 0;
+    the kernel's arithmetic stays WRF's (test_chem_ageing_wrf471_parity).
+    """
+    import cupy as cp
+
+    for field in fields:
+        cp.maximum(field, 0, out=field)

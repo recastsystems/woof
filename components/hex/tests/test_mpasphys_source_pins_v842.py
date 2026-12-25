@@ -47,8 +47,31 @@ PINS = {
     'mpas_atmphys_driver_sfclayer.F:428': c.CitationPin('src/core_atmosphere/physics/mpas_atmphys_driver_sfclayer.F', 428, 428, 'fa4c64304b6326dc24804e6aba632ba487fe294e6ed12fc579b765e70e8a9434', 1),
     'mpas_atmphys_lsm_noahmpinit.F:289': c.CitationPin('src/core_atmosphere/physics/mpas_atmphys_lsm_noahmpinit.F', 289, 289, 'b87c4bd5db28bb1676ea86c743633be8c023c6b862b3d37e78750773cfb4eb46', 1),
     'mpas_atmphys_lsm_shared.F:42-52': c.CitationPin('src/core_atmosphere/physics/mpas_atmphys_lsm_shared.F', 42, 52, 'aa111132b5ff00e18b5bcf8498c4ca779d57dce39b6e0bfa72ae0dbfa8de1cde', 1),
+    # RP10: SFLX's own ground, cover and leaf resistance of a city cell.
+    'module_sf_noahlsm.F:437-444': c.CitationPin('src/core_atmosphere/physics/physics_wrf/module_sf_noahlsm.F', 437, 444, 'f4f8e95f216217f5c03f3dd22fccc751bbe3f20ebe5ed1283776833683b51d19', 1),
+    # RP12: the snow surface temperature of SNOPAC and of its glacial twin.
+    'module_sf_noahlsm.F:3253': c.CitationPin('src/core_atmosphere/physics/physics_wrf/module_sf_noahlsm.F', 3253, 3253, '0b949d38a79a80aabdd19b259c16336c184730e0b6c38bf245f10f30c2b14e96', 1),
+    'module_sf_noahlsm_glacial_only.F:963': c.CitationPin('src/core_atmosphere/physics/physics_wrf/module_sf_noahlsm_glacial_only.F', 963, 963, 'ed8499393bac827fc73beace6f1ea48a64b627dfe6384010b209445a4f127b4d', 1),
+    # LB1, LB2: the heat of precipitation in the snow surface's balance, on land, land ice and sea ice.
+    'module_sf_noahlsm.F:3236': c.CitationPin('src/core_atmosphere/physics/physics_wrf/module_sf_noahlsm.F', 3236, 3236, 'fa8a5daa5bc67317ab29c62620ef577b28c41604b2dd8731182c936a70161584', 1),
+    'module_sf_noahlsm_glacial_only.F:959': c.CitationPin('src/core_atmosphere/physics/physics_wrf/module_sf_noahlsm_glacial_only.F', 959, 959, '50f865b13e1061181a5f5bb9fa9554fbde833cf3b14b365774267b9284b49444', 1),
+    'module_sf_noah_seaice.F:927': c.CitationPin('src/core_atmosphere/physics/physics_wrf/module_sf_noah_seaice.F', 927, 927, '001d9f9b30ac6c75f60d931ab01224f1bfa5c21a1912bf5e9f27910019c963b2', 1),
     # Correct mode WB5 (merge/correct-mode-2): the WSM6 rain-out statement.
     'mp_wsm6.F90:1984': c.CitationPin('src/core_atmosphere/physics/physics_mmm/mp_wsm6.F90', 1984, 1984, '77e810fe4814dce0d4aee2cdd58ad2901a040e871c830af4308749cd75ac4d0b', 1),
+    # The corrections of 0.7.15 and 0.8.0: RP14 to RP18, PB6, SD1, UG1, AL1 and WB13.
+    'bl_mynn.F90:975-978': c.CitationPin('src/core_atmosphere/physics/physics_mmm/bl_mynn.F90', 975, 978, 'ece6afed0fc451d85323271e0ef33c97c57824d217b33bc15661604b0856dc12', 1),
+    'bl_ugwp.F:673-675': c.CitationPin('src/core_atmosphere/physics/physics_noaa/UGWP/bl_ugwp.F', 673, 675, '24bc68b5a1f83cdc4d934b43d6be98c56d655f0271011259d1fd991c1ff3d295', 1),
+    'module_ra_rrtmg_lw.F:11674': c.CitationPin('src/core_atmosphere/physics/physics_wrf/module_ra_rrtmg_lw.F', 11674, 11674, '348a7a0ab99de636d7c8da903d4a4a5a4ecb86a79e7d235803ddc69e2a2e8fa0', 1),
+    'module_ra_rrtmg_lw.F:12071-12127': c.CitationPin('src/core_atmosphere/physics/physics_wrf/module_ra_rrtmg_lw.F', 12071, 12127, 'c20a8a6f9816ba1c9e35e6b44f9036e0370171d63bf61f7d13f80d230d9195a1', 1),
+    'module_ra_rrtmg_sw.F:10145': c.CitationPin('src/core_atmosphere/physics/physics_wrf/module_ra_rrtmg_sw.F', 10145, 10145, '348a7a0ab99de636d7c8da903d4a4a5a4ecb86a79e7d235803ddc69e2a2e8fa0', 1),
+    'module_ra_rrtmg_sw.F:10344-10376': c.CitationPin('src/core_atmosphere/physics/physics_wrf/module_ra_rrtmg_sw.F', 10344, 10376, 'c55bbf70510bafffb5a2ec293597152a13f4dac77ed54c81739098511ddb3455', 1),
+    'module_ra_rrtmg_sw.F:10444-10488': c.CitationPin('src/core_atmosphere/physics/physics_wrf/module_ra_rrtmg_sw.F', 10444, 10488, '2addb7838e24f3e52dfbb536362eeda4872201a431369bba0c33795c59dc8ecd', 1),
+    'module_sf_noahlsm_glacial_only.F:279-282': c.CitationPin('src/core_atmosphere/physics/physics_wrf/module_sf_noahlsm_glacial_only.F', 279, 282, '3f2d03678c419f21dd06c7e1d613809f0c604a2e2d03d27b43872e12fc74319f', 1),
+    'mp_wsm6.F90:1932-1940': c.CitationPin('src/core_atmosphere/physics/physics_mmm/mp_wsm6.F90', 1932, 1940, 'd3460e37843e77a5aab132486ef346d4ef59ea053c3275be1bf60e6838a9d2a0', 1),
+    'mpas_atmphys_driver_radiation_lw.F:414-454': c.CitationPin('src/core_atmosphere/physics/mpas_atmphys_driver_radiation_lw.F', 414, 454, '8105e13c3d2424455cd1ee105c0bf90e0782a7793effb674d4d4b663021bd504', 1),
+    'mpas_atmphys_driver_radiation_sw.F:1009-1050': c.CitationPin('src/core_atmosphere/physics/mpas_atmphys_driver_radiation_sw.F', 1009, 1050, 'a125c74f4130052949e04dd64058aa0252e443c446f90b7bda2df4cd02a987f8', 1),
+    'mpas_geotile_manager.F:765': c.CitationPin('src/core_init_atmosphere/mpas_geotile_manager.F', 765, 765, 'e83559aeb7b0585f3b90792889d9640f048983a7de469df972cdc1d098b4385a', 1),
+    'mpas_init_atm_gwd.F:730-785': c.CitationPin('src/core_init_atmosphere/mpas_init_atm_gwd.F', 730, 785, '26bd1fd4cabff52349c1498ed5192d3a9bc64463e3401b54c0c49b946708330e', 1),
 }
 
 def test_driver_source_pins():

@@ -193,6 +193,11 @@ def cull_one(
     }
     if receipt.is_file():
         row["receipt"] = json.loads(receipt.read_text(encoding="utf-8"))
+    # A start's 2 m record lies beside it. Left behind, hour 0 of every region showed the first physics call's temperature.
+    from .start_two_metre import cut
+    two_metre = cut(parent, out)
+    if two_metre is not None:
+        row["start_two_metre"] = two_metre
     return row
 
 

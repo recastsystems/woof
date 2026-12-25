@@ -126,6 +126,8 @@ def test_a_member_forecast_that_fails_again_is_missing_and_the_ensemble_goes_on(
         m["init_returncode"] = 0
 
     def cli(argv, log, env):
+        if argv[0] == "products":       # the ensemble's own maps, after the members'
+            return 0
         roster = json.loads(Path(argv[argv.index("--members") + 1]).read_text())
         log.parent.mkdir(parents=True, exist_ok=True)
         if roster[0]["run_id"] == "mem002":

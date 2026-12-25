@@ -160,14 +160,18 @@ def test_the_forced_increment_lands_whole(arms):
 
 
 def _anomalies(arm, control):
-    """Per step: max |w - w_control| and the domain-mean |tendency of the
-    lowest-level pressure anomaly| (Pa/s), the MASPT of the insertion."""
+    """Per step: max |w - w_control| below the top quarter of the levels, and the domain-mean |tendency of the
+    lowest-level pressure anomaly| (Pa/s), the MASPT of the insertion.
+
+    The model top is open by default since 3.0.20 and moves with the column under it: a rebalance that has raised the
+    column lets the top itself settle, 0.19 m/s at the second step here, where a lid held it still.  Below it the
+    rebalance takes the first step's w from 0.166 to 0.034 m/s with either top."""
     import cupy as cp
 
     w_anom, p_tend = [], []
     prev = arm["p_start"] - control["p_start"]
     for (w, p0), (wc, p0c) in zip(arm["trace"], control["trace"]):
-        w_anom.append(float(cp.abs(w - wc).max()))
+        w_anom.append(float(cp.abs(w - wc)[:3*w.shape[0]//4].max()))
         now = p0 - p0c
         p_tend.append(float(cp.abs(now - prev).mean()) / DT)
         prev = now

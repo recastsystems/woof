@@ -1062,9 +1062,11 @@ def _arguments(parser):
     run.add_argument("--test-fail-step", type=int, default=None, help=argparse.SUPPRESS)
     run.set_defaults(func=_refusals_named(_cmd_run))
     compare = sub.add_parser("compare", help="byte comparison of two output folders, member by member")
-    compare.add_argument("a", type=Path)
-    compare.add_argument("b", type=Path)
-    compare.add_argument("--json", type=Path, default=None)
+    compare.add_argument("a", type=Path, help="the first les-batch output folder")
+    compare.add_argument("b", type=Path,
+                         help="the second les-batch output folder, compared byte for byte with the first, member by member")
+    compare.add_argument("--json", type=Path, default=None,
+                         help="also write the comparison, member by member, to this JSON file")
     compare.set_defaults(func=_refusals_named(_cmd_compare))
 
 

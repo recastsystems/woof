@@ -16,12 +16,13 @@ import sys
 import tempfile
 import time
 from collections.abc import Sequence as _ABCSequence
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Mapping, Sequence
 
 import numpy as np
 
 from woof import __version__
+from woof.boundary_fields import source_boundary_species
 from woof.bridges import decode_failure_message
 from woof.explain import warn
 from woof.vertical_adaptation import (
@@ -47,6 +48,9 @@ from woof.ingest.pressure_ladder import (
 from woof.ingest.source_coverage import (ForcingSeriesRefusal,
                                           PreparationRefusal,
                                           owns_source_coverage_refusal)
+from woof.ingest.ice_snow import THICKNESS
+from woof.ingest.leaf_water import SOURCE_FIELD as LEAF_WATER
+from woof.ingest.snow_placement import SnowChoices, sea_ice_as_published, source_snow_depth
 from woof.ingest.horiz import (
     _regular_coordinates,
     interpolate_era5_to_lambert,
@@ -90,6 +94,7 @@ from woof.ingest.preprocess_backend import (
 )
 from woof.ingest.real import initialize_real
 from woof.ingest.land_state import land_state_context
+from woof.ingest.start_air import correct_route_start
 from woof.ingest.ruc_soil import preprocess_land_surface_soil
 from woof.ingest.soil import (door_reconciled_soil_category,
                                soil_source_orography)
@@ -753,6 +758,100 @@ def _read_f32(path: Path, shape: tuple[int, ...]) -> np.ndarray:
     return value.reshape(shape).astype(np.float64)
 
 
+#: The five masses a GFS pgrb2.0p25 lead publishes, in the bridge's order.
+_HYDROMETEORS = ("QC", "QI", "QR", "QS", "QG")
+
+
+def _hydrometeor_environment(case_policy) -> dict[str, str]:
+    """``[ingest] cloud_fields`` as the decoder reads it."""
+
+    return {"GPUWM_GFS_HYDROMETEORS":
+            "source" if case_policy["cloud_fields"] == "source" else "wps"}
+
+
+def _gate_hydrometeors(gate: Mapping[str, str]) -> tuple[str, ...] | None:
+    """The masses a decode wrote, or ``None`` when it was not asked for any.
+
+    The row reads ``QC:22,QI:22,...`` (records found in each lead) or
+    ``none`` when the files carry no such record.  A decoder older than the
+    row wrote no mass either, and its decode is what ``wps`` asks for.
+    """
+
+    row = gate.get("hydrometeors")
+    if row is None:
+        return None
+    if row == "none":
+        return ()
+    names = tuple(item.split(":", 1)[0] for item in row.split(","))
+    if len(set(names)) != len(names) or not set(names) <= set(_HYDROMETEORS):
+        raise ValueError("GFS bridge hydrometeor inventory is malformed")
+    return names
+
+
+#: Records this package reads beside WPS's own, each from the leads that hold
+#: it: the array's name, its row in the bridge's gate and the switch that asks
+#: the bridge for it (gfs_grib2_bridge.rs LEAD_FIELDS).  Without them the sea
+#: ice starts at ``seaice_initial_thickness`` and the leaves dry.
+_LEAD_FIELDS = {
+    THICKNESS: ("sea_ice_thickness", "GPUWM_GFS_ICE_THICKNESS"),
+    LEAF_WATER: ("canopy_water", "GPUWM_GFS_CANOPY_WATER"),
+}
+
+
+def _gate_lead_fields(gate: Mapping[str, str]) -> dict[str, frozenset[int]]:
+    """``{name: leads}`` of the :data:`_LEAD_FIELDS` a decode wrote.
+
+    A row reads ``0:yes,3:no``.  A decoder older than the row, and a file
+    fetched before ``woof fetch`` took the record, have none.
+    """
+
+    held = {}
+    for name, (row, _switch) in _LEAD_FIELDS.items():
+        leads = [item.partition(":")[::2] for item in filter(None, gate.get(row, "").split(","))]
+        if any(answer not in ("yes", "no") for _hour, answer in leads):
+            raise ValueError(f"GFS bridge {row} inventory is malformed")
+        held[name] = frozenset(int(hour) for hour, answer in leads if answer == "yes")
+    return held
+
+
+def _hydrometeor_words(case_policy, gate_path: Path) -> str:
+    """What the receipt says of the start's cloud and rain: what these files held, not what GFS publishes.
+
+    Breakage this prevents: files fetched by an earlier woof hold neither,
+    the run started with a clear sky and said so, and its receipt named all
+    five masses (24 December 2026).
+    """
+
+    if case_policy["cloud_fields"] != "source":
+        return "explicit zero (WRF Vtable.GFS parity)"
+    names = _gate_hydrometeors(_parse_gate(gate_path))
+    if not names:
+        return "zero: these files hold no cloud water, cloud ice, rain, snow or graupel"
+    if len(names) == len(_HYDROMETEORS):
+        return "GFS cloud water, cloud ice, rain, snow and graupel, at the start and on every boundary frame"
+    return "GFS " + ", ".join(names) + ", at the start and on every boundary frame; the others zero"
+
+
+def _announce_hydrometeors(names: tuple[str, ...] | None) -> None:
+    """One line when the start and the edges will hold no source cloud."""
+
+    if names is None:
+        warn("the GFS decoder in use is older than this woof and reads no "
+             "cloud, rain, ice, snow or graupel: the run starts with a clear "
+             "sky and its edges carry water vapour only. Install the "
+             "recast-woof-rda wheel of this release")
+    elif not names:
+        warn("these GFS files carry no cloud water, ice, rain, snow or "
+             "graupel records: the run starts with a clear sky and its edges "
+             "carry water vapour only. Fetch them again with this woof "
+             "(`woof fetch --source gfs`), which takes those records")
+    elif len(names) < len(_HYDROMETEORS):
+        warn("these GFS files carry "
+             + ", ".join(names) + " and not "
+             + ", ".join(n for n in _HYDROMETEORS if n not in names)
+             + ": what they lack starts at zero")
+
+
 def _load_bridge_snapshots(
     root: Path,
     cycle: datetime,
@@ -832,8 +931,9 @@ def _load_bridge_snapshots(
         raise ValueError("GFS bridge grid is not pgrb2.0p25")
     lat1 = float(gate["lat1"])
     lon1 = float(gate["lon1"])
+    # A box over 0 degrees ends east of 360: 355 + 40 * 0.25 is the column NOMADS stores as 5.
     if (float(gate["lat2"]) != lat1 + (ny - 1) * dy
-            or float(gate["lon2"]) != lon1 + (nx - 1) * dx):
+            or (lon1 + (nx - 1) * dx - float(gate["lon2"])) % 360.0 != 0.0):
         raise ValueError("GFS bridge grid endpoints differ from declared increments")
     latitude = lat1 + np.arange(ny, dtype=np.float64) * dy
     # Continuous ascending longitude axis anchored at the crop's western
@@ -862,8 +962,12 @@ def _load_bridge_snapshots(
         if key in decoded_rows:
             raise ValueError("GFS decoded-output manifest contains a duplicate")
         decoded_rows[key] = (int(columns[2]), columns[3], columns[4])
+    hydrometeors = _gate_hydrometeors(gate)
     expected_decoded = {
-        (hour, name) for hour, _ in records for name in (*_THREE_D, *_TWO_D)}
+        (hour, name) for hour, _ in records
+        for name in (*_THREE_D, *(hydrometeors or ()), *_TWO_D)}
+    lead_fields = _gate_lead_fields(gate)
+    expected_decoded |= {(hour, name) for name, held in lead_fields.items() for hour in held}
     if set(decoded_rows) != expected_decoded:
         raise ValueError("GFS decoded-output manifest inventory differs from contract")
     checked_rows = []
@@ -889,16 +993,27 @@ def _load_bridge_snapshots(
     return _BridgeSnapshots(
         root=root, cycle=cycle, hours=tuple(hour for hour, _ in records),
         levels_hpa=levels_hpa, latitude=latitude, longitude=longitude,
-        ny=ny, nx=nx)
+        ny=ny, nx=nx,
+        source_depth=gate.get("snow_convention") == "wps-source-depth",
+        hydrometeors=hydrometeors, lead_fields=lead_fields)
 
 
 def _bridge_snapshot(root: Path, cycle: datetime, hour: int, levels_hpa,
                      latitude, longitude, ny: int, nx: int,
-                     *, with_fields: bool = True) -> Era5Snapshot:
+                     *, with_fields: bool = True,
+                     source_depth: bool = False,
+                     hydrometeors: tuple[str, ...] | None = None,
+                     lead_fields: Mapping[str, frozenset[int]] = MappingProxyType({})
+                     ) -> Era5Snapshot:
     """One decoded lead read off the bridge's verified arrays.
 
     ``with_fields=False`` is the lead's grid alone (axes, valid time), for
     a caller that asks where a lead is without needing its values.
+    ``source_depth``: SNOWH is GFS's own SNOD beside the doubled water, and
+    is made to agree with it (woof.ingest.snow_placement.source_snow_depth).
+    The water on sea ice is the published one again (sea_ice_as_published).
+    ``hydrometeors``: the masses this decode wrote (:func:`_gate_hydrometeors`).
+    ``lead_fields``: the leads that hold each of :data:`_LEAD_FIELDS` (:func:`_gate_lead_fields`).
     """
 
     fields: dict[str, np.ndarray] = {}
@@ -910,19 +1025,25 @@ def _bridge_snapshot(root: Path, cycle: datetime, hour: int, levels_hpa,
         from woof.ingest.host_parallel import map_ordered
 
         time_root = Path(root) / f"f{hour:03d}"
-        reads = ([(name, (levels_hpa.size, ny, nx)) for name in _THREE_D]
-                 + [(name, (ny, nx)) for name in _TWO_D])
+        reads = ([(name, (levels_hpa.size, ny, nx))
+                  for name in (*_THREE_D, *(hydrometeors or ()))]
+                 + [(name, (ny, nx)) for name in
+                    (*_TWO_D, *(name for name, held in lead_fields.items() if hour in held))])
         arrays = map_ordered(
             lambda item: _read_f32(time_root / f"{item[0]}.f32le", item[1]),
             reads)
         for (name, _), array in zip(reads, arrays):
             fields[name] = array
+        if source_depth:
+            fields["SNOW"] = sea_ice_as_published(fields["SNOW"], fields["LANDSEA"])
+            fields["SNOWH"] = source_snow_depth(fields["SNOW"], fields["SNOWH"])
     return Era5Snapshot(
         valid_time=cycle + timedelta(hours=hour),
         levels_hpa=levels_hpa,
         latitude=latitude,
         longitude=longitude,
         fields=fields,
+        analyzed_species=hydrometeors,
     )
 
 
@@ -944,7 +1065,8 @@ class _BridgeSnapshots(_ABCSequence):
     """
 
     def __init__(self, *, root, cycle, hours, levels_hpa, latitude,
-                 longitude, ny, nx, transform=None):
+                 longitude, ny, nx, transform=None, source_depth=False,
+                 hydrometeors=None, lead_fields=MappingProxyType({})):
         self.root = Path(root)
         self.cycle = cycle
         self.hours = tuple(int(hour) for hour in hours)
@@ -954,6 +1076,9 @@ class _BridgeSnapshots(_ABCSequence):
         self.ny = int(ny)
         self.nx = int(nx)
         self.transform = transform
+        self.source_depth = bool(source_depth)
+        self.hydrometeors = hydrometeors
+        self.lead_fields = dict(lead_fields)
         self._cache: dict[int, Era5Snapshot] = {}
 
     def _derived(self, hours, transform):
@@ -961,7 +1086,8 @@ class _BridgeSnapshots(_ABCSequence):
             root=self.root, cycle=self.cycle, hours=hours,
             levels_hpa=self.levels_hpa, latitude=self.latitude,
             longitude=self.longitude, ny=self.ny, nx=self.nx,
-            transform=transform)
+            transform=transform, source_depth=self.source_depth,
+            hydrometeors=self.hydrometeors, lead_fields=self.lead_fields)
 
     def mapped(self, transform) -> "_BridgeSnapshots":
         """The same leads with ``transform`` applied after any earlier one."""
@@ -1020,7 +1146,9 @@ class _BridgeSnapshots(_ABCSequence):
             return cached
         snapshot = _bridge_snapshot(
             self.root, self.cycle, self.hours[index], self.levels_hpa,
-            self.latitude, self.longitude, self.ny, self.nx)
+            self.latitude, self.longitude, self.ny, self.nx,
+            source_depth=self.source_depth, hydrometeors=self.hydrometeors,
+            lead_fields=self.lead_fields)
         if self.transform is not None:
             snapshot = self.transform(snapshot)
         self._cache[index] = snapshot
@@ -1240,7 +1368,7 @@ def _first_decoded_lead_estimate(lead_bytes: int,
     if levels is None:
         levels = int(_CERTIFIED_PRESSURE_LEVELS_HPA.size)
     whole_globe = gfs_decoded_lead_bytes(
-        len(_THREE_D) * int(levels) + len(_TWO_D))
+        (len(_THREE_D) + len(_HYDROMETEORS)) * int(levels) + len(_TWO_D) + len(_LEAD_FIELDS))
     return int(min(whole_globe, 4 * max(1, int(lead_bytes))))
 
 
@@ -1625,6 +1753,26 @@ class _PostedGfsView(_ABCSequence):
 
     def __len__(self) -> int:
         return len(self.series) - self.first
+
+    def posted_positions(self) -> int:
+        """How many of the run's times GFS has posted now, by its schedule.
+
+        The day's mean 2 m air temperature a lake takes averages these, so an
+        archived cycle averages its whole day whatever the download holds,
+        and a live one waits for no lead that is not out
+        (:meth:`woof.ingest.horiz.DailyMeanAirTemperature._posted`).
+        """
+
+        from woof.ingest.boundary_stream import (
+            POSTING_SCHEDULE_NAME, read_replaced_json, scheduled_leads_posted)
+
+        try:
+            schedule = read_replaced_json(self.series.posted.folder / POSTING_SCHEDULE_NAME)
+        except (OSError, ValueError):
+            schedule = None
+        if not isinstance(schedule, dict):
+            return 1
+        return max(scheduled_leads_posted(schedule) - self.first, 1)
 
     def __getitem__(self, index):
         if isinstance(index, slice):
@@ -2147,7 +2295,13 @@ def prepare_gfs_wrf(
     from woof.experiment import (
         deferred_initial_perturbation, refuse_unrouted_spawn,
     )
-    refuse_unrouted_spawn(exp, "GFS-direct prepared-cache")
+    # A storm nest that waits for its trigger is prepared at its placeholder,
+    # like any nest there from the start, and its sealed ground reaches the
+    # whole parent (woof.static.corridor.corridor_reach): the same tree
+    # preparation the HRRR and mapped routes run it through.  One domain alone
+    # has no tree to spawn on.
+    if len(exp.domains) < 2:
+        refuse_unrouted_spawn(exp, "GFS-direct single-domain prepared-cache")
     initial_perturbation = deferred_initial_perturbation(
         exp, "GFS-direct prepared-cache")
     physics_selection = front_door_physics_selection(
@@ -2315,7 +2469,8 @@ def prepare_gfs_wrf(
     # an [Errno 24] naming whichever file was next, which is how a hard
     # ceiling on forecast length looked like a random IO fault.
     refusal = ensure_descriptor_headroom(
-        required_descriptors(len(records), len(_THREE_D) + len(_TWO_D)),
+        required_descriptors(len(records), len(_THREE_D)
+                             + len(_HYDROMETEORS) + len(_TWO_D) + len(_LEAD_FIELDS)),
         what=f"preparing {len(records)} GFS forcing time(s)")
     if refusal is not None:
         raise ValueError(refusal)
@@ -2341,7 +2496,9 @@ def prepare_gfs_wrf(
         target_longitudes = tuple(pair[1] for pair in target_coordinates)
         target_latitudes = tuple(pair[0] for pair in target_coordinates)
         bridge_environment = {
-            **os.environ, "GPUWM_GFS_SNOW_CONVENTION": case_policy["gfs_snow_convention"]}
+            **os.environ, "GPUWM_GFS_SNOW_CONVENTION": SnowChoices.from_policy(case_policy).gfs_decoder,
+            **_hydrometeor_environment(case_policy),
+            **{switch: "source" for _row, switch in _LEAD_FIELDS.values()}}
         if preprocess_workers is not None:
             bridge_environment["GPUWM_GFS_BRIDGE_THREADS"] = str(int(preprocess_workers))
         posted_series = None
@@ -2414,12 +2571,11 @@ def prepare_gfs_wrf(
             decoded_snapshots = _load_bridge_snapshots(
                 decoded, cycle_time, records, expected_source_sha256,
                 expected_levels_hpa=expected_levels_hpa,
-                expected_snow_convention=case_policy["gfs_snow_convention"])
-        # A NOMADS box that crosses the source's own 0/360 origin cannot be
-        # asked for as one subregion, so `Area.as_nomads` widens it to the
-        # whole band (fetch.py:348-362) and the decode returns a ring stored
-        # with an arbitrary cut at longitude 0.  Re-cut it opposite the
-        # target before anything indexes it; a regional crop is untouched.
+                expected_snow_convention=SnowChoices.from_policy(case_policy).gfs_decoder)
+        # A whole-band request (a box spanning the globe) decodes to a ring
+        # stored with an arbitrary cut at longitude 0.  Re-cut it opposite
+        # the target before anything indexes it; a regional crop, a box over
+        # 0 degrees among them (`Area.as_nomads`), is untouched.
         if posted_series is None:
             decoded_snapshots = _map_snapshots(
                 decoded_snapshots,
@@ -2552,19 +2708,24 @@ def prepare_gfs_wrf(
         # WPS metgrid treats lakes as water for skin temperature and ice,
         # and excludes them from the land snow/soil donor pass.
         interpolation_landmask[lake_mask] = False
-        # Lake skin temperature: by default (gfs_lake_skin = "wps") a lake
-        # keeps metgrid's whole-array water search, so a lake GFS does not
-        # resolve takes the nearest GFS water exactly as WPS and real.exe
-        # give it (TSK from SKINTEMP, no use_tavg_for_tsk) -- the answer
-        # the 2.8.x route gave its lakes through its own nearest-water
-        # override.  The inland-water reach would otherwise send every such
-        # lake to the 2 m air temperature: 10,410 cells and a 3.1 K
-        # lake-only RMS against the WPS 4.6.0 / real.exe 4.7.1 witness of
-        # 2026-03-02 12Z.  "air_temperature" keeps that reach for lakes
-        # too.  Non-lake inland water keeps the reach either way.
+        # Lake skin temperature: a lake GFS does not resolve takes the day's
+        # mean 2 m air temperature there, as on every other route, and never
+        # the water of a basin hundreds of km away.  Under strict numerics
+        # and wrf_compat (gfs_lake_skin = "wps") a lake keeps metgrid's
+        # whole-array water search, so it takes the nearest GFS water exactly
+        # as WPS and real.exe give it (TSK from SKINTEMP, no
+        # use_tavg_for_tsk).  Non-lake inland water keeps the reach either way.
         lake_skin_search = (
             np.asarray(lake_mask, dtype=np.bool_)
             if case_policy["gfs_lake_skin"] == "wps" else None)
+        inland_statics = None
+        if lake_skin_search is None and water_statics is not None:
+            from woof.ingest.horiz import with_inland_air_temperature
+            inland_statics = with_inland_air_temperature(water_statics, snapshots)
+        # GFS writes its cloud, rain, ice, snow and graupel on every lead, so
+        # they ride the edges too (woof.boundary_fields).
+        boundary_species = (source_boundary_species("gfs")
+                            if case_policy["cloud_fields"] == "source" else ())
         # WRF's smooth_cg_topo (woof.ingest.cg_topo): the root terrain is
         # blended toward GFS's once, before the first initialization reads
         # it.  Off, this does nothing.
@@ -2593,10 +2754,10 @@ def prepare_gfs_wrf(
                 "WPS masked water interpolation, whole-source search"
                 if case_policy["gfs_lake_skin"] == "wps" else
                 "WPS masked water interpolation within the inland-water "
-                "reach, else the 2 m air temperature"),
+                "reach, else the daily-mean 2 m air temperature"),
             "soil_mapping": "exact GFS Noah 4-layer copy",
-            "initial_hydrometeors": (
-                "explicit zero (WRF Vtable.GFS parity)"),
+            "initial_hydrometeors": _hydrometeor_words(
+                case_policy, (decoded if posted_series is None else posted_series.batches[0]) / "gate.tsv"),
             "implementation_sha256": implementation_sha256,
             "git_source_identity": git_source_identity,
             "preprocessing": preprocess_identity(preprocess_receipt),
@@ -2639,6 +2800,8 @@ def prepare_gfs_wrf(
             # the start time last.
             nonlocal physical_stream
             source = snapshots[index]
+            if index == 0 and case_policy["cloud_fields"] == "source":
+                _announce_hydrometeors(source.analyzed_species)
             if physical_input is None:
                 met = interpolate_era5_to_lambert(
                     source, grid,
@@ -2646,6 +2809,7 @@ def prepare_gfs_wrf(
                     relative_humidity_convention="gfs_mixed",
                     backend=preprocess,
                     inland_water_search=lake_skin_search,
+                    inland_statics=inland_statics,
                     target_lake=lake_mask,
                 )
             else:
@@ -2709,7 +2873,8 @@ def prepare_gfs_wrf(
                 landmask=static["LANDMASK"],
                 p_top=exp.vertical.p_top, sfcp_to_sfcp=case_policy["sfcp_to_sfcp"],
                 preprocess_backend=preprocess,
-                state_backend="preprocess", boundary_only=index != 0)
+                state_backend="preprocess", boundary_only=index != 0,
+                boundary_species=boundary_species)
             initialized.state.set_map_coriolis(
                 static["MAPFAC_M"], static["MAPFAC_U"], static["MAPFAC_V"],
                 static["F"], static["E"], sina=static["SINALPHA"],
@@ -2733,6 +2898,9 @@ def prepare_gfs_wrf(
         if len(exp.domains) > 1 and not chain_tree:
             for index in start_last_forcing_order(len(snapshots)):
                 met, initialized = build_forcing_time(index)
+                if index == 0:
+                    initialized, _start_air_receipt = correct_route_start(
+                        initialized, grid=grid, cfg=cfg, valid_time=times[0], source="gfs")
                 forcing.add_state(initialized.state, index=index)
                 if index == 0:
                     initial_met = met
@@ -2747,6 +2915,11 @@ def prepare_gfs_wrf(
             # are built after it is published, one resident at a time
             # (a single domain, or a chained tree).
             initial_met, initial_result = build_forcing_time(0)
+            # The start's low-level vapour from HRRR's analysis where it
+            # covers the domain (woof/ingest/start_air.py), before the first
+            # boundary record is made from the start.
+            initial_result, _start_air_receipt = correct_route_start(
+                initial_result, grid=grid, cfg=cfg, valid_time=times[0], source="gfs")
             forcing.add_state(initial_result.state, index=0)
             boundaries = None
         # The chem processes' preparation-time arrays (dust statics, sulfur
@@ -2779,6 +2952,9 @@ def prepare_gfs_wrf(
             assembly_skin[usable_lake] = lake_skin[usable_lake]
             assembly = assemble_for_route(
                 water_statics, mapped_sst=None, mapped_skin=assembly_skin,
+                ice_fraction=next((_as_host_float64(initial_met.fields[key])
+                                   for key in ("XICE", "SEAICE")
+                                   if key in initial_met.fields), None),
                 workers=host_step_workers(preprocess))
             water_temperature = assembly.values
             # The receipt is printed only now that the field it describes
@@ -2810,7 +2986,7 @@ def prepare_gfs_wrf(
         # provider rides the child catalog so every nest is frozen from the
         # same analysis.  It is acquired by the first domain with lake cells
         # (LakeIceProvider.freeze), so a lake-free tree downloads nothing
-        # (door item 7).  [ingest] gfs_lake_ice = "wps" (woof go
+        # (door item 7).  [ingest] lake_ice = "wps" (woof go
         # --lake-ice wps) keeps the forcing's ice (the WPS / real.exe
         # identity arm); an unreadable analysis falls back to it loudly, for
         # this run only.
@@ -2838,6 +3014,7 @@ def prepare_gfs_wrf(
             seaice_threshold=_seaice_threshold_of(cfg),
             sf_surface_physics=int(cfg.sf_surface_physics),
             num_soil_layers=int(cfg.num_soil_layers),
+            flag_sm_adj=int(getattr(cfg, "flag_sm_adj", 0)),
             soil_type=door_reconciled_soil_category(
                 static, initial_met.fields, landuse_attrs, route="GFS"),
             deep_soil_temperature=static["TMN"], lake_mask=lake_mask,
@@ -4015,8 +4192,8 @@ def prepared_forecast_next_command(
         # One sentence, and the command above runs (owner posture
         # 2026-07-31: verification status is stated, never gating).
         lines.append(
-            "  (physics: this config's suite is supported, not yet "
-            "WRF-verified; the runner executes it as written.)")
+            "  (physics: this config's suite, which the runner executes as "
+            "written.)")
     return lines
 
 

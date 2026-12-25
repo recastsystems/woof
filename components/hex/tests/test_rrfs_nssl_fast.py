@@ -96,7 +96,7 @@ def test_column_collection_maps_one_thread_per_column(monkeypatch):
     monkeypatch.delenv("WOOF_HEX_NSSL_FAST_STAGES", raising=False)
     fast = m.cuda_source(shared_math_source=nssl_math.source(), numerics="fast")
     assert nssl_fast._COLLECT_COLUMN in fast and nssl_fast._COLLECT_POINT not in fast
-    assert "for (int selected_level=1; selected_level<=nz; ++selected_level)" in fast
+    assert "for (int selected_level=next; selected_level<=nz; selected_level+=next)" in fast
     assert nssl_fast.collect_columns()
 
 
@@ -172,3 +172,19 @@ def test_point_condensation_and_scratch_bounds(monkeypatch):
     assert "nssl_condpoint" not in m.cuda_source(shared_math_source=nssl_math.source(), numerics="fast")
     with pytest.raises(ValueError):
         nssl_fastcond.apply("f_fast_cond_column", "")
+
+
+@pytest.mark.parametrize("arch", ["75", "80", "86", "120"])
+def test_the_error_reduction_compiles_for_every_supported_card(arch):
+    """__reduce_max_sync is missing below compute capability 8.0, and the NSSL kernels did not compile on a 7.5 card."""
+    nvrtc = pytest.importorskip("cupy.cuda.compiler")
+    from woof.hex.mpasphys.rrfs.nssl_fastsed import WARP_MAX_ERROR
+    source = ("struct Column { int native_error; };\nextern \"C\" __global__ void worst(int *errors) {\n"
+              "Column column{errors[threadIdx.x]};\n" + WARP_MAX_ERROR + "errors[threadIdx.x]=column.native_error;\n}\n")
+    try:
+        program = nvrtc._NVRTCProgram(source, "worst.cu")
+    except Exception as error:      # no NVRTC on this machine
+        pytest.skip(f"NVRTC is not available: {error}")
+    image, _names = program.compile((f"--gpu-architecture=compute_{arch}",))
+    assert image
+

@@ -93,3 +93,11 @@ def test_toml_door_refuses_lake_storage_reset_at_relocation(tmp_path):
     assert _load(tmp_path, text).domains[1].run.sf_lake_physics == 1
     with pytest.raises(ValueError, match="does not carry lake water"):
         _load(tmp_path, text + _RELOCATION_TABLES, name="moving-lake.toml")
+    # Set for the whole tree only, the moving nest runs without it.
+    shared, tables = text.split("[[domain]]", 1)
+    kept = [line for line in ("[[domain]]" + tables).splitlines()
+            if not line.startswith("sf_lake_physics")]
+    text = (shared.replace("sf_lake_physics = 0\n", "").replace("[shared]\n", "[shared]\nsf_lake_physics = 1\n")
+            + "\n".join(kept) + "\n")
+    exp = _load(tmp_path, text + _RELOCATION_TABLES, name="tree-lake.toml")
+    assert [d.run.sf_lake_physics for d in exp.domains] == [1, 0]

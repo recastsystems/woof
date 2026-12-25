@@ -30,7 +30,7 @@ def step(ctx, dt, ktau):
     if dt <= 0:
         raise ValueError("wetdep.ls needs positive dt to prevent division by zero in rain rate")
     import numpy as np
-    from woof.core.kernels import get_kernel
+    from woof.core.chem_forms import chem_kernel
     active = rows(ctx.table)
     if not active:
         return
@@ -38,7 +38,7 @@ def step(ctx, dt, ktau):
     # the large-scale washout is WRF's switch, not the row's.
     if int(getattr(ctx.cfg, "wetscav_onoff", 0)) >= 0:
         return
-    kernel = get_kernel("chem_wetdep_ls", "chem_wetdep_ls")
+    kernel = chem_kernel("chem_wetdep_ls", "chem_wetdep_ls", "WETDEP_BY_TIME")
     inputs = tuple(ctx.met(name) for name in
                    ("rainncv", "qc", "rho", "dryrho", "dz8w", "w"))
     for r, row in enumerate(active):

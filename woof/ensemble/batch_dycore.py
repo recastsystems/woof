@@ -62,6 +62,9 @@ def _validate_configuration(state):
     if (cfg.km_opt not in (1, 4) or cfg.khdif > 0 or cfg.kvdif > 0
             or (cfg.km_opt == 4 and cfg.diff_opt != 2)):
         raise BatchStateUnsupported("this executor binds metric km_opt=4 and diff6; other mixing needs its own member graph")
+    if cfg.damp_opt == 1:
+        raise BatchStateUnsupported("damp_opt = 1 raises the mixing coefficients in the upper layer, which this "
+                                    "executor's closure does not; use the native member forecast executor")
     if cfg.open_x or cfg.open_y or _boundary_forced(cfg) or state.lateral_boundaries is not None:
         raise BatchStateUnsupported("lateral forcing/open-boundary bindings are not attached to this executor")
     if cfg.w_damping or cfg.zadvect_implicit or cfg.nwp_diagnostics or cfg.tke_budget:
@@ -80,14 +83,13 @@ def prepare_dry_step(state, *, layout_trial="none", advection_family=False):
     operation once over the batch. The closure retains backings and must be
     rebuilt if the allocation inventory changes. Its clock is fixed and every
     scalar reference run must use exactly the same step and boundary calendar.
-    Explicit layout trials replace only Omega and advection/its RK-zero rows.
-    Inner trial conversions remain inside the timed step; N=1 stays original.
+    The explicit trial replaces only Omega and advection/its RK-zero rows; N=1 stays original.
     """
     from woof.ensemble.batch_layout_trials import LAYOUT_TRIALS
     if layout_trial not in LAYOUT_TRIALS:
-        raise ValueError("layout_trial must be none, outermost or innermost")
+        raise ValueError("layout_trial must be none or outermost")
     if advection_family and layout_trial == "none":
-        raise ValueError("advection_family needs an explicit outermost or innermost trial")
+        raise ValueError("advection_family needs the outermost trial")
     cfg = _validate_configuration(state)
     from woof.core import dycore
     bound = tuple((name, id(array)) for name, array in state.storage.arrays.items())
@@ -110,8 +112,7 @@ def prepare_dry_step(state, *, layout_trial="none", advection_family=False):
             advance_clock()
 
         single_step.trial_receipt = {"selection": layout_trial, "effective": "original_n1",
-                                    "additional_workspace_bytes": 0,
-                                    "fused_zero_fields": (), "transitions_in_step": False,
+                                    "fused_zero_fields": (),
                                     "advection_family_requested": bool(advection_family)}
         return single_step
 
@@ -177,12 +178,11 @@ def prepare_dry_step(state, *, layout_trial="none", advection_family=False):
                                           horder=row_horders[stagger],
                                           theta_offset=theta_offset and stagger == "")
                           for field, tendency, spacing, msf, stagger in advection_rows)
-        trial_receipt = {"selection": "none", "additional_workspace_bytes": 0,
-                         "fused_zero_fields": (), "transitions_in_step": False}
+        trial_receipt = {"selection": "none", "fused_zero_fields": ()}
     else:
         from woof.ensemble.batch_layout_trials import prepare_stage_trials
         omega, advection, trial_receipt = prepare_stage_trials(
-            state, ru, rv, ww, advection_rows, layout=layout_trial, family=advection_family,
+            state, ru, rv, ww, advection_rows, family=advection_family,
             horders=row_horders, theta_offset=theta_offset)
     slow = (batch_bigstep.prepare_slow_pgf(state),
             batch_bigstep.prepare_slow_buoyancy(state),

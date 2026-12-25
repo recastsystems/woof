@@ -21,7 +21,8 @@ FIELDS = tuple(f"{family}_{level}hPa" for family in FAMILIES for level in LEVELS
 def _module(device):
     import cupy as cp
     from ._artifact import cuda_source, authenticate, artifact_architecture, OPTIONS
-    source = cuda_source()
+    from ..mpasphys.binary32_source import default_text
+    source = default_text(cuda_source())
     with cp.cuda.Device(device):
         module = cp.cuda.function.Module()
         artifact = os.environ.get("HEX_MPASDIAG_CUDA_ARTIFACT")

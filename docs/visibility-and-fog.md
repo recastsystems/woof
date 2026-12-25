@@ -2,9 +2,10 @@
 
 `woof render WRFOUT --products visibility,fog_flag --out MAPS` imports
 native forecast hydrometeors and thermodynamics through Rust and draws metres.
-The default visibility colorbar emphasizes 0–2000 m, including labelled 400 m
-and 1000 m limits; larger values use its clear-air extension color. Stored values
-retain their full diagnostic range. The flag uses category labels 0 and 1.
+The visibility colorbar runs to 16 km (10 miles) with a break at each aviation
+limit: 400 m (1/4 mile), 800 m (1/2), 1600 m (1), 3200 m (2), 4800 m (3), 8000 m
+(5) and 16000 m (10); 200 m marks dense fog. Farther than 10 miles is clear air,
+drawn near white. Stored values retain their full diagnostic range. The flag uses category labels 0 and 1.
 Both products are included by `--products all`, the default product selection.
 
 The diagnostic combines the Stoelinga-Warner extinction relationships as

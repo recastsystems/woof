@@ -94,17 +94,27 @@ DERIVATIVE_ONLY_POOL_ENTRIES = ("__gfs_surface_vegtype_after_generic_pre__",)
 
 
 def _ocean_mark(host, payload: dict) -> dict:
-    """A coupled run's checkpoint payload says so (an uncoupled one is left exactly as it was)."""
+    """A coupled run's checkpoint payload with its ocean and ice (an uncoupled one is left exactly as it was)."""
     if getattr(host, "ocean", None) is not None:
-        from woof.core.gfs_v17_ocean_coupler import COUPLED_KEY
+        from woof.core.gfs_v17_ocean_coupler import COUPLED_KEY, STATE_KEY
         payload[COUPLED_KEY] = True
+        payload[STATE_KEY] = host.ocean.export_state()
     return payload
 
 
-def _ocean_refuse_resume(payload) -> None:
-    if _ocean_requested() or (isinstance(payload, dict) and payload.get("ocean_coupled")):
-        from woof.core.gfs_v17_ocean_coupler import refuse_resume
-        refuse_resume(payload)
+def _ocean_of_checkpoint(payload):
+    """The checkpoint's ocean state, or None when the run is uncoupled; a resume that cannot be coupled stops here."""
+    if not (_ocean_requested() or (isinstance(payload, dict) and payload.get("ocean_coupled"))):
+        return None
+    from woof.core.gfs_v17_ocean_coupler import check_resume
+    return check_resume(payload)
+
+
+def _ocean_resume(host, state) -> None:
+    """The ocean, the ice and the coupling clock go on where the checkpoint left them."""
+    if state is not None:
+        from woof.core.gfs_v17_ocean_coupler import resume
+        resume(host, state)
 
 
 def _rad_prep_only(rad, cols, ts):
@@ -455,14 +465,19 @@ class GfsV17Host:
         }
         q0 = f["physics_timestep_initial_tracer_concentration"]
         q1 = f["tracer_concentration"]
-        inv1 = 1.0 / (1.0 - q1[0])
+        # GFS moves its tracers on the layer mass of the step start, M = dp/g = rho_dry (1 + r_v) dz, which no scheme
+        # of the group changes; the dynamics multiplies a tendency by the dry mass Md = rho_dry dz = M (1 - q0_v).
+        # A tracer's change M (q1 - q0) is therefore Md (q1 - q0) / (1 - q0_v), for vapour and for all the rest.
+        # THE BREAKAGE THIS PREVENTS: dividing the new fractions by 1 - q1_v (the dry share of the NEW vapour) added
+        # 1/(1 - q1_v) of every vapour change, up to 2 % more than the surface evaporated and the convection rained
+        # out, and made or took condensate and ozone wherever vapour alone changed.
         inv0 = 1.0 / (1.0 - q0[0])
         for n, name in enumerate(("qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr", "tke_edmf", "o3mr")):
             if name == "tke_edmf":
                 out["d" + name] = ((q1[n] - q0[n]) * rdt).astype(cp.float32)
             else:
-                out["d" + name] = ((q1[n] * inv1 - q0[n] * inv0) * rdt).astype(cp.float32)
-        del inv1, inv0
+                out["d" + name] = (((q1[n] - q0[n]) * inv0) * rdt).astype(cp.float32)
+        del inv0
         return out
 
     # -- radiation ---------------------------------------------------------------------------------
@@ -477,9 +492,9 @@ class GfsV17Host:
         if self._rad is None:
             from woof.core.gfs_radiation_fix import ensure_radiation_data_dir
             rad_dir = ensure_radiation_data_dir(self.radiation_data, year=valid.year)
-            from woof.core import gfs_v17_lid   # WOOF_GFS_V17_RAD_LID_LAYERS (experimental; off: GfsRadiation as is)
+            from woof.core import gfs_v17_lid   # clear layers that close the column above a low model top
             self._rad = gfs_v17_lid.build(GfsRadiation, self.nlev, numerics=self.numerics, precision=prec,
-                                          data_dir=rad_dir)
+                                          data_dir=rad_dir, top_pa=1.0e5 * float(f["sigma_pressure_hybrid_vertical_coordinate"][-1]))
             self._rad_inputs = GfsRadiationInputs(cp.asnumpy(f["latitude"]), cp.asnumpy(f["longitude"]),
                                                   self._rad.dir, fast=(prec == "single"))
         rad, inp = self._rad, self._rad_inputs
@@ -708,7 +723,7 @@ class GfsV17Host:
 
     def restore_state(self, payload: dict) -> None:
         """Restore a checkpointed GFS group pool in place (preserving exact array dtypes and live views)."""
-        _ocean_refuse_resume(payload)
+        ocean_state = _ocean_of_checkpoint(payload)
         cp = self.cp
         if not isinstance(payload, dict) or payload.get("schema") != "gpuwm.gfs_v17_host/v1":
             raise ValueError(f"unsupported gfs_v17_host restart payload: {payload.get('schema') if isinstance(payload, dict) else type(payload)}")
@@ -735,6 +750,7 @@ class GfsV17Host:
             v = _pool_get(f, k)
             if v is not None:
                 f[k] = v
+        _ocean_resume(self, ocean_state)
 
 
 import threading as _threading

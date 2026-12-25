@@ -508,6 +508,37 @@
         "kind": "reject"
       }
     },
+    "sea_ice_thickness": {
+      "optional": true,
+      "selectors": [
+        {
+          "format": "grib2",
+          "discipline": 10,
+          "category": 2,
+          "parameter": 1,
+          "level_type": 1,
+          "level_value": 0,
+          "pdt": 0
+        }
+      ],
+      "units": {
+        "source": "m",
+        "target": "m"
+      },
+      "source_axes": [
+        "y",
+        "x"
+      ],
+      "target_axes": [
+        "y",
+        "x"
+      ],
+      "location": "surface",
+      "staggering": "none",
+      "missing": {
+        "kind": "preserve_mask"
+      }
+    },
     "soil_temperature": {
       "selectors": [
         {
@@ -726,6 +757,35 @@
       "missing": {
         "kind": "landmask_zero_water"
       }
+    },
+    "snow_depth": {
+      "optional": true,
+      "selectors": [
+        {
+          "format": "grib2",
+          "discipline": 0,
+          "category": 1,
+          "parameter": 11,
+          "level_type": 1
+        }
+      ],
+      "units": {
+        "source": "m",
+        "target": "m"
+      },
+      "source_axes": [
+        "y",
+        "x"
+      ],
+      "target_axes": [
+        "y",
+        "x"
+      ],
+      "location": "surface",
+      "staggering": "none",
+      "missing": {
+        "kind": "landmask_zero_water"
+      }
     }
   },
   "derivations": [
@@ -736,6 +796,7 @@
     {
       "name": "humidity-from-rh",
       "operation": "specific_humidity_from_rh",
+      "saturation": "gfs_mixed",
       "relative_humidity": "relative_humidity",
       "temperature": "air_temperature",
       "pressure": "air_pressure"
@@ -927,8 +988,8 @@
       "snow_mixing_ratio": "explicit_zero_with_adapter_validation",
       "graupel_or_hail_mixing_ratio": "explicit_zero_with_adapter_validation",
       "vertical_velocity": "explicit_zero_with_adapter_validation",
+      "snow_depth": "borrowed_from_same_cycle_analysis",
       "snow_water_equivalent": "borrowed_from_same_cycle_analysis",
-      "snow_depth": "source_available_but_not_yet_semantically_bound",
       "sea_ice_fraction": "borrowed_from_same_cycle_analysis"
     }
   }

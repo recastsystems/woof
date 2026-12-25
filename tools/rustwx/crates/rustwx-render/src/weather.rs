@@ -274,63 +274,65 @@ impl WeatherProduct {
 
     pub fn display_title(self) -> &'static str {
         match self {
-            Self::Sbcape => "SBCAPE",
-            Self::Mlcape => "MLCAPE",
-            Self::Mucape => "MUCAPE",
-            Self::Sbecape => "SBECAPE",
-            Self::Mlecape => "MLECAPE",
-            Self::Muecape => "MUECAPE",
-            Self::SbEcapeDerivedCapeRatio => "SB ECAPE/DERIVED CAPE RATIO",
-            Self::MlEcapeDerivedCapeRatio => "ML ECAPE/DERIVED CAPE RATIO",
-            Self::MuEcapeDerivedCapeRatio => "MU ECAPE/DERIVED CAPE RATIO",
-            Self::SbEcapeNativeCapeRatio => "SB ECAPE/NATIVE CAPE RATIO",
-            Self::MlEcapeNativeCapeRatio => "ML ECAPE/NATIVE CAPE RATIO",
-            Self::MuEcapeNativeCapeRatio => "MU ECAPE/NATIVE CAPE RATIO",
-            Self::Sbncape => "SBNCAPE",
-            Self::Mlncape => "MLNCAPE",
-            Self::Muncape => "MUNCAPE",
-            Self::Sbcin => "SBCIN",
-            Self::Mlcin => "MLCIN",
-            Self::Mucin => "MUCIN",
-            Self::Sbecin => "SBECIN",
-            Self::Mlecin => "MLECIN",
-            Self::Muecin => "MUECIN",
-            Self::EcapeCape => "ECAPE CAPE",
-            Self::EcapeCin => "ECAPE CIN",
-            Self::Lcl => "LCL",
-            Self::Lfc => "LFC",
-            Self::El => "EL",
-            Self::EcapeLfc => "ECAPE LFC",
-            Self::EcapeEl => "ECAPE EL",
-            Self::Srh01km => "0-1 KM SRH",
-            Self::Srh03km => "0-3 KM SRH",
-            Self::Stp => "STP",
-            Self::StpFixed => "STP (FIXED)",
-            Self::StpEffective => "STP (EFFECTIVE)",
-            Self::Scp => "SCP",
-            Self::Ehi => "EHI",
-            Self::Tehi => "TEHI",
-            Self::Tts => "TTS",
-            Self::VtpMod => "VTP MOD",
-            Self::Uh => "UH",
-            Self::EcapeScpExperimental => "ECAPE SCP (EXP)",
-            Self::EcapeEhi01kmExperimental => "ECAPE EHI 0-1 KM (EXP)",
-            Self::EcapeEhi03kmExperimental => "ECAPE EHI 0-3 KM (EXP)",
-            Self::EcapeStpExperimental => "ECAPE STP (EXP)",
+            Self::Sbcape => "Surface-Based CAPE",
+            Self::Mlcape => "Mixed-Layer CAPE",
+            Self::Mucape => "Most-Unstable CAPE",
+            Self::Sbecape => "Surface-Based Entraining CAPE",
+            Self::Mlecape => "Mixed-Layer Entraining CAPE",
+            Self::Muecape => "Most-Unstable Entraining CAPE",
+            Self::SbEcapeDerivedCapeRatio => "Surface-Based Entraining CAPE / Derived CAPE",
+            Self::MlEcapeDerivedCapeRatio => "Mixed-Layer Entraining CAPE / Derived CAPE",
+            Self::MuEcapeDerivedCapeRatio => "Most-Unstable Entraining CAPE / Derived CAPE",
+            Self::SbEcapeNativeCapeRatio => "Surface-Based Entraining CAPE / Model CAPE",
+            Self::MlEcapeNativeCapeRatio => "Mixed-Layer Entraining CAPE / Model CAPE",
+            Self::MuEcapeNativeCapeRatio => "Most-Unstable Entraining CAPE / Model CAPE",
+            Self::Sbncape => "Surface-Based Normalized CAPE",
+            Self::Mlncape => "Mixed-Layer Normalized CAPE",
+            Self::Muncape => "Most-Unstable Normalized CAPE",
+            Self::Sbcin => "Surface-Based CIN",
+            Self::Mlcin => "Mixed-Layer CIN",
+            Self::Mucin => "Most-Unstable CIN",
+            Self::Sbecin => "Surface-Based Entraining CIN",
+            Self::Mlecin => "Mixed-Layer Entraining CIN",
+            Self::Muecin => "Most-Unstable Entraining CIN",
+            Self::EcapeCape => "CAPE of the Entraining Parcel",
+            Self::EcapeCin => "CIN of the Entraining Parcel",
+            Self::Lcl => "Condensation Level (LCL)",
+            Self::Lfc => "Level of Free Convection",
+            Self::El => "Equilibrium Level",
+            Self::EcapeLfc => "Level of Free Convection, Entraining Parcel",
+            Self::EcapeEl => "Equilibrium Level, Entraining Parcel",
+            Self::Srh01km => "0-1 km Storm-Relative Helicity",
+            Self::Srh03km => "0-3 km Storm-Relative Helicity",
+            Self::Stp => "Significant Tornado Parameter",
+            Self::StpFixed => "Significant Tornado Parameter, Fixed Layer",
+            Self::StpEffective => "Significant Tornado Parameter, Effective Layer",
+            Self::Scp => "Supercell Composite",
+            Self::Ehi => "Energy-Helicity Index",
+            Self::Tehi => "Tornadic Energy-Helicity Index",
+            Self::Tts => "Tornadic Tilting and Stretching",
+            Self::VtpMod => "Violent Tornado Parameter, Modified",
+            Self::Uh => "Updraft Helicity",
+            Self::EcapeScpExperimental => "Supercell Composite, Entraining CAPE (Experimental)",
+            Self::EcapeEhi01kmExperimental => "0-1 km Energy-Helicity Index, Entraining CAPE (Experimental)",
+            Self::EcapeEhi03kmExperimental => "0-3 km Energy-Helicity Index, Entraining CAPE (Experimental)",
+            Self::EcapeStpExperimental => "Significant Tornado Parameter, Entraining CAPE (Experimental)",
         }
     }
 
-    /// The product's note for a map with nothing to draw (`MapRenderRequest::empty_note`); `None` keeps the
-    /// renderer's generic note. Each note states why such a map is empty, so a cold day does not read as a failed
-    /// render:
+    /// The product's reason for a map with nothing to draw (`MapRenderRequest::empty_note`); `None` lets the values and
+    /// the scale speak. Each states why such a map is empty, so a cold day does not read as a failed render:
     /// - SB/ML/MU CIN and the LFC are missing exactly where the parcel has no LFC, and every value they can take has a
     ///   colour on their scale, so an empty map means no parcel reached its LFC.
     /// - The EL is missing where the parcel has no LFC, and its scale starts at 4 km, so an empty map means no EL
     ///   reached 4 km.
-    pub fn empty_note(self) -> Option<&'static str> {
+    pub fn empty_note(self) -> Option<crate::empty_note::EmptyNote> {
+        use crate::empty_note::EmptyNote;
         match self {
-            Self::Sbcin | Self::Mlcin | Self::Mucin | Self::Lfc => Some("No parcel reaches its LFC"),
-            Self::El => Some("No equilibrium level reaches 4 km"),
+            Self::Sbcin | Self::Mlcin | Self::Mucin | Self::Lfc => {
+                Some(EmptyNote::Missing("No lifted air becomes buoyant here (no level of free convection)".into()))
+            }
+            Self::El => Some(EmptyNote::Always("No equilibrium level reaches 4 km here".into())),
             _ => None,
         }
     }
@@ -383,7 +385,7 @@ impl WeatherProduct {
             WeatherPreset::El => Some(1000.0),
             WeatherPreset::Srh => Some(50.0),
             WeatherPreset::Stp => Some(1.0),
-            WeatherPreset::Scp => Some(5.0),
+            WeatherPreset::Scp => Some(1.0),
             WeatherPreset::Ehi => Some(1.0),
             WeatherPreset::Tehi | WeatherPreset::Tts | WeatherPreset::Vtp => Some(1.0),
             WeatherPreset::EcapeCapeRatio => Some(0.25),
@@ -458,14 +460,25 @@ impl DerivedProductStyle {
 
     pub fn display_title(self) -> &'static str {
         match self {
-            Self::LiftedIndex => "LIFTED INDEX",
-            Self::TemperatureAdvection700mb => "700 MB TEMPERATURE ADVECTION",
-            Self::TemperatureAdvection850mb => "850 MB TEMPERATURE ADVECTION",
-            Self::BulkShear01km => "0-1 KM BULK SHEAR",
-            Self::BulkShear06km => "0-6 KM BULK SHEAR",
-            Self::ApparentTemperature => "APPARENT TEMPERATURE",
-            Self::HeatIndex => "HEAT INDEX",
-            Self::WindChill => "WIND CHILL",
+            Self::LiftedIndex => "Surface-Based Lifted Index",
+            Self::TemperatureAdvection700mb => "700 hPa Temperature Advection",
+            Self::TemperatureAdvection850mb => "850 hPa Temperature Advection",
+            Self::BulkShear01km => "0-1 km Bulk Shear",
+            Self::BulkShear06km => "0-6 km Bulk Shear",
+            Self::ApparentTemperature => "Apparent Temperature",
+            Self::HeatIndex => "Heat Index",
+            Self::WindChill => "Wind Chill",
+        }
+    }
+
+    /// The product's reason for a map with nothing to draw, as [`WeatherProduct::empty_note`].
+    pub fn empty_note(self) -> Option<crate::empty_note::EmptyNote> {
+        match self {
+            // The National Weather Service's chill has no value in air above 50 F.
+            Self::WindChill => {
+                Some(crate::empty_note::EmptyNote::Missing("No wind chill here: no air at 50 F (10 C) or colder".into()))
+            }
+            _ => None,
         }
     }
 
@@ -602,10 +615,7 @@ impl WeatherPreset {
             Self::Stp => Some(vec![
                 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 15.0, 20.0,
             ]),
-            Self::Scp => Some(vec![
-                0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 60.0,
-                70.0,
-            ]),
+            Self::Scp => Some(vec![1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0]),
             Self::Ehi => Some(vec![
                 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0,
                 22.0, 24.0,
@@ -646,7 +656,7 @@ impl WeatherPreset {
             Self::El => Some(1000.0),
             Self::Srh => Some(50.0),
             Self::Stp | Self::Ehi | Self::Tehi | Self::Tts | Self::Vtp => Some(1.0),
-            Self::Scp => Some(5.0),
+            Self::Scp => Some(1.0),
             Self::EcapeCapeRatio => Some(0.25),
             Self::Uh => Some(20.0),
             Self::LapseRate => Some(1.0),
@@ -716,8 +726,10 @@ impl WeatherPreset {
                 extend: ExtendMode::Max,
                 mask_below,
             },
+            // Colour from 1, where a supercell is supported, to 20 and over. THE BREAKAGE THIS PREVENTS (a 3 km Iowa
+            // frame, 20 Dec 2026): on a 0 to 70 bar the values a forecaster acts on, a few units, were near-white.
             Self::Scp => DiscreteColorScale {
-                levels: range_step(0.0, 70.1, 1.0),
+                levels: range_step(1.0, 20.1, 0.5),
                 colors: weather_palette(WeatherPalette::Scp),
                 extend: ExtendMode::Max,
                 mask_below,
@@ -995,8 +1007,7 @@ const NCAPE: &[&str] = &[
 ];
 
 const SCP: &[&str] = &[
-    "#f7fbff", "#c6dbef", "#6baed6", "#2171b5", "#31a354", "#ffd92f", "#fc8d59", "#d7301f",
-    "#7f0000", "#54278f",
+    "#c6dbef", "#6baed6", "#2171b5", "#31a354", "#ffd92f", "#fc8d59", "#d7301f", "#7f0000", "#54278f",
 ];
 
 const HEIGHT_AGL: &[&str] = &[
@@ -1167,8 +1178,8 @@ mod tests {
 
     #[test]
     fn explicit_ecape_panel_products_have_expected_titles_and_experimental_flags() {
-        assert_eq!(WeatherProduct::Sbecape.display_title(), "SBECAPE");
-        assert_eq!(WeatherProduct::Mlecin.display_title(), "MLECIN");
+        assert_eq!(WeatherProduct::Sbecape.display_title(), "Surface-Based Entraining CAPE");
+        assert_eq!(WeatherProduct::Mlecin.display_title(), "Mixed-Layer Entraining CIN");
         assert!(WeatherProduct::EcapeScpExperimental.is_experimental());
         assert!(WeatherProduct::EcapeEhi01kmExperimental.is_experimental());
         assert!(WeatherProduct::EcapeEhi03kmExperimental.is_experimental());
@@ -1361,9 +1372,11 @@ mod tests {
         );
         assert_eq!(WeatherPreset::Srh.scale().levels, srh_scale_levels());
         assert_eq!(WeatherPreset::Stp.scale().levels, stp_scale_levels());
+        // The supercell composite leaves the upstream 0 to 70 bins for a forecaster's 1 to 20 (a 3 km Iowa frame,
+        // 20 Dec 2026: values of a few units were near-white on 0 to 70).
         assert_eq!(
             WeatherPreset::Scp.scale().levels,
-            range_step(0.0, 70.1, 1.0)
+            range_step(1.0, 20.1, 0.5)
         );
         assert_eq!(
             WeatherPreset::Ehi.scale().levels,
@@ -1474,7 +1487,7 @@ mod tests {
         assert_eq!(WeatherProduct::VtpMod.scale_preset(), WeatherPreset::Vtp);
         assert_eq!(WeatherProduct::Sbecape.scale_preset(), WeatherPreset::Ecape);
         assert_eq!(WeatherProduct::Sbncape.scale_preset(), WeatherPreset::Ncape);
-        assert_eq!(WeatherProduct::Scp.default_tick_step(), Some(5.0));
+        assert_eq!(WeatherProduct::Scp.default_tick_step(), Some(1.0));
     }
 
     #[test]
@@ -1499,7 +1512,7 @@ mod tests {
         );
         assert_eq!(
             DerivedProductStyle::TemperatureAdvection700mb.display_title(),
-            "700 MB TEMPERATURE ADVECTION"
+            "700 hPa Temperature Advection"
         );
     }
 

@@ -6,8 +6,10 @@ ice as open water. A policy text is a note to nobody: nothing read it, and nothi
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
+import re
 
 import pytest
 
@@ -38,22 +40,19 @@ PROVIDED = frozenset((
     "published_by_companion_pressure_level_source_not_borrowed_here",
     "read_from_the_member_file_not_from_this_land_file",
     "read_from_the_member_file_not_from_this_sea_ice_file",
-    # The depth is made from the bound snow water at real.exe's 200 kg m-3.
+    # The depth is made from the bound snow water at real.exe's 200 kg m-3, or the water from the bound depth.
+    "from_snow_depth_at_wrf_density",
     "explicit_zero_with_adapter_validation",
     "not_selected",
 ))
 
 #: Published fields a table does not read, each with the reason the start is still right or says what it lacks.
 NOT_READ = {
-    ("rw-wps-earth2-gdas-donor", "snow_depth"): "the snow water is bound and the depth is made from it",
-    ("rw-wps-era5-plev-surface-donor", "snow_depth"): "the snow water is bound and the depth is made from it",
-    ("rw-wps-20crv3-member-grib2", "snow_water_equivalent"): "the start says that the ground begins bare",
-    ("rw-wps-20crv3-member-grib2", "snow_depth"): "the start says that the ground begins bare",
 }
 
 #: Sources whose start has no snow field, and no sea ice.
-BARE_GROUND = {"20crv3"}
-OPEN_SEA = {"icon-eu", "narr"}
+BARE_GROUND = set()
+OPEN_SEA = {"narr"}
 
 
 def _tables():
@@ -66,6 +65,12 @@ def _load(path):
 
 def test_the_walk_sees_every_table():
     assert len(_tables()) >= 60
+    # A companion table rewritten without its readers stops every start that borrows from it ("contributing mapping
+    # hash differs"); on 20 Dec 2026 that was the IFS, ECMWF ensemble, AIFS and HAFS starts at once.
+    packaged = {hashlib.sha256(path.read_bytes()).hexdigest() for path in AUTHORITIES.rglob("*.json")}
+    for path in AUTHORITIES.glob("*.composition.json"):
+        for digest in re.findall(r'"([0-9a-f]{64})"', path.read_text(encoding="utf-8")):
+            assert digest in packaged, f"{path.name} pins {digest[:12]}, which is no packaged document"
 
 
 @pytest.mark.parametrize("path", _tables(), ids=lambda path: path.name.removesuffix(".mapping.json"))
@@ -75,6 +80,8 @@ def test_a_table_reads_the_snow_and_ice_its_files_publish(path):
     for field in FIELDS:
         if field in table["fields"]:
             continue
+        if field == "snow_depth" and {"snow_water_equivalent", "snow_density"} <= set(table["fields"]):
+            continue  # the depth is made from these two
         policy = policies.get(field)
         if (name, field) in NOT_READ:
             continue

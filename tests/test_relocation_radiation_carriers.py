@@ -266,6 +266,73 @@ def test_a_carrier_the_configuration_never_allocated_is_not_invented():
     assert receipt["carriers_absent"] == []
 
 
+def test_a_moving_nest_keeps_its_slope_radiation_between_radiation_calls():
+    """Before: 'moves and sets slope_rad = 1' refused the run, because a move dropped what the land's flux reads."""
+    import tomllib
+    from woof.core.physics_continuation import capture_carriers, restore_carriers, shift_carriers
+    from woof.core.topo_radiation import HELD_FIELDS
+    from woof.experiment import build_experiment
+    from tests.test_branch_from_checkpoint import BASE
+    raw = tomllib.loads(BASE)
+    raw["domain"][1].update(slope_rad=1, topo_shading=1)
+    assert build_experiment(raw, "moving.toml").domain(2).run.slope_rad == 1
+
+    plan, outgoing, rebuilt = _plan(), _outgoing_driver(), _rebuilt_driver()
+    held = {name: _distinct((NY, NX), 40 + k) for k, name in enumerate(HELD_FIELDS)}
+    held["topo_declin"] = np.asarray([0.36], dtype=F32)
+    held["shadowmask"] = (held["shadowmask"] > 0).astype(np.int32)
+    outgoing.fields.update(held)
+    rebuilt.fields.update({name: np.zeros_like(value) for name, value in held.items()})
+    captured = capture_carriers(outgoing)
+    restore_carriers(rebuilt, shift_carriers(captured["fields"], plan, _fill_for(plan)), captured["contract"])
+    (dst_j, src_j), (dst_i, src_i) = plan.window((NY, NX))
+    for name, old in held.items():
+        new = rebuilt.fields[name]
+        assert new.dtype == old.dtype, name
+        if name == "topo_declin":
+            assert new[0] == old[0]
+            continue
+        assert np.array_equal(new[dst_j, dst_i], old[src_j, src_i]), name
+        assert np.all(np.isin(new, old)), name
+
+
+def test_a_moving_nest_keeps_its_boundary_layer_and_land_memory():
+    """Before: every move restarted MYNN's turbulence from zero and gave radiation a sky with none of its cloud."""
+    from woof.core.physics_continuation import (
+        capture_carriers, relocated_scheme_fields, relocated_totals, restore_carriers, shift_carriers)
+    from woof.core.physics_inventory import MYNN_PBL_STATE_3D
+    plan, outgoing, rebuilt = _plan(), _outgoing_driver(), _rebuilt_driver()
+    held = {name: _distinct((5, NY, NX), 60 + k, offset=9.) for k, name in enumerate(MYNN_PBL_STATE_3D)}
+    held.update({name: _distinct((NY, NX), 90 + k, offset=9.)
+                 for k, name in enumerate(("pblh", "soilt1", "tvxy", "acswdnb", "sfcrunoff"))})
+    held["kpbl"] = np.arange(NY * NX, dtype=np.int32).reshape(NY, NX) + 1
+    assert set(held) <= set(relocated_scheme_fields())
+    outgoing.fields.update(held)
+    rebuilt.fields.update({name: np.zeros_like(value) for name, value in held.items()})
+    captured = capture_carriers(outgoing)
+    receipt = restore_carriers(rebuilt, shift_carriers(captured["fields"], plan, _fill_for(plan)),
+                               captured["contract"])
+    assert set(held) <= set(receipt["carriers_moved"])
+    (dst_j, src_j), (dst_i, src_i) = plan.window((NY, NX))
+    strip = np.ones((NY, NX), dtype=bool)
+    strip[dst_j, dst_i] = False
+    fill = _fill_for(plan)
+    for name, old in held.items():
+        new = rebuilt.fields[name]
+        assert new.dtype == old.dtype, name
+        assert np.array_equal(new[..., dst_j, dst_i], old[..., src_j, src_i]), name
+        if name in relocated_totals():
+            assert not new[..., strip].any(), name
+        else:
+            assert np.array_equal(new, fill.apply(new)) and np.all(np.isin(new[..., strip], old)), name
+
+
+def test_a_move_leaves_the_shadow_height_behind():
+    """Before: the nest's edge rows kept shadow heights from inside the old footprint and lost the direct sun."""
+    from woof.core.physics_continuation import relocated_radiation_fields, relocated_scheme_fields
+    assert "ht_shad" not in relocated_radiation_fields() + relocated_scheme_fields()
+
+
 def test_a_driver_without_a_contract_carries_nothing_and_says_so():
     from woof.core.physics_continuation import capture_carriers
 

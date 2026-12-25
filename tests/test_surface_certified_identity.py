@@ -21,6 +21,39 @@ this test skips with the reason on any other card, and a digest that moves
 on the recorded card means a change to one of these four compositions
 shipped without a reading: the fixer records one and re-pins by running
 tools/certified_surface_identity.py on that card.
+
+RE-PINNED 2026-12-23 at 157d2126fc (3.0.20), again on the RTX 4090 (compute
+capability 8.9, NVRTC 13.4.92, cupy 14.2.0), in strict numerics, the mode
+tests/conftest.py sets.  The tool now sets it too: a receipt written in fast
+numerics, a plain process's default since 2.9.2, can never pass here.  The
+capture commit 746365125 still reads the September digests through this
+compiler, so the code moved them.  A bisect of every hashed array over the
+main line since then, in the test's mode, names these merges (inner commit
+in brackets; D the two Dudhia profiles, R the two RTE+RRTMGP ones):
+
+- dde6ea6878 (10-01): advection keeps WRF's lid and mapped boundary
+  transport [dc226e8209]; Thompson, R
+- dd4908a0fd (10-01): diffusion defects against compiled WRF [83fde6032f]; D
+- 1efb5a415e (10-01): WRF's final land Q2 cap [f6eb30981b]; q2 only, all
+- 2871133480 (10-08): 2.8.8 Group A, diffusion in WRF's operation order and
+  the acoustic unit's compile options [last step abb4e8d5ac]; all
+- 3bf65e9c72 (10-12): Dudhia shortwave on WRF 4.6.1's words [726afd4748]; D
+- 03e328aae2 (10-12): WRF 4.8's solar equation of time [acc2a96791]; all
+- 5c66532fad (10-16): WRF's history rows, nine fields added [37a46172df],
+  and Noah without fused multiply-adds [e16d8a7dbd]; all
+- 037eb2bed5 (10-17): COSZEN and the boundary flux rows [830a31ec15];
+  fields only, R
+- bceb117f80 (10-19): the paired all-sky and clear-sky solve [29e917cbeb],
+  whose message says "same words"; rounding in the heating, R
+- f9695edc63 (10-20): SWDDIR, SWDDNI and SWDDIF; fields only, all
+- f5e393fb8c (10-30): state/msfv_inv, the stored map word; fields only, all
+- bf8a6678a9 (12-12): COSZEN with Dudhia shortwave [39044f4140]; fields
+  only, D
+- 51a0a327bf (12-15): the shortwave two-stream keeps energy in a
+  non-absorbing cloud [167f2143fb]; R
+
+23 Dec 2026: a second row, for compute capability 12.0 (``families``), where this test skipped until then: an RTX 5070 Ti
+and an RTX 5090 give the same four digests at the same commit.
 """
 
 from __future__ import annotations
@@ -39,16 +72,13 @@ def test_four_certified_noah_profiles_match_the_v112_trajectory_bytes():
     import _card_pins
     from tools.certified_surface_identity import run_profiles
 
-    expected = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    card = expected.pop("card")
-    expected.pop("captured_at_commit", None)
-    device = _card_pins.device_name()
-    if device != card:
-        pytest.skip(f"the certified Noah profile digests are per card and were "
-                    f"captured on {card!r}; this is {device!r} (compute capability "
-                    f"{_card_pins.device_compute_capability()}).  Re-pin on this "
-                    "card with tools/certified_surface_identity.py and record the "
-                    "reading in this file's docstring.")
+    document = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    expected = _card_pins.digest_row(document)
+    if expected is None:
+        pytest.skip(f"the certified Noah profile digests are per card family and have a row for {document['card']!r} and "
+                    f"for compute capability {sorted(document['families'])}; this is {_card_pins.device_name()!r} (compute "
+                    f"capability {_card_pins.device_compute_capability()}).  Pin them on this card with "
+                    "tools/certified_surface_identity.py and record the reading in this file's docstring.")
     got = run_profiles()
     assert set(got) == set(expected), "a certified profile appeared or disappeared"
     for profile in sorted(expected):

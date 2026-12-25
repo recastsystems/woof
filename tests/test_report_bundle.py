@@ -1218,15 +1218,15 @@ def test_the_archive_is_a_plain_readable_zip(tmp_path):
 def test_model_output_is_inventoried_not_copied(tmp_path):
     run = _minimal_run(tmp_path / "run")
     frame = run / "wrfout_d01_2026-08-01_00_00_00"
-    frame.write_bytes(b"\x00" * 4096)
+    frame.write_bytes(os.urandom(1 << 20))              # a megabyte no archive can shrink
 
     report = report_bundle.build_report(run, environ={})
     inventory = {item["path"]: item["bytes"]
                  for item in report.manifest["inventory"]}
-    assert inventory["wrfout_d01_2026-08-01_00_00_00"] == 4096
+    assert inventory["wrfout_d01_2026-08-01_00_00_00"] == 1 << 20
     included = {entry["path"] for entry in report.manifest["included"]}
     assert "run/wrfout_d01_2026-08-01_00_00_00" not in included
-    assert len(report.archive) < 4096 * 2
+    assert len(report.archive) < 1 << 18
 
 
 # ---------------------------------------------------------------------------

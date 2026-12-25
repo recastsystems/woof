@@ -225,6 +225,24 @@ def inactive_les_tendency_components(cfg: RunConfig) -> tuple[str, ...]:
     return ()
 
 
+def held_zero_cumulus_components(cfg: RunConfig) -> tuple[str, ...]:
+    """Components of the held cumulus stack no scheme ever writes: one shared zero backing.
+
+    Held Kain-Fritsch produces no momentum (``ru``, ``rv``).  With no convection scheme at all
+    (``cu_physics = 0``, the 3 km default) nothing produces any of the five, so the stack is one
+    zero backing that the composition still reads, byte for byte as five zero arrays.  THE
+    BREAKAGE: five full 3-D zero fields were held on the card for every domain without convection
+    (0.41 GiB at 752 x 600 x 49).  LES configurations keep their own rule
+    (:func:`inactive_les_tendency_components`).
+    """
+    if cfg.cu_physics == 1:
+        return ("ru", "rv")
+    if cfg.cu_physics or (cfg.km_opt in (2, 3) and radiation_enabled(cfg)
+                          and not (cfg.bl_pbl_physics or cfg.shcu_physics)):
+        return inactive_les_tendency_components(cfg)
+    return ("ru", "rv", "rtheta", "rqv", "rqc")
+
+
 #: ``mp_physics`` values whose WRF Registry ``moist`` package carries QI,
 #: and therefore the values for which the PBL driver returns an ``rqi``
 #: tendency the run must hold.  THREE sites read it and all three must
@@ -235,6 +253,7 @@ def inactive_les_tendency_components(cfg: RunConfig) -> tuple[str, ...]:
 #: measurement constructs).  They used to be three literal tuples, and
 #: mp=16 reached production having moved only two of them.
 from woof.microphysics_schemes import NAMED_SCHEMES as _NAMED_MP_SCHEMES
+from woof.wrf_exact import ENABLED as _WRF_EXACT
 from woof.microphysics_schemes import SCHEMES_BY_ID as _NAMED_MP_SCHEMES_BY_ID
 PBL_RQI_MICROPHYSICS = (2, 4, 5, 6, 7, 8, 9, 10, 13, 14, 15, 16, 18, 24, 26, 27, 28, 29, 30, 38, 40, 50, 51, 52, 53, 55, 56, 96, 106) + TABLE_SCHEMES + tuple(
     _s.mp_id for _s in _NAMED_MP_SCHEMES.values() if "qi" in _s.ice_mass_species)
@@ -244,10 +263,15 @@ PBL_RQI_MICROPHYSICS = (2, 4, 5, 6, 7, 8, 9, 10, 13, 14, 15, 16, 18, 24, 26, 27,
 REFL_10CM_MICROPHYSICS = tuple(sorted(
     (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 13, 14, 15, 16, 18, 24, 26, 27, 28, 29, 38, 40, 50, 51, 52, 53, 55, 56, 106) + TABLE_SCHEMES)) + tuple(
     _s.mp_id for _s in _NAMED_MP_SCHEMES.values() if _s.native_reflectivity)
+# CAM 5.1, FAST_SBM, Eta Ferrier and MAD-WRF have no radar routine in WRF, or
+# one that is not here: the engine sums their own sizes (moment_refl.py).
+# Strict history has only what WRF writes.
+if not _WRF_EXACT:
+    REFL_10CM_MICROPHYSICS = tuple(sorted(REFL_10CM_MICROPHYSICS + (11, 30, 95, 96)))
 # Kessler has no stock microphysics reflectivity writer. The default
 # diagnostic remains available; strict forecast history retains the
 # initialized stock slot (module_mp_kessler.F, no REFL_10CM argument).
-WRF_INACTIVE_REFL_MICROPHYSICS = frozenset({1,11,96})
+WRF_INACTIVE_REFL_MICROPHYSICS = frozenset({1,11,95,96})
 
 
 #: The raw PBL fields needed to repeat mass coupling after a grid move.
@@ -1555,10 +1579,18 @@ def cumulus_state_layout(cfg):
 
 
 def solar_split_history_expected(cfg):
-    """Schemes with a native surface split, or the model's SW interpolation."""
+    """Schemes with a native surface split, or the model's SW interpolation.
+
+    CAM, both RRTMG routes and the new Goddard hand over SWDDIR and SWDDIF.
+    Fu-Liou-Gu does it from its longwave call, whatever shortwave scheme runs
+    beside it; ra_sw_physics = 7 under another longwave is WRF's empty case.
+    """
     from woof.config import radiation_scheme_ids
-    shortwave = radiation_scheme_ids(cfg)[1]
-    return bool(shortwave and (shortwave in (4, 5) or cfg.swint_opt == 1))
+    longwave, shortwave = radiation_scheme_ids(cfg)
+    return bool(shortwave and (
+        shortwave in (3, 4, 5) or longwave == 7 or cfg.swint_opt == 1))
+
+
 def registered_ice_mass_for_radiation(state):
     """WRF module_radiation_driver.F:1284-1304, in package order.
 

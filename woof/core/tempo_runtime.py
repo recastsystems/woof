@@ -85,8 +85,8 @@ CTX_DTYPE = np.dtype([
 CTX_DTYPE_325 = np.dtype(CTX_DTYPE.descr + [("hailhyperaware_flag", "<i4"),
                                             ("diagnostic_aerosols_flag", "<i4")])
 #: woof's closed collection limiters (both generations): the last member of
-#: TempoCtx, 1 for "closed", 2 for "closed-reclosure", 0 for "upstream" (see
-#: RAIN_SNOW_LIMITERS).
+#: TempoCtx, 1 for "closed", 2 for "closed" with GFS v17's constants, 0 for
+#: "upstream" (see RAIN_SNOW_LIMITERS and closed_flag).
 #: The explicit pad keeps the struct a whole number of doubles, as the C
 #: compiler lays it out, so the size check below compares like with like.
 _CLOSED = [("rain_snow_closed_flag", "<i4"), ("semi_sedi_decfl", "<i4")]
@@ -95,47 +95,50 @@ CTX_DTYPE_325 = np.dtype(CTX_DTYPE_325.descr + _CLOSED)
 
 #: TEMPO's depletion limiters, per call (RunConfig ``tempo_rain_snow_limiter``).
 #:
-#: * ``"closed"`` (the default in fast numerics): a limiter that scales one
-#:   part of a collection scales every part of it, so the collection moves
-#:   water between species without creating any.  Upstream TEMPO (v3.0.3
-#:   and v3.2.5 alike, check_over_depletion) scales only the part that drains
-#:   the limited species: below freezing the rain limiter shrinks prr_rcs but
-#:   leaves the snow and graupel parts of the same rain-snow collection whole,
-#:   and the ice and rain limiters each shrink one addend of the graupel
-#:   gained from rain-ice collection.  Breakage it ends: a T127 tempo_edmf
-#:   call created 36.8 kg m-2 of water in one column (gpuwm-global 0.5.0
-#:   gates, 26 Nov 2026), and the run drained a land column for days.
-#: * ``"closed-reclosure"`` (experimental, opt-in): "closed" plus one more
-#:   pass after the re-closures: when shrinking a paired source (graupel
-#:   shedding to rain, say) leaves a species' losses above what it holds, its
-#:   losses are scaled together with their partners.  On synthetic hail-aware
-#:   columns at dt 300 s it cuts the water a call creates from 0.040 to
-#:   0.0019 kg m-2; on the real cases measured (NY 3 km 12 h, T127 tempo_edmf
-#:   120 h) it removes no creation and alters 0.1 % and 1.4 % of column-calls
-#:   that already close, by up to 0.06 and 0.10 mm of precipitation a call, so
-#:   it is not the default.
+#: * ``"closed"`` (the default in fast numerics): no limiter makes water.
+#:   A cut takes the whole process: upstream TEMPO (v3.0.3 and v3.2.5 alike,
+#:   check_over_depletion) cuts only the part that drains the limited species
+#:   and leaves the parts it feeds whole (a T127 tempo_edmf call made
+#:   36.8 kg m-2 of water in one column, woof global 0.5.0 gates, 26 Nov
+#:   2026, and the run drained a land column for days).  And the giver is
+#:   limited before the taker (graupel, rain, snow from 0 C up; rain, snow,
+#:   graupel below), so no limit counts a gain that is cut afterwards: in
+#:   upstream's order rain counted melting graupel that graupel's own limit
+#:   then cut, and one 300 s call made up to 0.8 g/kg of water in a level just
+#:   above freezing, a 60 s call 0.07 g/kg.  Particles and graupel volume are
+#:   cut with the mass of their process.
+#: * ``"closed-reclosure"``: the same as "closed".  It named an extra pass
+#:   that mended part of the second fault; the order above leaves that pass
+#:   nothing to do.  Accepted so that older run files keep working.
 #: * ``"upstream"``: TEMPO as written, for exact-match work against native
 #:   TEMPO.  Strict numerics (the exact-match proof mode) selects it unless the
 #:   run names a limiter.
 RAIN_SNOW_LIMITERS = ("closed", "closed-reclosure", "upstream")
-_CLOSED_FLAG = {"upstream": 0, "closed": 1, "closed-reclosure": 2}
+_CLOSED_FLAG = {"upstream": 0, "closed": 1, "closed-reclosure": 1}
+
+
+def closed_flag(limiter: str, host_constants: str = "tempo") -> int:
+    """TempoCtx's ``rain_snow_closed_flag``: 0 upstream, 1 closed, 2 closed with GFS v17's constants.
+
+    2 differs from 1 in one line: what leaves the lowest level reaches the ground only while that level holds more
+    than TEMPO's ``low_limit_mass_for_precip`` (1e-9 kg m-3), as in upstream.  Breakage this prevents: GFS v17's
+    driver reads the frozen share of the precipitation whatever its amount, and with every trace booked about
+    1e-13 m of snow turned 621 of 2,048 real 60 km columns to frozen precipitation in one 360 s call.  The rule
+    loses 0.02 % of the precipitation of those columns either way."""
+    flag = _CLOSED_FLAG[limiter]
+    return 2 if flag and host_constants == "gfs" else flag
 
 
 def rain_snow_limiter(requested=None, host_constants: str = "tempo") -> str:
     """The limiter a call runs: the one named, else "upstream" in strict numerics, else "closed".
 
-    GFS v17's TEMPO (a runtime with ``host_constants = "gfs"``, i.e. RunConfig ``tempo_profile =
-    "gfs_v17"``) takes "upstream" in every numerics mode unless the run names a limiter: that is the
-    TEMPO NOAA's GFS v17 runs (ccpp-physics mp_tempo), so fast numerics is judged against the same
-    Fortran as strict.  Breakage this removes (2,048 real 60 km columns against NOAA's Fortran,
-    one 360 s call): the closed limiter books the lowest level's whole sedimentation flux to the ground
-    where upstream books none below ``low_limit_mass_for_precip``, so about 1e-13 m of snow fell on ~700
-    of 2,048 dry columns and the frozen fraction read 0.99 for 0 (precipitation type flipped on 562
-    columns), and it moved surface rain against the Fortran.  Every other runtime is unchanged."""
+    One rule for every runtime, GFS v17's (``host_constants = "gfs"``, RunConfig ``tempo_profile = "gfs_v17"``)
+    included.  Until 3.0.20 GFS v17 ran "upstream" in fast numerics too.  Breakage this removes (2,048 real 60 km
+    columns of NOAA's own run, 21 May 2024 03Z, 360 s calls): TEMPO as written made 2.0 % of the precipitation from
+    nothing in one call, nearly all of it in the semi-Lagrangian fall of rain and graupel, and ten calls rained
+    11.7 % more than 360 calls of 10 s; closed makes 0.03 % and rains 1.2 % more."""
     if requested is None or requested == "auto":
         from woof import numerics
-        if host_constants == "gfs":
-            return "upstream"
         return "upstream" if numerics.mode() == "strict" else "closed"
     if requested not in RAIN_SNOW_LIMITERS:
         raise ValueError(f"tempo_rain_snow_limiter must be one of {list(RAIN_SNOW_LIMITERS)} "
@@ -150,6 +153,41 @@ def ctx_dtype(version: str = TEMPO_DEFAULT_VERSION, fast_float: bool = False) ->
         # woof.core.tempo_fast: TempoCtx's binary64 members are binary32.
         dtype = np.dtype([(n, "<f4" if dtype[n] == np.float64 else dtype[n].str) for n in dtype.names])
     return dtype
+
+
+def plain_column_text(code: str) -> str:
+    """TEMPO's plain column (``_KERNEL``: v3.0.3's whole run, and the effective radii of a binary32 v3.2.5 run) as a default
+    run compiles it: as written, by a mark in the text itself (:data:`woof.fp32.OWN_WIDTHS`), which every thread, every
+    recorded plan and every cache key sees.  Strict numerics gets the text unchanged.
+
+    THE BREAKAGE THIS PREVENTS: the host lays out its TempoCtx and parameter blob in binary64, and the kernel reaches the
+    parameters by a cast (``reinterpret_cast<const TempoBlob*>(blob)``).  woof.fp32_source keeps the pointer and narrows
+    the struct, so every constant is read at half its offset, and v3.0.3's context size check refuses the module.  Until
+    3.0.20's cut a flag of the process held the pass off for this one compile.  woof hex compiles a recorded run's texts
+    ahead in other threads, which did not see it: on the 120 km globe every run but the first of a command had 50 um
+    droplets, 125 um ice and 5 um snow wherever there was any, and 12.6 W/m2 too much sun at the ground.
+
+    The radii call costs 1.29 ms as written against 1.03 ms in binary32 (4,096 columns of 64 levels, an sm_120 card)."""
+    from woof import fp32
+    return "#define %s %d\n" % fp32.OWN_WIDTHS + code if fp32.active() else code
+
+
+#: The kernels :meth:`TempoRuntime.gfs_radii` starts.
+RADII_ENTRY_POINTS = ("tempo_pack_f32", "tempo_pack_f64", "tempo_pack_adapter", "tempo_gfs_radii", "tempo_sizes")
+#: One kernel of ``_KERNEL``: from its first line to the first line that closes it at the margin.
+_ENTRY = re.compile(r'^extern "C" __global__ void (\w+)\((?:[^\n]*\}\n|(?:[^\n]*\n)*?\}\n)', re.M)
+
+
+def radii_text(code: str) -> str:
+    """The plain column (``_KERNEL``, headers in it or not) with the radii call's own kernels only.
+
+    THE BREAKAGE THIS PREVENTS: GFS v17's cloud sizes need 5 of the 13 kernels, and a run without the shipped images
+    compiled the other 8, the whole binary64 column among them, for nothing: 182 s and 1.9 GiB against 5 s on an sm_120
+    card, 76 s against 0.6 s on an sm_89 one, for the same instructions."""
+    kept = _ENTRY.sub(lambda entry: entry.group(0) if entry.group(1) in RADII_ENTRY_POINTS else "", code)
+    if sorted(re.findall(r'extern "C" __global__ void (\w+)', kept)) != sorted(RADII_ENTRY_POINTS):
+        raise ValueError("TEMPO's kernels are written in another shape: tempo_runtime.radii_text needs the change too")
+    return kept
 
 
 def fast_float_selected(version: str) -> bool:
@@ -381,7 +419,8 @@ extern "C" __global__ void tempo_initial_refl(const double* blob, TempoCtx C,
 // cloud_check_and_update as nc1d; ice and snow check_and_update; all with dt = 1; TEMPO
 // effective_radius; then Thompson's bounds (module_mp_thompson.F90:230-235) times 1e6 and the top
 // layer at the minimum.  Inputs are the packed state (temperature, pressure, qv, qc, qi, qs, ni);
-// nothing of the state is written.  out64 (3 planes, metres x 1e6, float64) or the float32 triple.
+// nothing of the state is written.  Without a land mask the radii are those a step leaves: the state's own
+// droplet number and effective_radius's words, no bounds after them (gpuwm.core.tempo.start_radii).  out64 (3 planes, metres x 1e6, float64) or the float32 triple.
 extern "C" __global__ void tempo_gfs_radii(const double* blob, TempoCtx C, int n, int nz, int c0,
     int nt, ColState* S, TempoWork* work, const float* land, double* out64,
     float* effc, float* effi, float* effs) {
@@ -391,14 +430,15 @@ extern "C" __global__ void tempo_gfs_radii(const double* blob, TempoCtx C, int n
   ColState& s = S[i];
   TempoWork& W = work[i];
   const long long g = (long long)c0 + i;
-  const double ncon = (land[g] == 1.0f) ? PS(nt_c_l) : PS(nt_c_o);
+  const bool gfs = land != nullptr;
+  const double ncon = (gfs && land[g] == 1.0f) ? PS(nt_c_l) : PS(nt_c_o);
   double* qc = s.f[5]; double* qi = s.f[7]; double* qs = s.f[8]; double* ni = s.f[10];
   double* nc1d = s.f[12];
   for (int k = 1; k <= nz; ++k) {
     W.temp[k] = s.f[0][k];
     const double qv = s.f[4][k];
     W.rho[k] = PS(roverrv) * s.f[1][k] / (PS(rdry) * W.temp[k] * (qv + PS(roverrv)));
-    nc1d[k] = ncon;
+    if (gfs) nc1d[k] = ncon;
     W.qcten[k] = 0.0; W.ncten[k] = 0.0; W.qiten[k] = 0.0; W.niten[k] = 0.0; W.qsten[k] = 0.0;
   }
   cloud_check_and_update(P, C, nz, W.rho, W.l_qc, qc, nc1d, nullptr, W.rc, W.nc, W.qcten,
@@ -412,6 +452,7 @@ extern "C" __global__ void tempo_gfs_radii(const double* blob, TempoCtx C, int n
     double ri_ = tmax(2.50e-6, tmin(W.re_ice[k], 125.0e-6)) * 1.e6;
     double rs_ = tmax(5.00e-6, tmin(W.re_snow[k], 999.0e-6)) * 1.e6;
     if (k == nz) { rc_ = 2.50e-6 * 1.e6; ri_ = 2.50e-6 * 1.e6; rs_ = 5.00e-6 * 1.e6; }
+    if (!gfs) { rc_ = W.re_cloud[k] * 1.0e6; ri_ = W.re_ice[k] * 1.0e6; rs_ = W.re_snow[k] * 1.0e6; }
     const long long o = (long long)(k - 1) * nt + g;
     if (out64 != nullptr) {
       const long long plane = (long long)nz * nt;
@@ -649,14 +690,17 @@ class TempoRuntime:
                  hailaware: bool = True, nz_max: int = 100,
                  max_work_bytes: int = 4 << 30, fmad: bool = False,
                  version: str = TEMPO_DEFAULT_VERSION, precision: str | None = None,
-                 host_constants: str = "tempo"):
+                 host_constants: str = "tempo", snow_moments: str | None = None):
         """``table_dir`` (the four TEMPO table files) builds the blob through
         the Rust tempo_init (:func:`build_blob`); ``blob_path`` reads a
         named-record blob file instead (the Fortran reference dump of the
         same generation).  ``version`` selects the TEMPO generation;
         ``host_constants`` the physical constants (:data:`HOST_CONSTANT_SETS`).
         ``precision`` is the run's ``tempo_precision`` (None: ``"auto"``;
-        ``"mixed"`` is woof.core.tempo_mixed, experimental and opt-in)."""
+        ``"mixed"`` is woof.core.tempo_mixed, experimental and opt-in).
+        ``snow_moments``: None takes TEMPO's corrected snow moments with the rain-snow table built for them
+        wherever the binary32 column runs (woof.tempo_assets.corrected_snow_tables); ``"upstream"`` keeps
+        v3.2.5's own, as strict numerics and the adjoint's runtimes do."""
         from woof.core.tempo_mixed import use_mixed
         self.version = version
         self.host_constants = host_constants
@@ -670,7 +714,14 @@ class TempoRuntime:
         self.layout = blob_layout(header)
         if (blob_path is None) == (table_dir is None):
             raise ValueError("TempoRuntime needs exactly one of blob_path or table_dir")
+        #: "mass" (corrected) or "upstream": the moments and the rain-snow table are always the same pair.
+        self.snow_moments = "upstream"
         if table_dir is not None:
+            if self.tiled and snow_moments in (None, "mass"):
+                from woof.tempo_assets import corrected_snow_tables
+                corrected = corrected_snow_tables(table_dir)
+                if corrected is not None:
+                    table_dir, self.snow_moments = corrected, "mass"
             blob = build_blob(table_dir, hailaware=hailaware, version=version,
                               host_constants=host_constants)
         else:
@@ -705,17 +756,19 @@ class TempoRuntime:
         code = _KERNEL
         if self.mixed:
             from woof.core.tempo_mixed import kernel_source
-            code = kernel_source(directory)
+            code = kernel_source(directory, self.snow_moments)
             opts.append("-DGPUWM_TEMPO_MIXED_PRECISION=1")
         elif self.fast_float:
             from woof.core.tempo_fast import kernel_source
-            code = kernel_source(directory)
+            code = kernel_source(directory, self.snow_moments)
             opts.append("-DTEMPO_FAST_FLOAT=1")
             _maxr = os.environ.get("WOOF_TEMPO_MAXRREG", "").strip()
             if _maxr and _maxr != "0":
                 opts.append(f"--maxrregcount={int(_maxr)}")
             if os.environ.get("WOOF_TEMPO_DEFER_ZERO", "1").strip() != "0":
                 opts.append("-DTEMPO_DEFER_ZERO=1")
+        else:
+            code = plain_column_text(code)
         self.module = cp.RawModule(code=code, options=tuple(opts))
         if self.mixed:
             from woof.core.tempo_mixed import upload_constant_banks
@@ -762,7 +815,7 @@ class TempoRuntime:
     def _gfs_fast_parts(self, ncol):
         if self._gfs_fast_mod is None:
             from woof.core.tempo_gfs_fast import gfs_fast_fingerprint, gfs_fast_source
-            code = gfs_fast_source(self._directory)
+            code = gfs_fast_source(self._directory, self.snow_moments)
             opts = [
                 "-std=c++17", f"-I{self._directory}", f"-DTEMPO_NZ_MAX={self._nz_max}",
                 f"-DTEMPO_GEN={_TEMPO_GEN[self.version]}",
@@ -867,7 +920,7 @@ class TempoRuntime:
         """GFS v17's TEMPO effective radii for radiation, in microns (kernel tempo_gfs_radii: the
         GFS_rrtmg_pre sequence for imp_physics_tempo).  ``fields`` as for :meth:`step` (only t, p, qv,
         qc, qi, qs, ni are read; with ``exner`` the float32 theta interface); ``land`` a float32
-        (ny, nx) mask, 1 where GFS's nint(slmsk) is 1.  Writes ``eff_out`` (float32 triple) or
+        (ny, nx) mask, 1 where GFS's nint(slmsk) is 1; None: the radii a step leaves, with the state's own nc.  Writes ``eff_out`` (float32 triple) or
         ``out64`` (float64, (3, nz, ny, nx))."""
         arrs = [fields[n] for n in STATE_FIELDS]
         nz, ny, nx = arrs[0].shape
@@ -883,8 +936,8 @@ class TempoRuntime:
         ctx = np.zeros(1, dtype=ctx_dtype)
         ctx["global_dt"] = 1.0
         ctx["global_inverse_dt"] = 1.0
-        land = cp.ascontiguousarray(land, dtype=cp.float32)
         null = np.uint64(0)
+        land = null if land is None else cp.ascontiguousarray(land, dtype=cp.float32)
         batch, get = buffers
         for c0 in range(0, nt, batch):
             n = min(batch, nt - c0)
@@ -903,14 +956,18 @@ class TempoRuntime:
 
     def _radii_parts(self):
         """(module, device blob, ctx dtype, (batch, buffer getter)) for tempo_gfs_radii: this runtime's own in
-        binary64; in a binary32 runtime a binary64 build of the same kernels over the parameter prefix."""
+        binary64; in a binary32 runtime a binary64 build of the same kernels (radii_text) over the parameter prefix."""
         if not self.tiled:
             return self.module, self.blob, self.ctx_dtype, (self.batch, self._buffers)
         if self._radii is None:
             opts = ["-std=c++17", f"-I{self._directory}", f"-DTEMPO_NZ_MAX={self._nz_max}",
                     f"-DTEMPO_GEN={_TEMPO_GEN[self.version]}",
                     f"-DTEMPO_SOURCE_FINGERPRINT=0x{_source_fingerprint(self._directory)}", "--fmad=false"]
-            module = cp.RawModule(code=_KERNEL, options=tuple(opts))
+            code = _KERNEL
+            if self.snow_moments == "mass":
+                from woof.core.tempo_fast import corrected_snow_moments
+                code = composed_source(_KERNEL, self._directory, {"tempo_common.cuh": corrected_snow_moments})
+            module = cp.RawModule(code=plain_column_text(radii_text(code)), options=tuple(opts))
             sizes = cp.zeros(4, dtype=cp.int64)
             module.get_function("tempo_sizes")((1,), (1,), (sizes,))
             work_bytes, col_bytes = (int(x) for x in sizes.get()[:2])
@@ -939,7 +996,7 @@ class TempoRuntime:
 
     def step(self, fields: dict, dt: float, cfg: TempoConfig = TempoConfig(), *,
              exner=None, surface_emission=None, qc_bl=None, fraction_bl=None,
-             eff_out=None, refl_out=None, skip_coldiag: bool = False) -> dict:
+             eff_out=None, refl_out=None, skip_coldiag: bool = False, land=None) -> dict:
         """Run TEMPO on (nz, ny, nx) fields in place.
 
         ``fields`` maps every name in STATE_FIELDS to a C-contiguous cupy
@@ -953,6 +1010,9 @@ class TempoRuntime:
         graupel volume in m3/kg. Conversion takes place inside the float64
         column. ``surface_emission`` is nwfa2d; the public TEMPO emission
         call runs after physics and before rounding nwfa to host storage.
+        ``land`` (float32, 1 on land) gives the fused GFS kernel's single-moment
+        cloud TEMPO's sea droplet number off land; without it, and in every other
+        kernel, a column has the land number.
         """
         arrs = [fields[n] for n in STATE_FIELDS]
         dtype = arrs[0].dtype
@@ -993,6 +1053,8 @@ class TempoRuntime:
             if (not adapter or refl_out.dtype != np.float32 or refl_out.shape != arrs[0].shape
                     or not refl_out.flags.c_contiguous):
                 raise ValueError("TEMPO direct reflectivity output must be contiguous float32 matching host fields")
+        if land is not None and (land.dtype != np.float32 or land.size != ncol or not land.flags.c_contiguous):
+            raise ValueError("TEMPO's land mask must be contiguous float32, one value per column")
         pack = self.module.get_function("tempo_pack_adapter" if adapter else f"tempo_pack_{suffix}")
         if use_direct:
             unpack = self.module.get_function("tempo_unpack_adapter_direct")
@@ -1023,7 +1085,7 @@ class TempoRuntime:
         ctx["max_hail_diameter_flag"] = int(cfg.max_hail_diameter)
         ctx["first_call_main"] = int(self.first_call)
         self.limiter = rain_snow_limiter(cfg.rain_snow_limiter, self.host_constants)
-        ctx["rain_snow_closed_flag"] = _CLOSED_FLAG[self.limiter]
+        ctx["rain_snow_closed_flag"] = closed_flag(self.limiter, self.host_constants)
         if self.version == "v3.2.5":
             # tempo_init forces hyperaware off when hail-aware is off.
             ctx["hailhyperaware_flag"] = int(cfg.hailaware and cfg.hailhyperaware)
@@ -1060,6 +1122,7 @@ class TempoRuntime:
                     effc_out if effc_out is not None else null_ptr,
                     effi_out if effi_out is not None else null_ptr,
                     effs_out if effs_out is not None else null_ptr,
+                    land if land is not None else null_ptr,
                 ))
             self.first_call = False
             col_dict = {} if coldiag is None else dict(zip(COLUMN_DIAGS, coldiag))
@@ -1143,7 +1206,7 @@ class TempoRuntime:
 _QUOTED_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]+"([^"]+)"[ \t]*$', re.M)
 
 
-def composed_source(code: str = _KERNEL, kernel_dir: Path = KERNEL_DIR) -> str:
+def composed_source(code: str = _KERNEL, kernel_dir: Path = KERNEL_DIR, edit: dict | None = None) -> str:
     """``code`` with every quoted ``#include`` replaced by the header's text.
 
     Each TEMPO header is ``#pragma once``, so expanding a header at its first
@@ -1158,6 +1221,7 @@ def composed_source(code: str = _KERNEL, kernel_dir: Path = KERNEL_DIR) -> str:
     ``tools/tempo_ref/oracle/refute/libm_edge_probe.py``);
     ``tests/test_tempo_runtime_gpu.py`` proves it compiles to the same PTX as
     the ``-I`` build, so what those checks measure is the code the runtime runs.
+    ``edit`` maps a header name to a function of its text (the corrected snow moments).
     """
 
     seen: set[str] = set()
@@ -1168,7 +1232,8 @@ def composed_source(code: str = _KERNEL, kernel_dir: Path = KERNEL_DIR) -> str:
             if name in seen:
                 return ""
             seen.add(name)
-            return expand((kernel_dir / name).read_text(encoding="utf-8"))
+            text = (kernel_dir / name).read_text(encoding="utf-8")
+            return expand(edit[name](text) if edit and name in edit else text)
         return _QUOTED_INCLUDE.sub(one, source)
 
     return expand(code)

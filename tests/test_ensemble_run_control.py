@@ -310,6 +310,30 @@ def test_wave_reports_every_error_and_names_each_member():
         ([0], 0, "RuntimeError"), ([1], 1, "RuntimeError")]
 
 
+@pytest.mark.parametrize("lost", [False, True])
+def test_two_members_failing_side_by_side_on_one_card_are_both_named(lost, capsys):
+    """Seen on 24 Dec 2026: both members of a pair went unstable, the record and the log named the first, and the set's
+    line "m2 did not finish: see its log" led to a log without a word about m2."""
+    from dataclasses import replace
+    from woof.ensemble.execution import LostMembers, execute_concurrent_members
+    lost = LostMembers(2) if lost else None
+    first = _plan(2).batches[0]
+    pair = replace(first, member_indices=(0, 1), execution_mode="ordinary_concurrent_members")
+    plan = SimpleNamespace(cards=[SimpleNamespace(device_id=first.device_id)], batches=(pair,))
+
+    def member(batch):
+        raise RuntimeError(f"unstable in {batch.member_indices[0]}")
+
+    def together(batch):
+        return execute_concurrent_members(batch, member, lost=lost,
+            member_scope=lambda **_: nullcontext(SimpleNamespace(receipt=dict)))
+    with pytest.raises(RuntimeError, match="member 0: unstable in 0") as caught:
+        execute_member_packing(plan, together, lost=lost)
+    assert [(row["member_ids"], row["error"]) for row in failed_member_rows(caught.value)] == [
+        ([0], "member 0: unstable in 0"), ([1], "member 1: unstable in 1")]
+    assert "ensemble: member 1: unstable in 1 (RuntimeError)" in capsys.readouterr().err
+
+
 def test_naming_keeps_the_error_type_and_the_first_attribution():
     class Refused(MemoryError):
         pass

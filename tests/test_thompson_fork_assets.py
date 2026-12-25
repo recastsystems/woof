@@ -33,6 +33,7 @@ def transfers(tmp_path, monkeypatch):
     def unavailable(*args):
         raise FileNotFoundError("test prerequisite is unavailable")
     monkeypatch.setattr(fork, "_build_source", unavailable)
+    monkeypatch.setattr(fork, "_make_on_card", lambda *a: "off in this test")
     # The published release route is off unless a test serves it.
     monkeypatch.setenv(fork.FORK_RELEASE_BASE_ENV, "")
     fork._VERIFIED_ROOTS.clear()

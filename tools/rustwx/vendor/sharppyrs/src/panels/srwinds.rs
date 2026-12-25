@@ -5,7 +5,7 @@
 //! "Classic Supercell" annotation centered over the 40-70 kt band and clamped
 //! inside the widget.
 //!
-//! Storm motion is `prof.srwind` (right mover). The red trace is the
+//! Storm motion is `prof.storm()` (the left mover south of the equator). The red trace is the
 //! storm-relative wind speed interpolated to 10 m steps; the 0-2 / 4-6 /
 //! 9-11 km mean-SR-wind bars use `sharprs::winds::sr_wind` over the same
 //! layers as SHARPpy's convective profile.
@@ -180,7 +180,7 @@ pub fn draw(painter: &Painter, rect: Rect, prof: &Profile, dv: &DerivedParams, s
     // ------------------------------------------------------------------
     // Data
     // ------------------------------------------------------------------
-    let (smu, smv) = (prof.srwind.0, prof.srwind.1);
+    let (smu, smv) = prof.storm();
     if !qc(smu) || !qc(smv) {
         return;
     }

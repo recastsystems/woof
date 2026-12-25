@@ -163,6 +163,35 @@ def test_door_iau_and_balance_keywords_reach_the_rank_executor(tmp_path, monkeyp
             forecast.execute_forecast(**kwargs)
 
 
+def test_local_time_stepping_on_several_cards_takes_the_door_keywords(tmp_path, monkeypatch):
+    # Breakage it prevents: the door forwards tc_climate=None on every run and the class executor takes no such
+    # keyword, so every --fullstep-local-timestep run on two or more cards stopped before its first step with
+    # "execute_fullstep_lts() got an unexpected keyword argument 'tc_climate'".
+    import inspect
+    from woof.hex.drivers import fullstep_lts_forecast_v841 as fullstep
+
+    class Reached(Exception):
+        pass
+
+    signature = inspect.signature(fullstep.execute_fullstep_lts)
+
+    def executor(forecast, **kwargs):
+        signature.bind(forecast, **kwargs)   # TypeError on any keyword it does not take
+        raise Reached
+
+    monkeypatch.setattr(fullstep, "execute_fullstep_lts", executor)
+    forecast = SimpleNamespace(proof=SimpleNamespace(), execute_forecast=lambda **kwargs: None)
+    kwargs = _forecast_kwargs(tmp_path)
+    kwargs.update(grid_path=tmp_path / "grid.nc", iau=None, balance_series=False, tc_climate=None, cycling=None,
+                  fullstep_lts_options={"fullstep_lts_mode": "active", "fullstep_lts_max_rate": 8})
+    with adapter.installed(forecast, devices=(0, 1), layouts_path=Path("unused.npz"), part_path=Path("unused.part.2")):
+        with pytest.raises(Reached):
+            forecast.execute_forecast(**dict(kwargs))
+        kwargs["tc_climate"] = tmp_path / "tc.toml"
+        with pytest.raises(ValueError, match="TC diagnostics"):
+            forecast.execute_forecast(**dict(kwargs))
+
+
 def test_enabled_tc_climate_refuses_before_physics_allocation(tmp_path, monkeypatch):
     from woof.hex.drivers import samehost_physics_scope_v841 as scope
     monkeypatch.setattr(scope, "scoped_physics_resources",

@@ -292,23 +292,29 @@ def test_fresh_tree_defers_bubbles_preserves_arrays_and_binds_exact_config(
 
 
 # A single-domain bubble is no longer refused here: the prepared
-# single-domain runner applies it (fix/single-domain-perturbation).
-@pytest.mark.parametrize("domains,spawn", [(2, True)])
-def test_unsupported_single_or_spawn_scenario_refuses_before_static_or_decode(
-        tmp_path, monkeypatch, domains, spawn):
-    config = _config(tmp_path, domains=domains)
+# single-domain runner applies it (fix/single-domain-perturbation).  A storm
+# nest that waits for its trigger is no longer refused either: since
+# 6d40f1b54f the GFS route prepares it at its placeholder like any nest, and
+# the deferred bubble's receipt says it is not applied to the delayed nest.
+def test_a_storm_nest_tree_with_a_bubble_goes_on_to_static_preparation(tmp_path, monkeypatch):
+    config = _config(tmp_path, domains=2)
     scenario = _with_bubble(config)
-    if spawn:
-        with scenario.open("a", encoding="utf-8") as target:
-            target.write('\n[domain.spawn]\ntrigger = "time"\nat_s = 600.0\n')
+    with scenario.open("a", encoding="utf-8") as target:
+        target.write('\n[domain.spawn]\ntrigger = "time"\nat_s = 600.0\n')
     exp = load_experiment(scenario)
+    receipt = deferred_initial_perturbation(exp, "any route", announce=False)
+    assert receipt["applied_to_delayed_domains"] is False
     _cpu_preparation(monkeypatch, exp)
-    monkeypatch.setattr(gfs_direct, "_static_from_geog",
-                        lambda *_a, **_k: pytest.fail("unsupported scenario reached static preparation"))
-    arguments = _inputs(tmp_path, scenario, "refused")
-    with pytest.raises(ValueError, match="spawn-triggered" if spawn else "does not apply.*perturbation"):
+
+    class ReachedStatic(Exception):
+        pass
+
+    def static(*_a, **_k):
+        raise ReachedStatic()
+    monkeypatch.setattr(gfs_direct, "_static_from_geog", static)
+    arguments = _inputs(tmp_path, scenario, "spawned")
+    with pytest.raises(ReachedStatic):
         gfs_direct.prepare_gfs_wrf(**arguments)
-    assert not arguments["output_root"].exists()
 
 
 def test_absent_perturbation_policy_is_noop_for_single_and_tree(tmp_path):

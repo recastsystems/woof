@@ -185,7 +185,7 @@ def test_layer_rates_match_host_and_refresh_values(monkeypatch, source_levels, t
 def test_cached_rate_search_matches_original_kernel(monkeypatch, source_levels, target_levels, fmad):
     pytest.importorskip('cupy')
     from woof.hex import moving_vertical_cuda as cuda
-    monkeypatch.setattr(cuda, 'RATE_OPTIONS', (f'--fmad={fmad}', '--prec-div=false'))
+    monkeypatch.setattr(cuda, 'RATE_OPTIONS', (*cuda.BINARY64_OPTIONS[:-1], f'--fmad={fmad}', '--prec-div=false'))
     cuda._layer_kernel.cache_clear()
     cuda._rate_kernels.cache_clear()
     rng = np.random.default_rng(1030)
@@ -226,7 +226,7 @@ def test_cached_rate_search_matches_original_kernel(monkeypatch, source_levels, 
 def test_interface_remap_keeps_cpu_words_with_fast_compilation(monkeypatch, fmad):
     pytest.importorskip('cupy')
     from woof.hex import moving_vertical_cuda as cuda
-    monkeypatch.setattr(cuda, 'INTERFACE_OPTIONS', (f'--fmad={fmad}',))
+    monkeypatch.setattr(cuda, 'INTERFACE_OPTIONS', (*cuda.BINARY64_OPTIONS[:-1], f'--fmad={fmad}'))
     cuda._interface_kernel.cache_clear()
     rng = np.random.default_rng(1029)
     n, levels = 19, 55
@@ -265,7 +265,8 @@ def test_device_profiles_match_host_profiles(monkeypatch, aligned, kind, with_de
     pytest.importorskip('cupy')
     from woof.hex import moving_vertical_cuda
     # A fast-numerics run compiles every unit with --fmad=true (woof.hex.numerics); the words must not move.
-    monkeypatch.setattr(moving_vertical_cuda, 'PROFILE_OPTIONS', (f'--fmad={fmad}',))
+    # The mark that keeps the unit in binary64 stays: without it a default run's binary32 pass rewrites the unit.
+    monkeypatch.setattr(moving_vertical_cuda, 'PROFILE_OPTIONS', (*moving_vertical_cuda.BINARY64_OPTIONS[:-1], f'--fmad={fmad}'))
     moving_vertical_cuda._profile_kernels.cache_clear()
     rng = np.random.default_rng(29)
     n, levels = 700, 55

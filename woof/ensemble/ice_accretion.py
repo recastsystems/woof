@@ -8,7 +8,9 @@ CONTRACT = {
     "method": "saved-frame-right-endpoint",
     "precipitation": "interval difference of RAINNC + RAINC + RAINSH, mm",
     "precipitation_type": "lowest-level microphysics fall flux, liquid fraction >= 0.7, rate >= 0.1 mm/h",
-    "surface_gate": "T2 < 273.15 K or TSK < 273.15 K",
+    "surface_gate": "T2 <= 273.15 K, or TSK < 273.15 K with T2 < 276.15 K",
+    "amount": ("the interval's liquid where the type at its end is freezing rain, or a rain-snow mix or no type with T2 <= "
+               "273.15 K; its frozen water (interval change of SNOWNC + GRAUPELNC) is sleet or snow"),
     "wetbulb": "pressure-aware psychrometric bisection over water, endpoint T2/Q2/PSFC",
     "ice_model": "FRAM equations (1)-(8), doi:10.1175/WAF-D-15-0118.1",
     "ice_accretion": "equivalent radial ice, mm, 0.394 * elevated horizontal ice",
@@ -144,6 +146,103 @@ class SavedFrameIce:
         return {**dict(zip(FIELDS, outputs)), "freezing_rain_rate": outputs[4]}
 
 
+#: Where a run keeps its ensemble product frames: ``<run>/<domain>/ensemble/products/ensemble_<valid>.nc``
+#: (:mod:`woof.ensemble.batch_product_output`).
+PRODUCT_GLOB = "*/ensemble/products/ensemble_*.nc"
+
+#: The IEM ASOS columns the Rust binder reads (rw_ice_verify's asos reader).
+ICE_ASOS_DATA = ("tmpf", "wxcodes", "metar", "ice_accretion_1hr")
+
+
+def run_ice_frames(run: Path) -> dict:
+    """``{domain: [frame, ...]}``: the run's ensemble product frames that carry ice products, in time order.
+
+    A frame carries them when the product writer stamped ``ice_accretion_sampling`` on it (it does whenever a
+    freezing-rain or ice-accretion field was asked for).  Frames found under the run's dot folders (quarantine)
+    and unfinished ``.pending`` files are not frames.
+    """
+    from woof.netcdf_bridge import open_dataset
+    found = {}
+    for path in sorted(Path(run).rglob("ensemble_*.nc")):
+        relative = path.relative_to(run)
+        if (path.parent.name != "products" or path.parent.parent.name != "ensemble"
+                or any(part.startswith(".") for part in relative.parts[:-1])):
+            continue
+        with open_dataset(path) as frame:
+            if "ice_accretion_sampling" not in frame.ncattrs():
+                continue
+            valid = str(frame.getncattr("valid_time"))
+        found.setdefault(path.parent.parent.parent.name, []).append((valid, path))
+    return {domain: [path for _, path in sorted(rows)] for domain, rows in sorted(found.items())}
+
+
+def _frame_box(path: Path):
+    """(west, south, east, north) of one frame's grid, longitudes in -180..180."""
+    from woof.netcdf_bridge import open_dataset
+    with open_dataset(path) as frame:
+        lat = np.asarray(frame.variables["XLAT"][:], dtype=float)
+        lon = np.asarray(frame.variables["XLONG"][:], dtype=float)
+    lon = np.where(lon > 180.0, lon - 360.0, lon)
+    return float(lon.min()), float(lat.min()), float(lon.max()), float(lat.max())
+
+
+def _valid(path: Path):
+    from datetime import datetime, timezone
+    from woof.netcdf_bridge import open_dataset
+    with open_dataset(path) as frame:
+        text = str(frame.getncattr("valid_time"))
+    # The forms rw_ice_verify reads: RFC 3339, WRF's underscore stamp, and the plain ones.
+    at = datetime.fromisoformat(text.replace("_", "T", 1) if "_" in text[:11] else text)
+    return at.replace(tzinfo=timezone.utc) if at.tzinfo is None else at.astimezone(timezone.utc)
+
+
+def fetch_ice_asos(frames, cache: Path) -> Path:
+    """IEM ASOS reports with weather codes, METAR and hourly ice for the frames' box and span."""
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from woof.obs.surface_networks import networks_for_domain
+    from woof.verify.ensemble.obs import fetch_asos
+    west, south, east, north = _frame_box(frames[0])
+    start, end = _valid(frames[0]) - timedelta(minutes=10), _valid(frames[-1]) + timedelta(minutes=10)
+    box = SimpleNamespace(in_box=lambda lat, lon: south <= lat <= north and west <= lon <= east)
+    cache.mkdir(parents=True, exist_ok=True)
+    return fetch_asos(networks_for_domain(west, south, east, north), box, start, end, cache,
+                      data=ICE_ASOS_DATA)[0]
+
+
+def requests_for_run(run: Path, outdir: Path, *, domain=None, asos_csv=None, mping_json=None,
+                     max_distance_km=None, fetch=fetch_ice_asos) -> list:
+    """``[(domain, REQUEST.json, its outdir), ...]`` for a run folder: one request per domain with ice frames."""
+    import json
+    frames = run_ice_frames(run)
+    if domain is not None:
+        frames = {domain: frames[domain]} if domain in frames else {}
+    if not frames:
+        raise SystemExit(
+            f"woof verify ice: {run} holds no ensemble product frames with ice products"
+            + (f" on {domain}" if domain else "")
+            + " (<domain>/ensemble/products/ensemble_*.nc stamped ice_accretion_sampling).  They are written by"
+            " an ensemble run whose products include freezing_rain_rate, freezing_rain_total or ice_accretion.")
+    made = []
+    for name, paths in frames.items():
+        if len(paths) < 2:
+            raise SystemExit(f"woof verify ice: {name} of {run} has {len(paths)} ice product frame; the binding "
+                             "needs the start frame and at least one later one")
+        where = outdir / name if len(frames) > 1 else outdir
+        where.mkdir(parents=True, exist_ok=True)
+        request = {"frames": [str(path.resolve()) for path in paths]}
+        request["asos_csv"] = str(Path(asos_csv).resolve()) if asos_csv else str(
+            Path(fetch(paths, where / "obs")).resolve())
+        if mping_json:
+            request["mping_json"] = str(Path(mping_json).resolve())
+        if max_distance_km is not None:
+            request["max_distance_km"] = float(max_distance_km)
+        path = where / "request.json"
+        path.write_text(json.dumps(request, indent=1) + "\n", encoding="utf-8")
+        made.append((name, path, where))
+    return made
+
+
 def main(argv=None):
     """Public observation-binding door; parsing and scoring stay in Rust."""
     import argparse
@@ -151,10 +250,23 @@ def main(argv=None):
     import subprocess
     from woof import bridges
     from woof.rustwx import crate_dir
-    parser = argparse.ArgumentParser(description="Bind native ice products to ASOS and mPING reports")
+    parser = argparse.ArgumentParser(prog="woof verify ice",
+                                     description="Bind native ice products to ASOS and mPING reports")
     parser.add_argument("command", choices=("verify",))
-    parser.add_argument("request", type=Path)
+    parser.add_argument("request", type=Path,
+                        help="a run folder (its ensemble product frames with ice products; ASOS reports "
+                             "for the domain and the run's span are fetched from IEM unless --asos-csv is given), "
+                             "or a REQUEST.json naming frames, asos_csv, mping_json and max_distance_km")
     parser.add_argument("outdir", type=Path)
+    parser.add_argument("--domain", default=None, metavar="dNN",
+                        help="with a run folder: this domain only (default: every domain with ice frames, "
+                             "each in OUTDIR/dNN)")
+    parser.add_argument("--asos-csv", type=Path, default=None,
+                        help="with a run folder: these IEM ASOS reports instead of fetching them")
+    parser.add_argument("--mping-json", type=Path, default=None,
+                        help="with a run folder: an mPING export to bind as well")
+    parser.add_argument("--max-distance-km", type=float, default=None,
+                        help="with a run folder: the nearest grid point within this distance (default 15)")
     args = parser.parse_args(argv)
     name = bridges.executable_name("rw_ice_verify")
     found = None
@@ -169,7 +281,15 @@ def main(argv=None):
     usable, detail = bridges.bridge_abi_matches("rw_ice_verify", found)
     if not usable:
         parser.error(f"{found}: {detail}; this binary cannot bind the native ice contract")
-    return subprocess.run([str(found), str(args.request), str(args.outdir)], check=False).returncode
+    if not args.request.is_dir():
+        return subprocess.run([str(found), str(args.request), str(args.outdir)], check=False).returncode
+    status = 0
+    for domain, request, where in requests_for_run(
+            args.request, args.outdir, domain=args.domain, asos_csv=args.asos_csv,
+            mping_json=args.mping_json, max_distance_km=args.max_distance_km):
+        print(f"woof verify ice: {domain}: {request}", flush=True)
+        status = max(status, subprocess.run([str(found), str(request), str(where)], check=False).returncode)
+    return status
 
 
 if __name__ == "__main__":

@@ -928,3 +928,21 @@ def test_a_full_scratch_disk_names_where_the_next_attempt_stages(
     assert f"stages its frame stream in {destination.parent}." in caught.value.remedy
     assert "WOOF_COMPOSE_SCRATCH" in caught.value.remedy
     assert not list(destination.parent.glob("gpuwm-mapped-compose-*"))
+
+
+def test_every_packaged_profile_borrows_fields_its_donor_describes_the_same_way():
+    """Breakage this prevents: the ice thickness GFS lends said ``reject`` where ICON-EU, HAFS, AIFS and both ECMWF
+    open-data profiles say ``preserve_mask``, and every run from those five sources stopped at its first decode."""
+    from woof import source_authorities as packaged
+    from woof.mapped_composition import check_lent_fields
+    from woof.mapped_source import load_mapping
+    checked = 0
+    for profile in packaged.packaged_profile_ids():
+        contributing = packaged.packaged_contributing_mappings(profile)
+        if not contributing:
+            continue
+        mapping = load_mapping(packaged.packaged_authorities(profile)["mapping"])
+        for binding in packaged.packaged_composition(profile)["field_sources"].values():
+            check_lent_fields(mapping, binding, load_mapping(contributing[binding["mapping_role"]]))
+            checked += 1
+    assert checked > 20

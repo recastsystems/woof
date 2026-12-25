@@ -27,12 +27,13 @@ the ordinary kernels without a word.  ``GPUWM_DYCORE_FAST_SLOW`` stays experimen
     runs as ``pd_scale_field`` and ``pd_renorm_apply_scaled`` (kernels/pd_advection.cu): each cell's scale
     formed once into the planned ``pd_scale`` field, the same words as ``pd_renorm_apply`` (opt-in only
     because that field is one more domain-sized buffer in the memory plan).  Where the limiter's stage
-    allows it (no IEVA, no exported qv forcing, fifth-order horizontal), the limiter runs instead as
+    allows it (no exported qv forcing, fifth-order horizontal), the limiter runs instead as
     ``pd_fluxes_fast``, ``pd_scale_phlow_2d`` and ``pd_apply_divlow_2d`` (kernels/pd_advection_fast.cu,
     appended to the pd_advection unit compiled with its 1/60 and 1/12 divisions as reciprocal
     multiplies): 1/dt once per thread, each cell's low-order divergence stored once and reused by the
     apply, and the coupled update with its clamp fused into the apply.  That needs a second planned
-    domain-sized field, ``pd_divlow``.
+    domain-sized field, ``pd_divlow``.  With ``zadvect_implicit = 1`` it takes the explicit share of the
+    vertical mass flux and ``ieva.solve_updated`` then solves the implicit share on the updated species.
 
 ``GPUWM_DYCORE_FAST_DEFORMATION=1``
     The Smagorinsky deformation tensors of ``km_opt = 4`` (``dycore.launch_wrf_smag2d_km``) come from
@@ -53,7 +54,8 @@ the ordinary kernels without a word.  ``GPUWM_DYCORE_FAST_SLOW`` stays experimen
     one 3-D grid.  Every sum is added in another order than the ordinary kernels', so the forcing moves
     at the rounding level (p at 1e-6 relative).  Applies to map-factor domains with fifth-order
     horizontal advection of scalars and momentum, dry potential temperature (``use_theta_m = 0``) and
-    periodic or specified lateral boundaries; anything else, and an IEVA stage, keeps the ordinary kernels.
+    periodic or specified lateral boundaries; anything else keeps the ordinary kernels.  The implicit
+    vertical advection's stage takes the same kernels around its column solves.
 
 Strict numerics and ``GPUWM_WRF_EXACT=1`` refuse each switch asked for by name.  ``GPUWM_FWD_SPEED=1`` does not
 turn them on: its six parts are a measured, documented set (docs/regional-fast.md) and these are not in it.
@@ -141,11 +143,21 @@ def fast_div_source(source: str) -> str:
     return re.sub(r"__fdiv_rn\(([^;]+?),\s*12\.0f\)", r"((\1) * 0.0833333358168602f)", out)
 
 
-def unit_source(unit: str) -> str:
-    """The exact source of a fast unit: ``pd_advection_fast`` or ``smag_deform_fast``."""
+def unit_source(unit: str, *, time_reversed: bool = False) -> str:
+    """The exact source of a fast unit: ``pd_advection_fast`` or ``smag_deform_fast``.
+
+    ``time_reversed`` (``pd_advection_fast`` only): the backward tier, built on the
+    ordinary unit's backward text (woof.core.kernels.TIME_REVERSED_UPWIND_EDITS), for a
+    step with dt < 0 (the digital filter's backward pass with moist_adv_dfi_opt = 1)."""
     from woof.core.kernels import module_source
+    if time_reversed and unit != "pd_advection_fast":
+        raise ValueError(f"fast unit {unit!r} has no backward (negative time step) form")
     if unit == "pd_advection_fast":
         base = module_source("pd_advection")
+        if time_reversed:
+            from woof.core.advection import TIME_REVERSED_TIER
+            from woof.core.kernels import time_reversed_upwind
+            base = time_reversed_upwind("pd_advection", base, TIME_REVERSED_TIER)
         rewritten = fast_div_source(base)
         if rewritten.count("0.01666666753590107f)") <= base.count("0.01666666753590107f)"):
             # The ordinary unit's divisions moved: a unit with none rewritten would run the
@@ -161,17 +173,27 @@ def unit_source(unit: str) -> str:
     raise ValueError(f"no fast dycore unit {unit!r}")
 
 
-def get_kernel(unit: str, func: str):
-    """``func`` from a fast unit, compiled once per card."""
+def get_kernel(unit: str, func: str, *, weno: bool = False):
+    """``func`` from a fast unit, compiled once per card.
+
+    ``weno`` (``pd_advection_fast`` only) is the unit with WRF's WENO
+    high-order fluxes (woof.core.advection.WENO_SCALAR_TIER)."""
     import cupy as cp
-    key = (unit, int(cp.cuda.Device().id))
+    from woof.core.advection import WENO_SCALAR_TIER, integrating_backward
+    if weno and unit != "pd_advection_fast":
+        raise ValueError(f"fast unit {unit!r} has no WENO form")
+    # A backward step (dt < 0) takes the unit's backward tier where it has one.
+    reversed_ = unit == "pd_advection_fast" and integrating_backward()
+    key = (unit, int(cp.cuda.Device().id), reversed_, bool(weno))
     module = _UNITS.get(key)
     if module is None:
         with _UNITS_LOCK:
             module = _UNITS.get(key)
             if module is None:
                 from woof.core.kernels import _load_module_preserving_subnormals
-                module = _load_module_preserving_subnormals(unit, unit_source(unit), FAST_UNIT_OPTIONS)
+                defines = tuple(f"-D{name}={value}" for name, value in WENO_SCALAR_TIER) if weno else ()
+                module = _load_module_preserving_subnormals(
+                    unit, unit_source(unit, time_reversed=reversed_), FAST_UNIT_OPTIONS + defines)
                 _UNITS[key] = module
     return module.get_function(func)
 
@@ -198,14 +220,15 @@ def _dycore():
 def slow_applies(state, cfg) -> bool:
     """Whether the fused large-step forcing covers this domain and stage (see the module docstring)."""
     dycore = _dycore()
-    if not state.has_msf or getattr(cfg, "use_theta_m", 0):
-        return False
-    if dycore.scalar_horizontal_order(cfg) != 5 or getattr(cfg, "h_mom_adv_order", 5) != 5:
-        return False
-    if cfg.h_sca_adv_order != 5:
-        return False
-    # Radiative open boundaries take slow_geopotential_open in the ordinary path.
-    if (cfg.open_x or cfg.open_y) and not dycore._boundary_forced(cfg):
+    from woof.core.regional_speed import note_slow_path
+    orders = (dycore.scalar_horizontal_order(cfg), getattr(cfg, "h_mom_adv_order", 5), cfg.h_sca_adv_order)
+    why = ("no map factors" if not state.has_msf else
+           "use_theta_m = 1" if getattr(cfg, "use_theta_m", 0) else
+           f"horizontal advection orders {orders}" if orders != (5, 5, 5) else
+           # Radiative open boundaries take slow_geopotential_open in the ordinary path.
+           "open boundaries" if (cfg.open_x or cfg.open_y) and not dycore._boundary_forced(cfg) else None)
+    if why:
+        note_slow_path(SLOW_ENV, why)
         return False
     return True
 
@@ -271,6 +294,12 @@ def _buoyancy_species(state, cfg, use_cq: bool):
 def launch_slow_forcing(state, cfg, ww, ru, rv, cq) -> None:
     """The pressure gradient, the w buoyancy with Coriolis and curvature, and the geopotential forcing of
     one RK stage (``dycore._add_slow_tendencies`` after its advection), fused."""
+    launch_slow_gradients(state, cfg, ru, rv, cq)
+    launch_slow_geopotential(state, cfg, ww)
+
+
+def launch_slow_gradients(state, cfg, ru, rv, cq) -> None:
+    """The pressure gradient and the w buoyancy with Coriolis and curvature."""
     import numpy as np
     dycore = _dycore()
     nz, ny, nx = state.p.shape
@@ -307,6 +336,18 @@ def launch_slow_forcing(state, cfg, ww, ru, rv, cq) -> None:
          np.int32(rotate), np.int32(state.has_msf), base3d,
          np.int32(bx), np.int32(by),
          np.int32(nz), np.int32(ny), np.int32(nx)))
+
+
+def launch_slow_geopotential(state, cfg, ww) -> None:
+    """The geopotential forcing.  The implicit stage calls it with the explicit share, before its column solves."""
+    import numpy as np
+    dycore = _dycore()
+    nz, ny, nx = state.p.shape
+    bx, by = int(dycore._boundary_x(cfg)), int(dycore._boundary_y(cfg))
+    base3d = np.int32(state.phb.ndim == 3)
+    rdx, rdy = 1.0 / cfg.dx, 1.0 / cfg.dy
+    f32 = np.float32
+    grid = ((nx + 31) // 32, (ny + 7) // 8, nz)
     get_kernel("dycore_slow_fast", "slow_geopotential_3d_fast")(
         grid, _BLOCK,
         (state.rph_t, ww, state.w, state.u, state.v, state.php, state.phb,

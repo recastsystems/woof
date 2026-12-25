@@ -1624,8 +1624,13 @@ fn field_work(
         }
     // A field the decode produced over the granted window alone: its y/x
     // are the window's and every value it has was checked above, so it
-    // is published as decoded.
-    let decoded = decode_window.filter(|w| w.holds_decoded(&field));
+    // is published as decoded.  Asked of the frame's own window: the
+    // granted one names the primary's fields alone, and a column a
+    // companion lends is decoded over the window too.  Named breakage: every
+    // REFS member's cloud and precipitation, lent by the deterministic RRFS,
+    // was refused ("does not share the source horizontal grid"), and the
+    // starts of gpuwm-hex fell back to a member without them.
+    let decoded = decode_window.and(window).filter(|w| w.holds_decoded(&field));
     if let Some(w) = decoded {
         w.validate_decoded(&field, fields.collection.vertical_values.len())?;
     } else {
@@ -2778,6 +2783,48 @@ mod tests {
         std::fs::remove_file(scratch.join("frames.f64")).unwrap();
         std::fs::remove_file(scratch.join("frames.json")).unwrap();
         std::fs::remove_dir(scratch).unwrap();
+    }
+
+    #[test]
+    fn a_field_the_primary_does_not_have_is_published_over_the_granted_window() {
+        // The window granted before decoding names the primary's fields. A
+        // companion's lent column joins the frame afterwards, decoded over
+        // the same window, and is published like the primary's own.
+        let crate_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let golden_root = crate_root.join("tests/goldens");
+        let golden: Value = serde_json::from_slice(&std::fs::read(golden_root.join("netcdf-pressure-level.json")).unwrap()).unwrap();
+        let mapping_path = crate_root.ancestors().nth(4).unwrap().join(golden["mapping"].as_str().unwrap());
+        let mapping = Mapping::load(&mapping_path.display().to_string()).unwrap();
+        let inputs: Vec<String> = golden["input_names"].as_array().unwrap().iter()
+            .map(|name| golden_root.join(name.as_str().unwrap()).display().to_string()).collect();
+        let whole = crate::engine::decode_collection(&mapping, &inputs, &mut |_| {}).unwrap();
+        let series = SeriesSummary { source_cycles: whole.source_cycles.clone(),
+            grid_fingerprint: whole.grid_fingerprint.clone(), lead_batch: false };
+        let (ny, nx) = (whole.latitude.len(), whole.longitude.len());
+        let granted = crate::window::Window { rows: [1, ny], columns: [0, nx - 1], source_shape: [ny, nx],
+            fields: BTreeSet::from(["eastward_wind".to_owned()]) };
+        let publish = |cut: &[&str]| {
+            let mut collection = crate::engine::decode_collection(&mapping, &inputs, &mut |_| {}).unwrap();
+            for ((_, _, name), value) in collection.direct.iter_mut() {
+                if cut.contains(&name.as_str()) {
+                    assert_eq!(value.axes, ["vertical", "y", "x"]);
+                    value.values = value.values.slice(ndarray::s![.., 1..ny, 0..nx - 1]).to_owned().into_dyn();
+                }
+            }
+            let scratch = std::env::temp_dir().join(format!("gpuwm-lent-window-{}-{}", cut.len(), std::process::id()));
+            let document = write_frameset_with_decode_window(&scratch, &mapping, &series,
+                &crate::engine::input_digests(&inputs).unwrap(), false, Some(granted.clone()),
+                |key| Ok(crate::engine::carve_valid_time(&mut collection, key)))
+                .unwrap_or_else(|refusal| panic!("{}", refusal.message));
+            let bytes = std::fs::read(scratch.join("frames.f64")).unwrap();
+            std::fs::remove_dir_all(scratch).unwrap();
+            assert!(!document["frames"].as_array().unwrap().is_empty());
+            bytes
+        };
+        // Cut by the writer, by the decode of the primary, and by both decodes: the same bytes.
+        let writer = publish(&[]);
+        assert_eq!(publish(&["eastward_wind"]), writer);
+        assert_eq!(publish(&["eastward_wind", "northward_wind"]), writer);
     }
 
     fn cadence_plan(target: Value, minutes: &[i64]) -> Result<FramePlan> {

@@ -41,7 +41,7 @@ from woof.config import NO_LAND_SURFACE_SOIL_LAYERS, soil_layer_count
 from woof.io.classic_tape import (ClassicDim, ClassicTape, ClassicVariable,
                                    classic_attr_value)
 from woof.io.wrf_output_schema import (
-    HISTORY_FIELDS_BY_NETCDF_NAME, history_field_schema, PHYSICS_SELECTOR_GLOBALS,
+    HISTORY_FIELDS_BY_NETCDF_NAME, HISTORY_MISSING_VALUES, history_field_schema, PHYSICS_SELECTOR_GLOBALS,
     RADIATION_CLDFRA_ATTRIBUTES,
     REGISTRY_VAR_META, SCHEME_OUTPUT_FIELDS, WRF_FIELD_TYPE_INTEGER,
     WRF_FIELD_TYPE_REAL,
@@ -416,7 +416,36 @@ def quicklook_selection(node, ticks: int):
     elapsed = Fraction(int(ticks) - int(spec.start_ticks)
                        - int(getattr(node.clock, "dfi_start_ticks", 0) or 0)
                        - int(spec.history_begin_ticks), tick_den)
-    return None if (elapsed / Fraction(str(full))).denominator == 1 else selection
+    # Where the alarm is rounded onto a step, so is the full interval's.
+    rounded = int(getattr(spec, "history_round_ticks", 1))
+    past = elapsed % Fraction(str(full))
+    return None if past < (Fraction(rounded, tick_den) if rounded > 1
+                           else Fraction(1, 10 ** 9)) else selection
+
+
+def quicklook_window_skips(node, ticks: int) -> bool:
+    """Whether this alarm is a quick-look frame outside the stream's window.
+
+    ``quicklook = { ..., begin_s, end_s }`` (WRF's ``auxhistN_begin`` /
+    ``_end``) writes the quick-look subset only between those two times
+    from the domain's start; full frames are never skipped.  The test is
+    on the alarm's nominal time on the quick-look lattice, so a frame
+    rounded onto the next step is judged at the time it stands for.
+    """
+    selection = quicklook_selection(node, ticks)
+    if selection is None or not hasattr(selection, "writes_at"):
+        return False
+    if selection.begin_s is None and selection.end_s is None:
+        return False
+    spec = node.clock.spec
+    tick_den = int(node.clock.tick_den)
+    since_start = Fraction(int(ticks) - int(spec.start_ticks)
+                           - int(getattr(node.clock, "dfi_start_ticks", 0) or 0),
+                           tick_den)
+    begin = Fraction(int(spec.history_begin_ticks), tick_den)
+    every = Fraction(str(node.cfg.history_interval_s))
+    nominal = begin + ((since_start - begin) // every) * every
+    return not selection.writes_at(nominal)
 
 
 def wrf_physics_selector_attrs(run) -> dict[str, np.int32]:
@@ -456,6 +485,27 @@ def wrf_physics_selector_attrs(run) -> dict[str, np.int32]:
                 f"{selector.name} ({selector.registry})")
         attrs[selector.name] = np.int32(value)
     return attrs
+
+
+#: The outer rows on each side that a run's lateral boundary holds, blended toward the model (or
+#: the parent domain) that drives it.  Stated by every specified or nested domain, so that a map
+#: can leave them out: their values are neither model's answer.  Read by ``rw_wrfbatch``
+#: (``wrf_process.rs`` ``BOUNDARY_ROWS_ATTRIBUTE``).  A periodic domain and a global run state none.
+BOUNDARY_ROWS_ATTR = "GPUWM_BOUNDARY_ROWS"
+
+
+def transport_attrs(run) -> dict[str, np.int32]:
+    """MOIST_ADV_OPT, SCALAR_ADV_OPT and TKE_ADV_OPT, which WRF writes (share/output_wrf.F:727-729), and the other
+    arrays' and momentum's beside them; nothing for a run that moves everything with 1, whose files stay as they were."""
+    from woof.config import transport_record
+    return {name.upper(): np.int32(option) for name, option in transport_record(run).items()}
+
+
+def boundary_rows_attrs(run) -> dict[str, np.int32]:
+    """:data:`BOUNDARY_ROWS_ATTR` for a domain with a lateral boundary; nothing for any other."""
+    if not (getattr(run, "specified", False) or getattr(run, "nested", False)):
+        return {}
+    return {BOUNDARY_ROWS_ATTR: np.int32(run.spec_bdy_width)}
 
 
 def wrf_global_attrs(
@@ -571,6 +621,14 @@ def wrf_global_attrs(
         attrs.update(wrf_physics_selector_attrs(run))
         if int(getattr(run, "use_theta_m", 0)):
             attrs["USE_THETA_M"] = np.int32(run.use_theta_m)
+        attrs.update(boundary_rows_attrs(run))
+        attrs.update(transport_attrs(run))
+        # What one count of I_RAINC and I_RAINNC (mm) and of the I_AC*
+        # counters (J m-2) stands for, as WRF writes them: without it a
+        # reader cannot add the emptied buckets back.
+        for name in ("bucket_mm", "bucket_j"):
+            if float(getattr(run, name, -1.0)) > 0:
+                attrs[name.upper()] = np.float32(getattr(run, name))
         attrs["IFIRE"] = np.int32(getattr(run, "ifire", 0))
         if int(getattr(run, "ifire", 0)) == 2:
             attrs.update(IFIRE=np.int32(2), SR_X=np.int32(run.sr_x),
@@ -894,6 +952,9 @@ def state_frame(
         if getattr(state, "_moving_frame_velocity", None):
             from woof.moving_frame import ground_relative_components
             fields["U"], fields["V"] = ground_relative_components(state, fields["U"], fields["V"])
+        if include_diagnostic_pressure:
+            from woof.core.start_surface import fill as fill_start_surface
+            fields = fill_start_surface(fields, state)
         return fields
 
 
@@ -1197,6 +1258,7 @@ class WrfoutWriter:
         self._publication_file = None
         self._retain_identity_handle = _retain_identity_handle
         if self.engine == "rust":
+            from woof import native_package
             from woof.io import nc_writer_bridge
 
             reason = nc_writer_bridge.unavailable_reason()
@@ -1211,7 +1273,8 @@ class WrfoutWriter:
                     "it is refused instead.  Remedies: build the library "
                     "from a checkout (cd tools/rustwx; cargo build "
                     "--release --locked --offline -p netcdf-writer; "
-                    "cd ../..), or run `woof fetch-bridges` on an "
+                    "cd ../..), or run "
+                    f"`{native_package.stage_command('netcdf_writer')}` on an "
                     f"installed wheel; or set {WRFOUT_WRITER_ENV}=python "
                     "to select the netCDF4 writer as an explicit "
                     "workaround.")
@@ -1539,6 +1602,12 @@ class WrfoutWriter:
         var.description = desc
         var.units = units
         var.stagger = stagger
+        if name in HISTORY_MISSING_VALUES:
+            # Set as an attribute after the variable exists, which both
+            # engines accept (netCDF4 refuses a late _FillValue); CF readers
+            # (netCDF4, xarray, the Rust history readers) mask it.
+            var.setncattr("missing_value",
+                          np.float32(HISTORY_MISSING_VALUES[name]))
         if name == "CLDFRA":
             # Radiation's cadence is coarser than history's: say what a
             # between-calls frame and the initial frame carry.
@@ -1867,7 +1936,7 @@ def _wrf_start_history_t(state):
     return getattr(state, "_wrf_th_phy_m_t0", None)
 
 
-def _device_state_frame(state, *, include_diagnostic_pressure: bool = True):
+def _device_state_frame(state, *, include_diagnostic_pressure: bool = True, start_surface: bool = True):
     """Build the standard frame as live device arrays for side-stream D2H."""
     import cupy as cp
 
@@ -1920,6 +1989,9 @@ def _device_state_frame(state, *, include_diagnostic_pressure: bool = True):
         if getattr(state, "_moving_frame_velocity", None):
             from woof.moving_frame import ground_relative_components
             fields["U"], fields["V"] = ground_relative_components(state, fields["U"], fields["V"])
+        if include_diagnostic_pressure and start_surface:
+            from woof.core.start_surface import fill as fill_start_surface
+            fields = fill_start_surface(fields, state)
         return fields
 
 
@@ -2274,6 +2346,10 @@ class AsyncDomainWrfoutWriter:
     #: every frame was written with the between-hours subset and the run's
     #: 3-D state was never written (HRRR 3 km Ohio, 30-minute full frames).
     lead_origin_seconds = 0.0
+    #: The lattice this domain's history alarm is rounded onto, in seconds:
+    #: 0 when its interval is a whole number of steps (hourly full frames at
+    #: 54 s are written at 01:00:18).
+    lead_round_seconds = 0.0
 
     def _frame_lead_seconds(self, valid_time, global_attrs=None):
         """Seconds from the history lattice's origin (START_DATE, or a DFL's
@@ -2313,7 +2389,7 @@ class AsyncDomainWrfoutWriter:
         if selection is None:
             selection = self.history_selection
             if selection is not None:
-                selection = selection.for_lead(lead_seconds)
+                selection = selection.for_lead(lead_seconds, self.lead_round_seconds)
         if selection is None or selection.writes_everything:
             return frozenset(produced), {}
         return frozenset(selection.select(produced)), \
@@ -2991,6 +3067,23 @@ def _carrier_attrs(policy: str, rows) -> dict:
     return attrs
 
 
+def adaptive_clock_stamp(node):
+    """(ITIMESTEP, DT) for a frame of an adaptive-clock domain, else None.
+
+    The clock's own step count and live step (core/clock.py DomainClock,
+    stored in every adaptive checkpoint, so a resume stamps what the
+    continuous run stamps).  A fixed clock returns None: its frame derives
+    ITIMESTEP from elapsed time over the one step it has, which is the
+    same number, and its file is unchanged.
+    """
+    run = getattr(getattr(node, "cfg", None), "run", None)
+    if not bool(getattr(run, "use_adaptive_time_step", False)):
+        return None
+    clock = node.clock
+    return (np.asarray(int(clock.step_count), dtype=np.int32),
+            np.float32(clock.dt_fp32))
+
+
 class PerDomainWrfoutWriters:
     """One asynchronous writer/side stream per domain in an experiment."""
 
@@ -3001,6 +3094,10 @@ class PerDomainWrfoutWriters:
     #: timed from the frame's own valid time and not from whatever step the
     #: model has reached by then (:meth:`woof.progress_log.StepLog.frame_submitted`).
     _frame_submitted = None
+    #: ``progress_callback.frame_paused``, when it has one: told, once :meth:`submit` returns, how long the
+    #: stepping thread spent handing that frame over (the device copy, and waiting for room in the queue),
+    #: which is the frame's whole pause of the model (:meth:`woof.progress_log.StepLog.frame_paused`).
+    _frame_paused = None
 
     #: The tree-wide ``[output]`` history selection this writer set was
     #: built with (``ExperimentConfig.output``), or ``None`` for the FULL
@@ -3009,13 +3106,17 @@ class PerDomainWrfoutWriters:
     #: unaffected.
     history_selection = None
 
+    #: The source of the start where that is not the run's own, which its
+    #: edges come from (:func:`woof.start_labels.separate_start`).
+    _initial_source = None
+
     #: The run's progress object, told before and after each write this
     #: set makes between two model steps (:meth:`attach_write_progress`).
     #: ``None`` publishes nothing, which is every caller that attaches none.
     write_progress = None
 
     def __init__(self, model, output_dir, *, start_time, title,
-                 initial_condition=None, source=None,
+                 initial_condition=None, source=None, initial_source=None,
                  progress_callback=None, history_selection=None,
                  episodes_by_grid_id=None, simulated_radar=None,
                  radar_output_dir=None, restored_checkpoint=False):
@@ -3058,6 +3159,7 @@ class PerDomainWrfoutWriters:
         # re-stamped with the same provenance the original writer carried.
         self._initial_condition = initial_condition
         self._source = source
+        self._initial_source = initial_source
         prepared = model._prepared_by_grid_id
         self._writers = {}
         self._metadata_by_grid_id = {}
@@ -3081,7 +3183,7 @@ class PerDomainWrfoutWriters:
             domain_start_time = (
                 start_time if configured_start is None
                 else configured_start)
-            metadata = _metadata_frame(node.grid, case.static_fields)
+            metadata = _metadata_frame(node.grid, case.static_fields, node.cfg.run)
             file_grid = getattr(case, "wrf_file_grid", None)
             self._metadata_by_grid_id[node.cfg.grid_id] = (
                 {**metadata, **file_grid} if file_grid else metadata)
@@ -3098,12 +3200,17 @@ class PerDomainWrfoutWriters:
                     configured_dt=float(node.clock.spec.dt_fp32),
                     feedback=getattr(model, "_feedback_provenance", None),
                     initial_condition=initial_condition, source=source,
+                    initial_source=initial_source,
                     simulation_start_time=start_time,
                     static_fields=getattr(case, "static_fields", None)),
                 abort_event=self._abort_event,
                 grid_id=node.cfg.grid_id,
                 history_selection=self._selection_for(node.cfg),
                 device=_domain_output_device(node.state))
+            round_ticks = int(getattr(node.clock.spec, "history_round_ticks", 1))
+            if round_ticks > 1:
+                self._writers[node.cfg.grid_id].lead_round_seconds = (
+                    round_ticks / float(node.clock.tick_den))
             dfi_start_ticks = int(getattr(node.clock, "dfi_start_ticks", 0) or 0)
             if dfi_start_ticks:
                 self._writers[node.cfg.grid_id].lead_origin_seconds = (
@@ -3160,6 +3267,7 @@ class PerDomainWrfoutWriters:
                 "constructor.")
         self._output_observer = getattr(progress_callback, "output_committed", None)
         self._frame_submitted = getattr(progress_callback, "frame_submitted", None)
+        self._frame_paused = getattr(progress_callback, "frame_paused", None)
         observer = (self._notify_output if getattr(self, "_simulated_radar", None) is not None
                     else self._output_observer)
         for writer in self._writers.values():
@@ -3285,7 +3393,7 @@ class PerDomainWrfoutWriters:
         domain_start_time = (self.start_time if configured_start is None
                              else configured_start)
         self._metadata_by_grid_id[grid_id] = _metadata_frame(
-            grid, static_fields)
+            grid, static_fields, node.cfg.run)
         self._episode_by_grid_id[grid_id] = int(episode)
         self._writers[grid_id] = AsyncDomainWrfoutWriter(
             nx=node.cfg.run.nx, ny=node.cfg.run.ny, nz=node.cfg.run.nz,
@@ -3298,6 +3406,7 @@ class PerDomainWrfoutWriters:
                 feedback=getattr(self.model, "_feedback_provenance", None),
                 initial_condition=self._initial_condition,
                 source=self._source,
+                initial_source=self._initial_source,
                 simulation_start_time=self.start_time,
                 static_fields=static_fields),
             abort_event=self._abort_event,
@@ -3354,7 +3463,7 @@ class PerDomainWrfoutWriters:
         configured_start = getattr(node.cfg, "start_time", None)
         domain_start_time = (self.start_time if configured_start is None
                              else configured_start)
-        metadata = _metadata_frame(grid, static_fields)
+        metadata = _metadata_frame(grid, static_fields, node.cfg.run)
         file_grid = getattr(case, "wrf_file_grid", None)
         self._metadata_by_grid_id[grid_id] = (
             {**metadata, **file_grid} if file_grid else metadata)
@@ -3366,6 +3475,7 @@ class PerDomainWrfoutWriters:
             feedback=getattr(self.model, "_feedback_provenance", None),
             initial_condition=self._initial_condition,
             source=self._source,
+            initial_source=self._initial_source,
             simulation_start_time=self.start_time,
             static_fields=static_fields))
 
@@ -3394,9 +3504,21 @@ class PerDomainWrfoutWriters:
             return self._submit(node, ticks, refl_field=refl_field,
                                 submitted=submitted)
         finally:
+            paused = round(time.perf_counter() - submitted, 6)
             log = getattr(self, "_frame_log", None)
             if log is not None and log and log[-1][2] is None:
-                log[-1][2] = round(time.perf_counter() - submitted, 6)
+                log[-1][2] = paused
+            # The model's pause for this frame, into the step log (progress.jsonl).  THE BREAKAGE: the manual
+            # said history never stalls the model, while the step after each output hour was the slowest of
+            # the hour, and nothing in the log said what the frame's hand-over cost.
+            hook = self._frame_paused
+            if hook is not None:
+                try:
+                    hook(domain=int(node.cfg.grid_id),
+                         valid_time=self.start_time + timedelta(seconds=ticks / node.clock.tick_den),
+                         seconds=paused)
+                except Exception:  # noqa: BLE001 - telemetry never fails a run
+                    pass
 
     def submit_native_auxiliary(self, node, ticks, *, initial=False):
         """Native CLWRF/RASM alarms, independent of regular history cadence.
@@ -3459,6 +3581,9 @@ class PerDomainWrfoutWriters:
                 submitted=None) -> None:
         if getattr(self, "_simulated_radar", None) is not None:
             self._simulated_radar.check()
+        if quicklook_window_skips(node, ticks):
+            # Outside the quick-look stream's begin_s / end_s: no frame.
+            return
         seconds = ticks / node.clock.tick_den
         if seconds == 0:
             self.submit_native_auxiliary(node,ticks,initial=True)
@@ -3524,7 +3649,8 @@ class PerDomainWrfoutWriters:
                     streamed=getattr(node.state, "_streamed_domain", None),
                     metadata=metadata,
                     refl_field=refl_field, valid_time=valid_time,
-                    grid_id=node.cfg.grid_id, episode=episode, clock=node.clock)
+                    grid_id=node.cfg.grid_id, episode=episode, clock=node.clock,
+                    cfg=node.cfg.run)
             if not hasattr(self, "_captured_paths"):
                 self._captured_paths = []
             self._captured_paths.append(path)
@@ -3571,6 +3697,17 @@ class PerDomainWrfoutWriters:
         if rain_carry is not None:
             frame_attrs = {**(writer.global_attrs if frame_attrs is None
                               else frame_attrs), **rain_carry}
+        extra_fields = self._metadata_by_grid_id[node.cfg.grid_id]
+        clock_stamp = adaptive_clock_stamp(node)
+        if clock_stamp is not None:
+            # An adaptive clock: the frame carries the steps the domain
+            # really took and the step it is taking now, as WRF stamps
+            # grid%itimestep and grid%dt.  Elapsed time over the
+            # configured step counts steps that were never taken.
+            itimestep, live_dt = clock_stamp
+            extra_fields = {**extra_fields, "ITIMESTEP": itimestep}
+            frame_attrs = {**(writer.global_attrs if frame_attrs is None
+                              else frame_attrs), "DT": live_dt}
         phase = f"history-d{int(node.cfg.grid_id):02d}"
         if streamed is not None:
             # A streamed domain's numbers live in the pinned host store;
@@ -3590,8 +3727,7 @@ class PerDomainWrfoutWriters:
                         phase, self.pending_work_bytes + 2 * frame_bytes):
                     writer.submit(
                         path, valid_time, None, frame=frame,
-                        extra_fields=self._metadata_by_grid_id[
-                            node.cfg.grid_id],
+                        extra_fields=extra_fields,
                         refl_field=refl_field,
                         global_attrs=frame_attrs,
                         completed_observer=committed,
@@ -3616,7 +3752,7 @@ class PerDomainWrfoutWriters:
         with self._write_beat(phase, self.pending_work_bytes):
             writer.submit(
                 path, valid_time, node.state,
-                extra_fields=self._metadata_by_grid_id[node.cfg.grid_id],
+                extra_fields=extra_fields,
                 refl_field=refl_field,
                 global_attrs=frame_attrs,
                 completed_observer=committed,
@@ -3639,8 +3775,9 @@ class PerDomainWrfoutWriters:
         if moving or getattr(node.cfg, "follow", None) is not None:
             return selection.on_moving_domain(), {}
         spec = node.clock.spec
+        begin = int(spec.history_begin_ticks)
         first = self.start_time + timedelta(seconds=float(Fraction(
-            int(spec.start_ticks) + int(spec.history_begin_ticks),
+            int(spec.first_history_ticks()) if begin else int(spec.start_ticks),
             int(node.clock.tick_den))))
         name = wrfout_filename(first, node.cfg.grid_id)
         return selection, {STATIC_FRAME_ATTR: f"../{name}"}

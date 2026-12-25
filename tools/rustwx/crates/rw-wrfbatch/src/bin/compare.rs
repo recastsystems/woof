@@ -595,8 +595,8 @@ fn raw_field(grib: &Grib2File, key: &RawKey, lead: u16) -> Result<Option<Referen
         units: key.units.to_string(),
         ny: field.grid.shape.ny,
         nx: field.grid.shape.nx,
-        lat: field.grid.lat_deg,
-        lon: field.grid.lon_deg,
+        lat: std::sync::Arc::unwrap_or_clone(field.grid.lat_deg),
+        lon: std::sync::Arc::unwrap_or_clone(field.grid.lon_deg),
         values: field.values.iter().map(|v| if v.is_finite() { v * key.factor + key.offset } else { *v }).collect(),
     }))
 }
@@ -2197,8 +2197,8 @@ fn reference_field(
         units: field.units.clone(),
         ny: field.grid.shape.ny,
         nx: field.grid.shape.nx,
-        lat: field.grid.lat_deg,
-        lon: field.grid.lon_deg,
+        lat: std::sync::Arc::unwrap_or_clone(field.grid.lat_deg),
+        lon: std::sync::Arc::unwrap_or_clone(field.grid.lon_deg),
         values: field.values,
     };
     match plane {
@@ -2697,6 +2697,7 @@ struct PanelSet<'a> {
 fn product_difference_step(spec: &ProductSpec, units: &str) -> Option<f64> {
     match (spec.observation_quantity, units) {
         (Some("snowfall_accumulation" | "snow_depth"), "in" | "inch" | "inches") => Some(2.0),
+        (Some("snowfall_accumulation" | "snow_depth"), "cm") => Some(5.0),
         _ => difference_step(units).or_else(|| extra_difference_step(spec.name, units)),
     }
 }
@@ -2733,6 +2734,7 @@ fn extra_difference_step(name: &str, units: &str) -> Option<f64> {
         "mm" => if name.contains("snow") { 20.0 } else if name.contains("hail") { 5.0 } else { 2.0 },
         "kg/m^2" => 2.0,
         "in" | "inch" | "inches" => 0.25,
+        "cm" => 5.0,
         "m" => if name.contains("visib") { 2000.0 } else if name.contains("terrain") { 20.0 } else { 100.0 },
         "mi" => 1.0,
         "km" => 2.0,
@@ -2869,8 +2871,10 @@ fn with_panel_request<T>(
     };
     let themed_overlays = overlays.map(|overlays| {
         let mut overlays = overlays.clone();
-        let key = rustwx_render::ProductKey::named(comparison_product_key(theme, frame.slug, name));
-        let palette = theme.product_scale_override(&key, &scale).unwrap_or_else(|| scale.clone());
+        let name = comparison_product_key(theme, frame.slug, name);
+        let units = rustwx_products::plot_design::map_units(&name, &style.display_units);
+        let key = rustwx_render::ProductKey::named(name);
+        let palette = theme.product_scale_override(&key, &scale, units).unwrap_or_else(|| scale.clone());
         for layer in &mut overlays.value_layers {
             if layer.scale.is_none() { layer.scale = Some(palette.clone()); }
         }
@@ -3401,6 +3405,8 @@ fn resolve_references(
             )
         })
     });
+    rustwx_products::plot_design::name_unit_pair(spec.slug, rustwx_products::viewer::store_variable_unit_pair(
+        style_variable, &run_field.selector_json, &run_field.units, model_id));
     let style = match (style, spec.ladder) {
         (Some(style), _) => SheetStyle::production(style).for_sheet(spec),
         (None, Some(ladder)) => SheetStyle::ladder(ladder),
@@ -3958,6 +3964,14 @@ fn run(mut args: Args) -> Result<(), String> {
         });
     }
     frames.sort_by_key(|frame| frame.valid_unix);
+    // Units by place, as the run's own maps are drawn: the sheet's panels, scores and difference bar read in one unit.
+    if let Some(frame) = frames.first() {
+        let source = StoreFieldSource::open(&store_root, &summary.model, &summary.run, frame.slot)
+            .map_err(|error| format!("open the frame of {}: {error}", frame.file.display()))?;
+        let (lat, lon) = source.grid_coordinates();
+        rustwx_products::plot_design::draw_every_map_in(
+            rustwx_products::plot_design::UnitSystem::for_points(lat, lon));
+    }
     let by_valid: BTreeMap<i64, u16> = frames
         .iter()
         .map(|frame| (frame.valid_unix, frame.slot))
@@ -4255,6 +4269,8 @@ fn run(mut args: Args) -> Result<(), String> {
                         )
                     })
                 });
+                rustwx_products::plot_design::name_unit_pair(spec.slug, rustwx_products::viewer::store_variable_unit_pair(
+                    style_variable, &run_field.selector_json, &run_field.units, model_id));
                 let style = match (style, spec.ladder) {
                     (Some(style), _) => SheetStyle::production(style).for_sheet(spec),
                     (None, Some(ladder)) => SheetStyle::ladder(ladder),
@@ -4803,10 +4819,10 @@ mod tests {
         let run_key = rustwx_render::ProductKey::named(comparison_product_key(&theme, "test", "run"));
         let reference_key = rustwx_render::ProductKey::named(comparison_product_key(&theme, "test", "reference"));
         assert_eq!(run_key, reference_key);
-        assert_eq!(theme.product_scale_override(&run_key, &scale), theme.product_scale_override(&reference_key, &scale));
-        assert!(theme.product_scale_override(&run_key, &scale).is_some());
+        assert_eq!(theme.product_scale_override(&run_key, &scale, None), theme.product_scale_override(&reference_key, &scale, None));
+        assert!(theme.product_scale_override(&run_key, &scale, None).is_some());
         let diff_key = rustwx_render::ProductKey::named(comparison_product_key(&theme, "test", "difference"));
-        assert!(theme.product_scale_override(&diff_key, &scale).is_none());
+        assert!(theme.product_scale_override(&diff_key, &scale, None).is_none());
     }
 
     #[test]

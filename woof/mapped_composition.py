@@ -45,6 +45,7 @@ from dataclasses import dataclass, field as dataclass_field, replace as _datacla
 from datetime import datetime
 import hashlib
 import json
+import math
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping, Sequence
@@ -168,6 +169,7 @@ def _shared_engine_composition(arguments, binding):
 
 from woof.authority_digests import map_parallel
 from woof.mapped_source import (
+    RELATIVE_HUMIDITY_SATURATIONS,
     MappedSourceFrame,
     NothingMatched,
     _DecodedCollection,
@@ -232,14 +234,21 @@ _SOIL_PAIR = ("soil_temperature", "volumetric_soil_moisture")
 #: and carries it: a forecast started at its cycle gets the same analysis
 #: record, a time-lagged member started at lead L gets its own run's state
 #: at L instead of an analysis three to seventeen hours stale.
+#: ``earlier_analysis_broadcast`` takes ONE analysis of the donor, from
+#: the primary's own cycle or up to twelve hours before it, and carries it:
+#: sea ice analysed once a day, lent to a source whose runs start between
+#: the donor's cycles or post before the donor does (ICON-EU, every 3 h).
 #: ``static_broadcast`` takes the ONE record of a donor tied to no cycle
 #: (a reanalysis's fixed fields, NARR's rr-fixed.grb) to every valid time,
 #: an analysis series' many source cycles included.
 _BOUND_TIME_ALIGNMENTS = frozenset({
     "valid_time_exact", "cycle_invariant_broadcast", "static_broadcast",
     "source_cycle_analysis_broadcast", "source_cycle_analysis_select_broadcast",
-    "source_cycle_window_start_broadcast",
+    "source_cycle_window_start_broadcast", "earlier_analysis_broadcast",
 })
+
+#: How old the one analysis of an ``earlier_analysis_broadcast`` may be at the primary's cycle.
+EARLIER_ANALYSIS_HOURS = 12
 
 #: Borrowed fields support exact contiguous/strided subsets and native
 #: horizontal regridding. Continuous fields use bilinear weights; masks use nearest.
@@ -462,12 +471,16 @@ def _validate_vertical_merge(value, label):
     if not isinstance(spec["fields"], dict) or not spec["fields"]:
         raise ValueError(f"{label}: vertical merge needs field rules")
     for name, rule in spec["fields"].items():
-        _object(rule, f"{label}.{name}", allowed={"primary_field", "representation"},
+        _object(rule, f"{label}.{name}", allowed={"primary_field", "representation", "saturation"},
                 required={"primary_field", "representation"})
         _string(rule["primary_field"], f"{label}.{name}.primary_field")
         if (rule["representation"] not in ("canonical", "relative_humidity_percent") or
                 (rule["representation"] == "relative_humidity_percent" and name != "specific_humidity")):
             raise ValueError(f"{label}.{name}: unsupported representation")
+        if "saturation" in rule and (rule["representation"] != "relative_humidity_percent"
+                                     or rule["saturation"] not in RELATIVE_HUMIDITY_SATURATIONS):
+            raise ValueError(f"{label}.{name}: saturation names the curve of a relative humidity: "
+                             f"{', '.join(RELATIVE_HUMIDITY_SATURATIONS)}")
 
 
 def _validate_field_sources(
@@ -1462,6 +1475,29 @@ def _compose_bound_fields(
                     "initialization state from the SAME cycle's analysis"
                 )
             carrier = supplied[analysis_time]
+        elif alignment == "earlier_analysis_broadcast":
+            if len(primary_cycles) != 1:
+                raise ValueError(
+                    "earlier-analysis broadcast cannot span mixed primary "
+                    f"source cycles {primary_cycles}"
+                )
+            if len(supplied) != 1:
+                raise ValueError(
+                    f"contributing source binding {binding_name!r} supplies "
+                    f"{name!r} at {len(supplied)} valid times; the "
+                    "earlier-analysis broadcast requires exactly one analysis"
+                )
+            analysis_time, carrier = next(iter(supplied.items()))
+            age = (primary_cycles[0] - analysis_time).total_seconds() / 3600
+            if carrier.source_cycle != analysis_time or not 0 <= age <= EARLIER_ANALYSIS_HOURS:
+                raise ValueError(
+                    f"contributing source binding {binding_name!r} supplies "
+                    f"{name!r} valid at {analysis_time.isoformat()} from cycle "
+                    f"{carrier.source_cycle.isoformat()}; the earlier-analysis "
+                    "broadcast needs an analysis from the primary cycle "
+                    f"{primary_cycles[0].isoformat()} or at most "
+                    f"{EARLIER_ANALYSIS_HOURS} h before it"
+                )
         elif alignment == "static_broadcast":
             if len(supplied) != 1:
                 raise ValueError(
@@ -1636,6 +1672,25 @@ def companion_ladder(
     return composed, above
 
 
+#: The canonical fields the seam of a companion's levels is made of.
+_COMPANION_HEIGHT, _COMPANION_AIR = "geopotential_height", "air_temperature"
+
+
+def _companion_seam(primary_levels, companion_levels, above) -> tuple[int, int, float] | None:
+    """Where the primary's top level lies on both ladders, and the metres one
+    kelvin of difference there adds to the first layer above it.  ``None``
+    when the companion has no level at the primary's top: then nothing says
+    how far apart the two columns stand, and its heights stay its own."""
+
+    own_top = int(np.argmin(primary_levels))
+    top = float(primary_levels[own_top])
+    donor_top = next((index for index, level in enumerate(companion_levels) if float(level) == top), None)
+    if donor_top is None:
+        return None
+    following = max(float(companion_levels[index]) for index in above)
+    return own_top, donor_top, 287.0 / 9.80665 * 0.5 * math.log(top / following)
+
+
 def _extend_above_top(
     primary: _DecodedCollection,
     donor: _DecodedCollection,
@@ -1658,6 +1713,12 @@ def _extend_above_top(
     joined to the primary's own column along the vertical axis.  The
     returned receipt names exactly which levels of which field came from
     which source, and both members, so the mix is never silent.
+
+    The heights go on from the primary's own top: the companion gives the
+    thickness of each layer above, not its height over the sea.  With the
+    companion's own heights the layer at the seam held the difference of two
+    forecasts' whole columns (RRFS ensemble member 1, 24 December 2026: 7 m
+    rms in the 735 m from 250 to 225 hPa, 2.2 K of its air).
     """
 
     if extension not in _COMPANION_VERTICAL_EXTENSIONS:
@@ -1684,6 +1745,18 @@ def _extend_above_top(
         )
     above_array = np.asarray(above, dtype=np.intp)
     slab_hashes: dict[str, str] = {}
+    seam = _companion_seam(primary.vertical_values, donor.vertical_values, above)
+
+    def over_companion(name, valid_time, member):
+        """The primary's top level of a field less the companion's; None where either lacks it."""
+        own = primary.direct.get((valid_time, member, name))
+        lent = donor.direct.get((valid_time, donor_member, name))
+        if own is None or lent is None:
+            return None
+        axis = tuple(own.axes).index("vertical")
+        cut = _take_subset(lent.values, lent.axes, latitude_indices, longitude_indices)
+        return own.values.take([seam[0]], axis=axis) - cut.take([seam[1]], axis=axis)
+
     for name in fields:
         supplied = {
             key[0]: value for key, value in donor.direct.items()
@@ -1725,6 +1798,12 @@ def _extend_above_top(
             ).take(above_array, axis=axis)
             if name not in slab_hashes:
                 slab_hashes[name] = _array_sha256(slab)
+            if name == _COMPANION_HEIGHT and seam is not None:
+                shift = over_companion(name, valid_time, member)
+                warmer = over_companion(_COMPANION_AIR, valid_time, member)
+                if warmer is not None:
+                    shift = shift + seam[2] * warmer
+                slab = slab + np.where(np.isfinite(shift), shift, 0.0)
             parts = [slab, own.values] if ascending else [own.values, slab]
             values = np.concatenate(parts, axis=axis)
             direct[(valid_time, member, name)] = _DirectValue(
@@ -1928,10 +2007,11 @@ class _RegularSnapshots(_ABCSequence):
 
     def __init__(self, bundle: "MappedSourceBundle",
                  order: tuple[int, ...] | None = None, *, target_grids=(),
-                 gfs_snow_convention: str = "wps"):
+                 snow_choices=None):
+        from woof.ingest.snow_placement import SnowChoices
         self._bundle = bundle
         self._target_grids = tuple(target_grids)
-        self._gfs_snow_convention = gfs_snow_convention
+        self._snow_choices = snow_choices or SnowChoices()
         self._order = (
             tuple(range(len(bundle.frames))) if order is None else tuple(order))
         land_policy = bundle.soil_layer_contract["missing"]["land"]
@@ -1986,49 +2066,50 @@ class _RegularSnapshots(_ABCSequence):
         return _RegularSnapshots(
             self._bundle, tuple(self._order[index] for index in order),
             target_grids=self._target_grids,
-            gfs_snow_convention=self._gfs_snow_convention)
+            snow_choices=self._snow_choices)
 
     def for_grids(self, grids):
         """Keep full donor fields and pack only exact atmospheric support."""
         return _RegularSnapshots(self._bundle, self._order, target_grids=grids,
-                                 gfs_snow_convention=self._gfs_snow_convention)
+                                 snow_choices=self._snow_choices)
 
-    def with_gfs_snow_convention(self, convention):
-        """The same snapshots under the config's ``gfs_snow_convention``."""
+    def with_snow_choices(self, choices):
+        """The same snapshots under the config's ``gfs_snow_convention`` and ``snow_depth``."""
         return _RegularSnapshots(self._bundle, self._order,
-                                 target_grids=self._target_grids,
-                                 gfs_snow_convention=str(convention))
+                                 target_grids=self._target_grids, snow_choices=choices)
 
-    def _source_id(self, index: int):
-        header = getattr(self._bundle.frames, "header", None)
-        found = header(index) if callable(header) else self._bundle.frames[index].header
-        return found.source_id
+    def snow_binding(self) -> dict[str, str]:
+        """The choices as a preparation binds them.
 
-    def gfs_snow_binding(self) -> dict[str, str]:
-        """The convention as a preparation binds it: only where the start's snow is GFS's field.
-
-        Every other source's identity, and so its prepared caches, stay as
-        they were.
+        The water's only where the start's snow is NCEP's global field, the
+        depth's only where WRF's arithmetic leaves something out, the
+        cloud's only where it leaves the source's cloud out of the start or
+        the edges, so every
+        other identity, and its prepared caches, stay as they were.
         """
-        from woof.ingest.snow_placement import has_gfs_snow_water
-        if not self._order or not has_gfs_snow_water(
-                self._source_id(self._order[0]),
-                getattr(self._bundle, "contributing_sources", ())):
+        if not self._order:
             return {}
-        return {"gfs_snow_convention": self._gfs_snow_convention}
+        from woof.ingest.snow_placement import has_gfs_snow_water
+        from woof.ingest.source_cloud import edges_left_out
+        header = getattr(self._bundle.frames, "header", None)
+        first = self._order[0]
+        source_id = (header(first) if callable(header) else self._bundle.frames[first].header).source_id
+        gfs = has_gfs_snow_water(source_id, getattr(self._bundle, "contributing_sources", ()))
+        snow = self._snow(source_id)
+        return {**({"gfs_snow_convention": self._snow_choices.water} if gfs else {}),
+                **({"snow_depth": "wrf"} if snow.wrf and (gfs or snow.leaves_out) else {}),
+                **({"cloud_fields": "wrf"} if edges_left_out(source_id, self._snow_choices.cloud) else {})}
 
-    def _snow_water_factor(self, source_id) -> float:
-        from woof.ingest.snow_placement import gfs_snow_factor
-        return gfs_snow_factor(
-            source_id, getattr(self._bundle, "contributing_sources", ()),
-            convention=self._gfs_snow_convention)
+    def _snow(self, source_id):
+        from woof.ingest.snow_placement import MappedSnow
+        return MappedSnow.of(source_id, getattr(self._bundle, "contributing_sources", ()), self._snow_choices)
 
     def select(self, positions):
         """The snapshots at ``positions`` of this sequence, in that order."""
         return _RegularSnapshots(
             self._bundle, tuple(self._order[int(position)] for position in positions),
             target_grids=self._target_grids,
-            gfs_snow_convention=self._gfs_snow_convention)
+            snow_choices=self._snow_choices)
 
     def snapshot_metadata(self, position: int):
         """Describe the fixed snapshot ABI without copying its field arrays."""
@@ -2137,6 +2218,8 @@ class _RegularSnapshots(_ABCSequence):
         header = getattr(frames, "header", None)
         if canonical is None or field is None or header is None:
             return None
+        if legacy in ("SNOW", "SNOWH"):
+            return None  # the water and the depth are made together, by the pack
         index = self._order[int(position)]
         if header(index).grid.projection == "regular_latitude_longitude":
             coordinates = getattr(frames, "coordinates", None)
@@ -2149,10 +2232,7 @@ class _RegularSnapshots(_ABCSequence):
             values = field(index, canonical).values
         except KeyError:
             return None
-        values = np.asarray(values, dtype=np.float64)
-        if canonical == "snow_water_equivalent":
-            values = values * self._snow_water_factor(header(index).source_id)
-        return values
+        return np.asarray(values, dtype=np.float64)
 
     def _pack(self, index: int, *, full=False):
         fieldwise = getattr(self._bundle.frames, "fieldwise_frame", None)
@@ -2176,14 +2256,14 @@ class _RegularSnapshots(_ABCSequence):
                 # one-snapshot cache. Capturing self would create a cycle
                 # that kept the last atmosphere alive until cyclic GC.
                 fallback = _RegularSnapshots(
-                    self._bundle, gfs_snow_convention=self._gfs_snow_convention)
+                    self._bundle, snow_choices=self._snow_choices)
                 options = {"atmospheric_window": window,
                            "full_snapshot_factory": lambda: fallback._pack(index, full=True)}
         snapshot = mapped_frames_to_regular_snapshots(
             (frame,), soil_land_repair=self._soil_land_repair,
             initialize_absent_hydrometeors=True,
-            snow_water_factor=self._snow_water_factor(
-                getattr(frame.header, "source_id", None)), **options)[0]
+            snow=self._snow(getattr(frame.header, "source_id", None)),
+            cloud=self._snow_choices.cloud, **options)[0]
         if "SOURCE_OROGRAPHY" not in snapshot.fields:
             raise ValueError(
                 "canonical terrain did not reach the regular-source ABI")
@@ -2224,7 +2304,7 @@ class _RegularSnapshots(_ABCSequence):
                 tuple(self._order[index]
                       for index in range(*position.indices(len(self._order)))),
                 target_grids=self._target_grids,
-                gfs_snow_convention=self._gfs_snow_convention)
+                snow_choices=self._snow_choices)
         value = int(position)
         if value < 0:
             value += len(self._order)
@@ -2496,6 +2576,19 @@ def _yield_to_primary(mapping, bindings, decoded):
         if own:
             kept[binding_name] = own
     return left, kept
+
+
+def _not_lent(donor_mapping, names, decoded):
+    """The fields a lender marks ``optional`` and whose record its files lack.
+
+    Twin of the engine's ``compose.rs not_lent``.  They are not lent, and the
+    start takes what a source without the field takes.  Named breakage: an
+    ERA5 file fetched before its snow density was asked for, which would
+    refuse a start that only needs real.exe's 200 kg/m3 there.
+    """
+
+    return [name for name in names if name not in decoded
+            and donor_mapping["fields"][name].get("optional", False)]
 
 
 def _unpublished_binding_record(binding_name, binding, fallbacks, *,
@@ -2824,6 +2917,39 @@ def _composed_bundle_from_frames(
     )
 
 
+def check_lent_fields(mapping, binding, donor_mapping) -> None:
+    """Refuse a binding whose donor describes a lent field otherwise than the primary mapping does."""
+    extended = [str(name) for name in (binding.get("companion") or {}).get("fields", ())]
+    for name in [*binding["fields"], *extended]:
+        name = str(name)
+        declared = mapping["fields"][name]
+        donor_field = donor_mapping["fields"].get(name)
+        if donor_field is None:
+            continue  # _partition_contributing refuses with the full story
+        for aspect, ours, theirs in (
+            ("units.target", declared["units"]["target"],
+             donor_field["units"]["target"]),
+            ("target_axes", tuple(declared["target_axes"]),
+             tuple(donor_field["target_axes"])),
+            ("location", declared["location"], donor_field["location"]),
+            ("staggering", declared.get("staggering", "none"),
+             donor_field.get("staggering", "none")),
+            ("missing.kind", declared["missing"]["kind"],
+             donor_field["missing"]["kind"]),
+        ):
+            if aspect == "missing.kind" and name in binding.get("vertical_merge", {}).get("fields", {}):
+                continue
+            if (aspect == "missing.kind" and declared.get("optional") is True
+                    and (ours, theirs) == ("reject", "landmask_zero_water")):
+                continue  # the lender's records end finite everywhere, which is what ``reject`` promises
+            if ours != theirs:
+                raise ValueError(
+                    f"field {name!r} {aspect} disagrees between the "
+                    f"primary mapping ({ours!r}) and contributing source "
+                    f"{binding['source_id']!r} ({theirs!r})"
+                )
+
+
 def decode_composed_source(
     composition_path: str | Path,
     mapping_path: str | Path,
@@ -2971,7 +3097,6 @@ def decode_composed_source(
                 f"is {donor_mapping['name']!r}"
             )
         companion = binding.get("companion")
-        extended = [str(name) for name in (companion or {}).get("fields", ())]
         if companion is not None:
             ours = mapping["coordinates"]["vertical"]
             theirs = donor_mapping["coordinates"]["vertical"]
@@ -2984,34 +3109,7 @@ def decode_composed_source(
                         f"{ours.get(aspect)!r}; levels on two coordinates "
                         "cannot be stacked into one column"
                     )
-        for name in [*binding["fields"], *extended]:
-            name = str(name)
-            declared = mapping["fields"][name]
-            donor_field = donor_mapping["fields"].get(name)
-            if donor_field is None:
-                continue  # _partition_contributing refuses with the full story
-            for aspect, ours, theirs in (
-                ("units.target", declared["units"]["target"],
-                 donor_field["units"]["target"]),
-                ("target_axes", tuple(declared["target_axes"]),
-                 tuple(donor_field["target_axes"])),
-                ("location", declared["location"], donor_field["location"]),
-                ("staggering", declared.get("staggering", "none"),
-                 donor_field.get("staggering", "none")),
-                ("missing.kind", declared["missing"]["kind"],
-                 donor_field["missing"]["kind"]),
-            ):
-                if aspect == "missing.kind" and name in binding.get("vertical_merge", {}).get("fields", {}):
-                    continue
-                if (aspect == "missing.kind" and declared.get("optional") is True
-                        and (ours, theirs) == ("reject", "landmask_zero_water")):
-                    continue  # the lender's records end finite everywhere, which is what ``reject`` promises
-                if ours != theirs:
-                    raise ValueError(
-                        f"field {name!r} {aspect} disagrees between the "
-                        f"primary mapping ({ours!r}) and contributing source "
-                        f"{binding['source_id']!r} ({theirs!r})"
-                    )
+        check_lent_fields(mapping, binding, donor_mapping)
         donor_mappings[binding_name] = donor_mapping
         donor_paths[binding_name] = donor_path
         contributing_snapshots[donor_path] = snapshot
@@ -3106,34 +3204,36 @@ def decode_composed_source(
     from woof.runtime_surface_fetch import composition_unpublished_fallbacks
     unpublished_fallbacks = composition_unpublished_fallbacks(bindings)
     if engine_binary is not None:
-        return _compose_through_engine(
-            unpublished_fallbacks=unpublished_fallbacks,
-            engine=engine_binary,
-            mapping_path=mapping_path,
-            composition_path=composition_path,
-            manifest_path=manifest_path,
-            manifest_sha256=input_manifest_sha256,
-            primary=primary,
-            supplements=supplements,
-            provenance=provenance,
-            contributing=contributing,
-            contract=contract,
-            bindings=bindings,
-            terrain_spec=terrain_spec,
-            decoders=decoders,
-            snapshots=snapshots,
-            before=before,
-            member=declared_member,
-            member_identity=declared_member_identity,
-            scratch_destination=(
-                None if scratch_destination is None
-                else Path(scratch_destination)),
-            atmospheric_grids=atmospheric_grids,
-            **({"full_initial_frame": True} if full_initial_frame else {}),
-            workers=workers,
-            lead_batch=lead_batch,
-            memory_budget_bytes=memory_budget_bytes,
-        )
+        from woof.ingest.preparation_workers import companion_turn
+        with companion_turn(any("companion" in binding for binding in bindings.values())):
+            return _compose_through_engine(
+                unpublished_fallbacks=unpublished_fallbacks,
+                engine=engine_binary,
+                mapping_path=mapping_path,
+                composition_path=composition_path,
+                manifest_path=manifest_path,
+                manifest_sha256=input_manifest_sha256,
+                primary=primary,
+                supplements=supplements,
+                provenance=provenance,
+                contributing=contributing,
+                contract=contract,
+                bindings=bindings,
+                terrain_spec=terrain_spec,
+                decoders=decoders,
+                snapshots=snapshots,
+                before=before,
+                member=declared_member,
+                member_identity=declared_member_identity,
+                scratch_destination=(
+                    None if scratch_destination is None
+                    else Path(scratch_destination)),
+                atmospheric_grids=atmospheric_grids,
+                **({"full_initial_frame": True} if full_initial_frame else {}),
+                workers=workers,
+                lead_batch=lead_batch,
+                memory_budget_bytes=memory_budget_bytes,
+            )
     combined = _decode_partition(
         _partition_mapping(mapping, terrain_only=False), primary, decoders,
     )
@@ -3236,6 +3336,12 @@ def decode_composed_source(
             contributing_records.append(record)
             unpublished.update(bound_names)
             continue
+        absent = _not_lent(donor_mappings[binding_name], bound_names,
+                           {key[2] for key in donor_collection.direct})
+        if absent:
+            unpublished.update(absent)
+            bound_names = [name for name in bound_names if name not in absent]
+            binding = dict(binding, fields=bound_names)
         donor_collection = _dataclass_replace(donor_collection, direct={
             key: value for key, value in donor_collection.direct.items()
             if key[2] in bound_names})
@@ -3836,6 +3942,13 @@ def merge_batch_alignment(receipts: Sequence[Mapping[str, object]], *,
     by name, because the one-shot receipt could not be written from it.
     """
 
+    if any(receipt.get("companion_window") != receipts[0].get("companion_window")
+           for receipt in receipts[1:]):
+        # Where the companion was read whole for one batch and over the
+        # window for another (a first frame decoded whole), no one window
+        # describes them all.
+        receipts = [{key: value for key, value in receipt.items() if key != "companion_window"}
+                    for receipt in receipts]
     first = dict(receipts[0])
     for receipt in receipts[1:]:
         if set(receipt) != set(first):

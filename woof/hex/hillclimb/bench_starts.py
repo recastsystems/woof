@@ -72,7 +72,8 @@ CYCLE_HOURS = 12
 SUITE = "gfs_v17"
 #: What the forecast reads beside an init: the init door's receipt (the gfs_v17 start finds the analysis files it
 #: builds the surface from through it), the init's provenance and the soil remap record.
-SIDECARS = ("init-source-receipt.json", "init.nc.provenance.json", "init.nc.soil-remap.json")
+SIDECARS = ("init-source-receipt.json", "init.nc.provenance.json", "init.nc.soil-remap.json",
+            "init.nc.two-metre.npz")
 #: The atmosphere a warm start carries: (init variable, history variable of the gfs_v17 cuda-history stream).
 WARM_TRANSPLANT: tuple[tuple[str, str], ...] = (
     ("u", "normal_u"), ("w", "w"), ("theta", "theta"), ("rho", "rho"), ("qv", "qv"),
@@ -286,9 +287,9 @@ def ensure_decoded(init: Path) -> dict[str, Any] | None:
         argv = [str(a) for a in dec["argv"]]
         writer = Path(argv[0])
         if not writer.is_file() or sha256_file(writer) != dec.get("writer_sha256"):
-            import woof
-            local = Path(woof.__file__).parent / "libexec" / "bridges" / writer.name
-            if not local.is_file() or sha256_file(local) != dec.get("writer_sha256"):
+            from .. import engines
+            local = engines.gpuwm_program(writer.name)
+            if local is None or sha256_file(local) != dec.get("writer_sha256"):
                 raise BenchError(f"{met} was removed and this machine has no {writer.name} of sha256 "
                                  f"{dec.get('writer_sha256')} to make it again")
             argv[0] = str(local)

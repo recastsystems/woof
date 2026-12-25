@@ -2480,11 +2480,10 @@ def test_the_product_default_suite_is_admitted_without_a_profile(
     assert receipt["profile"] is None
     assert receipt["profile_binding"] == "experiment-config"
     assert receipt["resolved"]["mp_physics"] == 8
-    assert receipt["warning_only"] is True
+    assert receipt["warning"] is None and receipt["warning_only"] is False
     verification = receipt["verification"]
     assert verification["status"] == "supported-not-wrf-verified"
-    assert "not yet WRF-verified" in verification["sentence"]
-    assert "the run continues" in verification["sentence"]
+    assert "docs/public/PHYSICS.md" in verification["sentence"]
     # The registry knows this tuple: the default template matches at
     # component level, reported without being claimed as switch-level
     # evidence.
@@ -2647,6 +2646,8 @@ def _write_280_receipt(fixture):
 _EXPECTED_280_PREFLIGHT_REFUSALS = {
     runner.PHYSICS_PROFILE: [
         "resolved.moist_cq (prepared False, this build True)",
+        # 3.0.20: the fixture's file is written by this build, with an open top.
+        "resolved.top_lid (prepared True, this build False)",
         "registry physics of components.microphysics.options.wsm6-mp6 (changed)",
         "registry physics of components.pbl.options.ysu (changed)",
         "registry physics of components.surface_layer.options.classic-mm5 "
@@ -2658,6 +2659,11 @@ _EXPECTED_280_PREFLIGHT_REFUSALS = {
         # 3.0: MYNN's icloud_bl cloud coupling is a declared parameter.
         "registry physics of parameters.icloud_bl (changed)",
         "registry physics of parameters.moist_cq (changed)",
+        # 3.0.20: a configuration that names no ra_call_offset calls
+        # radiation on the output times (-1, woof/radiation_phase.py);
+        # 2.8.0 called it at step 0, so the phase is a physics change.
+        "registry physics of parameters.ra_call_offset "
+        "(absent from the prepared registry)",
     ],
     None: [
         "registry physics of components.microphysics.options.wsm6-mp6 (changed)",
@@ -2671,6 +2677,11 @@ _EXPECTED_280_PREFLIGHT_REFUSALS = {
         # 3.0: MYNN's icloud_bl cloud coupling is a declared parameter.
         "registry physics of parameters.icloud_bl (changed)",
         "registry physics of parameters.moist_cq (changed)",
+        # 3.0.20: a configuration that names no ra_call_offset calls
+        # radiation on the output times (-1, woof/radiation_phase.py);
+        # 2.8.0 called it at step 0, so the phase is a physics change.
+        "registry physics of parameters.ra_call_offset "
+        "(absent from the prepared registry)",
     ],
 }
 
@@ -2721,17 +2732,18 @@ def test_a_proof_prepared_under_the_280_registry_resolves_at_preflight(
     prefix = "physics selection differs from the hash-bound experiment/profile: "
     assert prefix in str(caught.value)
     assert "Prepare again" in str(caught.value)
-    refused = str(caught.value).split(prefix, 1)[1].split(
-        ". Prepare again", 1)[0].split("; ")
-    expected = _EXPECTED_280_PREFLIGHT_REFUSALS[physics_profile]
+    # A strict process keeps WRF's radiation clock (0), as 2.8.0 ran it.
+    from woof.numerics import strict_promised
+    strict = strict_promised()
+    expected = [row for row in _EXPECTED_280_PREFLIGHT_REFUSALS[physics_profile]
+                if not (strict and "ra_call_offset" in row)]
+    # The refusal names the first eight and counts the rest.  (WOOF) The parts whose source names the package differ
+    # from 2.8.0's by its name and take places in that list, so an expected line can fall into the counted rest.
+    refused = str(caught.value).split(prefix, 1)[1].split(". Prepare again", 1)[0].split("; ")
     renamed = _woof_renamed_part_refusals()
-    # (1.1.6) the preflight names a capped number of parts and folds the rest into "and N more"; the parts
-    # whose source the rename changed take places in that list, so an expected line can fall into the
-    # folded tail (engine 2.9.12 added parts, and parameters.moist_cq became "and 1 more")
     folds = [re.fullmatch(r"and (\d+) more", line) for line in refused]
     folded = sum(int(fold.group(1)) for fold in folds if fold)
-    kept = [line for line, fold in zip(refused, folds)
-            if not fold and (line in expected or line not in renamed)]
+    kept = [line for line, fold in zip(refused, folds) if not fold and (line in expected or line not in renamed)]
     assert kept == expected[:len(kept)]
     assert len(expected) - len(kept) <= folded
 
@@ -2747,8 +2759,9 @@ def test_a_proof_prepared_under_the_280_registry_resolves_at_preflight(
         "physics cannot be established; prepare again",
     ]
     if physics_profile is not None:
-        expected_unknown.insert(0,
-            "resolved.moist_cq (prepared False, this build True)")
+        expected_unknown[:0] = [
+            "resolved.moist_cq (prepared False, this build True)",
+            "resolved.top_lid (prepared True, this build False)"]
     assert "Prepare again" in str(caught.value)
     assert str(caught.value).split(prefix, 1)[1].split(". Prepare again", 1)[0] == "; ".join(expected_unknown)
 
@@ -2848,7 +2861,8 @@ def test_unnamed_forecast_main_reaches_execution_and_states_the_status(
     captured = capsys.readouterr()
 
     assert rc == 0
-    assert "supported, not yet WRF-verified" in captured.err
+    # An ordinary suite is not announced as unverified (every default run was).
+    assert "physics:" not in captured.err and "WRF-verified" not in captured.err
     summary = json.loads(captured.out)
     assert summary["status"] == "PASS"
     receipt = observed["inputs"].physics_receipt
@@ -4381,8 +4395,8 @@ def test_hash_bound_history_cadence_refuses_a_disagreeing_cli_cadence(capsys):
     cadence used to be warned about and ignored, so a run asking for
     10-minute frames on an hourly experiment wrote hourly frames.  It is
     refused now, naming both cadences; the matching value still runs.
-    The non-whole-step cadence stays a refusal (the schedule cannot
-    exist)."""
+    A cadence off the step grid is written on the next step; one shorter
+    than a step stays a refusal (the schedule cannot exist)."""
     base = load_experiment(ROOT / "configs" / "gfs_wrf_direct_proof.toml")
     subhourly = _retime_single_domain(base, cadence_seconds=900.0)
     with pytest.raises(ValueError, match=r"--history-interval-seconds 1800 "
@@ -4397,8 +4411,10 @@ def test_hash_bound_history_cadence_refuses_a_disagreeing_cli_cadence(capsys):
     assert receipt["experiment_seconds"] == 900.0
 
     nonstep = _retime_single_domain(base, cadence_seconds=71.0)
-    with pytest.raises(ValueError, match="whole number of exact model time steps"):
-        runner._validate_hash_bound_history_cadence(nonstep, 71.0)
+    runner._validate_hash_bound_history_cadence(nonstep, 71.0)
+    short = _retime_single_domain(base, cadence_seconds=1.0)
+    with pytest.raises(ValueError, match="shorter than one model time step"):
+        runner._validate_hash_bound_history_cadence(short, 1.0)
 
 
 def test_quicklook_domain_runs_its_own_default_history_cadence(tmp_path):
@@ -4516,7 +4532,7 @@ def test_cli_accepts_explicit_candidate_profile(source, profile, run_seconds):
 # First-time-user papercuts from the 2026-07-30 Linux pilots.
 # ---------------------------------------------------------------------------
 
-def _wizard_config(tmp_path):
+def _wizard_config(tmp_path, *extra):
     """A real wizard-emitted single-domain TOML (not a hand-built stub)."""
     from woof.cli import main as cli_main
 
@@ -4524,7 +4540,7 @@ def _wizard_config(tmp_path):
     rc = cli_main(["domain", "--point=25.76,-80.19", "--card", "24gb",
                    "--ladder", "12", "--source", "gfs",
                    "--cycle", "2026-07-29T18", "--hours", "6",
-                   "--out", str(out)])
+                   *extra, "--out", str(out)])
     assert rc == 0
     return out
 
@@ -4602,7 +4618,7 @@ def test_the_stability_abort_names_the_dominant_term_and_the_remedy():
     assert "geometric |w|*dt/dz 30.50" in tropical
     assert "REMEDY: retry with a lower dt" in tropical
     assert "time_step to about 15 s" in tropical
-    assert "+22% wall time" in tropical
+    assert "3.2x the steps took 2.5x to 2.9x the time" in tropical and "22%" not in tropical
 
     # A genuine horizontal violation is named as such, not mislabelled.
     horizontal = runner._stability_diagnosis(
@@ -4673,7 +4689,8 @@ def test_the_materializer_accepts_the_wizard_s_own_advisory_fetch_table(
     not.  Materialization has to run BEFORE the front door, so this
     rejected the wizard's own output at the first step of the route.
     """
-    config = _wizard_config(tmp_path)
+    config = _wizard_config(tmp_path, "--physics-profile",
+                            "morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1")
     base = config.read_text(encoding="utf-8")
     assert "[fetch]" in base
 
@@ -4733,10 +4750,10 @@ def _authored_gfs_front_door_manifest(
     def download(url, destination, **_kw):
         from urllib.parse import parse_qsl, urlsplit
         query = dict(parse_qsl(urlsplit(url).query, keep_blank_values=True))
-        count = len([key for key in query
-                     if key.startswith("lev_") and key.endswith("_mb")])
+        levels = tuple(float(key[4:-3]) for key in query
+                       if key.startswith("lev_") and key.endswith("_mb"))
         destination.write_bytes(
-            _grib2(gfs_transport.record_count_for_levels(count)))
+            _grib2(fetch.container_record_count("gfs", levels)))
 
     monkeypatch.setattr(gfs_transport, "_download", download)
     out = tmp_path / "gfs"
@@ -5380,11 +5397,10 @@ def test_changed_cache_identity_names_the_differing_field(tmp_path, field, value
 def test_a_bundle_prepared_before_the_history_window_still_loads(tmp_path):
     """A168: the window joined DomainConfig and this route refused every
     bundle prepared before it, 2.8.0's included, on two top-level keys
-    preparation never reads.  Absent at the not-in-use value binds;
-    absent with no map, or against a window the run really sets, does
-    not."""
-    from woof.ingest.prepared_cache import undelayed_identity_defaults
-
+    preparation never reads.  When a run writes says nothing about its
+    prepared state, so another window or cadence binds too
+    (NON_TRAJECTORY_IDENTITY_FIELDS, as on the tree route): a restart with
+    a changed history_interval_s, which RESTARTS.md allows, was refused."""
     fixture = _prepared_fixture(tmp_path, "20crv3")
     header = json.loads(
         (fixture.domain_bundle / "prepared-cache" / "header.json").read_text(
@@ -5396,33 +5412,57 @@ def test_a_bundle_prepared_before_the_history_window_still_loads(tmp_path):
     observed = json.loads(_canonical(expected))
     for name in window:
         observed["domain_config"].pop(name)
-    not_in_use = undelayed_identity_defaults(
-        load_experiment(fixture.experiment))
 
     selected, receipt = runner._resolve_cache_identity_compatibility(
-        source="20crv3", observed=observed, expected=expected,
-        not_in_use=not_in_use)
-
+        source="20crv3", observed=observed, expected=expected)
     assert selected == observed
     assert receipt["status"] == "COMPATIBLE_LEGACY_DEFAULT"
     assert {entry["field"] for entry in receipt["compatibility_overrides"]} \
         == {f"domain_config.{name}" for name in window}
 
-    with pytest.raises(ValueError, match="domain_config.history_begin_s") \
-            as refusal:
+    changed = json.loads(_canonical(expected))
+    changed["domain_config"].update(history_begin_s=3600.0, history_interval_s=300.0)
+    selected, receipt = runner._resolve_cache_identity_compatibility(
+        source="20crv3", observed=observed, expected=changed)
+    assert selected == observed
+    assert "domain_config.history_interval_s" in {
+        entry["field"] for entry in receipt["compatibility_overrides"]}
+
+    changed["domain_config"]["run"]["mp_physics"] = 10
+    with pytest.raises(ValueError, match="mp_physics") as refusal:
         runner._resolve_cache_identity_compatibility(
-            source="20crv3", observed=observed, expected=expected)
+            source="20crv3", observed=observed, expected=changed)
     # The refusal names what differs and nothing else: the legacy
     # nest_microphysics_transition allowance is tested by popping the
     # field, and it was named here although both sides carry it equal.
     assert "nest_microphysics_transition" not in str(refusal.value)
+    assert "history" not in str(refusal.value)
 
-    windowed = json.loads(_canonical(expected))
-    windowed["domain_config"]["history_begin_s"] = 3600.0
-    with pytest.raises(ValueError, match="domain_config.history_begin_s"):
+
+def test_the_runs_own_cache_serves_a_restart_at_another_time_step(tmp_path):
+    """The forecast compared the domain's own time_step names, which only the
+    run ones were dropped from: 15 s to 10 s was refused on a real ECMWF run."""
+
+    fixture = _prepared_fixture(tmp_path, "20crv3")
+    observed = json.loads((fixture.domain_bundle / "prepared-cache" / "header.json").read_text(
+        encoding="utf-8"))["identity"]
+    changed = json.loads(_canonical(observed))
+    step = changed["domain_config"]
+    assert "time_step" in step
+    step.update(time_step=step["time_step"] + 3, time_step_fract_num=1, time_step_fract_den=2)
+    step["run"]["dt"] = step["time_step"] + 0.5
+
+    selected, receipt = runner._resolve_cache_identity_compatibility(
+        source="20crv3", observed=observed, expected=changed)
+    assert selected == observed
+    assert {"domain_config.time_step", "domain_config.run.dt"} <= {
+        entry["field"] for entry in receipt["compatibility_overrides"]}
+
+    changed["domain_config"]["run"]["mp_physics"] = 10
+    with pytest.raises(ValueError, match="mp_physics") as refusal:
         runner._resolve_cache_identity_compatibility(
-            source="20crv3", observed=observed, expected=windowed,
-            not_in_use=not_in_use)
+            source="20crv3", observed=observed, expected=changed)
+    assert "time_step" not in str(refusal.value)
 
 
 @pytest.mark.parametrize("name", ["tke_budget", "sase_flux_diag",
@@ -5578,3 +5618,30 @@ def test_the_era5_writer_binds_a_fired_ruc_layer_floor():
     assert bind(SimpleNamespace(moisture_floor=noah)) == {
         "soil_moisture_floor": noah}
     assert bind(SimpleNamespace(moisture_floor={}, deep_soil_repair={})) == {}
+
+
+@pytest.mark.parametrize("lid", [True, False])
+def test_a_file_keeps_its_own_lid_under_the_name_of_its_suite(lid):
+    """Files made before 3.0.20 state ``top_lid = true``.  The runner refused every one that names its suite."""
+    import re
+    from datetime import datetime
+
+    from woof import domain_wizard as wizard
+    from woof.prepared_single_domain_forecast import (
+        _render_materialized_experiment, _validate_profile_switches, named_profile_config_conflicts)
+
+    suite = "thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1"
+    text = wizard.render_config(
+        name="own-lid", start_time=datetime(2024, 6, 13, 12), hours=1,
+        projection={"map_proj": "lambert", "ref_lat": 41.0, "ref_lon": -93.0,
+                    "truelat1": 38.5, "truelat2": 38.5, "stand_lon": -97.5},
+        dims=[(40, 40)], ratios=(), fetch_hints={"source": "hrrr"},
+        case_data=None, root_dx_m=3000.0, history_interval_s=3600.0, profile=suite)
+    text = re.sub(r"(?m)^top_lid = .*\n", "", text)
+    text = text.replace("[shared]\n", f"[shared]\ntop_lid = {str(lid).lower()}\n", 1)
+    assert [row for row in named_profile_config_conflicts(text, source="hrrr", profile=suite)
+            if row["key"] == "top_lid"] == []
+    _, exp, _ = _render_materialized_experiment(text, source="hrrr", profile=suite)
+    assert exp.root.run.top_lid is lid
+    receipt = _validate_profile_switches(exp, source="hrrr", profile=suite)
+    assert receipt["resolved"]["top_lid"] is lid

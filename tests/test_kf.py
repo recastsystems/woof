@@ -518,7 +518,8 @@ def test_kf_production_binding_nca_hold_and_domain_flag():
     cfg = RunConfig(
         nx=3, ny=1, nz=16, dx=12000.0, dy=12000.0, ztop=9000.0,
         dt=60.0, run_seconds=0.0, moist=True, mp_physics=10, cu_physics=1,
-        cudt_minutes=5.0)
+        # the mirror is WRF's driver: rates as they come, rain until the next call
+        cudt_minutes=5.0, cumulus_dry_mass_coupling=False, cumulus_rain_ends_with_hold=False)
     state = state_for(cfg)
     # cu_physics=1 auto-binds the production Kain-Fritsch adapter.
     driver = initialize_physics(state, cfg)

@@ -90,7 +90,9 @@ def test_default_source_pin_unchanged():
     # default arm compiles every entry to the same PTX (receipt named in test_mp8_frozen). Was 455c1ff0.
     # RE-PINNED for 3.0.18: correct-mode MY3 (MYNN_FILL_HEAT_ONCE) in the tendency kernel; the
     # default arm compiles every entry to the same PTX (receipt named in test_mp8_frozen). Was e07f4c69.
-    assert hashlib.sha256(source.encode()).hexdigest() == "09cf823f294520f19be0d2923a1aa567212ddd0e76cd654554a1c840c499169a"
+    # RE-PINNED for 3.0.20 (97bfe12782c): the two tropopause searches end by their own condition instead of a
+    # break, the same level found (tools/kernel_lane_exits.py). Was 09cf823f.
+    assert hashlib.sha256(source.encode()).hexdigest() == "fe1ff06180c75395544657d237090d428fc3d692e38d4644c01c21395611360e"
 
 
 def test_export_arm_is_the_frozen_sibling_dmp_entry():
@@ -131,7 +133,7 @@ def test_default_dmp_still_launches_the_original_module(shape):
     tree = ast.parse(core)
     dispatch = ast.Module(body=[node for node in tree.body if (
         isinstance(node, ast.FunctionDef)
-        and node.name in {"mynn_pbl_kernel", "_mynn_version_check"}
+        and node.name in {"mynn_pbl_kernel", "mynn_pbl_defines", "_mynn_version_check"}
     ) or (
         isinstance(node, ast.Assign)
         and any(isinstance(target, ast.Name) and target.id == "MYNN_VERSIONS"

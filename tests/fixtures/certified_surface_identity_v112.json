@@ -1,28 +1,56 @@
 {
-  "captured_at_commit": "7463651257943712fe5d6caf58ae00bda9debbba",
+  "captured_at_commit": "157d2126fc",
   "card": "NVIDIA GeForce RTX 4090",
   "morrison_rte": {
     "elapsed_seconds": 24.0,
-    "field_inventory_sha256": "217f1bd3fadfab1669ee802cdbe4bd4202bf329014b971e2ccfc16ccf4db568b",
+    "field_inventory_sha256": "c1ac2ba2cd22838438571eba265005d43a1b4edc6937f4a950a071c3570a69d8",
     "profile": "morrison_rte",
-    "sha256": "5ce45b7d9c399f345511c879e7e648aeff2c8edf1aa0c7aaecac362ce4d080b9"
+    "sha256": "af54daa0aea26db75bc79b8ee3367082e8edecbb45dc95a6e5fbabdb6bcfa923"
   },
   "nssl2_rte": {
     "elapsed_seconds": 24.0,
-    "field_inventory_sha256": "217f1bd3fadfab1669ee802cdbe4bd4202bf329014b971e2ccfc16ccf4db568b",
+    "field_inventory_sha256": "c1ac2ba2cd22838438571eba265005d43a1b4edc6937f4a950a071c3570a69d8",
     "profile": "nssl2_rte",
-    "sha256": "1a6e4d090fcfa0ba09ac76672f1c9ccff35962d5655dd1b283e1e5c3884d4e66"
+    "sha256": "ce51a3a4a153d2dc52e8c69a3cced4259ebb37ca1681150bb5b01423fab328d7"
   },
   "thompson_dudhia": {
     "elapsed_seconds": 24.0,
-    "field_inventory_sha256": "217f1bd3fadfab1669ee802cdbe4bd4202bf329014b971e2ccfc16ccf4db568b",
+    "field_inventory_sha256": "fd9037a54b15f2f8bc731a17beb257a973220b31860b6312a016cfdfa455e063",
     "profile": "thompson_dudhia",
-    "sha256": "e7a7d6840968431c72f1515454687e0c5ed27ceab903dda22807c127387c3070"
+    "sha256": "13a1240c40b740b1ddabbe316326085a4a0c8ceeece2ac4bb6480c4738caa25a"
   },
   "wsm6_dudhia": {
     "elapsed_seconds": 24.0,
-    "field_inventory_sha256": "217f1bd3fadfab1669ee802cdbe4bd4202bf329014b971e2ccfc16ccf4db568b",
+    "field_inventory_sha256": "fd9037a54b15f2f8bc731a17beb257a973220b31860b6312a016cfdfa455e063",
     "profile": "wsm6_dudhia",
-    "sha256": "590e09e863f6b3c979846289156905239403179b89d52de217501a549c4df965"
+    "sha256": "7d1c41ccfd693f59865631744f8f0cd4e3718077cabe275a7c2180ffeee6aa1d"
+  },
+  "families": {
+    "12.0": {
+      "morrison_rte": {
+        "elapsed_seconds": 24.0,
+        "field_inventory_sha256": "c1ac2ba2cd22838438571eba265005d43a1b4edc6937f4a950a071c3570a69d8",
+        "profile": "morrison_rte",
+        "sha256": "ccee5e42e3ce3d7e0950c912879685cdc9bf20abd67d846ee8fbb769ea3c7410"
+      },
+      "nssl2_rte": {
+        "elapsed_seconds": 24.0,
+        "field_inventory_sha256": "c1ac2ba2cd22838438571eba265005d43a1b4edc6937f4a950a071c3570a69d8",
+        "profile": "nssl2_rte",
+        "sha256": "226c2dd54a686bfcbf47e738de8e47cd32dba9675cb8803b431b6030894cf7cf"
+      },
+      "thompson_dudhia": {
+        "elapsed_seconds": 24.0,
+        "field_inventory_sha256": "fd9037a54b15f2f8bc731a17beb257a973220b31860b6312a016cfdfa455e063",
+        "profile": "thompson_dudhia",
+        "sha256": "8c1b4df9f7b7042c22688441ffa0c563a271a07eff553b327c31975f7673b605"
+      },
+      "wsm6_dudhia": {
+        "elapsed_seconds": 24.0,
+        "field_inventory_sha256": "fd9037a54b15f2f8bc731a17beb257a973220b31860b6312a016cfdfa455e063",
+        "profile": "wsm6_dudhia",
+        "sha256": "96ed71926ef7877bf0608dc1d910d4539e62607b918bc822ac4bfed2ee705b48"
+      }
+    }
   }
 }

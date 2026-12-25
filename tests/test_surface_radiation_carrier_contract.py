@@ -177,6 +177,32 @@ def test_stale_coszen_refuses_even_though_its_value_is_finite():
     assert "920" in message                     # radt 900 + one step 20
 
 
+def test_a_step_cut_in_half_after_the_last_radiation_call_is_no_stale_radiation():
+    """THE BREAKAGE: 12, 3 and 1 km over Mount Rainier went unstable and was taken back to a shorter step. Its last radiation
+    call was made at 1079.04 s, on the 120.96 s step up to the deadline at 1200 s, so the next is due on the step up to
+    2400 s, and with steps of 42.72 s the run was stopped at 2356.32 s: "GLW is stale ... the tolerance is 1242.72 s"."""
+    contract = CarrierContract()
+    fields = _fields(glw=350.0, gsw=80.0)
+    for name in fields:
+        contract.declare(name, source=CARRIER_SOURCE_RADIATION_SCHEME, model_time=1079.04, step_seconds=120.96)
+    resumed = CarrierContract()
+    resumed.restore(contract.state())                  # a checkpoint carries the step too
+    for held in (contract, resumed):
+        _check(held, 3, fields, model_time=2356.32, radt=1200.0, dt=42.72)
+        with pytest.raises(CarrierContractError, match="tolerance is 1320.96 s"):
+            _check(held, 3, fields, model_time=2442.0, radt=1200.0, dt=42.72)       # a call was missed: still refused
+
+
+def test_only_an_adaptive_clock_records_the_step():
+    from types import SimpleNamespace
+    from woof.core.radiation_carriers import adaptive_step
+    assert adaptive_step(SimpleNamespace(dt=60.0, use_adaptive_time_step=False)) is None
+    assert adaptive_step(SimpleNamespace(dt=60.0, use_adaptive_time_step=True)) == 60.0
+    contract = CarrierContract()
+    contract.declare("glw", source=CARRIER_SOURCE_RADIATION_SCHEME, model_time=0.0)
+    assert contract.state() == {"glw": {"source": CARRIER_SOURCE_RADIATION_SCHEME, "last_update_model_time": 0.0}}
+
+
 def test_a_fresh_analytic_coszen_passes():
     """The negative control: the same carrier, refreshed on cadence."""
 

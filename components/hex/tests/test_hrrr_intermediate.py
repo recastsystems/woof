@@ -374,3 +374,52 @@ def test_an_engine_that_cannot_ask_for_the_start_fields_is_refused_by_name() -> 
         hi._producer_requests(old_producer, row)
     assert hi._producer_requests(new_producer, row) == {"analyzed_aerosol": True,
                                                         "extras": ("QNC", "QNI", "QNR", "RH2")}
+
+
+def _init_vapour(relative_humidity, temperature, pressure):
+    """q2 as the init makes it (mpas_init_atm_cases.F:5248-5251, rw-mpas diagnose_q2)."""
+    saturation = 6.112 * np.exp(17.27 * (temperature - 273.16) / (temperature - 35.86))
+    return 0.01 * relative_humidity * 0.622 * saturation / (0.01 * pressure - saturation)
+
+
+def test_the_start_s_two_metre_vapour_is_the_source_s_own(tmp_path, monkeypatch) -> None:
+    """HRRR's 2 m relative humidity is not that of its 2 m vapour: read through the init's formula it put the dew point of
+    hour 0 up to 1.2 C off in the mean east of 100 W."""
+    from woof.hex import numerics
+    row, rng = hi.source_row("hrrr"), np.random.default_rng(1)
+    t, p = rng.uniform(250.0, 312.0, 500), rng.uniform(75000.0, 102000.0, 500)
+    q = rng.uniform(0.05, 1.03, 500) * _init_vapour(100.0, t, p)
+    q = q / (1.0 + q)                                                    # specific humidity, as HRRR publishes it
+    sources = {}
+    for name, values in dict(RH2=np.full(500, 40.0), Q2=q, T2=t, PSFC=p).items():
+        sources[name] = str(tmp_path / f"{name}.f32le")
+        np.asarray(values, "<f4").tofile(sources[name])
+    monkeypatch.setattr(numerics, "is_strict", lambda: False)
+    made = hi.two_metre_humidity(row, sources, tmp_path / "rh2.f32le")
+    np.testing.assert_allclose(_init_vapour(np.fromfile(made, "<f4"), t, p), q / (1.0 - q), rtol=1e-5)
+    monkeypatch.setattr(numerics, "is_strict", lambda: True)
+    assert hi.two_metre_humidity(row, sources, tmp_path / "strict.f32le") is None
+    assert not (tmp_path / "strict.f32le").exists()
+
+
+def test_the_regridded_hour_carries_that_humidity(tmp_path, monkeypatch) -> None:
+    pytest.importorskip("woof")
+    from test_projected_intermediate_native import _met_records, _needs_native, snapshot
+    from woof.hex import numerics
+    from woof.ingest.preprocess_backend import resolve_preprocess_backend
+    _needs_native()
+    monkeypatch.setattr(hi, "hydrostatic_heights", lambda row: None)       # an engine from before them serves as well
+    target = hi.LatLonTarget(41.90, -94.85, 0.025, 0.025, 3, 3)
+    row, snap = snapshot(tmp_path, target)
+    for name, value in dict(RH2=40.0, Q2=0.012, T2=300.0, PSFC=97000.0).items():
+        np.full(snap.fields[name].shape, value, "<f4").tofile(snap.fields[name].filename)
+    out = {}
+    for strict in (True, False):
+        monkeypatch.setattr(numerics, "is_strict", lambda strict=strict: strict)
+        receipt, _ = hi.regrid_hour(row, hi._engine_pieces(row), snap, target, backend=resolve_preprocess_backend("cpu"),
+                                    path=tmp_path / f"{strict}.met")
+        out[strict] = _met_records(tmp_path / f"{strict}.met")["RH", 200100.0]
+        assert ("two_metre_relative_humidity" in receipt) is not strict
+    np.testing.assert_allclose(out[True], 40.0, rtol=1e-6)
+    np.testing.assert_allclose(_init_vapour(out[False], 300.0, 97000.0), 0.012 / 0.988, rtol=1e-5)
+    assert not list(tmp_path.glob("*.rh2.f32le"))

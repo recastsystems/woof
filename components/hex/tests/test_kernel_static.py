@@ -31,6 +31,7 @@ def test_selected_backend_constructors_dispatch_static_jobs():
 @pytest.fixture
 def static_setup(monkeypatch, tmp_path):
     import sys
+    import woof.hex.cuda_backend.aot  # noqa: F401  (takes woof.backend from the real woof, before the stand-in below)
     from woof.hex import kernel_static
     from test_kernel_plan import _fresh, _StubCompiler
     compiler = _StubCompiler()

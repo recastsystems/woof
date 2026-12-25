@@ -55,16 +55,19 @@ def test_door_option_reaches_the_arwen_route_options():
     assert '"rank_executor": getattr(arguments, "samehost_ranks", None)' in source
 
 
-def _fake_rank(rank):
+def _fake_rank(rank, cells=50_000):
     adjusted = []
 
     class Regional:
         def bdy_adjust_scalars(self, scalars, rk_step):
             adjusted.append((rank, rk_step))
 
-    driver = SimpleNamespace(regional_v841=Regional())
+    def subcycle(state, **options):
+        return state
+
+    driver = SimpleNamespace(regional_v841=Regional(), cp=None, _advance_dynamics_subcycle_v841=subcycle)
     ctx = group.RankContext(rank=rank, device=rank, card=rank, proof=None, forecast=None, host={}, schedule={},
-                            output_root=".", layouts=[None, None, None], tables=[object(), object(), object()],
+                            output_root=".", layouts=[SimpleNamespace(n_local_cells=cells)] * 3, tables=[object(), object(), object()],
                             stream=None, physics_scope=None, cp=None)
     ctx.stack = {"driver": driver, "interior_edge_mask": np.ones(4, bool)}
     ctx.transport = SimpleNamespace(abort=lambda reason: None)
@@ -90,6 +93,23 @@ def test_global_ranks_keep_their_boundary_adjust_untouched():
     threads.local_call("setup_exchange", physics_rounds=("D", "A"), regional=False)
     for ctx in contexts:
         assert not getattr(ctx.stack["driver"].regional_v841.bdy_adjust_scalars, "_samehost_exchange_first", False)
+
+
+def test_a_rank_replays_its_dynamics_by_the_one_card_rule(monkeypatch):
+    # THE DEFECT (to 0.7.14): one card replayed the subcycle of a mesh under 40,962 cells and no rank of a split one did.
+    from woof.hex import cuda_subcycle_graphs as graphs
+    from woof.hex import turbo_controls
+
+    monkeypatch.delenv("WOOF_HEX_CUDA_GRAPHS", raising=False)
+    monkeypatch.setattr("woof.hip_backend.supports_graphs", lambda: True)
+    monkeypatch.setenv("GPUWM_FWD_SPEED", "1")
+    monkeypatch.setattr(turbo_controls, "_NOT_TAKEN", {})
+    small, large = _fake_rank(0, cells=12_000), _fake_rank(1, cells=60_000)
+    for ctx in (small, large):
+        group.op_setup_exchange(ctx, physics_rounds=("D", "A"), regional=True)
+    assert isinstance(small.stack["driver"].subcycle_graphs, graphs.SubcycleGraphs)
+    assert getattr(large.stack["driver"], "subcycle_graphs", None) is None
+    assert "60,000 cells" in turbo_controls.fast_parts_not_taken()["the replayed dynamics graph"]
 
 
 def test_rank_process_takes_the_forecast_process_module_constants(monkeypatch):

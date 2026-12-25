@@ -1,8 +1,11 @@
 # Experimental AMD backend
 
-CUDA is the default. Opt in with `woof go CASE.toml --backend amd` or
+CUDA is the default. Choose AMD with `woof go CASE.toml --backend amd` or
 `WOOF_BACKEND=amd woof go CASE.toml`. The same option and environment
-variable work on `woof hex`. Bare commands do not discover ROCm devices.
+variable work on `woof hex`. Where the ROCm wheel below is the only CuPy
+installed, a bare `woof` command chooses AMD itself and says so in one line;
+`--backend cuda` refuses it. A CuPy built from source does not say in its name
+which cards it serves, so name the backend there.
 The two backends compile one canonical kernel source through CUDA or HIP.
 There is no separate HIP physics tree.
 
@@ -16,18 +19,22 @@ For ROCm 7.0, the published CuPy 14.2.0 wheel is available for CPython
 3.10–3.14 (including 3.14t):
 
 ```sh
-python -m pip install 'recast-woof[rocm]'
+python -m pip install 'recast-woof[rocm]' 'woof hex[rocm]'
 woof doctor --backend amd --json
 woof hex doctor --backend amd --json
 ```
 
-The `rocm` extra installs `cupy-rocm-7-0==14.2.0`, whose publisher specifies
-ROCm 7.0. This wheel has not been run on an AMD card by this fold. Do not
-assume it matches a different ROCm minor. See the
+pip takes the newest woof hex that accepts this woof, so the two engines
+install as one release pair. The `rocm` extra installs `cupy-rocm-7-0==14.2.0`,
+whose publisher specifies
+ROCm 7.0. The two install lines above have not yet been run on an AMD card; the
+runs below used CuPy built from source. Do not
+assume the wheel matches a different ROCm minor. See the
 [wheel's published requirements](https://pypi.org/project/cupy-rocm-7-0/14.2.0/).
 ROCm 7.2.4 was measured with source-built CuPy 14.2.0. The following source
-build recipe uses that version and target instead of the 7.0 extra. This
-fold has not replayed this installation command on AMD:
+build recipe uses that version and target instead of the 7.0 extra. The recipe
+is written from the build log of the measured runs and has not been repeated from
+this page:
 
 ```sh
 export ROCM_PATH=/opt/rocm ROCM_HOME=/opt/rocm HIP_PATH=/opt/rocm
@@ -37,7 +44,7 @@ export LD_LIBRARY_PATH="$ROCM_PATH/lib:${LD_LIBRARY_PATH:-}"
 export CUPY_INSTALL_USE_HIP=1 HCC_AMDGPU_TARGET=gfx942
 export CUPY_NUM_BUILD_JOBS=2 CUPY_NUM_NVCC_THREADS=1
 python -m pip install --no-binary=cupy 'cupy==14.2.0'
-python -m pip install 'recast-woof'
+python -m pip install 'recast-woof' 'woof hex'
 woof doctor --backend amd --json
 woof hex doctor --backend amd --json
 ```
@@ -52,15 +59,15 @@ ROCm version, gfx target, native wave size, and a compiled kernel smoke,
 then exercises libraries, streams, events and pinned memory. It reports
 missing operations as failures.
 
-The pending physical rerun is one command from the source checkout:
+One command from the source checkout repeats the measurements on an AMD card:
 `bash tools/amd_qualification.sh REGIONAL.toml HRRR.toml HEX.grid.nc HEX.init.nc OUT`.
 Use the pinned x1.2562 hex inputs and two runnable real-data configurations
 with absolute paths. HRRR.toml must keep the shipped recipe physics and
 provide analyzed QNWFA/QNIFA on every forcing frame; an ERA5 case without
 those fields cannot substitute for it. The command records both doctors,
 strict and fast regional and HRRR forecasts,
-default MPAS hex forecasts, and output hashes. This fold has no AMD card on
-which to run that command.
+default MPAS hex forecasts, and output hashes. It has not been run for this
+release.
 
 ## What ran
 

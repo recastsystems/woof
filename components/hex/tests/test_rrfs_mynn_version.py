@@ -138,17 +138,22 @@ def test_the_pinned_modules_parameter_hook_changes_nothing_when_unset(module, sc
 def test_pinned_module_text_is_untouched():
     # The pinned route's CUDA text never changes: sha256 of SOURCE, read at 3c9b42ac0, where the whole file still
     # had its woof hex 0.4.15 (4eee442f) hash 2333e36e.  Exact mode and every caller that names no fork id
-    # compile exactly this text.
+    # compile exactly these statements.
     mod = importlib.import_module('woof.hex.mpasphys.rrfs.sf_mynnsfc_v600')
     assert hashlib.sha256(mod.SOURCE.encode()).hexdigest() == (
         '98df75d230195487a65c9f944be38aae0ac5b6c064b7a2e83f3f7248e7bf22f4')
     assert mod.cuda_source(corrections=('MY1', 'TP4')) == mod.cuda_source() != mod.cuda_source(corrections=('SF1',))
     # The file around that text: re-pinned once for correct mode's SF1 text pair and its keyword
     # (fork_corrections), and again in 0.7.6 for the experimental WOOF_HEX_FAST_NATIVE_MATH keyword of cuda_source
-    # and module (the default composition is unchanged: tests/test_fast_parts_switches.py holds it byte for byte);
+    # and module (the default composition is unchanged: tests/test_fast_parts_switches.py holds it byte for byte), and
+    # for WOOF_HEX_STABLE_SURFACE (the default composition is unchanged: tests/test_stable_surface.py), and in 0.7.15 for
+    # the default run's binary32 text (the strict text is unchanged: tests/test_default_is_binary32.py), and again for
+    # inline_helpers, which compiles the helpers into their callers (tests/test_mynnsfc_neighbours.py), and for the
+    # part_ice keyword of driver (RP3, a kernel of its own: tests/test_rrfs_shared_surface_corrections.py), and in 0.8 for
+    # SF2, which changes the ice share the water call is handed and no kernel text (tests/test_part_ice_open_water.py);
     # any later edit to this file still fails here.
     assert hashlib.sha256(_pinned_module_body(mod.__file__, 'mynnsfc')).hexdigest() == (
-        'cd17d3ed02cbd4f8604543a9efcfa45d8468fd67eb22e25d08a477db91e73f47')
+        '9408e7c5d3ff8431f4c5688081f9d93323c54a77159398711f4c9dc4ba4101ac')
 
 
 def test_v61_selects_edmf_v611_with_its_own_image():
@@ -187,10 +192,13 @@ def test_pinned_edmf_module_text_is_untouched():
         'd9410165f9d1be5ed13fbc3bd315698474ae8484387b37866dd1dc54a24d2ebe')
     assert mod.module_cuda() is mod.MODULE_CUDA and mod.module_cuda(('SF1', 'TP4')) is mod.MODULE_CUDA
     # The file around that text: re-pinned for correct mode's MY1 and MY2 text pairs, then MY3 to MY5 (fork_corrections);
-    # any later edit to this file still fails here. Re-pinned for 0.7.4's training hooks (physics_training_smooth:
-    # a separate image and two kernel arguments only while a training trajectory is open; MODULE_CUDA unchanged).
+    # any later edit to this file still fails here. Re-pinned in 0.7.15 for the default run's binary32 text (the strict
+    # text is unchanged: tests/test_default_is_binary32.py), and for 0.7.4's training hooks (physics_training_smooth:
+    # a separate image and two kernel arguments only while a training trajectory is open; MODULE_CUDA unchanged), and for
+    # run_slot's calls of MY6 and PB1 (pbl_budget_v842: nothing unless the run applies them), and for MY3's second text
+    # pair, which keeps the heat of filled cloud out of thl; and for MY7, MY8 and MY9 (text pairs only).
     assert hashlib.sha256(_pinned_module_body(mod.__file__, 'mynnedmf')).hexdigest() == (
-        '9c2a1c611cd22d93b6aa81a6c4fcb489b6b5891fad6a6fd7cbbf7f7118f04ed1')
+        'f9d345ce0d14c86f06eaf0ee34b945e869d9b1e5e52b6186e7a8529d10791485')
 
 
 def test_v611_is_its_own_unit_on_the_44c0849_host():
@@ -238,3 +246,21 @@ def test_exact_mode_takes_the_pin_unless_named():
     assert resolve(mode='exact').mynn_version == 'pinned'
     assert resolve('mynn-v6.1', mode='exact').mynn_version == 'mynn-v6.1'
     assert resolve(mode='correct').mynn_version == 'mynn-v6.1'
+
+
+@pytest.mark.parametrize('mode', ('strict', 'fast'))
+def test_the_text_a_default_run_compiles_from_the_strict_form_is_packed(mode):
+    """The repaired v6.1.1 text of a plain hrrrv5 run is in the packs, not only the text as it stands.
+
+    With only the latter listed, the first strict run on a machine compiled the former itself, for minutes on one core."""
+    from woof.hex import cuda_fp32, mynn_glibc_math
+    from woof.hex.cuda_backend.aot import source_hash
+    from woof.hex.cuda_backend.aot_build import physics_inventory
+    from woof.hex.mpasphys.binary32_source import default_text
+    from woof.hex.mpasphys.rrfs import bl_mynnedmf_v611 as edmf
+    applied = {name for name in ('MY7', 'MY8', 'MY9') if name in str(resolve().receipt())}
+    assert applied == set(edmf.CORRECTIONS)
+    source = default_text(cuda_fp32.CUDA_FTZ_HELPERS + mynn_glibc_math.mynn_glibc_source() + edmf.ARRAY_SUPPORT
+                          + edmf.module_cuda(tuple(sorted(applied))))
+    listed = {row['source_sha256'] for row in physics_inventory(mode) if row['physics_family'] == 'bl_mynnedmf'}
+    assert source_hash(source) in listed

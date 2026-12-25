@@ -108,6 +108,7 @@ thiserror = { workspace = true }
 wrf-core = { git = "https://github.com/FahrenheitResearch/wrf-rust.git", rev = "93bd2ca670c13fec35bcfc27a58108e6fd71c627", package = "wrf-core", default-features = false, features = ["pure-rust-reader"] }
 rustwx-core = { path = "../rustwx-core" }
 rustwx-calc = { path = "../rustwx-calc" }
+rw-post = { path = "../rw-post" }
 # The GRIB2 selector extraction and the indexed public-bucket fetch
 # `rw_compare` reads its reference model's own messages with.  Already in
 # this crate's graph through rustwx-products; named here because the

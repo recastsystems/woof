@@ -108,6 +108,9 @@ bytes = 225443520
 sha256 = "2f828eabd96a45f3872390f901240ea2259a1e9a629247010f42ce7a31cc46be"
 url = "https://www2.mmm.ucar.edu/wrf/src/wps_files/QNWFA_QNIFA_SIGMA_MONTHLY.dat.bz2"
 compression = "bz2"
+# the compressed file itself (unchanged on the host since 2017), so a stopped download resumes
+encoded_bytes = 154721781
+encoded_sha256 = "eb704154c06e9d718bddef86d7977e1d397e497ef51fdbccb43268fc7bd6aa6c"
 
 [[source]]
 filename = "QNWFA_QNIFA_SIGMA_MONTHLY.dat"

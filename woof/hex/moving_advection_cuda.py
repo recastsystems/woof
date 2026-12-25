@@ -1,9 +1,9 @@
 """Native advection stencil construction for the admitted moving class mesh."""
 from functools import lru_cache
 import numpy as np
-from .moving_cuda_work import independent_stream
+from .moving_cuda_work import BINARY64_OPTIONS, independent_stream
 
-OPTIONS=('--fmad=false',)
+OPTIONS=BINARY64_OPTIONS
 
 
 @lru_cache(maxsize=4)

@@ -139,6 +139,46 @@ WRF_REFERENCE_VERSION = "v4.6.1"
 WRF_REFERENCE_COMMIT = "d66e442fccc04111067e29274c9f9eaccc3cef28"
 TABLE_SET_ID = "wrf-v4.6.1-classic-thompson-mp8-gfortran13-v1"
 
+# The same set as a card makes it (woof.table_kernels, set "wrf_461"), the same on two
+# RTX PRO 6000 Blackwell cards and on every build.  The files above came from another compiler,
+# so the card's differ from them in the last bits: in 13 to 56 values of 100, by 1 to 130 units
+# in the last place, at most 1.7e-14 of the value.  A run in fast numerics (woof.numerics)
+# reads these where WRF's files are not on the machine, instead of downloading 315 MiB
+# (woof.table_assets.make_classic_tables_on_card); a strict run reads only WRF's.  A folder
+# holds this set only with CARD_TABLE_MARKER in it.
+CARD_TABLE_ASSETS = (
+    TableAsset(
+        "qr_acr_qg_V4.dat", 74_966_480,
+        "dea8cfeab1bbf610875088da95cc791eb8d413c352222814bce13c4b734f5e67"),
+    TableAsset(
+        "qr_acr_qsV2.dat", 43_764_288,
+        "7116cd7b5e6a2b4c8cbccbf22981c0c4cb653db13cc2ea391085dfdf4dd03766"),
+    TableAsset(
+        "freezeH2O.dat", 254_944_848,
+        "60edd7ae7ff203d6591e2c6ff1ee282e27b1e00b09c59dde45dfa64e99a6f50b"),
+    TableAsset(
+        AUXILIARY_TABLE_FILE, 6_164_536,
+        "def0bc75104149d7ec8c33c11e0e1dada93a9c8843919a860ece4d6412359667"),
+)
+CARD_TABLE_SET_ID = "wrf-v4.6.1-classic-thompson-mp8-card-v1"
+CARD_TABLE_MARKER = "made-on-card.json"
+
+
+def classic_identity(path) -> tuple[tuple[TableAsset, ...], str]:
+    """The classic set a folder holds: WRF's files, or the card's where the folder is marked so."""
+    if (Path(path) / CARD_TABLE_MARKER).is_file():
+        return CARD_TABLE_ASSETS, CARD_TABLE_SET_ID
+    return CLASSIC_TABLE_ASSETS, TABLE_SET_ID
+
+
+def _as_held(path, assets) -> tuple[TableAsset, ...]:
+    """``assets``, each classic one swapped for the card's where ``path`` holds the card's set."""
+    if not (Path(path) / CARD_TABLE_MARKER).is_file():
+        return tuple(assets)
+    card = {asset.filename: asset for asset in CARD_TABLE_ASSETS}
+    return tuple(card[asset.filename] if asset in CLASSIC_TABLE_ASSETS else asset
+                 for asset in assets)
+
 
 # ---------------------------------------------------------------------------
 # The operational WRF 3.9 fork's table set (RunConfig.thompson_version =
@@ -326,8 +366,12 @@ def _sha256_file(path: Path, *, block_bytes: int = 8 * 1024 * 1024) -> str:
 def validate_table_assets(
         path: str | Path, assets: tuple[TableAsset, ...] = CLASSIC_TABLE_ASSETS,
         ) -> tuple[TableAsset, ...]:
-    """Fail closed on absent, resized, or byte-substituted table assets."""
+    """Fail closed on absent, resized, or byte-substituted table assets.
+
+    Returns the assets held: in a folder of the card's classic set, its own pins
+    (:data:`CARD_TABLE_ASSETS`) in place of WRF's."""
     root = Path(path)
+    assets = _as_held(root, assets)
     for asset in assets:
         family = "thompson-fork" if asset in FORK_TABLE_ASSETS else "thompson"
         command = f"woof fetch-tables --schemes {family} --from DIR --replace-damaged"
@@ -352,6 +396,7 @@ def read_validated_table_asset(path: str | Path, asset: TableAsset, *,
                                label: str = "Thompson table asset",
                                remedy: str | None = None) -> bytes:
     """Immutable parser bytes, reusing admission's digest while unchanged."""
+    asset = _as_held(path, (asset,))[0]
     current = Path(path) / asset.filename
     family = "thompson-fork" if asset in FORK_TABLE_ASSETS else "thompson"
     command = f"woof fetch-tables --schemes {family} --from DIR --replace-damaged"
@@ -508,6 +553,7 @@ def load_validated_classic_tables(
         raise ValueError(
             f"no Thompson table set for thompson_version={version!r}; "
             f"known: {sorted(TABLE_SETS_BY_VERSION)}") from None
+    assets = _as_held(root, assets)
 
     def parse(asset: TableAsset) -> dict[str, np.ndarray]:
         data = read_validated_table_asset(root, asset)
@@ -548,9 +594,13 @@ __all__ = [
     "AUXILIARY_TABLE_RECORDS",
     "AUXILIARY_TABLE_FILE",
     "BACKGROUND_EFFECTIVE_RADIUS_UM",
+    "CARD_TABLE_ASSETS",
+    "CARD_TABLE_MARKER",
+    "CARD_TABLE_SET_ID",
     "CLASSIC_TABLE_ASSETS",
     "CLASSIC_GRAUPEL_DENSITY_KG_M3",
     "ClassicTableSet",
+    "classic_identity",
     "EFFECTIVE_RADIUS_FIELDS",
     "FORK_GENERATED_TABLE_FILES",
     "FORK_REFERENCE_SOURCE",

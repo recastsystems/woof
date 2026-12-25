@@ -450,21 +450,22 @@ pub fn build_agent() -> ureq::Agent {
         rustls::crypto::CryptoProvider::install_default(rustls_rustcrypto::provider()).ok();
     });
     let crypto = std::sync::Arc::new(rustls_rustcrypto::provider());
-    ureq::Agent::config_builder()
-        .timeout_resolve(Some(CONNECT_TIMEOUT))
-        .timeout_connect(Some(CONNECT_TIMEOUT))
-        .timeout_send_request(Some(SEND_REQUEST_TIMEOUT))
-        .timeout_recv_response(Some(RECV_RESPONSE_TIMEOUT))
-        .timeout_recv_body(Some(RECV_BODY_TIMEOUT))
-        .tls_config(
-            ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::Rustls)
-                .root_certs(ureq::tls::RootCerts::WebPki)
-                .unversioned_rustls_crypto_provider(crypto)
-                .build(),
-        )
-        .build()
-        .new_agent()
+    rw_http::names::agent(
+        ureq::Agent::config_builder()
+            .timeout_resolve(Some(CONNECT_TIMEOUT))
+            .timeout_connect(Some(CONNECT_TIMEOUT))
+            .timeout_send_request(Some(SEND_REQUEST_TIMEOUT))
+            .timeout_recv_response(Some(RECV_RESPONSE_TIMEOUT))
+            .timeout_recv_body(Some(RECV_BODY_TIMEOUT))
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::Rustls)
+                    .root_certs(ureq::tls::RootCerts::WebPki)
+                    .unversioned_rustls_crypto_provider(crypto)
+                    .build(),
+            )
+            .build(),
+    )
 }
 
 #[cfg(test)]

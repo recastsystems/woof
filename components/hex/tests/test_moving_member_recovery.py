@@ -6,16 +6,16 @@ import pytest
 from woof.hex import moving_members as m, init_sources
 
 
-@pytest.mark.parametrize('physics', [[], ['--physics-suite=convection_permitting']])
+@pytest.mark.parametrize('physics', [[], ['--physics-suite=convection_permitting'], ['--physics-suite=hrrrv5']])
 @pytest.mark.parametrize('missing, expected', [
     (None, []), ('grid', ['mesh', 'static', 'init']),
     ('static', ['static', 'init']), ('init', ['init']), ('lake-mask', ['static', 'init']),
 ])
 def test_retired_artifact_rebuilds_it_and_dependents(tmp_path, monkeypatch, missing, expected, physics):
     name = 'target'
-    case = {'mesh': {}, 'physics_args': physics, 'preserve_lake_mask': missing == 'lake-mask'}
+    case = {'mesh': {'fine_km': 3.0}, 'physics_args': physics, 'preserve_lake_mask': missing == 'lake-mask'}
     if missing is None and not physics:
-        expected = ['init']  # the promoted recipe cannot reuse an unprepared cold init
+        expected = ['init']  # the storm profile (the default under 10 km) cannot reuse an unprepared cold init
     monkeypatch.setattr(m, 'load_case', lambda _: case)
     monkeypatch.setattr(m, 'read_stage', lambda _: {'source': 'gfs', 'cycle': '2025-01-01_00:00:00', 'met': 'met.nc'})
     monkeypatch.setattr(m, 'resolve_vertical_spec', lambda _: {})
@@ -33,6 +33,10 @@ def test_retired_artifact_rebuilds_it_and_dependents(tmp_path, monkeypatch, miss
     monkeypatch.setattr(init_sources, 'resolve_source', lambda *a: {})
     monkeypatch.setattr(init_sources, 'Cycle', SimpleNamespace(parse=lambda x: x))
     monkeypatch.setattr(init_sources, 'init_argv', lambda *a, **kw: ['init', '--out', str(kw['out'])])
+    # The drag's statistics are the member's too: the forecast process made them after the move, the card waiting.
+    from woof.hex import ugwp_oro
+    made = []
+    monkeypatch.setattr(ugwp_oro, 'ensure', lambda grid, out, geog, log=None: made.append(Path(out).name))
     calls = []
     def mesh(spec, grid, receipt, log, env):
         calls.append('mesh'); grid.write_bytes(b'grid'); receipt.write_text('{}'); return .1
@@ -53,6 +57,7 @@ def test_retired_artifact_rebuilds_it_and_dependents(tmp_path, monkeypatch, miss
         if kind != missing: (tmp_path/f'{name}.{kind}.nc').write_bytes(kind.encode())
     assert m.prepare_member(tmp_path/'case.json', tmp_path, name, 0., 0., log=lambda _:None) == {'name': name}
     assert calls == expected
+    assert made == (['target.ugwp_oro_data.nc'] if '--physics-suite=hrrrv5' in physics else [])
     assert all((tmp_path/f'{name}.{kind}.nc').is_file() for kind in ('grid','static','init'))
 
 

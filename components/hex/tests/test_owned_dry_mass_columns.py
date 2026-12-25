@@ -34,3 +34,21 @@ def test_non_contiguous_takes_the_old_reduction():
                           vertical=SimpleNamespace(rdzw=np.full(5, 0.5, dtype=np.float32)))
     value, note = fc._owned_dry_mass(atm, SimpleNamespace(rho=rho), lambda a: None, cp)
     assert note is None and value == pytest.approx(5 * 10 * 4.0)
+
+
+def test_the_late_check_holds_its_own_steps_mass():
+    """The next step's graph writes over the density before the check reads the sum."""
+    rho = cp.full((7, 1001), 1.0, dtype=cp.float32)
+    atm = SimpleNamespace(mesh=SimpleNamespace(area_cell=np.full(1001, 2.0)),
+                          vertical=SimpleNamespace(rdzw=np.full(8, 0.5, dtype=np.float32)), state=SimpleNamespace(rho=rho))
+    read = fc.start_step_dry_mass({"driver": SimpleNamespace(atmosphere=atm), "solve_cells": 1000}, cp)
+    rho.fill(3.0)
+    assert read() == (7 * 1000 * 4.0, None)
+
+
+def test_a_sum_that_is_no_number_is_a_note():
+    """The forecast receipt refuses NaN, and a run that ends without a receipt is started again with half the step."""
+    rho = cp.full((7, 10), cp.nan, dtype=cp.float32)
+    atm = SimpleNamespace(mesh=SimpleNamespace(area_cell=np.full(10, 2.0)),
+                          vertical=SimpleNamespace(rdzw=np.full(8, 0.5, dtype=np.float32)))
+    assert fc._owned_dry_mass(atm, SimpleNamespace(rho=rho), lambda a: None, cp) == (None, "the sum is nan")

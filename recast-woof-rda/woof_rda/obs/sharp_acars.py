@@ -4,11 +4,14 @@
 temperature, dew point, wind direction, wind speed in knots) of aircraft climbing out of or descending into some 40
 North American airports an hour, since 2019. The site states no terms of use, and the reports are airline data,
 which NCEP restricts for 48 hours after observation. So this source is opt-in, for research and verification, and
-for cases older than 48 hours only: the fetch refuses a newer window. Nothing reads it unless asked.
+for cases older than 48 hours only: the fetch refuses when any of the reports it would ask for is newer. Nothing reads it
+unless asked.
 
 The profiles are written as the regional 4dvar engine's aircraft file (``acars_sharp_*.npz`` in the aux folder:
-lat, lon, pressure_pa, z_m, u, v, T_k, Td_k, epoch, station, in_da_window), each level at its airport (the files
-carry no position): the analysis reads it whenever the file is there (a recipe's ``aircraft_profiles: false`` leaves it out). Airport positions come
+lat, lon, pressure_pa, z_m, u, v, T_k, Td_k, epoch, station, in_da_window), each level at its airport and at the
+file's one minute (the files carry no position and no time a level). Only levels from the ground to 700 hPa are written:
+higher up the aircraft is far from the airport. ``z_m`` is the aircraft's pressure height, not a height above sea level; a
+level's place is its ``pressure_pa``. The analysis reads the file whenever it is there (a recipe's ``aircraft_profiles: false`` leaves it out). Airport positions come
 from OurAirports (``airports.csv``, Public Domain), kept beside this module.
 """
 from __future__ import annotations
@@ -33,6 +36,11 @@ TERMS = ("OU SHARP aircraft soundings (https://sharp.weather.ou.edu/soundings/ac
          "airline data, restricted by NCEP for 48 hours after observation. Research and verification use, cases "
          "older than 48 hours; not for products or public scores until the source states terms.")
 MIN_AGE_HOURS = 48.0
+#: The highest level written (hPa). 105 climbs and descents of 20 Aug, against the true places of the same flights: the
+#: aircraft is 6 km from the airport at 1100-850 hPa, 17 km at 850-700, 43 km at 700-500, 116 km at 500-300 and 239 km at
+#: 300-150, where its wind differs by 0.4, 0.7, 1.0, 2.7 and 6.5 m/s a component from the airport's. The analysis trusts
+#: these winds to 2.0 m/s.
+TOP_HPA = 700.0
 KNOT = 0.514444
 MISSING = -9998.0
 _HEADER = re.compile(r"^\s*([A-Z0-9]{3,4})\s+(\d{6})/(\d{4})\s*$")
@@ -115,16 +123,18 @@ def _get(url: str, timeout: float = 30.0) -> str:
 
 def profiles_to_arrays(profiles: Iterable[Dict[str, Any]], airports: Dict[str, List[float]], da_start: datetime,
                        da_end: datetime) -> tuple[Dict[str, np.ndarray], Dict[str, Any]]:
-    """The regional engine's aircraft arrays from parsed soundings; unknown airports are skipped and counted."""
+    """The regional engine's aircraft arrays from parsed soundings, up to TOP_HPA; unknown airports are skipped and
+    counted."""
     cols: Dict[str, List[Any]] = {k: [] for k in ("lat", "lon", "pressure_pa", "z_m", "u", "v", "T_k", "Td_k", "epoch",
                                                   "station", "in_da_window")}
-    stats: Dict[str, Any] = {"profiles": 0, "levels": 0, "unknown_airports": {}}
+    stats: Dict[str, Any] = {"profiles": 0, "levels": 0, "levels_above_700_hpa_left_out": 0, "unknown_airports": {}}
     for pr in profiles:
         pos = airports.get(pr["code"]) or airports.get("K" + pr["code"])
         if pos is None:
             stats["unknown_airports"][pr["code"]] = stats["unknown_airports"].get(pr["code"], 0) + 1
             continue
-        ok = np.isfinite(pr["p_hpa"]) & (pr["p_hpa"] > 0.0)
+        ok = np.isfinite(pr["p_hpa"]) & (pr["p_hpa"] >= TOP_HPA)
+        stats["levels_above_700_hpa_left_out"] += int(((pr["p_hpa"] > 0.0) & (pr["p_hpa"] < TOP_HPA)).sum())
         n = int(ok.sum())
         if n == 0:
             continue
@@ -150,16 +160,18 @@ def profiles_to_arrays(profiles: Iterable[Dict[str, Any]], airports: Dict[str, L
 def fetch_window(t0: datetime, window_min: float, out_dir: Path, *, pad_min: float = 60.0, base_url: str = BASE_URL,
                  now: Optional[datetime] = None) -> Path:
     """Fetch the soundings within pad_min of the analysis window [t0 - window_min, t0] and write the aircraft file.
-    Refuses a window ending less than 48 hours ago (the airlines' restriction)."""
+    Refuses when the newest report it would ask for is less than 48 hours old (the airlines' restriction)."""
     from woof_rda.errors import RefusedInputError
 
     now = now or datetime.now(timezone.utc)
-    if (now - t0).total_seconds() < MIN_AGE_HOURS * 3600.0:
+    newest = t0 + timedelta(minutes=pad_min)
+    if (now - newest).total_seconds() < MIN_AGE_HOURS * 3600.0:
         raise RefusedInputError(f"SHARP aircraft soundings are for cases older than {MIN_AGE_HOURS:.0f} hours (airline "
-                                f"data, restricted for 48 hours after observation): {t0:%Y-%m-%dT%H:%MZ} is "
-                                f"{(now - t0).total_seconds() / 3600.0:.1f} hours old")
+                                f"data, restricted for 48 hours after observation): the newest report asked for, "
+                                f"{pad_min:.0f} minutes after {t0:%Y-%m-%dT%H:%MZ}, is "
+                                f"{(now - newest).total_seconds() / 3600.0:.1f} hours old")
     da_start = t0 - timedelta(minutes=window_min)
-    lo, hi = da_start - timedelta(minutes=pad_min), t0 + timedelta(minutes=pad_min)
+    lo, hi = da_start - timedelta(minutes=pad_min), newest
     profiles, files = [], []
     hour = lo.replace(minute=0, second=0, microsecond=0)
     while hour <= hi:
@@ -209,8 +221,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     t0 = datetime.fromisoformat(args.t0.replace("Z", "+00:00"))
     path = fetch_window(t0, args.window_min, args.out_dir, pad_min=args.pad_min)
     meta = json.loads(path.with_suffix(".json").read_text())
-    print(f"{path}: {meta['profiles']} profiles, {meta['levels']} levels, {meta['levels_in_analysis_window']} in the "
-          f"analysis window; unknown airports {meta['unknown_airports'] or 'none'}")
+    print(f"{path}: {meta['profiles']} profiles, {meta['levels']} levels up to {TOP_HPA:.0f} hPa, "
+          f"{meta['levels_in_analysis_window']} in the analysis window; unknown airports {meta['unknown_airports'] or 'none'}")
     print(TERMS, file=sys.stderr)
     return 0
 

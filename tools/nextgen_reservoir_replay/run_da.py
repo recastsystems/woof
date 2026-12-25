@@ -83,7 +83,7 @@ def main():
     module.get_function("ngen_reservoir_assimilate")(launch,(128,),(int32(n),uint64(0),int32(n),
         a["parameters"],a["inflow"],a["initial"],a["lpq"],a["lph"],a["types"],offsets,
         series,times,a["controls"],float64(metadata["packing"]["routing_period_seconds"]),a["clock"],
-        a["carriers"],a["indices"],a["height"],a["release"],a["assimilated"],a["dynamic_type"],a["source"],a["fault"]))
+        a["carriers"],a["indices"],a["height"],a["release"],a["assimilated"],a["dynamic_type"],a["source"],a["fault"],uint64(0),uint64(0)))
     stages[2].record()
     module.get_function("ngen_reservoir_da_record")(launch,(128,),(int32(n),kind,a["release"],a["height"],
         a["carriers"],a["indices"],a["dynamic_type"],a["assimilated"],a["source"],committed))

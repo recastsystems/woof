@@ -164,6 +164,9 @@ class RadarSnapshots:
     def due(self, step):
         if not self.minutes or self.failed:
             return False
+        if step * self.dt < float(self.schedule.get('history_from_minutes') or 0.0) * 60 - 1e-6:
+            # --history-from-minutes starts every forecast output at that lead: no radar of the spin-up hours.
+            return False
         return bool(radar_marks(step, self.dt, self.minutes, self.stride))
 
     def note_history(self, step):
@@ -279,6 +282,17 @@ def radar_marks(step, dt, minutes, stride=1):
     first = max(1, math.floor((step - stride) * float(dt) / every + 1e-10) + 1)
     last = math.floor(seconds / every + 1e-10)
     return [index * every for index in range(first, last + 1)]
+
+
+def first_radar_mark(start, first_minutes, interval):
+    """The first radar mark (a whole multiple of ``interval`` from ``start``) at or after ``first_minutes``."""
+    from datetime import timedelta
+    from fractions import Fraction
+    from math import ceil
+    from .mpasphys.driver_v842 import interval_seconds
+    every = interval_seconds(interval)
+    first = Fraction(str(first_minutes)) * 60
+    return start + timedelta(seconds=float(first if not every else ceil(first / every) * every))
 
 
 def radar_clock(output, step, dt, start, minutes, *, stride=1, history=False):

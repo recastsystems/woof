@@ -22,7 +22,9 @@ A run directory whose `namelist.input` says `restart = .true.` restarts
 from wrf.exe's own file name with plain `woof run --wrfinput wrf-run` (or
 `woof run wrf-run`). The state, soil and snow, held radiation, PBL and
 cumulus persistence, accumulators and clock come from the file; moist theta
-is converted to WOOF-ArWen's dry theta. The run ends where the namelist ends;
+is converted to WOOF-ArWen's dry theta. A file from a run on WRF's adaptive time
+step continues on it: the clock takes the file's time and step count, and the
+first step is the last one WRF chose. The run ends where the namelist ends;
 `--run-seconds` sets the window after the restart instant. State the file
 holds for a scheme WOOF-ArWen cannot continue, or a scheme that differs from the
 one that wrote it, is refused by name. NCAR's v4.4 benchmark folders
@@ -88,18 +90,19 @@ on the top source level and requires `p_top_requested` to be at least that.
 The preprocessing receipt records
 `native-pressure-top-colocation-relative-2pow-16-v2`.
 
-The external WRF doors preserve WRF RRTMG when radiation scheme 4 is selected.
-Changing it to RTE+RRTMGP requires `--rrtmg-variant rte-rrtmgp`. Other unsupported
+Every WRF door, `import-namelist` included, keeps WRF's RRTMG when radiation
+scheme 4 is selected. Changing it to RTE+RRTMGP requires `--rrtmg-variant rte-rrtmgp`. Other unsupported
 controls fail with the missing capability named; the adapter does not silently
 replace explicit physics. `--run-seconds 600` shortens a run within its supplied
 forcing coverage.
 
-A met_em domain bigger than the card streams through host memory with
-`--tiles`, the switch `woof downscale --tiles` already has:
+A met_em or WRF-input domain bigger than the card streams through host memory
+with `--tiles`, the switch `woof downscale --tiles` already has:
 
 ```console
 woof check --met-em metgrid-run --tiles auto
 woof run --met-em metgrid-run --tiles auto --outdir forecast
+woof run --wrfinput real-run --tiles auto --outdir forecast
 ```
 
 `--tiles auto` writes `[tiles] mode = "auto"` into the run's configuration, so
@@ -108,8 +111,11 @@ card a tile at a time, and a domain that fits runs resident; `--tiles on` always
 streams. It is the `[tiles]` table a TOML run reads (see
 [TILES.md](TILES.md)), written by the same function `woof import-namelist
 --tiles` writes it with. A streamed met_em domain is restored straight into the
-host store, as a prepared TOML run's is. Without the flag the run is unchanged:
-no table is written. `woof check --met-em DIR --tiles MODE` prices the
+host store, as a prepared TOML run's is, and so is a single domain started from
+WRF input files, which also takes that road by itself when the card cannot hold
+it. A WRF-input run with nests, a digital filter, an analysis or a WRF restart
+still restores its domain on the card and streams beside it. Without the flag no
+table is written. `woof check --met-em DIR --tiles MODE` prices the
 streamed run. On a card shared with other work, `--tiles-vram-gib GIB` adds the
 table's `vram_budget_bytes`, so the tile planner uses that much card memory
 instead of all the card's free memory. `--tiles on` is refused with the digital

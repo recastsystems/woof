@@ -31,6 +31,7 @@ import pytest
 from conftest import requires_cupy
 
 from woof import go_cli, provenance, run_stamp
+from woof.products_missing import MAPS_NOT_DRAWN_EXIT
 from woof.cli import main as cli_main
 
 
@@ -207,6 +208,18 @@ _PINNED_FREE_BYTES = 30 * 1024 ** 3
 
 
 @pytest.fixture(autouse=True)
+def _no_question_which_card_is_free(monkeypatch):
+    """``go`` asks nvidia-smi for the least busy card when no mask is set (97441f83917).
+
+    That question is a subprocess and no chain stage, and the doubles of this file stand in for every subprocess:
+    on a host with a card and no CUDA_VISIBLE_DEVICES they counted it as the first stage. tests/test_cuda_wait.py
+    holds the choice of the card itself.
+    """
+
+    monkeypatch.setattr(go_cli, "_take_the_freest_card", lambda *args, **kwargs: None)
+
+
+@pytest.fixture(autouse=True)
 def _a_card_whose_free_vram_this_file_decides(monkeypatch):
     """Pin the ONE number the outside world moves in the memory gate.
 
@@ -309,7 +322,7 @@ def test_a_domain_tree_dry_runs_and_step_five_is_the_tree_runner(
 
     config = _emit(tmp_path, "tree", ladder="12-3")
     assert cli_main(["go", str(config), "--outdir", str(tmp_path / "go"),
-                     "--dry-run"]) == 0
+                     "--dry-run", "--stages"]) == 0
     printed = capsys.readouterr().out
     # Step 5 is the TREE runner, module form, with the one preparation
     # receipt it binds -- not the single-domain runner's three digests.
@@ -465,12 +478,16 @@ def test_a_config_with_no_shipped_profile_runs_with_status_stated(
     monkeypatch.setattr(go_cli, "resolve_bridge", lambda: tmp_path / "bridge")
 
     config = _emit_unnamed_suite(tmp_path, "default_suite")
+    capsys.readouterr()  # the wizard's own words name --physics-profile
     assert cli_main(["go", str(config), "--dry-run"]) == 0
     captured = capsys.readouterr()
     # Nothing on stderr beyond the two startup notices the door is
     # documented to write: no refusal, no warning about the profile.
-    assert _without_startup_notices(captured.err, "go") == "", captured.err
-    assert "supported, not yet WRF-verified" in captured.out
+    # The line on whether the inputs are posted depends on the archive's answer.
+    err = "\n".join(line for line in captured.err.splitlines() if "of this forecast" not in line)
+    assert _without_startup_notices(err, "go") == "", captured.err
+    assert "physics from the config as written" in captured.out
+    assert "WRF-verified" not in captured.out
     assert "--physics-profile" not in captured.out
 
     plan = go_cli.plan_from_config(config, outdir=tmp_path / "go")
@@ -1251,7 +1268,7 @@ def test_a_passing_stages_note_survives_the_output_capture(
     monkeypatch.setattr(go_cli, "resolve_bridge",
                         lambda: tmp_path / "gfs_grib2_bridge")
     assert cli_main(["go", str(gfs_config), "--outdir", str(plan_root),
-                     "--geog-root", str(staged_geog)]) == 0
+                     "--geog-root", str(staged_geog)]) == MAPS_NOT_DRAWN_EXIT   # this render drew nothing
     printed = capsys.readouterr().out
     assert "note: render skipped 1 product render(s) (refl)" in printed
     assert "warning: something to know" in printed
@@ -1277,7 +1294,7 @@ def test_explain_replays_every_stage(tmp_path, capsys, monkeypatch,
                         lambda: tmp_path / "gfs_grib2_bridge")
     assert cli_main(["go", str(gfs_config), "--outdir", str(plan_root),
                      "--geog-root", str(staged_geog),
-                     "--explain"]) == 0
+                     "--explain"]) == MAPS_NOT_DRAWN_EXIT   # the stub render draws nothing
     assert "the full receipt" in capsys.readouterr().out
 
 
@@ -1295,7 +1312,7 @@ def test_dry_run_prints_five_filled_in_commands_and_runs_nothing(
     monkeypatch.setattr(go_cli, "resolve_bridge",
                         lambda: tmp_path / "gfs_grib2_bridge")
 
-    assert cli_main(["go", str(gfs_config), "--dry-run",
+    assert cli_main(["go", str(gfs_config), "--dry-run", "--stages",
                      "--outdir", str(tmp_path / "go")]) == 0
     printed = capsys.readouterr().out
     for step in ("1. authority", "2. fetch", "3. manifest", "4. prepare",
@@ -1309,6 +1326,35 @@ def test_dry_run_prints_five_filled_in_commands_and_runs_nothing(
     # rather than showing a plausible-looking hash.
     assert "after step 3" in printed
     assert "proof.json" in printed
+
+
+@pytest.mark.usefixtures("_posted_gfs_cycle")
+def test_a_dated_dry_run_is_a_few_plain_lines_and_stages_adds_the_commands(
+        tmp_path, capsys, monkeypatch, gfs_config):
+    """Previewing a dated GFS forecast printed the plan's notes and six
+    stage command lines (90 lines with the readiness document), and the
+    start, the area and where it writes had to be dug out of them."""
+
+    monkeypatch.setattr(go_cli, "resolve_bridge", lambda: tmp_path / "gfs_grib2_bridge")
+    out = tmp_path / "go"
+    assert cli_main(["go", str(gfs_config), "--dry-run", "--outdir", str(out)]) == 0
+    printed = capsys.readouterr().out.strip().splitlines()
+    assert len(printed) <= 10, printed
+    assert printed[0].startswith("go: ") and "cycle 2026-07-29T18" in printed[0]
+    assert any(line.startswith("Area: ") and " km" in line for line in printed), printed
+    assert any(line.startswith("Output: ") for line in printed), printed
+    run = [line for line in printed if line.startswith("Run: woof go ")]
+    assert len(run) == 1 and "--dry-run" not in run[0] and str(out) in run[0]
+    assert not any(line.startswith(("1. authority", "4. prepare", "5. forecast"))
+                   for line in printed), printed
+    assert not out.exists()
+
+    assert cli_main(["go", str(gfs_config), "--dry-run", "--stages",
+                     "--outdir", str(out)]) == 0
+    staged = capsys.readouterr().out
+    for step in ("1. authority", "2. fetch", "4. prepare", "5. forecast", "6. render"):
+        assert step in staged
+    assert any(line.startswith("go: run folder") for line in staged.splitlines())
 
 
 @pytest.mark.usefixtures("_posted_gfs_cycle")
@@ -1327,7 +1373,7 @@ def test_the_fetch_area_keeps_its_equals_form_for_a_negative_box(
     # southern latitude whatever the sizing model of the day emits: this
     # test is about the "=" joining rule, not about how many cells fit.
     southern = _emit(tmp_path, "southern", point="12.0,-97.5")
-    assert cli_main(["go", str(southern), "--dry-run",
+    assert cli_main(["go", str(southern), "--dry-run", "--stages",
                      "--outdir", str(tmp_path / "go")]) == 0
     printed = capsys.readouterr().out
     assert "--area=-" in printed
@@ -1366,7 +1412,7 @@ def test_plan_review_reads_products_with_the_engine_tokenizer(
     for spec in ("composite_reflectivity,xsec:QCLOUD=0.01,0.1/wa",
                  "xsec:wa=1,2,5@5"):
         capsys.readouterr()
-        assert cli_main(["go", str(gfs_config), "--dry-run", "--outdir",
+        assert cli_main(["go", str(gfs_config), "--dry-run", "--stages", "--outdir",
                          str(out), "--products", spec,
                          "--section=38.3,-99.0,38.3,-98.4"]) == 0, spec
         printed = capsys.readouterr()
@@ -1416,7 +1462,7 @@ def test_go_carries_its_section_line_to_every_render_it_runs(
         "products": [{"name": "composite_reflectivity"}],
         "group_keywords": ["direct", "derived", "windowed"]})
     spec = "composite_reflectivity,xsec:QCLOUD=0.01,0.1/wa"
-    assert cli_main(["go", str(gfs_config), "--dry-run", "--outdir",
+    assert cli_main(["go", str(gfs_config), "--dry-run", "--stages", "--outdir",
                      str(tmp_path / "go"), "--products", spec,
                      f"--section={_SECTION_LINE}"]) == 0
     printed = capsys.readouterr().out
@@ -1653,7 +1699,7 @@ def test_explicit_runplan_latest_resolves_once_before_managed_cache_selection(
 
     probes = []
 
-    def resolve(source, last_hour):
+    def resolve(source, last_hour, **_named):
         probes.append((source, last_hour))
         return datetime(2026, 7, 29, 18)
 
@@ -1692,6 +1738,25 @@ def test_an_interrupted_managed_cache_is_preserved_and_recovers_automatically(tm
     _record_cached_request(repaired, request)
     assert go_cli.managed_download_dir(tmp_path, request) == repaired
     assert {p.name: p.read_bytes() for p in first.iterdir()} == before
+
+
+def test_crops_of_an_earlier_release_are_kept_and_the_run_downloads_anew(tmp_path):
+    """3.0's GFS crops lack fields 3.1 reads; the run took their folder and stopped at its fetch, every time."""
+    from woof import fetch
+    from tools import download_gfs_native_subset as transport
+
+    request = {"source": "gfs", "cycle": "2026-07-29T18", "hours": 6, "area": "25,-105,45,-85"}
+    first = go_cli.managed_download_dir(tmp_path, request)
+    _record_cached_request(first, request)
+    manifest = first / fetch.FETCH_MANIFEST_NAME
+    receipt = json.loads(manifest.read_text(encoding="utf-8"))
+    today = list(transport.nomads_variables("gfs"))
+    for names, folder in ((today, first), (today[:12], None)):
+        text = json.dumps(receipt | {"mode": "nomads-cgi-subset", "requested_variables": names})
+        manifest.write_text(text, encoding="utf-8")
+        chosen = go_cli.managed_download_dir(tmp_path, request)
+        assert chosen == (folder or first.with_name(first.name + "-1"))
+        assert manifest.read_text(encoding="utf-8") == text
 
 
 def test_old_flat_downloads_do_not_break_a_new_quick_forecast(gfs_config, tmp_path):
@@ -1890,6 +1955,13 @@ def test_unstaged_geography_is_refused_ahead_of_the_fetch_stage(
                         lambda label, command, **kw: ran.append(label))
     monkeypatch.setattr(go_cli, "resolve_bridge", lambda: Path("bridge"))
 
+    # The run fetches its own missing tiles first (go_cli.geography_or_refuse); the refusal is for when it cannot.
+    from woof import geog_area
+    from woof.geog_assets import GeogFetchError
+
+    def unreachable(*_args, **_kwargs):
+        raise GeogFetchError("the tile server did not answer")
+    monkeypatch.setattr(geog_area, "stage_for_run", unreachable)
     absent = tmp_path / "never-fetched" / "WPS_GEOG"
     args = _args(gfs_config, tmp_path / "out", geog_root=absent)
     with pytest.raises(go_cli.GoRefusal) as refusal:
@@ -2004,6 +2076,10 @@ def _in_process_cupy_poisoned(monkeypatch):
 
     poison.__getattr__ = _refuse
     monkeypatch.setitem(_sys.modules, "cupy", poison)
+    # The config fixture runs `woof domain` inside this test process, and its closing check opens a CUDA context
+    # here. In use that is a command of its own: a `go` process holds no context when its gate asks.
+    from woof.core import device_probe
+    monkeypatch.setattr(device_probe, "process_holds_primary_context", lambda device=0: False)
 
 
 def test_the_gate_asks_the_card_in_a_subprocess_and_prices_its_answer(
@@ -2313,7 +2389,7 @@ def test_the_real_run_folder_line_agrees_with_the_dry_run(
 
     monkeypatch.setattr(go_cli, "resolve_bridge", lambda: Path("bridge"))
     args = _args(gfs_config, tmp_path / "out")
-    args.dry_run = True
+    args.dry_run = args.stages = True
     assert go_cli.go_main(args) == 0
     dry = [line for line in capsys.readouterr().out.splitlines()
            if line.startswith("go: run folder")]
@@ -2431,7 +2507,7 @@ def test_the_announced_download_cache_is_the_one_the_stages_use(
         return Path(fs_path(path, descend=True)).resolve()
 
     monkeypatch.setattr(go_cli, "resolve_bridge", lambda: tmp_path / "bridge")
-    argv = ["go", str(gfs_config), "--dry-run",
+    argv = ["go", str(gfs_config), "--dry-run", "--stages",
             "--outdir", str(tmp_path / "out")]
     if named_cache:
         argv += ["--data-dir", str(tmp_path / "mycache")]

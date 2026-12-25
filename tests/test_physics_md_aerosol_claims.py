@@ -1147,6 +1147,11 @@ def test_the_committed_deck_carries_wrfs_own_exner_constant():
 # 4. What the aerosol initial condition is worth -- bound to a live run.
 # ---------------------------------------------------------------------------
 
+def _card_rows(text: str) -> dict[str, str]:
+    """The per-family rows of section 6.1's second table by compute capability: ``| 8.9: RTX 4090 | ... |``."""
+    return {m.group(1): m.group(0) for m in re.finditer(r"(?m)^\| (\d+\.\d): [^\n]*\|$", text)}
+
+
 def test_physics_md_publishes_the_measured_cost_verbatim():
     """Every number section 6.1 measured must appear on the page, spelled
     the same way.  One-directional between the two documents: the page may
@@ -1175,6 +1180,13 @@ def test_physics_md_publishes_the_measured_cost_verbatim():
         "docs/public/wrf-comparison/mp28-column-evidence.md section 6.1 "
         f"measured: {missing}")
 
+    # Both documents carry the same rows, and the family the main table was read on repeats it.
+    rows = _card_rows(section)
+    assert {"12.0", "8.9"} <= set(rows) and rows == _card_rows(page)
+    main = section[section.index("| quantity |"):section.index("Re-measured 2026-09-30")]
+    for value in re.findall(r"\d+\.\d+(?:e[+-]\d+)?%?", main):
+        assert value in rows["12.0"], f"the 12.0 row and the main table disagree about {value}"
+
     ratio = re.search(r"(\d+\.\d+)\s*[x×]\s*fewer droplets", section)
     assert ratio is not None, (
         "section 6.1 no longer states the droplet-count ratio")
@@ -1198,6 +1210,10 @@ def test_the_published_aerosol_sensitivity_is_a_live_measurement():
     flaky: both forecasts were repeated on this device and every value was
     bit-identical across repeats.  If that stops holding the right response
     is to publish the spread, not to widen this.
+
+    PER CARD FAMILY since 2026-12-23: the numbers of 3.0.20 were a Blackwell
+    card's, and an RTX 4090 failed on them with nothing wrong.  A card is held
+    to its own family's row of the second table; a family without one skips.
     """
     cp = pytest.importorskip("cupy")
     try:
@@ -1208,6 +1224,14 @@ def test_the_published_aerosol_sensitivity_is_a_live_measurement():
 
     if str(TESTS) not in sys.path:
         sys.path.insert(0, str(TESTS))
+    import _card_pins
+    section = _section_6_1()
+    page = _read(PHYSICS_MD)
+    family = _card_pins.device_compute_capability()
+    if family not in _card_rows(section):
+        pytest.skip(f"section 6.1 has no row for compute capability {family} ({_card_pins.device_name()}): run this "
+                    "test's two forecasts there and add one to both documents")
+
     spec = importlib.util.spec_from_file_location(
         "_mp28_forecast_smoke_docs", TESTS / "test_mp28_forecast_smoke.py")
     smoke = importlib.util.module_from_spec(spec)
@@ -1246,15 +1270,13 @@ def test_the_published_aerosol_sensitivity_is_a_live_measurement():
             max(stripped["rain_max"]) / max(filled["rain_max"]) - 1.0),
     }
 
-    section = _section_6_1()
-    page = _read(PHYSICS_MD)
-    print("\n§6.1 RE-MEASURED FOR THE PUBLICATION GATE")
+    print(f"\n§6.1 RE-MEASURED FOR THE PUBLICATION GATE, compute capability {family}")
     for what, value in measured.items():
         print(f"  {what:32s} {value}")
 
     missing = {
         what: value for what, value in measured.items()
-        if value not in section or value not in page}
+        if value not in _card_rows(section)[family] or value not in _card_rows(page).get(family, "")}
     assert missing == {}, (
         "docs/public/wrf-comparison/mp28-column-evidence.md §6.1 and/or "
         "docs/public/PHYSICS.md publish an aerosol-sensitivity number this "
@@ -1639,7 +1661,7 @@ _SKIP_SITES = frozenset({
 
 
 def test_this_publication_gate_has_no_unaudited_skip_site():
-    """Every skip in this file is device availability, and only that.
+    """Every skip in this file is device availability, or a card family whose row nobody has read, and only that.
 
     The documentary assertions -- the counts, the residual tables, the
     attribution, the maturity label, the deviation census -- must never be

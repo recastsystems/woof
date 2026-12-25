@@ -235,6 +235,60 @@ struct Job {
     map_source: String, target: Target, levels: usize, workers: usize,
     sources: BTreeMap<String, PathBuf>, atmosphere: Vec<Field>, surface: Vec<Field>,
     wind_3d: [String; 2], wind_10m: [String; 2], soil: Soil, admission: Admission,
+    #[serde(default)] hydrostatic_heights: Option<HydrostaticHeights>,
+}
+
+/// The source fields and constants from which a hybrid-level source's heights are integrated, in place of the heights
+/// its post-processor published.
+///
+/// HRRR's native file is written by UPP, which places each layer interface at the MEAN of the two mid-layer pressures
+/// around it and each mid-layer height halfway between two such interfaces, with no weight for cloud and rain. Its
+/// layers thicken upward, so the published height of a level is not the height of its published pressure: the lowest
+/// level is given at 10.7 m where its pressure sits at 8.6 m, and levels aloft are up to 100 m out (HRRR
+/// 2024-05-21 12Z). A start that anchors on that height gets its surface pressure 0.2 to 0.4 hPa too high everywhere.
+#[derive(Deserialize)]
+struct HydrostaticHeights {
+    /// The field to replace, lowest level first like every other one here.
+    height: String,
+    pressure: String, temperature: String, specific_humidity: String,
+    /// Mass mixing ratios to dry air whose weight the pressure carries.
+    condensate: Vec<String>,
+    surface_pressure: String, terrain: String,
+    gravity: f64, dry_gas_constant: f64, vapour_gas_constant: f64,
+}
+
+/// Heights of the levels of `n` columns: the hypsometric equation upward from the source's own terrain and surface
+/// pressure, on the temperature of the air that carries its vapour and condensate.
+fn hydrostatic_heights(fields: &BTreeMap<String, Vec<f32>>, rule: &HydrostaticHeights, levels: usize, n: usize) -> Result<Vec<f32>, String> {
+    let (p, t, q) = (get(fields,&rule.pressure)?, get(fields,&rule.temperature)?, get(fields,&rule.specific_humidity)?);
+    let (surface, terrain) = (get(fields,&rule.surface_pressure)?, get(fields,&rule.terrain)?);
+    let water = rule.condensate.iter().map(|name| get(fields,name)).collect::<Result<Vec<_>,_>>()?;
+    if [p,t,q].iter().chain(&water).any(|f| f.len() != levels*n) || surface.len() != n || terrain.len() != n
+        || !(rule.gravity > 0.0 && rule.dry_gas_constant > 0.0 && rule.vapour_gas_constant > 0.0) {
+        return Err("hydrostatic heights need one value per level and column and positive constants".into());
+    }
+    let ratio = rule.vapour_gas_constant / rule.dry_gas_constant;
+    let scale = rule.dry_gas_constant / rule.gravity;
+    let mut out = vec![0f32; levels*n];
+    for i in 0..n {
+        let (mut below, mut warmth, mut z) = (surface[i] as f64, f64::NAN, terrain[i] as f64);
+        for k in 0..levels {
+            let at = k*n+i;
+            let pressure = p[at] as f64;
+            let vapour = q[at] as f64 / (1.0 - q[at] as f64);
+            let load: f64 = water.iter().map(|f| f[at].max(0.0) as f64).sum();
+            let density_temperature = t[at] as f64 * (1.0 + ratio*vapour) / (1.0 + vapour + load);
+            if !(pressure > 0.0 && pressure < below && density_temperature > 0.0) {
+                return Err(format!("source pressure does not fall upward at level {} of column {i}; its heights cannot be integrated", k+1));
+            }
+            // From the ground to the lowest level the lowest level's own temperature, then the mean of the two levels.
+            let mean = if k == 0 { density_temperature } else { 0.5*(density_temperature+warmth) };
+            z += scale * mean * (below/pressure).ln();
+            out[at] = z as f32;
+            (below, warmth) = (pressure, density_temperature);
+        }
+    }
+    Ok(out)
 }
 
 struct Plan<'a> {
@@ -386,6 +440,12 @@ fn run(job: &Job, plan:&Plan<'_>) -> Result<(),String> {
         fields.insert(name.clone(),read_field(path,levels.checked_mul(nsource).ok_or("source size overflow")?)?);
     }
     admit(&fields,&job.admission,nsource)?;
+    if let Some(rule) = &job.hydrostatic_heights {
+        let heights = hydrostatic_heights(&fields,rule,job.levels,nsource)?;
+        if fields.insert(rule.height.clone(),heights).is_none() {
+            return Err(format!("missing source field {}",rule.height));
+        }
+    }
     let mut atmosphere = Vec::new();
     for f in &job.atmosphere {
         let mut values = plan.apply(get(&fields,&f.source)?,&f.method)?;
@@ -455,7 +515,8 @@ fn run(job: &Job, plan:&Plan<'_>) -> Result<(),String> {
     fs::rename(&partial,&job.output).map_err(|e|e.to_string())?;
     let receipt = serde_json::json!({"path":job.output,"bytes":bytes,"sha256":format!("{:x}",sha.finalize()),
         "valid_time":job.valid_time,"forecast_hour":job.forecast_hour,"field_records":records,"fields":counts,
-        "record_endian":"big","levels":job.levels,"operator":"rust-exact-donor-projected-v1"});
+        "record_endian":"big","levels":job.levels,"operator":"rust-exact-donor-projected-v1",
+        "heights":if job.hydrostatic_heights.is_some() {"hydrostatic"} else {"as published"}});
     fs::write(&job.receipt,serde_json::to_vec(&receipt).map_err(|e|e.to_string())?).map_err(|e|e.to_string())
 }
 
@@ -671,6 +732,30 @@ mod tests {
         drop(out);
         assert_eq!(wps_intermediate::inventory(&path).unwrap(),(2,4));
         let _=fs::remove_dir_all(&dir);
+    }
+
+    #[test] fn heights_follow_the_pressure_the_vapour_and_the_load() {
+        // An isothermal column's heights are known in closed form: z = z0 + R T* / g * ln(ps / p).
+        let rule:HydrostaticHeights=serde_json::from_value(serde_json::json!({"height":"HGT","pressure":"PRES",
+            "temperature":"TT","specific_humidity":"SPFH","condensate":["QC","QR"],"surface_pressure":"PSFC",
+            "terrain":"SOILHGT","gravity":9.80616,"dry_gas_constant":287.0,"vapour_gas_constant":461.6})).unwrap();
+        let p=[99000f32,99100.0,90000.0,90500.0,50000.0,50200.0];
+        let mut fields=BTreeMap::from([("PRES".to_string(),p.to_vec()),("TT".into(),vec![280f32;6]),
+            ("SPFH".into(),vec![0.01f32;6]),("QC".into(),vec![0.0,0.002,0.0,0.002,0.0,0.002]),
+            ("QR".into(),vec![0.0,0.003,0.0,0.003,0.0,0.003]),
+            ("PSFC".into(),vec![100000f32,100000.0]),("SOILHGT".into(),vec![250f32,250.0])]);
+        let z=hydrostatic_heights(&fields,&rule,3,2).unwrap();
+        for k in 0..3 { for i in 0..2 {
+            let r=0.01f32 as f64/(1.0-0.01f32 as f64);
+            let load=if i==0 {0.0} else {0.002f32 as f64+0.003f32 as f64};
+            let ts=280.0*(1.0+461.6/287.0*r)/(1.0+r+load);
+            let exact=250.0+287.0*ts/9.80616*(100000.0/p[k*2+i] as f64).ln();
+            assert!((z[k*2+i] as f64-exact).abs()<1e-3,"{k} {i}: {} {exact}",z[k*2+i]);
+        } }
+        fields.get_mut("PRES").unwrap()[2]=99500.0;
+        assert!(hydrostatic_heights(&fields,&rule,3,2).unwrap_err().contains("does not fall upward"));
+        fields.remove("QR");
+        assert!(hydrostatic_heights(&fields,&rule,3,2).unwrap_err().contains("QR"));
     }
 
     #[test] fn malformed_job_is_returned_as_an_error_across_the_ffi() {

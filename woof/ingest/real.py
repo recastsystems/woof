@@ -43,6 +43,7 @@ from woof.ingest.horiz import (
     source_orography_from_catalog as _source_orography_from_catalog,
 )
 from woof.ingest.preprocess_backend import preprocess_math_call, resolve_preprocess_backend
+from woof.ingest.source_cloud import column_cloud_names, merged_column_cloud, place_column_cloud
 
 
 def surface_fields_to_device(met, array_module, *, preserve_dtype=False):
@@ -516,12 +517,15 @@ def source_column_assembly(pressure, cfg, *, source_levels=None,
             f"source_levels must be None, 'isobaric' or 'model', got {source_levels!r}")
     mode = _physics_mode_of(cfg)
     model_assembly = model_levels and mode != "exact"
-    # vinterp_ground_floor (experimental, opt-in): an isobaric source's
-    # below-ground levels stay out of an above-ground target's stencil.  A
-    # model-level source places no level below its ground, so it is read on
-    # isobaric columns only, and never in exact mode.
-    ground_floor = (bool(getattr(cfg, "vinterp_ground_floor", False))
-                    and not model_levels and mode != "exact")
+    # vinterp_ground_floor: an isobaric source's below-ground levels stay out
+    # of an above-ground target's stencil, and the ground value never makes
+    # it overshoot.  A model-level source places no level below its ground,
+    # so it is read on isobaric columns only, and never in exact mode or
+    # under strict numerics, whose placement is real.exe's.
+    from woof import numerics
+
+    ground_floor = (bool(getattr(cfg, "vinterp_ground_floor", True))
+                    and not model_levels and mode != "exact" and not numerics.is_strict())
     options = MODEL_LEVEL_COLUMN_ASSEMBLY if model_assembly else WRF_COLUMN_ASSEMBLY
     if model_assembly:
         policy = ("model-level source: every level above the surface is "
@@ -533,7 +537,11 @@ def source_column_assembly(pressure, cfg, *, source_levels=None,
                   "assembly (zap_close_levels 500 Pa, force_sfc_in_vinterp 1)")
     else:
         policy = ("isobaric source: real.exe's assembly (zap_close_levels "
-                  "500 Pa, force_sfc_in_vinterp 1)")
+                  "500 Pa, force_sfc_in_vinterp 1)"
+                  + (", with no below-ground level and no overshoot from the "
+                     "ground value above the ground, and a sunny day's 2 m excess of "
+                     "heat and vapour kept to the lowest tens of metres; the wind above 10 m "
+                     "grows with the logarithm of height up to the first level" if ground_floor else ""))
     return {
         "schema": COLUMN_ASSEMBLY_SCHEMA,
         "source_levels": "model" if model_levels else "isobaric",
@@ -548,6 +556,178 @@ def source_column_assembly(pressure, cfg, *, source_levels=None,
            if model_assembly and surface_pressure is not None else {}),
         "policy": policy,
     }
+
+
+#: Precipitation: it falls, so what an isobaric source has at its lowest
+#: level above the ground is on its way through the air under that level.
+FALLING_SPECIES = ("QR", "QS", "QG", "QH")
+
+
+def precipitation_reaches_ground(assembly) -> bool:
+    """Whether a start carries the source's rain, snow and graupel down to the ground.
+
+    A source on isobaric levels publishes no rain, snow or graupel at the
+    ground, and metgrid and real.exe then take exact zero there.  Its lowest
+    level above the ground is 0 to 25 hPa (0 to 200 m) up, so every start had
+    a straight line from that level's rain to none at the ground: 17 % of it
+    in our lowest layer and 55 % in the second (medians, GFS 29 Jan 2022 06Z
+    and 26 Sep 2024 18Z on 3 km), and none at all where our ground lies below
+    the source's (31 % of the land columns with snow over New England), which
+    the opening visibility and precipitation-type maps showed as holes along
+    the valleys.  A model-level source has a level about 10 m up and needs
+    none of this.  Follows ``vinterp_ground_floor``: never in exact mode or
+    under strict numerics, which keep real.exe's zero.
+    """
+    return bool(assembly) and bool(assembly.get("ground_floor"))
+
+
+def two_metre_temperature_on_our_ground(two_metre, temperature, pressure, source_surface, our_surface, xp=np):
+    """The source's 2 m temperature carried from the source's ground to ours along its own temperature profile.
+
+    ``temperature`` and ``pressure`` run from the ground up; ``source_surface`` and ``our_surface`` are the surface
+    pressures on the two grounds.  Below the lowest level the profile goes on at 6.5 K/km.
+
+    real.exe moves the source's skin and soil temperature to our ground and leaves its 2 m temperature, so the first
+    map of a start from a coarse file showed the temperature of other mountains than ours: over the Himalaya on 3 km
+    (GFS 15 Jul 2025 06Z) 13 % of the land was more than 3 K, and 1 % more than 5 K, away from the map 15 minutes
+    later.  The first step replaces the value, so no forecast changes.  Never in exact mode or under strict numerics.
+    """
+    lower = pressure[0]
+    levels = xp.log(pressure)
+
+    def profile(at):
+        value = xp.where(at > lower, temperature[0] * (at / lower) ** (c.RD * 0.0065 / c.G), temperature[-1])
+        depth = xp.log(at)
+        for k in range(pressure.shape[0] - 1):
+            within = (depth <= levels[k]) & (depth > levels[k + 1])
+            if not bool(within.any()):
+                continue
+            share = (levels[k] - depth) / (levels[k] - levels[k + 1])
+            value = xp.where(within, (1.0 - share) * temperature[k] + share * temperature[k + 1], value)
+        return value
+
+    return two_metre + profile(our_surface) - profile(source_surface)
+
+
+#: What is left of a day's 2 m excess of heat and vapour above the lowest tens of metres, and the vapour excess
+#: (kg/kg) that belongs to one kelvin of heat excess there.  Read from HRRR's native columns (tests/test_ground_excess.py).
+GROUND_EXCESS_LEFT = 0.15
+GROUND_EXCESS_VAPOUR_PER_K = 5.0e-4
+
+
+def ground_values_under_mixed_air(two_metre, two_metre_qv, surface, temperature, qv, pressure, xp=np):
+    """The temperature and mixing ratio a column starts from at its ground, without the skin of hot moist air.
+
+    ``temperature``, ``qv`` and ``pressure`` are the values at the column's first level above its ground.  Returns
+    ``(temperature, mixing ratio)``; a column whose 2 m air is not warmer (in potential temperature) than that
+    level keeps its two values bit for bit.
+
+    Over sunlit ground the 2 m air is a kelvin or two warmer and moister than the mixed air above, and that excess
+    is gone some 40 m up.  real.exe joins the 2 m value to the first level by a line, 17 hPa long from GFS and 50
+    from ECMWF's open data, so a daytime start had the whole lowest layer too warm and too moist.  HRRR's native
+    columns of 14 hours, read at those levels and put back: over land the lowest 25 hPa came out 0.67 K and
+    0.16 g/kg too high with ECMWF's levels and 0.39 K and 0.08 g/kg with GFS's; with this, 0.10 and 0.02 K and
+    0.01 g/kg.  Vapour beyond what goes with the heat excess is the mixed layer's own (a shallow one under dry air)
+    and stays.  Never in exact mode or under strict numerics, which keep real.exe's line.
+    """
+    to_potential = lambda p: (c.P0 / p) ** c.RCP
+    excess = two_metre * to_potential(surface) - temperature * to_potential(pressure)
+    unstable = (excess > 0.0) & (pressure < surface)
+    warm = xp.maximum(excess, 0.0)
+    moist = xp.clip(two_metre_qv - qv, -GROUND_EXCESS_VAPOUR_PER_K * warm, GROUND_EXCESS_VAPOUR_PER_K * warm)
+    gone = 1.0 - GROUND_EXCESS_LEFT
+    return (xp.where(unstable, two_metre - gone * warm / to_potential(surface), two_metre),
+            xp.where(unstable, two_metre_qv - gone * moist, two_metre_qv))
+
+
+#: Height above the ground, m, of the air where the pressure has fallen by a factor e, near the ground.
+NEAR_GROUND_SCALE_HEIGHT = 8430.0
+
+
+def inversion_above_the_ground(two_metre, temperature, surface, pressure, xp=np):
+    """0 where the 2 m air is as warm as the first level above the ground (in potential temperature) or warmer, 1 where that
+    level is 5 K warmer or more, in between by the difference.  ``temperature`` and ``pressure`` are that level's."""
+    warmer = temperature * (c.P0 / pressure) ** c.RCP - two_metre * (c.P0 / surface) ** c.RCP
+    return xp.clip(warmer / 5.0, 0.0, 1.0)
+
+
+def wind_above_ten_metres(column, ten_metre, first_wind, first_pressure, surface, target, inversion, xp=np):
+    """``column`` (one wind component, levels from the ground up) below the source's first level above the ground, from the
+    10 m wind and that level's.  Changes ``column`` and returns it.
+
+    Wind near the ground grows with the logarithm of height.  real.exe joins the 10 m wind to the first level by a line in
+    the pressure, so every start had too little wind in between.  Here a first level up to 150 m away is joined by that
+    logarithm.  One 400 m away or more says little about the air near the ground (ECMWF's open data over a plateau has
+    700 hPa above 840), so there the 10 m wind grows by its own logarithm, by 0.08 of itself for each unit of ln(z / 10 m)
+    and by 0.2 under an ``inversion`` of 1, 0.6 at most, and gives way to the level's wind with height, sooner under an
+    inversion; between 150 and 400 m the one passes into the other.
+
+    HRRR's native columns of 15 hours, read at the source's levels and put back, wind of the lowest 25 hPa over land: with
+    ECMWF's levels 0.5 m/s too slow by day and 1.3 by night with the line, 0.0 and 0.3 with this, and the vector error falls
+    from 0.95 to 0.44 and from 2.3 to 1.7; with GFS's levels 0.14 and 0.35 too slow, now 0.02 and 0.08 too fast.  The layers
+    from there to the first level gain as much.  Never in exact mode or under strict numerics, which keep real.exe's line.
+    """
+    height = lambda pressure: NEAR_GROUND_SCALE_HEIGHT * xp.log(surface / pressure)
+    top = xp.maximum(height(first_pressure), 11.0)
+    far = xp.clip((top - 150.0) / 250.0, 0.0, 1.0)
+    bend = 0.7 + (1.0 - inversion) * xp.clip(top / 900.0 - 0.7, 0.0, 0.3)
+    growth = 0.08 + 0.12 * inversion
+    for level in range(target.shape[0]):
+        between = target[level] > first_pressure
+        if not bool(between.any()):
+            break
+        z = xp.clip(height(target[level]), 10.0, top)
+        logarithm = xp.log(z / 10.0)
+        near, gives_way = logarithm / xp.log(top / 10.0), (z / top) ** bend
+        own = (1.0 - far) * (1.0 - near) + far * (1.0 - gives_way) * (1.0 + xp.minimum(growth * logarithm, 0.6))
+        share = (1.0 - far) * near + far * gives_way
+        column[level] = xp.where(between, own * ten_metre + share * first_wind, column[level])
+    return column
+
+
+def temperature_under_an_inversion(column, two_metre, skin, first_temperature, first_pressure, surface, target, inversion, xp=np):
+    """``column`` (temperature, levels from the ground up) below the source's first level above the ground, where that level
+    is warmer than the 2 m air and the ground colder.  A new array; every other column keeps its values bit for bit.
+
+    The cold of a clear night, or of air over cold water, comes from the ground and thins out with the logarithm of height:
+    half of it is gone 30 to 130 m up.  real.exe joins the 2 m value to the first level by a line, which kept half of it at
+    250 m under ECMWF's 925 hPa, so a night start had a cold layer hundreds of metres deep.  Here the share of the 2 m
+    deficit (in potential temperature) that is left at the height z is 1 - (ln(z / 2 m) / ln(top / 2 m)) ** 2.  A cold pool
+    or a layer under low cloud by day is mixed and cold to its top; there the ``skin`` is not colder than the 2 m air, and
+    the line stays.  In full where the skin is 0.5 K colder than the 2 m air and the ``inversion`` 1.
+
+    HRRR's native columns of 19 hours, read at the source's levels and put back, temperature of the lowest 25 hPa over land
+    where the first level is warmer: rms error 1.46 K with ECMWF's levels and the line, 0.88 with this; 0.85 and 0.48 with
+    GFS's; one hour of the 19 is worse, by 0.02 K.  With the skin 1 K colder and 2 K of deficit the line was 2.5 and 1.4 K
+    too cold, this 0.7 and 0.6.  Never in exact mode or under strict numerics, which keep real.exe's line.
+    """
+    share = inversion * xp.clip((two_metre - skin) / 0.5, 0.0, 1.0)
+    cold = two_metre * (c.P0 / surface) ** c.RCP
+    warm = first_temperature * (c.P0 / first_pressure) ** c.RCP
+    height = lambda pressure: NEAR_GROUND_SCALE_HEIGHT * xp.log(surface / pressure)
+    top = xp.log(xp.maximum(height(first_pressure), 11.0) / 2.0)
+    out = column.copy()
+    for level in range(target.shape[0]):
+        between = (target[level] > first_pressure) & (target[level] < surface) & (share > 0.0)
+        if not bool(between.any()):
+            if bool((target[level] <= first_pressure).all()):
+                break
+            continue
+        left = 1.0 - xp.clip(xp.log(xp.maximum(height(target[level]), 2.0) / 2.0) / top, 0.0, 1.0) ** 2
+        curve = (warm + (cold - warm) * left) * (target[level] / c.P0) ** c.RCP
+        out[level] = xp.where(between, (1.0 - share) * column[level] + share * curve, column[level])
+    return out
+
+
+def lowest_level_above_ground(ordered, source_pressure, surface_pressure, xp=np):
+    """``ordered`` (levels from the ground up) at each column's first level above its ground."""
+    first = xp.argmax(source_pressure < surface_pressure[None], axis=0)
+    return xp.take_along_axis(ordered, first[None], axis=0)[0]
+
+
+def _reached_through_ground(name, source_fingerprint) -> bool:
+    """A falling species' sample too close to the ground to be a level of its own is its ground value."""
+    return name in FALLING_SPECIES and int(source_fingerprint["nonzero_count"]) > 0
 
 
 def column_assembly_options(assembly) -> dict[str, object]:
@@ -726,6 +906,26 @@ HRRR_ANALYZED_HYDROMETEOR_MOIST_PACKAGE = {
          "retained": ("QC", "QR", "QI")},
     56: {"registry_citation": "Registry/Registry.EM_COMMON:3044",
          "retained": DECLARED_ANALYZED_HYDROMETEORS},
+    # CAM 5.1 Morrison-Gettelman and SBU-YLin carry no graupel.
+    11: {"registry_citation": "Registry/Registry.EM_COMMON:3027",
+         "retained": ("QC", "QR", "QI", "QS")},
+    13: {"registry_citation": "Registry/Registry.EM_COMMON:3029",
+         "retained": ("QC", "QR", "QI", "QS")},
+    # Morrison with prescribed aerosol: mp=10's six masses, and a droplet
+    # number that is a transported scalar here (scalar:qnc,...).
+    40: {"registry_citation": "Registry/Registry.EM_COMMON:3042",
+         "retained": HRRR_ANALYZED_HYDROMETEORS},
+    # ISHMAEL's three ice classes are habits it grows itself (qi, qi2, qi3);
+    # real.exe hands the analysis's cloud ice to the first.
+    55: {"registry_citation": "Registry/Registry.EM_COMMON:3043",
+         "retained": ("QC", "QR", "QI")},
+    # Eta Ferrier's one ice mass is QS (moist:qv,qc,qr,qs), so real.exe drops
+    # the analysed cloud ice; its total condensate qt is rebuilt from the
+    # three on the first call (phys/module_mp_etanew.F:240).
+    95: {"registry_citation": "Registry/Registry.EM_COMMON:3045",
+         "retained": ("QC", "QR", "QS")},
+    96: {"registry_citation": "Registry/Registry.EM_COMMON:3047",
+         "retained": ("QC", "QI", "QS")},
 }
 
 #: The microphysics ids whose WRF Registry ``moist:`` package can receive the
@@ -762,9 +962,10 @@ HRRR_ANALYZED_HYDROMETEOR_MOIST_PACKAGE = {
 #: integer sets and would go blind on a comprehension -- can still see this
 #: site.  ``test_the_analyzed_inventory_tuple_and_its_moist_packages_agree``
 #: pins the two equal.
-HRRR_ANALYZED_HYDROMETEOR_MP_PHYSICS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 15, 16, 18, 24, 26, 27, 28, 29, 30, 38, 50, 51, 52, 53, 56, 97, 106)
+HRRR_ANALYZED_HYDROMETEOR_MP_PHYSICS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 18, 24, 26, 27, 28, 29, 30, 38, 40, 50, 51, 52, 53, 55, 56, 95, 96, 97, 106)
 # Named schemes with the six-mass moist package retain every analysed
 # hydrometeor (capability row, woof.microphysics_schemes).
+from woof.ingest.handover_numbers import MORRISON_FAMILY_NUMBERS
 from woof.microphysics_schemes import NAMED_SCHEMES as _NAMED_MP_SCHEMES
 for _s in _NAMED_MP_SCHEMES.values():
     if _s.ice_mass_species == ("qi", "qs", "qg"):
@@ -2295,7 +2496,8 @@ def _build_hrrr_hydrometeor_vertical_disposition(
             raise ValueError(
                 "WRF target-influencing analyzed hydrometeor source mass "
                 f"was lost for {name}")
-        if influencing_count == 0 and int(live_fingerprint["nonzero_count"]) != 0:
+        if (influencing_count == 0 and int(live_fingerprint["nonzero_count"]) != 0
+                and not _reached_through_ground(name, source_fingerprint)):
             raise ValueError(
                 "WRF target-independent hydrometeor source produced "
                 f"unexpected initialized mass for {name}")
@@ -2806,7 +3008,8 @@ def validate_hrrr_hydrometeor_vertical_disposition(
             raise ValueError(
                 "WRF target-influencing analyzed hydrometeor source mass "
                 f"was lost for {name}")
-        if influencing_count == 0 and live_count != 0:
+        if (influencing_count == 0 and live_count != 0
+                and not _reached_through_ground(name, {"nonzero_count": source_count})):
             raise ValueError(
                 "WRF target-independent hydrometeor source produced "
                 f"unexpected initialized mass for {name}")
@@ -3607,19 +3810,33 @@ def _flag_sh_surface_level(q2, pressure, force_fallback=None):
 
 
 def _surface_relative_humidity(dewpoint, temperature):
-    """ungrib's 2 m relative humidity from D2/T2 (surface RH level 1).
+    """2 m relative humidity from D2/T2 (surface RH level 1), per cent over water.
 
-    WPS v4.6 ``ungrib/src/rrpr.F:compute_rh_dewpt`` (:1168-1185):
-    ``RH2m = 100 * exp((Xlv/Rv) * (1/T2 - 1/D2))`` with ``Xlv = 2.5e6`` and
-    ``Rv = 461.5`` -- a constant-latent-heat Clausius-Clapeyron ratio, not
-    the Bolton/Magnus curve used elsewhere in this module.
+    ``rh_to_mxrat1`` turns this RH back into vapour with Bolton's curve
+    (:func:`_saturation_mixing_ratio`), so the RH is the ratio of the same
+    curve at the dewpoint and at the temperature: the vapour that comes back
+    is the dewpoint's own.
+
+    ungrib (WPS v4.6 ``rrpr.F:compute_rh_dewpt``, :1168-1185) takes a
+    constant latent heat instead, ``RH2m = 100 exp((Xlv/Rv)(1/T2 - 1/D2))``,
+    and the two curves do not cancel: on ECMWF's 21 Dec 2026 forecast the
+    2 m vapour came back 4.4 % short in hot dry air (46 C over a 2 C
+    dewpoint, 0.7 K of dewpoint) and 5 % over in deep cold.
+    ``GPUWM_WRF_EXACT=1`` keeps ungrib's form.
+
     The value is deliberately NOT clipped to 100: WRF interpolates ``rh_gc``
     as delivered and clips only inside ``rh_to_mxrat1``
     (module_initialize_real.F:7392-7399), which
     :func:`_saturation_mixing_ratio` mirrors.
     """
+    from woof.wrf_exact import ENABLED as wrf_exact
+
     dewpoint = _host(dewpoint)
     temperature = _host(temperature)
+    if not wrf_exact:
+        return 100.0 * pm.exp(
+            c.SVP2 * (dewpoint - c.SVPT0) / (dewpoint - c.SVP3)
+            - c.SVP2 * (temperature - c.SVPT0) / (temperature - c.SVP3))
     xlv_over_rv = 2.5e6 / 461.5
     return 100.0 * pm.exp(
         xlv_over_rv * (1.0 / temperature - 1.0 / dewpoint))
@@ -4396,6 +4613,9 @@ class RealInitResult:
     total_geopotential: np.ndarray | None
     total_specific_volume: np.ndarray
     integrated_moisture_pressure: np.ndarray
+    #: The first map's 2 m temperature where it is not the source's own
+    #: (two_metre_temperature_on_our_ground); None keeps the source's.
+    surface_temperature: np.ndarray | None = None
     #: The hypsometric_opt the geopotential/base construction was keyed on;
     #: hydrostatic_residual grades the state against the same operator.
     hypsometric_opt: int = 1
@@ -5107,9 +5327,15 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
         fields[vertical_velocity_source] = snapshot.fields[vertical_velocity_source]
     else:
         vertical_velocity_source = None
+    # Cloud and rain the source gives for the whole column alone, which the
+    # column phase places by level (woof.ingest.source_cloud).
+    if not dry:
+        fields.update({name: snapshot.fields[name] for name in column_cloud_names(snapshot.fields)})
     # Source precedence is explicit: a case may declare an artifact OR use
     # the forcing catalog's validated era5_z_invariant provider.  Silently
     # replacing a declaration would make provenance depend on GRIB inventory.
+    if not dry and np.shape(snapshot.fields.get("SKINTEMP")) == (cfg.ny, cfg.nx):
+        fields["SKINTEMP"] = _setup(snapshot.fields["SKINTEMP"])       # tells a night's cold from a mixed cold pool's
     if source_orography is not None and "SOURCE_OROGRAPHY" in snapshot.fields:
         raise ValueError(
             "source-orography conflict: both declared source_orography "
@@ -5211,7 +5437,7 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
                     invalid_source.append(name+"_SFC")
         if invalid_source:
             raise ValueError(
-                "mapped HRRR hydrometeor forcing is non-finite or negative: "
+                "mapped hydrometeor forcing is non-finite or negative: "
                 f"{invalid_source}")
         # Retention is READ from the Registry-package mapping, never decided
         # here: the membership test above and the species this loop writes
@@ -5265,6 +5491,14 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
         fields.get("PRES"), cfg,
         source_levels=getattr(snapshot, "source_levels", None),
         surface_pressure=fields.get("PSFC"))
+    from woof import numerics
+    condensate_in_pressure = (
+        not dry and bool(getattr(snapshot, "condensate_in_pressure", False))
+        and _physics_mode_of(cfg) != "exact" and not numerics.is_strict())
+    grounded_species = tuple(
+        name for name in FALLING_SPECIES
+        if name in decoded_species and name not in supplied_mass_surfaces
+        ) if precipitation_reaches_ground(column_assembly) else ()
     donor_assembly = (source_column_assembly(
         aerosol_snapshot.fields["PRES"], cfg,
         source_levels=getattr(aerosol_snapshot, "source_levels", None),
@@ -5417,13 +5651,29 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
         # called with p_gc whose level 1 is the met PSFC on SOILHGT,
         # module_initialize_real.F:1457/7022); only p_dts (:1482) pairs the
         # sfcprs2-adjusted psfc with the resulting intq for the dry mass.
+        #
+        # A source whose pressure holds its cloud and rain has them in the
+        # integral as well (source_cloud.CONDENSATE_IN_PRESSURE).  WRF takes
+        # out the vapour alone and then loads all the water, so the cloud
+        # weighed twice; strict numerics and physics.mode = "exact" keep that.
+        source_water = source_qv
+        if condensate_in_pressure:
+            for name in decoded_species:
+                source_water = source_water + _setup(fields_b[name]).astype(np.float64)
         source_pd, intq, order = _ops._integrate_moisture(
-            source_qv, pressure, fields_b["TT"], fields_b["GHT"], fields_b["PSFC"],
+            source_water, pressure, fields_b["TT"], fields_b["GHT"], fields_b["PSFC"],
             fields_b["T2"], surface_qv,
             _setup(orography_b) if orography_b is not None else terrain_b,
             column_workers=column_workers, **offsets)
+        del source_water
         pressure = _ops._ordered_levels(pressure, order)
         source_temperature = _ops._ordered_levels(fields_b["TT"], order)
+        if precipitation_reaches_ground(column_assembly) and not dry and not boundary_only:
+            on = backend_xp if device_route else np
+            wide = lambda value: on.asarray(value, dtype=on.float64)
+            out["surface_temperature"] = two_metre_temperature_on_our_ground(
+                wide(fields_b["T2"]), wide(source_temperature), wide(pressure), wide(fields_b["PSFC"]),
+                wide(surface_pressure), xp=on)
         source_qv = _ops._ordered_levels(source_qv, order)
         if dry or use_sh_qv:
             source_rh = None
@@ -5458,6 +5708,25 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
                 surface_rh = _ops._surface_relative_humidity(fields_b["D2"], fields_b["T2"])
         else:
             surface_rh = fields_b["RH2"].copy()
+        ground_temperature, ground_qv = fields_b["T2"], surface_qv
+        if precipitation_reaches_ground(column_assembly):
+            on = backend_xp if device_route else np
+            wide = lambda value: on.asarray(value, dtype=on.float64)
+            above = wide(surface_pd) - float(column_assembly["zap_close_levels_pa"])
+            first = lambda value: lowest_level_above_ground(wide(value), wide(source_pd), above, xp=on)
+            t2, ps = wide(fields_b["T2"]), wide(fields_b["PSFC"])
+            inversion = inversion_above_the_ground(t2, first(source_temperature), ps, first(pressure), xp=on)
+            if not dry:
+                q2 = wide(surface_qv)
+                ground_temperature, ground_qv = ground_values_under_mixed_air(
+                    t2, q2, ps, first(source_temperature), first(source_qv), first(pressure), xp=on)
+            saturation = lambda t: on.exp(c.SVP2 * (t - c.SVPT0) / (t - c.SVP3))
+            if surface_rh is not None and not dry:
+                vapour = lambda qv: qv / (qv + 0.622)
+                surface_rh = on.where(
+                    (ground_temperature != t2) & (q2 > 0.0) & (ground_qv > 0.0),
+                    wide(surface_rh) * (vapour(ground_qv) / vapour(on.maximum(q2, 1.0e-12)))
+                    * (saturation(t2) / saturation(ground_temperature)), wide(surface_rh))
         dry_mass = surface_pressure - intq - float(p_top)
         if np.any(dry_mass <= 0.0):
             raise ValueError("non-positive dry column mass")
@@ -5505,14 +5774,14 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
             column_assembly)
         temperature = mass_vertical_plan.apply(
             plan_float32(source_temperature),
-            plan_float32(fields_b["T2"]),
+            plan_float32(ground_temperature),
             interp_in_logp=True, extrap="temperature")
         if dry:
             rh = qv = None
         elif use_sh_qv:
             qv = mass_vertical_plan.apply(
                 plan_float32(source_qv),
-                plan_float32(surface_qv),
+                plan_float32(ground_qv),
                 interp_in_logp=True, extrap="constant")
             rh = None
         else:
@@ -5574,6 +5843,15 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
                 "the vertical interpolation of p_gc produced a value no "
                 "thermodynamic conversion can use.  This is a defect in the "
                 "forcing column, not a value to be clamped away")
+        if precipitation_reaches_ground(column_assembly) and not dry and "SKINTEMP" in fields_b:
+            line = temperature_h
+            temperature_h = temperature_under_an_inversion(
+                line, t2, wide(fields_b["SKINTEMP"]), first(source_temperature), first(pressure), ps, total_pressure_h,
+                inversion, xp=on)
+            if rh_h is not None:        # the vapour stays what it was
+                rh_h = on.where(temperature_h != line, on.clip(rh_h, 0.0, 100.0)
+                                * (saturation(line) / saturation(temperature_h)), rh_h)
+            del line
         theta_h = _ops._potential_temperature_from_temperature(
             temperature_h, total_pressure_h,
             column_workers=column_workers)
@@ -5646,23 +5924,45 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
         # :3908 -- because that recurrence loads TOTAL water (:3913-3916),
         # not vapour.  The order is essential, not cosmetic.
         hydrometeors = {}
+        # A source that publishes its cloud and rain for the whole column
+        # alone has them placed by level here, in this frame's own moist
+        # layers (woof.ingest.source_cloud): the start and every edge frame.
+        column_cloud = None if dry or not retained_names else place_column_cloud(
+            fields_b, temperature=temperature_h, pressure=total_pressure_h,
+            qv=qv_h, dry_mass=dry_mass, coord=coord, xp=backend_xp,
+            halo=owned_start - start if blocked else 0)
+        if column_cloud is not None:
+            if rh_h is not None:
+                rh_h = rh_h * (column_cloud[1] / np.maximum(qv_h, 1.0e-12))
+            qv_h = column_cloud[1]
+            out["column_cloud"] = column_cloud[2]
         if decoded_species:
             # WRF's Q interpolation uses the metgrid surface pseudo-level.
             # Native HRRR has no supplied surface analysis and retains zero.
+            # What falls keeps an isobaric source's lowest value above the
+            # ground down to it (precipitation_reaches_ground).
             # vboundb above the target keeps the shared kernel linear throughout.
             zero_surface = backend_xp.zeros(block_shape, dtype=backend_xp.float32)
             for name in retained_names:
+                ordered_mass = backend_ordered_levels(fields_b[name])
                 value = mass_vertical_plan.apply(
-                    backend_ordered_levels(fields_b[name]),
+                    ordered_mass,
                     (plan_float32(fields_b[name+"_SFC"])
-                     if name in supplied_mass_surfaces else zero_surface),
+                     if name in supplied_mass_surfaces
+                     else lowest_level_above_ground(
+                         ordered_mass, mass_source_pd_f32, mass_surface_pd_f32,
+                         backend_xp)
+                     if name in grounded_species else zero_surface),
                     interp_in_logp=True, extrap="constant",
                     vboundb=cfg.nz + 1, values_are_finite=True)
                 if (not bool(backend_xp.isfinite(value).all())
                         or bool((value < 0.0).any())):
                     raise ValueError(
-                        f"interpolated HRRR hydrometeor {name} is invalid")
+                        f"interpolated hydrometeor {name} is non-finite or negative")
+                if column_cloud is not None and name in column_cloud[0]:
+                    value = value + backend_xp.asarray(column_cloud[0][name])
                 hydrometeors[name] = value
+                del ordered_mass
             if not blocked:
                 out["hydrometeor_initialization"] = hydrometeor_receipts(
                     order, mass_source_pd_f32, mass_surface_pd_f32,
@@ -5720,6 +6020,11 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
                                                   donor_order_backend, axis=0)
                                   if name in donor_numbers
                                   else backend_ordered_levels(fields_b[name]))
+                if name not in donor_numbers and "Q" + name[2:] in grounded_species:
+                    # The number goes with its mass.
+                    surface = lowest_level_above_ground(
+                        ordered_number, mass_source_pd_f32, mass_surface_pd_f32,
+                        backend_xp)
                 value = number_plan.apply(
                     ordered_number, surface,
                     interp_in_logp=True, extrap="constant",
@@ -5824,14 +6129,23 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
             plan_float32(source_pd_v),
             plan_float32(surface_pd_v),
             plan_float32(target_pd_v)), column_assembly)
-        u = u_plan.apply(
-            backend_ordered_levels(fields_b["UU"]),
-            plan_float32(fields_b["U10"]),
-            interp_in_logp=True, extrap="constant")
-        v = v_plan.apply(
-            backend_ordered_levels(fields_b["VV"]),
-            plan_float32(fields_b["V10"]),
-            interp_in_logp=True, extrap="constant")
+        def wind(plan, name, axis, source_pd_at, surface_pd_at, target_pd_at):
+            ordered, ten_metre = backend_ordered_levels(fields_b[name]), plan_float32(fields_b[name[0] + "10"])
+            column = plan.apply(ordered, ten_metre, interp_in_logp=True, extrap="constant")
+            if not precipitation_reaches_ground(column_assembly):
+                return column
+            # On the card route ``np`` is CuPy here: only NumPy itself says that the column lies in main memory.
+            on = host_numpy if isinstance(column, host_numpy.ndarray) else backend_xp
+            here = ((lambda value: value.get() if hasattr(value, "get") else host_numpy.asarray(value))
+                    if on is host_numpy else on.asarray)
+            above = here(surface_pd_at) - float(column_assembly["zap_close_levels_pa"])
+            first = lambda value: lowest_level_above_ground(here(value), here(source_pd_at), above, xp=on)
+            return wind_above_ten_metres(column, here(ten_metre), first(ordered), first(source_pd_at),
+                                         here(surface_pd_at), here(target_pd_at),
+                                         here(stagger_pressure(inversion[None], axis)[0]), xp=on)
+
+        u = wind(u_plan, "UU", 2, source_pd_u, surface_pd_u, target_pd_u)
+        v = wind(v_plan, "VV", 1, source_pd_v, surface_pd_v, target_pd_v)
         if release_completed_host:
             del u_plan, v_plan, source_pd_u, source_pd_v
             del surface_pd_u, surface_pd_v, target_pd_u, target_pd_v, source_pd
@@ -5949,7 +6263,7 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
             **({} if column_assembly_options(column_assembly) == WRF_COLUMN_ASSEMBLY
                else {"column_assembly": column_assembly}),
         ) if (retained_names and not supplied_mass_surfaces
-              and not boundary_only) else None
+              and not column_cloud_names(fields) and not boundary_only) else None
         vertical_disposition = {}
         # Which regular-grid operator carried each retained species to the
         # mass grid, read off the snapshot that mapped it (the mapped
@@ -5975,6 +6289,11 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
             "vertical_disposition": vertical_disposition,
             "vertical_velocity": vertical_velocity_initialization,
         }
+        if grounded_species:
+            # The disposition above replays the operator over a zero ground.
+            receipt["ground_value"] = {
+                "species": list(grounded_species),
+                "rule": "the source's lowest level above its ground"}
         if supplied_mass_surfaces:
             receipt["schema"] = "gpuwm-metgrid-hydrometeor-initialization-v1"
             receipt.pop("vertical_disposition")
@@ -6016,6 +6335,7 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
     vertical_disposition_job = None
     vertical_velocity_initialization = dict(WRF_REAL_VERTICAL_VELOCITY_POLICY)
     hydrometeor_initialization: dict[str, object] = {}
+    column_cloud_parts: list = []
     number_receipt = {}
     state_kwargs = {}
     if scratch_arena is not None:
@@ -6025,6 +6345,7 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
     if not blocked:
         columns = initialize_columns(0, cfg.ny)
         hydrometeor_initialization = columns.pop("hydrometeor_initialization", {})
+        column_cloud_parts.append(columns.pop("column_cloud", None))
         if decoded_numbers:
             number_receipt = number_moment_receipt()
         (surface_qv, surface_pressure, intq, order, dry_mass, dry_pressure,
@@ -6036,6 +6357,7 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
                 "host_base", "base", "hydrometeors", "number_moments", "u", "v",
                 "prognostic_qv_floor", "perturbation_receipt"))
         w_mass_h = columns.pop("w_mass_h")
+        surface_temperature = columns.pop("surface_temperature", None)
         boundary_tracers = columns.pop("boundary_tracers")
         del columns
 
@@ -6115,6 +6437,8 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
                     keep(name, columns[name])
                 if columns["w_mass_h"] is not None:
                     keep("w_mass_h", columns["w_mass_h"])
+                if "surface_temperature" in columns:
+                    keep("surface_temperature", _host(columns["surface_temperature"]))
                 for name, value in columns["boundary_tracers"].items():
                     part = boundary_tracers.get(name)
                     if part is None:
@@ -6132,6 +6456,7 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
                             value.shape[:-2] + (cfg.ny, cfg.nx), dtype=value.dtype)
                     part[..., owned_start:owned_stop, :] = value[..., owned, :]
                 floor_parts.append(columns.get("prognostic_qv_floor_stats"))
+                column_cloud_parts.append(columns.get("column_cloud"))
                 # The whole-domain build's own float32 kernels, on the
                 # block's contiguous arrays; only the owned rows are kept.
                 block_base = _slice_base_rows(host_base_whole, start, owned_stop)
@@ -6172,6 +6497,7 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
              "surface_qv", "surface_pressure", "intq", "dry_mass",
              "dry_pressure", "total_pressure_h", "alpha"))
         w_mass_h = whole.pop("w_mass_h", None)
+        surface_temperature = whole.pop("surface_temperature", None)
         theta_h = whole.pop("theta_h", None)
         perturbation_receipt = {}
         prognostic_qv_floor = (_sh_vertical_undershoot_receipt(floor_parts)
@@ -6208,6 +6534,9 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
             state.load_base(coord, host_base, native_host=True)
         mark_timing("base_state_upload")
     if hydrometeors:
+        placed_cloud = merged_column_cloud(column_cloud_parts)
+        if placed_cloud:
+            hydrometeor_initialization["column_cloud"] = placed_cloud
         hydrometeor_initialization["initialized_state_species"] = receipt_fingerprints(
             hydrometeor_initialization["retained_correspondence"].values(),
             lambda name: getattr(state, name))
@@ -6797,6 +7126,11 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
     # would hold here: the analyzed QNWFA just installed, the climatology,
     # or zero ahead of thompson_init's synthetic profile.
     mark_timing("surface_and_aerosol_initialization")
+    if hydrometeors and number_moments and int(cfg.mp_physics) != 10:
+        # Analysed numbers lost to the source's packing count as none (Morrison's closure below has its own test).
+        from woof.ingest import handover_numbers as _handover
+        if _handover.closure_active(cfg):
+            hydrometeor_initialization["lost_numbers"] = _handover.drop_lost_numbers(int(cfg.mp_physics), state)
     if hydrometeors and closure_pairs:
         # Thompson's rows in every mode, TEMPO's and graupel-hail's under HN1
         # (woof.boundary_fields.cold_start_number_pairs).
@@ -6846,29 +7180,31 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
                 for key in ("graupel_number_seed", "graupel_volume_seed"):
                     closure_receipt[key] = graupel[key]
         hydrometeor_initialization["cold_start_moment_closure"] = closure_receipt
-    elif int(cfg.mp_physics) == 10:
+    elif int(cfg.mp_physics) in MORRISON_FAMILY_NUMBERS:
         # Morrison: real.exe seeds no number, and a mass at N = 0 is sized
         # at the slope limit (woof/ingest/handover_numbers.py).  The
-        # droplet number is the scheme's own diagnostic NDCNST everywhere;
-        # rain, ice, snow and graupel are diagnosed where an analysed mass
+        # droplet number is the scheme's own NDCNST: everywhere for mp=10,
+        # whose number is a diagnostic, and where there is cloud water for
+        # mp=40, whose number is transported.
+        # Rain, ice, snow and graupel are diagnosed where an analysed mass
         # has no number, on every forcing frame, so the ring that carries
         # the mass carries its number (woof.boundary_fields).
         from woof.ingest import handover_numbers as _handover
         if _handover.closure_active(cfg):
-            if getattr(state, "nc", None) is not None:
+            family = _handover.MORRISON_FAMILY_NUMBERS[int(cfg.mp_physics)]
+            nc_everywhere = ("qc", "nc") not in family
+            if nc_everywhere and getattr(state, "nc", None) is not None:
                 state.nc[...] = state_xp.asarray(
                     state_xp.float32(_handover.MORRISON_NDCNST_PER_CM3 * 1.0e6)
                     * state_xp.asarray(alpha, dtype=state_xp.float32),
                     dtype=state_xp.float32)
             if hydrometeors:
-                masses = {m: getattr(state, m) for m, _ in
-                          _handover.MORRISON_HANDOVER_NUMBERS
+                masses = {m: getattr(state, m) for m, _ in family
                           if getattr(state, m, None) is not None}
-                numbers = {n: getattr(state, n) for _, n in
-                           _handover.MORRISON_HANDOVER_NUMBERS
+                numbers = {n: getattr(state, n) for _, n in family
                            if getattr(state, n, None) is not None}
                 closure_receipt = _handover.close_numbers(
-                    10, masses, numbers,
+                    int(cfg.mp_physics), masses, numbers,
                     rho=lambda idx: 1.0 / _handover.take(
                         alpha, idx, masses["qr"].shape).astype("float64"),
                     temperature=lambda idx: _handover.temperature_from_theta(
@@ -6876,7 +7212,9 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
                         _handover.take(total_pressure_h, idx, masses["qr"].shape)),
                     rimed=int(getattr(cfg, "morr_rimed_ice", 1)))
                 if closure_receipt is not None and not boundary_only:
-                    closure_receipt["droplet_number"] = "NDCNST/rho everywhere"
+                    closure_receipt["droplet_number"] = (
+                        "NDCNST/rho everywhere" if nc_everywhere else
+                        "NDCNST/rho where cloud water has no number")
                     hydrometeor_initialization["cold_start_moment_closure"] = closure_receipt
     mark_timing("cold_start_moment_closure")
     # CUDA transforms may feed a host setup state. Transfer their FP32
@@ -6944,6 +7282,7 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
     result = RealInitResult(
         state=state, coord=coord, base=host_base,
         surface_pressure=surface_pressure, surface_qv=published_surface_qv,
+        surface_temperature=surface_temperature,
         dry_mass=dry_mass, dry_pressure=dry_pressure,
         total_pressure=total_pressure_h, total_geopotential=total_phi,
         total_specific_volume=alpha,

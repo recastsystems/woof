@@ -36,3 +36,30 @@ from __future__ import annotations
 import threading
 
 NETCDF = threading.RLock()
+
+
+def engine_soundings(module=None):
+    """``woof.soundings`` with its in-process netCDF reads (``inventory``) under :data:`NETCDF`.
+
+    THE BREAKAGE THIS PREVENTS (0.7.15 freeze recordings on gpuwm 3.0.20, 21 Dec 2026): gpuwm 3.0.20's
+    ``soundings.inventory`` opens every history file with netCDF4 to leave out the light ones before its renderer runs
+    (``_carries_sounding_state``), and ``write_columns`` and ``render_run`` call it in the calling process.  The products
+    door writes each view's column store from its own thread, so two views of a global run opened netCDF at once and
+    the process died in HDF5 (segmentation fault in libhdf5) at its products: global-default, mesoscale_reference and
+    convection_permitting on CUDA 12, and an ensemble after its first member's products.  The engine's file walk is
+    short and computes nothing, so it holds the lock whole; the renderer it starts runs in a process of its own, outside
+    it.  ``module``: the soundings module to guard (a test's stand-in); default the installed engine's."""
+
+    if module is None:
+        import importlib
+        module = importlib.import_module("woof.soundings")
+    inventory = getattr(module, "inventory", None)
+    if inventory is not None and not getattr(inventory, "_hex_netcdf_lock", False):
+        def locked(*args, **kwargs):
+            with NETCDF:
+                return inventory(*args, **kwargs)
+        locked._hex_netcdf_lock = True
+        locked.__wrapped__ = inventory
+        locked.__doc__ = inventory.__doc__
+        module.inventory = locked
+    return module

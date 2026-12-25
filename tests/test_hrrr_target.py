@@ -119,8 +119,8 @@ def test_target_domain_vertical_count_is_parameterized(nz):
 def test_required_window_covers_parabolic_and_surface_halos():
     legacy = required_hrrr_source_window(
         HrrrTargetDomain.legacy_500x500())
-    assert legacy.bridge_tuple() == (793, 975, 327, 509)
-    assert (legacy.ny, legacy.nx) == (183, 183)
+    assert legacy.bridge_tuple() == (793, 974, 327, 509)
+    assert (legacy.ny, legacy.nx) == (183, 182)
     assert legacy.surface_fallback_radius_cells == 8
 
     relocated = required_hrrr_source_window(_target())

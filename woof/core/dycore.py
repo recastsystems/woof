@@ -38,11 +38,12 @@ from woof.forecast_gpu import require_forecast_gpu
 import numpy as np
 
 from woof.grid_requirements import FIFTH_ORDER_STENCIL_AXIS, boundary_axis
+from woof.numerics import is_strict
 from woof.config import (RunConfig, constant_k_mixing_active,
                           validate_km_opt, wrf_mixing_package_active)
 from woof.wrf_exact import (ENABLED as WRF_EXACT, DIAGNOSTICS_ENABLED,
                             BIGSTEP_ENABLED, DIFFUSION_ENABLED)
-from woof.core import arwen_plus, constants as c
+from woof.core import arwen_plus, constants as c, joined_planes
 from woof.core.passive_tracer_contract import TRACER_NAMES, active_tracers
 from woof.core.diff6_edge_workspace import (
     DIFF6_EDGE_HALO, diff6_edge_slope,
@@ -62,7 +63,8 @@ if cp is not None:
     from woof.core.advection import (add_advection_tendencies,
                                       launch_flux_div_scalar, launch_flux_div_u,
                                       launch_flux_div_v, launch_flux_div_w,
-                                      vertical_orders, scalar_horizontal_order)
+                                      vertical_orders, scalar_horizontal_order,
+                                      theta_weno as _theta_weno)
     from woof.core.diagnostics import update_diagnostics
     from woof.core import ieva
     from woof.core.bandwidth_glue import (
@@ -79,7 +81,7 @@ if cp is not None:
     from woof.core.physics import physics_enabled
     from woof.core import tke_budget
     from woof.core.uh_diag import update_up_heli_max
-    from woof.ingest.lateral_bc import (apply_state_boundary_values,
+    from woof.ingest.lateral_bc import (apply_state_boundary_values, enter_step as _enter_boundary_step,
                                          apply_state_lateral_boundaries,
                                          capture_folded_relaxation)
 
@@ -202,6 +204,27 @@ def _boundary_forced(cfg: RunConfig) -> bool:
     """WRF ``specified_bdy``: external specified OR nested forcing."""
     return bool(getattr(cfg, "specified", False)
                 or getattr(cfg, "nested", False))
+
+
+def geopotential_edge(cfg: RunConfig) -> int:
+    """The ``specified`` word of the geopotential advection kernels.
+
+    0 without forced edges, 1 for WRF's arms (strict numerics), 2 for the
+    default's.  WRF's ``rhs_ph`` narrows its fifth-order x loop for open and
+    specified edges but gives the third column back its fourth-order term for
+    open edges alone, where the third row has it for both
+    (module_big_step_utilities_em.F v4.8.0 :1973/:1997 against :1819/:1850).
+    A specified or nested domain therefore moved no geopotential along x at
+    ``i = 2`` and ``nx - 3``.  Its third- and fourth-order x loop does not know
+    a specified edge at all (:1685-1686 against y's :1594-1595): the two outer
+    columns read the opposite edge's geopotential, and the second one is
+    advected twice, by the fourth-order term and by the second-order one.  The
+    default runs the same terms in x and in y.
+    """
+    if not _boundary_forced(cfg):
+        return 0
+    from woof import numerics
+    return 1 if numerics.strict_promised() else 2
 
 
 def _omega_ref(state: DomainState, cfg: RunConfig,
@@ -880,7 +903,7 @@ def _launch_slow_geopotential(state: DomainState, cfg: RunConfig,
             state.msft, state.msfu, state.msfv,
             DTYPE(0.25 * rdx), DTYPE(0.25 * rdy),
             np.int32(state.has_msf), np.int32(_boundary_x(cfg)),
-            np.int32(_boundary_y(cfg)), np.int32(_boundary_forced(cfg)),
+            np.int32(_boundary_y(cfg)), np.int32(geopotential_edge(cfg)),
             np.int32(cfg.h_sca_adv_order), np.int32(add_vertical),
             np.int32(state.phb.ndim == 3),
             np.int32(nz), np.int32(ny), np.int32(nx)))
@@ -908,7 +931,7 @@ def _launch_slow_geopotential_faces(state: DomainState, cfg: RunConfig,
             state.msft, state.msfu, state.msfv,
             DTYPE(0.25 * rdx), DTYPE(0.25 * rdy),
             np.int32(state.has_msf), np.int32(_boundary_x(cfg)),
-            np.int32(_boundary_y(cfg)), np.int32(_boundary_forced(cfg)),
+            np.int32(_boundary_y(cfg)), np.int32(geopotential_edge(cfg)),
             np.int32(cfg.h_sca_adv_order), np.int32(state.phb.ndim == 3),
             np.int32(nz), np.int32(ny), np.int32(nx)))
 
@@ -923,7 +946,7 @@ def _launch_open_geopotential(state, cfg, ww, *, add_vertical, mux=None, muy=Non
          state.c1f, state.c2f, state.cfn, state.cfn1, state.msft, state.msfu, state.msfv,
          mux if supplied else state.mup, muy if supplied else state.mup,
          DTYPE(0.25 / cfg.dx), DTYPE(0.25 / cfg.dy), np.int32(state.has_msf),
-         np.int32(_boundary_x(cfg)), np.int32(_boundary_y(cfg)), np.int32(_boundary_forced(cfg)), np.int32(supplied),
+         np.int32(_boundary_x(cfg)), np.int32(_boundary_y(cfg)), np.int32(geopotential_edge(cfg)), np.int32(supplied),
          np.int32(add_vertical), np.int32(cfg.h_sca_adv_order), np.int32(state.phb.ndim == 3),
          np.int32(nz), np.int32(ny), np.int32(nx)))
 
@@ -952,7 +975,7 @@ def _arwen_plus_advection():
 def _add_slow_tendencies(state: DomainState, cfg: RunConfig,
                          ru: cp.ndarray, rv: cp.ndarray,
                          ww: cp.ndarray, *, cq=None, implicit=None,
-                         weno=False) -> None:
+                         weno=False, theta_weno=False) -> None:
     """Accumulate the RK stage forcings R^t* into the coupled tendencies.
 
     General hybrid/terrain reduction of WRF ``rk_tendency``: flux-form
@@ -977,10 +1000,14 @@ def _add_slow_tendencies(state: DomainState, cfg: RunConfig,
     ``implicit`` (a :class:`woof.core.ieva.DynamicsSplit`, the last RK
     substep with ``zadvect_implicit = 1``) runs WRF's IEVA order instead:
     see :func:`_add_slow_tendencies_ieva`.
+
+    ``theta_weno`` (the last RK stage with ``moist_adv_opt`` or
+    ``scalar_adv_opt`` 3 or 4) moves theta with WRF's advect_scalar_weno,
+    as module_em.F rk_tendency does; the four launches then stay separate.
     """
     if implicit is not None:
         _add_slow_tendencies_ieva(state, cfg, ru, rv, ww, implicit, cq=cq,
-                                  weno=weno)
+                                  weno=weno, theta_weno=theta_weno)
         return
     if WRF_EXACT:
         theta_transport = state.thp
@@ -991,19 +1018,15 @@ def _add_slow_tendencies(state: DomainState, cfg: RunConfig,
                            else state.total_theta())
     vsca, vmom = vertical_orders(cfg)
     # ARWEN_PLUS (experimental, opt-in): the four launches as two.
-    if not (arwen_plus.on("ARWEN_PLUS_ADVECTION") and _arwen_plus_advection().launch(
-            state, cfg, theta_transport, ru, rv, ww,
-            specified=bool(_boundary_x(cfg) and _boundary_y(cfg) and _boundary_forced(cfg)),
-            vsca=vsca, vmom=vmom, h_sca=scalar_horizontal_order(cfg),
-            h_mom=getattr(cfg, "h_mom_adv_order", 5), weno=weno,
-            theta_offset=(not WRF_EXACT and cfg.h_sca_adv_order == 0))):
+    if theta_weno or not _arwen_plus_advects(state, cfg, theta_transport, ru, rv, ww, vsca=vsca, vmom=vmom, weno=weno):
         launch_flux_div_scalar(theta_transport, ru, rv, ww, state.rth_t,
                                state, cfg.dx, cfg.dy,
                                open_x=_boundary_x(cfg), open_y=_boundary_y(cfg),
                                msf=state.msft, has_msf=state.has_msf,
                                spec=_boundary_forced(cfg), vorder=vsca,
                                horder=scalar_horizontal_order(cfg),
-                               theta_offset=(not WRF_EXACT and cfg.h_sca_adv_order == 0))
+                               theta_offset=(not WRF_EXACT and cfg.h_sca_adv_order == 0),
+                               weno=theta_weno)
         launch_flux_div_u(state.u, ru, rv, ww, state.ru_t, state, cfg.dx, cfg.dy,
                           open_x=_boundary_x(cfg), open_y=_boundary_y(cfg),
                           msf=state.msfu, has_msf=state.has_msf,
@@ -1023,7 +1046,7 @@ def _add_slow_tendencies(state: DomainState, cfg: RunConfig,
     if cq is None:
         cq = prepare_moist_cq(state, cfg)
     if not WRF_EXACT:
-        if arwen_plus.on("ARWEN_PLUS_RK3_SLOW"):
+        if arwen_plus.on("ARWEN_PLUS_RK3_SLOW", cfg):
             from woof.core import arwen_plus_rk3_slow
             if arwen_plus_rk3_slow.slow_applies(state, cfg):
                 _validate_geopotential_config(cfg, state.p.shape[2], state.p.shape[1])
@@ -1069,10 +1092,20 @@ def _add_slow_tendencies(state: DomainState, cfg: RunConfig,
         add_coriolis_curvature(state, cfg, ru, rv)
 
 
+def _arwen_plus_advects(state, cfg, theta, ru, rv, ww, *, vsca, vmom, weno) -> bool:
+    """The stage's theta, u, v and w advection as WOOF-ArWen+'s two launches; False when the four ordinary ones must."""
+    return bool(arwen_plus.on("ARWEN_PLUS_ADVECTION", cfg) and _arwen_plus_advection().launch(
+        state, cfg, theta, ru, rv, ww,
+        specified=bool(_boundary_x(cfg) and _boundary_y(cfg) and _boundary_forced(cfg)),
+        vsca=vsca, vmom=vmom, h_sca=scalar_horizontal_order(cfg),
+        h_mom=getattr(cfg, "h_mom_adv_order", 5), weno=weno,
+        theta_offset=(not WRF_EXACT and cfg.h_sca_adv_order == 0)))
+
+
 def _add_slow_tendencies_ieva(state: DomainState, cfg: RunConfig,
                               ru: cp.ndarray, rv: cp.ndarray,
                               ww: cp.ndarray, ctx, *, cq=None,
-                              weno=False) -> None:
+                              weno=False, theta_weno=False) -> None:
     """WRF ``rk_tendency`` on an IEVA substep (module_em.F:436-745).
 
     The explicit operators advect with the explicit share of the eta mass
@@ -1097,32 +1130,35 @@ def _add_slow_tendencies_ieva(state: DomainState, cfg: RunConfig,
     # vert_order fluxes; the implicit share is the first-order solve).
     vsca, vmom = vertical_orders(cfg)
 
-    def theta_flux(field, ru_, rv_, w_, tend, *, horder=None):
+    def theta_flux(field, ru_, rv_, w_, tend, *, horder=None, weno_flux=False):
         launch_flux_div_scalar(field, ru_, rv_, w_, tend,
                                state, cfg.dx, cfg.dy,
                                open_x=_boundary_x(cfg),
                                open_y=_boundary_y(cfg),
                                msf=state.msft, has_msf=state.has_msf,
                                spec=_boundary_forced(cfg), vorder=vsca,
-                           horder=scalar_horizontal_order(cfg) if horder is None else horder)
+                           horder=scalar_horizontal_order(cfg) if horder is None else horder,
+                               weno=weno_flux)
 
     theta_t = ieva.theta_minus_t0(state)
-    theta_flux(theta_t, ru, rv, wwE, state.rth_t)
-    launch_flux_div_u(state.u, ru, rv, wwE, state.ru_t, state, cfg.dx, cfg.dy,
-                      open_x=_boundary_x(cfg), open_y=_boundary_y(cfg),
-                      msf=state.msfu, has_msf=state.has_msf,
-                      spec=_boundary_forced(cfg), vorder=vmom, weno=weno,
-                      horder=getattr(cfg, "h_mom_adv_order", 5))
-    launch_flux_div_v(state.v, ru, rv, wwE, state.rv_t, state, cfg.dx, cfg.dy,
-                      open_x=_boundary_x(cfg), open_y=_boundary_y(cfg),
-                      msf=state.msfv, has_msf=state.has_msf,
-                      spec=_boundary_forced(cfg), vorder=vmom, weno=weno,
-                      horder=getattr(cfg, "h_mom_adv_order", 5))
-    launch_flux_div_w(state.w, ru, rv, wwE, state.rw_t, state, cfg.dx, cfg.dy,
-                      open_x=_boundary_x(cfg), open_y=_boundary_y(cfg),
-                      msf=state.msft, has_msf=state.has_msf,
-                      spec=_boundary_forced(cfg), vorder=vsca, weno=weno,
-                      horder=scalar_horizontal_order(cfg))
+    # ARWEN_PLUS: the four launches as two, with the explicit share of the mass flux
+    if theta_weno or not _arwen_plus_advects(state, cfg, theta_t, ru, rv, wwE, vsca=vsca, vmom=vmom, weno=weno):
+        theta_flux(theta_t, ru, rv, wwE, state.rth_t, weno_flux=theta_weno)
+        launch_flux_div_u(state.u, ru, rv, wwE, state.ru_t, state, cfg.dx, cfg.dy,
+                          open_x=_boundary_x(cfg), open_y=_boundary_y(cfg),
+                          msf=state.msfu, has_msf=state.has_msf,
+                          spec=_boundary_forced(cfg), vorder=vmom, weno=weno,
+                          horder=getattr(cfg, "h_mom_adv_order", 5))
+        launch_flux_div_v(state.v, ru, rv, wwE, state.rv_t, state, cfg.dx, cfg.dy,
+                          open_x=_boundary_x(cfg), open_y=_boundary_y(cfg),
+                          msf=state.msfv, has_msf=state.has_msf,
+                          spec=_boundary_forced(cfg), vorder=vmom, weno=weno,
+                          horder=getattr(cfg, "h_mom_adv_order", 5))
+        launch_flux_div_w(state.w, ru, rv, wwE, state.rw_t, state, cfg.dx, cfg.dy,
+                          open_x=_boundary_x(cfg), open_y=_boundary_y(cfg),
+                          msf=state.msft, has_msf=state.has_msf,
+                          spec=_boundary_forced(cfg), vorder=vsca, weno=weno,
+                          horder=scalar_horizontal_order(cfg))
     ieva.solve_u(state, cfg, ctx)
     ieva.solve_v(state, cfg, ctx)
     ieva.solve_theta(state, cfg, ctx)
@@ -1145,12 +1181,21 @@ def _add_slow_tendencies_ieva(state: DomainState, cfg: RunConfig,
     except (ValueError, NotImplementedError):
         _launch_slow_geopotential_vertical(state, wwE)
         raise
-    _launch_slow_geopotential(state, cfg, wwE, add_vertical=True)
+    from woof.core import dycore_fast as _dycore_fast
+    fused = (not WRF_EXACT and (arwen_plus.on("ARWEN_PLUS_RK3_SLOW", cfg) or _dycore_fast.slow_enabled())
+             and _dycore_fast.slow_applies(state, cfg))
+    if fused:
+        _dycore_fast.launch_slow_geopotential(state, cfg, wwE)
+    else:
+        _launch_slow_geopotential(state, cfg, wwE, add_vertical=True)
     ieva.solve_ph(state, cfg, ctx)
     ieva.solve_w(state, cfg, ctx)
 
     if cq is None:
         cq = prepare_moist_cq(state, cfg)
+    if fused:
+        _dycore_fast.launch_slow_gradients(state, cfg, ru, rv, cq)
+        return
     _launch_slow_pgf(state, cfg, cq=cq)
     _launch_slow_buoyancy(state, cfg)
     if state.rotational:
@@ -1294,10 +1339,11 @@ def add_rhs_ph_hadv(state: DomainState, cfg: RunConfig,
         ``open_ys .or. specified``); [3, ny-4] 5th/6th interior
         (:1780-1781 narrowing);
       x cols:  0, nx-1 nothing; 1, nx-2 2nd order (:2023-2048);
-        2, nx-3 NOTHING, WRF's 4th-order x pickups are gated on
+        2, nx-3 4th order 1/12 as the rows have, except under strict
+        numerics, which keeps WRF: its 4th-order x pickups are gated on
         ``open_xs``/``open_xe`` ONLY (:1973, :1997), so a specified run
-        skips those columns entirely (binding v4.6.1 quirk, transcribed
-        as-is); [3, nx-4] 5th/6th interior (:1937-1938).
+        skips those columns (:func:`geopotential_edge`);
+        [3, nx-4] 5th/6th interior (:1937-1938).
 
     Radiative open boundaries with order 5 are not wired (they need WRF's
     boundary-row ph_old upwind terms, :2085-2178); config validation and
@@ -1513,12 +1559,70 @@ def launch_wrf_smag2d_km(state: DomainState, cfg: RunConfig,
             grid, (_TPB, 1, 1), tuple(common + [d11, d22, d12, xkmh, xkhh,
                 DTYPE(cfg.tc_horizontal_length_m), DTYPE(_PRANDTL),
                 DTYPE(cfg.dt), DTYPE(cfg.mix_upper_bound)] + dims))
+    pairs = [(xkmh, xkhh)]
+    if smag2d_vertical_pair(cfg):
+        # smag2d_km's own vertical pair, xkmv = xkmh and xkhv = 0
+        # (module_diffusion_em.F smag2d_km), which the layer raises to its
+        # vertical value: w's horizontal stress and, PBL off, the vertical
+        # mixing read it.
+        xkmv = state.scratch((nz, ny, nx), "smag_kmv")
+        xkhv = state.scratch((nz, ny, nx), "smag_khv")
+        xkmv[...] = xkmh
+        xkhv.fill(0)
+        launch_wrf_cal_dampkm(state, cfg, xkmh, xkhh, xkmv, xkhv, time_t=time_t)
+        pairs.append((xkmv, xkhv))
+    elif cfg.damp_opt == 1:
+        launch_wrf_cal_dampkm(state, cfg, xkmh, xkhh, time_t=time_t)
     if _boundary_x(cfg) or _boundary_y(cfg):
-        get_kernel("smag2d", "wrf_smag_km_bc")(
-            grid, (_TPB, 1, 1),
-            (xkmh, xkhh, np.int32(nz), np.int32(ny), np.int32(nx),
-             np.int32(_boundary_x(cfg)), np.int32(_boundary_y(cfg))))
+        for pair in pairs:
+            get_kernel("smag2d", "wrf_smag_km_bc")(
+                grid, (_TPB, 1, 1),
+                pair + (np.int32(nz), np.int32(ny), np.int32(nx),
+                        np.int32(_boundary_x(cfg)), np.int32(_boundary_y(cfg))))
     return d11, d22, d12
+
+
+def smag2d_vertical_pair(cfg: RunConfig) -> bool:
+    """Whether ``km_opt = 4`` keeps a vertical coefficient pair apart from
+    ``xkmh``: under ``diff_opt = 2`` with ``damp_opt = 1``, whose layer
+    raises xkmv and xkhv by less than xkmh and xkhh (WRF cal_dampkm).
+    Everywhere else smag2d_km's xkmv is xkmh and its xkhv zero."""
+    return cfg.km_opt == 4 and cfg.diff_opt == 2 and cfg.damp_opt == 1
+
+
+def damp_layer_columns(cfg: RunConfig, ny: int, nx: int) -> tuple[int, int, int, int]:
+    """``(i0, i1, j0, j1)``, 0-based and inclusive: the mass columns WRF's
+    ``cal_dampkm`` damps (module_diffusion_em.F:1407-1418).  A specified or
+    nested domain leaves its outer ``spec_bdy_width - 1`` rows alone."""
+    i0, i1, j0, j1 = 0, nx - 1, 0, ny - 1
+    if cfg.specified or cfg.nested:
+        width = int(cfg.spec_bdy_width)
+        i0, j0 = max(i0, width - 1), max(j0, width - 1)
+        i1, j1 = min(i1, nx - width), min(j1, ny - width)
+    return i0, i1, j0, j1
+
+
+def launch_wrf_cal_dampkm(state: DomainState, cfg: RunConfig, xkmh, xkhh,
+                          xkmv=None, xkhv=None, *, time_t: bool) -> None:
+    """WRF ``cal_dampkm``, ``damp_opt = 1`` (kernels/damp_km.cu): the
+    diffusive upper damping layer raises the coefficients the mixing scheme
+    just filled, before their boundary rows, as WRF's ``calculate_km_kh``
+    does.  ``xkmv``/``xkhv`` where the route keeps a vertical pair."""
+    nz, ny, nx = xkmh.shape
+    i0, i1, j0, j1 = damp_layer_columns(cfg, ny, nx)
+    if i1 < i0 or j1 < j0:
+        return
+    php = getattr(state, "php0" if time_t else "php")
+    null = np.uint64(0)
+    get_kernel("damp_km", "wrf_cal_dampkm")(
+        ((nx + _TPB - 1) // _TPB, ny, 1), (_TPB, 1, 1),
+        (php, state.phb, state.msft, xkmh, xkhh,
+         null if xkmv is None else xkmv, null if xkhv is None else xkhv,
+         DTYPE(cfg.dx), DTYPE(cfg.dy), DTYPE(cfg.dt),
+         DTYPE(cfg.dampcoef), DTYPE(cfg.zdamp),
+         np.int32(nz), np.int32(ny), np.int32(nx),
+         np.int32(state.phb.ndim == 3),
+         np.int32(i0), np.int32(i1), np.int32(j0), np.int32(j1)))
 
 
 def isotropic_km_constants(khdif: float, kvdif: float,
@@ -1576,6 +1680,12 @@ def launch_wrf_isotropic_km(state: DomainState, cfg: RunConfig,
     xkhh.fill(khh)
     state.scratch((nz, ny, nx), "smag_kmv").fill(kmv)
     state.scratch((nz, ny, nx), "smag_khv").fill(khv)
+    if cfg.damp_opt == 1:
+        # calculate_km_kh raises isotropic_km's constants in the upper layer.
+        launch_wrf_cal_dampkm(state, cfg, xkmh, xkhh,
+                              state.scratch((nz, ny, nx), "smag_kmv"),
+                              state.scratch((nz, ny, nx), "smag_khv"),
+                              time_t=time_t)
     return d11, d22, d12
 
 
@@ -1653,7 +1763,7 @@ def launch_wrf_tke_km(state: DomainState, cfg: RunConfig,
     ``smag_khv``).  BN2 borrows the ``diff6_x`` prefix exactly as the
     km_opt=3 launcher and stays live through the tke_rhs launch (both
     precede the u/v horizontal staging).  Returns the (d11, d22, d12)
-    deformation triple.
+    deformation triple.  Default numerics count the slope in the diff_opt=2 cap.
     """
     nz, ny, nx = xkmh.shape
     n_mass = nz * ny * nx
@@ -1688,7 +1798,9 @@ def launch_wrf_tke_km(state: DomainState, cfg: RunConfig,
             DTYPE(cfg.mix_upper_bound), np.int32(cfg.mix_isotropic),
             DTYPE(_tke_seed(cfg)),
             xkmh, xkhh, xkmv, xkhv,
-        ] + dims))
+        ] + dims + [np.int32(cfg.diff_opt == 2 and not is_strict())]))
+    if cfg.damp_opt == 1:
+        launch_wrf_cal_dampkm(state, cfg, xkmh, xkhh, xkmv, xkhv, time_t=time_t)
     if _boundary_x(cfg) or _boundary_y(cfg):
         for pair in ((xkmh, xkhh), (xkmv, xkhv)):
             get_kernel("smag2d", "wrf_smag_km_bc")(
@@ -1709,7 +1821,10 @@ def launch_wrf_tke_km(state: DomainState, cfg: RunConfig,
     )
     dummy = state.mup0
     ustm = fields.get("ustm", dummy)
-    hfx = fields.get("hfx", dummy)
+    hfx = dummy
+    if "hfx" in fields:
+        from woof.core import pbl_budget
+        hfx = pbl_budget.tke_buoyancy_flux(state, cfg, fields, pbl_budget.mixing_heat_flux(state, cfg, fields), time_t=time_t)
     rtke = state.scratch((nz, ny, nx), "smag_rtke")
     mut = state.scratch((ny, nx), "smag_mut")
     mut[...] = state.mub2d + (state.mup0 if time_t else state.mup)
@@ -1749,7 +1864,11 @@ def launch_wrf_smag3d_km(state: DomainState, cfg: RunConfig,
     invariant (D13/D23/D33 included, off-diagonal tensors averaged to mass
     points before squaring), the ``sqrt(max(0, D^2 - N^2/Pr))`` buoyancy
     reduction, and WRF's two ``mix_isotropic`` mixing-length branches with
-    their exact floors and ``mix_upper_bound/dt`` caps.  BN2 briefly
+    their exact floors and ``mix_upper_bound/dt`` caps.  Default numerics
+    tighten the horizontal cap by the coordinate surface's slope
+    (smag2d.cu ``wrf_slope_number``), without which the explicit step
+    diverges on 3 km terrain as native WRF's does; strict numerics keep
+    WRF's cap.  BN2 briefly
     borrows the ``diff6_x`` face workspace prefix (dead until the u/v
     horizontal staging that follows the K computation).  Returns the
     (d11, d22, d12) deformation triple exactly as the km_opt=4 launcher.
@@ -1784,12 +1903,14 @@ def launch_wrf_smag3d_km(state: DomainState, cfg: RunConfig,
             DTYPE(cfg.c_s), DTYPE(_PRANDTL), DTYPE(cfg.dt),
             DTYPE(cfg.mix_upper_bound), np.int32(cfg.mix_isotropic),
             d11, d22, d12, bn2, xkmh, xkhh, xkmv, xkhv,
-        ] + dims))
+        ] + dims + [np.int32(cfg.diff_opt == 2 and not is_strict())]))
     if cfg.tc_horizontal_length_m:
         get_kernel("tc_mixing", "tc_horizontal_km")(
             grid, (_TPB, 1, 1), tuple(common + [d11, d22, d12, xkmh, xkhh,
                 DTYPE(cfg.tc_horizontal_length_m), DTYPE(_PRANDTL),
                 DTYPE(cfg.dt), DTYPE(cfg.mix_upper_bound)] + dims))
+    if cfg.damp_opt == 1:
+        launch_wrf_cal_dampkm(state, cfg, xkmh, xkhh, xkmv, xkhv, time_t=time_t)
     if _boundary_x(cfg) or _boundary_y(cfg):
         for pair in ((xkmh, xkhh), (xkmv, xkhv)):
             get_kernel("smag2d", "wrf_smag_km_bc")(
@@ -1896,6 +2017,32 @@ def launch_wrf_smag2d_hd(state: DomainState, cfg: RunConfig, f, xk, tend,
         grid, (_TPB, 1, 1), tuple(common + payload + tail))
 
 
+def _keeps_wrf_defects(cfg: RunConfig) -> bool:
+    """Strict numerics, and ``physics.mode = "exact"`` under any, run WRF's mixing with its defects."""
+    from woof import correct_mode
+    return (is_strict()
+            or correct_mode.resolution_of(cfg).mode == correct_mode.PHYSICS_MODE_EXACT)
+
+
+def _horizontal_closure_mixes_vertically(cfg: RunConfig) -> bool:
+    """Whether the PBL-off path mixes u, v and w up the column.
+
+    Always, but for km_opt=4 under default numerics.  That closure is a
+    horizontal one (WRF README.namelist: "horizontal Smagorinsky first order
+    closure"): its coefficient is c_s^2 times the cell AREA times the
+    horizontal deformation.  Since v4.2 WRF's smag2d_km copies it into xkmv
+    for horizontal_diffusion_w_2 ("this is used for hor. diff. of w",
+    module_diffusion_em.F:2020) and leaves xkhv at 0, but with the PBL off
+    vertical_diffusion_2 then picks the same xkmv up for u, v and w.  At
+    3 km over layers of 20 to 50 m that is K dt/dz^2 of 17 to 170 against the
+    explicit limit of 0.5: a real 3 km start reached 216 m/s in one 27 s step
+    and was not finite in the next.  Heat and moisture never had that mixing.
+    Default numerics keep the surface stress and fluxes and leave the
+    interior alone; :func:`_keeps_wrf_defects` runs WRF's rows.
+    """
+    return cfg.km_opt != 4 or _keeps_wrf_defects(cfg)
+
+
 def launch_wrf_smag2d_vertical(
         state: DomainState, cfg: RunConfig, km, *,
         ru, rv, rw, rth, rqv, time_t: bool,
@@ -1905,21 +2052,24 @@ def launch_wrf_smag2d_vertical(
     path (module_first_rk_step_part2.F:1011-1074).
 
     km_opt=4: ``smag2d_km`` defines ``xkmv=xkmh`` and ``xkhv=0``, so only
-    u/v/w have interior vertical stresses (``kmv``/``khv`` omitted).
+    u/v/w have interior vertical stresses (``kmv``/``khv`` omitted), and
+    default numerics leave them out: see
+    :func:`_horizontal_closure_mixes_vertically`.
     km_opt=2/3 passes ``kmv`` (vertical momentum K, consumed by the tau13/
     tau23 operators) and
     ``khv`` plus ``scalar_rows`` -- ``(field, tendency, full_theta)``
     triples mixed by ``vertical_diffusion_s`` with the vertical scalar K.
 
-    Declared divergence: WRF's ``vertical_diffusion_2`` passes ``xkmh``
-    to ``vertical_diffusion_w_2`` (module_diffusion_em.F:4145-4155).
-    This launcher passes ``xkmv`` unless the caller names ``w_km``: the
-    tau33 flux contains the vertical derivative of w and uses the vertical
-    momentum coefficient, as do the tau13/tau23 vertical stresses. The
-    coefficients coincide for km_opt=4. The compiled WRF leaf fixtures
-    compare identical coefficient inputs; the driver fixtures retain WRF's
-    original coefficient choice.  km_opt=1 passes ``w_km = xkmh`` and so
-    runs WRF's choice (tools/wrf_diffusion_oracle/km1_README.md).
+    Declared divergence of default numerics: WRF's ``vertical_diffusion_2``
+    passes ``xkmh`` to ``vertical_diffusion_w_2``
+    (module_diffusion_em.F:4145-4155).  This launcher passes ``xkmv`` unless
+    the caller names ``w_km``: the tau33 flux contains the vertical
+    derivative of w and uses the vertical momentum coefficient, as do the
+    tau13/tau23 vertical stresses. The coefficients coincide for km_opt=4.
+    The compiled WRF leaf fixtures compare identical coefficient inputs; the
+    driver fixtures retain WRF's original coefficient choice.  Strict
+    numerics and km_opt=1 pass ``w_km = xkmh`` and so run WRF's choice
+    (tools/wrf_diffusion_oracle/km1_README.md).
 
     A ``None`` target skips that row's interior launch, and ``surface =
     False`` skips the surface arms; km_opt=1 uses both to keep WRF's
@@ -1947,10 +2097,11 @@ def launch_wrf_smag2d_vertical(
     launches = (
         ("wrf_smag_vd_u", kmv, ru, (nx + 1, ny, nz)),
         ("wrf_smag_vd_v", kmv, rv, (nx, ny + 1, nz)),
-        # DIVERGENCE, deliberate, for km_opt=2/3.  WRF hands
-        # vertical_diffusion_w_2 xkmh (module_diffusion_em.F:4145-4155);
-        # woof hands it xkmv there.  See this function's docstring and the
-        # compiled WRF driver fixtures.  km_opt=1 passes w_km = xkmh.
+        # DIVERGENCE, deliberate, for km_opt=2/3 under default numerics.
+        # WRF hands vertical_diffusion_w_2 xkmh
+        # (module_diffusion_em.F:4145-4155); woof hands it xkmv there.  See
+        # this function's docstring and the compiled WRF driver fixtures.
+        # Strict numerics and km_opt=1 pass w_km = xkmh.
         ("wrf_smag_vd_w", w_km, rw, (nx, ny, nz + 1)),
     )
     for name, xk, tendency, (nxs, nys, nlev) in launches:
@@ -2019,6 +2170,9 @@ def launch_wrf_smag2d_vertical(
                       np.int32(state.thb.ndim == 3), qfx,
                       np.int32("qfx" in fields)] if cfg.use_theta_m else []) + tail))
     apply_heat = int(isfflx == 1) and active
+    if apply_heat:
+        from woof.core import pbl_budget
+        hfx = pbl_budget.mixing_heat_flux(state, cfg, fields)
     apply_moist = int(isfflx in (1, 2)) and active
     _thermal_diffusion_kernel(cfg, "wrf_smag_surface_scalars")(
         scalar_grid, (_TPB, 1, 1),
@@ -2042,6 +2196,8 @@ def _horizontal_w_km(state: DomainState, cfg: RunConfig):
     """
     # km_opt=1's xkmv is kvdif (isotropic_km), live only while its package
     # runs; a diff6-only km_opt=1 step must not allocate the slot.
+    if smag2d_vertical_pair(cfg):
+        return state.scratch(state.p.shape, "smag_kmv")
     if cfg.km_opt not in (2, 3, 5) and not constant_k_mixing_active(cfg):
         return None
     return state.scratch(state.p.shape, "smag_kmv")
@@ -2163,7 +2319,7 @@ _DIFF6_DRY_SLOTS = frozenset(("smag_ru", "smag_rv", "smag_rw", "smag_rth"))
 
 
 #: The sixth-order filter forms (``RunConfig.diff_6th_form``), by source.
-DIFF6_FORMS = ("wrf_461", "noaa_wrf39")
+DIFF6_FORMS = ("wrf_461", "noaa_wrf39", "wrf_461_whole_step")
 
 #: The fork's Registry default for ``diff_6th_factor2`` (NOAA-EMC/HRRR
 #: v4.1.21 WRFV3.9 Registry/Registry.EM_COMMON:2629).
@@ -2241,7 +2397,14 @@ def _diff6_dt(cfg: RunConfig, slot: str) -> float:
     on as ``dt_step`` for the moist/scalar/tke rows.  Both diff6 blocks sit
     under ``rk_step == 1`` (module_em.F:800, :1378), where
     ``dt_rk = grid%dt/rk_ord`` on that first stage (solve_em.F:589-600).
-    The scalar filter is therefore rk_ord times the dry filter's strength.
+    WRF's scalar filter is therefore rk_ord times the dry filter's strength:
+    the held row acts over the whole step (rk_update_scalar's last stage), so
+    ``diff_6th_factor = 0.12`` takes 36 % of a 2dx wave out of vapour, cloud,
+    rain, numbers and TKE each step where theta and the wind lose 12 %, the
+    share the namelist defines (README.namelist: "max value 1.0 corresponds to
+    complete removal of 2dx wave in one timestep").
+
+    ``diff_6th_form = "wrf_461_whole_step"`` gives every row the whole step.
 
     The NOAA WRFV3.9 fork (``diff_6th_form = "noaa_wrf39"``) builds the
     full step inside rk_scalar_tend, ``dt = dt_rk*(rk_order - rk_step +
@@ -2255,7 +2418,7 @@ def _diff6_dt(cfg: RunConfig, slot: str) -> float:
     if diff6_fork(cfg):
         return float(np.float32(np.float32(cfg.dt) / np.float32(cfg.rk_ord))
                      * np.float32(cfg.rk_ord))
-    return cfg.dt / cfg.rk_ord
+    return cfg.dt if getattr(cfg, "diff_6th_form", "wrf_461") == "wrf_461_whole_step" else cfg.dt / cfg.rk_ord
 
 
 @_ad_seam('dycore._couple_dry_mixing_map_factor')
@@ -2319,16 +2482,23 @@ def launch_coordinate_horizontal(field, xk, mut, c1, c2, msft, msfu,
 
 
 def initialize_coordinate_reference(state, cfg, *, evolved=None) -> None:
-    """Capture WRF's t_init before the first step or streaming inventory.
+    """Store WRF's t_init, the base state's theta - 300 K, before the first step.
 
-    This reference is serialized and carried between streamed slabs. A
-    resumed state cannot reconstruct the original field from evolved theta.
+    ``start_em`` forms ``t_init = temp*(p00/pb)**(r_d/cp) - t0`` from the
+    base pressure, and ``horizontal_diffusion_3dmp`` mixes ``t - t_init``.
+    Until 3.0.20 this stored the first instant's own theta, so the pattern a
+    forecast starts with was never mixed: nothing at the first step, where
+    WRF mixes 0.16 K/h (rms) at the ground on a real 12 km start.  The
+    strict carrier holds ``thb = 300`` and keeps the base in ``_setup_thb``
+    (:func:`woof.core.state.adopt_wrf_theta_carrier`); the wrfinput door
+    stores WRF's own words before this is reached.
+
+    This reference is serialized and carried between streamed slabs.
 
     ``evolved`` says whether the state has stepped; ``None`` reads it off
     ``elapsed_seconds``.  A checkpoint passes ``False`` for a nest that has
     not started yet, and a nest born mid-run passes it at its birth: the
-    tree clock has run, but that state has never stepped, so its own theta
-    is still its initial field.
+    tree clock has run, but that state has never stepped.
     """
     if cfg.diff_opt != 1 or "diff1_theta_initial" in state._scratch:
         return
@@ -2337,11 +2507,15 @@ def initialize_coordinate_reference(state, cfg, *, evolved=None) -> None:
     if evolved:
         raise RuntimeError(
             "diff_opt=1 restart is missing its original thermal reference "
-            "diff1_theta_initial; reconstructing it from evolved theta "
-            "would change coordinate diffusion")
+            "diff1_theta_initial; a run resumed without the one it began "
+            "with would change coordinate diffusion")
     initial = state.scratch(state.thp.shape, "diff1_theta_initial")
-    initial[...] = state.thp + (state.thb.reshape((-1, 1, 1))
-                               if state.thb.ndim == 1 else state.thb)
+    base = getattr(state, "_setup_thb", None)
+    if base is None:
+        base = state.thb
+    elif not isinstance(initial, np.ndarray):
+        base = cp.asarray(base)
+    initial[...] = base.reshape((-1, 1, 1)) if base.ndim == 1 else base
     initial -= c.T0
 
 
@@ -2356,6 +2530,28 @@ def _coordinate_theta_field(state, thp):
     base = state.thb.reshape((-1, 1, 1)) if state.thb.ndim == 1 else state.thb
     theta[...] = thp + base
     theta -= c.T0
+    return theta
+
+
+def _diff6_theta_field(state, thp):
+    """The temperature WRF's sixth-order filter differences: theta - 300 K.
+
+    ``rk_tendency`` hands ``sixth_order_diffusion`` its ``t``, the departure
+    from one constant, along model surfaces.  Outside strict mode ``thp`` is
+    the departure from the base state.  Over flat ground that base is one
+    number a level and drops out of every difference; over terrain it follows
+    the ground, and filtering ``thp`` changed the heating by up to 2.7 K/h
+    on a real 12 km start.  The Smagorinsky flux adds the same base back
+    (``full_theta``), as the fused WOOF-ArWen+ kernel does for both.
+
+    The constant comes off the base first: that difference is exact, so the
+    sum is rounded as finely as WRF's own ``t``.
+    """
+    if WRF_EXACT or state.thb.ndim == 1:
+        return thp
+    theta = state.scratch(thp.shape, "diff6_m")
+    cp.subtract(state.thb, DTYPE(c.T0), out=theta)
+    theta += thp
     return theta
 
 
@@ -2546,7 +2742,7 @@ def _compute_wrf_smag_tendencies(state: DomainState, cfg: RunConfig,
     elif cfg.km_opt == 3:
         deformation = launch_wrf_smag3d_km(
             state, cfg, km, kh, time_t=time_t)
-    elif arwen_plus.on("ARWEN_PLUS_MIXING") and cfg.bl_pbl_physics != 0:
+    elif arwen_plus.on("ARWEN_PLUS_MIXING", cfg) and cfg.bl_pbl_physics != 0:
         # ARWEN_PLUS (experimental, opt-in): the same operators in fewer launches, with the
         # sixth-order filter of the mass-point scalars in theirs; returns the slots that took it.
         from woof.core import arwen_plus_mixing
@@ -2616,9 +2812,10 @@ def _compute_wrf_smag_tendencies(state: DomainState, cfg: RunConfig,
         }
         kmv = khv = None
         scalar_rows = None
-        if cfg.km_opt in (2, 3):
+        if cfg.km_opt in (2, 3) or smag2d_vertical_pair(cfg):
             # The closure's vertical pair, filled by launch_wrf_tke_km /
-            # launch_wrf_smag3d_km above.  Interior vertical scalar mixing
+            # launch_wrf_smag3d_km above (or launch_wrf_smag2d_km's raised
+            # one).  Interior vertical scalar mixing
             # covers WRF's rt_tendf row (theta reconstructed from thp+thb)
             # and every moist species (vertical_diffusion_2's moist_loop).
             nz_, ny_, nx_ = km.shape
@@ -2629,6 +2826,12 @@ def _compute_wrf_smag_tendencies(state: DomainState, cfg: RunConfig,
                 for f, _tend, _xk, _c1, _c2, slot, stag in specs
                 if stag == ""
             ]
+            if smag2d_vertical_pair(cfg) and not _keeps_wrf_defects(cfg):
+                # The momentum half of the pair starts from xkmh, which
+                # default numerics keep out of the column
+                # (_horizontal_closure_mixes_vertically); the heat half
+                # starts from zero and is what the layer alone gives.
+                kmv = khv
         launch_wrf_smag2d_vertical(
             state, cfg, km,
             ru=buffers["smag_ru"],
@@ -2638,6 +2841,15 @@ def _compute_wrf_smag_tendencies(state: DomainState, cfg: RunConfig,
             rqv=buffers.get("smag_rqv"),
             time_t=time_t,
             kmv=kmv, khv=khv, scalar_rows=scalar_rows,
+            # Under the damping layer km_opt=4 mixes up the column where the
+            # layer raises its pair, and nowhere else.
+            interior=(_horizontal_closure_mixes_vertically(cfg)
+                      or smag2d_vertical_pair(cfg)),
+            # Strict numerics take WRF's own choice, as the moist-theta
+            # route below does, and so does physics.mode = "exact" for
+            # km_opt=4, whose xkmv is xkmh but for the raised layer.
+            w_km=(km if is_strict() or (cfg.km_opt == 4 and _keeps_wrf_defects(cfg))
+                  else None),
         )
         if cfg.km_opt == 2:
             # Vertical TKE self-diffusion with 2*Km_v (vertical_diffusion_2
@@ -2704,8 +2916,9 @@ def _compute_wrf_moist_theta_mixing(state, cfg, km, kh, specs, *, time_t,
             if slot not in seed:
                 seed[slot] = physics_tendencies.scalar_for(slot[len("smag_r"):])
     pbl_off = cfg.bl_pbl_physics == 0
-    kmv = state.scratch(km.shape, "smag_kmv") if cfg.km_opt != 4 else None
-    khv = state.scratch(km.shape, "smag_khv") if cfg.km_opt != 4 else None
+    pair = cfg.km_opt != 4 or smag2d_vertical_pair(cfg)
+    kmv = state.scratch(km.shape, "smag_kmv") if pair else None
+    khv = state.scratch(km.shape, "smag_khv") if pair else None
     if pbl_off:
         launch_wrf_smag2d_vertical(
             state, cfg, km, ru=buffers["smag_ru"], rv=buffers["smag_rv"],
@@ -2966,6 +3179,9 @@ def prepare_fixed_tendencies(state: DomainState, cfg: RunConfig,
                                state.c2h, "smag_rtke", ""))
         edge = ({"work": _diff6_edge_work(state, cfg)} if to_edge
                 else None)
+        # The theta row comes before tke's, the one other user of its workspace.
+        diff6_rows = [(_diff6_theta_field(state, row[0]), *row[1:]) if row[5] == "smag_rth" else row
+                      for row in diff6_rows]
         for f0, _tend, _xk, c1, c2, slot, stag in diff6_rows:
             if _tend is None and _strict_defers_scalar_diff6(cfg):
                 continue
@@ -3171,6 +3387,17 @@ def _accumulate_diff6_wrf_order(state: DomainState, cfg: RunConfig, f0, tmp,
             _zero_open_strips(budget_6, cfg, 3)
 
 
+def _held_forward_tendencies(cfg: RunConfig) -> bool:
+    """Whether :func:`prepare_fixed_tendencies` left anything in the held slots.
+
+    Strict mode always does: its physics and its lateral relaxation are
+    folded there (``_fold_physics_wrf``, ``fold_lateral_relaxation``) and
+    nothing else adds them.  Asked by mixing and filter alone, a strict run
+    with ``km_opt = 1``, no constant K and ``diff_6th_opt = 0`` dropped both.
+    """
+    return bool(WRF_EXACT or wrf_mixing_package_active(cfg) or cfg.diff_6th_opt > 0 or cfg.obs_nudge_opt)
+
+
 def add_fixed_dry_tendencies(state: DomainState, cfg: RunConfig) -> None:
     """Add the held time-t forward tendencies to one RK slow pass.
 
@@ -3182,7 +3409,7 @@ def add_fixed_dry_tendencies(state: DomainState, cfg: RunConfig) -> None:
     mixing package and diff6 left in the shared carrying buffer, both of
     which carry WRF's map factor into it.
     """
-    if not wrf_mixing_package_active(cfg) and cfg.diff_6th_opt <= 0 and not cfg.obs_nudge_opt:
+    if not _held_forward_tendencies(cfg):
         return
     # K values are not consumed here; the specs provide shapes/targets.
     pairs = tuple((state.scratch(f0.shape, slot), tend)
@@ -3199,8 +3426,7 @@ def add_fixed_dry_tendencies(state: DomainState, cfg: RunConfig) -> None:
 def fixed_scalar_tendencies(state: DomainState, cfg: RunConfig):
     """Return held scalar forward tendencies by Registry field name."""
     if (state.qv is None and getattr(state, "qke_adv", None) is None
-            and cfg.bl_pbl_physics != 17 and not active_tracers(cfg)) or (not wrf_mixing_package_active(cfg)
-                            and cfg.diff_6th_opt <= 0 and not cfg.obs_nudge_opt):
+            and cfg.bl_pbl_physics != 17 and not active_tracers(cfg)) or not _held_forward_tendencies(cfg):
         return None
     names = [name for name in SPECIES if getattr(state, name, None) is not None]
     names += list(extra_moist_species(state))
@@ -3692,6 +3918,8 @@ def _edge_pad_into(dst: cp.ndarray, src: cp.ndarray,
     ny, nx = src.shape[-2:]
     if dst.shape != src.shape[:-2] + (ny + 2 * low + 1, nx + 2 * low + 1):
         raise ValueError(f"edge pad of {src.shape} into {dst.shape}")
+    if joined_planes.pad(dst, src, low, edge=True):
+        return dst
     j_lo, j_in, j_hi = slice(0, low), slice(low, low + ny), slice(low + ny, None)
     i_lo, i_in, i_hi = slice(0, low), slice(low, low + nx), slice(low + nx, None)
     dst[..., j_in, i_in] = src
@@ -3800,14 +4028,21 @@ def launch_diff6_to_edge(f, tend, mut, c1, c2, factor, dt, opt, stagger="",
     pshape = (nlev, nys + pad, nxs + pad)
     fp = _edge_pad_into(_edge_take(work["field"], pshape), f)
     tp = _edge_take(work["tend"], pshape)
-    tp.fill(0)
     # The incoming tendency enters the padded core, so every real point
     # becomes (tend + tendency_x) + tendency_y, the fork's in-place sum.
-    tp[:, h:h + nys, h:h + nxs] = tend
-    padded = []
+    if not joined_planes.pad(tp, tend, h, edge=False):
+        tp.fill(0)
+        tp[:, h:h + nys, h:h + nxs] = tend
+    # The rows of one step share the mass, the map factors and the base
+    # geopotential, so their padded copies are made once (``work`` lives for
+    # one step's rows; the key holds the arrays, so no address is reused).
+    held = work.get("held")
+    same = held is not None and all(
+        a is b for a, b in zip(held[0], (mut, msfu, msfv, msft, phb if slope else None)))
+    padded = held[1] if same else []
     offset = 0
-    for src, shape in zip((mut, msfu, msfv, msft),
-                          diff6_edge_plane_shapes(ny, nx)):
+    for src, shape in () if same else zip((mut, msfu, msfv, msft),
+                                          diff6_edge_plane_shapes(ny, nx)):
         n = shape[0] * shape[1]
         dst = work["planes"][offset:offset + n].reshape(shape)
         offset += n
@@ -3817,15 +4052,17 @@ def launch_diff6_to_edge(f, tend, mut, c1, c2, factor, dt, opt, stagger="",
             _edge_pad_into(dst, src)
         padded.append(dst)
     mutp, msfup, msfvp, msftp = padded
-    phbp = None
-    if slope:
+    phbp = held[2] if same else None
+    if slope and not same:
         phbp = _edge_pad_into(
             _edge_take(work["phb"], (phb.shape[0], ny + pad, nx + pad)), phb)
+    work["held"] = ((mut, msfu, msfv, msft, phb if slope else None), padded, phbp)
     launch_diff6(fp, tp, mutp, c1, c2, factor, dt, opt, stagger=stagger,
                  phb=phbp, msfu=msfup, msfv=msfvp, msft=msftp,
                  slopeopt=slopeopt, thresh=thresh, dx=dx, dy=dy,
                  bnd_x=False, bnd_y=False)
-    tend[...] = tp[:, h:h + nys, h:h + nxs]
+    if not joined_planes.unpad(tend, tp, h):
+        tend[...] = tp[:, h:h + nys, h:h + nxs]
 
 
 def diff6_to_edge(cfg: RunConfig) -> bool:
@@ -3879,13 +4116,15 @@ def apply_diff6(state: DomainState, cfg: RunConfig) -> None:
     exclusion on every axis and stagger.
 
     Row normalization is the production normalization: dry rows use
-    ``dt`` and moisture rows use ``dt/3`` through :func:`_diff6_dt`.
+    ``dt`` and moisture rows the step :func:`_diff6_dt` gives them (WRF's
+    ``dt/3``, or the whole step under ``wrf_461_whole_step``).
     A shared mass-grid scratch slot does not imply a shared coefficient:
     theta and moisture use that same temporary but different WRF callers.
 
-    Applied to u, v, w, theta' and all allocated transported moisture
+    Applied to u, v, w, theta and all allocated transported moisture
     scalars.  WRF diffuses theta up to a constant offset, which is
-    identical to theta' on flat coordinate surfaces.  Under
+    identical to theta' on flat coordinate surfaces only: over terrain the
+    base state is added back, as production does.  Under
     ``moist_mix6_off`` the WRF ``moist``-array rows drop out here exactly as
     they drop out of the production row set (:func:`diff6_exempt_slots`), so
     the helper keeps measuring what production applies.
@@ -3920,6 +4159,8 @@ def apply_diff6(state: DomainState, cfg: RunConfig) -> None:
     for f0, f, stag, c1, c2, chmf, slot, normalization_slot in targets:
         tendf = state.scratch(f0.shape, slot)
         tendf[...] = 0
+        if normalization_slot == "smag_rth" and state.thb.ndim == 3 and not WRF_EXACT:
+            f0 = (state.thb - DTYPE(c.T0)) + f0
         launch = launch_diff6_to_edge if to_edge else launch_diff6
         launch(f0, tendf, mu_t, c1, c2,
                _diff6_factor(cfg, normalization_slot),
@@ -5201,6 +5442,7 @@ def step(state: DomainState, cfg: RunConfig, *, acoustic: bool = True,
             "dt/time_step_sound, which mis-times the dt/2 stage for odd "
             "values."
         )
+    _enter_boundary_step(state)
     # THE fail-closed km_opt decision: this is the site that actually
     # decides whether a horizontal mixing operator runs, so it asks the
     # same shared question the loaders ask rather than restating it (the
@@ -5242,7 +5484,7 @@ def step(state: DomainState, cfg: RunConfig, *, acoustic: bool = True,
     prepare_rasm(state,cfg)
     px_inputs = getattr(state, "_px_inputs_owner", None)
     if px_inputs is not None:
-        px_inputs.before_step()
+        px_inputs.before_step(cfg)
 
     physics_tendencies = None
     stochastic_binding = getattr(state, "_ensemble_stochastic", None)
@@ -5323,7 +5565,7 @@ def step(state: DomainState, cfg: RunConfig, *, acoustic: bool = True,
 
     surface_fdda = getattr(state, "_surface_fdda_owner", None)
     if surface_fdda is not None:
-        physics_tendencies = surface_fdda.fold(physics_tendencies)
+        physics_tendencies = surface_fdda.fold(physics_tendencies, cfg)
 
     if not acoustic:
         if cfg.do_avgflx_em:
@@ -5348,7 +5590,8 @@ def step(state: DomainState, cfg: RunConfig, *, acoustic: bool = True,
             update_diagnostics(state, cfg.hypsometric_opt)
             add_advection_tendencies(
                 state, cfg, weno=(istage == len(stage_lengths)-1
-                                 and cfg.momentum_adv_opt == 3))
+                                 and cfg.momentum_adv_opt == 3),
+                scalar_weno=(istage == len(stage_lengths)-1 and _theta_weno(cfg)))
             apply_state_lateral_boundaries(state, cfg, rk_stage=istage)
             _advance_stage(state, dt_eff)
             if istage < len(stage_lengths) - 1:
@@ -5368,7 +5611,7 @@ def step(state: DomainState, cfg: RunConfig, *, acoustic: bool = True,
     # initialized state has not otherwise run phy_prep/EOS yet, so refresh
     # the time-t diagnostics before evaluating K and its forward tendencies.
     # ARWEN_PLUS (experimental, opt-in): its fused slow step reads this refresh as the first stage's.
-    diagnosed = (arwen_plus.on("ARWEN_PLUS_RK3_SLOW") and wrf_mixing_package_active(cfg)
+    diagnosed = (arwen_plus.on("ARWEN_PLUS_RK3_SLOW", cfg) and wrf_mixing_package_active(cfg)
                  and not _wrf_reuse_diagnostics(state))
     if wrf_mixing_package_active(cfg) and not _wrf_reuse_diagnostics(state):
         update_diagnostics(state, cfg.hypsometric_opt,
@@ -5407,7 +5650,7 @@ def step(state: DomainState, cfg: RunConfig, *, acoustic: bool = True,
         # ARWEN_PLUS (experimental, opt-in): the tendencies held for the step are added up once here, each
         # stage starts from the sum, and the small-step finish is one sweep.
         fused_slow = held_sum = None
-        if not WRF_EXACT and arwen_plus.on("ARWEN_PLUS_RK3_SLOW"):
+        if not WRF_EXACT and arwen_plus.on("ARWEN_PLUS_RK3_SLOW", cfg):
             from woof.core import arwen_plus_rk3_slow as fused_slow
             if fused_slow.prefold_applies(state, cfg, physics_tendencies):
                 held_sum = fused_slow.prefold_dry_fixed(state, cfg, physics_tendencies)
@@ -5451,7 +5694,10 @@ def step(state: DomainState, cfg: RunConfig, *, acoustic: bool = True,
                       "boundaries, which the captured acoustic graph does not cover; the "
                       "acoustic substeps run uncaptured", file=sys.stderr, flush=True)
         for istage, (nsub, dtau) in enumerate(stages):
-            if held_sum is None:
+            # the implicit vertical advection's column solves read advection alone, as WRF's do
+            held_later = held_sum is not None and (fused_slow.held_after_advection(state, cfg, istage)
+                                                   or ieva.active_stage(cfg, istage, len(stages)))
+            if held_sum is None or held_later:
                 zero_tendencies()
             else:
                 fused_slow.seed_stage_tendencies(state, cfg, held_sum)
@@ -5472,11 +5718,15 @@ def step(state: DomainState, cfg: RunConfig, *, acoustic: bool = True,
                                      implicit=ieva.prepare_dynamics(
                                          state, cfg, ww),
                                      weno=(istage == len(stages) - 1 and
-                                           getattr(cfg, "momentum_adv_opt", 1) == 3))
+                                           getattr(cfg, "momentum_adv_opt", 1) == 3),
+                                     theta_weno=(istage == len(stages) - 1
+                                                 and _theta_weno(cfg)))
             else:
                 _add_slow_tendencies(state, cfg, ru, rv, ww, cq=stage_cq,
                                      weno=(istage == len(stages) - 1 and
-                                           getattr(cfg, "momentum_adv_opt", 1) == 3))
+                                           getattr(cfg, "momentum_adv_opt", 1) == 3),
+                                     theta_weno=(istage == len(stages) - 1
+                                                 and _theta_weno(cfg)))
             apply_idealized_momentum_damping(state, cfg, ru, rv)
             if (istage == 0 or cfg.cu_physics == 16
                     or (WRF_EXACT and cfg.cu_physics == 3)):
@@ -5512,6 +5762,8 @@ def step(state: DomainState, cfg: RunConfig, *, acoustic: bool = True,
                     if cfg.mp_physics != 0:               # WRF rk_addtend_dry's
                         add_h_diabatic_tendency(state)    # h_diabatic slot, every
                     add_fixed_dry_tendencies(state, cfg)  # held Smag/diff6 tendf
+                elif held_later:
+                    fused_slow.seed_stage_tendencies(state, cfg, held_sum, add=True)
                 apply_w_damping(state, cfg, ww)           # w_damping=1 only
                 record_wrf_vertical_cfl(state, cfg, ww)  # probe; off by default
                 apply_state_lateral_boundaries(state, cfg, rk_stage=istage)
@@ -5581,7 +5833,7 @@ def step(state: DomainState, cfg: RunConfig, *, acoustic: bool = True,
             # ARWEN_PLUS (experimental, opt-in): the first substep copies, so the zero launch goes; the last
             # one averages and adds the stage's fluxes, so the finish goes too, except where the limiter
             # below rewrites those fluxes after the substeps.
-            fused_sumflux = separate_sumflux and arwen_plus.on("ARWEN_PLUS_ACOUSTIC")
+            fused_sumflux = separate_sumflux and arwen_plus.on("ARWEN_PLUS_ACOUSTIC", cfg)
             refreshed = (scalars and cfg.damp_opt == 3
                          and getattr(cfg, "upper_wind_limiter_form", "wrf_461") == "noaa_wrf39")
             if fused_sumflux:
@@ -5709,7 +5961,7 @@ def step(state: DomainState, cfg: RunConfig, *, acoustic: bool = True,
     # field masks, cadence and the forcing clock remain on the device.
     nudging_graph = getattr(state, "_spectral_nudging_graph", None)
     if nudging_graph is not None:
-        nudging_graph.launch()
+        nudging_graph.launch() if not cfg.use_adaptive_time_step else state._spectral_nudging_owner.launch_step(state, cfg)
     # Whether this step ends on a history time: the streamed/ranked post-step
     # hook builds the chem history fields (the GOCART 550 nm optics among
     # them) only then (woof/core/streaming.py refl_handoff_hook).
@@ -5759,10 +6011,25 @@ def step(state: DomainState, cfg: RunConfig, *, acoustic: bool = True,
         # Here the state is the actual resident column or live streamed tile.
         # The model tree's state is frozen after a host store is attached.
         from woof.core.level_output import compute as compute_levels
-        compute_levels(state, cfg, state.elapsed_seconds + cfg.dt)
+        from woof.core.domain_step import domain_elapsed
+        # On the domain's own clock (WRF's curr_secs2), as its file is written.
+        compute_levels(state, cfg, domain_elapsed(state) + cfg.dt)
     if trajectory is not None:
         trajectory.sample(state.elapsed_seconds+cfg.dt)
     state.elapsed_seconds += cfg.dt
+
+
+def hourly_reflectivity_due(cfg) -> bool:
+    """Does this microphysics call feed the hourly maximum reflectivity?
+
+    REFD_MAX is the largest lowest-level reflectivity of the interval, so the
+    diagnostic has to run at every microphysics call.  The wizard turned the
+    hourly maxima on and left ``do_radar_ref`` at 0, so it ran at output times
+    only and a storm that passed between two of them was missing.  Strict mode
+    never comes here: its own epilogue keeps WRF's ``do_radar_ref`` gate.
+    """
+    from woof.core.nwp_diagnostics import hourly_reflectivity_due as due
+    return due(cfg)
 
 
 def _step_epilogue(state: DomainState, cfg: RunConfig,
@@ -5807,6 +6074,9 @@ def _step_epilogue(state: DomainState, cfg: RunConfig,
         # scheme CASE is empty; there is no microphysics diagnostic result.
         from woof.core.microphysics import microphysics_zero_out
         microphysics_zero_out(state, cfg)
+    if cfg.mp_physics == 96 and refl_10cm_due:
+        from woof.core.moment_refl import stash as stash_reflectivity
+        stash_reflectivity(state, cfg)
     if cfg.mp_physics not in (0, 96):                 # MADWRF_MP is empty
         from woof.core.multirate import (
             mp_apply_pending as _mr_mp_apply_pending,
@@ -5825,7 +6095,7 @@ def _step_epilogue(state: DomainState, cfg: RunConfig,
             # native dt=60 path restores WRF cadence with no code change).
             microphysics_result = apply_microphysics(     # (WRF microphysics
                 state, cfg, cfg.dt, refl_10cm_due=bool(refl_10cm_due or lightning_refl_due
-                    or (cfg.nwp_diagnostics and not cfg.gsd_diagnostics and cfg.do_radar_ref == 1)))
+                    or hourly_reflectivity_due(cfg)))
             if state.physics is not None:
                 state.physics.accept_microphysics(
                     microphysics_result, dt=cfg.dt)
@@ -5839,7 +6109,7 @@ def _step_epilogue(state: DomainState, cfg: RunConfig,
                 _mp_pre = _mr_mp_capture_pre(state) if _mp_split else None
                 microphysics_result = apply_microphysics(
                     state, cfg, _mp_dt, refl_10cm_due=bool(refl_10cm_due or lightning_refl_due
-                        or (cfg.nwp_diagnostics and not cfg.gsd_diagnostics and cfg.do_radar_ref == 1)))
+                        or hourly_reflectivity_due(cfg)))
                 if _mp_pre is not None:
                     _mr_mp_split_half(state, _mp_pre)
                 if state.physics is not None:
@@ -5921,6 +6191,9 @@ def _wrf_step_epilogue(state: DomainState, cfg: RunConfig,
         # scheme CASE is empty; there is no microphysics diagnostic result.
         from woof.core.microphysics import microphysics_zero_out
         microphysics_zero_out(state, cfg)
+    if cfg.mp_physics == 96 and refl_10cm_due:
+        from woof.core.moment_refl import stash as stash_reflectivity
+        stash_reflectivity(state, cfg)
     if cfg.mp_physics not in (0, 96):
         microphysics_result = apply_microphysics(
             state, cfg, cfg.dt, refl_10cm_due=bool(refl_10cm_due or lightning_refl_due

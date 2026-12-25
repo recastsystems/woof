@@ -277,16 +277,14 @@ The supported integration routes are distinct from this shared replay API:
 | Model route | Native integration requirement |
 | --- | --- |
 | Regional and cyclone | The experiment `[simulated_radar]` table reaches the durable-history runner; prepared runs carry `--simulated-radar-table JSON` |
-| HEX | Companion forecast door receives `--simulated-radar radar.toml --radar-window WINDOW`; its Rust converter must use `field_set=full`, the run mesh and initial vertical coordinate |
+| HEX | No forecast option: `woof hex forecast` takes no radar argument. With `WOOF_HEX_RADAR_MINUTES=5` (or `10`) set, the forecast writes the radar columns (theta, pressure, water species, `w` and the reconstructed winds) every 5 or 10 minutes between histories, for a radar consumer; `rw_mpas_convert` turns them into a scene with `field_set=full`, the run mesh and the initial vertical coordinate. WOOF-ArWen's `live_routes` reports the HEX route as `missing_companion_hook` |
 | Global | Companion experiment carries `[simulated_radar]`; its checkpoint producer writes native temperature and a geometric vertical-wind derivative using an actual model step |
 
-The qualified candidate HEX source is
-`edd87c72eae24187bf860f1d763874b0873bd9c8`; the global source is
-`9f785b375e4d024233dd3c33233c8f3c4da2518d`. These changes retain the source
-package versions `0.3.3` and `0.1.1`, respectively. Those version strings
-alone do not identify the radar hooks or prove that a published package has
-them. Both routes additionally require matching engine native artifacts.
-HEX uses its engine compatibility admission. Global checks the canonical
+The qualified candidate global source is
+`9f785b375e4d024233dd3c33233c8f3c4da2518d`, which retains the source package
+version `0.1.1`. That version string alone does not identify the radar hook or
+prove that a published package has it. The global route additionally requires
+matching engine native artifacts. Global checks the canonical
 temperature/wind ABI and the Rust NetCDF transport writer before allocation.
 An undated global experiment also needs a UTC origin through `--start-date`;
 the native producer records its one-step vertical-wind derivative interval.

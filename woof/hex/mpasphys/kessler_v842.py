@@ -250,6 +250,8 @@ extern "C" __global__ void kessler_relhum(
 #: mpas_atmphys_driver_microphysics.F:614-617 divides the dry rho_p by (1+qv) a second time.
 CORRECT_MODE_SOURCE = {
     "WB3": (('float rho_a=D(rho[p],A(1.0f,qvp[p]));', 'float rho_a=rho[p];', 1),),
+    # KS1 changes no text: run_mpas hands the fallout the layer faces (fallout_heights).
+    "KS1": (),
 }
 
 
@@ -277,7 +279,8 @@ def _module_on(device: int, math_header: str, corrections=()):
         source = correct_source(source, CORRECT_MODE_SOURCE, corrections, "kessler_v842")
     # RawModule appends -ftz=true after its caller options in CuPy 14.2.
     # Use the same existing direct compiler as the engine's no-FTZ kernels.
-    image, _ = compile_using_nvrtc(source, _hex_numerics.options(COMPILE_OPTIONS), None, "kessler_v842.cu")
+    from .binary32_source import default_text
+    image, _ = compile_using_nvrtc(default_text(source), _hex_numerics.options(COMPILE_OPTIONS), None, "kessler_v842.cu")
     with cp.cuda.Device(device):
         module = cp.cuda.function.Module()
         module.load(image.encode() if isinstance(image, str) else image)
@@ -314,6 +317,15 @@ def launch_kessler(*, t, qv, qc, qr, rho, pii, z, dz8w, rainnc, rainncv,
     _module(math_header).get_function("kessler_v842")(
         ((nc + 63) // 64,), (64,), (*fields, *rain, work, *constants, np.int32(nz), np.int32(nc)))
     return work  # caller may retain workspace through asynchronous consumption
+
+
+def fallout_heights(mass_levels, faces, corrections=()):
+    """The heights whose spacing the rain fallout divides by.
+
+    module_mp_kessler.F:120-123 takes the mass levels.  A layer gains what enters its top face less what leaves its
+    bottom one over its own depth, the spacing of its faces (KS1); the top layer, which holds no rain, takes the one
+    below it, as the scheme does."""
+    return faces[:mass_levels.shape[0]] if "KS1" in corrections else mass_levels
 
 
 def run_mpas(*, state: Mapping[str, object], constants: Mapping[str, float],
@@ -355,7 +367,8 @@ def run_mpas(*, state: Mapping[str, object], constants: Mapping[str, float],
         *(state[k] for k in ("theta_m", "qv", "qc", "qr", "rho_zz", "zz", "exner", "zgrid")),
         *(local[k] for k in ("t", "qv", "qc", "qr", "rho", "pii", "z", "dz8w")),
         scalars["rvord"], np.int32(nz), np.int32(nc)))
-    work = launch_kessler(**local, rainnc=local_rain, rainncv=last_split,
+    heights = dict(local, z=fallout_heights(local["z"], state["zgrid"], corrections))
+    work = launch_kessler(**heights, rainnc=local_rain, rainncv=last_split,
                           dt_in=dt_microp, math_header=math_header,
                           **{k: scalars[k] for k in ("xlv", "cp", "ep2", "svp1", "svp2", "svp3", "svpt0", "rhowater")})
     if l_diags:

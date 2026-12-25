@@ -7,6 +7,7 @@ from typing import Iterable
 
 import numpy as np
 
+from ..case_interval import widen
 from .canonical import stable_seed
 from .errors import SchemaError
 
@@ -89,9 +90,12 @@ def paired_case_interval(
         [alpha / 2.0, 1.0 - alpha / 2.0],
         method="linear",
     )
+    estimate = float(np.mean(values))
+    if values.size > 1:
+        lower, upper = widen(estimate, float(lower), float(upper), int(values.size), confidence)
     return Interval(
         status="MEASURED",
-        estimate=float(np.mean(values)),
+        estimate=estimate,
         lower=float(lower),
         upper=float(upper),
         n_cases=int(values.size),
@@ -137,9 +141,12 @@ def raw_case_interval(
         [alpha / 2.0, 1.0 - alpha / 2.0],
         method="linear",
     )
+    estimate = float(np.mean(values))
+    if values.size > 1:
+        lower, upper = widen(estimate, float(lower), float(upper), int(values.size), confidence)
     return Interval(
         status="MEASURED",
-        estimate=float(np.mean(values)),
+        estimate=estimate,
         lower=float(lower),
         upper=float(upper),
         n_cases=int(values.size),

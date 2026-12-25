@@ -300,6 +300,8 @@ class ResidentPhysicsGlue:
             operations['deallocate_' + stem] = self.noop
         if session.precipitation_window is not None:
             session.precipitation_window.device_pools = p
+        if getattr(session, 'surface_sunshine', None) is not None:
+            session.surface_sunshine.device_pools = p
         self.operations = frozenset((*operations, 'atmphys_sfc_diagnostics',
                                      *(('o3climatology_from_MPAS',) if 'o3climatology_from_MPAS'
                                        in session.hooks.external else ())))
@@ -323,11 +325,17 @@ class ResidentPhysicsGlue:
         return None
 
     def convection_step1(self, call):
-        """mpas_atmphys_driver_convection.F:1477-1544 (fork): only cu_kain_fritsch changes words here."""
+        """mpas_atmphys_driver_convection.F:1477-1544 (fork): only cu_kain_fritsch changes words here.
+
+        The fork's case is MPAS-A v8.4.2's (driver_convection.F:991-1058) word for word, so it is the MPAS-A route's
+        kernel on these pools.  THE BREAKAGE THIS PREVENTS: with no operation here Kain-Fritsch was refused on
+        hrrrv5, and a column would have kept its convective tendencies and rain after its cloud lifetime ran out.
+        """
         if call.options['config_convection_scheme'].strip() == 'cu_kain_fritsch':
-            raise RuntimeError('update_convection_step1 for cu_kain_fritsch has no resident GPU operation; '
-                               'the RRFS resident row does not admit it')
+            return _GlueV842.update_convection_step1(self, call)
         return None
+
+    _launch = _GlueV842._launch
 
     def prepare(self, call):
         """MPAS_to_physics, fork mpas_atmphys_interface.F:284-652 (driver_rrfs.prepare_mpas_to_physics)."""

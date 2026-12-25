@@ -45,6 +45,31 @@ def save(collector):
             arrays[name] = value
             row["variables"][field] = name
         ptype.append(row)
+    # The totals and the first snow depth the 24 h snowfall and the snow depth change are taken from (precip_type
+    # DAY_WINDOWS). THE BREAKAGE THIS PREVENTS (23 Dec 2026): they were in memory only, so after a stop at hour 26 the
+    # 24 h snowfall was missing at hours 30 to 48 and the snow depth change at every hour.
+    ptype_days = []
+    for number, (key, kept) in enumerate(getattr(getattr(collector, "ptype", None), "day_snapshots", {}).items()):
+        if not kept:
+            continue
+        row = {"key": list(key), "start_depth": None, "hours": []}
+        for hour, planes in kept.items():
+            if hour == "start_depth":
+                row["start_depth"] = f"ptype_day_{number}_start"
+                arrays[row["start_depth"]] = planes
+                continue
+            row["hours"].append([hour, {}])
+            for total, value in planes.items():
+                name = f"ptype_day_{number}_{hour}_{total}"
+                arrays[name] = value
+                row["hours"][-1][1][total] = name
+        ptype_days.append(row)
+    # The largest hail since the last full hour (_hour_hail), so a stop between two hours loses none of it.
+    hail_hours = []
+    for number, (key, (geometry, *planes)) in enumerate(getattr(collector, "hail_hours", {}).items()):
+        names = [f"hail_hour_{number}_{part}" for part in ("largest", "latitude", "longitude")]
+        arrays.update(zip(names, planes))
+        hail_hours.append({"key": list(key), "geometry": geometry, "variables": names})
     for number, (key, spool) in enumerate(collector.spools.items()):
         names = (f"latitude_{number}", f"longitude_{number}")
         arrays[names[0]], arrays[names[1]] = spool.latitude, spool.longitude
@@ -90,7 +115,8 @@ def save(collector):
         "arrays": array_file, "rain": rain, "spools": spools,
         "rain_relocations": collector.rain_relocations,
         "rain_placements": [[list(key), list(value)] for key, value in getattr(collector, "_placements", {}).items()],
-        "ice": ice, "ptype": ptype, "ice_intervals_hours": sorted(getattr(getattr(collector, "ice", None), "intervals", set())) ,
+        "ice": ice, "ptype": ptype, "ptype_days": ptype_days, "hail_hours": hail_hours,
+        "ice_intervals_hours": sorted(getattr(getattr(collector, "ice", None), "intervals", set())) ,
         "output_ticks": [[list(key), tick] for key, tick in collector.output_ticks],
         "member_files": collector.member_files, "archive": archive, "files": sorted(files),
         "replay": {"gpu_replay": collector.gpu_replay, "defer_replay": collector.defer_replay,
@@ -213,6 +239,13 @@ def restore(collector):
     for row in document.get("ptype", []):
         collector.ptype.history[tuple(row["key"])] = {"tick": row["tick"],
             **{field: arrays[name] for field, name in row["variables"].items()}}
+    if document.get("ptype_days"):  # a state saved before 3.0.20 has none: those two fields start again
+        collector.ptype.day_snapshots = {tuple(row["key"]): {
+            **({} if row["start_depth"] is None else {"start_depth": arrays[row["start_depth"]]}),
+            **{int(hour): {total: arrays[name] for total, name in planes.items()} for hour, planes in row["hours"]}}
+            for row in document["ptype_days"]}
+    collector.hail_hours = {tuple(row["key"]): (row["geometry"], *(arrays[name] for name in row["variables"]))
+                            for row in document.get("hail_hours", [])}
     collector.output_ticks = {(tuple(key), tick) for key, tick in document["output_ticks"]}
     collector._resume_output_ticks = set(collector.output_ticks)
     collector._resume_rain_ticks = {key: max((tick for tick in history if isinstance(tick, int)), default=-1)
@@ -223,14 +256,19 @@ def restore(collector):
     completed, pending = [], []
     for row in document["spools"]:
         key = tuple(row["key"])
-        spool = NativeDiagnosticSpool(root, members=collector.members, requests=collector.requests,
-            latitude=arrays[row["latitude"]], longitude=arrays[row["longitude"]], renderer=collector.renderer,
+        latitude, longitude = arrays[row["latitude"]], arrays[row["longitude"]]
+        # The domain's own list, with the chances within 40 km its grid takes, as the run made the spool. THE BREAKAGE
+        # THIS PREVENTS (23 Dec 2026): with the run's list, an ensemble with the usual maps on a grid finer than 20 km
+        # stopped at its restart: "retained ensemble spool belongs to another member or product roster".
+        spool = NativeDiagnosticSpool(root, members=collector.members,
+            requests=collector._domain_requests(latitude, longitude),
+            latitude=latitude, longitude=longitude, renderer=collector.renderer,
             domain=key[0], keep_member_files=collector.keep_member_files, tile_rows=collector.tile_rows,
             events={name: [{"field": c.field, "units": c.units, "threshold": c.threshold,
                 "comparison": c.comparison} for c in conditions] for name, conditions in collector.events.items()},
             member_order=collector.member_order, member_metadata=collector.member_metadata,
             export_coordinates=row["export_coordinates"], gpu_replay=collector.gpu_replay, resume=True,
-            source_label=getattr(collector, "source_label", None),
+            source_label=getattr(collector, "map_label", None), starts=getattr(collector, "starts", ()),
             # A resumed run's maps name their totals' period from the run's start, as before its restart.
             totals_since=getattr(collector, "start_time", None),
             percentile_unavailable=getattr(collector, "percentile_unavailable", None),

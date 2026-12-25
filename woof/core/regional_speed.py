@@ -50,11 +50,11 @@ Umbrella (3.0.13): ``WOOF_FWD_SPEED_ALL=1`` acts as ``GPUWM_FWD_SPEED=1`` and
 also turns on every other switch of docs/regional-fast.md (:data:`ALL_FAST_MEMBERS`);
 refused under strict numerics like the master.
 
-Fast numerics defaults (3.0.13): five switches of that page are on by default in fast numerics
-(:data:`FAST_DEFAULT_ENVS`): ``GPUWM_RRTMG_FAST`` (the legacy RRTMG lane), ``WOOF_THOMPSON_FAST_POW``
-and ``GPUWM_DYCORE_FAST_ACOUSTIC`` / ``_ADVECTION`` / ``_DEFORMATION``.  Each is turned off by name with
-``=0``; ``WOOF_FAST_DEFAULTS=0`` restores the 3.0.12 default path; strict numerics, ``GPUWM_WRF_EXACT=1``
-and the regional adjoint keep the ordinary kernels.  The six ``GPUWM_FWD_SPEED`` parts above stay off.
+Fast numerics defaults (3.0.13, all of them since 3.0.20): every switch of that page is on by default in fast
+numerics (:data:`FAST_DEFAULT_ENVS`), and so are binary32 kernels (:mod:`woof.fp32`) and, where its kernels hold the
+configuration, WOOF-ArWen+ (:mod:`woof.core.arwen_plus`).  Each is turned off by name with ``=0``;
+``WOOF_FAST_DEFAULTS=0`` restores the 3.0.12 default path; strict numerics, ``GPUWM_WRF_EXACT=1`` and the regional
+adjoint keep the ordinary kernels.
 """
 from __future__ import annotations
 
@@ -162,14 +162,20 @@ def all_fast_requested() -> bool:
 #: (:func:`arwen_door_scope`) unless it is set to 0 by name.  Strict
 #: numerics, ``GPUWM_WRF_EXACT=1`` and the regional adjoint's tape keep the ordinary kernels without
 #: a word (a part asked for by name is still refused there), and ``WOOF_FAST_DEFAULTS=0`` restores
-#: the whole 3.0.12 default path.  ``GPUWM_RRTMG_FAST``'s RRTMGP reach is not part of the default:
-#: RRTMGP takes its fast form only when the switch is set by name.
+#: the whole 3.0.12 default path.  ``GPUWM_FWD_SPEED=0`` turns its six parts off together.
 FAST_DEFAULT_ENVS = (
     "GPUWM_RRTMG_FAST",
     "WOOF_THOMPSON_FAST_POW",
     "GPUWM_DYCORE_FAST_ACOUSTIC",
     "GPUWM_DYCORE_FAST_ADVECTION",
     "GPUWM_DYCORE_FAST_DEFORMATION",
+    # 3.0.20: the rest of WOOF_FWD_SPEED_ALL, the six GPUWM_FWD_SPEED parts included.  Without them a default run
+    # did its physics in WRF's binary64 words, which only strict numerics needs.
+    "WOOF_THOMPSON_F32",
+    "GPUWM_DYCORE_FAST_SLOW",
+    "GPUWM_NEST_FAST_INTERP",
+    LES_FAST_LIBM_ENV,
+    *ALL_SUBSWITCH_ENVS,
 )
 
 #: ``WOOF_FAST_DEFAULTS=0``: every part of :data:`FAST_DEFAULT_ENVS` off unless set by name; the
@@ -183,6 +189,7 @@ BY_DEFAULT = "the fast numerics default"
 FAST_DEFAULTS_ATTR = "GPUWM_FAST_NUMERICS_DEFAULTS"
 
 _DEFAULT_NOT_READ: dict[str, str] = {}
+_SLOW_PATHS: dict[tuple[str, str], None] = {}
 _DEFAULT_TAKEN: set[str] = set()
 
 
@@ -286,10 +293,13 @@ GFS_V17_EXPERIMENTAL_ENVS = (
     "WOOF_SATMEDMF_FAST_FLOAT",
     "WOOF_SAS_FAST_FLOAT",
     "WOOF_GFS_V17_START_FAST",
-    "WOOF_GFS_V17_RAD_LID_LAYERS",
     "WOOF_GFS_RRTMGP_W30",
     "WOOF_GFS_V17_NOAHMP_OPTIONS",
 )
+
+#: RUC's soil and snow with their heat closed (woof.core.ruc_tier.heat_books), recorded and refused under strict
+#: numerics like this page's.
+RUC_EXPERIMENTAL_ENVS = ("GPUWM_RUC_HEAT_BOOKS",)
 
 #: Experimental dynamics switches that are not speed switches, so no umbrella turns them on:
 #: ``GPUWM_OPEN_PD_FCT`` (woof/core/open_pd_fct.py).  Recorded and refused under strict numerics
@@ -298,10 +308,27 @@ DYCORE_EXPERIMENTAL_ENVS = ("GPUWM_OPEN_PD_FCT",)
 
 #: Defect fixes on by default in fast numerics at ArWen's doors whose name set to ``0`` keeps the
 #: scheme's old arithmetic (woof.core.mynn_surface.zolri_solve_enabled,
-#: woof.core.ruc_tier.canopy_drip_closed, woof.core.thompson_closed), and the gfs_v17 suite's land
-#: heat correction (woof.core.noahmp_gfs.land_heat).  A run that sets one to 0 records it.
-FIXES_ON_BY_DEFAULT_ENVS = ("WOOF_MYNN_ZOLRI_SOLVE", "GPUWM_RUC_CANOPY_DRIP", "WOOF_THOMPSON_CLOSED",
-                            "WOOF_GFS_V17_LAND_HEAT")
+#: woof.core.ruc_tier.canopy_drip_closed, ground_cover, snow_books, soil_books, drainage_counted and
+#: leaf_transpiration, ground_vapour and level_heat,
+#: woof.core.thompson_closed), and the
+#: gfs_v17 suite's land heat and land water corrections (woof.core.noahmp_gfs.land_heat, land_water), radiation layers above a
+#: low model top (woof.core.gfs_v17_lid), sea droplet number (woof.core.tempo.sea_droplets_mask) and convective
+#: water (woof.core.samf_books), the heat and water budgets of the boundary-layer schemes (woof.core.pbl_budget), the
+#: particle sizes the radiation looks up (woof.core.ice_size), the resolved cloud radiation keeps where MYNN has none
+#: (woof.core.mynn_radiation), the sizes of the start's cloud before the first radiation call
+#: (woof.core.start_sizes), and the heat of rain and snowfall on Noah's snow (woof.core.noah_precip_heat).
+#: A run that sets one to 0 records it, and one that sets the layers' number.
+LID_LAYERS_ENV = "WOOF_GFS_V17_RAD_LID_LAYERS"
+FIXES_ON_BY_DEFAULT_ENVS = ("WOOF_MYNN_ZOLRI_SOLVE", "GPUWM_RUC_CANOPY_DRIP", "GPUWM_RUC_GROUND_COVER",
+                            "GPUWM_RUC_SNOW_BOOKS", "GPUWM_RUC_SOIL_BOOKS", "GPUWM_RUC_DRAINAGE",
+                            "GPUWM_RUC_LEAF_TRANSPIRATION", "GPUWM_RUC_GROUND_VAPOUR", "GPUWM_RUC_LEVEL_HEAT",
+                            "WOOF_THOMPSON_CLOSED", "WOOF_GFS_V17_LAND_HEAT", "WOOF_GFS_V17_LAND_WATER", LID_LAYERS_ENV,
+                            "WOOF_GFS_V17_SEA_DROPLETS", "WOOF_GFS_V17_SAMF_WATER", "WOOF_PBL_LAND_HEAT", "GPUWM_PBL_COLUMN_WATER",
+                            "GPUWM_PBL_AIR_DENSITY", "GPUWM_BOULAC_COLUMN_HEAT", "GPUWM_KEPS_COLUMN_HEAT",
+                            "GPUWM_PBL_SURFACE_FLUX", "WOOF_GFS_SFCLAY_MAVAIL", "WOOF_TKE_VAPOUR_FLUX",
+                            "WOOF_WIND_AIR_DENSITY", "WOOF_ICE_SIZE", "WOOF_START_SIZES",
+                            "WOOF_MYNN_RESOLVED_CLOUD", "WOOF_NOAH_PRECIP_HEAT",
+                            "WOOF_NOAH_ICE_SNOW")
 
 #: The wave-30 microphysics rewrite (woof.core.micro_w30): experimental, opt-in, recorded and
 #: refused under strict numerics like this page's.
@@ -316,14 +343,14 @@ ARWEN_PLUS_ENVS = ("ARWEN_PLUS", *arwen_plus.PARTS)
 #: none and records none of
 #: these (it records its fast defaults under their own key, :func:`fast_defaults_record`).
 RECORDED_ENVS = (ALL_FAST_ENV, *ALL_FAST_MEMBERS, *ALL_SUBSWITCH_ENVS, *GFS_V17_EXPERIMENTAL_ENVS,
-                 *DYCORE_EXPERIMENTAL_ENVS, *MYNN_EXPERIMENTAL_ENVS,
+                 *DYCORE_EXPERIMENTAL_ENVS, *RUC_EXPERIMENTAL_ENVS, *MYNN_EXPERIMENTAL_ENVS,
                  *MICROPHYSICS_EXPERIMENTAL_ENVS, *ARWEN_PLUS_ENVS)
 
 #: The history global attribute that names them, as set (``NAME=value`` words).
 WRFOUT_ATTR = "GPUWM_EXPERIMENTAL_SWITCHES"
 
 #: Recorded switches whose default is a word, not 0: that word set by name is a default run.
-DEFAULT_WORDS = {"GPUWM_MYNN_RADIATION_CLOUD": "wrf"}
+DEFAULT_WORDS = {"GPUWM_MYNN_RADIATION_CLOUD": "wrf", arwen_plus.ENV: arwen_plus.DEFAULT_WORD}
 
 
 def _is_default_value(name: str, value: str) -> bool:
@@ -366,6 +393,9 @@ def switches_set(environ=None) -> dict[str, str]:
             found[name] = value
     off = {name: env.get(name, "").strip() for name in FIXES_ON_BY_DEFAULT_ENVS
            if not strict and env.get(name, "").strip().lower() in _FALSY}
+    layers = env.get(LID_LAYERS_ENV, "").strip()
+    if layers and not strict:                    # a number, not a word: any but the default's changes the run
+        off[LID_LAYERS_ENV] = layers
     if not off and all(_is_default_value(name, value) for name, value in found.items()):
         return {}
     return {**found, **off}
@@ -386,6 +416,20 @@ def note_not_read(env: str, why: str) -> None:
           file=sys.stderr, flush=True)
 
 
+def note_slow_path(part: str, why: str) -> None:
+    """``part`` is on and this launch runs the ordinary kernel instead: said once for each reason, and recorded.
+
+    THE BREAKAGE THIS PREVENTS (20 Dec 2026): WOOF-ArWen+ TEMPO gave every step of an HRRR-started run back to the
+    ordinary kernel, because the start sets the surface emission's order, and nothing in the log said so."""
+    if why.startswith("the first call only"):
+        return                     # how the scheme starts, in every run: the steps after it take the fast kernel
+    if (part, why) in _SLOW_PATHS:
+        return
+    _SLOW_PATHS[part, why] = None
+    import sys
+    print(f"note: {part} is on, and this run takes the ordinary kernel: {why}", file=sys.stderr, flush=True)
+
+
 def note_default_not_read(env: str, why: str) -> None:
     """``env`` is on by default and this run's suite does not read it: recorded, not said."""
     _DEFAULT_NOT_READ.setdefault(env, why)
@@ -404,6 +448,8 @@ def fast_defaults_on(environ=None) -> list[str]:
             continue
         if env.get(ALL_FAST_ENV, "").strip().lower() in _TRUTHY:
             continue
+        if name in ALL_SUBSWITCH_ENVS and env.get(MASTER_ENV, "").strip():
+            continue    # GPUWM_FWD_SPEED was set by name: its parts are asked for, or off
         on.append(name)
     return on
 
@@ -416,6 +462,11 @@ def fast_defaults_record(environ=None) -> dict:
     out = {"on": fast_defaults_on(environ), "taken": sorted(_DEFAULT_TAKEN)}
     if _DEFAULT_NOT_READ:
         out["not_read"] = dict(_DEFAULT_NOT_READ)
+    if _SLOW_PATHS:
+        out["ordinary_kernel"] = [{"part": part, "why": why} for part, why in _SLOW_PATHS]
+    out["arwen_plus"] = arwen_plus.default_record(environ)
+    from woof import fp32
+    out["binary32"] = fp32.record()
     return out
 
 
@@ -454,7 +505,7 @@ def refused_under_strict(environ=None) -> list[str]:
     ``NAME=value``, that strict numerics refuses."""
     env = os.environ if environ is None else environ
     refused = []
-    for name in (ALL_FAST_ENV, *ALL_FAST_MEMBERS, *ALL_SUBSWITCH_ENVS, *DYCORE_EXPERIMENTAL_ENVS,
+    for name in (ALL_FAST_ENV, *ALL_FAST_MEMBERS, *ALL_SUBSWITCH_ENVS, *DYCORE_EXPERIMENTAL_ENVS, *RUC_EXPERIMENTAL_ENVS,
                  *MICROPHYSICS_EXPERIMENTAL_ENVS, *ARWEN_PLUS_ENVS,
                  *FIXES_ON_BY_DEFAULT_ENVS):
         value = env.get(name, "").strip()
@@ -519,7 +570,12 @@ def _switch_enabled(sub_env: str, numerics_mode: str | None = None) -> bool:
     fwd_on = master is not None
     raw_on = raw in _TRUTHY
     if not fwd_on and not raw_on:
-        return False
+        # On by default (FAST_DEFAULT_ENVS), unless the part or its group is set to 0.  Strict numerics and the
+        # adjoint keep the ordinary kernels without a word.
+        if (raw in _FALSY or fwd in _FALSY or requested_by(sub_env) != BY_DEFAULT
+                or str(numerics_mode or "").strip().lower() == "strict"):
+            return False
+        return fast_default_holds(sub_env)
     mode = _resolve_mode(numerics_mode)
     if fwd_on and mode == "strict":
         raise ValueError(
@@ -554,6 +610,8 @@ def les_fast_libm_enabled(numerics_mode: str | None = None) -> bool:
     by = requested_by(LES_FAST_LIBM_ENV)
     if by is None:
         return False
+    if by == BY_DEFAULT:
+        return str(numerics_mode or "").strip().lower() != "strict" and fast_default_holds(LES_FAST_LIBM_ENV)
     if _resolve_mode(numerics_mode) == "strict":
         raise ValueError(
             f"{by}=1 is refused under strict numerics (--numerics strict / GPUWM_WRF_EXACT=1)")
@@ -692,7 +750,7 @@ ALL_KERNEL_FAST_LIBM_MODULES = (
 #: dissipation's tke**1.5) as a square root and x*sqrt(x).  The exponent is a
 #: literal at every call, so the comparison folds away when the call inlines.
 _LES_FIXED_POWERS = (
-    "// WOOF_REGIONAL_LES_FAST_LIBM=1: fixed 0.5 and 1.5 powers as square roots\n"
+    "// GPUWM_REGIONAL_LES_FAST_LIBM=1: fixed 0.5 and 1.5 powers as square roots\n"
     "static __device__ __forceinline__ float gpuwm_les_pow(float x, float y)\n"
     "{ return y == 0.5f ? sqrtf(x) : (y == 1.5f ? x * sqrtf(x) : powf(x, y)); }\n"
     "#undef gfk_pow\n"
@@ -704,7 +762,7 @@ _LES_FIXED_POWERS = (
 #: defined after their first header, before the units, so each unit's ``#ifndef AD_WIDE``
 #: block is skipped -- every macro of that block is defined here.
 _WIDE_FLOAT_DEFINES = {
-    unit: ("// WOOF_REGIONAL_FAST_LIBM=1 (3.0.12): binary32 intermediates\n"
+    unit: ("// GPUWM_REGIONAL_FAST_LIBM=1 (3.0.12): binary32 intermediates\n"
            "#define AD_WIDE float\n"
            "#define AD_WIDEN(x) ((float)(x))\n"
            "#define AD_NARROW(x) ((real)(x))\n"
@@ -719,7 +777,7 @@ def fast_libm_defines_for_header(name: str, header: str) -> str:
         return ""
     if header == "glibc_flt32.cuh":
         text = (
-            "\n// WOOF_REGIONAL_FAST_LIBM=1: IEEE FP32 CUDA libm\n"
+            "\n// GPUWM_REGIONAL_FAST_LIBM=1: IEEE FP32 CUDA libm\n"
             "#define gfk_exp expf\n"
             "#define gfk_log logf\n"
             "#define gfk_pow powf\n"
@@ -729,13 +787,13 @@ def fast_libm_defines_for_header(name: str, header: str) -> str:
         return text
     if header == "glibc_flt32_extra.cuh":
         return (
-            "\n// WOOF_REGIONAL_FAST_LIBM=1: IEEE FP32 CUDA extra libm\n"
+            "\n// GPUWM_REGIONAL_FAST_LIBM=1: IEEE FP32 CUDA extra libm\n"
             "#define gfk_log10 log10f\n"
             "#define gfk_cbrt cbrtf\n"
         )
     if header == "glibc_flt64.cuh":
         return (
-            "\n// WOOF_REGIONAL_FAST_LIBM=1: CUDA native libm for double wrappers\n"
+            "\n// GPUWM_REGIONAL_FAST_LIBM=1: CUDA native libm for double wrappers\n"
             "#define glibc_exp exp\n"
             "#define glibc_log log\n"
             "#define glibc_pow pow\n"
@@ -744,7 +802,7 @@ def fast_libm_defines_for_header(name: str, header: str) -> str:
         return "\n// GPUWM_REGIONAL_FAST_LIBM=1\n#define gfk_exp_fma expf\n"
     if header == "glibc_trig_flt32.cuh":
         return (
-            "\n// WOOF_REGIONAL_FAST_LIBM=1: IEEE FP32 CUDA trig\n"
+            "\n// GPUWM_REGIONAL_FAST_LIBM=1: IEEE FP32 CUDA trig\n"
             "#define glibc_sinf sinf\n"
             "#define glibc_cosf cosf\n"
             "#define glibc_tanf tanf\n"
@@ -754,7 +812,7 @@ def fast_libm_defines_for_header(name: str, header: str) -> str:
         )
     if header in ("mynn_libm.cuh", "mynn_surface_libm.cuh"):
         return (
-            "\n// WOOF_REGIONAL_FAST_LIBM=1: IEEE FP32 CUDA libm\n"
+            "\n// GPUWM_REGIONAL_FAST_LIBM=1: IEEE FP32 CUDA libm\n"
             "#define mynn_glibc_expf expf\n"
             "#define mynn_glibc_logf logf\n"
             "#define mynn_glibc_powf powf\n"
@@ -1029,7 +1087,7 @@ def rewrite_acoustic_fast_libm(source: str) -> str:
 
 
 _NEST_MICROPHYSICS_PRELUDE = (
-    "\n// WOOF_REGIONAL_FAST_LIBM=1: the mp8 -> mp18 number diagnosis in binary32\n"
+    "\n// GPUWM_REGIONAL_FAST_LIBM=1: the mp8 -> mp18 number diagnosis in binary32\n"
     "typedef float nmp_real;\n"
     "static __device__ __forceinline__ float nmp_qroot(float x)"
     " { return sqrtf(sqrtf(fmaxf(x, 0.0f))); }\n"

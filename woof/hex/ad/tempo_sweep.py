@@ -174,7 +174,7 @@ def shared_runtime(nz: int):
     934 MiB (TEMPO v3.2.5 without hail awareness, the GFS constants), and each used to load its own."""
     from woof.core.tempo_mixed import use_mixed
     from woof.core.tempo_runtime import TempoRuntime, fast_float_selected
-    from woof.tempo_assets import ensure_tempo_tables
+    from woof.hex.table_store import ensure_tempo_tables
     tables = ensure_tempo_tables()
     key = (int(_cp().cuda.Device().id), int(nz), str(tables), bool(use_mixed("auto")),
            bool(fast_float_selected("v3.2.5")))

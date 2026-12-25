@@ -7,7 +7,7 @@
     "physical_analysis_surface": {
       "source_id": "gdas-pgrb2-0p25-analysis-donor-grib2-native",
       "mapping_role": "physical_analysis_surface_mapping",
-      "mapping_sha256": "588c943fa7ec42eddd823fdb82d23e6b06e44c07b9b51ef6300706b40b9e79dd",
+      "mapping_sha256": "a335ac3d0fb92c634344aa447c9932e0cfb39095a2ca8b56950d10121a334771",
       "data_role": "physical_analysis_surface_data",
       "provenance_role": "physical_analysis_surface_provenance",
       "fields": [
@@ -19,7 +19,8 @@
         "volumetric_soil_moisture",
         "snow_water_equivalent",
         "snow_depth",
-        "sea_ice_fraction"
+        "sea_ice_fraction",
+        "sea_ice_thickness"
       ],
       "grid_alignment": "exact_coordinate_subset",
       "time_alignment": "source_cycle_analysis_broadcast"

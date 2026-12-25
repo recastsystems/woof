@@ -3,8 +3,8 @@
 //! Matches the wrf-python Fortran subroutine DCALCUH (calc_uh.f90):
 //!
 //! 1. Compute tem1(k) = w_destag(k) * vorticity(k) at each scalar level,
-//!    where vorticity uses centered differences divided by the map scale
-//!    factor (MAPFAC_M).
+//!    where vorticity uses centered differences per metre on the earth
+//!    (the grid's times the map scale factor MAPFAC_M; DCALCUH divides).
 //! 2. For each column, compute the column-mean w over [z_bot, z_top].
 //! 3. If the column-mean w > 0, integrate tem1 over the layer using the
 //!    trapezoidal rule.  Otherwise UH = 0 for that column.
@@ -57,8 +57,8 @@ pub fn compute_uhel(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Vec<
     // if the variable is not present in the file.
     let mapfct: Vec<f64> = f.read_var("MAPFAC_M", t).unwrap_or_else(|_| vec![1.0; nxy]);
 
-    // Compute vorticity at each scalar level, dividing by map scale factor
-    // to match the Fortran: dv/(2*dx*mapfct) - du/(2*dy*mapfct).
+    // Vorticity along each level, per metre on the earth: the map factor is grid metres per metre on the earth, so a
+    // grid step of dx is dx / mapfct long. (wrf-python's Fortran divides the gradient by the factor instead.)
     let twodx = 2.0 * dx;
     let twody = 2.0 * dy;
     let mut vort_3d = vec![0.0f64; nz * nxy];
@@ -68,7 +68,7 @@ pub fn compute_uhel(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Vec<
         for j in 0..ny {
             for i in 0..nx {
                 let ij = j * nx + i;
-                let m = mapfct[ij];
+                let m = 1.0 / mapfct[ij];
 
                 // dv/dx: centered differences, forward/backward at boundaries
                 let dvdx = if nx < 2 {

@@ -173,6 +173,11 @@ fn slab_words(b: &Binding, plane: &[f64], uncovered: &[bool], place: &RecordPlac
         .collect()
 }
 
+/// Adds one plane to the first level of a field.
+fn add_to_first_level(values: &mut [f64], plane: &[f64]) {
+    values.iter_mut().zip(plane).for_each(|(value, extra)| *value += extra);
+}
+
 #[derive(Deserialize)]
 struct Binding {
     #[serde(default)]
@@ -199,6 +204,14 @@ struct Binding {
     /// m-3, gpuwm/ingest/soil.py).
     #[serde(default)]
     from: Option<BindingFrom>,
+    /// A surface field in this field's units that the first level takes on top, where a frame has it: Canada's soil
+    /// water (HRDPS, RDPS, GDPS) is the liquid part and its ice a record of its own.
+    #[serde(default)]
+    first_level_plus: Option<String>,
+    /// The nearest source point's own value, not a mean of four: the skin of a lake of one to five points without a
+    /// share of the ground's round it (LAKESKIN; Great Lakes, 10 December 2025: lakes HRRR has at 4 C stood at -12 C).
+    #[serde(default)]
+    nearest: bool,
 }
 #[derive(Deserialize)]
 struct BindingFrom {
@@ -214,6 +227,9 @@ struct Contract {
     soil_layers_from_nodes_cm: Vec<[usize; 2]>,
     #[serde(default)]
     map_sources: BTreeMap<String, String>,
+    /// The compositions whose source writes words into its soil over water where others leave it blank.
+    #[serde(default)]
+    soil_from_land_only: Vec<String>,
 }
 #[derive(Deserialize)]
 struct Field {
@@ -698,6 +714,26 @@ impl Donors {
     }
 }
 
+/// A soil plane on the target points, a land point's from the source's land cells alone.
+///
+/// `wet` marks the source's water cells and `land` the target points whose nearest source cell is land. Every point over
+/// water keeps the value it had, and so does every land point with land all round it.
+///
+/// THE BREAKAGE THIS PREVENTS (Utqiagvik, 3 km, HRRR Alaska of 20 December 2026): NCEP's post-processor writes soil water
+/// 1.0 and the sea's own temperature into the soil records over water, where [`Donors::bilinear_reaching`] expects no
+/// value. The coast took its share of both: soil water up to 0.83 at points whose own model holds at most 0.485.
+fn soil_from_land(donors: &Donors, plane: &[f64], wet: &[bool], land: &[bool], shape: (usize, usize)) -> Vec<f64> {
+    let dry: Vec<f64> = plane.iter().zip(wet).map(|(v, wet)| if *wet { f64::NAN } else { *v }).collect();
+    let mut values = donors.bilinear_reaching(plane, shape, SOIL_REACH_CELLS);
+    let from_land = donors.bilinear_reaching(&dry, shape, SOIL_REACH_CELLS);
+    for ((value, from_land), land) in values.iter_mut().zip(from_land).zip(land) {
+        if *land && from_land.is_finite() {
+            *value = from_land;
+        }
+    }
+    values
+}
+
 /// How many source cells a coastal soil value may be carried to a
 /// target point whose bilinear corners are all water.
 const SOIL_REACH_CELLS: usize = 8;
@@ -1112,6 +1148,17 @@ pub fn run(arguments: &[String]) -> Result<Value> {
         None => None,
     };
     let ice_coded_cells = ice_coded.as_ref().map_or(0, |c| c.iter().filter(|x| **x).count());
+    // The source's water cells, for a source whose soil records hold words over water (Contract::soil_from_land_only).
+    let wet: Option<Vec<bool>> = match f.fields.iter().find(|v| v.name == "land_fraction") {
+        Some(land) if contract.soil_from_land_only.iter().any(|n| Some(n.as_str()) == composition["name"].as_str()) => {
+            let mut values = read_field(&stream, land)?;
+            if let Some(cells) = ice_coded.as_ref() {
+                read_land_sea_ice_codes("land_fraction", &mut values, cells)?;
+            }
+            Some(values.iter().map(|v| *v < 0.5).collect())
+        }
+        _ => None,
+    };
     // Field readers, hashes and float conversion run across the shared Rayon pool.
     let slabs: Vec<Vec<Slab>> = contract
         .bindings
@@ -1144,6 +1191,14 @@ pub fn run(arguments: &[String]) -> Result<Value> {
             let mut values = read_field(&stream, field)?;
             if let Some(scale) = scale {
                 values.iter_mut().for_each(|value| *value *= scale);
+            }
+            if let Some(extra) =
+                b.first_level_plus.as_ref().and_then(|name| f.fields.iter().find(|v| v.name == *name))
+            {
+                if extra.units != field.units || field.shape.len() != 3 || extra.shape != field.shape[1..] {
+                    return Err(frame_invalid(format!("{} does not fit the first level of {}", extra.name, field.name)));
+                }
+                add_to_first_level(&mut values, &read_field(&stream, extra)?);
             }
             if let Some(cells) = ice_coded.as_ref() {
                 if ["land_fraction", "sea_ice_fraction"].contains(&field.name.as_str()) {
@@ -1186,13 +1241,25 @@ pub fn run(arguments: &[String]) -> Result<Value> {
                     if support.is_some() {
                         uncovered = donors.cells.iter().map(|c| c.0 == usize::MAX).collect();
                     }
+                    let coast = match &wet {
+                        Some(wet) if b.axis == "soil" => {
+                            if horizontal("land_fraction") != (origin, (height, width)) {
+                                return Err(frame_invalid(format!("{} and land_fraction are not on one window", field.name)));
+                            }
+                            let marks: Vec<f64> = wet.iter().map(|w| if *w { 0. } else { 1. }).collect();
+                            Some((wet, donors.nearest(&marks).iter().map(|v| *v > 0.5).collect::<Vec<bool>>()))
+                        }
+                        _ => None,
+                    };
                     let categorical =
-                        b.transform == "binary_land_fraction" || b.field == "sea_ice_fraction";
+                        b.nearest || b.transform == "binary_land_fraction" || b.field == "sea_ice_fraction";
                     values
                         .chunks(height * width)
                         .map(|plane| {
                             if categorical {
                                 donors.nearest(plane)
+                            } else if let Some((wet, land)) = &coast {
+                                soil_from_land(&donors, plane, wet, land, (height, width))
                             } else if b.axis == "soil" {
                                 donors.bilinear_reaching(plane, (height, width), SOIL_REACH_CELLS)
                             } else {
@@ -1333,6 +1400,24 @@ mod support_tests {
         );
         assert!(Donors::new(&placed, (0, 0), (3, 3), "field").is_err());
     }
+
+    /// Fails without [`soil_from_land`]: the coast point read 0.65, half land's 0.30 and half the sea's 1.0.
+    #[test]
+    fn a_coast_takes_its_soil_from_land_and_the_sea_keeps_its_words() {
+        // Land in the two left columns, water (soil water 1.0) in the two right ones.
+        let plane = [0.30, 0.30, 1.0, 1.0, 0.30, 0.30, 1.0, 1.0, 0.30, 0.30, 1.0, 1.0];
+        let wet: Vec<bool> = plane.iter().map(|v| *v == 1.0).collect();
+        let marks: Vec<f64> = wet.iter().map(|w| if *w { 0. } else { 1. }).collect();
+        let donors = Donors::new(&[(1.0, 0.5), (1.0, 1.49), (1.0, 1.6), (1.0, 2.5)], (0, 0), (3, 4), "soil").unwrap();
+        let land: Vec<bool> = donors.nearest(&marks).iter().map(|v| *v > 0.5).collect();
+        assert_eq!(land, [true, true, false, false]);
+        let plain = donors.bilinear_reaching(&plane, (3, 4), SOIL_REACH_CELLS);
+        let coast = soil_from_land(&donors, &plane, &wet, &land, (3, 4));
+        assert!(plain[1] > 0.6 && (coast[1] - 0.30).abs() < 1e-12);
+        for at in [0, 2, 3] {
+            assert_eq!(coast[at].to_bits(), plain[at].to_bits());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1376,6 +1461,13 @@ mod land_sea_ice_code_tests {
 
     fn words(land: &[f64]) -> Result<Vec<f32>> {
         land.iter().map(|v| binary_land_word(*v)).collect()
+    }
+
+    #[test]
+    fn the_first_level_takes_the_plane_and_no_other_level_does() {
+        let mut values = vec![0.1, 0.2, 0.3, 0.4];
+        super::add_to_first_level(&mut values, &[0.05, 0.0]);
+        assert_eq!(values, vec![0.1 + 0.05, 0.2, 0.3, 0.4]);
     }
 
     #[test]

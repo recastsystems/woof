@@ -37,7 +37,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-MODULE = ROOT / "src" / "hexcore" / "ad" / "window_rules.py"
+MODULE = ROOT.parents[1] / "woof" / "hex" / "ad" / "window_rules.py"
 
 
 def _module():

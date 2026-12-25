@@ -210,21 +210,25 @@ def register_cli(subparsers):
     parser.add_argument("--ic-source", default=None, help="initial conditions: " + ", ".join(table["runtime"]["initial_condition_sources"])
                         + "; default: the row's declared initial_condition_source, else era5")
     parser.add_argument("--cycle", help="explicit initialization in UTC, YYYY-MM-DDTHH")
-    parser.add_argument("--hours", type=int, default=None)
+    parser.add_argument("--hours", type=int, default=None, help="forecast length in hours (default 24)")
     parser.add_argument("--storm", help="auto, ATCF id or storm name; auto ranks cycle strength within --area or the configured basin")
     parser.add_argument("--nest", help="inner grid spacing, e.g. 2.5km")
     parser.add_argument("--area", help="south,west,north,east; without --nest, author a 3 km regional domain")
     parser.add_argument("--card", help="planning card name or capacity, passed to domain/cyclone-setup")
-    parser.add_argument("--ensemble", type=int)
+    parser.add_argument("--ensemble", type=int,
+                        help="number of ensemble members; with --mix it must equal the mix total")
     parser.add_argument("--mix", help="parent sources and counts, e.g. source:18,source:18")
     parser.add_argument("--diagnose", action="append", help="diagnostic table rows: " + ", ".join(sorted(diagnostic_rows(table))))
-    parser.add_argument("--export", action="append", choices=("earth2",))
+    parser.add_argument("--export", action="append", choices=("earth2",),
+                        help="also export the run's history as a 0.25-degree Earth2Studio store (earth2 is the one choice)")
     parser.add_argument("--dry-run", action="store_true", help="check the job against every refusal the real run applies and write its canonical JobSpec, without fetching or running")
-    parser.add_argument("--spec-out", type=Path)
-    parser.add_argument("--spec", type=Path)
+    parser.add_argument("--spec-out", type=Path,
+                        help="also save the canonical job specification to this file")
+    parser.add_argument("--spec", type=Path, help="run a saved job specification instead of the job options")
     parser.add_argument("--earth2-input", type=Path,
                         help="reuse a completed fetch directory after checking model, cycle, horizon, coverage and artifact hashes; auto placement searches a regional input's area")
-    parser.add_argument("--out", type=Path, default=Path("earth2-output"))
+    parser.add_argument("--out", type=Path, default=Path("earth2-output"),
+                        help="folder for the run's output (default earth2-output)")
     from woof.geog_assets import add_geog_root_argument
     add_geog_root_argument(parser, help="geography tree the regional or nest preparation reads "
                            "(default: the staged WPS_GEOG tree); a dry run checks the named tree")

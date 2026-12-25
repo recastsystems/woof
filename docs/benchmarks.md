@@ -9,8 +9,10 @@ card class.
 
 ## Install
 
-Two environments. One domain split across several cards (`--devices N`) needs a free-threaded Python: a GIL build
-refuses `--devices N` with N above 1.
+Two environments. One domain split across several cards (`--devices N`) is fastest on a free-threaded Python: a GIL
+build runs `--devices N` with N above 1 and gives the same files, but its cards take turns on the interpreter lock, and
+it prints one line saying so. Two cards ran at 0.78 times the speed of one on a GIL build, and four cards took 289 s per
+forecast hour against 130 s on 3.14t.
 
 ```sh
 # one card (Python 3.12)

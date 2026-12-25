@@ -3,6 +3,7 @@ import ctypes
 import datetime
 import time
 import hashlib
+import os
 import numpy as np
 import cupy as cp
 
@@ -38,9 +39,12 @@ extras=np.array(sorted({((b+d)&0xffffffff)^s for b in bits for d in [-2,-1,0,1,2
 inputs=np.concatenate([base,extras])
 del base
 expected=np.empty(inputs.size,dtype=np.uint32)
-owner=Path.home()/'card-lease/OWNER'
+# A shared card's lock may keep an owner log; GPU_LOCK_OWNER_FILE names it, and unset nothing is stamped.
+owner=os.environ.get('GPU_LOCK_OWNER_FILE')
 def stamp(action):
-    with owner.open('a') as f:
+    if not owner:
+        return
+    with open(owner,'a') as f:
         f.write('urban-trig-proof '+datetime.datetime.now(datetime.timezone.utc).isoformat()+' '+action+'\n')
 # No launch occurs before the start record. Hold through every copy and launch.
 start=time.monotonic()

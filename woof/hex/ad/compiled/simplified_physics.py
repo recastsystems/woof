@@ -51,6 +51,9 @@ __device__ __forceinline__ float sp_f32(float x, float beta) {
     return beta * log1pf(expf(z));
 }
 
+// the smooth cut without its own value at zero (beta ln 2): water that is not there adds no optical depth
+__device__ __forceinline__ float spz_f32(float x, float beta) { return sp_f32(x, beta) - 0.69314718f * beta; }
+
 __device__ __forceinline__ float dsp_f32(float x, float beta) {
     float z = x / beta;
     if (z > 20.0f) return 1.0f;
@@ -117,10 +120,10 @@ extern "C" __global__ void simplified_radiation_fwd_f32(
         const int idx = k * stride_c + c;
         const float rdz = fmaxf(1.0e-5f, rho[idx]) * fmaxf(1.0f, dz[idx]);
         const float qv_k = sp_f32(qv[idx], 1.0e-6f);
-        const float qc_k = sp_f32(qc[idx], 1.0e-6f);
-        const float qi_k = sp_f32(qi[idx], 1.0e-6f);
-        const float qs_k = sp_f32(qs[idx], 1.0e-6f);
-        const float qg_k = sp_f32(qg[idx], 1.0e-6f);
+        const float qc_k = spz_f32(qc[idx], 1.0e-6f);
+        const float qi_k = spz_f32(qi[idx], 1.0e-6f);
+        const float qs_k = spz_f32(qs[idx], 1.0e-6f);
+        const float qg_k = spz_f32(qg[idx], 1.0e-6f);
         const float tk = K_LIQ * rdz * qc_k + K_ICE * rdz * (qi_k + 0.35f * qs_k + 0.15f * qg_k);
         tau_tot += tk;
         const float wv_path = rdz * qv_k;
@@ -185,10 +188,10 @@ extern "C" __global__ void simplified_radiation_ad_f32(
         const int idx = k * stride_c + c;
         const float rdz = fmaxf(1.0e-5f, rho[idx]) * fmaxf(1.0f, dz[idx]);
         const float qv_k = sp_f32(qv[idx], 1.0e-6f);
-        const float qc_k = sp_f32(qc[idx], 1.0e-6f);
-        const float qi_k = sp_f32(qi[idx], 1.0e-6f);
-        const float qs_k = sp_f32(qs[idx], 1.0e-6f);
-        const float qg_k = sp_f32(qg[idx], 1.0e-6f);
+        const float qc_k = spz_f32(qc[idx], 1.0e-6f);
+        const float qi_k = spz_f32(qi[idx], 1.0e-6f);
+        const float qs_k = spz_f32(qs[idx], 1.0e-6f);
+        const float qg_k = spz_f32(qg[idx], 1.0e-6f);
         const float tk = K_LIQ * rdz * qc_k + K_ICE * rdz * (qi_k + 0.35f * qs_k + 0.15f * qg_k);
         tau_tot += tk;
         const float wv_path = rdz * qv_k;
@@ -286,10 +289,10 @@ extern "C" __global__ void simplified_radiation_ad_f32(
         const float a_wv_path = a_pwv + a_od_lw * K_WV_LW + a_sw_wk * 0.012f;
         const float a_tk = a_tau_tot + a_od_lw * 0.65f + a_sw_wk * 0.015f;
         const float qv_k = sp_f32(qv[idx], 1.0e-6f);
-        const float qc_k = sp_f32(qc[idx], 1.0e-6f);
-        const float qi_k = sp_f32(qi[idx], 1.0e-6f);
-        const float qs_k = sp_f32(qs[idx], 1.0e-6f);
-        const float qg_k = sp_f32(qg[idx], 1.0e-6f);
+        const float qc_k = spz_f32(qc[idx], 1.0e-6f);
+        const float qi_k = spz_f32(qi[idx], 1.0e-6f);
+        const float qs_k = spz_f32(qs[idx], 1.0e-6f);
+        const float qg_k = spz_f32(qg[idx], 1.0e-6f);
         const float cloud = K_LIQ * qc_k + K_ICE * (qi_k + 0.35f * qs_k + 0.15f * qg_k);
         a_rho[idx] += (a_wv_path * qv_k + a_tk * cloud) * dz_k * ((rho[idx] > 1.0e-5f) ? 1.0f : 0.0f);
         a_qv[idx] += a_wv_path * rdz * dsp_f32(qv[idx], 1.0e-6f);
@@ -364,8 +367,8 @@ __device__ __forceinline__ SfcState eval_sfc_f32(
     s.rp = sp_f32(s.ri_eff, 0.05f);
     const float zrat = sqrtf(fmaxf(1.0f, z1 / z0));
     const float sq_rm = sqrtf(s.rm + 1.0e-4f);
-    s.fm_u = 1.0f + (9.4f * s.rm) / (1.0f + 7.4f * s.cdn * zrat * sq_rm);
-    s.fh_u = 1.0f + (9.4f * s.rm) / (1.0f + 5.3f * s.chn * zrat * sq_rm);
+    s.fm_u = 1.0f + (9.4f * s.rm) / (1.0f + 9.4f * 7.4f * s.cdn * zrat * sq_rm);
+    s.fh_u = 1.0f + (9.4f * s.rm) / (1.0f + 9.4f * 5.3f * s.chn * zrat * sq_rm);
     const float denom_s = 1.0f + 4.7f * s.rp;
     s.fm_s = 1.0f / (denom_s * denom_s);
     s.fh_s = s.fm_s;
@@ -420,10 +423,10 @@ __device__ __forceinline__ void adj_sfc_f32(
     const float zrat = sqrtf(fmaxf(1.0f, s.z1 / s.z0));
     const float sq_rm = sqrtf(s.rm + 1.0e-4f);
     const float dsq_drm = 0.5f / sq_rm;
-    const float dm = 1.0f + 7.4f * s.cdn * zrat * sq_rm;
-    const float dh = 1.0f + 5.3f * s.chn * zrat * sq_rm;
-    const float a_rm = a_fm_u * (9.4f * dm - 9.4f * s.rm * 7.4f * s.cdn * zrat * dsq_drm) / (dm * dm)
-                     + a_fh_u * (9.4f * dh - 9.4f * s.rm * 5.3f * s.chn * zrat * dsq_drm) / (dh * dh);
+    const float dm = 1.0f + 9.4f * 7.4f * s.cdn * zrat * sq_rm;
+    const float dh = 1.0f + 9.4f * 5.3f * s.chn * zrat * sq_rm;
+    const float a_rm = a_fm_u * (9.4f * dm - 9.4f * s.rm * 9.4f * 7.4f * s.cdn * zrat * dsq_drm) / (dm * dm)
+                     + a_fh_u * (9.4f * dh - 9.4f * s.rm * 9.4f * 5.3f * s.chn * zrat * dsq_drm) / (dh * dh);
     a_ri_eff += a_wu * s.wu * (1.0f - s.wu) * (-1.0f / 0.08f);
     a_ri_eff -= a_rm * dsp_f32(-s.ri_eff, 0.05f);
     a_ri_eff += a_rp * dsp_f32(s.ri_eff, 0.05f);

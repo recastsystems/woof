@@ -20,11 +20,11 @@
     "seaice": {
       "source_id": "earth2-gfs-physical-analysis-donor",
       "mapping_role": "seaice_mapping",
-      "mapping_sha256": "e24542b3a9747c37614451d29eb4047b5f17f6068e3e63c299a2cc5367d8d8a1",
+      "mapping_sha256": "76e7aac0a3b7b5653faaeaac5b37cdf4d8e760cdb5d4f348cb8d0770a865f0f0",
       "data_role": "seaice_data",
       "provenance_role": "seaice_provenance",
       "fields": [
-        "sea_ice_fraction", "snow_water_equivalent"
+        "sea_ice_fraction", "sea_ice_thickness", "snow_water_equivalent", "snow_depth"
       ],
       "grid_alignment": "nearest_coordinate",
       "time_alignment": "source_cycle_analysis_broadcast"
@@ -93,6 +93,111 @@
         }
       }
     ],
+    "deep_donor": {
+      "about": "AIFS publishes ECMWF's top two soil layers, to 28 cm. The two below them (28-100 and 100-289 cm) come from ECMWF's own forecast of the same time (IFS open data, sot, vsw and lsm), the newest 00Z or 12Z cycle at or before the start that is posted. Source and donor are on one land model, so the stacked column is its whole ladder. Defect it fixes: moisture below 28 cm was that layer's value carried down, and deep temperature was drawn to a climate value at 3 m.",
+      "source_id": "ecmwf-open-data",
+      "soil_model": "htessel",
+      "source_shares_soil_model": true,
+      "licence": "ECMWF open data, CC BY 4.0",
+      "layers": [
+        {
+          "top": 0.28,
+          "bottom": 1.0,
+          "selectors": {
+            "soil_temperature": {
+              "format": "grib2",
+              "discipline": 2,
+              "category": 3,
+              "parameter": 18,
+              "level_type": 151,
+              "level_value": 2,
+              "second_level_type": 151,
+              "second_level_value": 3
+            },
+            "volumetric_soil_moisture": {
+              "format": "grib2",
+              "discipline": 2,
+              "category": 0,
+              "parameter": 25,
+              "level_type": 151,
+              "level_value": 2,
+              "second_level_type": 151,
+              "second_level_value": 3
+            }
+          }
+        },
+        {
+          "top": 1.0,
+          "bottom": 2.89,
+          "selectors": {
+            "soil_temperature": {
+              "format": "grib2",
+              "discipline": 2,
+              "category": 3,
+              "parameter": 18,
+              "level_type": 151,
+              "level_value": 3,
+              "second_level_type": 151,
+              "second_level_value": 4
+            },
+            "volumetric_soil_moisture": {
+              "format": "grib2",
+              "discipline": 2,
+              "category": 0,
+              "parameter": 25,
+              "level_type": 151,
+              "level_value": 3,
+              "second_level_type": 151,
+              "second_level_value": 4
+            }
+          }
+        }
+      ],
+      "transport": {
+        "url": "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/{cycle:%Y%m%d}/{cycle:%H}z/ifs/0p25/oper/{cycle:%Y%m%d%H}0000-{lead}h-oper-fc.grib2",
+        "mirrors": [
+          "https://storage.googleapis.com/ecmwf-open-data/{cycle:%Y%m%d}/{cycle:%H}z/ifs/0p25/oper/{cycle:%Y%m%d%H}0000-{lead}h-oper-fc.grib2"
+        ],
+        "index_suffix": ".index",
+        "index_format": "ecmwf-json",
+        "records": [
+          [
+            "sot",
+            "3"
+          ],
+          [
+            "vsw",
+            "3"
+          ],
+          [
+            "sot",
+            "4"
+          ],
+          [
+            "vsw",
+            "4"
+          ],
+          [
+            "lsm",
+            "sfc"
+          ]
+        ],
+        "valid_from": "2024-11-13T00:00:00Z"
+      },
+      "land_selector": {
+        "format": "grib2",
+        "discipline": 2,
+        "category": 0,
+        "parameter": 0,
+        "level_type": 1
+      },
+      "cycle_hours": 12,
+      "max_lead_hours": 240,
+      "horizontal": {
+        "kind": "land_bilinear_then_nearest",
+        "search_radius_cells": 4
+      }
+    },
     "target_layers": [
       {"top": 0.0, "bottom": 0.1},
       {"top": 0.1, "bottom": 0.4},

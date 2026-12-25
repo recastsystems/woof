@@ -6,7 +6,8 @@ mg/kg of shallow-cumulus drizzle read 20-30 dBZ (WOOF Mexico City 29 Oct
 12Z: echo layers 0-1.2 km deep, 4-10 mg/kg of rain, straight strips along
 the parent's edges and a frame around the nest).
 :func:`woof.core.microphysics.seed_cumulus_rain_number` seeds each step's
-fed rain with real.exe's ``make_RainNumber``.
+fed rain with real.exe's ``make_RainNumber``: the number of the rain the
+cell holds after the feed, less that of the rain it held before.
 """
 from types import SimpleNamespace
 
@@ -21,6 +22,7 @@ except Exception:  # pragma: no cover - CPU-only host
 pytestmark = pytest.mark.gpu
 
 import woof.wrf_exact
+from woof import numerics
 from woof.core import constants as c
 from woof.core import microphysics as mp
 from woof.core.thompson_entry import make_rain_number
@@ -32,7 +34,14 @@ P = np.array([90000.0, 70000.0, 70000.0, 60000.0], np.float32)
 THETA = np.array([300.0, 301.3, 300.0, 300.0], np.float32)
 
 
-def _state(rqr, nr0=0.0):
+@pytest.fixture(autouse=True)
+def _fast_numerics(monkeypatch):
+    """The rule belongs to fast numerics; the suite runs strict, which keeps wrf.exe's own."""
+    monkeypatch.setattr(numerics, "peek", lambda: "fast")
+
+
+def _state(rqr, nr0=0.0, qr=None):
+    """Four levels as the microphysics finds them: ``qr`` already holds the step's feed."""
     nz = len(P)
     shape = (nz, 2, 3)
     thb = np.full(nz, 290.0, np.float32)
@@ -41,6 +50,7 @@ def _state(rqr, nr0=0.0):
     state = SimpleNamespace(
         thb=cp.asarray(thb), thp=cp.asarray(thp), p=cp.asarray(p),
         nr=cp.full(shape, np.float32(nr0)),
+        qr=cp.asarray(np.float32(DT) * rqr if qr is None else qr),
         physics=SimpleNamespace(cu_rates={"rqrcuten": cp.asarray(rqr)}))
     return state, p
 
@@ -95,8 +105,12 @@ def test_other_schemes_and_no_cumulus_untouched(mp_physics, cu_physics):
     assert (cp.asnumpy(state.nr) == 3.0).all()
 
 
-def test_wrf_exact_keeps_wrf(monkeypatch):
-    monkeypatch.setattr(woof.wrf_exact, "ENABLED", True)
+@pytest.mark.parametrize("kept_by", ["wrf_exact", "strict"])
+def test_wrf_exact_and_strict_keep_wrf(monkeypatch, kept_by):
+    if kept_by == "strict":
+        monkeypatch.setattr(numerics, "peek", lambda: "strict")
+    else:
+        monkeypatch.setattr(woof.wrf_exact, "ENABLED", True)
     state, _ = _state(_rates(), nr0=3.0)
     assert mp.seed_cumulus_rain_number(
         state, SimpleNamespace(mp_physics=8, cu_physics=1), DT) is False
@@ -110,3 +124,33 @@ def test_one_level_slabs_seed_the_same(monkeypatch):
     mp.seed_cumulus_rain_number(state, SimpleNamespace(mp_physics=8, cu_physics=1), DT)
     expected, _ = _expected(rqr, p, nr0=5.0)
     np.testing.assert_allclose(cp.asnumpy(state.nr), expected, rtol=2e-5)
+
+
+def _fed_for(seconds, dt, rate, held=0.0):
+    """Number (per kg) after ``seconds`` of a steady feed on the four levels, taken in steps of ``dt``."""
+    rqr = np.full((len(P), 2, 3), np.float32(rate))
+    state, _ = _state(rqr)
+    q = held
+    for _ in range(round(seconds / dt)):
+        q += rate * dt
+        state.qr[...] = np.float32(q)
+        assert mp.seed_cumulus_rain_number(state, SimpleNamespace(mp_physics=8, cu_physics=1), dt) is True
+    return cp.asnumpy(state.nr)[:, 0, 0]
+
+
+@pytest.mark.parametrize("rate", [2.8e-10, 2.8e-8])
+def test_the_number_does_not_depend_on_the_time_step(rate):
+    """An hour's feed is one amount of rain.  Seeding N(dq) per step gave it 22 times the drops at 60 s and 121
+    times at 6 s, because N goes as the fourth root of the mass."""
+    # float32 leaves 1e-7 of q where the cell was empty, whose fourth root is 1.6% of the first step's share
+    whole = _fed_for(3600.0, 3600.0, rate)
+    for dt in (60.0, 6.0):
+        np.testing.assert_allclose(_fed_for(3600.0, dt, rate), whole, rtol=5e-3)
+
+
+def test_rain_already_held_counts():
+    """The feed adds what takes the cell from N(q - dq) to N(q)."""
+    rate, held = 2.8e-8, 5.0e-5
+    dq = rate * DT
+    whole = _fed_for(DT, DT, rate) / dq ** 0.25              # N0**0.75 ... of each level
+    np.testing.assert_allclose(_fed_for(DT, DT, rate, held), whole * ((held + dq) ** 0.25 - held ** 0.25), rtol=1e-4)

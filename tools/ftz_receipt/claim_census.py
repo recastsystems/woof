@@ -94,7 +94,9 @@ CLAIM_PATTERN = re.compile(r"ftz|subnormal", re.IGNORECASE)
 #: woof/core/kernels/glibc_flt64.cuh transcribes, hash-pinned in
 #: ``libm64/upstream-sha256.json``; their subnormal comments describe the
 #: upstream C, and editing them would break the pin.
-VENDOR_PREFIXES = ("tools/grib1_bridge/vendor/", "tools/rustwx/vendor/",
+#: (WOOF) The hex model's two compiler recipes hold whole kernel sources as strings, one line each: their claims are
+#: counted in the kernels themselves, and the copies made this record 124 MB, which put the wheel over PyPI's limit.
+VENDOR_PREFIXES = ("woof/hex/data/compiler-recipes", "tools/grib1_bridge/vendor/", "tools/rustwx/vendor/",
                    "tools/region_global_dealias/", "tools/rw_wps/vendor/",
                    "tools/uwpbl_wrf471_oracle/libm64/upstream/")
 
@@ -112,6 +114,17 @@ SELF_PREFIXES = ("tools/ftz_receipt/receipt/", "tools/ftz_receipt/fixtures/")
 #: does.
 COMPILED_IMAGE_FILES = ("gpuwm-kernels/gpuwm_kernels/data/kernel-pack-cuda12.json",
                         "gpuwm-kernels/gpuwm_kernels/data/kernel-pack-cuda13.json")
+
+#: Lists of compiler options that a tool writes, not claims: the kernel
+#: requests of recorded first runs (tools/build_firstrun_pack.py) and the
+#: options each compiled unit was audited with (tools/cuda_rounding_check.py).
+#: Their mention of FTZ is one option repeated once per kernel, 1,995 of the
+#: census's 6,955 records on 2026-12-23, and it says nothing about arithmetic.
+#: Breakage: while they were registered, every new recording and every
+#: rewritten baseline stood as an unregistered claim until somebody wrote the
+#: census again (3.0.20: the test had to be told to overlook them).
+OPTION_LIST_FILES = ("tools/firstrun_doors.json",
+                     "tools/cuda_rounding_baseline.json")
 
 #: Files whose FTZ mention motivates shipped behaviour rather than describing
 #: it.  They are REGISTERED here and left untouched: revisiting any of them
@@ -153,7 +166,7 @@ def release_exclusions(root: Path) -> list[str]:
 
 def is_excluded(relpath: str, globs: list[str]) -> bool:
     if relpath.startswith(VENDOR_PREFIXES) or relpath.startswith(
-            SELF_PREFIXES) or relpath in COMPILED_IMAGE_FILES:
+            SELF_PREFIXES) or relpath in COMPILED_IMAGE_FILES + OPTION_LIST_FILES:
         return True
     for pattern in globs:
         if fnmatch.fnmatch(relpath, pattern):

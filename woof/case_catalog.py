@@ -956,28 +956,36 @@ def _register_commands(parser) -> None:
             continue
         command.add_argument("--catalog", type=Path, help="custom JSON, TOML or ZIP catalog; defaults to the bundled historical cases")
         if name in {"list", "search"}:
-            command.add_argument("--query", default="")
-            command.add_argument("--source")
-            command.add_argument("--event-kind")
-            command.add_argument("--offset", type=int, default=0)
-            command.add_argument("--limit", type=int, default=100)
+            command.add_argument("--query", default="",
+                                 help="words that must all appear in a case's record, case ignored")
+            command.add_argument("--source",
+                                 help="only cases with a start from this source")
+            command.add_argument("--event-kind",
+                                 help="only cases of this event kind, case ignored")
+            command.add_argument("--offset", type=int, default=0,
+                                 help="matching cases to skip, for paging (default 0)")
+            command.add_argument("--limit", type=int, default=100,
+                                 help="most cases to return, 1 to 1000 (default 100)")
         if name in {"show", "preview", "create"}:
-            command.add_argument("case_id")
+            command.add_argument("case_id", help="the case's id, as list or search prints it")
         if name in {"preview", "create"}:
-            command.add_argument("--tier", choices=TIERS, default="recommended")
+            command.add_argument("--tier", choices=TIERS, default="recommended",
+                                 help="the case's size, each with its own domain, spacing and run length: lower, recommended (default) or upper")
             command.add_argument("--source-option", help="listed source/initialization ID; default is the catalog's recommended option")
             command.add_argument("--physics-profile", help="explicit native profile replacing the catalog's selected profile")
             command.add_argument("--native-overrides", type=Path, help="JSON shared/domains scientific overrides; validated against the native contract")
         if name == "create":
             command.add_argument("--out", type=Path, required=True, help="new experiment .toml; existing files are preserved")
             command.add_argument("--expected-catalog-sha256", help="bind creation to the exact original catalog bytes displayed by preview")
-            command.add_argument("--card")
-            command.add_argument("--vram-gib", type=float)
+            command.add_argument("--card",
+                                 help="size the run for this card tier instead of measuring the card here")
+            command.add_argument("--vram-gib", type=float,
+                                 help="size the run for a card with this many GiB of memory instead of measuring the card here")
             command.add_argument("--geometry-only", action="store_true",
                                  help="validate and open declared geometry; defer GPU memory admission to target Review/Run")
             command.add_argument("--ack", action="append", default=[], help="explicit native scientific acknowledgement; never inferred from catalog prose")
         if name == "export":
-            command.add_argument("--out", type=Path, required=True)
+            command.add_argument("--out", type=Path, required=True, help="the file the catalog is written to")
             command.add_argument("--original", action="store_true", help="export the exact original JSON/TOML bytes; default is normalized JSON")
 
 

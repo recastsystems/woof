@@ -3,10 +3,12 @@
 from __future__ import annotations
 from woof.core.ad_seams import seam as _ad_seam
 
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
+from threading import Lock
 from types import MappingProxyType
 from typing import Mapping, Sequence
 
@@ -32,6 +34,7 @@ from woof.grid_requirements import boundary_axis
 #: ``nest_field_kinds``.
 from woof.core.fast_sbm_contract import BIN_SPECIES as _FSBM_BIN_SPECIES
 from woof.core.passive_tracer_contract import TRACER_NAMES
+from woof.ingest import lateral_outflow
 
 COUPLED_SCALAR_STATE_FIELDS = frozenset({
     "qrimef",  # WRF scalar: qi times rime factor; same dry-mass coupling.
@@ -475,6 +478,13 @@ class _DeviceLateralBoundaries:
     #: the reload count.  A re-attach builds a new record, so a new forcing
     #: can never be served from the old packing.
     chem_packed_key: tuple | None = None
+    #: The served tables with the outflow rule (woof/ingest/lateral_outflow.py)
+    #: and what they were evaluated from.
+    outflow_fields: object | None = None
+    outflow_interval: _DeviceBoundaryInterval | None = None
+    outflow_key: tuple | None = None
+    #: The interval already carries the rule (a packed member batch's own evaluation).
+    outflow_served: bool = False
 
 
 def _seconds(times: Sequence[datetime | float]) -> np.ndarray:
@@ -964,6 +974,11 @@ def _active_device_interval(state, cfg):
     device, offset = _evaluate_device_interval(
         state, _constant_dfi_interval(state,cfg,
             _held_resident_interval(state, cfg, interval)), dtbc)
+    if lateral_outflow.active(state, cfg):
+        device = lateral_outflow.serve(
+            state, cfg, device, offset,
+            (id(interval), float(dtbc), resident.external_reload_count))
+        offset = np.float32(0.0)
     return (device, offset, lateral_boundary_clock_dt(cfg), cfg.spec_exp)
 
 
@@ -1253,6 +1268,32 @@ def hold_ring_tables(tables, names, duration, radius, *, include_sides=False):
 #: by :func:`hydrometeor_ring_receipt`.  A forecast clears it before it steps
 #: (:func:`reset_hydrometeor_ring_ledger`).
 _RING_LEDGER: ContextVar[dict] = ContextVar("hydrometeor_ring_ledger")
+_RING_LEDGER_LOCK = Lock()
+
+
+def hydrometeor_ring_ledger() -> dict:
+    """The forecast's ledger in this context, begun empty when it has none."""
+    ledger = _RING_LEDGER.get(None)
+    if ledger is None:
+        ledger = {}
+        _RING_LEDGER.set(ledger)
+    return ledger
+
+
+@contextmanager
+def recording_hydrometeor_ring(ledger):
+    """Record the intervals this thread's ring serves into ``ledger``.
+
+    A split forecast steps on persistent rank threads. A thread starts in an
+    empty context (Python 3.14t alone copies the caller's), so the rows a rank
+    recorded stayed on its thread: the run record and every checkpoint of a
+    split run lost the hydrometeors its edges had served.
+    """
+    token = _RING_LEDGER.set(ledger)
+    try:
+        yield ledger
+    finally:
+        _RING_LEDGER.reset(token)
 
 
 def hydrometeor_ring_checkpoint() -> list:
@@ -1321,18 +1362,38 @@ def reset_hydrometeor_ring_ledger(checkpoint=None) -> None:
 
 
 def _record_ring_interval(interval, served):
-    ledger = _RING_LEDGER.get(None)
-    if ledger is None:
-        ledger = {}
-        _RING_LEDGER.set(ledger)
-    if not ledger:
+    ledger = hydrometeor_ring_ledger()
+    with _RING_LEDGER_LOCK:   # the ranks of a split run share one ledger
+        first = not ledger
+        ledger[(float(interval.start_seconds), float(interval.end_seconds))] = served
+    if first:
         lost = [f"{key[0]}/{key[1]}" for key, (total, source) in served.items()
                 if isinstance(key, tuple) and source > 0 and total < .05 * source]
         if lost:
-            import sys
-            print("WARNING: first boundary interval serves less than 5% of the source for "
-                  + ", ".join(lost), file=sys.stderr, flush=True)
-    ledger[(float(interval.start_seconds), float(interval.end_seconds))] = served
+            from woof.explain import tell
+            tell(edge_condensate_words(lost, "the first boundary interval"))
+
+
+_CONDENSATE_NAMES = {"qc": "cloud water", "qr": "rain", "qi": "cloud ice", "qs": "snow",
+                     "qg": "graupel", "qh": "hail"}
+
+
+def edge_condensate_words(lost, during: str) -> str:
+    """Which clouds and rain barely came in at an edge, for the run's log.
+
+    ``lost`` holds ``mass/side`` names whose served share is under 5%.  It
+    was printed as "WARNING: first boundary interval serves less than 5% of
+    the source for qc/west" on healthy runs, which asks nothing of anyone.
+    """
+
+    sides = {}
+    for name in lost:
+        mass, _, side = str(name).partition("/")
+        sides.setdefault(side, []).append(_CONDENSATE_NAMES.get(mass, mass))
+    where = "; ".join(f"{side} edge: {', '.join(masses)}" for side, masses in sides.items())
+    return (f"Clouds and rain at the edges: in {during} the domain took in under 5% of what "
+            f"the source holds there ({where}). The model makes its own inside the domain, "
+            "and the run record keeps each share.")
 
 
 def hydrometeor_ring_receipt(cfg, boundary_fields=(), *, ledger=None) -> dict | None:
@@ -2008,7 +2069,7 @@ def keep_outflow_theta_unrelaxed(state, cfg, tendency, before) -> None:
 def _inflow_only_theta(state, cfg) -> bool:
     """Whether this boundary application relaxes theta on inflow cells only (and may)."""
     if not (cfg.specified and not cfg.nested
-            and getattr(cfg, "relax_theta_inflow_only", False)):
+            and getattr(cfg, "relax_theta_inflow_only", False)) or lateral_outflow.applies(cfg):
         return False
     import os
     if os.environ.get("WOOF_RK3_GRAPH", "").strip().lower() in {"1", "true", "yes", "on"}:
@@ -2884,14 +2945,36 @@ def lateral_boundaries_in_frame(state, boundaries: LateralBoundaries) -> Lateral
     return replace(boundaries, intervals=tuple(intervals), frame_velocity=speed)
 
 
-def attach_lateral_boundaries(state, boundaries: LateralBoundaries) -> None:
+def one_interval_layout(boundaries: LateralBoundaries) -> bool:
+    """Whether every interval has interval 0's fields, shapes and time laws,
+    so one device slot can serve the whole series."""
+    def layout(interval):
+        # Items, not values: a side with a time law carries more of them.
+        return tuple((name, side, item, tuple(array.shape))
+                     for name, field in interval.fields.items()
+                     for side in ("west", "east", "south", "north")
+                     for item, array in getattr(field, side).array_items())
+    first = layout(boundaries.intervals[0])
+    return all(layout(interval) == first for interval in boundaries.intervals[1:])
+
+
+def attach_lateral_boundaries(state, boundaries: LateralBoundaries, *,
+                              every_interval: bool = False) -> None:
     """Attach validated, immutable specified forcing to a model state.
 
-    All forcing intervals are uploaded eagerly into a packed persistent
-    ``DomainState.scratch`` buffer.  This intentionally makes setup account
-    for the complete forcing set and moves conversion/allocation failures to
-    attach time.  Davies-weight buffers join the same accounting when first
-    used.  Reattachment releases those registered buffers and rebuilds the
+    A state on the card holds ONE forcing interval, reloaded from the host
+    series at each interval seam (:func:`attach_streaming_lateral_boundaries`),
+    whatever the route: chained or sealed, nested, split across cards, met_em or
+    wrfinput.  Held whole, the edge tables grew with the forecast: one nested
+    grid priced at 28.1 GiB for 18 h went over a 32 GB card at 48 h.
+    ``every_interval=True`` uploads the whole series (the adjoint, whose reverse
+    sweep reads earlier intervals, and the prestage owner, which budgets for
+    them); a host-side preparation state, a one-interval series and a series
+    whose intervals differ in layout are held whole too.
+
+    Held whole, the intervals go into a packed persistent
+    ``DomainState.scratch`` buffer.  Davies-weight buffers join the same
+    accounting when first used.  Reattachment releases those registered buffers and rebuilds the
     mirrors.  A copied or deserialized state must likewise call this function
     to establish its device-resident attachment.
 
@@ -2907,6 +2990,10 @@ def attach_lateral_boundaries(state, boundaries: LateralBoundaries) -> None:
     _validate_lateral_attachment(state, boundaries)
     prestage = getattr(boundaries, "_prestage_owner", None)
     if prestage is not None and prestage.try_attach(state, boundaries):
+        return
+    if (not every_interval and not getattr(state, "_host_setup_state", False)
+            and len(boundaries.intervals) > 1 and one_interval_layout(boundaries)):
+        attach_streaming_lateral_boundaries(state, boundaries, allow_prestaged=False)
         return
     carried_clock = _carried_external_clock(state)
     total_values = sum(
@@ -2987,8 +3074,8 @@ def attach_streaming_lateral_boundaries(
     boundary overwrites the same packed scratch allocation before the next
     specified-boundary kernel launch. This opt-in path is intended for long
     offline-child archives where eager residency scales as
-    ``interval_count * perimeter``; :func:`attach_lateral_boundaries` retains
-    its established eager behavior.
+    ``interval_count * perimeter``; :func:`attach_lateral_boundaries` takes
+    it for every forecast.
 
     Reattachment preserves an existing external clock binding, for the
     reason :func:`attach_lateral_boundaries` states (task #219).  A tile
@@ -3084,6 +3171,43 @@ def attach_streaming_lateral_boundaries(
     state.elapsed_seconds = 0.0
     _reload_streaming_external_interval(state, first)
     _allocate_evaluated_interval(state)
+
+
+class StateClock:
+    """The boundary clock of a specified state stepped without a DomainClock.
+
+    ``woof run`` gives its root a DomainClock (:func:`bind_lateral_boundary_clock`).  A state stepped by
+    ``dycore.step`` alone, as the sensitivity door steps it, had none: its zone relaxed toward the tables of
+    the step's start, one dt behind the run's, and never took the outflow rule (lateral_outflow.active), so
+    the derivative was that of another edge than the one forecast.  ``dycore.step`` sets this clock from the
+    state's own time as the step starts, with the ``dtbc`` a DomainClock's ``prepare_step`` gives.
+    """
+
+    def __init__(self, dt):
+        self.dt_fp32 = np.float32(dt)
+        self.dtbc_launch_fp32 = np.float32(0.0)
+        self.elapsed_seconds = 0.0
+
+    def enter_step(self, state) -> None:
+        self.elapsed_seconds = float(state.elapsed_seconds)
+        start = float(state.lateral_boundaries.interval_at(self.elapsed_seconds).start_seconds)
+        self.dtbc_launch_fp32 = np.float32(np.float32(self.elapsed_seconds - start) + self.dt_fp32)
+
+
+def bind_state_clock(state, cfg) -> None:
+    """Give a specified root stepped without a DomainClock a clock that follows the state's own time."""
+    resident = getattr(state, "_lateral_boundary_device", None)
+    if (cfg.specified and not cfg.nested and resident is not None and not resident.rolling
+            and resident.clock is None):
+        resident.clock = StateClock(lateral_boundary_clock_dt(cfg))
+        resident.clock.enter_step(state)
+
+
+def enter_step(state) -> None:
+    """Set a :class:`StateClock` to the step that starts (every other clock is moved by its own driver)."""
+    clock = getattr(getattr(state, "_lateral_boundary_device", None), "clock", None)
+    if type(clock) is StateClock:
+        clock.enter_step(state)
 
 
 def bind_lateral_boundary_clock(state, clock) -> None:
@@ -3321,6 +3445,8 @@ def apply_state_lateral_boundaries(state, cfg, *, rk_stage: int) -> None:
     if boundaries is None:
         raise RuntimeError(
             "cfg.specified=True requires attach_lateral_boundaries(state, ...)")
+    if rk_stage == 0:
+        lateral_outflow.new_step(state)
     device_interval, dtbc, dt, spec_exp = _active_device_interval(state, cfg)
     held_rows = [
         ("u", state.ru_t), ("v", state.rv_t),
@@ -3454,6 +3580,47 @@ def apply_state_lateral_boundaries(state, cfg, *, rk_stage: int) -> None:
         state.mup[None], state.rmu_t[None], device_interval.fields["mu"],
         **common, apply_relax=(rk_stage == 0), state=state, field_name="mu",
         weights=weights)
+    if rk_stage == 0:
+        carry_relaxed_mass_heat(
+            state.rth_t[-1], state.rmu_t, state.thb[-1:] if state.thb.ndim == 1 else state.thb[-1],
+            state.thp[-1], state.rdnw[-1:], state.msft, int(cfg.spec_zone))
+
+
+_RELAXED_MASS_HEAT = """
+    int j = (i / nx) % ny, ii = i % nx;
+    if (ii >= spec && ii < nx - spec && j >= spec && j < ny - spec)
+        rth -= rdnw * rmu / msft * (thb + thp);
+"""
+
+
+@lru_cache(maxsize=1)
+def _relaxed_mass_heat_kernel():
+    import cupy as cp
+
+    return cp.ElementwiseKernel(
+        "T rmu, U thb, T thp, V rdnw, X msft, int32 spec, int32 ny, int32 nx",
+        "T rth", _RELAXED_MASS_HEAT, "gpuwm_relaxed_mass_heat")
+
+
+@_ad_seam('lateral_bc.carry_relaxed_mass_heat')
+def carry_relaxed_mass_heat(rth_top, rmu, thb_top, thp_top, rdnw_top, msft, spec_zone) -> None:
+    """Give the mass that the relaxation adds to a column its heat in the top layer.
+
+    ``relax_bdytend(mu, mu_tend)`` puts mass into the column, and the omega
+    recurrence of ``advance_mu_t`` passes it down from the model top, where
+    omega is then ``rmu / msft`` and not zero.  The theta flux through that
+    face is set to zero all the same, so the top layer hands its share of the
+    mass down and receives no heat for it: an atmosphere of one potential
+    temperature does not keep it.  WRF has the flaw on ``theta - 300``; the
+    default forms here carry full theta, where it was larger by
+    ``300 K * rmu * dt / (top layer mass)``: up to 0.18 K in the first hour
+    of a real 3 km forecast over the Cascades, 0.02 K over Texas.  The missing flux, omega at
+    the top times the top layer's theta, goes into the theta tendency.
+    Strict mode never comes here and keeps WRF's words.
+    """
+    ny, nx = rth_top.shape[-2:]
+    _relaxed_mass_heat_kernel()(
+        rmu, thb_top, thp_top, rdnw_top, msft, spec_zone, ny, nx, rth_top)
 
 
 def specified_vapor_source(state, cfg, name):
@@ -3639,9 +3806,13 @@ def apply_state_boundary_values(state, cfg, elapsed_seconds=None) -> None:
     # 1.0e-4 of the table at every level, the mass-coupling roundoff WRF's
     # ring carries as well, where the ring advection had been moving it up
     # to 1.6 percent a step for the force-back to put back.
-    scalars = tuple(name for name in device_interval.fields
-                    if name in COUPLED_SCALAR_STATE_FIELDS
-                    and name not in scalar_array_boundary_fields(cfg))
+    # Strict numerics forces back water vapour alone, as wrf.exe does with
+    # have_bcs_moist off (boundary_fields.vapour_only_ring).
+    from woof.boundary_fields import ring_scalar_names, vapour_only_ring
+    scalars = ring_scalar_names(cfg, (
+        name for name in device_interval.fields
+        if name in COUPLED_SCALAR_STATE_FIELDS
+        and name not in scalar_array_boundary_fields(cfg)))
     # A hydrometeor number is forced back WITH its mass.  The mass is a
     # moist-array species and is put back on the table every step; left to
     # its tendency alone, its number reached exactly 0 on the outermost row
@@ -3653,7 +3824,7 @@ def apply_state_boundary_values(state, cfg, elapsed_seconds=None) -> None:
     # hydrometeor_handover_numbers off.
     from woof.ingest.handover_numbers import (PAIRED_NUMBER_OF_MASS,
                                                closure_active)
-    handover = bool(cfg.specified) and closure_active(cfg)
+    handover = bool(cfg.specified) and closure_active(cfg) and not vapour_only_ring(cfg)
     if handover:
         scalars += tuple(
             number for mass, number in PAIRED_NUMBER_OF_MASS.items()
@@ -3892,6 +4063,7 @@ __all__ = ["BoundaryInterval", "FieldBoundary", "LateralBoundaries",
            "apply_state_lateral_boundaries",
            "apply_state_scalar_lateral_boundary",
            "attach_lateral_boundaries", "attach_nest_boundaries",
+           "one_interval_layout",
            "lateral_boundaries_in_frame",
            "attach_streaming_lateral_boundaries",
            "StateBoundaryFrames", "build_lateral_boundaries",
@@ -3904,6 +4076,7 @@ __all__ = ["BoundaryInterval", "FieldBoundary", "LateralBoundaries",
            "relax_timescale_seconds",
            "ring_envelope_km", "ring_cell_radius", "hold_ring_tables",
            "hydrometeor_ring_receipt", "reset_hydrometeor_ring_ledger",
-           "hydrometeor_ring_checkpoint",
+           "hydrometeor_ring_checkpoint", "hydrometeor_ring_ledger",
+           "recording_hydrometeor_ring",
            "hydrometeor_ring_plan",
            "specified_relaxes_w", "start_last_forcing_order"]

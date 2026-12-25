@@ -453,7 +453,10 @@ const SURFACE_SPECS: [SurfaceSpec; 11] = [
 /// fraction, and HRRR's cover is mostly MYNN subgrid cloud that a start
 /// state does not hold (2026-10-21 06Z: the radiation's own cloud fraction
 /// of the start state gave a column-maximum mean of 6 % against NOAA's 54 %).
-const OPTIONAL_SURFACE_SPECS: [SurfaceSpec; 4] = [
+///
+/// The water on the plants' leaves (CNWAT, WMO 2/0/13, surface, kg m-2) starts
+/// the land model's own store; without it every forest starts dry.
+const OPTIONAL_SURFACE_SPECS: [SurfaceSpec; 5] = [
     SurfaceSpec {
         name: "PBLH",
         parameter: Parameter { discipline: 0, category: 3, number: 18 },
@@ -482,9 +485,16 @@ const OPTIONAL_SURFACE_SPECS: [SurfaceSpec; 4] = [
         level_value: 0.0,
         nonnegative: true,
     },
+    SurfaceSpec {
+        name: "CNWAT",
+        parameter: Parameter { discipline: 2, category: 0, number: 13 },
+        level_type: SURFACE_LEVEL_TYPE,
+        level_value: 0.0,
+        nonnegative: true,
+    },
 ];
 /// Units the gate declares for each optional surface field, in table order.
-const OPTIONAL_SURFACE_UNITS: [&str; 4] = ["m", "%", "%", "%"];
+const OPTIONAL_SURFACE_UNITS: [&str; 5] = ["m", "%", "%", "%", "kg m-2"];
 
 // Optional analyzed fields carried beside the soil subset. The fetch source
 // metadata declares which records it appends; selection is numeric here.
@@ -1050,16 +1060,36 @@ fn inventory_soil(
 fn optional_surface_fields(inventory: &AtmosInventory) -> Vec<&'static str> {
     OPTIONAL_SURFACE_SPECS
         .iter()
+        .filter(|spec| spec.name != LEAF_WATER)
         .filter(|spec| inventory.selected.iter().any(|field| field.variable == spec.name))
         .map(|spec| spec.name)
         .collect()
 }
 
+/// The water on the leaves starts the land model and is read at no later hour.  So the first lead decides whether the
+/// series has it, and a later lead without the record (fetched before `woof fetch` took it, or posted without it)
+/// stops nothing: the counts and the comparison between leads leave it out.
+const LEAF_WATER: &str = "CNWAT";
+
+fn holds_leaf_water(inventory: &AtmosInventory) -> bool {
+    inventory.selected.iter().any(|field| field.variable == LEAF_WATER)
+}
+
+fn drop_leaf_water(inventory: &mut AtmosInventory) {
+    inventory.selected.retain(|field| field.variable != LEAF_WATER);
+}
+
+/// The records every lead of a series must hold alike: all that were selected but the water on the leaves.
+fn series_records(inventory: &AtmosInventory) -> impl Iterator<Item = &SelectedField> {
+    inventory.selected.iter().filter(|field| field.variable != LEAF_WATER)
+}
+
 /// Declared with its unit, so the reader binds exactly what was written.
 fn optional_surface_gate_lines(inventory: &AtmosInventory) -> Vec<String> {
+    let leaves = holds_leaf_water(inventory).then(|| format!("leaf_water\t{LEAF_WATER}=kg m-2"));
     let fields = optional_surface_fields(inventory);
     if fields.is_empty() {
-        return Vec::new();
+        return leaves.into_iter().collect();
     }
     let units = fields
         .iter()
@@ -1069,10 +1099,13 @@ fn optional_surface_gate_lines(inventory: &AtmosInventory) -> Vec<String> {
         })
         .collect::<Vec<_>>()
         .join(",");
-    vec![
+    [
         format!("optional_surface_fields\t{}", fields.join(",")),
         format!("optional_surface_units\t{units}"),
     ]
+    .into_iter()
+    .chain(leaves)
+    .collect()
 }
 
 /// The optional hybrid fields an atmosphere inventory selected, in table order.
@@ -1103,14 +1136,10 @@ fn compare_atmosphere_inventory(
         )
         .into());
     }
-    let left: Vec<(&str, u64, Parameter)> = reference
-        .selected
-        .iter()
+    let left: Vec<(&str, u64, Parameter)> = series_records(reference)
         .map(|field| (field.variable, field.level_value.to_bits(), field.parameter))
         .collect();
-    let right: Vec<(&str, u64, Parameter)> = candidate
-        .selected
-        .iter()
+    let right: Vec<(&str, u64, Parameter)> = series_records(candidate)
         .map(|field| (field.variable, field.level_value.to_bits(), field.parameter))
         .collect();
     if left != right {
@@ -2291,6 +2320,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         atmosphere_inventories.push(atmosphere?);
         soil_inventories.push(soil?);
     }
+    if !holds_leaf_water(&atmosphere_inventories[0]) {
+        atmosphere_inventories.iter_mut().for_each(drop_leaf_water);
+    }
     let atmosphere_reference = &atmosphere_inventories[0];
     let soil_reference = &soil_inventories[0];
     for index in 0..inventoried {
@@ -2362,6 +2394,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("PMSL donor coverage must include every requested forcing time".into());
     }
     let optional_hybrid = optional_hybrid_fields(atmosphere_reference);
+    // What every hour has: a lead's own leaf water is not counted.
     let payload_files = 24 + extras.len() + surface_extras.len() + usize::from(supplemented != 0)
         + soil_reference.optional_surface.len()
         + optional_hybrid.len()
@@ -2405,7 +2438,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         writeln!(
             gate,
             "atmosphere_selected_per_time\t{}",
-            atmosphere_reference.selected.len()
+            series_records(atmosphere_reference).count()
         )?;
         if supplemented != 0 {
             writeln!(gate, "supplement_fields\tPMSL")?;
@@ -2536,9 +2569,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                                     .as_ref()
                                     .ok_or("a lead was not inventoried before decode")?;
                                 wait_admitted(directory, input, &cancelled)?;
-                                let atmosphere = inventory_atmosphere(
+                                let mut atmosphere = inventory_atmosphere(
                                         &input.atmosphere, &expected_cycle, hour, &extras,
                                         &surface_extras, analyzed_aerosol)?;
+                                if !holds_leaf_water(atmosphere_reference) {
+                                    drop_leaf_water(&mut atmosphere);
+                                }
                                 let soil = inventory_soil(&input.soil, &expected_cycle, hour)?;
                                 compare_atmosphere_inventory(atmosphere_reference, &atmosphere, hour)?;
                                 compare_soil_inventory(soil_reference, &soil, hour)?;
@@ -3374,17 +3410,36 @@ mod tests {
     }
 
     #[test]
-    fn a_file_publishing_layer_cloud_cover_has_it_selected_and_gated() {
+    fn a_file_publishing_layer_cloud_cover_and_leaf_water_has_them_selected_and_gated() {
         let mut records = wrfnat_records(CIMIXR, 0);
         for spec in OPTIONAL_SURFACE_SPECS {
             records.push(canonical_record(spec.parameter, spec.level_type, spec.level_value, 0));
         }
         let inventory = inventory_atmosphere_messages(&records, CYCLE, 0).unwrap();
         assert_eq!(optional_surface_fields(&inventory), vec!["PBLH", "LCDC", "MCDC", "HCDC"]);
-        assert_eq!(inventory.selected.len(), 565);
+        assert_eq!((inventory.selected.len(), series_records(&inventory).count()), (566, 565));
         assert_eq!(optional_surface_gate_lines(&inventory), vec![
             "optional_surface_fields\tPBLH,LCDC,MCDC,HCDC",
-            "optional_surface_units\tPBLH=m,LCDC=%,MCDC=%,HCDC=%"]);
+            "optional_surface_units\tPBLH=m,LCDC=%,MCDC=%,HCDC=%",
+            "leaf_water\tCNWAT=kg m-2"]);
+    }
+
+    #[test]
+    fn a_later_lead_without_the_leaf_water_stops_nothing() {
+        let with = |hour| {
+            let mut records = wrfnat_records(CIMIXR, hour);
+            let spec = OPTIONAL_SURFACE_SPECS[4];
+            records.push(canonical_record(spec.parameter, spec.level_type, spec.level_value, hour));
+            inventory_atmosphere_messages(&records, CYCLE, hour).unwrap()
+        };
+        let without = |hour| inventory_atmosphere_messages(&wrfnat_records(CIMIXR, hour), CYCLE, hour).unwrap();
+        assert!(holds_leaf_water(&with(0)) && !holds_leaf_water(&without(1)));
+        compare_atmosphere_inventory(&with(0), &without(1), 1).unwrap();
+        compare_atmosphere_inventory(&without(0), &with(1), 1).unwrap();
+        // Another record that a later lead lacks still stops it.
+        let mut short = with(1);
+        short.selected.retain(|field| field.variable != "SKINTEMP" && field.variable != "TT");
+        assert!(compare_atmosphere_inventory(&with(0), &short, 1).is_err());
     }
 
     #[test]

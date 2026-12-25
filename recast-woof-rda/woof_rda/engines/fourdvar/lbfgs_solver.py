@@ -26,6 +26,7 @@ from .all7_obs_operators_gpu import eval_all7_extra_obs_and_cotangent
 from ..window_steps import validate_observation_steps
 from .inner_physics_control_and_obs import eval_all7_inner_physics_extra_obs
 from .obs_norm import resolve_obs_norm_scales
+from .column_guard import guard_name, install as install_guards, receipt as guard_receipt
 from .step_limits import StepLayout, block_preconditioner, cap_step, clip_gradient, step_lengths
 from ..fdcheck import direction as fd_direction
 
@@ -59,6 +60,44 @@ class _ParkedState(Mapping):
 
     def __len__(self) -> int:
         return len(self._f)
+
+
+def first_pass_control(v1: cp.ndarray, xform1: Any, s1_cfg: Mapping[str, Any], s2_cfg: Mapping[str, Any]) -> Optional[List[np.ndarray]]:
+    """The first pass's control vector counted in the second pass's spreads, block by block: v2 = v1 * sigma1 / sigma2.
+
+    Both passes smooth alike, so v2 is the same change of the forecast. The breakage this prevents: the second pass took
+    the first one's result for a new forecast with nothing changed yet, and heard the same reports again. A lone aircraft
+    wind then pulled as three reports, a satellite wind as nineteen, and radial wind was fitted twice as closely as its
+    stated error allows. None for the recipes with measured spreads, whose passes split the change in different parts
+    (none of them runs both), and where the second pass gives no spread to a field the first one changed: then the second
+    pass starts from the changed state, as a new forecast."""
+    if s1_cfg.get("true_spread") is not None or s2_cfg.get("true_spread") is not None:
+        return None
+
+    def sizes(cfg: Mapping[str, Any]) -> List[float]:
+        c = cfg["ctrl_sigma"]
+        wind, warmth = float(cfg["w_syn_uv"]) * float(cfg["sigma_syn_u"]), float(cfg["w_syn_tq"])
+        return [float(c[k]) for k in ("u", "v", "w", "th", "qv", "sr", "ss", "sg")] + [
+            wind, wind, warmth * float(cfg["sigma_syn_th"]), warmth * float(cfg["sigma_syn_qv"])]
+
+    out = []
+    for (a, b), s1, s2 in zip(xform1.block_slices, sizes(s1_cfg), sizes(s2_cfg)):
+        if s2 <= 0.0 < s1:
+            return None
+        out.append(cp.asnumpy(v1[a:b]) * np.float32(s1 / s2 if s2 > 0.0 else 0.0))
+    return out
+
+
+def start_vector(kept: Optional[List[np.ndarray]], xform2: Any) -> Optional[np.ndarray]:
+    """The control vector the second pass starts from: the kept blocks, no change of the ground, inside the search's box."""
+    if kept is None:
+        return None
+    v = np.zeros((int(xform2.total_size),), dtype=np.float32)
+    for (a, b), part in zip(xform2.block_slices, kept):
+        if b - a != len(part):
+            raise ValueError(f"the two passes have controls of different size ({len(part)} and {b - a})")
+        v[a:b] = part
+    return np.clip(v, np.float32(-6.0), np.float32(6.0))
 
 
 def run_preconditioned_lbfgs_window(
@@ -96,6 +135,8 @@ def run_preconditioned_lbfgs_window(
     tag: str = "4dvar_lbfgs",
     check_direction: Optional[cp.ndarray] = None,
     check_steps: Tuple[float, ...] = (0.1, 0.03, 0.01, 0.001, 0.0001),
+    v_start: Optional[np.ndarray] = None,
+    gradient_guard: Optional[str] = None,
 ) -> Tuple[Dict[str, cp.ndarray], cp.ndarray, Dict[str, Any], Dict[str, cp.ndarray]]:
     """Fixed Preconditioned Inner-Physics L-BFGS with alpha=1.0 snapshot reuse + stall recovery.
 
@@ -105,9 +146,16 @@ def run_preconditioned_lbfgs_window(
     costs are equal is reported as not judged (relative None). Observation
     biases and the clear-air weight stay fixed at their initial values.
 
+    gradient_guard: "steps", "ends" or "columns" cut single columns that ran away in the backward run (column_guard); "block"
+    or None is the clip after the smoothing alone, as before.
+
     Experimental. A positive w_asos enables direct level-zero station
     observations in obs_map[step]["asos"]. Keep them separate from the
     dense surface observations to avoid counting a report twice.
+
+    ``v_start`` is a control vector to start from (start_vector). The first run is still the forecast's own, at v = 0: its
+    end state, the stations' starting values and the clear-air weight belong to it, and the background part of the cost
+    counts from it.
     """
     validate_observation_steps(obs_map, n_steps)
     if not math.isfinite(w_asos) or w_asos < 0.0:
@@ -133,6 +181,11 @@ def run_preconditioned_lbfgs_window(
     eff_w_vr = float(w_vr) * sc_vr
 
     atm_base = getattr(xform, "base", getattr(xform, "atm_xform", xform).base)
+    guard = guard_name(gradient_guard)
+    atm_part = getattr(xform, "atm_xform", None)
+    if guard in ("ends", "columns") and not hasattr(atm_part, "large_increment_adj"):
+        raise ValueError(f"gradient guard {guard!r} needs the plain control (atm_xform); this one is wrapped by another")
+    guards = install_guards(guard, model, atm_part if atm_part is not None else xform, atm_base, getattr(model, "n_cells", 0), tag=tag)
 
     prof_tot: Dict[str, Any] = {
         "b_fwd_s": 0.0,
@@ -174,8 +227,7 @@ def run_preconditioned_lbfgs_window(
                     model, st_pad,
                     z_slot=ob.get("z"), vr_slot=ob.get("vr"), rh_slot=ob.get("rh"),
                     asos_slot=ob.get("asos") if w_asos > 0.0 else None,
-                    n0r_cnz=atm_base.n0r_cnz, n0g_cnz=atm_base.n0g_cnz, rhog_cnz=atm_base.rhog_cnz,
-                    hail_cnz=atm_base.hail_cnz,
+                    **atm_base.echo_kinds.at(s_idx, n_steps),
                     w_z=eff_w_z, w_clear=wc, w_vr=eff_w_vr, w_rh=w_rh, w_asos=w_asos,
                     pos_z_mult=pos_z_mult, neg_z_mult=neg_z_mult,
                 )
@@ -233,7 +285,11 @@ def run_preconditioned_lbfgs_window(
 
     def _eval_adjoint(v_vec: cp.ndarray, traj: Dict[str, Any], cache: Any, cot_by_step: Dict[int, Dict[str, cp.ndarray]]):
         t_a = time.perf_counter()
+        if guards["steps"] is not None:
+            guards["steps"].begin_round()
         xbar0 = model.adjoint_trajectory(traj, cot_by_step)
+        if guards["steps"] is not None:
+            guards["steps"].end_round()
         cp.cuda.Stream.null.synchronize()
         ad_w = time.perf_counter() - t_a
         prof_tot["ad_traj_s"] += ad_w
@@ -252,7 +308,7 @@ def run_preconditioned_lbfgs_window(
 
     # Initial forward at v == 0 -> captures exact endpoint_bg for incremental write-back!
     clear_guard_applied = False
-    J, traj0, cache0, cot0, bd, t0_f = _eval_forward(v, store_for_ad=True, is_v0_bg=True)
+    J, traj0, cache0, cot0, bd, t0_f = _eval_forward(v, store_for_ad=v_start is None, is_v0_bg=True)
     endpoint_bg = _ParkedState(traj0["endpoint"])
     if eff_w_z > 0.0 and eff_w_clear > 0.0 and bd["Jo_nexrad_z"] > 1e4:
         cap_clear = max_clear_to_z_ratio * bd["Jo_nexrad_z"]
@@ -265,8 +321,15 @@ def run_preconditioned_lbfgs_window(
                 f"-> scaling eff_w_clear by {guard_fac:.3f} to {eff_w_clear:.2f}",
                 flush=True,
             )
-            del traj0, cache0, cot0
-            J, traj0, cache0, cot0, bd, t0_f = _eval_forward(v, store_for_ad=True)
+            if v_start is None:
+                del traj0, cache0, cot0
+                J, traj0, cache0, cot0, bd, t0_f = _eval_forward(v, store_for_ad=True)
+
+    if v_start is not None:
+        del traj0, cache0, cot0
+        J_forecast, v = J, cp.asarray(v_start, dtype=cp.float32)
+        J, traj0, cache0, cot0, bd, t0_f = _eval_forward(v, store_for_ad=True)
+        print(f"[{tag}] starts from the first pass: J={J:,.1f} there (Jb={bd['Jb']:,.0f}), {J_forecast:,.1f} at the forecast", flush=True)
 
     endpoint = _ParkedState(traj0["endpoint"])
     traj0["endpoint"] = endpoint
@@ -504,6 +567,7 @@ def run_preconditioned_lbfgs_window(
         "breakdown_final": {k: round(val, 2) for k, val in bd.items()},
         "v_l2": round(float(cp.linalg.norm(v.astype(cp.float64)).get()), 3),
         "gradient_spikes_limited": list(layout.spikes),
+        **guard_receipt(guard, guards),
         "history": hist,
         "wengert_hits": int(model.metrics.get("wengert_hits", 0)),
         "host_snap_spills": int(model.metrics.get("host_snap_spills", 0)),

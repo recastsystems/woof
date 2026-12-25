@@ -33,6 +33,11 @@
 //!   accumulation or a window maximum, its statistical process. A variable the
 //!   table does not map, or maps to a message another variable of this file
 //!   already wrote, is listed in the receipt with the reason.
+//! * precipitation buckets: a run with `bucket_mm` empties RAINC and RAINNC into
+//!   the integer counters I_RAINC and I_RAINNC, for which GRIB2 has no
+//!   parameter. Their messages hold the rain that fell, amount + counter x
+//!   BUCKET_MM; an amount that was emptied in a file that does not name its
+//!   bucket size is left out, with that reason.
 //!
 //! Prints one JSON line (schema woof.history-grib2.receipt/v1). Exit 0 written,
 //! 2 refused (the message says why), 1 failed.
@@ -149,6 +154,8 @@ struct Plan {
     unit: u8,
     fill: Option<u32>,
     level_label: String,
+    /// Times this accumulation was emptied, cell by cell, and the size of its bucket (mm).
+    emptied: Option<(Vec<f64>, f64)>,
 }
 
 struct Encoded {
@@ -187,6 +194,24 @@ fn read_f32(file: &netcrust::File, name: &str) -> Result<Vec<f32>, Fail> {
             let wide = file.read_array_f64(name).map_err(|e| failed(format!("{name}: {e}")))?;
             Ok(wide.values().iter().map(|&v| v as f32).collect())
         }
+    }
+}
+
+/// How often a run emptied the accumulation `name`, and by how much each time; `None` where it never did.
+///
+/// WHAT BREAKAGE THIS PREVENTS: the counters are integers with no GRIB2 parameter, so a run with `bucket_mm` left its
+/// GRIB2 files only the rain still in its buckets, under the parameter that says since the start of the forecast.
+fn emptied_buckets(file: &netcrust::File, name: &str) -> Result<Option<(Vec<f64>, f64)>, Fail> {
+    let Some(counter) = rustwx_calc::buckets::counter_of(name).filter(|c| file.variable(c).is_some()) else {
+        return Ok(None);
+    };
+    let counts = file.read_f64(counter).map_err(|e| failed(format!("{counter}: {e}")))?;
+    if counts.iter().all(|n| *n == 0.0) {
+        return Ok(None);
+    }
+    match attr_f64(file, "BUCKET_MM").filter(|mm| mm.is_finite() && *mm > 0.0) {
+        Some(mm) => Ok(Some((counts, mm))),
+        None => refuse(format!("emptied into {counter}, and the file names no BUCKET_MM to rebuild the total with")),
     }
 }
 
@@ -536,6 +561,7 @@ fn plan_for(file: &netcrust::File, geo: &Geometry, row: &Param, var: &netcrust::
         unit,
         fill,
         level_label,
+        emptied: emptied_buckets(file, &row.var)?,
     })
 }
 
@@ -628,9 +654,18 @@ fn encode_variable(meta: &MessageMeta, plan: &Plan, reference: NaiveDateTime, fi
     // Whole-variable reads: WRF's NetCDF-4 chunks span a variable's levels, so a per-level read would inflate each
     // chunk once per level (measured 2026-10-31: 3.5 s -> 6.1 s on a 3 km hex core frame). Variables are read in
     // parallel instead (run), and each variable's levels are encoded and verified in parallel here.
-    let values = read_f32(file, &plan.var)?;
+    let mut values = read_f32(file, &plan.var)?;
     if values.len() != plane * plan.levels.len() {
         return Err(failed(format!("{}: {} values, expected {}", plan.var, values.len(), plane * plan.levels.len())));
+    }
+    if let Some((counts, mm)) = &plan.emptied {
+        let mut total: Vec<f64> = values.iter().map(|&v| f64::from(v)).collect();
+        rustwx_calc::buckets::refill(&plan.var, &mut total, counts, Some(*mm)).map_err(failed)?;
+        for (value, total) in values.iter_mut().zip(total) {
+            if Some(value.to_bits()) != plan.fill {
+                *value = total as f32;
+            }
+        }
     }
     let parts: Vec<(Vec<u8>, bool, usize)> = plan
         .levels
@@ -849,7 +884,7 @@ mod tests {
                 scan_mode: 0x40, ..Default::default()
             },
             levels: vec![level], interval: None, lead: 1, unit: 1,
-            fill: Some(fill.to_bits()), level_label: "height2".into(),
+            fill: Some(fill.to_bits()), level_label: "height2".into(), emptied: None,
         };
         let reference = NaiveDateTime::parse_from_str(
             "2026-01-01_00:00:00", "%Y-%m-%d_%H:%M:%S").unwrap();

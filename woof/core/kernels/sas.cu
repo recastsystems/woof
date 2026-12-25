@@ -68,6 +68,12 @@ __device__ float sas_fpvs(float t, float rd, float rv, float cvap, float cliq,
     return f;
 }
 
+// CLOSED BUDGET (KSAS_CLOSED in the ncloud word; gpuwm/core/sas_budget.py): the statements under `closed` are ArWen's. They
+// hand the environment the air a plume detrains with the water the plume's own equation gave that air, and warm the layer
+// that gets the detrained ice. Without the bit every word is WRF's.
+#define KSAS_CLOSED 16
+#define KSAS_HFUS 3.3358e5f
+
 // Workspace slots, one (nz + 1)-level row each.
 enum {
     S_DEL = 0, S_ZL, S_ZI, S_DOT, S_T1, S_Q1, S_U1, S_V1, S_QC2, S_QI2,
@@ -196,6 +202,8 @@ extern "C" __global__ void sas_ksas_column(
 #define FPVS(tt) sas_fpvs((tt), rd_, rv_, cvap_, cliq_, cice, xlv0, xls, psat, t0c_)
 
     const int kts = 1, kte = nz;
+    const bool closed = (ncloud & KSAS_CLOSED) != 0;
+    ncloud &= KSAS_CLOSED - 1;
     int k;
 
     // ------------------------------------------------- cu_ksas (driver body)
@@ -832,6 +840,7 @@ extern "C" __global__ void sas_ksas_column(
             float factor = 1.f + tem - tem1;
             qcdo(k) = ((1.f - tem1) * qcdo(k + 1) + tem * 0.5f * (qo(k) + qo(k + 1))) / factor;
             pwdo(k) = etad(k + 1) * qcdo(k) - etad(k + 1) * qrcdo(k);
+            if (closed) pwdo(k) = etad(k) * (qcdo(k) - qrcdo(k));
             qcdo(k) = qrcdo(k);
             pwevo = pwevo + pwdo(k);
         }
@@ -923,6 +932,12 @@ extern "C" __global__ void sas_ksas_column(
                  - (aup * tem * eta(k - 1) + adw * edto * ptem * etad(k)) * dv2q * dz
                  + aup * tem1 * eta(k - 1) * .5f * (qcko(k) + qcko(k - 1)) * dz
                  + adw * edto * ptem1 * etad(k) * .5f * (qrcdo(k) + qrcdo(k - 1)) * dz) * g_ / dp;
+            if (closed) {
+                float left = 0.f;
+                if (k > kb) left = tem1 * eta(k - 1) * ((pwo(k) + dellal(k) * dp / g_) / eta(k) + (k == ktcon - 1 ? qlko_ktcon : 0.f));
+                if (k <= jmin) left = left + edto * ptem1 * etad(k) * (pwdo(k - 1) / etad(k - 1) + (k == jmin ? qo(k) - qrcdo(k) : 0.f));
+                dellaq(k) = dellaq(k) + .5f * left * dz * g_ / dp;
+            }
             dellau(k) = dellau(k) +
                 ((aup * eta(k) - adw * edto * etad(k)) * dv1u
                  - (aup * eta(k - 1) - adw * edto * etad(k - 1)) * dv3u
@@ -1110,7 +1125,7 @@ extern "C" __global__ void sas_ksas_column(
             }
             float factor = 1.f + tem - tem1;
             xqcd(k) = ((1.f - tem1) * xqcd(k + 1) + tem * 0.5f * (qo(k) + qo(k + 1))) / factor;
-            float xpwd = etad(k + 1) * (xqcd(k) - qrcd(k));
+            float xpwd = etad(closed ? k : k + 1) * (xqcd(k) - qrcd(k));
             xqcd(k) = qrcd(k);
             xpwev = xpwev + xpwd;
         }
@@ -1306,6 +1321,7 @@ extern "C" __global__ void sas_ksas_column(
                     float tem1 = SAS_MAX(0.0f, SAS_MIN(1.0f, (KSAS_TCR - t1(k)) * tcrf));
                     if (ncloud >= 2) {
                         qi2(k) = qi2(k) + tem * tem1;
+                        if (closed) t1(k) = t1(k) + KSAS_HFUS / cp * (tem * tem1);
                         qc2(k) = qc2(k) + tem * (1.0f - tem1);
                     } else {
                         qc2(k) = qc2(k) + tem;

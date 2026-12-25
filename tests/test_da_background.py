@@ -46,7 +46,7 @@ def test_an_unknown_source_refuses_by_naming_the_roster():
     assert str(caught.value).split('available sources: ', 1)[1].split(', ') == [row.source_id for row in source_adapters()]
 
 
-def test_hrrr_carries_condensate_and_gfs_does_not():
+def test_hrrr_and_gfs_carry_condensate():
     """The single largest first-guess difference, stated as data.
 
     Radial velocity cannot create condensate, so a background that
@@ -56,7 +56,7 @@ def test_hrrr_carries_condensate_and_gfs_does_not():
     """
 
     assert background.BACKGROUND_SOURCES["gfs"].initial_hydrometeors \
-        == "explicit zero (WRF Vtable.GFS parity)"
+        .startswith("GFS cloud water, cloud ice, rain, snow and graupel")
     assert "QG" in background.BACKGROUND_SOURCES["hrrr"].initial_hydrometeors
 
 

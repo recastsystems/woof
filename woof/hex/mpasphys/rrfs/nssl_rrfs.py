@@ -6,7 +6,7 @@ precipitation, MPAS carriers, radar diagnostics and fork writeback on the GPU.
 from functools import lru_cache
 import numpy as np
 from . import driver_rrfs as glue
-from .mp_nssl2m import Nssl2Moment, PREPARED_FIELDS
+from .mp_nssl2m import CORRECTIONS, Nssl2Moment, PREPARED_FIELDS
 from .nssl_math import source as math_source
 
 
@@ -18,8 +18,10 @@ def initialize(provider):
         from .mp_nssl2m import load_resources
         packet = getattr(provider, 'resources_packet', None)
         resources = load_packet(packet) if packet is not None else {}
-        provider.nssl_runtime = (load_resources(resources['mp_nssl2m'], provider.cp)
-            if 'mp_nssl2m' in resources else Nssl2Moment(shared_math_source=math_source()))
+        # Correct mode's NSSL ids (fork_corrections); exact mode's configuration holds none.
+        fixes = tuple(sorted(set(getattr(provider.session.config, 'corrections', ())) & set(CORRECTIONS)))
+        provider.nssl_runtime = (load_resources(resources['mp_nssl2m'], provider.cp, fixes)
+            if 'mp_nssl2m' in resources else Nssl2Moment(shared_math_source=math_source(), corrections=fixes))
         provider.nssl_runtime.moments = provider.session.config.options['config_nssl_moments']
         provider.nssl_runtime.initialize()
     return provider.nssl_runtime

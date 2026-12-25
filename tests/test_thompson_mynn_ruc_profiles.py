@@ -24,6 +24,7 @@ import pytest
 from woof.config import RunConfig, validate_run_config
 from woof.domain_wizard import experiment_from_text, render_config
 from woof.experiment import build_experiment
+from woof.hrrr_route_inputs import ROUTE_DEFAULT_PHYSICS_PROFILE
 from woof.physics_compat import (
     ASYMMETRIC_RADIATION_NOCTURNAL_ACK,
     MYNN_RUC_PROFILE_ID,
@@ -65,7 +66,8 @@ def _emitted(profile, *, start=_NIGHT_START, hours=_NIGHT_HOURS):
     return render_config(
         name="thompsonmynnruc", start_time=start, hours=hours,
         projection=dict(_PROJECTION), dims=[(120, 100)], ratios=(),
-        fetch_hints={"source": "era5"}, case_data=None, profile=profile)
+        fetch_hints={"source": "era5"}, case_data=None, profile=profile,
+        cumulus_requested=True)  # a named suite keeps its own cumulus answer
 
 
 def _raw(text):
@@ -307,34 +309,41 @@ def _door(tmp_path, *extra, source="hrrr", root_dx="2.25", chain="3"):
     return text, experiment_from_text(text, source=str(out))
 
 
+#: What a run finer than 1 km takes with no suite named.  The storm-scale suite every source takes below 4 km is Thompson,
+#: MYNN and RUC, the composition the sub-km row stands for, so since 3.0.20 it keeps the run there too, with HRRR's land and
+#: transport settings (woof.physics_menu.SPACING_DEFAULTS).
+SUB_KM_DEFAULT = ROUTE_DEFAULT_PHYSICS_PROFILE
+
+
 @pytest.mark.parametrize("source,root_dx,chain", [
     ("hrrr-prs", "2.25", "3"), ("era5", "2.25", "3"), ("gfs", "2.25", "3"),
     # A single native HRRR domain, and a native HRRR tree whose hierarchy
     # stage pins the soil column its land surface runs.
     ("hrrr", "0.75", ""), ("hrrr", "2.25", "3"),
 ])
-def test_a_custom_sub_km_domain_with_no_profile_takes_the_fog_suite_and_the_adaptive_clock(
+def test_a_custom_sub_km_domain_with_no_profile_keeps_mynn_and_ruc_and_the_adaptive_clock(
         tmp_path, source, root_dx, chain):
     """The site's custom route: 2.25 km with a 750 m nest, no suite named.
 
     On 2.8.0 the default keyed on the source alone, so this domain got
     YSU and Noah (Morrison on hrrr-prs, Thompson + YSU + MM5 + Noah on
     hrrr), the pair the fog screen showed losing stratus.  The spacing
-    row binds now wherever the source's route admits the suite, and the
-    auto clock is adaptive at these spacings (500 m to 12 km).
+    row bound from there on; the storm-scale suite, which has the same
+    boundary layer and land surface, keeps the run now, and the auto
+    clock is adaptive at these spacings (500 m to 12 km).
     """
 
     text, exp = _door(tmp_path, source=source, root_dx=root_dx, chain=chain)
-    assert f"# PHYSICS: {THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID}" in text
+    assert f"# PHYSICS: {SUB_KM_DEFAULT}" in text
     switches = single_domain_runtime_switches(
-        THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID)
+        SUB_KM_DEFAULT)
     for domain in exp.domains:
         run = domain.run
         assert (run.mp_physics, run.bl_pbl_physics, run.sf_sfclay_physics,
                 run.sf_surface_physics, run.num_soil_layers) == (
             switches["mp_physics"], switches["bl_pbl_physics"],
             switches["sf_sfclay_physics"], switches["sf_surface_physics"],
-            switches["num_soil_layers"]) == (8, 5, 5, 3, 9)
+            switches["num_soil_layers"]) == (28, 5, 5, 3, 9)
         assert run.use_adaptive_time_step is True
     assert "use_adaptive_time_step = true" in text
 
@@ -344,13 +353,19 @@ def test_the_sub_km_default_tree_never_damps_the_nest_harder_than_its_parent(
         tmp_path, source):
     """2.25 km with a 750 m nest, no suite named: sixth-order damping.
 
-    The fog suite pins diff_6th_factor = 0.08 on the root, and the nest
-    used to take the certified ladder's second rung, 0.10, so the default
-    sub-km tree carried a child damped harder than its parent.  The nest
-    now takes the smaller of its parent's value and the ladder's.
+    The fog suite, the default here until 3.0.20, pins diff_6th_factor =
+    0.08 on the root, and the nest used to take the certified ladder's
+    second rung, 0.10, so the default sub-km tree carried a child damped
+    harder than its parent.  A nest takes the smaller of its parent's
+    value and the ladder's, on the suite named as on the default.
     """
 
     text, exp = _door(tmp_path, source=source)
+    assert f"# PHYSICS: {SUB_KM_DEFAULT}" in text
+    root, nest = [float(domain.run.diff_6th_factor) for domain in exp.domains]
+    assert root == single_domain_runtime_switches(SUB_KM_DEFAULT)["diff_6th_factor"] and nest <= root
+    text, exp = _door(tmp_path / "named", "--physics-profile",
+                      THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID, source=source)
     assert f"# PHYSICS: {THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID}" in text
     root = single_domain_runtime_switches(
         THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID)["diff_6th_factor"]
@@ -358,19 +373,19 @@ def test_the_sub_km_default_tree_never_damps_the_nest_harder_than_its_parent(
     assert factors == [root, root] == [0.08, 0.08]
 
 
-def test_a_coarser_grid_keeps_the_sources_own_default(tmp_path):
-    """The control: the same door at 4 km with no nest is unchanged.
+def test_a_coarser_grid_takes_the_suite_that_convects(tmp_path):
+    """The control: the same door at 4 km with no nest is off the sub-km row.
 
-    4 km is not finer than the storm-scale line, so the source's own default binds; at 3 km the storm-scale suite
-    does (test_cp_child_physics.py).
+    4 km is not finer than the storm-scale line, so the coarse suite with Grell-Freitas cumulus binds; at 3 km the
+    storm-scale suite does (test_cp_child_physics.py).
     """
 
-    from woof.physics_menu import default_profile_for
+    from woof.physics_menu import COARSE_GRID_PROFILE_ID
 
     text, exp = _door(tmp_path, source="gfs", root_dx="4", chain="")
-    assert f"# PHYSICS: {default_profile_for('gfs')}" in text
-    assert default_profile_for("gfs") != THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
-    assert exp.root.run.bl_pbl_physics == 1
+    assert f"# PHYSICS: {COARSE_GRID_PROFILE_ID}" in text
+    assert COARSE_GRID_PROFILE_ID != THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
+    assert exp.root.run.cu_physics == 3
 
 
 def test_a_nested_hrrr_domain_takes_the_sub_km_default_and_the_suite_named(tmp_path):
@@ -387,7 +402,7 @@ def test_a_nested_hrrr_domain_takes_the_sub_km_default_and_the_suite_named(tmp_p
     from woof.physics_menu import profile_route_blocker
 
     text, exp = _door(tmp_path, source="hrrr")
-    assert f"# PHYSICS: {THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID}" in text
+    assert f"# PHYSICS: {SUB_KM_DEFAULT}" in text
     assert [domain.run.num_soil_layers for domain in exp.domains] == [9, 9]
     for domains in (1, 2, 4):
         assert profile_route_blocker(
@@ -405,22 +420,20 @@ def test_a_source_with_the_deep_soil_donor_gets_the_spacing_default_below_1_km()
                                     spacing_default_rows)
 
     row = spacing_default_rows("gem-gdps")[0]
-    assert row["admitted"] is True
-    assert row["why_not"] is None
-    assert default_profile_for("gem-gdps", 750.0) == THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
+    # The row stands aside for a storm-scale suite that already is Thompson, MYNN and RUC.
+    assert row["admitted"] is False
+    assert "is already Thompson, MYNN and RUC, so it keeps the run" in row["why_not"]
+    assert default_profile_for("gem-gdps", 750.0) == SUB_KM_DEFAULT
     for source in ("hrrr", "hrrr-prs", "era5", "gfs"):
         # One domain; a nested hrrr tree is the test above.
         assert default_profile_for(source, 750.0) == \
-            THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
+            SUB_KM_DEFAULT
         assert default_profile_for(source, 999.0) == \
-            THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
-        # The bound is exclusive: a 1 km grid is not sub-km; it takes the
-        # convection-permitting suite (below 4 km), not the fog suite.
-        assert default_profile_for(source, 1000.0) != \
-            THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
+            SUB_KM_DEFAULT
+        # One suite from 4 km down, so a nest crossing 1 km moves no other grid of its tree.
         assert default_profile_for(source, 1000.0) == \
-            default_profile_for(source, 3000.0)
-        assert "fog" in default_basis(source, 750.0)
+            default_profile_for(source, 3000.0) == SUB_KM_DEFAULT
+        assert default_basis(source, 750.0) == default_basis(source, 3000.0)
 
 
 def test_under_500_m_the_suite_binds_and_the_clock_stays_fixed_by_name(tmp_path):
@@ -428,13 +441,13 @@ def test_under_500_m_the_suite_binds_and_the_clock_stays_fixed_by_name(tmp_path)
 
     The terrain clock's stability map was measured from 500 m to 12 km,
     and it is what caps the adaptive step over steep ground at launch, so
-    a 250 m nest gets the fog suite and a fixed step, and the door says
+    a 250 m nest gets the storm-scale suite and a fixed step, and the door says
     which spacing kept it fixed.
     """
 
     text, exp = _door(tmp_path, "--clock", "auto", source="gfs",
                       root_dx="1", chain="4")
-    assert f"# PHYSICS: {THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID}" in text
+    assert f"# PHYSICS: {SUB_KM_DEFAULT}" in text
     assert "use_adaptive_time_step" not in text
     assert all(domain.run.use_adaptive_time_step is False
                for domain in exp.domains)
@@ -459,17 +472,17 @@ def test_new_forecast_checks_the_suite_the_plan_will_run():
 
     base = {"source": "gfs", "ladder": None, "chain": None, "dx_km": None}
     assert draft_finest_dx_m(base) == 12000.0
-    assert draft_default_suite(base) == default_profile_for("gfs")
+    assert draft_default_suite(base) == default_profile_for("gfs", 12000.0)
     sub_km = {**base, "dx_km": 2.25, "chain": "3"}
     assert draft_finest_dx_m(sub_km) == pytest.approx(750.0)
-    assert draft_default_suite(sub_km) == THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
+    assert draft_default_suite(sub_km) == SUB_KM_DEFAULT
     ladder = {**base, "ladder": "12-3-1-0.5"}
     assert draft_finest_dx_m(ladder) == 500.0
-    assert draft_default_suite(ladder) == THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
+    assert draft_default_suite(ladder) == SUB_KM_DEFAULT
     assert draft_finest_dx_m({**base, "ladder": "auto"}) is None
     # A nested native HRRR draft takes it too.
     assert draft_default_suite({**sub_km, "source": "hrrr"}) == \
-        THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
+        SUB_KM_DEFAULT
 
 
 #: Grids below and above 1 km, one domain and trees: (root km, nest ratios).
@@ -510,20 +523,23 @@ def test_the_physics_check_names_the_suite_the_run_binds_for_every_source(root_k
         assert verdict["finest_dx_km"] == pytest.approx(finest_m / 1000.0)
         assert verdict["domains"] == len(ratios) + 1
         if verdict["valid"]:
+            # A coarse root over a storm-scale nest convects by its own spacing and the tree is still that suite.
             assert verdict["named_suite"] == run, source
         grid_row = spacing_default(source, finest_m, len(ratios) + 1)
         if grid_row is not None:
             assert run == grid_row["profile_id"], source
-        # The 4 km storm-scale row binds from 4 km down to 1 km.
+        # The storm-scale row binds from 4 km down, the coarse one from 4 km up.
         if grid_row is not None and grid_row.get("storm_scale"):
-            assert 1000.0 <= finest_m < 4000.0, source
+            coarse = "finest_dx_at_or_above_m" in grid_row
+            assert (4000.0 <= finest_m) if coarse else (finest_m < 4000.0), source
             grid_row = None
         if grid_row is not None:
             assert run == THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID, source
+        else:
+            assert finest_m >= 4000.0 or run == SUB_KM_DEFAULT, source
         spacing_selected.append(grid_row is not None)
-    # The sub-km row binds below 1 km and nowhere else. A source's
-    # separate recommendation may select that same suite at coarser grids.
-    assert any(spacing_selected) == (finest_m < 1000.0)
+    # Every registered source's storm-scale suite has the sub-km row's composition, so the row binds on none.
+    assert not any(spacing_selected)
 
 
 @pytest.mark.parametrize("source,root_dx,chain", [
@@ -554,23 +570,22 @@ def test_schemes_picked_with_no_suite_change_the_default_the_grid_runs(tmp_path)
     """
 
     from woof import physics_catalog as pc
-    from woof.hrrr_route_inputs import ROUTE_DEFAULT_PHYSICS_PROFILE
     from woof.physics_menu import default_profile_for
     from woof.runplan import build_plan, manifest_physics
 
     choices = {"microphysics": "nssl2-mp18"}
     verdict = pc.check({**_check_request(2.25, (3,)), "source": "gfs", "choices": choices})
-    assert verdict["valid"] and verdict["base_suite"] == THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
+    assert verdict["valid"] and verdict["base_suite"] == SUB_KM_DEFAULT
     assert "physics_profile" not in verdict["plan_intent"]
     text, exp = _door(tmp_path, "--physics-choices", '{"microphysics": "nssl2-mp18"}', source="gfs")
-    assert f"schemes picked over {THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID}" in text
+    assert f"schemes picked over {SUB_KM_DEFAULT}" in text
     for domain in exp.domains:
         run = domain.run
         assert (run.mp_physics, run.bl_pbl_physics, run.sf_surface_physics) == (18, 5, 3)
-    # Below 1 km the sub-km suite, from 1 to 4 km the storm-scale suite, at 4 km and coarser the source's own.
-    for root_dx_km, chain, base in ((2.25, "3", THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID),
+    # Below 4 km the storm-scale suite, at 4 km and coarser the one that convects.
+    for root_dx_km, chain, base in ((2.25, "3", SUB_KM_DEFAULT),
                                     (3, None, ROUTE_DEFAULT_PHYSICS_PROFILE),
-                                    (4, None, default_profile_for("gfs"))):
+                                    (4, None, default_profile_for("gfs", 4000.0))):
         intent = {"point": "37.62,-122.2", "source": "gfs", "cycle": "2026-09-20T18", "hours": 1,
                   "card": "16gb", "root_dx_km": root_dx_km, "physics_choices": choices,
                   **({"chain": chain} if chain else {})}
@@ -607,7 +622,7 @@ def test_new_forecasts_physics_step_sends_the_drafts_nests_to_the_check():
 
 
 def test_the_menus_answer_the_spacing_row_for_one_domain_and_for_a_tree():
-    """A one-domain answer alone read admitted for hrrr, whose trees keep their own."""
+    """Both answers of the row, and one reason: the source's own suite already has its composition."""
 
     from woof.physics_catalog import catalog
     from woof.physics_menu import source_menu
@@ -615,13 +630,13 @@ def test_the_menus_answer_the_spacing_row_for_one_domain_and_for_a_tree():
     for document in (source_menu("hrrr"), catalog(source="hrrr")):
         row = document["spacing_defaults"][0]
         assert row["profile_id"] == THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
-        assert row["admitted"] is True and row["why_not"] is None
-        assert row["admitted_nested"] is True and row["why_not_nested"] is None
+        assert row["admitted"] is False and row["admitted_nested"] is False
+        assert "so it keeps the run" in row["why_not"] and "so it keeps the run" in row["why_not_nested"]
     for source in ("gfs", "era5", "hrrr-prs"):
         row = source_menu(source)["spacing_defaults"][0]
-        assert row["admitted"] is True and row["admitted_nested"] is True
+        assert row["admitted"] is False and row["admitted_nested"] is False
     row = source_menu("gem-gdps")["spacing_defaults"][0]
-    assert row["admitted"] is True and row["admitted_nested"] is True
+    assert row["admitted"] is False and row["admitted_nested"] is False
 
 
 def test_the_assistant_marks_the_suite_the_ladder_runs_unnamed():
@@ -637,18 +652,18 @@ def test_the_assistant_marks_the_suite_the_ladder_runs_unnamed():
 
     gfs = row_for("gfs")
     assert ladder_default_profile(gfs, "12-3-1-0.5") == \
-        THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
-    for ladder in ("12", "auto"):
-        assert ladder_default_profile(gfs, ladder) == gfs["default_profile"]
+        SUB_KM_DEFAULT
+    from woof.physics_menu import COARSE_GRID_PROFILE_ID
+    assert ladder_default_profile(gfs, "12") == COARSE_GRID_PROFILE_ID
+    assert ladder_default_profile(gfs, "auto") == gfs["default_profile"]
     # A ladder whose finest grid is under 4 km takes the convection-permitting
     # row, as `woof domain` does (Morrison's 3 km reflectivity bias, 25 Nov 2026).
-    from woof.hrrr_route_inputs import ROUTE_DEFAULT_PHYSICS_PROFILE
     for ladder in ("12-3", "12-3-1"):
         assert ladder_default_profile(gfs, ladder) == ROUTE_DEFAULT_PHYSICS_PROFILE
     # A nested hrrr ladder takes it too.
     hrrr = row_for("hrrr")
     assert ladder_default_profile(hrrr, "12-3-1-0.5") == \
-        THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
+        SUB_KM_DEFAULT
     # A menu with no spacing rows (an older engine) reads as before.
     assert ladder_default_profile({"default_profile": "p1"}, "12-3-1-0.5") == "p1"
 
@@ -666,17 +681,16 @@ def test_the_assistant_marks_the_default_of_the_ladder_auto_fits():
     """
 
     from woof.gui.assistant.plan import ladder_default_profile
-    from woof.physics_menu import source_menu
+    from woof.physics_menu import COARSE_GRID_PROFILE_ID, source_menu
 
     menu = source_menu("gfs")
     gfs = {"default_profile": menu["default_profile_id"], "spacing_defaults": menu["spacing_defaults"]}
-    from woof.hrrr_route_inputs import ROUTE_DEFAULT_PHYSICS_PROFILE
-    assert ladder_default_profile(gfs, "auto", _AUTO_SUB_KM_FIT) == THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
-    # A 12 -> 3 km fit is under the 4 km line: the storm-scale suite; a 12 km one keeps the source's own.
+    assert ladder_default_profile(gfs, "auto", _AUTO_SUB_KM_FIT) == SUB_KM_DEFAULT
+    # A 12 -> 3 km fit is under the 4 km line: the storm-scale suite; a 12 km one takes the coarse suite.
     assert ladder_default_profile(gfs, "auto", _AUTO_KM_FIT) == ROUTE_DEFAULT_PHYSICS_PROFILE
-    assert ladder_default_profile(gfs, "auto", {"domains": [{"dx_km": 12.0}]}) == gfs["default_profile"]
+    assert ladder_default_profile(gfs, "auto", {"domains": [{"dx_km": 12.0}]}) == COARSE_GRID_PROFILE_ID
     # A named ladder is its own grid, whatever a fit says.
-    assert ladder_default_profile(gfs, "12", _AUTO_SUB_KM_FIT) == gfs["default_profile"]
+    assert ladder_default_profile(gfs, "12", _AUTO_SUB_KM_FIT) == COARSE_GRID_PROFILE_ID
     assert ladder_default_profile(gfs, "12-3", _AUTO_SUB_KM_FIT) == ROUTE_DEFAULT_PHYSICS_PROFILE
 
 
@@ -694,7 +708,7 @@ def test_the_assistant_fits_the_auto_ladder_before_it_marks_the_physics():
     row = {"id": "gfs", "name": "GFS", "coverage": None, "horizon_hours": 384, "step_hours": 1,
            "default_profile": own, "spacing_defaults": menu["spacing_defaults"],
            "profiles": [{"id": own, "summary": "Morrison"},
-                        {"id": THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID, "summary": "Thompson, MYNN, RUC"}]}
+                        {"id": SUB_KM_DEFAULT, "summary": "Thompson, MYNN, RUC"}]}
     fits = []
 
     def fit(payload, dry):
@@ -704,7 +718,7 @@ def test_the_assistant_fits_the_auto_ladder_before_it_marks_the_physics():
     api = SimpleNamespace(sources=lambda: {"default_cycle": "2026-09-20T18", "sources": [row],
                                            "ladders": ["12", "12-3", "12-3-1", "12-3-1-0.5", "auto"]},
                           system=lambda: {"card": "24gb", "devices": [{"name": "card"}]}, fit=fit)
-    for picked, named in ((own, own), (THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID, None)):
+    for picked, named in ((own, own), (SUB_KM_DEFAULT, None)):
         asked = {}
         picks = {"day": "now", "box_size": "600", "ladder": "auto", "source": "gfs", "physics": picked,
                  "machine": "this-computer"}
@@ -721,7 +735,7 @@ def test_the_assistant_fits_the_auto_ladder_before_it_marks_the_physics():
         # Fitted before the physics question, with no physics named: the run the field left alone makes.
         assert fits[0]["ladder"] == "auto" and "profile" not in fits[0]
         options = asked["physics"]
-        assert options[THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID].endswith("(the default on this ladder)")
+        assert options[SUB_KM_DEFAULT].endswith("(the default on this ladder)")
         assert "default" not in options[own]
         # The source's own default is not what the fitted ladder runs unnamed, so choosing it names it.
         assert plan["fields"]["profile"] == named and plan["fields"]["ladder"] == "auto"
@@ -754,8 +768,7 @@ def test_new_forecast_reads_the_auto_ladders_fitted_grid():
                     {"ladder": "auto", "finest_dx_km": 0.75, "domains": 4}):
         with pytest.raises(ApiError):
             sent({"source": "gfs", **payload})
-    assert draft_default_suite({"source": "gfs", "ladder": "auto", "fitted": grid}) == \
-        THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
+    assert draft_default_suite({"source": "gfs", "ladder": "auto", "fitted": grid}) == SUB_KM_DEFAULT
     assert draft_default_suite({"source": "gfs", "ladder": "auto", "fitted": None}) == default_profile_for("gfs")
 
 
@@ -805,7 +818,7 @@ def test_a_start_on_the_auto_ladder_checks_its_picks_on_the_fitted_grid():
     record = door.composed_physics(payload, start)
     asked = door.runner.checks[-1]
     assert (asked["finest_dx_km"], asked["domains"]) == (0.5, 4)
-    assert record["base_suite"] == THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
+    assert record["base_suite"] == SUB_KM_DEFAULT
     switches = pc.check(asked)["resolved"]
     assert record["resolved"] == switches
     assert (start["physics_choices"], start["profile"]) == (choices, None)
@@ -842,7 +855,7 @@ def test_an_auto_ladder_mix_records_the_base_its_fitted_file_carries(tmp_path):
     # The fit reached below 1 km, the grid the defect was measured on.
     assert grid["finest_dx_km"] < 1.0, grid
     written = default_profile_for("gfs", grid["finest_dx_km"] * 1000.0, grid["domains"])
-    assert written == THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
+    assert written == SUB_KM_DEFAULT
     assert f"schemes picked over {written}" in text
     recorded = manifest_physics(plan, generated_config=text)
     assert recorded["base_suite"] == written and recorded["choices"] == choices and "unresolved" not in recorded

@@ -305,9 +305,10 @@ class _NumpyAsCupy:
         return np
 
 
-@pytest.mark.parametrize("carries_ice", [False, True])
+@pytest.mark.parametrize("carries_ice,closes", [(False, False), (False, True), (True, True)])
 @pytest.mark.usefixtures("forget_modules_imported_under_fake_cupy")
-def test_new_tiedtke_follows_wrfs_f_qi_gate(monkeypatch, carries_ice):
+def test_new_tiedtke_follows_wrfs_f_qi_gate(monkeypatch, carries_ice, closes):
+    """No ice rate where the run has no ice.  WRF drops it; a plain run makes it cloud (woof.core.cumulus_ice)."""
     from woof.core import ntiedtke
     monkeypatch.setitem(sys.modules, "cupy", _NumpyAsCupy())
     nz, ny, nx = 3, 2, 2
@@ -324,12 +325,16 @@ def test_new_tiedtke_follows_wrfs_f_qi_gate(monkeypatch, carries_ice):
                             elapsed_seconds=0.0)
     atmosphere = {name: zeros for name in ("exner", "temperature", "qv", "qc", "qi",
                                            "u", "v", "pressure", "dz", "rho")}
+    atmosphere["exner"] = np.ones((nz, ny, nx), np.float32)
     atmosphere["p_interface"] = np.zeros((nz + 1, ny, nx), np.float32)
     fields = {name: np.zeros((ny, nx), np.float32) for name in ("xland", "hfx", "qfx")}
     result = scheme(atmosphere=atmosphere, fields=fields, state=state,
-                    cfg=SimpleNamespace(dx=3000.0, dt=1.0))
-    assert result.rqccuten is not None
+                    cfg=SimpleNamespace(dx=3000.0, dt=1.0, cu_physics=16, mp_physics=8 if carries_ice else 1,
+                                        ntiedtke_dry_mass_coupling=closes))
     assert (result.rqicuten is not None) == carries_ice
+    folded = closes and not carries_ice                     # the stand-in pipeline gives every rate as 0.5
+    assert (result.rqccuten == (1.0 if folded else 0.5)).all()
+    np.testing.assert_allclose(result.rthcuten, 0.5 - folded * 0.5 * 3.339e5 / 1005.7, rtol=1e-6)
 
 
 # -- the BEP / BEM crash the urban refusal hid ------------------------------

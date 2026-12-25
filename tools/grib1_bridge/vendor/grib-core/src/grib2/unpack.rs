@@ -146,6 +146,19 @@ fn all_missing_bitmap_field(msg: &Grib2Message, num_points: usize) -> bool {
     msg.raw_data.len() == descriptor_bytes && msg.raw_data.iter().all(|byte| *byte == 0)
 }
 
+/// A statistical record that lists no time range has no meaning to decode: it is refused where it is asked for, by name.
+fn refuse_without_time_range(msg: &Grib2Message) -> crate::Result<()> {
+    let p = &msg.product;
+    if p.number_of_time_ranges != Some(0) {
+        return Ok(());
+    }
+    Err(crate::GribError::Unpack(format!(
+        "record discipline {} category {} number {} at level type {} value {} (product template {}): \
+         Section 4 statistical interval has zero time ranges",
+        msg.discipline, p.parameter_category, p.parameter_number, p.level_type, p.level_value, p.template
+    )))
+}
+
 /// Unpack a GRIB2 message's data section to floating-point values.
 pub fn unpack_message(msg: &Grib2Message) -> crate::Result<Vec<f64>> {
     unpack_message_with_representation(msg, &msg.data_rep)
@@ -196,6 +209,7 @@ fn unpack_message_with_representation(
     msg: &Grib2Message,
     dr: &DataRepresentation,
 ) -> crate::Result<Vec<f64>> {
+    refuse_without_time_range(msg)?;
 
     // Use num_data_points when available and sane to avoid overflow on reduced
     // Gaussian grids where nx is a sentinel value (0xFFFFFFFE or 0xFFFFFFFF).
@@ -428,6 +442,7 @@ pub fn unpack_message_scan_normalized_row_window(
     y_start: usize,
     y_end: usize,
 ) -> crate::Result<Vec<f64>> {
+    refuse_without_time_range(msg)?;
     let nx = msg.grid.nx as usize;
     let ny = msg.grid.ny as usize;
     if nx == 0 || ny == 0 {
@@ -558,6 +573,7 @@ pub fn unpack_message_stored_rect(
     msg: &Grib2Message,
     rect: StoredRect,
 ) -> crate::Result<Vec<f64>> {
+    refuse_without_time_range(msg)?;
     let nx = msg.grid.nx as usize;
     let ny = msg.grid.ny as usize;
     if msg.grid.is_reduced || nx == 0 || ny == 0 {

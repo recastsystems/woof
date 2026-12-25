@@ -884,6 +884,218 @@
       "cuda_graph_replay": false,
       "evidence": "NVIDIA RTX PRO 6000 Blackwell Server Edition, one card of a four-card host, alone on the card, GFS 2024-05-21T00, GPUWM_FWD_SPEED unset; 0 non-finite values in its 3 h history",
       "instrument": "the forecast receipt's step walls; no card peak was sampled"
+    },
+    {
+      "id": "zoom-149322-55l-188sm-1card-mpas-cp-6h",
+      "status": "runtime",
+      "card": "96gib-188sm",
+      "levels": 55,
+      "cells": 149322,
+      "cards": 1,
+      "hours": 6,
+      "dt_seconds": 18,
+      "route": "mpas",
+      "suite": "convection_permitting",
+      "runtime": {
+        "hours": 6,
+        "seconds_per_forecast_hour": 55.81,
+        "whole_run_seconds": 399.7,
+        "evidence": "96 to 3 km zoom globe, 400 km core, fixed step: mean of the dynamics and physics walls of steps 6 to the last times 3600/dt; the history files are in the whole run only; whole run: the forecast's own runtime record, 399.7 s"
+      },
+      "engine_version": "gpuwm-hex 0.7.6 + gpuwm 3.0.14 (PyPI)",
+      "numerics": "fast",
+      "cuda_graph_replay": false,
+      "evidence": "NVIDIA RTX PRO 6000 Blackwell Server Edition (97,887 MiB), one card, 9 Dec 2026",
+      "instrument": "the run's own step timings and the forecast's wall; no card peak is used from this row"
+    },
+    {
+      "id": "regional-120315-59l-188sm-1card-hrrrv5-2h",
+      "status": "runtime",
+      "card": "96gib-188sm",
+      "levels": 59,
+      "cells": 120315,
+      "cards": 1,
+      "hours": 2,
+      "dt_seconds": 20,
+      "route": "mpas",
+      "suite": "hrrrv5",
+      "runtime": {
+        "hours": 2,
+        "seconds_per_forecast_hour": 47.134,
+        "whole_run_seconds": 131.89,
+        "evidence": "3 km region of 480 km radius from GFS: mean of the dynamics and physics walls of steps 6 to the last times 3600/dt; the history files are in the whole run only; whole run: the forecast command's wall, 131.89 s"
+      },
+      "engine_version": "gpuwm-hex 0.7.6 + gpuwm 3.0.14 (PyPI)",
+      "numerics": "fast",
+      "cuda_graph_replay": false,
+      "evidence": "NVIDIA RTX PRO 6000 Blackwell Server Edition (97,887 MiB), one card, 9 Dec 2026",
+      "instrument": "the run's own step timings and the forecast's wall; no card peak is used from this row"
+    },
+    {
+      "id": "global-163842-55l-188sm-1card-mpas-cp-12h",
+      "status": "runtime",
+      "card": "96gib-188sm",
+      "levels": 55,
+      "cells": 163842,
+      "cards": 1,
+      "hours": 12,
+      "dt_seconds": 360,
+      "route": "mpas",
+      "suite": "convection_permitting",
+      "runtime": {
+        "hours": 12,
+        "seconds_per_forecast_hour": 6.258,
+        "whole_run_seconds": 139.18,
+        "evidence": "60 km globe, exact mode with fast numerics: mean of the dynamics and physics walls of steps 6 to the last times 3600/dt; the history files are in the whole run only; whole run: the forecast command's wall, 139.18 s"
+      },
+      "engine_version": "gpuwm-hex 0.7.6 + gpuwm 3.0.14 (PyPI)",
+      "numerics": "fast",
+      "cuda_graph_replay": false,
+      "evidence": "NVIDIA RTX PRO 6000 Blackwell Server Edition (97,887 MiB), one card, 9 Dec 2026",
+      "instrument": "the run's own step timings and the forecast's wall; no card peak is used from this row"
+    },
+    {
+      "id": "global-40962-55l-188sm-1card-mpas-cp-24h",
+      "status": "runtime",
+      "card": "96gib-188sm",
+      "levels": 55,
+      "cells": 40962,
+      "cards": 1,
+      "hours": 24,
+      "dt_seconds": 600,
+      "route": "mpas",
+      "suite": "convection_permitting",
+      "runtime": {
+        "hours": 24,
+        "seconds_per_forecast_hour": 1.137,
+        "whole_run_seconds": 59.07,
+        "evidence": "120 km globe, exact mode with fast numerics: mean of the dynamics and physics walls of steps 6 to the last times 3600/dt; the history files are in the whole run only; whole run: the forecast command's wall, 59.07 s"
+      },
+      "engine_version": "gpuwm-hex 0.7.6 + gpuwm 3.0.14 (PyPI)",
+      "numerics": "fast",
+      "cuda_graph_replay": false,
+      "evidence": "NVIDIA RTX PRO 6000 Blackwell Server Edition (97,887 MiB), one card, 9 Dec 2026",
+      "instrument": "the run's own step timings and the forecast's wall; no card peak is used from this row"
+    },
+    {
+      "id": "gfs-v17-163842-55l-170sm-1card-default-120h",
+      "status": "runtime",
+      "card": "32gib-170sm",
+      "levels": 55,
+      "cells": 163842,
+      "cards": 1,
+      "hours": 120,
+      "dt_seconds": 360,
+      "route": "arwen",
+      "suite": "gfs_v17",
+      "runtime": {
+        "hours": 120,
+        "whole_run_seconds": 506.616,
+        "evidence": "60 km globe, 120 h with a history file every 12 h: the forecast stage's wall, 506.616 s, the shortest of six such runs (506.6 to 770.8 s on a shared computer)"
+      },
+      "engine_version": "gpuwm-hex 0.7.10 + gpuwm 3.0.16",
+      "numerics": "fast",
+      "cuda_graph_replay": false,
+      "evidence": "NVIDIA RTX 5090 (32,607 MiB), one card, December 2026",
+      "instrument": "the run's own step timings and the forecast's wall; no card peak is used from this row"
+    },
+    {
+      "id": "gfs-v17-163842-55l-l40s-1card-default-120h",
+      "status": "runtime",
+      "card": "l40s",
+      "levels": 55,
+      "cells": 163842,
+      "cards": 1,
+      "hours": 120,
+      "dt_seconds": 360,
+      "route": "arwen",
+      "suite": "gfs_v17",
+      "runtime": {
+        "hours": 120,
+        "whole_run_seconds": 776.931,
+        "evidence": "60 km globe, 120 h with a history file every 12 h: the forecast stage's wall, 776.931 s, the same case set as the RTX 5090 row (756.9 to 816.6 s over six)"
+      },
+      "engine_version": "gpuwm-hex 0.7.10 + gpuwm 3.0.16",
+      "numerics": "fast",
+      "cuda_graph_replay": false,
+      "evidence": "NVIDIA L40S (46,068 MiB), one card, December 2026",
+      "instrument": "the run's own step timings and the forecast's wall; no card peak is used from this row"
     }
-  ]
+  ],
+  "card_speed": {
+    "about": "How fast a card runs a forecast beside another, for a plan on a card with no whole run of its suite: the square root of memory bandwidth times streaming multiprocessors, both as the maker publishes them. Checked on three pairs of cards that ran the same forecast (checked_on); a scaled time says which run it stands on.",
+    "cards": {
+      "10gib-68sm": {
+        "memory_gb_s": 760,
+        "multiprocessors": 68
+      },
+      "16gib-70sm": {
+        "memory_gb_s": 896,
+        "multiprocessors": 70
+      },
+      "24gib-128sm": {
+        "memory_gb_s": 1008,
+        "multiprocessors": 128
+      },
+      "32gib-170sm": {
+        "memory_gb_s": 1792,
+        "multiprocessors": 170
+      },
+      "96gib-188sm": {
+        "memory_gb_s": 1597,
+        "multiprocessors": 188
+      },
+      "l40s": {
+        "memory_gb_s": 864,
+        "multiprocessors": 142
+      },
+      "a100-40gb": {
+        "memory_gb_s": 1555,
+        "multiprocessors": 108
+      },
+      "a100-80gb": {
+        "memory_gb_s": 2039,
+        "multiprocessors": 108
+      },
+      "h100-80gb": {
+        "memory_gb_s": 3350,
+        "multiprocessors": 132
+      },
+      "h200": {
+        "memory_gb_s": 4800,
+        "multiprocessors": 132
+      }
+    },
+    "checked_on": [
+      {
+        "faster": "96gib-188sm",
+        "slower": "24gib-128sm",
+        "measured_ratio": 1.386,
+        "forecast": "120 km globe, convection_permitting in exact mode, 24 h, 0.7.6: 1.137 against 1.576 s a forecast hour (mean of 1.612 and 1.539)"
+      },
+      {
+        "faster": "32gib-170sm",
+        "slower": "96gib-188sm",
+        "measured_ratio": 0.998,
+        "forecast": "60 km globe, convection_permitting in exact mode, 12 h, 0.7.6: 6.272 (mean of 6.276 and 6.268) against 6.258 s a forecast hour"
+      },
+      {
+        "faster": "32gib-170sm",
+        "slower": "l40s",
+        "measured_ratio": 1.534,
+        "forecast": "60 km globe, gfs_v17, 120 h: 506.6 against 776.9 s"
+      }
+    ]
+  },
+  "release_speed": {
+    "about": "What later releases took off the time of a run measured on an old one, on one mesh and case: a rate from a run whose door_version starts with door_version is multiplied by factor.",
+    "routes": [
+      {
+        "route": "mpas",
+        "door_version": "0.4.",
+        "factor": 0.731,
+        "evidence": "the 149,322-cell 96 to 3 km zoom globe, convection_permitting, 18 s step: 76.3 s a forecast hour on 0.4.9, 55.81 on 0.7.6"
+      }
+    ]
+  }
 }

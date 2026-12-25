@@ -2676,6 +2676,9 @@ mod tests {
         assert!((fahrenheit_to_kelvin(80.0) - 299.8166666666667).abs() < 1e-9);
         assert!((knots_to_ms(1.0) - 0.5144444444444445).abs() < 1e-12);
         assert!((knots_to_ms(0.0)).abs() < 1e-12);
+        // The screen lets through every temperature the air has: the lowest measured is 183.95 K (Vostok, 21 July
+        // 1983), and the airports of Montana, Alberta and Yukon reported -40 to -51 F on 13 January 2024.
+        assert!(TEMPERATURE_MIN_K < 183.95 && fahrenheit_to_kelvin(-51.0) > TEMPERATURE_MIN_K);
         // The screen's bounds, expressed in seam units.
         assert!((TEMPERATURE_MIN_K - fahrenheit_to_kelvin(-130.0)).abs() < 1e-9);
         assert!((TEMPERATURE_MAX_K - 328.15).abs() < 1e-9);

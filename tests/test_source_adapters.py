@@ -245,7 +245,7 @@ def test_registry_covers_bound_inventory_and_external_source_routes_including_ea
     twentycr = get_source_adapter("20cr")
     assert twentycr.status is AdapterStatus.RUNNABLE_NOT_CERTIFIED
     assert twentycr.runner == "twentycrv3_member_grib2_v1"
-    assert "max_dom=4" in twentycr.notes
+    assert "up to 21 domains" in twentycr.notes
     assert twentycr.packaged_profile == "20crv3-member-grib2-v1"
     twentycr_cf = get_source_adapter("20cr-netcdf")
     assert twentycr_cf.source_id == "20crv3-cf"

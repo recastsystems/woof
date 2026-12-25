@@ -18,8 +18,10 @@ def register_cli(commands):
 
 def _options(parser):
     parser.add_argument("--request", type=Path, help="Complete archive request JSON")
-    parser.add_argument("--source", default="nwm-v3-conus")
-    parser.add_argument("--source-table", type=Path, default=Path(__file__).with_name("data") / "reach-archives.v1.json")
+    parser.add_argument("--source", default="nwm-v3-conus",
+                        help="the archive row in the source table to compare against (default nwm-v3-conus)")
+    parser.add_argument("--source-table", type=Path, default=Path(__file__).with_name("data") / "reach-archives.v1.json",
+                        help="the archive source table JSON (default: the bundled reach-archives.v1.json)")
     parser.add_argument("--start", help="First sample UTC, inclusive; omit with --end to inspect coverage")
     parser.add_argument("--end", help="Last sample UTC, inclusive")
     parser.add_argument("--mapping", type=Path, help="Explicit archive_feature_id/candidate_feature_id mapping rows JSON")

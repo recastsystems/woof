@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from conftest import requires_wps_masked_chain_bridge
 import woof
 from woof.ingest import snow_placement
 from woof.ingest.grib import Era5Snapshot
@@ -31,6 +32,20 @@ def nothing_said():
 
 
 # The tables
+
+def test_every_table_that_reads_ecmwfs_snow_water_knows_both_table_versions():
+    """Breakage: the lender of the Earth-2 starts named version 32 alone, so a start from a cycle of last winter (20
+    November 2025 12Z to February 2026, version 34) stopped with "donor lacks requested snow_water_equivalent"."""
+    found = {}
+    for path in sorted(AUTHORITIES.glob("*.mapping.json")):
+        rows = json.loads(path.read_text(encoding="utf-8"))["fields"].get("snow_water_equivalent", {}).get("selectors", ())
+        versions = {row["master_table_version"] for row in rows
+                    if row.get("parameter") == 254 and row.get("center") == 98}
+        if versions:
+            found[path.name] = versions
+    assert "rw-wps-earth2-ifs-donor.mapping.json" in found and len(found) >= 3
+    assert {name: versions for name, versions in found.items() if versions != {32, 34}} == {}
+
 
 @pytest.mark.parametrize("name", PUBLISHING)
 def test_the_ecmwf_feeds_bind_their_own_snow(name):
@@ -63,14 +78,14 @@ def test_every_route_that_binds_snow_fetches_its_records():
             assert {"sd", "rsn"} <= set(surface[0]["param"]), (name, row["role"])
     for name in ("ecmwf-open-data", "ecmwf-open-data-0p1", "ecmwf-ens", "aifs"):
         (donor,) = [row for row in routes[name]["donors"] if row["role"] == "seaice_data"]
-        assert {("ICEC", "surface"), ("WEASD", "surface"), ("LAND", "surface")} <= {
+        assert {("ICEC|ICETK", "surface"), ("WEASD", "surface"), ("LAND", "surface")} <= {
             tuple(row) for row in donor["records"]["select"]}, name
 
 
 def test_sources_that_keep_their_starts_do_not_ask_for_the_rule():
-    """GFS, HRRR, RRFS and ERA5 starts keep their bytes."""
+    """GFS, HRRR and RRFS starts keep their bytes."""
     for path in AUTHORITIES.glob("rw-wps-*.mapping.json"):
-        if any(part in path.name for part in ("gfs-pressure", "hrrr", "rrfs", "era5")):
+        if any(part in path.name for part in ("gfs-pressure", "hrrr", "rrfs")):
             target = json.loads(path.read_text(encoding="utf-8")).get("target", {})
             assert not snow_placement.placed_by_height(target.get("initialization_policies")), path.name
 
@@ -141,8 +156,10 @@ def mapped(source, y, x, land_ice=False, height=1500.0, **more):
               **more}
     statics = snow_placement.SnowStatics(height=np.broadcast_to(np.asarray(height, float), y.shape).copy(),
                                          land_ice=np.broadcast_to(land_ice, y.shape).copy())
-    placed, counts = snow_placement.place_snow_by_height(fields, source, y=y, x=x, land=np.ones(y.shape, bool),
-                                                         statics=statics, soil_name=SOIL)
+    degrees = 0.5 * np.arange(3)
+    placed, counts = snow_placement.place_snow_by_height(
+        fields, source, y=y, x=x, land=np.ones(y.shape, bool), statics=statics, soil_name=SOIL,
+        positions=snow_placement.source_positions(45.0 + degrees, 7.0 + degrees, projected=False))
     return fields, {**fields, **placed}, counts
 
 
@@ -177,6 +194,125 @@ def test_a_land_point_without_soil_takes_no_part():
     assert after["SNOW"][0, 0] == 0.0 and np.isfinite(after["SKINTEMP"]).all() and counts["placed_by_height"] == 1
 
 
+def glacier_source(clear_mm=0.0, clear_c=12.0):
+    """Four by four points: ten metres of ice in one corner, interpolated over the points that touch it."""
+    snow = np.full((4, 4), clear_mm)
+    snow[:2, :2] = [[10000.0, 2500.0], [2500.0, 900.0]]
+    soil = np.full((2, 4, 4), 273.15 + clear_c)
+    soil[:, :2, :2] = 273.15
+    return {"SNOW": snow, "SOURCE_OROGRAPHY": np.full((4, 4), 500.0), "LANDSEA": np.ones((4, 4)),
+            "SKINTEMP": np.where(snow > 500.0, 272.15, 276.15 + clear_c), SOIL: soil}
+
+
+def beside_the_glacier(source, at=1.4, **options):
+    """One cell between the mark's neighbours and the clear points, 400 m above the source's terrain."""
+    rows, columns = 64.0 + 0.25 * np.arange(4), -18.0 + 0.25 * np.arange(4)
+    fields = {"SNOW": np.array([[1500.0]]), "SKINTEMP": np.array([[274.15]]), "SOURCE_OROGRAPHY": np.array([[500.0]]),
+              SOIL: np.full((2, 1, 1), 273.65)}
+    if "depth" in options:
+        fields["SNOWH"] = np.array([[options.pop("depth")]])
+    statics = snow_placement.SnowStatics(height=np.array([[900.0]]), land_ice=np.array([[options.pop("land_ice", False)]]))
+    placed, counts = snow_placement.place_snow_by_height(
+        fields, source, y=np.array([[at]]), x=np.array([[at]]), land=np.ones((1, 1), bool), statics=statics, soil_name=SOIL,
+        positions=snow_placement.source_positions(rows, columns, projected=False), **options)
+    return {**fields, **placed}, counts
+
+
+def test_a_glaciers_ten_metres_of_ice_stay_on_the_glacier():
+    after, counts = beside_the_glacier(glacier_source())
+    assert after["SNOW"][0, 0] == 0.0 and counts["beside_a_glacier"] == counts["cleared_by_height"] == 1
+    assert after["SKINTEMP"][0, 0] == pytest.approx(288.15) and after[SOIL][0, 0, 0] == pytest.approx(285.15)
+    after, counts = beside_the_glacier(glacier_source(), land_ice=True)
+    assert after["SNOW"][0, 0] == 1500.0 and counts == {}
+    # With the mark itself among its points a cell as high as the mark keeps the ice, and one below it does not.
+    for mark_height, kept in ((900.0, 1500.0), (901.0, 0.0)):
+        source = glacier_source()
+        source["SOURCE_OROGRAPHY"][0, 0] = mark_height
+        assert beside_the_glacier(source, at=0.6)[0]["SNOW"][0, 0] == kept
+
+
+@pytest.mark.parametrize("clear_c", [12.0, 1.0, -15.0])
+def test_beside_a_glacier_the_clear_points_own_snow_stays_in_summer_and_in_winter(clear_c):
+    after, counts = beside_the_glacier(glacier_source(clear_mm=40.0, clear_c=clear_c))
+    assert after["SNOW"][0, 0] == pytest.approx(40.0) and counts["beside_a_glacier"] == 1
+    assert after["SKINTEMP"][0, 0] == pytest.approx(288.15 if clear_c == 12.0 else 274.15, abs=0.5)   # cold ground stays
+
+
+def test_bare_cold_ground_beside_a_glacier_keeps_20_mm_at_200_kg_m3():
+    source = glacier_source(clear_mm=0.0, clear_c=-15.0)
+    source["SNOWH"] = source["SNOW"] / 900.0
+    after, counts = beside_the_glacier(source, depth=1500.0 / 900.0)
+    assert after["SNOW"][0, 0] == pytest.approx(20.0) and after["SNOWH"][0, 0] == pytest.approx(0.10)
+    assert after["SKINTEMP"][0, 0] == 274.15 and counts["cleared_by_height"] == 0
+
+
+def test_beside_a_glacier_the_depth_comes_with_the_clear_points_snow():
+    """The ice lies at 900 kg/m3 and the clear points' 40 mm at 200: the cell gets their 20 cm, not 40 mm of ice."""
+    source = glacier_source(clear_mm=40.0, clear_c=-15.0)
+    source["SNOWH"] = source["SNOW"] / np.where(source["SNOW"] > 500.0, 900.0, 200.0)
+    after, _ = beside_the_glacier(source, depth=1500.0 / 900.0)
+    assert after["SNOWH"][0, 0] == pytest.approx(0.20)
+
+
+def test_the_nearest_point_is_found_over_the_date_line_and_in_a_projections_plane():
+    at = snow_placement.source_positions([60.0], [179.75, 180.0, 180.25, 150.0], projected=False)
+    here, *others = (at(0, k) for k in range(4))
+    far = [float(np.linalg.norm(here - other)) for other in others]
+    assert far[0] < far[1] < 0.01 < far[2]
+    assert snow_placement.source_positions([0.0, 3.0], [0.0, 4.0], projected=True)(1, 1).tolist() == [3.0, 4.0]
+
+
+def era5_snapshot():
+    """ERA5's own field names and units: the glacier point of :func:`snapshot`, in metres, with four soil fields."""
+    plain = snapshot()
+    fields = {name: np.asarray(plain.fields[name]) for name in ("LANDSEA", "SKINTEMP")}
+    fields["SNOW_EC"] = np.asarray(plain.fields["SNOW"]) / 1000.0
+    fields["SOILGEO"] = 9.81 * np.asarray(plain.fields["SOURCE_OROGRAPHY"])
+    for layer, name in enumerate(("ST000007", "ST007028", "ST028100", "ST100289")):
+        fields[name] = np.asarray(plain.fields[SOIL])[layer]
+    return Era5Snapshot(valid_time=plain.valid_time, levels_hpa=plain.levels_hpa, latitude=plain.latitude,
+                        longitude=plain.longitude, fields=fields)
+
+
+def _bridge_or_skip():
+    """The starts below pass through the CPU preprocessing library; a machine without it (the cut's record stage) skips them."""
+    try:
+        from woof.ingest.cpu_backend import CpuPreprocessBackend
+        CpuPreprocessBackend().weighted_combination
+    except (OSError, AttributeError) as error:
+        pytest.skip(f"CPU preprocessing bridge not loadable: {error}")
+
+
+def test_era5s_snow_is_placed_where_the_route_passes_the_terrain_and_is_wrfs_average_elsewhere(capsys):
+    from types import SimpleNamespace
+
+    from woof.ingest.horiz import interpolate_era5_to_lambert
+
+    _bridge_or_skip()
+    shape, source = (30, 30), era5_snapshot()
+    where = dict(backend="cpu", target_landmask=np.ones(shape, bool), source_orography_catalog=SimpleNamespace(
+        snapshots=(source,), units={"SOILGEO": "m2 s-2"}))
+    statics = snow_placement.SnowStatics(height=np.full(shape, 900.0), land_ice=np.zeros(shape, bool))
+    plain = interpolate_era5_to_lambert(source, grid(), **where).fields
+    covered = np.asarray(plain["SNOW_EC"]) >= 0.01
+    assert covered.sum() > 100 and "placed by height" not in capsys.readouterr().err
+    placed = interpolate_era5_to_lambert(source, grid(), snow_statics=statics, **where).fields
+    assert float(np.asarray(placed["SNOW_EC"]).max()) == 0.0 and np.asarray(placed["SNOW_EC"]).dtype == np.float32
+    for name in ("SKINTEMP", "ST000007", "ST100289"):
+        before, after = np.asarray(plain[name]), np.asarray(placed[name])
+        assert (after[covered] > before[covered]).all() and np.array_equal(after[~covered & (before == before.max())],
+                                                                           before[~covered & (before == before.max())])
+    assert "ERA5's snow placed by height on the 30x30 grid" in capsys.readouterr().err
+
+
+def test_wrf_compat_and_a_cache_without_land_use_names_keep_era5s_average():
+    grid_fields = dict(terrain=np.zeros((2, 2)), lu_index=np.full((2, 2), 15))
+    make = snow_placement.SnowStatics.for_era5
+    assert make(policy="wrf_compat", landuse_attrs={"ISICE": 15}, **grid_fields) is None
+    assert make(policy=None, landuse_attrs=None, **grid_fields) is None
+    assert make(policy=None, landuse_attrs={"ISICE": 15}, **grid_fields).land_ice.all()
+
+
 def snapshot(**options):
     ny, nx = 12, 12
     plane = np.zeros((ny, nx))
@@ -195,6 +331,7 @@ def grid():
                        e_we=31, e_sn=31)
 
 
+@requires_wps_masked_chain_bridge
 def test_the_horizontal_mapping_places_the_snow_only_for_a_source_that_asks(capsys):
     from woof.ingest.horiz import interpolate_era5_to_lambert
 
@@ -215,6 +352,7 @@ def test_the_horizontal_mapping_places_the_snow_only_for_a_source_that_asks(caps
     assert "ifs's snow placed by height on the 30x30 grid" in capsys.readouterr().err
 
 
+@requires_wps_masked_chain_bridge
 def test_a_route_that_passes_no_terrain_is_refused_for_such_a_source():
     from woof.ingest.horiz import interpolate_era5_to_lambert
 
@@ -340,24 +478,25 @@ AIFS = ("ecmwf-aifs-single-oper-grib2-native",
     (("ecmwf-open-data-ifs-oper-0p25-grib2-native", ()), False, False)], ids=["aifs", "gdas", "reforecast", "ifs"])
 def test_the_mapped_route_doubles_once_and_keeps_a_published_depth(source, depth, doubled, capsys):
     from woof.mapped_composition import _RegularSnapshots
-    from woof.mapped_direct import under_snow_convention
+    from woof.ingest.snow_placement import SnowChoices
+    from woof.mapped_direct import under_snow_choices
 
     series = _RegularSnapshots(composed(*source, depth=depth))
     water = lambda found: float(np.unique(found[0].fields["SNOW"]).item())
-    plain, binding = under_snow_convention(series, "wps")
+    plain, binding = under_snow_choices(series, SnowChoices())
     # However the series is sorted, sliced or selected, and however often it is read, the factor is applied once.
     assert {water(series), water(plain), water(plain), water(plain.sorted_by_valid_time()), water(plain[:1]),
             water(plain.select([0]))} == {60.0 if doubled else 30.0}
     said = capsys.readouterr().err
     assert said.count("is doubled, as WPS doubles it") == int(doubled)
-    raw, kept = under_snow_convention(series, "raw")
+    raw, kept = under_snow_choices(series, SnowChoices(water="raw"))
     assert {water(raw), water(raw.sorted_by_valid_time()), water(raw[:1]), water(raw.select([0]))} == {30.0}
     assert (binding, kept) == (({"gfs_snow_convention": "wps"}, {"gfs_snow_convention": "raw"}) if doubled else ({}, {}))
     if depth:
         assert np.unique(plain[0].fields["SNOWH"]) == np.unique(raw[0].fields["SNOWH"]) == 0.25
     else:
         assert "SNOWH" not in plain[0].fields
-    assert under_snow_convention((1, 2), "raw") == ((1, 2), {})
+    assert under_snow_choices((1, 2), SnowChoices()) == ((1, 2), {})
 
 
 def test_the_config_key_is_read_where_it_is_used():
@@ -366,6 +505,7 @@ def test_the_config_key_is_read_where_it_is_used():
     note = lambda source, **keys: go_cli.unread_gfs_ingest_note({"fetch": {"source": source}, "ingest": keys})
     for source in ("aifs", "gdas", "gefs", "aigfs", "aigefs", "ecmwf-open-data", "hafs-a"):
         assert note(source, gfs_snow_convention="raw") is None, source
-        both = note(source, gfs_snow_convention="raw", gfs_lake_ice="wps")
-        assert "gfs_lake_ice" in both and "gfs_snow_convention" not in both
+        assert note(source, gfs_snow_convention="raw", lake_ice="wps") is None, source
+        both = note(source, gfs_snow_convention="raw", gfs_lake_skin="wps")
+        assert "gfs_lake_skin" in both and "gfs_snow_convention" not in both
     assert "gfs_snow_convention" in note("hrrr", gfs_snow_convention="raw")

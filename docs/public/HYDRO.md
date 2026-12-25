@@ -16,8 +16,7 @@ compositions. The complete runoff, channel, reservoir and terrain forecast,
 its speed target and physical event verification remain incomplete. See the [measured development scopes
 and stage timings](../nextgen-development-evidence.md).
 
-The permanent public demo still refuses acquisition pending verified data
-rights and complete prepared resources. Initialized standalone Noah/PET/CFE
+`woof hydro demo` runs a coupled forecast over a river basin (below). Initialized standalone Noah/PET/CFE
 restart matches uninterrupted execution in the [original strict
 test](../nextgen-output.md#initialized-standalone-continuation) and the newer
 [PET v2 fast test](../nextgen-output.md#pet-v2-fast-continuation), each at its
@@ -27,106 +26,43 @@ parent-atmosphere coupling and complete forecast continuation remain pending.
 The registered startup and gauge-analysis doors below do not establish a
 completed hydrological forecast.
 
-## Lower Colorado example
-
-The demo selects t-route's HYFeatures example from
-[`test/LowerColorado_TX_v4` at the pinned revision](https://github.com/NOAA-OWP/t-route/tree/12a8eae0cdfed437143c590659fa7077605a5e70/test/LowerColorado_TX_v4).
-The similarly named `LowerColorado_TX` directory contains the NHD example.
-The selected configuration is `test_AnA_V4_HYFeature_noDA.yaml`: Muskingum-Cunge
-routing with waterbodies, with hybrid diffusive routing and assimilation
-disabled. It is not a demonstration of RFC or persistence assimilation.
-
-The permanent demo door is:
+## The demo: the Lower Colorado River in Texas
 
 ```sh
-woof hydro demo lower-colorado-tx --prepare-only
+woof hydro demo
 ```
 
-It currently refuses before creating cache or run folders because the supplied
-v201 GeoPackage's data licence is unverified. The public demo awaits a
-hydrofabric built from USGS/EPA NHDPlus V2 and NOAA NWM parameter files, with
-their source terms and preparation recipe verified, or a NextGen fabric under
-verified US-government terms. Neither replacement is available in this row yet.
-
-From a source checkout, `python -m woof.hydro_demo` provides the same
-preparation options without loading the full command tree.
-
-The held development manifest identifies 53 pinned files, totalling 32,451,588 bytes: the
-HYFeatures GeoPackage, supplied hourly lateral-inflow CSV files, original
-configuration, licence and NOAA terms. It acquires no native source code or
-executable. Each file has an exact byte count and SHA-256 in
-`woof/data/hydro/demos.v1.json`. Rust performs HTTP transfer, pin verification
-and copying into an isolated input folder. Adding another example is a table
-row; the preparer contains no example-specific adapter. Each row requires
-explicit licence admission before acquisition. The [demo table and driver
-contract](../nextgen-demo.md) lists the fields, generated settings, receipts
-and targeted source-checkout build for the Rust asset bridge. A compatible
-bridge does not clear the held dataset admission.
-
-The example requests one hour beginning 2023-04-02 00:00 UTC. The upstream
-configuration describes a full day with 300-second routing intervals;
-preparing that configuration does not advance any routing state. The supplied
-lateral inflows exercise routing inputs, not the full set of NextGen runoff
-modules. The example's `LowerColorado_NGEN_v201.gpkg` is separate from the
-hydrofabric v2.2 event subset used for broader validation.
-
-For an admitted row, preparation creates a unique child of `out/hydro-demo/`, containing:
-
-- `inputs/`: independent copies of the pinned source files;
-- `hydro.toml`: the selected input paths and runtime metadata;
-- `demo.json`: source pin, per-file digests, cache reuse and measured setup time.
-
-The immutable input cache defaults to `~/.woof/hydro/demos`. Cached bytes
-are checked before reuse. Unexpected bytes are preserved under an
-`.unverified-…` name and downloaded again. Each run receives independent
-copies, so changing one run's inputs cannot alter the cache or another run.
-
-Choose different locations explicitly:
+It makes a 12 hour, 3 km forecast from HRRR over the Lower Colorado basin (450 km across, centred on 30.05 N, 97.3 W, from
+00 UTC on 5 May 2024) with its rivers routed. It runs the two commands below and prints them, so the same can be done for
+any place:
 
 ```sh
-python -m woof.hydro_demo lower-colorado-tx --prepare-only --outdir hydro-runs --data-dir hydro-data
+woof domain --source hrrr --point=30.05,-97.3 --point-extent-km 450 --root-dx 3 --cycle 2024-05-05T00 --hours 12 --out forecast.toml
+woof go forecast.toml --hydro on
 ```
 
-`--seconds` selects a positive duration in seconds; `--device` selects the
-CUDA device ordinal (default 0). Fast numerics is the default;
-`--strict-numerics` explicitly requests strict proof mode. These simulation
-options do not make `--prepare-only` run numerical work.
-For simulation, the duration must be a whole number of 300-second intervals;
-invalid durations are rejected before input acquisition.
-
-Simulation binds the selected numerics before preparing kernels. A process
-uses one mode; switching between fast and strict requires a fresh process.
-Strict selection alone does not establish agreement with a native referee.
-For prepared `woof hydro run` or coupled `woof go --hydro` runs, select
-proof mode with `numerics = "strict"` in the settings file's `[hydro]` table,
-or in the forecast configuration's own `[hydro]` table.
-The `--strict-numerics` flag belongs to the demo command. See the
-[configuration reference](../nextgen-configurations.md#toml-settings-files).
-
-The public `woof hydro demo lower-colorado-tx` door also binds the standalone
-runner. Omitting `--prepare-only` requests a simulation after preparation.
-Data admission and the full realization's GPU stage composition are
-still pending; that request cannot yet complete. The direct `python -m woof.hydro_demo`
-entry point supports preparation only and refuses simulation before acquiring
-inputs. A `prepared` receipt records input acquisition, not a completed model.
-
-The preparation command accepts these arguments:
+The river network is built on your machine from public-domain data: EPA and USGS's NHDPlus V2.1 where the
+[`hydro-conus` extra](#preparing-a-hydrofabric) is installed, the worldwide network where it is not. The rivers start from
+90 days of past weather, so the first run also downloads that.
 
 | Argument | Meaning |
 |---|---|
-| `lower-colorado-tx` | Example ID selected from the pinned table. |
-| `--prepare-only` | Acquire verified inputs without advancing the model. |
-| `--outdir DIR` | Parent for unique run folders; default `out/hydro-demo`. |
-| `--data-dir DIR` | Immutable input cache; default `~/.woof/hydro/demos`. |
-| `--seconds N` | Positive simulation duration; default 3600 for this row. |
-| `--device N` | Nonnegative CUDA device ordinal; default 0. |
-| `--strict-numerics` | Select strict numerics explicitly; default fast. |
+| `EXAMPLE` | Which demo; `lower-colorado-tx` is the default and the only one. |
+| `--dry-run` | Show the plan; download and run nothing. |
+| `--prepare-only` | Build the river network and stop before the forecast. |
+| `--cycle`, `--hours`, `--source` | Another start, length or forecast source than the demo's own. |
+| `--vram-gib N` | Size the forecast for a card of this memory. |
+| `--outdir DIR` | Parent folder; every run gets its own. Default `out/hydro-demo`. |
+
+Fast numerics is the default. For a run in strict proof mode, write `numerics = "strict"` in the `[hydro]` table of the
+forecast configuration or of a settings file; see the [configuration
+reference](../nextgen-configurations.md#toml-settings-files). A demo is a table row in `woof/data/hydro/demos.v2.json`: a
+place, a cycle, a length and a grid spacing.
 
 ## Settings and runtime composition
 
-The preparer writes a `[hydro]` table with `enabled`, the selected `realization`,
-`interval_seconds = 300`, `start_time`, `numerics`, and absolute `case_directory`,
-`routing_config`, `hydrofabric` and `forcing_directory` paths. The runtime
+A settings file for `woof hydro run` holds a `[hydro]` table with `enabled`, the selected `realization`,
+`interval_seconds`, `time_origin`, `numerics` and the resource paths. The runtime
 realization must bind the actual runoff, routing, reservoir, forcing and
 output components before stepping. A settings file that identifies inputs
 alone is not a complete runnable realization.
@@ -137,16 +73,13 @@ Configuration rows live in `woof/data/hydro/configurations.v1.json`.
 setup. Baseline rows currently have empty stage lists. The initialized
 `ngen-shipped-noah-pet-cfe-48h` row binds five prepared resources for the small
 three-catchment Noah/PET/CFE example; it contains no reach or terrain routing.
-The Lower Colorado row requires an explicit prepared-network binding and remains separate from
-the held demo admission. See the [configuration API, row scopes and path
+The `lower-colorado-hyfeatures` row requires an explicit prepared-network binding; the demo does not use it. See the [configuration API, row scopes and path
 bindings](../nextgen-configurations.md). Metadata resolution alone does not
 run a forecast or establish module agreement.
 
 Settings files use nested TOML tables such as
 `[hydro.settings_bindings]`; resource paths are literal strings and should
-be absolute. The runtime epoch key is `time_origin`. The held preparer's
-raw input paths and descriptive `start_time` do not produce the required
-prepared network. See the [TOML file contract](../nextgen-configurations.md#toml-settings-files).
+be absolute. The runtime epoch key is `time_origin`. See the [TOML file contract](../nextgen-configurations.md#toml-settings-files).
 
 Stage rows select preparation factories and their launch order. Rows with
 `phase = "prepare"` create checkpointed resources without a separate launch;
@@ -162,7 +95,6 @@ woof hydro run CONFIG --seconds SECONDS --outdir DIR [--device N] [--restart FIL
 woof go CONFIG --hydro [SETTINGS.toml]
 ```
 
-These are templates for complete settings, not completed demo results.
 Standalone duration must be an exact positive multiple of the hydro interval.
 `hydro run` also accepts `--device N` and `--restart PATH`. For coupled runs,
 `go --hydro on` finds or builds the fabric that covers the domain, and
@@ -206,7 +138,27 @@ For already prepared terrain geometry,
 as cell-ordered sparse weights in Rust. Its
 [request fields and geometric limits](../nextgen-coupling.md#preparing-terrain-overlap)
 are separate from the runtime configuration. This setup command does not
-provide physical producer inputs or a runnable public demo.
+provide physical producer inputs.
+
+## River and lake routing
+
+Strict numerics (`--numerics strict`) give t-route's own Muskingum-Cunge and
+level-pool step, word for word. The default (fast) differs from it on purpose
+in three places:
+
+- Each river reach carries its stored water, so what flows out plus what stays
+  equals what came in (Todini, 2007, Hydrol. Earth Syst. Sci. 11:1645-1659).
+  t-route's step makes or loses water while the flow changes.
+- A reach longer than 500 m is stepped as pieces of at most 500 m at the
+  default 300-second step (longer in proportion at a longer step). A flat reach
+  gets longer pieces: 0.6 times its full depth over its bed slope. So does a fast
+  river: 1.3 times the way the full channel's water goes in a step.
+- A lake's level is carried in double precision. In single precision a high,
+  large lake cannot register a small inflow.
+
+Over the banks the channel keeps at least its bankfull flow. In both modes the
+runoff of the land that drains straight into a lake is part of the lake's
+inflow.
 
 ## Forcing inputs
 
@@ -234,7 +186,7 @@ woof hydro prepare FABRIC.json
 
 `woof hydro fabric FABRIC.json` remains an alias for the same Rust
 preparation path. Preparation runs before simulation and does not advance
-hydrology or enable the held public demo.
+hydrology.
 
 The JSON configuration requires `geopackage`, `output` and `data_license`.
 Use a dataset whose actual terms permit your intended use; the licence field
@@ -351,14 +303,13 @@ renderer. Coupled forecast history invokes it automatically; supplied saved
 history can also use the standalone door:
 
 ```sh
-python -m woof.nextgen_products --request PRODUCTS.json
+woof hydro products --request PRODUCTS.json
 ```
 
 `woof.nextgen_products.run_nextgen_products` launches `rw_wrfbatch` after
 checking its exact products ABI, including `component-series`.
 `woof.rustwx` supplies renderer discovery and environment setup. Python reads
-no field values. `woof hydro` registers no products subcommand; use the
-standalone door above for a saved-history request. Rendering supplied data does
+no field values. Rendering supplied data does
 not establish native replay, physical coupled-run or observational-skill acceptance.
 See the [request schema and output paths](../nextgen-products.md).
 

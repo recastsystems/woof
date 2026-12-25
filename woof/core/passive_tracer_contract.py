@@ -56,9 +56,10 @@ def validate_passive_tracers(cfg) -> None:
     if type(cfg.tracer_opt) is not int or cfg.tracer_opt not in (0, 2):
         raise ValueError("tracer_opt must be 0 or the non-Chem EM package 2; "
                          "other WRF tracer packages have different species and sources")
-    if type(cfg.tracer_adv_opt) is not int or cfg.tracer_adv_opt not in (0, 1):
-        raise ValueError("tracer_adv_opt must be 0 or 1; the tracer transport "
-                         "does not implement WRF's monotonic or WENO operators")
+    if type(cfg.tracer_adv_opt) is not int or cfg.tracer_adv_opt not in (0, 1, 3, 4):
+        raise ValueError(f"tracer_adv_opt = {cfg.tracer_adv_opt!r}: tracers move with 0 (ordinary), "
+                         "1 (positive definite), 3 (WENO) or 4 (WENO, positive definite) here, not "
+                         "with WRF's 2 (monotonic). Set tracer_adv_opt = 1, or 4 for WENO.")
     for key in ("tracer_mix2_off", "tracer_mix6_off"):
         if type(getattr(cfg, key)) is not bool:
             raise TypeError(f"{key} must be a bool")

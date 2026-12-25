@@ -59,7 +59,7 @@ def check(adapter,**kwargs):
  def reference(elapsed):
   reference_kwargs=isolated_kwargs(candidate_kwargs);reference_kwargs['state'].elapsed_seconds=elapsed
   old=clone(adapter);result=baseline(old,**reference_kwargs);sync()
-  return sample(result,old),bits(old._night_outputs),old.update_count
+  return sample(result,old),bits(getattr(old,'_night_outputs',None)),old.update_count
  elapsed=float(state.elapsed_seconds)
  row['stage']='baseline_daytime_warmup'
  warm,warm_night,warm_updates=reference(elapsed+18*3600)
@@ -72,7 +72,7 @@ def check(adapter,**kwargs):
   with plan.record(candidate_kwargs,new,recorded):
    with recorded.install():result=klass.__call__(new,**candidate_kwargs)
   sync();row['plan']=plan.describe();row['deferred']=deferred.groups
-  row['capture']=compare(sample(result,new),want);row['capture_night']=compare(bits(new._night_outputs),want_night)
+  row['capture']=compare(sample(result,new),want);row['capture_night']=compare(bits(getattr(new,'_night_outputs',None)),want_night)
   assert new.update_count==want_updates==adapter.update_count+1
   frame=RadiationFrame();recorded.bind(frame)
   trials=[('first_timestep',0.),('current',elapsed),('daytime',elapsed+18*3600),('night_again',elapsed)]
@@ -93,7 +93,7 @@ def check(adapter,**kwargs):
     if name!='.cldfra':value.fill(cp.nan)
    sync();plan.submit(frame);sync();recorded.publish_metadata()
    got=sample(result,new)
-   trial={'label':label,'elapsed_seconds':clock,'comparison':compare(got,expected),'night_metadata':compare(bits(new._night_outputs),expected_night),'day_columns':int(recorded.day.counts[0]),'night_columns':int(recorded.day.counts[1]),'python_submissions':1,'reference_coszen_words_changed_from_capture':changed_coszen,'reference_ozone_words_changed_from_capture':changed_ozone}
+   trial={'label':label,'elapsed_seconds':clock,'comparison':compare(got,expected),'night_metadata':compare(bits(getattr(new,'_night_outputs',None)),expected_night),'day_columns':int(recorded.day.counts[0]),'night_columns':int(recorded.day.counts[1]),'python_submissions':1,'reference_coszen_words_changed_from_capture':changed_coszen,'reference_ozone_words_changed_from_capture':changed_ozone}
    expected_day=int(np.count_nonzero(expected['.coszen']>np.float32(0)));expected_night_count=int(np.count_nonzero(expected['.coszen']<=np.float32(0)))
    assert (trial['day_columns'],trial['night_columns'])==(expected_day,expected_night_count)
    if label=='daytime':assert trial['day_columns']>0

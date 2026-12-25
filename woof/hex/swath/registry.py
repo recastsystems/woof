@@ -27,7 +27,7 @@ never gets the chance.
 Both documents ship inside the wheel (``woof/hex/data/swath/``) and both
 can be replaced from the command line.  A user adding a threat row does
 not edit source, which is what makes this reachable after
-``pip install woof hex``.
+``pip install recast-woof``.
 """
 
 from __future__ import annotations

@@ -13,6 +13,23 @@
     "region": {"west": -180.0, "south": -90.0, "east": 180.0, "north": 90.0, "step_degrees": 0.25}
   },
   "meshes": {
+    "x1.10242": {
+      "url": "https://www2.mmm.ucar.edu/projects/mpas/atmosphere_meshes/x1.10242.tar.gz",
+      "archive_sha256": "4dde31932bc45aaf467e2717d17ec8e5e54d73c3ebbeea027087bfdb8b98ab56",
+      "archive_bytes": 6321104,
+      "grid_member": "x1.10242.grid.nc",
+      "grid_sha256": "729a77fddd829ad5206661a9478d8473454552e3b3c5a1af768f4128e188295c",
+      "grid_bytes": 14014372,
+      "cells": 10242,
+      "nominal_dx_m": 240000.0,
+      "static": {
+        "url": "https://huggingface.co/datasets/deepguess/wps-geog-arwen/resolve/main/mpas_static/x1.10242.native.static.nc",
+        "bytes": 18691844,
+        "sha256": "adb61a876470ad6904baa8e1e05fca04cf08175b5830d8b4d9c748de409a1d9c",
+        "builder_sha256": "239bfbc109fa08f03fbc2a078aaec539ad1be7911c63de12ad10ca0172f87fb7",
+        "datasets": [{"field": "soilcat_top", "path": "texture_top"}, {"field": "soiltemp", "path": "soiltemp_era5_1deg"}]
+      }
+    },
     "x1.40962": {
       "url": "https://www2.mmm.ucar.edu/projects/mpas/atmosphere_meshes/x1.40962.tar.gz",
       "mirror_url": "https://huggingface.co/datasets/deepguess/wps-geog-arwen/resolve/main/mpas_meshes/x1.40962.tar.gz",
@@ -22,7 +39,14 @@
       "grid_sha256": "9a9e1909a755dac209462ceb0bfffd77ac1b37503169568b7f296707ee612bb9",
       "grid_bytes": 56039332,
       "cells": 40962,
-      "nominal_dx_m": 120000.0
+      "nominal_dx_m": 120000.0,
+      "static": {
+        "url": "https://huggingface.co/datasets/deepguess/wps-geog-arwen/resolve/main/mpas_static/x1.40962.native.static.nc",
+        "bytes": 74725124,
+        "sha256": "f51e5f68f8e44775bd33c7686034a7d8e95550e422386f9347f2585510b0492f",
+        "builder_sha256": "239bfbc109fa08f03fbc2a078aaec539ad1be7911c63de12ad10ca0172f87fb7",
+        "datasets": [{"field": "soilcat_top", "path": "texture_top"}, {"field": "soiltemp", "path": "soiltemp_era5_1deg"}]
+      }
     },
     "x1.163842": {
       "url": "https://www2.mmm.ucar.edu/projects/mpas/atmosphere_meshes/x1.163842.tar.gz",
@@ -33,7 +57,14 @@
       "grid_sha256": "e90ac8fadbe1330f3e4ef26bccb3125e37cc7031c70affeb68c2b69860c69c0c",
       "grid_bytes": 224139172,
       "cells": 163842,
-      "nominal_dx_m": 60000.0
+      "nominal_dx_m": 60000.0,
+      "static": {
+        "url": "https://huggingface.co/datasets/deepguess/wps-geog-arwen/resolve/main/mpas_static/x1.163842.native.static.nc",
+        "bytes": 298858244,
+        "sha256": "5f0d2cff9c9961cdd5d4ca9961cc0a39d60adbccb1745a447ef29a321b0a543a",
+        "builder_sha256": "239bfbc109fa08f03fbc2a078aaec539ad1be7911c63de12ad10ca0172f87fb7",
+        "datasets": [{"field": "soilcat_top", "path": "texture_top"}, {"field": "soiltemp", "path": "soiltemp_era5_1deg"}]
+      }
     },
     "x1.655362": {
       "url": "https://www2.mmm.ucar.edu/projects/mpas/atmosphere_meshes/x1.655362.tar.gz",
@@ -44,7 +75,14 @@
       "grid_sha256": "0e004e17ec86021eac35f929ab33c54d44283eebc7c9acf5dbc3d4a700c9d755",
       "grid_bytes": 896538532,
       "cells": 655362,
-      "nominal_dx_m": 30000.0
+      "nominal_dx_m": 30000.0,
+      "static": {
+        "url": "https://huggingface.co/datasets/deepguess/wps-geog-arwen/resolve/main/mpas_static/x1.655362.native.static.nc",
+        "bytes": 1195390728,
+        "sha256": "00def9a0502711d3f31ee9935c700ead8d116ac0ecf2cf812415d7c26517df99",
+        "builder_sha256": "239bfbc109fa08f03fbc2a078aaec539ad1be7911c63de12ad10ca0172f87fb7",
+        "datasets": [{"field": "soilcat_top", "path": "texture_top"}, {"field": "soiltemp", "path": "soiltemp_era5_1deg"}]
+      }
     },
     "x1.2621442": {
       "url": "https://www2.mmm.ucar.edu/projects/mpas/atmosphere_meshes/x1.2621442.tar.gz",
@@ -99,58 +137,50 @@
         "gpuwm-global steps physics on a spectral Gaussian grid; here the same schemes run per MPAS cell under the hex dycore"
       ],
       "max_dt_seconds": 300,
-      "max_dt_why": "YSU over the surface layer makes single-layer hot spots at the boundary-layer top when the step is long: on the 120 km globe (GFS 2026-10-11 12Z, 24 h) a layer more than 5 K hotter than both neighbours in 3.2 cells per frame at 600 s (worst +24 K), 0.5 at 360 s (worst +23 K), 0.2 at 300 s (worst +5 K); native MPAS-A v8.4.2 mesoscale_reference shows 0.1 to 0.2 (worst +6 to +8 K). With Morrison and Grell-Freitas one runs away (381 K at 6.5 h, refused by RRTMGP). MYNN at 600 s shows none. The 300 s step scores the same as 600 s against sondes and the GFS analysis (z500 10.0 m, T850 1.11 K at f24) and draws the same weather. Cause: YSU applies its boundary-layer-top heat and vapour entrainment explicitly; at a long step it reaches across several layers, the receiving layer overshoots its donors, and microphysics condenses the extra vapour and heats that layer (MPAS's own YSU carries the same term). The engine bounds that term by its donor Courant number (identity ysu-wrf-v4.8.0-entrainment-courant-v2; gpuwm 2.9.0 lacks it). This arm keeps its cap on every engine: it runs Grell-Freitas, and its own row has not been run at the long step on a bounded engine."
+      "max_dt_why": "YSU over the surface layer makes single-layer hot spots at the boundary-layer top when the step is long: on the 120 km globe (GFS 2026-10-11 12Z, 24 h) a layer more than 5 K hotter than both neighbours in 3.2 cells per frame at 600 s (worst +24 K), 0.5 at 360 s (worst +23 K), 0.2 at 300 s (worst +5 K); native MPAS-A v8.4.2 mesoscale_reference shows 0.1 to 0.2 (worst +6 to +8 K). With Morrison and Grell-Freitas one runs away (381 K at 6.5 h, refused by RRTMGP). MYNN at 600 s shows none. The 300 s step scores the same as 600 s against sondes and the GFS analysis (z500 10.0 m, T850 1.11 K at f24) and draws the same weather. Cause: YSU applies its boundary-layer-top heat and vapour entrainment explicitly; at a long step it reaches across several layers, the receiving layer overshoots its donors, and microphysics condenses the extra vapour and heats that layer (MPAS's own YSU carries the same term). The engine bounds that term by its donor Courant number (identity ysu-wrf-v4.8.0-entrainment-courant-v2; gpuwm 2.9.0 lacks it). This arm keeps its cap on every engine: it runs Grell-Freitas, and its own rows on an engine with the YSU bound and grell-freitas-wrf461-gfdrv-corrected-k22-v2 (gpuwm 3.0.20; GFS 2025-01-19 12Z, 24 h) still make hot layers below level 30 at every step over 300 s: at 120 km 0.92 per frame at 720 s (worst +13.2 K), 0.28 at 600 s (the mesh's step with radiation every 30 minutes; worst +7.9 K), 0.04 at 450 s and 360 s, none at 300 s; at 60 km 0.12 at the mesh's own 360 s and 0.08 at 300 s."
     }
   },
-  "microphysics_step_caps": {
-    "about": "Long-step rows of a microphysics scheme on the ArWen route, keyed by the config_microp_scheme value. inner_step_seconds is the scheme's inner time step (hexcore.global_door.microphysics_inner_step): a longer model step sub-cycles the scheme inside the step. max_dt_seconds is the whole-step cap for an engine WITHOUT that sub-cycling (hexcore.global_door.microphysics_step_cap): it retires on an engine that publishes every identity in max_dt_retired_by_engine, and every engine carrying gpuwm.core.tempo_substep does. semi_lagrangian is the scheme's long-step sedimentation: on an engine naming its engine_identity, a step above above_seconds takes it and one call per inner_step_seconds (hexcore.global_door.microphysics_inner_step).",
+  "microphysics_long_steps": {
+    "about": "How a microphysics scheme takes a long model step on the ArWen route, keyed by the config_microp_scheme value (hexcore.global_door.microphysics_inner_step). inner_step_seconds is the scheme's explicit inner step. semi_lagrangian is its long-step sedimentation: a step above above_seconds takes it and one call per inner_step_seconds.",
     "mp_tempo": {
       "routes": [
         "arwen"
       ],
       "inner_step_seconds": 150,
-      "inner_step_why": "TEMPO's inner time step on the ArWen route, the GFS physics driver's inner microphysics step (gfs_physics_nml dt_inner) and MPAS-A's n_microp, written fresh. 150 s is the longest single TEMPO call measured bounded on this route (120 km globe, 9 Nov 2026), so a default step above it takes 150 s (one TEMPO call a step) and an explicit longer step is refused by name; an engine that publishes tempo-arwen-column-long-step-v1 would sub-cycle TEMPO inside a longer explicit step (ceil(dt / inner) calls of dt / n, state carried on the card, surface precipitation summed), and gpuwm 3.0.8 publishes none (its gpuwm.core.tempo_substep is experimental and opt-in). The default step stays 150 s on any engine. gfs_v17 runs GFS v17's own rule instead (TEMPO's semi-Lagrangian sedimentation, dt_inner = the model step) and is not capped. --physics tempo_inner_seconds=S sets it by hand.",
+      "inner_step_why": "TEMPO's explicit inner time step on the ArWen route: 150 s is the longest single explicit TEMPO call measured bounded on this route (120 km globe, 9 Nov 2026: one explicit call over 300 s or 600 s made rain water of 0.16 and 0.90 kg/kg). A step above it takes the semi-Lagrangian sedimentation below; with --physics tempo_sedi_semi=0 it takes ceil(dt / 150) explicit calls. The GFS physics driver's dt_inner and MPAS-A's n_microp are the same idea, written fresh. gfs_v17 runs GFS v17's own rule (dt_inner = the model step). --physics tempo_inner_seconds=S sets it by hand.",
       "semi_lagrangian": {
         "above_seconds": 150,
         "inner_step_seconds": 300,
         "decfl": 10,
         "engine_identity": "tempo-arwen-column-semi-lagrangian-v1",
         "why": "TEMPO's semi-Lagrangian sedimentation (gpuwm.core.tempo_substep, on by default above above_seconds; the forward semi-Lagrangian, mass-conserving fall scheme of Juang and Hong 2010, Mon. Wea. Rev. 138, 1778-1791, which TEMPO carries for rain and graupel and the GFS v17 physics runs as sedi_semi = .true., decfl = 10, dt_inner = 300 at a 360 s step; here for rain, graupel, hail, snow and cloud ice). With it a model step makes max(nint(dt / inner_step_seconds), 1) TEMPO calls, as the GFS physics driver counts them: one call at 360 s, two at 720 s. The cause it removes, measured 1 Dec 2026 by replaying one dumped TEMPO call of the 120 km globe at 720 s: the explicit sedimentation holds its fall speeds over the whole call, and in one 720 s call rain water rose from 0.20 to 20.95 g/kg in the second level of one column with 0.32 mm reaching the ground; the same call with this scheme holds 2.61 g/kg at most and delivers 3.14 mm there (five 144 s explicit calls: 3.20 g/kg). The door hands the engine tempo_sedi_semi=1, tempo_decfl=decfl and tempo_inner_seconds=inner_step_seconds when a step is above above_seconds; --physics tempo_sedi_semi=0 keeps the explicit sedimentation and its ceil(dt / 150) calls (the inner-step workaround), and a step at or under above_seconds passes nothing (byte-identical)."
-      },
-      "max_dt_seconds": 150,
-      "max_dt_why": "TEMPO picked over an ArWen-route column suite goes non-physical when the model step is long. Measured on the 120 km globe (x1.40962, GFS 2026-11-09 00Z, 1 h, gpuwm 2.9.13 with the hex-mp-picks engine commits, arwen_mpas_column with config_microp_scheme=mp_tempo): at the mesh's own 600 s step the +30 min frame held rain water up to 0.90 kg/kg and 74 dBZ and the dycore refused a non-finite density at 2400 s (arwen_thompson_column the same); at 300 s the hour ended with rain water 0.16 kg/kg and 71 dBZ, still growing; at 150 s it stayed bounded (rain water at most 4.8e-4 kg/kg, 38 dBZ at +1 h). On a 9 km zoom globe at a 50 s step TEMPO ran 12 h. rrfs_v2_dev (MYNN) ran the hour at 600 s but has no longer run; it takes the cap until one proves it. Likely cause, read from the code and not measured: the ArWen column steps TEMPO once over the whole model step, where MPAS-A sub-steps its microphysics (n_microp) on a long step. MPAS-A's own suites run TEMPO on the MPAS route and are not capped. The cap goes when an engine publishes every identity in max_dt_retired_by_engine.",
-      "max_dt_retired_by_engine": [
-        "tempo-arwen-column-long-step-v1"
-      ]
+      }
     },
     "mp_tempo_in": {
       "routes": [
         "arwen"
       ],
       "inner_step_seconds": 150,
-      "inner_step_why": "TEMPO's inner time step on the ArWen route, the GFS physics driver's inner microphysics step (gfs_physics_nml dt_inner) and MPAS-A's n_microp, written fresh. 150 s is the longest single TEMPO call measured bounded on this route (120 km globe, 9 Nov 2026), so a default step above it takes 150 s (one TEMPO call a step) and an explicit longer step is refused by name; an engine that publishes tempo-arwen-column-long-step-v1 would sub-cycle TEMPO inside a longer explicit step (ceil(dt / inner) calls of dt / n, state carried on the card, surface precipitation summed), and gpuwm 3.0.8 publishes none (its gpuwm.core.tempo_substep is experimental and opt-in). The default step stays 150 s on any engine. gfs_v17 runs GFS v17's own rule instead (TEMPO's semi-Lagrangian sedimentation, dt_inner = the model step) and is not capped. --physics tempo_inner_seconds=S sets it by hand.",
+      "inner_step_why": "TEMPO's explicit inner time step on the ArWen route: 150 s is the longest single explicit TEMPO call measured bounded on this route (120 km globe, 9 Nov 2026: one explicit call over 300 s or 600 s made rain water of 0.16 and 0.90 kg/kg). A step above it takes the semi-Lagrangian sedimentation below; with --physics tempo_sedi_semi=0 it takes ceil(dt / 150) explicit calls. The GFS physics driver's dt_inner and MPAS-A's n_microp are the same idea, written fresh. gfs_v17 runs GFS v17's own rule (dt_inner = the model step). --physics tempo_inner_seconds=S sets it by hand.",
       "semi_lagrangian": {
         "above_seconds": 150,
         "inner_step_seconds": 300,
         "decfl": 10,
         "engine_identity": "tempo-arwen-column-semi-lagrangian-v1",
         "why": "TEMPO's semi-Lagrangian sedimentation (gpuwm.core.tempo_substep, on by default above above_seconds; the forward semi-Lagrangian, mass-conserving fall scheme of Juang and Hong 2010, Mon. Wea. Rev. 138, 1778-1791, which TEMPO carries for rain and graupel and the GFS v17 physics runs as sedi_semi = .true., decfl = 10, dt_inner = 300 at a 360 s step; here for rain, graupel, hail, snow and cloud ice). With it a model step makes max(nint(dt / inner_step_seconds), 1) TEMPO calls, as the GFS physics driver counts them: one call at 360 s, two at 720 s. The cause it removes, measured 1 Dec 2026 by replaying one dumped TEMPO call of the 120 km globe at 720 s: the explicit sedimentation holds its fall speeds over the whole call, and in one 720 s call rain water rose from 0.20 to 20.95 g/kg in the second level of one column with 0.32 mm reaching the ground; the same call with this scheme holds 2.61 g/kg at most and delivers 3.14 mm there (five 144 s explicit calls: 3.20 g/kg). The door hands the engine tempo_sedi_semi=1, tempo_decfl=decfl and tempo_inner_seconds=inner_step_seconds when a step is above above_seconds; --physics tempo_sedi_semi=0 keeps the explicit sedimentation and its ceil(dt / 150) calls (the inner-step workaround), and a step at or under above_seconds passes nothing (byte-identical)."
-      },
-      "max_dt_seconds": 150,
-      "max_dt_why": "TEMPO picked over an ArWen-route column suite goes non-physical when the model step is long. Measured on the 120 km globe (x1.40962, GFS 2026-11-09 00Z, 1 h, gpuwm 2.9.13 with the hex-mp-picks engine commits, arwen_mpas_column with config_microp_scheme=mp_tempo): at the mesh's own 600 s step the +30 min frame held rain water up to 0.90 kg/kg and 74 dBZ and the dycore refused a non-finite density at 2400 s (arwen_thompson_column the same); at 300 s the hour ended with rain water 0.16 kg/kg and 71 dBZ, still growing; at 150 s it stayed bounded (rain water at most 4.8e-4 kg/kg, 38 dBZ at +1 h). On a 9 km zoom globe at a 50 s step TEMPO ran 12 h. rrfs_v2_dev (MYNN) ran the hour at 600 s but has no longer run; it takes the cap until one proves it. Likely cause, read from the code and not measured: the ArWen column steps TEMPO once over the whole model step, where MPAS-A sub-steps its microphysics (n_microp) on a long step. MPAS-A's own suites run TEMPO on the MPAS route and are not capped. The cap goes when an engine publishes every identity in max_dt_retired_by_engine.",
-      "max_dt_retired_by_engine": [
-        "tempo-arwen-column-long-step-v1"
-      ]
+      }
     }
   },
   "rows": [
+    {"id": "global-240km", "mesh": "x1.10242", "physics": "mpas", "hours": 24, "history_every_minutes": 60,
+     "about": "240 km quasi-uniform globe: the smallest row, for gradients on a 16 GB card; too coarse for a forecast of weather at a place"},
     {"id": "global-120km", "mesh": "x1.40962", "physics": "mpas", "hours": 24, "history_every_minutes": 60,
-     "about": "120 km quasi-uniform globe: the quick row; on a 16 GB consumer card with --physics-row mpas or arwen (the default gfs_v17 suite in binary64 asks a larger card)"},
+     "about": "120 km quasi-uniform globe: the quick row; it runs on a 16 GB card with 13.1 GB free, with the default gfs_v17 suite or with --physics-row mpas or arwen"},
     {"id": "global-60km", "mesh": "x1.163842", "physics": "mpas", "hours": 24, "history_every_minutes": 60,
      "about": "60 km quasi-uniform globe"},
     {"id": "global-30km", "mesh": "x1.655362", "physics": "mpas", "hours": 24, "history_every_minutes": 60,
      "about": "30 km quasi-uniform globe"},
-    {"id": "global-15km", "mesh": "x1.2621442", "physics": "mpas", "hours": 24, "history_every_minutes": 180,
+    {"id": "global-15km", "mesh": "x1.2621442", "physics": "mpas", "hours": 24, "history_every_minutes": 60,
      "about": "15 km quasi-uniform globe; on cards under about 64 GB the door spreads it over every visible card"},
     {"id": "global-120km-morrison", "mesh": "x1.40962", "physics": "morrison", "hours": 24, "history_every_minutes": 60,
      "about": "120 km globe on the gpuwm-global suite (Morrison)"},
@@ -158,10 +188,10 @@
      "about": "60 km globe on the gpuwm-global suite (Morrison)"},
     {"id": "global-30km-morrison", "mesh": "x1.655362", "physics": "morrison", "hours": 24, "history_every_minutes": 60,
      "about": "30 km globe on the gpuwm-global suite (Morrison)"},
-    {"id": "global-15km-morrison", "mesh": "x1.2621442", "physics": "morrison", "hours": 24, "history_every_minutes": 180,
+    {"id": "global-15km-morrison", "mesh": "x1.2621442", "physics": "morrison", "hours": 24, "history_every_minutes": 60,
      "about": "15 km globe on the gpuwm-global suite (Morrison)"},
-    {"id": "global-10km", "mesh": "x1.5898242", "physics": "mpas", "hours": 24, "history_every_minutes": 180, "about": "10 km quasi-uniform globe"},
-    {"id": "global-10km-morrison", "mesh": "x1.5898242", "physics": "morrison", "hours": 24, "history_every_minutes": 180, "about": "10 km quasi-uniform globe on the gpuwm-global suite (Morrison)"},
+    {"id": "global-10km", "mesh": "x1.5898242", "physics": "mpas", "hours": 24, "history_every_minutes": 60, "about": "10 km quasi-uniform globe"},
+    {"id": "global-10km-morrison", "mesh": "x1.5898242", "physics": "morrison", "hours": 24, "history_every_minutes": 60, "about": "10 km quasi-uniform globe on the gpuwm-global suite (Morrison)"},
     {"id": "global-120km-high-top", "mesh": "x1.40962", "physics": "arwen", "hours": 720, "history_every_minutes": 1440,
      "vertical_spec": "countries/s2s80-v1.json", "s2s": true,
      "about": "80 layers to 50 km (approximately 1 hPa), 750 m stratospheric spacing above 20 km, sponge above 40 km, RRTMG with monthly climatological ozone; one-member 30-day warming/reversal and measured card fit: docs/s2s/receipts/high-top-20180205.json; independent observed skill and multi-member fit are unqualified"}

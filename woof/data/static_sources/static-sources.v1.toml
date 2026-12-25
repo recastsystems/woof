@@ -30,15 +30,18 @@
 #                      name differs; every other field keeps its own name
 #   drag_semantics     what the drag fields mean, for the reader
 #   provenance         how the file was made, as far as it is known
+#   [soil_cells]       where the file holds its soil types: the byte its
+#                      first one starts at, the sha256 of the whole block,
+#                      the variables in stored order and the levels of each.
+#                      A domain on another spacing or map cone takes the soil
+#                      types of its nearest source cell from this block, so
+#                      the source's soil water stays on the soil map it was
+#                      made on.  Only the block is downloaded.
 #   off_grid_geog_data_res
-#                      WPS geog_data_res tokens that rebuild the file's own
-#                      datasets from WPS_GEOG on a grid the file does not
-#                      describe (another spacing).  A domain that names the
-#                      source but is not a sub-window of it builds its
-#                      statics with these tokens instead of WPS's default
-#                      inventory, so the land surface the source's soil
-#                      state was made on (soil texture above all) carries to
-#                      the new spacing.  Empty: the WPS default, as before.
+#                      WPS geog_data_res tokens for the file's other datasets
+#                      on a grid the file does not describe (another
+#                      spacing), in place of WPS's default inventory.
+#                      Empty: the WPS default.
 #   off_cone_geog_data_res
 #                      the same for a configuration on another map cone that
 #                      did not name the source itself: the file is set aside
@@ -49,12 +52,12 @@ schema = "gpuwm-static-sources-v1"
 
 [[source]]
 id = "hrrr-conus-v4"
-describes = "Operational HRRR v4 CONUS static file (NCO production tree hrrr.v4.1.21, fix/conus)"
+describes = "Operational HRRR v4 CONUS static file (NCO production tree hrrr.v4.1.22, fix/conus)"
 format = "wps-geo_em"
 filename = "hrrr_geo_em.d01.nc"
-url = "https://www.nco.ncep.noaa.gov/pmb/codes/nwprod/hrrr.v4.1.21/fix/conus/hrrr_geo_em.d01.nc"
-# The NCO version folder rotates with every HRRR code bump (the v4.1.19
-# path already returns 404), so the same bytes are also published as an
+url = "https://www.nco.ncep.noaa.gov/pmb/codes/nwprod/hrrr.v4.1.22/fix/conus/hrrr_geo_em.d01.nc"
+# The NCO version folder rotates with every HRRR code bump (the v4.1.21
+# path returned 404 on 2026-12-21), so the same bytes are also published as an
 # asset of the v2.8.7 release, a URL that does not move; the fetch tries
 # the mirror when NCO does not answer and holds it to the same pin
 # (PROVENANCE.md).
@@ -78,28 +81,24 @@ fields = [
 ]
 drag_semantics = "wrf39-gsl: CON/VAR/OA*/OL* are the GSL drag suite's large-scale set and the *SS names its small-scale set; in this file the small-scale set equals the large-scale set, one GSL-made set serving both scales"
 provenance = "GEOGRID V3.9.1 output; BNU 30-second soil, MODIS 20-class 15-second land use with HRRR's own lakes, MODIS LAI and albedo, GMTED2010 terrain with the v4.1.1 Great Lakes height edit; drag fields grafted from GSL's GWD_mdt_10newfields.HRRR.nc (2019-02-19)"
-# HRRR's soil texture and leaf area, rebuilt at any other spacing.  Measured
+# HRRR's leaf area at any other spacing, and why the soil types below are
+# carried to every grid.  Measured
 # on a 1800 x 1400 1 km window centred 38.5 N 97.5 W (2026-10-05): with WPS's
 # default inventory the 1 km dominant soil category differs from this file's
 # on 63% of land cells and HRRR's analysed soil moisture reads +0.047 wetter
 # in RUC moisture availability at 10 cm (+0.062 at the surface), the measured
 # cause of 1 km HRRR-physics runs scoring cold and moist against stations;
-# with these tokens 14% differ (resolution alone) and the bias is +0.001.
+# with HRRR's own texture 14% differ (resolution alone) and the bias is +0.001.
 # October leaf area: 0.677 (10 arc-minute default) vs 0.731 here vs 0.728 in
 # the file.  The file's 15-second land use has no WPS token this engine
 # builds, so land use stays on the 30-second MODIS default.
-# No one states the BNU pair's licence, so no default download stages it: it
-# is read where a geography tree holds it, and elsewhere the domain builds on
-# the default soil texture and says so (gpuwm.static.build).
-off_grid_geog_data_res = "bnu_soil_30s+modis_lai"
-# The same soil texture for a domain on its own map cone (every point or
-# polygon domain), where the file is set aside.  2.5 km 480 x 480 Midwest
-# domain, 18 Dec 2025: SoilGrids' dominant category differs from this file's
-# on 58% of land cells, BNU's on 12%.  Leaf area stays on the default set
-# there: lai_modis_30s is a 750 MB archive fetch-geog does not stage unless
-# asked.  The BNU pair (16 MB to download) is read only where the tree holds
-# it, as above.
-off_cone_geog_data_res = "bnu_soil_30s"
+off_grid_geog_data_res = "modis_lai"
+# On another map cone (every point or polygon domain) the file is set aside
+# but for its soil types.  2.5 km 480 x 480 Midwest domain, 18 Dec 2025:
+# SoilGrids' dominant category differs from this file's on 58% of land cells.
+# Leaf area stays on the default set there: lai_modis_30s is a 750 MB archive
+# fetch-geog does not stage unless asked.
+off_cone_geog_data_res = ""
 # The land-only fields (masked = water in WPS's GEOGRID.TBL) hold a fill
 # over water in this file (SOILTEMP 0 K).  Sampled plain bilinear at a
 # fractional same-spacing offset, every land cell beside a lake or coast
@@ -120,6 +119,14 @@ dx = 3000.0
 dy = 3000.0
 e_we = 1800
 e_sn = 1060
+
+# NCEP's file is US government data; the 259 MB of it that are its soil types.
+[source.soil_cells]
+filename = "hrrr_geo_em.d01.soil.f32be"
+offset = 396391404
+sha256 = "9090e66966470af8eabf56b517bad174d88f40aff6649ce6daa79dcad23b5f9e"
+fields = ["SOILCTOP", "SCT_DOM", "SOILCBOT", "SCB_DOM"]
+levels = [16, 1, 16, 1]
 
 [source.attrs]
 MMINLU = "MODIFIED_IGBP_MODIS_NOAH"

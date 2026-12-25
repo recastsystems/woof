@@ -10,7 +10,8 @@ import pytest
 pytestmark = pytest.mark.gpu
 
 
-def _trajectory(monkeypatch, *, mode, control=None, steps=6, feedback=1):
+def _trajectory(monkeypatch, *, mode, control=None, steps=6, feedback=1,
+                first_feedback="before the slabs"):
     import cupy as cp
     from woof.core import nest_stream, streaming
     from woof.core.devices import DeviceOptions
@@ -36,7 +37,8 @@ def _trajectory(monkeypatch, *, mode, control=None, steps=6, feedback=1):
     # The product root binds its external Davies recurrence to the domain
     # clock. The idealized assembler deliberately leaves that choice open.
     bind_lateral_boundary_clock(model.root.state, model.root.clock)
-    executor.initial_feedback(model)
+    if first_feedback == "before the slabs":
+        executor.initial_feedback(model)
     steppers = {}
     cards = tuple(range(min(2, cp.cuda.runtime.getDeviceCount())))
     options = DeviceOptions(count=2, grid=(1, 2),
@@ -66,6 +68,12 @@ def _trajectory(monkeypatch, *, mode, control=None, steps=6, feedback=1):
         node.state._streamed_domain = owner
         steppers[gid] = owner
 
+    if control == "stale_setup":
+        from tilestream.ranks import RankedRun
+        monkeypatch.setattr(RankedRun, "setup_changed", lambda self: None)
+        control = None
+    if first_feedback == "after the slabs":
+        executor.initial_feedback(model)
     force_reads = []
     original_force = NestCoupler.force
     def measured_force(coupler, node):
@@ -153,6 +161,20 @@ def test_ranked_tree_matches_resident_and_detects_missing_transactions(monkeypat
         assert faulty["domains"][affected]["digest"] != resident["domains"][affected]["digest"], control
         assert faulty["forces"] == resident["forces"]
         assert faulty["feedback"] == resident["feedback"]
+
+
+def test_slabs_cut_before_the_first_feedback_take_the_fed_back_base(monkeypatch):
+    """A prepared forecast cuts a split parent's slabs before its nest's first
+    feedback, which then replaces the terrain base inside the nest."""
+    with monkeypatch.context() as arm:
+        resident = _trajectory(arm, mode="resident", steps=3)
+    with monkeypatch.context() as arm:
+        actual = _trajectory(arm, mode="both", steps=3, first_feedback="after the slabs")
+    assert actual["domains"] == resident["domains"]
+    with monkeypatch.context() as arm:
+        stale = _trajectory(arm, mode="both", steps=3, first_feedback="after the slabs",
+                            control="stale_setup")
+    assert stale["domains"][1]["digest"] != resident["domains"][1]["digest"]
 
 
 def test_one_way_ranked_force_matches_resident_without_full_drains(monkeypatch):

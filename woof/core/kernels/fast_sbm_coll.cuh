@@ -103,6 +103,19 @@ FHD void fsbm_gconserve(double* g,int n,double target) {
  if(g[largest]+remainder>=0) g[largest]+=remainder;
 }
 
+// Bott's flux into the next bin up.  A cloud drop on a hailstone moves the pair up by c = 1e-9 of a bin, so WRF's two
+// exponentials agree to 1e-9 and their difference is lost in 32 bit: the hailstone rimes and does not grow.  The same
+// flux as (1 - exp(-c x1)) / x1 keeps its digits (a fast build defines the switch, gpuwm.core.kernels).
+FHD double fsbm_bott_flux(double gsk, double x1, double c) {
+#ifdef FSBM_COLLISIONS_KEEP_DIGITS
+  const double a = c * x1;
+  const double share = fabs_(a) < 0.02 ? c * (1.0 - a * (0.5 - a / 6.0)) : (1.0 - fx_exp(-a)) / x1;
+  return gsk * fx_exp(0.5 * x1) * share;
+#else
+  return gsk / x1 * (fx_exp(0.5 * x1) - fx_exp(x1 * (0.5 - c)));
+#endif
+}
+
 // coll_xyy_lwf (:463-650)
 template <class K>
 FHD_NOINLINE int coll_xyy_lwf(double* gx, double* gy, double* flx, double* fly, const K& ckxy,
@@ -147,7 +160,7 @@ FHD_NOINLINE int coll_xyy_lwf(double* gx, double* gy, double* flx, double* fly, 
       double fl_gk = gk_w / gk;
       double fl_gsk = gsk_w / gsk;
       double x1 = fx_log(gy[kp] / gk + 1.0e-15);
-      double flux = gsk / x1 * (fx_exp(0.5 * x1) - fx_exp(x1 * (0.5 - T2(c, i, j, nkr))));
+      double flux = fsbm_bott_flux(gsk, x1, T2(c, i, j, nkr));
       flux = fmin2(flux, gsk);
       flux = fmin2(flux, gk);
       if (kp > FSBM_KP_FLUX_MAX) flux = 0.5 * flux;
@@ -202,22 +215,35 @@ FHD_NOINLINE int coll_xxx_lwf(double* g, double* fl, const K& ckxx, const double
       gsk_w = fmin2(gsk_w, gsk);
       g[i] = g[i] - gsi;
       g[i] = fmax2(g[i], 0.0);
+#ifdef FSBM_COLLISIONS_KEEP_DIGITS
+      // The pair stays in bin j (j == k).  WRF takes gsj out and adds it again; it can be 1e5 times what the bin holds,
+      // which in 32 bit left the bin wrong or below zero.  Only the small partner is new to the bin.
+      const double held = g[j];
+#endif
       g[j] = g[j] - gsj;
       if (j != k) g[j] = fmax2(g[j], 0.0);
+#ifdef FSBM_COLLISIONS_KEEP_DIGITS
+      double gk = j == k ? held + gsi : g[k] + gsk;
+#else
       double gk = g[k] + gsk;
+#endif
       if (g[j] < 0.0 && gk <= gmin) {
         g[j] = 0.0;
         g[k] = g[k] + gsi;
         continue;
       }
       if (gk <= gmin) continue;
+#ifdef FSBM_COLLISIONS_KEEP_DIGITS
+      double gk_w = j == k ? held * fl[k] + gsi_w : g[k] * fl[k] + gsk_w;
+#else
       double gk_w = g[k] * fl[k] + gsk_w;
+#endif
       gk_w = fmin2(gk_w, gk);
       double fl_gk = gk_w / gk;
       double fl_gsk = gsk_w / gsk;
       (void)fl_gk;
       double x1 = fx_log(g[kp] / gk + 1.0e-15);
-      double flux = gsk / x1 * (fx_exp(0.5 * x1) - fx_exp(x1 * (0.5 - T2(c, i, j, nkr))));
+      double flux = fsbm_bott_flux(gsk, x1, T2(c, i, j, nkr));
       flux = fmin2(flux, gsk);
       flux = fmin2(flux, gk);
       if (kp > FSBM_KP_FLUX_MAX) flux = 0.5 * flux;
@@ -280,17 +306,30 @@ FHD_NOINLINE int coll_xyx_lwf(double* gx, double* gy, double* flx, double* fly, 
       gsk_w = fmin2(gsk_w, gsk);
       gy[i] = gy[i] - gsi;
       gy[i] = fmax2(gy[i], 0.0);
+#ifdef FSBM_COLLISIONS_KEEP_DIGITS
+      // The pair stays in bin j (j == k).  WRF takes gsj out and adds it again; it can be 1e5 times what the bin holds,
+      // which in 32 bit left the bin wrong or below zero.  Only the small partner is new to the bin.
+      const double held = gx[j];
+#endif
       gx[j] = gx[j] - gsj;
       if (j != k) gx[j] = fmax2(gx[j], 0.0);
+#ifdef FSBM_COLLISIONS_KEEP_DIGITS
+      double gk = j == k ? held + gsi : gx[k] + gsk;
+#else
       double gk = gx[k] + gsk;
+#endif
       if (gk <= gmin) continue;
+#ifdef FSBM_COLLISIONS_KEEP_DIGITS
+      double gk_w = j == k ? held * flx[k] + gsi_w : gx[k] * flx[k] + gsk_w;
+#else
       double gk_w = gx[k] * flx[k] + gsk_w;
+#endif
       gk_w = fmin2(gk_w, gk);
       double fl_gk = gk_w / gk;
       double fl_gsk = gsk_w / gsk;
       (void)fl_gk;
       double x1 = fx_log(gx[kp] / gk + 1.0e-15);
-      double flux = gsk / x1 * (fx_exp(0.5 * x1) - fx_exp(x1 * (0.5 - T2(c, i, j, nkr))));
+      double flux = fsbm_bott_flux(gsk, x1, T2(c, i, j, nkr));
       flux = fmin2(flux, gsk);
       flux = fmin2(flux, gk);
       if (kp > FSBM_KP_FLUX_MAX) flux = 0.5 * flux;
@@ -366,7 +405,7 @@ FHD_NOINLINE int coll_xyz_lwf(double* gx, double* gy, double* gz, double* flx, d
       double fl_gk = gk_w / gk;
       double fl_gsk = gsk_w / gsk;
       double x1 = fx_log(gz[kp] / gk + 1.0e-15);
-      double flux = gsk / x1 * (fx_exp(0.5 * x1) - fx_exp(x1 * (0.5 - T2(c, i, j, nkr))));
+      double flux = fsbm_bott_flux(gsk, x1, T2(c, i, j, nkr));
       flux = fmin2(flux, gsk);
       flux = fmin2(flux, gk);
       if (kp > FSBM_KP_FLUX_MAX) flux = 0.5 * flux;

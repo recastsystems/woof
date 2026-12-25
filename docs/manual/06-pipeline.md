@@ -146,8 +146,10 @@ import, projection, basemap, styling, and PNG writer. `woof enprod` reads a
 and probability-matched-mean panels for reflectivity, updraft helicity,
 precipitation, T2, and 10 m wind speed, with neighborhood radii and thresholds
 (field-native defaults: refl 40 dBZ, UH 75 m2/s2) [docs/public/CLI-OPTIONS.md].
-`--engine auto` uses the Rust path when built and falls back to matplotlib with
-the reason named; `--engine rust` refuses rather than substituting.
+`--engine auto` and `--engine rust` use the Rust path and refuse, saying how to
+get it, where it is missing; `--engine matplotlib` names the old route. The rules
+for limits, empty cells, ties and the circle are those of the maps an ensemble
+run draws itself [docs/public/CLI-OPTIONS.md].
 
 The failure modes are designed to fail closed: bitwise-identical members refuse
 outright, so an all-zero spread is never published as if it were measured; a

@@ -92,3 +92,30 @@ def test_split_no_card_checks_the_layout_and_start_without_opening_cards(
     assert host_without_card and "--preflight-only" in host_without_card[0]
     receipt = json.loads(path.read_text())
     assert receipt["preflight_no_card"] and receipt["preflight_start_read"] == "read"
+
+
+@pytest.mark.parametrize("no_card", [False, True])
+def test_a_preflight_asks_for_the_analysis_a_gfs_v17_start_is_made_from(
+        tmp_path, host_without_card, capsys, no_card):
+    """Fails before: the preflight had no problem with a start the run refuses once it has its card."""
+    base = _request(_namespace(tmp_path, preflight=True, no_card=no_card, receipt=tmp_path / "receipt.json"))
+
+    def preflight(suite):
+        request = dataclasses.replace(base, physics_resolution={"suite": suite})
+        door._run_preflight(request, _registry(), started=0.0)
+        problems = json.loads((tmp_path / "receipt.json").read_text())["preflight_problems"]
+        return [p for p in problems if "init-source-receipt.json" in p], capsys.readouterr().out
+
+    problems, printed = preflight("gfs_v17")
+    assert len(problems) == (0 if no_card else 1)
+    assert ("START NOTE" if no_card else "START REFUSED") in printed and "init-source-receipt.json" in printed
+    problems, printed = preflight("convection_permitting")
+    assert not problems and "init-source-receipt.json" not in printed
+
+    pgrb, sfcanl = tmp_path / "gfs.t12z.pgrb2.0p25.f000", tmp_path / "gfs.t12z.sfcanl.nc"
+    for path in (pgrb, sfcanl):
+        path.write_bytes(b"x")
+    (tmp_path / "init-source-receipt.json").write_text(json.dumps(
+        {"source": "gfs", "cycle": "2026-12-19T12", "products": [{"file": str(pgrb)}, {"file": str(sfcanl)}]}))
+    problems, printed = preflight("gfs_v17")
+    assert not problems and "START REFUSED" not in printed and "START NOTE" not in printed

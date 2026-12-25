@@ -209,6 +209,11 @@ def _drive(tmp_path, monkeypatch, *, tiles="", nested=False):
             tree=[str(part) for part in argv]) or 0)
     monkeypatch.setattr(runplan_module, "_chain_render",
                         lambda plan, **kwargs: {"ok": True})
+    # The geography stage (99637fb89c) reads the WPS twin's grids to fetch a
+    # run's own tiles; the twin here is empty, as every input whose contents
+    # only a captured stage reads, so the run reads the tree as named.
+    monkeypatch.setattr(runplan_module, "_stage_geography",
+                        lambda config_path, geog_root: Path(geog_root))
 
     runplan_module._hrrr_chain(
         plan, config_path=config, exp=exp, observer=_Observer(),
@@ -532,11 +537,13 @@ def test_a_plan_that_configures_no_tiles_says_nothing_about_them(
                 if entry["key"] == "tiles_delivery"]
     # The schema-default entry is what an unconfigured config gets, and
     # it is a different key on purpose: its value is the whole default
-    # StreamingOptions, not a mode.
+    # StreamingOptions, not a mode.  Since 87cc9d718f that default is a table
+    # the configuration did not declare (streaming.OFF), so a run that names
+    # no road may stream when its card cannot hold it.
     assert [entry for entry in resolution["automatic_resolutions"]
             if entry["key"] == "tiles"] == [
         {"scope": "experiment", "key": "tiles",
-         "value": dataclasses.asdict(StreamingOptions()),
+         "value": dataclasses.asdict(StreamingOptions(declared=False)),
          "basis": "schema_default"}]
 
 

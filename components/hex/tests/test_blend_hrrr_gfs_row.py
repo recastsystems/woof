@@ -43,7 +43,10 @@ def test_blend_outside_half_is_the_decks_58_level_gfs_start():
     assert all(plan.index_url is None for plan in primary)
     assert outside['first_guess'] == {'nfglevels': 58, 'nfgsoillevels': 4, 'use_spechumd': 'no'}
     vtable = init_sources.resolve_vtable(outside)
-    assert hashlib.sha256(vtable.read_bytes()).hexdigest() == DECK_VTABLE_SHA256
+    # The deck's table, and two more records that neither the deck nor a start program reads: the published snow depth and
+    # sea-ice thickness.
+    lines = vtable.read_bytes().splitlines(keepends=True)
+    assert hashlib.sha256(b''.join(line for line in lines if b'| SNOD ' not in line and b'| ICETK ' not in line)).hexdigest() == DECK_VTABLE_SHA256
     assert outside['decode']['map_source'] == 'ncep-gfs'
     # The plain gfs row keeps its own start; only the blend's outside half moved.
     assert init_sources.resolve_source(table, 'gfs')['first_guess']['nfglevels'] == 34

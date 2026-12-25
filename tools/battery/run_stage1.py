@@ -41,10 +41,20 @@ Each pass writes its own JUnit file: ``X.xml`` for the by-file pass, ``X-by-test
 THE BREAKAGE THE SPLIT PREVENTS: public ci 48102746724 (3.0.13) cancelled the two-worker Linux cpu job at its
 300-minute limit at [ 96%], and the four-worker Windows job took 262 of 300 minutes, because by-file
 scheduling left the long files of the selection to a few workers at the end of the run.
+
+``--shard K/N`` runs the K-th of N disjoint parts of the selection, each file whole and in the pass it would
+have had: the files are dealt longest first onto the part with the least recorded time so far, by the seconds
+in SECONDS (a file it does not name counts as the median), so N jobs together run every selected file once.
+THE BREAKAGE THE SHARDS PREVENT: all 23 public ci runs from 3.0.12 (6 Dec 2026) through 3.0.19 (public ci
+50659329589) cancelled the ubuntu cpu job at its 300-minute limit, late in the by-file pass with the serial
+pass not started, so none reported its failures (3.0.19: the native build 38 min, the by-test pass 84, the
+by-file pass past 168 at [ 99%]), and the Windows job took up to the same 300. One 4-vCPU job no longer
+holds the selection, so the cpu job runs as three shards on each system.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import pathlib
 import subprocess
@@ -60,6 +70,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 KNOWN_WINDOWS = "tools/battery/stage1_windows_known.txt"
 SERIAL = "tools/battery/stage1_serial_files.txt"
 BY_TEST = "tools/battery/stage1_by_test_files.txt"
+#: Each Stage 1 file's summed test seconds on a 4-CPU Linux leg: the weights ``--shard`` deals by.
+SECONDS = "tools/battery/stage1_file_seconds.json"
+#: Added to every file's recorded seconds when it is dealt (its import and collection).
+PER_FILE_SECONDS = 1.0
 MANIFEST = "tools/battery/stage1_files.txt"
 NATIVE_MANIFEST = "tools/battery/stage1_native_files.txt"
 # These controls keep the public job coupled to the maintained release list.
@@ -217,6 +231,42 @@ def _pass_junit(path: str, tag: str) -> str:
     return f"{stem}-{tag}.{suffix}" if dot and "/" not in suffix and "\\" not in suffix else f"{path}-{tag}"
 
 
+def recorded_seconds(root: pathlib.Path = ROOT, manifest: str = SECONDS) -> dict[str, float]:
+    """The recorded seconds by file (none when the record is absent)."""
+    path = pathlib.Path(root) / manifest
+    if not path.is_file():
+        return {}
+    return {name: float(value) for name, value in json.loads(path.read_text(encoding="utf-8"))["seconds"].items()}
+
+
+def parse_shard(text: str) -> tuple[int, int]:
+    """``K/N`` as ``(K, N)``, with 1 <= K <= N."""
+    part, separator, count = text.partition("/")
+    if not (separator and part.isdigit() and count.isdigit() and 1 <= int(part) <= int(count)):
+        raise ValueError(f"--shard takes K/N with 1 <= K <= N, not {text!r}")
+    return int(part), int(count)
+
+
+def shard_files(files: list[str], part: int, count: int, seconds: dict[str, float]) -> list[str]:
+    """The files of part ``part`` of ``count``, in selection order.
+
+    Longest first, each onto the part whose recorded total is least so far (ties to the lower part, then by
+    name), so the parts are disjoint, cover ``files`` and come out the same on every runner.
+    """
+    known = sorted(seconds[name] for name in files if name in seconds)
+    middle = known[len(known) // 2] if known else 1.0
+    # A file costs its import and collection too, so the many files of a few hundredths of a second are
+    # spread over the parts instead of falling to one.
+    weight = {name: seconds.get(name, middle) + PER_FILE_SECONDS for name in files}
+    loads = [0.0] * count
+    owner = {}
+    for name in sorted(files, key=lambda item: (-weight[item], item)):
+        chosen = min(range(count), key=lambda index: (loads[index], index))
+        owner[name] = chosen
+        loads[chosen] += weight[name]
+    return [name for name in files if owner[name] == part - 1]
+
+
 def selected_files(root: pathlib.Path = ROOT, manifest: str = MANIFEST,
                    native_manifest: str = NATIVE_MANIFEST, platform: str = "linux") -> list[str]:
     stage1 = listed_files(root, manifest)
@@ -244,6 +294,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="annotated Stage 1 native dependency partition")
     parser.add_argument("--platform", choices=("linux", "windows"), default="linux", type=str.lower)
     parser.add_argument("--minimum", type=int, default=1)
+    parser.add_argument("--shard", default="1/1", help="run the K-th of N disjoint parts: K/N")
     parser.add_argument("--skip-native-abi-check", action="store_true",
                         help="skip the Linux ELF glibc/CDLL native ABI preflight before pytest starts")
     args = parser.parse_args(argv)
@@ -269,11 +320,22 @@ def main(argv: list[str] | None = None) -> int:
         if both:
             raise ValueError("a file is on both the serial and the by-test list: " + ", ".join(both))
         by_test = [name for name in by_test_rows if name in files]
+        part, count = parse_shard(args.shard)
+        whole = len(files)
+        if count > 1:
+            seconds = recorded_seconds(args.root)
+            mine = set(shard_files(files, part, count, seconds))
+            files = [name for name in files if name in mine]
+            serial = [name for name in serial if name in mine]
+            by_test = [name for name in by_test if name in mine]
     except (OSError, ValueError) as error:
         print(str(error), file=sys.stderr)
         return 2
-    print(f"Stage 1: {len(stage1)} declared files; {len(files)} selected on {args.platform} "
+    print(f"Stage 1: {len(stage1)} declared files; {whole} selected on {args.platform} "
           "with publication and CI controls", flush=True)
+    if count > 1:
+        print(f"Stage 1: shard {part} of {count}: {len(files)} of the {whole} selected files, dealt by {SECONDS}",
+              flush=True)
     if args.platform == "linux" and sys.platform.startswith("linux"):
         skipped = ("--skip-native-abi-check" if args.skip_native_abi_check else
                    "WOOF_SKIP_NATIVE_ABI_PREFLIGHT=1" if os.environ.get("WOOF_SKIP_NATIVE_ABI_PREFLIGHT") == "1"

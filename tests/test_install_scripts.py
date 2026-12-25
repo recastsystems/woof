@@ -467,7 +467,7 @@ def test_clean_clone_installs_matching_companion_then_engine_and_builds_the_work
         ['-m', 'pip', 'install', '--upgrade', 'pip'],
         ['-m', 'pip', 'list', '--format=freeze', '--disable-pip-version-check'],
         ['-m', 'pip', 'install', '-e', 'recast-woof-data', '-e', 'gpuwm-kernels', '-e', 'gpuwm-kernels-startup'],
-        ['-m', 'pip', 'install', '-e', '.[gpu-cu13,render]'],
+        ['-m', 'pip', 'install', '-e', 'recast-woof-rda', '-e', '.[gpu-cu13,render]'],
     ]
     built = [Path(row['cwd']).name for row in rows
              if row['kind'] == 'cargo' and row['args'][0] == 'build']
@@ -612,7 +612,7 @@ def test_a_fresh_install_makes_its_venv_on_the_python314t_already_on_path(tmp_pa
     assert '.venv is free-threaded' in output
     assert 'WARNING' not in output
     # cftime 1.6.6 has no cp314t wheel; 1.6.5 does, and only --prefer-binary picks it.
-    assert _engine_install(rows) == ['-m', 'pip', 'install', '--prefer-binary', '-e', '.[gpu-cu13,render]']
+    assert _engine_install(rows) == ['-m', 'pip', 'install', '--prefer-binary', '-e', 'recast-woof-rda', '-e', '.[gpu-cu13,render]']
     # The engine re-runs itself with PYTHON_GIL=0; the installer never exports it,
     # because a Python 3.13+ with the lock refuses to start when it sees PYTHON_GIL=0.
     assert all(row.get('python_gil') is None for row in rows)
@@ -663,7 +663,7 @@ def test_without_consent_the_install_goes_on_with_the_lock_and_names_the_cost(tm
     assert 'about 2x slower' in output
     assert 'install uv' in output
     # A locked .venv installs exactly as it did before.
-    assert _engine_install(rows) == ['-m', 'pip', 'install', '-e', '.[gpu-cu13,render]']
+    assert _engine_install(rows) == ['-m', 'pip', 'install', '-e', 'recast-woof-rda', '-e', '.[gpu-cu13,render]']
 
 
 def test_a_failed_uv_download_falls_back_with_its_reason(tmp_path):
@@ -703,8 +703,8 @@ def test_a_dependency_that_will_not_install_under_314t_remakes_the_venv_on_the_l
     # Made on 3.14t, the engine install failed there, remade on the locked Python.
     assert _venv_makers(rows) == ['py314t', 'py3']
     engine = [args for args in _pip_rows(rows) if any(arg.startswith('.[') for arg in args)]
-    assert engine == [['-m', 'pip', 'install', '--prefer-binary', '-e', '.[gpu-cu13,render]'],
-                      ['-m', 'pip', 'install', '-e', '.[gpu-cu13,render]']]
+    assert engine == [['-m', 'pip', 'install', '--prefer-binary', '-e', 'recast-woof-rda', '-e', '.[gpu-cu13,render]'],
+                      ['-m', 'pip', 'install', '-e', 'recast-woof-rda', '-e', '.[gpu-cu13,render]']]
     assert 'did not install under 3.14t' in output
     assert 'about 2x slower' in output
     assert rows[-1]['kind'] == 'woof' and rows[-1]['args'] == ['doctor']
@@ -739,7 +739,7 @@ def test_a_python314t_on_path_that_cannot_make_a_venv_gives_way_to_the_one_uv_pr
                if row['kind'] in ('python', 'woof', 'cargo') or row['args'][:2] == ['-m', 'venv'])
     assert '.venv is free-threaded' in output
     assert 'WARNING' not in output
-    assert _engine_install(rows) == ['-m', 'pip', 'install', '--prefer-binary', '-e', '.[gpu-cu13,render]']
+    assert _engine_install(rows) == ['-m', 'pip', 'install', '--prefer-binary', '-e', 'recast-woof-rda', '-e', '.[gpu-cu13,render]']
 
 
 @pytest.mark.parametrize('platform', ['posix', 'powershell'])
@@ -759,7 +759,7 @@ def test_a_python314t_that_cannot_make_a_venv_falls_back_with_the_reason_named(t
     # The remedy is the venv support that Python lacks, not "install a 3.14t".
     assert "that Python" in output.split('To fix:', 1)[1]
     # The locked .venv installs exactly as before and the install finishes.
-    assert _engine_install(rows) == ['-m', 'pip', 'install', '-e', '.[gpu-cu13,render]']
+    assert _engine_install(rows) == ['-m', 'pip', 'install', '-e', 'recast-woof-rda', '-e', '.[gpu-cu13,render]']
     assert rows[-1]['kind'] == 'woof' and rows[-1]['args'] == ['doctor']
 
 
@@ -772,7 +772,7 @@ def test_when_every_python314t_fails_its_venv_the_install_still_finishes_on_the_
     assert _venv_makers(rows) == ['py314t', 'py314t', 'py3']
     assert 'neither could' in output
     assert 'about 2x slower' in output
-    assert _engine_install(rows) == ['-m', 'pip', 'install', '-e', '.[gpu-cu13,render]']
+    assert _engine_install(rows) == ['-m', 'pip', 'install', '-e', 'recast-woof-rda', '-e', '.[gpu-cu13,render]']
 
 
 @pytest.mark.parametrize('platform', ['posix', 'powershell'])
@@ -805,7 +805,7 @@ def test_a_reused_free_threaded_venv_installs_with_prefer_binary(tmp_path, platf
     assert done.returncode == 0, output
     assert 'the existing .venv is free-threaded' in output
     assert 'WARNING' not in output
-    assert _engine_install(rows) == ['-m', 'pip', 'install', '--prefer-binary', '-e', '.[gpu-cu13,render]']
+    assert _engine_install(rows) == ['-m', 'pip', 'install', '--prefer-binary', '-e', 'recast-woof-rda', '-e', '.[gpu-cu13,render]']
 
 
 @pytest.mark.parametrize('form', ['file', 'piped'])

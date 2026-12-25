@@ -17,9 +17,16 @@ DATA=Path(__file__).parents[1]/"data/fast_sbm"
 def module(device):
     import cupy as cp
     from woof import nvrtc_ptx_cache as compiler
+    from woof.core.kernels import fast_fix_text
+    from woof.core.pass_bound import bounded
     options=CUDA_OPTIONS+(f"-I{KERNEL_DIR}",)
+    source=(KERNEL_DIR/"fast_sbm.cu").read_text()
+    column='#include "fast_sbm_column.cuh"\n'
+    text=(KERNEL_DIR/"fast_sbm_column.cuh").read_text()
+    if bounded(text)!=text:
+        source=source.replace(column,bounded(text)+"\n")
     with cp.cuda.Device(device):
-        ptx,_=compiler.compile_using_nvrtc((KERNEL_DIR/"fast_sbm.cu").read_text(),
+        ptx,_=compiler.compile_using_nvrtc(fast_fix_text("fast_sbm")+source,
                                          options,None,"fast_sbm.cu")
         result=cp.cuda.function.Module()
         result.load(ptx.encode() if isinstance(ptx,str) else ptx)

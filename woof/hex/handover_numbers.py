@@ -105,7 +105,12 @@ def region_row_names(forecast_args: Sequence[str] | None, *, nominal_dx_m: float
     under the suite the forecast door gives them.  THE BREAKAGE: they were not read, so a region on
     ``--physics config_microp_scheme=mp_p3``, the one way to ask for P3, was taken for the suite's own WSM6 and got
     neither a diagnosed number nor the parent's rime.
+
+    Without CuPy a single choice cannot be resolved, and the region stops here by name.  THE BREAKAGE (20 Dec 2026, a
+    test on a machine without CuPy): the refusal was taken for a choice the forecast door refuses, so a P3 or Thompson
+    region was prepared as WSM6, with no number and no rime, and nothing said so.
     """
+    import importlib.util
     from .physics_backend_admission import DEFAULT_BACKEND, resolve_backend
     from .physics_default import physics_overrides
     from .physics_suites import DEFAULT_SUITE, parse_override, resolve_physics
@@ -119,7 +124,11 @@ def region_row_names(forecast_args: Sequence[str] | None, *, nominal_dx_m: float
                 name = resolve_physics(suite, [parse_override(item) for item in overrides], mesh=None,
                                        nominal_dx_m=nominal_dx_m).backend_row
                 break
-            except Exception:  # the forecast door refuses it by name; nothing to diagnose for it here
+            except Exception as error:  # the forecast door refuses it by name; nothing to diagnose for it here
+                if overrides and importlib.util.find_spec("cupy") is None:
+                    raise RuntimeError(f"the region's water species for --physics {' '.join(map(str, picks))} cannot be "
+                                       "read on a machine without CuPy: prepare the region where recast-woof[gpu] is "
+                                       "installed") from error
                 continue
     try:
         return tuple(resolve_backend(str(name)).model_scalar_names())

@@ -822,6 +822,7 @@ def surface_on_child_geography(parent_frame, *, placement, geography,
                                      _ParentHistory, _require_finite,
                                      _DAMAGED_PARENT_HISTORY,
                                      _SURFACE_IDENTITY_ATTRS,
+                                     ice_thickness_on_child,
                                      noah_soil_onto_ruc_levels,
                                      noah_soil_onto_ruc_receipt,
                                      parent_soil_onto_child_levels)
@@ -848,7 +849,7 @@ def surface_on_child_geography(parent_frame, *, placement, geography,
             if "ISOILWATER" in dataset.ncattrs() else 14,
         }
         parent = {}
-        for name in ("LU_INDEX", "HGT") + _STATE_FIELDS_WATER_FLAG \
+        for name in ("LU_INDEX", "HGT", "ICETHICK") + _STATE_FIELDS_WATER_FLAG \
                 + _STATE_FIELDS_ICE_FLAG:
             if name not in dataset.variables:
                 continue
@@ -900,6 +901,11 @@ def surface_on_child_geography(parent_frame, *, placement, geography,
                                           **common)
         fields[name] = np.asarray(value, dtype=np.float64)
         branches[name] = dict(counts)
+    ice = parent.get("SEAICE", parent.get("XICE"))
+    if ice is not None and "ICETHICK" in parent:
+        fields["ICETHICK"] = ice_thickness_on_child(
+            parent["ICETHICK"], ice, lambda field: interp_mask_field(
+                field, flag_category=child_identity["ISICE"], **common)[0])
     toposoil = fields.pop("HGT")
     landmask = np.asarray(statics["LANDMASK"], dtype=np.float64)
     terrestrial = landmask > 0.5

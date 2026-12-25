@@ -1,0 +1,372 @@
+{
+ "tool": "tools/kernel_ptx_identity/compare.py",
+ "trees": [
+  "weno_scalars",
+  "exact_division"
+ ],
+ "nvrtc_version": [
+  13,
+  4
+ ],
+ "assembly": "gpuwm.core.kernels.module_source(name) in a child process per tree; GPUWM_WRF_EXACT* removed, CUDA_VISIBLE_DEVICES empty",
+ "compile": "gpuwm.nvrtc_cache_key.compile_program(source, options + (-arch=<arch>,), target=ptx)",
+ "option_sets": {
+  "load_module": [
+   "-std=c++17"
+  ],
+  "rawmodule": [
+   "-std=c++17",
+   "-ftz=true"
+  ]
+ },
+ "archs": [
+  "compute_89",
+  "compute_90",
+  "compute_120"
+ ],
+ "modules": {
+  "advection": {
+   "file_sha256": {
+    "weno_scalars": "a37702d591557b799bdc6fd3bdeed113c46855ce2890506bebf40a624b46c905",
+    "exact_division": "58a0b20ea02121589677f226978e86f7076ebc99cf6d6ab5982f954921cfc533"
+   },
+   "assembled_source_sha256": {
+    "weno_scalars": "5646d00be31223546632a08d14698b923ce517a168570512cc27a5f5d608ad3e",
+    "exact_division": "b123059ce857fb9a90a10a5532501b4a699b8c89937201af0f9aec0ac919f118"
+   },
+   "entries": [
+    "flux_div_scalar",
+    "flux_div_scalar_shfl",
+    "flux_div_u",
+    "flux_div_v",
+    "flux_div_w"
+   ],
+   "funcs": [],
+   "readings": {
+    "load_module | compute_89": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "c04147b49177d91897223bfff7c9cc80d0a5eb014b43458e8de9068b492833ac",
+      "exact_division": "c04147b49177d91897223bfff7c9cc80d0a5eb014b43458e8de9068b492833ac"
+     },
+     "entry_compared": 5,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "load_module | compute_90": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "e24ed64c64994bc89ef7b3a0840774c5a62626e882c50d1145307d001ddd6d06",
+      "exact_division": "e24ed64c64994bc89ef7b3a0840774c5a62626e882c50d1145307d001ddd6d06"
+     },
+     "entry_compared": 5,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "load_module | compute_120": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "2bbe61d71d877aaca4475821fa22868fc51d5cedd836e23a1c5d5c04f3d615bd",
+      "exact_division": "2bbe61d71d877aaca4475821fa22868fc51d5cedd836e23a1c5d5c04f3d615bd"
+     },
+     "entry_compared": 5,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "rawmodule | compute_89": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "b31e35fb4744de8bcbb27d3b925d1f158041d05f89efec329f9d8af4c6c42666",
+      "exact_division": "b31e35fb4744de8bcbb27d3b925d1f158041d05f89efec329f9d8af4c6c42666"
+     },
+     "entry_compared": 5,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "rawmodule | compute_90": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "14a6596ab1ddcd81f635f847fbee5b72de4d3f1582753fcbc28285d84a4c58b4",
+      "exact_division": "14a6596ab1ddcd81f635f847fbee5b72de4d3f1582753fcbc28285d84a4c58b4"
+     },
+     "entry_compared": 5,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "rawmodule | compute_120": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "01691c429de0aba287e5baeab9066fcfbed25de7dce26f8475ac0efd17dc6db1",
+      "exact_division": "01691c429de0aba287e5baeab9066fcfbed25de7dce26f8475ac0efd17dc6db1"
+     },
+     "entry_compared": 5,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    }
+   }
+  },
+  "pd_advection": {
+   "file_sha256": {
+    "weno_scalars": "fa8c351ac0d206643f1a0bcae845ea257bd28b8eda6ada27f70c554da7521d61",
+    "exact_division": "b40eebd86d4fc3e19c6af1aa010cc5eb12f338d407e97d6a601ad941a19dd645"
+   },
+   "assembled_source_sha256": {
+    "weno_scalars": "e09d3d435b37e4205d48b39732d4f8a05d137366971566c61683bed079b0394a",
+    "exact_division": "1a4e5f32bad51e4f67213451e5799721d5de18115757942849e4bc7fe565d1d9"
+   },
+   "entries": [
+    "pd_fluxes",
+    "pd_renorm_apply",
+    "pd_renorm_apply_scaled",
+    "pd_scale_field"
+   ],
+   "funcs": [],
+   "readings": {
+    "load_module | compute_89": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "d6dfd38255df2d900fec85e9df3078b1a00bb8ad0f3bfe9e2ade49afbd780d3e",
+      "exact_division": "d6dfd38255df2d900fec85e9df3078b1a00bb8ad0f3bfe9e2ade49afbd780d3e"
+     },
+     "entry_compared": 4,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "load_module | compute_90": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "79f2af76e64c93a20a9f59f46da65540c35caf7e87edc10213272cb0c43d78d7",
+      "exact_division": "79f2af76e64c93a20a9f59f46da65540c35caf7e87edc10213272cb0c43d78d7"
+     },
+     "entry_compared": 4,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "load_module | compute_120": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "d16486c2947137bc680ee2d6781991f69463e4b330f73d50d91fc9104c278a2c",
+      "exact_division": "d16486c2947137bc680ee2d6781991f69463e4b330f73d50d91fc9104c278a2c"
+     },
+     "entry_compared": 4,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "rawmodule | compute_89": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "3ebd5ea85e70645d0787c54fad0fe46155328dad76e933cb5bfe6fbe652ecfde",
+      "exact_division": "3ebd5ea85e70645d0787c54fad0fe46155328dad76e933cb5bfe6fbe652ecfde"
+     },
+     "entry_compared": 4,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "rawmodule | compute_90": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "0f91f16e58682309715489ffb79bf335e448637ad95a92b0c2554b8953cea825",
+      "exact_division": "0f91f16e58682309715489ffb79bf335e448637ad95a92b0c2554b8953cea825"
+     },
+     "entry_compared": 4,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "rawmodule | compute_120": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "0f7796d984b0b451912a49a7f15ffb864bedbc2d5a9a632866d2ca2ee41698d8",
+      "exact_division": "0f7796d984b0b451912a49a7f15ffb864bedbc2d5a9a632866d2ca2ee41698d8"
+     },
+     "entry_compared": 4,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    }
+   }
+  },
+  "pd_vertical_sl": {
+   "file_sha256": {
+    "weno_scalars": "c2b845e06f4aa693f021aadc19d8a32fe001da645f4c48b4684d7c99a09e231d",
+    "exact_division": "c2b845e06f4aa693f021aadc19d8a32fe001da645f4c48b4684d7c99a09e231d"
+   },
+   "assembled_source_sha256": {
+    "weno_scalars": "f7ac5ec025c07df093cda793e4892b1c144ea5b4dec68b6a5429c50456c95d64",
+    "exact_division": "b7cfd235b3443af7f615de1ca09b8aa02d3ca44802ec851e74d5cb0f8852634a"
+   },
+   "entries": [
+    "pd_fluxes",
+    "pd_renorm_apply",
+    "pd_renorm_apply_scaled",
+    "pd_scale_field",
+    "pd_vertical_sl"
+   ],
+   "funcs": [],
+   "readings": {
+    "load_module | compute_89": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "c70e8f2160d80defea371276bb6494782b47bb2ec3a1a56ae39e103b4cc03a5e",
+      "exact_division": "c70e8f2160d80defea371276bb6494782b47bb2ec3a1a56ae39e103b4cc03a5e"
+     },
+     "entry_compared": 5,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "load_module | compute_90": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "523c9c64ee71bfb7961d4065a8bfd5359b8fca2e72b723ee980ca96337fbfd85",
+      "exact_division": "523c9c64ee71bfb7961d4065a8bfd5359b8fca2e72b723ee980ca96337fbfd85"
+     },
+     "entry_compared": 5,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "load_module | compute_120": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "7d6dfb6d25810efd9d7ce23d0d53125c2fdc834dc6a62dcb004438488215098b",
+      "exact_division": "7d6dfb6d25810efd9d7ce23d0d53125c2fdc834dc6a62dcb004438488215098b"
+     },
+     "entry_compared": 5,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "rawmodule | compute_89": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "e8f77c100b05721a5f1276238b9f10a36cae001cb72ee56610556f91b79565a1",
+      "exact_division": "e8f77c100b05721a5f1276238b9f10a36cae001cb72ee56610556f91b79565a1"
+     },
+     "entry_compared": 5,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "rawmodule | compute_90": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "eb491ebcf3e2fb158cae8bbff952e82848367e430507364b44ec53eaf2a3933a",
+      "exact_division": "eb491ebcf3e2fb158cae8bbff952e82848367e430507364b44ec53eaf2a3933a"
+     },
+     "entry_compared": 5,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "rawmodule | compute_120": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "c9642330b7fb22496fce2b178fc74e2427af33db625635717062f03decef320f",
+      "exact_division": "c9642330b7fb22496fce2b178fc74e2427af33db625635717062f03decef320f"
+     },
+     "entry_compared": 5,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    }
+   }
+  },
+  "openbc": {
+   "file_sha256": {
+    "weno_scalars": "fd3ba041744821bd4e2b01db3ae53a1189cbc088e17b710e60848988d2203bf2",
+    "exact_division": "fd3ba041744821bd4e2b01db3ae53a1189cbc088e17b710e60848988d2203bf2"
+   },
+   "assembled_source_sha256": {
+    "weno_scalars": "5bf7babe4a953b1a12f8ddca403f04d86fa0aed0f7684992b5eabb5d82cbca57",
+    "exact_division": "5bf7babe4a953b1a12f8ddca403f04d86fa0aed0f7684992b5eabb5d82cbca57"
+   },
+   "entries": [
+    "open_u_radiative",
+    "open_v_radiative",
+    "w_cfl_stat",
+    "w_cfl_stat_window",
+    "w_damp"
+   ],
+   "funcs": [],
+   "readings": {
+    "load_module | compute_89": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "7199cc9f03bc07643d5b8d50142871a4f77a50bc90342d19836045fe14276392",
+      "exact_division": "7199cc9f03bc07643d5b8d50142871a4f77a50bc90342d19836045fe14276392"
+     },
+     "entry_compared": 5,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "load_module | compute_90": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "db840caf71afc1f0eab00446bc3b9562b78f603f820278665c97a27392dee143",
+      "exact_division": "db840caf71afc1f0eab00446bc3b9562b78f603f820278665c97a27392dee143"
+     },
+     "entry_compared": 5,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "load_module | compute_120": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "da253091633c2366f400169f448f169c56b5f576ef6131cffc7a459f159dd8f2",
+      "exact_division": "da253091633c2366f400169f448f169c56b5f576ef6131cffc7a459f159dd8f2"
+     },
+     "entry_compared": 5,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "rawmodule | compute_89": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "e164219df846ca7ddd2648215f2201265147b1968f2dce02355bd977e7101ddb",
+      "exact_division": "e164219df846ca7ddd2648215f2201265147b1968f2dce02355bd977e7101ddb"
+     },
+     "entry_compared": 5,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "rawmodule | compute_90": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "68322b4b635902ebe9cea572773f7d6b5c3b3562a8d79a66947df9acc065aec2",
+      "exact_division": "68322b4b635902ebe9cea572773f7d6b5c3b3562a8d79a66947df9acc065aec2"
+     },
+     "entry_compared": 5,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "rawmodule | compute_120": {
+     "ptx_identical": true,
+     "ptx_sha256": {
+      "weno_scalars": "6408123a41942f13b7cf6a7e3a4ed54ee5f267aa3b13966fdf4bff6775f752eb",
+      "exact_division": "6408123a41942f13b7cf6a7e3a4ed54ee5f267aa3b13966fdf4bff6775f752eb"
+     },
+     "entry_compared": 5,
+     "entry_different": [],
+     "func_compared": 0,
+     "func_different": []
+    }
+   }
+  }
+ }
+}

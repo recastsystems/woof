@@ -725,7 +725,7 @@ def test_a_config_bound_to_no_shipped_profile_prints_a_runnable_command(
     text = "\n".join(lines)
     assert "python -m woof.prepared_single_domain_forecast" in text
     assert "--physics-profile" not in text
-    assert "supported, not yet WRF-verified" in text
+    assert "the runner executes as written" in text and "WRF-verified" not in text
     assert "matches none of the profiles" not in text
     _assert_pasteable(lines)
 
@@ -792,14 +792,15 @@ def test_the_wizard_default_multi_domain_config_passes_its_own_front_door(
     # selects its own cumulus and radiation cadence.
     assert sorted(receipt["domains"]) == ["1", "2"]
     # The default 12-3 draft's finest grid is finer than 4 km, so it takes
-    # the storm-scale suite (Thompson aerosol-aware, no cumulus) on every
-    # grid; through 3.0.10 it took Morrison with Kain-Fritsch on the root.
+    # the storm-scale suite (Thompson aerosol-aware) on every grid, with
+    # convection by each grid's own spacing: Grell-Freitas on the 12 km
+    # parent, none on the 3 km nest.
     # The unnamed governance path still records every domain.
-    for grid in ("1", "2"):
-        assert receipt["domains"][grid]["selectors"]["cu_physics"] == 0
+    for grid, cumulus, scheme in (("1", 3, "grell-freitas"), ("2", 0, "off")):
+        assert receipt["domains"][grid]["selectors"]["cu_physics"] == cumulus
         assert (receipt["domains"][grid]["components"]["microphysics"]
                 == "thompson-aerosol-mp28")
-        assert receipt["domains"][grid]["components"]["cumulus"] == "off"
+        assert receipt["domains"][grid]["components"]["cumulus"] == scheme
 
 
 def test_the_shipped_two_domain_proof_config_still_passes_the_front_door():
@@ -903,9 +904,9 @@ def test_the_single_domain_default_suite_passes_and_a_named_gate_binds(
         "gpuwm-front-door-physics-selection-multi-domain-v1")
     assert receipt["profile"] is None
     assert sorted(receipt["domains"]) == ["1"]
-    # 2026-08-06: the default emission is the certified Morrison profile.
+    # The default at 12 km: the HRRR suite with Grell-Freitas cumulus.
     assert receipt["domains"]["1"]["components"]["microphysics"] \
-        == "morrison-mp10"
+        == "thompson-aerosol-mp28"
     assert receipt["domains"]["1"]["governance"]["state"] \
         == "registry-reachable"
 
@@ -2037,7 +2038,8 @@ def test_gfs_only_policy_stays_out_of_the_shared_preparation_identity():
     shared = preparation_case_policy(None)
     assert not any(key.startswith("gfs_") for key in shared)
     assert set(gfs_preparation_policy(None)) == {
-        "gfs_snow_convention", "gfs_lake_skin", "gfs_lake_ice"}
+        "gfs_snow_convention", "gfs_lake_skin", "gfs_lake_ice", "snow_depth",
+        "lake_ice", "cloud_fields"}
 
 
 def test_lake_ice_defaults_to_observed_and_wps_is_a_declared_knob(tmp_path):

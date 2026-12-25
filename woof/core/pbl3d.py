@@ -24,8 +24,10 @@ core's 2-D Smagorinsky mixing (``km_opt = 4``): one operator owns each flux.
 Refused by name: a boundary layer or surface layer other than MYNN, a
 ``km_opt`` other than 4 (the production here is the energy that mixing
 removes; without it energy would be made from nothing, and km_opt 2, 3 and 5
-carry their own budget), and a domain run in tiles or split across cards
-(the terms read the neighbouring columns and no halo of QKE is exchanged).
+carry their own budget), and a domain run in tiles (the terms read the
+neighbouring columns, and a tile's edge is not exchanged for them).  A domain
+split across cards ([devices]) runs it: QKE crosses the seam with the rest of
+the state every step.
 """
 from __future__ import annotations
 

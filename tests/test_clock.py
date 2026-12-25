@@ -399,12 +399,12 @@ def test_physics_interval_steps_generalization():
 def test_resolve_clock_validation_failures():
     base = _chain_experiment((1, 3, 3), run_seconds=180.0)
 
-    # cadence not a whole number of the owning domain's steps
+    # a history interval of no length
     bad = dataclasses.replace(
         base, domains=tuple(
             dataclasses.replace(
-                dc, history_interval_s=50.0,
-                run=dataclasses.replace(dc.run, output_interval_s=50.0))
+                dc, history_interval_s=0.0,
+                run=dataclasses.replace(dc.run, output_interval_s=0.0))
             for dc in base.domains))
     with pytest.raises(ValueError, match="history_interval_s"):
         resolve_clock(bad)

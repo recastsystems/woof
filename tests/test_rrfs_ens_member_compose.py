@@ -51,6 +51,12 @@ def test_member_compositions_write_the_deterministic_starts_map_source(profile):
     assert sources[_composition_name(profile)] == sources[DETERMINISTIC] == "NCEP HRRR Model"
 
 
+def test_the_alaska_hrrrs_soil_is_labelled_as_hrrrs():
+    # Breakage: without the label the start program of woof hex takes SOILT000 to SOILT300 for another model's levels
+    # and refuses the column ("first-guess soil column is incomplete"), so no RUC-soil suite started from it.
+    assert _contract()["map_sources"][_composition_name("hrrr-ak-prs-grib2-v1")] == "NCEP HRRR Model"
+
+
 def test_condensate_profile_lends_the_five_condensates_through_the_state_mapping():
     # Breakage: a member start is dry as published (qc/qr/qi/qs/qg all 0 at init), so f001 is spin-up.
     authorities = packaged_authorities(CONDENSATE)
@@ -63,7 +69,7 @@ def test_condensate_profile_lends_the_five_condensates_through_the_state_mapping
     assert authorities["mapping"] == packaged_authorities(BASE)["mapping"]
     written = {binding["wps"] for binding in _contract()["bindings"]
                if _composition_name(CONDENSATE) in binding.get("compositions", ())}
-    assert written == {"QC", "QI", "QR", "QS", "QG", "RH"}  # RH: every member composition writes it
+    assert written == {"QC", "QI", "QR", "QS", "QG", "RH", "LAKESKIN"}  # the last two: every member composition writes them
 
 
 def test_a_lent_column_the_primary_publishes_is_refused():

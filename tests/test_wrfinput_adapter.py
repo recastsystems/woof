@@ -49,9 +49,12 @@ class NoGPU(MetaPathFinder):
             raise RuntimeError('CPU help imported CuPy')
 sys.meta_path.insert(0, NoGPU())
 ''')
+    # A default process: GPUWM_WRF_EXACT* asks for the strict compiler hook,
+    # which looks for CuPy before any command runs.
+    inherited = {k: v for k, v in os.environ.items() if not k.startswith('GPUWM_WRF_EXACT')}
     result = subprocess.run([sys.executable, '-m', 'woof.wrfinput_forecast', '--help'],
                             # The blocker first; a source checkout's own path after it.
-                            env=dict(os.environ, PYTHONPATH=os.pathsep.join(
+                            env=dict(inherited, PYTHONPATH=os.pathsep.join(
                                 p for p in (str(tmp_path), os.environ.get('PYTHONPATH', '')) if p)),
                             cwd=tmp_path, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
@@ -115,7 +118,13 @@ def test_first_eos_and_cloud_preparation_match_real_file_physical_state(real_pai
     expected_pressure = raw['P'].astype(np.float64) + raw['PB'].astype(np.float64)
     expected_temperature = expected_theta * (expected_pressure/100000.)**(287./1004.5)
     np.testing.assert_allclose(cp.asnumpy(state.total_theta()), expected_theta, rtol=1e-7)
-    np.testing.assert_allclose(cp.asnumpy(state.thb), raw['T_INIT'] + np.float32(300), rtol=0, atol=0)
+    from woof.wrf_exact import ENABLED
+    if ENABLED:
+        # A strict state carries WRF's own t = theta - 300 over a 300 K basis.
+        np.testing.assert_array_equal(cp.asnumpy(state.thb), np.float32(300))
+        np.testing.assert_array_equal(cp.asnumpy(state.thp), raw['T'])
+    else:
+        np.testing.assert_allclose(cp.asnumpy(state.thb), raw['T_INIT'] + np.float32(300), rtol=0, atol=0)
     # Source FP32 geopotential/eta subtraction limits reconstructed EOS precision.
     np.testing.assert_allclose(cp.asnumpy(state.p), expected_pressure, rtol=2e-4, atol=.2)
     np.testing.assert_allclose(cp.asnumpy(atmosphere['temperature']), expected_temperature, rtol=1e-4, atol=.02)

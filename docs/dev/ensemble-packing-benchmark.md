@@ -3,8 +3,8 @@
 `tools/bench/ensemble_packing_bench.py` runs the original prepared forecast
 runner against one sealed input bundle. Run every arm in a fresh process
 inside the GPU card queue. Use the same configuration and WPS authority for
-all arms. Set `restart_interval_s = 0` before preparation, since checkpointed
-rosters retain sequential execution.
+all arms. A start that writes checkpoints is timed as prepared; the receipt's
+batches say whether its members stepped together.
 
 For each K in 1, 2, 4 and 6, grant one card and run:
 
@@ -51,6 +51,30 @@ changed shape or changed payload. Retain small receipts, configurations and
 logs, then remove raw histories and prepared data from the lane's manifest.
 These measurements support only the recorded geometry, physics and run
 duration. They do not establish forecast skill or another grid's speed.
+
+## Default physics on free-threaded Python, 2026-12-21
+
+One NVIDIA RTX PRO 6000 Blackwell Server Edition card (95.0 GiB; 33.8 GiB of it free when the one-member arm started), held still for each arm (`b4timed`), on free-threaded CPython 3.14.11 (the
+installer's interpreter, `PYTHON_GIL=0`). The 300 x 240 x 3 km Vienna start of 21 Dec 2026 00 UTC from GFS, prepared
+again with the measured tree, on `thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1` (WOOF-ArWen+ kernels) with the
+adaptive clock, 1800 model seconds per member. The host was shared (load 90 to 160 of 96), so the one-member arm
+ran 18.0 s first and 24.5 s last; g is taken against the faster of the two.
+
+| K | Live members | Forecast s per member | Wall s | g (forecast) | g (wall) |
+|---:|---|---|---:|---:|---:|
+| 1 | 1 | 18.0 | 46.8 | 1.00 | 1.00 |
+| 2 | 2 at once | 22.3, 22.3 | 54.4 | 1.61 | 1.72 |
+| 4 | 4 at once | 31.2, 32.1, 31.9, 32.0 | 69.8 | 2.24 | 2.68 |
+| 1 (again, last) | 1 | 24.5 | 54.4 | | |
+
+Under the interpreter lock (the sweep below) a second member barely paid; free-threaded, each member the card holds
+adds speed, so `woof.ensemble.packing_policy` lets the card's free memory set the count there and keeps two under
+the lock. The packed shared step (component route) is not used by these physics.
+
+Each arm ran `PYTHON_GIL=0 python tools/bench/ensemble_packing_bench.py --prepared-root PREPARED --config
+experiment.toml --wps namelist.wps --kind packing --members K --cap K --devices 1 --seconds 1800` on the start's
+own restart setting (the bench no longer refuses a start that writes checkpoints; one that writes none inside the
+run is timed the same either way).
 
 ## G2 regional measurement, 2026-10-08
 

@@ -797,6 +797,7 @@ mod tests {
             rotated: None,
             same_grid_pairing: None,
             published_first_points: Vec::new(),
+            file_coordinates: None,
         }
     }
 

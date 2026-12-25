@@ -33,9 +33,11 @@ def test_oml_descriptor_keeps_framework_omega():
 
 @pytest.mark.parametrize("binding", ("published", "framework-diagnostic"))
 def test_whole_slot_against_native_compiled_constants(binding):
-    paths = {key: os.environ.get(key) for key in ("MPAS_OML_ORACLE", "MPAS_OML_NATIVE_LIBRARY")}
-    if os.environ.get("MPAS_OML_GPU") != "1" or not all(paths.values()):
-        pytest.skip("needs strict native ABI, standalone oracle and a queued GPU")
+    paths = {"MPAS_OML_ORACLE": os.environ.get("MPAS_OML_ORACLE"),
+             "MPAS_OML_NATIVE_LIBRARY": os.environ.get("MPAS_OML_NATIVE_LIBRARY") or os.environ.get("MPAS_NATIVE_LIBRARY")}
+    missing = [name for name, path in paths.items() if not path]
+    if missing or os.environ.get("MPAS_OML_GPU") != "1":
+        pytest.skip(f"needs MPAS_OML_GPU=1 and the native programs of tools/hx11_referee; not set: {missing}")
     import cupy as cp
     lib = ctypes.CDLL(paths["MPAS_OML_ORACLE"])
     oracle = lib.replay

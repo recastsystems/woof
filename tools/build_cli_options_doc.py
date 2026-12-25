@@ -93,11 +93,13 @@ NOTES: dict[str, str] = {
 #: Doors that are the same program reached by a second name.
 ALIASES = {"woof-wrf-init": "rw-wps"}
 
-#: Console-script modules whose parser factory is not ``build_parser``.
-#: Everything absent from this table is asked for ``build_parser``, and a
-#: module that answers neither is a refusal below rather than a silent
-#: omission.
-PARSER_FACTORY = {"woof.source_cli": "_parser"}
+#: Console-script modules, or whole ``module:function`` targets, whose parser
+#: factory is not ``build_parser``.  A target's own entry wins over its
+#: module's.  Everything absent from this table is asked for
+#: ``build_parser``, and a module that answers neither is a refusal below
+#: rather than a silent omission.
+PARSER_FACTORY = {"woof.source_cli": "_parser",
+                  "woof.own_program:carried_channel": "carried_channel_parser"}
 
 #: Doors that are NOT console scripts: a mode flag that selects a second
 #: program inside one script, with its own parser and its own options.
@@ -108,11 +110,19 @@ MODE_FLAG_DOORS = {
         "woof.prepared_single_domain_forecast", "build_materialize_parser"),
 }
 
-#: What the page prints for an option whose parser declares no help.
-#: The flag is still NAMED, which is the reachability contract; the
-#: missing sentence is a separate, smaller debt, and the parity test
-#: ratchets the count down rather than letting it grow.
-NO_HELP = "_(the parser declares no help text for this option)_"
+def _refuse_blanks(command: str, kind: str, blank: list[str]) -> None:
+    """Every option and every positional of every door says what it does.
+
+    The generator refuses to write the page while one is blank.  The
+    breakage this prevents (item 62 of 20 Dec 2026): the page and
+    ``--help`` printed "(the parser declares no help text for this
+    option)" on 482 rows, seven of them `woof go` options, so a reader
+    learned a flag existed and nothing about what it did.
+    """
+
+    if blank:
+        raise SystemExit(f"{command or 'parser'}: these {kind}s declare no help text, and every "
+                         f"{kind} of every command must say what it does: {', '.join(blank)}")
 
 #: What the page prints for an option whose parser hides it from --help
 #: (``help=argparse.SUPPRESS``).  The reference page lists every option a
@@ -188,7 +198,7 @@ def _positional_spelling(action: argparse.Action) -> str:
     return name
 
 
-def _arguments(parser: argparse.ArgumentParser) -> list[tuple[str, str]]:
+def _arguments(parser: argparse.ArgumentParser, *, command: str = "") -> list[tuple[str, str]]:
     """``(spelling, help)`` for every positional, in command-line order.
 
     Positionals were omitted from this page for its whole life, and the
@@ -217,7 +227,8 @@ def _arguments(parser: argparse.ArgumentParser) -> list[tuple[str, str]]:
         if isinstance(action, argparse._SubParsersAction):
             continue  # the subcommand tree; each branch is its own door
         text = portable(" ".join((action.help or "").replace("%%", "%").split()))
-        rows.append((_positional_spelling(action), text or NO_HELP))
+        rows.append((_positional_spelling(action), text))
+    _refuse_blanks(command, "argument", [spelling for spelling, text in rows if not text])
     return rows
 
 
@@ -245,7 +256,8 @@ def _options(parser: argparse.ArgumentParser, *, command: str = "") -> list[tupl
                     text += " Automatic warm-up is controlled separately by `WOOF_KERNEL_PLAN`."
         else:
             text = portable(" ".join((action.help or "").replace("%%", "%").split()))
-        rows.append((spelling, text or NO_HELP))
+        rows.append((spelling, text))
+    _refuse_blanks(command, "option", [spelling for spelling, text in rows if not text])
     return sorted(rows)
 
 
@@ -343,7 +355,8 @@ def doors() -> dict[str, argparse.ArgumentParser]:
         module = target.split(":")[0]
         if module == "woof.cli":
             continue  # the subcommand walk above IS this door
-        out[name] = built(module, PARSER_FACTORY.get(module, "build_parser"))
+        out[name] = built(module, PARSER_FACTORY.get(
+            target, PARSER_FACTORY.get(module, "build_parser")))
         walk(out[name], name)
     for name, (module, attr) in sorted(MODE_FLAG_DOORS.items()):
         out[name] = built(module, attr)
@@ -366,6 +379,8 @@ def _cell(text: str) -> str:
 
 
 def render() -> str:
+    from woof.cli_help import SAME_OPTION
+
     lines = [
         "# Every option, every door",
         "",
@@ -391,10 +406,18 @@ def render() -> str:
         "`--help` for the list -- it is read from the tree at run time "
         "rather than pinned here.  `--help` itself is omitted.",
         "",
+        "Some options have another name on another command.  Each "
+        "command also takes the other names of its own option: "
+        + "; ".join(", ".join(f"`{name}`" for name in names) for names in SAME_OPTION) + ".  "
+        "A mistyped option is answered with the nearest ones the "
+        "command has.  `woof --help-all` lists the commands by what "
+        "they are for, and `woof dev --help` the tools for working on "
+        "WOOF-ArWen itself.",
+        "",
     ]
     built = doors()
     for name in sorted(built):
-        arguments = _arguments(built[name])
+        arguments = _arguments(built[name], command=name)
         rows = _options(built[name], command=name)
         lines.append(f"## `{name}`")
         lines.append("")

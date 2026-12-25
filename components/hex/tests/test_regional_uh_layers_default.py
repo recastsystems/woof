@@ -37,6 +37,29 @@ def test_a_global_run_and_a_given_choice_are_unchanged(monkeypatch):
     assert forecast_door.uh_layers_choice(_arguments(lbc_dir="/run/lbc")) is None    # the environment rules
 
 
+def _mesh(path, spacing_km, radius=6371229.0):
+    import netCDF4
+    with netCDF4.Dataset(str(path), "w") as dataset:
+        dataset.createDimension("nCells", len(spacing_km))
+        area = dataset.createVariable("areaCell", "f8", ("nCells",))
+        area[:] = [3 ** 0.5 / 2 * (km * 1000.0 * radius / 6371229.0) ** 2 for km in spacing_km]
+        dataset.sphere_radius = radius
+    return path
+
+
+@pytest.mark.parametrize("radius", [6371229.0, 1.0])
+def test_a_zoom_globe_with_storm_scale_cells_writes_them_and_a_coarse_one_does_not(tmp_path, monkeypatch, radius):
+    zoom = _mesh(tmp_path / "zoom.grid.nc", (96.0, 24.0, 2.9), radius)
+    coarse = _mesh(tmp_path / "coarse.grid.nc", (96.0, 12.0), radius)
+    assert forecast_door.finest_cell_km(zoom) == pytest.approx(2.9, rel=1e-6)
+    assert forecast_door.uh_layers_choice(_arguments(grid=zoom)) == "on"        # 0.7.13: None (2-5 km only)
+    assert forecast_door.uh_layers_choice(_arguments(grid=None, init=zoom)) == "on"
+    assert forecast_door.uh_layers_choice(_arguments(grid=coarse)) is None
+    assert forecast_door.uh_layers_choice(_arguments(grid=zoom, uh_layers="off")) == "off"
+    monkeypatch.setenv(ENV, "0")
+    assert forecast_door.uh_layers_choice(_arguments(grid=zoom)) is None
+
+
 def test_every_uh_map_a_region_lists_reads_a_layer_the_forecast_writes():
     """The nine 0-x km maps a region lists, and the bands the layers write (the renderer reads UP_HELI_MAX01/02/03,
     which rw_mpas_convert maps from updraft_helicity_max_01/_02/_03)."""

@@ -98,15 +98,16 @@ extern "C" __global__ void wsm6_start_radar(int nz,int ns,const Wsm6State *tmpl,
 def source(device_math_header: str, nz: int, *, numerics: str | None = None) -> str:
     """The start-radar compile unit: WSM6's arithmetic, the shared device maths and the audited modules, plus the
     three entries above.  Only code reachable from them is compiled (no microphysics column, no driver)."""
-    from . import wsm6_v842 as wsm6
+    from . import one_way_out, wsm6_v842 as wsm6
     from .. import numerics as _hex_numerics
     arithmetic = wsm6.CUDA_ARITHMETIC.replace('#define WSM6_KMAX 256', f'#define WSM6_KMAX {max(2, int(nz))}')
     mode = _hex_numerics.mode() if numerics is None else _hex_numerics.normalise(numerics)
-    header = device_math_header
+    header, modules = device_math_header, one_way_out.flagged(wsm6.CUDA_MODULES)
     if mode == 'fast':
+        modules = wsm6._fast_gamma(modules)
         arithmetic = wsm6._fast_arithmetic(arithmetic)
         header = wsm6._fast_maths(header)
-    return arithmetic.replace('/* WSM6_SHARED_DEVICE_MATH */', header) + wsm6.CUDA_MODULES + START_RADAR_SOURCE
+    return arithmetic.replace('/* WSM6_SHARED_DEVICE_MATH */', header) + modules + START_RADAR_SOURCE
 
 
 def device_math_header() -> str:

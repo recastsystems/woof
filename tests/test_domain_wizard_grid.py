@@ -90,6 +90,18 @@ def test_grid_refusals(tmp_path, capsys, extra, words):
         raise ValueError(capsys.readouterr().err)
 
 
+def test_a_grid_too_large_for_the_card_is_refused_in_the_readers_words(tmp_path, capsys):
+    """A stated grid past the card's budget used to stop as an "internal fit regression"."""
+    rc, out, wps = _domain(tmp_path, "big", "--grid", "500x500", "--vram-gib", "8")
+    err = capsys.readouterr().err
+    assert rc != 0
+    assert "internal fit regression" not in err
+    assert re.search(r"--grid 500x500 needs about [0-9.]+ GiB on the card at its \w+ peak, and a 8 GiB card "
+                     r"leaves [0-9.]+ GiB for it", err), err
+    assert "give a smaller --grid or a larger card" in err
+    assert not out.exists() and not wps.exists()
+
+
 def test_grid_argument_form():
     assert dw.root_grid_argument("1414x1414") == (1414, 1414)
     assert dw.root_grid_argument(" 700 X 500 ") == (700, 500)

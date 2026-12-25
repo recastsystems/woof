@@ -134,7 +134,8 @@ def verify_geog_source_evidence(receipt: dict[str, object]) -> None:
     geog_fields += tuple(
         f"orographic:{name}" for name in OROGRAPHIC_ROWS
         if name in receipt.get("array_sha256", {}) and name not in taken)
-    if set(coverage) - {"static_source", "static_source_recipe"} != set(geog_fields):
+    if set(coverage) - {"static_source", "static_source_recipe",
+                        "static_source_soil"} != set(geog_fields):
         raise ValueError(
             "root static GEOG source-coverage fields mismatch: expected "
             f"{sorted(geog_fields)}, got {sorted(coverage)}")
@@ -314,8 +315,8 @@ def verify_hrrr_native_static(
         raise ValueError("root static receipt cache name mismatch")
 
     with np.load(cache_path, allow_pickle=False) as stored:
-        from woof.static.orographic import OROGRAPHIC_ROWS
-        optional = ({"LAKE_DEPTH", "SLOPECAT"} | set(OROGRAPHIC_ROWS)) & set(
+        from woof.static.orographic import GWDO_480_EXTRA_FIELDS, OROGRAPHIC_ROWS
+        optional = ({"LAKE_DEPTH", "SLOPECAT"} | set(OROGRAPHIC_ROWS) | set(GWDO_480_EXTRA_FIELDS)) & set(
             receipt.get("array_sha256", {}))
         expected_fields = _STATIC_ARRAY_FIELDS | optional
         if set(stored.files) != expected_fields:

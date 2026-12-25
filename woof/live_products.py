@@ -120,7 +120,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from woof.first_products import (FirstProducts, WorkerEnd, finished_pictures,
                                  render_was_stopped, _write_receipt)
-from woof.render_layout import fs_path, iter_rendered
+from woof.render_layout import DEFAULT_RENDER_PRODUCTS, fs_path, iter_rendered
 
 #: The record of every frame drawn while the forecast ran.
 LIVE_PRODUCTS_RECEIPT = "live-products.json"
@@ -980,6 +980,9 @@ class LiveProducts:
             self._plan.get("publish_root") or Path(self._plan["render"]).parent / "www",
             cycle=self._plan.get("cycle"), command=self._plan.get("publish_cmd"),
             hydro=self._plan.get("hydro") or "auto")
+        #: Whether the page's forecast start is known; until then the first frame that is listed is asked (:meth:`_name_the_start`).
+        self._start_known = self._web.cycle is not None
+        self._start_lock = threading.Lock()
         self._closed_at: dict[tuple[int, str], str] = {}
         self._report = report
         self._warn = warn
@@ -1094,6 +1097,23 @@ class LiveProducts:
             self._closed_at[(int(domain), instant(valid_time).isoformat())] = utc_now()
             if self._web.cycle is None:
                 self._web.cycle = instant(valid_time)
+
+    def _name_the_start(self, frame: Path) -> None:
+        """File this run's maps under the forecast's own start, as the maps print it.
+
+        THE BREAKAGE THIS PREVENTS: a forecast taken back to a checkpoint, or resumed, counted its hours from the first
+        frame written afterwards, so the maps page listed a second forecast (12:45 start, hour 0.25) beside the 12:00 one.
+
+        Read by the thread that draws, so the forecast never waits for it; a second drawing thread waits for the answer.
+        """
+        with self._start_lock:
+            if self._start_known:
+                return
+            from woof.run_stamp import wrfout_init
+            start = wrfout_init(frame)
+            if start is not None:
+                self._web.cycle = start
+            self._start_known = True
 
     def frame_committed(self, *, domain: int, valid_time: Any, path: Any,
                         draw: bool = True) -> None:
@@ -1445,7 +1465,11 @@ class LiveProducts:
             # A small native import for the headline set starts before the
             # expensive pressure volumes/parcel diagnostics of the full set.
             # Explicit subsets retain their meaning; never add unasked products.
-            terms = {p.strip() for p in (self.render_products or "all").split(",")}
+            from woof.rustwx import STANDARD_KEYWORD, STANDARD_MAPS
+            asked = self.render_products or DEFAULT_RENDER_PRODUCTS
+            terms = {p.strip() for p in asked.split(",")}
+            if STANDARD_KEYWORD in terms:
+                terms |= set(STANDARD_MAPS)
             plan = dict(self._plan)
             if is_quicklook_frame(frame):
                 # The quick-look subset draws only the maps its variables
@@ -1473,7 +1497,7 @@ class LiveProducts:
                     with self._publish:
                         if self._abandoned:
                             return
-                        self._publish_web(scratch, pictures, domain=domain,
+                        self._publish_web(scratch, pictures, frame=frame, domain=domain,
                             valid_time=valid_time, hour_closed_at=hour_closed_at,
                             render_start=render_start, render_end=utc_now(), complete=False)
             completed = self._run_render(render_command(
@@ -1512,7 +1536,7 @@ class LiveProducts:
                     completed=completed, baselines=baselines)
                 published["publication"] = self._publish_web(
                     render_dir, [render_dir / p["name"] for p in published["written"]],
-                    domain=domain, valid_time=valid_time, hour_closed_at=hour_closed_at,
+                    frame=frame, domain=domain, valid_time=valid_time, hour_closed_at=hour_closed_at,
                     render_start=render_start, render_end=render_end,
                     complete=published["complete"])
         finally:
@@ -1539,12 +1563,13 @@ class LiveProducts:
                 instant(receipt["valid_time"]).isoformat()), None)
         return self._publish_web(self.render_dir,
             [self.render_dir / p["name"] for p in receipt["written"]],
-            domain=receipt["domain"], valid_time=receipt["valid_time"],
+            frame=Path(receipt["frame"]), domain=receipt["domain"], valid_time=receipt["valid_time"],
             hour_closed_at=closed, render_start=receipt.get("render_start"),
             render_end=receipt.get("render_end"), complete=receipt["complete"])
 
-    def _publish_web(self, source, pictures, **fields):
+    def _publish_web(self, source, pictures, *, frame, **fields):
         try:
+            self._name_the_start(frame)
             return self._web.publish(source, pictures, **fields,
                 timing_source=("frame_submitted" if fields["hour_closed_at"] else "unknown"))
         except Exception as error:
@@ -2279,8 +2304,8 @@ def is_quicklook_frame(frame) -> bool:
 
 def quicklook_products(requested: str | None) -> str:
     """The run's asked maps that a quick-look frame can make, else all of those."""
-    terms = [p.strip() for p in (requested or "all").split(",") if p.strip()]
-    if "all" in terms:
+    terms = [p.strip() for p in (requested or DEFAULT_RENDER_PRODUCTS).split(",") if p.strip()]
+    if "all" in terms or DEFAULT_RENDER_PRODUCTS in terms:
         return ",".join(QUICKLOOK_PRODUCTS)
     chosen = [p for p in QUICKLOOK_PRODUCTS if p in terms]
     return ",".join(chosen or QUICKLOOK_PRODUCTS)
@@ -2354,7 +2379,8 @@ def windowed_request(render_products: Any,
     """The windowed members of one product request, or ``""``.
 
     The group keywords ``all`` and ``windowed`` stand for the engine's
-    whole windowed group and become ``windowed``; a NAMED slug is kept
+    whole windowed group and become ``windowed``; ``standard`` becomes the
+    standard set's own windows (``standard_windows``); a NAMED slug is kept
     only when the engine lists it as windowed.  ``windowed_slugs`` is
     asked for that list only when a named slug needs deciding (it costs
     a catalog listing), and is :func:`engine_windowed_slugs` in the
@@ -2364,11 +2390,13 @@ def windowed_request(render_products: Any,
     """
 
     from woof.first_products import effective_products
-    from woof.rustwx import product_spec_terms
+    from woof.rustwx import STANDARD_KEYWORD, STANDARD_WINDOWS_KEYWORD, product_spec_terms
 
     tokens = product_spec_terms(effective_products(render_products))
     if any(token.lower() in ("all", "windowed") for token in tokens):
         return "windowed"
+    if any(token.lower() in (STANDARD_KEYWORD, STANDARD_WINDOWS_KEYWORD) for token in tokens):
+        return STANDARD_WINDOWS_KEYWORD
     named = [token for token in tokens
              if token.lower() not in ("direct", "derived", "heavy")]
     if not named:
@@ -2402,7 +2430,7 @@ def requests_windows(render_products: Any,
     from woof.rustwx import GROUP_KEYWORDS, product_spec_terms
 
     tokens = product_spec_terms(effective_products(render_products))
-    if any(token.lower() in ("all", "windowed") for token in tokens):
+    if any(token.lower() in ("all", "standard", "standard_windows", "windowed") for token in tokens):
         return True
     named = [token for token in tokens if token.lower() not in GROUP_KEYWORDS]
     if not named:
@@ -2434,10 +2462,11 @@ def windows_only(render_products: Any,
     from woof.rustwx import GROUP_KEYWORDS, product_spec_terms
 
     tokens = product_spec_terms(effective_products(render_products))
+    windows = ("windowed", "standard_windows")
     if not tokens or any(token.lower() in GROUP_KEYWORDS
-                         and token.lower() != "windowed" for token in tokens):
+                         and token.lower() not in windows for token in tokens):
         return False
-    named = [token for token in tokens if token.lower() != "windowed"]
+    named = [token for token in tokens if token.lower() not in windows]
     if not named:
         return True
     try:

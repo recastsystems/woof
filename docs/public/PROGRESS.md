@@ -54,11 +54,19 @@ Two accurate differences from `wrf.exe`, both deliberate:
   colon spelling, which is what a WRF-shaped parser expects.
 - **`Timing for Writing` is a latency, not a blocking time.** WRF writes
   history synchronously and reports how long the model was stalled.
-  WOOF-ArWen writes it on a per-domain side thread and the model is never
-  stalled, so "how long the write took" is not a number you can act on.
-  What is reported instead is the seconds from the model reaching that
-  frame's valid time to the file being durable -- "how far behind the
-  run are my plots". The JSONL calls it `durable_after_seconds`.
+  WOOF-ArWen writes the file on a per-domain side thread, so "how long the
+  write took" is not a number you can act on. What is reported instead
+  is the seconds from the model reaching that frame's valid time to the
+  file being durable -- "how far behind the run are my plots". The JSONL
+  calls it `durable_after_seconds`.
+- **The model still pauses at each output time, for the hand-over.**
+  Before the side thread can write, the stepping thread copies the
+  frame's fields on the card and waits for room in the writer's queue
+  (on a streamed `[tiles]` domain it also waits for the write). That
+  pause is in the step after the output time, and its length grows with
+  the grid and with the frames still queued. The JSONL gives it as
+  `model_paused_seconds` on the frame's `output_written` record and as
+  `output_pause_seconds` on the next `step` record.
 
 ## The machine stream: `progress.jsonl`
 
@@ -69,7 +77,7 @@ Append-only, one JSON object per line, schema `gpuwm.step-log/v3`:
 {"schema":"gpuwm.step-log/v3","sequence":4,"emitted_unix_ms":1779300012431,
  "event":"step","text":"Timing for main: time 2026-05-20_18:00:24 on domain   1:     0.06104 elapsed seconds  step 2",
  "domain":1,"step":2,"valid_time":"2026-05-20_18:00:24","model_seconds":24.0,
- "step_wall_seconds":0.06104,"fraction":0.006667}
+ "step_wall_seconds":0.06104,"launch_seconds":0.02217,"fraction":0.006667}
 ```
 
 Three properties worth relying on:
@@ -357,11 +365,15 @@ is milliseconds at the very fastest, so the default costs a fraction of
 a percent, and `--progress-every` is there for the rare shape where
 even that matters.
 
-The per-step wall time is a `perf_counter` pair the executor takes
-around the step it was already taking. **No device synchronisation is
-added to produce it** -- syncing per step to get a "true" GPU time would
-serialise the pipeline the timing exists to observe, and WRF's own
-number is host wall time across the step's launches too.
+A step's time (`step_wall_seconds`, and the number on the `Timing for
+main` line) runs from the end of the step before it, whichever domain
+took that one, to its own end. The times of a run's steps therefore add
+up to the time the run took from its first step to its last, output and
+nest exchange included; `output_pause_seconds`, present on a step record
+when history frames were handed over since the step record before it, is
+the part of it the model stood still for that hand-over. `launch_seconds` is the part the host spent
+issuing the step; the card finishes it later, so those numbers add up to
+less than the run. No device synchronisation is added for either.
 
 ## How this relates to the other progress artifacts
 

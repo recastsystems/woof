@@ -401,14 +401,25 @@ def test_grid_identity_moves_with_the_arrays_not_just_the_namelist():
         perturbed.require_identity(grid.identity_sha256())
 
 
-def test_the_cell_mean_counts_the_gates_below_threshold():
+@pytest.mark.parametrize("route", ["library", "reference"])
+@pytest.mark.parametrize("from_censor", [True, False])
+def test_the_cell_mean_counts_the_gates_below_threshold(monkeypatch, tmp_path,
+                                                        route, from_censor):
     """One gate of 30 dBZ and three below threshold: 24 dBZ, not 30.
 
-    A second radar that saw nothing there does not thin the first one out.
+    With the clear-air option and without it: the option decides what is
+    read as clear air, not what the mean is over.  A range-folded gate is
+    not an empty one.  A second radar that saw nothing there does not thin
+    the first one out.
     """
 
+    from woof.obs import superob_bridge
     from woof.obs.sweeps import Censor
 
+    if route == "reference":
+        monkeypatch.setenv(superob_bridge.SUPEROB_PYTHON_ENV, "1")
+    elif superob_bridge.unavailable_reason() is not None:
+        pytest.skip("rw-superob is not built on this install")
     grid = _grid(nx=5, ny=5, dx=100000.0, nz=4, top_m=8000.0)
     params = SuperobParams(dealias=None)
 
@@ -418,14 +429,18 @@ def test_the_cell_mean_counts_the_gates_below_threshold():
         moment = volume.sweeps[0].moments["REF"]
         codes = np.where(np.isfinite(moment.data), Censor.MEASURED,
                          Censor.BELOW_THRESHOLD).astype(np.uint8)
+        codes[:, 4:] = Censor.RANGE_FOLDED
         volume.sweeps[0].moments["REF"] = Moment(
             "REF", "dBZ", moment.data.shape[1], 2125.0, 250.0, moment.data,
             censor=codes)
         return superob_volume(volume, grid, params=params,
-                              clear_air_from_censor=True)
+                              clear_air_from_censor=from_censor)
 
     nothing = float("nan")
-    near = seen_by("KTLX", [30.0, nothing, nothing, nothing])
+    near = seen_by("KTLX", [30.0] + [nothing] * 5)
+    assert int(near.z0_count.sum()) == (3 if from_censor else 0)
+    assert int(near.z_below_count.sum()) == 3
+    assert near.counts.gates_below_floor == 0
     blind = seen_by("KFDR", [nothing] * 6)
     for contributions in ([near], [near, blind]):
         merged = merge_contributions(contributions, grid, params=params,
@@ -435,6 +450,43 @@ def test_the_cell_mean_counts_the_gates_below_threshold():
         assert float(merged.z_mean[filled][0]) == pytest.approx(
             10.0 * np.log10(10.0 ** 3 / 4.0), abs=1e-4)
         assert float(merged.z_max[filled][0]) == pytest.approx(30.0, abs=1e-4)
+        assert int(merged.z0_mask.sum()) == 0
+
+
+def _mean_description(path):
+    import netCDF4
+
+    with netCDF4.Dataset(path) as dataset:
+        return dataset.variables["z_mean"].description
+
+
+def test_the_file_says_what_its_mean_is_over(tmp_path):
+    """A pack without gate codes hides its empty gates, and the file says so."""
+
+    from woof.obs.sweeps import Censor
+
+    grid = _grid(nx=5, ny=5, dx=100000.0, nz=4, top_m=8000.0)
+    params = SuperobParams(dealias=None)
+    said = {}
+    for codes in (True, False):
+        volume = _volume(grid, reflectivity=[30.0, float("nan")],
+                         velocity=None)
+        if codes:
+            moment = volume.sweeps[0].moments["REF"]
+            volume.sweeps[0].moments["REF"] = Moment(
+                "REF", "dBZ", 2, 2125.0, 250.0, moment.data,
+                censor=np.array([[Censor.MEASURED, Censor.BELOW_THRESHOLD]],
+                                dtype=np.uint8))
+        merged = merge_contributions(
+            [superob_volume(volume, grid, params=params)], grid,
+            params=params)
+        assert merged.empty_gates_known is codes
+        path = tmp_path / f"{codes}.nc"
+        write_radar_grid(path, merged, grid, params=params,
+                         valid_time="2026-07-28T20:03:16Z")
+        said[codes] = _mean_description(path)
+    assert said[True].endswith("with echo and those below threshold")
+    assert "read high" in said[False]
 
 
 def test_reflectivity_reduces_to_linear_mean_and_in_cell_maximum():

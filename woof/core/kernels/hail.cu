@@ -141,6 +141,41 @@ __device__ float hail_psd_size(double mass,double number,double density,double a
     }
     return (float)(.5*(lo+hi)/lambda);
 }
+// The largest size of schemes whose own moments shape the distribution.
+// moments = 1: NTU's gamma distributions, their shape from the second moment
+// sg and sh (alpha solves K = M2^3 / (M3^2 N), as the scheme does), graupel
+// density from its volume.  moments = 0: P3's ice, counted where rime (sg,
+// sh) is at least half of its mass, as the solid stone of the particle's
+// mass, the size rw-awips states for it.
+extern "C" __global__ void hail_psd_moments(
+    const float* rho,const float* qg,const float* ng,const float* vg,const float* sg,
+    const float* qh,const float* nh,const float* sh,
+    float* lowest,float* column,float* runlowest,float* runcolumn,
+    int nx,int ny,int nz,int moments,float density_g,float density_h) {
+    int c=blockDim.x*blockIdx.x+threadIdx.x,n=nx*ny;
+    if(c>=n) return;
+    float mx=0,low=0;
+    for(int k=0;k<nz;k++) {
+        int i=k*n+c;
+        float size=0;
+        for(int j=0;j<2;j++) {
+            const double q=j?qh[i]:qg[i],count=j?nh[i]:ng[i],s=j?sh[i]:sg[i];
+            if(!(q>0&&count>0)) continue;
+            double density=j?density_h:density_g,alpha=0;
+            if(moments) {
+                if(!j&&vg[i]>0) density=fmin(q/vg[i],(double)density_h);
+                double m3=6/3.141592653589793*q/density,K=s*s*s/(m3*m3*count);
+                if(K>2./9&&K<.999) alpha=fmin(15.,(6*K-3+sqrt(8*K+1))/(2-2*K));
+            } else if(s<.5*q) continue;
+            size=fmaxf(size,hail_psd_size(q*rho[i],count*rho[i],density,alpha));
+        }
+        mx=fmaxf(mx,size);
+        if(k==0)low=size;
+    }
+    lowest[c]=fmaxf(lowest[c],low);
+    column[c]=fmaxf(column[c],mx);
+    runlowest[c]=fmaxf(runlowest[c],low);runcolumn[c]=fmaxf(runcolumn[c],mx);
+}
 extern "C" __global__ void hail_psd(
     const float* rho,const float* qg,const float* ng,const float* vg,
     const float* qh,const float* nh,const float* vh,

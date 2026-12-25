@@ -65,11 +65,14 @@ class MemberOutputCapture:
             grid_id=grid_id, episode=episode, valid_time=valid_time)
 
     def submit(self, *, state, streamed, metadata, refl_field, valid_time,
-               grid_id, episode=0, clock=None):
+               grid_id, episode=0, clock=None, cfg=None):
+        # A run with its own clock for the hourly maxima hands it on: the maps name their period from it.
+        from woof.core.gsd_diagnostics import window_clock
+        maxima = window_clock(state, cfg) if getattr(cfg, "gsd_diagnostics", 0) else None
         result = self.callback(state=state, streamed=streamed, metadata=metadata,
                              refl_field=refl_field, valid_time=valid_time,
                              grid_id=int(grid_id), episode=int(episode),
-                             member_id=self.member_id)
+                             member_id=self.member_id, **({} if maxima is None else {"maxima_clock": maxima}))
         if clock is not None:
             calendar = self.counter_calendars.get((int(grid_id), id(clock)))
             owner = getattr(self.callback, "__self__", self.callback)
@@ -105,13 +108,14 @@ class MemberOutputCapture:
                 calendar.observe(node.clock.ticks, member_id=self.member_id, episode=episode)
                 continue
             case = model._prepared_by_grid_id[node.cfg.grid_id]
-            metadata = _metadata_frame(node.grid, case.static_fields)
+            metadata = _metadata_frame(node.grid, case.static_fields, node.cfg.run)
             file_grid = getattr(case, "wrf_file_grid", None)
             if file_grid:
                 metadata = {**metadata, **file_grid}
             capture_due_counter(node, owner, self.member_id, calendar=calendar,
                 start_time=start_time, metadata=metadata, episode=episode,
-                streamed=getattr(node.state, "_streamed_domain", None))
+                streamed=getattr(node.state, "_streamed_domain", None),
+                started_store=getattr(getattr(case, "streamed_store", None), "store", None))
 
 
 _CAPTURE = ContextVar("gpuwm_ensemble_member_output", default=None)

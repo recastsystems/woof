@@ -411,9 +411,9 @@ def test_fast_regional_scalar_boundary_and_native_dycore_wiring(monkeypatch):
     fast_reg._bdy_adjust_scalars_ring_fast(reg, scalars, np.zeros((2, 4, 4), np.float32), np.float32(5.0))
     assert alloc_log == ["empty_like", "empty_like"]
     assert launches == [
-        "regional_bdy_adjust_scalars_compute_v841",
+        "regional_bdy_adjust_scalars_held_v841",
         "regional_bdy_adjust_scalars_copyback_v841",
-        "regional_bdy_adjust_scalars_compute_v841",
+        "regional_bdy_adjust_scalars_held_v841",
     ]
 
     alloc_log.clear()
@@ -483,13 +483,15 @@ def test_round2_3km_hrrrv5_executable_regressions(monkeypatch, tmp_path):
     assert "reconstruct_winds_fast_v841_f32" in dy_fast._FAST_DYCORE_SOURCE
     assert "add_diabatic_and_pair_f32" in dy_fast._FAST_DYCORE_SOURCE
 
-    # 2. Pure-FP32 RUC, MYNN-SFC v6.1.0, and UGWP fast sources preserve finite power guard & zero __f*_rn
+    # 2. RUC, MYNN-SFC v6.1.0 and UGWP fast sources hold no binary64; the drag keeps its finite power guard
     ruc_src = ruc.fast_cuda_source()
-    assert "__fadd_rn(" not in ruc_src and "__fmul_rn(" not in ruc_src
-    assert "isfinite(x) && isfinite(y)" in ruc_src
+    # Land: single correctly rounded operations and CUDA's accurate functions, never the __expf-style intrinsics.
+    from woof.hex.mpasphys.binary32_source import binary64_words
+    assert not binary64_words(ruc_src) and "powf(" in ruc_src
+    assert not any(word in ruc_src for word in ("__expf(", "__logf(", "__log2f(", "exp2f("))
     sfc_src = sfc610.fast_cuda_source(waves=False)
-    assert "__fadd_rn(" not in sfc_src and "__fmul_rn(" not in sfc_src
-    assert "isfinite(x) && isfinite(y)" in sfc_src
+    assert not binary64_words(sfc_src) and "powf" in sfc_src
+    assert not any(word in sfc_src for word in ("__expf", "__logf", "__log2f(", "exp2f("))
     ugwp_src = ugwp.fast_cuda_source(59, 12.0)
     assert "atan2((double)" not in ugwp_src and "atan2f(ubar,vbar)" in ugwp_src
     assert "isfinite(x) && isfinite(y)" in ugwp_src

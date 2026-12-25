@@ -320,7 +320,13 @@ real coupled_current(int kind, int k, int j, int i,
         ch = __fadd_rn(__fmul_rn(c1f[k], mass), c2f[k]);
         // WRF relax_bdy_dry -> mass_weight has no map-factor argument.
         // The force-time w tables remain /msfty in couple_nest_field below.
+#ifdef LBC_W_OVER_MAP
+        // The table is w over the map factor, so what is compared with it is too.
+        real over_map = __fmul_rn(ch, w[idx]);
+        return has_msf ? __fdiv_rn(over_map, msft[(size_t)j*nx + i]) : over_map;
+#else
         return __fmul_rn(ch, w[idx]);
+#endif
     }
     if (kind == LBC_PHI) {
         ch = __fadd_rn(__fmul_rn(c1f[k], mass), c2f[k]);

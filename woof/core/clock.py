@@ -75,8 +75,10 @@ the same way when handed the rational dt, and for fixed clocks
 WRF-REAL (nint on the chained-FP32 dt) paths agree.  Bundle: STEPRA =
 12/12/12/36 for d01..d04; KF cudt = 5 d01 steps (900 ticks), d01 only;
 bldt = 0 -> every step on each domain's own clock.  history/restart are
-tick calendars validated as exact multiples of the owning domain's
-step_ticks on fixed clocks. Adaptive history and physics calendars are
+tick calendars on the interval lattice. On a fixed clock whose steps the
+interval does not divide, each frame is written on the first step at or
+after its alarm, as WRF's ESMF alarm rings (RingTime <= CurrTime, then
+RingTime advances by the interval). Adaptive history and physics calendars are
 exact tick deadlines; the root shortens its step to each deadline in the
 tree. Restart alarms evaluate on the d01 clock ONLY (section B).
 
@@ -223,14 +225,18 @@ class Op(NamedTuple):
 class DomainTicks:
     """Per-domain integer-tick timing spec (config-resolution output).
 
-    All calendars are integer ticks on the domain's OWN clock, validated
-    by :func:`resolve_clock` as exact multiples of ``step_ticks``.
+    All calendars are integer ticks on the domain's OWN clock.  The
+    physics ones are exact multiples of ``step_ticks``; a history or
+    restart interval that is not rings on the first step at or after each
+    interval (``history_round_ticks``, ``restart_round_ticks``).
     ``None`` marks an absent calendar (scheme not configured on this
     domain -- e.g. cumulus off d01 in the bundle; restart on children,
     which evaluate restart on the d01 clock only; ``lbc_interval_ticks``
     is the ROOT's external-boundary interval, the d01 dtbc-reset
     calendar, ``None`` on children and when no external LBC stream is
-    configured).  ``dt_fp32`` is WRF's REAL kernel dt, consumed from
+    configured; one that is not a whole number of steps is entered at the
+    first step at or after each seam, ``lbc_round_ticks``).
+    ``dt_fp32`` is WRF's REAL kernel dt, consumed from
     T1's chained-FP32 ``run.dt``.
     """
 
@@ -264,21 +270,65 @@ class DomainTicks:
     #: frames sit on the root clock's history lattice (history_begin_ticks
     #: carries the phase).  False everywhere else.
     history_birth_frame: bool = False
+    #: The lattice a history (restart) alarm is rounded up onto when its
+    #: interval is not a whole number of this fixed clock's steps
+    #: (:func:`_alarm_round_ticks`); 1 rings on the interval itself.
+    history_round_ticks: int = 1
+    restart_round_ticks: int = 1
+    lbc_round_ticks: int = 1
+    #: The tick the interval totals, means and extremes count from: the
+    #: domain's own start, as its history frames do (None), or the run's
+    #: start for a nest whose frames sit on the run's history lattice.
+    interval_origin_ticks: int | None = None
+
+    @property
+    def interval_origin(self) -> int:
+        return (self.start_ticks if self.interval_origin_ticks is None
+                else self.interval_origin_ticks)
 
     def next_history_offset(self, elapsed: int) -> int:
         """First history alarm strictly after elapsed (domain-relative ticks)."""
         origin = self.history_begin_ticks
         interval = self.history_ticks
+        unit = self.history_round_ticks
         if self.history_interval2_ticks is not None:
             change = self.history_interval_change_ticks
             if elapsed >= change:
                 origin, interval = change, self.history_interval2_ticks
             else:
-                due = origin if elapsed < origin else origin + ((elapsed-origin)//interval+1)*interval
+                due = _next_ring(elapsed, origin, interval, unit)
                 if due > change:
-                    return change + self.history_interval2_ticks
+                    return _round_up(change + self.history_interval2_ticks, unit)
                 return due
-        return origin if elapsed < origin else origin + ((elapsed-origin)//interval+1)*interval
+        return _next_ring(elapsed, origin, interval, unit)
+
+    def last_history_offset(self, elapsed: int) -> int:
+        """The latest history alarm at or before ``elapsed``; 0 before the first.
+
+        The same rings :meth:`next_history_offset` walks forward: the
+        interval's maxima and means begin here.
+        """
+        unit, upto = self.history_round_ticks, elapsed
+        if self.history_interval2_ticks is not None:
+            change = self.history_interval_change_ticks
+            if elapsed > change:
+                at = _last_ring(elapsed, change, self.history_interval2_ticks, unit)
+                if at is not None and at > change:
+                    return at
+                upto = change
+        at = _last_ring(upto, self.history_begin_ticks, self.history_ticks, unit)
+        return 0 if at is None else at
+
+    def history_offsets(self, last: int) -> tuple[int, ...]:
+        """Every history alarm from the start to ``last``, domain-relative ticks."""
+        if self.history_end_ticks is not None:
+            last = min(last, self.history_end_ticks)
+        offsets = [0] if self.history_offset_due(0) else []
+        at = self.next_history_offset(0)
+        while at <= last:
+            offsets.append(at)
+            at = self.next_history_offset(at)
+        return tuple(offsets)
 
     def history_offset_due(self, elapsed: int) -> bool:
         """Whether a frame is due ``elapsed`` ticks after this domain's
@@ -293,15 +343,18 @@ class DomainTicks:
             return False
         if (self.history_interval2_ticks is not None
                 and elapsed > self.history_interval_change_ticks):
-            return (elapsed - self.history_interval_change_ticks) % self.history_interval2_ticks == 0
-        return (elapsed - self.history_begin_ticks) % self.history_ticks == 0
+            return _rings(elapsed, self.history_interval_change_ticks,
+                          self.history_interval2_ticks, self.history_round_ticks)
+        return _rings(elapsed, self.history_begin_ticks, self.history_ticks,
+                      self.history_round_ticks)
 
     def first_history_ticks(self) -> int:
         """Ticks (absolute) of this domain's first history frame after
         its start frame -- or of its first frame at all when a begin
         offset suppresses the start frame."""
         if self.history_begin_ticks:
-            return self.start_ticks + self.history_begin_ticks
+            return self.start_ticks + _round_up(
+                self.history_begin_ticks, self.history_round_ticks)
         return self.start_ticks + self.next_history_offset(0)
 
 
@@ -469,8 +522,15 @@ class DomainClock:
         dyn_em/solve_em.F:344) and, on the root, at every external LBC
         interval seam (``IF (currentTime .EQ. grid%this_bdy_time)
         grid%dtbc = 0.``, share/mediation_integrate.F:1522).
+
+        A root step that starts past a seam (54 s steps, hourly boundaries: 3618 s) starts the clock at the
+        time since that seam, 18 s.  THE BREAKAGE THIS PREVENTS: WRF resets it only where a step starts on the
+        seam itself, so with such steps it goes on from 3618 s in the new record and the forecast's edges are
+        those of one hour later, then of two, until a step falls on a seam again.
         """
         self.dtbc_fp32 = np.float32(0.0)
+        if self.spec.lbc_round_ticks > 1:
+            self.dtbc_fp32 = np.float32(self.ticks % self.spec.lbc_interval_ticks / self.tick_den)
 
     def prepare_step(self) -> None:
         """Advance WRF's REAL boundary clock before a solve.
@@ -518,26 +578,87 @@ class DomainClock:
                 and self.spec.history_offset_due(
                     self.ticks + self.step_ticks - self.spec.start_ticks - self.dfi_start_ticks))
 
+    def history_window(self) -> tuple[float, bool]:
+        """Where the step now being solved lies between two history frames.
+
+        Seconds from the latest history alarm to its start (0 on the first
+        step after a frame time, whatever this clock's steps and wherever
+        this domain started), and whether an alarm rings at its end.  A
+        domain that writes no history has one window, the whole run.
+        """
+        local = self.ticks - self.spec.start_ticks - self.dfi_start_ticks
+        since = (local - self.spec.last_history_offset(local)) / self.tick_den
+        return since, bool(self.spec.history_ticks) and self.history_rings_within_step()
+
     def restart_due(self) -> bool:
         """Restart alarm predicate: d01 clock only (children carry
         ``restart_ticks = None``), never at t = 0."""
         rt = self.spec.restart_ticks
         local = self.ticks - self.dfi_start_ticks
-        return rt is not None and local > 0 and local % rt == 0
+        return (rt is not None and local > 0
+                and _rings(local, 0, rt, self.spec.restart_round_ticks))
 
     def lbc_reset_due(self) -> bool:
         """External-LBC dtbc reset predicate (root only): true at every
         boundary interval seam INCLUDING t = 0 (WRF's med_latbound_in
         runs in the first med_before_solve_io and zeroes dtbc whenever
         the current time equals the interval start,
-        share/mediation_integrate.F:1522)."""
+        share/mediation_integrate.F:1522), or at the first step after it
+        when the seam falls inside a step."""
         it = self.spec.lbc_interval_ticks
-        return it is not None and self.ticks % it == 0
+        return it is not None and _rings(self.ticks, 0, it, self.spec.lbc_round_ticks)
+
+
+def _round_up(ticks: int, unit: int) -> int:
+    return -(-ticks // unit) * unit
+
+
+def _rings(elapsed: int, origin: int, interval: int, unit: int) -> bool:
+    """Whether ``elapsed`` is the first instant of the ``unit`` lattice at or
+    after one of the alarms ``origin + k * interval``."""
+    return elapsed % unit == 0 and (elapsed - origin) % interval < unit
+
+
+def _next_ring(elapsed: int, origin: int, interval: int, unit: int) -> int:
+    """The first ring strictly after ``elapsed``."""
+    at = elapsed // unit * unit
+    alarm = origin if at < origin else origin + ((at - origin) // interval + 1) * interval
+    return _round_up(alarm, unit)
+
+
+def _last_ring(elapsed: int, origin: int, interval: int, unit: int) -> int | None:
+    """The latest ring at or before ``elapsed``; None before the first."""
+    if interval <= 0 or elapsed < origin:
+        return None
+    count = (elapsed - origin) // interval
+    ring = _round_up(origin + count * interval, unit)
+    if ring > elapsed:
+        if count == 0:
+            return None
+        ring = _round_up(origin + (count - 1) * interval, unit)
+    return ring
+
+
+def _alarm_round_ticks(interval_ticks: int, step_ticks: int, root_step: int,
+                       tick_den: int) -> int:
+    """The lattice a fixed clock's alarm rounds up onto; 1 when it need not.
+
+    wrf.exe writes on the first step at or after each interval, so a
+    history interval its steps do not divide (hourly at 54 s) runs.  Files
+    are named, and their Times written, in whole seconds, so a nest whose
+    step is not one writes on its first whole-second step there, which is
+    never later than its root's next step.
+    """
+    if interval_ticks % step_ticks == 0:
+        return 1
+    named = lcm(step_ticks, tick_den)
+    return named if named <= root_step else step_ticks
 
 
 def _cadence_ticks(label: str, seconds: Fraction, step_ticks: int,
                    tick_den: int, grid_id: int, *,
-                   require_step_multiple: bool = True) -> int:
+                   require_step_multiple: bool = True,
+                   one_step_at_least: bool = False) -> int:
     """Resolve a positive cadence, requiring fixed-step alignment when used.
 
     Adaptive history alarms are exact tick deadlines. The adaptive driver
@@ -550,6 +671,11 @@ def _cadence_ticks(label: str, seconds: Fraction, step_ticks: int,
             f"{label} = {seconds} s on domain grid_id={grid_id} is not a "
             f"whole number of ticks (tick = 1/{tick_den} s).")
     count = int(ticks)
+    if one_step_at_least and 0 < count < step_ticks:
+        raise ValueError(
+            f"{label} = {seconds} s on domain grid_id={grid_id} is shorter "
+            "than one of that domain's steps "
+            f"({count} ticks, step_ticks = {step_ticks}).")
     if count <= 0 or (require_step_multiple and count % step_ticks != 0):
         raise ValueError(
             f"{label} = {seconds} s on domain grid_id={grid_id} is not a "
@@ -578,8 +704,8 @@ def resolve_clock(exp: ExperimentConfig, *,
     ``lbc_interval_s`` is the ROOT's external lateral-boundary interval
     (the bundle's ERA5 stream: 21600 s), owned by the case-data
     configuration (T2); when given it becomes the d01 dtbc-reset
-    calendar (share/mediation_integrate.F:1522), validated as an exact
-    whole number of root steps.
+    calendar (share/mediation_integrate.F:1522).  A seam may fall inside
+    a root step in fast numerics (:meth:`DomainClock.mark_force`).
 
     ``live_born_children`` is forwarded to
     :func:`woof.experiment.validate_boundary_timing`: the grid ids of
@@ -725,8 +851,11 @@ def resolve_clock(exp: ExperimentConfig, *,
 
         history_ticks = _cadence_ticks(
             "history_interval_s", Fraction(dc.history_interval_s),
-            step_ticks, tick_den, dc.grid_id,
-            require_step_multiple=not run.use_adaptive_time_step)
+            step_ticks, tick_den, dc.grid_id, require_step_multiple=False,
+            one_step_at_least=not run.use_adaptive_time_step)
+        root_step = step_by_id.get(exp.domains[0].grid_id, step_ticks)
+        history_round_ticks = 1 if run.use_adaptive_time_step else (
+            _alarm_round_ticks(history_ticks, step_ticks, root_step, tick_den))
         history_begin_ticks, history_end_ticks = _history_window_ticks(
             dc, step_ticks, tick_den, adaptive=run.use_adaptive_time_step)
         # A spawned nest (a dormant slot whose episode began at start_ticks)
@@ -736,6 +865,8 @@ def resolve_clock(exp: ExperimentConfig, *,
         # otherwise writes hourly frames one minute late and misses the
         # forecast-end frame on the shared history lattice.
         history_birth_frame = False
+        interval_origin_ticks = (0 if dc.spawn is not None
+                                 and history_begin_ticks == 0 else None)
         if (dc.spawn is not None and start_ticks > 0
                 and history_ticks > 0 and history_begin_ticks == 0
                 and start_ticks % history_ticks):
@@ -744,26 +875,38 @@ def resolve_clock(exp: ExperimentConfig, *,
 
         # Restart alarms evaluate on the d01 clock ONLY (section B/C).
         restart_ticks = None
+        restart_round_ticks = 1
         if dc.parent_id == 0 and exp.restart_interval_s > 0.0:
             restart_ticks = _cadence_ticks(
                 "restart_interval_s", Fraction(exp.restart_interval_s),
-                step_ticks, tick_den, dc.grid_id)
+                step_ticks, tick_den, dc.grid_id,
+                require_step_multiple=run.use_adaptive_time_step)
+            if not run.use_adaptive_time_step:
+                restart_round_ticks = _alarm_round_ticks(
+                    restart_ticks, step_ticks, step_ticks, tick_den)
 
         # External-LBC interval: the ROOT's dtbc-reset calendar
         # (med_latbound_in, share/mediation_integrate.F:1522).
         lbc_interval_ticks = None
+        lbc_round_ticks = 1
         if dc.parent_id == 0 and lbc_interval_s is not None:
             lbc_interval_ticks = _cadence_ticks(
                 "lbc_interval_s", Fraction(lbc_interval_s), step_ticks,
-                tick_den, dc.grid_id)
+                tick_den, dc.grid_id, require_step_multiple=False)
+            # An adaptive clock shortens its step to land on the seam.
+            if not run.use_adaptive_time_step and lbc_interval_ticks % step_ticks:
+                lbc_round_ticks = step_ticks
 
         history_interval2_ticks = None
         history_interval_change_ticks = 0
         if run.history_interval2_s:
             history_interval2_ticks = _cadence_ticks(
                 "history_interval2_s", Fraction(str(run.history_interval2_s)),
-                step_ticks, tick_den, dc.grid_id,
-                require_step_multiple=not run.use_adaptive_time_step)
+                step_ticks, tick_den, dc.grid_id, require_step_multiple=False,
+                one_step_at_least=not run.use_adaptive_time_step)
+            if not run.use_adaptive_time_step:
+                history_round_ticks = max(history_round_ticks, _alarm_round_ticks(
+                    history_interval2_ticks, step_ticks, root_step, tick_den))
             change = Fraction(str(run.history_interval_change_s)) * tick_den
             if change.denominator != 1 or (not run.use_adaptive_time_step and int(change) % step_ticks):
                 raise ValueError("history_interval_change_s must lie on the model clock")
@@ -783,7 +926,11 @@ def resolve_clock(exp: ExperimentConfig, *,
             history_end_ticks=history_end_ticks,
             history_interval2_ticks=history_interval2_ticks,
             history_interval_change_ticks=history_interval_change_ticks,
-            history_birth_frame=history_birth_frame))
+            history_birth_frame=history_birth_frame,
+            history_round_ticks=history_round_ticks,
+            restart_round_ticks=restart_round_ticks,
+            lbc_round_ticks=lbc_round_ticks,
+            interval_origin_ticks=interval_origin_ticks))
         step_by_id[dc.grid_id] = step_ticks
         fp32_by_id[dc.grid_id] = dt_fp32
 
@@ -1067,6 +1214,21 @@ def build_schedule(exp: ExperimentConfig,
                     final_period=final, expander=expand)
 
 
+def on_period_boundary(ticks: int, period_ticks: int, *, adaptive: bool) -> bool:
+    """Whether a tick every domain has reached can begin a period.
+
+    On a fixed step the periods are the configured lattice.  On the adaptive
+    step a period is one root step of whatever length the controller chose,
+    so any instant the synchronized clocks stand on begins the next one.
+
+    THE BREAKAGE THIS PREVENTS (a worker's restart request on a run with the
+    adaptive step, 20 Dec 2026): after steps of 18 s and 24 s the clocks stood
+    at 1364400 ticks, no multiple of the configured step, and the request
+    ended the forecast with "is not a PERIOD_BEGIN boundary".
+    """
+    return bool(adaptive) or ticks % period_ticks == 0
+
+
 def fixed_periods(schedule, start_period: int, period_ticks: int):
     """Today's walk: the precomputed tables, in order.
 
@@ -1232,7 +1394,14 @@ def execute_schedule(schedule: Schedule, *,
     if start_period < 0 or start_period >= schedule.periods:
         raise ValueError(
             f"start_period {start_period} outside 0..{schedule.periods - 1}")
-    start_ticks = start_period * schedule.period_ticks
+    # An adaptive run resumes from the instant its clocks stand on, which need
+    # not be a multiple of the configured step (on_period_boundary).
+    start_ticks = (start_period * schedule.period_ticks if on_period_steps is None
+                   else clocks[schedule.clock.root.grid_id].ticks)
+    if start_ticks // schedule.period_ticks != start_period:
+        raise ValueError(
+            f"executor clocks stand at {start_ticks} ticks, outside period "
+            f"{start_period}")
     for gid, dom in clocks.items():
         if dom.ticks != start_ticks:
             raise ValueError(
@@ -1258,7 +1427,8 @@ def execute_schedule(schedule: Schedule, *,
         stop = stop_at_restart_ticks
         cadence = clocks[root_id].spec.restart_ticks
         if (type(stop) is not int or stop <= start_ticks or stop > run_ticks
-                or cadence is None or stop % cadence != 0
+                or cadence is None
+                or not _rings(stop, 0, cadence, clocks[root_id].spec.restart_round_ticks)
                 or stop % period_ticks != 0):
             raise ValueError("cycle stop must be a future synchronized restart boundary within the original horizon")
         if stop_ticks is not None and stop_ticks != stop:

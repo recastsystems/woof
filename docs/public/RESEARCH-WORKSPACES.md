@@ -189,13 +189,13 @@ Physical context: [A Proposed Revision to the Definition of Derecho (2016)](http
 | **Follow an echo segment**<br>`derecho.follow` | Moving child; 12 → 4 → 1.33 km; 6 h; history 5 min | Can an echo-following child retain the selected bow segment during propagation? Inspect track switches and child clipping against a fixed regional reference. |
 
 Coverage: proposed root minimum 800 km in both horizontal directions. Plan roughly 800–1500 km along the event path when the case requires it, with inflow and lateral clearance; a smaller domain must narrow the research question.
-Diagnostics: `composite_reflectivity`, `10m_wind_run_max`, `mslp_10m_winds`, `2m_dewpoint`, `700mb_rh_height_winds`, `bulk_shear_0_6km`.
+Diagnostics: `composite_reflectivity`, `10m_wind_run_max`, `mslp_10m_winds`, `2m_dewpoint`, `700mb_rh_height_winds`, `bulk_shear_0_6km`, `10m_wind_gusts`.
 Inputs: Choose an observed organized-wind case and retain the storm report/analysis reference separately.
 Limit: A modeled bow or gust swath does not establish a derecho; a compact child cannot represent the entire system lifetime.
 
 Additional analysis required:
 
-- The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations.
+- The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check.
 - The current WOOF-ArWen history renderer does not produce DCAPE. Moisture and temperature context cannot establish downdraft energy; that parcel calculation requires separate analysis.
 
 ### Hurricanes & tropical weather
@@ -270,13 +270,13 @@ Physical context: [Hurricane Modeling and Prediction Program](https://www.aoml.n
 | **Coastal archived replay**<br>`tropical-landfall.replay` | Archived child; 4 → 1.33 km; 6 h; history 5 min | Does the replay preserve coast-crossing timing while altering local extremes? Use an exact child-grid surface file and compare area/track displacement. |
 
 Coverage: proposed root minimum 1000 km in both horizontal directions. Cover offshore approach, the coast and inland path, including terrain that can modify rainfall.
-Diagnostics: `mslp_10m_winds`, `10m_wind_run_max`, `10m_wind_speed_and_direction`, `qpf_1h`, `total_qpf`, `2m_temperature`.
+Diagnostics: `mslp_10m_winds`, `10m_wind_run_max`, `10m_wind_speed_and_direction`, `qpf_1h`, `total_qpf`, `2m_temperature`, `10m_wind_gusts`.
 Inputs: Use valid land/sea masks and surface state; start before coast crossing and include the post-landfall interval.
 Limit: This atmosphere-only configuration does not calculate storm surge, tides, waves, inundation or building-level winds.
 
 Additional analysis required:
 
-- The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations.
+- The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check.
 
 ### Scenario & hurricane lab
 
@@ -340,13 +340,13 @@ Physical context: [What Causes a Wintry Mix of Precipitation?](https://www.weath
 | **Snow-band replay**<br>`snow-band.archive` | Archived child; 4 → 1.33 km; 6 h; history 5 min | How much does offline forcing alter a selected band interval? Compare dense-boundary replay and live nesting using the same phase diagnostics. |
 
 Coverage: proposed root minimum 900 km in both horizontal directions. Include the approaching cyclone, the cold-side precipitation shield and the possible band displacement.
-Diagnostics: `composite_reflectivity`, `2m_temperature`, `850mb_temperature_height_winds`, `qpf_1h`, `700mb_rh_height_winds`.
+Diagnostics: `composite_reflectivity`, `2m_temperature`, `850mb_temperature_height_winds`, `qpf_1h`, `700mb_rh_height_winds`, `precipitation_type`.
 Inputs: Choose a winter event; save thermodynamic profiles and precipitation fields across the full accumulation window.
 Limit: QPF and snow-category fields are not snow depth; snow density, settling and accumulation require their own evidence.
 
 Additional analysis required:
 
-- Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations.
+- The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check.
 
 #### Lake-effect bands · `lake-snow`
 
@@ -360,7 +360,7 @@ Physical context: [What Is Lake Effect Snow?](https://www.weather.gov/safety/win
 | **Lake-state controlled replay**<br>`lake-snow.replay` | Archived child; 4 → 1.33 km; 6 h; history 5 min | Does a compact replay preserve the parent band orientation and timing? Use an exact child-grid surface source and document any lake-state interpolation. |
 
 Coverage: proposed root minimum 300 km in both horizontal directions. Cover upstream air, the whole relevant fetch, shoreline and downwind band corridor.
-Diagnostics: `composite_reflectivity`, `10m_wind_speed_and_direction`, `850mb_temperature_height_winds`, `qpf_1h`, `2m_temperature`.
+Diagnostics: `composite_reflectivity`, `10m_wind_speed_and_direction`, `850mb_temperature_height_winds`, `qpf_1h`, `2m_temperature`, `precipitation_type`.
 Inputs: Inspect the actual lake mask, lake/surface temperature and ice state in source/preparation; preserve low-level wind profiles.
 Limit: A refined grid with parent-interpolated lake geometry or surface state does not add the missing lake information.
 
@@ -369,7 +369,7 @@ Submode starts: `ice-transition.thermal`, `blizzard.overlap`, `ice-transition.ed
 
 Additional analysis required:
 
-- Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations.
+- The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check.
 
 #### Freezing rain & sleet · `ice-transition`
 
@@ -383,14 +383,13 @@ Physical context: [What Causes a Wintry Mix of Precipitation?](https://www.weath
 | **Mixed-phase replay**<br>`ice-transition.archive` | Archived child; 4 → 1.33 km; 6 h; history 5 min | Are shallow cold-layer changes retained in an archived child? Compare parent/child thermodynamic profiles before interpreting phase differences. |
 
 Coverage: proposed root minimum 600 km in both horizontal directions. Cover cold-air supply, the warm-air intrusion and both sides of the transition boundary.
-Diagnostics: `2m_temperature`, `850mb_temperature_height_winds`, `2m_relative_humidity`, `700mb_temperature_height_winds`.
+Diagnostics: `2m_temperature`, `850mb_temperature_height_winds`, `2m_relative_humidity`, `700mb_temperature_height_winds`, `precipitation_type`, `wetbulb_2m`.
 Inputs: Save vertically resolved temperature/moisture, not only 2 m temperature; place a profile transect across the transition.
 Limit: Categorical precipitation type does not calculate ice accretion on roads, trees or wires; shallow layers can remain unresolved.
 
 Additional analysis required:
 
-- Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations.
-- The current WOOF-ArWen history renderer does not produce 2 m wet-bulb temperature. Air temperature and humidity are context only; wet-bulb temperature requires a separate calculation.
+- The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check.
 
 #### Snow and strong wind · `blizzard`
 
@@ -404,14 +403,14 @@ Physical context: [What Causes a Wintry Mix of Precipitation?](https://www.weath
 | **Winter-wind local replay**<br>`blizzard.replay` | Archived child; 4 → 1.33 km; 6 h; history 5 min | Does local refinement alter wind contrasts during the selected snow interval? Compare terrain and resolved sustained-wind snapshots with the parent. |
 
 Coverage: proposed root minimum 900 km in both horizontal directions. Cover the cyclone pressure gradient, snow shield and the focus area's approach/departure.
-Diagnostics: `2m_temperature`, `850mb_temperature_height_winds`, `qpf_1h`, `10m_wind_speed_and_direction`, `10m_wind_run_max`, `mslp_10m_winds`.
+Diagnostics: `2m_temperature`, `850mb_temperature_height_winds`, `qpf_1h`, `10m_wind_speed_and_direction`, `10m_wind_run_max`, `mslp_10m_winds`, `precipitation_type`, `10m_wind_gusts`.
 Inputs: Choose a case spanning snow and wind; retain snow-state fields if interpreting existing snow cover.
 Limit: The overlap of modeled snow and wind does not establish blizzard visibility or drifting; no blowing-snow transport model is enabled.
 
 Additional analysis required:
 
-- Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations.
-- The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations.
+- The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check.
+- The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check.
 - Air temperature and 10 m wind are shown separately. Wind chill is not calculated by this history-rendering path and requires separate analysis.
 
 ### Heavy rain & flooding
@@ -474,13 +473,13 @@ Physical context: [What Are Atmospheric Rivers?](https://www.noaa.gov/stories/wh
 | **Mountain-interval replay**<br>`atmospheric-river.replay` | Archived child; 4 → 1.33 km; 12 h; history 5 min | How does local terrain refinement redistribute rain within a selected peak interval? Use exact child surface geography and compare phase and area totals. |
 
 Coverage: proposed root minimum 1200 km in both horizontal directions. Use an offshore-to-inland region broad enough for the moisture corridor, landfall shift and downstream mountains.
-Diagnostics: `precipitable_water`, `850mb_height_winds`, `700mb_rh_height_winds`, `total_qpf`, `qpf_6h`, `2m_temperature`, `850mb_temperature_height_winds`.
+Diagnostics: `precipitable_water`, `850mb_height_winds`, `700mb_rh_height_winds`, `total_qpf`, `qpf_6h`, `2m_temperature`, `850mb_temperature_height_winds`, `precipitation_type`.
 Inputs: Retain the offshore moisture corridor and true terrain; save full moisture and wind profiles for external integrated-vapor-transport calculation.
 Limit: Precipitable water is not integrated vapor transport. QPF does not include a routed river or inundation forecast.
 
 Additional analysis required:
 
-- Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations.
+- The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check.
 
 ### Fire weather
 
@@ -503,14 +502,13 @@ Physical context: [Fire Weather Threat Categories](https://www.weather.gov/sourc
 | **Dry-wind interval replay**<br>`fire-drywind.replay` | Archived child; 4 → 1.33 km; 6 h; history 5 min | How does local replay change dry-wind duration at the focus area? Compare time spent in analyst-selected RH/wind bins with the parent. |
 
 Coverage: proposed root minimum 600 km in both horizontal directions. Include the pressure-gradient flow, terrain channels and the dry-air source.
-Diagnostics: `2m_relative_humidity_10m_winds`, `10m_wind_run_max`, `2m_temperature`, `2m_relative_humidity`, `total_qpf`.
+Diagnostics: `2m_relative_humidity_10m_winds`, `10m_wind_run_max`, `2m_temperature`, `2m_relative_humidity`, `total_qpf`, `10m_wind_gusts`, `vpd_2m`.
 Inputs: Document surface/terrain data and source soil state; use independent fuel observations for any later fire-impact interpretation.
 Limit: Atmospheric dryness and wind do not simulate fuel moisture, ignition, wildfire spread or smoke.
 
 Additional analysis required:
 
-- The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations.
-- Air temperature and relative humidity are context only. Vapour-pressure deficit is not calculated by this history-rendering path and requires separate analysis.
+- The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check.
 
 #### Overnight humidity recovery · `fire-recovery`
 
@@ -524,16 +522,12 @@ Physical context: [Fire Weather Threat Categories](https://www.weather.gov/sourc
 | **Nocturnal terrain replay**<br>`fire-recovery.replay` | Archived child; 4 → 1.33 km; 12 h; history 5 min | Does finer local geography change recovery timing and morning drying? Compare fixed-area RH/dewpoint sequences and the surface-state provenance. |
 
 Coverage: proposed root minimum 300 km in both horizontal directions. Include ridge, slope and valley comparison areas plus upstream nocturnal flow.
-Diagnostics: `2m_relative_humidity_10m_winds`, `2m_dewpoint`, `2m_temperature`, `2m_relative_humidity`, `10m_wind_1h_max`.
+Diagnostics: `2m_relative_humidity_10m_winds`, `2m_dewpoint`, `2m_temperature`, `2m_relative_humidity`, `10m_wind_1h_max`, `vpd_2m`.
 Inputs: Start before sunset and include sunrise; preserve surface thermal/moisture state.
 Limit: 2 m humidity recovery is not measured fuel-moisture recovery; unresolved shelter and slope exposure can matter.
 
 **Dry convection.** Explore convective precipitation efficiency and outflow in dry air.
 Submode starts: `fire-dry-convection.environment`, `fire-dry-convection.outflow`, `fire-dry-convection.replay`.
-
-Additional analysis required:
-
-- Air temperature and relative humidity are context only. Vapour-pressure deficit is not calculated by this history-rendering path and requires separate analysis.
 
 #### Dry convection & outflow · `fire-dry-convection`
 
@@ -547,7 +541,7 @@ Physical context: [Fire Weather Topics: Dry Thunderstorms](https://www.weather.g
 | **Short dry-storm replay**<br>`fire-dry-convection.replay` | Archived child; 4 → 1.33 km; 3 h; history 5 min | How much does a short replay alter surface rain and outflow placement? Compare wetting-pattern displacement and resolved-wind increases against live nesting. |
 
 Coverage: proposed root minimum 400 km in both horizontal directions. Cover convective source terrain, the dry low-level environment and potential outflow travel.
-Diagnostics: `total_qpf`, `2m_dewpoint`, `700mb_rh_height_winds`, `var:wrf_lapse_rate_0_3km`, `2m_temperature`, `10m_wind_run_max`.
+Diagnostics: `total_qpf`, `2m_dewpoint`, `700mb_rh_height_winds`, `var:wrf_lapse_rate_0_3km`, `2m_temperature`, `10m_wind_run_max`, `10m_wind_gusts`.
 Inputs: Save reflectivity and precipitation fields in addition to fire diagnostics; include the pre-convective dry layer.
 Limit: No lightning or ignition model is enabled; low QPF alone does not prove dry lightning or a fuel response.
 
@@ -556,7 +550,7 @@ Additional analysis required:
 - The current WOOF-ArWen history renderer does not produce DCAPE. Moisture and temperature context cannot establish downdraft energy; that parcel calculation requires separate analysis.
 - The stored 0-3 km lapse-rate plot uses plain temperature. It is not the virtual-temperature lapse rate; the virtual-temperature quantity requires separate analysis.
 - Air temperature and dewpoint are shown separately. Dewpoint depression is not calculated by this history-rendering path and requires separate analysis.
-- The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations.
+- The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check.
 
 ### Wind & damaging gusts
 
@@ -579,13 +573,13 @@ Physical context: [Prevailing Winds: Flight Environment](https://www.weather.gov
 | **Local wind exposure replay**<br>`synoptic-gust.replay` | Archived child; 4 → 1.33 km; 6 h; history 5 min | Does local refinement alter terrain-related wind contrasts during peak flow? Compare terrain and area wind distributions, not a single maximum cell. |
 
 Coverage: proposed root minimum 1000 km in both horizontal directions. Include the controlling high/low pressure features and enough upstream fetch for surface adjustment.
-Diagnostics: `mslp_10m_winds`, `10m_wind_speed_and_direction`, `10m_wind_run_max`, `850mb_height_winds`.
+Diagnostics: `mslp_10m_winds`, `10m_wind_speed_and_direction`, `10m_wind_run_max`, `850mb_height_winds`, `10m_wind_gusts`.
 Inputs: Cover the upstream pressure pattern and document land-surface roughness and terrain.
 Limit: Grid-scale sustained wind and parameterized gusts differ; neither resolves flow around individual structures.
 
 Additional analysis required:
 
-- The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations.
+- The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check.
 
 #### Nocturnal low-level jet · `lowlevel-jet`
 
@@ -599,7 +593,7 @@ Physical context: [Temperatures: Low Level Jet](https://www.weather.gov/source/z
 | **Focused jet-profile replay**<br>`lowlevel-jet.replay` | Archived child; 4 → 1.33 km; 12 h; history 5 min | Does a local replay retain the parent jet timing and surface decoupling? Check vertical-profile agreement before interpreting local wind differences. |
 
 Coverage: proposed root minimum 1000 km in both horizontal directions. Cover the jet corridor, moisture inflow and representative surface regions.
-Diagnostics: `850mb_height_winds`, `bulk_shear_0_1km`, `10m_wind_speed_and_direction`, `2m_temperature_10m_winds`, `2m_dewpoint_10m_winds`.
+Diagnostics: `850mb_height_winds`, `bulk_shear_0_1km`, `10m_wind_speed_and_direction`, `2m_temperature_10m_winds`, `2m_dewpoint_10m_winds`, `10m_wind_gusts`.
 Inputs: Save full vertical winds and thermodynamics; an 850 hPa map alone may miss the jet maximum.
 Limit: Layer shear and a pressure-level map do not locate a shallow jet precisely; vertical spacing and surface physics require review.
 
@@ -608,7 +602,7 @@ Submode starts: `downburst.environment`, `downburst.pulse`, `downburst.replay`.
 
 Additional analysis required:
 
-- The comparison uses resolved 10 m wind snapshots. Surface gusts are not calculated by this history-rendering path and require separate analysis or observations.
+- The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check.
 
 #### Downburst & gust-front pulse · `downburst`
 
@@ -622,14 +616,14 @@ Physical context: [Severe Weather 101: Thunderstorm Basics](https://www.nssl.noa
 | **Outflow archived replay**<br>`downburst.replay` | Archived child; 4 → 1.33 km; 3 h; history 5 min | How sensitive is one outflow footprint to offline boundary forcing? Compare placement and duration with a live fine-child reference. |
 
 Coverage: proposed root minimum 300 km in both horizontal directions. Cover the cell, its dry/wet surrounding environment and the expected outflow footprint.
-Diagnostics: `2m_dewpoint`, `700mb_rh_height_winds`, `composite_reflectivity`, `10m_wind_run_max`, `10m_wind_1h_max`, `2m_temperature_10m_winds`, `mslp_10m_winds`.
+Diagnostics: `2m_dewpoint`, `700mb_rh_height_winds`, `composite_reflectivity`, `10m_wind_run_max`, `10m_wind_1h_max`, `2m_temperature_10m_winds`, `mslp_10m_winds`, `10m_wind_gusts`.
 Inputs: Choose a convective case and retain dense surface and echo output; allow space for outflow beyond the parent echo.
 Limit: DCAPE is an environmental diagnostic, not a realized downdraft speed; these grids may not resolve individual microbursts.
 
 Additional analysis required:
 
 - The current WOOF-ArWen history renderer does not produce DCAPE. Moisture and temperature context cannot establish downdraft energy; that parcel calculation requires separate analysis.
-- The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations.
+- The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check.
 
 ### Heat, cold & frost
 
@@ -652,14 +646,9 @@ Physical context: [Heat Index](https://www.weather.gov/ctp/heat).
 | **Two-day persistence**<br>`heat-humidity.persistence` | Regional; 12 km; 48 h; history 30 min | Does a second night cool differently under persistent warm conditions? Compare consecutive complete 24-hour windows with the same domain. |
 
 Coverage: proposed root minimum 800 km in both horizontal directions. Cover the warm air mass and coastal/terrain contrasts relevant to the comparison.
-Diagnostics: `2m_temperature`, `2m_dewpoint`, `2m_relative_humidity`, `2m_temp_0_24h_max`, `2m_temp_0_24h_min`.
+Diagnostics: `2m_temperature`, `2m_dewpoint`, `2m_relative_humidity`, `2m_temp_0_24h_max`, `2m_temp_0_24h_min`, `heat_index_2m`, `wetbulb_2m`.
 Inputs: Use at least a complete 24-hour window for daily extrema; preserve source soil moisture, surface state and cloud fields.
 Limit: Heat index and wet-bulb temperature describe different quantities; neither is a complete personal exposure or health-impact model.
-
-Additional analysis required:
-
-- Air temperature and relative humidity are shown separately. Heat index is not calculated by this history-rendering path and requires separate analysis.
-- The current WOOF-ArWen history renderer does not produce 2 m wet-bulb temperature. Air temperature and humidity are context only; wet-bulb temperature requires a separate calculation.
 
 #### Cold-air outbreak · `cold-advection`
 
@@ -727,17 +716,17 @@ Physical context: [Radiation Fog](https://www.weather.gov/safety/fog-radiation).
 | Configuration | Method and sampling intent | Research comparison |
 | --- | --- | --- |
 | **Overnight fog environment**<br>`radiation-fog.overnight` | Live nested; 12 → 4 km; 12 h; history 15 min | When does the surface approach saturation as cooling proceeds? Compare moisture, temperature and low cloud through the same night. |
-| **Dawn dissipation child**<br>`radiation-fog.dawn` | Live nested; 12 → 4 → 1.33 km; 6 h; history 5 min | Does the finer child change the time or spatial pattern of low-cloud retreat? Compare near-surface saturation and low-cloud diagnostics together; assess visibility separately. |
+| **Dawn dissipation child**<br>`radiation-fog.dawn` | Live nested; 12 → 4 → 1.33 km; 6 h; history 5 min | Does the finer child change the time or spatial pattern of low-cloud retreat? Compare near-surface saturation and low-cloud diagnostics together; compare the visibility map beside them. |
 | **Complete fog-cycle reference**<br>`radiation-fog.cycle` | Regional; 12 km; 24 h; history 15 min | How do formation and breakup relate to the full daily cloud/wind cycle? Compare nighttime formation and morning dissipation without changing source. |
 
 Coverage: proposed root minimum 250 km in both horizontal directions. Include the cooling basin and nearby higher or windier comparison areas.
-Diagnostics: `low_cloud_cover`, `2m_relative_humidity_10m_winds`, `2m_temperature`, `2m_dewpoint`, `2m_relative_humidity`, `10m_wind_speed_and_direction`.
+Diagnostics: `low_cloud_cover`, `2m_relative_humidity_10m_winds`, `2m_temperature`, `2m_dewpoint`, `2m_relative_humidity`, `10m_wind_speed_and_direction`, `visibility`.
 Inputs: Start before sunset and include sunrise; retain cloud and near-surface temperature/moisture fields.
 Limit: Near-surface saturation alone does not prove fog or visibility; shallow fog depends on vertical resolution and surface physics.
 
 Additional analysis required:
 
-- Low cloud cover and near-surface humidity describe the fog environment, not visibility distance. Visibility and verified fog boundaries require separate analysis or observations.
+- The visibility map is the model's estimate from its cloud, rain, snow and humidity near the ground. Verified fog boundaries need observations.
 - Air temperature and dewpoint are shown separately. Dewpoint depression is not calculated by this history-rendering path and requires separate analysis.
 
 #### Advection fog transport · `advection-fog`
@@ -752,7 +741,7 @@ Physical context: [Advection Fog](https://www.weather.gov/safety/fog-advection).
 | **Shoreline penetration detail**<br>`advection-fog.coast` | Live nested; 12 → 4 → 1.33 km; 6 h; history 5 min | Does resolved shoreline/terrain alter the inland edge of low cloud? Compare the prepared surface mask and penetration distance. |
 
 Coverage: proposed root minimum 500 km in both horizontal directions. Cover the cold surface, upstream moist-air supply and downstream fog corridor.
-Diagnostics: `low_cloud_cover`, `2m_relative_humidity_10m_winds`, `2m_dewpoint`, `2m_temperature`, `10m_wind_speed_and_direction`, `mslp_10m_winds`.
+Diagnostics: `low_cloud_cover`, `2m_relative_humidity_10m_winds`, `2m_dewpoint`, `2m_temperature`, `10m_wind_speed_and_direction`, `mslp_10m_winds`, `visibility`.
 Inputs: Inspect surface temperature and land/sea mask; include upstream moisture and enough time for arrival.
 Limit: Coarse or interpolated surface temperature can dominate the answer; this is not a certified ceiling/visibility forecast.
 
@@ -761,7 +750,7 @@ Submode starts: `aviation-shear.profiles`, `aviation-shear.transition`, `aviatio
 
 Additional analysis required:
 
-- Low cloud cover and near-surface humidity describe the fog environment, not visibility distance. Visibility and verified fog boundaries require separate analysis or observations.
+- The visibility map is the model's estimate from its cloud, rain, snow and humidity near the ground. Verified fog boundaries need observations.
 
 #### Low-level wind shear · `aviation-shear`
 
@@ -775,13 +764,13 @@ Physical context: [Prevailing Winds: Flight Environment](https://www.weather.gov
 | **Terrain-modified shear**<br>`aviation-shear.terrain` | Live nested; 12 → 4 → 1.33 km; 6 h; history 5 min | Does resolved terrain alter local low-level wind contrasts? Compare model elevations and profiles across ridge/valley or coastal sites. |
 
 Coverage: proposed root minimum 600 km in both horizontal directions. Cover the low-level flow corridor and terrain/cloud transitions relevant to the profiles.
-Diagnostics: `bulk_shear_0_1km`, `10m_wind_speed_and_direction`, `10m_wind_run_max`, `2m_temperature`, `cloud_cover_levels`.
+Diagnostics: `bulk_shear_0_1km`, `10m_wind_speed_and_direction`, `10m_wind_run_max`, `2m_temperature`, `cloud_cover_levels`, `10m_wind_gusts`.
 Inputs: Save full vertical winds and thermodynamic fields for profile inspection; retain the full research route/region.
 Limit: Bulk layer shear is not runway-specific wind shear, turbulence intensity, icing or a flight-clearance product.
 
 Additional analysis required:
 
-- The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations.
+- The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check.
 
 ### Mountains & local terrain
 
@@ -804,13 +793,13 @@ Physical context: [What Are Atmospheric Rivers?](https://www.noaa.gov/stories/wh
 | **Exact-terrain replay**<br>`orographic-rain.replay` | Archived child; 4 → 1.33 km; 12 h; history 5 min | How does a replay with exact child-grid terrain redistribute the peak interval? Hold parent archive and physics evidence fixed and document surface provenance. |
 
 Coverage: proposed root minimum 600 km in both horizontal directions. Cover upstream slope, crest, lee and the moisture-bearing flow approaching the barrier.
-Diagnostics: `terrain_height`, `700mb_rh_height_winds`, `850mb_height_winds`, `total_qpf`, `2m_temperature`, `850mb_temperature_height_winds`.
+Diagnostics: `terrain_height`, `700mb_rh_height_winds`, `850mb_height_winds`, `total_qpf`, `2m_temperature`, `850mb_temperature_height_winds`, `precipitation_type`.
 Inputs: Use real terrain at the intended scale and save thermodynamic profiles; include upstream moisture.
 Limit: Finer numerical spacing does not supply finer terrain or guarantee a better precipitation distribution; phase and snow accumulation are separate.
 
 Additional analysis required:
 
-- Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations.
+- The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check.
 
 #### Downslope wind & warming · `downslope-flow`
 
@@ -824,7 +813,7 @@ Physical context: [Unexpected Warming Induced by Foehn Winds in the Lee of the S
 | **Downslope episode replay**<br>`downslope-flow.replay` | Archived child; 4 → 1.33 km; 6 h; history 5 min | Does the archived child reproduce the episode timing and broad lee response? Compare upstream profile forcing before assessing differences in resolved surface winds. |
 
 Coverage: proposed root minimum 400 km in both horizontal directions. Include a broad upstream column, windward slope, crest and enough lee distance for adjustment.
-Diagnostics: `terrain_height`, `10m_wind_speed_and_direction`, `10m_wind_run_max`, `2m_temperature`, `2m_relative_humidity`, `700mb_height_winds`.
+Diagnostics: `terrain_height`, `10m_wind_speed_and_direction`, `10m_wind_run_max`, `2m_temperature`, `2m_relative_humidity`, `700mb_height_winds`, `10m_wind_gusts`.
 Inputs: Save vertical wind and stability profiles upstream; inspect the actual resolved ridge shape.
 Limit: A surface gust map does not prove resolved mountain-wave structure; wave/rotor analysis requires vertical output and adequate resolution.
 
@@ -833,7 +822,7 @@ Submode starts: `valley-coldpool.formation`, `valley-coldpool.erosion`, `valley-
 
 Additional analysis required:
 
-- The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations.
+- The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check.
 
 #### Valley cold-pool persistence · `valley-coldpool`
 
@@ -911,7 +900,7 @@ Physical context: [Advection Fog](https://www.weather.gov/safety/fog-advection);
 | **Marine-layer replay**<br>`marine-stratus.replay` | Archived child; 4 → 1.33 km; 12 h; history 5 min | Does a local replay retain the parent cloud arrival while changing inland extent? Use exact child surface geography and compare thermodynamic profiles. |
 
 Coverage: proposed root minimum 400 km in both horizontal directions. Include offshore cloud supply, coastal gaps and the inland cloud edge.
-Diagnostics: `low_cloud_cover`, `2m_relative_humidity_10m_winds`, `2m_temperature_10m_winds`, `850mb_height_winds`.
+Diagnostics: `low_cloud_cover`, `2m_relative_humidity_10m_winds`, `2m_temperature_10m_winds`, `850mb_height_winds`, `visibility`.
 Inputs: Preserve marine surface temperature and full low-level cloud/thermodynamic output; inspect coastal terrain.
 Limit: Low cloud cover alone is not cloud-base height or flight category; inversion depth and surface state may be unresolved.
 
@@ -925,4 +914,4 @@ Sources were checked on 2026-09-06. External primary sources motivate the physic
 
 Additional analysis required:
 
-- Low cloud cover and near-surface humidity describe the fog environment, not visibility distance. Visibility and verified fog boundaries require separate analysis or observations.
+- The visibility map is the model's estimate from its cloud, rain, snow and humidity near the ground. Verified fog boundaries need observations.

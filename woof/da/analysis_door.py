@@ -19,6 +19,10 @@ code a plain ``--wrfinput`` run does.  Four starts:
   and integrates on, bit for bit the unbroken leg (the forcing holds no state the bundle and
   the model clock do not determine).
 
+A run with nests starts all four ways too.  The bundle is the outer domain's; every nest gets the
+same increment at its own points and levels, at the same time and by the same shares, with the
+geopotential its own columns need (:mod:`woof.da.analysis_nests`).
+
 Around every start: the lateral boundary's first record is rebased onto the start state
 (:func:`woof.da.analysis_boundary.rebase_first_record`, WRFDA's da_update_bc) whenever the
 start is not the wrfinput the boundary was made from; the diagnosed pressure and density are
@@ -54,20 +58,10 @@ PLAN = "door-plan.json"
 SPLIT = "iau-split.npz"
 LEDGER = "applied.json"
 
-#: The ways an increment enters (``--iau-mode``), as :data:`woof.da.iau.IAU_MODES` names
-#: them.  ``oneshot`` and ``3d`` run through this door.
+#: The ways an increment enters (``--iau-mode``), as :data:`woof.da.iau.IAU_MODES` names them.  The cycle
+#: tooling has two more: ``split``, which needs an act after each model step, and ``4d``, which needs one
+#: increment per time slot, where a bundle carries one.
 DOOR_MODES = ("oneshot", "3d")
-#: Modes the cycle tooling has that this door does not run yet, each with the breakage that
-#: running it here would cause and the named gap that closes it.
-NAMED_GAP_MODES = {
-    "split": ("--iau-mode split adds a fraction after each model step, and the domain-tree "
-              "executor this door runs on has no after-step hook, so the fractions would never be "
-              "added (named gap G12, closes when the tree "
-              "executor carries an after-step hook with a resume-exact receipt)"),
-    "4d": ("--iau-mode 4d forces one increment per analysis slot over a window centred on the "
-           "analysis time; a v1 bundle carries one increment and the run would have to start "
-           "half a window before the valid time (named gap G11; closes with slot records in increment.nc and a start at t - W/2)"),
-}
 IAU_FIELD_SETS = ("all", "dynamics")
 #: What an IAU cold start's lateral boundary pairs with (``--iau-boundary``).
 IAU_BOUNDARIES = ("background", "analysis")
@@ -116,10 +110,9 @@ def add_analysis_arguments(parser, *, worker: bool = False) -> None:
              "IAU window inside every RK stage; 'off' inserts the analysis at the start.  Default: "
              "on when the bundle carries increment.nc, off otherwise")
     parser.add_argument(
-        "--iau-mode", choices=DOOR_MODES + tuple(NAMED_GAP_MODES), default=None,
+        "--iau-mode", choices=DOOR_MODES, default=None,
         help="with --analysis: how the increment enters.  oneshot = --iau off; 3d (the default with "
-             "--iau on) = a held tendency over a forward window.  split and 4d are named gaps of "
-             "this door and are refused by name")
+             "--iau on) = a held tendency over a forward window")
     parser.add_argument(
         "--iau-fields", choices=IAU_FIELD_SETS, default=None,
         help="with --analysis and IAU: 'all' (the default) forces every field the increment "
@@ -199,14 +192,21 @@ def _max_dom(namelist: Path) -> int:
     return int(values[0] if values else 1)
 
 
+def _nest_cells(namelist: Path) -> list[int]:
+    """The columns of every nest, by its namelist's sizes: what each holds of the increment on the card."""
+    from woof.fortran_namelist import parse_namelist
+
+    values = parse_namelist(namelist).get("domains", {})
+    sizes = list(zip(values.get("e_we") or [], values.get("e_sn") or []))[1:_max_dom(namelist)]
+    return [(int(nx) - 1) * (int(ny) - 1) for nx, ny in sizes]
+
+
 def _resolve_options(request: Mapping[str, Any], bundle, *, restarting: bool) -> dict[str, Any]:
     iau = request.get("iau")
     mode = request.get("iau_mode")
     fields = request.get("iau_fields")
     window = request.get("iau_window_seconds")
     boundary = request.get("iau_boundary")
-    if mode in NAMED_GAP_MODES:
-        raise _refuse(NAMED_GAP_MODES[mode])
     if mode == "oneshot" and iau == "on":
         raise _refuse("--iau on with --iau-mode oneshot: oneshot inserts the whole increment at the start, "
                       "which is --iau off")
@@ -227,12 +227,13 @@ def _resolve_options(request: Mapping[str, Any], bundle, *, restarting: bool) ->
                             ("--iau-boundary", boundary)):
             if value is not None:
                 raise _refuse(f"{flag} shapes an IAU window and this run inserts the analysis at once")
-        return {"on": False, "mode": "oneshot", "selected": "explicit" if (iau or mode) else "bundle default"}
+        return {"on": False, "mode": "oneshot",
+                "selected": "explicit" if (iau or mode) else "bundle default"}
     if window is not None and not (float(window) > 0):
         raise _refuse(f"--iau-window-seconds {window} must be positive")
     if boundary is not None and restarting:
         raise _refuse("--iau-boundary chooses a cold start's boundary; a restart reads its own boundary at "
-                      "the restart instant (named gap G8b)")
+                      "the restart instant")
     return {"on": True, "mode": "3d", "fields": fields or DEFAULT_FIELDS,
             "boundary": boundary or DEFAULT_BOUNDARY,
             "window_seconds": float(window if window is not None else bundle.iau_window_seconds),
@@ -242,11 +243,11 @@ def _resolve_options(request: Mapping[str, Any], bundle, *, restarting: bool) ->
                              "default")}
 
 
-#: G9b: how the dry-mass part of a 3d IAU (MU and its balanced geopotential share) enters the
+#: How the dry-mass part of a 3d IAU (MU and its balanced geopotential share) enters the
 #: leg.  ``spread``: after each model step whose interval overlaps the window, the step's share
 #: of it (overlap / window, the weights summing to one exactly), pressure and density
 #: re-diagnosed -- the surface-pressure increment reaches its endpoint at the window end like
-#: every other field.  ``at-once``: all of it at the window start (the behaviour before G9b).
+#: every other field.  ``at-once``: all of it at the window start.
 #: Breakage ``spread`` removes: the whole MU increment (interior RMS 58 Pa, range -735/+1070 Pa,
 #: column interfaces moved up to 103 m, derecho cycle) went in at one instant while every other
 #: field was forced over 600 s, a mass/wind imbalance shed as gravity waves at the leg start.
@@ -275,7 +276,7 @@ def split_increment(increment: Mapping[str, Any], *, mode: str, fields: str, bac
     * ``MU`` when it moves: the RK forcing has no dry-mass slot with the mass term every
       coupled tendency would need, so the surface-pressure increment and its hydrostatically
       balanced geopotential share are carried apart from the RK forcing (``at_once``); the door
-      spreads them over the same window after each model step (G9b, :data:`MASS_MODES`), or
+      spreads them over the same window after each model step (:data:`MASS_MODES`), or
       puts them in at the window start when ``WOOF_IAU_MASS=at-once``;
     * the hydrometeor masses and numbers under ``--iau-fields dynamics``.
     """
@@ -292,7 +293,7 @@ def split_increment(increment: Mapping[str, Any], *, mode: str, fields: str, bac
         record["mass_at_window_start"] = (
             "MU moves; the RK forcing has no dry-mass slot, so the surface-pressure increment and its "
             "balanced geopotential share are carried apart: spread over the window after each step "
-            "(G9b, WOOF_IAU_MASS=spread, the default) unless the hydrometeors also go in at once, "
+            "(WOOF_IAU_MASS=spread, the default) unless the hydrometeors also go in at once, "
             "else at the window start")
     else:
         record["mass"] = "MU is zero everywhere: the dry mass does not move and nothing is forced for it"
@@ -418,22 +419,22 @@ def resolve(request: Mapping[str, Any], *, directory: Path, outdir: Path, run_se
     except BundleRefusal as error:
         raise _refuse(str(error)) from None
     inputs = _run_inputs(directory)
-    if _max_dom(inputs["namelist.input"]) > 1 or any(directory.glob("wrfinput_d0[2-9]")):
-        raise _refuse("the run has nests; an analysis into nests and IAU carried into a nest are named gap G7, so the door starts single-domain runs and "
-                      "refuses rather than start the nests from the unanalysed parent")
     restarting = restart is not None or restart_from is not None
     if restart is not None and restart_from is not None:
         raise _refuse("--restart and --restart-from both name the state to continue")
-    options = _resolve_options(request, bundle, restarting=restarting)
-    if options["on"] and run_seconds is not None and options["window_seconds"] > float(run_seconds) + 1e-6:
-        raise _refuse(f"the IAU window is {options['window_seconds']:g} s and the run {float(run_seconds):g} s; "
-                      "the forecast would end with part of the increment never applied (G10)")
     work_root = request.get("analysis_work")
     digest = bundle.manifest_sha256
     work = (Path(work_root) if work_root is not None else
-            Path(outdir).expanduser().absolute().with_name(Path(outdir).name + ".analysis-work") / digest[:16])
+            _work_root(outdir) / digest[:16])
     work = work.absolute()
     plan_path = work / PLAN
+    # The same command on this run's own checkpoint goes on with the start it made, so what only a new start takes
+    # (--iau-boundary, an analysis without an increment) is no contradiction there.
+    resuming = restart is not None and plan_path.is_file()
+    options = _resolve_options(request, bundle, restarting=restarting and not resuming)
+    if options["on"] and run_seconds is not None and options["window_seconds"] > float(run_seconds) + 1e-6:
+        raise _refuse(f"the IAU window is {options['window_seconds']:g} s and the run {float(run_seconds):g} s; "
+                      "the forecast would end with part of the increment never applied")
     if plan_path.is_file():
         existing = json.loads(plan_path.read_text(encoding="utf-8"))
         if restart is None:
@@ -464,9 +465,14 @@ def resolve(request: Mapping[str, Any], *, directory: Path, outdir: Path, run_se
         raise
 
 
+def _work_root(outdir: Path) -> Path:
+    return Path(outdir).expanduser().absolute().with_name(Path(outdir).name + ".analysis-work")
+
+
 def _write_plan(bundle, options, *, request, directory, inputs, outdir, work, restart, restart_from,
                 soil_source, parse_forecast_args, check_run) -> dict[str, Any]:
-    from woof.io.analysis_bundle import BundleRefusal, read_increment, write_background
+    from woof.io.analysis_bundle import (BundleRefusal, _patched_copy, moist_theta_updates, read_increment,
+                                          write_background)
     from woof.da import analysis_boundary as wrfbdy_update
 
     record: dict[str, Any] = {"options": dict(options)}
@@ -517,7 +523,14 @@ def _write_plan(bundle, options, *, request, directory, inputs, outdir, work, re
                 split_job = _beside(_split_to_file, increment_read, bundle, options, background,
                                     hypsometric_opt, inputs["wrfinput_d01"], work)
         else:
-            _place(bundle.analysis, run_directory / "wrfinput_d01")
+            # A bundle another tool wrote may hold the analysed T beside the background's THM, which is what a
+            # moist-theta run starts from.
+            moist = moist_theta_updates(bundle.analysis)
+            if moist:
+                _patched_copy(bundle.analysis, run_directory / "wrfinput_d01", moist)
+                record["moist_theta"] = "made from the analysis's T and QVAPOR"
+            else:
+                _place(bundle.analysis, run_directory / "wrfinput_d01")
         start_file = run_directory / "wrfinput_d01"
         # The boundary's first record is the coupling of what it pairs with (WRFDA
         # da_update_bc when that is not the wrfinput it was made from): for a direct insertion
@@ -526,7 +539,7 @@ def _write_plan(bundle, options, *, request, directory, inputs, outdir, work, re
         # reaches the western and eastern rims, 600 s window): the background boundary left a
         # 3000 m vertical-velocity difference from no-DA of at most 0.050 m/s at +15 min (rms
         # 0.0031), the analysis boundary with its zone left to it 0.095 m/s (rms 0.0046), both
-        # on the rims.  Neither ramps the rim with the window (named gap G8i).
+        # on the rims.  Neither ramps the rim with the window.
         onto = "analysis" if start == "direct-insertion" else options["boundary"]
         target = bundle.analysis if onto == "analysis" else start_file
         try:
@@ -548,7 +561,23 @@ def _write_plan(bundle, options, *, request, directory, inputs, outdir, work, re
                 # boundary_pair_file), and the forcing leaves the boundary zone to the boundary.
                 boundary_pair_file = str(bundle.analysis)
                 derived["boundary-pair"] = {"path": boundary_pair_file, "sha256": _sha(bundle.analysis)}
-            for name in ("namelist.input", "wrfinput_d01", "wrfbdy_d01"):
+            if start == "iau":
+                # every nest starts before the analysis as the outer domain does, and is forced over the same window
+                for number in range(2, _max_dom(inputs["namelist.input"]) + 1):
+                    own = directory / f"wrfinput_d{number:02d}"
+                    if own.is_file():
+                        _place(own, run_directory / own.name)
+                        record.setdefault("nests", {})[f"d{number:02d}"] = {
+                            "start": "its own file; the increment enters over the window"}
+            elif _max_dom(inputs["namelist.input"]) > 1:
+                from woof.da.analysis_nests import write_nest_starts
+                try:
+                    record["nests"] = write_nest_starts(
+                        inputs["namelist.input"], directory, bundle.analysis, run_directory,
+                        valid_time=bundle.valid_time, hypsometric_opt=hypsometric_opt)
+                except BundleRefusal as error:
+                    raise _refuse(f"a nest's start: {error}") from None
+            for name in ("namelist.input", "wrfbdy_d01", *sorted(p.name for p in run_directory.glob("wrfinput_d??"))):
                 path = run_directory / name
                 derived[f"run/{name}"] = {"path": str(path), "sha256": _sha(path)}
         except BaseException:
@@ -590,7 +619,7 @@ def _write_plan(bundle, options, *, request, directory, inputs, outdir, work, re
         "restart": None if restart is None else str(Path(restart).resolve()),
         "restart_from": None if restart_from is None else str(Path(restart_from).resolve()),
         "hypsometric_opt": hypsometric_opt, "forcing": forcing, "derived": derived, "record": record,
-        "boundary_pair_file": boundary_pair_file,
+        "boundary_pair_file": boundary_pair_file, "nest_cells": _nest_cells(inputs["namelist.input"]),
         "forecast_defaults": defaults,
     }
     _atomic_json(work / PLAN, plan)
@@ -732,7 +761,7 @@ def plan_from_exchange(exchange, request: Mapping[str, Any] | None = None, *, hy
     options = _resolve_options(request, view, restarting=True)
     if options["on"] and run_seconds is not None and options["window_seconds"] > float(run_seconds) + 1e-6:
         raise _refuse(f"the IAU window is {options['window_seconds']:g} s and the run {float(run_seconds):g} s; "
-                      "the forecast would end with part of the increment never applied (G10)")
+                      "the forecast would end with part of the increment never applied")
     record: dict[str, Any] = {"options": dict(options)}
     metadata = exchange.metadata
     if run_grid is not None:
@@ -834,10 +863,9 @@ class _StreamedDoorSteps:
     THE BREAKAGE IT CLOSES.  On the tiled road the root's ``DomainState`` is
     the snapshot its store was filled from and nothing integrates it
     (``StreamedDomain.refresh_state``).  The door's per-step acts read and
-    wrote that snapshot: the dry-mass share of the window (G9b) went into a
+    wrote that snapshot: the dry-mass share of the window went into a
     state no step reads, so the mass increment never reached the model while
-    G9b counted it applied, and the balance series (MASPT, the G4 promotion
-    input) differenced a state that never moved.  Here both act on the
+    it was counted as applied, and the balance series (MASPT) differenced a state that never moved.  Here both act on the
     compute windows the sweep steps (:class:`woof.da.iau.IauSweepLease`):
     the share is added to each window right after its step, before the
     scatter, with the resident words (:meth:`IncrementalUpdate.apply_window`),
@@ -869,7 +897,7 @@ class _StreamedDoorSteps:
             clock = self.clock
             if clock is None:
                 raise _refuse("a streamed root without a domain clock: the dry-mass share of the IAU window "
-                              "has no step interval to be measured on (G9b)")
+                              "has no step interval to be measured on")
             # the tree runner's post-step model_seconds: the clock still holds the step's start
             before = float(door._mass_last)
             after = (clock.ticks + clock.step_ticks) / clock.tick_den
@@ -984,6 +1012,7 @@ class AnalysisInitialization:
         self._observe_streamed = None
         self._streamed = None
         self._root_grid = None
+        self._nests = None
         # What apply_door_plan reads from the door's files (the increment split; on a restart start, the rebuilt
         # background's dycore fields for the background match), read on a host thread from here, beside the
         # model's construction and the restore, instead of on the stepping thread after them.  Breakage it
@@ -1004,6 +1033,11 @@ class AnalysisInitialization:
 
     def __getattr__(self, name):
         return getattr(self.__dict__["_base"], name)
+
+    @staticmethod
+    def loads_store_direct(exp) -> bool:
+        """The increment is laid over the whole restored domain on the card."""
+        return False
 
     def restore_domain(self, domain, grid, bundle, **kwargs):
         return self._base.restore_domain(domain, grid, bundle, **kwargs)
@@ -1030,7 +1064,7 @@ class AnalysisInitialization:
 
         Each term is what :meth:`apply_door_plan` allocates and keeps for the leg, from the
         split's own shapes: the IAU forcing at the state's float32
-        (:class:`woof.da.iau.IauForcing`), the G9b dry-mass increment in float64
+        (:class:`woof.da.iau.IauForcing`), the dry-mass increment in float64
         (:meth:`woof.da.iau.IncrementalUpdate._upload`) and the balance probe's three surface
         planes on the tiled road (:class:`_StreamedDoorSteps`).  An at-once insertion's words
         are released once it is in, so they hold nothing through the steps.  A resume past the
@@ -1052,6 +1086,11 @@ class AnalysisInitialization:
             terms["IAU forcing (float32)"] = 4 * sum(math.prod(shape) for shape in spread.values())
         if "MU" in at_once and mass_mode() == "spread" and set(at_once) <= {"MU", "PH"}:
             terms["dry-mass increment (float64)"] = 8 * sum(math.prod(shape) for shape in at_once.values())
+        columns = int(grid.get("nx") or 0) * int(grid.get("ny") or 0)
+        nests = sum(self.plan.get("nest_cells") or [])
+        if nests and columns:
+            held = sum(value for name, value in terms.items() if "increment" in name or "forcing" in name)
+            terms["the same in every nest"] = int(held * nests / columns)
         return terms
 
     # -- the door's acts ----------------------------------------------------
@@ -1130,8 +1169,6 @@ class AnalysisInitialization:
         if nodes is None:
             nodes = {int(node.cfg.grid_id): node for node in model.walk_parent_first()}
         root = nodes[min(nodes)]
-        if len(nodes) != 1:
-            raise _refuse("the restored tree has nests; named gap G7")
         state, cfg = root.state, root.cfg.run
         valid = parse_valid_time(self.plan["valid_time"])
         t0 = float((valid - start_time).total_seconds())
@@ -1161,7 +1198,7 @@ class AnalysisInitialization:
         mass = {}
         if options["on"] and "MU" in at_once:
             if mass_mode() == "spread" and set(at_once) <= {"MU", "PH"}:
-                # G9b: the dry mass and its balanced geopotential share follow the window
+                # the dry mass and its balanced geopotential share follow the window
                 mass, at_once = dict(at_once), {}
                 self._receipt["mass"] = {"mode": "spread", "fields": sorted(mass)}
             else:
@@ -1181,7 +1218,7 @@ class AnalysisInitialization:
         if options["on"] and t0 + float(options["window_seconds"]) > float(run_seconds) + 1e-6:
             raise _refuse(f"the IAU window ends at {t0 + float(options['window_seconds']):g} s and the run at "
                           f"{float(run_seconds):g} s; the forecast would end with part of the increment never "
-                          "applied (G10)")
+                          "applied")
         # The balance series (woof.da.maspt): the domain-mean surface-pressure tendency of the
         # first hour from this instant, per step, with the insertion's own jump when something
         # goes in now.  It reads the state and writes nothing.
@@ -1238,6 +1275,15 @@ class AnalysisInitialization:
                 self._receipt["mass"]["resumed_fraction"] = self._mass.applied_fraction
             elif mass:
                 self._receipt["mass"]["note"] = "the restart is past the window; the mass increment is in the state"
+        if len(nodes) > 1 and forcing_plan is not None:
+            from woof.da.analysis_nests import NestActs
+
+            self._nests = NestActs(
+                nodes, at_once, spread, mass, start=t0,
+                window=float(options["window_seconds"]) if options["on"] else None,
+                provenance={"door": RECEIPT_SCHEMA, "bundle": self.plan["bundle"]["manifest_sha256"]},
+                work=None if self.plan.get("form") == IN_MEMORY else Path(self.plan["work"]))
+            self._nests.begin(first=bool(first), elapsed=elapsed)
         self._balance.prime(state)
         self._observe = self._balance.observer(state, start_seconds=elapsed)
         # The tiled road (a leg that does not fit the card resident streams through host memory):
@@ -1327,6 +1373,11 @@ class AnalysisInitialization:
                 self._mass.steps += 1
         if self._observe is not None and int(grid_id) == int(self._root_grid):
             (self._observe_streamed if streamed else self._observe)(float(model_seconds))
+        if self._nests is not None:
+            if int(grid_id) == int(self._root_grid):
+                self._nests.follow(elapsed=float(model_seconds))
+            else:
+                self._nests.after_step(int(grid_id), float(model_seconds))
 
     def run_report_blocks(self, model) -> dict[str, Any]:
         """The receipt's ``analysis_bundle`` block; refuses a window the run left unfinished."""
@@ -1350,7 +1401,7 @@ class AnalysisInitialization:
                 # mass spread is checked here: a leg past the window with part of MU missing fails
                 raise IauError(f"the run reached {reached:g} s, past the IAU window's end "
                                f"{mass.end_seconds:g} s, with {mass.applied_fraction!r} of the dry-mass "
-                               "increment applied (G9b)")
+                               "increment applied")
         if self._forcing is not None:
             forcing = self._forcing
             receipt["iau_forcing"] = forcing.receipt()
@@ -1360,13 +1411,15 @@ class AnalysisInitialization:
                 from woof.da.iau import IauError
 
                 raise IauError(f"the run reached {reached:g} s, past the IAU window's end {end:g} s, with "
-                               f"{forcing.applied_fraction!r} of the increment applied (G10)")
+                               f"{forcing.applied_fraction!r} of the increment applied")
+        if self._nests is not None:
+            receipt["nests"] = self._nests.report()
         return {"analysis_bundle": receipt}
 
     def retire_window(self, model) -> dict[str, Any]:
         """Close this analysis on a model that integrates on (a resident member session).
 
-        The door's own G10 check (:meth:`run_report_blocks`) at the window's end, then the
+        The door's own whole-increment check (:meth:`run_report_blocks`) at the window's end, then the
         forcing detached, so the next analysis attaches its own.  THE BREAKAGE IT PREVENTS: a
         session that attached the next analysis over a window still open would either be
         refused by :func:`woof.da.iau.attach` or, detaching early, drop part of the increment
@@ -1381,7 +1434,7 @@ class AnalysisInitialization:
             reached = float(state.elapsed_seconds)
             if reached < end - 1e-6:
                 raise _refuse(f"the IAU window ends at {end:g} s and the model is at {reached:g} s; a window is "
-                              "retired at its end, with all of its increment applied (G10)")
+                              "retired at its end, with all of its increment applied")
         receipt = self.run_report_blocks(model)["analysis_bundle"]
         if self._forcing is not None:
             if getattr(state, iau.IAU_STATE_ATTRIBUTE, None) is not self._forcing:
@@ -1391,6 +1444,9 @@ class AnalysisInitialization:
             receipt["retired_at_seconds"] = float(state.elapsed_seconds)
         if vars(state).get(iau.IAU_AFTER_STEP_ATTRIBUTE) is self._streamed and self._streamed is not None:
             delattr(state, iau.IAU_AFTER_STEP_ATTRIBUTE)
+        if self._nests is not None:
+            for number in list(self._nests.acts):
+                self._nests.detach(number)
         return receipt
 
 

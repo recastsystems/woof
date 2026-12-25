@@ -102,7 +102,10 @@ def run(args):
         with (args.fixtures/(scenario+"-surface.csv")).open() as f: surface=next(csv.DictReader(f))
         before,after=rows[:len(rows)//2],rows[len(rows)//2:]
         if capture is None:
-            pressure,theta,phi,reconstruction=_reconstruct_entry_state(xp,before,max_pressure_ulps=0)
+            # The default's Exner power is the card's binary32 one: at some levels no theta gives the fixture's
+            # temperature back at the fixture's pressure, and one a few units in the last place off does.
+            pressure,theta,phi,reconstruction=_reconstruct_entry_state(
+                xp,before,max_pressure_ulps=0 if requested_numerics=="strict" else 64)
         else:
             # A native capture must retain the actual pressure AND theta.
             # The synthetic fixtures instead invert their module-entry T.

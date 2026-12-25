@@ -180,6 +180,35 @@ def test_the_larger_parts_and_their_adjoint_belong_together(numpy_for_cupy):
         assert np.allclose(spread, named, rtol=0.06)
 
 
+def test_a_spread_by_height_holds_over_high_ground(numpy_for_cupy):
+    """Levels lie closer over high ground: every cell has the spread the recipe names at its own heights, on one card and split."""
+    from types import SimpleNamespace as NS
+
+    from woof_rda.engines.fourdvar.true_spread import LargeParts, column_heights, column_of_all_ranks
+
+    ground = np.linspace(0.0, 3265.0, 30)
+    eta = np.linspace(0.004, 1.0, 9) ** 1.5
+    z = eta[None, :] * (20000.0 - ground)[:, None]
+    by = [[0, 1.0], [1500, 1.6], [6000, 0.5], [12000, 1.2]]
+    P = LargeParts(lambda dx, corr: Coarse(dx, corr, 9), [{**PART, "u": by, "v": 0.7}], column_heights(z), z)
+    units = np.eye(P.coarse_size)
+    given = np.sqrt(sum(P.fwd(e, 0) ** 2 for e in units))
+    assert np.allclose(given, [by_height(by, row) for row in z], rtol=1e-5)
+    assert np.allclose(np.sqrt(sum(P.fwd(e, 1) ** 2 for e in units)), 0.7, rtol=1e-5)
+    rng = np.random.default_rng(6)
+    a, b = rng.standard_normal(P.coarse_size), rng.standard_normal(z.shape)
+    assert abs(np.sum(P.fwd(a, 0) * b) - np.sum(a * P.adj(b, 0))) < 1e-5 * np.linalg.norm(P.fwd(a, 0)) * np.linalg.norm(b)
+    order = rng.permutation(30)
+    parts = [order[:11], order[11:]]
+    whole, middle = z[:, 4], column_heights(z)
+    seen = []
+    for p in parts:
+        turn = iter((np.array([30.0]), whole))
+        comm = NS(allreduce_sum_f64=lambda x: next(turn, x))
+        seen.append(column_of_all_ranks(comm, np.concatenate([z[p], z[:3]]), p))
+    assert np.array_equal(seen[0] + seen[1], middle) and np.array_equal(middle, z[15])
+
+
 def test_each_field_can_have_its_own_depth(numpy_for_cupy):
     from woof_rda.engines.fourdvar.true_spread import LargeParts
 

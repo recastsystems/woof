@@ -1,11 +1,14 @@
 #!/bin/bash
-# G0, the tier-1 battery as the release gate runs it: two legs, the Rust test programs, and the engine tests that
-# wait for this package.
+# G0, the tier-1 battery as the release gate runs it: two legs, the Rust test programs, the engine tests that
+# wait for this package, and the both-routes run on a card.
 #
 #   G0_VENV=<venv from test_env.sh>  G0_CUPY_VENV=<venv from HEX_TEST_ENV_CUPY=1 test_env.sh> \
 #   G0_ENGINE=<woof checkout at the paired commit>  [G0_LEASE="<card lease command> --"] \
-#   bash tools/battery/g0.sh <out-dir>
+#   [WOOF_HEX_EVIDENCE=<the private folder of measurement receipts>]  bash tools/battery/g0.sh <out-dir>
 #
+# WOOF_HEX_EVIDENCE  a tree without evidence/ (the public export) skips the checks of the card-type, card-memory,
+#        time-step and regional tables against their measurements (60 in 0.7.14); naming the private folder runs
+#        them in both legs (tests/conftest.py links its entries in for the session).
 # Leg A  the CPU leg: cpu_files.txt, -m "not gpu and not bigcard and not assets", WOOF_HEX_NO_LOCAL_GPU=1, no
 #        CuPy (what a GitHub-hosted runner runs).
 # Leg B  the same files and selector in a venv with cupy-cuda13x and torch, with a CUDA card visible (G0_LEASE
@@ -14,6 +17,11 @@
 # Pair   the engine tests in engine_pair_tests.txt, run from G0_ENGINE with this tree's src first on the path, in
 #        the CuPy venv: they skip in the engine's own battery ("the hex package gate runs it"), so this is the
 #        only place they run.
+# Routes tools/both_routes_gate.py, every capability family once on each physics route and the timed local time
+#        stepping leg. G0_ROUTES="<its options>" runs it here, after the test legs (HEX_GPU_LEASE wraps its card steps):
+#        "--staged GFS_DIR --geog WPS_GEOG --best-track IBTRACS.csv --storm-staged GFS_F000 --clean". Or
+#        G0_ROUTES_RECEIPT=<both-routes.json> names a run already made of this same source. With neither, or with a
+#        leg that failed, the gate is red: a tree is not releasable on tests alone.
 # Both legs and the pairing get the Rust programs from rust_test_tools.sh (built from G0_ENGINE and rust/).
 # The verdict is g0_summary.py over all three junit files: failed in any leg = failed; skipped only when every
 # leg skipped it.
@@ -65,4 +73,19 @@ echo "exit $?" >> "$out/pair.txt"
     --json "$out/g0.json" > "$out/g0.txt" 2>&1
 rc=$?
 cat "$out/g0.txt" | head -12
+
+receipt=${G0_ROUTES_RECEIPT:-}
+if [ -z "$receipt" ] && [ -n "${G0_ROUTES:-}" ]; then
+    # shellcheck disable=SC2086
+    PYTHONPATH="$tree/src" "$G0_CUPY_VENV/bin/python" tools/both_routes_gate.py --work "$out/routes" $G0_ROUTES \
+        > "$out/routes.txt" 2>&1
+    receipt=$out/routes/both-routes.json
+fi
+if ! PYTHONPATH="$tree/src" "$G0_VENV/bin/python" tools/both_routes_gate.py --check "${receipt:-$out/routes/both-routes.json}" \
+        > "$out/routes-check.txt" 2>&1; then
+    echo "BOTH ROUTES: RED"; head -20 "$out/routes-check.txt"
+    [ "$rc" -eq 0 ] && rc=1
+else
+    cat "$out/routes-check.txt"
+fi
 exit $rc

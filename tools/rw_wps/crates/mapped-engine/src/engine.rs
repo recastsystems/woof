@@ -573,6 +573,77 @@ pub fn decode_collection_or_unmatched(
     files: &[String],
     progress: &mut dyn FnMut(Value),
 ) -> Result<std::result::Result<DecodedCollection, crate::refusal::Refusal>> {
+    decode_collection_within(mapping, files, progress, None)
+}
+
+/// The window a companion's files are decoded over: the one granted to the
+/// primary, on the primary's own axes, and the fields that only that window
+/// of them is read of ([`companion_window_fields`]).
+pub struct CompanionWindow<'a> {
+    pub latitude: &'a [f64],
+    pub longitude: &'a [f64],
+    pub window: &'a crate::window::Window,
+    pub fields: std::collections::BTreeSet<String>,
+}
+
+/// The fields of a companion that may be decoded over the primary's window.
+///
+/// A level stacked above the primary's top is joined to a primary field, so
+/// it follows that field: over the window where the primary decoded it so
+/// (`primary_fields`), whole where it did not.  A lent column joins nothing
+/// and is published over the window, unless a derivation of the primary
+/// reads it.  Either way nothing in the companion's own mapping may read it
+/// beside a full-grid field ([`decode_window_candidates`]).
+///
+/// Named breakage this prevents: every member of a REFS ensemble held the
+/// whole-US columns of its companion, 11.3 GB for one valid time of a
+/// 240 x 220 domain, so few members could be prepared side by side.
+pub fn companion_window_fields(
+    donor: &Mapping,
+    primary: &Mapping,
+    primary_fields: &std::collections::BTreeSet<String>,
+    window: &crate::window::Window,
+    stacked: &[String],
+    lent: &[String],
+) -> Result<std::collections::BTreeSet<String>> {
+    if donor.format()? != "grib2" || normalizes_the_grid(donor) || !same_declared_grid(primary, donor)? {
+        return Ok(std::collections::BTreeSet::new());
+    }
+    let read = derivation_operands(primary, &primary.fields()?)?;
+    let mut wanted: std::collections::BTreeSet<String> =
+        stacked.iter().filter(|name| primary_fields.contains(*name)).cloned().collect();
+    wanted.extend(window.for_inventory(lent).fields.into_iter().filter(|name| !read.contains(name)));
+    let (candidates, _) = decode_window_candidates(donor, &std::collections::BTreeSet::new())?;
+    Ok(wanted.intersection(&candidates).cloned().collect())
+}
+
+/// Whether two mappings read one grid: a projected grid's axes count from its
+/// own first point, so two grids of one size and spacing have the same axes
+/// wherever they lie, and the declared parameters say which it is.
+fn same_declared_grid(primary: &Mapping, donor: &Mapping) -> Result<bool> {
+    let (p, d) = (primary.grid_declaration()?, donor.grid_declaration()?);
+    Ok((!p.is_projected() && !d.is_projected())
+        || (p.family == d.family && p.parameters == d.parameters && p.rotated == d.rotated))
+}
+
+/// Whether a mapping moves its records to another grid in assembly, where a
+/// rectangle of the published grid is not one of the assembled grid.
+fn normalizes_the_grid(mapping: &Mapping) -> bool {
+    mapping.doc.get("coordinates")
+        .and_then(|n| n.get("horizontal")).and_then(|n| n.get("normalization"))
+        .and_then(|n| n.as_str())
+        .is_some_and(|v| ["coarsest_exact_subset", "largest_common_finite_rectangle"].contains(&v))
+}
+
+/// [`decode_collection_or_unmatched`], with the fields `within` names decoded
+/// over its window alone when the files are on its axes.  A field decoded
+/// that way carries the window's shape; files on other axes are decoded whole.
+pub fn decode_collection_within(
+    mapping: &Mapping,
+    files: &[String],
+    progress: &mut dyn FnMut(Value),
+    within: Option<&CompanionWindow<'_>>,
+) -> Result<std::result::Result<DecodedCollection, crate::refusal::Refusal>> {
     let format = mapping.format()?.to_owned();
     if format == "netcdf" {
         progress(json!({"event": "decode_netcdf", "files": files.len()}));
@@ -595,7 +666,7 @@ pub fn decode_collection_or_unmatched(
         use rayon::prelude::*;
         files
             .par_iter()
-            .map(|source| decode_one_object(mapping, source, &declaration))
+            .map(|source| decode_one_object(mapping, source, &declaration, within))
             .collect()
     });
     // Drained in order, so both the progress stream and the refusal are
@@ -629,7 +700,14 @@ pub fn decode_collection_or_unmatched(
             selector_identity_refusal(mapping, &identity_pins, files, inventoried)?,
         )));
     }
-    assemble_grib(mapping, &records).map(Ok)
+    // The window only where records were decoded over it: files on other
+    // axes were decoded whole.
+    let window = within
+        .filter(|_| records.iter().any(|record| {
+            record.values.shape() != [record.latitude.len(), record.longitude.len()]
+        }))
+        .map(|within| (within.window.rows, within.window.columns));
+    crate::assemble::assemble_grib_within(mapping, &records, window).map(Ok)
 }
 
 /// What ONE input object's inventory pass produced.
@@ -1151,6 +1229,11 @@ impl<'a> DecodeStream<'a> {
         self.decode_window.as_ref()
     }
 
+    /// The fields decoded over [`DecodeStream::decode_window`] alone.
+    pub fn window_fields(&self) -> &std::collections::BTreeSet<String> {
+        &self.decode_fields
+    }
+
     /// Ask for the atmospheric window from Section 3 alone, before a
     /// single record is unpacked.
     ///
@@ -1182,9 +1265,7 @@ impl<'a> DecodeStream<'a> {
         // the first record is not a rectangle on every published grid.
         // Decode these records in their own coordinates, normalize them
         // in assembly, then let the writer request its canonical crop.
-        if mapping.doc.get("coordinates")
-            .and_then(|n| n.get("horizontal")).and_then(|n| n.get("normalization"))
-            .and_then(|n| n.as_str()).is_some_and(|v| ["coarsest_exact_subset", "largest_common_finite_rectangle"].contains(&v)) {
+        if normalizes_the_grid(mapping) {
             return Ok(());
         }
         let first_key = self.keys[0].clone();
@@ -1205,18 +1286,10 @@ impl<'a> DecodeStream<'a> {
         // A projected grid's canonical axes and grid document come from
         // its declaration, checked against Section 3 here, exactly as the
         // frame header states them after the decode (`frames::source_grid`).
-        let (latitude, longitude) = if declaration.is_projected() {
-            let Some(axes) =
-                crate::grib::declared_lambert_axes(message, index, declaration, &object.source)
-            else {
-                return Ok(());
-            };
-            axes
-        } else {
-            let Ok(axes) = crate::grib::regular_latlon_axes(message) else {
-                return Ok(());
-            };
-            (axes.latitude, axes.longitude)
+        let Some((latitude, longitude)) =
+            message_axes(message, index, declaration, &object.source)
+        else {
+            return Ok(());
         };
         let (candidates, watch) = decode_window_candidates(mapping, keep_whole)?;
         let mut inventory: Vec<String> = Vec::new();
@@ -1782,20 +1855,7 @@ pub fn decode_window_candidates(
     if !pressure_ladder_survives_window(mapping, &fields)? {
         whole.insert("air_pressure".to_owned());
     }
-    for field in &fields {
-        let Some(derivation) = field.derivation() else { continue };
-        let operation = mapping.derivation(derivation).ok_or_else(|| {
-            crate::refusal::mapping_invalid(format!(
-                "field {} names unknown derivation '{derivation}'",
-                field.name
-            ))
-        })?;
-        if let Some(names) =
-            crate::derive::derivation_dependencies(operation, mapping.vertical()?, &field.name)?
-        {
-            whole.extend(names);
-        }
-    }
+    whole.extend(derivation_operands(mapping, &fields)?);
     let required: std::collections::BTreeSet<String> =
         mapping.required_field_names()?.into_iter().collect();
     let mut watch: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -1827,6 +1887,29 @@ pub fn decode_window_candidates(
         }
     }
     Ok((candidates, watch))
+}
+
+/// Every field a derivation of `mapping` reads.
+fn derivation_operands(
+    mapping: &Mapping,
+    fields: &[crate::model::FieldSpec<'_>],
+) -> Result<std::collections::BTreeSet<String>> {
+    let mut read = std::collections::BTreeSet::new();
+    for field in fields {
+        let Some(derivation) = field.derivation() else { continue };
+        let operation = mapping.derivation(derivation).ok_or_else(|| {
+            crate::refusal::mapping_invalid(format!(
+                "field {} names unknown derivation '{derivation}'",
+                field.name
+            ))
+        })?;
+        if let Some(names) =
+            crate::derive::derivation_dependencies(operation, mapping.vertical()?, &field.name)?
+        {
+            read.extend(names);
+        }
+    }
+    Ok(read)
 }
 
 /// Whether `air_pressure` may be decoded over the window and still state
@@ -2039,6 +2122,7 @@ fn decode_one_object(
     mapping: &Mapping,
     source: &str,
     declaration: &crate::model::GridDeclaration,
+    within: Option<&CompanionWindow<'_>>,
 ) -> FileOutcome {
     #[allow(clippy::type_complexity)]
     let opened = (|| -> Result<(
@@ -2063,14 +2147,56 @@ fn decode_one_object(
             // decoded from it.  The serial path parsed the same bytes a
             // second time inside `grib2_records`, holding two parsed
             // copies of a half-gigabyte object at the peak.
-            records: crate::grib::grib2_records(&file, source, &wanted, declaration).map(
-                |mut records| {
-                    crate::grib::alias_records(&aliases, &mut records);
-                    records
-                },
-            ),
+            records: records_of_object(mapping, &file, source, &wanted, declaration, &aliases, within),
         },
     }
+}
+
+/// The wanted records of one parsed object, those of `within`'s fields over
+/// its window when this object is on its axes.
+fn records_of_object(
+    mapping: &Mapping,
+    file: &grib_core::grib2::Grib2File,
+    source: &str,
+    wanted: &[usize],
+    declaration: &crate::model::GridDeclaration,
+    aliases: &[crate::grib::RecordAlias],
+    within: Option<&CompanionWindow<'_>>,
+) -> Result<Vec<GribRecord>> {
+    let within = within.filter(|within| {
+        !within.fields.is_empty() && wanted.first().is_some_and(|index| {
+            message_axes(&file.messages[*index], *index, declaration, source)
+                .is_some_and(|(latitude, longitude)| {
+                    latitude == within.latitude && longitude == within.longitude
+                })
+        })
+    });
+    let ladder = std::collections::BTreeSet::new();
+    let windowed = match within {
+        Some(within) => windowed_records(mapping, file, wanted, aliases, &within.fields)?,
+        None => std::collections::BTreeSet::new(),
+    };
+    let record_window = within.map(|within| crate::grib::RecordWindow {
+        rows: within.window.rows, columns: within.window.columns, records: &windowed, ladder: &ladder,
+    });
+    let mut records =
+        crate::grib::grib2_records_within(file, source, wanted, declaration, record_window.as_ref())?;
+    crate::grib::alias_records(aliases, &mut records);
+    Ok(records)
+}
+
+/// The canonical axes one message is published on, `None` when its grid is
+/// neither the declared projection nor a regular latitude/longitude grid.
+fn message_axes(
+    message: &grib_core::grib2::Grib2Message,
+    index: usize,
+    declaration: &crate::model::GridDeclaration,
+    source: &str,
+) -> Option<(Vec<f64>, Vec<f64>)> {
+    if declaration.is_projected() {
+        return crate::grib::declared_lambert_axes(message, index, declaration, source);
+    }
+    crate::grib::regular_latlon_axes(message).ok().map(|axes| (axes.latitude, axes.longitude))
 }
 
 /// `mapped_source._selector_identity_refusal`.

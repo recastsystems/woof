@@ -5,6 +5,9 @@
 // See licenses/LICENSE-t-route.txt and licenses/NOTICE-t-route-reservoirs.txt.
 #ifndef GPUWM_NEXTGEN_RESERVOIRS_CUH
 #define GPUWM_NEXTGEN_RESERVOIRS_CUH
+// The unit keeps its widths on a default run (gpuwm.fp32): REAL32 but for the
+// carried stage, which binary32 cannot hold (ngen_reservoir_release says why).
+#define GPUWM_OWN_WIDTHS 1
 
 __device__ __forceinline__ double ngen_reservoir_nan() {
     return __longlong_as_double(0x7ff8000000000000LL);
@@ -18,15 +21,19 @@ __device__ __forceinline__ float ngen_reservoir_power(float depth) {
 #endif
 }
 
-__device__ __forceinline__ float ngen_reservoir_release(
-    float initial_h, float stage_h, float weir, float maximum, float wc,
+// Stage is metres above sea level: float in t-route and in strict numerics,
+// double in fast numerics. One float step of a stage at 2,000 m is 0.12 mm,
+// which on a 100 km2 lake is the water of 41 m3/s over a 300 s step: a float
+// stage rounds a smaller net inflow away (or doubles it), step after step.
+template<class Stage> __device__ __forceinline__ float ngen_reservoir_release(
+    Stage initial_h, Stage stage_h, float weir, float maximum, float wc,
     float width, float dam, float orifice, float oc, float opening) {
-    float depth = stage_h - weir;
+    float depth = float(stage_h - weir);
     if (depth > maximum - weir) depth = maximum - weir;
-    float outlet = (oc * opening) * sqrtf((2.f * 9.81f) * (stage_h - orifice));
+    float outlet = (oc * opening) * sqrtf((2.f * 9.81f) * float(stage_h - orifice));
     float spill = (wc * width) * ngen_reservoir_power(depth);
     if (initial_h > maximum)
-        return (outlet + spill) + (wc * (width * dam)) * ngen_reservoir_power(initial_h - maximum);
+        return (outlet + spill) + (wc * (width * dam)) * ngen_reservoir_power(float(initial_h - maximum));
     if (depth > 0.f) return outlet + spill;
     if (stage_h > orifice) return outlet;
     return 0.f;
@@ -35,9 +42,9 @@ __device__ __forceinline__ float ngen_reservoir_release(
 // Native argument order, omitting diagnostic-only lake number. Area is km2,
 // elevations and lengths m, opening m2, inflows and release m3/s, period s.
 // No inflow/history mutation: the network caller owns its dependency ordering.
-__device__ __forceinline__ void ngen_levelpool(
+template<class Stage> __device__ __forceinline__ void ngen_levelpool(
     float previous_inflow, float inflow, float lateral, float period,
-    float &height, float &release, float area, float weir, float maximum,
+    Stage &height, float &release, float area, float weir, float maximum,
     float wc, float width, float dam, float orifice, float oc, float opening) {
     float second_inflow = previous_inflow + ((inflow + lateral - previous_inflow) * 0.33f);
     float third_inflow = previous_inflow + ((inflow + lateral - previous_inflow) * 0.67f);
@@ -50,6 +57,33 @@ __device__ __forceinline__ void ngen_levelpool(
     float k3 = surface > 0.f ? ((third_inflow - q) / surface) * period : 0.f;
     height = height + (k1 / 4.f + 0.75f * k3);
     release = ngen_reservoir_release(height, height, weir, maximum, wc, width, dam, orifice, oc, opening);
+}
+
+// One reservoir row (parameters column-major, n rows). stage/lp_stage are the
+// unrounded carriers of fast numerics, null in strict; height is their float.
+__device__ __forceinline__ void ngen_levelpool_row(int r, int n,
+    const float *parameters, const float *previous_inflow, const float *inflow,
+    const float *lateral, float period, const float *height, float *initial_height,
+    float *lp_release, float *lp_height, const double *stage, double *lp_stage) {
+    float q;
+    initial_height[r] = height[r];
+    if (stage) {
+        double h = stage[r];
+        ngen_levelpool(previous_inflow[r], inflow[r], lateral[r], period, h, q,
+            parameters[r], parameters[n+r], parameters[2*n+r], parameters[3*n+r],
+            parameters[4*n+r], parameters[5*n+r], parameters[6*n+r],
+            parameters[7*n+r], parameters[8*n+r]);
+        lp_stage[r] = h;
+        lp_height[r] = float(h);
+    } else {
+        float h = height[r];
+        ngen_levelpool(previous_inflow[r], inflow[r], lateral[r], period, h, q,
+            parameters[r], parameters[n+r], parameters[2*n+r], parameters[3*n+r],
+            parameters[4*n+r], parameters[5*n+r], parameters[6*n+r],
+            parameters[7*n+r], parameters[8*n+r]);
+        lp_height[r] = h;
+    }
+    lp_release[r] = q;
 }
 
 struct NgenPersistenceState {

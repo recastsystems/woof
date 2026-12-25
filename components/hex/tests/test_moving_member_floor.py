@@ -197,10 +197,13 @@ def test_preparation_defaults_use_all_available_cores_and_propagate(monkeypatch)
     run = parser.parse_args(['moving', 'run', '--case', 'c', '--casedir', 'd', '--out', 'r', '--hours', '3'])
     prep = parser.parse_args(['moving', 'prepare', '--case', 'c', '--casedir', 'd'])
     assert (run.prep_threads, run.prep_tile_workers, prep.threads, prep.tile_workers) == (48, 48, 48, 48)
-    assert run.max_preparing == 2
+    assert run.max_preparing is None      # decided at the run from its free cores and memory (preparation_slots)
+    wide = parser.parse_args(['moving', 'run', '--case', 'c', '--casedir', 'd', '--out', 'r',
+                              '--hours', '3', '--max-preparing', '6'])
+    assert wide.max_preparing == 6
     with pytest.raises(SystemExit):
         parser.parse_args(['moving', 'run', '--case', 'c', '--casedir', 'd', '--out', 'r',
-                           '--hours', '3', '--max-preparing', '3'])
+                           '--hours', '3', '--max-preparing', '0'])
     env = moving_members._tool_env(run.prep_threads, run.prep_tile_workers)
     assert [env[k] for k in ('RAYON_NUM_THREADS', 'OMP_NUM_THREADS', 'RW_MPAS_TILE_WORKERS')] == ['48'] * 3
     limited = parser.parse_args(['moving', 'run', '--case', 'c', '--casedir', 'd', '--out', 'r', '--hours', '3',
@@ -320,3 +323,45 @@ def test_ready_member_refuses_uncertainty_and_next_check_escape():
     assert c.session.policy.dwell([0, -0.15], (0, 0), [40, 0], 0, 30) == 0
     ready = {'trailing': [0, -0.15], 'ahead': [0, 0.2]}
     assert c.pick_target(decision, current, 1800, ready, fix) == 'ahead'
+
+
+def test_preparation_slots_follow_the_cores_and_the_memory():
+    """--max-preparing took only 1 or 2 and the controller held it to two again with no breakage behind the number,
+    so a 96-core machine prepared two regions while a turning storm waited for a third."""
+    gib = 1 << 30
+    per = moving_run.PREPARATION_BYTES
+    assert moving_run.preparation_slots(free_cores=96, available_bytes=100 * per) == 96 // moving_run.PREPARATION_CORES
+    assert moving_run.preparation_slots(free_cores=16, available_bytes=100 * per) == 2
+    assert moving_run.preparation_slots(free_cores=96, available_bytes=3 * per + gib) == 3
+    assert moving_run.preparation_slots(free_cores=96, available_bytes=per // 2) == 1
+    assert moving_run.preparation_slots(5, free_cores=4, available_bytes=gib) == 5
+    with pytest.raises(ValueError):
+        moving_run.preparation_slots(0)
+
+
+def test_a_third_slot_prepares_a_third_region_instead_of_cancelling(tmp_path, monkeypatch):
+    c = _tracking_controller()
+    c.members_dir = tmp_path
+    c.a = SimpleNamespace(zone_carry=False, max_preparing=3, reuse_km=40,
+                          case='case.json', casedir=str(tmp_path), prep_threads=48,
+                          prep_tile_workers=48, geog=None)
+    c.state['members'] = {
+        'start': dict(status='ready', center_deg=[0, 0]),
+        'west': dict(status='preparing', center_deg=[0, -1.0], order=1, requested_wall=1),
+        'east': dict(status='preparing', center_deg=[0, 1.0], order=1, requested_wall=2)}
+    c.procs = {'prep:west': SimpleNamespace(poll=lambda: None), 'prep:east': SimpleNamespace(poll=lambda: None)}
+    stopped, events, launched = [], [], []
+    c.stop_child = stopped.append
+    c.event = lambda event, **kw: events.append((event, kw))
+    c.save = lambda: None
+    def spawn(command, stdout):
+        stdout.close()
+        proc = SimpleNamespace(poll=lambda: None)
+        launched.append(proc)
+        return proc
+    monkeypatch.setattr(moving_run, 'start_child', spawn)
+    north = c.request_member([1.0, 0], 'storm turned north')
+    assert len(launched) == 1 and not stopped
+    assert {name: m['status'] for name, m in c.state['members'].items()} == {
+        'start': 'ready', 'west': 'preparing', 'east': 'preparing', north: 'preparing'}
+    assert c.preparation_limit() == 3

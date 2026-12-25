@@ -116,7 +116,7 @@ def test_cli_creation_publishes_valid_wps_once_without_running_forecast(tmp_path
     assert result["configuration"]["config_path"] == str(out)
     assert result["forecast_started"] is False
     wps = parse_namelist_text(out.with_suffix(".namelist.wps").read_text())
-    assert wps["share"]["interval_seconds"] == [10800]
+    assert wps["share"]["interval_seconds"] == [3600]
     assert wps["share"]["max_dom"] == [2]
     assert wps["geogrid"]["parent_grid_ratio"] == [1, 4]
     assert len(list(tmp_path.iterdir())) == 3

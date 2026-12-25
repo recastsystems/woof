@@ -197,3 +197,25 @@ def test_cu_physics_6_routes_to_original_tiedtke_and_steps():
     from woof.io import restart
     restart._callable_state_check(driver.cumulus_callable, restart.CUMULUS_CALLABLE_ARRAYS,
                                   restart.CUMULUS_CALLABLE_CONTAINERS, "cumulus")
+
+
+@pytest.mark.gpu
+@requires_gpu
+@pytest.mark.parametrize("mp_physics", [1, 3], ids=["kessler", "wsm3"])
+def test_cu6_starts_beside_a_cloud_scheme_without_ice(mp_physics):
+    """The adapter handed the driver an ice rate that such a run has no place
+    for, and the driver refused every start with the pair."""
+    from woof.config import RunConfig, validate_run_config
+    from woof.core.physics import initialize_physics
+
+    cfg = validate_run_config(RunConfig(
+        nx=8, ny=5, nz=20, dx=12000.0, dy=12000.0, ztop=16000.0,
+        dt=60.0, run_seconds=0.0, moist=True, mp_physics=mp_physics,
+        bl_pbl_physics=1, sf_sfclay_physics=91, bldt=0.0,
+        cu_physics=6, cudt_minutes=0.0))
+    state = _state_for(cfg)
+    assert getattr(state, "qi", None) is None
+    driver = initialize_physics(state, cfg, landmask=1.0, tsk=300.0)
+    tendencies = driver.compute(state, cfg)
+    assert driver.call_counts["cumulus"] == 1
+    assert bool(cp.isfinite(tendencies.rtheta).all()) and bool(cp.isfinite(tendencies.rqv).all())

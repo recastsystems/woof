@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -90,6 +91,62 @@ def test_persistent_arena_cap_and_release_policy(monkeypatch):
     monkeypatch.setenv("WOOF_FAST_ARENA_RELEASE_EVERY_STEP", "1")
     assert pool._should_release_fast_arena_after_step(True, 655361, 55) is True
     assert pool._should_release_fast_arena_after_step(True, 163842, 55) is False
+
+
+def test_l127_arena_is_kept_across_steps_only_with_headroom(monkeypatch):
+    """At more than 64 levels the fast arena is kept after a step when the card, with it held, still has free
+    at least the arena's own size and an eighth of the card (1 GiB at least); otherwise it is released every
+    step as since 3.0.9. Measured on one 96 GB card at 60 km L127, 3 h: kept 9.995 s a forecast hour against
+    10.64 released, all 8 output files the same bytes (ENGINE-HEX-0708 next-release/l127-pool/RESULT.md)."""
+    _clear(monkeypatch)
+    gib = 1024 ** 3
+    # The headroom rule alone: the arena's size, an eighth of the card, 1 GiB, whichever is largest.
+    assert pool._l127_arena_fits(8 * gib, 12 * gib, 96 * gib) is True        # 12 GiB = 96 / 8
+    assert pool._l127_arena_fits(8 * gib, 12 * gib - 1, 96 * gib) is False
+    assert pool._l127_arena_fits(16 * gib, 15 * gib, 96 * gib) is False      # the arena itself is bigger
+    assert pool._l127_arena_fits(16 * gib, 16 * gib, 96 * gib) is True
+    assert pool._l127_arena_fits(0, 4 * gib, 32 * gib) is True               # 4 GiB = 32 / 8
+    assert pool._l127_arena_fits(0, gib - 1, 4 * gib) is False               # the 1 GiB floor
+    assert pool._l127_arena_fits(0, gib, 4 * gib) is True
+
+    room = {"free": 40 * gib, "total": 96 * gib}
+    asked = []
+
+    def headroom():
+        asked.append(1)
+        if room["free"] is None:
+            raise RuntimeError("no card")
+        return room["free"], room["total"]
+
+    monkeypatch.setattr(pool, "_device_headroom_bytes", headroom)
+    # 55 levels: never released after a step, and the card is not asked.
+    assert pool._should_release_fast_arena_after_step(True, 163842, 55, arena_bytes=8 * gib) is False
+    assert pool._should_release_fast_arena_after_step(True, 655361, 55, arena_bytes=8 * gib) is False
+    assert asked == []
+    # 127 levels with room: kept. Without room: released. No card to ask: released, as in 3.0.9.
+    assert pool._should_release_fast_arena_after_step(True, 163842, 127, arena_bytes=8 * gib) is False
+    room["free"] = 11 * gib
+    assert pool._should_release_fast_arena_after_step(True, 163842, 127, arena_bytes=8 * gib) is True
+    room["free"] = None
+    assert pool._should_release_fast_arena_after_step(True, 163842, 127, arena_bytes=8 * gib) is True
+    # Not the fast route: nothing to release.
+    room["free"] = 40 * gib
+    assert pool._should_release_fast_arena_after_step(False, 163842, 127, arena_bytes=8 * gib) is False
+    # WOOF_FAST_ARENA_RELEASE_EVERY_STEP=1 releases on 127 levels whatever the room.
+    monkeypatch.setenv("WOOF_FAST_ARENA_RELEASE_EVERY_STEP", "1")
+    assert pool._should_release_fast_arena_after_step(True, 163842, 127, arena_bytes=8 * gib) is True
+
+
+def test_device_headroom_counts_the_pool_free_blocks(monkeypatch):
+    """The headroom is the driver's free memory plus the CuPy pool's cached free blocks (both usable by the
+    next allocation), out of the card's total."""
+    import types
+    gib = 1024 ** 3
+    runtime = types.SimpleNamespace(memGetInfo=lambda: (10 * gib, 32 * gib))
+    fake = types.SimpleNamespace(cuda=types.SimpleNamespace(runtime=runtime),
+                                 get_default_memory_pool=lambda: types.SimpleNamespace(free_bytes=lambda: 3 * gib))
+    monkeypatch.setitem(sys.modules, "cupy", fake)
+    assert pool._device_headroom_bytes() == (13 * gib, 32 * gib)
 
 
 # ---------------------------------------------------------------------------

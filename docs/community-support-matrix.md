@@ -36,7 +36,9 @@ evidence.
 | Static one-way nests | Implemented; strongest live gate d06 HRRR |
 | Delayed child starts | Implemented in namelist import, native hierarchy artifacts, WOOF-ArWen tree execution, wrfout provenance, and restart/resume. Each start must be an exact parent-step boundary and an external-forcing seam; synthetic end-to-end gated, not a new stock-WRF certification claim |
 | Boundary forcing cadence | Generic mapped hierarchies accept positive uniform whole-second cadence, including 5 minutes, when the cadence is an exact integer number of d01 steps. Named-source routes retain their genuine source-product cadence limits |
-| Moving nests, two-way feedback, vertical refinement | Unsupported; fail closed |
+| Moving nests | Implemented: WRF's specified moves (`num_moves`, `move_id`, `move_interval`, `move_cd_x`, `move_cd_y`) import and run, and `[[domains]] follow` moves a nest with a storm |
+| Two-way feedback | Implemented, experimental (`feedback = 1`, `smooth_option` 0, 1 or 2); a two-way pair needs the same number of levels in parent and child, and mixed parent/child microphysics feeds back through the reverse transition |
+| Vertical nest refinement | Refused by name (`vert_refine_method` other than 0): every domain keeps the same levels; the offline `woof downscale --child-levels` gives a child its own levels, one-way |
 | Domain count | Common parser/export 1..21; explicit regression at 6; route/mapping/live-evidence ceilings still apply |
 | Horizontal dimensions/placement | Dynamic, with WPS/WRF equality, ratio divisibility, parent containment, and positive-spacing checks |
 | Native static geography | Complete global WPS 5-minute category handling implemented; optional provenance-bound high-resolution raster prototype implemented but not improvement/stock-WRF certified |

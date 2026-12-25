@@ -288,7 +288,9 @@ fn suf(v: String, s: &str) -> String {
 
 /// Temperature readout (the board's default Fahrenheit units).
 fn temp_f(v: f64) -> String {
-    if qc(v) {
+    if qc(v) && crate::metric_units() {
+        format!("{}\u{b0}C", ((v - 32.0) * 5.0 / 9.0).round() as i64)
+    } else if qc(v) {
         format!("{}\u{b0}F", v.round() as i64)
     } else {
         MISS.to_string()
@@ -297,7 +299,9 @@ fn temp_f(v: f64) -> String {
 
 /// Precipitable water in the default inches units.
 fn pwat_in(v: f64) -> String {
-    if qc(v) {
+    if qc(v) && crate::metric_units() {
+        format!("{:.1} mm", v * 25.4)
+    } else if qc(v) {
         format!("{v:.2} in")
     } else {
         MISS.to_string()
@@ -1413,7 +1417,7 @@ impl Board<'_> {
             (
                 "kin.srw_4_6km",
                 "4-6km SR Wind",
-                dirspd(dv.srw_4_5km),
+                dirspd(dv.srw_4_6km),
                 " kt",
             ),
         ] {
@@ -1643,7 +1647,6 @@ impl Board<'_> {
         let ehi1 = fin(dv.ehi_0_1km);
         let ehi3 = fin(dv.ehi_0_3km);
         let lscp = fin(dv.lscp).or(fin(dv.left_scp));
-        let nstp = fin(dv.nstp);
         let mshe = fin(dv.modified_sherbe);
         let lrgh = fin(dv.lrghail);
         let swt = fin(dv.sweat);
@@ -1702,13 +1705,9 @@ impl Board<'_> {
                     " J/kg",
                     gradient(hgz, 1000.0, 2500.0, 4000.0, true, fg),
                 ),
-                Some((
-                    "severe.nstp",
-                    "NSTP",
-                    f1o(nstp),
-                    "",
-                    gradient(nstp, 1.0, 2.0, 4.0, true, fg),
-                )),
+                // No NSTP beside it: a sounding carries no surface
+                // vorticity, so that box read "--" on every picture.
+                None,
             ),
             (
                 (
@@ -1729,7 +1728,7 @@ impl Board<'_> {
             (
                 (
                     "severe.lscp",
-                    "LSCP",
+                    if self.prof.storm_left { "RSCP" } else { "LSCP" },
                     f1o(lscp),
                     "",
                     gradient(lscp, -1.0, -4.0, -8.0, false, fg),
@@ -1990,5 +1989,23 @@ mod mcs_index_colour_tests {
         assert_eq!(mcs_color(Some(-3.0), Some(20.0), FG), FG);
         assert_eq!(mcs_color(None, Some(3000.0), FG), FG);
         assert_eq!(mcs_color(Some(-3.0), None, FG), FG);
+    }
+}
+
+
+#[cfg(test)]
+mod metric_units_tests {
+    use super::*;
+
+    /// render-anywhere item 50 (22 Nov 2026): the click window read F and inches everywhere.
+    #[test]
+    fn readouts_follow_the_window_units() {
+        assert_eq!(temp_f(50.0), "50\u{b0}F");
+        assert_eq!(pwat_in(1.0), "1.00 in");
+        crate::with_metric_units(true, || {
+            assert_eq!(temp_f(50.0), "10\u{b0}C");
+            assert_eq!(pwat_in(1.0), "25.4 mm");
+        });
+        assert_eq!(temp_f(50.0), "50\u{b0}F");
     }
 }

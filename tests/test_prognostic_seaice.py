@@ -27,7 +27,7 @@ def cp():
 def fields(cp,*,area=1.,snow=0.,air=250.,sw=0.,lw=180.,size=(64,64)):
     values=dict(tsk=260.,sst=271.35,xice=area,xland=2.,lakemask=0.,snow=snow,
         snowh=snow/330.,psfc=100000.,chs=.002,swdown=sw,glw=lw,
-        hfx=0.,lh=0.,qfx=0.,qsfc=.002,albedo=.65,emiss=.98,znt=.001,sr=0.)
+        hfx=0.,lh=0.,qfx=0.,grdflx=0.,qsfc=.002,albedo=.65,emiss=.98,znt=.001,sr=0.)
     f={k:cp.full(size,v,cp.float32) for k,v in values.items()}
     from woof.ocean.seaice import initialize
     initialize(f,config())
@@ -52,6 +52,51 @@ def test_three_day_freezing_energy_budget_and_snow_insulation(cp):
     assert float(cp.max(cp.abs(energy-d.fields['ice_energy'])))<5000.
     assert float(cp.max(cp.abs(d.fields['ice_energy_error'])))<100.
     assert float(cp.min(d.fields['xice']))==1.
+
+@pytest.mark.gpu
+@pytest.mark.parametrize('scheme,sign',((2,1.),(3,1.),(4,-1.),(7,-1.),(8,-1.)))
+def test_the_ground_heat_over_ice_is_what_the_ice_conducts(cp,scheme,sign):
+    """GRDFLX over the model's ice held the land surface's number for its own fixed ice, 3 m of it.
+
+    It is k (Tf-Ts)/(h/2.03+hs/0.31) of the ice and its snow, for the cell, in the direction the land surface in use
+    writes it over land; land and lakes keep theirs."""
+    from woof.ocean.seaice import step
+    d,a=fields(cp,area=.8,snow=20.); f=d.fields
+    f['grdflx'].fill(7.); f['ice_ocean_mask'][:,:32]=0
+    f['ice_thickness'].fill(.25); f['ice_volume'].fill(.2)
+    held={k:f[k].copy() for k in ('ice_thickness','ice_snow_depth')}
+    step(d,a,config(sf_surface_physics=scheme))
+    assert bool(cp.all(f['grdflx'][:,:32]==7.))
+    ice=(slice(None),slice(32,None))
+    conducted=.8*(271.35-f['ice_skin'][ice].astype(cp.float64))/(
+        held['ice_thickness'][ice]/2.03+held['ice_snow_depth'][ice]/.31)
+    assert float(cp.min(conducted))>20.
+    assert float(cp.max(cp.abs(f['grdflx'][ice]-sign*conducted)))<1e-3*float(cp.max(conducted))
+
+@pytest.mark.gpu
+def test_the_start_takes_the_sources_own_thickness(cp):
+    """Within 0.1 to 8 m; 1 m where the source has none, or everywhere under a thickness the run sets itself."""
+    from woof.ocean.seaice import initialize
+    given=np.array([[.23,.01,12.,0.,np.nan]],np.float32)
+    def start(source,**kw):
+        f={k:cp.full((1,5),v,cp.float32) for k,v in dict(tsk=260.,sst=271.35,xice=.9,xland=2.,lakemask=0.,snow=0.,snowh=0.).items()}
+        initialize(f,config(**kw),source)
+        return cp.asnumpy(f['ice_thickness'])[0],cp.asnumpy(f['ice_volume'])[0]
+    thick,volume=start(given)
+    np.testing.assert_allclose(thick,[.23,.1,8.,1.,1.],rtol=1e-6)
+    np.testing.assert_allclose(volume,.9*thick,rtol=1e-6)
+    np.testing.assert_allclose(start(None)[0],1.)
+    np.testing.assert_allclose(start(given,seaice_initial_thickness=.7)[0],.7)
+
+@pytest.mark.gpu
+def test_a_well_mixed_layer_gives_the_ice_no_heat(cp):
+    """Air of the skin's potential temperature 20 m up (0.195 K colder there): the flux between them is zero."""
+    d,a=fields(cp,snow=50.); d.fields['chs'].fill(.01)
+    a['dz']=cp.full((1,64,64),40.,cp.float32)
+    for _ in range(400):                       # the layer mixes until it holds the skin's potential temperature
+        a['temperature'][0]=d.fields['ice_skin']-9.81/1004.5*20.
+        advance(d,a,1)
+    assert float(cp.max(cp.abs(d.fields['hfx'])))<.1      # 2.7 W/m2 out of the ice with the level's temperature as it is
 
 @pytest.mark.gpu
 def test_three_day_melt_concentration_and_complete_melt(cp):
@@ -136,7 +181,8 @@ def test_three_day_masked_analysis_sst_and_polar_entrainment(cp):
                   dt=60.,run_seconds=259200.,sf_ocean_physics=1,oml_hml0=50.)
     forcing=dict(f,tsk=f['sst'])
     initialize_ocean(forcing,cfg)
-    f.update({k:forcing[k] for k in STATE_FIELDS})
+    from woof.ocean.mixed_layer import carry_fields      # what fast numerics keeps below one word; none in strict
+    f.update({k:forcing[k] for k in (*STATE_FIELDS,*carry_fields(1))})
     for _ in range(432):
         step(d,a,config())
         launch_ocean_step(dict(f,tsk=f['sst']),dt=600.,gamma=cfg.oml_gamma,
@@ -329,12 +375,13 @@ def test_oml_open_ocean_keeps_the_atmosphere_flux_with_ice_elsewhere(cp):
                   dt=60.,run_seconds=259200.,sf_ocean_physics=1,oml_hml0=50.)
     forcing=dict(f,tsk=f['sst'])
     initialize_ocean(forcing,cfg)
-    f.update({k:forcing[k] for k in STATE_FIELDS})
+    from woof.ocean.mixed_layer import carry_fields      # what fast numerics keeps below one word; none in strict
+    f.update({k:forcing[k] for k in (*STATE_FIELDS,*carry_fields(1))})
     step(d,a,config())
     coupled=f['ice_ocean_coupled']>0
     assert bool(coupled[10,10]) and int(coupled.sum())==1
     # Ice-free reference: the same ocean, no sea-ice carriers.
-    ref={k:f[k].copy() for k in (*STATE_FIELDS,*FORCING_FIELDS)}
+    ref={k:f[k].copy() for k in (*STATE_FIELDS,*carry_fields(1),*FORCING_FIELDS)}
     ref['tsk']=f['sst'].copy()
     launch_ocean_step(ref,dt=600.,gamma=cfg.oml_gamma,relaxation_time=cfg.oml_relaxation_time)
     t0=f['tml'].copy()
@@ -348,3 +395,36 @@ def test_oml_open_ocean_keeps_the_atmosphere_flux_with_ice_elsewhere(cp):
     assert float(cp.max((f['tml']-t0)[open_]))<0
     # ... and the ice column still took the ice step's heat, not the atmosphere's.
     assert float(f['tml'][10,10])!=float(ref['tml'][10,10])
+
+@pytest.mark.gpu
+@pytest.mark.parametrize('lake_model',(0,1))
+def test_open_water_shows_the_air_what_the_ocean_step_made(cp,lake_model):
+    """With sea ice in the domain the ocean steps SST, and TSK is what the air sees.  TSK followed only under ice, so
+    all open sea kept its first surface temperature for the whole run.  A lake is the slab's where no lake model runs."""
+    from woof.core.surface_ocean import initialize_ocean, launch_ocean_step
+    from woof.ocean.seaice import initialize, reconcile_ocean, step
+    from woof.config import RunConfig
+    d,a=fields(cp,area=0.)
+    f=d.fields
+    f['sst'].fill(278.); f['tsk'].fill(278.)
+    f['xice'][10,10]=.5; f['sst'][10,10]=271.35
+    f['lakemask'][20,:]=1.; f['xland'][30,:]=1.; f['tsk'][30,:]=290.
+    initialize(f,config())
+    for key,val in dict(gsw=0.,glw=300.,hfx=40.,lh=80.,uair=5.,vair=0.,ust=.2,f=.0001).items():
+        f[key]=cp.full_like(f['tsk'],val)
+    cfg=RunConfig(nx=64,ny=64,nz=16,dx=25000.,dy=25000.,ztop=12000.,dt=60.,run_seconds=259200.,
+                  sf_ocean_physics=1,oml_hml0=50.,sf_lake_physics=lake_model)
+    forcing=dict(f,tsk=f['sst'])
+    initialize_ocean(forcing,cfg)
+    f.update({k:v for k,v in forcing.items() if k!='tsk'})
+    before=f['tsk'].copy()
+    step(d,a,config())
+    launch_ocean_step(dict(f,tsk=f['sst']),dt=600.,gamma=cfg.oml_gamma,relaxation_time=cfg.oml_relaxation_time)
+    reconcile_ocean(f,cfg)
+    sea=(f['xland']>1.5)&(f['lakemask']<.5)&(f['xice']==0)
+    assert int(sea.sum())==64*64-2*64-1
+    assert float(cp.max(f['sst'][sea]))<278. and bool(cp.array_equal(f['tsk'][sea],f['sst'][sea]))
+    assert bool(cp.array_equal(f['tsk'][30],before[30]))
+    lake=f['tsk'][20]
+    assert bool(cp.array_equal(lake,before[20] if lake_model else f['sst'][20])) and (lake_model or float(lake.max())<278.)
+    assert float(f['tsk'][10,10])<271.

@@ -696,6 +696,15 @@ def _refuse_stabilization(phase2, word: str) -> None:
                                  "process (its environment policy); run without it. Nothing ran")
 
 
+def clear_air_groups(least: float) -> tuple:
+    """The condensates read together where a cell holds less than ``least`` kg/kg, a reverse each: (input of the twin, the
+    amount it is read at), from woof's own table (woof.ad.tempo_gfs.clear_air). Rain is read beside no ice, snow or
+    graupel that is not there: with all five in place, rain below 0 C froze onto them and the gradient had the wrong sign."""
+    from woof.ad.tempo_gfs import clear_air as CA
+    at, place = CA.amounts(least), {k: 5 + j for j, k in enumerate(CA.CONDENSATE)}    # (t p w dz qv qc qr qi qs qg ni nr)
+    return tuple(tuple((place[k], at[k]) for k in group) for group in CA.SWEEPS)
+
+
 class ZeroTapeTempoPhase2:
     """Phase two (TEMPO after the dynamics, as gfs_v17 runs it) on binary32 columns with the zero-tape twin: the
     forward record is the one the reverse reads. Same calls as woof.ad.tempo_gfs.phase2.TempoPhase2."""
@@ -703,6 +712,7 @@ class ZeroTapeTempoPhase2:
     def __init__(self, base) -> None:
         _refuse_stabilization(base, "--compiled-tempo zero-tape")
         self.__dict__.update(_base_attrs(base))
+        self.clear_air_amount = float(getattr(base, "clear_air_amount", 0.0))    # 0 with a woof before 3.1.0
         self.tw = _zero_tape_twin_class()(self.rt, self.nz, sedi_chunk=max(163842, int(self.tile)))
 
     def release(self) -> None:
@@ -758,6 +768,26 @@ class ZeroTapeTempoPhase2:
                 "inside": cp.abs(th - th0) <= lim, "theta": theta_out,
                 "species": {SPECIES[j]: q[j] for j in range(8)}, "surface": None}
 
+    def _from_above(self, rec: dict, xb, yb3, sfc0):
+        """``xb`` with the sensitivity to each condensate that is absent or a trace taken from above, as the generated phase
+        two takes it (woof.ad.tempo_gfs.clear_air: TEMPO's own derivative at no cloud, rain, ice, snow or graupel is
+        zero, so a gradient could never ask for any): a further reverse at the same columns for each group of condensates
+        read together, with their amounts in the cells that hold less."""
+        import numpy as np
+        import cupy as cp
+        if self.clear_air_amount <= 0.0:
+            return xb
+        x_in = rec["x_in"]
+        for group in clear_air_groups(self.clear_air_amount):
+            some, small = x_in.copy(), {}
+            for j, amount in group:
+                small[j] = x_in[j] < np.float32(self.clear_air_amount)
+                some[j] = cp.where(small[j], np.float32(amount), x_in[j])
+            above = self.tw.adj_f32(self.tw.record_f32(some, self.ctx), yb3, sfc0)
+            for j, _ in group:
+                xb[j] = cp.where(small[j], above[j], xb[j])
+        return xb
+
     def ad(self, rec: dict, atheta, aspecies: dict, asurface: dict | None = None) -> dict:
         import numpy as np
         import cupy as cp
@@ -784,7 +814,7 @@ class ZeroTapeTempoPhase2:
             apii += -ath * rec_i["y_3d"][0] * (inv_pii * inv_pii)
             for j in range(8):
                 yb3[1 + j] = aq[j]
-            xb = self.tw.adj_f32(rec_i, yb3, sfc0)
+            xb = self._from_above(rec_i, self.tw.adj_f32(rec_i, yb3, sfc0), yb3, sfc0)
             ath = xb[0] * pii
             apii += xb[0] * th_prev
             ap += xb[1]

@@ -67,6 +67,7 @@ class RankContext:
         self.stack = self.cache = self.exchanger = self.transport = None
         self.previous = None        # the surface updates the next step's physics reads
         self.forcing = None         # the dynamics tendencies carrier the next step's GF reads
+        self.stochastic_sums = None  # the sums a perturbed member's ranks add (woof.hex.stochastic.RankSums)
         self.iau_forcing = None
         self.iau_index = self.rank  # index of this rank in its IAU forcing (0 in a rank process)
         self.active_interval = False
@@ -105,7 +106,7 @@ def attach_view(host):
         arrays["cell_order_original"] = np.asarray(order)
     view = SimpleNamespace(mesh=SimpleNamespace(dimensions=dict(mesh.dimensions), arrays=arrays,
                                                 attrs=dict(getattr(mesh, "attrs", {}) or {})))
-    return {"prepared": view, "surface_init_path": host["surface_init_path"]}
+    return {"prepared": view, "surface_init_path": host["surface_init_path"], "physics_mode": host.get("physics_mode")}
 
 
 def child_host(host, layout):
@@ -168,6 +169,8 @@ def op_construct(ctx, *, local, attach, arwen_checkout, stop_on_refusal, compile
                     from woof.core import gfs_v17_host as _gfs_v17_host
                     from woof.hex import turbo_controls as _tc_lift
                     _tc_lift.lift_engine_fwd_speed_shape_list()
+                    from woof.hex import gfs_v17_class_memory
+                    gfs_v17_class_memory.share_aerosol_months()
                     _gfs_mesh = _gfs_ref["prepared"].mesh
                     _gfs_total = int(_gfs_mesh.dimensions["nCells"])
                     _gfs_order = _gfs_mesh.arrays.get("cell_order_original")
@@ -179,6 +182,12 @@ def op_construct(ctx, *, local, attach, arwen_checkout, stop_on_refusal, compile
                         if _pos.size == 1:
                             _gfs_order = np.append(_gfs_order, _gfs_order[_pos[0]])
                     _gfs_v17_host.register_start_file(_gfs_start, cells=_gfs_order, nmesh=_gfs_total)
+            from woof.hex.stochastic import RankSums, StochasticConfig
+            if len(ctx.layouts) > 1 and StochasticConfig.parse(ctx.host.get("stochastic")).enabled:
+                ctx.stochastic_sums = RankSums(owned_cells=layout.n_owned_cells, owned_edges=layout.n_owned_edges,
+                                               ranks=len(ctx.layouts))
+                local = {**local, "stochastic_rank_sums": ctx.stochastic_sums}
+            ctx.nudging_grid = (local["prepared"].mesh, local["prepared"].vertical)
             stack = proof._construct_device_stack(host=local, cache=cache, arwen_checkout=arwen_checkout,
                                                    backend_builder=forecast._backend_builder(ctx.host, arwen_checkout),
                                                    physics_rollback_snapshot=bool(stop_on_refusal),
@@ -190,6 +199,9 @@ def op_construct(ctx, *, local, attach, arwen_checkout, stop_on_refusal, compile
                 from woof.hex.cuda_horizontal_fast_v841 import install_fast_horizontal_methods
                 install_fast_driver_methods(stack["driver"])
                 install_fast_horizontal_methods(stack["driver"].horizontal)
+                if _tc_rg.fwd_speed_enabled():  # a region's boundary parts, as on one card (run_cuda_v841_forecast)
+                    from woof.hex.cuda_regional_forecast_fast_v841 import install_fast_regional_methods
+                    install_fast_regional_methods(stack["driver"])
             from woof.hex.arwen_surface_update import attach_host
             attach_host(stack["backend"], attach if attach is not None else ctx.host, ctx.schedule, ctx.output_root,
                         dt=float(forecast.DT_SECONDS), layout=layout, wave_ranks=(ctx.rank, ctx.layouts))
@@ -222,6 +234,11 @@ def op_construct(ctx, *, local, attach, arwen_checkout, stop_on_refusal, compile
             if restart_entry is not None:
                 from woof.hex.uh_layers import restore_words
                 restore_words(stack.get("uh_layers"), restart_entry.get("uh_layers", {}))
+            # The strongest 10 m wind of every step, on this rank's cells (woof.hex.wind_max).
+            from woof.hex import wind_max
+            wind_max.attach_rank(stack, cp, initial=restart_entry is None, physics=ctx.host.get("physics"))
+            if restart_entry is not None:
+                wind_max.restore_words(stack.get("wind_max"), restart_entry.get("wind_max", {}))
             # The GFS-format stream (WOOF_HEX_GFS_HISTORY, or a suite row that arms it) on this rank's owned cells;
             # the coordinator gathers every rank's rows at each frame and writes one gfs-sfcf file (gfs_history).
             # A resume continues the stream this rank's checkpoint entry carries.
@@ -291,6 +308,8 @@ def op_setup_exchange(
     )
     driver = ctx.stack["driver"]
     exchanger.scalar_comm = getattr(ctx, "scalar_comm", None)
+    if getattr(ctx, "stochastic_sums", None) is not None:
+        ctx.stochastic_sums.communicator = exchanger.scalar_comm
     driver.halo_exchanger_v841 = exchanger
     exchanger.interior_edge_mask = ctx.stack["interior_edge_mask"]
     if regional:
@@ -304,6 +323,14 @@ def op_setup_exchange(
     if negotiate is not None:
         negotiate()
     ctx.exchanger = exchanger
+    # The replayed dynamics subcycle, by the one-card driver's rule on what this rank's card steps.
+    from woof.hex.cuda_subcycle_graphs import attach_subcycle_graphs, graphs_enabled, why_no_graph
+    cells = int(ctx.layout.n_local_cells)
+    if graphs_enabled(cells):
+        attach_subcycle_graphs(driver)
+    else:
+        from woof.hex.turbo_controls import fast_part_not_taken
+        fast_part_not_taken("the replayed dynamics graph", why_no_graph(cells, False))
     return None
 
 
@@ -342,6 +369,31 @@ def op_first_call(ctx):
                                                  solve_cells=int(ctx.layout.n_local_cells))
 
 
+def _nudging(ctx):
+    """This rank's ``--nudge`` (woof.hex.nudging), formed at its first step, when the ranks can add their sums; or None."""
+    if not hasattr(ctx, "nudging"):
+        from types import SimpleNamespace
+
+        from woof.hex import nudging
+
+        ctx.nudging = None
+        if os.environ.get(nudging.ENV):
+            from woof.hex.stochastic import RankSums
+            layout = ctx.layout
+            sums = RankSums(owned_cells=layout.n_owned_cells, owned_edges=layout.n_owned_edges, ranks=len(ctx.layouts),
+                            communicator=ctx.exchanger.scalar_comm)
+            mesh, vertical = ctx.nudging_grid
+            # Every local cell and edge is forced: this route's halo takes no tendencies from its owners.
+            part = SimpleNamespace(rank=int(ctx.rank), allreduce=sums.allreduce, owned_cells=sums.owned_cells,
+                                   owned_edges=sums.owned_edges, cells=np.asarray(layout.cell_l2g),
+                                   edges=np.asarray(layout.edge_l2g), whole_cells=int(layout._global_cells),
+                                   whole_edges=int(layout._global_edges))
+            ctx.nudging = nudging.build(mesh=mesh, vertical=vertical, start=ctx.schedule["valid_times"][0],
+                                        names=ctx.host["scalar_names"], cp=ctx.cp, part=part)
+        ctx.nudging_grid = None
+    return ctx.nudging
+
+
 def op_advance(ctx, *, step, refl_due, first, card_selection, last=False, expected_time=None):
     """One composite step of this rank, with its halo rounds; the step body of the coordinator's ``advance``."""
     from woof.hex.drivers.samehost_forecast_v841 import rank_event
@@ -362,20 +414,30 @@ def op_advance(ctx, *, step, refl_due, first, card_selection, last=False, expect
     _turbo_set_step(step, is_history=bool(refl_due or last))
     exchanger.begin_step(step)
     iau, index = ctx.iau_forcing, ctx.iau_index
+    nudge = _nudging(ctx)
+
+    def held_forcing(held, start, length, **context):
+        if iau is not None:
+            iau.add(index, held, start, length, **context)
+        if nudge is not None:
+            state = context["state"]
+            nudge.apply(held, density=state.rho, theta_m=state.rho_theta / state.rho, scalars=state.scalars,
+                        rho_edge=context["rho_edge"], normal_velocity=context["normal_velocity"], time_seconds=start)
+
     result = ctx.proof.execute_composite_step(driver=stack["driver"], backend=stack["backend"],
         scalar_names=ctx.host["scalar_names"], physics_geometry=stack["physics_geometry"],
         kernel_cache=stack["driver"].cache, previous_surface_updates=ctx.previous,
         dynamics_tendencies=ctx.forcing, refl_10cm_due=bool(refl_due),
         before_phase_two=exchanger.round_physics_candidate,
-        **({} if iau is None else {"held_forcing": (
-            lambda held, start, length, **context:
-            iau.add(index, held, start, length, **context))}))
+        **({} if iau is None and nudge is None else {"held_forcing": held_forcing}))
     atmosphere = stack["driver"].atmosphere
     exchanger.round_step_boundary(atmosphere.state, atmosphere.saved, result.dynamics_tendencies)
     exchanger.end_step()
     # After the boundary round: the halo edges around every owned cell's vertices hold this step's words.
     from woof.hex.uh_layers import rank_update
     rank_update(stack)
+    from woof.hex import wind_max
+    wind_max.rank_update(stack)
     if stack.get("gfs_history") is not None:
         from woof.hex import gfs_history as _gfs_history
         _gfs_history.rank_update(stack, t_seconds=float(step) * float(ctx.forecast.DT_SECONDS),
@@ -427,10 +489,16 @@ def op_final(ctx):
     out = {"compile_timing": ctx.cache.timing_receipt() if ctx.cache is not None else None,
            "exchange": ctx.exchanger.receipt() if ctx.exchanger is not None else None}
     driver = None if ctx.stack is None else ctx.stack["driver"]
+    from woof.hex.turbo_controls import close_fast_parts
+    out["fast_parts"] = close_fast_parts()
+    if getattr(driver, "subcycle_graphs", None) is not None:
+        out["fast_parts"]["dynamics_graph"] = driver.subcycle_graphs.receipt()
     if driver is not None and hasattr(driver, "stochastic"):
         out["stochastic"] = driver.stochastic.receipt()
     if ctx.iau_forcing is not None:
         out["iau"] = ctx.iau_forcing.receipt()
+    if getattr(ctx, "nudging", None) is not None:
+        out["nudging"] = ctx.nudging.record
     if ctx.rank == 0 and ctx.stack is not None:
         svc = getattr(ctx.stack.get("backend"), "_surface_updates", None)
         ocn = getattr(svc, "ocean", None) if svc is not None else None
@@ -602,7 +670,7 @@ def executor_choice(requested, devices):
     ``--samehost-ranks threads`` (or WOOF_HEX_SAMEHOST_RANKS=threads) keeps every rank a thread of this process.
     One process per card is the default wherever the host supports it.
     """
-    from woof.hex.rank_processes import supported
+    from woof.hex.rank_processes import THREADS_ARE_SLOW, supported
     requested = (requested or os.environ.get("WOOF_HEX_SAMEHOST_RANKS") or "auto").strip().lower()
     if requested not in ("auto", "processes", "threads"):
         raise ValueError(f"unknown same-host rank executor {requested!r} (auto, processes or threads)")
@@ -617,7 +685,8 @@ def executor_choice(requested, devices):
         return "processes", "requested"
     if available:
         return "processes", "default (one process per card)"
-    print(f"woof hex: same-host ranks run as threads of one process: {why}", file=sys.stderr, flush=True)
+    print(f"woof hex: same-host ranks run as threads of one process: {why}. {THREADS_ARE_SLOW}", file=sys.stderr,
+          flush=True)
     return "threads", why
 
 

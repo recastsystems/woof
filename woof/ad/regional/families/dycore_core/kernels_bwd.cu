@@ -1591,6 +1591,9 @@ double geopot_dhx_dfcx(int ic, int is_right, int j, int k, size_t st, int nz, in
                     dph = ph_tot_d(php, phb, k, (size_t)j * nx + ip, st, base3d) - ph_tot_d(php, phb, k, c, st, base3d);
                 }
                 return -qrd * dph * inv_msf;
+            } else if (specified == 2 && (ic == 2 || ic == nx - 3)) {
+                double diff = centered_x_d(ic, j, k, st, nx, php, phb, base3d, 8.0, -1.0, 0.0, 12.0);
+                return -qrd * diff * inv_msf;
             }
             return 0.0;
         }
@@ -1777,6 +1780,17 @@ void slow_geopotential_bwd_php(
                         if (ic == i) coeff -= f1;
                     }
                     acc += -cot * qrdx * coeff * inv_msf;
+                } else if (specified == 2 && (ic == 2 || ic == nx - 3)) {
+                    double w = 0.0;
+                    if (((ic + 1) % nx) == i)      w +=  8.0 / 12.0;
+                    if (((ic - 1 + nx) % nx) == i) w -=  8.0 / 12.0;
+                    if (((ic + 2) % nx) == i)      w += -1.0 / 12.0;
+                    if (((ic - 2 + nx) % nx) == i) w -= -1.0 / 12.0;
+                    if (w != 0.0) {
+                        double csx = fcx_val_d(ic, j, k, ny, nx, u, mup, mub2d, c1f, c2f, msfu, has_msf, top, (double)cfn, (double)cfn1)
+                                   + fcx_val_d(ic + 1, j, k, ny, nx, u, mup, mub2d, c1f, c2f, msfu, has_msf, top, (double)cfn, (double)cfn1);
+                        acc += -cot * qrdx * csx * w * inv_msf;
+                    }
                 }
             } else {
                 double w = 0.0;

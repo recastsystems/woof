@@ -43,7 +43,7 @@ extern "C" __global__ void fct_copy_back_v841(
 {
     const int index = blockDim.x * blockIdx.x + threadIdx.x;
     if (index >= ntracers * nlev * ncells) return;
-    if (regional && bdy_mask_cell[index % ncells] > 2)
+    if (regional && bdy_mask_cell[index % ncells] > regional)
         output[index] = stage[index];
     else output[index] = fmaxf(0.0f, output[index]);
 }
@@ -2414,9 +2414,10 @@ def _monotonic_species_pass(
     if budget is not None:
         budget.fct_stock(first, old, rho0, output, target)
     if config_apply_lbcs:
+        from .limited_rings import last_ring     # LT1: `regional` is the last ring the limited step writes
         _launch("fct_copy_back_v841", ntracers * nlev * ncells,
             (np.int32(ntracers), np.int32(nlev), np.int32(ncells),
-             np.int32(1), bdy_mask_cell, stage, output), kernel_cache)
+             np.int32(last_ring()), bdy_mask_cell, stage, output), kernel_cache)
 
 
 def advance_scalar_transport_cuda_v841(

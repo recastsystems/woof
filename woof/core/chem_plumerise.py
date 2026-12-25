@@ -288,12 +288,16 @@ def step(ctx,dt,ktau):
         interval=max(1,int(np.floor(float(count)+.5)))
     # GSL wrapper.F90:234,297 forms its r4 clock from ktau*dt. WRF uses
     # ChemClock's r8 start-of-step curr_secs, so the two clocks differ.
+    # ktau*dt is the time only while every step has one length that divides
+    # the interval; outside strict numerics the elapsed seconds say it.
+    from woof.core.regional_speed import strict_requested
+    step_start=None if arm!='frp' or strict_requested() else clock.curr_secs
     cadence_secs=float(np.float32(np.float32(ktau)*np.float32(dt))) if arm=='frp' else clock.curr_secs
     chem=getattr(getattr(ctx,'state',None),'chem',None)
     rebuilt=getattr(chem,'plume_rebuilt_columns',None)
     due=plume_call_due(arm,cadence_secs,ktau,frequency,
                       adaptive=getattr(ctx.cfg,'use_adaptive_time_step',False),dt=dt,
-                      stepfirepl=interval)
+                      stepfirepl=interval,step_start=step_start)
     if rebuilt is None and not due:
         return
     if chem is not None: chem.plume_rebuilt_columns=None
@@ -305,7 +309,7 @@ def step(ctx,dt,ktau):
     inputs=ctx.diag.get('fire_plume_inputs')
     if inputs is None:
         from woof.core.chem_fire import plume_inputs
-        inputs=plume_inputs(ctx,ktau)
+        inputs=plume_inputs(ctx,ktau,dt)
     if inputs is None and ctx.frames is not None:
         inputs=frame_inputs(ctx,ctx.diag.get('fire_valid_time',clock.curr_secs))
     if inputs is None:

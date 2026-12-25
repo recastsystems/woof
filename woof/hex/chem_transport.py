@@ -1,8 +1,14 @@
 """N aerosol mass tracers on hex scalar FCT with conservative GPU sinks.
 
 Species metadata defines kg/kg dry-air tracers outside moist thermodynamics.
-The implicit finite-volume column operator uses the active PBL exch_h. Its
-M-matrix preserves positivity without clipping or discarded mass.
+The implicit finite-volume column operator uses the active PBL's heat
+diffusivity. Its M-matrix preserves positivity without clipping or discarded
+mass.
+
+The operator reads ``kh[k]`` as the diffusivity of the interface ABOVE layer k.
+SATMEDMF (gfs_v17's ``atmosphere_heat_diffusivity``) publishes it there. YSU
+and MYNN publish ``exch_h[k]`` at the interface BELOW layer k, with nothing at
+the ground, so theirs is moved with :func:`interface_above` first.
 """
 from __future__ import annotations
 
@@ -63,7 +69,8 @@ def product_slugs(forecast_dir):
         return ()
     receipt = Path(forecast_dir) / "chemistry-receipt.json"
     if not receipt.is_file():
-        return ()
+        from .smoke_inputs import product_slugs as smoke_slugs
+        return smoke_slugs(forecast_dir)
     raw = json.loads(receipt.read_text())
     if raw.get("schema") != SCHEMA:
         raise ValueError(f"{receipt} must use {SCHEMA}")
@@ -76,30 +83,115 @@ def product_slugs(forecast_dir):
                  for suffix in PRODUCT_SUFFIXES) + ("var:wrf_aod550",)
 
 
+def interface_above(kh):
+    """``kh`` of a scheme that publishes the interface below each layer (YSU, MYNN), at the interface above it.
+
+    THE BREAKAGE THIS PREVENTS (0.7.13 and earlier): the operator read YSU's and MYNN's ``exch_h`` as if it were the
+    interface above, so every interface mixed with the value of the one below it, and the lowest, whose published
+    value is 0, did not mix at all: what was emitted at the ground left the lowest layer only by the resolved wind."""
+    import numpy as np
+    if isinstance(kh, np.ndarray):
+        xp = np
+    else:
+        import cupy as xp
+    out = xp.zeros_like(kh)
+    out[:-1] = kh[1:]
+    return out
+
+
+def _extended_row(base, species, name):
+    """``base`` (a species row) with the configured aerosols after its own species, registered under ``name``."""
+    from .species_row import AEROSOL_MASS, SpeciesDeclaration, register_extended_row
+    overlap = {s.name for s in species} & set(base.names())
+    if overlap:
+        raise ValueError(f"chemistry names overlap atmospheric scalars: {sorted(overlap)}")
+    row = base.with_extras(tuple(
+        SpeciesDeclaration(s.name, AEROSOL_MASS, True, s.name.upper(),
+                           "Aerosol mass mixing ratio per dry-air mass")
+        for s in species))
+    return register_extended_row(row, scheme_alias=name)
+
+
 def configure(path):
     """Register configuration as data; hash identity survives subprocesses."""
-    from .species_row import (AEROSOL_MASS, SpeciesDeclaration, WSM6_SPECIES_ROW,
-                              register_extended_row)
+    from .species_row import WSM6_SPECIES_ROW
     from .physics_backend_admission import (FROZEN_WSM6_COLUMN_ROW,
                                             register_synthesized_row)
     path, raw, species = load_config(path)
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     name = "chemistry_" + digest[:16]
     names = tuple(s.name for s in species)
-    overlap = set(names) & set(WSM6_SPECIES_ROW.names())
-    if overlap:
-        raise ValueError(f"chemistry names overlap atmospheric scalars: {sorted(overlap)}")
-    row = WSM6_SPECIES_ROW.with_extras(tuple(
-        SpeciesDeclaration(s.name, AEROSOL_MASS, True, s.name.upper(),
-                           "Aerosol mass mixing ratio per dry-air mass")
-        for s in species))
-    register_extended_row(row, scheme_alias=name)
+    row = _extended_row(WSM6_SPECIES_ROW, species, name)
     backend = replace(FROZEN_WSM6_COLUMN_ROW, name=name,
                       adapter_module=__name__, appended_scalar_names=names,
                       anchor_configuration_class=name, anchored=False,
                       unanchored_remedy="Whole forecast and observed plume qualification")
     _CONFIGS[name] = (path, raw, species, row, digest)
     return register_synthesized_row(backend)
+
+
+#: The named suites of the ArWen route whose own column carries the tracers, each with the field of its boundary
+#: layer that mixes them (:func:`_gfs_v17_diffusivity`).  A suite not listed here is refused by name.
+SUITE_DIFFUSIVITY = {"gfs_v17": "atmosphere_heat_diffusivity"}
+
+
+def suite_carries(args):
+    """Whether the run's named suite carries the tracers itself (``SUITE_DIFFUSIVITY``)."""
+    return getattr(args, "physics_suite", None) in SUITE_DIFFUSIVITY
+
+
+def carry(physics, path):
+    """``physics`` (a resolved suite of ``SUITE_DIFFUSIVITY``) with the configured aerosols on its species block.
+
+    The suite's column is unchanged: the derived profile and backend row differ from the suite's own by the species
+    after its last one, so the dycore transports them, and the physics is handed the suite's own species only."""
+    from . import cuda_suite_physics_v841 as adapter
+    from .physics_suites import _register_backend_row
+    from .species_row import species_row_for_scheme
+    profile = physics.column_profile
+    if (physics.suite not in SUITE_DIFFUSIVITY or profile is None
+            or (profile.get("physics") or {}).get("physics_order") != "gfs_v17_group"):
+        raise ValueError(f"chemistry (--chemistry-config) is not carried by {physics.suite} with these --physics "
+                         "choices: the tracers are mixed with GFS v17's own boundary layer (SA-TKE-EDMF), which this "
+                         "selection does not run. Drop them, or name convection_permitting or mesoscale_reference")
+    if profile.get("chemistry"):
+        return physics
+    path, raw, species = load_config(path)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    base = str(profile["microphysics"])
+    name = f"chemistry_{digest[:16]}_on_{base}"
+    row = _extended_row(species_row_for_scheme(base), species, name)
+    derived = {**profile, "id": f"{profile['id']}-chemistry-{digest[:10]}",
+               "backend_row": f"{profile['backend_row']}_chemistry_{digest[:10]}",
+               "microphysics": name, "species": tuple(row.names()),
+               "mpas_selectors": {**profile["mpas_selectors"], "config_microp_scheme": name},
+               "chemistry": {"config_sha256": digest, "base_microphysics": base, "suite": physics.suite}}
+    derived = adapter.register_profile(derived)
+    _register_backend_row(derived)
+    _CONFIGS[derived["backend_row"]] = (path, raw, species, row, digest)
+    return replace(physics, backend_row=derived["backend_row"], column_profile=derived, notes=(*physics.notes,
+        f"chemistry: {', '.join(s.name for s in species)} transported after the suite's own species and mixed with "
+        f"its {SUITE_DIFFUSIVITY[physics.suite]}"))
+
+
+def _gfs_v17_diffusivity(backend, shape):
+    """GFS v17's heat diffusivity of this step (m2 s-1) at the interface above each layer, as (level, column)."""
+    fields = getattr(getattr(backend._seam, "_gfs_host", None), "f", None)
+    name = SUITE_DIFFUSIVITY["gfs_v17"]
+    if fields is None or name not in fields:
+        raise ValueError(f"gfs_v17 publishes no {name} for chemistry mixing")
+    kh = fields[name]
+    if tuple(kh.shape) != tuple(shape):
+        raise ValueError(f"gfs_v17's {name} is {tuple(kh.shape)}, not the run's {tuple(shape)} levels and columns")
+    return kh
+
+
+def _exch_h(backend, shape):
+    """YSU's ``exch_h`` of this step, moved to the interface above each layer."""
+    fields = backend._seam._driver.fields
+    if "exch_h" not in fields:
+        raise ValueError("active PBL publishes no exch_h for chemistry")
+    return interface_above(fields["exch_h"].reshape(shape))
 
 
 def scheme_alias_for(backend):
@@ -143,18 +235,22 @@ class ChemistryTransport:
         self.source = _SOURCE
         self.steps, self.provider_receipt = 0, None
         self.restart_provider_receipt = None
+        self.mixing = "active PBL exch_h; conservative implicit finite volume"
 
     def kernel(self, name, count, args):
         self.cache.raw_kernel(name, _SOURCE, module_key="hexcore.chem_transport")(
             ((count + 127)//128,), (128,), args)
 
     def step(self, atmosphere, *, rho, z, kh, dt):
+        """One step of the column operator; ``kh[k]`` is the diffusivity of the interface above layer k."""
         import cupy as cp
         I, F = self._np.int32, self._np.float32
         rho, z, kh = (cp.ascontiguousarray(a, dtype=cp.float32) for a in (rho, z, kh))
         expected = (self.nlev, self.ncells)
         if rho.shape != expected or kh.shape != expected or z.shape != (self.nlev+1, self.ncells):
-            raise ValueError("chemistry density, diffusivity and vertical geometry shapes differ")
+            raise ValueError(f"chemistry density, diffusivity and vertical geometry shapes differ: density {rho.shape}, "
+                             f"diffusivity {kh.shape} and interface heights {z.shape} for {self.nlev} levels of "
+                             f"{self.ncells} cells")
         if not math.isfinite(dt) or not 0 < dt <= 3.4028234663852886e38:
             raise ValueError("chemistry dt must be finite and positive")
         if self.boundary is not None:
@@ -200,7 +296,7 @@ class ChemistryTransport:
         return {"schema": SCHEMA, "config": str(self.path), "config_sha256": self.digest,
                 "species": [s.__dict__ for s in self.species],
                 "transport": "existing atmospheric monotonic scalar FCT",
-                "mixing": "active PBL exch_h; conservative implicit finite volume",
+                "mixing": self.mixing,
                 "dry_deposition": "species velocity; implicit lower boundary",
                 "settling": "species downward velocity; implicit finite volume",
                 "wet_scavenging": "not implemented", "committed_steps": self.steps,
@@ -212,11 +308,45 @@ def build_column_backend(row, *, constructor, prep_geometry, kernel_cache,
                          cell_area_m2=None, seam_options=None, rollback_snapshot=True):
     from .cuda_arwen_physics_v841 import PersistentTwoPhaseCudaPhysicsBackendV841
     from .species_row import WSM6_SPECIES_ROW
+    backend = _backend_class(PersistentTwoPhaseCudaPhysicsBackendV841, WSM6_SPECIES_ROW, _exch_h)(
+        constructor=constructor, prep_geometry=prep_geometry, kernel_cache=kernel_cache,
+        gwdo_static=gwdo_static, gwdo_kernel_cache=gwdo_kernel_cache,
+        arwen_checkout=checkout, rollback_snapshot=rollback_snapshot)
+    backend.chemistry = ChemistryTransport(
+        _CONFIGS[row.name], cache=kernel_cache, area=cell_area_m2,
+        nlev=constructor.n_levels, ncells=constructor.n_columns)
+    return backend
+
+
+def build_suite_backend(row, suite, *, constructor, cell_area_m2, **words):
+    """A suite's own column backend with the aerosols of :func:`carry` after its species (``suite``: the derived
+    profile; the rest as ``cuda_suite_physics_v841.build_column_backend`` hands them to the suite's backend)."""
+    from .cuda_suite_physics_v841 import PersistentSuiteCudaPhysicsBackendV841
+    from .species_row import species_row_for_scheme
+    if cell_area_m2 is None:
+        raise ValueError("chemistry on a named suite needs the run's cell areas for its mass ledger")
+    held = suite["chemistry"]
+    backend = _backend_class(PersistentSuiteCudaPhysicsBackendV841, species_row_for_scheme(held["base_microphysics"]),
+                             {"gfs_v17": _gfs_v17_diffusivity}[held["suite"]])(
+        constructor=constructor, profile_id=str(suite["id"]), **words)
+    backend.chemistry = ChemistryTransport(
+        _CONFIGS[row.name], cache=words["kernel_cache"], area=cell_area_m2,
+        nlev=constructor.n_levels, ncells=constructor.n_columns)
+    backend.chemistry.mixing = (f"{held['suite']}'s {SUITE_DIFFUSIVITY[held['suite']]}; conservative implicit finite "
+                                "volume")
+    return backend
+
+
+def _backend_class(base, physics_row, diffusivity):
+    """``base`` (a two-phase column backend) with the aerosol column operator after its microphysics.
+
+    ``physics_row`` is the species row the physics itself runs under; ``diffusivity(backend, shape)`` is the step's
+    heat diffusivity at the interface above each layer."""
     from .cuda_physics_prep_v841 import prepare_mpas_to_phys_cuda_v841
 
-    class ChemistryBackend(PersistentTwoPhaseCudaPhysicsBackendV841):
+    class ChemistryBackend(base):
         def _species_row(self, scalar_names):
-            return WSM6_SPECIES_ROW
+            return physics_row
 
         def finish_step(self, *, atmosphere, scalar_names, dt, refl_10cm_due=False):
             update = super().finish_step(atmosphere=atmosphere, scalar_names=scalar_names,
@@ -227,10 +357,7 @@ def build_column_backend(row, *, constructor, prep_geometry, kernel_cache,
                 atmosphere, scalar_names=scalar_names,
                 geometry=self._prep_geometry, kernel_cache=self._kernel_cache,
                 post_rk_wsm6=True, phase2_only=True)
-            fields = self._seam._driver.fields
-            if "exch_h" not in fields:
-                raise ValueError("active PBL publishes no exch_h for chemistry")
-            kh = fields["exch_h"].reshape(self.chemistry.nlev, self.chemistry.ncells)
+            kh = diffusivity(self, (self.chemistry.nlev, self.chemistry.ncells))
             self.chemistry.step(atmosphere, rho=columns.rho_dry, z=columns.z_p, kh=kh, dt=dt)
             return update
 
@@ -314,14 +441,7 @@ def build_column_backend(row, *, constructor, prep_geometry, kernel_cache,
             Path(output, "chemistry-receipt.json").write_text(json.dumps(
                 {**runtime.receipt(), **totals}, indent=2)+"\n")
 
-    backend = ChemistryBackend(
-        constructor=constructor, prep_geometry=prep_geometry, kernel_cache=kernel_cache,
-        gwdo_static=gwdo_static, gwdo_kernel_cache=gwdo_kernel_cache,
-        arwen_checkout=checkout, rollback_snapshot=rollback_snapshot)
-    backend.chemistry = ChemistryTransport(
-        _CONFIGS[row.name], cache=kernel_cache, area=cell_area_m2,
-        nlev=constructor.n_levels, ncells=constructor.n_columns)
-    return backend
+    return ChemistryBackend
 
 
 class _ZeroInflowDriving:
@@ -450,11 +570,25 @@ def history_metadata(path, expected_sha256):
 
 
 def admit_arguments(args):
+    """Refuse a run whose physics, cards or time stepping would not carry the tracers, before anything is built."""
     if getattr(args, "chemistry_config", None) is None:
+        return
+    # THE BREAKAGE THIS PREVENTS (0.7.13 and earlier): the several-card executor and the local time steps build their
+    # own column backends and never attach the inputs, so smoke on the ArWen route had neither a start nor a source there.
+    cards = [c for c in str(getattr(args, "samehost_devices", None) or "").split(",") if c.strip()]
+    if len(cards) > 1:
+        raise ValueError("chemistry (--chemistry-config) runs on one card: the split over several cards does not carry "
+                         "its emissions and ledgers. Name one card with --devices")
+    if getattr(args, "fullstep_local_timestep", False) or getattr(args, "local_timestep", False):
+        raise ValueError("chemistry (--chemistry-config) runs at one time step: local time stepping does not carry its "
+                         "emissions and ledgers. Drop the local time stepping option")
+    if suite_carries(args):
         return
     backend = getattr(args, "physics_backend", None)
     from .physics_default import arwen_suite
     # --physics-suite arwen_mpas_column alone is the ArWen default column (the road a bare run took before 0.4.6).
     suite = getattr(args, "physics_suite", None)
     if (backend not in (None, "wsm6_column") and not str(backend).startswith("chemistry_")) or (suite and suite != arwen_suite()) or getattr(args, "physics", None):
-        raise ValueError("chemistry currently couples to the active default WSM6/YSU column backend; another physics selection needs its own coefficient and scalar-update contract and cannot be silently replaced")
+        raise ValueError(f"chemistry (--chemistry-config) is not carried by {suite or backend or 'this physics selection'}. "
+                         "Name a suite that carries the tracers: --physics-suite gfs_v17, convection_permitting, "
+                         "mesoscale_reference or arwen_mpas_column")

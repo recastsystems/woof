@@ -639,6 +639,24 @@ def read_xtimes(path: Path) -> list[str]:
     return times
 
 
+def record_at(path: Path, valid_time: str) -> int:
+    """The one record of ``path`` at ``valid_time`` (MPAS appends a record when it writes another time into a file)."""
+
+    try:
+        expected = mpas_xtime(datetime.strptime(str(valid_time), "%Y-%m-%d_%H:%M:%S"))
+    except ValueError as error:
+        raise ContractRefusal(f"restart valid time {valid_time!r} is not YYYY-MM-DD_hh:mm:ss") from error
+    times = read_xtimes(path)
+    matching = [index for index, value in enumerate(times) if value == expected]
+    if len(matching) != 1:
+        raise ContractRefusal(
+            f"{path}: expected exactly one record at the restart's valid time {expected}, found "
+            f"{len(matching)} (records: {times}); a different time would restart this run from another "
+            "cycle's state"
+        )
+    return matching[0]
+
+
 def analysis_record_for_restart(
     analysis_path: Path,
     *,
@@ -654,23 +672,12 @@ def analysis_record_for_restart(
     element identity must equal the init's, element for element.  Refused before anything is written.
     """
 
-    try:
-        expected = mpas_xtime(datetime.strptime(str(expected_valid_time), "%Y-%m-%d_%H:%M:%S"))
-    except ValueError as error:
-        raise ContractRefusal(f"restart valid time {expected_valid_time!r} is not YYYY-MM-DD_hh:mm:ss") from error
-    times = read_xtimes(analysis_path)
-    matching = [index for index, value in enumerate(times) if value == expected]
-    if len(matching) != 1:
-        raise ContractRefusal(
-            f"{analysis_path}: expected exactly one record at the restart's valid time {expected}, found "
-            f"{len(matching)} (records: {times}); a different time would restart this run from another "
-            "cycle's state"
-        )
+    record = record_at(analysis_path, expected_valid_time)
     analysis = _rust_open(analysis_path)
     for dim, size in (("nCells", n_cells), ("nEdges", n_edges)):
         if dim not in analysis.dimensions or len(analysis.dimensions[dim]) != int(size):
             raise ContractRefusal(f"{analysis_path}: {dim} is not this run's {size}")
-    mine = read_identity(analysis_path, time_index=matching[0])
+    mine = read_identity(analysis_path, time_index=record)
     theirs = read_identity(init_path)
     for name in IDENTITY_FIELDS:
         a, b = mine[name], theirs[name]
@@ -679,7 +686,7 @@ def analysis_record_for_restart(
                 f"{analysis_path}: {name} differs from the init's ({init_path}); the analysis is on another "
                 "mesh or another element order and would be recoupled onto the wrong cells and edges"
             )
-    return matching[0]
+    return record
 
 
 def write_background(

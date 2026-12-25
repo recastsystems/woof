@@ -1,24 +1,25 @@
-"""Full native physical regressions; requires a built bridge and shared GPU slot.
+"""Whole integrations of the standalone solver; needs rw_bathy and a GPU, and no CUDA toolkit.
 
 These complement the real atmospheric case, never substitute for that proof.
 """
 import json
-import os
-from pathlib import Path
 import subprocess
 
 import pytest
 
-from woof.ocean.surge.driver import run, finish
+from woof.ocean.surge.driver import _native, run, finish
 
-pytestmark = pytest.mark.skipif(
-    not os.environ.get('WOOF_SURGE_LIBRARY') or not os.environ.get('WOOF_RW_BATHY'),
-    reason='native CUDA physical regressions need built surge library and Rust bridge')
+cp = pytest.importorskip('cupy')
 
 
 def execute(kind, tmp_path):
+    try:
+        cp.cuda.runtime.getDeviceCount()
+        bridge = _native('rw_bathy', 'GPUWM_RW_BATHY')
+    except (cp.cuda.runtime.CUDARuntimeError, FileNotFoundError) as absent:
+        pytest.skip(str(absent))
     inputs = tmp_path / 'inputs'
-    subprocess.run([os.environ['WOOF_RW_BATHY'], 'fixture', kind, str(inputs)], check=True)
+    subprocess.run([str(bridge), 'fixture', kind, str(inputs)], check=True)
     receipt = run(inputs / 'case.json', tmp_path / 'out', render=False)
     assert receipt['duration_seconds'] == 43200
     assert receipt['cuda_graphs'] is False

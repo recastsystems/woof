@@ -127,13 +127,23 @@ def _bridge_counts() -> dict | None:
         return None
 
 
-def _whole_first_run_pack() -> str | None:
-    """The file name of this compiler's whole first-run pack when it is on this machine (woof.kernel_images)."""
+def _whole_first_run_pack(compute_capability: str | None = None) -> str | None:
+    """The file name of the first-run pack that holds this card's kernels when it is on this machine.
+
+    The card is asked for because a pack holds images for the cards it was built for only: with the pack for other cards
+    on disk, a run on an Ampere card (8.6) said its kernels load from it and then compiled every one (3.0.19)."""
 
     try:
-        from woof.kernel_aot import compiler_identity
+        from woof.kernel_aot import ARCHITECTURES, OLDER_ARCHITECTURES, compiler_identity
         from woof.kernel_images import on_this_machine
-        path = on_this_machine(compiler_identity())
+        from woof.kernel_pack import serving
+        card = None if compute_capability is None else "sm_" + str(compute_capability).removeprefix("sm_")
+        if card in OLDER_ARCHITECTURES:
+            path = on_this_machine(serving(compiler_identity()), card)
+        elif card is None or card in ARCHITECTURES:
+            path = on_this_machine(serving(compiler_identity()))
+        else:
+            return None
     except Exception:  # noqa: BLE001 - telemetry never fails a run
         return None
     return None if path is None else path.name
@@ -232,7 +242,7 @@ class KernelCacheState:
         first-run pack on this machine to load them from (the status flips to COMPILING only then)."""
 
         if self.reason == COLD_CACHE:
-            return _whole_first_run_pack() is None
+            return _whole_first_run_pack(self.compute_capability) is None
         return self.reason is not None
 
     @property
@@ -240,7 +250,7 @@ class KernelCacheState:
         """The one line to print, or ``None`` when silence is right."""
 
         if self.reason == COLD_CACHE:
-            whole = _whole_first_run_pack()
+            whole = _whole_first_run_pack(self.compute_capability)
             if whole is not None:
                 # The kernels come from prebuilt images: saying "compiling
                 # GPU kernels" here was false (3.0.8, the whole pack in use).

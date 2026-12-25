@@ -79,6 +79,96 @@ def gfs_resolution_row(mean_dx_m: float):
     return min(GFS_RESOLUTION_LADDER, key=lambda row: abs(math.log(cube_sphere_dx(row[0]) / float(mean_dx_m))))
 
 
+#: A mesh is variable-resolution when its widest cell spacing (sqrt of the cell area) is at least this many times its
+#: narrowest. Each row of GFS's ladder halves the spacing, so a quasi-uniform mesh (every x1 mesh: its cells differ by
+#: about 1.2 in spacing, as the cubed sphere's own cells do) is one resolution and keeps one row, exactly as before.
+#: THE BREAKAGE THIS PREVENTS: on a 60-15 km mesh the whole-mesh mean area picked one row (C192 or C384) for every
+#: cell, so the 15 km cells launched C192's non-stationary wave flux (1.5 mPa where GFS at 15 km uses 0.5 mPa), or the
+#: 60 km cells C384's; GFS picks the row from the grid's spacing, and on a variable mesh that is the cell's own.
+VARIABLE_MESH_SPACING_RATIO = 2.0
+
+
+def ladder_index(dx_m) -> np.ndarray:
+    """:func:`gfs_resolution_row` for each spacing (m): the index of its row in :data:`GFS_RESOLUTION_LADDER` (the
+    nearest in log distance; a tie takes the first row, as ``min`` does)."""
+    dx = np.asarray(dx_m, dtype=np.float64).reshape(-1)
+    ref = np.array([cube_sphere_dx(row[0]) for row in GFS_RESOLUTION_LADDER], dtype=np.float64)
+    return np.argmin(np.abs(np.log(ref[None, :] / dx[:, None])), axis=1)
+
+
+@dataclass(frozen=True)
+class ColumnRows:
+    """The ladder row of each of a host's columns on a variable-resolution mesh: the launch flux
+    (``knob_ugwp_tauamp``) and the PSL length factor (``psl_gwd_dx_factor``) per column."""
+    index: np.ndarray
+    tauamp: np.ndarray
+    dx_factor: np.ndarray
+    spacing_ratio: float
+    mesh_rows: tuple
+    per_column_dx_factor: bool
+
+    def receipt(self) -> dict:
+        names = [GFS_RESOLUTION_LADDER[i][0] for i in range(len(GFS_RESOLUTION_LADDER))]
+        counts = np.bincount(self.index, minlength=len(names))
+        return {"rule": "GFS ladder row per cell from the cell's own spacing (sqrt of its area); variable-resolution "
+                        f"mesh (widest / narrowest spacing {self.spacing_ratio:.3f} >= {VARIABLE_MESH_SPACING_RATIO})",
+                "mesh_rows": list(self.mesh_rows),
+                "host_columns_per_row": {names[i]: int(c) for i, c in enumerate(counts) if c},
+                "per_column": ["knob_ugwp_tauamp"] + (["psl_gwd_dx_factor"] if self.per_column_dx_factor else [])}
+
+
+def column_rows(local_area_m2, whole_area_m2, overrides: Mapping | None = None) -> "ColumnRows | None":
+    """The per-column rows of a host whose columns have ``local_area_m2``, on a mesh whose cells have
+    ``whole_area_m2``; None where one row holds for the whole mesh (a quasi-uniform mesh, or both knobs named in
+    ``overrides``), and the caller keeps :meth:`GfsV17DragSettings.for_mesh` of the mean, byte for byte as before.
+    Decided on the whole mesh, so every rank and every local-time-step class of one mesh decides alike."""
+    whole = np.sqrt(np.asarray(whole_area_m2, dtype=np.float64).reshape(-1))
+    if whole.size == 0 or not np.all(whole > 0):
+        return None
+    ratio = float(whole.max() / whole.min())
+    overrides = dict(overrides or {})
+    if ratio < VARIABLE_MESH_SPACING_RATIO or "knob_ugwp_tauamp" in overrides:
+        return None
+    mesh_index = np.unique(ladder_index(whole))
+    if mesh_index.size < 2:
+        return None
+    index = ladder_index(np.sqrt(np.asarray(local_area_m2, dtype=np.float64).reshape(-1)))
+    tauamp = np.array([GFS_RESOLUTION_LADDER[i][1] for i in index], dtype=np.float64)
+    factors = {GFS_RESOLUTION_LADDER[i][2] for i in mesh_index}
+    per_factor = len(factors) > 1 and "psl_gwd_dx_factor" not in overrides
+    if per_factor:
+        dx_factor = np.array([GFS_RESOLUTION_LADDER[i][2] for i in index], dtype=np.float64)
+    else:
+        one = float(overrides.get("psl_gwd_dx_factor", next(iter(factors))))
+        dx_factor = np.full(index.shape, one, dtype=np.float64)
+    return ColumnRows(index=index, tauamp=tauamp, dx_factor=dx_factor, spacing_ratio=ratio,
+                      mesh_rows=tuple(GFS_RESOLUTION_LADDER[i][0] for i in mesh_index),
+                      per_column_dx_factor=per_factor)
+
+
+#: The source edits that give the PSL and NGW kernels one launch-flux and length-factor value per column (pointer
+#: arguments after the scalar they replace). The kernel files stay as they are on disk (their sha256 is pinned by the
+#: derivative twins); a uniform mesh compiles and launches the untouched source.
+PER_COLUMN_EDITS = (
+    ("real_t alpha_fd, real_t psl_gwd_dx_factor,", "real_t alpha_fd, real_t psl_gwd_dx_factor, const real_t *dxf_col,"),
+    ("const real_t cleff = psl_gwd_dx_factor * (delx + dely) * R(0.5);",
+     "const real_t cleff = dxf_col[c] * (delx + dely) * R(0.5);"),
+    ("real_t dtp, const real_t *kc,", "real_t dtp, const real_t *kc, const real_t *tamp_col,"),
+    ("tau_ngw = k_.tamp_mpa * flat_gw;", "tau_ngw = tamp_col[j] * flat_gw;"),
+)
+
+
+def per_column_source(source: str, edits=PER_COLUMN_EDITS) -> str:
+    """``source`` with every edit of ``edits`` made exactly once (a source that does not hold one is refused)."""
+    for old, new in edits:
+        found = source.count(old)
+        if found != 1:
+            raise RuntimeError(f"per-column drag rows: expected 1 occurrence of {old!r} in the drag source, found "
+                               f"{found}")
+        source = source.replace(old, new, 1)
+    return source
+
+
 @dataclass(frozen=True)
 class GfsV17DragSettings:
     """The namelist values the drag runs with (defaults: GFS v17)."""
@@ -241,29 +331,30 @@ def module_options(precision: str) -> tuple[str, ...]:
 
 
 @lru_cache(maxsize=None)
-def _module(device: int, precision: str):
+def _module(device: int, precision: str, per_column: bool = False):
     """NVRTC directly (CuPy's RawModule appends -ftz=true; see terrain_drag._module), one per device and
-    precision."""
+    precision (and per-column rows: :func:`per_column_source`)."""
     import cupy as cp
     from woof import nvrtc_ptx_cache as compiler
 
-    source = module_source()
+    source = per_column_source(module_source()) if per_column else module_source()
     options = module_options(precision)
+    tag = "_rows" if per_column else ""
     with cp.cuda.Device(device):
-        ptx, _ = compiler.compile_using_nvrtc(source, options, None, f"ugwpv1_gsldrag_{precision}.cu")
+        ptx, _ = compiler.compile_using_nvrtc(source, options, None, f"ugwpv1_gsldrag_{precision}{tag}.cu")
         module = cp.cuda.function.Module()
         module.load(ptx.encode() if isinstance(ptx, str) else ptx)
     try:
         from woof.certify.kernel_manifest import record_module
-        record_module(f"{MODULE_KEY}:{precision}", source=source, options=options, module=None)
+        record_module(f"{MODULE_KEY}:{precision}{tag}", source=source, options=options, module=None)
     except Exception:  # noqa: BLE001 - the manifest is a record, never a gate on the launch
         pass
     return module
 
 
-def _kernel(name: str, precision: str):
+def _kernel(name: str, precision: str, per_column: bool = False):
     import cupy as cp
-    return _module(cp.cuda.Device().id, precision).get_function(name)
+    return _module(cp.cuda.Device().id, precision, bool(per_column)).get_function(name)
 
 
 MASS_FIELDS = ("u", "v", "t", "q", "prsl", "prslk", "phil")
@@ -279,9 +370,10 @@ class GfsV17Drag:
     """One mesh's drag: the settings, the NGW tables on the card, the scratch, the kernels."""
 
     def __init__(self, nominal_zu, settings: GfsV17DragSettings, *, precision: str = "double",
-                 threads: int | None = None):
+                 threads: int | None = None, rows: "ColumnRows | None" = None):
         import cupy as cp
         self.settings = settings
+        self.rows = rows
         self.precision = precision
         self.dtype = np.float64 if precision == "double" else np.float32
         self.levels = int(len(nominal_zu))
@@ -293,6 +385,9 @@ class GfsV17Drag:
                      ("constants", "zci", "zdci", "zcosang", "zsinang", "kvg", "kion")}
         self._scratch = None
         self.calls = 0
+        if rows is not None:
+            self._dev["tamp_col"] = cp.asarray(np.ascontiguousarray(rows.tauamp, dtype=dt))
+            self._dev["dxf_col"] = cp.asarray(np.ascontiguousarray(rows.dx_factor, dtype=dt))
 
     def _scratch_for(self, nthr: int):
         import cupy as cp
@@ -338,13 +433,16 @@ class GfsV17Drag:
         st = self.settings
         grid = ((nthr + _BLOCK - 1) // _BLOCK,)
         scal = dt
-        _kernel("gfs_drag_suite_psl", self.precision)(grid, (_BLOCK,), (
+        rows = self.rows is not None
+        if rows and int(self._dev["tamp_col"].size) != nc:
+            raise ValueError(f"per-column drag rows hold {int(self._dev['tamp_col'].size)} columns, the call {nc}")
+        _kernel("gfs_drag_suite_psl", self.precision, rows)(grid, (_BLOCK,), (
             np.int32(nc), np.int32(L), np.int32(nthr),
             c["u"], c["v"], c["t"], c["q"], c["prsl"], c["prslk"], c["phil"], c["prsi"],
             kpbl, s["var"], s["oc1"], s["oa4"], s["ol4"], s["varss"], s["oc1ss"], s["oa4ss"], s["ol4ss"],
             s["elvmax"], c["slmsk"], c["br1"], c["hpbl"], vtype, c["dx"],
             scal(dtp), scal(pc["g"]), scal(pc["cp"]), scal(pc["rd"]), scal(pc["fvirt"]), scal(pc["pi"]),
-            scal(st.alpha_fd), scal(st.psl_gwd_dx_factor),
+            scal(st.alpha_fd), scal(st.psl_gwd_dx_factor), *((self._dev["dxf_col"],) if rows else ()),
             np.int32(st.do_gsl_drag_ls_bl), np.int32(st.do_gsl_drag_ss), np.int32(st.do_gsl_drag_tofd),
             out["du_oro"], out["dv_oro"], out["dt_oro"], out["dusfc"], out["dvsfc"], out["rdxzb"],
             diag3 if diag3 is not None else null, diag2 if diag2 is not None else null, scr))
@@ -353,12 +451,12 @@ class GfsV17Drag:
             zmet = c["phil"] * rgrav
             zmeti = c["phii"] * rgrav
             d = self._dev
-            _kernel("gfs_ugwpv1_ngw", self.precision)(grid, (_BLOCK,), (
+            _kernel("gfs_ugwpv1_ngw", self.precision, rows)(grid, (_BLOCK,), (
                 np.int32(nc), np.int32(L), np.int32(nthr), np.int32(len(self.tables.zci)),
                 np.int32(len(self.tables.zcosang)),
                 c["u"], c["v"], c["t"], c["q"], c["prsl"], c["prslk"], zmet, c["prsi"], zmeti,
                 c["xlat_d"], c["sinlat"], c["rain"], d["zci"], d["zdci"], d["zcosang"], d["zsinang"],
-                d["kvg"], d["kion"], scal(dtp), d["constants"],
+                d["kvg"], d["kion"], scal(dtp), d["constants"], *((d["tamp_col"],) if rows else ()),
                 out["du_ngw"], out["dv_ngw"], out["dt_ngw"], out["kdis_ngw"], out["zngw"], out["tau_ngw"], scr))
         out["du_gw"] = out["du_oro"] + out["du_ngw"]
         out["dv_gw"] = out["dv_oro"] + out["dv_ngw"]

@@ -47,7 +47,8 @@ def _controller(tmp_path, *, hold=1800.0):
     controller.state = dict(current='start', t=0.0, members={'start': dict(status='ready', center_deg=[36.5, -88.0])},
                             frames=[], segments=[{}], moves=[], events=[], pending_move=None)
     controller.procs = {}
-    controller.save = lambda: None
+    controller.state_path = tmp_path / 'state.json'         # the real save(): what a frame holds has to be written
+    controller.session_path = tmp_path / 'session.json'
     controller.log = lambda message: None
     controller.event = lambda kind, **data: controller.state['events'].append(dict(kind=kind, **data))
     return controller
@@ -88,6 +89,25 @@ def test_a_planned_member_is_requested_at_launch_and_the_move_lands_on_its_frame
     assert verdict['stop'] and verdict['target'] == 'mn03800e27425'
     assert not [e for e in controller.state['events'] if e['kind'] in ('held-for-member', 'move-deferred')]
     assert all(f['storm_to_edge_km'] > 0 for f in controller.state['frames'])
+
+
+def test_a_region_of_an_earlier_run_serves_a_planned_move_only_where_it_can_hold_the_storm(tmp_path):
+    """One near the planned centre was taken at the launch and refused at the move; the right one was prepared only then,
+    with the forecast standing."""
+    def requested(centre):
+        folder = tmp_path / moving_run.member_name(*centre)
+        folder.mkdir()
+        controller = _controller(folder)
+        controller.plan = controller.plan_known_path()
+        controller.state['members']['near'] = dict(status='prepared', center_deg=centre)
+        asked = []
+        controller.request_member = lambda wanted, why, admit=None, **_: asked.append((wanted, admit(centre)))
+        controller.request_planned()
+        return asked
+
+    # Both lie 28 km from the planned centre. At 1800 s the storm is 196 km or more from the one ahead of it.
+    assert requested([37.75, -85.75]) == []
+    assert requested([38.25, -85.75]) == [([38.0, -85.75], False)]
 
 
 def test_the_last_frame_never_holds_or_moves(tmp_path):
@@ -266,3 +286,54 @@ def test_a_move_segment_steps_from_its_construction_end(tmp_path):
     out = moving_run.segment_receipt(tmp_path)
     assert out['integration_seconds'] == pytest.approx(58.46, abs=0.01)
     assert 'construction' in out['integration_basis']
+
+
+FAST = dict(mode='path', initial_center_deg=[41.5, -94.5],
+            path=dict(rows=[[0.0, 41.5, -94.5], [21600.0, 43.0, -86.0], [43200.0, 44.5, -78.0]]),
+            placement=dict(interior_radius_km=120.0, core_margin_km=40.0, check_minutes=60.0, min_move_km=60.0,
+                           max_move_km=240.0, max_dwell_minutes=180.0, follow='continuous'))
+
+
+def _fast(tmp_path, *, minutes=60.0, dt=225.0, **placement):
+    controller = _controller(tmp_path)
+    config = json.loads(json.dumps(FAST))
+    config['placement'].update(placement, check_minutes=minutes)
+    controller.dt, controller.duration = dt, 4 * 3600.0
+    controller.a.check_minutes, controller.check = minutes, 60.0 * minutes
+    controller.session = st.TrackSession(st.TrackerConfig.from_dict(config))
+    controller.read_member = lambda name, status: dict(center_deg=[41.5, -94.5], status=status)
+    return controller, config
+
+
+def test_a_path_too_fast_for_its_check_interval_is_checked_more_often(tmp_path, capsys):
+    """THE BREAKAGE THIS PREVENTS: 118 km/h with a region of 80 km safe radius and a check every 60 minutes was taken at
+    the start and stopped at the first check, an hour in; every 30 minutes it moves."""
+    controller, config = _fast(tmp_path)
+    assert moving_run.path_leaves_region(st, config, 60.0, controller.duration, [41.5, -94.5]) == 3600.0
+    controller.fit_check_interval(config, 'start')
+    assert controller.a.check_minutes == 30.0 and controller.check == 1800.0
+    assert controller.session.policy.c.check_minutes == 30.0 and config['placement']['check_minutes'] == 30.0
+    assert moving_run.path_leaves_region(st, config, 30.0, controller.duration, [41.5, -94.5]) is None
+    said = capsys.readouterr().out
+    assert 'every 30 minutes instead' in said and '80 km' in said and '121 km/h' in said
+
+
+def test_an_interval_that_holds_its_path_is_kept(tmp_path, capsys):
+    controller, config = _fast(tmp_path, minutes=30.0)
+    session = controller.session
+    controller.fit_check_interval(config, 'start')
+    assert controller.a.check_minutes == 30.0 and controller.session is session and not capsys.readouterr().out
+    assert moving_run.path_leaves_region(st, dict(mode='path', initial_center_deg=[36.5, -88.0], path=dict(rows=PATH),
+                                                  placement=PLACEMENT), 30.0, 3600.0, [36.5, -88.0]) is None
+
+
+def test_a_path_no_interval_holds_is_refused_at_the_start(tmp_path):
+    controller, config = _fast(tmp_path, dt=450.0, core_margin_km=80.0)
+    with pytest.raises(SystemExit, match='no shorter interval holds it either.*--fine-radius-km'):
+        controller.fit_check_interval(config, 'start')
+
+
+def test_a_tracked_storm_keeps_the_asked_interval(tmp_path):
+    controller, config = _fast(tmp_path)
+    controller.fit_check_interval(dict(config, mode='tc'), 'start')
+    assert controller.a.check_minutes == 60.0

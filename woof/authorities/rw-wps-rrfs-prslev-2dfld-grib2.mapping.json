@@ -545,6 +545,13 @@
     "value": 0.0
    }
   },
+  "canopy_water": {
+    "optional": true,
+    "selectors": [{"format": "grib2", "discipline": 2, "category": 0, "parameter": 13, "level_type": 1, "level_value": 0, "pdt": 0}],
+    "units": {"source": "kg m-2", "target": "kg m-2"},
+    "source_axes": ["y", "x"], "target_axes": ["y", "x"],
+    "location": "surface", "staggering": "none", "missing": {"kind": "value", "value": 0.0}
+  },
   "snow_depth": {
    "selectors": [
     {

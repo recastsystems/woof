@@ -54,6 +54,21 @@ def test_legacy_source_changes_only_declared_integer_addresses():
         legacy_member_source(source.replace("glw[c0 + col]", "glw[c0+col]"), members=10, member_columns=22500)
 
 
+@pytest.mark.parametrize("scheme, held", [(1, True), (0, False)])
+def test_packed_members_hold_the_land_heat_the_boundary_layer_is_handed(monkeypatch, scheme, held):
+    """Breakage it prevents (23 Dec 2026): YSU is handed Noah's heat on a plane of its own; the packed members had none, so
+    every packed launch stopped before its first step and the members ran one after another."""
+    from woof.core import pbl_budget
+    from woof.ensemble.batch_physics_init import _bootstrap_allocation_declarations
+    monkeypatch.setattr(pbl_budget, "_on", lambda env, cfg: True)
+    cfg = SimpleNamespace(mp_physics=8, nz=5, ny=4, nx=3, bl_pbl_physics=scheme, sf_surface_physics=2, sf_lake_physics=0,
+                          km_opt=4, diff_opt=1, sf_sfclay_physics=1, isfflx=1)
+    held_shared = ("xland", np.zeros((4, 3), np.float32), "fields.xland", "shared")
+    plans = _bootstrap_allocation_declarations(cfg, {}, [held_shared])
+    planes = {field.name: field.shape for field in plans.scratch_fields}
+    assert planes.get(pbl_budget.LAND_HEAT_SLOT) == ((4, 3) if held else None)
+
+
 @pytest.mark.parametrize("invalid", [0, -1, True, 1.5])
 def test_legacy_member_extent_is_not_coerced(invalid):
     with pytest.raises((TypeError, ValueError)):

@@ -124,7 +124,13 @@ def test_strict_reproduces_the_fortran_to_rounding():
 
 @pytest.mark.gpu
 @requires_gpu
-def test_fast_path_within_binary32_reach():
+@pytest.mark.parametrize("default_run", (False, True))
+def test_fast_path_within_binary32_reach(default_run, monkeypatch):
+    """The breakage (3.0.20's card tests): a default run turned the solver and the random numbers to binary32, and the
+    sun at the ground was wrong by up to 74 W m-2, the longwave by 34."""
+    if default_run:
+        from woof import fp32
+        monkeypatch.setattr(fp32, "active", lambda: True)
     o, g, dc = _run("single")
     for k in ("flwu", "flwd", "flwuc", "flwdc"):
         assert np.max(np.abs(g[k].T - o["ref_" + k])) < 0.05, k

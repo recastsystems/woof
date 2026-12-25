@@ -21,6 +21,12 @@ SRC = Path(et.__file__).resolve().parents[1]
 RUST = SRC.parents[1] / "rust" / "hexad" / "src" / "runner" / "wrules.rs"
 
 
+@pytest.fixture(autouse=True)
+def _no_table_left_loaded(monkeypatch):
+    """A table one test loads must not be there for the next one, whatever the order."""
+    monkeypatch.setattr(et, "_PRELOADED", {})
+
+
 class _Arr(np.ndarray):
     """A host stand-in for a CuPy array: .data.ptr, .device.id, c_contiguous flags."""
 

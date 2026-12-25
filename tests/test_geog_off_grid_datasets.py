@@ -11,8 +11,8 @@ from woof.go_cli import geography_refusal
 
 
 RECIPE_DATASETS = {"lai_modis_30s"}
-#: HRRR's own soil texture: no one states its licence, so it is read where a
-#: tree holds it and never staged or required.
+#: The soil texture HRRR's own map was made from: no one states its licence,
+#: so no plan names it.  HRRR's soil types come from NCEP's file.
 HELD_DATASETS = {"bnu_soiltype_top", "bnu_soiltype_bot"}
 
 
@@ -53,6 +53,20 @@ def test_fetch_config_includes_native_sources_off_grid_child_datasets(
     assert plan["static_sources"] == ["hrrr-conus-v4"]
 
 
+def test_a_run_stages_every_index_the_nested_catalog_binds(native_root_and_child):
+    """The catalog check of a nested run binds each domain's selected indexes,
+    the HRRR-served root's default leaf area included; the run's own fetch
+    stages that index, and no tile of it."""
+    from woof import geog_area
+    plan = geography_for_run(native_root_and_child, footprints=True)
+    assert 1 in plan["domains_binding_index"]["lai_modis_10m"]
+    assert "lai_modis_10m" not in plan["domains_reading"]
+    names = {name for need in geog_area.needs(native_root_and_child) for name in need.names}
+    assert "lai_modis_10m/index" in names
+    assert [n for n in names if n.startswith("lai_modis_10m/")] == ["lai_modis_10m/index"]
+    assert "lai_modis_30s/index" in names
+
+
 def test_go_names_missing_off_grid_child_datasets(
         native_root_and_child, tmp_path, capsys, monkeypatch):
     from woof import runplan
@@ -78,24 +92,24 @@ def test_go_names_missing_off_grid_child_datasets(
     assert "before the fetch stage downloads" in refusal
     assert f"woof fetch-geog --config {native_root_and_child}" in refusal
     outdir = tmp_path / "run"
-    for mode in ("--dry-run", "--prepare-only"):
-        assert main(["go", str(native_root_and_child), mode,
-                     "--geog-root", str(geog), "--outdir", str(outdir)]) == 2
-        err = capsys.readouterr().err
-        for name in RECIPE_DATASETS:
-            assert f"{name}/index" in err
-        assert not outdir.exists()
+    # The run fetches the recipe's tiles under the child itself: the dry run says so ...
+    command = ["go", str(native_root_and_child), "--geog-root", str(geog), "--outdir", str(outdir)]
+    assert main([*command, "--dry-run"]) == 0
+    assert "fetches this run's own tiles first" in capsys.readouterr().out
+    # ... and a launch that cannot get them names the sets before anything else is downloaded.
+    from woof import geog_area
+    from woof.geog_assets import GeogFetchError
+
+    def offline(*args, **kwargs):
+        raise GeogFetchError("no network")
+    monkeypatch.setattr(geog_area, "stage_for_run", offline)
+    assert main([*command, "--prepare-only"]) == 2
+    err = capsys.readouterr().err
+    for name in RECIPE_DATASETS:
+        assert f"{name}/index" in err
+    assert "no network" in err and not outdir.exists()
     for name in RECIPE_DATASETS:
         index = geog / name / "index"
         index.parent.mkdir(parents=True, exist_ok=True)
         index.write_text("", encoding="utf-8")
     assert geography_refusal(geog, config=native_root_and_child) is None
-    said = capsys.readouterr().err
-    assert all(name in said for name in HELD_DATASETS) and "default ones" in said
-    # A tree that holds the pair is read on it, and needs no default texture.
-    for name in HELD_DATASETS:
-        (geog / name).mkdir()
-        (geog / name / "index").write_text("", encoding="utf-8")
-    plan = geography_for_run(native_root_and_child, geog_root=geog)
-    assert HELD_DATASETS <= set(plan["datasets"]) and not plan["unstaged_recipe"]
-    assert "soilgrids" not in plan["datasets"]

@@ -56,9 +56,11 @@ are about what the engine can hand it today):
    would integrate the boundary layer and the sky twice.
 2. **Convective momentum tendencies.**  The kernel computes GF's
    dudt/dvdt; :class:`CumulusResult` carries no momentum slots, so they
-   are not yet coupled.  WRF couples them; MPAS-A v8.4.1 does NOT
-   (its cu_grell_freitas call carries no rucuten/rvcuten), so for the
-   MPAS seam this is native parity, not a gap.
+   are not coupled.  WRF does not couple them either (phy_cu_ten, CASE
+   GDSCHEME, G3SCHEME, GFSCHEME), nor does MPAS-A v8.4.1.  WRF still adds
+   the heat of the wind energy they would have removed; gf_closed_column,
+   the default, does not (GF_CLOSED_BUDGET, with the sign of the evaporated
+   rain and the heat that froze the ice: woof/core/gf_closed_column.py).
 3. **Vertical velocity** uses the lower face ``w[k]`` in strict and
    default arithmetic, as WRF's GF driver does. The closure expects this
    staggered value; averaging adjacent faces changes its forcing. This
@@ -142,10 +144,24 @@ def _active_index(adapter, active, ny: int, nx: int):
     return index
 
 
+def wrf_publication() -> bool:
+    """Whether the Grell-Freitas outputs are published as wrf.exe publishes them.
+
+    True under strict numerics and in a strict WRF process: strict numerics
+    computes what wrf.exe computes for the same namelist.  GFDRV writes no
+    output in the four outer cells (phys/module_cu_gf_wrfdrv.F:268, ibegc =
+    max(its,ids+4)), and without prognostic ice the cold condensate it puts
+    in RQICUTEN is left unused (phy_cu_ten under F_QI), not added to cloud
+    water.  The fast numerics keep their own publication.
+    """
+    from woof import numerics
+    from woof.wrf_exact import ENABLED
+    return bool(ENABLED) or numerics.peek() == "strict"
+
+
 def _mask_output_support(value, cfg):
     """Stock GFDRV publishes only the four-cell nonperiodic interior."""
-    from woof.wrf_exact import ENABLED
-    if not ENABLED:
+    if not wrf_publication():
         return value
     forced = bool(getattr(cfg, "specified", False) or getattr(cfg, "nested", False))
     if forced or getattr(cfg, "open_x", False):
@@ -184,26 +200,29 @@ _OUT_ISCA = ("ktop_deep", "k22_shallow", "kbcon_shallow", "ktop_shallow",
              "kbcon", "ktop")
 
 
-def _gf_module(nz: int, *, spp_conv: int = 0):
+def _gf_module(nz: int, *, spp_conv: int = 0, closed_column: bool = False):
+    closed = (("GF_CLOSED_BUDGET", 1),) if closed_column else ()
     if spp_conv:
         from woof.core.spp_kernel_sources import load_spp_module
-        return load_spp_module("gf", gf_kernel_capacity(nz))
+        return load_spp_module("gf", gf_kernel_capacity(nz), defines=closed)
     from woof.core import regional_speed
     if regional_speed.fast_libm_enabled():
         # WOOF_REGIONAL_FAST_LIBM (3.0.12): the unit's round-to-nearest operator words
         # become plain operators (kernels/fast/gf.cu.diff), under their own define.
         from woof.core import physics_fast
-        defs = (("GF_FAST_MATH", 1),)
+        defs = (("GF_FAST_MATH", 1),) + closed
         if nz > _GF_KMAX_DEFAULT:
             defs = (("GF_KMAX", int(nz)),) + defs
         return physics_fast.load_module("gf", defs)
-    if nz <= _GF_KMAX_DEFAULT:
+    if nz <= _GF_KMAX_DEFAULT and not closed:
         from woof.core.kernels import load_module
 
         return load_module("gf")
     from woof.core.kernels import load_module_int_defines
 
-    return load_module_int_defines("gf", (("GF_KMAX", int(nz)),))
+    if nz > _GF_KMAX_DEFAULT:
+        closed = (("GF_KMAX", int(nz)),) + closed
+    return load_module_int_defines("gf", closed)
 
 
 def gf_kernel_capacity(nz: int) -> int:
@@ -601,7 +620,9 @@ class GrellFreitas:
         sca = cp.empty((n, len(_OUT_SCA)), dtype=DTYPE)
         isc = cp.empty((n, len(_OUT_ISCA)), dtype=cp.int32)
 
-        module = _gf_module(nz, spp_conv=int(stochastic))
+        from woof.core.gf_closed_column import closes_column
+        closed = closes_column(cfg)
+        module = _gf_module(nz, spp_conv=int(stochastic), closed_column=closed)
         fn = module.get_function("gf_gfdrv_stage")
         block = GF_BLOCK
         # The column arrays live in a global workspace sized to the threads
@@ -648,13 +669,20 @@ class GrellFreitas:
             "rvcuten": grid(_OUT_LEV.index("dvdt")),
         }
         if getattr(state, "qi", None) is None:
-            from woof.wrf_exact import ENABLED
             # Stock cumulus_driver passes RQICUTEN to GFDRV even without
             # prognostic ice. GFDRV splits cold condensate into that slot;
             # calculate_phy_tend and phy_cu_ten leave it unused under F_QI.
-            if not ENABLED:
+            if not wrf_publication():
                 rqc = cp.ascontiguousarray(rqc + rqi)
             rqi = None
+        elif closed:
+            # Condensate handed out as ice brings the heat that froze it.
+            from woof.core.gf_closed_column import ice_heat
+            rthcuten = ice_heat(rthcuten, rqi, atmosphere["exner"])
+        if closed:
+            from woof.core.gf_closed_column import onto_model_layers
+            rthcuten, rqvcuten, rqc, rqi = onto_model_layers(
+                (rthcuten, rqvcuten, rqc, rqi), atmosphere["pressure"], atmosphere["p_interface"])
         rainc = cp.ascontiguousarray(
             sca[:, _OUT_SCA.index("raincv")].reshape(ny, nx))
         _mask_output_support(rainc, cfg)
@@ -766,10 +794,15 @@ def gd_module_source() -> str:
     return module_source("gd")
 
 
-def _gd_module():
-    """gd.cu through the shared loader's cached no-FTZ route."""
-    from woof.core.kernels import load_module
+def _gd_module(closed_column: bool = False):
+    """gd.cu through the shared loader's cached no-FTZ route.
 
+    ``closed_column`` compiles GD_CLOSED_BUDGET (RunConfig.gf_closed_column); without it the text is WRF's.
+    """
+    from woof.core.kernels import load_module, load_module_int_defines
+
+    if closed_column:
+        return load_module_int_defines("gd", (("GD_CLOSED_BUDGET", 1),))
     return load_module("gd")
 
 
@@ -808,7 +841,7 @@ def gd_band_flags(ny: int, nx: int, periodic_x: bool,
 
 
 def gd_launch(lvin, scin, iin, *, nz: int, wrf_closure_count: int = 1,
-              ens=None):
+              ens=None, closed_column: bool = False):
     """Run gd_grelldrv over every column of packed inputs; returns outputs.
 
     ``lvin`` (ncol, 13, nz), ``scin`` (ncol, 15) float32 and ``iin``
@@ -823,7 +856,7 @@ def gd_launch(lvin, scin, iin, *, nz: int, wrf_closure_count: int = 1,
     lev = cp.empty((ncol, len(GD_OUT_LEV), nz), dtype=DTYPE)
     sca = cp.empty((ncol, len(GD_OUT_SCA)), dtype=DTYPE)
     isc = cp.empty((ncol, len(GD_OUT_ISCA)), dtype=cp.int32)
-    fn = _gd_module().get_function("gd_grelldrv")
+    fn = _gd_module(closed_column).get_function("gd_grelldrv")
     sms = cp.cuda.Device().attributes["MultiProcessorCount"]
     tile = max(1, gd_tile_columns(ncol, sms))
     ws = cp.empty(gd_workspace_floats(nz, tile), dtype=DTYPE)
@@ -943,7 +976,9 @@ class GrellDevenyi:
         has_qi = getattr(state, "qi", None) is not None
         iin[:, 1] = np.int32(1 if has_qi else 0)
 
-        lev, sca, isc = gd_launch(lvin, scin, iin, nz=nz)
+        from woof.core.gf_closed_column import closes_column, ice_heat, onto_model_layers
+        closed = closes_column(cfg)
+        lev, sca, isc = gd_launch(lvin, scin, iin, nz=nz, closed_column=closed)
 
         def grid(j):
             return cp.ascontiguousarray(lev[:, j, :].T.reshape(nz, ny, nx))
@@ -971,9 +1006,14 @@ class GrellDevenyi:
             curr_secs=float(state.elapsed_seconds),
             avg_minutes=float(cfg.convtrans_avglen_m),
             adaptive=cfg.use_adaptive_time_step)
+        rates = grid(0), grid(1), grid(2), rqi
+        if closed:
+            if rqi is not None:
+                rates = (ice_heat(rates[0], rqi, atmosphere["exner"]),) + rates[1:]
+            rates = onto_model_layers(rates, atmosphere["pressure"], atmosphere["p_interface"], half_first_layer=True)
         return CumulusResult(
-            rthcuten=grid(0), rqvcuten=grid(1), rqccuten=grid(2),
-            rqicuten=rqi, pratec=surf(1),
+            rthcuten=rates[0], rqvcuten=rates[1], rqccuten=rates[2],
+            rqicuten=rates[3], pratec=surf(1),
             nca_seconds=cp.zeros((ny, nx), dtype=DTYPE))
 
 

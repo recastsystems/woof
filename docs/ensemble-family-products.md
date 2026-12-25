@@ -20,7 +20,10 @@ hours, with their committed identities and duplicate membership checked.
 Each member's provenance supplies `parent_family` and `family_weight`. Source
 and model names never select a reducer. A recorded family mass is divided among
 its members in proportion to their existing member weights; changing the number
-of members in another family does not change that mass. A family with zero
+of members in another family does not change that mass. Without
+`--family-weights` a family's mass is its members' share: of their number, or
+of their own weights where they have any; the run's own maps count by the same
+masses, and a set branched from several parents by its parents' weights. A family with zero
 combined weight still has its own conditional products. Older receipts require
 an explicit `--member-map member-map.json`, for example:
 
@@ -45,7 +48,9 @@ are drawn when `--render-fields` names them, when they carry neighbourhood
 products, or when the manifest declares thresholds other than the table's;
 each drawn field gets its own family sheet.
 PMM samples the member-weighted reflectivity distribution using the weighted
-mean's spatial ranks. Tied ranks share their matched value. Combined PMM is
+mean's spatial ranks. Tied ranks share their matched value, and no cell gets
+more than its strongest member or less than its weakest; echo below 0 dBZ
+counts as 0 in the mean, the spread and PMM. Combined PMM is
 computed from the weighted member distribution, not from averaging family PMMs.
 Product NetCDF attributes retain family masses, member probability weights,
 the full input provenance and the PMM definition. A nonfinite member masks the
@@ -56,7 +61,8 @@ diagnostics, MRMS object identity, scan time offset, regrid contract and scores.
 `scores.csv` repeats the numeric score rows. FSS and CSI use the engine's Rust
 verification kernels and a common observation/forecast validity mask. They score
 both ensemble mean and PMM at 30 and 40 dBZ. Default FSS box widths are 1, 3, 7,
-11 and 21 cells (3, 9, 21, 33 and 63 km with `--dx-m 3000`). Undefined values are
+11 and 21 cells (3, 9, 21, 33 and 63 km on a 3 km grid; `box_length_m` is measured from
+each grid's own points, or counted from `--dx-m`). Undefined values are
 JSON null, and no common observed cells are labelled explicitly.
 
 Each comparison sheet has MRMS followed by each family and the combined

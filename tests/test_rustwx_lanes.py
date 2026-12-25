@@ -5,8 +5,8 @@ products (``woof/da/enprod.py`` said outright there was "no second engine
 to switch to") and gridded radar observations.
 
 Like ``tests/test_render_rust.py``, nothing here mocks an engine: the
-end-to-end tests drive the real executables this checkout built, and skip
-accurately when it has not built them.  What IS stubbed is the subprocess
+end-to-end tests drive the real executables this checkout built (or the
+shared build its environment names), and skip accurately when there is none.  What IS stubbed is the subprocess
 layer of the resolver's decision table, because a stale-build refusal
 cannot be produced without shipping a stale build.
 """
@@ -30,19 +30,43 @@ _NZ, _NY, _NX = 3, 16, 20
 _STAMP = "2026-07-28_20:00:00"
 
 
+#: The variable through which the engine takes each binary from a build made outside the checkout (the release
+#: chain's shared native build, tipbuild's env.sh, exports all four).
+_BUILD_ENV = {
+    rustwx_lanes.ENSEMBLE_NAME: rustwx_lanes.ENSEMBLE_ENV,
+    rustwx_lanes.OBSGRID_NAME: rustwx_lanes.OBSGRID_ENV,
+    rustwx_lanes.COMPARE_NAME: rustwx_lanes.COMPARE_ENV,
+    "rw_wrfbatch": "WOOF_RW_WRFBATCH",
+}
+
+
 def _built(name: str) -> Path | None:
+    """The binary this checkout built, else the one its environment names, as the engine resolves it.
+
+    Breakage this prevents (3.0.17 Stage 1, 17 Dec 2026): the chain runs Stage 1 against the shared native build
+    of the tested revision (tipbuild env.sh, which exports WOOF_RW_ENSBATCH and the rest, its Rust sources checked
+    byte for byte against the tree), never building tools/rustwx inside the checkout, so every test here that
+    drives a real binary skipped as "this checkout has not built the rustwx workspace" (14 in 3.0.17's preflight).
+    """
+    import os
+
     from woof.bridges import executable_name
 
     path = (rustwx_lanes.crate_dir() / "target" / "release"
             / executable_name(name))
-    return path if path.is_file() else None
+    if path.is_file():
+        return path
+    named = os.environ.get(_BUILD_ENV[name], "")
+    return Path(named) if named and Path(named).is_file() else None
 
 
 _ENSEMBLE = _built(rustwx_lanes.ENSEMBLE_NAME)
 _OBSGRID = _built(rustwx_lanes.OBSGRID_NAME)
 _COMPARE = _built(rustwx_lanes.COMPARE_NAME)
 _BUILD_HINT = ("this checkout has not built the rustwx workspace (cd "
-               "tools/rustwx && cargo build --release --locked --offline)")
+               "tools/rustwx && cargo build --release --locked --offline) "
+               "and its environment names no build (WOOF_RW_ENSBATCH, WOOF_RW_OBSGRID, "
+               "WOOF_RW_COMPARE, WOOF_RW_WRFBATCH)")
 
 needs_ensemble = pytest.mark.skipif(_ENSEMBLE is None, reason=_BUILD_HINT)
 needs_obsgrid = pytest.mark.skipif(_OBSGRID is None, reason=_BUILD_HINT)
@@ -700,7 +724,11 @@ def test_the_obs_engine_reads_the_schema_natively(radar_grid, tmp_path):
     assert len(written) == 4, (written, skipped)
     for path in written:
         assert path.is_file() and path.stat().st_size > 5_000, path
-        assert _png_size(path) == (640, 480), path
+        # The asked width, and at least the asked height: a header whose words a 640 px row would cut is laid out
+        # whole on rows of its own and the canvas grows by them, the map keeping its size (rustwx-render
+        # FittedHeader, 4032b3a827); this one reads 640 x 576.
+        width, height = _png_size(path)
+        assert width == 640 and height >= 480, (path, width, height)
     # The site identifier is the file's own, resolved and position-checked
     # against `radar_lat`/`radar_lon` -- not a positional placeholder.
     assert sites == [{"index": 0, "id": "KTLX",

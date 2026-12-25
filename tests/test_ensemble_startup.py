@@ -49,6 +49,20 @@ def test_one_child_per_distinct_member_configuration_in_member_order(tmp_path, m
     assert marks == ["started", "finished"] * 3
 
 
+@pytest.mark.parametrize("given,child", [(None, "0"), ("1", "1")])
+def test_a_child_takes_no_decision_about_arwen_plus_for_the_ensemble(tmp_path, monkeypatch, given, child):
+    """Whether members take WOOF-ArWen+ is one decision for them all, made when their inputs exist; a child that took it from
+    one member's configuration would compile texts that members sharing packed launches never load."""
+    monkeypatch.delenv("ARWEN_PLUS", raising=False)
+    if given is not None:
+        monkeypatch.setenv("ARWEN_PLUS", given)
+    warm = _warm(tmp_path, monkeypatch, script="import os, sys, pathlib; "
+                 "pathlib.Path(sys.argv[1] + '.word').write_text(os.environ['ARWEN_PLUS'])")
+    warm.offer(0, tmp_path / "m.toml", SimpleNamespace(domains=()))
+    warm.start().join()
+    assert (tmp_path / "m.toml.word").read_text() == child
+
+
 def test_a_late_child_never_holds_the_forecast(tmp_path, monkeypatch):
     from woof import kernel_prewarm
     monkeypatch.setattr(kernel_prewarm, "plan_tag", lambda experiment: experiment.tag)
@@ -147,7 +161,8 @@ def test_go_is_untouched_without_the_requirement(monkeypatch, tmp_path):
 
 # ---- the runner's start, split in the timeline -------------------------------------------------------------------
 
-def test_progress_phases_become_timeline_spans(tmp_path):
+def test_progress_phases_become_timeline_spans(tmp_path, monkeypatch):
+    monkeypatch.delenv("WOOF_TIME_LEDGER", raising=False)  # a run started in this process names its own file there
     from woof.stage_timing import ForecastLedger
     from woof.timeline.ledger import Ledger
     ledger = Ledger(tmp_path / "timeline.jsonl")

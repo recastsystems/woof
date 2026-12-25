@@ -107,7 +107,7 @@ fn run() -> Result<(), String> {
         match arg.as_str() {
             "--help" => {
                 println!(
-                    "rw_points --point ID,LAT,LON [--point ...] --out FILE.csv [--label TEXT] [--timeidx N] wrfout...\nAll time records by default. Raw columns keep source units; TMAXCOL K, KUCH_SLR ratio, SNOWLVL_FT ft MSL, GUST10 m/s. Missing values are blank; distance_km records nearest-grid distance. U10/V10 retain native grid rotation."
+                    "rw_points --point ID,LAT,LON [--point ...] --out FILE.csv [--label TEXT] [--timeidx N] wrfout...\nAll time records by default. Raw columns keep source units; TMAXCOL K, KUCH_SLR ratio, SNOWLVL_FT ft MSL, GUST10 m/s. Missing values are blank; distance_km records nearest-grid distance. U10/V10 retain native grid rotation. RAINC and RAINNC are the run's totals: what a run with bucket_mm emptied into I_RAINC and I_RAINNC is added back."
                 );
                 return Ok(());
             }
@@ -175,6 +175,13 @@ fn run() -> Result<(), String> {
                         .map(|v| v.data)
                 })
                 .collect();
+            // The run totals as they fell: what a run emptied into its bucket counters is added back.
+            for (name, plane) in FIELDS.iter().zip(&mut planes) {
+                if let Some(plane) = plane {
+                    rustwx_calc::buckets::refill_from(&file, name, ti, plane)
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                }
+            }
             planes.extend(derived(&file, ti, cells));
             for (id, a, b) in &points {
                 let (k, d) = (0..cells)

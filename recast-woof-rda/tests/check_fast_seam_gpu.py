@@ -186,11 +186,11 @@ def worker(rank, cards, spec, result):
     shape = cp.sin(cp.arange(g.nCells, dtype="f")[:, None] * 0.07 + z * 0.0001)
     state = tuple(
         scale * (one + 0.01 * shape)
-        for scale in (4.0, 2.0, 0.05, 0.05, 0.00002, 0.011, 0.014, 0.008)
+        for scale in (4.0, 2.0, 0.05, 0.05, 0.00002, 1.2e-4, 2.0e-4, 6.0e-5)
     )
     direction = tuple(
         scale * (one + 0.07 * shape)
-        for scale in (0.05, 0.03, 0.002, 0.01, 0.00001, 0.0001, 0.0001, 0.0001)
+        for scale in (0.05, 0.03, 0.002, 0.01, 0.00001, 2.0e-6, 2.0e-6, 2.0e-6)
     )
     x = cut(state)
     dx = cut(direction)
@@ -237,7 +237,7 @@ def worker(rank, cards, spec, result):
             adj = exchange(m.step_adj(old, trimmed, *bg), True)
     direction = tuple(
         scale * (one + 0.07 * shape)
-        for scale in (0.05, 0.03, 0.002, 0.01, 0.00001, 0.0001, 0.0001, 0.0001)
+        for scale in (0.05, 0.03, 0.002, 0.01, 0.00001, 2.0e-6, 2.0e-6, 2.0e-6)
     )
     rhs = dot(cut(direction), adj)
     dot_err = abs(lhs - rhs) / max(abs(lhs), abs(rhs))
@@ -246,7 +246,7 @@ def worker(rank, cards, spec, result):
     print(rank, "seam dot", lhs, rhs, dot_err, flush=True)
     initial = tuple(
         scale * (one + 0.01 * shape)
-        for scale in (4.0, 2.0, 0.05, 0.05, 0.00002, 0.011, 0.014, 0.008)
+        for scale in (4.0, 2.0, 0.05, 0.05, 0.00002, 1.2e-4, 2.0e-4, 6.0e-5)
     )
     dx0 = cut(direction)
     residual = []

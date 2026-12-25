@@ -40,6 +40,19 @@ def main() -> int:
         print("ERROR: no cycle times specified", file=sys.stderr)
         return 3
 
+    # the last cycle's forecast needs the last boundary file: say so now, not after the cycles before it
+    from woof_rda.config import load_and_validate_config
+    from woof_rda.engines.fast import cycle_driver as driver
+
+    mesh = json.loads(args.mesh_receipt.read_text(encoding="utf-8"))
+    hours = float(load_and_validate_config("fast")[0]["cycling"]["forecast_hours"])
+    first, final = (dt.datetime.fromisoformat(t.replace("Z", "+00:00")).astimezone(dt.timezone.utc) for t in (cycle_times[0], cycle_times[-1]))
+    try:
+        driver.require_boundary_files(Path(mesh["lbc_dir"]), first - dt.timedelta(minutes=args.cold_window_min), final + dt.timedelta(hours=hours))
+    except driver.MissingDataError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return driver.EXIT_MISSING_DATA
+
     args.out_dir.mkdir(parents=True, exist_ok=True)
     results: List[Dict[str, Any]] = []
     prev_cycle_dir: Path | None = None

@@ -52,7 +52,7 @@ ENV_TOKEN = "WOOF_HEX_MULTIHOST_TOKEN"
 ENV_HOST_INDEX = "WOOF_HEX_MULTIHOST_HOST_INDEX"
 _HELLO = struct.Struct("!I")
 #: Environment a remote (ssh) host's command needs to run the same installation the same way.
-_FORWARD_PREFIXES = ("FI_", "GPUWM_", "RW_MPAS_", "MPAS_", "NCCL_", "CUPY_", "PYTHON", "OMP_", "OPENBLAS_", "UCX_",
+_FORWARD_PREFIXES = ("FI_", "WOOF_", "GPUWM_", "RW_MPAS_", "MPAS_", "NCCL_", "CUPY_", "PYTHON", "OMP_", "OPENBLAS_", "UCX_",
                      "FI_", "HEX_", "RCCL_", "HIP_", "HSA_", "ROCM_", "ROCR_")
 _FORWARD_NAMES = ("PATH", "LD_LIBRARY_PATH", "PYTHONPATH", "VIRTUAL_ENV", "TMPDIR", "XDG_CACHE_HOME", "HOME", "HIPCC", "HIP_PATH", "ROCM_PATH")
 _NOT_FORWARDED = ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES",

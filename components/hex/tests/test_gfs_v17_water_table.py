@@ -80,9 +80,21 @@ def test_glacier_and_unknown_soil_keep_the_cold_start():
     assert np.isnan(zwt[:2]).all()
 
 
+def test_the_rainforest_keeps_its_water_below_the_soil():
+    """THE BREAKAGE THIS PREVENTS: at the end of the dry season the 1-2 m soil of the Amazon forest is dry in the analysis, the
+    balance put its water table tens of metres down and the trees ran out of water: single cells 9 K hotter by the afternoon."""
+    _, table = _table()
+    dry, wet = 0.45 * table["smcmax"][5], 0.97 * table["smcmax"][5]
+    zwt, wa, ok = wt.balanced_water_table([dry, dry, wet, wet], [6] * 4, [wt.RAINFOREST, 10, wt.RAINFOREST, 10], table)
+    assert ok.all() and zwt[0] == 2.5 and wa[0] == wt.COLD_WA_MM and zwt[1] > 5.0
+    assert zwt[2] == zwt[3] < 2.5                                       # wetter than that: the balance, as elsewhere
+
+
 def test_the_start_file_is_balanced_in_place(tmp_path, monkeypatch):
+    from woof.hex import numerics
+    monkeypatch.setattr(numerics, "_mode", "fast")            # the default run; the battery is strict
     monkeypatch.delenv(wt.UFS_SWITCH, raising=False)
-    monkeypatch.setenv(wt.BALANCE_SWITCH, "1")
+    monkeypatch.delenv(wt.BALANCE_SWITCH, raising=False)
     path, table = _table()
     start = tmp_path / "x.physics-init.nc.gfs_v17.nc"
     land = np.array([True, True, True, False])
@@ -103,10 +115,12 @@ def test_the_start_file_is_balanced_in_place(tmp_path, monkeypatch):
     assert "balance" in wt.first_line(entry)
 
 
-@pytest.mark.parametrize("env", [{}, {"WOOF_HEX_GFS_V17_WATER_TABLE_BALANCE": "0"},
-                                 {"WOOF_HEX_GFS_V17_WATER_TABLE_BALANCE": "1", "GPUWM_HEX_GFS_V17_UFS_WATER_TABLE": "1"}])
-def test_by_default_the_start_keeps_the_ufs_cold_start(tmp_path, monkeypatch, env):
-    """The balance is opt-in: unset (or the UFS switch on) the start file is not touched, as in 0.7.9."""
+@pytest.mark.parametrize("mode,env", [("strict", {}), ("fast", {"WOOF_HEX_GFS_V17_WATER_TABLE_BALANCE": "0"}),
+                                      ("fast", {"GPUWM_HEX_GFS_V17_UFS_WATER_TABLE": "1"})])
+def test_strict_numerics_and_the_switches_keep_the_ufs_cold_start(tmp_path, monkeypatch, mode, env):
+    """Strict numerics and either switch leave the start file untouched, as in 0.7.13."""
+    from woof.hex import numerics
+    monkeypatch.setattr(numerics, "_mode", mode)
     for name in (wt.UFS_SWITCH, wt.BALANCE_SWITCH):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():

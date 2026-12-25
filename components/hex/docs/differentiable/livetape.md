@@ -35,7 +35,7 @@ divides by. They are inputs of the column; their own derivative through the surf
 # 1. a tempo_edmf run's mesh, static and start (the global door writes run/global-plan.json)
 for stage in mesh static init; do
   woof hex global --row global-120km --cycle 2026-11-25T12 --hours 1 --work-dir run \
-      --forecast-arg=--physics-suite=tempo_edmf --stage $stage
+      --physics-suite tempo_edmf --stage $stage
 done
 
 # 2. the checks: the forecast is run in this process up to the first boundary-layer launch, its arguments are

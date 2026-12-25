@@ -58,7 +58,7 @@ def test_public_status_plain_english(tmp_path):
     t0 = dt.datetime(2026, 12, 7, 9, 0, tzinfo=dt.timezone.utc)
     W.write_status_files(
         tmp_path, "c_20261207T0900Z", t0, "complete", {},
-        {"radar_z": 1000, "radar_vr": 900, "radar_wind_profile_obs": 200, "asos": 180},
+        {"radar_z": 1000, "radar_vr": 900, "asos": 180},
         "National hourly analysis (2026-12-07 08:00Z)",
         done=True, public_label="Rapid-Update Forecast",
     )
@@ -141,7 +141,7 @@ def test_sigterm_mid_cycle_cleanup(tmp_path):
     grid = tmp_path / "g.nc"; grid.write_bytes(b"x")
     static = tmp_path / "s.nc"; static.write_bytes(b"x")
     mrows = tmp_path / "rows.json"; mrows.write_text("{}")
-    lbc_dir = tmp_path / "lbc"; lbc_dir.mkdir(); (lbc_dir / "lbc.2030-12-31_23.00.00.nc").write_bytes(b"x")
+    lbc_dir = tmp_path / "lbc"; lbc_dir.mkdir(); [(lbc_dir / f"lbc.{t}.00.00.nc").write_bytes(b"x") for t in ("2030-12-31_23", "2031-01-01_00", "2031-01-01_01", "2031-01-01_02")]
     init_nc = tmp_path / "init.nc"
     with nc.Dataset(str(init_nc), "w") as ds:
         ds.createDimension("Time", 1); ds.createDimension("StrLen", 64)
@@ -155,7 +155,10 @@ def test_sigterm_mid_cycle_cleanup(tmp_path):
     obs_dir = tmp_path / "obs"
     for wn in ("w30_2300_2330Z", "w30_2330_0000Z"):
         wd = obs_dir / wn; wd.mkdir(parents=True)
-        (wd / "radar_z.nc4").write_bytes(b"x"); (wd / "radar_vr.nc4").write_bytes(b"x")
+        for name in ("radar_z.nc4", "radar_vr.nc4"):
+            with nc.Dataset(wd / name, "w") as ds:
+                ds.createDimension("n", 1)
+                ds.createGroup("MetaData").createVariable("dateTime", "i8", ("n",))[:] = 1924990200          # 30 Dec 2030, 23:30 Z
     (obs_dir / "surface_obs_20310101_00Z.nc4").write_bytes(b"x")
 
     harness = tmp_path / "harness.py"
@@ -173,7 +176,7 @@ import json
 fake_dyn = types.ModuleType("mpas_4dvar_dyn_gpu")
 fake_dyn.MpasGpuGeometry = types.SimpleNamespace(from_mpas_nc=fake_geom)
 fake_obs = types.ModuleType("multi_radar_obs_gpu")
-for fn in ("build_mpas_kdtree","load_nexrad_3d_as_mrms_grid","load_nexrad_window_slots"): setattr(fake_obs, fn, lambda *a, **k: None)
+for fn in ("build_mpas_kdtree","load_nexrad_3d_as_mrms_grid","load_nexrad_window_slots","reports_used"): setattr(fake_obs, fn, lambda *a, **k: None)
 fake_slv = types.ModuleType("nl4dvar_solver_gpu")
 for fn in ("NL4DVarConfig","apply_meso_asos_dual_3dvar","load_bg_state_gpu","solve_nl4dvar_window","write_nl4dvar_analysis_to_init"): setattr(fake_slv, fn, lambda *a, **k: None)
 with mock.patch.dict(sys.modules, {{"cupy": fake_cp, "woof_rda.engines.fast.mpas_4dvar_dyn_gpu": fake_dyn, "woof_rda.engines.fast.multi_radar_obs_gpu": fake_obs, "woof_rda.engines.fast.nl4dvar_solver_gpu": fake_slv}}), \\
@@ -216,11 +219,10 @@ def test_defect7_asos_uses_domain_mean_lat_not_hardcoded_kbmx():
     assert "math.radians(33.17)" not in src, "Hardcoded KBMX latitude 33.17 still present."
     assert "np.mean(geom.lat_deg)" in src
 
-def test_defect9_pinhole_k3_and_height_aware_clear_air():
+def test_defect9_height_aware_clear_air():
+    # no pinholes: test_fast_radar_volume.test_a_field_of_echo_has_no_pinholes
     src = (SRC_ROOT / "woof_rda" / "engines" / "fast" / "multi_radar_obs_gpu.py").read_text()
-    assert "k=3" in src
     assert "hgts <= 4500.0" in src
-    assert "cellsOnCell" in src
 
 def test_fast_config_schema_and_rad180():
     import yaml

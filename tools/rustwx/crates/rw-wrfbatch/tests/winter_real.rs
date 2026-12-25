@@ -108,7 +108,7 @@ fn real_members_against_the_ensemble_and_every_cell_against_its_class() {
         let mut planes = BTreeMap::new();
         for (slug, field, _) in PAIRS {
             if let Ok(f) = source.fetch(&FieldSelector::surface(*field)) {
-                if grid.is_none() { grid = Some((f.grid.lat_deg.clone(), f.grid.lon_deg.clone())); }
+                if grid.is_none() { grid = Some((f.grid.lat_deg.to_vec(), f.grid.lon_deg.to_vec())); }
                 planes.insert(*slug, f.values);
             } else {
                 report.push_str(&format!("member {m}: {slug} not stored\n"));

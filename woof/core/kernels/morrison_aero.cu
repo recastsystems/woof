@@ -796,7 +796,12 @@ extern "C" __global__ void morrison_aero_process(
     const real QVI = DIV(MA_EP_2 * EIS, PRES - EIS);
     const real QVQVS = DIV(QV3D, QVS);
     const real QVQVSI = DIV(QV3D, QVI);
+#ifdef MORR_DRY_DENSITY
+    // The dry-air density, as in morrison.cu (fast numerics only).
+    const real RHO = DIV(PRES, (MA_R * T3D) * (1.0f + RVOVRD * QV3D));
+#else
     const real RHO = DIV(PRES, MA_R * T3D);
+#endif
 
     // :1636-1647 cumulus number seeding
     if (QRCU1D >= 1.E-10f) {

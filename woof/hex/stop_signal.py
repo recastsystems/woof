@@ -1,6 +1,6 @@
-"""A SIGTERM to a forecast door stops the forecast at its next safe point, in seconds.
+"""Ctrl-C or a SIGTERM to a forecast door stops the forecast at its next safe point, in seconds.
 
-The door takes SIGTERM for the whole forecast (:func:`install`, called by ``forecast_door.run_forecast``):
+The door takes SIGTERM and Ctrl-C (SIGINT) for the whole forecast (:func:`install`, called by ``forecast_door.run_forecast``):
 
 * **Setup** (no step loop running): the forecast ends at once, as an exit (:class:`Stopped`, status 143), so the
   door's ``finally`` blocks still run (the store follower's end mark, the run's vertical grid, this receipt).
@@ -9,7 +9,8 @@ The door takes SIGTERM for the whole forecast (:func:`install`, called by ``fore
   output closes as on any exit. A wait inside the loop (the moving controller's verdict at a frame,
   ``moving_control.MovingControl``) ends at once (:func:`wait`). No moving carrier is sealed at a stop: a carrier
   holds only an instant a controller asked for.
-* A second SIGTERM ends the process at once (the default action).
+* A second SIGTERM, or a second Ctrl-C, ends the process at once (the default action). One of each is one stop: a
+  command that runs the forecast as a stage passes its Ctrl-C on as SIGTERM (woof.hex.run_stop).
 
 The door then writes ``<out>/forecast-stopped.json`` (:func:`receipt`) and does not wait for its store follower (a
 CPU-only process of its own session that keeps the hours on disk by itself).
@@ -103,8 +104,11 @@ def _handler(signum, _frame):
         signal.signal(signum, signal.SIG_DFL)
         os.kill(os.getpid(), signum)
         return
+    if requested() and signum not in STOPPED_BY:
+        STOPPED_BY.append(int(signum))
+        return
     if requested():
-        # The second SIGTERM: the default action, at once.
+        # The second of the same signal: the default action, at once.
         signal.signal(signum, signal.SIG_DFL)
         _say(f"{signal.Signals(signum).name} again: the forecast ends now")
         os.kill(os.getpid(), signum)
@@ -140,6 +144,8 @@ def install() -> bool:
         return False
     _state.door_pid = os.getpid()
     signal.signal(signal.SIGTERM, _handler)
+    if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+        signal.signal(signal.SIGINT, _handler)
     if hasattr(signal, "pthread_sigmask"):
         try:
             signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
@@ -184,6 +190,14 @@ class Stepping:
         self.close(raise_pending=False)
         _state.raised = True
         raise Stopped()
+
+    def leg_end(self, model_seconds: float) -> None:
+        """At a step boundary: end a leg that a recovery runs on a shorter step, once its checkpoint is taken
+        (woof.hex.forecast_resume). The door then goes on from there on the forecast's own step."""
+        from .forecast_resume import reached
+        if reached(model_seconds):
+            self.close(raise_pending=False)
+            raise SystemExit(0)
 
     def close(self, raise_pending: bool = True) -> None:
         """The loop ended: SIGTERM stops the door at once again. A stop that arrived after the last boundary is

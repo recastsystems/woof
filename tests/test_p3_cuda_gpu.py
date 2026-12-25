@@ -346,8 +346,8 @@ def test_the_composed_unit_compiles_to_the_frame_it_is_priced_at():
     and ``p3.cu`` is refused: it borrows the tree's single audited glibc
     r_pow/r_exp/r_log from ``noahmp_leaves.cu`` rather than carrying a
     second copy that could drift.  So an ``mp_physics = 50`` domain is
-    priced from ``CHAINED_TRANSLATION_UNIT_FRAMES["p3_composed"]``, one
-    reading taken on sm_120 / cupy 14.2.0, and
+    priced from ``CHAINED_TRANSLATION_UNIT_FRAMES["p3_composed"]``, the
+    reading of the card's compute capability, and
     ``under_priced_kernel_frames`` is structurally unable to notice it
     drifting -- the composed unit is not in the ``observed`` dict it is
     handed.
@@ -389,18 +389,21 @@ def test_the_composed_unit_compiles_to_the_frame_it_is_priced_at():
                    | {name for name in symbol.findall(text) if name != "name"})
     assert len(names) >= 12, names
 
-    module = PD.p3_module(PD.DEFAULT_OPTIONS)
-    frames = {name: int(cp.cuda.driver.funcGetAttribute(
-                  cp.cuda.driver.CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES,
-                  module.get_function(name).ptr))
-              for name in names}
+    # The plain image and what a one- and a two-category forecast compile in this process.
+    frames = {}
+    for options in dict.fromkeys((PD.DEFAULT_OPTIONS, PD.forecast_options(1), PD.forecast_options(2))):
+        module = PD.p3_module(options)
+        for name in names:
+            frames[name] = max(frames.get(name, 0), int(cp.cuda.driver.funcGetAttribute(
+                cp.cuda.driver.CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, module.get_function(name).ptr)))
     widest = max(frames.values())
     profile = pf.local_memory_profile_from_device(cp)
-    unpriced = ((widest - row.max_local_size_bytes)
-                * profile.resident_thread_capacity)
-    assert widest <= row.max_local_size_bytes, (
+    assert profile.compile_platform and profile.compile_platform[0] in row.by_capability, profile
+    priced = row.frame_bytes(profile)
+    unpriced = (widest - priced) * profile.resident_thread_capacity
+    assert widest <= priced, (
         f"the P3 composed unit compiles to {widest} B per thread on this "
-        f"platform ({profile.name}) against the {row.max_local_size_bytes} "
+        f"platform ({profile.name}) against the {priced} "
         "B woof/core/preflight.py CHAINED_TRANSLATION_UNIT_FRAMES prices "
         f"it at, so every mp_physics=50 run under-charges the local-memory "
         f"reservation by {unpriced / 1024 ** 3:.3f} GiB and can be admitted "

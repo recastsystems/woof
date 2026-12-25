@@ -22,6 +22,7 @@ import numpy as np
 
 from woof.ad.gfs_v17.interstitials import SlotTwin
 from woof.core import gfs_v17_bind as B
+from . import clear_air as CA
 from . import runtime as R
 
 #: TEMPO input name -> the slot's tracer-index setting and its default (gfs_v17_bind.mp_tempo's idx_map).
@@ -93,8 +94,10 @@ class MpTempo(SlotTwin):
                 "table index of the trajectory held); max(0, x) of each call's precipitation held at its sign; "
                 "the vertical velocity reaches TEMPO only through its cloud-water fall gate (derivative exactly 0)")
 
-    def __init__(self, *, runtime=None, tile: int = 512, stabilize_policy=None):
+    def __init__(self, *, runtime=None, tile: int = 512, stabilize_policy=None,
+                 clear_air_amount: float = CA.CLEAR_AIR_AMOUNT):
         from woof.ad.gfs_v17.stabilize import AdStabilizationPolicy
+        self.clear_air_amount = CA.checked_amount(clear_air_amount)
         self._rt = runtime
         self._twin = None
         self._nz = None
@@ -111,7 +114,8 @@ class MpTempo(SlotTwin):
                 from woof.tempo_assets import ensure_tempo_tables
                 # exactly the slot's runtime (gfs_v17_bind.mp_tempo): GFS host constants, the TEMPO tables
                 self._rt = TempoRuntime(table_dir=ensure_tempo_tables(), hailaware=False, nz_max=nz,
-                                        version="v3.2.5", precision="auto", host_constants="gfs")
+                                        version="v3.2.5", precision="auto", host_constants="gfs",
+                                        snow_moments="upstream")  # the twins linearize v3.2.5's own
             # the stabilisation policy decides the twin (R.twin_choice): held precipitation takes the regularized
             # twin with or without WOOF_GFS_V17_ANALYTICAL_AD
             self._twin, self.twin_choice = R.build_twin(self._rt, nz, self.stabilize_policy)
@@ -195,6 +199,40 @@ class MpTempo(SlotTwin):
             cur = nxt
         return S, tgrs, prsl, omega, sh0, orig, one_m, calls, cur, tw, ctx
 
+    def _sweep(self, tw, ctx, fi, x: dict, adjoint: bool) -> dict:
+        """One TEMPO call's tangent (``x``: input tangents) or adjoint (``x``: output adjoints and ``sfc``) over tiles,
+        the derivative to a condensate that is absent or a trace taken at a small amount (:mod:`.clear_air`)."""
+        import cupy as cp
+        nz, ncol = fi["t"].shape
+
+        def sweep(f, x, adjoint):
+            fields = {k: cp.ascontiguousarray(f[k]) for k in R.IN_FIELDS}
+            res = {k: cp.empty((nz, ncol), dtype=cp.float64) for k in (R.IN_FIELDS if adjoint else R.OUT_FIELDS)}
+            if not adjoint:
+                res["sfc"] = {k: cp.empty(ncol, dtype=cp.float64) for k in R.OUT_SURFACE}
+            for c0 in range(0, ncol, self.tile):
+                c1 = min(ncol, c0 + self.tile)
+                rec = tw.record(fields, ctx, np.arange(c0, c1, dtype=np.int32))
+                if adjoint:
+                    yb = cp.zeros((rec["nout"], c1 - c0), dtype=cp.float64)
+                    for m, k in enumerate(R.OUT_FIELDS):
+                        yb[m * nz:(m + 1) * nz] = x[k][:, c0:c1]
+                    for k in R.OUT_SURFACE:
+                        yb[_surface_row(k, nz)] = x["sfc"][k][c0:c1]
+                    xbar = tw.adj(rec, yb)
+                    for j, k in enumerate(R.IN_FIELDS):
+                        res[k][:, c0:c1] = xbar[j * nz:(j + 1) * nz]
+                else:
+                    ydot = tw.tl(rec, cp.ascontiguousarray(cp.concatenate([x[k][:, c0:c1] for k in R.IN_FIELDS],
+                                                                          axis=0)))
+                    for m, k in enumerate(R.OUT_FIELDS):
+                        res[k][:, c0:c1] = ydot[m * nz:(m + 1) * nz]
+                    for k in R.OUT_SURFACE:
+                        res["sfc"][k][c0:c1] = ydot[_surface_row(k, nz)]
+                del rec
+            return res
+        return CA.derivative(cp, sweep, fi, x, adjoint, self.clear_air_amount)
+
     # -- tangent-linear -------------------------------------------------------------------------------
     def tl(self, f, d):
         import cupy as cp
@@ -220,19 +258,8 @@ class MpTempo(SlotTwin):
             dw = -dom / (rho * g) + omega * drho / (rho * rho * g)
             xin = dict(cur)
             xin["w"] = dw
-            ydot_all = {k: cp.empty_like(tgrs) for k in R.OUT_FIELDS}
-            ys = {k: cp.empty(ncol, dtype=cp.float64) for k in R.OUT_SURFACE}
-            for c0 in range(0, ncol, self.tile):
-                c1 = min(ncol, c0 + self.tile)
-                rec = tw.record({k: cp.ascontiguousarray(fi[k]) for k in R.IN_FIELDS}, ctx,
-                                np.arange(c0, c1, dtype=np.int32))
-                xdot = cp.concatenate([xin[k][:, c0:c1] for k in R.IN_FIELDS], axis=0)
-                ydot = tw.tl(rec, cp.ascontiguousarray(xdot))
-                for m, k in enumerate(R.OUT_FIELDS):
-                    ydot_all[k][:, c0:c1] = ydot[m * nz:(m + 1) * nz]
-                for k in R.OUT_SURFACE:
-                    ys[k][c0:c1] = ydot[_surface_row(k, nz)]
-                del rec
+            ydot_all = self._sweep(tw, ctx, fi, xin, False)
+            ys = ydot_all["sfc"]
             for k in ("rain_precip", "ice_liquid_equiv_precip", "snow_liquid_equiv_precip",
                       "graupel_liquid_equiv_precip"):
                 dinc[k] += cp.where(sfc[k] > 0.0, ys[k], 0.0) / 1000.0
@@ -254,10 +281,12 @@ class MpTempo(SlotTwin):
             out[SPECIES_TENDENCY[k]] = (dvn - dorig[k]) / S["dtp"]
         w_mp, w_sfc = self._stab_weights(tgrs, calls, final)
         if w_mp is not None:
-            out[Q_TEND] = out[Q_TEND] * w_mp
+            pol = self.stabilize_policy
+            out[Q_TEND] = out[Q_TEND] * (w_mp if pol.gain("qv") == 1.0 else pol.gain("qv") * w_mp)
             out[T_TEND] = out[T_TEND] * w_mp
             for k in SPECIES:
-                out[SPECIES_TENDENCY[k]] = out[SPECIES_TENDENCY[k]] * w_mp
+                g = pol.gain(k)
+                out[SPECIES_TENDENCY[k]] = out[SPECIES_TENDENCY[k]] * (w_mp if g == 1.0 else g * w_mp)
             for p_k in dinc:
                 dinc[p_k] = dinc[p_k] * w_sfc
             if dff is not None:
@@ -297,9 +326,10 @@ class MpTempo(SlotTwin):
         a_q = a(Q_TEND).copy()
         w_mp, w_sfc = self._stab_weights(tgrs, calls, final)
         if w_mp is not None:
+            pol = self.stabilize_policy
             a_T = a_T * w_mp
-            a_q = a_q * w_mp
-            a_sp = {k: v * w_mp for k, v in a_sp.items()}
+            a_q = a_q * (w_mp if pol.gain("qv") == 1.0 else pol.gain("qv") * w_mp)
+            a_sp = {k: v * (w_mp if pol.gain(k) == 1.0 else pol.gain(k) * w_mp) for k, v in a_sp.items()}
             a_sr = a_sr * w_sfc
             a_acc = {k: v * w_sfc for k, v in a_acc.items()}
         # the overwritten outputs carry no adjoint past the slot
@@ -351,20 +381,7 @@ class MpTempo(SlotTwin):
                 sb[k] = cp.where(sfc[k] > 0.0, a_inc[k], 0.0) / 1000.0
             if i == last:
                 sb["frozen_fraction"] = a_sr
-            xb = {k: cp.empty_like(tgrs) for k in R.IN_FIELDS}
-            for c0 in range(0, ncol, self.tile):
-                c1 = min(ncol, c0 + self.tile)
-                rec = tw.record({k: cp.ascontiguousarray(fi[k]) for k in R.IN_FIELDS}, ctx,
-                                np.arange(c0, c1, dtype=np.int32))
-                yb = cp.zeros((rec["nout"], c1 - c0), dtype=cp.float64)
-                for m, k in enumerate(R.OUT_FIELDS):
-                    yb[m * nz:(m + 1) * nz] = ybar[k][:, c0:c1]
-                for k in R.OUT_SURFACE:
-                    yb[_surface_row(k, nz)] = sb[k][c0:c1]
-                xbar = tw.adj(rec, yb)
-                for j, k in enumerate(R.IN_FIELDS):
-                    xb[k][:, c0:c1] = xbar[j * nz:(j + 1) * nz]
-                del rec
+            xb = self._sweep(tw, ctx, fi, {**ybar, "sfc": sb}, True)
             # w = -omega / (rho g), rho = ro p / (rdry t (qv + ro))
             a_w = xb["w"]
             a_om += -a_w / (rho * g)

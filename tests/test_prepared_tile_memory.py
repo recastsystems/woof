@@ -432,15 +432,15 @@ def test_omitted_estimate_and_explicit_estimate_produce_the_same_envelope():
     assert implicit == explicit
 
 
-def test_retained_forcing_inventory_prices_eager_factory_tables_at_actual_count():
+def test_a_longer_forcing_series_does_not_widen_the_tile_buffers():
+    """A buffer holds one interval of the series (lateral_bc.attach_lateral_boundaries)."""
     exp = experiment()
     machine, short, _ = priced(exp)
     wide = pf.estimate_experiment(exp, profile=profile(), forcing_intervals=47)
     a = st.radiation_footprint(exp.root.run, exp.tiles, resident_estimate=short, machine=machine)
     b = st.radiation_footprint(exp.root.run, exp.tiles, resident_estimate=wide, machine=machine)
-    assert b.prepared_memory.forcing_intervals == 47
-    assert b.prepared_memory.buffer_terms(37 * 37 * 49)["resident_bytes"] > a.prepared_memory.buffer_terms(37 * 37 * 49)["resident_bytes"]
-    assert b.vram_bytes(37 * 37 * 49, 2) > a.vram_bytes(37 * 37 * 49, 2)
+    assert b.prepared_memory.buffer_terms(37 * 37 * 49)["resident_bytes"] == a.prepared_memory.buffer_terms(37 * 37 * 49)["resident_bytes"]
+    assert b.vram_bytes(37 * 37 * 49, 2) == a.vram_bytes(37 * 37 * 49, 2)
 
 
 def test_every_decline_states_its_basis_and_none_is_silent():

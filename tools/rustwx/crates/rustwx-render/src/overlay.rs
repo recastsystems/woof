@@ -133,6 +133,9 @@ pub struct ContourOverlay {
     /// Pairs of neighbouring grid points and the kilometres between them, over
     /// the whole grid: what `rules` read the map's scale from.
     pub spans_km: Vec<(usize, usize, f64)>,
+    /// The grid's own coordinates, of a layer with `rules` that marks its highs
+    /// and lows: a wide map finds them by distance on the ground.
+    pub places: Option<std::sync::Arc<crate::extrema::GridPlaces>>,
 }
 
 #[derive(Clone, Debug)]
@@ -167,6 +170,9 @@ pub struct BarbOverlay {
 
 #[derive(Clone, Debug)]
 pub struct StreamlineOverlay {
+    /// The grid's latitudes and longitudes, which way its rows and columns run on the earth.  None steps the
+    /// earth-relative wind along the rows and columns as if they ran east and north.
+    pub direction_projection: Option<std::sync::Arc<DirectionProjection>>,
     pub u: Vec<f64>,
     pub v: Vec<f64>,
     pub ny: usize,

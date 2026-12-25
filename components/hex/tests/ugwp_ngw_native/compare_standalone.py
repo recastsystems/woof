@@ -4,6 +4,7 @@ import numpy as np
 parser=argparse.ArgumentParser(description="Strict MPAS UGWP synthetic column replay (debugging, not forecast acceptance)")
 parser.add_argument('--work',type=Path,required=True)
 parser.add_argument('--receipt',type=Path,required=True)
+parser.add_argument('--host',type=Path,required=True,help='the library build_host.py compiled from this tree')
 parser.add_argument('--gpu',action='store_true')
 parser.add_argument('--defect-probes',action='store_true',
                     help='also replay native zero time denominator and dead launch scratch read')
@@ -25,7 +26,7 @@ taulat=np.array([-90,-60,-30,0,30,60,90],dtype='f4');days=np.array([0,60,120,180
 tau=(np.arange(49,dtype='f4').reshape(7,7)+F(1))*F(.0001)
 inputs=[rdzw,dzu,lat,taulat,days,tau,u,v,t,q,p,ex,pi,z,zi,rc,rn]
 def ptr(a):return a.ctypes.data_as(C.c_void_p)
-lib=C.CDLL(str((args.work/'native/liboracle.so').resolve()));host=C.CDLL(str((args.work/'libhost.so').resolve()))
+lib=C.CDLL(str((args.work/'native/liboracle.so').resolve()));host=C.CDLL(str(args.host.resolve()))
 native=lib.oracle;native.restype=None;native.argtypes=[C.c_int,C.c_int,C.c_float,C.c_float,C.c_float]+[C.c_void_p]*6+[C.c_int,C.c_int]+[C.c_void_p]*24
 native_modes=lib.oracle_modes;native_modes.restype=None;native_modes.argtypes=native.argtypes
 # 11 dynamic + 3 tendency + 3 diag + dk + zh + state + j1 + j2 + w1 + w2 =25
@@ -149,7 +150,9 @@ for case,(dtp,amp,day,top,shear) in enumerate(scenarios):
         assert all(code==0 for code in cp.asnumpy(bound_result.status))
     result={}
     for name,a,b in zip(checked_names,n,h):
-        diff=a.view('u4')!=b.view('u4');idx=np.argwhere(diff)
+        # The two divisor-zero probes give NaN in both programs; which NaN word a machine makes is its own choice (the
+        # processor 0x7fc00000, the card 0x7fffffff), so NaN against NaN is the same answer. Every other word is exact.
+        diff=(a.view('u4')!=b.view('u4'))&~(np.isnan(a)&np.isnan(b));idx=np.argwhere(diff)
         result[name]={'words':int(a.size),'differing_words':int(diff.sum()),'native_sha256':hashlib.sha256(a.tobytes()).hexdigest(),'candidate_sha256':hashlib.sha256(b.tobytes()).hexdigest()}
         if idx.size:
             print(case,name,int(diff.sum()),'sample',[(tuple(i),a[tuple(i)].item(),b[tuple(i)].item(),hex(int(a.view('u4')[tuple(i)])),hex(int(b.view('u4')[tuple(i)]))) for i in idx[:3]])
@@ -158,7 +161,7 @@ from woof.hex.mpasphys import ugwp_ngw_v842 as port
 provenance={'port_sha256':hashlib.sha256(Path(port.__file__).read_bytes()).hexdigest(),
             'native_sources':port.SOURCE_PINS,
             'native_binary_sha256':hashlib.sha256((args.work/'native/liboracle.so').read_bytes()).hexdigest(),
-            'host_witness_binary_sha256':hashlib.sha256((args.work/'libhost.so').read_bytes()).hexdigest(),
+            'host_witness_binary_sha256':hashlib.sha256(args.host.read_bytes()).hexdigest(),
             'replay_script_sha256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
 if args.gpu:
     provenance.update(shared_math_sha256=hashlib.sha256(port.shared_math_header().encode()).hexdigest(),

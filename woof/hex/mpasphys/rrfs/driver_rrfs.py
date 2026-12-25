@@ -6,6 +6,7 @@ MPAS-Model-rrfs/src/core_atmosphere/physics/mpas_atmphys_manager.F:137-832. No s
 suite-name branch. Table rows carry the module, pin set and dycore path.
 """
 from __future__ import annotations
+from ...graph_launches import launched as _graph_launched
 from woof.hex import numerics as _hex_numerics
 
 from dataclasses import dataclass, field, replace as _replace
@@ -17,6 +18,8 @@ from typing import Any, Iterable, Mapping
 from ...config import parse_fortran_namelist
 from ...physics_suites import load_table
 from .. import driver_v842 as shared
+from .. import sunshine_v842
+from ..option_words import check_cloud_words, closest
 from .fork_corrections import (FORK_CORRECTIONS, OWNER as _FORK_OWNER, TEMPO_MODULES as _TEMPO_MODULES,
                                active as _fork_active, carried as _fork_carried)
 from ...cuda_backend.runtime import KernelCache
@@ -403,6 +406,12 @@ def _running_modules(spec, selectors, backends, options, mynn_version) -> dict[s
     return running
 
 
+def _table_modules(spec, selectors) -> dict[str, str]:
+    """slot -> the module this table runs its scheme from (fork_corrections ``modules``)."""
+    entries = {slot: (row.get("cuda_entries") or {}).get(selectors.get(slot)) for slot, row in spec["slots"].items()}
+    return {slot: entry["module"] for slot, entry in entries.items() if entry and "module" in entry}
+
+
 def _fork_physics_mode(groups, physics_mode, correct_skip):
     """shared._physics_mode with the fork correction ids (fork_corrections) accepted in the skip list.
 
@@ -421,6 +430,16 @@ def _fork_physics_mode(groups, physics_mode, correct_skip):
     if fork_skip and mode != "correct":
         raise ValueError("config_physics_correct_skip applies only with config_physics_mode='correct'")
     return mode, frozenset(skip) | fork_skip
+
+
+def _paired(selector: str, value: str) -> str:
+    """The partner the suites table pairs with ``selector`` leaving ``value`` (its ``pairings`` row)."""
+    from ...physics_suites import load_table
+    for pairing in load_table()["pairings"]:
+        condition = pairing.get("if", {})
+        if list(condition) == [selector] and list(condition[selector]) == [value] and selector in pairing.get("partner", {}):
+            return pairing["partner"][selector]
+    raise ValueError(f"the suites table pairs nothing with {selector} leaving {value}")
 
 
 def resolve_namelist(text: str, *, backends: Mapping[str, str] | None = None,
@@ -445,7 +464,7 @@ def resolve_namelist(text: str, *, backends: Mapping[str, str] | None = None,
     for group, keys in spec["registry_groups"].items():
         for key, value in groups.get(group, {}).items():
             if key not in keys:
-                raise ValueError(f"fork Registry has no {group} option {key!r}")
+                raise ValueError(f"fork Registry has no {group} option {key!r}.{closest(key, keys)}")
             named.add(key)
             kind = spec["registry_defaults"][key]["type"]
             valid = ((kind == "character" and isinstance(value, str))
@@ -464,6 +483,7 @@ def resolve_namelist(text: str, *, backends: Mapping[str, str] | None = None,
         for key, value in spec.get("exact_mode_defaults", {}).items():
             if key not in named:
                 options[key] = value
+    check_cloud_words(options)
     suite = options["config_physics_suite"].rstrip()
     native_suite = spec["suite_routes"].get(suite, suite)
     if native_suite not in spec["suites"]:
@@ -472,9 +492,11 @@ def resolve_namelist(text: str, *, backends: Mapping[str, str] | None = None,
     # config_radt_mcica_seed: a misspelled rule refuses here, by name, before any card (mcica_seed_rule.mode).
     from ..mcica_seed_rule import mode as _mcica_seed_mode
     _mcica_seed_mode(options)
-    selectors = {}
+    selectors, from_suite = {}, set()
     for slot, row in spec["slots"].items():
         value = selectors[row["derived_from"]] if row["selector"] is None else options[row["selector"]]
+        if value == "suite":
+            from_suite.add(slot)
         if row.get("selector_type") == "logical":
             selected = "on" if value else "off"
         elif "activation" in row:
@@ -491,7 +513,14 @@ def resolve_namelist(text: str, *, backends: Mapping[str, str] | None = None,
         selectors["cloudiness"] = "cld_incidence"
     if selectors["cloudiness"] == "cld_fraction_mynn" \
             and selectors["pbl"] not in ("bl_mynn", "bl_mynnedmf"):
-        raise ValueError("fork cld_fraction_mynn requires a MYNN PBL")
+        # A suite whose cloud fraction is MYNN's, run with another boundary layer the namelist names: the fork stops
+        # (control.F:290-297), so the cloud fraction the table pairs with it is taken when the namelist names none.
+        # THE BREAKAGE THIS PREVENTS: --physics config_pbl_scheme=bl_ysu on hrrrv5 stopped on these words.
+        if "cloudiness" not in from_suite:
+            raise ValueError(f"config_radt_cld_scheme=cld_fraction_mynn reads MYNN's subgrid cloud, which "
+                             f"config_pbl_scheme={selectors['pbl']} does not make; name another cloud fraction "
+                             f"(cld_fraction, cld_incidence or cld_fraction_thompson)")
+        selectors["cloudiness"] = _paired("config_radt_cld_scheme", "cld_fraction_mynn")
     if selectors["microphysics"] == "mp_tempo" and options["config_tempo_cldfra"]:
         selectors["cloudiness"] = "cld_tempo"
         # This correction names bl_mynn only, not bl_mynnedmf, in the pin.
@@ -502,7 +531,11 @@ def resolve_namelist(text: str, *, backends: Mapping[str, str] | None = None,
         selectors["surface_layer"] = forced[selectors["pbl"]]
     if selectors["pbl"] == "bl_ysu" and selectors["surface_layer"] not in (
             "sf_monin_obukhov", "sf_monin_obukhov_rev"):
-        raise ValueError("YSU PBL requires an MPAS Monin-Obukhov surface layer")
+        # control.F:329-334: YSU with the suite's own MYNN surface layer is the same stop, unless the namelist names one.
+        if "surface_layer" not in from_suite:
+            raise ValueError(f"config_pbl_scheme=bl_ysu runs over a Monin-Obukhov surface layer, not "
+                             f"{selectors['surface_layer']}; name config_sfclayer_scheme=sf_monin_obukhov_rev")
+        selectors["surface_layer"] = "sf_monin_obukhov_rev"
     if selectors["land_surface"] != "off" and selectors["surface_layer"] == "off":
         raise ValueError("MPAS land surface requires a surface layer")
     for slot, row in spec["slots"].items():
@@ -585,7 +618,8 @@ def resolve_namelist(text: str, *, backends: Mapping[str, str] | None = None,
                 if selectors.get(s, "off") != "off" and (spec["slots"][s].get("derived_from") is None
                                                         or selectors.get(spec["slots"][s]["derived_from"]) != "off")}
         corrections, fork_gaps = _fork_active(selectors, live, Backend.HEX_CUDA, Backend.OFF, skip,
-                                              _running_modules(spec, selectors, chosen, options, mynn_version))
+                                              _running_modules(spec, selectors, chosen, options, mynn_version), options,
+                                              _table_modules(spec, selectors))
         gaps += tuple(CorrectionInventoryGap(
             finding=f, slot=s, scheme=sc, backend=str(b),
             reason=f"{s} runs the pinned fork Fortran ({b}), which carries no correction", owner=_FORK_OWNER,
@@ -707,6 +741,12 @@ class PhysicsManager(shared.PhysicsManager):
         self.scheme_dt["gwdo"] = self.scheme_dt["pbl"]
         self.scheme_dt["ngw"] = self.scheme_dt["pbl"]
         cadence = config.mynn_cadence_seconds
+        if config.mode == "correct" and self.scheme_dt["pbl"] != self.dt and config.moist_physics and config.driver_physics:
+            # THE BREAKAGE THIS PREVENTS: this driver calls the surface, land and boundary-layer schemes at every step, and
+            # each steps by the interval, so land and air took interval/dt times their heating (RP6 of the MPAS suites).
+            raise ValueError(f"config_pbl_interval={config.options['config_pbl_interval']!r}: the RRFS suites run their land and "
+                             f"boundary layer at every {float(self.dt):g} s step. Leave it 'none'. (--physics-mode exact takes it and does "
+                             "with it what NOAA's code does: every scheme at every step, each time over the whole interval)")
         if cadence is not None:
             if cadence < self.dt or cadence % self.dt:
                 raise ValueError(f"{MYNN_CADENCE}={cadence} s must be a whole number of {self.dt} s steps")
@@ -763,8 +803,11 @@ class SlotRegistry(shared.SlotRegistry):
         if key in self._callbacks:
             raise ValueError(f"physics slot already registered: {key}")
         declared = frozenset(corrections)
-        # Only fork corrections (fork_corrections) are declarable here: a v8.4.2 finding has no fork qualification.
-        unknown = sorted(declared - set(FORK_CORRECTIONS))
+        # Only fork corrections (fork_corrections) are declarable here: a v8.4.2 finding outside that table has no
+        # fork qualification.
+        # A v8.4.2 id counts only on the schemes its row names (the modules both routes run).
+        unknown = sorted(f for f in declared if f not in FORK_CORRECTIONS
+                         or f in shared.CORRECTIONS_V842 and scheme not in FORK_CORRECTIONS[f]["schemes"])
         if unknown:
             raise ValueError(f"fork slot {key} declares {unknown}, which are not fork corrections "
                              f"(known: {sorted(FORK_CORRECTIONS)}); a v8.4.2 finding requires fork source and replay qualification")
@@ -938,6 +981,9 @@ class PhysicsDriver(shared.PhysicsDriver):
             if active:
                 glue("allocate_" + slot)
                 run(slot)
+        # SW3 (correct mode): the surface shortwave follows the sun between radiation calls.
+        if sunshine_v842.wanted(c):
+            glue(sunshine_v842.OPERATION)
         if c.options["config_bucket_update"] != "none" and c.options["config_bucket_radt"] > 0:
             glue("update_radiation_diagnostics")
         if c.active("radiation_sw") or c.active("radiation_lw"):
@@ -1012,7 +1058,10 @@ class PhysicsDriver(shared.PhysicsDriver):
                         "driver" if slot is None else c.selectors[slot],
                         glue_backend if slot is None else c.backends[slot],
                         step, time, float(self.manager.scheme_dt.get(slot, self.manager.dt)),
-                        flags, pools, MappingProxyType(options), c.corrections, mmm=getattr(c, "mmm", None))
+                        flags, pools, MappingProxyType(options), c.corrections, mmm=getattr(c, "mmm", None),
+                        boundary_layer_ran=getattr(self, "_boundary_layer_ran", False))
+        if slot == "pbl":
+            self._boundary_layer_ran = True
         self.calls.append({"operation": operation, "slot": call.slot,
                            "backend": str(call.backend), "itimestep": step, "time_seconds": time})
         return self.hooks.invoke(operation, call) if slot is None else self.registry.run(call)
@@ -1109,6 +1158,8 @@ class StrictPhysicsKernelCache(KernelCache):
             # v8.4.2 carrier cache uses. With CUDA's own sinf/cosf, uReconstructZonal/Meridional differed from
             # native in the last places at 732 of 2562 x1.2562 cells from the first step.
             source = bind_common_carrier_math(source)
+        from ..binary32_source import default_text
+        source = default_text(source)
         if _fast_phys:
             extra = (*options, '--fmad=true', '--ftz=true', '--prec-div=false', '--prec-sqrt=false')
             requested = (*self.base_options, *extra)
@@ -1132,7 +1183,8 @@ class StrictPhysicsKernelCache(KernelCache):
                     import os as _os
                     from pathlib import Path as _Path
                     _cdir = _Path(_os.environ.get('XDG_CACHE_HOME', str(_Path.home() / '.cache'))) / 'woof hex' / 'strict-phys-cache'
-                    _cache_file = _cdir / f'{compiled_key}.cubin'
+                    from ...cuda_backend.aot import stored_image_name
+                    _cache_file = _cdir / f'{stored_image_name(source, requested, self.capability.sm)}.cubin'
                     if _cache_file.exists():
                         try:
                             image = _cache_file.read_bytes()
@@ -1151,8 +1203,9 @@ class StrictPhysicsKernelCache(KernelCache):
                 if image is None:
                     with NvrtcCompileCapture() as capture:
                         image, _ = compiler.compile_using_nvrtc(source, options=requested, cache_in_memory=True)
+                    from ...cuda_backend.aot import compiled_text
                     manifest.record_effective_compile(manifest_key, capture.evidence(
-                        hashlib.sha256(source.encode()).hexdigest()))
+                        hashlib.sha256(compiled_text(source, requested).encode()).hexdigest()))
                     if _cache_file is not None:
                         try:
                             _cache_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1271,7 +1324,10 @@ def reset_native_diagnostics(native, session=None):
     config = getattr(session, 'config', None)
     row = specification(config)
     values = row.get('diagnostic_reset_values', {})
-    names = tuple(row['diagnostic_resets'])
+    from ..runtime_v842 import closed_windows
+    names = closed_windows(session, row['diagnostic_resets'])
+    if not names:
+        return
     if resident:
         # One CopyPlan for every reset word of the pinned row (44c0849 resets eight fields, compref to -35 dBZ).
         from .glue_plan import CopyPlan
@@ -1295,13 +1351,14 @@ def reset_native_diagnostics(native, session=None):
                         (*shape[:-1], shape[-1] - value.shape[-1]), dtype=dtype)
                 targets.append((tail, fill))
         signature = tuple((int(a.data.ptr), a.shape, a.strides, fill) for a, fill in targets)
-        plan = getattr(session, '_rrfs_reset_plan', None)
-        if plan is None or getattr(session, '_rrfs_reset_signature', None) != signature:
+        plans = session.__dict__.setdefault('_rrfs_reset_plans', {})   # one per set of windows that close together
+        held, plan = plans.get(names, (None, None))
+        if held != signature:
             plan = CopyPlan('rrfs.atm_reset_diagnostics')
             for value, fill in targets:
                 plan.fill(value, fill)
-            session._rrfs_reset_plan = plan.build()
-            session._rrfs_reset_signature = signature
+            plan = plan.build()
+            plans[names] = signature, plan
         plan()
         return
     for name in names:
@@ -2550,6 +2607,7 @@ def radiation_sw_from_mpas(*, pools, prepared, options, dimensions,
                 volume('re'+field+'_p', value)
         if micro == 'mp_thompson_aerosols' or (micro == 'mp_tempo' and options['config_tempo_aerosolaware']):
             aer_opt = 3
+            from ..rrtmg_sw_v842 import refuse_aerosol_type
             surface('ht_p', pools['mesh']['zgrid'][0, cells])
             nc, nz = ite-its+1, kte-kts+1
             gt = kernel_cache.raw_kernel('mpas_sw_gt_aod', shortwave_aerosol_source(),
@@ -2564,6 +2622,7 @@ def radiation_sw_from_mpas(*, pools, prepared, options, dimensions,
                 aod3, aod2 = cp.empty((nc, nz), cp.float32), cp.empty(nc, cp.float32)
                 gt(((nc+127)//128,), (128,),
                    (np.int32(nc), np.int32(nz), *inputs, xland, aod3, aod2, types))
+                refuse_aerosol_type(types)
                 out['taer_type_p'][cells, j] = types
                 out['taod5503d_p'][cells, levels, j] = aod3
                 out['taod5502d_p'][cells, j] = aod2
@@ -2776,14 +2835,21 @@ class ResidentDriverPreparation:
         scalars = p.field('state', 'scalars')
         names = ('qv', 'qc', 'qr', 'qi', 'qs', 'qg')
         self.pack = None
+        # A species no package allocates (qg under mp_kessler with MYNN, Registry.xml:2125) has index -1, and
+        # interface.F reads it all the same: the words MPAS-A's port reads for it (resident_v842._ABSENT_SPECIES).
+        # THE BREAKAGE THIS PREVENTS: hrrrv5 with mp_kessler stopped here (tuple.index(x): x not in tuple).
+        self.absent = [(i, name) for i, name in enumerate(names) if name not in glue.names]
         if tuple(glue.names[:6]) == names:
             mass_scalars = scalars[:6]
         else:
             mass_scalars = cp.empty((6, nz, nc), dtype=cp.float32)
             self.pack = CopyPlan('rrfs.prepare.scalar_order')
             for i, name in enumerate(names):
-                self.pack.copy(mass_scalars[i], scalars[glue.names.index(name)])
+                if name in glue.names:
+                    self.pack.copy(mass_scalars[i], scalars[glue.names.index(name)])
             self.pack.build()
+        self.absent_args = [(np.int32(nz), np.int32(nc), np.int32(len(glue.names)), scalars, mass_scalars[i])
+                            for i, _ in self.absent]
         mass = ('zz_p', 'rho_dry', 'rho_p', 'th_p', 't_p', 'pi_p', 'pres_p', 'zmid_p', 'dz_p',
                 'pres_hyd_p', 'pres_hydd_p', 'znu_p', 'znu_hyd_p')
         interfaces = ('w_p', 'z_p', 't2_p', 'pres2_p', 'pres2_hyd_p', 'pres2_hydd_p', 'fzm_p', 'fzp_p')
@@ -2844,6 +2910,10 @@ class ResidentDriverPreparation:
     def _run_eager(self):
         if self.pack is not None:
             self.pack()
+        if self.absent_args:
+            from ..resident_v842 import _ABSENT_SPECIES
+            for args in self.absent_args:
+                self.glue._launch('resident_absent_species', _ABSENT_SPECIES, args)
         for kernel, args in zip(self.kernels, (self.mass_args, self.interface_args)):
             kernel(self.grid, (128,), args)
         for source, target in self.clamps:
@@ -2858,6 +2928,7 @@ class ResidentDriverPreparation:
         g = getattr(self, '_prep_graph', None)
         if g is not None:
             g.launch(stream=self.glue.cp.cuda.get_current_stream())
+            _graph_launched("rrfs physics")
             return
         if not getattr(self, '_prep_warmed', False):
             self._run_eager()
@@ -2880,6 +2951,7 @@ class ResidentDriverPreparation:
             self._prep_graph = g
             self._prep_cap_stream = cap
             g.launch(stream=cp.cuda.get_current_stream())
+            _graph_launched("rrfs physics")
         except Exception:
             self._prep_graph = None
             self._run_eager()
@@ -3282,6 +3354,7 @@ class ResidentDriverTendencies:
         graph = getattr(self, '_tend_graph', None)
         if graph is not None:
             graph.launch(stream=g.cp.cuda.get_current_stream())
+            _graph_launched("rrfs physics")
             return self.result
         if getattr(self, '_tend_warmed_sig', None) != sig:
             self._run_core_eager()
@@ -3305,6 +3378,7 @@ class ResidentDriverTendencies:
             self._tend_graph_sig = sig
             self._tend_cap_stream = cap
             graph.launch(stream=cp.cuda.get_current_stream())
+            _graph_launched("rrfs physics")
         except Exception:
             self._tend_graph = None
             self._tend_graph_sig = None

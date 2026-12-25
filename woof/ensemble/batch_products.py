@@ -26,16 +26,23 @@ _IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
 
 # Units are part of the threshold identity, never inferred from magnitude.
 # QPF inputs are rolling accumulations supplied by RainWindowHistory.
+#: The amounts of snowfall maps, mm of snow at 1, 2, 4, 6, 8 and 12 in: the advisory and warning amounts forecasters
+#: brief (the hex route's snow fields use 1, 4, 8 and 12 in: rustwx-calc EXCEEDANCE_MM).
+_SNOWFALL = (25.4, 50.8, 101.6, 152.4, 203.2, 304.8)
 DEFAULT_THRESHOLDS = {
-    "qpf_1h": ("mm", (1.0, 5.0, 10.0, 25.0)),
+    "qpf_1h": ("mm", (1.0, 5.0, 10.0, 25.0, 50.8)),
     "qpf_3h": ("mm", (5.0, 10.0, 25.0, 50.0)),
     "qpf_6h": ("mm", (10.0, 25.0, 50.0, 100.0)),
+    # 1 to 8 in over 24 h and 1 to 12 in over 48 h, the amounts flood warnings are written in; made every six hours
+    # from hour 24 (LONG_WINDOW_EVERY_HOURS), as the single run makes its long windows.
+    "qpf_24h": ("mm", (25.4, 50.8, 101.6, 152.4, 203.2)),
+    "qpf_48h": ("mm", (25.4, 50.8, 101.6, 152.4, 203.2, 254.0, 304.8)),
     "wind10": ("m s-1", (10.0, 15.0, 20.0, 25.0)),
     "gust": ("m s-1", (15.0, 20.0, 25.0, 30.0)),
     "refl": ("dBZ", (20.0, 35.0, 40.0, 50.0)),
     "temperature2": ("K", (273.15, 303.15, 308.15)),
     "dewpoint2": ("K", (273.15, 293.15, 298.15)),
-    "rain_total": ("mm", (25.0,)),
+    "rain_total": ("mm", (25.0, 50.8, 101.6, 152.4, 203.2, 254.0, 304.8)),
     "uh": ("m2 s-2", (75.0,)),
     # 0-1 km UH runs far weaker than 0-3 km (2024-05-06 outbreak, 3 km: 0-1 km peaked near 20 m2 s-2,
     # 0-3 km near 270), so 25/50/75 left its probability maps empty; 10/20/40 as the map contours.
@@ -49,21 +56,15 @@ DEFAULT_THRESHOLDS = {
     "freezing_rain_total": ("mm", (1.0, 5.0, 10.0)),
     "ice_accretion": ("mm", (2.54, 6.35, 12.7)),
     "ice_accretion_horizontal": ("mm", (2.54, 6.35, 12.7)),
-}
-
-#: The experimental ensemble winter types (3.0.15, opt-in): drawn only when a request names the field in its
-#: ``thresholds`` or the products carry the ``experimental`` keyword (woof.ensemble.production.products_experimental).
-#: WHAT BREAKAGE THIS PREVENTS: a new capability on by default; with these in DEFAULT_THRESHOLDS every ensemble run drew
-#: the winter-type maps and kept their member histories, where 3.0.14 drew DEFAULT_THRESHOLDS alone.
-EXPERIMENTAL_THRESHOLDS = {
-    # Snow, sleet and rain by type (ensemble/precip_type.py; 23 Nov 2026: an ensemble showed freezing rain and no
-    # snow or sleet). Snow depths are mm of snow at 1, 2, 4, 6, 8 and 12 in, the advisory and warning
-    # amounts forecasters brief (the hex route's snow fields use 1, 4, 8 and 12 in: rustwx-calc EXCEEDANCE_MM);
-    # liquid amounts at 0.1, 0.25, 0.5 and 1 in; sleet (liquid) from a trace (0.01 in) to 0.5 in, the ice-accretion
-    # ladder's 0.1/0.25/0.5 in; a type's chance is its members' share at the valid time (flag 0/1, >= 0.5).
-    "snow_10to1_total": ("mm", (25.4, 50.8, 101.6, 152.4, 203.2, 304.8)),
-    "snow_kuchera_total": ("mm", (25.4, 50.8, 101.6, 152.4, 203.2, 304.8)),
-    "snow_nbm_total": ("mm", (25.4, 50.8, 101.6, 152.4, 203.2, 304.8)),
+    # Snow, sleet and rain by type (ensemble/precip_type.py). THE BREAKAGE THIS CLOSES (23 Nov 2026, and again on the
+    # 20 Dec 2026 list): a winter ensemble drew freezing rain and ice and no snow or sleet unless --products carried
+    # the `experimental` keyword, which a storm-scale roster's pooled maps never did. Liquid amounts are at 0.1, 0.25,
+    # 0.5 and 1 in; sleet (liquid) from a trace (0.01 in) to 0.5 in, the ice-accretion ladder's 0.1/0.25/0.5 in; a
+    # type's chance is its members' share at the valid time (flag 0/1, >= 0.5). None of them is drawn at an hour with
+    # no snow, sleet, freezing rain, snow cover or near-freezing air in any member (:func:`frame_requests`).
+    "snow_10to1_total": ("mm", _SNOWFALL),
+    "snow_kuchera_total": ("mm", _SNOWFALL),
+    "snow_nbm_total": ("mm", _SNOWFALL),
     "snow_liquid_total": ("mm", (2.54, 6.35, 12.7, 25.4)),
     "ice_pellets_total": ("mm", (0.254, 2.54, 6.35, 12.7)),
     "rain_liquid_total": ("mm", (2.54, 12.7, 25.4)),
@@ -72,34 +73,80 @@ EXPERIMENTAL_THRESHOLDS = {
     "ptype_freezing_rain": ("1", (0.5,)),
     "ptype_rain": ("1", (0.5,)),
     # The land model's own snowfall (RUC SNOWFALLAC) on the snow ladder, and standing snow depth at 1, 6 and 12 in.
-    "snow_model_total": ("mm", (25.4, 50.8, 101.6, 152.4, 203.2, 304.8)),
+    "snow_model_total": ("mm", _SNOWFALL),
     "snow_depth": ("mm", (25.4, 152.4, 304.8)),
-    # The single run's 24 h snowfalls and snow depth change (ens-ptype check r3, defect 6), on the same ladders.
-    "snow_10to1_24h": ("mm", (25.4, 50.8, 101.6, 152.4, 203.2, 304.8)),
-    "snow_kuchera_24h": ("mm", (25.4, 50.8, 101.6, 152.4, 203.2, 304.8)),
-    "snow_nbm_24h": ("mm", (25.4, 50.8, 101.6, 152.4, 203.2, 304.8)),
-    "snow_model_24h": ("mm", (25.4, 50.8, 101.6, 152.4, 203.2, 304.8)),
+    # The single run's 24 h snowfalls and snow depth change, on the same ladders.
+    "snow_10to1_24h": ("mm", _SNOWFALL),
+    "snow_kuchera_24h": ("mm", _SNOWFALL),
+    "snow_nbm_24h": ("mm", _SNOWFALL),
+    "snow_model_24h": ("mm", _SNOWFALL),
     "snow_depth_change": ("mm", (25.4, 152.4, 304.8)),
+    # The severe-weather and pressure maps a single run draws, made on the GPU from each member's own column at whole
+    # hours (woof.ensemble.severe), and the hail and lightning rows of members that write them. CAPE at 500 to
+    # 3000 J kg-1, 0-6 km shear at about 30, 40 and 50 kt, HAILCAST hail at 1 and 2 in, LTG3 at the amounts it is
+    # scored at (verify/ensemble/core.py). An amount no member reaches is not drawn (:func:`frame_requests`). THE
+    # BREAKAGE THIS CLOSES (20 Dec 2026 list): an ensemble had no map of any of them.
+    "sbcape": ("J kg-1", (500.0, 1000.0, 2000.0, 3000.0)),
+    "mlcape": ("J kg-1", (500.0, 1000.0, 2000.0, 3000.0)),
+    "mucape": ("J kg-1", (500.0, 1000.0, 2000.0, 3000.0)),
+    "srh_0_1km": ("m2 s-2", (100.0, 200.0, 300.0)),
+    "srh_0_3km": ("m2 s-2", (150.0, 300.0, 450.0)),
+    "shear_0_6km": ("m s-1", (15.0, 20.0, 25.0)),
+    "stp_fixed": ("1", (1.0, 3.0, 5.0)),
+    "hail": ("mm", (25.4, 50.8)),
+    "ltg3": ("flashes km-2 5min-1", (0.5, 1.0, 2.0)),
+    "mslp": ("hPa", (980.0, 990.0, 1000.0)),
+    "z500": ("m", (5400.0, 5580.0, 5760.0, 5880.0)),
 }
 
-#: Every field a request may name: the default set and the experimental winter types.
-PRODUCT_THRESHOLDS = {**DEFAULT_THRESHOLDS, **EXPERIMENTAL_THRESHOLDS}
+#: The fields :mod:`woof.ensemble.severe` makes and the hail and lightning rows: made at whole hours, and left out of an
+#: hour in which no member reaches the field's first amount. Sea-level pressure and 500 hPa height are drawn every hour.
+SEVERE_FIELDS = ("sbcape", "mlcape", "mucape", "srh_0_1km", "srh_0_3km", "shear_0_6km", "stp_fixed", "hail", "ltg3")
+HOURLY_FIELDS = (*SEVERE_FIELDS, "mslp", "z500")
 
-#: Heavy-rain amounts (experimental, opt-in: `woof ensemble-products --members LIST.json --heavy-rain`) beside the default
-#: table's: 2 in within an hour, 2 to 12 in since the start, 1 to 8 in over 24 h and 1 to 12 in over 48 h, the amounts
-#: flood warnings are written in. The default table stops at 25 mm since the start (its rolling windows at 25, 50 and
-#: 100 mm) and has no window longer than 6 h.
+#: The fields of the winter group: drawn together, at the hours :func:`winter_weather` finds winter weather in a member.
+WINTER_FIELDS = tuple(name for name in DEFAULT_THRESHOLDS if name.startswith(("snow_", "ptype_", "freezing_rain_",
+                                                                              "ice_"))) + ("rain_liquid_total",)
+#: The members' planes that say an hour has winter weather: any value above zero ...
+_WINTER_SIGNS = ("snow_liquid_total", "ice_pellets_total", "snow_depth", "snow_model_total", "ptype_snow",
+                 "ptype_ice_pellets", "ptype_freezing_rain", "freezing_rain_total", "freezing_rain_rate")
+#: ... but a hailstorm leaves snow by these counts (the land model takes hail on the ground for snow, and a little ice
+#: falls with it), so an amount of snow says so from 1 in, the first amount on its chance maps; near freezing the air
+#: does at once. THE BREAKAGE THIS PREVENTS (Florida, 20 Aug 2026, 33 C, 4 mm of hail, 0.2 mm of ice): 89 empty maps
+#: of snow, sleet and ice an hour beside 161 with weather on them.
+_WINTER_FROM = {"snow_depth": _SNOWFALL[0], "snow_model_total": _SNOWFALL[0], "snow_liquid_total": _SNOWFALL[0] / 10}
+#: ... or 2 m air at or below this (K).
+_WINTER_AIR_K = 275.15
+
+#: The planes :func:`frame_signs` reads.
+SIGN_FIELDS = (*_WINTER_SIGNS, "temperature2", "qpf_1h", "rain_total", "qpf_24h", "qpf_48h", *SEVERE_FIELDS)
+
+#: Every field a request may name.
+PRODUCT_THRESHOLDS = dict(DEFAULT_THRESHOLDS)
+
+#: The heavy-rain amounts of the default table: 2 in within an hour, 2 to 12 in since the start, 1 to 8 in over 24 h and
+#: 1 to 12 in over 48 h. An amount above a field's first (:data:`_ALWAYS_DRAWN`) is drawn from the hour a member reaches
+#: it (:func:`frame_requests`).
 HEAVY_RAIN_THRESHOLDS = {
     "qpf_1h": ("mm", (50.8,)),
-    "qpf_24h": ("mm", (25.4, 50.8, 101.6, 152.4, 203.2)),
-    "qpf_48h": ("mm", (25.4, 50.8, 101.6, 152.4, 203.2, 254.0, 304.8)),
+    "qpf_24h": DEFAULT_THRESHOLDS["qpf_24h"],
+    "qpf_48h": DEFAULT_THRESHOLDS["qpf_48h"],
     "rain_total": ("mm", (50.8, 101.6, 152.4, 203.2, 254.0, 304.8)),
 }
+#: Rain amounts drawn at every hour, whether or not a member reaches them; the rest follow the members.
+_ALWAYS_DRAWN = {"qpf_1h": 25.0, "rain_total": 25.0, "qpf_24h": 25.4, "qpf_48h": 25.4}
+#: The fields whose amounts follow the members, each with a largest value in the hour's signs (``rain_max``).
+_FOLLOWS_MEMBERS = (*_ALWAYS_DRAWN, *SEVERE_FIELDS)
+#: The rain windows longer than six hours, and the hours (since the start) they are made at: every sixth from the
+#: window's own length, the single run's long-window cadence (precip_type.DAY_WINDOW_EVERY_HOURS).
+LONG_RAIN_WINDOWS = {"qpf_24h": 24, "qpf_48h": 48}
+LONG_WINDOW_EVERY_HOURS = 6
 
 
 def with_heavy_rain_products(requests):
     """The same requests with :data:`HEAVY_RAIN_THRESHOLDS`: its amounts join a field already asked for, above that
-    field's own, and its 24 h and 48 h windows join the set. Every other request is returned as the same object."""
+    field's own, and its 24 h and 48 h windows join the set. Requests that hold them already (the default table does)
+    are returned as the same objects."""
     from dataclasses import replace
     requests = tuple(requests)
     asked = {request.field for request in requests}
@@ -116,13 +163,109 @@ def with_heavy_rain_products(requests):
     return tuple(out)
 
 
-DEFAULT_COMPARISONS = {"visibility": "lt", "temperature2_below_freezing": "lt", "ice_accretion": "gt", "ice_accretion_horizontal": "gt"}
+def frame_signs(fields, xp):
+    """What :func:`frame_requests` needs to know of one member pack's planes: ``{"winter": bool, "rain_max": {field:
+    largest value}}``, the second for the rain amounts and the severe fields.
+
+    Reduced where the planes are (``xp``), so a resident member reads back a few words, not its fields."""
+    def largest(name):
+        value = float(xp.nanmax(xp.where(xp.isfinite(fields[name]), fields[name], -xp.inf)))
+        return value if isfinite(value) else None
+
+    winter = any(name in fields and (value := largest(name)) is not None and value > 0.0
+                 and value >= np.float32(_WINTER_FROM.get(name, 0.0)) for name in _WINTER_SIGNS)
+    if not winter and "temperature2" in fields:
+        plane = fields["temperature2"]
+        winter = bool(xp.any(xp.isfinite(plane) & (plane <= np.float32(_WINTER_AIR_K))))
+    return {"winter": winter, "rain_max": {name: largest(name) for name in _FOLLOWS_MEMBERS if name in fields}}
+
+
+def merged_signs(earlier, new):
+    """The signs of a frame's packs together (a frame without signs keeps every product)."""
+    if earlier is None:
+        return new
+    rain = dict(earlier["rain_max"])
+    for name, value in new["rain_max"].items():
+        rain[name] = value if rain.get(name) is None else rain[name] if value is None else max(rain[name], value)
+    return {"winter": bool(earlier["winter"] or new["winter"]), "rain_max": rain}
+
+
+#: Neighbourhood chances of amounts over hours are drawn at whole hours; reflectivity's and updraft helicity's at every
+#: frame.
+_HOURLY_NEIGHBOURHOODS = ("qpf_1h", "qpf_3h", "qpf_6h", "qpf_24h", "qpf_48h", "rain_total")
+
+
+def whole_hour(valid_time, start=None):
+    """Whether a frame is a whole number of hours after ``start`` (no start: on the clock's full hour).
+
+    THE BREAKAGE THIS PREVENTS (23 Dec 2026): the clock alone decided, so a run from 21:30 got the rain chances within
+    40 km at none of its 30 hours."""
+    clock = [re.search(r"\d:(\d\d):(\d\d)(?=$|[Z+.])", str(text)) for text in (valid_time, start)]
+    minutes = [None if found is None else 60 * int(found[1]) + int(found[2]) for found in clock]
+    return minutes[0] is None or minutes[0] == (minutes[1] or 0)
+
+
+def frame_requests(requests, signs, *, valid_time=None, start=None):
+    """``(requests, rows)``: the products this hour draws, and one availability row for each product it leaves out.
+
+    Three things are left out, all of which would be blank maps on every page: the winter group at an hour with no
+    winter weather in any member, an amount of heavy rain, CAPE, helicity, shear, hail or lightning no member reaches,
+    and a severe field whose first amount no member reaches. THE COST THIS PREVENTS: these rows are in every run, and a
+    July ensemble would draw about as many blank maps again as real ones, a January one the severe maps.
+    At a frame between whole hours since ``start`` (:func:`whole_hour`) a rain amount has no neighbourhood chance."""
+    from dataclasses import replace
+    if valid_time is not None and not whole_hour(valid_time, start):
+        requests = tuple(without_neighbourhood(r) if r.field in _HOURLY_NEIGHBOURHOODS else r for r in requests)
+    if not signs:
+        return tuple(requests), []
+    kept, rows = [], []
+    for request in requests:
+        if request.field in WINTER_FIELDS and not signs["winter"]:
+            rows.append({"field": request.field, "product": "all", "status": "not drawn",
+                         "reason": "no member has snow, sleet, freezing rain, snow cover or air near freezing at this time"})
+            continue
+        top = signs["rain_max"].get(request.field)
+        first = _ALWAYS_DRAWN.get(request.field)
+        if request.field in SEVERE_FIELDS and request.field in signs["rain_max"] and request.thresholds:
+            first = min(request.thresholds)
+            if request.comparison in ("ge", "gt") and (top is None or top < first):
+                rows.append({"field": request.field, "product": "all", "status": "not drawn",
+                             "reason": f"no member reaches {first:g} {request.units} at this time"})
+                continue
+        if first is not None and request.comparison in ("ge", "gt"):
+            reached = tuple(value for value in request.thresholds
+                            if value <= float(np.float32(first)) or (top is not None and value <= top))
+            left = tuple(value for value in request.thresholds if value not in reached)
+            if left and reached:
+                rows.append({"field": request.field, "product": "probability", "status": "not drawn",
+                             "thresholds": list(left), "reason": "no member reaches these amounts at this time"})
+                request = replace(request, thresholds=reached)
+        kept.append(request)
+    return tuple(kept), rows
+
+
+#: Which way a field counts; "ge" where it is not named. Humidity counts at or below its limits (15, 20 and 30 percent are
+#: fire-weather limits): counted at or above, the map was one solid colour and the driest places were its blank ones.
+DEFAULT_COMPARISONS = {"humidity2": "le", "visibility": "lt", "mslp": "lt", "temperature2_below_freezing": "lt", "ice_accretion": "gt", "ice_accretion_horizontal": "gt"}
+
+#: The least value a member brings to the mean, the spread and the matched means of a field (rw-wrfbatch
+#: ensemble_reduce.rs counted_from, the same table). Echo below 0 dBZ counts as 0: the cloud schemes write "no echo" as 0
+#: (NSSL), -20, -35 or -99 dBZ, and averaged as written that word alone made a spread of 11 dB under a clear sky with one
+#: NSSL member of ten, and ranked faint echo in every member above the storms that three of twelve members had. The
+#: smallest and largest member, chances, paintballs and stamps keep the members' own values.
+COUNTED_FROM = {"refl": 0.0}
+
+
+def counted_from(field):
+    """``COUNTED_FROM``'s value for a field, or minus infinity: every value counts as it is."""
+    return COUNTED_FROM.get(field, -np.inf)
+
 
 #: Ensemble percentile maps (experimental, opt-in through the `percentile` products keyword: production.products_percentile):
 #: the low and high cases of rain, 10 m wind and gust beside the mean. The levels are percent; the 50th is the median.
 #: Definition (batch_products._PERCENTILE_SOURCE and rw-wrfbatch ensemble_reduce.rs, one arithmetic): numpy's default
-#: percentile ("linear", Hyndman and Fan type 7) across the members of each cell; with unequal member weights the
-#: weighted form in _PERCENTILE_SOURCE's comment, which is type 7 when the weights are equal. A cell where any member is
+#: percentile ("linear", Hyndman and Fan type 7) across the members of each cell; with unequal member weights Akinshin's
+#: weighted type 7 (_PERCENTILE_SOURCE's comment), which is type 7 when the weights are equal. A cell where any member is
 #: not finite is NaN, as the mean, minimum and maximum are.
 PERCENTILE_LEVELS = (10.0, 25.0, 50.0, 75.0, 90.0)
 PERCENTILE_FIELDS = ("qpf_1h", "qpf_3h", "qpf_6h", "rain_total", "wind10", "gust")
@@ -157,8 +300,8 @@ def default_product_requests(available_fields, *, thresholds=None, comparison=No
     function returns both requests and unavailable headline identities so the
     manifest can state what a physics option or incomplete time window lacks.
 
-    The table is DEFAULT_THRESHOLDS; an experimental field (EXPERIMENTAL_THRESHOLDS) joins it when ``experimental``
-    is true or ``thresholds`` names it.
+    The table is DEFAULT_THRESHOLDS, the winter fields included. ``experimental`` asked for them when they were
+    opt-in; it changes nothing now and is accepted for callers that still pass it.
     """
     available = set(available_fields)
     overrides = dict(thresholds or {})
@@ -177,8 +320,7 @@ def default_product_requests(available_fields, *, thresholds=None, comparison=No
         raise ValueError(f"comparison overrides name unknown diagnostics: {sorted(set(comparisons) - set(PRODUCT_THRESHOLDS))}")
     if any(value not in ("ge", "gt", "le", "lt") for value in comparisons.values()):
         raise ValueError("ensemble comparison values must be ge, gt, le or lt")
-    table = {field: row for field, row in PRODUCT_THRESHOLDS.items()
-             if field in DEFAULT_THRESHOLDS or experimental or field in overrides}
+    table = PRODUCT_THRESHOLDS
     requests = tuple(FieldProducts(field, units, tuple(overrides.get(field, values)),
                                    comparison=comparisons.get(field, DEFAULT_COMPARISONS.get(field, "ge")),
                                    paintball=True, spaghetti=True, postage_stamp=postage_stamp)
@@ -494,7 +636,8 @@ extern "C" __global__ void ensemble_field_products(
     unsigned int *finite_count, float *probability,
     unsigned long long *paintball,
     unsigned long long cells, int members, int threshold_count, int relation,
-    int paintball_enabled, const double *weights, int weighted) {
+    int paintball_enabled, const double *weights, int weighted, float lowest) {
+    // lowest: the least value a member brings to the mean and the spread (COUNTED_FROM), minus infinity for most fields.
     unsigned long long cell = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (cell >= cells) return;
     unsigned int finite = 0;
@@ -505,7 +648,8 @@ extern "C" __global__ void ensemble_field_products(
         if (isfinite(x)) {
             ++finite;
             double w = weighted ? weights[member] : 1.0;
-            total = __dadd_rn(total, weighted ? __dmul_rn(w, (double)x) : (double)x);
+            double counted = (double)(x < lowest ? lowest : x);
+            total = __dadd_rn(total, weighted ? __dmul_rn(w, counted) : counted);
             pair_mass = __dadd_rn(pair_mass, __dmul_rn(mass, w));
             mass = __dadd_rn(mass, w);
             if (x < lo) lo = x;
@@ -516,7 +660,8 @@ extern "C" __global__ void ensemble_field_products(
     double average = __ddiv_rn(total, weighted ? mass : (double)members);
     double deviations = 0.0;
     for (int member = 0; member < members; ++member) {
-        double delta = __dsub_rn((double)values[(unsigned long long)member * cells + cell], average);
+        float x = values[(unsigned long long)member * cells + cell];
+        double delta = __dsub_rn((double)(x < lowest ? lowest : x), average);
         double squared = __dmul_rn(delta, delta);
         deviations = __dadd_rn(deviations, weighted ? __dmul_rn(weights[member], squared) : squared);
     }
@@ -524,7 +669,8 @@ extern "C" __global__ void ensemble_field_products(
     bool complete = finite == (unsigned int)members;
     mean[cell] = complete ? __double2float_rn(average) : missing;
     double spread_denominator = weighted ? __ddiv_rn(__dmul_rn(2.0, pair_mass), mass) : (double)(members - 1);
-    spread[cell] = complete ? (members == 1 ? 0.0f :
+    // One member with all the weight has no spread (0 / 0).
+    spread[cell] = complete ? (!(spread_denominator > 0.0) ? 0.0f :
         __double2float_rn(sqrt(__ddiv_rn(deviations, spread_denominator)))) : missing;
     minimum[cell] = complete ? lo : missing;
     maximum[cell] = complete ? hi : missing;
@@ -580,11 +726,16 @@ extern "C" __global__ void ensemble_spaghetti_cells(
 #: Ensemble percentiles (experimental, opt-in; PERCENTILE_LEVELS). One thread per cell, no per-thread buffer, so any
 #: roster size fits: a member's place in the order is counted (members below it, ties by member index: a stable sort).
 #: Equal weights: numpy's default percentile ("linear", Hyndman and Fan type 7), h = (n - 1) p / 100, k = floor(h),
-#: x(k) + (h - k) (x(k+1) - x(k)). Unequal weights w (zero weights take no part): x(i) sits at
-#:     c(i) = (S(i) - w(i)/2 - w(0)/2) / (W - w(0)/2 - w(n-1)/2),
-#: S(i) the weight of x(0) .. x(i) summed in member order and W the total, and the percentile interpolates x linearly
-#: over c at p / 100; with equal weights c(i) = i / (n - 1), type 7 again. The interpolation is numpy's _lerp (from the
-#: nearer end). Every double operation is an explicit _rn intrinsic, so no contraction differs from the Rust reducer
+#: x(k) + (h - k) (x(k+1) - x(k)); the interpolation is numpy's _lerp (from the nearer end).
+#: Unequal weights w: the weighted type 7 of Akinshin (arXiv 2304.07265). The members lie end to end in the order of their
+#: values, each as long as its weight, W long in all; the percentile is the mean of what lies in the window of length
+#:     L = sum(w^2) / W   that begins at   (W - L) p / 100,
+#: each value counted by the length of it inside the window. With equal weights L is one member and the window holds
+#: x(k) and x(k+1): type 7 again. Members of one value lie in the order of their weights and every sum runs in that
+#: order, so the numbering of the members changes no bit; a member of small weight moves the result by a small amount
+#: only. (Until 3.0.20 the members stood at points of a line: which of several dry members was listed last moved the 90th
+#: percentile of rain by up to 5.7 mm, and an outlier with a billionth of the weight moved it from 8.10 to 8.55.)
+#: Every double operation is an explicit _rn intrinsic, so no contraction differs from the Rust reducer
 #: (rw-wrfbatch ensemble_reduce.rs cell_percentiles), which follows this arithmetic word for word. A cell where any
 #: member is not finite is NaN, as the mean, minimum and maximum are.
 _PERCENTILE_SOURCE = r'''
@@ -594,6 +745,23 @@ __device__ __forceinline__ double pct_lerp(double a, double b, double t) {
 }
 __device__ __forceinline__ bool pct_before(float other, int j, float x, int m) {
     return other < x || (other == x && j < m);
+}
+// The member after `last` (-1: the first) in the order of value, then weight, then place; -1 when there is none.
+// A member of no weight has no length and is passed over.
+__device__ __forceinline__ int pct_next(const float *values, const double *weights, unsigned long long cells,
+                                        unsigned long long cell, int members, int last) {
+    int next = -1;
+    float xl = 0.0f, xn = 0.0f;
+    double wl = 0.0, wn = 0.0;
+    if (last >= 0) { xl = values[(unsigned long long)last * cells + cell]; wl = weights[last]; }
+    for (int m = 0; m < members; ++m) {
+        double w = weights[m];
+        if (!(w > 0.0)) continue;
+        float x = values[(unsigned long long)m * cells + cell];
+        if (last >= 0 && !(xl < x || (xl == x && (wl < w || (wl == w && last < m))))) continue;
+        if (next < 0 || x < xn || (x == xn && w < wn)) { next = m; xn = x; wn = w; }
+    }
+    return next;
 }
 extern "C" __global__ void ensemble_field_percentiles(
     const float *values, const float *levels, float *percentile,
@@ -629,73 +797,29 @@ extern "C" __global__ void ensemble_field_percentiles(
         }
         return;
     }
-    // Weighted: rank among the members of positive weight, the total, and the end members' weights.
-    int n = 0;
-    double total = 0.0;
-    for (int m = 0; m < members; ++m)
-        if (weights[m] > 0.0) { ++n; total = __dadd_rn(total, weights[m]); }
-    double first = 0.0, last = 0.0;
-    float only = 0.0f;
-    for (int m = 0; m < members; ++m) {
-        if (!(weights[m] > 0.0)) continue;
-        float x = values[(unsigned long long)m * cells + cell];
-        int rank = 0;
-        for (int j = 0; j < members; ++j)
-            if (weights[j] > 0.0) rank += pct_before(values[(unsigned long long)j * cells + cell], j, x, m);
-        if (rank == 0) { first = weights[m]; only = x; }
-        if (rank == n - 1) last = weights[m];
+    // Weighted: the whole length W and the window's, summed in the members' order of value.
+    double total = 0.0, squares = 0.0;
+    for (int m = pct_next(values, weights, cells, cell, members, -1); m >= 0;
+         m = pct_next(values, weights, cells, cell, members, m)) {
+        total = __dadd_rn(total, weights[m]);
+        squares = __dadd_rn(squares, __dmul_rn(weights[m], weights[m]));
     }
-    if (n == 1) {
-        for (int l = 0; l < level_count; ++l)
-            percentile[(unsigned long long)l * cells + cell] = __double2float_rn((double)only);
-        return;
-    }
-    double denominator = __dsub_rn(__dsub_rn(total, __dmul_rn(0.5, first)), __dmul_rn(0.5, last));
+    double width = __ddiv_rn(squares, total);
     for (int l = 0; l < level_count; ++l) {
-        double q = __ddiv_rn((double)levels[l], 100.0);
-        // a: the highest rank whose position is at or below q (rank 0 sits at 0); then the member one rank above it.
-        int best = -1;
-        float xa = 0.0f;
-        double ca = 0.0;
-        for (int m = 0; m < members; ++m) {
-            if (!(weights[m] > 0.0)) continue;
-            float x = values[(unsigned long long)m * cells + cell];
-            int rank = 0;
-            double through = 0.0;
-            for (int j = 0; j < members; ++j) {
-                if (!(weights[j] > 0.0)) continue;
-                float other = values[(unsigned long long)j * cells + cell];
-                rank += pct_before(other, j, x, m);
-                if (other < x || (other == x && j <= m)) through = __dadd_rn(through, weights[j]);
+        double start = __dmul_rn(__ddiv_rn((double)levels[l], 100.0), __dsub_rn(total, width));
+        double end = __dadd_rn(start, width);
+        double left = 0.0, sum = 0.0, length = 0.0;
+        for (int m = pct_next(values, weights, cells, cell, members, -1); m >= 0 && left < end;
+             m = pct_next(values, weights, cells, cell, members, m)) {
+            double right = __dadd_rn(left, weights[m]);
+            double inside = __dsub_rn(right < end ? right : end, left > start ? left : start);
+            if (inside > 0.0) {
+                sum = __dadd_rn(sum, __dmul_rn(inside, (double)values[(unsigned long long)m * cells + cell]));
+                length = __dadd_rn(length, inside);
             }
-            double c = __ddiv_rn(__dsub_rn(__dsub_rn(through, __dmul_rn(0.5, weights[m])), __dmul_rn(0.5, first)), denominator);
-            if (c <= q && rank > best) { best = rank; xa = x; ca = c; }
+            left = right;
         }
-        double result = (double)xa;
-        if (best + 1 < n) {
-            float xb = 0.0f;
-            double cb = 0.0;
-            for (int m = 0; m < members; ++m) {
-                if (!(weights[m] > 0.0)) continue;
-                float x = values[(unsigned long long)m * cells + cell];
-                int rank = 0;
-                double through = 0.0;
-                for (int j = 0; j < members; ++j) {
-                    if (!(weights[j] > 0.0)) continue;
-                    float other = values[(unsigned long long)j * cells + cell];
-                    rank += pct_before(other, j, x, m);
-                    if (other < x || (other == x && j <= m)) through = __dadd_rn(through, weights[j]);
-                }
-                if (rank == best + 1) {
-                    xb = x;
-                    cb = __ddiv_rn(__dsub_rn(__dsub_rn(through, __dmul_rn(0.5, weights[m])), __dmul_rn(0.5, first)), denominator);
-                }
-            }
-            double span = __dsub_rn(cb, ca);
-            double t = span > 0.0 ? fmin(__ddiv_rn(__dsub_rn(q, ca), span), 1.0) : 0.0;
-            result = pct_lerp((double)xa, (double)xb, t);
-        }
-        percentile[(unsigned long long)l * cells + cell] = __double2float_rn(result);
+        percentile[(unsigned long long)l * cells + cell] = __double2float_rn(__ddiv_rn(sum, length));
     }
 }
 '''
@@ -745,35 +869,54 @@ def probability_matched_mean(values, mean, xp, member_weights=None):
 
     Each finite grid cell carries its member's probability mass. Equal mean
     ranks share their draws. Uniform weights retain the existing PMM exactly.
+    A cell gets no more than its strongest member there and no less than its
+    weakest. ``values`` are the members as they are counted (``counted_values``).
     """
+    from woof.ensemble.member_weights import unequal_weights
+    if member_weights is not None and not unequal_weights([float(w) for w in member_weights]):
+        member_weights = None  # as the Rust reducer: rounding in a sum of equal masses picked the neighbour in the pool
     flat = mean.reshape(-1)
     indices = xp.flatnonzero(xp.isfinite(flat))
     source = values.reshape(-1)
-    finite = xp.isfinite(source)
+    # Only the cells every member holds, the cells the ranks are made over: a whole-map member's values from outside
+    # another member's core are not dealt to the cells inside it (58.8 mm of rain where no member had more than 25.2).
+    finite = (xp.isfinite(values) & xp.isfinite(mean)[None]).reshape(-1)
     source_order = xp.argsort(-source[finite], kind="stable")
     pool = source[finite][source_order]
     out = xp.full(flat.shape, xp.nan, dtype=xp.float32)
     if indices.size and pool.size:
         order = xp.argsort(-flat[indices], kind="stable")
         ranks = flat[indices[order]]
-        quantiles = xp.arange(indices.size, dtype=xp.float64) / indices.size
+        ranked = xp.arange(indices.size, dtype=xp.float64)
         if member_weights is None:
-            picks = (xp.arange(indices.size, dtype=xp.float64) * (pool.size / indices.size)).astype(xp.int64)
+            picks = (ranked * (pool.size / indices.size)).astype(xp.int64)
         else:
             weights = xp.asarray(member_weights, dtype=xp.float64)
             mass = xp.broadcast_to(weights.reshape((-1,) + (1,) * (values.ndim - 1)), values.shape)
             mass = mass.reshape(-1)[finite][source_order]
             cumulative = xp.cumsum(mass)
-            picks = xp.minimum(xp.searchsorted(cumulative, quantiles * cumulative[-1], side="right"), pool.size - 1)
+            # The product in the Rust reducer's order: rank / n * mass picked the neighbour where a sum ends on a rank.
+            picks = xp.minimum(xp.searchsorted(cumulative, ranked * (cumulative[-1] / indices.size), side="right"), pool.size - 1)
         draws = pool[picks]
         group = xp.cumsum(xp.concatenate((xp.asarray([True]), ranks[1:] != ranks[:-1]))) - 1
         draws = (xp.bincount(group, weights=draws) / xp.bincount(group))[group]
         out[indices[order]] = draws
+        # NOAA's HREF rule (pmatch_mean). The ranks are made over the whole map at once: without it one member's 58.8 mm in
+        # Mississippi was drawn in Kansas, 800 km away, where no member had more than 40.8.
+        # A member of no weight does not count here either.
+        held = values if member_weights is None else values[[i for i, w in enumerate(member_weights) if float(w) > 0]]
+        out = xp.maximum(xp.minimum(out, held.max(axis=0).reshape(-1)), held.min(axis=0).reshape(-1))
     return out.reshape(mean.shape)
 
 
+def counted_values(field, values, xp):
+    """The members' values as the mean, the spread and the matched means count them (``COUNTED_FROM``)."""
+    lowest = COUNTED_FROM.get(field)
+    return values if lowest is None else xp.maximum(values, values.dtype.type(lowest))
+
+
 # ---------------------------------------------------------------------------
-# Neighbourhood products: NMEP and localized PMM (experimental, opt-in per request)
+# Neighbourhood products: NMEP (in every run) and localized PMM (opt-in per request)
 # ---------------------------------------------------------------------------
 #
 # NMEP, the neighbourhood maximum ensemble probability (Schwartz and Sobash 2017,
@@ -801,6 +944,8 @@ _NMEP_THRESHOLD_BLOCK = 16
 
 # The product table: which fields carry which neighbourhood rows when a caller
 # asks for them (with_neighbourhood_products). Radii are km on the product lattice.
+#: The distance of the default neighbourhood chances: 25 miles, the SPC outlooks' own.
+DEFAULT_NEIGHBOURHOOD_KM = 40.0
 DEFAULT_NEIGHBOURHOODS = {
     "refl": {"nmep_km": (40.0,), "lpmm_km": 60.0},
     "qpf_1h": {"nmep_km": (40.0,), "lpmm_km": 60.0},
@@ -835,6 +980,25 @@ def with_neighbourhood_products(requests, *, grid_spacing_m, table=None):
             continue
         attached.append(replace(request, nmep_km=nmep, lpmm_km=lpmm, grid_spacing_m=float(grid_spacing_m)))
     return tuple(attached)
+
+
+def default_neighbourhood_requests(requests, latitude, longitude, *, radii_km=(DEFAULT_NEIGHBOURHOOD_KM,), unavailable=None):
+    """``(requests, reason)``: the chances within ``radii_km`` of a point attached to the neighbourhood table's fields.
+
+    ``reason`` is None when they were attached, else why this grid (or this build, ``unavailable``) has none."""
+    from woof.ensemble.pool import lattice_spacing_m
+    requests = tuple(requests)
+    if unavailable is not None:
+        return requests, unavailable
+    try:
+        spacing = lattice_spacing_m(latitude, longitude)
+    except ValueError as error:
+        return requests, str(error)
+    if min(radii_km) * 1000.0 < 2.0 * spacing:
+        return requests, (f"{min(radii_km):g} km holds fewer than two cells of this {spacing / 1000.0:.1f} km grid")
+    fields = {*DEFAULT_NEIGHBOURHOODS, *LONG_RAIN_WINDOWS}
+    return with_neighbourhood_products(requests, grid_spacing_m=spacing,
+                                       table={field: {"nmep_km": tuple(radii_km)} for field in fields}), None
 
 
 def without_neighbourhood(request):
@@ -924,14 +1088,14 @@ extern "C" __global__ void ensemble_nmep(
     }
 }
 extern "C" __global__ void ensemble_lpmm_order(
-    const float *values, double *order, long long cells, int members) {
+    const float *values, double *order, long long cells, int members, float lowest) {
     long long cell = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (cell >= cells) return;
     double total = 0.0;
     for (int m = 0; m < members; ++m) {
         float v = values[(long long)m * cells + cell];
         if (!isfinite(v)) { order[cell] = __longlong_as_double(0x7ff8000000000000LL); return; }
-        total = __dadd_rn(total, (double)v);
+        total = __dadd_rn(total, (double)(v < lowest ? lowest : v));
     }
     order[cell] = __ddiv_rn(total, (double)members);
 }
@@ -955,7 +1119,7 @@ __device__ unsigned long long nb_block_sum(unsigned long long value, unsigned lo
 }
 extern "C" __global__ void ensemble_lpmm(
     const float *values, const double *order, float *lpmm,
-    int ny, int nx, int members, int reach, double radius_sq) {
+    int ny, int nx, int members, int reach, double radius_sq, float lowest) {
     __shared__ unsigned long long scratch[256];
     long long cells = (long long)ny * nx;
     long long cell = blockIdx.x;
@@ -994,8 +1158,10 @@ extern "C" __global__ void ensemble_lpmm(
             if ((double)(dy * dy + dx * dx) > radius_sq) continue;
             long long p = (long long)yy * nx + xx;
             if (isnan(order[p])) continue;
-            for (int m = 0; m < members; ++m)
-                count += nb_key(values[(long long)m * cells + p]) >= candidate;
+            for (int m = 0; m < members; ++m) {
+                float v = values[(long long)m * cells + p];
+                count += nb_key(v < lowest ? lowest : v) >= candidate;
+            }
         }
         if (nb_block_sum(count, scratch) >= target) t = candidate;
     }
@@ -1076,9 +1242,10 @@ def reduce_neighbourhood(values, request, xp, *, member_weights=None, outputs=No
         order = outputs.get(f"{field}:lpmm_order")
         if order is None:
             order = xp.empty((ny, nx), dtype=xp.float64)
-        order_kernel(((cells + 255) // 256,), (256,), (values, order, np.int64(cells), np.int32(members)))
+        lowest = np.float32(counted_from(field))
+        order_kernel(((cells + 255) // 256,), (256,), (values, order, np.int64(cells), np.int32(members), lowest))
         lpmm_kernel((cells,), (256,), (values, order, plane, np.int32(ny), np.int32(nx), np.int32(members),
-                                       np.int32(int(np.floor(lpmm_cells))), np.float64(lpmm_cells * lpmm_cells)))
+                                       np.int32(int(np.floor(lpmm_cells))), np.float64(lpmm_cells * lpmm_cells), lowest))
         result[f"{field}:lpmm"] = plane
     return result
 
@@ -1096,15 +1263,19 @@ def apply_member_weights(products, member_weights):
         raise ValueError("member weights must be finite nonnegative masses with a positive finite total for the complete roster")
     weights = weights / weights.sum()
     device_weights = xp.asarray(weights)
+    # The file's header names these weights (write_product_frame), or none when every member counts the same. THE BREAKAGE
+    # THIS PREVENTS (23 Dec 2026): weighted maps were filed under "equal members", 1/N each.
+    products.applied_weights = None if np.all(weights == weights[0]) else tuple(float(w) for w in np.asarray(member_weights, np.float64))
     for request in products.requests:
         values = products.fields[request.field]
+        counted = counted_values(request.field, values, xp)
         w = device_weights.reshape((-1,) + (1,) * (values.ndim - 1))
         complete = xp.all(xp.isfinite(values), axis=0)
-        mean = xp.sum(w * values, axis=0)
+        mean = xp.sum(w * counted, axis=0)
         prefix = request.field + ":"
         products.outputs[prefix + "mean"][:] = xp.where(complete, mean, xp.nan)
         correction = float(1 - np.sum(weights ** 2))
-        variance = xp.sum(w * (values - mean) ** 2, axis=0)
+        variance = xp.sum(w * (counted - mean) ** 2, axis=0)
         spread = xp.sqrt(variance / correction) if correction > 0 else xp.zeros_like(mean)
         products.outputs[prefix + "spread"][:] = xp.where(complete, spread, xp.nan)
         compare = {"ge": xp.greater_equal, "gt": xp.greater, "le": xp.less_equal, "lt": xp.less}[request.comparison]
@@ -1113,7 +1284,7 @@ def apply_member_weights(products, member_weights):
                 complete, xp.sum(w * compare(values, threshold), axis=0), xp.nan)
         if prefix + "pmm" in products.outputs:
             products.outputs[prefix + "pmm"][:] = probability_matched_mean(
-                values, products.outputs[prefix + "mean"], xp,
+                counted, products.outputs[prefix + "mean"], xp,
                 None if np.all(weights == weights[0]) else weights)
         if prefix + "percentile" in products.outputs and not np.all(weights == weights[0]):
             if xp is np or not hasattr(xp, "RawModule"):
@@ -1162,7 +1333,7 @@ class PreparedProductFrame:
                     paintball, np.uint64(count), np.int32(self.members),
                     np.int32(len(request.thresholds)), np.int32(relation),
                     np.int32(request.paintball), outputs.get("ensemble:weights", get("mean")),
-                    np.int32("ensemble:weights" in outputs))
+                    np.int32("ensemble:weights" in outputs), np.float32(counted_from(field)))
             self._launches.append((self._reduce, ((count + 255) // 256,), args))
             if request.spaghetti:
                 ny, nx = shape
@@ -1191,7 +1362,8 @@ class PreparedProductFrame:
                 self._xp.copyto(self.outputs[f"{request.field}:members"], self.fields[request.field])
             if f"{request.field}:pmm" in self.outputs:
                 self.outputs[f"{request.field}:pmm"][:] = probability_matched_mean(
-                    self.fields[request.field], self.outputs[f"{request.field}:mean"], self._xp, self.member_weights)
+                    counted_values(request.field, self.fields[request.field], self._xp),
+                    self.outputs[f"{request.field}:mean"], self._xp, self.member_weights)
             if request.nmep_km or request.lpmm_km is not None:
                 reduce_neighbourhood(self.fields[request.field], request, self._xp,
                                      member_weights=self.member_weights, outputs=self.outputs)
@@ -1397,6 +1569,72 @@ class RainWindowHistory:
         return output
 
 
+#: What each field of the combined file is, in words, and the time its values belong to: "now" the valid time, a number
+#: the hours that end at it, "start" everything since the start of the totals, "interval" the largest value since the
+#: member's running maximum was last begun again.
+FIELD_WORDS = {
+    "qpf_1h": ("precipitation", 1), "qpf_3h": ("precipitation", 3), "qpf_6h": ("precipitation", 6),
+    "qpf_24h": ("precipitation", 24), "qpf_48h": ("precipitation", 48),
+    "rain_total": ("precipitation of every kind (liquid)", "start"),
+    "wind10": ("10 m wind speed", "now"), "gust": ("10 m wind gust", "now"),
+    "refl": ("largest reflectivity in the column", "now"),
+    "temperature2": ("2 m temperature", "now"), "temperature2_below_freezing": ("2 m temperature", "now"),
+    "dewpoint2": ("2 m dewpoint", "now"), "humidity2": ("2 m relative humidity", "now"),
+    "visibility": ("visibility", "now"),
+    "uh": ("2-5 km updraft helicity", "interval"), "uh01": ("0-1 km updraft helicity", "interval"),
+    "uh02": ("0-2 km updraft helicity", "interval"), "uh03": ("0-3 km updraft helicity", "interval"),
+    "freezing_rain_rate": ("freezing rain rate", "now"), "freezing_rain_total": ("freezing rain (liquid)", "start"),
+    "ice_accretion": ("radial ice accretion, from the saved frames", "start"),
+    "ice_accretion_horizontal": ("ice accretion on a flat surface, from the saved frames", "start"),
+    "snow_10to1_total": ("snowfall, 10:1 (snow and sleet)", "start"),
+    "snow_kuchera_total": ("snowfall, Kuchera ratio", "start"),
+    "snow_nbm_total": ("snowfall, NBM snow ratio", "start"),
+    "snow_model_total": ("snowfall, model snow (land model density)", "start"),
+    "snow_liquid_total": ("snow (liquid)", "start"), "ice_pellets_total": ("sleet (liquid)", "start"),
+    "rain_liquid_total": ("rain, not freezing", "start"), "snow_depth": ("snow depth", "now"),
+    "snow_depth_change": ("snow depth change", "start"),
+    "snow_10to1_24h": ("snowfall, 10:1 (snow and sleet)", 24), "snow_kuchera_24h": ("snowfall, Kuchera ratio", 24),
+    "snow_nbm_24h": ("snowfall, NBM snow ratio", 24), "snow_model_24h": ("snowfall, model snow (land model density)", 24),
+    "ptype_snow": ("snow falling (1) or not (0)", "now"), "ptype_ice_pellets": ("sleet falling (1) or not (0)", "now"),
+    "ptype_freezing_rain": ("freezing rain falling (1) or not (0)", "now"),
+    "ptype_rain": ("rain falling (1) or not (0)", "now"),
+    "sbcape": ("surface-based CAPE", "now"), "mlcape": ("mixed-layer CAPE", "now"), "mucape": ("most-unstable CAPE", "now"),
+    "srh_0_1km": ("0-1 km storm-relative helicity", "now"), "srh_0_3km": ("0-3 km storm-relative helicity", "now"),
+    "shear_0_6km": ("0-6 km wind shear", "now"), "stp_fixed": ("significant tornado parameter (fixed layer)", "now"),
+    "hail": ("HAILCAST hail diameter", "interval"), "ltg3": ("lightning threat", "interval"),
+    "mslp": ("sea level pressure", "now"), "z500": ("500 hPa geopotential height", "now"),
+}
+_COMPARISON_WORDS = {"ge": "at or above", "gt": "above", "le": "at or below", "lt": "below"}
+
+
+def _valid_moment(text):
+    """A frame's valid time as a datetime and the form to write one back in, or None for a text of another form."""
+    from datetime import datetime
+    for form in ("%Y-%m-%d_%H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S+00:00"):
+        try:
+            return datetime.strptime(str(text), form), form
+        except ValueError:
+            continue
+    return None
+
+
+def field_description(field, valid_time, totals_since=None, maximum_since=None):
+    """``(words, period)`` of a field at one valid time: what it is, and the time its values belong to."""
+    from datetime import timedelta
+    words, when = FIELD_WORDS.get(field, (field.replace("_", " "), None))
+    if when == "now":
+        return words, f"at {valid_time}"
+    if when == "interval":
+        return f"largest {words}", f"from {maximum_since or 'the last start of the running maximum'} to {valid_time}"
+    if when == "start":
+        return words, f"from {totals_since or 'the start of the run'} to {valid_time}"
+    if when is None:
+        return words, None
+    moment = _valid_moment(valid_time)
+    begin = f"{when} h earlier" if moment is None else (moment[0] - timedelta(hours=when)).strftime(moment[1])
+    return f"{when} h {words}", f"from {begin} to {valid_time}"
+
+
 def write_product_frame(path, products, *, valid_time, latitude, longitude,
                         global_attrs=None):
     """Write aggregate fields through the Rust classic NetCDF emitter.
@@ -1404,6 +1642,11 @@ def write_product_frame(path, products, *, valid_time, latitude, longitude,
     Only requested products leave the device. This does not manufacture
     member wrfouts for rendering. Latitude/longitude are already prepared
     host static fields. Renderer support for this schema is a separate door.
+
+    Every variable says what it is and which time it belongs to
+    (``long_name``, ``valid_period``) and names its coordinates; the limits
+    and fields this hour leaves out (``products.left_out``, the rows of
+    :func:`frame_requests`) are listed with the reason.
     """
     from woof.io.classic_product import ClassicProduct
     if products.calls < 1:
@@ -1427,12 +1670,46 @@ def write_product_frame(path, products, *, valid_time, latitude, longitude,
         from woof.ensemble.member_weights import weight_receipt
         import json
         writer.setncattr("ensemble_weighting", json.dumps(weight_receipt(
-            getattr(products, "member_order", range(products.members)), getattr(products, "member_weights", None)), sort_keys=True))
+            getattr(products, "member_order", range(products.members)),
+            getattr(products, "applied_weights", getattr(products, "member_weights", None))), sort_keys=True))
         writer.setncattr("probability_scale", "fraction")
+        totals_since = dict(global_attrs or {}).get("totals_since")
+        # When each running maximum began, where the run records it (a JSON object, field to time stamp).
+        maxima_since = dict(global_attrs or {}).get("maxima_since")
+        maxima_since = json.loads(maxima_since) if isinstance(maxima_since, str) else {}
+        if totals_since is not None:
+            writer.setncattr("forecast_start", str(totals_since))
+        spacing = _spacing_near_centre(coordinates["XLAT"], coordinates["XLONG"])
+        if spacing is not None:
+            writer.setncattr("grid_spacing_m", spacing)
+        left_out = tuple(getattr(products, "left_out", ()) or ())
+        if left_out:
+            writer.setncattr("ensemble_left_out", json.dumps(list(left_out), sort_keys=True))
         for name, values in coordinates.items():
-            writer.createVariable(name, "float32", ("south_north", "west_east"))[:] = values
+            variable = writer.createVariable(name, "float32", ("south_north", "west_east"))
+            word, unit = (("latitude", "degrees_north") if name == "XLAT" else ("longitude", "degrees_east"))
+            variable.units, variable.standard_name, variable.long_name = unit, word, f"{word} of the grid point"
+            variable[:] = values
+
+        def describe(variable, field, kind, *, gridded=True):
+            words, period = field_description(field, valid_time, totals_since, maxima_since.get(field))
+            floor = counted_from(field)
+            counted = (f" (values below {floor:g} count as {floor:g})"
+                       if np.isfinite(floor) and kind.startswith(("ensemble mean", "ensemble spread", "probability-matched",
+                                                                  "localized")) else "")
+            variable.long_name = f"{kind}{counted}: {words}" + ("" if period is None else f", {period}")
+            if period is not None:
+                variable.valid_period = period
+            if gridded:
+                variable.coordinates = "XLAT XLONG"
+
+        kinds = {"mean": "ensemble mean", "spread": "ensemble spread (sample standard deviation)",
+                 "min": "smallest member", "max": "largest member", "finite_count": "number of members with a value",
+                 "pmm": "probability-matched mean"}
         for request in products.requests:
             field = request.field
+            limits = f"each limit in {field}_thresholds"
+            event = f"{_COMPARISON_WORDS[request.comparison]} {limits}"
             for kind in ("mean", "spread", "min", "max", "finite_count",
                          *(("pmm",) if f"{field}:pmm" in products.outputs else ())):
                 name = f"{field}_{kind}"
@@ -1440,16 +1717,23 @@ def write_product_frame(path, products, *, valid_time, latitude, longitude,
                 variable = writer.createVariable(name, array.dtype, ("south_north", "west_east"))
                 variable.units = "members" if kind == "finite_count" else request.units
                 variable.ensemble_product = kind
+                describe(variable, field, kinds[kind])
                 variable[:] = xp.asnumpy(array) if hasattr(xp, "asnumpy") else np.asarray(array)
             if request.thresholds:
                 threshold_dim = f"{field}_threshold"
                 writer.createDimension(threshold_dim, len(request.thresholds))
                 variable = writer.createVariable(f"{field}_thresholds", "float32", (threshold_dim,))
                 variable.units = request.units
+                describe(variable, field, "limits of the chances", gridded=False)
+                dropped = [row for row in left_out if row.get("field") == field and row.get("thresholds")]
+                if dropped:
+                    variable.not_reached = np.asarray([v for row in dropped for v in row["thresholds"]], np.float32)
+                    variable.not_reached_reason = "; ".join(dict.fromkeys(str(row["reason"]) for row in dropped))
                 variable[:] = np.asarray(request.thresholds, np.float32)
                 variable = writer.createVariable(f"{field}_probability", "float32", (threshold_dim, "south_north", "west_east"))
                 variable.units = "1"
                 variable.comparison = request.comparison
+                describe(variable, field, f"share of the members {event}")
                 array = products.outputs[f"{field}:probability"]
                 variable[:] = xp.asnumpy(array) if hasattr(xp, "asnumpy") else np.asarray(array)
                 if request.paintball:
@@ -1457,6 +1741,7 @@ def write_product_frame(path, products, *, valid_time, latitude, longitude,
                     writer.createDimension(words_dim, (products.members + 63) // 64)
                     variable = writer.createVariable(f"{field}_paintball", "uint64", (threshold_dim, words_dim, "south_north", "west_east"))
                     variable.bit_order = "word * 64 + least-significant-bit index is member index"
+                    describe(variable, field, f"which members are {event}, one bit a member")
                     array = products.outputs[f"{field}:paintball"]
                     variable[:] = xp.asnumpy(array) if hasattr(xp, "asnumpy") else np.asarray(array)
                 if f"{field}:nmep" in products.outputs:
@@ -1464,12 +1749,15 @@ def write_product_frame(path, products, *, valid_time, latitude, longitude,
                     writer.createDimension(radius_dim, len(request.nmep_km))
                     variable = writer.createVariable(f"{field}_nmep_radius_km", "float32", (radius_dim,))
                     variable.units = "km"
+                    variable.long_name = f"radii of {field}_nmep"
                     variable[:] = np.asarray(request.nmep_km, np.float32)
                     variable = writer.createVariable(f"{field}_nmep", "float32",
                                                      (radius_dim, threshold_dim, "south_north", "west_east"))
                     variable.units = "1"
                     variable.comparison = request.comparison
                     variable.ensemble_product = "nmep"
+                    describe(variable, field, f"share of the members {event} somewhere within each radius in "
+                                              f"{field}_nmep_radius_km")
                     variable.neighbourhood_contract = NEIGHBOURHOOD_CONTRACT
                     variable.grid_spacing_m = request.grid_spacing_m
                     array = products.outputs[f"{field}:nmep"]
@@ -1479,13 +1767,17 @@ def write_product_frame(path, products, *, valid_time, latitude, longitude,
                     for dim, size in ((member_dim, products.members), (row_dim, shape[0] - 1), (col_dim, shape[1] - 1)):
                         writer.createDimension(dim, size)
                     variable = writer.createVariable(f"{field}_spaghetti", "uint8", (threshold_dim, member_dim, row_dim, col_dim))
-                    variable.corner_order = "bits 0,1,2,3: top-left,top-right,bottom-right,bottom-left; 255 missing"
+                    variable.corner_order = _corner_words(coordinates["XLAT"], coordinates["XLONG"])
+                    # A grid square between four points, not a point: it has no XLAT/XLONG of its own.
+                    describe(variable, field, f"which corners of each grid square are {event}, one member after another",
+                             gridded=False)
                     array = products.outputs[f"{field}:spaghetti"]
                     variable[:] = xp.asnumpy(array) if hasattr(xp, "asnumpy") else np.asarray(array)
             if f"{field}:lpmm" in products.outputs:
                 variable = writer.createVariable(f"{field}_lpmm", "float32", ("south_north", "west_east"))
                 variable.units = request.units
                 variable.ensemble_product = "lpmm"
+                describe(variable, field, "localized probability-matched mean")
                 variable.lpmm_radius_km = request.lpmm_km
                 variable.neighbourhood_contract = NEIGHBOURHOOD_CONTRACT
                 variable.grid_spacing_m = request.grid_spacing_m
@@ -1497,7 +1789,10 @@ def write_product_frame(path, products, *, valid_time, latitude, longitude,
                     writer.createDimension(member_dim, products.members)
                 variable = writer.createVariable(f"{field}_members", "float32", (member_dim, "south_north", "west_east"))
                 variable.units = request.units
-                variable.ensemble_product = "postage_stamp_source"
+                # The renderer draws stamps from the first and only the members' lines from the second.
+                variable.ensemble_product = ("spaghetti_source" if field in getattr(products, "lines_only", ())
+                                             else "postage_stamp_source")
+                describe(variable, field, "the members one by one")
                 labels, families = _member_stamp_metadata(products)
                 if labels is not None:
                     variable.member_labels = json.dumps(labels)
@@ -1518,16 +1813,39 @@ def write_product_frame(path, products, *, valid_time, latitude, longitude,
             writer.createDimension(level_dim, len(levels))
             variable = writer.createVariable(f"{field}_percentiles", "float32", (level_dim,))
             variable.units = "percent"
+            variable.long_name = f"levels of {field}_percentile"
             variable[:] = levels
             variable = writer.createVariable(f"{field}_percentile", "float32",
                                              (level_dim, "south_north", "west_east"))
             variable.units = request.units
             variable.ensemble_product = "percentile"
+            describe(variable, field, "ensemble percentile")
             variable.percentile_method = ("numpy linear (Hyndman-Fan type 7) across members; unequal member "
-                                          "weights: positions (S - w/2 - w0/2) / (W - w0/2 - wn/2)")
+                                          "weights: Akinshin weighted type 7 (arXiv 2304.07265)")
             array = products.outputs[f"{field}:percentile"]
             variable[:] = xp.asnumpy(array) if hasattr(xp, "asnumpy") else np.asarray(array)
     return path
+
+
+def _spacing_near_centre(latitude, longitude):
+    """The grid spacing in metres from the coordinates' middle 64 x 64 points; None where the two directions differ."""
+    from woof.ensemble.pool import lattice_spacing_m
+    middle = tuple(slice(max(0, n // 2 - 32), n // 2 + 32) for n in latitude.shape)
+    try:
+        spacing = lattice_spacing_m(latitude[middle], longitude[middle])
+    except ValueError:
+        return None
+    return round(spacing, 1) if np.isfinite(spacing) else None
+
+
+def _corner_words(latitude, longitude):
+    """Which corner of a grid square each bit of a spaghetti code is, by index and by compass."""
+    south_first = bool(np.nanmean(latitude[-1]) >= np.nanmean(latitude[0]))
+    east_last = bool(np.nanmean(np.sin(np.radians(longitude[:, -1] - longitude[:, 0]))) >= 0)
+    near, far = ("south", "north") if south_first else ("north", "south")
+    left, right = ("west", "east") if east_last else ("east", "west")
+    return (f"bits 0,1,2,3: {near}-{left} (y,x), {near}-{right} (y,x+1), {far}-{right} (y+1,x+1), "
+            f"{far}-{left} (y+1,x); 255 missing")
 
 
 def _member_stamp_metadata(products):
@@ -1557,9 +1875,11 @@ def _member_stamp_metadata(products):
         return None, None
     metadata = getattr(products, "member_metadata", None)
     if not metadata or len(metadata) != count:
-        return None, None
+        numbers = _stamp_order_numbers([{}] * count, getattr(products, "member_order", None))
+        # "Member N" with N the member's place is what a stamp without a label says already.
+        return ([f"Member {n}" for n in numbers] if numbers != list(range(1, count + 1)) else None), None
     rows = [row if isinstance(row, dict) else {} for row in metadata]
-    numbers = _stamp_order_numbers(rows)
+    numbers = _stamp_order_numbers(rows, getattr(products, "member_order", None))
     labels = []
     for number, row in zip(numbers, rows):
         label = next((text for text in (_stamp_text(row.get(k)) for k in ("member_label", "label", "key", "member_tag"))
@@ -1644,17 +1964,27 @@ def _stamp_cycle(cycle, *, whole_date):
     return f"{int(cycle[8:10])} {_STAMP_MONTHS[int(cycle[5:7]) - 1]} {hour}"
 
 
-def _stamp_order_numbers(rows):
-    """Each member's number from 1 as the run's order counts it: its place in this roster, unless every member's
-    physics arm names a distinct ladder variant (m0003-base is the order's member 4). Breakage this prevents: an
+def _stamp_order_numbers(rows, member_order=None):
+    """Each member's number from 1 as the run's order counts it: the ladder variant its physics arm names (m0003-base is
+    the order's member 4), else its ``member_id`` + 1, else its place in this roster. Breakages this prevents: an
     ensemble that went on without the members whose start could not be built runs the kept members as a roster of
-    their own, numbered from 0, and its stamps called the order's member 4 "Member 2"."""
+    their own, numbered from 0, and its stamps called the order's member 4 "Member 2"; maps drawn from members 6 to 10
+    while the rest still ran called them "Member 1" to "Member 5"."""
+    def places():
+        order = [row.get("member_id") for row in rows]
+        if not all(type(member) is int for member in order) and member_order is not None:
+            order = list(member_order)
+        distinct = (len(order) == len(rows) and len(set(order)) == len(order)
+                    and all(isinstance(member, (int, np.integer)) and not isinstance(member, bool) and member >= 0
+                            for member in order))
+        return [int(member) + 1 for member in order] if distinct else list(range(1, len(rows) + 1))
+
     numbers = []
     for row in rows:
         recipe = row.get("perturbation_recipe") if isinstance(row.get("perturbation_recipe"), dict) else {}
         arm = row.get("physics_arm", recipe.get("physics_arm"))
         found = _STAMP_VARIANT_MEMBER.match(arm) if isinstance(arm, str) else None
         if found is None:
-            return list(range(1, len(rows) + 1))
+            return places()
         numbers.append(int(found.group(1)) + 1)
-    return numbers if len(set(numbers)) == len(numbers) else list(range(1, len(rows) + 1))
+    return numbers if len(set(numbers)) == len(numbers) else places()

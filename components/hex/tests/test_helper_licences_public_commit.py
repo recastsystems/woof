@@ -1,4 +1,4 @@
-"""The helper notice's scorer line names the engine's public commit, not the private one it was sealed from.
+"""The helper notice names the scorer's engine by what the public repository holds, not by a private commit.
 
 THE BREAKAGE THIS PREVENTS (woof hex 0.7.1 seal, 3 Dec 2026): run against the private engine source, the tool wrote
 the private commit into the scorer line, a commit the public repository does not have; publish.yml builds the scorer
@@ -10,8 +10,6 @@ from __future__ import annotations
 import importlib.util
 import subprocess
 from pathlib import Path
-
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("helper_licences_pc", ROOT / "tools" / "helper_licences.py")
@@ -36,41 +34,23 @@ def _engine(tmp_path: Path, version: str = "9.9.9") -> Path:
     return repo
 
 
-def _public_snapshot(repo: Path, tag: str) -> str:
-    """A commit with the same tools/rustwx tree and the private file left out, tagged as the publish packet tags."""
+def test_the_scorer_line_is_the_same_from_the_private_source_and_the_public_tag(tmp_path):
+    repo = _engine(tmp_path)
     private = _git(repo, "rev-parse", "HEAD")
+    ours = helper_licences.scorer_identity(repo)
     _git(repo, "rm", "-q", "private.txt")
     _git(repo, "commit", "-q", "-m", "public snapshot")
     public = _git(repo, "rev-parse", "HEAD")
-    _git(repo, "tag", tag, public)
-    _git(repo, "checkout", "-q", private)
-    return public
+    assert public != private and helper_licences.scorer_identity(repo) == ours
+    assert ours[0] == f"woof v9.9.9, tools/rustwx tree {_git(repo, 'rev-parse', 'HEAD:tools/rustwx')}"
+    assert private not in ours[0] and ours[1] == helper_licences.identity(repo)[1]
 
 
-def test_the_scorer_line_takes_the_public_tag_of_the_engine_version(tmp_path):
+def test_another_rustwx_tree_is_another_line(tmp_path):
     repo = _engine(tmp_path)
-    private = _git(repo, "rev-parse", "HEAD")
-    public = _public_snapshot(repo, "v9.9.9")
-    commit, lock = helper_licences.public_identity(repo)
-    assert commit == public != private
-    assert lock == helper_licences.identity(repo)[1]
-
-
-def test_without_a_public_tag_the_checkout_keeps_its_own_commit_and_says_so(tmp_path, capsys):
-    repo = _engine(tmp_path)
-    private = _git(repo, "rev-parse", "HEAD")
-    assert helper_licences.public_identity(repo)[0] == private
-    assert "no public tag v9.9.9" in capsys.readouterr().err
-
-
-def test_a_named_public_commit_is_taken_and_one_with_another_rustwx_tree_is_refused(tmp_path):
-    repo = _engine(tmp_path)
-    public = _public_snapshot(repo, "other-name")
-    assert helper_licences.public_identity(repo, public)[0] == public
-    private = _git(repo, "rev-parse", "HEAD")
-    (repo / "tools/rustwx/Cargo.lock").write_text("moved\n")
-    _git(repo, "commit", "-q", "-am", "rustwx moved")
-    moved = _git(repo, "rev-parse", "HEAD")
-    _git(repo, "checkout", "-q", private)
-    with pytest.raises(SystemExit, match="another tools/rustwx tree"):
-        helper_licences.public_identity(repo, moved)
+    ours = helper_licences.scorer_identity(repo)
+    (repo / "tools/rustwx/lib.rs").write_text("moved\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "rustwx moved")
+    theirs = helper_licences.scorer_identity(repo)
+    assert theirs[0] != ours[0] and theirs[1] == ours[1]

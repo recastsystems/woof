@@ -733,7 +733,7 @@ __device__ __noinline__ void FN_NAME( \
   if (W.l_qc[1]) fl |= FL_LQC0; if (W.l_qr[1]) fl |= FL_LQR0; if (W.l_qi[1]) fl |= FL_LQI0; \
   if (W.l_qs[1]) fl |= FL_LQS0; if (W.l_qg[1]) fl |= FL_LQG0; \
   bool supersaturated = false; \
-  NS::thermo_vars(P, nz, W.qv, W.temp, W.pres, W.rho, W.rhof, W.rhof2, W.qvs, W.delqvs, W.qvsi, \
+  NS::thermo_vars(P, C, nz, W.qv, W.temp, W.pres, W.rho, W.rhof, W.rhof2, W.qvs, W.delqvs, W.qvsi, \
                   W.satw, W.sati, W.ssatw, W.ssati, W.diffu, W.visco, W.vsc2, W.ocp, W.lvap, \
                   W.tcond, W.lvt2, &supersaturated); \
   W.qh1d[1] = RT(0.0f); W.hail_fraction[1] = RT(0.0f); W.l_qh[1] = false; \
@@ -771,7 +771,7 @@ __device__ __noinline__ void FN_NAME( \
   NS::check_over_depletion(P, C, nz, W.rho, W.temp, W.qvsi, W.qv, W.l_qc, W.rc, W.l_qi, W.ri, W.l_qr, \
                            W.rr, W.l_qs, W.rs, W.l_qg, W.rg, W.l_qh, W.rh, T); \
   if (VAL_OF(T.prr_sml[1]) > 0.0f) fl |= FL_SMLPOS; \
-  NS::sum_tendencies(P, nz, W.rho, W.temp, W.idx_bg, W.lvap, W.ocp, T, W.tten, W.qvten, W.qcten, \
+  NS::sum_tendencies(P, C, nz, W.rho, W.temp, W.idx_bg, W.lvap, W.ocp, T, W.tten, W.qvten, W.qcten, \
                      W.ncten, W.qiten, W.niten, W.qsten, W.qrten, W.nrten, W.qgten, W.ngten, W.qbten, W.qhten); \
   W.temp[1] = t1d[1] + W.tten[1] * C.global_dt; \
   W.qv[1] = NS::tmax(RT(PS(min_qv)), qv1d[1] + W.qvten[1] * C.global_dt); \
@@ -800,7 +800,7 @@ __device__ __noinline__ void FN_NAME( \
   NS::graupel_check_and_update(P, C, nz, W.rho, W.l_qg, W.xrx, nullptr, nullptr, W.rg, W.ng, W.rb, W.idx_bg, \
                                W.qgten, W.ngten, W.qbten, W.ilamg, W.mvd_g); \
   qg_post = W.xrx[1]; \
-  NS::thermo_vars(P, nz, W.qv, W.temp, W.pres, W.rho, W.rhof, W.rhof2, W.qvs, W.delqvs, W.qvsi, \
+  NS::thermo_vars(P, C, nz, W.qv, W.temp, W.pres, W.rho, W.rhof, W.rhof2, W.qvs, W.delqvs, W.qvsi, \
                   W.satw, W.sati, W.ssatw, W.ssati, W.diffu, W.visco, W.vsc2, W.ocp, W.lvap, \
                   W.tcond, W.lvt2, &supersaturated); \
   if (!C.turn_off_micro_flag && C.cloud_condensation_flag) { \
@@ -817,7 +817,7 @@ __device__ __noinline__ void FN_NAME( \
     W.qv[1] = NS::tmax(RT(PS(min_qv)), qv1d[1] + W.qvten[1] * C.global_dt); \
     W.temp[1] = t1d[1] + W.tten[1] * C.global_dt; \
     W.rho[1] = RT(PS(roverrv)) * W.pres[1] / (RT(PS(rdry)) * W.temp[1] * (W.qv[1] + RT(PS(roverrv)))); \
-    NS::thermo_vars(P, nz, W.qv, W.temp, W.pres, W.rho, W.rhof, W.rhof2, W.qvs, W.delqvs, W.qvsi, \
+    NS::thermo_vars(P, C, nz, W.qv, W.temp, W.pres, W.rho, W.rhof, W.rhof2, W.qvs, W.delqvs, W.qvsi, \
                     W.satw, W.sati, W.ssatw, W.ssati, W.diffu, W.visco, W.vsc2, W.ocp, W.lvap, \
                     W.tcond, W.lvt2, &supersaturated); \
   } \
@@ -834,10 +834,11 @@ __device__ __noinline__ void FN_NAME( \
     W.qv[1] = NS::tmax(RT(PS(min_qv)), qv1d[1] + W.qvten[1] * C.global_dt); \
     W.temp[1] = t1d[1] + W.tten[1] * C.global_dt; \
     W.rho[1] = RT(PS(roverrv)) * W.pres[1] / (RT(PS(rdry)) * W.temp[1] * (W.qv[1] + RT(PS(roverrv)))); \
-    NS::thermo_vars(P, nz, W.qv, W.temp, W.pres, W.rho, W.rhof, W.rhof2, W.qvs, W.delqvs, W.qvsi, \
+    NS::thermo_vars(P, C, nz, W.qv, W.temp, W.pres, W.rho, W.rhof, W.rhof2, W.qvs, W.delqvs, W.qvsi, \
                     W.satw, W.sati, W.ssatw, W.ssati, W.diffu, W.visco, W.vsc2, W.ocp, W.lvap, \
                     W.tcond, W.lvt2, &supersaturated); \
   } \
+  NS::fall_on_host_mass(P, C, nz, W, t1d, qv1d, qc1d, qi1d, qs1d, qg1d); \
   if (W.l_qc[1]) fl |= FL_LQCA; if (W.l_qr[1]) fl |= FL_LQRA; if (W.l_qi[1]) fl |= FL_LQIA; \
   if (W.l_qs[1]) fl |= FL_LQSA; if (W.l_qg[1]) fl |= FL_LQGA; \
   ya_out[YA_TEMP]    = W.temp[1];  ya_out[YA_QV]    = W.qv[1]; \
@@ -1389,7 +1390,7 @@ extern "C" __global__ void tempo_f32_stage_b_tl(
 }
 
 // =========================================================================
-// STAGE B AD HELPERS (100% GENERATED: __forceinline__ for zero call overhead!)
+// STAGE B AD HELPERS (100% GENERATED — __forceinline__ for zero call overhead!)
 // =========================================================================
 #define MK_LEAF(val, id) ads_rt::ar_mk((val), (id))
 
@@ -2854,6 +2855,12 @@ def _make_ns(ns_name: str, active_helpers: str, active_type: str, *,
             "// [Stage A process routines omitted in Stage B sedimentation namespace]\n",
         )
         src = _strip_block(src, _TEMPO_WORK_START, _TEMPO_WORK_END, _TEMPO_WORK_SEDI_MIN)
+        src = _strip_block(
+            src,
+            "// gpuwm closed (TempoCtx rain_snow_closed_flag): the fall is worked at the density of the state handed in.",
+            "// ---------------------------------------------------------------------------\n// tempo_main, v3.2.5",
+            "// [fall_on_host_mass runs in Stage A, whose work holds the state it reads]\n",
+        )
         if sl_only:
             src = _strip_block(
                 src,
@@ -2934,7 +2941,10 @@ def generate_fast_f32_source(check: bool = True) -> tuple[str, dict]:
         check_pins(d)
     forward = composed_source('#include "tempo_column.cuh"\n', d)
 
-    lines = forward.split("\n")
+    # The two saturation curves as the binary32 forward sums them, about -60 C.  About 0 C, in binary32, the reverse took
+    # the vapour over ice 1 percent too high on average at 193 to 200 K (5 at most) and over water 0.045 too low.
+    from woof.core.tempo_fast import ice_saturation, liquid_saturation
+    lines = ice_saturation(liquid_saturation(forward)).split("\n")
     start_idx = next(i for i, l in enumerate(lines) if l.startswith(START_MARKER))
     prefix_raw = "\n".join(lines[:start_idx])
     active_raw = "\n".join(lines[start_idx:])
@@ -2961,8 +2971,8 @@ def generate_fast_f32_source(check: bool = True) -> tuple[str, dict]:
     ns_ads_ad,  rw8 = _make_ns("ads_ad",  helpers_raw, "ads_rt::ARf",     cell1=False, sedi_only=True,  sl_only=True,  forceinline_sedi=True, using_rt="ads_rt")
 
     src = "\n".join([
-        "// GENERATED by woof.ad.gfs_v17.analytical.tempo325_ad_fast from unmodified engine TEMPO v3.2.5 forward.",
-        "// REAL UNREGULARIZED TEMPO v3.2.5: ZERO hand-written adjoints, ZERO regularized shortcuts, ZERO .f64 PTX ops.",
+        "// GENERATED by gpuwm.ad.gfs_v17.analytical.tempo325_ad_fast from unmodified engine TEMPO v3.2.5 forward.",
+        "// REAL UNREGULARIZED TEMPO v3.2.5 — ZERO hand-written adjoints, ZERO regularized shortcuts, ZERO .f64 PTX ops.",
         f"// forward composed sha256 {hashlib.sha256(forward.encode()).hexdigest()}",
         prefix_f32,
         _SUPPORT_CUH,

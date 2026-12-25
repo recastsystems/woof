@@ -858,7 +858,7 @@ mod tests {
             mask_below: None,
         });
         let field = Field2D::new(ProductKey::named("scalar"), "degC", LatLonGrid {
-            shape: GridShape {nx: 2, ny: 2}, lat_deg: lat.clone(), lon_deg: lon.clone(),
+            shape: GridShape {nx: 2, ny: 2}, lat_deg: lat.clone().into(), lon_deg: lon.clone().into(),
         }, vec![15.0; 4]).unwrap();
         let mut request = MapRenderRequest::from_core_field(field, scale.clone());
         let marks = MapOverlays {
@@ -893,7 +893,7 @@ mod tests {
             mask_below: None,
         });
         let field = Field2D::new(ProductKey::named("shaded"), "dBZ", LatLonGrid {
-            shape: GridShape {nx: 2, ny: 2}, lat_deg: lat.clone(), lon_deg: lon.clone(),
+            shape: GridShape {nx: 2, ny: 2}, lat_deg: lat.clone().into(), lon_deg: lon.clone().into(),
         }, vec![30.0; 4]).unwrap();
         let mut request = MapRenderRequest::from_core_field(field, scale(-10.0));
         let layer = |own: Option<ColorScale>| MapOverlays {
@@ -914,7 +914,7 @@ mod tests {
     fn overlays_follow_the_published_native_frame_transform() {
         use rustwx_core::{Field2D,GridShape,LatLonGrid,ProductKey};
         let field=Field2D::new(ProductKey::named("probe"),"1",LatLonGrid {
-            shape:GridShape {nx:1,ny:1},lat_deg:vec![32.6],lon_deg:vec![-116.4]},vec![0.]).unwrap();
+            shape:GridShape {nx:1,ny:1},lat_deg:vec![32.6].into(),lon_deg:vec![-116.4].into()},vec![0.]).unwrap();
         let mut request=MapRenderRequest::from_core_field(field,rustwx_render::ColorScale::Discrete(
             rustwx_render::DiscreteColorScale {levels:vec![0.,1.],colors:vec![Color::BLACK],
                 extend:rustwx_render::ExtendMode::Neither,mask_below:None}));
@@ -936,8 +936,8 @@ mod tests {
             "1".to_string(),
             LatLonGrid {
                 shape: GridShape { nx: 1, ny: 1 },
-                lat_deg: vec![0.0],
-                lon_deg: vec![0.0],
+                lat_deg: vec![0.0].into(),
+                lon_deg: vec![0.0].into(),
             },
             vec![0.0f32],
         )

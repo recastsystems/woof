@@ -326,7 +326,10 @@ ZOLRI_SOLVE_ENV = "WOOF_MYNN_ZOLRI_SOLVE"
 
 
 def zolri_solve_enabled() -> bool:
-    """Whether ``gsl_wrf39``'s z/L search is solved where the fork gives up.
+    """Whether the MYNN surface layers' z/L search is solved where it gives up: ``gsl_wrf39``'s, as described here, and
+    those of WRF 4.6.1 (``wrf_461``) and WRF 4.8.0 (``mynnsfc_b66187f``), which take 19 steps and then their first guess,
+    a z/L 5 to 9 times the root over trees in light wind: 1,801 of 846,671 stable land columns of one HRRR winter
+    analysis, whose heat flux was 23 W/m2 off on average and 146 at most.
 
     The fork's ``zolri`` (:1899-1952) makes at most five secant passes and
     then returns 5*Ri or 8*Ri.  Where a sixth pass was needed that value is

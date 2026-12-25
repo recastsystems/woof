@@ -573,6 +573,8 @@ MARKER_FILES: dict[str, str] = {
     # libm (public CI run 37036982597 failed it on the platform libm).
     "tools/rustwx/crates/rw-libm/src/lib.rs":
         "Portable libm in Rust -- Arm optimized-routines and CORE-MATH",
+    "tools/rustwx/crates/rw-post/src/severe/sharppy.rs":
+        "tools/rustwx/crates/rw-post/src/severe/sharppy.rs",
 }
 
 

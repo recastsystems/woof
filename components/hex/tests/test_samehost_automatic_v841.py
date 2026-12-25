@@ -7,10 +7,11 @@ from woof.hex.device_admission import CARD_COUNT_ROWS, select_card_count
 from woof.hex.drivers import samehost_forecast_v841 as samehost
 
 
-@pytest.mark.parametrize("visible,expected", [(1, 1), (2, 2), (4, 4), (7, 4), (8, 8)])
+@pytest.mark.parametrize("visible,expected", [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (7, 7), (8, 8)])
 @pytest.mark.parametrize("memory", [16, 32, 96])
 def test_large_mesh_selects_available_row_count(visible, expected, memory):
-    policy = select_card_count(157859, memory * 1024**3, visible)
+    """30 km: every card here pays (81,921 columns each on eight), three, five and seven cards too."""
+    policy = select_card_count(655_362, memory * 1024**3, visible)
     assert policy["selected_cards"] == expected
     row = next(row for row in CARD_COUNT_ROWS if row.key == policy["row"])
     assert expected in row.counts
@@ -122,8 +123,11 @@ def test_automatic_options_builds_and_verifies_real_layout_assets(tmp_path, monk
     import subprocess
 
     grid = _grid(tmp_path)
+    from woof.hex import card_choice
     row = capacity.CardCountRow("fixture-capacity", 1, 100, 0, 2**63 - 1, (4, 2, 1))
     monkeypatch.setattr(capacity, "CARD_COUNT_ROWS", (row,))
+    monkeypatch.setattr(card_choice, "COLUMNS_PER_CARD", 1)   # a 12-cell fixture mesh
+    monkeypatch.setattr(samehost, "card_free_memory", lambda count: {})
     monkeypatch.setattr(samehost, "visible_card_memory", lambda: (96 * 1024**3,) * visible)
     monkeypatch.setenv("WOOF_HEX_CACHE_ROOT", str(tmp_path / "cache"))
     monkeypatch.setattr(builder.shutil, "which", lambda name: "/fixture/gpmetis")
@@ -276,6 +280,12 @@ def test_one_visible_large_mesh_records_automatic_choice(monkeypatch):
     monkeypatch.setattr(samehost, "visible_card_memory", lambda: (96 * 1024**3,))
     assert samehost.automatic_options(SimpleNamespace(), SimpleNamespace(cells=157859)) is None
     assert events[-1][1]["attrs"]["card_selection"]["selected_cards"] == 1
+
+
+def test_free_memory_without_cupy_is_no_answer(monkeypatch):
+    """With CuPy absent the free memory is not known, and the count rule goes on without it (it raised before)."""
+    monkeypatch.setitem(sys.modules, "cupy", None)
+    assert samehost.card_free_memory(1) == {}
 
 
 def test_default_door_installs_automatic_adapter(tmp_path, monkeypatch):

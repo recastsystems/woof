@@ -127,7 +127,11 @@ extern "C" __global__ void mrf_column(
     real *__restrict__ rqcblten, real *__restrict__ rqiblten,
     real *__restrict__ pblh, real *__restrict__ hol_out,
     int *__restrict__ kpbl_out, int *__restrict__ kpbl_native_out,
-    int nz, int ny, int nx, real *__restrict__ ws, int wskp, int col0)
+    int nz, int ny, int nx, real *__restrict__ ws, int wskp, int col0
+#ifdef MRF_AIR_MASS
+    , const real *__restrict__ p8w
+#endif
+    )
 {
     const int col = col0 + blockIdx.x * blockDim.x + threadIdx.x;
     const int ncol = ny * nx;
@@ -135,6 +139,12 @@ extern "C" __global__ void mrf_column(
     const size_t st = (size_t)ncol;
     // NK = kme - K (module_bl_mrf.F:201), kme = nz + 1, zero-based.
 #define MRF_AT(f, K) ((f)[(size_t)(nz - (K)) * st + (size_t)col])
+#ifdef MRF_AIR_MASS
+    // GPUWM_PBL_AIR_DENSITY (gpuwm/core/pbl_budget.py): a layer's own mass, kg/m2, and the density of the face under
+    // layer K - 1 (WRF's three solves have thicknesses and no density, module_bl_mrf.F:1046-1201).
+#define MRF_MASS(K) __fdiv_rn(p8w[(size_t)(nz - (K)) * st + (size_t)col] - p8w[(size_t)(nz + 1 - (K)) * st + (size_t)col], MRF_G)
+#define MRF_FACE(K) (0.5f * (__fdiv_rn(MRF_MASS(K), MRF_AT(dz8w, K)) + __fdiv_rn(MRF_MASS((K) - 1), MRF_AT(dz8w, (K) - 1))))
+#endif
 
     real *lane = MRFWS_LANE_BASE(ws, wskp);
     MrfCol zq = MRFWS_AT(lane, 0, wskp), za = MRFWS_AT(lane, 1, wskp);
@@ -393,13 +403,25 @@ extern "C" __global__ void mrf_column(
 
     // :1046-1077 heat and moisture matrix.
     ad[1] = 1.0f;
+#ifdef MRF_AIR_MASS
+    const real surface_mass = MRF_MASS(KL);
+    a1[1] = MRF_AT(t, KL) + __fdiv_rn(__fdiv_rn(hfx[col], cpm), surface_mass) * dt4;
+    a2[1] = qx_kl + __fdiv_rn(qfx[col], surface_mass) * dt4;
+#else
     a1[1] = MRF_AT(t, KL)
             + __fdiv_rn(__fdiv_rn(hfx[col], rhox * cpm), zq[KL]) * dt4;
     a2[1] = qx_kl + __fdiv_rn(__fdiv_rn(qfx[col], rhox), zq[KL]) * dt4;
+#endif
     for (int K = nz; K >= KLPBL + 1; --K) {
         const int KK = KLP1 - K;
+#ifdef MRF_AIR_MASS
+        const real face = MRF_FACE(K);
+        const real dtodsd = __fdiv_rn(dt4 * face, MRF_MASS(K));
+        const real dtodsu = __fdiv_rn(dt4 * face, MRF_MASS(K - 1));
+#else
         const real dtodsd = __fdiv_rn(dt4, MRF_AT(dz8w, K));
         const real dtodsu = __fdiv_rn(dt4, MRF_AT(dz8w, K - 1));
+#endif
         const real dsig = -(MRF_AT(z, K) - MRF_AT(z, K - 1));
         const real rdz = __fdiv_rn(1.0f, dza[K - 1]);
         real dsdzt;
@@ -436,15 +458,26 @@ extern "C" __global__ void mrf_column(
     {
         const real r = __fdiv_rn(wspd1, wspd[col]);
         ad[1] = 1.0f;
+#ifdef MRF_AIR_MASS
+        const real depth = __fdiv_rn(surface_mass, rhox);
+#else
+        const real depth = zq[KL];
+#endif
         a1[1] = ux_kl - __fdiv_rn(__fdiv_rn(ux_kl, wspd1) * ustc * ustc,
-                                  zq[KL]) * dt4 * (r * r);
+                                  depth) * dt4 * (r * r);
         a2[1] = vx_kl - __fdiv_rn(__fdiv_rn(vx_kl, wspd1) * ustc * ustc,
-                                  zq[KL]) * dt4 * (r * r);
+                                  depth) * dt4 * (r * r);
     }
     for (int K = nz; K >= KLPBL + 1; --K) {
         const int KK = KLP1 - K;
+#ifdef MRF_AIR_MASS
+        const real face = MRF_FACE(K);
+        const real dtodsd = __fdiv_rn(dt4 * face, MRF_MASS(K));
+        const real dtodsu = __fdiv_rn(dt4 * face, MRF_MASS(K - 1));
+#else
         const real dtodsd = __fdiv_rn(dt4, MRF_AT(dz8w, K));
         const real dtodsu = __fdiv_rn(dt4, MRF_AT(dz8w, K - 1));
+#endif
         const real dsig = -(MRF_AT(z, K) - MRF_AT(z, K - 1));
         const real rdz = __fdiv_rn(1.0f, dza[K - 1]);
         const real dsdz2 = dsig * xkzm[K] * rdz * rdz;
@@ -468,8 +501,14 @@ extern "C" __global__ void mrf_column(
     a2[1] = flag_qi ? MRF_AT(qi, KL) : 0.0f;
     for (int K = nz; K >= KLPBL + 1; --K) {
         const int KK = KLP1 - K;
+#ifdef MRF_AIR_MASS
+        const real face = MRF_FACE(K);
+        const real dtodsd = __fdiv_rn(dt4 * face, MRF_MASS(K));
+        const real dtodsu = __fdiv_rn(dt4 * face, MRF_MASS(K - 1));
+#else
         const real dtodsd = __fdiv_rn(dt4, MRF_AT(dz8w, K));
         const real dtodsu = __fdiv_rn(dt4, MRF_AT(dz8w, K - 1));
+#endif
         const real dsig = -(MRF_AT(z, K) - MRF_AT(z, K - 1));
         const real rdz = __fdiv_rn(1.0f, dza[K - 1]);
         a1[KK + 1] = MRF_AT(qc, K - 1);
@@ -495,4 +534,8 @@ extern "C" __global__ void mrf_column(
     kpbl_out[col] = nz + 1 - kpbl0;
     kpbl_native_out[col] = kpbl0;
 #undef MRF_AT
+#ifdef MRF_AIR_MASS
+#undef MRF_MASS
+#undef MRF_FACE
+#endif
 }

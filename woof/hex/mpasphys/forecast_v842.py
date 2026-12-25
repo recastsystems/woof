@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from functools import partial
+from functools import lru_cache, partial
 from datetime import datetime, timedelta
 from fractions import Fraction
 import json
@@ -19,6 +19,17 @@ from ..physics_suites import load_table, route_default_for
 from importlib import import_module
 from .driver_v842 import interval_seconds
 from .pool_v842 import decode_registry_pools, pool_transport_threads
+
+
+def run_step(arguments, config_dt) -> Fraction:
+    """The run's step: ``--dt`` SECONDS when it names one, else the namelist's, which the door bound.
+
+    THE BREAKAGE THIS PREVENTS: a run on an explicit ``--dt`` that lost stability went back three times and failed at
+    the same step each time.  The door had bound the shorter step, and the whole ``--dt`` was read again here."""
+    from ..forecast_resume import divisor
+    selected = getattr(arguments, 'dt', None)
+    return (Fraction(str(config_dt)) if selected in (None, 'auto', 'row')
+            else Fraction(str(selected)) / divisor())
 
 
 def integral_duration(duration, dt):
@@ -460,8 +471,12 @@ def init_dimension_refusal(arguments: Any, config: Any, text: str | None, suite:
 
 
 def native_route(arguments: Any, *, default_mode: str = 'exact'):
-    """Table-selected explicit suite (_native_route), plus --ocean-mode pwp in the OML slot."""
+    """Table-selected explicit suite (_native_route), plus --ocean-mode pwp in the OML slot and --smoke's options."""
+    if getattr(arguments, 'smoke', None):
+        from ..smoke_inputs import bind as bind_smoke
+        bind_smoke(arguments)
     config, text = _native_route(arguments, default_mode=default_mode)
+    _refuse_replaced_scheme(arguments, config)
     if config is not None and os.environ.get('WOOF_HEX_OCEAN_MODE') == 'coupled':
         named = [item.partition('=')[0].strip().casefold() for item in (getattr(arguments, 'physics', None) or ())]
         path = getattr(arguments, 'physics_namelist', None)
@@ -492,6 +507,29 @@ def native_route(arguments: Any, *, default_mode: str = 'exact'):
     config, text = _native_route(with_slot, default_mode=default_mode)
     from .ocean_pwp_v842 import configure
     return configure(config), text
+
+
+def _refuse_replaced_scheme(arguments: Any, config: Any) -> None:
+    """Refuse a ``--physics`` scheme that MPAS replaces with another one.
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.15): MPAS gives the MYNN boundary layers their own surface layer whatever
+    the namelist says, so ``--physics config_sfclayer_scheme=sf_monin_obukhov`` on the default suite was accepted and
+    ran sf_mynn, and nothing said so.  A namelist that holds the word is still read as MPAS reads it."""
+    if config is None:
+        return
+    slots = load_table().get(getattr(config, 'table_key', 'mpasphys_v842'), {}).get('slots', {})
+    schemes = {row.get('selector'): slot for slot, row in slots.items() if row.get('selector')}
+    for item in getattr(arguments, 'physics', None) or ():
+        key, _, value = str(item).partition('=')
+        key, value = key.strip().casefold(), value.strip().strip("\"'")
+        runs = config.selectors.get(schemes.get(key))
+        if not value or not isinstance(runs, str) or value == 'suite' or value not in slots[schemes[key]].get('schemes', ()):
+            continue
+        if runs != value:
+            layer = schemes[key] == 'surface_layer'
+            raise ValueError(f'--physics {key}={value} would not run: MPAS takes {runs} with '
+                             + (f"the boundary layer {config.selectors.get('pbl')}" if layer else 'the other choices of this run')
+                             + '. Leave it out, or name the ' + ('boundary layer' if layer else 'schemes') + ' it goes with as well')
 
 
 def suite_route_providers():
@@ -529,8 +567,52 @@ def _native_radiation_interval(text: str, seconds: float) -> str:
     return set_namelist_options(text, {'physics': missing}) if missing else text
 
 
+def _radiation_by_spacing(config, text, route_namelist, mode, arguments):
+    """The radiation interval of a run that names none, by its mesh's spacing (``mpas_defaults.radiation_seconds_for``).
+
+    A deck row that sets it (``_workflow_meshdep``, NOAA's own meshes) keeps its value.  THE BREAKAGE THIS PREVENTS
+    (0.7.14): hrrrv5 on a 1, 2 or 4 km mesh, none within a factor 1.2 of a deck row, refreshed its radiation every
+    30 minutes, and so did every other suite."""
+    if any(namelist_option(text, 'physics', key) is not None for key in ('config_radtlw_interval', 'config_radtsw_interval')):
+        return config, text
+    # A plan's check of the flags alone names no mesh (forecast_args_slot_refusal), and the door names a missing file
+    # in its own check after this: until then there is no spacing to choose by.
+    files = [Path(value) for value in (getattr(arguments, name, None) for name in ('grid', 'static', 'init')) if value]
+    if (getattr(arguments, 'mesh', None) is None and not files) or not all(path.is_file() for path in files):
+        return config, text
+    from .. import mpas_defaults
+    from ..forecast_door import mesh_nominal_dx_m
+    try:
+        spacing = mesh_nominal_dx_m(arguments)
+    except (OSError, ValueError, RuntimeError):     # a file this cannot read is refused by the step that needs it
+        return config, text
+    seconds = mpas_defaults.radiation_seconds_for(spacing,
+                                                  mpas_defaults.named_step_seconds(getattr(arguments, 'dt', None)))
+    if seconds == mpas_defaults.DEFAULT_RADIATION_SECONDS:
+        return config, text
+    text = _native_radiation_interval(text, seconds)
+    return route_namelist(text, **mode), text
+
+
 #: --convection's words -> the MPAS spelling (woof.hex.forecast_door._CONVECTION_SPELLING).
 _CONVECTION_WORDS = {'off': 'off', 'gf': 'cu_grell_freitas', 'ntiedtke': 'cu_ntiedtke'}
+
+
+@lru_cache(maxsize=None)
+def convection_scheme(word: str) -> str:
+    """``--convection``'s word as the MPAS scheme it names: hex's three words, an MPAS name as it is, and the name,
+    option id or number WOOF's physics registry gives a cumulus scheme (``kain-fritsch``, ``6``).
+
+    THE BREAKAGE THIS PREVENTS (0.7.14): ``--convection kain-fritsch`` ran WOOF-ArWen's whole set although the MPAS suites
+    have Kain-Fritsch, because only its MPAS name was known here."""
+    text = str(word).strip().lower()
+    if text in _CONVECTION_WORDS or text.startswith('cu_') or text in ('', 'auto', 'suite'):
+        return _CONVECTION_WORDS.get(text, text)
+    from ..physics_suites import resolve_physics
+    try:
+        return str(resolve_physics(None, {'config_convection_scheme': text}).selectors['config_convection_scheme'])
+    except Exception:  # noqa: BLE001 - a word nothing knows: the route refuses it by the name the run gave
+        return text
 
 
 def _with_convection_request(arguments: Any, overrides: list) -> list:
@@ -545,7 +627,7 @@ def _with_convection_request(arguments: Any, overrides: list) -> list:
     explicit = getattr(arguments, 'convection', None)
     if explicit in (None, 'auto'):
         return overrides
-    spelled = _CONVECTION_WORDS.get(explicit, explicit)
+    spelled = convection_scheme(explicit)
     given = [item.partition('=')[2].strip().strip("\"'") for item in overrides
              if item.partition('=')[0].strip().casefold() == 'config_convection_scheme']
     if given and given[-1] != spelled:
@@ -577,6 +659,7 @@ def _native_route(arguments: Any, *, default_mode: str = 'exact'):
         supplied = profile['base_suite']
     overrides = list(getattr(arguments, 'physics', None) or ())
     overrides = _with_convection_request(arguments, overrides)
+    named = [item.partition('=')[0].strip() for item in overrides] + [k for options in groups.values() for k in options]
     if profile:
         explicit = {k for options in groups.values() for k in options}
         overrides = [f'{k}={_literal(v)}' for k,v in profile['options'].items()
@@ -649,6 +732,8 @@ def _native_route(arguments: Any, *, default_mode: str = 'exact'):
     mynn_math_explicit = {}
     from .rrfs import tempo_math as _tempo_math
     tempo_math_explicit = {}
+    from .rrfs import trials as _trials
+    trials_explicit = {}
     if config is not None and overrides:
         # Reconstruct one native physics group so parse_fortran_namelist never
         # discards a repeated group. WOOF-only selectors have no Registry row.
@@ -677,6 +762,9 @@ def _native_route(arguments: Any, *, default_mode: str = 'exact'):
             if option in _tempo_math.KEYS:
                 tempo_math_explicit[option] = value.strip()
                 continue
+            if option in _trials.KEYS:
+                trials_explicit[option] = value.strip()
+                continue
             if option in _closures.KEYS:
                 # Engine extension (rrfs/closures): the learned and symbolic surface and boundary-layer closures,
                 # each its own key, never a Registry option.
@@ -704,8 +792,13 @@ def _native_route(arguments: Any, *, default_mode: str = 'exact'):
     if config is not None and matches and path is None:
         # Only a run that brings no namelist of its own: a native namelist keeps pristine Registry defaults.
         config, text = _workflow_namelist(config, text, matches[0][1], route_namelist, mode, arguments)
+        if radiation_seconds is None and getattr(config, 'mode', None) == 'correct' and arguments is not None:
+            config, text = _radiation_by_spacing(config, text, route_namelist, mode, arguments)
+        overridden = {str(item).partition('=')[0].strip().casefold() for item in overrides}
+        if physics_mode != 'exact' and 'config_convection_scheme' not in overridden:
+            config, text = _coarse_cell_convection(config, text, matches[0][1], route_namelist, mode, arguments)
     if profile:
-        config = finish_profile(profile_name, profile, config, getattr(arguments, 'init', None))
+        config = finish_profile(profile_name, profile, config, getattr(arguments, 'init', None), named)
     if config is not None and overrides and tc_surface:
         from .tc_surface import configure
         config = configure(config, tc_surface)
@@ -718,6 +811,14 @@ def _native_route(arguments: Any, *, default_mode: str = 'exact'):
     config = _closures.configure(config, closures_explicit)
     config = _mynn_math.configure(config, mynn_math_explicit)
     config = _tempo_math.configure(config, tempo_math_explicit)
+    config = _trials.configure(config, trials_explicit)
+    if config is not None and path is not None:
+        # The user's own namelist, before a mesh or a download; the pools check it again when they are laid out.
+        from .option_words import check_namelist_names
+        from .pool_v842 import suite_registry
+        from .route_table import framework_entry
+        check_namelist_names(suite_registry(Path(framework_entry(config, 'registry_source')()), config),
+                             parse_fortran_namelist(text))
     return config, text
 
 
@@ -742,11 +843,14 @@ def _workflow_namelist(config, text, row, route_namelist, mode, arguments=None):
         return config, text
     groups = {name: dict(values) for name, values in parse_fortran_namelist(text).items()}
     changed = False
+    #: What the deck wrote, as (group, option): a flag the user types decides over it (forecast_door._workflow_set).
+    written: set[tuple[str, str]] = set()
     for group, values in meshdep.items():
         present = {k.casefold() for k in groups.get(group, {})}
         for key, value in values.items():
             if key.casefold() not in present:
                 groups.setdefault(group, {})[key] = value
+                written.add((group.casefold(), key.casefold()))
                 changed = True
     for rule in rules:
         if not all(str(config.options.get(key, '')).strip() == str(value)
@@ -757,12 +861,57 @@ def _workflow_namelist(config, text, row, route_namelist, mode, arguments=None):
             for key, value in values.items():
                 if key.casefold() not in present:
                     groups.setdefault(group, {})[key] = value
+                    written.add((group.casefold(), key.casefold()))
                     changed = True
+    if arguments is not None:
+        arguments._workflow_options = frozenset(written)
     if not changed:
         return config, text
     text = '\n'.join('&'+name+'\n'+'\n'.join(f'{k}={_literal(v)}' for k,v in values.items())+'\n/'
                      for name,values in groups.items())
     return route_namelist(text, **mode), text
+
+
+def globe_coarsest_dx_m(arguments) -> float | None:
+    """The widest cell of a global mesh, in metres (the spacing of a hexagon of its area), from the first of the run's
+    init, grid and static files that is here; None for a limited-area mesh or without a file."""
+    import numpy as np
+    from woof.netcdf_bridge import open_dataset
+
+    for option in ('init', 'grid', 'static'):
+        value = getattr(arguments, option, None)
+        if value is None or not Path(value).is_file():
+            continue
+        dataset = open_dataset(Path(value))
+        names = dataset.variables
+        if 'bdyMaskCell' in names and int(np.max(np.asarray(names['bdyMaskCell'][:]))) > 0:
+            return None
+        if 'areaCell' not in names:
+            continue
+        area = np.asarray(names['areaCell'][:], dtype=np.float64)
+        # A generated grid is on the unit sphere; a globe's cells always add up to the whole one.
+        area *= 4.0 * np.pi * 6371229.0 ** 2 / float(area.sum())
+        return float(np.sqrt(2.0 * float(area.max()) / np.sqrt(3.0)))
+    return None
+
+
+def _coarse_cell_convection(config, text, row, route_namelist, mode, arguments):
+    """The convection scheme a suite without one takes in the coarse cells of a globe (the row's
+    ``coarse_cell_convection``), and the spacing under which it stays out."""
+    rule = row.get('coarse_cell_convection')
+    if (not rule or arguments is None or config.selectors.get("convection", "off") != "off"
+            or not all(str(config.options.get(key, '')).strip() == str(value) for key, value in rule['when'].items())):
+        return config, text
+    coarsest = globe_coarsest_dx_m(arguments)
+    if coarsest is None or coarsest <= float(rule['coarsest_dx_over_m']):
+        return config, text
+    text = set_namelist_options(text, {'physics': dict(rule['physics'])})
+    config = route_namelist(text, **mode)
+    print(f"woof hex: {config.options.get('config_physics_suite')} has no convection scheme, and this globe's cells reach "
+          f"{coarsest / 1000.0:.0f} km: scale-aware Grell-Freitas runs in the cells over "
+          f"{float(rule['coarsest_dx_over_m']) / 1000.0:g} km (--physics config_convection_scheme=off leaves it out)",
+          file=sys.stderr, flush=True)
+    return replace(config, options=dict(config.options, **rule['extensions'])), text
 
 
 def _workflow_meshdep(config, row, arguments) -> dict[str, dict[str, Any]]:
@@ -771,7 +920,8 @@ def _workflow_meshdep(config, row, arguments) -> dict[str, dict[str, Any]]:
     Each option is left out when the run decides it itself: ``--dt`` (any value but auto) keeps config_dt,
     ``--acoustic-substeps`` keeps config_number_of_sub_steps.  The spacing is the registered --mesh row's, else the
     one the --init / --grid / --static file records; a run with neither takes nothing here, and neither does a mesh
-    whose spacing is not within ``within_factor`` of a row's.
+    whose spacing is not within ``within_factor`` of a row's, but for the sound sub-steps of a mesh finer than
+    ``substeps_between_rows`` says.
     A row's ``physics`` options (NOAA's 12 km cumulus) go into &physics the same way.
 
     THE BREAKAGE THIS PREVENTS (fwdmatch, 15 Nov 2026): a run with no --mesh took nothing even when its init file
@@ -789,14 +939,18 @@ def _workflow_meshdep(config, row, arguments) -> dict[str, dict[str, Any]]:
     if dx is None or not dx > 0:
         return {}
     pick = min(spec['meshes'], key=lambda m: abs(math.log(float(dx) / float(m['nominal_dx_m']))))
-    within = float(spec.get('within_factor', 1.2))
+    within = float(pick.get('within_factor', spec.get('within_factor', 1.2)))
     if abs(math.log(float(dx) / float(pick['nominal_dx_m']))) > math.log(within):
         # THE BREAKAGE THIS PREVENTS: NOAA's 1.25 km step (12 s) on an 800 m mesh is three times the door's stable step,
         # and its 12 km step (60 s) on a 120 km globe ten times too many steps. Only NOAA's own meshes take the row.
+        between = spec.get('substeps_between_rows') or {}
+        fine = (float(dx) < float(between.get('finer_than_m', 0.0))
+                and getattr(arguments, 'acoustic_substeps', None) is None)
         print(f"woof hex: NOAA hrrrv5 deck: no config.meshdep row within a factor {within:g} of this mesh's "
-              f"{dx:g} m nominal spacing (nearest {pick['mesh']}); the door's own step, sub-steps and radiation "
-              "interval stay", file=sys.stderr, flush=True)
-        return {}
+              f"{dx:g} m nominal spacing (nearest {pick['mesh']}); the door's own step stays"
+              + (f" with {int(between['substeps'])} sound sub-steps" if fine else "") + ", and "
+              "the radiation interval is the one for this spacing", file=sys.stderr, flush=True)
+        return {'nhyd_model': {'config_number_of_sub_steps': int(between['substeps'])}} if fine else {}
     out: dict[str, dict[str, Any]] = {'physics': {}}
     if getattr(arguments, 'radiation_seconds', None) is None:
         radt = f"00:{int(pick['radt_minutes']):02d}:00"
@@ -1080,7 +1234,7 @@ def _in_defaults(element: Any) -> int:
 def write_default_streams(layout: Any, path: Path, *, history_minutes: float | None = None,
                           checkpoint_hours: Any = None, surface_interval: str | None = None,
                           omit: Mapping[str, Any] | None = None, bound_inputs=(), add_output=(),
-                          native_state_publication: bool = False) -> Path:
+                          native_state_publication: bool = False, unformed=()) -> Path:
     """MPAS's own default streams.atmosphere and stream_list.atmosphere.* files, from the Registry this run decoded.
 
     THE BREAKAGE THIS PREVENTS: the MPAS suite route refused every run that named no streams.atmosphere
@@ -1106,6 +1260,9 @@ def write_default_streams(layout: Any, path: Path, *, history_minutes: float | N
     every suite-named hrrrv5 run with no deck refused at its first write ("MPAS output fields lack computed
     authority"), while RRFS's own deck writes none of them.  A run that names its streams file is still held to
     every field it lists.
+
+    ``unformed`` names fields no part of this run computes (woof.hex.mpasphys.unformed_fields): left out of every default
+    forecast stream, where they were written as zeros (lifted condensation level, ocean mixed layer, visibility).
 
     A member whose Registry dimensions include one of length zero in this run is left out of every default stream:
     no NetCDF file holds a zero-length dimension other than the unlimited one.  THE BREAKAGE IT PREVENTS (same run):
@@ -1145,7 +1302,8 @@ def write_default_streams(layout: Any, path: Path, *, history_minutes: float | N
         else:
             members = [m for tag in ('stream', 'var_struct', 'var_array', 'var') for m in declared.findall(tag)
                        if (_in_defaults(m) == 1 or (_in_defaults(m) == -1 and writable))
-                       and m.get('name') not in dropped.get(name, ()) and m.get('name') not in empty]
+                       and m.get('name') not in dropped.get(name, ()) and m.get('name') not in empty
+                       and not (m.get('name') in unformed and declared.get('type', '').strip() == 'output')]
             if not writable and not members:
                 continue
         element = ET.SubElement(root, 'immutable_stream' if immutable else 'stream', {'name': name})
@@ -1183,8 +1341,9 @@ def write_default_streams(layout: Any, path: Path, *, history_minutes: float | N
             from woof.hex.cycle.land_state import DEFAULT_HISTORY_FIELDS, LAND_FIELDS
             active = {f['name'] for f in layout.fields}
             land = tuple(f.name for f in LAND_FIELDS) if native_state_publication else DEFAULT_HISTORY_FIELDS
-            # A run kept as a store: the fields its globe products read (woof.hex.store_history rows; cldfrac and
-            # cldfrac_bl are in no MPAS-A default output). A row the Registry does not allocate here is left out.
+            # The fields the maps read that no MPAS-A default output lists (woof.hex.store_history rows): accumulated
+            # snow and graupel on every run; for a run kept as a store, what its globe products read too (cldfrac,
+            # cldfrac_bl). A row the Registry does not allocate here is left out.
             from woof.hex.store_history import mpas_fields
             for field in [*land, *add_output, *mpas_fields()]:
                 if field not in active:
@@ -1358,43 +1517,88 @@ def cpu_slot_refusal(arguments: Any, config: Any) -> str | None:
             selector, schemes = choices[slot]
             line += ('; with the other choices of this run, ' + slot + ' runs on the GPU as '
                      + ' or '.join(f'--physics {selector}={name}' for name in schemes))
+        if scheme == 'sf_noahmp' and slot == 'land_surface':
+            # MPAS-A's Noah-MP is UCAR's version 5 code and is not shipped; the engine's own Noah-MP runs elsewhere.
+            line += ('; Noah-MP itself runs on the GPU in --physics-suite gfs_v17 and arwen_mpas_column '
+                     '(docs/mpas-compatibility.md)')
         words.append(line)
     return (f'MPAS physics suite {suite}: ' + '. '.join(words) + '. A slot on the CPU needs a native MPAS '
             'library, which no woof hex release ships; name a site build with --native-physics-library.')
 
 
-def forecast_args_slot_refusal(flags: Any) -> str | None:
-    """Why a run with these forecast-door flags would stop at the forecast door on a slot with no GPU route (the
-    refusals of ``forecast_door._run_forecast``: :func:`resident_v842.ported_route_refusal`, then
-    :func:`cpu_slot_refusal`), read from the flags alone; None when it would not, or when its physics cannot be read
-    from the flags (the forecast door then decides, as before).
+def forecast_args_slot_refusal(flags: Any, *, limited_area: bool = False, nominal_dx_m: float | None = None,
+                               coarsest_dx_m: float | None = None, cards: int | None = None) -> str | None:
+    """Why the forecast door would refuse these flags, read from the flags alone before a mesh or a start exists; None
+    when it would not. Every physics refusal the door makes without its inputs is made here: a flag or value it does
+    not take, an unknown suite or scheme, a combination the engine does not run (``resolve_door_physics``, on this
+    run's spacing), a slot with no GPU route (:func:`resident_v842.ported_route_refusal`, :func:`cpu_slot_refusal`),
+    chemistry on a suite that does not carry it, and turbines without MYNN (``woof.hex.wind_farm.plan_refusal``).
 
     For the doors that build a mesh and fetch a start before they reach the forecast door (``regional``, ``global``),
     which call it with their ``--forecast-arg`` flags once the hex default physics is filled in.  THE BREAKAGE THIS
     PREVENTS (0.6.2, 21 Nov 2026): ``woof hex regional ... --forecast-arg=--physics-suite=hrrrv5
     --forecast-arg=--physics=config_convection_scheme=cu_tiedtke`` built the 800 km region's mesh, fetched HRRR and
     built its start and boundaries (17 GB, 282 s on a fresh install) before the forecast door named the choice it
-    cannot run.
+    cannot run.  Until 0.7.15 an error raised while the flags were read counted as "no refusal", so a misspelt suite
+    or scheme, and every combination the WOOF-ArWen route refuses, still built the mesh and downloaded first.  A flag the
+    forecast door does not have was dropped here until 0.7.15: ``--physics-suit=hrrrv5`` ran the default suite, and
+    ``--convektion=off`` stopped the run after its downloads.
     """
     import argparse
     import contextlib
     import io
-    from ..forecast_door import PHYSICS_MODE_DEFAULT, add_forecast_arguments
-    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    from ..errors import ConfigurationRefusal
+    from ..forecast_door import (PHYSICS_MODE_DEFAULT, ForecastDoorRefusal, add_forecast_arguments,
+                                 check_dynamics_names, native_dynamics_overrides, resolve_door_physics)
+    from .option_words import closest
+    from ..wind_farm import plan_refusal as wind_farm_refusal
+    parser = argparse.ArgumentParser(prog='--forecast-arg', usage=argparse.SUPPRESS, add_help=False,
+                                     allow_abbrev=False)
     add_forecast_arguments(parser)
+    for word in ('--numerics', '--backend'):        # every command takes these two (woof.hex.cli)
+        if word not in parser._option_string_actions:
+            parser.add_argument(word)
+    said = io.StringIO()
     try:
-        with contextlib.redirect_stderr(io.StringIO()):
-            arguments, _unknown = parser.parse_known_args([str(item) for item in flags or ()])
-            config, _text = native_route(arguments, default_mode=PHYSICS_MODE_DEFAULT)
-    except (ValueError, KeyError, OSError, SystemExit):
-        return None
-    if config is None:
-        return None
-    from .resident_v842 import ported_route_refusal
-    refusal = ported_route_refusal(config)
-    if refusal is not None and not named_library_route(arguments, config):
-        return refusal
-    return cpu_slot_refusal(arguments, config)
+        with contextlib.redirect_stderr(said):
+            arguments, unknown = parser.parse_known_args([str(item) for item in flags or ()])
+    except SystemExit:
+        lines = [line for line in said.getvalue().splitlines() if line.strip()]
+        return lines[-1].strip() if lines else 'the forecast door does not read these --forecast-arg flags'
+    if unknown:
+        return ' '.join(f'The forecast has no option {word.split("=", 1)[0]}.'
+                        + closest(word.split('=', 1)[0], parser._option_string_actions) for word in unknown)
+    # The cards the run takes: the door's own count, else the --samehost-devices its flags name.
+    cards = cards or len([d for d in str(getattr(arguments, 'samehost_devices', None) or '').split(',') if d.strip()])
+    try:
+        from ..point_release import prepare_arguments, suite_refusal
+        prepare_arguments(arguments)     # a --source-table that cannot be read stops here, before any download
+        config, _text = native_route(arguments, default_mode=PHYSICS_MODE_DEFAULT)
+        if said := suite_refusal(arguments, config):
+            return said
+        if config is not None:
+            native_dynamics_overrides(arguments)
+            from .resident_v842 import ported_route_refusal
+            refusal = ported_route_refusal(config)
+            if refusal is not None and not named_library_route(arguments, config):
+                return refusal
+            return (cpu_slot_refusal(arguments, config)
+                    or wind_farm_refusal(arguments, config.selectors.get('pbl'),
+                                         interval=config.options.get('config_pbl_interval'),
+                                         limited_area=limited_area, cards=cards))
+        if limited_area and getattr(arguments, 'lbc_dir', None) is None:
+            # resolve_door_physics reads a limited-area run off its boundary folder, which the door names later.
+            arguments.lbc_dir = Path('lbc')
+        check_dynamics_names(arguments)
+        physics, _imported, _overrides = resolve_door_physics(arguments, None, nominal_dx_m, coarsest_dx_m)
+        from ..chem_transport import admit_arguments as admit_chemistry
+        admit_chemistry(arguments)
+    except (ConfigurationRefusal, ForecastDoorRefusal, ValueError, OSError) as error:
+        return str(error)
+    # A run that names no suite takes the ArWen default column, whose boundary layer is YSU.
+    pbl = 'bl_ysu' if physics is None else physics.selectors.get('config_pbl_scheme')
+    return wind_farm_refusal(arguments, {'bl_mynnedmf': 'bl_mynn'}.get(pbl, pbl), limited_area=limited_area,
+                             cards=cards)
 
 
 def named_library_route(arguments: Any, config: Any) -> bool:
@@ -1566,6 +1770,16 @@ def run_forecast(arguments: Any, config: Any, text: str) -> int:
     sources = list(dict.fromkeys((*sources,*table_bindings.values(),*startup_bindings)))
     if initial_stream != 'input':
         sources = [path for path in sources if path != initial_file] + [initial_file]
+    ysu_statistics = None
+    if (getattr(config, 'selectors', {}).get('gwdo') == 'bl_ysu_gwdo' and initial_stream == 'input'
+            and (config.active('gwdo') if hasattr(config, 'active') else True)
+            and getattr(arguments, 'init', None) is not None):
+        # An RRFS-MPAS start holds no YSU drag statistics; the pools read it with the run's static's ten in place of
+        # its zeros (made in the run's scratch once it is claimed, below), or the run stops where MPAS does, before
+        # any card is used (woof.hex.ysu_gwd_start).
+        from ..ysu_gwd_start import needs_statistics
+        if needs_statistics(arguments.init, getattr(arguments, 'static', None)):
+            ysu_statistics = Path(arguments.init).resolve()
     from . import gwdo_version as _gwdo
     if _gwdo.selected(config):
         # The KIM drag reads MPAS PR #1408's statistics (elvmax and the revised var2d/con/oa/ol), which no init
@@ -1602,14 +1816,27 @@ def run_forecast(arguments: Any, config: Any, text: str) -> int:
     from ..stage_timing import stage
     timings = []
     out.mkdir(parents=True, exist_ok=True)
+    from ..forecast_resume import write_request
+    write_request(out)
     from ..run_owner import claim_directory
     from .moving_resident_v842 import owns_prepared_scratch
     if not getattr(arguments, 'preflight', False):
         claim_directory(scratch, reuse_current=owns_prepared_scratch(scratch))
+        if ysu_statistics is not None:
+            from ..ysu_gwd_start import statistics_start
+            start = statistics_start(ysu_statistics, getattr(arguments, 'static', None), scratch)
+            sources = list(dict.fromkeys(start if Path(path).resolve() == ysu_statistics else path for path in sources))
+        # The ground and snow albedo in the form this run's mode reads (woof.hex.albedo_place, finding AL1): a start made
+        # in the other form is given it here, in a small file read right after it.
+        from ..albedo_place import with_places as _with_albedo_places
+        arguments._edges_own_outer_rows = getattr(config, 'mode', 'exact') != 'exact'      # runtime_v842.edge_rows_at_start
+        sources, _ = _with_albedo_places(
+            sources, getattr(config, 'mode', 'exact'), getattr(config, 'correct_skip', ()), scratch)
     def save_timings():
         (out/'stage-timings.json').write_text(json.dumps({'stages':timings},indent=2)+'\n')
     beside_transport = None
-    if (library is None and getattr(arguments, 'samehost_devices', None) and moving is None
+    if (library is None and getattr(arguments, 'samehost_devices', None)
+            and (moving is None or getattr(moving, 'rolling_only', False))
             and not getattr(arguments, 'preflight', False)):
         from .lts_v842 import lts_requested
         if not lts_requested(arguments):
@@ -1653,6 +1880,8 @@ def run_forecast(arguments: Any, config: Any, text: str) -> int:
         held = {key: layout.configs.get(key) for key in unheld}
         raise ValueError(f'--dynamics {unheld}: the decoded configuration holds {held}, not the value asked '
                          'for, so it would be recorded and not run')
+    from .unformed_fields import notice, unformed
+    named_streams = streams_path is not None
     if streams_path is None:
         timed = ({'surface_interval': surface_series_interval(bindings['surface'], layout.dimensions['nCells'])}
                  if config.options['config_sst_update'] and 'surface' in bindings else {})
@@ -1660,7 +1889,7 @@ def run_forecast(arguments: Any, config: Any, text: str) -> int:
                                              history_minutes=getattr(arguments,'history_every_minutes',None),
                                              checkpoint_hours=None, omit=row.get('default_streams_omit'),
                                              native_state_publication=bool(getattr(arguments, 'jedi_background', False)),
-                                             bound_inputs=bindings, **timed,
+                                             bound_inputs=bindings, unformed=unformed(config), **timed,
                                              **({'add_output': tuple(arguments.history_field)}
                                                 if getattr(arguments, 'history_field', None) else {}))
     parser=load_table()[getattr(config,'table_key','mpasphys_v842')].get('streams_parser')
@@ -1669,6 +1898,9 @@ def run_forecast(arguments: Any, config: Any, text: str) -> int:
         module,callable_name=parser.split(':')
         tree=getattr(import_module(module),callable_name)(streams_path,library)
     streams=read_streams(streams_path,layout,getattr(arguments,'stream_list_directory',None),tree=tree)
+    uncomputed = notice(config, streams) if named_streams else None
+    if uncomputed:
+        print(uncomputed, file=sys.stderr, flush=True)
     if getattr(arguments, 'background_hours', None):
         # The MPAS suite route publishes its background from the history stream's own alarm, every frame; it has no
         # per-hour selection, so the flag would be accepted and every frame written anyway.
@@ -1692,10 +1924,7 @@ def run_forecast(arguments: Any, config: Any, text: str) -> int:
     bindings = {name: path for name, path in bindings.items() if name not in deck_inputs or name in active}
     streams = bind_stream_inputs(streams,{**defaults,**table_bindings,**bindings})
     start=layout.configs['config_start_time']
-    dt=Fraction(str(layout.configs['config_dt']))
-    selected_dt=getattr(arguments,'dt',None)
-    if selected_dt not in (None,'auto','row'):
-        dt=Fraction(str(selected_dt))
+    dt=run_step(arguments, layout.configs['config_dt'])
     if dt<=0:
         raise ValueError('native physics needs a positive config_dt')
     if os.environ.get('WOOF_HEX_LEARNED_CORRECTION'):
@@ -1729,6 +1958,8 @@ def run_forecast(arguments: Any, config: Any, text: str) -> int:
     # 'WOOF Hex · Region 3 km · Init 8 Dec 2026 17Z' with no HRRR, though --help says the brand names the source.
     if getattr(arguments, 'init_source', None):
         plan['init_source'] = str(arguments.init_source)
+    if getattr(arguments, 'case_label', None):
+        plan['case_label'] = str(arguments.case_label)
     if getattr(arguments, 'jedi_background', False):
         plan['native_state_publication'] = True
         from .rrfs.cold_start_rrfs import load_producers

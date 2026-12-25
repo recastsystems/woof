@@ -8,7 +8,7 @@ from woof.hex.moving_balance import (
     conservative_float32,
     source_pressure_acceleration,
 )
-from woof.hex.moving_physics import field_intensive, remap_step_carriers
+from woof.hex.moving_physics import field_intensive, mapped_owner_field, remap_step_carriers
 from test_moving_vertical import mapper
 
 
@@ -25,9 +25,13 @@ def test_already_conserved_cast_keeps_words_without_building_correction_indices(
     assert float(np.sum(actual.astype(float)*measure))==target
 
 
+#: Layers in km: above the lowest 200 m, which follow the ground (moving_vertical.NEAR_GROUND_M).
+KM = 1000.
+
+
 def test_physics_layer_rate_follows_height_and_leaves_soil_coordinates_alone():
     w = mapper(
-        [[0], [2], [4], [6], [8]], [[0], [1], [3], [5], [8]], endpoint_alignment=False
+        np.multiply(KM, [[0], [2], [4], [6], [8]]), np.multiply(KM, [[0], [1], [3], [5], [8]]), endpoint_alignment=False
     )
     rate = np.array([1, 3, 5, 7], np.float32)[:, None, None]
     np.testing.assert_allclose(
@@ -39,8 +43,27 @@ def test_physics_layer_rate_follows_height_and_leaves_soil_coordinates_alone():
     )
 
 
+def test_a_radius_is_the_mean_of_the_places_that_have_one():
+    """TEMPO's radius of an absent species is 0. Averaged as a number, a cloud's edge got a radius no cloud has."""
+    w = mapper(
+        np.multiply(KM, [[0], [2], [4], [6], [8]]), np.multiply(KM, [[0], [1], [3], [5], [8]]), endpoint_alignment=False
+    )
+
+    def moved(column):
+        values = np.array(column, np.float32)[:, None, None]
+        payload = dict(layouts=[SimpleNamespace(cell_l2g=np.array([0]), n_owned_cells=1)],
+                       backends=[dict(seam=dict(arrays={"state/effc": values}))])
+        return mapped_owner_field(payload, w, "state/effc")[0][:, 0, 0]
+
+    # Layers of 2 onto layers centred at 0.5, 2, 4 and 6.5; the source's centres are 1, 3, 5 and 7.
+    np.testing.assert_allclose(moved([10, 20, 0, 0]), [10, 15, 20, 0])
+    np.testing.assert_allclose(moved([0, 2.51, 0, 40]), [0, 2.51, 2.51, 40])
+    np.testing.assert_array_equal(moved([0, 0, 0, 0]), 0)
+    np.testing.assert_allclose(moved([2.49, 20, 2.49, 2.49]), [2.49, 11.245, 11.245, 2.49])     # no zero: as before
+
+
 def test_feedback_carrier_uses_atmospheric_heights():
-    w = mapper([[0], [2], [4], [6]], [[0], [1], [3], [6]], endpoint_alignment=False)
+    w = mapper(np.multiply(KM, [[0], [2], [4], [6]]), np.multiply(KM, [[0], [1], [3], [6]]), endpoint_alignment=False)
     rate = np.array([[1], [3], [5]], np.float32)
     layout = SimpleNamespace(cell_l2g=np.array([0]), n_owned_cells=1)
     payload = dict(
@@ -118,7 +141,7 @@ def test_conservative_rounding_closes_products_without_touching_exact_entries():
 def test_vector_and_interface_caches_use_their_physical_vertical_layout():
     from woof.hex.moving_physics import carry_horizontal_vector
 
-    w = mapper([[0], [2], [4], [6]], [[0], [1], [3], [6]], endpoint_alignment=False)
+    w = mapper(np.multiply(KM, [[0], [2], [4], [6]]), np.multiply(KM, [[0], [1], [3], [6]]), endpoint_alignment=False)
     mesh = SimpleNamespace(arrays=dict(latCell=np.zeros(1), lonCell=np.zeros(1)))
     u = np.array([1, 3, 5], np.float32)[:, None, None]
     v = np.zeros((3, 2, 1), np.float32)

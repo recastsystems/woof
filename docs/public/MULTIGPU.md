@@ -1,6 +1,6 @@
 # One forecast across cards
 
-Multi-card execution in engine 3.0.10 is experimental. Select it with
+Multi-card execution is experimental. Select it with
 `--devices N` or a `[devices]` table.
 
 `[devices]` splits a forecast into permanently resident slabs, for a single
@@ -56,7 +56,8 @@ one card. A split parent needs its nests split too (see the refusals below).
   slab on another card than those tables copies its window across with a
   device-to-device copy, which needs no peer access.
 - Two-way feedback writes into a split parent through its host store, which
-  goes back to the parent's slabs before the parent's next step.
+  goes back to the parent's slabs before the parent's next step. So do the base
+  state, terrain and map factors the feedback replaces under the nest.
 - The coupler reads its forcing windows from the slabs that own those cells
   and assembles them on the coupling card. Local windows stay on that card.
   Remote windows use the selected rank transport. The periodic health check
@@ -68,12 +69,20 @@ one card. A split parent needs its nests split too (see the refusals below).
   the former 28 (and 22 and 19 as probes), every hourly history
   byte-identical over 12 h across all four and the one-card run.
 
+- A split nest may move or follow a storm (`[relocation]`, or a `follow` table
+  on its `[[domain]]` row), under a split parent or a whole one. At a move its
+  slabs are closed, the nest is built again in host memory at the new
+  placement, and new slabs are cut from there: the forecast is the one the
+  whole nest would make. The rebuild works in an arena on the first card that
+  stays until the next move, and holds the nest's host store twice while it
+  runs; the admission line prices both. A follower reads only the fields it
+  looks at from the cards, at its cadence.
+- A split grid may start later than the run, from its own analysis
+  (`start_time` on its row). Its slabs are cut again from the store built at
+  that time.
+
 Refused by name on a tree, before anything restores:
 
-- `[relocation]` (moving or following nests): a move rebuilds the nest from
-  its live parent, and nothing rebuilds a split grid's slabs.
-- A split grid with a delayed analysis start. Leave it out of `domains` to
-  restore it resident at its start time.
 - Trees initialized by an external door (wrfinput, met_em): those doors
   restore every grid resident first.
 - A split parent over a resident nest: the nest coupler serves a resident
@@ -208,8 +217,8 @@ from those slabs for output.
 
 This road requires an established resident parent with matching microphysics
 and a nonperiodic leaf nest. It refuses retirement, two-way feedback, fire
-and chemistry at birth, and restart from a checkpoint after the split nest
-has spawned.
+and chemistry at birth. A run resumes from any of its checkpoints, before or
+after the split nest has spawned.
 
 `woof run TREE.toml` runs the same birth from the file's `[case_data]`
 inputs. At the trigger the nest's slabs are built on their cards from the
@@ -239,14 +248,16 @@ a split run's history and checkpoints are the same bytes with or without them.
   the lightning scalars, prognostic ozone), prognostic TKE, the emdiv mass
   tendency one stage leaves for the next and, in strict numerics, WRF's carried
   stage mass. The halo then pays the widest single stage, `3 + ns` cells plus
-  the specified zone (and the updraft-helicity stencil when that diagnostic is
-  on), instead of the whole step's `10 + 3 * ns / 2`. On the 3 km 200 x 160 x 49
-  HRRR-route run that is 12 cells instead of 22; where the adaptive step's acoustic
-  ceiling reaches `ns = 10` it is 14 cells instead of 26 (the ceiling depends on
-  the largest step and the domain's largest map factor). The radius has no
-  margin: on the 3 km mp 8 suite at `ns = 8` one cell less changed values next
-  to the seams. Configurations no home run has shown with the stage exchange:
-  cumulus, a ranked nest, a sea-ice or ocean model, `rk_ord = 2`, IEVA,
+  the specified zone, plus one cell where a scalar moves by a limited transport
+  (`moist_adv_opt` and its like at 1, 2 or 4; 1 is the default) or two where the
+  updraft-helicity diagnostic is on, instead of the whole step's `10 + 3 * ns / 2`.
+  At `ns = 8` with the default transport that is 13 cells instead of 23; where the
+  adaptive step's acoustic ceiling reaches `ns = 10` it is 15 cells instead of 26
+  (the ceiling depends on the largest step and the domain's largest map factor).
+  The radius has no margin: until 3.1.0 the limiter's cell was not counted, and
+  single cells beside the seams of a split 1 km nest took other values in their
+  last digits after 5 to 9 minutes of forecast. Configurations no home run has
+  shown with the stage exchange: cumulus, a sea-ice or ocean model, `rk_ord = 2`, IEVA,
   `WOOF_ACOUSTIC_GRAPH` and open or periodic boundaries on ranks. The
   exchange after the step is unchanged. Chemistry
   (`chem_sets`) and the fire grid (`ifire = 2`) advance fields the stage
@@ -275,8 +286,9 @@ a split run's history and checkpoints are the same bytes with or without them.
 ## What a card needs and what it is given
 
 Each card's admission line prices state, seams and the loader template at the
-narrowest MYNN workspace width (8,192 columns per rank). That price is the one
-that refuses a forecast. Room left on the card then goes to a wider MYNN
+narrowest MYNN workspace width (8,192 columns per rank). A forecast is refused
+below that price less the blocks the allocator keeps for reuse, which it gives
+back when the card fills. Room left on the card then goes to a wider MYNN
 workspace (up to 98,304 columns per rank), which makes the boundary layer
 faster and never changes a byte, and then to frame snapshots. The line names
 the widened part (`of which N GiB is MYNN workspace widened into free
@@ -385,12 +397,17 @@ slab's card, node, CPUs and whether the binding took.
 
 ## Admission and receipt
 
-Split grids with `slope_rad = 1` are refused before restoring or allocating
-ranks: terrain-shadow radiation needs full-domain terrain and held radiation
-state that slabs do not carry. It remains available on resident grids. Leave
-an affected grid out of `[devices] domains`, or run the experiment without a
-split. `cloud_shadow_3d = 1` and `pbl3d_opt = 1` (experimental) are refused the
-same way: both read neighbouring columns a slab does not hold.
+Split grids run `slope_rad = 1` and `topo_shading = 1`: each slab's halo is as
+wide as the terrain-shadow search reaches (`int(shadlen / dx + 1) + 4` columns,
+30 at 1 km with the default `shadlen`), and its held radiation-time fields are
+the slab driver's own fields, which a split checkpoint gathers. A 1 km grid of
+360 x 300 over the Rockies split over two cards equals the same grid on one
+card byte for byte (SWNORM, SWDOWN, TSK, T2, HFX). `pbl3d_opt = 1`
+(experimental) runs split too: QKE crosses the seam every step and its terms
+reach one column, so a split run matches the resident one. `cloud_shadow_3d =
+1` (experimental) is refused before restoring or allocating ranks: its ray to a
+low sun reads columns a slab does not hold. Leave such a grid out of
+`[devices] domains`, or run the experiment without a split.
 
 Noah mosaic (`sf_surface_mosaic = 1`) and the revised MM5 form drag
 (`kim_tofd = .true.`) split (experimental, 3.0.10). Each slab builds its
@@ -525,8 +542,9 @@ It also includes the receipt under `receipts.devices` in
 reports its transport and per-card peaks under `devices.grids`.
 
 The strict `woof sim` forecast above, run on two H100 80 GB cards joined by
-NVLink (all 720 steps), recorded these fields. The `woof run` route has not
-yet completed this forecast on two cards.
+NVLink (all 720 steps), recorded these fields; the `woof run` route writes the
+same receipt. The same-answer rows of the table under "Measured on two 80 GB
+cards" are this forecast.
 
 | Receipt field | Measured result |
 | --- | --- |
@@ -536,7 +554,9 @@ yet completed this forecast on two cards.
 | Card 1 peak pool held | 6,456,125,440 bytes (used 4,361,780,224) |
 
 Its four hourly history files and its restart had the same SHA-256 as the
-one-card forecast of the same prepared case.
+one-card forecast of the same prepared case. The pools held 6.2 and 6.0 GiB where
+the check above prices 11.3 and 11.2: the check also counts the CUDA context, the
+kernels' own backing and the optional frame snapshots, and it is an upper bound.
 
 For experimental profiling of a single-domain forecast, set `WOOF_RANK_TIMING=1`.
 The devices step report samples up to 128 steps on the normal asynchronous
@@ -545,6 +565,26 @@ legs and unpack, and host dispatch, worker wait and exchange issue.
 These intervals can overlap. A rank's host launch wall time includes time
 waiting inside CUDA calls. Its thread CPU time measures work on that thread
 alone. Use a separate run with profiling off for headline wall times.
+
+## How much faster with more cards
+
+One 3 km domain of 1200 x 1200 x 50 (GFS start, 15 s step, Thompson, MYNN, RUC,
+legacy RRTMG, hourly history), and domains that grow with the cards, on one
+host with eight 96 GB PCIe cards of compute capability 12.0, gpuwm 3.0.14 on
+free-threaded Python 3.14. Seconds of wall time per forecast hour, the median
+of two or three runs; the case and commands are in
+[benchmarks.md](../benchmarks.md).
+
+| Cards | 1200 x 1200 on all of them | Faster than one | Share of the ideal | 250,000 columns on each card |
+| --- | --- | --- | --- | --- |
+| 1 | 228 | | | 42.9 (500 x 500) |
+| 2 | 132 | 1.7 times | 87 % | 46.7 (707 x 707) |
+| 4 | 77 | 3.0 times | 74 % | 56.0 (1000 x 1000) |
+| 8 | 54 | 4.2 times | 52 % | 73.2 (1414 x 1414) |
+
+Every card also computes the halo of its slab, so the return falls as the slabs
+get thin: at 720,000 columns a card the split kept 87 % of the ideal, at
+180,000 it kept 52 %. CONUS at 3 km (1799 x 1059 x 50, 20 s step) took 164 s on two cards, 86 s on four and 60 s on eight.
 
 ## Measured on two 80 GB cards (experimental)
 
@@ -563,8 +603,11 @@ from ERA5 with specified lateral boundaries.
 
 Speed depends on the card pair and its link; read the receipt's
 `devices.transport_report` before comparing. Split nests in default numerics
-are not identical to one card: on the Kentucky 9 km and 3 km pair, 116 of 132
-fields matched and 2 m temperature differed by at most 0.021 K.
+were not identical to one card in 3.0.10: on the Kentucky 9 km and 3 km pair,
+116 of 132 fields matched and 2 m temperature differed by at most 0.021 K. Since
+3.1.0 a 3 km and 1 km pair with two-way feedback (200 x 190 x 49 and
+210 x 210 x 49, HRRR start of 15 March 2025 18Z, 3 h, two slabs each on one
+16 GB card) writes the same words as unsplit in all 17 history files.
 
 ## Measured on 98 GB PCIe cards (experimental)
 
@@ -590,9 +633,19 @@ memory gate admitted it at shares 43 / 57 (92.17 and 90.26 GiB priced, 94.48
 and 94.49 GiB free), and the nest was born at that cut and ran its 180 steps of
 1 s at a median 1.402 s. Peaks were 80,753 and 78,085 MiB.
 
-At the nest's birth each card's free memory is checked against its estimate.
-If another process has taken the difference, a nest with no `shares` is cut
-again to what is free, and the birth is refused when that does not fit either.
+`woof check` and the run refuse a card only below the least it can run with, and
+name that figure. The full estimate beside it is higher: it counts the blocks the
+allocator keeps for reuse, which it gives back when the card fills, and the step
+workspace of every grid at once, although the grids of a tree step one after
+another. For the run above the least is 83.6 and 85.5 GiB, the full estimate 92.1
+and 90.3 GiB, and the measured peaks were 78.9 and 76.3 GiB. The even cut, which
+earlier versions refused at 113.36 GiB, needs at least 93.2 GiB on the first card
+and measured 84.2 GiB. A card admitted below its full estimate makes no copies of
+its history frames, so its next step waits until a frame has left the card.
+
+At the nest's birth each card's free memory is checked again. If another process
+has taken some of it, a nest with no `shares` is cut again to what is free, and the
+birth is refused when a card has less than the least that cut needs.
 
 ## Radiation
 
@@ -626,12 +679,22 @@ error or change the answer; on one card it must leave the answer unchanged,
 which shows the rebinding alone changes nothing. It runs in a child process
 because that error poisons its process.
 
+## Ensembles
+
+An ensemble whose file carries `[devices]` runs its members one after another,
+each split over the table's cards, under `woof run`, `woof go` and
+`woof ensemble` alike. The run leases those cards once for all its members.
+Members that each fit on one card do not need the table: without it they run
+side by side on every card.
+
 ## Refusals
 
-An enabled `[tiles]` table beside `count > 1` is refused: one domain has one road,
-and two planners would price different stores. Per-domain `devices` tables
-and routes without the ranked builder (the legacy `woof run` case path, moving
-nests) are refused before a silent one-card allocation can occur. Nonexistent card ids are refused
+`[tiles] mode = "auto"` beside `count > 1` streams nothing: each card holds its own
+part, one line says so, and a part that does not fit its card is refused with the
+figures before the download. `mode = "on"` beside `count > 1` is refused, because a
+domain streams on one card or is held whole by several. Per-domain `devices` tables
+and routes without the ranked builder (the legacy `woof run` case path) are
+refused before a silent one-card allocation can occur. Nonexistent card ids are refused
 before rank allocation and at the download door's probe. An interior too narrow
 for the halo or boundary frame is refused because it cannot serve a seam from a
 unique owned interior.
@@ -710,8 +773,8 @@ rather than mixing bytes, and a host that exits stops the others.
 Not built on several machines: nested trees, fire (`ifire`), chemistry,
 stochastic perturbation, and the sequential step mode; each is refused by name.
 
-Proven (record `arwen-multihost`, branch `feat/arwen-multihost`): see the
-measured section below.
+Proven on two machines (record `arwen-multihost`); this page publishes no
+timing from several machines.
 
 ## Byte identity gate
 

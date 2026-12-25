@@ -15,6 +15,8 @@ from pathlib import Path
 import threading
 import time
 
+from woof import own_folders
+
 
 def _write(path, value):
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + '\n')
@@ -61,10 +63,9 @@ def preparation_identity(row):
                 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
     # Archive editions and the native recipe are part of the prepared fabric,
     # even when the parameter template and the executable path stay the same.
-    from .door import _repo_root
     table = row.get('builder', {}).get('source_table', {}).get('path')
     if table:
-        source = _repo_root() / table
+        source = own_folders.path(table)
         identity['sources_sha256'] = hashlib.sha256(source.read_bytes()).hexdigest()
     from .acquire import params_table_path
     identity['parameters_sha256'] = hashlib.sha256(params_table_path().read_bytes()).hexdigest()

@@ -76,7 +76,7 @@ def test_real_namelist_import_selects_generation(tmp_path,generation):
     from test_urban_registry import _generic_hierarchy_pair
     from woof.namelist_import import import_namelists
     wps,inp = _generic_hierarchy_pair(tmp_path,2)
-    text = inp.read_text().replace("&physics", "&physics\n sf_urban_physics=1,\n")
+    text = inp.read_text().replace("&physics", "&physics\n sf_urban_physics=1,1,\n")
     if generation == "wrf_471":
         text = text.replace("&physics", "&physics\n urban_water_balance='wrf_471',")
     inp.write_text(text)
@@ -91,7 +91,7 @@ def test_public_style_root_spacing_derives_unsupplied_children(tmp_path,dx_count
     from woof.namelist_import import import_namelists
     from woof.experiment import load_experiment
     wps,inp = _generic_hierarchy_pair(tmp_path,3)
-    text = inp.read_text().replace("&physics", "&physics\n sf_urban_physics=1,\n")
+    text = inp.read_text().replace("&physics", "&physics\n sf_urban_physics=1,1,\n")
     for key,count in (("dx",dx_count),("dy",dy_count)):
         values = [12000.,4000.,4000.][:count]
         text = re.sub(rf"(?m)^ {key} = .*",f" {key} = {', '.join(map(str,values))},",text)

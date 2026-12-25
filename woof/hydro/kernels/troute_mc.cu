@@ -109,6 +109,146 @@ __device__ void mc_solve(const float *v,float *out) {
         /(g.area+g.flood_area));
     out[0]=qdc; out[1]=vel; out[2]=depth; out[3]=ck; out[4]=ck*(dt/dx); out[5]=x;
 }
+// Fast default: a Muskingum-Cunge step that keeps its water (Todini, 2007,
+// Hydrol. Earth Syst. Sci. 11:1645-1659). mc_solve above is t-route's step: it
+// weights the OLD inflow and outflow with the NEW K and X, so a reach makes or
+// loses water whenever its flow changes, and more the longer the reach. For the
+// flood of tests/test_hydro_routing_mass_cuda.py one step per reach let out
+// 1.07 times the water that came in on a 4.3 km reach, 1.44 times on 11.8 km
+// and 2.8 times on 23.6 km (New Mexico fabric: median 4.3 km, longest 57 km).
+// Here the reach storage S = V + Kx (I - O) is carried and
+//     S1 - S0 = dt/2 (I0 + I1 - O0 - O1) + dt ql
+// holds by construction, whatever the depth iteration does. V is the water in
+// the reach, dx A(h) (Todini's storage-consistent K = dx/v). K >= dt/2 and
+// Kx <= min(dt/2, K - dt/2) keep all weights non-negative, so no outflow has to
+// be clipped at zero. Under that bound a long reach spreads the flood too much,
+// so it is stepped as pieces of about 500 m in series, each carrying its
+// discharge, depth and storage. Against a finite-volume diffusive wave on the
+// 26,045 New Mexico reaches (10 days, hourly flow of the 1,954 with a flood)
+// the median Nash-Sutcliffe score went from 0.937 to 0.995, the 1st percentile
+// from -0.90 to 0.92 (2 km pieces: 0.983 and 0.81).
+// A piece passes nothing on in less than dt/2, so in a fast river it is longer
+// than the full channel's flow goes in a step (_piece_length), and Kx comes from
+// the mean of the step's three known flows (Ponce and Yevjevich, 1978, J.
+// Hydraul. Div. 104:1663-1667): from the small flow ahead of a flash flood
+// alone, the front left as one crest a step long.
+struct MCRating { float q, dqdh, area, width; };
+__device__ __forceinline__ MCRating mc_rating(float h,float bfd,float bw,float twcc,float z,float n,float ncc,float root_s0) {
+    MCRating r={0.0f,0.0f,0.0f,bw};
+    if(!(h>0.0f)) return r;
+    MCGeometry g=mc_geometry(h,bfd,bw,twcc,z);
+    float wet=g.perimeter+g.flood_perimeter,rough=g.perimeter*n+g.flood_perimeter*ncc;
+    bool flood=g.above>0.0f;
+    r.area=g.area+g.flood_area;
+    r.width=flood ? twcc : bw+2.0f*z*g.below;
+    float root=cbrtf(r.area/wet);
+    r.q=(r.area*wet/rough)*(root*root)*root_s0;
+    float dwet=flood ? 2.0f : 2.0f*sqrtf(1.0f+z*z),drough=flood ? 2.0f*ncc : n*dwet;
+    r.dqdh=r.q*((5.0f/3.0f)*r.width/r.area+(1.0f/3.0f)*dwet/wet-drough/rough);
+    if(flood) {
+        // Composite Manning takes the whole flood plain into the wetted
+        // perimeter at once, so just over the banks it gives less flow than the
+        // full channel. A reach that carries its water would hold it there and
+        // let it out in a spike; the channel keeps its bankfull flow instead.
+        float edge=cbrtf(g.area/g.perimeter),full=(g.area/n)*(edge*edge)*root_s0;
+        if(r.q<full) { r.q=full; r.dqdh=0.0f; }
+    }
+    return r;
+}
+// Depth that carries the flow q (to 2 % of it), searched from h.
+__device__ __forceinline__ float mc_depth_of(float q,float h,float bfd,float bw,float twcc,float z,float n,float ncc,float root_s0) {
+    MCRating r=mc_rating(h,bfd,bw,twcc,z,n,ncc,root_s0);
+    float lo=0.0f,hi=1e4f;
+    for(int j=0;j<12 && fabsf(r.q-q)>0.02f*q;++j) {
+        if(r.q>q) hi=h; else lo=h;
+        float next=r.dqdh>0.0f ? h+(q-r.q)/r.dqdh : 0.0f;
+        if(!(next>lo && next<hi)) next=hi<1e4f ? 0.5f*(lo+hi) : 2.0f*h;
+        h=next;
+        r=mc_rating(h,bfd,bw,twcc,z,n,ncc,root_s0);
+    }
+    return h;
+}
+__device__ __forceinline__ void mc_conserving_step(float dt,float i0,float i1,float ql,float dx,
+    float bfd,float bw,float twcc,float z,float n,float ncc,float s0,float root_s0,
+    float &q,float &depth,float &storage,float &x) {
+    float half=0.5f*dt,kx=0.0f,h=depth,mean=(i0+i1+q)/3.0f+ql; x=0.0f;
+    MCRating r={0.0f,0.0f,0.0f,bw};
+    if(mean>0.0f || h>0.0f) {
+        // K X of Cunge's reach at the step's own flow, the mean of the three
+        // that are known: half the wave's travel time less its diffusion, at
+        // most dt/2 so that no weight is negative.
+        float at=mean>0.0f ? mc_depth_of(mean,h>0.0f ? h : 0.5f,bfd,bw,twcc,z,n,ncc,root_s0) : h;
+        r=mc_rating(at,bfd,bw,twcc,z,n,ncc,root_s0);
+        if(r.q>0.0f && r.dqdh>0.0f) {
+            float k=dx*r.width/r.dqdh;
+            kx=fminf(half,fmaxf(0.0f,0.5f*k*(1.0f-r.q/(s0*dx*r.dqdh)))); x=kx/k;
+        }
+    }
+    float water=storage+half*(i0+i1-q)+dt*ql,target=water-kx*i1;
+    if(!(target>0.0f)) { q=0.0f; depth=0.0f; storage=fmaxf(water,0.0f); return; }
+    // V(h) + (dt/2 - Kx) Q(h) = target with V = max(dx A, (dt/2 + Kx) Q). Then the
+    // storage left is never less than dt/2 of the outflow, so the next step cannot
+    // ask for water that is not there, however fast the wave crosses the piece.
+    // V >= dx * (narrowest width) * h bounds h.
+    float narrow=twcc>0.0f ? fminf(bw,twcc) : bw;
+    float lo=0.0f,hi=target/(dx*fmaxf(narrow,1e-3f));
+    if(!(h>0.0f && h<hi)) h=0.5f*hi;
+    r=mc_rating(h,bfd,bw,twcc,z,n,ncc,root_s0);
+    for(int iter=0;iter<40;++iter) {
+        bool lag=(half+kx)*r.q>dx*r.area;
+        float f=(lag ? (half+kx)*r.q : dx*r.area)+(half-kx)*r.q-target;
+        float df=(lag ? (half+kx)*r.dqdh : dx*r.width)+(half-kx)*r.dqdh;
+        if(f>0.0f) hi=h; else lo=h;
+        float next=df>0.0f ? h-f/df : lo;
+        if(!(next>lo && next<hi)) next=0.5f*(lo+hi);
+        float move=next-h;
+        h=next;
+        if(fabsf(move)<=1e-4f*h) { r.q+=r.dqdh*move; break; }
+        r=mc_rating(h,bfd,bw,twcc,z,n,ncc,root_s0);
+    }
+    // A piece can pass a crest on, not make one: what would leave above the largest
+    // flow in or out of the step stays in the piece.
+    float top=fmaxf(q,fmaxf(i0,i1))+ql;
+    q=fmaxf(0.0f,fminf(fminf(r.q,top),water/dt)); depth=h; storage=water-half*q;
+}
+__device__ __forceinline__ void mc_conserving_reach(float dt,float i0,float i1,float ql,const float *p,
+    int pieces,float *carry,float *out) {
+    float bw=p[1],tw=p[2],twcc=p[3],n=p[4],ncc=p[5],s0=p[7];
+    float z=p[6]==0.0f ? 1.0f : 1.0f/p[6],root_s0=sqrtf(s0),dx=p[0]/pieces,x=0.0f;
+    float bfd=bw>tw ? bw/0.00001f : (bw==tw ? bw/(2.0f*z) : (tw-bw)/(2.0f*z));
+    for(int k=0;k<pieces;++k) {
+        float *c=carry+3*k,old=c[0];
+        mc_conserving_step(dt,i0,i1,ql/pieces,dx,bfd,bw,twcc,z,n,ncc,s0,root_s0,c[0],c[1],c[2],x);
+        i0=old; i1=c[0];
+    }
+    const float *c=carry+3*(pieces-1);
+    MCRating r=mc_rating(c[1],bfd,bw,twcc,z,n,ncc,root_s0);
+    float ck=r.width>0.0f ? r.dqdh/r.width : 0.0f;
+    out[0]=c[0]; out[1]=r.area>0.0f ? r.q/r.area : 0.0f; out[2]=c[1];
+    out[3]=ck; out[4]=ck*(dt/dx); out[5]=x;
+}
+// The pieces of one reach at the prepared state: the outflow is the state's, the
+// lateral inflow enters evenly, depth and storage are those of steady flow.
+__device__ __forceinline__ void mc_conserving_seed(float dt,float inflow,float outflow,const float *p,
+    int pieces,float *carry) {
+    float bw=p[1],tw=p[2],twcc=p[3],n=p[4],ncc=p[5],z=p[6]==0.0f ? 1.0f : 1.0f/p[6];
+    float root_s0=sqrtf(p[7]),dx=p[0]/pieces;
+    float bfd=bw>tw ? bw/0.00001f : (bw==tw ? bw/(2.0f*z) : (tw-bw)/(2.0f*z));
+    for(int k=0;k<pieces;++k) {
+        float *c=carry+3*k,q=k+1==pieces ? outflow : fmaxf(0.0f,inflow+(outflow-inflow)*(k+1)/pieces);
+        float h=0.0f;
+        if(q>0.0f) {
+            float lo=0.0f,hi=1.0f;
+            while(mc_rating(hi,bfd,bw,twcc,z,n,ncc,root_s0).q<q && hi<1e4f) hi=2.0f*hi;
+            for(int j=0;j<40;++j) {
+                float m=0.5f*(lo+hi);
+                if(mc_rating(m,bfd,bw,twcc,z,n,ncc,root_s0).q<q) lo=m; else hi=m;
+            }
+            h=0.5f*(lo+hi);
+        }
+        c[0]=q; c[1]=h; c[2]=fmaxf(0.5f*dt*q,dx*mc_rating(h,bfd,bw,twcc,z,n,ncc,root_s0).area);
+    }
+}
 extern "C" __global__ void troute_mc_replay(int count,const float *inputs,float *outputs) {
     int i=blockDim.x*blockIdx.x+threadIdx.x;
     if(i<count) mc_solve(inputs+15*i,outputs+6*i);
@@ -139,30 +279,52 @@ template <class Load>
 __device__ __forceinline__ void troute_mc_node_with(const Load &load,int i,float dt,int short_ts,
     const int *offsets,const int *upstream,const float *parameters,
     const float *lateral,const float *boundary_previous,const float *boundary_current,
-    const float *previous,float *state,float *diagnostics) {
+    const float *previous,float *state,float *diagnostics,
+    const int *segment_offsets,float *segments) {
     float qup=boundary_previous[i],quc=short_ts ? boundary_previous[i] : boundary_current[i];
     for(int k=offsets[i];k<offsets[i+1];++k) {
         int u=upstream[k]; qup+=load(previous+3*u); quc+=short_ts ? load(previous+3*u) : load(state+3*u);
     }
     const float *p=parameters+8*i;
-    float v[15]={dt,qup,quc,load(previous+3*i),lateral[i],p[0],p[1],p[2],p[3],p[4],p[5],p[6],p[7],load(previous+3*i+1),load(previous+3*i+2)};
-    float out[6]; mc_solve(v,out);
+    float out[6];
+    if(segments) {
+        // Only the node itself reads its pieces, so they advance in place.
+        int first=segment_offsets[i];
+        mc_conserving_reach(dt,qup,quc,lateral[i],p,segment_offsets[i+1]-first,segments+3*first,out);
+    } else {
+        float v[15]={dt,qup,quc,load(previous+3*i),lateral[i],p[0],p[1],p[2],p[3],p[4],p[5],p[6],p[7],load(previous+3*i+1),load(previous+3*i+2)};
+        mc_solve(v,out);
+    }
     for(int k=0;k<3;++k) { state[3*i+k]=out[k]; diagnostics[3*i+k]=out[3+k]; }
 }
 __device__ void troute_mc_node(int i,float dt,int short_ts,
     const int *offsets,const int *upstream,const float *parameters,
     const float *lateral,const float *boundary_previous,const float *boundary_current,
-    const float *previous,float *state,float *diagnostics) {
+    const float *previous,float *state,float *diagnostics,
+    const int *segment_offsets,float *segments) {
     troute_mc_node_with(McLoad(),i,dt,short_ts,offsets,upstream,parameters,lateral,
-        boundary_previous,boundary_current,previous,state,diagnostics);
+        boundary_previous,boundary_current,previous,state,diagnostics,segment_offsets,segments);
+}
+// Seed every MC node's pieces from the prepared channel state (setup only).
+extern "C" __global__ void troute_mc_segments_seed(int count,float dt,const int *nodes,
+    const int *offsets,const int *upstream,const float *parameters,const float *state,
+    const int *segment_offsets,float *segments) {
+    int j=blockDim.x*blockIdx.x+threadIdx.x;
+    if(j>=count) return;
+    int i=nodes[j],first=segment_offsets[i];
+    float inflow=0.0f;
+    for(int k=offsets[i];k<offsets[i+1];++k) inflow+=state[3*upstream[k]];
+    mc_conserving_seed(dt,fminf(inflow,state[3*i]),state[3*i],parameters+8*i,
+        segment_offsets[i+1]-first,segments+3*first);
 }
 extern "C" __global__ void troute_mc_level(int start,int count,float dt,int short_ts,
     const int *nodes,const int *offsets,const int *upstream,const float *parameters,
     const float *lateral,const float *boundary_previous,const float *boundary_current,
-    const float *previous,float *state,float *diagnostics) {
+    const float *previous,float *state,float *diagnostics,
+    const int *segment_offsets,float *segments) {
     int j=blockDim.x*blockIdx.x+threadIdx.x;
     if(j<count) troute_mc_node(nodes[start+j],dt,short_ts,offsets,upstream,parameters,
-        lateral,boundary_previous,boundary_current,previous,state,diagnostics);
+        lateral,boundary_previous,boundary_current,previous,state,diagnostics,segment_offsets,segments);
 }
 // Consecutive narrow levels fit in ONE block. A block barrier publishes each
 // level's global state before its downstream level. Never crosses a reservoir
@@ -172,12 +334,13 @@ extern "C" __global__ void troute_mc_thin_levels(
     int a,int b,int c,int d,int e,int f,int g,int h,int z,
     float dt,int short_ts,const int *nodes,const int *offsets,const int *upstream,
     const float *parameters,const float *lateral,const float *boundary_previous,
-    const float *boundary_current,const float *previous,float *state,float *diagnostics) {
+    const float *boundary_current,const float *previous,float *state,float *diagnostics,
+    const int *segment_offsets,float *segments) {
     int edge[9]={a,b,c,d,e,f,g,h,z};
     for(int level=0;level<8;++level) {
         int j=edge[level]+threadIdx.x;
         if(j<edge[level+1]) troute_mc_node(nodes[j],dt,short_ts,offsets,upstream,parameters,
-            lateral,boundary_previous,boundary_current,previous,state,diagnostics);
+            lateral,boundary_previous,boundary_current,previous,state,diagnostics,segment_offsets,segments);
         __syncthreads();
     }
 }
@@ -214,7 +377,12 @@ __device__ __forceinline__ void troute_mc_reservoir_gather_routed_row(const Load
     for(int k=offsets[node];k<offsets[node+1];++k) {
         int u=upstream[k]; q+=short_ts ? load(previous+3*u) : load(state+3*u);
     }
-    previous_inflow[r]=q; inflow[r]=q; lateral[r]=routing_lateral[node];
+    // The runoff of the lake's own basin is part of its inflow. Handed over as
+    // the level pool's "lateral" it reached only the two later Runge-Kutta
+    // stages, at 0.33 and 0.67 of its value: 0.75 x 0.67 = 0.5025 of it
+    // entered the lake and the rest was lost (t-route itself passes zero).
+    q+=routing_lateral[node];
+    previous_inflow[r]=q; inflow[r]=q; lateral[r]=0.0f;
 }
 extern "C" __global__ void troute_mc_reservoir_gather_routed(int count,int short_ts,
     const int *rows,const int *node_indices,const int *offsets,const int *upstream,

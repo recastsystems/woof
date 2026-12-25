@@ -590,7 +590,7 @@ def test_noah_only_options_require_the_noah_selector():
     # opt_thcnd stays Noah only.
     with pytest.raises(ValueError, match="opt_thcnd is a Noah LSM option"):
         validate_run_config(_cfg(sf_surface_physics=0, opt_thcnd=2))
-    with pytest.raises(ValueError, match="require sf_sfclay_physics=1 or 91"):
+    with pytest.raises(ValueError, match="isftcflx=1 is not read by the selected"):
         validate_run_config(_cfg(sf_sfclay_physics=0, isftcflx=1))
 
 

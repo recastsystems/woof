@@ -460,7 +460,9 @@ def declared_case_data(source: str, hints: dict, config_path: str) -> dict | Non
     forcing = (path.parent / Path(hints["out"]).expanduser()).resolve() / name
     return {"forcing": [Path(os.path.relpath(forcing, path.parent)).as_posix()],
             "vtable": path.with_suffix(".Vtable").name,
-            "forcing_interval_s": adapter.forcing_interval_seconds,
+            # The spacing the fetch table takes, which is the files' own.
+            "forcing_interval_s": (hints["cadence"] * 3600 if hints.get("cadence")
+                                   else adapter.forcing_interval_seconds),
             "wps_namelist": path.with_suffix(".namelist.wps").name,
             "geog_root": "${GPUWM_CASE_DATA_ROOT}/WPS_GEOG",
             "sfcp_to_sfcp": True, "output_domain": 1,

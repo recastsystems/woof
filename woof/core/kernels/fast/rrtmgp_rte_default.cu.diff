@@ -202,7 +202,7 @@
  
  // Fold one g-point tile into the running SW fluxes, ascending g-point order.
  extern "C" __global__ void rrtmgp_sw_flux_reduce(
-@@ -1015,3 +1156,803 @@
+@@ -1015,3 +1156,795 @@
    flux_dn[o] = sd;
    flux_dir[o] = sr;
  }
@@ -230,20 +230,6 @@
 +  v += __shfl_down_sync(0xffffffffu, v, 2);
 +  v += __shfl_down_sync(0xffffffffu, v, 1);
 +  return v;
-+}
-+
-+__device__ __forceinline__ unsigned int rrf_pack_bf16x2(float a, float b) {
-+  unsigned int ua = __float_as_uint(a) + 0x00008000u;
-+  unsigned int ub = __float_as_uint(b) + 0x00008000u;
-+  return (ua >> 16) | (ub & 0xFFFF0000u);
-+}
-+
-+__device__ __forceinline__ float rrf_unpack_bf16_lo(unsigned int p) {
-+  return __uint_as_float(p << 16);
-+}
-+
-+__device__ __forceinline__ float rrf_unpack_bf16_hi(unsigned int p) {
-+  return __uint_as_float(p & 0xFFFF0000u);
 +}
 +
 +__device__ __forceinline__ void rrf_compute_flavor_weight(
@@ -342,7 +328,10 @@
 +
 +  float tau_g[RRTMGP_MAX_LAYERS];
 +  float pf_arr[RRTMGP_MAX_LAYERS];
-+  unsigned int clr_packed[RRTMGP_MAX_LAYERS];
++  // Clear-sky terms of the layers a cloud changes, and one bit per such layer.
++  float tr_clr[RRTMGP_MAX_LAYERS];
++  float inc_clr[RRTMGP_MAX_LAYERS];
++  unsigned long long cld_layers[(RRTMGP_MAX_LAYERS + 63) / 64] = {};
 +
 +  // ---- PHASE 1: Tiled gas optics + Planck fraction (TILE_K=8) ----
 +  const int ngas1 = ngas + 1;
@@ -519,16 +508,19 @@
 +  const unsigned int* mbits = fz_mask_bits + (size_t)col * nlay * nwords;
 +  const int w_idx = gpt >> 5;
 +  const unsigned int w_bit = 1u << (gpt & 31);
-+  unsigned long long cld_bits_64 = 0ULL;
 +
 +  float dnv = 0.0f, dnv_c = 0.0f;
 +  if (lane == 0) sm.p2.red[warp][nlay] = 0.0f;
++  // Level sources take the geometric mean of the two layers' Planck fractions, as
++  // rrtmgp_lw_noscat_pair does: a layer's upper source is the lower one of the layer above.
++  float lev_above = pf_arr[nlay - 1] * sm.p2.plk_lev[nlay][band];
 +  for (int k = nlay - 1; k >= 0; --k) {
 +    const float tg = tau_g[k];
 +    const float pf = pf_arr[k];
 +    const float lays = pf * sm.p2.plk_lay[k][band];
-+    const float lo = pf * sm.p2.plk_lev[k][band];
-+    const float hi = pf * sm.p2.plk_lev[k + 1][band];
++    const float hi = lev_above;
++    const float lo = (k > 0 ? sqrtf(pf_arr[k - 1] * pf) : pf) * sm.p2.plk_lev[k][band];
++    lev_above = lo;
 +
 +    const float path_c = tg * d_diff;
 +    const float tr_c = __expf(-path_c);
@@ -553,8 +545,9 @@
 +        const float fact2_a = fact_a + fact_a;
 +        dec_a = fmaf(lo, omtr_a, fact2_a * (lays - lo));
 +        inc_a = fmaf(hi, omtr_a, fact2_a * (lays - hi));
-+        cld_bits_64 |= (1ULL << k);
-+        clr_packed[k] = rrf_pack_bf16x2(tr_c, inc_c);
++        cld_layers[k >> 6] |= 1ULL << (k & 63);
++        tr_clr[k] = tr_c;
++        inc_clr[k] = inc_c;
 +      }
 +    }
 +    tau_g[k] = tr_a;
@@ -586,9 +579,8 @@
 +    const float inc_a = pf_arr[k];
 +    upv = fmaf(tr_a, upv, inc_a);
 +    if (col_cloudy) {
-+      if ((cld_bits_64 >> k) & 1ULL) {
-+        const unsigned int pk = clr_packed[k];
-+        upv_c = fmaf(rrf_unpack_bf16_lo(pk), upv_c, rrf_unpack_bf16_hi(pk));
++      if ((cld_layers[k >> 6] >> (k & 63)) & 1ULL) {
++        upv_c = fmaf(tr_clr[k], upv_c, inc_clr[k]);
 +      } else {
 +        upv_c = fmaf(tr_a, upv_c, inc_a);
 +      }

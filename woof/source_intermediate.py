@@ -18,6 +18,7 @@ reads), so a caller names a fetch, not a list of files.
 """
 from __future__ import annotations
 from datetime import datetime
+import os
 import json
 from pathlib import Path
 import subprocess
@@ -34,13 +35,16 @@ def register_cli(sub):
     parser = sub.add_parser("source-intermediate",
                             help="compose a packaged source into WPS intermediate for init (global, or a regional box)")
     parser.add_argument("--source", help="source registry name, including earth2-<table key>")
-    parser.add_argument("--soil-set", choices=("nodes", "layers"), default="layers")
+    parser.add_argument("--soil-set", choices=("nodes", "layers"), default="layers",
+                        help="soil levels to write: layers (default) or the source's own nodes")
     parser.add_argument("--profile", help="packaged composition profile (overrides the source default)")
-    parser.add_argument("--input", action="append", type=Path, default=[])
+    parser.add_argument("--input", action="append", type=Path, default=[],
+                        help="a source file to compose; repeat for each file")
     parser.add_argument("--fetch-dir", type=Path,
                         help="a `woof fetch` output folder: its manifest's prep block names the inputs, "
                              "the supplements and the source")
-    parser.add_argument("--supplement", action="append", default=[], metavar="ROLE=FILE")
+    parser.add_argument("--supplement", action="append", default=[], metavar="ROLE=FILE",
+                        help="an extra file for one role of the composition, ROLE=FILE; repeatable")
     parser.add_argument("--valid-time", action="append", default=[],
                         help="frame time YYYY-MM-DDTHH:MM:SS (repeat for several; with --out-dir and none "
                              "given, every composed valid time)")
@@ -55,15 +59,19 @@ def register_cli(sub):
     parser.add_argument("--target-support-sha256", help="caller-authenticated support contract digest")
     parser.add_argument("--out", type=Path, help="the WPS file (one valid time)")
     parser.add_argument("--out-dir", type=Path, help="write PREFIX:YYYY-MM-DD_HH per valid time here")
-    parser.add_argument("--prefix", default="MET")
-    parser.add_argument("--coverage", choices=("global", "regional"), default="global")
+    parser.add_argument("--prefix", default="MET",
+                        help="file name prefix of the WPS files written to --out-dir (default MET)")
+    parser.add_argument("--coverage", choices=("global", "regional"), default="global",
+                        help="global (default) or regional; regional allows --target-area")
     parser.add_argument("--target-area", help="target coverage SOUTH,WEST,NORTH,EAST with source-grid halo")
     from woof.storm_merge import add_arguments
     add_arguments(parser)
     from woof.tc.mapped_vortex import add_arguments as add_vortex_arguments
     add_vortex_arguments(parser)
-    parser.add_argument("--work-dir", required=True, type=Path)
-    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--work-dir", required=True, type=Path,
+                        help="folder for the composition's working files")
+    parser.add_argument("--workers", type=int, default=4,
+                        help="parallel workers for the composition (default 4)")
     parser.set_defaults(func=main)
 
 
@@ -164,11 +172,18 @@ def _fetch_leads(fetch_dir: Path) -> tuple[datetime | None, dict[Path, int]]:
     return cycle, leads
 
 
+#: Windows reads ':' in a file name as an alternate data stream: 'MET:2024-05-21_12' there is an empty file 'MET' and a
+#: stream no rename can reach ("The parameter is incorrect", os error 87).  There each ':' of the name is U+F03A, the
+#: character Cygwin, MSYS2 and WSL store a ':' as, so the folder still reads 'MET:...' from those shells; woof hex
+#: (woof.hex.met_names) names its own intermediates the same way.
+NAME_COLON = "\uf03a" if os.name == "nt" else ":"
+
+
 def _met_name(prefix: str, valid_time: str) -> str:
     moment = datetime.strptime(valid_time, "%Y-%m-%dT%H:%M:%S")
     stamp = moment.strftime("%Y-%m-%d_%H") if moment.minute == 0 and moment.second == 0 \
         else moment.strftime("%Y-%m-%d_%H:%M:%S")
-    return f"{prefix}:{stamp}"
+    return f"{prefix}:{stamp}".replace(":", NAME_COLON)
 
 
 def _file_sha256(path: Path) -> str:

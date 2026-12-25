@@ -103,7 +103,7 @@ class History:
             coord=getattr(prep.initial_result, "coord", None))
         self.metadata = {k: np.ascontiguousarray(np.asarray(v))
                          for k, v in _metadata_frame(
-                             prep.grid, prep.static_fields).items()}
+                             prep.grid, prep.static_fields, prep.cfg).items()}
         self.plan = None
         self.setup = None
         self._frame = None

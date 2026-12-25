@@ -8,7 +8,6 @@ returns in <1 ms with zero GIL contention on dycore-inputs.
 """
 from __future__ import annotations
 
-import hashlib
 import os
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -18,51 +17,12 @@ _EXECUTOR: ThreadPoolExecutor | None = None
 _FUTURES: dict[str, list[Future[Any]]] = {}
 
 
-def _mynn_cache_file(cc: str) -> tuple[str, tuple[str, ...], Path]:
-    from .mpasphys.rrfs import mynn_fast_v611 as mf
+def _prewarm_mynn(cc: str, corrections: tuple[str, ...] = ()) -> None:
+    """Resolve the fast MYNN-EDMF image off the main thread: from the prebuilt pack or the run's kernel store, else NVRTC."""
+    from .mpasphys.rrfs.bl_mynnedmf_v611 import CORRECTIONS, TRIALS
+    from .mpasphys.rrfs.mynn_fast_v611 import fast_image
 
-    source = mf._build_fast_source(hrrrv5_only=True)
-    maxrreg = os.environ.get("WOOF_HEX_MYNN_FAST_MAXRREG", "128").strip()
-    opts_list = [
-        "--std=c++17",
-        "--fmad=true",
-        "--ftz=true",
-        "--prec-div=false",
-        "--prec-sqrt=false",
-        "-DMPAS_FTZ_FALLBACK_ENABLED=0",
-        "-DHEX_NUMERICS_FAST=1",
-        "--ptxas-options=--split-compile=0",
-        f"--gpu-architecture=sm_{cc}",
-    ]
-    if maxrreg and int(maxrreg) > 0:
-        opts_list.append(f"--maxrregcount={int(maxrreg)}")
-    options = tuple(opts_list)
-
-    from .assets import user_cache_home
-    cache_dir = user_cache_home() / "mynn-fast"
-    cache_key = hashlib.sha256((source + "|" + "|".join(options)).encode("utf-8")).hexdigest()[:24]
-    return source, options, cache_dir / f"mynn_v611_hrrrv5_r_sm{cc}_{cache_key}.cubin"
-
-
-def _compile_mynn_cubin_if_missing(cc: str) -> None:
-    from cupy_backends.cuda.libs import nvrtc
-
-    source, options, cache_file = _mynn_cache_file(cc)
-    if cache_file.exists():
-        return
-    program = nvrtc.createProgram(source, "rrfs_mynnedmf_v611_hrrrv5_r.cu", (), ())
-    try:
-        nvrtc.compileProgram(program, options)
-        cubin = nvrtc.getCUBIN(program)
-    finally:
-        nvrtc.destroyProgram(program)
-    try:
-        cache_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = cache_file.with_suffix(f".tmp.{os.getpid()}")
-        tmp.write_bytes(cubin)
-        tmp.replace(cache_file)
-    except OSError:
-        pass
+    fast_image(cc, corrections=tuple(sorted(set(corrections) & {*CORRECTIONS, *TRIALS})))
 
 
 def _find_tempo_device_math_source() -> str | None:
@@ -131,17 +91,14 @@ def start_background_prewarm(config: Any, layout: Any) -> None:
     except Exception:
         return
 
-    from .assets import user_cache_home
-    mynn_cache_dir = user_cache_home() / "mynn-fast"
     direct_cache_dir = _engine_direct_nvrtc_dir()
     force_warm = os.environ.get("WOOF_HEX_PREWARM_ALWAYS", "0") == "1"
 
     tasks: list[tuple[str, Any, tuple[Any, ...]]] = []
     selectors = getattr(config, "selectors", {}) or {}
     if selectors.get("pbl") == "bl_mynnedmf":
-        # Cold-start prewarm; warm cache hits exact key on first use inside mynn_fast_v611._compile_entry.
-        if force_warm or not _has_at_least(mynn_cache_dir, f"mynn_v611_hrrrv5_r_sm{cc}_*.cubin", 1):
-            tasks.append(("mynn", _compile_mynn_cubin_if_missing, (cc,)))
+        # The kernel store or the pack serves it in a warm process; mynn_fast_v611._compile_entry waits for this task.
+        tasks.append(("mynn", _prewarm_mynn, (cc, tuple(getattr(config, "corrections", None) or ()))))
 
     if selectors.get("microphysics") == "mp_tempo":
         try:

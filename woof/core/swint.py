@@ -107,7 +107,7 @@ def calendar_scalars(start_time: datetime, elapsed_seconds: float, *,
     ``radt * 0.5`` the driver adds only for the radiation call.
     """
     from woof.core.solar import radiation_calendar
-    if generation == "wrf_480":
+    if generation != "wrf_461":
         return radiation_calendar(start_time, elapsed_seconds, generation=generation)
     from woof.core.solar import solar_generation
     solar_generation(generation)
@@ -122,7 +122,7 @@ def calendar_scalars(start_time: datetime, elapsed_seconds: float, *,
     return julian, xtime, gmt
 
 
-def coszen_loc_host(xlat, xlon, julian, xtime, gmt, *, generation="wrf_480"):
+def coszen_loc_host(xlat, xlon, julian, xtime, gmt, *, generation="wrf_480", year=None):
     """``radconst`` + ``calc_coszen`` per point (float32, NumPy libm).
 
     The statement order of ``swint_coszen_loc``; its transcendentals are
@@ -131,9 +131,9 @@ def coszen_loc_host(xlat, xlon, julian, xtime, gmt, *, generation="wrf_480"):
     """
     from woof.core.solar import solar_generation, solar_geometry_device
     solar_generation(generation)
-    if generation == "wrf_480":
+    if generation != "wrf_461":
         import cupy as cp
-        return cp.asnumpy(solar_geometry_device(julian, xtime, gmt, xlat, xlon, generation=generation)[1])
+        return cp.asnumpy(solar_geometry_device(julian, xtime, gmt, xlat, xlon, generation=generation, year=year)[1])
     from woof.core.rrtmg_legacy import _DEGRAD, radconst
     declin, _solcon = radconst(F(julian))
     xlat = np.asarray(xlat, np.float32)
@@ -348,14 +348,15 @@ class ShortwaveInterpolation:
             raise ValueError(f"swint field {name!r} must be C-contiguous")
         return array.reshape(-1)
 
-    def coszen_loc_at(self, julian, xtime, gmt):
+    def coszen_loc_at(self, julian, xtime, gmt, *, year=None):
         """Fill and return the device ``coszen_loc`` (flat, ny*nx) for
         these calendar scalars (float32 julian, xtime in minutes, gmt in
         hours), at the latitude and longitude the carrier holds now."""
-        if self.solar_generation == 'wrf_480':
+        if self.solar_generation != 'wrf_461':
             from woof.core.solar import solar_geometry_device
             _ds, cz, _ha = solar_geometry_device(julian, xtime, gmt,
-                self.latitude_deg, self.longitude_deg, generation=self.solar_generation)
+                self.latitude_deg, self.longitude_deg, generation=self.solar_generation,
+                year=self.start_time.year if year is None else year)
             self._coszen_loc[...] = cz.reshape(self.shape)
             return self._coszen_loc.reshape(-1)
         from woof.core.rrtmg_legacy import _DEGRAD, _DPD
@@ -364,7 +365,7 @@ class ShortwaveInterpolation:
                        (np.int64(self.ncol),
                         self._flat(self.latitude_deg, "latitude_deg"),
                         self._flat(self.longitude_deg, "longitude_deg"),
-                        F(julian), F(xtime), F(gmt), F(_DEGRAD), F(_DPD), np.int32(self.solar_generation == "wrf_480"),
+                        F(julian), F(xtime), F(gmt), F(_DEGRAD), F(_DPD), np.int32(0),
                         coszen_loc))
         return coszen_loc
 
@@ -372,7 +373,8 @@ class ShortwaveInterpolation:
         """Fill and return the device ``coszen_loc`` at ``elapsed_seconds``."""
         return self.coszen_loc_at(
             *calendar_scalars(self.start_time, elapsed_seconds,
-                              generation=self.solar_generation))
+                              generation=self.solar_generation),
+            year=(self.start_time + timedelta(seconds=float(elapsed_seconds))).year)
 
     def _interpolate(self, fields):
         f = {name: self._flat(fields[name], name) for name in STATE_FIELDS}

@@ -152,6 +152,103 @@ const PRESSURE_SPECS: [FieldSpec; 5] = [
     },
 ];
 
+/// One hydrometeor mixing ratio on pressure levels (discipline 0, category 1).
+const fn hydrometeor_spec(name: &'static str, number: u8) -> FieldSpec {
+    FieldSpec {
+        name,
+        parameter: Parameter {
+            discipline: 0,
+            category: 1,
+            number,
+        },
+        level_type: PRESSURE_LEVEL_TYPE,
+        level_value: 0.0,
+        minimum: 0.0,
+        maximum: 0.1,
+        minimum_kind: BoundKind::Physical,
+        maximum_kind: BoundKind::Sanity,
+        allow_missing: false,
+    }
+}
+
+/// GFS's own cloud water, cloud ice, rain, snow and graupel (`CLMR`, `ICMR`, `RWMR`, `SNMR`, `GRLE`), under
+/// the names the preparation reads.  Vtable.GFS has no row for them, so a decode that matches WPS leaves them
+/// out; `GPUWM_GFS_HYDROMETEORS=source` reads them.  The product writes them on fewer levels than the profile
+/// fields (50 to 1000 hPa without 70 hPa), so a level without a record holds zero.
+const HYDROMETEOR_SPECS: [FieldSpec; 5] = [
+    hydrometeor_spec("QC", 22),
+    hydrometeor_spec("QI", 23),
+    hydrometeor_spec("QR", 24),
+    hydrometeor_spec("QS", 25),
+    hydrometeor_spec("QG", 32),
+];
+
+/// Whether this decode reads [`HYDROMETEOR_SPECS`].  Unset is WPS's answer, so a caller that never heard of
+/// the switch keeps the arrays it had.
+fn reads_hydrometeors() -> Result<bool, Box<dyn Error>> {
+    match env::var("GPUWM_GFS_HYDROMETEORS").as_deref() {
+        Err(_) | Ok("wps") => Ok(false),
+        Ok("source") => Ok(true),
+        Ok(other) => Err(format!("GPUWM_GFS_HYDROMETEORS must be source or wps, not {other:?}").into()),
+    }
+}
+
+/// Records Vtable.GFS has no row for.  A decode reads each only under its own switch (`=source`), and only from the
+/// leads that hold it: one folder may hold leads fetched before and after `woof fetch` took the record.
+struct LeadField {
+    spec: FieldSpec,
+    switch: &'static str,
+    gate: &'static str,
+}
+
+const LEAD_FIELDS: [LeadField; 2] = [
+    // The thickness of GFS's own sea ice (m; 0 where there is none).
+    LeadField {
+        spec: FieldSpec {
+            name: "ICETK",
+            parameter: Parameter { discipline: 10, category: 2, number: 1 },
+            level_type: SURFACE_LEVEL_TYPE,
+            level_value: 0.0,
+            minimum: 0.0,
+            maximum: 100.0,
+            minimum_kind: BoundKind::Physical,
+            maximum_kind: BoundKind::Sanity,
+            allow_missing: true,
+        },
+        switch: "GPUWM_GFS_ICE_THICKNESS",
+        gate: "sea_ice_thickness",
+    },
+    // The water on the plants' leaves (kg m-2; none over the sea).
+    LeadField {
+        spec: FieldSpec {
+            name: "CNWAT",
+            parameter: Parameter { discipline: 2, category: 0, number: 196 },
+            level_type: SURFACE_LEVEL_TYPE,
+            level_value: 0.0,
+            minimum: 0.0,
+            maximum: 100.0,
+            minimum_kind: BoundKind::Physical,
+            maximum_kind: BoundKind::Sanity,
+            allow_missing: true,
+        },
+        switch: "GPUWM_GFS_CANOPY_WATER",
+        gate: "canopy_water",
+    },
+];
+
+fn is_lead_field(name: &str) -> bool {
+    LEAD_FIELDS.iter().any(|field| field.spec.name == name)
+}
+
+/// Whether this decode reads `field`; unset is WPS's answer, as for the hydrometeors.
+fn reads_lead_field(field: &LeadField) -> Result<bool, Box<dyn Error>> {
+    match env::var(field.switch).as_deref() {
+        Err(_) | Ok("wps") => Ok(false),
+        Ok("source") => Ok(true),
+        Ok(other) => Err(format!("{} must be source or wps, not {other:?}", field.switch).into()),
+    }
+}
+
 const SURFACE_SPECS: [FieldSpec; 11] = [
     FieldSpec {
         name: "PSFC",
@@ -548,6 +645,13 @@ fn same_level(left: f64, right: f64) -> bool {
     (left - right).abs() <= CODE_EPSILON
 }
 
+/// Two longitudes that name one meridian. A NOMADS box over 0 degrees (leftlon=-5&rightlon=5) is one grid whose
+/// first column is 355 and whose last, 355 + 40 * 0.25, is stored as 5.
+fn same_longitude(left: f64, right: f64) -> bool {
+    let apart = (right - left).rem_euclid(360.0);
+    same_level(apart, 0.0) || same_level(apart, 360.0)
+}
+
 fn unique_match<F>(
     messages: &[Grib2Message],
     description: &str,
@@ -760,7 +864,7 @@ fn validate_common(
         || ![0.25, 0.5, 1.0].iter().any(|dx| same_level(grid.dx, *dx))
         || !same_level(grid.dy, grid.dx)
         || !same_level(grid.lat2, latitude_span)
-        || !same_level(grid.lon2, grid.lon1 + (grid.nx - 1) as f64 * grid.dx)
+        || !same_longitude(grid.lon2, grid.lon1 + (grid.nx - 1) as f64 * grid.dx)
     {
         return Err(format!(
             "field is not a supported regular GFS grid (scan mode must be \
@@ -1018,10 +1122,11 @@ fn inventory(
     }
     let mut land_mask_parameter = None;
     for mut spec in SURFACE_SPECS.into_iter().chain(SOIL_SPECS) {
-        if spec.name == "SNOWH" && snow_convention == SnowConvention::Wps {
+        if spec.name == "SNOWH" && depth_is_derived(&file.messages, spec, snow_convention) {
             // Vtable.GFS reads WEASD; WPS derives depth from that field.
-            // A WPS decode must not depend on SNOD being present.
-            spec.parameter.number = 13;
+            // A WPS decode must not depend on SNOD being present, and a
+            // file without SNOD keeps WPS's depth.
+            spec.parameter.number = SNOW_WATER_PARAMETER;
             spec.maximum = 100_000.0; // input WEASD bounds, before conversion
         }
         let (index, actual_spec) = if spec.name == "LANDSEA" {
@@ -1118,6 +1223,89 @@ fn inventory(
         grid: fingerprint.ok_or("empty GFS inventory")?,
         land_mask_parameter: land_mask_parameter.ok_or("GFS LAND mask was not selected")?,
     })
+}
+
+/// Add every hydrometeor record `file` holds on the decode's ladder to its inventory.  A file may carry any
+/// of the five on any of the levels, or none at all (a crop fetched without them): what is there is taken,
+/// each record exactly once, on the grid of the profile fields.
+fn select_hydrometeors(
+    inventory: &mut Inventory,
+    file: &Grib2File,
+    cycle: &str,
+    hour: u32,
+    expected_forecast_process_id: u8,
+    pressure_levels_pa: &[f64],
+) -> Result<(), Box<dyn Error>> {
+    for spec in HYDROMETEOR_SPECS {
+        for &level in pressure_levels_pa {
+            let wanted = |m: &Grib2Message| {
+                matches_parameter(m, spec.parameter)
+                    && m.product.level_type == PRESSURE_LEVEL_TYPE
+                    && same_level(m.product.level_value, level)
+            };
+            if !file.messages.iter().any(wanted) {
+                continue;
+            }
+            let index = unique_match(&file.messages, &format!("{} at {} Pa", spec.name, level), wanted)?;
+            let message = &file.messages[index];
+            validate_common(message, cycle, hour, expected_forecast_process_id, false)?;
+            if message.product.second_level_type != 255 {
+                return Err(format!("{} at {level} Pa unexpectedly has a second fixed surface", spec.name).into());
+            }
+            if inventory.grid != GridFingerprint::from_grid(&message.grid) {
+                return Err(format!("{} grid differs from pressure grid", spec.name).into());
+            }
+            inventory.selected.push(Selected { index, name: spec.name, level, spec });
+        }
+    }
+    Ok(())
+}
+
+/// Add one of [`LEAD_FIELDS`] to a lead's inventory where its file holds the record.
+fn select_lead_field(
+    spec: FieldSpec,
+    inventory: &mut Inventory,
+    file: &Grib2File,
+    cycle: &str,
+    hour: u32,
+    expected_forecast_process_id: u8,
+) -> Result<(), Box<dyn Error>> {
+    let wanted = |m: &Grib2Message| {
+        matches_parameter(m, spec.parameter)
+            && m.product.level_type == spec.level_type
+            && same_level(m.product.level_value, spec.level_value)
+    };
+    if !file.messages.iter().any(wanted) {
+        return Ok(());
+    }
+    let index = unique_match(&file.messages, spec.name, wanted)?;
+    let message = &file.messages[index];
+    validate_common(message, cycle, hour, expected_forecast_process_id, spec.allow_missing)?;
+    if message.product.second_level_type != 255 {
+        return Err(format!("{} unexpectedly has a second fixed surface", spec.name).into());
+    }
+    if inventory.grid != GridFingerprint::from_grid(&message.grid) {
+        return Err(format!("{} grid differs from pressure grid", spec.name).into());
+    }
+    inventory.selected.push(Selected { index, name: spec.name, level: spec.level_value, spec });
+    Ok(())
+}
+
+/// The records every lead of a series must hold alike: all that were selected but [`LEAD_FIELDS`].
+fn series_records(inventory: &Inventory) -> impl Iterator<Item = &Selected> {
+    inventory.selected.iter().filter(|field| !is_lead_field(field.name))
+}
+
+/// The gate's word on the hydrometeors: `NAME:LEVELS` for each species read, or `none`.
+fn hydrometeor_gate_value(inventory: &Inventory) -> String {
+    let read: Vec<String> = HYDROMETEOR_SPECS
+        .iter()
+        .filter_map(|spec| {
+            let levels = inventory.selected.iter().filter(|field| field.name == spec.name).count();
+            (levels > 0).then(|| format!("{}:{levels}", spec.name))
+        })
+        .collect();
+    if read.is_empty() { "none".to_string() } else { read.join(",") }
 }
 
 #[cfg(test)]
@@ -1389,7 +1577,7 @@ fn emit_converted_values<W: Write>(
                     return Err(out_of_range(spec, value, excursion, tolerance));
                 }
             }
-            value = snow_convention.convert(spec.name, value);
+            value = snow_convention.convert(spec, value);
             finite += 1;
             minimum = minimum.min(value);
             maximum = maximum.max(value);
@@ -1557,28 +1745,51 @@ const THREADS_ENV: &str = "GPUWM_GFS_BRIDGE_THREADS";
 /// WPS 4.6 rrpr.F:877-889 and its SNOWH derivation. Keep the raw GFS
 /// WEASD/SNOD choice explicit; both the bridge gate and preparation receipt
 /// name it. Default agrees with the MPAS met_intermediate.rs GFS path.
+/// `SourceDepth` is WPS's doubled water with the file's own SNOD, so the
+/// snow has GFS's own density in place of 200 kg m-3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SnowConvention { Wps, Raw }
+enum SnowConvention { Wps, SourceDepth, Raw }
+
+/// WEASD's number in discipline 0, category 1; SNOD is 11.
+const SNOW_WATER_PARAMETER: u8 = 13;
+
+/// Whether SNOWH comes from WEASD: always under WPS, and under
+/// `SourceDepth` for a file that carries no SNOD.
+fn depth_is_derived(messages: &[Grib2Message], spec: FieldSpec, convention: SnowConvention) -> bool {
+    match convention {
+        SnowConvention::Wps => true,
+        SnowConvention::Raw => false,
+        SnowConvention::SourceDepth => !messages.iter().any(|m| {
+            matches_parameter(m, spec.parameter)
+                && m.product.level_type == spec.level_type
+                && same_level(m.product.level_value, spec.level_value)
+        }),
+    }
+}
 
 impl SnowConvention {
     fn parse(value: &str) -> Result<Self, Box<dyn Error>> {
         match value {
             "wps" => Ok(Self::Wps),
+            "wps-source-depth" => Ok(Self::SourceDepth),
             "raw" => Ok(Self::Raw),
-            _ => Err("GPUWM_GFS_SNOW_CONVENTION must be wps or raw".into()),
+            _ => Err("GPUWM_GFS_SNOW_CONVENTION must be wps, wps-source-depth or raw".into()),
         }
     }
 
     fn name(self) -> &'static str {
-        match self { Self::Wps => "wps", Self::Raw => "raw" }
+        match self { Self::Wps => "wps", Self::SourceDepth => "wps-source-depth", Self::Raw => "raw" }
     }
 
-    fn convert(self, name: &str, value: f64) -> f64 {
+    fn convert(self, spec: FieldSpec, value: f64) -> f64 {
         // Native ungrib stores the decoded field in REAL before rrpr.
         // Retain its two FP32 operations for the derived depth.
-        match (self, name) {
-            (Self::Wps, "SNOW") => ((value as f32) * 2.0_f32) as f64,
-            (Self::Wps, "SNOWH") => (((value as f32) * 2.0_f32) * 0.005_f32) as f64,
+        match (self, spec.name) {
+            (Self::Raw, _) => value,
+            (_, "SNOW") => ((value as f32) * 2.0_f32) as f64,
+            // A depth read from SNOD is already metres of snow.
+            (_, "SNOWH") if spec.parameter.number == SNOW_WATER_PARAMETER =>
+                (((value as f32) * 2.0_f32) * 0.005_f32) as f64,
             _ => value,
         }
     }
@@ -1683,6 +1894,7 @@ fn write_hour(
     input: &SeriesInput,
     inv: &Inventory,
     file: &Grib2File,
+    pressure_levels_pa: &[f64],
     all_water_source: bool,
     snow_convention: SnowConvention,
 ) -> Result<HourOutput, Box<dyn Error>> {
@@ -1699,12 +1911,27 @@ fn write_hour(
         .map(|v| v.name)
         .chain(SURFACE_SPECS.iter().map(|v| v.name))
         .chain(SOIL_SPECS.iter().map(|v| v.name))
+        .chain(HYDROMETEOR_SPECS.iter().map(|v| v.name).filter(|name| {
+            inv.selected.iter().any(|field| field.name == *name)
+        }))
+        .chain(inv.selected.iter().map(|field| field.name).filter(|name| is_lead_field(name)))
     {
         let path = time_dir.join(format!("{name}.f32le"));
         let mut writer = BufWriter::new(File::create(&path)?);
+        // A hydrometeor array covers the whole ladder: zero on a level the product writes no record on.
+        let hydrometeor = HYDROMETEOR_SPECS.iter().any(|spec| spec.name == name);
+        let zeros = vec![0u8; if hydrometeor { inv.grid.nx as usize * inv.grid.ny as usize * 4 } else { 0 }];
+        let mut ladder = pressure_levels_pa.iter();
         for selected in inv.selected.iter().filter(|field| field.name == name) {
+            if hydrometeor {
+                for _ in ladder.by_ref().take_while(|level| !same_level(**level, selected.level)) {
+                    writer.write_all(&zeros)?;
+                }
+            }
             let message = &file.messages[selected.index];
-            let summary = write_field(message, &mut writer, selected.spec, all_water_source, snow_convention)?;
+            // A crop with no ice or no land in it may hold none of these at all, as an ocean crop may hold no soil.
+            let may_be_empty = all_water_source || is_lead_field(name);
+            let summary = write_field(message, &mut writer, selected.spec, may_be_empty, snow_convention)?;
             output
                 .clamp_census
                 .entry(name)
@@ -1733,6 +1960,11 @@ fn write_hour(
                 name
             )?;
         }
+        if hydrometeor {
+            for _ in ladder {
+                writer.write_all(&zeros)?;
+            }
+        }
         writer.flush()?;
         drop(writer);
         output.decoded_hashes.push((
@@ -1757,7 +1989,13 @@ const BATCH_CONTRACT_HEADER: &str = "hour\tgrid\tselected\tland_mask_parameter\t
 const INVENTORY_HEADER: &str = "hour\tindex\tvariable\tdiscipline\tcategory\tparameter\tlevel_value\tlevel_type\tdrt\tbitmap\tfinite\tmissing\tminimum\tmaximum\tclamped\tmax_excursion\tfilename";
 const DECODED_MANIFEST_HEADER: &str = "hour\tvariable\tbytes\tsha256\tfilename";
 /// Gate rows that list one value per hour, joined across batches.
-const GATE_SERIES_ROWS: [&str; 3] = ["forecast_hours", "forecast_generating_process_ids", "source_sha256"];
+const GATE_SERIES_ROWS: [&str; 5] = [
+    "forecast_hours",
+    "forecast_generating_process_ids",
+    "source_sha256",
+    LEAD_FIELDS[0].gate,
+    LEAD_FIELDS[1].gate,
+];
 /// Gate rows derived from the whole series' receipts, written again.
 const GATE_DERIVED_ROWS: [&str; 5] = [
     "bound_clamp_total",
@@ -1774,9 +2012,7 @@ fn batch_contract_rows(
 ) -> Result<String, Box<dyn Error>> {
     let mut text = format!("{BATCH_CONTRACT_HEADER}\n");
     for ((input, inventory), (file, _)) in inputs.iter().zip(inventories).zip(loaded) {
-        let selected = inventory
-            .selected
-            .iter()
+        let selected = series_records(inventory)
             .map(|field| format!("{}:{:016x}", field.name, field.level.to_bits()))
             .collect::<Vec<_>>()
             .join(",");
@@ -2037,6 +2273,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let snow_convention = SnowConvention::parse(
         &env::var("GPUWM_GFS_SNOW_CONVENTION").unwrap_or_else(|_| "wps".to_string()))?;
+    let read_hydrometeors = reads_hydrometeors()?;
+    let mut lead_fields = Vec::new();
+    for field in &LEAD_FIELDS {
+        if reads_lead_field(field)? {
+            lead_fields.push(field);
+        }
+    }
     let inputs = parse_series_rows(Path::new(&args[1]), lead_batch)?;
     let output = PathBuf::from(&args[2]);
     let cycle = args[3].trim_end_matches('Z').replace('T', " ");
@@ -2083,14 +2326,35 @@ fn main() -> Result<(), Box<dyn Error>> {
         .iter()
         .zip(&loaded)
         .map(|(input, (file, _))| {
-            inventory(
+            let mut inventory = inventory(
                 file,
                 &cycle,
                 input.hour,
                 input.expected_forecast_process_id,
                 &pressure_levels_pa,
                 snow_convention,
-            )
+            )?;
+            if read_hydrometeors {
+                select_hydrometeors(
+                    &mut inventory,
+                    file,
+                    &cycle,
+                    input.hour,
+                    input.expected_forecast_process_id,
+                    &pressure_levels_pa,
+                )?;
+            }
+            for field in &lead_fields {
+                select_lead_field(
+                    field.spec,
+                    &mut inventory,
+                    file,
+                    &cycle,
+                    input.hour,
+                    input.expected_forecast_process_id,
+                )?;
+            }
+            Ok::<_, Box<dyn Error>>(inventory)
         })
         .collect::<Result<_, _>>()?;
     for (input, observed) in inputs.iter().zip(&inventories) {
@@ -2100,14 +2364,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         if observed.land_mask_parameter != inventories[0].land_mask_parameter {
             return Err(format!("f{:03} LAND mask choice differs from f000", input.hour).into());
         }
-        let keys: Vec<(&str, u64)> = observed
-            .selected
-            .iter()
+        let keys: Vec<(&str, u64)> = series_records(observed)
             .map(|field| (field.name, field.level.to_bits()))
             .collect();
-        let reference: Vec<(&str, u64)> = inventories[0]
-            .selected
-            .iter()
+        let reference: Vec<(&str, u64)> = series_records(&inventories[0])
             .map(|field| (field.name, field.level.to_bits()))
             .collect();
         if keys != reference {
@@ -2221,6 +2481,20 @@ fn main() -> Result<(), Box<dyn Error>> {
             inventories[0].land_mask_parameter
         )?;
         writeln!(gate, "snow_convention\t{}", snow_convention.name())?;
+        if read_hydrometeors {
+            writeln!(gate, "hydrometeors\t{}", hydrometeor_gate_value(&inventories[0]))?;
+        }
+        for field in &lead_fields {
+            let leads: Vec<String> = inputs
+                .iter()
+                .zip(&inventories)
+                .map(|(input, inventory)| {
+                    let held = inventory.selected.iter().any(|selected| selected.name == field.spec.name);
+                    format!("{}:{}", input.hour, if held { "yes" } else { "no" })
+                })
+                .collect();
+            writeln!(gate, "{}\t{}", field.gate, leads.join(","))?;
+        }
         writeln!(gate, "invariant_fields\tSOURCE_OROGRAPHY,LANDSEA")?;
         writeln!(
             gate,
@@ -2244,7 +2518,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         // every document below is the serial bridge's byte for byte.
         let hours = in_index_order(inputs.len(), |index| {
             write_hour(&partial, &inputs[index], &inventories[index], &loaded[index].0,
-                       all_water_source, snow_convention)
+                       &pressure_levels_pa, all_water_source, snow_convention)
         })?;
         for hour in hours {
             manifest.write_all(hour.manifest_rows.as_bytes())?;
@@ -2300,6 +2574,24 @@ mod tests {
     use chrono::NaiveDate;
 
     #[test]
+    fn the_source_depth_convention_doubles_the_water_and_keeps_snod() {
+        let water = spec_named("SNOW");
+        let depth = spec_named("SNOWH");
+        let mut derived = depth;
+        derived.parameter.number = SNOW_WATER_PARAMETER;
+        let convention = SnowConvention::parse("wps-source-depth").unwrap();
+        assert_eq!(convention.name(), "wps-source-depth");
+        assert_eq!(convention.convert(water, 12.0), 24.0);
+        assert_eq!(convention.convert(depth, 0.25), 0.25);
+        // A file without SNOD keeps WPS's depth, as a WPS decode has it.
+        assert!(depth_is_derived(&[], depth, convention));
+        assert!(depth_is_derived(&[], depth, SnowConvention::Wps));
+        assert!(!depth_is_derived(&[], depth, SnowConvention::Raw));
+        assert_eq!(convention.convert(derived, 12.0), SnowConvention::Wps.convert(derived, 12.0));
+        assert_eq!(SnowConvention::Raw.convert(water, 12.0), 12.0);
+    }
+
+    #[test]
     fn wps_snow_uses_weasd_for_both_outputs_and_preserves_missing() {
         let mut spec = spec_named("SNOW");
         for (name, expected) in [("SNOW", 24.0_f32), ("SNOWH", 24.0_f32 * 0.005_f32)] {
@@ -2313,8 +2605,8 @@ mod tests {
             assert_eq!((summary.finite, summary.missing), (1, 1));
             assert_eq!(summary.maximum, expected as f64);
         }
-        assert_eq!(SnowConvention::Raw.convert("SNOW", 12.0), 12.0);
-        assert_eq!(SnowConvention::Raw.convert("SNOWH", 0.3), 0.3);
+        assert_eq!(SnowConvention::Raw.convert(spec_named("SNOW"), 12.0), 12.0);
+        assert_eq!(SnowConvention::Raw.convert(spec_named("SNOWH"), 0.3), 0.3);
         assert!(SnowConvention::parse("unknown").is_err());
     }
 
@@ -2393,6 +2685,22 @@ mod tests {
             false,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_box_over_zero_degrees_is_one_grid_and_a_wrong_end_still_fails() {
+        // NOMADS answers leftlon=-5&rightlon=5 with lo1 355 and lo2 5 (41 columns, 21 Dec 2026).
+        let mut over_zero = valid_message(0);
+        over_zero.grid.nx = 41;
+        over_zero.grid.num_data_points = 82;
+        over_zero.grid.lon1 = 355.0;
+        over_zero.grid.lon2 = 5.0;
+        validate_common(&over_zero, "2026-07-20 00:00:00", 0, 81, false).unwrap();
+        over_zero.grid.lon2 = 5.25;
+        let error = validate_common(&over_zero, "2026-07-20 00:00:00", 0, 81, false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not a supported regular GFS grid"), "{error}");
     }
 
     #[test]
@@ -2980,6 +3288,72 @@ mod tests {
             }
         }
         Grib2File { messages }
+    }
+
+    /// `pressure_ladder_file` with cloud water and snow on some of its levels, and an inventory of the profiles.
+    fn cloudy_ladder(levels: &[(u8, f64)]) -> (Grib2File, Inventory, Vec<f64>) {
+        let mut file = pressure_ladder_file(&[7_000.0], &[]);
+        for &(number, level) in levels {
+            let mut message = valid_message(number);
+            message.discipline = 0;
+            message.product.parameter_category = 1;
+            message.product.level_type = PRESSURE_LEVEL_TYPE;
+            message.product.level_value = level;
+            message.product.second_level_type = 255;
+            file.messages.push(message);
+        }
+        let inventory = Inventory {
+            selected: Vec::new(),
+            grid: GridFingerprint::from_grid(&file.messages[0].grid),
+            land_mask_parameter: 0,
+        };
+        let ladder = std::iter::once(7_000.0).chain(CERTIFIED_PRESSURE_LEVELS_PA.iter().copied()).collect();
+        (file, inventory, ladder)
+    }
+
+    #[test]
+    fn the_hydrometeors_a_file_holds_are_selected_and_no_others() {
+        let (file, mut inventory, ladder) = cloudy_ladder(&[(22, 85_000.0), (22, 50_000.0), (25, 70_000.0)]);
+        select_hydrometeors(&mut inventory, &file, "2026-07-20 00:00:00", 0, 81, &ladder).unwrap();
+        let read: Vec<(&str, f64)> = inventory.selected.iter().map(|field| (field.name, field.level)).collect();
+        assert_eq!(read, [("QC", 50_000.0), ("QC", 85_000.0), ("QS", 70_000.0)]);
+        assert_eq!(hydrometeor_gate_value(&inventory), "QC:2,QS:1");
+    }
+
+    #[test]
+    fn a_file_fetched_without_hydrometeors_says_none() {
+        let (file, mut inventory, ladder) = cloudy_ladder(&[]);
+        select_hydrometeors(&mut inventory, &file, "2026-07-20 00:00:00", 0, 81, &ladder).unwrap();
+        assert!(inventory.selected.is_empty());
+        assert_eq!(hydrometeor_gate_value(&inventory), "none");
+    }
+
+    #[test]
+    fn a_hydrometeor_record_twice_on_a_level_is_refused() {
+        let (file, mut inventory, ladder) = cloudy_ladder(&[(22, 85_000.0), (22, 85_000.0)]);
+        assert!(select_hydrometeors(&mut inventory, &file, "2026-07-20 00:00:00", 0, 81, &ladder).is_err());
+    }
+
+    #[test]
+    fn a_lead_field_is_taken_where_a_lead_holds_it() {
+        for field in &LEAD_FIELDS {
+            let (mut file, mut inventory, _) = cloudy_ladder(&[]);
+            let spec = field.spec;
+            select_lead_field(spec, &mut inventory, &file, "2026-07-20 00:00:00", 0, 81).unwrap();
+            assert!(inventory.selected.is_empty(), "a file fetched without the record is decoded without it");
+            let mut message = valid_message(spec.parameter.number);
+            message.discipline = spec.parameter.discipline;
+            message.product.parameter_category = spec.parameter.category;
+            message.product.level_type = SURFACE_LEVEL_TYPE;
+            message.product.level_value = 0.0;
+            message.product.second_level_type = 255;
+            file.messages.push(message.clone());
+            select_lead_field(spec, &mut inventory, &file, "2026-07-20 00:00:00", 0, 81).unwrap();
+            assert_eq!(inventory.selected.iter().map(|field| field.name).collect::<Vec<_>>(), [spec.name]);
+            assert_eq!(series_records(&inventory).count(), 0, "a lead without it stands beside a lead with it");
+            file.messages.push(message);
+            assert!(select_lead_field(spec, &mut inventory, &file, "2026-07-20 00:00:00", 0, 81).is_err());
+        }
     }
 
     #[test]

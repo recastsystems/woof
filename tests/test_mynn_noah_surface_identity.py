@@ -19,6 +19,12 @@ this test skips with the reason on any other card, and a digest that moves
 on the recorded card means a change to this trajectory shipped without a
 reading: the fixer records one and re-pins by running
 tools/mynn_noah_surface_identity.py on that card.
+
+RE-PINNED 22 Dec 2026 on the RTX 4090.  3.0.19 and the text of 3.0.20 give the same bytes in every array (compared on an
+RTX 3080, which reads the same digest); fields were added and the trajectory moved in the releases before.
+
+23 Dec 2026: a second row, for compute capability 12.0 (``families``), where this test skipped until then: an RTX 5070 Ti
+and an RTX 5090 give the same digest at the same commit.
 """
 
 from __future__ import annotations
@@ -37,16 +43,13 @@ def test_mynn_noah_surface_trajectory_matches_the_pre_pairing_baseline():
     import _card_pins
     from tools.mynn_noah_surface_identity import run_identity
 
-    expected = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    card = expected.pop("card")
-    expected.pop("captured_at_commit", None)
-    device = _card_pins.device_name()
-    if device != card:
-        pytest.skip(f"the MYNN/Noah surface digest is per card and was captured on "
-                    f"{card!r}; this is {device!r} (compute capability "
-                    f"{_card_pins.device_compute_capability()}).  Re-pin on this "
-                    "card with tools/mynn_noah_surface_identity.py and record the "
-                    "reading in this file's docstring.")
+    document = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    expected = _card_pins.digest_row(document)
+    if expected is None:
+        pytest.skip(f"the MYNN/Noah surface digest is per card family and has a row for {document['card']!r} and for "
+                    f"compute capability {sorted(document['families'])}; this is {_card_pins.device_name()!r} (compute "
+                    f"capability {_card_pins.device_compute_capability()}).  Pin it on this card with "
+                    "tools/mynn_noah_surface_identity.py and record the reading in this file's docstring.")
     got = run_identity()
     assert got["field_inventory_sha256"] == expected["field_inventory_sha256"], (
         "the field inventory of the MYNN/Noah trajectory changed: a field was "

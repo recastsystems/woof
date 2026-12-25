@@ -34,6 +34,12 @@ def _assert_neutral_cycling_omitted(document):
     return historical
 
 
+def _sun_default() -> str:
+    """The almanac's sun outside strict runs; WRF 4.8's under strict numerics or GPUWM_WRF_EXACT=1."""
+    from woof import correct_mode, numerics
+    return "almanac" if correct_mode.CORRECT_KEYS_DEFAULT and not numerics.strict_promised() else "wrf_480"
+
+
 @pytest.mark.parametrize("case", ["generic_dry", "non_feature_physical"])
 @pytest.mark.parametrize("inactive_nondefaults", [False, True])
 def test_public_emitted_config_bytes_match_independent_staging(
@@ -45,13 +51,13 @@ def test_public_emitted_config_bytes_match_independent_staging(
     raw = tomllib.loads(row["input_toml"])
     raw.pop("fetch", None)
     exp = build_experiment(raw, source=baseline["source_label"])
-    # Declared default correction, 2.9.0: an input that leaves
-    # solar_generation unset reads "wrf_480" (WRF 4.8's equation of time);
+    # Declared default correction: an input that leaves
+    # solar_generation unset reads "almanac" (the almanac's sun, 3.0.20);
     # the baseline was captured under WRF 4.6.1's.  The default binds that
     # one key and nothing else; the pinned bytes below are read under the
     # generation they were captured with, which the document omits.
-    assert all(domain.run.solar_generation == "wrf_480" for domain in exp.domains)
-    assert all(domain["run"]["solar_generation"] == "wrf_480"
+    assert all(domain.run.solar_generation == _sun_default() for domain in exp.domains)
+    assert all(domain["run"]["solar_generation"] == _sun_default()
                for domain in experiment_config_document(exp)["domains"])
     exp = replace(exp, domains=tuple(replace(
         domain, run=replace(domain.run, solar_generation="wrf_461"))
@@ -97,6 +103,19 @@ def test_public_emitted_config_bytes_match_independent_staging(
                for domain in experiment_config_document(exp)["domains"]
                for key in ("mynn_fixes_v61", "mynn_boulac_down_sign", "mynn_column_mass",
                            "mynn_fill_heat_once"))
+    # Declared default correction, 3.0.21: history leaves out the schemes'
+    # internal fields unless the run asks for them; the baseline was captured
+    # when it wrote every field, and is read with that setting.
+    from woof.io.history_selection import FULL, STANDARD
+    assert exp.output == STANDARD
+    exp = replace(exp, output=FULL)
+    # Declared default correction, 3.0.20 (4acdea8bad3): the model top is open
+    # unless a file closes it; the baseline was captured when a file that said
+    # nothing sealed it, and is read with the lid.
+    if "top_lid" not in row["input_toml"]:
+        assert all(domain.run.top_lid is False for domain in exp.domains)
+        exp = replace(exp, domains=tuple(replace(
+            domain, run=replace(domain.run, top_lid=True)) for domain in exp.domains))
     if inactive_nondefaults:
         exp = replace(exp, domains=tuple(replace(
             domain, run=replace(domain.run, chem_adv_opt=2, kemit=17,

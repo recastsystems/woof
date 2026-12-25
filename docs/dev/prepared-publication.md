@@ -40,18 +40,39 @@ using [build_bridge_bundle.py](../../tools/build_bridge_bundle.py), and run
 [verify_release_artifacts.py](../../tools/verify_release_artifacts.py). Only the
 declared working pin file may differ during distribution assembly.
 
-For a release version `X.Y.Z`, prepare all six PyPI distributions:
+For a release version `X.Y.Z`, prepare every PyPI distribution:
 
 - `gpuwm-X.Y.Z-py3-none-any.whl`
-- `gpuwm-X.Y.Z-py3-none-manylinux_2_28_x86_64.whl`
-- `gpuwm-X.Y.Z-py3-none-win_amd64.whl`
-- `gpuwm-X.Y.Z.tar.gz`
-- `woof_data-X.Y.Z-py3-none-any.whl`
-- `woof_data-X.Y.Z.tar.gz`
+- `recast_woof_rda-X.Y.Z-py3-none-manylinux_2_28_x86_64.whl`
+- `recast_woof_rda-X.Y.Z-py3-none-win_amd64.whl`
+- `recast_woof_rda-X.Y.Z-py3-none-any.whl`, without programs
+- `woof_data-D.D.D-py3-none-any.whl`
+- `woof_data-D.D.D.tar.gz`
+- `gpuwm_kernels-X.Y.Z-py3-none-any.whl`
+- `gpuwm_kernels-X.Y.Z.tar.gz`
+- `gpuwm_kernels_startup-X.Y.Z-py3-none-any.whl`
+- `gpuwm_kernels_startup-X.Y.Z.tar.gz`
 
-The platform wheels, native bundles, desktop TUI files, installed Python
+The engine's source archive, `gpuwm-X.Y.Z.tar.gz`, is a GitHub release asset and
+not a PyPI file: list it under `github.assets`. It is 76 MiB a release of the
+10 GiB PyPI gives a project, and pip installs the engine wheel on every system.
+
+`recast-woof-rda` has no source archive: its sources are the Rust workspaces in the
+engine's. Its Trusted Publisher is `publish.yml` with the environment
+`pypi-native`, in a job of its own that runs before the engine is uploaded. The
+two wheels that hold the programs are uploaded before the one without, so no
+Linux or Windows install in between takes the wheel without programs. The
+entry at PyPI (a pending publisher for the first release) has to exist before
+the workflow runs.
+
+`D.D.D` is the version `recast-woof-data` has: this release's when its files changed,
+otherwise the earlier one the engine pins. Then the two files are the published
+ones, byte for byte, taken from the previous packet; the workflow finds them on
+the index and uploads nothing for that project.
+
+The `recast-woof-rda` wheels, native bundles, desktop TUI files, installed Python
 inventories, integration kit, and qualification records must agree on this cut.
-Run strict Twine validation on all six final files with a metadata-2.4-capable
+Run strict Twine validation on every final file with a metadata-2.4-capable
 toolchain. The publication workflow uses Twine 7 or newer. Validate the README
 inside the distributions as well as the source file.
 
@@ -67,7 +88,7 @@ SHA-256 in `sha256`.
 The GitHub asset list includes both native bundle ZIPs and
 `bridge-bundle-manifest.json`, plus the selected desktop packages, integration
 kit, source archive, data assets, documentation, and qualification records.
-Include the six PyPI files in the GitHub release as transport inputs even when
+Include the PyPI files in the GitHub release as transport inputs even when
 they are listed only under `pypi.artifacts`. The workflow requires the exact
 union of the two lists, the manifest itself, and declared auxiliary files.
 It rejects both missing and undeclared assets. Use explicit filenames for

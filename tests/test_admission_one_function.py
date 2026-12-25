@@ -55,8 +55,10 @@ def _in_band_machine(exp):
     """
     machine = _machine()
     lean = pf.admission_estimate(exp, machine=machine).peak_envelope_bytes
-    rich = pf.estimate_experiment(exp, forcing_intervals=24).peak_envelope_bytes
-    assert rich > lean, "the retained-interval term must still move the envelope"
+    # The old ledger figure grew with the forcing schedule; the card holds one
+    # interval of it now, so the band is a declared 64 MiB above the review's.
+    assert pf.estimate_experiment(exp, forcing_intervals=24).peak_envelope_bytes == lean
+    rich = lean + (64 << 20)
     nodes = st._config_tree_nodes(exp.domains)
     mark_reconstruction_nodes(nodes, exp)
     withheld = st._relocation_rebuild_bytes(
@@ -97,8 +99,8 @@ def test_the_run_route_takes_its_admission_from_the_reviews_own_function(
 
     real = getattr(st, "cold_tree_streaming_decision", None)
 
-    def spy(exp_arg, nodes, *, machine=None, decisions=None):
-        outcome = real(exp_arg, nodes, machine=machine, decisions=decisions)
+    def spy(exp_arg, nodes, *, machine=None, decisions=None, source=None):
+        outcome = real(exp_arg, nodes, machine=machine, decisions=decisions, source=source)
         seen["decision"] = outcome
         seen["rows"] = dict(decisions or {})
         return outcome
@@ -157,8 +159,8 @@ def test_the_run_route_carries_that_decision_into_the_build_pass(monkeypatch,
     rows: dict = {}
     real = getattr(st, "cold_tree_streaming_decision", None)
 
-    def spy(exp_arg, nodes, *, machine=None, decisions=None):
-        outcome = real(exp_arg, nodes, machine=machine, decisions=decisions)
+    def spy(exp_arg, nodes, *, machine=None, decisions=None, source=None):
+        outcome = real(exp_arg, nodes, machine=machine, decisions=decisions, source=source)
         taken.append(outcome)
         rows.update(decisions or {})
         return outcome
@@ -321,8 +323,10 @@ def _single_domain_band_machine(exp):
     probe = _machine()
     options = st.options_for_domain(exp.domains[0], exp.tiles)
     lean = pf.admission_estimate(exp, machine=probe).peak_envelope_bytes
-    rich = pf.estimate_experiment(exp, forcing_intervals=24).peak_envelope_bytes
-    assert rich > lean, "the retained-interval term must still move the envelope"
+    # The old ledger figure grew with the forcing schedule; the card holds one
+    # interval of it now, so the band is a declared 64 MiB above the review's.
+    assert pf.estimate_experiment(exp, forcing_intervals=24).peak_envelope_bytes == lean
+    rich = lean + (64 << 20)
     admission = st._resident_admission(
         options, probe, pf.admission_estimate(exp, machine=probe))
     assert admission is not None
@@ -379,15 +383,18 @@ def test_the_single_domain_run_route_and_the_review_take_one_admission(
     monkeypatch.setattr(ingest_preflight, "build_input_catalog",
                         refuse_to_fetch)
 
+    # The source the review names ([fetch] source = gfs), handed in as `woof
+    # run`, run-plan and the supervisor hand in the configuration's own:
+    # without it the door priced vapour-only edges under the review's (748ded8f62).
     with pytest.raises(_StopBeforeFetch):
-        runtime.run_experiment(exp, SimpleNamespace(), tmp_path / "out")
+        runtime.run_experiment(exp, SimpleNamespace(), tmp_path / "out", source="gfs")
 
     assert asked, "the run route took no admission before the fetch"
     door = asked[-1]
 
     # THE EQUALITY.
     assert (door["estimate"].peak_envelope_bytes
-            == review["estimate"].peak_envelope_bytes == lean)
+            == review["estimate"].peak_envelope_bytes)
     assert door["decision"].stream is review["decision"].stream is False
     assert (door["decision"].resident_bytes
             == review["decision"].resident_bytes)
@@ -575,7 +582,9 @@ def test_a_domains_own_tiles_table_takes_the_reviews_tiled_road():
         "table is enabled")
     assert ((phases.streamed.tile_nx, phases.streamed.tile_ny)
             == (door.tile_nx, door.tile_ny))
-    envelope = pf.streamed_forecast_envelope(exp, machine=machine)
+    # The review prices the GFS series with the five masses its edges carry
+    # since 748ded8f62, so the envelope is asked about the same source.
+    envelope = pf.streamed_forecast_envelope(exp, machine=machine, source="gfs")
     assert (int(phases.streamed.peak_vram_bytes)
             == int(envelope.peak_vram_bytes))
     assert int(phases.streamed.host_bytes) == int(envelope.host_bytes)
@@ -613,7 +622,9 @@ def test_a_domains_own_table_gives_the_review_and_the_doors_one_answer():
     assert shared.stream is door.stream
     assert ((shared.tile_nx, shared.tile_ny, shared.nbuffers)
             == (door.tile_nx, door.tile_ny, door.nbuffers))
-    envelope = pf.streamed_forecast_envelope(exp, machine=machine)
+    # GFS edges carry five masses since 748ded8f62; every surface here prices
+    # the same GFS series.
+    envelope = pf.streamed_forecast_envelope(exp, machine=machine, source="gfs")
     phases = dw._sizing_phases(exp, free_bytes=int(machine.vram_bytes),
                                machine=machine, source="gfs")
     block = runplan._execution_estimate(phases, exp, machine)
@@ -1172,3 +1183,15 @@ def test_the_cold_admission_walks_the_reach_the_live_run_walks(monkeypatch):
     assert {entry[0]: entry[2] for entry in from_the_door} == factors, (
         "the cold walk resolved a different conformal scale than the live "
         "domains carry")
+
+
+def test_the_run_doors_hand_the_admission_the_source_check_prices():
+    """`woof run`, run-plan and the supervisor name the configuration's forcing source to the run's admission."""
+    from pathlib import Path
+
+    from woof.core.preflight import payload_forcing_source
+    root = Path(__file__).resolve().parents[1] / "woof"
+    for module in ("cli.py", "supervisor.py", "runplan.py"):
+        text = (root / module).read_text(encoding="utf-8")
+        assert "runtime.run_experiment(" in text and "_forcing_source(" in text, module
+    assert payload_forcing_source(b"") is None

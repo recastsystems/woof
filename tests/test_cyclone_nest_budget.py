@@ -36,7 +36,11 @@ CARD = dw.SizingBudget(16.0, int(9.0 * dw.GIB), None, "fixture", measured=False)
 #: arrays left its frame for a (7, nz, 32,768) FP32 workspace slot, so the
 #: 3 km nest's widest frame is Morrison's again (-593 MB of backing store,
 #: +45 MB of workspace).  Every band below was read again at this price.
-FLOOR_PRICE_READ_AT = 5_450_322_619
+#: 5,512,430,293 B since GFS is taken every hour: this 3 h window holds three
+#: boundary intervals instead of one (+47 MB; 5,465,392,118 at one interval).
+#: 5,441,541,380 B at the 3.0.20 tip: held radiation and surface arrays that the forecast no longer keeps are no longer
+#: priced (-71 MB).  The two bands below were read again at this price.
+FLOOR_PRICE_READ_AT = 5_441_541_380
 
 
 def priced(dims, sizing=CARD):
@@ -45,7 +49,7 @@ def priced(dims, sizing=CARD):
                                        tiles="off", dimensions=dims)
     operands = dict(free_bytes=sizing.free_bytes, vram_gib=sizing.vram_gib,
                     profile=sizing.device_profile,
-                    forcing_interval_seconds=10800.)
+                    forcing_interval_seconds=3600.)
     phases = dw._sizing_phases(exp, source="gfs", machine=None, **operands)
     budget = dw.sizing_budget_bytes(exp, **operands)
     return phases.peak_envelope_bytes, budget
@@ -373,9 +377,9 @@ def layout(plan):
 # moved the resident envelope 61,620,265 B -- read at 0.05 GiB steps from
 # 4.8 to 5.2); 5.6 through 5.85 at FLOOR_PRICE_READ_AT, read at 0.05 GiB
 # steps from 5.3 to 6.4 (5.55 is over the budget, 5.9 inside the fit target);
-# 5.1 through 5.3 at the present FLOOR_PRICE_READ_AT, read at 0.05 GiB steps
-# from 4.8 to 6.3 (5.05 is over the budget, 5.35 inside the fit target).
-@pytest.mark.parametrize("budget_gib", [5.1, 5.2, 5.3])
+# 5.15 through 5.4 at the present FLOOR_PRICE_READ_AT, read at 0.05 GiB steps
+# from 4.8 to 5.75 (5.1 is over the budget, 5.45 inside the fit target).
+@pytest.mark.parametrize("budget_gib", [5.1, 5.2, 5.3])  # inside the budget from 5.08, inside the fit target from 5.34
 def test_a_floor_inside_its_budget_is_the_preset_and_not_a_refusal(budget_gib):
     narrowed, bound = tc._budget_sizing(CARD, budget_gib)
     assert bound == "request"
@@ -566,9 +570,10 @@ def test_the_request_bound_flag_and_the_flagless_door_give_one_answer(
 # withholding is now smaller than the fit headroom, so the fit target sits
 # under the price throughout the band; the flat road's budget is the number
 # that would have admitted the floor.  At the present FLOOR_PRICE_READ_AT,
-# read at 0.02 GiB steps from 4.9 to 5.7: refused with the flat road's budget
-# above the price from 5.08 through 5.34, and the preset admitted from 5.36.)
-TILE_BAND = [5.30, 5.32, 5.34]
+# read at 0.02 GiB steps from 5.2 to 5.58: refused with the flat road's budget
+# above the price through 5.36, and the preset admitted from 5.38.  At the 3.0.20 price: refused through 5.34, admitted
+# from 5.36.)
+TILE_BAND = [5.28, 5.30, 5.32]
 
 
 @pytest.mark.parametrize("budget_gib", TILE_BAND)
@@ -598,7 +603,7 @@ def test_the_tile_roads_band_ends_where_its_own_budget_clears_the_price():
     """And it ends there rather than where the flat road's budget or the fit
     target does, which is the whole reason neither can be the number quoted."""
     plan = tc.plan_cyclone(cycle=CYCLE, point=POINT, sizing=CARD, hours=3,
-                           tiles="auto", nest_budget_gib=5.36)
+                           tiles="auto", nest_budget_gib=5.38)
     assert plan["nest"]["dimensions"] == list(tc.CHILD_DIMS)
 
 

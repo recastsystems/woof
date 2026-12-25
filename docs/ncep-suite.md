@@ -10,20 +10,24 @@ These files were out of gpuwm 3.0.11 to 3.0.13 and are back in 3.0.14.
 The three Rust programs below are not in the platform wheel. The first command that needs one downloads it from this
 release's bridge bundle and checks its size and SHA-256 (`woof fetch-bridges` stages all of them at once). In a source
 checkout, `cargo build --release -p rw-grib2export -p rw-ncep-products -p rw-href` under `tools/rustwx` builds them.
-Each can also be named by its variable: `WOOF_RW_RRFS_UPP`, `WOOF_RW_NCEP_PRODUCTS`, `GPUWM_RW_HREF`.
+Each can also be named by its variable: `WOOF_RW_RRFS_UPP`, `WOOF_RW_NCEP_PRODUCTS`, `WOOF_RW_HREF`.
 
 ## HiresW ARW
 
 The rows in `configs/ncep-hiresw/` are NCEP's hiresw.v8 ARW members (CONUS 3.2 km, Alaska, Hawaii and Puerto Rico 3 km)
 translated from NCEP's own namelists: WSM6, YSU, MM5 surface layer, Noah, RRTM longwave and Dudhia shortwave, no
-cumulus, 50 levels to 50 hPa. Set `start_time` and `[fetch].cycle` for the cycle you want.
+cumulus, 50 levels to 50 hPa.
 
 ```
-woof go configs/ncep-hiresw/hiresw_hi_arw.toml --grib2 --outdir runs
-python -m woof.ncep_suite.hiresw post --run runs/<run folder> --domain hi --cycle YYYYMMDDHH --out products
+woof hiresw run --domain hi --cycle 2026120812 --hours 48 --out hiresw
 ```
 
-`post` writes `hiresw.tCCz.arw_5km.fFF.<domain>.grib2` and `.idx` for f00-f48 on NOAA's grids, in NOAA's record order.
+This writes the row with your cycle to `hiresw/`, runs it (fetch, preparation, forecast and GRIB2, as `woof go` does)
+and puts the product files in `hiresw/hiresw.20261208/`. `--domain` is `conus`, `ak`, `hi` or `pr`; `--dry-run` prints
+the plan and fetches nothing. For a run that is already there, `woof hiresw post --run RUN --domain hi --cycle
+YYYYMMDDHH --out DIR` writes the product files alone.
+
+The product step writes `hiresw.tCCz.arw_5km.fFF.<domain>.grib2` and `.idx` for f00-f48 on NOAA's grids, in NOAA's record order.
 `rw_rrfs_upp` writes five records the run's own GRIB2 does not carry (LFTX, PLI, 4LFTX, HINDEX, ABSV 500 hPa);
 `rw_ncep_products` writes the product file from the table `woof/data/ncep_suite/hiresw_arw.json`. Records the run
 cannot make are left out and named with their reason in `<product>.receipts.jsonl` (in the 2026-11-06 runs, 10 per
@@ -35,20 +39,34 @@ source row) and the FV3 members.
 
 ## HREF-style CONUS ensemble products
 
+```
+woof href --cycle 2026120812 --hours 1-12 --out href
+```
+
+With nothing else named, the members are the newest HRRR and RRFS v1 runs and an older one of each (6 h for HRRR, 12 h
+for RRFS), read from NOAA's public files, only the records the products need. NOMADS keeps RRFS v1 for a few days only;
+an older cycle still has its HRRR members, and a member with no files is named and left out. The files are in
+`href/href.20261208/ensprod/`. Your own members join with `--local-root`: `--members hrrr,hrrr_lag6,arw --local-root
+hiresw` adds the CONUS run that `woof hiresw run --domain conus --out hiresw` wrote.
+
 `rw_href` writes the HREF v3 CONUS set `href.tCCz.conus.{mean,pmmn,sprd,prob,lpmm,avrg,eas}.fFF.grib2` from a 529-row
 table, with the regrid, means, spread, probabilities, neighbourhood probabilities and EAS on the card and the
-probability-matched means across all cores. Members are data rows (`tables/sources.json` in the crate): HRRR, RRFS,
-WOOF-NAM nests and HiresW ARW runs. `rw_href --help` lists the options.
+probability-matched means across all cores. Members are data rows (`woof/data/ncep_suite/href_sources.json`): HRRR, RRFS,
+WOOF-NAM nests and HiresW ARW runs.
 
 ## SREF grid 212
 
 ```
-python -m woof.ncep_suite.sref table
-python -m woof.ncep_suite.sref arw-config --cycle YYYYMMDDHH --out sref_arw.toml
-woof go sref_arw.toml
-woof-nam ensemble --roster sref_v7_nmb.json --runnable-only
-rw_href --grid 212 --layout sref --step 3 --bucket-h 3 --table sref_212_v7.tsv ...
+woof sref table
+woof sref run --cycle 2026120903 --hours 24 --members ctl,n1,p1 --out sref
 ```
+
+`table` prints the 26 members and which engine runs each. `run` writes the ARW members' configuration, runs them as one
+ensemble (`woof go`), writes each member's GRIB2 and then the ensemble files under
+`sref/sref.20261209/03/ensprod/`; without `--members` it runs all 13 ARW members, and `--dry-run` prints the plan. `woof
+sref products --run RUN --cycle 2026120903 --out sref` writes the files of a run that is already there. The NMMB half
+runs in WOOF-NAM: `woof sref nmb-roster --out sref_v7_nmb.json`, then `woof-nam ensemble --roster sref_v7_nmb.json
+--runnable-only`.
 
 The 26-member v7.1 roster is data (`woof/data/ncep_suite/sref_v7_members.v1.json`); 16 members run today (the other
 10 NMMB members need schemes not yet ported). Only the grid 212 mean, spread and probability files are made.

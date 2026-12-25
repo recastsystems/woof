@@ -144,6 +144,26 @@ def test_a_surveillance_sweep_takes_the_doppler_half_of_its_own_tilt():
     assert B._find_doppler_sweep(sur, [low, sur]) is low
 
 
+def test_the_wind_and_echo_halves_of_one_tilt_stay_together_at_close_tilts_and_repeats():
+    """Charleston scans 0.35 and 0.48 degree one after the other: at 0.2 degree the echo half of the one took the wind half of
+    the other. A tilt repeated in the volume took the correlation of whichever repeat was nearest to 0.001 degree, minutes away."""
+    s1, s2 = _volume().sweeps
+
+    def cut(half, elev, t):
+        s = replace(half, elev_deg_mean=elev)
+        s.timestamps_utc = np.full(NRAD, T0 + t)
+        return s
+
+    a1, a2, b1, b2 = cut(s1, 0.35, 0.0), cut(s2, 0.351, 33.0), cut(s1, 0.48, 50.0), cut(s2, 0.52, 83.0)
+    r1, r2 = cut(s1, 0.352, 200.0), cut(s2, 0.349, 230.0)
+    every = [a1, a2, b1, b2, r1, r2]
+    for echo, wind in ((a1, a2), (b1, b2), (r1, r2)):
+        assert B._find_doppler_sweep(echo, every) is wind
+        assert B._find_paired_rho(wind, every)[0] is echo.moments["RHO"]
+    assert B._find_paired_rho(b2, [a1, a2, b2])[0] is a1.moments["RHO"]          # its own half is missing: the nearest tilt
+    assert B._find_paired_rho(b2, [b2]) is None
+
+
 def test_the_band_of_no_wind_across_the_beam_stays(built):
     vr = built["vr"]
     north = (vr["beamAzimuthAngle"] > 355) | (vr["beamAzimuthAngle"] < 5)

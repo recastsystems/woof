@@ -219,6 +219,13 @@ def test_zero_out_matches_the_branch(config):
             # Default arithmetic: a negative subnormal input compares as -0
             # on the device, so the floor keeps it where the branch zeroes it.
             bad &= ~_tiny(fields[species])
+        else:
+            # MAX(x, 0.) of x = -0.0 is the compiler's choice: the fixture's
+            # -O0 build keeps -0.0, WRF's own -O2 build writes +0.0 and
+            # strict mode follows it (tests/test_strict_wrf461_seeds_20240521
+            # .py).  Only that sign, only where the input is -0.0.
+            minus_zero = fields[species].view(np.uint32) == 0x80000000
+            bad &= ~(minus_zero & (got == 0.0) & (want == 0.0))
         if bad.any():
             misses[species] = int(bad.sum())
     assert not misses, f"{config}: words differing from the branch {misses}"
@@ -371,7 +378,12 @@ def test_rrtmg_noaa_wrf39_cloud_form_matches_the_branch_rules(regime, monkeypatc
     meta = json.loads((RRTMG_FIXTURE / "regimes.json").read_text())
     woof = run_woof.run_regime(RRTMG_FIXTURE, meta, regime)
     want = _load("rrtmg_fork_cloud.npz")
-    graded = {"rthratenlw": "rthratenlw", "rthratensw_wrapper": "rthratensw",
+    # The published RTHRATENSW is the driver's RTHRATEN - RTHRATENLW, as in
+    # tests/test_rrtmg_legacy_column_oracle.py.
+    want[f"{regime}/rthratensw"] = np.subtract(
+        want[f"{regime}/rthraten"], want[f"{regime}/rthratenlw"],
+        dtype=np.float32)
+    graded = {"rthratenlw": "rthratenlw", "rthratensw": "rthratensw",
               "rthraten": "rthraten", "glw": "glw", "olr": "olr", "gsw": "gsw",
               "swdown": "swdown", "coszen": "coszen", "cldfra": "cldfra",
               "swddir": "swddir", "swddif": "swddif", "o3rad": "o3rad"}

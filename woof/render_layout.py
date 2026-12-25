@@ -126,10 +126,12 @@ LAYOUTS = (NESTED, FLAT)
 #: carries it, and the standalone preparation wheel stages this module
 #: but not :mod:`woof.first_products`.
 #:
-#: ``all`` is every NAMED product the frames can draw: the renderer leaves
-#: out the stored variables (``variables`` asks for those) and every window
-#: the run's last frame does not close.
-DEFAULT_RENDER_PRODUCTS = "all"
+#: ``standard`` is about thirty maps a forecaster opens first
+#: (:data:`woof.rustwx.STANDARD_MAPS`), without the ones that would be
+#: empty.  ``all`` is every NAMED product the frames can draw: the renderer
+#: leaves out the stored variables (``variables`` asks for those) and every
+#: window the run's last frame does not close.
+DEFAULT_RENDER_PRODUCTS = "standard"
 
 #: What ``--layout`` is when nobody says otherwise.
 DEFAULT_LAYOUT = NESTED
@@ -207,9 +209,9 @@ _HEAD = (r"(?:arwen|rustwx)_(?P<model>.+?)_(?P<date>\d{8})"
 _ENGINE_NAME = re.compile(rf"^{_HEAD}_(?P<tail>.+)$")
 
 #: The same grammar with the tail made OPTIONAL, which is what a
-#: delivered name has: :func:`delivered_name` takes the tail off, so the
-#: only thing left after ``f{NNN}`` is the exact-time suffix, or nothing
-#: at all.  Spelled from the same ``_HEAD`` fragment as ``_ENGINE_NAME``
+#: delivered name has: :func:`delivered_name` takes the domain off, so what
+#: is left after ``f{NNN}`` is the product, the exact-time suffix, both or
+#: neither.  Spelled from the same ``_HEAD`` fragment as ``_ENGINE_NAME``
 #: so the two cannot drift into disagreeing about what a frame is.
 _DELIVERED_NAME = re.compile(rf"^{_HEAD}(?P<rest>.*)$")
 
@@ -547,42 +549,42 @@ def _folder_tokens(name: str, *, domain: str | None,
         "rest")
 
 
+#: The longest product a delivered file name repeats from its folder.  A
+#: longer one (``var_geopotential_height_700hpa_38d0bbbc4b4b7e87``) stays in
+#: the folder's name alone, so a deep tree keeps under Windows' path ceiling.
+PRODUCT_IN_NAME_MAX = 40
+
+
+def _names_its_product(product: str) -> bool:
+    return len(product) <= PRODUCT_IN_NAME_MAX and not product.startswith("var_")
+
+
 def delivered_name(name: str, *, domain: str | None,
                    product: str | None) -> str:
-    """``name`` with the tokens its own folders already carry removed.
+    """``name`` as it is filed: what it is and when, without its domain.
 
     The engine writes ``arwen_<model>_<date>_<cycle>z_f<NNN>_<domain>_
-    <product>[_<exact-time>].png`` into one flat directory, where every
-    token has to be there because nothing else tells two files apart.
-    Filed into the layout, two of those tokens become the names of the
-    folders the frame is sitting in, and the picture then carries them
-    twice::
+    <product>[_<exact-time>].png`` into one flat directory.  Filed under
+    ``<domain>/<product>/<day>/`` the picture is named
+    ``arwen_wrf_20260820_00z_f000_composite_reflectivity.png``: a picture
+    saved, sent or opened by itself says which map it is, and the domain,
+    which every picture beside it shares, stays in the folder's name.
 
-        .../d01-12km/var_geopotential_height_700hpa_38d0bbbc4b4b7e87/
-            2026-08-20/arwen_wrf_20260820_0z_f000_d01-12km_var_
-            geopotential_height_700hpa_38d0bbbc4b4b7e87_valid_...png
+    A product longer than :data:`PRODUCT_IN_NAME_MAX`, or a stored variable
+    (``var_...``), is left to its folder as well.  Carrying
+    ``var_geopotential_height_700hpa_38d0bbbc4b4b7e87`` twice made a
+    measured delivery 310 characters, and while :func:`fs_path` lets WOOF-ArWen
+    write past MAX_PATH, Explorer, ``tar`` and a recipient's own script
+    refuse the path.
 
-    That is not untidiness, it is a delivery defect.  A real one measured
-    310 characters, and while :func:`fs_path` lets WOOF-ArWen write and read
-    past MAX_PATH, it does nothing for the tools the delivery is OPENED
-    with: Explorer, ``tar``, and the readers a recipient's own script
-    imports all refuse the path.  The picture is filed correctly and
-    cannot be opened, which is the same lost picture by a third route.
+    Done here, at the Python organisation step, and not in the engine:
+    ``--layout flat`` keeps the engine's own name byte for byte.
 
-    So the repeated pair comes off HERE, at the Python organisation step,
-    and not in the engine: the vendored crate stays byte-identical to its
-    campaign builds, and ``--layout flat`` -- where the folders spell
-    nothing and every token is essential -- keeps the v2.4.1 name
-    byte for byte.
-
-    What survives is the frame's own identity (model, cycle date, cycle
-    hour, lead) and the engine's exact-time suffix, which no folder
-    carries.  Names therefore stay collision-free: :func:`engine_name`
-    rebuilds the engine's name from the delivered one and its two
-    folders exactly, so two frames that differed before differ after.
-
-    A name the grammar cannot read, or one whose folders do not spell
-    what it carries, comes back unchanged.
+    The frame's identity (model, cycle date, cycle hour, lead) and the
+    engine's exact-time suffix always stay, so names are collision-free:
+    :func:`engine_name` rebuilds the engine's name from the delivered one
+    and its two folders exactly.  A name the grammar cannot read, or one
+    whose folders do not spell what it carries, comes back unchanged.
     """
 
     tokens = _folder_tokens(name, domain=domain, product=product)
@@ -591,6 +593,28 @@ def delivered_name(name: str, *, domain: str | None,
     head, repeated, rest = tokens
     if not rest.startswith(f"_{repeated}"):
         return Path(name).name
+    kept = f"_{product}" if _names_its_product(product) else ""
+    return head + kept + rest[len(repeated) + 1:] + Path(name).suffix
+
+
+def name_without_product(name: str, *, domain: str | None,
+                         product: str | None) -> str | None:
+    """The name this picture had before names carried their product, or ``None``.
+
+    A folder drawn by an older version holds
+    ``arwen_wrf_20260820_00z_f000.png``; drawn again, the new file takes that
+    one's place instead of standing beside it as a second copy.
+    """
+
+    if not product or not _names_its_product(product):
+        return None
+    tokens = _folder_tokens(engine_name(name, domain=domain, product=product),
+                            domain=domain, product=product)
+    if tokens is None:
+        return None
+    head, repeated, rest = tokens
+    if not rest.startswith(f"_{repeated}"):
+        return None
     return head + rest[len(repeated) + 1:] + Path(name).suffix
 
 
@@ -604,7 +628,9 @@ def engine_name(name: str, *, domain: str | None,
     -- ``--pair``'s matching key is the one in this tree -- computes it
     instead of being handed a name it can no longer recognise.
 
-    A name that already carries the pair is already the engine's, and
+    Reads both delivered forms, with the product in the name and (a folder
+    drawn before names carried it, or a long product) without.  A name that
+    already carries the domain and the product is already the engine's, and
     comes back unchanged; so does one the grammar cannot read.
     """
 
@@ -614,6 +640,9 @@ def engine_name(name: str, *, domain: str | None,
     head, repeated, rest = tokens
     if rest.startswith(f"_{repeated}"):
         return Path(name).name
+    if _names_its_product(product) and (
+            rest == f"_{product}" or rest.startswith(f"_{product}_")):
+        rest = rest[len(product) + 1:]
     return f"{head}_{repeated}{rest}{Path(name).suffix}"
 
 

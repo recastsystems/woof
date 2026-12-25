@@ -13,6 +13,12 @@ that of the benchmark record's own script, unchanged in result:
 * ``global``: (rank-0 ``forecast.integrate`` mark at step HOURS*n minus the mark at step n) / (HOURS - 1), with
   n = 3600/dt steps an hour, from ``timeline.jsonl``: hours 2 to HOURS, history writes inside the span included.
 
+A run with local time stepping (``--fullstep-local-timestep``) times its ``lts-macro`` records instead: a macro is the
+one interval in which every rate class has stepped the same model time (``base_steps`` x dt).  ``single-card`` is the
+warm mean macro wall over macros 6..N times 3600 / (base_steps x dt); ``regional`` runs from the start of the first
+macro of forecast hour 2.  Its class-step records are not dt steps (a rate-4 class steps 4 dt at once), so the
+fixed-step arithmetic on them is not a time per forecast hour.
+
 Standard library only.
 """
 
@@ -47,9 +53,61 @@ def _stages(timings: dict[str, Any], name: str) -> list[dict[str, Any]]:
     return [s for s in timings.get("stages", []) if s.get("stage") == name]
 
 
-def single_card(timings: dict[str, Any], dt: float) -> dict[str, Any]:
-    """Warm mean step (dycore-and-post-transport + outer-physics, steps 6..N) x 3600/dt."""
+def _macros(timings: dict[str, Any]) -> list[dict[str, Any]]:
+    return sorted(_stages(timings, "lts-macro"), key=lambda m: int(m.get("macro", 0)))
 
+
+def _macro_seconds(macros: list[dict[str, Any]], dt: float) -> tuple[int, float]:
+    counts = {int(m.get("base_steps") or 0) for m in macros}
+    if len(counts) != 1 or 0 in counts:
+        raise BenchRefusal("a local time stepping run's lts-macro records must all name one base_steps count; "
+                           f"these name {sorted(counts)}")
+    base = counts.pop()
+    return base, base * dt
+
+
+def _lts_facts(timings: dict[str, Any], base: int, dt: float) -> dict[str, Any]:
+    facts: dict[str, Any] = {"base_steps": base, "macro_model_seconds": base * dt}
+    stepping = _stages(timings, "lts-stepping")
+    row = stepping[-1] if stepping else {}
+    if row.get("top_rate") is not None:
+        facts["top_rate"] = int(row["top_rate"])
+    for key in ("seconds_per_forecast_hour", "warm_seconds_per_forecast_hour"):
+        if row.get(key) is not None:
+            facts[f"engine_{key}"] = round(float(row[key]), 3)
+    return facts
+
+
+def _single_card_lts(macros: list[dict[str, Any]], timings: dict[str, Any], dt: float) -> dict[str, Any]:
+    """Warm mean macro wall (macros 6..N) x 3600 / (base_steps x dt).
+
+    THE BREAKAGE THIS FIXES: on a run with local time stepping the fixed-step arithmetic read class steps as dt
+    steps and printed 21.28 s per forecast hour for the 96 -> 3 km zoom globe's LTS arm (149,322 cells, dt 18 s,
+    top rate 4, one card, 9 Dec 2026), 2.6 times under its own fixed-step arm (55.81), whose forecast stage wall was
+    only 1.26 times longer (399.7 s against 316.7 s)."""
+
+    base, seconds = _macro_seconds(macros, dt)
+    walls = [float(m["wall_seconds"]) for m in macros]
+    warm = walls[5:] if len(walls) > 10 else walls[1:]
+    if not warm:
+        raise BenchRefusal(f"single-card needs at least 2 LTS macros after the first; the run timed {len(walls)}")
+    first = 6 if len(walls) > 10 else 2
+    return {"statistic": "single-card", "s_per_fh": round(statistics.mean(warm) * 3600 / seconds, 3),
+            "warm_mean_macro_ms": round(statistics.mean(warm) * 1e3, 3),
+            "s_per_fh_median": round(statistics.median(warm) * 3600 / seconds, 3),
+            "macros": len(walls), "step_range": [first, len(walls)], "unit": "macros",
+            "local_time_stepping": _lts_facts(timings, base, dt),
+            "timed": (f"local time stepping: warm mean of lts-macro walls (every class step, the interface work and "
+                      f"the macro-boundary publishes), macros {first} to {len(walls)}, x 3600/({base} x dt)")}
+
+
+def single_card(timings: dict[str, Any], dt: float) -> dict[str, Any]:
+    """Warm mean step (dycore-and-post-transport + outer-physics, steps 6..N) x 3600/dt; on a run with local time
+    stepping, the warm mean macro wall (:func:`_single_card_lts`)."""
+
+    macros = _macros(timings)
+    if macros:
+        return _single_card_lts(macros, timings, dt)
     dy = [s["wall_seconds"] for s in _stages(timings, "dycore-and-post-transport")]
     op = [s["wall_seconds"] for s in _stages(timings, "outer-physics")]
     if not dy or not op:
@@ -67,9 +125,38 @@ def single_card(timings: dict[str, Any], dt: float) -> dict[str, Any]:
             "timed": f"warm mean of dycore-and-post-transport + outer-physics, steps {first} to {len(sc)}, x 3600/dt"}
 
 
-def regional(timings: dict[str, Any], dt: float) -> dict[str, Any]:
-    """Wall from the start of the first step of hour 2 to the end of the last publish, / (hours - 1)."""
+def _regional_lts(macros: list[dict[str, Any]], timings: dict[str, Any], dt: float) -> dict[str, Any]:
+    """Wall from the start of the first macro of hour 2 to the end of the last publish, / (hours - 1)."""
 
+    base, seconds = _macro_seconds(macros, dt)
+    per_hour = round(3600 / seconds)
+    n = len(macros)
+    if n < 2 * per_hour:
+        raise BenchRefusal(f"regional needs at least two whole forecast hours of macros ({2 * per_hour} of "
+                           f"{base} x {dt:g} s); the run timed {n}, so it has no second hour to time")
+    ends = [s["ended_utc"] for s in timings.get("stages", [])
+            if s.get("stage") == "publish-and-streams" and s.get("ended_utc")]
+    if not ends:
+        raise BenchRefusal("regional needs a history hour: native-runtime-timings.json has no "
+                           "'publish-and-streams' stage (run with --history-every-minutes 60)")
+    a = _stamp(macros[per_hour]["started_utc"])
+    z = max(_stamp(end) for end in ends)
+    hrs = n // per_hour
+    sfh = (z - a) / (hrs - 1)
+    return {"statistic": "regional", "s_per_fh": round(sfh, 2), "x_real": round(3600 / sfh, 1),
+            "macros": n, "step_range": [per_hour + 1, n], "unit": "macros",
+            "local_time_stepping": _lts_facts(timings, base, dt),
+            "timed": f"local time stepping: wall, hour 1 to {hrs} incl. history write, from lts-macro {per_hour + 1}",
+            "timed_utc": macros[per_hour]["started_utc"][11:19] + "-" + max(ends, key=_stamp)[11:19]}
+
+
+def regional(timings: dict[str, Any], dt: float) -> dict[str, Any]:
+    """Wall from the start of the first step of hour 2 to the end of the last publish, / (hours - 1); on a run with
+    local time stepping, from the first macro of hour 2 (:func:`_regional_lts`)."""
+
+    macros = _macros(timings)
+    if macros:
+        return _regional_lts(macros, timings, dt)
     dy = _stages(timings, "dycore-and-post-transport")
     op = [s["wall_seconds"] for s in _stages(timings, "outer-physics")]
     pb = _stages(timings, "publish-and-streams")
@@ -290,7 +377,9 @@ DESCRIPTION = (
     "dycore-and-post-transport + outer-physics over steps 6..N from native-runtime-timings.json, x 3600/dt.  "
     "regional: wall from the start of forecast hour 2 to the end of the last publish (hour 1 to the end, history "
     "writes included), from native-runtime-timings.json.  global: rank-0 forecast.integrate marks, hours 2 to the "
-    "run's last hour, from timeline.jsonl.  Without --statistic: single-card for a one-card run, else the run's "
+    "run's last hour, from timeline.jsonl.  A run with local time stepping is timed by its lts-macro records (every "
+    "class at the same model time): single-card is the warm mean macro wall over macros 6..N x 3600/(base steps x "
+    "dt), regional starts at the first macro of hour 2.  Without --statistic: single-card for a one-card run, else the run's "
     "kind (global-plan.json or regional-plan.json).  The recipe for each row is docs/benchmarks.md in the source "
     "distribution."
 )
@@ -316,7 +405,13 @@ def _text(result: dict[str, Any]) -> str:
     for label, key in (("file", "file"), ("dt", "dt_s"), ("cards", "cards"), ("mesh cells", "cells"),
                        ("levels", "levels"), ("suite", "suite")):
         lines.append(f"  {label}: {i.get(key) if i.get(key) is not None else 'not recorded in the run'}")
-    lines.append(f"  steps: {result['step_range'][0]} to {result['step_range'][1]}")
+    lines.append(f"  {result.get('unit', 'steps')}: {result['step_range'][0]} to {result['step_range'][1]}")
+    lts = result.get("local_time_stepping")
+    if lts:
+        engine = lts.get("engine_seconds_per_forecast_hour")
+        lines.append(f"  local time stepping: {lts['base_steps']} x dt a macro"
+                     + (f", top rate {lts['top_rate']}" if lts.get("top_rate") else "")
+                     + (f"; the run's own whole-loop figure {engine} s per forecast hour" if engine else ""))
     if "hours" in i:
         lines.append(f"  hours: 2 to {i['hours']}")
     versions = ", ".join(f"{k} {v}" for k, v in sorted(i["versions"].items())) or "not recorded in the run"

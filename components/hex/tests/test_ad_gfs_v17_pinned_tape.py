@@ -15,8 +15,10 @@ import weakref
 import numpy as np
 import pytest
 
-from woof.hex.ad import gfs_v17_window as W
-from woof.hex.ad.compiled import tape as T
+pytest.importorskip("cupy")  # the tape imports it; no card is used
+
+from woof.hex.ad import gfs_v17_window as W  # noqa: E402
+from woof.hex.ad.compiled import tape as T  # noqa: E402
 
 
 class _Event:

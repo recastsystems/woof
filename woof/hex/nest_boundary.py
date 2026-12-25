@@ -190,6 +190,8 @@ def _position_index(culled, parent):
 
 
 def _cut_history(job):
+    from .mpas_names import is_second_name
+
     source, destination, index = job
     temporary = Path(str(destination) + '.partial')
     with Dataset(source) as s, Dataset(temporary, 'w', format='NETCDF3_64BIT_DATA') as d:
@@ -197,6 +199,8 @@ def _cut_history(job):
             d.createDimension(name, len(index[name]) if name in index else (None if dim.isunlimited() else len(dim)))
         d.setncatts({k: s.getncattr(k) for k in s.ncattrs()})
         for name, var in s.variables.items():
+            if var.ndim > 2 and is_second_name(name, s.variables):
+                continue  # one 3-D field under two names (woof.hex.mpas_names): the cut holds it once
             dtype = np.int32 if var.dtype == np.int64 else var.dtype
             v = d.createVariable(name, dtype if dtype != str else 'S1', var.dimensions)
             v.setncatts({k: var.getncattr(k) for k in var.ncattrs() if k != '_FillValue'})

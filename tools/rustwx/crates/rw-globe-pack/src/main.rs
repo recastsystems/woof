@@ -56,8 +56,18 @@ impl Tape {
         Err(format!("{}: no valid time in its name or its Times", self.path.display()))
     }
     fn rain(&self, size: usize) -> Result<Vec<f64>> {
-        let mut a = self.plane("RAINNC", size)?;
-        if self.has("RAINC") { for (a, b) in a.iter_mut().zip(self.plane("RAINC", size)?) { *a += b; } }
+        let mut a = self.whole("RAINNC", size)?;
+        if self.has("RAINC") { for (a, b) in a.iter_mut().zip(self.whole("RAINC", size)?) { *a += b; } }
+        Ok(a)
+    }
+    /// A precipitation amount with what the run emptied into its bucket counter added back.
+    fn whole(&self, name: &str, size: usize) -> Result<Vec<f64>> {
+        let mut a = self.plane(name, size)?;
+        if let Some(counter) = rustwx_calc::buckets::counter_of(name).filter(|counter| self.has(counter)) {
+            let mm = self.file.attribute("BUCKET_MM").and_then(|a| a.as_f64());
+            rustwx_calc::buckets::refill(name, &mut a, &self.plane(counter, size)?, mm)
+                .map_err(|e| format!("{}: {e}", self.path.display()))?;
+        }
         Ok(a)
     }
     fn plane(&self, name: &str, size: usize) -> Result<Vec<f64>> {

@@ -27,9 +27,10 @@ proof pass explicitly; a run that matches it says so in its receipt.
 
 from __future__ import annotations
 
+from fractions import Fraction
 import math
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 
 #: Where the cited lines come from.
 REGISTRY_SOURCE = (
@@ -149,40 +150,102 @@ X4_RECORDED_SCHEDULE: Mapping[str, Any] = MappingProxyType({
 })
 
 
-def _clock_closes(dt: float, steps: int) -> bool:
-    """Whether every multiple of ``dt`` up to ``steps`` is exact in binary64.
+#: A default step is a whole number of these parts of a second.  THE BREAKAGE THIS PREVENTS: MPAS's clock reads the
+#: step as a binary32 number (mpas_timekeeping.F, framework_calendar_v842.interval_from_rkind), so 3.6 s is 3.59999990
+#: there and a thousand of them end at 00:59:59.99: the hour's file is named one second early and its alarms ring a
+#: step late.  A step on this grid is exact in binary32, and so is every sum of it for the first 72 hours and more.
+STEP_PARTS_PER_SECOND: int = 64
+#: What every default step divides: checkpoints, boundary files and a plain run's history stand on the hour.
+HOUR_SECONDS: float = 3600.0
 
-    The drivers advance ``time_seconds`` by adding ``config_dt`` and compare
-    it to ``step * dt`` every step, so a timestep whose multiples round
-    differently would stop a run mid-forecast on the clock check.
-    """
 
-    accumulated = 0.0
-    for step in range(1, steps + 1):
-        accumulated += dt
-        if accumulated != step * dt:
-            return False
-    return True
+def steps_under(limit_seconds: float, interval_seconds: float) -> Iterator[float]:
+    """Every step at or under ``limit_seconds`` that divides ``interval_seconds`` into whole steps, largest first."""
+    interval = Fraction(str(float(interval_seconds)))
+    count = max(1, math.ceil(float(interval_seconds) / float(limit_seconds) - 1.0e-9))
+    parts = interval * STEP_PARTS_PER_SECOND
+    while parts / count >= 1:
+        if (parts / count).denominator == 1:
+            yield float(interval / count)
+        count += 1
+
+
+def output_interval_seconds(history_every_minutes: Any = None, history_from_minutes: Any = None,
+                            hours: Any = None, *others: Any) -> float:
+    """The longest interval whose multiples hold every time a run must stand on: the hour, each history time, the
+    first of them, the run's end and any ``others`` in seconds (a coupling window)."""
+    seconds = [Fraction(str(float(value))) * scale
+               for value, scale in ((history_every_minutes, 60), (history_from_minutes, 60), (hours, 3600),
+                                    *((value, 1) for value in others)) if value]
+    shared = Fraction(int(HOUR_SECONDS))
+    for value in seconds:
+        if value > 0:
+            shared = Fraction(math.gcd(shared.numerator * value.denominator, value.numerator * shared.denominator),
+                              shared.denominator * value.denominator)
+    return float(shared)
+
+
+def fit_output(selection: Mapping[str, Any], interval_seconds: float) -> dict[str, Any]:
+    """A step nobody named, moved down to one that divides the run's own output times (``output_interval_seconds``).
+
+    THE BREAKAGE THIS PREVENTS: ``--history-every-minutes 5`` at 15 km was refused, because 300 s is not a whole
+    number of the mesh's 90 s steps; the run now takes 75 s and says so.  An explicit ``--dt`` or a namelist
+    ``config_dt`` is the user's and is not moved, and a step is never cut below half: an output interval that short
+    is refused by the door's schedule in its own words, not paid for in steps nobody asked for."""
+    out = dict(selection)
+    step, interval = float(out["dt_seconds"]), float(interval_seconds)
+    ratio = interval / step
+    if out.get("source") in ("explicit", "namelist") or abs(ratio - round(ratio)) <= 1.0e-9 * max(ratio, 1.0) \
+            and round(ratio) >= 1:
+        return out
+    fitted = next(steps_under(step, interval), None)
+    if fitted is None or fitted < step / 2.0:
+        return out
+    out.update(dt_seconds=fitted, output_fit={
+        "default_step_seconds": step, "interval_seconds": interval,
+        "rule": f"the largest step at or under {step:g} s that divides the run's {interval:g} s output times"})
+    return out
+
+
+def output_fit_line(selection: Mapping[str, Any]) -> str | None:
+    """What a run prints when :func:`fit_output` moved its step, else None."""
+    fit = selection.get("output_fit")
+    if not fit:
+        return None
+    return (f"woof hex: timestep {float(selection['dt_seconds']):.9g} s, under the {fit['default_step_seconds']:.9g} s "
+            f"default step: every output time of this run is a multiple of {fit['interval_seconds']:g} s and has to "
+            "fall on a step; --dt SECONDS runs a step of your choosing")
 
 
 def default_dt_seconds(
     nominal_dx_m: float,
     *,
     radiation_seconds: float = DEFAULT_RADIATION_SECONDS,
+    whole_radiation: bool = False,
 ) -> dict[str, Any]:
     """The timestep a bare run takes on a mesh, and how it was derived.
 
     ``6 s per km`` of the mesh's ``nominalMinDc`` (MPAS's own "nominal
     minimum distance between cell centers", which the bind checks against
-    the static file FP32-exactly), rounded DOWN to the largest whole number
-    of seconds that divides the radiation interval into a whole number of
-    steps.  15 km -> 90 s, 30 km -> 180 s, 60 km -> 360 s, 25 km -> 150 s,
-    3 km -> 18 s, 937.5 m -> 5 s.  120 km gives 600 s rather than the
-    Registry's 720 s, because 720 s does not divide the 1800 s radiation
-    interval and hex calls radiation on whole steps (the sealed physics
-    constructor refuses a cadence that is not one).  Only a mesh finer than
-    about 170 m, where no whole second fits, falls back to an exact
-    fractional divisor.  The stability check at bind
+    the static file FP32-exactly), rounded down to the largest step that
+    divides the hour (:data:`STEP_PARTS_PER_SECOND` says which fractions of
+    a second it may hold).  120 km -> 720 s (the Registry's own value),
+    60 km -> 360 s, 30 km -> 180 s, 15 km -> 90 s, 3.75 km -> 22.5 s,
+    3 km -> 18 s, 937.5 m -> 5.625 s, 750 m -> 4.5 s, 250 m -> 1.5 s.  The
+    door then moves it onto the run's own output times
+    (:func:`fit_output`).
+
+    THE COST THIS REMOVES: until 0.7.15 the step was the largest whole
+    second that divided the 1800 s radiation interval, so a 250 m run took
+    1 s (half as many steps again), 400 m 2 s, 750 m 4 s, 3.75 km 20 s and
+    120 km 600 s.  Radiation does not need it: MPAS's alarm rings on the
+    first step at or after its time (mpas_timekeeping.F:876-985), and the
+    ArWen-physics route calls it every MAX(NINT(interval/dt), 1) steps, as
+    WRF does.
+
+    ``whole_radiation`` keeps the step a divisor of the radiation interval
+    as well, for a caller whose window has to start on a radiation call (the
+    derivative doors).  The stability check at bind
     (woof.hex.timestep_admission) then measures the result against the
     mesh's real dcEdge.
     """
@@ -195,46 +258,78 @@ def default_dt_seconds(
         raise ValueError(
             f"radiation_seconds={radiation_seconds!r} must be finite and positive")
     target = SECONDS_PER_KM * dx / 1000.0
-    rejected: list[float] = []
-    chosen: float | None = None
-    whole = min(int(math.floor(target + 1.0e-9)), int(math.floor(cadence)))
-    for seconds in range(whole, 0, -1):
-        if cadence % seconds == 0.0:
-            chosen = float(seconds)
-            break
+    interval = output_interval_seconds(None, None, None, cadence) if whole_radiation else HOUR_SECONDS
+    chosen = next(steps_under(min(target, cadence), interval), None)
     if chosen is None:
-        count = max(1, math.ceil(cadence / target - 1.0e-12))
-        while count <= int(cadence) * 4096:
-            candidate = cadence / count
-            if candidate <= target * (1.0 + 1.0e-12):
-                if _clock_closes(candidate, max(1, int(round(86_400.0 / candidate)))):
-                    chosen = candidate
-                    break
-                rejected.append(candidate)
-            count += 1
-    if chosen is None:  # pragma: no cover - a positive cadence always has 1/2^k divisors
-        raise ValueError(f"no timestep divides {cadence:g} s below {target:g} s")
+        raise ValueError(f"no timestep of at least 1/{STEP_PARTS_PER_SECOND} s divides {interval:g} s below {target:g} s")
+    calls = cadence / chosen
     return {
         "dt_seconds": float(chosen),
         "source": "mesh",
         "rule": (
             f"{SECONDS_PER_KM:g} s per km of nominalMinDc ({dx:g} m -> "
-            f"{target:g} s), rounded down to divide the {cadence:g} s "
-            f"radiation interval ({int(round(cadence / chosen))} steps)"
+            f"{target:g} s), rounded down to divide {interval:g} s "
+            f"({int(round(interval / chosen))} steps); radiation every {cadence:g} s "
+            + (f"is {int(round(calls))} steps" if abs(calls - round(calls)) <= 1.0e-9 * max(calls, 1.0)
+               else f"runs on the step nearest it ({calls:.4g} steps)")
         ),
         "nominal_dx_m": dx,
         "target_seconds": target,
         "radiation_seconds": cadence,
-        "rejected_for_clock_closure": rejected,
         "citation": REGISTRY_DEFAULTS["config_dt"]["citation"],
     }
+
+
+#: From this finest spacing up a run keeps MPAS-A's 30 minutes between radiation calls.
+RADIATION_COARSE_FROM_M: float = 5000.0
+#: The class ladder's ceiling of the full-step local time steps (``--fullstep-lts-max-rate``'s default).
+_LTS_MAX_RATE = 8
+
+
+def radiation_seconds_for(nominal_dx_m: float | None, dt_seconds: float | None = None) -> float:
+    """The seconds between radiation calls a run that names none takes on a mesh of this finest spacing.
+
+    30 minutes, MPAS-A's Registry default, at 5 km and coarser.  Finer cells carry clouds that form and move within
+    minutes: 15, 12 or 10 minutes from 2 km to 5 km (the longest that fits), 10, 12 or 15 minutes under 2 km (the
+    shortest that fits), as NOAA's own decks do (rrfs-workflow config.meshdep: 15 min at 3 km, 10 min at 1.25 km).
+    An interval fits when the run's step divides it, and the coarsest class step of a local-time-step run does too,
+    and when it leaves the default step what it is at 30 minutes; 3 km takes 12 minutes with its 18 s step.
+
+    THE BREAKAGE THIS PREVENTS (0.7.14 and earlier): a 1 km region recomputed its sunshine twice an hour, so ground
+    under a cloud that had moved on stayed in its shade for up to half an hour."""
+
+    dx = None if nominal_dx_m is None else float(nominal_dx_m)
+    if dx is None or not math.isfinite(dx) or dx <= 0.0 or dx >= RADIATION_COARSE_FROM_M:
+        return DEFAULT_RADIATION_SECONDS
+    base = float(dt_seconds) if dt_seconds else float(default_dt_seconds(dx)["dt_seconds"])
+    top = _LTS_MAX_RATE * float(lts_class_clock_dt(
+        {"dt_seconds": base, "source": "mesh"}, max_rate=_LTS_MAX_RATE,
+        events={"radiation": DEFAULT_RADIATION_SECONDS})["dt_seconds"])
+
+    def whole(seconds: float, unit: float) -> bool:
+        return abs(seconds / unit - round(seconds / unit)) <= 1.0e-9 * (seconds / unit)
+
+    candidates = [seconds for seconds in ((900.0, 720.0, 600.0) if dx >= 2000.0 else (600.0, 720.0, 900.0))
+                  if whole(seconds, base) and (dt_seconds or
+                                               default_dt_seconds(dx, radiation_seconds=seconds)["dt_seconds"] == base)]
+    return next((seconds for seconds in candidates if whole(seconds, top)),
+                candidates[0] if candidates else DEFAULT_RADIATION_SECONDS)
+
+
+def named_step_seconds(requested: Any) -> float | None:
+    """The seconds a ``--dt`` request names, or None when the run takes the default or its row's step."""
+    try:
+        value = float(str(requested).strip())
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) and value > 0.0 else None
 
 
 def lts_class_clock_dt(selection: dict[str, Any], *, max_rate: int, events: dict[str, float]) -> dict[str, Any]:
     """The default step moved down so full-step LTS's coarsest class step lands on every event.
 
     THE BREAKAGE THIS PREVENTS (multi-zoom run3, 2026-10-26, 60 km globe with 3.75/7.5/15 km zones): the default
-    step for the 3.75 km cells is 20 s, the coarsest class steps 8 x 20 = 160 s, which does not divide the 1800 s
+    step for the 3.75 km cells was 20 s, the coarsest class steps 8 x 20 = 160 s, which does not divide the 1800 s
     radiation interval, so full-step LTS refused every bare run on that mesh ("not a whole number of the coarsest
     class step") and the user had to find 18.75 s by hand.  Only a DEFAULT step is moved (an explicit ``--dt``
     or a namelist ``config_dt`` is the user's and is still refused by the class clock if it misses): the largest

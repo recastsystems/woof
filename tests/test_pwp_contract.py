@@ -30,6 +30,18 @@ def test_pwp_inventory_has_independent_ocean_axis():
     assert ocean_input_fields(cfg,{'OM_TMP':marker})=={'ocean_initial':{'om_tmp':marker}}
 
 
+@pytest.mark.parametrize('mode',('strict','fast'))
+def test_the_digits_below_one_word_are_counted_only_where_they_are_kept(monkeypatch,mode):
+    from woof import numerics
+    from woof.core.preflight import physics_array_shapes
+    from woof.ocean.mixed_layer import PWP_CARRY,SLAB_CARRY,memory_planes
+    monkeypatch.setattr(numerics,'_mode',mode)
+    pwp,slab=(run_config(sf_ocean_physics=option,ocean_levels=19) for option in (2,1))
+    kept={key[7:]:shape for cfg in (pwp,slab) for key,shape in physics_array_shapes(cfg).items() if key[7:] in PWP_CARRY+SLAB_CARRY}
+    assert kept==({} if mode=='strict' else {**dict.fromkeys(PWP_CARRY,(19,pwp.ny,pwp.nx)),**dict.fromkeys(SLAB_CARRY,(pwp.ny,pwp.nx))})
+    assert memory_planes(19)==(18 if mode=='strict' else 20)*19+8
+
+
 def test_off_identity_omits_every_new_ocean_control():
     values=dataclasses.asdict(run_config())
     drop_inert_ocean(values)

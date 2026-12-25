@@ -197,11 +197,13 @@ def replay(*, router, network, runoff, reservoirs, manifest):
                      r['inflow'], r['lateral'], np.float32(router.dt_seconds),
                      np.float64(router.dt_seconds), r['height'], r['initial_height'],
                      r['levelpool_release'], r['levelpool_height'], r['clock'], r['release'],
-                     r['assimilated'], r['dynamic_type'], r['active_source'])
+                     r['assimilated'], r['dynamic_type'], r['active_source'],
+                     *reservoirs._stage_args)
     else:
         f32, f64, i32 = cp.zeros(1, cp.float32), cp.zeros(1, cp.float64), cp.zeros(1, cp.int32)
         reservoir = (np.int32(0), f32, f32, f32, f32, np.float32(router.dt_seconds),
-                     np.float64(router.dt_seconds), f32, f32, f32, f32, f64, f64, f64, i32, i32)
+                     np.float64(router.dt_seconds), f32, f32, f32, f32, f64, f64, f64, i32, i32,
+                     np.uintp(0), np.uintp(0))
     ring = cp.empty((SLOTS, n, 3), cp.float32)
     done = cp.empty_like(done_initial)
     tasks = int(order.size)
@@ -251,7 +253,7 @@ def replay(*, router, network, runoff, reservoirs, manifest):
                 m['upstream_offsets'], m['upstream_indices'], down_offsets, downstream,
                 m['parameters'], m['lateral'], m['boundary_previous'], m['boundary_current'],
                 m['previous'], m['state'], m['diagnostics'], ring, np.int32(SLOTS), done,
-                order, kind, np.int32(tasks), node_indices, *reservoir)
+                order, kind, np.int32(tasks), node_indices, *reservoir, *router._segment_args)
         began, ended = cp.cuda.Event(), cp.cuda.Event()
         began.record(stream)
         kernel.function((blocks,), (BLOCK,), args, stream=stream, enable_cooperative_groups=True)

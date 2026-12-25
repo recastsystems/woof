@@ -287,6 +287,8 @@ def test_the_diff6_rows_reach_the_tendency_with_no_map_factor():
     for _slot, tend, _msf in _ROWS:
         name, c1, c2, stag = rows[tend]
         f0 = cp.asnumpy(getattr(state, name)).astype(np.float64)
+        if name == "thp0":            # over terrain WRF's filter differences theta itself, not its departure from the base
+            f0 = f0 + cp.asnumpy(state.thb).astype(np.float64)
         ref = np_diff6(f0, mu_t, cp.asnumpy(c1), cp.asnumpy(c2),
                        factor, cfg.dt, cfg.diff_6th_opt, stagger=stag)
         scale = max(float(np.max(np.abs(ref))), 1.0e-10)

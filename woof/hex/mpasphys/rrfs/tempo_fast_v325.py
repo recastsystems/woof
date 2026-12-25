@@ -11,7 +11,8 @@ statistics); the layers are tempo_v303's, unchanged, in its order:
 2. TEMPO's own binary64 in binary32 (tempo_fastdp_v303.fast_dp_source);
 3. no binary64 at all: binary32 blob, constant-bank parameters, CUDA binary32 intrinsics
    (tempo_allfloat_v303.all_float_source);
-4. graupel traces below 1e-9 kg/kg absent (tempo_tinymass_v303.tiny_mass_source, WOOF_HEX_TEMPO_TINY_MASS).
+4. TEMPO's own test for a trace of graupel, unless WOOF_HEX_TEMPO_TINY_MASS names the coarser one
+   (tempo_tinymass_v303.tiny_mass_source).
 
 The (level, cell) phase kernels (tempo_phase_v325, the v3.0.3 split carried over) run this fast column by
 default; WOOF_HEX_TEMPO_PHASE=0 keeps the warp kernel.
@@ -131,6 +132,6 @@ def _fast_column(column: str, tiny: str) -> str:
 
 
 def fast_column(column: str) -> str:
-    """The fast v3.2.5 column: register sedimentation, binary32 arithmetic, all-float layer, tiny graupel."""
-    import os
-    return _fast_column(column, os.environ.get("WOOF_HEX_TEMPO_TINY_MASS", "graupel").strip().lower())
+    """The fast v3.2.5 column: register sedimentation, binary32 arithmetic, all-float layer."""
+    from woof.hex.mpasphys.rrfs.tempo_tinymass_v303 import named
+    return _fast_column(column, named())

@@ -3,6 +3,7 @@ Param| Type |Level1|Level2| Name     | Units   | Description                    
 -----+------+------+------+----------+---------+-----------------------------------------+-----------------------+
   11 |   1  |   0  |      | SKINTEMP | K       | Skin temperature                        |  0  |  0  |  0  |   1 |
   91 |   1  |   0  |      | SEAICE   | fraction| Sea ice area fraction                   | 10  |  2  |  0  |   1 |
+  92 |   1  |   0  |      | ICETK    | m       | Sea-ice thickness, as published         | 10  |  2  |  1  |   1 |
   81 |   1  |   0  |      | LANDSEA  | flag    | Land sea flag                           |  2  |  0  |  0  |   1 |
   66 |   1  |   0  |      | SNOWH    | m       | Physical snow depth                     |  0  |  1  | 11  |   1 |
 -----+------+------+------+----------+---------+-----------------------------------------+-----------------------+

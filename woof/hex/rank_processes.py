@@ -2,7 +2,7 @@
 
 THE BREAKAGE THIS PREVENTS: same-host ranks ran as threads of one process, so on an ordinary CPython (with the GIL)
 every rank's Python kernel-launch work shared one interpreter lock.  On 8x RTX 5090 (2026-10-28; 286,530-cell zoom
-globe, convection_permitting, fast numerics, a plain ``pip install woof hex`` on Python 3.12) 2 cards ran
+globe, convection_permitting, fast numerics, a plain ``pip install recast-woof`` on Python 3.12) 2 cards ran
 0.513 s/step, 4 cards 0.699 s/step and 8 cards about 7 s/step: more cards were slower, and nothing said why.  With
 one process per card each rank has its own interpreter, whatever the Python build.  It needs no MPI, no mpi4py and
 no second Python.
@@ -81,6 +81,11 @@ def memfd(name: str, size: int) -> int:
         os.close(fd)
         raise
     return fd
+
+
+#: What rank threads cost, said where a run uses them (docs/manual/12-same-host-ranks.md has the run).
+THREADS_ARE_SLOW = ("That is slower than one card: a 1 km region ran 1.03 s a step on two cards as threads, 0.50 s on "
+                    "one card and 0.27 s on two cards as processes")
 
 
 def supported() -> tuple[bool, str]:

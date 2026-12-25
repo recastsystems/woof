@@ -27,7 +27,7 @@ import numpy as np
 SWEEPS_SCHEMA = "gpuwm-obs.radar-sweeps.v1"
 
 #: The same pack, plus a ``|u1`` censor plane beside every moment plane.
-#: Written only when ``rw_nexrad decode --censor-flags`` was asked for.
+#: ``rw_nexrad decode`` writes it unless ``--no-censor-flags`` is given.
 #:
 #: A distinct schema string rather than an optional key inside v1, because
 #: the two files make different claims about the same bytes.  In a v1 pack a

@@ -4,6 +4,11 @@
 #define OCEAN_LEVELS 30
 #endif
 #define L OCEAN_LEVELS
+// OCEAN_CARRY (fast numerics; ocean/mixed_layer/__init__.py defines it): temperature and salinity are held to more
+// digits than one binary32 word. TLO and SLO carry what OM_TMP and OM_S round away, and a column is mixed in departures
+// from its own surface value. One word cannot hold the ocean's change: at 300 K it moves in steps of 3.05e-5 K, and
+// 150 W m-2 out of a 50 m mixed layer cool it by 1.3e-5 K in an 18 s step. With one word, as in WRF, a mixed layer
+// losing 150 W m-2 for two days did not cool at all (0.121 K is right), and evaporation added no salt.
 __device__ float sigma(float tt,float s) {
  float t=tt-273.15f,sg=((6.76786136e-6f*s-4.8249614e-4f)*s+0.814876577f)*s-0.0934458632f;
  return ((((-1.43803061e-7f*t-1.98248399e-3f)*t-0.545939111f)*t+4.53168426f)*t)/(t+67.26f)
@@ -96,10 +101,21 @@ extern "C" __global__ void pwp_column(
  const float *base,const float *zall,const float *trall,const float *srall,
  const float *hfx,const float *lh,const float *sw,const float *lw,const float *qfx,
  const float *ust,const float *ua,const float *va,const float *rhoair,const float *f,const float *land,
- const float *ice_mask,float *tend,int *status,float dt,float stage_dt,float stbolt,int coupled_ice,int n){
+ const float *ice_mask,float *tend,int *status,
+#ifdef OCEAN_CARRY
+ float *tlo,float *slo,int last,
+#endif
+ float dt,float stage_dt,float stbolt,int coupled_ice,int n){
  int i=blockDim.x*blockIdx.x+threadIdx.x;if(i>=n||land[i]<=1.5f)return;
  float t[L],s[L],u[L],v[L],r[L],z[L],ri[L-1];
+#ifdef OCEAN_CARRY
+ const float tsurf=base[i],ssurf=base[n*L+i];float *low[2]={tlo,slo},was[2][L],gain[2][L];
+ for(int k=0;k<L;k++){int q=k*n+i;t[k]=(base[q]-tsurf)+tlo[q];s[k]=(base[n*L+q]-ssurf)+slo[q];gain[0][k]=gain[1][k]=0.f;
+  u[k]=base[2*n*L+q];v[k]=base[3*n*L+q];z[k]=zall[q];}
+#else
+ const float tsurf=base[i];
  for(int k=0;k<L;k++){int q=k*n+i;t[k]=base[q];s[k]=base[n*L+q];u[k]=base[2*n*L+q];v[k]=base[3*n*L+q];z[k]=zall[q];}
+#endif
  float tr=trall[i],sr=srall[i],dr=sigma(tr,sr)+1000.f;
  float alpha=sigma(tr+0.5f,sr)-sigma(tr-0.5f,sr),beta=sigma(tr,sr+0.5f)-sigma(tr,sr-0.5f);
  // Where the sea-ice step set this column's surface fluxes (ice present), it
@@ -116,11 +132,22 @@ extern "C" __global__ void pwp_column(
   // Two solar bands; longwave is absorbed at the surface, not at 20 m.
   float heat=sw[i]*(0.62f*(expf(-z1/1.5f)-expf(-z[k]/1.5f))
                   +0.38f*(expf(-z1/20.f)-expf(-z[k]/20.f)));
-  if(k==0)heat+=lw[i]-lh[i]-hfx[i]-stbolt*t[0]*t[0]*t[0]*t[0];
+  if(k==0)heat+=lw[i]-lh[i]-hfx[i]-stbolt*tsurf*tsurf*tsurf*tsurf;
+#ifdef OCEAN_CARRY
+  gain[0][k]=dt*heat/(dz*1024.f*4183.3f);
+#else
   t[k]+=dt*heat/(dz*1024.f*4183.3f);
+#endif
  }
+#ifdef OCEAN_CARRY
+ gain[1][0]=(ssurf+s[0])*qfx[i]*dt/(1024.f*z[0]);
+ // Mixing moves what the layers hold after the surface forcing; the forcing itself goes into the tendency unrounded.
+ for(int k=0;k<L;k++){was[0][k]=t[k]+=gain[0][k];was[1][k]=s[k]+=gain[1][k];
+  r[k]=alpha*t[k]+beta*s[k];} // every use of r below is a difference between layers
+#else
  s[0]+=s[0]*qfx[i]*dt/(1024.f*z[0]);
  for(int k=0;k<L;k++)r[k]=dr+alpha*(t[k]-tr)+beta*(s[k]-sr);
+#endif
  int ml=1;
  for(int k=1;k<L;k++){if(r[k]>r[k-1])break;if(r[k]<r[k-1]){ml=k+1;mix(r,z,ml);}}
  if(ml>1){mix(t,z,ml);mix(s,z,ml);mix(u,z,ml);mix(v,z,ml);mix(r,z,ml);}
@@ -147,7 +174,17 @@ extern "C" __global__ void pwp_column(
  rotate(u,v,sa,ca);mlout[i]=depth_mld(z,mld(r));
  float *out[4]={tout,sout,uout,vout};const float *a[4]={t,s,u,v};
  for(int j=0;j<4;j++)for(int k=0;k<L;k++){
-  int q=k*n+i,off=j*n*L+q;tend[off]+=(a[j][k]-base[off])/dt;
+  int q=k*n+i,off=j*n*L+q;
+#ifdef OCEAN_CARRY
+  if(j<2){
+   tend[off]+=((a[j][k]-was[j][k])+gain[j][k])/dt;
+   float add=low[j][q]+stage_dt*tend[off],value=base[off]+add;out[j][q]=value;
+   if(last)low[j][q]=add-(value-base[off]);
+   if(!isfinite(value))atomicOr(status,2);
+   continue;
+  }
+#endif
+  tend[off]+=(a[j][k]-base[off])/dt;
   float value=base[off]+stage_dt*tend[off];out[j][q]=value;if(!isfinite(value))atomicOr(status,2);
  }
  for(int k=0;k<L;k++){int q=k*n+i;density[q]=dr+alpha*(tout[q]-tr)+beta*(sout[q]-sr);}

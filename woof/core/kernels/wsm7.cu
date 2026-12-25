@@ -972,7 +972,12 @@ __device__ void wsm7_column_impl(
                 if (qik > 0.0f && ifsat != 1) {
                     pidep = (((4.0f * diameter) * xnik) * (rh2 - 1.0f)) / work1_2;
                     const float supice = satdt - prevp;
+#ifdef WSM_TRACE_ICE_SUBLIMES
+                    // see wsm6.cu: a trace of ice has no size, so its rate has no sign
+                    if (rh2 < 1.0f) {
+#else
                     if (pidep < 0.0f) {
+#endif
                         pidep = wmax(wmax(pidep, satdt / 2.0f), supice);
                         pidep = wmax(pidep, -qik / dtcld);
                     } else {

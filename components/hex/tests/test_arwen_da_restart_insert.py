@@ -118,7 +118,7 @@ def _payload(step, valid_time):
     state, saved = _carried(step)
     return {"schema": forecast.CHECKPOINT_SCHEMA, "step": int(step), "label": valid_time.replace(":", "."),
             "valid_time": valid_time, "dt_seconds": DT, "n_cells": N_CELLS, "n_edges": N_EDGES, "state": state,
-            "saved_diagnostics": saved, "backend_state": {}, "stochastic": None, "gf_dynamics_tendencies": None,
+            "saved_diagnostics": saved, "backend_state": {"seam": {"arrays": {}, "scalars": {}}}, "stochastic": None, "gf_dynamics_tendencies": None,
             "atmosphere_fingerprint": {"step": int(step)}, "backend_fingerprint": {}}
 
 
@@ -152,7 +152,7 @@ def run_loop(monkeypatch, out, cycling, schedule, *, stop_at, write_background):
     out.mkdir(parents=True, exist_ok=True)
     driver = NS(atmosphere=NS(state=NS(time_seconds=0.0), saved=NS()), cache=object(),
                 config=NS(config_dynamics_split_steps=1))
-    stack = {"driver": driver, "backend": NS(restart_state=lambda: {}), "physics_geometry": None,
+    stack = {"driver": driver, "backend": NS(restart_state=lambda: {"seam": {"arrays": {}, "scalars": {}}}), "physics_geometry": None,
              "prep_geometry": None, "f000_surface_diagnostics": None}
     monkeypatch.setattr(forecast.proof, "_construct_device_stack", lambda **kwargs: stack)
     monkeypatch.setattr(cuda_driver_lts, "attach_local_timestep", lambda *args, **kwargs: None)

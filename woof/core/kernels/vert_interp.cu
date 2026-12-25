@@ -295,6 +295,10 @@ void wrf_real_vertical_interpolate(const real* __restrict__ field,
             real b = __fsub_rn(xt, x[loop + 1]);
             if (__fmul_rn(a, b) <= 0.0f) { found = loop; break; }
         }
+        // A target within a rounding of the deepest pressure can come out of a
+        // binary32 logarithm just above it. The pressures decide: it is in
+        // the lowest bracket. It fell in none, and the cell became a NaN.
+        if (found < 0 && pt <= bottom_pressure && xt > x[0]) found = 0;
         previous_window = found < 0 ? 0 : found;
         real result;
         if (found < 0) {

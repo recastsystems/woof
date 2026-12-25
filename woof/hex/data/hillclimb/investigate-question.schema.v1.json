@@ -113,7 +113,8 @@
             "rain_centroid_lon",
             "rain_centroid_lat",
             "t2m_box",
-            "wind10_max"
+            "wind10_max",
+            "wind10_mean"
           ]
         },
         "direction": {

@@ -44,9 +44,9 @@ export WOOF_HEX_RW_WRFBATCH=OWNED_RENDERER_DIR/rw_wrfbatch
 export WOOF_ENSEMBLE_RENDERER=OWNED_RENDERER_DIR/rw_ensbatch
 ```
 
-The renderer build applies `0002-s2s-energy-scales.patch` only to its private
-source copy and builds both renderers. The patch reads per-field declared scale
-metadata from the aggregate. The route checks the renderer ABI for this feature.
+The renderer build applies `engine-patches/renderer.patch` to a private source
+copy and builds both renderers. They read per-field declared scale metadata from
+the aggregate. The route checks the renderer ABI for this feature.
 All maps go through `woof.rustwx.run_ensemble_product_renderer`.
 An explicit positive `RAYON_NUM_THREADS` caps the route's CPU budget within the
 process affinity. The route preserves a launcher's smaller thread allocation.

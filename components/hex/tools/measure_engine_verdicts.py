@@ -244,7 +244,11 @@ class WheelStore:
             raise SystemExit(
                 f"{entry['filename']}: downloaded bytes do not hash to the "
                 f"digest PyPI publishes for them")
-        target.write_bytes(payload)
+        # whole or not at all: two measurements may share a cache.  THE BREAKAGE THIS PREVENTS (20 Dec 2026): one read a
+        # wheel the other was still writing and stopped with "File is not a zip file", which read as a pin that had moved
+        part = target.with_name(f"{target.name}.{os.getpid()}.part")
+        part.write_bytes(payload)
+        os.replace(part, target)
         return target
 
 

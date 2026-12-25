@@ -788,17 +788,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     scope = commands.add_parser("scope", help="export the trusted receiver's typed mapping")
-    scope.add_argument("--receiver", type=Path, required=True)
+    scope.add_argument("--receiver", type=Path, required=True,
+                       help="the trusted local receiver tool whose mapping is exported")
     emit = commands.add_parser("emit", help="capture scoped immutable old/new Git snapshots")
-    for flag in ("repo", "scope"):
-        emit.add_argument("--" + flag, type=Path, required=True)
+    for flag, text in (("repo", "the Git repository holding the new snapshot"),
+                       ("scope", "the scope JSON that the scope command wrote")):
+        emit.add_argument("--" + flag, type=Path, required=True, help=text)
     emit.add_argument("--old-repo", type=Path, help="read the old endpoint from a separate public mirror")
-    for flag in ("old", "new", "old-version", "new-version"):
-        emit.add_argument("--" + flag, required=True)
+    for flag, text in (("old", "the Git revision of the old snapshot"),
+                       ("new", "the Git revision of the new snapshot"),
+                       ("old-version", "the release version the old snapshot is"),
+                       ("new-version", "the release version the new snapshot is")):
+        emit.add_argument("--" + flag, required=True, help=text)
     check = commands.add_parser("verify-git", help="check named Git objects, not publisher approval")
-    check.add_argument("--manifest", type=Path, required=True)
-    check.add_argument("--repo", type=Path, required=True)
-    check.add_argument("--old-repo", type=Path)
+    check.add_argument("--manifest", type=Path, required=True, help="the release manifest that emit wrote")
+    check.add_argument("--repo", type=Path, required=True, help="the Git repository holding the new snapshot")
+    check.add_argument("--old-repo", type=Path,
+                       help="a separate repository holding the old snapshot (default: --repo)")
     review = commands.add_parser("review", help="measure the actual pairs; never merge physics")
     classify = commands.add_parser("classify", help="retain authored classifications and retirement acknowledgements")
     candidate = commands.add_parser("candidate", help="export a newly validated legacy registry candidate")
@@ -807,29 +813,39 @@ def build_parser() -> argparse.ArgumentParser:
     for cmd in (scope, emit, review, classify, candidate, feedback):
         cmd.add_argument("--out", type=Path, help="new output path; otherwise allocate a new owned generation")
     for cmd in (review, candidate, feedback, verify):
-        cmd.add_argument("--manifest", type=Path, required=True)
-        cmd.add_argument("--receiver", type=Path, required=True)
+        cmd.add_argument("--manifest", type=Path, required=True, help="the release manifest that emit wrote")
+        cmd.add_argument("--receiver", type=Path, required=True, help="the trusted local receiver tool")
         cmd.add_argument("--expected-release-id", required=True,
                          help="independent trusted id, not an id copied from received JSON")
     for cmd in (review, candidate, feedback):
-        cmd.add_argument("--carried", type=Path, required=True)
+        cmd.add_argument("--carried", type=Path, required=True, help="the root of the carried package")
     prior = review.add_mutually_exclusive_group(required=True)
-    prior.add_argument("--previous", type=Path)
+    prior.add_argument("--previous", type=Path, help="the previous review, whose classifications carry over")
     prior.add_argument("--bootstrap", action="store_true", help="no inherited classifications")
-    for flag in ("review", "decisions", "receiver"):
-        classify.add_argument("--" + flag, type=Path, required=True)
-    classify.add_argument("--expected-review-id", required=True)
+    for flag, text in (("review", "the review that the review command wrote"),
+                       ("decisions", "the authored classification decisions JSON"),
+                       ("receiver", "the trusted local receiver tool")):
+        classify.add_argument("--" + flag, type=Path, required=True, help=text)
+    classify.add_argument("--expected-review-id", required=True,
+                          help="the review id, chosen independently of the review file")
     for cmd in (candidate, feedback):
-        cmd.add_argument("--classified", type=Path, required=True)
-    feedback.add_argument("--index", type=int, action="append", required=True)
-    feedback.add_argument("--evidence", action="append", required=True)
+        cmd.add_argument("--classified", type=Path, required=True,
+                         help="the classification receipt that classify wrote")
+    feedback.add_argument("--index", type=int, action="append", required=True,
+                          help="a candidate row to offer, by index; repeatable")
+    feedback.add_argument("--evidence", action="append", required=True,
+                          help="a reference to behavioural evidence for the offer; repeatable")
     feedback.add_argument("--include-source", action="append", default=[],
                           help="explicit selected carried path whose whole bytes may be exported")
-    verify.add_argument("--feedback", type=Path, required=True)
-    verify.add_argument("--carried", type=Path)
-    verify.add_argument("--classified", type=Path)
-    verify.add_argument("--expected-feedback-id")
-    verify.add_argument("--require-pairs", action="store_true")
+    verify.add_argument("--feedback", type=Path, required=True, help="the feedback document to verify")
+    verify.add_argument("--carried", type=Path,
+                        help="the root of the carried package, to recompute the pair identities")
+    verify.add_argument("--classified", type=Path,
+                        help="the classification receipt, to check the feedback's link to it")
+    verify.add_argument("--expected-feedback-id",
+                        help="the feedback id, chosen independently of the feedback file")
+    verify.add_argument("--require-pairs", action="store_true",
+                        help="fail unless every pair identity was recomputed from the carried files")
     return parser
 
 

@@ -42,28 +42,29 @@ from woof.physics_vertical_contract import TEMF_VERTICAL_LEVEL_BOUNDS
 VERTICAL_LEVEL_BOUNDS = TEMF_VERTICAL_LEVEL_BOUNDS
 
 
-def module_source(*, verify_stock_wrf: bool = False) -> str:
-    """The exact source string NVRTC compiles."""
+def module_source(*, verify_stock_wrf: bool = False, air_mass: bool = False) -> str:
+    """The exact source string NVRTC compiles; ``air_mass`` closes the PBL's budgets (woof.core.pbl_budget)."""
     from woof.core.kernels import module_source as shared_source
     head = "#define TEMF_VERIFY_STOCK_WRF 1\n" if verify_stock_wrf else ""
+    head += "#define TEMF_AIR_MASS 1\n" if air_mass else ""
     return head + shared_source("temf")
 
 
 @lru_cache(maxsize=None)
-def _module(device: int, verify_stock_wrf: bool):
+def _module(device: int, verify_stock_wrf: bool, air_mass: bool):
     """Direct NVRTC compilation, one module per device and verification arm."""
     import cupy as cp
     from woof.core.kernels import compile_noftz_module
-    source = module_source(verify_stock_wrf=verify_stock_wrf)
-    key = MODULE_KEY + (":verify-stock-wrf" if verify_stock_wrf else "")
+    source = module_source(verify_stock_wrf=verify_stock_wrf, air_mass=air_mass)
+    key = MODULE_KEY + (":verify-stock-wrf" if verify_stock_wrf else "") + (":air-mass" if air_mass else "")
     with cp.cuda.Device(device):
         return compile_noftz_module("temf", source, key)
 
 
-def _kernel(name: str, verify_stock_wrf: bool = False):
+def _kernel(name: str, verify_stock_wrf: bool = False, air_mass: bool = False):
     import cupy as cp
 
-    return _module(cp.cuda.Device().id, bool(verify_stock_wrf)).get_function(
+    return _module(cp.cuda.Device().id, bool(verify_stock_wrf), bool(air_mass)).get_function(
         name)
 
 
@@ -79,7 +80,7 @@ def _check(arrays, shape, dtype, label):
 
 
 def launch_temf_sfclay(surface, state, outputs, *,
-                       verify_stock_wrf: bool = False) -> None:
+                       verify_stock_wrf: bool = False, dt: float = 0.0) -> None:
     """One TEMFSFCLAY call over every column, in place.
 
     ``surface`` holds :data:`SFCLAY_INPUTS` (the lowest model level and the
@@ -87,7 +88,7 @@ def launch_temf_sfclay(surface, state, outputs, *,
     (:data:`woof.core.physics_inventory.TEMF_SFCLAY_INOUT`, ``te1`` being
     a contiguous view of the carried TE_TEMF's surface level), ``outputs``
     the pure outputs (``TEMF_SFCLAY_OUTPUTS``).  All arrays share one
-    surface shape and are contiguous float32.
+    surface shape and are contiguous float32.  ``dt``: see woof.core.temf_sfclay.
     """
     if not verify_stock_wrf:
         from woof.core.temf_sfclay import launch_temf_sfclay as column
@@ -95,7 +96,7 @@ def launch_temf_sfclay(surface, state, outputs, *,
         pool = {**outputs, **state}
         column(surface,
                {k: state[k] for k in ("te1", "hfx", "wm_temf")},
-               {k: pool[k] for k in TEMF_SFCLAY_COLUMN_OUTPUTS})
+               {k: pool[k] for k in TEMF_SFCLAY_COLUMN_OUTPUTS}, dt=dt)
         return
     import cupy as cp
 
@@ -119,7 +120,7 @@ def launch_temf_sfclay(surface, state, outputs, *,
 def launch_temf_pbl(columns, p8w, surface, inout, carried, carried2d,
                     tendencies, *, dt: float,
                     workspace=None,
-                    verify_stock_wrf: bool = False) -> None:
+                    verify_stock_wrf: bool = False, air_mass: bool = False) -> None:
     """One TEMFPBL call over every column, in place.
 
     ``columns`` holds :data:`PBL_COLUMN_INPUTS` as (nz, ...) arrays (``z``
@@ -129,7 +130,7 @@ def launch_temf_pbl(columns, p8w, surface, inout, carried, carried2d,
     thirteen carried (nz, ...) TEMF fields and ``carried2d`` the four 2-D
     ones (``woof.core.physics_inventory.TEMF_PBL_STATE_*``), and
     ``tendencies`` the five (nz, ...) outputs of :data:`PBL_TENDENCIES`.
-    ``dt`` is WRF's DTBL.
+    ``dt`` is WRF's DTBL.  ``air_mass`` (woof.core.pbl_budget, GPUWM_PBL_AIR_DENSITY) mixes with each layer's own mass.
     """
     import cupy as cp
 
@@ -166,7 +167,7 @@ def launch_temf_pbl(columns, p8w, surface, inout, carried, carried2d,
     ws = (cp.empty(workspace_size, dtype=cp.float32)
           if workspace is None else workspace)
     _check({"workspace": ws}, (workspace_size,), cp.float32, "workspace")
-    kernel = _kernel("temf_pbl_column", verify_stock_wrf)
+    kernel = _kernel("temf_pbl_column", verify_stock_wrf, air_mass)
     args_head = (tuple(columns[k] for k in PBL_COLUMN_INPUTS) + (p8w,)
                  + tuple(surface[k] for k in PBL_SURFACE_INPUTS)
                  + tuple(inout[k] for k in PBL_SURFACE_INOUT)

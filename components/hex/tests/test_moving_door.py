@@ -55,7 +55,7 @@ def test_every_moving_command_is_reachable_from_the_console_door():
     parser = build_parser()
     moving = parser._subparsers._group_actions[0].choices["moving"]
     commands = set(moving._subparsers._group_actions[0].choices)
-    assert {"check", "stage", "prepare", "prepare-member", "run", "fixed", "summarize",
+    assert {"follow", "check", "stage", "prepare", "prepare-member", "run", "fixed", "summarize",
             "operator", "zone"} <= commands
     arguments = parser.parse_args(["moving", "run", "--case", "c.json", "--casedir", "d", "--out", "r",
                                    "--hours", "6"])
@@ -137,7 +137,7 @@ def test_segments_are_this_interpreter_running_the_forecast_door(tmp_path):
     assert cmd[:4] == [sys.executable, "-m", "woof.hex.cli", "forecast"]
     assert "--gpuwm-checkout" not in cmd  # the installed engine by default
     assert cmd[cmd.index("--dt") + 1] == "18.75"
-    assert cmd[-2:] == case["physics_args"]
+    assert cmd[-len(case["physics_args"]):] == case["physics_args"]
     with_engine = segment_command(case, member, tmp_path / "seg", 1.0, 60.0, "/engine", init_source="x")
     assert with_engine[with_engine.index("--gpuwm-checkout") + 1] == "/engine"
 
@@ -178,6 +178,8 @@ def test_corridor_transfer_selection_reaches_carrier_and_survives_resume(tmp_pat
             '--out', str(tmp_path / 'run'), '--hours', '6']
     if whole_domain:
         argv.append('--whole-domain-remap')
+    else:
+        argv.append('--forecast-arg=--physics-suite=arwen_mpas_column')   # the zone carry is the ArWen route's
     controller = Controller(build_parser().parse_args(argv))
     assert controller.stitch and controller.a.zone_carry  # geometry is unchanged
     path = controller.operator_path('start', 'next')
@@ -190,6 +192,8 @@ def test_corridor_transfer_selection_reaches_carrier_and_survives_resume(tmp_pat
     changed = [value for value in argv if value != '--whole-domain-remap']
     if not whole_domain:
         changed.append('--whole-domain-remap')
+    else:
+        changed.append('--forecast-arg=--physics-suite=arwen_mpas_column')
     with pytest.raises(SystemExit, match='retain the original transfer route'):
         Controller(build_parser().parse_args([*changed, '--resume']))
 
@@ -284,3 +288,167 @@ def test_short_segment_preserves_whole_step_duration(tmp_path):
     cmd = segment_command(case, member, tmp_path, 5/60, 2.5, init_source='gfs')
     duration = Fraction(cmd[cmd.index('--hours')+1])*3600
     assert integral_duration(duration, Fraction('3.75')) == 300
+
+
+def test_the_fixed_region_command_starts_and_names_its_physics(tmp_path, monkeypatch, capsys):
+    """``woof hex moving fixed`` reaches its forecast with the storm physics of its 3 km region, and prints the set."""
+    from woof.hex import moving_door
+    casedir = tmp_path / "case"
+    casedir.mkdir()
+    (casedir / "source-stage.json").write_text(json.dumps({"source": "hrrr"}))
+    member = dict(name="start", mesh="start", grid="g", static="s", init="i", dt_seconds=15.0, mesh_rows="rows")
+    (casedir / "start-case.json").write_text(json.dumps(member))
+    from woof.hex import moving_members
+    monkeypatch.setattr(moving_members, "read_stage", lambda path: {"source": "hrrr"})
+    ran = []
+    monkeypatch.setattr(moving_door.subprocess, "call", lambda cmd, **kw: ran.append(cmd) or 0)
+    arguments = build_parser().parse_args([
+        "moving", "fixed", "--case", str(_case(tmp_path)), "--casedir", str(casedir), "--member", "start",
+        "--out", str(tmp_path / "out"), "--hours", "1"])
+    assert moving_door._fixed(arguments) == 0
+    assert "--physics-profile=hrrr-like-aerosol" in ran[0] and "--physics-mode=correct" in ran[0]
+    assert "woof hex moving fixed: physics: convection_permitting" in capsys.readouterr().err
+
+
+def test_follow_runs_the_four_steps_and_the_products_in_one_command(tmp_path, monkeypatch):
+    """Following a storm took four commands and a hand-made case file (case, stage, prepare, run), where a region or a
+    zoom globe runs from one. ``moving follow`` types them in order with their own defaults, and the same command
+    continues a run that stopped."""
+    from woof.hex import cli, moving_door, moving_members
+
+    typed = []
+
+    def hexcore_main(words):
+        typed.append(words)
+        if words[:2] == ["moving", "case"]:
+            out = Path(words[words.index("--out") + 1])
+            out.write_text(json.dumps({"storm": {"ibtracs_sid": "2024279N21265", "initial_center_deg": [22, -91]}}))
+        if words[:2] == ["moving", "run"]:
+            run = Path(words[words.index("--out") + 1])
+            run.mkdir(parents=True, exist_ok=True)
+            (run / "state.json").write_text("{}")
+        return 0
+
+    monkeypatch.setattr(cli, "main", hexcore_main)
+    fetched = []
+    def fetch(folder, subset, log):
+        folder.mkdir(parents=True, exist_ok=True)
+        fetched.append(subset)
+        (folder / "ibtracs.last3years.list.v04r01.csv").write_text("SID\n")
+        return folder / "ibtracs.last3years.list.v04r01.csv"
+    monkeypatch.setattr(moving_members, "fetch_ibtracs", fetch)
+    out = tmp_path / "milton"
+    words = ["moving", "follow", "--storm", "2024279N21265", "--cycle", "2024-10-09T12", "--hours", "6",
+             "--out", str(out), "--forecast-arg=--no-products"]
+    arguments = build_parser().parse_args(words)
+    assert moving_door._follow(arguments) == 0
+    steps = [w[:2] for w in typed]
+    assert steps == [["moving", "case"], ["moving", "stage"], ["moving", "prepare"], ["moving", "run"],
+                     ["moving", "products"]]
+    case_words = typed[0]
+    assert case_words[case_words.index("--storm") + 1] == "2024279N21265" and fetched == ["last3years"]
+    assert case_words[case_words.index("--best-track") + 1].endswith(".csv")
+    assert "--best-track" in typed[1] and "--ibtracs-file" in typed[1]
+    run = typed[3]
+    assert run[run.index("--out") + 1] == str(out / "run") and run[run.index("--hours") + 1] == "6.0"
+    assert "--forecast-arg=--no-products" in run and "--resume" not in run
+    # The same command again: the case is kept, and the run continues.
+    typed.clear()
+    assert moving_door._follow(build_parser().parse_args(words)) == 0
+    assert [w[:2] for w in typed] == steps[1:]
+    assert "--resume" in typed[2]
+
+
+def test_follow_gives_the_physics_it_is_asked_for_to_the_case(tmp_path, monkeypatch):
+    """``moving follow --physics-suite hrrrv5`` prepared the start for the default suite (4 soil levels) and stopped at
+    its first segment: the suite went to the run alone. The case holds it now, and the run does not hear it twice."""
+    from woof.hex import cli, moving_door
+
+    typed = []
+
+    def hexcore_main(words):
+        typed.append(words)
+        if words[:2] == ["moving", "case"]:
+            held = [w.split("=", 1)[1] for w in words if w.startswith("--physics-arg=")]
+            Path(words[words.index("--out") + 1]).write_text(json.dumps({"storm": {}, "physics_args": held}))
+        return 0
+
+    monkeypatch.setattr(cli, "main", hexcore_main)
+    words = ["moving", "follow", "--point", "35.5,-97.5", "--target", "low", "--cycle", "2026-12-19T12", "--hours", "2",
+             "--out", str(tmp_path / "a"), "--physics-suite", "hrrrv5", "--convection", "off", "--dt", "20"]
+    from woof.hex.option_spellings import own_words
+    parser = build_parser()
+    for again in (False, True):
+        typed.clear()
+        assert moving_door._follow(parser.parse_args(own_words(parser, words))) == 0
+        run = next(w for w in typed if w[:2] == ["moving", "run"])
+        assert not [w for w in run if w.startswith(("--forecast-arg=--physics", "--forecast-arg=--convection"))] and "--forecast-arg=--dt=20" in run
+        case = [w for w in typed if w[:2] == ["moving", "case"]]
+        assert not case if again else ("--physics-arg=--physics-suite=hrrrv5" in case[0]
+                                       and "--physics-arg=--convection=off" in case[0])
+    # A case an older version wrote holds no physics: the run still gets it.
+    (tmp_path / "a" / "case.json").write_text(json.dumps({"storm": {}}))
+    typed.clear()
+    assert moving_door._follow(parser.parse_args(own_words(parser, words))) == 0
+    assert "--forecast-arg=--physics-suite=hrrrv5" in next(w for w in typed if w[:2] == ["moving", "run"])
+    assert moving_door.physics_words(["--physics-suite", "hrrrv5", "--dt", "20"]) == ["--physics-suite", "hrrrv5"]
+
+
+def test_follow_takes_a_place_and_stops_at_a_failed_step(tmp_path, monkeypatch):
+    from woof.hex import cli, moving_door
+
+    typed = []
+
+    def hexcore_main(words):
+        typed.append(words)
+        if words[:2] == ["moving", "case"]:
+            Path(words[words.index("--out") + 1]).write_text(json.dumps({"storm": {}}))
+        return 3 if words[:2] == ["moving", "prepare"] else 0
+
+    monkeypatch.setattr(cli, "main", hexcore_main)
+    arguments = build_parser().parse_args(["moving", "follow", "--point", "45.5,-30.25", "--target", "low",
+                                           "--cycle", "2026-12-20T12", "--hours", "12", "--out", str(tmp_path / "o")])
+    assert moving_door._follow(arguments) == 3
+    assert [w[:2] for w in typed] == [["moving", "case"], ["moving", "stage"], ["moving", "prepare"]]
+    assert typed[0][typed[0].index("--point") + 1] == "45.5,-30.25" and "--best-track" not in typed[1]
+    from woof.hex.errors import MpasPortError
+    with pytest.raises(MpasPortError):
+        moving_door._follow(build_parser().parse_args(["moving", "follow", "--cycle", "2026-12-20T12", "--hours",
+                                                       "6", "--out", str(tmp_path / "nothing")]))
+
+
+@pytest.mark.parametrize('kind', ['corridor', 'zone-carry'])
+def test_corridor_moves_on_the_default_physics_take_the_whole_domain_remap(tmp_path, monkeypatch, capsys, kind):
+    """The controller read the physics route from the case's own words only, so a corridor case on the default
+    physics (an MPAS suite the door adds at 3 km) took the zone carry and stopped at its first move: "zone carry
+    ... is a named gap on the MPAS suite route". Its moves now take the whole-domain overlap remap, which carries the
+    physics state; the members keep their corridor geometry."""
+    from woof.hex.moving_run import Controller
+    from woof.hex import moving_members
+
+    case = _case(tmp_path)
+    if kind == 'zone-carry':
+        document = json.loads(case.read_text())
+        document['mesh'].pop('corridor')
+        case.write_text(json.dumps(document))
+    monkeypatch.setattr(Controller, 'adopt_start_member', lambda self: 'start')
+    monkeypatch.setattr(Controller, 'read_member', lambda *args: dict(mesh_rows='rows.json', status='ready'))
+    monkeypatch.setattr(moving_members, 'read_stage', lambda path: dict(source='gfs'))
+    argv = ['moving', 'run', '--case', str(case), '--casedir', str(tmp_path / 'case'),
+            '--out', str(tmp_path / 'run'), '--hours', '6', *(['--zone-carry'] if kind == 'zone-carry' else [])]
+    controller = Controller(build_parser().parse_args(argv))
+    assert controller.stitch == (kind == 'corridor') and controller.a.zone_carry
+    assert controller.a.whole_domain_remap and not controller.zone_transfer
+    env = controller.segment_env(dict(mesh_rows='rows.json'), tmp_path / 'control', tmp_path / 'out.pkl',
+                                 tmp_path / 'in.pkl', controller.operator_path('start', 'next'), 'source.nc')
+    assert 'WOOF_HEX_MOVING_OPERATOR' in env and 'WOOF_HEX_MOVING_ZONE' not in env
+    assert 'on an MPAS suite route: moves by the whole-domain overlap remap' in capsys.readouterr().out
+
+
+def test_a_storm_following_run_on_arwen_physics_names_a_card_with_little_room():
+    from woof.hex.moving_run import follow_room_line
+
+    line = follow_room_line(11_496 * 2**20)
+    assert "11.2 GB free" in line and "25 to 32 GB" in line and "\n" not in line
+    assert follow_room_line(31_600 * 2**20) is not None                                      # one of four stopped on such a card
+    assert follow_room_line(48_000 * 2**20) is None and follow_room_line(None) is None      # room for all seen; unread

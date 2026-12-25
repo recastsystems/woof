@@ -20,13 +20,14 @@ the shape of the path will not.
   (tested through 13.0) and the CuPy extra that matches the box's CUDA
   major -- `[gpu-cu12]` on CUDA 12.x, `[gpu-cu13]` where CUDA is 13-only
   (`nvidia-smi` prints it; `woof doctor` names the right one). 8 GiB
-  VRAM is enough for a first single-domain run; nest ladders are sized
-  to your card in step 2.
+  VRAM is enough for a first single-domain run; `--ladder` sizes a nest
+  ladder to your card in step 2.
 - Disk: budget several GB. In the acceptance transcript the whole tree
   (venvs, data, outputs) reached 7.6 GB, dominated by hourly output
   frames at ~198 MB each.
-- Static geography: the WPS_GEOG tree, staged by `woof fetch-geog`
-  (~2.7 GB one-time download, ~32 GB unpacked; see
+- Static geography: `woof go` downloads the part under its own domains.
+  `woof fetch-geog` stages the whole world instead (~2.2 GB one-time
+  download, ~32 GB unpacked; see
   [DATA.md](DATA.md#static-geography-wps_geog)).
 
 ## 1. Install (measured: a few minutes from clean)
@@ -34,8 +35,8 @@ the shape of the path will not.
 | step | measured wall |
 |---|---|
 | `git clone` (local) | 3.0 s |
-| `python -m venv` + `pip install -e recast-woof-data` + `pip install -e '.[gpu-cu12,render]'` | ~25 s cached; a fresh machine downloads ~150 MB (numpy, matplotlib, netCDF4, CuPy) |
-| Optional `woof fetch-tables` (stage Thompson tables ahead of first use, a one-time ~243 MiB release-asset download from a checkout, SHA-256 verified; a no-op once staged). `--wif` adds WRF's monthly aerosol climatology (`QNWFA_QNIFA_SIGMA_MONTHLY.dat`, 225 MB), which the default suite finer than 4 km reads; without it the first such run stages it itself before its forecast, or stops by name when it cannot | connection-speed bound; instant when already present |
+| `python -m venv` + `pip install -e recast-woof-data` + `pip install -e '.[gpu-cu12,render]'` | ~25 s cached; a fresh machine downloads the dependencies, NVIDIA's CUDA libraries the largest of them (for comparison, `recast-woof[all-cu13]` from PyPI with its four companion wheels is 1.75 GB on Linux and 3.1 GB installed, and `recast-woof[all-cu12]` 2.24 GB for Windows, measured 21 Dec 2026; [install](../install.md#install-from-pypi)) |
+| Optional `woof fetch-tables forecast.toml` (stages the physics tables and aerosol data that forecast reads ahead of its first run, SHA-256 verified; a no-op once staged). For the default suite finer than 4 km that is HRRR's Thompson tables and WRF's monthly aerosol climatology (`QNWFA_QNIFA_SIGMA_MONTHLY.dat`, 225 MB); without it the first such run makes or fetches them itself before its forecast, or stops by name when it cannot. Plain `woof fetch-tables` stages the classic Thompson set (~315 MiB) that the default suite below 1 km and strict runs read | connection-speed bound; instant when already present |
 | `cargo build --release --locked --offline` in `tools/grib1_bridge` | ~8 s (vendored workspace, no network) |
 | `cargo build --release --locked --offline` in `tools/rustwx` (the production render engine; `--no-render` skips it) | 67 s from clean (measured 2026-07-29, same box; vendored workspace, no network) |
 | `cargo build --release --locked --offline` in `tools/zarr_bridge`, `tools/rw_wps` and `tools/region_global_dealias` (terminal, Zarr reader, mapped decode engine, dealiasing library) | 114 s together from clean, 78 s of it the Zarr reader (measured 2026-09-27 on a Linux node; vendored, no network) |
@@ -69,7 +70,7 @@ python -m venv .venv && source .venv/bin/activate
 python -m pip install -e recast-woof-data
 python -m pip install -e '.[gpu-cu12,render]'   # or gpu-cu13
 woof fetch-tables --wif   # optional: the first run stages missing tables and the aerosol climatology
-woof fetch-geog       # WPS_GEOG static tree: ~2.7 GB down, ~32 GB unpacked
+woof fetch-geog       # optional, the whole world: ~2.2 GB down, ~32 GB unpacked; a forecast fetches its own part
 for workspace in tools/grib1_bridge tools/rustwx tools/zarr_bridge tools/rw_wps tools/region_global_dealias tools/nextgen_hydrofabric tools/nextgen_forcing tools/nextgen_verify tools/hydro_world tools/hydro_world_params tools/nextgen_reservoir_prepare tools/hydro_world_init tools/ocean_prepare tools/rw-bathy tools/wind-table tools/nextgen_output tools/rw_icechunk tools/cam_tables tools/waves_data tools/dfi-runtime tools/tslist_bridge tools/aerosol_grid tools/storm_merge tools/tc_vitals tools/tc_frames_io tools/tc-verify; do
   (cd "$workspace" && cargo fetch --locked && cargo build --release --locked --offline)
 done
@@ -80,11 +81,12 @@ Windows (PowerShell):
 
 ```powershell
 git clone https://github.com/recastsystems/arwen woof; cd woof
+Set-ExecutionPolicy -Scope Process RemoteSigned -Force   # Windows runs no scripts until told; this window only
 python -m venv .venv; .\.venv\Scripts\Activate.ps1
 python -m pip install -e recast-woof-data
 python -m pip install -e '.[gpu-cu12,render]'   # or gpu-cu13
 woof fetch-tables --wif   # optional: the first run stages missing tables and the aerosol climatology
-woof fetch-geog       # WPS_GEOG static tree: ~2.7 GB down, ~32 GB unpacked
+woof fetch-geog       # optional, the whole world: ~2.2 GB down, ~32 GB unpacked; a forecast fetches its own part
 foreach ($workspace in 'tools\grib1_bridge', 'tools\rustwx', 'tools\zarr_bridge', 'tools\rw_wps', 'tools\region_global_dealias', 'tools\nextgen_hydrofabric', 'tools\nextgen_forcing', 'tools\nextgen_verify', 'tools\hydro_world', 'tools\hydro_world_params', 'tools\nextgen_reservoir_prepare', 'tools\hydro_world_init', 'tools\ocean_prepare', 'tools\rw-bathy', 'tools\wind-table', 'tools\nextgen_output', 'tools\rw_icechunk', 'tools\cam_tables', 'tools\waves_data', 'tools\dfi-runtime', 'tools\tslist_bridge', 'tools\aerosol_grid', 'tools\storm_merge', 'tools\tc_vitals', 'tools\tc_frames_io', 'tools\tc-verify') {
   Push-Location $workspace; cargo fetch --locked; cargo build --release --locked --offline; Pop-Location
 }
@@ -116,36 +118,37 @@ from `rw_wrfbatch`. `--engine matplotlib` is still reachable by name;
 it is a workaround -- five products against the rust catalog's 151 --
 and it prints a `WORKAROUND:` line on every run.)
 
-## 2. Size a domain to your card (measured: 1.7 s)
+## 2. Size a domain to your card (measured: 4 s)
 
 ```bash
-woof domain --point 35.3,-97.5 --card 24gb --cycle 1999-05-03T12 \
-  --hours 6 --out configs/myarea.toml
+woof domain --point 35.3,-97.5 --card 24gb --ladder 12-3-1-0.5 \
+  --cycle 1999-05-03T12 --hours 6 --explain --out configs/myarea.toml
 ```
 
-The wizard centers a nest ladder on your point and bisects the grid
-sizes through the real VRAM estimator until the projected machine peak
-fits your card's budget. Output on the 24 GB tier (Windows):
+`--ladder 12-3-1-0.5` asks for the storm nest: a 12 km outer grid with 3 km,
+1 km and 500 m nests centred on your point. **Without `--ladder` a point gives
+one 12 km domain, 6000 x 4800 km**, which downloads a 90 x 50 degree box; ask
+for less ground with `--point-extent-km 1500`, or draw it with `--polygon`.
+
+The wizard bisects the grid sizes through the real VRAM estimator until the
+projected machine peak fits your card's budget. Output on the 24 GB tier
+(3.1, Linux):
 
 ```
   domain    dx        mass grid      dt         resident
-  d01     12.000 km   164 x 130        60 s     0.59 GiB
-  d02      3.000 km   328 x 256        15 s     2.09 GiB
-  d03      1.000 km   354 x 276         5 s     2.44 GiB
-  d04      0.500 km   284 x 220       5/2 s     1.58 GiB
-  peak envelope: footprint 10.52 x 1.75 WDDM floor = 18.41 GiB, which is above the affine form (estimate 6.40 + non-pool 2.30 (CUDA context + local-memory backing store) + 0.50 unmodelled + 5% of the estimate x 3 nest(s) = 10.16 GiB) and therefore binds
-    envelope basis: windows; measured, 1 WDDM run
-  ingest (preprocessing): root 2 forcing times x 0.22 GiB each, 2 resident at a time + 3 nest initial state(s) 2.30 GiB, all resident for the single export transaction = 2.75 GiB resident; peak envelope 5.72 GiB
-    ingest envelope basis: itemized analysis, model state and vertical setup, x1.10 setup residual and x1.20 pool headroom, measured on four CUDA preparations (1792x1024x55 to a 3:1 nest, H100, 2026-09-28), + CUDA context
-  BINDING PHASE: the forecast is the memory-binding phase at 18.41 GiB peak envelope (forecast 18.41 GiB, ingest 5.72 GiB); it fits the 19.57 GiB budget with 1.16 GiB to spare
-  budget 19.57 GiB (24 GiB card presents about 22.56 GiB free, minus this suite's 2.99 GiB reserve); headroom 1.16 GiB
+  d01     12.000 km   162 x 128        60 s     1.90 GiB
+  d02      3.000 km   320 x 256        15 s     6.69 GiB
+  d03      1.000 km   348 x 276         5 s     7.78 GiB
+  d04      0.500 km   280 x 220       5/2 s     5.14 GiB
+  BINDING PHASE: the forecast is the memory-binding phase at 20.95 GiB peak envelope (forecast 20.95 GiB, ingest 4.46 GiB); it fits the 22.06 GiB budget with 1.11 GiB to spare
+  budget 22.06 GiB (24 GiB card presents about 22.56 GiB free, minus this suite's 0.50 GiB reserve); headroom 1.11 GiB
 ```
 
-The same command on Linux drops the Windows-only pool constants and the
-WDDM floor with them, so the affine form binds, and the card sizes a
-much larger grid -- roughly one card tier's worth
-([HARDWARE.md](HARDWARE.md)). `--card 12gb` is a Linux tier for exactly
-this reason.
+`--explain` prints the table; without it one `sizing:` line gives the same
+totals. The next lines name the download: here an 18 x 28 degree ERA5 box.
+On Windows the driver's memory pools cost more, so the same command writes
+smaller grids ([HARDWARE.md](HARDWARE.md)). `--card 12gb` is a Linux tier for
+exactly this reason.
 
 Note what the budget line says: a 24 GiB card is priced at about
 22.56 GiB free, not 24. No card hands over its nameplate capacity, and
@@ -162,8 +165,8 @@ it emits the whole input set the native HRRR routes read -- the
 prepare, forecast and render. Set up `WPS_GEOG` as described by
 `woof setup`; preparation receipts are read automatically.
 `--ladder` picks the
-depth (`12`, `12-3`, `12-3-1`, `12-3-1-0.5`, or `auto`; the
-single-domain `12` ladder supports the same checkpoint transport as the
+depth (`12`, `12-3`, `12-3-1`, `12-3-1-0.5`, or `auto`, the deepest your card
+holds; the single-domain `12` ladder supports the same checkpoint transport as the
 nested ladders; new configurations checkpoint hourly or at the end of a
 shorter run -- see section 7); `--vram-gib N` covers cards between the
 named tiers (`--card 12gb|16gb|24gb|32gb`). How the sizing model works and where each platform's
@@ -188,19 +191,19 @@ woof domain --point=35.3,-97.5 --card 32gb \
 `--cycle` and `--out` are required on every `woof domain` call -- the
 two lines above used to end in `...`, which hid them and made both
 examples an argparse error when pasted. `--cycle latest` resolves the
-newest complete cycle for `--source gfs`/`hrrr`; ERA5 and reanalysis
+newest complete cycle; with no `--source` it runs on HRRR inside its area and
+on GFS elsewhere, at 3 km. ERA5, the default for past dates, and reanalysis
 cases name the date they want.
 
-Root `dt` follows the same convention at any spacing (5 s per km, 2.5
-in the tropics) and is carried exactly, including half seconds, through
+Root `dt` follows the same convention at any spacing and latitude (5 s
+per km) and is carried exactly, including half seconds, through
 WRF's rational clock keys. When any domain lands below 1 km with a 1-D
 PBL scheme active the wizard prints a **gray-zone advisory** -- not a
-refusal -- into both the file and stdout: below that spacing the largest
-boundary-layer eddies are partly resolved by the dynamics while the PBL
-scheme parameterizes them as if they were not, and the proper tool at
-those scales is a 3-D turbulence closure -- SASE, `bl_pbl_physics =
-900`, which is implemented and selectable but experimental and not
-WRF-verified. Read [PHYSICS.md](PHYSICS.md) before using it.
+refusal -- into both the file and stdout: at those spacings the largest
+boundary-layer eddies are partly resolved and partly parameterized.
+`--les-below-m 500` runs the domains at or below 500 m with the PBL off and a
+3-D turbulence closure; the default is 250 m. [LES.md](LES.md) says when to
+use it.
 
 The wizard works worldwide: it picks the projection from your point's
 latitude -- Mercator below 25 degrees, hemisphere-correct Lambert
@@ -224,9 +227,9 @@ the smoke runs check execution, not accuracy
 Two routes, accurately distinguished (details and disk sizing:
 [DATA.md](DATA.md)):
 
-- **ERA5 (the GPU forecast route).** `woof fetch --source era5 --era5-provider arco --cycle 1999-05-03T00 --hours 24 --area 30,-105,42,-90 --out data/era5-arco`
+- **ERA5 (the GPU forecast route).** `woof fetch --source era5 --cycle 1999-05-03T00 --hours 24 --area 30,-105,42,-90 --out data/era5-arco`
   downloads, validates and publishes `era5-combined.nc` with no account.
-  The default CDS provider instead emits the two-part CDS request template;
+  `--write-cds-request` instead emits the two-part CDS request template;
   you retrieve it with your own Copernicus account, then validate with
   `woof fetch --source era5 --validate FILE...` (seconds, catches a wrong
   retrieval before anything expensive).
@@ -265,7 +268,7 @@ render -- carrying each stage's digests to the next instead of asking
 you to copy them, and printing a heartbeat while the long stages work:
 
 ```bash
-woof domain --point=35.3,-97.5 --card 24gb --ladder 12 \
+woof domain --point=35.3,-97.5 --card 24gb --ladder 12 --point-extent-km 1500 \
   --source gfs --cycle latest --hours 6 \
   --physics-profile morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1 \
   --out configs/myarea.toml
@@ -317,9 +320,9 @@ preparation stages and the selected backend while they run. They save full
 diagnostics to a uniquely named `*-prep-*.log` beside the prepared directory.
 Successful preparation prints a `woof sim` command with the configuration
 paths filled in; you do not need to copy checksums. That command carries
-`--render-products all`, so it draws every product from each output frame
-as it lands while the forecast runs; name fewer products there, or `none`
-for no pictures. A failure prints its
+`--render-products standard`, so it draws about thirty maps from each output
+frame as it lands while the forecast runs; name other products there, `all`
+for every map, or `none` for no pictures. A failure prints its
 reason and the log path. Add `--explain` to also show the full diagnostic
 output on the terminal. Inventory and `--dry-run` commands do not create logs.
 Companion WRF export progress explicitly says whether files were written,
@@ -338,15 +341,14 @@ theirs.
 # 1. Size the domain.  --physics-profile is OPTIONAL: it binds the
 #    config to a shipped suite that every later stage then enforces
 #    switch for switch.  Without it you get the product default suite,
-#    which runs as written too -- the receipts state its verification
-#    status ("supported, not yet WRF-verified") and the run continues.
+#    which runs as written too.
 #    --explain is what makes the wizard print the separate fetch line
 #    step 3 runs; without it the wizard ends with the one `woof go`
 #    line that runs every step itself.  It also prints what the profile
 #    you chose actually runs.  It is a modifier on a COMPLETE domain
 #    command, not a query: `woof domain --explain` on its own is a
 #    usage error.  --data-dir points that fetch line at data/myarea.
-woof domain --point=35.3,-97.5 --card 24gb --ladder 12     --source gfs --cycle latest --hours 6     --physics-profile morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1     --out configs/myarea.toml --data-dir data/myarea --explain
+woof domain --point=35.3,-97.5 --card 24gb --ladder 12 --point-extent-km 1500     --source gfs --cycle latest --hours 6     --physics-profile morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1     --out configs/myarea.toml --data-dir data/myarea --explain
 
 # 2. Materialize the exact physics authority.  BEFORE rw-wps, not after.
 #    The profile SUPPLIES every physics key your config is silent about.
@@ -364,7 +366,7 @@ python -m woof.prepared_single_domain_forecast --materialize-authorities     --s
 #    `woof prep --source gfs` authors and digest-binds it from this
 #    directory when --source-manifest is omitted.  --bridge is optional
 #    there too: omitted, it resolves the built gfs_grib2_bridge this
-#    install has (a checkout's own build, then libexec/, then the
+#    install has (a checkout's own build, then recast-woof-rda, then the
 #    ~/.woof/bridges that `woof setup` stages into) -- the same
 #    resolver `woof go` uses.  `woof doctor` names the one it found.
 #    (`woof fetch --author-front-door-manifest` still authors the
@@ -538,7 +540,10 @@ or the end of a shorter run, with a compatible native event clock.
 An explicit `restart_interval_s = 0` disables checkpoint writing.
 Resume requires a complete valid checkpoint and matching original inputs;
 an output or log folder by itself is insufficient. Prepared runs retain
-their prepared bundle and configuration for the resumed launch.
+their prepared bundle and configuration for the resumed launch. A forecast
+`woof go` started continues with the same command, `woof resume CONFIG.toml`:
+it finds the newest checkpoint under `<config-stem>-go` (or the folder
+`--outdir` names) and hands it to `woof go`.
 
 ```bash
 # a 2 h leg writing checkpoints every simulated hour

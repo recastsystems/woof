@@ -658,6 +658,7 @@ fn processor_fingerprint() -> String {
         include_bytes!("postproc_severe.rs").as_slice(),
         include_bytes!("viewer_profile.rs").as_slice(),
         include_bytes!("wrf_chart_planes.rs").as_slice(),
+        include_bytes!("isobaric_vorticity.rs").as_slice(),
         include_bytes!("../../../Cargo.lock").as_slice(),
     ] {
         hash.update((source.len() as u64).to_le_bytes());

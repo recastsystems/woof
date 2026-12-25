@@ -113,11 +113,12 @@ class TestExecutableResolution:
     that has ever run ``woof fetch-bridges`` HAS these binaries, and these
     tests used to pass there only because the door could not see them.  So
     the woof rung is emptied explicitly, and there is a test below proving
-    it is a rung at all.
+    it is a rung at all.  The release's own ``woof/hex/libexec`` is a rung too,
+    and a tree with a wheel's programs in it (the release battery's) has them.
     """
 
     @pytest.fixture(autouse=True)
-    def _a_machine_with_no_engines(self, monkeypatch):
+    def _a_machine_with_no_engines(self, monkeypatch, tmp_path):
         from woof.hex import engines
 
         for name in (
@@ -130,6 +131,7 @@ class TestExecutableResolution:
         ):
             monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("PATH", "")
+        monkeypatch.setattr(engines, "bundled_candidate", lambda spec: tmp_path / "none" / spec.name)
         monkeypatch.setattr(engines, "gpuwm_candidates", lambda spec: ())
 
     def test_missing_renderer_names_breakage_and_remedy(self):
@@ -1113,6 +1115,12 @@ def test_the_global_window_has_no_more_columns_than_its_picture(monkeypatch):
     assert render_door.global_picture_window(Path("g15.grid.nc"), 1800)[0] == "latlon:-90,90,-180,179.8,0.2"
     spacing["m"] = 30_000.0  # 1,334 columns: the mesh's own spacing, as before
     assert render_door.global_picture_window(Path("g30.grid.nc"), 1800) is None
+    spacing["m"] = 120_500.0  # 1.08 degrees: the mesh's own spacing, as before
+    assert render_door.global_picture_window(Path("g120.grid.nc"), 1800) is None
+    spacing["m"] = 241_000.0  # 2.1 degrees: the renderer saw no whole globe and broke the isobars at the date line
+    window, why = render_door.global_picture_window(Path("g240.grid.nc"), 1800)
+    assert window == "latlon:-90,90,-180,179.0,1.0" and "360 x 181" in why
+    assert render_door.whole_sphere_window(window)
     spacing["m"] = None  # a mesh the decoder cannot read: the converter decides
     assert render_door.global_picture_window(Path("x.grid.nc"), 1800) is None
 

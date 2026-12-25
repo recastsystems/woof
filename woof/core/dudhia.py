@@ -69,7 +69,7 @@ def wrf_solar_geometry(valid_time: datetime, latitude_deg, longitude_deg,
         raise ValueError("hour_offset_seconds must be finite")
     from woof.core.solar import solar_generation, geometry_at
     solar_generation(generation)
-    if generation == "wrf_480":
+    if generation != "wrf_461":
         import cupy as cp
         ds, cz, _ha = geometry_at(valid_time, latitude_deg, longitude_deg,
             hour_offset_seconds=hour_offset_seconds, generation=generation,

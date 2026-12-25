@@ -436,14 +436,22 @@ def _finalize_on_an_hourly_cycle(tmp_path, monkeypatch, *, window_status):
                             "--parent-state", _hourly_series(tmp_path)],
                  root=root)
     assert cycle_main(args) == 0
-    assert renderer.frames == [_hour_name(k) for k in (1, 2, 3)]
-    assert renderer.priority == [_hour_name(k) for k in (1, 2, 3)]
+    # Several threads draw at once, so the hours may start in any order: each is drawn once.
+    assert sorted(renderer.frames) == [_hour_name(k) for k in (1, 2, 3)]
+    assert sorted(renderer.priority) == [_hour_name(k) for k in (1, 2, 3)]
     return staged, asked
 
 
 def _windowed(command: list[str]) -> bool:
+    """A finalize pass that draws windows: the whole windowed group, or,
+    for the default ``standard`` set, the standard set's own windows
+    (f592e31e34: ``standard_windows``)."""
+
+    from woof.rustwx import STANDARD_WINDOWS_KEYWORD
+
     return ("--products" in command
-            and command[command.index("--products") + 1] == "windowed")
+            and command[command.index("--products") + 1]
+            in ("windowed", STANDARD_WINDOWS_KEYWORD))
 
 
 def test_an_hourly_cycle_asks_for_no_window_its_boundaries_cannot_close(
@@ -493,6 +501,7 @@ def test_a_stopped_cycle_draws_nothing_more(tmp_path, monkeypatch):
     monkeypatch.setattr(first_products, "_run_render", renderer)
     monkeypatch.setattr(go_cli, "render_extra_missing", lambda: None)
     ended: list[object] = []
+    stopped_at: list[float] = []
     # The live pass hands its worker's end marker too (``ended=``).
     monkeypatch.setattr(first_products, "end_render",
                         lambda thread, **_: (ended.append(thread),
@@ -505,10 +514,15 @@ def test_a_stopped_cycle_draws_nothing_more(tmp_path, monkeypatch):
     drawing = pictures.BoundaryPictures(root=root, clock=clock)
 
     def advance_parent(cycle_index, anchor_in):
+        if cycle_index == 2:
+            # Boundary 1 is drawn whole first.  A boundary that lands before the last one's full set is drawn takes its
+            # headline maps in front of that set, and on a crowded machine the stop then finds no finished set.
+            assert _wait_for(lambda: _events(root, "live_products_ready"), 120.0)
         if cycle_index == 3:
             # Boundary 2 is being drawn: its first (headline) render is the
             # one held in flight.
             assert _wait_for(lambda: _frame_name(2) in renderer.priority)
+            stopped_at.append(time.monotonic())
             raise KeyboardInterrupt
         ticks = clock.boundary_ticks(cycle_index)
         return {"kind": "replay", "parent_ticks": ticks,
@@ -521,14 +535,13 @@ def test_a_stopped_cycle_draws_nothing_more(tmp_path, monkeypatch):
         clock=clock, ledger=CycleLedger(root), root=root,
         advance_parent=advance_parent,
         on_cycle_completed=drawing.boundary_completed)
-    started = time.monotonic()
     with pytest.raises(KeyboardInterrupt):
         try:
             supervisor.run(resume=False)
         except BaseException:
             drawing.close(stopped=True)
             raise
-    assert time.monotonic() - started < 20.0
+    assert time.monotonic() - stopped_at[0] < 20.0
     assert ended, "the render in flight was not ended"
     ready = [Path(event["frame"]).name
              for event in _events(root, "live_products_ready")]

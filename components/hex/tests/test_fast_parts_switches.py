@@ -1,5 +1,6 @@
-"""The experimental fast parts that move forecast values (0.7.6): each has its own switch, GPUWM_FWD_SPEED=1 turns all
-of them on, strict numerics refuses each by name, and with nothing set none of them runs.
+"""The fast parts that move forecast values: each has its own switch, GPUWM_FWD_SPEED=1 turns all of them on (the doors
+set it for a plain run since 0.7.15, turbo_controls.apply_fast_default), strict numerics refuses each by name, and in
+a process no door has set up none of them runs.
 
 WOOF_HEX_FAST_NATIVE_MATH: CUDA's binary32 elementary functions in the MPAS physics carriers
 and the UGWP non-stationary drag. WOOF_HEX_MOVING_BUDGET_GPU: device-resident moving-column balance budgets. WOOF_HEX_FAST_GFS_FOLD: the gfs-sfcf stream's per-step fold in one binary32
@@ -13,6 +14,7 @@ import pytest
 from woof.hex import numerics, turbo_controls as tc
 
 PARTS = {
+    "WOOF_HEX_FAST_PHYSICS": tc.fast_physics_enabled,
     "WOOF_HEX_FAST_NATIVE_MATH": tc.fast_native_math_enabled,
     "WOOF_HEX_FAST_GFS_FOLD": tc.fast_gfs_fold_enabled,
     "WOOF_HEX_MOVING_BUDGET_GPU": tc.moving_budget_gpu_enabled,
@@ -220,3 +222,23 @@ def test_the_pinned_mynn_surface_layer_binds_glibc_unless_the_part_is_on():
         want = want.replace(f"#define {macro} {exact}\n", f"#define {macro} {fast}\n", 1)
     assert native == want != default
     assert v600.cuda_source(corrections=("SF1",), native_math=True) != v600.cuda_source(corrections=("SF1",))
+
+
+def test_a_plain_run_sums_the_moving_budgets_on_the_card_and_the_guide_says_so(fast_numerics, monkeypatch):
+    """docs/moving-nest.md gave WOOF_HEX_MOVING_BUDGET_GPU the default 0 (the host sums) after the doors' fast
+    default had turned it on for every plain run; strict numerics keeps the host sums."""
+    import os
+    import re
+    from pathlib import Path
+
+    monkeypatch.setattr(os, "environ", {k: v for k, v in os.environ.items()
+                                        if k not in ("WOOF_HEX_FAST_DEFAULT", "WOOF_HEX_NUMERICS", "GPUWM_NUMERICS",
+                                                     "GPUWM_WRF_EXACT")})
+    assert tc.apply_fast_default("hrrrv5")
+    assert tc.moving_budget_gpu_enabled()
+    monkeypatch.setattr(numerics, "is_strict", lambda: True)
+    os.environ.pop("WOOF_HEX_MOVING_BUDGET_GPU", None)
+    assert not tc.moving_budget_gpu_enabled()
+    page = (Path(__file__).resolve().parents[1] / "docs" / "moving-nest.md").read_text(encoding="utf-8")
+    row = re.search(r"^\| `WOOF_HEX_MOVING_BUDGET_GPU` \| ([^|]*) \|", page, re.M)
+    assert row is not None and row.group(1).startswith("on") and "strict" in row.group(1)

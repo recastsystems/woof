@@ -59,7 +59,7 @@ def main():
     json.dump({"totals": dict(totals), "cases": len(final),
                "by_source": {k: dict(c) for k, c in sorted(by_label.items())},
                "failed": {t: [v[0], v[2], v[1]] for t, v in sorted(final.items()) if v[0] in ("failure", "error")},
-               "skip_reasons": dict(collections.Counter(v[1][:120] for v in final.values() if v[0] == "skipped").most_common())},
+               "skip_reasons": dict(collections.Counter(v[1] for v in final.values() if v[0] == "skipped").most_common())},
               open(out, "w"), indent=1)
     print(json.dumps({"totals": dict(totals), "cases": len(final)}))
 

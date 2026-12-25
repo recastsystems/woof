@@ -936,7 +936,11 @@ void fer_hires_column(real* __restrict__ th, real* __restrict__ qv,
                     PICND = fh_max(0.f, DUM);
                 }
                 PIMLT = __fdiv_rn(THERM_COND * TCC * VENTIL * RRHO * DTPH, FH_XLF);
+#ifdef FERRIER_WET_ICE_HEAT
+                DUM1 = fh_max(0.f, __fdiv_rn(TCC + FH_XLS1 * PIEVP, FH_XLF1));
+#else
                 DUM1 = fh_max(0.f, __fdiv_rn(TCC + FH_XLV1 * PIEVP, FH_XLF1));
+#endif
                 PIMLT = fh_min(PIMLT, DUM1);
                 DUM = PIEVP - PIMLT;
                 if (DUM < PILOSS) {
@@ -1043,8 +1047,15 @@ void fer_hires_column(real* __restrict__ th, real* __restrict__ qv,
             }
 
             // :2089-2094 temperature and vapour.
+#ifdef FERRIER_WET_ICE_HEAT
+            // Not WRF's: PIEVP leaves melting ice as vapour and WRF books the heat of evaporation alone, so the heat of
+            // its melting stays in the air.  It takes both.
+            const float DELT = FH_XLV1 * (PCOND + PICND + PREVP)
+                             + FH_XLS1 * (PIDEP + PIEVP) + FH_XLF1 * (PIACWI + PIACR - PIMLT);
+#else
             const float DELT = FH_XLV1 * (PCOND + PIEVP + PICND + PREVP)
                              + FH_XLS1 * PIDEP + FH_XLF1 * (PIACWI + PIACR - PIMLT);
+#endif
             const float Tnew = TK + DELT;
             const float DELV = -PCOND - PIDEP - PIEVP - PICND - PREVP;
             const float WVnew = WV + DELV;

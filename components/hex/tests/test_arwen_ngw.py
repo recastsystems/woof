@@ -388,3 +388,109 @@ def test_a_card_holding_several_drag_ranks_is_floored_by_the_measured_member():
         int(23_630 * mib) + arwen_ngw.admission_bytes(on, 55, card)
     small = arwen_ngw.shared_card_floor_bytes(on, 127, 10_242, card, ranks=2)
     assert small == int(26_614 * mib * 10_242 / 40_962) + arwen_ngw.admission_bytes(on, 127, card)
+
+
+# ---------------------------------------------------------------- CPU tier: restart
+
+class _RainSeam:
+    """A seam that holds accumulated rain (mm) at a time, as the engine's seam hands it to the drags."""
+
+    def __init__(self, seconds, rainc, rainnc):
+        self.elapsed_seconds = float(seconds)
+        self._buckets = {"RAINC": np.asarray(rainc, dtype=np.float32), "RAINNC": np.asarray(rainnc, dtype=np.float32)}
+
+    def accumulated_precipitation(self):
+        return dict(self._buckets)
+
+
+def _drags():
+    from woof.hex import arwen_gfs_drag
+    start = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+    ngw = arwen_ngw.ArwenNgwDrag(request=arwen_ngw.NgwRequest(enabled=True, tauamp=arwen_ngw.DEFAULT_TAUAMP),
+                                 start_time=start, limb={}, limb_path="")
+    gfs = arwen_gfs_drag.ArwenGfsDrag(request=arwen_gfs_drag.GfsDragRequest(enabled=True), mesh_file=Path("mesh"),
+                                      cell_area_m2=np.ones(3))
+    return ngw, gfs
+
+
+def _step_rains(ngw, gfs):
+    return ngw._step_rain(3, np), gfs._step_rain_m(3, np, np.float32)
+
+
+def test_a_restart_gives_the_drags_the_rain_of_the_continuous_step():
+    # THE BREAKAGE THIS PREVENTS: a checkpoint did not carry the drags' last rain boundary, so the first drag call
+    # after a restart saw no rain where the continuous run saw the previous step's, and a restarted run with --ngw or
+    # gfs_v17_drag differed from the continuous one from that step on, in its raining columns.
+    totals = {0.0: ([0, 0, 0], [0, 0, 0]), 600.0: ([1, 0, 2], [0, 3, 1]), 1200.0: ([4, 0, 2], [1, 3, 9])}
+    ngw, gfs = _drags()
+    continuous = SimpleNamespace(_ngw_drag=ngw, _gfs_v17_drag=gfs)
+    for seconds in (0.0, 600.0):
+        for drag in (ngw, gfs):
+            drag.before_phase1(_RainSeam(seconds, *totals[seconds]), seconds)
+    # The checkpoint at 1200 s is written at the boundary after the step that began at 600 s.
+    continuous._seam = _RainSeam(1200.0, *totals[1200.0])
+    payload = arwen_ngw.restart_payload(continuous)
+    assert set(payload) == {arwen_ngw.RESTART_KEY}
+    assert set(payload[arwen_ngw.RESTART_KEY]) == {"ngw", "gfs_v17_drag"}
+    for drag in (ngw, gfs):
+        drag.before_phase1(continuous._seam, 1200.0)
+    expected = _step_rains(ngw, gfs)
+    np.testing.assert_array_equal(expected[0], np.float32([4, 0, 8]))
+
+    fresh_ngw, fresh_gfs = _drags()
+    restarted = SimpleNamespace(_ngw_drag=fresh_ngw, _gfs_v17_drag=fresh_gfs, _seam=_RainSeam(1200.0, *totals[1200.0]))
+    arwen_ngw.restore_payload(restarted, payload, cp=np)
+    for drag in (fresh_ngw, fresh_gfs):
+        drag.before_phase1(restarted._seam, 1200.0)
+    got = _step_rains(fresh_ngw, fresh_gfs)
+    for a, b in zip(got, expected):
+        np.testing.assert_array_equal(a, b)
+    assert fresh_ngw._rain_seconds == ngw._rain_seconds == 600.0
+
+
+def test_a_checkpoint_without_the_boundary_resumes_as_a_start_and_a_wrong_one_is_refused():
+    ngw, gfs = _drags()
+    seam = _RainSeam(1200.0, [4, 0, 2], [1, 3, 9])
+    backend = SimpleNamespace(_ngw_drag=ngw, _gfs_v17_drag=None, _seam=seam)
+    # No drag attached: the payload carries nothing, so a run without the drag writes the checkpoint it always did.
+    assert arwen_ngw.restart_payload(SimpleNamespace(_seam=seam)) == {}
+    # Before the drag's first step there is no boundary yet.
+    assert arwen_ngw.restart_payload(backend) == {arwen_ngw.RESTART_KEY: {"ngw": None}}
+    arwen_ngw.restore_payload(backend, {}, cp=np)
+    ngw.before_phase1(seam, 1200.0)
+    assert not ngw._step_rain(3, np).any() and ngw._rain_seconds is None
+    with pytest.raises(ValueError, match="does not match"):
+        arwen_ngw.restore_payload(backend, {arwen_ngw.RESTART_KEY: {"ngw": {"seconds": 600.0,
+                                                                            "rain_mm": np.zeros(5, np.float32)}}},
+                                  cp=np)
+    with pytest.raises(ValueError, match="after the checkpoint"):
+        arwen_ngw.restore_payload(backend, {arwen_ngw.RESTART_KEY: {"ngw": {"seconds": 1800.0,
+                                                                            "rain_mm": np.zeros(3, np.float32)}}},
+                                  cp=np)
+
+
+def test_the_backend_checkpoint_carries_and_restores_the_boundary():
+    # The backend writes the drags' boundary beside its other restart parts and reads it back after the seam.
+    import inspect
+    import textwrap
+    from woof.hex import cuda_arwen_physics_v841 as module
+    cls = module.PersistentTwoPhaseCudaPhysicsBackendV841
+    ngw, _ = _drags()
+    ngw.before_phase1(_RainSeam(600.0, [1, 0, 2], [0, 3, 1]), 600.0)
+
+    class _Seam:
+        def export_state(self):
+            return {"identity": {}, "arrays": {}, "scalars": {}}
+
+    fake = SimpleNamespace(_phase="boundary", _poll_or_drain_health_ledger=lambda drain: None,
+                           _lagged_diabatic_theta=None, _restart_identity=lambda: {"id": 1}, _seam=_Seam(),
+                           _gwdo_calls=0, _ngw_drag=ngw)
+    state = cls.restart_state(fake)
+    boundary = state[arwen_ngw.RESTART_KEY]["ngw"]
+    assert boundary["seconds"] == 600.0
+    np.testing.assert_array_equal(boundary["rain_mm"], np.float32([1, 3, 3]))
+    del fake._ngw_drag
+    assert arwen_ngw.RESTART_KEY not in cls.restart_state(fake)
+    restore = textwrap.dedent(inspect.getsource(cls.restore_restart_state))
+    assert "arwen_ngw.restore_payload(self, payload" in restore
+    assert restore.index("fresh.restore_state(seam)") < restore.index("arwen_ngw.restore_payload(self, payload")

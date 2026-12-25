@@ -28,7 +28,9 @@ def assert_fork(run):
 
 def test_generic_namelist_keeps_current_staging_bytes_and_legacy_defaults(tmp_path):
     from test_namelist_import import _pair
-    text, _ = import_namelists(*_pair(tmp_path), name="dycore-control")
+    # The pinned importer wrote RTE+RRTMGP on its own; it is asked for here.
+    text, _ = import_namelists(*_pair(tmp_path), name="dycore-control",
+                               rrtmg_variant="rte-rrtmgp")
     baseline = json.loads((FIXTURE / "identity-34951539d98-namelist.json").read_text())
     from wrf_clock_lines import WRF_CLOCK_BLOCK, without_wrf_clock_lines
     assert WRF_CLOCK_BLOCK in text
@@ -36,10 +38,15 @@ def test_generic_namelist_keeps_current_staging_bytes_and_legacy_defaults(tmp_pa
     # e62a72e48 fixture already failed on that base. Keep the same clock
     # and retired-selector normalization used by the earlier assertion.
     from ishmael_retirement import with_retired_line
+    # 08240824a6 (3.0.20): an imported WRF setup keeps its sea ice as WRF
+    # does, so the importer states seaice_prognostic = false; every other
+    # byte is the base importer's.
+    sea_ice = "\nseaice_prognostic = false\n"
+    assert text.count(sea_ice) == 1
     # (WOOF) the base importer wrote the engine's package name in its comment lines; read them back that way.
     from woof.ad.gfs_v17.pins import engine_spelling
     assert hashlib.sha256(with_retired_line(
-        without_wrf_clock_lines(engine_spelling(text))).encode()
+        without_wrf_clock_lines(engine_spelling(text).replace(sea_ice, "\n"))).encode()
                           ).hexdigest() == baseline["namelist"]
     raw = tomllib.loads(text)
     emitted = set(raw["shared"]) | {key for row in raw["domain"] for key in row}

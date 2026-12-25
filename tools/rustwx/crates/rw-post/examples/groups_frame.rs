@@ -3,7 +3,7 @@
 //! (Group A's), and write each group's planes plus a summary with timings
 //! and the CPU/GPU bit comparison.
 //!
-//!   groups_frame HISTORY OUTDIR [--no-gpu] [--gust similarity|tke]
+//!   groups_frame HISTORY OUTDIR [--no-gpu] [--gust similarity|tke|lower]
 //!
 //! `RW_POST_TEST_KERNEL_IMAGE=ptx` runs the GPU side from the PTX.
 //!
@@ -50,7 +50,7 @@ fn save_b(dir: &Path, o: &plev::Output) -> std::io::Result<()> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
-        eprintln!("usage: groups_frame HISTORY OUTDIR [--no-gpu] [--gust similarity|tke]");
+        eprintln!("usage: groups_frame HISTORY OUTDIR [--no-gpu] [--gust similarity|tke|lower]");
         std::process::exit(2);
     }
     let hist = PathBuf::from(&args[1]);
@@ -63,7 +63,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--no-gpu" => use_gpu = false,
             "--gust" => {
                 i += 1;
-                opt.gust = if args[i] == "tke" { GustMethod::MixedLayerTke } else { GustMethod::Similarity };
+                opt.gust = match args[i].as_str() {
+                    "tke" => GustMethod::MixedLayerTke,
+                    "lower" => GustMethod::Lower,
+                    _ => GustMethod::Similarity,
+                };
             }
             other => return Err(format!("unknown argument {other}").into()),
         }
@@ -74,7 +78,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ---- read: Group A's frame, plus the 2D carriers groups C and E read.
     let t = Instant::now();
     let mut frame = history::Frame::read(&hist, 0)?;
-    let owned = OwnedCarriers::read(&hist)?;
+    let mut owned = OwnedCarriers::read(&hist)?;
     let file = netcrust::File::open(&hist)?;
     let dx = file.attribute("DX").and_then(|a| a.as_f64()).ok_or("DX attribute")?;
     let read_s = t.elapsed().as_secs_f64();
@@ -123,6 +127,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // ---- Group B.
+    if opt.gust != GustMethod::Similarity {
+        owned.fill_surface_energy(st);
+    }
     let bf = BFrame::new(st, &owned.vars["PSFC"], &owned.vars["HGT"], dx, pressure_source, vertical_source);
     let levels: Vec<f64> = (0..37).map(|i| 10000.0 + 2500.0 * i as f64).collect();
     let bdir = out.join("b/new");

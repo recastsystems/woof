@@ -83,6 +83,8 @@ def test_feature_entry_preserves_clock_numerics_and_stream_owner(
     if default_streams:
         # The native checkpoint carrier owns these CLI checkpoints. The
         # default-stream helper must not create a second checkpoint stream.
+        # The fields no part of the run computes are named, so the files hold no zeros for them (unformed_fields).
+        assert {'lcl', 'lfc'} <= set(stream_calls[0].pop('unformed'))
         assert stream_calls == [dict(history_minutes=6, checkpoint_hours=None, omit=None, native_state_publication=False, bound_inputs={})]
     else:
         assert stream_calls == []

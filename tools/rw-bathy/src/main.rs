@@ -61,6 +61,9 @@ impl Grid {
 struct Bathy {
     path: PathBuf,
     elevation: String,
+    /// The elevation's units, for a file whose variable states none.
+    #[serde(default)]
+    elevation_units: String,
     latitude: String,
     longitude: String,
     vertical_datum: String,
@@ -139,13 +142,18 @@ fn data(file: &netcrust::File, name: &str) -> Result<Vec<f64>> {
     Ok(file.read_array_f64(name)?.into_values())
 }
 fn unit(file: &netcrust::File, name: &str, allowed: &[&str]) -> Result<()> {
+    unit_or(file, name, "", allowed)
+}
+/// `stated` counts only where the file itself says nothing.
+fn unit_or(file: &netcrust::File, name: &str, stated: &str, allowed: &[&str]) -> Result<()> {
     let var = file
         .variable(name)
         .ok_or_else(|| format!("missing variable {name}"))?;
     let u = var
         .attribute("units")
         .and_then(|a| a.as_string().map(str::to_string))
-        .unwrap_or_default();
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| stated.to_string());
     if !allowed.contains(&u.as_str()) {
         return Err(format!("{name}: units {u:?} do not match {allowed:?}").into());
     }
@@ -259,7 +267,12 @@ fn prepare(config: &Path, out: &Path) -> Result<()> {
     }
     fs::create_dir_all(out)?;
     let bf = netcrust::open(&cfg.bathymetry.path)?;
-    unit(&bf, &cfg.bathymetry.elevation, &["m", "meters", "metres"])?;
+    unit_or(
+        &bf,
+        &cfg.bathymetry.elevation,
+        &cfg.bathymetry.elevation_units,
+        &["m", "meters", "metres"],
+    )?;
     let bx = data(&bf, &cfg.bathymetry.longitude)?;
     let by = data(&bf, &cfg.bathymetry.latitude)?;
     axis(&bx)?;
@@ -628,6 +641,191 @@ fn finish(prepared: &Path, raw: &Path, out: &Path) -> Result<()> {
     );
     Ok(())
 }
+/// Index coordinates (x, y) of a point on a smooth curvilinear mass grid, by Newton steps on the
+/// bilinear latitude and longitude; None outside the grid.
+fn locate(lat: &[f64], lon: &[f64], nx: usize, ny: usize, tlat: f64, tlon: f64, guess: (f64, f64)) -> Option<(f64, f64)> {
+    let (mut x, mut y) = guess;
+    for _ in 0..40 {
+        let i = (x.max(0.) as usize).min(nx - 2);
+        let j = (y.max(0.) as usize).min(ny - 2);
+        let k = j * nx + i;
+        let (a, b) = (x - i as f64, y - j as f64);
+        let at = |f: &[f64]| {
+            (1. - b) * ((1. - a) * f[k] + a * f[k + 1]) + b * ((1. - a) * f[k + nx] + a * f[k + nx + 1])
+        };
+        let ddx = |f: &[f64]| (1. - b) * (f[k + 1] - f[k]) + b * (f[k + nx + 1] - f[k + nx]);
+        let ddy = |f: &[f64]| (1. - a) * (f[k + nx] - f[k]) + a * (f[k + nx + 1] - f[k + 1]);
+        let (rlat, rlon) = (tlat - at(lat), tlon - at(lon));
+        let (px, py, ox, oy) = (ddx(lat), ddy(lat), ddx(lon), ddy(lon));
+        let det = px * oy - py * ox;
+        if det.abs() < 1e-14 {
+            return None;
+        }
+        let (sx, sy) = ((rlat * oy - rlon * py) / det, (rlon * px - rlat * ox) / det);
+        x = (x + sx).clamp(-1., nx as f64);
+        y = (y + sy).clamp(-1., ny as f64);
+        if sx.abs() < 1e-6 && sy.abs() < 1e-6 {
+            let inside = x > -1e-3 && y > -1e-3 && x < nx as f64 - 1. + 1e-3 && y < ny as f64 - 1. + 1e-3;
+            return inside.then(|| (x.clamp(0., nx as f64 - 1.), y.clamp(0., ny as f64 - 1.)));
+        }
+    }
+    None
+}
+/// Bring longitudes to one branch around the first cell, so a domain across 180 degrees is continuous.
+fn unwrap(lon: &mut [f64], centre: f64) {
+    for x in lon {
+        *x += 360. * ((centre - *x) / 360.).round();
+    }
+}
+/// The largest latitude/longitude box every row and column of the forecast grid covers.
+fn inscribed(lat: &[f64], lon: &[f64], nx: usize, ny: usize) -> Result<Grid> {
+    let row = |j: usize| (0..nx).map(move |i| j * nx + i);
+    let col = |i: usize| (0..ny).map(move |j| j * nx + i);
+    let south = row(0).map(|k| lat[k]).fold(f64::MIN, f64::max);
+    let north = row(ny - 1).map(|k| lat[k]).fold(f64::MAX, f64::min);
+    let west = col(0).map(|k| lon[k]).fold(f64::MIN, f64::max);
+    let east = col(nx - 1).map(|k| lon[k]).fold(f64::MAX, f64::min);
+    if east <= west || north <= south {
+        return Err("no latitude/longitude box fits inside this forecast domain; its grid is rotated too far".into());
+    }
+    Ok(Grid { nx: 0, ny: 0, west, east, south, north })
+}
+#[derive(Deserialize)]
+struct ForecastRequest {
+    files: Vec<PathBuf>,
+}
+/// Winds and sea-level pressure of finished forecast files on a regular latitude/longitude grid:
+/// earth-relative wind, pressure reduced with the 2 m temperature, one record per output time.
+fn forecast(request: &Path, out: &Path) -> Result<()> {
+    let start = std::time::Instant::now();
+    let request: ForecastRequest = serde_json::from_slice(&fs::read(request)?)?;
+    let first = request.files.first().ok_or("no forecast files")?;
+    fs::create_dir_all(out)?;
+    let shape = |file: &netcrust::File, name: &str| -> Result<(Vec<f64>, usize, usize, usize)> {
+        let a = file.read_array_f64(name).map_err(|e| format!("{name}: {e}"))?;
+        let s = a.shape().to_vec();
+        let (t, y, x) = match s.len() {
+            2 => (1, s[0], s[1]),
+            3 => (s[0], s[1], s[2]),
+            _ => return Err(format!("{name}: {} dimensions, expected 3", s.len()).into()),
+        };
+        Ok((a.into_values(), t, y, x))
+    };
+    let head = netcrust::open(first)?;
+    let (mut lat, _, ny, nx) = shape(&head, "XLAT")?;
+    let (mut lon, ..) = shape(&head, "XLONG")?;
+    lat.truncate(nx * ny);
+    lon.truncate(nx * ny);
+    let centre = lon[(ny / 2) * nx + nx / 2];
+    unwrap(&mut lon, centre);
+    let mut grid = inscribed(&lat, &lon, nx, ny)?;
+    let mid = 0.5 * (grid.south + grid.north);
+    // the forecast's own spacing, in degrees along the middle of the domain
+    let k = (ny / 2) * nx + nx / 2;
+    let step = (((lat[k + 1] - lat[k]).powi(2) + ((lon[k + 1] - lon[k]) * mid.to_radians().cos()).powi(2)).sqrt()).max(1e-4);
+    grid.ny = ((grid.north - grid.south) / step).ceil() as usize + 1;
+    grid.nx = ((grid.east - grid.west) * mid.to_radians().cos() / step).ceil() as usize + 1;
+    grid.validate()?;
+    let n = grid.nx * grid.ny;
+    let weights: Vec<(usize, f64, f64)> = (0..n)
+        .into_par_iter()
+        .map(|k| {
+            let (tlat, tlon) = (grid.lat(k), grid.lon(k));
+            let guess = (
+                (tlon - grid.west) / (grid.east - grid.west) * (nx - 1) as f64,
+                (tlat - grid.south) / (grid.north - grid.south) * (ny - 1) as f64,
+            );
+            let (x, y) = locate(&lat, &lon, nx, ny, tlat, tlon, guess)
+                .ok_or_else(|| format!("point {tlat:.3} N {tlon:.3} E was not found inside the forecast grid"))?;
+            let (i, j) = ((x as usize).min(nx - 2), (y as usize).min(ny - 2));
+            Ok((j * nx + i, x - i as f64, y - j as f64))
+        })
+        .collect::<Result<_>>()?;
+    let mut records: Vec<(f64, [Vec<f32>; 3])> = Vec::new();
+    for path in &request.files {
+        let file = netcrust::open(path)?;
+        let times = file.read_strings("Times").map_err(|e| format!("{}: Times: {e}", path.display()))?;
+        let planes = ["U10", "V10", "PSFC", "T2", "HGT", "SINALPHA", "COSALPHA"]
+            .iter()
+            .map(|name| -> Result<_> {
+                let (values, t, y, x) = shape(&file, name).map_err(|e| format!("{}: {e}", path.display()))?;
+                if (y, x) != (ny, nx) {
+                    return Err(format!("{}: {name} is {y} x {x}, the first file is {ny} x {nx}", path.display()).into());
+                }
+                Ok((values, t))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        for (t, stamp) in times.iter().enumerate() {
+            let when = chrono::NaiveDateTime::parse_from_str(stamp.trim_matches(['\0', ' ']), "%Y-%m-%d_%H:%M:%S")?
+                .and_utc()
+                .timestamp() as f64;
+            // a fixed field may be written once for the file
+            let plane = |c: usize| {
+                let (values, nt) = &planes[c];
+                &values[t.min(nt - 1) * nx * ny..][..nx * ny]
+            };
+            let (u, v, p, t2, z, sa, ca) = (plane(0), plane(1), plane(2), plane(3), plane(4), plane(5), plane(6));
+            let cell: Vec<[f64; 3]> = (0..nx * ny)
+                .into_par_iter()
+                .map(|k| {
+                    let layer = t2[k] + 0.00325 * z[k];
+                    [
+                        u[k] * ca[k] - v[k] * sa[k],
+                        v[k] * ca[k] + u[k] * sa[k],
+                        p[k] * (9.80665 * z[k] / (287.05 * layer)).exp(),
+                    ]
+                })
+                .collect();
+            let on = |c: usize| -> Vec<f32> {
+                weights
+                    .par_iter()
+                    .map(|&(k, x, y)| {
+                        ((1. - y) * ((1. - x) * cell[k][c] + x * cell[k + 1][c])
+                            + y * ((1. - x) * cell[k + nx][c] + x * cell[k + nx + 1][c])) as f32
+                    })
+                    .collect()
+            };
+            records.push((when, [on(0), on(1), on(2)]));
+        }
+    }
+    records.sort_by(|a, b| a.0.total_cmp(&b.0));
+    records.dedup_by(|a, b| a.0 == b.0);
+    if records.len() < 2 {
+        return Err("a surge run needs at least two forecast output times".into());
+    }
+    let mut schema = Schema::new(NcFormat::Offset64);
+    let td = schema.def_dim("time", records.len(), false)?;
+    let yd = schema.def_dim("latitude", grid.ny, false)?;
+    let xd = schema.def_dim("longitude", grid.nx, false)?;
+    let tv = schema.def_var("time", NcType::Double, &[td])?;
+    schema.put_var_attr(tv, "units", AttrValue::Text("seconds since 1970-01-01 00:00:00".into()))?;
+    let yv = schema.def_var("latitude", NcType::Double, &[yd])?;
+    let xv = schema.def_var("longitude", NcType::Double, &[xd])?;
+    let mut ids = Vec::new();
+    for (name, units) in [("U10", "m s-1"), ("V10", "m s-1"), ("MSLP", "Pa")] {
+        let id = schema.def_var(name, NcType::Float, &[td, yd, xd])?;
+        schema.put_var_attr(id, "units", AttrValue::Text(units.into()))?;
+        ids.push(id);
+    }
+    let mut w = NcWriter::create(out.join("forcing.nc"), schema)?;
+    let times: Vec<f64> = records.iter().map(|r| r.0).collect();
+    let y: Vec<f64> = (0..grid.ny).map(|j| grid.lat(j * grid.nx)).collect();
+    let x: Vec<f64> = (0..grid.nx).map(|i| grid.lon(i)).collect();
+    w.write_var(tv, VarData::F64(&times))?;
+    w.write_var(yv, VarData::F64(&y))?;
+    w.write_var(xv, VarData::F64(&x))?;
+    for (c, id) in ids.into_iter().enumerate() {
+        let values: Vec<f32> = records.iter().flat_map(|r| r.1[c].iter().copied()).collect();
+        w.write_var(id, VarData::F32(&values))?;
+    }
+    w.finish()?;
+    let result = json!({"schema":"gpuwm.surge-forecast.v1","forcing":"forcing.nc","grid":grid,"times":times,
+        "duration_seconds":times[times.len()-1]-times[0],"wall_seconds":start.elapsed().as_secs_f64(),
+        "workers":rayon::current_num_threads()});
+    save(out.join("forecast.json"), &result)?;
+    println!("{result}");
+    Ok(())
+}
 fn fixture(kind: &str, out: &Path) -> Result<()> {
     if !["lake", "wind", "pressure", "tide", "deep-pressure"].contains(&kind) {
         return Err("unknown physical fixture".into());
@@ -729,9 +927,10 @@ fn main() {
     let result=match a.get(1).map(String::as_str){
     Some("--abi")=>{println!("gpuwm-rw-bathy-v1 prepare finish regular-grid SI NOAA-residual");Ok(())},
     Some("fixture") if a.len()==4=>fixture(&a[2],Path::new(&a[3])),
+    Some("forecast") if a.len()==4=>forecast(Path::new(&a[2]),Path::new(&a[3])),
     Some("prepare") if a.len()==4=>prepare(Path::new(&a[2]),Path::new(&a[3])),
     Some("finish") if a.len()==5=>finish(Path::new(&a[2]),Path::new(&a[3]),Path::new(&a[4])),
-    _=>Err("usage: rw_bathy prepare CONFIG.json OUTPUT_DIR | finish PREPARED.json RAW_DIR OUTPUT_DIR | --abi".into())};
+    _=>Err("usage: rw_bathy forecast REQUEST.json OUTPUT_DIR | prepare CONFIG.json OUTPUT_DIR | finish PREPARED.json RAW_DIR OUTPUT_DIR | --abi".into())};
     if let Err(e) = result {
         eprintln!("rw_bathy: {e}");
         std::process::exit(1);
@@ -741,6 +940,28 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_case_states_units_only_for_a_file_that_has_none() {
+        let dir = std::env::temp_dir().join(format!("rw-bathy-units-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (written, stated, accepted) in
+            [("", "m", true), ("", "", false), ("ft", "m", false), ("m", "", true)]
+        {
+            let path = dir.join("z.nc");
+            let mut schema = Schema::new(NcFormat::Offset64);
+            let x = schema.def_dim("x", 1, false).unwrap();
+            let z = schema.def_var("z", NcType::Double, &[x]).unwrap();
+            if !written.is_empty() {
+                schema.put_var_attr(z, "units", AttrValue::Text(written.into())).unwrap();
+            }
+            let mut out = NcWriter::create(&path, schema).unwrap();
+            out.write_var(z, VarData::F64(&[-20.])).unwrap();
+            out.finish().unwrap();
+            let file = netcrust::open(&path).unwrap();
+            assert_eq!(unit_or(&file, "z", stated, &["m"]).is_ok(), accepted, "{written:?} {stated:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     #[test]
     fn axes_cover_edges_in_both_directions() {
         for a in [vec![1., 2., 3.], vec![3., 2., 1.]] {
@@ -778,5 +999,32 @@ mod tests {
         bad = g;
         bad.north = 90.;
         assert!(bad.validate().is_err());
+    }
+    /// A Lambert-like rotated grid: every target is found and a field linear in latitude and longitude survives.
+    #[test]
+    fn a_curvilinear_forecast_grid_is_found_and_interpolated() {
+        let (nx, ny) = (60, 50);
+        let (mut lat, mut lon) = (vec![], vec![]);
+        for j in 0..ny {
+            for i in 0..nx {
+                let (x, y) = (i as f64 - 30., j as f64 - 25.);
+                lat.push(28. + 0.027 * y - 0.0008 * x + 1e-5 * x * x);
+                lon.push(179.9 + 0.031 * x + 0.001 * y + 2e-5 * x * y);
+            }
+        }
+        for v in &mut lon {
+            if *v > 180. {
+                *v -= 360.;
+            }
+        }
+        unwrap(&mut lon, 179.9);
+        let grid = inscribed(&lat, &lon, nx, ny).unwrap();
+        for (tlat, tlon) in [(grid.south, grid.west), (grid.north, grid.east), (28.1, 180.2), (27.5, 179.3)] {
+            let (x, y) = locate(&lat, &lon, nx, ny, tlat, tlon, (30., 25.)).unwrap();
+            let (i, j) = ((x as usize).min(nx - 2), (y as usize).min(ny - 2));
+            let at = |f: &[f64]| bilinear(f, nx, i, j, x - i as f64, y - j as f64) as f64;
+            assert!((at(&lat) - tlat).abs() < 1e-4 && (at(&lon) - tlon).abs() < 1e-3);
+        }
+        assert!(locate(&lat, &lon, nx, ny, 40., 179., (30., 25.)).is_none());
     }
 }

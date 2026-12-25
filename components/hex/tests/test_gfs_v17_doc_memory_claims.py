@@ -32,4 +32,4 @@ def test_the_ocean_bullet_states_only_a_retained_run():
 def test_the_suite_page_agrees():
     text = _flat("physics-suites.md")
     assert "120 km at 127 levels 29,146 MiB" in text and "29,116" not in text
-    assert "26,668 to 29,922 MiB at 360 s steps; 30,548 MiB in a 6 h run at 150 s steps" in text
+    assert "two 24 h runs held 28,262 and 28,306 MiB" in text and "two 24 h runs held 28,262 and 28,306 MiB" in _flat("gfs-v17.md")

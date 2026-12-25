@@ -5,7 +5,8 @@ wrote updraft_helicity_max, but the full-step LTS class executor and the same-ho
 layers, so those runs rendered no UH maps. Each partition now arms its own layers over its local mesh; a cell sums its
 kites in its own verticesOnCell order, so a partition's owned words are the whole mesh's words.
 
-CPU tier: a NumPy stand-in for CuPy whose kernel is the CUDA kernel's loop, float32 and in the same order.
+CPU tier: a NumPy stand-in for CuPy whose kernel is the CUDA kernel's loop, float32 and in the same order, writing the
+maxima through the same flat index (band * ostride + cell).
 """
 from __future__ import annotations
 
@@ -19,12 +20,12 @@ from woof.hex import uh_layers
 
 
 def _kernel(grid, block, args):
-    n, nl, degree, offsets, entries, kite, vort, vstride, w, wstride, z, zstride, area, cyc, acc = args
+    n, nl, degree, offsets, entries, kite, vort, vstride, w, wstride, z, zstride, area, cyc, acc, ostride = args
     n, nl, degree = int(n), int(nl), int(degree)
     bot = np.float32([2000.0, 0.0, 0.0, 0.0])
     top = np.float32([5000.0, 1000.0, 2000.0, 3000.0])
     vort, w, z = vort.reshape(-1), w.reshape(-1), z.reshape(-1)
-    acc2 = acc.reshape(4, -1)
+    flat = acc.reshape(-1)
     for c in range(n):
         r = np.zeros(4, np.float32)
         z0 = z[c]
@@ -42,7 +43,8 @@ def _kernel(grid, block, args):
             for b in range(4):
                 zb, zt = max(zl, bot[b]), min(zu, top[b])
                 r[b] = np.float32(r[b] + np.float32(h * max(np.float32(0.0), np.float32(zt - zb))))
-        acc2[:, c] = np.maximum(r, acc2[:, c])
+        for b in range(4):
+            flat[b * int(ostride) + c] = max(r[b], flat[b * int(ostride) + c])
 
 
 class _Cp:
@@ -128,6 +130,43 @@ def test_a_limited_area_partition_writes_its_garbage_column_too():
     assert uh_layers.rank_history_arrays(stack)["updraft_helicity_max"].shape == (5,)
 
 
+def _whole_and_limited(cp):
+    """Every band of the four cells with no garbage column, and of the same four with one (history extent 5)."""
+    w5 = np.full((NL + 1, 5), 2.0, np.float32)
+    z5 = np.tile(np.array([0.0, 1500.0, 3000.0, 4500.0, 6000.0], np.float32)[:, None], (1, 5))
+    whole = {"driver": _driver(4, cp.asarray(VORT), cp.asarray(W), cp.asarray(ZGRID))}
+    limited = {"driver": _driver(5, cp.asarray(VORT), cp.asarray(w5), cp.asarray(z5))}
+    for stack in (whole, limited):
+        uh_layers.attach_rank(stack, _mesh(VOC, COV, KITE), cp, initial=True)
+    return uh_layers.rank_history_arrays(whole), uh_layers.rank_history_arrays(limited)
+
+
+def _same_bands(whole, limited):
+    assert set(whole) == set(limited) == set(uh_layers.NAMES)
+    for name in uh_layers.NAMES:
+        assert whole[name].any(), name
+        assert limited[name][:4].view(np.uint32).tolist() == whole[name].view(np.uint32).tolist(), name
+
+
+def test_a_limited_area_partition_keeps_every_band_on_its_own_cells(monkeypatch):
+    """THE BREAKAGE (a held_suarez region on two cards against one, 21 Dec 2026): the kernel stepped between band rows
+    by the cells it computes, not by the history extent, so on a partition with a garbage column the 0-1, 0-2 and 0-3
+    km words sat 1, 2 and 3 cells off their cells; they differed from one card's by up to 1.58 m2 s-2 at hour 0."""
+    monkeypatch.setenv(uh_layers.ENV, "1")
+    _same_bands(*_whole_and_limited(_Cp()))
+
+
+@pytest.mark.gpu
+def test_on_the_card_a_limited_area_partition_keeps_every_band_on_its_own_cells(monkeypatch):
+    """The same, through the CUDA kernel itself."""
+    cp = pytest.importorskip("cupy")
+    if cp.cuda.runtime.getDeviceCount() < 1:
+        pytest.skip("no card")
+    monkeypatch.setenv(uh_layers.ENV, "1")
+    whole, limited = _whole_and_limited(cp)
+    _same_bands(whole, limited)
+
+
 def test_a_faulted_partition_hands_zeros_under_every_name(monkeypatch):
     monkeypatch.setenv(uh_layers.ENV, "1")
     stack = {"driver": _driver(4, VORT, W, ZGRID)}
@@ -148,7 +187,7 @@ def test_every_partitioned_executor_arms_folds_and_captures_the_layers():
     drivers = Path(uh_layers.__file__).with_name("drivers")
     lts = drivers.joinpath("fullstep_lts_forecast_v841.py").read_text()
     assert lts.count("attach_rank(stack, local_host") == 2      # one card and multi-card class executors
-    assert lts.count("rank_update(stack)") == 2
+    assert lts.count(" rank_update(stack)") == 2 == lts.count("wind_max.rank_update(stack)")
     ranks = drivers.joinpath("samehost_rank_group_v841.py").read_text()
     assert "attach_rank(stack, local[" in ranks and "rank_update(stack)" in ranks
     capture = drivers.joinpath("samehost_forecast_v841.py").read_text()

@@ -12,7 +12,8 @@ THIS_FILE = Path(__file__).resolve()
 
 TEXT_SUFFIXES = {".py", ".md", ".toml", ".yaml", ".yml", ".json", ".txt", ".cfg", ".ini", ".sh"}
 TEXT_NAMES = {".gitignore", "LICENSE", "NOTICE"}
-SKIP_DIRS = {".git", "__pycache__", "build", "dist", "venv", "node_modules", ".pytest_cache"}
+#: licenses and bridges are copied in by a build: the texts of other projects and the native programs
+SKIP_DIRS = {".git", "licenses", "bridges", "__pycache__", "build", "dist", "venv", "node_modules", ".pytest_cache"}
 
 # Words that announce instead of stating, and marketing words.
 BANNED = {

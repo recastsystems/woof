@@ -68,27 +68,28 @@ def test_non_fork_import_is_byte_identical_to_the_previous_importer(tmp_path):
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     paths = _pair(tmp_path)
-    actual, report = import_namelists(*paths, name="same")
+    # The control wrote RTE+RRTMGP for radiation 4 on its own; today that
+    # scheme is asked for (an import that says nothing keeps RRTMG).
+    actual, report = import_namelists(*paths, name="same",
+                                      rrtmg_variant="rte-rrtmgp")
     expected, old_report = module.import_namelists(*paths, name="same")
     from wrf_clock_lines import (WRF_CLOCK_BLOCK, without_wrf_clock_lines,
                                  without_wrf_clock_report)
     # The pinned-clock block and its report lines are 2.8.9's D8 ruling.
     assert WRF_CLOCK_BLOCK in actual
-    # One more deliberate difference since 2026-10-12: the pair omits
-    # &dynamics top_lid, which the previous importer resolved to the rigid
-    # lid (with a report line saying so) and this one reads as WRF's open
-    # top.  Exactly that TOML line and that report line, once each.
-    open_top, rigid = "\ntop_lid = false\n", "\ntop_lid = true\n"
-    assert actual.count(open_top) == 1 and expected.count(rigid) == 1
+    # The pair omits &dynamics top_lid.  The previous importer asks the named
+    # suite for it, with a report line saying so, and this one reads WRF's open
+    # top; the suites have the open top too since 3.0.20, so one TOML line
+    # serves both and only that report line is the previous importer's own.
+    assert actual.count("\ntop_lid = false\n") == expected.count("\ntop_lid = false\n") == 1
     # And the eclipse and HAILCAST lines every import states since
     # d4ce97c6bbc and 97e9a3ca061 (after this control), once each.
     from test_audit_parent_generic_bytes import without_import_capability_lines
     actual = without_import_capability_lines(actual)
-    assert without_wrf_clock_lines(actual).replace(
-        open_top, rigid).encode() == expected.encode()
+    assert without_wrf_clock_lines(actual).encode() == expected.encode()
     old_lines = old_report.format().splitlines()
     lid_rows = [line for line in old_lines
-                if line.startswith("  top_lid = True: ")]
+                if line.startswith("  top_lid = False: ")]
     assert len(lid_rows) == 1
     old_lines.remove(lid_rows[0])
     # The report rows later lanes added or reworded, each once: the
@@ -105,12 +106,34 @@ def test_non_fork_import_is_byte_identical_to_the_previous_importer(tmp_path):
                if line.startswith("  &physics ra_sw_eclipse = 1, 1 [fixed: [1, 1]]: no eclipse ")]
     assert len(eclipse) == 1
     new_lines.remove(eclipse[0])
+    # The gases a namelist without ghg_input runs are said (22 Dec 2026).
+    gases = [line for line in new_lines if line.startswith("  ghg_input = 0: ")]
+    assert len(gases) == 1
+    new_lines.remove(gases[0])
+    # The soil layer count the pair leaves out is now said, in its section.
+    soil = [line for line in new_lines
+            if "num_soil_layers" in line and "land scheme" in line]
+    assert len(soil) == 1
+    at = new_lines.index(soil[0])
+    assert new_lines[at - 1].startswith("Namelist defaults")
+    del new_lines[at - 1:at + 1]
     scalar_new = ("  &dynamics scalar_adv_opt = 1, 1 [fixed: 1]: validated equal to "
                   "the supported positive-definite path")
     scalar_old = ("  &dynamics scalar_adv_opt = 1, 1 [fixed: 1]: validated equal to "
                   "the supported moist_adv_opt=1 path")
     assert new_lines.count(scalar_new) == 1 and old_lines.count(scalar_old) == 1
     new_lines[new_lines.index(scalar_new)] = scalar_old
+    # 08240824a6 (3.0.20): the sea-ice line the import now states is
+    # reported once, with its reason.
+    sea_ice = ("  seaice_prognostic = False: WRF has no such model; the setup "
+               "runs as WRF does")
+    assert new_lines.count(sea_ice) == 1
+    new_lines.remove(sea_ice)
+    # Each domain's own acoustic count (22 Dec 2026): the same counts, said per domain.
+    for lines in (new_lines, old_lines):
+        counts = [line for line in lines if line.startswith("  time_step_sound = 4: ")]
+        assert len(counts) == 1
+        lines.remove(counts[0])
     assert new_lines == old_lines
 
 

@@ -6,20 +6,24 @@ The core is a WRF-ARW-class compressible nonhydrostatic solver: three-stage
 Runge-Kutta outer integration wrapping split-explicit acoustic steps
 (forward-backward horizontal, implicit vertical, recoupled to the large step), on a
 hybrid terrain-following dry-mass vertical coordinate, FP32 on CUDA
-[docs/gpuwm-project-history.md:65; README.md, current release scope]. The RK stage table is a
-config-visible knob (`rk_ord`, default 3) [docs/public/CONFIGURATION.md:1185].
+[README.md, current release scope]. The RK stage table is a
+config-visible knob (`rk_ord`, default 3) [docs/public/CONFIGURATION.md:735].
 
-Advection is WRF's stencils: horizontal momentum and scalars are the WRF flux5
-(5th-order) stencil, and the vertical faces take WRF's `vert_order` ladder,
-3 (flux3 between 2nd-order faces) or 5 (flux3 two faces in, flux5 between),
+Advection is WRF's stencils. The horizontal order is WRF's: `h_sca_adv_order` for
+scalars, theta, TKE and w and `h_mom_adv_order` for u and v each take 0, 2, 3, 4,
+5 or 6 (5, WRF's flux5, is the Registry default and the operational value; order 0
+needs `moist_adv_opt` and `scalar_adv_opt` at 0, 3 or 4, as WRF's `advect_scalar_pd`
+refuses it). The vertical faces take WRF's `vert_order` ladder, orders 2 to 6,
 selected by `v_sca_adv_order` for scalars, theta, TKE and w and by
 `v_mom_adv_order` for u and v (`woof/core/kernels/advection.cu`; both default 3,
-operational HRRR runs 5). Transported-scalar horizontal stencils are fixed at
-5th order, so the importer accepts only the Registry default
-`h_sca_adv_order = 5`; the configurable `h_sca_adv_order` (legacy default 2) feeds
-the geopotential equation only [docs/public/CONFIGURATION.md:670]. Moist transport
-runs WRF option 1 (positive-definite limiter) with `scalar_adv_opt` required to
-match [docs/public/CONFIGURATION.md:674, 1190]. At vertical order 5 its
+operational HRRR runs 5) [woof/config.py `advection_order_refusal`,
+`VERTICAL_ADV_ORDERS`; docs/public/CONFIGURATION.md]. Moist transport
+runs WRF options 0 to 4: ordinary, positive-definite (1, the default), monotonic,
+WENO, and WENO with the positive-definite limiter (both WENO options are
+experimental and off by default); `scalar_adv_opt` makes the same choice for the
+number scalars, and `tke_adv_opt`, `tracer_adv_opt` and `chem_adv_opt` for TKE,
+tracers and chemistry [docs/dynamics-options.md, "Fifth-order WENO
+everywhere"]. At vertical order 5 the positive-definite limiter's
 low-order eta flux takes the operational fork's semi-Lagrangian sum of the
 upstream cells above face Courant 1 (`woof/core/kernels/pd_vertical_sl.cu`)
 and the upwind flux elsewhere, so the limiter stays positive definite.
@@ -31,7 +35,7 @@ the upwind low-order flux at every face.
 
 Lateral boundaries use specified/relaxation zones with Davies-style weighting;
 `spec_bdy_width` defaults to 5 and must be at least `spec_zone + relax_zone`
-[docs/public/CONFIGURATION.md:147]. The damping stack is described in section 1.2.
+[docs/public/CONFIGURATION.md:165]. The damping stack is described in section 1.2.
 
 Experimental, off by default: `WOOF_ACOUSTIC_GRAPH=1` captures each RK stage's
 acoustic substeps (with their emdiv and sumflux launches) as one CUDA graph and
@@ -73,11 +77,14 @@ ladder is configured, `hybrid_opt` is an identity option (0 or 1), or the
 configured cubic has no segment where `dB/deta` rises above 1 and so leaves
 its surface-pressure floor at zero [woof/vertical_adaptation.py].
 
-Eta levels are explicit, not generated: `eta_levels` is required for real runs,
-automatic level generation (`auto_levels_opt`, `max_dz`, `dzbot`,
-`dzstretch_s/u`) is not implemented, and with explicit `eta_levels` those keys
-are inert in WRF too, so they import as dropped. `p_top` defaults on import to
-the Registry's 5000 Pa [docs/public/CONFIGURATION.md:186].
+A configuration file states its levels: `eta_levels` is required there for real
+runs. A WRF namelist need not. When it has no `eta_levels`, `import-namelist`,
+`run --met-em` and the native exporters compute the levels WRF's `real.exe`
+would (`compute_eta`, both `auto_levels_opt` values, with `max_dz`, `dzbot` and
+`dzstretch_s/u` honoured), and the importer writes them into the file it makes
+[woof/ingest/eta.py]. With explicit `eta_levels` those keys are inert in WRF
+too, so they import as dropped. `p_top` defaults on import to
+the Registry's 5000 Pa [docs/public/CONFIGURATION.md:204].
 
 Two hard properties a WRF user must plan around:
 
@@ -96,14 +103,15 @@ Two hard properties a WRF user must plan around:
   (measured: water 1.2e-16 relative, potential temperature 0.0, column dry mass
   closing to 0.0 Pa, and the child's model top landing on the parent's exactly).
   A child that names no ladder inherits its parent's, bitwise as before.
-- **`nz <= 128` is what has been run; the solver now admits 256.** The acoustic
-  solver's per-thread stack column bound is compiled from a tier ladder
-  (129/193/257) chosen by `nz`; above 256 the host raises before any launch, a loud
-  refusal rather than a skipped kernel. Nothing above 128 has a run receipt yet, and
-  Kain-Fritsch's own bound still refuses `cu_physics=1` above 128
-  [docs/public/LES.md:327-333]. The same ceiling binds every PBL scheme except
-  MYNN: YSU, Shin-Hong, MYJ and SASE hold one column per thread at a compiled
-  `KMAX = 128`, and `woof check` names that refusal before a run starts.
+- **The solver admits 1,024 levels.** The acoustic solver's per-thread stack column
+  bound is compiled from a tier ladder (129/193/257/385/513/769/1025) chosen by
+  `nz`; above 1,024 the host raises before any launch, a loud refusal rather than a
+  skipped kernel. An `nz = 160` acceptance battery passed (2026-08-04), and a real
+  3 km run at 300 levels ran (3.0.18). Each scheme's own column bound is the
+  ceiling, refused by name at the door: Shin-Hong, MYJ and SASE at 128; Kessler,
+  Morrison and NSSL-2 at 256; YSU, MYNN, Kain-Fritsch, Grell-Freitas, WSM6 and both
+  radiation codes run to the solver's 1,024 [docs/public/LES.md, "Each scheme's own
+  column bound is the ceiling"; woof/physics_vertical_contract.py].
 
 ## 2.3 Projections
 
@@ -121,23 +129,22 @@ projection oracle pins per-quantity ULP ceilings against unmodified WRF v4.6.1
 Static one-way nesting is the supported default. Children may start later on an
 exact parent-step and forcing-cadence seam. Two-way feedback (`feedback = 1`) ships
 as an experimental path: it runs, it is stamped as experimental in the run's own
-provenance, and one-way consumers refuse a feedback-modified parent. It feeds back
-dynamic state only, where WRF also feeds back hundreds of masked land-surface
-fields, so it is not a WRF-equivalent claim [README.md, current release scope;
-docs/public/CONFIGURATION.md:140-141]. `smooth_option` admits 0 only (the parent
-smoother acts only under two-way feedback). No receipt, gate, or measurement exists
-yet for the two-way path beyond its stamping; treat it accordingly.
+provenance, and one-way consumers refuse a feedback-modified parent.
+`woof domain --two-way` writes it. It feeds back the prognostic fields, the
+nest's terrain with the base pressure and heights that go with it, map factors,
+and the land, soil and carried physics fields WRF's Registry marks for feedback
+[woof/core/nest.py, `feedback_commit`; woof/core/nest_physics_feedback.py].
+`smooth_option` takes 0, 1 or 2 and acts only under two-way feedback.
 
 Execution walks parent before child on a flat integer-tick schedule so no
 floating-point clock drift can reorder coupling; child timestep derives exactly as
 `dt_child = dt_parent / parent_time_step_ratio`
-[docs/gpuwm-project-history.md:75; docs/public/CONFIGURATION.md:235].
+[docs/public/CONFIGURATION.md:257].
 Parent-to-child initialization uses WRF's SINT interpolation family with
 stagger-aware geometry; lateral forcing is stored as value/tendency tables in WRF
-`bdy_interp1` form [docs/gpuwm-project-history.md:77]. All 128 WRF boundary tables
+`bdy_interp1` form. All 128 WRF boundary tables
 became bit-identical after the staggered low-face U/V correction; the theta
-successor residual was 2.59e-7 against a 1e-6 limit
-[docs/gpuwm-project-history.md:121].
+successor residual was 2.59e-7 against a 1e-6 limit.
 
 SINT donor geometry is precomputed FP64-on-host and stored FP32 (divergence D5):
 bitwise-identical to WRF's per-op REAL construction for refinement ratios 1 through
@@ -150,17 +157,17 @@ ratios 3 and 4 [PROVENANCE.md:576; tests/test_nest_interp.py].
 
 A moving nest in WOOF-ArWen is a sequence of static nests joined by a re-grid at cycle
 boundaries. WRF's continuous per-step motion is not adopted and its namelist keys
-stay refused [docs/nest-relocation-identity-decision.md:29-31]. The design is exact
+stay refused [docs/nest-relocation-identity-decision.md:18-20]. The design is exact
 rather than approximate: a placement is a whole number of parent cells, so a move of
 `di` parent cells is a shift of `di * ratio` child cells; substituting into WRF's
 donor pickup shows the donor index and sub-cell offset are identical for an
 overlapped cell before and after, so the overlap is a pure index-space copy and
 anything the child derives from its parent by SINT is bitwise unchanged on it
-[docs/nest-relocation-identity-decision.md:52-57].
+[docs/nest-relocation-identity-decision.md:41-46].
 
 Measured on an RTX 5090 (idealized ratio-3 tree, parent 168x168x60 at 1 km, child
 120x120x60 at 333 m, moved 4 parent cells = 12 child cells, 90% overlap)
-[docs/nest-relocation-identity-decision.md:60-80]:
+[docs/nest-relocation-identity-decision.md:49-69]:
 
 | claim | result |
 |---|---|
@@ -230,7 +237,7 @@ A relocation invalidates any restart claim outright: placement is bound into the
 prepared-cache identity and the tree restart fingerprint in three places, so moving
 a nest one cell invalidates every prepared cache in the tree and breaks the tree
 restart fingerprint. Two pinned tests hold this
-[docs/nest-relocation-identity-decision.md:96-108]. Plan moving-nest work as
+[docs/nest-relocation-identity-decision.md:85-97]. Plan moving-nest work as
 single-segment runs, or accept re-preparation on resume.
 
 ## 2.6 LES: the two closures
@@ -318,7 +325,22 @@ coefficients differ (`km_opt` 2 or 3 with `mix_isotropic = 0`); taking WRF's cho
 is unstable at dx 250 m against dz 17 m, and on the idealized convective
 boundary-layer case the WRF oracle lane measured `XKMH == XKMV` at all 589,824
 points, maximum difference exactly zero [docs/public/LES.md:363-381;
-PROVENANCE.md:676].
+PROVENANCE.md:822]. Strict numerics take WRF's choice.
+
+**Slopes, `km_opt` 2 and 3.** `smag_km` and `tke_km` cap the horizontal coefficient
+at `mix_upper_bound*dx^2/dt`. That holds the explicit step on level surfaces; along a
+sloping coordinate surface the operator also differences across the layers, and its
+diffusion number is larger by up to `1 + s^2/4`, `s` the surface's rise over one cell
+in layer depths. At 3 km over an 18.6 m lowest layer, `s` is 3 where the ground rises
+56 m per cell. Native WRF v4.8.0 blows up there (Oklahoma, GFS start of 19 May 2025
+18Z, `km_opt = 3`, `dt` 15 s, step 24), and so do strict numerics. Default numerics cap
+`K*dt*(1 + s^2/4)/dx^2` instead, which over level ground is WRF's cap exactly, and
+hold `tke_km`'s `xkhh` to it. With `mix_isotropic = 0` WRF leaves that one at three
+times `xkmh`, uncapped, which over level ground matters only where the square root of
+TKE passes `0.22 dx/dt` (18 m/s at 3 km and 36 s). `diff_opt = 1`
+mixes along the surfaces and keeps WRF's cap;
+`smag2d_km` (`km_opt = 4`) divides by a slope factor of its own in WRF
+[woof/core/kernels/smag2d.cu `wrf_slope_number`].
 
 Note the receipt scope: the measured nested numbers in the LES page were produced
 with `mix_isotropic = 0`, before the auto-switch [docs/public/LES.md:444-449].

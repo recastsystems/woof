@@ -83,7 +83,7 @@ def test_the_aigfs_row_runs_hybrid_and_the_solo_refusal_record_ships():
         == "aigfs-gdas-hybrid-grib2-v1"
     # The composition note still names what must be borrowed.
     for named in ("soil", "orography", "skin temperature",
-                  "surface pressure", "GDAS"):
+                  "surface pressure", "GFS"):
         assert named in adapter.composition_requirement
     # The atmosphere-only record is still shipped, still pending.
     profile = packaged_profile(PROFILE_ID)

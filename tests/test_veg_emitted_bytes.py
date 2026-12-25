@@ -33,7 +33,9 @@ def test_generic_vegetation_namelist_bytes_match_original_parent(case, tmp_path)
     wps, inp = tmp_path / "namelist.wps", tmp_path / "namelist.input"
     wps.write_text(documents["wps"], encoding="utf-8")
     inp.write_text(documents["input"], encoding="utf-8")
-    emitted, _ = import_namelists(wps, inp)
+    # The recorded parent wrote RTE+RRTMGP for radiation 4 on its own; since
+    # 539078db02 an import that says nothing keeps WRF's RRTMG, so it is asked.
+    emitted, _ = import_namelists(wps, inp, rrtmg_variant="rte-rrtmgp")
     shared = tomllib.loads(emitted)["shared"]
     if case == "ruc_monthly_omitted":
         assert set(SWITCHES).isdisjoint(shared)
@@ -57,8 +59,22 @@ def test_generic_vegetation_recipe_bytes_match_original_parent(source):
         root_dx_m=recipe["root_dx_m"], fetch_hints={"source": source},
         case_data=None, profile=recipe["profile"],
     )
-    assert set(SWITCHES).isdisjoint(tomllib.loads(emitted)["shared"])
+    shared = tomllib.loads(emitted)["shared"]
+    # The matrix recipe's suite runs RUC land, and since f9226dec7c every RUC
+    # suite takes HRRR's land settings from every start: the monthly albedo
+    # and the land files' leaf area are stated on; sea ice keeps WRF's
+    # whole-cell default and is not written.
+    assert shared["sf_surface_physics"] == 3
+    assert shared["usemonalb"] is True and shared["rdlai2d"] is True
+    assert "fractional_seaice" not in shared
     # The parent's bytes plus exactly the lines a recipe gained since,
-    # the source row's fork generation included (the audit-parent rule).
+    # the source row's fork generation and the RUC land lines included
+    # (the audit-parent rule).
     assert_old_recipe_bytes(VEG_AUDIT_PARENT, pins, source, emitted)
-    assert_generic_runtime_off(emitted)
+    experiment = build_experiment_from_config_tables(
+        tomllib.loads(emitted), source="RUC suite vegetation byte control",
+        base_dir=Path.cwd())
+    for domain in experiment.domains:
+        assert domain.run.usemonalb is True
+        assert domain.run.rdlai2d is True
+        assert domain.run.fractional_seaice == 0

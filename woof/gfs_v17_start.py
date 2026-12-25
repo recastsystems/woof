@@ -17,7 +17,10 @@ What it does, on the card (``woof/core/kernels/gfs_v17_start.cu``):
 * prognostic ozone o3mr on the MPAS layers from the analysis O3MR on its 41 isobaric levels (0.01 to 1000 hPa),
   bilinear on the 0.25 degree grid then linear in ln p;
 * the Noah-MP prognostic state by the GFS cold start (ccpp-physics GFS_phys_time_vary.fv3.F90, ``noahmp_init``),
-  because the 2024 operational analysis (GFS v16, Noah) carries no Noah-MP state.
+  because the 2024 operational analysis (GFS v16, Noah) carries no Noah-MP state;
+* the analysis's soil water split into liquid and ice by Noah-MP's own frozen-soil rule at the analysed temperature
+  (:func:`partition_soil_water`), so the first land step does not freeze or melt it; ``WOOF_GFS_V17_SOIL_LIQUID=source``
+  keeps the analysis's own split, as ccpp's cold start does.
 
 Data handling is on the card (CuPy RawModule) and in the engine's Rust decoder (``met_intermediate``); this module
 only orchestrates and writes the fields.
@@ -780,6 +783,69 @@ def clamp_soil_to_porosity(smc, slc, vtype, stype, is_land, table):
     return smc, slc, changed
 
 
+#: Noah-MP's own frozen-soil constants (module_sf_noahmplsm.F90 TFRZ, HFUS and GRAV, as kernels/noahmp_gfs and
+#: core/noahmp_thermal.py carry them): PHASECHANGE's supercooled-water limit under GFS v17's iopt_frz 1.
+NOAHMP_TFRZ = 273.16
+NOAHMP_HFUS = 0.3336e06
+NOAHMP_GRAV = 9.80616
+#: ``source`` starts Noah-MP from the analysis's own liquid soil water, as ccpp's cold start does (NOAA's start as
+#: written, and the start of every woof through 3.0.18); ``noahmp`` partitions it by Noah-MP's rule.  Unset, a
+#: run partitions it, and strict numerics (NOAA's code as written, the proof mode) keeps the analysis's split.
+SOIL_LIQUID_ENV = "WOOF_GFS_V17_SOIL_LIQUID"
+
+
+def soil_liquid_mode() -> str:
+    """``noahmp`` (the default) or ``source``, from :data:`SOIL_LIQUID_ENV`; unset under strict numerics, ``source``."""
+    raw = os.environ.get(SOIL_LIQUID_ENV, "").strip().lower()
+    if raw == "":
+        from woof.core import regional_speed
+        return "source" if regional_speed.strict_requested() else "noahmp"
+    if raw == "noahmp":
+        return "noahmp"
+    if raw == "source":
+        return "source"
+    raise ValueError(f"{SOIL_LIQUID_ENV}={raw!r}: the values are noahmp (the default) and source")
+
+
+def partition_soil_water(stc, smc, slc, vtype, stype, is_land, table, frz=1):
+    """Each soil layer's water split into liquid and ice by Noah-MP's own frozen-soil rule at the start's temperature:
+    all of it liquid at or above TFRZ, and below TFRZ at most the supercooled limit PHASECHANGE allows under GFS v17's
+    iopt_frz 1 (smcmax (smp / psisat) ** (-1 / bexp), smp = HFUS (TFRZ - T) / (GRAV T)).  Temperature and total water
+    are kept; liquid already under the limit is kept.  Glacier cells (all ice) and cells without soil parameters are
+    left as they are.  Under frz 2 (Noah-MP's Koren form, an opt-in option word) the frozen soil keeps the
+    analysis's liquid, which is Koren's too; only ice above TFRZ is melted.
+    Returns (slc, {"frozen_cells", "thawed_cells", "layers_changed"}).
+
+    THE BREAKAGE THIS PREVENTS (gfs_v17 at 60 km from GFS 16 Dec 2026 12Z, gpuwm 3.0.16): the operational analysis
+    is GFS v16's Noah, whose supercooled-water form (Koren's FRH2O) leaves more liquid in frozen soil than Noah-MP's
+    limit.  The cold start kept it, so Noah-MP's first PHASECHANGE froze the excess and its latent heat warmed the
+    soil toward 0 C in one step: under snow the top layer warmed 5 K or more in the first hour at 5,676 cells (mean
+    261.5 to 267.8 K), and the 1 m bottom layer by up to 7 K.  The analysis's ice in soil above freezing was melted
+    the same way and cooled 1,552 cells' top layer by more than 1 K.  No conduction moves heat that fast; it was the
+    start, not the weather."""
+    stc = np.asarray(stc, dtype=np.float64)
+    smc = np.asarray(smc, dtype=np.float64)
+    slc = np.array(slc, dtype=np.float64, copy=True)
+    vtype = np.asarray(vtype).astype(np.int64)
+    stype = np.asarray(stype).astype(np.int64)
+    bexp_t = np.asarray(table["bexp"], dtype=np.float64)
+    soil = np.asarray(is_land, dtype=bool) & (vtype != glacier_vtype(table)) & (stype >= 1) & (stype <= bexp_t.size)
+    pick = np.clip(stype, 1, bexp_t.size) - 1
+    bexp = bexp_t[pick]
+    psisat = np.asarray(table["psisat"], dtype=np.float64)[pick]
+    smcmax = np.where(vtype == int(table["isurban"]), 0.45, np.asarray(table["smcmax"], dtype=np.float64)[pick])
+    usable = soil & (bexp > 0) & (psisat > 0) & (smcmax > 0)
+    cold = usable[None, :] & (stc < NOAHMP_TFRZ)
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        smp = NOAHMP_HFUS * (NOAHMP_TFRZ - stc) / (NOAHMP_GRAV * stc)
+        limit = smcmax[None, :] * (smp / psisat[None, :]) ** (-1.0 / bexp[None, :])
+    freeze = cold & (slc > limit) & (int(frz) == 1)
+    thaw = usable[None, :] & (stc >= NOAHMP_TFRZ) & (slc < smc)
+    slc = np.where(freeze, limit, np.where(thaw, smc, slc))
+    return slc, {"frozen_cells": int(freeze.any(axis=0).sum()), "thawed_cells": int(thaw.any(axis=0).sum()),
+                 "layers_changed": int((freeze | thaw).sum())}
+
+
 # ------------------------------------------------------------------------------------------------ Noah-MP cold start
 def noahmp_cold_start(inputs, table, month, precision="double"):
     """GPU Noah-MP cold start.  ``inputs``: dict of numpy arrays landfrac, tsfcl, snowd, canopy, weasd, vtype, stype,
@@ -960,6 +1026,8 @@ def build_start(init, sfcanl, ozone_met, out, month, *, precision="double", tabl
         lat = np.asarray(ds["latCell"][:], dtype=np.float64)
         lon = np.asarray(ds["lonCell"][:], dtype=np.float64)
         landmask = np.asarray(ds["landmask"][:]).astype(np.int32)
+        # the mesh's own surface height (m above sea level)
+        surface_height = np.asarray(ds["ter"][:], dtype=np.float64) if "ter" in ds.variables else None
         nlev = int(ds["rho"].shape[2])
     n = lat.size
     times["read_mesh_s"] = time.perf_counter() - t0
@@ -1081,6 +1149,11 @@ def build_start(init, sfcanl, ozone_met, out, month, *, precision="double", tabl
     times["remap_surface_gpu_s"] = time.perf_counter() - t0
 
     # surface-type consistency: fields of a surface the cell does not have take GFS's values for absence
+    # The height the drag's blocking layer is measured from is the mesh's own surface.  THE BREAKAGE THIS PREVENTS:
+    # it was the analysis's 13 km terrain at the cell centre, which differs from the mean surface of a 120 km cell by
+    # 386 m rms over mountains, so the top of the cell's terrain (gfs_elvmax) stood that much too high or too low.
+    if surface_height is not None:
+        out_fields["gfs_orog"] = surface_height
     out_fields["gfs_fice"] = fice
     out_fields["gfs_slmsk"] = slmsk.astype(np.float64)
     out_fields["gfs_landfrac"] = is_land.astype(np.float64)
@@ -1146,6 +1219,17 @@ def build_start(init, sfcanl, ozone_met, out, month, *, precision="double", tabl
     if nmp["errflg"]:
         raise RuntimeError("Noah-MP cold start: snow-layer logic failed on a column (ccpp errflg 1)")
     times["noahmp_cold_start_gpu_s"] = time.perf_counter() - t0
+    liquid_mode = soil_liquid_mode()
+    if liquid_mode == "noahmp":
+        # The analysis's liquid and ice, split again by Noah-MP's own frozen-soil rule (partition_soil_water), so the
+        # first land step has no phase change to make and the soil keeps the analysed temperature.
+        from woof.core.noahmp_gfs import suite_options
+        frz = int(suite_options()["FRZ"])
+        nmp["slc"], split = partition_soil_water(nmp["stc"], nmp["smc"], nmp["slc"], nmp_in["vtype"], nmp_in["stype"],
+                                                 is_land, table, frz=frz)
+        how_counts["soil_liquid"] = {"mode": liquid_mode, "frz": frz, **split}
+    else:
+        how_counts["soil_liquid"] = {"mode": liquid_mode}
     for i in range(4):
         out_fields[f"gfs_stc{i+1}"] = np.where(is_land, nmp["stc"][i], out_fields[f"gfs_stc{i+1}"])
         out_fields[f"gfs_smc{i+1}"] = np.where(is_land, nmp["smc"][i], out_fields[f"gfs_smc{i+1}"])
@@ -1198,6 +1282,8 @@ def build_start(init, sfcanl, ozone_met, out, month, *, precision="double", tabl
     noahmp_about = "Noah-MP cold start, ccpp-physics GFS_phys_time_vary noahmp_init (9.99e20 off land)"
     for name, data in out_fields.items():
         src = next((r[1] for r in SURFACE_ROWS + CATEGORICAL_ROWS if r[0] == name), None)
+        if name == "gfs_orog" and surface_height is not None:
+            src = None
         new.append((name, ("nCells",), "f8", data,
                     {"units": units.get(src, "") if src else "1",
                      "long_name": f"GFS v17 start: {src} of the GFS surface analysis on the MPAS mesh" if src

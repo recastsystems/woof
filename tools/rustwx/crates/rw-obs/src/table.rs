@@ -374,13 +374,17 @@ pub fn knots_to_m_s(value: f64) -> f64 {
 }
 
 /// Station pressure from an altimeter setting (inches of mercury) at a
-/// station elevation: the altimeter setting is defined as the ISA
-/// sea-level reduction of station pressure, so inverting it with the ISA
-/// column recovers the station pressure exactly.  The same arithmetic as
-/// `obs_table._altimeter_station_pa`.
+/// station elevation.  The setting is the ISA sea-level pressure of the
+/// column whose pressure ALTITUDE at the station is that of the measured
+/// station pressure, A = p0 ((p/p0)^k + L h/T0)^(1/k), and this is its
+/// inverse.  (A times the ISA ratio at h is the same only at the standard
+/// setting: at 1,600 m it is 62 Pa high at 993 hPa and 46 Pa low at
+/// 1028 hPa.)  The same arithmetic as `neutral_table._altimeter_station_pa`.
 pub fn altimeter_inhg_to_station_pa(altimeter_in_hg: f64, elevation_m: f64) -> f64 {
     const INHG_TO_PA: f64 = 3386.389;
-    (altimeter_in_hg * INHG_TO_PA) * (1.0 - 0.0065 * elevation_m / 288.15).powf(5.255877)
+    const P0: f64 = 101_325.0;
+    const EXPONENT: f64 = 5.255877;
+    P0 * ((altimeter_in_hg * INHG_TO_PA / P0).powf(1.0 / EXPONENT) - 0.0065 * elevation_m / 288.15).powf(EXPONENT)
 }
 
 /// Re-hash a neutral table against its stream-specific record, keeping the receipt layout.
@@ -519,6 +523,21 @@ sonde_level,2026-09-01T00:00:00Z,2026-09-02T21:36:00Z,,16d059c6d0e2"
         // At 1,000 m the station pressure is about 89.9 kPa for a standard setting.
         let p = altimeter_inhg_to_station_pa(29.92, 1000.0);
         assert!((p - 89_870.0).abs() < 60.0, "{p}");
+    }
+
+    #[test]
+    fn altimeter_away_from_the_standard_value_gives_the_pressure_the_station_measured() {
+        // The setting is the standard atmosphere's reduction from the pressure ALTITUDE of the station pressure, so
+        // the station pressure is p0 ((A/p0)^k - L h/T0)^(1/k), not A times the standard ratio at h. At 1,656 m
+        // (Denver) the ratio gives 64 Pa too much at 29.32 inHg, 46 Pa too little at 30.35 and is right at 29.92.
+        const P0: f64 = 101_325.0;
+        for (elevation, station_pa) in [(1656.0, 81_000.0), (1656.0, 84_500.0), (2218.0, 76_000.0), (365.0, 95_410.0)] {
+            // forward, from the definition: the setting a station with this pressure reports
+            let k = 1.0 / 5.255877;
+            let altimeter = P0 * ((station_pa / P0 as f64).powf(k) + 0.0065 * elevation / 288.15).powf(5.255877);
+            let back = altimeter_inhg_to_station_pa(altimeter / 3386.389, elevation);
+            assert!((back - station_pa).abs() < 0.01, "{elevation} m: {back} against {station_pa}");
+        }
     }
 }
 

@@ -353,7 +353,7 @@ fn mismatched_grid_rejected() {
 
     // Same dims but different coordinates is also a mismatch (bit-compare).
     let mut shifted_grid = regular_grid();
-    shifted_grid.lon_deg[123] += 0.25;
+    std::sync::Arc::make_mut(&mut shifted_grid.lon_deg)[123] += 0.25;
     let shifted_values = vec![2.5f32; NX * NY];
     let shifted = SelectedField2D::new(temp_selector(), "K", shifted_grid, shifted_values).unwrap();
     let err = write_test_hour(&store_root, 12, &[("temp_2m", &shifted)], &[], WRITTEN_UNIX + 600)
@@ -389,7 +389,7 @@ fn second_field_on_different_coords_rejected() {
     // without the per-field bit-compare this would store silently under the
     // first field's coordinates.
     let mut shifted_grid = regular_grid();
-    for lon in &mut shifted_grid.lon_deg {
+    for lon in std::sync::Arc::make_mut(&mut shifted_grid.lon_deg) {
         *lon += 0.05;
     }
     let dewpoint = SelectedField2D::new(
@@ -815,8 +815,8 @@ fn grid_seam_rejects_publicly_constructible_zero_and_overflow_shapes() {
     ] {
         let grid = LatLonGrid {
             shape,
-            lat_deg: Vec::new(),
-            lon_deg: Vec::new(),
+            lat_deg: Vec::new().into(),
+            lon_deg: Vec::new().into(),
         };
         let error = write_hour_from_grid_with_derived(
             &store_root,
@@ -850,7 +850,7 @@ fn read_field_2d_rejects_mismatched_grid_file() {
 
     // A second store with shifted coordinates -> different grid hash.
     let mut shifted_grid = regular_grid();
-    for lon in &mut shifted_grid.lon_deg {
+    for lon in std::sync::Arc::make_mut(&mut shifted_grid.lon_deg) {
         *lon += 5.0;
     }
     let shifted =

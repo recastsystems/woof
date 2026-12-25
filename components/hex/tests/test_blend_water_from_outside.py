@@ -82,3 +82,56 @@ def test_rows_default_to_outside_water_and_may_keep_the_inside():
 def test_the_door_passes_the_rows_water_choice():
     import inspect
     assert 'water_from=block.get("water_from", "outside")' in inspect.getsource(blend)
+
+
+@pytest.mark.parametrize("ice_in", ["inside", "outside"])
+@pytest.mark.parametrize("route", ["netcdf4", "auto"])
+def test_a_cell_with_ice_in_one_half_takes_its_ground_from_one_half(tmp_path, monkeypatch, route, ice_in):
+    """hrrr-gfs, 12 km, 20 Dec 2026 18Z: HRRR's ice on Lake Winnebago at a weight under one half left an ice fraction of
+    0.05 under a water flag; ice at a weight over one half kept the water's vegetation type. The forecast refuses both."""
+    from woof.hex.surface_signature import classify_native_surface
+
+    outside, inside, water, _, where = _pair(tmp_path, monkeypatch)
+    kinds = {"xland": (1.0, 2.0), "ivgtyp": (15, 17), "isltyp": (16, 14), "xice": (0.6, 0.0), "ice_thickness": (0.4, 0.0),
+             "skintemp": (268.0, 284.0)}                        # on ice, on open water
+    for path, lakes, iced in ((outside, water, ice_in == "outside"), (inside, water[where], ice_in == "inside")):
+        with Dataset(str(path), "r+") as f:
+            for name, kind, dims, land in (("xland", "f4", ("Time", "nCells"), 1), ("ivgtyp", "i4", ("nCells",), 7),
+                                           ("ice_thickness", "f4", ("Time", "nCells"), 0), ("isltyp", "i4", ("nCells",), 7)):
+                variable = f[name] if name in f.variables else f.createVariable(name, kind, dims)
+                variable[:] = np.full(variable.shape[:-1] + (len(f.dimensions["nCells"]),), land)
+            for name, (ice, open_water) in kinds.items():
+                values = np.asarray(f[name][:])
+                values[..., lakes] = ice if iced else open_water
+                f[name][:] = values
+    result = blend.blend_inits(outside, inside, tmp_path / "out.nc", taper_km=4000.0, parent_grid=Path("grid"),
+                               cut_grid=Path("cut"), lid_m=None, workers=2, route=route)
+    weight = result["_cell_weights"]
+    mixed = where[water[where]]
+    mixed = mixed[weight[mixed] > 0]
+    assert result["ice_from_one_half"]["cells"] == mixed.size > 1
+    heavy = weight[mixed] >= 0.5
+    assert heavy.any() and not heavy.all()
+    on_ice = heavy if ice_in == "inside" else ~heavy
+    with Dataset(str(tmp_path / "out.nc")) as f:
+        ground = {name: np.asarray(f[name][:]).reshape(-1) for name in (*kinds, "landmask")}
+    for name, (ice, open_water) in kinds.items():
+        assert np.array_equal(ground[name][mixed], np.where(on_ice, ice, open_water).astype(ground[name].dtype)), name
+    counts, _ = classify_native_surface(xice_threshold=0.02, **{k: ground[k] for k in ("xland", "xice", "ivgtyp", "landmask")})
+    assert counts["sea_ice_columns"] == int((ground["xice"] >= 0.02).sum()) >= int(on_ice.sum())
+
+
+@pytest.mark.parametrize("route", ["netcdf4", "auto"])
+def test_ice_in_both_halves_keeps_the_thickness_that_one_half_knows(tmp_path, monkeypatch, route):
+    """0 on ice means the source has no thickness (HRRR): averaged in, GFS's 0.5 m became 0.1 m at HRRR weight 0.8."""
+    outside, inside, water, _, where = _pair(tmp_path, monkeypatch)
+    for path, lakes, thickness in ((outside, water, 0.5), (inside, water[where], 0.0)):
+        with Dataset(str(path), "r+") as f:
+            f["xice"][0, :] = np.where(lakes, 0.6, 0.0)
+            f.createVariable("ice_thickness", "f4", ("Time", "nCells"))[0, :] = np.where(lakes, thickness, 0.0)
+    result = blend.blend_inits(outside, inside, tmp_path / "out.nc", taper_km=4000.0, parent_grid=Path("grid"),
+                               cut_grid=Path("cut"), lid_m=None, workers=2, route=route)
+    both = where[water[where]]
+    assert result["ice_from_one_half"]["thickness_cells"] == int((result["_cell_weights"][both] > 0).sum()) > 1
+    with Dataset(str(tmp_path / "out.nc")) as f:
+        assert np.array_equal(np.asarray(f["ice_thickness"][0]), np.where(water, 0.5, 0.0).astype("f4"))

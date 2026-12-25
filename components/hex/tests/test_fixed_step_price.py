@@ -32,6 +32,8 @@ def fast_numerics(monkeypatch):
     monkeypatch.setattr(numerics, "_mode", "fast")
     monkeypatch.setenv(numerics.ENV, "fast")
     monkeypatch.setenv("GPUWM_NUMERICS", "fast")
+    # ... of 0.7.13 and before, which 0.7.15 keeps under this word; what fast mode adds has its own rows and tests.
+    monkeypatch.setenv("WOOF_HEX_FAST_DEFAULT", "0")
 
 
 def price(cells, card="rtx-5090", lts=None, **physics):
@@ -176,7 +178,7 @@ def test_the_door_mode_and_an_unmoded_verdict():
     assert mode(SimpleNamespace(local_timestep=False, fullstep_local_timestep=False)) == "fixed"
     assert mode(SimpleNamespace(local_timestep=False, fullstep_local_timestep=True, fullstep_lts_mode="shadow")) == "shadow"
     assert mode(SimpleNamespace(local_timestep=False, fullstep_local_timestep=True, fullstep_lts_mode=None)) == "shadow"
-    assert mode(SimpleNamespace(local_timestep=False, fullstep_local_timestep=True, fullstep_lts_mode="active")) is None
+    assert mode(SimpleNamespace(local_timestep=False, fullstep_local_timestep=True, fullstep_lts_mode="active")) == "active"
     assert mode(SimpleNamespace(local_timestep=True, fullstep_local_timestep=False)) is None
     # Callers that name no mode (same-host ranks, co-tenancy) are priced as before.
     profile = device_admission.KNOWN_CARDS["32gib-170sm"]

@@ -3,23 +3,23 @@
 ``woof render --engine rust`` renders wrfout files through the vendored
 ``tools/rustwx`` workspace -- the production Rusty Weather batch
 renderer, the same engine (and plot quality) as the campaign's paired
-CPU-vs-GPU product sheets.  Like the GRIB bridges, the pip wheel ships
-no compiled Rust: the binary is built once from the vendored workspace
-(``cargo build --release --locked --offline``) and then *pointed at*,
-with the same resolution ladder as :mod:`woof.bridges`:
+CPU-vs-GPU product sheets.  Like the GRIB bridges it comes prebuilt in
+``recast-woof-rda``, or is built once from the vendored workspace (``cargo
+build --release --locked --offline``), and is found by the same
+resolution ladder as :mod:`woof.bridges`:
 
 1. the ``WOOF_RW_WRFBATCH`` environment variable naming the built file
    (a missing file it names is a hard error, never silently skipped);
 2. a source checkout's ``tools/rustwx/target/{release,debug}``;
 3. ``<root>/libexec/bridges`` beside the package;
-4. ``~/.woof/bridges``.
+4. the installed ``recast-woof-rda`` package;
+5. ``~/.woof/bridges``.
 
 The renderer draws coastlines/state/county basemaps from the vendored
 Natural Earth + US Census assets in ``tools/rustwx/assets/basemap``.
 When the binary runs from a checkout it finds them by walking its own
 ancestors.  An installed binary has nothing above it to find: the
-platform wheel stages the renderer into ``woof/libexec/bridges`` and
-has no room for the shapefiles, so they ship in the ``recast-woof-data``
+shapefiles ship in the ``recast-woof-data``
 companion every install already pulls
 (:func:`woof.data_assets.companion_basemap_dir`) and
 :func:`renderer_env` pins ``RUSTWX_BASEMAP_DIR`` to the first of the
@@ -607,7 +607,8 @@ RENDERER_ABI_MARKER = (
     "gpuwm-rw-wrfbatch-sections-v1\tSECTIONFILL\tslug\tlo\thi\tabsence\t"
     "rule\t"
     "gpuwm-rw-wrfbatch-inputs-json-v1\t"
-    "gpuwm-rw-wrfbatch-vocabulary-v2\tgeneric\tvar:\tvariables\txsec:\t"
+    "gpuwm-rw-wrfbatch-vocabulary-v3\tgeneric\tvar:\tvariables\t"
+    "standard\tstandard_windows\txsec:\t"
     "mesh:\tmeshdiff:\tselectable_slugs\t"
     "gpuwm-rw-wrfbatch-layout-v1\t--layout\tauto\tfixed\t"
     "--size-class\t--scale\t--pair-sheet\t"
@@ -700,12 +701,34 @@ GENERIC_VAR_PREFIX = "var:"
 #: NAMED slug is a promise, and a door that forwards one the catalog
 #: has just refused gets the renderer's whole-invocation failure.
 GROUP_KEYWORDS = frozenset(
-    {"all", "direct", "derived", "heavy", "windowed", "variables", "experimental", "percentile"})
+    {"all", "standard", "standard_windows", "direct", "derived", "heavy", "windowed", "variables", "experimental",
+     "percentile"})
+
+#: What a render draws when nobody names a product: the maps a forecaster opens first, each once. ``all`` is every
+#: named product the frames can draw (146 to 171 an hour, over a third of them blank), and is drawn when asked for.
+#: The renderer owns the set (``rustwx-products/src/standard_maps.rs``); this copy prices it before a run starts, and
+#: ``tests/test_standard_maps.py`` holds the two equal.
+STANDARD_KEYWORD = "standard"
+#: The windows of the standard set, which a finished run draws in one pass over its frames.
+STANDARD_WINDOWS_KEYWORD = "standard_windows"
+#: The maps ``all`` leaves out of a run with no heat, or no cold, to show on them; naming one draws it
+#: (``rustwx_products::heat_and_cold::HEAT_AND_COLD_MAPS``).
+HEAT_AND_COLD_MAPS = ("heat_index_2m", "wbgt_2m", "wind_chill_2m")
+STANDARD_MAPS = (
+    "composite_reflectivity", "1km_reflectivity", "uh_2to5km_1h_max", "uh_2to5km_run_max", "simulated_ir_satellite",
+    "qpf_1h", "total_qpf", "precipitation_type", "snow_10to1_window", "snow_depth_total",
+    "2m_temperature", "2m_dewpoint", "2m_relative_humidity", "mslp_10m_winds", "10m_wind_speed_and_direction",
+    "10m_wind_gusts", "10m_wind_run_max", "visibility", "cloud_cover",
+    "250mb_height_winds", "500mb_height_winds", "500mb_absolute_vorticity_height_winds", "700mb_rh_height_winds",
+    "850mb_temperature_height_winds", "precipitable_water", "freezing_level",
+    "sbcape", "mlcape", "mlcin", "srh_0_1km", "srh_0_3km", "bulk_shear_0_6km", "stp_fixed",
+    "lightning_flash_density", "smoke_near_surface", "hail_max_surface_run",
+)
 
 #: The keyword that draws the experimental products (3.0.15, opt-in): the renderer's experimental rows
 #: (rustwx-products plot_design::EXPERIMENTAL_ROWS: the single run's winter maps by precipitation type, the 24 h
-#: snowfalls, the NBM-ratio snowfall) and the ensemble's winter types (batch_products.EXPERIMENTAL_THRESHOLDS).
-#: ``all`` draws none of them; ``all,experimental`` draws both sets.
+#: snowfalls, the NBM-ratio snowfall). ``all`` draws none of them; ``all,experimental`` draws them too. An ensemble
+#: draws its winter fields without it.
 EXPERIMENTAL_KEYWORD = "experimental"
 
 #: The keyword that draws the ensemble percentile maps (experimental, opt-in): the 10th, 25th, 50th, 75th and 90th
@@ -936,8 +959,8 @@ def staged_basemap_dir() -> Path:
 def wrapper_basemap_candidates() -> tuple[Path, ...]:
     """The map roots the Python half hands the renderer, best first.
 
-    Not the renderer's own search (:func:`basemap_candidates`): a wheel's
-    ``libexec`` renderer has no ``assets/basemap`` above it, so
+    Not the renderer's own search (:func:`basemap_candidates`): an
+    installed renderer has no ``assets/basemap`` above it, so
     :func:`renderer_env` pins one of these as ``RUSTWX_BASEMAP_DIR``.
 
     1. the checkout's own assets (:func:`basemap_dir`);
@@ -972,8 +995,8 @@ def resolve_basemap_dir(renderer: Path | None = None) -> Path | None:
     nowhere is proof, and that is the only case worth warning about.
 
     After the renderer's own search come the roots :func:`renderer_env`
-    hands it (:func:`wrapper_basemap_candidates`): a platform wheel's
-    ``libexec`` renderer finds nothing above itself, and a report that
+    hands it (:func:`wrapper_basemap_candidates`): an installed
+    renderer finds nothing above itself, and a report that
     ignored what the wrapper passes would call a drawn map missing.
     """
 
@@ -1081,8 +1104,8 @@ def renderer_env() -> dict[str, str]:
     An explicit ``RUSTWX_BASEMAP_DIR``/``RUSTWX_ASSETS_DIR`` is the
     user's to keep; otherwise the first of the checkout assets, the
     ``recast-woof-data`` companion's and the ones fetch-bridges staged
-    (:func:`wrapper_basemap_candidates`) is pinned, so the platform
-    wheel's ``libexec`` binary draws its basemaps on a bare install.
+    (:func:`wrapper_basemap_candidates`) is pinned, so the installed
+    binary draws its basemaps on a bare install.
     """
 
     env = dict(os.environ)
@@ -1181,6 +1204,8 @@ def probe_renderer(path: Path) -> tuple[bool, str]:
     :func:`woof.bridges.native_executable_format`.
     """
 
+    from woof.products_missing import DOES_NOT_LOAD, loader_words
+
     ok, evidence = bridges.launchable(path)
     if not ok:
         return False, f"{evidence} -- corrupt, stale, or built for " \
@@ -1191,11 +1216,14 @@ def probe_renderer(path: Path) -> tuple[bool, str]:
                 [str(path), "--help"], capture_output=True, text=True,
                 errors="replace", timeout=_PROBE_TIMEOUT_S)
     except OSError as error:
-        return False, f"exists but failed to execute: {error}"
+        return False, f"it {DOES_NOT_LOAD}: {error}"
     except subprocess.TimeoutExpired:
         return False, (f"probe invocation did not exit within "
                        f"{_PROBE_TIMEOUT_S} s")
     transcript = f"{probe.stdout or ''}{probe.stderr or ''}"
+    needs = loader_words(probe.stderr) if probe.returncode else None
+    if needs:
+        return False, f"it {DOES_NOT_LOAD}: {needs}"
     if probe.returncode != 0 or "usage: rw_wrfbatch" not in transcript:
         return False, (f"probe --help exited {probe.returncode} without the "
                        "expected usage line -- corrupt, stale, or built for "
@@ -2140,8 +2168,11 @@ def run_cf_renderer(renderer: Path, source: Path, *, variable: str,
                     observation: Path | None = None,
                     observation_variable: str | None = None,
                     overlays: Path | None = None, size: tuple[int, int] | None = None,
-                    receipt: Path | None = None, theme: str | None = None) -> int:
-    """Native CF planes, overlays and observation sheets. All data work is Rust."""
+                    receipt: Path | None = None, theme: str | None = None, quiet: bool = False) -> int:
+    """Native CF planes, overlays and observation sheets. All data work is Rust.
+
+    ``quiet`` drops the renderer's own lines for each picture; what it reports as an error is still shown.
+    """
     command = [str(renderer), "--cf", str(source), "--variable", variable,
                "--out-dir", str(out_dir)]
     for flag, value in (("--valid", valid), ("--bounds", bounds),
@@ -2157,7 +2188,7 @@ def run_cf_renderer(renderer: Path, source: Path, *, variable: str,
     env = renderer_env()
     if theme is not None:
         env["RUSTWX_THEME"] = theme
-    return subprocess.run(command, env=env, check=False).returncode
+    return subprocess.run(command, env=env, check=False, stdout=subprocess.DEVNULL if quiet else None).returncode
 
 
 def run_renderer(renderer: Path, wrfout: Path, *, store_root: Path,
@@ -2265,6 +2296,28 @@ def ensemble_percentile_unavailable(renderer: Path | None = None) -> str | None:
             f"rw_ensbatch {resolved} has no ensemble percentiles (no '{ENSEMBLE_PERCENTILE_TOKEN}' in its "
             "--ensemble-products-abi line); build rw_ensbatch and rw_wrfbatch from this source tree")
     return _PERCENTILE_PROBES[key]
+
+
+#: The token of ``--ensemble-products-abi`` that says the reducer makes the chance of an event within a distance of a
+#: point (``nmep_cell_bits`` in its request) on the CPU, so the isolated product worker needs no card for it.
+ENSEMBLE_NEIGHBOURHOOD_TOKEN = "nmep-cpu"
+_NEIGHBOURHOOD_PROBES: dict = {}
+
+
+def ensemble_neighbourhood_native(renderer: Path | None = None) -> bool:
+    """Does the resolved rw_ensbatch reduce neighbourhood chances itself (:data:`ENSEMBLE_NEIGHBOURHOOD_TOKEN`)?"""
+    try:
+        resolved = find_ensemble_product_renderer(renderer)
+        stat = Path(resolved).stat()
+        key = (str(resolved), stat.st_mtime_ns, stat.st_size)
+        if key not in _NEIGHBOURHOOD_PROBES:
+            probe = subprocess.run([str(resolved), "--ensemble-products-abi"], capture_output=True, text=True,
+                                   timeout=_PROBE_TIMEOUT_S, env=renderer_env())
+            _NEIGHBOURHOOD_PROBES[key] = (probe.returncode == 0 and ENSEMBLE_NEIGHBOURHOOD_TOKEN
+                                          in probe.stdout.strip().split("\t")[1:])
+        return _NEIGHBOURHOOD_PROBES[key]
+    except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError):
+        return False
 
 
 def find_ensemble_product_renderer(renderer: Path | None = None) -> Path | None:
@@ -2547,6 +2600,8 @@ def reduce_ensemble_diagnostics(renderer: Path, *, packs, member_order, shape,
     import hashlib
     import tempfile
     import numpy as np
+    from woof.ensemble.batch_products import neighbourhood_cells
+    from woof.filesystem_paths import plain_path
     renderer = find_ensemble_product_renderer(renderer)
     scratch = Path(scratch_directory).resolve()
     expected = {row["name"]: row for row in inventory}
@@ -2565,7 +2620,10 @@ def reduce_ensemble_diagnostics(renderer: Path, *, packs, member_order, shape,
                 "spaghetti": item.spaghetti, "postage_stamp": item.postage_stamp,
                 # Experimental percentiles: named only when asked, so a default request is byte-identical.
                 **({"percentile_bits": np.asarray(item.percentiles, np.float32).view(np.uint32).tolist()}
-                   if getattr(item, "percentiles", ()) else {})} for item in requests]}
+                   if getattr(item, "percentiles", ()) else {}),
+                # The chance of each event within a distance, its radii in cells of this grid (float64 words).
+                **({"nmep_cell_bits": np.asarray(neighbourhood_cells(item)[0], np.float64).view(np.uint64).tolist()}
+                   if getattr(item, "nmep_km", ()) else {})} for item in requests]}
         if member_weights is not None:
             from woof.ensemble.member_weights import validate_weights
             request["member_weights"] = list(validate_weights(member_weights, len(member_order)))
@@ -2590,7 +2648,7 @@ def reduce_ensemble_diagnostics(renderer: Path, *, packs, member_order, shape,
             spec = expected.get(name)
             if spec is None or name in outputs:
                 raise RuntimeError("Rust CPU ensemble reduction returned an unexpected or duplicate product")
-            path = Path(row["path"])
+            path = plain_path(row["path"])
             if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(buffers.resolve()):
                 raise RuntimeError("Rust CPU ensemble reduction buffer escapes its owned directory")
             dtype = np.dtype(row["dtype"])
@@ -2780,10 +2838,10 @@ def run_renderer_series(renderer: Path, wrfouts, *, store_root: Path,
         command.extend(("--section-top-km", repr(float(section_top_km))))
     command.extend(str(path) for path in inputs)
     try:
-        from woof import colour_scales
+        from woof import colour_scales, map_units
 
-        environment = colour_scales.environment(
-            renderer_env(), scales=scales, hold=scale_hold)
+        environment = map_units.environment(colour_scales.environment(
+            renderer_env(), scales=scales, hold=scale_hold), inputs)
         if threads is not None:
             if type(threads) is not int or threads < 1:
                 raise ValueError("renderer threads must be a positive integer")
@@ -2963,7 +3021,9 @@ def run_renderer_difference(renderer: Path,
     if streamlines is not None:
         command.append("--streamlines" if streamlines else "--barbs")
     command.extend(wind_arrow_arguments(quivers, quiver_reference))
-    env = renderer_env()
+    from woof.map_units import environment as with_units
+
+    env = with_units(renderer_env(), inputs_a)
     if difference_table:
         env[DIFFERENCE_TABLE_ENV] = difference_table
     try:

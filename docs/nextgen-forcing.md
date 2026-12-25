@@ -236,7 +236,10 @@ The owner's fresh 720-hour, three-catchment replay has zero differences in
 17,280 forcing words and 2,160 PET words in both fast and strict modes;
 initial and final mutable parameters also match. The numerical replay used
 the corrected CUDA before a metadata-only identity update. The committed
-identity is `noaa-owp-pet-cuda-v2`, with an explicit wind-norm identifier.
+identity is `noaa-owp-pet-cuda-v2`, with an explicit wind-norm identifier. Fast
+numerics is `noaa-owp-pet-cuda-v3`: it brings the measured wind to 2 m at every
+step (the native module does so at its first step only) and gives saturated air
+no vapour deficit (the native module gives it 35 %).
 Older PET checkpoints require fresh preparation under that identity;
 preserve checkpoint identity validation.
 

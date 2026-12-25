@@ -102,9 +102,8 @@ every slot on native MPAS Fortran, the referee.
   MPAS-Model v8.4.2 tree and the MPAS-Data tables by SHA-256, and writes the
   GPU schemes' resource packet; the Registry pool reader ships in the wheel.
   A forecast on the MPAS route builds anything still missing on first use, and a flag that
-  names a piece always wins. The README's *Running an MPAS physics suite* has
-  the whole command and [MPAS physics resources](../physics-resources.md) the
-  details; `verification/gates/decks/mpas-headline-convection-permitting.json`
+  names a piece always wins. [MPAS physics resources](../physics-resources.md)
+  has the whole command and the details; `verification/gates/decks/mpas-headline-convection-permitting.json`
   is the headline's own deck.
 - **Proven:** `x1.2562` (480 km), 2023-03-31 12Z, one process, exact mode, for
   the headline; it is a landing gate, so every later change kept it exact.
@@ -169,9 +168,11 @@ those defects:
 - **The SST and sea-ice update** (`woof hex surface-update`): a forecast with
   SST updates on matches native in every written field (581,775,705 values).
 - **IAU** (`--iau-analysis`), **limited-area boundaries**, **streams and
-  restart**, the **GOCART aerosol climatology** and the **isobaric, convective,
-  cloud, potential-vorticity and sounding diagnostics**: each bitwise against
-  native on captured inputs.
+  restart**, the **GOCART aerosol climatology** and the **isobaric and
+  convective diagnostics**: each bitwise against native on captured inputs.
+  MPAS-A's cloud, potential-vorticity and sounding diagnostics match native on
+  captured inputs too, as modules (`woof.hex.mpasdiag`); no forecast command
+  writes them. For a sounding at any point use `woof hex sounding`.
 - **A forecast from an analysis** (`woof hex forecast --analysis BUNDLE`):
   direct insertion, an IAU window from the bundle's increment, a DA-cycling
   restart, or a remap onto another mesh. `--iau-route native` runs MPAS-A
@@ -346,7 +347,7 @@ no seam at the date line or poles.
 
 ## Observation scorecard
 
-- **Reach it:** `woof hex score RUN/fc`, also run at the end of a country
+- **Reach it:** `woof hex score RUN/fc`, or `--score` on a global or country
   forecast. It scores every retained frame against surface stations,
   radiosondes and rain observations through Rust and states every missing
   observation as its own row.
@@ -386,6 +387,16 @@ the scale-aware scheme runs in every cell at that cell's own spacing. Against
 MRMS over 48 hours: rain correlation 0.400 to 0.533, threat score at 5 mm 0.337
 to 0.439, wet bias larger (1.15 to 1.49 times observed). Default on; nothing to
 set.
+
+These are 0.4's figures. That Grell-Freitas reported more rain than it took out
+of the air; the one the package runs since gpuwm 3.0.13 (WRF 4.8.0's) does not
+(docs/declared-divergences.md, section 1). Scored again on 21 Dec 2026 with the
+scheme that runs today (`arwen_mpas_column`, GFS 3 Oct 2026 12Z, 48 h, MRMS 24 h
+gauge-corrected totals on 3,920 half-degree land boxes over CONUS): 1.30 times
+observed, correlation 0.620, threat score at 5 mm 0.595. The wet part is in the
+cells of 30 km and more (1.48 times observed there; 0.74 in the cells of 4.5 to
+30 km). The 0.4 figures above were scored by another script, so the two sets
+are not on one lattice.
 
 **Noah-MP vegetation from the initial conditions.** The land model ran 90%
 vegetation on every vegetated column; it now reads the mesh's own fraction

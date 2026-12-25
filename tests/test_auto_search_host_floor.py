@@ -115,7 +115,16 @@ def test_host_impossible_streaming_can_keep_that_domain_resident(tmp_path):
     # 21.55 and 21.60 GiB cards and fits the budget outright from 21.65.
     # The same sweep found no card that streams or refuses what 3.0.8 kept
     # resident (test_auto_admission holds that rule).
-    result, rows = _walk(exp, free_gib=21.55)
+    # 3.0.20: the tree prices 21.21 GiB (22,778,815,584 B), 31,728,157 B of
+    # the rise being the outflow edge's served tables on the root
+    # (f027342571), and d01 alone 21.10 GiB, so below a 21.65 GiB card the
+    # host-blocked root's own envelope is over the budget and refused by
+    # name.  Read in 0.05 GiB steps from 21.3 to 22.5 at lane/3020-next
+    # c95083b59a: refused to 21.60, inside the margin on 21.65 and 21.70,
+    # fits the budget outright from 21.75.  The knob walk below: refused to
+    # 21.80, this road from 21.85 to 22.15 (21.35-21.64 GiB mixed), resident
+    # from 22.2.
+    result, rows = _walk(exp, free_gib=21.65)
     assert not rows[1].stream and not rows[2].stream
     assert "inside the" in rows[2].reason and "redundancy limit" in rows[2].reason
     # The road this test is about -- the host-blocked root resident beside

@@ -28,9 +28,9 @@ WHAT THIS DOES, composing doors that exist:
             next group's process does its imports, init reads and host
             preparation while the current one integrates, and builds on the card
             the moment the current one releases it, before that one's host-only tail.
-            With ``--prepare-ahead`` (experimental, off by default) the groups run beside the inits: each member's
-            forecast can start once its own init is written (:class:`ForecastsBeside`, :func:`run_forecasts` on a
-            member queue), not after the last init.
+            The groups run beside the inits: each member's forecast starts once its own init is written
+            (:class:`ForecastsBeside`, :func:`run_forecasts` on a member queue), not after the last init
+            (``--no-prepare-ahead`` waits for the last one).
   the rest  products, export and score run per member on its own history.  Each member's maps are
             drawn hour by hour while its group integrates (a first look per member, first_look.py),
             and its full products pass then draws only what the live draws left.
@@ -119,7 +119,7 @@ def fault_point(unit: str, run_id, hour=None) -> str | None:
 
 
 #: Notes a door prints on its way that are never why it stopped, though their words can look like it.
-_NOT_A_REASON = ("woof hex: prep cache skipped",)
+_NOT_A_REASON = ("woof hex: prep cache",)
 
 
 def failure_reason(text: str) -> str:
@@ -144,6 +144,12 @@ def _log_reason(path) -> str:
         return failure_reason(Path(path).read_text(encoding="utf-8", errors="replace")[-20000:])
     except (OSError, TypeError):
         return ""
+
+
+def _forecast_reason(member) -> str:
+    """Why a member's forecast ended: the sentence of one that went unstable (forecast_stop), else its log's reason."""
+    from .forecast_stop import words
+    return words(member.get("forecast")) or _log_reason(member.get("forecast_log")) or member.get("forecast_error") or ""
 
 
 def _captured_door(argv, env, log: Path) -> int:
@@ -226,7 +232,9 @@ def validate_member_bindings(members, error=EnsembleDoorError):
     bindings = {}
     for member in members:
         p = member["provenance"]
-        key = (p["source"], p["source_cycle"], p["source_member"], p["lead_hours"])
+        # Members on one start with different physics are different forecasts.
+        # So are members on one start whose edges are other members of a global ensemble (--boundary-member 1-4).
+        key = (p["source"], p["source_cycle"], p["source_member"], p["lead_hours"], _physics_of(member), member.get("edges"))
         bindings.setdefault(key, []).append(member)
     for group in bindings.values():
         if sum(not (m["stochastic"]["sppt"] or m["stochastic"]["skeb"]) for m in group) > 1:
@@ -417,21 +425,6 @@ def memory_group_limit(value: Mapping[str, Any], args: argparse.Namespace,
     return max(1, min(limits))
 
 
-def arwen_route_resident_race(value: Mapping[str, Any]) -> bool:
-    """Whether the members run the WOOF-ArWen column route (``--physics-suite arwen_mpas_column``), where ``auto`` packs one
-    member a card.
-
-    THE BREAKAGE THIS PREVENTS (7 Dec 2026, RTX 5090, REFS 2026-12-07 00Z, 30,120 cells, 14 members):
-    several ArWen-route members resident on one card stopped at step 0 in about half of the groups (shared state in
-    the resident physics preparation, not yet found; the regional route pads its columns), and each stopped group was
-    rerun one member at a time. Regional meshes only (``point-cull``): global ArWen-route groups keep their price.
-    Retire this when that race is fixed and a resident WOOF-ArWen group runs clean at that shape."""
-    from .multi_member import argv_physics_route
-
-    argv = ((value.get("commands") or {}).get("forecast")) if isinstance(value, Mapping) else None
-    return bool(argv) and argv_physics_route(argv) == "arwen"
-
-
 def group_limit(value: Mapping[str, Any], args: argparse.Namespace, mesh_kind: str = "global") -> int:
     """``--members-per-card``, else the smaller of the co-tenancy table's limit and what the card's memory holds.
 
@@ -445,10 +438,6 @@ def group_limit(value: Mapping[str, Any], args: argparse.Namespace, mesh_kind: s
         if limit < 1:   # 0.7.3: no upper bound; the co-tenancy memory price decides (it was 1 to 4, unsourced)
             raise EnsembleDoorError("--members-per-card is at least 1")
         return limit
-    if mesh_kind == "point-cull" and arwen_route_resident_race(value):
-        print("ensemble: WOOF-ArWen-route members run one a card (--members-per-card auto); several on one card stop at "
-              "step 0 about half the time; --members-per-card N still packs N", flush=True)
-        return 1
     from .device_admission import co_tenancy_table
     from .global_door import _visible_cards
 
@@ -634,14 +623,23 @@ def percentile_argv(args) -> list[str]:
     return ["--ensemble-percentiles"] if getattr(args, "ensemble_percentiles", False) else []
 
 
+def brand_argv(args) -> list[str]:
+    """What the ensemble's soundings take from the ensemble door: its ``--brand``, its ``--points`` and the place it
+    was asked for (``--point``)."""
+    from .point_products import requested_argv
+    return ([f"--brand={args.brand}"] if getattr(args, "brand", None) else []) + (
+        [f"--points={args.points}"] if getattr(args, "points", None) else []) + requested_argv(
+        getattr(args, "point", None))
+
+
 #: The ensemble words ``global`` reads only with --members or --lagged, with their defaults: those that change what the
 #: user gets (refused on a single run) and those that only place the work (said, and the run goes on). --stochastic,
 #: --sppt and --skeb also shape a single run there.
-_GLOBAL_RESULT_WORDS = (("--stochastic-seed", "stochastic_seed", 53),
+_GLOBAL_RESULT_WORDS = (("--stochastic-seed", "stochastic_seed", None),
                         ("--ensemble-percentiles", "ensemble_percentiles", False))
 _GLOBAL_PLACING_WORDS = (("--members-per-card", "members_per_card", "auto"),
                          ("--cards-per-member", "cards_per_member", "auto"), ("--init-jobs", "init_jobs", "auto"),
-                         ("--prepare-ahead", "prepare_ahead", False))
+                         ("--prepare-ahead", "prepare_ahead", None))
 
 
 def _unread(args, words) -> list[str]:
@@ -678,11 +676,27 @@ def ensemble_words_refusal(args) -> str | None:
     return None
 
 
+#: The stage word that leaves a global ensemble's own maps out (``global --members ... --skip ensemble-products``).
+ENSEMBLE_MAPS_STAGE = "ensemble-products"
+
+
+def draws_ensemble_maps(args, stages: Sequence[str], members: Sequence[Mapping[str, Any]] | None) -> bool:
+    """Whether a global run ends with the ensemble's own maps: more than one member, its products stage in the run, and
+    no ``--skip ensemble-products``.
+
+    THE BREAKAGE THIS PREVENTS (20 Dec 2026): ``global --members 1-30`` ended with every member's maps and no mean,
+    spread or chance map, and named no second command; the regional and zoom-globe ensembles drew theirs."""
+    if ENSEMBLE_MAPS_STAGE in set(getattr(args, "skip", None) or ()) or "products" not in stages:
+        return False
+    return len(members or ()) > 1 or bool(percentile_argv(args))
+
+
 def ensemble_maps(value: Mapping[str, Any], members: Sequence[Mapping[str, Any]], args, status,
                   env: Mapping[str, str]) -> dict[str, Any]:
-    """``products --ensemble RUN --ensemble-percentiles`` after the members' own stages (``global --members`` with
-    --ensemble-percentiles), into RUN/ensemble-products. It raises nothing: a failure is in the returned row, and the
-    members' forecasts and maps stay as they are. Maps of these very forecasts are kept; older ones are set aside."""
+    """``products --ensemble RUN`` after the members' own stages (every ``global --members`` run, with
+    --ensemble-percentiles when the door was given it), into RUN/ensemble-products. It raises nothing: a failure is in
+    the returned row, and the members' forecasts and maps stay as they are. Maps of these very forecasts are kept;
+    older ones are set aside."""
     work = Path(value["paths"]["work"])
     folder, receipt = work / "ensemble-products", work / "ensemble-products" / "ensemble-products.json"
     log = work / "logs" / "ensemble-products.log"
@@ -695,11 +709,16 @@ def ensemble_maps(value: Mapping[str, Any], members: Sequence[Mapping[str, Any]]
             return None
 
     set_aside = None
+    ran = [m for m in members if (m.get("missing") or {}).get("stage") not in ("init", "forecast")]
+    if len(ran) < 2 and not percentile_argv(args):
+        reason = f"{len(ran)} of {len(members)} members has a forecast, and ensemble maps compare members"
+        status.skip(ENSEMBLE_MAPS_STAGE, reason)
+        return {"returncode": 0, "skipped": True, "reason": reason, "percentiles": None, "manifest": None}
     if receipt.is_file():
         drawn = receipt.stat().st_mtime
         newest = max((Path(m["forecast"]).stat().st_mtime for m in members
                       if m.get("forecast") and Path(m["forecast"]).is_dir()), default=0.0)
-        if newest <= drawn and percentiles() is not None:
+        if newest <= drawn and (percentiles() is not None or not percentile_argv(args)):
             status.skip("ensemble-products", f"{folder} already holds this ensemble's maps")
             return {"returncode": 0, "skipped": True, "percentiles": percentiles(), "reason": None, "log": str(log)}
         set_aside = folder.with_name(f"{folder.name}.before-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(drawn))}")
@@ -708,7 +727,7 @@ def ensemble_maps(value: Mapping[str, Any], members: Sequence[Mapping[str, Any]]
     card = {}
     if getattr(args, "devices", None):
         card = {"CUDA_VISIBLE_DEVICES": forecast_devices(args.devices)[0]}
-    rc = _cli(["products", "--ensemble", str(work), *percentile_argv(args)], log, {**env, **card})
+    rc = _cli(["products", "--ensemble", str(work), *percentile_argv(args), *brand_argv(args)], log, {**env, **card})
     manifests = sorted(folder.glob("*/ensemble-manifest.json"))
     return {"returncode": rc, "log": str(log), "reason": (_log_reason(log) or f"exit {rc}") if rc else None,
             "percentiles": percentiles(), "manifest": str(manifests[0]) if manifests and not rc else None,
@@ -780,6 +799,9 @@ INIT_BYTES_PER_CELL = 64 * 1024
 
 
 def _available_host_bytes() -> int | None:
+    if sys.platform == "win32":
+        from .windows_host import host_memory
+        return host_memory()[1]
     try:
         with open("/proc/meminfo", encoding="ascii") as stream:
             for line in stream:
@@ -827,7 +849,7 @@ def _utc_now() -> str:
 
 def run_inits(value: Mapping[str, Any], members: list[dict[str, Any]], args, status, env,
               ready=None, reserve_bytes: int = 0) -> dict[str, Any]:
-    """Every member's init, ``--init-jobs`` at a time.  ``ready`` (``--prepare-ahead``): called in this thread with
+    """Every member's init, ``--init-jobs`` at a time.  ``ready`` (:func:`prepares_ahead`): called in this thread with
     each member whose init is written, the moment it is (a member already built first), so its forecast can start
     while the others' inits run; each member then carries ``init_started_utc`` and ``init_finished_utc``.
     ``reserve_bytes``: host bytes held back from ``--init-jobs auto`` for the forecasts running beside the inits."""
@@ -919,7 +941,9 @@ def member_labels(member: Mapping[str, Any], count: int, args) -> list[str]:
     """The label flags of a member's maps. Every member draws the same titles; the credit names the member so two
     members' maps differ on the picture, not only by folder."""
     from .products_door import label_argv
-    return ["--source-label", f"Hex forecast, member {member['run_id']} of {count}", *label_argv(args)]
+    from .point_products import requested_argv
+    return ["--source-label", f"Hex forecast, member {member['run_id']} of {count}", *label_argv(args),
+            *requested_argv(getattr(args, "point", None))]
 
 
 def live_draw_gate(count: int) -> threading.Semaphore:
@@ -972,6 +996,116 @@ def forecast_argv(value: Mapping[str, Any], roster: Path, out: Path, scratch: Pa
     return [*argv, "--members", str(roster)]
 
 
+def forecast_prefix(folder: Path) -> str:
+    """The group prefix of the next forecast try in ``folder``: "" first, then "t2-", "t3-", ...  THE BREAKAGE THIS
+    PREVENTS (real case, 2026-12-07): a third ``--stage forecast`` in one run folder parsed
+    "2-" as a number and stopped with "invalid literal for int() with base 10: '2-'"."""
+    prefix, attempt = "", 1
+    while (folder / f"{prefix}g01").exists():
+        attempt += 1
+        prefix = f"t{attempt}-"
+    return prefix
+
+
+def forecasts_to_try_again(members: list[dict[str, Any]], attempt: int) -> list[dict[str, Any]]:
+    """The members whose forecast is tried again as ``attempt`` (2 is the first retry): every one that stopped, within
+    :data:`MEMBER_RETRIES`; after those, once more the ones whose last try went on from a checkpoint, which then start
+    from hour 0 (:func:`woof.hex.member_resume.resume_point`), so a checkpoint that cannot be used loses no member."""
+    failed = [m for m in members if m.get("forecast_returncode") != 0]
+    again = failed if attempt <= 1 + MEMBER_RETRIES else [m for m in failed if m.get("restart_from")]
+    for m in again:
+        _shorter_step_after_a_loss(m)
+    return again
+
+
+def _stopped_record(member: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The forecast-stopped record of a member's last try (its own folder, or its group's), or None."""
+    from . import forecast_stop
+
+    where = member.get("forecast")
+    if isinstance(where, Sequence) and not isinstance(where, (str, bytes)):
+        argv = [str(item) for item in where]
+        where = argv[argv.index("--out") + 1] if "--out" in argv[:-1] else None
+    if not where:
+        return None
+    for folder in (Path(str(where)) / str(member.get("run_id", "")), Path(str(where))):
+        found = forecast_stop.read(folder)
+        if found is not None:
+            return found
+    return None
+
+
+def _shorter_step_after_a_loss(member: dict[str, Any]) -> None:
+    """A member whose try lost stability is tried again on a shorter step (``shorter_step``, the step the stop record
+    names), as a single forecast goes back on a shorter one (woof.hex.forecast_resume). Not under strict numerics or
+    with GPUWM_HEX_RECOVERY off.
+
+    THE BREAKAGE THIS PREVENTS: a member that went unstable was tried again on the same step, lost stability at the same
+    place and was lost from the ensemble."""
+    from . import forecast_resume, numerics
+
+    if str(os.environ.get(forecast_resume.RECOVERY, "on")).strip().lower() in ("0", "off", "no", "false"):
+        return
+    if numerics.mode() == "strict":
+        return
+    found = _stopped_record(member)
+    if found is None:
+        return
+    from .forecast_stop import next_step
+
+    step = found.get("next_dt_seconds") or next_step(float(found["dt_seconds"]))
+    member["shorter_step"] = float(step)
+    member["lost_stability"] = str(found.get("sentence") or "")
+
+
+def _shorter_step(argv: list[str], group: Sequence[Mapping[str, Any]]) -> float | None:
+    """Put the shorter step of a group's retry (:func:`_shorter_step_after_a_loss`) on its forecast command; the step,
+    or None. A strict forecast command keeps its own step."""
+    steps = {m.get("shorter_step") for m in group}
+    if len(steps) != 1:
+        return None
+    step = steps.pop()
+    strict = "--numerics=strict" in argv or any(a == "--numerics" and b == "strict" for a, b in zip(argv, argv[1:]))
+    if not step or strict:
+        return None
+    _set_flag(argv, "--dt", f"{float(step):g}")
+    return float(step)
+
+
+def _bind_stochastic(m: dict[str, Any], args, whole: list[dict[str, Any]]) -> None:
+    """The member's own random stream, sized by the whole ensemble (a retried or repeated member draws the same one).
+
+    ``ordered_members`` on the member: how many the order names, those left out when it was planned included. THE BREAKAGE
+    THIS PREVENTS (0.7.15): of two members one was refused at the plan (HRRR for 60 h, a cycle GEFS does not post), and the
+    other then ran without its random physics."""
+    from .stochastic import ensemble_seed, member_number, member_options
+    selected = getattr(args, "stochastic", None)
+    overrides = {} if selected is None else json.loads(selected)
+    if "member" in overrides:
+        raise EnsembleDoorError('ensemble stochastic member identity comes from the source roster')
+    if m.get("roster_stochastic") is not None:
+        # A roster row names its own stochastic identity (woof.hex.zoom_roster.stochastic_options): null is
+        # no stochastic physics, a row's seed is its own.
+        m["stochastic"] = dict(m["roster_stochastic"])
+        return
+    identity = m["member"] if m["member"] is not None and not m["provenance"]["lag_hours"] else member_number(m["run_id"])
+    stochastic_seed = ensemble_seed(overrides.pop("seed", None), getattr(args, "stochastic_seed", None),
+                                    start_time=m["start_time"])
+    m["stochastic"] = member_options(identity, seed=stochastic_seed,
+        source_members=len({item["member"] for item in whole}),
+        ensemble_size=max(len(whole), int(m.get("ordered_members") or 0)), **overrides)
+
+
+def _physics_of(member: Mapping[str, Any]) -> str:
+    """The suite a member of a mixed-physics ensemble runs (--member-physics); "" when the ensemble has one physics."""
+    return str(member.get("forecast_physics") or "")
+
+
+def _plan_of(member: Mapping[str, Any], value: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The plan a member's forecast words and size are read from: its own when it has physics of its own."""
+    return member.get("forecast_value") or value
+
+
 def run_forecasts(value: Mapping[str, Any], members: "list[dict[str, Any]] | queue.Queue[dict[str, Any]]", args,
                   status, env, live: bool = False, ensemble: list[dict[str, Any]] | None = None,
                   group_size: int | None = None, prefix: str = "", mesh_kind: str = "global",
@@ -982,7 +1116,7 @@ def run_forecasts(value: Mapping[str, Any], members: "list[dict[str, Any]] | que
     folders) for a retry, which runs each member alone so one bad member cannot fail the others again.
 
     ``members`` may instead be a :class:`queue.Queue` that members arrive on while the others are still being prepared
-    (``--prepare-ahead``, experimental): the caller puts each member on it once its start (and a region's boundaries)
+    (:func:`prepares_ahead`): the caller puts each member on it once its start (and a region's boundaries)
     is written, and sets ``closed`` once no member will be added; ``ensemble`` is then required and names every member
     the caller plans to put (it sizes the stochastic identities and the progress count).  Groups form from the members
     that have arrived: a card that runs no group takes what has arrived, up to the group size; a card still running
@@ -994,26 +1128,77 @@ def run_forecasts(value: Mapping[str, Any], members: "list[dict[str, Any]] | que
         if closed is None or ensemble is None:
             raise EnsembleDoorError("a member queue needs the closed event and the whole planned ensemble")
         members = []        # the members that have arrived, in arrival order
+    from . import member_resume
     work = Path(value["paths"]["work"])
     whole = ensemble or members
+    run_env = {**os.environ, **env}
     count = len(whole) if feed is not None else len(members)
     gate = live_draw_gate(count) if live else None
     devices = forecast_devices(args.devices)
-    ranks = cards_per_member(value, args, mesh_kind=mesh_kind)
-    limit = 1 if ranks > 1 else (group_size or group_limit(value, args, mesh_kind))
+    # A member with physics of its own (``forecast_value``, ``forecast_physics``: --member-physics) runs that plan's
+    # forecast words on the shared mesh; a group holds members of one physics, since a roster is one forecast command.
+    plans = {_physics_of(m): _plan_of(m, value) for m in whole} or {"": value}
+    ranks = max(cards_per_member(plan, args, mesh_kind=mesh_kind) for plan in plans.values())
+    limits: dict[str, int] = {}
+
+    def limit_of(m: Mapping[str, Any]) -> int:
+        """Members of this one's physics that share a card."""
+        kind = _physics_of(m)
+        if kind not in limits:
+            limits[kind] = 1 if ranks > 1 else (group_size or group_limit(_plan_of(m, value), args, mesh_kind))
+        return limits[kind]
+
+    def by_physics(ones: Sequence[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+        """The members in groups of one physics, no larger than a card holds, in the order they came."""
+        kinds: dict[str, list[dict[str, Any]]] = {}
+        for one in ones:
+            kinds.setdefault(_physics_of(one), []).append(one)
+        return [same[at:at + limit_of(same[0])] for same in kinds.values()
+                for at in range(0, len(same), limit_of(same[0]))]
+
     cards = card_slots(devices, ranks)
     if not cards:
         raise EnsembleDoorError(f"a member needs {ranks} cards and this door can use {len(devices)}")
-    host_need = member_host_bytes(value, ranks)
+    host_need = max(member_host_bytes(plan, ranks) for plan in plans.values())
     pending: "queue.Queue[list[dict[str, Any]]]" = queue.Queue()
-    for start in range(0, len(members), limit):
-        pending.put(members[start:start + limit])
     groups: list[dict[str, Any]] = []
     lock = threading.Lock()
     counter = [0]
     status.stage("forecast", step_count=count)
     finished = [0]
     arrived: list[dict[str, Any]] = []      # from the feed, in no group yet
+    before = member_resume.attempts(work / "ensemble")
+    records: dict[str, dict[str, Any]] = {}     # each member's roster record
+
+    def bind_member(m: dict[str, Any]) -> None:
+        """The member's random stream, its roster record and what identifies its forecast (member_resume.signature)."""
+        _bind_stochastic(m, args, whole)
+        records[m["run_id"]] = {
+            "run_id": m["run_id"], "init": m["init"], "stochastic": m["stochastic"],
+            **{key: m[key] for key in ("start_time", "hours", "history_from_minutes")},
+            # A regional member reads its own boundaries; a globe has none.
+            **({"lbc_dir": m["lbc_dir"]} if m.get("lbc_dir") else {}),
+            "init_source": m.get("init_source") or json.dumps(m["provenance"], sort_keys=True)}
+        m["signature"] = member_resume.signature(_plan_of(m, value)["commands"]["forecast"], records[m["run_id"]],
+                                                 run_env)
+
+    def kept_from_before(m: dict[str, Any]) -> bool:
+        """Whether an earlier command already made this member's whole forecast: it is then not run again."""
+        bind_member(m)
+        done = member_resume.finished_before(m, before)
+        if done is None:
+            return False
+        receipt = work / "members" / m["run_id"] / "live-frames.json"
+        m.update(group=done["group"], card=done.get("card"), forecast=str(Path(done["out"]) / m["run_id"]),
+                 forecast_returncode=0, forecast_log=done.get("log"), forecast_kept=True,
+                 live_frames=str(receipt) if receipt.is_file() else None)
+        finished[0] += 1
+        status.step(finished[0], note=f"{m['run_id']}: its forecast is already made ({m['forecast']}); not run again")
+        return True
+
+    if feed is None:
+        for group in by_physics([m for m in members if not kept_from_before(m)]):
+            pending.put(group)
 
     def drain() -> None:
         while True:
@@ -1022,7 +1207,8 @@ def run_forecasts(value: Mapping[str, Any], members: "list[dict[str, Any]] | que
             except queue.Empty:
                 return
             members.append(member)
-            arrived.append(member)
+            if not kept_from_before(member):
+                arrived.append(member)
 
     def take(idle: bool) -> list[dict[str, Any]] | None:
         """The next group from the members that have arrived: a full group, or what has arrived when the card runs
@@ -1031,10 +1217,14 @@ def run_forecasts(value: Mapping[str, Any], members: "list[dict[str, Any]] | que
             drain()
             if closed.is_set():
                 drain()     # the caller puts its last member before it sets closed
-            if not arrived or not (len(arrived) >= limit or idle or (closed.is_set() and feed.empty())):
+            ready = by_physics(arrived)
+            group = next((g for g in ready if len(g) >= limit_of(g[0])), None)
+            if group is None and ready and (idle or (closed.is_set() and feed.empty())):
+                group = ready[0]
+            if group is None:
                 return None
-            group = arrived[:limit]
-            del arrived[:limit]
+            chosen = {id(m) for m in group}
+            arrived[:] = [m for m in arrived if id(m) not in chosen]
             return group
 
     def drained() -> bool:
@@ -1060,6 +1250,8 @@ def run_forecasts(value: Mapping[str, Any], members: "list[dict[str, Any]] | que
             started.set()
 
     def _run_group(card: str, group: list[dict[str, Any]], started: threading.Event) -> None:
+        plan = _plan_of(group[0], value)
+        group_env = {**env, **(group[0].get("forecast_env") or {})}
         with lock:
             counter[0] += 1
             name = f"{prefix}g{counter[0]:02d}"
@@ -1068,53 +1260,67 @@ def run_forecasts(value: Mapping[str, Any], members: "list[dict[str, Any]] | que
         roster = work / "ensemble" / f"{name}.roster.json"
         roster.parent.mkdir(parents=True, exist_ok=True)
         scratch.parent.mkdir(parents=True, exist_ok=True)
-        from .stochastic import member_number, member_options
-        selected = getattr(args, "stochastic", None)
-        overrides = {} if selected is None else json.loads(selected)
-        if "member" in overrides:
-            raise EnsembleDoorError('ensemble stochastic member identity comes from the source roster')
-        stochastic_seed = overrides.pop("seed", getattr(args, "stochastic_seed", 53))
+        # Each member goes on from its last checkpoint when an earlier attempt left one (woof.hex.member_resume).
+        known = member_resume.attempts(roster.parent)
+        due, note = member_resume.own_checkpoints(
+            plan["commands"]["forecast"], max(float(m["hours"]) for m in group), cells=(plan.get("mesh") or {}).get("cells"),
+            levels=(plan.get("vertical") or {}).get("n_vert_levels"), members=len(group), folder=roster.parent, environment=run_env)
         for m in group:
-            if m.get("roster_stochastic") is not None:
-                # A roster row names its own stochastic identity (woof.hex.zoom_roster.stochastic_options): null is
-                # no stochastic physics, a row's seed is its own.
-                m["stochastic"] = dict(m["roster_stochastic"])
-                continue
-            identity = m["member"] if m["member"] is not None and not m["provenance"]["lag_hours"] else member_number(m["run_id"])
-            m["stochastic"] = member_options(identity, seed=stochastic_seed,
-                source_members=len({item["member"] for item in whole}), ensemble_size=len(whole), **overrides)
+            point = member_resume.resume_point(m, known)
+            m["restart_from"] = str(point) if point is not None else None
+            if point is not None:
+                note = "; ".join(filter(None, [note, f"{m['run_id']} goes on from {point.name}"]))
+        if note:
+            with lock:
+                status.note(f"{name}: {note}")
         if ranks > 1:
             # One member over the card set: the forecast door's same-host ranks (a roster cannot span cards).
-            argv = member_forecast_argv(value, group[0], out, scratch, ranks)
+            argv = member_forecast_argv(plan, group[0], out, scratch, ranks)
+            if due:
+                _set_flag(argv, "--checkpoint-hours", due)
+            if group[0]["restart_from"]:
+                _set_flag(argv, "--restart-from", group[0]["restart_from"])
         else:
             roster.write_text(json.dumps([
-                {"run_id": m["run_id"], "init": m["init"], "stochastic": m["stochastic"],
-                 **{key: m[key] for key in ("start_time", "hours", "history_from_minutes")},
-                 # A regional member reads its own boundaries; a globe has none.
-                 **({"lbc_dir": m["lbc_dir"]} if m.get("lbc_dir") else {}),
-                 "init_source": m.get("init_source") or json.dumps(m["provenance"], sort_keys=True)}
+                {**records[m["run_id"]], **({"checkpoint_hours": due} if due else {}),
+                 **({"restart_from": m["restart_from"]} if m["restart_from"] else {})}
                 for m in group], indent=2) + "\n", encoding="utf-8")
-            argv = forecast_argv(value, roster, out, scratch, group[0]["init"])
+            argv = forecast_argv(plan, roster, out, scratch, group[0]["init"])
+        step = _shorter_step(argv, group)
+        if step is not None:
+            with lock:
+                status.note(f"{name}: {', '.join(m['run_id'] for m in group)} lost stability and is tried again with "
+                            f"steps of {step:g} s")
         log = work / "ensemble" / f"{name}.log"
+        member_resume.record_attempt(roster.parent, name, out, group, card=card, log=log)
         ticket = work / "ensemble" / f"{name}.card-ticket.json"
         ticket.unlink(missing_ok=True)
         began = time.monotonic()
         began_utc = _utc_now() if feed is not None else None
         done = threading.Event()
         threading.Thread(target=_signal_on_ticket, args=(ticket, started, done), daemon=True).start()
-        looks = member_looks(value, group, out, count, args, gate) if gate is not None else {}
+        # A member that goes on from a checkpoint has no live look: its full maps pass draws its whole run.
+        looks = (member_looks(plan, [m for m in group if not m["restart_from"]], out, count, args, gate)
+                 if gate is not None else {})
+        watched = {m["run_id"]: out / m["run_id"] for m in group} if due else {}
+        newest = member_resume.NewestOnly(watched, {m["run_id"]: str(m["start_time"]) for m in group})
         try:
             injected = next((text for m in group for text in [fault_point("forecast", m["run_id"])] if text), None)
             if injected:
                 log.write_text(injected + "\n", encoding="utf-8")
                 rc = 1
             else:
-                rc = _cli(argv, log, {**env, "CUDA_VISIBLE_DEVICES": card,
-                                      "WOOF_HEX_MEMBER_MEMORY": "shared-card" if len(group) > 1 else "compact",
-                                      # the roster admission prices the members on the kind of mesh planned here
-                                      MESH_KIND_ENV: mesh_kind,
-                                      GATE_ENV: str(gate_path(card)),
-                                      TICKET_ENV: str(ticket)})
+                with newest:
+                    rc = _cli(argv, log, {**group_env, "CUDA_VISIBLE_DEVICES": card,
+                                          # On a member queue every group shares its card with the groups
+                                          # that follow, a member that started alone included: it takes the
+                                          # full groups' layout (the compact one needs kernels of its own).
+                                          "WOOF_HEX_MEMBER_MEMORY": "shared-card" if len(group) > 1 or (
+                                              feed is not None and count > 1) else "compact",
+                                          # the roster admission prices the members on the kind of mesh planned here
+                                          MESH_KIND_ENV: mesh_kind,
+                                          GATE_ENV: str(gate_path(card)),
+                                          TICKET_ENV: str(ticket)})
         finally:
             done.set()
             # The forecast has ended: each look lets a draw in progress land; what it rendered, its member's full
@@ -1125,7 +1331,18 @@ def run_forecasts(value: Mapping[str, Any], members: "list[dict[str, Any]] | que
                     m["first_look"] = look.finish()
                     receipt = look.receipt()
                     m["live_frames"] = str(receipt) if receipt else None
+        # The frames a resumed member made before its checkpoint stand beside the ones it made after it.
+        carried = {m["run_id"]: member_resume.carry_frames(m, m["restart_from"], out / m["run_id"], known)
+                   for m in group if m["restart_from"]}
+        member_resume.record_attempt(roster.parent, name, out, group, card=card, log=log, returncode=rc)
+        if rc == 0 and due:
+            for m in group:
+                member_resume.drop_checkpoints(m, member_resume.attempts(roster.parent))
         row = {"group": name, "card": card, "cards_per_member": ranks, "members": [m["run_id"] for m in group],
+               **({"physics_suite": _physics_of(group[0])} if _physics_of(group[0]) else {}),
+               **({"checkpoint_hours": due} if due else {}),
+               **({"resumed_from": {m["run_id"]: m["restart_from"] for m in group if m["restart_from"]},
+                   "frames_carried": carried} if carried else {}),
                "returncode": rc,
                "seconds": round(time.monotonic() - began, 1), "log": str(log), "out": str(out)}
         if began_utc is not None:
@@ -1202,6 +1419,7 @@ def run_forecasts(value: Mapping[str, Any], members: "list[dict[str, Any]] | que
     for thread in threads:
         thread.join()
     failed = [m["run_id"] for m in members if m.get("forecast_returncode") != 0]
+    limit = max(limits.values(), default=None) or limit_of({})
     return {"members_per_group": limit, "cards_per_member": ranks, "cards": cards,
             "cards_unused": [card for card in devices if not any(card in slot.split(",") for slot in cards)],
             "host_bytes_per_member": host_need, "groups": groups, "failed": failed}
@@ -1247,9 +1465,19 @@ class LockedStatus:
         return call
 
 
+def prepares_ahead(args) -> bool:
+    """Whether the members' forecasts start while other members are still being prepared: yes, unless the command says
+    ``--no-prepare-ahead`` or recentres the members (``--recenter-on`` reads every member's start at once).
+
+    THE COST THIS REMOVES (a 14-member region, 131 to 523 s of preparation a member): the card stood idle from the first
+    member's start to the last one's."""
+    asked = getattr(args, "prepare_ahead", None)
+    return getattr(args, "recenter_on", None) is None if asked is None else bool(asked)
+
+
 class ForecastsBeside:
-    """``--prepare-ahead`` (experimental, off by default): the forecast group queue (:func:`run_forecasts` on a
-    member queue) running in its own thread while the members are still being prepared.
+    """The forecast group queue (:func:`run_forecasts` on a member queue) running in its own thread while the members
+    are still being prepared (:func:`prepares_ahead`, the default).
 
     :meth:`put` hands it a member whose start (and a region's boundaries) is written: a copy goes on the queue, so the
     forecast thread never writes a dict the preparing thread reads or saves; :meth:`close` says no member will be
@@ -1317,16 +1545,17 @@ def run_ensemble(value: dict[str, Any], args: argparse.Namespace, stages: list[s
     def save() -> None:
         (work / "ensemble.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
-    # --prepare-ahead (experimental, off by default): each member's forecast starts once its own init is written,
-    # while the other members' inits are still running (ForecastsBeside), instead of after the last init.
+    prefix = forecast_prefix(work / "ensemble")     # a repeated command's groups stand beside the earlier ones
+    # Each member's forecast starts once its own init is written, while the other members' inits are still running
+    # (ForecastsBeside), instead of after the last init; --no-prepare-ahead waits for the last one.
     beside = None
     try:
         for name in stages:
             started = time.monotonic()
             if name == "init":
-                if getattr(args, "prepare_ahead", False) and "forecast" in stages:
+                if prepares_ahead(args) and "forecast" in stages:
                     beside = ForecastsBeside(value, args, status, env, ensemble=members, live="products" in stages,
-                                             mesh_kind=mesh_kind)
+                                             mesh_kind=mesh_kind, prefix=prefix)
                     try:
                         record["stages"]["init"] = run_inits(value, members, args, beside.status, env, ready=beside.put,
                                                              reserve_bytes=beside.reserve_bytes)
@@ -1345,13 +1574,13 @@ def run_ensemble(value: dict[str, Any], args: argparse.Namespace, stages: list[s
                     started = beside.began
                 else:
                     result = run_forecasts(value, ready, args, status, env, live="products" in stages,
-                                           ensemble=members, mesh_kind=mesh_kind)
+                                           ensemble=members, mesh_kind=mesh_kind, prefix=prefix)
                 record["stages"]["forecast"] = result
-                for attempt in range(2, 2 + MEMBER_RETRIES):
-                    failed = [m for m in ready if m.get("forecast_returncode") != 0]
+                for attempt in range(2, 3 + MEMBER_RETRIES):
+                    failed = forecasts_to_try_again(ready, attempt)
                     if not failed:
                         break
-                    reasons = {m["run_id"]: _log_reason(m.get("forecast_log")) or m.get("forecast_error")
+                    reasons = {m["run_id"]: _forecast_reason(m)
                                or f"forecast exited {m.get('forecast_returncode')}" for m in failed}
                     for m in failed:
                         for key in ("forecast_returncode", "forecast_error", "group", "card", "forecast"):
@@ -1360,7 +1589,7 @@ def run_ensemble(value: dict[str, Any], args: argparse.Namespace, stages: list[s
                                 + ", ".join(m["run_id"] for m in failed))
                     began = time.monotonic()
                     again = run_forecasts(value, failed, args, status, env, live="products" in stages, ensemble=members,
-                                          group_size=1, prefix=f"r{attempt - 1}", mesh_kind=mesh_kind)
+                                          group_size=1, prefix=f"{prefix}r{attempt - 1}", mesh_kind=mesh_kind)
                     seconds = round(time.monotonic() - began, 1)
                     record["stages"].setdefault("forecast_retries", []).append(again)
                     for m in failed:
@@ -1370,7 +1599,7 @@ def run_ensemble(value: dict[str, Any], args: argparse.Namespace, stages: list[s
                                                    "recovered": m.get("forecast_returncode") == 0})
                 for m in ready:
                     if m.get("forecast_returncode") != 0:
-                        lose(m, "forecast", _log_reason(m.get("forecast_log")) or m.get("forecast_error")
+                        lose(m, "forecast", _forecast_reason(m)
                              or f"forecast exited {m.get('forecast_returncode')}",
                              attempts=1 + MEMBER_RETRIES, hours=history_hours(m.get("forecast")))
                 result["failed"] = [m["run_id"] for m in members if m.get("missing")]
@@ -1380,6 +1609,11 @@ def run_ensemble(value: dict[str, Any], args: argparse.Namespace, stages: list[s
                         + "; ".join(f"{x['run_id']}: {x['reason']}" for x in record["missing"][:4]))
             elif name in ("products", "export", "score"):
                 status.stage(name, step_count=len(members))
+                if name == "score":
+                    words = (f"each of the {len(members)} members is compared with observations and other forecasts, one "
+                             "after the other; each says what it downloads at the top of its score.log")
+                    status.note(words)
+                    print(f"[global] score: {words}", flush=True)
                 for index, member in enumerate(members, 1):
                     if member.get("missing") and member["missing"].get("stage") in ("init", "forecast"):
                         status.step(index, note=f"{member['run_id']} {name} skipped: its {member['missing']['stage']} is missing")
@@ -1396,7 +1630,8 @@ def run_ensemble(value: dict[str, Any], args: argparse.Namespace, stages: list[s
                     elif name == "export":
                         argv = ["export", forecast, "--out", str(out / "export"),
                                 "--window", "global" if mesh_kind == "global" else "mesh",
-                                "--field-set", args.export_field_set, "--overwrite"]
+                                "--field-set", args.export_field_set, "--overwrite",
+                                *(["--grib2"] if getattr(args, "grib2", False) else [])]
                     else:
                         config = out / "observation-scorecard.config.json"
                         config.write_text(json.dumps({**value["score_config"], "init": member["init"]}, indent=2)
@@ -1414,6 +1649,10 @@ def run_ensemble(value: dict[str, Any], args: argparse.Namespace, stages: list[s
                             rc = 1
                         else:
                             rc = _captured_door(argv, env, stage_log)
+                        if name == "score" and rc == 130:
+                            # Ctrl-C: `score` has said what it stopped and what it kept. Taken for a failed member it
+                            # was tried again, and then the next member was scored.
+                            raise KeyboardInterrupt
                         if name == "score" and rc == 3:
                             from .observation_scorecard import completed_scorecard
                             completed = completed_scorecard(forecast, config)
@@ -1449,7 +1688,7 @@ def run_ensemble(value: dict[str, Any], args: argparse.Namespace, stages: list[s
             save()
     finally:
         save()
-    if mesh_kind == "global" and percentile_argv(args) and "products" in stages:
+    if mesh_kind == "global" and draws_ensemble_maps(args, stages, members):
         record["stages"]["ensemble-products"] = ensemble_maps(value, members, args, status, env)
         save()
     return record
@@ -1459,7 +1698,9 @@ def add_ensemble_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--lagged", default=None, help="earlier source-cycle offsets in hours, e.g. 0,6,12,18; Cartesian product with --members")
     parser.add_argument("--stochastic", default=None, metavar="JSON",
                         help="member options; default SPPT+SKEB on for every ensemble of more than one member")
-    parser.add_argument("--stochastic-seed", type=int, default=53)
+    parser.add_argument("--stochastic-seed", type=int, default=None,
+                        help="seed of the members' random physics (default: made from the forecast's start time, so "
+                             "another day draws other patterns and the same order repeats)")
     parser.add_argument("--sppt", action=argparse.BooleanOptionalAction, default=None,
                         help="stochastically perturbed parameterization tendencies (Buizza et al. 1999; Palmer et al. 2009); "
                              "overrides the sppt key of --stochastic")
@@ -1477,17 +1718,16 @@ def add_ensemble_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--init-jobs", default="auto", metavar="N|auto",
                         help="member inits built at once (default auto: one per four cores, bounded by host RAM)")
     parser.add_argument("--ensemble-percentiles", action="store_true", default=False,
-                        help="experimental, off by default: with --members, draw the ensemble maps (on `global`, where "
-                             "they are not drawn otherwise) with the 10th, "
+                        help="experimental, off by default: with --members, draw the ensemble maps with the 10th, "
                              "25th, 50th (median), 75th and 90th percentiles across the members of precipitation, "
                              "10 m wind and gust (products --ensemble --ensemble-percentiles)")
-    parser.add_argument("--prepare-ahead", action="store_true", default=False,
-                        help="EXPERIMENTAL, off by default: with --members, each member's forecast starts as soon as "
-                             "its own start (and a region's boundaries) is written, while the other members are still "
-                             "being prepared, instead of after the last member's preparation; groups form from the "
-                             "members ready; the preparation's host memory is priced as with --init-jobs, less one "
-                             "forecast per card; not with --recenter-on. On mesh-plan, zoom ensembles already queue ready members "
-                             "with or without this flag.")
+    parser.add_argument("--prepare-ahead", action=argparse.BooleanOptionalAction, default=None,
+                        help="with --members, each member's forecast starts as soon as its own start (and a region's "
+                             "boundaries) is written, while the other members are still being prepared (default on; "
+                             "groups form from the members ready, and the preparation's host memory is priced as with "
+                             "--init-jobs, less one forecast per card). --no-prepare-ahead starts the first forecast "
+                             "after the last member's preparation, as --recenter-on always does. On mesh-plan, "
+                             "zoom ensembles already queue ready members with or without this flag")
 
 
 # =====================================================================================================================
@@ -1539,8 +1779,26 @@ ZOOM_STAGES = ("decode", "init", "forecast", "products", "ensemble-products")
 _ZOOM_SHAPING = (("--lagged", "lagged", None), ("--members-per-card", "members_per_card", "auto"),
                  ("--cards-per-member", "cards_per_member", "auto"), ("--init-jobs", "init_jobs", "auto"),
                  ("--stochastic", "stochastic", None), ("--sppt", "sppt", None), ("--skeb", "skeb", None),
-                 ("--stochastic-seed", "stochastic_seed", 53), ("--prepare-ahead", "prepare_ahead", False),
-                 ("--ensemble-percentiles", "ensemble_percentiles", False))
+                 ("--stochastic-seed", "stochastic_seed", None), ("--prepare-ahead", "prepare_ahead", None),
+                 ("--ensemble-percentiles", "ensemble_percentiles", False),
+                 ("--member-physics", "member_physics", None))
+
+
+def drop_spent_halves(init_dir: Path) -> int:
+    """Delete what the two halves of a finished blended start were made from (``inside/``, ``outside/``: downloads,
+    intermediates, each half's own start); their receipts stay.  Bytes freed.
+
+    THE BREAKAGE THIS PREVENTS (measured 16 Dec 2026, a 93,000-cell zoom): a start of 1.3 GB left 9 GB beside it, so
+    sixteen members filled a machine's disk with files nothing reads again.  A region's members drop theirs already."""
+    freed = 0
+    if not (init_dir / "init.nc").is_file():
+        return freed
+    for half in ("inside", "outside"):
+        for path in list((init_dir / half).rglob("*")):
+            if path.is_file() and not path.is_symlink() and path.suffix not in (".json", ".log"):
+                freed += path.stat().st_size if path.stat().st_nlink == 1 else 0
+                path.unlink()
+    return freed
 
 
 class ZoomEnsembleRefusal(EnsembleDoorError):
@@ -1575,10 +1833,14 @@ def zoom_ensemble_door(arguments: argparse.Namespace) -> "ZoomEnsemble | None":
         given = [flag for flag, dest, default in _ZOOM_SHAPING if getattr(arguments, dest, default) != default]
         if getattr(arguments, "prepare_only", False):
             given.append("--prepare-only")
+        alone = [flag for flag, dest in (("--lattice", "lattice"), ("--no-products", "no_products"))
+                 if getattr(arguments, dest, None)]
+        if alone:
+            raise ZoomEnsembleRefusal(f"{', '.join(alone)} belongs to a member roster (--roster ROSTER.json)")
         if given:
             raise ZoomEnsembleRefusal(
                 f"{', '.join(given)} shape a zoom-globe ensemble and apply only with --members SPEC; one member's "
-                "stochastic physics is given to its forecast (--forecast-arg=--sppt)")
+                "stochastic physics is given to its forecast (--sppt)")
         return None
     spec = arguments.members
     if not getattr(arguments, "global_mesh", False) or getattr(arguments, "plan_only", False):
@@ -1600,7 +1862,7 @@ def zoom_ensemble_door(arguments: argparse.Namespace) -> "ZoomEnsemble | None":
     from .mesh_plan_door import samehost_cards
     if samehost_cards([str(item) for item in getattr(arguments, "forecast_arg", None) or ()]) is not None:
         raise ZoomEnsembleRefusal(
-            f"--members '{spec}' with --forecast-arg=--samehost-devices: the ensemble places its members on cards "
+            f"--members '{spec}' with --samehost-devices: the ensemble places its members on cards "
             "itself; give --cards N (the cards the ensemble uses) and --cards-per-member M (cards one member spans)")
     for flag, dest in (("--members-per-card", "members_per_card"), ("--cards-per-member", "cards_per_member"),
                        ("--init-jobs", "init_jobs")):
@@ -1614,6 +1876,14 @@ def zoom_ensemble_door(arguments: argparse.Namespace) -> "ZoomEnsemble | None":
         object_options(getattr(arguments, "stochastic", None))
     except ValueError as error:
         raise ZoomEnsembleRefusal(str(error)) from None
+    if getattr(arguments, "member_physics", None) and getattr(arguments, "_member_physics_first", None) is None:
+        if getattr(arguments, "physics_suite", None) or any(
+                str(item).split("=", 1)[0] == "--physics-suite" for item in getattr(arguments, "forecast_arg", None) or ()):
+            raise ZoomEnsembleRefusal("--member-physics names each member's suite, and --physics-suite names one for "
+                                      "all; pass one")
+        # The door's one-member checks (cycle admission, step) read the first suite; the others are priced beside it.
+        first = str(arguments.member_physics).split(",")[0].rpartition("=")[2].strip()
+        arguments.physics_suite = arguments._member_physics_first = first
     return ZoomEnsemble(arguments)
 
 
@@ -1621,13 +1891,16 @@ def _zoom_roster_door(arguments: argparse.Namespace) -> "ZoomEnsemble":
     """``--roster ROSTER.json`` (experimental, opt-in): the hex rows of a ``gpuwm.roster.v1`` roster as the members of
     one zoom-globe ensemble (woof.hex.zoom_roster).  The roster names the place, the core, the suite, the cycle and
     every member's start, perturbation, stochastic physics and hours; the door's own words for them are refused."""
+    from .member_pool import MemberPoolError, lattice_for
     from .zoom_roster import RosterRefusal, apply_to_arguments, load
 
     try:
         doc = getattr(arguments, "_roster_doc", None) or load(arguments.roster)
         arguments._roster_doc = doc
         apply_to_arguments(doc, arguments)
-    except RosterRefusal as error:
+        lattice = lattice_for(doc, getattr(arguments, "lattice", None),
+                              needed=bool(getattr(arguments, "no_products", False)))
+    except (RosterRefusal, MemberPoolError) as error:
         raise ZoomEnsembleRefusal(str(error)) from None
     named = f"--roster {arguments.roster}"
     if not getattr(arguments, "global_mesh", False) or getattr(arguments, "plan_only", False):
@@ -1641,7 +1914,7 @@ def _zoom_roster_door(arguments: argparse.Namespace) -> "ZoomEnsemble":
         raise ZoomEnsembleRefusal(f"--cards is one or more cards, got {arguments.cards}")
     from .mesh_plan_door import samehost_cards
     if samehost_cards([str(item) for item in getattr(arguments, "forecast_arg", None) or ()]) is not None:
-        raise ZoomEnsembleRefusal(f"{named} with --forecast-arg=--samehost-devices: give --cards N and "
+        raise ZoomEnsembleRefusal(f"{named} with --samehost-devices: give --cards N and "
                                   "--cards-per-member M")
     for flag, dest in (("--members-per-card", "members_per_card"), ("--cards-per-member", "cards_per_member"),
                        ("--init-jobs", "init_jobs")):
@@ -1650,6 +1923,7 @@ def _zoom_roster_door(arguments: argparse.Namespace) -> "ZoomEnsemble":
             raise ZoomEnsembleRefusal(f"{flag} is a positive integer or auto, got {value!r}")
     zoom = ZoomEnsemble(arguments)
     zoom.roster = doc
+    zoom.lattice = lattice
     return zoom
 
 
@@ -1671,6 +1945,29 @@ def zoom_member_side(table: Mapping[str, Any], row: Mapping[str, Any]) -> tuple[
         if outside.get("members"):
             return dict(outside), "--outside-member"
     return dict(row), None
+
+
+def blend_outside_run(outside: Mapping[str, Any], inside_cycle: Any, lead: int, named: str | None,
+                      number: int | None) -> dict[str, Any]:
+    """The outside half's own run for a blended member whose inside half is ``inside_cycle`` at ``lead`` hours: the one
+    ``--boundary-cycle`` names, else the inside's own hour where the outside source starts then, else its newest start
+    before it.  Refused where the outside source posts no hour valid at the member's start."""
+    from datetime import timedelta
+    from .init_sources import Cycle, template_context
+    from .regional_door import admit_boundary_cycle
+
+    if named:
+        when = Cycle.parse(named)
+    else:
+        posted = (outside.get("posting") or {}).get("cycle_hours") or range(24)
+        when = next(Cycle(inside_cycle.when - timedelta(hours=back)) for back in range(25)
+                    if back == 24 or (inside_cycle.when - timedelta(hours=back)).hour in posted)
+    admit_boundary_cycle(outside, when)
+    hours = int((inside_cycle.when + timedelta(hours=lead) - when.when).total_seconds() // 3600)
+    if hours < 0:
+        raise ZoomEnsembleRefusal(f"the outside run {when.when:%Y-%m-%dT%H} of {outside['id']} is later than the start")
+    template_context(when, dict(outside), number, hours)
+    return {"row": outside["id"], "cycle": when.when.strftime("%Y-%m-%dT%H"), "lead_hours": hours}
 
 
 def init_source_words() -> set[str]:
@@ -1709,10 +2006,54 @@ class ZoomEnsemble:
         # A roster run (--roster, woof.hex.zoom_roster): the roster, the init words every start shares, and the members
         # whose start is derived from other starts (a perturbation), made once their starts exist.
         self.roster: dict[str, Any] | None = None
+        self.lattice: Any = None        # the pool's grid (woof.hex.member_pool.Lattice); None: the roster names no box
         self.common: list[str] = []
         self.prefix: list[str] = []
         self.derived_done: set = set()
         self.pairs: list[dict[str, Any]] = []
+        # Members with physics of their own (--member-physics, a roster row's physics): the init words of a suite's
+        # start, the mesh-only files each suite's first start built, and each suite's (forecast plan, environment).
+        self.init_words: Any = lambda suite: []
+        self.sharing: dict[str, dict[str, Any]] = {}
+        self.plans: dict[str, tuple[dict[str, Any], dict[str, str]]] = {}
+
+    # -- members with physics of their own --------------------------------------------------------------------------
+    def suites(self) -> list[str]:
+        """The members' suites in the order they first appear; empty when the ensemble runs one physics."""
+        return list(dict.fromkeys(m["physics_suite"] for m in self.members
+                                  if m.get("physics_suite") and not m.get("refused")))
+
+    @staticmethod
+    def _start_kind(member: Mapping[str, Any]) -> str:
+        """The suite a member's start is built for, when members mix physics: the suite itself where its init has a
+        producer or species of its own (hrrrv5), "" for MPAS-A's suites, which read one start."""
+        from .physics_default import init_flags
+
+        suite = member.get("physics_suite")
+        return str(suite) if suite and init_flags([f"--physics-suite={suite}"]) else ""
+
+    def _common_for(self, item: Mapping[str, Any]) -> list[str]:
+        """The init words every start shares, with the suite words of this start's own physics when members mix it."""
+        common = list(self.common)
+        if not self.suites():
+            return common
+        for word in ("--physics-suite", "--geog"):
+            while word in common:
+                at = common.index(word)
+                del common[at:at + 2]
+        return [*common, *(str(a) for a in self.init_words(item.get("physics") or ""))]
+
+    def _sharing(self, item: Mapping[str, Any]) -> tuple[bool, dict[str, Any], threading.Event]:
+        """Whether this start is the first of its physics, with the mesh-only files that first start builds and the
+        event set once it has: a producer's fork static fits the starts of its own suite alone."""
+        kind = item.get("physics") or ""
+        first = next(i for i in self.inputs.values() if (i.get("physics") or "") == kind)
+        if first is next(iter(self.inputs.values())):
+            return first["id"] == item["id"], self.shared, self.shared_ready
+        with self.lock:
+            own = self.sharing.setdefault(kind, {"shared": {"producer_static": None, "gsl_drag_file": None,
+                                                            "from_start": None}, "ready": threading.Event()})
+        return first["id"] == item["id"], own["shared"], own["ready"]
 
     # -- the plan -------------------------------------------------------------------------------------------------
     def plan(self, table: Mapping[str, Any], row: Mapping[str, Any], issued, lead: int) -> list[dict[str, Any]]:
@@ -1752,11 +2093,6 @@ class ZoomEnsemble:
                 refs = with_lags(parse_member_spec(spec, start, dict(table)), lags)
         except (InitSourceRefusal, EnsembleDoorError) as error:
             raise ZoomEnsembleRefusal(str(error)) from None
-        if row.get("blend"):
-            from .blend_start import effective_row
-            generated_clock = effective_row(table, row)
-        else:
-            generated_clock = row
         hours = float(arguments.hours)
         members = []
         for ref in refs:
@@ -1766,8 +2102,16 @@ class ZoomEnsemble:
                                       "word": word if own and ref.number is not None else None}
             try:
                 init_row = dict(row) if own else resolve_source(dict(table), ref.row)
-                clock = (start if word is not None else generated_clock) if own else init_row
-                provenance = expand_lags(clock, issued, [member["member"]], [member["lag_hours"]], int(lead))[0]
+                # Through a blend the start hour and the lags are the inside source's (HRRR starts every hour); the
+                # outside source starts from a run of its own (blend_outside_run below), as in the one-member door.
+                # THE BREAKAGE THIS PREVENTS: read against the outside source, --source hrrr-gfs --cycle 15 UTC
+                # --members 1-3 was refused whole ("lag 0 selects an unpublished cycle") at 20 of the day's 24 hours,
+                # while the same single forecast was accepted, and --lagged 0,3 lost the members 3 hours back.
+                blended = own and halves is not None
+                clock = halves[1] if blended else (start if word is not None else row) if own else init_row
+                number = None if blended and word == "--outside-member" else member["member"]
+                provenance = expand_lags(clock, issued, [number], [member["lag_hours"]], int(lead))[0]
+                provenance["source_member"] = member["member"]
                 if own and admit is not None:
                     import copy as _copy
                     asked = _copy.copy(arguments)
@@ -1776,6 +2120,14 @@ class ZoomEnsemble:
                     elif member["word"] == "--outside-member":
                         asked.outside_member = member["member"]
                     admit(row, halves[1], halves[0], asked)
+                if blended:
+                    member["outside"] = blend_outside_run(
+                        halves[0], Cycle.parse(provenance["source_cycle"]), int(provenance["lead_hours"]),
+                        getattr(arguments, "boundary_cycle", None), member["member"] if word == "--outside-member"
+                        else getattr(arguments, "outside_member", None))
+                    if (not getattr(arguments, "boundary_cycle", None)
+                            and Cycle.parse(member["outside"]["cycle"]) != Cycle.parse(provenance["source_cycle"])):
+                        member["boundary_cycle"] = member["outside"]["cycle"]
             except (InitSourceRefusal, MpasPortError) as error:
                 member.update(row=ref.row, refused=str(error))
                 members.append(member)
@@ -1796,13 +2148,22 @@ class ZoomEnsemble:
         if not planned:
             raise ZoomEnsembleRefusal(f"every member of --members '{spec}' was refused: "
                                       + "; ".join(f"{m['key']}: {m['refused']}" for m in members[:6]))
+        if getattr(arguments, "member_physics", None):
+            from .regional_ensemble import member_physics
+            dealt = member_physics(arguments.member_physics, [m["key"] for m in members], ZoomEnsembleRefusal)
+            for member in members:
+                member["physics_suite"] = dealt[member["key"]]
         # One start per distinct source input: generated identities on one start share it.
         for member in planned:
             ident = (member["row"], member["source_cycle"], member["lead_hours"], member["member"], member["word"])
+            kind = self._start_kind(member)
             name = (f"{member['row']}-{member['source_cycle']}-f{member['lead_hours']:03d}"
-                    + (f"-{member['member_tag']}" if member["member"] is not None else ""))
+                    + (f"-{member['member_tag']}" if member["member"] is not None else "")
+                    + (f"-outside{member['boundary_cycle']}" if member.get("boundary_cycle") else "")
+                    + (f"-{kind}" if kind else ""))
             item = self.inputs.setdefault(name, {"id": name, "ident": ident, "members": [], "seconds": {},
-                                                 "start_time": member["start_time"]})
+                                                 "start_time": member["start_time"], "physics": kind or None,
+                                                 "boundary_cycle": member.get("boundary_cycle")})
             item["members"].append(member["key"])
             member["input"] = name
         for item in self.inputs.values():
@@ -1818,7 +2179,8 @@ class ZoomEnsemble:
         from .stochastic import object_options
         options = object_options(getattr(arguments, "stochastic", None))
         perturbed = bool(options.get("sppt", len(planned) > 1) or options.get("skeb", len(planned) > 1))
-        if not perturbed and any(len(item["members"]) > 1 for item in self.inputs.values()):
+        forecasts = {(m["input"], m.get("physics_suite")) for m in planned}     # one start with one physics is one forecast
+        if not perturbed and len(forecasts) < len(planned):
             raise ZoomEnsembleRefusal(
                 "repeated source input needs independent SPPT/SKEB members; with --stochastic turning both off, "
                 "members on one start would repeat one forecast and understate spread")
@@ -1838,7 +2200,7 @@ class ZoomEnsemble:
     def plan_roster(self, table: Mapping[str, Any]) -> list[dict[str, Any]]:
         """Every hex row of the roster as a member, its start (one per distinct source input), and for a perturbed
         row the donor member and donor mean it is made from; refused rows are missing at "plan"."""
-        from .zoom_roster import member_record, plan_rows
+        from .zoom_roster import plan_rows
 
         doc = self.roster
         members = plan_rows(doc, table)
@@ -1847,10 +2209,11 @@ class ZoomEnsemble:
             raise ZoomEnsembleRefusal("every hex row of the roster was refused: "
                                       + "; ".join(f"{m['key']}: {m['refused']}" for m in members[:6]))
 
-        def item_for(name: str, ident: tuple, start_time: str, role: str, boundary: str | None, folder: Path):
+        def item_for(name: str, ident: tuple, start_time: str, role: str, boundary: str | None, folder: Path,
+                     physics: str = ""):
             item = self.inputs.setdefault(name, {"id": name, "ident": ident, "members": [], "derived": [],
                                                  "seconds": {}, "start_time": start_time, "role": role,
-                                                 "boundary_cycle": boundary})
+                                                 "boundary_cycle": boundary, "physics": physics or None})
             item["init_dir"] = str(folder / "init")
             item["logs"] = str(folder / "logs")
             return item
@@ -1861,7 +2224,9 @@ class ZoomEnsemble:
             name = (f"{member['row']}-{member['source_cycle']}-f{member['lead_hours']:03d}"
                     + (f"-{member['word'].strip('-')}{member['member']}" if member["member"] is not None else "")
                     + (f"-outside{boundary}" if boundary else ""))
-            item = item_for(name, ident, member["start_time"], "start", boundary, self.root / "inits" / name)
+            kind = self._start_kind(member)
+            name += f"-{kind}" if kind else ""
+            item = item_for(name, ident, member["start_time"], "start", boundary, self.root / "inits" / name, kind)
             perturbation = member.get("perturbation")
             member["input"] = name
             if perturbation is None:
@@ -1879,17 +2244,19 @@ class ZoomEnsemble:
             donor = perturbation["row"]
             tag = (f"m{perturbation['member']:02d}" if perturbation["member"] is not None
                    else f"eof{perturbation['pattern']}")
-            stem = f"donor-{donor}-{perturbation['cycle']}-f{perturbation['lead_hours']:03d}"
+            # The anomaly is added level for level, so the donors are put on the levels of the member's own physics.
+            stem = (f"donor-{donor}-{perturbation['cycle']}-f{perturbation['lead_hours']:03d}"
+                    + (f"-{kind}" if kind else ""))
             first, last = perturbation["members"]
             member_item = item_for(f"{stem}-{tag}", (donor, perturbation["cycle"], perturbation["lead_hours"],
                                                      perturbation["member"], "--member"),
-                                   member["start_time"], "donor", None, self.root / "donors" / f"{stem}-{tag}")
+                                   member["start_time"], "donor", None, self.root / "donors" / f"{stem}-{tag}", kind)
             member_item["pattern"] = perturbation["pattern"]
             member_item["perturbation"] = perturbation
             member_item["derived"].append(member["key"])
             mean_item = item_for(f"{stem}-mean", (donor, perturbation["cycle"], perturbation["lead_hours"], first,
                                                   "--member"),
-                                 member["start_time"], "donor-mean", None, self.root / "donors" / f"{stem}-mean")
+                                 member["start_time"], "donor-mean", None, self.root / "donors" / f"{stem}-mean", kind)
             mean_item["mean_of"] = list(range(int(first), int(last) + 1))
             mean_item["derived"].append(member["key"])
             member["donor_input"], member["mean_input"] = member_item["id"], mean_item["id"]
@@ -1922,17 +2289,15 @@ class ZoomEnsemble:
     def _write_member_record(self, member: Mapping[str, Any]) -> None:
         if self.roster is None:
             return
-        from .zoom_roster import member_record
-        folder = self.root / "members" / member["key"]
-        folder.mkdir(parents=True, exist_ok=True)
-        pending = folder / "roster-member.json.tmp"
-        pending.write_text(json.dumps(member_record(self.roster, member), indent=2, default=str) + "\n",
-                           encoding="utf-8")
-        pending.replace(folder / "roster-member.json")
+        from .member_pool import write_record
+        # A member that ran is filed "succeeded" once its hours are in its pool, not when its forecast ends.
+        waits = member.get("outcome") == "ran" and self.lattice is not None and not member.get("pool")
+        write_record(self.roster, {**member, "outcome": None} if waits else member,
+                     self.root / "members" / member["key"])
 
     def _item_argv(self, item: dict[str, Any]) -> list[str]:
         row, cycle, lead, number, word = item["ident"]
-        common = list(self.common)
+        common = self._common_for(item)
         if self.roster is not None and "--boundary-cycle" in common:
             # Each roster start names its own outside run.
             at = common.index("--boundary-cycle")
@@ -2119,7 +2484,7 @@ class ZoomEnsemble:
             self.missing.append({"key": key, "stage": stage, "reason": str(reason)[:600]})
 
     def alive(self) -> list[dict[str, Any]]:
-        lost = {m["key"] for m in self.missing if m["stage"] != "products"}
+        lost = {m["key"] for m in self.missing if m["stage"] not in ("products", "pool")}
         return [m for m in self.members if m["key"] not in lost]
 
     def record(self) -> dict[str, Any]:
@@ -2130,7 +2495,10 @@ class ZoomEnsemble:
         rows = []
         for member in self.members:
             row = {key: member.get(key) for key in keep}
-            row["outcome"] = member.get("outcome") or "missing"
+            if member.get("physics_suite"):
+                row["physics_suite"] = member["physics_suite"]
+            # A roster's record is read while it runs: a member not lost and not over is never called missing in it.
+            row["outcome"] = member.get("outcome") or ("missing" if self.roster is None else "preparing")
             row["stages"] = dict(member.get("stages") or {})
             rows.append(row)
         if self.roster is not None:
@@ -2140,7 +2508,9 @@ class ZoomEnsemble:
                                                    if k not in ("anomaly_sha256",)}
         return {"schema": ZOOM_SCHEMA, **self.info, "members": rows, "missing": list(self.missing),
                 **({"pairs": [dict(p) for p in self.pairs]} if self.roster is not None else {}),
-                "stages": dict(self.stages), "shared": dict(self.shared), "products": dict(self.products),
+                "stages": dict(self.stages), "shared": dict(self.shared),
+                **({"shared_by_physics": {kind: dict(own["shared"]) for kind, own in self.sharing.items()}}
+                   if self.sharing else {}), "products": dict(self.products),
                 "starts": [{k: v for k, v in item.items() if k not in ("ident", "argv")}
                            for item in self.inputs.values()]}
 
@@ -2164,13 +2534,14 @@ class ZoomEnsemble:
                               self.lock)
         self.prefix, self.common = [str(a) for a in prefix], [str(a) for a in common]
         for item in self.inputs.values():
+            self._sharing(item)
             row, cycle, lead, number, word = item["ident"]
             if self.roster is not None:
                 item["argv"] = self._item_argv(item)
                 continue
             item["argv"] = [*[str(a) for a in prefix], "init-source", "--source", row, "--cycle", cycle,
                             *(["--lead-hours", str(lead)] if lead else []), "--out-dir", item["init_dir"],
-                            *[str(a) for a in common], *([word, str(number)] if word and number is not None else [])]
+                            *self._common_for(item), *([word, str(number)] if word and number is not None else [])]
         cells = int(self.info.get("predicted_cells") or 0)
         sizing = {"mesh": {"cells": cells}, "vertical": {"n_vert_levels": int(self.info.get("levels") or 55)}}
         import inspect
@@ -2204,6 +2575,8 @@ class ZoomEnsemble:
         self.shared_ready.set()
         with self.lock:
             stages = list(self.running)
+            for own in self.sharing.values():
+                own["ready"].set()
         for stage in stages:
             stage.cancel()
         if self.pool is not None:
@@ -2227,7 +2600,7 @@ class ZoomEnsemble:
                 self.running.discard(stage)
 
     def _prepare(self, item: dict[str, Any]) -> None:
-        first = next(iter(self.inputs)) == item["id"]
+        first, _, shared_ready = self._sharing(item)
         stage, reason = "decode", "not started"
         try:
             for attempt in range(1, 2 + MEMBER_RETRIES):
@@ -2239,6 +2612,8 @@ class ZoomEnsemble:
                 if failed is None:
                     if self.cancelled.is_set():
                         return
+                    if self.roster is not None:
+                        item["spent_bytes"] = drop_spent_halves(Path(item["init_dir"]))
                     with self.lock:
                         item["outcome"] = "prepared"
                         for key in item["members"]:
@@ -2259,7 +2634,7 @@ class ZoomEnsemble:
             item["outcome"] = "missing"
         finally:
             if first:
-                self.shared_ready.set()
+                shared_ready.set()
             try:
                 self._derive_ready()
             except BaseException as error:  # a derive never takes the preparation thread down silently
@@ -2298,13 +2673,14 @@ class ZoomEnsemble:
         if decoded["returncode"]:
             return "decode", _log_reason(decoded["log"]) or f"init-source-decode exited {decoded['returncode']}"
         self.static_ready.wait()
+        _, files, shared_ready = self._sharing(item)
         if not first:
-            self.shared_ready.wait()
+            shared_ready.wait()
         if self.cancelled.is_set():
             return None
         static = self.mesh_paths["static"]
-        shared = self.shared.get("producer_static")
-        if shared and item["start_time"] == self.shared.get("start_time"):
+        shared = files.get("producer_static")
+        if shared and item["start_time"] == files.get("start_time"):
             static = Path(shared)
         built = self._stage([*item["argv"], "--from-decoded", "--grid", str(self.mesh_paths["grid"]),
                              "--static", str(static), "--vertical-spec", str(self.mesh_paths["vertical"])],
@@ -2320,9 +2696,9 @@ class ZoomEnsemble:
             statics = sorted(folder.glob("*.rrfs-static.nc"))
             drag = folder / "ugwp_oro_data.nc"
             with self.lock:
-                self.shared.update(from_start=item["id"], start_time=item["start_time"],
-                                   producer_static=str(statics[0]) if len(statics) == 1 else None,
-                                   gsl_drag_file=str(drag) if drag.is_file() else None)
+                files.update(from_start=item["id"], start_time=item["start_time"],
+                             producer_static=str(statics[0]) if len(statics) == 1 else None,
+                             gsl_drag_file=str(drag) if drag.is_file() else None)
         return None
 
     def wait_prepared(self) -> None:
@@ -2365,6 +2741,11 @@ class ZoomEnsemble:
         args.cards_per_member = str(self.info.get("cards_per_member") or 1)
         status = self.status
         planned = [m for m in self.members if not m.get("refused")]
+        for member in planned:
+            member["ordered_members"] = len(self.members)       # sizes its random physics (_bind_stochastic)
+            if member.get("physics_suite") in self.plans:
+                own, own_env = self.plans[member["physics_suite"]]
+                member.update(forecast_physics=member["physics_suite"], forecast_value=own, forecast_env=own_env)
         queue_form = "closed" in inspect.signature(run_forecasts).parameters
         # The members' maps are drawn beside the forecasts at the card queues' pace: one live draw (first look) and one
         # full maps pass per card queue, each on its share of the cores.  THE BREAKAGE THIS PREVENTS (36 members on 8
@@ -2390,6 +2771,10 @@ class ZoomEnsemble:
         self.draw_env = draw_env
         drawing = concurrent.futures.ThreadPoolExecutor(max_workers=products_jobs, thread_name_prefix="zoom-products")
         drawn: dict[str, concurrent.futures.Future] = {}
+        # --no-products, with --roster: the members' maps and this door's own ensemble maps are not drawn; the pooled
+        # ensemble is drawn from the members' pools.
+        own_maps = not (self.roster is not None and getattr(arguments, "no_products", False))
+        seen: set[str] = set()
         forecasts_over = threading.Event()
 
         def draw_finished() -> None:
@@ -2397,7 +2782,8 @@ class ZoomEnsemble:
             while True:
                 over = forecasts_over.is_set()
                 with self.lock:
-                    ready = [m for m in self.members if m.get("forecast_returncode") == 0 and m["key"] not in drawn]
+                    ready = [m for m in self.members if m.get("forecast_returncode") == 0 and m["key"] not in seen]
+                    seen.update(m["key"] for m in ready)
                     # The record says a member ran the moment its forecast ends, not when the last one does: THE
                     # BREAKAGE THIS PREVENTS (queue box, 10 Dec 2026): a 5-member 3 h run stopped at its card's
                     # wind-down had three finished forecasts with maps, and ensemble.json still called all five missing.
@@ -2408,7 +2794,8 @@ class ZoomEnsemble:
                 if self.roster is not None:
                     self._hour_48()
                 for member in ready:
-                    drawn[member["key"]] = drawing.submit(self._member_products, value, member, len(planned))
+                    if own_maps:
+                        drawn[member["key"]] = drawing.submit(self._member_products, value, member, len(planned))
                 if over and not ready:
                     return
                 time.sleep(1.0)
@@ -2416,7 +2803,11 @@ class ZoomEnsemble:
         poller = threading.Thread(target=draw_finished, name="zoom-products-poll", daemon=True)
         poller.start()
         began = time.monotonic()
+        prefix = forecast_prefix(Path(value["paths"]["work"]) / "ensemble")
+        pool = self._pool_beside(value, args)
         try:
+            if pool is not None:
+                pool.start()
             if queue_form:
                 closed = threading.Event()
                 with self.lock:
@@ -2434,8 +2825,8 @@ class ZoomEnsemble:
                     self.wait_prepared()
                     closed.set()
                 threading.Thread(target=close_when_prepared, name="zoom-prep-close", daemon=True).start()
-                result = run_forecasts(value, self.feed, args, status, self.env, live=True, ensemble=planned,
-                                       mesh_kind=ZOOM_MESH_KIND, closed=closed)
+                result = run_forecasts(value, self.feed, args, status, self.env, live=own_maps, ensemble=planned,
+                                       mesh_kind=ZOOM_MESH_KIND, closed=closed, prefix=prefix)
             else:
                 self.wait_prepared()
                 ready = [m for m in self.alive() if not m.get("refused")]
@@ -2443,21 +2834,27 @@ class ZoomEnsemble:
                     raise ZoomEnsembleRefusal("no member has a start; every member is missing: "
                                               + "; ".join(f"{m['key']} ({m['stage']}): {m['reason']}"
                                                           for m in self.missing[:6]))
-                result = run_forecasts(value, ready, args, status, self.env, live=True, ensemble=planned,
-                                       mesh_kind=ZOOM_MESH_KIND)
+                result = run_forecasts(value, ready, args, status, self.env, live=own_maps, ensemble=planned,
+                                       mesh_kind=ZOOM_MESH_KIND, prefix=prefix)
             self.stages["prepare"]["seconds"] = round(time.monotonic() - began, 1)
-            failed = [m for m in planned if "forecast_returncode" in m and m.get("forecast_returncode") != 0]
             retry = None
-            if failed:
-                reasons = {m["key"]: _log_reason(m.get("forecast_log")) or m.get("forecast_error")
+            for attempt in range(2, 3 + MEMBER_RETRIES):
+                failed = forecasts_to_try_again([m for m in planned if "forecast_returncode" in m], attempt)
+                if not failed:
+                    break
+                reasons = {m["key"]: _forecast_reason(m)
                            or f"forecast exited {m.get('forecast_returncode')}" for m in failed}
                 for member in failed:
                     for key in ("forecast_returncode", "forecast_error", "group", "card", "forecast"):
                         member.pop(key, None)
                 status.note("forecast retry, each member alone: " + ", ".join(m["key"] for m in failed))
-                retry = run_forecasts(value, failed, args, status, self.env, live=True, ensemble=planned,
-                                      group_size=1, prefix="r1-", mesh_kind=ZOOM_MESH_KIND)
-                retry["first_reasons"] = reasons
+                again = run_forecasts(value, failed, args, status, self.env, live=own_maps, ensemble=planned,
+                                      group_size=1, prefix=f"{prefix}r{attempt - 1}-", mesh_kind=ZOOM_MESH_KIND)
+                again["first_reasons"] = reasons
+                if retry is not None:
+                    again.update(groups=[*retry["groups"], *again["groups"]],
+                                 first_reasons={**reasons, **retry["first_reasons"]})
+                retry = again
             groups = {row["group"]: row["seconds"] for row in result["groups"] + ((retry or {}).get("groups") or [])
                       if "group" in row}
             for member in planned:
@@ -2469,7 +2866,7 @@ class ZoomEnsemble:
                         member["outcome"] = "ran"
                 else:
                     self.lose(member["key"], "forecast",
-                              _log_reason(member.get("forecast_log")) or member.get("forecast_error")
+                              _forecast_reason(member)
                               or f"forecast exited {member.get('forecast_returncode')} with "
                                  f"{history_hours(member.get('forecast'))} frames")
             self.stages["forecast"] = {k: result.get(k) for k in ("members_per_group", "cards_per_member", "cards",
@@ -2479,8 +2876,11 @@ class ZoomEnsemble:
             if self.roster is not None:
                 self._hour_48(force=True)
                 self.stages["first_hour_noise"] = self._first_hour_noise()
+                self._file_pools(pool)
             self.save()
         finally:
+            if pool is not None:
+                pool.stop()
             forecasts_over.set()
             if saved[0] is None:
                 os.environ.pop("RAYON_NUM_THREADS", None)
@@ -2494,8 +2894,8 @@ class ZoomEnsemble:
                                       + "; ".join(f"{m['key']} ({m['stage']}): {m['reason']}" for m in self.missing[:6]))
         poller.join()
         began = time.monotonic()
-        windows = self._view_windows(drawn)
-        ensemble = self._ensemble_products(windows)
+        ensemble = (self._ensemble_products(self._view_windows(drawn)) if own_maps else
+                    {"skipped": "--no-products: the ensemble is drawn from the members' pools"})
         drawing.shutdown(wait=True)
         for future in drawn.values():
             future.result()
@@ -2541,34 +2941,34 @@ class ZoomEnsemble:
                 self.missing.append({"key": member["key"], "stage": "products",
                                      "reason": (_log_reason(log) or f"products exited {rc}")[:600]})
         self.status.note(f"{member['key']} products exited {rc} in {seconds} s")
-        if self.roster is not None:
-            self._pool(member)
         self.save()
 
-    def _pool(self, member: dict[str, Any]) -> None:
-        """A roster member's fields on the roster lattice (woof.hex.zoom_roster.export_pool), for the pooled collector."""
-        from .zoom_roster import export_pool, window
+    def _pool_beside(self, value: Mapping[str, Any], args):
+        """The writer of every roster member's pool beside the forecasts (woof.hex.member_pool), or None."""
+        if self.roster is None or self.lattice is None:
+            return None
+        from .member_pool import PoolBeside
 
-        if window(self.roster) is None:
-            member["pool"] = {"skipped": "the roster names no regional.domain (the pool's lattice)"}
+        return PoolBeside(self.root, self.roster, [m for m in self.members if not m.get("refused")],
+                          grid=Path(value["paths"]["grid"]), lattice=self.lattice, env=self.env,
+                          card=forecast_devices(args.devices)[0])
+
+    def _file_pools(self, pool) -> None:
+        """Every hour written, then each member's pool and record filed."""
+        lost = [m["key"] for m in self.missing if m["stage"] != "products"]
+        filed = pool.finish(lost) if pool is not None else {}
+        for member in self.members:
+            if member["key"] in filed:
+                member["pool"] = filed[member["key"]]
+                if member["pool"].get("error") and member["key"] not in lost:
+                    with self.lock:
+                        self.missing = [m for m in self.missing if not (m["key"] == member["key"]
+                                                                        and m["stage"] == "pool")]
+                        self.missing.append({"key": member["key"], "stage": "pool",
+                                             "reason": member["pool"]["error"][:600]})
+            elif pool is None:
+                member["pool"] = {"skipped": "no pool: the roster names no regional.domain, or this woof writes none"}
             self._write_member_record(member)
-            return
-        began = time.monotonic()
-        folder = self.root / "members" / member["key"] / "pool"
-        try:
-            grid = self.mesh_paths.get("grid") or (self.info.get("mesh") or {}).get("grid")
-            record = export_pool(self.roster, member, Path(grid), folder,
-                                 jobs=max(1, int((self.stages.get("drawing") or {}).get("threads_per_draw") or 4)))
-            member["pool"] = {"folder": str(folder), "frames": len(record["frames"]),
-                              "hours_from_roster_cycle": record["hours_from_roster_cycle"],
-                              "seconds": round(time.monotonic() - began, 1)}
-        except Exception as error:
-            member["pool"] = {"folder": str(folder), "error": f"{type(error).__name__}: {error}"[:600]}
-            with self.lock:
-                self.missing = [m for m in self.missing if not (m["key"] == member["key"] and m["stage"] == "pool")]
-                self.missing.append({"key": member["key"], "stage": "pool", "reason": member["pool"]["error"]})
-        self.status.note(f"{member['key']} pool: {member['pool']}")
-        self._write_member_record(member)
 
     def _hour_48(self, force: bool = False) -> None:
         """Each roster member's product end (the roster's cycle + its hours) is reported the moment its frame is
@@ -2667,8 +3067,10 @@ class ZoomEnsemble:
             out = self.root / "ensemble-products" / name
             log = self.root / "logs" / f"ensemble-products-{name}.log"
             started = time.monotonic()
+            # The soundings are drawn once, from the finest view's columns.
             rc = _cli(["products", "--ensemble", str(self.root), "--ensemble-out", str(out),
-                       "--ensemble-window", window, *percentile_argv(self.arguments)], log, self.env)
+                       "--ensemble-window", window, *percentile_argv(self.arguments), *brand_argv(self.arguments),
+                       *([] if name == next(iter(windows)) else ["--no-points"])], log, self.env)
             manifest = out / "d01" / "ensemble-manifest.json"
             return name, {"window": window, "returncode": rc, "log": str(log),
                           "manifest": str(manifest) if manifest.is_file() else None,

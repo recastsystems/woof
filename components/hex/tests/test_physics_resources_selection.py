@@ -52,7 +52,7 @@ def test_slot_registration_requests_prebuilt_image_only_for_selected_cuda_slot(m
     # Put a different resource slot first: selection must see all active slots,
     # not just the callback that triggered the first-use packet build.
     config = SimpleNamespace(
-        table_key='test', selectors={'microphysics': 'mp_thompson', 'pbl': 'bl_mynnedmf'},
+        table_key='test', mode='exact', selectors={'microphysics': 'mp_thompson', 'pbl': 'bl_mynnedmf'},
         backends={'microphysics': Backend.HEX_CUDA, 'pbl': backend},
         active=lambda slot: slot != 'pbl' or active)
     descriptor = {'module': 'fixture', 'call': 'run',

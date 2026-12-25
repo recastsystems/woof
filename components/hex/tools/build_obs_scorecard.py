@@ -94,7 +94,7 @@ def main():
     target_dir = Path(os.environ.get("CARGO_TARGET_DIR", args.out.resolve() / "target"))
     if not target_dir.is_absolute():
         target_dir = root / target_dir
-    env = dict(os.environ)
+    env = {"CARGO_PROFILE_RELEASE_STRIP": "symbols", **os.environ}          # 0.6 MB of the wheel
     # Rust panic locations otherwise embed the random build-via-sdist root.
     # Keep caller flags and remap the three source/project roots consistently.
     encoded = env.get("CARGO_ENCODED_RUSTFLAGS")

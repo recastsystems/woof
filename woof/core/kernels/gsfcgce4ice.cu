@@ -1386,6 +1386,11 @@ extern "C" __global__ void gsfc4ice_column(
             }
         }
 
+#ifdef G4_COLLECTED_GRAUPEL_COOLS
+        // Not WRF's: graupel that rain collects above 0 C becomes rain, and WRF books the heat of collected snow alone.
+        // It melts here at the air's expense, and no more of it than the air has heat for.
+        if (qracg > 0.f) qracg = g4_min(qracg, g4_max(G4DIV(tair - c.t0, afcp * pi0) - qracs, 0.f));
+#endif
         // Negative rain and snow; graupel and hail budgets (:3513-3603)
         y1 = G4DIV(qrv, d2t);
         piacr = g4_min(y1, piacr);
@@ -1450,6 +1455,9 @@ extern "C" __global__ void gsfc4ice_column(
                            + whacg + pg2h);
         y1 = d2t * (psacw + psfw + dgacw + piacr + dgacr + psacr + pgfr + phfr
                     + pihms + pihmg + dhacw + dhacr + pihmh) - qracs;
+#ifdef G4_COLLECTED_GRAUPEL_COOLS
+        y1 = y1 - qracg;
+#endif
         pt = pt + afcp * y1;
         tair = (pt + tb0) * pi0;
 

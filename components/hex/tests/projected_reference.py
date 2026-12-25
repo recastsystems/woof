@@ -88,6 +88,8 @@ def regrid_hour(
         if wps_name == "SEAICE":
             values = np.clip(values, 0.0, 1.0).astype(np.float32)
         record(wps_name, units, description, SURFACE_LEVEL, values)
+    record("LAKESKIN", "K", "Skin temperature, nearest point", SURFACE_LEVEL,
+           np.asarray(plan.apply(source["SKINTEMP"], method="nearest"), dtype=np.float32))
     u10, v10 = earth_wind(*row.wind_10m)
     record("UU", "m s-1", "U", SURFACE_LEVEL, u10)
     record("VV", "m s-1", "V", SURFACE_LEVEL, v10)

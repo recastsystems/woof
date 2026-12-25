@@ -267,17 +267,27 @@ def offline_cross_scheme_refusal(
     if not outside:
         return None
     mp = outside[0]
-    return (
-        f"offline cross-physics conversion across the mp_physics="
-        f"{source_mp} -> {target_mp} edge is REFUSED: mp_physics={mp} "
-        "has no microphysics-transition contract at either end of a mixed "
-        "edge.  A microphysics-off domain transports no scheme-owned "
+    same = offline_child_refusal(mp)
+    same_clause = (
+        f"Same-scheme {mp} -> {mp} downscaling IS supported; " if same is None
+        else f"Same-scheme {mp} -> {mp} downscaling is refused as well ({same}); ")
+    why = (
+        "A microphysics-off domain transports no scheme-owned "
         "hydrometeor species, so a target's number moments and rimed "
         "categories cannot be diagnosed from it and a target of 0 has no "
         "state to receive them; the online nest edge "
         "(woof/core/microphysics_transition.PORTED_MP_PHYSICS) ports no "
         "such closure and this lane runs that closure rather than a second "
-        f"one.  Same-scheme {mp} -> {mp} downscaling IS supported; the "
+        "one.  " if mp == 0 else
+        "The online nest edge "
+        "(woof/core/microphysics_transition.PORTED_MP_PHYSICS) has no "
+        f"conversion to or from mp_physics={mp}, and this lane runs that "
+        "conversion rather than a second one.  ")
+    return (
+        f"offline cross-physics conversion across the mp_physics="
+        f"{source_mp} -> {target_mp} edge is REFUSED: mp_physics={mp} "
+        "has no microphysics-transition contract at either end of a mixed "
+        f"edge.  {why}{same_clause}the "
         "schemes a cross-scheme edge converts between are "
         + ", ".join(str(value) for value in sorted(PARENT_SCHEME_CONTRACT))
         + ".")
@@ -825,8 +835,9 @@ def serve_child_edge(boundaries, cfg, seconds):
     lost = [f"{n}/{s}" for n, row in rows.items() for s, f in row.items()
             if f is not None and f < 0.05]
     if lost:
-        print("WARNING: Child edge serves less than 5% of the parent for "
-              + ", ".join(lost), file=sys.stderr, flush=True)
+        from woof.explain import tell
+        from woof.ingest.lateral_bc import edge_condensate_words
+        tell(edge_condensate_words(lost, "this run"))
     report.update(served_fraction_of_source_by_side=rows, near_zero=lost,
                   served_fraction_of_source={n: fraction(a.sum(), b.sum())
                                              for n, a, b in zip(names, served, source)})
@@ -2255,7 +2266,7 @@ _SURFACE_REQUIRED_FIELDS = (
     "TSLB", "SMOIS", "SNOW",
 )
 _SURFACE_OPTIONAL_FIELDS = (
-    "SH2O", "SNOWH", "SNOWC", "SEAICE", "XICE", "PBLH", "UST",
+    "SH2O", "SNOWH", "SNOWC", "SEAICE", "XICE", "ICETHICK", "PBLH", "UST",
     "PSFC", "T2", "Q2", "TH2", "U10", "V10", "XLAT", "XLONG",
 )
 _SURFACE_CATEGORY_FIELDS = frozenset({"LU_INDEX", "ISLTYP"})
@@ -2292,13 +2303,16 @@ def noah_soil_onto_ruc_levels(fields: dict, *, parent_zs_m,
     column is real.exe's ``init_soil_3_real`` for a layer source
     (:func:`woof.ingest.ruc_soil.remap_soil_to_ruc_levels`): anchored at
     0 m by the skin temperature and at 3 m by the child's deep temperature
-    (TMN), moisture extrapolated to the surface off the top two layers.
+    (TMN).  The surface level's water is HRRR's own share of the water 1 cm
+    down (:func:`woof.ingest.ruc_soil.surface_moisture`), or under
+    ``GPUWM_WRF_EXACT=1`` extrapolated off the top two layers.
     SH2O is left to the land model's own initialization, as a RUC cold start
     has it.  Water columns take the skin temperature and saturated moisture,
     as that routine writes them.
     """
 
-    from woof.ingest.ruc_soil import remap_soil_to_ruc_levels
+    from woof.ingest.ruc_soil import remap_soil_to_ruc_levels, surface_moisture
+    from woof.wrf_exact import ENABLED as WRF_EXACT
 
     if parent_zs_m is None:
         levels_cm = np.asarray(NOAH_LAYER_MIDPOINTS_CM, dtype=np.int64)
@@ -2316,6 +2330,10 @@ def noah_soil_onto_ruc_levels(fields: dict, *, parent_zs_m,
     out = {name: value for name, value in fields.items() if name != "SH2O"}
     out["TSLB"] = columns.soil_temperature
     out["SMOIS"] = columns.soil_moisture
+    if not WRF_EXACT:
+        out["SMOIS"], _ = surface_moisture(
+            columns.soil_moisture, soil_type=fields.get("ISLTYP"),
+            land=np.asarray(fields["LANDMASK"]) >= 0.5)
     out["TSK"] = columns.skin_temperature
     return out
 
@@ -2521,7 +2539,7 @@ def child_mosaic_landuse(cfg, *, surface, geography=None, surface_from=None,
                "landmask": np.asarray(geography.fields["LANDMASK"]),
                "source": "the child's own static build (WPS_GEOG)"}
     else:
-        from woof.core.nest_interp import mask_donor_index
+        from woof.core.nest_interp import containing_donor_index
 
         refusal = child_mosaic_refusal(
             cfg, own_geography=False, parent_frame=parent_frame,
@@ -2541,8 +2559,8 @@ def child_mosaic_landuse(cfg, *, surface, geography=None, surface_from=None,
             raise OfflineChildContractError(
                 "the parent mosaic fractions do not cover the parent grid")
         ratio = int(placement.parent_grid_ratio)
-        ci, _ = mask_donor_index(nx, ratio, int(placement.i_parent_start))
-        cj, _ = mask_donor_index(ny, ratio, int(placement.j_parent_start))
+        ci = containing_donor_index(nx, ratio, int(placement.i_parent_start))
+        cj = containing_donor_index(ny, ratio, int(placement.j_parent_start))
         out = {"landusef": _donor_copy(parent, ci=ci, cj=cj),
                "processed": True, "landuse_attrs": attrs,
                "landmask": None, "source": source}
@@ -2759,12 +2777,28 @@ DERIVED_CHILD_SURFACE_CAVEAT = (
     "wrfinput/history file to give the child its own geography instead")
 
 
-def _donor_copy(field, *, ci, cj):
-    """Nearest-donor copy on WRF's masked-interpolator donor cell.
+def ice_thickness_on_child(thickness, ice, interpolate):
+    """The parent's sea-ice thickness (m) on the child's columns, 0 where the parent has no ice.
 
-    ``cfld`` is ``(..., ny_parent, nx_parent)``; the result takes the
-    value of the coarse cell the child column falls in, so a category or
-    a 0/1 mask survives the mapping exactly.
+    ``interpolate`` puts one parent field on the child's grid.  The mean is taken over the parent's ice alone: its
+    history holds a number on open water too (the start's 1 m), which is no ice and would thicken or thin the pack's
+    edge.  THE BREAKAGE THIS PREVENTS: a child made from a parent's history left ICETHICK in the file and started its
+    ice 1 m thick, so the 0.27 m ice of Hudson Bay grew to 1 m in the child and its surface 1.5 K colder than the
+    parent's (woof.ocean.seaice.initialize).
+    """
+    thickness, ice = (np.asarray(value, dtype=np.float32) for value in (thickness, ice))
+    has = (thickness > 0) & (ice > 0)
+    metres = np.asarray(interpolate(np.where(has, thickness, np.float32(0))), dtype=np.float32)
+    share = np.asarray(interpolate(has.astype(np.float32)), dtype=np.float32)
+    return np.where(share > 0, metres / np.where(share > 0, share, np.float32(1)), np.float32(0)).astype(np.float32)
+
+
+def _donor_copy(field, *, ci, cj):
+    """Copy of the coarse cell the child column falls in (interp_fcnm).
+
+    ``field`` is ``(..., ny_parent, nx_parent)`` and ``ci``/``cj`` are
+    :func:`woof.core.nest_interp.containing_donor_index`, so a category or
+    a 0/1 mask survives the mapping exactly and in its place.
     """
     return np.asarray(field)[..., cj[:, None], ci[None, :]]
 
@@ -2809,7 +2843,7 @@ def derive_child_surface_from_parent(
     door and receipted in the child's report.
     """
 
-    from woof.core.nest_interp import interp_mask_field, mask_donor_index
+    from woof.core.nest_interp import containing_donor_index, interp_mask_field
 
     path = Path(path)
     child_ny = int(placement.child_ny)
@@ -2883,8 +2917,8 @@ def derive_child_surface_from_parent(
                             remedy=_DAMAGED_PARENT_HISTORY)
             parent_fields[name] = value
 
-    ci, _ = mask_donor_index(child_nx, ratio, int(placement.i_parent_start))
-    cj, _ = mask_donor_index(child_ny, ratio, int(placement.j_parent_start))
+    ci = containing_donor_index(child_nx, ratio, int(placement.i_parent_start))
+    cj = containing_donor_index(child_ny, ratio, int(placement.j_parent_start))
     parent_lu = parent_fields["LU_INDEX"]
     child_lu = _donor_copy(parent_lu, ci=ci, cj=cj)
 
@@ -2893,6 +2927,14 @@ def derive_child_surface_from_parent(
     for name, value in parent_fields.items():
         if name in _SURFACE_DONOR_COPY_FIELDS:
             result = _donor_copy(value, ci=ci, cj=cj)
+        elif name == "ICETHICK":
+            ice = parent_fields.get("SEAICE", parent_fields.get("XICE"))
+            if ice is None:
+                continue
+            result = ice_thickness_on_child(value, ice, lambda field: interp_mask_field(
+                field, nri=ratio, nrj=ratio, i_parent_start=int(placement.i_parent_start),
+                j_parent_start=int(placement.j_parent_start), child_landuse=child_lu, parent_landuse=parent_lu,
+                flag_category=identity["ISICE"])[0])
         else:
             flag = (identity["ISICE"] if name in _SURFACE_SEAICE_FIELDS
                     else identity["ISWATER"])
@@ -2984,7 +3026,7 @@ class OfflineChildPlacement:
         # Coverage checks include SINT's +-2 donor stencil.
         try:
             for stagger in ("", "x", "y"):
-                self.registration(stagger, wrapper="bdy")
+                self.registration(stagger, wrapper="interp")
         except ValueError as error:
             raise ValueError(f"{error}. {self.fit_statement()}") from error
 
@@ -2992,7 +3034,7 @@ class OfflineChildPlacement:
         """The 1-based starts along ``axis`` ("i" or "j") the stencil admits.
 
         The same arithmetic as :func:`woof.core.nest_interp.register_nest`
-        under the boundary wrapper, for the unstaggered and the staggered
+        for the unstaggered and the staggered
         field along that axis: the child's outermost donor parent cell must
         keep two parent cells beyond it on each side (WRF sint.F, ior=2).
         An empty range comes back as ``low > high``.
@@ -3006,7 +3048,7 @@ class OfflineChildPlacement:
         for staggered in (False, True):
             nc = int(n_child) + staggered
             npar = int(n_parent) + staggered
-            offset = _wrapper_offset("bdy", staggered, ratio)
+            offset = _wrapper_offset("interp", staggered, ratio)
             first = offset // ratio              # (n1 - 1) // ratio at n1 = 1 + offset
             last = (nc + offset - 1) // ratio    # at n1 = nc + offset
             low = max(low, 3 - first)            # donor pos + first - 1 >= 2
@@ -3092,6 +3134,15 @@ def _read_record(dataset, name: str, *, required: bool = True):
                     [d for d in dataset.variables[name].dimensions
                      if d != "Time"],
                     remedy=_DAMAGED_PARENT_HISTORY)
+    if (name == "SINALPHA" and "XLONG" in dataset.variables
+            and all(hasattr(dataset, key) for key in ("MAP_PROJ", "TRUELAT1", "STAND_LON"))):
+        # A stock WRF file of a southern Lambert or polar grid holds geogrid's sign: its child's Coriolis turn, slopes
+        # and wind maps stood 11 degrees one way where they stand 11 the other.
+        from woof.static.projection import stored_sinalpha
+        longitude = np.asarray(dataset.variables["XLONG"][:])
+        value = np.ascontiguousarray(stored_sinalpha(
+            value, longitude[0] if longitude.ndim == 3 else longitude, map_proj=int(dataset.MAP_PROJ),
+            truelat1=float(dataset.TRUELAT1), stand_lon=float(dataset.STAND_LON)), dtype=np.float32)
     return value
 
 
@@ -3305,9 +3356,99 @@ def _remap_geopotential(phi, src_edges, dst_edges):
         phi[0], remap_layer_means(src_edges, alt, dst_edges), dst_edges)
 
 
+#: The water species whose weight the vertical momentum equation carries
+#: (WRF calc_cq sums them), by state name.
+_LOADING_SPECIES = ("qv", "qc", "qr", "qi", "qs", "qg", "qh")
+#: Layer fields with a vertical gradient the physics reads: a refined layer
+#: gets a limited linear profile, not one value.  Hydrometeor masses and their
+#: numbers keep one value per parent layer, so their ratio is the parent's.
+_PROFILE_FIELDS = frozenset({"T", "THM", "U", "V", "qv", "u", "v", "theta"})
+
+
+def _balanced_child_geopotential(phi, *, mu, parent_znw, child_znw,
+                                 theta_parent, theta_child, qv_parent,
+                                 qv_child, water_parent, water_child,
+                                 hybrid_opt, etac, p_top, hypsometric_opt):
+    """Total geopotential and pressure of a column moved onto another ladder.
+
+    The dycore derives pressure from the geopotential's layer thickness and
+    accelerates a parcel by the difference between that pressure's gradient
+    and the weight of the air and water between the two layers.  Rebinning
+    ``dphi/dm`` gives every child layer inside one parent layer the same
+    pressure, so the gradient between them is zero and the start state falls
+    at 9.8 m/s2 there, with the opposite push across the parent's interfaces.
+
+    So the pressure is moved, not the thickness.  The parent's pressure is
+    its moist hydrostatic pressure plus a departure; the hydrostatic part is
+    integrated again on the child's ladder with the child's own water (the
+    integral WRF's ``rebalance`` takes, module_initialize_real.F:5171-5207),
+    the departure is remapped, the inverse density follows from the equation
+    of state and the geopotential from the hypsometric relation the child
+    integrates with.  The child starts with the vertical accelerations of its
+    parent's own state.
+
+    ``theta`` is the potential temperature (moist where the engine carries
+    moist theta, then with ``qv`` zero).  Returns ``(phi, pressure)``.
+    """
+
+    def ladder(znw):
+        co = compute_hybrid_coeffs(np.asarray(znw, dtype=np.float64),
+                                   int(hybrid_opt), float(etac), float(c.P0),
+                                   float(p_top))
+        full = (co["c3f"][:, None, None] * mu[None]
+                + co["c4f"][:, None, None] + float(p_top))
+        half = (co["c3h"][:, None, None] * mu[None]
+                + co["c4h"][:, None, None] + float(p_top))
+        return full, half
+
+    def thickness_per_alt(full, half):
+        if int(hypsometric_opt) == 2:
+            return half * np.log(full[:-1] / full[1:])
+        return full[:-1] - full[1:]
+
+    def hydrostatic(half, water):
+        out = np.empty_like(half)
+        out[-1] = float(p_top) + (half[-1] - float(p_top)) * (1.0 + water[-1])
+        for k in range(half.shape[0] - 2, -1, -1):
+            out[k] = out[k + 1] + (half[k] - half[k + 1]) * (
+                1.0 + 0.5 * (water[k] + water[k + 1]))
+        return out
+
+    mu = np.asarray(mu, dtype=np.float64)
+    full, half = ladder(parent_znw)
+    alt = np.diff(phi, axis=0) / thickness_per_alt(full, half)
+    pressure = c.P0 * (c.RD * theta_parent * (1.0 + float(c.RVOVRD) * qv_parent)
+                       / (c.P0 * alt)) ** (c.CP / c.CV)
+    departure = pressure - hydrostatic(half, water_parent)
+    full_c, half_c = ladder(child_znw)
+    pressure_c = hydrostatic(half_c, water_child) + remap_layer_means(
+        full - float(p_top), departure, full_c - float(p_top), linear=True)
+    alt_c = (c.RD * theta_child * (1.0 + float(c.RVOVRD) * qv_child) / c.P0
+             * (pressure_c / c.P0) ** (-c.CV / c.CP))
+    out = np.empty_like(full_c)
+    out[0] = phi[0]
+    out[1:] = phi[0][None] + np.cumsum(
+        alt_c * thickness_per_alt(full_c, half_c), axis=0)
+    return out, pressure_c
+
+
+def _same_ladder(parent_znw, child_znw) -> bool:
+    return np.array_equal(np.asarray(parent_znw, dtype=np.float64).reshape(-1),
+                          np.asarray(child_znw, dtype=np.float64).reshape(-1))
+
+
+def _loading(mixing, shape):
+    """Total water per unit dry mass, from the species present."""
+    total = np.zeros(shape, dtype=np.float64)
+    for name in _LOADING_SPECIES:
+        if name in mixing:
+            total += np.asarray(mixing[name], dtype=np.float64)
+    return total
+
+
 def _remap_initial_state_to_child_ladder(
         fields, source_mixing, *, parent_znw, child_znw, hybrid_opt, etac,
-        p_top):
+        p_top, hypsometric_opt=2):
     """Move one horizontally-SINTed parent state onto the child's ladder.
 
     Runs once, on the host, in float64, after the horizontal interpolation
@@ -3342,22 +3483,16 @@ def _remap_initial_state_to_child_ladder(
                  + hyc["c4h"][:, None, None] + float(p_top))
     out["PHB"] = _remap_geopotential(host["PHB"], base_src, base_dst)
 
-    # Total geopotential, then the perturbation against the NEW base.
-    phi_total = _remap_geopotential(host["PHB"] + host["PH"], tot_src, tot_dst)
-    out["PH"] = phi_total - out["PHB"]
-
     # Total potential temperature, then the perturbation against 300 K (the
     # child's own base theta is derived downstream from the new PB/PHB).
     thermal = "THM" if "THM" in host else "T"
-    theta = remap_layer_means(tot_src, host[thermal] + 300.0, tot_dst)
+    theta = remap_layer_means(tot_src, host[thermal] + 300.0, tot_dst,
+                              linear=True)
     receipts.append(remap_receipt("theta", tot_src, host[thermal] + 300.0,
                                   tot_dst, theta))
     out[thermal] = theta - 300.0
 
     out["W"] = remap_interface_values(tot_src, host["W"], tot_dst)
-    if "P" in host:
-        out["P"] = remap_layer_means(tot_src, host["P"], tot_dst)
-
     # Momentum carries the mass at its own faces, the same convention
     # _couple_parent uses for the boundary route.
     for name, faces in (("U", mu_at_u_faces), ("V", mu_at_v_faces)):
@@ -3367,14 +3502,43 @@ def _remap_initial_state_to_child_ladder(
                                mu_total, axis=1 if name == "U" else 0)
         src = _mass_edges(parent_znw, mu_face, hybrid_opt, etac, p_top)
         dst = _mass_edges(child_znw, mu_face, hybrid_opt, etac, p_top)
-        out[name] = remap_layer_means(src, host[name], dst)
+        out[name] = remap_layer_means(src, host[name], dst, linear=True)
 
     child_mixing = {}
     for name, value in source_mixing.items():
         array = np.asarray(value, dtype=np.float64)
-        remapped = remap_layer_means(tot_src, array, tot_dst)
+        remapped = remap_layer_means(tot_src, array, tot_dst,
+                                     linear=name in _PROFILE_FIELDS)
         receipts.append(remap_receipt(name, tot_src, array, tot_dst, remapped))
         child_mixing[name] = remapped
+
+    # Total geopotential in the vertical balance the parent's state had, then
+    # the perturbation against the NEW base.
+    phi_parent = host["PHB"] + host["PH"]
+    if _same_ladder(parent_znw, child_znw):
+        out["PH"] = phi_parent - out["PHB"]
+        if "P" in host:
+            out["P"] = host["P"]
+    else:
+        source = {name: np.asarray(_to_host(value), dtype=np.float64)
+                  for name, value in source_mixing.items()
+                  if name in _LOADING_SPECIES}
+        zero = np.zeros_like(theta)
+        moist = thermal == "THM"
+        phi_total, pressure = _balanced_child_geopotential(
+            phi_parent, mu=mu_total, parent_znw=parent_znw,
+            child_znw=child_znw, theta_parent=host[thermal] + 300.0,
+            theta_child=theta,
+            qv_parent=(0.0 if moist or "qv" not in source else source["qv"]),
+            qv_child=(0.0 if moist or "qv" not in child_mixing
+                      else child_mixing["qv"]),
+            water_parent=_loading(source, host[thermal].shape),
+            water_child=_loading(child_mixing, zero.shape),
+            hybrid_opt=hybrid_opt, etac=etac, p_top=p_top,
+            hypsometric_opt=hypsometric_opt)
+        out["PH"] = phi_total - out["PHB"]
+        if "P" in host:
+            out["P"] = pressure - out["PB"]
 
     if thermal == "THM":
         out["T"] = theta / (1.0 + float(c.RVOVRD) * child_mixing["qv"]) - 300.0
@@ -3418,6 +3582,28 @@ _INITIAL_CORE_FIELDS = (
     "PSFC", "MAPFAC_M", "MAPFAC_U", "MAPFAC_V", "F", "E",
     "SINALPHA", "COSALPHA", "XLAT", "XLONG",
 )
+
+
+def longitudes_are_cut(longitude) -> bool:
+    """Whether a grid's longitudes jump: it crosses 180 degrees or holds a pole."""
+    value = np.asarray(longitude)
+    return bool(float(value.max()) - float(value.min()) > 180.0)
+
+
+def sint_longitude(longitude, latitude, registration) -> np.ndarray:
+    """Child longitudes (degrees, -180..180) of a parent whose own jump.
+
+    Interpolating 179.97 beside -179.97 as numbers puts a band of child
+    columns at any longitude in between, and their sun, by hours.  The
+    position on the parallel plane (cos lat cos lon, cos lat sin lon) is
+    smooth across 180 degrees and at a pole, so that is what is interpolated.
+    """
+    lat = np.deg2rad(np.asarray(latitude, dtype=np.float64))
+    lon = np.deg2rad(np.asarray(longitude, dtype=np.float64))
+    x, y = (np.asarray(sint(np.ascontiguousarray(part, dtype=np.float32),
+                            registration), dtype=np.float64)
+            for part in (np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon)))
+    return np.ascontiguousarray(np.rad2deg(np.arctan2(y, x)), dtype=np.float32)
 
 
 def interpolate_parent_initial_state(
@@ -3498,9 +3684,15 @@ def interpolate_parent_initial_state(
     constants = {"ZNU", "ZNW", "P_TOP"}
     interpolated = {}
     for name in initial_fields:
-        value = _backend_array(raw[name], backend)
+        registration = registrations[_INITIAL_FIELD_STAGGER.get(name, "")]
+        latitude = name.replace("XLONG", "XLAT")
+        if (name.startswith("XLONG") and latitude in raw
+                and longitudes_are_cut(raw[name])):
+            interpolated[name] = _backend_array(
+                sint_longitude(raw[name], raw[latitude], registration), backend)
+            continue
         interpolated[name] = sint(
-            value, registrations[_INITIAL_FIELD_STAGGER.get(name, "")])
+            _backend_array(raw[name], backend), registration)
     conversion_receipt = None
     donor = moisture
     if transition is not None:
@@ -3519,15 +3711,17 @@ def interpolate_parent_initial_state(
         from woof.ingest.handover_numbers import (
             MORRISON_HANDOVER_NUMBERS, closure_active)
         if target_mp == 10 and closure_active(child_cfg):
-            # The edge kernel enters Morrison at its slope limit (the N = 0
-            # Morrison would size by itself: morrison_edge_number), which is
-            # the very defect woof/ingest/handover_numbers.py closes.  On
-            # this offline route the numbers are diagnosed from the
-            # converted masses instead, on the parent's own grid.
+            # The edge has no temperature to size Morrison's particles by.
+            # On this offline route the numbers the parent does not hold are
+            # diagnosed from the converted masses instead, on the parent's
+            # own grid (woof/ingest/handover_numbers.py); the rain and ice
+            # numbers the edge carried stay the parent's.
             donor = {name: np.array(_to_host(value), dtype=np.float32)
                      for name, value in donor.items()}
             for _, number in MORRISON_HANDOVER_NUMBERS:
-                if number in donor:
+                if number in donor and (
+                        transition.number_source(number) is None
+                        or moisture.get(number) is None):
                     donor[number][...] = 0.0
             close_child_numbers(10, donor, raw, morr_rimed_ice=morr_rimed_ice,
                                 cfg=child_cfg)
@@ -3566,7 +3760,8 @@ def interpolate_parent_initial_state(
                 fields, {name: _to_host(value)
                          for name, value in source_mixing.items()},
                 parent_znw=parent_znw, child_znw=child_znw,
-                hybrid_opt=hybrid_opt, etac=etac, p_top=p_top))
+                hybrid_opt=hybrid_opt, etac=etac, p_top=p_top,
+                hypsometric_opt=hypsometric_opt))
         # PHB stays float64.  The remap above produced the child's base
         # geopotential in float64 on a ladder the parent never had, and
         # DomainState.set_base_geopotential subtracts the float32 store
@@ -3811,7 +4006,8 @@ def _child_base_geopotential(phb_parent, mub, *, parent_znw, child_znw,
 
 def _remap_boundary_snapshot_to_child_ladder(
         interpolated, *, child_mub, child_phb, parent_znw, child_znw,
-        hybrid_opt, etac, p_top, moisture_names):
+        hybrid_opt, etac, p_top, moisture_names, hypsometric_opt=2,
+        use_theta_m=0):
     """Move one SINTed, COUPLED boundary strip onto the child's ladder.
 
     The strips arrive coupled by the parent ladder's ``chm``/``chf``
@@ -3862,7 +4058,10 @@ def _remap_boundary_snapshot_to_child_ladder(
                 + co["c2f"][:, None, None])
 
     out = {"mu": interpolated["mu"]}
-    for name, value in interpolated.items():
+    plain_layers, child_layers = {}, {}
+    # The geopotential last: it is balanced with the remapped theta and water.
+    for name in sorted(interpolated, key=lambda item: item == "phi"):
+        value = interpolated[name]
         if name == "mu":
             continue
         key = stagger.get(name, "")
@@ -3872,11 +4071,25 @@ def _remap_boundary_snapshot_to_child_ladder(
         if name in ("w", "phi"):
             plain = array / full_weight(src_c, mu_face)
             if name == "phi":
-                # Total geopotential, remapped through alt = dphi/dm, then
-                # made a perturbation against the CHILD's base again.
-                total = _remap_geopotential(
-                    np.asarray(child_phb, dtype=np.float64) + plain,
-                    src_edges, dst_edges)
+                # Total geopotential in the parent's own vertical balance
+                # (the initial state's rule), then made a perturbation
+                # against the CHILD's base again.
+                total = np.asarray(child_phb, dtype=np.float64) + plain
+                if not _same_ladder(parent_znw, child_znw):
+                    dry = not use_theta_m and "qv" in plain_layers
+                    total, _ = _balanced_child_geopotential(
+                        total, mu=child_mu, parent_znw=parent_znw,
+                        child_znw=child_znw,
+                        theta_parent=plain_layers["theta"] + 300.0,
+                        theta_child=child_layers["theta"] + 300.0,
+                        qv_parent=plain_layers["qv"] if dry else 0.0,
+                        qv_child=child_layers["qv"] if dry else 0.0,
+                        water_parent=_loading(
+                            plain_layers, plain_layers["theta"].shape),
+                        water_child=_loading(
+                            child_layers, child_layers["theta"].shape),
+                        hybrid_opt=hybrid_opt, etac=etac, p_top=p_top,
+                        hypsometric_opt=hypsometric_opt)
                 child_base = _child_base_geopotential(
                     child_phb, np.asarray(child_mub, dtype=np.float64),
                     parent_znw=parent_znw, child_znw=child_znw,
@@ -3887,7 +4100,10 @@ def _remap_boundary_snapshot_to_child_ladder(
             out[name] = remapped * full_weight(dst_c, mu_face)
             continue
         plain = array / half_weight(src_c, mu_face)
-        remapped = remap_layer_means(src_edges, plain, dst_edges)
+        remapped = remap_layer_means(src_edges, plain, dst_edges,
+                                     linear=name in _PROFILE_FIELDS)
+        if name == "theta" or name in _LOADING_SPECIES:
+            plain_layers[name], child_layers[name] = plain, remapped
         if name in moisture_names or name == "theta":
             receipts.append(
                 remap_receipt(name, src_edges, plain, dst_edges, remapped))
@@ -4394,10 +4610,14 @@ def interpolate_parent_boundary_snapshot(
                         for name, value in converted.fields.items()})
     moisture_names = frozenset(
         moisture if converted is None else converted.fields)
+    # The initial state's own geometry (interp_fcn_sint), as ndown has it: its
+    # boundary file is cut from the fine grid it interpolated, so the first
+    # boundary frame is the start state.  bdy_interp1's MAX((nri-1)/2, 1)
+    # would read the ratio-2 (and 1) boundary wind one child cell away.
     registrations = {
-        "": placement.registration("", wrapper="bdy"),
-        "x": placement.registration("x", wrapper="bdy"),
-        "y": placement.registration("y", wrapper="bdy"),
+        "": placement.registration("", wrapper="interp"),
+        "x": placement.registration("x", wrapper="interp"),
+        "y": placement.registration("y", wrapper="interp"),
     }
     stagger = {"u": "x", "v": "y"}
     interpolated = {
@@ -4429,7 +4649,9 @@ def interpolate_parent_boundary_snapshot(
                     _backend_array(raw["PHB"], backend), registrations[""])),
                 parent_znw=parent_znw, child_znw=child_znw,
                 hybrid_opt=hybrid_opt, etac=etac, p_top=p_top,
-                moisture_names=moisture_names))
+                moisture_names=moisture_names,
+                hypsometric_opt=hypsometric_opt,
+                use_theta_m=getattr(child_cfg, "use_theta_m", 0)))
     fields = MappingProxyType({name: _to_host(value)
                                for name, value in interpolated.items()})
     receipt = MappingProxyType({

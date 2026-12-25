@@ -2627,11 +2627,11 @@ pub(crate) fn netcdf_model_label(nc: &NcFile) -> Result<Option<String>, String> 
     file_model_label(named.as_deref(), engine_written)
 }
 
-/// `2026-08-01T00:00:00Z` -> `08/01 00Z`, the spelling the `Init` and
+/// `2026-08-01T00:00:00Z` -> `1 Aug 00Z`, the spelling the `Init` and
 /// `Valid` tokens already use, so one subtitle holds one date format.
 fn format_cycle_label(unix_seconds: i64) -> String {
     chrono::DateTime::from_timestamp(unix_seconds, 0)
-        .map(|moment| moment.format("%m/%d %HZ").to_string())
+        .map(|moment| moment.format("%-d %b %HZ").to_string())
         .unwrap_or_else(|| format_valid_unix(unix_seconds))
 }
 
@@ -3498,20 +3498,28 @@ fn push_canonical_surface_fields(
         )?;
     }
 
-    if let (Some(rainc), Some(rainnc)) =
+    if let (Some(mut rainc), Some(mut rainnc)) =
         (read_first_2d(src, "RAINC")?, read_first_2d(src, "RAINNC")?)
     {
         let rainsh = read_first_2d(src, "RAINSH")?;
-        let values = combine_precip(&rainc, &rainnc, rainsh.as_ref())?;
-        push_computed(
-            canonical,
-            grid,
-            projection.clone(),
-            "apcp",
-            FieldSelector::surface(CanonicalField::TotalPrecipitation),
-            "kg/m^2",
-            values,
-        )?;
+        let whole = refill_plane(src, "RAINC", &mut rainc)
+            .and_then(|()| refill_plane(src, "RAINNC", &mut rainnc));
+        match whole {
+            Ok(()) => {
+                let values = combine_precip(&rainc, &rainnc, rainsh.as_ref())?;
+                push_computed(
+                    canonical,
+                    grid,
+                    projection.clone(),
+                    "apcp",
+                    FieldSelector::surface(CanonicalField::TotalPrecipitation),
+                    "kg/m^2",
+                    values,
+                )?;
+            }
+            // The frame's other fields are still good: it is imported without a precipitation total.
+            Err(error) => eprintln!("apcp: no precipitation total from this frame: {error}"),
+        }
     }
 
     Ok(())
@@ -4189,6 +4197,22 @@ fn combine_same_grid(
         .collect())
 }
 
+/// Add the rain a run emptied into the bucket counter of `name` back to its plane ([`rustwx_calc::buckets`]).
+fn refill_plane(src: &PlaneSource, name: &str, plane: &mut Plane2D) -> Result<(), String> {
+    let Some(counter) = rustwx_calc::buckets::counter_of(name) else {
+        return Ok(());
+    };
+    let Some(counts) = read_first_2d(src, counter).map_err(|e| e.to_string())? else {
+        return Ok(());
+    };
+    let counts: Vec<f64> = counts.values.iter().map(|n| f64::from(*n)).collect();
+    let mut values: Vec<f64> = plane.values.iter().map(|v| f64::from(*v)).collect();
+    let size = src.nc.attribute("BUCKET_MM").and_then(|a| a.as_f64());
+    rustwx_calc::buckets::refill(name, &mut values, &counts, size)?;
+    plane.values = values.into_iter().map(|v| v as f32).collect();
+    Ok(())
+}
+
 fn combine_precip(
     rainc: &Plane2D,
     rainnc: &Plane2D,
@@ -4219,7 +4243,7 @@ fn derive_dewpoint_k(t2: &Plane2D, q2: &Plane2D, psfc: &Plane2D) -> Result<Vec<f
     ensure_same_grid(t2, q2)?;
     ensure_same_grid(t2, psfc)?;
     Ok((0..t2.values.len())
-        .map(|idx| dewpoint_from_q_psfc(q2.values[idx], psfc.values[idx]))
+        .map(|idx| screen_dewpoint_k(t2.values[idx], q2.values[idx], psfc.values[idx]))
         .collect())
 }
 
@@ -4248,6 +4272,13 @@ fn derive_relative_humidity_percent(
 /// (GRIB SPFH) must be converted with `w = q / (1 - q)` before it gets here.
 fn vapour_pressure_pa_from_mixing_ratio(w: f64, p_pa: f64) -> f64 {
     w * p_pa / (0.622 + w)
+}
+
+/// The 2 m dewpoint product (K): the dewpoint of Q2, never above T2 (wrf-core's rule, which the maps of the same
+/// frame use).
+fn screen_dewpoint_k(t2_k: f32, q: f32, p_pa: f32) -> f32 {
+    let dewpoint = dewpoint_from_q_psfc(q, p_pa);
+    if dewpoint > t2_k { t2_k } else { dewpoint }
 }
 
 fn dewpoint_from_q_psfc(q: f32, p_pa: f32) -> f32 {
@@ -4376,6 +4407,17 @@ mod mixing_ratio_humidity_tests {
         assert_eq!(relative_humidity_from_t_q_psfc(t_k, w, p), expected);
         let old = (100.0 * vapour_pressure_pa_from_specific_humidity(w as f64, p as f64) / es) as f32;
         assert!(old - expected > 0.5, "old {old} new {expected}");
+    }
+
+    /// Over snow on a calm night the model's Q2 can stay the air's while T2 falls: the stored 2 m dewpoint is T2
+    /// there, the same limit as the map's own (wrf_core::diag::moisture::at_most_temperature), else Q2's own.
+    #[test]
+    fn the_stored_screen_dewpoint_is_never_above_the_temperature() {
+        let (t2, q, p) = (253.15_f32, 0.00125_f32, 97_000.0_f32);
+        assert!(dewpoint_from_q_psfc(q, p) > t2 + 3.0);
+        assert_eq!(screen_dewpoint_k(t2, q, p), t2);
+        assert_eq!(screen_dewpoint_k(303.15, 0.010, p).to_bits(), dewpoint_from_q_psfc(0.010, p).to_bits());
+        assert!(screen_dewpoint_k(t2, f32::NAN, p).is_nan());
     }
 
     #[test]
@@ -6286,17 +6328,17 @@ mod tests {
     fn a_positive_lead_discloses_its_source_cycle_and_lead() {
         assert_eq!(
             compose_initial_condition_disclosure(174, "GFS", "2026-08-01_00:00:00"),
-            Some("GFS 08/01 00Z f174".to_string())
+            Some("GFS 1 Aug 00Z f174".to_string())
         );
         // Three digits, like every other lead token on the sheet.
         assert_eq!(
             compose_initial_condition_disclosure(6, "GFS", "2026-08-01_00:00:00"),
-            Some("GFS 08/01 00Z f006".to_string())
+            Some("GFS 1 Aug 00Z f006".to_string())
         );
         // Leads past 999 h are still spelled in full rather than truncated.
         assert_eq!(
             compose_initial_condition_disclosure(1_000, "GFS", "2026-08-01_00:00:00"),
-            Some("GFS 08/01 00Z f1000".to_string())
+            Some("GFS 1 Aug 00Z f1000".to_string())
         );
     }
 

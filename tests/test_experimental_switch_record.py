@@ -23,6 +23,7 @@ import numpy as np
 import pytest
 
 import woof.wrf_exact as exact
+from woof import fp32
 from woof.core import regional_speed as rs
 from woof.core import thompson_fast_pow as fast_pow
 
@@ -36,6 +37,10 @@ def _clean(monkeypatch):
     # Inside one of ArWen's own doors (regional_speed.arwen_door_scope), where the defaults apply.
     monkeypatch.setenv(rs.FAST_DEFAULTS_ENV, "1")
     monkeypatch.setattr(exact, "ENABLED", False)
+    # An adjoint test earlier in the same worker leaves its derivative seams attached, and a process that holds them
+    # keeps the double-precision sources: this file asks what a plain forecast records.
+    monkeypatch.setattr(fp32, "_HELD", [])
+    monkeypatch.setattr(rs, "_adjoint_attached", lambda: False)
     monkeypatch.setattr(rs, "_NOT_READ", {})
     monkeypatch.setattr(rs, "_DEFAULT_NOT_READ", {})
     monkeypatch.setattr(rs, "_DEFAULT_TAKEN", set())
@@ -47,7 +52,11 @@ FIVE = " ".join(rs.FAST_DEFAULT_ENVS)
 
 def test_a_default_run_records_its_fast_defaults_and_no_switch(monkeypatch):
     assert rs.switches_set() == {} and rs.record() == {}
-    assert rs.report_fields() == {"fast_numerics_defaults": {"on": list(rs.FAST_DEFAULT_ENVS), "taken": []}}
+    fields = rs.report_fields()
+    assert set(fields) == {"fast_numerics_defaults"}
+    own = fields["fast_numerics_defaults"]
+    assert (own["on"], own["taken"]) == (list(rs.FAST_DEFAULT_ENVS), [])
+    assert own["binary32"]["binary32_kernels"] is True      # the arithmetic is on the record even before a kernel is built
     assert rs.wrfout_global_attrs() == {rs.FAST_DEFAULTS_ATTR: FIVE}
     # A switch set to 0 alone is a default run without that part.
     monkeypatch.setenv("GPUWM_RRTMG_FAST", "0")
@@ -65,7 +74,12 @@ def test_a_restored_or_strict_run_records_nothing(monkeypatch, how):
     assert rs.wrfout_global_attrs() == {} and rs.report_fields() == {}
 
 
-@pytest.mark.parametrize("name", ["WOOF_MYNN_ZOLRI_SOLVE", "GPUWM_RUC_CANOPY_DRIP"])
+@pytest.mark.parametrize("name", ["WOOF_MYNN_ZOLRI_SOLVE", "GPUWM_RUC_CANOPY_DRIP", "GPUWM_RUC_GROUND_COVER",
+                                  "GPUWM_RUC_SNOW_BOOKS", "GPUWM_RUC_SOIL_BOOKS", "WOOF_START_SIZES",
+                                  "WOOF_ICE_SIZE", "WOOF_MYNN_RESOLVED_CLOUD",
+                                  "GPUWM_RUC_DRAINAGE", "WOOF_NOAH_PRECIP_HEAT",
+                                  "GPUWM_RUC_LEAF_TRANSPIRATION", "GPUWM_RUC_GROUND_VAPOUR", "GPUWM_RUC_LEVEL_HEAT",
+                                  "WOOF_NOAH_ICE_SNOW"])
 def test_a_surface_fix_turned_off_is_recorded(monkeypatch, name):
     """A run on the fork's give-up value, or on WRF's canopy drip, differed from
     a default run with nothing in its history to say so."""
@@ -76,6 +90,16 @@ def test_a_surface_fix_turned_off_is_recorded(monkeypatch, name):
     rs.door()                                            # strict runs WRF's words anyway
     monkeypatch.setenv(name, "1")
     with pytest.raises(ValueError, match=f"{name}=1 is refused under strict numerics"):
+        rs.door()
+
+
+def test_the_closed_heat_of_ruc_is_recorded_when_it_is_asked_for(monkeypatch):
+    monkeypatch.setenv("GPUWM_RUC_HEAT_BOOKS", "0")
+    assert rs.switches_set() == {}                       # the default
+    monkeypatch.setenv("GPUWM_RUC_HEAT_BOOKS", "1")
+    assert rs.wrfout_global_attrs()[rs.WRFOUT_ATTR] == "GPUWM_RUC_HEAT_BOOKS=1"
+    monkeypatch.setenv("GPUWM_NUMERICS", "strict")
+    with pytest.raises(ValueError, match="GPUWM_RUC_HEAT_BOOKS=1 is refused under strict numerics"):
         rs.door()
 
 
@@ -103,11 +127,12 @@ def test_a_run_with_switches_on_records_them_as_set(monkeypatch, capsys):
     monkeypatch.setenv("GPUWM_DYCORE_FAST_ACOUSTIC", "1")
     line = "WOOF_THOMPSON_FAST_POW=1 GPUWM_RRTMG_FAST=1 GPUWM_DYCORE_FAST_ACOUSTIC=1"
     assert rs.switches_line() == line
-    rest = "GPUWM_DYCORE_FAST_ADVECTION GPUWM_DYCORE_FAST_DEFORMATION"
+    rest = " ".join(name for name in rs.FAST_DEFAULT_ENVS if name not in line)
     assert rs.wrfout_global_attrs() == {rs.WRFOUT_ATTR: line, rs.FAST_DEFAULTS_ATTR: rest}
-    assert rs.report_fields() == {"experimental_switches": {"set": {
-        "WOOF_THOMPSON_FAST_POW": "1", "GPUWM_RRTMG_FAST": "1", "GPUWM_DYCORE_FAST_ACOUSTIC": "1"}},
-        "fast_numerics_defaults": {"on": rest.split(), "taken": []}}
+    fields = rs.report_fields()
+    assert fields["experimental_switches"] == {"set": {
+        "WOOF_THOMPSON_FAST_POW": "1", "GPUWM_RRTMG_FAST": "1", "GPUWM_DYCORE_FAST_ACOUSTIC": "1"}}
+    assert (fields["fast_numerics_defaults"]["on"], fields["fast_numerics_defaults"]["taken"]) == (rest.split(), [])
     rs.door()
     rs.door()
     err = capsys.readouterr().err

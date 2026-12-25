@@ -16,7 +16,33 @@ from woof.ad.regional import gates, precision
 from woof.ad.regional.precision import W, single_source
 
 
-def test_double_is_the_default_and_the_environment_is_read_only_without_a_choice(monkeypatch):
+def test_a_gradient_is_single_on_a_card_slow_in_double_with_no_choice_given(monkeypatch):
+    """The sensitivity of a 576 km storm domain took 45 s and 31 GB of the card in double, the default, and takes 15 s
+    and 22 GB in single for the same maps: with nothing said, a GeForce or RTX PRO card now takes single."""
+    from woof.ad.regional.session import gradient_precision
+    monkeypatch.delenv(precision.ENV, raising=False)
+    assert gradient_precision(rate=64) == gradient_precision(rate=32) == "f32"
+    assert gradient_precision(rate=2) == "f64"                 # a data-centre card: double costs it a factor of 2
+    assert gradient_precision("f64", rate=64) == "f64" and gradient_precision("f32", rate=2) == "f32"
+    monkeypatch.setenv(precision.ENV, "f64")
+    assert gradient_precision(rate=64) == "f64"
+    monkeypatch.setenv(precision.ENV, "half")
+    with pytest.raises(ValueError, match="WOOF_AD_GRAD_PREC='half'"):
+        gradient_precision(rate=64)
+
+
+def test_the_commands_name_the_default_they_take():
+    import argparse
+    from woof.ad import cli
+    p = argparse.ArgumentParser(prog="woof")
+    cli.register_cli(p.add_subparsers(dest="command"))
+    subs = next(a for a in p._actions if isinstance(a, argparse._SubParsersAction)).choices
+    words = {n: next(a.help for a in subs[n]._actions if a.dest == "ad_grad_prec") for n in ("sensitivity",
+                                                                                             "adjoint-test")}
+    assert "then auto." in words["sensitivity"] and "then f64," in words["adjoint-test"]
+
+
+def test_the_gates_measure_in_double_and_the_environment_is_read_only_without_a_choice(monkeypatch):
     monkeypatch.delenv(precision.ENV, raising=False)
     assert precision.resolve() == "f64" == precision.resolve("f64") == precision.current()
     monkeypatch.setenv(precision.ENV, "f32")
@@ -209,6 +235,10 @@ def test_a_window_whose_single_gradient_is_not_the_double_one_fails():
     near, far = ({"thp": r * np.ones((2, 3)), "qv": np.zeros((2, 3))} for r in (1.03, 1.02))
     assert gates.window_against_double({"thp": 1.05 * np.ones((2, 3)), "qv": np.zeros((2, 3))}, a, (), (near,))["holds"]
     assert not gates.window_against_double({"thp": 1.05 * np.ones((2, 3)), "qv": np.zeros((2, 3))}, a, (), (far,))["holds"]
+    # one start of several that moves the double gradient that far does not excuse the difference; two do
+    wrong = {"thp": 1.05 * np.ones((2, 3)), "qv": np.zeros((2, 3))}
+    assert not gates.window_against_double(wrong, a, (), (near, far, far, far, far))["holds"]
+    assert gates.window_against_double(wrong, a, (), (near, near, far, far, far))["holds"]
     lost = gates.window_against_double({"thp": np.ones((2, 3)), "qv": np.full((2, 3), 1e-9)}, a)
     assert lost["worst"] == float("inf")
     noted = gates.window_against_double({"thp": np.ones((2, 3)), "qv": np.full((2, 3), 1e-9)}, a, aside=("qv",))
@@ -223,6 +253,11 @@ def test_the_kernel_differences_fail_on_a_steady_offset_and_not_on_noise():
     assert judge([1.4, 1.1, 1.01, 1.001, 0.999, 0.9, 2.0, 5.0])[0] == "pass"
     assert judge([0.95, 0.9501, 0.9499, 0.9500, 0.94, 0.8, 1.7, -3.0])[0] == "fail"
     assert judge([1.4, 1.2, 0.7, 1.3, 0.2, -1.0, 9.0, 5.0])[0] == "not judged"
+    # two sizes that read 1 came first: what follows is rounding (wrf_smag_flux_s on an RTX 4090)
+    assert judge([0.5601, 0.9569, 0.9966, 0.9989, 0.9702, 0.9761, 0.9680, 0.5205])[0] == "not judged"
+    # one size near 1, or two on the way past it, do not excuse a steady offset
+    assert judge([0.5601, 0.9569, 0.9989, 0.9702, 0.9761, 0.9680, 0.9700, 0.5205])[0] == "fail"
+    assert judge([0.90, 0.985, 1.01, 1.03, 1.0301, 1.0299, 1.03, 1.03])[0] == "fail"
     nan = float("nan")
     assert judge([nan] * 8)[0] == "not judged"
     win = {"g1": {}, "g3": {}, "g4": {"repeat": {"holds": True}, "zero_seed": {"holds": True}}}

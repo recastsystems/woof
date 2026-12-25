@@ -169,7 +169,7 @@ def test_regional_fct_masks_include_garbage_and_preserve_specified_values():
     stage = cp.asarray(deck["stage"], dtype=cp.float32)
     output = cp.asarray(deck["before_copy"], dtype=cp.float32)
     _launch("fct_copy_back_v841", 7, (np.int32(1), np.int32(1), np.int32(7),
-        np.int32(1), masks, stage, output), None)
+        np.int32(2), masks, stage, output), None)     # native MPAS-A's last ring (woof.hex.limited_rings)
     np.testing.assert_array_equal(cp.asnumpy(output).view(np.uint32),
         np.asarray(deck["native_copy_bits"], np.uint32))
     residual = cp.asarray(deck["before_residual"], dtype=cp.float32)

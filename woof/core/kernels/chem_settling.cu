@@ -22,7 +22,13 @@ extern "C" __global__ void chem_settling_gocart(
         double gr = DMUL(growth, rr);
         double vs = DDIV(DMUL(DMUL((double)FMUL(4.0f/9.0f,gravity),den),
                                   DMUL(gr,gr)), (double)dyn_visc);
+        // WRF settles for whole seconds of the step and books the deposit for
+        // all of it. CHEM_REAL_STEP settles for the step.
+#ifdef CHEM_REAL_STEP
+        float nt = dt;
+#else
         int nt = (int)dt;
+#endif
         int ns = max(1, (int)DDIV((double)nt, DDIV(dzmin,vs)));
         ns = min(ns,12);
         nsteps[r*nc+c] = ns;

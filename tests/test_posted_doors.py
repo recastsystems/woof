@@ -613,7 +613,7 @@ def test_the_dry_run_shows_the_as_posted_order(tmp_path, capsys, monkeypatch,
                                                 gfs_config):
     monkeypatch.setattr(go_cli, "resolve_bridge", lambda: Path("bridge"))
     args = _args(gfs_config, tmp_path / "go")
-    args.dry_run = True
+    args.dry_run = args.stages = True
     assert go_cli.go_main(args) == 0
     printed = capsys.readouterr().out
     assert "2. fetch (as posted, beside step 4" in printed
@@ -779,6 +779,42 @@ def test_a_checkpoint_before_an_as_posted_seal_resumes_after_it():
         file_sha256={**authorities, "source_manifest": "m" * 64})
     assert "source_manifest" in runner._single_checkpoint_identity(
         one_shot, {"r": 1})["authority_sha256"]
+
+
+def test_an_hrrr_checkpoint_before_the_seal_resumes_after_it(tmp_path):
+    """The native bridge's SHA256SUMS is a document the as-posted seal writes too.
+
+    A checkpoint of an HRRR run that forecast while it prepared was refused by the restart ("written for a different
+    run: authority_sha256"): the head's authorities hold no ``bridge_manifest``, the sealed tree's do.
+    """
+
+    from types import SimpleNamespace
+
+    from woof import prepared_single_domain_forecast as runner
+
+    documents = {"bridge": {"path": runner.HRRR_BUNDLE_PATHS["bridge_manifest"]}}
+    written = tmp_path / runner.HRRR_BUNDLE_PATHS["bridge_manifest"]
+    assert written.resolve() in runner._posted_documents(tmp_path, {"documents": documents})
+    authorities = {"static": "s" * 64, "experiment_config": "e" * 64}
+
+    def head(digest="h" * 64, config="e" * 64):
+        return runner._single_checkpoint_identity(SimpleNamespace(
+            source="hrrr", proof={}, stream_head={"head_sha256": digest, "basis": {"as_posted": {"documents": documents}}},
+            file_sha256={**authorities, "experiment_config": config, "prepared_head": "x" * 64}), {"r": 1})
+
+    sealed = runner._single_checkpoint_identity(SimpleNamespace(
+        source="hrrr", proof={"boundary_stream": {"head_sha256": "h" * 64}, "posting": {"as_posted": True}},
+        file_sha256={**authorities, "proof": "y" * 64, "cache_header": "z" * 64, "source_manifest": "m" * 64,
+                     "bridge_manifest": "b" * 64}), {"r": 1})
+    assert head() == sealed
+    # Another case's head, or another configuration, is still another run.
+    assert head(digest="i" * 64) != sealed
+    assert head(config="f" * 64) != sealed
+    # A preparation finished before its forecast started keeps binding the bridge's document.
+    one_shot = runner._single_checkpoint_identity(SimpleNamespace(
+        source="hrrr", proof={"boundary_stream": {"head_sha256": "h" * 64}},
+        file_sha256={**authorities, "bridge_manifest": "b" * 64}), {"r": 1})
+    assert "bridge_manifest" in one_shot["authority_sha256"]
 
 
 def test_a_sealed_binding_still_needs_its_manifest_digest(tmp_path):
@@ -1298,6 +1334,7 @@ def test_typed_go_carries_the_start_wait_on_its_own_stream(tmp_path):
     run-plan's event stream writer, whose tags it must pass."""
 
     from woof import chain_events
+    from test_go_chain_events import _written_after_the_open
 
     data = tmp_path / "data"
     _start_schedule(data / "posting", _lead_row(0, "waiting"),
@@ -1305,6 +1342,7 @@ def test_typed_go_carries_the_start_wait_on_its_own_stream(tmp_path):
     chain = chain_events.GoChainEvents()
     chain.open(tmp_path / "run" / chain_events.CHAIN_EVENTS_FILENAME,
                plan={"data": data})
+    _written_after_the_open(data / "posting" / "schedule.json")
     chain.relay_posting()
     chain.close()
     records = chain_events.read_chain_events(

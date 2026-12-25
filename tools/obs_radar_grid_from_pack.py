@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 from woof.obs.obspack import sha256_of as _sha256
@@ -138,6 +139,11 @@ def main(argv=None) -> int:
     contribution = superob_volume(
         volume, grid, params=params,
         clear_air_from_censor=args.clear_air_from_censor)
+    if not contribution.empty_gates_known:
+        print(f"{args.pack} was decoded without gate codes: its empty gates "
+              "cannot be counted, so the mean reflectivity of partly filled "
+              "cells reads high. Decode the volume again (rw_nexrad decode "
+              "writes the codes by default).", file=sys.stderr)
     observations = merge_contributions([contribution], grid, params=params)
 
     origin = {}

@@ -19,7 +19,7 @@ _GF_BASE = dict(nx=4, ny=2, nz=16, dx=12000.0, dy=12000.0, ztop=9000.0,
                 cudt_minutes=0.0)
 
 
-@pytest.mark.parametrize("value", [1, 10, 16])
+@pytest.mark.parametrize("value", [1, 9, 16])
 def test_a_single_member_closure_is_admitted_and_says_so(value, capsys):
     """clos_choice 1..16 runs one member of cup_forcing_ens_3d alone.
 
@@ -41,11 +41,13 @@ def test_a_single_member_closure_is_admitted_and_says_so(value, capsys):
     assert "not verified against WRF" in rows[0]
 
 
-def test_the_ensemble_closure_says_nothing(capsys):
-    """The control: 0, the WRF-compared ensemble mean, is silent."""
+@pytest.mark.parametrize("value", [0, 10])
+def test_the_closures_a_plain_run_takes_say_nothing(value, capsys):
+    """0, the WRF-compared ensemble mean, and 10, the closure of the suite a 4 to 15 km grid runs with nothing set:
+    ``woof domain`` warned about its own default on every such grid (3.0.20 candidate)."""
     from woof.config import RunConfig, validate_run_config
 
-    validate_run_config(RunConfig(**_GF_BASE, clos_choice=0))
+    validate_run_config(RunConfig(**_GF_BASE, clos_choice=value))
     assert "clos_choice" not in capsys.readouterr().err
 
 

@@ -1,7 +1,7 @@
 {
   "assets": {
-    "kernel-pack-cuda12.json": {
-      "bytes": 235203423,
+    "kernel-pack-cuda12-sm_75.json": {
+      "bytes": 85642941,
       "compiler": {
         "cache_key": "87417f5ddafec4c853dab1863f8bb308dafc152c",
         "cupy": "14.2.0",
@@ -18,78 +18,108 @@
       },
       "kind": "kernel-pack",
       "select": {
+        "architecture": "sm_75",
         "nvrtc_major": 12
       },
-      "sha256": "d4dadaabf92cc84066469fb63e05019800da2a37c968d3e69a16b84ad9d13d90"
+      "sha256": "f573c8b5c9e8fbd23a0eb3d8164a275781a31d65f598c17cad69387b5a634100"
     },
-    "kernel-pack-cuda13.0.json": {
-      "bytes": 234449708,
+    "kernel-pack-cuda12-sm_80.json": {
+      "bytes": 86878613,
       "compiler": {
         "cache_key": "87417f5ddafec4c853dab1863f8bb308dafc152c",
         "cupy": "14.2.0",
-        "cupy_package": "cupy-cuda13x==14.2.0",
+        "cupy_package": "cupy-cuda12x==14.2.0",
         "debug": "0",
         "nvrtc": [
-          13,
-          0
+          12,
+          9
         ],
-        "nvrtc_library_sha256": "a49e67e8e74590f1e98de55c39c6287efd3f59e3c3797464d7bbe0fe01349b11",
-        "nvrtc_package": "nvidia-cuda-nvrtc==13.0.88",
+        "nvrtc_library_sha256": "7c67c6b51ea0e0279634cebd676ff7efda1674806444520c84430ad5c35fe625",
+        "nvrtc_package": "nvidia-cuda-nvrtc-cu12==12.9.86",
         "use_pch": false,
         "use_ptx": false
       },
       "kind": "kernel-pack",
       "select": {
-        "nvrtc_major": 13
+        "architecture": "sm_80",
+        "nvrtc_major": 12
       },
-      "sha256": "02f9825e1a3998c850143c7bd199b224c2618e959fbbc595b0653b97aa840a9f"
+      "sha256": "6563831bc878bfed742b9dbe9aa70f1c9d6366fec98ed1339f508023b752414c"
     },
-    "kernel-pack-cuda13.2.json": {
-      "bytes": 229812932,
+    "kernel-pack-cuda12-sm_86.json": {
+      "bytes": 86161957,
       "compiler": {
         "cache_key": "87417f5ddafec4c853dab1863f8bb308dafc152c",
         "cupy": "14.2.0",
-        "cupy_package": "cupy-cuda13x==14.2.0",
+        "cupy_package": "cupy-cuda12x==14.2.0",
         "debug": "0",
         "nvrtc": [
-          13,
-          2
+          12,
+          9
         ],
-        "nvrtc_library_sha256": "b93dae6f3435a5b7b52a689af7f769cc7876fcfd7b01381ca7d6a3814d405c89",
-        "nvrtc_package": null,
+        "nvrtc_library_sha256": "7c67c6b51ea0e0279634cebd676ff7efda1674806444520c84430ad5c35fe625",
+        "nvrtc_package": "nvidia-cuda-nvrtc-cu12==12.9.86",
         "use_pch": false,
         "use_ptx": false
       },
       "kind": "kernel-pack",
       "select": {
-        "nvrtc_major": 13
+        "architecture": "sm_86",
+        "nvrtc_major": 12
       },
-      "sha256": "f2ffd246570ea8cd04605939e3f47cde639e74fada48f08e650b5f113abca3b1"
+      "sha256": "8601a13c687d64e537466bd1963a7aa4c3071e786936399e7178599a92942098"
     },
-    "kernel-pack-cuda13.4.59.json": {
-      "bytes": 231093836,
+    "kernel-pack-cuda12.json": {
+      "bytes": 502109719,
       "compiler": {
         "cache_key": "87417f5ddafec4c853dab1863f8bb308dafc152c",
         "cupy": "14.2.0",
-        "cupy_package": "cupy-cuda13x==14.2.0",
+        "cupy_package": "cupy-cuda12x==14.2.0",
         "debug": "0",
         "nvrtc": [
-          13,
-          4
+          12,
+          9
         ],
-        "nvrtc_library_sha256": "5fc18c75a772c5fe0684d2a1bf3fa6ea964b6a71d0caaa828e5e1785dc16daba",
-        "nvrtc_package": "nvidia-cuda-nvrtc==13.4.59",
+        "nvrtc_library_sha256": "7c67c6b51ea0e0279634cebd676ff7efda1674806444520c84430ad5c35fe625",
+        "nvrtc_package": "nvidia-cuda-nvrtc-cu12==12.9.86",
         "use_pch": false,
         "use_ptx": false
       },
-      "kind": "kernel-pack",
-      "select": {
-        "nvrtc_major": 13
+      "earlier": {
+        "bytes": 235203423,
+        "release_tag": "kernel-packs-v0.7.12",
+        "sha256": "d4dadaabf92cc84066469fb63e05019800da2a37c968d3e69a16b84ad9d13d90"
       },
-      "sha256": "8ffcf6bdba42ec829cd9d5d1c596a8d78b0177acb4379d4bcfdca82856401170"
+      "kind": "kernel-pack",
+      "parts": {
+        "sm_100": {
+          "bytes": 137982192,
+          "name": "kernel-pack-cuda12.sm_100.json",
+          "sha256": "12fa0c7b86b525c7e74729384bf99f19583ec25890457a786fc6927101f191b3"
+        },
+        "sm_120": {
+          "bytes": 136709892,
+          "name": "kernel-pack-cuda12.sm_120.json",
+          "sha256": "c9689e34a48cf89f12234396f206a0697a46e0f3557103b3ce5c8506391d7736"
+        },
+        "sm_89": {
+          "bytes": 112413627,
+          "name": "kernel-pack-cuda12.sm_89.json",
+          "sha256": "85089d5dffc9d4e61b34387716ddb32b073e61d06d1bd3e2a5e6774fef265fee"
+        },
+        "sm_90": {
+          "bytes": 115005175,
+          "name": "kernel-pack-cuda12.sm_90.json",
+          "sha256": "2f5f5043a5b0262f58c03f9d55d6edc92997c2f725e9e59133946c3d39de1738"
+        }
+      },
+      "select": {
+        "nvrtc_major": 12
+      },
+      "sha256": "8333c8f9ad6c3c12d9fb947d6361b35b515bdfcfcd4f1b26a39da08fda3e469f"
     },
-    "kernel-pack-cuda13.4.json": {
-      "bytes": 231072592,
+    "kernel-pack-cuda13.4-sm_75.json": {
+      "bytes": 85841390,
       "compiler": {
         "cache_key": "87417f5ddafec4c853dab1863f8bb308dafc152c",
         "cupy": "14.2.0",
@@ -106,12 +136,13 @@
       },
       "kind": "kernel-pack",
       "select": {
+        "architecture": "sm_75",
         "nvrtc_major": 13
       },
-      "sha256": "8482145cbf73a356a185a936bd6d71db4cf904ea60b342d49eea8a67754a249a"
+      "sha256": "33598d5e654168f9d44ca92af60532515564e83dad6a05bbfb241e13588411c3"
     },
-    "kernel-pack-cuda13.json": {
-      "bytes": 233550828,
+    "kernel-pack-cuda13.4-sm_80.json": {
+      "bytes": 87101030,
       "compiler": {
         "cache_key": "87417f5ddafec4c853dab1863f8bb308dafc152c",
         "cupy": "14.2.0",
@@ -119,24 +150,97 @@
         "debug": "0",
         "nvrtc": [
           13,
-          5
+          4
         ],
-        "nvrtc_library_sha256": "98a317ff5d2176dee5a04235c6663f8d553d5ed95b3104cbf7fb198cbf76a10d",
-        "nvrtc_package": "nvidia-cuda-nvrtc==13.5.37",
+        "nvrtc_library_sha256": "d8f82e7019fe990bcd9efe4c5c444c036ddf2d5df95090d3965ae62be2009a2c",
+        "nvrtc_package": "nvidia-cuda-nvrtc==13.4.92",
         "use_pch": false,
         "use_ptx": false
       },
       "kind": "kernel-pack",
       "select": {
+        "architecture": "sm_80",
         "nvrtc_major": 13
       },
-      "sha256": "62886e3224449e902a81f7c2f689cc76bade452b1506c389c27412b06442cff2"
+      "sha256": "7efa1840d3f5a576aaf156ad1b8217fc2957cb9fa220e1ddc53014a8ec7d8671"
+    },
+    "kernel-pack-cuda13.4-sm_86.json": {
+      "bytes": 86312910,
+      "compiler": {
+        "cache_key": "87417f5ddafec4c853dab1863f8bb308dafc152c",
+        "cupy": "14.2.0",
+        "cupy_package": "cupy-cuda13x==14.2.0",
+        "debug": "0",
+        "nvrtc": [
+          13,
+          4
+        ],
+        "nvrtc_library_sha256": "d8f82e7019fe990bcd9efe4c5c444c036ddf2d5df95090d3965ae62be2009a2c",
+        "nvrtc_package": "nvidia-cuda-nvrtc==13.4.92",
+        "use_pch": false,
+        "use_ptx": false
+      },
+      "kind": "kernel-pack",
+      "select": {
+        "architecture": "sm_86",
+        "nvrtc_major": 13
+      },
+      "sha256": "1ec8ad5eb29915f6345c1c53f65db85545b4ba377bf374009ddb9faf47a20d16"
+    },
+    "kernel-pack-cuda13.4.json": {
+      "bytes": 500113518,
+      "compiler": {
+        "cache_key": "87417f5ddafec4c853dab1863f8bb308dafc152c",
+        "cupy": "14.2.0",
+        "cupy_package": "cupy-cuda13x==14.2.0",
+        "debug": "0",
+        "nvrtc": [
+          13,
+          4
+        ],
+        "nvrtc_library_sha256": "d8f82e7019fe990bcd9efe4c5c444c036ddf2d5df95090d3965ae62be2009a2c",
+        "nvrtc_package": "nvidia-cuda-nvrtc==13.4.92",
+        "use_pch": false,
+        "use_ptx": false
+      },
+      "earlier": {
+        "bytes": 231072592,
+        "release_tag": "kernel-packs-v0.7.12",
+        "sha256": "8482145cbf73a356a185a936bd6d71db4cf904ea60b342d49eea8a67754a249a"
+      },
+      "kind": "kernel-pack",
+      "parts": {
+        "sm_100": {
+          "bytes": 139405291,
+          "name": "kernel-pack-cuda13.4.sm_100.json",
+          "sha256": "ec86255739e9154230b34b84a68e8611d471d4a850ca285b816811e7dd5dc6a4"
+        },
+        "sm_120": {
+          "bytes": 134041479,
+          "name": "kernel-pack-cuda13.4.sm_120.json",
+          "sha256": "7fa57031a257e5aa7cf7a9e93b6c6f3cb82411bb9ca7899619ca5b1a28b3db98"
+        },
+        "sm_89": {
+          "bytes": 110895706,
+          "name": "kernel-pack-cuda13.4.sm_89.json",
+          "sha256": "07e2c51c9031a009a9fdead2ca99d254a5e46cf57fe81254dd0d2386438ca40f"
+        },
+        "sm_90": {
+          "bytes": 115772194,
+          "name": "kernel-pack-cuda13.4.sm_90.json",
+          "sha256": "d4b67b9045c0cc2a96ac43b76b8640102e2731dcc7fbfd9f7fb3a33e247f71f2"
+        }
+      },
+      "select": {
+        "nvrtc_major": 13
+      },
+      "sha256": "df2770a8d7d8a9d2e52f34715cdc74cfb2f924b760cedc4b0be1cc13a00a6e68"
     }
   },
   "breakage": "The 169 MB gpuwm-hex 0.4.1 wheel exceeds the PyPI 100,000,000 B per-file cap.",
   "release_assets": {
     "repository": "recastsystems/gpuwm-hex",
-    "tag": "kernel-packs-v0.7.12"
+    "tag": "kernel-packs-v0.8.0"
   },
   "schema": "gpuwm-hex.on-demand-assets/v1"
 }

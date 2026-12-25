@@ -86,9 +86,13 @@ def test_the_certified_ladder_is_the_top_of_the_available_one(real_levels):
 def test_the_record_bar_is_linear_in_the_ladder_length():
     assert gfs_transport.record_count_for_levels(
         len(gfs_transport.PRESSURE_LEVELS_HPA)) == \
-        fetch_bars.CERTIFIED_RECORD_BARS["gfs"] == 124
+        124
     assert gfs_transport.record_count_for_levels(23) == 134
     assert gfs_transport.record_count_for_levels(41) == 224
+    # The five hydrometeors, the sea-ice thickness and the water on the leaves beside them, on the certified ladder.
+    assert fetch.container_record_count(
+        "gfs", tuple(map(float, gfs_transport.PRESSURE_LEVELS_HPA))) == \
+        fetch_bars.CERTIFIED_RECORD_BARS["gfs"] == 124 + 5 * 21 + 2
 
 
 def test_the_derived_bar_agrees_with_the_real_index(real_index, real_levels):
@@ -101,8 +105,8 @@ def test_the_derived_bar_agrees_with_the_real_index(real_index, real_levels):
         derived = fetch.gfs_derived_record_bar(
             _CYCLE, progress=lambda line: None, levels_hpa=levels,
             index_text=real_index)
-        assert derived == gfs_transport.record_count_for_levels(len(levels)), \
-            levels
+        assert derived == fetch.container_record_count(
+            "gfs", tuple(map(float, levels))), levels
 
 
 # ---------------------------------------------------------------------------
@@ -243,11 +247,11 @@ def _fetch(tmp_path, monkeypatch, real_index, real_levels, **kwargs):
     def download(url, destination, **_kw):
         urls.append(url)
         query = dict(parse_qsl(urlsplit(url).query, keep_blank_values=True))
-        count = len([key for key in query
-                     if key.startswith("lev_") and key.endswith("_mb")])
-        levels_seen.append(count)
+        asked = tuple(float(key[len("lev_"):-len("_mb")]) for key in query
+                      if key.startswith("lev_") and key.endswith("_mb"))
+        levels_seen.append(len(asked))
         destination.write_bytes(_grib2(
-            gfs_transport.record_count_for_levels(count)))
+            fetch.container_record_count("gfs", asked)))
 
     monkeypatch.setattr(gfs_transport, "_download", download)
     manifest_path = fetch.fetch_gfs(
@@ -280,7 +284,8 @@ def test_the_receipt_records_the_ladder_and_the_source_top(
     # The record bar is this request's, and it is recorded as certified
     # rather than as an accepted upstream change.
     (bar,) = manifest["record_bars"]
-    assert bar["expected"] == gfs_transport.record_count_for_levels(levels)
+    assert bar["expected"] == fetch.container_record_count(
+        "gfs", tuple(manifest["pressure_levels_hpa"]))
     assert bar["inventory_change_accepted"] is False
 
 

@@ -2,7 +2,7 @@
 //! Field arithmetic calls the original Lagrange expression without factoring.
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicI32, Ordering};
-use crate::{lagrange, parallel, ERR_DIMENSION, ERR_INTERPOLATION_WINDOW,
+use crate::{between_ground_neighbours, lagrange, parabola_below_fits, parallel, ERR_DIMENSION, ERR_INTERPOLATION_WINDOW,
     ERR_NONFINITE, ERR_NULL, ERR_PANIC, ERR_PRESSURE_ORDER,
     ERR_SURFACE_BRACKET, ERR_TARGET_ABOVE_TOP, OK, TOP_COLOCATION_RTOL};
 
@@ -254,7 +254,8 @@ pub unsafe extern "C" fn gpuwm_wrf_vertical_plan_apply(
         if plan.is_null() || field.is_null() || surface_field.is_null()
             || source.is_null() || surface.is_null() || target.is_null()
             || output.is_null() { return ERR_NULL; }
-        if workers == 0 || !(0..=1).contains(&extrap_temperature) { return ERR_DIMENSION; }
+        if workers == 0 || !(0..=3).contains(&extrap_temperature) { return ERR_DIMENSION; }
+        let ground_floor = extrap_temperature & 2 != 0;
         let plan = &*plan;
         let ns = plan.nsource * plan.ncolumn;
         let nt = plan.ntarget * plan.ncolumn;
@@ -284,6 +285,9 @@ pub unsafe extern "C" fn gpuwm_wrf_vertical_plan_apply(
                                else { field[index as usize * plan.ncolumn + column] });
                     }
                     let x = &plan.x[base..base + count];
+                    let ground = if ground_floor {
+                        plan.indices[base..base + count].iter().position(|&index| index == SURFACE).unwrap_or(0)
+                    } else { 0 };
                     for level in 0..plan.ntarget {
                         let slot = column * plan.ntarget + level;
                         let lower = plan.lower[slot];
@@ -293,17 +297,18 @@ pub unsafe extern "C" fn gpuwm_wrf_vertical_plan_apply(
                             // Wrapping `k+1 >= 1+vboundb`, as lib.rs and the CUDA kernel (3b41df516e dropped the wrap).
                             if level.wrapping_add(1) >= vboundb.wrapping_add(1) {
                                 let upper = lower + 2 < count;
-                                let previous = lower >= 1;
-                                if upper && previous {
+                                let previous = if ground_floor { parabola_below_fits(x, lower, ground, upper) } else { lower >= 1 };
+                                let value = if upper && previous {
                                     0.5 * (lagrange(&x[lower..lower + 3], &y[lower..lower + 3], 2, tx)
                                         + lagrange(&x[lower - 1..lower + 2], &y[lower - 1..lower + 2], 2, tx))
                                 } else if upper {
                                     lagrange(&x[lower..lower + 3], &y[lower..lower + 3], 2, tx)
                                 } else if previous {
                                     lagrange(&x[lower - 1..lower + 2], &y[lower - 1..lower + 2], 2, tx)
-                                } else { return Err(ERR_INTERPOLATION_WINDOW); }
+                                } else { return Err(ERR_INTERPOLATION_WINDOW); };
+                                if ground_floor { between_ground_neighbours(value, &y, lower, ground) } else { value }
                             } else { lagrange(&x[lower..lower + 2], &y[lower..lower + 2], 1, tx) }
-                        } else if extrap_temperature != 0 {
+                        } else if extrap_temperature & 1 != 0 {
                             let pressure = plan.target_pressure[slot];
                             let deepest = plan.deepest[column];
                             let t1 = y[0] * (deepest / 100000.0).powf(0.2857143);

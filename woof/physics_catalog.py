@@ -400,13 +400,37 @@ def _advisories(settings: Mapping[str, Any], dx_km: float) -> list[str]:
     return lines
 
 
+def scheme_label(family: str, switch: str, value: Any) -> str | None:
+    """The label the configuration editor shows for ``switch = value``.
+
+    ``None`` when no choice of ``family`` selects that value, so the
+    caller can fall back to the switch itself.
+    """
+
+    for row in _menu().get(family, {}).values():
+        if row["settings"].get(switch) == value:
+            label = row.get("label")
+            return None if label is None else str(label)
+    return None
+
+
+def choice_label(family: str, choice: str) -> str:
+    """The editor's label for a ``--physics-choices`` id, else the id."""
+
+    row = _menu().get(family, {}).get(str(choice))
+    return str(row.get("label") or choice) if row else str(choice)
+
+
 def _scheme_named(family: str, switch: str, settings: Mapping[str, Any]) -> str:
     """The plain name of the scheme ``settings`` select for ``family``."""
 
     value = settings.get(switch)
+    label = scheme_label(family, switch, value)
+    if label is not None:
+        return label
     for row in _menu().get(family, {}).values():
         if row["settings"].get(switch) == value:
-            return str(row.get("label") or value)
+            return str(value)
     return f"{switch} = {value}"
 
 
@@ -484,13 +508,13 @@ def cards() -> tuple[str, ...]:
     return tuple(sorted(CARD_VRAM_GIB, key=lambda name: CARD_VRAM_GIB[name]))
 
 
-def _card_fit(cfg) -> dict[str, Any]:
+def _card_fit(cfg, sizes: tuple[str, ...] | None = None) -> dict[str, Any]:
     """Largest grid each card holds on the resident road at this level count."""
 
     from woof.core.pace import resident_column_limit
 
     fit = {}
-    for card in cards():
+    for card in sizes or cards():
         try:
             columns = resident_column_limit(cfg, _machine(card))
         except Exception:  # noqa: BLE001 - an unpriced card is reported as unpriced
@@ -885,12 +909,16 @@ def apply_to_experiment(text: str, request: Mapping[str, Any], *, load: bool = T
     import tomllib
 
     request = dict(request)
-    # The root this file runs decides whether its cumulus is retired, not
-    # the probe spacing, and its finest grid and domain count decide which
-    # default a mix naming no suite changes, as they decided the suite
-    # `woof domain` wrote into it.  A key the request states wins.
+    # A mix naming no suite changes the suite this file runs.  For a file
+    # that runs no shipped suite, its finest grid and domain count decide
+    # which default the mix changes, and its root decides whether cumulus is
+    # retired, not the probe spacing.  A key the request states wins.
     request = {**experiment_grid(text),
                **{key: value for key, value in request.items() if value not in (None, "")}}
+    if load and not request.get("suite") and not request.get("preset"):
+        runs = root_suite_of_file(text)
+        if runs is not None:
+            request["suite"] = runs
     verdict = check(request)
     if not verdict["valid"]:
         raise CatalogError(verdict["words"])
@@ -901,7 +929,12 @@ def apply_to_experiment(text: str, request: Mapping[str, Any], *, load: bool = T
     # when the user named a suite or chose cumulus.  A mix that does not
     # touch cumulus keeps what the file runs; only a file already running
     # it off is written off.
-    requested = _cumulus_requested(request) or bool(file_cumulus(text)[0])
+    # On a grid that needs a scheme the file already says what each grid
+    # runs, so a mix that does not touch cumulus leaves it alone there too.
+    from woof.domain_wizard import convection_permitting
+
+    requested = (_cumulus_requested(request) or bool(file_cumulus(text)[0])
+                 or not convection_permitting(float(verdict["dx_km"])))
     settings, _ = _as_emitted(settings, base, dx_km=float(verdict["dx_km"]), requested=requested)
     known = _run_fields()
     full = {key: value for key, value in settings.items() if key in known and value is not None}
@@ -925,7 +958,11 @@ def apply_to_experiment(text: str, request: Mapping[str, Any], *, load: bool = T
     # (an imported WRF namelist is the parity path), and a value the file
     # or the request states is kept.
     from woof.physics_source_defaults import (authored_ruc_defaults,
-                                               suite_physics_defaults)
+                                               recipe_physics_defaults,
+                                               suite_physics_defaults,
+                                               suite_root_defaults,
+                                               suite_setting_is_read,
+                                               suite_settings_with_readers)
 
     def file_land() -> Any:
         root = tables[0] if tables else {}
@@ -941,8 +978,13 @@ def apply_to_experiment(text: str, request: Mapping[str, Any], *, load: bool = T
         # another land model under the suite.
         if int(full.get("sf_surface_physics") or 0) == int(
                 _suite_switches(base).get("sf_surface_physics") or 0):
-            for key, value in suite_physics_defaults(base).items():
-                if key not in full and key not in shared and not any(key in table for table in tables):
+            # The root's own (its vertical transport) where the root is the
+            # only grid: a mix states these keys for every grid of the file.
+            settings_of_the_suite = {**suite_physics_defaults(base),
+                                     **(suite_root_defaults(base) if len(tables) == 1 else {})}
+            for key, value in settings_of_the_suite.items():
+                if (key not in full and key not in shared and not any(key in table for table in tables)
+                        and suite_setting_is_read(key, full)):
                     full[key] = value
     # A switch the FILE's own suite stated in [shared], with that suite's
     # value, that the mix does not set belongs to the file's suite, not to
@@ -971,6 +1013,15 @@ def apply_to_experiment(text: str, request: Mapping[str, Any], *, load: bool = T
                 and any(not _same_value(value, _run_default(key)) for value in stated)):
             full[key] = _run_default(key)
             changed[key] = full[key]
+    # The same for the settings a suite's own radiation, microphysics or
+    # land scheme reads and the mix's does not (the HRRR suite's between-call
+    # sunshine under a shortwave without the direct beam it fits).
+    resolved = {**shared, **(tables[0] if tables else {}), **full}
+    for key in suite_settings_with_readers():
+        stated = [t[key] for t in (shared, *tables) if key in t]
+        if (key not in full and any(not _same_value(value, _run_default(key)) for value in stated)
+                and not suite_setting_is_read(key, resolved)):
+            full[key] = changed[key] = _run_default(key)
     try:
         file_suite = experiment_physics(text).get("suite")
     except (TypeError, ValueError, KeyError):
@@ -983,6 +1034,13 @@ def apply_to_experiment(text: str, request: Mapping[str, Any], *, load: bool = T
             # RUC file's suite), so the mixes accepted before keep theirs.
             if (key in physics and key not in full and key in shared
                     and _same_value(shared[key], value) and not _is_run_default(key, value)):
+                foreign.add(key)
+        # So do the settings ``woof domain`` writes for that suite from every
+        # start, unless the mix's suite or the source's recipe sets them too.
+        kept = {**recipe_physics_defaults(request.get("source")), **suite_physics_defaults(base)}
+        for key, value in suite_physics_defaults(file_suite).items():
+            if (key not in full and key in shared and _same_value(shared[key], value)
+                    and not _same_value(kept.get(key), value) and not _is_run_default(key, value)):
                 foreign.add(key)
     # A nest the file runs without cumulus keeps it off: the mix's cumulus
     # is the root's, and ``woof domain`` pins every nest to cu_physics 0.
@@ -1075,7 +1133,7 @@ def apply_to_experiment(text: str, request: Mapping[str, Any], *, load: bool = T
         if section == "shared" and key in foreign:
             continue
         wanted = (full if section == "shared" else
-                  (nest_changed if domain_index in quiet_nests else root_changed if domain_index == 0 else changed)
+                  (nest_changed if domain_index in quiet_nests else root_changed)
                   if section == "domain" else {})
         if key in wanted:
             if section == "shared":
@@ -1490,6 +1548,39 @@ def _settings(request: Mapping[str, Any]) -> tuple[str, dict[str, Any], dict[str
     return base, settings, chosen, blocked
 
 
+def root_suite_of_file(text: str) -> str | None:
+    """The shipped suite an experiment file's root runs, or the nearer default.
+
+    THE BREAKAGE THIS PREVENTS (2026-12-20): a mix naming no suite was read as
+    a change of the default at the file's grid, so one new microphysics scheme
+    put into a 12 km Morrison file moved its boundary layer, land surface,
+    radiation and cumulus to the default's as well.  A file that is no shipped
+    suite word for word is a change of whichever default it states more of:
+    the one at its grid, or the one every grid took before.
+    """
+
+    import tomllib
+
+    document = tomllib.loads(text)
+    root = (document.get("domain") or [{}])[0]
+    from types import SimpleNamespace
+
+    from woof.physics_compat import identify_single_domain_profile
+
+    states = {**(document.get("shared") or {}), **root}
+    exact = identify_single_domain_profile(SimpleNamespace(**states))
+    if exact is not None:
+        return exact
+    from woof.domain_wizard import DEFAULT_PHYSICS_PROFILE
+
+    def unlike(suite: str) -> int:
+        return sum(not _same_value(states[key], value)
+                   for key, value in _suite_switches(suite).items() if key in states)
+
+    defaults = (request_default_suite(experiment_grid(text)), DEFAULT_PHYSICS_PROFILE)
+    return min((suite for suite in defaults if suite), key=unlike, default=None)
+
+
 def _cumulus_requested(request: Mapping[str, Any]) -> bool:
     """Whether the caller asked for the root's cumulus, as the wizard reads it.
 
@@ -1515,12 +1606,14 @@ def _as_emitted(settings: Mapping[str, Any], base: str, *, dx_km: float,
     describe a cumulus scheme the run will not have.
     """
 
-    from woof.domain_wizard import cumulus_retired_headline, root_cumulus
+    from woof.domain_wizard import (cumulus_added_note,
+                                     cumulus_retired_headline, root_cumulus)
 
     emitted = root_cumulus(settings, dx_km, cumulus_requested=requested)
     if emitted == dict(settings):
         return emitted, []
-    return emitted, cumulus_retired_headline(base, dx_km, cumulus_requested=requested)
+    return emitted, (cumulus_retired_headline(base, dx_km, cumulus_requested=requested)
+                     or cumulus_added_note(base, dx_km, cumulus_requested=requested))
 
 
 def _verdict(settings: Mapping[str, Any], *, dx_km: float, nz: int,
@@ -1664,6 +1757,17 @@ def _registry_id(choice: str | None) -> str | None:
     return choice.split(":", 1)[0] if isinstance(choice, str) else choice
 
 
+def _coarse_grid_cumulus(settings: Mapping[str, Any], base: str, *, dx_km: float, domains: int,
+                         requested: bool) -> dict[str, Any]:
+    """The cumulus `woof domain` adds on the root of a tree at ``dx_km``, or {}."""
+
+    if domains < 2 or requested or int(settings.get("cu_physics", 0) or 0):
+        return {}
+    from woof.domain_wizard import coarse_grid_cumulus
+
+    return coarse_grid_cumulus(base, dx_km, cumulus_requested=False)
+
+
 def check(request: Mapping[str, Any]) -> dict[str, Any]:
     """Valid, or the engine's own refusal with the nearest valid combinations.
 
@@ -1692,8 +1796,11 @@ def check(request: Mapping[str, Any]) -> dict[str, Any]:
     source = known_source(request.get("source") or None)
     window = _window(request)
     card = request.get("card") or None
-    if card is not None and card not in cards():
-        raise CatalogError(f"card must be one of {', '.join(cards())}.")
+    if card is not None:
+        from woof.domain_wizard import card_capacity_gib
+
+        if not card_capacity_gib(card):
+            raise CatalogError(f"card must name a size, such as {', '.join(cards())} or 48gb.")
     finest_m, domains = _request_grid(request)
     # The suite this grid runs with none named, from the row `woof domain`
     # binds: the base of a request naming no suite and the reference its
@@ -1702,6 +1809,7 @@ def check(request: Mapping[str, Any]) -> dict[str, Any]:
     base, settings, chosen, blocked = _settings(request)
     as_written = dict(settings)
     settings, retired = _as_emitted(settings, base, dx_km=dx_km, requested=_cumulus_requested(request))
+    added = [] if not int(settings.get("cu_physics") or 0) else retired
     if retired:
         chosen["cumulus"] = next(key for key, row in _menu()["cumulus"].items()
                                  if row["settings"].get("cu_physics") == settings["cu_physics"])
@@ -1713,7 +1821,8 @@ def check(request: Mapping[str, Any]) -> dict[str, Any]:
         "preset": chosen_preset["id"] if chosen_preset else None,
         "dx_km": dx_km, "finest_dx_km": finest_m / 1000.0, "domains": domains, "default_suite": default,
         "nz": nz, "source": source, "card": card, "choices": chosen,
-        "cumulus_retired": retired[0] if retired else None,
+        "cumulus_retired": retired[0] if retired and not added else None,
+        "cumulus_added": added[0] if added else None,
         "window": None if window is None else {"cycle": window["cycle"], "hours": window["hours"],
                                                "lat": window["ref_lat"], "lon": window["ref_lon"]},
     }
@@ -1729,11 +1838,15 @@ def check(request: Mapping[str, Any]) -> dict[str, Any]:
     # A retired cumulus is the suite as the emitter writes it at this
     # spacing, so a mix that matches no suite once retired is still named
     # by the suite it was before retirement.
-    named = _named(cfg) or (_named(_probe(as_written, dx_km=dx_km, nz=nz)) if retired else None)
+    # A cumulus added on a tree's coarse root is the suite as the emitter
+    # writes it there, so the request is still named by its suite.
+    named = ((_named(_probe(as_written, dx_km=dx_km, nz=nz)) if added else None) or _named(cfg)
+             or (_named(_probe(as_written, dx_km=dx_km, nz=nz)) if retired else None))
     from woof.domain_wizard import root_cumulus
 
-    reference_cfg = _probe(root_cumulus(_suite_switches(default), dx_km,
-                                        cumulus_requested=False), dx_km=dx_km, nz=nz)
+    reference = root_cumulus(_suite_switches(default), dx_km, cumulus_requested=False)
+    reference.update(_coarse_grid_cumulus(reference, default, dx_km=dx_km, domains=domains, requested=False))
+    reference_cfg = _probe(reference, dx_km=dx_km, nz=nz)
     advisories = _advisories(settings, dx_km)
     result.update(
         resolved=_resolved(cfg),
@@ -1745,11 +1858,11 @@ def check(request: Mapping[str, Any]) -> dict[str, Any]:
               {"rung": None, "relative": 1.0, "measured": True, "words": "The default's cost."}),
     )
     if card:
-        result["card_fit"] = _card_fit(cfg)[card]
+        result["card_fit"] = _card_fit(cfg, (card,))[card]
     result["experiment_toml"] = experiment_toml(settings)
     result["changed_from_suite"] = _changed(base, settings)
     result["named_suite_label"] = (None if not named else
-                                   _without_cumulus(_suite_label(named), named) if retired else
+                                   _without_cumulus(_suite_label(named), named) if retired and not added else
                                    _suite_label(named))
     # What a run plan carries to run exactly what this check describes.
     # A named suite: that suite, and whether the root's cumulus is the
@@ -1774,7 +1887,11 @@ def check(request: Mapping[str, Any]) -> dict[str, Any]:
         result["words"] = "Runs." if named == base else f"Runs. This is the set {result['named_suite_label']}."
     else:
         result["words"] = "Runs. No named set matches these choices."
-    if retired:
+    if added:
+        result["words"] = result["words"].replace(
+            "Runs.", f"Runs. A cumulus scheme is on at {dx_km:g} km, where the grid is too coarse "
+                     "to resolve storms.", 1)
+    elif retired:
         # ``cumulus_retired`` keeps the wizard's own sentence; the words
         # a person reads say the same thing without the switch names.
         result["words"] = result["words"].replace(

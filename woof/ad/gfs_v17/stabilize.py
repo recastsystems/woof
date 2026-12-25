@@ -104,6 +104,26 @@ DEFAULT_PBL_SCALES: tuple[tuple[str, float], ...] = (
     ("neg_rbsoil", 2.0),      # unstable bulk Richardson number magnitude
 )
 
+#: Species whose damped microphysics derivative may carry an extra trajectory-independent gain ``g_k`` in [0, 1]:
+#: the damping weight of species ``k`` becomes ``g_k * w`` (Phase-1 tendency ``d<k>``, Phase-2 and MpTempo species
+#: ``k``).  ``g_k = 1`` is the plain damping; ``g_k = 0`` holds that species' microphysics derivative (Phase-2 and
+#: MpTempo: the species' tangent passes through TEMPO unchanged; Phase-1: its tendency tangent is zero).
+GAIN_SPECIES: tuple[str, ...] = ("qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr")
+NUMBER_SPECIES: tuple[str, ...] = ("ni", "nr")
+PRECIP_SPECIES: tuple[str, ...] = ("qr", "qs", "qg")
+
+#: Opt-in presets (``WOOF_AD_STAB_PRESET``; woof hex's gfs_v17 derivative doors: ``--ad-preset``).  ``6h``: the
+#: six-hour window setting (number gains 0, precipitation gains 0.25, every activity scale times 0.25, the lagged
+#: microphysics heating's derivative times 0.25, Noah-MP's frozen-soil phase change held and the orographic drag
+#: held), on top of the stabilisation's own defaults (held SAMF, SATMEDMF and TEMPO precipitation, binary64 gradient
+#: accumulation, high-cancellation tracers in binary64).  Each part is overridden by its own setting.
+STAB_PRESETS: dict[str, dict[str, float]] = {
+    "default": {"number_gain": 1.0, "precip_gain": 1.0, "scale_mult": 1.0, "lagged_rate_scale": 1.0,
+                "noahmp_held_phase_change": 0.0, "drag_held_orographic": 0.0},
+    "6h": {"number_gain": 0.0, "precip_gain": 0.25, "scale_mult": 0.25, "lagged_rate_scale": 0.25,
+           "noahmp_held_phase_change": 1.0, "drag_held_orographic": 1.0},
+}
+
 
 def _env_bool(env: Mapping[str, str], key: str, default: bool) -> bool:
     raw = env.get(key)
@@ -151,6 +171,19 @@ def _validate_scales(name: str, scales: tuple[tuple[str, float], ...]) -> None:
             raise ValueError(f"AdStabilizationPolicy.{name}[{k!r}]={v!r} must be finite and > 0")
 
 
+def _scaled(scales: tuple[tuple[str, float], ...], mult: float) -> tuple[tuple[str, float], ...]:
+    if mult == 1.0:
+        return scales
+    return tuple((k, float(v) * float(mult)) for k, v in scales)
+
+
+def _gain_of(policy: "AdStabilizationPolicy", species: str) -> float:
+    for k, g in policy.species_gains:
+        if k == species:
+            return float(g)
+    return 1.0
+
+
 @dataclass(frozen=True)
 class AdStabilizationPolicy:
     """Immutable stabilization policy bound once per coupled window / operator."""
@@ -171,6 +204,16 @@ class AdStabilizationPolicy:
     phase1_scales: tuple[tuple[str, float], ...] = DEFAULT_PHASE1_SCALES
     phase2_scales: tuple[tuple[str, float], ...] = DEFAULT_PHASE2_SCALES
     pbl_scales: tuple[tuple[str, float], ...] = DEFAULT_PBL_SCALES
+    # Opt-in (experimental) held switches of two slot twins, off unless asked for by name:
+    #  - Noah-MP: the phase-change term of frozen soil held on the trajectory (NoahmpGFSTwin held_phase_change;
+    #    warm snow-free columns keep the exact derivative word for word);
+    #  - GSL drag: the orographic (large-scale, blocking, TOFD) tangent held at zero, the non-orographic gravity
+    #    wave drag exact (GfsV17DragTwin / UgwpAdFastTwin held_orographic).
+    noahmp_held_phase_change: bool = False
+    drag_held_orographic: bool = False
+    # Per-species gains g_k in [0, 1] on the microphysics damping weight (see GAIN_SPECIES); empty = all 1.
+    species_gains: tuple[tuple[str, float], ...] = ()
+    preset: str = "default"
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.w_min) or self.w_min < 0.0 or self.w_min > 1.0:
@@ -182,6 +225,18 @@ class AdStabilizationPolicy:
         _validate_scales("phase1_scales", self.phase1_scales)
         _validate_scales("phase2_scales", self.phase2_scales)
         _validate_scales("pbl_scales", self.pbl_scales)
+        if self.preset not in STAB_PRESETS:
+            raise ValueError(f"preset={self.preset!r} must be one of {sorted(STAB_PRESETS)}")
+        seen = set()
+        for k, g in self.species_gains:
+            if k not in GAIN_SPECIES:
+                raise ValueError(f"species_gains[{k!r}]: not a damped species {GAIN_SPECIES}")
+            if k in seen:
+                raise ValueError(f"species_gains[{k!r}] given twice")
+            seen.add(k)
+            fg = float(g)
+            if not math.isfinite(fg) or fg < 0.0 or fg > 1.0:
+                raise ValueError(f"species_gains[{k!r}]={g!r} must be finite in [0.0, 1.0]")
         if not self.enabled:
             active = [
                 nm for nm in (
@@ -192,14 +247,33 @@ class AdStabilizationPolicy:
                     "satmedmf_held_massflux",
                     "satmedmf_damping",
                     "pool_f64_tracers",
+                    "noahmp_held_phase_change",
+                    "drag_held_orographic",
                 )
                 if getattr(self, nm)
             ]
+            if self.species_gains:
+                active.append("species_gains")
+            if self.preset != "default":
+                active.append(f"preset={self.preset}")
             if active or self.lagged_rate_scale != 1.0:
                 raise ValueError(
                     "AdStabilizationPolicy(enabled=False) cannot set active stabilization flags: "
                     + ", ".join(active + (["lagged_rate_scale!=1.0"] if self.lagged_rate_scale != 1.0 else []))
                 )
+
+    def gain(self, species: str) -> float:
+        """The trajectory-independent gain ``g_k`` on species ``k``'s damping weight (1.0 when none is set)."""
+        return _gain_of(self, species)
+
+    @classmethod
+    def from_preset(cls, name: str, env: Mapping[str, str] | None = None) -> "AdStabilizationPolicy":
+        """A named preset (``STAB_PRESETS``) as a policy, as ``WOOF_AD_STAB_PRESET=<name>`` gives it; ``env``
+        (default empty, not the process's) may override its parts.  ``AdStabilizationPolicy.from_preset("6h")``."""
+        if name not in STAB_PRESETS or name == "default":
+            raise ValueError(f"no stabilisation preset {name!r}; the presets are "
+                             + ", ".join(sorted(k for k in STAB_PRESETS if k != "default")))
+        return cls.from_env({**dict(env or {}), "WOOF_AD_STAB_PRESET": name})
 
     @classmethod
     def disabled(cls, *, telemetry: bool = False) -> "AdStabilizationPolicy":
@@ -208,14 +282,39 @@ class AdStabilizationPolicy:
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "AdStabilizationPolicy":
         e = os.environ if env is None else env
+        pr_raw = e.get("WOOF_AD_STAB_PRESET")
+        preset = str(pr_raw).strip().lower() if pr_raw is not None and str(pr_raw).strip() else "default"
+        if preset not in STAB_PRESETS:
+            raise ValueError(f"Invalid WOOF_AD_STAB_PRESET={pr_raw!r}; expected one of {sorted(STAB_PRESETS)}")
+        st_raw = e.get("WOOF_AD_STABILIZE")
+        st_set = st_raw is not None and bool(str(st_raw).strip())
         enabled = _env_bool(e, "WOOF_AD_STABILIZE", False)
+        if preset != "default":
+            # THE BREAKAGE THIS PREVENTS: a preset asked for beside an explicit WOOF_AD_STABILIZE=0 would be
+            # dropped without a word, and the run would report a 6 h setting it never used.
+            if st_set and not enabled:
+                raise ValueError(
+                    f"WOOF_AD_STAB_PRESET={preset} needs the stabilization on; WOOF_AD_STABILIZE={st_raw!r} "
+                    "turns it off (unset it or set it to 1)")
+            enabled = True
         telemetry = _env_bool(e, "WOOF_AD_TELEMETRY", enabled)
         if not enabled:
+            # THE BREAKAGE THIS PREVENTS: a held switch set without the stabilization would be ignored, and the
+            # run's derivative would be the exact one the user asked to replace.
+            for key in ("WOOF_AD_STAB_NOAHMP_HELD_PHASE_CHANGE", "WOOF_AD_STAB_DRAG_HELD_ORO"):
+                if _env_bool(e, key, False):
+                    raise ValueError(f"{key}=1 needs WOOF_AD_STABILIZE=1 (or WOOF_AD_STAB_PRESET=6h)")
             return cls(enabled=False, telemetry=telemetry)
         gp_raw = e.get("WOOF_AD_STAB_GRAD_PREC", "f64")
         gp = str(gp_raw).strip().lower() if gp_raw is not None and str(gp_raw).strip() else "f64"
         if gp not in ("f64", "f32", "auto"):
             raise ValueError(f"Invalid WOOF_AD_STAB_GRAD_PREC={gp_raw!r}; expected 'f64', 'f32', or 'auto'")
+        base = STAB_PRESETS[preset]
+        number_gain = _env_float(e, "WOOF_AD_STAB_NUMBER_GAIN", base["number_gain"], lo=0.0, hi=1.0)
+        precip_gain = _env_float(e, "WOOF_AD_STAB_PRECIP_GAIN", base["precip_gain"], lo=0.0, hi=1.0)
+        scale_mult = _env_float(e, "WOOF_AD_STAB_SCALE_MULT", base["scale_mult"], lo=1e-6, hi=1e6)
+        gains = tuple((k, number_gain) for k in NUMBER_SPECIES if number_gain != 1.0) + tuple(
+            (k, precip_gain) for k in PRECIP_SPECIES if precip_gain != 1.0)
         return cls(
             enabled=True,
             samf_held_massflux=_env_bool(e, "WOOF_AD_STAB_SAMF_HELD_MF", True),
@@ -225,11 +324,20 @@ class AdStabilizationPolicy:
             satmedmf_held_massflux=_env_bool(e, "WOOF_AD_STAB_PBL_HELD_MF", True),
             satmedmf_damping=_env_bool(e, "WOOF_AD_STAB_PBL_DAMP", True),
             coupled_moist_weight=_env_bool(e, "WOOF_AD_STAB_COUPLED_MOIST", True),
-            lagged_rate_scale=_env_float(e, "WOOF_AD_STAB_LAGGED_RATE_SCALE", 1.0, lo=0.0, hi=1.0),
+            lagged_rate_scale=_env_float(e, "WOOF_AD_STAB_LAGGED_RATE_SCALE", base["lagged_rate_scale"],
+                                         lo=0.0, hi=1.0),
             grad_precision=gp,
             pool_f64_tracers=_env_bool(e, "WOOF_AD_STAB_POOL_F64_TRACERS", True),
             w_min=_env_float(e, "WOOF_AD_STAB_W_MIN", 0.0, lo=0.0, hi=1.0),
             telemetry=telemetry,
+            phase1_scales=_scaled(DEFAULT_PHASE1_SCALES, scale_mult),
+            phase2_scales=_scaled(DEFAULT_PHASE2_SCALES, scale_mult),
+            pbl_scales=_scaled(DEFAULT_PBL_SCALES, scale_mult),
+            noahmp_held_phase_change=_env_bool(e, "WOOF_AD_STAB_NOAHMP_HELD_PHASE_CHANGE",
+                                               bool(base["noahmp_held_phase_change"])),
+            drag_held_orographic=_env_bool(e, "WOOF_AD_STAB_DRAG_HELD_ORO", bool(base["drag_held_orographic"])),
+            species_gains=gains,
+            preset=preset,
         )
 
     def cache_key(self) -> tuple:
@@ -250,6 +358,10 @@ class AdStabilizationPolicy:
             self.phase1_scales,
             self.phase2_scales,
             self.pbl_scales,
+            self.noahmp_held_phase_change,
+            self.drag_held_orographic,
+            self.species_gains,
+            self.preset,
         )
 
     def effective_modes(self, *, analytical_f32: bool) -> dict[str, str]:
@@ -261,8 +373,16 @@ class AdStabilizationPolicy:
                 "satmedmf": "exact",
                 "phase1": "exact",
                 "lagged_rate": "exact",
+                "noahmp": "exact",
+                "drag": "exact",
+                "species_gains": "none",
+                "preset": "default",
             }
         return {
+            "noahmp": "held_phase_change" if self.noahmp_held_phase_change else "exact",
+            "drag": "held_orographic" if self.drag_held_orographic else "exact",
+            "species_gains": (",".join(f"{k}={g:g}" for k, g in self.species_gains) or "none"),
+            "preset": self.preset,
             "samf": "held_massflux" if self.samf_held_massflux else "exact",
             "tempo": (
                 ("increment_damping" if self.tempo_increment_damping else "exact")
@@ -300,6 +420,10 @@ class AdStabilizationPolicy:
             "phase1_scales": dict(self.phase1_scales),
             "phase2_scales": dict(self.phase2_scales),
             "pbl_scales": dict(self.pbl_scales),
+            "noahmp_held_phase_change": self.noahmp_held_phase_change,
+            "drag_held_orographic": self.drag_held_orographic,
+            "species_gains": dict(self.species_gains),
+            "preset": self.preset,
         }
 
 
@@ -363,6 +487,12 @@ def compute_phase1_weights(
         t64 = xp.asarray(arr, dtype=xp.float64)
         weights[k] = _smooth_weight((t64 / float(s)) ** 2, policy.w_min, xp)
 
+    # per-species gains: a new array per key (the coupled keys share one weight array, never scaled in place)
+    for sp, g in policy.species_gains:
+        key = "d" + sp
+        if key in weights and float(g) != 1.0:
+            weights[key] = float(g) * weights[key]
+
     return weights
 
 
@@ -422,8 +552,10 @@ def apply_phase2_damping_tl(
     raw_out: Mapping[str, Any],
     w_mp: Any,
     w_sfc: Any,
+    gains: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
-    """Exact linear paired Phase-2 TL damping ``L = B + W (J - B)`` with safe zero endpoints."""
+    """Exact linear paired Phase-2 TL damping ``L = B + W (J - B)`` with safe zero endpoints; species ``k`` uses
+    ``W_k = g_k W`` when ``gains`` names it (``g_k = 0``: the species' tangent passes through unchanged)."""
     if w_mp is None:
         return dict(raw_out)
     xp = _xp_of(w_mp) if type(w_mp).__module__.startswith("cupy") else _xp_of(raw_out["theta"])
@@ -434,7 +566,9 @@ def apply_phase2_damping_tl(
     dq_out = {}
     for k, v in raw_out["species"].items():
         dq0_64 = xp.asarray(dspecies0[k], dtype=xp.float64)
-        dq_out[k] = _safe_mul(one_m, dq0_64, xp) + _safe_mul(w, xp.asarray(v, dtype=xp.float64), xp)
+        g = float((gains or {}).get(k, 1.0))
+        wk, one_mk = (w, one_m) if g == 1.0 else (g * w, 1.0 - g * w)
+        dq_out[k] = _safe_mul(one_mk, dq0_64, xp) + _safe_mul(wk, xp.asarray(v, dtype=xp.float64), xp)
     ws = xp.asarray(w_sfc, dtype=xp.float64) if w_sfc is not None else xp.min(w, axis=0)
     dsfc_out = {k: _safe_mul(ws, xp.asarray(v, dtype=xp.float64), xp) for k, v in raw_out["surface"].items()}
     return {"theta": dth_out, "species": dq_out, "surface": dsfc_out}
@@ -446,8 +580,10 @@ def apply_phase2_damping_ad_split(
     asurface: Mapping[str, Any] | None,
     w_mp: Any,
     w_sfc: Any,
+    gains: Mapping[str, float] | None = None,
 ) -> tuple[Any, dict[str, Any], dict[str, Any], Any, dict[str, Any]]:
-    """Exact algebraic transpose of :func:`apply_phase2_damping_tl` with host/device normalization."""
+    """Exact algebraic transpose of :func:`apply_phase2_damping_tl` (same ``gains``) with host/device
+    normalization."""
     xp = _xp_of(w_mp) if (w_mp is not None and type(w_mp).__module__.startswith("cupy")) else _xp_of(atheta)
     at64 = xp.asarray(atheta, dtype=xp.float64)
     aq64 = {k: xp.asarray(v, dtype=xp.float64) for k, v in aspecies.items()}
@@ -459,8 +595,12 @@ def apply_phase2_damping_ad_split(
     ws = xp.asarray(w_sfc, dtype=xp.float64) if w_sfc is not None else xp.min(w, axis=0)
     at_j = _safe_mul(w, at64, xp)
     at_byp = _safe_mul(one_m, at64, xp)
-    aq_j = {k: _safe_mul(w, v, xp) for k, v in aq64.items()}
-    aq_byp = {k: _safe_mul(one_m, v, xp) for k, v in aq64.items()}
+    aq_j, aq_byp = {}, {}
+    for k, v in aq64.items():
+        g = float((gains or {}).get(k, 1.0))
+        wk, one_mk = (w, one_m) if g == 1.0 else (g * w, 1.0 - g * w)
+        aq_j[k] = _safe_mul(wk, v, xp)
+        aq_byp[k] = _safe_mul(one_mk, v, xp)
     asfc_j = {k: _safe_mul(ws, xp.asarray(v, dtype=xp.float64), xp) for k, v in asfc_in.items()}
     return at_j, aq_j, asfc_j, at_byp, aq_byp
 

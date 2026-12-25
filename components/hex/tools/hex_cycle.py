@@ -113,7 +113,7 @@ def render_frame(args, ready: dict, timeline: Timeline, init: Path, start: str) 
     command = ["nice", "-n", "5", sys.executable, "-m", "woof.hex.cli", "render", "--history", str(history),
                "--mesh", str(args.mesh_dir / "ordered.static.nc"), "--init", str(init),
                "--out", str(args.work / "maps"), "--scratch", str(scratch), "--products", args.products,
-               "--window", "mesh", "--size", args.size, "--simulation-start", start, "--nc-format", "cdf5",
+               "--window", "mesh", "--size", args.size, "--simulation-start", start, "--nc-format", "netcdf4",
                "--label", args.label]
     if args.convert_exe:
         command += ["--convert-exe", str(args.convert_exe)]

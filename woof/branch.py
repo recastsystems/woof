@@ -44,18 +44,25 @@ The three things the door guarantees, in order:
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import datetime as _datetime
 import hashlib
 import json
 import os
 import tomllib
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-from woof.core.model import (RESTART_TOLERATED_DOMAIN_FIELDS,
+from woof.checkpoint_identity import CONFIG_DIAGNOSTIC_FIELDS
+from woof.core.model import (ADAPTIVE_POLICY_RUN_FIELDS,
+                              RESTART_STEP_DOMAIN_FIELDS,
+                              RESTART_STEP_RUN_FIELDS,
+                              RESTART_TOLERATED_DOMAIN_FIELDS,
                               RESTART_TOLERATED_EXPERIMENT_FIELDS,
-                              RESTART_TOLERATED_RUN_FIELDS)
+                              RESTART_TOLERATED_RUN_FIELDS,
+                              without_fixed_step)
 
 #: The branched configuration, written into the new run directory.  It is
 #: that run's authority: `woof branch` dispatches through the ordinary
@@ -145,7 +152,7 @@ if _unspelled:
 #: The sentence the refusals and ``--help`` both print.  One list, so the
 #: door and its documentation cannot drift.
 CHANGEABLE_SETTINGS = (
-    "run_seconds, restart_interval_s, acknowledgements, relocation.*, "
+    "run_seconds, time_step (a fixed-step run's, in seconds), restart_interval_s, acknowledgements, relocation.*, "
     "tiles.*, devices.*, output.*, simulated_radar.*, domain.<grid_id>.history_interval_s, "
     "domain.<grid_id>.history_begin_s, domain.<grid_id>.history_end_s, "
     "domain.<grid_id>.tiles.*, domain.<grid_id>.output.*, "
@@ -158,15 +165,6 @@ CHANGEABLE_SETTINGS = (
 _KNOWN_TABLES = ("experiment", "shared", "projection", "domain",
                  "relocation", "perturbation", "tiles", "devices", "output", "simulated_radar",
                  "fetch", "case_data", "static", "ingest", "physics_params")
-
-#: Tables whose string values name files on disk, resolved by
-#: :func:`woof.experiment.load_experiment` against the CONFIG FILE's own
-#: directory.  A branched config lives in the new run folder, so every
-#: relative declaration in these tables is rebased to the source config's
-#: directory on the way out -- otherwise a branch of a working config
-#: points at nothing and the run dies in the fetch stage.
-_PATH_TABLES = ("case_data", "static", "ingest")
-
 
 # ---------------------------------------------------------------------------
 # Why each pinned setting is pinned
@@ -184,9 +182,9 @@ _GEOMETRY_REASON = (
     "stores, so restoring that state onto a different grid is not a "
     "restart -- the array manifest itself would not match")
 _CLOCK_REASON = (
-    "the timestep decides which model instant the checkpoint IS, so a "
-    "branch that changed it would resume the state at a time it was "
-    "never integrated to")
+    "it fixes the instants the checkpoint's domains stand at.  The step "
+    "itself may change: --set time_step=SECONDS sets the outermost "
+    "domain's, and the nests follow by their ratios")
 _PHYSICS_REASON = (
     "the checkpoint stores state the configured physics wrote; under a "
     "different scheme the restore would carry fields the new scheme "
@@ -318,6 +316,58 @@ def _domain_index(raw: Mapping[str, Any], spelling: str,
         f"configuration does not declare; it has {declared}")
 
 
+def _step_override(spelling: str, value: Any, raw: Mapping[str, Any]) -> Override:
+    """``time_step=SECONDS``, the outermost domain's; the nests follow it."""
+
+    try:
+        step = Fraction(str(value))
+    except (ValueError, ZeroDivisionError):
+        step = Fraction(0)
+    if step <= 0 or step.denominator > 1000:
+        raise ValueError(
+            f"`{spelling}={value}` is not a time step: give seconds above 0, "
+            "for example time_step=12 or time_step=7.5")
+    domains = raw.get("domain")
+    domains = domains if isinstance(domains, list) else []
+    shared = raw.get("shared") if isinstance(raw.get("shared"), Mapping) else {}
+    for index, domain in enumerate(domains):
+        if not isinstance(domain, Mapping) or domain.get("parent_id", 0) != 0:
+            continue
+        if domain.get("use_adaptive_time_step", shared.get("use_adaptive_time_step")):
+            raise ValueError(
+                "this run chooses its own time step (use_adaptive_time_step = "
+                "true) and goes on from the checkpoint at the one it had "
+                "reached, so time_step would change nothing. To hold it "
+                "shorter, lower max_time_step or target_cfl in the "
+                "configuration and continue with woof resume")
+        return Override(spelling=spelling, path=("time_step",),
+                        target=("domain", index, "time_step"), value=step)
+    raise ValueError(
+        f"`{spelling}` needs a [[domain]] table with parent_id = 0, and the "
+        "configuration declares none")
+
+
+def _apply_override(raw: dict, override: Override) -> Any:
+    """Write one edit into ``raw`` and return the value it replaced."""
+
+    before = _read(raw, override.target)
+    if override.path != ("time_step",):
+        _write_into(raw, override.target, override.value)
+        return before
+    domain = _read(raw, override.target[:-1])
+    fraction = Fraction(int(domain.get("time_step_fract_num", 0) or 0),
+                        int(domain.get("time_step_fract_den", 1) or 1))
+    whole, rest = divmod(override.value, 1)
+    # A `dt` or fraction left beside the new step would contradict it.
+    for name in ("dt", "time_step_fract_num", "time_step_fract_den"):
+        domain.pop(name, None)
+    domain["time_step"] = int(whole)
+    if rest:
+        domain["time_step_fract_num"] = rest.numerator
+        domain["time_step_fract_den"] = rest.denominator
+    return float(Fraction(int(before or 0)) + fraction)
+
+
 def parse_setting(text: str, raw: Mapping[str, Any]) -> Override:
     """One ``KEY=VALUE`` setting, classified against the restart contract.
 
@@ -339,6 +389,9 @@ def parse_setting(text: str, raw: Mapping[str, Any]) -> Override:
             "TOML key, for example --set relocation.follow.threshold=40")
     value = _parse_value(literal.strip())
     head = path[0]
+
+    if path == ("time_step",):
+        return _step_override(spelling, value, raw)
 
     if head == "domain":
         if len(path) < 3:
@@ -422,61 +475,15 @@ def _jsonable(value: Any) -> Any:
 
 
 def _rebase_declared_paths(raw: dict, base_dir: Path) -> list[dict]:
-    """Make every relative declared input absolute against ``base_dir``."""
+    """Make every relative declared input absolute against ``base_dir``.
 
-    rebased: list[dict] = []
+    The walk is :func:`woof.case_data.rebase_declared_paths`: preparation
+    (``woof.case_data.inputs_named_in_full``) needs it too, and the
+    preparation package ships without this module.
+    """
+    from woof.case_data import rebase_declared_paths
 
-    def walk(node: Any, trail: tuple[str, ...]) -> None:
-        if isinstance(node, dict):
-            for key, value in list(node.items()):
-                if isinstance(value, str):
-                    moved = _rebase(value, base_dir)
-                    if moved is not None:
-                        node[key] = moved
-                        rebased.append({
-                            "setting": ".".join((*trail, key)),
-                            "from": value, "to": moved})
-                elif isinstance(value, list):
-                    for index, item in enumerate(value):
-                        if isinstance(item, str):
-                            moved = _rebase(item, base_dir)
-                            if moved is not None:
-                                value[index] = moved
-                                rebased.append({
-                                    "setting":
-                                        f"{'.'.join((*trail, key))}[{index}]",
-                                    "from": item, "to": moved})
-                        else:
-                            walk(item, (*trail, key))
-                else:
-                    walk(value, (*trail, key))
-
-    for table in _PATH_TABLES:
-        if isinstance(raw.get(table), dict):
-            walk(raw[table], (table,))
-    parameters = raw.get("physics_params")
-    if isinstance(parameters, dict) and isinstance(parameters.get("set"), str):
-        value = parameters["set"]
-        moved = _rebase(value, base_dir)
-        if moved is not None:
-            parameters["set"] = moved
-            rebased.append({"setting": "physics_params.set",
-                            "from": value, "to": moved})
-    return rebased
-
-
-def _rebase(value: str, base_dir: Path) -> str | None:
-    """``value`` as an absolute path, or None when it is not a path here."""
-
-    if not value:
-        return None
-    candidate = Path(value)
-    if candidate.is_absolute():
-        return None
-    resolved = (base_dir / candidate)
-    if not resolved.exists():
-        return None
-    return str(resolved.resolve())
+    return rebase_declared_paths(raw, base_dir)
 
 
 # ---------------------------------------------------------------------------
@@ -485,6 +492,195 @@ def _rebase(value: str, base_dir: Path) -> str | None:
 
 from woof.toml_document import emit_experiment_toml
 from woof.ensemble.physical_fields import sha256_of_file as _sha256
+
+
+# ---------------------------------------------------------------------------
+# A prepared run: `woof go`'s, whose inputs are a sealed bundle
+# ---------------------------------------------------------------------------
+
+#: Where a ``woof go`` run folder keeps the checkpoints a branch reads,
+#: relative to the folder its user names.
+_GO_CHECKPOINT_FOLDERS = ("chain/run", "forecast/chain/run", "run",
+                          "chain/run-attempt-*/run")
+
+#: The forecast's folder inside a prepared branch's ``--outdir``.
+BRANCH_FORECAST_FOLDER = "forecast"
+
+#: Domain fields a checkpoint does not bind besides the tolerance table's
+#: names: ``restart_identity_payload`` drops them by name.
+_UNBOUND_DOMAIN_TABLES = ("tiles", "output", "full_history_interval_s",
+                          "quicklook_output")
+
+
+@dataclass(frozen=True)
+class PreparedParent:
+    """What a ``woof go`` run's checkpoint was written from."""
+
+    prepared_root: Path
+    wps_namelist: Path | None
+    bound_config: Path       # the config the bundle's digests name
+    run_config: Path         # the config whose settings the run integrated
+
+
+def add_branch_config_argument(parser) -> None:
+    """``--branch-config``, the prepared runners' half of ``woof branch``."""
+
+    parser.add_argument(
+        "--branch-config", type=Path, default=None, metavar="TOML",
+        help="a woof branch copy of --experiment-config: the settings a "
+             "restart may change (run length, history cadence, [output], "
+             "[relocation], [tiles]) are taken from it; every other setting "
+             "must equal the bound config's")
+
+
+def _bound_identity(exp) -> dict:
+    """What a checkpoint binds of ``exp``: the restore's own rules.
+
+    The restart identity without a fixed step and without the output-only
+    diagnostics (``nwp_diagnostics``, ``uh_layers``, HAILCAST and the rest of
+    ``CONFIG_DIAGNOSTIC_FIELDS``), which :mod:`woof.io.restart` lets a
+    restart switch.  The controller settings of an adaptive clock have left
+    the identity already.
+    """
+
+    from woof.core.model import restart_identity_payload
+
+    payload = _jsonable(without_fixed_step(restart_identity_payload(exp)))
+    for domain in payload.get("domains") or ():
+        run = domain.get("run") if isinstance(domain, dict) else None
+        if isinstance(run, dict):
+            for name in CONFIG_DIAGNOSTIC_FIELDS:
+                run.pop(name, None)
+    return payload
+
+
+def is_branch_of(config: str | Path, bound_config: str | Path) -> bool:
+    """Whether ``config`` differs from ``bound_config`` only where a restart may."""
+
+    from woof.experiment import load_experiment
+
+    try:
+        one, two = (_encode(_bound_identity(load_experiment(path)))
+                    for path in (bound_config, config))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return one == two
+
+
+def adopt_branch(exp, branch_config, *, bound_config):
+    """``exp`` with the settings a restart may change taken from a branch.
+
+    ``bound_config`` is the experiment a prepared bundle is bound to by
+    digest and ``branch_config`` a ``woof branch`` copy of it.  The two
+    must carry one restart identity payload; anything else would restore a
+    checkpoint into another experiment.
+    """
+
+    from woof.experiment import load_experiment
+
+    bound = load_experiment(bound_config)
+    branched = load_experiment(branch_config)
+    before, after = _bound_identity(bound), _bound_identity(branched)
+    if _encode(before) != _encode(after):
+        raise ValueError(
+            f"{branch_config} is not a branch of {bound_config}: "
+            f"{', '.join(_differing(before, after))} differ(s), and a "
+            "checkpoint binds them. Changeable from a checkpoint: "
+            f"{CHANGEABLE_SETTINGS}")
+    source = {dc.grid_id: dc for dc in branched.domains}
+
+    def taken(holder, names, item):
+        known = {field.name for field in dataclasses.fields(item)}
+        return {name: getattr(holder, name) for name in names if name in known}
+
+    domains = tuple(
+        dataclasses.replace(
+            dc, **taken(source[dc.grid_id],
+                        (*RESTART_TOLERATED_DOMAIN_FIELDS,
+                         *RESTART_STEP_DOMAIN_FIELDS,
+                         *_UNBOUND_DOMAIN_TABLES), dc),
+            run=dataclasses.replace(
+                dc.run, **taken(source[dc.grid_id].run,
+                                (*RESTART_TOLERATED_RUN_FIELDS,
+                                 *RESTART_STEP_RUN_FIELDS,
+                                 *CONFIG_DIAGNOSTIC_FIELDS,
+                                 *(ADAPTIVE_POLICY_RUN_FIELDS
+                                   if dc.run.use_adaptive_time_step
+                                   else ())), dc.run)))
+        for dc in exp.domains)
+    return dataclasses.replace(
+        exp, domains=domains,
+        **taken(branched, RESTART_TOLERATED_EXPERIMENT_FIELDS, exp))
+
+
+def _checkpoint_folder(parent_run: Path) -> Path:
+    """The folder of ``parent_run`` that holds its checkpoints."""
+
+    def holds(folder: Path) -> bool:
+        return next(folder.glob("gpuwmrst_d*.npz"), None) is not None
+
+    if holds(parent_run):
+        return parent_run
+    # The folder go was given (one stamped run folder per launch) or the
+    # stamped folder itself; the newest launch that has a checkpoint wins.
+    for root in (parent_run, *sorted(parent_run.glob("run-*"), reverse=True)):
+        for relative in _GO_CHECKPOINT_FOLDERS:
+            for folder in sorted(root.glob(relative), reverse=True):
+                if folder.is_dir() and holds(folder):
+                    return folder
+    return parent_run
+
+
+def _prepared_parent(config: Path, checkpoint: Path) -> PreparedParent:
+    """The bundle and configuration ``checkpoint``'s ``woof go`` run used."""
+
+    from woof.go_cli import _checkpoint_go_run_bindings, _checkpoint_run_bindings
+
+    found = argparse.Namespace(restart=checkpoint, prepared_root=None,
+                               wps_namelist=None, bound_config=None)
+    run_config = (_checkpoint_run_bindings(found, config)
+                  or _checkpoint_go_run_bindings(found, config, finished_ok=True))
+    if run_config is None or found.prepared_root is None:
+        raise ValueError(
+            f"{config} takes its inputs from a prepared bundle (it has no "
+            f"[case_data]), and no woof go run folder above {checkpoint} "
+            "records which bundle that run used, so a new run from this "
+            "checkpoint has nothing to read. Next: name a checkpoint inside "
+            "the folder woof go wrote (--from-run RUNFOLDER).")
+    return PreparedParent(
+        prepared_root=Path(found.prepared_root),
+        wps_namelist=(None if found.wps_namelist is None
+                      else Path(found.wps_namelist)),
+        bound_config=Path(found.bound_config or run_config).resolve(),
+        run_config=Path(run_config).resolve())
+
+
+def _check_prepared_window(prepared: PreparedParent, checkpoint: Path,
+                           run_seconds: float) -> None:
+    """Refuse a branch its bundle's boundaries or its checkpoint cannot run."""
+
+    from woof.go_cli import _checkpoint_header
+    from woof.stage_cli import resolve_bundle
+
+    payload = resolve_bundle(prepared.prepared_root).get("payload") or {}
+    hours, offsets = payload.get("forcing_hours"), payload.get("forcing_offsets_seconds")
+    end = (float(hours[-1]) * 3600.0 if hours else
+           float(offsets[-1]) if offsets else None)
+    if end is not None and run_seconds > end:
+        raise ValueError(
+            f"run_seconds = {run_seconds:g} asks for {run_seconds / 3600:g} h, "
+            f"and the run's prepared boundaries end at {end / 3600:g} h; a "
+            f"branch reads the same bundle. Next: --set run_seconds={end:g} "
+            "or less, or start a longer forecast with woof go.")
+    elapsed = _checkpoint_header(checkpoint).get("elapsed_seconds")
+    if isinstance(elapsed, (int, float)) and elapsed >= run_seconds:
+        raise ValueError(
+            f"{checkpoint.name} is at {elapsed / 3600:g} h and the branch "
+            f"stops at {run_seconds / 3600:g} h, so nothing is left to "
+            "forecast. A run keeps only the newest checkpoint unless told "
+            "otherwise. Next: --from an earlier checkpoint (launch with "
+            "--keep-checkpoints N, 0 for every one), or a longer "
+            "--set run_seconds=N inside the prepared window.")
 
 
 # ---------------------------------------------------------------------------
@@ -505,6 +701,8 @@ class BranchPlan:
     manifest_path: Path
     receipt: Mapping[str, Any]
     manifest: Mapping[str, Any]
+    #: Set for a ``woof go`` run: its prepared inputs, which the branch reads.
+    prepared: PreparedParent | None = None
 
 
 def _publish(path: Path, encoded: bytes) -> None:
@@ -626,24 +824,42 @@ def prepare_branch(*, config: str | Path, outdir: str | Path,
                 "the --outdir of the run being branched from")
     outdir = Path(outdir).resolve()
     _check_target(outdir, parent_run)
+    launched = config
+    if "case_data" not in tomllib.loads(config.read_text(encoding="utf-8")):
+        # A `woof go` run: its checkpoints sit below the folder its user
+        # names, and it read a prepared bundle rather than declared inputs.
+        parent_run = _checkpoint_folder(parent_run)
 
     resolution = resolve_resume_checkpoint(parent_run, checkpoint_spec,
                                            config=config)
     checkpoint = Path(resolution.checkpoint).resolve()
+    prepared = None
+    if "case_data" not in tomllib.loads(config.read_text(encoding="utf-8")):
+        prepared = _prepared_parent(config, checkpoint)
+        # The settings the run integrated, which is what the checkpoint holds.
+        config = prepared.run_config
 
     source_text = config.read_text(encoding="utf-8")
     raw = tomllib.loads(source_text)
     overrides = [parse_setting(text, raw) for text in settings]
 
     branched_raw = tomllib.loads(source_text)
+    if prepared is not None and config != launched:
+        # The copy a preparation publishes can lack the launch's execution
+        # and output tables (the HRRR preparer writes none of them); the run
+        # took them from the launched config, so the branch does too.
+        launched_raw = tomllib.loads(launched.read_text(encoding="utf-8"))
+        for table in ("tiles", "devices", "output", "simulated_radar"):
+            if table in launched_raw and table not in branched_raw:
+                branched_raw[table] = launched_raw[table]
     stamped: list[dict] = []
     for override in overrides:
-        before = _read(branched_raw, override.target)
-        _write_into(branched_raw, override.target, override.value)
+        before = _apply_override(branched_raw, override)
         stamped.append({
             "setting": override.spelling,
             "from": _jsonable(before),
-            "to": _jsonable(override.value),
+            "to": _jsonable(float(override.value) if isinstance(
+                override.value, Fraction) else override.value),
             "tolerated_by": "woof.core.model.restart_identity_payload"})
     rebased = _rebase_declared_paths(branched_raw, config.parent)
     text = emit_experiment_toml(branched_raw)
@@ -666,10 +882,10 @@ def prepare_branch(*, config: str | Path, outdir: str | Path,
     try:
         _publish(config_path, text.encode("utf-8"))
         branched_experiment = load_experiment(config_path)
-        parent_payload = _encode(_jsonable(
-            restart_identity_payload(load_experiment(config))))
-        branched_payload = _encode(_jsonable(
-            restart_identity_payload(branched_experiment)))
+        parent_payload = _encode(_jsonable(without_fixed_step(
+            restart_identity_payload(load_experiment(config)))))
+        branched_payload = _encode(_jsonable(without_fixed_step(
+            restart_identity_payload(branched_experiment))))
         if parent_payload != branched_payload:
             moved = _differing(json.loads(parent_payload),
                                json.loads(branched_payload))
@@ -680,6 +896,9 @@ def prepare_branch(*, config: str | Path, outdir: str | Path,
                 "refuse the restore, so the branch is refused here "
                 "instead; changeable from a checkpoint: "
                 f"{CHANGEABLE_SETTINGS}")
+        if prepared is not None:
+            _check_prepared_window(prepared, checkpoint,
+                                   float(branched_experiment.run_seconds))
     except BaseException:
         config_path.unlink(missing_ok=True)
         if created_dir:
@@ -697,7 +916,15 @@ def prepare_branch(*, config: str | Path, outdir: str | Path,
             _datetime.timezone.utc).replace(microsecond=0).isoformat(),
         "parent": {
             "run_directory": str(parent_run),
-            "config": {"path": str(config), "sha256": _sha256(config)},
+            "config": {"path": str(launched), "sha256": _sha256(launched)},
+            **({} if prepared is None else {"prepared": {
+                "prepared_root": str(prepared.prepared_root),
+                "wps_namelist": (None if prepared.wps_namelist is None
+                                 else str(prepared.wps_namelist)),
+                "bound_config": {"path": str(prepared.bound_config),
+                                 "sha256": _sha256(prepared.bound_config)},
+                "run_config": {"path": str(prepared.run_config),
+                               "sha256": _sha256(prepared.run_config)}}}),
             "checkpoint": {
                 "path": str(checkpoint),
                 "sha256": _sha256(checkpoint),
@@ -730,9 +957,9 @@ def prepare_branch(*, config: str | Path, outdir: str | Path,
     _publish(manifest_path, _encode(manifest))
     return BranchPlan(outdir=outdir, config_path=config_path,
                       checkpoint=checkpoint, parent_run=parent_run,
-                      parent_config=config, receipt_path=receipt_path,
+                      parent_config=launched, receipt_path=receipt_path,
                       manifest_path=manifest_path, receipt=receipt,
-                      manifest=manifest)
+                      manifest=manifest, prepared=prepared)
 
 
 def _differing(parent: Mapping[str, Any],
@@ -765,9 +992,10 @@ def register_cli(subparsers: argparse._SubParsersAction) -> None:
     branch.add_argument(
         "--from-run", dest="from_run", type=Path, default=None,
         metavar="RUNDIR",
-        help="the source run's output directory -- where its "
-             "gpuwmrst_*.npz checkpoints are.  Optional only when --from "
-             "names a checkpoint file explicitly")
+        help="the source run's output directory: woof run's --outdir, or "
+             "the run folder woof go wrote (the checkpoints below it are "
+             "found).  Optional only when --from names a checkpoint file "
+             "explicitly")
     branch.add_argument(
         "--from", dest="from_checkpoint", default="latest",
         metavar="CKPT|latest",
@@ -791,9 +1019,62 @@ def register_cli(subparsers: argparse._SubParsersAction) -> None:
              "first step a what-if screen shows before committing a card")
 
 
+#: Flags of `woof run`'s supervisor that a prepared branch, which runs as
+#: `woof go --restart` does, reads nowhere: refused before anything is
+#: written.  ``(flag, attribute, value that means "not given")``.
+_RUN_ONLY_FLAGS = (
+    ("--no-supervise", "no_supervise", False), ("--gpu-uuid", "gpu_uuid", None),
+    ("--supervisor-max-restarts", "supervisor_max_restarts", 3),
+    ("--prep-timeout", "prep_timeout", None),
+    ("--allow-shared-gpu", "allow_shared_gpu", False),
+    ("--health-debug", "health_debug", False),
+    ("--directory-input-hash", "directory_input_hash", None),
+    ("--members", "members", None))
+
+
+def _refuse_run_only_flags(args: argparse.Namespace) -> None:
+    given = [flag for flag, name, absent in _RUN_ONLY_FLAGS
+             if getattr(args, name, absent) not in (absent, None)]
+    if not given:
+        return
+    if "case_data" in tomllib.loads(
+            Path(args.config).read_text(encoding="utf-8")):
+        return
+    raise ValueError(
+        f"{', '.join(given)} set(s) how woof run supervises a [case_data] "
+        "forecast, and a branch of a woof go run is driven by woof go. "
+        "Next: drop it; CUDA_VISIBLE_DEVICES picks the card.")
+
+
+def go_command(plan: BranchPlan, args: argparse.Namespace) -> list[str]:
+    """The ``woof go`` command that runs a prepared branch."""
+
+    prepared = plan.prepared
+    assert prepared is not None
+    command = ["go", str(plan.config_path), "--restart", str(plan.checkpoint),
+               "--prepared-root", str(prepared.prepared_root),
+               "--bound-config", str(prepared.bound_config),
+               "--outdir", str(plan.outdir / BRANCH_FORECAST_FOLDER),
+               "--run-stamp", "off"]
+    if prepared.wps_namelist is not None:
+        command += ["--wps-namelist", str(prepared.wps_namelist)]
+    for flag, name in (("--output-config", "output_config"),
+                       ("--output-format", "output_format"),
+                       ("--icechunk-store", "icechunk_store")):
+        if getattr(args, name, None) is not None:
+            command += [flag, str(getattr(args, name))]
+    for flag, name in (("--no-memory-gate", "no_memory_gate"),
+                       ("--explain", "explain")):
+        if getattr(args, name, False):
+            command.append(flag)
+    return command
+
+
 def prepare_branch_from_cli(args: argparse.Namespace) -> BranchPlan:
     """Run the door for one parsed command line and say what it did."""
 
+    if Path(args.config).is_file():
+        _refuse_run_only_flags(args)
     plan = prepare_branch(config=args.config, outdir=args.outdir,
                           from_run=args.from_run,
                           checkpoint_spec=args.from_checkpoint,
@@ -814,5 +1095,6 @@ def prepare_branch_from_cli(args: argparse.Namespace) -> BranchPlan:
 __all__ = ["BRANCHED_CONFIG_NAME", "BRANCH_MANIFEST_NAME",
            "BRANCH_MANIFEST_SCHEMA", "BRANCH_RECEIPT_NAME",
            "BRANCH_RECEIPT_SCHEMA", "BranchPlan", "CHANGEABLE_SETTINGS",
-           "Override", "emit_experiment_toml", "parse_setting",
+           "Override", "PreparedParent", "add_branch_config_argument",
+           "adopt_branch", "emit_experiment_toml", "go_command", "parse_setting",
            "prepare_branch", "prepare_branch_from_cli", "register_cli"]

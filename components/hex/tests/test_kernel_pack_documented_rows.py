@@ -7,6 +7,7 @@ by a specialised source no generic declaration carries, and the recipe merge dro
 """
 from __future__ import annotations
 
+import importlib
 import json
 from pathlib import Path
 import re
@@ -16,6 +17,7 @@ import pytest
 from woof.hex import assets
 from woof.hex.cuda_backend import aot_build
 from woof.hex.cuda_shape import specialize
+from site_support import absent_or_skip
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "../../woof/hex/data"
@@ -81,14 +83,40 @@ def test_the_pack_builder_compiles_every_documented_shape_module(mode):
     assert not lacking, f"the pack builder's inventory lacks: {lacking}"
 
 
-@pytest.mark.parametrize("name", ["kernel-pack-cuda12.json", "kernel-pack-cuda13.0.json", "kernel-pack-cuda13.2.json",
-                                  "kernel-pack-cuda13.4.59.json", "kernel-pack-cuda13.4.json", "kernel-pack-cuda13.json"])
+@pytest.mark.parametrize("name", ["kernel-pack-cuda12.json", "kernel-pack-cuda13.4.json"])
 def test_the_shipped_pack_holds_every_documented_shape_module(name):
     pin = assets.load_pins()["assets"][name]
     path = assets.checkout_asset(name) or assets.asset_path(name, pin)
     if not path.is_file():
-        pytest.skip("optional release-asset check needs staged or private checkout packs")
+        absent_or_skip(name, f"woof hex fetch-assets --only {name}")
     assets.verify(path, pin)
     held = {entry["arguments"].get("module_key") for entry in json.loads(path.read_text())["entries"]}
     wanted = {row["module_key"] for row in aot_build.shape_inventory("fast")}
     assert not wanted - held, sorted(wanted - held)
+
+
+def test_a_moving_run_finds_its_shape_modules_for_any_region():
+    """THE BREAKAGE (0.7.15's candidate): the packs held no shape module of a moving run, and its first one compiled
+    fourteen on the card, spread over the run.  Their texts name no mesh size, so one table serves every region."""
+    from woof.hex.cuda_shape import MESH_SIZES
+
+    asked = aot_build.moving_shapes(_census())
+    assert {dict(row["dimensions"])["nlev"] for row in asked} == {55, 59}
+    assert not [row for row in asked if MESH_SIZES & set(dict(row["dimensions"]))]
+    packed = {row["source_sha256"]: row for row in aot_build.shape_inventory("fast")}
+    for row in asked:
+        generic = importlib.import_module(row["module"])._CUDA_SOURCE
+        held = packed[aot_build.source_hash(specialize(generic, row["kernel"], tuple(row["dimensions"]))[0])]
+        # hrrrv5 asks for them through the physics carrier's cache, the default suite by module name.
+        assert (held.get("compiler_route") == "direct-nvrtc") == (dict(row["dimensions"])["nlev"] == 59)
+
+
+@pytest.mark.parametrize("name", ["compiler-recipes.json", "compiler-recipes-cuda12.json"])
+def test_every_listed_cupy_kernel_is_in_the_form_of_the_release_the_packs_are_built_with(name):
+    # A row recorded under CuPy 14.3 (no include folders, a fifth CArray argument) does not compile in the pack build.
+    rows = json.loads((ROOT / "../../woof/hex/data" / name).read_text())
+    cupy = [row for row in rows if "#include <cupy/" in row["source"]]
+    assert cupy
+    for row in cupy:
+        assert "-I@SITE@/cupy/_core/include" in row["options"], row["source"][:400]
+        assert not re.search(r"CArray<[^<>]*, \d+, [01], [01], ", row["source"]), row["source"][:400]

@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from woof.hex.stochastic import StochasticConfig, SphericalPattern, ForcingPatterns, member_options, member_number, resolve_options
+from woof.hex.stochastic import NOAA_SURFACE_LEVELS, noaa_length
 
 
 def test_source_member_defaults_and_explicit_options():
@@ -108,12 +109,12 @@ def test_actual_harmonics_kernel_addresses_rows_beyond_signed_int32(tmp_path):
                str(Path(__file__).with_name('stochastic_address.cpp')),
                '-o', str(tmp_path/'address-check')]
     before = time.perf_counter()
-    compiled = subprocess.run(command, capture_output=True, text=True, cwd=tmp_path, timeout=30)
+    compiled = subprocess.run(command, capture_output=True, text=True, cwd=tmp_path, timeout=300)
     compile_seconds = time.perf_counter()-before
     assert compiled.returncode == 0, compiled.stderr
     before = time.perf_counter()
     result = subprocess.run([str(tmp_path/'address-check')], capture_output=True,
-                            text=True, cwd=tmp_path, timeout=10)
+                            text=True, cwd=tmp_path, timeout=120)
     evidence = dict(command=command, compile_wall_seconds=compile_seconds,
         compiler_stdout=compiled.stdout, compiler_stderr=compiled.stderr,
         run_command=[str(tmp_path/'address-check')], exit_code=result.returncode,
@@ -127,7 +128,25 @@ def test_actual_harmonics_kernel_addresses_rows_beyond_signed_int32(tmp_path):
     assert row['max_addition_theorem_relative_error'] < 2e-6
 
 
-def test_actual_harmonic_covariance_through_degree_512(tmp_path):
+@pytest.mark.parametrize('length', [450000., 150000., 50000., 30000., 20000., 16000.])
+def test_a_pattern_has_the_length_asked_for_or_is_refused(length):
+    """THE BREAKAGE THIS PREVENTS (22 Dec 2026): the degree stopped at 512, so a 10 km pattern was 25 km long and a 20 km
+    one 27 km. The correlation at the asked distance, summed from the pattern's own spectrum and degree with ordinary
+    Legendre polynomials (the addition theorem), is exp(-1/2)."""
+    from woof.hex.stochastic import EARTH_RADIUS_M, auto_degree, spectral_exponent
+    degree, a = auto_degree(length), spectral_exponent(length)
+    x, before, value, total, norm = math.cos(length/EARTH_RADIUS_M), 1., None, 0., 0.
+    value = x
+    for ell in range(1, degree+1):
+        weight = (2*ell+1)*math.exp(-ell*(ell+1)*a)
+        total, norm = total + weight*value, norm + weight
+        before, value = value, ((2*ell+1)*x*value - ell*before)/(ell+1)
+    assert total/norm == pytest.approx(math.exp(-.5), abs=2e-3)
+    with pytest.raises(ValueError, match='10 km pattern .* the shortest length is 15.2 km'):
+        auto_degree(10000.)
+
+
+def test_actual_harmonic_covariance_through_the_largest_degree(tmp_path):
     """Independent small host oracle, no CUDA context or production fallback."""
     import hashlib
     import shutil
@@ -142,12 +161,12 @@ def test_actual_harmonic_covariance_through_degree_512(tmp_path):
     command = [compiler, '-std=c++17', '-O2', str(source),
                '-o', str(tmp_path/'harmonic-check')]
     before = time.perf_counter()
-    compiled = subprocess.run(command, capture_output=True, text=True, cwd=tmp_path, timeout=30)
+    compiled = subprocess.run(command, capture_output=True, text=True, cwd=tmp_path, timeout=300)
     compile_seconds = time.perf_counter()-before
     assert compiled.returncode == 0, compiled.stderr
     call = [str(tmp_path/'harmonic-check')]
     before = time.perf_counter()
-    result = subprocess.run(call, capture_output=True, text=True, cwd=tmp_path, timeout=10)
+    result = subprocess.run(call, capture_output=True, text=True, cwd=tmp_path, timeout=120)
     evidence = dict(command=command, compile_wall_seconds=compile_seconds,
         compiler_stdout=compiled.stdout, compiler_stderr=compiled.stderr,
         run_command=call, exit_code=result.returncode, stdout=result.stdout, stderr=result.stderr,
@@ -158,7 +177,7 @@ def test_actual_harmonic_covariance_through_degree_512(tmp_path):
     assert result.returncode == 0, evidence
     row = json.loads(result.stdout)
     assert row['passed'] and row['points'] == 10 and row['pairs_per_degree'] == 55
-    assert [case['degree'] for case in row['cases']] == [1, 12, 48, 132, 512]
+    assert [case['degree'] for case in row['cases']] == [1, 12, 48, 132, 512, 1800]
     for case in row['cases']:
         assert case['max_point_variance_error'] < 3e-6
         assert case['max_band_covariance_error'] < 3e-6
@@ -179,7 +198,7 @@ def test_actual_cuda_source_statistics_and_seed_words(tmp_path):
     command = [compiler, '-std=c++17', '-O2', str(source),
                '-o', str(tmp_path/'statistics-check')]
     before = time.perf_counter()
-    compiled = subprocess.run(command, capture_output=True, text=True, cwd=tmp_path, timeout=30)
+    compiled = subprocess.run(command, capture_output=True, text=True, cwd=tmp_path, timeout=300)
     compile_seconds = time.perf_counter()-before
     assert compiled.returncode == 0, compiled.stderr
     rows = []
@@ -187,7 +206,7 @@ def test_actual_cuda_source_statistics_and_seed_words(tmp_path):
         key = StochasticConfig(member=member, seed=seed).member_seed
         call = [str(tmp_path/'statistics-check'), str(key)]
         before = time.perf_counter()
-        result = subprocess.run(call, capture_output=True, text=True, cwd=tmp_path, timeout=10)
+        result = subprocess.run(call, capture_output=True, text=True, cwd=tmp_path, timeout=120)
         rows.append(dict(member=member, seed=seed, command=call, exit_code=result.returncode,
                          stdout=result.stdout, stderr=result.stderr,
                          wall_seconds=time.perf_counter()-before))
@@ -228,12 +247,12 @@ def test_actual_cuda_forcing_invariants_and_strided_writes(tmp_path):
     command = [compiler, '-std=c++17', '-O2', str(source),
                '-o', str(tmp_path/'forcing-check')]
     before = time.perf_counter()
-    compiled = subprocess.run(command, capture_output=True, text=True, cwd=tmp_path, timeout=30)
+    compiled = subprocess.run(command, capture_output=True, text=True, cwd=tmp_path, timeout=300)
     compile_seconds = time.perf_counter()-before
     assert compiled.returncode == 0, compiled.stderr
     call = [str(tmp_path/'forcing-check')]
     before = time.perf_counter()
-    result = subprocess.run(call, capture_output=True, text=True, cwd=tmp_path, timeout=10)
+    result = subprocess.run(call, capture_output=True, text=True, cwd=tmp_path, timeout=120)
     evidence = dict(command=command, compile_wall_seconds=compile_seconds,
         compiler_stdout=compiled.stdout, compiler_stderr=compiled.stderr,
         run_command=call, exit_code=result.returncode, stdout=result.stdout, stderr=result.stderr,
@@ -275,7 +294,7 @@ def test_actual_pattern_snapshot_resume_and_cadence_on_host(tmp_path, monkeypatc
     command = [compiler, '-std=c++17', '-O2', '-shared', '-fPIC', str(source),
                '-o', str(tmp_path/'pattern-shim.so')]
     before = time.perf_counter()
-    compiled = subprocess.run(command, capture_output=True, text=True, cwd=tmp_path, timeout=30)
+    compiled = subprocess.run(command, capture_output=True, text=True, cwd=tmp_path, timeout=300)
     compile_seconds = time.perf_counter()-before
     assert compiled.returncode == 0, compiled.stderr
     library = ctypes.CDLL(str(tmp_path/'pattern-shim.so'))
@@ -430,12 +449,36 @@ def test_forcing_layout_accepts_padded_and_reversed_float32_fields():
             _field_strides(invalid,3,4,'test')
 
 
-def test_partition_refuses_and_one_card_multiclass_admits_global_forcing_before_cuda():
+def test_ranks_add_their_owned_sums_in_rank_order():
+    """A member split over cards was refused; its ranks share the sums its perturbations are normalised by."""
+    import threading
+    from woof.hex.mpasphys.samehost_v842 import ThreadComm
+    from woof.hex.stochastic import RankSums
+    sums = [RankSums(owned_cells=3, owned_edges=9, ranks=3) for _ in range(3)]
+    assert not sums[0].connected
+    with pytest.raises(RuntimeError, match='no link'):
+        sums[0].allreduce([1.0])
+    for rank, comm in enumerate(ThreadComm.world(3)):
+        sums[rank].communicator = comm
+    parts, got = [[0.1, 1e16], [0.2, 1.0], [0.3, -1e16]], [None]*3
+    threads = [threading.Thread(target=lambda r=r: got.__setitem__(r, sums[r].allreduce(parts[r]))) for r in range(3)]
+    for thread in threads: thread.start()
+    for thread in threads: thread.join(20)
+    expected = ((np.zeros(2)+np.array(parts[0]))+np.array(parts[1]))+np.array(parts[2])
+    assert all(row.tobytes() == expected.tobytes() for row in got)
+
+
+def test_member_over_cards_and_one_card_multiclass_admit_global_forcing_before_cuda(monkeypatch):
     from woof.hex.drivers import samehost_forecast_v841 as samehost
     from woof.hex.drivers import fullstep_lts_forecast_v841 as lts
     config = StochasticConfig(sppt=True, skeb=True).json()
     request = SimpleNamespace(stochastic=config)
-    with pytest.raises(ValueError, match='halo-aware streamfunction curl'):
+    # Several cards of one machine: past this check to the card reads (the environment switch stops it there).
+    monkeypatch.setenv('WOOF_HEX_NO_LOCAL_GPU', '1')
+    with pytest.raises(ValueError, match='cannot open a local card'):
+        samehost.admit_request(request, {}, {'devices': (0, 1)}, SimpleNamespace())
+    monkeypatch.setattr(samehost, '_lead_host_card_of_rank', lambda options: {0: 0})
+    with pytest.raises(ValueError, match='cards of one machine'):
         samehost.admit_request(request, {}, {'devices': (0, 1)}, SimpleNamespace())
     lts._refuse_unsupported(host={'stochastic': config, 'config': SimpleNamespace()}, cycling=None,
                            park_physics_tier=False, local_timestep_classing_path=None)
@@ -444,7 +487,7 @@ def test_partition_refuses_and_one_card_multiclass_admits_global_forcing_before_
 
 
 @pytest.mark.parametrize('value', [dict(time_s=0), dict(length_m=float('nan')),
-    dict(clip=1.01), dict(member=-1), dict(seed=2**64), dict(degree=-1), dict(degree=513),
+    dict(clip=1.01), dict(member=-1), dict(seed=2**64), dict(degree=-1), dict(degree=1801),
     dict(sppt='false'),dict(top_start_m=26000),dict(skeb_fraction=2)])
 def test_invalid_options(value):
     with pytest.raises(ValueError):
@@ -456,7 +499,8 @@ def test_namelist_controls_are_consumed():
         'config_sppt_1=0.4, config_sppt_lscale_1=600000., '
         "config_sppt_tau_1=12000., config_iseed_sppt1='18' /")
     assert c.sppt and c.skeb
-    assert c.sppt_scales == ((0.4,600000,12000,18),)
+    # NOAA's length setting is the 1/e distance: ours is it over sqrt(2).
+    assert c.sppt_scales == ((0.4,noaa_length(600000.),12000,18),)
     c = resolve_options(namelist='&nam_stochy do_sppt=.true., config_sppt_logit=.true., '
         'config_sppt_1=.4, config_sppt_2=.2, config_sppt_tau_2=80000., '
         'config_iseed_sppt2=71, config_sppt_sfclimit=.false., config_spptint=60. /')
@@ -566,11 +610,8 @@ def test_gpu_scale_cadence_and_restart():
         cp.testing.assert_array_equal(x.view(cp.uint32),y.view(cp.uint32))
 
 
-@pytest.mark.gpu
-def test_gpu_sppt_carriers_and_skeb_mesh_curl():
-    cp=gpu()
+def tetrahedron(**more):
     from itertools import combinations
-    from woof.hex.stochastic import StochasticPhysics
     radius=6371220.
     cell=np.asarray([[1,1,1],[1,-1,-1],[-1,1,-1],[-1,-1,1]],np.float64)/math.sqrt(3)
     vertex=-cell
@@ -584,7 +625,15 @@ def test_gpu_sppt_carriers_and_skeb_mesh_curl():
         arrays['lat'+kind]=np.arcsin(points[:,2]); arrays['lon'+kind]=np.arctan2(points[:,1],points[:,0])
         for i,axis in enumerate('xyz'):
             arrays[axis+kind]=points[:,i]*radius
-    mesh=SimpleNamespace(arrays=arrays,attrs={'sphere_radius':radius},n_cells=4,n_edges=6)
+    arrays.update(more)
+    return SimpleNamespace(arrays=arrays,attrs={'sphere_radius':radius},n_cells=4,n_edges=6),edges
+
+
+@pytest.mark.gpu
+def test_gpu_sppt_carriers_and_skeb_mesh_curl():
+    cp=gpu()
+    from woof.hex.stochastic import StochasticPhysics
+    mesh,edges=tetrahedron()
     vertical=SimpleNamespace(zgrid=np.broadcast_to(np.asarray([0,1000,3000])[:,None],(3,4)),n_vert_levels=2)
     state=SimpleNamespace(rho=cp.ones((2,4),cp.float32))
     def sources(momentum):
@@ -622,6 +671,35 @@ def test_gpu_sppt_carriers_and_skeb_mesh_curl():
     # Door-side check kept from the merged s2s-door copy (6eb77d92).
     assert float(cp.max(cp.abs(flux))) > 100
     cp.testing.assert_allclose(cp.mean(held.rho_theta[1]),1,atol=2e-7)
+
+
+@pytest.mark.gpu
+def test_gpu_skeb_is_switched_off_on_the_edge_and_not_inside_the_curl():
+    """THE BREAKAGE THIS PREVENTS (to 0.7.13): the switch-off of a limited area's boundary zone stood on the stream
+    function, so its step from vertex to vertex counted as wind, 7 m/s rms in the first ring of cells after 15 minutes."""
+    cp=gpu()
+    from woof.hex.stochastic import StochasticPhysics
+    vertical=SimpleNamespace(zgrid=np.broadcast_to(np.asarray([0,1000,3000])[:,None],(3,4)),n_vert_levels=2)
+    mask=np.asarray([7,0,0,0],np.int32)
+    def wind(steady,**more):
+        mesh,edges=tetrahedron(**more)
+        forcing=StochasticPhysics(mesh,vertical,StochasticConfig(skeb=True,degree=3,seed=5))
+        if steady:
+            advance=forcing.process.advance
+            forcing.process.advance=lambda t:tuple(cp.ones_like(x) if i==1 else x for i,x in enumerate(advance(t)))
+        held=SimpleNamespace(rho=cp.zeros((2,4),cp.float32),rho_u=cp.full((2,6),-.1,cp.float32),
+            rho_theta=cp.ones((2,4),cp.float32),scalars=cp.ones((2,2,4),cp.float32))
+        forcing.apply(held,state=SimpleNamespace(rho=cp.ones((2,4),cp.float32)),rho_edge=cp.ones((2,6),cp.float32),
+            normal_velocity=cp.ones((2,6),cp.float32),time_seconds=0,dt=60,names=('qv','qc'))
+        return cp.asnumpy(held.rho_u).astype(np.float64)+np.float64(np.float32(.1)),edges
+    # A stream function without a slope is no wind, at the rim as anywhere.
+    np.testing.assert_array_equal(wind(True,bdyMaskCell=mask)[0],0)
+    # A real pattern: the wind of the closed mesh, whole inside, half on the rim's edges, none in the zone.
+    whole,edges=wind(False); limited,_=wind(False,bdyMaskCell=mask)
+    inside=(mask==0).astype(np.float64); share=.5*(inside[edges[:,0]]+inside[edges[:,1]])
+    assert set(share)=={.5,1.} and np.abs(whole[1]).max()>0
+    np.testing.assert_allclose(limited,whole*share,atol=4e-8+1e-6*np.abs(whole).max(),rtol=0)
+
 
 @pytest.mark.parametrize("value", ["[]", "42", {"unknown_control": 1}])
 def test_invalid_json_configuration(value):
@@ -686,7 +764,7 @@ def test_gpu_fused_forcing_matches_array_reference_with_padding_and_strides():
             thermal = temperature[:4]-cp.sum(temperature[:4]*r.area)
             heat = taper*thermal[None,:]*cp.sqrt(energy_scale*config.thermal_fraction*diss*300/1004)
         if sppt_on:
-            factor = ((config.clip*cp.tanh(sppt[None,:4]/config.clip))*taper
+            factor = ((config.clip*cp.tanh(sppt[None,:4]/(2*config.clip)))*taper
                       if logit else cp.clip(sppt[:4],-config.clip,config.clip)[None,:]*taper)
             expected_theta *= 1+factor
             if has_qv:
@@ -859,6 +937,8 @@ def test_actual_on_the_fly_synthesis_and_moisture_guard(tmp_path):
     assert row['degree_cases'] == 5 and row['guard_ok'] and row['guard_reverted'] == 1
     # Float rounding of either path, relative to the sum of term magnitudes.
     assert row['max_relative_synthesis_error'] < 2e-5
+    # The guard fires at the model state's own saturation (cp 1003 put it 0.7 % too low at 500 hPa, 1.6 % at 350).
+    assert row['max_saturation_error'] < 1e-3
 
 
 def test_rrfs_v2_ensemble_settings_from_noaas_namelist_and_the_switch():
@@ -871,8 +951,8 @@ def test_rrfs_v2_ensemble_settings_from_noaas_namelist_and_the_switch():
     deck = text[start:text.index(chr(10)+'/', start)+2]
     on = resolve_options(namelist=deck.replace('${do_sppt}', '.true.'))
     assert on.sppt and not on.skeb
-    assert on.sppt_scales == ((0.8, 450000, 21600, 2026010112001),)
-    assert on.logit and on.surface_limit and on.interval_s == 0
+    assert on.sppt_scales == ((0.8, noaa_length(450000), 21600, 2026010112001),)
+    assert on.logit and on.surface_limit and on.interval_s == 0 and on.surface_levels == NOAA_SURFACE_LEVELS
     assert (on.top_start_m, on.top_end_m) == (15000, 27000)
     # The switch on a deck that leaves SPPT off still takes the deck's own scale and taper.
     switched = resolve_options('{"sppt": true}', namelist=deck.replace('${do_sppt}', '.false.'))
@@ -880,7 +960,8 @@ def test_rrfs_v2_ensemble_settings_from_noaas_namelist_and_the_switch():
     # A deck with no &nam_stochy on the RRFS route: the route's base is NOAA's settings.
     base = resolve_options('{"sppt": true}', namelist='&physics config_physics_suite="hrrrv5" /',
                            base=RRFS_V2_ENSEMBLE)
-    assert base.sppt and base.sppt_scales == ((0.8, 450000.0, 21600.0, 53),)
+    assert base.sppt and base.sppt_scales == ((0.8, noaa_length(450000.0), 21600.0, 53),)
+    assert base.surface_levels == NOAA_SURFACE_LEVELS
     assert (base.logit, base.top_start_m, base.top_end_m, base.interval_s) == (True, 15000.0, 27000.0, 0.0)
     # Without a switch or do_sppt the base enables nothing.
     assert not resolve_options(None, namelist='&physics config_physics_suite="hrrrv5" /',

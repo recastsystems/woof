@@ -51,7 +51,8 @@
         "volumetric_soil_moisture",
         "sea_surface_temperature",
         "sea_ice_fraction",
-        "snow_water_equivalent"
+        "snow_water_equivalent",
+        "snow_depth"
       ],
       "clock": "source_cycle_analysis_broadcast: donor analysis at the AI initialization, frozen at every lead",
       "grid_alignment": "bilinear_mask_aware_nearest",
@@ -65,7 +66,7 @@
   "donor": {
     "id": "gfs",
     "mapping": "rw-wps-earth2-gdas-donor.mapping.json",
-    "sha256": "e24542b3a9747c37614451d29eb4047b5f17f6068e3e63c299a2cc5367d8d8a1",
+    "sha256": "76e7aac0a3b7b5653faaeaac5b37cdf4d8e760cdb5d4f348cb8d0770a865f0f0",
     "clock": "source_cycle_analysis_broadcast"
   }
 }

@@ -22,8 +22,10 @@ RATES = ('rthblten','rqvblten','rqcblten','rqiblten','rqsblten','rniblten',
 
 
 @pytest.fixture(scope='module')
-def authority():
-    folder=Path(os.environ['MPAS_PHYSICS_REFERENCE_DIR'])
+def authority(tmp_path_factory):
+    folder=os.environ.get('MPAS_PHYSICS_REFERENCE_DIR')
+    if not folder: pytest.skip('set MPAS_PHYSICS_REFERENCE_DIR to the native physics programs tools/hx11_referee builds')
+    folder=Path(folder)
     lib=ctypes.CDLL(str(folder/'libauthority.so'))
     lib.couple.argtypes=[ctypes.c_int]*13+[ctypes.c_void_p]*11
     rad=ctypes.CDLL(str(folder/'libradiation.so'))
@@ -31,7 +33,12 @@ def authority():
                            ctypes.c_int,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p]
     from woof.hex.mpasphys.compile_v842 import MpasPhysicsKernelCache
     import cupy as cp
-    return lib,rad,MpasPhysicsKernelCache(),cp
+    # The compiler flags a test below reads are seen only when NVRTC runs here: an empty kernel folder and none of the
+    # published compiled kernels (the test failed on every card a published pack covers).
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv('CUPY_CACHE_DIR',str(tmp_path_factory.mktemp('kernels')))
+        patch.setenv('WOOF_HEX_AOT','0')
+        yield lib,rad,MpasPhysicsKernelCache(),cp
 
 
 def f32(a):

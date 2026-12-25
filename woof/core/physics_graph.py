@@ -31,7 +31,15 @@ binary32 Thompson units read it from a module word, woof.core.thompson_f32.sync_
 :meth:`StepGraph.run` takes ``prologue`` and ``epilogue`` callables recorded as the graph's
 first and last nodes for that purpose.
 
-One graph per card and thread: when two threads (ranks sharing one card) reach the same
+One graph per key: the domains of a nested run, and a call that sometimes also makes the effective radii, each keep
+their own and replay it.  THE BREAKAGE THIS PREVENTS: with one graph per card, two domains threw each other's away at
+every step, so none was replayed, and each new one opened a CUDA stream, whose per-stream work memory is kept for the
+life of the process: a 3-1 km nest grew by 6 GB in three forecast hours until the card was full.  A card has one
+stream for all its graphs, and keeps the :data:`KEPT` keys last used.  A card also makes at most :data:`CAPTURES`
+graphs of one call: a key that holds the time step is new at every change of an adaptive clock, and each capture of the
+aerosol Thompson call left about 6 MB of card memory behind.  Past that number a new key runs without a graph.
+
+One thread per card: when two threads (ranks sharing one card) reach the same
 graph on one card, the graph is turned off on that card, because module words such as the
 Thompson step are shared by every stream of a card.
 
@@ -44,8 +52,15 @@ import os
 import sys
 import traceback
 import threading
+from collections import OrderedDict
 
 ENV = "WOOF_PHYSICS_CUDA_GRAPH"
+
+#: Graphs a card keeps for one call.  A nested run needs two or three a domain; a moving nest leaves old ones behind.
+KEPT = 24
+
+#: Captures a card makes of one call in the life of the process.
+CAPTURES = 48
 
 _FALSY = frozenset(("0", "false", "no", "off"))
 _LOCK = threading.Lock()
@@ -91,10 +106,10 @@ def closure_key(fn) -> tuple:
 class _Entry:
     __slots__ = ("key", "pool", "stream", "warm", "graph", "disabled", "sites")
 
-    def __init__(self, key, cp):
+    def __init__(self, key, cp, stream):
         self.key = key
         self.pool = cp.cuda.MemoryPool()
-        self.stream = cp.cuda.Stream(non_blocking=True)
+        self.stream = stream
         self.warm = False
         self.graph = None
         self.disabled = False
@@ -106,13 +121,31 @@ class StepGraph:
 
     def __init__(self, name: str):
         self.name = name
-        self._entries: dict[int, _Entry] = {}
+        self._streams: dict[int, object] = {}
+        self._entries: dict[int, OrderedDict] = {}
+        self._captured: dict[int, int] = {}
         self.captures = 0
         self.replays = 0
         self.last_refusal: tuple[str, str] | None = None
 
     def entry(self, device: int):
-        return self._entries.get(int(device))
+        """The entry the card used last, or None."""
+        kept = self._entries.get(int(device))
+        return next(reversed(kept.values())) if kept else None
+
+    def _entry_for(self, device: int, key, cp) -> _Entry:
+        stream = self._streams.get(device)
+        if stream is None:
+            stream = self._streams[device] = cp.cuda.Stream(non_blocking=True)
+        kept = self._entries.setdefault(device, OrderedDict())
+        entry = kept.get(key)
+        if entry is None:
+            if len(kept) >= KEPT:
+                stream.synchronize()                       # a graph still running keeps its memory until it ends
+                kept.popitem(last=False)
+            entry = kept[key] = _Entry(key, cp, stream)
+        kept.move_to_end(key)
+        return entry
 
     def run(self, key, body, *, prologue=None, epilogue=None) -> str:
         """Run ``body`` (a callable issuing the call's launches) once for this step.
@@ -131,9 +164,7 @@ class StepGraph:
             return "eager"
         ledger = health_ledger.active()
         full_key = (key, None if ledger is None else (id(ledger), int(ledger.slots.data.ptr)))
-        entry = self._entries.get(device)
-        if entry is None or entry.key != full_key:
-            entry = self._entries[device] = _Entry(full_key, cp)
+        entry = self._entry_for(device, full_key, cp)
         if entry.disabled:
             body()
             return "eager"
@@ -141,11 +172,15 @@ class StepGraph:
         stream.wait_event(caller.record())
         how = "replayed"
         with stream, cp.cuda.using_allocator(entry.pool.malloc):
-            if entry.graph is None and not entry.warm:
+            if entry.graph is None and self._captured.get(device, 0) >= CAPTURES:
+                body()
+                how = "eager"
+            elif entry.graph is None and not entry.warm:
                 body()
                 entry.warm = True
                 how = "warm"
             elif entry.graph is None:
+                self._captured[device] = self._captured.get(device, 0) + 1
                 before = dict(ledger._describe) if ledger is not None else {}
                 stream.begin_capture(mode=cp.cuda.runtime.streamCaptureModeThreadLocal)
                 try:

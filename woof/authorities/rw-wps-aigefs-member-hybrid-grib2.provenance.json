@@ -12,7 +12,8 @@
     "specific_humidity_2m",
     "snow_water_equivalent",
     "snow_depth",
-    "sea_ice_fraction"
+    "sea_ice_fraction",
+    "sea_ice_thickness"
   ],
   "units_policy": "terrain enters as the analysis product's surface geopotential height record in metres and mean-sea-level pressure as the member's own record in pascals; no scale is applied",
   "time_policy": "the AI ensemble member supplies the evolving atmosphere at every forecast step; the borrowed land-surface state is the one analysis record of the SAME cycle, verified by the composition's source_cycle_analysis_broadcast alignment and carried unchanged to every primary valid time, with the carried times named in the receipt",

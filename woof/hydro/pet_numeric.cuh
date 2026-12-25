@@ -378,7 +378,12 @@ __device__ void calculate_intermediate_variables(pet_model* model)
     {
       // this is bad.   Actual vapor pressure of air should not be higher than saturated value.
       // reset to something meaningful
+#ifdef PET_STRICT
       air_actual_vapor_pressure_Pa=0.65*air_saturation_vapor_pressure_Pa;
+#else
+      // Air at or over saturation has no deficit; the native module gives it 35 %.
+      air_actual_vapor_pressure_Pa=air_saturation_vapor_pressure_Pa;
+#endif
     }
   }
 

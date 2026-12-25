@@ -19,6 +19,7 @@ from __future__ import annotations
 import collections
 import concurrent.futures
 import functools
+import itertools
 import json
 import os
 import threading
@@ -183,8 +184,11 @@ def gate_pool(pool, workers: int, post, opened=None):
     first = main["processes"]   # shutdown() takes the pool's attribute away while its workers still end
     own_size: dict = {}         # the requests that have a process of their own
     apart: dict = {}
+    leaving: dict = {}          # pools of finished requests, until the spawner thread drops them
+    places = itertools.count()
     started: dict = {}                            # requests handed out and not answered yet
     waiting: collections.deque = collections.deque()      # (size, the caller's future, the call, compiled before?)
+    returned: collections.deque = collections.deque()     # requests whose process died, until ``take_back``
     guard = threading.Lock()
     state = {"closed": False, "dropped": False}
     drained = threading.Event()
@@ -249,15 +253,22 @@ def gate_pool(pool, workers: int, post, opened=None):
             main.update(submit=own.submit, shutdown=own.shutdown, processes=apart[f"pool {main['reopened']}"][1])
             return own.submit(*call[0], **call[1])
 
+    def let_go(place):
+        leaving.pop(place, None)   # returns nothing: a result would keep the pool
+
     def finished(size, outer, call, again, inner):
-        # On the pool's manager thread, which may hold the pool's own lock here: never submit from it.
-        apart.pop(outer, None)
+        # On the pool's manager thread, which may hold the pool's own lock here: never submit from it, and never let go
+        # of the pool on it.  THE BREAKAGE (25 Dec 2026, Python 3.12.3, Ubuntu 24.04's own): a compile process that died, or
+        # was stopped at exit, had its pool dropped right here; the pool's clean-up takes the lock this thread already
+        # holds, and the run waited for ever.  So the spawner thread drops it.
+        place = next(places)
+        leaving[place] = apart.pop(outer, None)
+        post(functools.partial(let_go, place))
         own_size.pop(outer, None)
         error = None if inner.cancelled() else inner.exception()
         lost = isinstance(error, concurrent.futures.BrokenExecutor) and opened is not None and not again
         if lost and not state["dropped"]:
-            with guard:
-                waiting.appendleft((size, outer, call, True))
+            returned.append((size, outer, call, True))   # no ``guard`` here: its holder may wait for this pool's lock
             gate.lost += 1
             gate.give(size)
             post(pump)
@@ -290,20 +301,33 @@ def gate_pool(pool, workers: int, post, opened=None):
                 time.sleep(0.02)
         return None
 
+    def take_back():
+        """The requests whose process died go to the front of the line (``guard`` held)."""
+        while returned:
+            waiting.appendleft(returned.popleft())
+
     def pump():
         """Start every waiting request that fits now (on the spawner thread only)."""
         while True:
             with guard:
+                take_back()
                 for job in [job for job in waiting if job[1].cancelled()]:
                     waiting.remove(job)
                 picked = next_job()
-                if picked is None:
-                    if state["closed"] and not waiting:
-                        drained.set()
-                        main["shutdown"](wait=False)
-                    return
-                waiting.remove(picked)
+                last = picked is None and state["closed"] and not waiting
+                if picked is not None:
+                    waiting.remove(picked)
+            if last:   # not under ``guard``: closing takes the pool's lock, and a manager thread that holds it wants ``guard``
+                drained.set()
+                main["shutdown"](wait=False)
+            if picked is None:
+                return
             size, outer, call, again = picked
+            if again and state["dropped"]:   # its process died as the pool was closed for good
+                gate.give(size)
+                outer.set_exception(concurrent.futures.BrokenExecutor("the compile's process died and the pool was closed"))
+                started.pop(outer, None)
+                continue
             if not again and not outer.set_running_or_notify_cancel():
                 gate.give(size)
                 continue
@@ -335,6 +359,7 @@ def gate_pool(pool, workers: int, post, opened=None):
         with guard:
             state["closed"] = True
             state["dropped"] = state["dropped"] or cancel_futures
+            take_back()
             dropped = list(waiting) if cancel_futures else []
             if cancel_futures:
                 waiting.clear()
@@ -353,6 +378,9 @@ def gate_pool(pool, workers: int, post, opened=None):
             main["shutdown"](wait=wait, **({"cancel_futures": True} if cancel_futures else {}))
         if wait:
             concurrent.futures.wait(list(started))
+            dropped_all = threading.Event()
+            post(dropped_all.set)   # behind the jobs that drop the pools of finished requests
+            dropped_all.wait()
 
     pool.submit, pool.shutdown, pool.compile_gate, pool.compile_apart = submit, shutdown, gate, apart
     return pool

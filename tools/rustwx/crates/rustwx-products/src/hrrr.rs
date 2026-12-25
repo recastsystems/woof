@@ -607,9 +607,9 @@ mod tests {
         assert_eq!(fields[5].product, WeatherProduct::StpFixed);
         assert_eq!(
             fields[6].title_override.as_deref(),
-            Some("SCP (MU / 0-3 KM / 0-6 KM PROXY)")
+            Some("Supercell Composite (0-3 km Helicity, 0-6 km Shear)")
         );
-        assert_eq!(fields[7].title_override.as_deref(), Some("EHI 0-1 KM"));
+        assert_eq!(fields[7].title_override.as_deref(), Some("0-1 km Energy-Helicity Index"));
         assert_eq!(fields[8].product, WeatherProduct::Tehi);
         assert_eq!(fields[9].product, WeatherProduct::Tts);
         assert_eq!(fields[10].product, WeatherProduct::VtpMod);

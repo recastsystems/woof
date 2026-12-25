@@ -45,7 +45,7 @@ def rank_main(rank, spec, pkl, init_nc, out):
         own = np.asarray(geom.cell_l2g)[: geom.nOwnedCells]
         B = ScaledAverages(D.DistributedMultiScaleMpasB(geom, halo, SCALES), own)
         large = LargeParts(lambda dx, corr: D.DistributedRegionalSynopticCoarseB(geom, comm, dx_km=dx, corr_km=corr), PARTS,
-                           column_of_all_ranks(comm, geom.z_agl_np, own))
+                           column_of_all_ranks(comm, geom.z_agl_np, own), geom.z_agl_np[: len(own)])
         got = work(B, large, own, large.coarse_size)
         np.savez(f"{out}-{rank}.npz", **{k: (v if isinstance(v, np.ndarray) else cp.asnumpy(v)) for k, v in got.items()})
         comm.barrier()
@@ -78,7 +78,7 @@ def main():
     make = getattr(MpasGpuGeometry, "from_init", None) or next(getattr(MpasGpuGeometry, n) for n in dir(MpasGpuGeometry) if n.startswith(("from_", "build", "load")))
     geom = make(r["init_nc"])
     B = ScaledAverages(MultiScaleMpasB(geom, SCALES))
-    large = LargeParts(lambda dx, corr: SynopticCoarseB(geom, dx_km=dx, corr_km=corr), PARTS, column_heights(geom.z_agl_np))
+    large = LargeParts(lambda dx, corr: SynopticCoarseB(geom, dx_km=dx, corr_km=corr), PARTS, column_heights(geom.z_agl_np), geom.z_agl_np)
     one = {k: (v if isinstance(v, np.ndarray) else cp.asnumpy(v)) for k, v in work(B, large, np.arange(geom.nCells), large.coarse_size).items()}
     ok = True
     for k in ("N", "fwd", "adj", "large"):

@@ -26,6 +26,7 @@ and a seal is the same export a stop performs, taken without leaving the loop.
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 import threading
@@ -54,6 +55,27 @@ RESIDENT_SEGMENT_VARIABLES = ("WOOF_HEX_MOVING_CHECKPOINT_IN", "WOOF_HEX_MOVING_
                               "WOOF_HEX_MOVING_CHECKPOINT_WAIT", "WOOF_HEX_MOVING_CONTROL",
                               "WOOF_HEX_MOVING_OPERATOR", "WOOF_HEX_MOVING_SOURCE_GRID", "WOOF_HEX_MOVING_ZONE",
                               "WOOF_HEX_MOVING_SHOCK_ZONE", "WOOF_HEX_MESH_ROWS")
+
+
+def later_segment_verdict(verdict, margin):
+    """``verdict`` (an AdmissionVerdict that refuses), or a later segment of a moving run let on with up to
+    ROUTE_RUN_MARGIN (10 %) less free memory than its price. ``margin``: the --memory-margin the user named, which stays.
+
+    THE BREAKAGE THIS PREVENTS (0.7.15's candidate): a moving gfs_v17 run admitted with 20,830 MiB free for a price of
+    20,826 found 20,825 free at its second move, waited ten minutes for 1 MiB and would then have stopped half way. The
+    run has shown on this card that it fits, so a card that is a little fuller at a move ends no run. Farther below the
+    price the member it replaces, or another program, holds the card, and the refusal stands."""
+    from dataclasses import replace
+    from .device_admission import MIB, ROUTE_RUN_MARGIN
+
+    if verdict.admitted or margin is not None or not os.environ.get("WOOF_HEX_MOVING_CHECKPOINT_IN"):
+        return verdict
+    least = math.ceil(verdict.required_bytes / (1.0 + ROUTE_RUN_MARGIN))
+    if verdict.free_bytes < least:
+        return verdict
+    print(f"ADMISSION later segment of a moving run: priced at {verdict.required_bytes / MIB:,.0f} MiB with "
+          f"{verdict.free_bytes / MIB:,.0f} MiB free; it goes on with {least / MIB:,.0f} MiB or more", flush=True)
+    return replace(verdict, admitted=True)      # the price stays: the size of the physics scratch is chosen from it
 
 
 def wait_for_carrier(path, timeout_seconds: float) -> float:

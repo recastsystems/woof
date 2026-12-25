@@ -1405,10 +1405,16 @@ def test_sealed_legacy_variant_reaches_the_hierarchy_import(tmp_path):
     }
     assert _sealed_root_rrtmg_variant(sealed) == RRTMG_VARIANT_LEGACY
 
-    # Leg 2 (the seam): the importer default resolves the substitution
-    # engine, and the d01 binding refuses the mismatch by name.
-    default_exp, _resolved, _report = _native_experiment(
+    # Leg 2 (the seam): since 539078db02 the importer's default is WRF's own
+    # RRTMG, which HRRR runs, so a plain import binds; the substitution engine
+    # asked for by name is the mismatch the d01 binding refuses.
+    plain_exp, _resolved, _report = _native_experiment(
         outdir / "namelist.wps", outdir / "namelist.native.input")
+    assert plain_exp.domains[0].run.ra_rrtmg_variant == RRTMG_VARIANT_LEGACY
+    _validated_root_preparation_binding(sealed, plain_exp.domains[0])
+    default_exp, _resolved, _report = _native_experiment(
+        outdir / "namelist.wps", outdir / "namelist.native.input",
+        rrtmg_variant="rte-rrtmgp")
     assert default_exp.domains[0].run.ra_rrtmg_variant == "rte-rrtmgp"
     with pytest.raises(ValueError, match="ra_rrtmg_variant"):
         _validated_root_preparation_binding(sealed, default_exp.domains[0])

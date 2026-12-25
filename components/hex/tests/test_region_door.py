@@ -235,11 +235,12 @@ def test_cull_static_is_bound_to_the_final_child_grid(tmp_path, monkeypatch):
 
 def test_point_products_follow_registered_region_instead_of_global_cities(tmp_path):
     result = plan(args(tmp_path, '--region', 'east-africa'))
+    # The place asked for goes first and the products door adds the listed cities on the mesh (point_products).
     products = result['commands']['products']
-    assert products[products.index('--points')+1] == 'east-africa@0,37'
+    assert '--points' not in products and '--requested-point=0.0,37.0' in products
     point = plan(args(tmp_path, '--point=-8,149', '--radius-km', '1200'))
     products = point['commands']['products']
-    assert products[products.index('--points')+1].endswith('@-8.0,149.0')
+    assert '--points' not in products and '--requested-point=-8.0,149.0' in products
     table = json.loads(REGIONS.read_text())
     table['countries'][0]['product_points'] = [{'name': 'regional station', 'point_deg': [1,38]}]
     path = tmp_path/'regions.json'; path.write_text(json.dumps(table))

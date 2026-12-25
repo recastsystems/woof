@@ -6,6 +6,10 @@ def next_action(row, result, history, *, now, cutoff):
     code = result.get("exit_code", 1)
     if code == 0:
         return {"action": "complete"}
+    if code == 69:
+        # woof.products_missing.MAPS_NOT_DRAWN_EXIT: the forecast passed and is kept, its maps were not drawn.
+        # Running the model again draws nothing more; the run's products-missing.json names the command that does.
+        return {"action": "complete", "reason": "products_not_drawn"}
     if result.get("error_class") == "admission_wait":
         if now >= cutoff:
             return {"action": "halt", "reason": "card_admission_deadline"}

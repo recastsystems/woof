@@ -53,6 +53,8 @@ def test_real_module_load_and_named_jit_fallbacks(tmp_path, monkeypatch):
             assert compiled == []
     assert len(compiled) == 2
     assert results == [words.tobytes()] * 3
+    from woof.hex import time_ledger
+    assert time_ledger.flush()  # a background thread appends the rows
     marks = [json.loads(line)["attrs"] for line in ledger.read_text().splitlines()]
     # The process-wide CuPy hook also emits loads; this checks the named cache's exact three decisions.
     loads = [m for m in marks if m.get("mark") == "kernel.load" and m.get("module_key") == row["module_key"]]

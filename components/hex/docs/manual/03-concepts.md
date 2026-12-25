@@ -41,8 +41,12 @@ CUDA is touched; the physics seam is the installed `woof`, whose version and
 named. A `woof` git clone passed as `--gpuwm-checkout` is named by commit
 instead (chapter 6.1).
 
-**Fetching is deliberately not a door.** Nothing in woof hex downloads
-meshes, statics, or meteorological data.
+**Fetching is part of the commands that need it.** `woof hex global` fetches its
+published mesh, and `global`, `regional`, `init-source` and `lbc` fetch the
+analysis and boundary hours of the source they are given, each checked against
+the publisher's own index or a pinned SHA-256. `woof fetch-geog` fetches the
+geography a new mesh's static file is built from. The stage commands (`init`,
+`forecast`, `render`) read only the files they are given.
 
 The doors' data paths are Rust (`rw_mpas_init`, `rw_mpas_mesh`,
 `rw_mpas_convert`, `rw_wrfbatch`); the Python layer orchestrates,
@@ -163,9 +167,9 @@ product's central safety behavior, and they follow two laws:
 This extends into the integration itself: if a step fails validation (for
 example vertical velocity past 200 m/s at some level) the run refuses to
 publish that step and stops, rather than writing a frame it does not trust.
-A case has been seen to stop early this way (README, *Limitations*). The
-forecast driver's `--stop-on-refusal` writes the receipt for the frames
-already committed instead of aborting with no receipt; no validation is
+A case has been seen to stop early this way ([known issues](../known-issues.md), *Forecasts*). The
+message names the hour, the place, the winds and the step to try, and
+`--stop-on-refusal` ends such a run as a short forecast; no check is
 relaxed. Chapter 8 is organized around refusals for exactly this reason:
 the refusal text is the product's own index into its remedies.
 

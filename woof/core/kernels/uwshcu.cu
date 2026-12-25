@@ -60,6 +60,10 @@ __device__ __forceinline__ Ws uwsc_ws(double* r8pool, int* i4pool, int stride,
     return ws;
 }
 
+// A column's searches and refusals leave its loops from many places.  On the RTX 30 and 40 series and on A100 and H100 the
+// columns of a group of 32 can stay apart after such an exit; an address the compiler keeps once for the group is then
+// moved once by each part (3.0.20: a forecast stopped with an illegal address).  With the whole column under one condition,
+// and a place behind it that every thread reaches, no address is kept for the group (tools/kernel_lane_exits.py).
 // ---- compute_uwshcu_inv on binary64 inputs ---------------------------------
 // Inputs/outputs are (nk[+1], ncol) arrays, row k-1 holding the CAM level k
 // (k = 1 at the model top), exactly compute_uwshcu_inv's dummy arguments.
@@ -90,7 +94,7 @@ extern "C" __global__ void uwshcu_core_columns(
     long long ncols, int nk, double* r8pool, int* i4pool, int r8cap,
     int i4cap, int* err) {
     long long col = (long long)blockIdx.x * blockDim.x + threadIdx.x;
-    if (col >= ncols) return;
+    if (col < ncols) {                    // the whole column: see above
     const int mkx = nk;
     int fatal = 0;
     Ws ws = uwsc_ws(r8pool, i4pool, (int)ncols, (int)col, r8cap, i4cap, err);
@@ -145,6 +149,8 @@ extern "C" __global__ void uwshcu_core_columns(
     cnt_o[col] = (uw_real(mkx + 1) - io.cnt_out).v;
     cnb_o[col] = (uw_real(mkx + 1) - io.cnb_out).v;
     if (fatal) atomicOr(err, ((fatal & 2) ? 2 : 0) | ((fatal & 1) ? 4 : 0));
+    }
+    __syncwarp();
 }
 
 // ---- camuwshcu_driver on WRF's float32 fields ---------------------------------
@@ -180,7 +186,7 @@ extern "C" __global__ void uwshcu_driver_columns(
     int has_qnc, int has_qni,
     double* r8pool, int* i4pool, int r8cap, int i4cap, int* err) {
     int lc = blockIdx.x * blockDim.x + threadIdx.x;
-    if (lc >= n) return;
+    if (lc < n) {                          // the whole column: see above
     long long col = col0 + lc;
     const int mkx = nz;              // KTE = min(k_end, kde-1)
     int fatal = 0;
@@ -281,4 +287,6 @@ extern "C" __global__ void uwshcu_driver_columns(
     rliq2[col] = uw_narrow(io.rliq_out);
     rliq_out[col] = uw_narrow(uw_widen(rliq_in[col]) + io.rliq_out);
     if (fatal) atomicOr(err, ((fatal & 2) ? 2 : 0) | ((fatal & 1) ? 4 : 0));
+    }
+    __syncwarp();
 }

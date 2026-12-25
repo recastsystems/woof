@@ -456,8 +456,8 @@ fn run(args: Args) -> Result<(), String> {
                 ).or_else(|| rustwx_products::viewer::curated_style_for_store_variable(
                     variable, &meta.selector, &meta.units, rustwx_core::ModelId::WrfGdex));
                 grid = Some((
-                    field.grid.lat_deg.clone(),
-                    field.grid.lon_deg.clone(),
+                    field.grid.lat_deg.to_vec(),
+                    field.grid.lon_deg.to_vec(),
                     field.grid.shape.ny,
                     field.grid.shape.nx,
                     store.projection().cloned(),
@@ -465,7 +465,7 @@ fn run(args: Args) -> Result<(), String> {
             }
             let (lat, lon, ny, nx, _) = grid.as_ref().expect("grid set");
             if field.values.len() != lat.len() || field.grid.shape.ny != *ny || field.grid.shape.nx != *nx
-                || field.grid.lat_deg != *lat || field.grid.lon_deg != *lon {
+                || *field.grid.lat_deg != *lat || *field.grid.lon_deg != *lon {
                 return Err(format!("{label}: WOOF frame on a different grid from the first --woof frame"));
             }
             planes.push((label.clone(), field.values.clone(), "WOOF, 10 x (SNOWNC + GRAUPELNC) over the window".into()));

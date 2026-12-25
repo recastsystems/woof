@@ -85,8 +85,10 @@ Scores are stored in the cycle receipt in the ledger, so pruning score files
 does not remove the current health comparison. A rehearsal can accept scored
 public-analysis forecasts after DA failure, with `degraded=true` and explicit
 fallback records. Missing required forecasts or scores never pass acceptance.
-Door exit codes are 0 completed, 1 failed, 2 refused, 75 source behind and
-130 interrupted. Interrupting the CLI returns 130. A missing declared success
+Door exit codes are 0 completed, 1 failed, 2 refused, 69 products not drawn,
+75 source behind and 130 interrupted. A row that exits 69 finished its forecast
+without the maps it asked for; it completes and is not retried, and its
+`products-missing.json` names the command that draws the maps. Interrupting the CLI returns 130. A missing declared success
 receipt fails the attempt. Door kinds and receipt checks are data in
 `woof/data/nwpsuite/door-kinds.v1.json`.
 

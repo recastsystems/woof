@@ -259,12 +259,8 @@ def apply(state, cfg, dt, *, refl_10cm_due=False):
                  workspace=cam_workspace(driver))
     state.effc[...] = state.lradius
     state.effi[...] = state.iradius
-    if refl_10cm_due:
-        # CAMMGMP never assigns WRF's REFL_10CM. Retain its native initialized
-        # zero field rather than invoking a different microphysics operator.
-        from woof.core.refl import stash_refl_10cm
-        refl = state.scratch((nz, ny, nx), "refl_10cm")
-        refl.fill(0)
-        stash_refl_10cm(state, refl)
     moist_physics_finish(state, cfg, theta, dt)
+    if refl_10cm_due:
+        from woof.core.moment_refl import stash
+        stash(state, cfg)
     return MicrophysicsDiagnostics(**{name: inout[name] for name in CAMMGMP_INOUT_2D})

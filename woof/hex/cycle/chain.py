@@ -816,6 +816,14 @@ def run_slot(
             "hours_not_integrated": round(lead_gap_hours, 3),
         }).as_dict())
 
+    from ..init_physics import complete_profile_start
+
+    started = time.perf_counter()
+    species = complete_profile_start(init, config.forecast_args, start.strftime("%Y-%m-%d_%H:%M:%S"))
+    if species:
+        # The parent's state carries no aerosol; the storm physics under 10 km reads one (physics_default).
+        legs.append(LegTiming("aerosol-start", time.perf_counter() - started, {"added": species["added"]}).as_dict())
+
     boundaries = build_boundaries(
         config, coarse, init, slot_dir / "lbc", start, stop, logs / "lbc.log"
     )

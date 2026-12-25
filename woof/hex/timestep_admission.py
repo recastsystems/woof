@@ -29,6 +29,8 @@ class EdgeLengthAuthority:
     percentile_5_m: float
     median_m: float
     maximum_m: float
+    #: The mesh's ``nominalMinDc``: the length its divergence damping takes when config_len_disp is 0.  None: not stated.
+    nominal_m: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -45,8 +47,25 @@ CV_DRY = CP_DRY - R_DRY
 #: a regular hexagon mesh of centre spacing d is omega = c * sqrt(6) / d
 #: (graph-Laplacian eigenvalue 9 on the triangular lattice of centres, times
 #: the TRiSK weight dvEdge / (dcEdge * areaCell) = 2 / (3 d^2)), so the
-#: acoustic Courant number c * dtau / d must stay at or below 2 / sqrt(6).
+#: acoustic Courant number c * dtau / d must stay at or below 2 / sqrt(6)
+#: without damping (:func:`damped_acoustic_limit` is the run's limit).
 ACOUSTIC_COURANT_LIMIT = 2.0 / math.sqrt(6.0)
+
+
+def damped_acoustic_limit(smdiv: float, length_m: float, minimum_m: float) -> float:
+    """The acoustic Courant limit of a run with MPAS's divergence damping; 0.0 when the damping alone is unstable.
+
+    Every sub-step ends by taking ``config_smdiv * length * dcEdge`` times the gradient of the divergence out of the
+    momentum (mpas_atm_time_integration.F, atm_divergence_damping_3d), which takes the share
+    ``beta = 6 * config_smdiv * length / d`` of the shortest wave out whatever the length of the sub-step.  The
+    forward-backward pair with that share is stable for ``(omega dtau)^2 <= 4 - 2 beta``, so the damping lowers the
+    limit by ``sqrt(1 - beta / 2)``: to 0.79 of it on a mesh whose shortest edge is 0.8 of its nominal spacing.
+
+    THE BREAKAGE THIS FIXES (to 0.7.15): the check left the damping out and took steps the run cannot hold.  On a
+    2.25 km region a hand-set 24 s with two sub-steps was taken and lost stability after four minutes; NCAR's own
+    compiled model died in its fifth step at 33.3 s with two sub-steps at 3 km, which the check took too."""
+    beta = 6.0 * float(smdiv) * float(length_m) / float(minimum_m)
+    return ACOUSTIC_COURANT_LIMIT * math.sqrt(max(0.0, 1.0 - 0.5 * beta))
 
 #: A regular hexagon whose centre spacing is d has area sqrt(3) d^2 / 2 and a
 #: largest width 2 d / sqrt(3) across the flow, so the fraction of a cell a
@@ -123,6 +142,9 @@ class SplitExplicitSchedule:
     dynamics_splits: int = 3
     split_dynamics_transport: bool = True
     coef_3rd_order: float = 0.25
+    #: config_smdiv and config_len_disp (0: the mesh's nominalMinDc), the divergence damping of every sub-step.
+    smdiv: float = 0.1
+    len_disp_m: float = 0.0
 
     def largest_acoustic_fraction(self) -> float:
         """The largest acoustic sub-step as a fraction of the outer dt.
@@ -246,6 +268,7 @@ def edge_length_authority(
     dc_edge: object,
     *,
     source: str = "static.dcEdge",
+    nominal_m: float | None = None,
 ) -> EdgeLengthAuthority:
     """Validate and fingerprint the physical edge-length authority.
 
@@ -288,18 +311,19 @@ def edge_length_authority(
         percentile_5_m=float(p[3]),
         median_m=float(p[4]),
         maximum_m=float(p[5]),
+        nominal_m=None if nominal_m is None else float(nominal_m),
     )
 
 
 def largest_schedulable_dt(maximum_seconds: float, cadence_seconds: float | None) -> float:
     """The largest timestep at or below ``maximum_seconds`` a run can take.
 
-    With a cadence (the radiation interval) it is the largest WHOLE-SECOND
-    divisor of that cadence, because a step that does not divide it is
-    refused by the cadence check: recommending 102.4 s on an 1800 s
+    With a cadence (the radiation interval) it is the largest step that
+    divides it, on the grid a default step is taken from
+    (woof.hex.mpas_defaults.steps_under): recommending 102.4 s on an 1800 s
     radiation interval sent the user from one refusal into the next
     (2026-10-10 audit).  Without one it is ``maximum_seconds`` rounded down
-    to a tenth of a second.  0.0 when no whole-second divisor fits.
+    to a tenth of a second.  0.0 when none fits.
     """
 
     maximum = float(maximum_seconds)
@@ -308,11 +332,8 @@ def largest_schedulable_dt(maximum_seconds: float, cadence_seconds: float | None
     cadence = float(cadence_seconds)
     if cadence != round(cadence) or cadence <= 0.0:
         return math.floor(maximum * 10.0) / 10.0
-    whole = int(round(cadence))
-    for candidate in range(min(whole, int(math.floor(maximum + 1.0e-9))), 0, -1):
-        if whole % candidate == 0:
-            return float(candidate)
-    return 0.0
+    from .mpas_defaults import steps_under
+    return next(steps_under(min(maximum, cadence), cadence), 0.0)
 
 
 def admit_timestep(
@@ -333,8 +354,8 @@ def admit_timestep(
       source's RK stages with its flux3 operator, carried to a hexagon by the
       worst-direction factor (:data:`HEXAGON_DIRECTION_FACTOR`);
     * acoustic: ``c_max * dtau / min(dcEdge)`` against ``2 / sqrt(6)``
-      (:data:`ACOUSTIC_COURANT_LIMIT`), with ``dtau`` the largest acoustic
-      sub-step the schedule takes.
+      lowered by the divergence damping (:func:`damped_acoustic_limit`), with
+      ``dtau`` the largest acoustic sub-step the schedule takes.
 
     Above the acoustic limit a linear mode grows every step.  The advective
     bound is an ESTIMATE on two counts and says so when it refuses: ``U_max``
@@ -343,7 +364,7 @@ def admit_timestep(
     case's, and the hexagon factor is a swept-area argument, not an analysis
     of the 2-D operator.  MPAS-A's own standard timesteps (6 s per km of
     nominal spacing) pass on the quasi-uniform meshes: 15 km at 90 s
-    measures 1.02 against 1.16 and 0.49 against 0.82.
+    measures 1.02 against 1.16 and 0.25 against 0.63 (four sub-steps).
 
     ``cadence_seconds`` (the radiation interval) makes the recommended step
     one the run can schedule (:func:`largest_schedulable_dt`).
@@ -365,11 +386,20 @@ def admit_timestep(
     )
     advective_limit = HEXAGON_DIRECTION_FACTOR * one_d
     fraction = plan.largest_acoustic_fraction()
+    # The damping's length is never under the shortest edge: a mesh that states no nominal spacing is held to that.
+    damping_length = float(plan.len_disp_m) or max(minimum, float(authority.nominal_m or 0.0))
+    acoustic_limit = damped_acoustic_limit(plan.smdiv, damping_length, minimum)
+    if acoustic_limit <= 0.0:
+        raise TimestepAdmissionError(
+            f"no timestep is stable on this mesh: the divergence damping (config_smdiv {float(plan.smdiv):g} over "
+            f"{damping_length:.9g} m) takes more than all of the shortest wave out in each acoustic sub-step where "
+            f"the edges are {minimum:.9g} m.  Any one of: config_len_disp near the shortest spacing; a smaller "
+            "config_smdiv; a mesh with a larger real minimum dcEdge")
     advective = speed * dt / minimum
     acoustic = sound * fraction * dt / minimum
     maximum = min(
         advective_limit * minimum / speed,
-        ACOUSTIC_COURANT_LIMIT * minimum / (sound * fraction),
+        acoustic_limit * minimum / (sound * fraction),
     )
     recommended = largest_schedulable_dt(maximum, cadence_seconds)
     problems = []
@@ -382,27 +412,28 @@ def admit_timestep(
         print(
             f"woof hex: dt={dt:.9g} s: advective Courant estimate {advective:.4f} at an assumed {speed:g} m/s is "
             f"above {advective_limit:.4f}; it holds for winds up to {wind_at_limit:.1f} m/s; running", flush=True)
-    if acoustic > ACOUSTIC_COURANT_LIMIT * (1.0 + 1.0e-12):
+    if acoustic > acoustic_limit * (1.0 + 1.0e-12):
         problems.append(
             f"acoustic Courant c_max*dtau/min(dcEdge) = {sound:.1f}*"
             f"{fraction * dt:.6g}/{minimum:.9g} = {acoustic:.4f} exceeds "
-            f"2/sqrt(6) = {ACOUSTIC_COURANT_LIMIT:.4f}, the forward-backward "
-            f"limit on the hexagonal C-grid (dtau = dt*{fraction:.6g}, the "
+            f"{acoustic_limit:.4f}, the forward-backward limit on the "
+            f"hexagonal C-grid under the divergence damping (config_smdiv "
+            f"{float(plan.smdiv):g} over {damping_length:.9g} m) (dtau = dt*{fraction:.6g}, the "
             f"largest acoustic sub-step at order {plan.time_integration_order}, "
             f"{plan.acoustic_substeps} sub-steps, {plan.dynamics_splits} splits)"
             ".  Above this limit a sound wave grows every sub-step"
         )
         needed = math.ceil(
-            int(plan.acoustic_substeps) * acoustic / ACOUSTIC_COURANT_LIMIT - 1.0e-9)
+            int(plan.acoustic_substeps) * acoustic / acoustic_limit - 1.0e-9)
         if int(plan.time_integration_order) == 2 or needed <= 3:
             remedies.append(f"--acoustic-substeps {max(needed, int(plan.acoustic_substeps) + 1)} or more")
     if problems:
         if recommended > 0.0:
             step = (
-                f"--dt {recommended:g} or smaller (the largest whole-second "
-                f"step under both limits that divides the {cadence_seconds:g} s "
+                f"--dt {recommended:.9g} or smaller (the largest step "
+                f"under both limits that divides the {cadence_seconds:g} s "
                 "radiation interval)"
-                if cadence_seconds is not None and recommended == round(recommended)
+                if cadence_seconds is not None
                 else f"dt <= {recommended:.1f} s"
             )
             remedies.insert(0, step)
@@ -422,7 +453,7 @@ def admit_timestep(
         estimated_outer_courant=float(advective),
         admitted_courant=float(advective_limit),
         acoustic_courant=float(acoustic),
-        acoustic_courant_limit=float(ACOUSTIC_COURANT_LIMIT),
+        acoustic_courant_limit=float(acoustic_limit),
         largest_acoustic_substep_seconds=float(fraction * dt),
         recommended_dt_seconds=float(recommended),
         auto_shrunk=False,
@@ -441,6 +472,7 @@ __all__ = [
     "TimestepAdmission",
     "TimestepAdmissionError",
     "admit_timestep",
+    "damped_acoustic_limit",
     "edge_length_authority",
     "largest_schedulable_dt",
     "one_dimensional_advective_limit",

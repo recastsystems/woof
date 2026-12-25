@@ -11947,6 +11947,63 @@ def fast_array_support() -> str:
         raise RuntimeError("MYNN fast text: the binary64 helper block moved")
     return text.replace(found[0], _FAST_DOUBLE, 1)
 
+# ---------------------------------------------------------------------------------------------------
+# Correct mode: the fork corrections this version still needs (woof.hex.mpasphys.rrfs.fork_corrections); MY1 to MY5 stand in
+# its own text.  Exact mode never calls module_cuda with an id: its source is MODULE_CUDA byte for byte.
+# ---------------------------------------------------------------------------------------------------
+CORRECTIONS = ("MY7", "MY8", "MY9")
+#: Named experiments (woof.hex.mpasphys.rrfs.trials): off unless the run asks for one, and never part of a correction list.
+TRIALS = ("MX1",)
+
+#: MY7 (NCAR/MYNN-EDMF 552f748, 19 Nov 2026): the temperature a plume's condensation solves for, T = exner theta_l + (Lv/cp) qc.
+#: The text divided the latent heat by the Exner function, which belongs to theta, so a condensing plume came out too warm
+#: and held too little cloud water.
+_MY7 = ("t = r6_add(r6_mul(exn, thl), r6_mul(r6_div(xlvcp, exn), qc));", "t = r6_add(r6_mul(exn, thl), r6_mul(xlvcp, qc));")
+#: The same line for the air a downdraft brings (condensation_ddmf, config_mynn_edmf_dd), with the ice beside the water.
+_MY7_DOWN = ("t = r6_add(r6_add(r6_mul(exn, thl), r6_mul(r6_div(xlvcp, exn), qc)), r6_mul(r6_div(xlscp, exn), qi));",
+             "t = r6_add(r6_add(r6_mul(exn, thl), r6_mul(xlvcp, qc)), r6_mul(xlscp, qi));")
+
+#: MY8 (NCAR/MYNN-EDMF b7d8490, 20 Nov 2026): the water-friendly aerosol over the sea keeps the limit it has over land.  The
+#: text cut it to 6e8 per kg in the lowest 100 m at every step, and what is cut is lost.
+_MY8 = ("wfa_max2 = r6_add(r6_mul(r6_sub(one, wt), 6.e8f), r6_mul(wt, wfa_max));", "wfa_max2 = wfa_max;")
+
+
+#: MX1 (config_mynn_sea_plumes): plumes over the sea may start by NCAR's thresholds of 20 Nov 2026 (2f958c3): the layer has to
+#: be half as unstable at the water, and less so with height.  Alone they mix the cloud layer two to four times too strongly and clear
+#: the low cloud off a cold sea, so over the sea a plume in cloud takes in air at 2/height or more (Siebesma et al. 2003
+#: find 1/height or more).
+_MX1 = (
+    ("hux = r6_neg(0.0024f);", "hux = r6_neg(0.0012f);"),
+    ("hux = r6_neg(0.0018f);",
+     "float hux2 = mynn_min((float)(r6_neg(0.0001f)), (float)(r6_add(hux, r6_mul(0.00003f, zagl1(k)))));"),
+    ("if (((dthvdz) < (hux)))", "if (((dthvdz) < (hux2)))"),
+    ("ent(k, ip) = mynn_max((float)(ent(k, ip)), (float)(0.0003f));",
+     "ent(k, ip) = mynn_max((float)(ent(k, ip)), (float)(0.0003f)); if (landsea > 1.5f) "
+     "if (qcn > 1.e-6f || upqc(((k) - (1)), ip) > 1.e-6f) "
+     "ent(k, ip) = mynn_max((float)(ent(k, ip)), (float)(r6_div(2.f, zagl1(k))));"),
+)
+
+
+def _my9(source: str) -> tuple[tuple[str, str], ...]:
+    """MY9: theta's solve asks for the change of theta, and the heat of friction arrives whole (mynn_heat_solve)."""
+    from .. import mynn_heat_solve as heat
+    return (heat.heat_pair(source, word="r6", plumes=("s_aw1", "sd_aw1"), explicit=True, neg="r6_neg", one="one"),
+            heat.friction_pair(source, word="r6", rate="diss_heat1", pressure="pres1", exner="ex1"))
+
+
+def module_cuda(corrections=()) -> str:
+    """MODULE_CUDA with the corrections and trials in ``corrections`` that this version has a text for."""
+    source = MODULE_CUDA
+    wanted = set(corrections or ())
+    for finding, pairs in (("MY7", (_MY7, _MY7_DOWN)), ("MY8", (_MY8,)), ("MY9", _my9), ("MX1", _MX1)):
+        if finding in wanted:
+            for old, new in pairs(source) if callable(pairs) else pairs:
+                # Each temperature is written twice, inside and behind the loop that solves for it.
+                if source.count(old) != (2 if finding == "MY7" else 1):
+                    raise ValueError(f"MYNN-EDMF v6.1.1: {finding} anchor found {source.count(old)} times")
+                source = source.replace(old, new)
+    return source
+
 
 class MynnEdmfCuda:
     """Launch the complete NCAR/MYNN-EDMF v6.1.1 MPAS driver on resident device arrays.
@@ -11957,14 +12014,12 @@ class MynnEdmfCuda:
     """
 
     def __init__(self, shared_math_source: str | None = None, *, batch_columns: int | None = None,
-                 compiled_image: bytes | None = None):
+                 compiled_image: bytes | None = None, corrections=()):
         import os
         from woof.hex.mpasphys.rrfs import mynn_math as _mynn_math
         from woof.hex.turbo_controls import fwd_speed_enabled as _fwd_speed_mynn
         self._use_fwd_speed = shared_math_source is None and _fwd_speed_mynn() and _mynn_math.fast_selected()
         self._use_fast_math = shared_math_source is None and _mynn_math.fast_selected()
-        self._specialize_hrrrv5 = os.environ.get('WOOF_HEX_MYNN_HRRRV5_COLUMNS') == '1'
-        self._hrrrv5_module = self._hrrrv5_kernel = None
         if shared_math_source is None:
             from woof.hex.mynn_glibc_math import mynn_glibc_source, mynn_fast_math_source
             shared_math_source = mynn_fast_math_source() if self._use_fast_math else mynn_glibc_source()
@@ -11977,22 +12032,32 @@ class MynnEdmfCuda:
         self._module = self._kernel = None
         self._kernels = {}
         self._lane_widths = {}
-        self.compiled_image = None if self._use_fast_math else compiled_image
+        # Correct mode and the trials: their source cannot use the image built from the text as it stands.
+        self.corrections = tuple(sorted(set(corrections or ()) & {*CORRECTIONS, *TRIALS}))
+        self.compiled_image = None if self._use_fast_math or self.corrections else compiled_image
 
-    def _compile(self, *, specialize_hrrrv5=False):
+    def _compile(self):
         import cupy as cp
         from cupy_backends.cuda.libs import nvrtc
         from woof.hex.cuda_fp32 import CUDA_FTZ_HELPERS
-        module_source = MODULE_CUDA
-        if specialize_hrrrv5:
-            from . import mynn_hrrrv5_v611
-            module_source = mynn_hrrrv5_v611.specialize(module_source)
+        module_source = module_cuda(self.corrections)
         if getattr(self, '_use_fast_math', False):
             source = ('#define HEX_MYNN_FAST_MATH 1\n' + CUDA_FTZ_HELPERS + self.shared_math_source
                       + fast_array_support() + module_source)
         else:
             source = CUDA_FTZ_HELPERS + self.shared_math_source + ARRAY_SUPPORT + module_source
-        if self.compiled_image is not None and not specialize_hrrrv5:
+        from ..binary32_source import default_text
+        source = default_text(source)
+        if self.corrections and not self._use_fast_math:
+            from woof.hex.mynn_glibc_math import mynn_glibc_source
+            if self.shared_math_source == mynn_glibc_source():
+                # Compiled once per source, options and card into the physics-resources cache, as the uncorrected image is.
+                from pathlib import Path
+                from woof.hex.mpasphys.resources_build import build_mynnedmf_image, default_cache
+                built = build_mynnedmf_image(default_cache(), module=__name__.split('woof.hex.mpasphys.', 1)[1],
+                                             corrections=self.corrections)
+                self.compiled_image = Path(built['image']).read_bytes()
+        if self.compiled_image is not None:
             self._module = cp.cuda.function.Module()
             self._module.load(self.compiled_image)
             self._load_kernels()
@@ -12008,9 +12073,11 @@ class MynnEdmfCuda:
             cc = cp.cuda.Device().compute_capability
             options = _hex_numerics.options(CUDA_OPTIONS) + ('--gpu-architecture=sm_' + cc,)
             cache_dir = _Path(_os.environ.get('XDG_CACHE_HOME', str(_Path.home() / '.cache'))) / 'woof hex' / 'mynn-fast'
-            cache_key = _hl.sha256((source + '|' + '|'.join(options)).encode('utf-8')).hexdigest()[:24]
+            # the raw NVRTC route: woof changes no text on it, so the text here is the text compiled
+            compiler = '.'.join(map(str, nvrtc.getVersion()))
+            cache_key = _hl.sha256('|'.join((source, compiler, *options)).encode('utf-8')).hexdigest()[:24]
             cache_file = cache_dir / f'mynn_v611_sm{cc}_{cache_key}.cubin'
-            use_cache = self._use_fast_math or specialize_hrrrv5
+            use_cache = self._use_fast_math
             if use_cache and cache_file.exists():
                 ptx = cache_file.read_bytes()
             else:
@@ -12033,12 +12100,8 @@ class MynnEdmfCuda:
                         pass
         module = cp.cuda.function.Module()
         module.load(ptx)
-        if specialize_hrrrv5:
-            self._hrrrv5_module = module
-            self._hrrrv5_kernel = module.get_function(mynn_hrrrv5_v611.KERNEL)
-        else:
-            self._module = module
-            self._load_kernels()
+        self._module = module
+        self._load_kernels()
 
     def _load_kernels(self):
         self._kernels = {width: self._module.get_function(f'rrfs_mynnedmf_run_l{width}') for width in LANE_WIDTHS}
@@ -12107,14 +12170,6 @@ class MynnEdmfCuda:
         if lane_width is None:
             lane_width = self._lane_widths[launch_columns] = lanes_per_column(self._kernels, launch_columns)
         kernel = self._kernels[lane_width]
-        if self._specialize_hrrrv5 and lane_width == 4:
-            from woof.hip_backend import active
-            from . import mynn_hrrrv5_v611
-            if not active() and mynn_hrrrv5_v611.matches(values):
-                if self._hrrrv5_kernel is None:
-                    self._compile(specialize_hrrrv5=True)
-                kernel = self._hrrrv5_kernel
-                lane_width = 1
         self.last_lane_width = lane_width
         errors = cp.empty(ncols, dtype=cp.int32)
         tile_columns = 32 // lane_width
@@ -12197,7 +12252,8 @@ def load_cuda_packet(packet, device):
     image = Path(packet['image']).read_bytes()
     metadata = json.loads(Path(packet['metadata']).read_text())
     from woof.hex.cuda_backend.source_identity import mynn_source_matches
-    source = CUDA_FTZ_HELPERS + mynn_glibc_source() + ARRAY_SUPPORT + MODULE_CUDA
+    from ..binary32_source import default_text
+    source = default_text(CUDA_FTZ_HELPERS + mynn_glibc_source() + ARRAY_SUPPORT + MODULE_CUDA)
     from woof.hip_backend import requested,compile_source
     if requested() == 'hip':
         if (not mynn_source_matches(source, metadata['source_sha256'])
@@ -12273,9 +12329,10 @@ def bind_native_pools(provider, call):
                     for name in sorted(fields)} for pool, fields in names.items()}
     if not hasattr(provider, '_rrfs_mynnedmf_backend'):
         image = getattr(provider, '_rrfs_mynnedmf_image', None)
-        if image is None:
+        corrections = tuple(set(getattr(call, 'corrections', ())) & {*CORRECTIONS, *TRIALS})
+        if image is None and not corrections:
             raise RuntimeError('MYNN native callback requires its strict precompiled CUDA resource')
-        provider._rrfs_mynnedmf_backend = MynnEdmfCuda(compiled_image=image)
+        provider._rrfs_mynnedmf_backend = MynnEdmfCuda(compiled_image=image, corrections=corrections)
         provider._rrfs_mynnedmf_common_kernels = driver.StrictPhysicsKernelCache()
     return {'mynnedmf_native': {'native': native, 'prepared': prepared,
             'lower': lower, 'pools': pools, 'metadata': metadata,
@@ -12298,7 +12355,10 @@ def run_slot(call):
     prepared, _ = driver.pbl_from_mpas(
         **common, prepared=context['prepared'], kernel_cache=context['kernels'])
     arguments = native_driver_arguments(prepared, metadata, options, itimestep=call.itimestep)
+    from ..pbl_budget_v842 import mynnedmf_dry_mass_rates, mynnedmf_land_heat
+    mynnedmf_land_heat(call, arguments)
     result = context['backend'].run(arguments)
+    mynnedmf_dry_mass_rates(call, arguments)
     from ..deferred_checks_v842 import defer
     defer((result['errflg'] != 0).astype(cp.int32), 'MYNN-EDMF CUDA wrapper returned a native error flag')
     pools = driver.pbl_to_mpas(**common, prepared=prepared)

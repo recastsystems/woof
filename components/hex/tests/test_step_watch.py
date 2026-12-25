@@ -23,7 +23,7 @@ from woof.hex import first_look, render_door, step_watch, store_record
 from woof.hex.errors import MpasPortError
 
 pytestmark = pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="the watch reads /proc")
-SRC = str(Path(step_watch.__file__).resolve().parents[1])
+SRC = str(Path(step_watch.__file__).resolve().parents[2])
 
 
 @pytest.fixture

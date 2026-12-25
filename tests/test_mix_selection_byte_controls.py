@@ -49,7 +49,7 @@ def documents(case):
     return row
 
 
-def import_documents(tmp_path, row, *, parsed=False, named=False, comment=False):
+def import_documents(tmp_path, row, *, parsed=False, named=False, comment=False, **options):
     wps_path = tmp_path / "namelist.wps"
     input_path = tmp_path / ("hrrr_wrf.nl" if named else "namelist.input")
     text = row["input"]
@@ -59,10 +59,10 @@ def import_documents(tmp_path, row, *, parsed=False, named=False, comment=False)
         assert not wps_path.exists() and not input_path.exists()
         return import_parsed_namelists(
             parse_namelist_text(row["wps"]), parse_namelist_text(text),
-            wps_path=wps_path, input_path=input_path)
+            wps_path=wps_path, input_path=input_path, **options)
     wps_path.write_text(row["wps"], encoding="utf-8")
     input_path.write_text(text, encoding="utf-8")
-    return import_namelists(wps_path, input_path)
+    return import_namelists(wps_path, input_path, **options)
 
 
 @pytest.mark.parametrize("case", CASES)
@@ -79,7 +79,10 @@ def test_generic_mix_bytes_match_exact_original_parent(case, parsed, tmp_path):
     old = (FIXTURES / relative).read_bytes()
     assert len(old) == expected["bytes"]
     assert hashlib.sha256(old).hexdigest() == expected["sha256"]
-    emitted, report = import_documents(tmp_path, documents(case), parsed=parsed)
+    # The recorded parent wrote RTE+RRTMGP for radiation 4 on its own; today
+    # it is asked for (an import that says nothing keeps WRF's RRTMG).
+    emitted, report = import_documents(tmp_path, documents(case), parsed=parsed,
+                                       rrtmg_variant="rte-rrtmgp")
     assert WRF_CLOCK_BLOCK in emitted
     # ... plus the eclipse and HAILCAST lines every import states since
     # d4ce97c6bbc and 97e9a3ca061, once each (test_audit_parent_generic_bytes).

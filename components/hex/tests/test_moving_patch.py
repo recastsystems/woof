@@ -684,7 +684,7 @@ def test_a_class_without_ocean_columns_carries_no_sea_ice_and_still_moves():
     class ReachedRemap(Exception):
         pass
 
-    def reached(payload, weights, target_mesh, target_landmask):
+    def reached(payload, weights, target_mesh, target_landmask, **words):
         assert payload is cache["ice_complete_payload"]
         raise ReachedRemap
 
@@ -706,6 +706,16 @@ def test_a_column_seam_with_an_empty_threshold_takes_the_fractional_rule():
     assert sea_ice_threshold({'xice_threshold': None}) == pytest.approx(0.02)
     assert sea_ice_threshold({'xice_threshold': None, 'fractional_seaice': 0}) == 0.5
     assert sea_ice_threshold({'xice_threshold': 0.3}) == pytest.approx(0.3)
+
+
+def test_a_column_seam_that_seals_only_the_switch_takes_the_fractional_rule():
+    """rrfs_v2_dev hands the seam fractional_seaice and no threshold; its first move died in the KeyError."""
+    from woof.hex.moving_physics import sea_ice_threshold
+    sealed = {'surface': ['landmask', 'xice', 'xland'], 'physics': {'sf_surface_physics': 3, 'fractional_seaice': 1}}
+    assert sea_ice_threshold(sealed) == pytest.approx(0.02)
+    assert sea_ice_threshold({**sealed, 'physics': {'fractional_seaice': 0}}) == 0.5
+    with pytest.raises(KeyError, match='seals neither'):
+        sea_ice_threshold({**sealed, 'physics': {}})
 
 
 def test_a_column_seam_surface_or_soil_field_maps_across_cells_only():

@@ -48,7 +48,7 @@
   },
   "composition": {
     "name": "rw-wps-aifs-single-grib2.composition.json",
-    "sha256": "418cc8c4fede5f0e26395ad8fd238b1f8ed127c8e70fa8404a38ebfefe47f662"
+    "sha256": "dcbd1b9ca4fb60544f969f6c495d9bde38cb93fd60673b737b298efa906a84e5"
   },
   "contributing_sources": [
     {
@@ -71,10 +71,14 @@
         ],
         "field_subset_sha256": {
           "sea_ice_fraction": "7377159f0105d7a82a89ae0034eadb4ccea8c62ea48de7ee03d0e2e394b9b0f3",
+          "sea_ice_thickness": "0a6b65162ad36064c23590e1428fab3ee5d8c540cc262187ca15a68428e47aca",
+          "snow_depth": "56639682c3695be7e7bdbd49cd78256d820d18a3e68d9c68782d3cb6e7078cd7",
           "snow_water_equivalent": "a0823cfd736888ca3e70c5a06c6ebb208e792fb0cab3b500fb7fb06376fb81d9"
         },
         "fields": [
           "sea_ice_fraction",
+          "sea_ice_thickness",
+          "snow_depth",
           "snow_water_equivalent"
         ],
         "grid_alignment": "nearest_coordinate",
@@ -108,15 +112,17 @@
       ],
       "fields": [
         "sea_ice_fraction",
+        "sea_ice_thickness",
+        "snow_depth",
         "snow_water_equivalent"
       ],
       "mapping": {
         "path": "rw-wps-earth2-gdas-donor.mapping.json",
-        "sha256": "e24542b3a9747c37614451d29eb4047b5f17f6068e3e63c299a2cc5367d8d8a1"
+        "sha256": "76e7aac0a3b7b5653faaeaac5b37cdf4d8e760cdb5d4f348cb8d0770a865f0f0"
       },
       "provenance": {
         "path": "rw-wps-gfs-analysis-seaice-snow.provenance.json",
-        "sha256": "e8181b3e5d076b8b43e6bec638a588a849a695393c58a832d99919bea6c08339"
+        "sha256": "6855b638fe87bccda387c961e607558671000bc3cda6e1683e7675981488d223"
       },
       "source_id": "earth2-gfs-physical-analysis-donor"
     },
@@ -369,6 +375,21 @@
           "staggering": "none",
           "units": "1"
         },
+        "sea_ice_thickness": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "0a6b65162ad36064c23590e1428fab3ee5d8c540cc262187ca15a68428e47aca",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "m"
+        },
         "skin_temperature": {
           "axes": [
             "y",
@@ -383,6 +404,21 @@
           ],
           "staggering": "none",
           "units": "K"
+        },
+        "snow_depth": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "56639682c3695be7e7bdbd49cd78256d820d18a3e68d9c68782d3cb6e7078cd7",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "m"
         },
         "snow_water_equivalent": {
           "axes": [
@@ -440,7 +476,7 @@
           ],
           "location": "surface",
           "missing_count": 0,
-          "sha256": "4604de30ec363bb418ec06f9d26cc4b897357460dea401d2b4056c30a42a5db6",
+          "sha256": "e08a97c8d35c5ec4569d050b02e4676bd2089a3e53afb78e1616a44dfea9eca1",
           "shape": [
             721,
             1440
@@ -520,7 +556,7 @@
         "sha256": "71b86113b1a966c6fc5962ec9be7ee8c26cf759621bf1f424f5b0c79a7f8d5ea"
       },
       "member": null,
-      "portable_header_sha256": "43dc988ad86562e2eca9560b6f6d920f5484198f0e802fc0c565aa795ebafacd",
+      "portable_header_sha256": "6775d5f6394b238cd2f51327a10327d8436f4df565a51ccbe4761535170dc811",
       "source_cycle": "2026-08-17T00:00:00",
       "valid_time": "2026-08-17T00:00:00",
       "vertical": {
@@ -707,6 +743,21 @@
           "staggering": "none",
           "units": "1"
         },
+        "sea_ice_thickness": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "0a6b65162ad36064c23590e1428fab3ee5d8c540cc262187ca15a68428e47aca",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "m"
+        },
         "skin_temperature": {
           "axes": [
             "y",
@@ -721,6 +772,21 @@
           ],
           "staggering": "none",
           "units": "K"
+        },
+        "snow_depth": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "56639682c3695be7e7bdbd49cd78256d820d18a3e68d9c68782d3cb6e7078cd7",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "m"
         },
         "snow_water_equivalent": {
           "axes": [
@@ -778,7 +844,7 @@
           ],
           "location": "surface",
           "missing_count": 0,
-          "sha256": "5d9ad789e8261229b6aaff174c860b9fb01c2e4907bfd7cf37cb8a9fe6aef087",
+          "sha256": "45eadcb99db6959d6a789aa3a92d05db58cf50ede3c4706d6e24b715ddf75cfd",
           "shape": [
             721,
             1440
@@ -858,7 +924,7 @@
         "sha256": "71b86113b1a966c6fc5962ec9be7ee8c26cf759621bf1f424f5b0c79a7f8d5ea"
       },
       "member": null,
-      "portable_header_sha256": "f6ae23ad509cf36fb499ad6b9ca54f0d754c4fe5bbfe7bae13bdf32d10df345e",
+      "portable_header_sha256": "5f249183bcec930e072a8f62f8f8f06897f24bdf5c012fe06fe0e2451f2ec62a",
       "source_cycle": "2026-08-17T00:00:00",
       "valid_time": "2026-08-17T06:00:00",
       "vertical": {
@@ -872,7 +938,7 @@
   "header_rule": "gpuwm-portable-frame-header-v1",
   "mapping": {
     "name": "rw-wps-aifs-single-grib2.mapping.json",
-    "sha256": "7bcba240e1254b7fc59666364d88206a79f1f90bfd2dbd6572d538d6aa8044f7"
+    "sha256": "39d38e5150678e45252795475289b8f1feef2fc90a51dcb22bbd0eb7f9a41d34"
   },
   "measured_on": {
     "machine": "x86_64",
@@ -880,6 +946,111 @@
   },
   "schema": "gpuwm-mapped-compose-parity-digest-v2",
   "soil_layers": {
+    "deep_donor": {
+      "about": "AIFS publishes ECMWF's top two soil layers, to 28 cm. The two below them (28-100 and 100-289 cm) come from ECMWF's own forecast of the same time (IFS open data, sot, vsw and lsm), the newest 00Z or 12Z cycle at or before the start that is posted. Source and donor are on one land model, so the stacked column is its whole ladder. Defect it fixes: moisture below 28 cm was that layer's value carried down, and deep temperature was drawn to a climate value at 3 m.",
+      "cycle_hours": 12,
+      "horizontal": {
+        "kind": "land_bilinear_then_nearest",
+        "search_radius_cells": 4
+      },
+      "land_selector": {
+        "category": 0,
+        "discipline": 2,
+        "format": "grib2",
+        "level_type": 1,
+        "parameter": 0
+      },
+      "layers": [
+        {
+          "bottom": 1.0,
+          "selectors": {
+            "soil_temperature": {
+              "category": 3,
+              "discipline": 2,
+              "format": "grib2",
+              "level_type": 151,
+              "level_value": 2,
+              "parameter": 18,
+              "second_level_type": 151,
+              "second_level_value": 3
+            },
+            "volumetric_soil_moisture": {
+              "category": 0,
+              "discipline": 2,
+              "format": "grib2",
+              "level_type": 151,
+              "level_value": 2,
+              "parameter": 25,
+              "second_level_type": 151,
+              "second_level_value": 3
+            }
+          },
+          "top": 0.28
+        },
+        {
+          "bottom": 2.89,
+          "selectors": {
+            "soil_temperature": {
+              "category": 3,
+              "discipline": 2,
+              "format": "grib2",
+              "level_type": 151,
+              "level_value": 3,
+              "parameter": 18,
+              "second_level_type": 151,
+              "second_level_value": 4
+            },
+            "volumetric_soil_moisture": {
+              "category": 0,
+              "discipline": 2,
+              "format": "grib2",
+              "level_type": 151,
+              "level_value": 3,
+              "parameter": 25,
+              "second_level_type": 151,
+              "second_level_value": 4
+            }
+          },
+          "top": 1.0
+        }
+      ],
+      "licence": "ECMWF open data, CC BY 4.0",
+      "max_lead_hours": 240,
+      "soil_model": "htessel",
+      "source_id": "ecmwf-open-data",
+      "source_shares_soil_model": true,
+      "transport": {
+        "index_format": "ecmwf-json",
+        "index_suffix": ".index",
+        "mirrors": [
+          "https://storage.googleapis.com/ecmwf-open-data/{cycle:%Y%m%d}/{cycle:%H}z/ifs/0p25/oper/{cycle:%Y%m%d%H}0000-{lead}h-oper-fc.grib2"
+        ],
+        "records": [
+          [
+            "sot",
+            "3"
+          ],
+          [
+            "vsw",
+            "3"
+          ],
+          [
+            "sot",
+            "4"
+          ],
+          [
+            "vsw",
+            "4"
+          ],
+          [
+            "lsm",
+            "sfc"
+          ]
+        ],
+        "url": "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/{cycle:%Y%m%d}/{cycle:%H}z/ifs/0p25/oper/{cycle:%Y%m%d%H}0000-{lead}h-oper-fc.grib2",
+        "valid_from": "2024-11-13T00:00:00Z"
+      }
+    },
     "depth_units": "m",
     "missing": {
       "land": {

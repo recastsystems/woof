@@ -39,7 +39,7 @@ from woof.verify.obs.contracts import (
 )
 from woof.verify.obs.registration import validate_registration, write_json
 
-SCORE_SCHEMA = "gpuwm.obs-battery-scores/v1"
+SCORE_SCHEMA = "gpuwm.obs-battery-scores/v2"
 
 
 def interior_mask(shape: tuple[int, int], *, boundary_width_cells: int,
@@ -205,7 +205,12 @@ def score_reflectivity(*, registration: Mapping[str, object],
         "primary_half_width_cells": primary_half_width,
         "primary_box_length_m": fss.box_length_m(primary_half_width,
                                                  grid.dx_m),
-        "primary_scalar": fss.mean_fss(primary_series),
+        # None when neither the model nor the radar held an echo at the primary
+        # threshold in any scored hour: such a case has no storm to place.
+        "primary_scalar": fss.pooled_fss(primary_series),
+        "primary_leads_without_echo": [
+            int(hour) for hour, result in zip(scored_hours, primary_series)
+            if result.reference == 0.0],
         # The useful-skill line for the primary cell, mean over the scored
         # leads.  Published because a bare FSS is unreadable without it, and
         # consumed by the wrong-day control, which needs a threshold nobody
@@ -391,7 +396,7 @@ def score_precipitation(*, registration: Mapping[str, object], model,
             scored.append(row)
             if window == guard_window:
                 guardrail_series.append(
-                    matrix[(guard_threshold, guard_half_width)].fss)
+                    matrix[(guard_threshold, guard_half_width)])
 
     if not scored:
         raise ValueError("precipitation scoring produced no accumulations")
@@ -401,8 +406,7 @@ def score_precipitation(*, registration: Mapping[str, object], model,
     return {
         "windows": scored,
         "guardrails": {
-            "mean_fss:precipitation": float(
-                np.mean(guardrail_series, dtype=np.float64))},
+            "mean_fss:precipitation": fss.pooled_fss(guardrail_series)},
         "guardrail_definition": str(parameters["guardrail_statistic"]),
     }
 
@@ -523,9 +527,21 @@ def write_score_file(path: str | Path, payload: Mapping[str, object]) -> Path:
     return write_json(path, payload)
 
 
+def _score_or_refuse(value, case, arm_id, name) -> float:
+    if value is None:
+        raise ValueError(
+            f"case {case} arm {arm_id} has no {name}: neither map held an "
+            f"event at any scored hour. Leave the case out for every arm")
+    return float(value)
+
+
 def collect_primary(score_files: Sequence[Mapping[str, object]], *,
                     arm_id: str) -> dict[str, float]:
-    """``case_id -> primary scalar`` for one arm, across a set of score files."""
+    """``case_id -> primary scalar`` for one arm, across a set of score files.
+
+    A case without a score is refused by name: whether to leave a dry case out
+    is decided for every arm at once, by whoever picks the cases.
+    """
     collected: dict[str, float] = {}
     for payload in score_files:
         if str(payload["arm_id"]) != str(arm_id):
@@ -534,7 +550,8 @@ def collect_primary(score_files: Sequence[Mapping[str, object]], *,
         if case in collected:
             raise ValueError(
                 f"arm {arm_id} carries two score files for case {case}")
-        collected[case] = float(payload["primary_scalar"])
+        collected[case] = _score_or_refuse(
+            payload["primary_scalar"], case, arm_id, "primary scalar")
     if not collected:
         raise ValueError(f"no score file carries arm {arm_id!r}")
     return collected
@@ -552,7 +569,8 @@ def collect_guardrail(score_files: Sequence[Mapping[str, object]], *,
             raise ValueError(
                 f"score file for case {payload['case_id']} arm {arm_id} does "
                 f"not carry guardrail {name!r}")
-        collected[str(payload["case_id"])] = float(guardrails[name])
+        collected[str(payload["case_id"])] = _score_or_refuse(
+            guardrails[name], payload["case_id"], arm_id, name)
     if not collected:
         raise ValueError(f"no score file carries arm {arm_id!r}")
     return collected

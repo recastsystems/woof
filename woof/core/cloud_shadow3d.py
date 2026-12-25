@@ -142,6 +142,7 @@ class CloudShadow3D:
         """``(cosz, east, north, cells)`` for this radiation call's sun."""
         import cupy as cp
         from woof.config import effective_radt_minutes
+        from datetime import timedelta
         from woof.core.solar import radiation_calendar, solar_geometry_device
 
         generation = getattr(cfg, "solar_generation", "wrf_480")
@@ -151,7 +152,8 @@ class CloudShadow3D:
                             * np.float32(0.5))
         ds, cosz, hour = solar_geometry_device(
             julian, middle, gmt, self.latitude_deg, self.longitude_deg,
-            generation=generation)
+            generation=generation,
+            year=(self.start_time + timedelta(seconds=float(state.elapsed_seconds))).year)
         cosz, hour = cosz.reshape(self.shape), hour.reshape(self.shape)
         phi = self.latitude_deg * cp.float32(np.pi / 180.0)
         # Toward the sun, east and north, then onto the grid's own axes.
@@ -195,8 +197,10 @@ class CloudShadow3D:
             bl_mynn_version=cfg.bl_mynn_version, temperature=atmosphere["temperature"])
         qcb -= qc
         qib -= qi
-        radius = {name: (zero if getattr(state, name, None) is None else getattr(state, name))
-                  for name in ("effc", "effi", "effs")}
+        # The slanted beam's optical depth is 3/2 mass / (density of solid ice or water * r).
+        from woof.core.ice_size import surface_radii
+        radius = {name: zero if value is None else value for name, value in surface_radii(
+            cp, cfg, cfg.mp_physics, {name: getattr(state, name, None) for name in ("effc", "effi", "effs")}).items()}
         cosz, east, north, cells = self.sun(state, cfg, scratch)
         if result.coszen is not None:
             cosz = cp.ascontiguousarray(result.coszen)

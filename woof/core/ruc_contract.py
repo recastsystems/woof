@@ -145,6 +145,7 @@ RUC_NAMELIST_ADMITTED: Mapping[str, tuple[int, ...]] = MappingProxyType({
     "num_soil_layers": WRF_SUPPORTED_NUM_SOIL_LAYERS,
     "mosaic_lu": (0, 1),
     "mosaic_soil": (0, 1),
+    "flag_sm_adj": (0, 1),
     "spp_lsm": RUC_SPP_VALUES,
 })
 

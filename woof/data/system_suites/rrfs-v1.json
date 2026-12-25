@@ -144,6 +144,7 @@
         "ra_sw_physics": 4,
         "ra_rrtmg_variant": "rrtmg_legacy",
         "wrf_rrtmg_compatibility": "wrf-rrtmg-4-4-legacy-v1",
+        "aer_opt": 3,
         "radt": 15.0,
         "cu_physics": 0,
         "km_opt": 4
@@ -228,9 +229,9 @@
         {
           "setting": "iaer",
           "source_value": 1011,
-          "engine_value": "0, no radiation aerosol (the engine's aer_opt 0)",
+          "engine_value": "3, Thompson aerosol-aware shortwave optics from the forecast's own water- and ice-friendly aerosol (the engine's aer_opt 3); no MERRA-2 aerosol climatology",
           "source_ref": "det/input.nml:207",
-          "refusal_site": "woof/namelist_import.py:3707-3708",
+          "refusal_site": "woof/physics_registry_v2.json parameters.aer_opt (0 to 3; no MERRA-2 climatology option)",
           "package": "C6"
         }
       ],

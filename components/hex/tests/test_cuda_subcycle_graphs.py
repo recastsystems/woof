@@ -238,6 +238,52 @@ def test_shape_change_recaptures_before_first_replay(gpu_case):
 
 
 @pytest.mark.gpu
+@pytest.mark.parametrize("fast", (True, False), ids=("fast", "strict"))
+def test_the_state_of_the_step_before_outlives_its_graph(gpu_case, monkeypatch, fast):
+    """Memory given back is filled with NaN at once and never used again, so a read of it shows every time."""
+    from woof.hex import turbo_controls
+    from woof.hex.cuda_subcycle_graphs import SubcycleGraphs
+
+    monkeypatch.setattr(turbo_controls, "fwd_speed_enabled", lambda: fast)
+    monkeypatch.setattr(turbo_controls, "fast_dycore_enabled", lambda: False)   # the case's driver has no dycore
+    cp, driver, inputs, eager = gpu_case
+    runtime, sizes, freed = cp.cuda.runtime, {}, set()
+
+    def give(size, device):
+        pointer = runtime.malloc(size)
+        sizes[pointer] = size
+        return pointer
+
+    def take(pointer, device):
+        runtime.deviceSynchronize()
+        runtime.memset(pointer, 0xFF, sizes[pointer])
+        freed.add(pointer)
+
+    memory = cp.cuda.PythonFunctionAllocator(give, take)
+    try:
+        with cp.cuda.using_allocator(memory.malloc):
+            graphs = SubcycleGraphs(driver)
+            state, kwargs = inputs(seed=3)
+            held = graphs.advance(eager, state, **kwargs)
+            before = {name: cp.asnumpy(getattr(held.state, name)) for name in ("rho", "rho_theta", "rho_u", "rho_w")}
+            scratch = {start for start, _, _ in graphs.allocations.chunks}
+            state, kwargs = inputs(width=7, seed=9)
+            new = graphs.advance(eager, state, **kwargs)
+            assert graphs.receipt()["captured_subcycles"] == 2
+            for name, value in before.items():
+                assert cp.asnumpy(getattr(held.state, name)).tobytes() == value.tobytes(), name
+            _assert_arrays_equal(cp, new, eager(state, **kwargs))
+            assert scratch & freed, "the scratch no result lies in is still given back at once"
+            del held
+            assert scratch <= freed, "and the rest with the last array that lies in it"
+            del new, state, kwargs, graphs
+    finally:
+        cp.cuda.runtime.deviceSynchronize()
+        for pointer in list(freed):
+            runtime.free(pointer)
+
+
+@pytest.mark.gpu
 def test_same_shape_static_pointer_change_invalidates_graph(gpu_case):
     from woof.hex.cuda_subcycle_graphs import SubcycleGraphs
 
@@ -387,3 +433,116 @@ def test_timed_launch_in_capture_scope_preserves_launch_count(gpu_case):
     stream.synchronize()
     assert timing.measured is False
     assert int(cp.asnumpy(count)[0]) == 6
+
+
+def _rank(cp, driver, eager, *, fast=True):
+    """The harness's driver as a rank: a subcycle of two halo rounds, one with work of its own beside it.  Strict
+    numerics keeps the plain driver, whose subcycle takes none of the three words the fast one adds on a rank."""
+    added = ("split_flux_accum", "is_final_subcycle", "keep_final_theta_m") if fast else ()
+    from woof.hex.partition_samehost_v841 import SameHostHaloExchanger
+
+    class Link:
+        def __init__(self):
+            self.rounds = []
+
+        def exchange(self, rank, tag, fields, *, interior_work=None):
+            self.rounds.append((tag, tuple(name for name, _, _ in fields), interior_work is not None))
+            if interior_work is not None:
+                interior_work()
+            for _, array, _ in fields:   # what a neighbour's words do: the arrays change where the round stands
+                array += np.float32(1.0)
+
+        def abort(self, reason):
+            raise AssertionError(reason)
+
+    link = Link()
+    tables = SimpleNamespace(rank=0, n_local_cells=4, n_local_edges=4, n_owned_cells=3, n_owned_edges=3)
+    driver.halo_exchanger_v841 = SameHostHaloExchanger(tables, link, expected_sequence=("C", "B"))
+
+    def subcycle(value, **arguments):
+        given = {name: arguments.pop(name) for name in added}
+        assert given.get("split_flux_accum") is None or not cp.cuda.get_current_stream().is_capturing()
+        assert not {"split_flux_accum", "is_final_subcycle", "keep_final_theta_m"} & set(arguments)
+        exchanger = driver.halo_exchanger_v841
+        first = eager(value, **arguments)
+        acoustic = SimpleNamespace(rho_pp=first.state.rho, rtheta_pp=cp.array(value.rho_theta, copy=True),
+                                   ru_p=cp.array(value.rho_u, copy=True))
+        beside = cp.empty_like(value.rho)
+
+        def interior_work():
+            cp.multiply(value.rho, np.float32(3.0), out=beside)
+
+        exchanger.round_acoustic(acoustic, interior_work=interior_work)
+        rho = acoustic.rho_pp * np.float32(2.0) + beside
+        acoustic.rho_pp = None   # the body lets go of what the round was given
+        state = replace(first.state, rho=rho, rho_u=acoustic.ru_p, rho_theta=acoustic.rtheta_pp,
+                        rho_w=cp.array(value.rho_w, copy=True))
+        saved = replace(first.saved, **{field.name: cp.array(getattr(first.saved, field.name), copy=True)
+                                        for field in fields(first.saved)
+                                        if isinstance(getattr(first.saved, field.name), cp.ndarray)})
+        exchanger.round_stage_entry(state, saved)
+        return replace(first, state=state, saved=saved, mass_flux_u=state.rho * np.float32(0.5))
+
+    def step(index, body, run):
+        exchanger = driver.halo_exchanger_v841
+        state, kwargs = run
+        exchanger.begin_step(index)
+        words = dict(is_final_subcycle=index % 3 == 2, keep_final_theta_m=False,
+                     split_flux_accum=[cp.zeros(3 + index), None, False])
+        out = body(state, **kwargs, **{name: words[name] for name in added})
+        exchanger.end_step()
+        return out
+
+    return link, subcycle, step
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("fast", (True, False), ids=("fast", "strict"))
+def test_a_rank_replays_its_subcycle_between_its_halo_rounds(gpu_case, fast):
+    from woof.hex.cuda_subcycle_graphs import SubcycleGraphs
+
+    cp, driver, inputs, eager = gpu_case
+    link, subcycle, step = _rank(cp, driver, eager, fast=fast)
+    graphs = SubcycleGraphs(driver)
+    for index in range(6):
+        wanted = step(index, subcycle, inputs(seed=index + 1, time_seconds=index * 30.0))
+        eager_rounds, link.rounds = link.rounds, []
+        found = step(index, lambda state, **kwargs: graphs.advance(subcycle, state, **kwargs),
+                     inputs(seed=index + 1, time_seconds=index * 30.0))
+        _assert_arrays_equal(cp, found, wanted)
+        # Each round once and in its place, also in the step that prepared and captured.
+        assert link.rounds == eager_rounds and [row[0][-1] for row in eager_rounds] == ["C", "B"]
+        assert [row[2] for row in link.rounds] == [True, False]
+        link.rounds = []
+        driver.mixing_calls_v841 = 0
+    receipt = graphs.receipt()
+    assert receipt["captured_subcycles"] == 1 and receipt["replayed_subcycles"] == 6
+    assert receipt["eager_subcycles"] == 0 and receipt["fallbacks"] == []
+    assert receipt["rank_segments"] == {"graphs": 4, "halo_rounds": 2}
+
+
+@pytest.mark.gpu
+def test_a_rank_whose_capture_fails_still_makes_each_round_once(gpu_case):
+    from woof.hex.cuda_subcycle_graphs import SubcycleGraphs
+
+    cp, driver, inputs, eager = gpu_case
+    link, subcycle, step = _rank(cp, driver, eager)
+    graphs = SubcycleGraphs(driver)
+
+    def forbidden_upload(state, **kwargs):
+        if cp.cuda.get_current_stream().is_capturing():
+            cp.asarray(np.ones(state.rho.shape, dtype=np.float32))
+        return subcycle(state, **kwargs)
+
+    for index in range(3):
+        wanted = step(index, subcycle, inputs(seed=index + 1))
+        eager_rounds, link.rounds = link.rounds, []
+        found = step(index, lambda state, **kwargs: graphs.advance(forbidden_upload, state, **kwargs),
+                     inputs(seed=index + 1))
+        _assert_arrays_equal(cp, found, wanted)
+        assert link.rounds == eager_rounds
+        link.rounds = []
+        assert driver.mixing_calls_v841 == 2
+        driver.mixing_calls_v841 = 0
+    assert graphs.receipt()["eager_subcycles"] == 3 and graphs.receipt()["replayed_subcycles"] == 0
+    assert driver.halo_exchanger_v841.link is link

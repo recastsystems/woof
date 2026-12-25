@@ -34,9 +34,11 @@ def initialize_fractional_ice(fields, threshold, xp):
 
 
 class ArwenSurfaceUpdate:
-    def __init__(self, backend, reader, init_path, *, start, cell_order=None):
+    def __init__(self, backend, reader, init_path, *, start, cell_order=None, albedo_path=None):
         import cupy as cp
         self.backend, self.reader, self.init_path = backend, reader, init_path
+        #: Where the monthly ground albedo is read: the start, or its fields put in their place (woof.hex.albedo_place).
+        self.albedo_path = albedo_path or init_path
         self.start = start
         self.n = self.capacity = backend._constructor.n_columns
         self.order = None if cell_order is None else cp.asarray(cell_order, dtype=cp.int32)
@@ -97,6 +99,7 @@ class ArwenSurfaceUpdate:
         self.classification = dict(backend._constructor.expected_surface_classification())
         self.physics_classification = None
         self.ocean = None
+        self.gfs_sea = []       # what each record did to the GFS surface fields (woof.hex.gfs_v17_sea_records)
 
     def _read_initial(self, name, levels=1, axis=None, dtype=np.float32):
         import cupy as cp
@@ -116,7 +119,7 @@ class ArwenSurfaceUpdate:
             return device if self.order is None else cp.asfortranarray(device[self.order])
         shape = (levels, self.reader.n_cells) if axis else (self.reader.n_cells,)
         host = np.empty(shape, dtype=dtype, order="F")
-        status = self.reader.read_field(os.fsencode(self.init_path), name.encode(),
+        status = self.reader.read_field(os.fsencode(self.albedo_path if name == "albedo12m" else self.init_path), name.encode(),
             4 if dtype == np.int32 else 5, None if axis is None else axis.encode(),
             levels, 0, self.reader.n_cells, 0, host.ctypes.data, host.size)
         if status:
@@ -179,6 +182,12 @@ class ArwenSurfaceUpdate:
             self.convert_surface()
             self.counts["surface"] += 1
             self.refresh_classification()
+            if getattr(self.backend._seam, "gfs_physics_group", False):
+                # the GFS physics group reads its own sea and ice fields, never the WRF-named ones above
+                from .gfs_v17_sea_records import advance
+                done = advance(self, now)
+                if done is not None:
+                    self.gfs_sea.append(done)
 
     def convert_surface(self):
         import cupy as cp
@@ -291,11 +300,13 @@ class ArwenSurfaceUpdate:
                     physics_classification=self.physics_classification,
                     reader="packaged Rust read_surface_time/read_surface_field",
                     reads=self.reader.reads, record_h2d_transfers=1,
+                    **({"gfs_sea_records": list(self.gfs_sea)} if self.gfs_sea else {}),
                     device_kernels=(["monthly", "sst_update", "skin", "deep"] if self.ocean is None
                                     else ["monthly", "ocean_step", "sst_update", "deep"]))
 
 
-def attach(backend, *, work_dir, init_path, start, end, cell_order=None, n_global_cells=None, ocean_ranks=None, global_cell_order=None):
+def attach(backend, *, work_dir, init_path, start, end, cell_order=None, n_global_cells=None, ocean_ranks=None, global_cell_order=None,
+           physics_mode=None):
     from .surface_series_reader import covering_reader, discover
     from .ocean_mixed_layer import mode, MixedLayerOcean
     prognostic = mode() in ("prognostic", "pwp", "coupled")
@@ -314,7 +325,11 @@ def attach(backend, *, work_dir, init_path, start, end, cell_order=None, n_globa
     else:
         reader = covering_reader(path, n_cells=n_global_cells or backend._constructor.n_columns,
                                  start=start, end=end)
-    service = ArwenSurfaceUpdate(backend, reader, init_path, start=start, cell_order=cell_order)
+    albedo_path = None
+    if physics_mode is not None:
+        from .albedo_place import with_places
+        albedo_path = with_places([init_path], *physics_mode, os.path.join(work_dir, ".prepared"))[0][-1]
+    service = ArwenSurfaceUpdate(backend, reader, init_path, start=start, cell_order=cell_order, albedo_path=albedo_path)
     backend._surface_updates = service
     saved = getattr(backend, "_surface_restart", None)
     if prognostic:
@@ -386,7 +401,8 @@ def attach_host(backend, host, schedule, work_dir, *, dt, layout=None, wave_rank
     result = attach(backend, work_dir=work_dir, init_path=host["surface_init_path"],
         start=start, end=start+timedelta(seconds=float(schedule["steps"])*dt),
         cell_order=order, n_global_cells=cells,
-        ocean_ranks=wave_ranks, global_cell_order=mesh.arrays.get("cell_order_original"))
+        ocean_ranks=wave_ranks, global_cell_order=mesh.arrays.get("cell_order_original"),
+        physics_mode=host.get("physics_mode"))
     from .waves import attach_arwen
     waves = attach_arwen(backend, host, schedule, work_dir, dt=dt, layout=layout, ranks=wave_ranks)
     if waves is not None:

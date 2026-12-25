@@ -11,6 +11,40 @@ class _NvmlMemory(ctypes.Structure):
     _fields_ = [("total", ctypes.c_ulonglong), ("free", ctypes.c_ulonglong), ("used", ctypes.c_ulonglong)]
 
 
+#: Card memory a forecast process holds beside CuPy's pool: its CUDA context and kernel images (rank_ledger's
+#: ``process_bytes``, measured). A limit on the pool leaves the run this much more than its own number.
+BESIDE_THE_POOL_BYTES = 573 * MIB
+_SAID: set = set()
+
+
+def within_pool_limit(free: int, total: int, processes: int = 1) -> int:
+    """``free`` bytes of a card, or what ``CUPY_GPU_MEMORY_LIMIT`` lets ``processes`` forecast processes take of it.
+
+    THE BREAKAGE THIS PREVENTS (0.7.15): the limit holds CuPy's pool, where a run's arrays live, and no admission looked
+    at it: a run with an empty card and a limit under its price was let on, took the full work areas, and ended with an
+    out-of-memory error in its first steps instead of taking the small ones or being refused at once."""
+    words = os.environ.get("CUPY_GPU_MEMORY_LIMIT", "").strip()
+    try:        # CuPy's own reading: bytes, or a share of the card
+        limit = int(float(words[:-1]) / 100.0 * int(total)) if words.endswith("%") else int(words or 0)
+    except ValueError:
+        return int(free)            # CuPy says what is wrong with it
+    room = max(1, int(processes)) * (limit + BESIDE_THE_POOL_BYTES)
+    if limit <= 0 or room >= int(free):
+        return int(free)
+    if (words, processes) not in _SAID:
+        _SAID.add((words, processes))
+        print(f"memory: CUPY_GPU_MEMORY_LIMIT={words} leaves this run {room / MIB:,.0f} MiB of the "
+              f"{int(free) / MIB:,.0f} MiB free on the card", flush=True)
+    return room
+
+
+def within_pool_limits(memory, ranks=()):
+    """:func:`cuda_card_memory`'s answer under the same limit. ``ranks``: the card of each process that will run there,
+    for each has a pool of its own."""
+    return {device: (within_pool_limit(free, total, list(ranks).count(device)), total)
+            for device, (free, total) in memory.items()}
+
+
 def cuda_card_memory(cp, devices):
     """Map CUDA-visible ordinals to NVML memory by UUID, even with reordered devices."""
     from .partition_p2p_ipc_v841 import CudaIpcAdapter

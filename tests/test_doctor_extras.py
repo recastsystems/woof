@@ -439,7 +439,7 @@ def test_the_gpu_extras_doctor_names_are_extras_that_exist():
 # H19: the exit code has to mean something
 # ---------------------------------------------------------------------------
 
-def test_the_cupy_gap_and_an_unfetched_geog_tree_both_block(monkeypatch):
+def test_the_cupy_gap_blocks_and_an_unfetched_geog_tree_is_not_called_ready(monkeypatch):
     """The severity model for the two gaps a default forecast cannot start without.
 
     Before 2.3.3 a bare install printed "3 gap(s), 0 of them blocking
@@ -447,8 +447,8 @@ def test_the_cupy_gap_and_an_unfetched_geog_tree_both_block(monkeypatch):
     `woof run` dies in a raw ModuleNotFoundError after fetching
     gigabytes.  Through 3.0.12 the same green light sat over a box with
     no geography: a default `woof go` is refused at its start without
-    it.  Both block now; `woof setup` without --with-geog keeps the
-    installer's exit 0 over the tree it skipped
+    it.  From 3.0.13 to 3.0.19 that failed the check, on every good
+    install; now it is the next step, exit 0 and not "ready"
     (tests/test_first_run_gaps.py).
     """
 
@@ -460,16 +460,16 @@ def test_the_cupy_gap_and_an_unfetched_geog_tree_both_block(monkeypatch):
     assert cupy.severity == doctor.SEVERITY_UNREACHABLE
     assert doctor.blocking_gaps([cupy]) == [cupy]
 
+    # Since 3.0.20 a forecast fetches the land data under its own domains
+    # (99637fb89c), so an absent tree is an option beside READY, not a step.
     geog = doctor._geog_tree_checks(Path("nowhere-at-all"))
     assert [check.status for check in geog] == ["missing"]
-    assert geog[0].blocking, "a box whose default forecast cannot start is not green"
-    assert geog[0].severity == doctor.SEVERITY_UNREACHABLE
-    assert doctor.blocking_gaps(geog) == geog
+    assert geog[0].severity == doctor.SEVERITY_OPT_IN and not geog[0].blocking
+    assert doctor.next_steps(geog) == [] and doctor.blocking_gaps(geog) == []
 
-    # And the summary counts both, with the reason.
+    # And what stops a forecast opens the report.
     text = doctor.format_brief([cupy, *geog])
-    assert "2 of them blocking (exit 1)" in text
-    assert "2 unreachable" in text
+    assert "NOT READY: 1 problem stops a forecast" in text.splitlines()[0]
 
 
 def test_present_cupy_leaves_no_gap_at_all(monkeypatch):
@@ -496,7 +496,7 @@ def test_every_gap_carries_a_severity_and_the_exit_code_follows_it():
         if check.status == "missing":
             assert check.severity in (
                 doctor.SEVERITY_BROKEN, doctor.SEVERITY_UNREACHABLE,
-                doctor.SEVERITY_DEGRADED, doctor.SEVERITY_OPT_IN), check.name
+                doctor.SEVERITY_DEGRADED, doctor.SEVERITY_OPT_IN, doctor.SEVERITY_NEXT_STEP), check.name
             if check.severity in (doctor.SEVERITY_DEGRADED,
                                   doctor.SEVERITY_OPT_IN):
                 assert not check.blocking, check.name

@@ -174,3 +174,34 @@ def test_compiled_driver_plant_is_caught(tmp_path):
     result=json.loads(receipt.read_text())
     assert result["pass"] and not result["gpu_checked"]
     assert result["fields"]["rthcuten"]["max_ulp"] == 1
+
+
+def test_the_water_it_hands_back_is_on_the_dry_mass_the_column_is_carried_on():
+    # A layer of moist mass M gives vapour to rain and to detrained cloud.  The driver returns the vapour as q/(1-q) against
+    # the frame's own dry mass, and the cloud per unit of moist mass.
+    import numpy as np
+    from woof.core.tiedtke import rates_per_dry_air
+    qv, moist, dt = np.array([0.018, 0.006]), 500.0, 1.0
+    q, dry = qv / (1 + qv), moist / (1 + qv)
+    dq, cloud = -1.0e-7, 0.4e-7
+    vapour = ((q + dq * dt) / (1 - q - dq * dt) - qv) / dt
+    rain = -moist * (dq + cloud) * dt
+    assert np.all(np.abs(-(vapour + cloud) * dry * dt / rain - 1) > 5e-3)
+    rates = {"rqvcuten": vapour.copy(), "rqccuten": np.full(2, cloud), "rqicuten": np.zeros(2)}
+    rates_per_dry_air(rates, qv, dt)
+    np.testing.assert_allclose(-(rates["rqvcuten"] + rates["rqccuten"]) * dry * dt, rain, rtol=1e-6)
+
+
+def test_the_vapour_supply_is_per_unit_of_the_moist_mass_the_scheme_weighs_it_with():
+    """dry mass x dr/dt is the vapour the column was given; the closure weighs the rate with dry mass x (1 + r)."""
+    import numpy as np
+
+    from woof.core.tiedtke import supply_per_moist_air
+    from woof.correct_mode import KEY_SCOPE
+
+    r = np.array([0.018, 0.012, 0.004], dtype=np.float32)
+    rate = np.array([3e-7, 2e-7, 1e-7], dtype=np.float32)
+    given = supply_per_moist_air(rate, r)
+    np.testing.assert_allclose(given * (1 + r), rate, rtol=2e-7)
+    assert given.dtype == np.float32
+    assert 6 in KEY_SCOPE["cumulus_dry_mass_coupling"][1]

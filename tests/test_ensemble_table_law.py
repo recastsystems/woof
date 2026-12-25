@@ -735,8 +735,11 @@ GRID = {"mass_shape": [3, 4]}
 #: Canonical JSON, then JSON in insertion order.
 GOLDEN = {
     "gfs-pgrb2-0p25-physical-fields-v1": (
-        "de7f6542d82cbec219d3ef0c5b5665fa86cfa33a24a84afb06117482389ce6d4",
-        "2bcf3fa4c75907d5a43e7f321bbfca571bec01b58379b05c3180bef34d587bdf"),
+        # The five cloud and rain mixing ratios GFS publishes joined the
+        # arrays (3.0.20), its sea-ice thickness and the leaves' water; without them the
+        # digests are the older ones.
+        "bb179ba1248b3b192191d9fc2769d8695d5b22cb3101a85d14bc50e61149a1b7",
+        "f32f493767b8cf949f55da8abb3c730672032fd42c9146b84e5283f28d26d65b"),
     "hrrr-f00-f12-physical-fields-v1": (
         # development branch commit 6a69b356f, merged by b3462fb33:
         # retain analyzed surface VEGFRA (GRIB2 2/0/4) in percent on the

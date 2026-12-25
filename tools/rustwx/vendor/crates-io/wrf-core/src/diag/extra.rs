@@ -114,7 +114,7 @@ pub fn compute_theta_w(f: &WrfFile, t: usize, _opts: &ComputeOpts) -> WrfResult<
             let e = q * p / (0.622 + q);
             let ln_e = (e / 6.112).max(1e-10).ln();
             let td_c = (243.5 * ln_e) / (17.67 - ln_e);
-            crate::met::thermo::wet_bulb_potential_temperature(*p, *t_c, td_c) + 273.15
+            crate::met::thermo::wet_bulb_potential_temperature(*p, *t_c, td_c)
         })
         .collect())
 }
@@ -194,31 +194,53 @@ pub fn compute_haines(f: &WrfFile, t: usize, _opts: &ComputeOpts) -> WrfResult<V
     Ok(haines)
 }
 
-/// Hot-Dry-Windy Index (dimensionless). `[ny, nx]`
+/// Hot-Dry-Windy Index (hPa m/s). `[ny, nx]`
+///
+/// Srock et al. (2018): the strongest wind times the largest vapour pressure deficit of the lowest 500 m, each wherever
+/// in the layer it is, the deficit of air brought down dry-adiabatically to the surface pressure. The layer starts with
+/// the 2 m and 10 m values and ends at 500 m itself.
 pub fn compute_hdw(f: &WrfFile, t: usize, _opts: &ComputeOpts) -> WrfResult<Vec<f64>> {
+    const DEPTH_M: f64 = 500.0;
     let t2 = f.t2(t)?;
     let q2 = f.q2(t)?;
     let psfc = f.psfc(t)?;
     let u10 = f.u10(t)?;
     let v10 = f.v10(t)?;
+    let height = f.height_agl(t)?;
+    let pressure = f.pressure_hpa(t)?;
+    let temperature = f.temperature(t)?;
+    let vapour = f.qvapor(t)?;
+    let u = f.u_destag(t)?;
+    let v = f.v_destag(t)?;
 
     let nxy = f.nxy();
+    let nz = f.nz;
 
     Ok((0..nxy)
         .into_par_iter()
         .map(|ij| {
-            let t_c = t2[ij] - 273.15;
-            let p_hpa = psfc[ij] / 100.0;
-            let q = q2[ij].max(0.0);
-            let e = q * p_hpa / (0.622 + q);
-            let es = 6.112 * (17.67 * t_c / (t_c + 243.5)).exp();
-            let rh = (e / es * 100.0).clamp(0.0, 100.0);
-            let wspd_ms = (u10[ij].powi(2) + v10[ij].powi(2)).sqrt();
-
-            // VPD = es - e (in hPa)
-            let vpd = (es - e).max(0.0);
-
-            crate::met::composite::hot_dry_windy(t_c, rh, wspd_ms, vpd)
+            let ps = psfc[ij] / 100.0;
+            let deficit = |p: f64, t_k: f64, r: f64| {
+                let t_c = t_k * (ps / p).powf(287.04 / 1004.0) - 273.15;
+                let r = r.max(0.0);
+                6.112 * (17.67 * t_c / (t_c + 243.5)).exp() - r * ps / (0.622 + r)
+            };
+            let mut below = (0.0, ps, t2[ij], q2[ij], u10[ij], v10[ij]);
+            let mut wind = below.4.hypot(below.5);
+            let mut driest = deficit(ps, below.2, below.3).max(0.0);
+            for k in 0..nz {
+                let c = k * nxy + ij;
+                let level = (height[c], pressure[c], temperature[c], vapour[c], u[c], v[c]);
+                let part = if level.0 > DEPTH_M { (DEPTH_M - below.0) / (level.0 - below.0) } else { 1.0 };
+                let at = |a: f64, b: f64| a + (b - a) * part;
+                wind = wind.max(at(below.4, level.4).hypot(at(below.5, level.5)));
+                driest = driest.max(deficit(at(below.1, level.1), at(below.2, level.2), at(below.3, level.3)));
+                if level.0 >= DEPTH_M {
+                    break;
+                }
+                below = level;
+            }
+            wind * driest
         })
         .collect())
 }

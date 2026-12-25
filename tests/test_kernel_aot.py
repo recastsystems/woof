@@ -136,6 +136,28 @@ def test_shipped_pack_without_header_binding_declines_request(tmp_path, monkeypa
     assert selected.select('hexcore.test', source, entry['options'], 'sm_120') == (None, reason)
 
 
+def test_an_image_is_served_when_its_source_names_a_header_nvrtc_skipped(tmp_path, monkeypatch):
+    """A header no folder holds was skipped by the compile that made the image: NVRTC stops at one it cannot open.
+
+    THE BREAKAGE (3.0.18, 19 Dec 2026): the Grell-Freitas unit (cu_physics = 3) names <cstdlib> and <stdexcept> inside
+    its host-only block.  Its image was in every whole first-run pack, the loader refused it as an unbound header, and
+    each first run with that scheme compiled it again, about 100 s on a 24 GB compute 8.9 card."""
+    monkeypatch.chdir(tmp_path)
+    source = '#ifdef HOST_WITNESS\n#include <cstdlib>\n#include <stdexcept>\n#endif\nint value;\n'
+    entry = row(); entry.update(source=source, source_sha256=source_hash(source), options=['-std=c++17'])
+    selected = pack(tmp_path, monkeypatch, [entry])
+    assert selected.select('hexcore.test', source, entry['options'], 'sm_120')[1] is None
+    # A folder that holds the header makes it a dependency the row does not bind.
+    (tmp_path / 'cstdlib').write_text('#define VALUE 1\n')
+    assert selected.select('hexcore.test', source, entry['options'], 'sm_120') == (None, 'external_header_dependency')
+    # Outside every include folder: the build machine may have held it, so it stays unbound.
+    outside = source.replace('<stdexcept>', '"../outside.h"')
+    (tmp_path / 'cstdlib').unlink()
+    entry.update(source=outside, source_sha256=source_hash(outside))
+    selected = pack(tmp_path, monkeypatch, [entry])
+    assert selected.select('hexcore.test', outside, entry['options'], 'sm_120') == (None, 'unbound_header_dependency')
+
+
 @pytest.mark.parametrize('primary', ['matching', 'older', 'missing', 'corrupt', 'corrupt-entry'])
 @pytest.mark.parametrize('extension_name', ['gfdleta', 'mskf'])
 def test_extension_on_cold_compiler_family(tmp_path, monkeypatch, primary, extension_name):
@@ -305,7 +327,9 @@ def test_mskf_catalog_is_the_forecast_loader_request(tmp_path):
     spec = importlib.util.spec_from_file_location('build_unit_pack', tool)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    assert module.FAMILIES['mskf'][1] == (('mskf', ()), ('mskf', (('GPUWM_MSKF_NO_AEROSOL', 1),)))
+    none, closed = ('GPUWM_MSKF_NO_AEROSOL', 1), ('KF_CLOSED_HEAT', 1)
+    assert module.FAMILIES['mskf'][1] == (
+        ('mskf', ()), ('mskf', (none,)), ('mskf', (closed,)), ('mskf', (none, closed)))
     out = tmp_path / 'mskf.json.xz'
     env = dict(os.environ, GPUWM_NUMERICS='fast', GPUWM_WRF_EXACT='0')
     subprocess.run([sys.executable, str(tool), '--work', str(tmp_path), '--catalog', str(out),
@@ -313,14 +337,16 @@ def test_mskf_catalog_is_the_forecast_loader_request(tmp_path):
     from woof.kernel_pack import read
     from woof.kernel_aot import compiler_identity, recipe
     rows = [recipe(entry) for entry in read(out, compiler_identity())]
-    assert len(rows) == 2 and all(r['compile_request']['filename'] == 'mskf.cu' for r in rows)
+    assert len(rows) == 4 and all(r['compile_request']['filename'] == 'mskf.cu' for r in rows)
     off = [r for r in rows if r['source'].startswith('#define GPUWM_MSKF_NO_AEROSOL 1\n')]
     on = [r for r in rows if r not in off]
-    assert len(off) == 1 and len(on) == 1
+    assert len(off) == 2 and len(on) == 2
+    # A plain run's request, and the one kf_closed_heat = 0 makes.
+    assert all(sum('#define KF_CLOSED_HEAT 1\n' in r['source'] for r in half) == 1 for half in (off, on))
     assert all('GPUWM_MSKF_FAST' in r['source'] for r in rows)
     # Native operation order protects aerosol numbers only (woof/core/kernels/no_ftz.py).
-    assert '-DGPUWM_MSKF_OPERATION_ORDER=1' in on[0]['options']
-    assert '-DGPUWM_MSKF_OPERATION_ORDER=1' not in off[0]['options']
+    assert all('-DGPUWM_MSKF_OPERATION_ORDER=1' in r['options'] for r in on)
+    assert all('-DGPUWM_MSKF_OPERATION_ORDER=1' not in r['options'] for r in off)
 
 
 def test_shipped_unit_packs_hold_every_current_loader_request(tmp_path):

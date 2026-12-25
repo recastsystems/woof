@@ -382,7 +382,12 @@ def test_the_run_plan_estimate_document_counts_the_series(
     document = runplan.estimate_plan(plan)
 
     exp = preflight._load_experiment_any(tiled_gfs)
-    series = 8 * preflight.lbc_interval_values(exp.root.run) * 8
+    # The config's [fetch] source is GFS, whose edges carry the five masses
+    # it publishes since 748ded8f62, so its series carries them too.
+    from woof.boundary_fields import source_boundary_species
+    series = 8 * preflight.lbc_interval_values(
+        exp.root.run, boundary_species=source_boundary_species("gfs")) * 8
+    assert series > 8 * preflight.lbc_interval_values(exp.root.run) * 8
     section = document["vram"]["streamed"]
     assert section["boundary_table_bytes"] == series
     assert document["execution"]["host_bytes"] == section["pinned_bytes"] + series
@@ -407,8 +412,10 @@ def test_the_gate_refuses_a_series_the_host_budget_cannot_hold(
     monkeypatch.setattr(preflight, "device_memory_probe_subprocess", _probe)
     plan = {"config": str(tiled_gfs), "source": "gfs", "cadence": 3}
     exp = preflight._load_experiment_any(tiled_gfs)
+    # The gate prices the plan's GFS edges with the masses they carry since
+    # 748ded8f62, so the control is priced from the same source.
     env = preflight.streamed_forecast_envelope(
-        exp, forcing_interval_seconds=10800.0)
+        exp, forcing_interval_seconds=10800.0, source="gfs")
     assert env.boundary_table_bytes > 0
 
     def host_with_budget(budget):

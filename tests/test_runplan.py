@@ -19,6 +19,7 @@ and reusing it means a schema change breaks one fixture instead of two.
 from __future__ import annotations
 
 import hashlib
+import dataclasses
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -318,6 +319,7 @@ stand_lon = -97.0
 """
 
 
+@pytest.mark.usefixtures("staged_wif")
 def test_a_field_authored_as_its_own_table_is_not_a_schema_default(tmp_path):
     """The author wrote it; ``--resolve`` must not say the schema did.
 
@@ -341,8 +343,14 @@ def test_a_field_authored_as_its_own_table_is_not_a_schema_default(tmp_path):
                 if entry.get("basis") == "schema_default"
                 and entry["scope"] == "experiment"}
 
-    assert "projection" in _defaults(_EXPERIMENT_TOML)
-    spelled = _defaults(_EXPERIMENT_TOML + _PROJECTION_TOML)
+    # Twelve levels: a 12 km grid that names no physics runs a cumulus
+    # scheme, which needs that many.
+    levels = [round(1.0 - k / 12.0, 6) for k in range(12)] + [0.0]
+    experiment = _EXPERIMENT_TOML.replace("nz = 8", "nz = 12").replace(
+        "eta_levels = [1.0, 0.9, 0.75, 0.6, 0.45, 0.3, 0.2, 0.1, 0.0]", f"eta_levels = {levels}")
+    assert experiment.count("nz = 12") == 1 and str(levels) in experiment
+    assert "projection" in _defaults(experiment)
+    spelled = _defaults(experiment + _PROJECTION_TOML)
     assert "projection" not in spelled
     # Still reported for the tables this config genuinely does not carry.
     assert {"relocation", "perturbation"} <= spelled
@@ -444,6 +452,7 @@ def test_an_intent_key_the_wizard_has_no_flag_for_is_refused(tmp_path):
     assert "point" in text and "ladder" in text
 
 
+@pytest.mark.usefixtures("staged_wif")
 def test_an_intent_sets_the_vertical_level_count_through_the_wizards_own_flag(tmp_path):
     # A front end asking for more eta levels spells the wizard's --nz, and the resolved grid and the generated
     # config both carry that count, resampled from the wizard's own ladder (a user asked for more levels, nz).
@@ -496,6 +505,7 @@ def test_an_intent_carries_tiles_and_acknowledgements_into_the_config(
     assert exp.tiles.mode == "auto"
 
 
+@pytest.mark.usefixtures("staged_wif")
 def test_an_intent_sizes_a_point_to_its_own_extent(tmp_path):
     from woof.runplan import intent_arguments
 
@@ -531,6 +541,7 @@ def test_an_intent_source_the_route_cannot_run_is_refused_with_the_reason(
     assert 'route = "prepared"' in text
 
 
+@pytest.mark.usefixtures("staged_wif")
 def test_the_wizard_writes_the_config_and_resolution_carries_it_verbatim(
         tmp_path):
     run_dir = tmp_path / "run"
@@ -546,6 +557,7 @@ def test_the_wizard_writes_the_config_and_resolution_carries_it_verbatim(
     assert not run_dir.exists()
 
 
+@pytest.mark.usefixtures("staged_wif")
 def test_the_generation_itself_is_an_automatic_resolution(tmp_path):
     plan = load_plan(_intent_plan(tmp_path, tmp_path / "run"))
     resolution, _exp, _data = resolve_plan(plan, require_inputs=False)
@@ -559,6 +571,7 @@ def test_the_generation_itself_is_an_automatic_resolution(tmp_path):
     assert fitted and fitted[0]["basis"] == "fitted_to_vram_budget"
 
 
+@pytest.mark.usefixtures("staged_wif")
 def test_resolve_and_estimate_both_work_on_an_intent_plan(tmp_path, capsys):
     """Studio's live estimate strip runs on intent, before any config."""
 
@@ -577,6 +590,7 @@ def test_resolve_and_estimate_both_work_on_an_intent_plan(tmp_path, capsys):
     assert estimate["disk"]["total_frames"] > 0
 
 
+@pytest.mark.usefixtures("staged_wif")
 def test_resolve_reports_the_engines_own_minimum_domain_size(tmp_path):
     plan = load_plan(_intent_plan(tmp_path, tmp_path / "run"))
     resolution, _exp, _data = resolve_plan(plan, require_inputs=False)
@@ -922,6 +936,27 @@ def test_a_passing_prepared_run_ends_with_completed_not_failed(
     assert summary["wrfout_count"] == 1
 
 
+def test_a_run_keeps_its_configuration_as_it_read_it(tmp_path):
+    """A restart with the file edited needs the text the inputs are bound to."""
+
+    from woof.runplan import _keep_run_config
+
+    config = tmp_path / "case.toml"
+    config.write_text("[experiment]\nname = 'kept'\n", encoding="utf-8")
+    kept = tmp_path / "run" / "run-config.toml"
+    kept.parent.mkdir()
+    plan = load_plan(_prepared_plan(tmp_path, kept.parent))
+    _keep_run_config(plan)
+    assert not kept.exists()
+    plan = dataclasses.replace(plan, config_intent=None, config_path=config)
+    _keep_run_config(plan)
+    assert kept.read_bytes() == config.read_bytes()
+    kept.unlink()
+    config.unlink()
+    _keep_run_config(plan)
+    assert not kept.exists()
+
+
 def test_a_summary_with_no_completion_number_cannot_crash_the_boundary():
     """Defence in depth for the same class of bug on a future route."""
 
@@ -1249,6 +1284,12 @@ def _executed_staged_chain(tmp_path, monkeypatch, *, prep=None,
     monkeypatch.setattr(
         go_cli, "_render_stage",
         lambda plan, **kw: staged.append(("render", dict(plan))))
+    # Since 99637fb89c a plan run fetches its own geography tiles from the
+    # published archives when the named tree lacks them; the tree named here
+    # is empty and every other stage is captured, so the run reads it as named
+    # rather than reaching the network.
+    monkeypatch.setattr(runplan_module, "_stage_geography",
+                        lambda config_path, geog_root: Path(geog_root))
 
     geog = tmp_path / "GEOG"
     geog.mkdir(exist_ok=True)
@@ -1644,7 +1685,7 @@ def test_the_hrrr_prepare_command_is_the_wizards_printed_one(
     staged, _events = _staged_hrrr_chain(tmp_path, monkeypatch)
     prepare = next(cmd for label, cmd in staged if label == "prepare")
 
-    assert prepare[1:3] == ["-m", "tools.prepare_hrrr_wrf"]
+    assert prepare[1:4] == ["-m", "woof.own_program", "tools.prepare_hrrr_wrf"]
     for flag in ("--source-root", "--source-manifest",
                  "--source-manifest-sha256", "--domain-spec",
                  "--namelist-input", "--geog-root", "--cycle",
@@ -2578,6 +2619,7 @@ def test_requested_wizard_cadence_derives_a_compatible_clock_before_emission(
         encoding="utf-8")
 
 
+@pytest.mark.usefixtures("staged_wif")
 def test_cadence_is_an_intent_key_on_both_routes(tmp_path):
     plan = load_plan(_intent_plan(tmp_path, tmp_path / "run",
                                   history_interval_s=1800))
@@ -2832,7 +2874,8 @@ def _stub_run_experiment(fail_at=None, frames=2):
     """
 
     def run_experiment(exp, data, outdir, *, restart=None,
-                       progress_callback=None, health_debug=False):
+                       progress_callback=None, health_debug=False,
+                       source=None):
         outdir = Path(outdir)
         outdir.mkdir(parents=True, exist_ok=True)
         paths = []

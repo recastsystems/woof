@@ -89,8 +89,10 @@ def register_cli(sub):
     # inserted before its binary invocation.
     parser = sub.add_parser('export', help='export history for an Earth2Studio consumer')
     ml.add_arguments(parser, earth2=True)
-    parser.add_argument('--earth2', metavar='PROFILE')
-    parser.add_argument('--for', dest='consumers', metavar='CONSUMER[,CONSUMER]')
+    parser.add_argument('--earth2', metavar='PROFILE',
+                        help="the fixed Earth2 grid profile to export onto; --list shows them")
+    parser.add_argument('--for', dest='consumers', metavar='CONSUMER[,CONSUMER]',
+                        help="comma-separated consumer models whose input channels the export must carry")
     parser.add_argument('--channels', help='additional lexicon channels, comma separated')
     parser.set_defaults(func=main)
 

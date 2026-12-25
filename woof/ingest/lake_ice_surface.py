@@ -177,6 +177,10 @@ def _ice_column(scheme, skin, layers):
         return initial_soil_temperature(
             skin[None], np.full_like(skin, ICE_BOTTOM_K)[None],
             np.ones((1, skin.size), bool), skin[None])[:, 0]
+    if scheme == 7:
+        # Its two layers start at the skin and at the lower boundary
+        # (woof.ingest.ruc_soil.preprocess_px_soil).
+        return np.stack((skin, np.full_like(skin, ICE_BOTTOM_K)))
     depth = (np.arange(layers, dtype=np.float64) + 0.5) * (3.0 / layers)
     return ((3.0 - depth)[:, None] * skin.astype(np.float64) + depth[:, None] * ICE_BOTTOM_K) / 3.0
 

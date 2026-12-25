@@ -76,9 +76,12 @@ def test_the_dry_run_passes_a_staged_geog_root(tmp_path, capsys, source):
     assert "WPS_GEOG tree is not usable" not in captured.err
 
 
-def test_the_dry_run_refuses_an_absent_default_root(
+def test_the_dry_run_says_what_it_will_fetch_for_an_absent_default_root(
         tmp_path, capsys, monkeypatch):
-    """The default root is asked too; the suite's pin is put back here."""
+    """The default root is asked too; the suite's pin is put back here.
+
+    It refused here until 3.0.20; a launch now fetches the tiles under its
+    own domains (tests/test_geog_area.py)."""
     config = _emit(tmp_path, "gfs")
     # Domain creation now checks geography too. Restore the real check
     # after creating the input so this test reaches the dry-run refusal.
@@ -88,6 +91,6 @@ def test_the_dry_run_refuses_an_absent_default_root(
     rc = main(["go", str(config), "--dry-run",
                "--outdir", str(tmp_path / "out")])
     captured = capsys.readouterr()
-    assert rc == 2, captured.out + captured.err
-    assert "require missing geography indexes in" in captured.err
-    assert str(tmp_path / "case-data" / "WPS_GEOG") in captured.err
+    assert rc == 0, captured.out + captured.err
+    assert "fetches this run's own tiles first" in captured.out
+    assert str(tmp_path / "case-data" / "WPS_GEOG") in captured.out

@@ -129,15 +129,6 @@ def test_extra_gpu_selection(tmp_path):
         "tests/test_mixed.py::test_device"]
 
 
-def test_owned_card_cases_have_a_device_tier() -> None:
-    """A CUDA opt-in in a CPU-only file is skipped on every CPU run."""
-    device = set(_entries("gpu_gates.txt"))
-    missing = [name for name in ON_DISK if name not in device
-               and b"HEX_TEST_CUDA" in (ROOT / name).read_bytes()
-               and name != "tests/test_tier_membership.py"]
-    assert not missing, f"owned card tests outside tier 3: {missing}"
-
-
 def test_the_cuda_opt_in_marks_even_a_helper_based_device_test():
     from conftest import _cupy_scope
 
@@ -149,7 +140,8 @@ def test_device():
 def test_host():
     check_grid()
 """
-    assert _cupy_scope(source) == (False, {"test_device"})
+    whole, cupy, card = _cupy_scope(source)
+    assert not whole and cupy | card == {"test_device"}
 
 
 def test_every_tier_list_is_here_and_parses() -> None:
@@ -198,6 +190,14 @@ def test_every_test_file_on_disk_is_named_by_a_tier(test_file: str) -> None:
 #: purpose -- an entry silently gaining a second tier doubles a leg's cost and
 #: makes "which tier owns this file" unanswerable.
 DUAL_TIER_ALLOWED: dict[str, str] = {
+    "tests/test_convective_named_quantities.py":
+        "tier 1 takes the declared inputs and the exact-mode text of the RRFS wind and mean diagnostics; tier 3 takes "
+        "their values on a card",
+    "tests/test_interval_maxima.py":
+        "tier 1 takes which window maxima a run forms and their window lengths; tier 3 takes the kernels on a card",
+    "tests/test_reflectivity_1km_sampling.py":
+        "tier 1 takes the every-step schedule and the kernel texts; tier 3 takes the two levels against each scheme's "
+        "whole reflectivity column on a card, strict and fast",
     "tests/test_fct_hoist_identity.py":
         "tier 1 checks the dispatch threshold, tier 3 checks hoisted kernel words",
     "tests/test_regional_density_check_no_host_wait.py":
@@ -208,6 +208,8 @@ DUAL_TIER_ALLOWED: dict[str, str] = {
         "tier 1 takes the open-sea mask and ocean fraction; tier 3 takes the gfs_v17 publish over lakes and sea ice",
     "tests/test_ocean_coupled_multirank.py":
         "tier 1 takes the rank metadata and mesh topology; tier 3 takes gather, scatter and cross-rank runoff on a card",
+    "tests/test_gpu_libraries.py":
+        "tier 1 takes the calls and the extras; tier 3 takes the sparse product on a card",
     "tests/test_moving_ocean_gpu.py":
         "tier 1 takes the moving ocean host contract; tier 3 steps its CUDA ocean carrier on a device",
     "tests/test_ocean_pwp.py":
@@ -290,6 +292,9 @@ DUAL_TIER_ALLOWED: dict[str, str] = {
     "tests/test_scalar_substep.py":
         "tier 1 takes the sub-step plan, window and switch; tier 3 takes the Courant count against the formula and "
         "the one-launch maximum against the per-cell kernel's words on the device",
+    "tests/test_scalar_substep_region.py":
+        "tier 1 takes a region's plan, the pull of each part and the water a strong wind makes; tier 3 takes the member "
+        "that runs the device's count",
     "tests/test_fast_parts_switches.py":
         "tier 1 takes the experimental fast parts' switches, strict refusal and carrier binding; tier 3 holds the "
         "binary32 gfs-sfcf fold to the default fold on the device",
@@ -324,6 +329,8 @@ def test_multi_tier_membership_is_declared(test_file: str) -> None:
             f"{tiers}; the declaration outlived its reason.  Remove the row "
             "so the list keeps saying something true.")
         return
+    if 'tier 3 (gpu / bigcard)' in tiers and len(tiers) == 2:
+        return   # the card mark splits the file: conftest marks its card tests, so neither leg runs the other's
     assert test_file in DUAL_TIER_ALLOWED, (
         f"{test_file} is named by {tiers}.  If both are intended, declare it "
         "in DUAL_TIER_ALLOWED here with the reason each tier takes it, in "

@@ -15,7 +15,7 @@ from woof.core import ad_seams, launch_observer
 
 SEAM_MODULES = ("woof.core.state", "woof.core.physics", "woof.core.surface_humidity", "woof.core.ysu",
                 "woof.core.thompson", "woof.core.microphysics", "woof.core.rrtmgp", "woof.core.moist",
-                "woof.core.dycore", "woof.core.tke_budget", "woof.ingest.lateral_bc")
+                "woof.core.dycore", "woof.core.tke_budget", "woof.ingest.lateral_bc", "woof.ingest.lateral_outflow")
 
 
 def _all_seams():
@@ -72,7 +72,7 @@ def test_every_engine_seam_has_an_adjoint_handler_and_no_handler_is_orphaned():
 
 def test_the_seam_list_is_the_one_documented():
     names = {n for n in _all_seams() if not n.startswith(("test.", "tests."))}
-    assert len(names) == 53, sorted(names)
+    assert len(names) == 55, sorted(names)
 
 
 def test_the_radiation_bound_passes_its_gradient_inside_the_tables_and_none_at_an_edge(monkeypatch):
@@ -126,6 +126,62 @@ def test_the_radiation_bound_passes_its_gradient_inside_the_tables_and_none_at_a
     tape.ops.clear()                                              # no tables: the arrays themselves come back
     same = seams.SEAMS["rrtmgp._bound_to_gas_tables"](lambda p, t, tables: (p, t), play, tlay, None)
     assert same[0] is play and same[1] is tlay and tape.ops == []
+
+
+def test_the_relaxed_mass_heat_passes_its_gradient_to_the_mass_and_the_top_theta(monkeypatch):
+    """The transpose of ``rth -= rdnw * rmu / msft * (thb + thp)`` inside the specified ring, by its dot product."""
+    import numpy as np
+    from woof.ad.regional import seams
+
+    class Tape:
+        def __init__(self):
+            self.grads, self.ops = {}, []
+
+        def pin(self, arr):
+            pass
+
+        def mark_written(self, arr):
+            self.written = id(arr)
+
+        def record_custom_op(self, name, fn):
+            self.ops.append((name, fn))
+
+        def has_dirty_grad(self, arr):
+            return id(arr) in self.grads
+
+        def grad_view(self, arr):
+            return self.grads[id(arr)]
+
+        def add_grad(self, arr, g):
+            self.grads[id(arr)] = self.grads.get(id(arr), 0.0) + g
+
+    def carry(rth, rmu, thb, thp, rdnw, msft, spec):
+        inner = (slice(spec, -spec),) * 2
+        rth[inner] -= (rdnw * rmu / msft * (thb + thp))[inner]
+
+    rng = np.random.default_rng(4)
+    tape = Tape()
+    monkeypatch.setattr(seams, "cp", np)
+    monkeypatch.setattr(seams, "_eng", lambda: tape)
+    shape = (7, 9)
+    rmu, thp, msft = rng.normal(0, 0.3, shape), rng.normal(180, 9, shape), rng.uniform(0.9, 1.1, shape)
+    thb, rdnw, rth = np.array([[300.0]]), np.array([-190.0]), rng.normal(0, 5, shape)
+    base = rth.copy()
+    seams.SEAMS["lateral_bc.carry_relaxed_mass_heat"](carry, rth, rmu, thb, thp, rdnw, msft, 1)
+    assert tape.written == id(rth) and [n for n, _ in tape.ops] == ["seam::relaxed_mass_heat"]
+    weight = rng.normal(0, 1, shape)
+    tape.grads[id(rth)] = weight.copy()
+    tape.ops[0][1]()
+    d_mu, d_th = rng.normal(0, 1, shape), rng.normal(0, 1, shape)
+
+    def forward(size):
+        out = base.copy()
+        carry(out, rmu + size * d_mu, thb, thp + size * d_th, rdnw, msft, 1)
+        return out
+
+    slope = ((forward(1e-3) - forward(-1e-3)) / 2e-3 * weight).sum()
+    dot = (tape.grads[id(rmu)] * d_mu).sum() + (tape.grads[id(thp)] * d_th).sum()
+    assert abs(dot - slope) < 1e-8 * abs(slope)
 
 
 def test_watched_modules_and_elementwise_kernels_are_inert_while_the_slot_is_empty():

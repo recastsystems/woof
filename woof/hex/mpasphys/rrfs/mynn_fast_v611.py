@@ -8,24 +8,72 @@ Speedups over default MynnEdmfCuda (0 .f64 PTX ops in binary32):
 3. Persistent workspace buffer zeroed ONCE on allocation (0.00e+00 bit diff vs per-step zeroing,
    eliminating 4.65 GiB cudaMemsetAsync every step = ~1.1 TB/hr!).
 4. Native hardware FMA + fast div/sqrt (--fmad=true --ftz=true --prec-div=false --prec-sqrt=false).
-5. Disk-cached cubin in $XDG_CACHE_HOME/gpuwm-hex/mynn-fast/.
+   The divisions that form the tendencies are correctly rounded (exact_tendency_divisions).
+5. Image from the prebuilt kernel pack, else kept in the run's kernel store.
 """
 from __future__ import annotations
 
-import hashlib
 import os
-from pathlib import Path
+import re
 from typing import Any, Mapping
 
 import numpy as np
 
 
-def _build_fast_source(*, hrrrv5_only: bool = True) -> str:
+_DIVISION = "__device__ __forceinline__ float r6_div(float a,float b) { return r6_nan(a,b,MYNN_R6_DIV(a,b)); }"
+_EXACT_DIVISION = _DIVISION.replace("r6_div(", "r6_div_rn(").replace("MYNN_R6_DIV(a,b)", "__fdiv_rn(a,b)")
+#: Every division in them: the conversions between mixing ratio and specific humidity, and the column solvers.
+_EVERY_DIVISION = ("f_mynnedmf_qv_to_sqv", "f_mynnedmf_sqv_to_qv", "f_mynnedmf_post_run", "f_tridiag2", "f_tridiag3")
+#: Elsewhere: a division by the time step or by the Exner function, which turns the new state into a tendency.
+_TENDENCY_DIVISORS = ("delt", "ex1(", "exner(")
+
+
+def _with_exact_divisions(text: str, wanted) -> str:
+    """``text`` with ``r6_div(a, b)`` spelled ``r6_div_rn(a, b)`` wherever ``wanted(b)``."""
+    out, done = [], 0
+    while (start := text.find("r6_div(", done)) >= 0:
+        depth, at, comma = 1, start + 7, None
+        while depth:
+            depth += {"(": 1, ")": -1}.get(text[at], 0)
+            if text[at] == "," and depth == 1:
+                comma = at
+            at += 1
+        out.append(text[done:start] + ("r6_div_rn(" if wanted(text[comma + 1:at - 1].strip()) else "r6_div("))
+        done = start + 7
+    return "".join(out) + text[done:]
+
+
+def exact_tendency_divisions(source: str) -> str:
+    """The divisions that form the tendencies, correctly rounded; the rest of the column keeps the fast division.
+
+    THE BREAKAGE THIS PREVENTS: a tendency here is a small difference of two large numbers. The scheme turns vapour into
+    specific humidity, back, and takes the old value away; where nothing mixed the answer is zero. The hardware's
+    approximate division (--prec-div=false) is one step low more often than high, so nearly half of all points got a small
+    drying instead of zero, -3.6e-12 kg/kg/s over a 3 km region and never the other way. The same low quotient in the
+    pivots of the column solvers cooled the mixed layer and took aerosol out of it. (The hrrrv5 solvers take the rounded
+    reciprocal in their own text.)
+    """
+    if source.count(_DIVISION) != 1:
+        raise ValueError("MYNN-EDMF v6.1.1: the division helper moved")
+    for name in _EVERY_DIVISION:
+        found = re.search(rf"void {name}\(int kte[^;{{]*\{{", source)
+        if found is None:
+            raise ValueError(f"MYNN-EDMF v6.1.1: {name} moved")
+        start = found.start()
+        end = source.find("\n__device__ ", start)
+        end = len(source) if end < 0 else end
+        source = source[:start] + _with_exact_divisions(source[start:end], lambda divisor: True) + source[end:]
+    head = source.index(_DIVISION) + len(_DIVISION)
+    return (source[:head] + "\n" + _EXACT_DIVISION
+            + _with_exact_divisions(source[head:], lambda divisor: divisor.startswith(_TENDENCY_DIVISORS)))
+
+
+def _build_fast_source(*, hrrrv5_only: bool = True, corrections=()) -> str:
     from woof.hex.cuda_fp32 import CUDA_FTZ_HELPERS
     from woof.hex.mynn_glibc_math import mynn_fast_math_source
     from woof.hex.mpasphys.rrfs import bl_mynnedmf_v611 as mynn
 
-    mod_cuda = mynn.MODULE_CUDA
+    mod_cuda = mynn.module_cuda(corrections)
     marker = 'extern "C" __global__ void rrfs_mynnedmf_run_l1('
     idx = mod_cuda.index(marker)
     body = mod_cuda[:idx]
@@ -40,7 +88,9 @@ def _build_fast_source(*, hrrrv5_only: bool = True) -> str:
     )
 
     if not hrrrv5_only:
-        return header + body + l1_line + "\n"
+        # The entry of the other namelists still called the binary64 forms of the shared helpers (96 instructions).
+        from woof.hex.mpasphys.binary32_source import default_text
+        return default_text(header + body + l1_line + "\n", "fast")
 
     col_marker = 'template<int MYNN_LANES> __device__ __forceinline__ void rrfs_mynnedmf_column('
     cidx = body.index(col_marker)
@@ -194,14 +244,14 @@ c.rebase({1});
 d.rebase({1});
 x.rebase({1});
 
-const float inv_b1 = 1.0f / b(1);
+const float inv_b1 = __frcp_rn(b(1));
 float cp_prev = c(1) * inv_b1;
 float dp_prev = d(1) * inv_b1;
 c(1) = cp_prev;
 x(1) = dp_prev;
 for (int k = 2; k <= kte; ++k) {
     const float ak = a(k);
-    const float inv_m = 1.0f / (b(k) - cp_prev * ak);
+    const float inv_m = __frcp_rn(b(k) - cp_prev * ak);
     cp_prev = c(k) * inv_m;
     dp_prev = (d(k) - dp_prev * ak) * inv_m;
     c(k) = cp_prev;
@@ -218,13 +268,13 @@ for (int k = kte - 1; k >= 1; --k) {
     _tri2_shared_helpers = """
 __device__ __noinline__ void f_tridiag2_factor_solve(int kte, MynnArray<float, 1> a, MynnArray<float, 1> b, MynnArray<float, 1> c, MynnArray<float, 1> d, MynnArray<float, 1> x) {
 a.rebase({1}); b.rebase({1}); c.rebase({1}); d.rebase({1}); x.rebase({1});
-const float inv_b1 = 1.0f / b(1);
+const float inv_b1 = __frcp_rn(b(1));
 float cp_prev = c(1) * inv_b1;
 float dp_prev = d(1) * inv_b1;
 b(1) = inv_b1; c(1) = cp_prev; x(1) = dp_prev;
 for (int k = 2; k <= kte; ++k) {
     const float ak = a(k);
-    const float inv_m = 1.0f / (b(k) - cp_prev * ak);
+    const float inv_m = __frcp_rn(b(k) - cp_prev * ak);
     cp_prev = c(k) * inv_m;
     dp_prev = (d(k) - dp_prev * ak) * inv_m;
     b(k) = inv_m; c(k) = cp_prev; x(k) = dp_prev;
@@ -247,7 +297,7 @@ __device__ __noinline__ void f_tridiag2_pure_diff(int kte, MynnArray<float, 1> d
 dtz.rebase({1}); khdz.rebase({1}); rhoinv.rebase({1}); sqs.rebase({1}); dtmp.rebase({1}); sqs2.rebase({1});
 const float r1 = dtz(1) * rhoinv(1);
 const float k1m = khdz(1), k1p = khdz(2);
-const float inv_b1 = 1.0f / (1.0f + r1 * (k1p + k1m));
+const float inv_b1 = __frcp_rn(1.0f + r1 * (k1p + k1m));
 float cp_prev = (-r1 * k1p) * inv_b1;
 float dp_prev = sqs(1) * inv_b1;
 dtmp(1) = cp_prev; sqs2(1) = dp_prev;
@@ -255,7 +305,7 @@ for (int k = 2; k < kte; ++k) {
     const float r = dtz(k) * rhoinv(k);
     const float km = khdz(k), kp = khdz(k + 1);
     const float ak = -r * km;
-    const float inv_m = 1.0f / (1.0f + r * (km + kp) - cp_prev * ak);
+    const float inv_m = __frcp_rn(1.0f + r * (km + kp) - cp_prev * ak);
     cp_prev = (-r * kp) * inv_m;
     dp_prev = (sqs(k) - dp_prev * ak) * inv_m;
     dtmp(k) = cp_prev; sqs2(k) = dp_prev;
@@ -309,7 +359,7 @@ x.rebase({1});
 float d_next = d(kte);
 float b_next = b(kte);
 for (int k = kte - 1; k >= 1; --k) {
-    const float ck_inv_b = c(k) / b_next;
+    const float ck_inv_b = __fdiv_rn(c(k), b_next);
     d_next = d(k) - ck_inv_b * d_next;
     b_next = b(k) - ck_inv_b * a(k + 1);
     d(k) = d_next;
@@ -317,12 +367,12 @@ for (int k = kte - 1; k >= 1; --k) {
 }
 float d_prev = d_next;
 float b_prev = b_next;
-x(1) = d_prev / b_prev;
+x(1) = __fdiv_rn(d_prev, b_prev);
 for (int k = 2; k <= kte; ++k) {
-    d_prev = d(k) - (a(k) * d_prev) / b_prev;
+    d_prev = d(k) - __fdiv_rn(a(k) * d_prev, b_prev);
     d(k) = d_prev;
     b_prev = b(k);
-    x(k) = d_prev / b_prev;
+    x(k) = __fdiv_rn(d_prev, b_prev);
 }
 }"""
     assert _old_tri3 in _pre, "f_tridiag3 anchor not found"
@@ -505,7 +555,8 @@ rqnwfablten1 = rqnwfablten.present() ? mynn_col_view(rqnwfablten, i, j, kts, kte
         td = td[:_v_seg_start] + _v_seg_clean + "f_tridiag2_reuse(kte, a, b, c, d, x);" + td[_iv + len("f_tridiag2(kte, a, b, c, d, x);"):]
 
         # Group B: thl factors (a,b,c) via f_tridiag2_factor_solve!
-        _ith_mark = "d(kte) = thl(kte);"
+        # With MY9 the solve is for the change of theta: another right side over the same a, b and c, so the rest reuse it too.
+        _ith_mark = "d(kte) = thl(kte);" if "d(kte) = thl(kte);" in td else "d(kte) = 0.f;"
         _ith = td.index("f_tridiag2(kte, a, b, c, d, x);", td.index(_ith_mark))
         td = td[:_ith] + "f_tridiag2_factor_solve(kte, a, b, c, d, x);" + td[_ith + len("f_tridiag2(kte, a, b, c, d, x);"):]
 
@@ -535,7 +586,8 @@ rqnwfablten1 = rqnwfablten.present() ? mynn_col_view(rqnwfablten, i, j, kts, kte
 
         _pre = _pre[:t0] + td + _pre[t1:]
 
-    return header + _fp32_dops + _pre + "\n" + hrrrv5_entry + "\n"
+    from woof.hex.mpasphys.binary32_source import cold_saturation
+    return cold_saturation(header + _fp32_dops + _pre + "\n" + hrrrv5_entry + "\n")
 
 
 def _is_hrrrv5_specialized(values: Mapping[str, Any]) -> bool:
@@ -577,56 +629,33 @@ def _is_hrrrv5_specialized(values: Mapping[str, Any]) -> bool:
         return False
 
 
+def image_request(hrrrv5_only: bool, corrections=()) -> tuple[str, tuple[str, ...], str]:
+    """(source, options without the architecture, program name) of the fast entry; needs no card. The prebuilt packs hold
+    both entries under this same request, with the default run's corrections and with none (woof.hex.cuda_backend.aot_build)."""
+    maxrreg = int(os.environ.get('WOOF_HEX_MYNN_FAST_MAXRREG', '128').strip() or 0)
+    options = ('--std=c++17', '--fmad=true', '--ftz=true', '--prec-div=false', '--prec-sqrt=false',
+               '-DMPAS_FTZ_FALLBACK_ENABLED=0', '-DHEX_NUMERICS_FAST=1', '--ptxas-options=--split-compile=0',
+               *((f'--maxrregcount={maxrreg}',) if maxrreg > 0 else ()))
+    tag = 'hrrrv5_r' if hrrrv5_only else 'generic_r'
+    source = exact_tendency_divisions(_build_fast_source(hrrrv5_only=hrrrv5_only, corrections=corrections))
+    return source, options, f'rrfs_mynnedmf_v611_{tag}.cu'
+
+
+def fast_image(cc: str, *, hrrrv5_only: bool = True, corrections=()) -> bytes:
+    """The fast entry's image for compute capability ``cc``: from the prebuilt pack, else the kernel store, else NVRTC."""
+    from woof.hex.cuda_backend.aot import raw_image
+    source, options, filename = image_request(hrrrv5_only, corrections)
+    return raw_image(source, options, cc, filename=filename)
+
+
 def _compile_entry(backend: Any, *, hrrrv5_only: bool) -> Any:
     import cupy as cp
-    from cupy_backends.cuda.libs import nvrtc
-
-    source = _build_fast_source(hrrrv5_only=hrrrv5_only)
-    cc = cp.cuda.Device().compute_capability
-    maxrreg = os.environ.get('WOOF_HEX_MYNN_FAST_MAXRREG', '128').strip()
-    opts_list = [
-        '--std=c++17',
-        '--fmad=true',
-        '--ftz=true',
-        '--prec-div=false',
-        '--prec-sqrt=false',
-        '-DMPAS_FTZ_FALLBACK_ENABLED=0',
-        '-DHEX_NUMERICS_FAST=1',
-        '--ptxas-options=--split-compile=0',
-        f'--gpu-architecture=sm_{cc}',
-    ]
-    if maxrreg and int(maxrreg) > 0:
-        opts_list.append(f'--maxrregcount={int(maxrreg)}')
-    options = tuple(opts_list)
-
-    tag = 'hrrrv5_r' if hrrrv5_only else 'generic_r'
-    cache_dir = Path(os.environ.get('XDG_CACHE_HOME', str(Path.home() / '.cache'))) / 'woof hex' / 'mynn-fast'
-    cache_key = hashlib.sha256((source + '|' + '|'.join(options)).encode('utf-8')).hexdigest()[:24]
-    cache_file = cache_dir / f'mynn_v611_{tag}_sm{cc}_{cache_key}.cubin'
-    if hrrrv5_only and not cache_file.exists():
+    if hrrrv5_only:
         from woof.hex.fwd_speed_prewarm import wait_for as _prewarm_wait
         _prewarm_wait('mynn')
-    if cache_file.exists():
-        cubin = cache_file.read_bytes()
-    else:
-        program = nvrtc.createProgram(source, f'rrfs_mynnedmf_v611_{tag}.cu', (), ())
-        try:
-            try:
-                nvrtc.compileProgram(program, options)
-            except Exception as exc:
-                raise RuntimeError(nvrtc.getProgramLog(program)) from exc
-            cubin = nvrtc.getCUBIN(program)
-        finally:
-            nvrtc.destroyProgram(program)
-        try:
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            tmp = cache_file.with_suffix('.tmp')
-            tmp.write_bytes(cubin)
-            tmp.replace(cache_file)
-        except OSError:
-            pass
     mod = cp.cuda.function.Module()
-    mod.load(cubin)
+    mod.load(fast_image(cp.cuda.Device().compute_capability, hrrrv5_only=hrrrv5_only,
+                        corrections=getattr(backend, "corrections", ())))
     kname = 'rrfs_mynnedmf_run_l1_hrrrv5' if hrrrv5_only else 'rrfs_mynnedmf_run_l1'
     return mod, mod.get_function(kname)
 
@@ -644,9 +673,38 @@ def compile_fast_module(backend: Any) -> None:
     backend._fast_errors = None
 
 
+#: Blocks of 64 columns the work area holds per streaming multiprocessor: enough that each has one running and more
+#: waiting, so a launch over any number of columns keeps the whole card busy.
+BLOCKS_PER_PROCESSOR = 4
+
+
+def work_area_bytes(stride: int, processors: int, block: int = 64) -> int:
+    """Bytes of the fused column's work area on a card of ``processors`` streaming multiprocessors.
+
+    THE BREAKAGE THIS PREVENTS (0.7.6 to 0.7.13): the area was sized for the largest card (188 processors, 3,600 MiB at 59
+    levels) on every card, and a 51,660-cell region that ran on a 16 GB card no longer fitted there in fast mode."""
+
+    return BLOCKS_PER_PROCESSOR * int(processors) * int(block) * max(int(stride), 1)
+
+
+def _own_workspace(cp: Any, backend: Any, need_bytes: int) -> Any:
+    """The work area this backend holds for itself, where the schemes of the run share none (woof.hex.physics_block)."""
+    ws = getattr(backend, '_fast_workspace', None)
+    if ws is None or getattr(backend, '_fast_workspace_bytes', 0) < need_bytes:
+        # Zeroed ONCE at allocation; verified 0.00e+00 diff vs per-step zeroing on 3km hrrrv5!
+        ws = cp.zeros(need_bytes, dtype=cp.uint8)
+        backend._fast_workspace = ws
+        backend._fast_workspace_bytes = need_bytes
+    elif os.environ.get('WOOF_HEX_MYNN_FAST_ZERO_ARENA', '0') == '1':
+        ws[:need_bytes].fill(0)
+    return ws
+
+
 def run_fast(backend: Any, values: Mapping[str, Any], actuals: list[Any], ncols: int, stride: int):
     import cupy as cp
 
+    from ...turbo_controls import fast_part_taken
+    fast_part_taken("the fused MYNN column")
     use_hrrrv5 = (
         _is_hrrrv5_specialized(values)
         and os.environ.get('WOOF_HEX_MYNN_FAST_SPEC', '1') != '0'
@@ -664,13 +722,16 @@ def run_fast(backend: Any, values: Mapping[str, Any], actuals: list[Any], ncols:
             backend._kernel_generic = kern
 
     bsz = int(os.environ.get('WOOF_HEX_MYNN_FAST_BSZ', '64') or 64)
-    # Cap persistent fast MYNN workspace (default 3600 MiB -> ~48,128 concurrent threads = ~752 blocks
-    # of 64 threads on 59L = 4 blocks/SM across 188 SMs, saturating the GPU in a SINGLE grid-stride
-    # launch with zero tail barriers and cutting r1100 559k-cell workspace from 40.75 GiB -> 3.5 GiB!).
-    arena_mb = int(os.environ.get('WOOF_HEX_MYNN_FAST_ARENA_MB', '3600') or 3600)
+    # One grid-stride launch serves every column from a work area of a few blocks per processor (work_area_bytes);
+    # WOOF_HEX_MYNN_FAST_ARENA_MB sets another size in MiB, and 0 gives every column its own.
+    from ...fast_memory import small_work
+    named = (os.environ.get('WOOF_HEX_MYNN_FAST_ARENA_MB') or '').strip()
+    arena_mb = int(named) if named else None
     tile_bytes = 32 * max(int(stride), 1)
-    if arena_mb > 0:
-        max_tiles = max(1, (arena_mb << 20) // tile_bytes)
+    if arena_mb is None or arena_mb > 0:
+        area = arena_mb << 20 if arena_mb else work_area_bytes(
+            stride, cp.cuda.Device().attributes['MultiProcessorCount'], bsz) // (2 if small_work() else 1)
+        max_tiles = max(1, area // tile_bytes)
         cap_cols = min(ncols, max_tiles * 32)
     else:
         cap_cols = ncols
@@ -684,31 +745,27 @@ def run_fast(backend: Any, values: Mapping[str, Any], actuals: list[Any], ncols:
         batch_tiles = (cap_cols + 31) // 32
         need_bytes = batch_tiles * 32 * stride
 
-    ws = getattr(backend, '_fast_workspace', None)
-    if ws is None or getattr(backend, '_fast_workspace_bytes', 0) < need_bytes:
-        # Zeroed ONCE at allocation; verified 0.00e+00 diff vs per-step zeroing on 3km hrrrv5!
-        ws = cp.zeros(need_bytes, dtype=cp.uint8)
-        backend._fast_workspace = ws
-        backend._fast_workspace_bytes = need_bytes
-    elif os.environ.get('WOOF_HEX_MYNN_FAST_ZERO_ARENA', '0') == '1':
-        ws[:need_bytes].fill(0)
-
     errors = getattr(backend, '_fast_errors', None)
     if errors is None or int(errors.size) != ncols:
         errors = cp.empty(ncols, dtype=cp.int32)
         backend._fast_errors = errors
 
-    if use_hrrrv5:
-        kern((nblocks,), (bsz,), (np.int32(0), np.int32(ncols), ws, np.uint64(stride), errors, *actuals))
-        backend.last_batch_columns = ncols
-    else:
-        zero_each = os.environ.get('WOOF_HEX_MYNN_FAST_ZERO_ARENA', '0') == '1'
-        for first in range(0, ncols, cap_cols):
-            count = min(cap_cols, ncols - first)
-            if zero_each and first > 0:
-                ws[:((count + 31) // 32) * 32 * stride].fill(0)
-            nb = (count + bsz - 1) // bsz
-            kern((nb,), (bsz,), (np.int32(first), np.int32(count), ws, np.uint64(stride), errors, *actuals))
-        backend.last_batch_columns = cap_cols
+    from ...physics_block import work_area
+    with work_area(cp, 'MYNN-EDMF', need_bytes) as lease:
+        ws = _own_workspace(cp, backend, need_bytes) if lease is None else lease.take(need_bytes)
+        if lease is not None and os.environ.get('WOOF_HEX_MYNN_FAST_ZERO_ARENA', '0') == '1':
+            ws.fill(0)
+        if use_hrrrv5:
+            kern((nblocks,), (bsz,), (np.int32(0), np.int32(ncols), ws, np.uint64(stride), errors, *actuals))
+            backend.last_batch_columns = ncols
+        else:
+            zero_each = os.environ.get('WOOF_HEX_MYNN_FAST_ZERO_ARENA', '0') == '1'
+            for first in range(0, ncols, cap_cols):
+                count = min(cap_cols, ncols - first)
+                if zero_each and first > 0:
+                    ws[:((count + 31) // 32) * 32 * stride].fill(0)
+                nb = (count + bsz - 1) // bsz
+                kern((nb,), (bsz,), (np.int32(first), np.int32(count), ws, np.uint64(stride), errors, *actuals))
+            backend.last_batch_columns = cap_cols
     backend.last_lane_width = 1
     return errors

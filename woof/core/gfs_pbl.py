@@ -76,8 +76,10 @@ MODULE_OPTIONS = ("-std=c++17", "--ftz=false")
 
 
 @cuda_cache(maxsize=None)
-def _module():
-    from woof.core.kernels import load_module
+def _module(air_mass: bool = False):
+    from woof.core.kernels import load_module, load_module_int_defines
+    if air_mass:
+        return load_module_int_defines("gfs_pbl", (("GFS_AIR_MASS", 1),))
     return load_module("gfs_pbl")
 
 
@@ -91,7 +93,7 @@ def _check(name, array, shape, dtype):
 
 def gfs_pbl_step(columns, surface, *, dt: float, flqi: bool,
                  budget_bytes: int = GFS_PBL_WORKSPACE_BUDGET_BYTES,
-                 module=None) -> dict:
+                 module=None, rho=None) -> dict:
     """Run one BL_GFS call over every column and return its outputs.
 
     ``columns`` holds :data:`GFS_PBL_COLUMN_INPUTS` ``(nz, ny, nx)`` and
@@ -105,6 +107,8 @@ def gfs_pbl_step(columns, surface, *, dt: float, flqi: bool,
     Returns the WRF names plus the ``du/dv/dtheta/dqv/dqc/dqi`` aliases the
     PBL slot's coupling reads -- the same device arrays under both keys.
     ``module`` substitutes a compiled module (the planted-constant test).
+    ``rho``, the density of the moist air, closes the column's heat and water
+    (woof.core.pbl_budget, GPUWM_PBL_COLUMN_WATER).
     """
     nz, ny, nx = columns["u"].shape
     if outside_vertical_bounds(nz, VERTICAL_LEVEL_BOUNDS):
@@ -118,6 +122,8 @@ def gfs_pbl_step(columns, surface, *, dt: float, flqi: bool,
     shape = (ny, nx)
     for name in GFS_PBL_COLUMN_INPUTS:
         _check(name, columns[name], (nz, ny, nx), DTYPE)
+    if rho is not None:
+        _check("rho", rho, (nz, ny, nx), DTYPE)
     for name in GFS_PBL_SURFACE_INPUTS + ("wspd",):
         _check(name, surface[name], shape, DTYPE)
     out = {name: (cp.zeros if name == "rqiblten" and not flqi else cp.empty)(
@@ -129,7 +135,7 @@ def gfs_pbl_step(columns, surface, *, dt: float, flqi: bool,
     ncols = ny * nx
     chunk = gfs_pbl_chunk_columns(nz, ncols, budget_bytes)
     pool = cp.empty(gfs_pbl_workspace_slots(nz) * chunk, dtype=cp.float64)
-    kernel = (module or _module()).get_function("gfs_pbl_columns")
+    kernel = (module or _module(rho is not None)).get_function("gfs_pbl_columns")
     fixed = (tuple(columns[name] for name in GFS_PBL_COLUMN_INPUTS)
              + tuple(surface[name] for name in GFS_PBL_SURFACE_INPUTS)
              + (surface["wspd"], out["ust"], out["pblh"], out["kpbl"])
@@ -141,7 +147,7 @@ def gfs_pbl_step(columns, surface, *, dt: float, flqi: bool,
         n = min(chunk, ncols - col0)
         blocks = (n + GFS_PBL_BLOCK - 1) // GFS_PBL_BLOCK
         kernel((blocks,), (GFS_PBL_BLOCK,),
-               fixed + (np.int32(col0), np.int32(n)))
+               fixed + (np.int32(col0), np.int32(n)) + (() if rho is None else (rho,)))
     out.update(du=out["rublten"], dv=out["rvblten"], dtheta=out["rthblten"],
                dqv=out["rqvblten"], dqc=out["rqcblten"])
     if flqi:

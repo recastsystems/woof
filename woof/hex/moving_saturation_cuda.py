@@ -2,9 +2,9 @@
 from functools import lru_cache
 import os
 import numpy as np
-from .moving_cuda_work import independent_stream
+from .moving_cuda_work import BINARY64_OPTIONS, independent_stream
 
-OPTIONS = ('--fmad=false',)
+OPTIONS = BINARY64_OPTIONS
 
 
 @lru_cache(maxsize=1)

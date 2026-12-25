@@ -528,14 +528,14 @@ def test_every_default_profile_is_offered_and_model_validated(source):
     """Recommendations remain offered and executable, without preset bans."""
     from woof.hrrr_route_inputs import route_physics_problems
     from woof.physics_compat import single_domain_runtime_switches
+    from woof.physics_menu import profile_route_blocker
     from woof.physics_registry import physics_registry
 
     profile = interactive.default_physics_profile(source)
     payload = physics_registry()
-    offering = [
-        route_id for route_id, route in payload["runner_routes"].items()
-        if profile in route.get("source_template_ids", {}).get(source, ())]
-    assert offering, f"no runner route declares {profile} for {source}"
+    # Offered means the source's route runs it: the route lists do not name
+    # the storm-scale or coarse-grid suite for every source that takes one.
+    assert profile_route_blocker(profile, source) is None, (profile, source)
     switches = single_domain_runtime_switches(profile)
     if source == "hrrr":
         assert route_physics_problems(switches) == []

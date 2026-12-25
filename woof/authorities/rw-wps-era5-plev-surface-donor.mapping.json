@@ -759,6 +759,13 @@
         "kind": "preserve_mask"
       }
     },
+    "snow_density": {
+      "optional": true,
+      "selectors": [{"format": "grib1", "parameter": 33, "table_version": 128, "center": 98, "level_type": 1, "level_value": 0}],
+      "units": {"source": "kg m-3", "target": "kg m-3"},
+      "source_axes": ["y", "x"], "target_axes": ["y", "x"],
+      "location": "surface", "staggering": "none", "missing": {"kind": "reject"}
+    },
     "snow_water_equivalent": {
       "selectors": [
         {
@@ -794,6 +801,7 @@
     {
       "name": "humidity-from-rh",
       "operation": "specific_humidity_from_rh",
+      "saturation": "ifs_mixed",
       "relative_humidity": "relative_humidity",
       "temperature": "air_temperature",
       "pressure": "air_pressure"
@@ -992,7 +1000,7 @@
       "graupel_or_hail_mixing_ratio": "explicit_zero_with_adapter_validation",
       "vertical_velocity": "explicit_zero_with_adapter_validation",
       "snow_water_equivalent": "bound_as_snow_depth_water_equivalent_at_water_density",
-      "snow_depth": "source_available_but_not_yet_semantically_bound",
+      "snow_depth": "from_snow_water_placed_by_height",
       "sea_ice_fraction": "bound_as_sea_ice_area_fraction"
     }
   }

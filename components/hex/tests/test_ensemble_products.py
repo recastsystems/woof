@@ -108,6 +108,59 @@ class TestValidTimeRefusal:
         assert not (tmp_path / "ensemble-products").exists()
 
 
+class TestMapsAlreadyDrawn:
+    """The doors draw these maps themselves; the same command by hand afterwards was refused."""
+
+    def _drawn(self, tmp_path, monkeypatch, asked=None):
+        import os
+
+        _regional(tmp_path, [{"key": "m001", "row": "rrfs-ens", "outcome": "ran", "forecast": str(tmp_path)}])
+        frame = tmp_path / "history.nc"
+        frame.write_text("a frame")
+        monkeypatch.setattr(ep, "member_inputs", lambda row: {
+            "key": "m001", "forecast": tmp_path, "mesh": tmp_path / "ensemble.json", "init": None,
+            "start": "2026-12-07_00:00:00", "frames": {"2026-12-07_01:00:00": frame}})
+        out = tmp_path / "ensemble-products"
+        (out / "d01").mkdir(parents=True)
+        (out / "d01" / "ensemble-manifest.json").write_text("{}")
+        plain = {"window": "mesh", "percentiles": False, "gust": False, "frames": "export", "percentiles_only": False,
+                 "valid_times": None, "member_frames": True, "points": None, "soundings": True}
+        receipt = out / ep.RECEIPT_NAME
+        receipt.write_text(json.dumps({"asked": {**plain, **(asked or {})}, "members": [{"key": "m001"}], "maps": 4,
+                                       "label": "Init", "missing": [], "manifest": "d01/ensemble-manifest.json",
+                                       "frames": [{"valid_time": "t", "status": "complete"}]}))
+        later = frame.stat().st_mtime + 60
+        os.utime(receipt, (later, later))
+        # Whatever has to be drawn stops here, after the old maps were kept or set aside.
+        def stop():
+            raise ep.EnsembleProductsError("drawing")
+        monkeypatch.setattr(ep, "_require_netcdf_reader", stop)
+        return out, frame, receipt
+
+    def test_the_same_maps_are_kept(self, tmp_path, monkeypatch, capsys):
+        out, _, _ = self._drawn(tmp_path, monkeypatch)
+        assert ep.run_from_args(_parser().parse_args(["--ensemble", str(tmp_path)])) == 0
+        assert capsys.readouterr().out.startswith("KEPT") and (out / ep.RECEIPT_NAME).is_file()
+
+    @pytest.mark.parametrize("change", ["percentiles", "newer frame", "another member"])
+    def test_other_or_older_maps_are_set_aside_and_drawn_again(self, tmp_path, monkeypatch, change):
+        import os
+
+        out, frame, receipt = self._drawn(tmp_path, monkeypatch)
+        if change == "newer frame":
+            later = receipt.stat().st_mtime + 60
+            os.utime(frame, (later, later))
+        if change == "another member":
+            data = json.loads(receipt.read_text())
+            when = receipt.stat().st_mtime
+            receipt.write_text(json.dumps({**data, "members": [{"key": "m001"}, {"key": "m002"}]}))
+            os.utime(receipt, (when, when))
+        with pytest.raises(ep.EnsembleProductsError, match="drawing"):
+            ep.run_ensemble_products(tmp_path, percentiles=change == "percentiles")
+        [aside] = tmp_path.glob("ensemble-products.before-*Z")
+        assert (aside / ep.RECEIPT_NAME).is_file() and not out.exists()
+
+
 class TestNetcdfReaderRefusal:
     def test_a_missing_rust_netcdf_reader_is_refused_in_one_line_before_any_work(self, tmp_path, monkeypatch):
         from woof import netcdf_bridge
@@ -223,6 +276,19 @@ class TestOffMeshRain:
         assert ep.masked_rain_options(SimpleNamespace(HeadlineDiagnosticCollector=takes)) == {}
         assert ep.masked_rain_options(SimpleNamespace(MASKED_RAIN_COUNTERS=True, HeadlineDiagnosticCollector=older)) == {}
 
+    def test_a_set_with_a_lost_member_tells_the_engine_its_whole_size(self):
+        from types import SimpleNamespace
+
+        def takes(root, *, members_planned=None):
+            return None
+
+        def older(root):
+            return None
+
+        new, old = (SimpleNamespace(HeadlineDiagnosticCollector=c) for c in (takes, older))
+        assert ep.planned_options(new, 7, 8) == {"members_planned": 8}
+        assert ep.planned_options(new, 8, 8) == {} and ep.planned_options(old, 7, 8) == {}
+
     def test_member_gust_is_off_by_default_and_asked_only_of_an_engine_that_makes_it(self):
         from types import SimpleNamespace
 
@@ -239,9 +305,11 @@ class TestOffMeshRain:
         # The remedy is a newer woof; it said to reinstall the woof hex wheel, which changes nothing.
         with pytest.raises(ep.EnsembleProductsError, match=r"--ensemble-gust needs woof 3\.0\.16 or later.*pip install -U recast-woof"):
             ep.gust_options(SimpleNamespace(HeadlineDiagnosticCollector=older), True)
-        # the frame rows the engine's gust reads (woof.ensemble.gust.INPUTS), U10 and V10 already among the defaults
-        assert set(ep.GUST_FRAME_FIELDS) | {"U10", "V10"} == {"U", "V", "PH", "PHB", "HGT", "PBLH", "U10", "V10"}
-        assert not set(ep.GUST_FRAME_FIELDS) & set(ep.FRAME_FIELDS)
+        # the frame rows the engine's gust reads (woof.ensemble.gust.INPUTS), the others already among the defaults
+        assert set(ep.GUST_DEFAULT_FIELDS) <= set(ep.FRAME_FIELDS)
+        assert set(ep.GUST_FRAME_FIELDS + ep.GUST_DEFAULT_FIELDS) >= {"U", "V", "PH", "PHB", "T", "QVAPOR", "HGT", "PSFC",
+                                                                      "U10", "V10", "T2", "Q2", "UST", "HFX", "QFX"}
+        assert set(ep.GUST_FRAME_FIELDS) - set(ep.FRAME_FIELDS) == {"PBLH"}   # an ordinary run's gust has all but it
 
     def test_the_door_hands_the_gust_switch_to_the_stage(self, monkeypatch):
         seen = {}
@@ -275,7 +343,7 @@ class TestNeighbourhoodProducts:
         from woof.ensemble import batch_products
         seen = {}
 
-        def attach(requests, *, grid_spacing_m):
+        def attach(requests, *, grid_spacing_m, table=None):
             seen["dx"] = grid_spacing_m
             return ("attached",) + tuple(requests)
         monkeypatch.setattr(batch_products, "with_neighbourhood_products", attach, raising=False)
@@ -473,6 +541,24 @@ class TestProvenancePassthrough:
         assert metadata[0]["family"] == "rrfs-ens"
 
 
+class TestWinterRows:
+    def test_every_row_the_engine_types_precipitation_from_is_read(self):
+        """THE BREAKAGE: the snow counter and the heights were not read from the converted frames, so a hex ensemble
+        had no chance of snow, no snow total and no precipitation type, though the engine draws them."""
+        precip_type = pytest.importorskip("woof.ensemble.precip_type")
+        batch_products = pytest.importorskip("woof.ensemble.batch_products")
+        assert {"T2", "PSFC", "QRAIN", "QSNOW", "QGRAUP", "SNOWNC", "GRAUPELNC", "TSK", "SNOWH", "SNOWFALLAC",
+                "HGT"} <= set(ep.FRAME_FIELDS)
+        assert set(precip_type.COLUMN) <= set(ep.FRAME_FIELDS)
+        if not hasattr(batch_products, "PRODUCT_THRESHOLDS"):
+            pytest.skip("engine without the winter fields")
+        assert {"snow_10to1_total", "snow_kuchera_total", "ice_pellets_total", "ptype_snow"} <= {
+            request.field for request in ep.product_requests(("prob",), 3000.0)}
+
+    def test_a_percentile_pass_still_reads_none_of_them(self):
+        assert {"SNOWNC", "GRAUPELNC", "TSK", "SNOWH", "SNOWFALLAC"} <= set(ep.PERCENTILE_UNUSED_FIELDS)
+
+
 class TestPostageStamps:
     """The three stamp items of the 8 Dec 2026 REFS door: one product drawn twice, the member's start, the renderers
     named in the receipt."""
@@ -558,3 +644,30 @@ def test_percentile_requests_take_the_hosts_level_list(monkeypatch):
     got = {r.field: tuple(r.percentiles) for r in ep.product_requests(ep.RENDER_PRODUCTS + ("percentile",), None)
            if r.percentiles}
     assert set(got.values()) == {tuple(batch_products.PERCENTILE_LEVELS)}
+
+
+def test_the_rotation_maps_name_the_time_the_model_took_the_largest_value_over(tmp_path, monkeypatch):
+    """A 15 min history beside hourly diagnostics files: 2-5 km rotation, which only the diagnostics carry, is the largest
+    since the last of them, and the 0-1 km layer the history carries since the frame before."""
+    import contextlib
+    import datetime as dt
+    from types import SimpleNamespace
+
+    import woof.netcdf_bridge as bridge
+    frames = {}
+    for minute in range(0, 121, 15):
+        at = dt.datetime(2026, 12, 22, 18) + dt.timedelta(minutes=minute)
+        path = tmp_path / f"history.{at:%Y-%m-%d_%H.%M.%S}.nc"
+        path.write_text("")
+        frames[f"{at:%Y-%m-%d_%H:%M:%S}"] = path
+        if minute % 60 == 0:
+            (tmp_path / f"diag.{at:%Y-%m-%d_%H.%M.%S}.nc").write_text("")
+    words = {"history": ["theta", "updraft_helicity_max_01"], "diag": ["updraft_helicity_max"]}
+    monkeypatch.setattr(bridge, "open_dataset", lambda path: contextlib.nullcontext(
+        SimpleNamespace(variables=dict.fromkeys(words[Path(path).name.split(".")[0]]))))
+    times = ep.window_times(tmp_path, frames)
+    valid = dt.datetime(2026, 12, 22, 19, 45)
+    assert {field: max(at for at in closed if at < valid) for field, closed in times.items()} == {
+        "uh": dt.datetime(2026, 12, 22, 19), "uh01": dt.datetime(2026, 12, 22, 19, 30)}
+    # A folder that names nothing gives no time, and no title says one.
+    assert ep.window_times(tmp_path / "none", {}) == {}

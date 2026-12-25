@@ -3,6 +3,12 @@
 Every switch on this page is **off by default**, experimental, and changes forecast values when enabled.
 With all of them off, every forecast and restart checkpoint is byte-identical to stock `woof`.
 
+The long step no longer needs a switch: since 3.1 `woof domain` writes it into every new file whose grid is 4 km
+or finer (`max_time_step` 12 s per km, `zadvect_implicit = 1`, `w_crit_cfl = 2.2`, `target_cfl = 2.5`,
+`target_hcfl = 1.1`; `docs/public/CONFIGURATION.md`). Written that way it also runs on nests, several cards and
+tiles, and the terrain clock and the health recovery can still shorten it. The switch below is for a file that does
+not carry those lines.
+
 These switches are **not** turned on by `GPUWM_FWD_SPEED=1` or `WOOF_FWD_SPEED_ALL=1`: they change
 timestep size, physics cadence, or column radiation refresh rules rather than kernel-level arithmetic.
 
@@ -16,12 +22,14 @@ timestep size, physics cadence, or column radiation refresh rules rather than ke
 
 ## Named fast profile: `WOOF_STORM_SCALE_FAST`
 
-`WOOF_STORM_SCALE_FAST=1` composes all three switches cleanly:
+`WOOF_STORM_SCALE_FAST=1` composes two of the switches:
 - `WOOF_IEVA_LONG_STEP=1` (`36 s` adaptive ceiling with IEVA)
 - `WOOF_MULTIRATE_PHYSICS=1` (`N_pbl = 2`, `N_mp = 1` for zero-ripple MSLP)
-- `WOOF_SPARSE_RADIATION=1`
 
-Set any individual switch to `0` to keep that part off under the profile:
+Sparse radiation is not part of the profile: on both cases it was timed on it saved no wall time (below).
+`WOOF_SPARSE_RADIATION=1` beside the profile still adds it.
+
+Set either profile switch to `0` to keep that part off under the profile:
 
 ```bash
 # Long step alone (likeliest future default for 3 km storm-scale runs)
@@ -33,18 +41,36 @@ WOOF_STORM_SCALE_FAST=1 woof go case.toml
 # Maximum throughput with conservative 50/50 2-step microphysics spreading
 WOOF_STORM_SCALE_FAST=1 WOOF_MULTIRATE_MP_STEPS=2 WOOF_MULTIRATE_MP_SMOOTH=1 woof go case.toml
 
-# Profile without sparse radiation
-WOOF_STORM_SCALE_FAST=1 WOOF_SPARSE_RADIATION=0 woof go case.toml
+# Profile with sparse radiation added
+WOOF_STORM_SCALE_FAST=1 WOOF_SPARSE_RADIATION=1 woof go case.toml
 ```
 
-### When `WOOF_SPARSE_RADIATION` matters most
+### What each part measured
 
-Sparse radiation saves the most wall time when radiation accounts for a large fraction of step time:
-- short radiation intervals (`radt <= 10 min`, especially `radt = 5 min` or convective-scale frequent updates);
-- expensive radiative transfer schemes such as RRTMGP (`ra_lw_physics = 14`, `ra_sw_physics = 14`);
-- daytime domains with a large clear-sky or slowly evolving stratus fraction where 60–80% of columns remain clean between calls.
+On the 3 km 200 x 160 x 49 HRRR-route case (GFS 2026-12-03T12) over 6 h, on a 16 GB card of compute capability
+12.0 with nothing else running (three runs each, word-identical):
 
-On domains with long `radt` (e.g., `15–30 min`) and fast legacy RRTMG under `GPUWM_RRTMG_FAST=1`, radiation is a smaller share of total wall time, so `WOOF_IEVA_LONG_STEP` and `WOOF_MULTIRATE_PHYSICS` dominate the speedup.
+| Run | Steps (mean step) | Stepping wall time | Median per step |
+|---|---:|---:|---:|
+| Default | 914 (23.6 s) | 58 to 59 s | 52 to 55 ms |
+| Long step alone | 604 (35.8 s) | 43 to 45 s | 60 to 61 ms |
+| Long step with multi-rate physics | | 38 to 39 s | 53 to 54 ms |
+| Long step, multi-rate physics and sparse radiation | | 38 to 39 s | 53 to 55 ms |
+
+The profile runs at 1.5 times the default's pace. Sparse radiation bought nothing on this case, nor on a steep
+3 km 300 x 240 x 49 case (GFS 2024-01-09T12) over 12 h, where it recomputed 55 to 96 percent of the columns at
+each call.
+
+### When `WOOF_SPARSE_RADIATION` could matter
+
+No case has yet shown a gain (above). It skips work only in columns whose clouds, skin, albedo and sun did not
+change since the last full call, so it can only pay where radiation is a large share of the step and most columns
+stay unchanged between calls: short radiation intervals (`radt` of 5 to 10 minutes), RRTMG on the default
+RTE+RRTMGP arm (`ra_lw_physics = 4`, `ra_sw_physics = 4`), and wide clear or slowly changing skies. Time it on
+your case before you keep it on.
+
+With a long `radt` (15 to 30 minutes), radiation is a small share of the step, and the long step and multi-rate
+physics give the speedup.
 
 ### Multi-rate microphysics and MSLP smoothness
 

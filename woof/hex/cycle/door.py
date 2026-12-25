@@ -96,7 +96,8 @@ def _config(arguments: argparse.Namespace) -> CascadeConfig:
         metrics=None if arguments.metrics is None else Path(arguments.metrics),
         policy=None if arguments.policy is None else Path(arguments.policy),
         # No physics named: the hex default MPAS suite by mesh (woof.hex.physics_default).
-        forecast_args=tuple(_ensure_physics(str(item) for item in getattr(arguments, "forecast_arg", None) or ())),
+        forecast_args=tuple(_ensure_physics((str(item) for item in getattr(arguments, "forecast_arg", None) or ()),
+                                            float(arguments.nominal_dx_m))),
     )
 
 
@@ -308,9 +309,8 @@ def _add_arguments(parser: argparse.ArgumentParser) -> None:
                              "is not cycle 1 of the world")
     parser.add_argument("--metrics", type=Path, default=None, metavar="FILE")
     parser.add_argument("--policy", type=Path, default=None, metavar="FILE")
-    parser.add_argument("--forecast-arg", action="append", default=[], metavar="ARG",
-                        help="a flag for every fine forecast, e.g. --forecast-arg=--physics-suite=convection_permitting "
-                             "(`woof hex physics list`); repeat for several")
+    from ..forecast_flags import add_forecast_arg
+    add_forecast_arg(parser)
     parser.add_argument("--no-render", dest="render", action="store_false", default=True,
                         help="skip the frame; the forecast still runs")
     parser.add_argument(
@@ -331,7 +331,11 @@ def _dispatch(arguments: argparse.Namespace) -> int:
 __all__ = ["add_cycle_parser", "run_cycle_plan", "run_cycle_run"]
 
 
-def _ensure_physics(flags):
+def _ensure_physics(flags, nominal_dx_m):
+    """The default set for the corridor's spacing, or the caller's choice laid over it.
+
+    A corridor starts from its parent's own state, which carries no aerosol: under 10 km the start is completed with
+    the aerosol climatology (init_physics.complete_profile_start, called by cycle.chain)."""
     from ..physics_default import ensure
 
-    return ensure(list(flags))
+    return ensure(list(flags), nominal_dx_m)

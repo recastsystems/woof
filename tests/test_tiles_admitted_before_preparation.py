@@ -7,6 +7,7 @@ was interpolated and written first, and then stopped.
 from __future__ import annotations
 
 import inspect
+import re
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -67,6 +68,41 @@ def test_a_store_the_host_cannot_hold_is_refused_with_its_sizes(monkeypatch, mod
     with pytest.raises(ValueError, match="before anything was prepared") as refused:
         _admit(exp)
     assert "GiB" in str(refused.value) and "host" in str(refused.value)
+
+
+def test_the_advice_names_what_the_door_s_user_can_change(monkeypatch):
+    """Breakage (3.0.18, 3.0.19): the door's own tile budget, the free memory
+    less what the run keeps on the card, was quoted as "the declared [tiles]
+    vram_budget_bytes". The user was told to raise it, by the wrong amount, and
+    ``--wrfinput`` has no such setting."""
+    exp = _experiment()
+    envelope, store = _cost(exp)
+    card = 0.8 * envelope
+    _machine(monkeypatch, card=card, host=0.5 * store)
+    with pytest.raises(ValueError, match="before anything was prepared") as refused:
+        _admit(exp)
+    text = str(refused.value)
+    assert "vram_budget_bytes" not in text and "declared" not in text
+    assert f"Resident it needs {envelope:.2f} GiB and the card has {card:.2f} GiB free" in text
+    # What the run needs free, never an amount to free: this card has no more.
+    assert f"run it on a card with at least {envelope:.2f} GiB free" in text
+    more = float(re.search(r"pin at least ([0-9.]+) GiB more host memory", text)[1])
+    held, allowed = map(float, re.search(
+        r"store alone is ([0-9.]+) GiB .* only ([0-9.]+) GiB may be pinned", text).groups())
+    assert more == pytest.approx(held - allowed, abs=0.02)
+
+
+def test_a_budget_the_config_declares_is_still_named(monkeypatch):
+    exp = _experiment()
+    envelope, store = _cost(exp)
+    budget = int(0.5 * envelope * GIB)
+    exp = replace(exp, tiles=streaming.StreamingOptions(
+        mode="auto", store="host", vram_budget_bytes=budget))
+    _machine(monkeypatch, card=0.8 * envelope, host=0.5 * store)
+    with pytest.raises(ValueError, match="before anything was prepared") as refused:
+        _admit(exp)
+    assert (f"the declared [tiles] vram_budget_bytes of {budget / GIB:.2f} GiB"
+            in str(refused.value))
 
 
 @pytest.mark.parametrize("mode,card,host", [
@@ -156,18 +192,15 @@ def test_both_doors_ask_before_they_prepare():
         assert f"admit_forecast={name}" in inspect.getsource(door)
 
 
-def test_a_land_scheme_without_soil_ingest_is_refused_at_plan_review():
-    """Pleim-Xiu was refused in the soil step, after the download."""
-    from woof.config import (ConfigurationRefused, experiment_preparation_refusals,
-                              soil_ingest_precondition, validate_experiment_preparation)
-    for scheme in (0, 1, 2, 3, 4):
-        assert soil_ingest_precondition(
-            SimpleNamespace(sf_surface_physics=scheme)) is None
-    pleim = SimpleNamespace(mp_physics=8, sf_surface_physics=7)
-    exp = SimpleNamespace(domains=(SimpleNamespace(grid_id=1, run=pleim),))
-    (label, sentence), = experiment_preparation_refusals(exp)
-    assert label == "d01" and "--wrfinput" in sentence and "Pleim-Xiu" in sentence
-    with pytest.raises(ConfigurationRefused, match="starts only from a WRF input file"):
+def test_every_land_scheme_passes_plan_review():
+    """Pleim-Xiu was refused from every source: it had no soil start."""
+    from woof.config import (LAND_SURFACE_SCHEMES, experiment_preparation_refusals,
+                              validate_experiment_preparation)
+    assert 7 in LAND_SURFACE_SCHEMES
+    for scheme in LAND_SURFACE_SCHEMES:
+        run = SimpleNamespace(mp_physics=8, sf_surface_physics=scheme)
+        exp = SimpleNamespace(domains=(SimpleNamespace(grid_id=1, run=run),))
+        assert tuple(experiment_preparation_refusals(exp)) == ()
         validate_experiment_preparation(exp)
 
 

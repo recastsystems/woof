@@ -6,9 +6,9 @@ Off by default. Nothing here is imported unless ``WOOF_GFS_V17_OCEAN_GRID`` name
 
 The ocean and sea ice are the ``arwen_global.ocean_dyn`` modules of the gpuwm-global package, which must be
 installed beside woof; without it the request is refused by name. Scope: one card's whole globe (a run split
-over several cards is refused), no checkpoint state for the ocean or the ice (a coupled run's checkpoint is marked
-and its resume refused, as is any resume with coupling on), and the ocean starts from the atmosphere's own sea surface temperature and ice with an
-analytic temperature and salinity profile below it (not an ocean analysis: its first days are a spin-up).
+over several cards is refused); the ocean starts from the atmosphere's own sea surface temperature and ice with an
+analytic temperature and salinity profile below it (not an ocean analysis: its first days are a spin-up). A checkpoint
+of a coupled run holds the ocean, the ice and the coupling clock, and a resume goes on from them.
 
 Couples :class:`woof.core.gfs_v17_host.GfsV17Host` on MPAS Voronoi columns to
 :mod:`arwen_global.ocean_dyn`:
@@ -23,11 +23,13 @@ coupled tangent-linear and adjoint differentiation.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
 import time
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -227,8 +229,11 @@ class MpasTripolarRemap:
             mats = {"M_a2o": self._M_a2o_cpu, "M_a2o_T": self._M_a2o_T_cpu, "M_o2a": self._M_o2a_cpu,
                     "M_o2a_T": self._M_o2a_T_cpu}
             if key == "cupy":
-                import cupyx.scipy.sparse as csparse
-                mats = {k: csparse.csr_matrix(m) for k, m in mats.items()}
+                # The rows as arrays for this module's own product: CuPy's sparse class opens cuSPARSE when it is
+                # made, and the GPU extras leave that library out.
+                mats = {k: SimpleNamespace(shape=m.shape, indptr=xp.asarray(m.indptr, dtype=xp.int32),
+                                           indices=xp.asarray(m.indices, dtype=xp.int32),
+                                           data=xp.asarray(m.data, dtype=xp.float64)) for k, m in mats.items()}
             d.update(mats)
             self._dev[key] = d
         return self._dev[key]
@@ -439,21 +444,50 @@ def attach(host):
 
 #: Key a coupled run's gfs_v17 checkpoint payload carries (absent from every uncoupled payload).
 COUPLED_KEY = "ocean_coupled"
+#: The ocean, the sea ice and the coupling clock of that payload (:meth:`GfsV17OceanCoupler.export_state`).
+STATE_KEY = "ocean_state"
+STATE_SCHEMA = "gpuwm.gfs_v17_ocean_state/v1"
+
+#: What the coupler holds between two atmosphere steps beside the ocean's and the ice's own state dictionaries.
+_BETWEEN_COUPLINGS = ("_ice_q_ocn_w_m2", "_ice_fw_ocn", "_ice_vol_chg", "_ice_salt", "_ice_tau_x", "_ice_tau_y",
+                      "_a_ice_prev")
+_COUNTERS = ("couplings", "atm_steps", "total_ridging_events", "max_remap_a2o_rel")
 
 
-def refuse_resume(payload) -> None:
-    """A resume of, or into, a coupled run stops here.
+def check_resume(payload) -> dict | None:
+    """The ocean state a resume of ``payload`` restores, or None for an uncoupled run.
 
-    THE BREAKAGE THIS PREVENTS: the ocean and the ice keep no checkpoint state, so a coupled run resumed with the
-    word set would start a fresh ocean from the atmosphere's sea surface mid-forecast, and a coupled checkpoint
-    resumed without it would go on uncoupled: each a different forecast, without a word. Writing the state is not
-    refused: the forecast exports it for its history diagnostics on every frame, and a checkpoint on disk harms
-    nothing until it is resumed."""
+    A coupled checkpoint resumes coupled whether or not the word is set again: it says itself which grid file, step
+    and hand-over it ran with. Two resumes stop here, each of which would be a different forecast without a word:
+    an uncoupled checkpoint with the word set (it would start a fresh ocean mid-forecast), and a coupled checkpoint
+    written before the ocean kept its state."""
     coupled = isinstance(payload, dict) and bool(payload.get(COUPLED_KEY))
-    if requested() or coupled:
-        raise ValueError(f"gfs_v17 resume {'from a coupled-ocean checkpoint' if coupled else 'with ' + GRID_WORD + ' set'}"
-                         ": the coupled ocean and sea ice keep no checkpoint state yet, so a coupled run cannot be "
-                         "resumed; run it again from its start")
+    if not coupled:
+        if requested():
+            raise ValueError(f"gfs_v17 resume with {GRID_WORD} set: this checkpoint is of a run without the coupled "
+                             f"ocean, so it holds no ocean to go on from; unset {GRID_WORD} to resume it, or start "
+                             "a coupled run from its beginning")
+        return None
+    state = payload.get(STATE_KEY)
+    if not isinstance(state, dict) or state.get("schema") != STATE_SCHEMA:
+        raise ValueError("gfs_v17 resume from a coupled-ocean checkpoint that holds no ocean state (one written "
+                         "before the ocean kept it): run it again from its start")
+    return state
+
+
+def resume(host, state: dict | None) -> None:
+    """Put the checkpoint's ocean, ice and coupling clock back beside ``host``, whose pool is restored already."""
+    if state is None:
+        return
+    if getattr(host, "ocean", None) is None:
+        config = OceanCouplerConfig(**{**state["settings"], "receipt_path": os.environ.get("WOOF_GFS_V17_OCEAN_RECEIPT"),
+                                       "snapshot_path": os.environ.get("WOOF_GFS_V17_OCEAN_SNAPSHOT"),
+                                       "check_path": os.environ.get("WOOF_GFS_V17_OCEAN_CHECK") or None})
+        if not Path(config.grid_path).is_file():
+            raise FileNotFoundError(f"gfs_v17 resume from a coupled-ocean checkpoint: its ocean grid file "
+                                    f"{config.grid_path} is not there; set {GRID_WORD} to where it is now")
+        host.ocean = GfsV17OceanCoupler.from_host(host, config)
+    host.ocean.restore_state(state)
 
 
 class GfsV17OceanCoupler:
@@ -592,6 +626,12 @@ class GfsV17OceanCoupler:
             snapshot_path=snapshot_path,
             check_path=check_path,
         )
+        return cls.from_host(host, cfg)
+
+    @classmethod
+    def from_host(cls, host, cfg: "OceanCouplerConfig") -> "GfsV17OceanCoupler":
+        """The coupler beside ``host`` with these settings, its ocean started from the host's pool."""
+        receipt_path = cfg.receipt_path
         # The binary32 pool keeps its pool latitude and longitude in binary32 and the binary64 radians beside them.
         lat_rad = getattr(host, "_lat_rad_host", None)
         lon_rad = getattr(host, "_lon_rad_host", None)
@@ -649,6 +689,67 @@ class GfsV17OceanCoupler:
         self.ice_state = self.ice_model.new_state(
             a_cat=a_host, v_cat=v_host, vs_cat=vs_host, t_ice_c=-5.0, t_snow_c=-8.0
         )
+
+    # -- checkpoint / restart ----------------------------------------------------------------------------
+    def _identity(self) -> dict:
+        """What a checkpoint's ocean and the run resuming it must share: the ocean's cells and the columns."""
+        def digest(*arrays):
+            h = hashlib.sha256()
+            for a in arrays:
+                h.update(np.ascontiguousarray(a).tobytes())
+            return h.hexdigest()
+        g = self.grid
+        return {"ocean_grid": digest(g.wet, g.area, g.lat_t2, g.lon_t2, g.z_t_nom),
+                "atmosphere_columns": digest(self.remap.lat_a, self.remap.lon_a, self.remap.owned)}
+
+    def export_settings(self) -> dict:
+        """The settings that decide the forecast (not where its receipts go)."""
+        settings = {k: v for k, v in asdict(self.cfg).items() if k not in ("receipt_path", "snapshot_path", "check_path")}
+        return {**settings, "grid_path": os.path.abspath(settings["grid_path"])}
+
+    def export_state(self) -> dict:
+        """The ocean, the sea ice, the fluxes gathered since the last coupling and the coupling clock, on the host.
+
+        About 6 GB at a quarter degree with 75 levels, beside the atmosphere's own checkpoint."""
+        copy = lambda held: {k: np.array(_host(v), order="C") for k, v in held.items()}      # noqa: E731
+        return {"schema": STATE_SCHEMA, "settings": self.export_settings(), "identity": self._identity(),
+                "ocean": copy(self.ocean_state), "ice": copy(self.ice_state), "gathered": copy(self._acc),
+                "gathered_seconds": float(self._acc_time_s),
+                "between_couplings": copy({k: getattr(self, k) for k in _BETWEEN_COUPLINGS}),
+                "counters": {k: getattr(self, k) for k in _COUNTERS}}
+
+    def restore_state(self, state: dict) -> None:
+        """Go on from :meth:`export_state`. Everything is checked before anything is changed."""
+        mine, asked = self.export_settings(), state["settings"]
+        for name in sorted(set(mine) | set(asked)):
+            if name != "grid_path" and mine.get(name) != asked.get(name):
+                raise ValueError(f"gfs_v17 coupled-ocean resume: the checkpoint's run had {name} = {asked.get(name)!r} "
+                                 f"and this one has {mine.get(name)!r}; resume with the settings it ran with")
+        for name, value in self._identity().items():
+            if state["identity"].get(name) != value:
+                raise ValueError(f"gfs_v17 coupled-ocean resume: this run's {name.replace('_', ' ')} is not the "
+                                 f"checkpoint's (its ocean grid file was {asked.get('grid_path')})")
+        held = {"ocean": self.ocean_state, "ice": self.ice_state, "gathered": self._acc,
+                "between_couplings": {k: getattr(self, k) for k in _BETWEEN_COUPLINGS}}
+        for part, live in held.items():
+            if set(live) != set(state[part]):
+                raise ValueError(f"gfs_v17 coupled-ocean resume: the checkpoint's {part} holds {sorted(state[part])}, "
+                                 f"this woof global's holds {sorted(live)}")
+            for name, value in live.items():
+                was = np.asarray(state[part][name])
+                if was.shape != np.shape(value) or was.dtype != np.asarray(_host(value)).dtype:
+                    raise ValueError(f"gfs_v17 coupled-ocean resume: {part} {name} is {was.shape} {was.dtype} in the "
+                                     f"checkpoint and {np.shape(value)} here")
+        for part, live in held.items():
+            for name in list(live):
+                was = np.asarray(state[part][name])
+                live[name] = None                     # one field at a time: the card never holds two whole oceans
+                live[name] = self.xp.asarray(was) if isinstance(was, np.ndarray) else was
+        for name in _BETWEEN_COUPLINGS:
+            setattr(self, name, held["between_couplings"][name])
+        self._acc_time_s = float(state["gathered_seconds"])
+        for name in _COUNTERS:
+            setattr(self, name, state["counters"][name])
 
     def after_step(self, pool: dict, *, dt: float, kdt: int) -> bool:
         """Accumulate fluxes after one atmosphere step; couple when ``acc_time_s >= dt_ocean``."""

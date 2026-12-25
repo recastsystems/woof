@@ -25,6 +25,7 @@ import os
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
+import signal
 from pathlib import Path
 
 import numpy as np
@@ -161,7 +162,8 @@ def surface_scalar(t2, q2, psfc, name):
     e = np.maximum(r * psfc / (0.622 + r), 1.0)
     if name == "dewpoint":
         ln = np.log(e / 611.2)
-        return 273.15 + 243.5 * ln / (17.67 - ln)
+        dewpoint = 273.15 + 243.5 * ln / (17.67 - ln)
+        return np.where(dewpoint > t2, t2, dewpoint)       # as the maps draw it: never above the 2 m temperature
     if name == "theta_e":
         return _theta_e(t2, psfc, r, _lcl_temperature(t2, r, psfc))
     raise SetupTargetRefusal(f"unknown boundary field {name!r} (dewpoint, theta_e, temperature)")
@@ -411,6 +413,17 @@ def _workers(n):
     return max(1, min(n, os.cpu_count() or 1))
 
 
+def _ends_on_sigterm():
+    """A pool worker ends on SIGTERM, whatever its parent does with one.
+
+    THE BREAKAGE: a worker forked under ``woof downscale`` (:func:`woof.offline_child_run.stop_on_signal`) inherits a
+    SIGTERM handler that raises, and the pool's own loop takes what is raised in a job for the job's error and goes on.
+    When one worker was killed (out of memory), the pool sent the others SIGTERM and waited for ever for them to end.
+    """
+
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+
 def follow_track(frames, times, config: TargetConfig, start_point) -> tuple[list, list]:
     """Fix the target on every parent frame, in time order. Returns (track rows (time, lat, lon), diagnostics)."""
     if config.target == "path":
@@ -421,7 +434,7 @@ def follow_track(frames, times, config: TargetConfig, start_point) -> tuple[list
         raise SetupTargetRefusal("--follow target needs --point (or --follow-segment): where the feature is at the start")
     payload = dict(target=config.target, stride_km=config.stride_km, boundary_field=config.boundary_field,
                    object_field=config.object_field, storm_field=config.storm_field)
-    with ProcessPoolExecutor(max_workers=_workers(len(frames))) as pool:
+    with ProcessPoolExecutor(max_workers=_workers(len(frames)), initializer=_ends_on_sigterm) as pool:
         fields = list(pool.map(frame_field, [str(f) for f in frames], [payload] * len(frames)))
     orientation = None
     if config.segment:

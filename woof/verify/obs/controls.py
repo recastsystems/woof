@@ -116,10 +116,16 @@ class PersistenceForecast:
         }
 
 
-def persistence_floor(*, arm_primary_by_lead: Mapping[str, Mapping[int, float]],
-                      persistence_by_lead: Mapping[int, float],
+def persistence_floor(*, arm_primary_by_lead: Mapping[
+                          str, Mapping[int, float | None]],
+                      persistence_by_lead: Mapping[int, float | None],
                       first_enforced_lead_hour: int) -> dict[str, object]:
-    """Every arm must beat persistence at and beyond the enforced lead."""
+    """Every arm must beat persistence at and beyond the enforced lead.
+
+    A score of None says that map and the radar were both dry at that lead,
+    which is a right forecast.  With both dry there is nothing to beat and the
+    lead is listed as not judged; with only one of them dry, that one wins.
+    """
     if not arm_primary_by_lead:
         raise ValueError("the persistence floor needs at least one arm")
     rows: list[dict[str, object]] = []
@@ -136,13 +142,18 @@ def persistence_floor(*, arm_primary_by_lead: Mapping[str, Mapping[int, float]],
             if lead not in persistence_by_lead:
                 raise ValueError(
                     f"persistence carries no score at lead {lead} h")
-            model_score = float(series[lead])
-            floor = float(persistence_by_lead[lead])
-            beats = model_score > floor
+            model_score = series[lead]
+            floor = persistence_by_lead[lead]
+            if model_score is None and floor is None:
+                beats = None
+            elif model_score is None or floor is None:
+                beats = model_score is None
+            else:
+                beats = float(model_score) > float(floor)
             rows.append({"arm": arm, "lead_hours": int(lead),
                          "arm_primary": model_score,
                          "persistence_primary": floor, "beats_floor": beats})
-            if not beats:
+            if beats is False:
                 failures.append(f"{arm}@{lead}h")
     return _record(
         "persistence-floor", PASS if not failures else INVESTIGATE,

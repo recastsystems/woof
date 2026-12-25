@@ -166,3 +166,22 @@ def test_no_land_cell_takes_glacier_values(tmp_path, monkeypatch, indexed):
     # (the glacier soil temperature is the cold start's own, from the glacier's deep temperature, so its tg3 is read)
     np.testing.assert_allclose(tg3[ice], 250.0, rtol=0, atol=1e-9)
     assert np.all(smc[:, ice] == 1.0)
+
+
+@requires_gpu
+@pytest.mark.gpu
+def test_the_blocking_height_is_measured_from_the_meshs_own_surface(tmp_path):
+    """THE BREAKAGE THIS PREVENTS (2026-12-21): gfs_orog was the analysis's 13 km terrain at the cell centre, 386 m rms
+    from the mean surface of a 120 km mountain cell, and the drag took the cell's highest terrain above that."""
+    from netCDF4 import Dataset
+    from woof import gfs_v17_start as gs
+    init, sfcanl, ozone = _write_case(tmp_path)
+    with Dataset(init, "a") as d:
+        cells = len(d.dimensions["nCells"])
+        surface = np.linspace(0.0, 4000.0, cells).astype(np.float32)
+        d.createVariable("ter", "f4", ("nCells",))[:] = surface
+    out = tmp_path / "start.nc"
+    gs.build_start(init, sfcanl, ozone, out, 12, table=_table(), log=lambda *a, **k: None)
+    with Dataset(out) as d:
+        d.set_auto_mask(False)
+        np.testing.assert_array_equal(np.asarray(d["gfs_orog"][:]), surface.astype(np.float64))

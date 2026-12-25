@@ -902,6 +902,7 @@ pub fn difference_request(
     };
     request.field = a_field.clone();
     request.difference_field = None;
+    request.units = a.units.map(crate::map_units::MapUnits::of_a_difference);
     // Its own product name, so a theme's colormap for the product itself
     // is not laid over the difference bar.
     request.field.product = ProductKey::Named(format!("{product_name}_difference"));

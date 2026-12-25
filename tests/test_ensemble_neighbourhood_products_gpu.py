@@ -31,7 +31,8 @@ def _stack(members, ny, nx, *, seed, quantum=None, hole=True):
 
 
 def referee_lpmm(stack, radius_cells):
-    """Ebert PMM over each point's clipped disc, read at the point (numpy, slow)."""
+    """Ebert PMM over each point's clipped disc, read at the point (numpy, slow). Echo below 0 dBZ counts as 0."""
+    stack = np.maximum(stack, np.float32(0))
     members, ny, nx = stack.shape
     out = np.full((ny, nx), np.nan)
     reach = int(np.floor(radius_cells))
@@ -139,10 +140,11 @@ def test_lpmm_over_the_whole_domain_is_the_global_pmm():
     values = _stack(7, 13, 16, seed=3, hole=False)
     request = FieldProducts("refl", "dBZ", lpmm_km=3000.0, grid_spacing_m=3000)
     got = reduce_neighbourhood(cp.asarray(values), request, cp)["refl:lpmm"].get()
-    want = enprod.probability_matched_mean(values, tie_rule="flat-index").astype(np.float32)
+    counted = np.maximum(values, np.float32(0))
+    want = enprod.probability_matched_mean(counted, tie_rule="flat-index").astype(np.float32)
     assert np.array_equal(got, want)
     # Every LPMM value is a member value from its own neighbourhood.
-    assert np.isin(got, values).all()
+    assert np.isin(got, counted).all()
 
 
 def test_lpmm_with_unequal_member_weights_is_refused_by_name():
@@ -252,7 +254,7 @@ def test_spool_without_a_card_refuses_neighbourhood_by_name(tmp_path, monkeypatc
     values = _stack(3, 6, 7, seed=4)
     lat = np.broadcast_to(np.linspace(41, 42, 6, dtype=np.float32)[:, None], (6, 7)).copy()
     lon = np.broadcast_to(np.linspace(-76, -75, 7, dtype=np.float32), (6, 7)).copy()
-    request = FieldProducts("refl", "dBZ", (35.0,), nmep_km=(9.0,), grid_spacing_m=3000)
+    request = FieldProducts("refl", "dBZ", (35.0,), nmep_km=(9.0,), lpmm_km=15.0, grid_spacing_m=3000)
     spool = NativeDiagnosticSpool(tmp_path, members=3, requests=(request,), latitude=lat, longitude=lon,
                                   renderer=_spool_renderer(), tile_rows=3)
     spool.submit({"refl": cp.asarray(values)}, member_ids=(0, 1, 2), valid_time="t1")

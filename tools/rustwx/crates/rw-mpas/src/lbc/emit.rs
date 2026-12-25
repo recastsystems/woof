@@ -343,12 +343,25 @@ fn override_value(
     })
 }
 
-/// The seven field slabs of one boundary time, flat in file order (point
-/// major, vertical fastest).
+/// The hydrometeors a boundary file carries beyond the native three (`qv`, `qc`, `qr`): species name,
+/// units and long name, in file order after `lbc_qr`.  The names are the v8.4.2 `lbc_scalars` members
+/// (core_atmosphere Registry.xml), so a model that integrates the species drives it.
+pub const LBC_HYDROMETEORS: [(&str, &str, &str); 6] = [
+    ("qi", "kg kg^{-1}", "Ice mixing ratio on lateral boundary cells"),
+    ("qs", "kg kg^{-1}", "Snow mixing ratio on lateral boundary cells"),
+    ("qg", "kg kg^{-1}", "Graupel mixing ratio on lateral boundary cells"),
+    ("ni", "nb kg^{-1}", "Ice number concentration on lateral boundary cells"),
+    ("nr", "nb kg^{-1}", "Rain number concentration on lateral boundary cells"),
+    ("nc", "nb kg^{-1}", "Cloud water number concentration on lateral boundary cells"),
+];
+
+/// The field slabs of one boundary time, flat in file order (point major, vertical fastest).
 pub struct LbcFields<'a> {
     pub qv: &'a [f32],
     pub qc: &'a [f32],
     pub qr: &'a [f32],
+    /// Species of [`LBC_HYDROMETEORS`] this boundary time carries.  Empty writes the native case-9 file.
+    pub extra: std::collections::BTreeMap<&'static str, &'a [f32]>,
     pub u: &'a [f32],
     pub w: &'a [f32],
     pub rho: &'a [f32],
@@ -395,6 +408,14 @@ pub fn write_lbc_file(
     check("lbc_qv", fields.qv.len(), n_cells * nz)?;
     check("lbc_qc", fields.qc.len(), n_cells * nz)?;
     check("lbc_qr", fields.qr.len(), n_cells * nz)?;
+    for (name, values) in &fields.extra {
+        if !LBC_HYDROMETEORS.iter().any(|(species, _, _)| species == name) {
+            return Err(MpasError::Refusal(format!(
+                "{name} is not in the boundary hydrometeor table; it would be dropped from the file without a word"
+            )));
+        }
+        check(&format!("lbc_{name}"), values.len(), n_cells * nz)?;
+    }
     check("lbc_u", fields.u.len(), n_edges * nz)?;
     check("lbc_w", fields.w.len(), n_cells * nzp1)?;
     check("lbc_rho", fields.rho.len(), n_cells * nz)?;
@@ -422,7 +443,7 @@ pub fn write_lbc_file(
             NcAttr::text("long_name", long_name),
         ])
     };
-    let vars = vec![
+    let mut vars = vec![
         cell_var(
             "lbc_qv",
             "kg kg^{-1}",
@@ -438,6 +459,13 @@ pub fn write_lbc_file(
             "kg kg^{-1}",
             "Rain water mixing ratio on lateral boundary cells",
         ),
+    ];
+    for (species, units, long_name) in LBC_HYDROMETEORS {
+        if fields.extra.contains_key(species) {
+            vars.push(cell_var(&format!("lbc_{species}"), units, long_name));
+        }
+    }
+    vars.extend([
         NcVarDef::new("lbc_u", NcType::Float, vec![D_TIME, D_EDGES, D_NZ]).with_attrs(vec![
             NcAttr::text("units", "m s^{-1}"),
             NcAttr::text(
@@ -474,7 +502,7 @@ pub fn write_lbc_file(
             NcAttr::text("long_name", "CF-compliant valid time"),
             NcAttr::text("standard_name", "time"),
         ]),
-    ];
+    ]);
 
     // Global attributes: carried lineage, owned identity, stamped config.
     let mut gattrs: Vec<NcAttr> = Vec::new();
@@ -525,6 +553,11 @@ pub fn write_lbc_file(
     put(&mut writer, "lbc_qv", fields.qv)?;
     put(&mut writer, "lbc_qc", fields.qc)?;
     put(&mut writer, "lbc_qr", fields.qr)?;
+    for (species, _, _) in LBC_HYDROMETEORS {
+        if let Some(values) = fields.extra.get(species) {
+            put(&mut writer, &format!("lbc_{species}"), values)?;
+        }
+    }
     put(&mut writer, "lbc_u", fields.u)?;
     put(&mut writer, "lbc_w", fields.w)?;
     put(&mut writer, "lbc_rho", fields.rho)?;
@@ -686,6 +719,10 @@ mod tests {
             fg_interval_seconds: 10800,
             oned_underflow: Underflow::ReproduceIfxFtz,
             physics_mode: crate::lbc::PhysicsMode::Exact,
+            first_guess_hydrometeors: false,
+            column_cloud: false,
+            condensate_load: false,
+            corrections: Default::default(),
             attr_overrides: Default::default(),
             provenance: "test".to_string(),
         }

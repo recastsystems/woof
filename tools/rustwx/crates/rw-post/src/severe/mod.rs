@@ -17,6 +17,7 @@
 // (NaN) in that field only.
 
 pub mod parcel;
+pub mod sharppy;
 pub mod thermo;
 pub mod wind;
 
@@ -63,7 +64,7 @@ pub fn plane_index(name: &str) -> Option<usize> {
 pub struct ColumnState<'a> {
     pub nz: usize,
     pub ncell: usize,
-    /// Mass-level pressure coordinate (Pa), `[nz][ncell]`.
+    /// Mass-level pressure (Pa), `[nz][ncell]`: the model's own, P + PB, as the maps and the soundings read it.
     pub p: &'a [f32],
     /// Mass-level temperature (K).
     pub tk: &'a [f32],
@@ -119,7 +120,9 @@ impl<'a> ColumnState<'a> {
         Self {
             nz: st.shape.nz,
             ncell: st.shape.ncell(),
-            p: st.mass_slot(M::P),
+            // Not the hydrostatic pressure of the isobaric levels: by day the two differ by 0.2 to 0.6 hPa and the file's
+            // CAPE by 18 J/kg in the middle column (Iowa, 28 Jul 2026 20Z).
+            p: st.mass_slot(M::PFull),
             tk: st.mass_slot(M::Tk),
             r: st.mass_slot(M::R),
             z_mass: st.mass_slot(M::ZMass),
@@ -281,6 +284,48 @@ pub fn compute_cpu(state: &ColumnState<'_>) -> Result<SevereFields, ShapeError> 
         }
     }
     Ok(SevereFields { ncell: n, planes })
+}
+
+/// [`compute`] with the CYCLONIC storm of each column's own hemisphere: the Bunkers right mover north of the equator, the
+/// left mover south of it (`lat` in degrees), helicity positive for the cyclonic kind in both, as the maps have it
+/// (rw-wrfbatch `compute_var_cyclonic`). A southern column is computed in a mirror, v turned round, where its left
+/// mover is the right one; the v components come back turned round again.
+///
+/// THE BREAKAGE THIS PREVENTS (21 Dec 2026): the right mover was taken everywhere, so south of the equator the file's
+/// helicity was the harmless anticyclonic kind's and its tornado parameter 0 under a supercell's hodograph.
+pub fn compute_cyclonic(
+    state: &ColumnState<'_>,
+    lat: &[f64],
+    #[cfg(any(windows, target_os = "linux"))] gpu: Option<&crate::gpu::GpuPost>,
+    device: crate::PostDevice,
+) -> Result<(SevereFields, String), Box<dyn std::error::Error>> {
+    state.validate()?;
+    if lat.len() != state.ncell {
+        return Err(Box::new(ShapeError(format!("{} latitudes for {} columns", lat.len(), state.ncell))));
+    }
+    let run = |state: &ColumnState<'_>| {
+        #[cfg(any(windows, target_os = "linux"))]
+        return compute(state, gpu, device);
+        #[cfg(not(any(windows, target_os = "linux")))]
+        return compute(state, device);
+    };
+    if !lat.iter().any(|lat| *lat < 0.0) {
+        return run(state);
+    }
+    let turned = |plane: &[f32]| -> Vec<f32> {
+        plane.par_iter().enumerate().map(|(i, v)| if lat[i % state.ncell] < 0.0 { -v } else { *v }).collect()
+    };
+    let (v, v10) = (turned(state.v), turned(state.v10));
+    let (mut fields, device) = run(&ColumnState { v: &v, v10: &v10, ..*state })?;
+    for name in ["storm_motion_v", "shear_v_0_1km", "shear_v_0_6km"] {
+        let at = plane_index(name).expect("a Group C plane") * state.ncell;
+        for (value, lat) in fields.planes[at..at + state.ncell].iter_mut().zip(lat) {
+            if *lat < 0.0 {
+                *value = -*value;
+            }
+        }
+    }
+    Ok((fields, device))
 }
 
 /// Compute Group C on the CPU, or on an opened kernel set when `gpu` is

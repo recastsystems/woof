@@ -642,13 +642,13 @@ def test_imported_diffusion_requires_a_supported_selector(tmp_path, value):
     assert any("diff_opt" in issue for issue in preview["import_issues"])
 
 
-@pytest.mark.parametrize("provider,artifact", [("cds", "era5-combined.grib"),
-                                               ("arco", "era5-combined.nc")])
+@pytest.mark.parametrize("keyed", [False, True])
 def test_imported_native_creation_honors_hourly_cadence_and_unique_vtables(
-        tmp_path, monkeypatch, provider, artifact):
-    # The keyless default publishes NetCDF; a present CDS key selects GRIB.
+        tmp_path, monkeypatch, keyed):
+    # The public store holds 2013, so a Copernicus key does not put the case in the CDS queue.
     from woof import fetch
-    monkeypatch.setattr(fetch, "cds_credentials_present", lambda: provider == "cds")
+    provider, artifact = "arco", "era5-combined.nc"
+    monkeypatch.setattr(fetch, "cds_credentials_present", lambda: keyed)
     path = proposal_zip(tmp_path)
     for name in ("one", "two"):
         out = tmp_path / (name + ".toml")

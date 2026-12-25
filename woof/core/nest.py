@@ -85,6 +85,7 @@ from __future__ import annotations
 
 import math
 import warnings
+from copy import deepcopy
 from types import MappingProxyType
 
 import numpy as np
@@ -283,6 +284,17 @@ def _field_shape(state, kind: str) -> tuple[int, int, int]:
     return tuple(int(n) for n in field.shape)
 
 
+def _feedback_base_kinds(wrf_exact):
+    """The terrain-bound fields a nest gives its outer grid.
+
+    WRF feeds HGT back with the base state.  A strict run's outer terrain is
+    already the fed-back one (woof.ingest.wrfinput_nest_initial); default
+    numerics carries it here, so the lower boundary and the history file see
+    the terrain the base state stands on.
+    """
+    return ("mub2d", "alb", "pb", "phb") + (() if wrf_exact else ("ht",))
+
+
 class NestCoupler:
     """One parent->child forcing edge.
 
@@ -457,6 +469,10 @@ class NestCoupler:
         self._geometry_bound = False
         self.invalidate()
         self._force_graph = None
+        # A nest that rode along with a moved parent keeps its position in
+        # it, but the parent's state is a new one on its own base: the next
+        # feedback gives it this nest's base again.
+        self._wrf_base_fed_back = None
         self.placement_generation += 1
         self.relocation_count += 1
         return {
@@ -485,6 +501,18 @@ class NestCoupler:
             self.child_node.state, "_lateral_boundary_device", None)
         if resident is not None:
             resident.valid = False
+
+    def clear_rolling_fields(self) -> None:
+        """Set the boundary tables and work fields of the last FORCE to zero, after a return to a checkpoint in this process.
+
+        THE BREAKAGE THIS PREVENTS (12, 3 and 1 km over Mount Rainier, a step gone unstable): the failed steps had left
+        numbers that are not finite in these fields. A checkpoint does not hold them, the next FORCE writes them before
+        they are read, and the check of the restored state found the old ones: the run was taken back to its checkpoint
+        and then refused there. The donor tables (``nest_sint_*``) are the nest's geometry and stay.
+        """
+        for slot, value in self.child_node.state._scratch.items():
+            if slot.startswith("nest_") and not slot.startswith("nest_sint_"):
+                value[...] = 0
 
     def reset_restart_observation(self) -> None:
         """Begin a new forcing observation after validated clock rollback.
@@ -1608,31 +1636,34 @@ class NestCoupler:
 
         self._feedback_scheme_surfaces(node, payload, bounded=bounded_operands)
 
-        # Strict mode, per-step: WRF also restricts the base state (phb,
+        # The nest's terrain: WRF also restricts the base state (phb,
         # mub, alb and pb carry the Registry ``u`` flag,
         # inc/nest_feedbackup_interp.inc) and nothing rebuilds it afterwards
         # (update_after_feedback_em is a halo exchange), so from the first
         # step on the parent integrates on the nest's averaged base inside
         # the rectangle.  The nest's base does not change while it stays
-        # where it is, so the result is the same at every feedback and is
-        # written once per nest position.  At the start transaction the
+        # where it is and no nest inside it changes it, so the result is the
+        # same at every feedback and is written once per nest position and
+        # per base the nest itself was given (_feedback_base_key).  At a strict start transaction the
         # parent's start_domain rebuilds the base from the fed-back terrain
-        # instead (the restore's base).
+        # instead (the restore's base).  Without it the parent carried the
+        # nest's perturbations on its own smoother hills: its history HGT was
+        # the nest's and its pressure and heights were not.
         from woof.wrf_exact import ENABLED as wrf_exact
         base_kinds = ()
-        base_key = (int(self.registrations["m"].i_parent_start),
-                    int(self.registrations["m"].j_parent_start))
+        base_key = self._feedback_base_key()
         base_source = parent_source if bounded_operands else None
         parent_phb = (base_source.array("phb") if base_source is not None else parent.state.phb)
-        if (wrf_exact and not start
+        if (not (wrf_exact and start)
                 and parent_phb.ndim == 3
                 and getattr(self, "_wrf_base_fed_back", None) != base_key):
             from woof.state_serialization_contract import retain_feedback_setup
+            base_kinds = _feedback_base_kinds(wrf_exact)
             retain_feedback_setup(parent.state, {
-                attr: base_source.array(attr) for attr in ("mub2d", "alb", "pb", "phb")
-            } if base_source is not None else None)
+                attr: (getattr(parent.state, attr) if base_source is None
+                       else base_source.array(attr)) for attr in base_kinds})
             reg = self.registrations["m"]
-            for attr in ("mub2d", "alb", "pb", "phb"):
+            for attr in base_kinds:
                 if bounded_operands:
                     self._restrict_windowed(attr, child_source, parent_source)
                     continue
@@ -1641,7 +1672,6 @@ class NestCoupler:
                 copy_fcn(target if target.ndim == 3 else target[None],
                          source if source.ndim == 3 else source[None],
                          reg, spec_zone=run.spec_zone)
-            base_kinds = ("mub2d", "alb", "pb", "phb")
         # The parent smoother, LAST -- feedback_domain_em_part2.F:176-193
         # runs nest_feedbackup_smooth.inc after the unpack, over every
         # fed-back field (Registry flag `s` rides with `u` on all of them:
@@ -1721,7 +1751,7 @@ class NestCoupler:
                 # second step inside the nest (W in 96,501 words at 90 s).
                 cp.add(parent.state.al, parent.state.alb, out=parent.state.alt)
             self._wrf_base_fed_back = base_key
-            parent.state._feedback_base_children[str(node.cfg.grid_id)] = list(base_key)
+            parent.state._feedback_base_children[str(node.cfg.grid_id)] = deepcopy(base_key)
         def after_surface():
             if streamed_parent and not canonical_parent:
                 _sync_out(parent.state, tuple(dict.fromkeys(written)))
@@ -1824,7 +1854,7 @@ class NestCoupler:
         A packed member edge (woof.ensemble.batch_nesting) restricts and
         smooths the prognostic fields of every member at once. The rest of
         this coupler's transaction runs here on the member's own resident
-        states: trajectories, the scheme surface rows, the strict base
+        states: trajectories, the scheme surface rows, the base
         state, then the Registry surface, geography and physics rows. Each
         writes fields the packed prognostic restriction neither reads nor
         writes, so the order relative to it is free. Without this a packed
@@ -1844,11 +1874,26 @@ class NestCoupler:
         trajectory_feedback(node.parent.state, node.state)
         self._bind_geometry()
         self._feedback_scheme_surfaces(node, payload, bounded=False)
-        self._feedback_strict_base_resident(node, start=start)
+        self._feedback_base_resident(node, start=start)
         self._feedback_registry_surface(node, payload, start=start)
 
-    def _feedback_strict_base_resident(self, node, *, start):
-        """feedback_commit's strict base-state rows for resident endpoints.
+    def _feedback_base_key(self) -> list:
+        """What the base state this child restricts depends on.
+
+        Its position in the parent, and the bases its own nests have fed
+        into it (their keys, so a whole chain of nests is one value): WRF
+        restricts phb, mub, alb and pb at every feedback, so a nest that
+        starts, or moves, inside this child reaches this child's parent at
+        the next one.  Plain JSON values: the parent carries it in its
+        checkpoint header.
+        """
+        reg = self.registrations["m"]
+        key = [int(reg.i_parent_start), int(reg.j_parent_start)]
+        inside = getattr(self.child_node.state, "_feedback_base_children", None)
+        return key + [deepcopy(dict(inside))] if inside else key
+
+    def _feedback_base_resident(self, node, *, start):
+        """feedback_commit's base-state rows for resident endpoints.
 
         The same restriction, smoother and carried totals as the resident
         arm of feedback_commit (phb, mub, alb and pb carry Registry u).
@@ -1856,13 +1901,14 @@ class NestCoupler:
         from woof.wrf_exact import ENABLED as wrf_exact
         parent, run = node.parent, node.cfg.run
         reg = self.registrations["m"]
-        base_key = (int(reg.i_parent_start), int(reg.j_parent_start))
-        if not (wrf_exact and not start and parent.state.phb.ndim == 3
+        base_key = self._feedback_base_key()
+        if (wrf_exact and start) or not (parent.state.phb.ndim == 3
                 and getattr(self, "_wrf_base_fed_back", None) != base_key):
             return
         from woof.state_serialization_contract import retain_feedback_setup
-        retain_feedback_setup(parent.state, None)
-        base_kinds = ("mub2d", "alb", "pb", "phb")
+        base_kinds = _feedback_base_kinds(wrf_exact)
+        retain_feedback_setup(parent.state, {
+            attr: getattr(parent.state, attr) for attr in base_kinds})
         for attr in base_kinds:
             target = getattr(parent.state, attr)
             source = getattr(node.state, attr)
@@ -1882,7 +1928,7 @@ class NestCoupler:
             cp.add(parent.state.pb, p_pert, out=parent.state.p)
             cp.add(parent.state.al, parent.state.alb, out=parent.state.alt)
         self._wrf_base_fed_back = base_key
-        parent.state._feedback_base_children[str(node.cfg.grid_id)] = list(base_key)
+        parent.state._feedback_base_children[str(node.cfg.grid_id)] = deepcopy(base_key)
 
     def feedback_finalize(self, node, *, start: bool = False) -> None:
         if node is not self.child_node:

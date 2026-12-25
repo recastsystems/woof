@@ -120,12 +120,25 @@ report. `smooth_option` 0, 1 (`sm121`) and 2 (`smdsm`, WRF's Registry
 default) are all implemented and are reported, not refused; WRF reads the key
 only while `feedback = 1` and so does this product. A value the validator
 rejects still fails, and the message names the validator and the set it
-admits. WRF's moving-nest keys are still refused, in the loader's own
-words: the specified-move keys (`num_moves`, `move_id`, `move_interval`,
-`move_cd_x`, `move_cd_y`, `time_to_move`) are answered with the exact
-`[relocation]` rows that reproduce the same itinerary at cycle boundaries,
-and the vortex-following keys (`vortex_interval`, `max_vortex_speed`,
-`corral_dist`, `track_level`) are refused as having no counterpart.
+admits.
+
+WRF's moving-nest keys become WOOF-ArWen's `[relocation]` table, and the report and
+the import both print what each one became:
+
+| WRF `&domains` | WOOF-ArWen |
+|---|---|
+| `num_moves`, `move_id`, `move_interval` (minutes), `move_cd_x`, `move_cd_y` | one `[[relocation.move]]` row per move: `at_seconds` (the first root step at or after that minute), `di_parent_cells`, `dj_parent_cells` |
+| `vortex_interval` | `[relocation] cadence_seconds`, in whole root steps |
+| `track_level` (Pa) | `[relocation.follow] field = "pressure"`, `level_hpa`: the low of that surface's height, over WRF's 100 km radius |
+| `max_vortex_speed` | `[relocation] reach_speed_m_s`, and `max_shift_cells` for one interval |
+| `corral_dist`, three nested grids | `[relocation.containment]`: the middle grid slides before the inner one reaches its edge |
+| `corral_dist`, two grids | nothing: the nest keeps WOOF-ArWen's own five cells from the edge of d01 |
+| `time_to_move` | the earliest time of the listed moves; a storm-following nest follows from the start, with a warning |
+
+One nest can follow a list of moves; a list that moves two is refused by name.
+A moving nest needs terrain and land use along its way. `woof go CONFIG.toml`
+prepares them; the `--met-em` and `--wrfinput` doors have files for the nest's
+first position only, and say so.
 `tile_sz_x` and `tile_sz_y` are not moving-nest keys and are not refused:
 they size the CPU build's shared-memory tiles, reach neither the prepared
 state nor the integration, and are reported as a note. The importer
@@ -135,8 +148,8 @@ so both doors take the same namelist.
 ## Domain and vertical behavior
 
 Domain columns remain in d01...dNN order. WRF's short-array convention is
-honored by repeating the final declared value; extra values beyond `max_dom`
-are rejected rather than truncated. The stock-export verdict is bounded by
+honored by repeating the final declared value; values beyond `max_dom` belong
+to domains that do not run and are ignored, as wrf.exe ignores them. The stock-export verdict is bounded by
 WRF's own compiled `max_domains` (21 in the stock build), because an
 unchanged WRF executable cannot read a namelist that declares more domains;
 the message names that artefact and both ways out. The geometry, physics and

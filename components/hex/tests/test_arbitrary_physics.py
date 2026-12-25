@@ -172,12 +172,7 @@ def test_what_is_still_refused_is_something_woof_cannot_run():
         for key, rows in ps.load_table()["options"].items()
         for value, row in rows.items() if "refused" in row
     }
-    assert refused == {
-        ("config_convection_scheme", "cu_gf_monan"),
-        ("config_radt_lw_scheme", "cam_lw"),
-        ("config_radt_sw_scheme", "cam_sw"),
-        ("config_radt_cld_scheme", "cld_fraction_thompson"),
-    }
+    assert refused == {("config_convection_scheme", "cu_gf_monan")}
 
 
 def test_a_seam_owned_field_is_refused_by_name(engine_tree):
@@ -374,8 +369,9 @@ def test_statics_no_mesh_stages_are_a_named_missing_input():
         ps.resolve_physics("arwen_mpas_column", {"topo_wind": "1"})
 
 
-def test_the_anchored_seams_keep_their_rows():
+def test_the_anchored_seams_keep_their_rows(monkeypatch):
     _plan_engine()
+    monkeypatch.setenv("WOOF_HEX_RUC_SNOW", "ruclsm")
     assert ps.resolve_physics("arwen_thompson_column").backend_row == "thompson_aero_column"
     rrfs = ps.resolve_physics("rrfs_v2_dev")
     assert (rrfs.seam, rrfs.backend_row) == ("column_suite", "mynn_ruc_gsl_column")

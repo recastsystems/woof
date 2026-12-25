@@ -78,9 +78,9 @@ class SameHostHaloExchanger(HaloExchanger):
         """
         return _band_sum_reducer(self.link).reduce(int(self.tables.rank), partial)
 
-    def round_physics_candidate(self, atmosphere):
+    def round_physics_candidate(self, atmosphere, *, interior_work=None):
         """P: owner truth for the unpublished post-RK physics input."""
-        self._round("P", self._physics_fields(atmosphere.state, atmosphere.saved))
+        self._round("P", self._physics_fields(atmosphere.state, atmosphere.saved), interior_work=interior_work)
 
     def round_step_boundary(self, state, saved, dynamics_tendencies=None):
         """A: owner truth before the next phase-one physics preparation.
@@ -98,7 +98,18 @@ class SameHostHaloExchanger(HaloExchanger):
                        for name in ("rthdynten", "rqvdynten")]
         self._round("A", fields)
 
+    #: A list while the round of the physics sources may leave its fence to its first reader (GPUWM_HEX_FAST_B_OVERLAP):
+    #: the fence, then what has to follow it.
+    open_round = None
+
+    def finish_open_round(self) -> None:
+        """Place the fence a round left open, if one did; the first launch that reads a word of it comes after this."""
+        opened, self.open_round = self.open_round, None
+        for act in opened or ():
+            act()
+
     def _round(self, letter, fields, *, interior_work=None):
+        self.finish_open_round()
         if self._step is None:
             raise ExecutorError(f"round {letter} issued outside an open step")
         position = len(self._observed)
@@ -136,11 +147,15 @@ class SameHostHaloExchanger(HaloExchanger):
         vertical, donor = map(max, zip(*counts))
         need = max(vertical, donor)
         if need > 1:
-            block = ("D",) * 3 + ("E",) * self.fct_scale_parts + ("D",)
+            # A region also exchanges before each stage's rim pull (expected_round_sequence, regional).
+            scales = ("E",) * self.fct_scale_parts
             start = self._one_pass.index("D")
-            stop = start + len(block)
-            if self._one_pass[start:stop] != block:
-                raise ExecutorError("scalar sub-steps require the global three-stage exchange sequence")
+            for block in (("D",) * 3 + scales + ("D",), ("D",) * 5 + scales + ("D",) * 2):
+                stop = start + len(block)
+                if self._one_pass[start:stop] == block:
+                    break
+            else:
+                raise ExecutorError("scalar sub-steps require the three-stage exchange sequence of a globe or a region")
             self._expected = self._one_pass[:start] + block * min(need, cap) + self._one_pass[stop:]
         return vertical, donor
 
@@ -230,31 +245,58 @@ def halo_opt_enabled() -> bool:
     return False
 
 
-def _bind_rank_thread(cp: Any, device: int) -> None:
-    """Optionally pin a rank's worker thread to its card's NUMA-local CPUs.
+#: Where Linux lists the CPUs local to each PCI device.
+_PCI_DEVICES = "/sys/bus/pci/devices"
 
-    ``WOOF_HEX_RANK_AFFINITY=numa`` reads the card's ``local_cpulist`` from
-    sysfs and binds the calling thread there, so its kernel launches, pinned
-    staging and Python objects stay on the socket that owns the card's PCIe
-    root.  Default ``off``; any failure to read or bind leaves the thread
-    unbound (placement is a speed choice, never a refusal).
+
+def _cpu_words(cpus) -> str:
+    """``{0, 1, 2, 5}`` -> ``0-2,5``."""
+    runs, words = [], []
+    for cpu in sorted(cpus):
+        if runs and cpu == runs[-1][1] + 1:
+            runs[-1][1] = cpu
+        else:
+            runs.append([cpu, cpu])
+    for low, high in runs:
+        words.append(str(low) if low == high else f"{low}-{high}")
+    return ",".join(words)
+
+
+def _bind_rank_thread(cp: Any, device: int, rank: int | None = None) -> str | None:
+    """Pin a rank to the CPUs local to its card; the CPUs it runs on, read back, or None.
+
+    On by default: the card's ``local_cpulist`` from sysfs, within the CPUs this process may use, binds the calling
+    thread (a rank process's main thread: every thread it starts after inherits it), so its kernel launches, pinned
+    staging and Python objects stay on the socket that owns the card's PCIe root. ``device`` is the card's ordinal in
+    this process (a rank process sees its card as 0). One line of the log names the CPUs read back, or why the rank is
+    not bound; placement is a speed choice, never a refusal. ``WOOF_HEX_RANK_AFFINITY=off`` leaves ranks unbound.
     """
     import os
-    if os.environ.get("WOOF_HEX_RANK_AFFINITY", "off") != "numa" or cp is None:
-        return
+    import sys
+    setting = os.environ.get("WOOF_HEX_RANK_AFFINITY", "numa").strip().lower()
+    if setting in ("off", "0", "false", "no", "none") or cp is None:
+        return None
+    who = "this rank" if rank is None else f"rank {rank}"
     try:
         bus = str(cp.cuda.Device(device).pci_bus_id).lower()
-        text = open(f"/sys/bus/pci/devices/{bus}/local_cpulist").read().strip()
+        text = open(f"{_PCI_DEVICES}/{bus}/local_cpulist").read().strip()
         cpus = set()
         for part in text.split(","):
             low, _, high = part.partition("-")
             cpus.update(range(int(low), int(high or low) + 1))
-        allowed = os.sched_getaffinity(0)
-        chosen = cpus & allowed
-        if chosen:
-            os.sched_setaffinity(0, chosen)
-    except (OSError, ValueError, AttributeError):
-        return
+        chosen = cpus & os.sched_getaffinity(0)
+        if not chosen:
+            print(f"woof hex: {who} is not bound to its card's CPUs: none of {_cpu_words(cpus)} is among the CPUs "
+                  "this process may use", file=sys.stderr, flush=True)
+            return None
+        os.sched_setaffinity(0, chosen)
+        held = _cpu_words(os.sched_getaffinity(0))
+    except (OSError, ValueError, AttributeError) as error:
+        print(f"woof hex: {who} is not bound to its card's CPUs: {type(error).__name__}: {error}", file=sys.stderr,
+              flush=True)
+        return None
+    print(f"woof hex: {who} runs on CPUs {held}, those local to its card ({bus})", file=sys.stderr, flush=True)
+    return held
 
 
 def warn_serialised_ranks(ranks: int, reason: str = "") -> bool:
@@ -365,7 +407,7 @@ class SameHostRanks:
         ]
 
     def _initialize_worker(self, rank: int) -> None:
-        _bind_rank_thread(self.cp, self.devices[rank])
+        _bind_rank_thread(self.cp, self.devices[rank], rank)
         if self.cp is not None:
             try:
                 # A worker retains its rank device between calls. Entering

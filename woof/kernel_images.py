@@ -72,31 +72,37 @@ def pins_path() -> Path:
 
 
 def load_pins(path: Path | None = None) -> dict:
-    """``{"release": tag or None, "bundles": {identity digest: pin}}``; empty when the companion carries none."""
+    """``{"release": tag or None, "bundles": {identity digest: pin}, "cards": {(identity digest, sm): pin}}``; empty
+    when the companion carries none."""
     path = pins_path() if path is None else Path(path)
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
     except OSError:
-        return {"release": None, "bundles": {}}
+        return {"release": None, "bundles": {}, "cards": {}}
     if not isinstance(document, dict) or document.get("schema") != PINS_SCHEMA:
         raise ValueError(f"{path}: not a {PINS_SCHEMA} document")
-    bundles = {}
-    for row in document.get("bundles", ()):
+    bundles, cards = {}, {}
+    for row in (*document.get("bundles", ()), *document.get("older_cards", ())):
         if not (isinstance(row.get("filename"), str) and "/" not in row["filename"]
                 and isinstance(row.get("bytes"), int) and row["bytes"] > 0
                 and isinstance(row.get("sha256"), str) and len(row["sha256"]) == 64
                 and isinstance(row.get("identity_sha256"), str)):
             raise ValueError(f"{path}: malformed bundle pin {row!r}")
-        bundles[row["identity_sha256"]] = row
-    return {"release": document.get("release"), "bundles": bundles}
+        if "architecture" in row:
+            cards[row["identity_sha256"], row["architecture"]] = row
+        else:
+            bundles[row["identity_sha256"]] = row
+    return {"release": document.get("release"), "bundles": bundles, "cards": cards}
 
 
-def bundle_pin(identity, pins=None):
+def bundle_pin(identity, pins=None, card=None):
     """The pin of ``identity``'s whole first-run pack: by its compiler binding (woof.kernel_pack.binding), the
-    NVRTC build, so CuPy 14.2 and 14.3 installs of one NVRTC fetch the one pack that holds both releases' rows."""
+    NVRTC build, so CuPy 14.2 and 14.3 installs of one NVRTC fetch the one pack that holds both releases' rows.
+    ``card`` (``sm_86``) asks for the file of one older card family (woof.kernel_aot.OLDER_ARCHITECTURES)."""
     from woof.kernel_pack import binding_digest
     pins = load_pins() if pins is None else pins
-    return pins["bundles"].get(binding_digest(identity))
+    key = binding_digest(identity)
+    return pins["bundles"].get(key) if card is None else pins["cards"].get((key, card))
 
 
 def cache_directory() -> Path:
@@ -191,14 +197,15 @@ def _verified(path, pin) -> bool:
     return True
 
 
-def on_this_machine(identity):
+def on_this_machine(identity, card=None):
     """The verified whole first-run pack for ``identity`` already here (cache or local folder), else None.
+    ``card`` as in :func:`bundle_pin`.
 
     Fetches nothing, prints nothing and leaves :func:`bundle_path`'s memo alone, so a caller can ask before the run
     loads its kernels (the first-run compile notice) without changing what the run then does.
     """
     try:
-        pin = bundle_pin(identity)
+        pin = bundle_pin(identity, card=card)
     except ValueError:
         return None
     if pin is None:
@@ -212,10 +219,32 @@ def on_this_machine(identity):
     return None
 
 
-def bundle_path(identity, *, fetch=True, pins=None):
-    """The verified whole first-run pack for ``identity`` on this machine, fetching it once; else None."""
+def outlook(identity, architectures=None):
+    """For each card family here, whether a first run finds its kernels ready: one ``{"card", "state", "bytes"}`` each,
+    ``state`` being ``here`` (the file is on this machine), ``fetch`` (the first run downloads ``bytes`` once) or
+    ``none`` (nothing is made for this card and compiler, so the first run compiles).  Fetches nothing."""
+    from woof.cards import installed_architectures
+    from woof.kernel_aot import OLDER_ARCHITECTURES
+    rows = []
+    for sm in installed_architectures() if architectures is None else architectures:
+        card = sm if sm in OLDER_ARCHITECTURES else None
+        pin = bundle_pin(identity, card=card)
+        rows.append({"card": sm, "bytes": pin["bytes"] if pin else 0,
+                     "state": "none" if pin is None else "here" if on_this_machine(identity, card) else "fetch"})
+    return rows
+
+
+def card_bundle_path(identity, card):
+    """The verified file of an older card's first-run kernels on this machine, fetching it once; else None."""
+    return bundle_path(identity, card=card)
+
+
+def bundle_path(identity, *, fetch=True, pins=None, card=None):
+    """The verified whole first-run pack for ``identity`` on this machine, fetching it once; else None.
+    ``card`` as in :func:`bundle_pin`."""
     from woof.kernel_pack import binding_digest
-    key = binding_digest(identity)
+    compiler_key = binding_digest(identity)
+    key = compiler_key if card is None else f"{card}-{compiler_key}"
     with _LOCK:
         if key in _RESOLVED:
             return _RESOLVED[key]
@@ -226,10 +255,12 @@ def bundle_path(identity, *, fetch=True, pins=None):
             _RESOLVED[key] = None
             return None
         compiler = identity.get('nvrtc_package') or 'NVRTC ' + str(identity.get('nvrtc'))
-        pin = pins["bundles"].get(key)
+        pin = bundle_pin(identity, pins, card)
         if pin is None:
             _say(("unpinned", key), f"no whole first-run kernel pack is pinned for {compiler}; the shipped kernel "
-                 "images serve and the rest compile at first use")
+                 "images serve and the rest compile at first use" if card is None else
+                 f"no ready-made kernels for this card ({card}) with {compiler}; its kernels compile at first use and "
+                 "are kept for later runs")
             _RESOLVED[key] = None
             return None
         where = f"{compiler} ({pin['bytes'] / 1e6:.1f} MB, {pin['filename']})"
@@ -270,6 +301,8 @@ def bundle_path(identity, *, fetch=True, pins=None):
         from woof import bridge_assets
         cached.parent.mkdir(parents=True, exist_ok=True)
         partial = cached.with_name(f".{cached.name}.{os.getpid()}.part")
+        # One line before the bytes move: on a slow line these minutes passed with nothing in the terminal.
+        _say(("fetching", key), f"fetching the ready-made GPU kernels for {compiler}, {pin['bytes'] / 1e6:.0f} MB, once")
         try:
             bridge_assets.download_bundle(url, partial, expected_bytes=pin["bytes"], progress=lambda _text: None)
             if not _verified(partial, pin):

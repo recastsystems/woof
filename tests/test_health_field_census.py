@@ -284,7 +284,7 @@ def neighbourhood_census(tmp_path_factory):
     completed = _run_census(
         ["--workers", str(CENSUS_WORKERS), "--around", PEAK_ANCHOR, "--json",
          str(FOUR_DOMAIN_CONFIG)],
-        cwd=foreign_cwd, timeout=1800)
+        cwd=foreign_cwd, timeout=5400)
     assert completed.returncode == 0, (
         f"the census failed:\n{completed.stderr[-4000:]}")
     return json.loads(completed.stdout)

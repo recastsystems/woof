@@ -18,11 +18,11 @@ boundaries. That is what "global variable-resolution" means.
 
 The model state lives in GPU memory and every step of the integration uses
 CUDA. A forecast can run on a single consumer card or split the domain
-across cards on one host. A 12 GiB gaming
-card integrates the published 40,962-cell global mesh; a 32 GiB card
-integrates the 163,842-cell mesh whose fine band is about 25 km; a 10 GiB
-card runs a six-hour full-physics limited-area forecast cut out of a
-global case.
+across cards on one host. The plain 120 km globe (40,962 cells) takes a 16 GB
+card, and a 10 or 12 GB card with `--physics-suite=convection_permitting`; the
+60 km globe (163,842 cells) takes a 32 GB card, and a 24 GB card with that
+suite. A 10 GB card runs a six-hour full-physics limited-area forecast cut out
+of a global case. Chapter 6.2 has what each card is asked for.
 
 ## What it is, precisely
 
@@ -139,7 +139,7 @@ about 250 GiB of host memory; the 12 km cut (2,890 cells, 15 steps) runs on a
 (`--cards`) is experimental and has not been shown equal to the one-card
 gradient, and recordings as several rank threads on one card (`record --ranks
 N`) are off by default and claimed for nothing. The learned-correction slot
-(`WOOF_HEX_LEARNED_CORRECTION=checkpoint.pt`, with the `[torch]` extra) adds
+(`WOOF_HEX_LEARNED_CORRECTION=checkpoint.pt`, with `[gpu,torch]`) adds
 a network's four tendencies (potential temperature, water vapour and the two
 winds) to a forecast at every step. On partitioned MPAS and RRFS runs (experimental),
 each rank gathers its owned columns in the order of its cell map. The existing
@@ -156,10 +156,11 @@ window and local hillclimb checkpoints. All are experimental and opt-in.
 
 | | |
 | --- | --- |
-| GPU | Any CUDA device for the doors. For forecasts, memory is set by mesh size *and* by the card, and the two do not combine into a line: the footprint is a per-card core, plus two physics column workspaces charged at `min(cells, tile)`, plus a per-cell term (chapter 4). Measured at the merged tip on an RTX 5090, 2026-08-26: the 40,962-cell global mesh peaked at **8,874 MiB** (fits a 12 GiB card); the 163,842-cell mesh peaked at **20,446 MiB** and admits at the measured floor (the prediction plus that card's own margin, about 21.7 GiB free at x4, computed by `woof.hex.device_admission`) so it remains in practice a 32 GiB-card configuration. The core is a property of the card, and the door reads the card at the moment of the decision. |
-| CPU/RAM | Modest. The doors are I/O-bound; the model state lives on the device. |
+| GPU | Any CUDA device for the doors. For forecasts, memory is set by the mesh, the physics and the card: the door reads the card's free memory at the moment of the decision and refuses by name what does not fit. Chapter 6.2 has the free memory each card class is asked for at 120 and 60 km. |
+| Memory of the computer | The forecast's own process holds about 11 GB for a 120 km globe with the default physics and 18 GB for a 60 km one (5 and 15 GB with an MPAS suite), and 22 GB for a 256,000-cell zoom globe. The doors check the free memory before the mesh and any download: they refuse in one sentence where the forecast does not fit, and `woof hex doctor` names the largest mesh that does. Kernel compiles, live maps and products take a share of what is left, so a whole command holds more on a larger computer: 14 to 24 GB at 120 km and 22 to 28 GB at 60 km on computers of 123 GB, and 53 GB for a 24 h run of a 185,000-cell zoom globe with its maps. |
+| Processor | Any number of cores. The first run of a new physics suite compiles what the kernel packs do not hold, on every core the memory allows. |
 | Disk | Meshes, initial conditions, and history files are hundreds of MB to a few GB each. The optional byte-pinned test assets are about 6.9 GiB. |
-| OS | Linux or Windows. Python 3.11 or newer. |
+| OS | Linux x86-64 (glibc 2.28 or newer) and Python 3.11 or newer. Windows: WSL2 is the tested route (chapter 2.1 has the steps). When PyPI lists a win_amd64 wheel for this release, `pip install recast-woof` on Windows installs it: one card in one process; the differentiable engine and mesh division run on Linux. A fast run over several cards needs Linux itself: under WSL2 the cards run as threads of one process, slower than one card, so a run that fits one card stays on one there. |
 | CUDA | A driver whose CUDA major you know: the install chooses a matching CuPy wheel (chapter 2). |
 
 Chapter 4 turns the footprint model into a sizing method for any card.

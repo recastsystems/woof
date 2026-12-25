@@ -6,6 +6,10 @@ Param| Type |Level1|Level2| Name     | Units   | Description                    
  132 | 100  |   *  |      | VV       | m s-1   | V                                        |  0  |  2  |  3  | 100 |
  157 | 100  |   *  |      | RH       | %       | Relative Humidity                        |  0  |  1  |  1  | 100 |
  133 | 100  |   *  |      | SPECHUMD | kg kg-1 | Specific Humidity                        |  0  |  1  |  0  | 100 |
+ 246 | 100  |   *  |      | QC       | kg kg-1 | Specific cloud liquid water content      |  0  |  1  | 83  | 100 |
+ 247 | 100  |   *  |      | QI       | kg kg-1 | Specific cloud ice water content         |  0  |  1  | 84  | 100 |
+  75 | 100  |   *  |      | QR       | kg kg-1 | Specific rain water content              |  0  |  1  | 85  | 100 |
+  76 | 100  |   *  |      | QS       | kg kg-1 | Specific snow water content              |  0  |  1  | 86  | 100 |
  129 | 100  |   *  |      | GEOPT    | m2 s-2  |                                          |  0  |  3  |  4  | 100 |
      | 100  |   *  |      | HGT      | m       | Height                                   |     |     |     |     |
  167 |  1   |   0  |      | TT       | K       | Temperature at 2 m                       |  0  |  0  |  0  | 103 |
@@ -45,5 +49,7 @@ Param| Type |Level1|Level2| Name     | Units   | Description                    
 #  exactly as the IFS open-data table does.  Snow is sd in metres of water
 #  equivalent (SNOW_EC, x1000 rule) with the published snow density.
 #  2 m humidity is dewpoint; the ecmwf map-source rule derives RH.
+#  Cloud water, cloud ice, rain and snow are ERA5's own by level; a file
+#  asked for before they were on the request has none, and starts clear.
 #  Sea-ice area fraction (ci) and SST are published, unlike the IFS
 #  open-data step-0 product.

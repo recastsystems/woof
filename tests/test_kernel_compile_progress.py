@@ -183,11 +183,19 @@ def test_warm_kernels_is_a_door_and_defaults_to_the_sources_defaults():
     # plain sub-km forecast binds that row.
     expected = {physics_menu.default_profile_for(source)
                 for source in physics_menu.registered_sources()} - {None}
-    expected |= {physics_menu.default_profile_for(source, row["finest_dx_below_m"] / 2)
+    expected |= {physics_menu.default_profile_for(source, row["finest_dx_below_m"] / 2
+                                                  if "finest_dx_below_m" in row else
+                                                  row["finest_dx_at_or_above_m"])
                  for source in physics_menu.registered_sources()
                  for row in physics_menu.SPACING_DEFAULTS} - {None}
+    expected |= {physics_menu.default_profile_for(source, 12000.0)
+                 for source in physics_menu.registered_sources()} - {None}
     assert set(profiles) == expected
-    assert {row["profile_id"] for row in physics_menu.SPACING_DEFAULTS} <= set(profiles)
+    # A row that gives way for every source (spacing_default_rows) binds
+    # nowhere, so its kernels are not warmed.
+    bound = {row["profile_id"] for source in physics_menu.registered_sources()
+             for row in physics_menu.spacing_default_rows(source) if row["admitted"]}
+    assert bound & {row["profile_id"] for row in physics_menu.SPACING_DEFAULTS} <= set(profiles)
 
 
 # ---------------------------------------------------------------------------

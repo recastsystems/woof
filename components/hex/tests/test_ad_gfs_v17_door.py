@@ -342,7 +342,44 @@ def test_adjoint_test_prints_and_admits_its_selected_batch(monkeypatch, tmp_path
         g.Run(args, "adjoint-test")
 
 
+def test_wait_card_waits_for_the_memory_a_window_was_run_in(monkeypatch, tmp_path):
+    """THE BREAKAGE THIS PREVENTS (0.7.15, a shared 96 GB card with 23,561 MiB free): the window-length rule read the memory
+    free at the start and refused the README's 2-step temperature window, run in 30,000 MiB, so --wait-card never waited."""
+    import argparse
+    from datetime import datetime
+    from woof.hex import ad_doors
+    from woof.hex.ad import rows
+
+    mesh = (40962, 122880, 55)
+    monkeypatch.setattr(rows, "find_mesh", lambda *a: {"mesh": "x1.40962", "grid": tmp_path})
+    monkeypatch.setattr(rows, "mesh_facts", lambda *a: dict(zip(("cells", "edges", "levels"), mesh)))
+    monkeypatch.setattr(g, "resolve_case", lambda *a: {"init": tmp_path, "start_time": datetime(2024, 5, 21)})
+    monkeypatch.setattr(ad_doors, "refuse_no_local_gpu", lambda: None)
+    monkeypatch.setattr(ad_doors, "card_of", lambda a: "0")
+    monkeypatch.setattr(g, "card_resident_threads", lambda card: 261_120)
+    monkeypatch.setattr(ad_doors, "total_mib", lambda card: 97_887)
+    monkeypatch.setattr(g, "card_free_mib", lambda card: 23_561)          # another job holds the rest now
+    monkeypatch.setattr(ad_doors, "host_available_mib", lambda: 400_000)
+    monkeypatch.delenv("WOOF_HEX_CARD_SHARE_MIB", raising=False)
+    monkeypatch.delenv(g.FAST_AD_ENV, raising=False)
+    for name in (g.DAMPED_ENV, g.PRESET_ENV, g.DAMPED_BY_DOOR_ENV):
+        monkeypatch.delenv(name, raising=False)
+    admitted = []
+    monkeypatch.setattr(ad_doors, "admit_card", lambda card, need, wait: admitted.append((need, wait)) or 0.0)
+
+    def args(**more):
+        return argparse.Namespace(mesh="x1.40962", out=tmp_path, steps=2, dt=720, chunk_cols=None, card="0",
+                                  metric="theta_m", window_rule=True, **more)
+
+    with pytest.raises(g.GfsV17DoorError, match="in 23,561 MiB of card memory"):
+        g.Run(args(), "sensitivity")
+    run = g.Run(args(wait_card=1500.0), "sensitivity")
+    assert run.steps == 2 and run.price["card_free_mib"] <= g.RUN_CARD_MIB
+    assert run.need_mib < 30_000 and admitted == [(30_000, 1500.0)]     # the memory that window was run in
+
+
 def test_window_retries_only_unfinished_seeds_and_releases_failed_batches(monkeypatch, capsys):
+    pytest.importorskip("cupy")      # the code under test imports it
     import gc
     from types import SimpleNamespace
     import weakref

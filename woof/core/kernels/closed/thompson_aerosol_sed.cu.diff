@@ -1,0 +1,34 @@
+diff --git a/gpuwm/core/kernels/thompson_aerosol_sed.cu b/gpuwm/core/kernels/thompson_aerosol_sed.cu
+index 2e9778174..55c1a45f9 100644
+--- a/gpuwm/core/kernels/thompson_aerosol_sed.cu
++++ b/gpuwm/core/kernels/thompson_aerosol_sed.cu
+@@ -350,10 +350,10 @@ __device__ __forceinline__ void thompson_aa_cloud_sediment_impl(
+                 THOMPSON_AA_OCG1[nu_c]);
+             // bv_c is exactly 2.0 (:164), and gfortran -O2 expands the
+             // DOUBLE**REAL(2.0) to one exact multiply pair.
+-            mass_velocity[k] = (float)((double)mass_prefix
+-                * inverse_lambda * inverse_lambda);
+-            number_velocity[k] = (float)((double)number_prefix
+-                * inverse_lambda * inverse_lambda);
++            mass_velocity[k] = fminf(dz[idx] / dt, (float)((double)mass_prefix
++                * inverse_lambda * inverse_lambda));  // at most what the layer holds
++            number_velocity[k] = fminf(dz[idx] / dt, (float)((double)number_prefix
++                * inverse_lambda * inverse_lambda));  // at most what the layer holds
+         }
+     }
+ 
+@@ -925,10 +925,10 @@ extern "C" __global__ void thompson_aa_cloud_sediment_levels_64_with_masks(
+                     thompson_aa_mul(rhof, THOMPSON_AA_AV_C),
+                     THOMPSON_AA_CCG4[nu_c]),
+                 THOMPSON_AA_OCG1[nu_c]);
+-            mass_velocity = (float)((double)mass_prefix
+-                * inverse_lambda * inverse_lambda);
+-            number_velocity = (float)((double)number_prefix
+-                * inverse_lambda * inverse_lambda);
++            mass_velocity = fminf(dz[idx] / dt, (float)((double)mass_prefix
++                * inverse_lambda * inverse_lambda));  // at most what the layer holds
++            number_velocity = fminf(dz[idx] / dt, (float)((double)number_prefix
++                * inverse_lambda * inverse_lambda));  // at most what the layer holds
+         }
+     }
+     if (live && k < nz) {

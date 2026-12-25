@@ -211,8 +211,51 @@ def label_argv(arguments) -> list[str]:
     return product_labels(arguments)
 
 
+def _path_session(st, config, minutes):
+    block = dict(config, placement=dict(config['placement'], check_minutes=float(minutes)))
+    return st.TrackSession(st.TrackerConfig.from_dict(block))
+
+
+def path_speed_kmh(st, config, duration, track=None):
+    """The fastest quarter of an hour of a known path within the run."""
+    session, times = _path_session(st, config, 60.0), [900.0 * n for n in range(int(duration // 900) + 1)]
+    at = [scripted_fix(st, track, t) if track is not None else session.observe(t, None) for t in times]
+    return max([4.0 * great_circle_km((a.lat, a.lon), (b.lat, b.lon)) for a, b in zip(at, at[1:])] or [0.0])
+
+
+def path_leaves_region(st, config, minutes, duration, centre, track=None):
+    """The first frame (seconds) of a known path at which the placement policy has to move the region and the one it
+    chooses does not hold the storm for one check of ``minutes``; None when the path can be followed to the end."""
+    session, region, available = _path_session(st, config, minutes), [float(v) for v in centre], []
+    policy, seconds = session.policy, 0.0
+    if policy is None:
+        return None
+    while seconds < duration - 1e-6:
+        if track is not None:
+            session.fixes.append(scripted_fix(st, track, seconds))
+            session.misses = 0
+        else:
+            session.observe(seconds, None)
+        decision = session.decide(seconds, region, available=[c for c in available
+                                                              if great_circle_km(c, region) > 1e-6])
+        if decision.move:
+            fix = session.fixes[-1]
+            velocity, _ = session.motion.velocity(session.fixes)
+            new = [float(v) for v in st.snap(decision.centre[0], decision.centre[1], policy.c.snap_deg)]
+            horizon = max(policy.c.check_minutes, policy.SUBSTEP_MIN)
+            holds = [policy.dwell(c, (fix.lat, fix.lon), velocity, 0.0, horizon) >= policy.c.check_minutes
+                     for c in (new, region)]
+            if not any(holds):
+                return float(seconds)
+            if holds[0]:
+                region = new
+                available.append(new)
+        seconds += 60.0 * float(minutes)
+    return None
+
+
 def segment_command(case, member, seg: Path, hours: float, history_minutes: float, engine=None, *,
-                    init_source: str, extra=(), cards: int = 1, source_id: str | None = None) -> list[str]:
+                    init_source: str, extra=(), cards: int = 1) -> list[str]:
     """One forecast segment on one member: the forecast door with the moving run's fixed flags.
 
     The fixed-region control (``woof hex moving fixed``) uses the same command, so the
@@ -228,7 +271,7 @@ def segment_command(case, member, seg: Path, hours: float, history_minutes: floa
         '--dt', member['dt_seconds'], '--out', seg / 'fc', '--scratch', seg / 'scratch',
         *(['--gpuwm-checkout', engine] if engine else []),
         '--fullstep-local-timestep', '--fullstep-lts-mode', 'active', '--fullstep-lts-max-rate', '8',
-        *resolve_physics(case, extra, source=source_id))
+        *resolve_physics(case, extra))
 
 
 def route_refusal(seg) -> str | None:
@@ -273,6 +316,73 @@ def door_refusal(seg, rc) -> str | None:
 
 def now_utc():
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+
+
+#: Cores one member preparation uses well: its long pole, the static's tile decode, took 590 s at 2 workers and 123 s at
+#: 12 with every field byte-identical (rw_mpas_static --compare).
+PREPARATION_CORES = 12
+#: Memory held for one member preparation. Measured: a 290,562-cell member (a 3 km area of 200 km radius on a 48 km
+#: globe, the hurricane case's default) peaked at 7.0 GB resident across its whole process tree (6.6 GB in its largest
+#: process), 133 s on 4 threads; a larger member takes more, and the available memory is read when the run starts.
+PREPARATION_BYTES = 8 << 30
+
+
+#: Below this much free card memory a storm-following run on ArWen's physics says what such runs took. An empty 32 GB card
+#: is below it: one of four such runs stopped on one.
+FOLLOW_ROOM_BYTES = 32 * 2**30
+
+
+def follow_room_line(free_bytes: int | None) -> str | None:
+    """What a storm-following run on WOOF-ArWen's physics says before its first step on a card with little free memory.
+
+    THE BREAKAGE THIS NAMES (24 Dec 2026): a region of 102,914 cells was let on with 11.1 GB free and died, out of card
+    memory, before its first map, without a word at the start. It is a line, not a refusal: no size is measured that is
+    sure to hold. The forecast says it too (forecast_door.moving_memory_line), in the segment's log and not on the screen."""
+    if free_bytes is None or free_bytes >= FOLLOW_ROOM_BYTES:
+        return None
+    return (f"moving run: this card has {free_bytes / 2**30:.1f} GB free. Runs that follow a storm with WOOF-ArWen's physics took "
+            "25 to 32 GB, and one with 11.1 GB free stopped before its first map: if this one stops with 'out of card memory', "
+            "take a smaller region or a larger card with nothing else on it.")
+
+
+def _available_memory_bytes() -> int | None:
+    try:
+        for line in Path('/proc/meminfo').read_text().splitlines():
+            if line.startswith('MemAvailable:'):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def _free_cores() -> int:
+    cores = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 1)
+    try:
+        busy = int(round(os.getloadavg()[0]))
+    except (AttributeError, OSError):
+        busy = 0
+    return max(1, cores - busy)
+
+
+def preparation_slots(asked=None, *, free_cores=None, available_bytes=None) -> int:
+    """How many member preparations run at once: ``--max-preparing`` when given, else one for each
+    :data:`PREPARATION_CORES` free cores, as many as the available memory holds at :data:`PREPARATION_BYTES` each, and
+    two (the 0.7.13 number) wherever the memory holds two.
+
+    THE BREAKAGE THIS FIXES: the number was held at two on every machine (``choices=(1, 2)`` and a second
+    ``min(2, ...)`` here) with nothing measured or broken behind it, so when a storm sped up or turned, the next
+    regions queued for one of two slots on a 96-core machine and the run dropped its look-ahead ("preparation slots are
+    serving a field-decided move")."""
+
+    if asked is not None:
+        if int(asked) < 1:
+            raise ValueError(f'--max-preparing must be a positive number, not {asked}')
+        return int(asked)
+    free = _free_cores() if free_cores is None else max(1, int(free_cores))
+    available = _available_memory_bytes() if available_bytes is None else int(available_bytes)
+    by_memory = max(1, available // PREPARATION_BYTES) if available is not None else 2
+    by_cores = max(1, free // PREPARATION_CORES)
+    return int(max(min(2, by_memory), min(by_cores, by_memory)))
 
 
 def hexcore_command(*args) -> list[str]:
@@ -450,6 +560,8 @@ class Controller:
         # has no progress or carrier hooks, so refuse before any member preparation.
         from .moving_case import resolve_physics
         flags = resolve_physics(self.case, getattr(a, 'forecast_arg', []))
+        from .physics_default import say
+        say('moving run', flags, 1000.0 * float(self.case['mesh']['fine_km']))
         rate = '8'
         for index, flag in enumerate(flags):
             if flag == '--fullstep-lts-max-rate' and index + 1 < len(flags):
@@ -469,19 +581,15 @@ class Controller:
                 raise SystemExit('--rotate-template would move the static zones with the region; a case with '
                                  'static zones builds its members in the frozen far field (--zone-carry)')
             a.zone_carry = True
-            from .moving_members import case_physics_suite
-            if case_physics_suite(self.case) is not None and not getattr(a, 'whole_domain_remap', False):
-                # The zone carry's state transfer is a named gap on the MPAS suite route (mpasphys.moving_v842
-                # refuses WOOF_HEX_MOVING_ZONE): there the frozen-far-field members keep their geometry, the static
-                # zones' cells included, and each move takes the overlap remap in physical height.
-                a.whole_domain_remap = True
-                print('moving run: static zones on an MPAS suite route: frozen-far-field members, moves by the '
-                      'whole-domain overlap remap (the zone carry transfers no MPAS physics state)', flush=True)
         if getattr(a, 'member_clean_script', None):
             if not a.rotate_template or a.member_fallback or a.prelaunch:
                 raise SystemExit('--member-clean-script requires --rotate-template '
                                  '--no-member-fallback --no-prelaunch')
             a.member_clean_script = str(Path(a.member_clean_script).resolve(strict=True))
+        asked_minutes = a.check_minutes
+        if a.check_minutes is None and a.resume and (Path(a.out) / 'controller.json').is_file():
+            # A run goes on with the interval it chose at its start (below), which its case may not name.
+            a.check_minutes = json.loads((Path(a.out) / 'controller.json').read_text()).get('check_minutes')
         if a.check_minutes is None:
             # The case's own tracker cadence. Breakage it prevents: the door default (60 min) set the history and
             # tracker interval although the case said placement.check_minutes 5, so a 1 h moving run read one
@@ -511,6 +619,26 @@ class Controller:
         self.stitch = bool(mesh.get('corridor'))
         if self.stitch:
             a.zone_carry = True
+        from .moving_members import case_physics_suite
+        if a.zone_carry and not getattr(a, 'whole_domain_remap', False) \
+                and case_physics_suite(dict(physics_args=flags)) is not None:
+            # The zone carry's state transfer carries no MPAS physics state (mpasphys.moving_v842 refuses
+            # WOOF_HEX_MOVING_ZONE): on an MPAS suite route the corridor, static-zone or frozen-far-field members keep
+            # their geometry, the static zones' cells included, and each move takes the overlap remap in physical
+            # height, which carries the physics state.  THE BREAKAGE THIS FIXES: the route was read from the case's
+            # own physics words only, so a case on the default physics (convection_permitting at 3 km, an MPAS suite
+            # whose words the door adds) took the zone carry, and every corridor case, the packaged ones included,
+            # stopped at its first move.
+            a.whole_domain_remap = True
+            kind = ('corridor' if self.stitch else 'static zones' if mesh.get('static_zones')
+                    else 'frozen-far-field members')
+            print(f'moving run: {kind} on an MPAS suite route: moves by the whole-domain overlap remap (the zone '
+                  'carry transfers no MPAS physics state)', flush=True)
+        if case_physics_suite(dict(physics_args=flags)) is None:
+            from .card_ledger import nvidia_free_bytes
+            line = follow_room_line(nvidia_free_bytes(str(getattr(a, 'device', None) or 0).split(',')[0]))
+            if line:
+                print(line, flush=True)
         self.zone_transfer = a.zone_carry and not getattr(a, 'whole_domain_remap', False)
         transfer = 'zone' if self.zone_transfer else 'whole-domain'
         if a.resume:
@@ -542,10 +670,13 @@ class Controller:
             config.setdefault('initial_center_deg', self.case['storm']['initial_center_deg'])
             placement = dict(config.get('placement') or {})
             placement.setdefault('interior_radius_km', self.interior_km)
+            if asked_minutes is not None:
+                placement['check_minutes'] = float(asked_minutes)   # the policy counts in the interval the run checks at
             placement.setdefault('check_minutes', float(a.check_minutes))
             config['placement'] = placement
             self.session = self.st.TrackSession(self.st.TrackerConfig.from_dict(config))
             start = self.adopt_start_member()
+            self.fit_check_interval(config, start)
             self.state = dict(schema=SCHEMA, started_utc=now_utc(),
                               wall_started=time.time(), case=str(Path(a.case).resolve()),
                               hours=float(a.hours), check_minutes=float(a.check_minutes), transfer=transfer,
@@ -581,6 +712,13 @@ class Controller:
         tmp.write_text(json.dumps(self.state, indent=1, default=float) + '\n')
         tmp.replace(self.state_path)
         self.session.save(self.session_path)
+
+    def preparation_limit(self) -> int:
+        """Concurrent member preparations of this run (:func:`preparation_slots`), decided once."""
+        limit = getattr(self, '_preparation_limit', None)
+        if limit is None:
+            limit = self._preparation_limit = preparation_slots(getattr(self.a, 'max_preparing', None))
+        return limit
 
     def event(self, kind, **data):
         row = dict(kind=kind, wall_utc=now_utc(), wall=time.time(), **data)
@@ -707,6 +845,42 @@ class Controller:
         (A cyclone, object or setup target is fixed on model state, so its future is predicted, not known.)"""
         return getattr(self, 'track', None) is not None or getattr(self.session.config, 'mode', None) == 'path'
 
+    def fit_check_interval(self, config, start):
+        """Check a known path often enough for its speed, or refuse it here, before the forecast starts.
+
+        A region is accepted only if it holds the storm for one check.  THE BREAKAGE THIS PREVENTS (60 km region of 80 km
+        safe radius on a path at 118 km/h, a check every 60 minutes): no region could ever be accepted, the pair was
+        taken at the start, and the run stopped at its first check, an hour in.  The policy's own decisions are replayed
+        along the path; where the asked interval fails, the longest whole part of it that holds is taken, so every
+        frame the asked one writes is still written."""
+        track = json.loads(Path(self.a.scripted_track).read_text()) if getattr(self.a, 'scripted_track', None) else None
+        if track is None and config.get('mode') != 'path':
+            return      # a tracked storm's speed is known only as the forecast runs
+        centre = self.read_member(start, 'ready')['center_deg']
+        asked = float(self.a.check_minutes)
+        lost = path_leaves_region(self.st, config, asked, self.duration, centre, track)
+        if lost is None:
+            return
+        speed, safe = path_speed_kmh(self.st, config, self.duration, track), self.session.policy.c.safe_km()
+        why = (f'at {lost / 60.0:g} min the path (up to {speed:.0f} km/h) leaves every region, of {safe:.0f} km safe '
+               f'radius, within one check of {asked:g} minutes')
+        parts, macro = 2, 8 * self.dt / 60.0
+        while asked / parts >= macro - 1e-9:
+            minutes = asked / parts
+            whole = minutes / macro
+            if (abs(whole - round(whole)) < 1e-9
+                    and path_leaves_region(self.st, config, minutes, self.duration, centre, track) is None):
+                self.a.check_minutes, self.check = minutes, minutes * 60.0
+                config['placement']['check_minutes'] = minutes
+                self.session = self.st.TrackSession(self.st.TrackerConfig.from_dict(config))
+                print(f'moving run: {why}: the storm is checked, and history written, every {minutes:g} minutes instead',
+                      flush=True)
+                return
+            parts += 1
+        raise SystemExit(f'moving run: {why}, and no shorter interval holds it either (whole parts of {asked:g} minutes '
+                         f'down to one macro step, {macro:g} minutes). Give the region a larger --fine-radius-km, '
+                         'or a slower path')
+
     def plan_known_path(self):
         """The moves the placement policy will decide along a known path, from the current state.
 
@@ -739,7 +913,10 @@ class Controller:
                                       available=[c for c in available if great_circle_km(c, region) > 1e-6])
                 if decision.move:
                     centre = [float(v) for v in self.st.snap(decision.centre[0], decision.centre[1], step)]
-                    planned.append(dict(centre=centre, at_seconds=float(seconds), reason=decision.reason))
+                    fix, (velocity, _) = sim.fixes[-1], sim.motion.velocity(sim.fixes)
+                    planned.append(dict(centre=centre, at_seconds=float(seconds), reason=decision.reason,
+                                        fix=[float(fix.lat), float(fix.lon)],        # these rows go into the run's state
+                                        velocity=[float(v) for v in velocity]))
                     available.append(centre)
                     region = centre
             seconds += self.check
@@ -760,8 +937,10 @@ class Controller:
         limit = min(self.a.reuse_km, self.session.policy.c.min_move_km)
         for anticipated in chain:
             planned = 'reason' in anticipated
+            serves = self.planned_admission(anticipated) if planned else None
             near = [n for n, c in self.member_centres(('preparing', 'prepared', 'ready')).items()
-                    if n != self.state['current'] and great_circle_km(c, anticipated['centre']) <= limit]
+                    if n != self.state['current'] and great_circle_km(c, anticipated['centre']) <= limit
+                    and (serves is None or serves(c))]
             name = None
             if near:
                 name = min(near, key=lambda n: great_circle_km(self.state['members'][n]['center_deg'],
@@ -771,10 +950,23 @@ class Controller:
                        f'(move {anticipated["order"]})' if planned else
                        f'anticipated at {seconds:.0f} s for {anticipated["at_seconds"]:.0f} s '
                        f'(move {anticipated["order"]})')
-                name = self.request_member(anticipated['centre'], why, order=anticipated['order'], speculative=True)
+                name = self.request_member(anticipated['centre'], why, order=anticipated['order'], speculative=True,
+                                           admit=serves)
             if planned and name in self.state['members'] and source is not None and name != source:
                 self.state['members'][name]['planned_source'] = source
             source = name if name in self.state['members'] else None
+
+    def planned_admission(self, row):
+        """The rule by which a region near a planned move's centre may serve that move: :meth:`admits`, asked now for
+        the planned frame.
+
+        THE BREAKAGE THIS PREVENTS (hrrrv5 at 3 km on a known path, 22 Dec 2026): a region of an earlier run lay 28 km
+        from a planned centre and was taken for that move at the launch. At the move it could not hold the storm for one
+        check, so the right region was prepared only then, and the forecast stood for 134 s and for 146 s."""
+        policy = self.session.policy
+        need = max(policy.c.check_minutes, policy.SUBSTEP_MIN)
+        return lambda centre: (great_circle_km(centre, row['centre']) <= 1e-6 or policy.dwell(
+            centre, row['fix'], row['velocity'], 0.0, need) >= policy.c.check_minutes)
 
     def request_planned(self):
         """Keep the members of the next planned moves preparing (at launch and at every background poll)."""
@@ -934,7 +1126,7 @@ class Controller:
             if not speculative:
                 members[name]['speculative'] = False
             return name
-        if len(busy) >= min(2, max(1, self.a.max_preparing)):
+        if len(busy) >= self.preparation_limit():
             # Refresh the next target without restarting every unfinished member.
             # A speculative later move must not evict work for the next one.
             if order > 1:
@@ -1657,7 +1849,7 @@ class Controller:
                               init_source=f'{self.init_source} analysis; moving run member {member["name"]}',
                               extra=[*self.a.forecast_arg, *label_argv(self.a), *argument_values(self.a, relative=seg.name),
                                      *wave_arguments(self.a)],
-                              cards=getattr(self.a, 'cards', 1), source_id=self.init_source)
+                              cards=getattr(self.a, 'cards', 1))
         env = self.segment_env(member, control, seg / 'boundary.pkl', checkpoint_in, operator, source_grid)
         resident = prelaunch and self.resident_ready()
         if prelaunch and not resident:
@@ -1908,6 +2100,9 @@ class Controller:
             row = json.loads(path.read_text())
             if row.get('exception') == 'FloatingPointError' or 'validation flag' in str(row.get('message', '')):
                 return 'numerical'
+        from .forecast_stop import read as stopped_record
+        if stopped_record(Path(seg) / 'fc') is not None:
+            return 'numerical'
         log = Path(seg) / 'forecast.log'
         tail = log.read_text(errors='replace')[-4000:] if log.is_file() else ''
         if 'FloatingPointError' in tail:
@@ -2058,6 +2253,10 @@ class Controller:
             kind = 'recover'
         if self.a.resume:
             self.rewind_tracking_to_carrier()
+        self.state['preparation_slots'] = dict(
+            slots=self.preparation_limit(), asked=getattr(self.a, 'max_preparing', None), free_cores=_free_cores(),
+            available_bytes=_available_memory_bytes(), per_preparation=dict(cores=PREPARATION_CORES,
+                                                                            bytes=PREPARATION_BYTES))
         adopted = None
         if getattr(self, 'plan', None):
             # A known path: its first members start preparing now, on host cores, while segment 0 starts.

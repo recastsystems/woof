@@ -49,7 +49,7 @@ def request_for(inputs, out: Path, *, mode: str = "run", archive: bool = False) 
         "zip": archive, "threads": None,
         # Spec D30: on the forecast's own card when it has room, else CPU.
         "post_device": "auto", "gust": "auto",
-        "extrema_interval_seconds": None, "composite_level_type": 200,
+        "extrema_interval_seconds": grib2_export.WINDOW_SECONDS, "composite_level_type": 200,
     }
 
 

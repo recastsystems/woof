@@ -72,12 +72,10 @@ def test_moist_fractions_and_their_inverse():
     dq = cp.full_like(q[0], 1.0e-4)
     s["tracer_concentration"][0] += dq
     rates = gfs_state.tendencies(s, dt)
-    q1 = q[0] + dq
-    want = (q1 / (1 - q1) - rv) / dt
+    want = dq / (1 - q[0]) / dt
     cp.testing.assert_allclose(rates["dqv"], want, rtol=1e-9, atol=1e-18)
-    # Condensate expressed per dry air changes with the vapour too (same moist mass fraction).
-    want_qc = (q[1] / (1 - q1) - q[1] / (1 - q[0])) / dt
-    cp.testing.assert_allclose(rates["dqc"], want_qc, rtol=1e-9, atol=1e-20)
+    # Vapour alone changed on a fixed dry mass, so the cloud water per dry air did not (test_gfs_v17_handover_mass).
+    assert not cp.any(rates["dqc"])
 
 
 @pytest.mark.gpu

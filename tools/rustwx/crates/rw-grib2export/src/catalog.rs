@@ -46,9 +46,16 @@ pub enum Source {
     /// Total precipitation since the simulation start (RAINNC + RAINC with
     /// the history's bucket counters), product template 4.8.
     Apcp,
+    /// Snow and snowfall since the simulation start, template 4.8 as rain.
+    SnowWater,
+    Snowfall,
+    /// One soil layer of a history carrier ([`crate::soil`]).
+    Soil,
     /// An extrema row, index into [`EXTREMA`]: a maximum or minimum over
     /// the request's window (product template 4.8).
     Extreme(usize),
+    /// A total over the request's window, index into [`ACCUMULATIONS`].
+    Accumulation(usize),
 }
 
 /// One catalog row.
@@ -88,6 +95,9 @@ const fn wind_row(mut r: Row, u: bool) -> Row {
     r
 }
 
+const SNOW_WATER_TEXT: &str = "SNOWNC, the water of the snow and ice that fell, plus its bucket counter times BUCKET_MM, accumulated from the simulation start (product template 4.8)";
+const SNOWFALL_TEXT: &str = "depth of the snow that fell since the simulation start (product template 4.8): the land model's SNOWFALLAC where the history has it, else ten times total_snow_water";
+
 /// Rows after Group A's 24 (whose identities live with their kernels in
 /// `rw_post::surface::SurfaceField::PRODUCTS`).
 pub const ROWS: &[Row] = &[
@@ -97,24 +107,26 @@ pub const ROWS: &[Row] = &[
     row("u100", Source::WindHeight(100, true), (0, 2, 2), (103, 100.0), None, "m s-1", "UGRD: unstagger U/V to mass levels; linear in z = mean(PH+PHB)/g - HGT to 100 m AGL; rotate to east/north with SINALPHA/COSALPHA"),
     row("v100", Source::WindHeight(100, false), (0, 2, 3), (103, 100.0), None, "m s-1", "VGRD: unstagger U/V to mass levels; linear in z = mean(PH+PHB)/g - HGT to 100 m AGL; rotate to east/north with SINALPHA/COSALPHA"),
     row("total_precipitation", Source::Apcp, (0, 1, 8), (1, 0.0), None, "kg m-2", "RAINNC + RAINC plus the bucket counters times BUCKET_MM, accumulated from the simulation start (product template 4.8)"),
+    row("total_snow_water", Source::SnowWater, (0, 1, 13), (1, 0.0), None, "kg m-2", SNOW_WATER_TEXT),
+    row("total_snowfall", Source::Snowfall, (0, 1, 29), (1, 0.0), None, "m", SNOWFALL_TEXT),
     // ---- Group B (spec 5.2, 5.3)
     row("mslp", Source::Mslp, (0, 3, 1), (101, 0.0), None, "Pa", "SPEC 5.2 D6: NMC reduction of Wea. Forecasting 13 (1998) 833 and Mon. Wea. Rev. 123 (1995) 59 from ground pressure and height"),
     row("maps_mslp", Source::MapsMslp, (0, 3, 198), (101, 0.0), None, "Pa", "SPEC 5.2: MAPS reduction of Mon. Wea. Rev. 118 (1990) 2099 from the 700 hPa temperature, 1-2-1 smoothing of Rev. Geophys. 8 (1970) 359 (D9)"),
     row("pwat", Source::Pwat, (0, 1, 3), (200, 0.0), None, "kg m-2", "SPEC 5.3: (1/g) sum of q dp over model layers (AMS Glossary, precipitable water)"),
     // ---- Group C (spec 6)
-    row("sbcape", Source::C("sbcape"), (0, 7, 6), (1, 0.0), None, "J kg-1", "SPEC 6.1-6.2: surface parcel at shelter pressure (D10), Bolton (1980) eq. 43 pseudoadiabat by Newton iteration (MWR 136 (2008) 2764), virtual temperature buoyancy (WAF 9 (1994) 625)"),
-    row("sbcin", Source::C("sbcin"), (0, 7, 7), (1, 0.0), None, "J kg-1", "SPEC 6.1-6.2: surface parcel CIN, negative, 0 with no LFC (D12)"),
-    row("mlcape", Source::C("mlcape"), (0, 7, 6), (108, 9000.0), Some((108, 0.0)), "J kg-1", "SPEC 6.2: 90 hPa mixed-layer parcel (WAF 17 (2002) 885, D11)"),
-    row("mlcin", Source::C("mlcin"), (0, 7, 7), (108, 9000.0), Some((108, 0.0)), "J kg-1", "SPEC 6.2: 90 hPa mixed-layer parcel CIN (D11, D12)"),
-    row("mucape", Source::C("mucape"), (0, 7, 6), (108, 30000.0), Some((108, 0.0)), "J kg-1", "SPEC 6.2: most-unstable parcel, maximum theta-e in the lowest 300 hPa (SPC)"),
-    row("mucin", Source::C("mucin"), (0, 7, 7), (108, 30000.0), Some((108, 0.0)), "J kg-1", "SPEC 6.2: most-unstable parcel CIN (D12)"),
+    row("sbcape", Source::C("sbcape"), (0, 7, 6), (1, 0.0), None, "J kg-1", "SPEC 6.1-6.2: the 2 m air at the ground, the maps' and soundings' parcel (SHARPpy's lift, Wobus pseudoadiabat, virtual temperature)"),
+    row("sbcin", Source::C("sbcin"), (0, 7, 7), (1, 0.0), None, "J kg-1", "SPEC 6.1-6.2: surface parcel CIN, negative, missing with no LFC (D12)"),
+    row("mlcape", Source::C("mlcape"), (0, 7, 6), (108, 10000.0), Some((108, 0.0)), "J kg-1", "SPEC 6.2: mean theta and mixing ratio of the lowest 100 hPa by mass, the maps' and soundings' parcel (SHARPpy's lift, Wobus pseudoadiabat, virtual temperature)"),
+    row("mlcin", Source::C("mlcin"), (0, 7, 7), (108, 10000.0), Some((108, 0.0)), "J kg-1", "SPEC 6.2: 100 hPa mixed-layer parcel CIN (D12)"),
+    row("mucape", Source::C("mucape"), (0, 7, 6), (108, 30000.0), Some((108, 0.0)), "J kg-1", "SPEC 6.2: the parcel of the lowest 300 hPa warmest when brought moist to 1000 hPa, searched every hPa; never below sbcape"),
+    row("mucin", Source::C("mucin"), (0, 7, 7), (108, 30000.0), Some((108, 0.0)), "J kg-1", "SPEC 6.2: CIN of the parcel mucape is lifted from (D12)"),
     row("cape_best180", Source::C("cape_best180"), (0, 7, 6), (108, 18000.0), Some((108, 0.0)), "J kg-1", "SPEC 6.2 D13: six 30 hPa layer parcels in the lowest 180 hPa, maximum theta-e lifted"),
     row("cin_best180", Source::C("cin_best180"), (0, 7, 7), (108, 18000.0), Some((108, 0.0)), "J kg-1", "SPEC 6.2 D13: best-180 parcel CIN"),
     row("lcl_height", Source::C("lcl_height"), (0, 3, 5), (5, 0.0), None, "gpm", "SPEC 6.2: lowest 30 hPa layer parcel, Bolton (1980) eq. 21 LCL, height above ground"),
     wind_row(row("storm_motion_u", Source::C("storm_motion_u"), (0, 2, 27), (103, 0.0), Some((103, 6000.0)), "m s-1", "SPEC 6.3, RULINGS 2: Bunkers internal dynamics (WAF 15 (2000) 61), 0-6 km height-weighted mean wind, 7.5 m s-1 deviation"), true),
-    wind_row(row("storm_motion_v", Source::C("storm_motion_v"), (0, 2, 28), (103, 0.0), Some((103, 6000.0)), "m s-1", "SPEC 6.3, RULINGS 2: Bunkers internal dynamics right mover"), false),
-    row("srh_0_1km", Source::C("srh_0_1km"), (0, 7, 8), (103, 1000.0), Some((103, 0.0)), "m2 s-2", "SPEC 6.3: storm-relative helicity (16th Conf. Severe Local Storms (1990) 588) from 10 m to 1 km, right mover"),
-    row("srh_0_3km", Source::C("srh_0_3km"), (0, 7, 8), (103, 3000.0), Some((103, 0.0)), "m2 s-2", "SPEC 6.3: storm-relative helicity from 10 m to 3 km, right mover"),
+    wind_row(row("storm_motion_v", Source::C("storm_motion_v"), (0, 2, 28), (103, 0.0), Some((103, 6000.0)), "m s-1", "SPEC 6.3, RULINGS 2: Bunkers internal dynamics, the cyclonic storm: right mover north of the equator, left mover south of it"), false),
+    row("srh_0_1km", Source::C("srh_0_1km"), (0, 7, 8), (103, 1000.0), Some((103, 0.0)), "m2 s-2", "SPEC 6.3: storm-relative helicity (16th Conf. Severe Local Storms (1990) 588) from 10 m to 1 km, about the cyclonic storm of the hemisphere, cyclonic positive"),
+    row("srh_0_3km", Source::C("srh_0_3km"), (0, 7, 8), (103, 3000.0), Some((103, 0.0)), "m2 s-2", "SPEC 6.3: storm-relative helicity from 10 m to 3 km, about the cyclonic storm of the hemisphere, cyclonic positive"),
     wind_row(row("shear_u_0_1km", Source::C("shear_u_0_1km"), (0, 192, 3), (103, 1000.0), Some((103, 0.0)), "m s-1", "SPEC 6.3 D14: 10 m to 1 km vector wind difference"), true),
     wind_row(row("shear_v_0_1km", Source::C("shear_v_0_1km"), (0, 192, 4), (103, 1000.0), Some((103, 0.0)), "m s-1", "SPEC 6.3 D14: 10 m to 1 km vector wind difference"), false),
     wind_row(row("shear_u_0_6km", Source::C("shear_u_0_6km"), (0, 192, 3), (103, 6000.0), Some((103, 0.0)), "m s-1", "SPEC 6.3, RULINGS 3: 10 m to 6 km AGL vector wind difference (SPC)"), true),
@@ -136,7 +148,7 @@ pub const ROWS: &[Row] = &[
     row("simulated_ir", Source::D("simulated_ir"), (0, 192, 0), (8, 0.0), None, "K", rw_post::group_d::SIMULATED_IR_METHOD),
     // ---- Group E (spec 8)
     row("pbl_height", Source::E("pbl_height"), (0, 3, 18), (1, 0.0), None, "m", "SPEC 8: bulk Richardson number 0.25 (BLM 81 (1996) 245) with b u*^2, b = 100 (D23)"),
-    row("gust", Source::E("gust"), (0, 2, 22), (1, 0.0), None, "m s-1", "SPEC 8 D22, RULINGS 7 (ASOS-scored): mixed-layer TKE gust (MWR 129 (2001) 5) where the history carries TKE, else surface-layer similarity gust (ECMWF IFS Part IV, BLM 11 (1977) 355); the frame's gust record says which"),
+    row("gust", Source::E("gust"), (0, 2, 22), (1, 0.0), None, "m s-1", "SPEC 8 D22, RULINGS 7 (ASOS-scored): the lower of the mixed-layer TKE gust (MWR 129 (2001) 5), with the history's TKE or else the surface layer's (JAS 39 (1982) 2249), and the surface-layer similarity gust (ECMWF IFS Part IV, BLM 11 (1977) 355); `--gust` forces one; the frame's gust record says which"),
     wind_row(row("u80", Source::E("u80"), (0, 2, 2), (103, 80.0), None, "m s-1", "SPEC 8 D25: linear in height between bracketing mass levels, 10 m wind below the lowest level"), true),
     wind_row(row("v80", Source::E("v80"), (0, 2, 3), (103, 80.0), None, "m s-1", "SPEC 8 D25: linear in height between bracketing mass levels"), false),
     row("freezing_height", Source::E("freezing_height"), (0, 3, 5), (4, 0.0), None, "gpm", "SPEC 8: lowest warm-to-cold 273.15 K crossing, linear in height (AMS Glossary, freezing level)"),
@@ -159,6 +171,35 @@ pub const PLEV_ROWS: [Row; 9] = [
     Row { id: "omega", file: FileKind::Pressure, source: Source::Plev(7), discipline: 0, category: 2, number: 8, level: (100, 0.0), second: None, units: "Pa s-1", wind: None, method: "VVEL: rw-mlexport omega operator, -rho*g*w with rho=(P+PB)/(Rd*T*(1+0.61*max(QVAPOR,0))), W unstaggered to mass levels; linear in ln(P+PB); lowest mass level held below ground, missing above top mass level" },
     Row { id: "vertical_velocity", file: FileKind::Pressure, source: Source::Plev(8), discipline: 0, category: 2, number: 9, level: (100, 0.0), second: None, units: "m s-1", wind: None, method: "DZDT: w=(W[k]+W[k+1])/2 on mass levels, linear in ln(P+PB); lowest mass level held below ground, missing above top mass level" },
 ];
+
+/// The soil rows, one message for each layer (depths filled per layer, m
+/// below ground): history carrier and row.  The moisture numbers are NCEP's
+/// local SOILW and SOILL, which HRRR and RAP files carry.
+pub const SOIL_ROWS: [(&str, Row); 3] = [
+    ("TSLB", row("soil_temperature", Source::Soil, (2, 0, 2), (106, 0.0), Some((106, 0.0)), "K", "TSLB (history copy), one message for each soil layer; missing over water")),
+    ("SMOIS", row("soil_moisture", Source::Soil, (2, 0, 192), (106, 0.0), Some((106, 0.0)), "1", "SMOIS (history copy), volume of water and ice in the soil, one message for each soil layer; missing over water")),
+    ("SH2O", row("soil_liquid_water", Source::Soil, (2, 3, 192), (106, 0.0), Some((106, 0.0)), "1", "SH2O (history copy), volume of liquid water in the soil, one message for each soil layer; missing over water")),
+];
+
+/// A total over the request's window: the run total at the frame less the
+/// run total at the window's start (product template 4.8, accumulation).
+#[derive(Clone, Copy, Debug)]
+pub struct Accumulation {
+    pub row: Row,
+    /// The run-total row it is the difference of, and its name in the
+    /// window cache.
+    pub total: &'static str,
+}
+
+/// The window totals, written with the extrema rows.
+pub const ACCUMULATIONS: [Accumulation; 3] = [
+    Accumulation { total: "total_precipitation", row: row("window_precipitation", Source::Accumulation(0), (0, 1, 8), (1, 0.0), None, "kg m-2", "total_precipitation at the frame less total_precipitation at the window's start") },
+    Accumulation { total: "total_snow_water", row: row("window_snow_water", Source::Accumulation(1), (0, 1, 13), (1, 0.0), None, "kg m-2", "total_snow_water at the frame less total_snow_water at the window's start") },
+    Accumulation { total: "total_snowfall", row: row("window_snowfall", Source::Accumulation(2), (0, 1, 29), (1, 0.0), None, "m", "total_snowfall at the frame less total_snowfall at the window's start") },
+];
+
+/// Statistical process: accumulation (code table 4.10).
+pub const PROCESS_SUM: u8 = 1;
 
 /// Group A rows, built from the identities rw-post carries beside its kernels.
 pub fn group_a_rows() -> Vec<Row> {

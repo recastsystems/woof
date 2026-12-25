@@ -83,11 +83,27 @@ def invalidate_host_clock(state):
     state._lightning_host_clock = None
 
 
+def _activation(state):
+    """The next lightning call. A nest that starts after it calls on its first step.
+
+    WRF compares the run's clock with it for equality within one step, so a
+    late nest's flash counts stay zero; strict numerics keeps that.
+    """
+    activation=host_clock(state)["activation"]
+    from woof.core.domain_step import domain_epoch
+    epoch=domain_epoch(state)
+    if epoch>activation:
+        from woof.core.nwp_diagnostics import native_window
+        if not native_window():
+            return epoch
+    return activation
+
+
 def lightning_due(state,cfg):
     if not cfg.lightning_option:
         return False
     interval=cfg.lightning_dt if cfg.lightning_dt>0 else cfg.dt
-    return next_activation(host_clock(state)["activation"],state.elapsed_seconds,cfg.dt,interval) is not None
+    return next_activation(_activation(state),state.elapsed_seconds,cfg.dt,interval) is not None
 
 @lru_cache(maxsize=128)
 def _validated_tiles(nx,ny,tiles):
@@ -210,6 +226,6 @@ def update_lightning(state,cfg,*,history_reflectivity_due=False):
                      interval=interval,factor=cfg.flashrate_factor,num=cfg.iccg_prescribed_num,
                      den=cfg.iccg_prescribed_den,adjust=cfg.cldtop_adjustment,month=month)
     clock=state.existing_scratch("ltng_ltngacttime")
-    value=next_activation(host_clock(state)["activation"],state.elapsed_seconds,cfg.dt,interval)
+    value=next_activation(_activation(state),state.elapsed_seconds,cfg.dt,interval)
     clock[0]=np.float32(value)
     state._lightning_host_clock["activation"]=value

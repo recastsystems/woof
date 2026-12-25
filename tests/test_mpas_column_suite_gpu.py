@@ -88,7 +88,7 @@ def _statics(ncol=NCOL, seed=1):
     }
 
 
-def _seam(ncol=NCOL, columns=None, drag="gsl", pbl="mynn", sfclay="mynn"):
+def _seam(ncol=NCOL, columns=None, drag="gsl", pbl="mynn", sfclay="mynn", **more):
     statics = _statics(NCOL)
     sel = slice(None) if columns is None else columns
     oro = ({k: v[sel] for k, v in statics["orographic_statistics"].items()}
@@ -99,7 +99,7 @@ def _seam(ncol=NCOL, columns=None, drag="gsl", pbl="mynn", sfclay="mynn"):
         microphysics_scheme="thompson_aero",
         radiation_scheme="rrtmg_legacy", surface_layer_scheme=sfclay,
         land_surface_scheme="ruc", pbl_scheme=pbl, drag_scheme=drag,
-        start_time=START,
+        **{"start_time": START, **more},
         latitude_deg=np.full(ncol, 38.0), longitude_deg=np.full(ncol, -100.0),
         terrain_height_m=statics["terrain_height_m"][sel],
         z_interface_nominal_m=np.linspace(0.0, ZTOP, NZ + 1),
@@ -156,6 +156,26 @@ def test_hrrr_family_suite_runs_finite_and_complete():
     soil = seam.soil_state()
     assert soil["tslb"].shape == (9, NCOL)
     assert seam.call_counts["ysu"] == 6   # the PBL-slot counter
+
+
+@pytest.mark.parametrize("mode", ("correct", "exact"))
+def test_the_sun_at_the_ground_moves_between_radiation_calls(mode):
+    """THE BREAKAGE THIS PREVENTS: with 15 minute radiation calls the ground's sun stood still, 6 W/m2 low in the mean
+    an hour into a 3 km Iowa morning, while MPAS's own suites on the same host followed the sun."""
+    inputs = _profile()
+    inputs["qv"] *= 0.2     # no cloud of any kind
+    for name in ("qc", "qr", "nr"):
+        inputs[name] = cp.zeros_like(inputs[name])
+    seam = _seam(start_time=datetime.datetime(2026, 10, 3, 14, 0), physics_mode=mode)
+    sun = []
+    for _ in range(21):     # calls at steps 1, 11 and 21; MYNN's first thin cloud meets the second
+        _run(seam, inputs, 1)
+        sun.append(float(seam._driver.fields["swdown"].mean()))
+    rise = np.diff(sun)
+    if mode == "exact":
+        assert np.all(rise[10:19] == 0.0) and rise[19] > 20.0, rise
+    else:
+        assert np.all(rise[10:19] > 1.0) and abs(rise[19]) < 4.0 * rise[10:19].mean(), rise
 
 
 def test_the_drag_reaches_the_momentum_rates():

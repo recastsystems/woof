@@ -662,6 +662,35 @@
       "missing": {
         "kind": "reject"
       }
+    },
+    "snow_density": {
+      "optional": true,
+      "selectors": [
+        {
+          "format": "netcdf",
+          "name": [
+            "SNOW_DEN"
+          ]
+        }
+      ],
+      "units": {
+        "source": "kg m-3",
+        "target": "kg m-3"
+      },
+      "source_axes": [
+        "time",
+        "y",
+        "x"
+      ],
+      "target_axes": [
+        "y",
+        "x"
+      ],
+      "location": "surface",
+      "staggering": "none",
+      "missing": {
+        "kind": "reject"
+      }
     }
   },
   "derivations": [
@@ -853,7 +882,7 @@
       "graupel_or_hail_mixing_ratio": "explicit_zero_with_adapter_validation",
       "vertical_velocity": "explicit_zero_with_adapter_validation",
       "snow_water_equivalent": "published_snow_depth_water_equivalent",
-      "snow_depth": "not_selected",
+      "snow_depth": "from_published_snow_water_and_density",
       "sea_ice_fraction": "published_sea_ice_cover"
     }
   }

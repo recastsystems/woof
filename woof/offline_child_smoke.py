@@ -14,6 +14,7 @@ from collections.abc import Mapping
 from dataclasses import fields as dataclass_fields, is_dataclass
 from dataclasses import replace
 from datetime import datetime, timedelta
+from functools import partial
 import gc
 import json
 import os
@@ -359,7 +360,7 @@ def run(outdir: str | Path, *, duration_seconds: float = 9.0,
         spec_zone=child_cfg.spec_zone, relax_zone=child_cfg.relax_zone)
     child = build_offline_child_domain_state(initial, child_cfg)
     attach = (attach_streaming_lateral_boundaries if streaming_lbc
-              else attach_lateral_boundaries)
+              else partial(attach_lateral_boundaries, every_interval=True))
     from woof.offline_child import child_edge_plan, serve_child_edge
     child_edge_plan(child_cfg, contract.interval_seconds, announce=True)
     boundaries, edge_report = serve_child_edge(

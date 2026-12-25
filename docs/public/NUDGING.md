@@ -157,11 +157,16 @@ are interpolated on the GPU and refreshed at analysis boundaries. Restarts
 retain held tendencies and rebuild the graph against the same sealed source
 series and restored clock. Missing or altered analyses are errors.
 
-Selected domains must use a fixed time step and a resident regional grid.
-Moving, delayed or spawned domains are refused because their grid changes
+Selected domains run on a fixed or an adaptive time step (`--clock adaptive`,
+what `woof domain` usually writes) and must use a resident regional grid. On the
+adaptive clock the analyses are interpolated to each step's own time, `fgdt` is
+counted in minutes instead of steps, and the strength check uses the longest step
+the clock may take. Surface nudging (`grid_sfdda`, FASDAS included) and Pleim-Xiu
+soil nudging read the same clock: each step's own start and length. Moving, delayed or spawned domains are refused because their grid changes
 invalidate fixed prepared analyses. Tile-local or distributed transforms are
 refused because they would change the requested horizontal wavelengths.
-Analysis times must coincide with model steps and bracket the nudging window.
+Analysis times must bracket the nudging window and, on a fixed step, coincide
+with model steps; the adaptive clock ends a step on each of them.
 An end time inside the run must coincide with a source analysis. A live
 as-posted input plan must finish sealing before nudging, because its final
 source digest is not yet stable. These restrictions prevent a different

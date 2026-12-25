@@ -33,7 +33,9 @@ model clock opens at the restart instant: ``ITIMESTEP`` steps of ``DT``.
 That is how wrf.exe restarts -- it keeps the lateral-boundary clock and
 every cadence (radiation every STEPRA steps, counted from step one) on the
 original run's timeline -- and it is why the radiation the restart carries
-is consumed, not recomputed, until the next due step.
+is consumed, not recomputed, until the next due step.  A run on WRF's adaptive
+time step has taken ``ITIMESTEP`` steps of different lengths: the clock opens at
+the file's own time and count, and the first step is the last one WRF chose.
 
 MOIST THETA. Under ``USE_THETA_M = 1`` the prognostic ``THM_2`` is
 retained as THM for a moist-thermal run. A separate dry T view is computed
@@ -45,6 +47,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from fractions import Fraction
 from pathlib import Path
 from types import MappingProxyType
 from typing import Callable, Mapping
@@ -546,10 +549,22 @@ class WrfRestartClock:
     itimestep: int
     dt_seconds: float
     dtbc_seconds: float
+    #: The step WRF's adaptive clock last chose, or None when the run's steps
+    #: were all ``dt_seconds``; and the model second at which that clock calls
+    #: radiation and cumulus next, 0 where the file holds none.
+    last_step: Fraction | None = None
+    radiation_next_seconds: float = 0.0
+    cumulus_next_seconds: float = 0.0
 
     @property
     def elapsed_seconds(self) -> float:
         return float((self.valid_time - self.simulation_start).total_seconds())
+
+    def last_call(self, next_seconds: float, minutes: float) -> float | None:
+        """When WRF's adaptive clock last called a scheme it calls every ``minutes``."""
+        if next_seconds <= 0.0 or minutes <= 0.0:
+            return None
+        return min(max(next_seconds - 60.0 * minutes, 0.0), self.elapsed_seconds)
 
 
 def _time_text(chars) -> str:
@@ -580,9 +595,9 @@ def read_wrfrst_clock(path) -> WrfRestartClock:
 
     Refusals, each naming what it prevents: a file WRF did not stamp as a
     restart (a wrfinput or wrfout would be read as a mid-run state); a
-    restart instant that disagrees with its own step count (an adaptive
-    time step, whose varying steps woof's fixed clock cannot place); an
-    XTIME that disagrees with both; a DTBC outside a boundary interval.
+    restart instant that disagrees with its own step count in a file that
+    does not say how long the last step was; an XTIME that disagrees with
+    the instant; a DTBC outside a boundary interval.
     """
     path = Path(path)
     with netcdf_bridge.open_dataset(path) as dataset:
@@ -609,6 +624,10 @@ def read_wrfrst_clock(path) -> WrfRestartClock:
         dtbc = float(_scalar(dataset, "DTBC", path))
         grid_id = int(float(attrs.get("GRID_ID", 0)))
         dt = float(attrs.get("DT", 0.0))
+        varying = {name: float(_scalar(dataset, name, path))
+                   for name in ("LAST_DT_SEC", "LAST_DT_SEC_NUM", "LAST_DT_SEC_DEN",
+                                "RADTACTTIME", "CUDTACTTIME")
+                   if name in dataset.variables}
     if valid < start:
         raise ValueError(
             f"{path}: restart instant {valid:%Y-%m-%d_%H:%M:%S} precedes its "
@@ -616,20 +635,27 @@ def read_wrfrst_clock(path) -> WrfRestartClock:
     elapsed = (valid - start).total_seconds()
     if not dt > 0.0:
         raise ValueError(f"{path} records no positive DT")
+    last_step = None
     if not np.isclose(itimestep * dt, elapsed, rtol=0.0, atol=1e-3):
-        raise ValueError(
-            f"{path}: {itimestep} steps of DT = {dt:g} s is "
-            f"{itimestep * dt:g} s but the restart lies {elapsed:g} s after "
-            "the simulation start.  WRF ran it on an adaptive time step, "
-            "whose varying steps woof's fixed restart clock cannot place; "
-            "restart from a fixed-step run")
+        last_step = Fraction(int(varying.get("LAST_DT_SEC", 0)))
+        if varying.get("LAST_DT_SEC_DEN"):
+            last_step += Fraction(int(varying.get("LAST_DT_SEC_NUM", 0)),
+                                  int(varying["LAST_DT_SEC_DEN"]))
+        if last_step <= 0:
+            raise ValueError(
+                f"{path}: {itimestep} steps of DT = {dt:g} s is "
+                f"{itimestep * dt:g} s but the restart lies {elapsed:g} s after "
+                "the simulation start, and the file has no last step of WRF's "
+                "adaptive time step (LAST_DT_SEC)")
     if not np.isclose(xtime * 60.0, elapsed, rtol=0.0, atol=1e-2):
         raise ValueError(
             f"{path}: XTIME = {xtime:g} min disagrees with the restart "
             f"instant {elapsed / 60.0:g} min after the simulation start")
     if not 0.0 <= dtbc:
         raise ValueError(f"{path}: DTBC = {dtbc:g} s is negative")
-    return WrfRestartClock(path, grid_id, valid, start, itimestep, dt, dtbc)
+    return WrfRestartClock(path, grid_id, valid, start, itimestep, dt, dtbc,
+                           last_step, varying.get("RADTACTTIME", 0.0),
+                           varying.get("CUDTACTTIME", 0.0))
 
 
 def restart_file_name(grid_id: int, valid_time: datetime) -> str:
@@ -738,6 +764,11 @@ def compare_restart_cadences(written: Mapping[str, int], cfg, *,
 
     if not written:
         return {}
+    if getattr(cfg, "use_adaptive_time_step", False):
+        # Every scheme is called on its own minutes, whatever the step.
+        return {f"{key.lower()}_wrf_vs_gpuwm":
+                [int(value), None, "adaptive time step: called by the clock"]
+                for key, value in written.items()}
     dt = float(cfg.dt)
     if radt_minutes is None:
         radt = float(getattr(cfg, "radt", 0.0) or 0.0)
@@ -2134,8 +2165,23 @@ def _warm_start_driver_counters(driver, restored, cfg, report) -> None:
     report.checks.update(compare_restart_cadences(
         written, cfg, radt_minutes=float(driver.radt_minutes),
         radiation_active=bool(driver.radiation_active)))
-    last = _last_radiation_step(itimestep, stepra, cfg.ra_call_offset)
+    # WRF writes no phase in the file and its default is 0; a run on the
+    # later phase then calls radiation on its own first step.
+    from woof.radiation_phase import call_on_the_first_step
+    phase = 0 if call_on_the_first_step(driver, cfg, 0) else cfg.ra_call_offset
+    last = _last_radiation_step(itimestep, stepra, phase)
     produced_at = (last - 1) * dt
+    if getattr(cfg, "use_adaptive_time_step", False):
+        # The run calls radiation at whole multiples of radt; WRF's adaptive
+        # clock at the first step past its own time, a little later each time.
+        # Fluxes WRF made before the last multiple are renewed at once.
+        radt = float(driver.radt_minutes)
+        due = np.floor(warm.clock.elapsed_seconds / (60.0 * radt)) * 60.0 * radt if radt > 0.0 else 0.0
+        called = warm.clock.last_call(warm.clock.radiation_next_seconds, radt)
+        produced_at = due if called is None else called
+        last = None
+        if driver.radiation_active and (called is None or called < due):
+            driver.carriers_need_producer_refresh = True
     if "radiation/o33d_grid" in report.filled and driver.o3rad is not None:
         # A warm root may FORCE its child before the next due radiation
         # call. Its retained native O3RAD is already a completed producer.
@@ -2178,6 +2224,7 @@ def apply_warm_start_clock(model, nodes, clocks_by_grid: Mapping[int, WrfRestart
     state's elapsed seconds, after ``attach_lateral_boundaries`` reset them.
     Returns the restart info the tree runner reads.
     """
+    from woof.core.clock import on_period_boundary
     from woof.core.model import PERIOD_BEGIN, ModelRuntimeStatus
     from woof.io.restart import TreeRestartInfo
 
@@ -2197,7 +2244,9 @@ def apply_warm_start_clock(model, nodes, clocks_by_grid: Mapping[int, WrfRestart
                 "whole number of model ticks")
         ticks_seen.add(ticks)
         clock = node.clock
-        if ticks % model.schedule.period_ticks != 0:
+        if not on_period_boundary(
+                ticks, model.schedule.period_ticks,
+                adaptive=bool(model.root.cfg.run.use_adaptive_time_step)):
             raise ValueError(
                 f"the restart instant {clock_in.elapsed_seconds:g} s is not "
                 "on a root step of this configuration")
@@ -2208,7 +2257,19 @@ def apply_warm_start_clock(model, nodes, clocks_by_grid: Mapping[int, WrfRestart
         clock.ticks = ticks
         clock.step_count = max(0, (ticks - clock.spec.start_ticks)
                                // clock.spec.step_ticks)
-        if clock.step_count != clock_in.itimestep:
+        run = node.cfg.run
+        if run.use_adaptive_time_step:
+            clock.step_count = clock_in.itimestep
+            last_step = clock_in.last_step or Fraction(clock_in.dt_seconds).limit_denominator(100)
+            # WRF keeps no flow speed in its restart, so the first step is the
+            # last one it chose; the ones after it follow the measured speed.
+            clock.adaptive_state = {
+                "last_dt_num": last_step.numerator, "last_dt_den": last_step.denominator,
+                "last_max_vert_cfl": 0.0, "last_max_horiz_cfl": 0.0,
+                "stepping_to_time": False, "started": False,
+                "cumulus_fired": clock_in.last_call(
+                    clock_in.cumulus_next_seconds, float(run.cudt_minutes or 0.0))}
+        elif clock.step_count != clock_in.itimestep:
             raise ValueError(
                 f"d{int(gid):02d}: WRF took {clock_in.itimestep} steps to the "
                 f"restart instant, this configuration's step makes it "

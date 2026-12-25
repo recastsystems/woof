@@ -320,6 +320,35 @@ def test_msf_one_f_zero_bitwise_phase2(case):
         np.testing.assert_array_equal(got, ref[f"{case}/{f}"], err_msg=f)
 
 
+@requires_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("case", ["dry_flat", "moist", "terrain", "open"])
+def test_a_whole_step_under_the_default_top_is_the_stored_one(case):
+    """Five full steps with nothing said about the model top, bit for bit what the card family's file holds.
+
+    THE BREAKAGE THIS PREVENTS: 3.0.20 opened the model top by default, as WRF does, and the whole-step
+    files are of a closed one, so a change to the default top's arithmetic moved no stored result.
+    Captured by ``tools/recapture_phase2_pin.py --pin open_top_step_regression`` in strict numerics, on
+    2026-12-23: an RTX 5090 and an RTX 5070 Ti (compute capability 12.0) gave the same bits in all 27
+    entries, an RTX 4090 (8.9) its own.
+    """
+    import cupy as cp
+    import _card_pins as cards
+    import _phase2_pin as pin
+    from woof.core.dycore import run_steps
+    reason = cards.skip_reason(pin.OPEN_TOP_PIN)
+    if reason is not None:
+        pytest.skip(reason)
+    s, cfg = pin.CASES[case](top={})
+    assert cfg.top_lid is False, "the default model top changed: capture the pin again and say why"
+    if case == "dry_flat":
+        s.set_map_coriolis(msft=np.ones((cfg.ny, cfg.nx)), f=np.zeros((cfg.ny, cfg.nx)))
+    run_steps(s, cfg, n=pin.PIN_STEPS)
+    with np.load(cards.path(pin.OPEN_TOP_PIN)) as ref:
+        for f in pin.PIN_FIELDS + (("qv", "qc", "qr") if s.qv is not None else ()):
+            np.testing.assert_array_equal(cp.asnumpy(getattr(s, f)), ref[f"{case}/{f}"], err_msg=f)
+
+
 # ---- Coriolis + curvature kernel vs float64 mirror --------------------------
 
 def _random_rotational_inputs(seed, nz=8, ny=6, nx=10, rotated=False):

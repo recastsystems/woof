@@ -11,6 +11,8 @@ from __future__ import annotations
 from woof.backend import compilation_target as _compilation_target
 from woof.hex.device_memory_release import shared_card_memory
 from woof.hex import numerics as _hex_numerics
+from functools import lru_cache
+from woof.hex.mpasphys.binary32_source import fast_helpers, binary32, body_end, drop_binary64_functions, form, replace
 
 from dataclasses import dataclass
 from typing import Mapping
@@ -286,6 +288,59 @@ extern "C" __global__ void mynn_dx(
 '''
 
 
+def adapter_source(numerics: str | None = None) -> str:
+    """The pre/post adapter text: ADAPTER_CUDA_SOURCE in strict numerics, its binary32 form in a default run
+    (glibc's powf, which evaluates in binary64, becomes CUDA's)."""
+    if form(numerics) != "fast":
+        return ADAPTER_CUDA_SOURCE
+    text = replace(ADAPTER_CUDA_SOURCE, CUDA_NATIVE_POWF, "", 1, "MYNN adapter powf")
+    text = replace(text, CUDA_FTZ_HELPERS, fast_helpers(), 1, "MYNN adapter helpers")
+    text = replace(text, "mpas_native_powf_positive(", "powf(", 1, "MYNN adapter powf call")
+    return binary32(drop_binary64_functions(text, ("mynn_ieee_result",), "MYNN adapter"))
+
+
+#: The shared maths names in fast numerics: CUDA's binary32 functions.
+_FAST_MATHS = "// binary32: CUDA's own math functions\n" + "".join(
+    f"__device__ __forceinline__ float mynn_{name}(float a) {{ return {name}f(a); }}\n"
+    for name in ("exp", "log", "log10", "atan", "tanh", "erf")
+) + "__device__ __forceinline__ float mynn_pow(float a,float b) { return powf(a,b); }\n"
+
+#: Helpers MYNN_ARRAY_SUPPORT defines in both precisions (one signature once ``double`` is ``float``).
+_BOTH_PRECISIONS = ("mynn_ieee_result", "mynn_ieee_exp", "mynn_ieee_log", "mynn_ieee_pow", "mynn_neg", "mynn_min",
+                    "mynn_max", "mynn_sqrt", "mynn_abs", "mynn_sign", "mynn_ipow")
+#: The closure's DOUBLE PRECISION operators and conversions, and the binary32 word each becomes.
+_CLOSURE_WORDS = {"mynn_dadd": "mpas_add", "mynn_dsub": "mpas_sub", "mynn_dmul": "mpas_mul", "mynn_ddiv": "mpas_div",
+                  "mynn_real64": "(float)", "mynn_real32": "(float)"}
+
+
+def module_source(shared_math_source: str, corrections=frozenset(), numerics: str | None = None) -> str:
+    """The exact text of the MYNN column kernel, composed with no card.
+
+    Strict numerics: the supplied glibc maths and the native DOUBLE PRECISION level-2.5 closure, byte for byte as
+    proven. Fast numerics: binary32 throughout. The closure's stability denominators (bl_mynn_subroutines.F90:
+    1688-1982, 2677-2685) are formed from q**2 of 1e-5 and more, so their products and the 1e-20 floor stay inside
+    binary32's normal range; the arithmetic may contract; EXP/LOG/**/ATAN/TANH/ERF are CUDA's functions."""
+    from .driver_v842 import correct_source
+    mode = form(numerics)
+    numerical = correct_source(MYNN_MODULE_CUDA, MYNN_TEXT_CORRECTIONS, corrections, "bl_mynn hex-cuda")
+    if mode != "strict":
+        # Fast numerics balances columns across warps (G4, MPAS-ROUTE-SPEED-2026-10-24).
+        numerical = _dynamic_columns(numerical)
+    if mode != "fast":
+        return CUDA_FTZ_HELPERS + shared_math_source + MYNN_ARRAY_SUPPORT + numerical
+    return _fast_support() + binary32(numerical, words=_CLOSURE_WORDS)
+
+
+@lru_cache(maxsize=1)
+def _fast_support() -> str:
+    support = drop_binary64_functions(MYNN_ARRAY_SUPPORT, _BOTH_PRECISIONS, "MYNN support")
+    support = drop_binary64_functions(support, ("mynn_real32", *(n for n in _CLOSURE_WORDS if n.startswith("mynn_d"))),
+                                      "MYNN closure operators")
+    start = support.index("__device__ __forceinline__ double mynn_real64(float a) {")
+    support = support[:start] + support[body_end(support, support.index("{", start)):]
+    return binary32(fast_helpers() + _FAST_MATHS + support)
+
+
 MYNN_CUDA_OPTIONS = ("--fmad=false", "--ftz=false", "--prec-div=true",
                      "--prec-sqrt=true", "--std=c++17")
 
@@ -308,7 +363,10 @@ def _compile_device_module(source, extra_options=()):
 
     arch = _compilation_target(xp=cp)
     options = (*_hex_numerics.options(MYNN_CUDA_OPTIONS), *extra_options)
-    identity = {"source_sha256": hashlib.sha256(source.encode()).hexdigest(),
+    from ..cuda_backend.aot import compiled_text
+    # the text woof compiles, so a repair it makes on the way to the compiler is not hidden by an older image; a release's
+    # image of a text woof leaves alone keeps its name
+    identity = {"source_sha256": hashlib.sha256(compiled_text(source, options).encode()).hexdigest(),
                 "options": list(options), "arch": arch,
                 "nvrtc": list(nvrtc.getVersion()), "cupy": cp.__version__}
     from woof.hip_backend import active
@@ -360,7 +418,7 @@ class MynnDriverAdapter:
     def module(self):
         """bl_mynn_pre.F:61-143; compile at first device execution."""
         if self._module is None:
-            self._module = _compile_device_module(ADAPTER_CUDA_SOURCE)
+            self._module = _compile_device_module(adapter_source())
         return self._module
 
     def _checked(self, arrays, shape):
@@ -995,16 +1053,9 @@ class MynnCudaModule:
         ``corrections`` are the correct-mode findings whose kernel text this module carries
         (MYNN_TEXT_CORRECTIONS); none compiles the exact text byte for byte."""
         import cupy as cp
-        from .driver_v842 import correct_source
         self.cp = cp
-        numerical = correct_source(MYNN_MODULE_CUDA, MYNN_TEXT_CORRECTIONS, corrections,
-                                   "bl_mynn hex-cuda")
-        # Fast numerics balances columns across warps (G4, MPAS-ROUTE-SPEED-2026-10-24).
-        # Strict numerics keeps the proven image byte for byte.
         self._dynamic = not _hex_numerics.is_strict()
-        if self._dynamic:
-            numerical = _dynamic_columns(numerical)
-        self._source = CUDA_FTZ_HELPERS + shared_math_source + MYNN_ARRAY_SUPPORT + numerical
+        self._source = module_source(shared_math_source, corrections)
         self._module = None
         self._resident = None
         self._workers = None
@@ -1197,8 +1248,10 @@ class MynnBlDriver:
         """module_bl_mynn.F:307-741; complete non-chemistry wrapper slice.
 
         ``corrections`` are the correct-mode finding ids of the run; RP1 selects the exact-inverse
-        moisture conversion (bl_mynn_pre.F:135, bl_mynn_post.F:123,134,145 in matched MPAS).
+        moisture conversion (bl_mynn_pre.F:135, bl_mynn_post.F:123,134,145 in matched MPAS), PB1 the land heat
+        flux and PB2 the mixing-ratio rates that close the column's water (pbl_budget_v842).
         """
+        from . import pbl_budget_v842 as budget
         cp = self.adapter.cp
         exact_inverse = "RP1" in corrections
         # module_bl_mynn.F:307-308 initializes the character status to blanks.
@@ -1211,6 +1264,8 @@ class MynnBlDriver:
         # when the wrapper copies its outputs back at :602-741.
         original = arguments
         arguments = dict(arguments)
+        if budget.LAND_HEAT in corrections:
+            arguments["hfx"] = budget.land_heat_flux(arguments["hfx"], arguments["xland"], arguments["ps"])
         shape = (int(arguments["ite"])-int(arguments["its"])+1,
                  int(arguments["kte"])-int(arguments["kts"])+1)
         for name, field in arguments.items():
@@ -1309,7 +1364,12 @@ class MynnBlDriver:
         post = {name: values[source] for name, source in
                 (("dqv", "rqvblten"), ("dqc", "rqcblten"),
                  ("dqi", "rqiblten"), ("dqs", "rqsblten"))}
-        self.adapter.post(mixing, post, flags, arguments["delt"], exact_inverse=exact_inverse)
+        if budget.COLUMN_WATER in corrections:
+            present = (True, *flags)
+            budget.dry_mass_rates(mixing["qv"], (post[name] for name, on in
+                                                 zip(("dqv", "dqc", "dqi", "dqs"), present) if on))
+        else:
+            self.adapter.post(mixing, post, flags, arguments["delt"], exact_inverse=exact_inverse)
         # module_bl_mynn.F:602-741: optional species tendencies copy out only
         # with their species flag; all budgets copy out as a complete group.
         budgets_present = all(arguments.get(name) is not None for name in _BUDGETS)
@@ -10045,7 +10105,46 @@ error_flags[batch_first+thread]=errflg;
 #: the layer.  NCAR/MYNN-EDMF PR 94 (merged 2026-11-05, v6.1.1) and WRF PR 2431 use theta(k) - theta(izz), the
 #: bbb -> 0 limit of the quadratic branch above it.  BouLac is reached only with config_mynn_mixlength = 1
 #: (the hrrr-like profile); MPAS-A's default 2 never calls it.
+#: PB3: the vapour solve limits a downward surface flux to max(qvflux, min(0.9*sqv(kts) - 1e-8, 0)/dtz(kts))
+#: (bl_mynn_subroutines.F90:3471-3474).  0.9*sqv - 1e-8 is positive above 1.1e-8 kg/kg, so the limit is 0 and every
+#: downward flux is deleted: dew and frost form on the ground and never leave the air.  The bound meant is
+#: min(1e-8 - 0.9*sqv(kts), 0): a step may take at most 90 % of the lowest layer's vapour (NCAR/MYNN-EDMF f3c9d9e; the
+#: RRFS fork's row of the same defect is fork_corrections.MY1).
+#: PB4: the solves take the surface flux back out of its kinematic form with rhosfc = psfc/(R_d*(tk + 0.608*qv))
+#: (F90:3096), where the driver divided it by the lowest layer's density rho1 (bl_mynn.F90:807-814).  0.608*qv is
+#: added to a temperature, so rhosfc has no vapour in it, and psfc is not the layer's pressure: together 1.0 to 1.3 %
+#: more heat, water and drag enter the column than the surface gave.  The flux was divided by rho(kts), so rho(kts)
+#: gives it back exactly.
+from .mynn_heat_solve import friction_pair, heat_pair
+
+#: PB5: moisture_check (bl_mynn_subroutines.F90:4095-4182) fills a layer's negative cloud water, ice or snow from its
+#: vapour and adds the latent heat of the fill to the ``th`` it is handed.  mynn_tendencies hands it thl (F90:3978) and
+#: then builds theta from that thl plus the latent heat of the filled cloud water and ice (F90:3994-4015), which carry
+#: the same heat: every fill of cloud water or ice warms its layer twice.  Condensation leaves thl as it is, so only
+#: the snow's fill heat, which the rebuilt theta does not hold (it takes the snow of before), stays in thl.  Upstream
+#: builds theta first and lets the repair heat it once (NCAR/MYNN-EDMF e4476911, v6.1.0; woof.correct_mode MY3).
+#: PB7: condensation_edmf (bl_mynn_subroutines.F90:5830) weighs a plume's cloud with thv = (thl + xlvcp*qc)*(...): the latent
+#: heat is a temperature there and the plume a potential temperature, so its Exner function is missing.  The temperature four
+#: lines above (exn*thl + xlvcp*qc) and the inverse, condensation_edmf_r, have it.  WRF 4.8.0 and NCAR/MYNN-EDMF divide by it.
 MYNN_TEXT_CORRECTIONS = {
+    "PB3": (
+        ("qvflux = mynn_max(((float)(qvflux)), ((float)(mpas_div(mynn_min(((float)(mpas_sub(mpas_mul(0.9f, "
+         "sqv(kts)), 1e-8f))), ((float)(0.0f))), dtz(kts)))));",
+         "qvflux = mynn_max(((float)(qvflux)), ((float)(mpas_div(mynn_min(((float)(mpas_sub(1e-8f, mpas_mul(0.9f, "
+         "sqv(kts))))), ((float)(0.0f))), mpas_mul(mpas_mul(dtz(kts), rhosfc), rhoinv(kts))))));", 1),
+    ),
+    "PB4": (
+        ("rhosfc = mpas_div(psfc, mpas_mul(r_d, mpas_add(tk(kts), mpas_mul(p608, qv(kts)))));",
+         "rhosfc = rho(kts);", 1),
+    ),
+    "PB5": (
+        ("th(k) = mpas_add(mpas_add(th(k), mpas_mul(mpas_div(xlvcp, exner(k)), dqc2)), "
+         "mpas_mul(mpas_div(xlscp, exner(k)), mpas_add(dqi2, dqs2)));",
+         "th(k) = mpas_add(th(k), mpas_mul(mpas_div(xlscp, exner(k)), dqs2));", 1),
+    ),
+    "PB7": (
+        ("thv = mpas_mul(mpas_add(thl, mpas_mul(xlvcp, qc)), ", "thv = mpas_mul(mpas_add(thl, mpas_mul(mpas_div(xlvcp, exn), qc)), ", 1),
+    ),
     "RP8": (
         ("tl = mpas_div(mpas_sub(qtke(k), zdo_sup), mpas_mul(beta, mpas_sub(theta(izz), theta(k))));",
          "tl = mpas_div(mpas_sub(qtke(k), zdo_sup), mpas_mul(beta, mpas_sub(theta(k), theta(izz))));", 1),
@@ -10056,6 +10155,11 @@ MYNN_TEXT_CORRECTIONS = {
         ("delp(kts) = mpas_sub(psfc, mpas_div(mpas_add(mpas_mul(p(((kts) + (1))), dz(kts)), "
          "mpas_mul(p(kts), dz(((kts) + (1))))), mpas_add(dz(kts), dz(((kts) + (1))))));",
          "delp(kts) = mpas_mul(mpas_mul(rho(kts), grav), dz(kts));", 1),
+    ),
+    # PB6: theta's solve asks for the change of theta, and the heat of friction arrives whole.
+    "PB6": (
+        (*heat_pair(MYNN_MODULE_CUDA, word="mpas", plumes=("s_aw", "sd_aw"), explicit=False, neg="mynn_neg", one="1.f"), 1),
+        (*friction_pair(MYNN_MODULE_CUDA, word="mpas", rate="diss_heat", pressure="p1", exner="ex1"), 1),
     ),
 }
 

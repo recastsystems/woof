@@ -49,7 +49,7 @@ def probe(launch, dtype, kind):
         rule = assignments(
             eval_mrms_3d_grid_and_cloud_rh, "c_echo", "inv_sig_c", "overshoot", "w_c"
         )
-        gate = float(np.float32(0.15))
+        gate = 0.0                                    # the heavier weight over the radar starts at no difference
 
     def cost(value):
         pred = np.full(n, value, dtype=dtype)
@@ -110,6 +110,8 @@ def probe(launch, dtype, kind):
         )
         if offset:
             assert samples[0]["judged"] and samples[0]["relative"] < (1e-13 if dtype == "d" else 1e-5)
+        elif not clear:
+            assert abs(jump) < 1e-6 * cost(gate + 0.2)[0]    # the column cost has no step
         else:
             # This is a counterexample. Revisit the bound if the objective changes.
             assert jump > 0 and samples[-1]["judged"] and samples[-1]["relative"] > 0.99

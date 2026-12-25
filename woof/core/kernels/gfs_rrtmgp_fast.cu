@@ -1716,6 +1716,8 @@ struct PoolRadDescV2 {
   const int* sdlw; const int* sdsw; const int* cells_i32;
   // Monthly CO2 map [12][24]
   const float* co2map;
+  // Column closed above the model top: ln p (ascending) against temperature and against ozone
+  const float* lid_tlnp; const float* lid_t; const float* lid_olnp; const float* lid_o3;
   // Direct full-rank outputs (nullable when field absent in pool dict)
   float* out_htrsw; float* out_htrlw;
   float* out_sfcdlw; float* out_sfculw; float* out_sfcdsw; float* out_sfcnsw; float* out_sfcdswc;
@@ -1729,6 +1731,7 @@ struct PoolRadDescV2 {
   float con_rd, rovg, con_fvirt;
   // Per-firing int scalars
   int nrank, nlay, nlat, nlon, nstp, ibd_vis, ibd_uv;
+  int nmodel, lid_nt, lid_no;   // nlay - nmodel clear layers lie above the model's
 };
 
 __device__ __forceinline__ float fpvs_v2(const PrepConstV2* __restrict__ C, float t) {
@@ -1741,6 +1744,14 @@ __device__ __forceinline__ float fpvs_v2(const PrepConstV2* __restrict__ C, floa
   const float* tb = C->tbpvs;
   const float v0 = __ldg(tb + (jx - 1));
   return v0 + (xj - (float)jx) * (__ldg(tb + jx) - v0);
+}
+
+__device__ __forceinline__ float lid_interp_v2(const float* __restrict__ x, const float* __restrict__ y, int n, float v) {
+  if (v <= x[0]) return y[0];
+  if (v >= x[n - 1]) return y[n - 1];
+  int j = 1;
+  while (v > x[j]) ++j;
+  return y[j - 1] + (y[j] - y[j - 1]) * (v - x[j - 1]) / (x[j] - x[j - 1]);
 }
 
 // ------------------------------------------------------------------------------------------
@@ -1756,13 +1767,15 @@ extern "C" __global__ void gfs_rad_prep_v2(
   const int col = c0 + i;
   const int nr = desc->nrank;
   const int L = desc->nlay;
+  const int Lm = desc->nmodel;
 #define S(ptr, k) (ptr)[(size_t)(k) * nr + col]
+#define SH(ptr, k) S(ptr, (k) < Lm ? (k) : Lm - 1)   // the top layer's value above the model top
 #define D(ptr, k) (ptr)[(size_t)(k) * W + i]
 
   const float eps_clamp = 1.0e-5f;
   const float lw_tmin = C->lw_tmin, lw_tmax = C->lw_tmax;
   const float lw_pmin = C->lw_pmin, lw_pmax = C->lw_pmax;
-  for (int k = 0; k < L; ++k) {
+  for (int k = 0; k < Lm; ++k) {
     float t = S(desc->tgrs, k), p = S(desc->prsl, k);
     if (t <= lw_tmin) t = lw_tmin + eps_clamp;
     if (p <= lw_pmin) p = lw_pmin + eps_clamp;
@@ -1771,7 +1784,27 @@ extern "C" __global__ void gfs_rad_prep_v2(
     D(sc->t_lay, k) = t;
     D(sc->p_lay, k) = p;
   }
-  for (int k = 0; k <= L; ++k) D(sc->p_lev, k) = S(desc->prsi, k);
+  for (int k = 0; k <= Lm; ++k) D(sc->p_lev, k) = S(desc->prsi, k);
+  if (L > Lm) {
+    // Clear layers, even in ln p, from the model top to the tables' lowest pressure.  Temperature and ozone take
+    // the climatology's shape and meet the model's top layer.
+    const float lnb = logf(S(desc->prsi, Lm));
+    const float dln = (logf(lw_pmin) - lnb) / (float)(L - Lm);
+    const float lnm = logf(S(desc->prsl, Lm - 1));
+    const float toff = S(desc->tgrs, Lm - 1) - lid_interp_v2(desc->lid_tlnp, desc->lid_t, desc->lid_nt, lnm);
+    const float ofac = S(desc->o3, Lm - 1) / rmax(1.0e-30f, lid_interp_v2(desc->lid_olnp, desc->lid_o3, desc->lid_no, lnm));
+    for (int k = Lm; k < L; ++k) {
+      const float ln0 = lnb + (float)(k - Lm) * dln;
+      const float lnc = ln0 + 0.5f * dln;
+      float t = toff + lid_interp_v2(desc->lid_tlnp, desc->lid_t, desc->lid_nt, lnc);
+      if (t <= lw_tmin) t = lw_tmin + eps_clamp;
+      if (t >= lw_tmax) t = lw_tmax - eps_clamp;
+      D(sc->t_lay, k) = t;
+      D(sc->p_lay, k) = expf(lnc);
+      D(sc->p_lev, k + 1) = (k == L - 1) ? lw_pmin : expf(ln0 + dln);
+      D(sc->vmr_o3, k) = ofac * lid_interp_v2(desc->lid_olnp, desc->lid_o3, desc->lid_no, lnc);
+    }
+  }
 
   // Merged t_lev + hydrostatic dzc pass (reuses logf(p_lay) & logf(p_lev)!)
   {
@@ -1812,9 +1845,9 @@ extern "C" __global__ void gfs_rad_prep_v2(
       if (denom != 0.0f) {
         tlev_k = tl_prev + (tu - tl_prev) * (db_k1 - da_k) / denom;
       } else {
-        const float ua_k = logf(rmax(1e-6f, S(desc->prsl, k - 1)));
-        const float ua_k1 = logf(rmax(1e-6f, S(desc->prsl, k)));
-        const float ub_k1 = logf(rmax(1e-6f, S(desc->prsi, k)));
+        const float ua_k = logf(rmax(1e-6f, SH(desc->prsl, k - 1)));
+        const float ua_k1 = logf(rmax(1e-6f, SH(desc->prsl, k)));
+        const float ub_k1 = logf(rmax(1e-6f, S(desc->prsi, k < Lm ? k : Lm)));
         const float udenom = ua_k1 - ua_k;
         tlev_k = (udenom != 0.0f) ? (tl_prev + (tu - tl_prev) * (ub_k1 - ua_k) / udenom) : (0.5f * (tl_prev + tu));
       }
@@ -1823,7 +1856,7 @@ extern "C" __global__ void gfs_rad_prep_v2(
       D(sc->t_lev, k) = tlev_k;
       tl_prev = tu;
 
-      float qk = S(desc->q, k); if (qk < 1.e-6f) qk = 1.e-6f;
+      float qk = SH(desc->q, k); if (qk < 1.e-6f) qk = 1.e-6f;
       const float tv = tu * (1.0f + fvirt * qk);
       const float lt = logf(D(sc->p_lev, k + 1));
       const float dl = fabsf(lb - lt);
@@ -1860,14 +1893,14 @@ extern "C" __global__ void gfs_rad_prep_v2(
 
   for (int k = 0; k < L; ++k) {
     const float t = D(sc->t_lay, k), p = D(sc->p_lay, k);
-    float q = S(desc->q, k); if (q < 1.e-6f) q = 1.e-6f;
+    float q = SH(desc->q, k); if (q < 1.e-6f) q = 1.e-6f;
     const float es = rmin(p, fpvs_v2(C, t));
     const float qs = rmax(con_epsqs, con_eps * es / (p + con_epsm1 * es));
     D(sc->qs_lay, k) = qs;
     D(sc->relhum, k) = rmax(0.0f, rmin(1.0f, rmax(con_epsqs, q) / qs));
     const float vh = (q != 1.0f) ? (q / (1.0f - q)) * amdw : 0.0f;
     D(sc->vmr_h2o, k) = vh;
-    const float o3 = rmax(con_epsqs, S(desc->o3, k));
+    const float o3 = rmax(con_epsqs, k < Lm ? S(desc->o3, k) : D(sc->vmr_o3, k));
     D(sc->vmr_o3, k) = (o3 > 0.0f) ? o3 * amdo3 : 0.0f;
     const float dp = fabsf(D(sc->p_lev, k) - D(sc->p_lev, k + 1));
     const float fact = 1.0f / (1.0f + vh);
@@ -1909,7 +1942,7 @@ extern "C" __global__ void gfs_rad_prep_v2(
   const float rl_lwr = C->radliq_lwr, rl_upr = C->radliq_upr;
   const float ri_lwr = C->radice_lwr, ri_upr = C->radice_upr;
   for (int k = 0; k < L; ++k) {
-    if (k == L - 1) {
+    if (k == L - 1 || k >= Lm) {
       D(sc->cf, k) = 0.0f; D(sc->lwp, k) = 0.0f; D(sc->iwp, k) = 0.0f;
       D(sc->rwp, k) = 0.0f; D(sc->swp, k) = 0.0f;
     } else {
@@ -1947,17 +1980,18 @@ extern "C" __global__ void gfs_rad_prep_v2(
       z0 = rmin(z0, 1.0f - f);
     }
     if (k >= 1) D(sc->alpha, k) = __expf(-D(sc->dzc, k) * inv_dl);
-    float rl = S(desc->effc, k), ri = S(desc->effi, k);
+    float rl = SH(desc->effc, k), ri = SH(desc->effi, k);
     if (rl < rl_lwr) rl = rl_lwr;
     if (rl > rl_upr) rl = rl_upr;
     if (ri < ri_lwr) ri = ri_lwr;
     if (ri > ri_upr) ri = ri_upr;
-    D(sc->reliq, k) = rl; D(sc->reice, k) = ri; D(sc->resnow, k) = S(desc->effs, k);
+    D(sc->reliq, k) = rl; D(sc->reice, k) = ri; D(sc->resnow, k) = SH(desc->effs, k);
   }
   sc->cldfra2d[i] = cf2d;
   if (z0 <= 1.0e-12f) z0 = 0.0f;
   if (z0 > 1.0f - 1.0e-6f) z0 = 1.0f;
   sc->cloudy_lw[i] = ((1.0f - z0) > 1.0e-6f) ? 1 : 0;
+#undef SH
 #undef S
 #undef D
 }
@@ -1974,7 +2008,7 @@ extern "C" __global__ void gfs_merra2_bracket_v2(
   const int col = c0 + i;
   const int nlat = desc->nlat, nlon = desc->nlon;
   const size_t plane = (size_t)nlat * (size_t)nlon;
-  const int nr = desc->nrank, L = desc->nlay;
+  const int nr = desc->nrank, L = desc->nmodel;
   const float tx1 = desc->tx1, tx2 = desc->tx2;
   const float DDY = desc->ddy[col], DDX = desc->ddx[col];
   const float temj = 1.0f - DDY, temi = 1.0f - DDX;
@@ -2053,6 +2087,14 @@ extern "C" __global__ void gfs_merra2_gocart_fused_v2(
   const int k = blockIdx.y;
   const int L = desc->nlay;
   if (i >= valid || k >= L) return;
+  if (k >= desc->nmodel) {   // no aerosol above the model top
+    const size_t at = (size_t)k * W + i, step = (size_t)L * W;
+    for (int b = 0; b < V2_NSWBND; ++b) {
+      sc->asw_tau[b * step + at] = 0.0f; sc->asw_ssa[b * step + at] = 1.0f; sc->asw_g[b * step + at] = 0.0f;
+    }
+    for (int b = 0; b < V2_NSWLWBD - V2_NSWBND; ++b) sc->alw_tau[b * step + at] = 0.0f;
+    return;
+  }
 
   const int col = c0 + i;
   const int nr = desc->nrank;
@@ -3354,7 +3396,7 @@ extern "C" __global__ void gfs_rad_post_v2(
   const float* fswu = sc->fswu;
   const float* fswd = sc->fswd;
 
-  for (int k = 0; k < L; ++k) {
+  for (int k = 0; k < desc->nmodel; ++k) {
     const size_t idx0 = (size_t)k * W + i;
     const size_t idx1 = (size_t)(k + 1) * W + i;
     const size_t dst = (size_t)k * nr + col;

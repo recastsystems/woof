@@ -24,7 +24,9 @@ def test_height_admission_reads_the_selected_generation_and_table(monkeypatch):
     calls = []
     def heights(lcz, **options):
         calls.append((lcz, options))
-        return {1: 100.0}
+        # Every table has URBPARM class 2, the class a city cell gets
+        # without LCZ land cover: the refusal names its canopy (92a670dd5d).
+        return {1: 100.0, tables.URBPARM_CLASS_OF_ISURBAN: 10.0}
     monkeypatch.setattr(tables, 'ucm_canopy_heights', heights)
     assert '100.0 m' in ucm_first_level_refusal(experiment)
     assert calls == [(1, {'generation': 'wrf_480', 'tbl_dir': run.urban_table_dir}),

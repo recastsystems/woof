@@ -20,7 +20,7 @@ the ``woof`` package (the full wheel and the preprocessing-only one),
 and :func:`woof.runtime_manifest.installed_distribution` already answers
 "which one installed the code that is running" by locating the package
 file that was actually imported.  Printing ``pip install --upgrade
-woof`` to somebody whose install came from the other distribution would
+recast-woof`` to somebody whose install came from the other distribution would
 be an instruction that installs a second copy rather than upgrading the
 one they have.
 
@@ -67,6 +67,18 @@ def _preserved_asset_dirs() -> list[Path]:
     return directories
 
 
+def _is_windows() -> bool:
+    """Whether the upgrade line is a PowerShell one.
+
+    The tests force the platform here, never through the global ``os.name``:
+    pathlib picks its path class from ``os.name``, so rewriting it makes every
+    ``Path()`` in the process raise, pytest's own failure report included (the
+    3.0.19 public CI's Windows CPU job died that way).
+    """
+
+    return os.name == "nt"
+
+
 def upgrade_command(distribution: str, tool: str = "pip") -> str:
     """The upgrade line for THIS interpreter with ``tool``, pasteable as printed.
 
@@ -85,14 +97,14 @@ def upgrade_command(distribution: str, tool: str = "pip") -> str:
     and the quoted interpreter is only its argument.
     """
 
-    if os.name == "nt":
+    if _is_windows():
         interpreter = "'" + sys.executable.replace("'", "''") + "'"
     else:
         interpreter = shlex.quote(sys.executable)
     if tool == "uv":
         return (f"uv pip install --python {interpreter} --upgrade "
                 f"{distribution}")
-    if os.name == "nt":
+    if _is_windows():
         return f"& {interpreter} -m pip install --upgrade {distribution}"
     return f"{interpreter} -m pip install --upgrade {distribution}"
 

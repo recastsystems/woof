@@ -20,8 +20,11 @@ P3 = "--physics=config_microp_scheme=mp_p3"
 
 @pytest.fixture
 def old_engine(monkeypatch):
+    """An older woof as a source tree in front of the installed one: the commands start beside it (0.7.15 stops beside an
+    older installed one, tests/test_engine_support.py), and this refusal is what such a run meets."""
     monkeypatch.setattr(convective_ice, "engine_numbers_fed_ice", lambda: False)
     monkeypatch.setattr(engine_pin, "installed_version", lambda: "3.0.14")
+    monkeypatch.setattr(engine_pin, "older_than_minimum", lambda: None)
 
 
 @pytest.fixture

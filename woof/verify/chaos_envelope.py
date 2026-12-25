@@ -148,7 +148,7 @@ def _registration_hash(registration: Mapping[str, object]) -> str:
     registration is committed anywhere in this tree (grep
     ``chaos-envelope-registration``), so nothing on disk is invalidated;
     the obs battery's separate ``registration_sha256``
-    (``gpuwm.obs-battery-registration/v1``) is a different function and is
+    (``gpuwm.obs-battery-registration/v2``) is a different function and is
     untouched.
     """
     payload = {key: value for key, value in registration.items()

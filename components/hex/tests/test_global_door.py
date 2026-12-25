@@ -74,6 +74,9 @@ def test_the_shipped_table_has_the_five_resolutions_and_the_morrison_arm():
         assert mesh["url"].endswith(f"/{mesh_id}.tar.gz")
         # The second source of every mesh is the ArWen geography mirror (same bytes, same pin).
         from woof.geog_assets import HF_MIRROR_BASE_URL
+        if mesh_id == "x1.10242":       # 6 MB, not on the mirror: its one source is the MPAS project's server
+            assert global_door.mesh_sources(mesh) == [mesh["url"]]
+            continue
         assert mesh["mirror_url"] == f"{HF_MIRROR_BASE_URL}/mpas_meshes/{mesh_id}.tar.gz"
         assert global_door.mesh_sources(mesh) == [mesh["url"], mesh["mirror_url"]]
         assert mesh["grid_member"] == f"{mesh_id}.grid.nc"
@@ -99,7 +102,11 @@ def _args(tmp_path, *extra):
 
 def test_global_turbines_are_a_forecast_option(tmp_path, monkeypatch):
     monkeypatch.setattr(global_door, "_visible_cards", lambda: [])
-    commands = global_door.plan(_args(tmp_path, '--wind-farms', 'uswtdb'))['commands']
+    # The global default (gfs_v17) has no MYNN, which turbines need: the plan says so before the mesh.
+    with pytest.raises(global_door.GlobalDoorError, match="Fitch turbines require MYNN"):
+        global_door.plan(_args(tmp_path, '--wind-farms', 'uswtdb'))
+    commands = global_door.plan(_args(tmp_path, '--wind-farms', 'uswtdb',
+                                      '--forecast-arg=--physics-suite=convection_permitting'))['commands']
     argv = commands['forecast']
     assert argv[argv.index('--wind-farms') + 1] == 'uswtdb'
     assert '--wind-farms' not in commands['init']
@@ -376,6 +383,53 @@ def test_an_unpinned_mesh_is_never_fetched(tmp_path):
         global_door.stage_mesh(value, status)
 
 
+def test_a_published_meshs_ready_static_is_fetched_and_needs_no_geography(tmp_path, monkeypatch):
+    """A first 120 km run downloaded and unpacked 31 GiB of geography to make one 75 MB file."""
+    table = _local_table(tmp_path, b"grid")
+    value = _mesh_plan(tmp_path, table)
+    body = b"static bytes"
+    static = Path(value["paths"]["static"])
+    static.parent.mkdir(parents=True, exist_ok=True)
+    value["mesh"]["static"] = {"url": "https://mirror/x.native.static.nc", "bytes": len(body),
+                               "sha256": hashlib.sha256(body).hexdigest()}
+    asked, built = [], []
+
+    def fetch(kind, *, url, output, **pin):
+        asked.append(url)
+        Path(output).write_bytes(body)
+
+    monkeypatch.setattr("woof.table_assets._rw_asset", fetch)
+    monkeypatch.setattr(global_door, "_register", lambda *a: built.append(a[-1]))
+    monkeypatch.setattr("woof.hex.engines.resolve", lambda *a, **k: pytest.fail("the static was built, not fetched"))
+    status = run_status.StatusWriter(tmp_path / "run", "global", stages=("static",))
+    global_door.stage_static(value, status)
+    assert static.read_bytes() == body and asked == ["https://mirror/x.native.static.nc"]
+    assert built[-1].name == "global-static.json"
+    global_door.stage_static(value, status)          # the second run finds it in the cache
+    assert len(asked) == 1
+
+
+def test_a_ready_static_that_is_not_served_is_built_from_the_geography(tmp_path, monkeypatch):
+    from woof.geog_assets import GeogFetchError
+
+    value = _mesh_plan(tmp_path, _local_table(tmp_path, b"grid"))
+    Path(value["paths"]["static"]).parent.mkdir(parents=True, exist_ok=True)
+    value["mesh"]["static"] = {"url": "https://mirror/x.nc", "bytes": 1, "sha256": "0" * 64}
+
+    def refuse(*a, **k):
+        raise GeogFetchError("HTTP 404")
+
+    monkeypatch.setattr("woof.table_assets._rw_asset", refuse)
+
+    def build(*a, **k):
+        raise global_door.GlobalDoorError("the builder ran")
+
+    monkeypatch.setattr("woof.hex.engines.resolve", build)
+    status = run_status.StatusWriter(tmp_path / "run", "global", stages=("static",))
+    with pytest.raises(global_door.GlobalDoorError, match="the builder ran"):
+        global_door.stage_static(value, status)
+
+
 def test_a_static_builder_without_the_native_path_is_refused_by_name(tmp_path, monkeypatch):
     table = _local_table(tmp_path, b"grid")
     value = _mesh_plan(tmp_path, table)
@@ -527,7 +581,7 @@ def test_the_ysu_arms_cap_the_step_where_long_steps_make_hot_layers(tmp_path, mo
     table = global_door.load_table()
     for arm in ("arwen", "morrison"):
         assert table["physics"][arm]["max_dt_seconds"] == 300 and "hot" in table["physics"][arm]["max_dt_why"]
-    for row, mesh_dt in (("global-120km", 600.0), ("global-60km", 360.0), ("global-60km-morrison", 360.0)):
+    for row, mesh_dt in (("global-120km", 720.0), ("global-60km", 360.0), ("global-60km-morrison", 360.0)):
         value = _plan_for(tmp_path, row, *_arwen(row))
         assert value["step"] == {**value["step"], "dt_seconds": 300.0, "capped": True, "mesh_dt_seconds": mesh_dt}
         assert _dt_args(value["commands"]["forecast"]) == ["300"]
@@ -555,7 +609,7 @@ def test_an_engine_with_both_donor_bounds_retires_the_cap(tmp_path, monkeypatch)
     monkeypatch.setattr(global_door, "engine_identities", lambda: ENGINE_BOUNDED)
     table = global_door.load_table()
     assert table["physics"]["arwen"]["max_dt_retired_by_engine"] == [BOUNDED_YSU, BOUNDED_NT]
-    for row, mesh_dt in (("global-120km", 600.0), ("global-60km", 360.0)):
+    for row, mesh_dt in (("global-120km", 720.0), ("global-60km", 360.0)):
         value = _plan_for(tmp_path, row, *_arwen(row))
         assert value["step"]["capped"] is False and value["step"]["dt_seconds"] == mesh_dt
         assert value["step"]["cap_retired"]["cap_seconds"] == 300.0
@@ -570,6 +624,26 @@ def test_one_bound_alone_keeps_the_cap(tmp_path, monkeypatch):
     value = _plan_for(tmp_path, "global-120km", *_arwen("global-120km"))
     assert value["step"]["capped"] is True and value["step"]["dt_seconds"] == 300.0
     assert value["step"]["engine_lacks"] == [BOUNDED_NT]
+
+
+def test_the_morrison_arm_keeps_its_cap_and_says_what_its_own_long_step_showed():
+    # Its own rows had not been run at the long step on a bounded engine, and the page said the cap would go once they
+    # were. On gpuwm 3.0.20 (the YSU bound, Grell-Freitas v2) they still make hot layers below level 30 at every step
+    # over 300 s (120 km: 0.92 per frame at 720 s, 0.28 at 600 s, none at 300 s), so the cap stays and both say so.
+    from pathlib import Path
+
+    morrison = global_door.load_table()["physics"]["morrison"]
+    assert morrison["max_dt_seconds"] == 300 and "max_dt_retired_by_engine" not in morrison
+    why = morrison["max_dt_why"]
+    assert "grell-freitas-wrf461-gfdrv-corrected-k22-v2" in why
+    assert "0.92 per frame at 720 s" in why and "0.28 at 600 s" in why
+    assert "has not been run at the long step" not in why
+    page = " ".join((Path(__file__).resolve().parents[1] / "docs" / "global-door.md").read_text(encoding="utf-8").split())
+    assert "keeps its cap until its own row has been run" not in page
+    assert "at 120 km 0.92 at 720 s" in page and "none at 300 s" in page
+    mesh = global_door.load_table()["meshes"]["x1.40962"]
+    engine = frozenset({BOUNDED_YSU, BOUNDED_NT, "grell-freitas-wrf461-gfdrv-corrected-k22-v2"})
+    assert global_door.row_step(mesh, morrison, engine=engine)["dt_seconds"] == 300.0
 
 
 def test_the_real_engine_identities_are_read():
@@ -587,12 +661,12 @@ def test_an_engine_that_names_nothing_keeps_the_cap():
     arm = {"max_dt_seconds": 300, "max_dt_retired_by_engine": [BOUNDED_YSU, BOUNDED_NT]}
     assert global_door.row_step(mesh, arm)["capped"] is True
     assert global_door.row_step(mesh, arm, engine=ENGINE_290)["dt_seconds"] == 300.0
-    assert global_door.row_step(mesh, arm, engine=ENGINE_BOUNDED)["dt_seconds"] == 600.0
+    assert global_door.row_step(mesh, arm, engine=ENGINE_BOUNDED)["dt_seconds"] == 720.0
 
 
-def test_a_cap_lands_on_a_step_that_divides_the_radiation_interval():
+def test_a_cap_lands_on_a_step_that_divides_the_hour():
     mesh = {"nominal_dx_m": 120000.0}
-    assert global_door.row_step(mesh, {"max_dt_seconds": 280})["dt_seconds"] == 225.0
+    assert global_door.row_step(mesh, {"max_dt_seconds": 280})["dt_seconds"] == 240.0
     assert global_door.row_step(mesh, {})["capped"] is False
 
 
@@ -655,16 +729,33 @@ def test_a_short_run_takes_a_cadence_that_divides_it(tmp_path, monkeypatch):
     row = ("--row", "global-15km-morrison")  # a 3-hourly row: the cheap rows now store hourly
     value = global_door.plan(_args(tmp_path, *row, "--hours", "1"))
     assert value["history_every_minutes"] == 60
-    assert value["history_cadence"]["row_default"] == 180
-    assert "divides the 1 h run" in value["history_cadence"]["source"]
+    assert value["history_cadence"]["row_default"] == 60
+    assert value["history_cadence"]["source"] == "row default"
     forecast = value["commands"]["forecast"]
     assert forecast[forecast.index("--history-every-minutes") + 1] == "60"
-    assert global_door.plan(_args(tmp_path, *row))["history_every_minutes"] == 180  # 24 h keeps the row default
+    assert global_door.plan(_args(tmp_path, *row))["history_every_minutes"] == 60  # 24 h keeps the row default
     # The default product set's hourly windows (qpf_1h, run-max wind, daily temperature extremes) need
     # hourly frames, which the 120/60/30 km rows store by default.
     assert global_door.plan(_args(tmp_path))["history_every_minutes"] == 60
     assert global_door.history_cadence(0.5, None, 180, {300.0, 360.0}, "r")["minutes"] == 30
     assert global_door.history_cadence(1.75, None, 180, {300.0}, "r")["minutes"] == 15
+
+
+def test_every_forecast_globe_saves_hourly_and_the_plan_says_the_disk(tmp_path, monkeypatch, capsys):
+    """Row 37 of the 20 Dec 2026 list: the 15 and 10 km globes saved every 3 h, and nothing said what an hour takes."""
+    rows = {row["id"]: row for row in global_door.load_table()["rows"]}
+    assert {row["history_every_minutes"] for row in rows.values() if not row.get("s2s")} == {60}
+    words = global_door.history_disk_words(2_621_442, 55, 24, 60, "gfs_v17", tmp_path)
+    assert "one frame every 60 min, 25 frames of about" in words and f"{tmp_path} has" in words
+    # The storm profile's own frames are measured (87.0 bytes a cell and level): 1,000,000 cells x 55 levels.
+    storm = global_door.history_disk_words(1_000_000, 55, 1, 60, "convection_permitting", tmp_path,
+                                           profile="hrrr-like-aerosol")
+    assert "2 frames of about 4.8 GB, 9.6 GB in all" in storm
+    assert "2 frames of about 4.3 GB" in global_door.history_disk_words(
+        1_000_000, 55, 1, 60, "convection_permitting", tmp_path)
+    monkeypatch.setattr(global_door.shutil, "disk_usage", lambda folder: type("Disk", (), {"free": 5e9})())
+    assert "THE DISK FILLS before the run ends" in global_door.history_disk_words(
+        5_898_242, 55, 240, 60, "convection_permitting", tmp_path / "not" / "made" / "yet")
 
 
 def test_an_explicit_cadence_that_does_not_divide_the_run_is_refused_before_any_stage(tmp_path, monkeypatch):
@@ -676,7 +767,7 @@ def test_an_explicit_cadence_that_does_not_divide_the_run_is_refused_before_any_
 
 
 @pytest.mark.parametrize('accepted', [True, False])
-def test_global_score_queues_or_reuses_a_measured_card(tmp_path, monkeypatch, accepted):
+def test_global_score_stage_takes_the_door_scorecards_answer(tmp_path, monkeypatch, accepted):
     from woof.hex import observation_scorecard
     monkeypatch.setattr(global_door, '_visible_cards', lambda: [])
     def blocking(*args, **kwargs):
@@ -684,67 +775,34 @@ def test_global_score_queues_or_reuses_a_measured_card(tmp_path, monkeypatch, ac
     monkeypatch.setattr(global_door, '_run_door', blocking)
     state = 'PARTIALLY_MEASURED' if accepted else 'QUEUED'
     monkeypatch.setattr(observation_scorecard, 'door_scorecard',
-                        lambda *args: {'status': state, 'note': 'CPU scoring'})
+                        lambda *args, **said: {'status': state, 'note': 'CPU scoring'})
     args = _args(tmp_path, '--stage', 'score')
     assert global_door.run_global(args) == 0
     receipt = json.loads((Path(args.work_dir) / 'global-receipt.json').read_text())
     assert receipt['stages']['score']['status'] == state
 
 
-def test_tempo_on_the_arwen_route_takes_its_long_step_cap_until_the_engine_names_the_fix():
-    # TEMPO over arwen_mpas_column on the 120 km globe stopped at its 600 s step and grew at 300 s; 150 s
-    # stayed bounded (hex 0.5.0, ArWen-route microphysics picks, 2026-11-09).
-    from woof.hex.global_door import GlobalDoorError, load_table, microphysics_step_cap
-
-    table = load_table()
-    row = table["microphysics_step_caps"]["mp_tempo"]
-    tempo = {"config_microp_scheme": "mp_tempo", "config_pbl_scheme": "bl_ysu"}
-    mesh = {"dt_seconds": 600.0, "source": "mesh"}
-    capped = microphysics_step_cap(mesh, tempo, radiation_seconds=1800.0, engine=frozenset(), table=table)
-    assert capped["dt_seconds"] == 150.0 and capped["source"] == "physics cap"
-    assert capped["arm"] == "microphysics mp_tempo" and capped["mesh_dt_seconds"] == 600.0
-    assert capped["engine_lacks"] == sorted(row["max_dt_retired_by_engine"])
-    # Under the YSU arm's 300 s cap the TEMPO cap still binds.
-    ysu = {"dt_seconds": 300.0, "source": "physics cap", "arm": "arwen", "cap_seconds": 300.0,
-           "mesh_dt_seconds": 600.0}
-    under = microphysics_step_cap(ysu, tempo, radiation_seconds=1800.0, engine=frozenset(), table=table)
-    assert under["dt_seconds"] == 150.0 and under["under_arm"]["arm"] == "arwen"
-    assert under["mesh_dt_seconds"] == 600.0
-    # An explicit longer step is refused by name; one at or under the cap runs as given.
-    # 0.7.4: an explicit longer step runs sub-stepped, with one line (it was refused)
-    assert microphysics_step_cap({"dt_seconds": 600.0, "source": "explicit"}, tempo, radiation_seconds=1800.0,
-                              engine=frozenset(), table=table)["microphysics_cap_explicit"]
-    for step in (150.0, 50.0):
-        assert microphysics_step_cap({"dt_seconds": step, "source": "explicit"}, tempo,
-                                     radiation_seconds=1800.0, engine=frozenset(),
-                                     table=table)["dt_seconds"] == step
-    # Another scheme, the MPAS route, or an engine that names the fix: left alone.
-    wsm6 = {"config_microp_scheme": "mp_wsm6"}
-    assert microphysics_step_cap(mesh, wsm6, radiation_seconds=1800.0, engine=frozenset(),
-                                 table=table)["dt_seconds"] == 600.0
-    assert microphysics_step_cap(mesh, tempo, radiation_seconds=1800.0, route="mpas", engine=frozenset(),
-                                 table=table)["dt_seconds"] == 600.0
-    fixed = frozenset(row["max_dt_retired_by_engine"])
-    retired = microphysics_step_cap(mesh, tempo, radiation_seconds=1800.0, engine=fixed, table=table)
-    assert retired["dt_seconds"] == 600.0 and retired["microphysics_cap_retired"]["scheme"] == "mp_tempo"
-
-
 def test_history_cadence_checks_suite_step_at_120km_720s(tmp_path, monkeypatch):
     """Item #7: global_door.history_cadence checks the suite's resolved step (720 s at 120 km
-    with hourly radiation / gfs_v17), not only the 600 s 1800 s-radiation mesh step."""
+    with gfs_v17); a step given by hand is never moved, so a cadence it misses is refused."""
     monkeypatch.setattr(global_door, "_visible_cards", lambda: [])
-    # 12 min = 720 s divides 6 h and divides a 720 s step, but does NOT divide 600 s.
+    # 12 min is one 720 s step.
     value = global_door.plan(_args(
         tmp_path, "--row", "global-120km", "--hours", "6", "--history-every-minutes", "12",
         "--forecast-arg=--physics-suite=gfs_v17", "--forecast-arg=--radiation-seconds=3600",
     ))
     assert value["step"]["dt_seconds"] == 720.0
     assert value["history_every_minutes"] == 12
-    # Conversely, 10 min = 600 s does NOT divide the 720 s suite step and must be refused.
+    # 10 min is not a whole number of 720 s steps: the default step moves down to fit it, a step given by hand is refused.
+    moved = global_door.plan(_args(
+        tmp_path, "--row", "global-120km", "--hours", "6", "--history-every-minutes", "10",
+        "--forecast-arg=--physics-suite=gfs_v17", "--forecast-arg=--radiation-seconds=3600",
+    ))
+    assert moved["step"]["dt_seconds"] == 600.0
     with pytest.raises(global_door.GlobalDoorError, match="720"):
         global_door.plan(_args(
             tmp_path, "--row", "global-120km", "--hours", "6", "--history-every-minutes", "10",
-            "--forecast-arg=--physics-suite=gfs_v17", "--forecast-arg=--radiation-seconds=3600",
+            "--forecast-arg=--physics-suite=gfs_v17", "--forecast-arg=--dt=720",
         ))
     # Explicit --dt=720 also resolves cadence against 720 s.
     value_dt = global_door.plan(_args(
@@ -752,26 +810,6 @@ def test_history_cadence_checks_suite_step_at_120km_720s(tmp_path, monkeypatch):
         "--forecast-arg=--dt=720",
     ))
     assert value_dt["history_every_minutes"] == 24
-
-
-def test_resume_aside_rewrites_only_restart_from_not_out(tmp_path):
-    """Item #6: _resume_aside moves <work>/forecast aside and rewrites --restart-from to the
-    moved path while keeping --out at the fresh <work>/forecast path."""
-    fc = tmp_path / "forecast"
-    fc.mkdir()
-    ckpt = fc / "checkpoint.001.pkl"
-    ckpt.write_bytes(b"ckpt")
-    notes = []
-    class _St:
-        def note(self, msg): notes.append(msg)
-
-    cmd = ["forecast", "--out", str(fc), f"--restart-from={ckpt}"]
-    rewritten = global_door._resume_aside(cmd, fc, _St())
-    assert not fc.exists()
-    assert rewritten[rewritten.index("--out") + 1] == str(fc)
-    rf = [a for a in rewritten if a.startswith("--restart-from=")][0].split("=", 1)[1]
-    assert Path(rf).exists() and Path(rf).read_bytes() == b"ckpt"
-    assert ".resumed-from-" in rf
 
 
 def test_a_misspelled_vertical_spec_names_the_packaged_declarations(tmp_path, monkeypatch, capsys):
@@ -806,3 +844,20 @@ def test_list_prints_the_suite_a_plain_run_takes_and_the_estimate_matches_the_su
                         .read_text(encoding="utf-8"))
     text = json.dumps(suites)
     assert "Experimental, opt-in: NOAA GFS v17" not in text
+
+
+@pytest.mark.parametrize("hours", ["-3", "0", "nan", "inf"])
+def test_a_length_that_is_no_forecast_is_refused_while_planning(tmp_path, monkeypatch, hours):
+    """THE BREAKAGE THIS PREVENTS (0.7.13): `global --hours -3 --stage plan` printed a whole plan and exit 0, and the run
+    went on to fetch its mesh. `country` read the same length the same way."""
+    from types import SimpleNamespace
+
+    from woof.hex import country_door
+    from woof.hex.errors import MpasPortError
+
+    monkeypatch.setattr(global_door, "_visible_cards", lambda: [])
+    with pytest.raises(global_door.GlobalDoorError, match="is not a forecast length"):
+        global_door.plan(_args(tmp_path, "--row", "global-120km", f"--hours={hours}"))
+    monkeypatch.setattr(country_door, "region_request", lambda args: pytest.fail("read the region first"))
+    with pytest.raises(MpasPortError, match="is not a forecast length"):
+        country_door.plan(SimpleNamespace(cycle="2026-12-20T00", hours=float(hours), endpoint_workers=1))

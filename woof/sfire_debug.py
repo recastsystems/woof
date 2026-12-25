@@ -82,13 +82,15 @@ def run_test_steps(fire, state, cfg, atmosphere, time_seconds, dt, surface):
 
 def diagnostic_tile_step(state, cfg, **unused):
     """One fire-only tile pass; the caller owns the whole-domain stop."""
+    from woof.core.bucket_totals import physics_total
     from woof.core.physics import _prepare_atmosphere
     driver = state.physics
     fire = driver.fire
     atmosphere = _prepare_atmosphere(state)
     surface = dict(driver.fields, psfc=atmosphere["p_interface"][0],
-                   rainc=driver._zero_accumulator() if driver.rainc is None else driver.rainc,
-                   rainnc=driver.microphysics.rainnc)
+                   rainc=driver._zero_accumulator() if driver.rainc is None
+                   else physics_total(state, "rainc", driver.rainc),
+                   rainnc=physics_total(state, "rainnc", driver.microphysics.rainnc))
     fire._advance_once(state, cfg, atmosphere, fire.grid.time_seconds, float(cfg.dt), surface,
                        feedback=False)
     driver.call_counts["fire"] += 1

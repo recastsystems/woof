@@ -225,6 +225,23 @@ class NestWindowSource:
         self.max_operand_bytes = max(self.max_operand_bytes, int(result.nbytes))
         return result
 
+    def _is_setup(self, name):
+        """Whether ``name`` is the domain's base state or geography, not a carrier."""
+        key = name if "/" in name else f"state/{name}"
+        return self.owner is not None and key not in self.store
+
+    def setup_written(self):
+        """Tell slabs that stay on their cards that the base state or geography changed.
+
+        They gathered it once, when they were built.  Without this a split
+        two-way parent stepped under its nest on its own terrain while the
+        fed-back perturbations belonged to the nest's.  Tiles gather their
+        setup again at every visit and have no such method.
+        """
+        changed = getattr(getattr(self.owner, "tiled_run", None), "setup_changed", None)
+        if changed is not None:
+            changed()
+
     def write(self, name, window, value):
         if self.read_only:
             raise RuntimeError("a read-only nest source cannot accept feedback")
@@ -233,7 +250,10 @@ class NestWindowSource:
         target = self.array(name)[(...,) + window]
         if isinstance(target, np.ndarray):
             # cp.asnumpy packs only this bounded result, never a full field.
-            target[...] = cp.asnumpy(value)
+            packed = cp.asnumpy(value)
+            if self._is_setup(name) and not np.array_equal(target, packed):
+                self.setup_written()
+            target[...] = packed
             self.device_to_host_bytes += int(value.nbytes)
         else:
             target[...] = value
@@ -587,7 +607,10 @@ def diagnose_canonical_parent(source, window, *, hypsometric_opt, chunk_shape):
         for name in ("p", "al", "alt"):
             setattr(local, name, cp.empty((nz, y.stop-y.start, x.stop-x.start),
                                          dtype=cp.float32))
-        update_diagnostics(local, hypsometric_opt)
+        # The window selects the kernel feedback_finalize launches on a resident
+        # parent; without one ArWen+ takes its own launch, other in the last bits.
+        update_diagnostics(local, hypsometric_opt,
+                           window=(0, 0, y.stop-y.start, x.stop-x.start))
         for name in ("p", "al", "alt"):
             source.write(name, win, getattr(local, name))
         if getattr(local, "p_perturbation", None) is not None:

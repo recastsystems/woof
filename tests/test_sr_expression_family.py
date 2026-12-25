@@ -102,6 +102,7 @@ def test_one_ulp_above_one_red_at_zero_ulp_green_at_family_envelope(
     the validator kills the run (red half); under the family envelope it
     is accepted unmutated (green half).
     """
+    monkeypatch.setenv("GPUWM_WRF_EXACT", "1")   # strict numerics: the proof mode keeps the envelope
     # Red: the shipped 1.9.0 grant (upper=1.0, roundoff_ulps=0).
     physics, driver, diagnostics, shape = _cpu_diagnostics_driver(
         monkeypatch, mp_physics,
@@ -126,6 +127,36 @@ def test_one_ulp_above_one_red_at_zero_ulp_green_at_family_envelope(
         _accept(driver, diagnostics, shape, beyond)
     with pytest.raises(ValueError, match="validated range"):
         _accept(driver, diagnostics, shape, -np.float32(1.0e-7))
+
+
+def _over_one():
+    """Fallout (m) of an all-frozen column whose fraction, formed as woof/core/tempo.py forms it, rounds over one."""
+    rng = np.random.default_rng(7)
+    rain = np.zeros(4096, np.float32)
+    ice, snow, graupel = (rng.uniform(1e-3, 3.0, 4096).astype(np.float32) for _ in range(3))
+    ratio = (snow + ice + graupel) / (rain + ice + snow + graupel + np.float32(1.0e-12))
+    # The engine's kernels sum the frozen classes in another order than the total.
+    other = (snow + (graupel + ice)) / (rain + ice + snow + graupel + np.float32(1.0e-12))
+    return np.maximum(ratio, other)
+
+
+@pytest.mark.parametrize("mp_physics", [28, 8])
+def test_a_rounded_all_frozen_column_does_not_stop_a_default_forecast(monkeypatch, mp_physics):
+    """TEMPO's frozen fraction kept the exact bound 1.0, and one column's rounding ended a 127-level global forecast."""
+    for name in ("GPUWM_WRF_EXACT", "GPUWM_NUMERICS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setitem(__import__("sys").modules, "woof.numerics", SimpleNamespace(_mode="default"))
+    value = float(_over_one().max())
+    assert 1.0 < value < 1.000001
+    physics, driver, diagnostics, shape = _cpu_diagnostics_driver(monkeypatch, mp_physics)
+    _accept(driver, diagnostics, shape, value)
+    assert driver.microphysics.sr[0, 0] == np.float32(value)
+    for bad in (1.0011, -1.0e-7):
+        with pytest.raises(ValueError, match=r"max=.*index=\(0, 0\), allowed=\[0, 1.001"):
+            _accept(driver, diagnostics, shape, bad)
+    monkeypatch.setenv("GPUWM_WRF_EXACT", "1")
+    with pytest.raises(ValueError, match=r"allowed=\[0, 1\]"):
+        _accept(driver, diagnostics, shape, value)
 
 
 def test_wdm6_envelope_is_the_wsm6_bound_with_step_scalings():

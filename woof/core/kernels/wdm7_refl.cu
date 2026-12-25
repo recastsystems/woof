@@ -399,6 +399,17 @@ __device__ double wdm6_rayleigh_soak_wetgraupel(
     return kfac * kfac * pi5 * (d3 * d3) / lamda4;
 }
 
+// Drops per cubic metre from the scheme's own count, which already is per
+// cubic metre (its slope is (4 pi rho_w N / (rho q))^(1/3)).  WRF multiplies
+// it by the air density again: the echo of rain is then 10 log10(rho) off,
+// 0.4 dB too low at the ground and 1.5 dB too high at 5 km.  Fast numerics
+// only; strict keeps WRF's.
+#ifdef WDM_ECHO_OF_ITS_DROPS
+#define WDM_DROPS_PER_M3(N, RHO) (N)
+#else
+#define WDM_DROPS_PER_M3(N, RHO) ((N) * (RHO))
+#endif
+
 extern "C" __global__ void refl10cm_wdm6_column(
     const real* __restrict__ qv, const real* __restrict__ qr,
     const real* __restrict__ nr_in, const real* __restrict__ qs,
@@ -441,7 +452,7 @@ extern "C" __global__ void refl10cm_wdm6_column(
         lqr[k] = lqs[k] = lqg[k] = false;
         if (qr[idx] > 1.0e-9f) {
             rr[k] = qr[idx] * rho;
-            float nrk = nr_in[idx] * rho;
+            float nrk = WDM_DROPS_PER_M3(nr_in[idx], rho);
             // Rain at or below nrmin: the scheme caps its slope at
             // lamdarmax (slope_rain, wdm7:2548), so its number is
             // den*qr*lamdarmax**3/pidnr, the limiter's expression
@@ -449,8 +460,8 @@ extern "C" __global__ void refl10cm_wdm6_column(
             // driver's max(-35., NaN) then wrote -35 over the cell's snow
             // and graupel.  Strict numerics passes -inf here: WRF's words.
             if (nr_in[idx] <= rw[WDM6_RW_NRMIN])
-                nrk = rr[k] * 5.0e4f * 5.0e4f * 5.0e4f
-                    / (4.0f * pi * 1000.0f) * rho;
+                nrk = WDM_DROPS_PER_M3(rr[k] * 5.0e4f * 5.0e4f * 5.0e4f
+                                       / (4.0f * pi * 1000.0f), rho);
             double lamr = (double)gfk_pow(xam_r * rw[WDM6_RW_XCRG3]
                                           * rw[WDM6_RW_XORG2] * nrk / rr[k],
                                           rw[WDM6_RW_XOBMR]);
@@ -846,7 +857,7 @@ extern "C" __global__ void refl10cm_wdm6_column(
         lqr[k] = lqs[k] = lqg[k] = false;
         if (qr[idx] > 1.0e-9f) {
             rr[k] = (float)((double)qr[idx] * rho);
-            double nrk = (double)nr_in[idx] * rho;
+            double nrk = WDM_DROPS_PER_M3((double)nr_in[idx], rho);
             double lam = pow(xam_r * xcrg3 * xorg2 * nrk / rr[k], xobm);
             ilamr[k] = 1.0 / lam;
             n0r[k] = nrk * xorg2 * lam * lam;   // lam**xcre(2), xcre(2) = 2

@@ -1,13 +1,13 @@
-//! A CIN, LFC or EL map with nothing to draw says why, instead of the generic "No values to plot" that reads like a
+//! A CIN, LFC or EL map with nothing to draw says why, instead of a general note that reads like a
 //! failed render. On a cold day no parcel reaches an LFC, CIN and the LFC are missing everywhere, and every CIN map is
 //! empty. The note is a row of the product table (`WeatherProduct::empty_note`).
 
 use rustwx_render::{
-    ColormapBuildOptions, Field2D, GridShape, LatLonGrid, MapRenderRequest, ProductKey, ProjectedDomain,
+    ColormapBuildOptions, EmptyNote, Field2D, GridShape, LatLonGrid, MapRenderRequest, ProductKey, ProjectedDomain,
     ProjectedExtent, WeatherProduct, build_colormap, render_image,
 };
 
-const NO_LFC: &str = "No parcel reaches its LFC";
+const NO_LFC: &str = "No lifted air becomes buoyant here (no level of free convection)";
 
 fn request(product: WeatherProduct, value: f32) -> MapRenderRequest {
     let shape = GridShape::new(60, 40).expect("grid shape");
@@ -39,11 +39,11 @@ fn request(product: WeatherProduct, value: f32) -> MapRenderRequest {
 #[test]
 fn an_all_missing_cin_map_says_no_parcel_reaches_its_lfc() {
     for product in [WeatherProduct::Sbcin, WeatherProduct::Mlcin, WeatherProduct::Mucin, WeatherProduct::Lfc] {
-        assert_eq!(request(product, f32::NAN).empty_note.as_deref(), Some(NO_LFC), "{product:?}");
+        assert_eq!(request(product, f32::NAN).empty_note, Some(EmptyNote::Missing(NO_LFC.into())), "{product:?}");
     }
     assert_eq!(
-        request(WeatherProduct::El, f32::NAN).empty_note.as_deref(),
-        Some("No equilibrium level reaches 4 km")
+        request(WeatherProduct::El, f32::NAN).empty_note,
+        Some(EmptyNote::Always("No equilibrium level reaches 4 km here".into()))
     );
     // Products whose empty map has other reasons keep the generic note.
     assert_eq!(request(WeatherProduct::Sbcape, f32::NAN).empty_note, None);

@@ -17,11 +17,7 @@ def shadow_start_refusal(*, mode=None, max_rate=None, grid=None):
         if edges is not None:
             import numpy as np
             from .fullstep_lts import geometric_rates
-            try:
-                rates = geometric_rates(*edges, 16 if max_rate is None else int(max_rate))
-            except ValueError:
-                rates = None  # not a closed mesh: the start reads the driver all the same
-            if rates is not None and np.all(rates == 1):
+            if np.all(geometric_rates(*edges, 16 if max_rate is None else int(max_rate)) == 1):
                 return None
     from .cuda_fullstep_lts_shadow import installed_driver_refusal
     return installed_driver_refusal()
@@ -36,14 +32,9 @@ def attach_fullstep_lts(driver, policy, *, sink=None, global_cell_ids=None):
     if policy.fullstep_lts_max_rate == 1:
         return None
     from .fullstep_lts import geometric_rates
+    from .cuda_fullstep_lts_shadow import FullStepShadow, observed_mesh
     import numpy as np
-    cp = driver.cp
-    mesh = driver.atmosphere.mesh
-    def host(value):
-        return cp.asnumpy(value) if isinstance(value,cp.ndarray) else np.asarray(value)
-    rates = geometric_rates(host(mesh.dc_edge),host(mesh.cells_on_edge),int(driver.ncells),policy.fullstep_lts_max_rate)
-    if np.all(rates == 1):
+    if np.all(geometric_rates(*observed_mesh(driver), policy.fullstep_lts_max_rate) == 1):
         return None
-    from .cuda_fullstep_lts_shadow import FullStepShadow
     return FullStepShadow(driver,dt=float(driver.config.config_dt),max_rate=policy.fullstep_lts_max_rate,
                           target=policy.fullstep_lts_target_transport,global_cell_ids=global_cell_ids,sink=sink)

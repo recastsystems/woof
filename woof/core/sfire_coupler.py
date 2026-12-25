@@ -368,6 +368,8 @@ class FireCoupler:
                 fire_sfc_flx=cfg.fire_sfc_flx, fire_heat_peak=cfg.fire_heat_peak,
                 fire_tg_ub=cfg.fire_tg_ub,
                 domain=getattr(self, "_tile_exchange_domain", (1, nx - 2, 1, ny - 2)))
+            sfire_atm.close_fire_budget(d["rthfrten"], d["rqvfrten"], exner=atmosphere["exner"],
+                                        vapor=atmosphere["qv"])
         return d["rthfrten"], d["rqvfrten"]
 
     def _report_step(self, cfg):

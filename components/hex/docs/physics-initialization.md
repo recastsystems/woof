@@ -26,10 +26,12 @@ four-layer state to nine levels.
 
 A complete, positive analyzed water-friendly and ice-friendly aerosol pair
 has priority. Otherwise the door uses the engine's WIF dataset resolver and
-Rust-seeded climatology pipeline. A microphysics row requiring climatology,
-including TEMPO, acquires the verified monthly dataset automatically when
-the probe finds none. Other aerosol-aware rows retain the WRF synthetic
-height profile fallback and report it. `--wif-climatology PATH` names the dataset to use when analysis
+Rust-seeded climatology pipeline. The microphysics that carries aerosol
+numbers (TEMPO and aerosol-aware Thompson, on either physics route) needs
+the climatology: the start fetches the verified monthly dataset when the
+probe finds none, and stops with the reason when it cannot. A start made
+earlier on the synthetic height profile is given the climatology before the
+forecast opens. `--wif-climatology PATH` names the dataset to use when analysis
 does not supply a usable pair. The provenance receipt records the source
 decision and native augmentation command.
 

@@ -72,10 +72,7 @@ def reduce_cost(rank, n, ob, **kwargs):
         total_size=n,
         cfg=NS(jb_weight=1.0),
         forward=lambda v: ({}, None),
-        n0r_cnz=None,
-        n0g_cnz=None,
-        rhog_cnz=None,
-        hail_cnz=None,
+        echo_kinds=NS(at=lambda step, n_steps: dict.fromkeys(("n0r_cnz", "n0g_cnz", "rhog_cnz", "hail_cnz"))),
     )
     try:
         solve(model, xf, {0: ob}, 1, comm=comm, **kwargs)

@@ -44,7 +44,7 @@ def query_nvidia_gpus() -> List[Dict[str, Any]]:
                 "--format=csv,noheader,nounits",
             ],
             text=True,
-            timeout=5.0,
+            timeout=120.0,     # on a busy machine with eight cards the answer takes ten seconds and more
         )
     except Exception:
         return []

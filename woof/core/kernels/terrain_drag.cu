@@ -266,6 +266,16 @@ void terrain_pbl_top(const real *dz, const real *pblh, int *kpbl,
     kpbl[col] = top;
 }
 
+// The spacing the drag schemes read: the grid's, or with TD_DX_COLUMN one per
+// column (an unstructured mesh, as MPAS passes dx_p).
+#ifdef TD_DX_COLUMN
+#define TD_DX_ARG const real *dxcolumn
+#define TD_DX_READ const real dxmeter = dxcolumn[col];
+#else
+#define TD_DX_ARG real dxmeter
+#define TD_DX_READ
+#endif
+
 // --------------------------------------------------------------------------
 // gwd_opt = 1: bl_gwdo_run (phys/physics_mmm/bl_gwdo.F90), through WRF's
 // wrapper module_bl_gwdo.F::gwdo (rublten += rotated drag).
@@ -283,12 +293,13 @@ void gwdo_column(const real *u, const real *v, const real *t,
                  const real *ol4, const real *sina, const real *cosa,
                  real *du, real *dv,
                  real *dtaux3d, real *dtauy3d, real *dusfcg, real *dvsfcg,
-                 real dxmeter, real deltim, real g_, real cp_, real rd_,
+                 TD_DX_ARG, real deltim, real g_, real cp_, real rd_,
                  real fv_, real pi_, int nz, int ny, int nx)
 {
     int col = blockIdx.x * blockDim.x + threadIdx.x;
     int st = ny * nx;
     if (col >= st || nz > TD_KMAX) return;
+    TD_DX_READ
     const real ric = 0.25f, dw2min = 1.0f, rimin = -100.0f, bnv2min = 1.0e-5f;
     const real efmin = 0.0f, efmax = 10.0f, gmax = 1.0f;
     const real veleps = 1.0f, frc = 1.0f, ce = 0.8f, cg = 0.5f;
@@ -586,12 +597,13 @@ void gwdo_gsl_column(const real *u, const real *v, const real *t,
                      const real *xland, const real *br, const real *hpbl,
                      const int *kpbl, const real *rstoch_pattern,
                      real *du, real *dv, real *dtau, real *dsfc,
-                     real dxmeter, real deltim, real g, real cp, real rd,
+                     TD_DX_ARG, real deltim, real g, real cp, real rd,
                      real fv, real pi_c, int kpblmax, int nz, int ny, int nx)
 {
     int col = blockIdx.x * blockDim.x + threadIdx.x;
     int st = ny * nx;
     if (col >= st || nz > TD_KMAX) return;
+    TD_DX_READ
     const real dxmin_ss = 1000.0f, dxmax_ss = 12000.0f;
     const real dxmin_ls = 3000.0f, dxmax_ls = 13000.0f;
     const real ric = 0.25f, dw2min = 1.0f, rimin = -100.0f, bnv2min = 1.0e-5f;

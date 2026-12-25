@@ -143,6 +143,7 @@ class SmoothZeroTapeTempoPhase2(SmoothTempo325F32Twin):
             else:
                 q_eff[k] = arr
         ice = self._share_ice_number(species, q_eff, q_pass, grid, n_tot)
+        rain = self._share_rain_number(species, q_eff, q_pass, grid, n_tot)
 
         rec = self.phase2.forward(theta, pressure, z_interface, w_interface, q_eff, keep_for_ad=keep_for_ad)
 
@@ -170,6 +171,7 @@ class SmoothZeroTapeTempoPhase2(SmoothTempo325F32Twin):
             "q_in_saved": q_in_saved,
             "nr_floor": nr_floor,
             "ice_number": ice,
+            "rain_number": rain,
             "lim": lim,
             "theta": th_out,
             "species": sp_out,

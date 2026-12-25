@@ -149,7 +149,7 @@ def _fake_runner(*, areas: tuple[float, ...] | None, rc: dict[str, int] | None =
 def _table(tmp_path: Path) -> Path:
     path = tmp_path / "sources.csv"
     path.write_text(
-        "latitude,longitude,height_m,rate\n40.0,-100.0,1500.0,1.0\n",
+        "time,lat,lon,height_m,rate_kg_s\n0,40.0,-100.0,1500.0,1.0\n3600,40.0,-100.0,1500.0,0\n",
         encoding="utf-8",
         newline="\n",
     )
@@ -236,13 +236,13 @@ def test_the_authored_vector_carries_the_forecast_doors_own_flags(
     """Reused, not restated: the pair parser IS the forecast argument surface."""
 
     request = door.resolve_pair_request(
-        _arguments(tmp_path, "--convection", "gf", "--local-timestep")
+        _arguments(tmp_path, "--horiz-mixing", "off", "--local-timestep")
     )
     authored = list(request.authored_argv)
-    assert authored[authored.index("--convection") + 1] == "gf"
+    assert authored[authored.index("--horiz-mixing") + 1] == "off"
     assert "--local-timestep" in authored
     # Defaults resolve to explicit tokens, so the manifest records what ran.
-    assert authored[authored.index("--horiz-mixing") + 1] == "2d_smagorinsky"
+    assert authored[authored.index("--convection") + 1] == "auto"
 
 
 # ---------------------------------------------------------------------------

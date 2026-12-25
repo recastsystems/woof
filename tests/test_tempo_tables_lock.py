@@ -304,3 +304,51 @@ def test_concurrent_processes_on_staged_root_take_zero_locks(tmp_path):
         assert child.returncode == 0, err[-4000:]
         results.append(json.loads(out.strip().splitlines()[-1]))
     assert [r["holds"] for r in results] == [0] * _PROCESSES
+
+
+@pytest.mark.parametrize("left", [0, 100])
+def test_a_table_cut_short_in_the_users_own_folder_is_fetched_again(staged, tmp_path, monkeypatch, capsys, left):
+    """THE BREAKAGE: empty TEMPO tables were refused at every start until somebody deleted them by hand."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    root = tmp_path / "home/.woof/tables/tempo-v3"
+    root.parent.mkdir(parents=True)
+    (tmp_path / "tempo-v3").rename(root)
+    source = tmp_path / "source"
+    source.mkdir()
+    for name, data in _payloads().items():
+        (source / name).write_bytes(data)
+    cut, other = root / "qr_acr_qg_data_tempo_v3", tmp_path / "other-name"
+    cut.write_bytes(_payloads()[cut.name][:left])
+    os.link(cut, other)
+    assert tempo_assets.ensure_tempo_tables(source_dir=source) == root
+    assert cut.read_bytes() == _payloads()[cut.name]
+    assert other.stat().st_size == left, "the bytes behind another name of the file were written over"
+    assert f"is cut short ({left} of" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("data", [b"", b"x"])
+def test_a_named_folder_and_a_full_size_table_with_other_bytes_are_refused(staged, tmp_path, data):
+    changed = tmp_path / "tempo-v3" / "qr_acr_qg_data_tempo_v3"
+    data = data * len(_payloads()[changed.name])
+    changed.write_bytes(data)
+    with pytest.raises(table_assets.TableAssetError, match="refusing without overwrite"):
+        tempo_assets.ensure_tempo_tables(tmp_path / "tempo-v3")
+    assert changed.read_bytes() == data
+
+
+def test_a_hail_table_whose_copy_stops_half_way_leaves_no_file(tmp_path, monkeypatch):
+    from woof import thompson_density_tables as hail
+
+    def no_link(source, target):
+        raise OSError("another disk")
+
+    def half(source, target):
+        Path(target).write_bytes(b"half")
+        raise OSError("no space left on device")
+    monkeypatch.setattr(hail.os, "link", no_link)
+    monkeypatch.setattr(hail.shutil, "copyfile", half)
+    (tmp_path / "source").write_bytes(b"whole table")
+    with pytest.raises(OSError, match="no space"):
+        hail._link_or_copy(tmp_path / "source", tmp_path / "table")
+    assert [path.name for path in tmp_path.iterdir()] == ["source"]

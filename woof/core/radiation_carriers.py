@@ -41,7 +41,8 @@ WHAT THE CHECK REFUSES, in the order it asks:
    fill and no producer has ever touched it.
 2. A carrier whose value is not finite.
 3. A scheme-produced carrier older than the radiation cadence plus one
-   timestep of tolerance.  A producer that stopped producing is not
+   timestep of tolerance, on an adaptive clock the longer of the step it
+   was written on and this one.  A producer that stopped producing is not
    distinguishable from one that never started, once the number is stale
    enough.
 
@@ -254,12 +255,24 @@ class CarrierRecord:
 
     source: str = CARRIER_SOURCE_UNWRITTEN
     last_update_model_time: float | None = None
+    #: The step the producer ran on, on an adaptive clock (see :func:`adaptive_step`).
+    step_seconds: float | None = None
 
     def age_seconds(self, model_time: float) -> float | None:
         """Model seconds since a producer wrote this, or ``None``."""
         if self.last_update_model_time is None:
             return None
         return float(model_time) - float(self.last_update_model_time)
+
+
+def adaptive_step(cfg) -> float | None:
+    """The present step (s) on an adaptive clock, None on a fixed one, whose steps are all the same.
+
+    THE BREAKAGE THIS PREVENTS: the radiation call of a deadline is made on the step that runs up to it, so its age grows to
+    one interval plus THAT step before the next call. After a step gone unstable the run goes on with half the step, and
+    was then stopped ("GLW is stale ... 1277 s ... the tolerance is 1243 s") with a radiation scheme that had missed no call.
+    """
+    return float(cfg.dt) if getattr(cfg, "use_adaptive_time_step", False) else None
 
 
 class CarrierContract:
@@ -277,7 +290,8 @@ class CarrierContract:
     # -- writing -------------------------------------------------------
 
     def declare(self, name: str, *, source: str,
-                model_time: float | None = None) -> None:
+                model_time: float | None = None,
+                step_seconds: float | None = None) -> None:
         """Record that ``source`` wrote ``name`` at ``model_time``.
 
         A source outside :data:`CARRIER_SOURCES` is refused here rather
@@ -299,7 +313,9 @@ class CarrierContract:
         self.records[name] = CarrierRecord(
             source=source,
             last_update_model_time=(None if model_time is None
-                                    else float(model_time)))
+                                    else float(model_time)),
+            step_seconds=(None if model_time is None or step_seconds is None
+                          else float(step_seconds)))
 
     def record(self, name: str) -> CarrierRecord:
         """The record for ``name``; unwritten when nothing declared it."""
@@ -359,7 +375,9 @@ class CarrierContract:
         """
         return {name: {"source": record.source,
                        "last_update_model_time":
-                           record.last_update_model_time}
+                           record.last_update_model_time,
+                       **({} if record.step_seconds is None
+                          else {"step_seconds": record.step_seconds})}
                 for name, record in sorted(self.records.items())}
 
     def restore(self, state) -> None:
@@ -377,9 +395,11 @@ class CarrierContract:
                     f"{source!r}, which is not in this build's vocabulary "
                     f"{sorted(CARRIER_SOURCES)}")
             age = row["last_update_model_time"]
+            step = row.get("step_seconds")
             records[name] = CarrierRecord(
                 source=source,
-                last_update_model_time=(None if age is None else float(age)))
+                last_update_model_time=(None if age is None else float(age)),
+                step_seconds=(None if step is None else float(step)))
         self.records = records
 
     # -- the authority -------------------------------------------------
@@ -427,11 +447,11 @@ class CarrierContract:
         # One timestep of tolerance, and no more.  The radiation call and
         # the surface call are both due on the same step, radiation first
         # (WRF solve_em ordering), so a live producer's carrier is at most
-        # one cadence plus the step that carried it.
-        tolerance = float(radiation_interval_seconds) + float(
-            timestep_seconds)
+        # one cadence plus the step that carried it (adaptive_step).
         for name in required:
             record = self.record(name)
+            step = max(float(timestep_seconds), record.step_seconds or 0.0)
+            tolerance = float(radiation_interval_seconds) + step
             described = _CARRIER_NAMES.get(name, name)
             if record.source == CARRIER_SOURCE_UNWRITTEN:
                 if self.policy == SURFACE_RADIATION_POLICY_WRF_COMPAT_ZERO:
@@ -502,7 +522,7 @@ class CarrierContract:
                     f"{float(model_time):g}, and the tolerance is "
                     f"{tolerance:g} s (radiation cadence "
                     f"{float(radiation_interval_seconds):g} s + one "
-                    f"timestep {float(timestep_seconds):g} s).  "
+                    f"timestep {step:g} s).  "
                     f"{consumer} (sf_surface_physics={scheme}) is about to "
                     "consume it.  A carrier this old is a producer that "
                     "stopped: the value is whatever the last call left, "

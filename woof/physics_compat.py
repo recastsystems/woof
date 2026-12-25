@@ -250,6 +250,16 @@ def packaged_thompson_table_root() -> "Path":
 USER_THOMPSON_TABLE_ROOT_PARTS = (".woof", "tables", "thompson")
 
 
+def card_thompson_table_root() -> "Path":
+    """Where the classic set this machine's card made is kept: ``~/.woof/tables/thompson-wrf461-card``.
+
+    A folder of its own, because a root is validated as one complete set and the card's
+    bytes are not WRF's (woof.core.thompson_contract.CARD_TABLE_ASSETS).
+    """
+
+    return user_thompson_table_root().parent / "thompson-wrf461-card"
+
+
 def user_thompson_table_root() -> "Path":
     """User-level staging directory: ``~/.woof/tables/thompson``.
 
@@ -339,6 +349,16 @@ def thompson_table_root(*, env=None) -> str:
         staged = None
     if staged is not None and _table_root_is_complete(staged):
         return str(staged)
+    # Where WRF's files are on neither, a fast run reads the set this machine's card made
+    # (woof.core.thompson_contract.CARD_TABLE_ASSETS); a strict run never does.
+    if staged is not None:
+        from woof import numerics
+        from woof.core.thompson_contract import CARD_TABLE_MARKER
+
+        card = card_thompson_table_root()
+        if ((card / CARD_TABLE_MARKER).is_file() and _table_root_is_complete(card)
+                and numerics.peek() != "strict"):
+            return str(card)
     if packaged is None:
         raise companion_refusal
     return str(packaged)
@@ -530,7 +550,7 @@ P3_LEGACY_RRTMG_PROFILE_ID = (
 #: array itself, so no runner needs extra wiring, and the standing runtime gate
 #: forecasts 300 coupled steps with a bitwise restart
 #: (``tests/test_mynn_pbl_runtime.py``).
-MYNN_PROFILE_ID = "wsm6-mynn-mynn-noah-no-radiation-implemented-unverified-v1"
+MYNN_PROFILE_ID = "wsm6-mynn-mynn-noah-no-radiation-v1"
 #: The RUC land-surface suite.  It differs from :data:`WSM6_PROFILE_ID` in
 #: exactly one selector, ``sf_surface_physics`` 2 -> 3, with
 #: ``num_soil_layers`` 4 -> 9 following from it, so a side-by-side run
@@ -538,21 +558,21 @@ MYNN_PROFILE_ID = "wsm6-mynn-mynn-noah-no-radiation-implemented-unverified-v1"
 #: profile rather than an expert one because its column runs on the CARD:
 #: 16.8 wall seconds per simulated minute at d04's 360,000 columns snow-free
 #: and 65.7 fully snow-covered, measured at that width, not extrapolated.
-RUC_PROFILE_ID = "wsm6-ysu-mm5-ruc-no-radiation-implemented-unverified-v1"
+RUC_PROFILE_ID = "wsm6-ysu-mm5-ruc-no-radiation-v1"
 #: HRRR's operational suite class: MYNN surface/PBL with the RUC LSM.
 MYNN_RUC_PROFILE_ID = (
-    "wsm6-mynn-mynn-ruc-no-radiation-implemented-unverified-v1"
+    "wsm6-mynn-mynn-ruc-no-radiation-v1"
 )
-#: The Noah-MP fixed template remains expert-only because its component is
-#: implemented but has no GPUWM/WRF forecast-trajectory comparison.  The
+#: The first Noah-MP suite.  Its component is implemented and has no
+#: GPUWM/WRF forecast-trajectory comparison.  The
 #: registry owns the acknowledgement id and warnings; callers must not
 #: duplicate them as a profile-name special case.
 NOAHMP_PROFILE_ID = (
-    "wsm6-ysu-mm5-noahmp-no-radiation-expert-only-v1"
+    "wsm6-ysu-mm5-noahmp-no-radiation-v1"
 )
-#: The MYNN 5/5 counterpart of the expert Noah-MP template.
+#: The MYNN 5/5 counterpart of that Noah-MP template.
 MYNN_NOAHMP_PROFILE_ID = (
-    "wsm6-mynn-mynn-noahmp-no-radiation-expert-only-v1"
+    "wsm6-mynn-mynn-noahmp-no-radiation-v1"
 )
 
 # ---------------------------------------------------------------------------
@@ -595,18 +615,16 @@ MYNN_NOAHMP_PROFILE_ID = (
 #: MYNN 5/5 + Noah + RTE+RRTMGP longwave AND shortwave: the nocturnally
 #: valid member of the MYNN family, and the one a menu should offer first.
 MYNN_RTE_RRTMGP_PROFILE_ID = (
-    "wsm6-mynn-mynn-noah-rte-rrtmgp-implemented-unverified-v1"
+    "wsm6-mynn-mynn-noah-rte-rrtmgp-v1"
 )
 #: The HRRR operational pairing class (MYNN surface/PBL + RUC LSM) with
 #: both radiation streams on.
 MYNN_RUC_RTE_RRTMGP_PROFILE_ID = (
-    "wsm6-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1"
+    "wsm6-mynn-mynn-ruc-rte-rrtmgp-v1"
 )
-#: The expert Noah-MP member of the family with both streams on.  Noah-MP
-#: stays expert-only for the reason its no-radiation sibling does (no
-#: woof/WRF forecast-trajectory comparison), not for a radiation reason.
+#: The Noah-MP member of the family with both streams on.
 MYNN_NOAHMP_RTE_RRTMGP_PROFILE_ID = (
-    "wsm6-mynn-mynn-noahmp-rte-rrtmgp-expert-only-v1"
+    "wsm6-mynn-mynn-noahmp-rte-rrtmgp-v1"
 )
 
 # ---------------------------------------------------------------------------
@@ -632,13 +650,13 @@ MYNN_NOAHMP_RTE_RRTMGP_PROFILE_ID = (
 #: Thompson + MYNN 5/5 + RUC + RTE+RRTMGP on both streams: the nocturnally
 #: valid member, and the one a menu offers.
 THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID = (
-    "thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1"
+    "thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-v1"
 )
 #: The same composition with Dudhia shortwave and longwave off, the
 #: sibling of :data:`MYNN_RUC_PROFILE_ID`.  A daytime-only suite, as
 #: that sibling is.
 THOMPSON_MYNN_RUC_DUDHIA_PROFILE_ID = (
-    "thompson-mp8-mynn-mynn-ruc-dudhia-implemented-unverified-v1"
+    "thompson-mp8-mynn-mynn-ruc-dudhia-v1"
 )
 
 # ---------------------------------------------------------------------------
@@ -657,6 +675,14 @@ THOMPSON_MYNN_RUC_DUDHIA_PROFILE_ID = (
 GRELL_DEVENYI_PROFILE_ID = (
     "thompson-mp8-ysu-mm5-noah-grell-devenyi-rte-rrtmgp-v1"
 )
+#: The city suite: the convection-permitting Noah suite with WRF's
+#: single-layer urban canopy (sf_urban_physics = 1) on city cells.
+CITY_PROFILE_ID = "thompson-mp8-ysu-mm5-noah-ucm-rte-rrtmgp-v1"
+#: The Noah-MP suites a night can be run with and Thompson ice: YSU, and MYNN on both layers.
+THOMPSON_NOAHMP_PROFILE_ID = "thompson-mp8-ysu-mm5-noahmp-rte-rrtmgp-v1"
+THOMPSON_MYNN_NOAHMP_PROFILE_ID = "thompson-mp8-mynn-mynn-noahmp-rte-rrtmgp-v1"
+#: The schemes of NOAA's RRFS v2: TEMPO, MYNN and RUC.
+RRFS_V2_STYLE_PROFILE_ID = "tempo-mynn-mynn-ruc-rte-rrtmgp-v1"
 #: Milbrandt-Yau two-moment (mp_physics=9) with New Tiedtke cumulus, on
 #: legacy RRTMG: the composition the mp9 radiation constraint admits.
 MILBRANDT2MOM_NTIEDTKE_PROFILE_ID = (
@@ -715,6 +741,9 @@ COMPOSITION_SUITE_PROFILE_IDS = (
     CCPP_TKE_EDMF_PROFILE_ID,
     "wsm6-eeps-mm5-noah-dudhia-sw-v1",
     GRELL_DEVENYI_PROFILE_ID,
+    CITY_PROFILE_ID,
+    THOMPSON_NOAHMP_PROFILE_ID,
+    THOMPSON_MYNN_NOAHMP_PROFILE_ID,
     WDM5_GRELL_FREITAS_PROFILE_ID,
     "wdm7-mp26-ysu-mm5-noah-grell-freitas-rte-rrtmgp-v1",
     MILBRANDT2MOM_NTIEDTKE_PROFILE_ID,
@@ -923,16 +952,26 @@ SINGLE_DOMAIN_PHYSICS_PROFILES, _SINGLE_DOMAIN_RUNTIME_SWITCHES = (
 
 
 def single_domain_runtime_switches(profile: str) -> dict[str, object]:
-    """Return one complete canonical single-domain runtime product."""
+    """Return one complete canonical single-domain runtime product.
+
+    A setting the authoring doors write for the suite as a default
+    (``suite_physics_defaults``) is not part of it: the file states it.  The
+    RUC option states ``mosaic_lu = 0`` for every suite on it, so an HRRR-suite
+    file with HRRR's blended land types stopped being the HRRR suite, and one
+    written before they were its default would have been refused."""
 
     from woof.physics_registry import canonical_template_id
+    from woof.physics_source_defaults import suite_physics_defaults
     profile = canonical_template_id(profile)
     try:
-        return dict(_SINGLE_DOMAIN_RUNTIME_SWITCHES[profile])
+        switches = dict(_SINGLE_DOMAIN_RUNTIME_SWITCHES[profile])
     except KeyError:
         raise ValueError(
             f"unsupported single-domain physics profile {profile!r}"
         ) from None
+    for key in suite_physics_defaults(profile):
+        switches.pop(key, None)
+    return switches
 
 
 def identify_single_domain_profile(run_config) -> str | None:
@@ -956,7 +995,8 @@ def identify_single_domain_profile(run_config) -> str | None:
         profile for profile in SINGLE_DOMAIN_PHYSICS_PROFILES
         if all(getattr(run_config, name, _MISSING) == value
                for name, value in
-               single_domain_runtime_switches(profile).items())
+               single_domain_runtime_switches(profile).items()
+               if name not in _BESIDE_THE_SUITE)
     ]
     return matched[0] if len(matched) == 1 else None
 
@@ -969,9 +1009,8 @@ _MISSING = object()
 #: Runtime switches a WRF namelist cannot state accurately, so somebody has
 #: to decide them for it.  ``moist_cq`` has no WRF namelist key at all
 #: (WRF derives calc_cq internally from the moist species that exist),
-#: and woof's ``top_lid`` default is deliberately NOT WRF's Registry
-#: default (woof/config.py records the falsification bar for flipping
-#: it).  Both are part of every prepared-cache domain identity.
+#: and ``top_lid`` was a sealed lid here until 3.0.20, where WRF's default
+#: is an open top.  Both are part of every prepared-cache domain identity.
 #:
 #: They had three answers.  The shipped profiles above state them; the
 #: domain wizard reads those same profiles; the WRF importer invented its
@@ -981,6 +1020,20 @@ _MISSING = object()
 #: identities for WSM6, Kessler, MYNN, RUC or Noah-MP.  This function is
 #: the single answer all three now ask for.
 IMPLICIT_RUNTIME_SWITCHES = ("moist_cq", "top_lid")
+
+#: Settings a file may state for itself and still be the suite it names.
+#: Files written before 3.0.20 carry ``top_lid = true`` beside these
+#: suites; without this row each of them would match no suite, and a
+#: command that names the suite for them would be refused.
+_BESIDE_THE_SUITE = frozenset({"top_lid"})
+
+
+def suite_switches_with_the_files_own(switches: Mapping[str, object], run) -> dict[str, object]:
+    """A suite's switches as this file runs them: its own value for each of :data:`_BESIDE_THE_SUITE`."""
+
+    return {name: getattr(run, name) if name in _BESIDE_THE_SUITE else value
+            for name, value in switches.items()}
+
 
 #: The switches that pick a shipped profile's row.  Every profile above
 #: is unique on this tuple except the NSSL pair, which differs only in
@@ -2399,6 +2452,18 @@ def validate_resolved_physics_vertical_levels(
     }
 
 
+#: Settings a suite had in an earlier release and changed since, by template.
+#: A file written for the suite then states the old value and runs with it, and
+#: is still that suite.  Breakage: the 3 km suite took HRRR's filter strength in
+#: 3.0.20 (0.12 for 0.08), and with the suite named on the command line every
+#: file and every preparation an earlier release had made for it was refused
+#: ("selected physics differs from profile", "registry physics of templates...
+#: (changed). Prepare again").
+TEMPLATE_PREVIOUS_SETTINGS: Mapping[str, Mapping[str, tuple]] = {
+    "thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1": {"diff_6th_factor": (0.08,)},
+}
+
+
 def validate_single_domain_physics_profile(
         profile: str,
         *,
@@ -2444,15 +2509,21 @@ def validate_single_domain_physics_profile(
         # interval has not asked for different physics, because nothing
         # reads that interval without a cumulus scheme to call.
         compared = selection_values_one_spelling(config, expected)
+        # The receipt states what the run uses, the earlier value included.
+        expected = {**expected, **{
+            name: compared[name]
+            for name, values in TEMPLATE_PREVIOUS_SETTINGS.get(profile, {}).items()
+            if compared.get(name) in values}}
         drift = {
             name: {"selected": compared[name], "expected": value}
             for name, value in expected.items()
-            if compared[name] != value
+            if compared[name] != value and name not in _BESIDE_THE_SUITE
         }
         if drift:
             raise ValueError(
                 f"selected physics differs from profile {profile!r}: "
                 f"settings={drift}")
+        expected = {**expected, **{name: compared[name] for name in _BESIDE_THE_SUITE if name in expected}}
 
     required_acknowledgements: dict[str, list[str]] = {}
     for route_id, route in registry["runner_routes"].items():
@@ -2631,8 +2702,7 @@ def experimental_selection_sentence(run_configs, registry=None) -> str | None:
             clauses.setdefault(label, reason)
     if not clauses:
         return None
-    # An experimental option is not "supported, not yet WRF-verified"
-    # -- that phrasing promises a WRF comparison that is merely
+    # An experimental option is not merely one whose WRF comparison is
     # outstanding.  For a scheme WRF does not have, no such comparison
     # exists or can, and saying otherwise would be the most misleading
     # sentence the product prints.  Warn-not-block: this is the
@@ -2650,8 +2720,9 @@ def single_domain_verification_status(run_config) -> dict[str, object]:
     carries that profile's registry-template maturity; a suite matching
     no profile may still match a registered template at COMPONENT level
     (the wizard's default suite does), which is named without being
-    claimed as switch-level evidence.  The ``sentence`` is the one line
-    product surfaces print -- detail stays in this receipt.
+    claimed as switch-level evidence.  The ``sentence`` names the suite and
+    where its evidence is; only an experimental option's sentence is a
+    warning (``"warns"``), and only a warning is printed at launch.
     """
 
     from woof.physics_registry import canonical_maturity, physics_registry
@@ -2689,18 +2760,14 @@ def single_domain_verification_status(run_config) -> dict[str, object]:
         # One definition, in experimental_selection_sentence, so this
         # surface and the domain-tree runner cannot drift apart.
         sentence = experimental_selection_sentence([run_config], registry)
-    elif verified:
-        sentence = (
-            f"physics: {matched} carries WRF-verification evidence "
-            f"(registry maturity {maturity!r}).")
-    elif matched is not None:
-        sentence = (
-            f"physics: {matched} is supported, not yet WRF-verified "
-            f"(registry maturity {maturity!r}); the run continues.")
     else:
+        # What was compared with what differs by scheme, and one page says
+        # it.  No suite of the registry holds a current whole-forecast
+        # comparison, so a line that waited for one told every default run
+        # it was unverified.
         sentence = (
-            "physics: this suite is supported, not yet WRF-verified; "
-            "the run continues.")
+            f"physics: {matched or 'this suite, as the configuration writes it'}. "
+            "How each scheme was compared with WRF: docs/public/PHYSICS.md.")
     return {
         "schema": VERIFICATION_STATUS_SCHEMA,
         "status": (
@@ -2712,6 +2779,7 @@ def single_domain_verification_status(run_config) -> dict[str, object]:
         "matched_profile_verification_scope": verification_scope,
         "component_matched_template": component_match,
         "experimental_components": list(experimental),
+        "warns": bool(experimental),
         "sentence": sentence,
     }
 
@@ -2999,10 +3067,41 @@ SELECTION_RECEIPT_SETTING_MAPS = frozenset({"selectors", "resolved"})
 SELECTION_RECEIPT_COMPONENT_MAPS = frozenset({"components"})
 
 
+#: Knobs whose default moved to a corrected generation read only by the
+#: forecast (nothing a preparation writes depends on them), each with its
+#: earlier declaration in the registry's ``compatible_previous_defaults``.
+#: solar_generation: the almanac sun and 1361 W m-2 from 3.0.20.
+FORECAST_ONLY_CORRECTED_DEFAULTS = frozenset({"solar_generation"})
+
 #: Knobs a ``[[domain]]`` table may state in this build and could not before,
 #: with nothing else about them changed.  Named one by one: a scope change
 #: that came with other physics (icloud_bl in 3.0.0) is not one of these.
-KNOBS_THAT_GAINED_A_PER_DOMAIN_FORM = frozenset({"time_step_sound"})
+KNOBS_THAT_GAINED_A_PER_DOMAIN_FORM = frozenset({
+    "time_step_sound", "cu_rad_feedback", "scalar_adv_opt"})
+
+#: Knobs of the station time series, which write files and feed nothing back
+#: into the forecast (:func:`woof.checkpoint_identity.drop_default_output_controls`
+#: leaves them out of the same identity).  Breakage: 3.0.20 made
+#: ``max_ts_locs`` mean every station by default, and every preparation an
+#: earlier release made was refused ("registry physics of
+#: parameters.max_ts_locs (changed). Prepare again").
+STATION_SERIES_KNOBS = frozenset({
+    "tslist", "ts_buf_size", "max_ts_locs", "max_ts_level",
+    "tslist_unstagger_winds"})
+
+
+def _tables_as_supplied(option: Mapping[str, object]) -> dict[str, object] | None:
+    """``option`` with every table it builds for itself declared operator-supplied, as it was before 3.0.20.
+
+    None when it builds none.  The table's size and SHA-256 stay in the part, so only where the file comes from
+    is put back."""
+    requirements = option.get("asset_requirements")
+    if not isinstance(requirements, list) or not any(
+            isinstance(row, Mapping) and row.get("regenerable") is True for row in requirements):
+        return None
+    return {**option, "asset_requirements": [
+        {**row, "regenerable": False} if isinstance(row, Mapping) and row.get("regenerable") is True else row
+        for row in requirements]}
 
 
 def physics_selection_differences(
@@ -3044,8 +3143,8 @@ def physics_selection_differences(
         NO_OFF_VALUE, REGISTRY_PHYSICS_IDENTITY_SCHEMA, component_off_option,
         canonical_template_id, canonical_sha256,
         physics_registry, recorded_registry_physics_parts,
-        registry_knob_is_read, same_setting_value, setting_off_value,
-        strip_registry_documentation)
+        registry_knob_is_read, registry_off_template, same_setting_value,
+        setting_off_value, strip_registry_documentation)
 
     if not isinstance(recorded, Mapping):
         return ["the recorded physics receipt is missing"]
@@ -3159,11 +3258,62 @@ def physics_selection_differences(
                 continue
             if not any(same_setting_value(value, old) for old in previous):
                 continue
-            prior_spec = {**spec, "enum": previous}
-            if recorded_parts.get(name) == canonical_sha256(
-                    strip_registry_documentation(prior_spec)):
+            prior_specs = [{**spec, "enum": previous}]
+            # scalar_adv_opt gained WENO values and its [[domain]] form
+            # between two releases, so an older declaration lacks both.
+            if knob in KNOBS_THAT_GAINED_A_PER_DOMAIN_FORM and spec.get("per_domain") is True:
+                prior_specs.append({**prior_specs[0], "per_domain": False})
+            if any(recorded_parts.get(name) == canonical_sha256(
+                    strip_registry_documentation(prior)) for prior in prior_specs):
                 return True
         return False
+
+    def nests_were_admitted(name: str) -> bool:
+        # An implementation row that refused a nest (doors nested = false)
+        # and now says how a nest runs ("nests") changed nothing a preparation
+        # made before ran: that build could not nest the option at all
+        # (aer_opt = 1 in 3.0.20, 5188919324).  The complete prior
+        # declaration must still hash exactly.
+        kind, _, knob = name.partition(".")
+        if kind != "parameters":
+            return False
+        spec = (registry.get("parameters") or {}).get(knob)
+        if not isinstance(spec, Mapping) or not isinstance(
+                spec.get("implementation_rows"), Mapping):
+            return False
+        if expected_parts.get(name) != canonical_sha256(strip_registry_documentation(spec)):
+            return False
+        rows, admitted = dict(spec["implementation_rows"]), False
+        for row_id, row in rows.items():
+            doors = row.get("doors") if isinstance(row, Mapping) else None
+            if isinstance(doors, Mapping) and "nests" in row and "nested" not in doors:
+                rows[row_id] = {**{key: value for key, value in row.items() if key != "nests"},
+                                "doors": {**doors, "nested": False}}
+                admitted = True
+        return admitted and recorded_parts.get(name) == canonical_sha256(
+            strip_registry_documentation({**spec, "implementation_rows": rows}))
+
+    def default_moved_to_a_corrected_generation(name: str) -> bool:
+        # The knob's default moved to a corrected generation that only the
+        # forecast reads; the earlier generations stay selectable by name.
+        # A preparation holds nothing the knob shapes, so it runs the
+        # correction like a case prepared today, and the complete earlier
+        # declaration must still hash exactly.  Breakage: 3.0.20's almanac
+        # sun would have told every case an earlier release prepared to
+        # prepare again ("registry physics of parameters.solar_generation
+        # (changed)").
+        kind, _, knob = name.partition(".")
+        if kind != "parameters" or knob not in FORECAST_ONLY_CORRECTED_DEFAULTS:
+            return False
+        spec = (registry.get("parameters") or {}).get(knob)
+        if not isinstance(spec, Mapping):
+            return False
+        if expected_parts.get(name) != canonical_sha256(strip_registry_documentation(spec)):
+            return False
+        return any(
+            isinstance(previous, Mapping) and recorded_parts.get(name) == canonical_sha256(
+                strip_registry_documentation({**spec, **previous}))
+            for previous in spec.get("compatible_previous_defaults", ()))
 
     def knob_gained_a_per_domain_form(name: str) -> bool:
         # A [[domain]] table may now state the knob. A preparation holds one
@@ -3182,6 +3332,47 @@ def physics_selection_differences(
             return False
         return recorded_parts.get(name) == canonical_sha256(
             strip_registry_documentation({**spec, "per_domain": False}))
+
+    def option_gained_a_named_suite(name: str) -> bool:
+        # A suite that names an option changes how it is chosen, not what it
+        # computes; the complete old option must still hash exactly.
+        # Breakage: 3.0.20's city suite would have refused every preparation
+        # an earlier release made with sf_urban_physics = 1 ("registry physics
+        # of components.urban.options.slucm (changed). Prepare again"), and its
+        # Noah-MP and RRFS v2 suites every one made with Noah-MP or TEMPO set
+        # by hand ("component-override").
+        kind, _, rest = name.partition(".")
+        component, separator, option_id = rest.partition(".options.")
+        if kind != "components" or not separator:
+            return False
+        option = ((registry.get("components") or {}).get(component, {}).get("options") or {}).get(option_id)
+        if (not isinstance(option, Mapping)
+                or (option.get("reachability") or {}).get("state") != "template"
+                or expected_parts.get(name) != canonical_sha256(strip_registry_documentation(option))):
+            return False
+        return any(recorded_parts.get(name) == canonical_sha256(strip_registry_documentation(
+            {**option, "reachability": {"state": before}})) for before in ("unreachable", "component-override"))
+
+    def template_changed_a_named_setting(name: str) -> bool:
+        # The value a run uses is in the receipt's own settings, compared
+        # above; the complete old template must still hash exactly, with only
+        # the settings of TEMPLATE_PREVIOUS_SETTINGS put back.
+        kind, _, template_id = name.partition(".")
+        if kind != "templates":
+            return False
+        template_id = canonical_template_id(template_id, registry)
+        template = (registry.get("templates") or {}).get(template_id)
+        if not isinstance(template, Mapping):
+            return False
+
+        def digest(value: Mapping[str, object]) -> str:
+            return canonical_sha256(strip_registry_documentation(registry_off_template(value, registry)))
+
+        return expected_parts.get(name) == digest(template) and any(
+            recorded_parts.get(name) == digest(
+                {**template, "parameters": {**template["parameters"], setting: value}})
+            for setting, values in TEMPLATE_PREVIOUS_SETTINGS.get(template_id, {}).items()
+            for value in values)
 
     def forbidden_values_were_extended(name: str) -> bool:
         # New forbidden values for new controls do not change an admitted
@@ -3249,9 +3440,49 @@ def physics_selection_differences(
                 continue
             prior = {**option, "consumers": {
                 **consumers, "vertical_level_bounds": {**bounds, "maximum": high}}}
-            if recorded_parts.get(name) == canonical_sha256(strip_registry_documentation(prior)):
+            if any(recorded_parts.get(name) == canonical_sha256(strip_registry_documentation(candidate))
+                   for candidate in (prior, _tables_as_supplied(prior)) if candidate is not None):
                 return True
         return False
+
+    def only_a_table_became_buildable(name: str) -> bool:
+        # 3.0.20 builds RCON's table file from WRF's public source on its first run (8a077fd095); before, the
+        # operator supplied it.  The file is held to the same size and SHA-256 either way, so a part that differs in
+        # ``regenerable`` alone computes what it did; the complete old option must still hash exactly.  Breakage:
+        # every RCON preparation an earlier release made was refused ("registry physics of
+        # components.microphysics.options.rcon-mp29 (changed)").
+        kind, _, rest = name.partition(".")
+        component, separator, option_id = rest.partition(".options.")
+        if kind != "components" or not separator:
+            return False
+        option = ((registry.get("components") or {}).get(component, {}).get("options") or {}).get(option_id)
+        if not isinstance(option, Mapping):
+            return False
+        if expected_parts.get(name) != canonical_sha256(strip_registry_documentation(option)):
+            return False
+        supplied = _tables_as_supplied(option)
+        return supplied is not None and recorded_parts.get(name) == canonical_sha256(
+            strip_registry_documentation(supplied))
+
+    def only_the_default_lid_moved(name: str) -> bool:
+        # 3.0.20 opened the model top of RunConfig and of every named suite, as WRF and HRRR have it.  walk() above
+        # names a run whose own lid is not the prepared one, so a part that differs in the default alone computes what
+        # it did; the complete old part must still hash exactly.  Breakage: every preparation an earlier release made
+        # was refused ("registry physics of parameters.top_lid (changed). Prepare again").
+        parameters = registry.get("parameters") or {}
+        sealed = {**registry, "parameters": {
+            **parameters, "top_lid": {**(parameters.get("top_lid") or {}), "default": True}}}
+        kind, _, identity = name.partition(".")
+        if name == "parameters.top_lid":
+            return recorded_parts.get(name) == canonical_sha256(
+                strip_registry_documentation(sealed["parameters"]["top_lid"]))
+        template = ((registry.get("templates") or {}).get(canonical_template_id(identity, registry))
+                    if kind == "templates" else None)
+        if not isinstance(template, Mapping):
+            return False
+        return any(recorded_parts.get(name) == canonical_sha256(strip_registry_documentation(registry_off_template(
+            {**template, "parameters": {**(template.get("parameters") or {}), "top_lid": lid}}, sealed)))
+            for lid in (True, False))
 
     # A receipt written before registry_physics existed (or in another
     # identity schema) resolves to every part its document had; the
@@ -3265,6 +3496,10 @@ def physics_selection_differences(
     for name in sorted(names):
         if recorded_parts.get(name) == expected_parts.get(name):
             continue
+        if (name in recorded_parts and name in expected_parts
+                and name.startswith("parameters.")
+                and name.removeprefix("parameters.") in STATION_SERIES_KNOBS):
+            continue
         if (settings is not None and name.startswith("parameters.")
                 and not registry_knob_is_read(
                     name.removeprefix("parameters."), settings, registry)):
@@ -3274,11 +3509,23 @@ def physics_selection_differences(
             continue
         if parameter_enum_was_extended(name):
             continue
+        if nests_were_admitted(name):
+            continue
+        if default_moved_to_a_corrected_generation(name):
+            continue
         if knob_gained_a_per_domain_form(name):
+            continue
+        if option_gained_a_named_suite(name):
+            continue
+        if template_changed_a_named_setting(name):
             continue
         if forbidden_values_were_extended(name):
             continue
         if vertical_bounds_were_widened(name):
+            continue
+        if only_a_table_became_buildable(name):
+            continue
+        if only_the_default_lid_moved(name):
             continue
         if (name not in recorded_parts and name in expected_parts
                 and part_added_at_off_value(name)):

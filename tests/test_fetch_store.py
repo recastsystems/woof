@@ -186,6 +186,54 @@ def test_unused_old_objects_are_pruned_and_linked_ones_kept(tmp_path, monkeypatc
     assert fetch_store.prune(root, now=time.time()) == 0
 
 
+def test_a_fetch_starts_before_the_store_is_cleared(tmp_path, monkeypatch):
+    # 21 Dec 2026: 105 s with nothing printed before the first byte of a regional start, while the process walked a
+    # shared store of 79,965 folders.
+    calls: list[str] = []
+    monkeypatch.setattr(fetch_routes, "_download_along_ladder", _stand_in(calls))
+    release, cleared = threading.Event(), threading.Event()
+
+    def slow(root, **_options):
+        release.wait(30)
+        cleared.set()
+        return 0
+
+    monkeypatch.setattr(fetch_store, "prune", slow)
+    threading.Timer(10, release.set).start()  # the old order ends too, late
+    try:
+        _fetch(tmp_path / "a")
+        assert calls and not cleared.is_set()
+    finally:
+        release.set()
+    root = Path(os.environ[fetch_store.STORE_ENV])
+    for _ in range(200):
+        if (root / fetch_store.PRUNE_STAMP).is_file():
+            break
+        time.sleep(0.05)
+    assert cleared.is_set() and (root / fetch_store.PRUNE_STAMP).is_file()
+    # cleared a moment ago, by this process or another: no walk
+    assert fetch_store.prune_behind(root) is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="an open lock file cannot be removed there; the locks stay")
+def test_the_locks_of_objects_that_are_gone_go_and_a_waiting_fetch_takes_the_new_one(tmp_path):
+    root = tmp_path / "store"
+    slot = fetch_store.object_slot(root, source="hrrr", key="hrrr.20261130/conus/x.grib2", selection={})
+    fetch_store.hold(fetch_store.lock_path(slot), name="x").release()
+    fetch_store._pruned.discard(str(root))
+    fetch_store.prune(root, now=time.time())
+    assert fetch_store.lock_path(slot).exists()  # not old yet
+    stale = open(fetch_store.lock_path(slot), "a+b")  # a fetch that has opened the lock and not taken it
+    fetch_store._pruned.discard(str(root))
+    fetch_store.prune(root, now=time.time() + 25 * 3600)
+    assert not slot.parent.exists()
+    assert fetch_store._try_lock(stale) and fetch_store._lock_removed(stale)
+    held = fetch_store.hold(fetch_store.lock_path(slot), name="x")
+    assert fetch_store.lock_path(slot).exists() and not fetch_store._lock_removed(held._handle)
+    held.release()
+    stale.close()
+
+
 def test_the_default_store_sits_on_the_fetch_folder_s_own_file_system(tmp_path, monkeypatch):
     monkeypatch.delenv(fetch_store.STORE_ENV, raising=False)
     root = fetch_store.store_root(tmp_path / "runs" / "m5c-go" / "downloads" / "x")
@@ -386,3 +434,92 @@ def test_leads_of_one_archive_object_have_their_own_slots(tmp_path):
     assert slot(3, {"format": "wgrib2"}) != slot(6, {"format": "wgrib2"})
     assert slot(3, {"format": "wgrib2"}) == slot(3, {"format": "wgrib2"})
     assert slot(3, None) == slot(6, None)                  # an object without members is one lead's already
+
+
+def test_a_request_the_store_holds_asks_no_host_and_waits_for_nothing(tmp_path, monkeypatch):
+    """With every object in the box store, a fetch into a new folder links them at once.
+
+    The breakage (AIGFS 2026-12-21T00Z on the four-card machine, 21 Dec 2026): `woof go` into a new folder asked
+    NOMADS whether each lead was posted for 24 s of its fetch stage while all four objects sat in the store, then
+    linked them in under a second; a longer window waited minutes the same way.
+    """
+    from woof import fetch, runplan
+
+    calls: list[str] = []
+    monkeypatch.setattr(fetch_routes, "_download_along_ladder", _stand_in(calls))
+    plan = fetch_routes.resolve_request("gfs-pressure", cycle=CYCLE, hours=6)
+    later = tmp_path / "m2s-go" / "downloads" / "b"
+    assert not fetch_routes.request_stored(plan, later)
+    _fetch(tmp_path / "m5c-go" / "downloads" / "a")
+    assert fetch_routes.request_stored(plan, later) and len(calls) == 3
+
+    monkeypatch.setattr(fetch, "_route_stream_downloader", lambda *args: None)
+    monkeypatch.setattr(fetch, "_posting_loop", lambda *a, **k: pytest.fail("a posting wait for stored objects"))
+    monkeypatch.setattr(fetch, "require_published_cycle", lambda *a, **k: pytest.fail("a host was asked"))
+    args = runplan._parse_fetch_arguments(["--source", "gfs-pressure", "--cycle", f"{CYCLE:%Y-%m-%dT%H}",
+                                           "--hours", "6", "--out", str(later)])
+    assert fetch._fetch_main(args) == 0
+    assert len(calls) == 3  # every object linked, none moved again
+    manifest = json.loads((later / "fetch-manifest.json").read_text(encoding="utf-8"))
+    assert len(manifest["files"]) == 3
+
+
+def _grib2(codes) -> bytes:
+    """One GRIB2 message a (discipline, category, parameter): the sections a walk reads, no field."""
+    out = b""
+    for discipline, category, parameter in codes:
+        section4 = (34).to_bytes(4, "big") + b"\x04" + bytes(4) + bytes([category, parameter]) + bytes(23)
+        body = section4 + b"7777"
+        out += b"GRIB\x00\x00" + bytes([discipline, 2]) + (16 + len(body)).to_bytes(8, "big") + body
+    return out
+
+
+def test_a_folder_an_earlier_version_filled_gets_the_records_it_lacks(tmp_path, monkeypatch):
+    """RRFS files of 3.0.20 and earlier hold no cloud and no rain; 3.1 reads both at the edges.  A run that went on in
+    such a folder called them already present and stopped in preparation for want of cloud ice (24 December 2026)."""
+    from woof.fetch import PROFILE_IDX_NAMES
+
+    codes = {name: code for code, name in PROFILE_IDX_NAMES.items()}
+    old = {"prslev": ["HGT", "TMP", "SPFH", "UGRD", "VGRD"],
+           "2dfld": ["PRES", "HGT", "TMP", "LAND", "ICEC", "WEASD", "SNOD", "SPFH", "UGRD", "VGRD", "TSOIL", "SOILW"]}
+    new = {"prslev": old["prslev"] + ["CLMR", "ICMR", "RWMR", "SNMR", "GRLE"], "2dfld": old["2dfld"] + ["RH"]}
+    holds, calls, said = old, [], []
+
+    def transfer(plan, obj, dest, *, magic, fetch, opener, progress, ladder=None, records=True):
+        calls.append(obj.role)
+        body = _grib2(codes[name] for name in holds[obj.role])
+        dest.write_bytes(body)
+        return {"name": dest.name, "bytes": len(body), "sha256": hashlib.sha256(body).hexdigest(), "url": "https://x/" + obj.key,
+                "endpoint": "aws", "selected_records": len(holds[obj.role])}
+
+    monkeypatch.setattr(fetch_routes, "_download_along_ladder", transfer)
+    monkeypatch.setattr(fetch_store, "store_root", lambda out: None)
+    plan = fetch_routes.resolve_request("rrfs", cycle=datetime(2026, 12, 22, 18), hours=0)
+
+    def run():
+        calls.clear()
+        return fetch_routes.run_plan(plan, out=tmp_path, progress=lambda text, *_: said.append(text),
+                                     probe=lambda url: True)
+
+    run()
+    # As the earlier version left it: its receipts do not name their selection.
+    for path in [tmp_path / "fetch-manifest.json", *(tmp_path / ".fetch-verified").iterdir()]:
+        path.write_text("\n".join(line for line in path.read_text().splitlines() if "record_select" not in line)
+                        .replace(",\n    }", "\n    }").replace(",\n  }", "\n  }"))
+        json.loads(path.read_text())
+    assert not fetch_routes.request_cached(plan, tmp_path)
+    holds = new
+    run()
+    assert sorted(calls) == ["2dfld", "prslev"]
+    assert any("without CLMR, GRLE, ICMR, RH, RWMR, SNMR" in line for line in said)
+    assert not list(tmp_path.glob("*reject*")) and fetch_routes.request_cached(plan, tmp_path)
+    run()
+    assert calls == []
+
+    # What the provider did not publish is asked for once, not at every start.
+    holds = old
+    for path in tmp_path.glob("rrfs.*"):
+        path.unlink()
+    run()
+    run()
+    assert calls == []

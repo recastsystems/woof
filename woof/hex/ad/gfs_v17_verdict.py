@@ -23,7 +23,8 @@ Five outcomes:
                  no second-order range, but the centred difference is steady and within the door's bar (the same
                  bar PASS uses) of the derivative at three or more consecutive sizes over a decade or more, anywhere
                  on the ladder where the first-order change is at or above the noise floor, and the dot and zero
-                 checks hold. The sizes above the floor that fall outside the bar are printed beside it. Either the remainder sits at the noise floor (a binary32 window state
+                 checks hold. The change up and the change down agree too, to 2 % at two of those sizes (:func:`answers_one_way`).
+                 The sizes above the floor that fall outside the bar are printed beside it. Either the remainder sits at the noise floor (a binary32 window state
                  leaves it about one decade), or it falls at first order: the derivative differs from the forward's
                  by a steady fraction under the bar, as a linear model that holds a branch or a coefficient does.
                  The door says which, prints the range and the ratios, keeps its files under their own names,
@@ -253,6 +254,7 @@ def centred_ladder(j_at, j0: float, derivative: float, sizes: list[float], floor
     for k, row in enumerate(rows):
         row["ratio"] = res.ratios[k]
         row["remainder"] = res.remainders[k]
+        row["asymmetry"] = res.extra["asymmetry"][k]      # half of how far the change up and the change down lie apart (reach, holds)
         if k:
             row["order"] = res.slopes[k - 1]
     verdict, reason = verdict_of(res, bar, proof=proof)
@@ -397,6 +399,27 @@ def _finer_against(sizes, ratios, floor, derivative, k_last: int, bar: float) ->
     return NOT_JUDGEABLE, f"{said}: the finer evidence is against it and the ladder cannot settle it, so not offered"
 
 
+def answers_one_way(res, i0: int, i1: int) -> str | None:
+    """Why the sizes ``i0`` to ``i1`` of the ladder show no derivative although their centred ratio is right: the change up and the
+    change down differ by more than the house's FIRST_ORDER_STEADY of it (half their difference, less the size's share of rounding)
+    at all of them but one at most; None otherwise. Two sizes have to be even, as in :func:`one_direction_verdict`: what a smooth
+    forward leaves there falls with the step.
+    THE BREAKAGE THIS PREVENTS (20 Dec 2026, a model made for the test): one that answers 1.6 of the prediction upward and 0.4
+    downward has the centred ratio 1.000 at every size, and the door offered its gradient as AGREES TO FIRST ORDER with a share of
+    100 %, for an edit that gets 160 % or 40 % of it."""
+    from woof.ad import gates as G
+    asym, deriv = res.extra.get("asymmetry"), abs(float(res.derivative))
+    if not asym or not deriv:
+        return None
+    net = {k: float(asym[k]) - float(res.floor or 0.0) / (res.sizes[k] * deriv) for k in range(i0, i1 + 1)}
+    if sum(v <= G.FIRST_ORDER_STEADY for v in net.values()) >= 2:
+        return None
+    k = min(net, key=net.get)
+    return (f"the centred difference is inside the bar at h {res.sizes[i0]:g} to {res.sizes[i1]:g}, but the change up and the change "
+            f"down differ there: at h {res.sizes[k]:g}, where they lie closest, one gets {res.ratios[k] + asym[k]:.3f} of the prediction "
+            f"and the other {res.ratios[k] - asym[k]:.3f}, so the forward has no one derivative at these sizes")
+
+
 def _agrees(res, bar: float) -> tuple[str, str] | None:
     """(AGREES, its sentence) when ``res`` has an agreement inside the bar that no finer resolved size contradicts;
     (FAIL or NOT JUDGEABLE, why) when one does (:func:`contradicted`); else None."""
@@ -406,6 +429,9 @@ def _agrees(res, bar: float) -> tuple[str, str] | None:
     against = contradicted(res, res.sizes.index(doc["h_smallest"]), bar)
     if against:
         return against
+    one_way = answers_one_way(res, res.sizes.index(doc["h_largest"]), res.sizes.index(doc["h_smallest"]))
+    if one_way:
+        return NOT_JUDGEABLE, one_way
     head = (f"the centred difference is within {bar:g} of the derivative at {doc['sizes']} consecutive sizes "
             f"(h {doc['h_largest']:g} to {doc['h_smallest']:g}): centred ratio {doc['ratio_min']:.6f} to "
             f"{doc['ratio_max']:.6f}, mean {doc['ratio_mean']:.6f}")

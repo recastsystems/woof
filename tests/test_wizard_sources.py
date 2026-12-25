@@ -109,7 +109,9 @@ def _emit(tmp_path: Path, source: str, *extra: str,
         licence_args = ["--accept-licence", (row.get("weights") or {}).get("licence", "unresolved weight licence")]
     rc = cli_main([
         "domain", f"--point={lat:.4f},{lon:.4f}", "--card", extra_card,
-        "--root-dx", "3", "--hours", hours, "--source", source,
+        # The row's own spelling: a model's plain name (rap) is read at this
+        # door as its finest grid for the date (tests/test_plain_source_names.py).
+        "--root-dx", "3", "--hours", hours, "--source", registry.written_source_name(source),
         "--cycle", cycle, "--out", str(out), *licence_args,
         *source_parameter_args(source), *_start_args(source), *extra])
     return rc, out
@@ -269,7 +271,7 @@ def test_routed_source_prints_a_runnable_fetch_next_step(
         assert not args.dry_run
         assert f"{line} --dry-run" in printed
     else:
-        assert f"woof fetch --source {source} " in printed
+        assert f"woof fetch --source {registry.written_source_name(source)} " in printed
     assert "has no download route" not in printed, printed
     assert config["fetch"]["source"] == source
 
@@ -368,6 +370,7 @@ def test_printed_chain_parses_with_matching_acquisition(
     """Every printed fetch reaches transport, including local-source supplements."""
     import shlex
     from woof.cli import build_parser
+    from woof.source_adapters import default_edge_interval_seconds
 
     _stop_at_remote_acquisition(monkeypatch)
 
@@ -385,7 +388,9 @@ def test_printed_chain_parses_with_matching_acquisition(
     assert experiment_from_text(text, source=str(out)).run_seconds == 21600.0
     namelists = sorted(out.parent.glob("*.namelist.wps"))
     assert namelists, f"{source} emitted no namelist.wps"
-    declared = int(source_forcing_interval_seconds(source))
+    # The spacing the printed fetch takes: hourly where the source is published hourly.
+    declared = int(default_edge_interval_seconds(source, start_hour=0, hours=6)
+                   or source_forcing_interval_seconds(source))
     assert f" interval_seconds = {declared},\n" in namelists[0].read_text(encoding="utf-8")
     expected_fetch = (source in _sources_with_public_bytes()
                       or source in _local_input_source_ids())
@@ -816,8 +821,11 @@ def test_declared_conus_window_reproduces_the_native_grid_envelope():
     window = source_coverage_window("hrrr")
     assert isinstance(window, LambertGridWindow)
     assert window.envelope() == hrrr_coverage_envelope()
-    # RRFS is HRRR's successor on HRRR's measured-identical grid.
-    assert source_coverage_window("rrfs") is window
+    # RRFS's post writes the grid HRRR's header names, on the header's sphere;
+    # HRRR's own cells are on WRF's 6,370 km sphere.
+    from dataclasses import replace
+    assert window.earth_radius_m == 6370000.0
+    assert source_coverage_window("rrfs") == replace(window, earth_radius_m=6371229.0)
 
 
 def test_fetch_and_wizard_read_one_coverage_definition():

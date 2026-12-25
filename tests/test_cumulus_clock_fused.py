@@ -133,3 +133,31 @@ def test_fused_clock_is_bitwise_the_array_expressions(monkeypatch, land,
     # and some held columns kept their rates.
     expired = cp.asnumpy(reference.cu_rates["rthcuten"])[0] == 0.0
     assert expired.any() and not expired.all()
+
+
+@pytest.mark.gpu
+@requires_gpu
+def test_the_card_counts_the_convective_rain_radiation_reads(monkeypatch):
+    """THE BREAKAGE THIS PREVENTS: GFDL radiation (99) forms convective cloud cover from CUPPT, the convective rain
+    since its last call.  The one-launch clock every card run takes did not add to it, so a column under a
+    thunderstorm kept the cover of a column without rain (0.1 where 85 mm a day gives 1.0)."""
+    cp = pytest.importorskip("cupy")
+    from woof.core import cumulus_clock
+
+    dt = 60.0
+    pratec, nca, surface, volumes = _inputs(np.random.default_rng(3), 16, 12, 5, dt)
+    pratec = np.abs(np.random.default_rng(4).standard_normal(pratec.shape)).astype(np.float32) * np.float32(1.0e-3)
+    nca = np.full_like(nca, 1.0e30)                                       # raining throughout
+    cfg = run_config_fake(dt=dt, clock_dt=0.0, cu_physics=1, cudt_minutes=5.0)
+    driver = _driver(cp, pratec, nca, surface, volumes, land=False, coupled=())
+    driver.fields["cuppt"] = cp.zeros(pratec.shape, dtype=cp.float32)
+    launches, real = [], cumulus_clock.advance
+    monkeypatch.setattr(cumulus_clock, "advance", lambda **k: (launches.append(1), real(**k))[1])
+    before = cp.asnumpy(driver.rainc).astype(np.float64)
+    for _ in range(30):
+        driver._advance_cumulus_clock(SimpleNamespace(elapsed_seconds=0.0), cfg)
+    assert len(launches) == 30, "the card's own route"
+    fallen = cp.asnumpy(driver.fields["cuppt"]).astype(np.float64) * 1000.0
+    assert fallen.max() > 0.0
+    np.testing.assert_allclose(fallen, cp.asnumpy(driver.cu_pratec).astype(np.float64) * dt * 30, rtol=1.0e-5)
+    np.testing.assert_allclose(cp.asnumpy(driver.rainc) - before, fallen, atol=1.0e-3 * max(1.0, fallen.max()))

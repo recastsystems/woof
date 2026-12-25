@@ -245,6 +245,7 @@ TEMPO_HDN inline void check_over_depletion_cloud_only(const TempoParams& P, cons
         ratio = rate_max / sump;
         T.prr_wau[k] *= ratio;
         T.pri_wfz[k] *= ratio;
+        if (C.rain_snow_closed_flag) T.pnr_wau[k] *= ratio;
       }
     }
     if (l_qi[k]) {
@@ -414,9 +415,10 @@ _PHASEB_ORIG = """  do_micro = tempo_any(W.l_qc, nz) || tempo_any(W.l_qr, nz) ||
 
   check_over_depletion(P, C, nz, W.rho, W.temp, W.qvsi, W.qv, W.l_qc, W.rc, W.l_qi, W.ri, W.l_qr,
                        W.rr, W.l_qs, W.rs, W.l_qg, W.rg, W.l_qh, W.rh, T);
-  sum_tendencies(P, nz, W.rho, W.temp, W.idx_bg, W.lvap, W.ocp, T, W.tten, W.qvten, W.qcten,
+  sum_tendencies(P, C, nz, W.rho, W.temp, W.idx_bg, W.lvap, W.ocp, T, W.tten, W.qvten, W.qcten,
                  W.ncten, W.qiten, W.niten, W.qsten, W.qrten, W.nrten, W.qgten, W.ngten, W.qbten,
                  W.qhten);
+  if (C.rain_snow_closed_flag) collected_cloud_fusion_heat(P, nz, W.rho, W.temp, W.ocp, T, W.tten);
 
   for (int k = 1; k <= nz; ++k) {
     W.temp[k] = t1d[k] + W.tten[k] * C.global_dt;
@@ -519,9 +521,10 @@ _PHASEB_ARWEN = """  const bool any_qc0 = tempo_any(W.l_qc, nz);
     }
     check_over_depletion(P, C, nz, W.rho, W.temp, W.qvsi, W.qv, W.l_qc, W.rc, W.l_qi, W.ri, W.l_qr,
                          W.rr, W.l_qs, W.rs, W.l_qg, W.rg, W.l_qh, W.rh, T);
-    sum_tendencies(P, nz, W.rho, W.temp, W.idx_bg, W.lvap, W.ocp, T, W.tten, W.qvten, W.qcten,
+    sum_tendencies(P, C, nz, W.rho, W.temp, W.idx_bg, W.lvap, W.ocp, T, W.tten, W.qvten, W.qcten,
                    W.ncten, W.qiten, W.niten, W.qsten, W.qrten, W.nrten, W.qgten, W.ngten, W.qbten,
                    W.qhten);
+    if (C.rain_snow_closed_flag) collected_cloud_fusion_heat(P, nz, W.rho, W.temp, W.ocp, T, W.tten);
     for (int k = 1; k <= nz; ++k) {
       W.temp[k] = t1d[k] + W.tten[k] * C.global_dt;
       tempc = W.temp[k] - t0;
@@ -774,7 +777,10 @@ _FINAL_GH_ARWEN = """  if (!cloud_only_phaseb) {
 _RECOMB_GH_ORIG = """  for (int k = 1; k <= nz; ++k) {
     if (W.l_qh[k]) {
       qg1d[k] = qg1d[k] + W.qh1d[k];
-      if (W.ngten[k] >= 0.0f) ng1d[k] = ng1d[k] + W.nh[k] / W.rho[k];
+      // gpuwm closed (rain_snow_closed_flag): the hail's particles always come back with its mass.
+      // Upstream returns them only when the graupel number did not fall in this call, so a rounding-size
+      // loss drops them and leaves the hail's mass on the few graupel particles that remain.
+      if (C.rain_snow_closed_flag || W.ngten[k] >= 0.0f) ng1d[k] = ng1d[k] + W.nh[k] / W.rho[k];
       qb1d[k] = qb1d[k] + W.qh1d[k] * PS(meters3_to_liters) / PA1(rho_g, nrhg);
     }
   }
@@ -786,7 +792,7 @@ _RECOMB_GH_ARWEN = """  if (!cloud_only_phaseb) {
     for (int k = 1; k <= nz; ++k) {
       if (W.l_qh[k]) {
         qg1d[k] = qg1d[k] + W.qh1d[k];
-        if (W.ngten[k] >= 0.0f) ng1d[k] = ng1d[k] + W.nh[k] / W.rho[k];
+        if (C.rain_snow_closed_flag || W.ngten[k] >= 0.0f) ng1d[k] = ng1d[k] + W.nh[k] / W.rho[k];
         qb1d[k] = qb1d[k] + W.qh1d[k] * PS(meters3_to_liters) / PA1(rho_g, nrhg);
       }
     }
@@ -850,10 +856,10 @@ _COND_EVAP_ARWEN = """  thermo_vars_post_phaseb(P, nz, W.qv, W.temp, W.pres, W.r
 
   // cloud condensation (exact skip of re-check & thermo when prw_vcd == 0 everywhere; sedi-only thermo when !l_qr)
   const bool has_qr_evap = tempo_any(W.l_qr, nz);
+  bool any_vcd = false;
   if (!C.turn_off_micro_flag && C.cloud_condensation_flag) {
     cloud_condensation(P, C, nz, W.rho, W.temp, w1d, W.ssatw, W.lvap, W.tcond, W.diffu, W.lvt2,
                        nwfa1d, W.nwfa, ncsave, W.qv, W.qvs, W.l_qc, W.rc, W.nc, T);
-    bool any_vcd = false;
     for (int k = 1; k <= nz; ++k) {
       float pv = T.prw_vcd[k];
       float pn = T.pnc_wcd[k];
@@ -886,7 +892,8 @@ _COND_EVAP_ARWEN = """  thermo_vars_post_phaseb(P, nz, W.qv, W.temp, W.pres, W.r
     }
   }
 
-  // rain evaporation (exact skip when l_qr is false everywhere, and sedi-only thermo after)
+  // rain evaporation (exact skip when l_qr is false everywhere, and sedi-only thermo after).  The rain is weighed
+  // again after condensation too: the heating thinned the air, and rain kept at the density of before it falls too fast.
   if (!C.turn_off_micro_flag && has_qr_evap) {
     rain_evaporation(P, C, nz, W.rho, W.temp, W.ssatw, W.lvap, W.tcond, W.diffu, W.vsc2, W.rhof2,
                      W.qv, W.qvs, W.l_qr, W.rr, W.nr, W.ilamr, T);
@@ -901,7 +908,7 @@ _COND_EVAP_ARWEN = """  thermo_vars_post_phaseb(P, nz, W.qv, W.temp, W.pres, W.r
       W.nwfaten[k] = W.nwfaten[k] + pn;
       W.tten[k] = W.tten[k] - W.lvap[k] * W.ocp[k] * pr;
     }
-    if (any_rev) {
+    if (any_rev || any_vcd) {
       tempo_copy(W.T._xrx, qr1d, nz);
       tempo_copy(W.T._xnx, nr1d, nz);
       rain_check_and_update(P, C, nz, W.rho, W.l_qr, W.T._xrx, W.T._xnx, W.rr, W.nr, W.qrten, W.nrten, W.ilamr, W.mvd_r);
@@ -1263,10 +1270,10 @@ TEMPO_HDN inline void tempo_main_column_cloud(const TempoParams& P, const TempoC
   thermo_vars_post_phaseb(P, nz, W.qv, W.temp, W.pres, W.rho, W.rhof, W.rhof2, W.qvs, W.ssatw,
                           W.diffu, W.visco, W.vsc2, W.ocp, W.lvap, W.tcond, W.lvt2);
   const bool has_qr_evap = new_qr && tempo_any(W.l_qr, nz);
+  bool any_vcd = false;
   if (!C.turn_off_micro_flag && C.cloud_condensation_flag) {
     cloud_condensation(P, C, nz, W.rho, W.temp, w1d, W.ssatw, W.lvap, W.tcond, W.diffu, W.lvt2,
                        nwfa1d, W.nwfa, ncsave, W.qv, W.qvs, W.l_qc, W.rc, W.nc, T);
-    bool any_vcd = false;
     for (int k = 1; k <= nz; ++k) {
       float pv = T.prw_vcd[k], pn = T.pnc_wcd[k];
       if (pv != 0.0f || pn != 0.0f) any_vcd = true;
@@ -1301,7 +1308,7 @@ TEMPO_HDN inline void tempo_main_column_cloud(const TempoParams& P, const TempoC
       W.qrten[k] -= pr; W.qvten[k] += pr; W.nrten[k] -= pn; W.nwfaten[k] += pn;
       W.tten[k] -= W.lvap[k] * W.ocp[k] * pr;
     }
-    if (any_rev) {
+    if (any_rev || any_vcd) {
       tempo_copy(W.T._xrx, qr1d, nz);
       tempo_copy(W.T._xnx, nr1d, nz);
       rain_check_and_update(P, C, nz, W.rho, W.l_qr, W.T._xrx, W.T._xnx, W.rr, W.nr, W.qrten, W.nrten, W.ilamr, W.mvd_r);
@@ -1313,6 +1320,8 @@ TEMPO_HDN inline void tempo_main_column_cloud(const TempoParams& P, const TempoC
       thermo_vars_sedi_only(P, nz, W.qv, W.temp, W.rho, W.rhof, W.visco, W.ocp, W.lvap);
     }
   }
+
+  fall_on_host_mass(P, C, nz, W, t1d, qv1d, qc1d, qi1d, qs1d, qg1d);
 
   // Sedimentation: rain/snow only if newly autoconverted, plus ice and cloud
   int ktop_sedi = 1, substeps_sedi = 1;
@@ -1607,7 +1616,7 @@ extern "C" __global__ void tempo_arwen_exner_f32(
 _ARWEN_ALIAS_RE = re.compile(r"\bW\.(" + "|".join(_PHASE_CD_ALIASES) + r")\b")
 
 
-def kernel_source(directory: Path) -> str:
+def kernel_source(directory: Path, snow_moments: str = "upstream") -> str:
     """The expanded source of this module's kernels from TEMPO's headers in ``directory``."""
     directory = Path(directory)
     directory = directory.resolve()
@@ -1621,7 +1630,7 @@ def kernel_source(directory: Path) -> str:
             seen.add(path)
             text = path.read_text(encoding="utf-8")
             if path.parent == directory:
-                text = _tf._float_header(text, path.name)
+                text = _tf._float_header(text, path.name, snow_moments)
                 for pat, rep in _FP32_LIBM_SUBS:
                     text = pat.sub(rep, text)
                 if path.name == "tempo_common.cuh":
@@ -1705,17 +1714,18 @@ def kernel_source(directory: Path) -> str:
             return expand(text, path.parent)
         return _tr._QUOTED_INCLUDE.sub(one, source)
 
-    return expand(_ARWEN_KERNEL_MAIN, directory)
+    from woof.core.pass_bound import bounded
+    return bounded(expand(_ARWEN_KERNEL_MAIN, directory))
 
 
 _ARWEN_MOD_CACHE: dict[tuple, cp.RawModule] = {}
 
 
-def _compile(directory: Path, nz_max: int) -> cp.RawModule:
-    key = (int(cp.cuda.Device().id), str(directory.resolve()), int(nz_max))
+def _compile(directory: Path, nz_max: int, snow_moments: str = "upstream") -> cp.RawModule:
+    key = (int(cp.cuda.Device().id), str(directory.resolve()), int(nz_max), snow_moments)
     mod = _ARWEN_MOD_CACHE.get(key)
     if mod is None:
-        source = kernel_source(directory)
+        source = kernel_source(directory, snow_moments)
         options = ("-std=c++17", f"-I{directory.resolve()}", f"-DTEMPO_NZ_MAX={int(nz_max)}", "-DTEMPO_GEN=325",
                    "-DTEMPO_FAST_FLOAT=1", "-DTEMPO_DEFER_ZERO=1")
         mod = cp.RawModule(code=source, options=options)
@@ -1745,7 +1755,7 @@ class ArwenPlusTempoRuntime(_tr.TempoRuntime):
         if self.version != "v3.2.5" or not self.fast_float or self.mixed:
             self._arwen_ready = False
             return
-        self._arwen_mod = _compile(self._directory, self.nz_max)
+        self._arwen_mod = _compile(self._directory, self.nz_max, self.snow_moments)
         self._ak_sizes = self._arwen_mod.get_function("tempo_arwen_sizes")
         self._ak_classify = self._arwen_mod.get_function("tempo_arwen_classify_dry2")
         self._ak_prefix = self._arwen_mod.get_function("tempo_arwen_prefix2")
@@ -1827,21 +1837,25 @@ class ArwenPlusTempoRuntime(_tr.TempoRuntime):
         ))
 
     def _can_use_arwen_fast(self, fields, cfg, exner, eff_out, skip_coldiag) -> bool:
+        why = None
         if not self._arwen_ready:
-            return False
-        if self.first_call:
-            return False
-        if exner is None or not skip_coldiag or eff_out is None:
-            return False
-        if cfg.surface_emission_before:
-            return False
-        if not (cfg.aerosolaware and cfg.hailaware):
-            return False
-        for k in _tr.STATE_FIELDS:
-            a = fields.get(k)
-            if a is None or a.dtype != np.float32 or not a.flags.c_contiguous:
-                return False
-        return True
+            why = "its kernels were not built on this card"
+        elif self.first_call:
+            why = "the first call only, which seeds the number concentrations"
+        elif exner is None or not skip_coldiag or eff_out is None:
+            why = "this caller asks for column diagnostics or gives no Exner function or effective radii"
+        elif not (cfg.aerosolaware and cfg.hailaware):
+            why = f"aerosolaware = {cfg.aerosolaware}, hailaware = {cfg.hailaware} (it holds both on)"
+        else:
+            bad = [k for k in _tr.STATE_FIELDS if fields.get(k) is None or fields[k].dtype != np.float32
+                   or not fields[k].flags.c_contiguous]
+            if bad:
+                why = "these fields are not contiguous binary32 arrays: " + ", ".join(bad)
+        if why is None:
+            return True
+        from woof.core.regional_speed import note_slow_path
+        note_slow_path("ARWEN_PLUS_TEMPO", why)
+        return False
 
     def step(self, fields, dt, cfg=_tr.TempoConfig(), *, exner=None, surface_emission=None,
              qc_bl=None, fraction_bl=None, eff_out=None, refl_out=None, skip_coldiag=False,
@@ -1860,7 +1874,7 @@ class ArwenPlusTempoRuntime(_tr.TempoRuntime):
                 self.batch = batch
                 if first and transient_block is not None:
                     from woof.core import column_scratch
-                    column_scratch._ARENA.pop(cp.cuda.runtime.getDevice(), None)
+                    column_scratch.release(cp.cuda.runtime.getDevice())
                     cp.get_default_memory_pool().free_all_blocks()
 
         nz, ny, nx = fields["p"].shape
@@ -1872,6 +1886,9 @@ class ArwenPlusTempoRuntime(_tr.TempoRuntime):
         null_ptr = np.uint64(0)
         refl_arg = refl_out if refl_out is not None else null_ptr
         emis_arg = surface_emission if surface_emission is not None else null_ptr
+        # The surface emission is added once: in pack, before the column physics (surface_emission_before, the HRRR
+        # start's order), or in unpack, after it.  The classifier adds it to a dry column, which reaches neither.
+        before_arg, after_arg = (emis_arg, null_ptr) if cfg.surface_emission_before else (null_ptr, emis_arg)
         qc_bl_arg = qc_bl if (cfg.ml_for_bl_nc and qc_bl is not None) else null_ptr
         fr_bl_arg = fraction_bl if (cfg.ml_for_bl_nc and fraction_bl is not None) else null_ptr
 
@@ -1891,7 +1908,7 @@ class ArwenPlusTempoRuntime(_tr.TempoRuntime):
         ctx["max_hail_diameter_flag"] = int(cfg.max_hail_diameter)
         ctx["first_call_main"] = int(self.first_call)
         self.limiter = _tr.rain_snow_limiter(cfg.rain_snow_limiter, self.host_constants)
-        ctx["rain_snow_closed_flag"] = _tr._CLOSED_FLAG[self.limiter]
+        ctx["rain_snow_closed_flag"] = _tr.closed_flag(self.limiter, self.host_constants)
         ctx["hailhyperaware_flag"] = int(cfg.hailaware and cfg.hailhyperaware)
         ctx["diagnostic_aerosols_flag"] = 0
 
@@ -1939,7 +1956,7 @@ class ArwenPlusTempoRuntime(_tr.TempoRuntime):
                 self._ak_pack((blk,), (tpb,), (
                     f_t, f_p, f_w, f_dz, f_qv, f_qc, f_qr, f_qi, f_qs, f_qg,
                     f_ni, f_nr, f_nc, f_nwfa, f_nifa, f_ng, f_qb,
-                    exner, null_ptr, dt_f32,
+                    exner, before_arg, dt_f32,
                     np.int32(nz), np.int32(ncol), np.int32(c0), np.int32(n),
                     self._ag_meta, self._ag_perm, cols_buf,
                 ))
@@ -1970,7 +1987,7 @@ class ArwenPlusTempoRuntime(_tr.TempoRuntime):
                 self._ak_unpack((blk,), (tpb,), (
                     f_t, f_qv, f_qc, f_qr, f_qi, f_qs, f_qg,
                     f_ni, f_nr, f_nc, f_nwfa, f_nifa, f_ng, f_qb,
-                    exner, emis_arg, dt_f32,
+                    exner, after_arg, dt_f32,
                     aero_i, hail_i,
                     np.int32(nz), np.int32(ncol), np.int32(c0), np.int32(n),
                     self._ag_meta, self._ag_perm, cols_buf, work_buf,

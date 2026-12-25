@@ -17,6 +17,10 @@ from pathlib import Path
 
 import numpy as np
 
+from .. import almanac_sun, gases_for_date, ice_size_v842
+from .. import thompson_start_sizes
+from . import mynn_start_cover, nssl_start_sizes, tempo_start_sizes
+
 CLOUD_SCHEMES = ("cld_incidence", "cld_fraction", "cld_fraction_thompson",
                  "cld_fraction_mynn", "cld_tempo")
 RADIUS_SCHEMES = ("mp_thompson", "mp_thompson_aerosols", "mp_wsm6",
@@ -63,7 +67,11 @@ extern "C" __global__ void cloud_from(int nc,int nz,float len,int mynn,int step,
     int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc*nz)return;
     qv[i]=v[i];qc[i]=c[i];qi[i]=ice[i];qs[i]=snow[i];float frac=0.f;
     if(mynn) {
-        if(step>0) {if(bl[i]>.001f)frac=bl[i];}
+        if(step>0) {
+            if(bl[i]>.001f)frac=bl[i];
+            // Correct mode RC2 (mynn == 2): the resolved cloud where MYNN has none, with the thresholds of the next arm.
+            else if(mynn==2&&(c[i]>1.e-6f||ice[i]>1.e-9f||snow[i]>1.e-8f))frac=1.f;
+        }
         else if(c[i]>1.e-6f||ice[i]>1.e-9f||snow[i]>1.e-8f)frac=1.f;
     }
     if(gfl&&cu[i]>.001f)frac=fminf(1.f,FADD(frac,cu[i]));
@@ -117,7 +125,8 @@ def _module_on(device: int, eot_day_offset=1.0, eot_second_sine=0.04089):
     solar_source = CUDA_SOURCE.replace('FSUB(julian,1.f)', f'FSUB(julian,{eot_day_offset}f)')
     solar_source = solar_source.replace('.04089f', f'{eot_second_sine}f')
     source += (root / "glibc_trig_flt32.cuh").read_text() + solar_source
-    binary, _ = compiler.compile_using_nvrtc(source, options=_hex_numerics.options(CUDA_OPTIONS),
+    from ..binary32_source import default_text
+    binary, _ = compiler.compile_using_nvrtc(default_text(source), options=_hex_numerics.options(CUDA_OPTIONS),
         arch=_compilation_target(device, xp=_cp()))
     with _cp().cuda.Device(device):
         module = function.Module()
@@ -168,8 +177,11 @@ def angles_to_degrees(radians, degrad):
 def driver_cloudiness(*, scheme, itimestep, convection_scheme, qv, qc, qi, qs,
         t, pres, pres_hyd, rho, meshDensity, xland, len_disp, f_qc, f_qi,
         cldfrac_bl=None, qc_bl=None, qi_bl=None, cldfrac_cu=None,
-        qc_cu=None, qi_cu=None):
+        qc_cu=None, qi_cu=None, resolved_cloud=False):
     """RRFS MPAS-Model-rrfs/src/core_atmosphere/physics/mpas_atmphys_driver_cloudiness.F:141-370,508-577 @ 1d6e370e.
+
+    ``resolved_cloud`` is RC2 (correct mode): cloud fraction 1 where the grid holds condensate over the fork's own
+    first-call thresholds and MYNN's fraction is zero.  False is native's.
 
     cld_tempo deliberately follows the pinned default arm: cf=0, unchanged
     condensates, then optional GFL handling. No TEMPO cloud law is invented.
@@ -199,7 +211,7 @@ def driver_cloudiness(*, scheme, itimestep, convection_scheme, qv, qc, qi, qs,
     out = {n: cp.empty_like(qv) for n in ("qvrad","qcrad","qirad","qsrad","cldfrac")}
     out.update(dx=cp.empty(nc,cp.float32), xland=cp.empty(nc,cp.float32))
     _launch("cloud_from", nc*nz, (np.int32(nc),np.int32(nz),np.float32(len_disp),
-        np.int32(mynn),np.int32(itimestep),np.int32(gfl),meshDensity,xland,
+        np.int32(2 if mynn and resolved_cloud else mynn),np.int32(itimestep),np.int32(gfl),meshDensity,xland,
         *profiles[:4],cldfrac_bl if mynn else null,cldfrac_cu if gfl else null,
         out["dx"],out["xland"],out["qvrad"],out["qcrad"],out["qirad"],
         out["qsrad"],out["cldfrac"]))
@@ -257,6 +269,12 @@ def shortwave_class(*, eot_day_offset=1.0, eot_second_sine=0.04089):
     """
     from ..rrtmg_sw_v842 import MPASShortwave, PROFILE_OUTPUTS
 
+    def fork_minutes(julian):
+        """The equation of time ``rrfs_eot`` adds in this table row's kernel, minutes."""
+        day = 2.0 * np.pi * (float(julian) - eot_day_offset) / 365.0
+        return 229.18 * (0.000075 + 0.001868 * np.cos(day) - 0.032077 * np.sin(day)
+                         - 0.014615 * np.cos(2.0 * day) - eot_second_sine * np.sin(2.0 * day))
+
     class RRFSShortwave(MPASShortwave):
         """RRFS MPAS-Model-rrfs/src/core_atmosphere/physics/physics_wrf/module_ra_rrtmg_sw.F:10026-10674 @ 1d6e370e."""
 
@@ -284,6 +302,20 @@ def shortwave_class(*, eot_day_offset=1.0, eot_second_sine=0.04089):
             result = super().driver_controls(configs,curr_julday=curr_julday,**kwargs)
             result["julian"] = np.float32(curr_julday)
             return result
+
+        @staticmethod
+        def almanac_controls(calendar, corrections):
+            """SW1 (correct mode): the almanac's declination and sunlight, and its equation of time in place of the
+            kernel's own, carried by the start hour (the kernel reads ``gmt`` for the hour angle only).  SW2: the
+            year's carbon dioxide."""
+            carbon = gases_for_date.co2(calendar["year"], corrections, "SW2")
+            gas = {} if carbon is None else {"co2": carbon}
+            if "SW1" not in (corrections or ()):
+                return gas
+            julian = calendar["curr_julday"]
+            declination, minutes, sunlight = almanac_sun.sun(julian, calendar["year"])
+            return dict(gas, declin=np.float32(declination), solcon=np.float32(sunlight),
+                        gmt=np.float32(float(calendar["gmt"]) + (minutes - fork_minutes(julian)) / 60.0))
 
         def radiation_sw_from_MPAS(self, fields, surface, p8w, t8w, *, lat_cell,
                 lon_cell, microp_scheme, config_microp_re,
@@ -326,8 +358,11 @@ def shortwave_class(*, eot_day_offset=1.0, eot_second_sine=0.04089):
     return RRFSShortwave
 
 
-#: Correct mode: the fork correction this module carries (woof.hex.mpasphys.rrfs.fork_corrections).
-CORRECTIONS = ("RC1",)
+#: Correct mode: the fork corrections this module carries (woof.hex.mpasphys.rrfs.fork_corrections), the cloudiness
+#: slot's and the shortwave slot's.
+CORRECTIONS = ("RC1", "RC2", "RC3", "RC4")
+SHORTWAVE_CORRECTIONS = ("SW1", "SW2", "SW3", "SW4", "SW5")
+LONGWAVE_CORRECTIONS = ("LW1", "LW2")
 
 
 def cloud_step(call, pools):
@@ -338,13 +373,26 @@ def cloud_step(call, pools):
     takes MYNN's cloud fraction before MYNN has run once, zero everywhere, and the whole first radiation interval is
     clear sky.  RC1 (correct mode) hands that first call of a fresh start the fork's own first-call branch.  A
     restart or a DA-cycled start keeps native's word (its carried cldfrac_bl is MYNN's), as does every later call;
-    a hex checkpoint continuation runs on the straight run's clock, so its itimestep is never 1.
+    a hex checkpoint continuation runs on the straight run's clock, so its itimestep is never 1.  A call before which
+    RC4 formed MYNN's cover of this very air (mynn_start_cover) reads that cover.
     """
     step = pools["itimestep"]
+    if pools.get("start_cover") is not None:
+        return step
     if (call.scheme == "cld_fraction_mynn" and "RC1" in (getattr(call, "corrections", None) or ())
             and step == 1 and pools.get("fresh_start", False)):
         return 0
     return step
+
+
+#: Whose sizes of the start state the first radiation call reads (RC3), by microphysics.
+START_SIZES = {"mp_tempo": tempo_start_sizes, "mp_nssl2m": nssl_start_sizes,
+               "mp_thompson": thompson_start_sizes, "mp_thompson_aerosols": thompson_start_sizes}
+
+
+def start_sizes(options):
+    """The row of this run's microphysics, or None."""
+    return START_SIZES.get(str(options["config_microp_scheme"]).strip())
 
 
 def cloudiness_slot(call):
@@ -352,6 +400,11 @@ def cloudiness_slot(call):
     from .. import radshared_v842 as shared
     pools = call.pools
     nc = int(pools["nCellsSolve"])
+    # RC3: radiation reads the microphysics' particle sizes, and no microphysics has run before its first call.
+    if pools.get("start_sizes") is not None:
+        start_sizes(call.options).fill(pools["start_sizes"], pools["prepared"], nc)
+    # RC4: no boundary layer has run on this air either; its cover, not the one of the air before an analysis.
+    mynn_start_cover.fill(pools.get("start_cover"), pools["prepared"], pools["sfc_input"]["xland"], nc)
     profiles = {n:shared._from_public(pools["prepared"][n],nc) for n in
         ("qv","qc","qi","qs","t","pres","pres_hyd","rho")}
     diag = pools["diag_physics"]
@@ -367,7 +420,9 @@ def cloudiness_slot(call):
         convection_scheme=convection_scheme,**profiles,**extra,
         meshDensity=pools["mesh"]["meshDensity"][:nc],xland=pools["sfc_input"]["xland"][:nc],
         len_disp=pools["len_disp"] if "len_disp" in pools else call.options["config_len_disp"],
-        f_qc=pools["f_qc"],f_qi=pools["f_qi"])
+        f_qc=pools["f_qc"],f_qi=pools["f_qi"],
+        # RC2: MYNN clears its cloud fraction above its tropopause; the resolved cloud there stays in the radiation.
+        resolved_cloud="RC2" in (getattr(call, "corrections", None) or ()))
     shared._to_public(out["cldfrac"],diag["cldfrac"])
     for name, target in pools.get("radiation_carriers", {}).items():
         if target.ndim == 1:
@@ -391,7 +446,7 @@ def shortwave_slot(call):
     surface.update({n:sfc[n][:nc] for n in ("snow","xice","xland")})
     options = dict(sounding["controls"])
     pin = pools["atm_input"]["pin"]
-    ozone = diag["o3clim"][:,:nc] if options["o3input"] == 2 else engine.cp.empty((0,nc),engine.cp.float32)
+    ozone = diag["o3clim"][:,:nc] if options["o3input"] >= 2 else engine.cp.empty((0,nc),engine.cp.float32)
     options.update(pin=pin,o3clim=ozone)
     from ..mcica_seed_rule import held as _held_seed
     # config_radt_mcica_seed = 'cell' only: the solve cells' global indices and the call's time step.
@@ -430,6 +485,7 @@ def bind_native_pools(provider, call):
     if slot is not None:
         return {"_resident_radiation_slot": slot}
     if call.slot == "cloudiness":
+        sized = start_sizes(call.options)
         dims = provider.session.layout.dimensions
         nz, nc = int(dims["nVertLevels"]), int(dims["nCellsSolve"])
         shared = getattr(provider, "radshared_rrfs_state", None)
@@ -442,14 +498,16 @@ def bind_native_pools(provider, call):
             carriers.update({name:provider.prepared(name+"_p")[:nz] for name in ("qcbl","qibl")})
         if call.options["config_convection_scheme"].strip() == "cu_grell_freitas_li":
             carriers.update({name:provider.prepared(name+"_p")[:nz] for name in ("qccu","qicu")})
+        # RC1 (cloud_step): neither a restart nor a DA-cycled start, as MYNN-SFC's cold-start test reads it.
+        analysis = bool(provider["configs"]["config_do_DAcycling"])
+        fresh_start = not (analysis or bool(provider["configs"]["config_do_restart"]))
         return {"prepared": {name:provider.prepared(name+"_p")[:nz] for name in
             ("qv","qc","qi","qs","t","pres","pres_hyd","rho")},
             "mesh":provider["mesh"], "sfc_input":provider["sfc_input"],
             "diag_physics":provider["diag_physics"], "nCellsSolve":nc,
-            "itimestep":call.itimestep,
-            # RC1 (cloud_step): neither a restart nor a DA-cycled start, as MYNN-SFC's cold-start test reads it.
-            "fresh_start":not (bool(provider["configs"]["config_do_restart"])
-                               or bool(provider["configs"]["config_do_DAcycling"])),
+            "itimestep":call.itimestep, "start_sizes":None if sized is None else sized.bind(provider, call),
+            "fresh_start":fresh_start,
+            "start_cover":mynn_start_cover.bind(provider, call, fresh_start=fresh_start, analysis=analysis),
             "f_qc":provider["scalar_state"]["f_qc"],
             "f_qi":provider["scalar_state"]["f_qi"], "radshared":shared,
             "radiation_carriers":carriers,
@@ -471,6 +529,9 @@ def bind_native_pools(provider, call):
             "atm_input":_ozone_pool(provider, call), "scalar_state":provider["scalar_state"],
             "nCellsSolve":nc, "icloud":1,
             "julday":provider.native.get_table("mpas_atmphys_manager.julday")[0][()],
+            "co2":gases_for_date.co2(int(provider.native.get_table("mpas_atmphys_manager.year")[0][()]),
+                                     getattr(call, "corrections", ()), "LW1"),
+            "cloud_sizes":ice_size_v842.active(call, ice_size_v842.FORK_LONGWAVE),
             "rrtmg_lw_tables":provider.rrtmg_lw_rrfs_resources,
             "radshared":{name:_from_public(provider.prepared(name+"_p")[:nz],nc)
                 for name in ("qvrad","qcrad","qirad","qsrad")}}
@@ -487,11 +548,15 @@ def bind_native_pools(provider, call):
     sounding.update(p8w=prepared["pres2_hyd_p"][:nz+1], t8w=prepared["t2_p"][:nz+1])
     scalars, constants = provider["scalar_state"], provider["constants"]
     calendar = {name: provider.native.get_table("mpas_atmphys_manager." + name)[0][()]
-                for name in ("curr_julday", "gmt", "julday")}
+                for name in ("curr_julday", "gmt", "julday", "year")}
     controls = engine.driver_controls(call.options, xtime_s=call.time_seconds,
         dt_radtsw=scalars["dt_radtsw"], curr_julday=calendar["curr_julday"],
         degrad=constants["degrad"], dpd=constants["dpd"])
+    from ..rrtmg_sw_v842 import ozone_above
     controls.update(gmt=calendar["gmt"], julday=calendar["julday"], icloud=1)
+    controls.update(engine.almanac_controls(calendar, getattr(call, "corrections", ())),
+                    cloud_sizes=ice_size_v842.active(call, ice_size_v842.FORK_SHORTWAVE),
+                    o3input=ozone_above(controls["o3input"], getattr(call, "corrections", ()), "SW5"))
     controls.update({name: scalars[name] for name in ("has_reqc", "has_reqi", "has_reqs")})
     sounding["controls"] = controls
     microp_scheme = call.options["config_microp_scheme"].strip()
@@ -577,7 +642,8 @@ def longwave_slot(call):
         has_reqc=int(flags["has_reqc"]),has_reqi=int(flags["has_reqi"]),has_reqs=int(flags["has_reqs"]),
         o3input=o3input,pin=pin,ozone=ozone,retain_profiles=False,
         # config_radt_mcica_seed = 'cell' only: the solve cells' global indices and the call's time step.
-        mcica_seed=_held_seed(config,lambda: pools["mesh"]["indexToCellID"][:nc],call.itimestep))
+        mcica_seed=_held_seed(config,lambda: pools["mesh"]["indexToCellID"][:nc],call.itimestep),
+        co2=pools.get("co2"),cloud_sizes=pools.get("cloud_sizes"))
     out = lw.radiation_lw_to_mpas(result)
     for n in lw.FLUX_FIELDS:
         diag["olrtoa" if n=="olr" else n][:nc] = out[n]
@@ -596,6 +662,6 @@ def register_hex_cuda(registry):
     """
     for scheme in CLOUD_SCHEMES:
         registry.register("cloudiness",scheme,"hex-cuda",cloudiness_slot,
-                          corrections=CORRECTIONS if scheme == "cld_fraction_mynn" else ())
-    registry.register("radiation_sw","rrtmg_sw","hex-cuda",shortwave_slot)
-    registry.register("radiation_lw","rrtmg_lw","hex-cuda",longwave_slot)
+                          corrections=CORRECTIONS if scheme == "cld_fraction_mynn" else ("RC3",))
+    registry.register("radiation_sw","rrtmg_sw","hex-cuda",shortwave_slot,corrections=SHORTWAVE_CORRECTIONS)
+    registry.register("radiation_lw","rrtmg_lw","hex-cuda",longwave_slot,corrections=LONGWAVE_CORRECTIONS)

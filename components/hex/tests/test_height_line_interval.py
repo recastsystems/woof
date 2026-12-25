@@ -3,7 +3,7 @@
 THE BREAKAGE THIS PREVENTS (hex 3 km run over Oklahoma, 18 Dec 2026): the 850 hPa map had one thin line every 6 dam and
 no label, so on a flat day it read as a state border. The lines are now every 3 dam at 925, 850 and 700 hPa, 1.5 on a
 map under 800 km across and 0.75 under 350 km, and 6 on a whole-globe map. The level and the view choose, never the
-hour's heights: a flat hour and one with a deep low of the same run have the same lines (engine patch 0059).
+hour's heights: a flat hour and one with a deep low of the same run have the same lines.
 """
 import os
 import subprocess

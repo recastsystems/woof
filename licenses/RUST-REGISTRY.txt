@@ -878,7 +878,7 @@ wrf-core | wrf-core | 0.1.0 | project source (see NOTICE, Vendored Rust crates) 
 writeable-0.6.4 | writeable | 0.6.4 | Unicode-3.0 | LICENSE
 wx-core | wx-core | 0.3.9 | MIT | -
 wx-field | wx-field | 0.3.6 | MIT | -
-wx-math | wx-math | 0.3.6 | MIT | -
+wx-math | wx-math | 0.3.6+arwen | MIT | -
 wx-radar | wx-radar | 0.3.6 | MIT | -
 x11rb-0.13.2 | x11rb | 0.13.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
 x11rb-protocol-0.13.2 | x11rb-protocol | 0.13.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT

@@ -9,7 +9,8 @@ or same-socket pairs, so NVLink pairs on two sockets were staged too.
 Process ranks: ``auto`` is NCCL when there are at least two ranks, each on its own card, every card pair has
 bidirectional peer access (NVLink or PCIe peer) and libnccl loads; otherwise the shared host buffer, as before. Thread
 ranks: NVLink pairs count as ``xgmi`` pairs do (``partition_samehost_transport_v841.choose_copy_paths``). Each
-resolution prints ONE line naming what it chose and why. An explicit ``--samehost-transport`` value, or
+resolution prints ONE line naming what it chose and why. ``peer`` on process ranks resolves as ``auto`` does: NCCL is
+how rank processes copy card to card. An explicit ``--samehost-transport nccl`` or ``staged``, or
 ``WOOF_HEX_PROCESS_TRANSPORT``, is never changed. AMD keeps its own default (RCCL for process ranks).
 """
 
@@ -101,7 +102,7 @@ def process_transport_word(requested: str | None, cards: Sequence[int], *, hip: 
     """The ``process_transport.process_halo_transport`` word for a door policy (auto/peer/staged/nccl).
 
     ``WOOF_HEX_PROCESS_TRANSPORT``, when set, wins as before; ``staged`` is the shared host buffer; ``nccl`` is
-    NCCL; ``auto`` is resolved here on CUDA and left to the transport (RCCL) on AMD."""
+    NCCL; ``auto`` and ``peer`` are resolved here on CUDA and left to the transport (RCCL) on AMD."""
 
     explicit = os.environ.get("WOOF_HEX_PROCESS_TRANSPORT")
     if explicit:
@@ -111,7 +112,7 @@ def process_transport_word(requested: str | None, cards: Sequence[int], *, hip: 
         return "rccl" if hip else "nccl"
     if requested == "staged":
         return "shared"
-    if requested != "auto" or hip:
+    if requested not in ("auto", "peer") or hip:
         return "auto"
     return resolve_process_transport(cards, **resolve)[0]
 

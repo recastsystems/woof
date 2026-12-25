@@ -1417,6 +1417,11 @@ def make_bundle(out: str | Path, *, analysis: str | Path, grid: str | Path, stat
         shutil.copyfile(source, target)
 
     place(analysis, ANALYSIS)
+    # The 2 m temperature an analysis hands on lies in a file beside it (start_two_metre). THE BREAKAGE THIS PREVENTS: the
+    # bundle left it behind, and hour 0 of the forecast showed the model's own 2 m temperature. The reader holds the record
+    # against the state it belongs to, so it is not in the manifest and older readers take the bundle.
+    from .start_two_metre import carry
+    carry(analysis, out / ANALYSIS)
     if background is not None and increment is not None:
         raise _refuse("give the background or a ready increment, not both")
     if background is not None:

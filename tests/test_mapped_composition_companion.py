@@ -110,6 +110,60 @@ def test_the_companion_stacks_only_its_levels_above_the_primary_top():
     assert (CYCLE, "1", "land_fraction") in composed.direct
 
 
+@pytest.mark.parametrize("ascending", [True, False])
+def test_the_companions_heights_go_on_from_the_primarys_top(ascending):
+    """Breakage it prevents: a REFS member's 250 hPa surface lies up to 50 m off the deterministic RRFS's (24 December
+    2026, 00 UTC, member 1). With the companion's own heights above it, the 735 m from 250 to 225 hPa were 7 m rms
+    thicker or thinner than their air is warm, 2.2 K of it, and woof hex's start reads its pressure off them."""
+
+    rd_g = 287.0 / 9.80665
+
+    def column(levels, air, base):   # in balance with its own air, from the ladder's bottom up
+        order = sorted(levels, reverse=True)
+        height = {order[0]: base}
+        for low, high in zip(order, order[1:]):
+            height[high] = height[low] + rd_g * 0.5 * (air(low) + air(high)) * np.log(low / high)
+        return np.stack([np.full((2, 3), height[level]) for level in levels])
+
+    def member_air(level):
+        return 230.0 + 50.0 * np.log(level / 25000.0)
+
+    def companion_air(level):
+        return member_air(level) + 1.5
+
+    ours = MEMBER_LEVELS if ascending else MEMBER_LEVELS[::-1]
+    lent_levels = [*DONOR_LEVELS[:3], 22500.0, *DONOR_LEVELS[3:]]
+
+    def fields(levels, air, base, member, ref):
+        return lambda time: [
+            _value("air_temperature", time, member, np.stack([np.full((2, 3), air(p)) for p in levels]), ref=ref),
+            _value("geopotential_height", time, member, column(levels, air, base), ref=ref),
+            *([_value("land_fraction", time, member, np.ones((2, 3)), axes=("y", "x"), ref=ref)] if ref == "c" else [])]
+
+    primary = _collection(ours, fields(ours, member_air, 100.0, "1", "m"), member="1")
+    lent = _collection(lent_levels, fields(lent_levels, companion_air, 140.0, None, "c"), member=None)
+    binding = {**BINDING, "companion": {**BINDING["companion"], "fields": ["air_temperature", "geopotential_height"]}}
+    composed, receipt = _compose_bound_fields(primary, lent, binding_name="companion", binding=binding)
+    levels = composed.vertical_values.tolist()
+    height, air = (dict(zip(levels, composed.direct[(CYCLE, "1", name)].values[:, 1, 1]))
+                   for name in ("geopotential_height", "air_temperature"))
+    for level, own in zip(ours, primary.direct[(CYCLE, "1", "geopotential_height")].values[:, 1, 1]):
+        assert height[level] == own
+    stacked = [level for level in sorted(levels, reverse=True) if level <= 25000.0]
+    assert stacked == [25000.0, 22500.0, 20000.0, 5000.0, 200.0]
+    for low, high in zip(stacked, stacked[1:]):
+        warm = rd_g * 0.5 * (air[low] + air[high]) * np.log(low / high)
+        assert height[high] - height[low] == pytest.approx(warm, abs=1.0e-6), (low, high)
+
+    # Without a level of its own at the primary's top the companion's heights are taken as they are.
+    short = [level for level in lent_levels if level != 25000.0]
+    lent = _collection(short, fields(short, companion_air, 140.0, None, "c"), member=None)
+    composed, _ = _compose_bound_fields(primary, lent, binding_name="companion", binding=binding)
+    kept = dict(zip(composed.vertical_values.tolist(), composed.direct[(CYCLE, "1", "geopotential_height")].values[:, 0, 0]))
+    own = dict(zip(short, lent.direct[(CYCLE, None, "geopotential_height")].values[:, 0, 0]))
+    assert kept[22500.0] == own[22500.0] and kept[200.0] == own[200.0]
+
+
 def test_a_descending_primary_ladder_keeps_its_own_order():
     descending = MEMBER_LEVELS[::-1]
     composed, ladder = companion_ladder(

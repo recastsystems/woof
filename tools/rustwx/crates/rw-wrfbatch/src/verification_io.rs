@@ -264,6 +264,27 @@ pub struct ArmData {
     pub provenance: Value,
 }
 
+/// Add the rain a run emptied into the bucket counter of `name` back to it ([`rustwx_calc::buckets`]): record `record`,
+/// or the file's first.
+fn refill_record(
+    file: &netcrust::File,
+    name: &str,
+    record: Option<usize>,
+    amount: &mut [f64],
+) -> Result<(), String> {
+    let Some(counter) = rustwx_calc::buckets::counter_of(name).filter(|c| file.variable(c).is_some())
+    else {
+        return Ok(());
+    };
+    let counts = match record {
+        Some(record) => file.read_array_f64_record_or_all(counter, record as u64),
+        None => file.read_array_f64_first_record_or_all(counter),
+    }
+    .map_err(|e| format!("{counter}: {e}"))?;
+    let size = file.attribute("BUCKET_MM").and_then(|a| a.as_f64());
+    rustwx_calc::buckets::refill(name, amount, counts.values(), size)
+}
+
 pub fn arm_spacing(arm: &ArmData) -> Option<(f64, f64)> {
     let metadata = &arm.provenance["metadata"];
     metadata["dx_km"]
@@ -1059,10 +1080,14 @@ pub fn load_arm_at(spec: &ArmSpec, time_index: usize) -> Result<ArmData, String>
                         ) {
                             if a.values.len() == cells && b.len() == cells {
                                 carried = true;
+                                // Rain either frame's run emptied into its bucket counters is part of its total.
+                                let (mut a, mut b) = (a.values, b.into_values());
+                                refill_record(&file, name, Some(time_index), &mut a)?;
+                                refill_record(&previous, name, None, &mut b)?;
                                 for ((n, o), (a, b)) in now
                                     .iter_mut()
                                     .zip(&mut old)
-                                    .zip(a.values.iter().zip(b.values()))
+                                    .zip(a.iter().zip(&b))
                                 {
                                     *n += a;
                                     *o += b;
@@ -1153,8 +1178,8 @@ pub fn load_arm_at(spec: &ArmSpec, time_index: usize) -> Result<ArmData, String>
                     result.grid.get_or_insert(GridData {
                         ny: field.grid.shape.ny,
                         nx: field.grid.shape.nx,
-                        lat: field.grid.lat_deg,
-                        lon: field.grid.lon_deg,
+                        lat: std::sync::Arc::unwrap_or_clone(field.grid.lat_deg),
+                        lon: std::sync::Arc::unwrap_or_clone(field.grid.lon_deg),
                         projection: field.projection,
                     });
                     result
@@ -1190,8 +1215,8 @@ pub fn load_arm_at(spec: &ArmSpec, time_index: usize) -> Result<ArmData, String>
                     result.grid.get_or_insert(GridData {
                         ny: f.grid.shape.ny,
                         nx: f.grid.shape.nx,
-                        lat: f.grid.lat_deg,
-                        lon: f.grid.lon_deg,
+                        lat: std::sync::Arc::unwrap_or_clone(f.grid.lat_deg),
+                        lon: std::sync::Arc::unwrap_or_clone(f.grid.lon_deg),
                         projection: f.projection,
                     });
                     result

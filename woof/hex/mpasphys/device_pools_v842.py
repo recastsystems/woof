@@ -248,7 +248,10 @@ class NativeDevicePoolViews(Mapping):
             return True
         if mode == 'never':
             return False
-        free, total = self.cp.cuda.runtime.memGetInfo()
+        # The run's own reading, a few seconds old at most. THE BREAKAGE THIS PREVENTS: asking the driver at both hand-offs
+        # of every step took 52 ms a call on a card eleven processes shared (4 x 96 GB machine, 21 Dec 2026).
+        from ..device_memory_release import process_release
+        free, total = process_release().card_free(self.cp)
         idle = self.cp.get_default_memory_pool().free_bytes()
         return free + idle < 0.15 * total
 
@@ -657,6 +660,10 @@ def register_cuda_slots(registry,config,provider,resources=None):
     if getattr(config, 'ocean_coupled', None):
         from .ocean_coupled_v842 import register as register_coupled
         coupled = register_coupled(config, provider)
+    maxima = None
+    if getattr(config, 'mode', None) != 'exact':
+        from .interval_maxima import IntervalMaxima
+        maxima = IntervalMaxima(config, provider)
     for slot,scheme in config.selectors.items():
         if not config.active(slot) or config.backends[slot]!=Backend.HEX_CUDA:continue
         from .driver_v842 import slot_cuda_entry
@@ -716,12 +723,16 @@ def register_cuda_slots(registry,config,provider,resources=None):
             # boundaries (woof.hex.device_memory_release; knobs
             # WOOF_HEX_POOL_RELEASE, GPUWM_HEX_LMEM_RELEASE).
             with phase_release('slot:'+slot):
+                if maxima is not None and slot == 'microphysics':
+                    call=replace(call,options=maxima.options(call.options))
                 prepared=provider.begin(call,descriptor)
                 if tc is not None and slot == 'surface_layer':
                     tc.prepare()
                 result=callback(replace(call,pools=prepared))
                 if tc is not None and slot == 'surface_layer':
                     tc.exchange()
+                if maxima is not None and slot == 'microphysics':
+                    maxima.update(call.dt)
                 provider.commit()
             return result
         registry.register(slot,scheme,Backend.HEX_CUDA,invoke,

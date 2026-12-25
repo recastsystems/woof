@@ -93,7 +93,7 @@ def test_the_completed_120km_l127_shape_is_admitted_on_an_idle_5090():
 
 
 def test_the_strict_run_that_ran_out_of_memory_is_refused_at_its_margin():
-    """The reproduction (published 0.7.7 + gpuwm 3.0.14, a development machine RTX 5090, GFS 2026-12-12 12Z, 120 km, 127 levels,
+    """The reproduction (published 0.7.7 + gpuwm 3.0.14, a 32 GB card, GFS 2026-12-12 12Z, 120 km, 127 levels,
     --numerics strict, --memory-margin 0.05): admitted at 26,610.0 MiB predicted + 3,961.8 MiB margin with 31,642.6
     MiB free, then 'Out of memory allocating 582,643,712 bytes (allocated so far: 28,753,733,120 bytes)' at the
     3600 s radiation step, the card at 32,076 MiB."""

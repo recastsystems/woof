@@ -1857,7 +1857,19 @@ def row_step_run(suite: str, dt_seconds: float, fine_m: float, courant_limit_sec
 
     from . import physics_default
 
+    longer = physics_default.region_step({"suite": suite}, dt_seconds, fine_m, courant_limit_seconds)
+    if longer["dt_arg"] != "row":
+        return {key: value for key, value in longer.items() if key != "dt_arg"}
     source = "the mesh row's step (the regional door runs --dt row)"
+    # The plan's limit is the floor its geometry holds; the door reads the built cut's own (physics_default.region_step).
+    roomy = physics_default.region_step({"suite": suite}, dt_seconds, fine_m, 1.0e9)
+    if roomy["dt_arg"] != "row":
+        step = float(roomy["dt_seconds"])
+        need = step * (physics_default.LONGER_STEP_MARGIN if suite == physics_default.LONGER_STEP_SUITE else 1.0)
+        return {"dt_seconds": float(dt_seconds), "courant_limit_seconds": float(courant_limit_seconds),
+                "margin": float(courant_limit_seconds) / float(dt_seconds),
+                "source": f"the mesh row's step, or {step:g} s where the built cut's limit is {need:g} s or more "
+                          "(the regional door reads it)"}
     try:
         deck = physics_default.suite_deck_step({"suite": suite}, fine_m)
     except MpasPortError:
@@ -1975,20 +1987,27 @@ def price(columns: float, fine_m: float, *, ramp: bool, cards: Sequence[str] | N
 def price_lines(step: Mapping[str, Any], runs: Mapping[str, Any], memory: Mapping[str, Any]) -> list[str]:
     """The step and memory lines of a plan."""
 
-    lines = [f"  time step        {step['dt_seconds']:g} s admitted (limit {step['courant_limit_seconds']:g} s; "
+    from .start_wind import step_words
+
+    lines = [f"  time step        {step['dt_seconds']:g} s admitted "
+             f"({step_words(step['dt_seconds'], step['courant_limit_seconds'])}; "
              f"{step['basis']})"]
     for suite, run in (runs or {}).items():
         if run.get("dt_seconds") is None:
             lines.append(f"  step {suite:<26} {run.get('source')}")
             continue
-        margin = f", {run['margin']:.2f}x inside the limit" if "margin" in run else ""
+        margin = (f", {step_words(run['dt_seconds'], run['courant_limit_seconds'])}"
+                  if "margin" in run and "courant_limit_seconds" in run else "")
         lines.append(f"  step {suite:<26} the forecast runs {float(run['dt_seconds']):g} s: {run['source']}{margin}")
     for key, entry in memory.items():
         if "refused" in entry:
             lines.append(f"  memory {key:<28} not priced: {entry['refused']}")
             continue
-        cells = ", ".join(f"{count} card{'s' if count != '1' else ''} {row['peak_mib_per_card']:,} MiB"
-                          f"{'' if row['fits'] else ' (no)'}" for count, row in entry["cards"].items())
+        # The number the check compares: the run's peak with its margin.
+        # THE BREAKAGE THIS PREVENTS (0.7.13): the plan printed the peak, 13,725 MiB, beside a card with 15,610 and said
+        # no; the 15,896 MiB it had compared was in the JSON alone.
+        cells = ", ".join(f"{count} card{'s' if count != '1' else ''} needs {round(row['required_free_mib']):,} MiB free"
+                          f"{'' if row['fits'] else ' (does not fit)'}" for count, row in entry["cards"].items())
         fewest = entry["fewest_cards_that_fit"]
         solo = entry["cards"].get("1", {})
         fit = (f"; up to {solo['cells_that_fit']:,} cells at {entry['levels']} levels on one card"
@@ -1998,8 +2017,8 @@ def price_lines(step: Mapping[str, Any], runs: Mapping[str, Any], memory: Mappin
         lines.append(f"  memory {key:<28} {cells}; fewest that fit: {fewest if fewest else 'more than 8'}{fit}"
                      f"{budget}")
         if solo.get("rests_on"):
-            fixed = (f"this card's fixed term {solo['card_fixed_mib']:,.1f} MiB over "
-                     f"{solo['peak_less_card_fixed_mib']:,} MiB run peak; " if "card_fixed_mib" in solo else "")
+            fixed = (f"a run peak of {solo['peak_mib_per_card']:,} MiB, this card's fixed "
+                     f"{solo['card_fixed_mib']:,.1f} MiB in it; " if "card_fixed_mib" in solo else "")
             lines.append(f"    1 card rests on {fixed}" + "; ".join(solo["rests_on"]))
         if solo.get("pool_pressure"):
             from .device_admission import full_speed_limit_words
@@ -2045,6 +2064,8 @@ def report(planned: Mapping[str, Any]) -> list[str]:
                      "no obtuse triangle (" + " ".join(planned["generator"]["words"]) + ")")
     for note in planned["notes"]:
         lines.append(f"  NOTE             {note}")
+    if planned.get("largest_radius_km"):
+        lines.append(f"  largest core     --radius-km {planned['largest_radius_km']:g} fits one card")
     lines.append(f"  columns          {planned['columns']:,} in all ({planned['columns_basis']})")
     for zone in counted["zones"]:
         asked = next(z for z in planned["zones"] if z["name"] == zone["name"])

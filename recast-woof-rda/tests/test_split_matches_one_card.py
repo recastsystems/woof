@@ -75,7 +75,7 @@ class Problem:
         self.global_total_size = 2 * self.n + self.coarse
         self.block_scale_rel = (1.0, 0.55, 0.45)
         self.cfg = types.SimpleNamespace(jb_weight=1.0)
-        self.n0r_cnz = self.n0g_cnz = self.rhog_cnz = self.hail_cnz = None
+        self.echo_kinds = types.SimpleNamespace(at=lambda step, n_steps: {})
         self.base = self
 
     def forward(self, v):
@@ -241,7 +241,7 @@ def test_split_analysis_file_carries_matching_graupel_and_the_one_card_limits(tm
             def __init__(self, grid_nc, init_nc, *, apply_lbcs):
                 self.init_template_nc = Path(init_nc)
                 self.mesh = self.terrain = None
-                self.vertical = types.SimpleNamespace(zz=zz, fzm=np.full(NZ, 0.5), fzp=np.full(NZ, 0.5))
+                self.vertical = types.SimpleNamespace(zz=zz, fzm=np.full(NZ, 0.5), fzp=np.full(NZ, 0.5), dzw=np.full(NZ, 500.0))
                 self.scalar_names, self.n_scalars = NAMES, 8
                 self.n_cells, self.n_edges, self.nz = NC, NE, NZ
                 self.n_cells_pad, self.n_edges_pad = NC + 1, NE + 1

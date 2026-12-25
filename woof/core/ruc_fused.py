@@ -33,7 +33,7 @@ _DRIVER_FLAG_SLOTS = 20  # the 40 uint32 driver words as uint64 slab slots
 
 def _runtime_sfctmp(values, *, run, delt, conflx, ivgtyp, iland, nroot, ilnb,
                     isice, c1sn, c2sn, isncovr_opt, mminlu, parameters, flags,
-                    soilprop="wrf_45", snow="wrf_461"):
+                    soilprop="wrf_45", snow="wrf_461", spp=None):
     """The fused sfctmp, behind the runtime's leaf-set wiring seam.
 
     Tests replace the runtime leaf sets to prove that a host leaf cannot be
@@ -50,17 +50,23 @@ def _runtime_sfctmp(values, *, run, delt, conflx, ivgtyp, iland, nroot, ilnb,
             and stages is ruc_gpu.RUC_SFCTMP_DEVICE_STAGES_RESIDENT
             and arrays is ruc_gpu.RUC_DEVICE_ARRAYS):
         return ruc_gpu.ruc_sfctmp_full_width_fused(values, run=run, flags=flags,
-                                                   soilprop=soilprop, snow=snow,
+                                                   soilprop=soilprop, snow=snow, spp=spp,
                                                    **kwargs)
     flags.fill(0)
     index = cp.nonzero(run)[0]
     take = {name: array[..., index] for name, array in values.items()}
     for name in ("conflx", "ivgtyp", "iland", "nroot", "ilnb"):
         kwargs[name] = kwargs[name][index]
+    if spp is not None:
+        rows = lambda a: a.reshape(a.shape[0], -1)
+        field = None if spp[1] is None else cp.ascontiguousarray(rows(spp[1])[:, index])
+        kwargs.update(spp_lsm=1, rstochcol=cp.ascontiguousarray(rows(spp[0])[:, index]), fieldcol_sf=field)
     result = ruc.ruc_surface_temperature_step(take, myj=False, leaves=leaves,
                                              stages=stages, arrays=arrays,
                                              soilprop=soilprop, snow=snow,
                                              **kwargs)
+    if spp is not None and field is not None:
+        rows(spp[1])[:, index] = field
     if "_swe" in take:
         values["_swe"][index] = take["_swe"]
     output = {}
@@ -127,21 +133,34 @@ class _Workspace:
         self.iptr = cp.empty(len(layout.DRIVER_INPUT_NAMES) + 2, dtype=cp.uint64)
         self.optr = cp.empty(len(layout.SFCTMP_OUTPUT_NAMES), dtype=cp.uint64)
         self.cptr = cp.empty(len(layout.DRIVER_INPUT_NAMES), dtype=cp.uint64)
-        self.ihost = _pinned(self.iptr.shape, np.uint64)
-        self.ohost = _pinned(self.optr.shape, np.uint64)
-        self.chost = _pinned(self.cptr.shape, np.uint64)
+        # The addresses are gathered here and sent from these arrays by _upload; step() waits on ``staged`` before
+        # it rewrites them.
+        self.ihost = np.empty(self.iptr.shape, np.uint64)
+        self.ohost = np.empty(self.optr.shape, np.uint64)
+        self.chost = np.empty(self.cptr.shape, np.uint64)
         self.psfc = _pinned(shape, np.float32)
         self.scale = _pinned(shape, np.float32)
         self.inverse = _pinned(shape, np.float32)
         self.side = cp.cuda.Stream(non_blocking=True)
         self.start = cp.cuda.Event()
         self.power_ready = cp.cuda.Event()
-        # ARWEN_PLUS only: the cell census of the last step read back, and _defer_refusal's latch.
-        self.census = None
-        self.latch = None
+        # Recorded after every copy out of ihost, ohost and chost (_upload); step() waits on it before it rewrites
+        # them.  The three are pinned and reused, and a copy reads pinned memory when the card reaches it, not
+        # when it is queued.
+        self.staged = cp.cuda.Event(disable_timing=True)
+        # ARWEN_PLUS only, one a domain (its skin temperature's address): the cell census of its last step read
+        # back, and _defer_refusal's latch.  Two nests of one shape share this workspace; sharing these too gave
+        # one nest's cell counts for the other's and let a later nest's step overwrite an unread refusal.
+        self.deferred = {}
 
 
 _WORKSPACES = {}
+
+
+def _upload(w, device, host, stream):
+    """``device.set(host)`` on ``stream``, then ``w.staged`` behind it, which step() waits on before it rewrites ``host``."""
+    device.set(host, stream=stream)
+    w.staged.record(stream)
 
 
 def release_ruc_driver_stream_scratch(*, device_id, stream):
@@ -215,7 +234,7 @@ def _observe_driver(values, fields, params, timestep, itimestep,
         copied["albbck"], copied["xice"], params.seaice_albedo_default, arrays=cp,
         xice_threshold=params.xice_threshold)
     copied["alb"] = runtime._ruc_fractional_deblend(
-        copied["alb"], 0.08, copied["xice"], ice, arrays=cp)
+        copied["alb"], runtime.WATER_ALBEDO, copied["xice"], ice, arrays=cp)
     copied["emiss"] = runtime._ruc_fractional_deblend(
         copied["emiss"], 0.98, copied["xice"], ice, arrays=cp)
     copied["soilt"] = cp.where(ice, fields["tsk_save"], copied["soilt"]).astype(cp.float32)
@@ -250,7 +269,7 @@ def _ruc_exner_powers_kernel():
 def step(fields, atmosphere, *, params, precipitation, dt, itimestep,
          mosaic_lu=0, mosaic_soil=0, lakemodel=0, irrigation="wrf_461",
          soilprop="wrf_45", qvg_cold_start="wrf", diagnostic_2m="flux",
-         snow="wrf_461"):
+         snow="wrf_461", spp=None):
     from woof.core.ruc_tier import (ruc_2m_diagnostic_form,
                                      ruc_qvg_cold_start_form, ruc_snow_form,
                                      ruc_soilprop_form)
@@ -312,6 +331,12 @@ def step(fields, atmosphere, *, params, precipitation, dt, itimestep,
     _observe_driver(values, fields, params, timestep, itimestep,
                     mosaic_lu, mosaic_soil, lakemodel, irrigation, soilprop,
                     qvg_cold_start, snow)
+    # THE BREAKAGE: with every ArWen+ part on, nothing in a step waits for the card, so the host came back here for
+    # the next step while the last step's copies out of these pinned tables were still queued, and wrote the next
+    # step's pointers under them; that land step then read and committed arrays that were not its own.  Cold-cache
+    # restarts of a Norway 3 km case stopped at step 4 in 3 of 8 runs, RUC refusing its conflx, qvg or qkms.  Only
+    # the last land step's copies are waited for, so the host still runs up to a step ahead of the card.
+    w.staged.synchronize()
     keep = []
     for index, name in enumerate(layout.DRIVER_INPUT_NAMES):
         array = cp.ascontiguousarray(values[name], dtype=cp.float32)
@@ -329,7 +354,7 @@ def step(fields, atmosphere, *, params, precipitation, dt, itimestep,
         array = cp.ascontiguousarray(raw, dtype=cp.int32)
         keep.append(array)
         w.ihost[offset] = array.data.ptr
-    w.iptr.set(w.ihost, stream=stream)
+    _upload(w, w.iptr, w.ihost, stream)
     w.flags.data.memset_async(0, w.flags.nbytes, stream)
     sflags_key = (key[0], w.sflags.data.ptr)
     tables, nv, ns, _ = ruc_gpu._bundle_device_tables(params.bundle, params.dataset_identifier)
@@ -394,14 +419,16 @@ def step(fields, atmosphere, *, params, precipitation, dt, itimestep,
         hook_kwargs["soilprop"] = soilprop
     if snow != "wrf_461":
         hook_kwargs["snow"] = snow
+    if spp is not None:
+        hook_kwargs["spp"] = spp
     try:
         result = _RUC_SFCTMP_FULL_WIDTH(sfvalues, **hook_kwargs)
     except Exception:
-        _refusal(w.flag_slab.get(), params, sflags_key)
+        _refuse_now(w.flag_slab.get(), params, sflags_key)
         raise
     for index, name in enumerate(layout.SFCTMP_OUTPUT_NAMES):
         w.ohost[index] = result[name].data.ptr
-    w.optr.set(w.ohost, stream=stream)
+    _upload(w, w.optr, w.ohost, stream)
     if device_exner:
         from woof.core.ruc_runtime import SFCDIAGS_ROVCP
         _ruc_exner_powers_kernel()(
@@ -439,25 +466,36 @@ def step(fields, atmosphere, *, params, precipitation, dt, itimestep,
     target_names = layout.DRIVER_TARGET_NAMES
     if w.cptr.size != len(target_names):
         w.cptr = cp.empty(len(target_names), dtype=cp.uint64)
-        w.chost = _pinned(w.cptr.shape, np.uint64)
+        w.chost = np.empty(w.cptr.shape, np.uint64)
     for index, name in enumerate(target_names):
         w.chost[index] = targets[name].data.ptr
-    w.cptr.set(w.chost, stream=stream)
+    _upload(w, w.cptr, w.chost, stream)
     commit(grid, block, (w.sptr, w.cptr, w.flags, w.sflags,
                          np.int32(ruc_gpu._SFCTMP_FLAG_WORDS), np.int32(w.n)))
     if closure:
         _mass_commit(fields, mass, params, lakemodel)
     from woof.core import arwen_plus
     deferrable = arwen_plus.on("ARWEN_PLUS_LAND")
-    if deferrable and w.census is not None and _defer_refusal(w, params, sflags_key):
-        return dict(w.census)
+    domain = _deferred_of(w, fields["tsk"]) if deferrable else None
+    if deferrable and domain["census"] is not None and _defer_refusal(w, domain, params, sflags_key):
+        return dict(domain["census"])
     slab = w.flag_slab.get()
-    _refusal(slab, params, sflags_key)
+    _refuse_now(slab, params, sflags_key)
     census = slab[:_DRIVER_FLAG_SLOTS].view(np.uint32)[36:40]
     result = dict(zip(("land", "water", "lake", "sea_ice"), map(int, census)))
     if deferrable:
-        w.census = dict(result)
+        domain["census"] = dict(result)
     return result
+
+
+def _deferred_of(w, tsk) -> dict:
+    """The census and refusal latch of the domain that owns ``tsk`` (a moved nest starts a new one)."""
+    key = int(tsk.data.ptr)
+    if key not in w.deferred:
+        if len(w.deferred) >= 64:
+            w.deferred.clear()
+        w.deferred[key] = {"census": None, "latch": None}
+    return w.deferred[key]
 
 
 _LATCH_CU = r"""
@@ -480,7 +518,31 @@ extern "C" __global__ void ruc_latch_refusal(
 _LATCH_MODULES = {}
 
 
-def _defer_refusal(w, params, sflags_key) -> bool:
+def _unstable(refusal, note=""):
+    """``refusal`` as a reader of a forecast needs it: a value that is not finite, met after a step, is a forecast gone unstable."""
+    if "must be finite" not in str(refusal):
+        return refusal
+    return ValueError(f"the forecast has gone unstable: the RUC land surface was given a value that is not a number ({refusal}); "
+                      f"a shorter time step is the usual cure{note}")
+
+
+def _refuse_now(slab, params, sflags_key):
+    """:func:`_refusal` for a step read at once: a domain's first land step, a run without the ledger, or ARWEN_PLUS_LAND off.
+
+    THE BREAKAGE: only the deferred read said that the forecast had gone unstable and raised the type the recovery of
+    a nested run answers.  Read at once, the same state ended the run with a bare "p8w must be finite" and no shorter step.
+    """
+    try:
+        _refusal(slab, params, sflags_key)
+    except ValueError as refusal:
+        plain = _unstable(refusal)
+        if plain is refusal:
+            raise
+        from woof.core import health_ledger
+        raise health_ledger.deferred_error(plain, "ruc-fused") from refusal
+
+
+def _defer_refusal(w, domain, params, sflags_key) -> bool:
     """``ARWEN_PLUS`` (experimental, opt-in): hand this step's refusal words to the forecast's health ledger.
 
     The words are folded on the card into one status the ledger reads after the step, and before any history
@@ -498,17 +560,23 @@ def _defer_refusal(w, params, sflags_key) -> bool:
         from woof.certify.kernel_manifest import record_module
         record_module("woof.core.ruc_fused:latch", source=_LATCH_CU, options=("-std=c++17",), module=module)
         _LATCH_MODULES[device] = module
-    if w.latch is None:
-        w.latch = (cp.zeros(1, cp.uint32), cp.zeros(1, cp.uint32), cp.zeros_like(w.flag_slab))
-    status, latched, first = w.latch
+    if domain["latch"] is None:
+        domain["latch"] = (cp.zeros(1, cp.uint32), cp.zeros(1, cp.uint32), cp.zeros_like(w.flag_slab))
+    status, latched, first = domain["latch"]
     _LATCH_MODULES[device].get_function("ruc_latch_refusal")(
         (1,), (1,), (w.flag_slab, np.int32(_DRIVER_FLAG_SLOTS), np.int32(FLAG_WORDS),
                      np.int32(ruc_gpu._SFCTMP_FLAG_WORDS), np.int32(w.flag_slab.size), status, latched, first))
 
     def describe(_bits):
-        words = first.get()
-        latched.fill(0)
-        _refusal(words, params, sflags_key)
+        # The ledger keeps the words of the step it recorded last.  Under [tiles] that can be another tile's buffer,
+        # so the refusing one is found among them all.
+        latches = [domain["latch"], *(row["latch"] for row in getattr(w, "deferred", {}).values() if row["latch"])]
+        held = [(kept[2].get(), kept[1].fill(0))[0] for kept in latches if int(kept[1][0])]
+        for words in held:
+            try:
+                _refusal(words, params, sflags_key)
+            except ValueError as refusal:
+                raise _unstable(refusal, health_ledger.deferred_note()) from refusal
         raise FloatingPointError("the RUC land step refused a column" + health_ledger.deferred_note())
 
     health_ledger.read_status(status, site="ruc-fused", describe=describe)

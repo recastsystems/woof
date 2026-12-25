@@ -79,6 +79,32 @@
 //! hex frames converted from the mesh (the hex package draws its maps with
 //! this renderer).
 //!
+//! HILLS BELOW THE HEIGHT RAMP (20 Dec 2026).  The noise is made wherever
+//! neighbouring columns are carried down through different depths of the
+//! fictitious layer, so it follows the slope of the ground, not its height.
+//! On a 3 km map of northern Japan (2026-12-20 12Z, start from the ECMWF
+//! analysis), whose hills are 300-1,500 m, the height weight left the hills
+//! nearly raw: 95 closed pockets of a 4 hPa isobar where the analysis's own
+//! sea-level pressure has none.  A grid of [`ROUGH_GROUND_MAX_SPACING_M`] or
+//! finer is now smoothed wherever the ground is rough
+//! ([`smooth_over_rough_ground`]):
+//!
+//! * the weight is the larger of the height weight and the relief within
+//!   [`RELIEF_REACH_M`] (0 at [`SLOPE_FLOOR`], 1 at [`SLOPE_FULL`]), widened
+//!   and softened by the same reach so the blend itself draws no line;
+//! * the smoother is a Gaussian of [`ROUGH_LENGTH_KM`] in which a column
+//!   counts by how little it was carried down, `1 / (1 + (z / 300 m)^2)`:
+//!   valleys, coasts and water, whose reduced pressure is right, carry the
+//!   field across the hills;
+//! * a second pass smooths what the first took away and gives it back, so a
+//!   real low beside or over hills keeps its depth (Barnes' two-pass
+//!   analysis);
+//! * flat ground keeps its reduced pressure word for word, whatever its
+//!   height weight says of ground below 500 m.
+//!
+//! Measured on that frame: 95 pockets -> 1, and over land above 300 m the
+//! spread against the ECMWF analysis 0.96 -> 0.94 hPa.
+//!
 //! `RUSTWX_MSLP_TERRAIN_SMOOTH_KM` sets `L` in km; `0` draws the unsmoothed
 //! reduction (for a before/after with one binary).
 //!
@@ -463,13 +489,315 @@ fn one_two_one_row(src: &[f64], dst: &mut [f64], periodic: bool) {
     }
 }
 
+/// The coarsest grid spacing (m) whose hills are smoothed by their slope
+/// ([`smooth_over_rough_ground`]).  A coarser grid's own terrain is already
+/// averaged over the hills and keeps the height weight alone.
+pub const ROUGH_GROUND_MAX_SPACING_M: f64 = 15_000.0;
+/// The smoothing length (km) over rough ground.
+pub const ROUGH_LENGTH_KM: f64 = 25.0;
+/// How far around a column its relief is measured, and how far the weight
+/// of rough ground is widened (m).
+pub const RELIEF_REACH_M: f64 = 9_000.0;
+/// Relief over distance at which the slope weight starts (3 m per km).
+pub const SLOPE_FLOOR: f64 = 0.003;
+/// Relief over distance at which the slope weight is full (10 m per km).
+pub const SLOPE_FULL: f64 = 0.010;
+/// The depth (m) of the fictitious layer at which a column counts half.
+pub const CONFIDENCE_DEPTH_M: f64 = 300.0;
+
+/// A grid's spacing for the smoother: east-west in metres for each row, and
+/// north-south.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GridSpacing {
+    pub row_dx_m: Vec<f64>,
+    pub dy_m: f64,
+}
+
+impl GridSpacing {
+    /// The same spacing everywhere (a projected grid, a Cartesian plane).
+    pub fn uniform(dx_m: f64, ny: usize) -> Self {
+        Self { row_dx_m: vec![dx_m; ny], dy_m: dx_m }
+    }
+
+    /// A regular latitude-longitude grid's own spacing, row by row.
+    pub fn of_rows(rows: &LatLonRows) -> Self {
+        let metres = EARTH_RADIUS_M.to_radians();
+        Self {
+            row_dx_m: rows
+                .row_lat_deg
+                .iter()
+                .map(|lat| (rows.dlon_deg * metres * lat.to_radians().cos()).max(1.0))
+                .collect(),
+            dy_m: rows.dlat_deg * metres,
+        }
+    }
+
+    /// The coarsest spacing anywhere on the grid.
+    pub fn coarsest_m(&self) -> f64 {
+        self.row_dx_m.iter().copied().fold(self.dy_m, f64::max)
+    }
+}
+
+/// One box of the three whose succession stands for a Gaussian of
+/// `sigma_cells`: whole points out to `r`, and `a` of the point beyond.
+fn box_kernel(sigma_cells: f64) -> (usize, f64) {
+    let v = (sigma_cells * sigma_cells / 3.0).max(0.0);
+    let r = (((12.0 * v + 1.0).sqrt() - 1.0) / 2.0).floor().max(0.0);
+    let a = (v * (2.0 * r + 1.0) - r * (r + 1.0) * (2.0 * r + 1.0) / 3.0) / (2.0 * ((r + 1.0) * (r + 1.0) - v));
+    (r as usize, a.clamp(0.0, 1.0))
+}
+
+/// Three box passes along one row; points beyond the ends count as missing.
+fn gaussian_row(row: &mut [f64], scratch: &mut [f64], sigma_cells: f64) {
+    let n = row.len();
+    let (r, a) = box_kernel(sigma_cells);
+    let norm = 1.0 / (2.0 * r as f64 + 1.0 + 2.0 * a);
+    for _ in 0..3 {
+        scratch.copy_from_slice(row);
+        let at = |k: i64| if k >= 0 && (k as usize) < n { scratch[k as usize] } else { 0.0 };
+        let mut run: f64 = scratch.iter().take(r + 1).sum();
+        for i in 0..n {
+            let (lo, hi) = (i as i64 - r as i64, i as i64 + r as i64);
+            row[i] = norm * (run + a * (at(lo - 1) + at(hi + 1)));
+            run += at(hi + 1) - at(lo);
+        }
+    }
+}
+
+fn transposed(plane: &[f64], nx: usize, ny: usize) -> Vec<f64> {
+    let mut out = vec![0.0; plane.len()];
+    out.par_chunks_mut(ny).enumerate().for_each(|(i, column)| {
+        for (j, value) in column.iter_mut().enumerate() {
+            *value = plane[j * nx + i];
+        }
+    });
+    out
+}
+
+/// A Gaussian of standard deviation `length_m` over the whole plane.
+fn gaussian(plane: Vec<f64>, nx: usize, ny: usize, spacing: &GridSpacing, length_m: f64) -> Vec<f64> {
+    let mut plane = plane;
+    plane.par_chunks_mut(nx).enumerate().for_each(|(j, row)| {
+        gaussian_row(row, &mut vec![0.0; nx], length_m / spacing.row_dx_m[j]);
+    });
+    let mut columns = transposed(&plane, nx, ny);
+    columns.par_chunks_mut(ny).for_each(|column| {
+        gaussian_row(column, &mut vec![0.0; ny], length_m / spacing.dy_m);
+    });
+    transposed(&columns, ny, nx)
+}
+
+/// The largest value within `reach_m` along rows and columns.
+fn largest_within(plane: Vec<f64>, nx: usize, ny: usize, spacing: &GridSpacing, reach_m: f64) -> Vec<f64> {
+    let sweep = |row: &mut [f64], n: usize| {
+        let src = row.to_vec();
+        for (i, value) in row.iter_mut().enumerate() {
+            *value = src[i.saturating_sub(n)..(i + n + 1).min(src.len())]
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max);
+        }
+    };
+    let mut plane = plane;
+    plane
+        .par_chunks_mut(nx)
+        .enumerate()
+        .for_each(|(j, row)| sweep(row, reach_cells(reach_m, spacing.row_dx_m[j])));
+    let mut columns = transposed(&plane, nx, ny);
+    columns.par_chunks_mut(ny).for_each(|column| sweep(column, reach_cells(reach_m, spacing.dy_m)));
+    transposed(&columns, ny, nx)
+}
+
+fn reach_cells(reach_m: f64, dx_m: f64) -> usize {
+    ((reach_m / dx_m).round() as usize).max(1)
+}
+
+/// How much of the smoothed pressure each point takes: the larger of the
+/// height weight and the slope weight, widened and softened by
+/// [`RELIEF_REACH_M`].  Exactly 0 on flat ground away from hills.
+pub fn rough_ground_weight(terrain: &[f32], nx: usize, ny: usize, spacing: &GridSpacing) -> Vec<f64> {
+    let up: Vec<f64> = terrain
+        .iter()
+        .map(|z| if z.is_finite() { *z as f64 } else { f64::NEG_INFINITY })
+        .collect();
+    let down: Vec<f64> = terrain
+        .iter()
+        .map(|z| if z.is_finite() { -(*z as f64) } else { f64::NEG_INFINITY })
+        .collect();
+    let highest = largest_within(up, nx, ny, spacing, RELIEF_REACH_M);
+    let lowest = largest_within(down, nx, ny, spacing, RELIEF_REACH_M);
+    let mut weight = vec![0.0f64; nx * ny];
+    weight.par_chunks_mut(nx).enumerate().for_each(|(j, row)| {
+        let dx = spacing.row_dx_m[j];
+        let across = reach_cells(RELIEF_REACH_M, dx) as f64 * dx
+            + reach_cells(RELIEF_REACH_M, spacing.dy_m) as f64 * spacing.dy_m;
+        for (i, value) in row.iter_mut().enumerate() {
+            let k = j * nx + i;
+            let relief = highest[k] + lowest[k];
+            let slope = if relief.is_finite() { relief / across } else { 0.0 };
+            *value = ((slope - SLOPE_FLOOR) / (SLOPE_FULL - SLOPE_FLOOR))
+                .clamp(0.0, 1.0)
+                .max(terrain_weight(terrain[k]) as f64);
+        }
+    });
+    let wide = largest_within(weight, nx, ny, spacing, RELIEF_REACH_M);
+    let ones = gaussian(vec![1.0; nx * ny], nx, ny, spacing, RELIEF_REACH_M / 1.5);
+    let mut soft = gaussian(wide, nx, ny, spacing, RELIEF_REACH_M / 1.5);
+    soft.par_iter_mut().zip(ones.par_iter()).for_each(|(w, one)| {
+        let value = if *one > 0.0 { *w / one } else { 0.0 };
+        // the running sums leave a rounding residue where nothing was summed
+        *w = if value < 1e-6 { 0.0 } else { value.min(1.0) };
+    });
+    soft
+}
+
+/// Smooth `values` over rough ground with a Gaussian of `length_m` in which
+/// deep columns count less, in two passes (the module's notes).  Returns the
+/// number of grid points changed.
+pub fn smooth_over_rough_ground(
+    values: &mut [f32],
+    terrain: &[f32],
+    nx: usize,
+    ny: usize,
+    spacing: &GridSpacing,
+    length_m: f64,
+) -> usize {
+    let cells = nx.saturating_mul(ny);
+    if !(length_m > 0.0) || nx < 3 || ny < 3 || values.len() != cells || terrain.len() != cells
+        || spacing.row_dx_m.len() != ny
+    {
+        return 0;
+    }
+    let weight = rough_ground_weight(terrain, nx, ny, spacing);
+    if weight.iter().all(|w| *w == 0.0) {
+        return 0;
+    }
+    let trust: Vec<f64> = values
+        .par_iter()
+        .zip(terrain.par_iter())
+        .map(|(value, z)| {
+            let depth = if z.is_finite() { (*z as f64).max(0.0) / CONFIDENCE_DEPTH_M } else { 0.0 };
+            if value.is_finite() { 1.0 / (1.0 + depth * depth) } else { 0.0 }
+        })
+        .collect();
+    let mass = gaussian(trust.clone(), nx, ny, spacing, length_m);
+    // The mean is taken off first: the passes then carry hundreds of Pa, not 100,000.
+    let (count, total) = values
+        .iter()
+        .filter(|v| v.is_finite())
+        .fold((0usize, 0.0f64), |(n, sum), v| (n + 1, sum + *v as f64));
+    if count == 0 {
+        return 0;
+    }
+    let mean = total / count as f64;
+    let mut smooth = vec![0.0f64; cells];
+    for _ in 0..2 {
+        let left: Vec<f64> = (0..cells)
+            .into_par_iter()
+            .map(|k| if trust[k] > 0.0 { trust[k] * (values[k] as f64 - mean - smooth[k]) } else { 0.0 })
+            .collect();
+        let step = gaussian(left, nx, ny, spacing, length_m);
+        smooth.par_iter_mut().enumerate().for_each(|(k, s)| {
+            if mass[k] > 1e-12 {
+                *s += step[k] / mass[k];
+            }
+        });
+    }
+    let changed = std::sync::atomic::AtomicUsize::new(0);
+    values.par_chunks_mut(nx).enumerate().for_each(|(j, row)| {
+        let mut n = 0usize;
+        for (i, value) in row.iter_mut().enumerate() {
+            let k = j * nx + i;
+            if weight[k] > 0.0 && value.is_finite() && mass[k] > 1e-12 {
+                let own = *value as f64;
+                let blended = (own + weight[k] * (mean + smooth[k] - own)) as f32;
+                if blended != *value {
+                    *value = blended;
+                    n += 1;
+                }
+            }
+        }
+        changed.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    });
+    changed.into_inner()
+}
+
+/// Closed pockets of a plane: the regions above, and those at or below, each
+/// multiple of `step` that touch no edge and hold fewer than `max_cells`
+/// points.  The count a map reader sees as small closed isobars, and the
+/// measure the smoothing is judged by.
+pub fn closed_pockets(values: &[f32], nx: usize, ny: usize, step: f32, max_cells: usize) -> usize {
+    let finite = || values.iter().copied().filter(|v| v.is_finite());
+    let (low, high) = (finite().fold(f32::INFINITY, f32::min), finite().fold(f32::NEG_INFINITY, f32::max));
+    if values.len() != nx * ny || !(low < high) || !(step > 0.0) {
+        return 0;
+    }
+    let (first, last) = ((low / step).ceil() as i64, (high / step).floor() as i64);
+    (first..=last)
+        .into_par_iter()
+        .map(|level| {
+            let level = level as f32 * step;
+            let above: Vec<bool> = values.iter().map(|v| *v > level).collect();
+            let mut seen: Vec<bool> = values.iter().map(|v| !v.is_finite()).collect();
+            let mut stack = Vec::new();
+            let mut pockets = 0usize;
+            for start in 0..values.len() {
+                if seen[start] {
+                    continue;
+                }
+                let side = above[start];
+                let (mut size, mut edge) = (0usize, false);
+                seen[start] = true;
+                stack.push(start);
+                while let Some(k) = stack.pop() {
+                    size += 1;
+                    let (j, i) = (k / nx, k % nx);
+                    if i == 0 || j == 0 || i + 1 == nx || j + 1 == ny {
+                        edge = true;
+                    }
+                    let mut visit = |next: usize| {
+                        if !values[next].is_finite() {
+                            edge = true;
+                        } else if !seen[next] && above[next] == side {
+                            seen[next] = true;
+                            stack.push(next);
+                        }
+                    };
+                    if i > 0 { visit(k - 1); }
+                    if i + 1 < nx { visit(k + 1); }
+                    if j > 0 { visit(k - nx); }
+                    if j + 1 < ny { visit(k + nx); }
+                }
+                if !edge && size < max_cells {
+                    pockets += 1;
+                }
+            }
+            pockets
+        })
+        .sum()
+}
+
+/// The length rough ground is smoothed over: [`ROUGH_LENGTH_KM`], or what
+/// the environment asks for, and never less than
+/// [`MIN_LENGTH_IN_SPACINGS`] grid lengths (`0` stays off).
+fn rough_length_m(dx_m: f64) -> f64 {
+    let length = if std::env::var_os("RUSTWX_MSLP_TERRAIN_SMOOTH_KM").is_some() {
+        smoothing_length_m()
+    } else {
+        ROUGH_LENGTH_KM * 1_000.0
+    };
+    effective_length_m(length, dx_m)
+}
+
 /// The map's sea-level pressure from a reduced plane: smoothed over high
 /// terrain by the environment's (or the default) smoothing length, never
 /// less than [`MIN_LENGTH_IN_SPACINGS`] grid lengths.  A regular
 /// latitude-longitude grid is smoothed row by row at each row's own spacing
 /// and, when it goes round the Earth, across its seam
 /// ([`smooth_latlon_over_high_terrain`]); any other grid on its centre
-/// spacing.  Returns the number of grid points changed.
+/// spacing.  A grid of [`ROUGH_GROUND_MAX_SPACING_M`] or finer that does not
+/// go round the Earth is smoothed wherever its ground is rough
+/// ([`smooth_over_rough_ground`]).  Returns the number of grid points changed.
 pub fn display_mslp(
     values: &mut [f32],
     terrain: &[f32],
@@ -479,17 +807,37 @@ pub fn display_mslp(
     ny: usize,
 ) -> usize {
     if let Some(rows) = latlon_rows(lat_deg, lon_deg, nx, ny) {
+        let spacing = GridSpacing::of_rows(&rows);
+        let coarsest = spacing.coarsest_m();
+        if !rows.periodic && coarsest <= ROUGH_GROUND_MAX_SPACING_M {
+            return smooth_over_rough_ground(values, terrain, nx, ny, &spacing, rough_length_m(coarsest));
+        }
         return smooth_latlon_over_high_terrain(values, terrain, nx, ny, &rows, smoothing_length_m());
     }
     let Some(dx) = centre_spacing_m(lat_deg, lon_deg, nx, ny) else {
         return 0;
     };
+    smooth_on_even_spacing(values, terrain, nx, ny, dx)
+}
+
+/// [`display_mslp`] on one spacing for the whole grid.
+fn smooth_on_even_spacing(values: &mut [f32], terrain: &[f32], nx: usize, ny: usize, dx_m: f64) -> usize {
+    if dx_m <= ROUGH_GROUND_MAX_SPACING_M {
+        return smooth_over_rough_ground(
+            values,
+            terrain,
+            nx,
+            ny,
+            &GridSpacing::uniform(dx_m, ny),
+            rough_length_m(dx_m),
+        );
+    }
     smooth_over_high_terrain(
         values,
         terrain,
         nx,
         ny,
-        passes_for(effective_length_m(smoothing_length_m(), dx), dx),
+        passes_for(effective_length_m(smoothing_length_m(), dx_m), dx_m),
     )
 }
 
@@ -508,18 +856,132 @@ pub fn display_mslp_on_plane(
     if !(dx_m.is_finite() && dx_m > 0.0) {
         return 0;
     }
-    smooth_over_high_terrain(
-        values,
-        terrain,
-        nx,
-        ny,
-        passes_for(effective_length_m(smoothing_length_m(), dx_m), dx_m),
-    )
+    smooth_on_even_spacing(values, terrain, nx, ny, dx_m)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Hills of 300 to 1,200 m on a 3 km grid beside a flat plain, under a
+    /// smooth north-south gradient, with the reduction's noise growing with
+    /// the depth carried down.
+    fn hills_and_plain() -> (Vec<f32>, Vec<f32>, usize, usize) {
+        let (nx, ny) = (160usize, 120usize);
+        let (mut values, mut terrain) = (Vec::new(), Vec::new());
+        for j in 0..ny {
+            for i in 0..nx {
+                let hill = if i < 90 {
+                    250.0 + 220.0 * ((i as f32 * 0.9).sin() + (j as f32 * 0.8).cos()).abs()
+                        + 300.0 * (-((i as f32 - 45.0) / 20.0).powi(2)).exp()
+                } else {
+                    20.0
+                };
+                let noise = if ((i * 7 + j * 13) % 11) < 5 { 1.0 } else { -1.0 };
+                terrain.push(hill);
+                values.push(101_000.0 + 12.0 * j as f32 + noise * 0.5 * hill.max(20.0) * f32::from(i < 90));
+            }
+        }
+        (values, terrain, nx, ny)
+    }
+
+    /// THE DEFECT: hills below 1,500 m kept nearly all of the reduction's
+    /// noise, and a map over them was a scribble of small closed isobars.
+    #[test]
+    fn hills_below_the_height_ramp_draw_no_closed_pockets() {
+        let (raw, terrain, nx, ny) = hills_and_plain();
+        assert!(closed_pockets(&raw, nx, ny, 400.0, 2_000) > 100);
+        let mut drawn = raw.clone();
+        assert!(display_mslp_on_plane(&mut drawn, &terrain, nx, ny, 3_000.0) > 0);
+        assert_eq!(closed_pockets(&drawn, nx, ny, 400.0, 2_000), 0);
+        // the plain, further from the hills than the weight reaches, is not touched
+        for j in 0..ny {
+            for i in 110..nx {
+                assert_eq!(drawn[j * nx + i].to_bits(), raw[j * nx + i].to_bits(), "{j} {i}");
+            }
+        }
+        // and the field it lies on is still there: the gradient across the hills
+        for i in 15..75 {
+            let rise = drawn[100 * nx + i] - drawn[20 * nx + i];
+            assert!((rise - 960.0).abs() < 60.0, "{i} {rise}");
+        }
+    }
+
+    /// A real low over water beside hills keeps its depth: the smoothed hills
+    /// are filled from the water, not the water from the hills.
+    #[test]
+    fn a_low_beside_hills_keeps_its_depth() {
+        let (_, terrain, nx, ny) = hills_and_plain();
+        let terrain: Vec<f32> = terrain.iter().map(|z| if *z <= 20.0 { 0.0 } else { *z }).collect();
+        let mut values: Vec<f32> = (0..nx * ny)
+            .map(|k| {
+                let (i, j) = ((k % nx) as f32 - 97.0, (k / nx) as f32 - 60.0);
+                101_000.0 - 2_500.0 * (-(3.0 * (i * i + j * j).sqrt() / 100.0).powf(1.5)).exp()
+            })
+            .collect();
+        display_mslp_on_plane(&mut values, &terrain, nx, ny, 3_000.0);
+        let low = values.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!((low - 98_500.0).abs() < 60.0, "{low}");
+    }
+
+    /// The ensemble smooths its members' pressure on the card (gpuwm/ensemble/severe.py smooth_pressure); its test,
+    /// tests/test_ensemble_severe.py, holds the same three grids and the same numbers (hPa here x 100).
+    #[test]
+    fn the_ensembles_card_draws_the_same_pressure() {
+        for (name, ny, nx, cells, want) in [
+            ("3 km", 90usize, 120usize, [(45usize, 30usize), (10, 60), (70, 69), (0, 0), (45, 110)], [1015.2475f32, 1013.4898, 1016.5331, 1013.2856, 1015.25]),
+            ("20 km", 60, 80, [(30, 20), (5, 40), (50, 44), (0, 0), (30, 70)], [1015.7176f32, 1014.8049, 1015.5, 1012.9615, 1014.5]),
+            ("2 degrees, round the Earth", 90, 180, [(45, 30), (3, 60), (80, 0), (60, 179), (45, 110)], [1016.5907f32, 1012.8970, 1016.1534, 1016.0, 1015.25]),
+        ] {
+            let (mut p, mut z, mut lat, mut lon) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            for j in 0..ny {
+                for i in 0..nx {
+                    let (y, x) = (j as f64, i as f64);
+                    let west = x < 0.55 * nx as f64;
+                    let ground = if west { 900.0 + 800.0 * (0.35 * x).sin() * (0.3 * y).cos() } else { 100.0 };
+                    let noise = if west { 3.0 * (0.9 * x + 0.7 * y).sin() * (ground / 1000.0f64).min(2.0) } else { 0.0 };
+                    let (la, lo) = match name {
+                        "3 km" => (35.0 + 0.027 * y + 0.0004 * x, -110.0 + 0.033 * x),
+                        "20 km" => (35.0 + 0.18 * y + 0.004 * x, -110.0 + 0.22 * x),
+                        _ => (-89.0 + 2.0 * y, -180.0 + 2.0 * x),
+                    };
+                    p.push(((1013.0 + 0.05 * y + noise) * 100.0) as f32);
+                    z.push(ground as f32);
+                    lat.push(la as f32);
+                    lon.push(lo as f32);
+                }
+            }
+            assert!(display_mslp(&mut p, &z, &lat, &lon, nx, ny) > 0);
+            let got: Vec<f32> = cells.iter().map(|(j, i)| p[j * nx + i] * 0.01).collect();
+            for (g, w) in got.iter().zip(&want) {
+                assert!((g - w).abs() < 1e-3, "{name}: {got:?}, not {want:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn three_boxes_have_the_gaussians_spread() {
+        for sigma in [0.4f64, 0.67, 2.0, 8.3, 40.0] {
+            let n = 801usize;
+            let mut row = vec![0.0; n];
+            row[400] = 1.0;
+            gaussian_row(&mut row, &mut vec![0.0; n], sigma);
+            let mass: f64 = row.iter().sum();
+            let spread = row.iter().enumerate().map(|(i, v)| v * (i as f64 - 400.0).powi(2)).sum::<f64>() / mass;
+            assert!((mass - 1.0).abs() < 1e-9, "{sigma} {mass}");
+            assert!((spread.sqrt() - sigma).abs() < 0.01 * sigma, "{sigma} {}", spread.sqrt());
+        }
+    }
+
+    #[test]
+    fn a_pocket_is_counted_on_either_side_and_not_at_the_edge() {
+        let (nx, ny) = (20usize, 20usize);
+        let mut values = vec![101_000.0f32; nx * ny];
+        values[5 * nx + 5] = 101_400.0;
+        values[12 * nx + 12] = 100_500.0;
+        values[0] = 100_500.0;
+        assert_eq!(closed_pockets(&values, nx, ny, 400.0, 2_000), 2);
+    }
 
     #[test]
     fn low_ground_keeps_its_pressure_word_for_word() {

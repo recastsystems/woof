@@ -187,9 +187,10 @@ NOAA's 20 s near 3 km where the mesh admits it) beside the mesh's own step.
 Doors that take `--geometry 1|2` (and `--ramp-onset`): `mesh-plan` (`--point`, `--shape`, `--ellipse`,
 `--spec ROW.json`, `--global-mesh`, `--plan-only`), `regional`, `country` (a region drawn at run
 time), `moving case` and `moving template` (the case file's mesh block then carries it). With no
-word every door builds under geometry 2; with `--geometry 1` it builds the mesh 0.6.1 built, byte
-for byte (grid and static: 30 km to 1,000 km around 35 N 97 W in a 120 km globe, the public 0.6.1
-with no word and this release with `--geometry 1`, 20 Nov 2026).
+word every door builds under geometry 2; with `--geometry 1` it builds 0.6.1's geometry. An even
+globe keeps its bytes. A zoom globe does not since 0.8.0: the generator now repairs pinched edges
+(cell edges much shorter than the distance between their cells) there too, and the generator's own
+`--edge-ratio-floor 0` leaves them as they were.
 
 ## The same asks as words on the point door
 

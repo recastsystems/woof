@@ -418,7 +418,7 @@ def test_a_refusal_that_is_a_sentence_is_not_labelled_twice():
 # N15: the upgrade is visible from the doors an upgrader checks
 # ---------------------------------------------------------------------------
 
-@pytest.mark.slow
+@pytest.mark.skip(reason="(WOOF) the notes are gpuwm's, by gpuwm's version numbers; WOOF's changes are in CHANGELOG.md")
 def test_doctor_names_what_changed_since_the_version_it_last_saw(tmp_path):
     """The upgrader ran doctor on 2.5.0 and read a report shaped
     exactly like 2.4.1's.  A recorded previous version turns the next
@@ -581,7 +581,7 @@ def test_the_alias_lines_collapse_to_one(monkeypatch):
         doctor.Check("recast-woof[gpu-cu13]", "info", "alias",
                      group="pip extra aliases"),
     ]
-    brief = doctor.format_brief(checks)
-
-    assert brief.count("pip extra aliases") == 1, brief
-    assert "pip extra aliases (3)" in brief, brief
+    # The fold itself: the short report now counts such lines instead of printing them.
+    folded = [(check.group, count) for check, count in doctor._fold(checks)]
+    assert folded.count(("pip extra aliases", 3)) == 1, folded
+    assert "alias" not in doctor.format_brief(checks)

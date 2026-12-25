@@ -60,6 +60,18 @@ def test_exact_bad_authority_refuses(native, mode):
     with pytest.raises(ValueError): ng.validate(arrays, record, request, valid)
 
 
+def test_a_frame_between_two_seconds_is_sealed(native):
+    """Fails without the repair: a 22.5 s step writes its map at 607.5 s, labelled 12:10:07, and the forecast ended."""
+    arrays, request, _ = native
+    r = json.loads(request.read_text()); r.update(dt='22.5', stop='2000-01-01_00:15:00', steps=40)
+    request.write_text(json.dumps(r))
+    for step, valid in ((27, '2000-01-01_00:10:07'), (27, '2000-01-01_00:10:08'), (28, '2000-01-01_00:10:30')):
+        assert ng.validate(arrays, ng.seal(arrays, request, valid, step), request, valid)
+    for step, valid in ((27, '2000-01-01_00:10:06'), (27, '2000-01-01_00:10:09'), (28, '2000-01-01_00:10:29')):
+        with pytest.raises(ValueError, match='clock differs'):
+            ng.seal(arrays, request, valid, step)
+
+
 def test_publication_selects_actual_registry_slots_only():
     @dataclass(frozen=True)
     class Stream:

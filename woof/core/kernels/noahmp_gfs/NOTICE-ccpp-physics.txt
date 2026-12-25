@@ -17,4 +17,5 @@ limitations under the License.
 
 Modified: transcribed from Fortran to CUDA C++ (tools/noahmp_gfs/f2cu_noahmp.py); option words made
 compile-time macros; module tables gathered into one device struct; a land heat correction added under the
-option word NMP_OPT_HEAT (canres takes the air temperature), off with NMP_OPT_HEAT=0.
+option word NMP_OPT_HEAT (canres takes the air temperature), off with NMP_OPT_HEAT=0; a land water correction
+under NMP_OPT_WATER (the air is handed the water the land gives up), off with NMP_OPT_WATER=0.

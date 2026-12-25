@@ -21,6 +21,7 @@ from .global_vr_support import (
     SphericalSurface2DCoarseB,
     detect_mesh_topology,
     spans_dateline_or_high_lat,
+    surface_smoother,
 )
 from woof_rda.engines.fast.mpas_4dvar_dyn_gpu import MpasGpuGeometry
 from woof_rda.engines.fast.multi_radar_obs_gpu import huber_loss_and_grad
@@ -66,15 +67,8 @@ class Surface2DCoarseB:
         self.nx = int(math.ceil((lon_max - lon_min) / dlon)) + 1
         self.coarse_size = self.ny * self.nx
 
-        def _gauss_mat(n: int, sigma_pts: float) -> cp.ndarray:
-            idx = np.arange(n, dtype=np.float64)
-            K = np.exp(-0.5 * ((idx[:, None] - idx[None, :]) ** 2) / max(1e-6, sigma_pts ** 2))
-            row_n = np.sqrt(np.maximum(1e-12, np.sum(K * K, axis=1)))
-            return cp.asarray((K / row_n[:, None]).astype(np.float32))
-
-        sig_pts = max(0.8, corr_km / dx_km)
-        self.Gy = _gauss_mat(self.ny, sig_pts)
-        self.Gx = _gauss_mat(self.nx, sig_pts)
+        self.Gy = cp.asarray(surface_smoother(self.ny, corr_km, dx_km))
+        self.Gx = cp.asarray(surface_smoother(self.nx, corr_km, dx_km))
 
         fy = (geom.lat_deg - lat_min) / dlat
         fx = (geom.lon_deg - lon_min) / dlon

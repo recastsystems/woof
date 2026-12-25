@@ -836,6 +836,244 @@
    "missing": {
     "kind": "reject"
    }
+  },
+  "sea_ice_thickness": {
+    "optional": true,
+   "selectors": [
+    {
+     "format": "grib2",
+     "discipline": 10,
+     "category": 2,
+     "parameter": 1,
+     "level_type": 1
+    }
+   ],
+   "units": {
+    "source": "m",
+    "target": "m"
+   },
+   "source_axes": [
+    "y",
+    "x"
+   ],
+   "target_axes": [
+    "y",
+    "x"
+   ],
+   "location": "surface",
+   "staggering": "none",
+   "missing": {
+    "kind": "reject"
+   }
+  },
+  "cloud_liquid_water_path": {
+   "optional": true,
+   "selectors": [
+    {
+     "format": "grib2",
+     "discipline": 0,
+     "category": 1,
+     "parameter": 69,
+     "level_type": 1
+    }
+   ],
+   "units": {
+    "source": "kg m-2",
+    "target": "kg m-2"
+   },
+   "source_axes": [
+    "y",
+    "x"
+   ],
+   "target_axes": [
+    "y",
+    "x"
+   ],
+   "location": "surface",
+   "staggering": "none",
+   "missing": {
+    "kind": "reject"
+   }
+  },
+  "cloud_ice_path": {
+   "optional": true,
+   "selectors": [
+    {
+     "format": "grib2",
+     "discipline": 0,
+     "category": 1,
+     "parameter": 70,
+     "level_type": 1
+    }
+   ],
+   "units": {
+    "source": "kg m-2",
+    "target": "kg m-2"
+   },
+   "source_axes": [
+    "y",
+    "x"
+   ],
+   "target_axes": [
+    "y",
+    "x"
+   ],
+   "location": "surface",
+   "staggering": "none",
+   "missing": {
+    "kind": "reject"
+   }
+  },
+  "rain_water_path": {
+   "optional": true,
+   "selectors": [
+    {
+     "format": "grib2",
+     "discipline": 0,
+     "category": 1,
+     "parameter": 45,
+     "level_type": 1
+    }
+   ],
+   "units": {
+    "source": "kg m-2",
+    "target": "kg m-2"
+   },
+   "source_axes": [
+    "y",
+    "x"
+   ],
+   "target_axes": [
+    "y",
+    "x"
+   ],
+   "location": "surface",
+   "staggering": "none",
+   "missing": {
+    "kind": "reject"
+   }
+  },
+  "snow_water_path": {
+   "optional": true,
+   "selectors": [
+    {
+     "format": "grib2",
+     "discipline": 0,
+     "category": 1,
+     "parameter": 46,
+     "level_type": 1
+    }
+   ],
+   "units": {
+    "source": "kg m-2",
+    "target": "kg m-2"
+   },
+   "source_axes": [
+    "y",
+    "x"
+   ],
+   "target_axes": [
+    "y",
+    "x"
+   ],
+   "location": "surface",
+   "staggering": "none",
+   "missing": {
+    "kind": "reject"
+   }
+  },
+  "low_cloud_cover": {
+   "optional": true,
+   "selectors": [
+    {
+     "format": "grib2",
+     "discipline": 0,
+     "category": 6,
+     "parameter": 22,
+     "level_type": 100,
+     "level_value": 80000
+    }
+   ],
+   "units": {
+    "source": "%",
+    "target": "1",
+    "scale": 0.01
+   },
+   "source_axes": [
+    "y",
+    "x"
+   ],
+   "target_axes": [
+    "y",
+    "x"
+   ],
+   "location": "surface",
+   "staggering": "none",
+   "missing": {
+    "kind": "reject"
+   }
+  },
+  "medium_cloud_cover": {
+   "optional": true,
+   "selectors": [
+    {
+     "format": "grib2",
+     "discipline": 0,
+     "category": 6,
+     "parameter": 22,
+     "level_type": 100,
+     "level_value": 40000
+    }
+   ],
+   "units": {
+    "source": "%",
+    "target": "1",
+    "scale": 0.01
+   },
+   "source_axes": [
+    "y",
+    "x"
+   ],
+   "target_axes": [
+    "y",
+    "x"
+   ],
+   "location": "surface",
+   "staggering": "none",
+   "missing": {
+    "kind": "reject"
+   }
+  },
+  "high_cloud_cover": {
+   "optional": true,
+   "selectors": [
+    {
+     "format": "grib2",
+     "discipline": 0,
+     "category": 6,
+     "parameter": 22,
+     "level_type": 100,
+     "level_value": 0
+    }
+   ],
+   "units": {
+    "source": "%",
+    "target": "1",
+    "scale": 0.01
+   },
+   "source_axes": [
+    "y",
+    "x"
+   ],
+   "target_axes": [
+    "y",
+    "x"
+   ],
+   "location": "surface",
+   "staggering": "none",
+   "missing": {
+    "kind": "reject"
+   }
   }
  },
  "derivations": [

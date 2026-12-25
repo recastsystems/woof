@@ -1,4 +1,5 @@
 """Phase ordering and workspace bounds without acquiring a device."""
+import re
 import sys
 from types import SimpleNamespace
 
@@ -161,7 +162,7 @@ def test_conservation_rates_are_typed_cell_scalars():
     import re
     source = port.cuda_source(device_math_source='// test maths', max_levels=55,
                               workspace=True, numerics='fast')
-    rates = re.findall(r'double tc_cell_(\w+)=0.f;', source)
+    rates = re.findall(r'float tc_cell_(\w+)=0.f;', source)
     assert len(rates) == len(set(rates)) == 23
     start = source.index('constexpr(Phase==4)')
     brace = source.index('{', start)
@@ -175,8 +176,9 @@ def test_conservation_rates_are_typed_cell_scalars():
 
 
 @pytest.mark.parametrize('field', ['prr_rcs', 'pnr_wau'])
-def test_conservation_rate_view_cannot_escape_cell(field):
+def test_conservation_rate_view_cannot_escape_cell(field, monkeypatch):
     from woof.hex.mpasphys.thompson_phases_v842 import split_source
+    monkeypatch.setattr(port.one_way_out, 'flagged', lambda text: text)     # split_source reads the text before that step
     base = port.cuda_source(device_math_source='// test maths', max_levels=55,
                             workspace=True, numerics='strict')
     before = field+'[0+tc_sub(k,(kts))*(1)] = tc_'
@@ -202,7 +204,7 @@ def test_sedimentation_runs_one_warp_per_column():
     for name in ('vtrk', 'vtnrk', 'vtik', 'vtnik', 'vtsk', 'vtgk'):
         assert body.count(f'tc_sed_chain_copy({name},') == 1
     assert body.count('nstep=tc_warp_max(nstep);') == 4
-    assert body.count('for(k=') == 1 and 'for(k=kts; k<=tc_sub(kte,1); k+=1) {' in body
+    assert body.count('for(k=') == 1 and re.search(r'for\(k=kts;\(k<=tc_sub\(kte,1\)\)&&!at_label_\w+;', body)
     assert sorted(PHASE_GROUPS[i] for i in WARP_GROUPS) == [(3,), (10,), (WARP_PHASE,)]
     index = PHASE_GROUPS.index((WARP_PHASE,))
     head = source.index('void '+KERNELS[index]+'(')
@@ -269,3 +271,35 @@ def test_numerical_modes_keep_separate_workspace_layouts(monkeypatch):
     assert strict['mpas_thompson_step'] == dict(double=64, float=93, bool=7)
     assert fast['mpas_thompson_step'] == dict(double=43, float=91, bool=6)
     assert strict['mpas_thompson_radar'] == fast['mpas_thompson_radar']
+
+
+@pytest.mark.parametrize("numerics", ["fast", "fast64"])
+def test_every_workspace_pointer_stays_in_its_block(numerics, monkeypatch):
+    """Evaluates the text's own pointer arithmetic: planes one after another, the carried scalars last, and the block
+    ending where they end."""
+    import re
+
+    from woof.hex.mpasphys import thompson_v842 as thompson
+    from woof.hex.mpasphys.thompson_phases_v842 import CARRY_BYTES_PER_COLUMN
+
+    text = thompson.cuda_source(device_math_source="// layout only", max_levels=55, workspace=True, numerics=numerics)
+    body = text[text.index("TcWs tc_ws_make("):]
+    body = re.sub(r"\(size_t\)", "", body[:body.index("return w;")])
+    lanes, nd, nf, nb = 128, 43, 91, 6
+    plane = 56 * lanes
+    names = {"plane": plane, "nd": nd, "nf": nf, "nb": nb, "TC_WS_LANES": lanes}
+    stride = eval(re.search(r"\(local/TC_WS_LANES\)\*(.+);", body).group(1), {}, names)
+    offsets = {field: eval(match.group(1) or "0", {}, names) for field in ("d", "f", "b", "carry")
+               for match in [re.search(rf"w\.{field}=\(\w+\*\)\(?block(?:\+(.+?)\))?\+lane;", body)]}
+    word = 4 if numerics == "fast" else 8
+    assert offsets == {"d": 0, "f": plane * nd * word, "b": plane * (nd * word + nf * 4),
+                       "carry": plane * (nd * word + nf * 4 + nb)}
+    assert stride == offsets["carry"] + CARRY_BYTES_PER_COLUMN * lanes
+    # The host's allocation for one block, from the declared planes, is the block the text steps by.
+    monkeypatch.setattr(thompson._hex_numerics, "mode", lambda: "fast")
+    monkeypatch.setattr(thompson, "form", lambda *_: numerics)
+    layout = thompson.workspace_layout()
+    for kernel, slots in layout.items():
+        names.update(nd=slots["double"], nf=slots["float"], nb=slots["bool"])
+        step = eval(re.search(r"\(local/TC_WS_LANES\)\*(.+);", body).group(1), {}, names)
+        assert thompson.workspace_bytes(layout, kernel, 55, lanes) == step, kernel

@@ -1678,6 +1678,82 @@ def test_mp9_real_ingest_shape_checks_the_analyzed_inventory():
         _analyzed_hrrr_real_init(9, reshape="QG")
 
 
+def test_every_admitted_microphysics_can_start_from_an_analysis():
+    """THE BREAKAGE: mp_physics=40 (Morrison with aerosols) passed every door
+    and then stopped at prepare from a GFS start with "no analyzed-mass
+    disposition contract"; 11, 13, 55, 95 and 96 had the same hole, and an
+    HRRR start of 13, 40, 51, 55, 56, 95, 96 and 97 was refused for want of a
+    cold-start contract.  Both tables answer for every admitted scheme."""
+    from types import SimpleNamespace
+
+    from woof.config import MP_PHYSICS_ACCEPTED
+    from woof.ingest.microphysics_cold_start import hrrr_cold_start_preflight
+    from woof.ingest.wrfinput import active_moisture_inventory
+
+    names = {"QCLOUD": "QC", "QRAIN": "QR", "QICE": "QI", "QSNOW": "QS",
+             "QGRAUP": "QG"}
+    for mp in MP_PHYSICS_ACCEPTED:
+        if mp == 0:
+            continue                     # no microphysics, no species
+        _, allowed = active_moisture_inventory(
+            SimpleNamespace(moist=True, mp_physics=mp))
+        held = {names[name] for name in allowed if name in names}
+        package = HRRR_ANALYZED_HYDROMETEOR_MOIST_PACKAGE[mp]
+        assert set(package["retained"]) - {"QH"} == held, mp
+        hrrr_cold_start_preflight({"mp_physics": mp, "wdm6_ccn_conc": 1.0e8})
+
+
+@pytest.mark.parametrize("mp_physics, retained", [
+    (11, ("QC", "QR", "QI", "QS")), (13, ("QC", "QR", "QI", "QS")),
+    (40, ("QC", "QR", "QI", "QS", "QG")), (55, ("QC", "QR", "QI")),
+    (95, ("QC", "QR", "QS")), (96, ("QC", "QI", "QS"))])
+@pytest.mark.parametrize("declared", [False, True])
+def test_an_analysis_reaches_every_mass_the_scheme_holds(
+        mp_physics, retained, declared):
+    """Both kinds of source: a mapped one names its species (GFS), native
+    HRRR is read with its fixed five."""
+    if mp_physics == 11:
+        pytest.importorskip("cupy")
+    result, _ = _analyzed_hrrr_real_init(
+        mp_physics, analyzed_species=(
+            HRRR_ANALYZED_HYDROMETEORS if declared else None))
+    like, _ = _analyzed_hrrr_real_init(6)   # WSM6 holds all five
+    for name in retained:
+        np.testing.assert_array_equal(
+            _host_array(getattr(result.state, name.lower())),
+            _host_array(getattr(like.state, name.lower())), err_msg=name)
+        assert _host_array(getattr(result.state, name.lower())).max() > 0
+    receipt = result.hydrometeor_initialization
+    assert set(receipt["retained_correspondence"]) == set(retained)
+    assert set(receipt["discarded_source_species"]) == (
+        set(HRRR_ANALYZED_HYDROMETEORS) - set(retained))
+
+
+def test_aerosol_morrison_starts_with_morrisons_numbers():
+    """mp=40 takes mp=10's rain, ice, snow and graupel numbers bit for bit,
+    and its transported droplet number starts at the scheme's own 250 per
+    cm3 where the analysis has cloud water."""
+    aerosol, _ = _analyzed_hrrr_real_init(40)
+    morrison, _ = _analyzed_hrrr_real_init(10)
+    for name in ("qc", "qr", "qi", "qs", "qg", "nr", "ni", "ns", "ng"):
+        np.testing.assert_array_equal(
+            _host_array(getattr(aerosol.state, name)),
+            _host_array(getattr(morrison.state, name)), err_msg=name)
+    cloud = _host_array(aerosol.state.qc) > 0
+    nc = _host_array(aerosol.state.nc)
+    assert cloud.any()
+    # mp=10 writes that number, 250 per cm3 over the density, everywhere.
+    np.testing.assert_allclose(
+        nc[cloud], _host_array(morrison.state.nc)[cloud], rtol=1e-5)
+    assert (nc[~cloud] == 0).all()
+    closure = aerosol.hydrometeor_initialization["cold_start_moment_closure"]
+    assert closure["cloud_number_seed"]["seeded_cells"] == int(cloud.sum())
+    # Exact mode keeps real.exe's zeros, as mp=10's does.
+    exact, _ = _analyzed_hrrr_real_init(40, hydrometeor_handover_numbers=False)
+    for name in ("nc", "nr", "ni", "ns", "ng"):
+        assert not _host_array(getattr(exact.state, name)).any(), name
+
+
 def test_mp9_reverted_tuple_reproduces_the_condensate_free_start(monkeypatch):
     """The defect this lane fixed, kept runnable.
 

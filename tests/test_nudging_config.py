@@ -232,6 +232,10 @@ def _ranked_era5_config(tmp_path):
     from tests.test_streaming import _raw_nested_experiment
     from woof.toml_document import emit_experiment_toml
     raw = _raw_nested_experiment()
+    # The fixture's four levels hold no column physics, and a real-data file that names none runs the default
+    # suite (998c6f4587), which needs 12.  0 is a choice: the plan, not the physics, is what these tests read.
+    raw['shared'].update(mp_physics=0, ra_lw_physics=0, ra_sw_physics=0, sf_sfclay_physics=0,
+                         sf_surface_physics=0, bl_pbl_physics=0, cu_physics=0)
     raw['fetch'] = {'source': 'era5', 'cycle': '2025-07-15T12', 'hours': 3,
                     'area': '30,-95,45,-75', 'out': 'data',
                     'era5_provider': 'arco', 'cadence': 1}
@@ -309,3 +313,33 @@ def test_dry_run_of_a_source_prepared_launch_keeps_the_memory_refusal(
     with pytest.raises(go_cli.GoRefusal, match='refused \\(test\\)'):
         source_preparation(args, config, payload)
     assert not (tmp_path / 'out').exists()
+
+
+def test_wrf_spellings_in_a_nudging_table_are_read_not_a_traceback():
+    # Breakage: `[nudging] grid_fdda = 1` (WRF's own name) stopped `woof check`
+    # with "TypeError: NudgingConfig.__init__() got an unexpected keyword argument".
+    grid = from_mapping({'grid_fdda': 1, 'guv': 3e-4, 'gt': 3e-4, 'gq': 0.}).for_domain(1)
+    assert (grid.mode, grid.convention, grid.enabled) == ('grid', 'wrf', True)
+    spectral = from_mapping({'grid_fdda': 2, 'xwavenum': 4, 'ywavenum': 3}).for_domain(1)
+    assert (spectral.mode, spectral.convention, spectral.cutoff_x, spectral.cutoff_y) == ('spectral', 'wrf', 4, 3)
+    assert from_mapping({'grid_fdda': 0, 'guv': 3e-4}) is None
+    nest = from_mapping({'enabled': False, 'domain': {'2': {'grid_fdda': 1}}}, (1, 2))
+    assert nest.for_domain(1) is None and nest.for_domain(2).mode == 'grid'
+
+
+@pytest.mark.parametrize('row,named', [
+    ({'gird_fdda': 1}, "'gird_fdda' (did you mean 'grid_fdda'?)"),
+    ({'mode': 'grid', 'relaxation_second': 50.}, "'relaxation_second' (did you mean 'relaxation_seconds'?)"),
+    ({'domain': {'1': {'guvv': 1e-4}}}, "[nudging.domain.1] does not have a key 'guvv'"),
+])
+def test_an_unknown_nudging_key_is_a_sentence_naming_it(row, named):
+    with pytest.raises(ValueError) as caught:
+        from_mapping(row, (1,))
+    assert 'does not have a key' in str(caught.value) and named in str(caught.value)
+
+
+@pytest.mark.parametrize('row', [{'grid_fdda': 1, 'mode': 'spectral'}, {'grid_fdda': 3},
+                                 {'grid_fdda': 0, 'enabled': True}, {'xwavenum': 3, 'cutoff_x': 4}])
+def test_contradictory_wrf_spellings_refuse(row):
+    with pytest.raises(ValueError):
+        from_mapping(row)

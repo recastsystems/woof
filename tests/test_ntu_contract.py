@@ -178,6 +178,7 @@ def test_ntu_evolved_column_restart_continues_word_identically(tmp_path):
     for name,attr in ENGINE.items():
         if attr in ('qv','qc','qr')+ntu.NTU_SPECIES:getattr(source,attr)[...] = data(name)
     fixed={name:data(key) for name,key in (('p','P'),('dz','DZ'),('pii','PII'),('w','W'))}
+    fixed['rho_dry']=1/data('ALT')
     ntu.launch_init(data('PHB'),data('PH'),fixed['p'],cp.zeros_like(source.qv),
                     data('ALT'),source.qv,[getattr(source,n) for n in ntu.NTU_AEROSOL],
                     ccnty=2,restart=False)

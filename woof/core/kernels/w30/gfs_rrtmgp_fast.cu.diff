@@ -533,11 +533,14 @@
    const float rl_lwr = C->radliq_lwr, rl_upr = C->radliq_upr;
    const float ri_lwr = C->radice_lwr, ri_upr = C->radice_upr;
    for (int k = 0; k < L; ++k) {
--    if (k == L - 1) {
+-    if (k == L - 1 || k >= Lm) {
 -      D(sc->cf, k) = 0.0f; D(sc->lwp, k) = 0.0f; D(sc->iwp, k) = 0.0f;
 -      D(sc->rwp, k) = 0.0f; D(sc->swp, k) = 0.0f;
 -    } else {
-+    {
++    if (k >= Lm) {
++      D(sc->cf, k) = 0.0f; D(sc->lwp, k) = 0.0f; D(sc->iwp, k) = 0.0f;
++      D(sc->rwp, k) = 0.0f; D(sc->swp, k) = 0.0f;
++    } else {
        float c1 = S(desc->qc, k), c2 = S(desc->qi, k);
        const float c3 = S(desc->qr, k), c4 = S(desc->qs, k);
        if (smear && cnvw_ptr != nullptr) {
@@ -572,15 +575,16 @@
 -      z0 = rmin(z0, 1.0f - f);
      }
      if (k >= 1) D(sc->alpha, k) = __expf(-D(sc->dzc, k) * inv_dl);
-     float rl = S(desc->effc, k), ri = S(desc->effi, k);
+     float rl = SH(desc->effc, k), ri = SH(desc->effi, k);
 @@ -1955,9 +1836,7 @@
-     D(sc->reliq, k) = rl; D(sc->reice, k) = ri; D(sc->resnow, k) = S(desc->effs, k);
+     D(sc->reliq, k) = rl; D(sc->reice, k) = ri; D(sc->resnow, k) = SH(desc->effs, k);
    }
    sc->cldfra2d[i] = cf2d;
 -  if (z0 <= 1.0e-12f) z0 = 0.0f;
 -  if (z0 > 1.0f - 1.0e-6f) z0 = 1.0f;
 -  sc->cloudy_lw[i] = ((1.0f - z0) > 1.0e-6f) ? 1 : 0;
 +  sc->cloudy_lw[i]=(cf2d>0);
+ #undef SH
  #undef S
  #undef D
  }

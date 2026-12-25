@@ -40,9 +40,27 @@ import weakref
 
 import numpy as np
 
+from .device_admission import MAX_DEGREE
+
 RESOURCE_LOCK = threading.Lock()
 MESH_RESOURCES = weakref.WeakValueDictionary()
 SCHEMA = 'gpuwm-hex.stochastic/v3'
+#: In every member's seed, so it stays as it is when the checkpoint's schema moves: a member keeps its draws.
+SEED_WORD = 'gpuwm-hex.stochastic/v3'
+#: NOAA's surface limit (sppt_sfclimit) as its public model output shows it: nothing at the lowest level, half at the
+#: second, all from the third up.
+NOAA_SURFACE_LEVELS = (0.0, 0.5)
+
+
+def noaa_length(setting_m):
+    """``length_m`` of a NOAA length setting: they read it as the distance at which the likeness of two points has
+    fallen to 1/e (Hamill et al. 2022, MWR 150: "an e-folding horizontal length scale"), ours falls to exp(-1/2) at
+    ``length_m``, so ours is the setting over sqrt(2).
+
+    THE BREAKAGE THIS PREVENTS (to 0.7.15): 450 km was taken as our own length, and the pattern was 1.4 to 1.9 times
+    as wide as NOAA's (its public MPAS and regional test output, 23 Dec 2026), so that a whole region was pushed up or
+    down together twice as hard."""
+    return float(setting_m)/math.sqrt(2)
 
 
 def backscatter_rate_scale(dt, time_s, interval_s=0.0):
@@ -79,10 +97,16 @@ def spectral_exponent(length_m, radius=EARTH_RADIUS_M):
 
 
 def auto_degree(length_m, radius=EARTH_RADIUS_M, tail=TRUNCATION_TAIL):
-    """Smallest degree N whose omitted variance exp(-N(N+1)a) is below ``tail`` (8..512)."""
+    """Smallest degree N whose omitted variance exp(-N(N+1)a) is below ``tail`` (at least 8).
+
+    A length that needs more than :data:`MAX_DEGREE` is refused: the pattern would be longer than the one asked for."""
     a = spectral_exponent(length_m, radius)
     n = math.ceil((-1 + math.sqrt(1 + 4*math.log(1/tail)/a)) / 2)
-    return int(min(512, max(8, n)))
+    if n > MAX_DEGREE:
+        shortest = radius*math.sqrt(2*math.log(1/tail)/(MAX_DEGREE*(MAX_DEGREE + 1)))
+        raise ValueError(f'a {float(length_m)/1000:g} km pattern needs harmonic degree {n}; the shortest length is '
+                         f'{shortest/1000:.1f} km (degree {MAX_DEGREE})')
+    return int(max(8, n))
 
 
 def pattern_degree(config, length_m, radius=EARTH_RADIUS_M):
@@ -92,6 +116,11 @@ def pattern_degree(config, length_m, radius=EARTH_RADIUS_M):
 def config_max_degree(config, radius=EARTH_RADIUS_M):
     lengths = [config.length_m] + [scale[1] for scale in config.sppt_scales]
     return max(pattern_degree(config, length, radius) for length in lengths)
+
+
+#: What a user can do about a checkpoint whose random patterns this run would not draw on in the same way.
+_OTHER_DRAWS = ('it was written with other random-physics settings, or by an older version that drew the patterns another '
+                'way. Continue it with the settings and the version that wrote it, or run this member again from its start')
 
 
 @dataclass(frozen=True)
@@ -120,6 +149,9 @@ class StochasticConfig:
     surface_profile: tuple = ()
     # Palmer et al. (2009): no perturbed humidity tendency may supersaturate.
     moist_guard: bool = True
+    # SPPT's own weights at the lowest levels, full strength above them, in place of the ramp to surface_m (which
+    # the backscatter keeps). NOAA's surface limit is NOAA_SURFACE_LEVELS.
+    surface_levels: tuple = ()
 
     def __post_init__(self):
         for name in ('sppt', 'skeb', 'logit', 'surface_limit', 'restart_required', 'moist_guard'):
@@ -129,8 +161,8 @@ class StochasticConfig:
             value = getattr(self, name)
             if type(value) is not int or not 0 <= value < 2**64:
                 raise ValueError(f'{name} must be an unsigned 64-bit integer')
-        if type(self.degree) is not int or not 0 <= self.degree <= 512:
-            raise ValueError('degree must be 0 (automatic) or 1..512 for the normalized harmonic recurrence')
+        if type(self.degree) is not int or not 0 <= self.degree <= MAX_DEGREE:
+            raise ValueError(f'degree must be 0 (automatic) or 1..{MAX_DEGREE} for the normalized harmonic recurrence')
         for name in ('length_m', 'time_s', 'amplitude', 'surface_m', 'top_end_m'):
             if not math.isfinite(getattr(self, name)) or getattr(self, name) <= 0:
                 raise ValueError(f'{name} must be positive and finite')
@@ -157,10 +189,11 @@ class StochasticConfig:
             if type(seed) is not int or not 0 <= seed < 2**64:
                 raise ValueError('SPPT scale seed must be an unsigned 64-bit integer')
         object.__setattr__(self, 'sppt_scales', scales)
-        profile = tuple(self.surface_profile)
-        if not all(math.isfinite(v) and 0 <= v <= 1 for v in profile):
-            raise ValueError('surface_profile weights must be finite in [0,1]')
-        object.__setattr__(self, 'surface_profile', profile)
+        for name in ('surface_profile', 'surface_levels'):
+            profile = tuple(getattr(self, name))
+            if not all(math.isfinite(v) and 0 <= v <= 1 for v in profile):
+                raise ValueError(f'{name} weights must be finite in [0,1]')
+            object.__setattr__(self, name, profile)
 
     @property
     def enabled(self):
@@ -168,7 +201,7 @@ class StochasticConfig:
 
     @property
     def member_seed(self):
-        payload = f'{SCHEMA}:{self.member}:{self.seed}'.encode('ascii')
+        payload = f'{SEED_WORD}:{self.member}:{self.seed}'.encode('ascii')
         return int.from_bytes(hashlib.sha256(payload).digest()[:8], 'little')
 
     @classmethod
@@ -191,7 +224,41 @@ class StochasticConfig:
     def state_json(self):
         controls = asdict(self)
         controls.pop('restart_required')
+        # A checkpoint of a run these did not change goes on under the words it was written with; one written with
+        # the smooth bound of 0.7.15 and before (twice the slope) is another scheme and is refused.
+        if not self.surface_levels:
+            controls.pop('surface_levels')
+        if self.logit:
+            controls['smooth_bound'] = 'clip*tanh(r/(2*clip))'
         return json.dumps(controls, sort_keys=True, separators=(',', ':'))
+
+
+def start_seed(start_time):
+    """The seed of an ensemble that is given none: made from the time its forecasts start (UTC, to the minute).
+
+    THE BREAKAGE THIS FIXES: the doors' default was one number (53; 1729 in ``s2s``), and the draws run on the
+    forecast's own clock, so member k got the same random pattern at every place, hour by hour, in every ensemble ever
+    ordered.  Every storm-following ensemble of eight pushed the physics over Houston down by the same amount, and a
+    score over many days never averaged that out.  WRF joins the start time to its seed for this (run/README.namelist,
+    ``iseed_sppt``); NOAA's short-range app makes it from the cycle and the member (set_fv3nml_ens_stoch_seeds.py).
+
+    The member's own number stays in ``StochasticConfig.member``.  The place needs no part in it: the pattern covers
+    the globe, so two regions at one time read it at their own places.  The same order again repeats bit for bit.
+    31 bits, which every order form and reader takes, so a run can be asked for again by its number.
+    """
+    from datetime import datetime
+    digits = ''.join(c for c in str(start_time) if c.isdigit())[:12]
+    if len(digits) not in (10, 12):
+        raise ValueError(f'start time {start_time!r} does not give a year, month, day and hour')
+    when = datetime.strptime(digits.ljust(12, '0'), '%Y%m%d%H%M')
+    word = hashlib.sha256(f'gpuwm-hex.start-seed/v1:{when:%Y%m%d%H%M}'.encode('ascii')).digest()
+    return int.from_bytes(word[:4], 'little') >> 1
+
+
+def ensemble_seed(*asked, start_time):
+    """The first seed that was asked for (the --stochastic JSON's, then the seed option's), else :func:`start_seed`."""
+    given = [seed for seed in asked if seed is not None]
+    return given[0] if given else start_seed(start_time)
 
 
 def member_options(member, *, seed=53, source_members=1, ensemble_size=1, **options):
@@ -270,8 +337,8 @@ class PointHarmonics:
     """
     def __init__(self, lat, lon, degree, radius=EARTH_RADIUS_M):
         import cupy as cp
-        if type(degree) is not int or not 1 <= degree <= 512:
-            raise ValueError('harmonic degree must be 1..512')
+        if type(degree) is not int or not 1 <= degree <= MAX_DEGREE:
+            raise ValueError(f'harmonic degree must be 1..{MAX_DEGREE}')
         self.degree = degree
         self.radius = float(radius)
         self.lat = cp.ascontiguousarray(cp.asarray(lat, dtype=cp.float64))
@@ -345,7 +412,7 @@ class MeshHarmonics(PointHarmonics):
         self.cov = _valid_indices(cp, a['cellsOnVertex'], self.cells)
         self.limited = bool(cp.any(self.coe < 0)) or bool(cp.any(self.cov < 0))
         area = cp.asarray(a['areaCell'], dtype=cp.float32)[:self.cells]
-        self.area = area / cp.sum(area)
+        self.area = area / cp.float32(float(owned_sums(cp, area, None, self.cells)))
         self.dv = cp.ascontiguousarray(cp.asarray(a['dvEdge'], dtype=cp.float32)[:self.edges])
         # Orient the dual tangent against r cross the primal edge normal.
         def xyz(kind, count):
@@ -362,7 +429,7 @@ class MeshHarmonics(PointHarmonics):
         self.orientation = cp.ascontiguousarray(cp.where(complete,
             cp.sign(cp.sum(cp.cross(radial, normal)*tangent, axis=1)), 0).astype(cp.float32))
         self.edge_weight = cp.asarray(a['dcEdge'], dtype=cp.float32)[:self.edges] * self.dv
-        self.edge_weight /= cp.sum(self.edge_weight)
+        self.edge_weight /= cp.float32(float(owned_sums(cp, self.edge_weight, None, self.edges)))
         # Lateral-boundary zone of a limited-area mesh: the boundary series
         # drives those cells, so no stochastic forcing is applied there.
         mask = a['bdyMaskCell'] if 'bdyMaskCell' in a else None
@@ -370,6 +437,15 @@ class MeshHarmonics(PointHarmonics):
             cp.ascontiguousarray((cp.asarray(mask)[:self.cells] == 0).astype(cp.float32)))
         if self.cell_mask is not None and bool(cp.all(self.cell_mask == 1)):
             self.cell_mask = None
+        if self.cell_mask is not None:
+            # In that zone the backscatter's wind is switched off on the edge, by the mean of its two cells, as SPPT is.
+            # ``orientation`` is the factor both edge kernels put on the finished curl.
+            #
+            # THE BREAKAGE THIS PREVENTS (to 0.7.13): the switch-off stood in ``vertex_taper``, on the stream function
+            # inside the curl. At the rim it steps by 1/3 and more from one vertex to the next, and the difference
+            # counted that step as wind: in the first ring of cells inside the zone 7 m/s rms after 15 minutes at 3 km,
+            # for 0.1 m/s everywhere else.
+            self.orientation *= 0.5 * (self.cell_mask[coe[:,0]] + self.cell_mask[coe[:,1]])
         self.ready = cp.cuda.Event()
         self.ready.record()
         self.receipt = dict(parallelism='GPU', block_threads=128,
@@ -486,7 +562,7 @@ class SphericalPattern:
     def restore(self, value):
         import cupy as cp
         if value['schema'] != SCHEMA or value['config'] != self.config.state_json():
-            raise ValueError('stochastic checkpoint configuration differs')
+            raise ValueError('stochastic checkpoint configuration differs: '+_OTHER_DRAWS)
         clock, draw = value['time'], value['draw']
         if (type(draw) is not int or not 0 <= draw < 2**64
                 or (clock is None and draw != 0)
@@ -552,7 +628,7 @@ class ForcingPatterns:
 
     def restore(self, value):
         if value['schema'] != SCHEMA or value['config'] != self.config.state_json():
-            raise ValueError('stochastic checkpoint configuration differs')
+            raise ValueError('stochastic checkpoint configuration differs: '+_OTHER_DRAWS)
         if len(value['scales']) != len(self.scales):
             raise ValueError('stochastic checkpoint scale count differs')
         self.base.restore(value['base'])
@@ -574,7 +650,7 @@ def _skeb_patterns(cp, physics, streamfunction, temperature, nc):
     thermal = temperature[:nc].copy()
     r = physics.resource
     if not getattr(r, 'limited', False):
-        thermal -= cp.sum(thermal*r.area)
+        thermal -= owned_sums(cp, thermal, r.area, nc).astype(cp.float32)
     return psi, physics.skeb_norm, thermal
 
 
@@ -596,8 +672,31 @@ def _kinetic_sink(cp, wind, momentum, edge_density, interior):
     return cp.where(keep, cp.maximum(raw, 0), 0)
 
 
-def _guard_fields(owner, state, names, nc, levels, has_qv, theta, *, zz=None, own_metric=True):
-    """Moisture-guard state views and an optional revert counter (first calls only).
+def owned_sums(xp, words, weight, owned):
+    """Sums over the last axis of float32 words times float32 weights: float32 products added in float64.
+
+    ``weight`` None sums the words alone. ``owned`` is the leading count of entities a rank owns (all of them on one card). A member on one card and a member
+    split over cards take the same products and round the same float64 total to float32 once, so the SKEB dissipation,
+    its heat mean and the normalised area and edge weights are the same words on both.
+    THE BREAKAGE THIS PREVENTS: the one card summed in float32 and the split ranks in float64, so a split member with
+    SPPT and SKEB left the unsplit one at its first step even in strict numerics (120 km gfs_v17 globe, 20 Dec 12Z:
+    theta 1e-5 K rms after 10 minutes, surface pressure 131 Pa at most after 1 h; without the noise the two were
+    identical). The two float64 orders still differ in their last bits; their float32 roundings differ only where a
+    total lies within those bits of a float32 rounding boundary."""
+    words = words[..., :owned]
+    return xp.sum(words if weight is None else words*weight[..., :owned], axis=-1, dtype=xp.float64)
+
+
+def _closure(totals):
+    """The shares the random factor gives back so that it adds no water and no heat to a closed mesh: the sum of its
+    additions over the sum of their sizes, for water and for dry heating (``sppt_columns``' four, over all cells)."""
+    import cupy as cp
+    totals = cp.asarray(totals, dtype=cp.float64)
+    return (totals[0::2]/cp.maximum(totals[1::2], 1e-300)).astype(cp.float32)
+
+
+def _guard_fields(owner, state, names, nc, levels, has_qv, theta, *, zz=None, own_metric=True, closed=False):
+    """Moisture-guard state views and an optional revert counter (first calls only); ``closed`` asks for the views alone.
 
     ``zz`` is the metric of the cells being forced; an LTS class passes its
     own gathered columns (``own_metric=False``), never the member's whole mesh.
@@ -606,7 +705,7 @@ def _guard_fields(owner, state, names, nc, levels, has_qv, theta, *, zz=None, ow
     if zz is None and own_metric:
         zz = getattr(owner, 'zz', None)
     guard = bool(owner.config.sppt and owner.config.moist_guard and has_qv and zz is not None)
-    if not guard:
+    if not guard and not closed:
         zero = (np.int64(0), np.int64(0))
         return False, theta, theta, zero, zero, np.uint64(0)
     rtheta_state = state.rho_theta[:, :nc]
@@ -615,10 +714,39 @@ def _guard_fields(owner, state, names, nc, levels, has_qv, theta, *, zz=None, ow
     vs = _field_strides(qv_state, levels, nc, 'qv state')
     counter = None
     counts = owner.__dict__.setdefault('guard_counts', [])
-    if len(counts) < 4:
+    if guard and len(counts) < 4:
         counter = cp.zeros(1, dtype=cp.uint32)
         counts.append((counter, levels*nc))
-    return True, rtheta_state, qv_state, gs, vs, (np.uint64(0) if counter is None else counter)
+    return guard, rtheta_state, qv_state, gs, vs, (np.uint64(0) if counter is None else counter)
+
+
+class RankSums:
+    """What one rank of a member split over cards takes from the others: sums over the cells and edges each rank owns.
+
+    Every rank draws the same spectral coefficients (same member seed and draw counter) and evaluates them at its own
+    cells and vertices, halos included, so the pattern has no seam; the area, edge-weight, dissipation and heat
+    normalisations are sums over owned cells and edges added across the ranks. ``communicator`` (an ``allgather``) may
+    be connected after the rank's perturbations are built: the ranks of one process are built one after another, and
+    a collective there would wait for a rank not built yet.
+    """
+
+    def __init__(self, *, owned_cells, owned_edges, ranks, communicator=None):
+        self.owned_cells, self.owned_edges, self.ranks = int(owned_cells), int(owned_edges), int(ranks)
+        self.communicator = communicator
+
+    @property
+    def connected(self):
+        return self.communicator is not None
+
+    def allreduce(self, value):
+        """The sum over the ranks, float64 partial sums added in rank order: the same words on every rank."""
+        if self.communicator is None:
+            raise RuntimeError('the ranks of this member have no link for the sums their perturbations share')
+        values = self.communicator.allgather(np.asarray(value, dtype=np.float64))
+        total = np.zeros_like(values[0])
+        for item in values:
+            total = total + item
+        return total
 
 
 class StochasticPhysics:
@@ -642,15 +770,20 @@ class StochasticPhysics:
         # the normalisations below are global owned-entity sums. Halo words of
         # the forced sources are replaced by their owners' after forcing.
         self.partition = partition
+        self.limited = bool(getattr(self.resource, 'limited', False))
+        self._owned = None
         if partition is not None:
             r, a = self.resource, mesh.arrays
             oc, oe = int(partition.owned_cells), int(partition.owned_edges)
             area = cp.asarray(a['areaCell'], dtype=cp.float32)[:oc]
             weight = (cp.asarray(a['dcEdge'], dtype=cp.float32) * cp.asarray(a['dvEdge'], dtype=cp.float32))[:oe]
-            totals = partition.allreduce(np.array([float(cp.sum(area, dtype=cp.float64)),
-                                                   float(cp.sum(weight, dtype=cp.float64))]))
-            self.owned_area = cp.ascontiguousarray(area / cp.float32(totals[0]))
-            self.owned_edge_weight = cp.ascontiguousarray(weight / cp.float32(totals[1]))
+            # Owned edges with a cell missing: some on a limited-area mesh, none on a globe. A rank's own mesh ends at
+            # its halo, so its resource reads as limited whatever the member's mesh is.
+            open_edges = int(cp.sum(cp.any(r.coe[:oe] < 0, axis=1)))
+            self._owned = (area, weight, np.array([float(owned_sums(cp, area, None, oc)),
+                                                   float(owned_sums(cp, weight, None, oe)), float(open_edges)]))
+            if getattr(partition, 'connected', True):
+                self._share_weights()
         z = cp.asarray(vertical.zgrid, dtype=cp.float32)
         n = mesh.n_cells
         if z.ndim != 2 or z.shape[0] != vertical.n_vert_levels+1 or z.shape[1] < n:
@@ -670,30 +803,60 @@ class StochasticPhysics:
                 count = min(len(c.surface_profile), int(height.shape[0]))
                 self.taper[:count,:] = cp.minimum(self.taper[:count,:],
                     cp.asarray(c.surface_profile[:count],dtype=cp.float32)[:,None])
-        if self.resource.cell_mask is not None:
-            self.taper *= self.resource.cell_mask[None, :]
+        # ``heat_taper`` and ``vertex_taper`` are the backscatter's: always this ramp. SPPT takes its own weights at the
+        # lowest levels when it has them (NOAA's surface limit), full strength above.
+        self.heat_taper = self.taper
         # Vertex taper: mean over the vertex's cells that exist (a limited-area
-        # boundary vertex has fewer than three).
+        # boundary vertex has fewer than three). The height ramp alone: the
+        # switch-off in the boundary zone is on the edge (``orientation``).
         cov = self.resource.cov
         present = (cov >= 0).astype(cp.float32)
         gathered = self.taper[:, cp.maximum(cov, 0)] * present[None, :, :]
         self.vertex_taper = cp.ascontiguousarray(cp.sum(gathered, axis=2)
             / cp.maximum(cp.sum(present, axis=1), 1)[None, :])
         del gathered
+        if c.surface_limit and c.surface_levels:
+            self.taper = cp.ascontiguousarray(cp.clip((c.top_end_m-height)/(c.top_end_m-c.top_start_m),0,1)
+                                              .astype(cp.float32))
+            count = min(len(c.surface_levels), int(height.shape[0]))
+            self.taper[:count,:] *= cp.asarray(c.surface_levels[:count],dtype=cp.float32)[:,None]
+            if not c.skeb:
+                self.heat_taper = self.taper      # never read: the ramp is let go
+        if self.resource.cell_mask is not None:
+            self.taper *= self.resource.cell_mask[None, :]
+            if self.heat_taper is not self.taper:
+                self.heat_taper *= self.resource.cell_mask[None, :]
         # Moisture guard: MPAS's zz metric (rho_d = zz*rho_zz) for the pressure.
         zz = getattr(vertical, 'zz', None)
         self.zz = (None if zz is None else
                    cp.ascontiguousarray(cp.asarray(zz, dtype=cp.float32)[:, :n]))
+        # On a closed mesh the factor adds no water and no heat in all (_closure). A region has open sides: there one
+        # sign of the pattern may cover all of it, and what it adds is part of the perturbation.
+        rdzw = getattr(vertical, 'rdzw', None)
+        self.level_mass = (None if rdzw is None or self.zz is None else
+                           cp.ascontiguousarray(1/cp.asarray(rdzw, dtype=cp.float32)))
         self.guard_counts = []
         self.calls = 0
         self.timing_events = []
         from .stochastic_timing import StepTimings
         self.step_timing = StepTimings(cp)
 
+    def _share_weights(self):
+        """The owned areas and edge weights over the whole mesh's, once the ranks can add them."""
+        import cupy as cp
+        area, weight, partial = self._owned
+        totals = self.partition.allreduce(partial)
+        self.owned_area = cp.ascontiguousarray(area / cp.float32(totals[0]))
+        self.owned_edge_weight = cp.ascontiguousarray(weight / cp.float32(totals[1]))
+        self.limited = bool(totals[2] > 0)
+        self._owned = None
+
     def apply(self, held, *, state, rho_edge, normal_velocity, time_seconds, dt, names):
         import cupy as cp
         if not math.isfinite(dt) or dt <= 0:
             raise ValueError('stochastic dt must be positive')
+        if getattr(self, '_owned', None) is not None:
+            self._share_weights()
         r, c = self.resource, self.config
         sample = None
         step_timing = getattr(self, 'step_timing', None)
@@ -726,10 +889,18 @@ class StochasticPhysics:
                 streamfunction, temperature, momentum, edge_density, wind, nc, levels)
         elif c.skeb:
             sink = _kinetic_sink(cp, wind, momentum, edge_density, getattr(r, 'edge_interior', None))
-            dissipation = cp.sum(sink*r.edge_weight[None,:], axis=1, keepdims=True)
+            dissipation = owned_sums(cp, sink, r.edge_weight[None, :], ne)[:, None].astype(cp.float32)
             psi, norm, thermal = _skeb_patterns(cp, self, streamfunction, temperature, nc)
+        closed = self.closes(has_qv)
         guard, rtheta_state, qv_state, gs, vs, counter = self._guard_fields(
-            state, names, nc, levels, has_qv, theta)
+            state, names, nc, levels, has_qv, theta, **({'closed': True} if closed else {}))
+        closure = theta
+        if closed:
+            sums = self.column_sums(theta, qv, density, self.taper, sppt, (*ts, *qs, *rs, *gs, *vs), nc, levels, guard,
+                                    rtheta_state, qv_state, self.zz, dt)
+            part = getattr(self, 'partition', None)
+            closure = _closure(owned_sums(cp, sums, r.area, nc) if part is None else part.allreduce(
+                cp.asnumpy(owned_sums(cp, sums, self.owned_area, int(part.owned_cells)))))
         # Fuse taper, clipping, SPPT and SKEB writes. No level-by-edge curl,
         # backscatter, gathered SPPT factors or level-by-cell heat allocation.
         _kernel('force_cells')(((levels*nc+127)//128,), (128,),
@@ -739,7 +910,7 @@ class StochasticPhysics:
              np.int32(c.logit), np.float32(c.clip),
              np.float32(energy_scale*c.thermal_fraction*300/1004),
              np.int32(guard), rtheta_state, qv_state, self.zz if guard else theta,
-             *gs, *vs, np.float32(dt), counter))
+             *gs, *vs, np.float32(dt), counter, getattr(self, 'heat_taper', self.taper), np.int32(closed), closure))
         _kernel('force_edges')(((levels*ne+127)//128,), (128,),
             (momentum, edge_density, self.taper, self.vertex_taper, sppt, psi,
              dissipation, norm, r.coe, r.voe, r.orientation, r.dv,
@@ -754,8 +925,23 @@ class StochasticPhysics:
         self.calls += 1
         return held
 
-    def _guard_fields(self, state, names, nc, levels, has_qv, theta, *, zz=None, own_metric=True):
-        return _guard_fields(self, state, names, nc, levels, has_qv, theta, zz=zz, own_metric=own_metric)
+    def _guard_fields(self, state, names, nc, levels, has_qv, theta, *, zz=None, own_metric=True, closed=False):
+        return _guard_fields(self, state, names, nc, levels, has_qv, theta, zz=zz, own_metric=own_metric, closed=closed)
+
+    def closes(self, has_qv):
+        """Whether the factor's water and heat are brought to zero over the mesh."""
+        return bool(has_qv and not getattr(self, 'limited', True) and getattr(self, 'level_mass', None) is not None)
+
+    def column_sums(self, theta, qv, density, taper, sppt, strides, nc, levels, guard, rtheta_state, qv_state, zz, dt):
+        """``sppt_columns``' four sums of every column, float32 [4, cells]."""
+        import cupy as cp
+        c = self.config
+        out = cp.empty((4, nc), dtype=cp.float32)
+        _kernel('sppt_columns')(((nc+127)//128,), (128,),
+            (theta, qv, density, taper, sppt, *strides[:6], np.int32(nc), np.int32(levels), np.int32(c.logit),
+             np.float32(c.clip), np.int32(guard), rtheta_state, qv_state, zz, *strides[6:], np.float32(dt),
+             self.level_mass, out))
+        return out
 
     def guard_receipt(self):
         import cupy as cp
@@ -783,13 +969,10 @@ class StochasticPhysics:
                              None if interior is None else interior[:oe])
         psi = cp.ascontiguousarray(streamfunction[nc:])
         thermal = temperature[:nc].copy()
-        owned_t = thermal[:oc].astype(cp.float64)
-        partial = cp.concatenate((
-            cp.sum(sink.astype(cp.float64)*w[None, :], axis=1),
-            cp.sum(owned_t*area)[None]))
+        partial = cp.concatenate((owned_sums(cp, sink, w[None, :], oe), owned_sums(cp, thermal, area, oc)[None]))
         total = part.allreduce(cp.asnumpy(partial))
         dissipation = cp.asarray(total[:levels].astype(np.float32).reshape(levels, 1))
-        if not getattr(r, 'limited', False):
+        if not getattr(self, 'limited', getattr(r, 'limited', False)):
             thermal -= cp.float32(total[levels])
         return dissipation, psi, self.skeb_norm, thermal
 
@@ -804,7 +987,9 @@ class StochasticPhysics:
                        forcing_total_ms=cp.cuda.get_elapsed_time(start, end))
                   for i, (start, pattern, end) in enumerate(self.timing_events) if end.done]
         processes = [self.process.base, *(process for _, process in self.process.scales)]
+        heat_taper = getattr(self, 'heat_taper', self.taper)
         buffers = dict(taper=int(self.taper.nbytes), vertex_taper=int(self.vertex_taper.nbytes),
+                       heat_taper=0 if heat_taper is self.taper else int(heat_taper.nbytes),
                        moisture_metric=(0 if getattr(self, 'zz', None) is None
                                         else int(self.zz.nbytes)),
                        coefficients=sum(int(p.coefficients.nbytes) for p in processes),
@@ -817,7 +1002,8 @@ class StochasticPhysics:
                     admission_arrays=stochastic_array_ledger(
                         self.resource.cells, int(self.taper.shape[0]),
                         getattr(self.resource, 'degree', None) or config_max_degree(self.config),
-                        extra_scales=len(self.process.scales), skeb=self.config.skeb),
+                        extra_scales=len(self.process.scales), skeb=self.config.skeb,
+                        two_ramps=bool(self.config.surface_limit and self.config.surface_levels)),
                     pattern_degrees=dict(base=getattr(self.process.base, 'degree', None),
                                          scales=[getattr(process, 'degree', None)
                                                  for _, process in self.process.scales]),
@@ -869,8 +1055,10 @@ class LtsStochasticPhysics:
         for layout in layouts:
             cells = cp.asarray(layout.cell_l2g, dtype=cp.int32)
             edges = cp.asarray(layout.edge_l2g, dtype=cp.int32)
+            owned_cells = int(getattr(layout, 'n_owned_cells', cells.size))
             self.layouts.append(dict(cells=cells, edges=edges,
-                owned_edges=int(layout.n_owned_edges),
+                owned_edges=int(layout.n_owned_edges), owned_cells=owned_cells,
+                area=cp.ascontiguousarray(self.resource.area[cells[:owned_cells]]),
                 zz=(None if getattr(self.global_physics, 'zz', None) is None else
                     cp.ascontiguousarray(self.global_physics.zz[:, cells]))))
         self.eoc = cp.ascontiguousarray(cp.asarray(mesh.arrays['edgesOnCell'], dtype=cp.int32))
@@ -878,6 +1066,10 @@ class LtsStochasticPhysics:
         self.sink_integral = cp.zeros((self.levels, mesh.n_edges), dtype=cp.float32)
         self.cell_sink = cp.empty((self.levels, mesh.n_cells), dtype=cp.float32)
         self.dissipation = cp.zeros((self.levels, 1), dtype=cp.float32)
+        # The factor's water and heat over all classes, each times its own step, and the shares given back in the next
+        # macro (none in the first), as the dissipation above.
+        self.sppt_sums = cp.zeros(4, dtype=cp.float64)
+        self.closure = cp.zeros(2, dtype=cp.float32)
         self.boundary_seconds = None
         self.macro = None
         self.calls = [0] * len(layouts)
@@ -899,7 +1091,8 @@ class LtsStochasticPhysics:
         self.local_fields = [(
             cp.ascontiguousarray(g.taper[:, row['cells']]),
             cp.ascontiguousarray(self.sppt[row['cells']]),
-            cp.ascontiguousarray(thermal[row['cells']])) for row in self.layouts]
+            cp.ascontiguousarray(thermal[row['cells']]),
+            cp.ascontiguousarray(getattr(g, 'heat_taper', g.taper)[:, row['cells']])) for row in self.layouts]
         self.sink_integral.fill(0)
 
     def apply(self, index, held, *, state, rho_edge, normal_velocity, time_seconds, dt, names):
@@ -919,10 +1112,12 @@ class LtsStochasticPhysics:
         # patterns but never duplicate the member's dissipation reduction.
         owned = row['owned_edges']
         if c.skeb:
-            sink = cp.maximum(-normal_velocity[:, :owned] * momentum[:, :owned]
-                              / edge_density[:, :owned], 0)
+            # The same mask as the whole-step path: a limited-area rim edge has an undefined density.
+            interior = getattr(r, 'edge_interior', None)
+            sink = _kinetic_sink(cp, normal_velocity[:, :owned], momentum[:, :owned], edge_density[:, :owned],
+                                 None if interior is None else interior[row['edges'][:owned]])
             self.sink_integral[:, row['edges'][:owned]] += sink * cp.float32(dt)
-        taper, sppt, thermal = self.local_fields[index]
+        taper, sppt, thermal, heat_taper = self.local_fields[index]
         has_qv = c.sppt and 'qv' in names
         qv = held.scalars[names.index('qv'), :, :nc] if has_qv else theta
         ts = _field_strides(theta, self.levels, nc, 'theta tendency')
@@ -931,8 +1126,13 @@ class LtsStochasticPhysics:
         ms = _field_strides(momentum, self.levels, ne, 'momentum tendency')
         es = _field_strides(edge_density, self.levels, ne, 'edge density')
         scale = backscatter_rate_scale(duration, c.time_s, c.interval_s)
+        closed = self.global_physics.closes(has_qv)
         guard, rtheta_state, qv_state, gs, vs, counter = _guard_fields(
-            self, state, names, nc, self.levels, has_qv, theta, zz=row.get('zz'), own_metric=False)
+            self, state, names, nc, self.levels, has_qv, theta, zz=row.get('zz'), own_metric=False, closed=closed)
+        if closed:
+            sums = self.global_physics.column_sums(theta, qv, density, taper, sppt, (*ts, *qs, *rs, *gs, *vs), nc,
+                                                   self.levels, guard, rtheta_state, qv_state, row['zz'], dt)
+            self.sppt_sums += owned_sums(cp, sums, row['area'], row['owned_cells']) * dt
         _kernel('force_cells')(((self.levels * nc + 127) // 128,), (128,),
             (theta, qv, density, taper, sppt, thermal, self.dissipation,
              *ts, *qs, *rs, np.int32(nc), np.int32(self.levels),
@@ -940,7 +1140,7 @@ class LtsStochasticPhysics:
              np.int32(c.logit), np.float32(c.clip),
              np.float32(scale * c.thermal_fraction * 300 / 1004),
              np.int32(guard), rtheta_state, qv_state, row.get('zz') if guard else theta,
-             *gs, *vs, np.float32(dt), counter))
+             *gs, *vs, np.float32(dt), counter, heat_taper, np.int32(closed), self.closure))
         # Every local edge, including halos, reads the ORIGINAL global dual
         # vertices and cell tapers. No truncated class topology enters curl.
         _kernel('force_lts_edges')(((self.levels * ne + 127) // 128,), (128,),
@@ -968,6 +1168,8 @@ class LtsStochasticPhysics:
                  np.int32(r.cells), np.int32(r.edges), np.int32(self.eoc.shape[1]),
                  np.int32(self.levels), np.float32(duration)))
             self.dissipation[...] = cp.sum(self.cell_sink * r.area[None, :], axis=1, keepdims=True)
+        self.closure = _closure(self.sppt_sums)
+        self.sppt_sums.fill(0)
         self.boundary_seconds = start + duration
         self.macro = None
         self.local_fields = []
@@ -980,12 +1182,13 @@ class LtsStochasticPhysics:
         return dict(schema=self.schema, config=self.config.state_json(),
             process=self.process.snapshot(device=device), boundary_seconds=self.boundary_seconds,
             dissipation=(self.dissipation.copy() if device else cp.asnumpy(self.dissipation)),
+            closure=(self.closure.copy() if device else cp.asnumpy(self.closure)),
             macro_calls=self.macro_calls)
 
     def restore(self, value):
         import cupy as cp
         if value['schema'] != self.schema or value['config'] != self.config.state_json():
-            raise ValueError('LTS stochastic checkpoint configuration differs')
+            raise ValueError('LTS stochastic checkpoint configuration differs: '+_OTHER_DRAWS)
         if self.macro is not None:
             raise ValueError('cannot restore a stochastic process inside an active macro')
         budget = cp.asarray(value['dissipation'])
@@ -1002,6 +1205,8 @@ class LtsStochasticPhysics:
         if boundary is not None and not 0 <= self.process.base.last_time < boundary:
             raise ValueError('stochastic process clock is outside its carried macro boundary')
         self.dissipation[...] = budget
+        # A checkpoint of 0.7.15 holds no shares: its first macro gives nothing back, as the first of a run.
+        self.closure = cp.asarray(value.get('closure', (0, 0)), dtype=cp.float32).reshape(2).copy()
         self.boundary_seconds = boundary
         self.macro_calls = macro_calls
 
@@ -1018,12 +1223,13 @@ class LtsStochasticPhysics:
 
 #: NOAA's published RRFS v2 ensemble SPPT settings (rrfs-v2-hrrrv5 namelist, &nam_stochy; this tree's
 #: verification/source-namelists): one scale of amplitude 0.8, 450 km and 6 h, the smooth bound, the surface
-#: limit, the 15-27 km stratospheric taper and an update every step; SKEB off. The base the RRFS suite route
+#: limit, the 15-27 km stratospheric taper and an update every step; SKEB off. The length and the surface limit are
+#: written in this module's own terms (noaa_length, NOAA_SURFACE_LEVELS). The base the RRFS suite route
 #: resolves --sppt/--skeb from (a namelist's own values and --stochastic JSON still win, in that order).
 #: The scale's seed is this module's default; a run that names its own ``seed`` (``--stochastic-seed``) moves the
 #: preset's scale seeds with it (route_options), so each member's stream comes from (member, seed).
-RRFS_V2_ENSEMBLE = dict(sppt_scales=((0.8, 450000.0, 21600.0, 53),), logit=True, surface_limit=True,
-                        top_start_m=15000.0, top_end_m=27000.0, interval_s=0.0)
+RRFS_V2_ENSEMBLE = dict(sppt_scales=((0.8, noaa_length(450000.0), 21600.0, 53),), logit=True, surface_limit=True,
+                        surface_levels=NOAA_SURFACE_LEVELS, top_start_m=15000.0, top_end_m=27000.0, interval_s=0.0)
 
 
 def route_base(table_key):
@@ -1117,22 +1323,24 @@ def resolve_options(value=None, namelist=None, *, base=None):
                     # exact integer value without a float conversion.
                     if isinstance(seed, str) and seed.isascii() and seed.isdecimal():
                         seed = int(seed)
-                    scales.append((amplitude, params.get(keys[1], defaults.length_m),
-                        params.get(keys[2], defaults.time_s), seed))
+                    length = noaa_length(params[keys[1]]) if keys[1] in params else defaults.length_m
+                    scales.append((amplitude, length, params.get(keys[2], defaults.time_s), seed))
             if scales:
                 options['sppt_scales'] = tuple(scales)
             elif any(key.startswith('config_sppt_') and key[-1:].isdigit() for key in params):
                 options['sppt'] = False
             for key,val in params.items():
                 if key in mapping:
-                    # config_sppt_sfclimit selects this module's own height
-                    # ramp (surface_m); config_sppt_logit its smooth bound.
                     options[mapping[key]] = val
+                    if key == 'config_sppt_sfclimit' and val:
+                        options['surface_levels'] = NOAA_SURFACE_LEVELS
                 elif key in consumed:
                     pass
                 else:
                     raise ValueError(f'{key}={val!r} is not implemented by the hex stochastic forcing; '
                                      'use --stochastic JSON for its length, time, amplitude and taper controls')
+    if 'surface_levels' not in explicit and ('surface_m' in explicit or 'surface_profile' in explicit):
+        options.pop('surface_levels', None)     # the run names its own weights near the ground
     options.update(explicit)
     return StochasticConfig.parse(options)
 

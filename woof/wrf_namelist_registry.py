@@ -74,6 +74,19 @@ def wrf_namelist_keys(reference: str | None = None
     return _keys(check_wrf_reference(reference or active_reference()))
 
 
+@lru_cache(maxsize=None)
+def domain_column_keys() -> frozenset[tuple[str, str]]:
+    """The ``(group, key)`` pairs WRF reads one value per domain for.
+
+    ``nentries = max_domains`` in the Registry of any packaged reference:
+    wrf.exe uses the first ``max_dom`` entries of these and no others.
+    """
+    return frozenset((row["section"], row["key"])
+                     for reference in WRF_REFERENCES
+                     for row in _table(reference)["keys"]
+                     if row["nentries"] == "max_domains")
+
+
 def wrf_version(reference: str | None = None) -> str:
     return str(wrf_namelist_table(reference)["wrf"]["tag"])
 

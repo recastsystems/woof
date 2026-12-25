@@ -63,8 +63,10 @@ def _scalar_smag_ptx(audit_options):
     from cupy.cuda import compiler
     from woof.core.kernels import module_options, module_source
     from woof import wrf_exact
-    source = module_source("smag2d")
     options = module_options("smag2d")
+    # the scalar member compiles this text through the compile boundary, so the batch does too
+    from woof.fp32 import source_for
+    source = source_for(module_source("smag2d"), options)
     if wrf_exact.ENABLED:
         options = wrf_exact.effective_options(options)
     options += tuple(option for option in audit_options if option == "-DGPUWM_USE_THETA_M=1")
@@ -311,13 +313,13 @@ def _prepare_member_smag_launch(state, spec, grid, args, strides):
 def _require_wrf461_diff6(cfg):
     """Decline the fork's sixth-order filter form on the batched graph.
 
-    Its launches bind WRF v4.6.1's single factor, dt/3 scalar step and
-    three-point edge mask (``_diff6_launch``); a member configured with
+    Its launches bind WRF v4.6.1's single factor and three-point edge
+    mask (``_diff6_launch``); a member configured with
     ``diff_6th_form = "noaa_wrf39"`` would run a filter nine times
     stronger on its moisture than it asked for.  The ordinary door runs
     that form (woof.core.dycore.prepare_fixed_tendencies).
     """
-    if cfg.diff_6th_opt > 0 and getattr(cfg, "diff_6th_form", "wrf_461") != "wrf_461":
+    if cfg.diff_6th_opt > 0 and getattr(cfg, "diff_6th_form", "wrf_461") == "noaa_wrf39":
         raise BatchStateUnsupported(
             "the batched mixing graph binds the WRF v4.6.1 sixth-order filter; "
             f"diff_6th_form = {cfg.diff_6th_form!r} runs on the ordinary door")
@@ -333,6 +335,9 @@ def workspace_specs(cfg, *, has_msf=True):
     from woof.core.dycore import BIGSTEP_ENABLED
     if cfg.km_opt not in (0, 1, 4) or (cfg.km_opt == 4 and cfg.diff_opt != 2):
         raise BatchStateUnsupported("dry mixing binds km_opt=4/diff_opt=2 or diff6-only; km_opt=2/3 need separate closure bindings")
+    if cfg.damp_opt == 1:
+        raise BatchStateUnsupported("damp_opt = 1 raises the mixing coefficients in the upper layer, which the "
+                                    "batched closure does not")
     _require_wrf461_diff6(cfg)
     if cfg.km_opt != 4 and cfg.diff_6th_opt <= 0:
         return ()
@@ -612,7 +617,9 @@ def _smag_launches(state):
     launches.extend(w_launches + (flux, divergence))
     vertical = []
     if cfg.bl_pbl_physics == 0:
-        for axis, slot, field in (("u", "smag_ru", "u0"), ("v", "smag_rv", "v0"), ("w", "smag_rw", "w0")):
+        from woof.core.dycore import _horizontal_closure_mixes_vertically
+        interior = (("u", "smag_ru", "u0"), ("v", "smag_rv", "v0"), ("w", "smag_rw", "w0"))
+        for axis, slot, field in interior if _horizontal_closure_mixes_vertically(cfg) else ():
             value = _array(state, "scratch:" + slot, output=True)
             vertical.append(_raw(state, "smag2d", "wrf_smag_vd_" + axis, _common_fields(state) +
                                  (("km", "scratch:smag_km"), ("tend", "scratch:" + slot)),
@@ -730,6 +737,27 @@ def _diff6_launch(state, row, factor, mass):
     return launch
 
 
+def _diff6_theta_launch(state, row, factor, mass):
+    """The theta row: theta - 300 K over terrain (woof.core.dycore._diff6_theta_field)."""
+    from woof.core import constants as c
+    from woof.wrf_exact import ENABLED
+    if ENABLED or len(state.storage.specs["thb"].shape) == 1:
+        return _diff6_launch(state, row, factor, mass)
+    import cupy as cp
+    work = "scratch:" + row[2]
+    departure, base, theta = _array(state, row[0]), _array(state, "thb"), _array(state, work, output=True)
+    kernel = _diff6_launch(state, (work, *row[1:]), factor, mass)
+
+    def launch():
+        cp.copyto(theta, base)
+        cp.subtract(theta, _F(c.T0), out=theta)
+        cp.add(theta, departure, out=theta)
+        kernel()
+
+    launch.numerical_entries = kernel.numerical_entries
+    return launch
+
+
 def prepare_fixed_tendencies(state, *, mass="mixing_mut", inverse="mixing_inv_msfv"):
     """Bind the dry saved-field mixing sequence with no advancing member loop.
 
@@ -760,7 +788,8 @@ def prepare_fixed_tendencies(state, *, mass="mixing_mut", inverse="mixing_inv_ms
     if cfg.diff_6th_opt > 0:
         factor = _clock_scaled_diff6_factor(cfg)
         exempt = diff6_exempt_slots(cfg)
-        diff6 = [_diff6_launch(state, row, factor, mass) for row in _ROWS if row[1] not in exempt]
+        diff6 = [_diff6_theta_launch(state, row, factor, mass) if row[1] == "smag_rth"
+                 else _diff6_launch(state, row, factor, mass) for row in _ROWS if row[1] not in exempt]
     map_rows = []
     reciprocal = None
     reciprocal_input = None

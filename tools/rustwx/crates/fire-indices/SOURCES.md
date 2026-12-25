@@ -28,7 +28,13 @@ independently expressed and discretized.
 - Keetch/Byram (1968), https://research.fs.usda.gov/download/treesearch/40.pdf .
   US Forest Service federal publication; independent KBDI equations.
 
-Weather/reference data are explicit research inputs, never bundled defaults:
+`src/annual_rain_gpcp.f32` is bundled: the mean annual precipitation of GPCP v2.3,
+1991-2020, mm on the 2.5 degree grid (72 latitudes from 88.75 S, 144 longitudes
+from 1.25 E, little-endian float32), summed from the monthly means of
+https://downloads.psl.noaa.gov/Datasets/gpcp/precip.mon.ltm.1991-2020.nc (NOAA PSL,
+public domain; Adler et al. 2003). `forcing` uses it where no annual rain is given.
+
+Other weather/reference data are explicit research inputs, never bundled defaults:
 ERA5 CC-BY-4.0; GPCP NOAA PSL public domain (unless otherwise annotated);
 CWFIS station archive licence not independently established by its README
 (the linked daily-map metadata identifies OGL-Canada); and the public USFS

@@ -60,7 +60,22 @@ def gs():
         if (il==LH) hwvent=value; else hlvent=value;
     }
 ''' +s[b:]
- return PREFIX+extend_gs(s)
+ return PREFIX+count_arrivals(extend_gs(s))
+
+def count_arrivals(s):
+ """Not WRF's, and only where woof.core.kernels defines the macro: what may leave rain, snow and hail in a step counts what
+ arrives in it, and the sums formed before a limit are told of it (nssl2_fused_gs_default.cu says why)."""
+ M='#ifdef NSSL2_LIMITS_COUNT_ARRIVALS\n'
+ for have,arrives,leaves in (('cx[LS]','pcswi','pcswd'),('cx[LHL]','pchli','pchld'),('qx[LR]','pqrwi','pqrwd'),
+                             ('qx[LS]','pqswi','pqswd'),('qx[LHL]','pqhli','pqhld')):
+  s=sub(s,f'__fdiv_rn(-{have} + {arrives} * dtp, {leaves} * dtp)',f'NSSL2_SHARE({have}, {arrives}, {leaves})')
+ s=sub(s,'    const float pqrwi = (((qracw','    float pqrwi = (((qracw')
+ s=sub(s,'    const float qrshr = (qsshr + qhshr) + qhlshr;\n','    float qrshr = (qsshr + qhshr) + qhlshr;\n')
+ s=sub(s,'        pqcwd = -(qx[LC] * dtpinv);\n','        pqcwd = -(qx[LC] * dtpinv);\n#ifdef NSSL2_SHED_WHAT_ARRIVES\n        const float missing = (float)(1.0 - frac);\n        qsshr = fminf(0.0f, qsshr + missing * qsacw);\n        qhshr = fminf(0.0f, qhshr + missing * qhacw);\n        qhlshr = fminf(0.0f, qhlshr + missing * qhlacw);\n        vhshdr = fminf(0.0f, vhshdr + missing * vhacw);\n        vhlshdr = fminf(0.0f, vhlshdr + missing * vhlacw);\n        qrshr = (qsshr + qhshr) + qhlshr;\n#endif\n')
+ s=sub(s,'        if (qrcev != 0.0f) {\n            pqwvi = vapor_in();\n',M+'        pqrwd = pqrwd - fil5c * qsacr;\n        const bool renew_vapour = true;\n#else\n        const bool renew_vapour = qrcev != 0.0f;\n#endif\n        if (renew_vapour) {\n            pqwvi = vapor_in();\n')
+ s=sub(s,'            pqswd = sc(pqswd);\n            qhacs = sc(qhacs);\n',M+'            const float stays = (float)(1.0 - frac);\n            pqrwi = pqrwi + stays * (fil5c * qsmlr + qsshr);\n            pqwvi = pqwvi + stays * (qssbv + fminf(0.0f, qscev));\n#endif\n            pqswd = sc(pqswd);\n            qhacs = sc(qhacs);\n')
+ s=sub(s,'            qhlmlr = sc(qhlmlr);\n            qhlsbv = sc(qhlsbv);\n',M+'            const float stays = (float)(1.0 - frac);\n            pqrwi = pqrwi + stays * (fil5c * qhlmlr + qhlshr);\n            pqwvi = pqwvi + stays * (qhlsbv + fminf(0.0f, qhlcev));\n            pqcii = pqcii - stays * qhlmul1;\n            qhlshr = sc(qhlshr);\n#endif\n            qhlmlr = sc(qhlmlr);\n            qhlsbv = sc(qhlsbv);\n')
+ return M+'#define NSSL2_SHARE(HAVE, ARRIVES, LEAVES) __fdiv_rn(-((HAVE) + (ARRIVES) * dtp), (LEAVES) * dtp)\n#else\n#define NSSL2_SHARE(HAVE, ARRIVES, LEAVES) __fdiv_rn(-HAVE + ARRIVES * dtp, LEAVES * dtp)\n#endif\n'+s
 
 def driver():
  s=(K/'nssl2_driver_support.cu').read_text()
@@ -72,6 +87,11 @@ def driver():
  # default alpha=0/1. All index arithmetic uses native REAL argument words.
  s=sub(s,'const int group = (lower_index - 150 - 100 * shape) / 300;\n    const int slot = group * 20 + lower_index - (150 + 100 * shape + group * 300);','const float a = shape ? NSSL2_ALPHA_H : NSSL2_ALPHA_G;\n    const int origin = nssl2_gmoi_index((1.0f+a)+0.5f);\n    const int group = (lower_index-origin)/300;\n    const int slot = group*20+lower_index-(origin+group*300);')
  s=sub(s,'const int index = 150 + 100 * shape + (slot / 20) * 300 + slot % 20;','const float a = shape ? NSSL2_ALPHA_H : NSSL2_ALPHA_G;\n    const int origin=nssl2_gmoi_index((1.0f+a)+0.5f);\n    const int index=origin+(slot/20)*300+slot%20;')
+ # Not WRF's, and only where woof.core.kernels defines the macro (nssl2_driver_support_default.cu).
+ s=sub(s,'void nssl2_driver_reduce_precipitation(\n    const float* __restrict__ category_export,\n','void nssl2_driver_reduce_precipitation(\n    const float* __restrict__ category_export,\n    const float* __restrict__ cloud_export,\n')
+ s=sub(s,'    const float rain_v = 0.0f + dtrho * sum;\n','    float rain_v = 0.0f + dtrho * sum;\n')
+ s=sub(s,'    const float snow_v = 0.0f +','    float snow_v = 0.0f +')
+ s=sub(s,'\n    rainncv[column] = rain_v;\n','\n#ifdef NSSL2_GROUND_GETS_ALL\n    // Not WRF\'s: cloud ice and cloud drops that settle out of the lowest layer (kg/m2 already) are booked too.\n    snow_v = snow_v + category_export[ncol + column];\n    rain_v = (rain_v + category_export[ncol + column]) + cloud_export[column];\n#endif\n    rainncv[column] = rain_v;\n')
  return PREFIX+extend_driver(s)
 
 def diagnostic():
@@ -85,6 +105,10 @@ def nucond():
  a='            }\n        }\n        // graupel (:11935-12033)'
  b='            }\n            // Public WRF :11874-11890, hail intercept for near-zero shape.\n            if (an_lhl > QXMIN_HL && NSSL2_ALPHA_H <= 0.1f) {\n                const float hwdn=__fdiv_rn(dn*an_lhl,an_lvhl);\n                tmp=__fdiv_rn(hwdn*an_lnhl,dn*an_lhl);\n                const float tmpg=an_lnhl*gfk_pow(tmp*3.14159f,1.0f/3.0f);\n                if (tmpg < 1.e-2f) {\n                    tmp=gfk_pow(__fdiv_rn(hwdn,dn*an_lhl)*3.14159f,1.0f/3.0f);\n                    an_lnhl=gfk_pow(__fdiv_rn(1.e-2f,tmp),0.75f);\n                }\n            }\n        }\n        // graupel (:11935-12033)'
  s=sub(s,a,b)
+ # Not WRF's, and only where woof.core.kernels defines the macro: water that condenses in air that does not rise
+ # gets the drops of the weakest updraft (nssl2_nucond_default.cu says why).
+ s=sub(s,'                        if (dcloud > QXMIN_C && wvel > 0.0f) {\n','#ifdef NSSL2_STILL_AIR_MAKES_DROPS\n                        const float updraft = nssl2_max(wvel, 0.0f);\n                        if (dcloud > QXMIN_C) {\n#else\n                        const float updraft = wvel;\n                        if (dcloud > QXMIN_C && wvel > 0.0f) {\n#endif\n')
+ s=sub(s,'* gfk_pow(wvel, cnexp());','* gfk_pow(updraft, cnexp());')
  return PREFIX+s
 
 def main():

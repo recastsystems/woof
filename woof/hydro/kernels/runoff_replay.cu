@@ -1,3 +1,6 @@
+// Own widths (gpuwm.fp32): the whole-replay unit holds the reservoirs, whose
+// stage needs binary64, and this sum must be the same words alone and there.
+#define GPUWM_OWN_WIDTHS 1
 // Original ArWen replay unit conversion; hydrology remains in the prepared
 // CFE output and the normal t-route MC / level-pool kernels.
 // One node's lateral inflow for one replay hour. The standalone kernel and the

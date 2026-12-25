@@ -133,6 +133,14 @@ def test_the_writer_uses_no_translating_write(script, destination):
         "_UNTRACKED_TEXT_WRITES.")
 
 
+def _linked_in(relative: str) -> bool:
+    """Is this receipt's campaign folder linked in for the session from a held-out folder (``WOOF_HEX_EVIDENCE``,
+    tests/conftest.py)?  Then it is not this checkout's file, and git cannot track it: a gate that names the folder
+    read three reds here (21 Dec 2026), each a ``git ls-files`` refusal, while the receipts were LF and unchanged."""
+
+    return (REPO_ROOT / Path(*Path(relative).parts[:3])).is_symlink()
+
+
 @pytest.mark.parametrize("script,destination", _WRITERS)
 def test_the_destination_is_tracked_and_still_lf(script, destination):
     """The list stays honest: tracked, present, and LF on disk right now.
@@ -145,10 +153,11 @@ def test_the_destination_is_tracked_and_still_lf(script, destination):
     """
 
     target = _shipped_or_skip(destination)
-    listed = subprocess.check_output(
-        ["git", "ls-files", "--error-unmatch", "--", destination],
-        cwd=REPO_ROOT, stderr=subprocess.DEVNULL, text=True)
-    assert listed.strip() == destination
+    if not _linked_in(destination):
+        listed = subprocess.check_output(
+            ["git", "ls-files", "--error-unmatch", "--", destination],
+            cwd=REPO_ROOT, stderr=subprocess.DEVNULL, text=True)
+        assert listed.strip() == destination
     raw = target.read_bytes()
     assert b"\r" not in raw, (
         f"{destination} carries {raw.count(chr(13).encode())} CR bytes on "

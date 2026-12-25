@@ -35,11 +35,12 @@ NTU_SPECIES = NTU_MASS_SPECIES + NTU_SCALAR_ATTRS
 #: The five aerosol tracers NTU_INIT fills on a cold start.
 NTU_AEROSOL = ("qdcn", "qtcn", "qccn", "qrcn", "qnin")
 
-#: Kernel field-table order (ntu.cu NtuField3); W is last.
+#: Kernel field-table order (ntu.cu NtuField3), then the dry air's density, which only a default run's kernel reads
+#: (woof.core.ntu_corrections, NTU_DRY_FALL).
 _FIELD3 = ("theta", "p", "dz", "pii", "qv", "qc", "qr", "qi", "qs", "qg",
            "qh", "nc", "nr", "ni", "ns", "ng", "nh", "qdcn", "qtcn", "qccn",
            "qrcn", "qnin", "fi", "fs", "vi", "vs", "vg", "ai", "as_", "ag",
-           "ah", "i3m", "w")
+           "ah", "i3m", "w", "rho_dry")
 _FIELD2 = ("rainnc", "rainncv", "snownc", "snowncv", "graupelnc",
            "graupelncv", "hailnc", "hailncv", "sr")
 
@@ -76,15 +77,26 @@ def module_source(kmax: int, kernel_dir=None, version: str = DEFAULT_GENERATION)
     source = ntu_source(
         module_source_int_defines("ntu", (("NTU_KMAX", int(kmax)),), **kw), version)
     directory = Path(kernel_dir) if kernel_dir is not None else Path(__file__).with_name("kernels")
-    source += "\n" + (directory / "ntu_parallel.cuh").read_text(encoding="utf-8")
+    from woof.core.pass_bound import bounded
+    source += "\n" + bounded((directory / "ntu_parallel.cuh").read_text(encoding="utf-8"))
     # This is an NVRTC-only source. Remove its dead host include so the
     # direct image cache can key a self-contained compilation.
     source = source.replace("#if !defined(__CUDACC_RTC__)\n#include <stdint.h>\n#else\n", "").replace(
         "typedef int int32_t;\n#endif", "typedef int int32_t;")
     from woof import numerics
     if numerics.mode() != "strict":
+        from woof.core.ntu_corrections import corrected
+        source = corrected(source)
         source = source.replace("#define NTU_EXPF(x)  gfk_exp(x)", "#define NTU_EXPF(x) expf(x)")
         source = source.replace("#define NTU_LOGF(x)  gfk_log(x)", "#define NTU_LOGF(x) logf(x)")
+        # Hail and cloud held at a size limit (1 mm, 0.1 mm) get the number that puts them exactly there, and further on
+        # the same limit turns hail to graupel and cloud to rain: the last bit decides.  CUDA's logf errs to one side
+        # there and turned all of that hail to graupel; WRF's logarithm divides it 2 to 1.
+        for held in ("LAMC", "LAMH"):
+            line = f"+ (3.0f * NTU_LOGF({held}))"
+            if source.count(line) != 2:
+                raise ValueError(f"NTU's size limits: {line!r} is in the source {source.count(line)} times, not 2")
+            source = source.replace(line, f"+ (3.0f * gfk_log({held}))")
         source = source.replace("#define NTU_POWF(x, y) gfk_pow((x), (y))", "#define NTU_POWF(x, y) powf((x), (y))")
         source = source.replace("#define NTU_EXP(x)   glibc_exp(x)", "#define NTU_EXP(x) exp(x)")
         source = source.replace("#define NTU_LOG(x)   glibc_log(x)", "#define NTU_LOG(x) log(x)")
@@ -216,7 +228,8 @@ def launch(fields: dict, surface: dict, dt: float, *, ccnty: int, workspace=None
 
     ``fields`` maps the names in ``_FIELD3`` to (nz, ny, nx) arrays (``w``
     is (nz+1, ny, nx)); ``surface`` maps ``_FIELD2`` to (ny, nx) arrays.
-    ``theta`` and every moment are INOUT; p, dz, pii and w are read-only.
+    ``theta`` and every moment are INOUT; p, dz, pii, w and rho_dry (the
+    dry air's density, 1/alt) are read-only.
     """
     import cupy as cp
     nz, ny, nx = fields["theta"].shape
@@ -266,7 +279,7 @@ PRECIPITATION_SLOTS = (
     "mp_graupelnc", "mp_graupelncv", "mp_hailnc", "mp_hailncv", "mp_sr",
 )
 #: The adapter's per-call preparation volumes (write-before-read).
-PREP_SLOTS = ("ntu_theta", "ntu_pii", "ntu_dz", "ntu_z8w", "ntu_workspace")
+PREP_SLOTS = ("ntu_theta", "ntu_pii", "ntu_dz", "ntu_z8w", "ntu_rho_dry", "ntu_workspace")
 
 
 def ccnty_of(cfg) -> int:
@@ -314,8 +327,10 @@ def apply(state, cfg, dt: float, *, refl_10cm_due: bool = False):
     cp.subtract(z8w[1:], z8w[:-1], out=dz)
     surface = (ny, nx)
     slots = {name: state.scratch(surface, name) for name in PRECIPITATION_SLOTS}
+    rho_dry = state.scratch((nz, ny, nx), "ntu_rho_dry")
+    cp.divide(DTYPE(1.0), state.alt, out=rho_dry)
     fields = {"theta": theta, "p": state.p, "dz": dz, "pii": pii,
-              "w": state.w}
+              "w": state.w, "rho_dry": rho_dry}
     for name in ("qv", "qc", "qr") + NTU_SPECIES:
         fields[name] = getattr(state, name)
     save_pre_mp_theta(state)
@@ -364,7 +379,7 @@ def reflectivity(state, *, temperature=None, pressure=None, theta=None,
         pii[...] = cp.power(state.p / DTYPE(c.P0), DTYPE(c.RCP))
     refl = state.scratch((nz, ny, nx), "refl_10cm")
     arrays = {"theta": theta, "p": state.p, "dz": theta, "pii": pii,
-              "w": state.w}
+              "w": state.w, "rho_dry": theta}  # dz and rho_dry are not read
     for name in ("qv", "qc", "qr") + NTU_SPECIES:
         arrays[name] = getattr(state, name)
     table = _ptr_table([arrays[name] for name in _FIELD3])

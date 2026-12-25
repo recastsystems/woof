@@ -3,18 +3,13 @@
 extern "C" __global__ void ngen_reservoir_levelpool(
     int active_count, const int *rows, int n, const float *parameters, const float *previous_inflow,
     const float *inflow, const float *lateral, float period,
-    float *height, float *initial_height, float *lp_release, float *lp_height) {
+    float *height, float *initial_height, float *lp_release, float *lp_height,
+    double *stage, double *lp_stage) {
     int lane = blockIdx.x * blockDim.x + threadIdx.x;
     if (lane >= active_count) return;
     int r = rows ? rows[lane] : lane;
-    float h = height[r], q;
-    initial_height[r] = h;
-    ngen_levelpool(previous_inflow[r], inflow[r], lateral[r], period, h, q,
-        parameters[r], parameters[n+r], parameters[2*n+r], parameters[3*n+r],
-        parameters[4*n+r], parameters[5*n+r], parameters[6*n+r],
-        parameters[7*n+r], parameters[8*n+r]);
-    lp_height[r] = h;
-    lp_release[r] = q;
+    ngen_levelpool_row(r, n, parameters, previous_inflow, inflow, lateral, period,
+        height, initial_height, lp_release, lp_height, stage, lp_stage);
 }
 
 // Persistent state/controls are column-major SoA, declared in reservoirs.py.
@@ -26,20 +21,23 @@ extern "C" __global__ void ngen_reservoir_assimilate(
     const double *times, const double *controls, double period,
     double *clock, double *carriers, int *indices, float *height,
     double *release, double *assimilated, int *dynamic_type,
-    int *active_source, int *fault) {
+    int *active_source, int *fault, double *stage, const double *lp_stage) {
     int lane = blockIdx.x * blockDim.x + threadIdx.x;
     if (lane >= active_count) return;
     int r = rows ? rows[lane] : lane;
     int type = types[r], count = int(offsets[r+1] - offsets[r]);
     const double *values = series + offsets[r];
     const double *observed_times = times + offsets[r];
-    NgenAssimilationResult answer = {double(lp_release[r]), double(lp_height[r]), -9999., 1, 0};
+    // Fast numerics: the stage before this step and the level pool's, unrounded.
+    double initial_h = stage ? stage[r] : double(initial_height[r]);
+    double lp_h = stage ? lp_stage[r] : double(lp_height[r]);
+    NgenAssimilationResult answer = {double(lp_release[r]), lp_h, -9999., 1, 0};
     double area = parameters[r], max_h = parameters[2*n+r], orifice = parameters[6*n+r];
     if (type == 2 || type == 3) {
         NgenPersistenceState state = {carriers[r], carriers[n+r], carriers[2*n+r], indices[r]};
         answer = ngen_persistence(values, observed_times, count, clock[r], state,
             lp_release[r], inflow[r], period, area, max_h, orifice,
-            initial_height[r], controls[r], controls[n+r], controls[2*n+r]);
+            initial_h, controls[r], controls[n+r], controls[2*n+r]);
         answer.type = type;
         // Actual mc_reach.pyx stores each Python DA return into float32
         // carrier arrays. Keep those native boundary roundings even though
@@ -60,12 +58,13 @@ extern "C" __global__ void ngen_reservoir_assimilate(
             return;
         }
         answer = ngen_rfc(enabled, values, total, period, clock[r], state,
-            controls[4*n+r], controls[5*n+r], type, inflow[r], initial_height[r],
-            lp_release[r], lp_height[r], area * 1e6, max_h, int(controls[7*n+r]));
+            controls[4*n+r], controls[5*n+r], type, inflow[r], initial_h,
+            lp_release[r], lp_h, area * 1e6, max_h, int(controls[7*n+r]));
         carriers[n+r] = double(float(state.update_time));
         indices[r] = state.index;
     }
     height[r] = float(answer.height); // native Cython assimilate_elevation is f32
+    if (stage) stage[r] = answer.height;
     release[r] = answer.release;
     assimilated[r] = answer.value;
     dynamic_type[r] = answer.type;

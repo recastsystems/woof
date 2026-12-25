@@ -687,7 +687,7 @@ def test_go_still_prints_its_whole_chain_and_runs_nothing(tmp_path, capsys, monk
         "morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1"]) == 0
     capsys.readouterr()
     assert cli_main(["go", str(out), "--outdir", str(tmp_path / "go"),
-                     "--dry-run"]) == 0
+                     "--dry-run", "--stages"]) == 0
     printed = capsys.readouterr().out
     for label in ("1. authority", "2. fetch", "3. manifest", "4. prepare",
                   "5. forecast", "6. render"):

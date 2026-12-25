@@ -3,7 +3,8 @@
 ``WOOF_REGIONAL_FAST_LIBM``: the third acoustic Rayleigh ``sinf`` (advance_w_phi_msf_fast), the upper-level
 wind limiter's ``gfk_pow`` and the nest edge's binary64 mp8 -> mp18 number diagnosis.
 ``WOOF_REGIONAL_LES_FAST_LIBM``: the closure units' fixed 0.5 and 1.5 powers as square roots.
-Off, every unit's source is the ordinary one; strict numerics refuses both.
+On by default since 3.0.20 (tests/test_binary32_default.py); off, every unit's source is the ordinary one; strict
+numerics refuses both.
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ def _clear_env(monkeypatch, *, mode="fast"):
     for var in (rs.MASTER_ENV, *rs.ALL_SUBSWITCH_ENVS, rs.LES_FAST_LIBM_ENV,
                 "GPUWM_WRF_EXACT"):
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv(rs.FAST_DEFAULTS_ENV, "0")       # both switches are on by default: here each is set by name
 
 
 _UNITS = ("acoustic", "upper_wind_limiter", "nest_microphysics", "smag2d")

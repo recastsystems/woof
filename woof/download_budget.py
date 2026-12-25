@@ -164,13 +164,42 @@ def _mode(source: str, request: Mapping[str, Any]) -> str:
     return _archive_mode(source, request) or str(legacy["default_mode"])
 
 
-def _row(source: str, mode: str) -> Mapping[str, Any] | None:
+def _first_host(source: str, request: Mapping[str, Any] | None) -> str | None:
+    """The host the fetch asks first for ``request``'s cycle, by the fetch's own ladder."""
+
+    if request is None:
+        return None
+    from datetime import timezone
+
+    from woof import fetch_endpoints
+
+    pinned = request.get("transport")
+    when = _cycle(request, source) or datetime.now(timezone.utc).replace(tzinfo=None)
+    try:
+        ladder = fetch_endpoints.serving_ladder(
+            source, cycle=when, pinned=None if pinned in (None, "auto") else str(pinned))
+    except (KeyError, ValueError):
+        return None
+    return ladder[0].name if ladder else None
+
+
+def _row(source: str, mode: str, request: Mapping[str, Any] | None = None) -> Mapping[str, Any] | None:
     rows = [row for row in table().get("downloads") or ()
             if row.get("source") == source and row.get("mode") == mode]
     if not rows:
         return None
     row = rows[0]
     if row.get("same_as"):
+        # A mode whose bytes follow the host (HRRR's auto: an .idx subset
+        # from the AWS archive, whole objects from NOMADS) is priced as
+        # the host the fetch asks first.  Priced as whole objects
+        # everywhere, an 18 hour HRRR start from the archive was counted
+        # at 22 GB where the fetch takes 12.
+        on_host = row.get("on_host") or {}
+        host = _first_host(source, request) if on_host else None
+        if host is not None:
+            row = dict(row, same_as=on_host.get(host, row["same_as"]),
+                       why=f"{row.get('why')}; this cycle is asked of {host} first")
         base = _row(source, str(row["same_as"]))
         if base is None:
             return None
@@ -278,7 +307,7 @@ def _planned_objects(source: str, request: Mapping[str, Any], row: Mapping[str, 
                 refusal = error
                 continue
             objects = [(obj.role, obj.lead) for obj in plan.objects]
-            donors = [(_canonical(donor.source), len(donor.leads), bool(donor.records))
+            donors = [(_canonical(donor.source), len(donor.leads), bool(donor.records), donor.role)
                       for donor in plan.donors]
             composed = [tuple(part.role for part in step.parts) for step in plan.compose]
             return objects, len(plan.leads), donors, composed
@@ -288,10 +317,12 @@ def _planned_objects(source: str, request: Mapping[str, Any], row: Mapping[str, 
         leads = (tuple(range(start, start + hours + 1)) if cycle is None
                  else fetch.hrrr_forecast_hours(hours, cycle, start))
     elif rule == "container-ladder":
-        leads = fetch.container_forecast_hours(source, hours, cadence, start)
+        leads = fetch.container_forecast_hours(source, hours, cadence, start, cycle=cycle,
+                                               transport=request.get("transport"))
     elif rule == "analysis-times":
         leads = tuple(range(len(fetch._era5_times(
-            cycle or datetime(2001, 1, 1), hours, cadence or 6))))
+            cycle or datetime(2001, 1, 1), hours,
+            cadence or fetch.default_fetch_cadence(source, hours, product=request.get("era5_product"))))))
     else:
         raise ValueError(f"{TABLE_NAME} names an unknown lead rule {rule!r} for {source}")
     roles = list((row.get("objects") or row.get("objects_per_point") or {}).keys())
@@ -378,7 +409,7 @@ def download_estimate(request: Mapping[str, Any] | None) -> dict[str, Any]:
         leads = None
         try:
             source = _canonical(str(request["source"]))
-            leads = _planned_objects(source, request, _row(source, _mode(source, request)) or {})[1]
+            leads = _planned_objects(source, request, _row(source, _mode(source, request), request) or {})[1]
         except (ValueError, KeyError):
             source = str(request["source"])
         return {"bytes": 0, "transfer_bytes": 0, "objects": 0, "leads": leads,
@@ -390,7 +421,7 @@ def download_estimate(request: Mapping[str, Any] | None) -> dict[str, Any]:
     except ValueError as error:
         return _unpriced(str(request.get("source")), request.get("mode"),
                          f"the fetch refuses this request: {error}")
-    row = _row(source, mode)
+    row = _row(source, mode, request)
     try:
         objects, leads, donors, composed = _planned_objects(source, request, row or {})
     except ValueError as error:
@@ -453,14 +484,15 @@ def download_estimate(request: Mapping[str, Any] | None) -> dict[str, Any]:
                          f"no measured size for the {', '.join(sorted(unpriced_roles))} objects of "
                          f"{source} ({mode}) in woof/data/{TABLE_NAME}", leads=leads)
     donor_words = []
-    for donor_source, donor_leads, donor_records in donors:
+    for donor_source, donor_leads, donor_records, donor_role in donors:
         # A donor that takes its bound records by index is priced as those
         # records, not as the whole object it reads them from.
         donor_row = _row(donor_source, "donor-records" if donor_records else "full-file")
         if donor_row is None or not donor_row.get("objects"):
             return _unpriced(source, mode, f"no measured size for the {donor_source} donor this "
                              f"route also downloads, in woof/data/{TABLE_NAME}", leads=leads)
-        size = sum(float(v) for v in donor_row["objects"].values()) * donor_leads
+        sizes = (donor_row.get("objects_by_role") or {}).get(donor_role) if donor_records else None
+        size = sum(float(v) for v in (sizes or donor_row["objects"]).values()) * donor_leads
         disk += size
         moved += size
         donor_words.append(f"{donor_leads} {donor_source} donor "

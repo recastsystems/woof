@@ -14,7 +14,8 @@
 //! ## A range
 //!
 //! `LOW:HIGH` or `LOW:HIGH:STEP` (in a theme: `[LOW, HIGH]` or
-//! `[LOW, HIGH, STEP]`), in the product's displayed units.  The bar runs from
+//! `[LOW, HIGH, STEP]`).  On the command line it is in the units its map shows;
+//! in a theme, in the theme's units (`colormaps.units`).  The bar runs from
 //! LOW to HIGH.  Each value keeps the colour the product's own bar gives it;
 //! a value the product's own bar did not reach takes that bar's end colour.
 //! With a STEP, a band edge sits every STEP; without one, the bar keeps as
@@ -46,6 +47,7 @@
 
 use std::path::Path;
 
+use crate::map_units::{MapUnits, StepUnits, steps_on_map};
 use crate::request::{Color, DiscreteColorScale};
 
 /// The named built-in ladders: `(name, table text)`.
@@ -273,25 +275,28 @@ fn spread(colors: &[Color], bands: usize) -> Vec<Color> {
 
 /// `scale` with a user range and/or ladder applied (see the module
 /// documentation).  Neither given returns `scale` unchanged.
+///
+/// `scale` is in the units of `map`; each row says what units it is written in.
 pub fn apply_override(
     scale: &DiscreteColorScale,
-    range: Option<&ValueRange>,
-    ladder: Option<&ColorLadder>,
+    range: Option<(&ValueRange, StepUnits)>,
+    ladder: Option<(&ColorLadder, StepUnits)>,
+    map: Option<MapUnits>,
 ) -> DiscreteColorScale {
     let mut out = scale.clone();
     match (range, ladder) {
         (None, None) => return out,
-        (None, Some(ladder)) => {
-            out.levels = ladder.levels.clone();
+        (None, Some((ladder, written))) => {
+            out.levels = steps_on_map(ladder.levels.clone(), written, map);
             out.colors = ladder.colors.clone();
         }
-        (Some(range), Some(ladder)) => {
-            let levels = range.levels(ladder.colors.len());
+        (Some((range, written)), Some((ladder, _))) => {
+            let levels = steps_on_map(range.levels(ladder.colors.len()), written, map);
             out.colors = spread(&ladder.colors, levels.len() - 1);
             out.levels = levels;
         }
-        (Some(range), None) => {
-            let levels = range.levels(scale.colors.len().max(1));
+        (Some((range, written)), None) => {
+            let levels = steps_on_map(range.levels(scale.colors.len().max(1)), written, map);
             out.colors = levels
                 .windows(2)
                 .map(|edges| colour_at(scale, 0.5 * (edges[0] + edges[1])))
@@ -371,7 +376,7 @@ mod tests {
 
     #[test]
     fn a_range_keeps_each_values_colour_and_moves_the_clear_floor() {
-        let out = apply_override(&scale(), Some(&ValueRange::parse("5:45:10").unwrap()), None);
+        let out = apply_override(&scale(), Some((&ValueRange::parse("5:45:10").unwrap(), StepUnits::Shown)), None, None);
         assert_eq!(out.levels, vec![5.0, 15.0, 25.0, 35.0, 45.0]);
         // 10 (below the old floor) takes the first colour; 40 (past the old
         // top) takes the last.
@@ -384,16 +389,16 @@ mod tests {
     #[test]
     fn a_ladder_replaces_the_bar_and_a_range_spreads_it() {
         let nws = ColorLadder::builtin("nws-reflectivity").unwrap();
-        let out = apply_override(&scale(), None, Some(&nws));
+        let out = apply_override(&scale(), None, Some((&nws, StepUnits::Us)), None);
         assert_eq!(out.levels, nws.levels);
         assert_eq!(out.colors, nws.colors);
         assert_eq!(out.mask_below, Some(5.0));
-        let spread_out = apply_override(&scale(), Some(&ValueRange::parse("0:70").unwrap()), Some(&nws));
+        let spread_out = apply_override(&scale(), Some((&ValueRange::parse("0:70").unwrap(), StepUnits::Shown)), Some((&nws, StepUnits::Us)), None);
         assert_eq!(spread_out.levels.len(), nws.colors.len() + 1);
         assert_eq!((spread_out.levels[0], *spread_out.levels.last().unwrap()), (0.0, 70.0));
         assert_eq!(spread_out.colors.first(), nws.colors.first());
         assert_eq!(spread_out.colors.last(), nws.colors.last());
         let unmasked = DiscreteColorScale { mask_below: None, ..scale() };
-        assert_eq!(apply_override(&unmasked, None, Some(&nws)).mask_below, None);
+        assert_eq!(apply_override(&unmasked, None, Some((&nws, StepUnits::Us)), None).mask_below, None);
     }
 }

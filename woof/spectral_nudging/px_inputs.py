@@ -3,6 +3,7 @@
 Rust reads stored words once. CUDA selects OLD/NEW records on every domain
 step; PX performs its native humidity and time interpolation in its column.
 The clock is rebuilt from checkpoint elapsed time, independently per member.
+On the adaptive time step the host writes each step's start into it instead.
 """
 from datetime import datetime
 from pathlib import Path
@@ -22,8 +23,7 @@ class PxInputs:
             times = dataset.stored_words(("Times",))["Times"]
         offsets = [(datetime.fromisoformat(row.tobytes().decode("ascii").rstrip("\0 ").replace("_", "T"))
                     - start_time.replace(tzinfo=None)).total_seconds() for row in times]
-        if cfg.use_adaptive_time_step:
-            raise ValueError("PX_ANALYSIS_ADAPTIVE_CLOCK: native analysis clocks require fixed model steps")
+        self.live = bool(getattr(cfg, "use_adaptive_time_step", False))
         if (not offsets or offsets[0] != 0 or
                 any(abs(b-a-interval)>1.e-6 for a,b in zip(offsets, offsets[1:])) or
                 offsets[-1]+interval < run_seconds):
@@ -38,7 +38,8 @@ class PxInputs:
                 if value.shape != (cfg.ny, cfg.nx):
                     raise ValueError(f"PX native {name} shape differs from its domain")
                 self.records[out,n] = cp.asarray(value)
-        self.offsets = cp.asarray([offsets[i] for i in selected], dtype=cp.float64)
+        self._record_times = [offsets[i] for i in selected]
+        self.offsets = cp.asarray(self._record_times, dtype=cp.float64)
         self.clock = cp.asarray([state.elapsed_seconds, state.elapsed_seconds], dtype=cp.float64)
         self.current = self.clock[1:]
         source = Path(__file__).with_suffix(".cu").read_text()
@@ -54,12 +55,20 @@ class PxInputs:
         self.grid = ((cfg.ny*cfg.nx+127)//128,)
         state._px_inputs_owner = self
 
-    def before_step(self):
+    def before_step(self, cfg=None):
         # Clock update and copies share one kernel; every block calculates
         # its time from the same pre-step counter. A second kernel advances
         # the counter after every reader, avoiding any inter-block race.
+        dt = np.float64(self.cfg.dt)
+        if self.live:
+            # The adaptive time step: the counter is this step's own start, and
+            # the advance its own length (``cfg`` is the step's configuration).
+            from .live_clock import on_record
+            dt = np.float64((cfg or self.cfg).dt)
+            now = on_record(float(self.state.elapsed_seconds), self._record_times)
+            self.clock.set(np.asarray([now, now], np.float64))
         self.kernel(self.grid, (128,), self.args)
-        self.advance((1,), (1,), (self.clock, np.float64(self.cfg.dt)))
+        self.advance((1,), (1,), (self.clock, dt))
 
     def check_at_seam(self):
         if not np.isfinite(self.clock.get()).all():

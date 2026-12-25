@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 name = "wx-math"
-version = "0.3.6"
+version = "0.3.6+arwen"
 authors = ["Fahrenheit Research"]
 build = false
 autolib = false
@@ -32,4 +32,5 @@ path = "src/lib.rs"
 rayon = "1"
 
 [dependencies.wx-field]
-path = "../wx-field"
+git = "https://github.com/FahrenheitResearch/metrust-py.git"
+rev = "1b8436779832be326f24bd2acd40a908e9f54685"

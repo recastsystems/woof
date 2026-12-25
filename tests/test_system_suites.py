@@ -273,3 +273,19 @@ def test_an_inheritance_cycle_is_reported_without_recursing():
         "a": {"derives_from": "b"}, "b": {"derives_from": "a"}}}
     with pytest.raises(ss.SystemSuiteError, match="inheritance cycle a -> b -> a"):
         ss.resolved_suite(doc, "a")
+
+
+def test_rrfs_suites_run_thompsons_aerosol_radiation():
+    # RRFS v1 dims sunlight by aerosol (iaer = 1011); the suites and their
+    # profiles ran aer_opt 0, no aerosol at all, though every runnable suite
+    # runs Thompson mp 28 on the legacy RRTMG pair, the aer_opt 3 doors.
+    doc = TABLES["rrfs-v1"]
+    block = physics_registry()[ss.REGISTRY_BLOCK]["systems"]["rrfs-v1"]["suites"]
+    for suite_id in doc["suites"]:
+        row = ss.resolved_suite(doc, suite_id)
+        if row["runnable"]:
+            assert row["settings"]["aer_opt"] == 3, suite_id
+            assert block[suite_id]["settings"]["aer_opt"] == 3, suite_id
+    for profile in doc["profiles"]:
+        experiment = tomllib.loads((ROOT / profile["config"]).read_text("utf-8"))
+        assert experiment["shared"]["aer_opt"] == 3, profile["config"]

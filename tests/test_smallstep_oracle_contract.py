@@ -107,7 +107,7 @@ def test_smallstep_fixture_builder_and_kernel_receipt_hashes():
     # options and launch), so its no-FMA/pressure-term gates run again.
     source_byte_overlay = {'woof/verify/smallstep_bookkeeping_oracle.py': '78ee5836abe222348c238ba59d75dcf78e7d100ab3791b07e2308fc904aacf65',
      'woof/verify/smallstep_horizontal_oracle.py': 'ccadf0099ca5e4b191148cdee7022b28e09c4fffba523d2a05ee0f9f8dd20758',
-     'tests/test_smallstep_vertical_wrf471_parity.py': 'aee56747f0a57abf17c2f50075977fff33aa5ec648c74d998ac55ba313d6b8f3'}
+     'tests/test_smallstep_vertical_wrf471_parity.py': '12e9e74c47b9ee19ce853b67761af60cd240b8cdfc18cb3383d5772081493c66'}
 
     # These three executable kernel/witness sources are accepted ONLY by the
     # sealed real f66 default replay: all 132 published arrays / 305632 words

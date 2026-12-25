@@ -515,7 +515,7 @@ _MESH_SWITCHES = {"--clobber"}
 _STATIC_VALUED = {"--grid", "--out", "--geog", "--nominal-dx-m", "--valid-time", "--receipt", "--supersample-30s"}
 # --native-init and --native-gwd-static (the native static stream the global and variable-resolution doors ask for)
 # change the bytes, so they are keyed; before, a static asked with them was never stored.
-_STATIC_SWITCHES = {"--clobber", "--terrain-only", "--native-init", "--native-gwd-static"}
+_STATIC_SWITCHES = {"--clobber", "--terrain-only", "--native-init", "--native-gwd-static", "--native-subpixels"}
 _FLOATS = {"--background-km", "--vram-gib", "--tolerance", "--omega", "--nominal-dx-m"}
 
 
@@ -608,6 +608,23 @@ def static_request(argv: Sequence[str], registry: Mapping[str, Any],
     if flags.get("--supersample-30s") is not None:
         # Only when given, so every key built without it is unchanged.
         material["options"]["supersample_30s"] = flags["--supersample-30s"]
+    # The hex 0.7.15 builder centres the parts of every cut pixel. A static stored before it holds its two albedo
+    # fields 1.85 km south-east (cut 3 x 3 on every mesh) and, under 1.31 km, its 30-second fields up to half a pixel
+    # north-east: it is not this command's file. It is the file --native-subpixels asks for, which keeps the old key; so
+    # does a terrain overlay that cuts nothing. The words name the repair at 180 degrees too, so a static that an
+    # earlier 0.7.15 build stored with false water there is made again.
+    if not flags.get("--native-subpixels"):
+        if not flags.get("--terrain-only"):
+            material["options"]["subpixels"] = "centred, with albedo and drag boxes, repaired at 180 degrees"
+            # A static made with the builder's switch off holds the source's false water beside 180 degrees: a later plain
+            # run on the same mesh would be served it. The words are the builder's own (static_geog.rs, SEAM_REPAIR_ENV).
+            if os.environ.get("GPUWM_GEOG_SEAM_REPAIR", "").strip().lower() in {"0", "off", "no", "false"}:
+                material["options"]["subpixels"] = "centred, with albedo and drag boxes, as stored at 180 degrees"
+            # The builder takes the plant cover of a cell from the satellite pixels that hold a value; one stored before
+            # counts the blank ones, two thirds of every town, as bare ground.
+            material["options"]["blank_plants"] = "left out"
+        elif flags.get("--supersample-30s") is not None:
+            material["options"]["subpixels"] = "centred"
     outputs = {"static.nc": Path(flags["--out"])}
     if "--receipt" in flags:
         outputs["receipt.json"] = Path(flags["--receipt"])

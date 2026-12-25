@@ -16,6 +16,8 @@
 #                     of the analysis's 00 UTC valid time
 #   mirrors           further URL templates serving the same files
 #   pixel_m           the nominal pixel size, metres (true at 60 N)
+#   first_day         the first day served under this name and format; an
+#                     earlier start asks for nothing from the row
 #   lookback_days     how many earlier daily analyses may stand in
 #   licence           the data's terms
 #   citation          how the publisher asks to be cited
@@ -29,6 +31,7 @@ format = "ims-ascii-v1.3"
 url = "https://noaadata.apps.nsidc.org/NOAA/G02156/1km/{year}/ims{year}{doy}_00UTC_1km_v1.3.asc.gz"
 mirrors = []
 pixel_m = 1000.0
+first_day = "2014-12-02"
 lookback_days = 3
 licence = "US Government work (NOAA/NESDIS), no restriction on use"
 citation = "U.S. National Ice Center. 2008, updated daily. IMS Daily Northern Hemisphere Snow and Ice Analysis at 1 km, 4 km, and 24 km Resolutions, Version 1. NSIDC. doi:10.7265/N52R3PMC"
@@ -40,6 +43,7 @@ format = "ims-ascii-v1.3"
 url = "https://noaadata.apps.nsidc.org/NOAA/G02156/4km/{year}/ims{year}{doy}_00UTC_4km_v1.3.asc.gz"
 mirrors = []
 pixel_m = 4000.0
+first_day = "2014-12-02"
 lookback_days = 3
 licence = "US Government work (NOAA/NESDIS), no restriction on use"
 citation = "U.S. National Ice Center. 2008, updated daily. IMS Daily Northern Hemisphere Snow and Ice Analysis at 1 km, 4 km, and 24 km Resolutions, Version 1. NSIDC. doi:10.7265/N52R3PMC"

@@ -1883,33 +1883,18 @@ def test_wif_without_aerosol_icbc_selects_the_analytic_zero_arm(tmp_path):
     experiment = build_experiment(tomllib.loads(toml), source="mp28-wif-zero")
     assert experiment.domains[0].run.aer_init_opt == 0
 
-def test_a_mixed_column_asking_for_28_anywhere_still_refuses_the_wif_key(
-        tmp_path):
-    """The &domains half of the sweep peeks, and must peek at the COLUMN.
-
-    ``wif_input_opt`` lives in &domains (registry.new3d_wif:17) while
-    ``mp_physics`` lives in &physics, and ``_Section.finish()`` for
-    &domains fires long before mp_physics is mapped -- so the sweep reads
-    the unconsumed &physics entry.  Reading only its ROOT element would let
-    ``mp_physics = 6, 28`` drop a WIF key as inert on its way to the
-    separate non-uniform-column rejection, i.e. a refusal that names the
-    wrong thing.  Any domain asking for 28 is enough.
-    """
+def test_the_scheme_of_a_grid_that_does_not_run_decides_nothing(tmp_path):
+    """``mp_physics = 6, 28`` beside ``max_dom = 1`` is WSM6: wrf.exe reads
+    the first ``max_dom`` entries, so the aerosol input key of the second is
+    recorded as unread and the pair imports."""
     from woof.namelist_import import import_namelists
 
     wps, inp = _namelist_pair(
         tmp_path, mp="6, 28", domains_extra=" wif_input_opt = 1,\n")
-    with pytest.raises(ValueError) as caught:
-        import_namelists(wps, inp, name="mixed-mp-column",
-        acknowledgements=_CONSTANT_GLW_ACK)
-    message = str(caught.value)
-    assert "&domains wif_input_opt" in message
-    assert "module_initialize_real.F:2735-2736" in message
-    # The peek let the key through (any domain asking for 28 is enough);
-    # the MAPPED, uniform mp_physics is what refuses it, so the refusal
-    # names the scheme this column actually resolved to rather than the
-    # one some element of it asked for.
-    assert "mp_physics=6" in message
+    text, report = import_namelists(wps, inp, name="mixed-mp-column",
+                                    acknowledgements=_CONSTANT_GLW_ACK)
+    assert "mp_physics = 6" in text and "mp_physics = 28" not in text
+    assert "wif_input_opt" in {row.key for row in report.dropped}
 
 
 def test_mp28_has_one_named_suite_on_the_prepared_routes_and_is_never_a_default():
@@ -1958,7 +1943,8 @@ def test_mp28_has_one_named_suite_on_the_prepared_routes_and_is_never_a_default(
               if mp == MP28_REGISTRY_OPTION_ID}
     generic = "thompson-aerosol-mp28-myj-eta-noah-rte-rrtmgp-v1"
     fork = "thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1"
-    assert suites == {generic, fork}, suites
+    coarse = "thompson-mp28-mynn-gsd41-mynn-ruc-grell-freitas-rrtmg-legacy-v1"
+    assert suites == {generic, fork, coarse}, suites
     assert by_template.get(DEFAULT_TEMPLATE_ID) != MP28_REGISTRY_OPTION_ID
     # The doors that recommend an mp=28 suite: the HRRR family, and only
     # the fork composition (4193eb0da).
@@ -2510,6 +2496,7 @@ def test_the_go_chain_refuses_an_unpreparable_mp28_run_before_it_fetches(
     assert cli_main([
         "domain", "--point=35.3,-97.5", "--card", "24gb", "--ladder", "12",
         "--source", "gfs", "--cycle", "2026-07-29T18", "--hours", "6",
+        "--physics-profile", "morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1",
         "--out", str(emitted)]) == 0
     written = emitted.read_text(encoding="utf-8")
     # The wizard's own emission for a real-data root: external lateral
@@ -2595,6 +2582,7 @@ def test_the_go_chain_refuses_a_named_dataset_that_is_not_one(
     assert cli_main([
         "domain", "--point=35.3,-97.5", "--card", "24gb", "--ladder", "12",
         "--source", "gfs", "--cycle", "2026-07-29T18", "--hours", "6",
+        "--physics-profile", "morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1",
         "--out", str(emitted)]) == 0
     written = emitted.read_text(encoding="utf-8")
     assert "\nspecified = true\n" in written, written

@@ -372,7 +372,12 @@ def collect_by_column(entry: str) -> str:
     if body[close:output].strip():
         raise ValueError("NSSL fast column collection: unexpected text between the level call and its write-back")
     level_call = body[call:close].replace("saved_driver,substep,", "level_driver,substep,", 1)
-    loop = ("for (int selected_level=1; selected_level<=nz; ++selected_level) { NsslDriverState level_driver=saved_driver; "
+    # Each column counts its own levels: ``active`` is never negative, so the step is 1, but the compiler cannot know that
+    # and keeps no one counter for 32 columns.  THE BREAKAGE THIS PREVENTS: columns that leave a loop inside a level at
+    # different turns part from their group on sm_75 to sm_90 and moved such a counter once each, so levels were left out
+    # (mpasphys/one_way_out.py; tools/kernel_lane_exits.py reads the packs for it).
+    loop = ("const int next=1+(active>>31); for (int selected_level=next; selected_level<=nz; selected_level+=next) { "
+            "NsslDriverState level_driver=saved_driver; "
             + level_call + "\n" + body[output:output_end] + " }")
     body = body[:call] + loop + body[output_end:]
     return entry[:start] + body + entry[end:]

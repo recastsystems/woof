@@ -86,7 +86,9 @@ def test_off_does_not_read_count_or_change_checkpoint_identity():
     # e13fa45c0 / 59f7e280f enable moist_cq by default. The pre-mosaic
     # anchor was recorded with it disabled; unwind only that later default.
     assert legacy["moist_cq"] is True
-    historical = dict(legacy, moist_cq=False)
+    # ... and 3.0.20 opened the model top by default.
+    assert legacy["top_lid"] is False
+    historical = dict(legacy, moist_cq=False, top_lid=True)
     def digest(values):
         return hashlib.sha256(json.dumps(
             values, sort_keys=True, separators=(",", ":")).encode()).hexdigest()

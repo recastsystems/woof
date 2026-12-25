@@ -67,9 +67,9 @@ and packing) and 12.1 s on 8 CPU threads.
 | `--bits N` | 20 | bits per packed value (1 to 31) |
 | `--winds grid\|earth` | `grid` | wind components relative to the model grid (flag 0x08 set) or to east/north, rotated with SINALPHA/COSALPHA |
 | `--post-device auto\|gpu\|cpu` | `auto` | see above |
-| `--gust auto\|similarity\|tke` | `auto` | surface gust method: `auto` is the mixed-layer TKE gust where the history carries TKE (TKE_PBL or QKE), else the similarity gust; the frame manifest's `gust` says which ran (RULINGS 7, scored against ASOS) |
+| `--gust auto\|similarity\|tke` | `auto` | surface gust method: `auto` is the lower of the two others: `tke`, the strongest boundary-layer wind its turbulence can bring down, with the history's TKE (TKE_PBL or QKE) or else the surface layer's, made from UST, HFX and QFX or LH; and `similarity`, the 10 m wind and 7.71 times the surface layer's turbulent wind; the frame manifest's `gust` says which ran (RULINGS 7, scored against ASOS) |
 | `--definitions woof\|renderer\|arwen\|upp` | `woof` | who computes the fields: `woof` is the WOOF post-processor; `renderer` (or `arwen`, the same) takes the fields the product maps draw from the renderer's own diagnostics (see below); `upp` is a one-release alias of `woof` and prints the rename |
-| `--extrema-interval-seconds N` | off | also write maximum and minimum updraft helicity and maximum 10 m wind over the N seconds ending at each frame (3600 for hourly); see below |
+| `--extrema-interval-seconds N` | 3600 | the window, ending at each frame, of the rotation tracks (maximum and minimum updraft helicity), maximum 10 m wind, rain, snow and snowfall; hourly unless changed, 0 writes none; see below |
 | `--upp-control srw\|rapr` | `srw` | level label of composite reflectivity: `srw` writes the entire-atmosphere layer 200, `rapr` writes 10 as RAP and HRRR files do; nothing else changes |
 | `--domains`, `--times`, `--start`, `--end` | all | which frames to write |
 | `--append`, `--finalize` | | incremental export: append writes new frames only (frames already exported are skipped), finalize writes the final manifest and the ZIP |
@@ -90,28 +90,33 @@ histories are refused (template 3.1 is not encoded).
 ## Renderer definitions
 
 `--definitions renderer` (also spelled `arwen`) is for GRIB2 whose numbers
-match the PNG maps. The rows the map renderer draws are computed by the
-renderer's own diagnostics (`rw_wrfbatch`, the same `getvar` call and units
-the maps use): terrain, surface pressure, 2 m temperature, dewpoint and
-relative humidity, sea-level pressure, precipitable water, surface-based,
-mixed-layer and most-unstable CAPE and CIN, LCL height, 0-1 and 0-3 km
-helicity, 0-1 and 0-6 km bulk shear, STP, EHI, composite reflectivity, low,
-middle and high cloud and PBL height (the model's own `PBLH`). CIN is
-written negative, as in every other row. Every other row, the pressure
-levels and all vector components stay WOOF's, so the file holds the same
-messages under the same GRIB2 codes; `manifest.json` names, per frame,
-which rows the renderer computed and which it could not.
+match the PNG maps. The exporter runs the map renderer's own import of the
+frame and writes the planes the maps are drawn from: terrain, surface
+pressure, 2 m temperature, dewpoint and relative humidity, sea-level
+pressure, precipitable water, surface-based, mixed-layer and most-unstable
+CAPE and CIN, LCL height, 0-1 and 0-3 km helicity, 0-1 and 0-6 km bulk
+shear, STP, EHI, composite and 1 km reflectivity (the model's own
+`REFL_10CM` where the file holds it), low, middle and high cloud (the
+model's own cloud fraction), visibility, simulated satellite temperature,
+10 m gust and PBL height (the model's own `PBLH`). CIN is written negative,
+as in every other row. On a 3 km derecho frame the composite reflectivity
+in the file equals the column maximum of `REFL_10CM` in every cell; until
+3.1 it was up to 36.5 dBZ from it. Every other row, the pressure levels
+and all vector components stay WOOF's, so the file holds the same messages
+under the same GRIB2 codes; `manifest.json` names, per frame, which rows
+come from the maps and which the maps do not have.
 
 ## Extrema windows
 
 A history carries running extremes under their WRF names (`UP_HELI_MAX`,
 `UP_HELI_MIN`, the 0-2, 0-3 and 1-6 km variants, `WSPD10MAX`): each frame
-holds the extreme since the previous history write. With
-`--extrema-interval-seconds N` the exporter writes, for each frame, the
-maximum (or minimum) over the N seconds ending at it, as product template
-4.8 with the statistical process and the window in the message (hourly
-maximum and minimum updraft helicity 0.7.199 and 0.7.200, maximum 10 m wind
-speed 0.2.1). Frames written every 15 minutes make an hourly window from
+holds the extreme since the previous history write. For each frame the
+exporter, a run's own `--grib2` output included, writes the maximum (or minimum) over
+the hour ending at it, as product template 4.8 with the statistical process
+and the window in the message (maximum and minimum updraft helicity 0.7.199
+and 0.7.200, maximum 10 m wind speed 0.2.1), and the rain, snow water and
+snowfall of that hour, the change of the run totals over it.
+`--extrema-interval-seconds N` sets another window; 0 writes none. Frames written every 15 minutes make an hourly window from
 four frames; a window equal to the history interval passes one frame
 through.
 
@@ -125,6 +130,13 @@ window that is not available. Pass the whole run folder: a hand-picked
 subset of a finer history looks like a coarser one. The planes of recent
 frames are kept in `<out>/.woof-grib2-extrema/` so a live export can build
 its windows one frame at a time.
+
+## Soil
+
+Soil temperature, moisture and liquid water are written for each layer the
+land model has, with the layer's top and bottom in metres (level type 106).
+The bounds come from the history's own layer depths and thicknesses. Cells
+over water are missing.
 
 ## Identification
 
@@ -217,22 +229,24 @@ manifest records.
 | `u100` | history | 0.2.2 | 103/100 | m s-1 | UGRD: unstagger U/V to mass levels; linear in z = mean(PH+PHB)/g - HGT to 100 m AGL; rotate to east/north with SINALPHA/COSALPHA |
 | `v100` | history | 0.2.3 | 103/100 | m s-1 | VGRD: unstagger U/V to mass levels; linear in z = mean(PH+PHB)/g - HGT to 100 m AGL; rotate to east/north with SINALPHA/COSALPHA |
 | `total_precipitation` | history | 0.1.8 | 1/0 | kg m-2 | RAINNC + RAINC plus the bucket counters times BUCKET_MM, accumulated from the simulation start (product template 4.8) |
+| `total_snow_water` | history | 0.1.13 | 1/0 | kg m-2 | SNOWNC, the water of the snow and ice that fell, plus its bucket counter times BUCKET_MM, accumulated from the simulation start (product template 4.8) |
+| `total_snowfall` | history | 0.1.29 | 1/0 | m | depth of the snow that fell since the simulation start (product template 4.8): the land model's SNOWFALLAC where the history has it, else ten times total_snow_water |
 | `mslp` | B | 0.3.1 | 101/0 | Pa | SPEC 5.2 D6: NMC reduction of Wea. Forecasting 13 (1998) 833 and Mon. Wea. Rev. 123 (1995) 59 from ground pressure and height |
 | `maps_mslp` | B | 0.3.198 | 101/0 | Pa | SPEC 5.2: MAPS reduction of Mon. Wea. Rev. 118 (1990) 2099 from the 700 hPa temperature, 1-2-1 smoothing of Rev. Geophys. 8 (1970) 359 (D9) |
 | `pwat` | B | 0.1.3 | 200/0 | kg m-2 | SPEC 5.3: (1/g) sum of q dp over model layers (AMS Glossary, precipitable water) |
-| `sbcape` | C | 0.7.6 | 1/0 | J kg-1 | SPEC 6.1-6.2: surface parcel at shelter pressure (D10), Bolton (1980) eq. 43 pseudoadiabat by Newton iteration (MWR 136 (2008) 2764), virtual temperature buoyancy (WAF 9 (1994) 625) |
-| `sbcin` | C | 0.7.7 | 1/0 | J kg-1 | SPEC 6.1-6.2: surface parcel CIN, negative, 0 with no LFC (D12) |
-| `mlcape` | C | 0.7.6 | 108/9000-108/0 | J kg-1 | SPEC 6.2: 90 hPa mixed-layer parcel (WAF 17 (2002) 885, D11) |
-| `mlcin` | C | 0.7.7 | 108/9000-108/0 | J kg-1 | SPEC 6.2: 90 hPa mixed-layer parcel CIN (D11, D12) |
-| `mucape` | C | 0.7.6 | 108/30000-108/0 | J kg-1 | SPEC 6.2: most-unstable parcel, maximum theta-e in the lowest 300 hPa (SPC) |
-| `mucin` | C | 0.7.7 | 108/30000-108/0 | J kg-1 | SPEC 6.2: most-unstable parcel CIN (D12) |
+| `sbcape` | C | 0.7.6 | 1/0 | J kg-1 | SPEC 6.1-6.2: the 2 m air at the ground, the maps' and soundings' parcel (SHARPpy's lift, Wobus pseudoadiabat, virtual temperature) |
+| `sbcin` | C | 0.7.7 | 1/0 | J kg-1 | SPEC 6.1-6.2: surface parcel CIN, negative, missing with no LFC (D12) |
+| `mlcape` | C | 0.7.6 | 108/10000-108/0 | J kg-1 | SPEC 6.2: mean theta and mixing ratio of the lowest 100 hPa by mass, the maps' and soundings' parcel (SHARPpy's lift, Wobus pseudoadiabat, virtual temperature) |
+| `mlcin` | C | 0.7.7 | 108/10000-108/0 | J kg-1 | SPEC 6.2: 100 hPa mixed-layer parcel CIN (D12) |
+| `mucape` | C | 0.7.6 | 108/30000-108/0 | J kg-1 | SPEC 6.2: the parcel of the lowest 300 hPa warmest when brought moist to 1000 hPa, searched every hPa; never below sbcape |
+| `mucin` | C | 0.7.7 | 108/30000-108/0 | J kg-1 | SPEC 6.2: CIN of the parcel mucape is lifted from (D12) |
 | `cape_best180` | C | 0.7.6 | 108/18000-108/0 | J kg-1 | SPEC 6.2 D13: six 30 hPa layer parcels in the lowest 180 hPa, maximum theta-e lifted |
 | `cin_best180` | C | 0.7.7 | 108/18000-108/0 | J kg-1 | SPEC 6.2 D13: best-180 parcel CIN |
 | `lcl_height` | C | 0.3.5 | 5/0 | gpm | SPEC 6.2: lowest 30 hPa layer parcel, Bolton (1980) eq. 21 LCL, height above ground |
 | `storm_motion_u` | C | 0.2.27 | 103/0-103/6000 | m s-1 | SPEC 6.3, RULINGS 2: Bunkers internal dynamics (WAF 15 (2000) 61), 0-6 km height-weighted mean wind, 7.5 m s-1 deviation |
-| `storm_motion_v` | C | 0.2.28 | 103/0-103/6000 | m s-1 | SPEC 6.3, RULINGS 2: Bunkers internal dynamics right mover |
-| `srh_0_1km` | C | 0.7.8 | 103/1000-103/0 | m2 s-2 | SPEC 6.3: storm-relative helicity (16th Conf. Severe Local Storms (1990) 588) from 10 m to 1 km, right mover |
-| `srh_0_3km` | C | 0.7.8 | 103/3000-103/0 | m2 s-2 | SPEC 6.3: storm-relative helicity from 10 m to 3 km, right mover |
+| `storm_motion_v` | C | 0.2.28 | 103/0-103/6000 | m s-1 | SPEC 6.3, RULINGS 2: Bunkers internal dynamics, the cyclonic storm: right mover north of the equator, left mover south of it |
+| `srh_0_1km` | C | 0.7.8 | 103/1000-103/0 | m2 s-2 | SPEC 6.3: storm-relative helicity (16th Conf. Severe Local Storms (1990) 588) from 10 m to 1 km, about the cyclonic storm of the hemisphere, cyclonic positive |
+| `srh_0_3km` | C | 0.7.8 | 103/3000-103/0 | m2 s-2 | SPEC 6.3: storm-relative helicity from 10 m to 3 km, about the cyclonic storm of the hemisphere, cyclonic positive |
 | `shear_u_0_1km` | C | 0.192.3 | 103/1000-103/0 | m s-1 | SPEC 6.3 D14: 10 m to 1 km vector wind difference |
 | `shear_v_0_1km` | C | 0.192.4 | 103/1000-103/0 | m s-1 | SPEC 6.3 D14: 10 m to 1 km vector wind difference |
 | `shear_u_0_6km` | C | 0.192.3 | 103/6000-103/0 | m s-1 | SPEC 6.3, RULINGS 3: 10 m to 6 km AGL vector wind difference (SPC) |
@@ -252,7 +266,7 @@ manifest records.
 | `visibility` | D | 0.19.0 | 1/0 | m | SPEC 7.4, RULINGS 6 and 10: hydrometeor extinction (JAM 38 (1999) 385), FRAM-L RH haze clear-air baseline (BAMS 90 (2009) 341), 550 nm aerosol extinction where the history carries it (the frame's group_d_sources.aerosol says which), 5 percent contrast meteorological optical range (WMO-No. 8) |
 | `simulated_ir` | D | 0.192.0 | 8/0 | K | window brightness temperature: where the column is opaque, the air temperature at unit infrared absorption optical depth below the model top (Eddington-Barbier emission level; 0.145 m2 g-1 cloud water, 0.272 m2 g-1 cloud ice plus snow, PROVISIONAL, kept by a GOES-16/18 band 13 score); elsewhere the model's own OLR through T_f = (OLR/sigma)^(1/4) = T_b (1.228 - 1.106e-3 T_b) (Ohring, Gruber and Ellingson, J. Climate Appl. Meteor. 23 (1984) 416; Yang and Slingo, Mon. Wea. Rev. 129 (2001) 784); no instrument band, not CRTM |
 | `pbl_height` | E | 0.3.18 | 1/0 | m | SPEC 8: bulk Richardson number 0.25 (BLM 81 (1996) 245) with b u*^2, b = 100 (D23) |
-| `gust` | E | 0.2.22 | 1/0 | m s-1 | SPEC 8 D22, RULINGS 7 (ASOS-scored): mixed-layer TKE gust (MWR 129 (2001) 5) where the history carries TKE, else surface-layer similarity gust (ECMWF IFS Part IV, BLM 11 (1977) 355); the frame's gust record says which |
+| `gust` | E | 0.2.22 | 1/0 | m s-1 | SPEC 8 D22, RULINGS 7 (ASOS-scored): the lower of the mixed-layer TKE gust (MWR 129 (2001) 5), with the history's TKE or else the surface layer's (JAS 39 (1982) 2249), and the surface-layer similarity gust (ECMWF IFS Part IV, BLM 11 (1977) 355); `--gust` forces one; the frame's gust record says which |
 | `u80` | E | 0.2.2 | 103/80 | m s-1 | SPEC 8 D25: linear in height between bracketing mass levels, 10 m wind below the lowest level |
 | `v80` | E | 0.2.3 | 103/80 | m s-1 | SPEC 8 D25: linear in height between bracketing mass levels |
 | `freezing_height` | E | 0.3.5 | 4/0 | gpm | SPEC 8: lowest warm-to-cold 273.15 K crossing, linear in height (AMS Glossary, freezing level) |
@@ -261,22 +275,22 @@ manifest records.
 | `highest_freezing_pressure` | E | 0.3.0 | 204/0 | Pa | SPEC 8 D24, RULINGS 8: pressure of that crossing |
 | `minus10_height` | E | 0.3.5 | 20/263 | gpm | SPEC 8 D24: highest 263.15 K crossing below the tropopause |
 | `minus20_height` | E | 0.3.5 | 20/253 | gpm | SPEC 8 D24: highest 253.15 K crossing below the tropopause |
+| `soil_temperature` | soil | 2.0.2 | 106/top-106/bottom, m, for each layer | K | TSLB (history copy), one message for each soil layer; missing over water |
+| `soil_moisture` | soil | 2.0.192 | 106/top-106/bottom, m, for each layer | 1 | SMOIS (history copy), volume of water and ice in the soil, one message for each soil layer; missing over water |
+| `soil_liquid_water` | soil | 2.3.192 | 106/top-106/bottom, m, for each layer | 1 | SH2O (history copy), volume of liquid water in the soil, one message for each soil layer; missing over water |
+| `window_precipitation` | window | 0.1.8 | 1/0 | kg m-2 | total_precipitation at the frame less total_precipitation at the window's start |
+| `window_snow_water` | window | 0.1.13 | 1/0 | kg m-2 | total_snow_water at the frame less total_snow_water at the window's start |
+| `window_snowfall` | window | 0.1.29 | 1/0 | m | total_snowfall at the frame less total_snowfall at the window's start |
+| `max_updraft_helicity_2_5km` | window | 0.7.199 | 103/5000-103/2000 | m2 s-2 | maximum over the window of the history's UP_HELI_MAX (WRF nwp_diagnostics: w times vertical vorticity integrated 2-5 km AGL, running maximum between history writes) |
+| `min_updraft_helicity_2_5km` | window | 0.7.200 | 103/5000-103/2000 | m2 s-2 | minimum over the window of the history's UP_HELI_MIN (2-5 km AGL running minimum) |
+| `max_updraft_helicity_0_3km` | window | 0.7.199 | 103/3000-103/0 | m2 s-2 | maximum over the window of the history's UP_HELI_MAX03 (0-3 km AGL running maximum) |
+| `min_updraft_helicity_0_3km` | window | 0.7.200 | 103/3000-103/0 | m2 s-2 | minimum over the window of the history's UP_HELI_MIN03 (0-3 km AGL running minimum) |
+| `max_updraft_helicity_0_2km` | window | 0.7.199 | 103/2000-103/0 | m2 s-2 | maximum over the window of the history's UP_HELI_MAX02 (0-2 km AGL running maximum) |
+| `min_updraft_helicity_0_2km` | window | 0.7.200 | 103/2000-103/0 | m2 s-2 | minimum over the window of the history's UP_HELI_MIN02 (0-2 km AGL running minimum) |
+| `max_updraft_helicity_1_6km` | window | 0.7.199 | 103/6000-103/1000 | m2 s-2 | maximum over the window of the history's UP_HELI_MAX16 (1-6 km AGL running maximum) |
+| `min_updraft_helicity_1_6km` | window | 0.7.200 | 103/6000-103/1000 | m2 s-2 | minimum over the window of the history's UP_HELI_MIN16 (1-6 km AGL running minimum) |
+| `max_wind_speed_10m` | window | 0.2.1 | 103/10 | m s-1 | maximum over the window of the history's WSPD10MAX (10 m wind speed, running maximum between history writes) |
 <!-- catalog:surface:end -->
-
-With `--extrema-interval-seconds N`, for each carrier the history has
-(product template 4.8 over the N s window):
-
-| id | carrier | GRIB2 | level | process |
-| --- | --- | --- | --- | --- |
-| `max_updraft_helicity_2_5km` | UP_HELI_MAX | 0.7.199 | 103/5000-103/2000 | maximum |
-| `min_updraft_helicity_2_5km` | UP_HELI_MIN | 0.7.200 | 103/5000-103/2000 | minimum |
-| `max_updraft_helicity_0_3km` | UP_HELI_MAX03 | 0.7.199 | 103/3000-103/0 | maximum |
-| `min_updraft_helicity_0_3km` | UP_HELI_MIN03 | 0.7.200 | 103/3000-103/0 | minimum |
-| `max_updraft_helicity_0_2km` | UP_HELI_MAX02 | 0.7.199 | 103/2000-103/0 | maximum |
-| `min_updraft_helicity_0_2km` | UP_HELI_MIN02 | 0.7.200 | 103/2000-103/0 | minimum |
-| `max_updraft_helicity_1_6km` | UP_HELI_MAX16 | 0.7.199 | 103/6000-103/1000 | maximum |
-| `min_updraft_helicity_1_6km` | UP_HELI_MIN16 | 0.7.200 | 103/6000-103/1000 | minimum |
-| `max_wind_speed_10m` | WSPD10MAX | 0.2.1 | 103/10 | maximum |
 
 Pressure file, every requested level:
 

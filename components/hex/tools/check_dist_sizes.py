@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check distribution sizes against the 100,000,000 byte upload cap."""
+"""Check distribution sizes against PyPI's upload cap: 100 MiB a file (warehouse/constants.py, MAX_FILESIZE)."""
 from __future__ import annotations
 
 import argparse
@@ -7,8 +7,8 @@ from pathlib import Path
 import tarfile
 import zipfile
 
-LIMIT = 100_000_000
-WARNING = 95_000_000
+LIMIT = 100 * 1024 * 1024
+WARNING = 100_000_000
 
 
 def largest_members(path: Path) -> list[tuple[int, str]]:

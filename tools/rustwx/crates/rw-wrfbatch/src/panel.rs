@@ -156,12 +156,14 @@ pub fn render_panel_bounds(request: PanelRequest<'_>, bounds: Option<(f64,f64,f6
     render_panel_impl(request, None, None, false, bounds, Vec::new())
 }
 
-/// [`render_panel_with_rgba`] (no context raster) with a line key: the names of the panel's contour sets, each in
-/// its colour, drawn in the colour bar's slot beside the map when the panel has no colour bar
-/// (`rustwx_render::line_key`), never over the map. A paintball or spaghetti map names its members this way.
-pub fn render_panel_keyed(request: PanelRequest<'_>, key: Vec<rustwx_render::LineKeyEntry>)
+/// A panel of contour sets with a line key: the name of each set after a piece of its line, drawn in the colour bar's
+/// slot beside the map when the panel has no colour bar (`rustwx_render::line_key`), never over the map. `areas` is a
+/// colour a grid cell under the lines, `empty_note` what a map with nothing to draw says. A paintball or spaghetti map
+/// names its members this way.
+pub fn render_panel_keyed(request: PanelRequest<'_>, key: Vec<rustwx_render::LineKeyEntry>,
+                          areas: Option<Vec<rustwx_render::Color>>, empty_note: Option<String>)
     -> Result<(PathBuf, Option<rustwx_render::PanelGeoReference>), String> {
-    render_panel_impl(request, None, None, false, None, key)
+    render_panel_noted(request, None, areas, false, None, key, empty_note)
 }
 
 /// The aspect of a panel of this grid when its canvas is planned ([`PLANNED`]): what a strip of such panels is
@@ -205,6 +207,32 @@ fn grid_bounds(
     Ok(domain.bounds)
 }
 
+/// A chance map: each grid cell in the colour of its own chance, nothing blended with the cells beside it, and
+/// `empty_note` on a map with no chance anywhere in place of the renderer's "No values to plot" (a 3.0.20 ensemble
+/// gate, 21 Dec 2026: the chance of a 500 hPa height no member reached read as if the field had failed). A lone cell keeps a pixel where the grid has more cells than the map
+/// has pixels (the renderer's keep_lone_subpixel_values).
+///
+/// THE BREAKAGE THIS CLOSES (science check, 23 Dec 2026): blended with the clear cells around it, a cell with one member
+/// of ten was over the drawn 10 % only at its very middle, so 112 of the 228 separate 40 dBZ areas of a 10-member map
+/// were on no chance map.
+pub fn render_panel_chance(request: PanelRequest<'_>, empty_note: Option<String>)
+    -> Result<(PathBuf, Option<rustwx_render::PanelGeoReference>), String> {
+    render_panel_noted(request, None, None, true, None, Vec::new(), empty_note)
+}
+
+/// A panel of a field's own values, with `empty_note` on a map where no value reaches the first class
+/// ([`crate::ensemble_look::quiet_note`]). `None` is exactly [`render_panel_with_rgba`] without a raster of its own.
+pub fn render_panel_values(request: PanelRequest<'_>, empty_note: Option<String>)
+    -> Result<(PathBuf, Option<rustwx_render::PanelGeoReference>), String> {
+    render_panel_noted(request, None, None, false, None, Vec::new(), empty_note)
+}
+
+/// [`render_panel_chance`] on an explicit geographic frame (a cyclone's common Earth grid).
+pub fn render_panel_chance_bounds(request: PanelRequest<'_>, bounds: (f64,f64,f64,f64), empty_note: Option<String>)
+    -> Result<PathBuf, String> {
+    render_panel_noted(request, None, None, true, Some(bounds), Vec::new(), empty_note).map(|(path, _)| path)
+}
+
 fn render_panel_impl(
     request: PanelRequest<'_>,
     unobserved: Option<&[bool]>,
@@ -213,8 +241,24 @@ fn render_panel_impl(
     bounds: Option<(f64,f64,f64,f64)>,
     key: Vec<rustwx_render::LineKeyEntry>,
 ) -> Result<(PathBuf, Option<rustwx_render::PanelGeoReference>), String> {
+    render_panel_noted(request, unobserved, rgba, cells, bounds, key, None)
+}
+
+fn render_panel_noted(
+    request: PanelRequest<'_>,
+    unobserved: Option<&[bool]>,
+    rgba: Option<Vec<rustwx_render::Color>>,
+    cells: bool,
+    bounds: Option<(f64,f64,f64,f64)>,
+    key: Vec<rustwx_render::LineKeyEntry>,
+    empty_note: Option<String>,
+) -> Result<(PathBuf, Option<rustwx_render::PanelGeoReference>), String> {
     let slug = request.product_slug.clone();
-    let (map_request, out_path) = map_request(request, unobserved, rgba, cells, bounds, key, None)?;
+    let (mut map_request, out_path) = map_request(request, unobserved, rgba, cells, bounds, key, None)?;
+    if empty_note.is_some() {
+        // The ensemble's notes are made from the values of the map they stand on.
+        map_request.empty_note = empty_note.map(rustwx_render::EmptyNote::Always);
+    }
     if let Some(parent) = out_path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|err| format!("create {}: {err}", parent.display()))?;
@@ -339,8 +383,8 @@ fn map_request(
             nx: request.nx,
             ny: request.ny,
         },
-        lat_deg: request.lat_deg.to_vec(),
-        lon_deg: request.lon_deg.to_vec(),
+        lat_deg: request.lat_deg.to_vec().into(),
+        lon_deg: request.lon_deg.to_vec().into(),
     };
     let field = Field2D::new(
         ProductKey::named(request.product_slug.clone()),

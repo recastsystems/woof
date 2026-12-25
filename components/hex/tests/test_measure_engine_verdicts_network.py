@@ -65,3 +65,15 @@ def test_bytes_that_miss_the_published_digest_are_not_kept(tool, monkeypatch, tm
     with pytest.raises(SystemExit, match="do not hash"):
         tool.WheelStore(tmp_path, offline=False).fetch(entry)
     assert not (tmp_path / "x.whl").exists()
+
+
+def test_a_cached_wheel_is_never_seen_half_written(tool, tmp_path, monkeypatch):
+    """Two measurements shared a cache and one read a wheel the other was still writing (20 Dec 2026)."""
+    import hashlib
+    import os
+    body, seen, swap = b"wheel" * 1000, [], os.replace
+    entry = {"filename": "gpuwm-9.9.9-py3-none-any.whl", "digests": {"sha256": hashlib.sha256(body).hexdigest()}, "size": len(body), "url": "u"}
+    monkeypatch.setattr(tool, "read_url", lambda url, timeout: body)
+    monkeypatch.setattr(tool.os, "replace", lambda a, b: (seen.append((Path(b).exists(), Path(a).read_bytes() == body)), swap(a, b)))
+    got = tool.WheelStore(tmp_path, offline=False).fetch(entry)
+    assert got.read_bytes() == body and seen == [(False, True)] and [f.name for f in tmp_path.iterdir()] == [entry["filename"]]

@@ -24,6 +24,7 @@ source frame to the cells cannot silently lose the corrected vortex.
 
 from __future__ import annotations
 
+from .met_names import met_name
 import hashlib
 import json
 import math
@@ -109,7 +110,7 @@ def stage_source(row: dict[str, Any], inputs: Sequence[str], cycle, out_dir: Pat
         raise TcVortexRefusal("TC initialization needs --vortex-vitals and/or a storm merge; neither was given")
     out_dir = Path(out_dir).absolute()
     out_dir.mkdir(parents=True, exist_ok=True)
-    met = out_dir / f"MET:{cycle.when.strftime('%Y-%m-%d_%H')}"
+    met = out_dir / met_name("MET", cycle.when.strftime('%Y-%m-%d_%H'))
     work = out_dir / "tc-composition"
     if work.exists():
         raise TcVortexRefusal(f"{work} exists: a TC source stage is never reused partially; use a new directory")

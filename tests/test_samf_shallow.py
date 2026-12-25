@@ -216,3 +216,46 @@ def test_fast_path_within_binary32_tolerance_of_gfs():
         ref = z["ref_" + k]
         # relative to the field's own range: the binary32 scheme's spread
         assert np.abs(got[k] - ref).max() <= 2e-2 * scale(ref), k
+
+
+@pytest.mark.gpu
+def test_the_wrf_slot_takes_out_of_the_column_what_it_rains(monkeypatch):
+    """THE BREAKAGE THIS PREVENTS (2026-12-21): the slot turned the scheme's vapour change into a mixing ratio with
+    1/(1-q)^2 and its cloud change with 1, where the layer's fixed dry air asks for 1/(1-q) of both: at 18 g/kg the
+    column lost 1.8 % more vapour than the scheme took and gained 1.8 % less cloud than it made."""
+    cp = pytest.importorskip("cupy")
+    from types import SimpleNamespace as NS
+    from woof.core import physics, samf_shallow as shallow
+    nz, n, g = 12, 5, 9.80665
+    line = lambda x: cp.asarray(np.broadcast_to(np.asarray(x, np.float32)[:, None, None], (len(x), 1, n)).copy())  # noqa: E731
+    flat = lambda x: cp.full((1, n), x, cp.float32)  # noqa: E731
+    qv = 0.018 * np.exp(-np.arange(nz) / 5.0)
+    dry = np.linspace(900.0, 400.0, nz)                                   # kg/m2 of dry air
+    pi = np.concatenate([[1.0e5], 1.0e5 - g * np.cumsum(dry * (1 + qv))])
+    atmosphere = dict(temperature=line(np.linspace(300, 240, nz)), qv=line(qv), p_interface=line(pi),
+                      dz=line(np.full(nz, 800.0)), rho=line(dry * (1 + qv) / 800.0), pressure=line(0.5 * (pi[1:] + pi[:-1])),
+                      exner=line(np.ones(nz)), u=line(np.zeros(nz)), v=line(np.zeros(nz)),
+                      qc=line(np.full(nz, 1e-4)), qi=line(np.zeros(nz)))
+    fields = dict(xland=flat(2.0), pblh=flat(800.0), rainsh=flat(0.0))
+    took, made, seen = np.linspace(2e-7, 0, nz), np.linspace(0, 5e-8, nz), {}
+
+    def run(**kw):
+        moist = cp.asnumpy(kw["delp"])[:, 0] / g
+        rain = ((took - made) * moist).sum()                              # kg/m2/s, what the scheme conserves
+        seen["rain"] = rain
+        wide = lambda x: cp.asarray(np.repeat(np.asarray(x, np.float64)[:, None], n, 1))  # noqa: E731
+        zero = wide(np.zeros(nz))
+        tracers = cp.zeros((9, nz, n))
+        tracers[1] = wide(made)
+        return dict(ten_q1=wide(-took), ten_t=zero, ten_u=zero, ten_v=zero, dqtr=tracers, rn=cp.full(n, rain * 60.0 / 1000.0))
+
+    monkeypatch.setattr(shallow, "_wrf_slot_scheme", lambda *a: NS(run=run))
+    monkeypatch.setattr(physics, "couple_column_tendencies", lambda state, cfg, **kw: kw)
+    driver = NS(fields=fields, cu_raincv=flat(0.0), _pending_rainbl=flat(0.0), ruc_params=None, noahmp_params=None)
+    state = NS(w=line(np.zeros(nz + 1)), msft=1.0, p=atmosphere["pressure"], qc=1, qi=1)
+    cfg = NS(dx=12000.0, dy=12000.0, dt=60.0, cu_physics=0)
+    shallow.step_wrf_slot(driver, atmosphere, state, cfg)
+    rates = driver.shallow_tendencies
+    lost = -((cp.asnumpy(rates["rqv"]) + cp.asnumpy(rates["rqc"]))[:, 0, 0].astype(np.float64) * dry).sum()
+    assert abs(lost / seen["rain"] - 1.0) < 1.0e-5, lost / seen["rain"]
+

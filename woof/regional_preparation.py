@@ -384,7 +384,8 @@ def _prepare_native(plan, *, config_path, exp, observer, run_dir, prepare_only):
                                   data_dir=Path(plan.run_options['data_dir']),
                                   transport=plan.run_options.get('transport'),
                                   as_posted=plan.run_options.get('as_posted'),
-                                  late_after_minutes=plan.run_options.get('late_after_minutes'))
+                                  late_after_minutes=plan.run_options.get('late_after_minutes'),
+                                  when_late=plan.run_options.get('when_late'))
     bridge = go_cli.resolve_bridge()
     go_cli.claim_run_root(go)
     # Regions prepared from one shared download each bind their own manifest.

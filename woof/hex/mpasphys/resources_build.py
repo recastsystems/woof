@@ -4,7 +4,7 @@ THE BREAKAGE THIS PREVENTS.  Every MPAS hex-cuda slot whose scheme reads
 tables or shared device maths (Thompson, MYNN, Noah, RRTMG LW and SW) refused
 to run without a ``--physics-resources`` packet, and the only packets that
 existed named files in lane scratch directories on one build host.  A clean
-``pip install woof hex`` could not reach the MPAS physics suites at all.
+``pip install recast-woof`` could not reach the MPAS physics suites at all.
 
 The MPAS route fetches pinned release resources on first use, without a host
 compiler (resources_fetch). ``woof hex physics-resources build`` remains the
@@ -309,7 +309,9 @@ def portable_packet(packet: dict[str, Any], cache: Path) -> dict[str, Any]:
     def relative(value):
         path = Path(value)
         if path.is_absolute() and path.is_relative_to(cache):
-            return os.path.relpath(path, cache / "packets")
+            # '/'-separated on every host: a Windows relpath ('..\\maths\\...') did not start with '../', so
+            # _read_packet left it relative to the forecast's folder and the device maths was not found.
+            return Path(os.path.relpath(path, cache / "packets")).as_posix()
         return value
     return _packet_paths(packet, relative)
 
@@ -334,8 +336,8 @@ def _read_packet(path: Path) -> dict[str, Any]:
         item = Path(value)
         if item.is_absolute():
             return str(_rebased(item, recorded, path.parent.parent))
-        if value.startswith(("../", "./")):
-            return str((path.parent / item).resolve())
+        if value.startswith(("../", "./", "..\\", ".\\")):     # packets a Windows host wrote before they were '/'
+            return str((path.parent / value.replace("\\", "/")).resolve())
         return value
     return _packet_paths(json.loads(path.read_text()), absolute)
 
@@ -391,7 +393,7 @@ def fetch_url(name: str, url: str, sha256: str, target: Path, *, offline: bool =
     handle, temporary = tempfile.mkstemp(dir=target.parent, prefix=".partial-")
     os.close(handle)
     # Tried again on a transient failure, as fetch_pinned's files are. THE BREAKAGE IT PREVENTS: a 0.7.10 release
-    # door's regional forecast (3 km, a development machine) stopped at "OZONE_PLEV.TBL: could not fetch ... Connection reset by peer"
+    # door's regional forecast (3 km) stopped at "OZONE_PLEV.TBL: could not fetch ... Connection reset by peer"
     # because this single-file path tried once.
     def attempt():
         with urllib.request.urlopen(url, timeout=300) as response, open(temporary, "wb") as out:
@@ -460,7 +462,11 @@ def _retrying(name: str, url: str, attempt: Callable[[], Any], *, remedy: str = 
             time.sleep(min(2 ** number, 15))
 
 
-def _download_whole(name: str, url: str, sha256: str, target: Path) -> Path:
+def _nothing(count: int) -> None:
+    pass
+
+
+def _download_whole(name: str, url: str, sha256: str, target: Path, moved: Callable[[int], None] = _nothing) -> Path:
     """``url`` over one connection into a private temporary, published only if it hashes to ``sha256``."""
     target.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary = tempfile.mkstemp(dir=target.parent, prefix=".partial-")
@@ -468,9 +474,16 @@ def _download_whole(name: str, url: str, sha256: str, target: Path) -> Path:
     try:
         def attempt():
             with urllib.request.urlopen(url, timeout=300) as response, open(temporary, "wb") as out:
-                shutil.copyfileobj(response, out, 1 << 20)
+                try:
+                    while block := response.read(1 << 20):
+                        out.write(block)
+                        moved(len(block))
+                except BaseException:
+                    moved(-out.tell())      # this try's bytes are fetched again
+                    raise
                 expected = response.headers.get("Content-Length")
                 if expected and expected.isdigit() and out.tell() != int(expected):
+                    moved(-out.tell())
                     raise http.client.IncompleteRead(b"", int(expected) - out.tell())   # cut short: retried
         _retrying(name, url, attempt)
         actual = sha256_file(Path(temporary))
@@ -491,7 +504,9 @@ class _RangedFile:
     hashed once every chunk is in: equal to the pin, it replaces the target; otherwise nothing is published.
     """
 
-    def __init__(self, name: str, url: str, sha256: str, size: int, target: Path, chunk: int):
+    def __init__(self, name: str, url: str, sha256: str, size: int, target: Path, chunk: int,
+                 moved: Callable[[int], None] = _nothing):
+        self.moved = moved
         self.name, self.url, self.sha256, self.size, self.target, self.chunk = name, url, sha256, size, target, chunk
         self.partial = target.parent / f".partial-{target.name}"
         self.journal = target.parent / f".partial-{target.name}.chunks"
@@ -565,12 +580,17 @@ class _RangedFile:
                 with open(self.partial, "r+b") as out:
                     out.seek(start)
                     remaining = end - start + 1
-                    while remaining:
-                        block = response.read(min(remaining, 1 << 20))
-                        if not block:
-                            raise http.client.IncompleteRead(b"", remaining)   # cut short: retried
-                        out.write(block)
-                        remaining -= len(block)
+                    try:
+                        while remaining:
+                            block = response.read(min(remaining, 1 << 20))
+                            if not block:
+                                raise http.client.IncompleteRead(b"", remaining)   # cut short: retried
+                            out.write(block)
+                            remaining -= len(block)
+                            self.moved(len(block))
+                    except BaseException:
+                        self.moved(remaining - (end - start + 1))   # this try's bytes are fetched again
+                        raise
 
         try:
             _retrying(self.name, self.url, attempt)
@@ -611,17 +631,21 @@ def _gather(futures: list) -> list:
 
 
 def _origin_url(row, origins):
-    """A pinned row's download URL: the source manifest's own origin table (a pin set's), else URLS."""
+    """A pinned row's download URL: its own, else the source manifest's own origin table (a pin set's), else URLS."""
+    if row.get("url"):
+        return row["url"]
     origin_row = (origins or {}).get(row["origin"])
     return (origin_row["url"] if origin_row else URLS[row["origin"]]).format(path=row["path"])
 
 
 def fetch_pinned(rows: list[dict[str, Any]], *, mpas_source: Path | None = None, offline: bool = False,
                  jobs: int | None = None, log: Callable[[str], None] = _log,
-                 origins: dict | None = None) -> list[Path]:
+                 origins: dict | None = None, progress: str = "physics tables") -> list[Path]:
     """Place every pinned row as ``fetch`` places one (reused, copied or downloaded, always by SHA-256), concurrently.
 
-    ``rows`` carry name, origin, path, sha256, bytes (None if unknown) and target; the result is each row's target.
+    ``rows`` carry name, origin and path (or a ``url``), sha256, bytes (None if unknown) and target; the result is each
+    row's target.  While the bytes come, ``log`` gets a line every few seconds (woof.hex.pinned_fetch.Progress), headed
+    ``progress``.
     A download larger than FETCH_CHUNK_BYTES goes as concurrent byte ranges (_RangedFile, resumable); a server
     that sends no ranges gets one connection for that file.  ``jobs`` workers (fetch_jobs) share all of it.  The
     ranged partial files have fixed names, so a caller holds a lock on the cache while it fetches.
@@ -636,6 +660,8 @@ def fetch_pinned(rows: list[dict[str, Any]], *, mpas_source: Path | None = None,
             target = Path(row["target"])
             if target.is_file() and sha256_file(target) == row["sha256"]:
                 return target
+            if row.get("url"):
+                return fetch_url(row["name"], row["url"], row["sha256"], target, offline=True) if offline else None
             origin_row = (origins or {}).get(row["origin"])
             relative = origin_row["prefix"] + row["path"] if origin_row else _local_path(row["origin"], row["path"])
             local = Path(mpas_source) / relative if mpas_source is not None else None
@@ -650,20 +676,23 @@ def fetch_pinned(rows: list[dict[str, Any]], *, mpas_source: Path | None = None,
         if not wanted:
             return placed
         ranged, whole = [], []
+        from ..pinned_fetch import Progress
+        going = Progress(progress, sum(rows[index]["bytes"] or 0 for index in wanted), say=log)
         for index in wanted:
             row = rows[index]
             url = _origin_url(row, origins)
             if row["bytes"] and row["bytes"] > FETCH_CHUNK_BYTES:
                 ranged.append((index, _RangedFile(row["name"], url, row["sha256"], int(row["bytes"]),
-                                                  Path(row["target"]), FETCH_CHUNK_BYTES)))
+                                                  Path(row["target"]), FETCH_CHUNK_BYTES, going.add)))
             else:
                 whole.append(index)
         resumed = sum(state.resumed_size for _, state in ranged)
+        going.have = resumed
         while ranged or whole:
             work = [pool.submit(state.fetch_range, chunk) for _, state in ranged for chunk in state.missing()]
             work += [pool.submit(_download_whole, rows[index]["name"],
                                  _origin_url(rows[index], origins),
-                                 rows[index]["sha256"], Path(rows[index]["target"])) for index in whole]
+                                 rows[index]["sha256"], Path(rows[index]["target"]), going.add) for index in whole]
             _gather(work)
             whole, again = [], []
             for index, state in ranged:
@@ -675,7 +704,7 @@ def fetch_pinned(rows: list[dict[str, Any]], *, mpas_source: Path | None = None,
                         "byte 0")
                     state.discard()
                     again.append((index, _RangedFile(state.name, state.url, state.sha256, state.size,
-                                                     state.target, state.chunk)))
+                                                     state.target, state.chunk, state.moved)))
             ranged = again
         for index in wanted:
             placed[index] = Path(rows[index]["target"])
@@ -1136,6 +1165,13 @@ def _assemble_rrfs_source_unlocked(cache: Path, *, rrfs_source: Path | None = No
               "bytes": row.get("bytes"), "target": tables / row["sha256"] / name}
              for name, row in manifest["tables"].items()]
     files = _mkdir(root / _PHYSICS_FILES)
+    if rrfs_source is None:
+        # The same tables woof keeps for its own TEMPO runs (a gfs_v17 globe): one copy on the disk, no second download.
+        from ..table_store import adopt, engine_table_paths
+        with held(tables / ".fetch.lock"):
+            adopt([{"name": name, "bytes": row["bytes"], "sha256": row["sha256"], "target": tables / row["sha256"] / name,
+                    "held": engine_table_paths(name)} for name, row in manifest["tables"].items() if row.get("bytes")],
+                  log=log)
     pending = [name for name, row in manifest["tables"].items()
                if not ((tables / row["sha256"] / name).is_file())]
     if pending:
@@ -1145,7 +1181,7 @@ def _assemble_rrfs_source_unlocked(cache: Path, *, rrfs_source: Path | None = No
     # One fetch per cache at a time: the ranged partial files have fixed names so a later fetch can resume them.
     with held(tables / ".fetch.lock"):
         placed = fetch_pinned(rows, mpas_source=rrfs_source, offline=offline, jobs=jobs, log=log,
-                              origins=manifest.get("origins"))
+                              origins=manifest.get("origins"), progress="RRFS physics tables")
     for name, source in zip(manifest["tables"], placed[len(registry):]):
         _link_relative(files / name, Path(source).resolve())
     digest = hashlib.sha256(json.dumps(
@@ -1509,12 +1545,18 @@ def build_mynnedmf_image(cache: Path, log: Callable[[str], None] = _log, *,
     port = importlib.import_module("." + module, __package__)
     # corrections: correct mode's fork ids (fork_corrections); the corrected source has its own cache entry.
     body = port.module_cuda(tuple(corrections)) if corrections else port.MODULE_CUDA
-    source = CUDA_FTZ_HELPERS + mynn_glibc_source() + port.ARRAY_SUPPORT + body
+    from .binary32_source import default_text
+    source = default_text(CUDA_FTZ_HELPERS + mynn_glibc_source() + port.ARRAY_SUPPORT + body)
     options = list(_hex_numerics.options(port.CUDA_OPTIONS)) + ["--gpu-architecture=" + arch]
     source_sha = hashlib.sha256(source.encode()).hexdigest()
     # The options (numerics mode) are part of the entry's name: without them a strict run and a fast run
     # (WOOF_HEX_NUMERICS) wrote one directory, each overwriting the other's image on every switch.
-    options_sha = hashlib.sha256(json.dumps(options).encode()).hexdigest()
+    # So is the text woof compiles, when it is not the text here: a repair it makes on the way to the compiler
+    # (aot.compiled_text) is not hidden by an older image.
+    from ..cuda_backend.aot import compiled_text
+    compiled = compiled_text(source, tuple(options[:-1]))
+    named = options if compiled == source else [*options, hashlib.sha256(compiled.encode()).hexdigest()]
+    options_sha = hashlib.sha256(json.dumps(named).encode()).hexdigest()
     directory = "rrfs-mynnedmf"
     from woof.hip_backend import active, compiler_binding
     if active():
@@ -1683,6 +1725,29 @@ def build_packet(cache: Path | None = None, *, mpas_source: Path | None = None, 
     (path.with_suffix(".receipt.json")).write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n",
                                                    encoding="utf-8")
     return receipt
+
+
+def stage_before_card(config: Any, *, named_source: Any = None, log: Callable[[str], None] = _log) -> None:
+    """Fetch what the MPAS route's start would otherwise download with a card in hand: its packet and its suite's tables.
+
+    THE BREAKAGE THIS ENDS (woof hex 0.7.13): the first hrrrv5 forecast took its card, then downloaded 999 MB of tables
+    while the card waited.  The forecast door calls this before it asks the card anything.  What is installed already
+    costs a stat per file; a fetch that is refused is left to the route, which names what is missing."""
+    if os.environ.get("WOOF_HEX_PHYSICS_RESOURCES_FIRST_USE", "") == "off":
+        return
+    from .route_table import route_row
+    framework = (route_row(config) if config is not None else {}).get("framework") or {}
+    try:
+        try:
+            resolve_resource("physics-resources")
+        except PhysicsResourceError:
+            from .resources_fetch import fetch as fetch_release
+            fetch_release(None, pin_sets=("v8.4.2",), log=log)
+        if "table_source" in framework and not named_source:
+            from .route_table import framework_entry
+            framework_entry(config, "table_source")()
+    except (OSError, ValueError) as error:
+        log(f"the suite's tables could not be fetched ahead of the card ({error})")
 
 
 def ensure_packet(*, landuse: str | None = None, cache: Path | None = None,

@@ -29,6 +29,9 @@ def workspace_specs(cfg):
     """Price materialized original ufunc operands before resident allocation."""
     if not cfg.moist:
         return ()
+    if {2, 3, 4} & {cfg.moist_adv_opt, cfg.scalar_adv_opt}:
+        raise BatchStateUnsupported('monotonic and WENO moisture transport (options 2, 3 and 4) have '
+                                    'no member-batched kernels; the ordinary member executor runs them')
     plane = (cfg.ny, cfg.nx)
     specs = [BatchArraySpec('batch_moist_mu0', plane, 'member'),
              BatchArraySpec('batch_moist_mu', plane, 'member')]
@@ -107,6 +110,19 @@ def prepare_sumflux_launch(state, entry, targets, sources=(), nsub=0):
     suffix = ((_F(nsub),) if entry == 'finish_sumflux' else ()) + sizes + (_U(nmax),)
     return binding.raw('acoustic', entry, names, tuple(targets) + tuple(sources), suffix,
                        ((nmax + 255) // 256,), block=(256,))
+
+
+def supplied_ring(cfg, fields) -> frozenset:
+    """The boundary fields a packed member's scalar stage relaxes and specifies.
+
+    The member's own (woof.core.moist.advance_scalars_stage): under strict numerics a specified root
+    holds water vapour alone (woof.boundary_fields.vapour_only_ring), so the hydrometeors and their
+    numbers leave this set and take flow_dep_bdy below, as wrf.exe gives them with have_bcs_moist off.
+    """
+    from woof.boundary_fields import ring_scalar_names
+    from woof.ingest.lateral_bc import COUPLED_SCALAR_STATE_FIELDS
+    kept = set(ring_scalar_names(cfg, (name for name in fields if name in COUPLED_SCALAR_STATE_FIELDS)))
+    return frozenset(name for name in fields if name not in COUPLED_SCALAR_STATE_FIELDS or name in kept)
 
 
 def prepare_flow_dependent_boundaries(state, fields, u_flux, v_flux, spec_zone, *, inflow_value=0.0):
@@ -232,7 +248,7 @@ def _scalar_table_view(state, cfg, tables, clock):
     from woof.ingest import lateral_bc as lateral
     from woof.ensemble.batch_boundaries import _state_check
     _state_check(state, cfg, tables)
-    selection, evaluated = tables.evaluate(tables.select(clock))
+    selection, evaluated = tables.serve(state, cfg, clock)
     view = _scalar_state(state)
     view.lateral_boundaries = tables.boundaries[0]
     interval = lateral._DeviceBoundaryInterval(MappingProxyType({name:
@@ -245,7 +261,8 @@ def _scalar_table_view(state, cfg, tables, clock):
     view._lateral_boundary_device = lateral._DeviceLateralBoundaries(
         (interval,), MappingProxyType({id(tables.boundaries[0].intervals[selection.interval]): 0}),
         {key: (tables.storage.arrays['weights:fcx'], tables.storage.arrays['weights:gcx'])},
-        set(), tables.plan.required_bytes(1), rolling=bool(cfg.nested), clock=selected_clock)
+        set(), tables.plan.required_bytes(1), rolling=bool(cfg.nested), clock=selected_clock,
+        outflow_served=evaluated == "served")
     return view
 
 
@@ -318,8 +335,8 @@ def prepare_scalars_stage(state, cfg, ru, rv, ww, dt_eff, final, *, apply_relax=
         from woof.boundary_fields import HELD_BOUNDARY_FIELDS
         from woof.ingest.lateral_bc import specified_vapor_source
         _state_check(state, cfg, tables)
-        selection, evaluated = tables.evaluate(tables.select(clock))
-        supplied = frozenset(tables.fields)
+        selection, evaluated = tables.serve(state, cfg, clock)
+        supplied = supplied_ring(cfg, tables.fields)
         if cfg.specified:
             for name in HELD_BOUNDARY_FIELDS:
                 if name not in supplied:

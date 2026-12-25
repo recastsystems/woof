@@ -178,7 +178,7 @@ def test_nested_pd_lbc_is_folded_once_before_advection(monkeypatch):
         nested=True, specified=False, open_x=False, open_y=False,
         moist_adv_opt=1, dx=1.0, dy=1.0, spec_zone=1,
         # No passive tracers (0747f1ef90 reads these on every final stage).
-        tracer_opt=0, madwrf_opt=0, tracer_adv_opt=1,
+        tracer_opt=0, madwrf_opt=0, scalar_adv_opt=1, tracer_adv_opt=1,
         # advance_scalars_stage asks for cu_physics on qv (Tiedtke 16).
         cu_physics=0)
     dt = 2.0

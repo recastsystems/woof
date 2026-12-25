@@ -56,7 +56,7 @@ def check(adapter,**kwargs):
  if count==2:
   warm_kwargs=isolated_kwargs(kwargs);warm_kwargs['state'].elapsed_seconds+=18*3600
   warm_adapter=clone(adapter);warm=baseline(warm_adapter,**warm_kwargs);sync();del warm,warm_adapter,warm_kwargs
- expected_result=baseline(old,**reference_kwargs);sync();expected=sample(expected_result,old);expected_night=bits(old._night_outputs)
+ expected_result=baseline(old,**reference_kwargs);sync();expected=sample(expected_result,old);expected_night=bits(getattr(old,'_night_outputs',None))
  row=dict(shape=list(key),model_time=float(state.elapsed_seconds),call=count,stage='START');receipt['cases'].append(row)
  if count==2:
   plan=Plan();inputs=AtmosphericInputs(plan,kwargs['atmosphere'],cp)
@@ -79,7 +79,7 @@ def check(adapter,**kwargs):
   # Restore this template's output before that caller publishes the new snapshot.
   adapter._o33d_device=item['ozone'];adapter._o33d_host=None;adapter.update_count=before+1
   row.update(stage='NATIVE',python_submissions=1)
- row['comparison']=compare(sample(result,adapter),expected);row['night_metadata']=compare(bits(adapter._night_outputs),expected_night)
+ row['comparison']=compare(sample(result,adapter),expected);row['night_metadata']=compare(bits(getattr(adapter,'_night_outputs',None)),expected_night)
  assert adapter.update_count==old.update_count
  print(json.dumps({k:row[k] for k in ('shape','model_time','stage')}),flush=True)
  return result

@@ -543,8 +543,7 @@ def test_the_go_gate_prices_one_forcing_slot_for_a_chained_18h_hrrr(
     door prices forcing_intervals=1 on a stream head).  THE BREAKAGE: the
     gate priced all 18 hourly RAP intervals of an 18 h one-card HRRR on the
     card (102.90 GiB against 94.47 GiB free) and refused a run its door
-    admits.  Chaining off keeps the whole schedule, as a sealed restore
-    holds it."""
+    admits.  A sealed restore holds one interval too, so both prices agree."""
     from woof import go_cli
     from woof.core import mynn_pbl_scratch
 
@@ -569,5 +568,5 @@ def test_the_go_gate_prices_one_forcing_slot_for_a_chained_18h_hrrr(
     assert chained["phases"].forecast.retained_forcing_intervals == 1
     monkeypatch.setenv("WOOF_CHAINED_PREP", "0")
     sealed = go_cli.memory_gate(plan, experiment=exp)
-    assert sealed["refuse"], sealed["verdict"]
-    assert sealed["phases"].forecast.retained_forcing_intervals == 18
+    assert not sealed["refuse"], sealed["verdict"]
+    assert sealed["phases"].forecast.retained_forcing_intervals == 1

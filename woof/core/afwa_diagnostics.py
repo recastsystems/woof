@@ -123,6 +123,10 @@ def prepare_microphysics(state,cfg):
 def output_due(state,cfg):
     # Native CurrTime is the beginning of this step. The alarm's previous
     # ring is its most recent actual crossing; end-of-step history is due.
+    # The domain's clock says when it rings: a nest born between two frames,
+    # a history_begin or a second interval is not a multiple of the interval.
+    window=getattr(state,'_history_window',None)
+    if window is not None:return int(window[1])
     epoch=float(getattr(state,'domain_start_offset',0.) or 0.)
     now=float(state.elapsed_seconds)-epoch
     interval=float(cfg.output_interval_s)
@@ -180,6 +184,7 @@ def check_bad_data(state,cfg):
 def update(state,cfg):
     if not cfg.afwa_diag_opt:return
     check_bad_data(state,cfg)
+    from woof.core.bucket_totals import physics_total
     from woof.core.kernels import get_kernel
     n=cfg.nx*cfg.ny;s=state.existing_scratch;z=s('afwa_zero');p=state.physics
     micro=getattr(p,'microphysics',None);fields=getattr(p,'fields',{})
@@ -189,7 +194,8 @@ def update(state,cfg):
     get_kernel('afwa_diagnostics','afwa_base')(((n+127)//128,),(128,),
         (state.qv,s('afwa_rho'),s('afwa_dz'),
          s('afwa_t1'),s('afwa_z1'),state.ht,fields['psfc'],
-         amount(p,'cu_raincv'),amount(micro,'rainncv'),amount(p,'rainc'),amount(micro,'rainnc'),
+         amount(p,'cu_raincv'),amount(micro,'rainncv'),physics_total(state,'rainc',amount(p,'rainc')),
+         physics_total(state,'rainnc',amount(micro,'rainnc')),
          s('afwa_precip'),s('afwa_totprecip'),s('afwa_pwat'),s('afwa_mslp'),
          np.int32(cfg.nz),np.int32(n),np.int32(cfg.mp_physics != 0),np.int32(due)))
     if cfg.afwa_severe_opt:

@@ -66,12 +66,14 @@ and halos. The experimental cache is separate from the default.
 
 The executor uses the existing dycore round sites, one compute stream per rank,
 device byte packets, peer copies when available and pinned host staging
-otherwise. `--samehost-transport staged` selects the staged route explicitly.
+otherwise. `--samehost-transport staged` selects the staged route explicitly, and `--samehost-transport peer` asks for card-to-card copies: through NCCL between the rank processes where every pair of cards reaches the other, else through host memory, and the run says which.
 Each round enqueues producer and consumer CUDA fences. Compute streams wait
 for all consumers before packet or pinned-buffer reuse. A completion worker
 retains field owners until its blocking CUDA event finishes; exchanges do not
 poll events on the host. A failed rank stops the group. A shared clock advances
 only after every rank completes the step.
+With fast numerics, the default, the dynamics between two exchanges is replayed as one CUDA graph, by the rule of size of one
+card (docs/fast-mode.md, "Several cards").
 
 Memory admission sums the resident-rank predictions on each card, including
 halos. It charges the card margin once after the sum. Preflight verifies
@@ -158,12 +160,21 @@ interior and every owned row on both sides of the cut. This comparison
 covers the two saved frames. The same strict comparison on the MPAS
 `convection_permitting` suite with LES disabled matched 256 history and 238
 diagnostic array hashes.
-[Kentucky strict comparison receipts](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/kentucky-regional-3km-strict.json)
+[Kentucky strict comparison receipts](https://github.com/recastsystems/gpuwm-hex/tree/v0.8.0/tree/benchmarks/receipts/kentucky-regional-3km-strict.json)
+
+In the default (fast) numerics of 0.8.0 one card and several differ by
+rounding. A 3 km `hrrrv5` region of 86,380 cells (Iowa, 21 May 2024,
+6 hours) gave the same forecast on two and on four cards in every field,
+and another on one card: at hour 0 the cell winds differ in the last
+bit, and the difference grows as rounding does. After 6 hours 8.0 and
+8.1 % of the region had echo over 35 dBZ, and 2 m temperature differed
+by 0.45 K (root mean square). For one answer on any count of cards use
+`--numerics strict`.
 
 Use the same numerics setting for both card counts. On the one-card
 3 km HRRRv5 case, changing from strict to fast changed 54 of 146 terminal
 history hashes and 119 of 165 terminal diagnostic hashes.
-[Precision control](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/kentucky-regional-3km-precision-control.json)
+[Precision control](https://github.com/recastsystems/gpuwm-hex/tree/v0.8.0/tree/benchmarks/receipts/kentucky-regional-3km-precision-control.json)
 
 To repeat the comparison, use the [Kentucky regional command](../hex-point-hrrr.md#kentucky-from-hrrr)
 with `--fine-dx-m 3000 --background-km 96` and add
@@ -174,8 +185,8 @@ split. Keep the cycle, domain, physics and history schedule the same. Run
 the comparison in the forecast's Python environment. It checks the
 variable names, dimensions, data types and stored values for both saved
 times in the history and diagnostic files. To check MPAS in place of HRRRv5,
-pass `--forecast-arg=--physics-backend=mpasphys` and
-`--forecast-arg=--physics-suite=convection_permitting` on both arms.
+pass `--physics-backend mpasphys` and
+`--physics-suite convection_permitting` on both arms.
 
 ```bash
 python - kentucky-strict-one/forecast kentucky-strict-two/forecast <<'PY'
@@ -220,14 +231,14 @@ On the 1 km Kentucky HRRRv5 disk, both forecasts completed 300 six-second
 steps. All 292 history and 330 diagnostic array hashes matched across the
 initial and 06:30 UTC frames. The cut crossed all lateral boundary rings,
 and NCCL's startup peer test passed.
-[Kentucky 1 km half-hour strict receipts](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/kentucky-regional-r250-30m-strict.json)
+[Kentucky 1 km half-hour strict receipts](https://github.com/recastsystems/gpuwm-hex/tree/v0.8.0/tree/benchmarks/receipts/kentucky-regional-r250-30m-strict.json)
 
 The one-card default also has a separate control. On the 1 km HRRRv5
 disk, fresh processes using the published wheel and the wheel with the
 experimental card-selection code each finished 50 steps on the same
 card. With no device list, all 146 saved arrays matched in the terminal
 frame.
-[One-card default control](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/kentucky-regional-r250-default-control.json)
+[One-card default control](https://github.com/recastsystems/gpuwm-hex/tree/v0.8.0/tree/benchmarks/receipts/kentucky-regional-r250-default-control.json)
 
 In a separate full-hour test with fast numerics on the same Kentucky
 disk, the one-card published wheel and both split doors finished 600
@@ -235,9 +246,9 @@ steps. All 146 terminal history arrays matched across the three runs.
 The one-card wheel and direct split also matched all 165 terminal
 diagnostic arrays. The mapped fields had zero error near the cut and
 where it crossed the lateral boundary.
-[Fast comparison](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/kentucky-regional-r250-1h-fast.json)
+[Fast comparison](https://github.com/recastsystems/gpuwm-hex/tree/v0.8.0/tree/benchmarks/receipts/kentucky-regional-r250-1h-fast.json)
 
-See [regional benchmarks](../benchmarks.md#kentucky-regional-scaling-and-capacity)
+See [regional benchmarks](../benchmark-ledger.md#kentucky-regional-scaling-and-capacity)
 for measurements of forecast speed and capacity.
 
 ## MPAS-physics route: one process per card
@@ -267,11 +278,11 @@ available and accepts `--samehost-ranks threads` explicitly.
 
 ### Measured on four RTX PRO 6000 Blackwell cards (PCIe, no NVLink), 3 December 2026
 
-Published woof hex 0.7.1 and gpuwm 3.0.9 with the 0.7.4 work as an overlay; `hrrrv5` unless named; default
-numerics unless named; seconds per step are medians over the steady steps of each run's own receipts.
+Published woof hex 0.7.1 and gpuwm 3.0.9 with the 0.7.4 work as an overlay; `hrrrv5` unless named; the
+default numerics of that release, not the fast ones, unless named; seconds per step are medians over the steady steps of each run's own receipts.
 
     woof hex regional --point 37.67,-84.11 --fine-dx-m 1000 --radius-km 250 --cycle 2026-12-03T06 --hours 1 \
-        --devices 0,1 --forecast-arg=--physics-suite=hrrrv5 --work-dir walk-r250
+        --devices 0,1 --physics-suite hrrrv5 --work-dir walk-r250
 
 runs the whole chain on two cards (HRRR fetch, mesh, start, boundaries, forecast, maps) in 542 s; the door builds
 the partition (138,269 and 138,257 local columns) and admits each card at 28.6 GB. A 1,326,671-cell 180 m `hrrrv5`
@@ -286,16 +297,31 @@ of this size".
 | 180 m, 529,552 x 59, 2 March 2012 from a 1 km parent, one hour | | 0.5244 s per 1 s step, 1.86x faster than real time, 46.7 GB per card |
 | 180 m large-eddy, 1,326,671 x 59, `convection_permitting` with the PBL off | not run (about twice a card's 72 GB share) | `prognostic_1.5_order` 3.787 s, `3d_smagorinsky` 3.690 s per 1 s step, 72 GB per card |
 
+Without `--devices` the regional and global doors take as many free cards as pay for themselves: a further card
+where each keeps about 65,000 columns of 55 levels, more where only that holds the run (`woof.hex.card_choice`, whose
+table has the measured splits it follows). On 0.7.6 a 558,999-cell 3 km `hrrrv5` region stepped a forecast hour in
+182 s on one card, 95 s on two, 51 s on four and 32 s on eight; a 60 km `gfs_v17` globe went from 3.3 s to 1.7 s on
+eight, a quarter of eight cards' worth, so it takes two. `--devices 0` keeps a run on one card.
+
 Thread ranks (`--samehost-ranks threads`) ran the 1 km domain at 1.0333 s per step, slower than one card: use the
-default rank processes. Halo exchange on this host goes through shared host memory: rank 1 waits about 29 ms per
-250 m step for rank 0 to reach the exchange, which is most of the split's cost. The large-eddy closure does not run
+default rank processes. Windows and WSL2 have no rank processes, so there a run that fits one card stays on it; one
+that does not fit runs over several as threads, and the run says so. Halo exchange on this host goes through shared host memory: rank 1 waits about 29 ms per
+250 m step for rank 0 to reach the exchange, which is most of the split's cost. That host had no NCCL; from 0.8.0 the
+`gpu-cu12` and `gpu-cu13` extras install it on Linux, so the default `--samehost-transport auto` moves halos card to
+card wherever every pair of cards has peer access. Measured 21 December 2026 on two 96 GB PCIe cards with peer access,
+a 60 km `gfs_v17` globe (163,842 cells) for 3 h: NCCL moved 4,644,064,600 and 4,657,111,480 bytes in 1,473 rounds
+with no byte staged through host memory, every history field was bit-identical to the staged run, and the steady
+steps took a median 0.40 s with either transport on that shared machine; the first step, which includes NCCL's start,
+took 27.1 s against 19.1 s. Cards without peer access keep the shared host buffer, and the run says why. The large-eddy closure does not run
 with `hrrrv5`, whose MYNN cloud fraction needs the MYNN boundary layer the closure turns off: it is refused by name.
 
 ## Rank restart
 
-The forecast door forwards `--checkpoint-hours 3` and `--restart-from CHECKPOINT` to the single-card, same-host rank and one-card full-step LTS executors. A same-host checkpoint is written at a drained history boundary and includes every rank's local state, halos, saved diagnostics, physics restart state and pending dynamics tendencies. Resume with the original `--start-time` and final `--hours`, the same grid, init, static, partition, backend and configuration. Its identity rejects a different constructor or physics selection before constructing ranks.
+The forecast door forwards `--checkpoint-hours 3` and `--restart-from CHECKPOINT` to the single-card, same-host rank and one-card full-step LTS executors. A same-host checkpoint is written at a drained history boundary and includes every rank's local state, halos, saved diagnostics, physics restart state and pending dynamics tendencies. Resume with the original `--start-time` and final `--hours`, the same grid, init, static, backend and configuration. Its identity rejects a different constructor or physics selection before constructing ranks.
 
-`--da-analysis` (or `--analysis BUNDLE` with `--restart-from`) runs on same-host ranks: a DA-cycling restart. The rank driver recouples the analysis on the whole mesh, exactly as the one-card restart does (`woof.hex.jedi_contract.recouple_da_cycling`), cuts it to every rank's local columns and edges, halos included, and starts each rank's dycore state and saved diagnostics from it; each rank's physics restart state, pending GF dynamics tendencies, stochastic pattern and GFS-format stream resume from its checkpoint entry, as the one-card restart resumes them from its checkpoint. The run prints `{"samehost_da_cycling": ...}` and its receipt's `restart.da_cycling` block is the recoupling receipt. Example, on two cards from a rank checkpoint written by an earlier run of the same partition:
+A checkpoint resumes on any count of cards. On the default global physics (`gfs_v17`) and the other engine-column suites it holds each card's own columns and names them (0.8.0), so a run stopped on two cards goes on on one, three or four: the checkpoint is put together and cut again before the cards are filled. A plain resume takes the count that wrote it, on cards nobody else uses; where the machine has fewer, it takes what a fresh run would. To choose, name the cards with `--samehost-devices` or `--devices`. A checkpoint written before 0.8.0 resumes on the count that wrote it, and asking for another is refused at once with the command that resumes it. Checkpoints of the MPAS physics suites hold the whole mesh. A resume may name another time step (`--dt`) on both routes, where the checkpoint's hour is a whole number of the new steps (0.8.0).
+
+`--da-analysis` (or `--analysis BUNDLE` with `--restart-from`) runs on same-host ranks: a DA-cycling restart. The rank driver recouples the analysis on the whole mesh, exactly as the one-card restart does (`woof.hex.jedi_contract.recouple_da_cycling`), cuts it to every rank's local columns and edges, halos included, and starts each rank's dycore state and saved diagnostics from it; each rank's physics restart state, pending GF dynamics tendencies, stochastic pattern and GFS-format stream resume from its checkpoint entry, as the one-card restart resumes them from its checkpoint. The run prints `{"samehost_da_cycling": ...}` and its receipt's `restart.da_cycling` block is the recoupling receipt. On any count of cards the ground takes the analysis's skin, soil and snow where they differ from the forecast's own (0.8.0); the receipt's `ground` block names what was read and what goes on from the checkpoint. Example, on two cards from a rank checkpoint written by an earlier run of the same partition:
 
 ```bash
 woof hex forecast --mesh x1.163842 --grid x1.163842.grid.nc --static x1.163842.static.nc \
@@ -316,10 +342,11 @@ every output file. The door starts every other host with `ssh`
 (`WOOF_HEX_MULTIHOST_SSH` replaces the ssh command, for example to start it
 inside a card queue), so each host needs the same installation, inputs and
 folders at the same paths, and the hosts must reach each other over the network.
-Every host needs NCCL, which the gpu extras do not install:
+Every host needs NCCL. The `gpu-cu12` and `gpu-cu13` extras install it on Linux since 0.8.0; an
+environment set up without them takes it with:
 
 ```sh
-pip install nvidia-nccl-cu12
+pip install nvidia-nccl-cu12     # nvidia-nccl-cu13 on CUDA 13
 ```
 
 `NCCL_SOCKET_IFNAME` names the network interface when a host has more than one.
@@ -336,7 +363,7 @@ process ranks used to share one host's memory. Each other host starts only its
 own ranks. Each rank takes its whole request from rank 0 over TCP (its sliced
 inputs and the forecast process's run-time registrations), and halos go over
 NCCL. The other hosts write their logs beside the output, in `<out>.multihost/`.
-Install NCCL on every host with the extra:
+NCCL comes with the GPU extras (0.8.0); an environment set up without them adds it on every host with:
 
 ```sh
 pip install "recast-woof[multihost]"     # nvidia-nccl-cu12; [nccl-cu13] on CUDA 13

@@ -92,7 +92,7 @@ def _table_copy():
     (lambda t: next(r for r in t["suites"] if r["name"] == "arwen_thompson_column").__setitem__("default", True), "exactly one suite"),
     (lambda t: t["suites"][0]["selectors"].pop("config_pbl_scheme"), "every selector"),
     (lambda t: t["suites"][0]["selectors"].__setitem__("config_pbl_scheme", "bl_nope"), "no row"),
-    (lambda t: t["options"]["config_radt_lw_scheme"]["cam_lw"].pop("follow_up"), "names no follow-up"),
+    (lambda t: t["options"]["config_convection_scheme"]["cu_gf_monan"].pop("follow_up"), "names no follow-up"),
     (lambda t: t["options"]["config_lsm_scheme"]["sf_noah"].pop("engine"), "an alias onto the engine's selectors"),
     (lambda t: next(r for r in t["suites"] if r["name"] == "rrfs_v2_dev").__setitem__("differences_from_shaped_after", []), "lists no"),
     (lambda t: t["suites"].append(dict(t["suites"][0], name="hrrrv5", default=False)), "collide"),
@@ -173,8 +173,38 @@ def test_aerosol_thompson_suite_runs_on_the_frozen_thompson_row():
     assert not resolved.is_default()
 
 
-def test_rrfs_v2_dev_at_3_km_is_the_hrrr_family_column_suite():
+@pytest.mark.parametrize("suite", ["rrfs_v2_dev", "rrfs_v2_tempo_candidate"])
+def test_the_stand_ins_melt_snow_as_the_hrrr_does(suite, monkeypatch):
+    """THE BREAKAGE THIS PREVENTS (0.7.13 and the pages of 0.7.15 before this): the two RRFS stand-ins ran WOOF-ArWen's RUC
+    with the snow of WRF 4.6.1, which holds a melting snow tile at freezing, while the pages said every RUC suite melts
+    snow as the HRRR does, and WOOF_HEX_RUC_SNOW did nothing on them."""
+    from woof.hex import numerics
     _needs_suite_engine()
+    monkeypatch.delenv("WOOF_HEX_RUC_SNOW", raising=False)
+    monkeypatch.setattr(numerics, "is_strict", lambda: False)      # tests/conftest.py runs the suite in strict numerics
+    plain = ps.resolve_physics(suite, mesh="conus3km")
+    assert plain.engine_physics["ruc_snow"] == "wrf_45" and plain.engine_physics["sf_surface_physics"] == 3
+    assert plain.column_profile["n_soil_levels"] == 9 and plain.adjusted == ()
+    monkeypatch.setenv("WOOF_HEX_RUC_SNOW", "ruclsm")
+    assert "ruc_snow" not in (ps.resolve_physics(suite, mesh="conus3km").engine_physics or {})
+    assert ps.resolve_physics(suite, {"ruc_snow": "wrf_45"}, mesh="conus3km").engine_physics["ruc_snow"] == "wrf_45"
+    # Another land model takes the setting away with RUC.
+    monkeypatch.delenv("WOOF_HEX_RUC_SNOW")
+    noah = ps.resolve_physics(suite, {"config_lsm_scheme": "sf_noahmp", "config_frac_seaice": False}, mesh="conus3km")
+    assert "ruc_snow" not in (noah.engine_physics or {})
+
+
+def test_strict_numerics_keeps_the_snow_of_its_proofs(monkeypatch):
+    from woof.hex import numerics
+    _needs_suite_engine()
+    monkeypatch.delenv("WOOF_HEX_RUC_SNOW", raising=False)
+    monkeypatch.setattr(numerics, "is_strict", lambda: True)
+    assert ps.resolve_physics("rrfs_v2_dev", mesh="conus3km").backend_row == "mynn_ruc_gsl_column"
+
+
+def test_rrfs_v2_dev_at_3_km_is_the_hrrr_family_column_suite(monkeypatch):
+    _needs_suite_engine()
+    monkeypatch.setenv("WOOF_HEX_RUC_SNOW", "ruclsm")
     resolved = ps.resolve_physics("rrfs_v2_dev", mesh="conus3km")
     assert resolved.seam == "column_suite"
     assert resolved.backend_row == "mynn_ruc_gsl_column"
@@ -251,10 +281,9 @@ def test_generation_selectors_ride_the_column_suite_and_are_refused_on_the_froze
     # under another name, and one decision given two values.  The options
     # this list used to hold (TEMPO on the default suite, Noah, no drag,
     # the GSL drag, Kain-Fritsch) now resolve: tests/test_arbitrary_physics.py.
-    ({"config_pbl_scheme": "bl_mynn"}, "config_radt_cld_scheme"),
-    ({"config_radt_lw_scheme": "rrtmgp_lw"}, "config_radt_sw_scheme"),
-    ({"config_radt_lw_scheme": "cam_lw"}, "config_radt_lw_scheme"),
-    ({"config_radt_cld_scheme": "cld_fraction_thompson"}, "config_radt_cld_scheme"),
+    ({"config_pbl_scheme": "bl_mynn", "config_radt_cld_scheme": "cld_fraction"}, "config_radt_cld_scheme"),
+    ({"config_radt_cld_scheme": "cld_fraction_mynn"}, "config_pbl_scheme"),
+    ({"config_radt_lw_scheme": "rrtmgp_lw", "config_radt_sw_scheme": "rrtmg_sw"}, "config_radt_sw_scheme"),
     ({"config_convection_scheme": "cu_gf_monan"}, "config_convection_scheme"),
     ({"config_frac_seaice": True}, "config_frac_seaice"),
     ({"config_pbl_scheme": "bl_not_a_scheme"}, "config_pbl_scheme"),
@@ -284,18 +313,81 @@ def test_the_ysu_drag_beside_mynn_runs_in_the_engine_not_as_two_operators():
     assert resolved.column_profile["orographic_statistics"]["file"] == "static"
 
 
+@pytest.mark.parametrize("suite,asked,becomes,left_out", [
+    ("arwen_mpas_column", {"config_pbl_scheme": "bl_mynn"}, {"config_radt_cld_scheme": "cld_fraction_mynn"}, ()),
+    ("arwen_mpas_column", {"config_pbl_scheme": "5"}, {"config_radt_cld_scheme": "cld_fraction_mynn"}, ()),
+    ("rrfs_v2_dev", {"config_pbl_scheme": "bl_ysu"},
+     {"config_radt_cld_scheme": "cld_fraction", "config_sfclayer_scheme": "sf_monin_obukhov_rev"}, ()),
+    ("arwen_mpas_column", {"config_radt_lw_scheme": "rrtmgp_lw"}, {"config_radt_sw_scheme": "rrtmgp_sw"}, ()),
+    ("gfs_v17", {"config_convection_scheme": "off"}, {}, ("shalconv",)),
+    ("gfs_v17", {"config_microp_scheme": "mp_thompson"}, {}, ("tempo_version", "tempo_profile")),
+])
+def test_one_named_scheme_brings_the_only_partner_it_runs_with(suite, asked, becomes, left_out):
+    """THE BREAKAGE THIS PREVENTS (0.7.13): MYNN alone on the default suite was refused until its cloud scheme was named
+    too, and gfs_v17 with its convection off was refused over a setting of that convection scheme."""
+    _needs_suite_engine()
+    plain = ps.resolve_physics(suite, {}, nominal_dx_m=60000.0)
+    resolved = ps.resolve_physics(suite, asked, nominal_dx_m=60000.0)
+    for key, value in becomes.items():
+        assert plain.selectors[key] != value and resolved.selectors[key] == value
+        assert any(line.startswith(f"{key}={value} goes with ") for line in resolved.adjusted)
+    for name in left_out:
+        assert name in plain.settings and name not in resolved.settings
+        assert any(line.startswith(f"{name}=") for line in resolved.adjusted)
+    assert plain.adjusted == () and len(resolved.adjusted) == len(becomes) + len(left_out)
+    # What the caller names stays as named.
+    if "shalconv" in left_out:
+        with pytest.raises(ps.PhysicsSelectionRefusal):
+            ps.resolve_physics(suite, {**asked, "shalconv": 0}, nominal_dx_m=60000.0)
+
+
+@pytest.mark.parametrize("asked,numbers", [
+    ({"config_radt_lw_scheme": "cam_lw", "config_radt_sw_scheme": "cam_sw"}, {"ra_lw_physics": 3, "ra_sw_physics": 3}),
+    ({"config_radt_lw_scheme": "cam_lw"}, {"ra_lw_physics": 3, "ra_sw_physics": 4}),
+    ({"config_radt_cld_scheme": "cld_fraction_thompson"}, {"icloud": 3}),
+])
+def test_cam_radiation_and_thompson_clouds_run_in_the_engine(asked, numbers):
+    """THE BREAKAGE THIS PREVENTS (0.7.13): MPAS's cam_lw, cam_sw and cld_fraction_thompson were refused as absent from
+    the engine, which has them (gpuwm 3.0.14 and later, the engines this package runs on)."""
+    _needs_suite_engine()
+    resolved = ps.resolve_physics("arwen_mpas_column", asked, nominal_dx_m=3000.0)
+    assert resolved.seam == "engine"
+    assert {name: resolved.engine_physics[name] for name in numbers} == numbers
+    assert "ra_physics" not in resolved.engine_physics or "ra_lw_physics" not in resolved.engine_physics
+
+
+def test_mynn_beside_grell_freitas_runs_its_mass_flux_without_the_shallow_arm():
+    """THE BREAKAGE THIS PREVENTS (0.7.13): TEMPO asked for on a plain 3 km region ran on hex's ArWen physics with MYNN
+    and Grell-Freitas, and the forecast was refused at its start: the constructor added MPAS's shallow arm (ishallow=1)
+    beside MYNN's mass flux, which the engine refuses."""
+    _needs_suite_engine()
+    from woof.hex import engine_registry
+
+    asked = {"config_microp_scheme": "mp_tempo", "config_pbl_scheme": "bl_mynn", "config_sfclayer_scheme": "sf_mynn",
+             "config_lsm_scheme": "sf_noah", "config_radt_cld_scheme": "cld_fraction_mynn"}
+    resolved = ps.resolve_physics("arwen_mpas_column", asked, nominal_dx_m=3000.0)
+    assert resolved.seam == "engine" and resolved.engine_physics["ishallow"] == 0
+    # What the constructor hands the engine where Grell-Freitas runs (cuda_suite_physics_v841._from_generic_mapping).
+    physics = {**resolved.engine_physics, "cu_physics": 3}
+    physics.setdefault("ishallow", 1)
+    assert engine_registry.describe_selection(physics) is not None
+    # YSU keeps MPAS's shallow arm beside Grell-Freitas.
+    assert "ishallow" not in ps.resolve_physics(
+        "arwen_mpas_column", {"config_microp_scheme": "mp_tempo"}, nominal_dx_m=3000.0).engine_physics
+
+
 def test_every_refusal_of_one_request_is_named_together():
     with pytest.raises(ps.PhysicsSelectionRefusal) as caught:
         ps.resolve_physics("arwen_mpas_column", {
-            "config_radt_lw_scheme": "cam_lw",
-            "config_radt_cld_scheme": "cld_fraction_thompson"})
+            "config_radt_lw_scheme": "no_such_lw",
+            "config_radt_cld_scheme": "no_such_cloud"})
     knobs = {item.knob for item in caught.value.refusals}
     assert {"config_radt_lw_scheme", "config_radt_cld_scheme"} <= knobs
     assert "2 physics option(s) refused" in str(caught.value)
 
 
 def test_an_unknown_suite_names_the_ones_that_exist():
-    with pytest.raises(ps.PhysicsSelectionRefusal, match="rrfs_v2_dev"):
+    with pytest.raises(ps.PhysicsSelectionRefusal, match="Did you mean hrrrv5 .*mesoscale_reference"):
         ps.resolve_physics("rrfs_v3")
 
 
@@ -360,8 +452,9 @@ def test_the_mynn_profile_records_the_cloud_scheme_it_executes():
     assert row["mpas_selectors"]["config_radt_cld_scheme"] == "cld_fraction_mynn"
 
 
-def test_a_generation_reaches_the_sealed_constructor_only_when_selected():
+def test_a_generation_reaches_the_sealed_constructor_only_when_selected(monkeypatch):
     _needs_suite_engine()
+    monkeypatch.setenv("WOOF_HEX_RUC_SNOW", "ruclsm")
     from test_physics_suite_row import _frozen_values, _oro  # noqa: PLC0415
 
     from woof.hex import cuda_suite_physics_v841 as adapter
@@ -504,6 +597,8 @@ def door_seams(monkeypatch):
     # missing-table test below replaces this seam with a concrete refusal.
     import woof.table_assets
     monkeypatch.setattr(woof.table_assets, "require_thompson_tables", lambda: None)
+    # Nor may they fetch the 675 MB TEMPO set into a home that lacks it.
+    monkeypatch.setattr("woof.tempo_assets.ensure_tempo_tables", lambda *a, **k: None, raising=False)
 
 
 def _registry():
@@ -581,6 +676,7 @@ def test_the_driver_re_resolves_what_the_door_passed(tmp_path, door_seams):
 
 def test_the_door_finds_the_drag_statistics_beside_the_grid(tmp_path, door_seams, monkeypatch):
     _needs_suite_engine()
+    monkeypatch.setenv("WOOF_HEX_RUC_SNOW", "ruclsm")
     arguments = _namespace(tmp_path, "conus12km", "--physics-suite", "rrfs_v2_dev",
                            "--convection", "off")
     # The suite door now checks the grid's cells, so its fixture must be a real netCDF grid.
@@ -802,7 +898,7 @@ def test_the_physics_door_lists_resolves_and_imports(tmp_path, capsys):
     # here on the engine-MYNN pairing while the door ran it on driver_v842.
     assert main(["physics", "resolve", "--physics-suite", "hrrrv5"]) == 0
     resolved = json.loads(capsys.readouterr().out)
-    assert (resolved["route"], resolved["backend_row"]) == ("mpas_suite", "mpasphys_rrfs")
+    assert (resolved["route"], resolved["backend_row"]) == ("mpas_suite", "mpasphys_rrfs_44c0849")
     assert resolved["selectors"]["microphysics"] == "mp_tempo"
     assert main(["physics", "resolve", "--physics-suite", "convection_permitting",
                  "--physics-mode", "exact"]) == 0
@@ -810,7 +906,7 @@ def test_the_physics_door_lists_resolves_and_imports(tmp_path, capsys):
     assert (resolved["backend_row"], resolved["default_backend"], resolved["physics_mode"]) == (
         "mpasphys_v842", "hex-cuda", "exact")
     assert resolved["selectors"]["cloudiness"] == "cld_fraction"
-    assert main(["physics", "list"]) == 0
+    assert main(["physics", "list", "--json"]) == 0
     listing = json.loads(capsys.readouterr().out)
     assert {item["name"] for item in listing["suites"]} >= set(ps.suite_names())
     namelist = tmp_path / "namelist.atmosphere"
@@ -961,8 +1057,9 @@ def test_a_held_preset_is_refused_on_column_suite_physics(tmp_path, door_seams):
     assert door._preset_receipt(bare)["suite"]["boundary_layer"] == "ysu"
 
 
-def test_generation_selectors_need_an_engine_that_takes_them(tmp_path):
+def test_generation_selectors_need_an_engine_that_takes_them(tmp_path, monkeypatch):
     _needs_suite_engine()
+    monkeypatch.setenv("WOOF_HEX_RUC_SNOW", "ruclsm")
     from woof.hex import cuda_suite_physics_v841 as adapter
 
     resolved = ps.resolve_physics("rrfs_v2_dev", {"bl_mynn_version": "gsd_41"})

@@ -729,6 +729,12 @@ def footprint_for(cfg, *, rung: str | None = None, radiation_context=None,
         fp = replace(fp, bytes_per_cell=fp.bytes_per_cell + per_cell,
                      store_bytes_per_cell=fp.store_bytes_per_cell + per_cell,
                      source=fp.source + "; declared follower window carriers")
+    from woof.core import arwen_plus
+    fused_cell = arwen_plus.tile_bytes_per_cell(cfg)
+    if fused_cell:
+        # ArWen+'s work planes live in each tile buffer and never in the store.  No measured rung carries them.
+        fp = replace(fp, bytes_per_cell=fp.bytes_per_cell + fused_cell,
+                     source=fp.source + "; WOOF-ArWen+ work planes")
     output_cell = output_carrier_bytes_per_cell(cfg)
     if output_cell:
         # The operational output controls' carriers (interval precipitation

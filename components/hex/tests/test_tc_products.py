@@ -152,7 +152,7 @@ def test_fixes_close_together_on_the_map_share_one_label_with_one_unit():
         assert d > spacing
 
 
-def _frame(path, lat, lon, mslp_hpa, *, zgrid=None):
+def _frame(path, lat, lon, mslp_hpa, *, zgrid=None, wind=True):
     """A one-level history frame of the fields the finder reads (an ArWen-route frame when zgrid is None)."""
     from netCDF4 import Dataset
 
@@ -167,8 +167,8 @@ def _frame(path, lat, lon, mslp_hpa, *, zgrid=None):
         d.createVariable("theta", "f8", ("Time", "nCells", "nVertLevels"))[:] = np.full((1, n, 1), 300.0)
         d.createVariable("pressure", "f8", ("Time", "nCells", "nVertLevels"))[:] = np.full((1, n, 1), 1.0e5)
         d.createVariable("surface_pressure", "f8", ("Time", "nCells"))[:] = mslp_hpa[None, :] * 100.0
-        d.createVariable("u10", "f8", ("Time", "nCells"))[:] = np.zeros((1, n))
-        d.createVariable("v10", "f8", ("Time", "nCells"))[:] = np.zeros((1, n))
+        for name in ("u10", "v10") if wind else ():
+            d.createVariable(name, "f8", ("Time", "nCells"))[:] = np.zeros((1, n))
         d.createVariable("xland", "f8", ("Time", "nCells"))[:] = np.full((1, n), 2.0)
         if zgrid is not None:
             d.createVariable("zgrid", "f8", ("nCells", "nVertLevelsP1"))[:] = zgrid
@@ -198,3 +198,18 @@ def test_a_frame_without_zgrid_reads_the_terrain_from_the_runs_meta_zgrid(tmp_pa
         assert "meta/zgrid.nc" in str(error)
     else:
         raise AssertionError("a frame with no terrain anywhere must be refused by name")
+
+
+def test_a_frame_without_10_m_wind_is_not_tracked_and_says_why(tmp_path):
+    """The `none` suite (a 1 h 3 km region, 21 Dec 2026) writes no 10 m wind: the products said "tropical cyclones not
+    found: KeyError: 'u10'", an error's words for a run that has no wind to find a cyclone by."""
+    lat, lon = _globe(2.0)
+    frame = tmp_path / "history.2026-12-19_13.00.00.nc"
+    _frame(frame, lat, lon, np.full(lat.shape, 1013.0), zgrid=np.zeros((lat.size, 2)), wind=False)
+    try:
+        tc.read_frame(frame)
+    except tc.NotTrackable as error:
+        assert str(error) == ("the frames carry no u10, v10, which a cyclone is found by (a run without a surface "
+                              "layer writes no 10 m wind)")
+    else:
+        raise AssertionError("a frame with no 10 m wind is not tracked, by name")

@@ -195,6 +195,7 @@ def _init(folder: Path, when: str = "2025-02-15_00:00:00", species=("qv",) + ("q
     (folder / "init-source-receipt.json").write_text(json.dumps({"init_argv": ["init", "--static", str(static)]}))
     (folder / "init.nc.provenance.json").write_text("{}")
     (folder / "init.nc.soil-remap.json").write_text("{}")
+    (folder / "init.nc.two-metre.npz").write_bytes(b"the 2 m record")
     return folder
 
 

@@ -5,6 +5,7 @@
     "soil_temperature",
     "volumetric_soil_moisture",
     "sea_ice_fraction",
+    "sea_ice_thickness",
     "snow_water_equivalent"
   ],
   "front_door": "https://noaa-gfs-bdp-pds.s3.amazonaws.com/",

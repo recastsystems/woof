@@ -34,8 +34,13 @@ def test_new_offers_preserve_every_previous_source_order_and_default():
         # The port line adds named suites; every earlier offer keeps its order.
         added = tuple(p for p in current if p not in old)
         assert set(added) <= {
-            "lin-mp2-ysu-mm5-noah-rrtmg-legacy-implemented-unverified-v1",
-            "morrison-mp10-ysu-mm5-slab-kf-rte-rrtmgp-v1"}, (source, added)
+            "lin-mp2-ysu-mm5-noah-rrtmg-legacy-v1",
+            "morrison-mp10-ysu-mm5-slab-kf-rte-rrtmgp-v1",
+            # The HRRR suite with cumulus, for 4 km and coarser.
+            "thompson-mp28-mynn-gsd41-mynn-ruc-grell-freitas-rrtmg-legacy-v1",
+            # NOAA's RRFS v2 schemes (TEMPO, MYNN, RUC), the sibling of the
+            # Thompson MYNN RUC suite since 3bc3e70a95.
+            "tempo-mynn-mynn-ruc-rte-rrtmgp-v1"}, (source, added)
         assert tuple(p for p in current if p not in added) == old, source
         if old:
             assert current[0] == old[0], source

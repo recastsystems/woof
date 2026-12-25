@@ -86,12 +86,12 @@ def _fast_column(tiny: str, corrections: tuple = (), mixed: bool = False) -> str
 
 def fast_column(corrections: tuple = ()) -> str:
     """The fast column of tempo_v303 (rrfs/tempo-yolo: fixed-speed register sedimentation, a1 binary32
-    arithmetic, the all-binary32 layer with its binary32 blob, constant-bank parameters and intrinsics, tiny
-    graupel absent). The all-float layer already holds the blob in binary32, so the phase split's own blob and
+    arithmetic, the all-binary32 layer with its binary32 blob, constant-bank parameters and intrinsics,
+    TEMPO's own test for a trace of graupel unless a run names the coarser one). The all-float layer already
+    holds the blob in binary32, so the phase split's own blob and
     shim edits (_float_blob, _float_shim) are not applied over it."""
-    import os
-    from woof.hex.mpasphys.rrfs import tempo_math as _tempo_math
-    return _fast_column(os.environ.get("WOOF_HEX_TEMPO_TINY_MASS", "graupel").strip().lower(), tuple(corrections), _tempo_math.mixed_selected())
+    from woof.hex.mpasphys.rrfs import tempo_math as _tempo_math, tempo_tinymass_v303 as _tiny
+    return _fast_column(_tiny.named(), tuple(corrections), _tempo_math.mixed_selected())
 
 
 _SHAPE_OLD_START = "#ifndef TEMPO_WARP\n#define TEMPO_WARP 0\n#endif"
@@ -693,7 +693,8 @@ def phase_source(device_math_source: str, max_levels: int, inline: str = "", cor
 
 def _tp6_phases(phases: str, corrections) -> str:
     from woof.hex.mpasphys.rrfs import tempo_v303 as t
-    return t.tp6_phases(phases, corrections)
+    from woof.hex.mpasphys.rrfs.tempo_fastdp_v303 import round_step_products
+    return round_step_products(t.tp6_phases(phases, corrections))
 
 
 def _shared_pow(device_math_source: str) -> str:
@@ -1047,8 +1048,14 @@ def _work_index(name: str) -> int:
     return _index(work, tend)[name]
 
 
-def _areas(device: int, nz: int, ntiles: int, words: int):
+def _areas(device: int, nz: int, ntiles: int, words: int, lease=None):
+    """The phases' work arrays: from the block the schemes of a default run share, else held for the run."""
     import cupy as cp
+    if lease is not None:
+        per = ntiles * (nz + 3) * 32
+        return (lease.array((words * per,), np.float32), lease.array((len(_FLAGS) * per,), np.bool_),
+                lease.array((17 * per,), np.float32), lease.array((ntiles * 32,), np.int32),
+                lease.array((ntiles * 32,), np.int32), lease.array((5 * ntiles * 32,), np.float32))
     key = (device, cp.cuda.get_current_stream().ptr, nz, ntiles, words)
     with _LOCK:
         if key not in _AREAS:
@@ -1061,7 +1068,15 @@ def _areas(device: int, nz: int, ntiles: int, words: int):
         return _AREAS[key]
 
 
-def launch_steps(*, device, nz, cells, steps, dt, f, bl, s, profiles, tables, flags, first, presence, radii,
+def launch_steps(**call):
+    """:func:`_launch_steps` with its work arrays lent for the call (woof.hex.physics_block)."""
+    import cupy as cp
+    from woof.hex.physics_block import work_area
+    with work_area(cp, "TEMPO") as lease:
+        return _launch_steps(lease=lease, **call)
+
+
+def _launch_steps(*, lease, device, nz, cells, steps, dt, f, bl, s, profiles, tables, flags, first, presence, radii,
                  device_math_source, force_warp=False, first_column=True, corrections=()):
     """One fast TEMPO slot (all n_microp substeps): phases A, B, C per chunk, then the warp tail.
 
@@ -1079,7 +1094,8 @@ def launch_steps(*, device, nz, cells, steps, dt, f, bl, s, profiles, tables, fl
     if force_warp or first or (presence & 6) != 6:
         blocks = -(-min(cells, t.WARP_WAVES * resident["tempo_warp_steps"]) * 32 // t.WARP_BLOCK)
         warps = blocks * (t.WARP_BLOCK // 32)
-        states, work, blwork = t._warp_work(device, nz, warps, sizes)
+        states, work, blwork = (t._warp_work(device, nz, warps, sizes) if lease is None
+                                else t._borrowed_warp_work(lease, nz, warps, sizes))
         ms.get_function("tempo_warp_steps")((blocks,), (t.WARP_BLOCK,), (
             np.int32(nz), np.int32(cells), np.int32(steps), np.float32(dt), f,
             bl if bl is not None else np.uint64(0), s, profiles, blob,
@@ -1088,10 +1104,11 @@ def launch_steps(*, device, nz, cells, steps, dt, f, bl, s, profiles, tables, fl
             states, work, blwork, np.uint64(0), np.uint64(0), np.int32(bool(radii))))
         return "warp"
     chunk = min(tiles, CHUNK_TILES)
-    wbuf, bbuf, sbuf, colflag, kstop, colsc = _areas(device, nz, chunk, words)
+    wbuf, bbuf, sbuf, colflag, kstop, colsc = _areas(device, nz, chunk, words, lease)
     tail_blocks = -(-min(chunk * 32, t.WARP_WAVES * resident["tempo_phase_tail"]) * 32 // t.WARP_BLOCK)
     tail_warps = tail_blocks * (t.WARP_BLOCK // 32)
-    states, work, blwork = t._warp_work(device, nz, tail_warps, sizes)
+    states, work, blwork = (t._warp_work(device, nz, tail_warps, sizes) if lease is None
+                                else t._borrowed_warp_work(lease, nz, tail_warps, sizes))
     pa, pb, pc, pd, pe = (mp.get_function(n) for n in ("tempo_phase_a", "tempo_phase_b", "tempo_phase_c",
                                                         "tempo_phase_d", "tempo_phase_e"))
     tail = ms.get_function("tempo_phase_tail")

@@ -12,7 +12,7 @@ import netCDF4
 import numpy as np
 import pytest
 
-from analysis_bundle_fixtures import bundle_identity, write_wrf_state
+from analysis_bundle_fixtures import bundle_identity, raw_fields, write_wrf_state
 from woof.io import analysis_bundle as ab
 
 
@@ -240,12 +240,52 @@ def test_a_run_on_another_grid_is_refused(tmp_path, pair, other, message):
     assert ab.check_run(bundle, pair[0])["static_sha256"] == bundle.manifest["static"]["sha256"]
 
 
-def test_a_netcdf4_file_is_refused_by_name(tmp_path, pair):
-    background, _ = pair
-    analysis = write_wrf_state(tmp_path / "nc4.nc", fmt="NETCDF4")
-    with pytest.raises(ab.BundleRefusal, match="classic"):
-        ab.make_bundle(tmp_path / "bundle", background=background, analysis=analysis,
-                       iau_window_s=600.0, **bundle_identity())
+def test_a_moist_theta_start_takes_the_analysed_temperature(tmp_path):
+    """A run with use_theta_m = 1 starts from THM, which a tool that analysed T may have left as it was."""
+    background = write_wrf_state(tmp_path / "background.nc", use_theta_m=1)
+    whole = write_wrf_state(tmp_path / "whole.nc", use_theta_m=1, theta_offset=1.5, qv_scale=1.1)
+    before, right = raw_fields(background), raw_fields(whole)
+    stale = write_wrf_state(tmp_path / "stale.nc", use_theta_m=1, theta_offset=1.5, qv_scale=1.1,
+                            extra={"THM": (("bottom_top", "south_north", "west_east"), before["THM"])})
+    for name, analysis in (("whole", whole), ("stale", stale)):
+        bundle, record = ab.make_bundle(tmp_path / f"{name}-bundle", background=background, analysis=analysis,
+                                        iau_window_s=600.0, **bundle_identity())
+        np.testing.assert_allclose(raw_fields(bundle.analysis)["THM"], right["THM"], atol=1e-4)
+        assert "THM" not in record["increment"].get("fields", {})
+        # The start of a window is the background, moist temperature included.
+        ab.write_background(bundle.analysis, bundle.increment, tmp_path / f"{name}-start.nc")
+        np.testing.assert_allclose(raw_fields(tmp_path / f"{name}-start.nc")["THM"], before["THM"], atol=1e-4)
+    np.testing.assert_array_equal(raw_fields(tmp_path / "whole-bundle" / "analysis.nc")["THM"], right["THM"])
+    # The analysis made from an increment holds it too.
+    made, _record = ab.make_bundle(tmp_path / "made", background=background, increment=bundle.increment,
+                                   iau_window_s=600.0, **bundle_identity())
+    np.testing.assert_allclose(raw_fields(made.analysis)["THM"], right["THM"], atol=1e-4)
+
+
+def test_netcdf4_states_make_the_bundle_classic_ones_make(tmp_path, pair):
+    """WRF writes NetCDF-4 unless it was built otherwise; the bundle's own files are classic either way."""
+    background, analysis = pair
+    made = {}
+    for fmt in ("NETCDF3_64BIT_OFFSET", "NETCDF4"):
+        states = []
+        for name, source in (("background", background), ("analysis", analysis)):
+            path = tmp_path / f"{fmt}-{name}.nc"
+            with netCDF4.Dataset(source) as old, netCDF4.Dataset(path, "w", format=fmt) as new:
+                new.setncatts({key: old.getncattr(key) for key in old.ncattrs()})
+                for key, dim in old.dimensions.items():
+                    new.createDimension(key, None if dim.isunlimited() else len(dim))
+                for key, variable in old.variables.items():
+                    new.createVariable(key, variable.dtype, variable.dimensions)[:] = variable[:]
+            states.append(path)
+        bundle, _record = ab.make_bundle(tmp_path / f"bundle-{fmt}", background=states[0], analysis=states[1],
+                                         iau_window_s=600.0, **bundle_identity())
+        assert ab.file_format(bundle.analysis) in ab.CLASSIC_FORMATS
+        assert {path.name for path in bundle.root.iterdir()} == {"analysis.nc", "increment.nc", "manifest.json"}
+        made[fmt] = [raw_fields(bundle.analysis), ab.read_increment(bundle.increment)]
+    for plain, converted in zip(made["NETCDF3_64BIT_OFFSET"], made["NETCDF4"]):
+        assert plain.keys() == converted.keys()
+        for name in plain:
+            np.testing.assert_array_equal(plain[name], converted[name])
 
 
 def test_an_increment_of_a_field_the_forecast_never_integrates_is_refused(tmp_path, pair):

@@ -32,7 +32,7 @@ def test_real_hrrr_go_dry_run_preserves_repeated_donors(tmp_path):
     # The dry run asks the default geography, as the launch does.
     env = staged_case_data_env(tmp_path / "case-data")
     result = subprocess.run([sys.executable, "-m", "woof.cli", *args],
-                            capture_output=True, text=True, timeout=60, env=env)
+                            capture_output=True, text=True, timeout=300, env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     command = next(line.removeprefix("Run: ") for line in result.stdout.splitlines()
                    if line.startswith("Run: "))
@@ -40,7 +40,7 @@ def test_real_hrrr_go_dry_run_preserves_repeated_donors(tmp_path):
     parsed = build_parser().parse_args(tokens)
     assert [Path(value.removeprefix("PMSL=")) for value in parsed.supplement] == donors
     replay = subprocess.run([sys.executable, "-m", "woof.cli", *tokens, "--dry-run"],
-                            capture_output=True, text=True, timeout=60, env=env)
+                            capture_output=True, text=True, timeout=300, env=env)
     assert replay.returncode == 0, replay.stdout + replay.stderr
     assert not (tmp_path / "weather area-go").exists()
 
@@ -97,7 +97,10 @@ def test_hrrr_go_binds_and_forwards_donors_without_rewriting_fetch_manifest(
         fetched.write_text(expected)
         return {}
     def prepare(root, *, arguments, **kwargs):
-        parsed = _parser().parse_args(arguments[3:])
+        # The stage runs as python -m woof.own_program tools.prepare_hrrr_wrf ...
+        # since ba983e451c; its own arguments follow the module's name.
+        parsed = _parser().parse_args(
+            arguments[arguments.index("tools.prepare_hrrr_wrf") + 1:])
         assert parsed.supplement == [f"PMSL={path}" for path in donors]
         assert parsed.source_manifest != fetched
         assert _digest(parsed.source_manifest) == parsed.source_manifest_sha256

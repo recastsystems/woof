@@ -9,6 +9,28 @@ DATA=Path(__file__).parent/"data/wrf471_diff_opt1"
 SOURCE_TRANSITION_SHA256="e91599cc84e37891666dd760c77c3ef2f4efe67e260c534c51ac136f2a710e58"
 
 
+def configuration(**choices):
+    """The oracle's configuration under the rigid lid its fixtures were recorded with, the default until 3.0.20.
+
+    Set here and not in model_case.py, whose bytes the retained proofs below are sealed to.
+    """
+    from tools.wrf_diffopt1_oracle import model_case
+    return replace(model_case.configuration(**choices),top_lid=True)
+
+
+def _pins_3020(kind):
+    """This card family's 3.0.20 words: 12.0's, or the RTX 4090's receipt beside them (diff2-3020-rtx4090.json says why).
+
+    A family without a receipt skips by name: its words are a property of the compiled image, not of the code under test.
+    """
+    from _card_pins import device_compute_capability
+    capability=device_compute_capability()
+    names={"12.0":f"diff2-3020-{kind}.npz","8.9":f"diff2-3020-{kind}.rtx4090.npz"}
+    if capability not in names:
+        pytest.skip(f"no 3.0.20 diff_opt 2 words are recorded for compute capability {capability}; recorded: {sorted(names)}")
+    return DATA/names[capability]
+
+
 def _measured_current_sources(receipt):
     """Retain the historical GPU archive and gate the corrected native proof."""
     import hashlib
@@ -181,11 +203,13 @@ def test_metric_diffusion_matches_merged_oracle_fix_baseline():
     measurement; diff2-288-repin.json records what moved and why
     (test_288_repin_receipt_seals_its_pins).  diff2-3016-baseline.npz is
     3.0.16's: its open-edge cases moved, its periodic ones did not
-    (test_3016_repin_receipt_seals_its_pins).  No tolerance: every word.
+    (test_3016_repin_receipt_seals_its_pins).  diff2-3020-baseline.npz is
+    3.0.20's: km_opt 2 moved with WRF's slope factor, km_opt 4 did not
+    (test_3020_repin_receipt_seals_its_pins).  No tolerance: every word.
     """
-    from tools.wrf_diffopt1_oracle.model_case import configuration,model_state,word_arrays
+    from tools.wrf_diffopt1_oracle.model_case import model_state,word_arrays
     from woof.core.dycore import step
-    with np.load(DATA/"diff2-3016-baseline.npz") as expected:
+    with np.load(_pins_3020("baseline")) as expected:
         for km in (2,4):
             for boundary in (False,True):
                 for moist in (False,True):
@@ -204,7 +228,7 @@ def test_metric_diffusion_matches_merged_oracle_fix_baseline():
 @pytest.mark.parametrize("mix",[False,True])
 def test_coordinate_restart_retains_original_theta_and_exact_trajectory(tmp_path,km,mix):
     import cupy as cp
-    from tools.wrf_diffopt1_oracle.model_case import configuration,model_state,word_arrays
+    from tools.wrf_diffopt1_oracle.model_case import model_state,word_arrays
     from woof.core.dycore import step,initialize_coordinate_reference
     from woof.io.restart import write_restart,restore_restart
     cfg=configuration(km=km,mix=mix)
@@ -241,14 +265,14 @@ def test_legacy_metric_checkpoint_resumes_exact_trajectory(tmp_path,km):
     recorded the fixture.  No tolerance: every word.
     """
     from dataclasses import replace
-    from tools.wrf_diffopt1_oracle.model_case import configuration,model_state,word_arrays
+    from tools.wrf_diffopt1_oracle.model_case import model_state,word_arrays
     from woof.checkpoint_identity import DYCORE_MIXING_ALGORITHM_IDENTITY
     from woof.core.dycore import step
     from woof.io.restart import (restore_restart,read_restart_header,write_restart,
                                   RestartMismatchError)
     from tools.wrf_diffopt1_oracle.merged_metric_capture import (
         CHECKPOINT_STEPS,CURRENT_CHECKPOINT,checkpoint_configuration,checkpoint_payload_state)
-    cfg=checkpoint_configuration(km)
+    cfg=replace(checkpoint_configuration(km),top_lid=True)
     path=DATA/CURRENT_CHECKPOINT.format(km=km)
     header=read_restart_header(path)
     assert "diff_opt" not in header["config"]
@@ -296,14 +320,14 @@ def test_legacy_metric_checkpoint_resumes_exact_trajectory(tmp_path,km):
 @pytest.mark.gpu
 @requires_gpu
 @pytest.mark.parametrize("km",[2,4])
-def test_legacy_metric_payload_continues_onto_288_pins(km):
-    """The genuine a4177ebbf state, advanced by this build, keeps its 2.8.8 pins.
+def test_legacy_metric_payload_continues_onto_its_pins(km):
+    """The genuine a4177ebbf state, advanced by this build, keeps its 3.0.20 pins.
 
     Direct payload seeding only: the restore refuses that file (above).
-    diff2-288-legacy.npz was measured on the RTX 5070 Ti (sm_120) like
-    diff2-288-baseline.npz, so it certifies the Blackwell card.
+    diff2-3020-legacy.npz was measured on a Blackwell card (sm_120), as
+    diff2-288-legacy.npz was; its km_opt 4 words are 2.8.8's.
     """
-    from tools.wrf_diffopt1_oracle.model_case import configuration,word_arrays
+    from tools.wrf_diffopt1_oracle.model_case import word_arrays
     from woof.core.dycore import step
     from tools.wrf_diffopt1_oracle.merged_metric_capture import checkpoint_payload_state
     # Preserve the sealed pre-CQ trajectory and the measured terrain clock
@@ -311,7 +335,7 @@ def test_legacy_metric_payload_continues_onto_288_pins(km):
     cfg=replace(configuration(km=km,diff=2,mix=True),moist_cq=False,terrain_clock="measured")
     straight=checkpoint_payload_state(DATA/f"diff2-legacy-k{km}.npz",cfg)
     for _ in range(2):step(straight,cfg)
-    with np.load(DATA/"diff2-288-legacy.npz") as expected:
+    with np.load(_pins_3020("legacy")) as expected:
         for field,actual in word_arrays(straight).items():
             np.testing.assert_array_equal(actual.view("u4"),expected[f"k{km}_"+field].view("u4"),err_msg=field)
 
@@ -369,6 +393,35 @@ def test_3016_repin_receipt_seals_its_pins():
     assert {key:count for key,count in moved.items() if count}=={key:row["moved"] for key,row in fields.items()}
     assert fields and all("_b1_" in key for key in fields)
     assert receipt["attribution"]["moved_words_before_the_merge"]==0
+
+
+def test_3020_rtx4090_receipt_seals_its_words():
+    """The 4090's receipt names its files, the 12.0 files it stands beside, and how many words differ."""
+    import hashlib
+    receipt=json.loads((DATA/"diff2-3020-rtx4090.json").read_text())
+    digest=lambda name:hashlib.sha256((DATA/name).read_bytes()).hexdigest()
+    for kind in ("baseline","legacy"):
+        assert receipt[f"{kind}_sha256"]==digest(f"diff2-3020-{kind}.rtx4090.npz")
+        assert receipt[f"{kind}_capability_12_sha256"]==digest(f"diff2-3020-{kind}.npz")
+        with np.load(DATA/f"diff2-3020-{kind}.rtx4090.npz") as card,np.load(DATA/f"diff2-3020-{kind}.npz") as other:
+            assert set(card.files)==set(other.files)
+            assert sum(int(np.count_nonzero(card[key].view("u4")!=other[key].view("u4"))) for key in card.files)==receipt[f"{kind}_words_unlike_12"]
+
+
+def test_3020_repin_receipt_seals_its_pins():
+    """km_opt 2 takes WRF's slope factor since 3.0.20: the receipt names every word that moved, and none is km_opt 4's."""
+    import hashlib
+    receipt=json.loads((DATA/"diff2-3020-repin.json").read_text())
+    digest=lambda name:hashlib.sha256((DATA/name).read_bytes()).hexdigest()
+    for kind,previous in (("baseline","diff2-3016-baseline.npz"),("legacy","diff2-288-legacy.npz")):
+        assert receipt[f"{kind}_sha256"]==digest(f"diff2-3020-{kind}.npz")
+        assert receipt[f"previous_{kind}_sha256"]==digest(previous)
+        with np.load(DATA/f"diff2-3020-{kind}.npz") as new,np.load(DATA/previous) as old:
+            assert set(new.files)==set(old.files)
+            moved={key:int(np.count_nonzero(new[key].view("u4")!=old[key].view("u4"))) for key in new.files}
+        assert {key:count for key,count in moved.items() if count}=={
+            key:row["moved"] for key,row in receipt[f"{kind}_fields"].items()}
+        assert receipt[f"{kind}_fields"] and all("k2_" in key for key in receipt[f"{kind}_fields"])
 
 
 def test_288_repin_receipt_seals_its_pins():

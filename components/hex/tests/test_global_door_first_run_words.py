@@ -46,10 +46,10 @@ def test_the_refusal_names_every_missing_flag(monkeypatch):
 
 
 @pytest.mark.parametrize("env,words", [
-    ({}, "This run's column physics is binary64 (WOOF_HEX_GFS_V17_FAST_DEFAULT=0"),
+    ({}, "This run's column physics is binary64 (WOOF_HEX_FAST_DEFAULT=0"),
     ({"GPUWM_FWD_SPEED": "1"}, "This run's column physics is binary32 (GPUWM_FWD_SPEED=1"),
     ({"GPUWM_FWD_SPEED": "1", "WOOF_HEX_GFS_V17_FAST_DEFAULT": "1"},
-     "This run's column physics is binary32, the gfs_v17 default"),
+     "This run's column physics is binary32, the default"),
     ({"WOOF_GFS_V17_FP32_POOL": "1"}, "This run's GFS physics state is binary32"),
 ])
 def test_the_first_line_names_the_precision_this_run_uses(env, words):
@@ -74,34 +74,18 @@ class _Status:
 def test_a_refused_attempts_folder_moves_aside_so_the_same_command_runs_again(tmp_path):
     """A fresh install of 0.7.5: after "Not enough GPU memory" the same command exited 2 with "--out .../forecast
     exists"; the refused attempt had left only its receipt and timeline."""
+    from woof.hex.forecast_resume import settle
     forecast = tmp_path / "forecast"
     forecast.mkdir()
     (forecast / "forecast-receipt.json").write_text("{}")
     (forecast / "timeline.jsonl").write_text("")
     (tmp_path / "forecast.physics-init.nc").write_text("x")
     status = _Status()
-    aside = global_door._unstarted_aside(["forecast", "--out", str(forecast)], forecast, status)
-    assert aside is not None and aside.is_dir() and not forecast.exists()
+    assert settle(["forecast", "--out", str(forecast)], status.note) and not forecast.exists()
+    aside = next(tmp_path.glob("forecast.earlier-attempt-*Z"))
     assert (aside / "forecast-receipt.json").is_file()
     assert (tmp_path / (aside.name + ".physics-init.nc")).is_file()
-    assert status.notes and "never started" in status.notes[0]
-
-
-@pytest.mark.parametrize("left", ["cuda-history.2026-12-04_00.00.00.nc", "checkpoint.2026-12-04_03.00.00.pkl"])
-def test_a_folder_with_a_frame_or_checkpoint_is_never_moved(tmp_path, left):
-    """A forecast killed part-way: the same command stopped on the forecast door's '--out ... exists' (no --out was
-    given), then on 'physics initialization destination already exists'. One refusal now names both paths and, when
-    a checkpoint exists, --restart-from; nothing is moved."""
-    forecast = tmp_path / "forecast"
-    forecast.mkdir()
-    (forecast / left).write_text("x")
-    (tmp_path / "forecast.physics-init.nc").write_text("x")
-    with pytest.raises(global_door.GlobalDoorError) as caught:
-        global_door._unstarted_aside(["forecast"], forecast, _Status())
-    text = str(caught.value)
-    assert str(forecast) in text and str(tmp_path / "forecast.physics-init.nc") in text
-    assert ("--restart-from=" + str(forecast / left) in text) == left.endswith(".pkl")
-    assert (forecast / left).is_file() and (tmp_path / "forecast.physics-init.nc").is_file()
+    assert status.notes and "wrote no hour" in status.notes[0]
 
 
 def test_an_orphan_physics_init_moves_aside(tmp_path):
@@ -110,24 +94,16 @@ def test_an_orphan_physics_init_moves_aside(tmp_path):
     forecast = tmp_path / "forecast"
     (tmp_path / "forecast.physics-init.nc").write_text("x")
     status = _Status()
-    assert global_door._unstarted_aside(["forecast"], forecast, status) is None
+    global_door._orphans_aside(forecast, status)
     assert not (tmp_path / "forecast.physics-init.nc").exists()
     moved = list(tmp_path.glob("forecast.unstarted-*.physics-init.nc"))
     assert len(moved) == 1 and status.notes
 
 
-def test_a_resume_is_left_to_its_own_move(tmp_path):
-    forecast = tmp_path / "forecast"
-    forecast.mkdir()
-    assert global_door._unstarted_aside(["forecast", "--restart-from", "x.pkl"], forecast, _Status()) is None
-    assert forecast.is_dir()
-
-
-def test_run_global_calls_unstarted_aside_before_forecast(tmp_path):
-    """REVIEW 6 call-site test: run_global must invoke _unstarted_aside before running the forecast stage."""
+def test_run_global_settles_its_forecast_folder_before_the_forecast(tmp_path):
     import inspect
     src = inspect.getsource(global_door.run_global)
-    assert "_unstarted_aside(" in src
+    assert "settle(command, status.note)" in src and "_orphans_aside(" in src
 
 
 def test_forecast_hook_prints_terminal_line_for_future_frames(tmp_path, capsys, monkeypatch):

@@ -44,7 +44,11 @@ def _columns():
         with netCDF4.Dataset(path) as d:
             d.set_auto_mask(False)
             th = np.asarray(d["theta"][0], dtype=np.float32).T
-            p = (np.asarray(d["pressure_p"][0]) + np.asarray(d["pressure_base"][0])).astype(np.float32).T
+            if "pressure_p" in d.variables:
+                p = (np.asarray(d["pressure_p"][0]) + np.asarray(d["pressure_base"][0])).astype(np.float32).T
+            else:   # an init.nc holds the density of dry air: the gas law on theta_m gives the pressure
+                theta_m = np.asarray(d["theta"][0], np.float64) * (1.0 + 461.6 / 287.0 * np.asarray(d["qv"][0], np.float64))
+                p = (1.0e5 * (287.0 * np.asarray(d["rho"][0], np.float64) * theta_m / 1.0e5) ** 1.4).astype(np.float32).T
             z = np.asarray(d["zgrid"][:], dtype=np.float32).T
             w = np.asarray(d["w"][0], dtype=np.float32).T
             sp = {k: np.maximum(np.asarray(d[k][0], dtype=np.float32), 0.0).T for k in SPECIES}
@@ -285,3 +289,34 @@ def test_near_dropless_trace_rain_keeps_the_rain_number_reverse_bounded(case):
           f"floored {new:.3e}")
     assert bool(cp.all(cp.isfinite(_f64(a_new["nr"])))) and bool(cp.all(cp.isfinite(_f64(a_new["qr"]))))
     assert new < 1e-3 * old, (new, old)
+
+
+def test_what_is_added_to_clear_air_reaches_both_reverses(case):
+    """An absent condensate can only rise: both reverses carry the forecast's own answer to a small amount of it (before
+    gpuwm 3.0.20's rule the derivative there was exactly 0, and before 3.1's rain below 0 C froze in it onto ice that is
+    not there). Read in air warmer than 236 K, where what is added evaporates and cools. Colder, cloud water freezes at
+    once and the forecast's own answer per kilogram changes sign with the amount
+    (these columns, summed: -1.6e7 at 1e-6 kg/kg, +3.1e6 at 3e-6, -7.7e6 at 3e-5; the gradient reads +1.7e7), so no one
+    number answers for it there. Rain is read above -20 C alone: colder, the forecast freezes it by a table read by bin number,
+    which has no slope, and warms (+0.30 K for each g/kg at -37 to -35 C, +0.21 at -30 to -25 C) where the derivative says -0.05 and
+    -0.08. That is a limit of the twin, not checked here (COMPILED-REVERSE.md, "Condensate added to clear air")."""
+    gen, zt, x, _, _ = case
+    th, p, z, w, sp = x
+    half = cp.arange(th.shape[1]) % 2 == 0          # every second column emptied of condensate and dried to 0.4 of its vapour
+    sp = {k: cp.where(half, (np.float32(0.4) if k == "qv" else np.float32(0.0)) * v, v) for k, v in sp.items()}
+    seed = cp.ones(th.shape), {k: cp.zeros(th.shape) for k in SPECIES}
+    base = gen.forward(th, p, z, w, sp)
+    back = {n: q.ad(q.forward(th, p, z, w, sp), seed[0], seed[1], None) for n, q in (("generated", gen), ("zero-tape", zt))}
+    clear = _f64(sp["qc"] + sp["qr"] + sp["qi"] + sp["qs"] + sp["qg"]) == 0
+    air = _f64(th) * (_f64(p) / 1.0e5) ** 0.2857
+    clear &= air > 236.0
+    assert int(clear.sum()) > 10_000
+    for k in ("qc", "qr", "qi", "qs", "qg"):
+        add = 3e-5 * (clear & (air > 253.15) if k == "qr" else clear)
+        moved = gen.forward(th, p, z, w, {**sp, k: cp.asarray(_f64(sp[k]) + add, dtype=cp.float32)})
+        want = float(cp.sum(_f64(moved["theta"]) - _f64(base["theta"])))
+        assert want < 0.0, k
+        for name, b in back.items():
+            # snow and graupel melt and evaporate with a power of their amount, so one slope answers for them less well
+            rel = 0.2 if k in ("qc", "qr", "qi") else 0.5
+            assert float(cp.sum(_f64(b["species"][k]) * add)) == pytest.approx(want, rel=rel), (name, k)

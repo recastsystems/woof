@@ -23,6 +23,10 @@ import numpy as np
 
 from woof.core.noah import TBL_DIR, _tokens, load_tables
 
+#: Albedo of open water, as WRF gives it to the radiation.  A cell part ice holds ice x share + this x (1 - share): what
+#: mixes the two and what takes them apart again read it here.  THE BREAKAGE THIS PREVENTS: the prognostic sea ice mixed
+#: with 0.06 and the land models took apart with 0.08, so ice at a share of 0.1 came back 0.18 too dark.
+WATER_ALBEDO = 0.08
 
 LANDUSE_COLUMNS = (
     "albedo_percent", "mavail", "emiss", "z0_cm", "thermal_inertia",
@@ -434,7 +438,7 @@ def monthly_background_albedo(albedo12m, landmask, valid_time) -> np.ndarray:
             f"{monthly.shape}")
     albbck = prescribed_monthly_field(monthly, valid_time) / np.float32(100.0)
     water = np.asarray(landmask, dtype=np.float32) < np.float32(0.5)
-    return np.where(water, np.float32(0.08), albbck).astype(np.float32)
+    return np.where(water, np.float32(WATER_ALBEDO), albbck).astype(np.float32)
 
 
 def monthly_snow_albedo(snoalb, landmask) -> np.ndarray:
@@ -442,16 +446,24 @@ def monthly_snow_albedo(snoalb, landmask) -> np.ndarray:
     water 0.08 (``module_initialize_real.F:1236-1239``)."""
     value = np.asarray(snoalb, dtype=np.float32) / np.float32(100.0)
     water = np.asarray(landmask, dtype=np.float32) < np.float32(0.5)
-    return np.where(water, np.float32(0.08), value).astype(np.float32)
+    return np.where(water, np.float32(WATER_ALBEDO), value).astype(np.float32)
 
 
-def surface_snow_albedo(cfg, static, params) -> np.ndarray:
-    """RUC's prescribed SNOALB when selected; retain other surface seeds."""
+def surface_snow_albedo(cfg, static, params, *, mminlu=None) -> np.ndarray:
+    """RUC's prescribed SNOALB when selected; retain other surface seeds.
+
+    ``params`` is Noah's parameter bundle, which only a Noah run holds.
+    ``rdmaxalb = .false.`` reads VEGPARM.TBL's MAXALB under every land
+    surface that shares LSMINIT, so another scheme's run reads that table
+    here, for the land use ``mminlu``.
+    """
     if (int(getattr(cfg, "sf_surface_physics", 0)) == 3
             and bool(getattr(cfg, "usemonalb", False))):
         return monthly_snow_albedo(static["SNOALB"], static["LANDMASK"])
-    from woof.core.noah import noah_initial_snow_albedo
+    from woof.core.noah import load_tables, noah_initial_snow_albedo, pack_params
 
+    if params is None and not cfg.rdmaxalb:
+        params = pack_params(load_tables(**({} if mminlu is None else {"mminlu": str(mminlu)})))
     value = noah_initial_snow_albedo(
         static["SNOALB"], static["LU_INDEX"], params, rdmaxalb=cfg.rdmaxalb)
     if cfg.rdmaxalb and "LANDMASK" in static:
@@ -462,7 +474,7 @@ def surface_snow_albedo(cfg, static, params) -> np.ndarray:
         # WRF tutorial's January 2000 case differed in 2,029 of 4,380 words of
         # F000 SNOALB, every one a water point (15 Nov).  Land is unchanged.
         water = np.asarray(static["LANDMASK"], dtype=np.float32) < np.float32(0.5)
-        value = np.where(water, np.float32(0.08), value).astype(np.float32)
+        value = np.where(water, np.float32(WATER_ALBEDO), value).astype(np.float32)
     return value
 
 
@@ -671,7 +683,7 @@ def initialize_landuse(
         if fractional_seaice:
             albedo = np.where(
                 seaice, xice * albbck + (np.float32(1.0) - xice)
-                * np.float32(0.08), albedo).astype(np.float32)
+                * np.float32(WATER_ALBEDO), albedo).astype(np.float32)
             emiss = np.where(
                 seaice, xice * embck + (np.float32(1.0) - xice)
                 * np.float32(0.98), emiss).astype(np.float32)

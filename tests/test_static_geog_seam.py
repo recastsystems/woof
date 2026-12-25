@@ -142,6 +142,11 @@ def test_repaired_copy_is_what_a_build_reads(tmp_path):
     # A second process finds the same copy without scanning again.
     geog._SEAM_REPAIRED.clear()
     assert seam_repaired_dataset(source, cache_root=cache) == copy
+    # A copy that has lost a rewritten tile to a cleaner is made again.
+    (copy / "00001-00006.00007-00012").unlink()
+    geog._SEAM_REPAIRED.clear()
+    assert seam_repaired_dataset(source, cache_root=cache) == copy
+    assert (GeogDataset(copy).read_window(1, 24, 1, 12).raw[0] == expected).all()
 
 
 def test_a_clean_dataset_is_read_where_it_is_and_nothing_is_written(tmp_path):

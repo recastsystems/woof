@@ -399,6 +399,18 @@ def warn_once(key: str, action: str, why: str = "") -> None:
 _PRINTED_ONCE: set[str] = set()
 
 
+def tell(action: str) -> None:
+    """Print one line that asks nothing of the reader.
+
+    For what a healthy run records about itself.  It carries no ``warning:``
+    or ``note:``, so a door that keeps a log keeps it there and the terminal
+    of ``woof go`` stays free of it, and no observer hears it.
+    """
+
+    if not _WARNINGS_MUTED.get():
+        print(" ".join(str(action).split()), file=sys.stderr, flush=True)
+
+
 def warn(action: str, why: str = "", *, once: bool = False) -> None:
     """Print one warning sentence and keep going.
 
@@ -452,5 +464,5 @@ __all__ = [
     "explain_enabled", "explain_scope", "layered", "muted_warnings",
     "reinvocation",
     "remove_warning_observer", "render", "set_explain",
-    "set_invocation", "split", "warn",
+    "set_invocation", "split", "tell", "warn",
 ]

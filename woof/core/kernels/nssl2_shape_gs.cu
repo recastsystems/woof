@@ -11,6 +11,11 @@
 __device__ __forceinline__ float nssl2_shape_zfactor(float a) {
     return ((6.0f+a)*(5.0f+a)*(4.0f+a))/((3.0f+a)*(2.0f+a)*(1.0f+a));
 }
+#ifdef NSSL2_LIMITS_COUNT_ARRIVALS
+#define NSSL2_SHARE(HAVE, ARRIVES, LEAVES) __fdiv_rn(-((HAVE) + (ARRIVES) * dtp), (LEAVES) * dtp)
+#else
+#define NSSL2_SHARE(HAVE, ARRIVES, LEAVES) __fdiv_rn(-HAVE + ARRIVES * dtp, LEAVES * dtp)
+#endif
 
 #ifndef NSSL2_DRAG_G_WORD
 #define NSSL2_DRAG_G_WORD 7
@@ -2401,7 +2406,7 @@ __device__ void nssl2_gs_point(const GsColumn& in, float dtp, bool hail_on,
     (void)cnina;
 
     // ---- :20851-20871 shed water to rain --------------------------------
-    const float qrshr = (qsshr + qhshr) + qhlshr;
+    float qrshr = (qsshr + qhshr) + qhlshr;
     const float crshr = __fdiv_rn(chshrr, rzxh) + __fdiv_rn(chlshrr, rzxhl);
 
     // ---- :19337-19408 ice -> snow (iscni = 4) ----------------------------
@@ -2477,7 +2482,7 @@ __device__ void nssl2_gs_point(const GsColumn& in, float dtp, bool hail_on,
     float pcswi = (fil5 * (cscnis + cscnvis) + __fdiv_rn(0.0f * cwfrz, 5.0f)) + cscnh;
     float pcswd = (((((-chacs - chlacs) - chcns) + fil5c * csmlr) + csshr) + cssbv) - csacs;
     if (cx[LS] + dtp * (pcswi + pcswd) < 0.0f) {
-        const double frac = (double)__fdiv_rn(-cx[LS] + pcswi * dtp, pcswd * dtp);
+        const double frac = (double)NSSL2_SHARE(cx[LS], pcswi, pcswd);
         auto sc = [&](float v) { return (float)__dmul_rn(frac, (double)v); };
         pcswd = sc(pcswd);
         chacs = sc(chacs);
@@ -2500,7 +2505,7 @@ __device__ void nssl2_gs_point(const GsColumn& in, float dtp, bool hail_on,
             + chlcnhhl * rzxhlh;
         pchld = (fil5c * chlmlr + chlsbv) - chcnhl;
         if (cx[LHL] + dtp * (pchli + pchld) < 0.0f) {
-            const double frac = (double)__fdiv_rn(-cx[LHL] + pchli * dtp, pchld * dtp);
+            const double frac = (double)NSSL2_SHARE(cx[LHL], pchli, pchld);
             auto sc = [&](float v) { return (float)__dmul_rn(frac, (double)v); };
             chlmlr = sc(chlmlr);
             chlsbv = sc(chlsbv);
@@ -2528,6 +2533,15 @@ __device__ void nssl2_gs_point(const GsColumn& in, float dtp, bool hail_on,
     if (pqcwd < 0.0f && -(pqcwd * dtp) > qx[LC]) {
         const double frac = (double)(-__fdiv_rn(fmaxf(0.0f, qx[LC]), pqcwd * dtp));
         pqcwd = -(qx[LC] * dtpinv);
+#ifdef NSSL2_SHED_WHAT_ARRIVES
+        const float missing = (float)(1.0 - frac);
+        qsshr = fminf(0.0f, qsshr + missing * qsacw);
+        qhshr = fminf(0.0f, qhshr + missing * qhacw);
+        qhlshr = fminf(0.0f, qhlshr + missing * qhlacw);
+        vhshdr = fminf(0.0f, vhshdr + missing * vhacw);
+        vhlshdr = fminf(0.0f, vhlshdr + missing * vhlacw);
+        qrshr = (qsshr + qhshr) + qhlshr;
+#endif
         auto sc = [&](float v) { return (float)__dmul_rn(frac, (double)v); };
         qiacw = sc(qiacw);
         qwfrzc = sc(qwfrzc);
@@ -2552,12 +2566,12 @@ __device__ void nssl2_gs_point(const GsColumn& in, float dtp, bool hail_on,
     const float pqcid = ((((fil5 * (((-qscni - qscnvi) - qraci) - qsaci) - qhaci)
                            - qhlaci) + fil5 * qisbv) + (1.0f - fil5) * qimlr) - qhcni;
 
-    const float pqrwi = (((qracw + qrcnw) + fmaxf(0.0f, qrcev))
+    float pqrwi = (((qracw + qrcnw) + fmaxf(0.0f, qrcev))
         + fil5c * (((-qhmlr - qsmlr) - qhlmlr) - qimlr)) - qrshr;
     float pqrwd = ((((fil5 * (-qiacr - qrfrz) - qsacr) - qhacr) - qhlacr) - qwcnr)
         + fminf(0.0f, qrcev);
     if (pqrwd < 0.0f && -((pqrwd + pqrwi) * dtp) > qx[LR]) {
-        const double frac = (double)__fdiv_rn(-qx[LR] + pqrwi * dtp, pqrwd * dtp);
+        const double frac = (double)NSSL2_SHARE(qx[LR], pqrwi, pqrwd);
         pqwvi = (float)__dsub_rn((double)(pqwvi + fminf(0.0f, qrcev)),
                                  __dmul_rn(frac, (double)fminf(0.0f, qrcev)));
         pqwvd = (float)__dsub_rn((double)(pqwvd + fmaxf(0.0f, qrcev)),
@@ -2581,7 +2595,13 @@ __device__ void nssl2_gs_point(const GsColumn& in, float dtp, bool hail_on,
         qhlcev = sc(qhlcev);
         pqrwd = ((((fil5 * ((-qiacr - qrfrz) - qsacr)) - qhacr) - qhlacr) - qwcnr)
             + fminf(0.0f, qrcev);
-        if (qrcev != 0.0f) {
+#ifdef NSSL2_LIMITS_COUNT_ARRIVALS
+        pqrwd = pqrwd - fil5c * qsacr;
+        const bool renew_vapour = true;
+#else
+        const bool renew_vapour = qrcev != 0.0f;
+#endif
+        if (renew_vapour) {
             pqwvi = vapor_in();
             pqwvd = vapor_out();
         }
@@ -2608,8 +2628,13 @@ __device__ void nssl2_gs_point(const GsColumn& in, float dtp, bool hail_on,
                       + fil5c * qsmlr) + qsshr) + qssbv) + fminf(0.0f, qscev)) - qsmul;
     if (pqswd < 0.0f) {
         if (qx[LS] + dtp * (pqswi + pqswd) < 0.0f) {
-            const double frac = (double)__fdiv_rn(-qx[LS] + pqswi * dtp, pqswd * dtp);
+            const double frac = (double)NSSL2_SHARE(qx[LS], pqswi, pqswd);
             auto sc = [&](float v) { return (float)__dmul_rn(frac, (double)v); };
+#ifdef NSSL2_LIMITS_COUNT_ARRIVALS
+            const float stays = (float)(1.0 - frac);
+            pqrwi = pqrwi + stays * (fil5c * qsmlr + qsshr);
+            pqwvi = pqwvi + stays * (qssbv + fminf(0.0f, qscev));
+#endif
             pqswd = sc(pqswd);
             qhacs = sc(qhacs);
             qhlacs = sc(qhlacs);
@@ -2656,8 +2681,15 @@ __device__ void nssl2_gs_point(const GsColumn& in, float dtp, bool hail_on,
         pqhld = ((((qhlshr + fil5c * qhlmlr) + qhlsbv) + fminf(0.0f, qhlcev)) - qhlmul1)
             - qhcnhl;
         if (qx[LHL] + dtp * (pqhli + pqhld) < 0.0f) {
-            const double frac = (double)__fdiv_rn(-qx[LHL] + pqhli * dtp, pqhld * dtp);
+            const double frac = (double)NSSL2_SHARE(qx[LHL], pqhli, pqhld);
             auto sc = [&](float v) { return (float)__dmul_rn(frac, (double)v); };
+#ifdef NSSL2_LIMITS_COUNT_ARRIVALS
+            const float stays = (float)(1.0 - frac);
+            pqrwi = pqrwi + stays * (fil5c * qhlmlr + qhlshr);
+            pqwvi = pqwvi + stays * (qhlsbv + fminf(0.0f, qhlcev));
+            pqcii = pqcii - stays * qhlmul1;
+            qhlshr = sc(qhlshr);
+#endif
             qhlmlr = sc(qhlmlr);
             qhlsbv = sc(qhlsbv);
             qhlmul1 = sc(qhlmul1);

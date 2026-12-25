@@ -23,6 +23,16 @@ struct Wdm5Sat {
     float qs1, qs2;
 };
 
+#ifdef WDM_CLOSED_WATER
+// Rain steps short enough for the fastest drop the slope cap admits, so the
+// speed a layer reaches while rain arrives in it stays inside them (WDM6's
+// schedule).  WRF sizes them from the speeds before the fall: rain entering a
+// thin layer then leaves it more than once a step, and the clip at zero makes
+// up the difference.
+#define WDM_RAIN_STEPS(den, dz, dt) \
+    (2.5f * 2.99849272e3f * gfk_pow(1.0e-3f, 0.8f) * sqrtf(1.28f / (den)) / (dz) * (dt) + 1.0f)
+#endif
+
 __device__ __forceinline__ float wdm5_sat_single_exp(float logtr, float tr,
                                                       float aa, float bb,
                                                       float p) {
@@ -192,8 +202,12 @@ __device__ unsigned int wdm5_column_impl(
 
         // Native WRF NINT(max(v_mass,v_number)*dtcld + .5), per column.
         for (int k = 0; k < nz; ++k) {
+#ifdef WDM_CLOSED_WATER
+            int steps = wdm_checked_steps(WDM_RAIN_STEPS(den[k], delz[k], dtcld));
+#else
             int steps = wdm_checked_steps(roundf(fmaxf(work1r[k], workn[k])
                                                    * dtcld + 0.5f));
+#endif
             if (steps < 0) return 2u;
             if (steps > mstep) mstep = steps;
         }
@@ -246,10 +260,17 @@ __device__ unsigned int wdm5_column_impl(
                               xlf) * (273.15f - t[k]) * WDM_PI, 2.0f)
                     * n0sfac * (WDM_PRECS1 * ss.r2
                                 + WDM_PRECS2 * work2 * coeres) / den[k];
-                // Section 7: the full minor interval, not dtcld/mstep.
-                psmlt = fminf(fmaxf(psmlt * dtcld / (float)mstep, -qs[k] / (float)mstep), 0.0f);
+#ifdef WDM_CLOSED_WATER
+                // WRF divides by the number of rain steps, from when the melting
+                // sat inside their loop; it is taken once, over the whole step,
+                // as WDM6 has it.
+                const float melt_steps = 1.0f;
+#else
+                const float melt_steps = (float)mstep;
+#endif
+                psmlt = fminf(fmaxf(psmlt * dtcld / melt_steps, -qs[k] / melt_steps), 0.0f);
                 if (qs[k] > 1.0e-9f) {                 // nsmlt (:825-828)
-                    float sfac = ss.r * 2.0e6f * n0sfac * (float)mstep / qs[k];
+                    float sfac = ss.r * 2.0e6f * n0sfac * melt_steps / qs[k];
                     nr[k] = nr[k] - sfac * psmlt;
                 }
                 qs[k] = qs[k] + psmlt;
@@ -371,7 +392,14 @@ __device__ unsigned int wdm5_column_impl(
                 taucon = fmaxf(taucon, 1.0e-12f);
                 praut = lencon / (taucon * den[k]);
                 praut = fminf(fmaxf(praut, 0.0f), qc[k] / dtcld);
+#ifdef WDM_CLOUD_MAKES_RAIN
+                // WRF's 3.5e9 per kg is a drop of 81.7 micrometres, and the
+                // same step hands every drop of 82 or less back to the cloud:
+                // a warm cloud never rains.  3.46e9 is a drop of 82.03.
+                nraut = 3.46e9f * den[k] * praut;
+#else
                 nraut = 3.5e9f * den[k] * praut;
+#endif
                 if (qr[k] > lenconcr)
                     nraut = nr[k] / qr[k] * praut;
                 nraut = fminf(nraut, nc[k] / dtcld);
@@ -381,9 +409,18 @@ __device__ unsigned int wdm5_column_impl(
                 avedia1, avedia2, cs.r3, rr.r3);
             float pracw = w.pracw, nracw = w.nracw;
             float nccol = w.nccol, nrcol = w.nrcol;
+#ifdef WDM_NO_DROPS_NO_EVAPORATION
+            const float drops = nr[k];
+#endif
             float prevp = wdm_rain_evaporation(qr[k], rh1[k], work1w, work2,
                                                satdt, dtcld, rr,
                                                &nn[k], &nr[k]);
+#ifdef WDM_NO_DROPS_NO_EVAPORATION
+            // default runs, not WRF's: rain with a mass and no drops has a rate of minus zero, which WRF takes for
+            // growth, and in dry air that gave half the deficit; ice then grew on vapour that was never there
+            // (wdm6.cu says it in full; tests/test_wsm_trace_ice.py)
+            if (drops <= 0.0f) prevp = 0.0f;
+#endif
 
             // ==== cold rain (:1163-1299) ====
             float psdep = 0.0f, psaut = 0.0f, psaci = 0.0f, psacw = 0.0f;
@@ -430,7 +467,12 @@ __device__ unsigned int wdm5_column_impl(
                     float diameter = 11.9f * sqrtf(xmi);
                     pidep = 4.0f * diameter * xni * (rh2[k] - 1.0f) / work1i;
                     float supice = satdt - prevp;
+#ifdef WSM_TRACE_ICE_SUBLIMES
+                    // see wsm6.cu: a trace of ice has no size, so its rate has no sign
+                    if (rh2[k] < 1.0f) {
+#else
                     if (pidep < 0.0f) {
+#endif
                         pidep = fmaxf(fmaxf(pidep, satdt * 0.5f), supice);
                         pidep = fmaxf(pidep, -qi[k] * rdtcld);
                     } else {
@@ -556,10 +598,30 @@ __device__ unsigned int wdm5_column_impl(
             qs1[k] = s.qs1;
             rh1[k] = fmaxf(qv[k] / qs1[k], 1.0e-15f);
             WdmRainSlope rr = wdm_rain_slope(qr[k], nr[k], den[k], denfac[k]);
+#ifdef WDM_CLOUD_MAKES_RAIN
+            // A step gives a drop back to the cloud when evaporation has shrunk
+            // it to 82 micrometres.  WRF tests every drop, so rain that is
+            // merely new, or sorted by its fall, is cloud again at once.
+            // It also takes the size from before the step, none for new rain.
+            // Heavy rain can lose its last drop while grams of it stay: no
+            // number is no size, and that rain gets its number back below.
+            // Evaporation means air 0.1 % under saturation or more: there a drop
+            // of 82 micrometres lasts two hours.  Within a cloud the ratio is 1
+            // give or take the last bit, and that bit alone sent all new rain back.
+            if (rh1[k] < 0.999f && nr[k] >= 1.0e-2f)
+                wdm_small_drop_collapse(rr.r, &qc[k], &nc[k], &qr[k], &nr[k]);
+#else
             wdm_small_drop_collapse(collapse_slope[k], &qc[k], &nc[k], &qr[k], &nr[k]);
+#endif
             wdm_activation_condensation(rh1[k], den[k], p[id], xl[k], cpm[k],
                                         dtcld, &t[k], &qv[k], &qc[k],
                                         &nn[k], &nc[k]);
+#ifdef WDM_RAIN_HAS_DROPS
+            // WRF bounds the drop size only where nr >= 0.01 per cubic metre.
+            // Rain whose number has fallen below that keeps it, is then a drop
+            // of centimetres to metres, and reads 75 to 130 dBZ.
+            if (qr[k] >= 1.0e-9f) nr[k] = fmaxf(nr[k], 1.0e-2f);
+#endif
             wdm_number_limits(den[k], &qc[k], &qi[k], &qr[k], &nc[k], &nr[k]);
         }
     }
@@ -674,11 +736,25 @@ extern "C" __global__ void refl10cm_wdm5_column(
         n0_r[k] = 0.0; n0_s[k] = 0.0; ilamr[k] = 0.0; ilams[k] = 0.0;
         if (qr1d[id] > 1.0e-9f) {
             rr[k] = qr1d[id] * rho;
+#ifdef WDM_ECHO_OF_ITS_DROPS
+            // The scheme's rain is N lambda^2 D exp(-lambda D) with N per
+            // cubic metre (pidnr = 4 pi rho_w), the one it falls and
+            // evaporates with.  WRF's radar routine takes an exponential
+            // (xmu_r = 0, 3.6 dB more echo) and multiplies N by the air
+            // density again.  Rain without drops: the slope's cap, as WDM6.
+            nr[k] = nr1d[id] > 1.0e-2f ? nr1d[id]
+                  : __fdiv_rn(rr[k] * 5.0e4f * 5.0e4f * 5.0e4f, WDM5_XAM_R * 24.0f);
+            double lamr = (double)gfk_pow(
+                WDM5_XAM_R * 24.0f * nr[k] / rr[k], WDM5_XOBMR);
+            ilamr[k] = 1.0 / lamr;
+            n0_r[k] = (double)nr[k] * 5040.0 / (double)WDM5_XCRG4 * lamr;
+#else
             nr[k] = nr1d[id] * rho;
             double lamr = (double)gfk_pow(
                 WDM5_XAM_R * 6.0f * 1.0f * nr[k] / rr[k], WDM5_XOBMR);
             ilamr[k] = 1.0 / lamr;
             n0_r[k] = (double)(nr[k] * 1.0f) * pow(lamr, 1.0);
+#endif
             l_qr[k] = true;
         } else {
             rr[k] = 1.0e-12f;

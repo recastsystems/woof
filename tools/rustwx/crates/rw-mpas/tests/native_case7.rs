@@ -456,7 +456,7 @@ fn native_replay() {
             let mut vegfra = vec![73.2;n]; let mut snoalb = vec![0.81;n];
             let mut ivgtyp = vec![3;n]; let mut isltyp = vec![7;n];
             let mut xland:Vec<f32> = land.iter().map(|&v| 2.0-v as f32).collect();
-            soil::physics_init_seaice(frac,threshold,24,&land,&skin,&mut ice,&mut seaice,
+            soil::physics_init_seaice(frac,threshold,false,24,&land,&skin,&mut ice,&mut seaice,
                 &mut snow,&mut snowc,&mut snowh,&mut vegfra,&mut snoalb,&mut ivgtyp,
                 &mut isltyp,&mut xland,&mut tmn,&mut tslb,&mut smois,&mut sh2o,&mut smcrel);
             for v in [&skin,&tmn,&ice,&seaice,&snow,&snowc,&snowh,&vegfra,&snoalb,&xland] { array(&mut out,v); }

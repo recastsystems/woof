@@ -194,7 +194,12 @@ def flip_columns(fx, fy, mask, xp=np):
 def record_check(dist="recast-woof") -> dict:
     """Installed files of ``dist`` against its RECORD hashes (a changed file is counted)."""
     import importlib.metadata as md
-    d = md.distribution(dist)
+    try:
+        d = md.distribution(dist)
+    except md.PackageNotFoundError:
+        # run from a source tree (PYTHONPATH): there is no RECORD to check against.  THE BREAKAGE THIS PREVENTS:
+        # every reference process of ``woof adjoint-test`` stopped on PackageNotFoundError there
+        return {"dist": dist, "version": None, "files_checked": 0, "files_changed": 0, "installed": False}
     checked = changed = 0
     for f in d.files or ():
         if f.hash is None:
@@ -203,7 +208,7 @@ def record_check(dist="recast-woof") -> dict:
         h = base64.urlsafe_b64encode(hashlib.sha256(p.read_bytes()).digest()).rstrip(b"=").decode()
         checked += 1
         changed += h != f.hash.value
-    return {"dist": dist, "version": d.version, "files_checked": checked, "files_changed": changed}
+    return {"dist": dist, "version": d.version, "files_checked": checked, "files_changed": changed, "installed": True}
 
 
 def info() -> dict:

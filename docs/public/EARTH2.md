@@ -145,7 +145,7 @@ than 16 GiB free before any download, so the 0.25 degree rows need a 24 GB card 
 
 <!-- earth2-models:begin -->
 Generated from `woof/authorities/earth2-models.v1.json`.
-Authority SHA-256: `e5ec16f00c0b3a66babeaa2e3c847b0b244a5366887f4012edaeea7194df3e60`.
+Authority SHA-256: `2addefa139763e53b21132c7504e4526294b2b04a70f3de84e2da51af71834ed`.
 
 These are authority declarations, not a list of measured forecasts.
 Gated rows declared here: none.

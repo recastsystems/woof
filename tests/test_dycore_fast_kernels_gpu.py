@@ -284,18 +284,30 @@ def _pd_case(seed):
 
 @requires_gpu
 @pytest.mark.gpu
-def test_fast_positive_definite_stage_is_the_ordinary_one_to_rounding(monkeypatch):
+@pytest.mark.parametrize("implicit", [False, True])
+def test_fast_positive_definite_stage_is_the_ordinary_one_to_rounding(implicit, monkeypatch):
     """GPUWM_DYCORE_FAST_ADVECTION's last-stage limiter (``moist._fast_pd_stage``: the fast
     fluxes, the stored low-order divergence and the apply with its fused clamped update)
     against the ordinary launches (``pd_fluxes``, ``pd_renorm_apply``, the spec-zone ring and
     ``_update_scalar_in_place`` with its clamp) on the same species: finite, non-negative, not
     equal, and within 1e-5 of the ordinary field relative to its largest value.  The breakage
     this prevents: a fast limiter that solves another update (a lost map factor, the ring
-    advected, the clamp gone)."""
+    advected, the clamp gone).  ``implicit``: with ``zadvect_implicit = 1`` the limiter takes the
+    explicit share of the mass flux and the implicit share is solved on the updated species
+    (``ieva.solve_updated``) instead of on its tendency."""
     import cupy as cp
-    from woof.core import dycore_fast, moist
+    from woof.core import dycore_fast, ieva, moist
     state, cfg, q, q0, ru, rv, rw, mu0, mu, bufs = _pd_case(21)
     dt = 6.0
+    split = None
+    if implicit:
+        monkeypatch.setattr(ieva, "_FLUX_FORM", True)       # the default's rows, whatever numerics the suite runs in
+        state.p = q
+        moving = (cp.arange(q.shape[2]) % 3 != 0).astype(cp.float32)       # every third column has no implicit flux
+        wwI = 0.6 * rw * moving
+        wwI[0] = wwI[-1] = 0.0
+        split = ieva.ScalarSplit(rw - wwI, wwI)
+        rw = split[0]
     monkeypatch.setattr(dycore_fast, "advection_enabled", lambda: False)
     ordinary = q.copy()
     tend = cp.zeros(q.shape, cp.float32)
@@ -304,16 +316,20 @@ def test_fast_positive_definite_stage_is_the_ordinary_one_to_rounding(monkeypatc
                            vorder=3, horder=5)
     moist.launch_pd_renorm_apply(q0, mu0, *bufs, tend=tend, coord=state, dx=cfg.dx, dy=cfg.dy,
                                  dt=dt, msft=state.msft, has_msf=True, open_x=True, open_y=True)
+    if implicit:
+        explicit = tend.copy()
+        moist._ieva_scalar(state, tend, q0, split, mu0, mu, dt)
+        assert _rel(tend, explicit) > 1e-2, "the implicit share moved nothing"
     moist._exclude_specified_ring_advection(tend, cfg.spec_zone)
     moist._update_scalar_in_place(ordinary, q0, tend, state.c1h, state.c2h, mu0.reshape(-1),
                                   mu.reshape(-1), dt, msft=state.msft.reshape(-1), clamp=True)
     assert not moist._fast_pd_stage(state, cfg, "qr", q.copy(), q0, ru, rv, rw, mu0, mu, dt,
-                                    bufs, implicit=None, boundary_x=True, boundary_y=True,
+                                    bufs, implicit=split, boundary_x=True, boundary_y=True,
                                     boundary_forced=True)
     monkeypatch.setattr(dycore_fast, "advection_enabled", lambda: True)
     fast = q.copy()
     assert moist._fast_pd_stage(state, cfg, "qr", fast, q0, ru, rv, rw, mu0, mu, dt, bufs,
-                                implicit=None, boundary_x=True, boundary_y=True,
+                                implicit=split, boundary_x=True, boundary_y=True,
                                 boundary_forced=True)
     host = cp.asnumpy(fast)
     assert np.isfinite(host).all() and (host >= 0.0).all()

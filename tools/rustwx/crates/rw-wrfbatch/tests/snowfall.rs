@@ -326,6 +326,67 @@ fn real_import_registry_render_and_points() {
     }
 }
 
+/// A resumed forecast writes its frames into a new folder, and the frames before its checkpoint stay beside the
+/// checkpoint; `woof go --restart` hands both to the render. Every window that begins before the restart reads the
+/// earlier folder's frames it was handed, and draws what the unbroken run draws.
+#[test]
+fn a_resumed_run_reads_the_frames_before_its_restart_from_the_folder_it_was_handed() {
+    let s = Scratch::new("snowfall", "");
+    let (before, after) = (s.0.join("restart"), s.0.join("resumed"));
+    std::fs::create_dir_all(&before).unwrap();
+    std::fs::create_dir_all(&after).unwrap();
+    let first = frame(&before, 0, 0., 0., 0., 272.16);
+    let middle = frame(&before, 1, 1., 1., 18., 272.16);
+    let end = frame(&after, 2, 2., 1., 30., 269.16);
+    let (_, alone) = import(&end, &s.0.join("alone"), None);
+    assert!(alone.iter().any(|n| n.contains("exact snowfall baseline frame missing")), "{alone:?}");
+    let task = spawn_process_paths(
+        vec![first, middle.clone(), end.clone()],
+        s.0.join("store"),
+        WrfProcessOptions {
+            core_fields: false,
+            raw_extras: false,
+            stored_planes: false,
+            only: vec![
+                "snowfall_window".into(),
+                "snow_10to1_window".into(),
+                "snow_kuchera_window".into(),
+                "snowfall_liquid_equivalent".into(),
+                "snow_depth_change".into(),
+            ],
+            ..Default::default()
+        },
+    );
+    let (hour, notes) = loop {
+        match task.rx.recv().unwrap() {
+            WrfProcessMessage::Progress(_) => {}
+            WrfProcessMessage::Done(r) => {
+                let s2 = r.unwrap();
+                break (s.0.join("store").join(s2.model).join(s2.run).join("f002.rws"), s2.notes);
+            }
+        }
+    };
+    assert!(!notes.iter().any(|n| n.contains("unavailable")), "{notes:?}");
+    let reader = rw_store::reader::HourReader::open(&hour).unwrap();
+    // The totals real_import_registry_render_and_points reads from one folder.
+    for (name, want) in [
+        ("snowfall_window", 30.),
+        ("snow_10to1_window", 30.),
+        ("snow_kuchera_window", 34.),
+        ("snowfall_liquid_equivalent", 3.),
+        ("snow_depth_change", 30.),
+    ] {
+        let values = reader.read_full_2d(name).unwrap_or_else(|e| panic!("{name}: {e}; {notes:?}"));
+        assert!(values.iter().all(|v| (*v - want).abs() < 0.002), "{name}: {}", values[0]);
+    }
+    let mut expected = vec![0.; 24 * 18];
+    let mut prev = vec![0.; 24 * 18];
+    for path in [&middle, &end] {
+        patch_interval(&WrfFile::open(path).unwrap(), 0, &mut prev, &mut expected);
+    }
+    assert_eq!(hash(&reader.read_full_2d("snow_kuchera_window").unwrap()), hash(&expected));
+}
+
 #[test]
 fn incomplete_history_cannot_publish_a_total() {
     let s = Scratch::new("snowfall", "");

@@ -210,6 +210,7 @@ class _Window:
     member = None
     cycle = KY
     transport = "ncei-0p5"
+    start_lead = 0
 
 
 def _poster(now):

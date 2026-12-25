@@ -8,7 +8,7 @@ use rustwx_core::{CanonicalField as F, FieldSelector, VerticalSelector};
 use wrf_core::{ComputeOpts, WrfFile, getvar};
 
 use crate::wrf_volumes::{
-    FrameHeights, IsoVolume, check_native_3d_output, heights_at_levels,
+    FrameHeights, IsoVolume, chart_level_vorticity, check_native_3d_output, heights_at_levels,
     interpolate_field_at_levels, preflight_iso_volume_shape, validate_earth_relative_uvmet,
 };
 
@@ -63,7 +63,6 @@ pub(crate) fn build_chart_planes(
         (F::Dewpoint, "td", "dewpoint_iso", "K"),
         (F::GeopotentialHeight, "height", "height_iso", "m"),
         (F::RelativeHumidity, "rh", "rh_chart_levels", "%"),
-        (F::AbsoluteVorticity, "avo", "avo_chart_levels", "s-1"),
     ] {
         let requested = levels(selectors, field);
         if requested.is_empty() {
@@ -104,7 +103,8 @@ pub(crate) fn build_chart_planes(
     }
     let u_levels = levels(selectors, F::UWind);
     let v_levels = levels(selectors, F::VWind);
-    if !u_levels.is_empty() || !v_levels.is_empty() {
+    let vorticity_levels = levels(selectors, F::AbsoluteVorticity);
+    if !u_levels.is_empty() || !v_levels.is_empty() || !vorticity_levels.is_empty() {
         progress("Computing earth-relative winds for selected chart levels".into());
         let wind_result = (|| {
             let output = read("uvmet")?;
@@ -112,6 +112,16 @@ pub(crate) fn build_chart_planes(
         })();
         match wind_result {
             Ok(wind) => {
+                if !vorticity_levels.is_empty() {
+                    match chart_level_vorticity(file, timeidx, &pressure.data, wind.split_at(expected), &vorticity_levels) {
+                        Ok(planes) => result.push(IsoVolume {
+                            name: "avo_chart_levels".into(),
+                            units: "s-1".into(),
+                            levels: planes,
+                        }),
+                        Err(error) => progress(error),
+                    }
+                }
                 for (name, requested, data) in [
                     ("u_iso", u_levels, &wind[..expected]),
                     ("v_iso", v_levels, &wind[expected..]),

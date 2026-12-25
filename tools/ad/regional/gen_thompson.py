@@ -166,6 +166,12 @@ def strip_inactive_ifdefs(code: str) -> str:
             parent = all(a for a, _ in stack)
             stack.append((parent and True, False))
             continue
+        if s.startswith("#ifdef THOMPSON_STRICT_ICE_FALL"):       # strict numerics' words: the tape records a default forecast
+            stack.append((False, False))
+            continue
+        if s.startswith("#ifndef THOMPSON_STRICT_ICE_FALL"):
+            stack.append((all(a for a, _ in stack), False))
+            continue
         if s.startswith("#ifndef THOMPSON_NO_EXACT_SHORTCUTS"):
             parent = all(a for a, _ in stack)
             stack.append((parent and False, False))

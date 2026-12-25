@@ -388,6 +388,18 @@ __device__ __forceinline__ float wdm6_plm_remap(
         for (int kk = kb; kk < nz; ++kk) {
             if (zi[k] <= za[kk + 1]) { kb = kk; break; }
         }
+#ifdef FALL_FINDS_LID
+        // repair, not WRF's (its find_kt stops at za(km)): the top of a layer is looked for up to the lid, as WSM3, WSM5 and
+        // WSM7 do here.  Without it the two layers under the lid are left empty in every step in which anything falls in
+        // the column, and what they held is in no other layer and not on the ground.
+        {
+            int ktf = nz + 1;
+            for (int kk = kt; kk <= nz; ++kk) {
+                if (zi[k + 1] <= za[kk]) { ktf = kk; break; }
+            }
+            kt = (kb > ktf - 1) ? kb : ktf - 1;
+        }
+#else
         for (int kk = kt; kk < nz; ++kk) {
             if (zi[k + 1] <= za[kk]) { kt = kk; break; }
         }
@@ -415,6 +427,7 @@ __device__ __forceinline__ float wdm6_plm_remap(
         // measurement, and an oracle campaign that ever does fire it will
         // otherwise be hunting a silent 1-layer mass difference.
         kt = (kt > 0) ? kt - 1 : 0;
+#endif
         if (kt == kb) {
             // tl2 = tl*tl and th2 = th*th are their own roundings in the
             // Fortran (:2634-2638, :2643-2644, :2655-2657), multiplied into
@@ -597,7 +610,18 @@ __device__ unsigned int wdm6_column_impl(
         qc[k] = wdm6_max0(qc_g[id]); qi[k] = wdm6_max0(qi_g[id]);
         qr[k] = wdm6_max0(qr_g[id]); qs[k] = wdm6_max0(qs_g[id]);
         qg[k] = wdm6_max0(qg_g[id]);
+#ifdef WDM_CCN_TOTAL_FLOOR
+        // nn holds the nuclei still unactivated and nc the ones that became
+        // droplets, so the background of 1e8 per kg is owed to their sum.
+        // WRF floors nn alone, on every call: a cloud that has activated all
+        // its nuclei is handed 1e8 more each step, and its droplet number
+        // grows with the number of steps, not with the air.  Fast numerics
+        // only; strict keeps WRF's.
+        nn[k] = fminf(fmaxf(nn_g[id], 1.0e8f - wdm6_max0(nc_g[id])), 2.0e10f);
+        nn[k] = fmaxf(nn[k], 0.0f);
+#else
         nn[k] = fminf(fmaxf(nn_g[id], 1.0e8f), 2.0e10f);
+#endif
         nc[k] = wdm6_max0(nc_g[id]); nr[k] = wdm6_max0(nr_g[id]);
         // cpm/xl once at scheme entry (:600-605), never refreshed.
         float vap = fmaxf(qv[k], 1.0e-15f);
@@ -872,7 +896,14 @@ __device__ unsigned int wdm6_column_impl(
                 praut = WDM6_QCK1 * gfk_pow(qc[k], 7.0f / 3.0f)
                       * gfk_pow(nc[k], -1.0f / 3.0f);
                 praut = fminf(praut, qc[k] / dtcld);
+#ifdef WDM_CLOUD_MAKES_RAIN
+                // WRF's 3.5e9 per kg is a drop of 81.7 micrometres, and the
+                // same step hands every drop of 82 or less back to the cloud:
+                // a warm cloud never rains.  3.46e9 is a drop of 82.03.
+                nraut = 3.46e9f * den[k] * praut;
+#else
                 nraut = 3.5e9f * den[k] * praut;
+#endif
                 if (qr[k] > lenconcr)
                     nraut = nr[k] / qr[k] * praut;
                 nraut = fminf(nraut, nc[k] / dtcld);
@@ -1104,7 +1135,12 @@ __device__ unsigned int wdm6_column_impl(
                     pidep = 4.0f * diameter * xni * (rhi[k] - 1.0f)
                           / worki;
                     float supice = satdt - prevp;
+#ifdef WSM_TRACE_ICE_SUBLIMES
+                    // see wsm6.cu: a trace of ice has no size, so its rate has no sign
+                    if (rhi[k] < 1.0f) {
+#else
                     if (pidep < 0.0f) {
+#endif
                         pidep = fmaxf(fmaxf(pidep, satdt / 2.0f), supice);
                         pidep = fmaxf(pidep, -qi[k] / dtcld);
                     } else {
@@ -1329,7 +1365,19 @@ __device__ unsigned int wdm6_column_impl(
             // when the mean-volume raindrop shrinks below di82.
             WdmRainSlope rr = wdm6_rain_slope(qr[k], nr[k], den[k],
                                               wdm6_denfac(den[k]));
+#ifdef WDM_CLOUD_MAKES_RAIN
+            // A step gives a drop back to the cloud when evaporation has shrunk
+            // it to 82 micrometres.  WRF tests every drop, so rain that is
+            // merely new, or sorted by its fall, is cloud again at once.
+            // Heavy rain can lose its last drop while grams of it stay: no
+            // number is no size, and that rain gets its number back below.
+            // Evaporation means air 0.1 % under saturation or more: there a drop
+            // of 82 micrometres lasts two hours.  Within a cloud the ratio is 1
+            // give or take the last bit, and that bit alone sent all new rain back.
+            float avedia2 = rhw[k] < 0.999f && nr[k] >= 1.0e-2f ? rr.r * 2.88449907f : 1.0f;
+#else
             float avedia2 = rr.r * 2.88449907f;
+#endif
             if (avedia2 <= 82.0e-6f) {
                 nc[k] += nr[k];
                 nr[k] = 0.0f;
@@ -1374,6 +1422,12 @@ __device__ unsigned int wdm6_column_impl(
             // number-adjusting rain/cloud slope clamps.
             if (qc[k] <= 1.0e-15f) qc[k] = 0.0f;
             if (qi[k] <= 1.0e-15f) qi[k] = 0.0f;
+#ifdef WDM_RAIN_HAS_DROPS
+            // WRF bounds the drop size only where nr >= 0.01 per cubic metre.
+            // Rain whose number has fallen below that keeps it, is then a drop
+            // of centimetres to metres, and reads 75 to 130 dBZ.
+            if (qr[k] >= 1.0e-9f) nr[k] = fmaxf(nr[k], 1.0e-2f);
+#endif
             if (qr[k] >= 1.0e-9f && nr[k] >= 1.0e-2f) {
                 // lamdr_tmp**3 is one integer power, (l*l)*l, multiplied in
                 // after den*qr (:2014/:2017).

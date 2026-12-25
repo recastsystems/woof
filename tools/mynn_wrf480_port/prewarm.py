@@ -6,13 +6,16 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import subprocess
-from woof.core.mynn480_gpu import source, DATA
+from woof.core.mynn480_gpu import source, repaired, DATA
+from woof.fp32 import cold_fits
 
 p=argparse.ArgumentParser();p.add_argument('--nz',type=int,default=49)
 p.add_argument('--arch',default='sm_120');p.add_argument('--nvcc',default='/usr/local/cuda/bin/nvcc');p.add_argument('--out',type=Path,default=DATA/'images')
 a=p.parse_args();a.out.mkdir(parents=True,exist_ok=True)
-text=source(a.nz);digest=sha256(text.encode()).hexdigest()
 def build(exact):
+ # the fast image holds the words a plain run takes (woof.fp32.cold_fits, mynn480_gpu.repaired)
+ text=source(a.nz) if exact else repaired(cold_fits(source(a.nz)))
+ digest=sha256(text.encode()).hexdigest()
  mode='strict' if exact else 'fast'
  binary=a.out/f'{a.arch}-nz{a.nz}-{mode}-{digest[:16]}.cubin'
  unit=binary.with_suffix('.cu');unit.write_text(text)

@@ -512,6 +512,9 @@ def test_the_rewritten_sites_are_still_scanned_as_claims():
     """
     for name in ("VERIFICATION.md", "ANNOUNCEMENT-DRAFT.md"):
         path = PUBLIC_DOCS / name
+        if name == "ANNOUNCEMENT-DRAFT.md" and not (REPO_ROOT / "RELEASE-EXCLUDE.txt").is_file():
+            # A public snapshot: RELEASE-EXCLUDE.txt kept the unsent draft out of it.
+            continue
         rel = path.relative_to(REPO_ROOT).as_posix()
         claims = [block for block in split_blocks(
             path.read_text(encoding="utf-8"), rel) if claim_sentences(block)]

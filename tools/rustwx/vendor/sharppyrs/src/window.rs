@@ -1050,7 +1050,7 @@ impl Widget for SoundingView<'_> {
         if self.interactive
             && let Some(pos) = response.hover_pos()
             && skew_rect.contains(pos)
-            && let Some(pres) = crate::skewt::hover_pressure(skew_rect, pos)
+            && let Some(pres) = crate::skewt::hover_pressure_for(skew_rect, pos, crate::skewt::surface_pressure(self.prof))
             && let Some(hodo_rect) = hodo_cell
         {
             let h_agl = self.prof.inner.to_agl(self.prof.inner.interp_hght(pres));

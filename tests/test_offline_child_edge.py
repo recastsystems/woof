@@ -100,7 +100,10 @@ def test_wet_and_dry_receipt_and_warning(capsys):
     for km in (0., 25.):
         actual, report = serve_child_edge(b, _cfg(envelope=km), 900)
         assert report["envelope_km"] == km
-        assert ("WARNING" in capsys.readouterr().err) == bool(km)
+        # A log line since 3cab79e0bf, not a WARNING: a healthy run asks nothing of anyone.
+        told = capsys.readouterr().err
+        assert ("west edge: hail, qnh, qvolh" in told) == bool(km)
+        assert "WARNING" not in told
         for name in ("qh", "qnh", "qvolh"):
             row = report["served_fraction_of_source_by_side"][name]
             assert row == dict(west=0. if km else 1., east=None, south=None, north=None)

@@ -26,7 +26,11 @@ def update(state,cfg,due):
     plane=(((n+127)//128,),(128,));i32=np.int32
     epoch=float(getattr(state,'domain_start_offset',0.) or 0.)
     now=float(state.elapsed_seconds)-epoch
-    reset=now % float(cfg.output_interval_s) < float(cfg.dt)
+    # Currtime .lt. hist_time + dtint (module_diag_afwa.F:140), from the clock
+    # that rang the alarm when there is one.
+    window=getattr(state,'_history_window',None)
+    since=now % float(cfg.output_interval_s) if window is None else window[0]
+    reset=since < float(cfg.dt)
     get_kernel('afwa_severe','afwa_severe_driver')(*plane,
         (s('afwa_u'),s('afwa_v'),s('afwa_z'),state.ht,f['u10'],f['v10'],s('afwa_precip'),
          *(s(k) for k in ('wspd10max','afwa_llws','afwa_severe_llws','w_up_max','w_dn_max',

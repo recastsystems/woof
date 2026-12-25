@@ -73,16 +73,18 @@ def read_rust_fixture(directory, cp):
 def test_native_short_mcica_continuations(oracle, replay_receipt):
     """MPAS: module_ra_rrtmg_lw.F:2432-2440; no minimum-four-layer refusal.
 
-    The strict standalone boundary continues for all 278 supplied calls.
-    Their complete outputs are stable on both hosts and at process counts
-    one and two. The ten native STOP cases have no continuation claim.
+    The strict standalone boundary continues for all 288 calls, with zeros
+    in memory after every array's end (measure_short_native.py): the KISS seed
+    reads four layers, also where a column has fewer. The complete outputs are
+    stable over the repeats and at process counts one and two.
     """
     path = os.environ.get('MPAS_LW_SHORT_EXPORTS')
     if not path:
         pytest.skip('Rust exports of the measured strict short-column matrix required')
     cp, port, K, _ = oracle
     manifest = json.loads((Path(path) / 'manifest.json').read_text())
-    assert len(manifest['mcica']) == 278
+    assert len(manifest['mcica']) == 288
+    assert manifest['mcica_census']['differing_runs'] == 0
     rows = []
     for entry in manifest['mcica']:
         meta = entry['controls']
@@ -542,8 +544,8 @@ def test_solver_column_chunks(oracle,replay_receipt):
     assert not any(row['differing_words'] for row in result.values()),result
 
 
-@pytest.mark.parametrize('dataset',['native-real-columns.bin']+sorted(
-    p.name for p in Path(os.environ.get('MPAS_LW_ORACLE_DIR','.')).glob('native-real-columns-set*.bin')))
+@pytest.mark.parametrize('dataset',sorted(p.name for p in Path(os.environ.get('MPAS_LW_ORACLE_DIR','.')).glob(
+    'native-real-columns*.bin')) or ['native-real-columns.bin'])
 @pytest.mark.parametrize('case',range(32))
 def test_native_init_derived_columns(oracle,replay_receipt,case,dataset):
     """MPAS: module_ra_rrtmg_lw.F:11574-12305, real init thermodynamics.

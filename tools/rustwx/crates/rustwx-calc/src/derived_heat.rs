@@ -233,6 +233,21 @@ fn convection(t: f64, p: f64, speed: f64, sphere: bool) -> f64 {
     };
     nu * (CP + 1.25 * RA) * viscosity(t) / d
 }
+/// The 10 m wind a sensor feels in a grid cell, m/s: the mean wind and the gusts of the convective boundary layer,
+/// `sqrt(U^2 + (1.2 w*)^2)` with `w* = (g H zi / (rho cp T))^(1/3)` (Beljaars, Quart. J. Roy. Meteor. Soc. 121 (1995)
+/// 255), and 1 m/s where the file has no heat flux or boundary-layer depth.
+///
+/// WHAT BREAKAGE THIS PREVENTS (20 Dec 2026): single cells whose mean wind passed through zero at midday were given the
+/// 0.13 m/s floor of the sensor equations and drew 37 to 40 C danger spots beside neighbours of 29 to 31 C.  The mean
+/// wind of a 3 km cell can be zero over sunlit ground; the air is not still there.
+pub fn gusty_wind_10m(mean: f64, heat_flux: Option<f64>, pbl_height: Option<f64>, temperature_k: f64, pressure_pa: f64) -> f64 {
+    let Some((flux, depth)) = heat_flux.zip(pbl_height).filter(|(h, z)| h.is_finite() && z.is_finite()) else {
+        return mean.max(1.0);
+    };
+    let density = pressure_pa / (287.05 * temperature_k);
+    let buoyancy = 9.81 * flux.max(0.0) * depth.max(0.0) / (density * 1004.5 * temperature_k);
+    mean.hypot(1.2 * buoyancy.cbrt())
+}
 /// Rural SRDT power law from the reference; dt is T10m minus T2m.
 pub fn sensor_wind_2m(w: f64, sw: f64, cza: f64, dt: f64) -> f64 {
     if [w, sw, cza, dt].iter().any(|v| !v.is_finite()) || w < 0.0 || sw < 0.0 {
@@ -395,6 +410,24 @@ pub fn wbgt_liljegren(t: f64, rh: f64, ppa: f64, w: f64, sw: f64, cza: f64, dist
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A cell whose mean wind is zero at a sunlit noon is no danger spot beside one with 2 m/s: 32 C, 45 % humidity,
+    /// 900 W/m2, sun 25 degrees from overhead, a heat flux of 250 W/m2 under a 1500 m boundary layer.
+    #[test]
+    fn a_calm_cell_at_noon_is_no_hot_spot() {
+        let heat = |mean: f64, flux: Option<f64>| {
+            let wind = gusty_wind_10m(mean, flux, flux.map(|_| 1500.0), 305.0, 100_000.0);
+            let sensor = sensor_wind_2m(wind, 900.0, 0.906, -0.8);
+            wbgt_liljegren(305.0, 0.45, 100_000.0, sensor, 900.0, 0.906, 1.0)
+        };
+        let (calm, light) = (heat(0.0, Some(250.0)), heat(2.0, Some(250.0)));
+        assert!(calm - light < 1.0, "calm {calm} C, 2 m/s {light} C");
+        assert!(heat(0.0, None) - heat(2.0, None) < 2.0, "without a heat flux the least wind is 1 m/s");
+        let still = wbgt_liljegren(305.0, 0.45, 100_000.0, sensor_wind_2m(0.0, 900.0, 0.906, -0.8), 900.0, 0.906, 1.0);
+        assert!(still - light > 3.0, "the old floor drew {still} C beside {light} C");
+        // A night with the flux downward keeps the mean wind.
+        assert_eq!(gusty_wind_10m(0.7, Some(-30.0), Some(200.0), 290.0, 100_000.0), 0.7);
+    }
+
     #[test]
     fn haines_uses_the_variant_pressure_levels_and_masks_terrain() {
         let p = [95000., 85000., 70000., 50000.];

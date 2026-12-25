@@ -53,8 +53,7 @@ namelist supplies it -- their Registry defaults equal woof's frozen
 RunConfig defaults, so the established imports stay byte-identical).
 Keys the core pins where WRF has options are validated against the
 pinned value and refused otherwise (``rk_ord = 3``,
-``h_mom_adv_order = 5``, ``v_mom_adv_order = v_sca_adv_order = 3``,
-``momentum_adv_opt = 1``, ``use_mp_re = 1``, the
+``use_mp_re = 1``, the
 MYNN/Noah-MP/RUC option identities, supported &stoch controls, and FDDA
 surface/point observation forcing) -- never silently reinterpreted. Grid
 and spectral analysis nudging have their own translation path.
@@ -89,7 +88,10 @@ from woof.config import (EPSSM_AUTO, KF_FAMILY_CU_SCHEMES,
                           advection_order_refusal)
 from woof.experiment import _reject_moving_nest_keys, build_experiment
 from woof.fortran_namelist import parse_namelist, parse_namelist_text
+from woof.wrf_output_streams import stream_of, translate_streams
 from woof.static.projection import WRF_MAP_PROJ_CODES
+from woof.wrf_moving_nests import (MOVING_NEST_KEYS, MovingNestError,
+                                    translate_moving_nests)
 from woof.physics_compat import (
     RRTMG_VARIANT_LEGACY,
     RRTMG_VARIANT_RTE_RRTMGP,
@@ -204,6 +206,19 @@ WRF_RELEASE_GENERATIONS = (
 )
 
 
+#: What every named WRF 4 release runs where the engine's default is no
+#: WRF code at all: WRF's own sun, not the almanac's.  Releases before 4.8
+#: take WRF_RELEASE_GENERATIONS' older row over it.
+NAMED_RELEASE_GENERATIONS = {"solar_generation": "wrf_480"}
+
+
+#: What an imported WRF setup runs where woof has a model WRF lacks: WRF
+#: holds sea ice as its start gives it, so the zero-layer sea-ice model, on
+#: by default in a domain with ocean ice, would grow and melt ice from a 1 m
+#: prior the WRF run never had.  The named source's table still wins.
+IMPORTED_WRF_SETTINGS = {"seaice_prognostic": False}
+
+
 def wrf_release_of(wrf_version) -> tuple[int, ...] | None:
     """``(major, minor[, patch])`` of a dotted WRF version, else ``None``.
 
@@ -240,8 +255,9 @@ def wrf_release_generations(wrf_version) -> dict[str, str]:
     release = wrf_release_of(wrf_version)
     if release is None or release[0] != 4:
         return {}
-    return {key: generation for key, since, generation
-            in WRF_RELEASE_GENERATIONS if release[:2] < since}
+    return {**NAMED_RELEASE_GENERATIONS,
+            **{key: generation for key, since, generation
+               in WRF_RELEASE_GENERATIONS if release[:2] < since}}
 
 def active_nudging_selectors(fdda: dict) -> list[tuple[str, list]]:
     """Every &fdda selector in ``fdda`` that asks for nudging.
@@ -547,6 +563,11 @@ class SubstitutionReport:
     #: read and why; the "Namelist defaults" row for that key repeats it.
     wrf_line: str = WRF_VERSION_DEFAULT
     wrf_line_source: str = WRF_VERSION_SOURCE_DEFAULT
+    #: What the namelist asks for that this run will not give, one sentence
+    #: each.  The drops above are complete but seventy lines long; these are
+    #: the ones a user would otherwise find out about after the forecast, so
+    #: they print last, where a terminal still shows them.
+    warnings: tuple[str, ...] = ()
 
     def format(self) -> str:
         lines = []
@@ -597,6 +618,7 @@ class SubstitutionReport:
         for d in self.dropped:
             values = ", ".join(str(v) for v in d.values)
             lines.append(f"  &{d.section} {d.key} = {values}: {d.reason}")
+        lines.extend(f"WARNING: {warning}" for warning in self.warnings)
         return "\n".join(lines)
 
 
@@ -1034,6 +1056,16 @@ GF_SCHEME_GENERATION_NOTICE = (
     "cu_gf_version.  This notice is recorded on every Grell-Freitas import.")
 
 
+#: Printed when option 4 was kept without a word from the user, so the one
+#: who wants the newer scheme knows its name.
+from woof.rrtmg_choice import RRTMG_SPEED
+
+RRTMG_KEPT_NOTICE = (
+    "radiation 4 is WRF's own RRTMG, as in WRF.  To run the newer "
+    "RTE+RRTMGP instead, import with --rrtmg-variant rte-rrtmgp; its fluxes "
+    f"differ from WRF's.  {RRTMG_SPEED}.")
+
+
 #: An omitted switch retains the existing forecast default. WRF 4.7.1
 #: moved it to one, so a version-ambiguous namelist needs an explicit key.
 MYNN_MIXSCALARS_DEFAULT_NOTICE = (
@@ -1055,6 +1087,13 @@ MYNN_MIXSCALARS_DEFAULT_NOTICE_480 = (
     "and aerosol mixing into bl_mynn_mixnumcon and bl_mynn_mixaerosols "
     "(Registry defaults 0 and 1); an omitted pair imports as 0 and 0, the "
     "engine defaults, so write bl_mynn_mixaerosols = 1 to mix qnwfa/qnifa.")
+
+#: The same under a Thompson aerosol scheme, whose aerosol numbers MYNN mixes.
+MYNN_MIXSCALARS_AEROSOL_NOTICE_480 = (
+    "bl_mynn_mixscalars omitted: imported as 0, the WRF v4.8.0 Registry "
+    "default (Registry.EM_COMMON:2503). bl_mynn_mixaerosols omitted: "
+    "imported as 1, its default (:2504), so MYNN mixes qnwfa and qnifa; "
+    "bl_mynn_mixnumcon stays 0 (:2505).")
 
 
 #: The namelist groups the importer reads, by file.  Any other group is
@@ -1108,8 +1147,19 @@ _WRFINPUT_OUTPUT_REASON = (
     "ignored WRF auxiliary wrfinput snapshot output; woof writes its "
     "forecast history products without this extra input-file stream")
 _AUX_HISTORY_REASON = (
-    "ignored WRF auxiliary history stream controls; woof writes its "
-    "fixed per-domain wrfout product set, one frame per file")
+    "ignored WRF auxiliary history stream controls: this stream writes "
+    "nothing here (a WARNING below says why, where the namelist asked for "
+    "a file)")
+
+
+def announce_import_warnings(report, door: str) -> None:
+    """What a run door says of a WRF namelist before it starts: the files
+    its author asked for that this run will not write.  The full report is
+    in the run directory; nobody reads it before the forecast is over."""
+    for warning in getattr(report, "warnings", None) or ():
+        print(f"{door}: WARNING: {warning}", flush=True)
+
+
 _AUX_INPUT_REASON = (
     "ignored WRF auxiliary input file controls; woof's prepared "
     "initial/boundary forcing route does not consume WRF auxiliary "
@@ -1430,19 +1480,22 @@ def _consume_unrun_dynamics_controls(dyn, inp: dict, max_dom: int,
     chem = _chem_requested(inp, max_dom)
     carried: dict = {}
     for key in CARRIED_DYNAMICS_KEYS:
-        values = dyn.take(key)
-        if values is None:
-            continue
         if not chem:
-            drop("dynamics", key, values,
-                 "transport/filter switch of the chemistry array, which "
-                 "does not exist with chemistry off")
+            values = dyn.take(key)
+            if values is not None:
+                drop("dynamics", key, values,
+                     "transport/filter switch of the chemistry array, which "
+                     "does not exist with chemistry off")
             continue
-        column = values[:max_dom]
+        # A list shorter than max_dom runs its value everywhere and says so.
+        column = dyn.shared_col(key, max_dom)
+        if column is None:
+            continue
         if len(set(map(repr, column))) != 1:
-            raise _err("dynamics", key, values,
+            raise _err("dynamics", key, column,
                        "WOOF carries one value for the whole tree; this "
-                       f"namelist gives {column} on its domains")
+                       f"namelist gives {column} on its domains. Write one "
+                       "value for all of them")
         carried[key] = column[0]
     tracer_opt = dyn.entries.get("tracer_opt") or [0]
     if _is_off(tracer_opt[:max_dom], 0):
@@ -1485,11 +1538,7 @@ def ignored_time_control_reason(key: str) -> str | None:
 
 #: &physics keys pinned to the one value woof implements, as
 #: (key, pin, why).  Exported by woof.namelist_contract.
-PHYSICS_PINS: tuple[tuple[str, int, str], ...] = (
-    ("flag_sm_adj", 0,
-     "RUC option identity: woof has no RUC soil ingest for the "
-     "adjustment to act on (share/module_soil_pre.F:2063)"),
-)
+PHYSICS_PINS: tuple[tuple[str, int, str], ...] = ()
 
 #: WRF package selectors whose schemes are not ported, as key -> (the off
 #: value, {on value: reason}), with the keys WRF reads only when the
@@ -1625,9 +1674,10 @@ PHYSICS_CHOICES: dict[str, tuple[tuple[int, ...], str]] = {
     "use_mp_re": ((0, 1),
      'must be 0 (legacy-RRTMG calculated radii) or 1 (use the WRF '
      'microphysics scheme table).'),
-    "isftcflx": ((0, 1, 2),
-     'must be 0 (standard MM5 water-point roughness), 1 (Garratt),'
-     ' or 2 (Donelan).'),
+    "isftcflx": ((0, 1, 2, 3),
+     'must be 0 (standard roughness over water), 1 (Donelan drag), 2 '
+     '(Donelan drag with Garratt heat and moisture roughness) or 3 '
+     '(Taylor-Yelland drag, MYNN surface layer only).'),
     "iz0tlnd": ((0, 1, 2),
      'must be 0 (standard CZIL), 1 (Chen-Zhang), or 2 (fixed CZIL '
      '0.1).'),
@@ -2168,18 +2218,16 @@ def _wrf_restart_interval_s(seconds: float, run_seconds: float,
     (external/esmf_time_f90/ESMF_Clock.F90, ESMF_ClockAdvance: PRED3 and
     ``PrevRingTime = PrevRingTime + RingInterval``).  So an interval longer
     than the run never rings, and an interval that is not a whole number
-    of steps still writes, on WRF's next step.  woof writes restart files
-    on a fixed whole-step cadence and refused every interval that was not
-    a whole number of steps.  Named breakage: NCAR's v4.4 CONUS 12 km
+    of steps still writes, on WRF's next step.  Named breakage: NCAR's v4.4 CONUS 12 km
     namelist with the common ``restart_interval = 99999`` (no restart
     file) at its 72 s step was refused at import.
 
     A whole-step interval is returned unchanged.  An interval past the run
     end imports as 0 (no restart file, as in wrf.exe).  Otherwise, when
     WRF's ring steps inside the run are a fixed whole-step cadence, that
-    cadence is returned and recorded as a fix; when they are not (WRF
-    writes on an uneven step pattern woof's fixed cadence cannot
-    reproduce), the interval is refused naming WRF's steps.
+    cadence is returned and recorded as a fix; when they are not, the
+    interval is kept and the clock rings on WRF's steps from it
+    (:func:`woof.core.clock._alarm_round_ticks`).
     """
     if seconds <= 0.0:
         return seconds
@@ -2206,14 +2254,9 @@ def _wrf_restart_interval_s(seconds: float, run_seconds: float,
     value = float(effective)
     if (any(ring != (k + 1) * cadence for k, ring in enumerate(rings))
             or Fraction(str(value)) != effective):
-        raise _err("time_control", "restart_interval", [minutes],
-                   f"{minutes:g} min is {interval / step} steps of "
-                   f"{_seconds_text(step)}; wrf.exe writes restart files on "
-                   f"steps {', '.join(map(str, rings[:6]))}"
-                   f"{', ...' if len(rings) > 6 else ''} (the first step at "
-                   "or after each interval, ESMF_Clock.F90), which is not a "
-                   "fixed step cadence and woof writes restarts on one; "
-                   "write an interval that is a whole number of steps")
+        # An uneven pattern (steps 13, 25, 38, ... for 15 min at 72 s): the
+        # clock rings on the same steps from the interval itself.
+        return seconds
     fix("time_control", "restart_interval", [minutes], float(effective / 60),
         f"{minutes:g} min is {interval / step} steps of "
         f"{_seconds_text(step)}; wrf.exe writes its restart files inside "
@@ -2356,6 +2399,26 @@ def operational_fork_thompson_defaults(sections):
     return {}
 
 
+#: Per-domain keys whose unnamed domains do not run the Registry default:
+#: share/module_check_a_mundo.F gives mp_physics, km_opt and diff_opt d01's
+#: value, and the scheme selectors default to -1, "not chosen", which
+#: wrf.exe does not run.  A short list of these fills from its last value.
+_TAIL_FROM_D01 = frozenset({
+    "mp_physics", "km_opt", "diff_opt", "ra_lw_physics", "ra_sw_physics",
+    "bl_pbl_physics", "cu_physics", "sf_sfclay_physics",
+    "sf_surface_physics"})
+
+#: Per-domain keys that describe the nest itself.  WPS and the parent chain
+#: state them too and the import cross-checks the two, so a short list
+#: fills from its last value and is compared, never defaulted.
+_TAIL_IS_GEOMETRY = frozenset({
+    "grid_id", "parent_id", "i_parent_start", "j_parent_start",
+    "parent_grid_ratio", "parent_time_step_ratio", "e_we", "e_sn", "e_vert",
+    "s_we", "s_sn", "s_vert", "dx", "dy", "specified", "nested",
+    *(f"{side}_{unit}" for side in ("start", "end") for unit in (
+        "year", "month", "day", "hour", "minute", "second"))})
+
+
 class _Section:
     """One namelist section with consume-or-fail key accounting."""
 
@@ -2363,20 +2426,21 @@ class _Section:
         self.name = name
         self.entries = dict(entries)
         self.source = source
+        #: Short per-domain lists this import completed: key -> (values the
+        #: namelist gives, the value the other domains run, whether that is
+        #: the Registry default wrf.exe leaves there).
+        self.short_columns: dict[str, tuple[list, object, bool]] = {}
+        #: Every list as the namelist gave it, for the short-list warning.
+        self.short_reads = {key: list(values) for key, values in
+                            entries.items() if isinstance(values, list)}
         #: Keys actually popped from the namelist, in consumption order --
         #: the raw material of the report's Translated section (keys later
         #: recorded as fixed/dropped are subtracted there).
         self.consumed: list[str] = []
-        # The refusal belongs to the loader that owns these keys, and it
-        # is raised here from the loader: the copy that stood here said
-        # "woof implements static nests only", which is not true -- a
-        # nest that follows weather is shipped, expressed as DISCRETE
-        # [relocation] rather than as per-step namelist keys -- so the
-        # importer, the loader and the support report each described one
-        # namelist differently.  The location the loader renders is
-        # TOML-shaped ("[domains] of ..."); making it namelist-shaped
-        # needs a keyword on woof/experiment.py:1530, out of this lane.
-        _reject_moving_nest_keys(name, self.entries, source)
+        # &domains owns these keys and translates them
+        # (woof.wrf_moving_nests); anywhere else they are misplaced.
+        if name != "domains":
+            _reject_moving_nest_keys(name, self.entries, source)
 
     def take(self, key: str, default=None) -> list | None:
         trace = _TAKE_TRACE.get()
@@ -2387,18 +2451,48 @@ class _Section:
             return self.entries.pop(key)
         return default
 
-    def col(self, key: str, n: int, default=None) -> list | None:
-        """Per-domain column using the importer's ratified last-value fill.
+    def _registry_default(self, key: str):
+        """WRF's default of a ``max_domains`` key, or None if it is not one."""
+        from woof.namelist_contract import _registry_value
+        from woof.wrf_namelist_registry import wrf_namelist_keys
 
-        This is not generic Fortran namelist behavior. Registry arrays whose
-        omitted tail must retain its initialized default use ``registry_col``.
+        row = wrf_namelist_keys().get((self.name, key))
+        if row is None or row["nentries"] != "max_domains":
+            return None
+        return _registry_value(row)
+
+    def col(self, key: str, n: int, default=None) -> list | None:
+        """Per-domain column, a short list completed as wrf.exe completes it.
+
+        A Fortran namelist read assigns the elements the file names and
+        leaves the rest at their Registry default: ``radt = 9,`` with two
+        domains is 9 minutes on d01 and 0, every step, on d02.  The two
+        named exceptions above fill from the last value.
         """
+        return self._column(key, n, default, shared=False)
+
+    def shared_col(self, key: str, n: int, default=None) -> list | None:
+        """The column of a per-domain WRF key woof holds once for the tree.
+
+        A short list runs d01's value everywhere, and the report says so
+        where wrf.exe would leave the other domains at another value.
+        """
+        return self._column(key, n, default, shared=True)
+
+    def _column(self, key: str, n: int, default, *, shared: bool):
         values = self.take(key)
         if values is None:
             return None if default is None else [default] * n
-        if len(values) > n:
-            values = values[:n]
-        return values + [values[-1]] * (n - len(values))
+        if len(values) >= n:
+            return values[:n]
+        fill = values[-1]
+        if key not in _TAIL_FROM_D01 and key not in _TAIL_IS_GEOMETRY:
+            registry = self._registry_default(key)
+            if registry is not None and registry != fill:
+                if not shared:
+                    fill = registry
+                self.short_columns[key] = (list(values), registry, not shared)
+        return values + [fill] * (n - len(values))
 
     def registry_col(self, key: str, n: int, default) -> list:
         """Per-domain column whose omitted tail keeps its Registry default.
@@ -2413,6 +2507,8 @@ class _Section:
         if values is None:
             return [default] * n
         values = values[:n]
+        if len(values) < n and values[-1] != default:
+            self.short_columns[key] = (list(values), default, True)
         return values + [default] * (n - len(values))
 
     def scalar(self, key: str, default=None):
@@ -2437,6 +2533,50 @@ class _Section:
                 "settings silently -- extend the ratified map or remove "
                 "the key(s)." + _misplaced_key_hint(self.name, self.entries),
                 [(self.name, key) for key in sorted(self.entries)])
+
+
+#: Per-domain WRF keys the import reads once for the tree without a column.
+_TAIL_SHARED_READS = frozenset({
+    "scalar_pblmix", "bl_mynn_mixaerosols", "mfshconv", "pxlsm_modis_veg",
+    "pxlsm_smois_init", "wtddt", "history_interval",
+    *(f"history_interval_{unit}" for unit in "dhms")})
+
+
+def _short_list_warnings(sections, max_dom: int, handled) -> list[str]:
+    """What the domains a per-domain list does not name run, in two lines.
+
+    Breakage: ``radt = 9,`` on two domains ran the nest's radiation every 9
+    minutes where wrf.exe runs it every step, and nothing said so.
+    """
+    as_wrf, as_d01 = [], []
+    for section in sections:
+        for key in dict.fromkeys(section.consumed):
+            if key in section.short_columns:
+                given, registry, wrf = section.short_columns[key]
+            else:
+                given = section.short_reads.get(key)
+                registry, wrf = section._registry_default(key), False
+                if (key not in _TAIL_SHARED_READS or not given
+                        or len(given) >= max_dom or registry == given[-1]):
+                    continue
+            if (section.name, key) in handled:
+                continue
+            (as_wrf if wrf else as_d01).append(
+                f"&{section.name} {key} = {', '.join(map(str, given))} (WRF's "
+                f"default is {registry})")
+    lines = []
+    tail = "the domains it does not name"
+    if as_wrf:
+        lines.append(
+            f"a list shorter than max_dom = {max_dom} leaves {tail} at WRF's "
+            f"default, as in wrf.exe: {'; '.join(as_wrf)}. Write one value "
+            "per domain to set the nests")
+    if as_d01:
+        lines.append(
+            f"a list shorter than max_dom = {max_dom} runs its last value on "
+            f"{tail}; wrf.exe leaves them at its default: "
+            f"{'; '.join(as_d01)}")
+    return lines
 
 
 def _uniform(section: str, key: str, values: list):
@@ -2685,13 +2825,17 @@ def _geog_data_res_landcover(values, *, max_dom: int, grid_ids: list[int],
 def _innermost_int(section, key: str, default: int, max_dom: int):
     """The innermost domain's value of a per-domain integer, read without
     consuming the key (WRF resets every domain to it,
-    share/module_check_a_mundo.F:1063-1077); ``None`` when it is not an
-    integer, which the key's own reader refuses later."""
+    share/module_check_a_mundo.F:1063-1077); the first value of a run-wide
+    one; ``None`` when it is not an integer, which the key's own reader
+    refuses later."""
     raw = section.entries.get(key)
     if raw is None:
         return default
-    values = list(raw[:max_dom]) + [raw[-1]] * max(0, max_dom - len(raw))
-    value = values[-1]
+    if section._registry_default(key) is None:
+        max_dom = 1
+    # A list that stops before the innermost domain leaves it at WRF's
+    # Registry default, 0 for every key read here.
+    value = raw[max_dom - 1] if len(raw) >= max_dom else 0
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     return value
@@ -2848,6 +2992,46 @@ def _static_landcover_block(selection: StaticLandcover, *, cache_root,
     return lines, notice
 
 
+def _generated_eta_levels(e_vert: int, controls: Mapping[str, list], *,
+                          p_top: float, base_temp: float
+                          ) -> tuple[list[float], str]:
+    """WRF's own levels for a namelist that names none, and what to say.
+
+    The levels ``real.exe`` would compute (module_initialize_real.F
+    compute_eta), from the generator ``woof run --met-em`` calls.  An
+    installation without that native library gets no levels: a namelist that
+    asks for the generator by name stops there, and one that is only silent
+    about its levels imports without them, with the warning saying so.
+    """
+    from woof.ingest.eta import generate_wrf_eta
+    try:
+        eta, receipt = generate_wrf_eta(
+            e_vert, domains=controls, p_top=p_top, base_temp=base_temp)
+    except (FileNotFoundError, OSError, RuntimeError) as error:
+        missing = (
+            "WRF chooses the vertical levels of this namelist, and the native "
+            "library that computes them is not installed here "
+            f"({str(error).splitlines()[0]}). `woof fetch-bridges` installs "
+            f"it; or write the {e_vert} levels as &domains eta_levels")
+        if controls:
+            raise ValueError(missing + ".") from None
+        return [], (missing + ". The configuration was written without levels "
+                    "and cannot run until it has them.")
+    except ValueError as error:
+        # Not a NamelistRefusal: setting e_vert aside would only try the
+        # Registry's own count and refuse that beside it.
+        raise ValueError(
+            f"&domains e_vert = {e_vert}: WRF's level generator cannot build "
+            f"this grid: {error}. Change e_vert, p_top_requested or the "
+            "dzbot, max_dz and dzstretch keys, or write eta_levels.") from None
+    used = ", ".join(f"{key} = {value}"
+                     for key, value in receipt["controls"].items())
+    return [float(value) for value in eta], (
+        f"the levels WRF's real.exe generates for e_vert = {e_vert} "
+        f"(compute_eta: {used}, p_top_requested = {p_top:g}, "
+        f"base_temp = {base_temp:g})")
+
+
 def _toml_string(value: str) -> str:
     """A TOML basic string (JSON's escapes are TOML's)."""
     import json
@@ -2858,31 +3042,6 @@ def _toml_string(value: str) -> str:
 # ---------------------------------------------------------------------------
 # The importer
 # ---------------------------------------------------------------------------
-
-def _default_rrtmg_variant_for_namelist(inp: dict, input_path=None,
-                                      source_text: str | None = None) -> str:
-    physics = inp.get("physics", {})
-    requested_aerosol = physics.get("aer_opt", ())
-    # aer_opt 1, 2 and 3 exist only on the legacy RRTMG shortwave.
-    if requested_aerosol and all(type(value) is int and value in (1, 2, 3) for value in requested_aerosol):
-        return RRTMG_VARIANT_LEGACY
-    budget = physics.get("bl_mynn_tkebudget")
-    pbl = physics.get("bl_pbl_physics", [])
-    if input_path is not None and 5 in pbl:
-        from woof.physics_source_defaults import (
-            namelist_physics_defaults, read_physics_selector_comment,
-        )
-        selected = namelist_physics_defaults(input_path)
-        selected.update(read_physics_selector_comment(source_text or ""))
-        if selected.get("bl_mynn_version") == "gsd_41":
-            return RRTMG_VARIANT_LEGACY
-        if selected.get("bl_mynn_version") == "wrf_461":
-            return RRTMG_VARIANT_RTE_RRTMGP
-    if budget is not None and all(type(value) is int and value == 0 for value in budget) \
-            and 5 in pbl:
-        return RRTMG_VARIANT_LEGACY
-    return RRTMG_VARIANT_RTE_RRTMGP
-
 
 def import_namelists(wps_path: str | Path, input_path: str | Path,
                      name: str | None = None,
@@ -2933,8 +3092,8 @@ def import_namelists(wps_path: str | Path, input_path: str | Path,
     The ordinary file and parsed imports leave it unset, retaining their
     historical defaults. Supplied stock keys and generation selectors win.
 
-    ``domain_sound_steps`` enables experimental per-grid fixed-step acoustic
-    counts. By default every domain keeps the root's imported count.
+    ``domain_sound_steps`` changes nothing on a fixed step, where every
+    domain runs its own acoustic count; it is kept for older callers.
 
     ``preserve_wrf_mixing`` keeps WRF's declared/default mixing logicals
     for the native wrfinput door. Its real-data base-profile check establishes
@@ -2944,13 +3103,11 @@ def import_namelists(wps_path: str | Path, input_path: str | Path,
     the default is derived deterministically from the start time and
     domain count.  ``rrtmg_variant`` selects which woof implementation a
     WRF RRTMG 4/4 request maps to. An omitted argument follows the named
-    source's radiation generation, otherwise the established
-    ``"rte-rrtmgp"`` substitution with byte-identical ordinary output.
-    Explicit ``None`` retains WRF's legacy RRTMG selection; explicit
-    ``"rrtmg_legacy"`` selects that same port and compatibility token.
-    An explicit mapping wins over the named default. An omitted
-    ``aer_opt=3`` request selects the implemented legacy aerosol optics.
-    The returned
+    source's radiation generation, otherwise it keeps WRF's own RRTMG, as
+    explicit ``None`` does on the met_em and wrfinput doors.  Explicit
+    ``"rrtmg_legacy"`` selects that same port and compatibility token, and
+    ``"rte-rrtmgp"`` the newer RTE+RRTMGP.  An explicit mapping wins over
+    the named default.  The returned
     TOML is validated through :func:`woof.experiment.build_experiment`
     before being returned, so every section-A rule (root/child flags,
     ratios, clearance, vertical identity, cadence divisibility, derived
@@ -3131,6 +3288,57 @@ def _refuse_latlon_grid(wps: dict) -> None:
                    f"{latlon_refusal()}; {latlon_blocker()}.")
 
 
+#: WPS's per-domain columns (geogrid/src/gridinfo_module.F reads each into
+#: an array of its compiled maximum and uses the first ``max_dom``).
+_WPS_DOMAIN_COLUMNS = {
+    # start_date is not here: its own reader keeps the running domains'
+    # dates and records the spare ones.
+    "share": ("active_grid", "end_date",
+              *(f"{edge}_{unit}" for edge in ("start", "end")
+                for unit in ("year", "month", "day", "hour", "minute", "second"))),
+    "geogrid": ("parent_id", "parent_grid_ratio", "i_parent_start",
+                "j_parent_start", "s_we", "e_we", "s_sn", "e_sn",
+                "geog_data_res"),
+}
+
+
+def _keep_running_domain_columns(wps: dict, inp: dict) -> None:
+    """Drop the columns of domains the namelist does not run, in place.
+
+    A WRF namelist commonly carries a column for every nest its author ever
+    ran beside ``max_dom = 1``, WRF's own test/em_real examples included.
+    wrf.exe and geogrid.exe read the first ``max_dom`` entries of a
+    per-domain key and never look at the rest, so an entry past them can
+    neither be refused nor disagree with a running domain.  WRF's Registry
+    says which keys are per-domain (``nentries = max_domains``); lists of
+    another length (``eta_levels``, ``press_levels``, the ``move_*`` rows)
+    are left whole.
+    """
+    from woof.wrf_namelist_registry import domain_column_keys
+
+    def count(section):
+        value = (section.get("max_dom") or [1])[0]
+        return (value if isinstance(value, int) and not isinstance(value, bool)
+                and value >= 1 else None)
+
+    domains = count(inp.get("domains", {}))
+    if domains is not None:
+        columns = domain_column_keys()
+        for section, entries in inp.items():
+            for key, values in entries.items():
+                if len(values) > domains and (section, key) in columns:
+                    entries[key] = values[:domains]
+    # A pair whose two max_dom differ is refused by name further down.
+    declared = count(wps.get("share", {}))
+    if declared is None or declared != domains:
+        return
+    for section, keys in _WPS_DOMAIN_COLUMNS.items():
+        entries = wps.get(section, {})
+        for key in keys:
+            if len(entries.get(key, ())) > declared:
+                entries[key] = entries[key][:declared]
+
+
 def import_parsed_namelists(wps: dict, inp: dict, *, wps_path, input_path,
                             **options) -> tuple[str, SubstitutionReport]:
     """:func:`import_namelists` on parsed documents, every refusal at once.
@@ -3163,6 +3371,7 @@ def import_parsed_namelists(wps: dict, inp: dict, *, wps_path, input_path,
 
     _refuse_latlon_grid(wps)
     work_wps, work_inp = deepcopy(wps), deepcopy(inp)
+    _keep_running_domain_columns(work_wps, work_inp)
     # 083ac7cd0, development branch, made explicit source snapshots authoritative.
     # Retain that behavior while preserving 7ba801346, development branch:
     # a real-file carrier must still reach strict selector validation when
@@ -3347,26 +3556,19 @@ def _grid_max_map_factor(grid):
     return float(factor.max())
 
 
-def _fixed_sound_column(counts, *, projection, map_proj, steps, spacing,
-                        parent_id, i_start, j_start, ratio, e_we, e_sn):
-    """Resolve automatic nest counts on the placed grids, including deeper nests."""
+def _fixed_sound_column(counts, *, steps, spacing) -> list[int]:
+    """Each grid's acoustic substep count on a fixed step, as wrf.exe has it.
+
+    A zero is WRF's own rule, applied by every grid to its own step and
+    spacing: ``max(2 * (INT(300 * dt / spacing - 0.01) + 1), 4)``
+    (dyn_em/solve_em.F:461 in 4.8.0; 4.6.1 and 4.7.1 alike).  The map factor
+    enters only the adaptive clock's branch above that line.
+    """
     from woof.core.adaptive_clock import wrf_num_sound_steps
 
-    if all(counts[1:]):
-        return counts
-    grids = [_sound_grid(projection, map_proj, spacing[0], spacing[0],
-                         e_we[0], e_sn[0])]
-    resolved = list(counts)
-    for n in range(1, len(counts)):
-        dx = float(spacing[n])
-        grid = grids[parent_id[n] - 1].nest(
-            i_start[n], j_start[n], ratio[n], e_we[n], e_sn[n],
-            resolved_dx=dx, resolved_dy=dx)
-        grids.append(grid)
-        if counts[n] == 0:
-            resolved[n] = wrf_num_sound_steps(
-                float(steps[n]), dx, dx, _grid_max_map_factor(grid))
-    return resolved
+    return [int(count or wrf_num_sound_steps(float(step), float(dx),
+                                             float(dx), 1.0))
+            for count, step, dx in zip(counts, steps, spacing, strict=True)]
 
 
 def _fixed_step_through_adaptive_clock(
@@ -3463,9 +3665,6 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
                          domain_sound_steps: bool = False
                          ) -> tuple[str, SubstitutionReport]:
     """The translation itself; stops at its first refusal."""
-    requested_aerosol = inp.get("physics", {}).get("aer_opt", ())
-    inferred_aerosol_legacy = rrtmg_variant is _AUTO_RRTMG_VARIANT and bool(requested_aerosol) and all(
-        type(value) is int and value in (2, 3) for value in requested_aerosol)
     from woof.physics_source_defaults import (
         namelist_physics_defaults, recipe_physics_defaults,
         read_physics_selector_comment,
@@ -3492,6 +3691,8 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
             and not operational_ruc_requested and "ruc_soilprop" not in source_defaults):
         release_generations["ruc_soilprop"] = "wrf_461"
     source_defaults.update(release_generations)
+    for key, value in IMPORTED_WRF_SETTINGS.items():
+        source_defaults.setdefault(key, value)
     if rrtmg_variant is not _AUTO_RRTMG_VARIANT:
         # Coupled modern imports omit this key and read the RunConfig
         # default, so a source fallback must not reinsert legacy there.
@@ -3518,6 +3719,7 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     dropped: list[DroppedKey] = []
     fixed: list[FixedKey] = []
     notices: list[str] = []
+    warnings: list[str] = []
     model_choices: list[str] = []
     defaults_applied: list[AppliedDefault] = [AppliedDefault(
         key="ztop", value=20000.0,
@@ -3525,11 +3727,6 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
                "counterpart); the real path derives heights from "
                "p_top/eta_levels -- the certified reference profile "
                "value")]
-
-    if inferred_aerosol_legacy:
-        defaults_applied.append(AppliedDefault(
-            key="ra_rrtmg_variant", value=RRTMG_VARIANT_LEGACY,
-            reason=f"aer_opt={requested_aerosol[0]} requires the implemented legacy RRTMG aerosol optics"))
 
     def drop(section: str, key: str, values, reason: str) -> None:
         if values is None:
@@ -3964,26 +4161,32 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
         if _require_bools("time_control", "cycling", cycling_values[:1])[0]:
             cycling = True
 
-    # WRF's Registry default is .true. for EVERY element -- Registry.EM_COMMON:
-    # `rconfig logical input_from_file namelist,time_control max_domains
-    # .true.` -- so an omitted key and an omitted tail both import (the
-    # ordinary single-domain namelist never names it), and it is the
-    # shipped documentation's pin (docs/public/CONFIGURATION.md).  The
-    # importer briefly read the default as .false. and refused every
-    # namelist that left the key out, with a message asserting the
-    # opposite of the Registry (ENG-015).  Only an EXPLICIT .false. is
-    # refused, and the refusal names why.
+    # Registry.EM_COMMON:2202 (4.8.0; 4.6.1 and 4.7.1 alike): max_domains,
+    # default .false.  d01 always reads its file (mediation_wrfmain.F sets
+    # it .true.); a nest the list leaves at the default starts in wrf.exe
+    # from its parent, interpolated.  This route starts every domain from
+    # its own file, so an omitted key or tail imports and the warning below
+    # says the nests start differently; an explicit .false. is refused.
+    input_from_file_given = list(tc.entries.get("input_from_file") or ())
     input_from_file = _require_bools(
         "time_control", "input_from_file",
-        tc.registry_col("input_from_file", max_dom, True))
+        input_from_file_given[:max_dom]
+        + [True] * (max_dom - len(input_from_file_given)))
+    tc.take("input_from_file")
     if not all(input_from_file):
         raise _err("time_control", "input_from_file", input_from_file,
-                   "this entry route requires a file initial condition for each domain. "
-                   "WRF's Registry default is .true. for every domain (Registry.EM_COMMON), "
-                   "so an omitted key or an omitted tail imports; an explicit .false. "
-                   "selects parent-interpolated (ndown-style) initialization, which is "
-                   "not wired to this route. Set input_from_file=.true. for that domain "
-                   "or drop the entry.")
+                   "this entry route requires a file initial condition for each domain; "
+                   ".false. selects parent-interpolated (ndown-style) initialization, "
+                   "which is not wired to this route. Set input_from_file=.true. for "
+                   "that domain.")
+    if len(input_from_file_given) < max_dom and max_dom > 1:
+        unnamed = ", ".join(f"d{n + 1:02d}" for n in range(
+            max(1, len(input_from_file_given)), max_dom))
+        warnings.append(
+            f"input_from_file does not name {unnamed}: WRF's default is "
+            ".false., so wrf.exe starts a nest from its parent's fields; "
+            "this import starts it from its own terrain and analysis, as "
+            "input_from_file = .true. does")
     fix("time_control", "input_from_file", input_from_file, True,
         "per-domain file initialization implements the input_from_file=T "
         "branch (med_nest_initial, share/mediation_integrate.F:509-952)")
@@ -3994,19 +4197,11 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     # to be consumed nowhere, so every namelist carrying it died on the
     # unmapped-key refusal in _Section.finish while the support report
     # returned PASS on the identical pair: one configuration, two
-    # answers.  The column is built with the report's own rule -- extra
-    # domain values rejected rather than truncated, the declared tail
-    # filled from the last value -- so the two doors read one column.
+    # answers.  The column is built with the report's own rule -- the
+    # first max_dom values, the declared tail filled from the last one --
+    # so the two doors read one column.
     fine_input_stream_values = tc.take("fine_input_stream")
     if fine_input_stream_values is not None:
-        if len(fine_input_stream_values) > max_dom:
-            raise _err(
-                "time_control", "fine_input_stream", fine_input_stream_values,
-                f"declares {len(fine_input_stream_values)} values but "
-                f"max_dom = {max_dom}; extra domain values are rejected "
-                f"rather than truncated. Declare at most {max_dom} "
-                "values, one per domain, or raise max_dom to cover "
-                "them.")
         fine_input_stream_column = list(fine_input_stream_values) + [
             fine_input_stream_values[-1]] * (
                 max_dom - len(fine_input_stream_values))
@@ -4257,9 +4452,27 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
             drop("time_control", key, values,
                  "RASM mean-diagnostic interval control, read only with "
                  "mean_diag = 1")
+    # Field lists and extra history streams become the domain's own output
+    # tables; what has no counterpart is a warning, printed last.
+    streams = translate_streams(
+        {**tc.entries, "frames_per_outfile":
+            inp.get("time_control", {}).get("frames_per_outfile")},
+        max_dom=max_dom, history_interval_s=history_interval_s,
+        directory=Path(observation_input_root or input_path.parent),
+        changing_cadence=[
+            n for column in (history_interval2_s, history_interval_change_s)
+            for n, value in enumerate(column or []) if value])
+    warnings += streams.warnings
     for key in sorted(tc.entries):
         reason = ignored_time_control_reason(key)
-        if reason is not None:
+        became = streams.became.get(f"auxhist{stream_of(key)}")
+        if became is not None:
+            fix("time_control", key, tc.take(key), became,
+                "WRF auxiliary history stream; WOOF-ArWen writes its fields there")
+        elif key == "iofields_filename" and streams.fields_read:
+            fix("time_control", key, tc.take(key), "[[domain]] output and quicklook",
+                "read, and its lists written into each domain's table")
+        elif reason is not None:
             drop("time_control", key, tc.take(key), reason)
     tc.finish()
     share.finish()
@@ -4455,6 +4668,11 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
                  "load; the hand-typed namelist decimals are "
                  "cross-checked, not copied")
 
+    # Taken here so &domains can account for every key; written as the
+    # [relocation] table once the clock and the grids are known.
+    moving_entries = {key: dm.take(key) for key in MOVING_NEST_KEYS
+                      if key in dm.entries}
+
     # ---- &domains: clock, vertical grid, guards --------------------------
     time_step = int(dm.required("time_step"))
     fract_den_supplied = "time_step_fract_den" in dm.entries
@@ -4466,13 +4684,13 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
              "= 0): the step is time_step whatever it is")
     nz = _uniform("domains", "e_vert", e_vert) - 1
     eta_levels = [float(v) for v in (dm.take("eta_levels") or [])]
-    if metgrid_initialization:
-        from woof.ingest.eta import wrf_automatic_eta_requested
-        if wrf_automatic_eta_requested(eta_levels):
-            fix("domains", "eta_levels", eta_levels, [],
-                "WRF automatic-grid marker; the shared Rust generator "
-                "materializes eta during metgrid initialization")
-            eta_levels = []
+    from woof.ingest.eta import wrf_automatic_eta_requested
+    if wrf_automatic_eta_requested(eta_levels):
+        fix("domains", "eta_levels", eta_levels, [],
+            "WRF automatic-grid marker; the shared Rust generator "
+            + ("materializes eta during metgrid initialization"
+               if metgrid_initialization else "writes the levels it stands for"))
+        eta_levels = []
     # Omitted namelist keys take their WRF v4.6.1 Registry defaults
     # (review F2 -- silently substituting gpuwm-convenient values is a
     # never-silent violation): p_top_requested 5000 Pa
@@ -4562,9 +4780,15 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
             "WRF grid indexing starts at 1; experiment dimensions encode "
             "the same extent without an index-origin control")
 
-    # Explicit eta bypasses WRF generation. The metgrid door materializes
-    # omitted eta through the shared Rust generator before initialization.
-    # Standalone import has no preparation contract and still requires eta.
+    # Explicit eta bypasses WRF generation.  Without it WRF picks the
+    # levels, and so does every door here, through the one Rust generator:
+    # the metgrid door just before initialization (its --vertical-grid may
+    # choose another ladder), this one where the file is written below,
+    # because a configuration file has to say its levels
+    # (woof.runtime.vertical_coord_for).  Named breakage:
+    # WRF's own CONUS example names dzstretch_s and was refused, and with
+    # that line deleted it imported to a file with no levels at all.
+    eta_controls = {}
     for key in ("auto_levels_opt", "max_dz", "dzbot", "dzstretch_s",
                 "dzstretch_u"):
         raw = dm.take(key)
@@ -4573,16 +4797,16 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
         if eta_levels:
             drop("domains", key, raw,
                  "inert: explicit eta_levels bypass WRF's automatic level generation")
-        elif metgrid_initialization:
-            from woof.ingest.eta import wrf_eta_options
+            continue
+        from woof.ingest.eta import wrf_eta_options
+        try:
             resolved = wrf_eta_options({key: raw})[key]
-            fix("domains", key, raw, resolved,
-                "consumed by the shared Rust WRF eta generator during metgrid initialization")
-        else:
-            raise _err(
-                "domains", key, raw,
-                "automatic eta-level generation is consumed by woof run --met-em DIR; "
-                "standalone import requires explicit eta_levels.")
+        except ValueError as error:
+            raise _err("domains", key, raw, f"{error}.") from None
+        eta_controls[key] = raw
+        fix("domains", key, raw, resolved,
+            "consumed by the shared Rust WRF eta generator"
+            + (" during metgrid initialization" if metgrid_initialization else ""))
 
     use_sh_qv = dm.take("use_sh_qv")
     if use_sh_qv is not None:
@@ -4754,14 +4978,15 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
         raise _err("domains", "num_traj", trajectory_capacity, "native trajectory capacity must be 1 through 1000")
     ts_settings = {}
     ts_supplied = {}
-    for key, default in (("ts_buf_size", 200), ("max_ts_locs", 5),
+    for key, default in (("ts_buf_size", 200), ("max_ts_locs", -1),
                          ("max_ts_level", 15), ("tslist_unstagger_winds", False)):
         raw = dm.take(key)
         ts_supplied[key] = raw
         value = default if raw is None else _uniform("domains", key, raw)
         if key == "tslist_unstagger_winds":
             _require_bools("domains", key, [value])
-        elif type(value) is not int or value < (0 if key == "max_ts_locs" else 1):
+        elif raw is not None and (type(value) is not int
+                                  or value < (0 if key == "max_ts_locs" else 1)):
             raise _err("domains", key, [value], "invalid native time-series size")
         ts_settings[key] = value
     ts_path = (Path(tslist_path).resolve() if tslist_path is not None else
@@ -4772,7 +4997,7 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
         for key, raw in ts_supplied.items():
             drop("domains", key, raw,
                  "time-series sizing is read only with a tslist station "
-                 "file and max_ts_locs > 0; this import writes no station "
+                 "file and max_ts_locs other than 0; this import writes no station "
                  "series")
     _consume_unrun_domain_controls(dm, inp, drop, fix, substitutions)
     _consume_unported_package_selectors(dm, "domains", max_dom, drop)
@@ -4934,11 +5159,19 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
         "bl_pbl_physics": (None if bl_preview_col is None
                            else bl_preview_col[0]),
         "sf_surface_physics": _peek_uniform_int("sf_surface_physics", 0),
-        # Registry.EM_COMMON:2504 defaults to 5.  The target suite supplies
-        # 9 explicitly; retaining the real default here avoids inventing a
-        # RUC geometry in diagnostics.
-        "num_soil_layers": _peek_uniform_int("num_soil_layers", 5),
+        "num_soil_layers": _peek_uniform_int("num_soil_layers"),
     }
+    if preview["num_soil_layers"] is None:
+        # WRF's Registry default, 5, is the slab scheme's count; an omitted
+        # key means the chosen land scheme's own (Noah and Noah-MP 4, RUC 9),
+        # which is also what is written below.  Named breakage: a Noah-MP
+        # namelist without the key was refused for "num_soil_layers=5", a
+        # number its author never wrote.
+        from woof.config import LAND_SURFACE_SOIL_LAYERS
+        scheme = preview["sf_surface_physics"]
+        preview["num_soil_layers"] = (
+            5 if LAND_SURFACE_SOIL_LAYERS.get(scheme) is None
+            else LAND_SURFACE_SOIL_LAYERS.validated(scheme))
     if (preview["sf_sfclay_physics"] == 10
             or (bl_preview_col and 10 in bl_preview_col)):
         from woof.config import validate_temf_pairing
@@ -5121,8 +5354,20 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     # default below equals woof's frozen RunConfig default, so omission
     # resolves identically on both sides and established imports stay
     # byte-identical.
+    def _shared_values(key: str):
+        """The one value of a key woof holds for the whole tree.
+
+        Breakage: ``shinhong_nonlocal_flux = .true., .false.`` ran the
+        nest on d01's choice with nothing said.  A per-domain WRF key whose
+        domains disagree is refused by name, as every shared one is.
+        """
+        values = ph.shared_col(key, max_dom)
+        if values is not None and ph._registry_default(key) is not None:
+            _uniform("physics", key, values)
+        return values
+
     def _optional_scalar_int(key: str, allowed: tuple, why: str):
-        values = ph.take(key)
+        values = _shared_values(key)
         if values is None:
             return None
         value = values[0]
@@ -5132,7 +5377,7 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
         return value
 
     def _optional_scalar_float(key: str):
-        values = ph.take(key)
+        values = _shared_values(key)
         if values is None:
             return None
         value = values[0]
@@ -5141,7 +5386,7 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
         return float(value)
 
     def _optional_scalar_bool(key: str):
-        values = ph.take(key)
+        values = _shared_values(key)
         if values is None:
             return None
         return _require_bools("physics", key, values)[0]
@@ -5197,8 +5442,6 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     madwrf_dt_nudge = _optional_scalar_float("madwrf_dt_nudge")
     ra_call_offset = _optional_scalar_int(
         "ra_call_offset", *PHYSICS_CHOICES["ra_call_offset"])
-    if ra_call_offset == 0:
-        ra_call_offset = None
     raw_couple_farms = ph.take("couple_farms")
     couple_farms = None
     if raw_couple_farms is not None:
@@ -5503,14 +5746,13 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
             raise _err("physics", "shadlen", shadlen_values,
                        "must be a finite positive length in metres (WRF "
                        "default 25000.).")
-    raw_cu_rad_feedback = ph.take("cu_rad_feedback")
-    cu_rad_feedback = None
-    if raw_cu_rad_feedback is not None:
-        values = _require_bools("physics","cu_rad_feedback",raw_cu_rad_feedback)
-        if len(set(values)) != 1:
-            raise _err("physics","cu_rad_feedback",values,
-                       "all resident domains must share the feedback selector")
-        cu_rad_feedback = True if values[0] else None
+    # cu_rad_feedback is max_domains in WRF (Registry.EM_COMMON): each grid
+    # merges its own cumulus cloud into its own radiation, so a parent can
+    # feed its clouds back while a storm-scale nest without a cumulus scheme
+    # does not.  An omitted tail keeps the Registry's .false..
+    cu_rad_feedback = _require_bools(
+        "physics", "cu_rad_feedback",
+        ph.registry_col("cu_rad_feedback", max_dom, False))
 
     # BMJ cloud feedback is carried and merged by the radiation driver.
     bmj_rad_feedback_raw = ph.col("bmj_rad_feedback", max_dom)
@@ -5842,6 +6084,8 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
                 "step 0 -- never a silent fall back to the synthetic "
                 "profile; set mp28_aerosol_source='synthetic' in the "
                 "emitted configuration to take that profile deliberately")))
+    elif mp_physics in THOMPSON_AEROSOL_FAMILY and "mp28_aerosol_source" in carried_selectors:
+        pass   # stated by the configuration this pair was written from, and reported with the other carried settings
     elif mp_physics in THOMPSON_AEROSOL_FAMILY:
         # The never-silent last mile.  A user who imports an mp=28 namelist
         # gets a printed line saying exactly which aerosol initial state
@@ -5916,8 +6160,35 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     # while wrf.exe on the same namelist did: on the stock-WRF door case
     # the lowest-level QNWFA drifted 3 % from WRF in 10 minutes and 14 %
     # in 90.  Resolved here as WRF resolves it, and said so.
+    # WRF 4.8.0's MYNN mixes the Thompson aerosol numbers by default
+    # (bl_mynn_mixaerosols, Registry.EM_COMMON:2504).  Breakage: an omitted
+    # key imported as 0 with scalar_pblmix 0, so nothing in the run mixed
+    # qnwfa/qnifa and the surface aerosol source piled up in the lowest
+    # layer.  A stated scalar_pblmix = 1 mixes them already and is kept.
+    # The solve runs on every step, so a held PBL keeps 0 and the notice
+    # above says so; the 3.9 fork's and 4.8.0's own columns carry no such
+    # solve here.
+    if (active_reference() == "4.8.0"
+            and (wrf_release_of(wrf_version) or (4, 8)) >= (4, 8)
+            and "bl_mynn_mixaerosols" not in mynn_split
+            and mp_physics in (28, 29)
+            and all(value == 5 for value in bl_pbl_col)
+            and bl_mynn_mixscalars is None and scalar_pblmix != 1
+            and (bl_mynn_version or source_defaults.get("bl_mynn_version")
+                 or release_generations.get("bl_mynn_version")
+                 or "wrf_461") in ("wrf_461", "wrf_471")
+            and not any(ph.entries.get("bldt") or ())):
+        mynn_split["bl_mynn_mixaerosols"] = 1
+        defaults_applied.append(AppliedDefault(
+            key="bl_mynn_mixaerosols", value=1,
+            reason="omitted: WRF 4.8.0's Registry default (Registry."
+                   "EM_COMMON:2504), MYNN mixes qnwfa and qnifa"))
+        notices.remove(MYNN_MIXSCALARS_DEFAULT_NOTICE_480)
+        notices.append(MYNN_MIXSCALARS_AEROSOL_NOTICE_480)
+    mynn_mixes_scalars = bl_pbl_physics == 5 and (
+        bl_mynn_mixscalars == 1 or any(mynn_split.values()))
     if (mp_physics == 28 and (_aero_icbc or analyzed_aerosol_imported)
-            and not (bl_pbl_physics == 5 and bl_mynn_mixscalars == 1)
+            and not mynn_mixes_scalars
             and scalar_pblmix != 1):
         defaults_applied.append(AppliedDefault(
             key="scalar_pblmix", value=1,
@@ -5926,13 +6197,13 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
                     "aerosol IC/BCs (share/module_check_a_mundo.F:"
                     "2477-2495) and runs that, silently")))
         scalar_pblmix = 1
-    elif (bl_pbl_physics == 5 and bl_mynn_mixscalars == 1
-          and scalar_pblmix == 1):
+    elif mynn_mixes_scalars and scalar_pblmix == 1:
         defaults_applied.append(AppliedDefault(
             key="scalar_pblmix", value=0,
             reason=("WRF turns scalar_pblmix off when MYNN mixes the "
-                    "scalars itself (bl_mynn_mixscalars = 1; "
-                    "share/module_check_a_mundo.F:2497-2511)")))
+                    "scalars itself (bl_mynn_mixscalars, "
+                    "bl_mynn_mixnumcon or bl_mynn_mixaerosols = 1; "
+                    "share/module_check_a_mundo.F:2517-2528)")))
         scalar_pblmix = 0
     # mfshconv (Registry.EM_COMMON:2485, default 1) is read under the QNSE
     # PBL only.  WRF resets it to 0 under every other PBL with a NOTE
@@ -5959,13 +6230,16 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     ra_lw_physics, lw_wrf_name, lw_gp_name = lw_mapped[0]
     ra_sw_physics, sw_wrf_name, sw_gp_name = sw_mapped[0]
     radiation_pairs = [(lw[0], sw[0]) for lw, sw in zip(lw_mapped, sw_mapped)]
-    # An unspecified mapping follows the named source generation. An
-    # ordinary namelist retains the existing modern RRTMG default; an
-    # explicit mapping still wins over a named source's selection.
+    # Option 4 is RRTMG in WRF, so an import that says nothing keeps WRF's
+    # RRTMG (None: the ported scheme wherever 4 is selected), as the met_em
+    # and wrfinput doors always have.  Named breakage: `import-namelist` alone
+    # wrote RTE+RRTMGP in its place, so one namelist gave two forecasts, and
+    # only the import report said so.  A named source's own generation and an
+    # explicit mapping still win.
+    rrtmg_kept = False
     if rrtmg_variant is _AUTO_RRTMG_VARIANT:
-        rrtmg_variant = source_defaults.get(
-            "ra_rrtmg_variant", _default_rrtmg_variant_for_namelist(
-                inp, input_path, source_text))
+        rrtmg_variant = source_defaults.get("ra_rrtmg_variant")
+        rrtmg_kept = rrtmg_variant is None
         # Keep stock RRTMG when a scheme row names an unsupported alternate
         # coupling. An explicit alternate selection still receives its guard.
         from woof.physics_registry import consumer_row_for_selector
@@ -6007,6 +6281,7 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
             "calculated-radius branch.")
     o3input = None
     ghg_input = None
+    cloud_overlap: dict[str, int] = {}
     # STATED BY THE CALLER WHERE THERE IS A CALLER TO STATE IT.  The
     # derived answer below is what a bare `woof import-namelist` has
     # always produced and stays the default; a caller round-tripping its
@@ -6051,6 +6326,8 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
                 gpuwm_key=f"domain[grid_id={grid_ids[n]}].ra_lw_physics/ra_sw_physics",
                 gpuwm_value=list(pair),
                 gpuwm_name="WRF legacy RRTMG" if is_legacy else "RTE+RRTMGP"))
+    if rrtmg_kept and any_rrtmg:
+        notices.append(RRTMG_KEPT_NOTICE)
     if any_dudhia:
         icloud = int(ph.scalar("icloud", 1))
         swrad_scat = float(ph.scalar("swrad_scat", 1.0))
@@ -6066,12 +6343,6 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
         adapter_label = ("original GSFC shortwave" if any_gsfc and not any_rrtmg else "legacy RRTMG"
                          if 4 in (ra_lw_physics, ra_sw_physics)
                          and legacy_rrtmg else "RTE+RRTMGP")
-        if any_rrtmg and raw_icloud is not None and any(int(value) == 0
-                                         for value in raw_icloud):
-            raise _err("physics", "icloud", raw_icloud,
-                "icloud=0 lacks wired RRTMGP clear-sky cloud optics and a "
-                "recorded legacy clear-sky LW/SW oracle; choose the 1/1 "
-                "pair for clear sky or icloud=1/2/3.")
         if raw_icloud is not None:
             icloud = int(_uniform("physics", "icloud", raw_icloud))
             if icloud not in (0, 1, 2, 3):
@@ -6086,12 +6357,13 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     if any_rrtmg:
         # RRTMG-family radiation options, ratified with fail-closed ranges.
         # Both 4/4 adapters implement McICA maximum-random overlap
-        # (cldovrlp=2), constant decorrelation (idcor=0), analytic
-        # year-dependent well-mixed gases (ghg_input=0), and no aerosol
-        # (aer_opt=0).  Legacy RRTMG additionally implements the wrapper's
-        # O3DATA branch (o3input=0); both variants retain CAM climatology
-        # (o3input=2).  Any other request would be a silent WRF semantic
-        # change, so an explicit other value refuses instead of importing.
+        # (cldovrlp=2), analytic year-dependent well-mixed gases
+        # (ghg_input=0), and no aerosol (aer_opt=0).  Legacy RRTMG
+        # additionally implements WRF's other overlaps and decorrelation
+        # lengths and the wrapper's O3DATA branch (o3input=0); both variants
+        # retain CAM climatology (o3input=2).  Any other request would be a
+        # silent WRF semantic change, so an explicit other value refuses
+        # instead of importing.
         # ghg_input: both values are implemented (woof.core.camtr_gases
         # ports WRF's CAMtr reader).  An omitted key on the WRF V4 line is
         # the V4 Registry default 1 (Registry.EM_COMMON:2452) on the legacy
@@ -6118,24 +6390,31 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
                     f"{adapter_label} adapter")
             else:
                 o3input = value
-        for key, supported, why in (
-                ("cldovrlp", 2,
-                 "McICA maximum-random overlap is the only implemented "
-                 "subcolumn walk"),
-                ("idcor", 0,
-                 "constant 2500 m decorrelation is the only implemented "
-                 "choice (inert at cldovrlp=2)")):
+        for key, default, admitted, meaning in (
+                ("cldovrlp", 2, (1, 2, 3, 4, 5),
+                 "1 random, 2 maximum-random, 3 maximum, 4 exponential, "
+                 "5 exponential-random"),
+                ("idcor", 0, (0, 1),
+                 "the decorrelation length of cldovrlp 4 and 5: 0 is "
+                 "2500 m, 1 follows latitude and day")):
             raw = ph.take(key)
             if raw is None:
                 continue
-            if any(int(value) != supported for value in raw):
+            value = int(_uniform("physics", key, raw))
+            if value not in admitted:
+                raise _err("physics", key, raw,
+                           f"WRF defines {key} as {meaning}.")
+            if value == default:
+                fix("physics", key, raw, value,
+                    f"WRF's default, which WOOF-ArWen also runs ({meaning})")
+            elif any_modern_rrtmg:
                 raise _err(
                     "physics", key, raw,
-                    f"woof's {adapter_label} adapter only implements "
-                    f"{key} = {supported} ({why}).")
-            fix("physics", key, raw, supported,
-                f"the only implemented value in the {adapter_label} "
-                f"adapter ({why})")
+                    f"RTE+RRTMGP draws maximum-random overlap only; import "
+                    f"without --rrtmg-variant rte-rrtmgp for WRF's own "
+                    f"RRTMG, which takes {key} ({meaning}).")
+            else:
+                cloud_overlap[key] = value
 
     # RRTMLongwaveRadiation and RRTMDudhiaRadiation both read this key.
     # Preserve the existing RRTM default for files without the selector.
@@ -6155,11 +6434,13 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
                 raise _err("physics", "ghg_input", raw_ghg,
                            "WRF defines ghg_input 0 (fixed gases) and 1 "
                            "(CAMtr time-varying gases).")
-        elif (any_rrtmg and not any_modern_rrtmg and not any_cam
-              and wrf_version_source is not None and wrf_line_of(wrf_version) == "4"
+        elif ((any_cam or (any_rrtmg and not any_modern_rrtmg
+                           and wrf_version_source is not None and wrf_line_of(wrf_version) == "4"))
               and native_pair_fixed_gases(source_text or "")):
             # A WRF v4 file TITLE identifies the writer. The paired native
             # namelist already specifies the radiation convention by omission.
+            # The CAM radiation is part of it: read as 1 here, every HRRR start
+            # with it was refused ("ghg_input: config 0 vs namelist 1").
             defaults_applied.append(AppliedDefault(
                 key="ghg_input", value=0,
                 reason="the generated HRRR native pair uses fixed gases "
@@ -6181,6 +6462,16 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
                 reason="the namelist omits ghg_input; the WRF v4 Registry "
                        "default is 1 (time-varying CO2/N2O/CH4/CFCs from "
                        "CAMtr_volume_mixing_ratio, SSP245 as WRF ships it)"))
+        elif any_rrtmg and wrf_line_of(wrf_version) == "4":
+            # The import stays on the engine's fixed gases for the reasons above, and says so: until
+            # 22 Dec 2026 this was the one radiation key that ran another value than wrf.exe 4.x
+            # without a word in the report.
+            defaults_applied.append(AppliedDefault(
+                key="ghg_input", value=0,
+                reason="the namelist omits ghg_input: this run uses its own gas amounts (CO2 by year), where "
+                       "wrf.exe 4.x reads time-varying gases by its default of 1 (about 0.1 W/m2 more "
+                       "greenhouse forcing in 2026); write ghg_input = 1, or import with "
+                       "--wrf-version, for the time-varying gases"))
         if ghg_input == 0:
             ghg_input = None  # the engine default: write nothing
     elif any(5 in pair for pair in radiation_pairs):
@@ -6200,7 +6491,7 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     # itself applies (F_QNWFA and RRTMG shortwave,
     # module_radiation_driver.F:951-953). User aerosol (2) uses the
     # WRF 4.6.1 spectral producer; Tegen climatology (1) requires legacy
-    # RRTMG on the root domain only. woof.config.validate_radiation_driver_
+    # RRTMG; a nest evaluates it on its own grid (fast numerics). woof.config.validate_radiation_driver_
     # options restates the same rules on the loaded RunConfig.
     aer_opt = None
     raw_aer_opt = ph.take("aer_opt")
@@ -6214,9 +6505,6 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
         if aer_opt == 1 and not legacy_rrtmg:
             raise _err("physics", "aer_opt", raw_aer_opt,
                        "aer_opt=1 needs --rrtmg-variant rrtmg_legacy: RRTMGP has no checked six-type aerosol mapping and would discard or mis-map these optics.")
-        if aer_opt == 1 and max_dom != 1:
-            raise _err("physics", "aer_opt", raw_aer_opt,
-                       "aer_opt=1 on a resident nest needs domain-1 aerod parent forcing; child-grid climatology would change WRF's root-only aerosol routing.")
         if aer_opt == 2 and not legacy_rrtmg:
             raise _err("physics", "aer_opt", raw_aer_opt,
                        "aer_opt=2 requires legacy RRTMG shortwave; another solver would discard its optics.")
@@ -6412,6 +6700,12 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     fix(
         "physics", "num_soil_layers", requested_soil_layers,
         resolved_soil_layers, soil_reason)
+    if requested_soil_layers is None and sfsfc:
+        namelist_defaults.append(NamelistDefault(
+            role="namelist.input", section="physics", key="num_soil_layers",
+            value=resolved_soil_layers,
+            reason=f"the soil layers of the chosen land scheme "
+                   f"(sf_surface_physics = {sfsfc})"))
     cu_values = ph.col("cu_physics", max_dom)
     if cu_values is None:
         raise _err(
@@ -6435,6 +6729,17 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
                        f"no woof mapping (implemented: "
                        f"{sorted(_CU_ALLOWED)})."
                        + _unported_tail("cu_physics", value))
+    # The multiscale Kain-Fritsch: wrf.exe runs icloud = 1 with it, whatever
+    # the namelist says (share/module_check_a_mundo.F:1388-1398).  Breakage:
+    # icloud = 0 was kept, so radiation saw no grid-scale cloud.  The scheme's
+    # own clouds reach radiation whatever cu_rad_feedback says
+    # (cloud_fraction.icloud_cu).
+    if 11 in cu and icloud not in (None, 1):
+        defaults_applied.append(AppliedDefault(
+            key="icloud", value=1,
+            reason="wrf.exe sets icloud = 1 where cu_physics = 11 "
+                   "(share/module_check_a_mundo.F:1388-1398)"))
+        icloud = 1
     shcu = [int(v) for v in ph.col("shcu_physics", max_dom, 0)]
     if any(v not in (0,1,2,3,4,5) for v in shcu):
         raise _err("physics", "shcu_physics", shcu, "implemented values are 0 (off), 1 (G3 native no-op), 2 (UW), 3 (GRIMS), 4 (NSCV), 5 (Deng)")
@@ -6471,7 +6776,7 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     if 10 in cu:
         from woof.core.kfcup_contract import KFCUP_PARAMETER_DEFAULTS
         for key, default in KFCUP_PARAMETER_DEFAULTS.items():
-            cup_settings[key] = _uniform("physics", key, ph.col(key, max_dom, default))
+            cup_settings[key] = _uniform("physics", key, ph.shared_col(key, max_dom, default))
     shalconv = ph.col("shalconv", max_dom, 1)
     if any(type(v) is not int or v not in (0, 1) for v in shalconv):
         raise _err("physics", "shalconv", shalconv, "CU_SAS shallow switch must be 0 or 1")
@@ -6489,9 +6794,9 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     # cu_physics = 3, exactly as WRF's cumulus driver reads them only for
     # the Grell schemes.
     clos_choice = int(_uniform(
-        "physics", "clos_choice", ph.col("clos_choice", max_dom, 0)))
+        "physics", "clos_choice", ph.shared_col("clos_choice", max_dom, 0)))
     ishallow = int(_uniform(
-        "physics", "ishallow", ph.col("ishallow", max_dom, 0)))
+        "physics", "ishallow", ph.shared_col("ishallow", max_dom, 0)))
     # 0..16 are admitted as written: 0 is the ensemble mean, 1..16 one
     # closure member alone, and the load of the emitted TOML says the
     # single-member arms are implemented but not verified against WRF.
@@ -6633,7 +6938,7 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
                    else int(use_theta_m_values[0]))
 
     radt = [float(v) for v in ph.col("radt", max_dom, 0)]
-    bldt = float(_uniform("physics", "bldt", ph.col("bldt", max_dom, 0)))
+    bldt_col = [float(v) for v in ph.col("bldt", max_dom, 0)]
     if not use_adaptive_time_step:
         domain_steps = _wrf_domain_steps(
             Fraction(time_step) + Fraction(fract_num, fract_den),
@@ -6645,7 +6950,10 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
         if use_theta_m != 1:
             radt = [_wrf_cadence_minutes("radt", n, value, domain_steps[n], fix)
                     for n, value in enumerate(radt)]
-        bldt = _wrf_cadence_minutes("bldt", 0, bldt, domain_steps[0], fix)
+        # Each domain rounds the cadence on its own step (STEPBL is
+        # per grid, phys/module_physics_init.F:2147).
+        bldt_col = [_wrf_cadence_minutes("bldt", n, value, domain_steps[n], fix)
+                    for n, value in enumerate(bldt_col)]
         cudt = [(_wrf_cadence_minutes("cudt", n, value, domain_steps[n], fix)
                  if cu[n] in KF_FAMILY_CU_SCHEMES else value)
                 for n, value in enumerate(cudt)]
@@ -6824,14 +7132,28 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     for key, default in (("sf_urban_physics", 0), ("use_wudapt_lcz", 0),
                          ("num_urban_hi", 15)):
         raw = ph.take(key)
-        values = ([default] * max_dom if raw is None else
-                  list(raw[:max_dom]) + [raw[-1]] * max(0, max_dom - len(raw)))
-        if any(isinstance(v, bool) or not isinstance(v, int) for v in values):
+        if raw is not None and any(isinstance(v, bool) or not isinstance(v, int)
+                                   for v in raw[:max_dom]):
             raise _err("physics", key, raw, "WRF declares an integer namelist key.")
+        per_domain = ph._registry_default(key) is not None
+        if raw is not None and not per_domain and any(v != raw[0] for v in raw):
+            raise _err("physics", key, raw,
+                       "WRF holds one value of this key for the whole run, and wrf.exe stops on "
+                       "a namelist that gives it a second one; write one value.")
+        values = ([default] if raw is None else [raw[0]] if not per_domain
+                  else list(raw[:max_dom]) + [default] * (max_dom - len(raw)))
         urban_settings[key] = values[-1]
+        if per_domain and raw is not None and values[-1] != values[0]:
+            warnings.append(
+                f"{key} = {', '.join(map(str, raw))}: wrf.exe resets every "
+                f"domain to the innermost one's value, which is {values[-1]}"
+                + (" here because the list stops before that domain"
+                   if len(raw) < max_dom else "")
+                + f"; {key} = {values[-1]} runs on every domain")
         fix("physics", key, raw, values[-1],
             "WRF resets every domain to the innermost domain's value "
-            "(share/module_check_a_mundo.F:1063-1077)")
+            "(share/module_check_a_mundo.F:1063-1077)" if per_domain else
+            "WRF holds one value for the whole run")
     for key, default in (("slucm_distributed_drag", False),
                          ("distributed_ahe_opt", 0)):
         raw = ph.take(key)
@@ -6840,7 +7162,7 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
                        "the arm is not transcribed, the setting would be ignored")
         fix("physics", key, raw, default, "the unported arm is disabled")
     ruc_mosaic_settings = {}
-    for key in ("sf_surface_mosaic", "mosaic_lu", "mosaic_soil"):
+    for key in ("sf_surface_mosaic", "mosaic_lu", "mosaic_soil", "flag_sm_adj"):
         values = ph.take(key)
         if key == "sf_surface_mosaic":
             sf_surface_mosaic = 0 if values is None else values[0]
@@ -6860,10 +7182,15 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
         if value and sfsfc != 3:
             raise _err(
                 "physics", key, values,
+                "the RUC soil adjustment requires sf_surface_physics=3; no "
+                "other land model's soil start reads it." if key == "flag_sm_adj" else
                 "RUC mosaic requires sf_surface_physics=3; other land "
                 "models do not consume these weighted parameters.")
         ruc_mosaic_settings[key] = value
         fix("physics", key, values, value,
+            "WRF run-wide integer: reads the first value; real.exe's "
+            "Noah-to-RUC soil moisture adjustment, off by default"
+            if key == "flag_sm_adj" else
             "WRF run-wide integer: reads the first value; RUC weighted "
             "land and soil parameters, off by default")
     mosaic_cat_values = ph.take("mosaic_cat")
@@ -6982,11 +7309,11 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     # HAILCAST diagnostic when the native namelist never requested it.
     precipitation_columns['acc_phy_tend'] = ph.col('acc_phy_tend',max_dom,0)
     hail_values = {
-        "hailcast_opt": _uniform("physics", "hailcast_opt", ph.col("hailcast_opt", max_dom, 0 if mp_physics == 7 else -1)),
-        "haildt": _uniform("physics", "haildt", ph.col("haildt", max_dom, 60.0)),
+        "hailcast_opt": _uniform("physics", "hailcast_opt", ph.shared_col("hailcast_opt", max_dom, 0 if mp_physics == 7 else -1)),
+        "haildt": _uniform("physics", "haildt", ph.shared_col("haildt", max_dom, 60.0)),
     }
     from woof.lightning_contract import LIGHTNING_DEFAULTS
-    lightning_values = {key: _uniform("physics", key, ph.col(key, max_dom, default))
+    lightning_values = {key: _uniform("physics", key, ph.shared_col(key, max_dom, default))
                         for key, default in LIGHTNING_DEFAULTS.items()}
     radar_ref = lightning_values["do_radar_ref"]
     if type(radar_ref) is not int or radar_ref not in (0, 1):
@@ -7006,7 +7333,7 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
         lightning_values = {"do_radar_ref": radar_ref} if radar_ref else {}
     # WRF v4.8.0 dynamic lightning (Registry/registry.dyn_light).
     from woof.core.dyn_lightning import DYN_LIGHTNING_DEFAULTS
-    dyn_lightning_values = {key: _uniform("physics", key, ph.col(key, max_dom, default))
+    dyn_lightning_values = {key: _uniform("physics", key, ph.shared_col(key, max_dom, default))
                             for key, default in DYN_LIGHTNING_DEFAULTS.items()}
     if dyn_lightning_values["dyn_lightning_option"] == 0:
         for key, default in DYN_LIGHTNING_DEFAULTS.items():
@@ -7059,10 +7386,9 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
             if reason:
                 raise _err("physics", key, g3_controls[key], reason)
 
-    if cu_rad_feedback:
-        for n in range(max_dom):
-            if cu[n] in (3,5,93):
-                g3_controls["cu_diag"][n] = 1
+    for n in range(max_dom):
+        if cu_rad_feedback[n] and cu[n] in (3,5,93):
+            g3_controls["cu_diag"][n] = 1
     if any(value == 5 for value in cu):
         validate_g3_dimensions(*(g3_controls[key] for key in
             ("maxiens", "maxens", "maxens2", "maxens3", "ensdim")), cugd_avedx)
@@ -7080,7 +7406,8 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
         # itself.  2.9.0 refused all of this as "cu_physics=5 is required"
         # and so refused NCAR's benchmark as shipped.
         for key, default in G3_RUN_DEFAULTS.items():
-            if key == "cugd_avedx" or (key == "convtrans_avglen_m" and cu_rad_feedback and 3 in cu):
+            if key == "cugd_avedx" or (key == "convtrans_avglen_m" and any(
+                    on and scheme == 3 for on, scheme in zip(cu_rad_feedback, cu))):
                 continue
             if key not in g3_named:
                 continue
@@ -7282,18 +7609,15 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     if top_lid_values is None:
         # WRF's Registry default (Registry.EM_COMMON:2898, .false.): an
         # omitted top_lid is an OPEN top in wrf.exe, so it is one here.
-        # Until 2026-10-12 an omission resolved to the shipped profiles'
-        # certified rigid lid instead -- a different upper boundary from the
+        # Until 2026-10-12 an omission resolved to the sealed lid the shipped
+        # profiles then carried -- a different upper boundary from the
         # one the namelist describes, recorded only as a footnote.  Measured
         # cost on NCAR's CONUS 12 km benchmark restart hour (2.8.9,
         # UCAR-BENCHMARK-PARITY-2026-10-09/STATUS-289.md): PH RMS 28.2 m2/s2
         # with the rigid lid against 2.55 with WRF's open top (NCAR's own
-        # ifort-vs-gnu spread 1.43), MU 6.63 Pa against 0.75.  The guard
-        # that lid cited (the 2026-07-18 two-domain NaN probe) is kept where
-        # it binds -- RunConfig's default for ArWen's OWN configurations
-        # (woof/config.py top_lid) -- and every namelist woof itself
-        # writes states top_lid explicitly (hrrr_route_inputs.py), so a
-        # profile's emitted namelist still reads back as its rigid lid.
+        # ifort-vs-gnu spread 1.43), MU 6.63 Pa against 0.75.  RunConfig
+        # and the named suites have the same open top since 3.0.20, and every
+        # namelist woof itself writes states top_lid (hrrr_route_inputs.py).
         top_lid = False
     else:
         top_lid = bool(_uniform(
@@ -7424,8 +7748,8 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
           and all(mix_full_resolved)):
         fix("dynamics", "mix_full_fields", mix_full, True,
             "explicit WRF full-field mode matches woof's implemented mixing")
-    diff_6th_opt = int(_uniform("dynamics", "diff_6th_opt",
-                                dyn.col("diff_6th_opt", max_dom, 0)))
+    diff_6th_opt_col = [int(v) for v in dyn.col("diff_6th_opt", max_dom, 0)]
+    diff_6th_opt = diff_6th_opt_col[0]
     diff_6th_factor = [float(v)
                        for v in dyn.col("diff_6th_factor", max_dom, 0.12)]
     # diff_6th_factor2 (NOAA-EMC WRFV3.9 fork only, Registry.EM_COMMON:
@@ -7675,30 +7999,32 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     # _Section.finish() exists to prevent.  Which of the two it is now
     # depends on the mixing scheme actually selected:
     #
-    # * with a km_opt=2 domain in the tree, TKE is a prognostic carrier
-    #   that woof advects through the moist-scalar rows, and it takes
-    #   WRF's POSITIVE-DEFINITE update -- tke_adv_opt = 1's branch
-    #   (woof/core/moist.py advance_tke_stage, WRF solve_em.F:2100-2119)
-    #   -- unconditionally.  woof implements no other transport for it,
-    #   so 1 is pinned and 0/2 are refused rather than dropped;
+    # * with a km_opt=2 or 5 domain in the tree, TKE is a prognostic carrier
+    #   that woof advects through the moist-scalar rows (woof/core/moist.py
+    #   advance_tke_stage) with WRF's positive-definite update (1, the
+    #   default, solve_em.F:2100-2119) or its WENO transports (3 and 4);
+    #   0 and 2 are refused rather than dropped;
     # * with no km_opt=2 domain there is no TKE carrier to transport, so
     #   WRF would not consume the key either and it is dropped as inert.
-    tke_adv_opt_raw = dyn.take("tke_adv_opt")
+    tke_adv_opt_raw = dyn.entries.get("tke_adv_opt")
+    tke_adv_opt_col = None
     if any(value in (2, 5) for value in km_opt_col):
         if tke_adv_opt_raw is not None:
-            column = list(tke_adv_opt_raw[:max_dom])
-            column += [column[-1]] * (max_dom - len(column))
-            if any(isinstance(value, bool) or not isinstance(value, int)
-                   or value != 1 for value in column):
-                raise _err(
-                    "dynamics", "tke_adv_opt", tke_adv_opt_raw,
-                    "woof implements tke_adv_opt = 1 only (the "
-                    "positive-definite RK3 TKE transport of WRF "
-                    "solve_em.F:2100-2119, which km_opt = 2 or 5 makes live).")
-            fix("dynamics", "tke_adv_opt", tke_adv_opt_raw, 1,
-                "the prognostic TKE carrier takes WRF's positive-definite "
-                "RK3 transport, the only one woof implements")
+            from woof.config import TKE_ADV_OPTIONS, tke_transport_refusal
+            tke_adv_opt_raw = list(tke_adv_opt_raw)
+            column = dyn.col("tke_adv_opt", max_dom, 1)
+            for value in column:
+                if type(value) is not int or value not in TKE_ADV_OPTIONS:
+                    raise _err("dynamics", "tke_adv_opt", tke_adv_opt_raw,
+                               tke_transport_refusal(value))
+            if all(value == 1 for value in column):
+                fix("dynamics", "tke_adv_opt", tke_adv_opt_raw, 1,
+                    "the prognostic TKE carrier takes WRF's positive-definite "
+                    "RK3 transport")
+            else:
+                tke_adv_opt_col = column
     else:
+        dyn.take("tke_adv_opt")
         drop("dynamics", "tke_adv_opt", tke_adv_opt_raw,
              "inert: no domain selects a prognostic-TKE mixing scheme "
              "(km_opt = 2 or 5), so there is no TKE carrier to transport and "
@@ -7744,65 +8070,55 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     moist_adv_opt_col = [
         int(v) for v in dyn.col("moist_adv_opt", max_dom, 1)]
     moist_adv_opt = moist_adv_opt_col[0]
-    scalar_adv = dyn.col("scalar_adv_opt", max_dom, 1)
-    scalar_adv_opt = int(_uniform(
-        "dynamics", "scalar_adv_opt", scalar_adv))
-    if any(value not in (0, 1) for value in moist_adv_opt_col) or scalar_adv_opt not in (0, 1):
+    scalar_adv_opt_col = [
+        int(v) for v in dyn.col("scalar_adv_opt", max_dom, 1)]
+    scalar_adv_opt = scalar_adv_opt_col[0]
+    if any(value not in (0, 1, 2, 3, 4) for value in (*moist_adv_opt_col, *scalar_adv_opt_col)):
         raise _err(
             "dynamics", "moist_adv_opt/scalar_adv_opt",
-            (moist_adv_opt_col, scalar_adv_opt),
-            "moisture admits ordinary option 0 and positive-definite option 1; "
-            "scalar/number arrays admit ordinary option 0 and positive-definite option 1.")
-    if scalar_adv_opt == 1:
-        fix("dynamics", "scalar_adv_opt", scalar_adv, 1,
+            (moist_adv_opt_col, scalar_adv_opt_col),
+            "WRF's options are 0 (ordinary), 1 (positive definite), 2 (monotonic), "
+            "3 (WENO) and 4 (WENO, positive definite).")
+    if all(value == 1 for value in scalar_adv_opt_col):
+        fix("dynamics", "scalar_adv_opt", scalar_adv_opt_col, 1,
             "validated equal to the supported positive-definite path")
     sound_column = None
-    if domain_sound_steps and not use_adaptive_time_step:
-        sound_column = dyn.registry_col("time_step_sound", max_dom, 0)
-        for n, count in enumerate(sound_column):
+    if not use_adaptive_time_step:
+        # Every grid integrates its own count: the one its column names, or
+        # WRF's rule for a zero, the Registry default of an unnamed nest.
+        # Breakage: the nests ran d01's count, so ``time_step_sound = 4, 6``
+        # and a nest whose time ratio is below its grid ratio ran the inner
+        # grid on fewer acoustic substeps than wrf.exe; and the rule carried
+        # the map factor of WRF's adaptive branch, which gave 60 s at 9 km
+        # six substeps on a grid reaching a map factor of 1.006.
+        given = dyn.registry_col("time_step_sound", max_dom, 0)
+        for n, count in enumerate(given):
             if type(count) is not int or count < 0 or count % 2:
                 raise _err("dynamics", "time_step_sound", count,
                            f"d{n + 1:02d} needs zero for automatic selection "
                            "or a positive even count for the RK half step")
+        rule_steps = _wrf_domain_steps(
+            Fraction(time_step) + Fraction(fract_num, fract_den),
+            parent_id, tratio)
+        sound_column = _fixed_sound_column(
+            given, steps=rule_steps, spacing=dx_exact)
         time_step_sound = sound_column[0]
+        ruled = [f"d{n + 1:02d} = {sound_column[n]} ({_seconds_text(step)} "
+                 f"on {float(dx_exact[n]):g} m)"
+                 for n, step in enumerate(rule_steps) if not given[n]]
+        if ruled:
+            defaults_applied.append(AppliedDefault(
+                key="time_step_sound", value=time_step_sound,
+                reason="WRF Registry default 0 means each grid derives its "
+                       "count from its own step and spacing (solve_em.F, "
+                       "fixed step: max(2 * (INT(300 * dt / min(dx, dy) "
+                       "- 0.01) + 1), 4)): " + ", ".join(ruled)))
     else:
         time_step_sound = int(dyn.scalar("time_step_sound", 0))
         if domain_sound_steps:
             notices.append("The adaptive clock derives time_step_sound from "
                            "each live step and grid as usual.")
-        elif not use_adaptive_time_step:
-            # Breakage: "time_step_sound = 4, 6" ran the nest on d01's 4
-            # substeps with nothing said; the key was listed as carried.
-            named = list(inp.get("dynamics", {}).get("time_step_sound") or ())[:max_dom]
-            if any(count != named[0] for count in named[1:]):
-                notices.append(
-                    f"time_step_sound = {named}: every domain takes d01's count. "
-                    "`woof import-namelist --domain-sound-steps` (experimental) "
-                    "gives each domain its own")
-    if time_step_sound == 0 and not use_adaptive_time_step:
-        # WRF Registry default 0 on a fixed step: solve_em.F derives the
-        # count itself, max(2 * (INT(300 * dt / (min(dx, dy) / max_msft)
-        # - 0.01) + 1), 4), from the step and the root's largest map
-        # factor.  That is the count wrf.exe integrates with this
-        # namelist, so it is the count the import writes (4 at the usual
-        # 6 x dx step, 6 from about 10 x dx).
-        from woof.core.adaptive_clock import wrf_num_sound_steps
-
-        rule_step = Fraction(time_step) + Fraction(fract_num, fract_den)
-        rule_factor = largest_mass_map_factor(
-            projection, map_proj, dx=root_dx, dy=root_dy,
-            e_we=int(e_we[0]), e_sn=int(e_sn[0]))
-        time_step_sound = int(wrf_num_sound_steps(
-            float(rule_step), float(root_dx), float(root_dy), rule_factor))
-        defaults_applied.append(AppliedDefault(
-            key="time_step_sound", value=time_step_sound,
-            reason="WRF Registry default 0 means WRF derives the count "
-                   "(solve_em.F: max(2 * (INT(300 * dt / (min(dx, dy) / "
-                   "max_msft) - 0.01) + 1), 4)); at "
-                   f"{_seconds_text(rule_step)} on {root_dx:g} m with a "
-                   f"largest map factor of {rule_factor:.6f} that is "
-                   f"{time_step_sound}"))
-    elif time_step_sound == 0:
+    if sound_column is None and time_step_sound == 0:
         # WRF Registry default 0 = automatic selection; WRF picks 4 for
         # these dt/dx regimes and woof needs an explicit even count --
         # recorded, never silent (F2).
@@ -7812,18 +8128,6 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
             reason="WRF Registry default 0 means automatic selection; "
                    "4 is WRF's choice at conventional dt/dx and woof "
                    "requires an explicit even value"))
-    if sound_column is not None:
-        sound_column[0] = time_step_sound
-        sound_column = _fixed_sound_column(
-            sound_column, projection=projection, map_proj=map_proj,
-            steps=_wrf_domain_steps(
-                Fraction(time_step) + Fraction(fract_num, fract_den),
-                parent_id, tratio),
-            spacing=dx_exact, parent_id=parent_id, i_start=i_start,
-            j_start=j_start, ratio=ratio, e_we=e_we, e_sn=e_sn)
-        notices.append("Imported experimental fixed-clock time_step_sound "
-                       "by domain, " + ", ".join(
-                           f"d{n:02d} = {v}" for n, v in enumerate(sound_column, 1)))
     # ---- WRF's fixed step through the adaptive clock ---------------------
     # A single-domain namelist that sets use_adaptive_time_step with
     # starting = max = min (HRRR v4: 20/20/20) names a FIXED step, and
@@ -7988,7 +8292,8 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
             if _order_key == "momentum_adv_opt":
                 if isinstance(_value, bool) or _value not in (1, 3):
                     raise _err("dynamics", _order_key, _order_raw,
-                               "must be 1 (standard) or 3 (final-stage WENO), as in WRF module_em.")
+                               "must be 1 (standard) or 3 (final-stage WENO), as in WRF module_em; the "
+                               "positive-definite WENO, 4, is a setting of moist_adv_opt and scalar_adv_opt.")
                 continue
             if _order_key == "rk_ord":
                 if isinstance(_value, bool) or _value not in (2, 3):
@@ -8031,11 +8336,12 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
         raise _err(
             "dynamics", "h_sca_adv_order", h_sca_adv_order_col,
             "WRF ordinary transport admits 0, 2, 3, 4, 5 or 6.")
-    if any(order == 0 and (moist != 0 or scalar_adv_opt != 0) for order, moist in
-           zip(h_sca_adv_order_col, moist_adv_opt_col)):
+    if any(order == 0 and {moist, scalar} & {1, 2} for order, moist, scalar in
+           zip(h_sca_adv_order_col, moist_adv_opt_col, scalar_adv_opt_col)):
         raise _err("dynamics", "h_sca_adv_order", h_sca_adv_order_col,
-                   "WRF 4.7.1 advect_scalar_pd refuses horizontal order 0 "
-                   "(module_advect_em.F:7256); use moist_adv_opt=0 and scalar_adv_opt=0.")
+                   "WRF's limited transports refuse horizontal order 0 "
+                   "(module_advect_em.F:7250); use moist_adv_opt and scalar_adv_opt 0 "
+                   "(ordinary), 3 or 4 (WENO, which fixes its own order).")
     # The base helper drops tracer_opt (and its filter switch) only when no
     # domain asks for a tracer package; SFIRE's option 3 is left for the
     # fire tracer row below.
@@ -8085,8 +8391,26 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
 
     # ---- &bdy_control -----------------------------------------------------
     spec_bdy_width = int(bdy.scalar("spec_bdy_width", 5))
-    spec_zone = int(bdy.scalar("spec_zone", 1))
-    relax_zone = int(bdy.scalar("relax_zone", 4))
+    spec_zone_given, relax_zone_given = (
+        bdy.take("spec_zone"), bdy.take("relax_zone"))
+    if carried_selectors:
+        # woof wrote this pair from a configuration, which states both.
+        spec_zone = int(spec_zone_given[0]) if spec_zone_given else 1
+        relax_zone = (int(relax_zone_given[0]) if relax_zone_given
+                      else spec_bdy_width - spec_zone)
+    else:
+        # wrf.exe sets both itself on a specified-boundary run, whatever
+        # the namelist says (share/module_check_a_mundo.F:246-251; 4.6.1 and
+        # 4.7.1 alike).  Breakage: spec_bdy_width = 10 alone relaxed the
+        # three rows of the default zone, not wrf.exe's eight.
+        spec_zone, relax_zone = 1, spec_bdy_width - 1
+        for key, given, ran in (("spec_zone", spec_zone_given, spec_zone),
+                                ("relax_zone", relax_zone_given, relax_zone)):
+            if given is not None and given[0] != ran:
+                fix("bdy_control", key, given, ran,
+                    "wrf.exe sets spec_zone = 1 and relax_zone = "
+                    "spec_bdy_width - 1 on a run with specified boundaries "
+                    "(share/module_check_a_mundo.F:246-251)")
     spec_exp = float(bdy.scalar("spec_exp", 0.0))
     # WRF defaults when &bdy_control omits the flags: the head grid takes
     # external specified LBCs, every child is nested (the bundle sets
@@ -8112,6 +8436,11 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     nested = _require_bools("bdy_control", "nested", nested_col) \
         if nested_col is not None \
         else [False] + [True] * (max_dom - 1)
+    # WRF's own namelists give one value, "specified = .true.", which filled
+    # every column here, and each later reading of the file then printed that
+    # the child's flags were corrected.  A child is forced by its parent.
+    specified = [specified[0]] + [False] * (max_dom - 1)
+    nested = [nested[0]] + [True] * (max_dom - 1)
     constant_bc = bdy.take("constant_bc")
     if constant_bc is not None and not dfi_import:
         drop("bdy_control","constant_bc",constant_bc,
@@ -8205,6 +8534,16 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     ]
     if 11 in mp_wrf:
         for key,value in cam_aerosol.items():lines.append(f"{key} = {_fmt(value)}")
+    if not eta_levels and not metgrid_initialization:
+        eta_levels, eta_notice = _generated_eta_levels(
+            nz + 1, eta_controls, p_top=p_top,
+            base_temp=base_temp)
+        if eta_levels:
+            namelist_defaults.append(NamelistDefault(
+                role="namelist.input", section="domains", key="eta_levels",
+                value=f"{len(eta_levels)} generated levels", reason=eta_notice))
+        else:
+            warnings.append(eta_notice)
     if eta_levels:
         lines.append("eta_levels = [")
         for i in range(0, len(eta_levels), 5):
@@ -8277,7 +8616,7 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
         f"morr_rimed_ice = {morr_rimed_ice}",
         *([f"aercu_opt = {aercu_opt}", f"aercu_fct = {aercu_fct}"] if mp_physics == 40 else []),
         f"moist_adv_opt = {moist_adv_opt}",
-        *([f"scalar_adv_opt = {scalar_adv_opt}"] if scalar_adv_opt != 1 else []),
+        *([f"scalar_adv_opt = {scalar_adv_opt}"] if any(v != 1 for v in scalar_adv_opt_col) else []),
         f"km_opt = {km_opt}",
         *([f"use_theta_m = {use_theta_m}"] if use_theta_m else []),
         f"diff_6th_opt = {diff_6th_opt}",
@@ -8366,6 +8705,8 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
                                ("mp_zero_out_all", mp_zero_out_all, 0)):
         if value is not None and value != default:
             lines.append(f"{key} = {_fmt(value)}")
+    if tke_adv_opt_col is not None:
+        lines.append(f"tke_adv_opt = {tke_adv_opt_col[0]}")
     if tke_budget_col is not None:
         lines.append(f"tke_budget = {tke_budget_col[0]}")
     for _order_key, _order_col in vertical_order_columns.items():
@@ -8464,7 +8805,7 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
                        ("madwrf_opt",madwrf_opt), ("madwrf_cldinit",madwrf_cldinit),
                        ("madwrf_dt_relax",madwrf_dt_relax), ("madwrf_dt_nudge",madwrf_dt_nudge),
                        ("couple_farms", couple_farms),
-                       ("cu_rad_feedback",cu_rad_feedback),
+                       ("cu_rad_feedback",cu_rad_feedback[0] or None),
                        ("aer_opt", aer_opt),
                        ("alb_sol", alb_sol),
                        ("bl_mynn_mixlength", bl_mynn_mixlength),
@@ -8494,6 +8835,7 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
                        ("opt_thcnd", opt_thcnd),
                        ("o3input", o3input),
                        ("ghg_input", ghg_input),
+                       *cloud_overlap.items(),
                        ("use_mp_re", use_mp_re),
                        ("seaice_albedo_default",
                         seaice_albedo_default),
@@ -8591,7 +8933,7 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
         lines.append(f"icloud = {icloud}")
     if any_gfdleta:
         lines.append(f"co2tf = {co2tf}")
-    lines.append(f"bldt = {_fmt(bldt)}")
+    lines.append(f"bldt = {_fmt(bldt_col[0])}")
     # The eleven numerics WRF declares max_domains that this importer read
     # as a tree-wide value.  Stated once, so the read side, the [shared]
     # emission and the per-domain tail cannot drift the way the split
@@ -8600,6 +8942,8 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     _per_domain_numerics = (
         *((key, column, lambda value: json.dumps(value)) for key, column in trajectory_columns.items()),
         *((key, column, _fmt) for key, column in tracer_columns.items()),
+        ("bldt", bldt_col, _fmt),
+        ("diff_6th_opt", diff_6th_opt_col, str),
         ("diff_6th_slopeopt", diff_6th_slopeopt_col, str),
         ("diff_6th_thresh", diff_6th_thresh_col, _fmt),
         ("zdamp", zdamp_col, _fmt),
@@ -8610,6 +8954,8 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
         ("kvdif", kvdif_col, _fmt),
         ("h_sca_adv_order", h_sca_adv_order_col, str),
         ("moist_adv_opt", moist_adv_opt_col, str),
+        ("scalar_adv_opt", scalar_adv_opt_col, str),
+        ("tke_adv_opt", tke_adv_opt_col, str),
         ("tke_budget", tke_budget_col, str),
         ("v_sca_adv_order", v_sca_adv_order_col, str),
         ("v_mom_adv_order", v_mom_adv_order_col, str),
@@ -8693,6 +9039,7 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
             lines.append(f"history_begin_s = {_fmt(history_begin_s[n])}")
         if history_end_s is not None and history_end_s[n]:
             lines.append(f"history_end_s = {_fmt(history_end_s[n])}")
+        lines += streams.lines[n]
         if start_times[n] != start_time:
             lines.append(
                 f"start_time = {start_times[n].isoformat(sep='T')}")
@@ -8714,6 +9061,8 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
             lines.append(f"mix_full_fields = {_fmt(mix_full_resolved[n])}")
         if bl_pbl_col[n] != bl_pbl_col[0]:
             lines.append(f"bl_pbl_physics = {bl_pbl_col[n]}")
+        if cu_rad_feedback[n] != cu_rad_feedback[0]:
+            lines.append(f"cu_rad_feedback = {_fmt(cu_rad_feedback[n])}")
         if windfarm_col[n] == 3:
             lines.append("windturbines_spec = " + _toml_string(_legacy_spec))
             if _legacy_spec == "ideal":
@@ -8832,9 +9181,9 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
             lines.append(f"ishallow = {ishallow}")
             if cudt[n]:
                 drop("physics", f"cudt[{n + 1}]", [cudt[n]],
-                     "GF carries no cudt cadence: WRF's GF runs every "
-                     "model step and so does woof's")
-            if cu_rad_feedback:
+                     "woof's Grell-Freitas runs every model step; wrf.exe "
+                     "calls it every cudt minutes and holds its tendencies")
+            if cu_rad_feedback[n]:
                 lines.append(f"convtrans_avglen_m = {g3_controls['convtrans_avglen_m']}")
         elif cu[n] == 5:
             # Grell 3D runs on the model step (woof.config refuses
@@ -8867,14 +9216,14 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
             lines.append("cudt_minutes = 0.0")
             if cudt[n]:
                 drop("physics", f"cudt[{n + 1}]", [cudt[n]],
-                     "New Tiedtke carries no cudt cadence: the scheme runs "
-                     "on the model step and its RAINCV is a per-call rate "
-                     "with no NCA hold")
+                     "woof's New Tiedtke runs every model step; wrf.exe "
+                     "calls it every cudt minutes and holds its tendencies")
         elif cu[n] == 6:
             lines.append("cudt_minutes = 0.0")
             if cudt[n]:
                 drop("physics", f"cudt[{n + 1}]", [cudt[n]],
-                     "Original cu6 runs every model step and returns per-call rain without an NCA hold")
+                     "woof's Tiedtke runs every model step; wrf.exe calls "
+                     "it every cudt minutes and holds its tendencies")
         elif cu[n] == 94:
             lines.append(f"cudt_minutes = {_fmt(cudt[n])}")
             lines.append(f"sas_pgcon = {_fmt(sas_pgcon[n])}")
@@ -8940,6 +9289,24 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
                 if isinstance(value, dict):
                     stochastic_table(path + "." + key, value)
         stochastic_table("ensemble.stochastic", stochastic_controls)
+    try:
+        moving = translate_moving_nests(
+            moving_entries, grid_ids=grid_ids, parent_ids=parent_id,
+            ratios=ratio, nx=[value - 1 for value in e_we],
+            ny=[value - 1 for value in e_sn], dx_m=dx_exact,
+            start_offsets_s=[(start - start_time).total_seconds()
+                             for start in start_times],
+            root_dt=Fraction(time_step) + Fraction(fract_num, fract_den),
+            run_seconds=run_seconds)
+    except MovingNestError as error:
+        raise _err("domains", error.key, moving_entries.get(error.key),
+                   str(error)) from None
+    lines += moving.lines
+    warnings += moving.warnings
+    for key, said in moving.became.items():
+        fix("domains", key, moving_entries[key], said, "a nest that moves")
+    for key, said in moving.unused.items():
+        drop("domains", key, moving_entries[key], said)
     if static_landcover is not None:
         block_lines, notice = _static_landcover_block(
             static_landcover, cache_root=static_cache_root,
@@ -8970,10 +9337,26 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     text = "\n".join(lines) + "\n"
 
     text = with_physics_defaults_text(text, source_defaults)
+    # A namelist that omits a switch means WRF's default for it.  Fast loads
+    # fill a suite's own switches into a file whose schemes name that suite
+    # (woof.written_settings.fill_omitted_suite_switches); written here, the
+    # translation keeps WRF's value through every door and mode.
+    from woof.config import RunConfig
+    from woof.written_settings import omitted_suite_switches
+    every, outer, _ = omitted_suite_switches(tomllib.loads(text))
+    wrf_values = {key: RunConfig.__dataclass_fields__[key].default for key in {**every, **outer}}
+    text = with_physics_defaults_text(text, wrf_values)
+    defaults_applied.extend(AppliedDefault(
+        key=key, value=value,
+        reason="WRF's own value for a switch the namelist omits, written so the "
+               "suite its schemes name does not fill it")
+        for key, value in wrf_values.items())
     defaults_applied.extend(AppliedDefault(
         key=key, value=value,
         reason=("scheme generation explicitly carried by the namelist comment"
                 if key in carried_selectors else
+                "WRF has no such model; the setup runs as WRF does"
+                if key in IMPORTED_WRF_SETTINGS and key not in named_source_defaults else
                 f"scheme generation WRF {wrf_version} runs (from "
                 f"{WRF_VERSION_SOURCE_DEFAULT if wrf_version_source is None else wrf_version_source})"
                 if key in release_generations else
@@ -9013,6 +9396,8 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
             if (section_obj.name, key) not in handled:
                 translated.append(TranslatedKey(section=section_obj.name,
                                                 key=key))
+    warnings += _short_list_warnings(
+        (tc, dm, ph, dyn, bdy, noahmp), max_dom, handled)
     report = SubstitutionReport(
         substitutions=tuple(substitutions), dropped=tuple(dropped),
         defaults_applied=tuple(defaults_applied), fixed=tuple(fixed),
@@ -9022,7 +9407,8 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
         wrf_line=wrf_line_of(wrf_version),
         wrf_line_source=(WRF_VERSION_SOURCE_DEFAULT
                          if wrf_version_source is None
-                         else wrf_version_source))
+                         else wrf_version_source),
+        warnings=tuple(warnings))
     return text, report
 
 from woof.config import THOMPSON_AEROSOL_FAMILY

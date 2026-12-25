@@ -7,7 +7,7 @@
     "physical_analysis_surface": {
       "source_id": "earth2-hrrr-native-physical-analysis-donor",
       "mapping_role": "physical_analysis_surface_mapping",
-      "mapping_sha256": "d97b028807c5ac090a95674c10e508dd0598b30b82336f971c57b781d2f12634",
+      "mapping_sha256": "ae11ad9bf901080e4f91b24c02182491f8da2bde8e12853b2e4fe25b93b0a284",
       "data_role": "physical_analysis_surface_data",
       "provenance_role": "physical_analysis_surface_provenance",
       "fields": [

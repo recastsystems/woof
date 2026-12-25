@@ -119,6 +119,34 @@ def floor_ruc_layer_moisture(values):
     return result
 
 
+def source_cells(path, offset: int, levels: int, ny: int, nx: int, x, y):
+    """``(levels, *x.shape)`` f32: the file's values at the cells nearest the
+    0-based source positions ``x``, ``y``; NaN outside the source grid."""
+    x = np.ascontiguousarray(x, dtype=np.float64)
+    y = np.ascontiguousarray(y, dtype=np.float64)
+    if x.shape != y.shape:
+        raise ValueError(f"source positions have shapes {x.shape} and {y.shape}")
+    result = np.empty((levels, *x.shape), dtype=np.float32)
+    library = load()
+    try:
+        read = library.gpuwm_static_source_cells_f32
+    except AttributeError:
+        raise StaticBridgeError(
+            "Rust static-fields cannot read a static source's soil types for a "
+            "grid the source does not describe. Rebuild with "
+            + _checkout_build_command()) from None
+    f64p, size = ctypes.POINTER(ctypes.c_double), ctypes.c_size_t
+    read.argtypes = [ctypes.POINTER(ctypes.c_uint8), size, ctypes.c_uint64, size, size,
+                     size, f64p, f64p, size, ctypes.POINTER(ctypes.c_float)]
+    read.restype = ctypes.c_int32
+    text = os.fspath(path).encode("utf-8")
+    code = read((ctypes.c_uint8 * len(text)).from_buffer_copy(text), len(text), offset,
+                levels, ny, nx, x.ctypes.data_as(f64p), y.ctypes.data_as(f64p), x.size,
+                result.ctypes.data_as(ctypes.POINTER(ctypes.c_float)))
+    _check(library, code, "Rust static source cells")
+    return result
+
+
 def route(operation: str):
     """This module when the Rust seam is the active default, else None.
 
@@ -230,6 +258,31 @@ def resolve_static_bridge() -> Path:
         + _checkout_build_command())
 
 
+def bound_entry_points() -> tuple[str, ...]:
+    """Every ``gpuwm_static_*`` name this woof resolves in the library, read from its own sources.
+
+    THE BREAKAGE THIS PREVENTS (3.0.20 rehearsal, 21 Dec 2026): a library built before an entry point was added answers
+    the same ABI, so the handshake passes, and the run stops only where it first needs the name -- a 3-1 km HRRR nest
+    stopped at its hierarchy stage for ``gpuwm_static_source_cells_f32``.  The release verifier and
+    tests/test_static_fields_entry_points.py ask a built library for each of these names.
+    """
+    import re
+
+    root = Path(__file__).resolve().parents[1]
+    pattern = re.compile(r"\b(gpuwm_static_[a-z0-9_]+)\b")
+    names: set[str] = set()
+    for path in root.rglob("*.py"):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if "gpuwm_static_" in text:
+            names.update(pattern.findall(text))
+    return tuple(sorted(names))
+
+
+def missing_entry_points(library) -> list[str]:
+    """The bound names ``library`` (a loaded CDLL) does not export."""
+    return [name for name in bound_entry_points() if not hasattr(library, name)]
+
+
 _LIBRARY: ctypes.CDLL | None = None
 
 
@@ -286,11 +339,14 @@ def load() -> ctypes.CDLL:
     # way: a StaticBridgeError, which makes the builder row say
     # `unusable` with a remedy, and makes the static path take the
     # announced `WOOF_STATIC_PYTHON` degradation rather than crash.
+    from woof import native_package
+
     stale_build_remedy = (
         "It is a build that predates this release. A moving nest whose statics "
         "were prepared by another build or machine can refuse at its first move "
-        "on the overlap-statics equality check. Restage it with `woof "
-        "fetch-bridges`, or rebuild from a checkout: "
+        "on the overlap-statics equality check. Restage it with "
+        f"`{native_package.stage_command('static_fields')}`, or rebuild from "
+        "a checkout: "
         + _checkout_build_command())
     try:
         _bind_entry_points(library, u8p=u8p, u64p=u64p, f64p=f64p, size=size)

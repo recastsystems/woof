@@ -1,7 +1,7 @@
 """Ordered overlapping surface-role donor selection; nearest fallback stays exact."""
 from functools import lru_cache
 import numpy as np
-from .moving_cuda_work import independent_stream, shared_geometry
+from .moving_cuda_work import BINARY64_OPTIONS, independent_stream, shared_geometry
 
 
 @lru_cache(maxsize=1)
@@ -31,7 +31,7 @@ def _kernel():
             if(best>=0){donors[row]=best;labels[row]=tier;return;}
         }
     }
-    ''','surface_donors')
+    ''','surface_donors',options=BINARY64_OPTIONS)
 
 
 @shared_geometry('_cuda_surface_geometry')

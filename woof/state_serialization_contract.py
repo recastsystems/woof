@@ -214,9 +214,12 @@ STATE_SETUP_ARRAYS = (
     "dnw", "rdnw", "dn", "rdn", "fnp", "fnm", "znu", "znw",
 )
 
-# WRF's Registry-u base fields evolve under strict two-way feedback. The
+# WRF's Registry-u base fields evolve under two-way feedback. The
 # preparation remains the identity; the evolved fields travel separately.
 FEEDBACK_BASE_ATTRS = ("mub2d", "alb", "pb", "phb")
+# Default numerics also feeds the terrain height back; a checkpoint written
+# before it did, or in strict mode, does not hold it.
+FEEDBACK_TERRAIN_ATTRS = ("ht",)
 FEEDBACK_GEOGRAPHY_ATTRS = ("msft", "msfu", "msfv", "msfv_inv", "f", "e", "sina", "cosa")
 
 
@@ -245,11 +248,14 @@ def _freeze_streamed_setup(state, arrays):
 
 def retain_feedback_setup(state, arrays=None) -> None:
     """Keep the original preparation before the first base restriction."""
-    if getattr(state, "_setup_feedback_base", None) is None:
-        arrays = arrays or {name: getattr(state, name) for name in FEEDBACK_BASE_ATTRS}
+    kept = getattr(state, "_setup_feedback_base", None)
+    arrays = arrays or {name: getattr(state, name) for name in FEEDBACK_BASE_ATTRS}
+    arrays = {name: value for name, value in arrays.items() if name not in (kept or {})}
+    if arrays:
         _freeze_streamed_setup(state, arrays)
-        state._setup_feedback_base = {name: _host(value).copy()
-                                      for name, value in arrays.items()}
+        state._setup_feedback_base = {**(kept or {}), **{
+            name: _host(value).copy() for name, value in arrays.items()}}
+    if kept is None:
         state._feedback_base_children = {}
 GLOBAL_SETUP_ARRAYS = ("global_tx", "global_ux", "global_vy", "global_lat", "global_lon")
 
@@ -271,7 +277,8 @@ STATE_DERIVED_SETUP_ARRAYS = (
     # WRF aerodm has no IO stream (Registry.EM_COMMON:1270). The monthly
     # climatology is a deterministic function of the adapter's fingerprinted
     # grid and checked table. A fresh state rebuilds it at the first radiation
-    # call before reading it; the root grid is fixed and resident nests refuse.
+    # call before reading it, a nest on its own columns; a nest that moves is
+    # a fresh state and builds it again where it now stands.
     "aerodm",
 )
 
@@ -320,7 +327,7 @@ def _update_setup_core(digest, state, *, error_type: type[Exception],
     for name in STATE_SETUP_ARRAYS if setup_arrays is None else setup_arrays:
         value = getattr(state, name)
         feedback_setup = getattr(state, "_setup_feedback_base", None)
-        if feedback_setup is not None and name in FEEDBACK_BASE_ATTRS:
+        if feedback_setup is not None and name in feedback_setup:
             value = feedback_setup[name]
         geography = getattr(state, "_setup_feedback_geography", None)
         if geography is not None and name in geography:

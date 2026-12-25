@@ -38,7 +38,7 @@ def workspace_bytes(nz, ncol):
 
 def column_step(inputs, *, dt, itimestep=2, stepcu=1, f_qc=True, f_qi=True,
                 workspace=None, outputs=None, row_width=None, refused=None,
-                guess=1, libmvec=False, referee_glibc=None):
+                guess=1, libmvec=False, referee_glibc=None, closed_budget=False):
     """Launch the complete original driver on bottom-up float32 columns.
 
     znu is shared (nz,), surfaces are (ncol,), levels (nz,ncol), interfaces
@@ -75,6 +75,10 @@ def column_step(inputs, *, dt, itimestep=2, stepcu=1, f_qc=True, f_qi=True,
     routine. Its default follows GPUWM_WRF_GLIBC in strict proof mode;
     fast numerics keeps the newer routine. Vectorization never selects
     the tangent generation.
+
+    closed_budget compiles the scheme with its rain, snow and heat booked
+    as woof.core.tiedtke_budget derives (correct mode, finding TK1); False
+    is WRF's text.
     """
     import cupy as cp
     from woof.core.kernels import load_module
@@ -128,7 +132,11 @@ def column_step(inputs, *, dt, itimestep=2, stepcu=1, f_qc=True, f_qi=True,
             np.int32(f_qc), np.int32(f_qi), np.int32(force_continue),
             np.int32(width if libmvec else 0), np.int32(old_tan))
     from woof.core import regional_speed
-    if regional_speed.fast_libm_enabled():
+    if closed_budget:
+        from woof.core import tiedtke_budget
+        fast = regional_speed.fast_libm_enabled()
+        kernel, tpb = tiedtke_budget.get_kernel(fast), 128 if fast else 32
+    elif regional_speed.fast_libm_enabled():
         # WOOF_REGIONAL_FAST_LIBM (3.0.12): plain operators and CUDA's expf
         # (kernels/fast/tiedtke*.diff), 128 threads a block at most 96 registers each.
         from woof.core import physics_fast
@@ -207,6 +215,27 @@ def rows_per_launch(nz, nx, ny):
     return -(-int(ny) // launches)
 
 
+def supply_per_moist_air(rate, qv):
+    """A vapour supply in dr/dt as the scheme weighs it (cumulus_dry_mass_coupling, finding WB4).
+
+    The scheme's budgets run on the moist layer mass dp/g and the driver's mixing ratios on dry mass, dp/g / (1+qv).  Its
+    closure and its pqte sum dp/g times the supply (F:822-840), the layer gains dry mass times dr/dt: one factor.
+    """
+    return rate / (qv + np.float32(1.0))
+
+
+def rates_per_dry_air(rates, qv, dt):
+    """Turn the scheme's water rates, in place, into those that take from the layer's dry mass what the scheme booked.
+
+    Its cloud water and ice are per unit of moist mass: times (1+qv).  Its vapour comes back as r1 = q1/(1-q1) of the new
+    specific humidity q1 (F:640-641), (r1-r0)/dt where (q1-q0)(1+r0)/dt = (r1-r0)/dt / (1+r1) closes the layer.
+    """
+    frame, vapour = qv + np.float32(1.0), rates["rqvcuten"]
+    vapour /= frame + vapour * np.float32(dt)
+    rates["rqccuten"] *= frame
+    rates["rqicuten"] *= frame
+
+
 class Tiedtke:
     """cu6 adapter. Runs every model step and returns one rain increment."""
 
@@ -258,7 +287,13 @@ class Tiedtke:
                   "xland": cp.ascontiguousarray(fields["xland"]).reshape(ncol),
                   "qfx": cp.ascontiguousarray(fields["qfx"]).reshape(ncol),
                   "znu": cp.ascontiguousarray(state.znu)}
-        f_qi = cfg.mp_physics in PBL_RQI_MICROPHYSICS
+        dry_mass = bool(getattr(cfg, "cumulus_dry_mass_coupling", False))
+        if dry_mass:
+            for name in ("qvften", "qvpblten"):
+                inputs[name] = supply_per_moist_air(inputs[name], inputs["qv3d"])
+        # A cloud scheme without ice gets the ice as cloud below, so the column forms it there too.
+        own_ice = getattr(state, "qi", None) is not None
+        f_qi = cfg.mp_physics in PBL_RQI_MICROPHYSICS or (dry_mass and not own_ice)
         # Every column writes every active rate at every level; an inactive
         # optional rate keeps the zero WRF's driver leaves it.
         result = {name: (cp.empty if f_qi or name != "rqicuten" else cp.zeros)(
@@ -303,13 +338,16 @@ class Tiedtke:
                        cu_act_flag=cp.empty(n, dtype=cp.int32))
             column_step(chunk, dt=dt, itimestep=itimestep, f_qi=f_qi,
                         workspace=workspace, outputs=out, row_width=nx,
-                        refused=refused, libmvec=libmvec)
+                        refused=refused, libmvec=libmvec,
+                        closed_budget=bool(getattr(cfg, "tiedtke_closed_budget", False)))
             if not whole:
                 for name in LEVEL_OUTPUTS:
                     result[name][:, lo:hi] = out[name]
                 rain[lo:hi] = out["raincv"]
         if bool(refused):
             raise ValueError(REFUSAL)
+        if dry_mass:
+            rates_per_dry_air(result, inputs["qv3d"], dt)
         # RAINC grows by RAINCV here and by PRATEC*DT in WRF's advance_ppt
         # (module_physics_addtendc.F:2141), with PRATEC = rn/(stepcu*dt)
         # (F:404).  At stepcu = 1, the only cadence cu6 runs, those are the
@@ -317,5 +355,8 @@ class Tiedtke:
         # fl(a*dt) for every float32 a measured (418,110,244 values from
         # 1e-14 to 10, dt = 9-90 s), and on all 249,001 columns of the
         # captured WRF step.
+        if not own_ice:
+            from woof.core.cumulus_ice import into_cloud
+            into_cloud(result, temperature=inputs["t3d"], exner=inputs["pi3d"], qv=inputs["qv3d"], cfg=cfg)
         return CumulusResult(**{name: cp.ascontiguousarray(a.reshape(nz, ny, nx))
                                for name, a in result.items()}, rainc=rain.reshape(ny, nx))

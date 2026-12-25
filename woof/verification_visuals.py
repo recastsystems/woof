@@ -626,6 +626,15 @@ def mrms_region(bbox) -> str:
     return "CONUS"
 
 
+#: How far from an operational WSR-88D the MRMS composite counts as an
+#: observation (the radar product range of 230 km). MRMS writes no echo out to
+#: 460 km, where the lowest beam passes over every shallow shower, and the
+#: check scored those showers as false alarms: over Hawaii (HiresW HI 48 h,
+#: 2026-12-01 12Z) about 82 % of the domain counted as observed and FSS read
+#: 0.00 to 0.15. rw_mrms masks the cells beyond it (``--radar-range-km``).
+MRMS_RADAR_RANGE_KM = 230.0
+
+
 def fetch_radar(request, row, bbox, folder, *, timeout, refresh=False) -> dict:
     from woof.obs.frontdoor import MRMS
 
@@ -639,7 +648,9 @@ def fetch_radar(request, row, bbox, folder, *, timeout, refresh=False) -> dict:
     source = fetched["files"][0]["path"]
     pack, grid = folder / "field.obspack", folder / "grid.geopack"
     crop = ["--bbox", ",".join(map(str, bbox))] if bbox is not None else []
-    decoded = _door(MRMS, "decode", [*product, "--file", source, "--out", str(pack), *crop],
+    reach = (["--radar-range-km", f"{MRMS_RADAR_RANGE_KM:g}"]
+             if row["key"] == "composite_reflectivity" else [])
+    decoded = _door(MRMS, "decode", [*product, "--file", source, "--out", str(pack), *crop, *reach],
                    "gpuwm-obs.mrms-decode.v1", timeout=timeout)
     _door(MRMS, "grid", [*product, "--file", source, "--out", str(grid), *crop],
           "gpuwm-obs.mrms-grid.v1", timeout=timeout)
@@ -1358,7 +1369,7 @@ def domain_id(text: str) -> str:
 
 def register_cli(subparsers):
     parser = subparsers.add_parser("verify-visuals", help="score and render finished hours against arrived observations")
-    parser.add_argument("run_dir", type=Path)
+    parser.add_argument("run_dir", type=Path, help="the run folder to score")
     parser.add_argument("--manifest", type=Path, help="JSON list of native per-hour requests, or {hours: [...]} object")
     parser.add_argument("--cycle", help="UTC cycle, YYYY-MM-DDTHH[:MM:SS]Z")
     parser.add_argument("--reference", default="hrrr", help="reference row in the native renderer table")
@@ -1367,7 +1378,8 @@ def register_cli(subparsers):
                         help="on a run folder, score this domain only, by number or frame name "
                              "(1 and d01 are the same; default: every domain); "
                              "with packaged arms, the domain they belong to (default d01)")
-    parser.add_argument("--point-arm", action="append", default=[], metavar="LABEL=DIR")
+    parser.add_argument("--point-arm", action="append", default=[], metavar="LABEL=DIR",
+                        help="a packaged arm's point extracts, LABEL=DIR; repeatable")
     parser.add_argument("--field-arm", action="append", default=[], metavar="LABEL=TEMPLATE",
                         help="NPZ path template, for example LABEL=fields/run-f{hour:02d}.npz")
     parser.add_argument("--grid", type=Path, help="native lat/lon NPZ for archived field arrays")
@@ -1379,7 +1391,8 @@ def register_cli(subparsers):
     parser.add_argument("--last-hour", type=int, default=None,
                         help="last forecast hour to score (default: 48 for packaged arms, every "
                              "finished hour of a run folder)")
-    parser.add_argument("--station-mode", choices=("observed", "error"), default="observed")
+    parser.add_argument("--station-mode", choices=("observed", "error"), default="observed",
+                        help="station dots show the observed value (default) or the forecast error")
     parser.add_argument("--timeout", type=int, default=120, help="seconds allowed for each public-source command")
     parser.add_argument("--refresh", action="store_true", help="refetch observations and regenerate receipts")
     parser.add_argument("--list-pending", action="store_true", help="print the durable verification state without fetching")

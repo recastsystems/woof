@@ -303,9 +303,9 @@ class Device(unittest.TestCase):
                     writer._published_paths = set()
                     writer._captured_paths, writer._archived_paths = [], []
                     writer._metadata_by_grid_id, writer._writers = {1: {}, 2: {}}, {}
-                    child = SimpleNamespace(state=SimpleNamespace(), cfg=SimpleNamespace(grid_id=2),
+                    child = SimpleNamespace(state=SimpleNamespace(), cfg=SimpleNamespace(grid_id=2, run=SimpleNamespace()),
                                             clock=SimpleNamespace(tick_den=10))
-                    root = SimpleNamespace(state=state, cfg=SimpleNamespace(grid_id=1),
+                    root = SimpleNamespace(state=state, cfg=SimpleNamespace(grid_id=1, run=SimpleNamespace()),
                                            clock=SimpleNamespace(tick_den=10))
                     writer.submit(child, 300, refl_field=None)
                     self.assertEqual(len(borrowed), len(drivers))

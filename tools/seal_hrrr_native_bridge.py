@@ -90,11 +90,12 @@ def main():
         line.split("\t", 1)
         for line in (args.root / "gate.txt").read_text().splitlines())
     from woof.ingest.native_extras import gate_extra_fields
-    from woof.ingest.native_supplements import (gate_optional_hybrid_fields,
+    from woof.ingest.native_supplements import (gate_leaf_water, gate_optional_hybrid_fields,
                                                  gate_optional_surface_fields)
     optional_hybrid = gate_optional_hybrid_fields(gate)
     optional_extras = gate_extra_fields(gate)
     optional_surface = gate_optional_surface_fields(gate)
+    leaf_water = gate_leaf_water(gate)
     required = {
         "status": "PASS",
         "forecast_hours": ",".join(map(str, hours)),
@@ -134,7 +135,10 @@ def main():
                                       + len(optional_surface)),
                                      ("soil", 2 + len(soil_surface_fields))):
             directory = args.root / f"{role}-f{hour:02d}"
-            files = sorted(directory.glob("*.f32le"))
+            files = sorted(path for path in directory.glob("*.f32le")
+                           if hour == hours[0] or path.stem not in leaf_water)
+            if role == "atmosphere" and hour == hours[0]:
+                expected_files += len(leaf_water)
             if len(files) != expected_files:
                 raise ValueError(
                     f"{directory} has {len(files)} payloads, expected {expected_files}")

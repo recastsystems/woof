@@ -51,7 +51,7 @@ def test_point_probability_is_the_exact_member_fraction():
     Column 1: one member above 40     -> 1/5
     Column 2: three members above 40  -> 3/5
     Column 3: every member above 40   -> 5/5
-    Column 4: every member EXACTLY 40 -> 0/5 (the test is strictly >)
+    Column 4: every member EXACTLY 40 -> 5/5 (on the limit counts)
     """
 
     stack = np.array([
@@ -62,18 +62,24 @@ def test_point_probability_is_the_exact_member_fraction():
         [[0.0, 0.0, 0.0, 50.0, 40.0]],
     ])
     probability = enprod.exceedance_probability(stack, _THRESHOLD)
-    assert_array_equal(probability, np.array([[0.0, 0.2, 0.6, 1.0, 0.0]]))
+    assert_array_equal(probability, np.array([[0.0, 0.2, 0.6, 1.0, 1.0]]))
 
 
-def test_a_threshold_equal_value_is_not_an_exceedance():
-    """``>`` and not ``>=``: the 40 dBZ product means above 40 dBZ."""
+def test_a_member_on_the_limit_counts():
+    """``>=`` and not ``>``, as in the maps the ensemble run draws itself:
+    the 40 dBZ chance is of 40 dBZ or more."""
 
     stack = np.full((5, 1, 1), _THRESHOLD)
     assert_array_equal(enprod.exceedance_probability(stack, _THRESHOLD),
-                       np.zeros((1, 1)))
-    stack[0, 0, 0] = np.nextafter(_THRESHOLD, np.inf)
+                       np.ones((1, 1)))
+    stack[0, 0, 0] = np.nextafter(np.float32(_THRESHOLD), np.float32(0.0))
     assert_array_equal(enprod.exceedance_probability(stack, _THRESHOLD),
-                       np.full((1, 1), 0.2))
+                       np.full((1, 1), 0.8))
+    # A history holds 30 C as 303.149994 K, which 64 bits put under 303.15.
+    warm = np.full((4, 1, 2), 303.15, np.float32)
+    warm[1:, 0, 1] = np.nextafter(np.float32(303.15), np.float32(0.0))
+    assert_array_equal(enprod.exceedance_probability(warm, 303.15), [[1.0, 0.25]])
+    assert_array_equal(enprod.exceedance_probability(warm, 303.15, nan_policy="refuse"), [[1.0, 0.25]])
 
 
 def test_neighborhood_probability_spreads_one_member_hit_by_the_disc():
@@ -215,13 +221,8 @@ def test_a_single_member_has_no_spread_and_says_so():
 
 
 def test_the_mean_does_not_silently_drop_a_nan_member():
-    """The objection was never masking; it was masking without saying so.
-
-    A bare ``np.nanmean`` averages a different member count at every grid
-    point and never reports which -- that is what made propagating the NaN
-    the better of the two implicit choices.  The policy is neither: the
-    mean is over the finite members AND the count it used is published,
-    which is what ``missingness_report`` and the panel caption are for.
+    """A mean of four members is not the mean of five: the cell is empty, as
+    in the maps the ensemble run draws itself, and the caption counts it.
     ``--nan-policy refuse`` is the fail-closed alternative.
     """
 
@@ -229,15 +230,17 @@ def test_the_mean_does_not_silently_drop_a_nan_member():
     stack[2, 0, 1] = np.nan
     mean = enprod.ensemble_mean(stack)
     assert mean[0, 0] == 1.0
-    assert mean[0, 1] == 1.0, "four finite members still average to 1.0"
+    assert np.isnan(mean[0, 1])
 
     report = enprod.missingness_report(stack, member_numbers=[1, 2, 3, 4, 5])
     assert report["nonfinite_values"] == 1
     assert report["members_affected"] == [3]
     assert report["min_finite_members"] == 4
     assert report["fully_missing_points"] == 0
+    assert report["partly_missing_points"] == 1
     caption = enprod.coverage_caption(report)
     assert "member(s) 3" in caption and "min 4 of 5" in caption
+    assert "1 point(s) blank" in caption
 
     with pytest.raises(enprod.EnsembleRefusal, match="non-finite"):
         enprod.ensemble_mean(stack, nan_policy="refuse")
@@ -267,16 +270,21 @@ def _pooled_reference(stack):
 def test_pmm_values_are_exactly_the_pooled_member_distribution():
     rng = np.random.default_rng(11)
     stack = rng.gamma(2.0, 12.0, (5, 9, 11))
-    pmm = enprod.probability_matched_mean(stack)
+    pmm = enprod.probability_matched_mean(stack, tie_rule="flat-index")
     assert_array_equal(np.sort(pmm.reshape(-1))[::-1],
                        _pooled_reference(stack))
+    # The maps' form gives a point no more than its strongest member there
+    # and no less than its weakest, as the ensemble run's own maps do.
+    held = np.clip(pmm, stack.min(axis=0), stack.max(axis=0))
+    assert (held != pmm).any()
+    assert_array_equal(enprod.probability_matched_mean(stack), held)
 
 
 def test_pmm_carries_the_mean_pattern_rank_for_rank():
     rng = np.random.default_rng(12)
     stack = rng.gamma(2.0, 12.0, (5, 9, 11))
     mean = stack.mean(axis=0)
-    pmm = enprod.probability_matched_mean(stack)
+    pmm = enprod.probability_matched_mean(stack, tie_rule="flat-index")
     order = np.argsort(-mean.reshape(-1), kind="stable")
     # Walking the grid in the MEAN's descending order must walk the PMM
     # in descending order too: same pattern, remapped amplitudes.
@@ -298,18 +306,21 @@ def test_pmm_restores_the_peak_a_plain_mean_smears_away():
     mean = enprod.ensemble_mean(grid)
     pmm = enprod.probability_matched_mean(grid)
     assert mean.max() == 30.0
-    assert pmm.max() == 60.0
+    # The two peaks of the mean are equal and share the pooled 60 and 60.
+    assert pmm[0, 3] == pmm[0, 5] == 30.0
     assert pmm.sum() == pytest.approx(60.0)
 
 
 def test_pmm_is_deterministic_when_the_mean_has_ties():
     stack = np.zeros((5, 2, 3))
     stack[0] = [[5.0, 5.0, 5.0], [5.0, 5.0, 5.0]]
-    first = enprod.probability_matched_mean(stack)
-    second = enprod.probability_matched_mean(stack.copy())
+    first = enprod.probability_matched_mean(stack, tie_rule="flat-index")
+    second = enprod.probability_matched_mean(stack.copy(), tie_rule="flat-index")
     assert_array_equal(first, second)
     assert_array_equal(np.sort(first.reshape(-1))[::-1],
                        _pooled_reference(stack))
+    # The default shares the ties out, as the ensemble run's own maps do.
+    assert len(np.unique(enprod.probability_matched_mean(stack))) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -356,7 +367,7 @@ def test_the_ensemble_max_is_a_named_product_end_to_end():
         [[np.inf, -7.0, np.nan]],
     ])
     out = enprod.ensemble_max(stack)
-    assert out[0, 0] == 10.0
+    assert np.isnan(out[0, 0]), "two members have no value there"
     assert out[0, 1] == -2.0
     assert np.isnan(out[0, 2])
     with pytest.raises(enprod.EnsembleRefusal):
@@ -415,12 +426,19 @@ def test_the_stamp_is_read_at_call_time_not_import_time(monkeypatch):
     assert "v9.9.9-probe ensemble" in enprod.EXPERIMENTAL_STAMP
 
 
-def test_a_neighborhood_radius_needs_a_declared_grid_spacing():
-    assert enprod.radius_in_cells(5.0, 1000.0) == 5.0
-    assert enprod.radius_in_cells(5.0, 250.0) == 20.0
-    assert enprod.radius_in_cells(0.0, None) == 0.0
-    with pytest.raises(enprod.EnsembleRefusal, match="no usable DX"):
-        enprod.radius_in_cells(5.0, None)
+def test_a_neighborhood_radius_counts_the_cells_of_the_whole_grid():
+    """The ensemble run's own rule (woof.ensemble.pool.lattice_spacing_m)."""
+    from woof.ensemble.pool import lattice_spacing_m
+
+    y, x = np.mgrid[0:31, 0:41]
+    lat, lon = 35.6 + 0.02698 * y, -98.0 + 0.0333 * x
+    cells = enprod.radius_in_cells(40.0, lat, lon)
+    assert cells == pytest.approx(40.0 / 3.0, rel=2e-3)
+    assert cells == 40.0 * 1000.0 / lattice_spacing_m(lat, lon)
+    assert enprod.radius_in_cells(0.0, None, None) == 0.0
+    lat, lon = -89.75 + 0.5 * y, 0.5 * x
+    with pytest.raises(enprod.EnsembleRefusal, match="cells of one grid spacing"):
+        enprod.radius_in_cells(40.0, lat, lon)
 
 
 # ---------------------------------------------------------------------------
@@ -630,8 +648,9 @@ def test_the_suite_writes_exactly_the_expected_filenames(ensemble_root,
     produced = sorted(p.name for p in render_layout.iter_rendered(out))
     assert produced == sorted(
         f"refl-{token}_d02-3km_{_STAMPS[0]}.png"
-        for token in ("ens-max", "ens-mean", "ens-spread", "ens-p40dbz",
-                      "ens-p40dbz-r5km", "ens-paintball40dbz", "ens-pmm"))
+        for token in ("ens-mean", "ens-spread", "ens-p40dbz",
+                      "ens-p40dbz-r5km", "ens-paintball40dbz", "ens-pmm",
+                      "ens-max"))
     for png in render_layout.iter_rendered(out):
         assert png.stat().st_size > 5_000, png.name
 
@@ -1018,16 +1037,16 @@ def test_the_field_vocabulary_is_the_engines(tmp_path, monkeypatch):
     monkeypatch.setattr(
         rustwx_lanes, "list_ensemble_fields",
         lambda engine: {"t2": {"title": "2 m temperature", "units": "K",
-                               "default_threshold": 303.0, "unit_slug": "k"}})
+                               "default_threshold": 303.15, "unit_slug": "k"}})
     seen: dict = {}
     _staged_engine(monkeypatch, seen, products=("prob",))
     rc = cli.main(["enprod", str(_bare_ensemble(tmp_path)), "--field", "t2",
                    "--products", "prob", "--out", str(tmp_path / "png"),
                    "--engine", "rust"])
     assert rc == 0
-    assert seen["threshold"] == 303.0
+    assert seen["threshold"] == 303.15
     delivered = render_layout.iter_rendered(tmp_path / "png")
-    assert any("p303k" in path.name for path in delivered), \
+    assert any("p303p15k" in path.name for path in delivered), \
         [path.name for path in delivered]
 
 
@@ -1119,3 +1138,39 @@ def test_two_panels_of_one_product_do_not_collide_on_one_delivered_name(
     delivered = render_layout.iter_rendered(out)
     assert len(delivered) == 2
     assert len({path.name for path in delivered}) == 2
+
+
+def test_the_plain_python_chance_map_shows_one_member_of_sixteen(tmp_path, monkeypatch):
+    """Its first class began at 10 %, so what one member of 12 or 16 had was left clear like a chance of zero."""
+    pytest.importorskip("matplotlib")
+    import matplotlib
+    matplotlib.use("Agg", force=True)
+    import matplotlib.pyplot as plt
+    from woof.da import enprod
+    stack = np.zeros((16, 6, 6))
+    stack[0, 2, 3] = 50.0
+    stack[:, 4, 4] = 50.0
+    lat, lon = np.meshgrid(np.linspace(30, 31, 6), np.linspace(-90, -89, 6), indexing="ij")
+    seen = []
+    monkeypatch.setattr(enprod, "_finish", lambda fig, axis, mesh, **words: seen.append((mesh, words)))
+    enprod.render_probability(stack, enprod.FIELDS["refl"], threshold=40.0, radius_km=0.0, radius_cells=0.0, lat=lat,
+                              lon=lon, plt=plt, context="", out_png=tmp_path / "chance.png", dpi=72)
+    mesh, words = seen[0]
+    colours = mesh.to_rgba(np.array([0.0, 1 / 16, 0.3, 0.7, 0.9, 1.0]))
+    assert colours[0][3] == 0.0 and colours[1][3] == 1.0, "one member of sixteen is a chance, and none is not"
+    ladder = [tuple(mesh.cmap(k)) for k in range(mesh.cmap.N)]
+    assert [ladder.index(tuple(c)) for c in colours[1:]] == [0, 3, 7, 9, 9]
+    assert min(words["ticks"]) == 0.1
+
+
+def test_a_largest_value_is_called_max_once(tmp_path, monkeypatch):
+    from woof.da import enprod
+    titles = []
+    monkeypatch.setattr(enprod, "_figure", lambda *a: (None, None))
+    monkeypatch.setattr(enprod, "_shaded_mesh", lambda *a: (None, None))
+    monkeypatch.setattr(enprod, "_finish", lambda *a, title, **k: titles.append(title.splitlines()[0]))
+    from types import SimpleNamespace
+    for field in ("uh", "refl"):
+        enprod.render_max(np.zeros((2, 3, 3)), enprod.FIELDS[field], lat=None, lon=None,
+                          plt=SimpleNamespace(close=lambda fig: None), context="", out_png=tmp_path / "x.png", dpi=72)
+    assert titles == ["ensemble max 2-5 km updraft helicity since the last output", "ensemble max composite reflectivity"]

@@ -136,6 +136,36 @@ def test_every_shipped_profile_answers_its_own_implicit_switches():
     assert empty["moist_cq"] is True
 
 
+def test_every_named_suite_and_a_plain_file_have_an_open_top():
+    """WRF's model top is open unless told otherwise, and so is NOAA's HRRR.
+
+    22 of the 51 named suites, the 3 km default among them, and a file that
+    says nothing sealed it (w = 0 at the top) until 3.0.20.
+    """
+
+    assert _cfg().top_lid is False
+    sealed = [profile for profile in SINGLE_DOMAIN_PHYSICS_PROFILES
+              if single_domain_runtime_switches(profile)["top_lid"]]
+    assert sealed == []
+
+
+@pytest.mark.parametrize("lid", [True, False])
+def test_a_file_with_its_own_lid_is_still_the_suite_it_names(lid):
+    """Files written before 3.0.20 state ``top_lid = true`` beside the 3 km
+    default suite: they keep the lid and the suite's name."""
+
+    from woof.physics_compat import (
+        identify_single_domain_profile, validate_single_domain_physics_profile)
+
+    suite = "thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1"
+    settings = {**single_domain_runtime_switches(suite), "top_lid": lid}
+    cfg = _cfg(**settings)
+    assert identify_single_domain_profile(cfg) == suite
+    assert validate_single_domain_physics_profile(suite, config=cfg)
+    assert identify_single_domain_profile(
+        replace(cfg, epssm=0.9)) is None
+
+
 @pytest.mark.parametrize("mp,sfclay,expected_cq,matched", [
     (8, 1, True, False),
     (8, 91, True, True),
@@ -339,24 +369,15 @@ def test_rrtmg_compatibility_token_is_explicit_and_pair_bound():
         validate_run_config(_cfg(wrf_rrtmg_compatibility="approximate"))
 
 
-def test_rrtmg_adapter_rejects_cloud_coupling_off():
-    """The refusal stands, and it names an EVIDENCE gap, not a physics one.
+def test_rrtmg_admits_cloud_coupling_off():
+    """icloud = 0 (WRF's no cloud effect on radiation) loads on the 4/4 pair.
 
-    The old assertion matched "always on", the phrase that made this an
-    option-envelope policy: icloud is WRF's clear-sky switch, woof
-    honours it on the 1/1 pair, and the legacy preparation carries both
-    of its arms.  What the 4/4 pair lacks is a recorded oracle case at
-    icloud=0, so the message has to say which kind of gap it is and where
-    the switch does work -- otherwise the next reader reads "not
-    implemented" and deletes a refusal that is protecting a receipt.
+    THE BREAKAGE (3.0.19): it was refused with a paragraph about oracle cases, while the legacy
+    preparation carries WRF's icloud = 0 arms, and the advice ("icloud=1 or 2") left out icloud = 3.
+    Both 4/4 implementations now hand their optics no cloud (tests/test_icloud0_radiation_gpu.py).
     """
 
-    with pytest.raises(ValueError) as caught:
-        validate_run_config(_cfg(ra_physics=4, icloud=0))
-    message = str(caught.value)
-    assert "evidence gap" in message
-    assert "oracle case at icloud=0" in message
-    assert "ra_lw_physics=1" in message and "ra_sw_physics=1" in message
+    validate_run_config(_cfg(ra_physics=4, icloud=0))
 
 
 def test_current_noah_contract_rejects_non_four_layer_state():

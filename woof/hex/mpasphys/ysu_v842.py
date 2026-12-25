@@ -2744,8 +2744,9 @@ def _kernels(device_math_header: str, device_id: int, mmm_version: str = "a4baf7
             binary = validated_cuda_binary(Path(artifact), device_math_header,
                                            _compilation_target(device_id, xp=cp), mmm_version)
         else:
+            from .binary32_source import default_text
             binary, _ = compiler.compile_using_nvrtc(
-                cuda_source(device_math_header, mmm_version), options=_hex_numerics.options(COMPILER_OPTIONS),
+                default_text(cuda_source(device_math_header, mmm_version)), options=_hex_numerics.options(COMPILER_OPTIONS),
                 cache_in_memory=True)
         module = function.Module()
         module.load(binary)
@@ -2995,14 +2996,20 @@ def driver_pbl(carriers: Mapping[str, Any], *, diag_physics: Mapping[str, Any],
                sfc_input: Mapping[str, Any], tend_physics: Mapping[str, Any],
                constants: Mapping[str, float], dt: float,
                config_ysu_pblmix: bool, f_qc: bool, f_qi: bool,
-               device_math_header: str, mmm_version: str = "a4baf7f") -> dict[str, Any]:
-    """MPAS v8.4.2 mpas_atmphys_driver_pbl.F:805-852."""
+               device_math_header: str, mmm_version: str = "a4baf7f",
+               corrections: frozenset = frozenset()) -> dict[str, Any]:
+    """MPAS v8.4.2 mpas_atmphys_driver_pbl.F:805-852, with the run's PB1 and PB2 (pbl_budget_v842)."""
+    from . import pbl_budget_v842 as budget
     state = pbl_from_MPAS(carriers, diag_physics=diag_physics,
                           sfc_input=sfc_input, tend_physics=tend_physics,
                           device_math_header=device_math_header, mmm_version=mmm_version)
+    if budget.LAND_HEAT in corrections:
+        state["hfx"] = budget.land_heat_flux(state["hfx"], state["xland"], state["psfc"])
     result = ysu(state, constants, dt=dt, flag_qc=f_qc, flag_qi=f_qi,
                  ysu_topdown_pblmix=int(config_ysu_pblmix), flag_bep=False,
                  device_math_header=device_math_header, mmm_version=mmm_version)
+    if budget.COLUMN_WATER in corrections:
+        budget.dry_mass_rates(state["qv3d"], (result[name] for name in ("rqvblten", "rqcblten", "rqiblten")))
     pbl_to_MPAS(result, diag_physics=diag_physics, tend_physics=tend_physics)
     return result
 
@@ -3033,7 +3040,7 @@ def launch_slot(call: Any) -> dict[str, Any]:
         f_qc=bool(pools["scalar_state"]["f_qc"]),
         f_qi=bool(pools["scalar_state"]["f_qi"]),
         device_math_header=shared_device_math_header(),
-        mmm_version=of(call)["mmm_version"])
+        mmm_version=of(call)["mmm_version"], corrections=frozenset(getattr(call, "corrections", ())))
 
 
 def register(registry: Any, *, get_carriers: Any, device_math_header: str) -> None:
@@ -3049,7 +3056,7 @@ def register(registry: Any, *, get_carriers: Any, device_math_header: str) -> No
         return driver_pbl(**get_carriers(call), dt=call.dt,
                           config_ysu_pblmix=call.options["config_ysu_pblmix"],
                           device_math_header=device_math_header,
-                          mmm_version=of(call)["mmm_version"])
+                          mmm_version=of(call)["mmm_version"], corrections=frozenset(getattr(call, "corrections", ())))
 
     registry.register(SLOT, SCHEME, BACKEND, invoke)
 

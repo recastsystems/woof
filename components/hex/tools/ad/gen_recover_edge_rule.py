@@ -34,8 +34,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-GENERATED = ROOT / "src" / "hexcore" / "ad" / "compiled" / "kernels" / "generated"
-FORWARD = ROOT / "src" / "hexcore" / "cuda_horizontal.py"
+GENERATED = ROOT.parents[1] / "woof" / "hex" / "ad" / "compiled" / "kernels" / "generated"
+FORWARD = ROOT.parents[1] / "woof" / "hex" / "cuda_horizontal.py"
 KERNEL = "recover_edge_f32"
 STEM = "mpas_recover_edge"
 FILES = (f"{STEM}_tl.cu", f"{STEM}_ad.cu", f"{STEM}_ad_meta.json")

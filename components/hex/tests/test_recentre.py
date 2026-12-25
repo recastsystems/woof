@@ -92,9 +92,18 @@ def test_global_mesh_is_centred_on_the_analysis_with_the_members_spread(tmp_path
         result = [read(p, name) for p in out]
         source = [read(p, name) for p in xs]
         assert np.allclose(sum(result) / 3, read(a, name), rtol=0, atol=1e-4 * max(1, abs(read(a, name)).max()))
-        assert np.allclose(result[2] - result[0], source[2] - source[0], rtol=0, atol=1e-3)
+        kept = np.ones_like(result[0]) if name != "w" else updraft_share(xs, a)
+        assert np.allclose(result[2] - result[0], kept * (source[2] - source[0]), rtol=0, atol=1e-3)
     assert facts["spread_before"]["theta"] == pytest.approx(facts["spread_after"]["theta"], rel=1e-5)
     assert read(out[0], "relhum").tolist() == read(a, "relhum").tolist()      # not a table row: the analysis's
+
+
+def updraft_share(paths, analysis):
+    """What is kept of the members' vertical-wind departures: no result over 1 m/s past what one of the starts has."""
+    a, xs = read(analysis, "w"), np.stack([read(path, "w") for path in paths])
+    step = xs - xs.mean(axis=0)
+    top, low = np.maximum(a, xs.max(axis=0)) + 1.0 - a, a - np.minimum(a, xs.min(axis=0)) + 1.0
+    return np.minimum(1.0, np.min(np.where(step > 0, top, low) / np.maximum(np.abs(step), 1e-30), axis=0))
 
 
 def reference(paths, analysis, humidity):
@@ -112,11 +121,15 @@ def reference(paths, analysis, humidity):
         for row, path in zip(rows, paths):
             if name in logged:
                 member = np.maximum(read(path, name), 0.0)
-                ratio = np.divide(member, mean, out=np.ones_like(member), where=mean > 0)
+                lean = 0.0 if name == "qv" else np.maximum(read(analysis, name), 0.0)      # cloud: not all to one member
+                ratio = np.divide(member + lean, mean + lean, out=np.ones_like(member), where=mean + lean > 0)
                 row[name] = (np.maximum(read(analysis, name), 0.0) * ratio).astype(np.float32)
             else:
                 with Dataset(analysis) as base, Dataset(path) as ds:
                     value = np.asarray(base[name][:]).astype(np.float64) + np.asarray(ds[name][:]) - mean
+                if name == "w":
+                    share = updraft_share(paths, analysis)
+                    value = np.where(share < 1.0, read(analysis, name) + share * (read(path, name) - mean), value)
                 row[name] = value.astype(np.float32)
     return rows
 
@@ -130,7 +143,8 @@ def test_global_door_recenter_is_the_numpy_referee_word_for_word(tmp_path, humid
     for row, path in zip(reference(xs, a, humidity), got):
         with Dataset(path) as ds:
             for name, value in row.items():
-                assert np.array_equal(np.asarray(ds[name][:]), value), name
+                same = np.array_equal if name != "w" else (lambda x, y: np.allclose(x, y, rtol=0, atol=1e-6))
+                assert same(np.asarray(ds[name][:]), value), name
 
 
 def test_rim_taper_and_first_boundary_frame(tmp_path):
@@ -413,3 +427,70 @@ def test_a_refused_ensemble_recentre_leaves_no_partial_files_and_the_starts_as_t
         recentre_ensemble(run, a, humidity="specific", note=lambda line: None)
     assert sorted(p.name for p in run.rglob("*partial*")) == []
     assert {row["key"]: hashlib.sha256(Path(row["init"]).read_bytes()).hexdigest() for row in rows} == before
+
+
+def _rain(path, qr, w=0.0, *, nr=None, snow=0.0):
+    """A small start whose cells hold the rain (g/kg), updraft (m/s) and snow on the ground asked for."""
+    state(path, offset=0.0, rim=False)
+    with Dataset(path, "r+") as ds:
+        cell3 = ("Time", "nCells", "nVertLevels")
+        ds.createVariable("qr", "f4", cell3)[0] = np.asarray(qr, dtype=float).reshape(-1, 1) * np.ones(LEVELS) * 1e-3
+        ds.createVariable("nr", "f4", cell3)[0] = np.asarray(qr if nr is None else nr,
+                                                             dtype=float).reshape(-1, 1) * np.ones(LEVELS) * 1e3
+        ds.createVariable("snow", "f4", ("Time", "nCells"))[0] = np.asarray(qr, dtype=float) + snow
+        ds["w"][0] = np.asarray(w, dtype=float).reshape(-1, 1) * np.ones(LEVELS + 1)
+    return Path(path)
+
+
+def test_the_analysis_rain_is_not_piled_into_the_one_member_that_had_some(tmp_path):
+    # THE BREAKAGE: 2 g/kg in the analysis and rain in one member of eight gave that member 16 and the others none, a
+    # trace of 1e-9 g/kg included. By hand: 2 x (x + 2) / (mean + 2).
+    cases = [  # analysis, the eight members, what each then has
+        (2.0, [3, 0, 0, 0, 0, 0, 0, 0], [2 * 5 / 2.375] + [2 * 2 / 2.375] * 7),
+        (2.0, [1e-9, 0, 0, 0, 0, 0, 0, 0], [2.0] * 8),
+        (2.0, [0] * 8, [2.0] * 8),
+        (2.0, [3, 3, 3, 3, 0, 0, 0, 0], [2 * 5 / 3.5] * 4 + [2 * 2 / 3.5] * 4),
+        (0.0, [3, 3, 3, 3, 3, 3, 3, 0], [0.0] * 8)]
+    column = lambda pick: [pick(case) for case in cases] + [0.0] * (CELLS - len(cases))  # noqa: E731
+    analysis = _rain(tmp_path / "a.nc", column(lambda case: case[0]))
+    xs = [_rain(tmp_path / f"x{i}.nc", column(lambda case: case[1][i])) for i in range(8)]
+    out = [tmp_path / f"o{i}.nc" for i in range(8)]
+    recentre_files(xs, analysis, out, humidity="relative")
+    for name, unit in (("qr", 1e3), ("nr", 1e-3), ("snow", 1.0)):
+        got = np.stack([read(p, name).reshape(CELLS, -1)[:, 0] for p in out], axis=1) * unit
+        for number, case in enumerate(cases):
+            assert np.allclose(got[number], case[2], rtol=1e-5), (name, number)
+            assert got[number].mean() == pytest.approx(case[0], rel=1e-5)
+
+
+def test_two_storms_at_one_place_do_not_add_their_updrafts(tmp_path):
+    # THE BREAKAGE (Florida, 20 Aug 2026): 25 m/s in the analysis and 30 in a member became 48.
+    quiet = [0.3, -0.2, 0.1, 0.0]
+    analysis = _rain(tmp_path / "a.nc", [0] * CELLS, w=[25.0, -12.0, 0.4, 0.0, 0, 0, 0, 0])
+    xs = [_rain(tmp_path / f"x{i}.nc", [0] * CELLS,
+                w=[30.0 if i == 0 else 0.0, -15.0 if i == 0 else 0.0, quiet[i], quiet[i], 0, 0, 0, 0]) for i in range(4)]
+    out = [tmp_path / f"o{i}.nc" for i in range(4)]
+    recentre_files(xs, analysis, out)
+    w = np.stack([read(p, "w")[0, :, 0] for p in out])
+    assert np.allclose(w.mean(axis=0)[:4], [25.0, -12.0, 0.4, 0.0], atol=1e-5)     # the mean is still the analysis
+    assert w[:, 0].max() <= 31.0 + 1e-4 and w[:, 1].min() >= -16.0 - 1e-4 and w[0, 0] > w[1, 0]
+    # Quiet air is moved as before, to the last bit.
+    mean = np.mean([np.float64(np.float32(v)) for v in quiet])
+    assert np.array_equal(w[:, 2].astype("f4"), [np.float32(np.float64(np.float32(0.4)) + np.float64(np.float32(v)) - mean)
+                                                 for v in quiet])
+
+
+def test_an_edge_file_takes_the_amount_of_rain_the_start_took_not_its_factor(tmp_path):
+    # THE BREAKAGE: 1e-9 kg/kg in the start and 0.01 g/kg in an edge file of another model gave 10 kg of rain per kg.
+    xs = [_rain(tmp_path / f"x{i}.nc", [1e-6] * CELLS) for i in range(2)]
+    with Dataset(xs[1], "r+") as ds:
+        ds["theta"][:] = ds["theta"][:] + 1.0
+    analysis = _rain(tmp_path / "a.nc", [1.0] * CELLS)
+    frames = []
+    for i, x in enumerate(xs):
+        frames.append(frame(tmp_path / f"lbc{i}.nc", x))
+        with Dataset(frames[-1], "r+") as ds:
+            ds.createVariable("lbc_qr", "f4", ("Time", "nCells", "nVertLevels"))[:] = 1e-5
+    out, fout = [tmp_path / f"o{i}.nc" for i in range(2)], [tmp_path / f"f{i}.nc" for i in range(2)]
+    recentre_files(xs, analysis, out, lbc_frames=list(zip(frames, fout)))
+    assert np.allclose(read(fout[0], "lbc_qr"), 1e-5 + 1e-3, rtol=1e-4)

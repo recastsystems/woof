@@ -19,6 +19,7 @@ import numpy as np
 from ..config import parse_fortran_namelist
 from ..host_parallel import threads as host_copy_threads
 from .driver_v842 import DriverConfig
+from .option_words import check_namelist_names
 
 _ENTITY = {"nCells", "nEdges", "nVertices"}
 
@@ -152,6 +153,20 @@ class MissingInputDimensions(KeyError, ValueError):
         return "the run's files carry no Registry dimension " + "; ".join(parts)
 
 
+def suite_registry(source: Path, config: DriverConfig) -> ET.Element:
+    """The Registry a run of ``config`` reads: the suite's own file, with what its selection adds."""
+    root = ET.fromstring(registry_text(source / "src/core_atmosphere/Registry.xml"))
+    prepare = getattr(config, 'native_registry_prepare', None)
+    if prepare is not None:
+        from importlib import import_module
+        module, operation = prepare.split(':', 1)
+        getattr(import_module(module), operation)(root)
+    # MPAS-Model PR #1409 (elvmax, config_gwdo_factor/_nonhyd) only when the run selects bl_kim_gwdo.
+    from .kim_gwdo_2026 import prepare_registry as _kim_registry
+    _kim_registry(root, config)
+    return root
+
+
 class RegistryLayout:
     """Complete active field metadata; Registry.xml:1360-4020."""
 
@@ -159,15 +174,7 @@ class RegistryLayout:
     def __init__(self, source: Path, config: DriverConfig, namelist: str,
                  dimensions: Mapping[str, int]):
         self.source = source
-        self.root = ET.fromstring(registry_text(source / "src/core_atmosphere/Registry.xml"))
-        prepare = getattr(config, 'native_registry_prepare', None)
-        if prepare is not None:
-            from importlib import import_module
-            module, operation = prepare.split(':', 1)
-            getattr(import_module(module), operation)(self.root)
-        # MPAS-Model PR #1409 (elvmax, config_gwdo_factor/_nonhyd) only when the run selects bl_kim_gwdo.
-        from .kim_gwdo_2026 import prepare_registry as _kim_registry
-        _kim_registry(self.root, config)
+        self.root = suite_registry(source, config)
         self.configs = {}
         self.config_kinds = {}
         for option in self.root.findall(".//nml_option"):
@@ -182,7 +189,9 @@ class RegistryLayout:
         # Fortran names ignore case; retain Registry spelling for pool lookup.
         # Registry.xml:424 and mpas_atm_core_interface.F:143-155.
         canonical = {key.casefold(): key for key in self.config_kinds}
-        for group, options in parse_fortran_namelist(namelist).items():
+        supplied = parse_fortran_namelist(namelist)
+        check_namelist_names(self.root, supplied)
+        for group, options in supplied.items():
             if group != "hex_mpasphys":
                 self.configs.update({canonical.get(key.casefold(), key): value
                                      for key, value in options.items()})

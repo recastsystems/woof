@@ -668,6 +668,12 @@ mod tests {
         assert!(parse_time("04/10/2026 12:00:00").is_err());
     }
     #[test]
+    fn the_default_station_quantities_cover_every_temperature_the_air_has() {
+        for q in super::default_station_quantities() {
+            assert!(q.quantity == "wind_speed_10m" || q.minimum < 183.95, "{} starts at {}", q.quantity, q.minimum);
+        }
+    }
+    #[test]
     fn target_outside_source_lattice_never_becomes_a_valid_dry_negative() {
         use crate::verification_io::GridData;
         let source = GridData {

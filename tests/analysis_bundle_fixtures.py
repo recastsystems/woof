@@ -12,6 +12,8 @@ from pathlib import Path
 import netCDF4
 import numpy as np
 
+from woof.core.constants import RVOVRD
+
 VALID = "2022-06-13_23:00:00"
 
 
@@ -29,7 +31,8 @@ def _coordinate(nz: int):
 def write_wrf_state(path: Path, *, nz: int = 4, ny: int = 6, nx: int = 7, valid: str = VALID,
                     fmt: str = "NETCDF3_64BIT_OFFSET", theta_offset: float = 0.0,
                     qv_scale: float = 1.0, mu_offset: float = 0.0, hgt_offset: float = 0.0,
-                    xlat_offset: float = 0.0, znw_top: float = 0.0, extra: dict | None = None) -> Path:
+                    xlat_offset: float = 0.0, znw_top: float = 0.0, extra: dict | None = None,
+                    use_theta_m: int = 0) -> Path:
     """Write one WRF-form state; the keyword offsets make related states (an analysis, a
     background, another grid)."""
 
@@ -83,6 +86,8 @@ def write_wrf_state(path: Path, *, nz: int = 4, ny: int = 6, nx: int = 7, valid:
         "C3F": (("bottom_top_stag",), znw), "C4F": (("bottom_top_stag",), np.zeros(nz + 1)),
         "P_TOP": ((), np.asarray(p_top)),
     }
+    if use_theta_m:
+        fields["THM"] = (("bottom_top", "south_north", "west_east"), (t + 300.0) * (1.0 + RVOVRD * qv) - 300.0)
     for name, value in (extra or {}).items():
         fields[name] = value
     with netCDF4.Dataset(path, "w", format=fmt) as dataset:
@@ -101,7 +106,7 @@ def write_wrf_state(path: Path, *, nz: int = 4, ny: int = 6, nx: int = 7, valid:
             "MAP_PROJ": np.int32(1), "TRUELAT1": np.float32(30.0), "TRUELAT2": np.float32(60.0),
             "STAND_LON": np.float32(-97.0), "MOAD_CEN_LAT": np.float32(35.0), "CEN_LAT": np.float32(35.25),
             "CEN_LON": np.float32(-96.7), "HYBRID_OPT": np.int32(2), "ETAC": np.float32(0.2),
-            "USE_THETA_M": np.int32(0), "GRID_ID": np.int32(1)})
+            "USE_THETA_M": np.int32(use_theta_m), "GRID_ID": np.int32(1)})
     return path
 
 

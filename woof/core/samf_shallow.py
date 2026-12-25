@@ -245,7 +245,10 @@ def step_wrf_slot(driver, atmosphere, state, cfg):
     flat = lambda x: cp.ascontiguousarray(x, dtype=cp.float64).reshape(-1)
     t = col(a["temperature"])
     qv = col(a["qv"])
-    q = qv / (1.0 + qv)
+    # The scheme works on fractions of the layer's moist mass, m_dry*(1+qv), and holds that mass for the step, so
+    # a fraction's change times (1+qv) is the change of the mixing ratio on the dry air, which physics leaves alone.
+    frame = 1.0 + qv
+    q = qv / frame
     pi = col(a["p_interface"])
     dz = col(a["dz"])
     zmid = cp.cumsum(dz, axis=0) - 0.5 * dz
@@ -260,8 +263,8 @@ def step_wrf_slot(driver, atmosphere, state, cfg):
     tkeh[nz - 1] = tke[nz - 1]
     qtr = cp.zeros((9, nz, ncol))
     if a.get("qi") is not None:
-        qtr[0] = col(a["qi"])
-    qtr[1] = col(a["qc"])
+        qtr[0] = col(a["qi"]) / frame
+    qtr[1] = col(a["qc"]) / frame
     qtr[2] = tke
     msft = cp.broadcast_to(cp.asarray(state.msft, dtype=cp.float64), state.p.shape[1:])
     garea = flat((float(cfg.dx) / msft) * (float(cfg.dy) / msft))
@@ -284,12 +287,11 @@ def step_wrf_slot(driver, atmosphere, state, cfg):
     dt32 = a["temperature"].dtype
     back = lambda x: cp.ascontiguousarray(x.reshape(shape), dtype=dt32)
     exner = col(a["exner"])
-    rqv = out["ten_q1"] / ((1.0 - q) * (1.0 - q))
     driver.shallow_tendencies = couple_column_tendencies(
         state, cfg, ru=back(out["ten_u"]), rv=back(out["ten_v"]),
-        rtheta=back(out["ten_t"] / exner), rqv=back(rqv),
-        rqc=back(out["dqtr"][1]) if getattr(state, "qc", None) is not None else None,
-        rqi=back(out["dqtr"][0]) if getattr(state, "qi", None) is not None else None)
+        rtheta=back(out["ten_t"] / exner), rqv=back(out["ten_q1"] * frame),
+        rqc=back(out["dqtr"][1] * frame) if getattr(state, "qc", None) is not None else None,
+        rqi=back(out["dqtr"][0] * frame) if getattr(state, "qi", None) is not None else None)
     increment = cp.ascontiguousarray((out["rn"] * 1000.0).reshape(shape[1:]), dtype=dt32)
     f["rainsh"] += increment
     driver._pending_rainbl += cp.maximum(increment, dt32.type(0.0))

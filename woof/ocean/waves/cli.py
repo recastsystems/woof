@@ -21,7 +21,7 @@ def register_ocean_cli(commands):
     parser=commands.add_parser("waves",help="spectral waves from prepared inputs")
     sub=parser.add_subparsers(dest="waves_command",required=True)
     run_parser=sub.add_parser("run",help="run a prepared spectral wave configuration")
-    run_parser.add_argument("config",type=Path)
+    run_parser.add_argument("config",type=Path, help="the wave run configuration")
     run_parser.set_defaults(func=lambda args:run(args.config))
     return sub
 

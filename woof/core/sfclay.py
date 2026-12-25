@@ -24,11 +24,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import cupy as cp
 import numpy as np
 
 from woof.core.kernels import get_kernel
-from woof.core.state import DTYPE
+# CuPy, or None on a machine without it (woof.core.state): planning a physics selection imports this module and
+# touches no card, so CuPy is needed only where the card is used.
+from woof.core.state import DTYPE, cp
 
 
 from woof.core.physics_inventory import SFCLAY_OUTPUTS  # noqa: F401  (one home; re-exported here)
@@ -184,7 +185,7 @@ def sfclay(u, v, t, qv, p, dz8w, psfc, tsk, znt, pblh, mavail, xland,
            *, option: int = 91, qsfc=None, zol=None, ust=None, ustm=None,
            mol=None, hfx=None, qfx=None, lakemask=None, dx: float = 1000.0,
            isfflx: bool = True, isftcflx: int = 0,
-           iz0tlnd: int = 0, varf=None,
+           iz0tlnd: int = 0, dx_field=None, varf=None,
            tofd_factor: float = TOFD_FACTOR_DEFAULT) -> SFClayResult:
     """Run one WRF MM5 surface-layer call and return FP32 device fields.
 
@@ -219,7 +220,7 @@ def sfclay(u, v, t, qv, p, dz8w, psfc, tsk, znt, pblh, mavail, xland,
                               mol=mol_a, hfx=hfx_a, qfx=qfx_a, qsfc=qsfc_a,
                               zol=zol_a)
     varf_a = None if varf is None else _surface_array(varf, shape, "varf")
-    launch_sfclay(*base, lake, result, option=option, dx=dx,
+    launch_sfclay(*base, lake, result, option=option, dx=dx, dx_field=dx_field,
                    isfflx=isfflx, isftcflx=isftcflx, iz0tlnd=iz0tlnd,
                    varf=varf_a, tofd_factor=tofd_factor)
     return result

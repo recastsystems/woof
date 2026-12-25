@@ -722,11 +722,10 @@ def test_check_advises_on_two_way_before_the_tree_refuses_it():
     assert "BOTH routes" in FEEDBACK_TWO_WAY_ADVISORY
     assert "refuses it at preparation" not in FEEDBACK_TWO_WAY_ADVISORY
     assert "experimental" in FEEDBACK_TWO_WAY_ADVISORY
-    # ...and it names all three shapes the coupler refuses at build,
-    # which are the reasons a legal feedback = 1 config still stops.
-    for precondition in ("vertical level counts", "microphysics",
-                         "field inventories"):
-        assert precondition in FEEDBACK_TWO_WAY_ADVISORY
+    # ...and it names the one shape the coupler refuses at build, and that
+    # mixed microphysics, refused once, now feeds back.
+    assert "unequal vertical level counts" in FEEDBACK_TWO_WAY_ADVISORY
+    assert "microphysics feeds back through its reverse transition" in FEEDBACK_TWO_WAY_ADVISORY
 
 
 def test_the_hierarchy_stamps_the_experiments_own_feedback():

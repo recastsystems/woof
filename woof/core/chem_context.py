@@ -85,6 +85,7 @@ CHEM_STEP_ORDER = (
     "drydep.wesely", "drydep.gocart",
     "mixing.vertmx",
     "settling.gocart",
+    "convection.grell",
     "chem.sulfur",
     "aging.gocart",
     "wetdep.ls",

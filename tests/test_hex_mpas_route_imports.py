@@ -106,7 +106,7 @@ def test_every_module_the_suites_table_names_imports(where: str, value: str) -> 
 
 
 def _mpas_routes() -> list[dict]:
-    done = _woof("hex", "physics", "list")
+    done = _woof("hex", "physics", "list", "--json")
     assert done.returncode == 0, done.stderr[-3000:]
     return [suite for suite in json.loads(done.stdout)["suites"] if suite.get("seam") == "mpas_suite"]
 

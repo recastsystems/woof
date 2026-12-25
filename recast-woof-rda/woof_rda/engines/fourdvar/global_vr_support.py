@@ -1076,23 +1076,36 @@ def _build_active_fibonacci_nodes(
     return np.ascontiguousarray(nodes_xyz, dtype=np.float64), float(dx_eff)
 
 
-def _spherical_idw_weights(
-    xyz_cells: np.ndarray,
-    nodes_xyz: np.ndarray,
-    *,
-    k_nn: int = 4,
-    eps_unit: float = 1e-4,
-) -> Tuple[np.ndarray, np.ndarray]:
-    """Compute k-NN spherical chord inverse-distance-squared interpolation weights (sum == 1)."""
-    k = min(int(k_nn), nodes_xyz.shape[0])
-    tree = cKDTree(nodes_xyz)
-    dists, idx = tree.query(xyz_cells, k=k)
-    if k == 1:
-        dists = dists[:, None]
-        idx = idx[:, None]
-    invd2 = 1.0 / (dists * dists + float(eps_unit) ** 2)
-    w = invd2 / np.sum(invd2, axis=1, keepdims=True)
-    return idx.astype(np.int32), w.astype(np.float32)
+def smooth_interp_weights(xyz_cells: np.ndarray, nodes_xyz: np.ndarray, *, reach_spacings: float = 1.9) -> Tuple[np.ndarray, np.ndarray]:
+    """(idx, w), both (cells, k), rows of w summing to one: how each cell reads a field given at ``nodes_xyz``.
+
+    The weight of a point falls smoothly to zero at 1.9 of the spacing of the points round it, so a point enters or leaves
+    without a step, also where dense points meet sparse ones. The breakage this prevents: with the 4 nearest points
+    weighted by 1/distance2 the correction stepped by 6 to 8 % of its size wherever the 4th one changed, at 65 N on 15 km
+    cells, and its slope, which the wind answers to, was wrong by two thirds."""
+    n_cells, n_nodes = int(xyz_cells.shape[0]), int(nodes_xyz.shape[0])
+    nodes = cKDTree(nodes_xyz)
+    near = min(7, n_nodes)
+    d = np.asarray(nodes.query(nodes_xyz, k=near)[0], dtype=np.float64).reshape(n_nodes, near)
+    # on an even lattice the 6 neighbours lie 1.09 spacings away on average (spacing: the root of the area of a point)
+    reach = float(reach_spacings) * np.maximum(np.mean(d[:, 1:], axis=1) / 1.09, 1.0e-9) if near > 1 else np.full(1, 4.0)
+    cells = cKDTree(xyz_cells)
+    lists = [np.asarray(cells.query_ball_point(x, r), dtype=np.int64) for x, r in zip(nodes_xyz, reach)]
+    node = np.repeat(np.arange(n_nodes, dtype=np.int64), [len(x) for x in lists])
+    cell = np.concatenate(lists)
+    q = np.minimum(np.linalg.norm(xyz_cells[cell] - nodes_xyz[node], axis=1) / reach[node], 1.0)
+    w = (1.0 - q) ** 4 * (4.0 * q + 1.0)
+    order = np.lexsort((node, cell))                                    # each cell's points in the order of their numbers
+    cell, node, w = cell[order], node[order], w[order]
+    held = np.bincount(cell, minlength=n_cells)
+    alone = np.flatnonzero(np.bincount(cell, weights=w, minlength=n_cells) < 1.0e-12)          # no point in reach: the nearest
+    k = max(1, int(held.max(initial=0)))
+    idx, out = np.zeros((n_cells, k), dtype=np.int32), np.zeros((n_cells, k), dtype=np.float64)
+    place = np.arange(cell.size, dtype=np.int64) - np.repeat(np.cumsum(held) - held, held)
+    idx[cell, place], out[cell, place] = node, w
+    if alone.size:
+        out[alone], idx[alone, 0], out[alone, 0] = 0.0, nodes.query(xyz_cells[alone], k=1)[1], 1.0
+    return idx, (out / np.sum(out, axis=1, keepdims=True)).astype(np.float32)
 
 
 def spherical_gaussian_lowpass(
@@ -1146,9 +1159,11 @@ def spherical_gaussian_lowpass(
     den = np.maximum(1e-12, K @ has)
     sm_nodes = (K @ (g * has[:, None])) / den[:, None]  # (nN, nK)
 
-    # 3. Smooth 4-NN spherical chord interpolation back to every point
-    idx_nn, w_nn = _spherical_idw_weights(xyz, nodes_xyz, k_nn=4)
-    out = np.einsum("ij,ijk->ik", w_nn.astype(np.float64), sm_nodes[idx_nn])
+    # 3. Back to every point
+    idx_nn, w_nn = smooth_interp_weights(xyz, nodes_xyz)
+    out = np.zeros((idx_nn.shape[0], sm_nodes.shape[1]), dtype=np.float64)
+    for j in range(idx_nn.shape[1]):
+        out += w_nn[:, j : j + 1].astype(np.float64) * sm_nodes[idx_nn[:, j]]
     res = out[:, 0] if was_1d else out
     return res.astype(np.float32)
 
@@ -1206,13 +1221,36 @@ def _build_symmetric_spherical_kernel(
     return S.astype(np.float32)
 
 
+def surface_smoother(n: int, corr_km: float, dx_km: float) -> np.ndarray:
+    """G of the ground correction along one axis of its coarse grid (n points, dx_km apart), each row of unit length.
+
+    The correction's correlation is G G^T, so G itself has the named length over the square root of 2. The breakage this
+    prevents: with the named length in G a correction named 45 km reached 64 km (46 now, the width of the coarse grid's
+    cells included), and one airport moved the ground of twice the area."""
+    at = np.arange(n, dtype=np.float64)
+    points = max(0.8, float(corr_km) / float(dx_km) / math.sqrt(2.0))
+    K = np.exp(-0.5 * ((at[:, None] - at[None, :]) ** 2) / points ** 2)
+    return (K / np.sqrt(np.sum(K * K, axis=1))[:, None]).astype(np.float32)
+
+
+def named_spread_weights(idx: np.ndarray, w: np.ndarray, S: np.ndarray) -> np.ndarray:
+    """The weights ``w`` (cells, k) with which each cell reads the points ``idx`` of a field S v, scaled so that the
+    field's spread is one at every cell. Read as they were, a ground correction of 2 K had .58 to 1.16 of it."""
+    C = S.astype(np.float64) @ S.astype(np.float64).T
+    var = np.zeros(idx.shape[0], dtype=np.float64)
+    for j in range(idx.shape[1]):
+        for k in range(j, idx.shape[1]):
+            var += (1.0 if j == k else 2.0) * w[:, j].astype(np.float64) * w[:, k] * C[idx[:, j], idx[:, k]]
+    return (w / np.sqrt(np.maximum(1e-12, var))[:, None]).astype(np.float32)
+
+
 class SphericalSurface2DCoarseB:
     """Exact-transpose 2D Spherical Gaussian B^{1/2} on S^2 for land skin/soil temperature.
 
     100% dateline-safe and pole-safe: uses resolution-adaptive Fibonacci sphere coarse nodes
     (on Global VR meshes: ~75% of `max_nodes` densely inside the fine cap at ~35-45 km spacing
-    and ~25% across the global shell) + strictly symmetric 3D-chord Gaussian kernel + 4-NN
-    spherical chord interpolation.
+    and ~25% across the global shell) + strictly symmetric 3D-chord Gaussian kernel, read
+    by smooth_interp_weights.
     Exact transpose property: <fwd(v), y> == <v, adj(y)> to < 1e-6 on CPU & GPU!
     """
 
@@ -1290,7 +1328,8 @@ class SphericalSurface2DCoarseB:
         self.n_nodes = int(nodes_xyz.shape[0])
         self.coarse_size = self.n_nodes
 
-        idx_np, w_np = _spherical_idw_weights(xyz, nodes_xyz, k_nn=4)
+        idx_np, w_np = smooth_interp_weights(xyz, nodes_xyz)
+        w_np = named_spread_weights(idx_np, w_np, S_np)
         self.k_nn = int(idx_np.shape[1])
 
         self._S_np = S_np
@@ -1344,8 +1383,8 @@ class SphericalSynopticCoarseB:
     """Exact-transpose 3D Spherical Synoptic-Scale (L ~ 240 km) B_syn^{1/2} on S^2.
 
     100% dateline-safe and pole-safe: separable (Fibonacci-sphere horizontal S_h) x
-    (symmetric vertical Gaussian G_z) mapped to MPAS cells (nCells, nz) via 4-NN
-    spherical chord interpolation with exact transpose `adj`.
+    (symmetric vertical Gaussian G_z) mapped to MPAS cells (nCells, nz) by
+    smooth_interp_weights with exact transpose `adj`.
     """
 
     def __init__(
@@ -1432,7 +1471,7 @@ class SphericalSynopticCoarseB:
         Sz = Sz / max(1e-12, float(np.mean(np.sum(Sz, axis=1))))
         Gz_np = (0.5 * (Sz + Sz.T)).astype(np.float32)
 
-        idx_np, w_np = _spherical_idw_weights(xyz, nodes_xyz, k_nn=4)
+        idx_np, w_np = smooth_interp_weights(xyz, nodes_xyz)
         self.k_nn = int(idx_np.shape[1])
 
         self._Sh_np = Sh_np

@@ -11,6 +11,30 @@ _STATIC = {'greenfrac', 'albedo12m', 'landmask', 'ocean_coriolis'}
 _CELL_FIRST = {'ocean_pwp_columns', 'ocean_pwp_diagnostics'}
 
 
+def _mean_the_bulk_layer(cp, fields, mapped, mean, options):
+    """The heat of the water column and the mass of snow on the ice are averaged, not their factors apart.
+
+    THE BREAKAGE THIS PREVENTS: a wake's layer is deep where it is cold. With temperature and depth averaged one by one
+    each move of the region took 0.6 MJ/m2 out of a wake of 20 km half width; the snow on the ice went the same way.
+    Below the layer the water is the reference profile, B - lapse*z with B = T_ref + lapse*H_ref, so to any fixed depth
+    a column's heat differs from that profile's by T*H - B*H + lapse*H*H/2."""
+    if 'ocean_snow_water' in fields and 'ocean_area' in fields:
+        area = mapped['ocean_area']
+        snow = mean(fields['ocean_snow_water']*fields['ocean_area'])
+        mapped['ocean_snow_water'] = cp.where(area > 0, snow/cp.where(area > 0, area, 1), 0)
+    names = ('ocean_temperature', 'ocean_depth', 'ocean_reference_temp', 'ocean_reference_depth')
+    if any(name not in fields for name in names):
+        return
+    lapse = float(options['stratification_k_m'])
+    T, H, Tr, Hr = (fields[name].astype(cp.float64) for name in names)
+    B = Tr + lapse*Hr
+    excess = mean((T - B)*H + .5*lapse*H*H)
+    depth = mapped['ocean_depth']
+    base = mapped['ocean_reference_temp'] + lapse*mapped['ocean_reference_depth']
+    safe = cp.where(depth > 0, depth, 1)
+    mapped['ocean_temperature'] = cp.where(depth > 0, excess/safe + base - .5*lapse*safe, mapped['ocean_temperature'])
+
+
 def remap_surface(payload, fresh, weights, layout, target_mesh, donors, cache):
     states = [b.get('surface_updates') for b in payload['backends']]
     selected = fresh.get('surface_updates')
@@ -29,7 +53,7 @@ def remap_surface(payload, fresh, weights, layout, target_mesh, donors, cache):
         if set(state['arrays']) != set(selected['arrays']):
             raise ValueError('moving ocean carrier inventory changed')
     import cupy as cp
-    from cupyx.scipy.sparse import csr_matrix
+    from woof.hex.csr_product import CsrProduct
     source_n = len(weights.source_area)
     target_n = len(weights.target_area)
     work = cache.setdefault('coupled_ocean', {}).setdefault(cp.cuda.Device().id, {})
@@ -66,7 +90,7 @@ def remap_surface(payload, fresh, weights, layout, target_mesh, donors, cache):
                 if count > 0:
                     result[..., ids] = a[..., :count]
             fields[key] = result
-        overlap = csr_matrix(weights.overlap)
+        overlap = CsrProduct(weights.overlap)
         water = (fields['ocean_mask'] > 0).astype(cp.float64)
         covered = overlap @ water
         def mean(a, mask=water, denominator=covered):
@@ -84,6 +108,7 @@ def remap_surface(payload, fresh, weights, layout, target_mesh, donors, cache):
             for key, a in fields.items()
             if key.startswith('ocean_') and key not in _STATIC and key not in deferred
         }
+        _mean_the_bulk_layer(cp, fields, mapped, mean, states[0]['ocean']['options'])
         rot_basis = None
         def rotate(u, v, mask, denominator):
             nonlocal rot_basis

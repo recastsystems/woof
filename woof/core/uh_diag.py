@@ -54,6 +54,14 @@ direct epilogue API, rather than the current NWP history producer:
    UP_HELI_MAX stay exactly zero, and the west column / south row mirror
    their inward neighbours.
 
+5. Hemisphere (fast numerics; strict keeps WRF's).  WRF folds only positive
+   w times zeta, so a storm south of the equator, which turns clockwise, left
+   UP_HELI_MAX at 0 and drew nothing on the single maps, on the ensemble maps
+   and for a storm-following nest.  Each cell now folds the cyclonic sense of
+   its own hemisphere, by the sign of its Coriolis parameter
+   (:func:`own_hemisphere`): positive is cyclonic everywhere, as the vorticity
+   and storm-relative helicity maps have it.  Northern cells keep every word.
+
 UNDER ``[tiles]``, THE RESET IS THE HARD PART, NOT THE FOLD.  The fold is
 pointwise after a horizontal-radius-1 smooth, so it tiles like any other
 carrier and is bit-exact against a resident run at every rung measured
@@ -181,6 +189,20 @@ def is_tracker_window_slot(slot: str) -> bool:
     return slot in TRACKER_WINDOW_SLOTS or str(slot).startswith(UH_FOLLOW_WINDOW_PREFIX)
 
 _THREADS = 256
+
+
+def own_hemisphere() -> bool:
+    """Whether the maxima take the cyclonic sense of each cell's own hemisphere (divergence 5 above): any run but strict
+    numerics and ``GPUWM_WRF_EXACT=1``."""
+    from woof import numerics
+    from woof.wrf_exact import ENABLED
+    return not (ENABLED or numerics.peek() == "strict")
+
+
+def _sense(f, plane):
+    """The two kernel arguments of the fold: the Coriolis plane and whether it is read (``f`` None: WRF's own fold)."""
+    turned = f is not None and own_hemisphere()
+    return (f if turned else plane), np.int32(turned)
 
 _F0 = np.float32(0.0)
 _F025 = np.float32(0.25)
@@ -380,7 +402,7 @@ def cal_helicity_uh_columns_np(u, v, w, ph, phb, msfu, msfv, ht,
     return uh, use
 
 
-def apply_uh_smoother_max_np(uh, use, up_heli_max):
+def apply_uh_smoother_max_np(uh, use, up_heli_max, f=None):
     """Smoother + running max + boundary copies (:7515-7575), in place."""
     ny, nx = up_heli_max.shape
     c = (slice(1, ny - 1), slice(1, nx - 1))
@@ -391,6 +413,8 @@ def apply_uh_smoother_max_np(uh, use, up_heli_max):
     edge = ((sh(0, 1) + sh(0, -1)) + sh(1, 0)) + sh(-1, 0)
     corner = ((sh(1, 1) + sh(-1, 1)) + sh(1, -1)) + sh(-1, -1)
     uh_smth = (_F025 * uh[c] + _F0125 * edge) + _F00625 * corner
+    if f is not None and own_hemisphere():
+        uh_smth = np.where(f[c] < 0.0, -uh_smth, uh_smth)
     grow = use[c] & (uh_smth > up_heli_max[c])
     up_heli_max[c] = np.where(grow, uh_smth, up_heli_max[c])
     # Boundary copies, x then y (:7541-7557); the ide/jde halo writes have
@@ -474,9 +498,8 @@ def update_up_heli_max(state, cfg) -> None:
             state.cf1, state.cf2, state.cf3, rdx, rdy)
         uh[...] = uh_np
         use[...] = use_np.astype(np.float32)
-        apply_uh_smoother_max_np(uh_np, use_np, up_heli_max)
-        for window in windows:
-            apply_uh_smoother_max_np(uh_np, use_np, window)
+        for target in (up_heli_max, *windows):
+            apply_uh_smoother_max_np(uh_np, use_np, target, state.f)
         return
 
     device_uh_step(
@@ -484,9 +507,9 @@ def update_up_heli_max(state, cfg) -> None:
         state.msfu, state.msfv, state.ht,
         state.dn, state.dnw, state.fnm, state.fnp,
         state.cf1, state.cf2, state.cf3, rdx, rdy,
-        uh, use, up_heli_max)
+        uh, use, up_heli_max, f=state.f)
     for window in windows:
-        device_fold_window(uh, use, window)
+        device_fold_window(uh, use, window, state.f)
 
 
 def _tracker_windows(state):
@@ -508,7 +531,7 @@ def _tracker_windows(state):
                  if window is not None)
 
 
-def device_fold_window(uh, use, window) -> None:
+def device_fold_window(uh, use, window, f=None) -> None:
     """Fold already-computed columns into one more running max on device.
 
     The second half of :func:`device_uh_step`, against a different
@@ -521,7 +544,7 @@ def device_fold_window(uh, use, window) -> None:
     blocks = ((nx * ny) + _THREADS - 1) // _THREADS
     get_kernel("uh_diag", "uh_smooth_max")(
         (blocks,), (_THREADS,),
-        (uh, use, window, np.int32(ny), np.int32(nx)))
+        (uh, use, window, *_sense(f, uh), np.int32(ny), np.int32(nx)))
     window[:, 0] = window[:, 1]
     window[0, :] = window[1, :]
 
@@ -545,8 +568,9 @@ def reset_tracker_window(state, slot: str) -> None:
 
 
 def device_uh_step(u, v, w, ph, phb, msfu, msfv, ht, dn, dnw, fnm, fnp,
-                   cf1, cf2, cf3, rdx, rdy, uh, use, up_heli_max) -> None:
-    """One WRF step of the diagnostic on device arrays (CUDA kernels)."""
+                   cf1, cf2, cf3, rdx, rdy, uh, use, up_heli_max, f=None) -> None:
+    """One WRF step of the diagnostic on device arrays (CUDA kernels).  ``f``: the Coriolis plane, whose sign says each
+    cell's hemisphere; None folds as WRF does."""
     from woof.core.kernels import get_kernel
 
     nzf, ny, nx = w.shape
@@ -564,7 +588,7 @@ def device_uh_step(u, v, w, ph, phb, msfu, msfv, ht, dn, dnw, fnm, fnp,
          uh, use, np.int32(nz), np.int32(ny), np.int32(nx)))
     get_kernel("uh_diag", "uh_smooth_max")(
         (blocks,), (_THREADS,),
-        (uh, use, up_heli_max, np.int32(ny), np.int32(nx)))
+        (uh, use, up_heli_max, *_sense(f, uh), np.int32(ny), np.int32(nx)))
     # Boundary copies, x then y (:7541-7557).
     up_heli_max[:, 0] = up_heli_max[:, 1]
     up_heli_max[0, :] = up_heli_max[1, :]

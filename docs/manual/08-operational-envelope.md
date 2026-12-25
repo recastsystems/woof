@@ -4,9 +4,11 @@ Every number here carries its conditions; a number without its grid, lead, or
 software version is a different claim. Note the version caveat on the reference
 envelope: it was measured 2026-08-03 with the published gpuwm 1.5.0 wheel (a WRF
 v4.6.1 dmpar arm ran alongside it in the same receipt). These are not 2.5.0-line
-numbers, and no newer throughput measurement exists; the 2.5.0-line measurements
-in this chapter are the first-contact walk (section 8.3) and the memory-gate
-calibration (section 8.5).
+numbers; the 2.5.0-line measurements in this chapter are the first-contact walk
+(section 8.3) and the memory-gate calibration (section 8.5). Speed figures
+measured on current releases are in the [README](../../README.md),
+[benchmarks](../benchmarks.md) and the [hardware guide](../public/HARDWARE.md);
+this chapter keeps its own as the record of the builds they were made on.
 
 ## 8.1 Throughput, capacity, and memory: the reference envelope
 
@@ -57,9 +59,9 @@ takes about 1.5 GB off any RAM ceiling
   6/2/0.5 km chain; inheritance cut the same case's wall clock from 1435.1 s to
   391.0 s with d01 bit-identical (section 3.9)
   [gallery:radt-subkm-fix-20260817/].
-- Legacy RRTMG is the costlier radiation choice: 34.8 wall-s per simulated
-  minute where RTE+RRTMGP runs 18.7 on the same three-domain stack (radt
-  12/3/1, same card) [docs/public/PHYSICS.md:1040-1048].
+- Legacy RRTMG was timed at 34.8 wall-s per simulated minute where RTE+RRTMGP
+  took 18.7 on one three-domain stack (radt 12/3/1, same card), before its
+  present kernels; the two have not been timed side by side since.
 - The RRTM+Dudhia 1/1 pair peaks at 1.67 GiB at `column_chunk = 4096` and 53
   layers on an RTX 5090; byte-identical across chunk sizes, so chunk sizing is a
   throughput lever only [docs/public/PHYSICS.md:1089-1099].
@@ -216,8 +218,9 @@ forecast is word for word the forecast without it
 ## 8.8 What has no published number
 
 So the envelope is not over-read: no full-physics tile-streaming capacity
-multiplier exists (section 6.5); no 2.5.0-line throughput reference exists (the
-section 8.1 receipt is 1.5.0-era); no effective-resolution number exists at any spacing
+multiplier exists (section 6.5); this chapter's throughput reference is the
+1.5.0 receipt of section 8.1 (current releases are timed in the README and
+benchmarks pages); no effective-resolution number exists at any spacing
 other than 500 m (section 7.3); no run receipt exists above nz = 128 (section
 2.2); rrfs decode was not re-benched after the parallel-assembly work (section
 6.6). Where this manual is silent on a size or speed, no receipt exists.

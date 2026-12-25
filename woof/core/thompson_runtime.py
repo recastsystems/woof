@@ -23,6 +23,7 @@ from typing import Mapping
 import numpy as np
 
 from woof.core.thompson_contract import (
+    _as_held,
     AUXILIARY_TABLE_RECORDS,
     CLASSIC_TABLE_ASSETS,
     GENERATED_TABLE_FILES,
@@ -375,6 +376,35 @@ def _regenerate_graupel(result, backend, coefficient):
                    upload_seconds=result.upload_seconds+perf_counter()-start)
 
 
+def snow_moment_table(axis: int) -> dict | None:
+    """What stands in for the files' rain-snow table in this process, for a snow axis of 37 or 28 contents: None where
+    the files' own is read (strict numerics, WRF-exact, outside WOOF-ArWen's doors, WOOF_THOMPSON_CLOSED=0)."""
+    from woof.core import thompson_closed
+    from woof.table_kernels import SNOW_MOMENT_SETS
+    if not thompson_closed.enabled():
+        return None
+    return {"records": list(RAIN_SNOW_TABLE_NAMES), "snow_second_moment": "rs/am_s", "sha256": SNOW_MOMENT_SETS[axis][1]}
+
+
+def _own_snow_moment(result, backend):
+    """Put the rain-snow table made with the snow moment the scheme steps with in the files' place
+    (woof.table_kernels.rain_snow says why and how large)."""
+    from woof.table_kernels import rain_snow
+    start = perf_counter()
+    arrays = dict(result.arrays)
+    axis = arrays[RAIN_SNOW_TABLE_NAMES[0]].shape[0]
+    made = snow_moment_table(axis)
+    arrays.update(zip(RAIN_SNOW_TABLE_NAMES, rain_snow(axis)))
+    _synchronize(backend)
+    identity = json.loads(result.identity_json)
+    identity["rain_snow_table"] = made
+    encoded = json.dumps(identity, sort_keys=True, separators=(",", ":"))
+    hashes = {name: value for name, value in result.array_sha256.items() if name not in RAIN_SNOW_TABLE_NAMES}
+    return replace(result, arrays=MappingProxyType(arrays), array_sha256=MappingProxyType(hashes), identity_json=encoded,
+                   identity_sha256=hashlib.sha256(encoded.encode("ascii")).hexdigest(),
+                   upload_seconds=result.upload_seconds + perf_counter() - start)
+
+
 _DEVICE_CACHE: dict[tuple[Path, int, int | None], DeviceClassicTableSet] = {}
 _DEVICE_CACHE_LOCK = threading.RLock()
 
@@ -408,6 +438,10 @@ def load_classic_device_tables(
            else (root, id(backend), device_id, version))
     if coefficient is not None:
         key = (*key, float(coefficient).hex())
+    # A stand-in backend (the processor tests) has no card to make the table on.
+    own_moment = device_id is not None and snow_moment_table(28 if version == "wrf_39_noaa" else 37) is not None
+    if own_moment:
+        key = (*key, "own snow moment")
     # A split domain's slabs step on their own non-blocking streams, and the
     # first microphysics call of each loads these tables at once.
     # Each uploaded its own copy on its own stream,
@@ -430,12 +464,15 @@ def load_classic_device_tables(
         result = _upload_table_set(
             table_set, backend,
             records=_classic_records(version),
-            expected_assets=TABLE_SETS_BY_VERSION[version][1],
+            # The folder's own pins: a fresh install's card made its set, and WRF's pins refused every first mp=8 run.
+            expected_assets=_as_held(root, TABLE_SETS_BY_VERSION[version][1]),
             device_id=device_id,
             verify_roundtrip=verify_roundtrip,
         )
         if coefficient is not None:
             result = _regenerate_graupel(result, backend, coefficient)
+        if own_moment:
+            result = _own_snow_moment(result, backend)
         if cache:
             if existing is not None:
                 # A copy being replaced (a verified load asked for after

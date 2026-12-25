@@ -25,10 +25,11 @@ ordinary modules, their cache entries and their manifest rows are untouched:
   ``rlw_rtrn_march_inline`` (with its seven per-g-point radiance slabs) and
   ``rlw_rtrn_accum_rows``.  Used for the inline march with at most 64 layers.
 * in both modules the round-to-nearest arithmetic words (``__fadd_rn`` and friends) become
-  plain operators the compiler may contract into FMAs, IEEE division becomes ``__fdividef`` in
-  the shortwave and plain ``/`` in the longwave, the software binary64 ``logf``/``expf``/``powf``
-  transcriptions become CUDA's binary32 ``logf``/``expf``/``powf``, and the shortwave's
-  exponential table lookups become ``__expf``.  The longwave's generated per-g-point band
+  plain operators the compiler may contract into FMAs (division stays IEEE, plain ``/`` in the
+  longwave: CUDA's quick one put the reflected sun 0.0016 W/m2 too high on average), the software
+  binary64 ``logf``/``expf``/``powf`` transcriptions become CUDA's binary32 ones, and the shortwave's
+  exponential table lookups become ``__expf`` (the ordinary form's 1 - x + x*x/2 for a thin
+  layer stays).  The longwave's generated per-g-point band
   helpers index in 32 bits (address arithmetic only).
 
 What it changes: radiative fluxes and heating rates round differently (sums in another order,
@@ -62,12 +63,11 @@ LW_FUSED_MAXLAY = 64
 
 
 def enabled(*, rrtmgp: bool = False) -> bool:
-    """True when ``GPUWM_RRTMG_FAST=1``, or (legacy lane only) by the fast numerics default.
+    """True when ``GPUWM_RRTMG_FAST=1``, or by the fast numerics default.
 
     Asked for by name it is refused under strict numerics and WRF-exact.  On by default
-    (regional_speed.FAST_DEFAULT_ENVS) it covers the legacy RRTMG lane only: ``rrtmgp=True``
-    callers (the RRTMGP walk) take their fast form only when the switch is set by name, and
-    strict numerics, WRF-exact and the adjoint keep the ordinary modules without a word.  Asking
+    (regional_speed.FAST_DEFAULT_ENVS) it covers the legacy RRTMG lane and, since 3.0.20, the RRTMGP walk
+    (``rrtmgp=True``); strict numerics, WRF-exact and the adjoint keep the ordinary modules without a word.  Asking
     never freezes the process's numerics selection unless the switch is set by name.
     """
     from woof.core import regional_speed
@@ -75,7 +75,7 @@ def enabled(*, rrtmgp: bool = False) -> bool:
     if by is None:
         return False
     if by == regional_speed.BY_DEFAULT:
-        return not rrtmgp and regional_speed.fast_default_holds(ENV)
+        return regional_speed.fast_default_holds(ENV)
     regional_speed.refuse_under_wrf_exact(f"{by}=1")
     from woof import numerics
     if numerics.mode() == "strict":
@@ -156,13 +156,47 @@ _SW_FAST_WORDS = """#undef AD
 #define AD(a, b) ((a) + (b))
 #define SU(a, b) ((a) - (b))
 #define MU(a, b) ((a) * (b))
-#define DV(a, b) __fdividef((a), (b))
+#define DV(a, b) __fdiv_rn((a), (b))
 """
 
-_SW_ZEM_FAST = """        zem1 = __expf(-fminf(ze1, 16.0f));
-        zep1 = 1.0f / zem1;
-        zem2 = __expf(-fminf(ze2, 16.0f));
-        zep2 = 1.0f / zem2;
+#: The two-stream layer's direct-beam reflectance and transmittance in the fast module, from ``zrp`` to ``ptra``.
+#: RRTMG's text divides by 1 - (k mu0)^2, and where the sun's cosine meets a layer's 1/k the exponentials' errors (the
+#: ordinary module's table, binary32 here) come out multiplied by its inverse: with the table, a diffuse transmittance
+#: of -0.009 for 0.120 at k mu0 = 1 - 1e-4. The factor is divided out on paper instead, so no layer is special.
+_SW_DIRECT_FAST = """        // Meador and Weaver's (1980) direct beam with the factor (1 - k mu0) divided out by hand: both numerators
+        // hold it once. As written in the ordinary text it is divided out in the arithmetic, and near k mu0 = 1 what
+        // is left is the difference of the two exponentials' own errors over next to nothing.
+        real zrkg = zrk + zgamma1;
+        real zrk2 = 2.0f * zrk;
+        real zbeta = DV(SU(zgamma1, zrk), zrkg);
+        real zr = zrk * prmuz;
+        real zq = 1.0f - zr;
+        real ze1 = fminf(zrk * zto1, 500.0f);
+        real ze2 = fminf(DV(zto1, prmuz), 500.0f);
+        real zem1 = rsw_etbl(exp_tbl, ze1);    // the module's own transmission, WRF's 1 - x + x*x/2 in thin layers
+        real zem0 = rsw_etbl(exp_tbl, ze2);
+        // (exp(-k tau) - exp(-tau / mu0)) / (1 - k mu0), smooth through 1: the series of (1 - exp(-x)) / x where the
+        // two exponentials are close; in thin layers the same quotient of WRF's 1 - x + x*x/2, which is exact.
+        real zx = ze2 * zq;
+        bool zt1 = ze1 <= RSW_C_OD_LO, zt2 = ze2 <= RSW_C_OD_LO;
+        real zd = (zt1 && zt2) ? ze2 * (1.0f - 0.5f * (ze1 + ze2))
+            : (fabsf(zx) < 0.25f && (zt1 == zt2 || fabsf(zq) < 0.1f)) ? zem1 * ze2 * (1.0f - zx * (1.0f / 2.0f - zx * (1.0f / 6.0f - zx * (1.0f / 24.0f
+                  - zx * (1.0f / 120.0f - zx * (1.0f / 720.0f))))))
+            : DV(zem1 - zem0, zq);
+        real zsq = zem1 * zem1;
+        real zkg3 = zrk * zgamma3;
+        real zkg4 = zrk * zgamma4;
+        real zden = (1.0f + zr) * (zrkg + (zrk - zgamma1) * zsq);
+        real zdir = zem0;
+        if (zden > eps) {
+            real zi = DV(zw, zden);
+            pref = zi * ((za2 + zkg3) * (1.0f - zsq) + 2.0f * (zkg3 - za2 * zr) * zem1 * zd);
+            ptra = zdir - zi * ((za1 - zkg4) * (zem1 - zem0 * zsq) - (1.0f + zr) * (za1 + zkg4) * zd);
+        } else {
+            pref = eps;
+            ptra = zdir;
+        }
+
 """
 
 
@@ -178,16 +212,13 @@ def sw_fast_source(code: str, *, fast_math: bool = True) -> str:
                             "rsw_exp")
         out = _insert_after(out,
                             "__device__ real rsw_etbl(const real* __restrict__ exp_tbl, real ze1)\n{\n",
-                            "    (void)exp_tbl;\n"
-                            "    return (ze1 <= 0.0f) ? 1.0f : __expf(-fminf(ze1, 80.0f));\n",
+                            "    if (ze1 > RSW_C_OD_LO) return __expf(-fminf(ze1, 80.0f));\n",
                             "rsw_etbl")
-        start = "        real zem1, zep1, zem2, zep2;\n"
-        end = "\n        real zdenr = AD(MU(zr4, zep1), MU(zr5, zem1));"
-        if out.count(start) != 1 or out.count(end) != 1:
-            raise RuntimeError(f"{ENV}: reftra exponentials: anchors moved in the ordinary source")
-        i = out.index(start) + len(start)
-        j = out.index(end)
-        out = out[:i] + _SW_ZEM_FAST + out[j:]
+        start = "        real zrp = MU(zrk, prmuz);\n"
+        end = "        real zemm = MU(zem1, zem1);\n"
+        if out.count(start) != 1 or out.count(end) != 1 or out.index(end) < out.index(start):
+            raise RuntimeError(f"{ENV}: reftra direct beam: anchors moved in the ordinary source")
+        out = out[:out.index(start)] + _SW_DIRECT_FAST + out[out.index(end):]
     return out + "\n" + (_KDIR / "rrtmg_fast_sw.cu").read_text(encoding="utf-8")
 
 

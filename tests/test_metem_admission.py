@@ -219,10 +219,9 @@ def test_preserved_external_radiation_selection(tmp_path,lw,sw):
     cfg=build_experiment(tomllib.loads(translated),source='preserved WRF radiation').root.run
     assert radiation_scheme_ids(cfg) == (lw,sw)
     if lw == 4: assert cfg.ra_rrtmg_variant == 'rrtmg_legacy'
-    # Omitted argument on the standalone translator still has its old result.
-    legacy_default,_=import_namelists(*paths)
-    explicit_modern,_=import_namelists(*paths,rrtmg_variant='rte-rrtmgp')
-    assert legacy_default == explicit_modern
+    # Saying nothing on the standalone translator is the same choice.
+    omitted,_=import_namelists(*paths)
+    assert omitted == translated
 
 
 @pytest.mark.parametrize("variant", [None, "rte-rrtmgp"])

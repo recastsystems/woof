@@ -86,7 +86,7 @@ SOILHGT_ABSENT_NOTE = (
 #: consume them, but the land-surface and water-temperature stages
 #: downstream do.
 _OPTIONAL_2D = (
-    "SKINTEMP", "SST", "SNOW", "SNOWH", "SEAICE", "XICE", "LANDSEA",
+    "SKINTEMP", "SST", "SNOW", "SNOWH", "CANWAT", "SEAICE", "XICE", "LANDSEA",
     "LANDMASK", "LU_INDEX", "SOILTEMP", "SCT_DOM", "SCB_DOM", "SNOALB",
     "CON", "VAR", "VAR_SSO", "OA1", "OA2", "OA3", "OA4",
     "OL1", "OL2", "OL3", "OL4",
@@ -517,15 +517,18 @@ def _read_met_em_dataset(path, domain, valid_time, dataset):
         fields["PMSL"] = _read(dataset, "PMSL", want=mass2,
             why="FLAG_SLP=1 declares sea-level pressure for sfcprs3")
         field_map["PMSL"] = "PMSL"
-    if (flag_soilhgt != 1 and _field_flag(dataset, "TAVGSFC") == 1
-            and "TAVGSFC" in dataset.variables):
-        # real.exe's sfcprs takes its "easy way" from the time-averaged
-        # surface temperature when metgrid supplied one (we_have_tavgsfc,
-        # module_initialize_real.F:589-592, :1413-1420).  Only the route
-        # without SOILHGT reads it.
+    if _field_flag(dataset, "TAVGSFC") == 1 and "TAVGSFC" in dataset.variables:
+        # The time-averaged surface temperature metgrid supplies (WPS
+        # avg_tsfc).  real.exe's sfcprs takes its "easy way" from it on the
+        # route without SOILHGT (we_have_tavgsfc, module_initialize_real.F:
+        # 589-592, :1413-1420; woof.ingest.real reads it only there), and
+        # process_soil_real makes it the Pleim-Xiu deep soil temperature
+        # whatever the soil height (share/module_soil_pre.F,
+        # fix_bottom_level_for_temp, PXLSMSCHEME arm).
         fields["TAVGSFC"] = _read(dataset, "TAVGSFC", want=mass2,
-            why="FLAG_TAVGSFC=1 declares the mean surface temperature sfcprs uses")
-        field_map["TAVGSFC"] = "TAVGSFC (sfcprs ez_method)"
+            why="FLAG_TAVGSFC=1 declares the mean surface temperature")
+        field_map["TAVGSFC"] = ("TAVGSFC (Pleim-Xiu TMN"
+                                + (", sfcprs ez_method)" if flag_soilhgt != 1 else ")"))
     if "SOILHGT" in two_d:
         field_map["SOILHGT"] = "source_orography"
     field_map["HGT_M"] = "terrain (initialize_real positional)"
@@ -679,6 +682,11 @@ def _read_met_em_dataset(path, domain, valid_time, dataset):
     if geometry["grid_id"] != int(domain[1:]):
         raise MetgridRefusal(f"{path.name}: grid_id={geometry['grid_id']} disagrees with filename domain {domain}")
     geometry["projection_check"] = _check_projection(geometry, statics)
+    if "SINALPHA" in statics and "XLONG_M" in statics:
+        from woof.static.projection import stored_sinalpha
+        statics["SINALPHA"] = stored_sinalpha(
+            statics["SINALPHA"], statics["XLONG_M"], map_proj=geometry["map_proj"],
+            truelat1=geometry["truelat1"], stand_lon=geometry["stand_lon"])
     return MetgridCase(
         path=path, domain=domain, valid_time=valid_time, snapshot=snapshot,
         terrain=np.ascontiguousarray(two_d["HGT_M"], dtype=np.float64),

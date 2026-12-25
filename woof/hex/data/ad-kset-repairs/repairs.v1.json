@@ -1,0 +1,52 @@
+{
+ "schema": "gpuwm-hex.ad-kset-repairs/v1",
+ "compiler": "nvcc 13.2.86 -O3 --fmad=false --ftz=false -fatbin",
+ "images": {
+  "fct_finish_v841": {
+   "6115837c63b3e7ee1ea96c690238d2d49126977216db83d4328af5e023a3d1c6": {
+    "file": "fct_finish_v841.sm_120.fatbin",
+    "sha256": "bdeeb37252ff5c62bf74b0c4c58237ce0b8b440bf74f8949f8c19aa2f36cc11f",
+    "source": "tree/ad/kset/g8/hex-ad/cuda/transport/fct_finish_v841.ad.cu",
+    "what": "cloud and rain added to clear air have a derivative (the limiter's floor is live where every term of the new value is zero)"
+   },
+   "06b0dc8f65cacf0d2f6cb382c4bf43f40285fe25581f36c5d4703f13ba75a0e5": {
+    "file": "fct_finish_v841.sm_120.fatbin",
+    "sha256": "bdeeb37252ff5c62bf74b0c4c58237ce0b8b440bf74f8949f8c19aa2f36cc11f",
+    "source": "tree/ad/kset/g8/hex-ad/cuda/transport/fct_finish_v841.ad.cu",
+    "what": "cloud and rain added to clear air have a derivative (the limiter's floor is live where every term of the new value is zero)"
+   },
+   "d42b4dcf620742f5c8ab39e7b8755c68b59f987fb17e58421dc0351118e37b37": {
+    "file": "fct_finish_v841.two-launch.sm_120.fatbin",
+    "sha256": "6c6ee9544a862cb431185d120382c00d3cdf0b7be9e46cf1c5c29568cadcb42d",
+    "source": "tree/ad/kset/dyn1/fct_finish_v841/fct_finish_v841.dyn1.ad.cu",
+    "what": "cloud and rain added to clear air have a derivative (the limiter's floor is live where every term of the new value is zero)"
+   },
+   "369c161e07225b0eb035ce94fddff5d6f88183c9949d605bfd80795b3dceffe7": {
+    "file": "fct_finish_v841.sm_90.fatbin",
+    "sha256": "63a9d0021a803ffc2ec56b21d6ccbc4c7030e87e3677b63715c505e0b9ffba74",
+    "source": "tree/ad/kset/g8/hex-ad/cuda/transport/fct_finish_v841.ad.cu",
+    "what": "cloud and rain added to clear air have a derivative (the limiter's floor is live where every term of the new value is zero)"
+   }
+  },
+  "fct_copy_back_v841": {
+   "aa49da2cc04de043efeaad6758e8f78fc7aad0e23302b14afd7aedcde5466577": {
+    "file": "fct_copy_back_v841.fatbin",
+    "sha256": "b288a62a2218202e17ce16fdcdf1c5177db43f520af53fc2218f9a4fa9c10499",
+    "source": "tree/ad/kset/g8/hex-ad/cuda/transport/fct_copy_back_v841.ad.cu",
+    "what": "the region's second floor, max(0, value) one launch after the limiter, keeps what the limiter let through at zero"
+   },
+   "41df61addc9ed0ae7cc0d1ed4b20a85098e68b8fd22897997de58fa2cbb67fa1": {
+    "file": "fct_copy_back_v841.fatbin",
+    "sha256": "b288a62a2218202e17ce16fdcdf1c5177db43f520af53fc2218f9a4fa9c10499",
+    "source": "tree/ad/kset/g8/hex-ad/cuda/transport/fct_copy_back_v841.ad.cu",
+    "what": "the region's second floor, max(0, value) one launch after the limiter, keeps what the limiter let through at zero"
+   },
+   "a9d0cdc85e750372c6d51c892d39c3925c9798c818bb0f45f94051eedcef99ef": {
+    "file": "fct_copy_back_v841.fatbin",
+    "sha256": "b288a62a2218202e17ce16fdcdf1c5177db43f520af53fc2218f9a4fa9c10499",
+    "source": "tree/ad/kset/g8/hex-ad/cuda/transport/fct_copy_back_v841.ad.cu",
+    "what": "the region's second floor, max(0, value) one launch after the limiter, keeps what the limiter let through at zero"
+   }
+  }
+ }
+}

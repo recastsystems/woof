@@ -127,7 +127,8 @@ def test_a_window_retired_unfinished_fails_the_door_g10_check(tmp_path, run, no_
     worker = _initialization(resolved["plan"], tmp_path / "s1")
     worker.apply_door_plan(model=model, nodes=nodes, start_time=START, run_seconds=7200.0, continuation="in-memory")
     state.elapsed_seconds = 3600.0 + 900.0          # past the end, with nothing folded
-    with pytest.raises(iau.IauError, match="G10"):
+    # The door's whole-increment check; its refusal no longer carries the internal code (G10) since 3267dcc0c2.
+    with pytest.raises(iau.IauError, match=r"past the IAU window's end 4200 s, with 0\.0 of the increment applied"):
         worker.retire_window(model)
 
 

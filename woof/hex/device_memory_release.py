@@ -355,6 +355,11 @@ class DevicePhaseRelease:
                     self._sampled_peaks[device] = (card_used, int(pool.used_bytes()), int(pool.total_bytes()))
         return free, total
 
+    def card_free(self, cp: Any) -> tuple[int, int]:
+        """The current card's (free, total) bytes for a decision about storage alone: see :meth:`_card_free`."""
+
+        return self._card_free(cp)
+
     def _credit_free(self, cp: Any, returned: int) -> None:
         """Add bytes this process just gave back to the card's last free reading (no driver call)."""
 

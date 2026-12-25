@@ -56,8 +56,8 @@
       "stand_lon": 262.5,
       "dx": 3000.0,
       "dy": 3000.0,
-      "radius": 6371229.0,
-      "source": "NOAA HRRR CONUS grid 1059x1799, GRIB2 earth shape 6",
+      "radius": 6370000.0,
+      "source": "NOAA HRRR CONUS grid 1059x1799, its cells on the 6,370 km sphere HRRR computes on; the GRIB2 header and the axis labels say 6,371.229 km",
       "axis_coordinates": {
         "hrrr_x": {
           "start": -2697520.1425219304,

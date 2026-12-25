@@ -9,15 +9,15 @@ def test_cooperative_dependencies_keep_the_scalar_words_at_extent_boundaries():
     import cupy as cp
     from woof import nvrtc_ptx_cache as compiler
     from woof.core import gbmpbl
-    from woof.core.gbmpbl_fast import warp_source, COOPERATIVE_SLOTS
+    from woof.core.gbmpbl_fast import paired_source, warp_source, COOPERATIVE_SLOTS
     from woof.verify.gbmpbl_oracle import read_cases, ORACLE_DIR
 
     # Compile both schedules without contraction to isolate dependency order
     # from the default compiler's legal FMA choices. Use the actual WRF fixture
     # including merging, cloud-top cooling, land/water and calm columns.
-    source = gbmpbl.module_source()
+    source = gbmpbl.module_source()  # both take thetal as its departure from the lowest layer (paired_source)
     modules, kernels = [], []
-    for text in (source, warp_source(source)):
+    for text in (paired_source(source), warp_source(source)):
         image, _ = compiler.compile_using_nvrtc(
             text, gbmpbl.MODULE_OPTIONS, None, 'gbmpbl-schedule-proof.cu')
         module = cp.cuda.function.Module()

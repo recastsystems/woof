@@ -269,8 +269,9 @@ def test_a_plan_refuses_a_file_and_a_cold_start_boundary(made):
     coordinate = _coordinate(made["coordinate"])
     with pytest.raises(door.AnalysisDoorRefusal, match="names a file"):
         door.plan_from_exchange(made["exchange"], {"analysis_work": "/x"}, hypsometric_opt=2, coordinate=coordinate)
-    with pytest.raises(door.AnalysisDoorRefusal, match="G8b"):
+    # The refusals name what they refuse in words since 3267dcc0c2, not the gap codes G8b and G10.
+    with pytest.raises(door.AnalysisDoorRefusal, match="a restart reads its own boundary"):
         door.plan_from_exchange(made["exchange"], {"iau_boundary": "analysis"}, hypsometric_opt=2,
                                 coordinate=coordinate)
-    with pytest.raises(door.AnalysisDoorRefusal, match="G10"):
+    with pytest.raises(door.AnalysisDoorRefusal, match="part of the increment never applied"):
         door.plan_from_exchange(made["exchange"], {}, hypsometric_opt=2, coordinate=coordinate, run_seconds=60.0)

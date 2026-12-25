@@ -31,16 +31,22 @@ def _outside_any_door(monkeypatch):
 
 
 def _parts_on():
-    return {
+    from woof.core import nest_interp, thompson_f32
+    own = {
         "GPUWM_RRTMG_FAST": rrtmg_fast.enabled(),
         "WOOF_THOMPSON_FAST_POW": thompson_fast_pow.enabled(),
+        "WOOF_THOMPSON_F32": thompson_f32.enabled(),
         "GPUWM_DYCORE_FAST_ACOUSTIC": dycore_fast.acoustic_enabled(),
         "GPUWM_DYCORE_FAST_ADVECTION": dycore_fast.advection_enabled(),
         "GPUWM_DYCORE_FAST_DEFORMATION": dycore_fast.deformation_enabled(),
+        "GPUWM_DYCORE_FAST_SLOW": dycore_fast.slow_enabled(),
+        "GPUWM_NEST_FAST_INTERP": nest_interp.fast_interp_enabled(),
+        rs.LES_FAST_LIBM_ENV: rs.les_fast_libm_enabled(),
     }
+    return own | {name: rs._switch_enabled(name) for name in rs.ALL_SUBSWITCH_ENVS}
 
 
-def test_a_process_outside_arwens_doors_runs_none_of_the_five():
+def test_a_process_outside_arwens_doors_runs_none_of_the_parts():
     assert set(_parts_on()) == set(rs.FAST_DEFAULT_ENVS)
     assert not any(_parts_on().values())
     assert all(rs.requested_by(name) is None for name in rs.FAST_DEFAULT_ENVS)
@@ -55,7 +61,7 @@ def test_a_switch_named_still_reaches_a_program_outside_the_doors(monkeypatch):
     assert not thompson_fast_pow.enabled()
 
 
-def test_entering_a_door_turns_the_five_on_and_keeps_a_restore(monkeypatch):
+def test_entering_a_door_turns_every_part_on_and_keeps_a_restore(monkeypatch):
     rs.arwen_door_scope()
     assert os.environ[rs.FAST_DEFAULTS_ENV] == "1"
     assert all(_parts_on().values())
@@ -141,6 +147,36 @@ def test_the_adjoints_library_entries_run_the_plain_forecasts_thompson(monkeypat
         if name == rs.FAST_DEFAULTS_ENV:
             monkeypatch.setenv(name, value)
     assert module_source("thompson") == forecast
+
+
+def test_the_adjoints_reference_process_compiles_what_the_recorded_one_does(monkeypatch):
+    """Breakage this prevents (3.0.20 cut): the limit on freezing rain in Noah was on in the reference process of the
+    adjoint's checks and off under the tape, so ``python -m woof.ad.torch.check`` failed G1 by 330,670 bytes.
+    The saturation fits written about -60 C did the same: 350,298 bytes on storm32-radstep, 6 steps."""
+    from woof.ad.regional.gates import reference_environment
+    from woof import fp32
+    from woof.core import kernels, launch_observer
+    names = sorted(p.stem for p in kernels._KDIR.glob("*.cu") if p.stem not in kernels._HEADERS_NEED_INT_DEFINES)
+
+    def texts():
+        out = {}
+        for name in names:
+            try:
+                out[name] = fp32.source_for(kernels.module_source(name))     # as the compiler gets it
+            except (KeyError, ValueError, FileNotFoundError, RuntimeError):     # not a unit on its own
+                pass
+        return out
+
+    rs.arwen_door_scope()
+    plain = texts()
+    monkeypatch.setattr(launch_observer, "OBSERVER", object())
+    recorded = texts()
+    monkeypatch.setattr(launch_observer, "OBSERVER", None)
+    assert plain["noah"] != recorded["noah"] and len(recorded) > 100
+    for name, value in reference_environment().items():
+        monkeypatch.setenv(name, value)
+    reference = texts()
+    assert [name for name in recorded if reference.get(name) != recorded[name]] == []
 
 
 def test_attaching_keeps_a_setting_the_user_made(monkeypatch, _attach_without_a_card):

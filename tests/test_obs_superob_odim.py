@@ -246,7 +246,7 @@ def test_the_odim_only_counters_stay_out_of_a_nexrad_census(tmp_path):
 
 
 def test_no_admission_path_can_reach_the_two_refused_codes():
-    """Clear air is established by equality with ONE code, structurally.
+    """An empty gate, and so clear air, is established by equality with ONE code.
 
     The behavioural half is above -- the census proves 4 and 5 were seen and
     that ``clear_air_gates_admitted`` did not grow for them. This half pins the
@@ -258,11 +258,11 @@ def test_no_admission_path_can_reach_the_two_refused_codes():
 
     body = Path(module.__file__).read_text(
         encoding="utf-8").partition("def superob_volume(")[2]
-    assert "clear_flag = codes == Censor.BELOW_THRESHOLD" in body
-    for forbidden in ("clear_flag = codes == Censor.NODATA",
-                      "clear_flag = codes == Censor.SENTINEL_AMBIGUOUS",
-                      "clear_flag = codes != Censor.MEASURED",
-                      "clear_flag = np.isin(codes"):
+    assert "empty_flag = codes == Censor.BELOW_THRESHOLD" in body
+    for forbidden in ("empty_flag = codes == Censor.NODATA",
+                      "empty_flag = codes == Censor.SENTINEL_AMBIGUOUS",
+                      "empty_flag = codes != Censor.MEASURED",
+                      "empty_flag = np.isin(codes"):
         assert forbidden not in body, (
             f"{forbidden!r} would admit a censored state as clear air")
 

@@ -544,6 +544,49 @@ pub(crate) fn rasterize_inverse_projected_grid(
     )
 }
 
+/// The pixels a regular latitude-longitude grid covers on the map, whatever its values: the grid drawn with one
+/// value at every point through [`rasterize_inverse_projected_grid`] (the same projection, clip bounds, sample mode
+/// and CUDA or CPU path as the field), every covered pixel opaque white. A field whose colour scale leaves its low
+/// values blank (`mask_below`: rain, snow, reflectivity) has an alpha that shows where it rained, not where the grid
+/// is; this is the footprint the globe's edge is cut and outlined from for such a field.
+pub(crate) fn rasterize_inverse_projected_footprint(
+    ny: usize,
+    nx: usize,
+    lat_deg: &[f64],
+    lon_deg: &[f64],
+    projector: ProjectionProjector,
+    clip_bounds: Option<GeographicClipBounds>,
+    extent: &MapExtent,
+    cmap: &LeveledColormap,
+    sample_mode: RasterSampleMode,
+    img_w: u32,
+    img_h: u32,
+) -> RgbaImage {
+    // the field's colour map with one opaque band over the value drawn, and nothing left blank
+    let covered = LeveledColormap {
+        levels: vec![-1.0, 1.0],
+        colors: vec![Rgba::WHITE],
+        under_color: None,
+        over_color: None,
+        mask_below: None,
+        ..cmap.clone()
+    };
+    rasterize_inverse_projected_grid(
+        &vec![0.0; ny.saturating_mul(nx)],
+        ny,
+        nx,
+        lat_deg,
+        lon_deg,
+        projector,
+        clip_bounds,
+        extent,
+        &covered,
+        sample_mode,
+        img_w,
+        img_h,
+    )
+}
+
 fn rasterize_inverse_projected_grid_cpu(
     data: &[f64],
     ny: usize,
@@ -674,7 +717,12 @@ impl RegularLatLonAxes {
         let lon0 = lon_deg[0];
         let lon1 = lon_deg[1];
         let lat_step = (lat_last - lat0) / (ny - 1) as f64;
-        let lon_step = normalize_axis_lon_delta(lon1 - lon0);
+        // The whole row's span over its cells: the first cell's own width is the difference of two single-precision
+        // longitudes, and its rounding, carried over every column, moved the far edge of a fine window by kilometres.
+        let first_cell = normalize_axis_lon_delta(lon1 - lon0);
+        let cells = (nx - 1) as f64;
+        let lon_step = first_cell
+            + normalize_axis_lon_delta(lon_deg[nx - 1] - lon0 - first_cell * cells) / cells;
         if !lat_step.is_finite()
             || !lon_step.is_finite()
             || lat_step.abs() < 1.0e-9
@@ -1267,6 +1315,21 @@ pub(crate) fn keep_lone_subpixel_values(
     }
 }
 
+/// Take the feathering off the edges of a map of flat classes (`LegendMode::FlatSteps`), after either rasterizer
+/// (the CPU's or the card's) has put it on: each pixel that has a class shows the class's own colour.
+///
+/// THE BREAKAGE THIS CLOSES (science check, 23 Dec 2026): on a chance map the pixels beside a clear one were drawn 15 %
+/// see-through, a colour that is not on the bar. A storm of one member in ten is mostly edge: a third of its area was
+/// in the paler colour. A smooth field keeps its feathered edge, where there is no class to misread.
+pub(crate) fn opaque_flat_classes(img: &mut RgbaImage, cmap: &LeveledColormap) {
+    if cmap.colors.iter().chain(&cmap.under_color).chain(&cmap.over_color).any(|color| !matches!(color.a, 0 | 255)) {
+        return;
+    }
+    for alpha in img.as_mut().iter_mut().skip(3).step_by(4) {
+        if *alpha > 0 { *alpha = 255; }
+    }
+}
+
 fn feather_projected_raster_edges(img: &mut RgbaImage) {
     if img.width() < 2 || img.height() < 2 {
         return;
@@ -1323,6 +1386,35 @@ mod tests {
     use crate::color::Rgba;
     use crate::colormap::{Extend, LeveledColormap};
     use crate::request::RasterSampleMode;
+
+    /// A chance map's one-member storm wears its class's own colour to its edge; a map with a see-through class of its
+    /// own is left as drawn.
+    #[test]
+    fn a_flat_class_keeps_its_own_colour_to_its_edge() {
+        let mut cmap = LeveledColormap {
+            levels: vec![0.0, 10.0, 20.0],
+            colors: vec![Rgba::new(13, 8, 135), Rgba::new(70, 3, 159)],
+            legend_levels: vec![], legend_colors: vec![], under_color: None, over_color: None,
+            mask_below: Some(0.01), categories: true, equal_bands: false, band_names: Vec::new(), pointed: [false; 2],
+        };
+        let (ny, nx) = (12, 12);
+        let mut data = vec![0.0; ny * nx];
+        for (j, i) in [(5, 5), (5, 6), (6, 5), (6, 6)] { data[j * nx + i] = 10.0; }
+        let points: Vec<Option<(f32, f32)>> =
+            (0..ny * nx).map(|k| Some(((k % nx) as f32 * 5.0 + 2.5, (ny - 1 - k / nx) as f32 * 5.0 + 2.5))).collect();
+        let drawn = super::rasterize_projected_grid(&data, ny, nx, &points, &cmap, RasterSampleMode::Nearest, 60, 60);
+        let own = cmap.map(10.0).to_image_rgba();
+        let paler = |img: &image::RgbaImage| img.pixels().filter(|p| p.0[3] != 0 && **p != own).count();
+        assert!(paler(&drawn) > 20, "the rasterizer feathers the edge ({} pixels)", paler(&drawn));
+        let mut flat = drawn.clone();
+        super::opaque_flat_classes(&mut flat, &cmap);
+        assert_eq!(paler(&flat), 0);
+        assert_eq!(flat.pixels().filter(|p| p.0[3] != 0).count(), drawn.pixels().filter(|p| p.0[3] != 0).count());
+        cmap.colors[1].a = 216;
+        let mut own_alpha = drawn.clone();
+        super::opaque_flat_classes(&mut own_alpha, &cmap);
+        assert_eq!(own_alpha.as_raw(), drawn.as_raw());
+    }
 
     /// A lone point that takes a colour keeps a pixel on a grid denser than the image; a grid no denser than the
     /// image, and a pixel beside one the raster coloured, are left alone.
@@ -1707,5 +1799,35 @@ mod inverse_cuda_replay {
             }
         }
         println!("CUDA_INVERSE_REPLAY bytes={bytes} differing=0 calls=4");
+    }
+}
+
+/// THE BREAKAGE THIS PREVENTS (21 Dec 2026): the axis' step was the first two longitudes' difference, and a grid's
+/// longitudes are single precision: rounded there by up to 7.6e-6 degrees and carried over every column, a 500 m
+/// window's far edge lay 3 columns (1.7 km) off its coastline, a 250 m one's up to 9.
+#[cfg(test)]
+mod axis_step_tests {
+    use super::*;
+
+    #[test]
+    fn the_last_column_of_a_fine_latitude_longitude_grid_is_where_its_longitude_says() {
+        for (west, step, nx) in [(128.3f64, 0.004496, 1500usize), (128.0, 0.002248, 2000), (-103.37, 0.004496, 1500),
+            (-180.0, 0.1, 3600), (0.05, 0.1, 3600), (170.0, 0.008993, 1500)]
+        {
+            let ny = 3;
+            let lat: Vec<f64> = (0..ny * nx).map(|k| (-12.0 + step * (k / nx) as f64) as f32 as f64).collect();
+            let lon: Vec<f64> = (0..ny * nx)
+                .map(|k| {
+                    let lon = west + step * (k % nx) as f64;
+                    (if lon >= 180.0 { lon - 360.0 } else { lon }) as f32 as f64
+                })
+                .collect();
+            let axes = RegularLatLonAxes::from_grid(&lat, &lon, ny, nx).unwrap();
+            assert_eq!(axes.periodic_lon, step * nx as f64 > 359.0, "{west} {step}");
+            for i in [1, nx / 2, nx - 1] {
+                let at = grid_x_for_axis_lon(lon[i], axes).unwrap();
+                assert!((at - i as f64).abs() < 0.02, "{step} deg from {west}: column {i} drawn at {at:.3}");
+            }
+        }
     }
 }

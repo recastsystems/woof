@@ -60,6 +60,7 @@ def manifest():
                 row(f"gpuwm-bridges-{TAG}-linux-x86_64.zip"),
                 row(f"gpuwm-bridges-{TAG}-win-x86_64.zip"),
                 row("bridge-bundle-manifest.json"),
+                row(f"gpuwm-{VERSION}.tar.gz"),
                 row("START-HERE.md"),
                 row("gpuwm-carried-physics-v9.8.6-v9.8.7.json"),
                 row("gpuwm-carried-physics-v9.8.6-v9.8.7.verification.json"),
@@ -74,9 +75,9 @@ def manifest():
         "pypi": {
             "artifacts": [
                 row(f"gpuwm-{VERSION}-py3-none-any.whl"),
-                row(f"gpuwm-{VERSION}-py3-none-manylinux_2_28_x86_64.whl"),
-                row(f"gpuwm-{VERSION}-py3-none-win_amd64.whl"),
-                row(f"gpuwm-{VERSION}.tar.gz"),
+                row(f"recast_woof_rda-{VERSION}-py3-none-any.whl"),
+                row(f"recast_woof_rda-{VERSION}-py3-none-manylinux_2_28_x86_64.whl"),
+                row(f"recast_woof_rda-{VERSION}-py3-none-win_amd64.whl"),
                 row(f"woof_data-{VERSION}-py3-none-any.whl"),
                 row(f"woof_data-{VERSION}.tar.gz"),
                 row(f"gpuwm_kernels-{VERSION}-py3-none-any.whl"),
@@ -89,15 +90,15 @@ def manifest():
 
 
 @pytest.fixture
-def engine_rows(manifest):
-    return [item for item in manifest["pypi"]["artifacts"] if item["filename"].startswith("gpuwm-")]
+def native_rows(manifest):
+    return [item for item in manifest["pypi"]["artifacts"] if item["filename"].startswith("recast_woof_rda-")]
 
 
 def event_with_pin(pin: str = PIN) -> dict:
     return {"release": {"body": f"Release notes.\n<!-- arwen-publication-sha256: {pin} -->\n"}}
 
 
-def index_payload(rows, *, project="woof", version=VERSION):
+def index_payload(rows, *, project="recast-woof-rda", version=VERSION):
     return {
         "info": {"name": project, "version": version},
         "urls": [
@@ -158,8 +159,10 @@ def test_manifest_refuses_another_schema_commit_repository_or_tag(publication, m
 
 
 @pytest.mark.parametrize("section,key,missing", [
-    ("pypi", "artifacts", f"gpuwm-{VERSION}-py3-none-manylinux_2_28_x86_64.whl"),
-    ("pypi", "artifacts", f"gpuwm-{VERSION}-py3-none-win_amd64.whl"),
+    ("pypi", "artifacts", f"gpuwm-{VERSION}-py3-none-any.whl"),
+    ("pypi", "artifacts", f"recast_woof_rda-{VERSION}-py3-none-any.whl"),
+    ("pypi", "artifacts", f"recast_woof_rda-{VERSION}-py3-none-manylinux_2_28_x86_64.whl"),
+    ("pypi", "artifacts", f"recast_woof_rda-{VERSION}-py3-none-win_amd64.whl"),
     ("pypi", "artifacts", f"woof_data-{VERSION}.tar.gz"),
     ("github", "assets", f"gpuwm-bridges-{TAG}-linux-x86_64.zip"),
     ("github", "assets", f"gpuwm-bridges-{TAG}-win-x86_64.zip"),
@@ -204,16 +207,16 @@ def test_manifest_cannot_add_an_unhashed_attachment(publication, manifest):
         load(publication, manifest)
 
 
-def test_index_reconciliation_resumes_only_missing_exact_files(publication, engine_rows):
-    assert publication.reconcile_index(engine_rows, 404, None, "woof", VERSION) == engine_rows
-    partial = index_payload(engine_rows[:2])
-    assert publication.reconcile_index(engine_rows, 200, partial, "woof", VERSION) == engine_rows[2:]
-    assert publication.reconcile_index(engine_rows, 200, index_payload(engine_rows), "woof", VERSION) == []
+def test_index_reconciliation_resumes_only_missing_exact_files(publication, native_rows):
+    assert publication.reconcile_index(native_rows, 404, None, "recast-woof-rda", VERSION) == native_rows
+    partial = index_payload(native_rows[:2])
+    assert publication.reconcile_index(native_rows, 200, partial, "recast-woof-rda", VERSION) == native_rows[2:]
+    assert publication.reconcile_index(native_rows, 200, index_payload(native_rows), "recast-woof-rda", VERSION) == []
 
 
 @pytest.mark.parametrize("change", ["foreign", "duplicate", "size", "digest", "yanked", "project", "version"])
-def test_index_reconciliation_refuses_a_conflicting_publication(publication, engine_rows, change):
-    payload = index_payload(engine_rows[:1])
+def test_index_reconciliation_refuses_a_conflicting_publication(publication, native_rows, change):
+    payload = index_payload(native_rows[:1])
     if change == "foreign":
         payload["urls"].append(index_payload([row("foreign-1.0.whl")])["urls"][0])
     elif change == "duplicate":
@@ -227,13 +230,13 @@ def test_index_reconciliation_refuses_a_conflicting_publication(publication, eng
     else:
         payload["info"]["name" if change == "project" else "version"] = "another-release"
     with pytest.raises(publication.PublicationError):
-        publication.reconcile_index(engine_rows, 200, payload, "woof", VERSION)
+        publication.reconcile_index(native_rows, 200, payload, "recast-woof-rda", VERSION)
 
 
 @pytest.mark.parametrize("status,payload", [(200, None), (200, {}), (401, None), (429, None), (500, None)])
-def test_index_reconciliation_does_not_treat_errors_as_absence(publication, engine_rows, status, payload):
+def test_index_reconciliation_does_not_treat_errors_as_absence(publication, native_rows, status, payload):
     with pytest.raises(publication.PublicationError):
-        publication.reconcile_index(engine_rows, status, payload, "woof", VERSION)
+        publication.reconcile_index(native_rows, status, payload, "recast-woof-rda", VERSION)
 
 
 class VirtualTime:
@@ -250,28 +253,28 @@ class VirtualTime:
         self.now += seconds
 
 
-def test_index_wait_retries_404_and_partial_200_until_exact_set(publication, engine_rows):
+def test_index_wait_retries_404_and_partial_200_until_exact_set(publication, native_rows):
     timeline = VirtualTime()
-    full = index_payload(engine_rows)
-    responses = [(404, None), (200, index_payload(engine_rows[:1])), (200, full)]
+    full = index_payload(native_rows)
+    responses = [(404, None), (200, index_payload(native_rows[:1])), (200, full)]
     calls = []
 
     def fetch(project, version, request_timeout):
-        assert (project, version) == ("woof", VERSION)
+        assert (project, version) == ("recast-woof-rda", VERSION)
         assert 0 < request_timeout <= 20 - timeline.now
         calls.append(request_timeout)
         assert responses, "unexpected retry after a complete index"
         return responses.pop(0)
 
-    result = publication.wait_for_index("woof", VERSION, engine_rows, fetch, timeline.clock, timeline.sleep, timeout=20)
+    result = publication.wait_for_index("recast-woof-rda", VERSION, native_rows, fetch, timeline.clock, timeline.sleep, timeout=20)
     assert isinstance(result, dict)
     assert len(calls) == 3
     assert len(timeline.sleeps) == 2
 
 
-def test_index_wait_fails_changed_bytes_without_sleeping_or_retrying(publication, engine_rows):
+def test_index_wait_fails_changed_bytes_without_sleeping_or_retrying(publication, native_rows):
     timeline = VirtualTime()
-    payload = index_payload(engine_rows)
+    payload = index_payload(native_rows)
     payload["urls"][0]["digests"]["sha256"] = OTHER_PIN
     calls = []
 
@@ -281,12 +284,12 @@ def test_index_wait_fails_changed_bytes_without_sleeping_or_retrying(publication
         return 200, payload
 
     with pytest.raises(publication.PublicationError):
-        publication.wait_for_index("woof", VERSION, engine_rows, fetch, timeline.clock, timeline.sleep, timeout=20)
+        publication.wait_for_index("recast-woof-rda", VERSION, native_rows, fetch, timeline.clock, timeline.sleep, timeout=20)
     assert len(calls) == 1
     assert timeline.sleeps == []
 
 
-def test_index_wait_deadline_counts_time_spent_fetching(publication, engine_rows):
+def test_index_wait_deadline_counts_time_spent_fetching(publication, native_rows):
     timeline = VirtualTime()
     deadline = 5.0
     calls = []
@@ -303,12 +306,12 @@ def test_index_wait_deadline_counts_time_spent_fetching(publication, engine_rows
         timeline.sleep(seconds)
 
     with pytest.raises(publication.PublicationError):
-        publication.wait_for_index("woof", VERSION, engine_rows, fetch, timeline.clock, sleep, timeout=deadline)
+        publication.wait_for_index("recast-woof-rda", VERSION, native_rows, fetch, timeline.clock, sleep, timeout=deadline)
     assert calls
     assert timeline.now <= deadline
 
 
-def test_index_wait_bounds_a_permanently_partial_200(publication, engine_rows):
+def test_index_wait_bounds_a_permanently_partial_200(publication, native_rows):
     timeline = VirtualTime()
     calls = []
 
@@ -316,28 +319,29 @@ def test_index_wait_bounds_a_permanently_partial_200(publication, engine_rows):
         assert 0 < request_timeout <= 4 - timeline.now
         calls.append(request_timeout)
         assert len(calls) <= 8, "partial index must not spin indefinitely"
-        return 200, index_payload(engine_rows[:1])
+        return 200, index_payload(native_rows[:1])
 
     with pytest.raises(publication.PublicationError):
-        publication.wait_for_index("woof", VERSION, engine_rows, fetch, timeline.clock, timeline.sleep, timeout=4)
+        publication.wait_for_index("recast-woof-rda", VERSION, native_rows, fetch, timeline.clock, timeline.sleep, timeout=4)
     assert calls
     assert timeline.now <= 4
 
 
-def test_index_wait_rejects_a_complete_response_after_its_deadline(publication, engine_rows):
+def test_index_wait_rejects_a_complete_response_after_its_deadline(publication, native_rows):
     timeline = VirtualTime()
 
     def fetch(project, version, request_timeout):
         assert 0 < request_timeout <= 1
         timeline.now = 1.01
-        return 200, index_payload(engine_rows)
+        return 200, index_payload(native_rows)
 
     with pytest.raises(publication.PublicationError, match="deadline"):
-        publication.wait_for_index("woof", VERSION, engine_rows, fetch, timeline.clock, timeline.sleep, timeout=1)
+        publication.wait_for_index("recast-woof-rda", VERSION, native_rows, fetch, timeline.clock, timeline.sleep, timeout=1)
     assert timeline.sleeps == []
 
 
-def metadata_fixture(tmp_path, *, project="woof", readme="Prepared release documentation.\n", archive_kind="wheel"):
+def metadata_fixture(tmp_path, *, project="woof", readme="Prepared release documentation.\n", archive_kind="wheel",
+                     pin="9.8.5", native_pin=VERSION):
     repo = tmp_path / "repo"
     project_root = repo if project == "woof" else repo / project
     package = project.replace("-", "_")
@@ -352,8 +356,15 @@ def metadata_fixture(tmp_path, *, project="woof", readme="Prepared release docum
         (source_dir / "VERSION").write_text(VERSION + "\n", encoding="utf-8")
     else:
         config += f'version = "{VERSION}"\n'
+        # The tagged source's data keeps its own version, here an earlier one, and the engine pins it.
+        (repo / "recast-woof-data/woof_data").mkdir(parents=True)
+        (repo / "recast-woof-data/woof_data/VERSION").write_text("9.8.5\n", encoding="utf-8")
+        (repo / "recast-woof-rda/recast_woof_native").mkdir(parents=True)
+        (repo / "recast-woof-rda/recast_woof_native/VERSION").write_text(VERSION + "\n", encoding="utf-8")
     (project_root / "pyproject.toml").write_text(config, encoding="utf-8")
     metadata = (f"Metadata-Version: 2.4\nName: {project}\nVersion: {VERSION}\n"
+                + (f"Requires-Dist: numpy>=2.0\nRequires-Dist: recast-woof-data=={pin}\n"
+                   f"Requires-Dist: recast-woof-rda=={native_pin}\n" if project == "woof" else "") +
                 f"Description-Content-Type: text/markdown\n\n{readme}")
     if archive_kind == "wheel":
         artifact = tmp_path / f"{package}-{VERSION}-py3-none-any.whl"
@@ -370,7 +381,7 @@ def metadata_fixture(tmp_path, *, project="woof", readme="Prepared release docum
     return repo, artifact
 
 
-@pytest.mark.parametrize("project", ["recast-woof-data", "gpuwm-kernels", "gpuwm-kernels-startup"])
+@pytest.mark.parametrize("project", ["recast-woof-data", "gpuwm-kernels", "gpuwm-kernels-startup", "recast-woof-rda"])
 def test_metadata_accepts_companion_dynamic_version_file(publication, tmp_path, project):
     repo, wheel = metadata_fixture(tmp_path, project=project)
     result = publication.check_metadata(wheel, project, VERSION, repo)
@@ -382,6 +393,22 @@ def test_metadata_compares_utf8_readme_without_replacement_characters(publicatio
     repo, artifact = metadata_fixture(tmp_path, readme="# WOOF-ArWen\n\nWeather in °F, native maps.\n", archive_kind=archive_kind)
     result = publication.check_metadata(artifact, "woof", VERSION, repo)
     assert result["project"] == "woof"
+
+
+@pytest.mark.parametrize("archive_kind", ["wheel", "sdist"])
+def test_an_engine_that_pins_other_data_than_the_tagged_source_holds_is_refused(publication, tmp_path, archive_kind):
+    """Such a wheel installs tables its own source was never run with, or a version that is not published."""
+    repo, artifact = metadata_fixture(tmp_path, archive_kind=archive_kind, pin=VERSION)
+    with pytest.raises(publication.PublicationError, match="pins recast-woof-data"):
+        publication.check_metadata(artifact, "woof", VERSION, repo)
+
+
+@pytest.mark.parametrize("pin", ["9.8.6", VERSION + '; platform_system == "Linux"'])
+def test_an_engine_without_an_exact_pin_of_its_own_native_programs_is_refused(publication, tmp_path, pin):
+    """With a marker pip would take an older woof, whose wheels hold the programs, where the marker is false."""
+    repo, artifact = metadata_fixture(tmp_path, native_pin=pin)
+    with pytest.raises(publication.PublicationError, match="pins recast-woof-rda"):
+        publication.check_metadata(artifact, "woof", VERSION, repo)
 
 
 def capture_fixture(tmp_path, manifest):
@@ -479,7 +506,7 @@ def native_wheel_fixture(tmp_path, *, platform="linux-x86_64", mutation=None):
     names = ("arwen-tui", "libnetcdf_writer.so") if platform == "linux-x86_64" else ("arwen-tui.exe", "netcdf_writer.dll")
     rows = []
     members = {}
-    prefix = "woof/libexec/bridges/"
+    prefix = "recast_woof_native/bridges/"
     for name, artifact, kind in zip(names, ("arwen-tui", "netcdf_writer"), ("executable", "library")):
         payload = ("fixture native bytes: " + name).encode("utf-8")
         rows.append({"artifact": artifact, "filename": name, "kind": kind, "bytes": len(payload),
@@ -505,7 +532,7 @@ def native_wheel_fixture(tmp_path, *, platform="linux-x86_64", mutation=None):
         bundle["artifacts"].append(deepcopy(bundle["artifacts"][0]))
     if mutation != "missing-manifest":
         members[prefix + "BUNDLE.json"] = json.dumps(bundle).encode("utf-8")
-    wheel = tmp_path / (f"gpuwm-{VERSION}-py3-none" + suffix)
+    wheel = tmp_path / (f"recast_woof_rda-{VERSION}-py3-none" + suffix)
     with zipfile.ZipFile(wheel, "w") as archive:
         for name, payload in members.items():
             archive.writestr(name, payload)
@@ -608,10 +635,7 @@ def test_the_on_demand_set_is_read_from_the_tagged_declaration(publication):
                                                     "rw_mpas_lbc", "rw_mpas_convert",
                                                     "rw_mpas_geometry", "rw_mpas_mesh",
                                                     "rw_storm_merge", "rw_tc_vitals",
-                                                    "public-aerosol-build", "aerosol-grid",
-                                                    # WOOF 1.1.6 (PyPI per-file limit).
-                                                    "rw_zarr", "rw_grib2export", "rw_nexrad",
-                                                    "rw_superob", "arwen_nextgen_forcing"} == {
+                                                    "public-aerosol-build", "aerosol-grid"} == {
         a.name for a in bridge_assets.on_demand_artifacts()}
     # The global worker's packer stays in the wheel: a global run without it
     # builds its statics natively (about 2,000 s at T255).
@@ -714,7 +738,7 @@ def test_python_inventory_still_expects_manifest_examples_without_the_declaratio
 def test_the_size_gate_is_pypis_own_100_mib(publication, manifest, size, accepted):
     """3.0.11: this gate read PyPI's cap as 100,000,000 B and refused the packet's 100,344,077 B Linux wheel, which
     PyPI accepts (Warehouse: MAX_FILESIZE = 100 * ONE_MIB; an upload is refused only when file_size > the limit)."""
-    name = f"gpuwm-{VERSION}-py3-none-manylinux_2_28_x86_64.whl"
+    name = f"recast_woof_rda-{VERSION}-py3-none-manylinux_2_28_x86_64.whl"
     next(item for item in manifest["pypi"]["artifacts"] if item["filename"] == name)["bytes"] = size
     if accepted:
         assert isinstance(load(publication, manifest), dict)

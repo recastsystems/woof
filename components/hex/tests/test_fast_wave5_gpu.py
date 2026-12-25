@@ -238,6 +238,7 @@ def _fct_pass(T, kc, d, nt, *, w5, split):
     T._launch("fct_finish_hvlimit_splituh_w5_v841" if split else "fct_finish_hvlimit_split_hybrid_v841",
               nt, cell_threads,
               (np.int32(NLEV), np.int32(NCELLS), np.int32(NEDGES), np.int32(0), np.int32(NCELLS), np.int32(1),
+               np.int32(0), np.int32(0), dummy_i32, cp.zeros((1,), dtype=cp.float32),
                d["counts"], d["edges_t"], d["signs_t"], d["coe"], d["inv_area"], d["rdzw"], uh_args[-1] if split
                else uh_args[0], vres, s_in, s_out, d["target"], mass, out, flag),
               kc, split_fct=True, w5=w5)

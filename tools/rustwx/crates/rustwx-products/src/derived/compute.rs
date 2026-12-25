@@ -418,29 +418,26 @@ where
                     Some(compute_srh_03km_hemispheric(make_wind()?, surface.lat())?);
             }
             if requirements.needs_grid_spacing() {
-                let (dx_m, dy_m) = estimate_grid_spacing_m(surface)?;
                 if requirements.temperature_advection_700mb {
                     outputs.temperature_advection_700mb_cph =
                         Some(compute_temperature_advection_cph(
+                            surface,
                             pressure,
                             pressure.u_ms_3d(),
                             pressure.v_ms_3d(),
                             grid,
                             700.0,
-                            dx_m,
-                            dy_m,
                         )?);
                 }
                 if requirements.temperature_advection_850mb {
                     outputs.temperature_advection_850mb_cph =
                         Some(compute_temperature_advection_cph(
+                            surface,
                             pressure,
                             pressure.u_ms_3d(),
                             pressure.v_ms_3d(),
                             grid,
                             850.0,
-                            dx_m,
-                            dy_m,
                         )?);
                 }
             }
@@ -538,6 +535,7 @@ where
         computed.stp_fixed = Some(compute_stp_fixed(FixedStpInputs {
             grid,
             sbcape_jkg: &sb.cape_jkg,
+            sbcin_jkg: &sb.cin_jkg,
             lcl_m: &sb.lcl_m,
             srh_1km_m2s2: srh_01km,
             shear_6km_ms: shear_06km,
@@ -700,17 +698,15 @@ where
             Some(compute_srh_03km_hemispheric(make_wind()?, surface.lat())?);
     }
     if requirements.needs_grid_spacing() {
-        let (dx_m, dy_m) = estimate_grid_spacing_m(surface)?;
         if requirements.temperature_advection_700mb {
             wind_outputs.temperature_advection_700mb_cph = Some(
                 compute_temperature_advection_cph(
+                    surface,
                     pressure,
                     &winds.u_ms_3d,
                     &winds.v_ms_3d,
                     grid,
                     700.0,
-                    dx_m,
-                    dy_m,
                 )
                 .map_err(|err| err as Box<dyn std::error::Error>)?,
             );
@@ -718,13 +714,12 @@ where
         if requirements.temperature_advection_850mb {
             wind_outputs.temperature_advection_850mb_cph = Some(
                 compute_temperature_advection_cph(
+                    surface,
                     pressure,
                     &winds.u_ms_3d,
                     &winds.v_ms_3d,
                     grid,
                     850.0,
-                    dx_m,
-                    dy_m,
                 )
                 .map_err(|err| err as Box<dyn std::error::Error>)?,
             );
@@ -851,16 +846,16 @@ where
 /// The wind volumes ride as explicit slices so the store lane's phased
 /// path can pass its taken-out copies; the generic path passes
 /// `pressure.u_ms_3d()` / `pressure.v_ms_3d()` (same data, same math).
-fn compute_temperature_advection_cph<P>(
+fn compute_temperature_advection_cph<S, P>(
+    surface: &S,
     pressure: &P,
     u_ms_3d: &[f64],
     v_ms_3d: &[f64],
     grid: CalcGridShape,
     level_hpa: f64,
-    dx_m: f64,
-    dy_m: f64,
 ) -> Result<Vec<f64>, TaskError>
 where
+    S: SurfaceFieldSet,
     P: PressureFieldSet,
 {
     let missing = |what: &str| -> TaskError {
@@ -877,6 +872,15 @@ where
         .ok_or_else(|| missing("u-wind"))?;
     let v_ms = pressure_level_slice_or_interp(pressure, v_ms_3d, level_hpa, grid.len())
         .ok_or_else(|| missing("v-wind"))?;
+    // A flat model plane has one spacing and its axes are its own east and north. On the earth the winds become
+    // grid cells per second first, and the kernel then takes the temperature's slope a cell.
+    let (u_ms, v_ms, (dx_m, dy_m)) = match plane_spacing_m(surface)? {
+        Some(spacing) => (u_ms, v_ms, spacing),
+        None => {
+            let (along_i, along_j) = wind_in_cells_per_second(surface, &u_ms, &v_ms)?;
+            (along_i, along_j, (1.0, 1.0))
+        }
+    };
     Ok(
         rustwx_calc::compute_temperature_advection(TemperatureAdvectionInputs {
             grid,
@@ -1014,94 +1018,62 @@ where
     height_agl_3d
 }
 
-fn estimate_grid_spacing_m<S>(surface: &S) -> Result<(f64, f64), CalcError>
+/// A Cartesian model plane's own spacing, `None` on the earth.  Its coordinates are kilometres, not degrees: measured
+/// as great-circle distance between "degrees", a 120 m LES grid came out 13 km apart and every gradient product on it
+/// a hundred times too weak.
+fn plane_spacing_m<S>(surface: &S) -> Result<Option<(f64, f64)>, CalcError>
 where
     S: SurfaceFieldSet,
 {
-    if surface.nx() < 2 || surface.ny() < 2 {
-        return Err(CalcError::LengthMismatch {
-            field: "grid_spacing",
-            expected: 4,
-            actual: surface.nx() * surface.ny(),
-        });
-    }
-    // A Cartesian model plane's coordinates are kilometres, not degrees: its
-    // spacing is the plane's own.  Measured as great-circle distance between
-    // "degrees", a 120 m LES grid came out 13 km apart and every gradient
-    // product on it a hundred times too weak.
-    if let Some(rustwx_core::GridProjection::Cartesian { dx_m, dy_m }) = surface.projection() {
-        if dx_m.is_finite() && dy_m.is_finite() && *dx_m > 0.0 && *dy_m > 0.0 {
-            return Ok((*dx_m, *dy_m));
-        }
-        return Err(CalcError::LengthMismatch {
-            field: "grid_spacing",
-            expected: 2,
-            actual: 0,
-        });
-    }
-
-    let mut dx_sum = 0.0;
-    let mut dx_count = 0usize;
-    for y in 0..surface.ny() {
-        let row_offset = y * surface.nx();
-        for x in 0..(surface.nx() - 1) {
-            let left = row_offset + x;
-            let right = left + 1;
-            let distance = haversine_m(
-                surface.lat()[left],
-                surface.lon()[left],
-                surface.lat()[right],
-                surface.lon()[right],
-            );
-            if distance.is_finite() && distance > 0.0 {
-                dx_sum += distance;
-                dx_count += 1;
+    match surface.projection() {
+        Some(rustwx_core::GridProjection::Cartesian { dx_m, dy_m }) => {
+            if dx_m.is_finite() && dy_m.is_finite() && *dx_m > 0.0 && *dy_m > 0.0 {
+                Ok(Some((*dx_m, *dy_m)))
+            } else {
+                Err(CalcError::LengthMismatch { field: "grid_spacing", expected: 2, actual: 0 })
             }
         }
+        _ => Ok(None),
     }
-
-    let mut dy_sum = 0.0;
-    let mut dy_count = 0usize;
-    for y in 0..(surface.ny() - 1) {
-        let row_offset = y * surface.nx();
-        let next_row_offset = (y + 1) * surface.nx();
-        for x in 0..surface.nx() {
-            let top = row_offset + x;
-            let bottom = next_row_offset + x;
-            let distance = haversine_m(
-                surface.lat()[top],
-                surface.lon()[top],
-                surface.lat()[bottom],
-                surface.lon()[bottom],
-            );
-            if distance.is_finite() && distance > 0.0 {
-                dy_sum += distance;
-                dy_count += 1;
-            }
-        }
-    }
-
-    if dx_count == 0 || dy_count == 0 {
-        return Err(CalcError::LengthMismatch {
-            field: "grid_spacing",
-            expected: 2,
-            actual: 0,
-        });
-    }
-
-    Ok((dx_sum / dx_count as f64, dy_sum / dy_count as f64))
 }
 
-pub(super) fn haversine_m(lat1_deg: f64, lon1_deg: f64, lat2_deg: f64, lon2_deg: f64) -> f64 {
-    let lat1 = lat1_deg.to_radians();
-    let lon1 = lon1_deg.to_radians();
-    let lat2 = lat2_deg.to_radians();
-    let lon2 = lon2_deg.to_radians();
-    let dlat = lat2 - lat1;
-    let dlon = lon2 - lon1;
-    let a = (dlat * 0.5).sin().powi(2) + lat1.cos() * lat2.cos() * (dlon * 0.5).sin().powi(2);
-    let c = 2.0 * a.sqrt().atan2((1.0 - a).sqrt());
-    6_371_000.0 * c
+/// Earth-relative winds (m/s, u east, v north) as grid cells per second along the rows and the columns: the ground's
+/// east and north metres per cell at each point, inverted.
+///
+/// THE BREAKAGE THIS PREVENTS (21 Dec 2026, a 12 km WRF run over North America): the earth's u and v were dotted with
+/// the temperature's slope along the grid's own rows and columns, every cell as wide as the grid's mean.  A Lambert
+/// grid's rows are 20 to 24 degrees off east at its sides, where 850 hPa advection was 40 % off (rms; 6 C per hour at
+/// worst), and a latitude-longitude grid's cells narrow by cos(lat): 40 % too weak at 60 to 75 degrees on the globe.
+fn wind_in_cells_per_second<S>(surface: &S, u_ms: &[f64], v_ms: &[f64]) -> Result<(Vec<f64>, Vec<f64>), CalcError>
+where
+    S: SurfaceFieldSet,
+{
+    const EARTH_RADIUS_M: f64 = 6_371_000.0;
+    // On a row at the pole every point is the pole; a hundredth of a degree off it the row still has an east.
+    const POLE_ROW_DEG: f64 = 89.99;
+    let (nx, ny, lat, lon) = (surface.nx(), surface.ny(), surface.lat(), surface.lon());
+    let n = nx * ny;
+    if nx < 2 || ny < 2 || [lat.len(), lon.len(), u_ms.len(), v_ms.len()].iter().any(|&len| len != n) {
+        return Err(CalcError::LengthMismatch { field: "grid_spacing", expected: n.max(4), actual: lat.len() });
+    }
+    let metres_a_cell = |k: usize, from: usize, to: usize, cells: usize| {
+        let dlon = (lon[to] - lon[from] + 540.0).rem_euclid(360.0) - 180.0;
+        let row = lat[k].clamp(-POLE_ROW_DEG, POLE_ROW_DEG).to_radians().cos();
+        let metres = EARTH_RADIUS_M.to_radians() / cells as f64;
+        (dlon * row * metres, (lat[to] - lat[from]) * metres)
+    };
+    Ok((0..n)
+        .into_par_iter()
+        .map(|k| {
+            let (i, j) = (k % nx, k / nx);
+            let (i0, i1) = (i.saturating_sub(1), (i + 1).min(nx - 1));
+            let (j0, j1) = (j.saturating_sub(1), (j + 1).min(ny - 1));
+            let (xi, yi) = metres_a_cell(k, j * nx + i0, j * nx + i1, i1 - i0);
+            let (xj, yj) = metres_a_cell(k, j0 * nx + i, j1 * nx + i, j1 - j0);
+            let area = xi * yj - xj * yi;
+            ((u_ms[k] * yj - v_ms[k] * xj) / area, (xi * v_ms[k] - yi * u_ms[k]) / area)
+        })
+        .unzip())
 }
 
 /// THE BREAKAGE THIS HOLDS (gpuwm 3.0.11 les-batch histories, 4 Dec 2026):
@@ -1170,14 +1142,97 @@ mod plane_spacing_tests {
             dx_m: 120.0,
             dy_m: 120.0,
         };
-        assert_eq!(estimate_grid_spacing_m(&plane(Some(les))).unwrap(), (120.0, 120.0));
-        // The same kilometres read as degrees: the error this prevents.
-        let (dx, dy) = estimate_grid_spacing_m(&plane(None)).unwrap();
-        assert!(dx > 10_000.0 && dy > 10_000.0, "{dx} {dy}");
+        assert_eq!(plane_spacing_m(&plane(Some(les))).unwrap(), Some((120.0, 120.0)));
+        // Without the plane's own projection the numbers are degrees, and there is no one spacing.
+        assert_eq!(plane_spacing_m(&plane(None)).unwrap(), None);
         let broken = rustwx_core::GridProjection::Cartesian {
             dx_m: 0.0,
             dy_m: 120.0,
         };
-        assert!(estimate_grid_spacing_m(&plane(Some(broken))).is_err());
+        assert!(plane_spacing_m(&plane(Some(broken))).is_err());
+    }
+}
+
+/// THE BREAKAGE THIS HOLDS (21 Dec 2026): temperature advection dotted the earth's east and north winds with the
+/// temperature's slope along the grid's own rows and columns, every cell taken as wide as the grid's mean.
+#[cfg(test)]
+mod map_grid_advection_tests {
+    use super::*;
+
+    struct Ground { nx: usize, ny: usize, lat: Vec<f64>, lon: Vec<f64>, projection: Option<rustwx_core::GridProjection>, zero: Vec<f64> }
+    impl SurfaceFieldSet for Ground {
+        fn lat(&self) -> &[f64] { &self.lat }
+        fn lon(&self) -> &[f64] { &self.lon }
+        fn nx(&self) -> usize { self.nx }
+        fn ny(&self) -> usize { self.ny }
+        fn projection(&self) -> Option<&rustwx_core::GridProjection> { self.projection.as_ref() }
+        fn orog_m(&self) -> &[f64] { &self.zero }
+        fn psfc_pa(&self) -> &[f64] { &self.zero }
+        fn t2_k(&self) -> &[f64] { &self.zero }
+        fn q2_kgkg(&self) -> &[f64] { &self.zero }
+        fn u10_ms(&self) -> &[f64] { &self.zero }
+        fn v10_ms(&self) -> &[f64] { &self.zero }
+    }
+    struct Level { t: Vec<f64>, u: Vec<f64>, v: Vec<f64>, zero: Vec<f64> }
+    impl PressureFieldSet for Level {
+        fn pressure_levels_hpa(&self) -> &[f64] { &[850.0] }
+        fn pressure_3d_pa(&self) -> Option<&[f64]> { None }
+        fn temperature_c_3d(&self) -> &[f64] { &self.t }
+        fn qvapor_kgkg_3d(&self) -> &[f64] { &self.zero }
+        fn u_ms_3d(&self) -> &[f64] { &self.u }
+        fn v_ms_3d(&self) -> &[f64] { &self.v }
+        fn gh_m_3d(&self) -> &[f64] { &self.zero }
+    }
+
+    fn advection(ground: &Ground, t: Vec<f64>, u: f64, v: f64) -> Vec<f64> {
+        let n = ground.lat.len();
+        let level = Level { t, u: vec![u; n], v: vec![v; n], zero: vec![0.0; n] };
+        compute_derived_fields_generic(ground, &level, &[DerivedRecipe::TemperatureAdvection850mb]).unwrap()
+            .temperature_advection_850mb_cph.unwrap()
+    }
+
+    /// Metres in a degree of latitude, and of longitude at `lat`.
+    fn degree_m(lat: f64) -> (f64, f64) {
+        let north = 6_371_000.0f64.to_radians();
+        (north, north * lat.to_radians().cos())
+    }
+
+    #[test]
+    fn a_latitude_longitude_grid_takes_each_rows_own_cell_width() {
+        let (nx, ny) = (9usize, 17usize);
+        let at = |k: usize| (5.0 * (k / nx) as f64, 5.0 * (k % nx) as f64);
+        let n = nx * ny;
+        let ground = Ground { nx, ny, lat: (0..n).map(|k| at(k).0).collect(), lon: (0..n).map(|k| at(k).1).collect(),
+            projection: Some(rustwx_core::GridProjection::Geographic), zero: vec![0.0; n] };
+        // 1 C warmer each degree east, a 10 m/s west wind
+        let drawn = advection(&ground, (0..n).map(|k| at(k).1).collect(), 10.0, 0.0);
+        for (k, got) in drawn.iter().enumerate() {
+            let due = -10.0 / degree_m(at(k).0).1 * 3600.0;
+            assert!((got - due).abs() < 0.01 * due.abs(), "{:?}: {got:.3} C/h, due {due:.3}", at(k));
+        }
+    }
+
+    #[test]
+    fn a_grid_turned_from_north_keeps_the_winds_on_the_earth() {
+        // 12 km cells whose rows are turned 24 degrees from east, as a Lambert grid's are 34 degrees off its meridian
+        let (nx, ny, n) = (11usize, 11usize, 121usize);
+        let (north, east) = degree_m(47.0);
+        let turn = 24.0f64.to_radians();
+        let at = |k: usize| {
+            let (x, y) = (12_000.0 * ((k % nx) as f64 - 5.0), 12_000.0 * ((k / nx) as f64 - 5.0));
+            (47.0 + (x * turn.sin() + y * turn.cos()) / north, -62.0 + (x * turn.cos() - y * turn.sin()) / east)
+        };
+        let ground = Ground { nx, ny, lat: (0..n).map(|k| at(k).0).collect(), lon: (0..n).map(|k| at(k).1).collect(),
+            projection: Some(rustwx_core::GridProjection::LambertConformal {
+                standard_parallel_1_deg: 30.0, standard_parallel_2_deg: 60.0, central_meridian_deg: -98.0 }), zero: vec![0.0; n] };
+        // 1 C colder each degree north: a south wind warms, a west wind along the isotherms does nothing
+        let t: Vec<f64> = (0..n).map(|k| -at(k).0).collect();
+        let due = 20.0 / north * 3600.0;
+        let south = advection(&ground, t.clone(), 0.0, 20.0);
+        let west = advection(&ground, t, 20.0, 0.0);
+        for k in 0..n {
+            assert!((south[k] - due).abs() < 0.01 * due, "south wind {:.3} C/h, due {due:.3}", south[k]);
+            assert!(west[k].abs() < 0.01 * due, "west wind along the isotherms {:.3} C/h, due 0", west[k]);
+        }
     }
 }

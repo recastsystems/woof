@@ -73,6 +73,7 @@ ra_lw_physics = 4
 ra_sw_physics = 4
 ra_rrtmg_variant = "rrtmg_legacy"
 wrf_rrtmg_compatibility = "wrf-rrtmg-4-4-legacy-v1"
+aer_opt = 3
 km_opt = 4
 moist = true
 moist_cq = true

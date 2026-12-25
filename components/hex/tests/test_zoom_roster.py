@@ -96,6 +96,16 @@ def test_mesh_plan_takes_a_roster_and_the_roster_names_the_shape(tmp_path):
     assert zoom_ensemble_door(arguments).roster["roster"] == "storm-scale-8"
 
 
+def test_a_member_whose_own_maps_or_pool_failed_keeps_its_place(tmp_path):
+    # The breakage: a member whose forecast was whole and whose pool had failed was left out as if it had not run.
+    arguments, zoom = door(tmp_path)
+    zoom.members = [{"key": key} for key in ("m5", "m6", "m7", "m8")]
+    zoom.missing = [{"key": "m5", "stage": "pool", "reason": "no hour"}, {"key": "m6", "stage": "products", "reason": "a map"},
+                    {"key": "m7", "stage": "forecast", "reason": "blew up"}]
+    assert [member["key"] for member in zoom.alive()] == ["m5", "m6", "m8"]
+    assert ZoomEnsemble(arguments).lattice is None      # a run without a roster has no pool grid, and says so when asked
+
+
 def test_without_a_roster_the_door_is_the_published_one(tmp_path):
     arguments = parse("--point", "35.5,-97.5", "--generate", "--run", "--out-dir", str(tmp_path), "--source", "gfs")
     assert arguments.roster is None and zoom_ensemble_door(arguments) is None
@@ -160,7 +170,6 @@ def test_an_older_start_runs_from_its_own_analysis_and_writes_history_from_the_r
 
 
 @pytest.mark.parametrize("row, said", [
-    ({"id": "x", "engine": "hex", "start": "centre", "physics": "convection_permitting"}, "one suite"),
     ({"id": "x", "engine": "hex", "start": "centre",
       "perturbation": {"kind": "anomaly", "donor": "gefs", "member": 7, "sign": 1, "scale": 1.0,
                        "at": ["start", "boundaries"]}}, "no edges"),
@@ -243,7 +252,33 @@ def test_the_door_plans_starts_donors_and_the_pair(tmp_path):
     assert donor[donor.index("--lead-hours") + 1] == "6" and donor[donor.index("--member") + 1] == "7"
     assert "--boundary-cycle" not in donor
     record = json.loads((tmp_path / "run" / "members" / "m3" / "roster-member.json").read_text())
-    assert record["schema"] == "gpuwm-hex.roster-member/v1" and record["perturbation"]["sign"] == 1
+    assert record["schema"] == "gpuwm.roster-member.v1" and record["perturbation"]["sign"] == 1
+    assert (record["row"], record["engine"], record["roster_row"]["id"]) == ("m3", "hex", "m3")
+
+
+def test_a_row_with_physics_of_its_own_gets_its_own_start_and_donors(tmp_path):
+    """Such a row was refused ("one zoom roster run forecasts one suite")."""
+    doc = roster()
+    assert not any(member.get("physics_suite") for member in plan(doc).values())        # one physics: as before
+    for row in doc["rows"]:
+        if row["id"] in ("m3", "m4"):
+            row["physics"] = "convection_permitting"
+    members = plan(doc)
+    assert {key: m.get("physics_suite") for key, m in members.items() if not m.get("refused")} == {
+        "m1": "hrrrv5", "m3": "convection_permitting", "m4": "convection_permitting",
+        **{key: "hrrrv5" for key in members if key not in ("m1", "m3", "m4") and not members[key].get("refused")}}
+    _, zoom = door(tmp_path, doc)
+    zoom.plan(load_table(), None, None, 0)
+    centre = "hrrr-gfs-2026-12-10T18-f000-outside2026-12-10T12"
+    # hrrrv5's start (RUC, 59 levels) and the MPAS suite's are two files; the pair's donors lie on the pair's own levels.
+    assert zoom.inputs[f"{centre}-hrrrv5"]["members"] == ["m1"] and zoom.inputs[centre]["derived"] == ["m3", "m4"]
+    assert zoom.inputs["donor-gefs-2026-12-10T12-f006-m07"]["physics"] is None
+    zoom.init_words = lambda suite: ["--physics-suite", suite, "--geog", "/geog"] if suite else []
+    zoom.start(["py"], ["--jobs", "8", "--physics-suite", "hrrrv5", "--geog", "/geog"], {})
+    zoom.cancel()
+    argv = {name: item["argv"] for name, item in zoom.inputs.items()}
+    assert argv[f"{centre}-hrrrv5"].count("--physics-suite") == 1 and "--geog" in argv[f"{centre}-hrrrv5"]
+    assert not {"--physics-suite", "--geog"} & {*argv[centre], *argv["donor-gefs-2026-12-10T12-f006-m07"]}
 
 
 def test_run_forecasts_gives_each_roster_member_its_own_rows_stochastic_identity(tmp_path, monkeypatch):
@@ -258,7 +293,7 @@ def test_run_forecasts_gives_each_roster_member_its_own_rows_stochastic_identity
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)    # the faked forecast touches no card
     members = [{"run_id": key, "member": None, "init": str(tmp_path / f"{key}.nc"), "start_time": "2026-12-10_18:00:00",
                 "hours": 48, "history_from_minutes": 0, "provenance": {"lag_hours": 0}, "init_source": key,
-                "roster_stochastic": zoom_roster.stochastic_options(row, 3)}
+                "roster_stochastic": zoom_roster.stochastic_options(row, 3, "2026-12-10_18:00:00")}
                for key, row in (("m1", {"id": "m1", "stochastic": None}),
                                 ("m3", {"id": "m3", "stochastic": {"sppt": True, "skeb": True, "seed": 3}}))]
     value = {"paths": {"work": str(tmp_path)}, "commands": {"forecast": ["forecast", "--init", "x", "--out", "o",
@@ -405,6 +440,36 @@ def test_mass_and_pressure_are_rebuilt_so_the_start_stays_in_the_centres_balance
     with netCDF4.Dataset(tmp / "plus.nc", "r+") as d:
         d["rho"][0, 100:200, :] = np.asarray(d["rho"][0, 100:200, :]) * 1.01
     assert "hydrostatic" in zoom_roster.start_checks(centre, tmp / "plus.nc")["refusals"][0]
+
+
+def test_a_start_at_rest_keeps_its_members_whose_rounding_is_a_little_larger(tmp_path):
+    # THE BREAKAGE (GFS start of the whole earth, 23 Dec 2026): the start's own largest residual was 0.0005 Pa/m, the
+    # rounding of its file, and 8 of 8 sound members were refused at 1.01 times that.
+    state = column_state(np.random.default_rng(5))
+    centre = write_init(tmp_path / "centre.nc", state, np.random.default_rng(1))
+    mean = write_init(tmp_path / "mean.nc", column_state(np.random.default_rng(6)), np.random.default_rng(2))
+    past = 0
+    for number in range(6):
+        member = write_init(tmp_path / "member.nc", column_state(np.random.default_rng(6), warm=0.3 + 0.2 * number,
+                                                                 wet=1.02), np.random.default_rng(2), u_shift=1.0)
+        for sign in (1, -1):
+            receipt = zoom_roster.anomaly_start(centre, member, mean, tmp_path / "out.nc", sign=sign, scale=1.0)
+            hydro = receipt["checks"]["hydrostatic"]
+            assert receipt["outcome"] == "made", receipt["refusals"]
+            assert hydro["start_max_residual"] < zoom_roster.HYDROSTATIC_FLOOR
+            past += hydro["ratio"] > zoom_roster.HYDROSTATIC_RATIO
+    assert past         # at least one of them was refused before
+
+
+def test_a_pair_on_a_start_that_is_not_quite_at_rest_is_centred_in_pressure_too(starts):
+    # THE BREAKAGE: rebuilt whole, both members lost the centre's own small imbalance: 2.1 hPa off it, the same way.
+    tmp, centre, member, mean = starts
+    for sign, name in ((1, "plus.nc"), (-1, "minus.nc")):
+        assert zoom_roster.anomaly_start(centre, member, mean, tmp / name, sign=sign, scale=0.2)["outcome"] == "made"
+    with netCDF4.Dataset(centre) as c, netCDF4.Dataset(tmp / "plus.nc") as p, netCDF4.Dataset(tmp / "minus.nc") as m:
+        for name in ("pressure", "surface_pressure"):
+            middle = (np.asarray(p[name][0], np.float64) + np.asarray(m[name][0], np.float64)) / 2
+            assert np.max(np.abs(middle - c[name][0])[:30]) < 10.0, name       # Pa; 180 Pa before
 
 
 def test_bounds_cap_the_anomaly_and_a_member_mostly_past_them_is_refused(starts):
@@ -580,12 +645,65 @@ def test_a_pair_whose_donor_failed_is_missing_with_the_reason(tmp_path, starts):
     assert [m["key"] for m in zoom.alive()] == ["m1"]
 
 
-def test_the_pool_masks_the_lattice_outside_the_core():
-    lat, lon = np.meshgrid(np.linspace(23.0, 35.0, 30), np.linspace(-87.0, -72.0, 40), indexing="ij")
-    inside = zoom_roster.core_mask(lat, lon, (30.0, -80.0), 600.0)
-    assert inside[np.unravel_index(np.argmin((lat - 30.0) ** 2 + (lon + 80.0) ** 2), lat.shape)]
-    assert not inside[0, 0] and 0.2 < inside.mean() < 0.8
-    assert zoom_roster.window(roster()) == "region:30.5000,-80.5000,1500,1100"
+def test_the_pool_is_written_beside_the_forecasts_and_no_products_draws_nothing(tmp_path, monkeypatch):
+    """tests/test_member_pool.py holds the pool itself; here, when the door writes it and what it draws besides."""
+    from woof.hex import member_pool
+
+    _, zoom = door(tmp_path, None, "--no-products")
+    assert zoom.lattice.window.startswith("lambert:30.5,-80.5,3000.0,500,367,")
+    zoom.plan(load_table(), None, None, 0)
+    zoom.stages["prepare"] = {}
+
+    class Status:
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+    zoom.status = Status()
+    events = []
+
+    class Beside:
+        def __init__(self, run, doc, members, *, grid, lattice, env, card):
+            self.members = members
+            assert (grid, lattice, card) == (Path("g.nc"), zoom.lattice, "0")
+            assert [(m["key"], m["member_index"]) for m in members] == [("m1", 0), ("m3", 2), ("m4", 3), ("m7", 5)]
+
+        def start(self):
+            events.append("pool")
+
+        def finish(self, lost):
+            events.append(("finish", lost))
+            return {m["key"]: {"folder": "x", "frames": 49} for m in self.members}
+
+        def stop(self):
+            events.append("stop")
+    monkeypatch.setattr(member_pool, "PoolBeside", Beside)
+
+    def forecasts(value, members, args, status, env, live=False, ensemble=None, group_size=None, prefix="",
+                  mesh_kind="global"):
+        assert events[0] == "pool" and live is False        # before the first forecast, and no member's maps drawn live
+        for member in members:
+            failed = member["key"] == "m7"
+            member.update(forecast_returncode=1 if failed else 0, forecast=str(tmp_path / member["key"]), group="g01")
+        return {"groups": [{"group": "g01", "seconds": 1.0}], "members_per_group": 1, "cards_per_member": 1,
+                "cards": ["0"], "cards_unused": []}
+    monkeypatch.setattr(global_ensemble, "run_forecasts", forecasts)
+    monkeypatch.setattr(zoom, "_first_hour_noise", lambda: {})
+    monkeypatch.setattr(zoom, "wait_prepared", lambda: None)
+    for name in ("_member_products", "_ensemble_products", "_view_windows"):
+        monkeypatch.setattr(zoom, name, lambda *a, **k: pytest.fail("a map was drawn"))
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    zoom.run({"paths": {"work": str(tmp_path / "run"), "grid": "g.nc"}})
+    assert events == ["pool", ("finish", ["m7"]), "stop"]
+    outcome = {key: json.loads((tmp_path / "run" / "members" / key / "roster-member.json").read_text())["outcome"]
+               for key in ("m1", "m3", "m4", "m7")}
+    assert outcome == {"m1": "succeeded", "m3": "succeeded", "m4": "succeeded", "m7": "failed"}
+    assert "skipped" in zoom.stages["ensemble-products"]
+
+
+def test_the_rosters_words_without_a_roster_are_refused_on_mesh_plan(tmp_path):
+    arguments = parse("--point", "35.5,-97.5", "--generate", "--run", "--out-dir", str(tmp_path), "--no-products",
+                      "--lattice", "e.toml")
+    with pytest.raises(ZoomEnsembleRefusal, match="--lattice, --no-products belongs to a member roster"):
+        zoom_ensemble_door(arguments)
 
 
 def test_ensemble_maps_of_a_roster_read_every_member_from_the_rosters_cycle(tmp_path, monkeypatch):
@@ -681,9 +799,16 @@ def test_prepare_only_makes_every_start_and_asks_for_no_card(tmp_path, starts, m
         if "--from-decoded" in argv:
             role = next(i["role"] for i in zoom.inputs.values() if Path(i["init_dir"]) == out)
             (out / "init.nc").write_bytes(Path(sources[role]).read_bytes())
+            assert (out / "inside" / "met" / "hour").is_file()      # the halves' files are there until the start is
+        else:
+            (out / "inside" / "met").mkdir(parents=True)
+            (out / "outside").mkdir()
+            (out / "inside" / "met" / "hour").write_bytes(bytes(4096))
+            (out / "outside" / "init.nc").write_bytes(bytes(4096))
+            (out / "outside" / "receipt.json").write_text("{}")
         return {"returncode": 0, "wall_seconds": 0.1, "log": str(folder / f"{name}.log")}
     zoom._stage = stage
-    zoom._prepare_mean = lambda item, attempt: None
+    zoom._prepare_mean = lambda item, attempt: stage(["--out-dir", item["init_dir"]], "mean", tmp_path) and None
     monkeypatch.setattr(global_ensemble, "run_forecasts", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no")))
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
     zoom.start(["py"], [], {})
@@ -693,6 +818,9 @@ def test_prepare_only_makes_every_start_and_asks_for_no_card(tmp_path, starts, m
     assert [m["outcome"] for m in zoom.members] == ["prepared"] * 3
     record = json.loads((tmp_path / "d" / "run" / "ensemble.json").read_text())
     assert record["stages"]["prepare_only"] is True and record["pairs"][0]["checked"]["refusals"] == []
+    for item in zoom.inputs.values():           # a start keeps itself and its receipts, not what it was made from
+        left = sorted(str(p.relative_to(item["init_dir"])) for p in Path(item["init_dir"]).rglob("*") if p.is_file())
+        assert left == ["init.nc", "outside/receipt.json"] and item["spent_bytes"] == 8192
     assert [m["outcome"] for m in record["members"]] == ["prepared"] * 3
 
 

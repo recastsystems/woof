@@ -37,7 +37,7 @@ def _cfg(**changes):
 
 # ---------------------------------------------------------------- table fact
 
-@pytest.mark.parametrize("source", ["hrrr", "hrrr-prs", "icon-d2", "gdas"])
+@pytest.mark.parametrize("source", ["hrrr", "hrrr-prs", "icon-d2", "gdas", "gfs", "rrfs", "rap", "rap13"])
 def test_rows_that_publish_hydrometeors_declare_all_five(source):
     """GDAS/GFS pgrb2.0p25 writes the five masses on 22 of its 33 isobaric
     levels; its packaged mapping declares them on those levels
@@ -46,9 +46,17 @@ def test_rows_that_publish_hydrometeors_declare_all_five(source):
     assert source_boundary_species(source) == FIVE
 
 
+def test_rows_that_publish_some_declare_those():
+    """ERA5 has no graupel; ECMWF's open data and ICON's pressure files have cloud and
+    rain for the whole column, placed by level; GEFS has cloud water alone."""
+    assert source_boundary_species("era5") == ("qc", "qr", "qi", "qs")
+    assert source_boundary_species("ecmwf") == ("qc", "qr", "qi", "qs")
+    assert source_boundary_species("icon-eu") == source_boundary_species("icon") == ("qc", "qr", "qi", "qs")
+    assert source_boundary_species("gefs") == ("qc",)
+
+
 @pytest.mark.parametrize("source", [
-    "gfs", "era5", "ecmwf", "icon-eu", "icon", "gem", "rap",
-    "rrfs", "aifs", "gefs", "not-a-source", "", None])
+    "gem", "gem-hrdps", "nam", "aifs", "not-a-source", "", None])
 def test_rows_that_publish_none_keep_water_vapour_only(source):
     assert source_boundary_species(source) == ()
 
@@ -201,13 +209,16 @@ def test_an_unknown_boundary_species_is_refused():
 
 # ------------------------------------------------------- end-of-step forcing
 
-def test_spec_bdy_final_forces_the_masses_back_with_their_numbers():
+def test_spec_bdy_final_forces_the_masses_back_with_their_numbers(monkeypatch):
     """Masses are WRF moist-array species (forced back, solve_em.F:4703).
     The seeded numbers are scalar-array species, which WRF forces back only
     on a nest; WOOF-ArWen forces a number back WITH its mass on a specified ring
     too, because left to its tendency it reached 0 on the outermost row
     under a restored mass (woof/ingest/handover_numbers.py).  A strict WRF
     process keeps WRF's ring (test below)."""
+    from woof import numerics
+    # The analysed ring is the fast numerics' (strict: tests/test_strict_vapour_ring.py).
+    monkeypatch.setattr(numerics, "peek", lambda: "fast")
     from woof.ingest import lateral_bc
 
     fields = dict.fromkeys(
@@ -254,7 +265,11 @@ def test_strict_specified_ring_leaves_the_numbers_to_their_tendency(monkeypatch)
     monkeypatch.setattr(lateral_bc, "_launch_finalize_field",
                         lambda s, name, *a: calls.append(name))
     lateral_bc.apply_state_boundary_values(state, cfg)
-    assert calls == ["u", "v", "theta", "phi", "qv", *FIVE]
+    # A strict WRF process runs strict numerics, which holds water vapour
+    # alone on a specified root, as wrf.exe does with have_bcs_moist off
+    # (woof.boundary_fields.vapour_only_ring): masses and numbers both
+    # take flow_dep_bdy.
+    assert calls == ["u", "v", "theta", "phi", "qv"]
 
 
 def _ring_state(nz=4, ny=6, nx=6):
@@ -397,6 +412,18 @@ def test_a_cache_a_fresh_preparation_would_write_is_admitted():
         published=FIVE, source="hrrr", prepared_root=None)
 
 
+def test_a_cache_prepared_to_leave_the_masses_out_of_its_edges_is_admitted():
+    """``cloud_fields = "wrf"``, the strict default: the start keeps RRFS's cloud and the edges carry vapour alone, as
+    in the releases before.  The forecast refused such a run as stale right after its own preparation."""
+    from woof import prepared_single_domain_forecast as runner
+
+    assert runner._boundary_publication("rrfs", None) == FIVE
+    assert runner._boundary_publication("rrfs", None, {"source_identity": {"cloud_fields": "wrf"}}) == ()
+    assert _refusal(runner._boundary_publication("rrfs", None, {"source_identity": {"cloud_fields": "wrf"}}),
+                    DYNAMICS, source="rrfs") is None
+    assert _refusal(runner._boundary_publication("rrfs", None, {}), DYNAMICS, source="rrfs") is not None
+
+
 def _gdas_documents():
     import json
 
@@ -475,7 +502,8 @@ def test_a_mapped_root_publishes_what_its_bound_mapping_declares(tmp_path):
     assert runner._boundary_publication(
         "mapped", {"mapped_mapping": path}) == ()
     assert runner._boundary_publication("hrrr", {}) == FIVE
-    assert runner._boundary_publication("gfs", {}) == ()
+    assert runner._boundary_publication("gfs", {}) == FIVE
+    assert runner._boundary_publication("aifs", {}) == ()
 
 
 # -------------------------------------------------------------------- price
@@ -559,8 +587,48 @@ def _added_values(run):
     return added
 
 
+#: The one card every estimate of the admission test prices, whatever card
+#: the host holds and whatever an earlier test left in the process: an RTX
+#: 5090's device probe (the woof.core.device_probe payload).
+_PINNED_PROBE = {
+    "free_bytes": 30 * 1024 ** 3, "total_bytes": 34_190_917_632,
+    "profile": {"name": "NVIDIA GeForce RTX 5090", "multiprocessor_count": 170,
+                "max_threads_per_multiprocessor": 1536,
+                "registers_per_multiprocessor": 65536, "warp_size": 32,
+                "default_stack_limit_bytes": 1024,
+                "compile_platform": ["120", "13.4.92"], "backend": "cuda"}}
+
+
+@pytest.fixture
+def _pinned_card(monkeypatch):
+    """The admission test's card: the device probe and the MYNN card terms
+    answer from :data:`_PINNED_PROBE`, never from the host's card.
+
+    Breakage it prevents: unpinned, the supervised reservation priced the
+    card the host's probe read (the door's machine) and every in-process
+    estimate priced the MYNN width from the card's free memory at that
+    moment (``probe_mynn_card``), while the test compared them with a
+    machine-free estimate.  The three cases passed on the CPU legs, where
+    no card answers, and failed on a card: alone on an RTX 4090 (5.31 GB
+    against 6.31 GB) and after another card test on an RTX 5090 (6.31 GB
+    against 5.65 GB; three 3.0.16 lanes met it).
+    """
+    from woof.core import preflight as pf
+    from woof.core.mynn_pbl_scratch import card_from_device_probe, card_supplied
+    from woof.core.streaming import planner_machine
+
+    monkeypatch.setattr(pf, "device_memory_probe_subprocess",
+                        lambda **_kwargs: dict(_PINNED_PROBE))
+    profile = pf.profile_from_device_probe(_PINNED_PROBE)
+    machine = planner_machine(vram_bytes=_PINNED_PROBE["total_bytes"],
+                              name=profile.name, device_profile=profile)
+    with card_supplied(card_from_device_probe(_PINNED_PROBE)):
+        yield machine
+
+
 @pytest.mark.parametrize("source", ["hrrr", "hrrr-prs", "mapping"])
-def test_the_admission_prices_the_tables_the_source_publishes(source):
+def test_the_admission_prices_the_tables_the_source_publishes(source,
+                                                              _pinned_card):
     """Every run door's admission carries the source's hydrometeor tables.
 
     The tiles admission (cold_tree_streaming_decision,
@@ -569,7 +637,9 @@ def test_the_admission_prices_the_tables_the_source_publishes(source):
     price from ``admission_estimate``; left without the source it priced a
     HRRR-forced root on water vapour tables alone while the review
     (``estimate_phases``) carried the hydrometeors, so the door weighed a
-    smaller forecast than the run holds.
+    smaller forecast than the run holds.  Every estimate here prices the
+    one pinned card (``_pinned_card``), so the answer is the same on any
+    host and in any process.
     """
     from woof.core import preflight as pf
     from woof.core import streaming as st
@@ -592,7 +662,7 @@ def test_the_admission_prices_the_tables_the_source_publishes(source):
     assert carrying.resident_bytes - vapour.resident_bytes == added
     assert carrying.peak_envelope_bytes > vapour.peak_envelope_bytes
     # A source that publishes none is priced as it was, byte for byte.
-    for plain in (None, "gfs", "era5", "not-a-source", {"fields": {}}):
+    for plain in (None, "aifs", "not-a-source", {"fields": {}}):
         assert (pf.admission_estimate(exp, source=plain).resident_bytes
                 == vapour.resident_bytes)
     # The review and the doors weigh the same tables.
@@ -601,8 +671,13 @@ def test_the_admission_prices_the_tables_the_source_publishes(source):
     assert _forcing_tables(review) == _forcing_tables(carrying)
     single = st.cold_single_domain_admission(exp, source=source)
     assert single.peak_envelope_bytes == carrying.peak_envelope_bytes
+    # The supervised reservation prices the card its probe reads as the
+    # door's machine (the pinned card here) and carries the same tables.
+    on_card = pf.admission_estimate(exp, source=source, machine=_pinned_card)
+    assert (_forcing_tables(on_card) - _forcing_tables(
+        pf.admission_estimate(exp, machine=_pinned_card)) == added)
     assert (priced_reservation_bytes(exp, source=source)
-            == carrying.peak_envelope_bytes)
+            == on_card.peak_envelope_bytes)
     chained = boundary_stream.chained_admission(
         experiment=exp, backend="cuda", device_bytes=0,
         card=(1 << 40, 0), source=source)
@@ -643,9 +718,9 @@ def test_the_resident_door_refuses_what_the_tables_push_over_the_card(
     with pytest.raises(ResidentMemoryRefused) as refused:
         st.admit_resident_road(exp, None, machine=card, source="hrrr")
     assert refused.value.need_bytes == need(carrying)
-    # At a prepared cache's retained interval count too.
+    # At a prepared cache's retained interval count too: the card holds one.
     retained = 4
-    added = 4 * retained * _added_values(exp.root.run)
+    added = 4 * _added_values(exp.root.run)
     at_count = pf.estimate_experiment(
         exp, column_chunk=exp.column_chunk, forcing_intervals=retained,
         boundary_species=FIVE)
@@ -676,7 +751,7 @@ def test_the_host_series_carries_the_tables_the_source_publishes(source):
     added = 8 * retained * _added_values(run)
     assert (pf.lbc_host_series_bytes(run, retained, source=source)
             - pf.lbc_host_series_bytes(run, retained)) == added
-    assert pf.lbc_host_series_bytes(run, retained, source="gfs") == (
+    assert pf.lbc_host_series_bytes(run, retained, source="aifs") == (
         pf.lbc_host_series_bytes(run, retained))
     assert (st._boundary_series_host_bytes(run, 3600.0, retained,
                                            source=source)
@@ -703,7 +778,7 @@ def test_the_host_series_carries_the_tables_the_source_publishes(source):
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("final", [False, True])
-def test_the_forecast_ring_takes_the_supplied_hydrometeors(final):
+def test_the_forecast_ring_takes_the_supplied_hydrometeors(final, monkeypatch):
     """Inflow on the west edge: the specified ring serves the table's mass
     and number (not the zero a flow-dependent inflow gives it), each frame
     capped at the two frames' mean along the edge and linear between them
@@ -712,6 +787,9 @@ def test_the_forecast_ring_takes_the_supplied_hydrometeors(final):
     interval is an eighth of a sixtieth above the start.  An unsupplied
     number keeps the flow-dependent zero."""
     cp = pytest.importorskip("cupy")
+    from woof import numerics
+    # The analysed ring is the fast numerics' (strict: tests/test_strict_vapour_ring.py).
+    monkeypatch.setattr(numerics, "peek", lambda: "fast")
     from woof.core.grid import make_base_state, make_vertical_coord
     from woof.core.moist import advance_scalars_stage
     from woof.core.state import init_at_rest
@@ -1150,3 +1228,39 @@ def test_both_ensemble_receipts_carry_the_block():
         assert keys, module.__name__
     source = inspect.getsource(batch_boundaries.MemberBoundaryTables.from_prepared)
     assert "_held_host_sides_served" in source and "ring_ledgers" in source
+
+
+def test_a_split_run_records_what_its_ranks_rings_served():
+    """The rank threads of a [devices] run record into the forecast's own
+    ledger. A thread starts in an empty context, so a split run's record said
+    null and its checkpoints carried no served interval, while the same run on
+    one card stated both (HRRR 3 km, 19 May 2025 20Z, two cards)."""
+    from queue import Queue
+    from threading import Thread
+    from woof.ingest import lateral_bc
+    from tilestream.ranks import RankedRun
+
+    interval = SimpleNamespace(start_seconds=0., end_seconds=3600.)
+    served = {name: (3., 4.) for name in FIVE}
+    run = object.__new__(RankedRun)
+    run.placements = [{"cpus": ()}, {"cpus": ()}]
+    run._stage = run._radiation_halo = None
+    run._jobs, run._done = [Queue(), Queue()], Queue()
+    run._step_rank = lambda rank, *job: lateral_bc._record_ring_interval(interval, served)
+    lateral_bc.reset_hydrometeor_ring_ledger()
+    workers = [Thread(target=run._worker, args=(rank,), daemon=True) for rank in (0, 1)]
+    for worker in workers:
+        worker.start()
+    ring = lateral_bc.hydrometeor_ring_ledger()
+    for jobs in run._jobs:
+        jobs.put((None, ring, ()))
+        jobs.put(None)
+    assert sorted(run._done.get(timeout=30) for _ in workers) == [(0, None), (1, None)]
+    for worker in workers:
+        worker.join(30)
+
+    record = lateral_bc.hydrometeor_ring_receipt(_cfg())
+    assert record["intervals_served"] == 1
+    assert record["served_fraction_of_source"]["qc"] == .75
+    assert [row[:2] for row in lateral_bc.hydrometeor_ring_checkpoint()] == [[0., 3600.]]
+    lateral_bc.reset_hydrometeor_ring_ledger()

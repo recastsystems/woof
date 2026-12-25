@@ -94,6 +94,39 @@ def test_runtime_zero_identity_nonzero_response_and_unmodified_water_ice(nzs):
             assert bool(cp.all(cp.isfinite(value)))
 
 
+@pytest.mark.parametrize("snow", ["wrf_461", "wrf_45"])
+@pytest.mark.parametrize("closure", [False, True])
+def test_the_fused_step_is_the_array_step_with_a_pattern(snow, closure):
+    """The kernels a member runs, against the array form that calls ruc_spp between the leaves; the closure has no array form,
+    so there a pattern of zero is the plain step."""
+    import cupy as cp
+    from test_ruc_lsm_fused import _case, _copy, _equal
+    from woof.core.ruc_runtime import _ruc_lsm_step_reference, ruc_lsm_step
+    from woof.core.surface_forcing import SurfacePrecipitationForcing
+
+    width, nzs = 5917, 9
+    bench, driver, atmosphere, cold = _case(width, nzs, "mixed")
+    shape = (nzs, 1, width)
+    pattern = cp.asarray(np.broadcast_to(np.linspace(-.6, .6, width, dtype=np.float32), shape).copy())
+    pattern = cp.zeros_like(pattern) if closure else pattern
+    fields, other = _copy(driver.fields), _copy(driver.fields)
+    given, expected = cp.zeros(shape, cp.float32), cp.zeros(shape, cp.float32)
+    for k in range(1, 6):
+        for target, call, more in (
+                (fields, ruc_lsm_step, dict(spp_lsm=1, pattern_spp_lsm=pattern, field_sf=given, ruc_snow_closure=closure)),
+                (other, ruc_lsm_step, dict(spp_lsm=0, ruc_snow_closure=True)) if closure else
+                (other, _ruc_lsm_step_reference, dict(spp_lsm=1, pattern_spp_lsm=pattern, field_sf=expected))):
+            bench.forcing(SimpleNamespace(fields=target), k, 11, (1, width), cold)
+            call(target, atmosphere, params=driver.ruc_params, precipitation=SurfacePrecipitationForcing.from_fields(target),
+                 dt=12, itimestep=k, mosaic_lu=0, mosaic_soil=0, flag_sm_adj=0, ruc_snow=snow, **more)
+        _equal(fields, other)
+    if closure:
+        assert not bool(given.any())
+    else:
+        cp.testing.assert_allclose(given, expected, rtol=0, atol=1.2e-38)      # a conductivity below binary32's normal range is zero
+        assert bool(given.any())
+
+
 def test_physics_driver_allocates_binds_and_consumes_spp_pattern(monkeypatch):
     import cupy as cp
     import test_ruc_runtime as fixture

@@ -105,19 +105,49 @@ def test_a_registered_swath_keeps_the_scheme_it_was_anchored_with():
     assert decision["scheme"] == whole["scheme"] == SCHEME_GRELL_FREITAS
 
 
-def test_a_variable_mesh_with_cells_finer_than_3_km_stays_off_and_says_why():
-    """No per-column switch exists, so the 3 km ruling keeps the whole mesh off."""
+def test_a_zoom_finer_than_3_km_runs_convection_in_its_coarse_cells_only():
+    """0.7.14 and earlier: a 1 km zoom globe ran no convection anywhere, its 48 to 96 km cells included."""
 
     spacing = np.asarray([1_000.0, 2_000.0, 15_000.0, 60_000.0])
     decision = convection_admission.convection_decision(
         nominal_dx_m=1_000.0, minimum_dc_edge_m=900.0, cell_spacing_m=spacing
     )
-    assert decision["scheme"] == SCHEME_OFF
+    assert decision["scheme"] == SCHEME_GRELL_FREITAS
+    assert decision["source"] == "resolution"
     assert decision["below_threshold"] is True
+    assert decision["cumulus_off_below_m"] == 3_000.0
     status = decision["variable_resolution"]["status"]
-    assert "2 cells are finer than" in status
-    # its coarse cells (60 km) would take New Tiedtke
-    assert "New Tiedtke" in status
+    assert "2 cells are finer than 3000 m and run no convection scheme" in status
+    # The engine is handed one switch per column, cut at the ruling's own 3 km.
+    switch = convection_admission.engine_column_switch(
+        {"cumulus_off_below_m": 3_000.0, "dx_column_m": spacing.astype(np.float32)})
+    assert switch["cumulus_active_column"].tolist() == [False, False, True, True]
+    assert switch["cumulus_active_column"].dtype == np.bool_
+
+
+def test_a_region_around_3_km_and_p3_keep_no_convection():
+    """No cell of a 2.9 to 3.3 km region is too coarse for storms; P3's limited-area rule stands."""
+
+    region = convection_admission.convection_decision(
+        nominal_dx_m=3_000.0, cell_spacing_m=np.asarray([2_900.0, 3_300.0]), limited_area=True)
+    assert region["scheme"] == SCHEME_OFF and region["cumulus_off_below_m"] is None
+    p3 = convection_admission.convection_decision(
+        nominal_dx_m=1_000.0, cell_spacing_m=np.asarray([1_000.0, 9_000.0]), microphysics="mp_p3", limited_area=True)
+    assert p3["scheme"] == SCHEME_OFF and p3["cumulus_off_below_m"] is None
+
+
+def test_a_named_scheme_is_not_switched_per_cell():
+    for requested in ("gf", "off", "ntiedtke"):
+        decision = convection_admission.convection_decision(
+            nominal_dx_m=1_000.0, cell_spacing_m=np.asarray([1_000.0, 60_000.0]), requested=requested)
+        assert decision["source"] == "explicit" and decision["cumulus_off_below_m"] is None
+
+
+def test_a_mapping_without_the_switch_seals_and_calls_as_before():
+    assert convection_admission.column_switch({"dx_m": 1.0}, cumulus_scheme="gf") == {}
+    assert convection_admission.engine_column_switch({"dx_m": 1.0}) == {}
+    with pytest.raises(ConvectionAdmissionError, match="Grell-Freitas only"):
+        convection_admission.column_switch({"cumulus_off_below_m": 3_000.0}, cumulus_scheme="ntiedtke")
 
 
 def test_a_uniform_mesh_is_decided_exactly_as_before():
@@ -147,7 +177,8 @@ def test_preflight_from_the_row_alone_agrees_with_the_bind():
     fine_row = convection_admission.convection_decision(
         nominal_dx_m=1_000.0, coarsest_dx_m=48_000.0
     )
-    assert fine_row["scheme"] == SCHEME_OFF
+    assert fine_row["scheme"] == SCHEME_GRELL_FREITAS
+    assert fine_row["cumulus_off_below_m"] == 3_000.0
 
 
 def test_explicit_requests_still_override_and_say_so():
@@ -180,7 +211,7 @@ def test_the_threshold_is_applied_per_cell_at_the_ruling_value():
         nominal_dx_m=3_000.0,
         cell_spacing_m=np.asarray([CONVECTION_OFF_BELOW_M - 1.0, 60_000.0]),
     )
-    assert under["scheme"] == SCHEME_OFF
+    assert under["scheme"] == SCHEME_GRELL_FREITAS and under["cumulus_off_below_m"] == CONVECTION_OFF_BELOW_M
 
 
 def test_density_round_trip_matches_the_column_physics_construction():

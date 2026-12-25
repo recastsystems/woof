@@ -320,6 +320,9 @@ pub struct InitConfig {
     /// See [`scalars::initialize_init_numbers`].
     #[serde(default="crate::rrfs_init::job::absent_numbers_default",deserialize_with="crate::rrfs_init::job::absent_numbers")]
     pub absent_numbers: scalars::AbsentNumbers,
+    /// The repairs of case 7's own text this start asks for; none of them is the fork's bytes.
+    #[serde(default)]
+    pub corrections: crate::corrections::Corrections,
 }
 
 /// The four global attributes that say which model a file belongs to.
@@ -385,6 +388,11 @@ pub struct InitReceipt {
     /// `zero` or `from-mass`, and the rain, cloud and ice points diagnosed.
     pub absent_numbers: String,
     pub numbers_from_mass: [u64; 3],
+    pub corrections: crate::corrections::Corrections,
+    /// What the steps for a source with few levels did.
+    pub source_air: crate::source_air::Receipt,
+    /// Points given TEMPO's graupel number and volume.
+    pub graupel_sized: u64,
     pub aerosols: aerosols::AerosolReceipt,
     pub soil: soil::SoilCounts,
     pub seaice: soil::SeaiceCounts,
@@ -836,6 +844,7 @@ pub fn build_init(cfg: &InitConfig) -> MpasResult<InitReceipt> {
     let nfg = fg.vert_level.len();
 
     receipt.relhum_negative_zeroed = hinterp::zero_negative_relhum(&mut fg.rh);
+    let isobaric = fg.p.par_iter().all(|column| column.iter().all(|&v| v == 0.0));
     let (t2m,rh2,_first_q2) = prepare_vertical_pass(&mut fg);
     clock.mark("rotate winds, surface pass");
     let mut scalar_state=scalars::interpolate(&fg.scalars,&fg.vert_level,&fg.z,&metrics.zgrid,false,cfg.smoke,cfg.dust)?;
@@ -962,7 +971,7 @@ pub fn build_init(cfg: &InitConfig) -> MpasResult<InitReceipt> {
 
     // Edge winds: rotate to the edge normal, then interpolate on the two-cell
     // mean coordinate to the four-point mean target.
-    let u_edge: Vec<Vec<f32>> = (0..n_edges)
+    let mut u_edge: Vec<Vec<f32>> = (0..n_edges)
         .into_par_iter()
         .map(|e| {
             let [c1, c2] = mesh.cells_on_edge[e];
@@ -1006,6 +1015,19 @@ pub fn build_init(cfg: &InitConfig) -> MpasResult<InitReceipt> {
     let sh_min = sh_col.iter().flatten().copied().fold(f32::NAN, f32::min);
     let sh_max = sh_col.iter().flatten().copied().fold(f32::NAN, f32::max);
     let use_sh = cfg.use_spechumd && !(sh_min == 0.0 && sh_max == 0.0);
+    receipt.corrections = cfg.corrections;
+    if cfg.corrections.column() {
+        let source = crate::source_air::Source { levels: &fg.vert_level, isobaric, z: &fg.z, t: &fg.t, sh: &fg.sh,
+            rh: &fg.rh, p: &fg.p, ground_height: &fg.soilz, ground_pressure: &fg.psfc,
+            ground: crate::source_air::has_ground(slabs.iter().map(|slab| slab.field.as_str())) };
+        receipt.source_air = crate::source_air::repair_cells(&cfg.corrections, &source, use_sh, extrap_t, zgrid,
+            &mut t_col, &mut rh_col, &mut sh_col, &mut p_col);
+        if cfg.corrections.ground_air && crate::source_air::has_ten_metre_wind(slabs.iter().map(|slab| (slab.field.as_str(), slab.xlvl))) {
+            crate::source_air::lay_winds(&source, |e, k| dynamics::edge_normal_wind(mesh.angle_edge[e], fg.u[e][k], fg.v[e][k]),
+                |e| crate::source_air::ten_metre_across(mesh.angle_edge[e], &mesh.cells_on_edge[e], &fg.u10, &fg.v10),
+                &mesh.cells_on_edge, zgrid, &mut u_edge);
+        }
+    }
     let factor = cfg.virtual_factor;
     let states: Vec<dynamics::ColumnState> = (0..n_cells)
         .into_par_iter()
@@ -1036,6 +1058,11 @@ pub fn build_init(cfg: &InitConfig) -> MpasResult<InitReceipt> {
     {
         use dynamics::constants::{CP, P0, RGAS, RVORD};
         let nzc = nz.max(1);
+        let ice = if cfg.corrections.ice_number && cfg.absent_numbers == scalars::AbsentNumbers::FromMass {
+            scalars::initialize_ice_numbers(&mut scalar_state, |i| t_col[i / nzc][i % nzc])
+        } else {
+            0
+        };
         receipt.numbers_from_mass = scalars::initialize_init_numbers(&mut scalar_state, n_cells * nz, |i| {
             let (c, k) = (i / nzc, i % nzc);
             let p = p_col[c][k];
@@ -1044,8 +1071,16 @@ pub fn build_init(cfg: &InitConfig) -> MpasResult<InitReceipt> {
             let qv = states[c].qv[k];
             p / RGAS / (exner * theta * (1.0 + (RVORD - 1.0) * qv)) / (1.0 + qv)
         }, cfg.absent_numbers);
+        receipt.numbers_from_mass[2] += ice;
         receipt.absent_numbers = cfg.absent_numbers.label().to_string();
     }
+    let graupel_volume = cfg.corrections.tempo_graupel.then(|| {
+        let nzc = nz.max(1);
+        let density: Vec<f32> = (0..n_cells * nz).into_par_iter().map(|i| states[i / nzc].rho_zz[i % nzc]).collect();
+        let (volume, sized) = scalars::initialize_tempo_graupel(&mut scalar_state, &density);
+        receipt.graupel_sized = sized;
+        volume
+    });
     clock.mark("numbers from mass");
 
     let mut it_max = 0u32;
@@ -1093,8 +1128,13 @@ pub fn build_init(cfg: &InitConfig) -> MpasResult<InitReceipt> {
     } else {None};
     clock.mark("reconstruction geometry");
     let rho_zz:Vec<&[f32]>=states.iter().map(|state|state.rho_zz.as_slice()).collect();
-    let winds=dynamics::diagnose_winds(&u_edge,&rho_zz,&mesh.cells_on_edge,&mesh.n_edges_on_cell,
+    let mut winds=dynamics::diagnose_winds(&u_edge,&rho_zz,&mesh.cells_on_edge,&mesh.n_edges_on_cell,
         &mesh.edges_on_cell,&metrics,cfg.theta_adv_order,cfg.coef_3rd_order);
+    if cfg.corrections.level_updraught {
+        winds.w=crate::init::dynamics::updraught_along_levels(&winds.ru,&rho_zz,&mesh.cells_on_edge,&mesh.n_edges_on_cell,
+            &mesh.edges_on_cell,&metrics,cfg.theta_adv_order,cfg.coef_3rd_order);
+        winds.rw=zero_columns(n_cells,nz+1);
+    }
     let w=&winds.w;
     clock.mark("ru, rw, w");
 
@@ -1166,6 +1206,7 @@ pub fn build_init(cfg: &InitConfig) -> MpasResult<InitReceipt> {
     receipt.seaice = soil::physics_init_seaice(
         cfg.frac_seaice,
         cfg.tsk_seaice_threshold,
+        cfg.corrections.lake_ice_share,
         cfg.seaice_cleanup,
         statics.isice_lu,
         &statics.landmask,
@@ -1303,6 +1344,9 @@ pub fn build_init(cfg: &InitConfig) -> MpasResult<InitReceipt> {
         if capsule::requested_fields(&cfg.capsule_path,&[*name])?.len()==1 {
             put(name,std::mem::take(&mut scalar_state[i]));
         }
+    }
+    if let Some(volume)=graupel_volume {
+        if capsule::requested_fields(&cfg.capsule_path,&["volg"])?.len()==1 {put("volg",volume);}
     }
     if capsule::requested_fields(&cfg.capsule_path,&["canwat"])?.len()==1 {put("canwat",fg.canwat.clone());}
     for field in reconstruction_geometry {

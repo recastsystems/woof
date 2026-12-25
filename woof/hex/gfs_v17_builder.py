@@ -24,6 +24,7 @@ Nothing is filled silently: a field the row neither provides nor names a substit
 """
 from __future__ import annotations
 
+from .met_names import met_name
 import importlib
 import json
 import math
@@ -34,6 +35,7 @@ import sys
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
@@ -242,9 +244,24 @@ def table_rows() -> dict:
     return {row["id"]: row for row in load_table()["sources"]}
 
 
+def canonical_source(source: str, table: dict | None = None) -> str:
+    """The row id a source name stands for: itself, or the row that lists it among its other names.
+
+    THE BREAKAGE THIS PREVENTS (0.7.14): ``global --source ecmwf`` was not found here, where ``--source ifs`` was, so
+    the same globe from the same analysis ran convection_permitting under one name and gfs_v17 under the other."""
+    from .init_sources import _norm
+    table = table if table is not None else table_rows()
+    if source in table:
+        return source
+    wanted = _norm(str(source))
+    return next((name for name, row in table.items()
+                 if wanted in {_norm(word) for word in (name, *(row.get("aliases") or ()))}), source)
+
+
 def row_for(source: str, table: dict | None = None) -> Row:
     """The gfs_v17 row of ``source``, from the file its ``gfs_v17_start`` column names."""
     table = table if table is not None else table_rows()
+    source = canonical_source(source, table)
     entry = table.get(source)
     if entry is None:
         raise SourceRowMissing(f"the gfs_v17 start: {source!r} is not a row of init-sources.v1.json")
@@ -676,6 +693,15 @@ def _download(url: str, out: Path) -> Path:
 
 
 # ------------------------------------------------------------------------------------------------ remap on the card
+@lru_cache(maxsize=1)
+def _packs_in_force():
+    """Hex's kernel packs serve this process from here on. THE BREAKAGE THIS PREVENTS (22 Dec 2026): in an ensemble's parent
+    process this remap is the first kernel, before anything had loaded the packs, so every new install compiled it."""
+    import cupy
+    from .cuda_backend import aot
+    aot.install(cupy)
+
+
 def remap_masked(dst_lat, dst_lon, dst_want, src_lat, src_lon, src_type, src_values):
     """Values of ``src_values`` (ny, nx; NaN = no value) at the destination points (degrees), surface-type aware:
     bilinear among the source points whose type bit is in the destination's ``want``, else the nearest such point.
@@ -683,6 +709,7 @@ def remap_masked(dst_lat, dst_lon, dst_want, src_lat, src_lon, src_type, src_val
     Returns (values, how) with how 0 bilinear, 1 nearest, 2 none."""
     import cupy as cp
     from woof.gfs_v17_start import _module
+    _packs_in_force()
     mod = _module("double")
     src_values = np.asarray(src_values, np.float64)
     ny, nx = src_values.shape
@@ -1017,7 +1044,7 @@ def build_inputs(source: str, init: Path, destination: Path, date: str, *, recei
         ozone_argv = ["--ozone-met" if sf.ozone.kind == "met" else "--pgrb", str(ozone_file)]
         report["ozone"] = {"from": "source", "kind": sf.ozone.kind, "file": str(ozone_file)}
     else:
-        ozone_file, info = ozone_climatology_met(valid, workdir / f"O3CLIM:{valid:%Y-%m-%d_%H}")
+        ozone_file, info = ozone_climatology_met(valid, workdir / met_name("O3CLIM", f"{valid:%Y-%m-%d_%H}"))
         ozone_argv = ["--ozone-met", str(ozone_file)]
         report["ozone"] = {"from": "ozone-climatology", **info}
     report.update(schema=SCHEMA, contract=CONTRACT_VERSION, source=source, valid=date, row_about=row.about,

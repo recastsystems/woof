@@ -12,7 +12,11 @@ came from:
 3. **perturbation fill** -- the real trajectories again, each branched at
    initialization with a seeded uniform U/V offset, a seeded surface-state
    draw (soil moisture scale, SST offset) and a physics arm from
-   :data:`PHYSICS_ARMS`, until N is reached.
+   :data:`PHYSICS_ARMS`, until N is reached. A ladder with fill members runs
+   SPPT and SKEBS stochastic physics in every member.
+
+A plain ``--members N`` on a 3 to 4 km domain inside HRRR's grid is not this
+ladder: it runs as the storm-scale set (:func:`prepare_launch`).
 
 None of this is calibrated spread, and the receipt says so member by
 member: the provenance label replaces the old "uncalibrated" refusal,
@@ -40,13 +44,18 @@ DEFAULT_MEMBERS = 36
 #: The lane harness's illustrative amplitude (+/-0.5 m/s per member and
 #: wind axis), the same default the uniform-wind initializer ships.
 DEFAULT_WIND_AMPLITUDE = 0.5
-DEFAULT_MAX_LAG_HOURS = 24
+#: Two GFS cycles back.  It was 24: a plain GFS ensemble's lagged members were 6, 12, 18 and 24 h old and counted as
+#: much as the newest run (20 Dec 2026 list).
+DEFAULT_MAX_LAG_HOURS = 12
 DEFAULT_PHYSICS = "fill"
 DEFAULT_SEED = 0
 #: ``woof ensemble --source ... --init ... --center ...``: the created domain's
 #: forecast length and width.  The go parser's defaults are these constants.
 DEFAULT_HOURS = 3
 DEFAULT_EXTENT_KM = 900.0
+#: Its grid spacing and model levels (``--spacing-km``, ``--levels``).
+DEFAULT_SPACING_KM = 3.0
+DEFAULT_LEVELS = 49
 #: Seeded surface-state draw ranges for fill members.
 SOIL_MOISTURE_RANGE = (0.9, 1.1)
 SST_OFFSET_RANGE_K = (-0.5, 0.5)
@@ -111,6 +120,35 @@ def arms_for_base(mp_physics, arms=PHYSICS_ARMS):
     if arms is PHYSICS_ARMS and mp_physics in THOMPSON_FAMILY_MP_PHYSICS:
         return THOMPSON_BASE_PHYSICS_ARMS
     return arms
+
+
+def member_physics(raw, physics):
+    """An arm's selectors for the config ``raw``, with the suite settings its schemes do not read back at their defaults.
+
+    THE BREAKAGE THIS PREVENTS: the default suite writes ``aer_opt = 3`` (Thompson's aerosol in the sunshine), so
+    every member with another microphysics was refused and a plain ``woof go --members 8`` stopped. Which schemes read
+    which setting is woof.physics_source_defaults' table, as for a mix put on a file (woof.physics_catalog).
+    """
+    physics = dict(physics)
+    if not physics:
+        return physics
+    from woof.config import RunConfig
+    from woof.microphysics_schemes import resolve_mp_physics
+    from woof.physics_source_defaults import suite_setting_is_read, suite_settings_with_readers
+    shared, rows = raw.get("shared") or {}, tuple(raw.get("domain") or ()) or ({},)
+    chosen = dict(physics)
+    for key in suite_settings_with_readers():
+        default = RunConfig.__dataclass_fields__[key].default
+        if key in chosen or all(table.get(key, default) == default for table in (shared, *rows)):
+            continue
+        for row in rows:
+            resolved = {**shared, **row, **chosen}
+            if "mp_physics" in resolved:
+                resolved["mp_physics"] = resolve_mp_physics(resolved["mp_physics"])
+            if not suite_setting_is_read(key, resolved):
+                physics[key] = default
+                break
+    return physics
 
 
 def base_mp_physics(raw):
@@ -202,6 +240,8 @@ class WofsOptions:
     family_weights: dict | str | None = None
     family_providers: dict = field(default_factory=dict)
     arms: tuple = PHYSICS_ARMS
+    #: SPPT and SKEBS in every member of a ladder that has fill members (``--no-sppt``, ``--no-skeb`` turn them off).
+    stochastic: bool = True
 
     def __post_init__(self):
         from woof.ensemble.lineage import family_weights
@@ -319,6 +359,7 @@ class WofsLadder:
 
     def ensemble_table(self, existing=None) -> dict:
         """The ``[ensemble]`` table that runs this ladder on an existing door."""
+        from woof.ensemble.seeds import seed_root
         table = {}
         if isinstance(existing, dict):
             for key in ("keep_member_files", "thresholds", "max_ordinary_members_per_device",
@@ -326,13 +367,20 @@ class WofsLadder:
                         "hydro", "sounding_points"):
                 if key in existing:
                     table[key] = existing[key]
+        if self.options.stochastic and any(member.rung == RUNG_FILL for member in self.members):
+            # A fill member is another run's trajectory again: SPPT and SKEBS, one seed a member, part it from that run
+            # through the whole forecast, where a wind offset at the start alone is soon forgotten. A switch the config
+            # sets is kept.
+            table["stochastic"] = {"sppt": True, "skebs": True, **(table.get("stochastic") or {})}
         table["sources"] = self.source_specs()
         table["members"] = len(self.members)
         table["provenance"], table["family_weights"] = self.provenance_records()
         table["provenance"] = list(table["provenance"])
         table["recipe"] = "wofs"
-        table["base_seed"] = self.options.base_seed
-        table["keep_member_files"] = table.get("keep_member_files", True)
+        table["base_seed"] = seed_root(self.options.base_seed, self.start)
+        # Each member keeps its surface fields (the diagnostics below) and its column store, about 7 MB an hour on a
+        # 900 km domain against 86 MB of whole history files, which are kept when asked for (--keep-member-files).
+        table["keep_member_files"] = table.get("keep_member_files", False)
         table["retain_member_diagnostics"] = True
         table["trajectories"] = [member.trajectory() for member in self.members]
         table["member_variants"] = [
@@ -409,10 +457,11 @@ def plan_ladder(*, source, cycle, start, end, options=None, per_member_sources=T
     source-table lookup (a callable ``(source, cycle) -> trajectories``),
     for tests and for doors that already know the members.
     """
-    from woof.ensemble.seeds import member_seed
+    from woof.ensemble.seeds import member_seed, seed_root
     from woof.source_adapters import get_source_adapter, canonical_source_token
     from woof.source_cycles import cycle_grid_for
     options = options or WofsOptions()
+    root = seed_root(options.base_seed, start)
     population = population or (lambda source, cycle: source_population(
         source, cycle, provider=options.provider, members=options.members,
         base_seed=options.base_seed, index_offset=index_offset))
@@ -448,7 +497,7 @@ def plan_ladder(*, source, cycle, start, end, options=None, per_member_sources=T
     arms = options.arms
     for index, (item, rung, lag) in enumerate(real[:count]):
         index += index_offset
-        seed = member_seed(options.base_seed, index)
+        seed = member_seed(root, index)
         arm = arms[(index - index_offset) % len(arms)] if options.physics == "all" else arms[0]
         members.append(LadderMember(index, rung, item.source, item.cycle, item.member, lag,
                                     physics_arm=arm[0], physics=dict(arm[1]), seed=seed, family=family))
@@ -464,7 +513,7 @@ def plan_ladder(*, source, cycle, start, end, options=None, per_member_sources=T
         for k in range(fill):
             index = index_offset + len(members)
             item, _rung, lag = real[k % len(real)]
-            seed = member_seed(options.base_seed, index)
+            seed = member_seed(root, index)
             arm = physics_arms[(k + 1) % len(physics_arms)] if len(physics_arms) > 1 else physics_arms[0]
             members.append(LadderMember(
                 index, RUNG_FILL, item.source, item.cycle, item.member, lag,
@@ -538,15 +587,20 @@ def ladder_for_payload(raw, options) -> WofsLadder:
         options = replace(options, family_weights=table["family_weights"])
     if table.get("sources"):
         specs = parse_source_spec(table["sources"], options.members)
-        return plan_families(sources=specs, cycle=cycle, start=start, end=end, options=options)
+        return _for_config(plan_families(sources=specs, cycle=cycle, start=start, end=end, options=options), raw)
     per_member = per_member_route(source) and "case_data" not in raw
     if options.provider is None:
         from woof.source_adapters import get_source_adapter
         owner = selection_owner(get_source_adapter(source))
         if owner is not None:
             options = replace(options, provider=owner.provider_of(fetch))
-    return plan_ladder(source=source, cycle=cycle, start=start, end=end, options=options,
-                       per_member_sources=per_member)
+    return _for_config(plan_ladder(source=source, cycle=cycle, start=start, end=end, options=options,
+                                   per_member_sources=per_member), raw)
+
+
+def _for_config(ladder, raw):
+    return replace(ladder, members=tuple(
+        replace(member, physics=member_physics(raw, member.physics)) for member in ladder.members))
 
 
 #: The expansion scope of the ``woof go`` / ``woof ensemble`` call in
@@ -582,8 +636,8 @@ def expansion_scope(args):
         written = _remove_unclaimed(state)
         if written and getattr(args, "dry_run", False):
             names = ", ".join(path.name for path in written)
-            print(f"wofs ladder: dry run: a real run writes {names} beside "
-                  f"{written[0].parent} (a new name each run); this dry run left none there",
+            print(f"ensemble: dry run: a real run writes {names} beside "
+                  f"{written[0].parent}; this dry run left none there",
                   file=sys.stderr, flush=True)
     finally:
         _EXPANSION.reset(token)
@@ -593,8 +647,12 @@ def _remove_unclaimed(state):
     written = [Path(path) for path in state["written"]]
     if state["claimed"]:
         return []
+    import shutil
     for path in written:
-        path.unlink(missing_ok=True)
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
     return written
 
 
@@ -743,6 +801,172 @@ def _family_namespace(args, source):
     return context
 
 
+#: The flags that shape a ladder and mean nothing to one forecast, with the
+#: default each reads as when absent.
+_LADDER_FLAGS = (("members", None), ("trajectories", None), ("family_weights", None),
+                 ("wind_amplitude", DEFAULT_WIND_AMPLITUDE), ("physics_arms", DEFAULT_PHYSICS),
+                 ("no_surface_fill", False), ("max_lag_hours", DEFAULT_MAX_LAG_HOURS),
+                 ("ensemble_seed", DEFAULT_SEED))
+
+
+def one_forecast_request(args) -> bool:
+    """Whether a launch with no CONFIG asks for one forecast.
+
+    ``woof go`` with a source and a centre point runs one; an ensemble is
+    asked for by ``woof ensemble``, a member count, a source mixture,
+    ``--recipe`` or any flag that only a ladder reads.
+
+    THE BREAKAGE THIS PREVENTS (3.0.20): ``woof go --source hrrr --init
+    ... --center ...`` planned 36 forecasts, because the ladder's default
+    member count was read as the user's.
+    """
+
+    source = getattr(args, "source", None)
+    asked = {key: getattr(args, key, None) for key, _ in _LADDER_FLAGS}
+    return (getattr(args, "config", None) is None
+            and getattr(args, "center", None) is not None
+            and getattr(args, "command", None) != "ensemble"
+            and getattr(args, "recipe", None) is None
+            and getattr(args, "roster", None) is None
+            and not (isinstance(source, str) and ("," in source or ":" in source))
+            and all(asked[key] is None or asked[key] == default
+                    for key, default in _LADDER_FLAGS))
+
+
+def _launch_cycle(args) -> str:
+    """The cycle a launch with no CONFIG starts from: ``--init``, ``--cycle``, else the newest."""
+
+    named = getattr(args, "init", None) or getattr(args, "cycle", None) or "latest"
+    if getattr(args, "init", None) is None:
+        # Spent here: read again, go would re-time the config it just wrote.
+        args.cycle = None
+    return str(named)
+
+
+def _prepare_one_forecast(args) -> None:
+    """Write the plain domain config of ``woof go --center`` and hand it to go."""
+    from contextlib import redirect_stdout
+    from datetime import datetime, timezone
+    from pathlib import Path
+    import argparse
+    import io
+    import sys
+
+    from woof import domain_wizard
+    from woof.source_adapters import get_source_adapter
+
+    cycle = _launch_cycle(args)
+    source = getattr(args, "source", None)
+    hours = getattr(args, "hours", DEFAULT_HOURS)
+    extent_km = getattr(args, "extent_km", DEFAULT_EXTENT_KM)
+    spacing_km = float(getattr(args, "spacing_km", None) or DEFAULT_SPACING_KM)
+    levels = int(getattr(args, "levels", None) or DEFAULT_LEVELS)
+    vram_gib = getattr(args, "vram_gib", None)
+    # The newest cycle moves, so a later launch gets a folder of its own
+    # and never rewrites the config an earlier one is running from.
+    moment = datetime.now(timezone.utc).strftime("%Y%m%dT%H%MZ") if cycle == "latest" else cycle
+    key = hashlib.sha256(json.dumps(
+        [source, moment, args.center, hours, extent_km, spacing_km, levels,
+         None if vram_gib is None else str(vram_gib), getattr(args, "card", None),
+         getattr(args, "member", None), getattr(args, "history_interval", None),
+         str(getattr(args, "geog_root", None))]).encode()).hexdigest()[:12]
+    if getattr(args, "outdir", None) is None:
+        args.outdir = Path("forecasts").resolve()
+    lat, lon = domain_wizard._parse_point(args.center)
+    config = (Path(args.outdir).resolve() / "configurations" / key
+              / f"{domain_wizard._default_name(lat, lon)}.toml")
+    config.parent.mkdir(parents=True, exist_ok=True)
+    argv = ["domain", "--point=" + args.center, "--cycle", cycle, "--hours", str(hours),
+            "--root-dx", f"{spacing_km:g}", "--nz", str(levels), "--point-extent-km", str(extent_km),
+            "--history-interval", str(getattr(args, "history_interval", None) or 900),
+            "--out", str(config)]
+    for flag, value in (("--source", source), ("--card", getattr(args, "card", None)),
+                        ("--vram-gib", vram_gib),
+                        ("--member", getattr(args, "member", None)),
+                        ("--geog-root", getattr(args, "geog_root", None))):
+        if value is not None:
+            argv += [flag, str(value)]
+    owner = selection_owner(get_source_adapter(source)) if source else None
+    if owner is not None:
+        argv += owner.wizard_arguments(_family_namespace(args, source))
+    parser = argparse.ArgumentParser()
+    domain_wizard.register_cli(parser.add_subparsers(dest="command"))
+    said = io.StringIO()
+    stream = sys.stderr if getattr(args, "readiness", False) else sys.stdout
+    try:
+        with redirect_stdout(said):
+            code = domain_wizard.domain_main(parser.parse_args(argv))
+    except BaseException:
+        print(said.getvalue(), file=stream, end="", flush=True)
+        raise
+    if code:
+        print(said.getvalue(), file=stream, end="", flush=True)
+        raise LadderRefusal(f"domain creation stopped with exit {code}")
+    # What was chosen, without the wizard's own "next:" steps: go is the step.
+    for line in said.getvalue().splitlines():
+        if line.startswith("next:"):
+            break
+        print(line, file=stream, flush=True)
+    # The config owns them now.
+    args.config = config
+    for key in ("source", "init", "center", "member", "history_interval"):
+        setattr(args, key, None)
+
+
+def _as_storm_scale(args, raw, config, count):
+    """Turn a plain launch into the storm-scale set of ``count`` where that set can be made; say which was chosen."""
+    import sys
+    from woof.ensemble.roster_door import plain_roster
+    document, why = plain_roster(args, raw, config, count)
+    stream = sys.stderr if getattr(args, "readiness", False) else sys.stdout
+    if document is None:
+        print(f"ensemble: members from the source's own runs ({why})", file=stream, flush=True)
+        return False
+    args.config, args.members, args.recipe = config, None, None
+    args.roster, args._roster_document = Path(document["roster"]), document
+    print(f"ensemble: {count} members built as the storm-scale set; --recipe wofs takes the source's own runs instead",
+          file=stream, flush=True)
+    for row in document["rows"]:
+        print(f"ensemble: {row['id']}: {row['label']}", file=stream, flush=True)
+    return True
+
+
+def _config_at_source(args, config):
+    """CONFIG with ``--source`` answered, or the refusal of what it cannot take.
+
+    A configuration made from WRF namelists names no source: ``--source``
+    fills its ``[fetch]`` table from its own start, length and domain
+    (:mod:`woof.config_source`).  Breakage it closes: such a file was
+    refused with "CONFIG already owns its source", which was not so, and no
+    command led on from ``woof import-namelist``.
+    """
+    import sys
+    import tomllib
+
+    from woof import config_source
+
+    if config.is_file():
+        payload = tomllib.loads(config.read_text(encoding="utf-8-sig"))
+        only_source = not any(getattr(args, key, None) for key in ("init", "center"))
+        specs = parse_source_spec(args.source) if only_source else ()
+        plain = len(specs) == 1 and ":" not in str(args.source)
+        if plain and not config_source.names_a_source(payload):
+            try:
+                config = config_source.go_config_with_source(args, config)
+            except config_source.SourceRefusal as refusal:
+                raise LadderRefusal(f"--source {args.source}: {refusal}") from None
+            fetch = tomllib.loads(config.read_text(encoding="utf-8"))["fetch"]
+            print(f"go: {args.source} drives this configuration from its {fetch['cycle']} run, "
+                  f"written as {config}",
+                  file=sys.stderr if getattr(args, "readiness", False) else sys.stdout, flush=True)
+            args.source = None
+            return config
+        if plain and "case_data" not in payload and specs[0]["source"] == payload["fetch"]["source"]:
+            args.source = None
+            return config
+    raise LadderRefusal("CONFIG already owns its source, time and domain; use --cycle to re-time it")
+
+
 def prepare_launch(args):
     """Materialize the ordinary domain config before go reads its request.
 
@@ -751,7 +975,9 @@ def prepare_launch(args):
     ``ensemble`` alias hand go namespaces that carry only what they set,
     and a namespace from another command never carries these flags.
 
-    A bare member count takes the ladder only where a ladder can be
+    A bare member count on a 3 to 4 km domain inside HRRR's grid runs as the
+    storm-scale set of that size (:func:`woof.ensemble.roster_door.plain_roster`).
+    Elsewhere it takes the ladder where a ladder can be
     planned, a config with a ``[fetch]`` source and cycle.  Any other
     config keeps go's own member door, which refuses a one-input config
     by name instead of this planner refusing it for want of a table.
@@ -765,11 +991,20 @@ def prepare_launch(args):
     from woof.source_adapters import get_source_adapter
 
     config = getattr(args, "config", None)
+    args._launch_config = config
     selected = getattr(args, "recipe", None) == "wofs"
+    if one_forecast_request(args):
+        _prepare_one_forecast(args)
+        return
+    named = selected or getattr(args, "trajectories", None) is not None or getattr(args, "roster", None) is not None
     if config is None:
-        if not all(getattr(args, key, None) for key in ("source", "init", "center")):
-            raise LadderRefusal("supply CONFIG, or --source, --init and --center to create a WoFS-shape domain")
+        if not all(getattr(args, key, None) for key in ("source", "center")):
+            raise LadderRefusal(
+                "supply CONFIG, or --center LAT,LON to make and run one forecast (--source and --init "
+                "default to the newest cycle of the model that covers the place); an ensemble needs "
+                "--source and --center with --members N, or woof ensemble")
         selected = True
+        args.init = _launch_cycle(args)
         from woof import domain_wizard
         specs = parse_source_spec(args.source, getattr(args, "members", None))
         args.members = sum(row["members"] for row in specs)
@@ -778,9 +1013,14 @@ def prepare_launch(args):
         provider_argv = [] if owner is None else owner.wizard_arguments(_family_namespace(args, first_source))
         hours = getattr(args, "hours", DEFAULT_HOURS)
         extent_km = getattr(args, "extent_km", DEFAULT_EXTENT_KM)
+        spacing_km = getattr(args, "spacing_km", None) or DEFAULT_SPACING_KM
+        levels = getattr(args, "levels", None) or DEFAULT_LEVELS
+        vram_gib = getattr(args, "vram_gib", None)
         geometry_key = hashlib.sha256(json.dumps(
             {"source": args.source, "init": args.init, "center": args.center, "hours": hours,
              "extent_km": extent_km, "card": getattr(args, "card", None),
+             **({} if (float(spacing_km), int(levels), vram_gib) == (DEFAULT_SPACING_KM, DEFAULT_LEVELS, None) else
+                {"spacing_km": float(spacing_km), "levels": int(levels), "vram_gib": vram_gib}),
              "geog_root": getattr(args, "geog_root", None), "provider": provider_argv},
             sort_keys=True, default=str).encode()).hexdigest()[:12]
         root = (Path(getattr(args, "outdir", None) or "ensemble-wofs").resolve()
@@ -790,11 +1030,13 @@ def prepare_launch(args):
         parser = argparse.ArgumentParser()
         domain_wizard.register_cli(parser.add_subparsers(dest="command"))
         argv = ["domain", "--point=" + args.center, "--source", first_source,
-                "--cycle", args.init, "--hours", str(hours), "--root-dx", "3",
+                "--cycle", args.init, "--hours", str(hours), "--root-dx", f"{float(spacing_km):g}",
                 "--point-extent-km", str(extent_km), "--history-interval", "900",
-                "--nz", "49", "--out", str(config), *provider_argv]
+                "--nz", str(int(levels)), "--out", str(config), *provider_argv]
         if getattr(args, "card", None):
             argv += ["--card", args.card]
+        if vram_gib is not None:
+            argv += ["--vram-gib", str(vram_gib)]
         if getattr(args, "geog_root", None):
             argv += ["--geog-root", str(args.geog_root)]
         code = domain_wizard.domain_main(parser.parse_args(argv))
@@ -802,10 +1044,12 @@ def prepare_launch(args):
             raise LadderRefusal(f"domain creation stopped with exit {code}")
         from woof.toml_document import emit_experiment_toml
         created = tomllib.loads(config.read_text(encoding="utf-8"))
+        if not named and len(specs) == 1 and _as_storm_scale(args, created, config, args.members):
+            return
         created["ensemble"] = {"recipe": "wofs", "members": args.members, "sources": list(specs)}
         config.write_text(emit_experiment_toml(created), encoding="utf-8")
     elif any(getattr(args, key, None) for key in ("source", "init", "center")):
-        raise LadderRefusal("CONFIG already owns its source, time and domain; use --cycle to re-time it")
+        config = _config_at_source(args, Path(config))
     config = Path(config)
     if not config.is_file():
         args.config = config
@@ -822,6 +1066,13 @@ def prepare_launch(args):
             and (getattr(args, "members", None) is not None
                  or getattr(args, "command", None) == "ensemble")):
         selected = True
+        if not named:
+            if getattr(args, "cycle", None) is not None:
+                from woof.go_cli import _at_flag_cycle
+                config, raw = _at_flag_cycle(args, config, raw, args.cycle)
+                args.cycle = None
+            if _as_storm_scale(args, raw, config, getattr(args, "members", None) or DEFAULT_MEMBERS):
+                return
     if not selected:
         args.config = config
         return

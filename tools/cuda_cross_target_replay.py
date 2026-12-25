@@ -433,12 +433,12 @@ def fixture_calls(scenario):
         ("production", "wrf_smag3d_km", grid,
          common + [np.float32(cfg.c_s), np.float32(1 / 3), np.float32(5.0),
                    np.float32(cfg.mix_upper_bound), np.int32(terrain),
-                   d11, d22, d12, bn2, km, kh, kmv, khv] + dims, (31, 32, 33, 34)),
+                   d11, d22, d12, bn2, km, kh, kmv, khv] + dims + [np.int32(0)], (31, 32, 33, 34)),
         ("production", "wrf_tke_km", grid,
          common + [scalar, state.thb, np.int32(state.thb.ndim == 3), state.p, tke, bn2,
                    np.float32(0.15), np.float32(1 / 3), np.float32(5.0),
                    np.float32(cfg.mix_upper_bound), np.int32(terrain), np.float32(0.0),
-                   km, kh, kmv, khv] + dims, (34, 35, 36, 37)),
+                   km, kh, kmv, khv] + dims + [np.int32(0)], (34, 35, 36, 37)),
         ("production", "wrf_smag_vd_s", grid,
          common + [scalar, state.thb, np.int32(1), np.int32(state.thb.ndim == 3), khv, t_s]
          + dims, (27,)),
@@ -456,6 +456,12 @@ def fixture_calls(scenario):
     if declared != exercised:
         raise AssertionError(f"Smag replay coverage differs: missing={declared - exercised}, extra={exercised - declared}")
     return calls
+
+
+#: kernel -> trailing arguments it gained after the word fixture was recorded.  They are passed here at the value that
+#: gives the recorded kernel's arithmetic (``slope_cap`` 0: WRF's own cap), so the fingerprint of a scenario's inputs
+#: leaves them out and the recorded words keep answering for the kernel.
+ADDED_ARGUMENTS = {"wrf_smag3d_km": 1, "wrf_tke_km": 1}
 
 
 def replay_scenario(modules, scenario):
@@ -476,7 +482,7 @@ def replay_scenario(modules, scenario):
 
     for variant, kernel, grid, arguments, outputs in fixture_calls(scenario):
         input_hash = hashlib.sha256()
-        for index, arg in enumerate(arguments):
+        for index, arg in enumerate(arguments[:len(arguments) - ADDED_ARGUMENTS.get(kernel, 0)]):
             if isinstance(arg, cp.ndarray):
                 input_hash.update(str((index, arg.dtype.str, arg.shape)).encode())
                 input_hash.update(cp.asnumpy(arg).tobytes())

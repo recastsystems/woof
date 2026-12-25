@@ -40,7 +40,7 @@ extern "C" __global__ void saved_frame_ice(
     double flux=psfc[i]/(287.04*t2[i])*total*3600.0;
     bool falling=total>0 && flux>=0.1;
     bool freezing_rain=falling && (s+g)/total<=0.3 &&
-        ((double)t2[i]<=273.15 || (have_skin && (double)skin[i]<273.15));
+        ((double)t2[i]<=273.15 || (t2[i]<276.15f && have_skin && skin[i]<273.15f));  // none at 3 C or more (precip_type.cu)
     double dz=(freezing_rain && delta>0 && hours>0) ? delta : 0.0, flat=0.0;
     // TYPED LIQUIDS (rw-wrfbatch ptype_series typed_split, precip_type.cu): a rain-snow mix (frozen share of the fall
     // flux between 0.3 and 0.7) or an interval with no type at its end gives its frozen water (the change of SNOWNC +
@@ -48,8 +48,9 @@ extern "C" __global__ void saved_frame_ice(
     // 0 C. THE BREAKAGE (ens-ptype check r3 defect 2, and the untyped cold liquid of check r3 defect 1): that liquid
     // was "rain" (a mix) or in no total (no type), so the freezing-rain map and text were short by about 11 % of the
     // liquid in the ice zone on HRRR 6 Jan 2025 03Z, and the four amounts by type did not add up.
+    // An interval that ends as freezing rain gives its frozen water to sleet (precip_type.cu, ICE BEFORE RAIN).
     bool mixed_or_none=!falling || ((s+g)/total>0.3 && (s+g)/total<0.7);
-    if (!freezing_rain && mixed_or_none && have_frozen && (double)t2[i]<=273.15 && delta>0 && hours>0) {
+    if ((freezing_rain || (mixed_or_none && (double)t2[i]<=273.15)) && have_frozen && delta>0 && hours>0) {
         double df=(double)frozen[i]-previous_frozen[i];
         if (!isfinite(df) || df<0) { liquid[i]=horizontal[i]=radial[i]=rate[i]=missing; return; }
         dz=delta-fmin(df, delta);

@@ -61,6 +61,7 @@ def test_the_heights_of_surface_dense_files_are_read_too(tmp_path, monkeypatch):
     fast, ops = ModuleType("fast"), ModuleType("ops")
     fast.build_obs_interp3d = None
     fast.station_on_model_ground = lambda elev, geom, cells: ~(np.abs(np.asarray(elev, "f8") - ground) > 100.0)
+    fast.station_cells = lambda geom, tree, lats, lons, cos_ref, networks=None: tree.query(np.column_stack([np.asarray(lats), np.asarray(lons) * cos_ref]), k=1)
     for name in ("DenseSurfaceObs", "GoesGlmSlotObs", "UpperAir3DObs"):
         setattr(ops, name, lambda **kw: NS(**kw))
     monkeypatch.setitem(sys.modules, "cupy", NS(asarray=lambda a, *k, **kw: np.asarray(a), float32=np.float32, int32=np.int32))

@@ -7,7 +7,7 @@ from pathlib import Path
 from woof.hex import physics_default
 from woof.hex.physics_suites import load_table
 from woof.hex.mpasphys.forecast_v842 import native_route
-from woof.hex.mpasphys.resident_v842 import resident_requested, ported_route_refusal, TARGET
+from woof.hex.mpasphys.resident_v842 import resident_requested, resident_target, ported_route_refusal, TARGET
 from woof.hex.mpasphys.profiles_v842 import finish_profile,resolve_profile
 
 DIMS=dict(nCells=2,nCellsSolve=2,nEdges=3,nEdgesSolve=3)
@@ -60,5 +60,17 @@ class Profiles(unittest.TestCase):
   args=SimpleNamespace(physics_profile='hrrr-like')
   self.assertIsNone(physics_default.apply(args))
   self.assertEqual(physics_default.ensure(['--physics-profile=hrrr-like']),['--physics-profile=hrrr-like'])
+
+ def test_another_microphysics_beside_the_profile_reaches_the_native_pools(self):
+  """Every option goes into an MPAS configuration pool, which takes logicals, integers, reals and text alone; the
+  forecast with mp_thompson beside the default profile stopped at its first step on a dict."""
+  row=resolve_profile('hrrr-like-aerosol','correct')
+  c,_=resolve(physics_profile='hrrr-like-aerosol',physics=['config_microp_scheme=mp_thompson'])
+  with patch('netCDF4.Dataset') as ds:
+   ds.return_value.__enter__.return_value=SimpleNamespace(variables={})
+   c=finish_profile('hrrr-like-aerosol',row,c,Path('init.nc'),('config_microp_scheme',))
+  for name,value in c.options.items():
+   with self.subTest(name=name):self.assertIsInstance(value,(bool,int,float,str))
+  self.assertEqual(resident_target(c)['microphysics'],'mp_thompson')
 
 if __name__=='__main__':unittest.main()

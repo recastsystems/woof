@@ -62,3 +62,18 @@ def test_a_point_and_reach_still_draw_the_cap_box(tmp_path, monkeypatch):
     with pytest.raises(Fetched):
         mapped_intermediate.run(args, resolve_source(load_table(), "gfs", coverage="limited_area"))
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("source", ["hafs-a", "hafs-b"])
+def test_a_hafs_region_takes_its_rows_own_road_with_the_storm_it_was_asked_for(tmp_path, monkeypatch, source):
+    from woof.hex import packaged_intermediate
+    assert not packaged_intermediate.handles(source) and packaged_intermediate.handles("rrfs")
+    calls = []
+    monkeypatch.setattr(mapped_intermediate.subprocess, "run", lambda argv, **k: calls.append(argv) or (_ for _ in ()).throw(Fetched()))
+    args = build_parser().parse_args([
+        "intermediate", "--source", source, "--point", "31.0,88.0", "--radius-km", "300", "--source-parameters", "STORM=04b",
+        "--grib-dir", str(tmp_path / "grib"), "--cycle", "2025-11-27T12", "--hours", "0", "--out-dir", str(tmp_path / "met")])
+    with pytest.raises(Fetched):
+        hi.run_intermediate(args)
+    (fetch,) = calls
+    assert fetch[fetch.index("--source-parameters") + 1] == "STORM=04b"

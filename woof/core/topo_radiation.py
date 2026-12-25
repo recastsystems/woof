@@ -229,6 +229,16 @@ def restore_surface_shortwave(swdown, gsw, save: SurfaceShortwaveSave):
 # The per-domain driver object
 # ---------------------------------------------------------------------------
 
+#: What a radiation call leaves in the driver's ``fields`` for every surface
+#: step until the next one.  A move carries it with SWDOWN; the slope itself is
+#: derived again from the terrain at the new placement.  ``ht_shad`` stays
+#: behind: only its outer two rows are read, by the next radiation call, and a
+#: move would fill them with shadow heights from inside the old footprint, which
+#: took the direct sun off the nest's edge for the rest of the run.
+HELD_FIELDS = ("diffuse_frac", "topo_coszen", "hrang", "topo_declin", "swnorm",
+               "shadowmask")
+
+
 def topo_shortwave_active(cfg) -> bool:
     """Whether WRF would adjust this domain's surface shortwave.
 
@@ -243,6 +253,27 @@ def topo_shortwave_active(cfg) -> bool:
     lw, sw = radiation_scheme_ids(cfg)
     return (int(cfg.slope_rad) == 1 and lw > 0 and sw > 0
             and int(cfg.sf_surface_physics) > 0)
+
+
+def shadow_reach(cfg) -> int:
+    """Columns on each side of a column that the slope radiation reads.
+
+    0 where it does not run.  The slope reads its four neighbours.  The
+    shadow scan (``topo_shadow_scan``) walks ``int(shadlen / dx + 1)``
+    cells toward the sun along one axis and at most as far along the other
+    (each quarter's tangent is at most one), reading the cell beyond for its
+    interpolation; a nest's two forced edge rows sit outside that.  A split
+    grid whose halo is this wide gives every column it owns the shadow and
+    slope a whole-domain run gives it: the terrain in its halo is the
+    domain's own and never changes.
+    """
+    if not topo_shortwave_active(cfg):
+        return 0
+    if int(getattr(cfg, "topo_shading", 0) or 0) != 1:
+        return 1
+    gpshad = int(np.float32(np.float32(cfg.shadlen) / np.float32(cfg.dx))
+                 + np.float32(1.0))
+    return gpshad + 4
 
 
 def request_surface_diffuse(radiation) -> None:
@@ -287,10 +318,11 @@ class TopoShortwave:
         self.dx, self.dy = float(cfg.dx), float(cfg.dy)
         self.shadlen = float(cfg.shadlen)
         self.scheme_splits_direct_beam = radiation_scheme_ids(cfg)[1] == 4
-        self.xlat = _f32(cp, latitude, self.shape, "latitude")
-        self.xlong = _f32(cp, longitude, self.shape, "longitude")
-        self._xlat_host = cp.asnumpy(self.xlat).reshape(-1)
-        self._xlong_host = cp.asnumpy(self.xlong).reshape(-1)
+        # Named latitude_deg/longitude_deg so a streamed tile gathers its
+        # own window into them in place (tilestream.driver._SCHEME_GEOGRAPHY);
+        # a buffer serves many tiles, so nothing is derived from them here.
+        self.latitude_deg = _f32(cp, latitude, self.shape, "latitude")
+        self.longitude_deg = _f32(cp, longitude, self.shape, "longitude")
         slope, slp_azi = slope_geometry(
             state.ht, state.msft, state.msft, state.sina, state.cosa,
             dx=self.dx, dy=self.dy,
@@ -299,11 +331,32 @@ class TopoShortwave:
         fields["slp_azi"] = slp_azi
         for name in ("diffuse_frac", "topo_coszen", "hrang", "swnorm"):
             fields[name] = cp.zeros(self.shape, dtype=cp.float32)
-        fields["topo_declin"] = cp.zeros((1,), dtype=cp.float32)
+        # WRF's DECLIN is one number; it is held as a plane of it so a
+        # streamed tile windows it like every other carrier (the tile
+        # transport has no class for an array without a horizontal extent).
+        fields["topo_declin"] = cp.zeros(self.shape, dtype=cp.float32)
         if self.shading:
             fields["shadowmask"] = cp.zeros(self.shape, dtype=cp.int32)
             fields["ht_shad"] = cp.zeros(self.shape, dtype=cp.float32)
         self.fields = fields
+
+    @property
+    def xlat(self):
+        return self.latitude_deg
+
+    @property
+    def xlong(self):
+        return self.longitude_deg
+
+    @property
+    def _xlat_host(self):
+        import cupy as cp
+        return cp.asnumpy(self.latitude_deg).reshape(-1)
+
+    @property
+    def _xlong_host(self):
+        import cupy as cp
+        return cp.asnumpy(self.longitude_deg).reshape(-1)
 
     # -- radiation seam ----------------------------------------------------
     def after_radiation(self, result, state, cfg) -> None:
@@ -331,7 +384,7 @@ class TopoShortwave:
         xtime = F(float(state.elapsed_seconds) / 60.0)
         radt = F(effective_radt_minutes(cfg))
         generation = getattr(cfg, "solar_generation", "wrf_480")
-        if generation == "wrf_480":
+        if generation != "wrf_461":
             from woof.core.solar import radiation_calendar
             julian, xtime, gmt = radiation_calendar(
                 self.start_time, float(state.elapsed_seconds))
@@ -346,9 +399,10 @@ class TopoShortwave:
                 julian, xtime + radt * F(0.5), gmt, self.xlat, self.xlong)
             f["topo_coszen"][...] = coszen.reshape(self.shape)
             f["hrang"][...] = hrang.reshape(self.shape)
-        elif generation == "wrf_480":
+        elif generation != "wrf_461":
             from woof.core.solar import solar_geometry_device
-            ds, coszen, hrang = solar_geometry_device(julian, xtime + radt * F(0.5), gmt, self._xlat_host, self._xlong_host)
+            ds, coszen, hrang = solar_geometry_device(julian, xtime + radt * F(0.5), gmt, self._xlat_host, self._xlong_host,
+                generation=generation, year=valid.year)
             declin, solcon = map(F, cp.asnumpy(ds))
             f["topo_coszen"][...] = cp.asarray(coszen.reshape(self.shape))
             f["hrang"][...] = cp.asarray(hrang.reshape(self.shape))
@@ -373,14 +427,25 @@ class TopoShortwave:
             # Zeroed at the top of every WRF radiation call (:1726); the
             # Ruiz-Arias split fills the sunlit columns.
             swddif = cp.zeros(self.shape, dtype=cp.float32)
+        # The two fluxes of the same call: under swint_opt = 1 the field
+        # SWDOWN has moved to the present sun by now, and WRF divides before
+        # it interpolates (module_radiation_driver.F:2917-2924, :2964).
+        swdown = getattr(result, "swdown", None)
         f["diffuse_frac"][...] = diffuse_fraction(
-            f["topo_coszen"], f["swdown"], state.ht, swddif,
+            f["topo_coszen"], f["swdown"] if swdown is None else swdown, state.ht, swddif,
             solcon=float(solcon),
             scheme_splits_direct_beam=self.scheme_splits_direct_beam)
         if self.shading:
+            shadow_xtime = xtime
+            if generation == "almanac":
+                # toposhad forms its hour angle from the clock alone, up to
+                # 16 minutes (4 degrees) from where the sun of COSZEN stands;
+                # the almanac's shadow falls from the almanac's sun.
+                from woof.core.solar import almanac_sun
+                shadow_xtime = F(xtime + F(almanac_sun(julian, valid.year)[1]))
             mask, shad = terrain_shadow(
                 state.ht, self.xlat, self.xlong, state.sina, state.cosa,
-                xtime_minutes=float(xtime), gmt=float(gmt),
+                xtime_minutes=float(shadow_xtime), gmt=float(gmt),
                 radt_minutes=float(radt), declin=float(declin),
                 dx=self.dx, dy=self.dy, shadlen=self.shadlen,
                 parent_shadow=f["ht_shad"] if self.nested else None)
@@ -403,7 +468,7 @@ class TopoShortwave:
             f["swdown"], gsw, xlat=self.xlat, coszen=f["topo_coszen"],
             shadowmask=mask, diffuse_frac=f["diffuse_frac"],
             hrang=f["hrang"], slope=f["slope"], slp_azi=f["slp_azi"],
-            declin=float(cp.asnumpy(f["topo_declin"])[0]))
+            declin=float(cp.asnumpy(f["topo_declin"].reshape(-1)[:1])[0]))
         save.gsw = gsw
         return save
 

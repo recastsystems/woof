@@ -183,13 +183,13 @@ def test_numerics_modes_have_distinct_slab_cache_inputs(monkeypatch):
     from woof.core import kernels
     monkeypatch.setattr(numerics, "_mode", "strict")
     strict = kernels.module_source("slab")
-    unrelated = kernels.module_source("noah")
+    unrelated = kernels.module_source("noah_init")
     monkeypatch.setattr(numerics, "_mode", "fast")
     fast = kernels.module_source("slab")
     assert strict != fast
     assert "#define GPUWM_SLAB_STRICT 1" in strict
     assert "#define GPUWM_SLAB_STRICT 0" in fast
-    assert kernels.module_source("noah") == unrelated
+    assert kernels.module_source("noah_init") == unrelated
 
 
 def test_evaporation_accumulates_with_surface_interval(monkeypatch):

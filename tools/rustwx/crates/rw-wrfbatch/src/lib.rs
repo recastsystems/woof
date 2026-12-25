@@ -34,6 +34,7 @@ pub mod station_overlay;
 pub mod panel;
 pub mod nextgen_products;
 pub mod ocean_products;
+pub mod ensemble_look;
 pub mod ensemble_products;
 pub mod ensemble_reduce;
 /// The projection a WRF-shaped grid is laid out on, recovered from its XLAT/XLONG (ensemble aggregates carry no
@@ -42,6 +43,8 @@ pub mod mesh_projection;
 pub mod sfire;
 pub mod fire_observations;
 pub mod snowfall;
+// The binary compiles its own copy of some modules; `rw_wrfbatch::` names this library's from either (snowfall::handed).
+extern crate self as rw_wrfbatch;
 pub mod nbm_slr;
 pub mod ptype_series;
 mod visibility;
@@ -56,6 +59,7 @@ pub mod local_import;
 mod nest_move;
 #[path = "postproc_severe.rs"]
 pub mod postproc_severe;
+mod row_bands;
 #[path = "wrf_process.rs"]
 pub mod wrf_process;
 #[path = "wrf_volumes.rs"]
@@ -68,6 +72,7 @@ pub mod scales;
 pub mod section;
 pub mod process_request;
 pub mod viewer_profile;
+mod isobaric_vorticity;
 mod wrf_chart_planes;
 mod wrf_column_planes;
 mod ivt;

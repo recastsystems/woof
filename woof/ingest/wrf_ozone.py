@@ -390,6 +390,89 @@ def ozn_latitude_time_int(julday, julian, xlat,
     return ozn_time_int(None, julian, interp_ozone_to_latitudes(y, climo))
 
 
+_DEVICE_TABLES: dict = {}
+
+#: Columns per pass of the device route: bounds its transient card memory to a few (columns, 59)
+#: float32 slabs of this many columns.
+DEVICE_CHUNK = 262144
+
+
+def ozn_latitude_time_int_device(julian, xlat, climo: OzoneClimatology | None = None):
+    """:func:`ozn_latitude_time_int` on the card, from the live latitudes, bit for bit.
+
+    ``xlat`` is a CuPy array of column latitudes; the result is float32 ``(columns, 59)`` on the card.
+    Only the small monthly table is kept there (once per climatology and card); the bracket, its
+    width and the offset into it are worked out at every call from the latitudes handed in, so a
+    moving grid or a reused tile buffer never reads a stale field.  Each statement of the native
+    route is one CuPy operation, so one IEEE rounding, in the same order: the result is the host
+    route's byte for byte.
+
+    THE BREAKAGE: the RRTMG 4/4 radiation worked the whole ``(columns, 59)`` table out on host threads
+    at every radiation call and shipped it to the card.
+
+    Returns ``None`` where the native route would not run either (a table that is not float32
+    ``(59, nlat, 12)``, a latitude axis that does not increase, non-finite table values or
+    latitudes); the caller then takes the host route, and its errors.
+    """
+    import cupy as cp
+
+    if climo is None:
+        climo = load_ozone_climatology()
+    device = int(cp.cuda.Device().id)
+    tables = _DEVICE_TABLES.get((id(climo), device))
+    if tables is None or tables[0] is not climo:
+        inputs = _native_climatology(climo)
+        if inputs is None:
+            tables = (climo, None, None)
+        else:
+            latitude, ozone = inputs
+            usable = (np.isfinite(latitude).all() and np.all(np.diff(latitude) > 0)
+                      and np.isfinite(ozone).all())
+            # (12, nlat, 59): one month is a contiguous (nlat, 59) block whose rows gather into
+            # the (columns, 59) result.
+            tables = ((climo, cp.asarray(latitude), cp.asarray(np.ascontiguousarray(
+                np.transpose(ozone, (2, 1, 0))))) if usable else (climo, None, None))
+        _DEVICE_TABLES[(id(climo), device)] = tables
+    _climo, latitude, table = tables
+    if table is None:
+        return None
+    y = cp.ascontiguousarray(cp.asarray(xlat, dtype=cp.float32).reshape(-1))
+    if not bool(cp.isfinite(y).all()):
+        return None
+    nm, np_, fact1, fact2 = _ozone_time_weights(julian)
+    fact1, fact2 = np.float32(fact1), np.float32(fact2)
+    previous, following = table[nm], table[np_]
+    count = int(y.size)
+    out = cp.empty((count, LEVSIZ), dtype=cp.float32)
+    for start in range(0, count, DEVICE_CHUNK):
+        stop = min(start + DEVICE_CHUNK, count)
+        point = y[start:stop]
+        # bracket: searchsorted(side="left") - 1, clamped to the edge intervals.
+        lower = cp.searchsorted(latitude, point, side="left").astype(cp.int64) - 1
+        cp.clip(lower, 0, int(latitude.size) - 2, out=lower)
+        base = latitude[lower]
+        denominator = (latitude[lower + 1] - base)[:, None]
+        delta = (point - base)[:, None]
+        old = _device_month(previous, lower, denominator, delta)
+        new = _device_month(following, lower, denominator, delta)
+        cp.multiply(old, fact1, out=old)
+        cp.multiply(new, fact2, out=new)
+        cp.add(old, new, out=out[start:stop])
+    return out
+
+
+def _device_month(table, lower, denominator, delta):
+    import cupy as cp
+
+    low = table[lower]
+    high = table[lower + 1]
+    cp.subtract(high, low, out=high)            # difference
+    cp.divide(high, denominator, out=high)      # slope
+    cp.multiply(high, delta, out=high)          # product
+    cp.add(low, high, out=low)                  # value
+    return low
+
+
 def _interpolate_column_blocks(p, pin, ozmixt) -> np.ndarray:
     """Interpolate complete model columns in cache-sized batches.
 

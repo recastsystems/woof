@@ -26,10 +26,9 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
-from threading import get_ident
+import os
 from typing import Any, Callable
 
-from ..turbo_controls import inline_scrub_enabled
 
 _ACTIVE: contextvars.ContextVar["DeferredChecks | None"] = contextvars.ContextVar(
     "hexcore_mpasphys_deferred_checks", default=None)
@@ -92,12 +91,13 @@ class DeferredChecks:
     def __init__(self, cp: Any):
         self.cp = cp
         self.step = 0
-        self._inline_scrub = inline_scrub_enabled()
-        self._pending: list[tuple[Any, Any, Any] | tuple[Any, Any, Any, Any, int]] = []
+        self._pending: list[tuple[Any, Any, Any]] = []
         self._inflight: list[tuple[Any, Any, list[Any], int]] = []
+        #: Launches the winds' envelope of the step just made and returns (its words on the card, how to read them); the
+        #: words travel with the step's own (:func:`watch_winds`). None: no such words, and a stop measures the card.
+        self.winds: Callable[[], tuple[Any, Callable[[Any], Any]]] | None = None
         self.flushed = 0
         self.words = 0
-        self.stream_waits = 0
         self.aborted: str | None = None
 
     def abort(self, reason: Any) -> None:
@@ -128,11 +128,7 @@ class DeferredChecks:
         else:
             value = _reduce(flag, reduce).astype(self.cp.int64, copy=False)
         stream = self.cp.cuda.get_current_stream()
-        pending = (value, (message, error), stream.record())
-        if self._inline_scrub:
-            self._pending.append((*pending, stream, get_ident()))
-        else:
-            self._pending.append(pending)
+        self._pending.append((value, (message, error), stream.record()))
 
     def flush(self, step: int | None = None) -> None:
         """Queue this step's words to pinned memory; inspect copies that have landed."""
@@ -143,25 +139,19 @@ class DeferredChecks:
         # only ready events silently exceeded the promised one-step refusal bound.
         # Usually the preceding copy has landed; wait only when it is overdue.
         self.poll(block=False, through_step=self.step - 1)
-        if not self._pending:
+        winds, read = (None, None) if step is None or self.winds is None else self.winds()
+        if not self._pending and winds is None:
             return
         cp = self.cp
         stream = cp.cuda.get_current_stream()
-        if self._inline_scrub:
-            thread = get_ident()
-            device = cp.cuda.Device().id
-            for value, _, ready, producer, producer_thread in self._pending:
-                # Default stream objects can be shared across threads and devices.
-                if producer is not stream or producer_thread != thread or value.device.id != device:
-                    stream.wait_event(ready)
-                    self.stream_waits += 1
-            values = cp.stack([value for value, *_ in self._pending])
-            messages = [message for _, message, *_ in self._pending]
-        else:
-            for _, _, ready in self._pending:
-                stream.wait_event(ready)
-            values = cp.stack([value for value, _, _ in self._pending])
-            messages = [message for _, message, _ in self._pending]
+        for _, _, ready in self._pending:
+            stream.wait_event(ready)
+        values = cp.stack([value for value, _, _ in self._pending]) if self._pending else winds
+        if self._pending and winds is not None:
+            values = cp.concatenate((values, winds))
+        messages = [message for _, message, _ in self._pending]
+        if read is not None:
+            messages.append(read)
         self._pending = []
         host = cp.cuda.alloc_pinned_memory(values.nbytes)
         import numpy as np
@@ -185,7 +175,14 @@ class DeferredChecks:
                     keep.append((event, buffers, messages, step))
                     continue
             out = buffers[2]
-            for value, (message, error) in zip(out.tolist(), messages):
+            winds = None
+            if messages and callable(messages[-1]):
+                winds, messages = messages[-1](out[len(messages) - 1:]), messages[:-1]
+            words = list(zip(out.tolist(), messages))
+            if winds is not None:
+                holes = sum(field.holes for field in winds.values())
+                words.append((holes, ("the winds hold {value} elements that are not a number", FloatingPointError)))
+            for value, (message, error) in words:
                 if value:
                     # Do not release a later pinned buffer while DMA still owns it,
                     # even when an earlier refusal is unwinding the forecast.
@@ -195,6 +192,7 @@ class DeferredChecks:
                     self._inflight = []
                     refusal = error(f"{_message(message, int(value))} (deferred device check, step {step})")
                     refusal.deferred_check_step = step
+                    refusal.checked_winds = winds
                     raise refusal
         self._inflight = keep
 
@@ -258,9 +256,32 @@ class DeferredChecks:
         receipt = dict(flushes=self.flushed, words=self.words,
                        reader="pinned asynchronous copy per step; waits only for overdue checks or output/final boundaries",
                        parallelism="GPU reductions; host inspection off the step path")
-        if self._inline_scrub:
-            receipt["stream_waits"] = self.stream_waits
         return receipt
+
+
+def watch_winds(checks: DeferredChecks, dycore: Any, *, solve_cells: int | None, solve_edges: int | None) -> None:
+    """Every step's strongest vertical and horizontal wind, with its place, beside that step's checks.
+
+    THE BREAKAGE THIS PREVENTS (0.7.15): the fast mode tests the state at output steps only, so a forecast that blew up
+    ran on to the next output (up to an hour) before it stopped, and the message named that later hour; and a check is
+    read while the next step runs, so the place and the winds were those of the state after it. One pair of kernels
+    over two fields a step, no wait and no copy of a field. A binary64 state keeps its own check of every step; an
+    adjoint recording sets WOOF_HEX_STEP_WINDS=0 (woof.hex.ad.record.chain) and keeps the plan it had."""
+    if os.environ.get("WOOF_HEX_STEP_WINDS", "1").strip() == "0" or getattr(dycore, "cache", None) is None:
+        return                                  # (a driver without a kernel cache launches nothing)
+    from ..cuda_solve_region_v841 import SolveRegionKernels
+
+    kernels, names = SolveRegionKernels.for_cache(dycore.cache), ("vertical_velocity", "normal_velocity")
+
+    def launch() -> tuple[Any, Callable[[Any], Any]] | tuple[None, None]:
+        saved = dycore.atmosphere.saved
+        fields = [(name, getattr(saved, name), extent) for name, extent in zip(names, (solve_cells, solve_edges))]
+        if any(str(array.dtype) != "float32" for _, array, _ in fields):
+            return None, None
+        words, columns = kernels.launch_envelope(fields)
+        return words, lambda copied: kernels.decode_envelope(names, columns, copied)
+
+    checks.winds = launch
 
 
 def active() -> "DeferredChecks | None":

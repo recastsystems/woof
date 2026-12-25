@@ -70,6 +70,10 @@ _TOP_LEVEL_EXCLUDES = {
     # every standalone-package test with it.  A preprocessing wheel lays out
     # no domain.
     "region_recipe.py",
+    # The source of a configuration that names none (3.1): go, import-namelist
+    # and the ensemble recipe read it, forecast doors all, and it takes the
+    # source table of domain_wizard.
+    "config_source.py",
     # The versioned Python domain API (fix/ds-api, 2.9.11): it builds a
     # DomainState and steps the dycore (woof.core.dycore), the forecast
     # executor this wheel never carries; nothing staged imports it, and
@@ -260,6 +264,8 @@ _TOP_LEVEL_EXCLUDES = {
     "multi_run.py",
     "stream.py",
     "downscale.py",
+    # `woof fire-danger RUN` works on a finished forecast's history and finds it with woof.downscale.
+    "fire_danger.py",
     "offline_child.py",
     # Own-geography preparation belongs to the offline forecast child;
     # its parent-history readers are excluded with that route.
@@ -298,6 +304,14 @@ _TOP_LEVEL_EXCLUDES = {
     # woof.io.restart -- one forbidden here, the other not staged at
     # all.  A preprocessing wheel has no checkpoints to resume from.
     "resume.py",
+    # `woof run` and `woof resume` hand a `woof go` configuration over through it; it reads woof.resume at import.
+    "go_handoff.py",
+    # `woof go CONFIG` goes on from the checkpoint where a late source stopped it; it reads woof.io.restart.
+    "late_source.py",
+    # The line a map carries about what its run started from; it reads woof.render, and this wheel draws no maps.
+    "start_labels.py",
+    # `woof hydro demo` runs the forecast commands of woof.cli one after the other; this wheel has none of them.
+    "hydro_demo.py",
     # `woof branch` is resume's other half: a NEW run seeded from an
     # existing run's checkpoint (woof.branch).  It reached this staging
     # the same way resume.py did -- it is a top-level module and nothing
@@ -530,6 +544,7 @@ _CORE_MODULES = {
     "chem_plumerise.py",
     "chem_plumerise_cache.py",
     "chem_wetdep.py",
+    "chem_convective.py",
     # The GOCART process modules (development branch), for the same reason:
     # a prepared GOCART state names them and attach_chem_state reads their
     # ALLOCATES.  CuPy-free at import; each launcher and step() imports the
@@ -739,9 +754,13 @@ _CORE_MODULES = {
 #: slabs of a ranked parent, imports `woof.core.streaming` and the tilestream
 #: gather at module scope, and its only importer is
 #: `woof/prepared_domain_tree_forecast.py`, excluded above.
+#: `moved_ground.py` fills the columns a nest reaches when it moves during a
+#: forecast, from the LIVE parent and the relocation initializer's donor rule;
+#: its importers are `relocation_continuation.py` (excluded here),
+#: `woof/runtime.py` and `woof/core/physics_continuation.py`, neither staged.
 _INGEST_EXCLUDES = {"preflight.py", "nest_spawn_init.py",
                     "relocation_init.py", "relocation_continuation.py",
-                    "case_store.py", "ranked_spawn.py"}
+                    "moved_ground.py", "case_store.py", "ranked_spawn.py"}
 #: `woof/obs/sources.py` is the seam between the ingest lane and the scoring
 #: lane: it builds the scorer's dataclasses and reaches
 #: `woof.verify.obs.contracts` to do it.  RW-WPS ships no verification
@@ -1191,6 +1210,42 @@ _OPTIONAL_STAGED_IMPORTS = {
         "head admission after forecast_installed() confirms this package "
         "can forecast; standalone preparation has no forecast executor "
         "and returns before importing this reader",
+    ("woof/written_settings.py", "woof.domain_wizard"):
+        "the suites a file that leaves a scheme out takes one from, imported "
+        "only when one is missing; without the wizard fill_omitted_physics "
+        "refuses such a file and names woof domain",
+    ("woof/core/devices.py", "woof.core.preflight"):
+        "the price of a nested forecast on one card against several, asked "
+        "when a run places its domains on cards; a preparation places none",
+    ("woof/core/devices.py", "woof.core.devices_memory"):
+        "the price of a split over fewer cards (fits_cards), asked when a "
+        "run given only a card count chooses how many it takes; a "
+        "preparation places no domain on a card",
+    ("woof/soundings.py", "woof.live_columns"):
+        "the column writer's field list, read when soundings are drawn from "
+        "a forecast's history files (_carries_sounding_state); a "
+        "preparation writes no history file",
+    ("woof/table_assets.py", "woof.core.preflight"):
+        "the forecast loader behind `woof fetch-tables CONFIG.toml` "
+        "(stage_tables_for_config), which stages what that forecast reads; "
+        "the preparation wheel stages tables by scheme and --wif",
+    ("woof/map_units.py", "woof.render"):
+        "the history-file reader behind the units of a forecast's maps "
+        "(run_place), called when a history file is drawn; a preparation "
+        "writes no history file",
+    ("woof/products_missing.py", "woof.go_cli"):
+        "how a finished forecast prints the command that draws its missing "
+        "soundings (columns_row), and whether the maps of a forecast about "
+        "to start can be drawn (launch_check); a preparation runs none",
+    ("woof/products_missing.py", "woof.supervisor"):
+        "the atomic writer of a finished forecast's products-missing.json "
+        "(write); a preparation finishes no forecast",
+    ("woof/products_missing.py", "woof.first_products"):
+        "whether a forecast draws maps while it runs (launch_check), asked "
+        "before its first step; a preparation takes no step",
+    ("woof/rustwx.py", "woof.ensemble.batch_products"):
+        "the neighbourhood sizes of an ensemble's processor-side reduction "
+        "(reduce_ensemble_diagnostics); this wheel makes no ensemble",
     ("woof/downscale_pricing.py", "woof.core.preflight"):
         "the downscaled child's memory admission (estimate_experiment) "
         "inside price_child, reached only by the downscale door's plan "
@@ -1327,6 +1382,10 @@ _OPTIONAL_STAGED_IMPORTS = {
         "the reflectivity stash the streamed history writer consumes, "
         "imported inside the publish path. Same reason as woof.core.dycore "
         "directly above: no config-loading path reaches it",
+    ("woof/core/streaming.py", "woof.core.column_cumulus"):
+        "the check that a cumulus scheme's row is not split between tile "
+        "windows, imported inside attach, which only a forecast calls; the "
+        "scheme table's module launches the CUDA columns",
     ("woof/core/streaming.py", "woof.core.chem_history"):
         "completed forecast chemistry history, imported by the live tile "
         "history hook; standalone preparation reads StreamingOptions and "
@@ -1954,13 +2013,13 @@ classifiers = ["License :: OSI Approved :: Apache Software License"]
 license-files = ["LICENSE", "NOTICE", "licenses/LICENSE-rust-libm.txt", "licenses/LICENSE-FDLIBM-SunPro.txt"]
 
 [project.optional-dependencies]
-# [ctk] and the 14.0 floor for the same measured reason as the parent
-# project's own GPU extras (see pyproject.toml): a CuPy wheel carries the
-# compiler and no CUDA headers, so on a driver-only box every device call
-# dies with "Failed to find CUDA headers", and [ctk] -- a CuPy 14 extra --
-# is what supplies a matching toolkit as wheels.  The same requirement as
-# the parent's gpu-cu12 extra (tests/test_native_wrf_distribution.py).
-gpu = ["cupy-cuda12x[ctk]>=14.0,<14.3"]
+# The CUDA toolkit packages and the 14.0 floor for the same measured reason as
+# the parent project's own GPU extras (see pyproject.toml): a CuPy wheel
+# carries the compiler and no CUDA headers, so on a driver-only box every
+# device call dies with "Failed to find CUDA headers".  The same requirement
+# as the parent's gpu-cu12 extra (tests/test_native_wrf_distribution.py),
+# without cuSPARSE, cuSOLVER and cuRAND, which nothing here calls.
+gpu = ["cupy-cuda12x>=14.0", "cuda-toolkit[cublas,cudart,cufft,nvjitlink,nvrtc]==12.*"]
 geog = ["rasterio>=1.3", "pyproj>=3.6"]
 
 [project.scripts]
@@ -2000,6 +2059,7 @@ woof = [
   "data/chem/wesely/*.md",
   "data/thompson/fork-build/*.F90",
   "data/wsm_family/schemes.json",
+  "data/physics_sources/request-defaults.v1.toml",
 ]
 tools = ["*.sh"]
 """
@@ -2143,6 +2203,9 @@ def _stage_rw_wps_python_project(destination: Path) -> dict[str, object]:
             )
     _copy_source(REPO / "woof/data/wsm_family/schemes.json",
                  package / "data/wsm_family/schemes.json")
+    # woof.physics_source_defaults reads each suite's settings from it at import of the HRRR profiles.
+    _copy_source(REPO / "woof/data/physics_sources/request-defaults.v1.toml",
+                 package / "data/physics_sources/request-defaults.v1.toml")
     # Configuration loads the ocean selector/default table before any
     # forecast allocation, including in the preparation-only package.
     _copy_source(REPO / "woof" / "data" / "surface_ocean.json",

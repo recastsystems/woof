@@ -31,6 +31,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use rw_mpas::corrections::Corrections;
 use rw_mpas::init::hinterp::Underflow;
 use rw_mpas::init::vinterp::Extrap;
 use rw_mpas::lbc::parent::{build_from_parent, ParentConfig};
@@ -48,7 +49,7 @@ pub const ABI_MARKER: &str = "rw_mpas_lbc --grid INIT.nc --out-dir DIR \
 --interval YYYY-MM-DD_HH:MM:SS=MET_PATH [--interval ...] --nfglevels N \
 --fg-interval-seconds N --extrap-airtemp MODE --use-spechumd yes|no \
 --theta-adv-order N --coef-3rd-order X --oned-underflow preserve|reproduce-ifx-ftz \
-[--physics-mode correct|exact] [--config-attrs JSON] [--receipt JSON]\n\
+[--physics-mode correct|exact] [--first-guess-hydrometeors yes|no] [--column-cloud yes|no] [--condensate-load yes|no] [--corrections NAME,NAME] [--config-attrs JSON] [--receipt JSON]\n\
 rw_mpas_lbc --source ROW --grid CHILD-INIT.nc --parent-grid PARENT-INIT.nc --out-dir DIR \
 --start-time YYYY-MM-DD_HH:MM:SS --stop-time YYYY-MM-DD_HH:MM:SS \
 --interval YYYY-MM-DD_HH:MM:SS=PARENT_FRAME [--interval ...] --fg-interval-seconds N \
@@ -86,12 +87,26 @@ fn usage() -> String {
         \x20                    (IN4) and refuses records whose valid time is not the\n\
         \x20                    boundary time (IN5); exact reproduces native case 9 and is\n\
         \x20                    what every identity proof against native names\n\
+         --first-guess-hydrometeors  yes | no: carry the first guess's cloud water, rain, ice,\n\
+        \x20                    snow and graupel, and their numbers, on every boundary time\n\
+        \x20                    (IN7).  Default yes in correct mode and no in exact, where\n\
+        \x20                    native case 9 writes zero cloud and rain\n\
+         --column-cloud      yes | no: from a first guess with cloud for the whole column only\n\
+        \x20                    (ECMWF's open data), put it in the moistest layers, as the start\n\
+        \x20                    does.  Default: what --first-guess-hydrometeors is\n\
+         --condensate-load   yes | no: balance each column with the weight of the hydrometeors\n\
+        \x20                    it carries, as a start with its condensate balance does.\n\
+        \x20                    Default no: vapour alone, native case 9\n\
+         --corrections       NAME,NAME: the names the start was built with (rw_mpas_init --help lists\n\
+        \x20                    them); of these the edges have {edges}.\n\
+        \x20                    Default none\n\
          --config-attrs      JSON object overriding header config attributes that are\n\
         \x20                    namelist metadata (met prefix, geography table names, ...);\n\
         \x20                    producer switches cannot be overridden\n\n\
          The first-guess switches have no defaults, and a row that carries a\n\
          prognostic state does not ask for them: each changes the numbers in a\n\
-         file that opens cleanly and reads plausibly either way."
+         file that opens cleanly and reads plausibly either way.",
+        edges = rw_mpas::corrections::AT_THE_EDGES.join(", ")
     )
 }
 
@@ -258,6 +273,8 @@ fn run_produce(argv: Vec<String>) -> Result<String, String> {
 
     let attr_overrides = attr_overrides(&args)?;
 
+    let physics_mode =
+        PhysicsMode::parse(args.map.get("physics-mode").map(String::as_str).unwrap_or("correct"))?;
     let cfg = LbcConfig {
         grid_path: args.path("grid")?,
         out_dir: args.path("out-dir")?,
@@ -278,9 +295,20 @@ fn run_produce(argv: Vec<String>) -> Result<String, String> {
         coef_3rd_order: args.number("coef-3rd-order")?,
         fg_interval_seconds: args.number("fg-interval-seconds")?,
         oned_underflow: Underflow::parse(args.need("oned-underflow")?)?,
-        physics_mode: PhysicsMode::parse(
-            args.map.get("physics-mode").map(String::as_str).unwrap_or("correct"),
-        )?,
+        physics_mode,
+        first_guess_hydrometeors: match args.map.get("first-guess-hydrometeors") {
+            Some(value) => yes_no("first-guess-hydrometeors", value)?,
+            None => physics_mode == PhysicsMode::Correct,
+        },
+        column_cloud: match args.map.get("column-cloud") {
+            Some(value) => yes_no("column-cloud", value)?,
+            None => true,
+        },
+        condensate_load: match args.map.get("condensate-load") {
+            Some(value) => yes_no("condensate-load", value)?,
+            None => false,
+        },
+        corrections: Corrections::parse(args.map.get("corrections").map(String::as_str).unwrap_or(""))?,
         attr_overrides,
         provenance: format!(
             "rw_mpas_lbc from {}",

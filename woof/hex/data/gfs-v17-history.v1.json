@@ -1733,7 +1733,9 @@
    "units": "kg/m**2",
    "long_name": "storm surface runoff",
    "level": "surface",
-   "sources": [],
+   "sources": [
+    "sfcrunoff"
+   ],
    "owner": "land surface (Noah-MP)"
   },
   {
@@ -1763,7 +1765,9 @@
    "units": "kg/m**2",
    "long_name": "total water runoff",
    "level": "surface",
-   "sources": [],
+   "sources": [
+    "runoff_total"
+   ],
    "owner": "land surface (Noah-MP)"
   },
   {

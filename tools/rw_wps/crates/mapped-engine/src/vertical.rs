@@ -16,6 +16,9 @@ use crate::refusal::{frame_invalid, mapping_invalid, Result};
 pub struct FieldRule {
     pub primary_field: String,
     representation: String,
+    /// The saturation curve a `relative_humidity_percent` field is on
+    /// (`derive::relative_humidity_over_water`).
+    saturation: String,
 }
 
 #[derive(Debug, Clone)]
@@ -65,11 +68,16 @@ impl VerticalMerge {
             let primary_field = rule.get("primary_field").and_then(Node::as_str)
                 .filter(|s| !s.is_empty()).ok_or_else(|| mapping_invalid("vertical_merge needs primary_field"))?;
             let representation = rule.get("representation").and_then(Node::as_str).unwrap_or("");
-            if rule.entries().len() != 2 || !["canonical", "relative_humidity_percent"].contains(&representation)
+            let saturation = rule.get("saturation").map_or(Some("water"), Node::as_str).unwrap_or("");
+            if !["water", "gfs_mixed", "ifs_mixed"].contains(&saturation)
+                || (rule.get("saturation").is_some() && representation != "relative_humidity_percent") {
+                return Err(mapping_invalid("vertical_merge saturation names an RH percent field's curve: water, gfs_mixed or ifs_mixed"));
+            }
+            if rule.entries().len() != 2 + usize::from(rule.get("saturation").is_some()) || !["canonical", "relative_humidity_percent"].contains(&representation)
                 || (representation == "relative_humidity_percent" && name != "specific_humidity") {
                 return Err(mapping_invalid("vertical_merge field representation must be canonical, or RH percent for specific_humidity"));
             }
-            rules.insert(name.clone(), FieldRule { primary_field: primary_field.into(), representation: representation.into() });
+            rules.insert(name.clone(), FieldRule { primary_field: primary_field.into(), representation: representation.into(), saturation: saturation.into() });
         }
         let column_pressure = match node.get("pressure_field").and_then(Node::as_str) {
             None => false,
@@ -183,7 +191,9 @@ impl VerticalMerge {
                     if rule.representation == "relative_humidity_percent" {
                         let t = temp.as_ref().unwrap()[k*cells+cell];
                         if !t.is_finite() { return None; }
-                        value = specific_humidity(t, *pressure, value * 0.01);
+                        let mut percent = [value];
+                        crate::derive::relative_humidity_over_water(&mut percent, &[t], &rule.saturation).ok()?;
+                        value = specific_humidity(t, *pressure, percent[0] * 0.01);
                     }
                     if !value.is_finite() { return None; }
                     let donor_value = interpolate(donor_p, |j| base[j*cells+cell], *pressure)?;

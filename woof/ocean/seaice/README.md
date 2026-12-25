@@ -26,11 +26,15 @@ The surface layer supplies the exchange velocity CHS. Ice fluxes use the
 nonlinear ice saturation curve and feed HFX/QFX/LH and the PBL after the LSM.
 Water fluxes are calculated at the supplied SST. Fluxes and skin temperature
 are area weighted, with no second blend of an already blended LSM flux.
+`GRDFLX` over ice is the heat the ice conducts, times the ice fraction, with
+the sign the run's land surface gives its own ground heat flux.
 Noah's prescribed-thickness sea-ice call is replaced when the prognostic
 column owns the state. Noah-MP and RUC use the same post-LSM owner.
 
-`seaice_initial_thickness = 1.0` m is an explicit uniform prior, not an
-observed thickness. Concentration and snow initialize from the public
+Ice starts at the source's own thickness where the start has one, held within
+0.1 to 8 m, and at 1 m elsewhere (docs/public/SOURCES.md, "Snow and sea ice at
+the start"). `seaice_initial_thickness` set to another number than 1.0 is a
+uniform prior everywhere. Concentration and snow initialize from the public
 forcing's XICE and SNOW fields. `seaice_new_ice_thickness = 0.5` m controls
 new-ice area. `seaice_ocean_heat_flux = 2.0` W m-2 is a prescribed lower
 boundary, not a forecast ocean circulation. Ice-free water only freezes

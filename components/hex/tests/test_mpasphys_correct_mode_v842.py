@@ -14,6 +14,12 @@ from woof.hex.mpasphys.driver_v842 import (
 from woof.hex.mpasphys.forecast_v842 import split_physics_mode
 
 
+#: The findings these tests are about, and every other one a slot of the suites has: those are skipped here and have their own
+#: test files.  Read from the entries, so a new fix needs no edit.
+SUBJECT = ('RP1', 'RP3', 'RP4', 'RP6', 'RP7', 'RP8', 'WB1', 'WB3', 'WB5')
+GROUND = ','.join(sorted(name for name, row in CORRECTIONS_V842.items() if row['slots'] and name not in SUBJECT))
+
+
 def deck(suite='mesoscale_reference', mode=None, skip=None, **options):
     values = {'config_physics_suite': suite, **options}
     text = '&physics\n' + '\n'.join(f'{k} = {v!r}' for k, v in values.items()) + '\n/'
@@ -76,13 +82,14 @@ def test_a_misspelt_mode_is_refused_by_name():
     with pytest.raises(ValueError, match='config_physics_mode'):
         resolve_namelist(deck(mode='corect'))
     with pytest.raises(ValueError, match='unknown findings'):
-        resolve_namelist(deck(mode='correct', skip='RP9'))
+        resolve_namelist(deck(mode='correct', skip='RP9,RP109'))
     with pytest.raises(ValueError, match="only with config_physics_mode='correct'"):
         resolve_namelist(deck(skip='RP3'))
 
 
 def test_correct_mode_receipt_names_its_applied_findings_and_named_gaps():
-    config = resolve_namelist(deck(mode='correct', config_pbl_interval='00:12:00'))
+    ground = sorted(set(GROUND.split(',')) - {'PB1', 'PB2', 'RP13', 'RP9'})
+    config = resolve_namelist(deck(mode='correct', skip=','.join(ground), config_pbl_interval='00:12:00'))
     assert config.mode == 'correct'
     # YSU suite: no MYNN finding is active.  RP3 is active (config_frac_seaice defaults true) but its slots
     # run native-cpu, which can never implement it: a named gap, not a refusal.
@@ -91,24 +98,36 @@ def test_correct_mode_receipt_names_its_applied_findings_and_named_gaps():
     seaice = owners['RP3']['seaice']
     sfclay = owners['RP3']['surface_layer']['sf_monin_obukhov_rev']
     wsm6 = owners['WB5']['microphysics']
+    shortwave = owners['RP9']['radiation_sw']['rrtmg_sw']
     assert wsm6 == owners['WB3']['microphysics']['mp_wsm6']
+    sunshine = owners['RP13']['radiation_sw']
+    ysu = owners['PB1']['pbl']['bl_ysu']
     assert [(g.finding, g.slot, g.scheme, g.backend, g.owner) for g in config.gaps] == [
+        ('PB1', 'pbl', 'bl_ysu', 'native-cpu', ysu),
+        ('PB2', 'pbl', 'bl_ysu', 'native-cpu', ysu),
+        ('RP13', 'radiation_sw', 'rrtmg_sw', 'native-cpu', sunshine),
         ('RP3', 'seaice', 'sf_noah', 'native-cpu', seaice),
         ('RP3', 'surface_layer', 'sf_monin_obukhov_rev', 'native-cpu', sfclay),
+        ('RP9', 'radiation_sw', 'rrtmg_sw', 'native-cpu', shortwave),
         ('WB3', 'microphysics', 'mp_wsm6', 'native-cpu', wsm6),
         ('WB5', 'microphysics', 'mp_wsm6', 'native-cpu', wsm6)]
     receipt = config.receipt()
     assert receipt['physics_mode'] == 'correct' and receipt['corrections'] == ['RP6']
     block = receipt['correct_mode']
-    assert block['mode'] == 'correct' and block['applied'] == ['RP6'] and block['skipped'] == []
+    assert block['mode'] == 'correct' and block['applied'] == ['RP6'] and block['skipped'] == ground
     assert [(g['finding'], g['slot'], g['reason'], g['owner']) for g in block['gaps']] == [
+        ('PB1', 'pbl', 'slot does not implement it', ysu),
+        ('PB2', 'pbl', 'slot does not implement it', ysu),
+        ('RP13', 'radiation_sw', 'slot does not implement it', sunshine),
         ('RP3', 'seaice', 'slot does not implement it', seaice),
         ('RP3', 'surface_layer', 'slot does not implement it', sfclay),
+        ('RP9', 'radiation_sw', 'slot does not implement it', shortwave),
         ('WB3', 'microphysics', 'slot does not implement it', wsm6),
         ('WB5', 'microphysics', 'slot does not implement it', wsm6)]
     assert all('never implement' in g['note'] and g['breakage'] for g in block['gaps'])
-    skipped = resolve_namelist(deck(mode='correct', skip='RP3,WB3,WB5', config_pbl_interval='00:12:00'))
-    assert skipped.corrections == {'RP6'} and skipped.receipt()['correct_skip'] == ['RP3', 'WB3', 'WB5']
+    skipped = resolve_namelist(deck(mode='correct', skip='RP3,WB3,WB5,' + GROUND, config_pbl_interval='00:12:00'))
+    assert skipped.corrections == {'RP6'}
+    assert skipped.receipt()['correct_skip'] == sorted(['RP3', 'WB3', 'WB5', *GROUND.split(',')])
     assert skipped.gaps == () and skipped.gap_warning() is None
 
 
@@ -141,7 +160,7 @@ def declaring(**slots):
 
 
 def test_RP1_RP3_pristine_native_slots_are_named_gaps_not_refusals():
-    config = resolve_namelist(deck('convection_permitting', mode='correct', skip='WB1,WB3'))
+    config = resolve_namelist(deck('convection_permitting', mode='correct', skip='WB1,WB3,WB8,' + GROUND))
     # Native-cpu MYNN, sea ice and surface layer are pristine v8.4.2: RP1 and RP3 cannot be applied, so
     # they are left out of the run whole and listed (correct is the default, and a gap is never a refusal).
     assert config.corrections == frozenset()
@@ -155,17 +174,17 @@ def test_RP1_RP3_pristine_native_slots_are_named_gaps_not_refusals():
     assert seen and all(call.corrections == frozenset() for call in seen)
     # The published hex-cuda MYNN declares RP1 in its table descriptor: the table
     # settlement applies it, so selecting the hex-cuda slot closes the gap.
-    cuda_mynn = resolve_namelist(deck('convection_permitting', mode='correct', skip='RP3,WB1,WB3,RP7'),
+    cuda_mynn = resolve_namelist(deck('convection_permitting', mode='correct', skip='RP3,WB1,WB3,WB8,RP7,' + GROUND),
                                  backends={'pbl': 'hex-cuda'})
     assert cuda_mynn.corrections == {'RP1'} and cuda_mynn.gaps == ()
     # Implementations that declare the corrections apply them.
     backends = {'pbl': 'hex-cuda', 'seaice': 'hex-cuda', 'surface_layer': 'hex-cuda'}
-    cuda = resolve_namelist(deck('convection_permitting', mode='correct', skip='WB1,WB3,RP7'), backends=backends,
+    cuda = resolve_namelist(deck('convection_permitting', mode='correct', skip='WB1,WB3,WB8,RP7,' + GROUND), backends=backends,
                             declarations=declaring(pbl=('RP1',), seaice=('RP3',), surface_layer=('RP3',)))
     assert cuda.corrections == {'RP1', 'RP3'} and cuda.gaps == ()
     driver_for(cuda, 360, declare={'pbl': ('RP1',), 'seaice': ('RP3',), 'surface_layer': ('RP3',)})
     # A finding is applied whole or not at all: one slot without RP3 makes all of RP3 a gap.
-    partial = resolve_namelist(deck('convection_permitting', mode='correct', skip='WB1,WB3,RP7'), backends=backends,
+    partial = resolve_namelist(deck('convection_permitting', mode='correct', skip='WB1,WB3,WB8,RP7,' + GROUND), backends=backends,
                                declarations=declaring(pbl=('RP1',), seaice=('RP3',)))
     assert partial.corrections == {'RP1'}
     assert [(g.finding, g.slot, g.backend) for g in partial.gaps] == [('RP3', 'surface_layer', 'hex-cuda')]
@@ -177,7 +196,7 @@ def test_RP1_RP3_pristine_native_slots_are_named_gaps_not_refusals():
     with pytest.raises(RuntimeError, match='do not declare'):
         driver_for(cuda, 360, declare={'pbl': ('RP1',), 'seaice': ('RP3',)})
     # Skipping the findings is an explicit, receipted choice: no correction and no gap.
-    skipped = resolve_namelist(deck('convection_permitting', mode='correct', skip='RP1,RP3,RP7,WB1,WB3'))
+    skipped = resolve_namelist(deck('convection_permitting', mode='correct', skip='RP1,RP3,RP7,WB1,WB3,WB8,' + GROUND))
     assert skipped.corrections == frozenset() and skipped.gaps == ()
     driver_for(skipped, 360)
 
@@ -304,7 +323,7 @@ def test_RP6_window_glue_is_required_before_any_native_mutation():
 
 
 def test_RP6_noahmp_is_a_named_gap_until_it_steps_by_dt_pbl():
-    noahmp = deck('none', mode='correct', config_lsm_scheme='sf_noahmp',
+    noahmp = deck('none', mode='correct', skip=GROUND, config_lsm_scheme='sf_noahmp',
                   config_sfclayer_scheme='sf_monin_obukhov_rev', config_pbl_scheme='bl_ysu',
                   config_pbl_interval='00:12:00', config_frac_seaice=False)
     config = resolve_namelist(noahmp)
@@ -313,7 +332,8 @@ def test_RP6_noahmp_is_a_named_gap_until_it_steps_by_dt_pbl():
     assert config.corrections == frozenset()
     assert [(g.finding, g.slot, g.scheme, g.owner) for g in config.gaps] == [
         ('RP6', 'land_surface', 'sf_noahmp', CORRECTIONS_V842['RP6']['owners']['land_surface'])]
-    exact = resolve_namelist(noahmp.replace("config_physics_mode = 'correct'", "config_physics_mode = 'exact'"))
+    exact = resolve_namelist(noahmp.replace("config_physics_mode = 'correct'", "config_physics_mode = 'exact'")
+                             .replace(f"config_physics_correct_skip = '{GROUND}'\n", ""))
     sequences = []
     for each in (config, exact):
         driver, hooks, _ = driver_for(each, 360)
@@ -329,7 +349,7 @@ def test_RP6_noahmp_is_a_named_gap_until_it_steps_by_dt_pbl():
 
 
 def test_RP6_native_file_restart_is_a_named_gap_not_a_refusal():
-    restart = deck(mode='correct', skip='RP3,WB3,WB5', config_pbl_interval='00:12:00') \
+    restart = deck(mode='correct', skip='RP3,WB3,WB5,' + GROUND, config_pbl_interval='00:12:00') \
         + '\n&restart\nconfig_do_restart = .true.\n/\n'
     config = resolve_namelist(restart)
     assert config.corrections == frozenset()
@@ -365,11 +385,10 @@ def test_every_correction_names_its_breakage():
     # the findings that act on the ArWen route and the IAU and boundary doors ("hex_route", read by
     # woof.hex.correct_mode).  WB5 is on both: the hex-cuda WSM6 slot and the engine's WSM6.
     assert {k for k, row in CORRECTIONS_V842.items() if row['slots'] or k == 'RP4'} == {
-        'RP1', 'RP3', 'RP4', 'RP6', 'RP7', 'RP8', 'WB1', 'WB3', 'WB5'}
+        'RP1', 'RP3', 'RP4', 'RP6', 'RP7', 'RP8', *GROUND.split(','), 'WB1', 'WB3', 'WB5', 'WB8'}
     assert {k for k, row in CORRECTIONS_V842.items() if 'hex_route' in row} == {
-        'WB4', 'WB5', 'IN1', 'IN2', 'IN3', 'IN4', 'IN5', 'IN6'}
-    assert set(CORRECTIONS_V842) == {'RP1', 'RP3', 'RP4', 'RP6', 'RP7', 'RP8', 'WB1', 'WB3', 'WB4', 'WB5',
-                                     'IN1', 'IN2', 'IN3', 'IN4', 'IN5', 'IN6'}
+        'WB4', 'WB5', 'IN1', 'IN2', 'IN3', 'IN4', 'IN5', 'IN6', 'IN7', 'AL1'}
+    assert all(row['slots'] or 'hex_route' in row or name == 'RP4' for name, row in CORRECTIONS_V842.items())
     assert all(row['breakage'] for row in CORRECTIONS_V842.values())
     assert Backend.NATIVE_CPU.value == 'native-cpu'
 

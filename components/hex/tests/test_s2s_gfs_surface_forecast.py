@@ -19,7 +19,7 @@ def test_gfs_row_carries_a_dated_surface_forecast_block():
     assert forecast["interval_hours"] == 6 and forecast["max_hours"] == 384
     assert forecast["decode"] == _row("gfs")["surface_series"]["decode"]
     records = forecast["products"][0]["index"]["select"]["records"]
-    assert records == [["^(TMP|ICEC|LAND|SNOD)$", "^surface$"]]
+    assert records == [["^(TMP|ICEC|ICETK|LAND|SNOD)$", "^surface$"]]
 
 
 def test_gfs_forecast_objects_come_from_one_cycle_with_growing_leads():
@@ -42,3 +42,4 @@ def test_door_takes_forecast_forcing_from_any_row_with_the_block(tmp_path):
     assert plan("cfs")["forecast_cycle"] == "2026-10-13T00"
     assert plan("era5")["forecast_cycle"] is None
     assert s2s_door.surface_forecast_row("gfs") and not s2s_door.surface_forecast_row("era5")
+    assert s2s_door.surface_forecast_row("ncep-gfs") and s2s_door.surface_forecast_row("GFS")  # its other names too

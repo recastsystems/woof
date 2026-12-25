@@ -15,8 +15,8 @@ contracts, :mod:`woof.offline_child_run` driver).  Two child modes:
   woof restart evidence, and the extent either given (``--child-size``,
   shrunk to the parent's interior when a drawn box reaches past it) or
   fitted to a VRAM budget with the itemized preflight estimator
-  (``--card``/``--vram-gib``, the domain wizard's budget convention, or
-  ``--auto-vram`` for the measured local card).  The derived config is
+  (the local card, measured, as the domain wizard does; ``--card`` or
+  ``--vram-gib`` plans for another machine).  The derived config is
   written beside ``--out`` as a reusable TOML.
 
 Whichever route, the child is priced ONCE and its ``[tiles]`` decision is
@@ -43,6 +43,7 @@ import json
 import math
 import os
 import re
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -892,7 +893,7 @@ def child_clock_step(ceiling, clocks) -> float:
 
 
 def adaptive_parent_child_step(*, child_dx: float, child_dy: float,
-                               centre_lat: float, clocks) -> float:
+                               clocks) -> float:
     """The fixed step of a child whose parent ran the adaptive clock.
 
     WHY NOT THE PARENT'S ``dt`` OVER THE RATIO.  An adaptive parent's
@@ -908,8 +909,8 @@ def adaptive_parent_child_step(*, child_dx: float, child_dy: float,
     whole number of -- refused by the child's clock contract on the
     ``--point`` route, which has no way to set a step.  A child's step is
     the child's own: the engine's clock convention at the child's spacing
-    (:func:`woof.domain_wizard.seconds_per_km`, 5 s per km outside the
-    tropics), taken down by :func:`child_clock_step` to the largest step
+    (:data:`woof.domain_wizard.SECONDS_PER_KM`), taken down by
+    :func:`child_clock_step` to the largest step
     that every clock the child keeps (``clocks``: run length, history,
     checkpoint and health intervals, and the parent's frame interval) is a
     whole number of.
@@ -917,12 +918,11 @@ def adaptive_parent_child_step(*, child_dx: float, child_dy: float,
 
     from fractions import Fraction
 
-    from woof.domain_wizard import seconds_per_km
+    from woof.domain_wizard import SECONDS_PER_KM
 
     spacing_km = Fraction(min(float(child_dx), float(child_dy))
                           ).limit_denominator(10 ** 6) / 1000
-    ceiling = Fraction(seconds_per_km(float(centre_lat))) * spacing_km
-    return child_clock_step(ceiling, clocks)
+    return child_clock_step(SECONDS_PER_KM * spacing_km, clocks)
 
 
 def _derive_child_run_config(parent_config: dict, *, parent, ratio: int,
@@ -930,7 +930,6 @@ def _derive_child_run_config(parent_config: dict, *, parent, ratio: int,
                              run_seconds: float,
                              output_interval_s: float,
                              child_eta_levels=None,
-                             centre_lat: float | None = None,
                              clock_seconds=(), exact_child_step=None) -> dict:
     """Child RunConfig dict: parent physics verbatim, geometry rescaled,
     lateral zone sized in parent cells (:func:`child_lateral_zone`).
@@ -943,9 +942,8 @@ def _derive_child_run_config(parent_config: dict, *, parent, ratio: int,
     (:func:`child_clock_step`, which keeps ``dt / ratio`` exactly when it
     already lands on every clock).  A parent that ran the adaptive clock
     hands the child a fixed step of its own
-    (:func:`adaptive_parent_child_step`, at ``centre_lat``; the parent
-    grid's mean latitude when absent), and the child's config says it runs
-    a fixed clock, which is what the offline child integrates."""
+    (:func:`adaptive_parent_child_step`), and the child's config says it
+    runs a fixed clock, which is what the offline child integrates."""
     from dataclasses import fields as dataclass_fields
 
     from woof.config import RunConfig, validate_run_config
@@ -960,14 +958,14 @@ def _derive_child_run_config(parent_config: dict, *, parent, ratio: int,
     clocks = (run_seconds, output_interval_s,
               parent_config.get("restart_interval_s", 0.0), *clock_seconds)
     if parent_config.get("use_adaptive_time_step"):
-        if centre_lat is None:
-            xlat = parent.get("xlat") if isinstance(parent, dict) else None
-            centre_lat = (float(np.mean(xlat)) if xlat is not None
-                          else 45.0)
         child_dt = adaptive_parent_child_step(
-            child_dx=child_dx, child_dy=child_dy, centre_lat=centre_lat,
-            clocks=clocks)
+            child_dx=child_dx, child_dy=child_dy, clocks=clocks)
         merged["use_adaptive_time_step"] = False
+        # The nest lattice keeps nests on the adaptive clock's ticks; the offline child is one fixed-clock domain with
+        # no nests.  THE BREAKAGE: a parent that ran storm nests (adaptive_nest_lattice = true) handed the setting on
+        # beside the fixed clock above, the child config was refused ("adaptive_nest_lattice needs
+        # use_adaptive_time_step = true") and woof downscale of such a run stopped before it started (21 Dec 2026).
+        merged["adaptive_nest_lattice"] = False
     elif exact_child_step is not None:
         child_dt = float(exact_child_step)
     else:
@@ -1046,10 +1044,35 @@ def child_physics_config(parent_config: dict, *, child_dx_m: float,
                                          LES_CLOSURE_WORDS, les_closure_keys)
         name = DEFAULT_LES_CLOSURE if les_closure is None else str(les_closure)
         merged = {**merged, **dict(les_closure_keys(name))}
+        # Drag acts inside the boundary-layer scheme this closure turns off.
+        merged.update({key: 0 for key in ("topo_wind", "gwd_opt") if merged.get(key)})
         basis += (f"; LES closure (PBL off, {LES_CLOSURE_WORDS[name]}): "
                   f"{float(child_dx_m):g} m is at or below "
                   f"{float(les_below_m):g} m")
     return merged, profile, basis
+
+
+def _on_parent_terrain(merged: dict) -> dict:
+    """``merged`` for a derived child on ``--parent-terrain``: the settings that
+    read the child's own ground go off, and the run says so.
+
+    The default suite's terrain drag made every such child refuse itself, and
+    its lake model stopped every one with a lake on it."""
+    if merged.get("sf_lake_physics") and merged.get("use_lakedepth", 1):
+        warn("--parent-terrain: the child's lakes run at "
+             f"{float(merged.get('lakedepth_default', 50.0)):g} m depth",
+             why="A parent's history carries no lake depth.  Omit "
+                 "--parent-terrain to use the lake_depth dataset.")
+        merged = {**merged, "use_lakedepth": 0}
+    off = [key for key in ("topo_wind", "gwd_opt", "mosaic_lu", "mosaic_soil") if merged.get(key)]
+    if not off:
+        return merged
+    warn(f"--parent-terrain: the child runs without {' and '.join(off)}",
+         why="They read the child's own ground: sub-grid terrain statistics "
+             "and the share of each land and soil type in a cell, which the "
+             "parent's history does not have.  Omit --parent-terrain to keep "
+             "them.")
+    return {**merged, **dict.fromkeys(off, 0)}
 
 
 def _child_suite_config(parent_config: dict, *, child_dx_m: float,
@@ -1087,25 +1110,31 @@ def _child_suite_config(parent_config: dict, *, child_dx_m: float,
     # down its own form.  The child suite's own settings from every start
     # (its snow scheme) come with it on the same terms.
     from woof.physics_source_defaults import (authored_ruc_defaults,
-                                               suite_physics_defaults)
+                                               suite_physics_defaults,
+                                               suite_root_defaults)
 
     if not authored_ruc_defaults(parent_config.get("sf_surface_physics")):
         for key, value in {**authored_ruc_defaults(merged.get("sf_surface_physics")),
-                           **suite_physics_defaults(profile)}.items():
+                           **suite_physics_defaults(profile),
+                           **suite_root_defaults(profile)}.items():
             if key not in switches:
                 merged[key] = value
-    # The suite owns the surface layer, so the parent's MM5-only surface-layer
-    # options go with the parent's surface layer.  The breakage this prevents:
-    # a storm run (MM5 surface layer, isftcflx/iz0tlnd on) gave its 1 km
-    # moving step-down the suite's MYNN surface layer with the storm run's
-    # isftcflx, which the configuration refuses ("isftcflx/iz0tlnd are MM5
-    # surface-layer options and require sf_sfclay_physics=1 or 91"), so every
-    # moving step-down inside a storm run failed (2.9.7 WOOF rebake canary,
-    # the recorded run).
-    if merged.get("sf_sfclay_physics") not in (1, 91):
-        for name in ("isftcflx", "iz0tlnd"):
-            if name not in switches and merged.get(name):
-                merged[name] = 0
+    # The suite owns the surface layer, so a parent's surface-layer option
+    # the suite's scheme does not read goes with the parent's surface layer.
+    # The breakage this prevents: a storm run (MM5 surface layer, iz0tlnd on)
+    # gave its 1 km moving step-down the suite's MYNN surface layer with
+    # options that scheme refuses, so every moving step-down inside a storm
+    # run failed (2.9.7 WOOF rebake canary, the recorded run).  The drag law
+    # over water (isftcflx) stays: MYNN reads it too.
+    from woof.config import surface_water_flux_options
+
+    surface_layer = merged.get("sf_sfclay_physics") or 0
+    if ("isftcflx" not in switches and (merged.get("isftcflx") or 0) not in
+            surface_water_flux_options(surface_layer,
+                                       merged.get("mynn_sfclay_variant") or "wrf_461")):
+        merged["isftcflx"] = 0
+    if surface_layer not in (1, 91) and "iz0tlnd" not in switches and merged.get("iz0tlnd"):
+        merged["iz0tlnd"] = 0
     return merged, profile, basis
 
 
@@ -1264,26 +1293,42 @@ def _budget_bytes(vram_gib: float,
     return free_bytes, budget - fit_headroom_bytes(budget)
 
 
-def _sizing_budget(args, auto_vram: bool):
+def _sizing_budget(args, *, extent_given: bool):
     """The card this child is priced on: measured or declared, once.
 
-    ``--auto-vram`` measures the local card through the same short-lived
-    probe ``woof domain`` uses and keeps the WHOLE answer, profile
-    included; a declared ``--card``/``--vram-gib`` (default 24gb) is the
-    capacity somebody named, priced on the reference profile as ``woof
-    check --vram-gib`` prices a machine that is elsewhere.  One call on
-    every route, so the fitted extent, a given extent and a supplied
-    child config are all priced on the same budget object.
+    Neither ``--card`` nor ``--vram-gib``: the local card is measured
+    through the same short-lived probe ``woof domain`` uses and the WHOLE
+    answer is kept, profile included (``--auto-vram`` spells the same
+    thing).  A declared ``--card``/``--vram-gib`` is the capacity somebody
+    named, priced on the reference profile as ``woof check --vram-gib``
+    prices a machine that is elsewhere.  One call on every route, so the
+    fitted extent, a given extent and a supplied child config are all
+    priced on the same budget object.
+
+    A child whose extent is given is not sized by the budget, so where no
+    card can be read (a plan reviewed on a machine without one) it is
+    priced on a 24 GB card and says so.  A fitted extent has no such
+    answer and refuses, as ``woof domain`` does.
     """
 
     from woof.domain_wizard import resolve_sizing_budget
 
-    if auto_vram:
+    if args.card is not None or args.vram_gib is not None:
+        return resolve_sizing_budget(args.card, args.vram_gib)
+    asked = bool(getattr(args, "auto_vram", False))
+    try:
         sizing = resolve_sizing_budget(None, None)
-        if sizing.note:
-            print(sizing.note)
-        return sizing
-    return resolve_sizing_budget(args.card or "24gb", args.vram_gib)
+    except ValueError:
+        if asked or not extent_given:
+            raise
+        warn("no local card could be read, so this child is priced on a "
+             "24 GB card; name yours with --card or --vram-gib")
+        return resolve_sizing_budget("24gb", None)
+    if sizing.note:
+        # stdout carries the plan document; the card's line goes there only
+        # where --auto-vram asked for it, as it always has.
+        print(sizing.note, file=sys.stdout if asked else sys.stderr)
+    return sizing
 
 
 def _sizing_receipt(sizing) -> dict | None:
@@ -2037,7 +2082,8 @@ def _admit_render_products(render_products, *, dry_run: bool) -> str:
         return render_products
     if not dry_run:
         missing = render_extra_missing()
-        if missing is not None:
+        from woof.products_missing import DOES_NOT_LOAD
+        if missing is not None and DOES_NOT_LOAD not in missing:
             from woof.offline_child_run import RENDERER_MISSING_REMEDY
 
             raise OfflineChildContractError(layered(RENDERER_MISSING_REMEDY, missing))
@@ -2141,8 +2187,9 @@ def _downscale_main(args, reservation: _OutputReservation,
     from woof.offline_child_run import child_checkpoint_retention
     keep_checkpoints = child_checkpoint_retention(
         getattr(args, "keep_checkpoints", None))
-    auto_vram = bool(getattr(args, "auto_vram", False))
-    if auto_vram and (args.card is not None or args.vram_gib is not None):
+    # Naming neither measures the local card, as `woof domain` does.
+    if getattr(args, "auto_vram", False) and (
+            args.card is not None or args.vram_gib is not None):
         # Two declarations of one budget: a measured card and a declared
         # capacity cannot both be the number the child is priced on.
         raise ValueError("--auto-vram measures the local GPU; omit --card and --vram-gib")
@@ -2249,7 +2296,7 @@ def _downscale_main(args, reservation: _OutputReservation,
         _parse_child_levels(args.child_levels)
         child_config = Path(args.child_config)
         _verify_child_config_hash(child_config, getattr(args, "child_config_sha256", None))
-        sizing = _sizing_budget(args, auto_vram)
+        sizing = _sizing_budget(args, extent_given=True)
         memory_basis = ("measured-local" if sizing.measured else "explicit-size")
         memory_vram_gib = sizing.vram_gib
         memory_free_bytes = sizing.free_bytes if sizing.measured else None
@@ -2313,6 +2360,12 @@ def _downscale_main(args, reservation: _OutputReservation,
             requested=getattr(args, "physics_profile", None),
             les_below_m=getattr(args, "les_below_m", None),
             les_closure=getattr(args, "les_closure", None))
+        if _flag_terrain(args) is not None:
+            parent_config = _on_parent_terrain(parent_config)
+        if getattr(args, "moving_child", False) and parent_config.get("sf_lake_physics"):
+            # Each segment starts from the parent, so a lake column would start
+            # over at every move; a following nest runs without it too.
+            parent_config = {**parent_config, "sf_lake_physics": 0}
         child_physics = {"physics_profile": child_profile,
                          "basis": physics_basis}
         run_seconds = (float(args.hours) * 3600.0
@@ -2335,7 +2388,7 @@ def _downscale_main(args, reservation: _OutputReservation,
         # (offline_child_run._child_boundary_clock).
         child_clock_seconds = (float(args.health_interval_seconds),
                                float(contract.interval_seconds))
-        sizing = _sizing_budget(args, auto_vram)
+        sizing = _sizing_budget(args, extent_given=args.child_size is not None)
         sizing_receipt = _sizing_receipt(sizing)
         memory_vram_gib = sizing.vram_gib
         memory_free_bytes = sizing.free_bytes if sizing.measured else None
@@ -2345,7 +2398,7 @@ def _downscale_main(args, reservation: _OutputReservation,
             child_nx = parts[0]
             child_ny = parts[1] if len(parts) > 1 else parts[0]
             # A drawn extent priced on the card the door holds: the
-            # measured one under --auto-vram, the declared one otherwise.
+            # declared one where a capacity was named, the measured one otherwise.
             memory_basis = ("measured-local" if sizing.measured
                             else "explicit-size")
             if origin is None:
@@ -2413,7 +2466,7 @@ def _downscale_main(args, reservation: _OutputReservation,
             parent_config, parent=parent, ratio=ratio,
             child_nx=child_nx, child_ny=child_ny,
             run_seconds=run_seconds, output_interval_s=output_interval_s,
-            child_eta_levels=child_levels, centre_lat=lat,
+            child_eta_levels=child_levels,
             clock_seconds=child_clock_seconds, exact_child_step=exact_child_step)
         if candidate is not None:
             merged["lbc_hydrometeor_envelope_km"] = 0.0
@@ -2431,7 +2484,7 @@ def _downscale_main(args, reservation: _OutputReservation,
                      "adaptive parent's live step depends on the instant "
                      "its checkpoint was written, so the child takes the "
                      "engine's clock convention at its own spacing (5 s "
-                     "per km outside the tropics), down to the largest "
+                     "per km), down to the largest "
                      "step its run length, history, checkpoint and health "
                      "intervals and the parent's frame interval are whole "
                      "numbers of.")
@@ -2626,8 +2679,11 @@ def _downscale_main(args, reservation: _OutputReservation,
              why="The child sees interval-linear boundary forcing where "
                  "a live nest is forced every parent step -- expect "
                  "boundary-swept differences to grow with the cadence "
-                 "gap.  Regenerate the parent archive at 15-min (or "
-                 "denser) history cadence for production downscaling.")
+                 "gap: at 500 m on hourly frames the storms of the live "
+                 "nest were lost within two hours.  Run the parent with "
+                 "--strip-point LAT,LON,NX,NY,RATIO (or --child-strip) and "
+                 "the child takes its edges from every minute of it; or "
+                 "write parent history every 15 min or denser.")
 
     # THE ACOUSTIC RULE the child's own ground needs (A181): the
     # off-centering floor and the substep count the prepared doors apply,
@@ -2745,10 +2801,15 @@ def _downscale_main(args, reservation: _OutputReservation,
                      "the Registry's masked land interpolator.")
 
     # The dominant category and tile fractions must describe the same surface.
-    from woof.config import soil_ingest_precondition
-    unstartable = soil_ingest_precondition(cfg)
-    if unstartable is not None:
-        raise OfflineChildContractError(unstartable)
+    if int(cfg.sf_surface_physics) == 7 and not static_policy.own:
+        # Nothing but a geography build carries SOILCBOT: a parent's history
+        # does not, and the run would stop after its forcing was interpolated.
+        raise OfflineChildContractError(
+            "sf_surface_physics = 7 (Pleim-Xiu) weights its vegetation and soil "
+            "tables by the category fractions of the child's own geography, and "
+            "this child takes its land from the parent. Let the child build its "
+            "own geography (drop --parent-terrain), or select another land "
+            "surface")
     mosaic_refusal = child_mosaic_refusal(
         cfg, own_geography=bool(static_policy.own),
         surface_from=args.child_surface_from, parent_frame=frames[0],
@@ -2950,7 +3011,7 @@ def _downscale_main(args, reservation: _OutputReservation,
     # What this child will be drawn as, in the plan a reviewer reads
     # before anything runs -- the same field name the run plan of a
     # forecast carries, so one reader answers "which products?" for
-    # both.  `woof go`'s own default is the single source of "all".
+    # both.  `woof go`'s own default is the single source of "standard".
     plan["render_products"] = render_products
     plan_path = downscale_plan_path(Path(args.out), dry_run=bool(args.dry_run))
     if args.dry_run:
@@ -2999,10 +3060,10 @@ def _downscale_main(args, reservation: _OutputReservation,
         tiles=args.tiles,
         # A capacity the user DECLARED (--vram-gib, or --card) is the card
         # the review priced this child on, and it bounds the run's own
-        # [tiles] plan and admission the same way.  The 24gb sizing default
-        # and --auto-vram declare nothing: the runner reads the card.
+        # [tiles] plan and admission the same way.  With neither given the
+        # runner reads the card, as this review did.
         declared_vram_gib=(
-            None if auto_vram or (args.card is None and args.vram_gib is None)
+            None if args.card is None and args.vram_gib is None
             else memory_vram_gib),
         devices=getattr(args, "devices", None),
         child_levels=args.child_levels,
@@ -3040,7 +3101,15 @@ def _downscale_main(args, reservation: _OutputReservation,
 
     with memory_gate_override(getattr(args, "no_memory_gate", False)):
         report = offline_child_run.run(namespace)
-    return 0 if report["result"] == "PASS" else 1
+    if report["result"] != "PASS":
+        return 1
+    # The child's maps were asked for and not drawn: its report says FAILED
+    # beside the forecast's PASS, and the exit status says it too.
+    if (report.get("products") or {}).get("status") == "FAILED":
+        from woof.products_missing import MAPS_NOT_DRAWN_EXIT, exit_sentence
+        print(exit_sentence("woof downscale", MAPS_NOT_DRAWN_EXIT), file=sys.stderr, flush=True)
+        return MAPS_NOT_DRAWN_EXIT
+    return 0
 
 
 def _lake_state_settings(args) -> dict:
@@ -3318,7 +3387,8 @@ def register_cli(subparsers) -> None:
     # else.  Two commands quoting different tier lists for the same
     # concept is a documentation bug you cannot fix in the docs.
     parser.add_argument("--card", default=None,
-                        help="card for --point sizing (default 24gb): a tier "
+                        help="size the child for another machine's card "
+                             "(default: measure this one): a tier "
                              "(12gb/16gb/24gb/32gb), a size ('10gb') or a "
                              "model with a recorded size ('RTX 3080'), the "
                              "same spellings `woof domain` accepts; when "
@@ -3330,10 +3400,9 @@ def register_cli(subparsers) -> None:
                              "plan and admission on a larger card")
     parser.add_argument("--auto-vram", action="store_true",
                         help="measure local total AND free GPU memory and "
-                             "price the child on it: fits the extent when "
-                             "--child-size is absent, prices the given "
-                             "extent or child config otherwise; exclusive "
-                             "with --card and --vram-gib")
+                             "price the child on it, which is what happens "
+                             "without --card or --vram-gib; stops when no "
+                             "card can be read")
     parser.add_argument("--hours", type=positive_float, default=None,
                         help="--point run window in hours (default: the "
                              "full parent archive window)")
@@ -3432,13 +3501,16 @@ def register_cli(subparsers) -> None:
                         dest="render_products",
                         help="which products the child's frames are drawn "
                              "into <out>/png, each as it is written: a "
-                             "comma-separated list of catalog slugs, 'all' "
-                             "(the default -- the renderer's whole "
-                             "catalog), or 'none' to keep only the frames.  "
+                             "comma-separated list of names, 'standard' "
+                             "(the default: about thirty maps a forecaster "
+                             "opens first), 'all' (every map the files can "
+                             "draw), or 'none' to keep only the frames.  "
                              "The same spelling `woof render --products` "
                              "and `woof go --products` take")
     from woof.colour_scales import add_argument as add_scale_argument
     add_scale_argument(parser)
+    from woof.map_units import add_argument as add_units_argument
+    add_units_argument(parser)
     from woof.resume import checkpoint_sets_argument
     parser.add_argument("--keep-checkpoints", type=checkpoint_sets_argument,
                         default=None, dest="keep_checkpoints", metavar="N",
@@ -3460,9 +3532,8 @@ def register_cli(subparsers) -> None:
                              "its window: it writes one every "
                              "restart_interval_s of its configuration "
                              "(inherited from the parent by --point).  A "
-                             "child split across cards (--devices) and a "
-                             "following child (--follow) are run again "
-                             "from their start")
+                             "following child (--follow) is run again "
+                             "from its start")
     parser.add_argument("--no-memory-gate", action="store_true",
                         dest="no_memory_gate",
                         help="run a child whose priced peak envelope exceeds "

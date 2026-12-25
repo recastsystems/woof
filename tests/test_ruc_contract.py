@@ -198,14 +198,14 @@ def test_ruc_default_knobs_resolve_omissions_and_reject_unvalidated_modes():
     with pytest.raises(TypeError):
         resolved["flag_sm_adj"] = 1
     assert resolve_default_ruc_options({"spp_lsm": 1})["spp_lsm"] == 1
-    for key in ("mosaic_lu", "mosaic_soil"):
+    for key in ("mosaic_lu", "mosaic_soil", "flag_sm_adj"):
         assert resolve_default_ruc_options({key: 1})[key] == 1
-    # Out-of-range modes and the setup-only adjustment stay restricted.
+    # Out-of-range modes stay restricted.
     # A bool is not an int.
     for override in (
         {"mosaic_lu": 2},
         {"mosaic_soil": -1},
-        {"flag_sm_adj": 1},
+        {"flag_sm_adj": 2},
         {"spp_lsm": 2},
         {"spp_lsm": False},
     ):
@@ -236,7 +236,8 @@ def test_num_soil_layers_is_admitted_against_wrfs_set_not_one_default():
             if key != "num_soil_layers":
                 assert resolved[key] == default
 
-    assert set(RUC_NAMELIST_ADMITTED) == {"num_soil_layers", "mosaic_lu", "mosaic_soil", "spp_lsm"}
+    assert set(RUC_NAMELIST_ADMITTED) == {
+        "num_soil_layers", "mosaic_lu", "mosaic_soil", "flag_sm_adj", "spp_lsm"}
     assert RUC_NAMELIST_ADMITTED["num_soil_layers"] == (
         WRF_SUPPORTED_NUM_SOIL_LAYERS)
 

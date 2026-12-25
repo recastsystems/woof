@@ -128,6 +128,38 @@ def workspace_bytes(cu_physics: int, nz: int, ncol: int,
     return 4 * workspace_floats(scheme, nz, tile)
 
 
+def search_row_width(nx: int) -> int:
+    """Columns that share one set of NSAS search limits: 1, or strict's i row.
+
+    The limits are heights in the column's own sigma: the last level below
+    0.70, 0.45 and 0.04 of its surface pressure (module_cu_nsas.F:619-631).
+    WRF's deep half keeps one scalar of each per tile row, so a column
+    searches as high as the highest limit any column of its row happens to
+    have, and the answer moves with the width of the tile; its shallow half
+    already takes them per column (kbm(i), kmax(i), :2424-2436).  Kept per
+    window row, a domain cut over ranks or tiles in x was not the one-card
+    run: each window's rows gave its columns other limits.  The default
+    takes every column's own limits, WRF's answer on a one-column tile;
+    strict numerics keeps the row of one WRF tile spanning the domain.
+    """
+    from woof import numerics
+    return int(nx) if numerics.strict_promised() else 1
+
+
+def split_row_refusal(cfg, window_nx: int) -> str | None:
+    """Why a strict run may not cut this grid's rows, or None."""
+    nx = int(cfg.nx)
+    scheme = COLUMN_CUMULUS_SCHEMES.get(int(getattr(cfg, "cu_physics", 0) or 0))
+    if (getattr(scheme, "row_limits_entry", None) is None
+            or int(window_nx) >= nx or search_row_width(nx) == 1):
+        return None
+    return (f"grid_id = {int(getattr(cfg, 'grid_id', 0))} runs cu_physics = "
+            f"{scheme.cu_physics} ({scheme.name}) in strict numerics, where WRF's "
+            f"search limits are taken over the whole {nx}-column row, and a window "
+            f"of {int(window_nx)} columns would take other limits than the "
+            "one-card run")
+
+
 def launch_columns(scheme: ColumnCumulusScheme, *, mass, iface, sc, ic,
                    outputs, sfc, nz: int, ncol: int, prep=None,
                    module=None, row_width: int = 1):
@@ -242,7 +274,9 @@ class ColumnCumulus:
         for slot, value in floats.items():
             sc[:, SC_FIELDS.index(slot)] = DTYPE(value)
 
-        ncloud = int(scheme.ncloud(cfg.mp_physics))
+        from woof.core.sas_budget import condensate_classes
+        ncloud = condensate_classes(scheme.ncloud(cfg.mp_physics), getattr(cfg, "sas_closed_budget", False),
+                                    getattr(state, "qi", None) is not None)
         ints = {"stepcu": stepcu, "ncloud": ncloud}
         for field_name, slot in scheme.config_ints:
             ints[slot] = int(getattr(cfg, field_name))
@@ -261,7 +295,8 @@ class ColumnCumulus:
             out["rqicuten"] = None
         sfc = cp.empty((len(SURFACE_OUTPUTS), ncol), dtype=DTYPE)
         launch_columns(scheme, mass=mass, iface=iface, sc=sc, ic=ic,
-                       outputs=out, sfc=sfc, nz=nz, ncol=ncol, row_width=nx)
+                       outputs=out, sfc=sfc, nz=nz, ncol=ncol,
+                       row_width=search_row_width(nx))
 
         def grid(a):
             return None if a is None else a.reshape(nz, ny, nx)
@@ -416,7 +451,7 @@ def column_tables(spec: ColumnKernelSpec, *, verify: bool = True):
     saturation point of every convecting column, silently, at every call.
     """
     import cupy as cp
-    from woof.core.kernels import load_module
+    from woof.fp32 import table_builder
 
     if not spec.tables:
         return cp.zeros(1, dtype=DTYPE)
@@ -430,7 +465,7 @@ def column_tables(spec: ColumnKernelSpec, *, verify: bool = True):
     tab = cp.zeros(words, dtype=DTYPE)
     scratch = cp.zeros(grid * block * int(t["scratch_floats_per_thread"]),
                        dtype=DTYPE)
-    fn = load_module(spec.module).get_function(str(t["entry"]))
+    fn = table_builder(spec.module).get_function(str(t["entry"]))
     consts = tuple(DTYPE(_table_constant(name)) for name in t["constants"])
     fn((grid,), (block,), (tab, scratch) + consts)
     del scratch
@@ -737,7 +772,8 @@ class MskfColumnCumulus:
         self.module.raise_on_status(getattr(self.module,self.contract['launcher'])(
             inputs,outputs,dx=cfg.dx,dt=_model_clock_dt(cfg),cudt_minutes=cfg.cudt_minutes,
             phase=phase,aercu_opt=cfg.aercu_opt,aercu_fct=cfg.aercu_fct,
-            kf_edrates=cfg.kf_edrates,aerocu=aerosol))
+            kf_edrates=cfg.kf_edrates,aerocu=aerosol,
+            closed_heat=bool(getattr(cfg,"kf_closed_heat",False))))
         mapping=self.contract['result_mapping']
         values={name:outputs[source] for name,source in mapping.items()}
         for result_name,species in self.contract['optional_tendencies'].items():

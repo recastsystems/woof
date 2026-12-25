@@ -650,11 +650,21 @@ class StepLog:
         #: preflight, cache restore and slab initialization.  Popped on
         #: landing, written and read under ``_lock``.
         self._frame_wall: dict[tuple, float] = {}
+        #: (grid_id, valid_time) -> the seconds the stepping thread spent handing that frame to its writer
+        #: (:meth:`frame_paused`), until its ``output_written`` record carries them as ``model_paused_seconds``.
+        self._frame_pause: dict[tuple, float] = {}
+        #: Seconds of frame hand-over since the last ``step`` record, carried on the next one as
+        #: ``output_pause_seconds``: the part of that record's ``step_wall_seconds`` the model stood still
+        #: for history output.
+        self._pending_pause = 0.0
         #: grid_id -> the wall of its first few steps, in order.  Kept
         #: for :meth:`close`'s first-step excess, and recorded BEFORE the
         #: ``--progress-every`` thinning so a quiet stream and a chatty
         #: one reach the same verdict.
         self._first_steps: dict[int, list[float]] = {}
+        #: The perf_counter reading of the last completed step of ANY
+        #: domain: a step's time is counted from it (:meth:`domain_step`).
+        self._last_step_wall: float | None = None
         #: What the kernel cache said before physics initialisation, or
         #: ``None`` when it said nothing.  Set by
         #: :meth:`announce_kernel_compile`; read by :meth:`close`, which
@@ -732,6 +742,13 @@ class StepLog:
         immediately after that domain's STEP op returns.  It is the ONLY
         source of ``step`` records: nothing here is derived from a frame
         count or a period boundary.
+
+        ``step_wall_seconds`` arrives as the time the host took to ISSUE the
+        step, and the card finishes it later.  The record publishes the
+        time since the previous step ended, whichever domain took it, so the
+        steps of a run add up to the run; the issue time stays beside it as
+        ``launch_seconds``.  Breakage it prevents: the steps of an 878 s
+        forecast added up to 310 s.
         """
 
         grid_id = int(grid_id)
@@ -754,13 +771,18 @@ class StepLog:
         # Recorded on EVERY step, including one that --progress-every
         # thins away: the output latency must not become a function of
         # how chatty the log was asked to be.
-        self._domain_wall[grid_id] = time.perf_counter()
+        now = time.perf_counter()
+        self._domain_wall[grid_id] = now
+        launch_seconds = float(step_wall_seconds)
+        previous, self._last_step_wall = self._last_step_wall, now
+        if previous is not None:
+            step_wall_seconds = max(now - previous, launch_seconds)
         # Same rule, same reason, for the first-step window: whether the
         # cold run's kernel compile is nameable must not depend on the
         # cadence the caller asked to be told about steps at.
         window = self._first_steps.setdefault(grid_id, [])
         if len(window) <= _FIRST_STEP_WINDOW:
-            window.append(float(step_wall_seconds))
+            window.append(launch_seconds)
         if step_count != self._first_step(grid_id) and step_count % self._every:
             return
         state[2] = step_count
@@ -776,10 +798,15 @@ class StepLog:
             "valid_time": valid,
             "model_seconds": model_seconds,
             "step_wall_seconds": float(step_wall_seconds),
+            "launch_seconds": launch_seconds,
             "fraction": self._fraction(model_seconds),
         }
         if shown_dt is not None:
             fields["dt"] = shown_dt
+        with self._lock:
+            paused, self._pending_pause = self._pending_pause, 0.0
+        if paused > 0.0:
+            fields["output_pause_seconds"] = round(paused, 6)
         self._emit("step", format_step_line(
             domain=grid_id, step=step_count, valid_time=valid,
             wall_seconds=step_wall_seconds, dt=shown_dt), fields)
@@ -876,6 +903,19 @@ class StepLog:
         with self._lock:
             self._frame_wall[(int(domain), valid_time)] = time.perf_counter()
 
+    def frame_paused(self, *, domain: int, valid_time, seconds: float) -> None:
+        """The stepping thread is back from handing one frame over, ``seconds`` later.  Stepping thread.
+
+        That time is the frame's pause of the model: its device copy and the wait for room in the writer's
+        queue (and, on a streamed domain, the write itself).  The writing is on a side thread; the hand-over
+        is not.  It is published twice: on the frame's ``output_written`` record as ``model_paused_seconds``
+        when the frame lands after it, and summed onto the next ``step`` record as ``output_pause_seconds``.
+        """
+        seconds = max(float(seconds), 0.0)
+        with self._lock:
+            self._frame_pause[(int(domain), valid_time)] = seconds
+            self._pending_pause += seconds
+
     def output_committed(self, *, domain: int, valid_time, path,
                          wall_seconds: float | None = None) -> None:
         """One history frame is durable.  Raised from the writer thread.
@@ -899,6 +939,8 @@ class StepLog:
             wall_seconds = now - anchor
         marker = None
         marker_error = None
+        with self._lock:
+            paused = self._frame_pause.pop((domain, valid_time), None)
         if self._marker_dir is not None:
             try:
                 marker = str(write_frame_marker(
@@ -920,6 +962,7 @@ class StepLog:
                 "path": str(Path(path).resolve()),
                 "size_bytes": size,
                 "durable_after_seconds": round(float(wall_seconds), 6),
+                **({"model_paused_seconds": round(paused, 6)} if paused is not None else {}),
                 "marker": marker,
                 "marker_error": marker_error,
             })
@@ -1402,6 +1445,9 @@ class _NullStepLog:
     def frame_submitted(self, **_fields) -> None:
         return None
 
+    def frame_paused(self, **_fields) -> None:
+        return None
+
     def output_committed(self, **_fields) -> None:
         return None
 
@@ -1562,6 +1608,16 @@ class LandingFanout:
                 try:
                     callback(**event)
                 except Exception:
+                    pass
+
+    def frame_paused(self, **event) -> None:
+        for sink in self._sinks:
+            owner = getattr(sink, "__self__", None)
+            callback = getattr(owner, "frame_paused", None)
+            if callback is not None:
+                try:
+                    callback(**event)
+                except Exception:  # noqa: BLE001 - telemetry never fails a run
                     pass
 
     def output_committed(self, **event) -> None:

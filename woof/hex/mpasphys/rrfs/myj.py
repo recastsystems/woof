@@ -334,12 +334,12 @@ __device__ void myjpbl_apply(
 
     // RRFS 1d6e370e MPAS-Model-rrfs/src/core_atmosphere/physics/physics_wrf/module_bl_myjpbl.F:787-1006
     // ================= MIXLEN ================================
-    int lpbl = lmh;
-    for (int kf = lmh - 1; kf >= 1; --kf) {    // K=LMH-1,1,-1
-        if (q2[kf - 1] <= MYJP_EPSQ2 * PBL_FH) { lpbl = kf; goto mixlen_110; }
+    // Both searches end by their loop's own test, so the columns of a group leave together (one_way_out.py).
+    int lpbl = 0;
+    for (int kf = lmh - 1; kf >= 1 && lpbl == 0; --kf) {    // K=LMH-1,1,-1
+        lpbl = q2[kf - 1] <= MYJP_EPSQ2 * PBL_FH ? kf : 0;
     }
-    lpbl = 1;
-mixlen_110:
+    if (lpbl == 0) lpbl = 1;
     {
         real pblh = zh[lpbl] - zh[lmh]; // Z(LPBL+1)-Z(LMH+1)
         pblh_a[col] = pblh;
@@ -348,12 +348,11 @@ mixlen_110:
     for (int m = 0; m < nzm; ++m) s1[m] = the[m] - the[m + 1];
     {
         real ct = ct_a[col];
-        for (int kf = lmh - 2; kf >= 1; --kf) {
-            if (s1[kf - 1] > 0.0f && s1[kf] <= 0.0f) {
-                s1[kf - 1] = s1[kf - 1] + ct;
-                break;
-            }
+        int turn = 0;
+        for (int kf = lmh - 2; kf >= 1 && turn == 0; --kf) {
+            turn = s1[kf - 1] > 0.0f && s1[kf] <= 0.0f ? kf : 0;
         }
+        if (turn) s1[turn - 1] = s1[turn - 1] + ct;
         ct_a[col] = 0.0f;
     }
     for (int m = 0; m < nzm; ++m) {
@@ -1397,9 +1396,12 @@ def _module(device_id, levels):
     """Direct NVRTC preserves subnormals; MPAS-Model-rrfs/src/core_atmosphere/physics/physics_wrf/module_bl_myjpbl.F:653-664."""
     import cupy as cp
     from cupy.cuda import compiler
+    from ..stable_surface import refuse
+    refuse("the MYJ surface layer")
     with cp.cuda.Device(device_id):
+        from ..binary32_source import default_text
         binary, _ = compiler.compile_using_nvrtc(
-            cuda_source(levels), options=_hex_numerics.options(CUDA_OPTIONS),
+            default_text(cuda_source(levels)), options=_hex_numerics.options(CUDA_OPTIONS),
             arch=_compilation_target(device_id, xp=cp))
         module = cp.cuda.function.Module()
         module.load(binary)

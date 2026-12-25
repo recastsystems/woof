@@ -2,11 +2,11 @@
   "schema": "arwen.research.diagnostics.v1",
   "scope": "A reviewed subset of products supported by the WOOF-ArWen WRF-history import path. Product membership is source-capability metadata, not forecast-skill or GPU qualification. The renderer still checks actual saved fields and complete time windows.",
   "authority": {
-    "tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs": "12a24bb10e071beacc73cd67d2a1db2b2c7780e24faaba79ba6c70cc81d9ec79",
-    "tools/rustwx/crates/rw-wrfbatch/src/local_import.rs": "1b60e0ec016df6b27c28c2013d5f648b115ecc2815bcd1e2a0f6e03e2a665d74",
-    "tools/rustwx/crates/rustwx-products/src/windowed.rs": "2fbb9dafdcf1edb9e032f4175a5050d1fb14351e913be034beb0b04c2945409a",
-    "tools/rustwx/crates/rw-wrfbatch/src/derived_diagnostics.rs": "0b52fb1a802dff0a8bdd49c54e3a9b032d780f6e52919be58980d4f68fcd75aa",
-    "tools/rustwx/crates/rustwx-calc/src/derived.rs": "b130a6b4da764b6cb33453412269449076c38d474aef15282ae8fd996bde6041"
+    "tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs": "25bfa57759bb8d6dbe46807455a77579124b4ede2ae2d0a99d2d662bcd56cb2c",
+    "tools/rustwx/crates/rw-wrfbatch/src/local_import.rs": "3a632d635671c2fc91a197815ccfe3675872e49f92eb3cd2d62966e13512ffb3",
+    "tools/rustwx/crates/rustwx-products/src/windowed.rs": "86e4a116c4788ec9129a43e7cf0e8e3195794f4e9e8ce72e30802e2b836fea32",
+    "tools/rustwx/crates/rw-wrfbatch/src/derived_diagnostics.rs": "f2ad023509cbe94b8e4593fa13d061bfa29c80b7399edc632c023bba8dc781b6",
+    "tools/rustwx/crates/rustwx-calc/src/derived.rs": "68de8c649cbcd900ed5371b3288e16eb24872a0cee5e3f2ec2efe0ea97a743e6"
   },
   "products": {
     "10m_wind_1h_max": {
@@ -277,17 +277,17 @@
     "heat_index_2m": {
       "kind": "derived",
       "minimum_hours": 0,
-      "input_note": "NWS Steadman/Rothfusz screen heat index, degC; T2, Q2 and PSFC."
+      "input_note": "NWS Steadman/Rothfusz screen heat index, drawn in F; T2, Q2 and PSFC."
     },
     "apparent_temperature_2m": {
       "kind": "derived",
       "minimum_hours": 0,
-      "input_note": "NWS heat-index/wind-chill/air-temperature convention, degC; screen thermodynamics and 10 m wind."
+      "input_note": "NWS heat-index/wind-chill/air-temperature convention, drawn in F; screen thermodynamics and 10 m wind."
     },
     "wetbulb_2m": {
       "kind": "derived",
       "minimum_hours": 0,
-      "input_note": "Thermodynamic screen wet bulb, degC; T2, Q2 and PSFC."
+      "input_note": "Thermodynamic screen wet bulb, drawn in F; T2, Q2 and PSFC."
     },
     "fire_weather_composite": {
       "kind": "derived",
@@ -297,7 +297,7 @@
     "wbgt_2m": {
       "kind": "derived",
       "minimum_hours": 0,
-      "input_note": "Liljegren sensor balances, degC; SWDOWN (GSW / (1 - ALBEDO) where the history keeps no SWDOWN), screen fields and native temperature/height profiles."
+      "input_note": "Liljegren sensor balances, drawn in F; SWDOWN (GSW / (1 - ALBEDO) where the history keeps no SWDOWN), screen fields and native temperature/height profiles."
     },
     "hot_dry_windy": {
       "kind": "derived",
@@ -358,22 +358,54 @@
       "kind": "windowed",
       "minimum_hours": 24,
       "input_note": "range of stored vpd_2m in hPa over every hourly snapshot F001-F024; missing hours block the window."
+    },
+    "10m_wind_gusts": {
+      "kind": "direct",
+      "minimum_hours": 0,
+      "input_note": "Gust at the ground, kt: the strongest boundary-layer wind the turbulence can bring down where the history keeps QKE or TKE_PBL, else the surface-layer gust from UST and the surface fluxes."
+    },
+    "simulated_ir_satellite": {
+      "kind": "direct",
+      "minimum_hours": 0,
+      "input_note": "Simulated 10.3 micron brightness temperature, K: one radiative transfer down each column through vapour, cloud water, ice, snow, graupel and rain."
+    },
+    "wind_chill_2m": {
+      "kind": "derived",
+      "minimum_hours": 0,
+      "input_note": "National Weather Service wind chill from T2 and the 10 m wind, defined at 50 F or colder: a warmer cell is blank, and an hour with none that cold has no map."
+    },
+    "categorical_freezing_rain": {
+      "kind": "direct",
+      "minimum_hours": 0,
+      "input_note": "freezing rain share of the precipitation type diagnosis"
+    },
+    "categorical_ice_pellets": {
+      "kind": "direct",
+      "minimum_hours": 0,
+      "input_note": "ice pellet share of the precipitation type diagnosis"
+    },
+    "categorical_snow": {
+      "kind": "direct",
+      "minimum_hours": 0,
+      "input_note": "snow share of the precipitation type diagnosis"
+    },
+    "precipitation_type": {
+      "kind": "direct",
+      "minimum_hours": 0,
+      "input_note": "Precipitation Type, diagnosed from each frame's precipitation and temperature profile"
+    },
+    "visibility": {
+      "kind": "direct",
+      "minimum_hours": 0,
+      "input_note": "Surface Visibility, estimated from each frame's cloud, rain, snow and humidity near the ground"
     }
   },
   "unavailable": {
-    "10m_wind_gusts": "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations.",
-    "categorical_freezing_rain": "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations.",
-    "categorical_ice_pellets": "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations.",
-    "categorical_snow": "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations.",
     "dcape": "The current WOOF-ArWen history renderer does not produce DCAPE. Moisture and temperature context cannot establish downdraft energy; that parcel calculation requires separate analysis.",
     "dewpoint_depression_2m": "Air temperature and dewpoint are shown separately. Dewpoint depression is not calculated by this history-rendering path and requires separate analysis.",
     "lapse_rate_0_3km": "The stored 0-3 km lapse-rate plot uses plain temperature. It is not the virtual-temperature lapse rate; the virtual-temperature quantity requires separate analysis.",
     "lapse_rate_700_500": "The stored 700-500 hPa lapse-rate plot uses plain temperature. It is not the virtual-temperature lapse rate; the virtual-temperature quantity requires separate analysis.",
-    "precipitation_type": "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations.",
-    "simulated_ir_satellite": "Simulated infrared brightness temperature needs a forward radiative-transfer operator, and no such operator exists on the history-import lane; this product is served only from a fetched GRIB store. The nearest stored quantity on this lane is top-of-atmosphere outgoing longwave radiation, drawn with --products var:wrf_olr, which is a flux in W m-2 and NOT a brightness temperature: the two are different quantities and one must not be read as the other.",
-    "theta_e_2m_10m_winds": "The plots show temperature, dewpoint and winds separately. The current WOOF-ArWen history renderer does not calculate 2 m equivalent potential temperature; that quantity requires separate analysis.",
-    "visibility": "Low cloud cover and near-surface humidity describe the fog environment, not visibility distance. Visibility and verified fog boundaries require separate analysis or observations.",
-    "wind_chill_2m": "Air temperature and 10 m wind are shown separately. Wind chill is not calculated by this history-rendering path and requires separate analysis."
+    "theta_e_2m_10m_winds": "The plots show temperature, dewpoint and winds separately. The current WOOF-ArWen history renderer does not calculate 2 m equivalent potential temperature; that quantity requires separate analysis."
   },
   "authority_normalization": "UTF-8 with LF line endings"
 }

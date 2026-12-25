@@ -311,7 +311,11 @@ def test_four_default_component_waves_collect_closed_model_cycles_before_next_wa
     def create(member, model):
         # The budget represents two live initialization owners. A previous
         # wave's retained cycle must not consume a later wave's reservation.
-        previous = [ref for old, ref in weak.items() if old // 2 < member // 2]
+        # Members of a wave create their models on their own threads, so another
+        # member may add its row while this one reads: on free-threaded Python
+        # iterating the shared dict raised "dictionary changed size during
+        # iteration" about one run in ten.  dict.copy() takes the dict whole.
+        previous = [ref for old, ref in weak.copy().items() if old // 2 < member // 2]
         if any(ref() is not None for ref in previous):
             raise MemoryError("finished component wave retained its original model allocation")
         model._owned_allocation_cycle = model

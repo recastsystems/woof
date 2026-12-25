@@ -27,6 +27,13 @@ Breakage the per-round header caused: conus3km on 8 x RTX PRO 6000, one process 
 48.9 s per forecast hour (about 272 ms of each 861 ms step) for neighbours' headers it only needed for the round
 check (eight-card system lease mcs2-tmr-8c, 2026-10-29, MULTICARD/SCALING-2.md section 4).
 
+``WOOF_HEX_HALO_HOT_STAGING=1`` (experimental, off by default) sends every packet of a link through one small ring of
+slots instead of a buffer for each field schema (:class:`_HotRing`).  Host memory that a card has not touched for a
+while takes a copy at a third of the speed of memory it has just used, and a schema's own buffer is used once a step:
+on an RTX 5090 with PCIe 5, 4.5 MB went out at 54.6 GB/s when the buffer had just been used, at 13.4 GB/s when 50 ms of
+other copies lay between two uses, and at 36.4 GB/s in 1 MB pieces through a used slot (24 Dec 2026).  In pieces the
+receiver also starts on the first while the last is still being sent.
+
 The probe on 8x RTX 5090 with no peer access (2026-10-28): 1,000 rounds of 6 MiB each way between cards 0 and 1,
 0 wrong words, 0.71 ms per round.
 """
@@ -60,6 +67,9 @@ _WAIT_GEQ = 0x0
 _ROUND_RECORD = struct.Struct("=Q16sQQ")
 _ROUND_RECORD_OFFSET = (1024, 2048)   # written by the lower rank of the pair, by the higher rank
 _FLAG_PAGE = 4096
+#: The hot ring of one direction of a link: slots, and bytes a slot.
+_RING_SLOTS = 4
+_RING_SLOT_BYTES = 1 << 20
 # CUDA GEQ waits compare the signed 32-bit difference. All ones is behind every positive round and
 # cannot release it. Reserve the largest signed value and keep rounds below it, including at wraparound.
 _RELEASED = 0x7FFFFFFF
@@ -246,6 +256,49 @@ class _Shared:
 
 
 
+def hot_staging() -> int:
+    """Bytes of a ring slot, 0 for no rings. ``WOOF_HEX_HALO_HOT_STAGING``: 1 (slots of 1 MiB), or a slot's size in KiB."""
+    raw = os.environ.get("WOOF_HEX_HALO_HOT_STAGING", "0").strip().lower()
+    if raw in ("1", "on", "true", "yes"):
+        return _RING_SLOT_BYTES
+    if raw in ("", "0", "off", "false", "no"):
+        return 0
+    if not raw.isdigit() or not 64 <= int(raw) <= 65536:
+        raise ValueError(f"WOOF_HEX_HALO_HOT_STAGING must be 0, 1 or a slot size of 64 to 65536 KiB, got {raw!r}")
+    return int(raw) << 10
+
+
+class _HotRing:
+    """One direction of a link: a packet crosses in pieces, each through the next slot of a small shared ring.
+
+    The sender's piece n waits on the GPU until piece n - slots has been taken, fills the slot and writes n into
+    ``ready``; the receiver's piece n waits for ``ready`` to reach n, empties the slot and writes n into ``taken``.
+    Both ends cut a packet the same way (its size is checked by the schema's first header), and each end queues a
+    link's pieces on one stream, so the running numbers agree without a word between the hosts."""
+
+    def __init__(self, share: _Shared, slot_bytes: int):
+        self.share, self.slot_bytes, self.count = share, int(slot_bytes), 0
+
+    def pieces(self, size: int):
+        for start in range(0, size, self.slot_bytes):
+            self.count += 1
+            slot = (self.count - 1) % _RING_SLOTS
+            yield self.count, start, min(self.slot_bytes, size - start), self.share.address + slot * self.slot_bytes
+
+    def send(self, driver: _Driver, runtime: Any, stream: Any, source: int, size: int, ready: int, taken: int) -> None:
+        for count, start, length, host in self.pieces(size):
+            if count > _RING_SLOTS:
+                driver.wait_geq(stream, taken, count - _RING_SLOTS)
+            runtime.memcpyAsync(host, source + start, length, runtime.memcpyDeviceToHost, stream.ptr)
+            driver.write_value(stream, ready, count)
+
+    def receive(self, driver: _Driver, runtime: Any, stream: Any, target: int, size: int, ready: int, taken: int) -> None:
+        for count, start, length, host in self.pieces(size):
+            driver.wait_geq(stream, ready, count)
+            runtime.memcpyAsync(target + start, host, length, runtime.memcpyHostToDevice, stream.ptr)
+            driver.write_value(stream, taken, count)
+
+
 def fields_released_after_fence() -> bool:
     """Whether a rank process's halo transport forgets a round's fields once its consumer fence is queued.
 
@@ -277,6 +330,10 @@ class ProcessHaloTransport(SameHostTransport):
     ``links`` maps each neighbouring rank to ``(socket, flag_fd)``: the socket carries round headers and buffer fds,
     the 4 KiB flag file holds the four flag words of the pair (ready and consumed, each direction).
     """
+
+    _hot = 0   # bytes of a slot of the hot rings, which are asked for when a transport opens (hot_staging)
+    _send_ring: Mapping[int, _HotRing] = {}
+    _recv_ring: Mapping[int, _HotRing] = {}
 
     def __init__(self, tables: Sequence[Any], devices: Sequence[int], rank: int,
                  links: Mapping[int, tuple[socket.socket, int]], *, xp: Any, timeout: float = 1800.0,
@@ -344,6 +401,10 @@ class ProcessHaloTransport(SameHostTransport):
         self._retained: deque = deque()
         self._send_host: dict[tuple[int, Any], _Shared] = {}
         self._recv_host: dict[tuple[int, Any], _Shared] = {}
+        # WOOF_HEX_HALO_HOT_STAGING: the rings in place of the two tables above, one a neighbour and direction.
+        self._hot = hot_staging()
+        self._send_ring: dict[int, _HotRing] = {}
+        self._recv_ring: dict[int, _HotRing] = {}
         self._driver = _Driver()
         self._sockets = {}
         self._flags = {}
@@ -381,6 +442,9 @@ class ProcessHaloTransport(SameHostTransport):
                 # Slots: 0 ready low->high, 1 consumed low->high, 2 ready high->low, 3 consumed high->low.
                 slots = dict(ready_out=0 if low else 2, consumed_out=1 if low else 3,
                              ready_in=2 if low else 0, consumed_in=3 if low else 1)
+                if self._hot:
+                    # The hot rings' own four words, in the same order, between the words above and the round records.
+                    slots.update({"ring_" + name: slot + 4 for name, slot in tuple(slots.items())})
                 self._flags[peer] = dict(share=flags, slots=slots,
                                          **{name: base + _FLAG_SPACING * slot for name, slot in slots.items()})
         if (p2p_config is not None and bool(p2p_config.get("enabled"))
@@ -520,8 +584,12 @@ class ProcessHaloTransport(SameHostTransport):
             row["receive_seconds"] += receive
 
     def exchange(self, rank: int, tag: Any, fields: Sequence[tuple[str, Any, str]], *,
-                 interior_work=None) -> dict[str, int | float]:
-        """Queue this rank's half of one round and the consumer fence on its compute stream."""
+                 interior_work=None, open_fences: list | None = None) -> dict[str, int | float]:
+        """Queue this rank's half of one round and the consumer fence on its compute stream.
+
+        ``open_fences``: the round is queued and its fence is not; the fence is appended there as a call without
+        arguments. The caller launches work that reads no word of the round, then calls it once, before the first
+        reader and before the next round."""
         started = time.perf_counter()
         if self._p2p is not None and int(rank) == self.rank and not self._closed and self._error is None:
             with self.xp.cuda.Device(self.device):
@@ -617,7 +685,26 @@ class ProcessHaloTransport(SameHostTransport):
                             p2p_round_used = True
                         continue
                     fd = None
-                    if size:
+                    if size and self._hot:
+                        ring = self._send_ring.get(peer)
+                        if ring is None:
+                            ring_bytes = _RING_SLOTS * self._hot
+                            ring = _HotRing(_Shared(xp, _memfd(f"hex-ring-{self.rank}-{peer}", ring_bytes), ring_bytes), self._hot)
+                            self._send_ring[peer] = ring
+                            self.stats["shared_buffers"] += 1
+                            self.stats["shared_buffer_bytes"] += ring_bytes
+                            fd = ring.share.fd
+                        flags = self._flags[peer]
+                        staging = self._stage_streams[peer]
+                        staging.wait_event(produced)
+                        ring.send(self._driver, xp.cuda.runtime, staging, packet.buffer.data.ptr, size,
+                                  flags["ring_ready_out"], flags["ring_consumed_out"])
+                        done = xp.cuda.Event(disable_timing=True)
+                        done.record(staging)
+                        copied.append(done)
+                        sent += size
+                        staged_sent += size
+                    elif size:
                         key = (peer, schema)
                         host = self._send_host.get(key)
                         if host is None:
@@ -645,7 +732,7 @@ class ProcessHaloTransport(SameHostTransport):
                         self._send_header(peer, generation, digest, size, fd)
                         headers_sent += 1
                     if fd is not None:
-                        self._send_host[(peer, schema)].close_fd()
+                        (self._send_ring[peer].share if self._hot else self._send_host[(peer, schema)]).close_fd()
                 buffers.process_copied = tuple(copied)
                 copy = self._copy_stream
                 with copy:
@@ -691,23 +778,28 @@ class ProcessHaloTransport(SameHostTransport):
                                 received_bytes += size
                                 p2p_round_used = True
                             continue
-                        if self._header_due(self._heard, peer, schema, bool(size) and key not in self._recv_host):
+                        known = peer in self._recv_ring if self._hot else key in self._recv_host
+                        if self._header_due(self._heard, peer, schema, bool(size) and not known):
                             waited = time.perf_counter()
                             their_generation, their_digest, their_size, fd = self._recv_header(peer)
                             header_wait += time.perf_counter() - waited
                             headers_received += 1
                             if fd is not None:
-                                if key in self._recv_host:
+                                if known:
                                     os.close(fd)
                                     raise SameHostTransportError(f"rank {peer} sent a second buffer for one schema")
-                                self._recv_host[key] = _Shared(xp, fd, their_size)
-                                self._recv_host[key].close_fd()
+                                share = _Shared(xp, fd, _RING_SLOTS * self._hot if self._hot else their_size)
+                                share.close_fd()
+                                if self._hot:
+                                    self._recv_ring[peer] = _HotRing(share, self._hot)
+                                else:
+                                    self._recv_host[key] = share
                             if (their_generation, their_digest, their_size) != (generation, digest, size):
                                 raise SameHostTransportError(
                                     f"round {generation} rank {self.rank} and rank {peer} disagree on the round, tag "
                                     f"or field schema (tag {tag!r}; {their_size} bytes against {size})")
                         if size:
-                            host = self._recv_host.get(key)
+                            host = self._recv_ring.get(peer) if self._hot else self._recv_host.get(key)
                             if host is None:
                                 raise SameHostTransportError(f"rank {peer} never shared its buffer for this schema")
                             flags = self._flags[peer]
@@ -718,10 +810,14 @@ class ProcessHaloTransport(SameHostTransport):
                                 receive = self._recv_streams[peer]
                                 previous = getattr(buffers, "process_unpacked", None)
                                 receive.wait_event(produced if previous is None else previous)
-                            self._driver.wait_geq(receive, flags["ready_in"], generation)
-                            xp.cuda.runtime.memcpyAsync(packet.buffer.data.ptr, host.address, size,
-                                                        xp.cuda.runtime.memcpyHostToDevice, receive.ptr)
-                            self._driver.write_value(receive, flags["consumed_in"], generation)
+                            if self._hot:
+                                host.receive(self._driver, xp.cuda.runtime, receive, packet.buffer.data.ptr, size,
+                                             flags["ring_ready_in"], flags["ring_consumed_in"])
+                            else:
+                                self._driver.wait_geq(receive, flags["ready_in"], generation)
+                                xp.cuda.runtime.memcpyAsync(packet.buffer.data.ptr, host.address, size,
+                                                            xp.cuda.runtime.memcpyHostToDevice, receive.ptr)
+                                self._driver.write_value(receive, flags["consumed_in"], generation)
                             if receive is not copy:
                                 done = xp.cuda.Event(disable_timing=True)
                                 done.record(receive)
@@ -742,18 +838,24 @@ class ProcessHaloTransport(SameHostTransport):
                 if interior_work is not None:
                     # Pack is ordered before the caller's work; the unpack runs on the copy stream.
                     interior_work()
+                if open_fences is not None:
+                    open_fences.append(self._later_fence(stream, unpacked, tag, retained_entry, receive_start))
+                    fence_now = False
+                else:
+                    fence_now = True
                 timing = None
-                if self.measure_gpu:
+                if self.measure_gpu and fence_now:
                     wait_start = xp.cuda.Event()
                     wait_start.record(stream)
-                stream.wait_event(unpacked)
-                if self.measure_gpu:
+                if fence_now:
+                    stream.wait_event(unpacked)
+                if self.measure_gpu and fence_now:
                     wait_end = xp.cuda.Event()
                     wait_end.record(stream)
                     timing = (str(tag).split(":", 1)[0], receive_start, unpacked, wait_start, wait_end)
                 # Descriptors and packet buffers stay referenced until both unpack and local staging have completed;
                 # the fields only when the fence does not order their reuse (fields_released_after_fence).
-                if self.release_fields_after_fence:
+                if self.release_fields_after_fence and fence_now:
                     retained_entry[2] = ()
                 retained_entry[3] = timing
                 with self._stats_lock:
@@ -780,6 +882,29 @@ class ProcessHaloTransport(SameHostTransport):
             if isinstance(exc, SameHostTransportError):
                 raise
             raise self._error from exc
+
+    def _later_fence(self, stream, unpacked, tag, entry, receive_start):
+        """The consumer fence of a round queued with ``open_fences``: once, on the stream the round was queued on."""
+        done = []
+
+        def fence() -> None:
+            if done:
+                raise SameHostTransportError(f"the fence of round {tag!r} was placed twice")
+            done.append(True)
+            self._check_open()
+            with self.xp.cuda.Device(self.device):
+                if self.measure_gpu:
+                    before = self.xp.cuda.Event()
+                    before.record(stream)
+                stream.wait_event(unpacked)
+                if self.measure_gpu:
+                    after = self.xp.cuda.Event()
+                    after.record(stream)
+                    entry[3] = (str(tag).split(":", 1)[0], receive_start, unpacked, before, after)
+                if self.release_fields_after_fence:
+                    entry[2] = ()
+
+        return fence
 
     # -- lifecycle -------------------------------------------------------------------------------------------------
 
@@ -825,11 +950,14 @@ class ProcessHaloTransport(SameHostTransport):
             p2p.signal_abort()
         p2p_active = set(p2p.active_p2p_peers()) if p2p is not None else set()
         shm_peers = {peer for peer, _ in (*getattr(self, "_send_host", ()), *getattr(self, "_recv_host", ()))}
+        shm_peers.update(getattr(self, "_send_ring", ()), getattr(self, "_recv_ring", ()))
         for peer, flags in self._flags.items():
             if peer in p2p_active and peer not in shm_peers:
                 continue
             share = flags["share"]
-            for name in ("ready_in", "consumed_out"):
+            for name in ("ready_in", "consumed_out", "ring_ready_in", "ring_consumed_out"):
+                if name not in flags["slots"]:
+                    continue
                 try:
                     struct.pack_into("=I", share.map, _FLAG_SPACING * flags["slots"][name], _RELEASED)
                 except (ValueError, TypeError, OSError):
@@ -843,8 +971,9 @@ class ProcessHaloTransport(SameHostTransport):
     def _release_neighbours(self, *, flags_names: Sequence[str] = ("ready_out", "consumed_in")) -> None:
         for flags in self._flags.values():
             share = flags["share"]
-            for name in flags_names:
-                struct.pack_into("=I", share.map, _FLAG_SPACING * flags["slots"][name], _RELEASED)
+            for name in (*flags_names, *("ring_" + name for name in flags_names)):
+                if name in flags["slots"]:
+                    struct.pack_into("=I", share.map, _FLAG_SPACING * flags["slots"][name], _RELEASED)
 
     def _wait_stream_bounded(self, stream: Any, deadline: float, label: str) -> None:
         event = self.xp.cuda.Event(disable_timing=True)
@@ -907,18 +1036,18 @@ class ProcessHaloTransport(SameHostTransport):
                     # If any schema used SHM fallback, drain SHM staging streams before releasing
                     # ready_out, and drain SHM receive streams before releasing consumed_in (never
                     # releasing consumed_in while an H2D read is still pending!).
-                    if self._send_host or self._recv_host:
+                    if self._send_host or self._recv_host or self._send_ring or self._recv_ring:
                         try:
                             shm_deadline = time.monotonic() + min(eff_timeout, 5.0)
                             with self.xp.cuda.Device(self.device):
-                                if self._send_host:
-                                    for peer in sorted({p for p, _ in self._send_host}):
+                                if self._send_host or self._send_ring:
+                                    for peer in sorted({p for p, _ in self._send_host} | set(self._send_ring)):
                                         if peer in self._stage_streams:
                                             self._wait_stream_bounded(self._stage_streams[peer], shm_deadline, f"shm-stage-{peer}")
                                     self._release_neighbours(flags_names=("ready_out",))
-                                if self._recv_host:
+                                if self._recv_host or self._recv_ring:
                                     self._wait_stream_bounded(self._copy_stream, shm_deadline, "shm-copy")
-                                    for peer in sorted({p for p, _ in self._recv_host}):
+                                    for peer in sorted({p for p, _ in self._recv_host} | set(self._recv_ring)):
                                         if self._recv_streams is not None and peer in self._recv_streams:
                                             self._wait_stream_bounded(self._recv_streams[peer], shm_deadline, f"shm-recv-{peer}")
                                     self._release_neighbours(flags_names=("consumed_in",))
@@ -970,6 +1099,7 @@ class ProcessHaloTransport(SameHostTransport):
         finally:
             self._closed = True
             shares = (*self._send_host.values(), *self._recv_host.values(),
+                      *(ring.share for ring in (*self._send_ring.values(), *self._recv_ring.values())),
                       *(flags["share"] for flags in self._flags.values()))
             if drained:
                 for share in shares:

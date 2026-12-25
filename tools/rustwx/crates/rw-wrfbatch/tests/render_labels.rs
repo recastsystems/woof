@@ -84,7 +84,7 @@ fn native_default_source_label_uses_public_name_and_declared_version() {
     for lead in [0,72] { frame(&root,lead); }
     let end=frame(&root,96);
     let expected_title=root.join("expected-title.json");
-    fs::write(&expected_title, r#"{"title":"24 h Kuchera snowfall ending Mon 12 Oct 18Z (d02 750 m)"}"#).unwrap();
+    fs::write(&expected_title, r#"{"title":"24 h Kuchera Snowfall ending Mon 12 Oct 18Z (d02 750 m)"}"#).unwrap();
     let runtime_version = "3.0.14";
     let public_label = format!("WOOF {runtime_version}");
     let mut pixels=Vec::new();

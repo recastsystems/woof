@@ -120,9 +120,12 @@ woof fetch --source gfs --cycle 2026-07-29T18 --hours 24 \
   optional request identity (nothing is cropped), and the decode still
   selects only the ladder your request declared, so a whole-globe
   object never drags its mesospheric levels into a run.
-- `--cycle latest` resolves the newest cycle whose *final* requested
-  hour exists (anonymous S3 HEAD probes, newest first) -- a
-  mid-publication cycle can never win.
+- `--cycle latest` resolves the newest cycle whose start needs are
+  posted (the analysis, the first boundary lead and what the route
+  fetches with them), and the fetch takes the later leads as they post
+  (`--as-posted`, the default). With `--whole-cycle` it is instead the
+  newest cycle whose *final* requested hour exists (anonymous S3 HEAD
+  probes, newest first), so a mid-publication cycle cannot win.
 - `--forecast-start-hour K` begins the window at the cycle's f{K}
   forecast lead instead of its f000 analysis. `--hours` stays the
   window *length*, so `--forecast-start-hour 174 --hours 66` fetches
@@ -324,7 +327,7 @@ woof fetch --source gfs --author-front-door-manifest \
 `--bridge` is optional: omitted, the built `gfs_grib2_bridge` is
 resolved through the same ladder every other consumer uses (the
 `WOOF_GFS_GRIB2_BRIDGE` override, a checkout's own `cargo build`,
-`libexec/bridges`, then the `~/.woof/bridges` that `woof setup`
+`recast-woof-rda`, then the `~/.woof/bridges` that `woof setup`
 stages into), and the resolved executable is the one the manifest
 binds. Pass `--bridge PATH` to name a different one.
 
@@ -387,8 +390,10 @@ woof fetch --source hrrr --cycle 2026-07-28T00 --hours 18 \
   spells the same record `CLMR`, and has since at least 2025. woof
   treats that as an alias -- one role, either spelling, same record
   count -- so both hosts satisfy the same 561/18 contract. A change in
-  the record *count* is a different matter and still stops the fetch
-  until you pass `--accept-inventory-change`. If a host publishes an
+  the record *count* gets one line naming both counts; the live count
+  becomes the bar and the fetch manifest records the change (the default
+  since 3.0.11; `--accept-inventory-change` is kept for old command
+  lines). If a host publishes an
   inventory woof genuinely does not recognise, `--transport auto` says
   so and moves to the other host instead of failing the run; a pinned
   `--transport` reports the mismatch and stops. Full-file transfers
@@ -402,14 +407,14 @@ woof fetch --source hrrr --cycle 2026-07-28T00 --hours 18 \
   resumes.
 - HRRR files are CONUS-wide; `.idx` subsetting selects records, not
   areas, so `--area`/`--point` act as a coverage check. `--cycle
-  latest` requires both the final `wrfnat` and `wrfprs` objects to
-  exist (with `--wait-for` it instead picks the newest cycle whose f00
-  pair has begun publishing).
+  latest` picks the newest cycle whose f00 pair is posted and takes the
+  later leads as they post (the default); with `--whole-cycle` it
+  requires both the final `wrfnat` and `wrfprs` objects to exist.
 - `--forecast-start-hour K` begins the window at f{K} here too, and
   `--hours` stays the window *length*: `--forecast-start-hour 6 --hours
   6` fetches f06..f12 and nothing before it, and the model clock starts
-  at cycle + 6 h. `--cycle latest` then resolves a cycle complete
-  through the window's **end** (f{K+hours}). The cycle horizon is what
+  at cycle + 6 h. With `--whole-cycle`, `--cycle latest` then resolves a
+  cycle complete through the window's **end** (f{K+hours}). The cycle horizon is what
   bounds K: 00/06/12/18Z cycles publish to f48, every other cycle to
   f18, and a window past that is refused by name before anything is
   downloaded. `woof domain --source hrrr --forecast-start-hour K`
@@ -436,16 +441,18 @@ woof fetch --source hrrr --cycle 2026-07-28T00 --hours 18 \
   `--wps-namelist` and `--experiment-config`, which `woof domain
   --source hrrr` writes beside each other, plus `--geog-root` and
   `--output-root`.  With those six added the line runs as printed.
-- **Disk:** the default is whole files, so budget **~1.1 GB per
-  forecast hour** -- roughly 21 GB for f00..f18. That is one `wrfnat`
-  (measured 703,971,338 B on a live 2026-07-29 23Z object) plus one
-  `wrfprs` (measured 426,845,586 B, the f004-f006 average of HRRR
-  20260608 00Z); the fetch pulls **both** every hour, which is what the
-  earlier "~0.4 GB/h" understated -- that figure priced one object in
-  `--mode idx-subset`. Opt into `--mode idx-subset` and a measured
-  four-object live fetch landed 882 MB for two forecast hours, i.e.
-  ~0.44 GB/h, ~8.4 GB for f00..f18 -- less bandwidth, far more wall
-  clock (see the mode discussion below).
+- **Disk:** the default (`--mode auto`) takes from the AWS archive
+  only the records the start reads, by each object's `.idx`: budget
+  **~0.64 GB per forecast hour**, ~12 GB for f00..f18 (one `wrfnat`
+  subset of up to 613 MB with the analysed aerosol an `mp_physics = 28`
+  domain reads, 546 MB without it, plus 28 MB of `wrfprs` soil records;
+  measured on 17 objects of each kind on 2026-12-21). A cycle NOMADS
+  still keeps (about the last two days) is asked of NOMADS first, and
+  there the default takes whole files: **~1.2 GB per forecast hour**,
+  ~22 GB for f00..f18 (whole `wrfnat` objects of 663 to 807 MB and
+  `wrfprs` of 386 to 456 MB). `--transport s3` takes such a cycle from
+  the archive as a subset. `woof go`'s disk check prices whichever the
+  fetch will take. `--mode full-file` and `--mode idx-subset` force one.
 
 ## Every other source: the packaged route table
 
@@ -460,8 +467,9 @@ composition, and `woof/fetch_routes.py` is the one engine that reads
 every row. Adding a model's front door is a row in that file.
 
 ```bash
-# one command per source; --cycle is explicit (these producers' lags
-# differ by hours, so there is no accurate 'latest' to resolve)
+# one command per source; each also takes --cycle latest, the newest cycle
+# whose requested hours are published (probed where the host can be asked,
+# from the row's declared publication delay otherwise; the line says which)
 woof fetch --source rap      --cycle 2026-08-16T00 --hours 6 --out data/rap
 woof fetch --source rap13    --cycle 2026-12-14T18 --hours 6 --out data/rap13
 woof fetch --source rap-native --cycle 2026-10-02T18 --hours 3 --cadence 3 --out data/rap-native
@@ -482,15 +490,21 @@ Each run leaves the output directory as a front door, not a pile:
 | `SHA256SUMS` | every downloaded and every composed file |
 | `fetch-manifest.json` | request identity, per-file digests, the compose steps, the declared donors, and the pool's concurrency receipt |
 
-**Whole files, in parallel, by default.** Every table route takes the
-whole published object through the shared pool (`--fetch-workers`,
-default 6; NOMADS stays capped at 2 behind the node-wide governor).
-Measured on this box, cold: ICON-EU's 127-object analysis state comes
-down in 35.8 s, and GDPS's 177-object state in 45.4 s. `--mode idx-subset`
-is accepted where a route supports it and otherwise refuses **in the
-row's own words** -- for RRFS, that five of its nine soil layers
-collide on the index's level key, so an index-selected subset silently
-drops them.
+**The records the mapping reads, in parallel, by default.** A table route
+whose file rows declare a record index takes only the records its mapping
+binds, by byte range from the publisher's index beside each object:
+`aifs`, `ecmwf-ens`, `ecmwf-open-data`, `ecmwf-open-data-0p1`, `gefs`,
+`gfs-pressure`, `hrrr-ak`, `hrrr-native`, `hrrr-prs`, `rap-native-na`,
+`rap13`, `rrfs`, `rrfs-ens`, `rrfs-ens-ak`, `rrfs-ens-hi`,
+`rrfs-ens-pr` and `rrfs-public` (RRFS's nine RUC soil nodes by index line,
+since five share a level key; the retrospective file is the prslev and
+2dfld pair in one, so it takes both selections, 331-381 of 865-965 MB per
+lead). Every other table route takes the whole published
+object. Both go through the shared pool (`--fetch-workers`, default 6;
+NOMADS stays capped at 2 behind the node-wide governor). Measured on this
+box, cold: ICON-EU's 127-object analysis state comes down in 35.8 s, and
+GDPS's 177-object state in 45.4 s. `--mode idx-subset` is accepted where a
+route supports it and otherwise refuses **in the row's own words**.
 
 **File-set composition is declared, not assumed.** Three shapes appear:
 
@@ -499,8 +513,8 @@ drops them.
   layers 2/3/4 and the land-sea mask are entirely in `b` -- so the
   route concatenates them per valid time into the multi-record form the
   profile decodes.
-- **One message per file.** ICON-EU (125 bz2 objects per lead plus two
-  time-invariant ones) and GDPS (174 per lead plus the analysis-only
+- **One message per file.** ICON-EU (132 bz2 objects per lead plus two
+  time-invariant ones) and GDPS (175 per lead plus the analysis-only
   invariants) publish a file per variable-level; GDPS's are concatenated
   per valid time, ICON-EU's are passed as they are.
 - **A surface supplement, under the composition's own role.** RAP,
@@ -511,10 +525,13 @@ drops them.
 **Cross-source donors are fetched for you.** AIGFS and AIGEFS publish no
 soil, no land mask, no orography, no skin temperature and no 2 m
 humidity; their packaged profiles bind those canonicals to the
-**same-cycle GDAS analysis**. The fetch says so, pulls the donor into
-`<out>/donor-gdas/`, and binds it in `prep-command.txt` -- which is the
+**same cycle's GFS analysis** (its f000). The fetch says so, takes the 15
+land, soil, snow and ice records (7.3 MB of a 499 MB file) into
+`<out>/donor-gfs/`, and binds them in `prep-command.txt` -- which is the
 difference between a source that runs and a source that refuses at init
-naming six missing surfaces. Surface pressure is derived at every lead
+naming six missing surfaces. GFS posts that file 3 h 31 min after the cycle,
+before the first AI lead (3 h 37 min), so a run starts as the AI forecast
+posts. HAFS-A and HAFS-B take their soil, snow and ice the same way. Surface pressure is derived at every lead
 from the source's own mean-sea-level pressure at the analysis terrain
 height, so it follows the forecast and each member, and AIGEFS files
 prepare the same way whether NOMADS or the AWS mirror served them. The
@@ -552,8 +569,7 @@ yourself.
 
 It is not certified: the route is not yet accepted by unchanged stock
 WRF (that gate is pending), and it certifies neither other 20CR
-products, nor arbitrary members mixed in one run, nor a larger domain
-count than the mapping's `max_dom = 4`.
+products, nor arbitrary members mixed in one run.
 
 Obtaining every-member 20CRv3 GRIB2 typically
 requires access to the NOAA-CIRES-DOE 20CRv3 archive holdings -- for
@@ -579,8 +595,7 @@ What the route does accept:
   three-hour cadence. 20CRv3 publishes analyses at successive valid
   times rather than forecast lead hours, so there is no forecast
   horizon here.
-- **One-way Lambert nests** through the packaged mapping's
-  `max_dom = 4`.
+- **One-way Lambert nests**, up to 21 domains, WRF's own limit.
 
 **The config route.** `--experiment-config` here reads
 `[experiment]`, `[shared]`, `[projection]` and `[[domain]]` only. It
@@ -607,19 +622,29 @@ implemented slice:
 Deterministic ERA5 reanalysis is available from the public, keyless ARCO store:
 
 ```bash
-woof fetch --source era5 --era5-provider arco --cycle 1999-05-03T00 --hours 24 \
+woof fetch --source era5 --cycle 1999-05-03T00 --hours 24 \
   --area 30,-105,42,-90 --out data/era5-arco
 ```
 
 This downloads, validates and publishes `era5-combined.nc` plus
-`era5-arco-acquisition.json` in the output directory, with no account.
+`era5-arco-acquisition.json` in the output directory, with no account. That is
+what the command does when `--era5-provider` is not given.
 
-The Copernicus CDS route and every ERA5 ensemble-member retrieval require a
-personal (free) CDS account and API key. For the CDS route, use these three steps:
+A download that stops keeps each finished time in the output directory, and the
+same command goes on from the first one it lacks. Asking for more hours in the
+same directory reads only the new times and writes one file that holds them all,
+the same bytes a fresh download gives. Another area or start is refused, naming
+what differs; `--force-refetch` moves the old file aside and downloads again.
+
+The Copernicus CDS (`--era5-provider cds`) and every ERA5 ensemble-member
+retrieval need a personal (free) CDS account and API key. With the key in place
+the command downloads, validates and publishes `era5-combined.grib`; a stopped
+retrieval keeps its finished requests, and a longer window asks only for the
+requests that are new. To retrieve by hand, from another machine for example:
 
 ```bash
 # 1. Emit the exact request + instructions
-woof fetch --source era5 --cycle 1999-05-03T00 --hours 24 \
+woof fetch --source era5 --write-cds-request --cycle 1999-05-03T00 --hours 24 \
   --area 30,-105,42,-90 --out data/era5-request
 
 # 2. Retrieve with your own cdsapi key -- the command is printed, and
@@ -648,8 +673,13 @@ not at initialization.
 
 - **Disk:** tens of MB per valid time for a regional box at
   0.25 degrees.
-- `--cycle latest` is rejected for ERA5 (reanalysis latency is weeks);
-  ERA5 is the route for historical cases.
+- ERA5 is the route for past dates. `woof domain --cycle latest` with no
+  `--source`, or a date ERA5 has not published yet, runs on current weather
+  instead: HRRR where its grid holds the area and its forecast reaches the end
+  of the run, GFS elsewhere, on a 3 km grid. The command says which and why;
+  `--source era5` keeps ERA5, whose newest date is about a week old.
+- `--source era5 --cycle latest` takes the newest window the provider holds: the store ends
+  about a week behind real time, the CDS about five days.
 
 ## Transports: who moves the bytes, and how
 
@@ -768,14 +798,15 @@ immune to the provider-spelling divergence described under HRRR above.
 **Record counts.** Every download is checked against a record count
 derived from the live provider inventory, with the count this WOOF-ArWen was
 certified against (124 GFS/GDAS, 561 + 18 HRRR) retained as a
-tripwire. Agreement is silent. Disagreement names both numbers and
-stops -- an upstream inventory change is a re-certification event, not
-a transient error -- until you pass `--accept-inventory-change`, which
-makes the live count the bar and records the acceptance in the fetch
-manifest. Field *renames* that leave the count intact are handled as
-aliases and do not trip this.
+tripwire. Agreement is silent. Disagreement prints one line naming both
+numbers, makes the live count the bar and records the acceptance in the
+fetch manifest; the bridge downstream still selects every field by exact
+identity. That is the default since 3.0.11 (`--accept-inventory-change`
+is kept for old command lines). Field *renames* that leave the count
+intact are handled as aliases and do not trip this.
 
-Where the bar can only be read *after* a transfer -- the Rust HRRR
+With acceptance turned off (`accept_inventory_change=False` in the Python
+fetch functions), where the bar can only be read *after* a transfer -- the Rust HRRR
 backbone reports a census from the index it kept beside the object it
 just wrote -- the refusal says so and quarantines what landed: the GRIB
 and its `.idx` are renamed `*.inventory-change-<ns>`, no manifest is
@@ -881,7 +912,7 @@ The v1.0.1 restriction to YSU + MM5 surface layer + Noah is gone.
 The shipped registry is the authority, and answers for your exact
 configuration: `rw-wps --show-physics-registry`
 (`runner_routes.*.source_template_ids` and `expert_template_ids`).
-Details: [PHYSICS.md](PHYSICS.md#which-suites-each-data-route-can-actually-prepare).
+Details: [PHYSICS.md](PHYSICS.md#what-each-data-route-can-prepare).
 
 ## Static geography (WPS_GEOG)
 
@@ -895,10 +926,19 @@ are the SoilGrids250m tiles (CC BY 4.0) WPS selects with `soilgrids`,
 and deep-soil temperature is built on your machine from the ERA5
 climatology (Licence to Use Copernicus Products). WPS's own defaults for
 those two fields, and the BNU soil pair, are held out for their licences
-(see *Provenance and attribution* below). `woof go` and the `woof hex` run commands fetch the
-datasets they read when the default folder lacks them, and say how large they are first
-(`WOOF_GEOG_FETCH=off` makes them stop instead). One command downloads and stages all of it
-beforehand:
+(see *Provenance and attribution* below).
+
+**A forecast needs none of this staged.** `woof go` reads the tiles under its
+own domains out of the published archives with byte-range requests, checks each
+one's SHA-256 and keeps them in `<geography root>/regional`, where a later run
+of the area finds them. For the README's quickstart (720 km across southeast
+Missouri) that is 73 MB to download and 241 MB on disk. `woof fetch-geog --config FILE --tiles` fetches the same
+tiles ahead of time, and `woof go FILE --dry-run` prints the size. A
+configuration with a `[case_data]` table reads the tree it names and nothing
+else.
+
+`woof mesh`, ArWen Global and work without a network connection read the whole
+world. One command downloads and stages all of it:
 
 ```bash
 woof fetch-geog
@@ -911,14 +951,17 @@ woof fetch-geog
   `~/Downloads` on Windows and to the XDG data directory
   (`$XDG_DATA_HOME/gpuwm`, usually `~/.local/share/gpuwm`) everywhere
   else.
-- **Size:** ~2.7 GB download, ~32 GB unpacked for the default set.
-  `--datasets wrf` stages what a regional forecast reads (~2.6 GB
-  download, ~28 GB unpacked) and leaves out the other six default
+- **Size:** ~2.2 GB download, ~32 GB unpacked for the default set.
+  `--datasets wrf` stages what a regional forecast reads (~1.3 GB
+  download, ~17 GB unpacked) and leaves out the other six default
   datasets (~4 GB unpacked): the two land-use archives only `woof mesh`
   reads, and the lake-depth and orographic-drag sets that a
   namelist option selects; `--datasets mesh` narrows the other way. Both
-  include the `soilgrids` archive (864 MB, ~13 GB unpacked), which
-  holds the default soil categories. `--list` previews the per-dataset table (and what is already
+  read the `soilgrids` archive (864 MB, ~13 GB unpacked), which holds the
+  default soil categories: `--datasets mesh` stages all seven of its
+  folders, and `--datasets wrf` only the two it reads, `texture_top` and
+  `texture_bot` (32 MB by byte range out of the same archive, 1.9 GB
+  unpacked, each file checked against its SHA-256). `--list` previews the per-dataset table (and what is already
   staged) without touching the network; `--datasets NAME,NAME` stages
   an explicit subset.
 - **Resumable and idempotent:** an interrupted download resumes from
@@ -929,11 +972,13 @@ woof fetch-geog
   WPS `index` file (the same bar `woof doctor` applies), and a local
   `geog-fetch-manifest.json` records the observed hashes for future
   re-verification.
-- **Built, not downloaded: deep-soil temperature.** `soiltemp_era5_1deg`
-  is produced by the native reader (`rw_zarr soiltemp-climatology`) from
+- **In the package, not downloaded: deep-soil temperature.**
+  `soiltemp_era5_1deg` (143 kB) is copied from the installed `woof`. It was
+  made by the native reader (`rw_zarr soiltemp-climatology`) from
   WeatherBench 2's public copy of the ERA5 1990-2019 hourly climatology
-  on Google Cloud (keyless; it reads 459 MB and took 8 s on a rented
-  box): the annual mean of 2 m temperature over every hour and day,
+  on Google Cloud, and `woof fetch-geog --datasets soiltemp_era5_1deg
+  --rebuild-soil-temperature` makes the same tiles again (keyless, 459 MB
+  read): the annual mean of 2 m temperature over every hour and day,
   reduced to sea level with the 0.0065 K/m lapse rate that
   TMN = SOILTEMP - 0.0065 x HGT undoes, averaged onto 1-degree cells
   area-conservatively over land only. It has `soiltemp_1deg`'s exact
@@ -989,7 +1034,7 @@ tarballs under `https://www2.mmm.ucar.edu/wrf/src/wps_files/`:
 | `albedo_modis` | `albedo_modis.tar.bz2` | 74 MiB |
 | `maxsnowalb_modis` | `maxsnowalb_modis.tar.bz2` | 4.2 MiB |
 | `soilgrids` | `soilgrids.tar.bz2` | 824 MiB |
-| `soiltemp_era5_1deg` | none: built by `woof fetch-geog --datasets soiltemp_era5_1deg` | 459 MB read |
+| `soiltemp_era5_1deg` | none: in the `woof` package | no download |
 
 `soilgrids` holds seven dataset directories under one parent --
 `soilcomp`, `texture_top`, `texture_bot` and `texture_layer1` through
@@ -1038,10 +1083,10 @@ sources and licences:
 | `albedo_modis` | monthly surface albedo climatology | NASA MODIS | yes |
 | `maxsnowalb_modis` | maximum snow albedo | MODIS-derived (Barlage et al. 2005) | yes |
 | `soilgrids` (seven directories; `texture_top` and `texture_bot` are the default soil categories) | 16-category top-/bottom-layer soil texture, Noah-MP soil composition and four-layer texture | ISRIC -- World Soil Information, SoilGrids250m (Hengl et al. 2017, PLOS ONE 12(2): e0169748), from whose 2017 texture classes NCAR generated the WPS tiles; CC BY 4.0 (ISRIC's terms for SoilGrids products since 2019), attribution required | yes |
-| `soiltemp_era5_1deg` | 1-degree annual-mean deep-soil temperature (2 m temperature reduced to sea level) | ERA5 (Hersbach et al. 2020, doi:10.1002/qj.3803), 1990-2019 hourly climatology as published by WeatherBench 2 (Rasp et al. 2024, doi:10.1029/2023MS004019), built locally by `woof fetch-geog`; Licence to Use Copernicus Products (<https://cds.climate.copernicus.eu/api/v2/terms/static/licence-to-use-copernicus-products.pdf>): free, worldwide, commercial use allowed, attribution required | yes |
+| `soiltemp_era5_1deg` | 1-degree annual-mean deep-soil temperature (2 m temperature reduced to sea level) | ERA5 (Hersbach et al. 2020, doi:10.1002/qj.3803), 1990-2019 hourly climatology as published by WeatherBench 2 (Rasp et al. 2024, doi:10.1029/2023MS004019), shipped in the `woof` package; Licence to Use Copernicus Products (<https://cds.climate.copernicus.eu/licences/licence-to-use-copernicus-products>): free, worldwide, commercial use allowed, attribution required | yes |
 | `soiltype_top_30s`, `soiltype_bot_30s` | 16-category top-/bottom-layer soil texture (WPS's default) | STATSGO inside CONUS (USDA NRCS, public domain) + the FAO-UNESCO Digital Soil Map of the World elsewhere. The DSMW's own notes (Version 3.6, Jan 2003, <https://swat.tamu.edu/media/116411/notes.txt>) say "(C) FAO/UNESCO, 1995 All rights reserved worldwide", "All proprietary rights ... shall remain the property of FAO" and "The user shall not reproduce for the benefit of third parties the data", with permission required from FAO's Publications Division. **Not permissive.** | no: by name only (`30s`, `--soilcat-data STATSGO`) |
 | `soiltemp_1deg` | 1-degree annual-mean deep-soil temperature (WPS's default) | The Noah-MP TBOT READ_ME (<https://ral.ucar.edu/sites/default/files/public/product-tool/noah-multiparameterization-land-surface-model-noah-mp-lsm/tbot/READ_ME>): 1-degree annual-mean 2 m air temperature from ISLSCP-I (ECMWF 1987-88 analyses, adjusted to 1000 mb). The ISLSCP-I Vol. 4 record at CEDA (<https://catalogue.ceda.ac.uk/uuid/b9c3effaab9fe9a2206b58af500f157d>) states Permitted Use "Unstated" and links a missing licence file; NCAR states none. **Licence unclear, so not cleared.** | no: by name only (`islscp_soiltemp`, `--soiltemp-data ISLSCP`) |
-| `bnu_soiltype_top`, `bnu_soiltype_bot` | 16-category top-/bottom-layer soil texture, the one HRRR's soil moisture is made on | NCAR lists both with no source, citation or terms. The likely origin is Beijing Normal University's Global Soil Dataset for Earth System Modeling (<http://globalchange.bnu.edu.cn/research/soilw>; Shangguan et al. 2014, doi:10.1002/2013MS000293), which asks for acknowledgement, states no licence, and is built partly on the FAO-UNESCO Soil Map of the World. **Licence unclear, so not cleared.** | no: by name only (`bnu_soil_30s`). An HRRR start off HRRR's own grid reads the pair where the geography tree holds it; elsewhere it builds on SoilGrids and prints one line with the command that fetches the pair |
+| `bnu_soiltype_top`, `bnu_soiltype_bot` | 16-category top-/bottom-layer soil texture, the one HRRR's soil moisture is made on | NCAR lists both with no source, citation or terms. The likely origin is Beijing Normal University's Global Soil Dataset for Earth System Modeling (<http://globalchange.bnu.edu.cn/research/soilw>; Shangguan et al. 2014, doi:10.1002/2013MS000293), which asks for acknowledgement, states no licence, and is built partly on the FAO-UNESCO Soil Map of the World. **Licence unclear, so not cleared.** | no: by name only (`bnu_soil_30s`). An HRRR start takes HRRR's soil types from NCEP's own static file instead ([STATIC_SOURCES.md](STATIC_SOURCES.md)) |
 
 If you publish work built on these fields, credit NCAR/UCAR's WPS
 geographical data distribution and the underlying providers: USGS for
@@ -1198,11 +1243,12 @@ bridges, the case data and the card locks can be shared.
 
 | item | size | when |
 |---|---|---|
-| WPS_GEOG static tree (`woof fetch-geog`) | ~2.7 GB download, ~32 GB unpacked; `--datasets wrf` stages ~2.6 GB download, ~28 GB unpacked and leaves out the other six default datasets (~4 GB unpacked) | once |
+| Geography of one forecast's domains (`woof go`) | 73 MB download, 241 MB on disk for 720 km across Missouri | once per area |
+| WPS_GEOG static tree of the whole world (`woof fetch-geog`) | ~2.2 GB download, ~32 GB unpacked; `--datasets wrf` stages ~1.3 GB download, ~17 GB unpacked and leaves out the other six default datasets (~4 GB unpacked) | once |
 | CGLC-MODIS-LCZ land cover (`[static.highres]`, default) | 2.28 GB | once per `cache_root` |
 | GFS subsets | ~3.3 KB/deg2/h (e.g. ~3 MB/h at 30x30 deg) | per case |
-| HRRR, `--mode full-file` | ~1.1 GB/h (~21 GB for f00..f18) -- `wrfnat` 704 MB + `wrfprs` 427 MB, measured | per case |
-| HRRR, the default record subset | ~0.5 GB/h (~9.5 GB for f00..f18), measured. HRRR's own vertical velocity and cloud, ice and rain numbers are 8 to 10 % of an analysis hour and about 16 % of a forecast hour; `--native-extras none` leaves them out, and a start from that has no vertical motion and no numbers | per case |
+| HRRR, `--mode full-file` (the default on a cycle NOMADS serves) | ~1.2 GB/h (~22 GB for f00..f18) -- `wrfnat` up to 807 MB + `wrfprs` up to 456 MB, measured | per case |
+| HRRR, the default record subset (the AWS archive) | ~0.64 GB/h (~12 GB for f00..f18), measured; 0.57 GB/h without the analysed aerosol. HRRR's own vertical velocity and cloud, ice and rain numbers are 8 to 10 % of an analysis hour and about 16 % of a forecast hour; `--native-extras none` leaves them out, and a start from that has no vertical motion and no numbers | per case |
 | ERA5 retrieval | tens of MB per valid time (regional box) | per case |
 | Output frames (`wrfout`) | grid-dependent; ~198 MB/frame on a 250x200x49 domain; 20.1 GB for the four-domain 6 h reference run | per run |
 | Restart checkpoints | ~5.7 GB per four-domain checkpoint on the reference case | per `restart_interval_s` |

@@ -90,6 +90,8 @@ use rw_store::ingest::read_grid_2d;
 use rw_store::reader::HourReader;
 use rw_store::run::{RwsRunManifest, validate_store_component};
 
+use super::store_render::{NEST_FOOTPRINT_VARIABLE, NestWindow, boundary_rows};
+
 pub(crate) const MM_PER_INCH: f64 = 25.4;
 pub(crate) const MS_TO_KT: f64 = 1.943_844_5;
 
@@ -610,12 +612,22 @@ fn compute_windowed_products_carrying(
             continue;
         }
         let between_hours = !name.frame.closes_windows();
+        // The cells of a moving nest's frame inside the rows its own boundary
+        // holds: those rows are over other ground in every frame, so they are
+        // left out here, frame by frame.  (A fixed grid's are cut when the
+        // finished plane is drawn: `StoreFieldSource::on_the_windowed_grid`.)
+        let nest_inside = nest_cells_inside_the_boundary(&reader, &grid, boundary_rows(run_slug));
         for &kind in kinds {
             if !accums.iter().any(|accum| needs(accum, kind)) {
                 continue;
             }
             match read_source_plane(&reader, &grid, kind, &name) {
-                Ok(plane) => {
+                Ok(mut plane) => {
+                    if let Some(inside) = &nest_inside {
+                        for (value, _) in plane.values.iter_mut().zip(inside).filter(|(_, inside)| !**inside) {
+                            *value = f64::NAN;
+                        }
+                    }
                     for accum in accums.iter_mut() {
                         if !needs(accum, kind) {
                             continue;
@@ -629,7 +641,14 @@ fn compute_windowed_products_carrying(
                         }
                         if accum.footprint_swath {
                             match read_grid_2d(&reader, &grid, "nest_sample_coverage") {
-                                Ok(mask) if mask.units == "1" => accum.fold_footprint(&plane.values, &mask.values),
+                                Ok(mut mask) if mask.units == "1" => {
+                                    if let Some(inside) = &nest_inside {
+                                        for (value, _) in mask.values.iter_mut().zip(inside).filter(|(_, inside)| !**inside) {
+                                            *value = 0.0;
+                                        }
+                                    }
+                                    accum.fold_footprint(&plane.values, &mask.values)
+                                }
                                 _ => {accum.failed = Some("moving-nest swath lacks its explicit footprint mask".into()); continue;}
                             }
                         } else {
@@ -687,6 +706,21 @@ pub fn reduces_the_nest_track(slug: &str) -> bool {
         HrrrWindowedProduct::from_slug(slug),
         Some(HrrrWindowedProduct::Wind10mRunMax | HrrrWindowedProduct::QpfTotal)
     )
+}
+
+/// The cells of a moving nest's frame that lie inside the `rows` outer rows
+/// its boundary holds, on the run grid; `None` for a run with no footprint,
+/// one whose files state no such rows, and a frame too small to spare them.
+fn nest_cells_inside_the_boundary(reader: &HourReader, grid: &GridFile, rows: usize) -> Option<Vec<bool>> {
+    if rows == 0 || reader.variable(NEST_FOOTPRINT_VARIABLE).is_none() {
+        return None;
+    }
+    let footprint = read_grid_2d(reader, grid, NEST_FOOTPRINT_VARIABLE).ok()?;
+    let covered: Vec<bool> = footprint.values.iter().map(|value| *value > 0.5).collect();
+    let frame = NestWindow::covering(&covered, grid.nx, grid.ny)
+        .unwrap_or_else(|| NestWindow::whole(grid.nx, grid.ny));
+    let inside = frame.inside(rows);
+    (inside != frame).then(|| inside.cells(grid.nx, grid.ny))
 }
 
 /// How a message names one stored frame: `hour F001` on the whole-hour
@@ -2076,7 +2110,8 @@ impl Accum {
                 let mut increment = std::mem::take(start);
                 for (target, value) in increment.iter_mut().zip(values) {
                     // Round-off guard, not cosmetics: this producer's
-                    // RAINC/RAINNC are monotonic (no bucket reset), so a
+                    // run totals are monotonic (a bucket a run emptied is
+                    // added back at import, rustwx_calc::buckets), so a
                     // true negative increment cannot occur — but the
                     // stored run totals are f32, and differencing two
                     // large near-equal ones can land a hair below zero.
@@ -2686,7 +2721,7 @@ mod tests {
             .collect();
         assert_values(qpf_6h, &expected);
         assert_eq!(qpf_6h.hours_used, (1..=6).collect::<Vec<u16>>());
-        assert_eq!(qpf_6h.title, "6-h QPF");
+        assert_eq!(qpf_6h.title, "6 h Precipitation");
 
         // qpf_total: the stored run-total accumulation at F006 (direct).
         let qpf_total = grid_named(&outcome, "qpf_total");
@@ -3714,8 +3749,9 @@ mod tests {
         let dir = test_dir("wrfout-qpf-clamp");
         let run = "20260608_00z";
         // A run total that dips by one f32 ulp between hours: physically
-        // impossible for this producer's monotonic RAINC/RAINNC (no
-        // bucket reset), reachable only by round-off in the stored f32.
+        // impossible for this producer's monotonic run totals (emptied
+        // buckets are added back at import), reachable only by round-off in
+        // the stored f32.
         let later = 1234.5_f32;
         let earlier = f32::from_bits(later.to_bits() + 1);
         assert!(

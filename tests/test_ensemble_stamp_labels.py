@@ -63,10 +63,10 @@ def test_wofs_ladder_stamps_name_members_not_their_records(tmp_path):
     assert labels == [f"Member {n}" for n in range(1, 37)]
     assert readable(families) and "physics" not in families
     # One source: the line names the start cycle, which is what tells these members apart, short enough to share the
-    # 480 px stamp's row with the valid time.
+    # 480 px stamp's row with the valid time.  The ladder lags two GFS cycles back (DEFAULT_MAX_LAG_HOURS = 12 since
+    # 325a465af0; it was 24).
     by_cycle = {row["cycle"]: family for row, family in zip(metadata, families)}
-    assert by_cycle == {"2026-12-08T00": "Init 8 Dec 00Z", "2026-12-07T18": "Init 7 Dec 18Z", "2026-12-07T12": "Init 7 Dec 12Z",
-                        "2026-12-07T06": "Init 7 Dec 06Z", "2026-12-07T00": "Init 7 Dec 00Z"}
+    assert by_cycle == {"2026-12-08T00": "Init 8 Dec 00Z", "2026-12-07T18": "Init 7 Dec 18Z", "2026-12-07T12": "Init 7 Dec 12Z"}
 
 
 def test_time_lagged_records_name_the_cycle_and_never_the_parent_kind(tmp_path):

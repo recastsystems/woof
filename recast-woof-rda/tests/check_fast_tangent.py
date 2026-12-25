@@ -69,9 +69,9 @@ def check(path, gpu, directory):
         rand(0.18, 0.45),
         rand(-2, 3),
         rand(0, 0.002),
-        rand(0.008, 0.017),
-        rand(0.004, 0.008),
-        rand(0.002, 0.009),
+        rand(6.0e-5, 3.0e-4),
+        rand(1.5e-5, 6.0e-5),
+        rand(4.0e-6, 8.0e-5),
     ]
     # Keep horizontal upwind decisions fixed while changing both winds.
     d = [
@@ -80,9 +80,9 @@ def check(path, gpu, directory):
         rand(0.01, 0.15),
         rand(-0.3, 0.6),
         rand(-0.0001, 0.0002),
-        rand(-0.001, 0.003),
-        rand(-0.001, 0.002),
-        rand(-0.001, 0.001),
+        rand(-1.0e-5, 3.0e-5),
+        rand(-1.0e-5, 1.5e-5),
+        rand(-3.0e-6, 3.0e-6),
     ]
     z = [rand(-0.35, 1.1) for _ in st]
 

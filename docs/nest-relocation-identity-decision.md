@@ -1,16 +1,5 @@
 # Moving nests: what shipped, and the ruling that closed it
 
-*Lane: `lane/moving-nest-regrid`, branched from `feature/da-scorecard` @
-`ff5898c8f`, the same base the continental-cycling architecture branched
-from, so every line reference below resolves on both.*
-
-*The two companion documents, `docs/continental-cycling-architecture.md`
-and `docs/continental-cycling-build-plan.md`, live on
-`lane/continental-cycling` @ `4bd624ad4`. That lane has not landed, so
-they are NOT in this release and the references to them below are
-deliberately not links. Read them with
-`git show 4bd624ad4:docs/continental-cycling-architecture.md`.*
-
 This is the first leg of the moving-nest program: **the mechanism**, built
 and proven.
 
@@ -37,7 +26,7 @@ is the current wording.
 ## 1. What shipped
 
 A moving nest here is what the architecture ruled it is
-(`continental-cycling-architecture.md` §4.2, see the note above):
+(the design document of the cycling program, §4.2, which this release does not carry):
 **a sequence of static nests joined by a re-grid at cycle boundaries.**
 WRF's continuous per-step motion is not adopted and its namelist keys stay
 refused.
@@ -169,7 +158,7 @@ nothing consumes it as one:
 ## 3. The ruling
 
 **Context.** The build plan's Stage 2
-(`continental-cycling-build-plan.md`, see the note above)
+(of the cycling program, which this release does not carry)
 prescribes moving `i_parent_start`/`j_parent_start` out of Layer 1 and
 dropping `domain_cache_content_sha256` from the tree restart fingerprint,
 and lists Stage 6 (the moving nest) as **blocked by Stage 2**. I did not
@@ -261,7 +250,7 @@ not an implementation detail.
   rather than restating it. Adding a `NEST_GATES` row is a release-facing
   act; say the word and it lands with its pin.
 
-## 5. Leg 2 (2026-08-06): what landed on lane/moving-nest-leg2
+## 5. Leg 2 (2026-08-06): what landed
 
 - **Host-staged transplant.** The transient doubling in §4 is closed:
   `relocate_child(staging="host")` snapshots the serialised state (plus
@@ -324,7 +313,7 @@ provenance, and rebuilds the physics driver against the new statics.
 That is what lifts the two front-door refusals and lets the 2011-04-27
 demo's moving arm actually move.
 
-## 7. Leg 3 (2026-08-06): real-data relocation, on lane/moving-nest-leg3
+## 7. Leg 3 (2026-08-06): real-data relocation
 
 The §6 follow-up, built complete:
 
@@ -365,8 +354,12 @@ The §6 follow-up, built complete:
   nearest same-landmask-class donors (`donor_fill_plan`; class fallback
   COUNTED), and rebuilds the physics driver against the new statics
   through the same `initialize_landuse`/`initialize_physics`/radiation
-  wiring the t=0 preparer uses.  Accumulators re-initialise, stated on
-  the receipt.  Post-move, wrfout metadata/global attributes refresh so
+  wiring the t=0 preparer uses.  Since 3.1 the strip comes from the
+  parent's cells of the same kind, as in WRF, and the nearest old column
+  stands in only where the parent has none; and the driver's other
+  per-column fields (RUC, MYNN, running totals) move with the ground
+  instead of starting again (`woof/ingest/moved_ground.py`).
+  Post-move, wrfout metadata/global attributes refresh so
   frames describe the footprint that produced them.
 - **Refusals: lifted where the machinery exists, kept where it cannot.**
   `woof run` wires `woof.runtime.build_real_relocation_runner` and no

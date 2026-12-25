@@ -148,11 +148,17 @@ def compiler_identity() -> dict[str, Any]:
 #: A box-wide kernel cache then filled with dead files and every member replayed no plan.
 _INPUT_OPTIONS = ("--init", "--init-source", "--iau-analysis", "--iau-increment", "--start-time")
 _OUTPUT_OPTIONS = ("--out", "--outdir", "--output", "--scratch", "--progress-json")
+#: In a segment of a moving run these name the region it moved to and what is left of the run.
+#: Breakage it prevents: each segment of each run looked for a plan under its own region's name, found none, and
+#: loaded its kernels one by one in its first step; it then wrote a plan that no later segment could find.
+_REGION_OPTIONS = ("--mesh", "--grid", "--static", "--hours")
 
 
 def default_tag_text(argv: Iterable[str] | None = None) -> str:
     """Bind shape and options; output destinations and input data values do not affect the plan."""
+    from .moving_control import CONTROL_ENV
     words = [str(word) for word in (sys.argv[1:] if argv is None else argv)]
+    inputs = _INPUT_OPTIONS + (_REGION_OPTIONS if os.environ.get(CONTROL_ENV) else ())
     kept = []
     skip = None
     for word in words:
@@ -161,15 +167,15 @@ def default_tag_text(argv: Iterable[str] | None = None) -> str:
                 kept.append("<input>")
             skip = None
             continue
-        if word in _OUTPUT_OPTIONS or word in _INPUT_OPTIONS:
-            skip = word in _INPUT_OPTIONS
+        if word in _OUTPUT_OPTIONS or word in inputs:
+            skip = word in inputs
             if skip:
                 kept.append(word)
             continue
         if any(word.startswith(option + "=") for option in _OUTPUT_OPTIONS):
             continue
         name = word.split("=", 1)[0]
-        if "=" in word and name in _INPUT_OPTIONS:
+        if "=" in word and name in inputs:
             kept.extend((name, "<input>"))
             continue
         kept.append(word)
@@ -387,14 +393,14 @@ def _cupy_entry(arguments: dict[str, Any], arch: str, extra_source: Any = None) 
     compiles ahead as before instead of being skipped.
     """
 
-    from .cuda_backend.cupy_compat import cupy_own_cache_key
+    from .cuda_backend.cupy_compat import cached_entry_name, cupy_own_cache_key
 
     compiler = _compiler()
     own_key = cupy_own_cache_key(compiler)
     if own_key is None:
-        # CuPy 14.3 keys each entry by the header groups its source includes, before the options this funnel sees
-        # are assembled, so the entry cannot be formed from them: the row compiles ahead, as for any unproven form.
-        raise LookupError("this CuPy has no install-wide cache key; its disk entries are not formed here")
+        # CuPy 14.3 keys each entry by the header groups its source includes; it has no extra_source.
+        return cached_entry_name(arguments["source"], arguments["options"], str(arch),
+                                 arguments["name_expressions"], compiler)
     options = tuple(arguments["options"])
     env = ((str(arch), options, compiler._get_nvrtc_version(), "nvrtc")
            + tuple(compiler._get_arch_for_options_for_nvrtc(str(arch))))
@@ -736,7 +742,12 @@ def _process_compiler_identity(arch):
         return None
 
 
-def _aot_coverage(pack):
+class _Held(dict):
+    """:func:`_aot_coverage`'s answer, with the pack it was read from."""
+    pack = None
+
+
+def _aot_coverage(pack, arch=None):
     """A scheduling hint only. Every actual load keeps the full AOT contract.
 
     A replay must not compile an image the upstream loader already holds.
@@ -745,7 +756,11 @@ def _aot_coverage(pack):
     """
     if pack.reason:
         return set()
-    held = {}
+    if arch is not None:
+        _pack_serves(pack, arch)   # a pack that comes card by card brings this card's rows
+    from .cuda_backend.aot import without_toolkit
+    held = _Held()
+    held.pack = pack
     for row in pack.rows:
         if row.get("compiler_route") == "raw-nvrtc":
             continue
@@ -753,18 +768,25 @@ def _aot_coverage(pack):
         if row.get("compiler_route") != "direct-nvrtc":
             options.append("-ftz=true")
         names = (row.get("compile_request") or {}).get("name_expressions")
-        signature = (row["source_sha256"], tuple(options), tuple(names or ()), row["arch"])
+        signature = (row["source_sha256"], tuple(without_toolkit(options)), tuple(names or ()), row["arch"])
         held.setdefault(signature, set()).add((row.get("compile_request") or {}).get("filename"))
     return held
 
 
 def _aot_cached(arguments, arch, held):
-    from .cuda_backend.aot import effective_options, portable_options, source_hash
+    from .cuda_backend.aot import effective_options, portable_options, source_hash, without_toolkit
     options = tuple(effective_options(arguments["options"]))
     if arguments.get("method") is not None:
         return False
     target = arch if arguments["arch"] == "device" else arguments["arch"]
-    signature = (source_hash(arguments["source"]), tuple(portable_options(options)),
+    recorded = getattr(getattr(held, "pack", None), "recorded", None)
+    source = source_hash(arguments["source"]) if recorded is None else recorded(arguments["source"], options)
+    if source is None:
+        return False
+    from .cuda_backend import cupy_compat
+    if recorded is not None and getattr(held.pack, "proven", None) is not None and cupy_compat.adds_headers_itself():
+        options = cupy_compat.recorded_options(options)
+    signature = (source, tuple(without_toolkit(portable_options(options))),
                  tuple(arguments.get("name_expressions") or ()), "sm_" + str(target).removeprefix("sm_"))
     if signature not in held:
         return False
@@ -775,7 +797,7 @@ def _aot_cached(arguments, arch, held):
 
 def _pack_serves(pack, arch: str) -> bool:
     """Whether the verified prebuilt pack holds images for this compiler and card."""
-    return not pack.reason and ("sm_" + str(arch).removeprefix("sm_")) in pack._architectures
+    return not pack.reason and pack.holds("sm_" + str(arch).removeprefix("sm_"))
 
 
 def _catalog_rows(arch: str) -> list[dict[str, Any]]:
@@ -802,6 +824,8 @@ def _catalog_rows(arch: str) -> list[dict[str, Any]]:
     target = str(arch).removeprefix("sm_")
     rows = []
     hip = identity.get("backend", "").startswith("hip")
+    from .cuda_backend import cupy_compat
+    headers_itself = not hip and cupy_compat.adds_headers_itself(compiler)
     declarations = inventory(catalogs=False) if hip else inventory(compiler_family=identity["nvrtc"][0], compiler=identity)
     for row in declarations:
         route = row.get("compiler_route")
@@ -836,6 +860,8 @@ def _catalog_rows(arch: str) -> list[dict[str, Any]]:
             if hip:
                 filename = request.get("filename") or "kern.cu"
             else:
+                if headers_itself:
+                    options = cupy_compat.final_options(options, bundled=True, toolkit=True)
                 try:
                     filename = cached_program_filename(row, options, target)
                 except Exception:
@@ -1002,7 +1028,7 @@ def start(device_id: int | None = None) -> dict[str, Any] | None:
     held = set()
     if pending and is_cupy:
         from .cuda_backend.aot import Pack
-        held = _aot_coverage(pack if pack is not None else Pack())
+        held = _aot_coverage(pack if pack is not None else Pack(), arch)
     aot_cached = [row for row in pending if held and _aot_cached(row["arguments"], arch, held)]
     covered = {row["sha256"] for row in aot_cached}
     pending = [row for row in pending if row["sha256"] not in covered]

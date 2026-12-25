@@ -103,29 +103,21 @@ def expand_directions(names, fields=FIELDS) -> tuple:
     return tuple(dict.fromkeys(out))
 
 
-#: G3 reason for a window the adjoint refuses by default (``suite.refuse_held_radiation``)
-HELD_RADIATION_SCOPE = ("radiation called and its heating held across later steps of the window: the adjoint "
-                        "refuses such a window by default (docs/adjoint.md, 'Held radiation'); measured here "
-                        "with held_radiation='allow', scoped out by name")
-
-
 def _adj(state, cfg, reg=None, allow_unproven_arch=False, precision=None):
-    """The gates measure every window, held radiation included (it is scoped out of G3 by name), and every
-    field the large-eddy configuration refuses by default (the TKE carrier; cloud water with Thompson)."""
+    """The gates measure every window, and every field the large-eddy configuration refuses by default (the TKE
+    carrier; cloud water with Thompson)."""
     from woof.ad.regional import session
-    return session.Adjoint(state, cfg, held_radiation="allow", regularisation=reg, tke="allow",
+    return session.Adjoint(state, cfg, regularisation=reg, tke="allow",
                            cloud_water="allow", rain_water="allow", allow_unproven_arch=allow_unproven_arch,
                            precision=precision)
 
 
-def _scoped_out(n: int, pattern: str, cfg, held_radiation: bool = False, reg=None) -> str | None:
+def _scoped_out(n: int, pattern: str, cfg, reg=None) -> str | None:
     """Why a G3 result is reported but not part of the verdict, or None."""
     if reg is not None and reg.active:
         return ("derivative-only options on (" + ", ".join(f"{k}={v}" for k, v in reg.as_dict().items())
                 + "): the gradient is that of a smoothed step or one with cloud fraction held, not the "
                 "engine's, so finite differences of the engine are reported, not judged")
-    if held_radiation:
-        return HELD_RADIATION_SCOPE
     if n > 1 and pattern == "white" and int(getattr(cfg, "diff_6th_opt", 0)) == 2:
         return ("several steps, grid-scale directions, monotonic 6th-order filter: the filter's limiter "
                 "is linearised as it acts at the base state (docs/adjoint.md); scoped out by name")
@@ -244,11 +236,28 @@ def work_folder(workdir=None) -> pathlib.Path:
     return work
 
 
+def fixes_the_tape_keeps_off() -> tuple[str, ...]:
+    """The defect fixes a plain run has on and a recorded one does not, by the variable that turns each off: the adjoint
+    differentiates the text without them."""
+    from woof import cold_saturation
+    from woof.core import (ice_size, mynn_radiation, mynn_surface, noah_ice_snow, noah_precip_heat, noah_rain,
+                            pbl_budget, ruc_tier, start_sizes)
+    return (noah_rain.ENV, noah_precip_heat.ENV, noah_ice_snow.ENV, mynn_surface.ZOLRI_SOLVE_ENV,
+            ruc_tier.CANOPY_DRIP_ENV, ruc_tier.GROUND_COVER_ENV, ruc_tier.SNOW_BOOKS_ENV, ruc_tier.SOIL_BOOKS_ENV,
+            ruc_tier.DRAINAGE_ENV, ruc_tier.LEAF_TRANSPIRATION_ENV, ruc_tier.GROUND_VAPOUR_ENV, ruc_tier.LEVEL_HEAT_ENV,
+            *pbl_budget.ENVS, ice_size.ENV, mynn_radiation.RESOLVED_CLOUD_ENV,
+            start_sizes.ENV, cold_saturation.ENV)
+
+
 def reference_environment(environ=None) -> dict:
-    """The environment of the reference process: this one, with the fast numerics defaults off (``_reference``)."""
+    """The environment of the reference process: this one, with the fast numerics defaults off and the fixes the tape does
+    not take (:func:`fixes_the_tape_keeps_off`) off by name unless they are set (``_reference``)."""
     from woof.core import regional_speed
     env = dict(os.environ if environ is None else environ)
     env[regional_speed.FAST_DEFAULTS_ENV] = "0"
+    for name in fixes_the_tape_keeps_off():
+        if not env.get(name, "").strip():
+            env[name] = "0"
     return env
 
 
@@ -275,6 +284,10 @@ def _reference(python, args, log):
     (Thompson's closed limiter, woof.core.thompson_closed, differentiated by
     its closed twin).  3.0.16's cut first kept WRF's limiter under the tape,
     and G1 failed for every Thompson case (354,737 bytes on storm32-radstep).
+
+    A fix the tape does not take is turned off by name here (:func:`fixes_the_tape_keeps_off`).  3.0.20's limit on the
+    rain that freezes on Noah's ground is one: with it in the reference process alone G1 failed by 330,670 bytes
+    (storm32-radstep, one step).
     """
     try:   # the reference process needs the card memory this process's pool holds
         import gc
@@ -428,6 +441,8 @@ RESOLUTION_MARGIN = 2.0
 SINGLE_FLOOR = 1e-6
 #: And a whole window's single-precision gradient against the double one, field by field.
 SINGLE_WINDOW_AGREEMENT = 1e-2
+#: starts a few units in the last place away that the double gradient is taken from when a window is over that
+SINGLE_WINDOW_STARTS = 5
 
 
 def kernel_dot_test(tl_dot_w: float, dx_dot_adj: float, abs_terms: float, precision: str = "f64") -> dict:
@@ -532,6 +547,7 @@ def _kernel_dot_test_row(cap: dict, name: str, jvp_handlers: dict, constants, rn
     """One kernel's row of :func:`kernel_dot_tests`, in the arithmetic in force."""
     import cupy as cp
     from woof.ad.regional import precision as _precision
+    from woof.ad.regional.recorder import gradient_map
     from woof.ad.regional.suite import no_handler_message
     real, dtype = _precision.W.name, _precision.W.dtype
     jvp = jvp_handlers.get(f"{cap.get('module')}::{name}") or jvp_handlers.get(name)
@@ -570,7 +586,8 @@ def _kernel_dot_test_row(cap: dict, name: str, jvp_handlers: dict, constants, rn
 
     def adjoint(real_type, at=pre):
         grads = {i: cp.zeros(pre[i].shape, dtype=real_type) for i in cap["floats"]}
-        cap["handler"](cap["meta"], at, {o: v.astype(real_type) for o, v in w.items()}, grads)
+        cap["handler"](cap["meta"], at, {o: v.astype(real_type) for o, v in w.items()},
+                       gradient_map(cap["handler"], grads))          # the map a window hands it
         return grads
 
     try:
@@ -631,8 +648,10 @@ def _launch_direction(cap: dict, held, rng) -> dict:
 
 def _single_window(g: dict, start, cfg, n: int, seeds: dict, double_adjoint) -> dict:
     """``window_against_double`` of the single gradient ``g`` of ``n`` steps from ``start``.  Over the limit, the
-    double gradient is taken again from a start with every word moved by G2_ROUNDINGS_SINGLE units in its last place:
-    over several steps that is how far a single-precision start determines it."""
+    double gradient is taken again from starts with every word of every state field moved by G2_ROUNDINGS_SINGLE units
+    in its last place, SINGLE_WINDOW_STARTS of them: that is how far a single-precision start determines it.  A word of a field
+    the window has no seed on moves a branch as well as a seeded one does (a ground temperature at the point where the
+    surface layer turns stable: one cell carried a hundredth of the gradient)."""
     import os
     import cupy as cp
     from woof.ad.regional import les, session
@@ -654,15 +673,18 @@ def _single_window(g: dict, start, cfg, n: int, seeds: dict, double_adjoint) -> 
     ref = double(snapshot(start))
     row = window_against_double(g, ref, noted)
     if row["finite"] and not row["holds"]:
-        draw, state = np.random.default_rng(29), snapshot(start)
-        for f in seeds:
-            x = session.get_field(state, f)
-            way = cp.where(cp.asarray(draw.random(x.shape) < 0.5), cp.inf, -cp.inf).astype(x.dtype)
-            y = x
-            for _unit in range(G2_ROUNDINGS_SINGLE):
-                y = cp.nextafter(y, way)
-            x[...] = cp.where(x != 0, y, x)
-        row = window_against_double(g, ref, noted, (double(state),))
+        moved = []
+        for seed in range(29, 29 + SINGLE_WINDOW_STARTS):
+            draw, state = np.random.default_rng(seed), snapshot(start)
+            for f in session.state_fields(state):
+                x = session.get_field(state, f)
+                way = cp.where(cp.asarray(draw.random(x.shape) < 0.5), cp.inf, -cp.inf).astype(x.dtype)
+                y = x
+                for _unit in range(G2_ROUNDINGS_SINGLE):
+                    y = cp.nextafter(y, way)
+                x[...] = cp.where(x != 0, y, x)
+            moved.append(double(state))
+        row = window_against_double(g, ref, noted, tuple(moved))
     return row
 
 
@@ -671,8 +693,9 @@ def window_against_double(single: dict, double: dict, aside=(), moved=()) -> dic
     difference over the double gradient's, their cosine, and the largest of the first over the fields.  The fields
     of ``aside`` are measured and left out of that largest: the configuration itself names their double gradient as
     off the engine's differences (rain water with Kessler in the large-eddy configuration).  It holds when every
-    other field is within SINGLE_WINDOW_AGREEMENT, or within RESOLUTION_MARGIN times the farthest the double gradient
-    is from itself in ``moved`` (double gradients from a start a few units in the last place away)."""
+    other field is within SINGLE_WINDOW_AGREEMENT, or within RESOLUTION_MARGIN times how far the double gradient is from
+    itself in ``moved`` (double gradients from starts a few units in the last place away): a distance that at least two
+    of those starts reach, so that one odd start does not excuse a wrong gradient."""
     out, holds = {}, True
     for f, a in double.items():
         b = np.asarray(single[f], dtype=np.float64)
@@ -683,8 +706,10 @@ def window_against_double(single: dict, double: dict, aside=(), moved=()) -> dic
                   "finite": bool(np.isfinite(b).all())}
         limit = SINGLE_WINDOW_AGREEMENT
         if len(moved):
-            away = max(float(np.sqrt(np.sum((np.asarray(m[f], dtype=np.float64) - a) ** 2))) for m in moved)
-            out[f]["resolution"] = away / na if na > 0.0 else 0.0
+            aways = sorted((float(np.sqrt(np.sum((np.asarray(m[f], dtype=np.float64) - a) ** 2))) for m in moved),
+                           reverse=True)
+            out[f]["moves"] = [v / na if na > 0.0 else 0.0 for v in aways]
+            out[f]["resolution"] = out[f]["moves"][min(1, len(aways) - 1)]
             limit = max(limit, RESOLUTION_MARGIN * out[f]["resolution"])
         holds &= f in aside or bool(out[f]["relative_l2"] <= limit)
     return {"fields": out, "holds": holds, "worst": max((v["relative_l2"] for f, v in out.items() if f not in aside), default=0.0),
@@ -697,6 +722,71 @@ KERNEL_SIZES = tuple(10.0 ** (-k / 2.0) for k in range(2, 10))
 KERNEL_BAND = 0.02
 
 
+def _hail_duration_ties(pre):
+    """The columns whose hail duration is the longest of two or more equal neighbours (``hail.cu`` hail_duration).
+
+    Durations are whole steps, so neighbours tie; at a tie the longest has no derivative (a kink): a central
+    difference along white noise reads the mean of the tied directions' largest and smallest, the tangent-linear
+    one of them (at 192 x 192 x 50 the kernel read -0.445 at every size and was failed for it)."""
+    import cupy as cp
+    nx, ny = int(pre[4]), int(pre[5])
+    d = pre[2].reshape(ny, nx)
+    near = cp.stack([cp.roll(cp.roll(d, -dy, 0), -dx, 1) for dy in (-1, 0, 1) for dx in (-1, 0, 1)])
+    top = near.max(0)
+    return ((top > 0) & ((near == top).sum(0) > 1)).reshape(pre[3].shape)
+
+
+#: kernels with a kink the white-noise direction meets at the start point: output words left out of the
+#: differences, by a function of the launch's arguments (True where the output has no derivative)
+KERNEL_KINKS = {"hail_duration": _hail_duration_ties}
+
+
+def _rain_fallout_substeps(args):
+    """Each column's substep count and top fallout level in ``thompson_rain_sediment_levels_64_with_presence``.
+
+    The kernel splits the step into whole substeps, as many as the column's fastest fall over its level depth
+    needs (``nstep = int(dt * vmax / dz + 1)``, the most over its levels), and falls rain from its highest level
+    with a fall speed.  When a move of the start changes either number, the column's rain and number jump: a
+    central difference across the jump reads it as slope, while the derivative holds both numbers, as the
+    forecast does between jumps.  At 3 km (levels tens of metres deep at the ground, dt 15 s) the check failed
+    the rain fallout at 0.95 to 0.98.  The kernel's own formula, in double."""
+    import cupy as cp
+    qr, nr, t, p, qv, carried, dz = (cp.asarray(a).astype(cp.float64) for a in args[:7])
+    dt, nz, ny, nx = float(args[10]), int(args[11]), int(args[12]), int(args[13])
+    qr, nr, t, p, qv, carried, dz = (a.reshape(nz, ny * nx) for a in (qr, nr, t, p, qv, carried, dz))
+    rho = 0.622 * p / (287.04 * t * (cp.maximum(qv, 1.0e-10) + 0.622))
+    density = cp.abs(carried)
+    rr = cp.where(carried == 0.0, 1.0e-12, cp.where(carried < 0.0, cp.maximum(1.0e-12, qr * density), qr * density))
+    defined = rr > 1.0e-12
+    nn = cp.maximum(1.0e-6, nr * density)
+    lam = cp.cbrt(cp.where(defined, (cp.pi * 1000.0 / 6.0) * 6.0 * nn / cp.where(defined, rr, 1.0), 1.0))
+    rhof = cp.sqrt(101325.0 / (287.05 * 298.0) / rho)
+    vm = rhof * 4854.0 * 24.0 / 6.0 * lam ** 4 * (lam + 195.0) ** -5.0
+    vn = rhof * 4854.0 * 3.3233511 / 1.3293403 * lam ** 2.5 * (lam + 195.0) ** -3.5
+    vmax = cp.where(defined, cp.maximum(vm, vn), 0.0)
+    above = cp.zeros(ny * nx)                       # a level with no rain falls at the nearest rain level above's speed
+    for k in range(nz - 1, -1, -1):
+        vmax[k] = cp.where(defined[k], vmax[k], above)
+        above = cp.where(defined[k], vmax[k], above)
+    falls = vmax > 1.0e-3
+    steps = cp.where(falls, cp.floor(dt * vmax / dz + 1.0), 0.0).max(0)
+    top = cp.where(falls, cp.arange(nz)[:, None], 0).max(0)
+    return cp.stack([cp.maximum(steps, 1.0), top.astype(cp.float64)])
+
+
+#: kernels that choose a whole number from the start (a column's substeps): a function of the launch's arguments
+#: giving the numbers per column; a column whose numbers differ between the start and a moved start is left out of
+#: the difference at that size, with every level of it
+KERNEL_SWITCHES = {"thompson_rain_sediment_levels_64_with_presence": _rain_fallout_substeps}
+
+
+def _over_words(columns, shape):
+    """A per-column mask over an output's words (level-major, as IDX3 lays them out)."""
+    import cupy as cp
+    n, per = int(np.prod(shape)), int(columns.size)
+    return cp.broadcast_to(columns.reshape(1, per), (n // per, per)).reshape(shape)
+
+
 def judge_kernel_differences(ratios) -> tuple[str, str]:
     """The outcome of one kernel's central differences over its derivative, by size (largest first).
 
@@ -704,7 +794,13 @@ def judge_kernel_differences(ratios) -> tuple[str, str]:
     three consecutive sizes the ratios agree with each other to WRONG_STEADY and
     stay off 1 by more than the band (a wrong term).  Otherwise ``not judged``:
     white noise makes the kernel change branch at the large sizes, and float32
-    rounding covers the small ones."""
+    rounding covers the small ones.
+
+    A steady offset below two sizes that already read 1 (both within the band,
+    and within WRONG_STEADY of each other) is that rounding: a wrong term does
+    not come in as the size falls.  The scalar flux of the Smagorinsky mixing
+    read 0.957, 0.9966, 0.9989 and then 0.970, 0.976, 0.968 on an RTX 4090; its
+    terms cancel to 1/300 of their size."""
     best = None
     for k in range(len(ratios) - 2):
         three = ratios[k:k + 3]
@@ -713,6 +809,9 @@ def judge_kernel_differences(ratios) -> tuple[str, str]:
         if all(abs(r - 1.0) <= KERNEL_BAND for r in three):
             return "pass", f"within {KERNEL_BAND:.0%} at three sizes from number {k + 1}"
         mean = sum(three) / 3.0
+        if any(abs(a - 1.0) <= KERNEL_BAND and abs(b - 1.0) <= KERNEL_BAND and abs(a - b) < WRONG_STEADY
+               for a, b in zip(ratios[:k], ratios[1:k])):
+            continue
         if mean and (max(three) - min(three)) / abs(mean) < WRONG_STEADY and abs(mean - 1.0) > KERNEL_BAND:
             best = best or ("fail", f"steady {mean - 1.0:+.1%} at three sizes from number {k + 1}: a wrong term")
     return best or ("not judged", "no three consecutive sizes agree with the derivative or with each other")
@@ -790,10 +889,16 @@ def kernel_difference_tests(captures: dict, jvp_handlers: dict, *, constants=Non
             if tl.get(o) is not None and isinstance(pre[o], cp.ndarray):
                 spread = float(cp.sqrt(cp.mean(tl[o].astype(cp.float64) ** 2))) or 1.0
                 w[o] = cp.asarray(rng.standard_normal(tuple(tl[o].shape))) / spread
+        kinks = 0
+        if name in KERNEL_KINKS:
+            kinked = KERNEL_KINKS[name](pre)
+            kinks = int(kinked.sum())
+            w = {o: cp.where(kinked.reshape(v.shape), 0.0, v) for o, v in w.items()}
         linear = float(sum(float(cp.sum(tl[o].astype(cp.float64) * v)) for o, v in w.items()))
 
         def run(e):
             made, args = {}, []
+            counts = None
             for i, a in enumerate(pre):
                 if not isinstance(a, cp.ndarray):
                     args.append(a)
@@ -807,23 +912,39 @@ def kernel_difference_tests(captures: dict, jvp_handlers: dict, *, constants=Non
                         once = tuple(slice(0, 1) if st == 0 else slice(None) for st in made[key].strides)
                         made[key][once] = moved[once]
                 args.append(made[key])
+            if name in KERNEL_SWITCHES:
+                counts = KERNEL_SWITCHES[name](args)
             if cap["kind"] == "elementwise":
                 kernel(*args)
             else:
                 kernel(cap["meta"]["grid"], cap["meta"]["block"], tuple(args),
                        shared_mem=int(cap["meta"].get("shared_mem", 0)))
-            return {o: args[o].astype(cp.float64) for o in w}
+            return {o: args[o].astype(cp.float64) for o in w}, counts
 
-        rows = []
+        rows, switched = [], []
+        at_start = run(0.0)[1] if name in KERNEL_SWITCHES else None
         for e in sizes:
-            plus, minus = run(e), run(-e)
+            (plus, up), (minus, down) = run(e), run(-e)
+            v_e, linear_e = w, linear
+            if at_start is not None:
+                jumped = cp.any((up != at_start) | (down != at_start), axis=0)
+                switched.append(int(jumped.sum()))
+                v_e = {o: cp.where(_over_words(jumped, v.shape), 0.0, v) for o, v in w.items()}
+                linear_e = float(sum(float(cp.sum(tl[o].astype(cp.float64) * v)) for o, v in v_e.items()))
             diff = float(sum(float(cp.sum(cp.where(cp.isfinite(plus[o] - minus[o]), plus[o] - minus[o], 0.0) * v))
-                             for o, v in w.items()))
-            rows.append(diff / (2.0 * e) / linear if linear else math.nan)
+                             for o, v in v_e.items()))
+            rows.append(diff / (2.0 * e) / linear_e if linear_e else math.nan)
         outcome, reason = judge_kernel_differences(rows) if linear else (
             "not judged", "the derivative along the direction is exactly zero")
         out[name] = {"outcome": outcome, "reason": reason, "sizes": [float(e) for e in sizes], "ratios": rows,
                      "arithmetic": real, "no_derivative": sorted(fixed)}
+        if name in KERNEL_KINKS:
+            out[name]["kinks"] = kinks          # output words at a kink, left out
+            out[name]["reason"] += f" ({kinks} output words at a kink left out)"
+        if at_start is not None:
+            out[name]["switched"] = switched    # columns left out at each size: their substeps changed
+            out[name]["reason"] += (f" (columns whose substeps changed left out: {max(switched)} at most, "
+                                    f"{switched[-1]} at the smallest size)")
     return out
 
 
@@ -1278,7 +1399,6 @@ def _adjoint_test(case, steps, directions, sizes, slots, reference_python, kerne
         win["ops"] = adj.info.get("ops")
         win["radiation_called"] = adj.info.get("radiation_called")
         win["held_radiation_steps"] = adj.info.get("held_radiation_steps")
-        held = bool(win["held_radiation_steps"])
         recorded_end = {f: session.get_field(adj.state, f).get() for f in fields}
         for tag, ref in ref_fields.items():
             d = _bytes_differing(ref, recorded_end, fields)
@@ -1355,7 +1475,7 @@ def _adjoint_test(case, steps, directions, sizes, slots, reference_python, kerne
                                                      for r in rows])
             res = _limiter_kink(res, switches)
             g3[dname] = {**res.as_dict(), "perturbed": list(pert), "measured": list(meas), "pattern": pattern,
-                         "scoped_out": _scoped_out(n, pattern, cfg, held, reg),
+                         "scoped_out": _scoped_out(n, pattern, cfg, reg),
                          "fields_not_moved": fields_not_moved(fd, meas),
                          "reference": {k: fd[k] for k in ("woof", "gpuwm_file", "adjoint_imported", "record")}}
             log(f"  G3 {dname}: {res.outcome} ({res.reason})")
@@ -1445,9 +1565,7 @@ def summary_lines(r: dict) -> list[str]:
                 if r.get("regularisation_active"):
                     scoped = " (reported, not judged: derivative-only options on)"
                 else:
-                    why = ("held radiation" if v["scoped_out"] == HELD_RADIATION_SCOPE
-                           else "6th-order filter limiter")
-                    scoped = f" (scoped out: {why}, see docs/adjoint.md)"
+                    scoped = " (scoped out: 6th-order filter limiter, see docs/adjoint.md)"
             lines.append(f"  G3 {d}: {v['outcome']}{scoped} - central/derivative by size: {ratios}")
             if v.get("fields_not_moved"):
                 lines.append(f"    the float32 engine did not move {', '.join(v['fields_not_moved'])} at any size: "

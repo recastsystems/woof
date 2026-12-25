@@ -6,7 +6,7 @@ THE BREAKAGE THIS PREVENTS (hex 0.7.0 candidate, 28 Nov 2026): on the 127-level,
 (zonal wavenumber 1 first, rotational and divergent) that the rigid lid reflects.  The MPAS Rayleigh layer damps the
 whole wind toward zero, so making it strong enough to remove the waves also braked the jet below (lane W's 1- and
 2-day arms).  The eddy sponge damps only the departure from the zonal mean.  These tests hold its arithmetic on the
-CPU (a numpy stand-in for CuPy): a flow constant along each latitude band is left exactly alone, a wave with no zonal
+CPU (a numpy stand-in for CuPy): a flow that depends on latitude alone is left alone, a wave with no zonal
 mean is damped at the Rayleigh ramp's rate, two ranks with a reduction give the one-rank tendency, the sums are the
 same words on every call, the default is off, and bad values are refused by name.  The same-host exchanger's
 reduction is exercised by its own threads test below.
@@ -51,12 +51,39 @@ def _run(mesh, east, north, *, levels=3, days=1.0, bands=None, solved=None):
     return tend, u
 
 
-def test_band_constant_flow_is_left_alone():
-    mesh = _mesh()
-    band = np.floor((np.degrees(mesh.lat_edge) + 90) / damping.EDDY_BAND_DEGREES)
-    east = 30.0 + 0.5 * band; north = -2.0 + 0.1 * band  # constant along each band
-    tend, _ = _run(mesh, east, north)
-    assert np.max(np.abs(tend)) < 1e-9
+def _jet(lat):
+    """A zonal flow with the shape of the December analysis at 29 km: a polar-night jet and summer easterlies."""
+    phi = np.degrees(lat)
+    return 53.0 * np.exp(-((phi - 65.0) / 11.0) ** 2) - 25.0 * np.exp(-((phi + 15.0) / 20.0) ** 2)
+
+
+def test_a_zonal_flow_is_left_alone():
+    """A wind that depends on latitude alone holds no eddy, whatever its shear, so the sponge must not touch it."""
+    mesh = _mesh(40000)
+    tend, u = _run(mesh, _jet(mesh.lat_edge) * np.cos(mesh.lat_edge) ** 0.5, 0.0 * mesh.lat_edge, levels=1, days=1.0)
+    called_eddy = np.abs(tend[-1]) * 86400.0 / 0.5
+    # was 2.7 m/s with the mean held constant across each 2-degree band; the rest is the jet's curvature
+    assert called_eddy.max() < 0.5, called_eddy.max()
+
+
+def test_the_sponge_puts_no_net_push_on_a_band_mean():
+    """It removes eddies and leaves the zonal-mean jet, so no latitude band's mean wind may move."""
+    mesh = _mesh(40000)
+    wave = 12.0 * np.cos(3 * mesh.lon_edge) * np.cos(mesh.lat_edge)
+    east = _jet(mesh.lat_edge) * np.cos(mesh.lat_edge) ** 0.5 + wave
+    un, vt = _wind(mesh, east, 0.0 * east)
+    bands = damping.EddyZonalBands(mesh, cp=CPU)
+    mean_east, _ = bands.zonal_means(east[None], 0.0 * east[None])
+    held = bands.at_edges(mean_east)
+    again, _ = bands.zonal_means(held, 0.0 * held)
+    assert np.max(np.abs(again - mean_east)) < 1e-3  # was 0.3 m/s with the band means as node values
+
+
+def test_a_flow_linear_in_latitude_is_left_alone_exactly():
+    mesh = _mesh(40000)
+    tend, _ = _run(mesh, 0.7 * np.degrees(mesh.lat_edge), 0.1 * np.degrees(mesh.lat_edge), levels=1, days=1.0)
+    inside = np.abs(np.degrees(mesh.lat_edge)) < 70.0  # this flow is not zero at the poles, a real zonal flow is
+    assert np.max(np.abs(tend[-1][inside])) * 86400.0 / 0.5 < 1e-3
 
 
 def test_wave_without_zonal_mean_is_damped_on_the_ramp():

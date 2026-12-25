@@ -115,11 +115,10 @@ def test_the_tendencies_handed_back_are_the_hosts_words():
             "du": (f["x_wind"] - f["physics_timestep_initial_x_wind"]) * rdt,
             "dv": (f["y_wind"] - f["physics_timestep_initial_y_wind"]) * rdt}
     q0, q1 = f["physics_timestep_initial_tracer_concentration"], f["tracer_concentration"]
-    inv1 = 1.0 / (1.0 - q1[0])
     inv0 = 1.0 / (1.0 - q0[0])
     for n, name in enumerate(SPECIES):
         key = "d" + GS.TRACERS[n]
-        want[key] = (q1[n] - q0[n]) * rdt if name == "tke_edmf" else (q1[n] * inv1 - q0[n] * inv0) * rdt
+        want[key] = (q1[n] - q0[n]) * rdt if name == "tke_edmf" else ((q1[n] - q0[n]) * inv0) * rdt
     assert sorted(got) == sorted(want)
     for key in want:
         a, b = cp.asnumpy(want[key]), cp.asnumpy(got[key])
@@ -137,8 +136,8 @@ def test_the_two_source_texts_hold_the_same_arithmetic():
     assert 'rv = cp.maximum(cp.asarray(species["qv"], d), 0.0)' in host_in
     assert "rv = cp.maximum(_cols(src, dtype), dtype(0.0))" in mine_in
     # a species tendency is a product by one reciprocal in both
-    assert "inv1 = 1.0 / (1.0 - q1[0])" in host_out and "inv0 = 1.0 / (1.0 - q0[0])" in host_out
-    assert "(q1[n] * inv1 - q0[n] * inv0) * rdt" in host_out
-    assert "inv1 = one / (one - q1[0])" in mine_out and "inv0 = one / (one - q0[0])" in mine_out
-    assert "(q1[n] * inv1 - q0[n] * inv0) * rdt" in mine_out
+    assert "inv0 = 1.0 / (1.0 - q0[0])" in host_out
+    assert "((q1[n] - q0[n]) * inv0) * rdt" in host_out
+    assert "inv0 = one / (one - q0[0])" in mine_out
+    assert "((q1[n] - q0[n]) * inv0) * rdt" in mine_out
     assert "/ (one - q0[0])\n            r1" not in mine_out

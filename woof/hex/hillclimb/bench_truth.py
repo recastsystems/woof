@@ -31,7 +31,7 @@ from typing import Any
 
 import numpy as np
 
-from . import bench_fields as bf
+from . import bench_fields as bf, pool
 from .bench_common import (BenchError, Ledger, dir_lock, http_get, http_text, load_scorer, sha256_file,
                            valid_time, write_json, cycle_datetime)
 from ..netcdf_lock import NETCDF
@@ -60,13 +60,14 @@ CLIM_VARS = {"z500": ("geopotential", 500), "t850": ("temperature", 850), "mslp"
 def bridges() -> dict[str, Path]:
     """The Rust GRIB bridges of the installed woof engine."""
 
-    import woof  # the engine is a dependency of woof hex
+    from .. import engines
 
-    base = Path(woof.__file__).resolve().parent / "libexec" / "bridges"
-    exes = {"inventory": base / "grib2_inventory", "dump": base / "grib2_dump"}
-    for name, exe in exes.items():
-        if not exe.exists():
-            raise BenchError(f"the woof engine has no {exe.name} bridge at {exe}; the scorer decodes GRIB with it")
+    exes = {"inventory": "grib2_inventory", "dump": "grib2_dump"}
+    for name, program in exes.items():
+        exes[name] = engines.gpuwm_program(program)
+        if exes[name] is None:
+            raise BenchError(f"the installed woof has no {program} program; the scorer decodes GRIB with it "
+                             "(woof fetch-bridges stages it)")
     return exes
 
 
@@ -234,18 +235,18 @@ class Climatology:
 # ------------------------------------------------------------------------------------------------ observations
 
 def rda_ingest_command() -> list[str]:
-    """How WOOF-RDA's global ingest is run: WOOF_HEX_HILLCLIMB_RDA_PYTHON (a Python with recast-woof-rda or the
+    """How WOOF-RDA's global ingest is run: GPUWM_HEX_HILLCLIMB_RDA_PYTHON (a Python with recast-woof-rda or the
     script, numpy and eccodes) and WOOF_HEX_HILLCLIMB_RDA_INGEST (the obs_ingest.py path) when the package is not
     importable there."""
 
-    py = os.environ.get("WOOF_HEX_HILLCLIMB_RDA_PYTHON")
+    py = pool.setting(pool.RDA_PYTHON)
     script = os.environ.get("WOOF_HEX_HILLCLIMB_RDA_INGEST")
-    isolate = [] if os.environ.get("WOOF_HEX_HILLCLIMB_RDA_PYTHONPATH") else ["-I"]
+    isolate = [] if pool.setting(pool.RDA_PATH) else ["-I"]
     if py and script:
         return [py, *isolate, script]
     if py:
         return [py, *isolate, "-m", "woof_rda.engines.global_4dvar.obs_ingest"]
-    raise BenchError("the observation truth is decoded by WOOF-RDA's global ingest: set WOOF_HEX_HILLCLIMB_RDA_PYTHON "
+    raise BenchError("the observation truth is decoded by WOOF-RDA's global ingest: set GPUWM_HEX_HILLCLIMB_RDA_PYTHON "
                      "to a Python with recast-woof-rda and eccodes installed (pip install recast-woof-rda eccodes), "
                      "or with WOOF_HEX_HILLCLIMB_RDA_INGEST naming its obs_ingest.py")
 
@@ -302,8 +303,8 @@ def aircraft_dump_files(valid: _dt.datetime, raw: Path, ledger: Ledger) -> list[
 def rda_ingest_identity() -> dict:
     """Which WOOF-RDA ingest decoded the observations (version, or the tree laid over it), for the sources record."""
 
-    py = os.environ.get("WOOF_HEX_HILLCLIMB_RDA_PYTHON", "")
-    tree = os.environ.get("WOOF_HEX_HILLCLIMB_RDA_PYTHONPATH")
+    py = pool.setting(pool.RDA_PYTHON) or ""
+    tree = pool.setting(pool.RDA_PATH)
     env = dict(os.environ, PYTHONPATH=tree) if tree else dict(os.environ)
     try:
         r = subprocess.run([py, "-c", "import importlib.metadata as m, woof_rda.engines.global_4dvar.obs_ingest as o, "
@@ -334,7 +335,7 @@ def withheld_obs(valid: _dt.datetime, raw: Path, work: Path, ledger: Ledger, sco
     t1 = (valid + _dt.timedelta(minutes=hi)).strftime("%Y-%m-%dT%H:%M:%SZ")
     cmd = rda_ingest_command() + ["--raw-dir", str(d_in), "--out-dir", str(d_out), "--start-utc", t0,
                                   "--end-utc", t1]
-    tree = os.environ.get("WOOF_HEX_HILLCLIMB_RDA_PYTHONPATH")
+    tree = pool.setting(pool.RDA_PATH)
     r = subprocess.run(cmd, capture_output=True, text=True,
                        env=dict(os.environ, PYTHONPATH=tree) if tree else None)
     if r.returncode != 0:

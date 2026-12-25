@@ -75,7 +75,14 @@ class NoahmpDrv(SlotTwin):
 
     _ARR_SPECS, _SCAL_SPECS, reads, inputs, outputs = _noahmp_specs()
 
-    def __init__(self):
+    def __init__(self, *, stabilize_policy=None):
+        if stabilize_policy is None:
+            from woof.ad.gfs_v17.stabilize import AdStabilizationPolicy
+            stabilize_policy = AdStabilizationPolicy.from_env()
+        self.stabilize_policy = stabilize_policy
+        # opt-in (WOOF_AD_STAB_NOAHMP_HELD_PHASE_CHANGE=1 under WOOF_AD_STABILIZE=1): frozen soil's phase change held
+        self.held_phase_change = bool(getattr(stabilize_policy, "enabled", False)
+                                      and getattr(stabilize_policy, "noahmp_held_phase_change", False))
         self._twin = None
         self._twin_fast = None
 
@@ -87,11 +94,11 @@ class NoahmpDrv(SlotTwin):
         if self._use_fast_ad():
             if self._twin_fast is None:
                 from .noahmp_fast import NoahmpAdFastTwin
-                self._twin_fast = NoahmpAdFastTwin()
+                self._twin_fast = NoahmpAdFastTwin(held_phase_change=self.held_phase_change)
             return self._twin_fast
         if self._twin is None:
             from .noahmp import NoahmpGFSTwin
-            self._twin = NoahmpGFSTwin(precision="float64")
+            self._twin = NoahmpGFSTwin(precision="float64", held_phase_change=self.held_phase_change)
         return self._twin
 
     def _pack_values(self, f):

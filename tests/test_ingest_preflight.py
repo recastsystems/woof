@@ -708,6 +708,7 @@ def test_input_and_memory_cli_registrars_compose_in_both_orders(
     assert calls == ["input"]
 
 
+@pytest.mark.skipif(not (REPO / "configs/real74_d01.toml").is_file(), reason="(WOOF) this configuration stays in the engine's repository")
 def test_composed_check_accepts_a_runconfig_shaped_config(capsys):
     """`woof check` on a legacy RunConfig TOML reaches the estimator.
 
@@ -729,6 +730,7 @@ def test_composed_check_accepts_a_runconfig_shaped_config(capsys):
     assert "memory preflight" in out
 
 
+@pytest.mark.skipif(not (REPO / "configs/real74_d01.toml").is_file(), reason="(WOOF) this configuration stays in the engine's repository")
 def test_composed_check_json_keeps_stdout_machine_readable(capsys):
     """RunConfig-shape skip note goes to stderr under --json."""
     import json

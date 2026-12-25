@@ -121,8 +121,8 @@ def test_doctor_reports_unstaged_resources_without_writes_or_fetch(tmp_path, mon
     for name in ('check_interpreter', 'check_python_dependencies', 'check_physics_seam',
                  'check_gpu_runtime', 'check_gpu_architecture', 'check_engines', 'check_assets',
                  'check_on_demand_assets', 'check_kernel_pack', 'check_geography', 'check_suite_geography',
-                 'check_hrrrv5_downloads'):
-        monkeypatch.setattr(doctor, name, lambda: [])
+                 'check_hrrrv5_downloads', 'check_gfs_v17_downloads', 'check_cards', 'check_gpu_packages', 'check_host_memory', 'check_first_downloads'):
+        monkeypatch.setattr(doctor, name, lambda *findings: [])
     assert [row.subject for row in doctor.collect()] == [row.subject for row in rows]
 
 

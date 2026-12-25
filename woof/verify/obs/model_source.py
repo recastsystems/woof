@@ -291,11 +291,15 @@ class WrfHistorySource:
 
     def precipitation_accumulation(self, valid_time: str) -> np.ndarray:
         """Run-total precipitation on the model grid, mm."""
+        from woof.core.bucket_totals import refill_file
+
         total: np.ndarray | None = None
         for name in self._precipitation_variables:
-            field = np.asarray(
-                field_metrics.read_frame_field(
-                    self.frame_path(valid_time), name), dtype=np.float64)
+            path = self.frame_path(valid_time)
+            # What a run with bucket_mm emptied into its counters is part
+            # of its total.
+            field = refill_file(path, name, np.asarray(
+                field_metrics.read_frame_field(path, name), dtype=np.float64))
             total = field if total is None else total + field
         if total is None:
             raise ValueError("no precipitation variables are declared")

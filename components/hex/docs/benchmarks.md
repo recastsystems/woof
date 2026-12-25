@@ -18,6 +18,12 @@ woof hex doctor                              # every check should pass
 `GEOG` is any directory; the regional commands take it as `--geog GEOG`. The `woof` engine is a dependency of
 `woof hex` and comes with it.
 
+## Fast mode in these rows
+
+`default` in the rows of 0.7.6 is the default of that release. Since 0.8.0 every suite runs fast mode unless `--fast off`
+says otherwise ([fast mode](fast-mode.md)): a plain run of today stands beside the `GPUWM_FWD_SPEED=1` rows, and
+`--fast off` beside the `default` ones.
+
 ## The three statistics
 
 | Statistic | What it times | Read from |
@@ -35,6 +41,13 @@ Without `--statistic` the report takes `single-card` for a one-card run and othe
 step range, dt, cards, mesh cells, levels, suite and the package versions the run recorded. `--json` prints the
 same as one JSON object. It refuses by name when a run lacks what the statistic needs: too few steps, no second
 forecast hour, no history publish, no timings or timeline file, or no recorded time step (give `--dt`).
+
+A run with local time stepping (`--fullstep-local-timestep`) is timed by its `lts-macro` records, the one interval in
+which every rate class has stepped the same model time (`base_steps` x dt): `single-card` is the warm mean macro wall
+over macros 6 to N times 3600 / (`base_steps` x dt), and `regional` runs from the start of the first macro of
+forecast hour 2. Its class-step records are not dt steps (a rate-4 class steps 4 dt at once), so the fixed-step
+arithmetic on them is not a time per forecast hour: on the 96 -> 3 km zoom globe (one card, top rate 4, 9 Dec 2026)
+it gave 21.28 s, where the macros give 42.19 s against 55.81 s for the same mesh's fixed step.
 
 ## Single-card rows
 
@@ -70,7 +83,7 @@ environment of the forecast command. The strict row replaces `--numerics fast` w
 ```sh
 woof hex regional --point 36.0,-97.5 --fine-dx-m 3000 --radius-km 480 --background-km 12 --source gfs \
   --cycle 2026-10-31T12 --hours 2 --history-every-minutes 60 --geog GEOG --work-dir PREP480 \
-  --forecast-arg=--physics-suite=hrrrv5 --skip forecast --skip products --skip analysis
+  --physics-suite hrrrv5 --skip forecast --skip products --skip analysis
 woof hex forecast --grid PREP480/.../*-cull.grid.nc --static PREP480/.../*rrfs-static.nc --init PREP480/.../init.nc \
   --lbc-dir PREP480/.../ --physics-suite hrrrv5 --numerics fast --hours 2 --dt 20 --history-every-minutes 60 \
   --no-products --no-store --out RUN
@@ -94,6 +107,20 @@ release-candidate builds (commit named per row), seconds per forecast hour by `s
 | 3 km hrrrv5 480 km disk, default, 2 h | 45.133 to 46.438 (three runs) | 049740cc |
 | same, `GPUWM_FWD_SPEED=1` | 31.607 | 3f509314 |
 
+The published 0.7.6 with gpuwm 3.0.14, on the same kind of card, 9 December 2026:
+
+| Row | s/fh |
+|---|---:|
+| 120 km x1.40962, convection_permitting exact, fast numerics, 24 h | 1.137 |
+| same, strict numerics | 4.203 |
+| 60 km x1.163842 exact, fast numerics, 12 h | 6.258 |
+| same, `GPUWM_FWD_SPEED=1` | 4.958 |
+| same, strict numerics | 18.879 |
+| 30 km x1.655362 exact, 6 h | 42.279 |
+| 3 km hrrrv5 480 km disk, default, 2 h | 47.134 |
+| same, `GPUWM_FWD_SPEED=1` | 31.214 |
+| 60 km gfs_v17, 55 levels, default, 48 h with 6-hourly history (mean of hours 2 to 48) | 3.256 |
+
 ## Regional 3 km hrrrv5 on several cards: the 1100 km disk
 
 558,999 cells, 59 levels, dt 18 s chosen by the door. Prepare once, then run the forecast stage on N cards:
@@ -101,10 +128,10 @@ release-candidate builds (commit named per row), seconds per forecast hour by `s
 ```sh
 woof hex regional --point 36.0,-97.5 --radius-km 1100 --fine-dx-m 3000 --background-km 12 --source gfs \
   --cycle 2026-10-31T12 --hours 2 --history-every-minutes 60 --geog GEOG --work-dir R \
-  --forecast-arg=--physics-suite=hrrrv5 --skip forecast --skip products --skip analysis
+  --physics-suite hrrrv5 --skip forecast --skip products --skip analysis
 woof hex regional --point 36.0,-97.5 --radius-km 1100 --fine-dx-m 3000 --background-km 12 --source gfs \
   --cycle 2026-10-31T12 --hours 2 --history-every-minutes 60 --geog GEOG --work-dir R \
-  --forecast-arg=--physics-suite=hrrrv5 --stage forecast --no-products --samehost-devices 0,1
+  --physics-suite hrrrv5 --stage forecast --no-products --samehost-devices 0,1
 woof hex bench report R --statistic regional
 ```
 
@@ -122,15 +149,27 @@ release-candidate builds, seconds per forecast hour by `regional` (hour 1 to 2, 
 | 4 | default | 67.93 | f52e38d0 |
 | 2 | `GPUWM_FWD_SPEED=1` | 94.0 | 3f509314 |
 | 4 | `GPUWM_FWD_SPEED=1` | 52.73 | 3f509314 |
-| 8 | default and fast | measured in the benchmark campaign | |
+
+The published 0.7.6 with gpuwm 3.0.14, on the same kind of card, 9 December 2026:
+
+| Cards | default, s/fh | `GPUWM_FWD_SPEED=1`, s/fh |
+|---:|---:|---:|
+| 1 | 248.15 | 182.12 |
+| 2 | 127.74 | 94.63 |
+| 4 | 66.56 | 51.13 |
+| 8 | 44.63 | 32.45 |
+
+Eight cards are 5.6 times one card: with 70,000 cells a card the exchange between cards takes a larger share.
 
 ## Regional 3 km hrrrv5, the door's CONUS box, 8 cards
 
 2,295,995 cells, 59 levels, dt 18 s. The same two commands as the 1100 km disk with the mesh option
 `--shape conus-box.json` in place of `--point 36.0,-97.5 --radius-km 1100`, where `conus-box.json` holds
 `{"kind": "lat_lon_box", "lat_deg": [22, 50], "lon_deg": [-125, -67]}`, and `--samehost-devices 0,1,2,3,4,5,6,7`.
-Report with `woof hex bench report R --statistic regional`. Measured in the benchmark campaign on 0.7.6; no
-number yet.
+Report with `woof hex bench report R --statistic regional`.
+
+The published 0.7.6 with gpuwm 3.0.14, on eight 96 GB cards of one host, 9 December 2026, 2 h: 146.58 s/fh by default
+and 113.85 with `GPUWM_FWD_SPEED=1`.
 
 ## Regional 3 km hrrrv5 on the public conus3km mesh, 8 cards
 
@@ -141,9 +180,11 @@ order.
 1. Fetch and prepare (CPU; the cycle is `YYYYMMDDHH` at 00, 06, 12 or 18 UTC):
 
    ```sh
-   python -m woof.hex.preset_prepare --source-profile rrfs-v2 --physics-suite hrrrv5 --mesh conus3km \
-     --cycle 2026103112 --hours 3 --out PREP
+   woof hex noaa-mesh --cycle 2026103112 --hours 3 --out PREP
    ```
+
+   `noaa-mesh` takes `--source-profile rrfs-v2 --physics-suite hrrrv5 --mesh conus3km` by default; `python -m
+   woof.hex.preset_prepare` with the same options, all named, does the same.
 
    It downloads four mesh files from
    `https://noaa-gsl-experimental-pds.s3.amazonaws.com/fix_rrfs2/v2.1.4-3.4/main/`, each checked against the byte
@@ -159,11 +200,12 @@ order.
    It then fetches the public GFS 0.25 degree full files for each boundary time, builds the intermediates, runs
    `woof hex init` (vertical grid from the invariant file) and `woof hex lbc`, and writes `PREP/init.nc`,
    `PREP/lbc/` and `PREP/prepared.json`. The step has no dry-run option; it refuses a cycle that is not at six
-   hours and an `--hours` that is not a positive multiple of 3, and it refuses to write into a directory that
-   already holds `prepared.json`.
+   hours, and it refuses to write into a directory that already holds `prepared.json`.
 
-   Boundaries are 3-hourly: the preparation source (`gfs-public-quarter-degree`) records `interval_hours` 3 and
-   the step has no interval option, so hourly boundaries are not reachable from the 0.7.6 wheel.
+   Boundaries are hourly through 120 hours, as GFS posts them and as NOAA's own runs take them; past 120 hours
+   they are 3-hourly (`hourly_through_hours` and `interval_hours` of the source row `gfs-public-quarter-degree`).
+   `--boundary-hours 3` asks for 3-hourly boundaries, the only spacing of 0.7.6, and `--hours` is then a multiple
+   of 3. The manifest records the spacing as `boundary_hours`.
 
 2. Forecast on 8 cards:
 
@@ -179,25 +221,47 @@ order.
    byte count and SHA-256.
 
 Cards and memory: the row runs on 8 NVIDIA RTX PRO 6000 Blackwell Server Edition cards (96 GB each) on one host.
-The forecast door's admission check states the free memory each card needs before the run starts. Host memory
-and the seconds per forecast hour of this row on 0.7.6 are measured in the benchmark campaign; no number yet.
+The forecast door's admission check states the free memory each card needs before the run starts.
+
+The published 0.7.6 with gpuwm 3.0.14, 9 December 2026, 2 h: 126.14 s/fh by default and 97.38 with
+`GPUWM_FWD_SPEED=1`.
 
 ## gfs_v17 global on 8 cards
 
 ```sh
 for stage in mesh static init; do
-  woof hex global --row global-60km --source gfs --cycle 2024-05-21T00 --forecast-arg=--physics-suite=gfs_v17 \
+  woof hex global --row global-60km --source gfs --cycle 2024-05-21T00 --physics-suite gfs_v17 \
     --work-dir W --hours 4 --history-every-minutes 60 --geog GEOG --stage $stage
 done
-woof hex global --row global-60km --cycle 2024-05-21T00 --forecast-arg=--physics-suite=gfs_v17 --work-dir W \
+woof hex global --row global-60km --cycle 2024-05-21T00 --physics-suite gfs_v17 --work-dir W \
   --hours 4 --history-every-minutes 60 --devices 0,1,2,3,4,5,6,7 --stage forecast
 woof hex bench report W --statistic global
 ```
 
 The 30 km row uses `--row global-30km`; the 127-level rows add `--vertical-spec gfs-v17-l127`. The static and
 init stages fetch the MPAS mesh archive and the public GFS 0.25 degree analysis for the cycle. Fast-mode rows set
-`GPUWM_FWD_SPEED=1` for the forecast stage. The rows at 60, 30 and 24 km, 55 and 127 levels, default and fast,
-are measured in the benchmark campaign on 0.7.6; no number yet.
+`GPUWM_FWD_SPEED=1` for the forecast stage; `WOOF_HEX_GFS_HISTORY=0` leaves out the hourly history stream.
+
+The published 0.7.6 with gpuwm 3.0.14, on eight 96 GB cards of one host, 9 December 2026, hours 2 to 4, s/fh:
+
+| Mesh | Levels | default | `GPUWM_FWD_SPEED=1` | the same without the history stream |
+|---|---:|---:|---:|---:|
+| 60 km, 163,842 cells | 55 | 1.68 | 1.69 | 1.06 |
+| 60 km | 127 | 3.44 | 3.15 | 2.01 |
+| 30 km, 655,362 cells | 55 | 4.64 | 4.75 | 3.63 |
+| 30 km | 127 | 9.28 | 9.79 | 9.14 |
+| 24 km, 1,024,002 cells | 55 | 7.12 | 7.16 | 5.94 |
+| 24 km | 127 | 15.9 | 16.0 | 15.7 |
+
+`gfs_v17` has run its binary32 physics by default since 0.7.6, so the two arms with the stream are the same arithmetic.
+
+## One release beside the one before
+
+A plain `hrrrv5` run took 5.5 to 5.8 % longer per forecast hour in 0.7.4 than in 0.7.3, until 0.7.6 mended it.
+Two rows show such a loss on one card: the 480 km `hrrrv5` disk and the 60 km global run above. Install the two releases in two
+environments, prepare the case once, and run the forecast in turns (old, new, old, new) on a card that nothing else uses.
+Compare the two medians by `single-card`. The turns matter: a card warms up, and the first run of an environment
+compiles its kernels, so its first run is left out.
 
 ## Forecast skill: the hillclimb benchmark
 

@@ -64,13 +64,40 @@ def _flagged(tmp_path, *more, members="1-5"):
     return value, args
 
 
-def test_without_the_flag_nothing_is_run_written_or_recorded(tmp_path, doors):
+def test_a_plain_ensemble_ends_with_its_own_maps(tmp_path, doors, capsys):
+    """It ended with each member's maps and no mean, spread or chance map, and named no second command."""
     value, args = _plan(tmp_path, source="gefs", members="1-5")
     _saved(tmp_path, value)
-    record = global_ensemble.run_ensemble(value, args, ["products"], Status(), {})
-    assert doors.calls == [] and set(record["stages"]) == {"products"}
-    assert not (tmp_path / "ensemble-products").exists() and not (tmp_path / "logs").exists()
-    assert "ensemble-products" not in (tmp_path / "ensemble.json").read_text()
+    doors.percentiles = None
+    assert _door(tmp_path, None, args) == 0
+    assert doors.calls == [["products", "--ensemble", str(tmp_path)]]
+    last = capsys.readouterr().out.strip().splitlines()[-1]
+    assert last == f"[global] ensemble maps in {tmp_path / 'ensemble-products'}"
+    assert json.loads((tmp_path / "ensemble.json").read_text())["stages"]["ensemble-products"]["returncode"] == 0
+    # The same forecasts again keep the maps they have.
+    again = global_ensemble.run_ensemble(value, args, ["products"], Status(), {})
+    assert len(doors.calls) == 1 and again["stages"]["ensemble-products"]["skipped"] is True
+
+
+@pytest.mark.parametrize("members,skip,stages", [("1-5", ["ensemble-products"], ["products"]), ("3", [], ["products"]),
+                                                 ("1-5", [], ["export"])])
+def test_the_ensemble_maps_are_left_out_when_asked_and_when_there_is_nothing_to_compare(tmp_path, doors, members, skip,
+                                                                                        stages):
+    value, args = _plan(tmp_path, source="gefs", members=members)
+    args.skip = skip
+    _saved(tmp_path, value)
+    record = global_ensemble.run_ensemble(value, args, stages, Status(), {})
+    assert doors.calls == [] and set(record["stages"]) == set(stages)
+    assert not (tmp_path / "ensemble-products").exists()
+
+
+def test_one_member_left_of_five_draws_no_ensemble_maps_and_says_so(tmp_path, doors):
+    value, args = _plan(tmp_path, source="gefs", members="1-5")
+    _saved(tmp_path, value)
+    for member in value["members"][1:]:
+        member["missing"] = {"stage": "forecast", "reason": "the card is gone"}
+    row = global_ensemble.run_ensemble(value, args, ["products"], Status(), {})["stages"]["ensemble-products"]
+    assert doors.calls == [] and row["returncode"] == 0 and "1 of 5 members has a forecast" in row["reason"]
 
 
 def test_the_flag_draws_the_ensemble_after_the_members(tmp_path, doors):
@@ -190,6 +217,7 @@ def test_a_word_that_changes_no_result_is_said_and_the_single_run_goes_on(tmp_pa
         assert global_door.run_global(args) == 0
         out, err = capsys.readouterr()
         plans.append(json.loads(out))
+        plans[-1].pop("host_memory", None)      # what this computer has free at the moment, read anew by each plan
     assert plans[0] == plans[1]
     assert f"{flag[0]} acts only with --members" in err and ("--devices" in err) == (flag[0] == "--cards-per-member")
 

@@ -21,8 +21,8 @@ TEMPO = {"config_microp_scheme": "mp_tempo"}
 def test_the_door_and_the_engine_count_the_same_tempo_calls(table_inner, step, words):
     tempo_substep = pytest.importorskip("woof.core.tempo_substep")
     base = load_table()
-    row = {**base["microphysics_step_caps"]["mp_tempo"], "inner_step_seconds": table_inner}
-    table = {**base, "microphysics_step_caps": {**base["microphysics_step_caps"], "mp_tempo": row}}
+    row = {**base["microphysics_long_steps"]["mp_tempo"], "inner_step_seconds": table_inner}
+    table = {**base, "microphysics_long_steps": {**base["microphysics_long_steps"], "mp_tempo": row}}
     inner = microphysics_inner_step(step, TEMPO, dict(words), table=table, engine=engine_identities())
     handed = {**inner["pass_words"], **words}
     assert tempo_substep.substep_count(step, cfg=SimpleNamespace(**handed)) == inner["calls_per_step"]

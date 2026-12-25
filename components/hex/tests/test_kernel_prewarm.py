@@ -111,14 +111,23 @@ def test_damaged_manifest_reads_as_empty(stub):
     assert record["entries"] == 0
 
 
-def test_legacy_image_manifest_remains_replayable(stub):
+def test_an_older_plan_is_not_read(stub):
+    """A plan of 0.7.14 or older does not say which form the compiler was given: neither its file nor its rows are used."""
     kernel_prewarm.install_recorder()
-    stub._compile_with_cache_cuda("legacy", ("--fmad=false",), "120")
-    entry = next(iter(kernel_prewarm._recorded.values()))
-    path = kernel_prewarm.manifest_path().with_suffix(".jsonl")
-    path.parent.mkdir(parents=True)
-    path.write_text(json.dumps(entry) + "\n")
-    assert kernel_prewarm._load_manifest(kernel_prewarm.manifest_path()) == [entry]
+    stub._compile_with_cache_cuda("old", ("--fmad=false",), "120")
+    entry = dict(next(iter(kernel_prewarm._recorded.values())))
+    kernel_prewarm.save_manifest()
+    path = kernel_prewarm.manifest_path()
+    assert kernel_prewarm._load_manifest(path) == [entry]
+    del entry["form"]
+    document = json.loads(path.read_text())
+    document["entries"] = [{"sha256": kernel_prewarm._digest(entry), "arguments": entry}]
+    path.write_text(json.dumps(document))
+    assert kernel_prewarm._load_manifest(path) == []
+    path.unlink()
+    path.with_suffix(".jsonl").write_text(json.dumps(entry) + "\n")
+    assert kernel_prewarm._load_manifest(path) == []
+    assert kernel_prewarm.SCHEMA.endswith("/v2")   # the name of the file holds it: an older release's is another file
 
 
 def test_shared_pack_codec_and_hex_reader_agree(stub):

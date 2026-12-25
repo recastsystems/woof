@@ -55,7 +55,7 @@ KERNEL_MODULES = ("chem_fire",)
 
 
 def memory_shapes(cfg, nrows):
-    # Each emitted row retains its trailing-window means; accumulation,
+    # Each emitted row retains its trailing-window amplitudes; accumulation,
     # conversion, diurnal and input masks overlap at the source-hour peak.
     plane = (nrows, cfg.ny, cfg.nx)
     return {'trailing_means': (2, *plane)}, {'trailing_work': (16, *plane)}
@@ -111,10 +111,16 @@ def refusal(cfg):
 #: The default fire timing: HRRR-Smoke's method.  HRRRv4 maps the fire
 #: hotspots of the previous 24 h onto its grid and emits them "with
 #: diurnally varying emissions" (Dowell et al. 2022, Wea. Forecasting 37,
-#: doi:10.1175/WAF-D-21-0151.1, section 3g).  Here: each cell's mean hourly
-#: emission and FRP over the hours of the trailing 24 h it burned in (the
-#: newest hour posted by the start included, so a fire hours old already
-#: emits), times a prescribed diurnal curve (:func:`diurnal_factor`).
+#: doi:10.1175/WAF-D-21-0151.1, section 3g).  Here: each cell's emission and
+#: FRP summed over the trailing 24 h (the newest hour posted by the start
+#: included, so a fire hours old already emits), divided by what the
+#: prescribed diurnal curve (:func:`diurnal_factor`) adds up to over the
+#: hours since the cell was first seen burning, and by no less than the
+#: number of those hours, times that curve.  The curve has mean one over a
+#: day, so a run puts out in a day the mass a cell gave off in the last day.
+#: The mean over only the hours a cell burned in, which stood here before,
+#: put 2 to 7 times that mass in the air: a cell seen burning in 3 of 24
+#: hours was made to burn through all 24 at those 3 hours' mean.
 TRAILING_MODE = "trailing_24h_dcycle"
 
 #: Retired timings, each with the concrete breakage that retired it.
@@ -136,8 +142,8 @@ def trailing_window(start, available_hours, latency_s):
     hour available at the start through that hour.  The newest is the hour
     whose start lies ``latency_s`` (the source row's posting latency) before
     the forecast start, so a hindcast reads only what a real-time run would
-    have had.  Missing hours inside the window are gaps, not refusals (a
-    fire's mean is over the hours it was seen); an empty window is refused
+    have had.  Missing hours inside the window are gaps, not refusals (they
+    add neither mass nor hours); an empty window is refused
     by name, because a run with no fire hours would claim smoke it cannot
     emit."""
     if start.tzinfo is None:
@@ -186,11 +192,20 @@ def diurnal_factor(xp, longitude_deg, when):
 def trailing_planes(ctx, frames, source, field, frp_field, valid):
     """``(mass, frp)`` of the valid hour under :data:`TRAILING_MODE`, on the device.
 
-    The trailing window's per-cell means are formed once per run (cupy, on
-    the frames ``frames.at`` returns): a cell's mean over the window hours in
-    which its source mass is positive, for mass and for FRP alike, zero where
-    it never burned.  Each hour multiplies them by :func:`diurnal_factor` at
-    the hour's midpoint.
+    The trailing window's per-cell amplitudes are formed once per run (cupy,
+    on the frames ``frames.at`` returns), for mass and for FRP alike: the sum
+    over the window divided by the larger of two numbers taken over the
+    posted hours from the cell's first burning hour on, the sum of
+    :func:`diurnal_factor` and the count of hours.  Zero where it never
+    burned.  Each hour multiplies them by :func:`diurnal_factor` at the
+    hour's midpoint.
+
+    A fire seen through the whole window gets its day's total over 24: the
+    run gives off in a day what the source saw in a day.  A fire a few hours
+    old gets the amplitude that gives back what was seen since it appeared.
+    The count of hours is the lower bound because the curve is near 0.15 at
+    night: divided by that alone, a fire first seen at night would be made
+    to burn 25 times as hard the next afternoon.
     """
     import cupy as cp
     chem = ctx.state.chem
@@ -218,20 +233,24 @@ def trailing_planes(ctx, frames, source, field, frp_field, valid):
             cache = chem.fire_trailing = {"key": key, "hours": (), "mass": zero,
                                           "frp": zero, "absent": reason}
             hours = None
-        mass_sum = frp_sum = count = None
+        mass_sum = frp_sum = weight = age = None
         for hour in hours or ():
+            share = diurnal_factor(cp, ctx.met("xlong"), hour + timedelta(minutes=30))
             mass = cp.asarray(frames.at(source.name, field, hour), dtype=cp.float32)
             power = cp.asarray(frames.at(source.name, frp_field, hour), dtype=cp.float32)
             burning = mass > 0
             if mass_sum is None:
                 mass_sum = cp.zeros(mass.shape, cp.float64)
                 frp_sum = cp.zeros(mass.shape, cp.float64)
-                count = cp.zeros(mass.shape, cp.int32)
+                weight = cp.zeros(mass.shape, cp.float32)
+                age = cp.zeros(mass.shape, cp.float32)
             mass_sum += cp.where(burning, mass, 0)
             frp_sum += cp.where(burning, cp.maximum(power, 0), 0)
-            count += burning
+            started = burning | (age > 0)
+            age += started
+            weight += cp.where(started, share, 0)
         if hours is not None:
-            seen = cp.maximum(count, 1)
+            seen = cp.maximum(cp.maximum(weight, age), 1)
             cache = chem.fire_trailing = {
                 "key": key, "hours": hours,
                 "mass": (mass_sum / seen).astype(cp.float32),
@@ -352,8 +371,15 @@ def _prep(ctx, hour, kernel, method=None):
          np.int32(nz),np.int32(nx*ny),np.int32(hour),np.int32(method)))
 
 
-def plume_inputs(ctx, ktau):
+def plume_inputs(ctx, ktau, dt=0.0):
     """The plume call's inputs, as GSL's wrapper forms them (rrfs_smoke_wrapper.F90:448-457).
+
+    The plume call falls on the last step before its hour
+    (:func:`woof.core.chem_plumerise_cache.plume_call_due`) and its bounds
+    serve the hour that follows, so the fire is read at that step's end:
+    ``ctx.clock.curr_secs`` is the step's start.  Read there, every hour ran
+    on the plume of the fire power an hour before.  Strict numerics keeps
+    GSL's own reading, the input of the step the call falls in.
 
     ``frp_inst`` is the fire source hour's FRP (the hour ``fire_emission_mode``
     selects, MW) in W (conv_frp = 1e6, :735) times the fire's current
@@ -374,7 +400,10 @@ def plume_inputs(ctx, ktau):
     start_carry(ctx,ktau)
     mode=getattr(ctx.cfg,"fire_emission_mode",TRAILING_MODE)
     start=frames.reference_time
-    valid=start+timedelta(seconds=ctx.clock.curr_secs)
+    from woof.core.chem_plumerise_cache import CLOCK_SLACK_S
+    from woof.core.regional_speed import strict_requested
+    ahead=0.0 if strict_requested() else float(dt)+CLOCK_SLACK_S
+    valid=start+timedelta(seconds=ctx.clock.curr_secs+ahead)
     power=None; emission=None
     for row in rows(ctx.table):
         for ref in row.emissions:
@@ -393,7 +422,14 @@ def plume_inputs(ctx, ktau):
             if mode==TRAILING_MODE:
                 flux,frp,_hour=trailing_planes(ctx,frames,source,ref["field"],metadata["frp"],valid)
             else:
-                hours=select_frames(mode,valid,frames.available_hours(source.name,ref["field"]))
+                posted=frames.available_hours(source.name,ref["field"])
+                try:
+                    hours=select_frames(mode,valid,posted)
+                except FileNotFoundError:
+                    # A run may end with the newest hour posted; its last plume call then keeps that hour's fire.
+                    if not ahead:
+                        raise
+                    hours=select_frames(mode,start+timedelta(seconds=ctx.clock.curr_secs),posted)
                 frp=cp.asarray(frames.at(source.name,metadata["frp"],hours[0]),dtype=cp.float32)
                 flux=cp.asarray(frames.at(source.name,ref["field"],hours[0]),dtype=cp.float32)
             emission=flux if emission is None else cp.maximum(emission,flux)

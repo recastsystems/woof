@@ -164,3 +164,48 @@ def test_preflight_prices_gfl_lane_scratch_not_gfdrv_tiles():
     sms = MEASURED_LOCAL_MEMORY_PROFILE.multiprocessor_count
     assert gf_column_workspace_bytes(exp("gfl_873b414")) == scratch_bytes(49, 22500, sms)
     assert gf_column_workspace_bytes(exp("wrf_461")) != scratch_bytes(49, 22500, sms)
+
+
+@pytest.mark.parametrize("sides,rows,columns", [
+    ({"specified": True}, 4, 4), ({"nested": True}, 4, 4), ({"open_x": True}, 0, 4), ({}, 0, 0)])
+def test_the_boundary_zone_does_not_convect(monkeypatch, sides, rows, columns):
+    """The boundary zone is refilled from the driving model every step, and the scheme rained on it without end."""
+    from types import SimpleNamespace
+
+    from woof import numerics, wrf_exact
+    from woof.core.gfl import convecting_columns
+
+    cfg = SimpleNamespace(**{"specified": False, "nested": False, "open_x": False, "open_y": False, **sides})
+    monkeypatch.setattr(wrf_exact, "ENABLED", False)
+    monkeypatch.setattr(numerics, "peek", lambda: "fast")     # the band is the fast numerics' own; the battery is strict
+    inside = convecting_columns(cfg, 20, 30)
+    if not rows and not columns:
+        assert inside is None
+    else:
+        assert inside.sum() == (20 - 2 * rows) * (30 - 2 * columns)
+        assert inside[rows:20 - rows, columns:30 - columns].all()
+    assert convecting_columns(cfg, 1, 5000) is None, "a batch of columns has no sides"
+    monkeypatch.setattr(wrf_exact, "ENABLED", True)
+    assert convecting_columns(cfg, 20, 30) is None, "strict matching is WRF v4.8.0's own"
+
+
+@pytest.mark.parametrize("sides", [{"specified": True}, {"nested": True}, {"open_x": True, "open_y": True}])
+def test_strict_numerics_convects_in_every_column_as_wrf_480_gfl_does(monkeypatch, sides):
+    """GPUWM_NUMERICS=strict computes what wrf.exe computes for the same namelist.
+
+    WRF v4.8.0's Grell-Freitas-Li (cu_physics = 3, Registry.EM_COMMON gflscheme) loops over every column of the tile
+    up to min(ite,ide-1) and min(jte,jde-1) (phys/GFL/WRF/module_cu_gfl_wrf.F90 itf, jtf and j_loop), with no
+    four-cell band; the band is GFDRV, G3 and GD's (phys/module_cu_gd.F ibeg = ids+4).  Breakage this prevents: a
+    strict run of a cu_physics = 3 namelist left the outer four rows without the convection wrf.exe computes there.
+    """
+    from types import SimpleNamespace
+
+    from woof import numerics, wrf_exact
+    from woof.core.gfl import convecting_columns
+
+    cfg = SimpleNamespace(**{"specified": False, "nested": False, "open_x": False, "open_y": False, **sides})
+    monkeypatch.setattr(wrf_exact, "ENABLED", False)
+    monkeypatch.setattr(numerics, "peek", lambda: "strict")
+    assert convecting_columns(cfg, 20, 30) is None
+    monkeypatch.setattr(numerics, "peek", lambda: "fast")
+    assert convecting_columns(cfg, 20, 30) is not None, "the fast numerics keep the band"

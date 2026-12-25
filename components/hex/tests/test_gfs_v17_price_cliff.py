@@ -59,7 +59,7 @@ def test_the_price_rises_smoothly_across_the_60_km_shape():
             assert slope <= (ask(hi) - ask(lo)) / (hi - lo) + 1e-9, (c0, c1, slope)
     # the step that was: 276 columns more than the shape that completed on a 32 GB card
     assert prices[2] - prices[1] <= measured_run_slope() * 276
-    assert prices[2] == pytest.approx(31_631.7, abs=0.1) and prices[2] < IDLE_5090_FREE_MIB
+    assert prices[2] == pytest.approx(31_631.7 - 2_723.0, abs=0.1) and prices[2] < IDLE_5090_FREE_MIB
 
 
 @pytest.mark.parametrize("suite, levels", [(KEY, 55), ("gfs_v17", 127)])
@@ -91,7 +91,7 @@ def test_a_floor_a_completed_run_contradicts_is_not_a_point_of_the_curve():
 
 def test_the_measured_shapes_keep_their_asks():
     assert ask(40_962) == pytest.approx(13_112.0, abs=0.05)
-    assert ask(163_842) == pytest.approx(31_600.0, abs=0.05)
+    assert ask(163_842) == pytest.approx(31_600.0 - 2_723.0, abs=0.05)   # less the scratch woof.hex.physics_scratch leaves
     assert ask(655_362) == pytest.approx(87_997.0, abs=0.05)
     assert ask(163_842, "gfs_v17") == pytest.approx(47_558.8, abs=0.1)
     assert ask(40_962, "gfs_v17", 127) == pytest.approx(31_600.0, abs=0.05)
@@ -131,3 +131,12 @@ def test_the_plan_asks_what_the_door_asks_and_the_smallest_30_km_region_fits_a_3
         fit = card_fit.predict(cells, card=card, levels=55, dt_seconds=180, hours=1, suite="gfs_v17")
         assert fit["required_free_mib"] == pytest.approx(ask(cells), abs=0.01), cells
     assert card_fit.predict(164_118, card=card, levels=55, dt_seconds=180, hours=1, suite="gfs_v17")["fits"]
+
+
+def test_meshes_under_120_km_are_priced_by_their_cells():
+    """A 240 km globe held 6,930 MiB (6 h, 21 Dec 2026); a 13,194-cell mesh was asked 120 km's 13,112 MiB and refused
+    on a 10 GB card."""
+    ask = {cells: A.arwen_suite_floor_bytes(cells, 55, KEY) / MIB for cells in (10_242, 13_194, 25_000, 40_962)}
+    assert ask[10_242] < 8_000 and ask[13_194] < 9_000 < 10_240
+    assert ask[10_242] < ask[13_194] < ask[25_000] < ask[40_962]
+    assert abs(ask[40_962] - 13_112) <= 1

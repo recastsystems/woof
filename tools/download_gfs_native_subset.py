@@ -65,6 +65,36 @@ PRESSURE_FIELDS = ("HGT", "TMP", "RH", "UGRD", "VGRD")
 SINGLE_LEVEL_RECORD_COUNT = 19
 
 
+#: The five hydrometeor mixing ratios GFS writes, by ``.idx`` name, and the
+#: isobaric levels it writes them on: 50 to 1000 hPa without 70 hPa (the live
+#: index of 2026-12-18 12Z, f000 and f003).  The preparation starts the run's
+#: cloud and rain from them and carries them on its edges.
+HYDROMETEOR_FIELDS = ("CLMR", "ICMR", "RWMR", "SNMR", "GRLE")
+HYDROMETEOR_LEVELS_HPA = (50,) + PRESSURE_LEVELS_HPA
+#: GFS's sea-ice thickness, at the surface: the sea ice of a start is that thick.
+ICE_THICKNESS_FIELD = "ICETK"
+#: The water on its plants' leaves, at the surface: the leaves of a start hold it.
+LEAF_WATER_FIELD = "CNWAT"
+
+
+def companion_record_levels(model: str = "gfs") -> dict[str, set[str]]:
+    """``{VAR: {LEVEL, ...}}`` a preparation reads beside the declared fields.
+
+    GDAS prepares through its packaged mapping, whose own table names them
+    (:func:`woof.fetch.mapped_record_levels`; nothing when it cannot be
+    named in an index, and the preparation names what it lacks).  GFS decodes
+    through ``gfs_grib2_bridge``, which has no mapping to read them from.
+    """
+
+    if model == "gfs":
+        return {**{name: {f"{level:g} mb" for level in HYDROMETEOR_LEVELS_HPA}
+                   for name in HYDROMETEOR_FIELDS},
+                **{name: {"surface"} for name in (ICE_THICKNESS_FIELD, LEAF_WATER_FIELD)}}
+    from woof.fetch import mapped_record_levels
+
+    return mapped_record_levels(model) or {}
+
+
 class TopPressureUnavailable(ValueError):
     """The requested model top is above everything the product carries.
 
@@ -181,27 +211,25 @@ def declared_variables(model: str = "gfs") -> tuple[str, ...]:
 def nomads_variables(model: str = "gfs") -> tuple[str, ...]:
     """Every variable a ``model`` crop asks the grib-filter for.
 
-    The declared variables, then every variable the source's packaged
-    mapping binds that they do not name, read from the mapping table
-    itself (:func:`woof.fetch.mapped_record_levels`).  GDAS prepares
+    The declared variables, then every variable the preparation reads
+    that they do not name (:func:`companion_record_levels`).  GDAS prepares
     through its packaged mapping, which requires the five hydrometeor
     mixing ratios since 2.9.9; a crop without CLMR/ICMR/RWMR/SNMR/GRLE was
     refused at prepare ("mapped frame ... lacks required fields
     ['cloud_ice_mixing_ratio', ...]", 2026-10-29).  GFS decodes
-    through ``gfs_grib2_bridge`` and binds no mapping, so its request is
-    the declared one.  The mapping's variables are ``.idx`` names; the
+    through ``gfs_grib2_bridge``, which reads the same five
+    and the sea-ice thickness and leaf water beside the declared ones.  The variables are ``.idx`` names; the
     filter spells cloud mixing ratio ``CLWMR`` where the index says
     ``CLMR`` (:data:`woof.fetch_bars.FILTER_TO_IDX_NAMES`).  A mapping
     that cannot be named in an index adds nothing here, and the
     preparation names what it lacks.
     """
 
-    from woof.fetch import mapped_record_levels
     from woof.fetch_bars import filter_variable
 
     declared = declared_variables(model)
-    mapped = mapped_record_levels(model) or {}
-    extra = tuple(filter_variable(name) for name in sorted(mapped))
+    extra = tuple(filter_variable(name)
+                  for name in sorted(companion_record_levels(model)))
     return declared + tuple(name for name in extra if name not in declared)
 
 
@@ -240,10 +268,10 @@ def _forecast_hours(raw: str) -> tuple[int, ...]:
 #:
 #: GDAS is the GFS assimilation cycle's own output: the *same*
 #: ``pgrb2.0p25`` container -- 0.25-degree regular lat/lon, the same
-#: variable and level codes, the same 124-record census under this
+#: variable and level codes, the same record census under this
 #: selector, the same originating centre and table versions -- published
 #: under a different directory and grib-filter script.  Verified against
-#: a live cycle: 124 records, scan 0x40, DRT 5.0, shape 6, centre 7,
+#: a live cycle: scan 0x40, DRT 5.0, shape 6, centre 7,
 #: master table 2, local table 1, PDT 4.0, generating process 81.  Only
 #: the naming and the forecast horizon differ, so the certified GFS
 #: mapping, bridge and front door serve it unchanged.
@@ -271,8 +299,9 @@ def nomads_query(
         model: str = "gfs",
         pressure_levels_hpa: tuple[float, ...] = PRESSURE_LEVELS_HPA,
 ) -> str:
-    if not 0.0 <= left_lon < right_lon <= 360.0:
-        raise ValueError("GFS subset longitudes must increase within [0, 360]")
+    # A box over 0 degrees has a signed west edge (fetch.Area.as_nomads): leftlon=-5&rightlon=5.
+    if not (-180.0 <= left_lon < right_lon <= 360.0 and right_lon - left_lon <= 360.0):
+        raise ValueError("GFS subset longitudes must increase within [-180, 360] and span at most 360")
     if not -90.0 <= bottom_lat < top_lat <= 90.0:
         raise ValueError("GFS subset latitudes must increase within [-90, 90]")
     try:

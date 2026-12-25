@@ -389,6 +389,32 @@ def test_mid_tree_move_regrounds_every_descendant_by_the_exact_ratio():
         "statics": "rebuilt (test)"}
 
 
+@pytest.mark.parametrize("staging", ["host", "device"])
+def test_a_two_way_mid_tree_move_is_not_refused_for_its_nests_base(staging):
+    """Two-way feedback puts the inner nest's base under its footprint.
+
+    The mover then no longer holds the base it was prepared with there, and
+    the donor check, which compares prepared bases, stopped the forecast at
+    the mover's first move.
+    """
+    from woof.state_serialization_contract import retain_feedback_setup
+
+    parent_plane, _parent, child = _cpu_tree()
+    _grandchild(child, ratio=3, nx=30, ny=30, ips=6, jps=6)
+    retain_feedback_setup(child.state, {"pb": child.state.pb})
+    child.state.pb = child.state.pb.copy()
+    child.state.pb[6:14, 6:14] += np.float32(37.0)
+    receipt = relocate_child(
+        child, i_parent_start=int(child.cfg.i_parent_start) + 1,
+        j_parent_start=int(child.cfg.j_parent_start),
+        initializer=_initializer(parent_plane),
+        static_provenance="footprint-parametric synthetic statics (test)",
+        state_digest=lambda _s: "digest", staging=staging,
+        reground_descendant=lambda **_kwargs: {"statics": "rebuilt (test)"})
+    assert receipt["donor_alignment"]["pass"] is True
+    assert receipt["donor_alignment"]["fields"]["pb"]["compared_cells"] > 0
+
+
 def test_leaf_move_receipt_carries_no_descendants_key():
     """A leaf receipt is byte-identical to the pre-mid-tree shape."""
     parent_plane, _parent, child = _cpu_tree()
@@ -786,7 +812,7 @@ def test_gpu_scheduled_move_executes_inside_a_run(tmp_path):
     runner = RelocationRunner.from_experiment(
         exp, schedule=model.schedule,
         on_child_built=_child_preparer(exp.start_time),
-        receipts_path=tmp_path / "relocation.json")
+        staging="host", receipts_path=tmp_path / "relocation.json")
 
     execution = execute_experiment(model, relocation_runner=runner)
 
@@ -922,3 +948,44 @@ def test_parent_land_reads_the_statics_a_moved_parent_stands_on(monkeypatch):
     orphan = SimpleNamespace(cfg=SimpleNamespace(grid_id=9))
     with pytest.raises(RelocationRefusal, match="no statics on record"):
         preparer._parent_land(child_dc, orphan, {"LU_INDEX": np.ones((6, 6))})
+
+
+class _CardArray:
+    """A stand-in device array: only its size and ownership are read."""
+
+    __cuda_array_interface__ = {}
+    base = None
+
+    def __init__(self, nbytes):
+        self.nbytes = int(nbytes)
+
+
+def test_a_move_stays_on_the_card_when_it_holds_a_second_copy():
+    """Every move copied the child to the host and back, room or not (item 282)."""
+    from woof.core.nest_relocation import (SECOND_COPY_HEADROOM_BYTES,
+                                            choose_staging)
+
+    state = SimpleNamespace(u=_CardArray(2**30), v=_CardArray(2**30),
+                            physics=SimpleNamespace(work=_CardArray(2**29)),
+                            host=np.zeros(4))
+    need = int(2.5 * 2**30 * 1.5) + SECOND_COPY_HEADROOM_BYTES
+    mode, price = choose_staging(state, free_bytes=need)
+    assert (mode, price["second_copy_bytes"]) == ("device", need)
+    assert choose_staging(state, free_bytes=need - 1)[0] == "host"
+
+
+def test_auto_staging_moves_on_the_card_and_matches_the_host_road(monkeypatch):
+    import woof.core.nest_relocation as relocation
+
+    monkeypatch.setattr(relocation, "choose_staging",
+                        lambda state, **_: ("device", {"chosen": "device"}))
+    parent_plane, _parent, auto_child = _cpu_tree()
+    auto = _relocate(auto_child, parent_plane, staging="auto", di=1)
+    parent_plane, _parent, host_child = _cpu_tree()
+    _relocate(host_child, parent_plane, staging="host", di=1)
+    assert auto["staging"]["mode"] == "device"
+    assert auto["staging"]["auto"] == {"chosen": "device"}
+    assert "released_after_move" in auto["staging"]
+    for name in _FIELDS + ("pb",) + _SEEDS:
+        assert np.array_equal(getattr(auto_child.state, name).view(np.uint32),
+                              getattr(host_child.state, name).view(np.uint32)), name

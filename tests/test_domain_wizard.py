@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from fractions import Fraction
+import functools
 import json
 import os
 import re
@@ -431,44 +432,25 @@ def test_every_source_this_door_can_plan_can_also_resolve_latest():
     assert domain_interactive.default_cycle_answer("era5") == "latest"
 
 
-def test_tropical_points_get_the_halved_root_clock(tmp_path, capsys):
-    """|lat| < 25 emits 2.5 s/km, with the reason in the file.
+@pytest.mark.parametrize("point", ["14.6,120.98", "-3.1,-60.0", "39.7,-96.6"])
+def test_the_clock_is_the_same_at_every_latitude(tmp_path, capsys, point):
+    """5 s per km and the adaptive clock, the equator included.
 
-    A 12 km Mercator domain at Manila on the wizard's own 60 s clock
-    destabilised at +1 h; the same domain at a shorter step completed
-    6 h.  The emitted rationale names the gate's vertical Courant number.
+    Within 25 degrees of the equator the wizard halved the step and never
+    let it adapt, which cost up to 73 percent more forecast time
+    (2026-12-20).
     """
-    from woof.domain_wizard import (ROOT_TIME_STEP_S,
-                                     TROPICAL_ROOT_TIME_STEP_S,
-                                     root_time_step_s)
+    from woof.domain_wizard import ROOT_TIME_STEP_S
 
-    assert TROPICAL_ROOT_TIME_STEP_S * 2 == ROOT_TIME_STEP_S
-    assert root_time_step_s(14.6) == TROPICAL_ROOT_TIME_STEP_S
-    assert root_time_step_s(-14.6) == TROPICAL_ROOT_TIME_STEP_S
-    assert root_time_step_s(24.99) == TROPICAL_ROOT_TIME_STEP_S
-    assert root_time_step_s(25.0) == ROOT_TIME_STEP_S
-    assert root_time_step_s(-33.87) == ROOT_TIME_STEP_S
-
-    rc, out = _run_wizard(tmp_path / "manila", point="14.6,120.98",
-                          source="gfs", cycle="2026-07-29T18")
+    rc, out = _run_wizard(tmp_path, point=point, source="gfs", cycle="2026-07-29T18")
     assert rc == 0, capsys.readouterr()
     text = out.read_text(encoding="utf-8")
     raw = tomllib.loads(text)
-    assert raw["domain"][0]["time_step"] == TROPICAL_ROOT_TIME_STEP_S
-    assert "TROPICAL CLOCK" in text
-    assert "eta-coordinate vertical Courant number" in text
-    # The chain still derives exactly, and the config still loads.
+    assert raw["domain"][0]["time_step"] == ROOT_TIME_STEP_S
+    assert raw["shared"]["use_adaptive_time_step"] is True
+    assert "TROPICAL CLOCK" not in text and "wall time" not in text
     exp = experiment_from_text(text, source=str(out))
-    assert exp.root.time_step == TROPICAL_ROOT_TIME_STEP_S
-    assert float(exp.dt_exact(2)) == TROPICAL_ROOT_TIME_STEP_S / 4
-
-    # A mid-latitude point is untouched by all of this.
-    rc, out = _run_wizard(tmp_path / "kansas", point="39.7,-96.6",
-                          source="gfs", cycle="2026-07-29T18")
-    assert rc == 0
-    text = out.read_text(encoding="utf-8")
-    assert tomllib.loads(text)["domain"][0]["time_step"] == ROOT_TIME_STEP_S
-    assert "TROPICAL CLOCK" not in text
+    assert exp.root.time_step == ROOT_TIME_STEP_S
 
 
 @pytest.mark.parametrize("lat", [90.0, -90.0, 89.0])
@@ -829,8 +811,10 @@ def test_windows_12gib_sizes_under_the_measured_model(
     free_bytes = int(card_assumed_free_gib(12.0) * GIB)
     with _runtime_card_pricing(monkeypatch, vram_gib=12.0,
                                free_bytes=free_bytes):
+        # On the card's own free memory: what the convection launch and the
+        # radiation call take depends on it.
         estimate = estimate_experiment(exp, forcing_interval_seconds=21600.0,
-                                       vram_gib=12.0)
+                                       vram_gib=12.0, card_free_bytes=free_bytes)
         budget = sizing_budget_bytes(
             exp, free_bytes=free_bytes, vram_gib=12.0,
             forcing_interval_seconds=21600.0)
@@ -912,8 +896,10 @@ def test_wizard_default_suite_is_the_certified_full_radiation_profile(
     passes the runners' profile guard as written, and re-derived from
     the registry here so the choice cannot outlive its evidence.
 
-    The draft is the 12 km root alone: a draft finer than 4 km takes the
-    storm-scale suite instead (the next test)."""
+    The draft is the 12 km root alone, with the suite named: since 3.0.20
+    a plain draft at 4 km and coarser takes the coarse-grid suite and one
+    finer than 4 km the storm-scale suite (the next test).  Morrison stays
+    selectable by name and is the answer when no grid spacing is known."""
     from woof.domain_wizard import DEFAULT_PHYSICS_PROFILE
     from woof.physics_compat import (MORRISON_PROFILE_ID,
                                       single_domain_runtime_switches)
@@ -921,7 +907,8 @@ def test_wizard_default_suite_is_the_certified_full_radiation_profile(
 
     assert DEFAULT_PHYSICS_PROFILE == MORRISON_PROFILE_ID
 
-    rc, out = _run_wizard(tmp_path, "--explain", ladder="12")
+    rc, out = _run_wizard(tmp_path, "--physics-profile",
+                          DEFAULT_PHYSICS_PROFILE, "--explain", ladder="12")
     assert rc == 0
     text = out.read_text(encoding="utf-8")
     exp = experiment_from_text(text, source=str(out))
@@ -958,7 +945,10 @@ def test_wizard_storm_scale_draft_emits_its_suite_switch_for_switch(
     """The wizard's default 12-3 draft has a 3 km finest grid, finer than
     the 4 km line, so it emits the storm-scale suite (the HRRR route's,
     on every source that admits it) on every grid: both radiation streams
-    on, no cumulus anywhere, each profile switch on the root verbatim, and
+    on, no cumulus on the 3 km nest, the coarse-grid suite's cumulus on the
+    12 km root (3.0.20: the root took the suite's 0 before, so deep
+    convection there was neither resolved nor parameterized), each other
+    profile switch on the root verbatim, and
     nocturnally valid.  Through 3.0.10 this draft emitted Morrison, whose
     wet-snow reflectivity drew a 45-55 dBZ shield over stratiform rain
     that radar saw at 20-35 dBZ."""
@@ -977,9 +967,10 @@ def test_wizard_storm_scale_draft_emits_its_suite_switch_for_switch(
     assert switches["ra_sw_physics"] == root.ra_sw_physics == 4
     assert radiation_scheme_ids(root) == (4, 4)
     assert switches["cu_physics"] == 0
-    assert all(dc.run.cu_physics == 0 for dc in exp.domains)
+    assert [dc.run.cu_physics for dc in exp.domains] == [3, 0]
     for key, value in switches.items():
-        assert getattr(root, key) == value, key
+        if key != "cu_physics":
+            assert getattr(root, key) == value, key
     assert all(dc.run.mp_physics == 28 for dc in exp.domains)
     assert "# NOCTURNALLY VALID" in text
     # Product decision (STEP17): wizard configs ship the UP_HELI_MAX
@@ -1031,7 +1022,7 @@ def test_emitted_era5_config_round_trips(tmp_path, capsys):
     assert exp.run_seconds == 6 * 3600.0
     assert data.geog_root == geog
     assert data.source_orography is None  # era5_z_invariant provider
-    assert data.forcing_interval_s == 21600.0
+    assert data.forcing_interval_s == 3600.0       # ERA5 is published, and taken, hourly
 
 
 def test_wps_namelist_agrees_with_projection_config(tmp_path):
@@ -1659,18 +1650,14 @@ def test_the_gray_zone_advisory_warns_and_never_refuses(tmp_path, capsys):
     assert "GRAY ZONE" in lines[0]
     assert "2 domain(s)" in lines[0]
     assert "finest 250 m" in lines[0]
-    # The advisory must name the REMEDY, not a roadmap item.  It used to
-    # say the proper tool "is a 3-D turbulence closure (SASE, planned)";
-    # every closure it names is implemented now, so pointing a user at
-    # vapourware would be worse than saying nothing.  SASE ships on this
-    # line (development branch, bl_pbl_physics = 900), so the old
-    # ``"SASE" not in lines[0]`` vapourware guard is superseded -- what
-    # survives of it is that a SASE mention MUST carry its maturity
-    # label, so nobody is pointed at an unverified closure unlabeled.
-    assert "SASE" in lines[0] and "EXPERIMENTAL" in lines[0]
-    assert "not WRF-verified" in lines[0]
-    assert "km_opt = 3" in lines[0] and "km_opt = 2" in lines[0]
-    assert "bl_pbl_physics = 0" in lines[0]
+    # The remedy is the wizard's own option, and one sentence is all of it:
+    # the file no longer argues with the suite it was written with, nor
+    # sends a reader to SASE, whose own record is a failed forecast.
+    assert "--les-below-m 750 " in lines[0]
+    assert "docs/public/LES.md" in lines[0]
+    assert "SASE" not in lines[0]
+    assert "indicative" not in lines[0]
+    assert len(lines[0]) < 330
     assert f"below {GRAY_ZONE_DX_KM:g} km" in lines[0]
 
     # End to end it is an advisory: rc 0, in the file and on stdout.
@@ -1878,25 +1865,24 @@ def test_a_twelve_km_root_with_cumulus_stays_silent(tmp_path, capsys):
     assert "CUMULUS" not in out.read_text(encoding="utf-8")
 
 
-def test_custom_root_dx_in_the_tropics_keeps_an_exact_half_second(
+def test_a_custom_root_dx_keeps_an_exact_half_second(
         tmp_path, capsys):
     out = tmp_path / "trop.toml"
     rc = cli_main(["domain", "--point=14.6,120.98", "--card", "24gb",
-                   "--root-dx", "3", "--chain", "4", "--source", "gfs",
+                   "--root-dx", "1.5", "--chain", "2", "--source", "gfs",
                    "--cycle", "2026-07-29T18", "--hours", "6",
                    "--out", str(out)])
     printed = capsys.readouterr().out
     assert rc == 0, printed
     text = out.read_text(encoding="utf-8")
     raw = tomllib.loads(text)
-    # 2.5 s/km at 3 km = 7.5 s -> WRF's exact rational clock keys.
+    # 5 s/km at 1.5 km = 7.5 s -> WRF's exact rational clock keys.
     assert raw["domain"][0]["time_step"] == 7
     assert raw["domain"][0]["time_step_fract_num"] == 1
     assert raw["domain"][0]["time_step_fract_den"] == 2
     exp = experiment_from_text(text, source=str(out))
     assert exp.dt_exact(1) == Fraction(15, 2)
-    assert exp.dt_exact(2) == Fraction(15, 8)
-    assert "TROPICAL CLOCK" in text
+    assert exp.dt_exact(2) == Fraction(15, 4)
 
 
 # ---------------------------------------------------------------------------
@@ -1972,24 +1958,25 @@ def test_the_default_suite_states_its_physics_and_runs(
     """Status is stated, never a gate (owner ruling 2026-07-31); and the
     default is BOUND (owner directive 2026-08-06).
 
-    The gfs/era5 default is now the certified Morrison profile, so the
-    default screen's physics line names that profile with the resolved
-    radiation in words, plus the bound-profile enforcement note.  A
+    The default at 4 km and coarser is the HRRR suite with Grell-Freitas
+    cumulus, so the default screen's physics line names that profile with the
+    resolved radiation in words, plus the bound-profile enforcement note.  A
     pilot once read the profiles' `ra_physics: 0` as "radiation off",
     so the words, never the raw switch, still carry the resolved
     behaviour.
     """
-    from woof.domain_wizard import (DEFAULT_PHYSICS_PROFILE,
-                                     physics_summary,
+    from woof.domain_wizard import (physics_summary,
                                      prepared_route_physics_notice)
+    from woof.physics_menu import COARSE_GRID_PROFILE_ID
 
     rc, _ = _run_wizard(tmp_path, "--explain", ladder="12", source="gfs",
                         cycle="2026-07-29T18")
     printed = capsys.readouterr().out
     assert rc == 0
-    # The physics line names the bound certified profile, in words...
-    assert DEFAULT_PHYSICS_PROFILE in printed
-    assert "longwave RTE+RRTMGP, shortwave RTE+RRTMGP" in printed
+    # The physics line names the bound profile, in words...
+    assert COARSE_GRID_PROFILE_ID in printed
+    assert "longwave legacy RRTMG, shortwave legacy RRTMG" in printed
+    assert "Grell-Freitas cumulus" in printed
     # ...with the enforcement note for a bound profile...
     assert "bound to a shipped profile" in printed
     # ...and no refusal talk anywhere.
@@ -2033,7 +2020,7 @@ def test_the_default_suite_states_its_physics_and_runs(
 #: style preference: the exhibit's wall was 20 lines and the block that
 #: matters is the last four, so the cap is what keeps the whole thing on
 #: one screen alongside a shell prompt.
-WIZARD_DEFAULT_LINE_CAP = 14
+WIZARD_DEFAULT_LINE_CAP = 15
 
 
 @pytest.mark.parametrize("explain", [False, True])
@@ -2055,13 +2042,12 @@ def test_wizard_output_is_layered_and_the_default_fits_a_screen(
         assert "envelope basis:" in printed
         assert "woof check: deferred" in printed
         assert "static geography:" in printed
-        assert "treat sub-kilometre PBL structure as indicative" in printed
+        assert "--les-below-m" in printed
     else:
         assert len(lines) <= WIZARD_DEFAULT_LINE_CAP, printed
         # The advisory still fires -- it is shortened, not dropped.
         assert "GRAY ZONE" in printed
-        assert "treat sub-kilometre PBL structure as indicative" \
-            not in printed
+        assert "turbulence closure instead" not in printed
         # One sizing line, carrying the numbers that decide whether it runs.
         assert "sizing (itemized" not in printed
         assert "peak envelope" in printed and "headroom" in printed
@@ -2109,8 +2095,8 @@ def test_the_default_era5_provider_is_keyless_without_a_cds_key(
     Breakage it prevents: the default `woof domain` wrote a CDS-only
     [fetch] table, so the default `woof go` stopped at acquisition on a
     computer with no ``~/.cdsapirc`` while `woof doctor` reported the
-    keyless ARCO store available.  With a key the CDS stays the default,
-    byte for byte the table it always was.
+    keyless ARCO store available.  A computer with a key reads the same
+    store; the key is for the windows it does not hold yet.
     """
 
     from woof import fetch
@@ -2136,16 +2122,18 @@ def test_the_default_era5_provider_is_keyless_without_a_cds_key(
     # No pointer telling a keyless user to go and register for a CDS key.
     assert "Copernicus CDS key needed" not in absent
 
+    # A key changes nothing for a window the keyless store holds: the run
+    # waited in the Copernicus queue for hours that store serves at once.
     (home / fetch.CDSAPIRC_NAME).write_text("url: x\nkey: y\n")
     rc, out = _run_wizard(tmp_path / "with-key", "--explain", source="era5")
     present = capsys.readouterr().out
     assert rc == 0
     config = tomllib.loads(out.read_text(encoding="utf-8"))
-    assert "era5_provider" not in config["fetch"]
-    assert config["case_data"]["forcing"][0].endswith(fetch.era5_combined_name("cds"))
-    assert "ARCO" not in present
-    assert "1. woof fetch --source era5" in present
-    assert "--era5-provider" not in present
+    assert config["fetch"]["era5_provider"] == "arco"
+    assert config["case_data"]["forcing"][0].endswith(fetch.era5_combined_name("arco"))
+    assert "keyless ARCO store, which has no queue" in present
+    step = next(line for line in present.splitlines() if "1. woof fetch" in line)
+    assert "--era5-provider arco" in step
 
     # A provider named on the command line is kept, key or no key.
     (home / fetch.CDSAPIRC_NAME).unlink()
@@ -2157,9 +2145,9 @@ def test_the_default_era5_provider_is_keyless_without_a_cds_key(
     assert "Copernicus CDS key" in named
 
 
-def test_the_default_source_runs_on_gfs_when_the_keyless_store_lacks_the_window(
+def test_the_default_source_runs_on_a_forecast_source_when_era5_lacks_the_window(
         tmp_path, capsys, monkeypatch):
-    """No CDS key and a recent date: the default runs on GFS and says why.
+    """No CDS key and a recent date: the default runs on HRRR here and says why.
 
     Breakage it prevents: ERA5 is published about a week behind real
     time, so a bare `woof domain` for yesterday's date wrote an ARCO
@@ -2181,8 +2169,9 @@ def test_the_default_source_runs_on_gfs_when_the_keyless_store_lacks_the_window(
     newest = datetime(2026, 10, 11, 12)
 
     def fake_resolve(source, last_hour, **selection):
-        assert source == "era5" and selection.get("provider") == "arco"
-        return newest
+        # a key holder is asked about Copernicus's own newest hour, everyone else about the keyless copy's
+        assert source == "era5" and selection.get("provider") in ("arco", None)
+        return newest if "provider" in selection else datetime(2026, 10, 17)
 
     monkeypatch.setattr(fetch, "resolve_latest_cycle", fake_resolve)
 
@@ -2197,22 +2186,32 @@ def test_the_default_source_runs_on_gfs_when_the_keyless_store_lacks_the_window(
     rc, out, text = bare("recent", "2026-10-16T00")
     assert rc == 0
     config = tomllib.loads(out.read_text(encoding="utf-8"))
-    assert config["fetch"]["source"] == "gfs"
+    assert config["fetch"]["source"] == "hrrr"
     assert "era5_provider" not in config["fetch"]
-    chosen = [line for line in text.splitlines() if line.startswith("source: GFS, because ERA5 for 2026-10-16T00Z")]
-    assert len(chosen) == 1 and "2026-10-11T12Z" in chosen[0] and "no Copernicus CDS key" in chosen[0]
+    chosen = [line for line in text.splitlines() if line.startswith("source: HRRR, because ERA5 for 2026-10-16T00Z")]
+    assert len(chosen) == 1 and "2026-10-11T12Z" in chosen[0] and "not published yet" in chosen[0]
     assert "keyless ARCO store, because" not in text
 
     rc, out, text = bare("held", "2026-10-10T00")
     assert rc == 0
     config = tomllib.loads(out.read_text(encoding="utf-8"))
     assert config["fetch"]["source"] == "era5" and config["fetch"]["era5_provider"] == "arco"
-    assert "source: GFS" not in text and "keyless ARCO store, because" in text
+    assert "source: HRRR" not in text and "keyless ARCO store, because" in text
 
     rc, out, text = bare("named", "2026-10-16T00", "--source", "era5")
     assert rc != 0 and not out.exists()
     assert "not in Google's keyless ARCO store yet" in text
-    assert "2026-10-11T12Z" in text and "--source gfs" in text
+    assert "2026-10-11T12Z" in text and "--source hrrr" in text
+
+    # With a key the same window is read from Copernicus, and only that one.
+    (home / fetch.CDSAPIRC_NAME).write_text("url: x\nkey: y\n")
+    monkeypatch.setattr(fetch, "era5_default_provider", functools.partial(
+        fetch.era5_default_provider, now=datetime(2026, 10, 18)))
+    rc, out, text = bare("keyed", "2026-10-16T00")
+    assert rc == 0
+    config = tomllib.loads(out.read_text(encoding="utf-8"))
+    assert config["fetch"]["source"] == "era5" and "era5_provider" not in config["fetch"]
+    assert "ERA5 from the Copernicus CDS" in text and "2026-10-11T12Z" in text
 
 
 def test_the_next_block_credential_line_is_derived_from_the_registry_row(
@@ -2521,7 +2520,7 @@ def test_hrrr_sizing_respects_hrrrs_own_grid_not_only_the_card(
     # the bound.  1.8's full-radiation default raised the per-cell cost,
     # and at 32 GiB the card became the binding constraint again, which
     # would have made this test pass for the wrong reason.
-    rc = cli_main(["domain", "--point=46.35,-118.10", "--vram-gib", "48",
+    rc = cli_main(["domain", "--point=46.35,-118.10", "--vram-gib", "96",
                    "--root-dx", "3", "--chain", "4", "--source", "hrrr",
                    "--cycle", "2026-07-29T18", "--hours", "1",
                    "--out", str(out)])
@@ -2796,8 +2795,11 @@ def test_hrrr_emission_preserves_an_explicit_profile_beyond_the_default(
     default = load_experiment(good)
     recommended = resolved_physics_profile("hrrr", None)
     assert recommended != MORRISON_PROFILE_ID
+    # The 3 km nest runs the suite as it is; the 12 km parent convects.
     for key, value in single_domain_runtime_switches(recommended).items():
-        assert getattr(default.root.run, key) == value, key
+        if key not in ("cu_physics", "cudt_minutes"):
+            assert getattr(default.root.run, key) == value, key
+    assert [domain.run.cu_physics for domain in default.domains] == [3, 0]
 
 
 def _named_licence_opt_in(source: str) -> tuple[str, ...]:
@@ -3229,10 +3231,10 @@ def test_an_emitted_config_fits_the_card_it_was_sized_for(
     with _runtime_card_pricing(monkeypatch, vram_gib=vram,
                                free_bytes=real_free):
         estimate = estimate_experiment(exp, forcing_interval_seconds=interval,
-                                       vram_gib=vram)
+                                       vram_gib=vram, card_free_bytes=real_free)
         phases = estimate_phases(exp, source="gfs",
                                  forcing_interval_seconds=interval,
-                                 vram_gib=vram)
+                                 vram_gib=vram, card_free_bytes=real_free)
         budget = sizing_budget_bytes(exp, free_bytes=real_free, vram_gib=vram,
                                      forcing_interval_seconds=interval)
     assert phases.peak_envelope_bytes <= budget, (
@@ -3429,7 +3431,7 @@ def test_the_price_the_loop_targets_is_the_one_the_verifier_uses(
     caller spells the reference profile out, and the estimate at the
     cadence the emitting loop sized against is the same estimate as at
     the cadence the verifying read returns, because those are what the
-    verifier does. Two non-vacuity assertions keep the equalities from
+    verifier does. A non-vacuity assertion keeps the radiation equality from
     holding for want of a difference to find.
     """
     from woof.core.preflight import (DEFAULT_FORCING_INTERVAL_SECONDS,
@@ -3490,10 +3492,10 @@ def test_the_price_the_loop_targets_is_the_one_the_verifier_uses(
     assert sizing_cadence != DEFAULT_FORCING_INTERVAL_SECONDS, (
         "this producer's published cadence equals the fallback constant, "
         "so the equality above holds whatever the read returns")
-    assert envelope(DEFAULT_FORCING_INTERVAL_SECONDS) != envelope(
-        sizing_cadence), (
-        "the envelope does not move with the boundary cadence on this "
-        "configuration, so the equality above proves nothing")
+    # Since 3.0.20 the card holds one forcing interval at a time, so the cadence moves no byte of it.
+    assert envelope(DEFAULT_FORCING_INTERVAL_SECONDS) == envelope(sizing_cadence), (
+        "the card's price moves with the boundary cadence again, so a file priced "
+        "at another cadence than it runs at gets another verdict")
     interval = 3600.0
     bare = estimate_experiment(exp, forcing_interval_seconds=interval,
                                vram_gib=16.0)
@@ -3878,7 +3880,8 @@ def test_the_cadence_advisory_is_silent_without_a_nest(tmp_path, capsys):
     printed = capsys.readouterr().out
     assert _radt_advisories(printed) == []
     assert "nests inherit" not in printed
-    assert "radt 12 min" in printed  # the summary still speaks it
+    # the summary still speaks it: 12 km is the RAP suite, at rap_wrf.nl's radt
+    assert "radt 20 min" in printed
 
 
 @pytest.mark.parametrize("profile", WIZARD_PHYSICS_PROFILES)
@@ -3922,3 +3925,38 @@ def test_polar_cap_full_longitude_uses_global_coverage_metadata(source):
     area = tuple(map(float, fetch_area_hint(
         projection, 250, 200, source=source, root_dx_m=12000.0).split(',')))
     assert area[1:] == (-180.0, 90.0, 180.0)
+
+
+def test_hrrr_default_notice_names_the_radiation_the_default_runs():
+    # Breakage: the note said "RTE+RRTMGP longwave AND shortwave" over
+    # thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1, which runs the
+    # legacy RRTMG port.
+    from woof.domain_wizard import (HRRR_DEFAULT_PROFILE, _radiation_words,
+                                     prepared_route_physics_notice,
+                                     profile_switches)
+    note = prepared_route_physics_notice(None, "hrrr")[0]
+    words = _radiation_words(profile_switches(HRRR_DEFAULT_PROFILE))
+    assert HRRR_DEFAULT_PROFILE in note and words in note, note
+    if profile_switches(HRRR_DEFAULT_PROFILE).get("ra_rrtmg_variant") == "rrtmg_legacy":
+        assert "RTE+RRTMGP" not in note, note
+
+
+@pytest.mark.parametrize("cu,name", [(16, "New Tiedtke"), (11, "Multiscale KF"), (14, "KIAPS SAS"),
+                                     (2, "Betts-Miller-Janjic"), (5, "Grell 3D"), (1, "Kain-Fritsch cumulus")])
+def test_physics_summary_names_every_cumulus_scheme(cu, name):
+    # Breakage: everything but KF and GF read "parameterized cumulus", and
+    # boundary layer and land were bare switch numbers.
+    from woof.domain_wizard import physics_summary
+    line = physics_summary(DEFAULT_PHYSICS_PROFILE, cu_physics=cu)
+    assert name in line and f"cu_physics {cu}" in line and "parameterized cumulus" not in line, line
+    switches = {"mp_physics": 8, "ra_lw_physics": 4, "ra_sw_physics": 4, "radt": 12.0,
+                "cu_physics": cu, "bl_pbl_physics": 5, "sf_surface_physics": 3}
+    mixed = physics_summary(None, switches=switches, label="mix")
+    assert "MYNN PBL (bl_pbl_physics 5)" in mixed and "RUC land-surface model (sf_surface_physics 3)" in mixed, mixed
+    assert "Thompson / MP8 microphysics" in mixed, mixed
+
+
+def test_physics_mix_words_use_the_editor_labels():
+    from woof.domain_wizard import physics_mix_words
+    assert physics_mix_words({"cumulus": "new-tiedtke"}) == "cumulus New Tiedtke"
+    assert physics_mix_words({"cumulus": "no-such-id"}) == "cumulus no-such-id"

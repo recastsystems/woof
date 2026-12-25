@@ -258,9 +258,10 @@ def parameter_blob(pin_set: str, hailaware: bool, melting: bool) -> np.ndarray:
     return blob
 
 
-#: State reflectivity calls snow_moments (TP5) and reads model graupel volume (TP9).
+#: State reflectivity calls snow_moments (TP5), reads model graupel volume (TP9) and splits hail from graupel by the melting
+#: balance (TP16).
 #: Both must agree with the forecast from the initial frame onward.
-REFL_CORRECTIONS: tuple[str, ...] = ("TP5", "TP9")
+REFL_CORRECTIONS: tuple[str, ...] = ("TP5", "TP9", "TP16")
 
 
 def _refl_corrections(corrections) -> tuple[str, ...]:
@@ -308,10 +309,11 @@ def module_source(nz: int, version: str | None = "v3.0.3", corrections=()) -> st
 
 
 def module_options() -> tuple[str, ...]:
-    """Strict TEMPO compile options in both numerics (see :func:`module_source`)."""
+    """Strict TEMPO compile options, or the fast ones around the default run's binary32 text (:func:`module_source`)."""
     from woof.hex import numerics as hex_numerics
+    from woof.hex.mpasphys.binary32_source import form
     from woof.hex.mpasphys.rrfs import tempo_v303 as tempo
-    return tuple(hex_numerics.options(tempo.COMPILE_OPTIONS, numerics='strict'))
+    return tuple(hex_numerics.options(tempo.COMPILE_OPTIONS, numerics='fast' if form() == 'fast' else 'strict'))
 
 
 #: Seconds each (card, depth) module took to compile or load from the kernel pack.
@@ -322,7 +324,8 @@ def _build_module(device: int, nz: int, version: str = "v3.0.3", corrections=())
     import cupy as cp
     from cupy.cuda import compiler, function
     started = time.time()
-    source = module_source(nz, version, corrections)
+    from woof.hex.mpasphys.binary32_source import default_text
+    source = default_text(module_source(nz, version, corrections))
     with cp.cuda.Device(device):
         # Through the engine's direct-NVRTC bridge: served from the AOT pack when it holds this text.
         image, _ = compiler.compile_using_nvrtc(source, options=module_options(), cache_in_memory=True)
@@ -348,11 +351,14 @@ def refl10cm(fields: Mapping[str, Any], *, pin_set: str = 'rrfs-44c0849', hailaw
     """
     if cp is None:
         import cupy as cp
+    from woof.hex.mpasphys.binary32_source import form
+    binary32 = form() == "fast"
     f = {k: cp.ascontiguousarray(cp.asarray(v, dtype=cp.float32)) for k, v in fields.items() if v is not None}
     if 't' not in f:
         exner = f.get('exner')
         if exner is None:
-            exner = ((f['p'].astype(cp.float64) / P0) ** (RGAS / CP_DRY)).astype(cp.float32)
+            word = cp.float32 if binary32 else cp.float64
+            exner = ((f['p'].astype(word) / word(P0)) ** word(RGAS / CP_DRY)).astype(cp.float32)
         f['t'] = f['theta'] * exner
     nz, ncells = f['qv'].shape
     for name in ('t', 'p', 'qv', 'qr', 'nr', 'qs', 'qg'):
@@ -362,6 +368,9 @@ def refl10cm(fields: Mapping[str, Any], *, pin_set: str = 'rrfs-44c0849', hailaw
     version = _version(version)
     module, (work_bytes, blob_bytes) = _module(device, nz, version, corrections)
     blob = cp.asarray(parameter_blob(pin_set, bool(hailaware), bool(melting)))
+    if binary32:
+        from woof.hex.mpasphys.rrfs.tempo_v303 import fast_tables
+        blob = fast_tables(blob)
     if blob.nbytes != blob_bytes:
         raise ValueError(f'TEMPO parameter blob is {blob.nbytes} bytes, the module reads {blob_bytes}')
     ng, qb = f.get('ng'), f.get('volg')
@@ -520,6 +529,15 @@ def file_tempo(path) -> tuple[str, bool, str]:
     return PIN_TEMPO_VERSION, False, 'no hex_tempo_version attribute: the RRFS pin'
 
 
+def file_corrections(path) -> tuple[str, ...]:
+    """The corrections of this operator the run that wrote an MPAS stream file had on (its ``physics_corrections``,
+    run_header); none for an exact-mode run, native MPAS or a file from before that attribute."""
+    from netCDF4 import Dataset
+    with NETCDF, Dataset(str(path)) as d:
+        named = str(d.getncattr('physics_corrections')) if 'physics_corrections' in d.ncattrs() else ''
+    return _refl_corrections(named.split())
+
+
 def rediagnose_file(path, *, fallback=None, pin_set='rrfs-44c0849', hailaware=True, melting=False, version=None,
                     hailhyperaware=True, floor_dbz=0.0, write=True, cp=None) -> dict[str, Any]:
     """Rewrite ``refl10cm`` of an MPAS state file (a DA analysis or observer copy) with TEMPO's own reflectivity
@@ -540,13 +558,16 @@ def rediagnose_file(path, *, fallback=None, pin_set='rrfs-44c0849', hailaware=Tr
     else:
         version_from = 'named by the caller'
     version = _version(version)
-    print(f'{path}: TEMPO {version} ({version_from})', file=sys.stderr, flush=True)
+    # THE BREAKAGE THIS PREVENTS: an analysis of a default run got the pinned operator's reflectivity, up to 1.6 dB
+    # under the run's own in melting snow.
+    corrections = file_corrections(path)
+    print(f'{path}: TEMPO {version} ({version_from}), corrections {" ".join(corrections) or "none"}', file=sys.stderr, flush=True)
     z = cp.asnumpy(refl10cm(state, pin_set=pin_set, hailaware=hailaware, melting=melting, cp=cp, version=version,
-                            hailhyperaware=hailhyperaware))
+                            hailhyperaware=hailhyperaware, corrections=corrections))
     z = np.maximum(z, np.float32(floor_dbz)).astype(np.float32)
     record = dict(file=str(path), operator='TEMPO reflectivity_10cm of the state (hexcore tempo_refl_v303)',
                   pin_set=pin_set, tempo_version=version, tempo_version_from=version_from, hailhyperaware=bool(hailhyperaware) and version != 'v3.0.3',
-                  hailaware=bool(hailaware), melting=bool(melting), floor_dbz=float(floor_dbz),
+                  hailaware=bool(hailaware), melting=bool(melting), floor_dbz=float(floor_dbz), corrections=list(corrections),
                   from_fallback=borrowed, cells_ge_20_after=int((z >= 20).sum()))
     if stored is not None:
         record['change_from_stored'] = residue(z, stored, floor_dbz)

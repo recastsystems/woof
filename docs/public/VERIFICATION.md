@@ -497,6 +497,23 @@ older install, or for a config you keep outside the tree, name the file
 with `--config` or point `WOOF_CONFIGS_ROOT` at the directory holding
 it. `--help` works either way.
 
+## 6c. Scoring a finished run against observations
+
+Four more names after `woof verify` score a finished run against
+observations instead of grading a case. Each one's `--help` names its
+inputs; Rust reads the observations, matches them to the forecast and
+scores the pairs.
+
+| command | scores | against |
+|---|---|---|
+| `woof verify ice RUN OUTDIR` | freezing rain and ice accretion of an ensemble run (its ensemble product frames, each domain into `OUTDIR/dNN`; or a REQUEST.json) ([ice accretion](../capabilities/ice-accretion.md)) | ASOS reports with weather codes, fetched from IEM for the domain and the run's span (or `--asos-csv`), and an optional mPING export (`--mping-json`) |
+| `woof verify sst REQUEST.json` | sea-surface temperature (a request, or a run folder with its OISST files and buoys named) | OISST analyses and NDBC buoys |
+| `woof verify sea-ice` | sea-ice extent (a run folder or one history file) | the daily NOAA/NIC IMS extent analysis |
+| `woof verify haze` | aerosol optical depth at 550 nm (run folders or history files) | AERONET Version 3 Level 2 stations |
+
+`woof hydro products --request PRODUCTS.json` draws the NextGen gauge
+and flood maps from saved history ([HYDRO](HYDRO.md)).
+
 ## 7. Reproduce this
 
 The headline comparison (section 3) was produced as follows.

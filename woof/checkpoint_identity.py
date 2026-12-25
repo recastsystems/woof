@@ -58,6 +58,11 @@ CAMPAIGN_IMPLICIT_RUN_KEYS = {
     # bytes, and 1 binds.  Named breakage: with it always present every
     # checkpoint digest, echo and public document moved (2.9.10 pass 2).
     "ghg_input": 0,
+    # WRF's cldovrlp and idcor (3.0.20): maximum-random overlap is what every
+    # earlier RRTMG run drew, so it is absent and every earlier checkpoint
+    # and document keeps its bytes; another overlap binds.
+    "cldovrlp": 2,
+    "idcor": 0,
     # Noah-MP snow compaction: option 1 (WRF fixed C_bd) is what every
     # earlier checkpoint and public document ran, so it is absent there;
     # option 2 (published-description C_bd(T_air, p_sfc)) binds by name.
@@ -65,8 +70,10 @@ CAMPAIGN_IMPLICIT_RUN_KEYS = {
     "rain_mix6_off": False,
     # Theta relaxed on inflow cells only (experimental): off in every earlier run.
     "relax_theta_inflow_only": False,
-    # The isobaric ground floor (experimental): off in every earlier run.
-    "vinterp_ground_floor": False,
+    # The isobaric ground floor: the default since 3.0.20, read only while the start and the edges are built.
+    "vinterp_ground_floor": True,
+    # The outflow edge: absent at its default; WRF's zone binds by name.
+    "lbc_outflow": "model",
     # The lateral-boundary hydrometeor envelope (fix/door-10): 25 km is the
     # constant every earlier run served with, so it is absent there; any
     # other value (0 serves the linear table) binds.
@@ -987,6 +994,13 @@ MSKF_ALGORITHM_IDENTITIES = {
     "fast": "multiscale-kf-wrf461-v3-cuda-float32-fast",
 }
 
+NTIEDTKE_ALGORITHM_IDENTITIES = {
+    "strict": "new-tiedtke-wrf461-cumastrn-v1",
+    # v2: default arithmetic bounds the explicit rates so no layer loses more water than it
+    # holds over the step (woof.core.ntiedtke.bound_donor_depletion); strict keeps v1.
+    "fast": "new-tiedtke-wrf461-cumastrn-donor-bound-v2",
+}
+
 CUMULUS_ALGORITHM_IDENTITIES = {
     95: ("old-gfs-sas-wrf461-cu_osas-strict-ql-backout-v2" if _WRF_EXACT else
          "old-gfs-sas-wrf461-cu_osas-counter-rng-ql-backout-v2"),
@@ -1022,10 +1036,8 @@ CUMULUS_ALGORITHM_IDENTITIES = {
     14: KSAS_ALGORITHM_IDENTITIES[
         ("strict-glibc241" if _new_native_trig() else "strict-glibc239")
         if _WRF_EXACT or _numerics_mode() == "strict" else "fast"],
-    # v2: default arithmetic bounds the explicit rates so no layer loses more water than it
-    # holds over the step (woof.core.ntiedtke.bound_donor_depletion); strict keeps v1.
-    16: ("new-tiedtke-wrf461-cumastrn-v1" if _WRF_EXACT
-         else "new-tiedtke-wrf461-cumastrn-donor-bound-v2"),
+    16: NTIEDTKE_ALGORITHM_IDENTITIES[
+        "strict" if _WRF_EXACT or _numerics_mode() == "strict" else "fast"],
     # Grell 3D, G3DRV/CUP_enss_3d/conv_grell_spread3d as shipped in WRF
     # v4.6.1. Shallow diagnostics are zero when ishallow=0.
     # Closure member 16 keeps WRF's original copy order; diagnostics

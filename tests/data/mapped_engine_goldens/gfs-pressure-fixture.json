@@ -2,7 +2,7 @@
   "decode": {
     "mapping": {
       "name": "rw-wps-gfs-pressure-grib2.mapping.json",
-      "sha256": "5b0f41a7f4ddee1116ce8310dfd67827761413908d45402e1f55f32facc61d86"
+      "sha256": "449df7217fdd67c32ba64b09ac886e3a45b86c434e046c5de5e6ef21f4235e87"
     },
     "refusal": {
       "message": "volumetric_soil_moisture has 1 GRIB soil records; the mapping declares 4 ordered soil selectors",

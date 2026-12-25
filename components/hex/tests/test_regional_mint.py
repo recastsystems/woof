@@ -269,6 +269,8 @@ def test_fast_mode_regional_run_keeps_switches_out_of_strict_proofs_only(tmp_pat
         assert env['WOOF_HEX_UNRELATED_SETTING'] == 'kept'
         assert env.get('PATH') == os.environ.get('PATH')
     # The forecast stage's process keeps the user's switches.
+    from woof.hex import run_stop
+    monkeypatch.setattr(run_stop, 'run_child', lambda command, **kwargs: run(command, **kwargs).returncode)
     assert cli.run_stage(['forecast', '--out', str(tmp_path / 'forecast')]) == 0
     assert all(launched['forecast'][name] == value for name, value in FAST_SWITCHES.items())
 

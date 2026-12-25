@@ -3,15 +3,18 @@
 NCEP retired SREF on 2026-11-03 12Z (SCN 26-47). This module turns the member table of record
 (woof/data/ncep_suite/sref_v7_members.v1.json: the EMC SREFv7 implementation briefing, pages 4-5) into runs:
 
-  python -m woof.ncep_suite.sref arw-config --cycle 2026110303 --out sref_arw.toml [--members ctl,p1]
+  woof sref run --cycle 2026110303 --hours 24 --out sref [--members ctl,p1]
+      everything for the ARW half: the configuration below, `woof go`, each member's GRIB2 and the grid 212 mean,
+      spread and probability files. `woof sref products --run RUN` writes the files for a run that is there.
+  woof sref arw-config --cycle 2026110303 --out sref_arw.toml [--members ctl,p1]
       one WOOF-ArWen configuration: the SREF ARW grid (811 x 583 Lambert, 16 km, 40 levels) and an [ensemble] table
       with recipe "member-roster": each named member's physics selectors, its drier-soil factor and its
       trajectory (GEFS member, or GFS for the ctl), started 3 h into that GEFS/GFS cycle as SREF was.
-  python -m woof.ncep_suite.sref nmb-roster --out sref_nmb.json
+  woof sref nmb-roster --out sref_nmb.json
       the WOOF-NAM roster for `woof-nam ensemble` (woof-nam ships the same file as parm/ensembles/sref_v7_nmb.json).
-  python -m woof.ncep_suite.sref table
+  woof sref table
       the 26 members, their recipe and which engine runs each today.
-  python -m woof.ncep_suite.sref rw-href-sources --out sref_rw_href_sources.json
+  woof sref rw-href-sources --out sref_rw_href_sources.json
       the member sources file for rw-href (--layout sref --grid 212): one slot per member of the table, reading
       the members' own GRIB2 (WOOF-NAM awphys, WOOF-ArWen export-grib2) under --local-root.
 
@@ -21,6 +24,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -106,7 +111,7 @@ def _fetch_area(g: dict, margin_deg: float = 5.0) -> str:
 
 
 def arw_config(cycle: str, out: Path, members: list[str] | None = None, geog_root: str | None = None,
-               data_dir: str | None = None, history_interval_s: float = 3600.0) -> dict:
+               data_dir: str | None = None, history_interval_s: float = 3600.0, hours: int | None = None) -> dict:
     t = table()
     g = t["grid"]["arw"]
     start, src_cycle = start_and_cycle(cycle)
@@ -114,10 +119,12 @@ def arw_config(cycle: str, out: Path, members: list[str] | None = None, geog_roo
     if not rows:
         raise SystemExit(f"sref: no ARW members match {members}")
     first = rows[0]["mock"]["physics"]
-    hours = int(t["hours"])
+    hours = int(t["hours"]) if hours is None else int(hours)
+    if hours < 3 or hours % 3:
+        raise SystemExit(f"sref: a run is 3 h or longer, in 3 h steps (the grid 212 files are 3-hourly), not {hours}")
     lines = [
         "# SREF v7.1 mock, ARW members (WOOF-ArWen through the ensemble switch).",
-        f"# Written by python -m woof.ncep_suite.sref arw-config --cycle {cycle}.",
+        f"# Written by woof sref arw-config --cycle {cycle}.",
         "# Member table of record: woof/data/ncep_suite/sref_v7_members.v1.json (EMC SREFv7 briefing pp. 4-5).",
         f"# Members: {', '.join(m['member'] for m in rows)}. SREF cycle {start:%Y-%m-%d %H}Z starts 3 h into the "
         f"{src_cycle:%H}Z GEFS/GFS cycle.",
@@ -215,28 +222,114 @@ def nmb_roster(out: Path) -> dict:
     return {"out": str(out), "members": len(members)}
 
 
+PRODUCT_TABLE = Path(__file__).resolve().parents[1] / "data" / "ncep_suite" / "sref_212_v7.tsv"
+
+
+def run(args) -> int:
+    """The ARW half from a cycle to its grid 212 files."""
+    root = args.out.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    config = root / f"sref_arw_{args.cycle}.toml"
+    made = arw_config(args.cycle, config, [m for m in args.members.split(",") if m], args.geog_root, hours=args.hours)
+    print(f"sref: {config} ({len(made['members'])} members)")
+    runs = root / f"run-{args.cycle}"
+    command = [sys.executable, "-m", "woof.cli", "go", str(config), "--outdir", str(runs)]
+    status = subprocess.run([*command, "--dry-run"] if args.dry_run else command).returncode
+    if status or args.dry_run:
+        return status
+    args.run = runs
+    return products(args)
+
+
+def member_histories(run: Path) -> dict[int, list[Path]]:
+    """Each member's history files in the newest ensemble under ``run`` (`woof go` or `woof run`)."""
+    folders = {}
+    for path in sorted(Path(run).glob("**/members/member-*/**/wrfout_d01_*")):
+        if path.is_file() and path.suffix != ".json":
+            parts = path.parts
+            at = max(i for i, part in enumerate(parts) if part == "members")
+            folders.setdefault(Path(*parts[:at + 1]), {}).setdefault(int(parts[at + 1].split("-")[1]), []).append(path)
+    if not folders:
+        raise SystemExit(f"sref: no member history files under {run}; its config needs [ensemble] keep_member_files = true")
+    return folders[max(folders, key=lambda folder: folder.stat().st_mtime)]
+
+
+def products(args) -> int:
+    """Each member's GRIB2, then the ensemble files on grid 212 with ``rw_href``."""
+    from woof.ncep_suite import href
+
+    root, asked = args.out.resolve(), [m for m in args.members.split(",") if m]
+    rows = [m["member"] for m in table()["members"] if m["core"] == "arw" and (not asked or m["member"] in asked)]
+    histories = member_histories(args.run)
+    if len(histories) != len(rows):
+        raise SystemExit(f"sref: {args.run} holds {len(histories)} members and the ARW table {len(rows)}; name the "
+                         "members it was made with (--members)")
+    for index, name in enumerate(rows):
+        folder = root / "sref-arw" / name / "grib2"
+        if len(list(folder.glob("wrfprs_d01_*.grib2"))) >= len(histories[index]):
+            continue
+        command = [sys.executable, "-m", "woof.cli", "export-grib2", *map(str, histories[index]), "--out", str(folder)]
+        if subprocess.run(command).returncode:
+            raise SystemExit(f"sref: the GRIB2 of member {name} was not written")
+    sources = root / "sref_sources.json"
+    rw_href_sources(sources)
+    last = args.hours if args.hours is not None else (max(len(files) for files in histories.values()) - 1) // 3 * 3
+    return href.write_products(
+        cycle=args.cycle, hours=f"3-{last}", out=root, work=root / f"work-{args.cycle}",
+        slots=[f"arw_{name}" for name in rows], sources=sources, table=PRODUCT_TABLE, local_root=root, step=3, name="sref",
+        extra=("--grid", "212", "--layout", "sref", "--bucket-h", "3"), device=args.device)
+
+
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m woof.ncep_suite.sref", description=__doc__.split("\n\n")[0])
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    ap = argparse.ArgumentParser(prog="woof sref", description=__doc__.split("\n\n")[0])
+    add_arguments(ap)
+    return cli_main(ap.parse_args(argv))
+
+
+def add_arguments(ap) -> None:
+    sub = ap.add_subparsers(dest="sref_command", required=True)
+    for command, text in (("run", "run the ARW members of a cycle and write the grid 212 ensemble files"),
+                          ("products", "write the grid 212 ensemble files of a finished run")):
+        p = sub.add_parser(command, help=text)
+        p.add_argument("--cycle", required=True, help="SREF cycle YYYYMMDDHH (03, 09, 15 or 21 UTC)")
+        p.add_argument("--out", type=Path, required=True,
+                       help="folder for the configuration, the run and the grid 212 files")
+        p.add_argument("--members", default="", help="comma list (default: all 13 ARW members)")
+        p.add_argument("--device", type=int, default=0, help="card number for the product files")
+        if command == "run":
+            p.add_argument("--hours", type=int, default=None, help="run length in 3 h steps (default 87, NCEP's own)")
+            p.add_argument("--geog-root", default=None,
+                           help="geography folder for the members' preparation (default: the staged WPS_GEOG tree)")
+            p.add_argument("--dry-run", action="store_true", help="write the config and print the plan; run nothing")
+        else:
+            p.add_argument("--run", type=Path, required=True, help="the run folder")
+            p.add_argument("--hours", type=int, default=None, help="last hour (default: what the run holds)")
     a1 = sub.add_parser("arw-config")
     a1.add_argument("--cycle", required=True, help="SREF cycle YYYYMMDDHH (03, 09, 15 or 21 UTC)")
-    a1.add_argument("--out", type=Path, required=True)
+    a1.add_argument("--out", type=Path, required=True, help="the ARW ensemble configuration file to write")
     a1.add_argument("--members", default="", help="comma list (default: all 13 ARW members)")
-    a1.add_argument("--geog-root", default=None)
-    a1.add_argument("--data-dir", default=None)
-    a1.add_argument("--history-interval-s", type=float, default=3600.0)
+    a1.add_argument("--geog-root", default=None,
+                    help="geography folder written into the configuration (default: the staged WPS_GEOG tree)")
+    a1.add_argument("--data-dir", default=None, help="folder the configuration fetches its source data into")
+    a1.add_argument("--history-interval-s", type=float, default=3600.0,
+                    help="seconds between history files (default 3600)")
     a2 = sub.add_parser("nmb-roster")
-    a2.add_argument("--out", type=Path, required=True)
+    a2.add_argument("--out", type=Path, required=True, help="the NMMB member roster JSON to write")
     sub.add_parser("table")
     a3 = sub.add_parser("rw-href-sources")
-    a3.add_argument("--out", type=Path, required=True)
-    a = ap.parse_args(argv)
-    if a.cmd == "arw-config":
+    a3.add_argument("--out", type=Path, required=True, help="the rw-href sources JSON to write")
+
+
+def cli_main(a) -> int:
+    command = a.sref_command
+    if command in ("run", "products"):
+        return {"run": run, "products": products}[command](a)
+    if command == "arw-config":
         print(json.dumps(arw_config(a.cycle, a.out, [x for x in a.members.split(",") if x], a.geog_root,
                                     a.data_dir, a.history_interval_s)))
-    elif a.cmd == "nmb-roster":
+    elif command == "nmb-roster":
         print(json.dumps(nmb_roster(a.out)))
-    elif a.cmd == "rw-href-sources":
+    elif command == "rw-href-sources":
         print(json.dumps(rw_href_sources(a.out)))
     else:
         for m in table()["members"]:

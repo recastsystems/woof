@@ -25,7 +25,9 @@ from __future__ import annotations
 import contextlib
 import contextvars
 
-import cupy as cp
+# CuPy, or None on a machine without it (woof.core.state): planning a physics selection imports this module and
+# touches no card, so CuPy is needed only where the card is used.
+from woof.core.state import cp
 import numpy as np
 
 from woof.config import RunConfig, VERTICAL_ADV_ORDERS
@@ -40,6 +42,32 @@ _TPB = 128  # threads per block along i (i fastest)
 #: TIME_REVERSED_DEFINE): WRF's ``sign(1,time_step)`` on every upwind
 #: dissipation, for a step with dt < 0 (the digital filter's backward pass).
 TIME_REVERSED_TIER = (("GPUWM_ADV_TIME_REVERSED", 1),)
+
+#: WRF's WENO scalar transport (advect_scalar_weno, advect_scalar_wenopd):
+#: the advection and pd_advection units' fifth-order fluxes become WENO
+#: (binary64 weights with eps = 1e-40 in the exact build; binary32 weights
+#: relative to the smoothest stencil otherwise).  No other tier defines it.
+WENO_SCALAR_TIER = (("GPUWM_WENO_SCALAR", 1),)
+
+#: The transport options that run WRF's WENO fluxes on the last RK stage
+#: (``moist_adv_opt`` and ``scalar_adv_opt``): 3 plain, 4 positive definite.
+WENO_SCALAR_OPTIONS = (3, 4)
+
+#: The options whose last stage folds the held sources into the time-t scalar
+#: and limits its fluxes (solve_em.F: every ``*_adv_opt`` but ORIGINAL and
+#: WENO_SCALAR): positive definite, monotonic, positive-definite WENO.
+FOLDED_OPTIONS = frozenset((1, 2, 4))
+
+
+def theta_weno(cfg) -> bool:
+    """True when WRF moves theta with advect_scalar_weno on the last RK stage.
+
+    module_em.F rk_tendency: whenever ``scalar_adv_opt`` or ``moist_adv_opt``
+    is WENO_SCALAR (3) or WENOPD_SCALAR (4), theta's last-stage flux is
+    advect_scalar_weno, "to be consistent with other scalar fluxes".
+    """
+    return (int(getattr(cfg, "moist_adv_opt", 1)) in WENO_SCALAR_OPTIONS
+            or int(getattr(cfg, "scalar_adv_opt", 1)) in WENO_SCALAR_OPTIONS)
 
 _TIME_REVERSED = contextvars.ContextVar("gpuwm_advection_time_reversed",
                                         default=False)
@@ -99,7 +127,8 @@ def _launch(func: str, q, ru, rv, rw, tend, rdnw, fnm, fnp,
             open_x: bool = False, open_y: bool = False,
             msf=None, has_msf=None, msf_shape=None,
             spec: bool = False, vorder: int = 3, weno: bool = False,
-            horder: int = 5, theta_offset: bool = False) -> None:
+            horder: int = 5, theta_offset: bool = False,
+            weno_scalar: bool = False) -> None:
     """Common launch path: 3D grid over the target points, i fastest.
 
     ``open_x``/``open_y`` select the kernels' WRF open-lateral-boundary
@@ -120,6 +149,8 @@ def _launch(func: str, q, ru, rv, rw, tend, rdnw, fnm, fnp,
     is WRF's `specified` logical: no non-cb open terms, and the
     upstream-normal-wind substitution in the boundary-adjacent u/v
     fluxes.  ``vorder`` is WRF's vertical advection order, 3 or 5.
+    ``weno_scalar`` compiles WRF's advect_scalar_weno (fifth-order WENO on
+    both axes, whatever the configured orders; :data:`WENO_SCALAR_TIER`).
     """
     if vorder not in VERTICAL_ADV_ORDERS:
         raise ValueError(
@@ -133,7 +164,12 @@ def _launch(func: str, q, ru, rv, rw, tend, rdnw, fnm, fnp,
         has_msf = msf is not None
     if msf is None:
         msf = cp.ones(msf_shape, dtype=DTYPE)
-    if weno:
+    if weno_scalar:
+        kern = get_kernel_int_defines("advection", func,
+                                      _with_time_sign(WENO_SCALAR_TIER),
+                                      (nz, ny, nx))
+        vorder = 5  # advect_scalar_weno fixes both stencil ladders to 5.
+    elif weno:
         kern = get_kernel_int_defines("advection", func,
                                      _with_time_sign((("GPUWM_WENO_MOM", 1),)),
                                      (nz, ny, nx))
@@ -166,12 +202,20 @@ def _launch(func: str, q, ru, rv, rw, tend, rdnw, fnm, fnp,
 def launch_flux_div_scalar(q, ru, rv, rw, tend, coord, dx, dy,
                            open_x=False, open_y=False,
                            msf=None, has_msf=None, spec=False,
-                           vorder=3, horder=5, theta_offset=False) -> None:
+                           vorder=3, horder=5, theta_offset=False,
+                           weno=False) -> None:
     """Add the flux divergence of scalar ``q`` (mass points) into ``tend``.
 
     ``msf`` (optional) is the mass-point map factor ``msft (ny, nx)``;
-    ``vorder`` is ``cfg.v_sca_adv_order`` (3 or 5)."""
+    ``vorder`` is ``cfg.v_sca_adv_order`` (3 or 5).  ``weno`` runs WRF's
+    advect_scalar_weno instead (fifth-order WENO fluxes on both axes and
+    WRF's boundary ladder; ``vorder``, ``horder`` and ``theta_offset`` do not
+    apply), the last RK stage's transport of ``moist_adv_opt`` or
+    ``scalar_adv_opt`` 3, and of theta when either is 3 or 4."""
     nz, ny, nx = q.shape
+    if weno:
+        # advect_scalar_weno fixes fifth order in both directions.
+        horder, vorder, theta_offset = 5, 5, False
     if (open_x and open_y and spec and horder == 5 and not theta_offset
             and msf is not None and vorder in VERTICAL_ADV_ORDERS
             and nx >= FIFTH_ORDER_STENCIL_AXIS and ny >= FIFTH_ORDER_STENCIL_AXIS):
@@ -180,12 +224,13 @@ def launch_flux_div_scalar(q, ru, rv, rw, tend, coord, dx, dy,
             launch_flux_div_scalar_shfl(
                 q, ru, rv, rw, tend, coord, dx, dy, msf=msf,
                 has_msf=(msf is not None) if has_msf is None else has_msf,
-                vorder=vorder)
+                vorder=vorder, weno=weno)
             return
     _launch("flux_div_scalar", q, ru, rv, rw, tend, coord.rdnw,
             coord.fnm, coord.fnp, dx, dy,
             nz, ny, nx, nx, ny, nz, open_x, open_y,
-            msf, has_msf, (ny, nx), spec, vorder, False, horder, theta_offset)
+            msf, has_msf, (ny, nx), spec, vorder, False, horder, theta_offset,
+            weno_scalar=weno)
 
 
 #: GPUWM_DYCORE_FAST_ADVECTION's tier of the advection unit (kernels/advection.cu).
@@ -194,17 +239,18 @@ _RECIPROCAL_TIER = (("GPUWM_ADVECTION_RECIPROCAL", 1),)
 
 def launch_flux_div_scalar_shfl(q, ru, rv, rw, out, coord, dx, dy, *, msf, has_msf,
                                 vorder, mode=0, q_base=None, phys=None, fix=None,
-                                mu0=None, mu=None, dt_eff=0.0) -> None:
+                                mu0=None, mu=None, dt_eff=0.0, weno=False) -> None:
     """``flux_div_scalar_shfl`` (GPUWM_DYCORE_FAST_ADVECTION=1 only; dycore_fast).
 
     Specified lateral boundaries on both axes, fifth-order horizontal.  mode 0
     ADDS the tendency into ``out``; mode 1 WRITES the coupled stage update
     ``(C(mu0) * q_base + dt_eff * (msf * tend + phys + fix)) / C(mu)`` into it.
+    ``weno`` compiles the same kernel with WRF's advect_scalar_weno fluxes.
     """
     nz, ny, nx = q.shape
     dummy = q if q_base is None else q_base
     kern = get_kernel_int_defines("advection", "flux_div_scalar_shfl",
-                                  _with_time_sign(_RECIPROCAL_TIER))
+                                  _with_time_sign(_RECIPROCAL_TIER + (WENO_SCALAR_TIER if weno else ())))
     kern(((nx + 31) // 32, (ny + 7) // 8, nz), (32, 8, 1),
          (q, ru, rv, rw, out, dummy,
           dummy if phys is None else phys, dummy if fix is None else fix,
@@ -214,7 +260,7 @@ def launch_flux_div_scalar_shfl(q, ru, rv, rw, out, coord, dx, dy, *, msf, has_m
           msf if mu0 is None else mu0, msf if mu is None else mu, msf,
           DTYPE(1.0 / dx), DTYPE(1.0 / dy), DTYPE(dt_eff),
           np.int32(nz), np.int32(ny), np.int32(nx),
-          np.int32(has_msf), np.int32(vorder), np.int32(mode),
+          np.int32(has_msf), np.int32(5 if weno else vorder), np.int32(mode),
           np.int32(phys is not None), np.int32(fix is not None)))
 
 
@@ -285,7 +331,8 @@ def launch_flux_div_w(w, ru, rv, rw, tend, coord, dx, dy,
             msf, has_msf, (ny, nx), spec, vorder, weno, horder)
 
 
-def add_advection_tendencies(state: DomainState, cfg: RunConfig, *, weno=False) -> None:
+def add_advection_tendencies(state: DomainState, cfg: RunConfig, *, weno=False,
+                             scalar_weno=False) -> None:
     """Accumulate advective tendencies into ``ru_t, rv_t, rw_t, rth_t``.
 
     Phase-1 advection-only path (``dycore.step(acoustic=False)``): builds
@@ -329,7 +376,7 @@ def add_advection_tendencies(state: DomainState, cfg: RunConfig, *, weno=False) 
     launch_flux_div_scalar(theta, ru, rv, rw, state.rth_t,
                            state, cfg.dx, cfg.dy,
                            msf=state.msft, has_msf=state.has_msf, vorder=vsca,
-                           horder=scalar_horizontal_order(cfg))
+                           horder=scalar_horizontal_order(cfg), weno=scalar_weno)
     launch_flux_div_u(state.u, ru, rv, rw, state.ru_t, state, cfg.dx, cfg.dy,
                       msf=state.msfu, has_msf=state.has_msf, vorder=vmom,
                       weno=weno, horder=cfg.h_mom_adv_order)

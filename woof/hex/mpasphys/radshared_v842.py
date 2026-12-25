@@ -19,6 +19,7 @@ from typing import Mapping
 
 import numpy as np
 
+from . import thompson_start_sizes
 
 
 def merge_mynn_bl_clouds(qc, qi, cldfra, *, qc_bl, qi_bl, cldfra_bl,
@@ -491,11 +492,12 @@ def _module_on(device: int):
     # the v8.4.2 header; never substitute CUDA transcendental builtins.
     import woof.core.kernels
     from cupy.cuda import compiler, function
+    from .binary32_source import default_text
     header = Path(woof.core.kernels.__file__).with_name("glibc_flt32.cuh")
     # RawModule's cache compiler appends forced FTZ. Direct NVRTC preserves
     # native RKIND subnormals in the ozone interpolation multiply/add chain.
     binary, _ = compiler.compile_using_nvrtc(
-        header.read_text()+"\n"+CUDA_SOURCE, options=_hex_numerics.options(CUDA_OPTIONS),
+        default_text(header.read_text()+"\n"+CUDA_SOURCE), options=_hex_numerics.options(CUDA_OPTIONS),
         arch=_compilation_target(device, xp=_cp()))
     with _cp().cuda.Device(device):
         module = function.Module()
@@ -732,6 +734,8 @@ def cloudiness_slot(call):
     """
     pools=call.pools
     nc=int(pools["nCellsSolve"])
+    # RP16: radiation reads the microphysics' particle sizes, and no microphysics has run before its first call.
+    thompson_start_sizes.fill(pools.get("start_sizes"), pools["prepared"], nc)
     profiles={name:_from_public(pools["prepared"][name],nc) for name in
               ("qv","qc","qi","qs","t","pres","pres_hyd","rho")}
     # Column vectors already have the MPAS layout. Slicing solve extents
@@ -793,7 +797,8 @@ def bind_native_pools(provider, call):
             'sfc_input':provider['sfc_input'],'diag_physics':provider['diag_physics'],
             'nCellsSolve':nc,'config_len_disp':provider['configs']['config_len_disp'],
             'f_qc':provider['scalar_state']['f_qc'],
-            'f_qi':provider['scalar_state']['f_qi'],'radshared':shared}
+            'f_qi':provider['scalar_state']['f_qi'],'radshared':shared,
+            'start_sizes':thompson_start_sizes.bind(provider,call)}
 
 
 def load_ozone_resources(resources, device):

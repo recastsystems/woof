@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 
 use rw_mlexport::inputs::{self, Candidate};
 
-use crate::catalog::{Extreme, EXTREMA, PROCESS_MIN};
+use crate::catalog::{Extreme, ACCUMULATIONS, EXTREMA, PROCESS_MIN};
 use crate::{fail, Result};
 
 /// The cache folder, under the export folder.
@@ -51,6 +51,11 @@ pub struct Window {
 pub struct FrameExtrema {
     pub window: Option<Window>,
     pub planes: BTreeMap<usize, Vec<f32>>,
+    /// Window totals by row index into [`ACCUMULATIONS`], over
+    /// `total_window` (the same length; they need the frame at its start,
+    /// not a running extreme in each frame).
+    pub totals: BTreeMap<usize, Vec<f32>>,
+    pub total_window: Option<Window>,
     pub omitted: Vec<(&'static str, String)>,
 }
 
@@ -99,7 +104,26 @@ pub fn read_carriers(path: &Path, n: usize) -> Result<BTreeMap<&'static str, std
         }
         out.insert(e.carrier, Ok(v.into_iter().map(|x| if x.is_finite() && x.abs() < 1.0e30 { x as f32 } else { f32::NAN }).collect()));
     }
+    // The run totals the window totals are differences of.
+    let totals = crate::export::run_totals(&file)?;
+    for (a, (plane, reason)) in ACCUMULATIONS.iter().zip(totals) {
+        out.insert(a.total, match plane {
+            Some(p) if p.len() == n => Ok(p),
+            Some(p) => Err(format!("{} has {} cells, the grid {n}", a.total, p.len())),
+            None => Err(reason),
+        });
+    }
     Ok(out)
+}
+
+/// The total over a window: the later run total less the earlier one (none
+/// at the run start, where every total is zero).  A total never falls, so a
+/// negative difference is the counters' rounding.
+pub fn difference(end: &[f32], start: Option<&[f32]>) -> Vec<f32> {
+    match start {
+        Some(s) => end.iter().zip(s).map(|(e, s)| if (e - s).is_nan() { f32::NAN } else { (e - s).max(0.0) }).collect(),
+        None => end.to_vec(),
+    }
 }
 
 /// Reduce planes with the row's statistical process; a cell missing in any
@@ -211,6 +235,57 @@ impl Context {
         }
     }
 
+    /// The window totals of one frame: the run totals at `valid` less those
+    /// at the window's start, which must be a frame this export knows (or
+    /// the run start, where they are zero).
+    #[allow(clippy::too_many_arguments)]
+    fn totals(&self, domain: &str, valid: i64, start: i64, current: &BTreeMap<&'static str, std::result::Result<Vec<f32>, String>>,
+              n: usize, scratch: &Path, out: &mut FrameExtrema) -> Result<()> {
+        let w0 = valid - self.seconds;
+        let known = self.known.get(domain).is_some_and(|k| k.contains(&w0));
+        let mut why = None;
+        let mut earlier: Option<BTreeMap<&'static str, std::result::Result<Vec<f32>, String>>> = None;
+        if w0 < start {
+            why = Some(format!("the {} s window ending at this frame begins {} s before the run start", self.seconds, start - w0));
+        } else if w0 > start && !known {
+            why = Some(format!("no frame at {}, the window's start, is in this export", rw_mlexport::times::iso(w0)));
+        } else if w0 > start {
+            let held: BTreeMap<_, _> = ACCUMULATIONS.iter()
+                .filter_map(|a| self.cached(domain, w0, a.total, n).map(|p| (a.total, Ok(p)))).collect();
+            earlier = if !held.is_empty() {
+                Some(held)
+            } else if let Some(c) = self.candidates.get(&(domain.to_owned(), w0)) {
+                let on_disk = inputs::materialize(c, scratch)?;
+                let read = read_carriers(&on_disk.path, n)?;
+                self.store(domain, w0, &read)?;
+                Some(read)
+            } else {
+                why = Some(format!("the frame at {} is neither in this export nor in its window cache", rw_mlexport::times::iso(w0)));
+                None
+            };
+        }
+        for (i, a) in ACCUMULATIONS.iter().enumerate() {
+            let result = match (&why, current.get(a.total)) {
+                (Some(w), _) => Err(w.clone()),
+                (None, Some(Ok(end))) => match earlier.as_ref().map(|m| m.get(a.total)) {
+                    None => Ok(difference(end, None)),
+                    Some(Some(Ok(begin))) => Ok(difference(end, Some(begin))),
+                    Some(_) => Err(format!("{} is not in the frame at the window's start", a.total)),
+                },
+                (None, Some(Err(reason))) => Err(reason.clone()),
+                (None, None) => Err(format!("{} is absent", a.total)),
+            };
+            match result {
+                Ok(p) => { out.totals.insert(i, p); }
+                Err(w) => out.omitted.push((a.row.id, w)),
+            }
+        }
+        if !out.totals.is_empty() {
+            out.total_window = Some(Window { start: w0, end: valid });
+        }
+        Ok(())
+    }
+
     /// The extrema planes of one frame.  `path` is the frame on disk,
     /// `start` the run start, `scratch` where archived frames unpack.
     pub fn frame(&mut self, domain: &str, valid: i64, start: i64, path: &Path, n: usize, scratch: &Path) -> Result<FrameExtrema> {
@@ -219,7 +294,9 @@ impl Context {
         self.known.entry(domain.to_owned()).or_default().insert(valid);
         self.store(domain, valid, &current)?;
         self.save_index()?;
-        if current.is_empty() {
+        self.totals(domain, valid, start, &current, n, scratch, &mut out)?;
+        if !EXTREMA.iter().any(|e| current.contains_key(e.carrier)) {
+            self.prune(domain, valid - self.seconds);
             for e in EXTREMA.iter() {
                 out.omitted.push((e.row.id, format!("carrier absent: {} (running extremes need nwp_diagnostics output)", e.carrier)));
             }
@@ -232,6 +309,7 @@ impl Context {
                 for e in EXTREMA.iter() {
                     out.omitted.push((e.row.id, why.clone()));
                 }
+                self.prune(domain, valid - self.seconds);
                 return Ok(out);
             }
         };
@@ -368,6 +446,15 @@ mod tests {
         let mn = reduce(&EXTREMA[1], &[&a, &b]);
         assert_eq!(mn[3], -7.0);
         assert_eq!(mn[0], 1.0);
+    }
+
+    #[test]
+    fn a_window_total_is_the_difference_of_the_run_totals() {
+        let (one, two) = ([1.0f32, 5.0, f32::NAN, 2.0], [3.0f32, 5.0, 1.0, 1.9999]);
+        let d = difference(&two, Some(&one));
+        assert_eq!((d[0], d[1], d[3]), (2.0, 0.0, 0.0));
+        assert!(d[2].is_nan());
+        assert_eq!(&difference(&two, None)[..2], &[3.0, 5.0]);
     }
 
     #[test]

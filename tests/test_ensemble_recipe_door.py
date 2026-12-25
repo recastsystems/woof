@@ -341,6 +341,29 @@ def test_go_max_lag_hours_reaches_the_time_lagged_plan(tmp_path, door, stages):
     assert stages.prepared == [] and stages.forecast == []
 
 
+def test_a_run_that_went_on_without_a_member_says_so_at_its_end(tmp_path, door, stages, monkeypatch):
+    """THE BREAKAGE THIS PREVENTS (24 Dec 2026): the forecast's record said 2 of 3 members finished, and the command's last
+    line and its receipt said the run was complete with 3."""
+    from woof.ensemble import door as door_module
+    config, out, stood_in = _case(tmp_path), tmp_path / "out", door_module.production_run_scope
+
+    @contextmanager
+    def scope(request, *, output_directory, **more):
+        with stood_in(request, output_directory=output_directory, **more) as session:
+            Path(output_directory).mkdir(parents=True, exist_ok=True)
+            (Path(output_directory) / "ensemble-restart.json").write_text("{}")
+            session.last_manifest = {"status": "PASS", "members_not_completed": [1], "note": "2 of 3 members finished; member 1 did not.",
+                                     "failed_members": [{"member_ids": [1], "error": "member 1: not finite"}]}
+            yield session
+    monkeypatch.setattr(door_module, "production_run_scope", scope)
+    ran = door("go", config, "--recipe", "time-lagged", "--members", "3", "--outdir", out)
+    assert ran.code == 0, ran.text
+    run, receipt = _receipt(out)
+    assert receipt["status"] == "complete" and receipt["members_not_completed"] == [1]
+    assert receipt["note"].startswith("2 of 3 members") and receipt["failed_members"][0]["member_ids"] == [1]
+    assert "ensemble: complete: 2 of 3 members" in ran.text and "runs member 1 again" in ran.text
+
+
 def test_multi_model_plan_keeps_the_listed_trajectories_in_order():
     recipe = recipe_door.plan_recipe(EnsembleRequest(2, recipe="multi-model", trajectories=MULTI),
                                      payload(), experiment())
@@ -1464,6 +1487,8 @@ def real_session(monkeypatch, stages):
         return SimpleNamespace(experiment=shared_inputs.experiment,
                                boundary_interval_seconds=shared_inputs.boundary_interval_seconds)
 
+    # Whether the members may step packed reads a whole experiment; these stand-ins have none.
+    monkeypatch.setattr(real_session_class, "_packed_step_may_run", lambda _self, _inputs: False)
     real_forecast = forecast_module.run_prepared_forecast
 
     def run_prepared_forecast(inputs, *, output_directory, observer=None, **options):
@@ -1987,9 +2012,8 @@ def test_prepare_only_admission_needs_geography_and_disk_but_no_forecast_device(
     recipe_door.admit([], config=tmp_path / "case.toml", geog_root=tmp_path,
                       case_root=tmp_path, request=None, options={"prepare_only": True})
     assert geography == [tmp_path] and len(disk) == 1
-    monkeypatch.setattr(go_cli, "geography_refusal", lambda root, remedy=None, **_: f"geography is missing; {remedy}")
-    monkeypatch.setattr(go_cli, "geography_fetch_command", lambda root, configs: f"fetch {len(configs)} for {root.name}")
-    with pytest.raises(recipe_door.RecipeRefusal, match=f"geography is missing; fetch 1 for {tmp_path.name}"):
+    monkeypatch.setattr(go_cli, "geography_refusal", lambda root, **_: "geography is missing")
+    with pytest.raises(recipe_door.RecipeRefusal, match="geography is missing"):
         recipe_door.admit([], config=tmp_path / "case.toml", geog_root=tmp_path,
                           case_root=tmp_path, request=None, options={"prepare_only": True})
 
@@ -2333,12 +2357,68 @@ def test_members_step_on_their_chained_heads_before_their_preparations_seal(
     assert receipt["preparation_execution"]["sealed_after_forecast_seconds"] >= 0
 
 
-def test_members_that_compose_a_companion_run_prepare_one_at_a_time():
-    """Breakage it prevents: five REFS members of one wofs order were admitted three at a time at the 16 GiB a
-    member is priced before one is measured; each composed the whole CONUS RRFS beside its member, sized to the
-    host's headroom, and the kernel killed their engines (exit -9; a 24-core, 123 GB host, 17 Dec 2026).  Read from the packaged
-    composition, so a source without a companion (HRRR, GFS) keeps its side-by-side preparations."""
+def test_only_members_that_compose_a_companion_run_share_the_hosts_turns():
+    """Read from the packaged composition, so a source without a companion (HRRR, GFS) takes no turn."""
     assert recipe_door._composes_companion("rrfs-ens")
     assert recipe_door._composes_companion("rrfsens")
     for source in ("hrrr", "rrfs", "gfs-pressure", "gefs", "no-such-source"):
         assert not recipe_door._composes_companion(source), source
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the turns are POSIX file locks")
+def test_side_by_side_members_never_compose_more_companion_times_than_the_host_holds(tmp_path, monkeypatch):
+    """Breakage it prevents: five REFS members were admitted three at a time, each composed the whole CONUS RRFS
+    beside its member, sized to the whole host, and the kernel killed their engines (exit -9; a 24-core, 123 GB host,
+    17 Dec 2026).  The quick cure prepared them one after another."""
+    import subprocess
+    from woof.ingest import preparation_workers as P
+    monkeypatch.delenv(P.COMPANION_TURNS_ENV, raising=False)
+    with P.companion_turn(True) as alone:
+        assert alone is None, "a run of its own waits for nothing"
+    turns = P.CompanionTurns(2, tmp_path)
+    one = ("import sys, time\n"
+           "from woof.ingest.preparation_workers import companion_turn\n"
+           "with companion_turn(True, poll_seconds=0.01) as turn:\n"
+           "    start = time.time(); time.sleep(0.4); print(turn, start, time.time())\n")
+    try:
+        members = [subprocess.Popen([sys.executable, "-c", one], stdout=subprocess.PIPE, text=True,
+                                    cwd=Path(__file__).resolve().parents[1]) for _ in range(5)]
+        spans = [member.communicate(timeout=120)[0].split() for member in members]
+        with P.companion_turn(False) as other:
+            assert other is None
+    finally:
+        turns.close()
+    assert P.COMPANION_TURNS_ENV not in os.environ
+    spans = [(float(start), float(end)) for _, start, end in spans]
+    at_once = [sum(start <= moment < end for start, end in spans) for moment, _ in spans]
+    assert max(at_once) == 2 and len(spans) == 5, "two at a time, and every member had its turn"
+
+
+def test_members_of_one_cycle_keep_one_decode_of_their_companion(tmp_path, monkeypatch):
+    """Breakage it prevents: every REFS member unpacked the same whole-US RRFS records of each valid time again."""
+    from types import SimpleNamespace
+    from woof.ingest import preparation_workers as P
+    for name in (P.COMPANION_BANK_ENV, P.COMPANION_BANK_READERS_ENV, P.COMPANION_TURNS_ENV):
+        monkeypatch.delenv(name, raising=False)
+    noon, six = datetime(2026, 12, 20, 12), datetime(2026, 12, 20, 6)
+    def plan(source, cycle, member):
+        return SimpleNamespace(member=SimpleNamespace(trajectory=SimpleNamespace(
+            source=source, cycle=cycle, member=member)))
+    # Two physics suites on m001 are one preparation; HRRR composes no companion.
+    plans = [plan("rrfs-ens", noon, "m001"), plan("rrfs-ens", noon, "m001"), plan("rrfs-ens", noon, "m002"),
+             plan("rrfs-ens", noon, "m003"), plan("rrfs-ens", six, "m001"), plan("hrrr", noon, None)]
+    assert recipe_door._companion_sharers(plans) == 3
+    assert recipe_door._companion_sharers(plans[-1:]) == 0
+    turns = P.CompanionTurns(2, tmp_path, sharing=3)
+    try:
+        assert os.environ[P.COMPANION_BANK_ENV] == str((tmp_path / "companion-decodes").resolve())
+        assert os.environ[P.COMPANION_BANK_READERS_ENV] == "3" and turns.bank.is_dir()
+    finally:
+        turns.close()
+    assert not turns.bank.exists()
+    assert not {P.COMPANION_BANK_ENV, P.COMPANION_BANK_READERS_ENV, P.COMPANION_TURNS_ENV} & set(os.environ)
+    alone = P.CompanionTurns(2, tmp_path, sharing=1)
+    try:
+        assert P.COMPANION_BANK_ENV not in os.environ
+    finally:
+        alone.close()

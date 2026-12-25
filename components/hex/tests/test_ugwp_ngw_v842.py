@@ -3,8 +3,11 @@
 Native builds/replay are enabled by MPAS_UGWP_ORACLE_WORK and occur in lane
 scratch. GPU replay is explicitly enabled and must run under the GPU queue.
 """
+import importlib.util
+import json
 from pathlib import Path
 import os
+import shutil
 import subprocess
 import sys
 
@@ -24,30 +27,42 @@ def test_temperature_diagnostics_are_distinct_from_theta_tendency():
     assert STREAM_CONTRACT['input_fields'] == ('LATS', 'DAYS', 'ABSMF')
 
 
-@pytest.mark.skipif(not os.environ.get('MPAS_UGWP_ORACLE_WORK'), reason='standalone native build not requested')
-def test_whole_default_operator_against_strict_mpas():
+def _compare(tmp_path, *more):
+    """Differing words of every array of every case, this tree's column against MPAS's own Fortran."""
     directory = Path(__file__).parent / 'ugwp_ngw_native'
-    work = Path(os.environ['MPAS_UGWP_ORACLE_WORK']).resolve()
-    receipt = Path(os.environ['MPAS_UGWP_RECEIPT']).resolve()
-    subprocess.run([sys.executable, str(directory / 'compare_standalone.py'),
-                    '--defect-probes', '--work', str(work), '--receipt', str(receipt)], check=True)
+    if not shutil.which('g++'):
+        pytest.skip('requires g++ to compile the wave column for the processor')
+    spec = importlib.util.spec_from_file_location('ugwp_build_host', directory / 'build_host.py')
+    build_host = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build_host)
+    receipt = tmp_path / 'receipt.json'
+    subprocess.run([sys.executable, str(directory / 'compare_standalone.py'), *more, '--defect-probes', '--work',
+                    os.environ['MPAS_UGWP_ORACLE_WORK'], '--host', str(build_host.build(tmp_path)),
+                    '--receipt', str(receipt)], check=True)
+    cases = json.loads(receipt.read_text())['cases']
+    assert len(cases) == 16 and all(case['arrays'] for case in cases)
+    return {(case['case'], name): row['differing_words'] for case in cases for name, row in case['arrays'].items()
+            if row['differing_words']}
 
 
-@pytest.mark.skipif(not os.environ.get('MPAS_UGWP_GPU_REPLAY'), reason='GPU replay must be scheduled through the GPU queue')
-def test_cuda_whole_default_operator_against_strict_mpas():
-    directory = Path(__file__).parent / 'ugwp_ngw_native'
-    work = Path(os.environ['MPAS_UGWP_ORACLE_WORK']).resolve()
-    receipt = Path(os.environ['MPAS_UGWP_GPU_RECEIPT']).resolve()
-    subprocess.run([sys.executable, str(directory / 'compare_standalone.py'), '--gpu',
-                    '--defect-probes', '--work', str(work), '--receipt', str(receipt)], check=True)
-    import json
-    results = json.loads(receipt.read_text())
-    assert all(a['differing_words'] == 0 for case in results['cases'] for a in case['arrays'].values())
+native = pytest.mark.skipif(not os.environ.get('MPAS_UGWP_ORACLE_WORK'), reason='standalone native build not requested')
+
+
+@native
+def test_whole_default_operator_against_strict_mpas(tmp_path):
+    assert _compare(tmp_path) == {}
+
+
+@native
+@pytest.mark.gpu
+def test_cuda_whole_default_operator_against_strict_mpas(tmp_path, monkeypatch):
+    pytest.importorskip('cupy')
+    monkeypatch.setenv('WOOF_HEX_NUMERICS', 'strict')
+    assert _compare(tmp_path, '--gpu') == {}
 
 
 @pytest.mark.skipif(not os.environ.get('MPAS_UGWP_REAL_REPLAY'), reason='published real native capture replay not requested')
 def test_real_native_driver_columns():
-    import json
     config = json.loads(Path(os.environ['MPAS_UGWP_REAL_REPLAY']).read_text())
     command = [sys.executable, str(Path(__file__).parent/'ugwp_ngw_native/compare_real.py')]
     for name, value in config.items():

@@ -141,8 +141,12 @@ def test_follow_takes_hours_as_the_level_planes_land(tmp_path):
 
 
 def test_the_program_is_found_beside_the_level_writer(tmp_path, monkeypatch):
+    from woof.hex import engines
+
     exe, _ = _stub(tmp_path)
     monkeypatch.delenv("RW_MPAS_COLUMNS", raising=False)
+    monkeypatch.setattr(engines, "bundled_candidate", lambda spec, **_: tmp_path / "none" / spec.name)
+    monkeypatch.setattr(engines, "gpuwm_candidates", lambda spec: ())
     monkeypatch.setenv("RW_MPAS_LEVELS", str(exe.with_name("rw_mpas_levels")))
     assert sc.find_exe() == exe
     monkeypatch.setenv("RW_MPAS_COLUMNS", "/x/rw_mpas_columns")
@@ -227,11 +231,6 @@ def test_a_failed_style_or_index_is_named_not_listed_as_an_hour(tmp_path):
     assert sc.main([str(out), "--columns-exe", str(exe), "--again"]) == 1
 
 
-def test_the_column_fields_are_the_renderers():
-    """COLUMN_FIELDS mirrors rw-columns' own list (what ``write`` writes untold): the two drifting apart would ask for
-    a field set the bundled writer does not make."""
-    patch = (ROOT / "docs/s2s/engine-patches/0017-renderer-globe-line.patch").read_text(encoding="utf-8")
-    m = re.search(r"pub const COLUMN_FIELDS: &\[&str\] = &\[(.*?)\];", patch, re.S)
-    assert m, "rw-columns COLUMN_FIELDS not found in patch 0017"
-    assert tuple(re.findall(r'"([a-z_]+)"', m.group(1))) == sc.COLUMN_FIELDS
+def test_the_columns_a_reader_needs_are_among_the_columns_written():
+    """COLUMN_FIELDS against rw-columns' own list: tools/engine_lists.py, run by the recipe (tests/test_engine_copy.py)."""
     assert set(sc.CORE_FIELDS) <= set(sc.COLUMN_FIELDS)

@@ -3,7 +3,7 @@
 ```sh
 woof hex recentre --analysis A.nc --ensemble RUN [--recenter-humidity relative|specific]
 woof hex regional ... --members SPEC --recenter-on A.nc [--recenter-humidity relative|specific]
-woof hex ensemble --manifest M --out O --analysis A.nc [--recenter-humidity additive|relative]
+woof hex ensemble --manifest M --out O --analysis A.nc [--recenter-humidity relative|specific]
 ```
 
 Every member's start becomes the analysis plus the member's departure from the members' mean,
@@ -23,11 +23,23 @@ region ensemble the natural analysis is the init a deterministic door wrote on t
 
 | Kind | Fields | Rule |
 |---|---|---|
-| additive | u, w, 10 m winds, reconstructed winds, pressure perturbation | `a + x - mean` |
+| additive | u, w, 10 m winds, reconstructed winds, pressure perturbation | `a + x - mean`; for `w` see below |
 | positive | theta, rho, surface pressure, pressure, skin and soil temperature, 2 m temperature | additive; refused at or below zero |
 | fraction | soil moisture (total and liquid) | additive; refused outside 0..1 |
-| water | vapour, the six condensate species, 2 m humidity, snow water and depth | `relative`: `a * x / mean` (`a` where every member has none), never negative; `specific`: additive, refused below zero |
-| count | number concentrations (nc, ni, nr, ns, ng, nh), the aerosol numbers (nifa, nwfa), graupel and hail volumes, TKE | `a * x / mean` under either setting |
+| vapour | vapour, 2 m humidity | `relative`: `a * x / mean` (`a` where every member has none), never negative; `specific`: additive, refused below zero |
+| cloud | the six condensate species, snow water and depth | `relative`: `a * (x + a) / (mean + a)`, never negative; `specific`: additive, refused below zero |
+| count | number concentrations (nc, ni, nr, ns, ng, nh), graupel and hail volumes, TKE | `a * (x + a) / (mean + a)` under either setting |
+| aerosol | nifa, nwfa | `a * x / mean` under either setting |
+
+Cloud, rain and their numbers count the analysis once more in member and mean. Most of the air has none, and with the
+plain ratio the one member of eight that has rain at a point got eight times the analysis's rain and the others none.
+With 2 g/kg in the analysis and 3 g/kg in one member of eight that member now gets 4.2 and the others 1.7; a trace in one
+member gives 2 to all. The members' mean is the analysis in every case. (Florida, 20 August 2026 17:15 UTC, five members:
+the largest column of rain, snow and graupel is 34 kg/m2 in the analysis; it was 157 in one member and is 61.)
+
+The updraft `w` of a storm that both the analysis and a member hold would be the sum of the two. Where a result would
+pass the strongest up- or downdraft that the analysis and the members have at that point by more than 1 m/s, the
+members' departures there are made smaller, all by one factor, so the mean stays the analysis.
 
 A field not in the table is the analysis's. A table field the members carry and the analysis does not is each
 member's own. Nothing is clipped: a nonphysical result is refused with the field, the member and the count.
@@ -40,8 +52,8 @@ precipitation and their number concentrations, because the members' mean there i
 A regional member's lateral boundaries are its own forecast. The increment `recentred - member` is therefore
 tapered over the boundary zone by `bdyMaskCell` (`bdyMaskEdge` for winds): weight 1 inside, a linear ramp over the
 five relaxation rows (5/6 on the innermost, 1/6 on the outermost) and 0 on the two specified rows, which stay the
-member's own. The member's boundary frame at the start time takes the same increment (as the same factor for
-water and counts), so start and first frame differ on every boundary cell exactly as they did before. Later frames
+member's own. The member's boundary frame at the start time takes the same increment, for
+cloud and counts never below zero, so start and first frame differ on every boundary cell as they did before. Later frames
 are untouched. `woof hex recentre --no-rim-taper` recentres the boundary zone fully as well. A global mesh has
 no boundary zone.
 
@@ -56,7 +68,7 @@ that its `missing` list does not name:
   the increment's RMS per field, the boundary frame's fields and sha256 before and after, the card;
 - `<frame>.ready.json`, the boundary producer's marker beside the first frame, is rewritten with the new size and
   sha256, because the forecast admits a frame only when its bytes match that marker;
-- `RUN/recentre-receipt.json`: the spread before and after per field (RMS member minus mean, all cells and the
+- `RUN/recentre-receipt.json`: the spread before and after per field (root of the squares of member minus mean over n - 1, all cells and the
   interior), the members, the card and the wall time.
 
 The same command run again on the same analysis says the members are already recentred and changes nothing.
@@ -70,7 +82,9 @@ sentence (run `--stage recentre` first). A recentred member's forecast names its
 as published.
 
 `woof hex ensemble --analysis` (the hourly global ensemble) calls the same code, writing
-`O/recentered/member-NNN.nc` and `O/recentered/recentre-receipt.json`; its `additive` humidity is `specific` here.
+`O/recentered/member-NNN.nc` and `O/recentered/recentre-receipt.json`. The three commands take the same two humidity words
+with the same default, `relative`; `additive`, the word and the default of `ensemble` before 0.8.0, is read as `specific`.
+`--analysis` and `--recenter-on` are read by all three.
 
 ## Limits
 

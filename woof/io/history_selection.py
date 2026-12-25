@@ -17,11 +17,16 @@ produces rather than a second inventory of its own:
 * the filter is one predicate applied to the frame the writer already
   assembled, so there is no per-variable code path to grow.
 
-THE DEFAULT IS THE FULL SET.  ``[output]`` absent, or ``preset =
-"full"``, writes exactly what every run before this feature wrote --
-same inventory, same order, same header -- and stamps no attribute of
-its own.  Trimming is a thing a user asks for, never something a
-default does to them.
+THE DEFAULT IS ``standard``: everything the run produces except
+:data:`SCHEME_INTERNAL_FIELDS`, eleven 3-D fields WRF itself keeps out of
+its history files.  ``preset = "full"`` writes those too -- the whole
+inventory, same order, and no attribute of its own -- and it is what an
+exact-physics run (``GPUWM_WRF_EXACT=1``) writes when its
+configuration names no preset.
+
+THE BREAKAGE THE DEFAULT PREVENTS (21 Dec 2026): the twelve fields then left out took 31
+percent of each file's raw data and 43 percent of its size on disk, on
+every run, for fields no map, sounding or export reads.
 
 WHAT IS NOT DROPPABLE, and why.  :data:`STRUCTURAL_FIELDS` is the
 georeference, the vertical coordinate and the time coordinate: without
@@ -38,7 +43,7 @@ deliberately kept out of the restart identity for the same reason
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import difflib
 
 from woof.explain import warn
@@ -79,6 +84,22 @@ def _writer_metadata_names() -> frozenset[str]:
     return frozenset(REGISTRY_VAR_META)
 
 
+#: The 3-D fields a scheme carries for itself and WRF writes only to its
+#: restart files (``wrf_history=False`` in the Registry rows of
+#: :mod:`woof.io.wrf_output_schema`): the PBL scheme's exchange
+#: coefficients, second moments, stability functions and in-cloud water,
+#: and the radiative heating rates.  A checkpoint carries them whatever the
+#: history does.  ``CLDFRA_BL`` is restart-only in WRF too and stays: the
+#: RRFS-style GRIB2 export writes its cloud fraction from it.
+#: ``QC_BL`` stays in the history beside ``CLDFRA_BL``: the simulated infrared map
+#: (tools/rustwx rw-wrfbatch wrf_column_planes.rs) adds the boundary-layer scheme's
+#: own cloud from the two together, and without QC_BL a default MYNN run's map
+#: lost its subgrid stratus and shallow cumulus.
+SCHEME_INTERNAL_FIELDS: frozenset[str] = frozenset({
+    "EXCH_H", "EXCH_M", "TSQ", "QSQ", "COV", "SH3D", "SM3D", "QI_BL",
+    "RTHRATEN", "RTHRATLW", "RTHRATSW",
+})
+
 #: Every variable name a woof wrfout can carry: the union of the two
 #: schema tables plus the core dynamics/time names.  A ``[output]`` list
 #: may only name members of this set, and an unknown name is refused with
@@ -87,6 +108,7 @@ HISTORY_VOCABULARY: frozenset[str] = frozenset(
     set(_CORE_DYNAMICS_FIELDS)
     | set(HISTORY_FIELDS_BY_NETCDF_NAME)
     | _writer_metadata_names()
+    | SCHEME_INTERNAL_FIELDS         # the radiative heating rates are in neither table
 )
 
 #: The fields no selection may drop, and the sentence that says why.
@@ -141,6 +163,10 @@ STRUCTURAL_FIELDS: frozenset[str] = frozenset({
 PROJECTED_WIND_FIELDS: frozenset[str] = frozenset({"U10", "V10", "U", "V"})
 WIND_ROTATION_FIELDS: frozenset[str] = frozenset({"SINALPHA", "COSALPHA"})
 
+#: Each bucket counter and the amount it completes: a frame that keeps the
+#: amount keeps the counter (``bucket_mm``, woof/core/bucket_totals.py).
+BUCKET_AMOUNTS: dict[str, str] = {"I_RAINC": "RAINC", "I_RAINNC": "RAINNC"}
+
 #: The ``minimal`` preset's science: the 2-D surface state and the
 #: accumulators every surface product is drawn from.  One row per field;
 #: adding a surface product's input to the preset is adding a row.
@@ -186,11 +212,17 @@ _SEVERE_EXTRA_FIELDS: frozenset[str] = frozenset({
     "CLDFRA",
 })
 
+#: The preset of a run whose configuration names none.
+DEFAULT_PRESET = "standard"
+
 #: Named presets: name -> the set of droppable fields it keeps, or
-#: ``None`` for "everything this run produces".  :data:`STRUCTURAL_FIELDS`
-#: is added to every non-``None`` set at selection time.
+#: ``None`` for "everything this run produces" (less
+#: :data:`SCHEME_INTERNAL_FIELDS` for ``standard``).
+#: :data:`STRUCTURAL_FIELDS` is added to every non-``None`` set at
+#: selection time.
 HISTORY_PRESETS: dict[str, frozenset[str] | None] = {
     "full": None,
+    "standard": None,
     "minimal": _MINIMAL_FIELDS,
     "severe": _MINIMAL_FIELDS | _SEVERE_EXTRA_FIELDS,
 }
@@ -210,6 +242,7 @@ HISTORY_PRESETS: dict[str, frozenset[str] | None] = {
 #: number for one configuration no matter what either of them hands in.
 PRESET_PRODUCT_COUNTS: dict[str, int] = {
     "full": 162,
+    "standard": 162,
     "severe": 162,
     "minimal": 30,
 }
@@ -333,15 +366,16 @@ def _did_you_mean(name: str, known) -> str:
 class HistorySelection:
     """One resolved ``[output]`` block: which history variables to write.
 
-    ``preset`` names the base set (``full`` -- the DEFAULT -- keeps
-    everything the run produces).  ``history_vars`` replaces the base
+    ``preset`` names the base set (``standard`` -- the DEFAULT -- keeps
+    everything the run produces except the schemes' own internals, and
+    ``full`` keeps those as well).  ``history_vars`` replaces the base
     with an explicit include list; ``history_drop`` subtracts from it.
     The two lists are mutually exclusive, and so are ``preset`` and
     ``history_vars``: they are two spellings of the same include list
     and there is no rule for which wins.
     """
 
-    preset: str = "full"
+    preset: str = DEFAULT_PRESET
     history_vars: tuple[str, ...] = ()
     history_drop: tuple[str, ...] = ()
     #: Sub-hourly output the way HRRR writes it: a full history frame only
@@ -380,8 +414,10 @@ class HistorySelection:
             raise ValueError(
                 f"[output] preset = {self.preset!r} in {self.source} is not "
                 f"a known history preset; choose one of "
-                f"{sorted(HISTORY_PRESETS)}.  'full' is the DEFAULT and "
-                "writes every variable the run produces; 'minimal' keeps "
+                f"{sorted(HISTORY_PRESETS)}.  'standard' is the DEFAULT "
+                "and writes every variable the run produces except the "
+                "schemes' own internals (exchange coefficients, heating "
+                "rates); 'full' writes those too; 'minimal' keeps "
                 "the 2-D surface state and the accumulators; 'severe' adds "
                 "the storm-scale volumes (winds, theta, hydrometeors, "
                 "REFL_10CM).")
@@ -392,7 +428,7 @@ class HistorySelection:
                 "list over the same inventory and there is no rule for "
                 "which wins -- choose one: history_vars to name what the "
                 "tape keeps, history_drop to name what it sheds.")
-        if self.preset != "full" and self.history_vars:
+        if self.preset not in ("full", DEFAULT_PRESET) and self.history_vars:
             raise ValueError(
                 f"[output] of {self.source} sets preset = "
                 f"{self.preset!r} together with history_vars.  Both are "
@@ -468,9 +504,9 @@ class HistorySelection:
     @classmethod
     def from_mapping(cls, table, *, source: str = "<config>"
                      ) -> "HistorySelection":
-        """Validate one ``[output]`` table.  ``None`` gives :data:`FULL`."""
+        """Validate one ``[output]`` table.  ``None`` gives :data:`STANDARD`."""
         if table is None:
-            return FULL
+            return STANDARD
         if not isinstance(table, dict):
             raise ValueError(
                 f"[output] of {source} must be a table, e.g. "
@@ -525,7 +561,7 @@ class HistorySelection:
         return cls(
             formats=tuple(formats),
             icechunk_store=table.get("icechunk_store"),
-            preset=str(table.get("preset", "full")),
+            preset=str(table.get("preset", DEFAULT_PRESET)),
             history_vars=tuple(table.get("history_vars", ()) or ()),
             history_drop=tuple(table.get("history_drop", ()) or ()),
             full_history_interval_s=float(interval),
@@ -534,17 +570,22 @@ class HistorySelection:
             source=source,
         )
 
-    def for_lead(self, lead_seconds) -> "HistorySelection":
+    def for_lead(self, lead_seconds, round_seconds=0.0) -> "HistorySelection":
         """The selection one frame at ``lead_seconds`` is written with.
 
         Itself at a full-history lead (or with no sub-hourly subset set, or
-        an unknown lead); otherwise the between-hours subset.
+        an unknown lead); otherwise the between-hours subset.  Where the
+        frames are written on the first step at or after their interval,
+        ``round_seconds`` is that step: the frame a full lead was rounded
+        to is a full one.
         """
         interval = float(self.full_history_interval_s or 0.0)
         if not interval or lead_seconds is None:
             return self
         steps = float(lead_seconds) / interval
         if abs(steps - round(steps)) * interval < 0.5:
+            return self
+        if float(lead_seconds) % interval < float(round_seconds) - 1e-6:
             return self
         return _between_selection(self.between_preset,
                                   self.between_history_add, self.source)
@@ -557,15 +598,20 @@ class HistorySelection:
     @property
     def writes_everything(self) -> bool:
         """``True`` when this selection removes nothing from any frame."""
-        return self._include is None and not self.history_drop
+        return self._include is None and not self.history_drop and self.preset != DEFAULT_PRESET
 
     def keeps(self, name: str) -> bool:
         """Whether one produced variable survives this selection."""
         if name in STRUCTURAL_FIELDS:
             return True
+        if name in BUCKET_AMOUNTS and self.keeps(BUCKET_AMOUNTS[name]):
+            # RAINC without I_RAINC is rain with the emptied buckets missing.
+            return True
         if name in self.history_drop:
             return False
-        return self._include is None or name in self._include
+        if self._include is None:
+            return self.preset != DEFAULT_PRESET or name not in SCHEME_INTERNAL_FIELDS
+        return name in self._include
 
     def select(self, produced) -> tuple[str, ...]:
         """The kept subset of ``produced``, IN THE PRODUCED ORDER.
@@ -587,8 +633,7 @@ class HistorySelection:
         A trimmed file must SAY it was trimmed and name what it shed:
         that is what lets the render front door answer "this run dropped
         REFL_10CM" instead of the much weaker "this file has no
-        REFL_10CM".  A full-default run stamps NOTHING, so every wrfout
-        written before this feature keeps its exact header.
+        REFL_10CM".  A run that writes the full inventory stamps NOTHING.
         """
         if self.writes_everything:
             return {}
@@ -609,8 +654,8 @@ class HistorySelection:
         dropped volume never crosses the bus, and it resolves the same
         selection through its own ``_history_plan``.
 
-        A full-default selection returns the frame object unchanged and
-        an empty attribute set, so nothing about a default run moves.
+        The ``full`` selection returns the frame object unchanged and an
+        empty attribute set.
         """
         if self.writes_everything:
             return frame, {}
@@ -731,8 +776,22 @@ class HistorySelection:
             "and one that is not named may still be lost.")
 
 
-#: The default: write everything the run produces, stamp nothing.
-FULL = HistorySelection()
+#: Write everything the run produces, stamp nothing.
+FULL = HistorySelection(preset="full")
+
+#: The default: everything but the schemes' own internals.
+STANDARD = HistorySelection()
+
+
+def whole_tape(selection: HistorySelection, table) -> HistorySelection:
+    """``selection`` as an exact-physics run writes it: the full inventory unless ``table`` names what to keep.
+
+    An exact run's frames are compared with WRF's own, field by field and
+    byte by byte, so its files stay what they were.
+    """
+    if selection.preset != DEFAULT_PRESET or selection.history_vars or "preset" in (table or {}):
+        return selection
+    return FULL if table is None else replace(selection, preset="full")
 
 
 _BETWEEN_CACHE: dict = {}
@@ -765,7 +824,47 @@ class QuickLookSelection(HistorySelection):
     The same fields and validation as :class:`HistorySelection` (so a resolved
     document and every fingerprint read from it keep their bytes); it only
     stops forcing :data:`QUICKLOOK_UNFORCED_FIELDS` into the frame.
+
+    ``begin_s`` / ``end_s`` are the stream's window, WRF's
+    ``auxhistN_begin`` / ``auxhistN_end``: seconds from the domain's start,
+    and a quick-look frame is written only at times inside it (both ends
+    included).  ``None`` (the default) is the whole run, and the resolved
+    document leaves the key out, so a stream without a window keeps its
+    bytes.  Full frames are never windowed here; ``history_begin_s`` /
+    ``history_end_s`` window them.
     """
+
+    begin_s: float | None = None
+    end_s: float | None = None
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        for key in ("begin_s", "end_s"):
+            value = getattr(self, key)
+            if value is None:
+                continue
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or value != value or value < 0):
+                raise ValueError(
+                    f"quicklook {key} of {self.source} must be a non-negative "
+                    f"number of seconds from the domain's start, got {value!r}.")
+        if (self.begin_s is not None and self.end_s is not None
+                and self.end_s < self.begin_s):
+            raise ValueError(
+                f"quicklook of {self.source} ends (end_s = {self.end_s:g}) "
+                f"before it begins (begin_s = {self.begin_s:g}).")
+
+    def writes_at(self, seconds) -> bool:
+        """Whether a quick-look frame ``seconds`` after the domain's start
+        (its nominal alarm time, before any rounding onto a step) is
+        inside the window."""
+        from fractions import Fraction
+        at = Fraction(seconds)
+        if self.begin_s is not None and at < Fraction(str(self.begin_s)):
+            return False
+        if self.end_s is not None and at > Fraction(str(self.end_s)):
+            return False
+        return True
 
     def keeps(self, name: str) -> bool:
         if (name in QUICKLOOK_UNFORCED_FIELDS and self._include is not None
@@ -818,11 +917,15 @@ def resolve(tree, domain) -> HistorySelection:
     """
     if domain is not None:
         return domain
-    return FULL if tree is None else tree
+    return STANDARD if tree is None else tree
 
 
 __all__ = [
+    "DEFAULT_PRESET",
     "FULL",
+    "SCHEME_INTERNAL_FIELDS",
+    "STANDARD",
+    "whole_tape",
     "HISTORY_PRESETS",
     "PRESET_PRODUCT_COUNTS",
     "PRODUCT_COUNT_BASIS",

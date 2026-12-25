@@ -52,12 +52,19 @@ def boundary_fetch_request(table):
     request.pop("anomaly", None)
     request.pop("initial_member", None)
     request.pop("initial_inputs", None)
+    initial_lead = request.pop("initial_lead_hours", None)
     for name, value in (("boundary_cycle_offset_hours", cycle_offset),
                         ("boundary_lead_offset_hours", lead_offset)):
         if type(value) is not int:
             raise ValueError(f"[fetch].{name} must be an integer number of hours")
     if type(fixed) is not bool:
         raise ValueError("[fetch].boundary_cycle_fixed must be true or false")
+    if initial_lead is not None:
+        if type(initial_lead) is not int or initial_lead < 0:
+            raise ValueError("[fetch].initial_lead_hours must be a whole number of hours, 0 or more")
+        if initial is None:
+            raise ValueError("[fetch].initial_lead_hours is the forecast hour initial_source starts from, and this "
+                             "run names no initial_source")
     if initial is not None:
         from woof.source_adapters import get_source_adapter
         if (not isinstance(initial, str)
@@ -146,7 +153,12 @@ def initial_fetch_request(table):
     # A blended start fetches its inside source's analysis; the boundary
     # source's own start is already the first time of the boundary window.
     source = initial_source_inside(table["initial_source"])
-    cycle, lead = _start_cycle(source, moment)
+    if table.get("initial_lead_hours") is not None:
+        # The named run's own forecast valid at the start (an older HRRR run's f006), not the newest run's start.
+        lead = int(table["initial_lead_hours"])
+        cycle = _leading_cycle(source, moment, lead)
+    else:
+        cycle, lead = _start_cycle(source, moment)
     return {"source": source,
             "cycle": cycle.strftime("%Y-%m-%dT%H"), "hours": 0,
             "as_posted": False,
@@ -179,6 +191,27 @@ def _start_cycle(source, moment):
         if (moment - timedelta(hours=lead)).hour in hours:
             return moment - timedelta(hours=lead), lead
     return moment, 0
+
+
+def _leading_cycle(source, moment, lead):
+    """SOURCE's run ``lead`` hours before MOMENT, refused by name when SOURCE runs no cycle then or that run does not
+    publish the lead (before anything is fetched)."""
+    from datetime import timedelta
+    from woof import fetch_routes
+    from woof.source_adapters import source_for_cycle
+    cycle = moment - timedelta(hours=lead)
+    try:
+        route = fetch_routes.table_route(source) or fetch_routes.route_for(source_for_cycle(source, cycle))
+        hours, ladder = tuple(route.cycle_hours or ()), fetch_routes.ladder_for(route, cycle)
+    except (KeyError, ValueError):
+        return cycle
+    if hours and cycle.hour not in hours:
+        raise ValueError(f"{source} runs no {cycle:%H}Z cycle ({cycle:%Y-%m-%dT%H}Z, {lead} h before the start); "
+                         "name another [fetch].initial_lead_hours")
+    if ladder and lead not in ladder:
+        raise ValueError(f"the {cycle:%Y-%m-%dT%H}Z run of {source} publishes no f{lead:03d} (it reaches "
+                         f"f{ladder[-1]:03d}); name a smaller [fetch].initial_lead_hours")
+    return cycle
 
 
 def write_initial_inputs(source, files, destination, *, supplements=None):
@@ -254,24 +287,24 @@ def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-# A start reads more of the operational file than its boundary rows do: the
-# start profile adds the five pressure-level condensates (CLMR, ICMR, RWMR,
-# SNMR, GRLE) and 2 m RH. The adapter row keeps the boundary profile, so RRFS
-# edge rows carry water vapour only, as in 3.0.14. Breakage it prevents: the
-# old start silently dropped five species the file carries, and putting the
-# state profile on the adapter row also put the five on every boundary row.
-# RAP's wrfprs carries the same five on its 39 levels (3.0.16, rap13).
+# The profile a start reads where it is not the boundary run's own.  RRFS and
+# RAP (wrfprs) publish cloud water, cloud ice, rain, snow and graupel on every
+# pressure level, and since 3.0.20 their adapter rows read the five as well, so
+# the edges carry what the start carries.  Breakage it prevents: the edges
+# brought in no cloud and no rain, and every storm stopped at the edge.
 # A REFS member (rrfs-ens, CONUS) publishes no condensate at all: its start
 # takes the same cycle's deterministic RRFS companion's five, level for level
 # (3.0.17).  Breakage it prevents: every ArWen REFS start, own or blended
 # (refs-gfs), began with no cloud or rain, so the first map was empty under
 # the storms and the first one to two hours were lost (17 Dec 2026 winter
-# case: FSS20 27 km at +1 h 0.10 against 0.51 for the RRFS start).  The
-# Alaska, Hawaii and Puerto Rico member rows have no condensate profile and
-# keep their own.
+# case: FSS20 27 km at +1 h 0.10 against 0.51 for the RRFS start).  Alaska,
+# Hawaii and Puerto Rico members take it from the RRFS of their own map.
 _INITIAL_STATE_PROFILES = {"rrfs": "rrfs-prslev-2dfld-state-grib2-v1",
                            "rap13": "rap-wrfprs-state-grib2-v1",
-                           "rrfs-ens": "rrfs-ens-member-companion-condensate-grib2-v1"}
+                           "rrfs-ens": "rrfs-ens-member-companion-condensate-grib2-v1",
+                           "rrfs-ens-ak": "rrfs-ens-ak-member-companion-condensate-grib2-v1",
+                           "rrfs-ens-hi": "rrfs-ens-hi-member-companion-condensate-grib2-v1",
+                           "rrfs-ens-pr": "rrfs-ens-pr-member-companion-condensate-grib2-v1"}
 
 
 def initial_state_profile(source):
@@ -286,13 +319,16 @@ def initial_state_profile(source):
 def own_start_request(hints):
     """The start fetch of a run whose boundary source is also its start (no initial_source).
 
-    A source with a state profile (RRFS) starts from its boundary run's own
-    first lead, the same file read with the state profile, so the start
-    carries the five condensates while the boundary rows keep the adapter's
-    profile. None for every other source, and for a cycle not yet named
-    ("latest"), whose start stays the boundary window's first frame.
+    A source whose start reads more than its edges do (a REFS member, whose
+    cloud is lent by the deterministic run) starts from its boundary run's own
+    first lead, the same files read with the state profile. None for every
+    other source, whose start is the boundary window's first frame, and for a
+    cycle not yet named ("latest").
     """
-    if not initial_state_profile(hints.get("source")):
+    from woof.source_adapters import get_source_adapter
+
+    profile = initial_state_profile(hints.get("source"))
+    if not profile or profile == get_source_adapter(str(hints["source"])).packaged_profile:
         return None
     if str(hints.get("cycle") or "latest") == "latest":
         return None
@@ -409,7 +445,7 @@ class InitialAnalysis:
 
 @contextmanager
 def decode_initial_analysis(request, *, output_parent, grids, valid_time,
-                            workers=None, decoders=None, gfs_snow_convention="wps"):
+                            workers=None, decoders=None, snow_choices=None):
     """Decode exactly one valid time and retain its portable authorities."""
     from woof.mapped_authoring import author_input_manifest
     from woof.mapped_composition import decode_composed_source, mapped_composition_receipt
@@ -447,8 +483,8 @@ def decode_initial_analysis(request, *, output_parent, grids, valid_time,
             snapshots = bundle.regular_snapshots()
             if hasattr(snapshots, "for_grids"):
                 snapshots = snapshots.for_grids(grids)
-            if hasattr(snapshots, "with_gfs_snow_convention"):
-                snapshots = snapshots.with_gfs_snow_convention(gfs_snow_convention)
+            if hasattr(snapshots, "with_snow_choices"):
+                snapshots = snapshots.with_snow_choices(snow_choices)
             times = getattr(snapshots, "valid_times", None)
             if times is None:
                 times = tuple(s.valid_time for s in snapshots)

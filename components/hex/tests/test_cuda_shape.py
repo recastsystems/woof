@@ -32,6 +32,18 @@ def test_cache_receives_distinct_source_and_module_key():
     assert generic == ('sample',SOURCE,'hexcore.sample')
     assert bound[0] == generic[0] and bound[1:] != generic[1:]
 
+def test_a_moving_run_compiles_one_text_for_every_region(monkeypatch):
+    """Each region's sizes were in the text, so every move compiled these kernels again, in every rate class."""
+    from woof.hex.moving_control import CONTROL_ENV
+    class Cache:
+        def raw_kernel(self,name,source,*,module_key):return name,source,module_key
+    here=lambda cells:resolve(Cache(),'sample',SOURCE,'hexcore.sample',(('nlev',55),('ncells',cells)))
+    monkeypatch.delenv(CONTROL_ENV,raising=False)
+    assert here(2334)[1:] != here(2723)[1:]
+    monkeypatch.setenv(CONTROL_ENV,'/run/segment-001/control')
+    assert here(2334) == here(2723)
+    assert 'constexpr int nlev = 55;' in here(2334)[1] and 'constexpr int ncells' not in here(2334)[1]
+
 @pytest.mark.parametrize('unit,name,dims',[
  ('cuda_acoustic_v841','acoustic_ru_v841',(('nlev',55),('nedges',491520),('ncells',163842))),
  ('cuda_acoustic_v841','acoustic_rs_ts_chunk_v841',(('nlev',55),('ncells',163842),('nedges',491520),('max_edges',6))),

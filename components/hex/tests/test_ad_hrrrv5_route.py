@@ -94,7 +94,8 @@ def test_rp1_is_the_mpas_suite_mynns_finding_and_every_door_row_is_hrrrv5():
     from woof.hex.mpasphys.driver_v842 import CORRECTIONS_V842
     from woof.hex.mpasphys.rrfs.fork_corrections import FORK_CORRECTIONS
     assert CORRECTIONS_V842["RP1"]["slots"]["pbl"] == ("bl_mynn",)
-    assert "RP1" not in FORK_CORRECTIONS
+    # The fork's suites that name MPAS-A's own MYNN share the row; hrrrv5's MYNN-EDMF never takes it.
+    assert tuple(FORK_CORRECTIONS["RP1"]["schemes"]) == ("bl_mynn",)
     assert all(("bl_mynnedmf",) == tuple(FORK_CORRECTIONS[f]["schemes"]) for f in ("MY1", "MY2", "MY3", "MY4", "MY5"))
     rows = d.load_table()["rows"]
     assert rows and {r["suite"] for r in rows.values()} == {"hrrrv5"}

@@ -46,10 +46,20 @@ os.environ["GPUWM_NUMERICS"] = "strict"
 os.environ["WOOF_HEX_MESH_CACHE"] = "off"
 # No test downloads geography: a door run on a stand-in stage would fetch 2.7 GB on a machine that has none.
 os.environ["WOOF_GEOG_FETCH"] = "off"
+# A test machine's own setting that no part of the package reads: a command says so in one line (woof.hex.switches), which
+# would stand in front of the lines the help tests count.
+os.environ.pop("WOOF_HEX_NO_PROGRESS_BAR", None)
+
+# A bash started without a terminal first reads the file BASH_ENV names. THE BREAKAGE THIS PREVENTS (22 Dec 2026, the
+# release battery on a rented machine): that file set PATH, so the scripts under test ran the machine's own programs, or
+# none, in place of the stand-ins their tests had put first on PATH. 17 tests failed, and the OpenMP guard test asked
+# the machine's ldd about a file that is no program.
+os.environ.pop("BASH_ENV", None)
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
+import importlib.abc
 import importlib.util
 import sys
 
@@ -103,6 +113,29 @@ _GPU_BAN_VARIABLES = ("WOOF_HEX_NO_LOCAL_GPU", "GPUWM_NO_LOCAL_GPU")
 NO_LOCAL_GPU = any(
     os.environ.get(name, "") not in ("", "0") for name in _GPU_BAN_VARIABLES
 )
+
+#: The one switch for every card test: HEX_TEST_CUDA=1 says "this card is held for these tests".
+CARD_SWITCH = "HEX_TEST_CUDA"
+
+
+def _card_switches() -> dict[str, str]:
+    """HEX_TEST_CUDA and the switches single families of tests read for the same thing (the referee tools' list)."""
+    path = ROOT / "tools" / "hx11_referee" / "grants.txt"
+    rows = {CARD_SWITCH: "1"}
+    if path.is_file():
+        rows.update(line.strip().split("=", 1) for line in path.read_text(encoding="utf-8").splitlines()
+                    if "=" in line and not line.lstrip().startswith("#"))
+    return rows
+
+
+# THE BREAKAGE THIS PREVENTS (20 Dec 2026): the documented card command sets HEX_TEST_CUDA, and 20 families of card
+# tests each read a switch of their own. 801 NOAA physics comparisons had such a switch and no card mark, so the card
+# run left them out without a word and was green. HEX_TEST_CUDA=1 now turns on every one, and a test behind any of
+# these switches carries the card mark (_cupy_scope).
+CARD_SWITCHES = _card_switches()
+if os.environ.get(CARD_SWITCH) == "1" and not NO_LOCAL_GPU:
+    for _name, _value in CARD_SWITCHES.items():
+        os.environ.setdefault(_name, _value)
 
 if NO_LOCAL_GPU:
     # Planted where every route converges.  The marker automation cannot see
@@ -166,6 +199,14 @@ def _run_knobs() -> dict[str, str]:
 
 
 @pytest.fixture(autouse=True)
+def _roomy_host(monkeypatch):
+    """The doors read this computer's free memory (woof.hex.host_need): a test's answer must not follow what else runs
+    on the machine. A test of that check sets its own figure."""
+    from woof.hex import host_need
+    monkeypatch.setattr(host_need, "available_mib", lambda: 1 << 20)
+
+
+@pytest.fixture(autouse=True)
 def _process_run_state_restored():
     knobs = _run_knobs()
     # Each test also starts without the history knobs the forecast door writes for its route (woof.hex.store_history),
@@ -198,7 +239,8 @@ def _process_run_state_restored():
 # is already strict; requested fast needs a fresh process" (shortwave dispatch, GF compile cache, FCT replay, the fast
 # front door), and the global door priced a gfs_v17 card under the wrong mode, depending only on test order. Each
 # test starts with the engine mode unbound, as in a fresh process (it is read from the environment at the first
-# compile), and ends with the numerics state it found.
+# compile), and ends with the numerics state it found. The mode of hex starts unbound too: a module's own fixture that
+# bound it strict left the price of a gfs_v17 card strict for the next module on that worker (21 Dec 2026).
 def _numerics_state():
     from woof.hex import numerics as hex_numerics
     try:
@@ -209,6 +251,7 @@ def _numerics_state():
              engine_numerics, None if engine_numerics is None else getattr(engine_numerics, "_mode", None))
     if engine_numerics is not None and hasattr(engine_numerics, "_mode"):
         engine_numerics._mode = None
+    hex_numerics._mode, hex_numerics._bound = None, False
     return state
 
 
@@ -232,6 +275,83 @@ def cpu_physics_phase_release(monkeypatch):
     monkeypatch.setattr(device_memory_release, "phase_release", lambda name: nullcontext())
 
 
+# ---------------------------------------------------------------------------
+# a test that reaches for CuPy on a machine without it
+# ---------------------------------------------------------------------------
+#: THE BREAKAGE THIS PREVENTS (21 Dec 2026): the public battery runs without CuPy.  Planning a physics selection asks
+#: the engine's column seam, which imports CuPy, so about 160 tests of the doors and of the default physics failed
+#: there on its absence (an import error, a door's refusal, or a description that came back empty) and buried every
+#: other result.  On a machine without CuPy, a test that tried to import it and then failed is reported as skipped,
+#: with the reason; a test that fails without reaching for CuPy still fails.  Where CuPy is installed (every node and
+#: card run) nothing here acts.
+_CUPY_MISSING = importlib.util.find_spec("cupy") is None
+_CUPY_WORDS = ("No module named 'cupy", "column seam could not be imported")
+
+
+class _CupyReach(importlib.abc.MetaPathFinder):
+    """Notes that the running test asked for CuPy; it finds nothing itself."""
+
+    reached = False
+
+    def find_spec(self, name, path=None, target=None):
+        if name.partition(".")[0] in ("cupy", "cupyx", "cupy_backends"):
+            type(self).reached = True
+        return None
+
+
+if _CUPY_MISSING:
+    sys.meta_path.insert(0, _CupyReach())
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None):
+    _CupyReach.reached = False
+    return (yield)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
+    report = yield
+    if (_CUPY_MISSING and report.failed and call.when in ("setup", "call")
+            and (_CupyReach.reached or any(word in report.longreprtext for word in _CUPY_WORDS))):
+        report.outcome = "skipped"
+        report.longrepr = (str(item.path), (item.location[1] or 0) + 1,
+                           "Skipped: needs the CuPy package, which this machine does not have (every card run has it)")
+    return report
+
+
+@pytest.fixture(autouse=True)
+def _a_tests_door_gives_the_signals_back():
+    """THE BREAKAGE THIS PREVENTS (one process over 339 test files, 24 Dec 2026): a test that calls the forecast door in
+    this process leaves the door's SIGTERM and Ctrl-C handlers in place (woof.hex.stop_signal.install). A SIGTERM another
+    program sent to the test run was then taken as a forecast's stop: the run went on, and every step loop of a later test
+    ended with ``Stopped: 143`` (eight tests of tests/test_mpasphys_runtime_execution_v842.py, which pass without it).
+    A forecast is one process; a test is not, and a test run that is told to stop stops."""
+    import signal
+    before = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
+    yield
+    module = sys.modules.get("woof.hex.stop_signal")
+    if module is None:
+        return
+    for number, handler in before.items():
+        if signal.getsignal(number) is module._handler and handler is not module._handler:
+            signal.signal(number, handler)
+    if module.requested() or module._state.door_pid is not None:
+        module.reset()
+
+
+@pytest.fixture(autouse=True)
+def _recovery_on_ranks_is_one_tests():
+    """THE BREAKAGE THIS PREVENTS (public battery, 21 Dec 2026): a test that drives the ranks' step loop marks the
+    process as on ranks (woof.hex.forecast_resume.on_ranks: a recovery there keeps its shorter step to the end), and in a
+    serial run every recovery test after it ran as on ranks: six of tests/test_forecast_resume.py failed there and
+    passed alone.  A forecast is one process; a test is not."""
+    yield
+    module = sys.modules.get("woof.hex.forecast_resume")
+    if module is not None:
+        module._on_ranks = False
+
+
 def pytest_configure(config: pytest.Config) -> None:
     for line in (
         "gpu: needs a CUDA device and cupy; auto-applied to any test whose "
@@ -244,13 +364,37 @@ def pytest_configure(config: pytest.Config) -> None:
         "slow: minutes rather than seconds",
     ):
         config.addinivalue_line("markers", line)
+    _link_held_out_receipts()
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    if not hasattr(config, "workerinput"):   # the controller, or a run without workers
+        _unlink_held_out_receipts()
 
 
 # ---------------------------------------------------------------------------
 # tier 1: the GPU marker, detected rather than declared
 # ---------------------------------------------------------------------------
-def _cupy_scope(source: str) -> tuple[bool, frozenset[str]]:
-    """Return ``(whole_module, {function names})`` that reach cupy.
+#: The words a test skips with when the host has no card.
+_NO_CARD = re.compile(r"\b(no|needs?|requires?)\b[^.;]{0,40}\b(CUDA|GPU)\b")
+
+
+#: A parameter that names the host's case of a test that also has a card case.
+_HOST_CASE = re.compile(r"(^|-)(host|cpu)(-|]|$)")
+
+
+def _skip_words(node: ast.AST, *, own: bool = False) -> str | None:
+    """The text of the skip in ``node`` (with ``own``, of the call itself), "" when it is not a literal, else None."""
+    for call in ([node] if own else ast.walk(node)):
+        if isinstance(call, ast.Call) and getattr(call.func, "attr", None) in ("skip", "skipif"):
+            words = [*call.args, *(key.value for key in call.keywords if key.arg == "reason")]
+            return " ".join(part.value for word in words for part in ast.walk(word)
+                            if isinstance(part, ast.Constant) and isinstance(part.value, str))
+    return None
+
+
+def _cupy_scope(source: str) -> tuple[bool, frozenset[str], frozenset[str]]:
+    """Return ``(whole_module, {functions that reach cupy}, {names that ask for a card another way})``.
 
     Per-function rather than per-file because one file in woof carried a
     single cupy import at line 1548 while its other two hundred tests
@@ -261,7 +405,7 @@ def _cupy_scope(source: str) -> tuple[bool, frozenset[str]]:
     try:
         tree = ast.parse(source)
     except SyntaxError:  # pragma: no cover - a broken test file fails louder
-        return False, frozenset()
+        return False, frozenset(), frozenset()
 
     def _touches(node: ast.AST) -> bool:
         for child in ast.walk(node):
@@ -287,16 +431,43 @@ def _cupy_scope(source: str) -> tuple[bool, frozenset[str]]:
     ]
     whole_module = any(_touches(node) for node in module_level)
 
-    functions: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            # Some device tests reach CUDA through a helper. Their explicit
-            # ownership check must still put them on the gpu selector.
-            owned = any(isinstance(part, ast.Constant) and part.value == "HEX_TEST_CUDA"
-                        for decorator in node.decorator_list for part in ast.walk(decorator))
-            if owned or _touches(node):
-                functions.add(node.name)
-    return whole_module, frozenset(functions)
+    # What asks for a card in this module: a mark bound to a card switch (`GPU = skipif(environ.get(SWITCH) ...)`), a
+    # helper or fixture that skips without one, and whatever uses either.
+    asks: set[str] = set()
+    for node in module_level:   # the same, taken from a neighbouring test module
+        beside = ROOT / "tests" / f"{getattr(node, 'module', None)}.py"
+        if isinstance(node, ast.ImportFrom) and not node.level and beside.is_file() and beside.name != "conftest.py":
+            theirs = _cupy_scope(beside.read_text(encoding="utf-8"))[2]
+            asks |= {alias.asname or alias.name for alias in node.names if alias.name in theirs}
+
+    def _switched(node: ast.AST) -> bool:
+        return any(isinstance(part, ast.Constant) and part.value in CARD_SWITCHES for part in ast.walk(node))
+
+    def _asks(node: ast.AST) -> bool:
+        for part in ast.walk(node):
+            if isinstance(part, ast.Name) and part.id in asks:
+                return True
+            if isinstance(part, ast.If) and _switched(part.test) and _skip_words(part) is not None:
+                return True
+            if isinstance(part, ast.Call) and _NO_CARD.search(_skip_words(part, own=True) or ""):
+                return True
+        return False
+
+    named = [node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    before = -1
+    while before != len(asks):
+        before = len(asks)
+        for node in module_level:
+            if isinstance(node, ast.Assign) and (_asks(node.value) or _switched(node.value)):
+                asks |= {target.id for target in node.targets if isinstance(target, ast.Name)}
+        for node in named:
+            parameters = {argument.arg for argument in (*node.args.args, *node.args.kwonlyargs)}
+            if (_asks(node) or parameters & asks or any(_switched(mark) for mark in node.decorator_list)):
+                asks.add(node.name)
+    whole_module = whole_module or "pytestmark" in asks
+    functions = {node.name for node in named if _touches(node) or any(
+        isinstance(part, ast.Attribute) and part.attr == "gpu" for mark in node.decorator_list for part in ast.walk(mark))}
+    return whole_module, frozenset(functions), frozenset(asks)
 
 
 # ---------------------------------------------------------------------------
@@ -337,6 +508,44 @@ RECEIPTS = ROOT / "evidence"
 RECEIPT_POINTER = "EVIDENCE.md"
 
 
+#: A folder of receipts held out of this tree, for a gate that runs the receipt checks on a tree that does not carry
+#: them (the public export, a wheel's sdist): ``WOOF_HEX_EVIDENCE=/path/to/evidence pytest ...``.  Each of its
+#: entries is linked into ``evidence/`` for the session, and the links are removed when the session ends; an entry
+#: the tree carries itself is never replaced.  THE BREAKAGE THIS PREVENTS (the 0.7.14 gate): the gate tested the
+#: public export, which leaves the receipts out on purpose, so 60 checks of the card-type, card-memory, time-step and
+#: regional tables against their measurements skipped, and a wrong number in a table that decides whether a forecast
+#: fits a card would have reached a release unchecked.
+RECEIPTS_ENVIRONMENT = "WOOF_HEX_EVIDENCE"
+
+
+def _link_held_out_receipts() -> None:
+    folder = os.environ.get(RECEIPTS_ENVIRONMENT, "").strip()
+    if not folder:
+        return
+    source = Path(folder).expanduser().resolve()
+    if not source.is_dir():
+        raise pytest.UsageError(f"{RECEIPTS_ENVIRONMENT}={folder} is not a folder of receipts")
+    RECEIPTS.mkdir(exist_ok=True)
+    for entry in sorted(source.iterdir()):
+        if entry.name == RECEIPT_POINTER:
+            continue
+        link = RECEIPTS / entry.name
+        try:
+            link.symlink_to(entry, target_is_directory=entry.is_dir())
+        except FileExistsError:   # the tree's own, or a worker linked it first
+            continue
+
+
+def _unlink_held_out_receipts() -> None:
+    folder = os.environ.get(RECEIPTS_ENVIRONMENT, "").strip()
+    if not folder:
+        return
+    source = Path(folder).expanduser().resolve()
+    for link in RECEIPTS.iterdir() if RECEIPTS.is_dir() else ():
+        if link.is_symlink() and Path(os.readlink(link)).parent == source:
+            link.unlink()
+
+
 def receipts_carried() -> bool:
     """Does THIS tree carry the measurement receipts at all?"""
 
@@ -346,7 +555,8 @@ def receipts_carried() -> bool:
 
 
 RECEIPTS_ABSENT_REASON = (
-    "this tree does not carry the measurement receipts under evidence/.  "
+    "this tree does not carry the measurement receipts under evidence/ (a gate names the folder that holds them "
+    f"with {RECEIPTS_ENVIRONMENT}).  "
     "They are held out of every published surface on purpose -- the receipts "
     "carry home-directory paths and node labels -- so the assembled public "
     "tree drops the directory and the sdist packs only "
@@ -530,7 +740,7 @@ def pytest_collection_modifyitems(
     # Parametrized tests share source. Parse each module once per collection,
     # rather than once per item in every xdist worker. Keep this cache local:
     # another pytest.main() call may collect edited sources in the same process.
-    scopes: dict[Path, tuple[bool, frozenset[str], frozenset[str]]] = {}
+    scopes: dict[Path, tuple[bool, frozenset[str], frozenset[str], frozenset[str]]] = {}
     for item in items:
         path = Path(str(getattr(item, "fspath", "")))
         if path not in scopes:
@@ -538,11 +748,12 @@ def pytest_collection_modifyitems(
                 source = path.read_text(encoding="utf-8")
             except OSError:  # pragma: no cover
                 source = ""
-            whole_module, cupy_functions = _cupy_scope(source)
-            scopes[path] = (whole_module, cupy_functions,
+            scopes[path] = (*_cupy_scope(source),
                             _authority_touching_functions(source))
-        whole_module, cupy_functions, authority_functions = scopes[path]
-        if whole_module or item.name.split("[")[0] in cupy_functions:
+        whole_module, cupy_functions, card_functions, authority_functions = scopes[path]
+        name, _, case = item.name.partition("[")
+        # `test[host]` and `test[cuda]` are one function: its host case stays a CPU test
+        if whole_module or name in cupy_functions or (name in card_functions and not _HOST_CASE.search(case)):
             item.add_marker(pytest.mark.gpu)
 
         if item.name.split("[")[0] in authority_functions:
@@ -581,6 +792,10 @@ _NOT_CARRIED_TESTS = {
     "test_engine_bridges_bundled.py::test_pinned_chemistry_converter_provenance_is_the_trees":
         "gpuwm-hex's engine-patches/ (the converter's provenance hashes its chemistry, HAILCAST, globe-line and "
         "levels-winds patches)",
+    "test_engine_bridges_bundled.py::test_the_surface_series_lock_follows_the_gpuwm_the_map_programs_come_from":
+        "gpuwm-hex's engine-patches/",
+    "test_wind_max.py::test_the_converter_passes_the_maximum_to_the_maps": "gpuwm-hex's engine-patches/",
+    "test_ugwp_oro.py::test_a_builder_of_another_method_is_refused": "gpuwm-hex's rust/ugwp-oro crate",
     "test_netcdf_copy_packaged.py::test_the_sdist_carries_the_copier_crate_and_not_its_build_output":
         "gpuwm-hex's MANIFEST.in and rust/netcdf-copy",
     "test_netcdf_copy_packaged.py::test_the_wheel_build_installs_the_copier_into_libexec": "gpuwm-hex's setup.py",
@@ -615,6 +830,37 @@ def _not_carried_folded(item: pytest.Item) -> str | None:
             or next((why for name, why in _NOT_CARRIED_FIXTURES.items()
                      if name in getattr(item, "fixturenames", ())), None))
     return None if what is None else f"{NOT_CARRIED_FOLDED}: {what}"
+
+
+def _holds_a_stand_in(module, real) -> bool:
+    held = [vars(module).get(name) for name in ("cp", "cupy", "xp")]
+    return any(isinstance(value, type(sys)) and value is not real and value.__name__ in ("cupy", "numpy")
+               and vars(module).get("np") is not value for value in held)
+
+
+@pytest.fixture(autouse=True)
+def _no_module_keeps_a_stand_in_cupy():
+    """A module first imported while a test had put its own ``cupy`` in sys.modules is imported again by the next.
+
+    THE BREAKAGE THIS PREVENTS (22 Dec 2026): test_gfs_v17_history_qfx.py puts a stand-in of eight NumPy functions in
+    place of cupy; woof.core.state was first imported under it and kept it after the test had put cupy back, so eight
+    tests of the global door's memory check, in the same process, stopped on "module 'cupy' has no attribute
+    'ndarray'". Alone they pass: which tests failed hung on how the files were dealt to processes.
+    """
+    before = set(sys.modules)
+    yield
+    if len(sys.modules) == len(before):
+        return
+    late = [name for name in set(sys.modules) - before if name.partition(".")[0] in ("woof", "hexcore")]
+    real = sys.modules.get("cupy")
+    if not any(_holds_a_stand_in(sys.modules[name], real) for name in late):
+        return
+    for name in sorted(late, reverse=True):
+        module = sys.modules.pop(name)
+        parent, _, key = name.rpartition(".")
+        package = sys.modules.get(parent)
+        if package is not None and vars(package).get(key) is module:
+            delattr(package, key)
 
 
 @pytest.fixture(scope="module")

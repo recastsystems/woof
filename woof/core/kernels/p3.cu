@@ -72,6 +72,17 @@
 #define P3_INV_CP              0x1.04d6fe0000000p-10f // 0.0009950249223038554    :204
 #define P3_G                   0x1.3a1cac0000000p+3f  // 9.815999984741211        :205
 #define P3_RD                  0x1.1f26660000000p+8f  // 287.1499938964844        :206
+#define P3_RVOVRD              1.6083624f   // Rv/Rd of the model's dry-air density
+#ifdef P3_DRY_DENSITY
+// Fast numerics only.  The model's layers hold p/(287 T) of air; WRF's P3 forms its fallout with 287.15, and the ground got
+// 0.05 % less rain than the column lost.
+#define P3_RD_MODEL            287.0f
+// What a step's sinks leave of all the cloud or rain of a cell is the rounding of the subtraction, up to 1e-12 kg/kg, above
+// P3_QSMALL.  Kept, it carried the cell's whole number on and froze below -40 C into crystals without mass.
+#define P3_LEAST(HAD)          fmaxf(P3_QSMALL, 5.0e-7f * (HAD))
+#else
+#define P3_LEAST(HAD)          P3_QSMALL
+#endif
 #define P3_RV                  0x1.cd82900000000p+8f  // 461.510009765625         :207
 #define P3_EP_2                0x1.3e76c80000000p-1f  // 0.621999979019165        :208
 #define P3_RHOSUR              0x1.4662840000000p+0f  // 1.2749407291412354       :209
@@ -1313,7 +1324,15 @@ __device__ int p3_step_kloop1_levels(P3_ARGS, int k_start, int k_stride)
         float t = AT(S[S_T], k);
         float tm = AT(S[S_TMPARR1], k);
         float invexn = 1.0f / tm;                                    // :2294
+#ifdef P3_DRY_DENSITY
+        // Every content here is per kg of DRY air, so the density that turns
+        // it into a fallout flux is the dry air's.  WRF's :2322 leaves the
+        // vapour's pressure in it and the column loses 1 % of its rain.
+        // Fast numerics only; strict keeps WRF's.
+        float rho = AT(pres, k) / (P3_RD_MODEL * t * (1.0f + P3_RVOVRD * AT(qv, k)));
+#else
         float rho = AT(pres, k) / (P3_RD * t);                       // :2322
+#endif
         float inv_rho = 1.0f / rho;                                  // :2323
         AT(S[S_RHO], k) = rho;
         AT(S[S_INVRHO], k) = inv_rho;
@@ -2402,6 +2421,10 @@ __device__ int p3_step_kloopmain_levels(P3_ARGS, int k_start, int k_stride)
             }
         }
 
+#ifdef P3_DRY_DENSITY
+        const float qc_had = AT(qc, k) + (qccon + qcnuc) * dt;
+        const float qr_had = AT(qr, k) + (qrcon + qcaut + qcacc + p3_sum<NCAT>(qimlt) + p3_sum<NCAT>(qcshd)) * dt;
+#endif
         // ---- update prognostic variables (:3756-3921) ---------------
         float rimevolume[NCAT], rimefraction[NCAT];
 #pragma unroll
@@ -2513,7 +2536,7 @@ __device__ int p3_step_kloopmain_levels(P3_ARGS, int k_start, int k_stride)
                                 * dt;
 
         // clipping (:3889-3918)
-        if (AT(qc, k) < P3_QSMALL) {
+        if (AT(qc, k) < P3_LEAST(qc_had)) {
             AT(qv, k) = AT(qv, k) + AT(qc, k);
             AT(th, k) = AT(th, k) - invexn * AT(qc, k) * P3_XXLV * P3_INV_CP;
             AT(qc, k) = 0.0f;
@@ -2522,7 +2545,7 @@ __device__ int p3_step_kloopmain_levels(P3_ARGS, int k_start, int k_stride)
             hydrometeors_present = 1;
         }
 
-        if (AT(qr, k) < P3_QSMALL) {
+        if (AT(qr, k) < P3_LEAST(qr_had)) {
             AT(qv, k) = AT(qv, k) + AT(qr, k);
             AT(th, k) = AT(th, k) - invexn * AT(qr, k) * P3_XXLV * P3_INV_CP;
             AT(qr, k) = 0.0f;
@@ -2589,18 +2612,21 @@ __device__ void p3_step_sed_cloud_col(P3_ARGS)
     const float odt = 1.0f / dt;
     const int kbot = 0, ktop = nk - 1;
 
+    // Each search for a level leaves its loop by the loop's own condition, never by `break`: on compute capability 7.5 to 9.0
+    // a `break` can leave the columns of a group of 32 in two parts (tools/kernel_lane_exits.py).
     int log_qxpresent = 0, k_qxtop = kbot;
-    for (int k = ktop; k >= kbot; --k) {                             // :4064
+    for (int k = ktop; k >= kbot && !log_qxpresent; --k) {                             // :4064
         if (AT(qc, k) * iscf >= P3_QSMALL) {
-            log_qxpresent = 1; k_qxtop = k; break;
+            log_qxpresent = 1; k_qxtop = k;
         }
     }
     if (!log_qxpresent) return;
 
     float dt_left = dt, prt_accum = 0.0f;
     int k_qxbot = kbot;
-    for (int k = kbot; k <= k_qxtop; ++k) {                          // :4002
-        if (AT(qc, k) * iscf >= P3_QSMALL) { k_qxbot = k; break; }
+    bool low = false;
+    for (int k = kbot; k <= k_qxtop && !low; ++k) {                          // :4002
+        if (AT(qc, k) * iscf >= P3_QSMALL) { k_qxbot = k; low = true; }
     }
     for (int k = 0; k < nk; ++k) {
         AT(W[W_VQ], k) = 0.0f; AT(W[W_VN], k) = 0.0f;
@@ -2679,17 +2705,18 @@ __device__ void p3_step_sed_rain_col(P3_ARGS)
     const int kbot = 0, ktop = nk - 1;
 
     int log_qxpresent = 0, k_qxtop = kbot;
-    for (int k = ktop; k >= kbot; --k) {
+    for (int k = ktop; k >= kbot && !log_qxpresent; --k) {
         if (AT(qr, k) * ispf >= P3_QSMALL) {
-            log_qxpresent = 1; k_qxtop = k; break;
+            log_qxpresent = 1; k_qxtop = k;
         }
     }
     if (!log_qxpresent) return;
 
     float dt_left = dt, prt_accum = 0.0f;
     int k_qxbot = kbot;
-    for (int k = kbot; k <= k_qxtop; ++k) {
-        if (AT(qr, k) * ispf >= P3_QSMALL) { k_qxbot = k; break; }
+    bool low = false;
+    for (int k = kbot; k <= k_qxtop && !low; ++k) {
+        if (AT(qr, k) * ispf >= P3_QSMALL) { k_qxbot = k; low = true; }
     }
     for (int k = 0; k < nk; ++k) {
         AT(W[W_VQ], k) = 0.0f; AT(W[W_VN], k) = 0.0f;
@@ -2771,15 +2798,16 @@ __device__ void p3_step_sed_ice_col(P3_ARGS, int cat)
     const int kbot = 0, ktop = nk - 1;
 
     int log_qxpresent = 0, k_qxtop = kbot;
-    for (int k = ktop; k >= kbot; --k) {
-        if (AT(qi, k) >= P3_QSMALL) { log_qxpresent = 1; k_qxtop = k; break; }
+    for (int k = ktop; k >= kbot && !log_qxpresent; --k) {
+        if (AT(qi, k) >= P3_QSMALL) { log_qxpresent = 1; k_qxtop = k; }
     }
     if (!log_qxpresent) return;
 
     float dt_left = dt, prt_accum = 0.0f;
     int k_qxbot = kbot;
-    for (int k = kbot; k <= k_qxtop; ++k) {
-        if (AT(qi, k) >= P3_QSMALL) { k_qxbot = k; break; }
+    bool low = false;
+    for (int k = kbot; k <= k_qxtop && !low; ++k) {
+        if (AT(qi, k) >= P3_QSMALL) { k_qxbot = k; low = true; }
     }
     for (int k = 0; k < nk; ++k) {
         AT(W[W_VQ], k) = 0.0f; AT(W[W_VN], k) = 0.0f;
@@ -3400,17 +3428,18 @@ __device__ void p3_step_sed_cloud_levels(P3_ARGS, float (*co)[4])
     const int kbot = 0, ktop = nk - 1;
 
     int log_qxpresent = 0, k_qxtop = kbot;
-    for (int k = ktop; enabled && k >= kbot; --k) {                             // :4064
+    for (int k = ktop; enabled && k >= kbot && !log_qxpresent; --k) {                             // :4064
         if (AT(qc, k) * iscf >= P3_QSMALL) {
-            log_qxpresent = 1; k_qxtop = k; break;
+            log_qxpresent = 1; k_qxtop = k;
         }
     }
     enabled = enabled && log_qxpresent;
 
     float dt_left = enabled ? dt : 0.0f, prt_accum = 0.0f;
     int k_qxbot = kbot;
-    for (int k = kbot; enabled && k <= k_qxtop; ++k) {                          // :4002
-        if (AT(qc, k) * iscf >= P3_QSMALL) { k_qxbot = k; break; }
+    bool low = false;
+    for (int k = kbot; enabled && k <= k_qxtop && !low; ++k) {                          // :4002
+        if (AT(qc, k) * iscf >= P3_QSMALL) { k_qxbot = k; low = true; }
     }
     for (int k = threadIdx.y; enabled && k < nk; k += 16) {
         AT(W[W_VQ], k) = 0.0f; AT(W[W_VN], k) = 0.0f;
@@ -3496,17 +3525,18 @@ __device__ void p3_step_sed_rain_levels(P3_ARGS, float (*co)[4])
     const int kbot = 0, ktop = nk - 1;
 
     int log_qxpresent = 0, k_qxtop = kbot;
-    for (int k = ktop; enabled && k >= kbot; --k) {
+    for (int k = ktop; enabled && k >= kbot && !log_qxpresent; --k) {
         if (AT(qr, k) * ispf >= P3_QSMALL) {
-            log_qxpresent = 1; k_qxtop = k; break;
+            log_qxpresent = 1; k_qxtop = k;
         }
     }
     enabled = enabled && log_qxpresent;
 
     float dt_left = enabled ? dt : 0.0f, prt_accum = 0.0f;
     int k_qxbot = kbot;
-    for (int k = kbot; enabled && k <= k_qxtop; ++k) {
-        if (AT(qr, k) * ispf >= P3_QSMALL) { k_qxbot = k; break; }
+    bool low = false;
+    for (int k = kbot; enabled && k <= k_qxtop && !low; ++k) {
+        if (AT(qr, k) * ispf >= P3_QSMALL) { k_qxbot = k; low = true; }
     }
     for (int k = threadIdx.y; enabled && k < nk; k += 16) {
         AT(W[W_VQ], k) = 0.0f; AT(W[W_VN], k) = 0.0f;
@@ -3592,15 +3622,16 @@ __device__ void p3_step_sed_ice_levels(P3_ARGS, float (*co)[4], int cat)
     const int kbot = 0, ktop = nk - 1;
 
     int log_qxpresent = 0, k_qxtop = kbot;
-    for (int k = ktop; enabled && k >= kbot; --k) {
-        if (AT(qi, k) >= P3_QSMALL) { log_qxpresent = 1; k_qxtop = k; break; }
+    for (int k = ktop; enabled && k >= kbot && !log_qxpresent; --k) {
+        if (AT(qi, k) >= P3_QSMALL) { log_qxpresent = 1; k_qxtop = k; }
     }
     enabled = enabled && log_qxpresent;
 
     float dt_left = enabled ? dt : 0.0f, prt_accum = 0.0f;
     int k_qxbot = kbot;
-    for (int k = kbot; enabled && k <= k_qxtop; ++k) {
-        if (AT(qi, k) >= P3_QSMALL) { k_qxbot = k; break; }
+    bool low = false;
+    for (int k = kbot; enabled && k <= k_qxtop && !low; ++k) {
+        if (AT(qi, k) >= P3_QSMALL) { k_qxbot = k; low = true; }
     }
     for (int k = threadIdx.y; enabled && k < nk; k += 16) {
         AT(W[W_VQ], k) = 0.0f; AT(W[W_VN], k) = 0.0f;

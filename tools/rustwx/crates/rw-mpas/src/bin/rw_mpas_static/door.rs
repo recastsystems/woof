@@ -133,6 +133,13 @@ fn usage() -> String {
          --supersample N  native general sampling factor (albedo and snow)\n\
          --landuse-supersample N  native land-use sampling factor\n\
          --supersample-30s N  native terrain, soil, vegetation and texture factor\n\
+         --native-subpixels  sample a factor above 1 where native does, from each\n\
+        \x20                 source pixel's centre towards the next one, which moves the\n\
+        \x20                 field up to half a pixel: albedo and snow albedo 1.85 km on\n\
+        \x20                 every mesh; and read the land use and soil sets as stored\n\
+        \x20                 at 180 degrees. For a file compared with native's; a build from\n\
+        \x20                 --namelist always does. A file without the global attribute\n\
+        \x20                 rw_mpas_subpixels = \"centred\" holds native's places.\n\
          --topo-data GTOPO30|GMTED2010\n\
          --landuse-data USGS|MODIFIED_IGBP_MODIS_NOAH|MODIFIED_IGBP_MODIS_NOAH_15s\n\
          --soilcat-data SOILGRIDS|STATSGO|BNU  default SOILGRIDS; STATSGO is FAO-UNESCO\n\
@@ -468,6 +475,11 @@ pub fn run(argv: Vec<std::ffi::OsString>) -> ExitCode {
             }
         }
     }
+    // A native namelist asks for native's own file, sub-pixels included.
+    cfg.stages.native_subpixels = argv.iter().any(|a| a=="--native-subpixels" || a=="--namelist");
+    if cfg.centres_a_field() {
+        cfg.provenance.push_str("; sub-pixels centred on their source pixel");
+    }
     if argv.iter().any(|a| a=="--native-gwd-static") {cfg.stages.gwd=true;}
     if argv.iter().any(|a| a=="--no-gwd") {cfg.stages.gwd=false;}
     if argv.iter().any(|a| a=="--no-noahmp") {cfg.stages.noahmp=false;}
@@ -506,7 +518,7 @@ pub fn run(argv: Vec<std::ffi::OsString>) -> ExitCode {
             None => scaling,
         };
         cfg.native_gwd = match rw_mpas::native_gwd::NativeGwdConfig::under(&geog, topo_data, scaling) {
-            Ok(mut gwd) => { gwd.recipe = gwd_recipe; Some(gwd) }
+            Ok(mut gwd) => { gwd.recipe = gwd_recipe; gwd.centred = !cfg.stages.native_subpixels; Some(gwd) }
             Err(e) => {eprintln!("{e}"); return ExitCode::from(2);}
         };
     } else if !cfg.stages.gwd { cfg.native_gwd = None; }

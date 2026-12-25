@@ -38,10 +38,12 @@ def add_stochastic_arguments(parser):
     """``woof go`` / ``woof ensemble`` only: the doors whose request carries them (go_cli)."""
     parser.add_argument("--sppt", action=argparse.BooleanOptionalAction, default=None,
                         help="stochastically perturbed parameterization tendencies in every member "
-                             "(WRF's SPPT; overrides [ensemble.stochastic] sppt; default: the config's)")
+                             "(WRF's SPPT; overrides [ensemble.stochastic] sppt; default: the config's, else on "
+                             "when members repeat a run with small changes)")
     parser.add_argument("--skeb", action=argparse.BooleanOptionalAction, default=None,
                         help="stochastic kinetic-energy backscatter in every member "
-                             "(WRF's SKEBS; overrides [ensemble.stochastic] skebs; default: the config's)")
+                             "(WRF's SKEBS; overrides [ensemble.stochastic] skebs; default: the config's, else on "
+                             "when members repeat a run with small changes)")
 
 
 def request_for_payload(payload, *, override=None, members=None, keep_member_files=None,
@@ -133,9 +135,6 @@ def production_run_scope(request, *, output_directory, session_factory=None, inp
     request = EnsembleRequest.from_mapping(request)
     # The door's --products: `none` draws no map, the ensemble's own included (production.ensemble_maps_off).
     maps_off = str(render_products or "").strip().lower() == "none"
-    # `experimental` among them adds the ensemble's experimental winter types (production.products_experimental).
-    from woof.ensemble.production import products_experimental
-    experimental = products_experimental(render_products)
     # `percentile` among them adds the ensemble percentile maps (production.products_percentile).
     from woof.ensemble.production import products_percentile
     percentile = products_percentile(render_products)
@@ -152,7 +151,7 @@ def production_run_scope(request, *, output_directory, session_factory=None, inp
             existing.input_provider = input_provider
         if maps_off:
             existing.render_products = "none"
-        elif experimental or percentile:
+        elif percentile:
             existing.render_products = render_products
         yield existing
         return
@@ -163,7 +162,7 @@ def production_run_scope(request, *, output_directory, session_factory=None, inp
         **({} if input_provider is None else {"input_provider": input_provider}),
         **({} if restart_roster is None else {"restart_roster": restart_roster}),
         **({"render_products": "none"} if maps_off
-           else {"render_products": render_products} if experimental or percentile else {}))
+           else {"render_products": render_products} if percentile else {}))
     with ensemble_scope(session):
         yield session
 
@@ -193,4 +192,5 @@ def add_arguments(parser):
     parser.add_argument("--members", type=int, default=None, metavar="N",
                         help="make an N-member ensemble with aggregate products")
     parser.add_argument("--keep-member-files", action="store_true", default=None,
-                        help="also retain every member's full history files")
+                        help="also keep every member's full history files; without it an ensemble keeps each "
+                             "member's surface fields and any-point column store")

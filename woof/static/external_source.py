@@ -115,6 +115,26 @@ class StaticSourceError(ValueError):
 
 
 @dataclass(frozen=True)
+class SoilCells:
+    """The one block of a row's file that holds its soil categories.
+
+    Stored as the file stores it (big-endian f32, level by level, on the
+    row's mass grid), so a grid the file does not describe reads the soil of
+    its nearest source cell without the rest of the file.
+    """
+
+    filename: str
+    offset: int
+    sha256: str
+    #: ``(file variable, levels)`` in stored order.
+    fields: tuple[tuple[str, int], ...]
+
+    @property
+    def levels(self) -> int:
+        return sum(count for _, count in self.fields)
+
+
+@dataclass(frozen=True)
 class StaticSourceRow:
     """One row of the static-source table."""
 
@@ -145,6 +165,15 @@ class StaticSourceRow:
     #: The file's class field (a land mask) that ``bilinear-masked``
     #: fields are sampled by; empty when no field is masked.
     sampling_mask: str = ""
+    #: The file's soil categories, for a grid the file does not describe;
+    #: ``None`` keeps the WPS_GEOG texture there.
+    soil_cells: SoilCells | None = None
+
+    @property
+    def soil_cells_bytes(self) -> int:
+        g = self.grid_map
+        return (0 if self.soil_cells is None else 4 * self.soil_cells.levels
+                * (int(g["e_we"]) - 1) * (int(g["e_sn"]) - 1))
 
     @property
     def grid_map(self) -> dict[str, object]:
@@ -181,7 +210,7 @@ def _row_from_table(entry: Mapping[str, object], *, where: str) -> StaticSourceR
                 "sha256", "bytes", "grid", "attrs", "fields")
     known = set(required) | {"rename", "drag_semantics", "provenance", "field_sampling",
                              "off_grid_geog_data_res", "off_cone_geog_data_res",
-                             "sampling_mask"}
+                             "sampling_mask", "soil_cells"}
     missing = [key for key in required if key not in entry]
     unknown = sorted(set(entry) - known)
     if missing or unknown:
@@ -232,6 +261,26 @@ def _row_from_table(entry: Mapping[str, object], *, where: str) -> StaticSourceR
                                     "'+'-joined geog_data_res string")
         if recipe:
             _known_tokens(recipe, where=f"{where}: {key}")
+    soil_cells = None
+    if "soil_cells" in entry:
+        table = dict(entry["soil_cells"])
+        if set(table) != {"filename", "offset", "sha256", "fields", "levels"}:
+            raise StaticSourceError(
+                f"{where}: soil_cells needs filename, offset, sha256, fields "
+                f"and levels, and holds {sorted(table)}")
+        soil_cells = SoilCells(
+            filename=str(table["filename"]), offset=int(table["offset"]),
+            sha256=str(table["sha256"]).lower(),
+            fields=tuple(zip(map(str, table["fields"]), map(int, table["levels"]),
+                             strict=True)))
+        soil = {rename.get(name, name) for name, _ in soil_cells.fields}
+        if (soil != set(FIELD_GROUPS["soil"]) or not {name for name, _ in
+                                                       soil_cells.fields} <= set(fields)
+                or "ISOILWATER" not in dict(entry["attrs"])):
+            raise StaticSourceError(
+                f"{where}: soil_cells must hold the row's soil fields "
+                f"{sorted(FIELD_GROUPS['soil'])}, and attrs ISOILWATER; a grid "
+                "would otherwise mix two soil maps")
     return StaticSourceRow(
         id=str(entry["id"]), describes=str(entry["describes"]),
         format=str(entry["format"]), filename=str(entry["filename"]),
@@ -246,7 +295,7 @@ def _row_from_table(entry: Mapping[str, object], *, where: str) -> StaticSourceR
         field_sampling=tuple(sorted(sampling.items())),
         off_grid_geog_data_res=recipes["off_grid_geog_data_res"],
         off_cone_geog_data_res=recipes["off_cone_geog_data_res"],
-        sampling_mask=sampling_mask)
+        sampling_mask=sampling_mask, soil_cells=soil_cells)
 
 
 @lru_cache(maxsize=None)
@@ -335,14 +384,6 @@ class StaticSourceSetting:
     def recipe_only(self) -> bool:
         """The file serves no field; its row names the WPS_GEOG datasets."""
         return self.groups == (RECIPE_GROUP,)
-
-    @property
-    def recipe_yields(self) -> bool:
-        """The table chose the recipe's datasets, not the user, so a
-        geography tree that lacks them builds on the default ones and says
-        so (:func:`woof.static.build.unstaged_recipe`).  Datasets named in
-        ``[static] geog_data_res`` are refused when they are missing."""
-        return self.recipe_only and not self.geog_data_res
 
     def engine_names(self) -> tuple[str, ...]:
         """The engine fields this setting takes from the row, in table order."""
@@ -529,6 +570,59 @@ def resolve_local_file(row: StaticSourceRow, geog_root) -> Path:
         f"against sha256 {row.sha256}).")
 
 
+def resolve_soil_cells(row: StaticSourceRow, geog_root) -> tuple[Path, int] | None:
+    """``(path, first byte)`` of the row's soil block, or ``None`` when neither
+    the block nor the whole file is staged.  Either is held to its pin."""
+    from woof.geog_assets import sha256_file
+    cells = row.soil_cells
+    for root in cache_roots(geog_root):
+        candidate = root / row.id / cells.filename
+        if candidate.is_file():
+            if (candidate.stat().st_size != row.soil_cells_bytes
+                    or sha256_file(candidate) != cells.sha256):
+                raise StaticSourceError(
+                    f"{candidate} is not the {row.soil_cells_bytes:,} bytes the "
+                    f"static source {row.id!r} pins for its soil categories; "
+                    f"remove it and run: {fetch_command(row, geog_root)} --soil-only")
+            return candidate, 0
+        candidate = root / row.id / row.filename
+        if candidate.is_file():
+            verify_local_file(candidate, row)
+            return candidate, cells.offset
+    return None
+
+
+def fetch_soil_cells(source_id: str, root: Path, *, progress=print) -> Path:
+    """Download the soil block of a row's file into ``<root>/static_sources/<id>/``."""
+    from woof import fetch_guard, geog_assets
+    row = static_source_row(source_id)
+    cells = row.soil_cells
+    if cells is None:
+        raise StaticSourceError(
+            f"static source {row.id!r} names no soil block; "
+            f"{fetch_command(row, root)} stages the whole file")
+    root = Path(root)
+    folder = root / CACHE_SUBDIR / row.id
+    folder.mkdir(parents=True, exist_ok=True)
+    with fetch_guard.hold("fetch-geog", root, progress=progress):
+        held = resolve_soil_cells(row, root)
+        if held is not None:
+            progress(f"fetch-geog: the soil of static source {row.id} is already staged at {held[0]}")
+            return held[0]
+        errors = []
+        for url in (row.url, *row.mirrors):
+            try:
+                geog_assets.download_archive(
+                    url, folder / cells.filename, expected_bytes=row.soil_cells_bytes,
+                    expected_sha256=cells.sha256, offset=cells.offset,
+                    progress=progress, label=f"{row.id} soil")
+                return folder / cells.filename
+            except (OSError, geog_assets.GeogFetchError) as error:
+                errors.append(f"{url}: {error}")
+    raise geog_assets.GeogFetchError(
+        f"the soil of static source {row.id!r} could not be fetched: " + "; ".join(errors))
+
+
 def fetch_static_source(source_id: str, root: Path, *, progress=print,
                          urlopen_fn=None) -> Path:
     """Download and verify a row's file into ``<root>/static_sources/<id>/``."""
@@ -602,8 +696,8 @@ def required_static_rows(raw, *, base_dir=None) -> tuple[StaticSourceRow, ...]:
     carrier = resolve_static_highres(raw, source=str(source or "configuration"),
                                      base_dir=base_dir)
     setting = static_source_for(carrier)
-    if setting is None:
-        return ()
+    if setting is None or setting.recipe_only:
+        return ()  # A recipe-only setting reads at most the soil block.
     row = setting.row
     g = row.grid_map
     spacings = raw_domain_spacings(raw)
@@ -613,8 +707,25 @@ def required_static_rows(raw, *, base_dir=None) -> tuple[StaticSourceRow, ...]:
     return (row,)
 
 
+def required_soil_rows(raw, *, base_dir=None) -> tuple[StaticSourceRow, ...]:
+    """The rows whose soil block a run of this configuration reads: a domain
+    of it is on another spacing or cone than the row's file."""
+    from .highres_production import raw_domain_spacings, resolve_static_highres
+
+    fetch = raw.get("fetch") if isinstance(raw, Mapping) else None
+    source = (fetch or {}).get("source") if isinstance(fetch, Mapping) else None
+    setting = static_source_for(resolve_static_highres(
+        raw, source=str(source or "configuration"), base_dir=base_dir))
+    if not takes_soil_cells(setting):
+        return ()
+    dx = float(setting.row.grid_map["dx"])
+    return ((setting.row,) if setting.recipe_only or any(
+        abs(float(spacing) - dx) > 1e-6 for spacing in raw_domain_spacings(raw)) else ())
+
+
 def stage_required_static_sources(raw, geog_root, *, base_dir=None,
-                                  progress=print, fetch=None) -> list[Path]:
+                                  progress=print, fetch=None,
+                                  fetch_soil=None) -> list[Path]:
     """Fetch every static file this configuration reads and is not staged.
 
     The run's own statics, staged through the same fetch as ``woof
@@ -645,6 +756,22 @@ def stage_required_static_sources(raw, geog_root, *, base_dir=None,
             f"{Path(geog_root) / CACHE_SUBDIR / row.id} (the same as "
             f"`{fetch_command(row, geog_root)}`)")
         staged.append(fetch(row.id, Path(geog_root), progress=progress))
+    for row in required_soil_rows(raw, base_dir=base_dir):
+        held = resolve_soil_cells(row, geog_root)
+        if held is None:
+            progress(f"note: fetching the soil types of static source {row.id} "
+                     f"({row.soil_cells_bytes / 1e6:.0f} MB), the ones its soil "
+                     "water was made on")
+            from woof.geog_assets import GeogFetchError
+            try:
+                staged.append((fetch_soil or fetch_soil_cells)(
+                    row.id, Path(geog_root), progress=progress))
+            except (GeogFetchError, OSError) as error:
+                # A machine without a network ran these domains on the
+                # default soil texture before; it still does, and says so.
+                progress(f"warning: {unstaged_soil_line(row, geog_root)} ({error})")
+        elif held[0] not in staged:
+            staged.append(held[0])
     return staged
 
 
@@ -994,6 +1121,76 @@ def overlay_static_source(fields: MutableMapping[str, np.ndarray], grid,
     return fields
 
 
+def takes_soil_cells(setting: StaticSourceSetting | None) -> bool:
+    """Does ``setting`` put its row's soil types on a grid the file does not
+    describe?  Not when it names its own datasets, or takes no soil."""
+    return (setting is not None and setting.row.soil_cells is not None
+            and not setting.geog_data_res
+            and bool({ALL_GROUPS, RECIPE_GROUP, "soil"} & set(setting.groups)))
+
+
+def unstaged_soil_line(row: StaticSourceRow, geog_root) -> str:
+    return (f"static source {row.id}: its soil types are not staged, so the "
+            "source's soil water runs on the default soil map; "
+            f"{fetch_command(row, geog_root)} --soil-only adds them")
+
+
+def overlay_soil_cells(fields: MutableMapping[str, np.ndarray], grid, geog_root,
+                       setting: StaticSourceSetting, *,
+                       report: MutableMapping[str, object] | None = None,
+                       ) -> MutableMapping[str, np.ndarray]:
+    """Give ``fields`` the soil types of the nearest source cell.
+
+    The source's soil water was made on the source's soil map, and the land
+    model reads it against the wilting point and porosity of the type under
+    it.  Defect this closes (3.0.19): every HRRR start off HRRR's own grid
+    kept SoilGrids' types, because the WPS tiles HRRR's map came from state
+    no licence and are not staged; the types differed from HRRR's on 58% of
+    the land of a 2.5 km Midwest domain.  HRRR's own file is NOAA's.
+
+    Cells that are water here or in the source, and cells outside the
+    source's grid, keep the texture the build gave them.
+    """
+    from . import rust_bridge
+    row, cells = setting.row, setting.row.soil_cells
+    held = resolve_soil_cells(row, geog_root)
+    if held is None:
+        print(unstaged_soil_line(row, geog_root), flush=True)
+        if report is not None:
+            report["static_source_soil"] = {"id": row.id, "status": "NOT_STAGED"}
+        return fields
+    path, offset = held
+    g = row.grid_map
+    x, y = source_grid(row).latlon_to_ij(*grid.latlon_mass())
+    # To a millionth of a cell: a point half way between two cells takes the
+    # same one from every placement of a moving nest.
+    values = rust_bridge.source_cells(
+        path, offset, cells.levels, int(g["e_sn"]) - 1, int(g["e_we"]) - 1,
+        np.round(np.asarray(x) - 1.0, 6), np.round(np.asarray(y) - 1.0, 6))
+    rename, block, first = dict(row.rename), {}, 0
+    for name, count in cells.fields:
+        block[rename.get(name, name)] = values[first:first + count]
+        first += count
+    water = int(row.attrs_map["ISOILWATER"])
+    land = np.asarray(fields["LANDMASK"]) > 0.5
+    take = land & np.isfinite(values).all(axis=0) & (block["SCT_DOM"][0] != water)
+    changed = int(np.count_nonzero(
+        take & (np.asarray(fields["SCT_DOM"]) != block["SCT_DOM"][0])))
+    for name, new in block.items():
+        old = np.asarray(fields[name])
+        fields[name] = np.where(take, new if old.ndim == 3 else new[0], old).astype(old.dtype)
+    if report is not None:
+        report["static_source_soil"] = {
+            "id": row.id, "status": "APPLIED", "sha256": cells.sha256,
+            "path": str(path), "sampling": "nearest source cell",
+            "land_cells": int(land.sum()), "taken_cells": int(take.sum()),
+            "changed_top_category": changed}
+    print(f"static source {row.id}: took the soil types of the nearest source cell on "
+          f"{int(take.sum())} of {int(land.sum())} land cells ({changed} changed type)",
+          flush=True)
+    return fields
+
+
 def off_grid_tokens(setting: StaticSourceSetting | None, grid) -> str | None:
     """The ``geog_data_res`` a grid the source does not describe builds with.
 
@@ -1030,6 +1227,8 @@ __all__ = [
     "StaticSourceError", "StaticSourceRow", "StaticSourceSetting",
     "PROJECTION_KEYS", "TABLE_PATH", "crop_window", "projection_mismatch",
     "sampling_window", "source_window", "fetch_command", "fetch_static_source",
+    "SoilCells", "fetch_soil_cells", "overlay_soil_cells", "required_soil_rows",
+    "resolve_soil_cells", "takes_soil_cells", "unstaged_soil_line",
     "field_groups", "overlay_static_source", "parse_static_source",
     "require_root_static_source", "required_static_rows",
     "off_grid_tokens", "resolve_local_file", "served_names", "stage_required_static_sources",

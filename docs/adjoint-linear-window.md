@@ -105,7 +105,11 @@ trajectories can reach. No adjoint of the scheme was run, and the score follows 
   0.997 to 0.987). Convective 200 x 200 x 49 domain 0.64 at 5 minutes, then 271 and 1.6e5 at 15 and
   30 minutes, at two perturbation sizes a decade apart. Growth that does not shrink with the perturbation is
   the linear model itself.
-- **Where that growth comes from.** Two point singularities of the exact derivative: the ratio in the
+- **Growth over 75 to 150 steps: traces of ice.** On another real 3 km domain (150 x 150 x 49, 25 May 2024) the exact
+  derivative held to 1 % for wind over 75 steps and read 6.1e10 for a change of 408 over 150, the tangent-linear run and the
+  adjoint alike. For another measure it had the wrong sign at 75 steps already. It is Thompson's derivative to a trace of ice;
+  `woof sensitivity` takes it at a finite amount (docs/adjoint.md, "Long moist windows").
+- **Where the growth of the first minutes comes from.** Two point singularities of the exact derivative: the ratio in the
   positive-definite advection limiter and the height of the YSU boundary-layer top. Switching the limiter off
   in the real forecast leaves the floor unchanged to 0.01 (0.47 at 60 minutes with and without it), so the
   real response has no such singularity and bounding these derivatives costs the linear model no accuracy.
@@ -133,7 +137,15 @@ Stated as consequences of the measurements above, nothing more.
    linearisation trajectories inside each.
 3. **Bound the two singular derivatives before running the tangent past 5 to 15 minutes in convection:**
    the positive-definite limiter's ratio and the YSU boundary-layer top. The real response shows no
-   singularity there; unbounded, they destroy the linear model.
+   singularity there; unbounded, they destroy the linear model. `woof sensitivity --held pbl_top` holds the
+   first; the held limiter is refused unless microphysics is held as well, because held alone it leaves a
+   tangent in cells the forward empties that Thompson's exact derivative multiplies without bound (on
+   `storm192` over 15 minutes `--held pbl_top,limiters` had no finite value in single precision, and the exact
+   gradient held to 0.98; docs/adjoint.md, "Held switches"). Holding microphysics as well is no cure: over 60
+   steps of `storm32` in double the exact gradient held to 0.98 and one with microphysics held read 0.02
+   (21 Dec 2026). After each gradient the command runs the window again
+   from the start moved along it, both ways, and prints how far the gradient predicted the forecast's change
+   (docs/adjoint.md, "How far it holds").
 4. **Hold or smooth the switches whose exact derivative does not predict finite changes:**
    docs/adjoint-exact-against-held.md.
 5. **Do not check a gradient with finite differences smaller than the forecast's own noise.** With Thompson

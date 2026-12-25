@@ -203,7 +203,7 @@ def test_import_keys_and_innermost_receipt(tmp_path, selector, monkeypatch):
     monkeypatch.setattr("woof.namelist_import.build_experiment", lambda *a, **kw: None)
     text, receipt = _import(tmp_path,
         f" sf_urban_physics = 3, {selector},\n"
-        " use_wudapt_lcz = 0, 1,\n num_urban_hi = 10, 15,\n")
+        " use_wudapt_lcz = 1,\n num_urban_hi = 15,\n")
     shared = tomllib.loads(text)["shared"]
     assert shared["sf_urban_physics"] == selector
     assert shared["use_wudapt_lcz"] == 1
@@ -211,7 +211,15 @@ def test_import_keys_and_innermost_receipt(tmp_path, selector, monkeypatch):
     rows = {row.key: row for row in receipt.fixed}
     for key in ("sf_urban_physics", "use_wudapt_lcz", "num_urban_hi"):
         assert rows[key].fixed_value == shared[key]
-        assert "innermost" in rows[key].reason
+        assert ("innermost" if key == "sf_urban_physics" else "whole run") in rows[key].reason
+
+
+def test_two_values_of_a_run_wide_urban_key_are_refused(tmp_path):
+    """WRF declares use_wudapt_lcz and num_urban_hi with one entry (Registry.EM_COMMON): its
+    Fortran namelist read stops on "0, 1", so the import neither picks one nor says it did."""
+    with pytest.raises(Exception, match="one value of this key for the whole run"):
+        _import(tmp_path, " sf_urban_physics = 1, 1,\n use_wudapt_lcz = 0, 1,\n")
+
 
 
 @pytest.mark.parametrize("key,value", [

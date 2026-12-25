@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import part_ice_skin
 from . import sf_mynnsfc_v600 as sfc
 from .glue_plan import CopyPlan
 
@@ -81,7 +82,8 @@ class ResidentSfclaySlot:
         diag, surface, profiles = p['diag_physics'], p['sfc_input'], p['atm_input']
         inputs = {name: diag[name] for name in self.sfc._DIAG_INPUT}
         inputs['pblh'] = diag['hpbl']
-        inputs.update((name, surface[key]) for name, key in self.sfc._SURFACE.items())
+        from ..stable_surface import noaa_fields
+        inputs.update((name, surface[key]) for name, key in noaa_fields(self.sfc._SURFACE).items())
         inputs['psfcpa'] = profiles['psfcpa']
         for name in _PROFILES:
             value = profiles[name]
@@ -124,6 +126,9 @@ class ResidentSfclaySlot:
         if n:
             self._from(grid, block, (self.packed, self.sea, self.density, self.sst, self.ice,
                                     self.len_disp, self.threshold, np.int32(self.frac), np.int32(n)))
+        if part_ice_skin.applies(call):
+            skin = self.packed[self.sfc.FIELDS.index('tsk')]
+            part_ice_skin.separate(skin, self.sst, self.ice, self.threshold, own=skin)
         kwargs = dict(vegtype=self.vegetation, errors=self.errors, xice_threshold=self.threshold,
                       itimestep=call.itimestep,
                       initflag=int(not (self.restart or self.cycling or call.itimestep > 1)),
@@ -135,6 +140,7 @@ class ResidentSfclaySlot:
             # This dependency sits between the two column calls, not in pack.
             index = self.sfc.FIELDS.index('pblh')
             self.sea[index] = self.packed[index]
+            part_ice_skin.open_water(self.sea, self.sfc.FIELDS, kwargs['corrections'])
             self.sfc.run_packed(self.sea, self.options, **kwargs)
             if n:
                 self._to(grid, block, (self.packed, self.sea, self.ice, self.threshold, np.int32(n)))

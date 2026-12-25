@@ -814,8 +814,8 @@ def _samf_to_pure_f32(src: str) -> str:
 
 def build_samf_warptiled_df32_source(cuh_path: Path, side_path: Path, km: int, nn: int, ntr: int):
     """Build warp-tiled full Dekker df32 SAMF kernel (0 .f64 ops, ~3.2e-7 rain err, 0 trigger flips)."""
-    from woof.core import samf_ccpp as sc
-    text = cuh_path.read_text(encoding="utf-8")
+    from woof.core import samf_books, samf_ccpp as sc
+    text = samf_books.close(cuh_path.read_text(encoding="utf-8"), deep="deep" in cuh_path.name)
     side = json.loads(side_path.read_text(encoding="utf-8"))
     env = dict(im=1, km=int(km), nn=int(nn), ntr=int(ntr), ntc=0)
     ws_per_warp = sc._ws_bytes(side, env, 32)
@@ -1467,7 +1467,7 @@ extern "C" __global__ void gfs_ugwpv1_ngw_fast(
             }
             if (xl <= R(-31.0)) {
                 if (latdeg < R(60.0)) {
-                    tem = (latdeg - R(60.0)) / R(18.0);
+                    tem = (latdeg - R(60.0)) / R(23.0);
                     flat_gw = famp60S * X_EXP(-tem * tem);
                 } else {
                     tem = (latdeg - R(60.0)) / swid60S;
@@ -1475,16 +1475,16 @@ extern "C" __global__ void gfs_ugwpv1_ngw_fast(
                 }
             }
             real_t tau_3dt = k_.tamp_mpa * flat_gw;
-            if (latdeg < k_.rain_lat) {
-                const real_t r_rain = rain[j] * R(86400.0) / dtp;
-                if (r_rain > k_.rain_lim) {
-                    const real_t r_cap = fminr(r_rain, k_.rain_max);
-                    real_t tau_rain = k_.mtau_rain * r_cap / k_.rain_max;
-                    tau_rain = tau_3dt * (R(1.) - k_.w_rain) + k_.w_rain * tau_rain;
-                    if (tau_rain < k_.ft_min * tau_3dt) tau_rain = k_.ft_min * tau_3dt;
-                    if (tau_rain > k_.ft_max * tau_3dt) tau_rain = k_.ft_max * tau_3dt;
-                    tau_3dt = tau_rain;
-                }
+            // ngwflux_update as ugwpv1_gsldrag.cu has it: rain is metres in the step, and its share grows to the equator.
+            const real_t rn = rain[j];
+            if (k_.w_rain > R(0.) && latdeg <= k_.rain_lat && rn > k_.rain_lim) {
+                const real_t rw1 = R(0.75) * (latdeg / k_.rain_lat);
+                const real_t rw2 = R(1.) - rw1;
+                real_t tau_rain = tau_3dt * rw1 + rw2 * k_.mtau_rain * fminr(k_.rain_max, rn) / k_.rain_lim;
+                tau_rain = tau_3dt * (R(1.) - k_.w_rain) + k_.w_rain * tau_rain;
+                if (tau_rain < k_.ft_min * tau_3dt) tau_rain = k_.ft_min * tau_3dt;
+                if (tau_rain > k_.ft_max * tau_3dt) tau_rain = k_.ft_max * tau_3dt;
+                tau_3dt = tau_rain;
             }
             tau_ngw = tau_3dt;
             tau_out[j] = tau_ngw;
@@ -1766,15 +1766,64 @@ extern "C" __global__ void gfs_ugwpv1_ngw_fast(
 """
 
 
-def _ugwp_fast_source() -> str:
+#: The fast NGW kernel's own per-column edits (its head is not in ugwpv1_gsldrag.cu; see U.PER_COLUMN_EDITS).
+_FAST_NGW_PER_COLUMN_EDITS = (
+    ("real_t dtp, const real_t * __restrict__ kc,",
+     "real_t dtp, const real_t * __restrict__ kc, const real_t * __restrict__ tamp_col,"),
+    ("real_t tau_3dt = k_.tamp_mpa * flat_gw;", "real_t tau_3dt = tamp_col[j] * flat_gw;"),
+)
+
+
+def _ngw_increment_tail(tail: str) -> str:
+    """ugwpv1_gsldrag's closing diffusion, in increments from the starting column.
+
+    NOAA multiplies the whole temperature and wind by 1/dt and then by dt in every sub-step.  In binary32
+    those two factors do not make one: 250 K come back 2.4e-8 of themselves too warm at 60, 90, 120, 240 and
+    360 s and too cold at 400 s, in every column.  At 360 s that was 28 to 32 % of the mean heating
+    by non-orographic waves (6e-4 K/day), at 90 s 6e-3 K/day.  The same solve for the increments carries no
+    such factor; UOLD, VOLD and TOLD hold them."""
+    i, j = tail.index("for (int ist = 1; ist <= nstab"), tail.index("            C(pdudt, k) = ze2;")
+    old = tail[i:j]
+    for need in ("TNEW(k) * dtdif", "TOLD(levs) = TOLD(levs - 1);", "rdtp * (TOLD(k) - C(tm, k))", "k_.maxdtdt", "k_.maxdudt"):
+        if old.count(need) < 1:
+            raise RuntimeError(f"non-orographic drag: {need!r} is not in the diffusion of ugwpv1_gsldrag.cu")
+    lines, start, top = [], [], []
+    for v, base, inc, wt in (("U", "um", "pdudt", ""), ("V", "vm", "pdvdt", ""), ("T", "tm", "pdtdt", " * k_.iPr_ktgw")):
+        start.append(f"{v}OLD(k) = C({inc}, k) * dtp;")
+        lines.append(f"                {v}NEW(k) = {v}OLD(k) + dtdif * (ADIF(k) * ((C({base}, k - 1) - C({base}, k)) + ({v}OLD(k - 1) - {v}OLD(k)))"
+                     f" + CDIF(k) * ((C({base}, k + 1) - C({base}, k)) + ({v}OLD(k + 1) - {v}OLD(k)))){wt};\n")
+        top.append(f"            {v}OLD(levs) = (C({base}, levs - 1) - C({base}, levs)) + {v}OLD(levs - 1);\n")
+    rest = old[old.index("            if (X_FABS(C(pdtdt, k)) >= k_.maxdtdt)"):]
+    new = ("for (int k = km2; k <= levs; ++k) { " + " ".join(start) + " }   // increments of the step\n"
+           "        for (int ist = 1; ist <= nstab; ++ist) {\n            for (int k = ksrc; k <= levs - 1; ++k) {\n" + "".join(lines) +
+           "            }\n            for (int k = ksrc; k <= levs - 1; ++k) { UOLD(k) = UNEW(k); VOLD(k) = VNEW(k); TOLD(k) = TNEW(k); }\n"
+           + "".join(top) + "        }\n        for (int k = ksrc; k <= levs - 1; ++k) {\n"
+           "            real_t ze2 = rdtp * UOLD(k);\n            real_t ze1 = rdtp * VOLD(k);\n            C(pdtdt, k) = rdtp * TOLD(k);\n" + rest)
+    tail = tail[:i] + new + tail[j:]
+    for v, base in (("U", "um"), ("V", "vm")):
+        a = f"const real_t {v.lower()}z = {v}OLD(k + 1) - {v}OLD(k - 1);"
+        if tail.count(a) != 1:
+            raise RuntimeError(f"non-orographic drag: {a!r} is not in ugwpv1_gsldrag.cu once")
+        tail = tail.replace(a, f"const real_t {v.lower()}z = (C({base}, k + 1) - C({base}, k - 1)) + ({v}OLD(k + 1) - {v}OLD(k - 1));")
+    return tail
+
+
+def _ugwp_fast_source(per_column: bool = False) -> str:
     from woof.core import ugwpv1_gsldrag as U
-    src = U.module_source().replace("floor(", "floorf(")
+    src = U.module_source()
+    head = _UGWP_NGW_FAST_HEAD
+    if per_column:
+        # One launch-flux and length-factor value per column (variable-resolution meshes, U.column_rows).
+        src = U.per_column_source(src)
+        head = U.per_column_source(head, _FAST_NGW_PER_COLUMN_EDITS)
+    src = src.replace("floor(", "floorf(")
     tail_orig = src[src.index("for (int ist = 1; ist <= nstab"):]
+    tail_orig = _ngw_increment_tail(tail_orig)
     tail_orig = re.sub(r"#undef\s+(?:S4|SW|FPU|UI|DFDZV|DFDZH|FLUX|FLUXM|WACT)\b[^\n]*", "", tail_orig)
     # 25-wave / 4-azimuth specialized NGW kernel: cuts private _flux frame 816 -> 400 B/thread on sm_120 & sm_103,
     # AND computes zmet/zmeti = __fmul_rn(phi, rgrav) directly on load (bit-identical 0-ULP FP32 height conversion
     # vs gfs_ugwp_zmet_f32 even under --fmad=true, eliminating gfs_ugwp_zmet_f32 + 2 full 3D arrays!).
-    head25 = (_UGWP_NGW_FAST_HEAD
+    head25 = (head
               .replace("void gfs_ugwpv1_ngw_fast(", "void gfs_ugwpv1_ngw_fast25(")
               .replace("float _flux[4][48];", "float _flux[4][25];")
               .replace("const real_t * __restrict__ zmet, const real_t * __restrict__ prsi,\n    const real_t * __restrict__ zmeti,",
@@ -1788,7 +1837,7 @@ def _ugwp_fast_source() -> str:
               .replace("C(zmeti, jkp) >= zsp_gw", "(__fmul_rn(C(phii_in, jkp), k_.rgrav) >= zsp_gw)"))
     assert ("gfs_ugwpv1_ngw_fast25(" in head25 and "float _flux[4][25];" in head25
             and re.search(r"\bzmeti?\b", head25) is None)
-    full_src = src + "\n" + _UGWP_NGW_FAST_HEAD + tail_orig + "\n" + head25 + tail_orig
+    full_src = src + "\n" + head + tail_orig + "\n" + head25 + tail_orig
     out_lines = []
     for line in full_src.splitlines():
         st = line.lstrip()
@@ -1816,6 +1865,19 @@ def _ugwp_fast_modules():
     return mod_main, mod_aux
 
 
+
+@cuda_cache(maxsize=None, ready=True)
+def _ugwp_fast_rows_module():
+    """The main drag module with one launch-flux and length-factor value per column (U.column_rows)."""
+    import cupy as cp
+    full_src = _ugwp_fast_source(per_column=True)
+    opts = ("-std=c++17", "--fmad=true", "-DREAL_T=float", "-DREAL_IS_DOUBLE=0")
+    from woof.certify.kernel_manifest import record_module
+    mod = cp.RawModule(code=full_src, options=opts, backend="nvrtc")
+    record_module("gfs_v17:gfs_v17_fast_kernels:_ugwp_fast_rows_module:main", source=full_src, options=opts, module=mod)
+    return mod
+
+
 class UgwpGfsF32:
     """Persistent-buffer register/L1-wave pure-FP32 ugwpv1_gsldrag + fused GWD post (0 .f64, 0.00e+00 diff)."""
 
@@ -1832,8 +1894,11 @@ class UgwpGfsF32:
         settings0 = U.GfsV17DragSettings()
         pmb = ak[: self.nlev] + settings0.pref * bk[: self.nlev]
         zu = -7000.0 * np.log(pmb / settings0.pref)
-        area = gfs_v17_whole_mesh.cell_area(cp.asnumpy(_bind.need(f, "cell_area", s)))
+        own_area = cp.asnumpy(_bind.need(f, "cell_area", s))
+        area = gfs_v17_whole_mesh.cell_area(own_area)
         self.settings = U.GfsV17DragSettings.for_mesh(float(np.sqrt(area.mean())), **(drag_overrides or {}))
+        # A variable-resolution mesh: each column's own ladder row (U.column_rows; None keeps the one row above).
+        self.rows = U.column_rows(np.asarray(own_area).reshape(-1)[: self.ncol], area, drag_overrides)
         self.tables = U.ngw_tables(zu, self.settings)
         self._dev = {name: cp.asarray(getattr(self.tables, name).astype(np.float32)) for name in
                      ("constants", "zci", "zdci", "zcosang", "zsinang", "kvg", "kion")}
@@ -1886,6 +1951,12 @@ class UgwpGfsF32:
         self._zmeti = None if self._use_fast25_ngw else cp.empty((self.nlev + 1, self.ncol), dtype=cp.float32)
         self._slmsk_f32 = None
         self._mod_main, self._mod_aux = _ugwp_fast_modules()
+        self._row_args_psl = self._row_args_ngw = ()
+        if self.rows is not None:
+            self._mod_main = _ugwp_fast_rows_module()
+            self._tamp_col = cp.asarray(np.ascontiguousarray(self.rows.tauamp, dtype=np.float32))
+            self._dxf_col = cp.asarray(np.ascontiguousarray(self.rows.dx_factor, dtype=np.float32))
+            self._row_args_psl, self._row_args_ngw = (self._dxf_col,), (self._tamp_col,)
         self._kpsl = self._mod_main.get_function("gfs_drag_suite_psl")
         if self._use_fast25_ngw:
             self._kngw = self._mod_main.get_function("gfs_ugwpv1_ngw_fast25")
@@ -1897,7 +1968,8 @@ class UgwpGfsF32:
         self._kdiag = self._mod_aux.get_function("gfs_ugwp_diag_stress_f32")
         self._t16_psl_active = False
         from woof.core import gfs_v17_pbl_conv_gwd_fast as _t16
-        if _t16.use_t16_ugwp_psl():
+        # The compacted orographic kernel reads one length factor; with one per column the dense kernel runs.
+        if _t16.use_t16_ugwp_psl() and not (self.rows is not None and self.rows.per_column_dx_factor):
             _t16.init_ugwp_psl_t16(self)
 
     def run_pool_and_post(self, f: dict, dtp: float, dtf: float, do_diag: bool) -> None:
@@ -1961,7 +2033,7 @@ class UgwpGfsF32:
                 sc["elvmax"], slmsk_f, br1, hpbl, vtype, gm["dx"],
                 np.float32(dtp), np.float32(pc["g"]), np.float32(pc["cp"]), np.float32(pc["rd"]),
                 np.float32(pc["fvirt"]), np.float32(pc["pi"]),
-                np.float32(st.alpha_fd), np.float32(st.psl_gwd_dx_factor),
+                np.float32(st.alpha_fd), np.float32(st.psl_gwd_dx_factor), *self._row_args_psl,
                 np.int32(st.do_gsl_drag_ls_bl), np.int32(st.do_gsl_drag_ss), np.int32(st.do_gsl_drag_tofd),
                 self._du_oro, self._dv_oro, self._dt_oro, dusfc, dvsfc, rdxzb,
                 null, null, scratch,
@@ -1976,7 +2048,7 @@ class UgwpGfsF32:
                     np.int32(len(self.tables.zcosang)),
                     u, v, t, q, prsl, prslk, phil, prsi, phii,
                     gm["xlat_d"], gm["sinlat"], rain, d["zci"], d["zdci"], d["zcosang"], d["zsinang"],
-                    d["kvg"], d["kion"], np.float32(dtp), d["constants"],
+                    d["kvg"], d["kion"], np.float32(dtp), d["constants"], *self._row_args_ngw,
                     du_ngw, dv_ngw, dt_ngw, kdis_ngw, zngw, tau_ngw, scratch,
                 ))
             else:
@@ -1989,7 +2061,7 @@ class UgwpGfsF32:
                     np.int32(len(self.tables.zcosang)),
                     u, v, t, q, prsl, prslk, self._zmet, prsi, self._zmeti,
                     gm["xlat_d"], gm["sinlat"], rain, d["zci"], d["zdci"], d["zcosang"], d["zsinang"],
-                    d["kvg"], d["kion"], np.float32(dtp), d["constants"],
+                    d["kvg"], d["kion"], np.float32(dtp), d["constants"], *self._row_args_ngw,
                     du_ngw, dv_ngw, dt_ngw, kdis_ngw, zngw, tau_ngw, scratch,
                 ))
         else:
@@ -2185,7 +2257,8 @@ class NoahmpGfsCompactF32:
         self.layout = json.loads((kdir / "noahmp_gfs_layout.json").read_text())
         tm = json.loads((kdir / "noahmp_gfs_table_map.json").read_text())
         tabs = _tables.build_tables(kdir / "noahmptable.tbl", self.layout, tm)
-        rec = _tables.pack_tables(tabs, self.layout, fp32=True)
+        from woof.core.noahmp_gfs import suite_options
+        rec = _tables.pack_tables(_tables.land_tables(tabs, suite_options()), self.layout, fp32=True)
         self.d_tables = cp.asarray(rec.view(np.uint8))
         fp_f64 = _tables.fpvs_table()
         dt_f32 = np.dtype([("c1xpvs", np.float32), ("c2xpvs", np.float32), ("tbpvs", np.float32, (7501,))], align=True)

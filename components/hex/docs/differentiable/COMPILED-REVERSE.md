@@ -64,7 +64,7 @@ and otherwise only through the transpose of the step or window they run in.
 
 ## What it covers
 
-> **In WOOF 1.2.11** recording a plan from a user-supplied start (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.12** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 - **Covered:** one or more steps of `woof.hex.cuda_driver.CudaDryDycoreDriver` (`step_device`): the split-explicit
   dynamics, the acoustic substeps, divergence damping, the upper damping layer and the monotonic third-order
@@ -211,8 +211,10 @@ and the whole state) the door takes the block's own gradient as the direction, s
 SIZE x 1e-3 of the block's largest value (a scalar changes by at most SIZE x 1e-3 of its own value, so it keeps its
 sign), and compares the centred difference of the model's forward with the gradient's directional derivative at
 SIZE 0.1, 1 and 10. A block passes when one size reads within 10 % of 1. A block with no size inside that is
-outside the bar (a FAIL) when its differences at two neighbouring sizes agree with each other within 5 %, and "not
-resolved" (named, not judged) when they do not: their differences are below the binary32 forward's noise. PASS needs
+outside the bar (a FAIL) when its differences at two neighbouring sizes agree with each other within 5 % (of the
+gradient's directional derivative where that is larger) and they, or the gradient's own claim, change J by at least ten
+times its rounding (|J| 2^-24 over the root of the number of values it averages), and "not resolved" (named, not judged)
+otherwise: such differences are below the binary32 forward's noise. PASS needs
 every resolved block to pass, at least two blocks resolved, the reverse to repeat (byte for byte with
 `--ad-grad-prec f64`; within 1e-4 relative with the default binary32 accumulation), the reverse of a zero cotangent to be exactly zero and no NaN. Every number is in `receipt.json`, with the
 engine's version and the SHA-256 of the twin's module files.
@@ -249,9 +251,12 @@ check below does not reproduce the 0.85, so the cause is not found. The condensa
 direction; the numbers `ni nr` are not resolved by these measures (their finite differences are below the
 forward's noise). The repeat test: with gradients accumulated in binary32
 (the default) two reverses differ in their last bits because the gather reverses add atomically in a different
-order each run (relative L2 difference 1.5e-06 over 2 steps, 3.9e-06 over 45; the bar is 1e-4);
-`--ad-grad-prec f64` accumulates in binary64 and repeats byte for byte (2 steps: 0 bytes), at about 4.7 times the
-reverse's time.
+order each run (relative L2 difference 1.5e-06 over 2 steps, 3.9e-06 over 45; the bar is 1e-4).
+On another region (3 km, 10,752 cells, 59 levels, 5 steps, `--compiled-tempo zero-tape --compiled-tempo-smooth
+--inner-physics simplified`) the two part by 2.3e-04 to 3.3e-04, so `adjoint-test` reads FAIL there on this one test, with
+0.7.15 as with 0.8.0, while its finite differences pass in all 8 resolved blocks. `--ad-grad-prec f64` accumulates in
+binary64 and repeats byte for byte (2 steps, and the 5 steps of that region, where the whole check then passes), at about
+4.7 times the reverse's time.
 
 **A second check** (8 Dec 2026, a script written apart from the door, the model class driven directly; same region,
 window and dt; the start and driving states from a separate run of the same hrrrv5 forecast, whose J above agrees
@@ -353,9 +358,11 @@ RRTMG stay on the window route.
   Every state block agrees within 10 % at one of the sizes, except the condensate and the numbers. Their gradient
   is not noise: along each block's plain gradient (not weighted by the field) the condensate's finite difference
   is between -0.17 and 0.004 of the gradient's prediction at every size, on the regional moist model alone too.
-  The reverse carries a sensitivity to condensate where there is none (the TEMPO twin's derivative at zero
-  condensate), which the forward does not have; with the physics on, the radiation's cloud optical depth reads
-  it too. Read the condensate and number gradients as not checked. (The model without the physics reads rho_u
+  These rows were read before 0.8.0, when TEMPO's derivative to a condensate that is absent was exactly 0. A
+  centred difference along such a gradient also takes condensate away where there is none, which the forecast
+  cannot do, and cells that hold a trace answer with the derivative of the trace ("Condensate added to clear
+  air", below); with the physics on, the radiation's cloud optical depth reads both. The condensate rows have not
+  been read again: read the condensate and number gradients as not checked. (The model without the physics reads rho_u
   0.854 on the theta_m check.) The zero test is exact and there is no NaN. Two binary32 reverses
   part at a relative 1.4e-5 to 3.2e-5, from the model's own gather reverses (above the model's repeat bar of
   1e-5, so the binary32 verdicts read FAIL on repeat); with `--ad-grad-prec f64` the same check over 5 steps repeats
@@ -642,6 +649,63 @@ not changed, and the gradient arithmetic is not either.
 - `tests/test_ad_compressed_steptape.py` (card tier): the default tape bit for bit, each codec's round trip at awkward
   lengths and scales, the lossless cases, host spill and streams, `reverse_many`, and a multi-step adjoint against the
   exact tape.
+
+## Condensate added to clear air
+
+Three places gave a derivative of exactly 0 to cloud, rain, ice, snow or graupel where the forecast has none, so no
+gradient could ask for any: the transport's limiter (`fct_finish_v841`, whose bound on what a cell may lose is 0 where the
+cell is empty), a region's second floor at zero one launch later (`fct_copy_back_v841`, recorded route), and TEMPO, which
+sets a mixing ratio at or below 1e-12 kg/kg to zero before it does anything. All now answer with the derivative from above,
+since an absent amount can only rise. The forecast does not change.
+
+- **Transport:** the one-sided derivative at the tie of the limiter and of max(0, value). Exact. A published kernel set has
+  both kernels replaced when it is loaded (`woof.hex.ad.kset_repair`, by the image's own sha256).
+- **TEMPO:** two further passes over the same columns, read for the condensates a cell holds less than 1e-6 kg/kg of: one
+  with cloud water at 1e-6 and rain at 3e-5 kg/kg in those cells, one with ice at 1e-5, snow and graupel at 3e-5. Every other
+  input keeps the pass at the forecast's own state, and the tangent and the reverse read the same passes. Rain is read beside
+  no ice, snow or graupel that is not there: read in one pass with 1e-6 of all five, rain below 0 C froze onto them, and the
+  derivative said +0.31 to +0.33 K for each g/kg of rain where the forecast cools by 0.05 to 0.08; with two passes it says -0.05
+  to -0.08 (real storm columns, TEMPO alone, one 20 s call). gpuwm 3.1 holds the rule and the measurements
+  (`woof.ad.tempo_gfs.clear_air`, `TempoPhase2(clear_air_amount=...)`, 0 for the old zero); the zero-tape phase two and the
+  window runner (`AD_TEMPO_CLEAR_AIR`, RUNNER.md) follow it.
+  Rain put into clear air colder than about -20 C is not answered for: the forecast freezes it by a table read by bin
+  number, which has no slope. Built columns, one 20 s call: at -30 to -25 C the forecast warms by 0.21 K for each g/kg and the
+  derivative says -0.08; from -20 C up the two agree.
+  `--compiled-tempo-smooth` keeps its own smoothed derivative.
+
+Checked on the regional moist model: a real 3 km region (10,739 cells, 59 levels, hrrrv5 start, boundary zone held), two
+steps of 20 s, one 96 GB card, 22 Dec 2026. Condensate went into the 66,197 clear cells of the lowest 20 levels (of 180,480)
+and J is the mean theta_m of those cells at the end. Change of J, K:
+
+| Added | Forecast | Gradient before | Gradient now |
+|---|---|---|---|
+| cloud water 0.3 g/kg | -0.580 | -0.017 | -0.602 |
+| cloud ice 0.3 g/kg | -0.675 | 0.0001 | -0.703 |
+| snow 0.3 g/kg | -0.117 | 0.0001 | -0.168 |
+| graupel 0.3 g/kg | -0.078 | -0.0001 | -0.168 |
+| rain 0.3 g/kg | -0.047 | -0.045 | -0.103 |
+| cloud water 0.003 g/kg | -0.00603 | -0.00017 | -0.00602 |
+| cloud ice 0.003 g/kg | -0.00706 | 0.0000 | -0.00703 |
+| snow 0.003 g/kg | -0.00118 | 0.0000 | -0.00168 |
+| graupel 0.003 g/kg | -0.00150 | 0.0000 | -0.00168 |
+| rain 0.003 g/kg | -0.00048 | -0.00045 | -0.00103 |
+
+Cloud water and ice hold within 4 %. Snow reads 1.4 times the forecast's change, graupel 1.1 times for a little and 2.1 for
+0.3 g/kg. **Rain now reads 2.2 times the forecast's change, where the old sum agreed by accident.** The old gradient was large in 5,621
+of the cells: transport has brought a trace of rain into 5,474 of them by the time TEMPO is first called (median 1.5e-10
+kg/kg), and TEMPO's own derivative at a trace says that it evaporates whole: -1,624 K per kg/kg against the forecast's -39,
+before and now. In the other 60,576 cells the forecast gives -169, the old gradient gave -14 and the new one gives -225. So
+the rule brings the empty cells from nothing to 1.3 times the forecast's change, and the cells with a trace stay as they were.
+
+The recorded route, on the packed 12 km example `hrrrv5-q12.96.2890.n40.60w91.30` (15 steps of 60 s, region boundary on, same
+card and day): 0.3 g/kg of cloud water in the 14,757 clear cells of the lowest 20 levels within 150 km changes the forecast's
+measure, the mean theta_m there, by -0.1721 K (-0.1714 to -0.1722 per unit for sizes 1 to 0.01). The gradient said -0.0084 with the
+published kernels and says -0.1765 now. Other species were not run on this route.
+
+Where the answer is not to be used: cloud water added to air colder than 236 K. It freezes at once, and the forecast's own
+answer per kilogram changes sign with the amount.
+
+Cost: the second pass adds 90 to 108 ms to a reverse step of 921 to 934 ms on this region (binary64 derivative), 10 to 12 %.
 
 ## EXPERIMENTAL: TEMPO options of the regional moist model
 

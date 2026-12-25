@@ -19,7 +19,9 @@ Doors:
 Experimental derivative-only options, every one off by default
 (``Regularisation``, options.py): ``diff6_limiter_width`` smooths the 6th-order
 filter's limiter in the derivative; ``cloud_fraction="held"`` omits the
-sensitivity of radiation to cloud fraction (an approximation).  None of them
+sensitivity of radiation to cloud fraction (an approximation); ``trace_ice``
+takes Thompson's derivative to a trace of cloud ice at a stated amount, for
+windows of more than about 75 moist steps.  None of them
 changes the forecast that is recorded.
 
 Nothing here is imported by a forecast.  Documentation: docs/adjoint.md.

@@ -732,7 +732,7 @@
   "header_rule": "gpuwm-portable-frame-header-v1",
   "mapping": {
     "name": "rw-wps-rrfs-prslev-2dfld-grib2.mapping.json",
-    "sha256": "6b89a9d1eed5ad8868505e5560301599736837340ca2fb8d87dd4fdf872d68cb"
+    "sha256": "1e6acf49820a1a916fc9b87ace96e12081f855fb8e2922064c1fd1084314406d"
   },
   "measured_on": {
     "machine": "AMD64",

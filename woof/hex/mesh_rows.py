@@ -66,6 +66,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import threading
 from types import MappingProxyType
 from typing import Any, Mapping, Sequence
 
@@ -272,7 +273,7 @@ def sha256_file(path: Path) -> str:
 # the file
 # ---------------------------------------------------------------------------
 def write_rows(path: Path, rows: Sequence[MeshRow]) -> Path:
-    """Write (replace) the runtime row document at ``path``."""
+    """Write (replace) the runtime row document at ``path``, in one step: a run that reads it meanwhile finds the old or the new."""
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -282,7 +283,8 @@ def write_rows(path: Path, rows: Sequence[MeshRow]) -> Path:
             f"two rows in one document share a name ({names}); a name must "
             f"resolve to exactly one pair of files"
         )
-    path.write_text(
+    part = path.with_name(f".{path.name}.{os.getpid()}-{threading.get_ident()}.part")
+    part.write_text(
         json.dumps(
             {"schema": ROWS_SCHEMA, "rows": [row.as_dict() for row in rows]},
             indent=2,
@@ -292,6 +294,7 @@ def write_rows(path: Path, rows: Sequence[MeshRow]) -> Path:
         encoding="utf-8",
         newline="\n",
     )
+    os.replace(part, path)
     return path
 
 
@@ -903,3 +906,17 @@ def describe_resolution_spec(*, spec: Mapping[str, Any], **kwargs: Any) -> MeshR
     if row.kind != "generated-global":
         raise MeshRowRefusal("a runnable global VR row requires the generated static")
     return replace(row, resolution_spec=MappingProxyType(dict(spec)))
+
+
+def static_receipt_of(name: Any) -> str | None:
+    """The static receipt a runtime row named ``name`` records, or None (a shipped mesh, or no such row)."""
+
+    for piece in os.environ.get(MESH_ROWS_ENVIRONMENT, "").split(os.pathsep):
+        try:
+            rows = json.loads(Path(piece).read_text(encoding="utf-8")).get("rows", ()) if piece else ()
+        except (OSError, ValueError):
+            continue
+        for row in rows:
+            if row.get("name") == name and row.get("static_receipt"):
+                return str(row["static_receipt"])
+    return None

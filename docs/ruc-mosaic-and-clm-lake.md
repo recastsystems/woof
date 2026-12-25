@@ -1,8 +1,12 @@
 # RUC mosaic and CLM lake
 
 The experiment and WRF namelist doors accept RUC `mosaic_lu = 1`,
-`mosaic_soil = 1`, and `sf_lake_physics = 1`. All three default to zero,
-as in WRF. Selecting RUC does not turn the mosaic or lake model on.
+`mosaic_soil = 1`, and `sf_lake_physics = 1`. In a file you write yourself
+all three default to zero, as in WRF, and selecting RUC does not turn the mosaic
+or lake model on. Files written by `woof domain`, `woof go` and `woof
+downscale` for the HRRR suite set all three to 1, as NOAA's HRRR does. A
+nest that follows a storm, moves or is spawned mid-run, and a following
+downscale, run without the lake columns, because a move does not carry them.
 
 ```toml
 [shared]
@@ -91,8 +95,8 @@ not yet transfer lake water, ice, snow and sediment heat storage.
 The existing real-data land-use initializer derives sea ice from the
 supplied ice fraction. It does not synthesize WRF's additional cold-water
 skin-temperature trigger; the RUC fractions follow the same classification.
-The separate stochastic RUC inputs and `flag_sm_adj` remain outside this
-runtime change. WRF's existing defined-value treatment for uninitialized
+The separate stochastic RUC inputs remain outside this runtime change, and
+`flag_sm_adj` belongs to the soil start. WRF's existing defined-value treatment for uninitialized
 thin-snow `ilnb` is unchanged.
 
 **Declared divergence from the operational WRF 3.9 fork (HRRR v4.1.21):**
@@ -114,4 +118,4 @@ not the fork.
 WRF and WPS source attribution and notices are in `NOTICE`,
 `licenses/LICENSE-WRF-public-domain.txt`, and beside the oracle sources.
 The WPS download page points to the same public-domain notice:
-https://www2.mmm.ucar.edu/wrf/site/wps_source.html.
+https://www2.mmm.ucar.edu/wrf/users/download/get_source.html.

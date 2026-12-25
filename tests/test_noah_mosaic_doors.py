@@ -45,7 +45,7 @@ def test_import_mosaic_with_urban_canopy_loads_and_bep_is_refused_as_in_wrf(tmp_
     # (module_check_a_mundo.F:505-518), under a PBL BEP itself accepts.
     import re
     text, _ = _import_with(
-        tmp_path, extra_physics="sf_surface_mosaic = 1,\n sf_urban_physics = 1,\n")
+        tmp_path, extra_physics="sf_surface_mosaic = 1,\n sf_urban_physics = 1, 1,\n")
     for dc in _load(tmp_path, text).domains:
         assert (dc.run.sf_surface_mosaic, dc.run.sf_urban_physics) == (1, 1)
 
@@ -55,7 +55,7 @@ def test_import_mosaic_with_urban_canopy_loads_and_bep_is_refused_as_in_wrf(tmp_
         with pytest.raises(ValueError, match="mosaic option cannot work with urban options 2 and 3"):
             text, _ = _import_with(
                 tmp_path, inp_filter=ysu,
-                extra_physics=f"sf_surface_mosaic = 1,\n sf_urban_physics = {urban},\n")
+                extra_physics=f"sf_surface_mosaic = 1,\n sf_urban_physics = {urban}, {urban},\n")
             _load(tmp_path, text)
 
 
@@ -251,7 +251,7 @@ def test_import_off_list_reads_first_and_ignores_tile_count(tmp_path):
 # town rule, and a namelist without the key imports byte for byte as before
 # ---------------------------------------------------------------------------
 
-_URBAN_MOSAIC = "sf_surface_mosaic = 1,\n sf_urban_physics = 1,\n"
+_URBAN_MOSAIC = "sf_surface_mosaic = 1,\n sf_urban_physics = 1, 1,\n"
 
 
 def test_import_without_the_canopy_key_keeps_wrfs_rule(tmp_path):

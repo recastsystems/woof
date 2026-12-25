@@ -52,6 +52,7 @@ UNITS = {
             "regional_zero_speczone_w_v841",
             "regional_reset_speczone_values_v841",
             "regional_bdy_adjust_scalars_compute_v841",
+            "regional_bdy_adjust_scalars_held_v841",
             "regional_bdy_adjust_scalars_copyback_v841",
             "regional_bdy_set_scalars_v841",
             "acoustic_ru_regional_v841",
@@ -242,7 +243,7 @@ def test_the_regional_kernel_set_is_unchanged_by_the_remap():
     assert {"acoustic_damp_and_ru_regional_v841", "acoustic_column_solve_fused_regional_v841",
             "transport_edge_values_regional_hoist_v841",
             "transport_standard_finish_regional_hoist_v841"} <= set(cuda_regional_v841.REGIONAL_KERNELS)
-    assert len(cuda_regional_v841.REGIONAL_KERNELS) == 31
+    assert len(cuda_regional_v841.REGIONAL_KERNELS) == 32
 
 
 def test_the_slot_major_rs_ts_is_the_cell_major_kernel_with_two_reads_moved():

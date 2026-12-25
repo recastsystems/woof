@@ -225,7 +225,15 @@ __device__ void acm2_mix(float dtpbl, int noconv, int klpbl, float pbl,
 
     const int nlp = (int)FADD(FDIV(dtpbl, dtlim), 1.0f);
     const float dts = FDIV(dtpbl, (float)nlp);
-    const float omc = 1.0f - ACM_CRANKP;              /* (1.0 - CRANKP) */
+#ifdef ACM2_AIR_MASS
+    /* The same Crank-Nicolson step solved for the change of the column, (1 -
+     * L/2) dc = L c + f, so the round-off is that of the change: over a few
+     * hundred substeps that of c itself was 1e-5 kg/m2 of water. */
+    const bool rise = !MOM;
+#else
+    const bool rise = false;
+#endif
+    const float omc = rise ? 1.0f : 1.0f - ACM_CRANKP;    /* (1.0 - CRANKP) */
 
     // The coefficients depend only on the frozen eddy profile and substep
     // length. WRF recomputes identical words on each substep; form them once.
@@ -283,12 +291,12 @@ __device__ void acm2_mix(float dtpbl, int noconv, int klpbl, float pbl,
                               FMUL(mdwn[k], vci[l][k])),
                          FMUL(FMUL(FMUL(dzh[k + 1], dzhi[k]), mdwn[k + 1]),
                               vci[l][k + 1])));
-                di[l][k] = FADD(vci[l][k], FMUL(omc, delc));
+                di[l][k] = FADD(rise ? 0.0f : vci[l][k], FMUL(omc, delc));
             }
         }
         for (int k = kcbl + 1; k <= kl; ++k)
             for (int l = 0; l < NSP; ++l)
-                di[l][k] = vci[l][k];
+                di[l][k] = rise ? 0.0f : vci[l][k];
 
         for (int k = 2; k <= kl; ++k) {
             if (k == kl) {
@@ -311,13 +319,13 @@ __device__ void acm2_mix(float dtpbl, int noconv, int klpbl, float pbl,
                 const float inner = FSUB(
                     FMUL(FMUL(mbarks[1], FSUB(pbl, zf[1])), vci[l][1]),
                     FMUL(FMUL(mdwn[2], vci[l][2]), dzh[2]));
-                di[l][1] = FADD(vci[l][1],
+                di[l][1] = FADD(rise ? 0.0f : vci[l][1],
                                 FMUL(FMUL(FSUB(fs[l], FMUL(omc, inner)),
                                           dzhi[1]), dts));
             }
         } else {
             for (int l = 0; l < NSP; ++l)
-                di[l][1] = FADD(vci[l][1], FMUL(FMUL(fs[l], dzhi[1]), dts));
+                di[l][1] = FADD(rise ? 0.0f : vci[l][1], FMUL(FMUL(fs[l], dzhi[1]), dts));
         }
         for (int l = 0; l < NSP; ++l)
             di[l][1] = FADD(di[l][1],
@@ -325,14 +333,18 @@ __device__ void acm2_mix(float dtpbl, int noconv, int klpbl, float pbl,
                                            dzfi[1]), dts),
                                  FSUB(vci[l][2], vci[l][1])));
 
+        const AcmCol* out = rise ? di : vci;         /* the solvers take x = d */
         if (noconv == 1)
 #ifdef ACM2_FAST
-            acm2_bordered<NSP>(ai, bi, ci, di, ei, vci, w1, w2, kl);
+            acm2_bordered<NSP>(ai, bi, ci, di, ei, out, w1, w2, kl);
 #else
-            acm2_matrix<NSP>(ai, bi, ci, di, ei, vci, w1, w2, kl);
+            acm2_matrix<NSP>(ai, bi, ci, di, ei, out, w1, w2, kl);
 #endif
         else
-            acm2_tri<NSP>(ci, bi, ei, di, vci, w1, kl);
+            acm2_tri<NSP>(ci, bi, ei, di, out, w1, kl);
+        if (rise)
+            for (int k = 1; k <= kl; ++k)
+                for (int l = 0; l < NSP; ++l) vci[l][k] += di[l][k];
     }
 }
 
@@ -609,17 +621,54 @@ extern "C" __global__ void acm2_pbl_column(
         vci[3][k] = qis[Q(k)];
     }
     for (int l = 0; l < 4; ++l) vci[l][kte + 1] = 0.0f;   /* see header */
+#ifdef ACM2_AIR_MASS
+    /* GPUWM_PBL_AIR_DENSITY (gpuwm/core/pbl_budget.py): from here on heights
+     * are heights of mass, dz' = (rho/rho1) dz, and a flux K dc/dz is
+     * (rho_face/rho1) K dc/dz, so both mixes conserve rho*dz*c. PBL/L keeps
+     * its value. */
+    const float pbl_z = pbl, mol_z = mol;
+    float pbl_m = 0.0f, below = 0.0f, below_m = 0.0f;
+    for (int k = 1; k <= kte; ++k) {
+        const float top = zf[k], r = densx[Q(k)] / dens1;
+        if (pbl_z > below) pbl_m = below_m + r * (fminf(pbl_z, top) - below);
+        dzh[k] = r * dzh[k];
+        dzhi[k] = 1.0f / dzh[k];
+        zf[k] = below_m + dzh[k];
+        below = top;
+        below_m = zf[k];
+        if (k < kte) dzfi[k] = 0.5f * (densx[Q(k)] + densx[Q(k + 1)]) / dens1 * dzfi[k];
+    }
+    dzfi[kte] = dzfi[kte - 1];
+    const float mol_m = mol_z * (pbl_m / pbl_z);
+    /* Theta and vapour are mixed as departures from the first layer's: the
+     * round-off of 300 K over the substeps was a watt or two of the column. */
+    const float th_ref = theta[Q(1)], qv_ref = qvs[Q(1)];
+    for (int k = 1; k <= kte; ++k) {
+        vci[0][k] = theta[Q(k)] - th_ref;
+        vci[1][k] = qvs[Q(k)] - qv_ref;
+    }
+#define ACM2_MIX_PBL pbl_m
+#define ACM2_MIX_MOL mol_m
+#else
+#define ACM2_MIX_PBL pbl
+#define ACM2_MIX_MOL mol
+#endif
     mdwn[kte + 1] = 0.0f;
     {
         const float fs[4] = {-FMUL(ust, tst), -FMUL(ust, qst), 0.0f, 0.0f};
-        acm2_mix<4, false>(dtpbl, noconv, klpbl, pbl, mol, zf, dzh, dzhi,
+        acm2_mix<4, false>(dtpbl, noconv, klpbl, ACM2_MIX_PBL, ACM2_MIX_MOL, zf, dzh, dzhi,
                            dzfi, eddyz, fs, vci, di, mbarks, mdwn, ai, bi,
                            ci, ei, xplus, xminus, w1, w2, kte);
     }
     /* tendencies (:548-557): UTNP starts at 0. and gains the increment */
     for (int k = 1; k <= kte; ++k) {
+#ifdef ACM2_AIR_MASS
+        ttnp[Q(k)] = (vci[0][k] - (theta[Q(k)] - th_ref)) * rdt;
+        qvtnp[Q(k)] = (vci[1][k] - (qvs[Q(k)] - qv_ref)) * rdt;
+#else
         ttnp[Q(k)] = FADD(0.0f, FMUL(FSUB(vci[0][k], theta[Q(k)]), rdt));
         qvtnp[Q(k)] = FADD(0.0f, FMUL(FSUB(vci[1][k], qvs[Q(k)]), rdt));
+#endif
         qctnp[Q(k)] = FADD(0.0f, FMUL(FSUB(vci[2][k], qcs[Q(k)]), rdt));
         qitnp[Q(k)] = FADD(0.0f, FMUL(FSUB(vci[3][k], qis[Q(k)]), rdt));
     }
@@ -638,7 +687,7 @@ extern "C" __global__ void acm2_pbl_column(
                                  1.E-9f);
         const float fs[2] = {FDIV(FMUL(fm, us1), wspd1),
                              FDIV(FMUL(fm, vs1), wspd1)};
-        acm2_mix<2, true>(dtpbl, noconv, klpbl, pbl, mol, zf, dzh, dzhi,
+        acm2_mix<2, true>(dtpbl, noconv, klpbl, ACM2_MIX_PBL, ACM2_MIX_MOL, zf, dzh, dzhi,
                           dzfi, eddyzm, fs, vci, di, mbarks, mdwn, ai, bi,
                           ci, ei, xplus, xminus, w1, w2, kte);
     }

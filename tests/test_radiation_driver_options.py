@@ -38,7 +38,6 @@ def test_the_operational_hrrr_values_pass_on_legacy_rrtmg_with_mp28():
     (dict(swint_opt=3), "swint_opt=3"),
     (dict(swint_opt=True), "swint_opt=True"),
     (dict(aer_opt=4), "aer_opt=4"),
-    (dict(aer_opt=1, nested=True, **_HRRR), "domain-1 aerod parent forcing"),
 
     # aer_opt = 3 without the Thompson aerosol numbers
     (dict(aer_opt=3, mp_physics=8, ra_physics=4,
@@ -57,6 +56,20 @@ def test_refusals_name_the_breakage(overrides, match):
         validate_radiation_driver_options(_cfg(**overrides))
 
 
+def test_the_aerosol_climatology_runs_on_a_nest_in_fast_numerics(monkeypatch):
+    """aer_opt = 1 with a nest was refused whatever the numerics.  In fast
+    numerics a nest evaluates the six-type climatology on its own columns;
+    strict numerics, which holds to WRF's forcing of the outer grid's aerod
+    into the nest, still refuses and says how to run it."""
+    import woof.numerics as numerics
+    cfg = _cfg(aer_opt=1, nested=True, **_HRRR)
+    monkeypatch.setattr(numerics, "is_strict", lambda: False)
+    validate_radiation_driver_options(cfg)
+    monkeypatch.setattr(numerics, "is_strict", lambda: True)
+    with pytest.raises(ValueError, match="strict numerics.*fast numerics"):
+        validate_radiation_driver_options(cfg)
+
+
 def test_the_route_namelist_carries_the_moved_values_and_omits_defaults():
     """The HRRR route runs from the namelist it writes, so swint_opt = 1 and
     aer_opt = 3 must be in it; at 0 the emission keeps its bytes."""
@@ -66,7 +79,7 @@ def test_the_route_namelist_carries_the_moved_values_and_omits_defaults():
 
     def physics_tail(runs):
         lines = []
-        for key in ("swint_opt", "aer_opt", "alb_sol"):
+        for key in ("swint_opt", "aer_opt", "alb_sol", "isftcflx"):
             values = {int(getattr(r, key, 0) or 0) for r in runs}
             (value,) = values
             if value:
@@ -82,7 +95,7 @@ def test_the_route_namelist_carries_the_moved_values_and_omits_defaults():
     # the route module carries exactly that block
     import inspect
     source = inspect.getsource(route.render_namelist_input)
-    assert 'for key in ("swint_opt", "aer_opt", "alb_sol"):' in source
+    assert 'for key in ("swint_opt", "aer_opt", "alb_sol", "isftcflx"):' in source
     assert 'lines.append(f" {key:<36s}= {value},")' in source
 
 
@@ -195,6 +208,16 @@ def test_the_checkpoint_echo_drops_both_at_their_default():
         "mynn_column_mass",
         # 3.0.18: MY3, the MYNN repair fill-heat key.
         "mynn_fill_heat_once",
+        # 3.0.20: WB4's second key.
+        "cumulus_dry_mass_coupling",
+        "cumulus_rain_ends_with_hold",
+        # 3.0.20: GF1, the Grell-Freitas column key.
+        "gf_closed_column",
+        # 3.0.20: TK1, the original Tiedtke's closed budget.
+        "tiedtke_closed_budget",
+        "kf_closed_heat",
+        # 3.0.20: the Arakawa-Schubert schemes and the shallow ones.
+        "sas_closed_budget", "nscv_closed_budget", "shallow_dry_mass_coupling", "uwshcu_surface_rain",
         # 2.9.1: WRF's ocean mixed layer, appended after the correct-mode keys.
         "sf_ocean_physics",
         # development branch: the keyword-only 3-D PWP controls.

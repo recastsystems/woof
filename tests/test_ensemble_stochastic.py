@@ -81,10 +81,9 @@ def _cupy():
     return cp
 
 
-def _pattern(seed=83, config=None, shape=(32, 36)):
+def _pattern(seed=83, config=None, shape=(32, 36), dx=12000.0, dy=9000.0, dt=60.0):
     return WrfStochasticPattern(config or StochasticConfig(), shape,
-                                dx=12000.0, dy=9000.0, dt=60.0,
-                                member_seed=seed)
+                                dx=dx, dy=dy, dt=dt, member_seed=seed)
 
 
 @pytest.mark.gpu
@@ -125,8 +124,9 @@ def test_member_order_launch_geometry_and_restart_identity():
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("kind", ["sppt", "skebs_psi", "skebs_theta", "spp_pbl"])
-def test_spectral_setup_matches_independent_equations(kind):
+def test_spectral_setup_matches_independent_equations(kind, monkeypatch):
     cp = _cupy()
+    monkeypatch.setattr("woof.wrf_exact.ENABLED", True)        # WRF's own sum, which counts the axes twice
     cfg = StochasticConfig.wrf_reference(kind)
     process = _pattern(config=cfg)
     ny, nx = process.shape
@@ -248,7 +248,32 @@ def test_hook_wrf_order_staggered_fields_held_inputs_and_restart():
 
 
 @pytest.mark.gpu
-def test_native_wrf_setup_oracle():
+@pytest.mark.parametrize("shape", [(101, 101), (181, 201), (180, 200), (381, 519)])
+@pytest.mark.parametrize("kind", ["sppt", "spp_pbl"])
+def test_a_pattern_has_the_standard_deviation_asked_for_on_a_limited_area(kind, shape):
+    """THE BREAKAGE THIS PREVENTS (21 Dec 2026): WRF's normalisation counts the modes on the two axes twice, so SPPT's
+    0.5 was 0.35 on a 300 to 600 km domain and 0.40 on 1500 km. The variance is the forced modes' own, summed here from
+    the coefficients the card draws with, and once from drawn fields."""
+    cp = _cupy()
+    config = StochasticConfig.wrf_reference(kind)
+    process = _pattern(config=config, shape=shape, dx=3000.0, dy=3000.0, dt=15.0)
+    amplitude = cp.asnumpy(process.amplitude).astype(np.float64)
+    spread = math.sqrt(2.0 * (amplitude ** 2).sum() / -math.expm1(-2.0 * process.dt / config.timescale_s))
+    assert spread == pytest.approx(config.stddev, rel=1e-5)
+    if shape != (101, 101):
+        return
+    squares = []
+    for seed in range(200):
+        drawn = _pattern(seed, config=config, shape=shape, dx=3000.0, dy=3000.0, dt=config.timescale_s)
+        for step in range(4):
+            drawn.advance(step)
+        squares.append(float(cp.mean(cp.fft.ifft2(drawn.spectrum, norm="forward").real ** 2)))
+    # Noise cut at 3 sigma has 0.9866 of a unit deviation; 200 members sample it to about 3 %.
+    assert math.sqrt(np.mean(squares)) == pytest.approx(0.9866 * config.stddev, rel=0.08)
+
+
+@pytest.mark.gpu
+def test_native_wrf_setup_oracle(monkeypatch):
     """Measured setup comparison; requires externally compiled exact WRF source.
 
     The coefficient tolerance covers the declared binary64 normalization vs
@@ -258,6 +283,7 @@ def test_native_wrf_setup_oracle():
     scored as numerical agreement.
     """
     cp = _cupy()
+    monkeypatch.setattr("woof.wrf_exact.ENABLED", True)
     directory = os.environ.get("WOOF_STOCH_WRF_ORACLE")
     if not directory:
         pytest.skip("set WOOF_STOCH_WRF_ORACLE to the compiled WRF setup oracle outputs")

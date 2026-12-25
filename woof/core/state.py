@@ -73,6 +73,11 @@ from woof.core.mp_column_schemes import (SIX_MASS_TABLE_SCHEMES,
 DTYPE = np.float32 if cp is None else cp.float32
 
 
+def ice_size_enabled(cfg: RunConfig) -> bool:
+    from woof.core.ice_size import enabled
+    return enabled(cfg)
+
+
 def _wrf_initial_radii(cfg: RunConfig) -> bool:
     """Whether legacy RRTMG sees background radii before the first MP call.
 
@@ -370,8 +375,15 @@ def refresh_model_time(state, clock, *, kernel_launch: bool = False,
     # skipped the radiation call its land surface then needed.
     state.domain_start_offset = getattr(state, '_dfi_physics_epoch',
                                        clock.spec.start_ticks / clock.tick_den)
+    # Where its hourly totals, means and extremes count from (domain_step.py).
+    state._interval_origin = getattr(
+        clock.spec, "interval_origin", clock.spec.start_ticks) / clock.tick_den
     if "nwp_rho" in getattr(state, "_scratch", {}):
         state._nwp_itimestep = clock.step_count + 1
+    if (not after_step and hasattr(clock, "history_window")
+            and not {"nwp_rho", "afwa_rho"}.isdisjoint(getattr(state, "_scratch", {}))):
+        # The frames that were and will be written, for the interval maxima.
+        state._history_window = clock.history_window()
 
 
 def _height_half_from_phb(phb: np.ndarray) -> np.ndarray:
@@ -906,8 +918,11 @@ class DomainState:
                     # optics.  Micron carriers, not meter inputs.  Chosen by
                     # value so this chain stays a membership ladder (gate
                     # named above).
+                    # Those three pass the wrappers' tests for a size, so the
+                    # start's cloud radiates at them until the scheme has run;
+                    # with woof.core.ice_size on it starts unsized instead.
                     noaa_wrf39 = (cfg.mp_physics in THOMPSON_AEROSOL_FAMILY and getattr(
-                        cfg, "rrtmg_cloud_optics_form", "wrf_461") == "noaa_wrf39")
+                        cfg, "rrtmg_cloud_optics_form", "wrf_461") == "noaa_wrf39") and not ice_size_enabled(cfg)
                     c_bg, i_bg, s_bg = ((2.51, 5.01, 10.01) if noaa_wrf39
                                         else (2.49, 4.99, 9.99))
                     self.effc[...] = DTYPE(c_bg)
@@ -944,7 +959,7 @@ class DomainState:
                 else:
                     # The NSSL driver bounds exceed the legacy cloudy
                     # layer thresholds. Only diagnosed radii use them.
-                    initial = cfg.mp_physics == 18 and _wrf_initial_radii(cfg)
+                    initial = cfg.mp_physics == 18 and (_wrf_initial_radii(cfg) or ice_size_enabled(cfg))
                     c_bg, i_bg, s_bg = ((2.49, 4.99, 9.99) if initial
                                         else (2.51, 10.01, 25.0))
                     self.effc[...] = DTYPE(c_bg)
@@ -1318,6 +1333,10 @@ class DomainState:
         initialize_avgflx(self, cfg)
         from woof.core.output_diagnostics import initialize as initialize_output
         initialize_output(self, cfg)
+        if cfg.bucket_mm > 0:
+            # Readers that hold the state alone add its emptied buckets
+            # back (woof.core.bucket_totals.whole_of).
+            self._bucket_mm = float(cfg.bucket_mm)
         from woof.core.level_output import initialize as initialize_levels
         initialize_levels(self, cfg)
 

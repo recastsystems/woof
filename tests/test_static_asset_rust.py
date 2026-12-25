@@ -240,8 +240,8 @@ def test_selected_off_grid_tree_uses_sources_recipe_without_mesh_land_use():
     assert set(plan["datasets"]) == expected
     assert plan["static_sources"] == []
     # The source's off-grid recipe replaces the default LAI. Its soil pair has no stated licence, so no plan
-    # stages it and the default soil stays; the ERA5 read still builds the deep-soil temperature.
-    assert plan["archive_bytes"] == 2513156063 - 8198836 - 8078617 + 864090244
+    # stages it and the default soil stays; the deep-soil temperature comes with the package (459 MB less since then).
+    assert plan["archive_bytes"] == 2513156063 - 8198836 - 8078617 + 864090244 - 459_000_000
 
 
 def test_selected_source_uses_its_identical_legend_metadata():

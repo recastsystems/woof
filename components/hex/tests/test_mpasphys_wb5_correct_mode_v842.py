@@ -10,20 +10,20 @@ tests/mpas_wb5_v842/test_mpasphys_wb5_columns_gpu_v842.py.
 from woof.hex.mpasphys import wsm6_v842
 from woof.hex.mpasphys.driver_v842 import CORRECTIONS_V842, resolve_namelist
 
-from test_mpasphys_correct_mode_v842 import deck
+from test_mpasphys_correct_mode_v842 import GROUND, deck
 
 
 def test_WB5_is_requested_for_WSM6_only_and_settles_per_implementation():
-    native = resolve_namelist(deck(mode='correct', skip='RP3,WB3'))                    # WSM6, native-cpu
+    native = resolve_namelist(deck(mode='correct', skip='RP3,WB3,WB6,' + GROUND))                    # WSM6, native-cpu
     assert [(g.finding, g.slot, g.scheme, g.owner) for g in native.gaps] == [
         ('WB5', 'microphysics', 'mp_wsm6', CORRECTIONS_V842['WB5']['owners']['microphysics'])]
-    cuda = resolve_namelist(deck(mode='correct', skip='RP3'), backends={'microphysics': 'hex-cuda'})
+    cuda = resolve_namelist(deck(mode='correct', skip='RP3,WB6,' + GROUND), backends={'microphysics': 'hex-cuda'})
     assert {'WB3', 'WB5'} <= cuda.corrections and not cuda.gaps
     thompson = resolve_namelist(deck('convection_permitting', mode='correct'),
                                 backends={'microphysics': 'hex-cuda'})
     assert 'WB5' not in thompson.corrections and not any(g.finding == 'WB5' for g in thompson.gaps)
-    skipped = resolve_namelist(deck(mode='correct', skip='RP3,WB5'), backends={'microphysics': 'hex-cuda'})
-    assert skipped.corrections == {'WB3'} and skipped.correct_skip == {'RP3', 'WB5'}
+    skipped = resolve_namelist(deck(mode='correct', skip='RP3,WB5,WB6,' + GROUND), backends={'microphysics': 'hex-cuda'})
+    assert skipped.corrections == {'WB3'} and skipped.correct_skip == {'RP3', 'WB5', 'WB6', *GROUND.split(',')}
 
 
 def test_WB5_correct_text_changes_exactly_the_two_rain_out_statements():

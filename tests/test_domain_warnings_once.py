@@ -53,7 +53,7 @@ def test_the_noahmp_width_warning_prints_once_for_the_written_file(tmp_path, mon
         "domain", "--source", "gfs", "--cycle", "2026-09-05T00", "--hours", "6",
         "--root-dx", "3", "--point", "35.3,-97.5", "--point-extent-km", "300",
         "--vram-gib", "16", "--tiles", "off", "--out", str(out),
-        "--physics-profile", "wsm6-mynn-mynn-noahmp-rte-rrtmgp-expert-only-v1"])
+        "--physics-profile", "wsm6-mynn-mynn-noahmp-rte-rrtmgp-v1"])
     args.explain = False
     assert wizard.domain_main(args) == 0
     lines = [line for line in capsys.readouterr().err.splitlines()

@@ -198,6 +198,24 @@ extern "C" __global__ void horizontal_rh_water(
     long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     double v = t[i];
+    if (blend_width == 0.0) {
+        // ECMWF's curve: the IFS's Tetens formulas, quadratic from 250.16 to 273.16 K.
+        double above = __dsub_rn(v, 273.16);
+        double ice = __dmul_rn(6.1121, plm_exp(__ddiv_rn(
+            __dmul_rn(22.587, above), __dadd_rn(v, 0.7))));
+        double water = __dmul_rn(6.1121, plm_exp(__ddiv_rn(
+            __dmul_rn(17.502, above), __dsub_rn(v, 32.19))));
+        double c = __dsub_rn(v, 273.15);
+        double bolton = __dmul_rn(6.112, plm_exp(__ddiv_rn(
+            __dmul_rn(17.67, c), __dadd_rn(c, 243.5))));
+        double root = __ddiv_rn(__dsub_rn(v, 250.16), 23.0);
+        root = root < 0.0 ? 0.0 : (root > 1.0 ? 1.0 : root);
+        double liquid = __dmul_rn(root, root);
+        double mixed = __dadd_rn(__dmul_rn(liquid, water),
+                                 __dmul_rn(__dsub_rn(1.0, liquid), ice));
+        out[i] = hz_round(__dmul_rn(rh[i], __ddiv_rn(mixed, bolton)));
+        return;
+    }
     double ice_arg = __dsub_rn(
         __dadd_rn(__dsub_rn(9.550426, __ddiv_rn(5723.265, v)),
                   __dmul_rn(3.53068, plm_log(v))),

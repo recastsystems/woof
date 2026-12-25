@@ -1,0 +1,1048 @@
+{
+ "programs": {
+  "reference": "ca43d26493033767817dd1eb22209d9c95fba6e2c46e1e3cb910f6fd89b7b9ef",
+  "snan": "f848aec4d4775ef7a623b37279a7488f9fdffefc43be100e20e2da004bc1a2a3",
+  "strict": "a7329a6066900bd7fbdca48b22dbb960b3b9cad106de63e114d5e144c9c1e2bf",
+  "taps": "c3f5acaabb62eec86db9ec1d1861cf4607d6a07e5134b819833a9d0efebd7056"
+ },
+ "compiler": [
+  "GNU Fortran (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+  "ldd (Ubuntu GLIBC 2.43-2ubuntu2.9) 2.43",
+  "reference: -cpp -ffree-form -ffree-line-length-none -fallow-argument-mismatch -O0 -ffp-contract=off -fcheck=all -fbacktrace -g -Dwrfmodel -DEM_CORE=1 -DNMM_CORE=0 -DRWORDSIZE=4 -DIWORDSIZE=4 -DDWORDSIZE=8 -DLWORDSIZE=4",
+  "strict: -O2 -fno-fast-math -ffp-contract=off -fno-tree-vectorize"
+ ],
+ "rows": {
+  "limiter_moisture_front-weno-scalar": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "fb8fcbe3dee5411d60648d05a521a6bde141b249c7612eee4e3e0c6d1b2965ba",
+    "backward": "54edd21fff8b0617e7c8977c59a791013015e402856c2004c7ba12ca28c0103a",
+    "flux_x": "ac9de312cb0794cada7634c7358af24739484aa9632d50d52373f04b3e169630",
+    "flux_y": "405fcae239629d17091350a33987364cabed02d246b2bc925b668d01c17f4b54",
+    "flux_z": "244d8ce6b648bda1f5e0d8ce8d9891b70a676ee357050de6c108a20826448b10"
+   }
+  },
+  "limiter_moisture_front-weno-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "07844237d5805ad5aee1cb3d2ed2818d31faec6809a154a615f2de93aed3ab62",
+    "backward": "15209ee7f6af52bda4a6c8af11e82b9cb0f6862545d3831f0d816d09d205e313",
+    "flux_x": "e5ee2dd70237a329226a9ef19b6410f77f1a915c7f8e9efdf8751e28b94cac2a",
+    "flux_y": "53e6a6f41f6677d6a671f4bb9ca5c420aeef727d805e8b8d1d6289721e49c293",
+    "flux_z": "3cde6c407b3489a15e7bfb15176896496891d4f328b0e180186ba3a58c12bd06"
+   }
+  },
+  "limiter_moisture_front-wenopd-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "faces_the_limiter_cut": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   },
+   "sha256": {
+    "tendency": "c4323b450543dd08fc35d18416e392710cb9f233ad83ab88225b8ff44e9088b5",
+    "backward": "61bfc3b247dc0ff38c843054c136374d0429c963baf5367e7c4e843aa2a24c1b",
+    "flux_x": "9ab31b988b8837ca6751c2ef75d2e151cb3a825c70cd5198edf4bb3398cc8f5d",
+    "flux_y": "f09f7f3944d4fd768b0faca70f3af8a1e73c1678d10d99a202d5d1fb5f4c3f9f",
+    "flux_z": "833a212c9b3bf33bccf8a50bbbc3e26b7513d1de0132f4ee3657301bb63a9a7f",
+    "flux_x_correction": "91946fc22998c1e98ddd94ced63fd5343a3a2d16223ef3321af999dbccfbb9ff",
+    "flux_y_correction": "aef0a2018d27d90a9ff76c8a68246db9f292f3bc6e31044eafc41734bef2b097",
+    "flux_z_correction": "00e8e070088856b5e141dfa8f34803ca2a55f1307dfffc11e5fb734db8b55391",
+    "flux_x_limited": "91946fc22998c1e98ddd94ced63fd5343a3a2d16223ef3321af999dbccfbb9ff",
+    "flux_y_limited": "aef0a2018d27d90a9ff76c8a68246db9f292f3bc6e31044eafc41734bef2b097",
+    "flux_z_limited": "00e8e070088856b5e141dfa8f34803ca2a55f1307dfffc11e5fb734db8b55391"
+   }
+  },
+  "map_factor_extremes-weno-scalar": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "67ad362b0176899d113b0ba4e0b9e4458fdc0c83080f0cf764a612213b6fdc23",
+    "backward": "459a08a0fae0c2f8a728419b482314ed56b77f4d3d0618ae0b0fbb5a9387ce52",
+    "flux_x": "539025cb5ae902f93a4695d897159a4ee56ca5524aa9801779b2bc72812257fd",
+    "flux_y": "dcc95401d59af57119a450fead55d7b71f2dc785b491574255d2814ca697e99d",
+    "flux_z": "d79ffe82637973159dc2cdf1c4049e9cb70d61ff43def95f35cd814662aaee4b"
+   }
+  },
+  "map_factor_extremes-weno-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "1a07a23b8b5ee02e23eb33de3c954b708b8a5a7489e464f66ee3465c57001cad",
+    "backward": "5b7b204f3b468a4948da3948959489aa2f0166a190e52f29756d7fa159e465ae",
+    "flux_x": "245285f2d6ae39afc9155a920478af1e69c203b7b732a2cd48bf7df66d90ee7a",
+    "flux_y": "eda5a8ad3178f98790450f6400add2020c89d63e6e8353e03a34182c91db2757",
+    "flux_z": "59fa645bd4817444b557e35ccfdf50f5247062882b6a92b13a515c83b7a47f98"
+   }
+  },
+  "map_factor_extremes-wenopd-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "faces_the_limiter_cut": {
+    "x": 2036,
+    "y": 1089,
+    "z": 1045
+   },
+   "sha256": {
+    "tendency": "5c2d4ec1085a658601c868bfe625c8cd31fd04af68b1de4f8c9050065d4224d3",
+    "backward": "a4a51e49b6d0cdf60adb9a3f6a0ee37ba43e0278bb8d03eb9eb1e007b05130b5",
+    "flux_x": "618b7c280c5a4255c67301e1eff3d4b2c32b1169e985830e1217a8c0498291a8",
+    "flux_y": "01fc45899e5474f82c9e704218e4116ecdcfbdc3b343a497ea25b4cad588816d",
+    "flux_z": "3afa7f7b5354f5b9344b3add86564181a67c185021c30de2c447bc22ef002d29",
+    "flux_x_correction": "e0f31f573db5a3238dd14b60f80530c0ba78301a7e395cf873ce5154488d77b3",
+    "flux_y_correction": "998c6627c61f56322f73edaa0540780aefdf96284d6359e10668468157b4a51c",
+    "flux_z_correction": "a9b2afe4fa2129334e139937cba5274d755b7159ed174c071ce4d3a00f0f892d",
+    "flux_x_limited": "691cb2e5f78c42fc2a4aba71338df74dfe090f6c403473e6bfb59917a2b39e6e",
+    "flux_y_limited": "df1529cffdc5df8184201efc884136820e019b01af7da9e7b39021d32be45f0c",
+    "flux_z_limited": "dc17fe63d0e7812157759ec2224b0eff26ce34c351d534f7e93b2a440baf9b4f"
+   }
+  },
+  "real_interior-weno-scalar": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "fb8fcbe3dee5411d60648d05a521a6bde141b249c7612eee4e3e0c6d1b2965ba",
+    "backward": "54edd21fff8b0617e7c8977c59a791013015e402856c2004c7ba12ca28c0103a",
+    "flux_x": "ac9de312cb0794cada7634c7358af24739484aa9632d50d52373f04b3e169630",
+    "flux_y": "405fcae239629d17091350a33987364cabed02d246b2bc925b668d01c17f4b54",
+    "flux_z": "244d8ce6b648bda1f5e0d8ce8d9891b70a676ee357050de6c108a20826448b10"
+   }
+  },
+  "real_interior-weno-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "88e00f7a32d3106ccb45137642e3e92cfdd7d1de578c3d3680e1170c629ff5a7",
+    "backward": "c0728a20affcaac8b3ad501142da1d4bc9b8383c40ef85cde2ddae259fd8ad65",
+    "flux_x": "fa803c8af530c465ee1f4123715ada925941cda16865ab032e860d2cb87d91ad",
+    "flux_y": "6d133076d0d7d831c9b10f489f59d3cf2e5dc797186cedda5e24134e1914207b",
+    "flux_z": "9740ab2aece310ebc3aa61ce34cbe6955f12f5a899194154bb0d54f4222e965c"
+   }
+  },
+  "real_interior-wenopd-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "faces_the_limiter_cut": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   },
+   "sha256": {
+    "tendency": "7dafa42b958a659153a5c63c29968bf0fe14716d68b0368371b50c3cecb56bbc",
+    "backward": "b5f9321403e5775592d613feea6fc102c99dad35a4ce7bf8669aed82c627c0c2",
+    "flux_x": "7dba6f0dd3ecb75b7c126fa2e5f42b7de3e734726a089624e43973bebfa741ee",
+    "flux_y": "4aa1297973f57de0ca7ddb1f25a44581b0056790b3fea2020218ef40415aa6b3",
+    "flux_z": "08c0873597343a9f371909e1d18c48c18c75c9a56a049ebd17d8a184274a4760",
+    "flux_x_correction": "bae4d1f30822c8cf46bbe164099d6abf280ecaf8143eadbe026df2503df229ec",
+    "flux_y_correction": "585c9555c161034e8a9b9e092f624f0736888d45c64e6f1d1fce5c132b34fc1c",
+    "flux_z_correction": "2ef35b4274ab343f4ba077c4f75d7b820bfa9a3f7ccf1325f4a9350698d52bfd",
+    "flux_x_limited": "bae4d1f30822c8cf46bbe164099d6abf280ecaf8143eadbe026df2503df229ec",
+    "flux_y_limited": "585c9555c161034e8a9b9e092f624f0736888d45c64e6f1d1fce5c132b34fc1c",
+    "flux_z_limited": "2ef35b4274ab343f4ba077c4f75d7b820bfa9a3f7ccf1325f4a9350698d52bfd"
+   }
+  },
+  "real_open_boundary-weno-scalar": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "c0dd8f9c8f95e43abb114ae09b33f62631ebd9dd3ef621a2b39a8ac804a29a1a",
+    "backward": "a3b50a765f2f42226948096e0057ddd4315d749ac0c06ddbc95f3c52af98ed38",
+    "flux_x": "e8e936964163bc67ffb8edfa535cd7a7f013f08400c69fc7ad0e3856c95ab976",
+    "flux_y": "314d50a3f1c6a36327ad30c24663216a8e4e28927c50e1d0b77a0e15d64f1f8b",
+    "flux_z": "8cc058d69cf06b13543d803b8a749eb4c8aeb9534accba68025297f88e55a0a0"
+   }
+  },
+  "real_open_boundary-weno-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "cf83b17add0ca1b937bc4c3824dd40f334ebcec0ba7d2baa8857ce4acd6c19b1",
+    "backward": "2b7d866656348e18b3cf6df670b985e6de03d5a77d32189b8cd0cbc1b4a2c894",
+    "flux_x": "5da996c47f01faaf6eecb55a1072fb15876bea704711521020f91a7007a808ba",
+    "flux_y": "62d170565cef5acb7d64afa2fa9fe0b8328578b416a111ee42b5e8ef3165c228",
+    "flux_z": "6b229ec635975010dc1d4d9f5018f6efb41ce08d06cd2379b888b54bd740328a"
+   }
+  },
+  "real_open_boundary-wenopd-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "faces_the_limiter_cut": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   },
+   "sha256": {
+    "tendency": "4caf8f652089b189565459a06c0be2b5bff3da9ec5d968f1caf85dc321d89b0d",
+    "backward": "e2286ae7d3912cf948db83663c3edb5cb71a14faecde8d2f2ba8fa13e137df0c",
+    "flux_x": "cddf17036d3c00eea2515fcb4180e9a2df065a62d1de522287ae1375756e44f3",
+    "flux_y": "0e90d736ab5cbef891742a1810e716de1319a9036338e716253f335b6ae11829",
+    "flux_z": "02b6d4c25ce2fc7f364d8f1dca1d45e0cb4afeb5d3a490fdc73acaf76a0ccb00",
+    "flux_x_correction": "35548b5834c49a28233e340f336837fc360c8dad12f4cef9fe0b0461e69a2a58",
+    "flux_y_correction": "304bdc3fe4047db1208ff6b03e33a98f96dd9077b6ede124cb0c74f2057a2729",
+    "flux_z_correction": "3e01b3c28c7094e7813c4a88bbdbc330621e844bffb1f688fc5d5b54ce8b422b",
+    "flux_x_limited": "35548b5834c49a28233e340f336837fc360c8dad12f4cef9fe0b0461e69a2a58",
+    "flux_y_limited": "304bdc3fe4047db1208ff6b03e33a98f96dd9077b6ede124cb0c74f2057a2729",
+    "flux_z_limited": "3e01b3c28c7094e7813c4a88bbdbc330621e844bffb1f688fc5d5b54ce8b422b"
+   }
+  },
+  "real_steep_terrain-weno-scalar": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "nested_edge_same_as_specified": true,
+   "sha256": {
+    "tendency": "a7dce4a7a079f16ae98ead04eafd00aa576e81d27fc43235903963a65eeb78f4",
+    "backward": "f0e3d75a004a7c90bdd65f19b41e8b7311e2e1a73c12a75745cdcd168474a85d",
+    "flux_x": "7466021466667bdf1efe6e49c64aac459efea6e0089a2c48ccda85d60b03a8b1",
+    "flux_y": "a3770df55ca8ea34999e59f5981ee1571578b7d171f1468090c1725a509a8c00",
+    "flux_z": "7c0f17bf8a54fb9d425b3e8e427cb8da7448199fa386ffc423d518bdd47495d2"
+   }
+  },
+  "real_steep_terrain-weno-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "nested_edge_same_as_specified": true,
+   "sha256": {
+    "tendency": "2c36d19784f767c23d10085e22ad1cb83ab3e342f534ebb3d5a916753ad0cb79",
+    "backward": "ffeaff7c40d71426acd9eb6fadfe5d687f0820673a2b37ce58d400edf5e77ee7",
+    "flux_x": "9e3cc1d548f425c3d725e7f5077e1950b1132e0e423c36f3b72999f7cf34cde1",
+    "flux_y": "097b160046355a4d463bdfa49608ea20c60d1396ea357d826fa095b389c61d64",
+    "flux_z": "40e3b59d148d9595721172a315c16a1a5c0c0888663774d030a76c415acf7e1d"
+   }
+  },
+  "real_steep_terrain-wenopd-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "nested_edge_same_as_specified": true,
+   "faces_the_limiter_cut": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   },
+   "sha256": {
+    "tendency": "e64f7d4f09ae85472d495f59203656ecaf863657bb6022379df34a6192993fba",
+    "backward": "9e6432c2f9d21692d077b7a6d1caa2b8ed1140ee72a9b77d6c31d237ba7c441e",
+    "flux_x": "301752e8fc072dffaf3ddbe4faa74ac8420507addd8d46a8cfe25fbedc7fc160",
+    "flux_y": "5bb3b499ad5e612b3ce05acc097e423abf5c996da220389cecbd2dad7cf6a02e",
+    "flux_z": "668b433120fbc19886900f50e1b7233e8e83864d91b8c84cc1372b7ea332b302",
+    "flux_x_correction": "883b15f7f10a51eb80fab2bf9d62edda87d5e523eae92fd31412b901695d325f",
+    "flux_y_correction": "642307104d86128d1e50e170ddf287cd457660f71b6393130356013e78cd9504",
+    "flux_z_correction": "4f75b067dd2b6a2ef85175f26a565c71a7ec6c77ef00985e7afd66e68eaa9790",
+    "flux_x_limited": "883b15f7f10a51eb80fab2bf9d62edda87d5e523eae92fd31412b901695d325f",
+    "flux_y_limited": "642307104d86128d1e50e170ddf287cd457660f71b6393130356013e78cd9504",
+    "flux_z_limited": "4f75b067dd2b6a2ef85175f26a565c71a7ec6c77ef00985e7afd66e68eaa9790"
+   }
+  },
+  "real_west_boundary-weno-scalar": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "nested_edge_same_as_specified": true,
+   "sha256": {
+    "tendency": "420841e30fc5a83996163fcbff15f91a9724d28aad1ed24b622b030e4ef41d45",
+    "backward": "3621860a21e51ff495cc546ef511b6711091c895108940848a2fa26ad3299ed6",
+    "flux_x": "b8b9e177729b8a01b9098de2a466b3e8144c7b43d886f28ad5c977255c2edd42",
+    "flux_y": "04859b21ddac3bbd41657c0f58a4c86165b2e4bc0b45463bc2c52a142dd33541",
+    "flux_z": "5edf71271767f380e4a66c752b14d62e5548061461bd961134153a09e76e1bca"
+   }
+  },
+  "real_west_boundary-weno-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "nested_edge_same_as_specified": true,
+   "sha256": {
+    "tendency": "715b3d127db654b4148314892ca4b8ffc7f8cfb02901549c8db33ea9c3c14b12",
+    "backward": "25e0d35dcded41bfaa5713d75869ddb02238cd83f98448e9896336e36bdb6571",
+    "flux_x": "3b9d0247b987e8ae397c9b9458e05c9b51bea59c009cacff3173234debdbe418",
+    "flux_y": "a63ff88d4dad24c28ee64406979eed20b1b224d25f385930dcbff1bf250d4ba3",
+    "flux_z": "2683bb3290dcec0a5c68033de9f1e6bccb5c2382fc138d8a6032118a4137b2e2"
+   }
+  },
+  "real_west_boundary-wenopd-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "nested_edge_same_as_specified": true,
+   "faces_the_limiter_cut": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   },
+   "sha256": {
+    "tendency": "b37e8760579286fd836d27c2ccad214c83c96840362f1ffbbc8ca3b27532cf45",
+    "backward": "a739d8a616d94561ce1012b9ee9bf9383faf05ef0be72817981b76f49d38e73b",
+    "flux_x": "76e405c29b674e9910e44e9ff6d25c7e7587f9bc303d2c1b90bca430e715db9f",
+    "flux_y": "aa3b3c874d1e527a8237af8c196fd76c60f477ef4ce1e40a8c83ba431e218434",
+    "flux_z": "8d27e08bfb0faa680d6326c162bbfed3c16230b6907950c696f53543bab9e927",
+    "flux_x_correction": "0d0d80b414aa6a76560578488397a41848c44ace1739e905cd5ab35cd142731c",
+    "flux_y_correction": "ce1dac7716ad141a8752dbd05f22cf42cda9fa59d2b896a92ea3b1da29dc5bff",
+    "flux_z_correction": "50247bfe7a200513a952dde0385979b1358e5ea11d87598a0b12af9fd6d398a0",
+    "flux_x_limited": "0d0d80b414aa6a76560578488397a41848c44ace1739e905cd5ab35cd142731c",
+    "flux_y_limited": "ce1dac7716ad141a8752dbd05f22cf42cda9fa59d2b896a92ea3b1da29dc5bff",
+    "flux_z_limited": "50247bfe7a200513a952dde0385979b1358e5ea11d87598a0b12af9fd6d398a0"
+   }
+  },
+  "southern_reflection-weno-scalar": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "8864380dc3b419e7df203e2d2313816f6bb06e7c80dad10813c35d95c4403ad0",
+    "backward": "326913b0e3f375de6d407e7e8c2a7dae6e3c4f7afeb89c9929950846b0a8115f",
+    "flux_x": "ac9de312cb0794cada7634c7358af24739484aa9632d50d52373f04b3e169630",
+    "flux_y": "966bda7e840ef7f6f4eaa5fc95da86950116c1a8beaf170555ce958a80166972",
+    "flux_z": "5b33fea52c3faa854bfeb0d6654c776bc213218013bd5814cc52d24f7e56738e"
+   }
+  },
+  "southern_reflection-weno-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "a69b27b6b4561399ad70a316ab5dbc584d688de811840fed168778e69186296d",
+    "backward": "17c75ba88726185a14faa9f2b742b09083e71a130c06db7da1a10d4c5fea57da",
+    "flux_x": "fa803c8af530c465ee1f4123715ada925941cda16865ab032e860d2cb87d91ad",
+    "flux_y": "8056900ae7f39f2858b4678a63996291a4598dff103724e8b3cf284dd60ef7ac",
+    "flux_z": "c3577175f420d14cc804210e3325972796824eb89a1a7da685432fc94e76bf8a"
+   }
+  },
+  "southern_reflection-wenopd-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "faces_the_limiter_cut": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   },
+   "sha256": {
+    "tendency": "956f2f3c1742ddf670dc0a32d2f49209013c2543a24a53663c0e078ba76a43cb",
+    "backward": "f76295386dace369d3633e8ab4b229ef74be63bfde48787fb0d5a515840345ce",
+    "flux_x": "7dba6f0dd3ecb75b7c126fa2e5f42b7de3e734726a089624e43973bebfa741ee",
+    "flux_y": "fd8dab7c118d2fdf4579211a0a7f99a387a84614fe87b8361a7053e55ac62321",
+    "flux_z": "8593fe56c1b130fb3d6cb073493897096ceecfc4a506cab351153892129535aa",
+    "flux_x_correction": "bae4d1f30822c8cf46bbe164099d6abf280ecaf8143eadbe026df2503df229ec",
+    "flux_y_correction": "45bfd47c5511a8940514fbe865203593cf86e9e82720838b0194799af72ef925",
+    "flux_z_correction": "bf85032a6e13b005092265d4bb32a82892154e21eaa30f94a63dffecdafbcb16",
+    "flux_x_limited": "bae4d1f30822c8cf46bbe164099d6abf280ecaf8143eadbe026df2503df229ec",
+    "flux_y_limited": "45bfd47c5511a8940514fbe865203593cf86e9e82720838b0194799af72ef925",
+    "flux_z_limited": "bf85032a6e13b005092265d4bb32a82892154e21eaa30f94a63dffecdafbcb16"
+   }
+  },
+  "zero_nearzero_tracers-weno-scalar": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "fb8fcbe3dee5411d60648d05a521a6bde141b249c7612eee4e3e0c6d1b2965ba",
+    "backward": "54edd21fff8b0617e7c8977c59a791013015e402856c2004c7ba12ca28c0103a",
+    "flux_x": "ac9de312cb0794cada7634c7358af24739484aa9632d50d52373f04b3e169630",
+    "flux_y": "405fcae239629d17091350a33987364cabed02d246b2bc925b668d01c17f4b54",
+    "flux_z": "244d8ce6b648bda1f5e0d8ce8d9891b70a676ee357050de6c108a20826448b10"
+   }
+  },
+  "zero_nearzero_tracers-weno-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "e39ed95de9e8ac4a76bfaab08f1bf7cc6b8cc13658eff7a1cdb91cf53ac520fc",
+    "backward": "a7d96882de7e32edb5b5b4b955a10751bab1b0c0001adef4c8f7f49e968a242d",
+    "flux_x": "414da23e27b0079d8bfbed465f80907c9176234904d499590ab5f05ac5a05ddd",
+    "flux_y": "f64cba47ace3921d483ef0cc250e21673ab9b8c1b95ba183bdc4f41e761e2615",
+    "flux_z": "27a2c0069cec5dabc104203b490d9e879e0c557f4cfa7affc345e19445a2f3c7"
+   }
+  },
+  "zero_nearzero_tracers-wenopd-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "faces_the_limiter_cut": {
+    "x": 16520,
+    "y": 15927,
+    "z": 6298
+   },
+   "sha256": {
+    "tendency": "b16162c269a5305c22823ca8fc9da23af547af6ce506b0520c7422eeae326d18",
+    "backward": "2ec0a0f8d31dea0663e558051cc313e6af43a6f00311f8f8485995360985f32f",
+    "flux_x": "3cd3397fb5b37a739be5b629efa5bc5dc3608219724d57cdee7deb3ba0e13eda",
+    "flux_y": "983da76c32f8340915dac0b8cf574000bcb5c39850f6d463e678daf37604c4ee",
+    "flux_z": "3c6627bacccbff95826b4dbe75e5d8433d9db9dc251ae55490d254c949e7e7b6",
+    "flux_x_correction": "b4ad781133b07363ba9d6ff71b5649373381fa5343b25f711a0f5dd048e57b30",
+    "flux_y_correction": "90e433053326fc84dfe66b4f868aba132cbcb47b60e54f8a12a98a8a6d4bc26a",
+    "flux_z_correction": "192f504368391db248a18a9c6d544739b87c648addb7e822330e7b1e6c04c55e",
+    "flux_x_limited": "c88edb605ee473fb4e7506a313cc2ed614e7c82c231b5e08d999af07389c6ae1",
+    "flux_y_limited": "141fb003cf03c688a16d45ddfadcabc9c7d5a245c3bda6fd5f4c36a036d1c70d",
+    "flux_z_limited": "c40954aebbf21106f19d584dc43f3aad3cbc52dd8a81985eb9454b25bfe307e5"
+   }
+  },
+  "front_long_step-weno-scalar": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "fb8fcbe3dee5411d60648d05a521a6bde141b249c7612eee4e3e0c6d1b2965ba",
+    "backward": "54edd21fff8b0617e7c8977c59a791013015e402856c2004c7ba12ca28c0103a",
+    "flux_x": "ac9de312cb0794cada7634c7358af24739484aa9632d50d52373f04b3e169630",
+    "flux_y": "405fcae239629d17091350a33987364cabed02d246b2bc925b668d01c17f4b54",
+    "flux_z": "244d8ce6b648bda1f5e0d8ce8d9891b70a676ee357050de6c108a20826448b10"
+   }
+  },
+  "front_long_step-weno-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "07844237d5805ad5aee1cb3d2ed2818d31faec6809a154a615f2de93aed3ab62",
+    "backward": "15209ee7f6af52bda4a6c8af11e82b9cb0f6862545d3831f0d816d09d205e313",
+    "flux_x": "e5ee2dd70237a329226a9ef19b6410f77f1a915c7f8e9efdf8751e28b94cac2a",
+    "flux_y": "53e6a6f41f6677d6a671f4bb9ca5c420aeef727d805e8b8d1d6289721e49c293",
+    "flux_z": "3cde6c407b3489a15e7bfb15176896496891d4f328b0e180186ba3a58c12bd06"
+   }
+  },
+  "front_long_step-wenopd-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "faces_the_limiter_cut": {
+    "x": 128,
+    "y": 138,
+    "z": 128
+   },
+   "sha256": {
+    "tendency": "358184c926d35499cb53ae3ae233d31b3519445c24a1d89284a6acf3eccf6883",
+    "backward": "18131c9438e92ea2c2b16ad4fabdd777bab2e05e01489deff594ce695f20521d",
+    "flux_x": "abafe7cf7d544b2812cd81c9e32ba5c17deb2fa53a7a81362ce7f2927bbc000a",
+    "flux_y": "cf1035ff96283b173295ad43d2acf418de81dd2238a1f9d3cc9e20feb47fb86c",
+    "flux_z": "9bd92fdcfe36f6dc40648223da90835f887ecd73231db0a816d215e4a35c70a8",
+    "flux_x_correction": "2e99dd1782b9f5af9a02f489c43b8c8bd9a76868d6792b2c1da26d8d88e8a320",
+    "flux_y_correction": "ecb51117dabf2be5f27fdffde5adfa308b54a03852dc05f0da08ca40be72ded2",
+    "flux_z_correction": "451c6a4036064f684f2b0f396ffb275361905de9d484b55c4086e11bd009f102",
+    "flux_x_limited": "63058adc064f9b1fa91852f54d30ae3a4d36f24fce87d15f5f798e86014b1e84",
+    "flux_y_limited": "628bade212f43007a34d46f862bb162dce22046d68da569c6c894d6b45996e57",
+    "flux_z_limited": "94b5219908a1ec7c5a5cb4c93507d926792c928a6026a491cfa1419bb4996847"
+   }
+  },
+  "stripes_specified-weno-scalar": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "nested_edge_same_as_specified": true,
+   "sha256": {
+    "tendency": "420841e30fc5a83996163fcbff15f91a9724d28aad1ed24b622b030e4ef41d45",
+    "backward": "3621860a21e51ff495cc546ef511b6711091c895108940848a2fa26ad3299ed6",
+    "flux_x": "b8b9e177729b8a01b9098de2a466b3e8144c7b43d886f28ad5c977255c2edd42",
+    "flux_y": "04859b21ddac3bbd41657c0f58a4c86165b2e4bc0b45463bc2c52a142dd33541",
+    "flux_z": "5edf71271767f380e4a66c752b14d62e5548061461bd961134153a09e76e1bca"
+   }
+  },
+  "stripes_specified-weno-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "nested_edge_same_as_specified": true,
+   "sha256": {
+    "tendency": "7afbfa40a104cc7522012ab3d9b3d891839e2349fb6d37362b3039ce4c8ba782",
+    "backward": "9bc434841f2cb8b3c7fe0b7c61a3fdea1d577ea2b74878eb216b4ae31784f787",
+    "flux_x": "b3ddf2ab1cee3bc0e77ac4f352fe4f20518842a925cfa206c99b71ba8ac4e592",
+    "flux_y": "d9c215b28902806d8335147176565250fdb35f5f4d566aa4f2a3467f197e8b8c",
+    "flux_z": "a3fd34eb19af23ace0709b8cd9c4a8942a6ba6c068f197636063c8d026553951"
+   }
+  },
+  "stripes_specified-wenopd-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "nested_edge_same_as_specified": true,
+   "faces_the_limiter_cut": {
+    "x": 287,
+    "y": 288,
+    "z": 287
+   },
+   "sha256": {
+    "tendency": "70d4c7805eab16af73a08eb319fc827a14c971b5eab5d6414e4eea6016490f19",
+    "backward": "2a8f6d1ee4c0ad62673554a5744096337c59ae85b680b35eefa6c5b79e720b50",
+    "flux_x": "c3659a8505710d5e734a0cc36803ed6cd859a30f136534c0b5019bdf0ee45313",
+    "flux_y": "f36e52f14b32309ec01cdac82b3f2ab1b8323bde0e6cd63b46b2c8e2df63593d",
+    "flux_z": "0992464a7958440964dda36e585f0c6aabb69f1603fc80b7a40591eeafb8b354",
+    "flux_x_correction": "4433f44a85a53a077d0d54ea9661f2a2cf3cccb6a7b196df41ced3347f76fd6b",
+    "flux_y_correction": "e67e7fc4a5e6725974ec0a018b561b7dc1625da5dd4ee396d3938020c7f39102",
+    "flux_z_correction": "679192bf3d78335c9a9329c44423dab815b86a3284b2d03c60facb00b1f5e274",
+    "flux_x_limited": "34b8569035ee82f68de8dea175b9ae6deafb84c3804c3d74ba33ecee8278e6e3",
+    "flux_y_limited": "c5d6ee9494b136fae9c452a930ffdf88b73e93b6792a92f15f9ccb161c815c70",
+    "flux_z_limited": "0dacdcfc8abdcccf7f483eefdeb8b91e46e7b2e401ba0c5189a92bd80ecda739"
+   }
+  },
+  "periodic_x_open_y-weno-scalar": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "d92533337aaf2ad11e251e42cf74d081d64c4ee23993c378a66508a52e0e9567",
+    "backward": "a4ccdb6e1101ce3c83a45b6ce6086ae7ea283b581b86c027b4a84d7298d2d4b7",
+    "flux_x": "ac9de312cb0794cada7634c7358af24739484aa9632d50d52373f04b3e169630",
+    "flux_y": "79740b09d1c4570702ebd6deb141570b78cec97ba08ef9a6eb04ddf2bf8a4826",
+    "flux_z": "244d8ce6b648bda1f5e0d8ce8d9891b70a676ee357050de6c108a20826448b10"
+   }
+  },
+  "periodic_x_open_y-weno-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "1a86708bb7aca1e323719444c15ffc4170000dbfea9f4d06df8ea55b86e5b218",
+    "backward": "ede7033c4c57c7764e2222e7662034cb5e0fe26d60695d0a89b868a247df3783",
+    "flux_x": "fa803c8af530c465ee1f4123715ada925941cda16865ab032e860d2cb87d91ad",
+    "flux_y": "a0612e22a12d24e7a4fc7a6ddc2fe99068d0b1f6ded4671e1f981ca1b6bdbb0d",
+    "flux_z": "9740ab2aece310ebc3aa61ce34cbe6955f12f5a899194154bb0d54f4222e965c"
+   }
+  },
+  "periodic_x_open_y-wenopd-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "faces_the_limiter_cut": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   },
+   "sha256": {
+    "tendency": "a169af916e64aa87790a4c9fe2d17d096f59aff040385e8a0b8fc9b111f75010",
+    "backward": "e6b1a39b14775c4aa2add1f973d9f6832e7f34e2cbec10254fc1132e228322ee",
+    "flux_x": "7dba6f0dd3ecb75b7c126fa2e5f42b7de3e734726a089624e43973bebfa741ee",
+    "flux_y": "d752444049cf9895985769e7da1e2fb8cf38d3ca30354827ce79a51532aeba2e",
+    "flux_z": "08c0873597343a9f371909e1d18c48c18c75c9a56a049ebd17d8a184274a4760",
+    "flux_x_correction": "bae4d1f30822c8cf46bbe164099d6abf280ecaf8143eadbe026df2503df229ec",
+    "flux_y_correction": "ba9c8b9285bdfc5c946319d7179634b875d95ec851eb849479915577611f7829",
+    "flux_z_correction": "2ef35b4274ab343f4ba077c4f75d7b820bfa9a3f7ccf1325f4a9350698d52bfd",
+    "flux_x_limited": "bae4d1f30822c8cf46bbe164099d6abf280ecaf8143eadbe026df2503df229ec",
+    "flux_y_limited": "ba9c8b9285bdfc5c946319d7179634b875d95ec851eb849479915577611f7829",
+    "flux_z_limited": "2ef35b4274ab343f4ba077c4f75d7b820bfa9a3f7ccf1325f4a9350698d52bfd"
+   }
+  },
+  "open_x_periodic_y-weno-scalar": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "e374d0abcbeca198520c6ca323730c2db1617006205c4e37e088fa1c54bbd713",
+    "backward": "c7f62e86cd06b3b361b78743ad9dc1e48a9bf161bb27b0443f8d53f65e704ca0",
+    "flux_x": "8e04ddbe1e643c829a55cea422fc11b9bb448441fe4784abe8debbbf07c6f312",
+    "flux_y": "405fcae239629d17091350a33987364cabed02d246b2bc925b668d01c17f4b54",
+    "flux_z": "244d8ce6b648bda1f5e0d8ce8d9891b70a676ee357050de6c108a20826448b10"
+   }
+  },
+  "open_x_periodic_y-weno-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "1c0db0b279638be499f1c8ee4121b446473078336b4c8986c96447b76b4c6c65",
+    "backward": "a6545c4a03391001e32b94443ef05be646ecd6010ffa48812160b87b59c2e975",
+    "flux_x": "1991fd21eac052d88fc763bff33d07bee6b83b6c6daa85707129a5c05cc3a1ca",
+    "flux_y": "6d133076d0d7d831c9b10f489f59d3cf2e5dc797186cedda5e24134e1914207b",
+    "flux_z": "9740ab2aece310ebc3aa61ce34cbe6955f12f5a899194154bb0d54f4222e965c"
+   }
+  },
+  "open_x_periodic_y-wenopd-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "faces_the_limiter_cut": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   },
+   "sha256": {
+    "tendency": "a6cfd6e7d565ed7a02100a6890f7c18092bbb7c013959a55180701367f64be5f",
+    "backward": "3d143292c9f784a408b57f3b7bacbe23d325c965e6eaf3f7da89be9b30ced262",
+    "flux_x": "b735bc942145e08ff0f641c3582e85d00e72d6249b6e26f7377c2522889b1ed3",
+    "flux_y": "4aa1297973f57de0ca7ddb1f25a44581b0056790b3fea2020218ef40415aa6b3",
+    "flux_z": "08c0873597343a9f371909e1d18c48c18c75c9a56a049ebd17d8a184274a4760",
+    "flux_x_correction": "9a5eb668fad077e2019fdc72cd421b7c5e8854b61a35b0123ea6b35bfab0861e",
+    "flux_y_correction": "585c9555c161034e8a9b9e092f624f0736888d45c64e6f1d1fce5c132b34fc1c",
+    "flux_z_correction": "2ef35b4274ab343f4ba077c4f75d7b820bfa9a3f7ccf1325f4a9350698d52bfd",
+    "flux_x_limited": "9a5eb668fad077e2019fdc72cd421b7c5e8854b61a35b0123ea6b35bfab0861e",
+    "flux_y_limited": "585c9555c161034e8a9b9e092f624f0736888d45c64e6f1d1fce5c132b34fc1c",
+    "flux_z_limited": "2ef35b4274ab343f4ba077c4f75d7b820bfa9a3f7ccf1325f4a9350698d52bfd"
+   }
+  },
+  "smooth_wave-weno-scalar": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "fb8fcbe3dee5411d60648d05a521a6bde141b249c7612eee4e3e0c6d1b2965ba",
+    "backward": "54edd21fff8b0617e7c8977c59a791013015e402856c2004c7ba12ca28c0103a",
+    "flux_x": "ac9de312cb0794cada7634c7358af24739484aa9632d50d52373f04b3e169630",
+    "flux_y": "405fcae239629d17091350a33987364cabed02d246b2bc925b668d01c17f4b54",
+    "flux_z": "244d8ce6b648bda1f5e0d8ce8d9891b70a676ee357050de6c108a20826448b10"
+   }
+  },
+  "smooth_wave-weno-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "0fe8f83b99a5e71c2e3a803919c2951c4ca8a763fd0402c32a4b13f1876d4e70",
+    "backward": "db6a78f4932ff81fba62f4b06ed110df2959b15db6ee5b6f998b2c5fd1e1b999",
+    "flux_x": "c88ec673359e6c2bcb2c7e845335bcc0f21c2b86d5a1668a9b0d7bba1972aa36",
+    "flux_y": "2e7856dd39ba09b85c36a7f5871fb560e451befc14c629a5c576ab81665be4f0",
+    "flux_z": "fc5d4adfff634103ce2bae1ca642687789ca0ffa93b4a614f671af906bd366e3"
+   }
+  },
+  "smooth_wave-wenopd-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "faces_the_limiter_cut": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   },
+   "sha256": {
+    "tendency": "b25ec0f16a6e28ed04bad148a6cda26b8fa6fd7b8c184ae7ab482d48a58388a6",
+    "backward": "bc256cbd16d90860e970929ab132c5543a4eb4224d8a233b850e88a1a8ecd145",
+    "flux_x": "6ad29e4b36b26afbce924588075d53b188ed6e6c73f306df088c71a7e0248c56",
+    "flux_y": "23135a01ffb1fbbd72af91f802ab61a0b5e20ab136b966153cc9bd6a0f11a6a9",
+    "flux_z": "a96e9b09c2ea394da698d860d888260e6f5f7a48604df111caa3475a1ed4f655",
+    "flux_x_correction": "856e96de0d77c8dfe9a17d599557d390a401c2be34eb1fb60caf1df705641d79",
+    "flux_y_correction": "2ff5d44d8ce08cb859f131396b0659dfdfcd3b4dc96b7dc7d8189f7abef1069e",
+    "flux_z_correction": "fe8ef5636243e9435ebcde2b03b76732c48a496e7b080510ddcd0b673bf537be",
+    "flux_x_limited": "856e96de0d77c8dfe9a17d599557d390a401c2be34eb1fb60caf1df705641d79",
+    "flux_y_limited": "2ff5d44d8ce08cb859f131396b0659dfdfcd3b4dc96b7dc7d8189f7abef1069e",
+    "flux_z_limited": "fe8ef5636243e9435ebcde2b03b76732c48a496e7b080510ddcd0b673bf537be"
+   }
+  },
+  "steep_terrain_patches-weno-scalar": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "nested_edge_same_as_specified": true,
+   "sha256": {
+    "tendency": "a7dce4a7a079f16ae98ead04eafd00aa576e81d27fc43235903963a65eeb78f4",
+    "backward": "f0e3d75a004a7c90bdd65f19b41e8b7311e2e1a73c12a75745cdcd168474a85d",
+    "flux_x": "7466021466667bdf1efe6e49c64aac459efea6e0089a2c48ccda85d60b03a8b1",
+    "flux_y": "a3770df55ca8ea34999e59f5981ee1571578b7d171f1468090c1725a509a8c00",
+    "flux_z": "7c0f17bf8a54fb9d425b3e8e427cb8da7448199fa386ffc423d518bdd47495d2"
+   }
+  },
+  "steep_terrain_patches-weno-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "nested_edge_same_as_specified": true,
+   "sha256": {
+    "tendency": "b27bd764a06c03888daa5ca2b42e1564711ec6af22c02ac57c24a17857b1eb0e",
+    "backward": "98ca339073d2ff2011a682404fe77d3962e294b477038a4c0ea4c146764ee27e",
+    "flux_x": "78b5a76602d3e52dab79c2b7f10a3c1f73f51c1a5a43ad847700e74332b378b9",
+    "flux_y": "0311cd3863bc8997ec1057fa2d8f6a064e2daf0e9463d35ded7bf5c36018449d",
+    "flux_z": "4eeb63463a9eb59b9a2b9cb9377e7006cfa0a6b47507521b7fdd89791d9a483d"
+   }
+  },
+  "steep_terrain_patches-wenopd-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "nested_edge_same_as_specified": true,
+   "faces_the_limiter_cut": {
+    "x": 3568,
+    "y": 3388,
+    "z": 2440
+   },
+   "sha256": {
+    "tendency": "21e8ed36ef0d33dd77637c8dde6e36c4f1526fcb9fbfb0a410b7ff33725f56ed",
+    "backward": "13fafa1c1f2a6437570141c0140a5aafa717ea2c70b6c7552ccc919829f76df4",
+    "flux_x": "e82012904c511105d08ea5ced3a34cb1ddadf907aa3fa8b43d50dfa7793e4cdf",
+    "flux_y": "cad405a6d4a98ca5d8f7033991e1b112776324dbb57002ba1469538694a00f43",
+    "flux_z": "ba84b5ec3633284c908e58fc1700ed3e0327675d1171dc637a7102de5302a264",
+    "flux_x_correction": "38840f00e1d9b6a9834f21b7516af342a134e5eb5fbb32c91131e3b780826a50",
+    "flux_y_correction": "d95d5cdaf32f639affbb51dcb879855e16dc1f332d066a0b2b9e87701e70cc3f",
+    "flux_z_correction": "462158789d22575a857da1bc841e8ded533f5a51bd13b5b1d9764b0db24ec451",
+    "flux_x_limited": "1e9b968e2f67f7c6d0ff52bd643cc2ce7e44b06f3fa17419b29ac472779cb9b5",
+    "flux_y_limited": "659c84ef6c2f0ca1524d945254bdfb59c50ef2bfac31ad4d74f37d6866959de9",
+    "flux_z_limited": "3a3b405a82d8ae87cbb3b83b85af92e2512ffe42f54e1e5f8cd1648b98613272"
+   }
+  },
+  "open_edge_patches-weno-scalar": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "c0dd8f9c8f95e43abb114ae09b33f62631ebd9dd3ef621a2b39a8ac804a29a1a",
+    "backward": "a3b50a765f2f42226948096e0057ddd4315d749ac0c06ddbc95f3c52af98ed38",
+    "flux_x": "e8e936964163bc67ffb8edfa535cd7a7f013f08400c69fc7ad0e3856c95ab976",
+    "flux_y": "314d50a3f1c6a36327ad30c24663216a8e4e28927c50e1d0b77a0e15d64f1f8b",
+    "flux_z": "8cc058d69cf06b13543d803b8a749eb4c8aeb9534accba68025297f88e55a0a0"
+   }
+  },
+  "open_edge_patches-weno-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "sha256": {
+    "tendency": "eaa8dfd9dc10ab86d3440e42124f4cabc05a53c961a6b4fc83cff9c602c8912e",
+    "backward": "e37ed2a35e96a93bffb776c8c43ce9102492f07aff54030111b1a1dde757c355",
+    "flux_x": "ff2c40d84751d79e4b0b86e7294670fc5050d81c5f26f16018e2d099926239b7",
+    "flux_y": "3cfe20b8ca303f0cda7e89ddcc6054f9d61578554fd9e0a7ec1bb061ea6eab45",
+    "flux_z": "386801b1c3e5199bce3fa30ed0714a0dd2398bf1ac6aa3553dc433a2eb739f65"
+   }
+  },
+  "open_edge_patches-wenopd-scalar_pd": {
+   "taps_return_the_pristine_tendency": true,
+   "strict_O2_same": true,
+   "undefined_locals_do_not_reach_it": true,
+   "nonfinite": 0,
+   "orders_h5_v5_same": true,
+   "orders_h3_v3_same": true,
+   "orders_h2_v2_same": true,
+   "orders_h6_v6_same": true,
+   "orders_h4_v4_same": true,
+   "orders_h0_v3_same": true,
+   "faces_the_limiter_cut": {
+    "x": 3560,
+    "y": 3392,
+    "z": 2369
+   },
+   "sha256": {
+    "tendency": "0868f1da6e358e6605f1bd8dc112701e57c1ccf64e32215dc4311a8b89262a46",
+    "backward": "c2adca4438bc2a25576fe32199f0e2cc04816f6bfd954d9459890afffa0cec3b",
+    "flux_x": "a334e9c91d0a1868bec1d3764e1b2884b090fdba23c9dda04e7d2696b7fcd5c1",
+    "flux_y": "32e5bc60493a37485b9f0a344716687af2b8609e3ce76ff991d232d89b596fb0",
+    "flux_z": "ddb18ed9c795db0ed810ea47658c38dc1f34584ad077a7db4fddbd22199512eb",
+    "flux_x_correction": "478e0a5dba1d28dbc8ab587d8b907acbc0b5663de0b2f93a715fd4285e1c7ba6",
+    "flux_y_correction": "d73a7d47b094b54071453d178f06d760879281bea63443f50698ee40d8e75293",
+    "flux_z_correction": "e606e667e531e8badafa4d1c540378f2a1f21127af6a53ed7bbeac807d78a495",
+    "flux_x_limited": "d1908562c7b518f87e7b798a5e182b772e2ab83b506be405633b114422b72238",
+    "flux_y_limited": "8af3cb51778191ae98d472d09d29684e6bf52f926ffbe5a69f7f52fe0dde9348",
+    "flux_z_limited": "19fd781f2aef44c6dd5b92ecee92375e6e029858040f31ed1e93377fa3fcbcae"
+   }
+  }
+ }
+}

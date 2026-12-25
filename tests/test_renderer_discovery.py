@@ -19,12 +19,14 @@ def estate(tmp_path, monkeypatch):
     # executable remain real; no candidate or subprocess function is stubbed.
     monkeypatch.setattr(rustwx, "__file__", str(package / "rustwx.py"))
     monkeypatch.setattr(bridges, "__file__", str(package / "bridges.py"))
+    native = package.parent / "recast_woof_native" / "bridges"
+    monkeypatch.setattr(rustwx, "packaged_bridge_dir", lambda: native)
     monkeypatch.setattr(rustwx, "default_bridge_dir", lambda: tmp_path / "staged")
     monkeypatch.setattr(rustwx, "legacy_bridge_candidates", lambda _: ())
     monkeypatch.delenv(rustwx.RENDERER_ENV, raising=False)
     name = bridges.executable_name("rw_wrfbatch")
     paths = {
-        "bundled": package / "libexec" / "bridges" / name,
+        "bundled": native / name,
         "checkout": package.parent / "tools" / "rustwx" / "target" / "release" / name,
         "sealed": package.parent / "libexec" / "bridges" / name,
         "staged": tmp_path / "staged" / name,

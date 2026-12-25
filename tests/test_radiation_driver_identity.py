@@ -59,7 +59,19 @@ def test_off_radiation_options_keep_complete_public_document_bytes():
     exp = _experiment(terrain_clock="measured", solar_generation="wrf_461",
                       # 2.9.7's correct-mode HN1 is read under this mp=28 domain
                       # and written while on; the recorded documents predate it.
-                      hydrometeor_handover_numbers=False)
+                      hydrometeor_handover_numbers=False,
+                      # The recorded documents carry the rigid lid, then the
+                      # default; the top is open by default since 4acdea8bad.
+                      top_lid=True)
+    # Every loader puts a run that names no radiation phase on the phase its
+    # settings leave to it, and the public documents omit exactly that value
+    # (5da5dc2d9f).  This RunConfig is built by hand, so the test does what
+    # the loaders do; the phase it lands on depends on the process's numerics
+    # mode and corrections, which other tests in the same worker may set.
+    from woof.radiation_phase import with_default_phase
+    exp = replace(exp, domains=tuple(
+        replace(domain, run=with_default_phase(domain.run, False))
+        for domain in exp.domains))
     assert "hydrometeor_handover_numbers" in domain_config_document(
         _experiment(terrain_clock="measured", solar_generation="wrf_461").root)["run"]
     # These bytes came from the exact staging serializers with their real

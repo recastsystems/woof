@@ -6,7 +6,7 @@ name = "gpuwm-kernels"
 description = "Source-bound compiled kernel packs for woof, and the native-WRF verification oracles its ports are graded against"
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE", "NOTICE", "licenses/*"]
+license-files = ["LICENSE", "NOTICE", "licenses/*", "licenses/soundings/*"]
 requires-python = ">=3.11"
 dependencies = []
 dynamic = ["version"]

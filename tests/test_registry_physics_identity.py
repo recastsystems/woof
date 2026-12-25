@@ -21,6 +21,7 @@ import dataclasses
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 import pytest
@@ -38,6 +39,7 @@ from woof.physics_compat import (
 )
 from woof.config import RunConfig
 from woof.physics_registry import (
+    canonical_template_id,
     DEFAULT_TEMPLATE_ID,
     REGISTRY_ADMISSION_CONSTRAINTS,
     REGISTRY_BLOCKS_OUTSIDE_PHYSICS_IDENTITY,
@@ -555,15 +557,15 @@ EXPECTED_280_REFUSALS: dict[tuple[str, str], list[str]] = {
 CQ_OFF_280_NAMED_PROFILES = frozenset({
     "wsm6-ysu-mm5-noah-no-radiation-v1",
     "kessler-mp1-ysu-mm5-noah-dudhia-v1",
-    "wsm6-mynn-mynn-noah-no-radiation-implemented-unverified-v1",
-    "wsm6-mynn-mynn-noah-rte-rrtmgp-implemented-unverified-v1",
-    "wsm6-ysu-mm5-ruc-no-radiation-implemented-unverified-v1",
-    "wsm6-mynn-mynn-ruc-no-radiation-implemented-unverified-v1",
-    "wsm6-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1",
-    "wsm6-ysu-mm5-noahmp-no-radiation-expert-only-v1",
-    "wsm6-mynn-mynn-noahmp-no-radiation-expert-only-v1",
-    "wsm6-mynn-mynn-noahmp-rte-rrtmgp-expert-only-v1",
-    "20crv3-wsm6-ysu-mm5-noah-kf-rte-rrtmgp-implemented-unverified-v1",
+    "wsm6-mynn-mynn-noah-no-radiation-v1",
+    "wsm6-mynn-mynn-noah-rte-rrtmgp-v1",
+    "wsm6-ysu-mm5-ruc-no-radiation-v1",
+    "wsm6-mynn-mynn-ruc-no-radiation-v1",
+    "wsm6-mynn-mynn-ruc-rte-rrtmgp-v1",
+    "wsm6-ysu-mm5-noahmp-no-radiation-v1",
+    "wsm6-mynn-mynn-noahmp-no-radiation-v1",
+    "wsm6-mynn-mynn-noahmp-rte-rrtmgp-v1",
+    "20crv3-wsm6-ysu-mm5-noah-kf-rte-rrtmgp-v1",
     "wsm6-sase-revised-mm5-noah-closure-supplied-v1",
     "wsm6-pbl-off-mm5-noah-tke-1-5-order-v1",
     "wsm6-pbl-off-mm5-noah-smagorinsky-3d-v1",
@@ -1137,6 +1139,21 @@ def _receipts_2492999cd():
     return document["receipts"]
 
 
+def _this_checkout_holds_the_history(rows) -> bool:
+    """Can git here read the commit the 2.8.0 registry document was recorded
+    at?  Asked of the repository, not of which files the tree carries: a
+    copy of the private tree on a test machine carries every private file
+    over a single seed commit."""
+    commit = rows[DOCUMENT_280]["commit"]
+    try:
+        found = subprocess.run(
+            ["git", "cat-file", "-e", f"{commit}^{{commit}}"], cwd=ROOT,
+            capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return found.returncode == 0
+
+
 def test_the_history_resolves_the_280_document_and_its_successors():
     """Check the history against its committed registry documents.
 
@@ -1157,12 +1174,15 @@ def test_the_history_resolves_the_280_document_and_its_successors():
     assert history["physics"][rows[registry_sha256()]["physics_sha256"]] \
         == registry_physics_parts()
     failures = check()
-    if failures and not (ROOT / "work" / "build_release_snapshot.py").is_file():
+    if failures and not _this_checkout_holds_the_history(rows):
         # A public snapshot carries one commit per release, so the engine
         # commits and registry blobs this history cites cannot be read in it
         # (2.9.0 round 2, CI rehearsal routes B and C: 143 rows "not in this
-        # repository's history").  The private clone's Stage 1 runs the check;
-        # the assertions above and below hold in every tree.
+        # repository's history").  Nor can a test machine's copy of a private
+        # tree, which has the tree's files over one seed commit (the 3.0.20
+        # suite on the rented four-card machine, 21 Dec 2026: 515 rows).  A
+        # clone that holds the history runs the check in full; the
+        # assertions above and below hold in every tree.
         unreadable = ("is not in this repository's history",
                       "is missing or is not a registry document")
         if all(any(text in failure for text in unreadable)
@@ -1206,7 +1226,7 @@ def test_a_receipt_written_at_2492999cd_resolves_where_physics_is_unchanged(
     since resolve, because the 2.8.0 TOML loaded here leaves them off.
     """
     config = _loaded_config(row["switches"])
-    if spelling == "named" and row["profile"] in CQ_OFF_280_NAMED_PROFILES:
+    if spelling == "named" and canonical_template_id(row["profile"]) in CQ_OFF_280_NAMED_PROFILES:
         assert row["switches"]["moist_cq"] is False
         with pytest.raises(ValueError,
                            match="selected physics differs from profile") as error:
@@ -1446,6 +1466,35 @@ def test_enum_extension_reuses_only_previously_admitted_values(knob, old_value, 
                                          settings={knob: old_value}) == expected
 
 
+def test_a_case_prepared_before_the_almanac_sun_still_runs():
+    """3.0.20 moved solar_generation's default from WRF 4.8's sun to the almanac's.
+
+    Breakage this prevents: every case an earlier release prepared was told
+    "registry physics of parameters.solar_generation (changed). Prepare
+    again", though nothing a preparation writes reads the sun.
+    """
+    from woof.physics_registry import canonical_sha256, REGISTRY_PHYSICS_IDENTITY_SCHEMA
+    spec = physics_registry()["parameters"]["solar_generation"]
+    part = "parameters.solar_generation"
+    (previous,) = spec["compatible_previous_defaults"]
+    assert previous == {"enum": ["wrf_480", "wrf_461"], "default": "wrf_480"}
+
+    def receipt(declaration):
+        return {"registry_physics": {
+            "schema": REGISTRY_PHYSICS_IDENTITY_SCHEMA,
+            "parts": {part: canonical_sha256(strip_registry_documentation(declaration))}}}
+
+    before, after = receipt({**spec, **previous}), receipt(spec)
+    for settings in ({}, {"solar_generation": "almanac"}, {"solar_generation": "wrf_461"}):
+        assert physics_selection_differences(before, after, settings=settings) == []
+    expected = [f"registry physics of {part} (changed)"]
+    # Any other change to the earlier declaration is still named, and so is
+    # a build older than the receipt.
+    assert physics_selection_differences(
+        receipt({**spec, **previous, "component_id": "pbl"}), after, settings={}) == expected
+    assert physics_selection_differences(after, before, settings={}) == expected
+
+
 def test_added_aerosol_refusals_preserve_only_admitted_prior_options():
     from woof.physics_registry import canonical_sha256, REGISTRY_PHYSICS_IDENTITY_SCHEMA
     option = physics_registry()["components"]["microphysics"]["options"]["thompson-mp8"]
@@ -1516,6 +1565,9 @@ def test_without_the_configuration_an_added_knob_is_named(monkeypatch):
         row["named"], _expected_for(row, "named")) == _legacy_expected(row, "named",
         "registry physics of components.microphysics.options.thompson-mp8 (changed)",
         "registry physics of parameters.aer_init_opt (changed)",
+        "registry physics of parameters.damp_opt (changed)",
+        "registry physics of parameters.isftcflx (changed)",
+        "registry physics of parameters.moist_adv_opt (changed)",
         "registry physics of parameters.mp28_aerosol_source (changed)",
         "registry physics of parameters.num_soil_layers (changed)",
         *[f"registry physics of parameters.{knob} (changed)"
@@ -1678,6 +1730,8 @@ def test_a_280_receipt_names_a_component_added_since_and_selected():
 #: The registry document WOOF 1.2.9 shipped (gpuwm 3.0.14's, in WOOF's names), as
 #: woof/physics_registry_history.json holds it: the release whose preparations this one must accept.
 DOCUMENT_129 = "82bea593944c76b5851e932b1b8cd1d673f9d7f1f948f7bfa1423231de3efdfd"
+#: The registry document gpuwm 3.0.15 shipped, held by the same history.
+DOCUMENT_3015 = "eec660a4de4b4811778b6ca611eb6cb7b0c0cebcb0a379d3a306385f4d53acc7"
 
 
 def _single_domain_profiles():
@@ -1726,11 +1780,118 @@ def test_the_registry_parts_that_moved_since_the_last_release_are_accounted_for(
         {"registry_sha256": DOCUMENT_129})
     now = registry_module.registry_physics_parts()
     assert sorted(part for part in before if before[part] != now.get(part)) == [
+        # 3.0.20: the Noah-MP suites with Thompson ice name Noah-MP, and the
+        # RRFS v2 style suite names TEMPO (option_gained_a_named_suite).
+        "components.land_surface.options.noah-mp",
         # 3.0.18 raised these column ceilings from 256 to 1,024 levels
         # (vertical_bounds_were_widened; tests/test_deep_columns.py).
         "components.microphysics.options.rcon-mp29",
+        "components.microphysics.options.tempo",
         "components.microphysics.options.thompson-aerosol-mp28",
         "components.microphysics.options.thompson-graupel-hail-mp38",
         "components.microphysics.options.thompson-mp8",
         "components.microphysics.options.udm-mp27",
-        "parameters.time_step_sound"]
+        # 3.0.20: the city suite names the single-layer canopy
+        # (option_gained_a_named_suite).
+        "components.urban.options.slucm",
+        # 3.0.20: the six-type aerosol climatology runs with nests
+        # (5188919324); a build that refused its nest could not have
+        # prepared one (physics_selection_differences nests_were_admitted).
+        "parameters.aer_opt",
+        # 3.0.20: a [[domain]] table states it
+        # (KNOBS_THAT_GAINED_A_PER_DOMAIN_FORM).
+        "parameters.cu_rad_feedback",
+        # 3.0.20: WRF's diffusive damping layer (value 1; the old enums are
+        # in compatible_previous_enums).
+        "parameters.damp_opt",
+        # 3.0.20: the whole-step sixth-order filter, a named option (its old enum is in
+        # compatible_previous_enums).
+        "parameters.diff_6th_form",
+        # 3.0.20: the MYNN surface layer takes isftcflx 3 (its old enum is
+        # in compatible_previous_enums).
+        "parameters.isftcflx",
+        # 3.0.20: every listed station by default (STATION_SERIES_KNOBS).
+        "parameters.max_ts_locs",
+        # 3.0.20: the monotonic moisture transport (value 2; the old enums
+        # are in compatible_previous_enums), the open model top
+        # (only_the_default_lid_moved: a suite's part leaves out what it holds
+        # at the default, so the suites that stated an open top before move)
+        # and the 3 km suite's filter at HRRR's strength, 0.12 for 0.08
+        # (TEMPLATE_PREVIOUS_SETTINGS).
+        "parameters.moist_adv_opt",
+        "parameters.scalar_adv_opt",
+        # 3.0.20: the almanac sun is the default (its earlier declaration is
+        # in compatible_previous_defaults; FORECAST_ONLY_CORRECTED_DEFAULTS).
+        "parameters.solar_generation",
+        "parameters.time_step_sound",
+        # 3.1: the WENO transports of TKE and the tracers (values 3 and 4;
+        # the old enums are in compatible_previous_enums).
+        "parameters.tke_adv_opt",
+        "parameters.top_lid",
+        "parameters.tracer_adv_opt",
+        "templates.20crv3-wsm6-ysu-mm5-noah-kf-rte-rrtmgp-implemented-unverified-v1",
+        "templates.ccpp-tke-edmf-thompson-mm5-noah-gf-rte-v1",
+        "templates.ferrier-aligo-advect-mp15-ysu-mm5-noah-rrtmg-legacy-v1",
+        "templates.goddard4ice-mp7-ysu-mm5-noah-rrtmg-legacy-v1",
+        "templates.lin-mp2-ysu-mm5-noah-rrtmg-legacy-implemented-unverified-v1",
+        "templates.milbrandt2mom-mp9-ysu-mm5-noah-ntiedtke-rrtmg-legacy-v1",
+        "templates.morrison-aero-mp40-ysu-mm5-noah-rrtmg-legacy-v1",
+        "templates.morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1",
+        "templates.morrison-mp10-ysu-mm5-slab-kf-rte-rrtmgp-v1",
+        "templates.nssl2-mp18-ysu-mm5-noah-kf-rrtmg-legacy-validation-candidate-v1",
+        "templates.nssl2-mp18-ysu-mm5-noah-kf-rte-rrtmgp-validation-candidate-v1",
+        "templates.p3-mp50-ysu-mm5-noah-rrtmg-legacy-v1",
+        "templates.thompson-aerosol-mp28-myj-eta-noah-rte-rrtmgp-v1",
+        "templates.thompson-graupel-hail-mp38-ysu-mm5-noah-kf-rrtmg-legacy-v1",
+        "templates.thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1",
+        "templates.thompson-mp8-shinhong-mm5-noah-rrtmg-legacy-v1",
+        "templates.thompson-mp8-ysu-mm5-noah-cam3-v1",
+        "templates.thompson-mp8-ysu-mm5-noah-grell-devenyi-rte-rrtmgp-v1",
+        "templates.thompson-mp8-ysu-mm5-noah-kf-rte-rrtmgp-v1",
+        "templates.thompson-mp8-ysu-mm5-noah-kf-trigger2-rte-rrtmgp-v1",
+        "templates.thompson-mp8-ysu-mm5-noah-kf-trigger3-rte-rrtmgp-v1",
+        "templates.thompson-mp8-ysu-mm5-noah-rrtmg-legacy-v1",
+        "templates.thompson-mp8-ysu-mm5-noah-rte-rrtmgp-v1",
+        "templates.thompson-mp8-ysu-mm5-noah-validation-v1",
+        "templates.wdm5-mp14-ysu-mm5-noah-grell-freitas-rte-rrtmgp-v1",
+        "templates.wdm6-mp16-ysu-mm5-noah-grell-freitas-rte-rrtmgp-v1",
+        "templates.wdm7-mp26-ysu-mm5-noah-grell-freitas-rte-rrtmgp-v1",
+        "templates.wsm6-ysu-mm5-noah-nsas-rrtmg-legacy-v1",
+        "templates.wsm6-ysu-mm5-noah-osas-rrtmg-legacy-v1"]
+
+
+def test_the_3km_suite_named_still_takes_its_earlier_filter():
+    """A file and a preparation of 3.0.19 state 0.08 where the suite now has 0.12."""
+    profile = "thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1"
+    part = f"templates.{profile}"
+    switches = single_domain_runtime_switches(profile)
+    assert switches["diff_6th_factor"] == 0.12
+    old_file = _loaded_config({**switches, "diff_6th_factor": 0.08})
+    expected = validate_single_domain_physics_profile(profile, config=old_file)
+    assert expected["resolved"]["diff_6th_factor"] == 0.08
+
+    before = registry_module.recorded_registry_physics_parts({"registry_sha256": DOCUMENT_3015})
+    recorded = deepcopy(dict(expected))
+    assert recorded["registry_physics"]["parts"][part] != before[part]
+    recorded["registry_physics"]["parts"][part] = before[part]
+    assert physics_selection_differences(recorded, expected, settings=old_file) == []
+
+    # A preparation for 0.08 is not one for 0.12, and no third value is the suite's.
+    new_file = _loaded_config(switches)
+    now = validate_single_domain_physics_profile(profile, config=new_file)
+    assert now["resolved"]["diff_6th_factor"] == 0.12
+    differences = physics_selection_differences(recorded, now, settings=new_file)
+    assert differences == ["resolved.diff_6th_factor (prepared 0.08, this build 0.12)"]
+    with pytest.raises(ValueError, match="diff_6th_factor"):
+        validate_single_domain_physics_profile(
+            profile, config=_loaded_config({**switches, "diff_6th_factor": 0.1}))
+
+
+def test_a_document_from_before_the_open_top_keeps_its_identity():
+    """It declares the sealed top RunConfig then carried; read with today's open one, 505 recorded rows disagreed."""
+    old = deepcopy(registry_module.physics_registry())
+    old["parameters"]["top_lid"]["default"] = True
+    assert registry_module.setting_off_value("top_lid", old) is True
+    assert registry_module.setting_off_value("top_lid") is False
+    old["parameters"]["top_lid"]["default"] = "neither"
+    assert registry_module.setting_off_value("top_lid", old) is registry_module.NO_OFF_VALUE

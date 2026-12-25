@@ -78,8 +78,8 @@ def test_cards_split_every_segment_and_refuse_a_second_card_choice():
     member = {"mesh": "m", "grid": "g", "static": "s", "init": "i", "dt_seconds": 225.0}
     one = segment_command(case, member, Path("seg"), 2.0, 60.0, init_source="x")
     two = segment_command(case, member, Path("seg"), 2.0, 60.0, init_source="x", cards=2)
-    assert "--samehost-devices" not in one and two[-2:] == ["--samehost-devices", "0,1"]
-    assert two[:len(one)] == one
+    assert "--samehost-devices" not in one and two[two.index("--samehost-devices") + 1] == "0,1"
+    assert [word for word in two if word not in ("--samehost-devices", "0,1")] == one
     with pytest.raises(SystemExit, match="--cards alone"):
         card_arguments(2, dict(case, physics_args=["--samehost-devices", "0,1"]))
     with pytest.raises(SystemExit, match="--cards alone"):

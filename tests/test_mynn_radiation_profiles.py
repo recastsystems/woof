@@ -73,7 +73,8 @@ def _emitted(profile, *, start=_NIGHT_START, hours=_NIGHT_HOURS):
     return render_config(
         name="mynnradcase", start_time=start, hours=hours,
         projection=dict(_PROJECTION), dims=[(120, 100)], ratios=(),
-        fetch_hints={"source": "era5"}, case_data=None, profile=profile)
+        fetch_hints={"source": "era5"}, case_data=None, profile=profile,
+        cumulus_requested=True)  # a named suite keeps its own cumulus answer
 
 
 def _raw(text):

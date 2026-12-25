@@ -72,3 +72,32 @@ def test_zip64_end_records_match_np_savez(tmp_path, monkeypatch):
     parallel_npz.write_npz(written, payload, workers=4)
     assert b"PK\x06\x06" in reference.read_bytes()[-200:]               # the branch really ran
     assert written.read_bytes() == reference.read_bytes()
+
+
+# ------------------------------------------------------------------- pieces read on many threads
+
+def test_the_pieces_the_threads_read_are_arrays_of_their_own():
+    """THE BREAKAGE THIS PREVENTS (3 km with three storm-following 1 km nests, first checkpoint, 21 Dec 2026): the
+    data was one ``memoryview`` and every piece a slice of it; slices made and dropped on the worker threads counted
+    themselves on the buffer they share, and on a free-threaded Python the count raced, the buffer was let go and the
+    writer stopped with "operation forbidden on released memoryview object"."""
+    for value in (np.arange(12, dtype=np.float32).reshape(3, 4), np.asfortranarray(np.ones((3, 4))), np.zeros(0)):
+        _header, data = parallel_npz._npy_parts(value)
+        assert isinstance(data, np.ndarray) and data.dtype == np.uint8 and data.ndim == 1
+        piece = data[0:8]
+        assert isinstance(piece, np.ndarray)
+
+
+@pytest.mark.skipif(getattr(__import__("sys"), "_is_gil_enabled", lambda: True)(),
+                    reason="the race needs a free-threaded Python")
+def test_a_compressed_archive_written_on_many_threads_keeps_its_buffers(tmp_path, monkeypatch):
+    """Before the fix this lost 27 of 300 archives on a free-threaded 3.14 with 16 threads."""
+    monkeypatch.setenv("WOOF_NPZ_WRITE_THREADS", "16")
+    rng = np.random.default_rng(7)
+    arrays = {f"state/a{i:03d}": (rng.standard_normal((200, 200)).astype(np.float32) if i % 3
+                                  else np.zeros((200, 200), np.float32)) for i in range(90)}
+    path = tmp_path / "race.npz"
+    for _ in range(100):
+        parallel_npz.write_compressed_npz(path, arrays)
+    with np.load(path) as back:
+        assert all(np.array_equal(back[key], value) for key, value in arrays.items())

@@ -114,7 +114,7 @@ def attach_atmosphere(driver,cfg,*,latitude=None,longitude=None,state=None,start
         factor=config.get('coarsening',1)
     ocean=driver.ocean
     if geometry is not None:
-        sina,cosa=geometry.rotation_m()
+        sina,cosa=geometry.wind_rotation()
         sina=cp.ascontiguousarray(cp.asarray(sina,dtype=cp.float32))
         cosa=cp.ascontiguousarray(cp.asarray(cosa,dtype=cp.float32))
     elif factor==1:
@@ -166,14 +166,17 @@ def register_cli(subparsers):
     from .waves.data import register_cli as register_wave_data_cli
     register_wave_data_cli(wave_commands)
     for name in ('prepare','extract'):
-        s=commands.add_parser(name,help='Rust bathymetry or atmosphere field preparation')
-        s.add_argument('request',type=Path);s.set_defaults(func=native_main)
+        s=commands.add_parser(name,help='sea floor and coast for the ocean grid' if name=='prepare' else
+                              'wind, pressure, temperature and dewpoint from a NetCDF file, for ocean run')
+        s.add_argument('request',type=Path,help='JSON request (docs/ocean/README.md shows one)');s.set_defaults(func=native_main)
     s=commands.add_parser('render',help='render ocean products through rw_wrfbatch')
-    s.add_argument('request',type=Path);s.set_defaults(func=render_main)
+    s.add_argument('request',type=Path,help='products-request.json in the output folder of ocean run');s.set_defaults(func=render_main)
     for name in ('run','prove-forcing'):
         s=commands.add_parser(name,help='run the real solvers' if name=='run' else 'replay real atmosphere forcing through the device hand-off')
-        s.add_argument('config',type=Path);s.add_argument('--forcing',type=Path,required=True)
-        s.add_argument('--outdir',type=Path,required=True);s.add_argument('--render',action='store_true')
+        s.add_argument('config',type=Path,help='TOML with an [ocean] table: the prepared folder, and the solvers (default waves and surge)')
+        s.add_argument('--forcing',type=Path,required=True,help='JSON that names the folders written by ocean extract, their licence and a source label')
+        s.add_argument('--outdir',type=Path,required=True,help='output folder; a folder that already holds a run is left alone and a new one is made beside it')
+        s.add_argument('--render',action='store_true',help='draw the maps too')
         s.add_argument('--research-data-licence',default='',help='explicit opt-in to the named non-default data licence')
         s.set_defaults(func=replay_main,proof=name=='prove-forcing')
 

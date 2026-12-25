@@ -37,22 +37,24 @@ pub fn get_bytes(
     url: &str,
     subject: &str,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
-    let mut response = rw_http::get(agent, url)
-        .map_err(|e| err(format!("{subject}: GET {url} failed: {e}")))?;
-    let status = response.status().as_u16();
-    if !(200..300).contains(&status) {
-        return Err(err(format!("{subject}: GET {url} answered HTTP {status}")));
-    }
-    let bytes = response
-        .body_mut()
-        .with_config()
-        .limit(MAX_RESPONSE_BYTES)
-        .read_to_vec()
-        .map_err(|e| err(format!("{subject}: reading {url} failed: {e}")))?;
-    if bytes.is_empty() {
-        return Err(err(format!("{subject}: {url} answered with an empty body")));
-    }
-    Ok(bytes)
+    rw_http::names::fetch(|| {
+        let mut response = rw_http::get(agent, url)
+            .map_err(|e| err(format!("{subject}: GET {url} failed: {e}")))?;
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(err(format!("{subject}: GET {url} answered HTTP {status}")));
+        }
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_RESPONSE_BYTES)
+            .read_to_vec()
+            .map_err(|e| err(format!("{subject}: reading {url} failed: {e}")))?;
+        if bytes.is_empty() {
+            return Err(err(format!("{subject}: {url} answered with an empty body")));
+        }
+        Ok(bytes)
+    })
 }
 
 /// GET `url` as UTF-8 text through the URL-keyed body cache (`rule` says

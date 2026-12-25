@@ -71,7 +71,7 @@ def validate_production_physics_group(drivers, configs):
     if len({id(driver) for driver in drivers}) != len(drivers):
         raise ValueError("packed production physics members share a mutable driver owner")
     first_cfg = _config_identity(configs[0])
-    clocks = ("elapsed_seconds", "domain_start_offset", "p_top")
+    clocks = ("elapsed_seconds", "domain_start_offset", "_interval_origin", "p_top")
     cadence = ("radt_minutes", "bldt_seconds", "stepbl", "radiation_due_override",
                "surface_pbl_due_override", "cumulus_due_override",
                "carriers_need_producer_refresh")
@@ -479,13 +479,14 @@ class PackedProductionPhysics:
         outputs = self._gather_maps(namespace + ":outputs", [vars(args[3]) for args, _, _ in requests], names=MYNN_SURFACE_OUTPUTS)
         mol = self._gather(namespace, "mol", [args[1] for args, _, _ in requests])
         ustm = self._gather(namespace, "ustm", [args[2] for args, _, _ in requests])
-        knobs = self._common_kwargs(requests, ("dx", "itimestep", "isfflx", "variant"))
+        knobs = self._common_kwargs(requests, ("dx", "itimestep", "isfflx", "isftcflx", "variant"))
         if ordinal not in self._components:
             cfg = self.configs[0]
             self._components[ordinal] = prepare_mynn_surface_column_batch(inputs, mol=mol, ustm=ustm,
                 outputs=outputs, members=self.members, ny=cfg.ny, nx=cfg.nx,
                 available_bytes=self.available_bytes - self._priced, dx=knobs["dx"],
-                isfflx=knobs["isfflx"], variant=knobs["variant"], array_module=self.xp)
+                isfflx=knobs["isfflx"], isftcflx=int(knobs["isftcflx"] or 0),
+                variant=knobs["variant"], array_module=self.xp)
         self._components[ordinal](itimestep=knobs["itimestep"])
         self._scatter(outputs, [vars(args[3]) for args, _, _ in requests])
         return (None,) * self.members
@@ -512,8 +513,8 @@ class PackedProductionPhysics:
         fields = self._gather_maps(namespace + ":fields", field_maps, joined=False, names=sorted(needed))
         atmosphere = self._gather_maps(namespace + ":atmosphere", atmospheres, joined=False,
             names=("dz", "pressure", "temperature", "qv", "qc", "rho"))
-        if knobs["flag_sm_adj"] or knobs["spp_lsm"]:
-            raise ValueError("packed RUC lacks these runtime adjustment/pattern bindings; use each ordinary member")
+        if knobs["spp_lsm"]:
+            raise ValueError("packed RUC lacks the spp_lsm pattern binding; use each ordinary member")
         if any(kwargs.get("ruc_snow_closure") for _, kwargs, _ in requests):
             raise ValueError("packed RUC has no snow energy closure (ruc_snow_closure = true): its SWE remainder "
                              "has no packed binding; use each ordinary member")
@@ -605,7 +606,7 @@ class PackedProductionPhysics:
         from woof.ensemble.batch_kf import KF_OLD_INPUTS, kf_old_call_reservation
         namespace = f"cumulus:{ordinal}"
         knobs = self._common_kwargs(requests,
-            ("dx", "dt", "cudt_minutes", "adaptive", "stepcu", "kf_edrates"))
+            ("dx", "dt", "cudt_minutes", "adaptive", "stepcu", "kf_edrates", "closed_heat"))
         species = requests[0][1]["species"]
         if any(asdict(kwargs["species"]) != asdict(species) for _, kwargs, _ in requests):
             raise ValueError("packed CU99 members have different native moist-package flags")

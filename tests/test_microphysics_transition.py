@@ -127,8 +127,10 @@ def test_every_ordered_edge_requires_its_explicit_policy():
 
 
 def test_species_receipts_cover_mapped_defaulted_diagnosed_and_dropped():
-    wsm_to_morr = resolve_microphysics_transition(
-        _run(6), _run(10, nested=True, transition=EDGE_MATRIX_POLICY))
+    # The exact-mode match by name; the default joins them (below).
+    wsm_to_morr = replace(resolve_microphysics_transition(
+        _run(6), _run(10, nested=True, transition=EDGE_MATRIX_POLICY)),
+        carry_numbers=False)
     rows = [dict(row) for row in wsm_to_morr.species_actions()]
     assert {
         "mapped": 5, "defaulted": 1, "diagnosed": 4, "dropped": 1,
@@ -138,8 +140,9 @@ def test_species_receipts_cover_mapped_defaulted_diagnosed_and_dropped():
     assert any(row["target_field"] == "qg"
                and row["action"] == "defaulted" for row in rows)
 
-    nssl_to_morr = resolve_microphysics_transition(
-        _run(18), _run(10, nested=True, transition=EDGE_MATRIX_POLICY))
+    nssl_to_morr = replace(resolve_microphysics_transition(
+        _run(18), _run(10, nested=True, transition=EDGE_MATRIX_POLICY)),
+        carry_numbers=False)
     assert nssl_to_morr.mass_source("qg") == "qh"
     nssl_rows = [dict(row) for row in nssl_to_morr.species_actions()]
     assert any(row["source_field"] == "qg"
@@ -373,7 +376,8 @@ def test_a_mixed_p3_edge_resolves_both_directions_with_the_matrix_policy():
     seeded = {row["target_field"]: row.get("seeded_value")
               for row in back.species_actions()
               if row["action"] == "diagnosed"}
-    assert seeded == {"nn": 1.0e8, "nc": 0.0, "nr": 0.0}
+    # The rain number is P3's own, carried, not seeded.
+    assert seeded == {"nn": 1.0e8, "nc": 0.0}
 
 
 def test_p3_entry_receipt_merges_every_frozen_species():
@@ -431,7 +435,7 @@ def test_p3_exit_receipt_splits_ice_and_consumes_the_rime_pair():
     assert pair == {"qir": "mapped", "qib": "mapped"}
     dropped = [row["source_field"] for row in rows
                if row["action"] == "dropped"]
-    assert dropped == ["nr", "ni"]
+    assert dropped == ["ni"]               # the rain number is carried
 
     # A Kessler child has no ice inventory: frozen mass drops exactly as
     # it does from any other ice-bearing parent, split reasons absent.
@@ -648,6 +652,155 @@ def test_the_offline_cross_scheme_contract_is_derived_from_the_ported_set():
 
 
 @pytest.mark.gpu
+@pytest.mark.parametrize("source,target", [
+    (6, 16), (8, 16), (10, 16), (18, 16), (50, 16),
+    (6, 50), (8, 50), (10, 50), (18, 50), (16, 50),
+    (50, 8), (50, 10), (50, 28), (16, 8), (16, 10), (16, 28)])
+def test_rain_and_ice_cross_p3_and_wdm6_edges_at_the_parents_sizes(source, target):
+    """A drop is no other drop because the nest runs another scheme.
+
+    P3 took all rain at its largest slope (3.6 mm mean-mass drops, 25 dBZ over
+    the parent's 0.54 mm), WDM6 took none (0.06 mm drops that do not fall), and
+    P3 took 1 g/kg of snow as 2000 crystals a litre of 0.06 mm.
+    """
+    import cupy as cp
+
+    shape = (2, 3, 4)
+    full = lambda value: cp.full(shape, cp.float32(value))
+    rho, rain, snow, ice = 0.8, 6.0e-4, 1.0e-3, 2.0e-5
+    drops, crystals = 60000.0, 9.0e4       # 0.267 mm rain, 60 um ice (Thompson)
+    per_volume = rho if source == 16 else 1.0          # WDM6 counts per m3
+    parent = SimpleNamespace(
+        alt=full(1.0 / rho), mub2d=cp.full(shape[1:], cp.float32(9.0e4)),
+        mup=cp.full(shape[1:], cp.float32(100.0)),
+        c1h=cp.asarray([0.8, 0.6], dtype=cp.float32),
+        c2h=cp.asarray([1.0, 2.0], dtype=cp.float32),
+        qv=full(6.0e-3), qc=full(0.0), qr=full(rain), qi=full(ice),
+        qs=full(snow), qg=full(0.0), nr=full(drops * per_volume), ni=full(crystals))
+    if source == 18:
+        parent.qh = full(0.0)
+    if source == 50:
+        parent.qir, parent.qib = full(0.0), full(0.0)
+    contract = resolve_microphysics_transition(
+        _run(source), _run(target, nested=True, transition=EDGE_MATRIX_POLICY))
+
+    def edge(name, coupled=False):
+        out = cp.empty(shape, dtype=cp.float32)
+        launch_microphysics_edge_parent_field(
+            contract, parent, name, out=out, coupled=coupled)
+        return cp.asnumpy(out)
+
+    number = edge("nr")
+    per_kg = number / (rho if target == 16 else 1.0)
+    size = 1.0e3 * (6.0 * rain / (np.pi * 1000.0 * per_kg)) ** (1.0 / 3.0)
+    # The parent's 0.267 mm where it predicts a number, else Thompson's 0.495.
+    expected = 0.495 if source in (6, 18) else 0.267
+    np.testing.assert_allclose(size, expected, rtol=3.0e-3)
+    # The coupled face is the plain one times the parent's column mass.
+    mass = np.array([0.8, 0.6]) * 90100.0 + np.array([1.0, 2.0])
+    np.testing.assert_allclose(edge("nr", True), number * mass[:, None, None], rtol=3e-7)
+    if target == 50 and source != 16:
+        slope = (np.pi * 100.0 * 3.0e6 / (rho * snow)) ** 0.25
+        flakes = 3.0e6 / slope / rho                                 # Gunn-Marshall snow
+        own = crystals if source in (8, 10) else edge("ni")[0, 0, 0] - flakes
+        np.testing.assert_allclose(edge("ni"), flakes + own, rtol=1e-5)
+        assert 0.0 < own < 999.0e3 / rho * (1 + 1e-6)
+    cp.cuda.Stream.null.synchronize()
+
+
+def _iced_parent(source):
+    import cupy as cp
+
+    from woof.core.microphysics_transition import _MASS_FIELDS
+
+    shape = (2, 3, 4)
+    full = lambda value: cp.full(shape, cp.float32(value))
+    masses = {"qc": 0.0, "qr": 6.0e-4, "qi": 1.0e-3, "qs": 1.0e-3,
+              "qg": 1.0e-3, "qh": 5.0e-4}
+    planes = {name: full(value) for name, value in masses.items()
+              if name in _MASS_FIELDS[source]}
+    if source == 50:
+        planes.update(qir=full(3.0e-4), qib=full(1.0e-6))
+    return SimpleNamespace(
+        alt=full(1.25), mub2d=cp.full(shape[1:], cp.float32(9.0e4)),
+        mup=cp.full(shape[1:], cp.float32(100.0)), use_theta_m=0,
+        c1h=cp.asarray([0.8, 0.6], dtype=cp.float32),
+        c2h=cp.asarray([1.0, 2.0], dtype=cp.float32),
+        thb=full(300.0), thp=full(0.0), p=full(6.0e4), qv=full(6.0e-3),
+        nr=full(6.0e4), ni=full(9.0e4), **planes)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("target", [2, 4, 6, 8, 9, 10, 13, 16, 18, 24, 28, 50, 106])
+def test_no_ice_is_lost_at_a_mixed_edge(target):
+    """A Morrison parent's rimed ice is "hail", a Thompson nest's "graupel".
+
+    Matched by that word, all of it vanished between the two, in the start
+    state and along the ring, and an NSSL parent kept one of its two.
+    """
+    import cupy as cp
+
+    from woof.core.microphysics_transition import _MASS_FIELDS
+
+    for source in (2, 4, 6, 8, 9, 10, 13, 16, 18, 24, 28, 50, 106):
+        if source == target:
+            continue
+        parent = _iced_parent(source)
+        contract = resolve_microphysics_transition(
+            _run(source), _run(target, nested=True, transition=(
+                MP8_TO_MP18_POLICY if (source, target) == (8, 18)
+                else EDGE_MATRIX_POLICY)))
+        ice = lambda state, mp: [
+            state(name) for name in ("qi", "qs", "qg", "qh")
+            if name in _MASS_FIELDS[mp]]
+
+        def edge(name):
+            out = cp.empty(parent.qv.shape, dtype=cp.float32)
+            launch_microphysics_edge_parent_field(
+                contract, parent, name, out=out, coupled=False)
+            return cp.asnumpy(out)
+
+        before = sum(ice(lambda name: cp.asnumpy(getattr(parent, name)), source))
+        np.testing.assert_allclose(
+            sum(ice(edge, target)), before, rtol=1e-5, err_msg=f"{source}->{target}")
+        assert not [row for row in contract.species_actions()
+                    if row["action"] == "dropped"
+                    and row["source_field"] in _MASS_FIELDS[source]]
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("source", [6, 8, 18, 28, 50])
+def test_a_morrison_nest_does_not_start_at_its_largest_particles(source):
+    """The numbers a parent does not hold are those of ordinary particles.
+
+    The entry arm hands over what Morrison makes of N = 0: 5.1 mm rain and
+    3.6 mm snow and graupel, 20 to 30 dBZ more echo from the same water.
+    """
+    import cupy as cp
+
+    parent = _iced_parent(source)
+    shape = parent.qv.shape
+    contract = resolve_microphysics_transition(
+        _run(source), _run(10, nested=True, transition=EDGE_MATRIX_POLICY))
+
+    def edge(name, coupled=False):
+        out = cp.empty(shape, dtype=cp.float32)
+        launch_microphysics_edge_parent_field(
+            contract, parent, name, out=out, coupled=coupled)
+        return cp.asnumpy(out)
+
+    bounds = {"nr": (1000.0, 0.2, 0.6), "ns": (100.0, 0.2, 2.2),
+              "ng": (contract.target_morrison_rimed_density, 0.3, 3.5)}
+    for name, (density, low, high) in bounds.items():
+        mass, number = edge("q" + name[1]), edge(name)
+        size = 1.0e3 * (6.0 * mass / (np.pi * density * number)) ** (1.0 / 3.0)
+        assert low < size.min() and size.max() < high, (name, size.max())
+        scale = np.array([0.8, 0.6]) * 90100.0 + np.array([1.0, 2.0])
+        np.testing.assert_allclose(
+            edge(name, True), number * scale[:, None, None], rtol=3e-7)
+
+
+@pytest.mark.gpu
 def test_p3_entry_kernel_matches_the_cpu_reference_bitwise():
     """The target_mp==50 kernel arm against p3_edge_entry_reference.
 
@@ -675,8 +828,11 @@ def test_p3_entry_kernel_matches_the_cpu_reference_bitwise():
         qg=(cell % 8) * cp.float32(2.5e-6),
         qh=(cell % 9) * cp.float32(1.5e-6),
     )
-    contract = mt.resolve_microphysics_transition(
-        _run(18), _run(50, nested=True, transition=EDGE_MATRIX_POLICY))
+    # The arm itself; with the number closure on (the default) nr and ni come
+    # from _close_number_field instead, tested below.
+    contract = replace(mt.resolve_microphysics_transition(
+        _run(18), _run(50, nested=True, transition=EDGE_MATRIX_POLICY)),
+        carry_numbers=False)
     host = {name: cp.asnumpy(getattr(parent, name))
             for name in ("qv", "qc", "qr", "qi", "qs", "qg", "qh")}
     inv_rho = cp.asnumpy(parent.alt)
@@ -768,8 +924,9 @@ def test_wdm6_and_thompson_aerosol_entry_kernels_seed_their_own_values():
     )
     rho = np.float32(1.0) / cp.asnumpy(parent.alt)
 
-    contract = mt.resolve_microphysics_transition(
-        _run(6), _run(16, nested=True, transition=EDGE_MATRIX_POLICY))
+    contract = replace(mt.resolve_microphysics_transition(
+        _run(6), _run(16, nested=True, transition=EDGE_MATRIX_POLICY)),
+        carry_numbers=False)
     assert contract.target_wdm6_ccn_conc == 1.0e8
     for field, expected_value in (("nn", np.float32(1.0e8)),
                                   ("nc", np.float32(0.0)),
@@ -1037,6 +1194,10 @@ def test_the_wdm6_and_aerosol_entry_closures_seed_the_ported_values():
     assert rows["nn"]["seeded_value"] == child.wdm6_ccn_conc
     assert rows["nn"]["units"] == "number_per_m3"
     assert rows["nc"]["seeded_value"] == 0.0
+    assert "seeded_value" not in rows["nr"]
+    # Exact mode keeps the ported zero.
+    rows = {row["target_field"]: row
+            for row in replace(contract, carry_numbers=False).species_actions()}
     assert rows["nr"]["seeded_value"] == 0.0
 
     contract = resolve_microphysics_transition(

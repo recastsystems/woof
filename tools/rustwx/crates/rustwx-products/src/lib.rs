@@ -12,6 +12,7 @@ pub mod direct;
 pub mod ecape;
 pub mod geographic_overlays;
 pub mod gridded;
+pub mod heat_and_cold;
 pub mod heavy;
 pub mod hrrr;
 pub mod named_geometry;
@@ -28,6 +29,7 @@ pub mod severe;
 pub mod shared_context;
 pub mod source;
 pub mod spec;
+pub mod standard_maps;
 pub mod thermo_native;
 pub mod viewer;
 pub mod windowed;
@@ -50,9 +52,8 @@ pub(crate) fn apply_place_label_overlay_with_density_styling(
     grid_lon_deg: &[f32],
     projection: Option<&rustwx_core::GridProjection>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let selected = overlay.selected_places_for_domain(domain);
     let start = render_request.projected_place_labels.len();
-    crate::places::apply_place_label_overlay(
+    let selected = crate::places::add_place_labels(
         render_request,
         overlay,
         domain,
@@ -116,9 +117,10 @@ fn style_added_place_labels_for_density(
 }
 
 fn is_major_catalog_place(slug: &str) -> bool {
-    crate::places::major_us_city_places()
-        .iter()
-        .any(|preset| preset.slug == slug)
+    crate::places::world::size_class(slug) == Some(2)
+        || crate::places::major_us_city_places()
+            .iter()
+            .any(|preset| preset.slug == slug)
 }
 
 #[cfg(test)]

@@ -42,7 +42,10 @@ def test_limited_area_source_keeps_its_own_door_and_lead_zero(tmp_path):
     assert lagged["start_time"] == "2026-10-24_00:00:00" and lagged["lead_hours"] == 6
     assert door._series_hours(lagged) == (6, 9) and door._series_words(lagged) == ["--lead-hours", "6"]
     with pytest.raises(door.RegionalRefusal, match="writes no lead"):   # a 17Z HRRR posts to f018 only
-        plan(tmp_path, "--source", "hrrr", "--cycle", "2026-10-23T17", "--hours", "3", "--lead-hours", "17")
+        plan(tmp_path, "--source", "hrrr", "--cycle", "2026-10-23T17", "--hours", "3", "--lead-hours", "17",
+             "--boundary-source", "hrrr")
+    _, past = plan(tmp_path, "--source", "hrrr", "--cycle", "2026-10-23T17", "--hours", "3", "--lead-hours", "17")
+    assert (past["boundary_source"]["id"], past["boundary_cycle"], past["boundary_lead_hours"]) == ("gfs", "2026-10-24T06", 4)
     # A row whose own door declares no posted leads keeps the refusal (HRDPS).
     with pytest.raises(door.RegionalRefusal, match="reads one cycle's lead hours from 0"):
         door.plan(build_parser().parse_args([

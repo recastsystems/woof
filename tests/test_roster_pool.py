@@ -180,6 +180,39 @@ def test_stamps_and_keys_name_a_member_by_its_id_and_label_not_its_place(tmp_pat
 
 
 @pytest.mark.skipif(_renderer() is None, reason="needs the Rust renderer with the ensemble diagnostic reducer")
+def test_pooled_maps_name_what_each_members_run_started_from(tmp_path, monkeypatch):
+    """Two runs, one started from HRRR and one from ECMWF data: the pooled maps' source line names both and carries
+    ECMWF's credit; a label the caller names stands alone, and members that say nothing leave the renderer's stamp."""
+    from woof.ensemble import batch_product_output as bpo
+    from woof.start_labels import start_label_attrs
+
+    monkeypatch.delenv("WOOF_SOURCE_CREDIT", raising=False)
+    start = datetime(2026, 12, 8, tzinfo=timezone.utc)
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def spool(*args, source_label=None, **kwargs):
+        seen.append(source_label)
+        raise Stop
+
+    monkeypatch.setattr(bpo, "NativeDiagnosticSpool", spool)
+    for name, source in (("a", "hrrr"), ("b", "ecmwf-open-data"), ("c", None)):
+        for hour in range(2):
+            valid = (start + timedelta(hours=hour)).strftime("%Y-%m-%d_%H:%M:%S")
+            P.write_member_frames(tmp_path / name, {r.field: np.zeros((1, *LAT.shape), np.float32) for r in REQUESTS},
+                                  member_ids=(0,), valid_time=valid, requests=REQUESTS, latitude=LAT, longitude=LON,
+                                  starts=[start_label_attrs(source, start)] if source else ())
+    for names, label in (("abb", None), ("ab", "Mine"), ("c", None)):
+        members = [P.MemberPool(tmp_path / name / "000", identity=f"m{i}") for i, name in enumerate(names)]
+        with pytest.raises(Stop):
+            P.collect(members, tmp_path / "out", start=start, hours=1, renderer=tmp_path / "none", neighbourhood=(),
+                      source_label=label)
+    assert " and ECMWF IFS start \u00b7 " in seen[0] and seen[0].count("ECMWF, CC BY 4.0") == 1
+    assert seen[1:] == ["Mine", None]
+
+
 def test_a_set_with_a_member_missing_keeps_every_other_members_name(tmp_path):
     """THE BREAKAGE THIS PREVENTS: the aggregate named no member, so the renderer numbered stamps and keys by place and
     the member after a missing one took its number."""
@@ -230,57 +263,61 @@ def test_a_rosters_hours_drawn_while_it_steps_and_after_it_name_the_members_alik
             assert [row["member_label"] for row in json.loads(data.ensemble_member_metadata)] == ["m1 HRRR start", "m4 RRFS start"]
 
 
+#: A 3 km model lattice for the rain sets.  The 40 km chances every pooled set carries need a grid of one spacing with
+#: at least two cells in 40 km (batch_products.default_neighbourhood_requests): on LAT and LON (178 by 162 km cells) a
+#: renderer that makes the chances drew none, and the test read a field that was not there.
+RAIN_LAT = 35.0 + np.arange(6)[:, None] * 0.027 * np.ones((1, 7))
+RAIN_LON = -98.0 + np.arange(7)[None, :] * 0.033 * np.ones((6, 1))
+
+
 def _write_rain(root, start, hours, *, rate, member=0):
     """One member raining ``rate`` mm h-1 from its own start, on every hour."""
     requests = (SimpleNamespace(field="rain_total", units="mm"), SimpleNamespace(field="qpf_1h", units="mm"))
     for hour in range(hours + 1):
-        fields = {"rain_total": np.full((1, *LAT.shape), rate * hour, np.float32)}
+        fields = {"rain_total": np.full((1, *RAIN_LAT.shape), rate * hour, np.float32)}
         if hour:
-            fields["qpf_1h"] = np.full((1, *LAT.shape), rate, np.float32)
-        P.write_member_frames(root, fields, member_ids=(member,), requests=requests, latitude=LAT, longitude=LON,
+            fields["qpf_1h"] = np.full((1, *RAIN_LAT.shape), rate, np.float32)
+        P.write_member_frames(root, fields, member_ids=(member,), requests=requests, latitude=RAIN_LAT,
+                              longitude=RAIN_LON,
                               valid_time=(start + timedelta(hours=hour)).strftime("%Y-%m-%d_%H:%M:%S"))
 
 
 @pytest.mark.skipif(_renderer() is None, reason="needs the Rust renderer with the ensemble diagnostic reducer")
-def test_heavy_rain_counts_24_and_48_h_windows_and_draws_nothing_new_unless_asked(tmp_path):
+def test_every_pooled_set_has_heavy_rain_24_and_48_h_windows_and_neighbourhood_chances(tmp_path):
     import netCDF4
-    from woof.ensemble.batch_products import DEFAULT_THRESHOLDS
     start = datetime(2026, 10, 15, 12, tzinfo=timezone.utc)
     _write_rain(tmp_path / "now", start, 48, rate=2.0)
     _write_rain(tmp_path / "earlier", start - timedelta(hours=6), 54, rate=5.0)
-    pools = lambda: [P.MemberPool(tmp_path / "now" / "000", identity="m1"),  # noqa: E731
-                     P.MemberPool(tmp_path / "earlier" / "000", identity="m8", lag_hours=6)]
+    pools = [P.MemberPool(tmp_path / "now" / "000", identity="m1"),
+             P.MemberPool(tmp_path / "earlier" / "000", identity="m8", lag_hours=6)]
     hours = [start + timedelta(hours=h) for h in (12, 23, 24, 48)]
-    heavy = P.collect(pools(), tmp_path / "heavy", start=start, hours=48, renderer=_renderer(), only=hours,
-                      render_products=("prob",), heavy_rain=True)
-    plain = P.collect(pools(), tmp_path / "plain", start=start, hours=48, renderer=_renderer(), only=hours,
-                      render_products=("prob",))
-    assert "qpf_24h" not in heavy["frames"][1]["fields"] and "qpf_24h" in heavy["frames"][2]["fields"]
-    assert "qpf_48h" not in heavy["frames"][2]["fields"] and "qpf_48h" in heavy["frames"][3]["fields"]
-    assert all(not {"qpf_24h", "qpf_48h"} & set(frame["fields"]) for frame in plain["frames"])
-    assert "heavy_rain" not in plain and heavy["heavy_rain"]["rain_total"][-1] == pytest.approx(304.8)
+    receipt = P.collect(pools, tmp_path / "out", start=start, hours=48, renderer=_renderer(), only=hours,
+                        render_products=("prob",))
+    assert "qpf_24h" not in receipt["frames"][1]["fields"] and "qpf_24h" in receipt["frames"][2]["fields"]
+    assert "qpf_48h" not in receipt["frames"][2]["fields"] and "qpf_48h" in receipt["frames"][3]["fields"]
 
-    def product(name, hour):
+    def product(hour):
         token = (start + timedelta(hours=hour)).strftime("%Y-%m-%d_%H-%M-%S")
-        return netCDF4.Dataset(tmp_path / name / "d01" / "ensemble" / "products" / f"ensemble_{token}.nc")
+        return netCDF4.Dataset(tmp_path / "out" / "d01" / "ensemble" / "products" / f"ensemble_{token}.nc")
 
-    with product("heavy", 48) as data:
+    def chances(data, field, kind="probability"):
+        amounts = np.round(np.asarray(data[f"{field}_thresholds"][:], np.float64), 1).tolist()
+        plane = np.asarray(data[f"{field}_{kind}"][:])
+        return dict(zip(amounts, plane.reshape(len(amounts), *plane.shape[-2:])[:, 0, 0].tolist()))
+
+    with product(48) as data:
         # 2 and 5 mm h-1 over the last 24 h and over 48 h; the earlier run's total counts from the product's start.
         assert float(data["qpf_24h_mean"][0, 0]) == pytest.approx((48 + 120) / 2)
         assert float(data["qpf_48h_mean"][0, 0]) == pytest.approx((96 + 240) / 2)
         assert float(data["rain_total_mean"][0, 0]) == pytest.approx((96 + 240) / 2)
-        chance = dict(zip(np.round(np.asarray(data["rain_total_thresholds"][:], np.float64), 1).tolist(),
-                          np.asarray(data["rain_total_probability"][:, 0, 0]).tolist()))
-        assert chance == {25.0: 1.0, 50.8: 1.0, 101.6: 0.5, 152.4: 0.5, 203.2: 0.5, 254.0: 0.0, 304.8: 0.0}
-    with product("plain", 48) as data, product("heavy", 48) as more:
-        assert np.asarray(data["rain_total_thresholds"][:]).tolist() == list(DEFAULT_THRESHOLDS["rain_total"][1])
-        assert not [name for name in data.variables if name.startswith(("qpf_24h", "qpf_48h"))]
-        assert not [name for name in data.variables if "nmep" in name]
-        np.testing.assert_array_equal(np.asarray(data["rain_total_probability"][0]),
-                                      np.asarray(more["rain_total_probability"][0]))
-    maps = {path.parent.parent.name for path in (tmp_path / "plain" / "maps").rglob("*.png")}
-    more = {path.parent.parent.name for path in (tmp_path / "heavy" / "maps").rglob("*.png")}
-    assert maps < more and "ens_prob_rain_total_ge_203.2" in more - maps and "ens_prob_qpf_24h_ge_101.6" in more - maps
+        # 254 and 304.8 mm: no member reaches them, so they are not drawn.
+        reached = {25.0: 1.0, 50.8: 1.0, 101.6: 0.5, 152.4: 0.5, 203.2: 0.5}
+        assert chances(data, "rain_total") == reached
+        from woof import rustwx
+        if rustwx.ensemble_neighbourhood_native(_renderer()):
+            assert chances(data, "rain_total", "nmep") == reached
+    drawn = {path.parent.parent.name for path in (tmp_path / "out" / "maps").rglob("*.png")}
+    assert {"ens_prob_rain_total_ge_203.2", "ens_prob_qpf_24h_ge_101.6"} <= drawn
 
 
 @pytest.mark.skipif(_renderer() is None, reason="needs the Rust renderer with the ensemble diagnostic reducer")
@@ -309,7 +346,8 @@ def test_the_lattice_spacing_is_the_ground_distance_and_an_uneven_lattice_is_ref
         P.lattice_spacing_m(lat, -98.0 + (lon + 98.0) * 1.3)
 
 
-def test_neighbourhood_chances_are_refused_by_name_without_a_card(tmp_path, monkeypatch):
+def test_named_distances_need_a_card_only_with_a_renderer_that_cannot_make_them(tmp_path, monkeypatch):
+    from woof import rustwx
     start = datetime(2026, 10, 15, 12, tzinfo=timezone.utc)
     _write(tmp_path / "now", (0,), start, 0)
 
@@ -317,6 +355,7 @@ def test_neighbourhood_chances_are_refused_by_name_without_a_card(tmp_path, monk
         raise ValueError("neighbourhood probabilities are reduced on the GPU and this process has none (none visible)")
 
     monkeypatch.setattr(P, "_card_free_bytes", none)
+    monkeypatch.setattr(rustwx, "ensemble_neighbourhood_native", lambda renderer=None: False)
     with pytest.raises(ValueError, match="reduced on the GPU"):
         P.collect([P.MemberPool(tmp_path / "now" / "000", identity="m1")], tmp_path / "out", start=start, hours=0,
                   renderer=tmp_path / "no-renderer", neighbourhood=(40.0,))
@@ -330,6 +369,7 @@ def test_the_command_takes_distances_and_heavy_rain(tmp_path, monkeypatch, capsy
     assert args.neighbourhood == (40.0,) and args.heavy_rain is True
     args = P.build_parser().parse_args(["--members", "a", "--out", "b", "--neighbourhood", "20,40"])
     assert args.neighbourhood == (20.0, 40.0)
+    assert P.build_parser().parse_args(["--members", "a", "--out", "b", "--neighbourhood", "none"]).neighbourhood == ()
     for wrong in ("0", "20,20", "near", "-5", "inf"):
         with pytest.raises(SystemExit):
             P.build_parser().parse_args(["--members", "a", "--out", "b", f"--neighbourhood={wrong}"])
@@ -351,8 +391,9 @@ def test_heavy_rain_amounts_join_the_default_requests_once():
             assert heavy[request.field] is request
         else:
             assert heavy[request.field].thresholds[:len(request.thresholds)] == request.thresholds
-    assert set(heavy) - {request.field for request in plain} == {"qpf_24h", "qpf_48h"}
-    assert with_heavy_rain_products(heavy.values()) == tuple(heavy.values())
+    assert with_heavy_rain_products(plain) == tuple(plain)     # the default table holds them
+    bare = [request for request in plain if request.field in ("refl", "wind10")]
+    assert {request.field for request in with_heavy_rain_products(bare)} - {"refl", "wind10"} == set(HEAVY_RAIN_THRESHOLDS)
 
 
 def test_the_family_door_reads_a_frames_own_reflectivity(tmp_path):
@@ -428,3 +469,223 @@ def test_an_hour_drawn_by_a_call_that_ended_before_its_receipt_is_listed_by_the_
     kept = receipt["frames"][0]
     assert kept.pop("kept") is True and kept == drawn[0] and kept["maps"] > 0
     assert json.loads((tmp_path / "out" / "pooled-products.json").read_text())["frames"][1] == receipt["frames"][1]
+
+
+def test_ice_from_before_the_products_start_is_not_in_an_earlier_members_ice(tmp_path, monkeypatch):
+    """THE BREAKAGE THIS PREVENTS (21 Dec 2026): a member started 6 h earlier had its rain, snow and freezing rain
+    counted from the product's start and its ice from its own, so the maps of ice since the start held the ice of six
+    hours before it in those members (1.9 mm radial after 6 h of 1 mm/h at -1 C under a 5 m/s wind)."""
+    import woof.ensemble.batch_product_output as output
+    from woof.ensemble.ice_accretion import FIELDS
+    start = datetime(2025, 1, 6, 12, tzinfo=timezone.utc)
+    requests = tuple(SimpleNamespace(field=name, units="mm") for name in FIELDS)
+
+    def write(folder, began):
+        for hour in range(int((start - began).total_seconds() // 3600), int((start - began).total_seconds() // 3600) + 3):
+            valid = (began + timedelta(hours=hour)).strftime("%Y-%m-%d_%H:%M:%S")
+            P.write_member_frames(folder, {"freezing_rain_total": np.full((1, 6, 7), hour * 1.0, np.float32),
+                "ice_accretion_horizontal": np.full((1, 6, 7), hour * 0.5, np.float32),
+                "ice_accretion": np.full((1, 6, 7), hour * 0.25, np.float32)}, member_ids=(0,), valid_time=valid,
+                requests=requests, latitude=LAT, longitude=LON)
+        return folder / "000"
+
+    seen = {}
+
+    class Spool:
+        frames = {}
+        def __init__(self, root, **_): pass
+        def submit(self, fields, *, valid_time, **_): seen[valid_time] = {k: np.array(v) for k, v in fields.items()}
+        def finish(self, *_, **__): return {}
+        def flush_manifest(self): pass
+
+    monkeypatch.setattr(output, "NativeDiagnosticSpool", Spool)
+    monkeypatch.setattr("woof.rustwx.ensemble_neighbourhood_native", lambda _renderer: True)
+    here = P.MemberPool(write(tmp_path / "now", start), identity="m1")
+    earlier = P.MemberPool(write(tmp_path / "earlier", start - timedelta(hours=6)), identity="m7", lag_hours=6)
+    P.collect([here, earlier], tmp_path / "out", start=start, hours=2, renderer=tmp_path / "none", neighbourhood=(),
+              log=lambda *_: None)
+    assert set(FIELDS) <= set(P.CUMULATIVE_FIELDS)
+    for hour in range(3):
+        planes = seen[(start + timedelta(hours=hour)).strftime("%Y-%m-%d_%H:%M:%S")]
+        for name in FIELDS:
+            assert np.array_equal(planes[name][0], planes[name][1]), (hour, name, planes[name][:, 0, 0])
+
+
+def test_24_h_snowfall_of_a_set_with_an_earlier_start_is_counted_from_the_totals(tmp_path, monkeypatch):
+    """THE BREAKAGE THIS PREVENTS (23 Dec 2026): each member files its 24 h snowfall at its own hours 24, 30, 36 ..., so
+    beside a member begun 3 h earlier no hour was held by every member and the set drew none at all."""
+    import woof.ensemble.batch_product_output as output
+    start = datetime(2026, 1, 24, 12, tzinfo=timezone.utc)
+    names = ("snow_10to1_total", "snow_10to1_24h")
+    requests = tuple(SimpleNamespace(field=name, units="mm") for name in names)
+
+    def write(folder, began, hours, rate):
+        for hour in range(hours + 1):
+            fields = {"snow_10to1_total": np.full((1, 6, 7), hour * rate, np.float32)}
+            if hour >= 24 and hour % 6 == 0:
+                fields["snow_10to1_24h"] = np.full((1, 6, 7), 24 * rate, np.float32)
+            P.write_member_frames(folder, fields, member_ids=(0,), requests=requests, latitude=LAT, longitude=LON,
+                                  valid_time=(began + timedelta(hours=hour)).strftime("%Y-%m-%d_%H:%M:%S"))
+        return folder / "000"
+
+    seen = {}
+
+    class Spool:
+        frames = {}
+        def __init__(self, root, **_): pass
+        def submit(self, fields, *, valid_time, **_): seen[valid_time] = {k: np.array(v) for k, v in fields.items()}
+        def finish(self, *_, **__): return {}
+        def flush_manifest(self): pass
+
+    monkeypatch.setattr(output, "NativeDiagnosticSpool", Spool)
+    monkeypatch.setattr("woof.rustwx.ensemble_neighbourhood_native", lambda _renderer: True)
+    here = P.MemberPool(write(tmp_path / "now", start, 36, 1.0), identity="m1")
+    earlier = P.MemberPool(write(tmp_path / "earlier", start - timedelta(hours=3), 39, 2.0), identity="m7", lag_hours=3)
+    receipt = P.collect([here, earlier], tmp_path / "out", start=start, hours=36, renderer=tmp_path / "none",
+                        neighbourhood=(), log=lambda *_: None)
+    drawn = [hour for hour in range(37)
+             if "snow_10to1_24h" in seen[(start + timedelta(hours=hour)).strftime("%Y-%m-%d_%H:%M:%S")]]
+    assert drawn == [24, 30, 36]
+    plane = seen["2026-01-25_18:00:00"]["snow_10to1_24h"]
+    assert plane[0].max() == plane[0].min() == 24 and plane[1].max() == plane[1].min() == 48
+    # The lead of each member is counted from its own start.
+    assert receipt["frames"][24]["member_leads_hours"] == {"m1": 24, "m7": 27}
+
+
+def test_one_folder_under_two_names_is_not_two_members(tmp_path):
+    start = datetime(2026, 10, 15, 12, tzinfo=timezone.utc)
+    _write(tmp_path / "pool", (0,), start, 0)
+    listing = tmp_path / "list.json"
+    listing.write_text(json.dumps([{"pool": "pool/000", "id": "m1"}, {"pool": "pool/000", "id": "m2"}]))
+    with pytest.raises(ValueError, match="m1 and m2 name one folder"):
+        P.load_members(listing)
+
+
+@pytest.mark.parametrize("said_by", ["its record", "the member list"])
+def test_a_member_begun_after_the_products_start_is_refused(tmp_path, said_by):
+    """Its totals miss the hours before it began, and stood beside the others' as if they did not."""
+    start = datetime(2026, 10, 15, 12, tzinfo=timezone.utc)
+    pools = []
+    for name, began in (("m1", start), ("m2", start + timedelta(hours=2))):
+        folder = tmp_path / "members" / name
+        _write(folder / "pools", (0,), began, 4 - (began - start).seconds // 3600)
+        (folder / "pools" / "000").rename(folder / "pool")
+        if said_by == "its record":
+            (folder / "roster-member.json").write_text(json.dumps({"row": name, "run_start": f"{began:%Y-%m-%dT%H}"}))
+            pools.append(P.MemberPool(folder))
+        else:
+            pools.append(P.MemberPool(folder / "pool", identity=name, lag_hours=-((began - start).seconds // 3600)))
+    with pytest.raises(ValueError, match="m2 began at 2026-10-15T14Z, after the product's start"):
+        P.collect(pools, tmp_path / "out", start=start, hours=4, renderer=tmp_path / "none", log=lambda *_: None)
+
+
+def test_an_earlier_member_the_list_does_not_call_earlier_counts_from_the_products_start(tmp_path, monkeypatch):
+    """Its own frame at the product's start holds rain from before it: the map titled "since 12Z" added that rain."""
+    from woof.ensemble import batch_product_output as output
+    from woof.ensemble.batch_products import PRODUCT_THRESHOLDS, default_product_requests
+    start = datetime(2026, 10, 15, 12, tzinfo=timezone.utc)
+    requests = tuple(r for r in default_product_requests(PRODUCT_THRESHOLDS)[0] if r.field == "rain_total")
+
+    def write(folder, before):
+        for hour in range(3):
+            P.write_member_frames(folder, {"rain_total": np.full((1, 6, 7), before + hour, np.float32)}, member_ids=(0,),
+                                  requests=requests, latitude=LAT, longitude=LON,
+                                  valid_time=(start + timedelta(hours=hour)).strftime("%Y-%m-%d_%H:%M:%S"))
+        return folder / "000"
+
+    seen = {}
+
+    class Spool:
+        frames = {}
+        def __init__(self, root, **_): pass
+        def submit(self, fields, *, valid_time, **_): seen[valid_time] = {k: np.array(v) for k, v in fields.items()}
+        def finish(self, *_, **__): return {}
+        def flush_manifest(self): pass
+
+    monkeypatch.setattr(output, "NativeDiagnosticSpool", Spool)
+    monkeypatch.setattr("woof.rustwx.ensemble_neighbourhood_native", lambda _renderer: True)
+    receipt = P.collect([P.MemberPool(write(tmp_path / "now", 0.0), identity="m1"),
+                         P.MemberPool(write(tmp_path / "earlier", 9.0), identity="m7")],
+                        tmp_path / "out", start=start, hours=2, renderer=tmp_path / "none", neighbourhood=(),
+                        log=lambda *_: None)
+    assert [plane.max() for plane in seen["2026-10-15_14:00:00"]["rain_total"]] == [2.0, 2.0]
+    assert receipt["accumulations"]["rebased"] == [{"id": "m7", "run_start": None, "fields": ["rain_total"]}]
+    # When it began is not known, only that it was before the product's start.
+    assert receipt["frames"][2]["member_leads_hours"] == {"m1": 2, "m7": None}
+
+
+@pytest.mark.skipif(_renderer() is None, reason="needs the Rust renderer with the ensemble diagnostic reducer")
+def test_the_hours_a_lost_member_did_not_reach_are_drawn_from_the_others(tmp_path):
+    """THE BREAKAGE THIS PREVENTS (24 Dec 2026): a set drew only the hours every member held, so one that failed after hour 1 cost
+    the others every later map."""
+    import netCDF4
+    start = datetime(2026, 10, 15, 12, tzinfo=timezone.utc)
+    for index, hours in enumerate((3, 1, 3, 3)):
+        _write(tmp_path / f"r{index}", (0,), start, hours, offset=10.0 * index)
+    listing = tmp_path / "list.json"
+    rows = [{"pool": f"r{index}/000", "id": f"m{index + 1}"} for index in range(4)]
+    listing.write_text(json.dumps([*rows, {"id": "m5", "label": "never ran", "finished": False}]))
+    rows[1]["finished"] = False
+    listing.write_text(json.dumps(rows))
+    receipt = P.collect(P.load_members(listing), tmp_path / "out", start=start, hours=3, renderer=_renderer(),
+                        render_products=("mean", "postage"))
+    assert [row.get("members_left_out") for row in receipt["frames"]] == [None, None, ["m2"], ["m2"]]
+    assert [row["valid_time"][11:13] for row in receipt["missing"]] == ["14", "15"]
+    assert [row.get("finished", True) for row in receipt["members"]] == [True, False, True, True]
+    for hour, held, planned in ((13, 4, None), (14, 3, 4)):
+        with netCDF4.Dataset(tmp_path / "out" / "d01" / "ensemble" / "products" / f"ensemble_2026-10-15_{hour}-00-00.nc") as data:
+            assert int(data.ensemble_members) == held and getattr(data, "ensemble_members_planned", None) == planned
+            wanted = np.mean([280.0 + hour - 12 + 10.0 * i for i in range(4) if held == 4 or i != 1])
+            assert np.allclose(data["temperature2_mean"][:], wanted)
+            names = [row["member_label"] for row in json.loads(data.ensemble_member_metadata)]
+            assert names == [f"m{i + 1}" for i in range(4) if held == 4 or i != 1]
+
+
+@pytest.mark.skipif(_renderer() is None, reason="needs the Rust renderer with the ensemble diagnostic reducer")
+def test_a_member_that_left_no_fields_is_counted_and_not_drawn(tmp_path):
+    start = datetime(2026, 10, 15, 12, tzinfo=timezone.utc)
+    _write(tmp_path / "now", (0, 1), start, 1)
+    folder = tmp_path / "lost"
+    folder.mkdir()
+    (folder / "roster-member.json").write_text(json.dumps({"row": "m2", "label": "RRFS start", "outcome": "failed", "held": None}))
+    listing = tmp_path / "list.json"
+    listing.write_text(json.dumps(["now/000", "lost", "now/001", {"id": "m4", "finished": False}]))
+    members = P.load_members(listing)
+    assert [m.words for m in members] == ["Member 1", "m2 RRFS start", "Member 2", "m4"]
+    receipt = P.collect(members, tmp_path / "out", start=start, hours=1, renderer=_renderer(), render_products=("mean",))
+    assert [row["members_left_out"] for row in receipt["frames"]] == [["m2", "m4"]] * 2
+    assert [row["pool"] is None for row in receipt["members"]] == [False, True, False, True]
+
+
+def test_a_run_start_with_minutes_is_read_and_said_with_them(tmp_path):
+    start = datetime(2026, 10, 15, 21, tzinfo=timezone.utc)
+    _write(tmp_path / "late" / "p", (0,), start + timedelta(hours=1), 1)
+    (tmp_path / "late" / "p" / "000").rename(tmp_path / "late" / "pool")
+    (tmp_path / "late" / "roster-member.json").write_text(json.dumps({"row": "m2", "run_start": "2026-10-15T21:30"}))
+    member = P.MemberPool(tmp_path / "late")
+    assert member.run_start() == start + timedelta(minutes=30)
+    _write(tmp_path / "now", (0,), start, 2)
+    with pytest.raises(ValueError, match="m2 began at 2026-10-15T21:30Z, after the product's start 2026-10-15T21Z"):
+        P.collect([P.MemberPool(tmp_path / "now" / "000", identity="m1"), member], tmp_path / "out", start=start, hours=2,
+                  renderer=tmp_path / "none")
+
+
+@pytest.mark.skipif(_renderer() is None, reason="needs the Rust renderer with the ensemble diagnostic reducer")
+def test_an_hour_whose_draw_failed_is_drawn_by_the_next_call(tmp_path, monkeypatch):
+    """THE BREAKAGE THIS PREVENTS (24 Dec 2026): the failed draw left the hour filed, and every later call ended with "diagnostic
+    member/time was already submitted": the set had no further map."""
+    from woof.ensemble.batch_product_output import NativeDiagnosticSpool
+    start = datetime(2026, 10, 15, 12, tzinfo=timezone.utc)
+    _write(tmp_path / "now", (0, 1), start, 1)
+    members = [P.MemberPool(tmp_path / "now" / f"{i:03d}", identity=f"m{i}") for i in range(2)]
+    draw = dict(start=start, hours=1, renderer=_renderer(), render_products=("mean",))
+    P.collect(members, tmp_path / "out", only=[start], **draw)
+    with monkeypatch.context() as broken:
+        def full(*args, **kwargs):
+            raise OSError("No space left on device")
+        broken.setattr(NativeDiagnosticSpool, "finish", full)
+        with pytest.raises(OSError, match="No space left"):
+            P.collect(members, tmp_path / "out", only=[start + timedelta(hours=1)], **draw)
+    receipt = P.collect(members, tmp_path / "out", only=[start, start + timedelta(hours=1)], **draw)
+    assert [row.get("kept", False) for row in receipt["frames"]] == [False, False] and len(receipt["frames"]) == 2
+    assert all(row["products"] for row in receipt["frames"])

@@ -2,7 +2,7 @@
 """Where a recording finds what it needs, from the installed environment only.
 
 Nothing here names a host, a user or a fixed directory. The CUDA toolkit, CUPTI, cuBLAS and CuPy's CUB/Thrust host
-modules come from the wheels installed beside hexcore (cupy-cuda13x[ctk] and nvidia-cuda-cupti); a site that keeps
+modules come from the wheels installed beside hexcore (cupy-cuda13x, cuda-toolkit and nvidia-cuda-cupti); a site that keeps
 them elsewhere names the toolkit root with HEXAD_CUDA_ROOT. Built recorder libraries and warm caches live under
 HEXAD_RECORD_CACHE, else $XDG_CACHE_HOME/gpuwm-hex/ad-record, else ~/.cache/gpuwm-hex/ad-record.
 """

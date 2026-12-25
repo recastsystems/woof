@@ -355,7 +355,7 @@
             "clear_air_floor_reason": "nobody has read this scheme's clear-air floor off its kernel yet",
             "clear_air_floor_status": "unread",
             "reflectivity_route": "none",
-            "reflectivity_route_reason": "WRF module_mp_etanew.F produces no REFL_10CM diagnostic; the forecast has no reflectivity field for this package"
+            "reflectivity_route_reason": "gpuwm.core.moment_refl fills REFL_10CM for history; no radar H(x) is bound for mp_physics=95"
           },
           "reflectivity_input_species": null,
           "reflectivity_native_reason": "the scheme produces REFL_10CM itself; recorded at gpuwm.core.refl.SCHEME_NATIVE_REFL_10CM[95]",

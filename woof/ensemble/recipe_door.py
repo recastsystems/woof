@@ -304,6 +304,14 @@ def _composes_companion(source) -> bool:
         return False
 
 
+def _companion_sharers(plans) -> int:
+    """The most members that lay one companion run (a source at a cycle) over columns of their own."""
+    from collections import Counter
+    members = {(str(plan.member.trajectory.source), plan.member.trajectory.cycle, plan.member.trajectory.member)
+               for plan in plans if _composes_companion(plan.member.trajectory.source)}
+    return max(Counter((source, cycle) for source, cycle, _ in members).values(), default=0)
+
+
 class _MemberStages:
     """Which bound one member preparation is under, from the stages it enters.
 
@@ -444,8 +452,12 @@ def refuse_continuation(command, config) -> None:
         f"woof {command} continues one prepared trajectory from its checkpoint, and "
         f"{Path(config).name} selects an ensemble recipe, whose members each come from "
         "their own source trajectory: every continued member would be a copy of the "
-        "checkpointed one. Next: woof ensemble CONFIG --recipe time-lagged starts a "
-        f"recipe ensemble; remove [ensemble] recipe and trajectories to {command} this run")
+        "checkpointed one. "
+        + ("The folder holds no ensemble-restart.json, which an ensemble writes beside its members' first "
+           "checkpoints. Next: name the ensemble's own run folder with --outdir and every member continues, or "
+           "start again with woof ensemble CONFIG" if command == "resume" else
+           "Next: woof ensemble CONFIG --recipe time-lagged starts a "
+           f"recipe ensemble; remove [ensemble] recipe and trajectories to {command} this run"))
 
 
 def refuse_unsupervised(args) -> None:
@@ -557,6 +569,27 @@ def plan_recipe(request, payload, experiment, *, cycle=None, max_lag_hours=None)
         raise RecipeRefusal(planned_refusal(request, refusal)) from refusal
 
 
+def _base_run(fetch, start_cycle):
+    """The run the config's own source makes the edges from: the nominal cycle where the source runs one then, else
+    the boundary run a paired start names (``boundary_cycle_offset_hours``).
+
+    Breakage it prevents: an ensemble started from HRRR's 16Z analysis under GFS's 12Z edges named GFS's 16Z cycle
+    as its base trajectory, which GFS does not run, so every ensemble with a paired start outside 00, 06, 12 and 18Z
+    was refused ("gfs-pressure does not declare the selected initialization hour")."""
+    from woof.source_cycles import cycle_grid_for
+    if not fetch.get("boundary_cycle_offset_hours"):
+        return start_cycle
+    grid = cycle_grid_for(str(fetch["source"]))
+    if grid is None or start_cycle.hour in grid.hours:
+        return start_cycle
+    from woof.initial_source import boundary_fetch_request
+    try:
+        resolved = boundary_fetch_request({**fetch, "cycle": start_cycle.strftime("%Y-%m-%dT%H")})
+    except ValueError as error:
+        raise RecipeRefusal(str(error)) from error
+    return _utc(str(resolved["cycle"]))
+
+
 def _member_plan(request, payload, experiment, cycle, max_lag_hours=None):
     from woof.ensemble.recipes import SourceTrajectory, build_recipe
 
@@ -591,7 +624,7 @@ def _member_plan(request, payload, experiment, cycle, max_lag_hours=None):
         # A plain member count (no recipe named) is the planner's automatic
         # choice: the operational ensemble the source's adapter row declares.
         variants = tuple(getattr(request, "member_variants", ()) or ())
-        recipe = build_recipe(source=str(fetch["source"]), cycle=base_cycle, start=start, end=end,
+        recipe = build_recipe(source=str(fetch["source"]), cycle=_base_run(fetch, base_cycle), start=start, end=end,
                             count=request.members, base_seed=request.base_seed,
                             kind=request.recipe or "auto", trajectories=trajectories,
                              member=None if member is None else str(member),
@@ -848,7 +881,8 @@ class MemberPlan:
 
 def _posting(options) -> dict:
     """The host pin and posting rule a door carries into every member's fetch."""
-    return {key: options[key] for key in ("transport", "as_posted", "late_after_minutes")
+    return {key: options[key] for key in ("transport", "as_posted", "late_after_minutes",
+                                               "when_late")
             if options.get(key) is not None}
 
 
@@ -1488,9 +1522,7 @@ def admit(plans, *, config, geog_root, case_root, request, options=None,
         for member_config in configs:
             geography = go_cli.geography_refusal(geog_root, config=member_config)
             if geography is not None:
-                raise RecipeRefusal(go_cli.geography_refusal(
-                    geog_root, config=member_config,
-                    remedy=go_cli.geography_fetch_command(geog_root, configs)))
+                raise RecipeRefusal(geography)
     if options.get("prepare_only"):
         # Preparation needs geography and disk space, but no forecast card
         # or renderer. Forecast admission still runs on the launch route.
@@ -1522,10 +1554,9 @@ def admit(plans, *, config, geog_root, case_root, request, options=None,
                 _say(f"memory ({source}) -- {gate['verdict']}")
                 if gate["refuse"]:
                     raise RecipeRefusal(go_cli.memory_refusal_text(gate))
-                if gate["warn"]:
-                    print("warning: memory admission has limited headroom or an "
-                          f"unmeasured phase; see woof check {config} --explain.",
-                          file=sys.stderr, flush=True)
+                short = go_cli.short_memory_words(gate, config)
+                if short is not None:
+                    print(f"warning: {short}", file=sys.stderr, flush=True)
                 if gate.get("preparation_warning"):
                     print(f"warning: {gate['preparation_warning']}.",
                           file=sys.stderr, flush=True)
@@ -1698,7 +1729,7 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
     """Plan, review, prepare and run a time-lagged or multi-model ensemble.
 
     ``options`` is what the calling door carries into every member's
-    fetch: ``transport``, ``as_posted`` and ``late_after_minutes``.  The
+    fetch: ``transport``, ``as_posted``, ``late_after_minutes`` and ``when_late``.  The
     doors refuse, by name, the flags of theirs this door does not consume.
     The configuration's ``[tiles]`` is every member's forecast mode
     (:func:`member_tiles`).
@@ -1906,6 +1937,8 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
     # preparation and are joined before the runner starts (kernel_warm).
     from woof.ensemble.kernel_warm import EnsembleKernelWarm
     kernel_warm = EnsembleKernelWarm(root)
+    from woof.ingest.preparation_workers import CompanionTurns
+    companion_turns = None
     try:
         from concurrent.futures import InvalidStateError, ThreadPoolExecutor
         from contextvars import copy_context
@@ -1923,17 +1956,26 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
                 raise ValueError("WOOF_ENSEMBLE_PREPARATION_WORKERS must be a positive integer")
             workers = min(workers, int(worker_cap))
         # A member that composes a companion run (REFS: its start and each boundary
-        # time decode the whole CONUS RRFS beside the member, 8 to 22 GB an engine)
+        # time decode the RRFS beside the member, 2 to 12 GB an engine by the domain)
         # sizes its decodes to the host's headroom; two such members side by side
-        # each take that headroom.  They prepare one after another; their downloads
-        # still run side by side.  Breakage it prevents: five REFS members of one
+        # would each take that headroom.  They share one set of turns, as many as the
+        # headroom holds (preparation_workers.companion_turn), so the members prepare
+        # side by side and their engines never outnumber it; a host with room for one
+        # prepares them one after another.  Breakage it prevents: five REFS members of one
         # wofs order (14 Dec 2026 12Z, 1000 x 1000 km) were admitted three at a
         # time at the 16 GiB a member is priced before one is measured, and the
         # kernel killed their engines (exit -9), on two runs (a 24-core, 123 GB host, 17 Dec 2026).
         companions = sorted({str(plan.member.trajectory.source) for plan in plans
                              if _composes_companion(plan.member.trajectory.source)})
+        turns = None
         if companions:
-            workers = 1
+            from woof.mapped_direct import companion_compose_plan
+            outer = [plan.experiment.domains[0].run for plan in plans]
+            turns = companion_compose_plan(len(plans) * 64, cpus=cpu_workers, ground_km2=max(
+                float(run.nx) * float(run.dx) * float(run.ny) * float(run.dy) / 1.0e6
+                for run in outer))[0] if os.name == "posix" else 1
+            workers = min(workers, turns)
+            companion_turns = CompanionTurns(turns, root, sharing=_companion_sharers(plans))
         preparation_started = time.monotonic()
         preparation_started_unix = time.time()
         admission = _PreparationAdmission(workers)
@@ -1943,7 +1985,8 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
         receipt["preparation_execution"] = {"backend": "independent_member_workers",
             "workers": workers, "available_cpu_workers": cpu_workers,
             "requested_worker_cap": worker_cap,
-            **({"one_at_a_time_for_companion_sources": companions} if companions else {}),
+            **({"companion_sources": companions, "companion_valid_times_at_once": turns,
+                "members_sharing_a_companion": _companion_sharers(plans)} if companions else {}),
             "host_admission": admission.receipt(),
             "shared_binding_policy": "one preparation per exact source and physics binding"}
         jobs, by_binding = [], {}
@@ -2478,7 +2521,10 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
                            rows=rows)
                     print(f"ensemble: stopped during {subject(forecast_members(rows))} "
                           f"(exit {code}). No later member or stage ran; "
-                          f"{root / RECEIPT_NAME} records it.", file=sys.stderr, flush=True)
+                          f"{root / RECEIPT_NAME} records it."
+                          + (f" Its finished work is kept: woof resume {config} --outdir {root} continues every member."
+                             if (forecast_dir / "ensemble-restart.json").is_file() else ""),
+                          file=sys.stderr, flush=True)
                     return code
                 if stream_heads and seals:
                     # Written on every streamed run (0.0 when every boundary
@@ -2491,7 +2537,11 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
                         receipt["preparation_execution"]["sealed_after_forecast_seconds"] = round(
                             time.monotonic() - waited, 3)
                 products_receipt = session.completed_products()
-                timing_seconds = (getattr(session, "last_manifest", None) or {}).get("timing_seconds")
+                forecast_record = getattr(session, "last_manifest", None) or {}
+                timing_seconds = forecast_record.get("timing_seconds")
+                # A run that went on without a member says so in its receipt and in its last line too.
+                without = {key: forecast_record[key] for key in ("members_not_completed", "failed_members", "note")
+                           if key in forecast_record}
         finally:
             # A forecast that ended early stops the preparations it started
             # on, so the run ends with its own error, not after every later
@@ -2557,6 +2607,8 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
             traceback.print_exc()
         return 1
     finally:
+        if companion_turns is not None:
+            companion_turns.close()
         for bank in composition_banks.values():
             bank.cleanup()
         for folder in horizontal_folders.values():
@@ -2567,7 +2619,13 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
     receipt["products"] = products_receipt
     if timing_seconds is not None:
         receipt["timing_seconds"] = timing_seconds
+    receipt.update(without)
     publish()
-    _say(f"complete: {len(recipe.members)} members, products under {forecast_dir}; "
-         f"member plan in {root / RECEIPT_NAME}")
+    from woof.ensemble.execution import member_label as members_label
+    gone = without.get("members_not_completed", ())
+    held = f"{len(recipe.members) - len(gone)} of {len(recipe.members)}" if gone else len(recipe.members)
+    again = (f"; woof resume {config} --outdir {root} runs {members_label(gone)} again"
+             if gone and (forecast_dir / "ensemble-restart.json").is_file() else "")
+    _say(f"complete: {held} members, products under {forecast_dir}; "
+         f"member plan in {root / RECEIPT_NAME}{again}")
     return 0

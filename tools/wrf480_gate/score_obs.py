@@ -7,6 +7,20 @@ sys.path.insert(0, os.environ.get("WOOF_TREE", "."))
 from woof.obs.obspack import read_pack
 O = os.path.expanduser("~/wrf480-port/gate/obs")
 VALID = dt.datetime(2024, 5, 21, 22, 0)
+def run_total(d):
+    """RAINNC + RAINC of a run's frame, mm, with what bucket_mm emptied into the counters added back."""
+    total = 0.0
+    for name in ("RAINNC", "RAINC"):
+        total = total + np.asarray(d.variables[name][0])
+        counts = np.asarray(d.variables["I_" + name][0]) if "I_" + name in d.variables else np.zeros(1)
+        if counts.any():
+            size = float(getattr(d, "BUCKET_MM", -1.0))
+            if not size > 0:
+                raise SystemExit(f"{name} was emptied into I_{name} and the file has no positive BUCKET_MM")
+            total = total + counts * size
+    return total
+
+
 def frame(d, t):
     f = glob.glob(os.path.join(d, "**", "wrfout_d01_" + t.strftime("%Y-%m-%d_%H_%M_%S")), recursive=True)
     f = f or glob.glob(os.path.join(d, "**", "wrfout_d01_" + t.strftime("%Y-%m-%d_%H:%M:%S")), recursive=True)
@@ -64,8 +78,7 @@ for arg in sys.argv[2:]:
     # reflectivity and QPE inside the non-boundary interior
     refl_name = "REFL_10CM" if "REFL_10CM" in a.variables else None
     cref = np.asarray(a.variables[refl_name][0]).max(axis=0) if refl_name else np.asarray(a.variables["REFD_MAX"][0])
-    qpe = (np.asarray(a.variables["RAINNC"][0]) - np.asarray(a0.variables["RAINNC"][0])
-           + np.asarray(a.variables["RAINC"][0]) - np.asarray(a0.variables["RAINC"][0]))
+    qpe = run_total(a) - run_total(a0)
     oref, oqpe = regrid(mr, lat, lon), regrid(mq, lat, lon)
     I = (slice(5, -5), slice(5, -5))
     s["refl"] = {"model_max": float(cref[I].max()), "obs_max": float(oref[I].max()),

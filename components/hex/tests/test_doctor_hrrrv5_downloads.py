@@ -25,7 +25,7 @@ def test_an_unstaged_hrrrv5_install_is_told_both_downloads(tmp_path, monkeypatch
     found = {f.subject: f for f in doctor.check_hrrrv5_downloads()}
     tables = found["RRFS physics tables (hrrrv5)"]
     assert tables.status == doctor.INFO and "999 MB" in tables.detail
-    assert tables.remedy == "woof hex physics-resources fetch --pin-set rrfs-44c0849"
+    assert tables.remedy == "woof hex physics-resources fetch"
     assert found["TEMPO aerosol climatology (hrrrv5)"].remedy == "woof fetch-tables --wif --wif-only"
 
 

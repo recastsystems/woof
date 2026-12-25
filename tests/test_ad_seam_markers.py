@@ -14,7 +14,7 @@ import importlib
 
 #: The modules that mark seams (every ``from woof.core.ad_seams import seam`` in woof).
 SEAM_MODULES = ("woof.core.state", "woof.core.microphysics", "woof.core.surface_humidity", "woof.core.dycore",
-                "woof.core.rrtmgp", "woof.core.moist", "woof.ingest.lateral_bc")
+                "woof.core.rrtmgp", "woof.core.moist", "woof.ingest.lateral_bc", "woof.ingest.lateral_outflow")
 
 
 def test_every_seam_marks_the_function_its_name_says():

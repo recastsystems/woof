@@ -498,7 +498,10 @@ def conservative_float32(exact, measure, target, *, eligible=None, rtol=5e-10):
 
 
 def extend_below_ground(weights, old, moist):
-    """Hand an absolute-height map the donors' lowest theta, exner and water loading."""
+    """Hand an absolute-height map the donors' heat product and their lowest theta, exner and water loading."""
+    follow = getattr(weights, "follow_temperature", None)
+    if follow is not None:
+        follow(old["rho_theta"])
     extend = getattr(weights, "extend_below_ground", None)
     if extend is None or "exner" not in old:
         return

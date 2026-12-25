@@ -831,6 +831,77 @@ def retime_to_cycle(config_path, cycle: datetime, out) -> dict:
             "written": written}
 
 
+LONGER_HEADER = ("# {source} run to {hours:g} h (woof resume --hours); every other "
+                 "setting is the original's.\n")
+
+
+def run_longer(config_path, hours: float, out) -> dict:
+    """``config_path`` with its forecast run to ``hours``, published at ``out``.
+
+    ``[experiment].run_seconds`` and the hours ``[fetch]`` downloads are the only
+    settings that move; the start, the domains and the physics are the original's,
+    so a checkpoint of the original goes on under this one.  A window the source
+    does not publish is refused here, in the route's words, before anything is
+    fetched.
+    """
+    from woof import fetch, fetch_routes
+    from woof.companion_domains import _build, _wps_text
+    from woof.hrrr_route_inputs import candidate_companions
+    from woof.toml_document import emit_experiment_toml
+
+    authority = _read_authority(config_path, lambda sentence: sentence)
+    original = tomllib.loads(authority.payload.decode("utf-8-sig"))
+    longer = copy.deepcopy(original)
+    seconds = float(hours) * 3600.0
+    longer["experiment"]["run_seconds"] = seconds
+    fetch_table = longer.get("fetch")
+    source = None
+    if isinstance(fetch_table, dict) and fetch_table.get("source"):
+        source = str(fetch_table["source"])
+        cadence = _cadence_hours(fetch_table, source)
+        window = max(cadence, math.ceil(float(hours) / cadence) * cadence)
+        fetch_table["hours"] = int(window) if window == int(window) else window
+        if fetch_table.get("out"):
+            from woof.case_data import config_fetch_out
+            fetch_table["out"] = str(config_fetch_out(original, base_dir=authority.base_dir))
+    _guard(original, longer, {"experiment.run_seconds", "fetch.hours", "fetch.out"},
+           "Running the forecast longer changed a setting it must keep: {field}.")
+    out = Path(out).expanduser().resolve()
+    raw = _resolve_declared_paths(longer, base_dir=authority.base_dir, source=authority.source)
+    if source is not None:
+        fetch.validate_fetch_hints(raw["fetch"], source=str(out))
+        try:
+            route = fetch_routes.route_for(source)
+        except ValueError:
+            route = None
+        if route is not None:
+            from woof.initial_source import boundary_fetch_request
+            boundary = boundary_fetch_request(raw["fetch"])
+            fetch_routes.resolve_leads(
+                route, fetch.parse_cycle(boundary["cycle"], source),
+                int(math.ceil(float(boundary.get("hours", 0)))),
+                cadence=int(_cadence_hours(boundary, source)),
+                start_hour=boundary.get("forecast_start_hour", 0))
+    exp = _build(raw, out)
+    text = LONGER_HEADER.format(source=authority.source.name, hours=float(hours)) + emit_experiment_toml(raw)
+    published = _build(tomllib.loads(text), out)
+    files = [(out, text)]
+    if "case_data" not in raw:
+        beside = authority.source.with_suffix(".namelist.wps")
+        wps = _wps_text(exp, beside if beside.is_file() else None, out.with_suffix(".namelist.wps"), raw,
+                        len(exp.domains), original_domain_ids=[domain.grid_id for domain in exp.domains])
+        files = [*candidate_companions(out, published, wps_text=wps, source=source), *files]
+    out.parent.mkdir(parents=True, exist_ok=True)
+    for path, content in files:
+        path, data = Path(path), content.encode("utf-8")
+        if path.is_file() and path.read_bytes() == data:
+            continue
+        staged = path.with_name(path.name + f".{os.getpid()}.tmp")
+        staged.write_bytes(data)
+        os.replace(staged, path)
+    return {"config_path": str(out), "run_seconds": seconds}
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------

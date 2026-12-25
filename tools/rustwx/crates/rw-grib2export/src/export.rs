@@ -64,6 +64,8 @@ const MANIFEST: &str = "manifest.json";
 /// One frame's computed planes and their provenance.
 pub(crate) struct Planes {
     pub(crate) surface: BTreeMap<&'static str, Vec<f32>>,
+    /// The soil layers, each with its row.
+    soil: Vec<crate::soil::Layer>,
     /// `[level][field]` planes of the pressure block.
     pub(crate) plev: Vec<Vec<Vec<f32>>>,
     pub(crate) omitted: Vec<(String, String)>,
@@ -160,22 +162,65 @@ pub(crate) struct FrameMeta {
     pub(crate) lon: Vec<f64>,
     pub(crate) apcp: Option<Vec<f32>>,
     pub(crate) apcp_reason: String,
+    /// Snow since the start, by row id: water and depth.
+    snow: [(&'static str, RunTotal); 2],
+}
+
+/// A total since the simulation start, or why the history has none.
+pub(crate) type RunTotal = (Option<Vec<f32>>, String);
+
+/// The run totals of a history, in the order of [`catalog::ACCUMULATIONS`]:
+/// precipitation (RAINNC + RAINC), the water of snow (SNOWNC), each with its
+/// bucket counters, and the depth of snow.
+pub(crate) fn run_totals(file: &netcrust::File) -> Result<[RunTotal; 3]> {
+    let bucket = attr_f64(file, "BUCKET_MM").filter(|b| *b > 0.0);
+    let total = |first: &str, second: Option<&str>, counters: [&str; 2]| -> Result<RunTotal> {
+        let Some(nc) = read_first(file, first)? else {
+            return Ok((None, format!("{first} is absent; absence is not zero precipitation")));
+        };
+        let c = match second { Some(name) => read_first(file, name)?, None => None };
+        let mut rolls = Vec::new();
+        for name in counters.iter().filter(|name| !name.is_empty()) {
+            rolls.extend(read_first(file, name)?);
+        }
+        if !rolls.is_empty() && bucket.is_none() {
+            return Ok((None, format!("{} bucket counters are present without a positive BUCKET_MM, so the total cannot be rebuilt",
+                                     counters.iter().filter(|n| !n.is_empty()).copied().collect::<Vec<_>>().join("/"))));
+        }
+        let b = bucket.unwrap_or(0.0);
+        let sum = (0..nc.len()).map(|i| {
+            let mut t = nc[i];
+            if let Some(c) = &c { t += c[i]; }
+            for k in &rolls { t += b * k[i]; }
+            t as f32
+        }).collect();
+        Ok((Some(sum), String::new()))
+    };
+    let rain = total("RAINNC", Some("RAINC"), ["I_RAINNC", "I_RAINC"])?;
+    let water = total("SNOWNC", None, ["I_SNOWNC", ""])?;
+    // SNOWFALLAC is mm of snow on the ground's own density; ten to one else.
+    let depth = match read_first(file, "SNOWFALLAC")? {
+        Some(mm) => (Some(mm.into_iter().map(|x| (x / 1000.0) as f32).collect()), String::new()),
+        None => (water.0.as_ref().map(|w| w.iter().map(|x| x * 0.01).collect()), water.1.clone()),
+    };
+    Ok([rain, water, depth])
 }
 
 /// RULINGS 7: no standard exists, so the candidates were scored against
-/// ASOS gust reports (merge-and-accept lane, 2026-10-05).  The mixed-layer
-/// TKE gust (Brasseur 2001) won wherever the history carries TKE (WOOF
-/// MYNN 2024-05-25 Kansas-Oklahoma: MAE 1.84 against 2.97 m/s on reports
-/// with a gust group, 0.94 against 1.79 censored), so `auto` takes it
-/// there and the similarity gust elsewhere, rather than omitting gust on a
-/// history without TKE.  `similarity` and `tke` force one method.
+/// ASOS gust reports.  On 25 May 2024 (Kansas and Oklahoma, MYNN) the
+/// mixed-layer TKE gust (Brasseur 2001) was the nearer one, 1.84 against
+/// 2.97 m/s; on windy days it is the farther one, and the lower of the two
+/// is as near as either (`rw_post::group_e::gust` has the days), so `auto`
+/// takes that, with the surface layer's TKE where the history carries none
+/// ([`group_e::history::OwnedCarriers::fill_surface_energy`]), and one of
+/// them alone on a history that can make only one.  `similarity` and `tke`
+/// force one method.
 #[must_use]
-pub fn gust_method(requested: &str, has_tke: bool) -> GustMethod {
+pub fn gust_method(requested: &str, has_tke: bool, has_fluxes: bool) -> GustMethod {
     match requested {
         "tke" => GustMethod::MixedLayerTke,
         "similarity" => GustMethod::Similarity,
-        _ if has_tke => GustMethod::MixedLayerTke,
-        _ => GustMethod::Similarity,
+        _ => group_e::gust::preferred(has_tke, has_fluxes),
     }
 }
 
@@ -214,43 +259,15 @@ pub(crate) fn frame_meta(path: &Path, hint: Option<&(String, i64)>) -> Result<Fr
         dx: attr_f64(&file, "DX").unwrap_or(0.0),
         dy: attr_f64(&file, "DY").unwrap_or(0.0),
     };
-    // Total precipitation since the start: RAINNC + RAINC + bucket counters.
-    let (mut apcp, mut apcp_reason) = (None, String::new());
-    match read_first(&file, "RAINNC")? {
-        None => apcp_reason = "RAINNC is absent; absence is not zero precipitation".into(),
-        Some(nc) => {
-            let c = read_first(&file, "RAINC")?;
-            let inc = read_first(&file, "I_RAINNC")?;
-            let ic = read_first(&file, "I_RAINC")?;
-            let bucket = attr_f64(&file, "BUCKET_MM").filter(|b| *b > 0.0);
-            if (inc.is_some() || ic.is_some()) && bucket.is_none() {
-                apcp_reason = "I_RAINNC/I_RAINC bucket counters are present without a positive BUCKET_MM, so the total cannot be rebuilt".into();
-            } else {
-                let b = bucket.unwrap_or(0.0);
-                let total: Vec<f32> = (0..nc.len())
-                    .map(|i| {
-                        let mut t = nc[i];
-                        if let Some(c) = &c {
-                            t += c[i];
-                        }
-                        if let Some(k) = &inc {
-                            t += b * k[i];
-                        }
-                        if let Some(k) = &ic {
-                            t += b * k[i];
-                        }
-                        t as f32
-                    })
-                    .collect();
-                apcp = Some(total);
-            }
+    let mut totals = run_totals(&file)?;
+    if valid == start {
+        for (plane, reason) in totals.iter_mut().filter(|(p, _)| p.is_some()) {
+            *plane = None;
+            *reason = "the initial frame has a zero-length accumulation window".into();
         }
     }
-    if valid == start && apcp.is_some() {
-        apcp = None;
-        apcp_reason = "the initial frame has a zero-length accumulation window".into();
-    }
-    Ok(FrameMeta { domain, valid, start, projection, nx, ny, lat, lon, apcp, apcp_reason })
+    let [(apcp, apcp_reason), snow_water, snowfall] = totals;
+    Ok(FrameMeta { domain, valid, start, projection, nx, ny, lat, lon, apcp, apcp_reason, snow: [("total_snow_water", snow_water), ("total_snowfall", snowfall)] })
 }
 
 /// The kernel set, opened once per process and reused across frames.
@@ -447,6 +464,16 @@ pub(crate) fn compute(path: &Path, req: &Request, devices: &mut Devices, meta: &
         }
         None => omitted.push(("total_precipitation".into(), meta.apcp_reason.clone())),
     }
+    for (id, (plane, reason)) in &meta.snow {
+        match plane {
+            Some(p) => {
+                surface.insert(*id, p.clone());
+            }
+            None => omitted.push(((*id).into(), reason.clone())),
+        }
+    }
+    let soil = crate::soil::compute(path, n)?;
+    omitted.extend(soil.omitted.into_iter().map(|(id, why)| (id.to_owned(), why)));
 
     // ---- Group B.
     let dx = meta.projection.dx;
@@ -505,9 +532,9 @@ pub(crate) fn compute(path: &Path, req: &Request, devices: &mut Devices, meta: &
                 v10s,
             );
             #[cfg(any(windows, target_os = "linux"))]
-            let (c, cdev) = severe::compute(&cs, gpu, device_for_groups).map_err(|e| fail(format!("group C: {e}")))?;
+            let (c, cdev) = severe::compute_cyclonic(&cs, &meta.lat, gpu, device_for_groups).map_err(|e| fail(format!("group C: {e}")))?;
             #[cfg(not(any(windows, target_os = "linux")))]
-            let (c, cdev) = severe::compute(&cs, device_for_groups).map_err(|e| fail(format!("group C: {e}")))?;
+            let (c, cdev) = severe::compute_cyclonic(&cs, &meta.lat, device_for_groups).map_err(|e| fail(format!("group C: {e}")))?;
             devices_used.insert("c", cdev);
             for r in catalog::ROWS {
                 if let Source::C(name) = r.source {
@@ -538,10 +565,16 @@ pub(crate) fn compute(path: &Path, req: &Request, devices: &mut Devices, meta: &
 
     // ---- Group E.
     let t = Instant::now();
+    if req.gust != "similarity" {
+        owned.fill_surface_energy(st);
+    }
     let ec = owned.carriers(st);
-    let opt = group_e::Options { earth_winds: earth, gust: gust_method(&req.gust, ec.tke.is_some()) };
+    let opt = group_e::Options { earth_winds: earth, gust: gust_method(&req.gust, ec.tke.is_some(),
+        ec.q2.is_some() && ec.hfx.is_some() && (ec.qfx.is_some() || ec.lh.is_some())) };
+    let tke_source = owned.tke_source.unwrap_or("TKE absent");
     let gust_source = match opt.gust {
-        GustMethod::MixedLayerTke => format!("{}: mixed-layer TKE gust ({})", req.gust, owned.tke_source.unwrap_or("TKE absent")),
+        GustMethod::Lower => format!("{}: the lower of the mixed-layer TKE gust ({tke_source}) and the surface-layer similarity gust", req.gust),
+        GustMethod::MixedLayerTke => format!("{}: mixed-layer TKE gust ({tke_source})", req.gust),
         GustMethod::Similarity => format!("{}: surface-layer similarity gust", req.gust),
     };
     #[cfg(any(windows, target_os = "linux"))]
@@ -594,6 +627,7 @@ pub(crate) fn compute(path: &Path, req: &Request, devices: &mut Devices, meta: &
 
     Ok(Planes {
         surface,
+        soil: soil.layers,
         plev: plev_planes,
         omitted,
         devices: devices_used,
@@ -645,7 +679,7 @@ fn message(
     stat: Option<Stat>,
 ) -> MessageBuilder {
     let values: Vec<f64> = plane.iter().map(|&x| if x.is_finite() { f64::from(x) } else { f64::NAN }).collect();
-    let accumulated = matches!(row.source, Source::Apcp);
+    let accumulated = matches!(row.source, Source::Apcp | Source::SnowWater | Source::Snowfall);
     // Accumulation from the start: offset 0, length = the lead.
     let stat = stat.or(accumulated.then_some(Stat { process: 1, unit: lead.0, offset: 0, length: lead.1 }));
     let product = ProductDefinition {
@@ -679,6 +713,11 @@ fn message(
         .resolution_flags(flags);
     if let Some((t, v)) = row.second {
         m = m.second_surface(t, v);
+        // NCEP writes a soil depth in centimetres (0.1 m as 10 x 10^-2).
+        let cm = |x: f64| ((x * 100.0).round() - x * 100.0).abs() < 1.0e-9;
+        if t == 106 && cm(v) && cm(row.level.1) {
+            m = m.surface_scale_factors(Some(2), Some(2));
+        }
     }
     if let Some(st) = stat {
         m = m.statistical_interval(StatisticalInterval { end_time: valid, statistical_process: st.process, time_unit: st.unit, length: st.length });
@@ -771,7 +810,16 @@ fn export_frame(
             }
             written.push(j);
         }
-        // Extrema over the request's window (template 4.8).
+        for layer in &planes.soil {
+            if all_missing(&layer.plane) {
+                continue; // a grid of water has no soil
+            }
+            let r = &layer.row;
+            dump(req, &format!("wrfsfc_{}_{}", meta.domain, stamp), messages.len(), r.id, Some(r.level.1), &layer.plane)?;
+            messages.push(message(r, None, &layer.plane, &grid, reference, lead, valid, req, None));
+            written.push(row_json(r, None));
+        }
+        // Extrema and totals over the request's window (template 4.8).
         if let Some(fx) = &frame_extrema {
             for (id, why) in &fx.omitted {
                 omitted.push(json!({"id": id, "reason": why}));
@@ -790,6 +838,19 @@ fn export_frame(
                     let mut j = row_json(&e.row, None);
                     j["window"] = json!([times::iso(w.start), times::iso(w.end)]);
                     j["statistical_process"] = json!(e.process);
+                    written.push(j);
+                }
+            }
+            if let Some(w) = fx.total_window {
+                let (unit, offset, length) = extrema::time_range(w, meta.start).map_err(refuse)?;
+                for (i, plane) in &fx.totals {
+                    let r = &catalog::ACCUMULATIONS[*i].row;
+                    let stat = Stat { process: catalog::PROCESS_SUM, unit, offset, length };
+                    dump(req, &format!("wrfsfc_{}_{}", meta.domain, stamp), messages.len(), r.id, None, plane)?;
+                    messages.push(message(r, None, plane, &grid, reference, lead, valid, req, Some(stat)));
+                    let mut j = row_json(r, None);
+                    j["window"] = json!([times::iso(w.start), times::iso(w.end)]);
+                    j["statistical_process"] = json!(catalog::PROCESS_SUM);
                     written.push(j);
                 }
             }
@@ -889,7 +950,9 @@ fn write_manifest(out: &Path, req: &Request, state: &BTreeMap<String, Value>, fi
     let mut frames: Vec<&Value> = state.values().collect();
     frames.sort_by(|a, b| (a["domain"].as_str(), a["valid"].as_str()).cmp(&(b["domain"].as_str(), b["valid"].as_str())));
     let mut surface: Vec<Value> = catalog::surface_rows().into_iter().map(|r| row_json(&as_requested(r, req), None)).collect();
+    surface.extend(catalog::SOIL_ROWS.iter().map(|(_, r)| row_json(r, None)));
     if req.extrema_interval_seconds.is_some() {
+        surface.extend(catalog::ACCUMULATIONS.iter().map(|a| row_json(&a.row, None)));
         surface.extend(EXTREMA.iter().map(|e| {
             let mut j = row_json(&e.row, None);
             j["statistical_process"] = json!(e.process);
@@ -1060,18 +1123,28 @@ pub fn probe_post_device() -> Value {
 
 /// `--list`: the catalog and options as JSON.
 pub fn list() -> Value {
+    let soil = catalog::SOIL_ROWS.iter().map(|(_, r)| *r);
+    let window = catalog::ACCUMULATIONS.iter().map(|a| a.row).chain(EXTREMA.iter().map(|e| e.row));
     let surface: Vec<Value> = catalog::surface_rows()
         .iter()
+        .copied()
+        .chain(soil)
+        .chain(window)
         .map(|r| {
+            let r = &r;
             let mut v = row_json(r, None);
+            if matches!(r.source, Source::Soil) {
+                v["level"] = json!("106/top-106/bottom, m, for each layer");
+            }
             v["group"] = json!(match r.source {
                 Source::A(_) => "A",
                 Source::Pwat | Source::Mslp | Source::MapsMslp | Source::Plev(_) => "B",
                 Source::C(_) => "C",
                 Source::D(_) => "D",
                 Source::E(_) => "E",
-                Source::U10 | Source::V10 | Source::Apcp | Source::WindHeight(..) => "history",
-                Source::Extreme(_) => "extrema",
+                Source::U10 | Source::V10 | Source::Apcp | Source::SnowWater | Source::Snowfall | Source::WindHeight(..) => "history",
+                Source::Soil => "soil",
+                Source::Extreme(_) | Source::Accumulation(_) => "window",
             });
             v
         })
@@ -1082,7 +1155,7 @@ pub fn list() -> Value {
         "fields": ["standard", "surface", "pressure", "all"],
         "packing": ["complex", "simple"],
         "definitions": ["woof", "renderer", "arwen (alias of renderer)", "upp (alias of woof, this release only)"],
-        "renderer_rows": renderer::ROWS.iter().map(|r| json!({"id": r.id, "getvar": r.var})).collect::<Vec<_>>(),
+        "renderer_rows": renderer::ROWS.iter().map(|r| json!({"id": r.id, "plane": r.plane})).collect::<Vec<_>>(),
         "extrema_rows": EXTREMA.iter().map(|e| {
             let mut j = row_json(&e.row, None);
             j["carrier"] = json!(e.carrier);
@@ -1104,16 +1177,17 @@ pub fn list() -> Value {
 #[cfg(test)]
 mod tests {
 
-    /// RULINGS 7 default: TKE gust where the history carries TKE, the
-    /// similarity gust where it does not (so gust is never dropped for
-    /// want of TKE), and either one when asked for by name.  Breakage
-    /// prevented: the ASOS-scored winner silently not running by default.
+    /// RULINGS 7 default: the lower of the TKE gust and the similarity gust, the
+    /// one that can be made where the other cannot (so gust is never dropped),
+    /// and either one when asked for by name.  Breakage prevented: the
+    /// ASOS-scored winner silently not running by default.
     #[test]
-    fn gust_auto_takes_tke_when_carried_and_similarity_otherwise() {
-        assert_eq!(gust_method("auto", true), GustMethod::MixedLayerTke);
-        assert_eq!(gust_method("auto", false), GustMethod::Similarity);
-        assert_eq!(gust_method("similarity", true), GustMethod::Similarity);
-        assert_eq!(gust_method("tke", false), GustMethod::MixedLayerTke);
+    fn gust_auto_takes_the_lower_of_the_two_that_can_be_made() {
+        assert_eq!(gust_method("auto", true, true), GustMethod::Lower);
+        assert_eq!(gust_method("auto", true, false), GustMethod::MixedLayerTke);
+        assert_eq!(gust_method("auto", false, true), GustMethod::Similarity);
+        assert_eq!(gust_method("similarity", true, true), GustMethod::Similarity);
+        assert_eq!(gust_method("tke", false, true), GustMethod::MixedLayerTke);
         assert_eq!(crate::request::Request::default_gust_for_tests(), "auto");
     }
 
@@ -1195,7 +1269,7 @@ mod tests {
             let msg = &file.messages[0];
             assert_eq!((msg.discipline, msg.product.parameter_category, msg.product.parameter_number), (0, 7, 6));
             assert_eq!(msg.product.level_type, 108);
-            assert!((msg.product.level_value - 9000.0).abs() < 1e-6);
+            assert!((msg.product.level_value - 10000.0).abs() < 1e-6);
             assert_eq!(msg.product.forecast_time, 3);
             assert_eq!((msg.grid.nx as usize, msg.grid.ny as usize, msg.grid.template), (nx, ny, 30));
             let bitmap = msg.bitmap.as_ref().expect("missing cells need a bitmap");

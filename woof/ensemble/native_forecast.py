@@ -109,7 +109,8 @@ def member_output_view(owners, member, *, output_fields=None):
     view.physics = SimpleNamespace(fields={name: borrow(value) for name, value in driver.fields.items()},
         surface_enabled=driver.surface_enabled, output_fields=lambda: fields,
         scheme_dispatch=getattr(driver, "scheme_dispatch", None),
-        noah_params=getattr(driver, "noah_params", None), microphysics=microphysics)
+        noah_params=getattr(driver, "noah_params", None), microphysics=microphysics,
+        call_counts=getattr(driver, "call_counts", None), start_surface_config=cfg)
     return view
 
 
@@ -205,7 +206,7 @@ def run_initialized_native_ensemble(inputs, node, *, members, member_ids=None, m
             # (AREA2D, DX2D, the seed arrays, NEST_POS ...) are written too, as
             # prepared_domain_tree_forecast passes domain.run (here the batch RunConfig).
             from woof.io.history_layout import wrf_file_grid_history_fields
-            output_metadata = {**_metadata_frame(node.grid, bundle.static_fields),
+            output_metadata = {**_metadata_frame(node.grid, bundle.static_fields, cfg),
                                **wrf_file_grid_history_fields(bundle, cfg)}
         # Each allocation receives a current remaining budget. An integer caller
         # budget is decremented by all native plans already constructed above.
@@ -276,12 +277,15 @@ def run_initialized_native_ensemble(inputs, node, *, members, member_ids=None, m
                 reflected = analysis_refl_10cm(physics.state)
         fields = physics.driver.output_fields()
         views = tuple(member_output_view(owners, member, output_fields=fields) for member in range(members))
+        from woof.core.gsd_diagnostics import window_clock
+        maxima = window_clock(physics.state, cfg) if getattr(cfg, "gsd_diagnostics", 0) else None
         validation("history", views)
         valid = inputs.experiment.start_time + timedelta(seconds=clock.elapsed_seconds)
         for member, view in enumerate(views):
             refl = member_column_view(reflected, member=member, members=members, ny=cfg.ny, nx=cfg.nx)
             collector.submit(state=view, streamed=None, metadata=output_metadata, refl_field=refl,
-                valid_time=valid, grid_id=int(node.cfg.grid_id), episode=0, member_id=owners.member_ids[member])
+                valid_time=valid, grid_id=int(node.cfg.grid_id), episode=0, member_id=owners.member_ids[member],
+                **({} if maxima is None else {"maxima_clock": maxima}))
             # The ordinary history path resets after the synchronous consumer
             # has borrowed the completed frame. Absent UH remains a no-op.
             reset_up_heli_max(view)

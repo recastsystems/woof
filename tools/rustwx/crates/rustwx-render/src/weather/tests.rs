@@ -3,8 +3,8 @@ use crate::request::{ProductMaturity, ProductSemanticFlag};
 
 #[test]
 fn explicit_ecape_panel_products_have_expected_titles_and_experimental_flags() {
-    assert_eq!(WeatherProduct::Sbecape.display_title(), "SBECAPE");
-    assert_eq!(WeatherProduct::Mlecin.display_title(), "MLECIN");
+    assert_eq!(WeatherProduct::Sbecape.display_title(), "Surface-Based Entraining CAPE");
+    assert_eq!(WeatherProduct::Mlecin.display_title(), "Mixed-Layer Entraining CIN");
     assert!(WeatherProduct::EcapeScpExperimental.is_experimental());
     assert!(WeatherProduct::EcapeEhi01kmExperimental.is_experimental());
     assert!(WeatherProduct::EcapeEhi03kmExperimental.is_experimental());
@@ -228,7 +228,7 @@ fn severe_reference_scales_match_upstream_wrf_runner_bins() {
     );
     assert_eq!(
         WeatherPreset::Scp.scale().levels,
-        range_step(0.0, 30.0, 0.5)
+        range_step(1.0, 20.1, 0.5)
     );
     assert_eq!(
         WeatherPreset::Ehi.scale().levels,

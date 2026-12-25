@@ -6,6 +6,9 @@
 //! 864 x 694), the key "Member 1" .. "Member 10", each in its member colour, sat inside the map frame at its top
 //! right, over the members' outlines, while the legend column beside the frame stood empty.
 //!
+//! Each label stands after a piece of its member's line, in that line's own colour (a science check, 23 Dec 2026: the
+//! names were set in darkened colours, nearer to other members' lines than to their own).
+//!
 //! Each case writes an aggregate on a grid of the run's own shape cut from HRRR's cone (d01 172 x 142 at 3 km, d02
 //! 456 x 366 at 1 km) with 10, 16 or 30 members, each outlining its own echoes, and draws its mean, paintball and
 //! spaghetti maps with `rw_wrfbatch --ensemble-products` as the site does (no size given). One case is drawn at the
@@ -75,7 +78,8 @@ fn grid(case: &Case) -> (Vec<f32>, Vec<f32>) {
 }
 
 /// A resident-ensemble aggregate of composite reflectivity with no MAP_PROJ, `labels` as its member labels, and a
-/// 35 dBZ paintball in which each member outlines two echoes of its own across the domain.
+/// 35 dBZ paintball in which each member outlines two echoes of its own across the domain, with the members' own values,
+/// which a spaghetti map draws its lines from.
 fn aggregate(path: &Path, case: &Case, lat: &[f32], lon: &[f32], labels: &[String]) {
     let (ny, nx, members) = (case.ny, case.nx, labels.len());
     let mut schema = Schema::new(NcFormat::Cdf5);
@@ -102,6 +106,9 @@ fn aggregate(path: &Path, case: &Case, lat: &[f32], lon: &[f32], labels: &[Strin
     schema.put_var_attr(probability, "units", AttrValue::Text("1".into())).unwrap();
     schema.put_var_attr(probability, "comparison", AttrValue::Text("ge".into())).unwrap();
     let paintball = schema.def_var("refl_paintball", NcType::UInt64, &[t, w, y, x]).unwrap();
+    let m = schema.def_dim("refl_member", members, false).unwrap();
+    let stack = schema.def_var("refl_members", NcType::Float, &[m, y, x]).unwrap();
+    schema.put_var_attr(stack, "units", AttrValue::Text("dBZ".into())).unwrap();
     let mut writer = NcWriter::create(path, schema).unwrap();
     writer.write_var(xlat, VarData::F32(lat)).unwrap();
     writer.write_var(xlong, VarData::F32(lon)).unwrap();
@@ -136,6 +143,9 @@ fn aggregate(path: &Path, case: &Case, lat: &[f32], lon: &[f32], labels: &[Strin
     let probability_values: Vec<f32> = words.iter().map(|&wd| count(wd) / members as f32).collect();
     writer.write_var(probability, VarData::F32(&probability_values)).unwrap();
     writer.write_var(paintball, VarData::U64(&words)).unwrap();
+    let stacked: Vec<f32> = (0..members)
+        .flat_map(|m| words.iter().map(move |&wd| if wd >> m & 1 == 1 { 45.0 } else { 20.0 })).collect();
+    writer.write_var(stack, VarData::F32(&stacked)).unwrap();
     writer.finish().unwrap();
 }
 
@@ -245,6 +255,19 @@ fn every_member_key_label_is_beside_the_map_apart_and_whole() {
             }
             if over_map > 0 {
                 failures.push(format!("{what}: {over_map} key pixel(s) inside the map box {r:?}, spanning {box_over:?}"));
+            }
+            // A piece of every member's own line stands in the key: a solid bar of its colour, which no outline two
+            // pixels wide makes. (The recorded map box of a picture of a given size is wider than the drawn frame and
+            // can hold the key, so it is not asked where the bar is.)
+            for member in 1..=members {
+                let line = rustwx_ensemble::member_color(member as u32);
+                let wanted = [1, 3, 5].map(|at| u8::from_str_radix(&line[at..at + 2], 16).unwrap());
+                let own = |x: u32, y: u32| a.get_pixel(x, y).0[..3] == wanted;
+                let bar = (0..height - 2).any(|y| (0..width - 7)
+                    .any(|x| own(x, y) && (y..y + 3).all(|v| (x..x + 8).all(|u| own(u, v)))));
+                if !bar {
+                    failures.push(format!("{what}: no piece of member {member}'s line, {line}, in the key"));
+                }
             }
             if at_edge > 0 {
                 failures.push(format!("{what}: {at_edge} key pixel(s) on the canvas's edge: a label is cut"));

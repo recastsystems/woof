@@ -10,13 +10,26 @@ Available rows:
 | Transport | Product | Layout begins | Terms |
 | --- | --- | --- | --- |
 | gdex | GFS 0.25 degree, RDA ds084.1 / GDEX d084001 | 2015-01-15 | CC BY 4.0, attribution required |
-| ncei-0p5 | NCEI 0.5 degree forecast objects | 2006-10-10 | US government data |
-| ncei-1p0 | NCEI 1.0 degree forecast objects | 2005-02-15 | US government data |
+| ncei-0p5 | NCEI 0.5 degree forecast objects, three windows | 2019-08-01 | US government data |
+| ncei-1p0 | NCEI 1.0 degree forecast objects, two windows | 2019-05-16 | US government data |
 | s3 | AWS GFS 0.25 degree, two path eras | 2021-01-01 | US government data |
 
 These dates describe published layouts. They do not promise continuous
-holdings. NCEI's online forecast archive is sparse; an analysis-only holding
-does not supply future lateral boundaries. GDEX has three-hourly leads through
+holdings. NCEI's online forecast archive is sparse. Its trees were listed on
+2026-12-18 and the rows hold what the listing showed:
+
+| Transport | NCEI tree | Cycles |
+| --- | --- | --- |
+| ncei-0p5 | `historical/forecast/grid-004-0.5-degree` | 2019-08-01 00Z to 2020-05-15 06Z |
+| ncei-0p5 | `grid-004-0.5-degree/forecast` | 2022-11-11 00Z to 2023-11-26 12Z |
+| ncei-0p5 | `grid-004-0.5-degree/forecast` | 2025-12-13 00Z on, about a week behind |
+| ncei-1p0 | `historical/forecast/grid-003-1.0-degree` | 2019-05-16 00Z to 2020-05-15 06Z |
+| ncei-1p0 | `grid-003-1.0-degree/forecast` | 2022-11-11 00Z to 2023-11-29 18Z |
+
+A start outside these windows is refused by name with the doors that hold it,
+before any host is asked; GDEX holds 0.25 degree GFS from 2015-01-15 on, and
+ERA5 reaches further back. An analysis-only holding does not supply future
+lateral boundaries. GDEX has three-hourly leads through
 240 hours and twelve-hourly leads thereafter through 384.
 
 Use the normal GFS configuration with its historical cycle and boundary

@@ -336,6 +336,8 @@ pub struct InitConfig {
     /// desert LAND skin temperature as skintemp, sst, tmn and tslb (308-344 K beside 288-305 K water), and
     /// the delayed-start soil-temperature guard refused the start.
     pub masked_skintemp: bool,
+    /// The repairs of case 7's own text this start asks for; none of them is MPAS-A v8.4.2 case 7.
+    pub corrections: crate::corrections::Corrections,
     pub provenance: String,
     /// Who this file says it is: `model_name`, `core_name`, `version` and
     /// `git_version`, the four lineage attributes `rw_mpas_lbc` refuses a
@@ -431,6 +433,9 @@ pub struct InitReceipt {
     /// native unmasked value; 0 with masked_skintemp off.
     pub masked_skintemp_cells_changed: usize,
     pub masked_skintemp: bool,
+    pub corrections: crate::corrections::Corrections,
+    /// What the steps for a source with few levels did.
+    pub source_air: crate::source_air::Receipt,
     /// Named loudly so nobody markets a capsule-fed init as a from-scratch one.
     pub deferrals: Vec<String>,
     pub seconds: f64,
@@ -899,6 +904,7 @@ pub fn build_init(cfg: &InitConfig) -> MpasResult<InitReceipt> {
     let nfg = fg.vert_level.len();
 
     receipt.relhum_negative_zeroed = hinterp::zero_negative_relhum(&mut fg.rh);
+    let isobaric = fg.p.par_iter().all(|column| column.iter().all(|&v| v == 0.0));
     let (t2m,rh2,_first_q2) = prepare_vertical_pass(&mut fg);
 
     // Vertical interpolation, cell by cell.
@@ -1020,7 +1026,7 @@ pub fn build_init(cfg: &InitConfig) -> MpasResult<InitReceipt> {
     }
     // Edge winds: rotate to the edge normal, then interpolate on the two-cell
     // mean coordinate to the four-point mean target.
-    let u_edge: Vec<Vec<f32>> = (0..n_edges)
+    let mut u_edge: Vec<Vec<f32>> = (0..n_edges)
         .into_par_iter()
         .map(|e| {
             let [c1, c2] = mesh.cells_on_edge[e];
@@ -1058,6 +1064,20 @@ pub fn build_init(cfg: &InitConfig) -> MpasResult<InitReceipt> {
         && sh_col
             .iter()
             .any(|col| col.iter().any(|&v| v != 0.0));
+    receipt.corrections = cfg.corrections;
+    if cfg.corrections.column() {
+        let source = crate::source_air::Source { levels: &fg.vert_level, isobaric, z: &fg.z, t: &fg.t, sh: &fg.sh,
+            rh: &fg.rh, p: &fg.p, ground_height: &fg.soilz, ground_pressure: &fg.psfc,
+            ground: crate::source_air::has_ground(slabs.iter().map(|slab| slab.field.as_str())) };
+        receipt.source_air = crate::source_air::repair_cells(&cfg.corrections, &source, use_sh, extrap_t, zgrid,
+            &mut t_col, &mut rh_col, &mut sh_col, &mut p_col);
+        if cfg.corrections.ground_air && crate::source_air::has_ten_metre_wind(slabs.iter().map(|slab| (slab.field.as_str(), slab.xlvl))) {
+            crate::source_air::lay_winds(&source, |e, k| dynamics::edge_normal_wind(mesh.angle_edge[e], fg.u[e][k], fg.v[e][k]),
+                |e| crate::source_air::ten_metre_across(mesh.angle_edge[e], &mesh.cells_on_edge[e], &fg.u10, &fg.v10),
+                &mesh.cells_on_edge, zgrid, &mut u_edge);
+        }
+        stage("source air");
+    }
     let factor = cfg.virtual_factor;
     let states: Vec<dynamics::ColumnState> = (0..n_cells)
         .into_par_iter()
@@ -1112,8 +1132,13 @@ pub fn build_init(cfg: &InitConfig) -> MpasResult<InitReceipt> {
             coefficients,&mesh.lat_cell,&mesh.lon_cell,*sphere)?)
     } else {None};
     let rho_zz:Vec<&[f32]>=states.iter().map(|state|state.rho_zz.as_slice()).collect();
-    let winds=dynamics::diagnose_winds(&u_edge,&rho_zz,&mesh.cells_on_edge,&mesh.n_edges_on_cell,
+    let mut winds=dynamics::diagnose_winds(&u_edge,&rho_zz,&mesh.cells_on_edge,&mesh.n_edges_on_cell,
         &mesh.edges_on_cell,&metrics,cfg.theta_adv_order,cfg.coef_3rd_order);
+    if cfg.corrections.level_updraught {
+        winds.w=dynamics::updraught_along_levels(&winds.ru,&rho_zz,&mesh.cells_on_edge,&mesh.n_edges_on_cell,
+            &mesh.edges_on_cell,&metrics,cfg.theta_adv_order,cfg.coef_3rd_order);
+        winds.rw=vec![vec![0.0;nz+1];n_cells];
+    }
     let w=&winds.w;
 
     stage("w");
@@ -1221,6 +1246,7 @@ pub fn build_init(cfg: &InitConfig) -> MpasResult<InitReceipt> {
     receipt.seaice = soil::physics_init_seaice(
         cfg.frac_seaice,
         cfg.tsk_seaice_threshold,
+        cfg.corrections.lake_ice_share,
         statics.isice_lu,
         &statics.landmask,
         &skintemp,
@@ -1372,7 +1398,8 @@ pub fn build_init(cfg: &InitConfig) -> MpasResult<InitReceipt> {
         // the whole domain (the RRFS lam7k cut, rrfs_init::scalars).  Those
         // numbers are made from the mass with the fork's calcnfromq, on this
         // init's dry density; numbers the first guess carried are kept.
-        use crate::rrfs_init::scalars::{number_from_mass, Species};
+        use crate::rrfs_init::scalars::{ice_number, number_from_mass, Species};
+        let own_ice = cfg.corrections.ice_number;
         for (slot, (mass, number, kind)) in
             [("qr", "nr", Species::Rain), ("qc", "nc", Species::Cloud), ("qi", "ni", Species::Ice)].into_iter().enumerate()
         {
@@ -1387,7 +1414,10 @@ pub fn build_init(cfg: &InitConfig) -> MpasResult<InitReceipt> {
                 for k in 0..nz {
                     let mass_value = q[c * nz + k];
                     if mass_value > 0.0 && column[k] == 0.0 {
-                        column[k] = number_from_mass(kind, mass_value, states[c].rho[k]);
+                        column[k] = match kind {
+                            Species::Ice if own_ice => ice_number(mass_value, t_col[c][k]),
+                            _ => number_from_mass(kind, mass_value, states[c].rho[k]),
+                        };
                         made += u64::from(column[k] > 0.0);
                     }
                 }

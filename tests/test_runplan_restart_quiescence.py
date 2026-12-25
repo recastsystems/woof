@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import requires_cupy
 from woof.runplan import EventStream, RunObserver, _GoObserver
 from woof.supervisor import restart_attempt
 
@@ -73,6 +74,10 @@ def test_restart_rearms_only_after_both_readers_quiesce(tmp_path):
     assert rearmed == [observer._render_plan]
 
 
+# NEEDS CUPY INSTALLED, and opens no device: the recovery restores a real checkpoint, and the restore imports
+# woof.core.microphysics (its spec-zone ring guard), which imports CuPy at module scope.  On an install without
+# CuPy, as the public CPU job is, the restore raised ModuleNotFoundError and no recovery was tested.
+@requires_cupy
 def test_health_recovery_keeps_history_when_hosted_reader_survives(
         monkeypatch, tmp_path):
     """A valid tree restore still cannot authorize deletion under a reader."""

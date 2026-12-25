@@ -30,6 +30,8 @@ import numpy as np
 
 from .cuda_fp32 import CUDA_FTZ_HELPERS
 
+from .mpasphys.binary32_source import default_text
+
 WINDS_W5_MODULE_KEY = "hexcore.cuda_winds_fast_w5.v1"
 WINDS_W5_HOIST = 6
 WINDS_W5_LEVELS_PER_THREAD = 8
@@ -177,7 +179,7 @@ def _kernel(cache: Any, name: str) -> Any:
     key = (id(cache), name)
     k = _KERNELS.get(key)
     if k is None:
-        k = cache.raw_kernel(name, _WINDS_W5_SOURCE, module_key=WINDS_W5_MODULE_KEY)
+        k = cache.raw_kernel(name, default_text(_WINDS_W5_SOURCE), module_key=WINDS_W5_MODULE_KEY)
         _KERNELS[key] = k
     return k
 

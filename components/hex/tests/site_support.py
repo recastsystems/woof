@@ -116,6 +116,21 @@ def receipt_dir(variable: str) -> Path:
     return path
 
 
+#: Set by the release gate (release/always_ready/legs/g0_installed.sh), which stages what its tests read.
+RELEASE_GATE = "GPUWM_HEX_RELEASE_GATE"
+
+
+def absent_or_skip(what: str, remedy: str) -> None:
+    """Skip by name on a developer's machine; fail in the release gate, where a missing input is the gate's own fault.
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.10 to 0.7.13): the test that compares the kernel packs with the kernels a
+    run asks for was skipped in every release gate because no pack was staged, and the packs lacked the longwave unit.
+    """
+    if os.environ.get(RELEASE_GATE):
+        pytest.fail(f"the release gate did not stage {what}, so this was not checked; {remedy}", pytrace=False)
+    pytest.skip(f"{what} is not staged here; {remedy}")
+
+
 def tools_or_skip(*programs: str, what: str) -> None:
     """Skip by name when a test's build toolchain is not on PATH.
 

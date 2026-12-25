@@ -103,6 +103,7 @@ def _reference_zet(state):
             state.qc, state.qr, state.qi, state.qs, state.qg, state.qh,
             *numbers,
             cp.ascontiguousarray(state.p), out, _constants_device(),
+            cp.ascontiguousarray(np.float32(1.0) / de),
             np.int32(nz), np.int32(ny), np.int32(nx)))
     cp.cuda.Stream.null.synchronize()
     return out

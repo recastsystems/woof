@@ -5,17 +5,17 @@
 Each of these appears in its chapter; they are gathered here so no reader has to
 hunt for them.
 
-- **An authored mapping prepares but does not yet run.** The forecast stage
-  certifies only the packaged mapping authorities by digest; a caller-supplied
-  mapping is refused at the door with the limit named (section 5.4)
-  [tests/test_stage_seams.py].
-- **29 of 102 registered sources have no one-command launch.** `woof go`
-  launches 72 sources on the prepared route and 1 (`era5`) on the experiment
-  chain; the other 29 rows, the generic `mapped` adapter among them, are refused
-  at the door with their own reason (section 5.8).
-- **Certification is not uniform across sources.** 3 rows (`hrrr`, `gfs`,
-  `era5`) are `certified_stock_wrf`; the other 72 runnable rows are
-  `runnable_mapping_not_stock_wrf_certified` (section 5.1).
+- **An authored mapping runs through the stage commands.** It prepares with
+  `woof prep --source mapped` and runs with `woof sim` as source `mapped`
+  (section 5.4).
+- **Not every registered source has a one-command launch.** `woof sources`
+  lists each registered source with what it can do in the installed release;
+  a row `woof go` cannot launch, the generic `mapped` adapter among them, is
+  refused at the door with its own reason (section 5.8).
+- **Certification is not uniform across sources.** A few rows are
+  `certified_stock_wrf`; most runnable rows are
+  `runnable_mapping_not_stock_wrf_certified`, and `woof sources` names each
+  row's status in the installed release (section 5.1).
 - **Only GRIB2 preparations are sliced per valid time.** The host-memory scale
   bound that stood here -- the 3 km CONUS 7-valid-time prep peaking near 107
   GiB of host RSS, passing on 123 GiB nodes and exhausting smaller boxes -- is
@@ -31,8 +31,7 @@ hunt for them.
   takes 99.8 s against 27.6 s whole-decode, of which 37.5 s is the inventory
   pass alone. An uncompressed multi-message source shows no such cost (RAP, 6
   valid times: 13.34 s against 13.33 s).
-- **No vertical nesting in a live tree; explicit eta levels only; nz above 128
-  admitted but unrun** (section 2.2). Sub-km children of a RUNNING tree take their
+- **No vertical nesting in a live tree** (section 2.2); the solver admits 1,024 levels and each scheme's own column bound is refused by name (section 2.2). Sub-km children of a RUNNING tree take their
   parents' level count, which makes the inline nested 250 m capability coarse LES at
   the gray-zone edge (effective dz 96.7 m measured in-PBL on the 49-level tree,
   section 2.8). An OFFLINE child escapes this: `woof downscale --child-levels`
@@ -75,32 +74,34 @@ hunt for them.
   (section 4.4).
 - **No tile-streaming full-physics capacity multiplier exists**; dry numbers may
   not be projected (section 6.5).
-- **The throughput and capacity reference is 1.5.0-era** (section 8.1).
-- **The published v2.4.1 carries two defects fixed on this line** (the
-  moving-nest accumulator wipe and the sub-km radiation floor); 2.4.1 users are
-  exposed to both (sections 2.5.2, 3.9).
+- **This manual's throughput and capacity reference is the 1.5.0 receipt**
+  (section 8.1); current releases are timed in the README, the benchmarks page
+  and the hardware guide.
 
 ## 9.2 Roadmap
 
-Each item below is future work. None of it ships in 2.5.0, and nothing here is a
-commitment to a date.
+Each item below was future work when this chapter was written against 2.5.0;
+where one has shipped since, it says so. Nothing here is a commitment to a date.
 
-**Regional spectral numerics (Level-2) and a global spectral core (Level-3).**
-Research lanes exist for a spectral numerics hook in the regional model and for
-a global spectral core, with proof documents and evidence bundles outside the
-release line; both were excluded from the 2.5.0 release candidate by
-instruction, and their pin-owner items remain open
-[receipt:RELEASE-CANDIDATE-2P5-2026-08-18.md]. They are research work: their
-numbers have not been audited into this manual and no capability claim is made
-for them here.
+**A global spectral core (Level-3).** Regional spectral numerics (Level-2) ship
+as an opt-in, off by default and bitwise inert when off
+[docs/public/LEVEL2_SPECTRAL_NUMERICS.md]. The global spectral core is research
+work: its numbers have not been audited into this manual and no capability
+claim is made for it here.
 
-**An MPAS-class core against the same physics.** The physics orchestration is
+**An MPAS-class core against the same physics.** This has shipped: the MPAS
+mesh model is the separate `woof hex` package, run beside WOOF-ArWen (see the
+[README](../../README.md) and
+[WOOF-ArWen with woof hex](../public/WITH-GPUWM-HEX.md)). What follows is the
+direction as written for 2.5.0. The physics orchestration is
 already exposed as a persistent column-batch seam
 (`woof.core.physics.run_mpas_column_batch`): C-contiguous CuPy float32 arrays
 in `[level, column]` layout, exact integer-step cadence bookkeeping, the full
 WSM6 species set, native surface-classification override with a receipt naming
 which source decided, and restart identity that refuses across a changed sea-ice
-threshold [docs/mpas-seam.md]. The direction is a second dynamical core driving
+threshold [docs/mpas-seam.md]. woof hex, the GPU port of the MPAS-Atmosphere dynamical
+core, installs beside WOOF-ArWen in one environment [docs/public/WITH-GPUWM-HEX.md].
+The direction is a second dynamical core driving
 the same physics through that seam rather than a fork. Those options keep
 their individual evidence limits: some have WRF column comparisons and
 others smoke/self-consistency checks only. A shared seam is not
@@ -117,10 +118,6 @@ and the RRTM 1/1 pair are declared next-stage oracle subjects in the physics
 page; closing them moves real forecast options up the maturity ladder (chapter
 3). P3 has a twelve-fixture WRF Fortran comparison; its open items are
 the `qib` residual, F09 and the missing matched forecast comparison.
-
-**A certificate for caller-authored mappings.** The narrower second certificate
-that would let an authored mapping run through `woof sim`, closing the largest
-gap in the arbitrary-source story (section 5.4).
 
 **Two-way feedback evidence.** The experimental `feedback = 1` path needs a
 gate, a receipt, or a measurement before it can be more than stamped (section

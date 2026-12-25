@@ -596,7 +596,9 @@ def main() -> int:
         rehash=rehash)
 
     primary = payload["reflectivity"]["primary_scalar"]
-    print(f"{arguments.case_id} / {arguments.arm_id}: S_refl = {primary:.4f}")
+    shown = ("none (no echo in either map in any scored hour)"
+             if primary is None else f"{primary:.4f}")
+    print(f"{arguments.case_id} / {arguments.arm_id}: S_refl = {shown}")
     if arguments.score_out is not None:
         battery.write_score_file(arguments.score_out, payload)
         print(f"score file -> {arguments.score_out}")

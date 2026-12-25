@@ -29,6 +29,8 @@ LSM_SCHEMES = ("sf_noah", "sf_noahmp")
 
 FIELDS = ('t3d', 'qv3d', 'p8w3d', 'dz8w', 'sr', 'glw', 'qgh', 'swdown', 'rainbl', 'snoalb2d', 'xice', 'rib', 'chs', 'tslb', 'emiss', 'albedo', 'albsi', 'z02d', 'snow', 'tsk', 'snowc', 'snowh2d', 'cqs2', 'acsnow', 'acsnom', 'sfcrunoff', 'potevp', 'snopcx', 'hfx', 'lh', 'qfx', 'znt', 'grdflx', 'qsfc', 'chs2', 'noahres', 'snowsi', 'icedepth', 'gsw', 'sr_input', 'rainncv', 'raincv', 'tsk_sea', 'cpm', 'cpm_sea', 'chs_sea', 'chs2_sea', 'cqs2_sea', 'hfx_sea', 'lh_sea', 'qfx_sea', 'qgh_sea', 'qsfc_sea')
 OPTIONAL_FIELDS = ("potevp", "snopcx", "noahres")
+#: The correct mode's own field, after FIELDS: exact mode's pointer table and kernel text stay as they are.
+_CORRECT_FIELDS = ("sst",)
 
 
 @dataclass(frozen=True)
@@ -849,28 +851,64 @@ extern "C" __global__ void seaice_to_MPAS(float** a,int n,float threshold) {
 """
 
 
-def _module(nsoil: int):
+# RP3: seaice_component_tsk of the native correct-mode referee, in the place of correct_tsk_over_seaice (that subroutine is
+# lines 60 to 103 of the referee's lsm_shared module in tests/sfclay_mm5_oracle/rp3/correct_referee). The stored skin temperature of a part-ice
+# cell is the mean of ice and water; the ice's own is what is left of it without the water, whose temperature is the one
+# the surface layer uses. Both low-fraction floors read the stored mean, as the referee does.
+# LB2: the snow and ice surface of SFLX_SEAICE takes the heat of rain and snowfall once, as Noah's land snow does with LB1
+# (noah_ground). RR holds it at the new skin temperature; the t12a of the exact text subtracts flx1 again at the old one.
+_PRECIP_HEAT = "  if ((prcp > 0.0f)) flx1 = si_mul(si_mul((snowng ? cpice : cph2o), prcp), si_sub(t1, sfctmp));\n"
+# SD2: SFLX_SEAICE works out the density of the pack with the new snow in it (snow_new) and then sets it to 200 kg/m3 wherever
+# snow covers the ice, as its glacial twin does on land (SD1, noah_ground). The mean of the mass stays now.
+CORRECT_MODE_SOURCE = {
+    "LB2": (
+        ("si_sub(si_sub(si_sub(fdown, flx1), flx2), si_mul(si_mul(emissi, sigma), t24))",
+         "si_sub(si_sub(fdown, flx2), si_mul(si_mul(emissi, sigma), t24))", 1),
+        *((text, text + _PRECIP_HEAT, 1) for text in ("  t1 = t12;\n", "  t1 = tfreez;\n"))),
+    "SD2": (("""  if ((sncovr > 0.99f)) {
+  if ((stc[1] < si_sub(tfreez, 5.0f))) sndens = 0.2f;
+  if ((snowng && (t1 < 273.0f) && (sfctmp < 273.0f))) sndens = 0.2f;
+  }
+""", "", 1),),
+    "RP3": (
+        ("#define P_qsfc_sea 52\n", "#define P_qsfc_sea 52\n#define P_sst 53\n", 1),
+        ("""    F(tsk_sea)=fmaxf(F(tsk_sea),271.4f);
+    if(F(xice)<0.2f && F(tsk)<253.15f) F(tsk)=253.15f;
+    if(F(xice)<0.1f && F(tsk)<263.15f) F(tsk)=263.15f;
+""", """    F(tsk_sea)=fmaxf(F(sst),271.4f);
+    float blended=F(tsk);
+    F(tsk)=fmaxf(si_div(si_sub(blended,si_mul(si_sub(1.0f,F(xice)),F(tsk_sea))),F(xice)),221.4f);
+    if(F(xice)<0.2f && blended<253.15f) F(tsk)=253.15f;
+    if(F(xice)<0.1f && blended<263.15f) F(tsk)=263.15f;
+""", 1)),
+}
+
+
+def _module(nsoil: int, corrections=()):
     """The sea-ice module loaded on the calling card."""
     import cupy as cp
     # A CUDA module belongs to the card it was loaded on. Same-host ranks drive
     # several cards from one process, so a cache keyed without the card hands
     # the second card the first card's handle (CUDA_ERROR_INVALID_HANDLE at step 1).
-    return _module_on(int(cp.cuda.Device().id), nsoil)
+    return _module_on(int(cp.cuda.Device().id), nsoil, tuple(corrections))
 
 
-def cuda_source(nsoil):
+def cuda_source(nsoil, corrections=()):
+    from .driver_v842 import correct_source
     shared = files("woof.core.kernels").joinpath("mynn_libm.cuh").read_text()
-    return f"#define NSOLD {nsoil}\ntypedef float real;\n" + shared + _CORE_SOURCE
+    return (f"#define NSOLD {nsoil}\ntypedef float real;\n" + shared
+            + correct_source(_CORE_SOURCE, CORRECT_MODE_SOURCE, corrections, "seaice hex-cuda"))
 
 
 @lru_cache(maxsize=None)
-def _module_on(device: int, nsoil: int):
+def _module_on(device: int, nsoil: int, corrections=()):
     """Compile MPAS physics_wrf/module_sf_noah_seaice.F:36-1292 on the device."""
     # Shared pinned engine glibc float routines; no private exp/pow implementation.
     import cupy as cp
     from ..cuda_backend.aot import direct_image
 
-    source = cuda_source(nsoil)
+    from .binary32_source import default_text
+    source = default_text(cuda_source(nsoil, corrections))
     # RawModule's cache compiler appends forced FTZ after caller options.
     # Direct NVRTC preserves strict native subnormals (the proof bar's rule).
     binary = direct_image(source,
@@ -913,12 +951,13 @@ def _pointers(arrays, n):
     dummy = cp.zeros(n, dtype=cp.float32)
     pointers = cp.asarray(np.asarray([arrays[name].data.ptr if name in arrays else
                                      (0 if name in _SEA_FLUX_FIELDS else dummy.data.ptr)
-                                     for name in FIELDS], dtype=np.uint64))
+                                     for name in FIELDS + tuple(x for x in _CORRECT_FIELDS if x in arrays)],
+                                    dtype=np.uint64))
     return pointers, dummy
 
 
 def launch_seaice_noah(arrays: Mapping, options: SeaiceOptions, *,
-                       module_state=None, i_start=1, j_index=1):
+                       module_state=None, i_start=1, j_index=1, corrections=()):
     """MPAS physics_wrf/module_sf_noah_seaice_drv.F:22-518; update columns in place."""
     import cupy as cp
 
@@ -948,8 +987,9 @@ def launch_seaice_noah(arrays: Mapping, options: SeaiceOptions, *,
             np.float32(options.seaice_snowdepth_min), np.float32(options.xice_threshold),
             np.int32(options.frpcpn), np.int32(optional), errors, last_sflx_column)
     if n:
-        _module(nsoil).get_function("seaice_noah")(((n+127)//128,), (128,), args)
-        _module(nsoil).get_function("seaice_module_state")((1,), (1,),
+        module = _module(nsoil, corrections)
+        module.get_function("seaice_noah")(((n+127)//128,), (128,), args)
+        module.get_function("seaice_module_state")((1,), (1,),
             (last_sflx_column, module_state, np.int32(i_start), np.int32(j_index)))
     # Preserve the first-column fatal message. Inside a forecast the first nonzero word is read
     # off the step path (deferred_checks_v842, U-MPASPHYS-1); elsewhere it is read at once.
@@ -977,7 +1017,8 @@ _SEA_FLUX_FIELDS = ("cpm_sea", "chs_sea", "chs2_sea", "cqs2_sea", "hfx_sea",
 
 
 def seaice_from_MPAS(diag_physics, sfc_input, shared, options: SeaiceOptions,
-                     *, lsm_scheme: str, microp_scheme: str, convection_scheme: str, driver_module=None):
+                     *, lsm_scheme: str, microp_scheme: str, convection_scheme: str, driver_module=None,
+                     corrections=()):
     """MPAS mpas_atmphys_driver_seaice.F:160-327; allocate and fill driver arrays."""
     import cupy as cp
 
@@ -999,10 +1040,12 @@ def seaice_from_MPAS(diag_physics, sfc_input, shared, options: SeaiceOptions,
         work["raincv"] = diag_physics["raincv"]
     if lsm_scheme == "sf_noah":
         work.update({name: diag_physics[name].copy() for name in OPTIONAL_FIELDS})
+    if "RP3" in corrections:
+        work["sst"] = sfc_input["sst"]
     _validate(work, list(work), n, nsoil)
     pointers, dummy = _pointers(work, n)
     if n:
-        (driver_module or _module(nsoil)).get_function("seaice_from_MPAS")(((n+127)//128,), (128,),
+        (driver_module or _module(nsoil, corrections)).get_function("seaice_from_MPAS")(((n+127)//128,), (128,),
             (pointers, np.int32(n), np.float32(options.xice_threshold),
              np.float32(options.seaice_albedo_default), np.float32(options.seaice_snowdepth_min),
              np.float32(options.seaice_thickness_default), np.int32(microp_scheme != "off"),
@@ -1011,7 +1054,7 @@ def seaice_from_MPAS(diag_physics, sfc_input, shared, options: SeaiceOptions,
 
 
 def seaice_to_MPAS(work, diag_physics, sfc_input, options: SeaiceOptions, *, lsm_scheme: str,
-                   shared=None, driver_module=None, blend=True):
+                   shared=None, driver_module=None, blend=True, corrections=()):
     """MPAS mpas_atmphys_driver_seaice.F:330-458; reconstruct fractional fluxes."""
     import cupy as cp
 
@@ -1040,7 +1083,7 @@ def seaice_to_MPAS(work, diag_physics, sfc_input, options: SeaiceOptions, *, lsm
                            "at mpas_atmphys_driver_seaice.F:390-398: " + ", ".join(missing))
     pointers, dummy = _pointers(work, n)
     if n and blend:
-        (driver_module or _module(nsoil)).get_function("seaice_to_MPAS")(((n+127)//128,), (128,),
+        (driver_module or _module(nsoil, corrections)).get_function("seaice_to_MPAS")(((n+127)//128,), (128,),
             (pointers, np.int32(n), np.float32(options.xice_threshold)))
     diag_out = ("acsnom", "acsnow", "chs", "chs2", "cpm", "cqs2", "qsfc", "qgh",
                 "hfx", "qfx", "lh", "sfc_albedo", "sfc_emiss", "sfcrunoff", "z0", "znt", "grdflx")
@@ -1055,17 +1098,19 @@ def seaice_to_MPAS(work, diag_physics, sfc_input, options: SeaiceOptions, *, lsm
 
 def driver_seaice(diag_physics, sfc_input, shared, options: SeaiceOptions,
                    *, lsm_scheme: str, microp_scheme: str, convection_scheme: str,
-                   module_state=None, sea_temperature=None):
+                   module_state=None, sea_temperature=None, corrections=()):
     """MPAS mpas_atmphys_driver_seaice.F:461-558; both Noah land-surface choices."""
     work = seaice_from_MPAS(diag_physics, sfc_input, shared, options, lsm_scheme=lsm_scheme,
-                            microp_scheme=microp_scheme, convection_scheme=convection_scheme)
+                            microp_scheme=microp_scheme, convection_scheme=convection_scheme,
+                            corrections=corrections)
     if sea_temperature is not None:
         # ArWen carries the actual open-water SST separately from blended TSK.
         _validate({"tsk_sea": sea_temperature}, ["tsk_sea"], work["xice"].size,
                   work["tslb"].shape[0])
         work["tsk_sea"][...] = sea_temperature
-    launch_seaice_noah(work, options, module_state=module_state)
-    seaice_to_MPAS(work, diag_physics, sfc_input, options, lsm_scheme=lsm_scheme, shared=shared)
+    launch_seaice_noah(work, options, module_state=module_state, corrections=corrections)
+    seaice_to_MPAS(work, diag_physics, sfc_input, options, lsm_scheme=lsm_scheme, shared=shared,
+                   corrections=corrections)
     return work
 
 
@@ -1085,15 +1130,17 @@ def launch_slot(call):
     wrapper names t3d/qv3d/p8w3d/dz8w plus the *_sea surface-layer fluxes. It has
     no hidden numerical state. ``call.dt`` must be native dt_pbl.
     """
+    from .driver_v842 import slot_corrections
     options = options_from_MPAS(call.dt, config_frac_seaice=call.options["config_frac_seaice"])
     return driver_seaice(call.pools["diag_physics"], call.pools["sfc_input"],
                          call.pools["seaice_shared"], options, lsm_scheme=call.scheme,
                          microp_scheme=call.options["config_microp_scheme"],
                          convection_scheme=call.options["config_convection_scheme"],
-                         module_state=call.pools.get("seaice_module_state"))
+                         module_state=call.pools.get("seaice_module_state"),
+                         corrections=slot_corrections(call, CORRECT_MODE_SOURCE))
 
 
 def register_backend(registry):
     """MPAS mpas_atmphys_driver.F:285-321; register both sea-ice choices."""
     for scheme in LSM_SCHEMES:
-        registry.register(SCHEME, scheme, BACKEND, launch_slot)
+        registry.register(SCHEME, scheme, BACKEND, launch_slot, corrections=CORRECT_MODE_SOURCE)

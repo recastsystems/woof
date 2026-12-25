@@ -6,7 +6,7 @@
     {
       "id": "general",
       "label": "General",
-      "description": "26 everyday surface, precipitation, cloud, upper-air and storm-environment plots.",
+      "description": "27 everyday surface, precipitation, cloud, upper-air and storm-environment plots.",
       "products": [
         "composite_reflectivity",
         "1km_reflectivity",
@@ -14,6 +14,7 @@
         "2m_dewpoint",
         "2m_relative_humidity",
         "10m_wind_speed_and_direction",
+        "10m_wind_gusts",
         "mslp_10m_winds",
         "total_qpf",
         "qpf_1h",
@@ -63,6 +64,7 @@
         "stp_fixed",
         "2m_dewpoint_10m_winds",
         "10m_wind_speed_and_direction",
+        "10m_wind_gusts",
         "mslp_10m_winds",
         "total_qpf"
       ]
@@ -74,6 +76,7 @@
       "products": [
         "mslp_10m_winds",
         "10m_wind_speed_and_direction",
+        "10m_wind_gusts",
         "10m_wind_run_max",
         "composite_reflectivity",
         "1km_reflectivity",
@@ -97,14 +100,16 @@
     {
       "id": "snow",
       "label": "Snow / winter",
-      "description": "Cold-air profiles, precipitation, snow depth and snow water equivalent when stored; no precipitation-type category is drawn.",
+      "description": "Cold-air profiles, precipitation and its type, and snow depth and snow water equivalent when stored.",
       "products": [
         "2m_temperature",
         "2m_dewpoint",
         "2m_relative_humidity",
         "10m_wind_speed_and_direction",
+        "10m_wind_gusts",
         "mslp_10m_winds",
         "composite_reflectivity",
+        "precipitation_type",
         "total_qpf",
         "qpf_1h",
         "850mb_temperature_height_winds",
@@ -143,9 +148,10 @@
     {
       "id": "wind",
       "label": "Wind",
-      "description": "Surface wind and its maxima, pressure patterns, upper-air flow and wind-related diagnostics.",
+      "description": "Surface wind, gusts and wind maxima, pressure patterns, upper-air flow and wind-related diagnostics.",
       "products": [
         "10m_wind_speed_and_direction",
+        "10m_wind_gusts",
         "10m_wind_run_max",
         "10m_wind_1h_max",
         "mslp_10m_winds",
@@ -174,6 +180,7 @@
         "haines_high",
         "2m_relative_humidity_10m_winds",
         "10m_wind_1h_max",
+        "10m_wind_gusts",
         "2m_temperature",
         "2m_dewpoint",
         "total_qpf",
@@ -206,14 +213,16 @@
     {
       "id": "aviation",
       "label": "Fog / aviation weather",
-      "description": "Low cloud, moisture, wind and storm context; these plots show no visibility, do not determine flight categories and do not provide a flight briefing.",
+      "description": "Visibility, low cloud, moisture, wind and storm context; these plots do not determine flight categories and do not provide a flight briefing.",
       "products": [
+        "visibility",
         "low_cloud_cover",
         "cloud_cover_levels",
         "2m_relative_humidity",
         "2m_temperature",
         "2m_dewpoint",
         "10m_wind_speed_and_direction",
+        "10m_wind_gusts",
         "mslp_10m_winds",
         "composite_reflectivity",
         "bulk_shear_0_1km"
@@ -244,6 +253,7 @@
         "terrain_height",
         "mslp_10m_winds",
         "10m_wind_speed_and_direction",
+        "10m_wind_gusts",
         "2m_temperature_10m_winds",
         "2m_dewpoint_10m_winds",
         "2m_relative_humidity_10m_winds",

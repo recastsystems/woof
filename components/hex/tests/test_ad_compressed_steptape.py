@@ -166,7 +166,9 @@ def test_compression_ratio_host_spill_and_cross_stream_safety(mode, min_ratio):
     rng = np.random.default_rng(77)
     a0 = (280.0 + 10.0 * rng.standard_normal(n)).astype(np.float32)
     a1 = (a0 * 1.05 + 1.5).astype(np.float32)
-    x = cp.asarray(a0)
+    x, busy = cp.asarray(a0), cp.ones(1 << 26, cp.float32)
+    busy *= 1.0000001                       # its kernel is compiled before the race is set up
+    cp.cuda.Stream.null.synchronize()       # the copy to the card is on this stream, the snapshot on another
 
     # Force host spill with max_vram_bytes=0
     t = StepTape(max_vram_bytes=0, compression=mode)
@@ -180,8 +182,14 @@ def test_compression_ratio_host_spill_and_cross_stream_safety(mode, min_ratio):
 
     with s_nondefault:
         s1 = t.snapshot_before_write(int(x.data.ptr), x.nbytes, dtype=x.dtype)
+        for _ in range(100):                # the forward write is still queued when the restore is asked for
+            busy *= 1.0000001
         x[...] = -42.0
-    t.record_op("op1", lambda: seen.append(("op1", cp.asnumpy(x).copy())), snapshot_ids=(s1,))
+
+    def op1():
+        s_nondefault.synchronize()          # every forward write has landed: the restored state is still there
+        seen.append(("op1", cp.asnumpy(x).copy()))
+    t.record_op("op1", op1, snapshot_ids=(s1,))
 
     assert t.n_snapshots_vram == 0 and t.n_snapshots_host == 2
     assert t.compression_ratio >= min_ratio, (mode, t.compression_ratio)

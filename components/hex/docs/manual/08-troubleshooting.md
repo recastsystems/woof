@@ -9,18 +9,19 @@ instead.
 **First move, always:**
 
 ```sh
-woof hex doctor --explain
+woof hex doctor
 ```
 
-Doctor exits 1 while any required estate is missing and prints the whole
-pasteable remedy block per gap. If doctor passes and a door still refuses,
-the refusal text itself is the index below.
+Its first line says `READY`, `ONE STEP LEFT` or `NOT READY`, and the second is
+the command to type next. `woof hex doctor --explain` prints every check with
+the whole text quoted below and its fix. If doctor says `READY` and a command
+still refuses, the refusal text itself is the index below.
 
 ---
 
 ## Install and environment
 
-**`MISSING cupy (the CUDA lane)`**: you installed the base package without
+**`MISSING cupy (the CUDA lane)`**: the base package was installed without
 a CUDA extra. `pip install "recast-woof[gpu]"`, which is `gpu-cu12` and runs on
 a CUDA 12 or CUDA 13 driver; doctor names the extra for the driver it reads
 (`gpu-cu13` on a CUDA 13 driver).
@@ -46,18 +47,17 @@ install command opens the CUDA lane on this machine. Update the NVIDIA
 driver, or run the CUDA lane on a machine that has one. Doctor deliberately
 offers no `pip install` line here.
 
-**`MISSING rw_mpas_init ... not found on any rung`** (likewise
-`rw_mpas_convert`, `rw_wrfbatch`): the Rust engines are not staged. The
-refusal lists every rung it searched and both roads: `woof fetch-bridges`
-(supplies what your installed woof's bundle actually declares, from woof
-2.5.3 that includes the four MPAS bridge binaries; on the older 2.5.2 the
-floor now excludes it was the renderer only) and the source build:
+**`MISSING rw_mpas_init, rw_mpas_convert, ...: not in this install`**: the
+Rust programs were not found. The Linux wheel carries them, so this is a source
+checkout or a damaged install. `woof fetch-bridges` gets the ones the
+installed woof publishes; from a source checkout of woof they are built with
 
 ```
   cargo build --release --locked --offline -p rw-mpas --bin rw_mpas_init
 ```
 
-then `export WOOF_HEX_RW_MPAS_INIT=<built binary>`.
+and named with `export WOOF_HEX_RW_MPAS_INIT=<built program>`. With
+`--explain` the finding lists every place it looked.
 
 **`$WOOF_HEX_RW_MPAS_CONVERT names ..., which is not a file.`**: an
 explicit setting pointing at a missing binary is a hard error, never a
@@ -118,10 +118,6 @@ and is reported as a workaround.
 **`the mesh has no size` / `no resolution was given`** (`woof mesh`): a
 mesh needs both a resolution spec (`--background-km`/`--refine`/`--spec`)
 and a size (`--card`/`--cells`); each refusal names the missing half.
-
-**Static build refuses naming five missing soilgrids datasets**: the
-fetch-geog nested layout trap; bridge the soilgrids subdirectories to the
-WPS_GEOG root (chapter 4.4).
 
 ---
 
@@ -216,17 +212,20 @@ is not a woof the physics seam can call. Leave `--gpuwm-checkout` unset to
 run on the installed engine, or point it at a woof source tree.
 
 **`unstable mesh/timestep combination refused before CUDA allocation`**: the
-message gives one or both Courant numbers, measured from the mesh's own
-smallest `dcEdge`, and ends with the remedies that apply. The acoustic limit
-is the forward-backward limit of the sub-step on the hexagonal grid; above
-it a sound wave grows, and more `--acoustic-substeps` or a smaller `--dt`
-closes it. The advective bound is an estimate: it assumes a largest wind
-(125 m/s unless the mesh row or `--max-wind` says otherwise) and carries a
-one-dimensional limit to a hexagon by a swept-area factor. The message says
-which wind the requested step is good for; if the case's winds stay below
-that, pass `--max-wind` with the case's own bound. The `--dt` it recommends
-is the largest whole-second step under both limits that divides the
-radiation interval.
+requested step is above the acoustic limit, the forward-backward limit of the
+sub-step on the hexagonal grid, measured from the mesh's own smallest
+`dcEdge`; above it a sound wave grows. The message gives the Courant number
+and the remedies that apply: a smaller `--dt` (the largest step under the
+limit that divides the radiation interval) or more `--acoustic-substeps`.
+Every physics suite's step is held to it, whether the step comes from `--dt`
+or from a namelist's `config_dt`. The advective Courant number is an estimate
+from an assumed largest wind (125 m/s unless the mesh row or `--max-wind`
+says otherwise), and since 0.7.3 it is one line in the log, not a refusal
+("advective Courant estimate ... holds for winds up to ... m/s; running").
+`--max-wind` sets the wind of that estimate, so it changes that line and the
+step a refusal recommends; it does not let an acoustically unstable step run.
+A step that turns unstable during the run is taken again on half the step
+from the newest checkpoint (chapter 6.5).
 
 **`--out ... exists`** / **`--scratch ... exists`**, both must be fresh.
 A second run into an existing output tree can be read as the first one's
@@ -236,12 +235,16 @@ cache can be loaded from another engine pin.
 **`--scratch ... is inside the output tree`**: the kernel cache is not
 output. Use the sibling default or point it outside `--out`.
 
-**`--hours H is not a whole number of steps on mesh NAME, whose registered
-timestep is T s`** / **`--history-every-minutes M does not divide the ... run`**:
-the schedule is checked against the *registered row's* timestep, and the
-rows declare five different ones (120, 100, 75, 60 and 20 s), so do not
-assume 120. The refusal prints the row's timestep and a length that does
-divide.
+**`--hours H is not a whole number of steps on mesh NAME, whose timestep for
+this run is T s`** / **`--history-every-minutes M is not a whole number of T s
+steps`** / **`--history-every-minutes M does not divide the H h run`**: the
+run's length and its frame interval are counted in the step this run takes
+(the mesh's own, 6 s per km of its spacing rounded down to divide the hour
+and fitted to the run's frame times, a physics cap, or `--dt`), not a fixed
+one. The refusal prints that step
+and a length that divides by it. `woof hex regional` takes any length
+(`--hours 1.5`), and without `--history-every-minutes` it writes frames at a
+cadence that ends on the run's end (every 30 minutes for 1.5 hours).
 
 **`--mesh 'NAME' is not a registered mesh`**: see *Mesh and assets* above;
 give its `--grid`, `--static` and `--init`, or name a registered one.
@@ -277,15 +280,22 @@ how many edges are below the floor, and the remedy. Regenerate the mesh;
 do not reduce `dt`, which is not the lever. This replaced the unattributed
 step-0 `FloatingPointError` that generated meshes used to die on.
 
-**`FloatingPointError: v8.4.1 CUDA validation flag refused the outer step
-before publish`**, the model declined to publish a step it does not trust
-(vertical-velocity bound 200 m/s). With `--stop-on-refusal` the run stops
-receipted with its committed frames. The flag itself names no array: to find
-which one went non-finite, in which cell, at which launch, run
-`tools/diagnose_genmesh_nonfinite.py` with the same arguments, it wraps
-every kernel with a post-launch scan and reports the first array whose
-non-finite population grows, and with `--trace` the magnitude climb that
-preceded it.
+**`the forecast went unstable at forecast hour ...`**: the model declined
+to publish a step it does not trust (a value that is not a number, or a
+vertical wind over 200 m/s). The message names the forecast hour and step,
+the latitude, longitude and height of the strongest vertical wind, the
+strongest updraft and wind, the time step that was used and the one to try
+(`--dt SECONDS`; from `global`, `regional` and `country`,
+`--forecast-arg=--dt=SECONDS`). The same sentence is the run's status in
+`status.json` and an ensemble member's reason. The frames written before
+that step are complete. `forecast-stopped.json` beside them holds the same
+numbers and the check that stopped the run, and `forecast-traceback.log`
+the program's own trace. A shorter step cures a forecast that broke down
+aloft in strong wind or over steep terrain. When a much shorter step stops
+at the same place, look at the start there: a bad analysis value, or a
+terrain or soil field that does not fit the mesh. With `--stop-on-refusal`
+the run ends as a short forecast instead (exit 0, with the maps of the
+frames it wrote).
 
 **Out-of-device-memory partway into a run**: the mesh does not fit the
 card (chapter 4.6). This is what the forecast door's admission gate exists
@@ -313,37 +323,27 @@ delivered tree; use the default sibling or point it elsewhere.
 
 ## When output exists but looks wrong
 
-That is not a refusal: it is chapter 3.3. Check the declared divergences
-before suspecting your run: on the default ArWen physics route, higher explicit
-rain, a condensate surplus and an upper-level warm drift are the declared,
-measured differences from native MPAS physics, with their referees named. The
-MPAS suites do not carry them. And chapter 6.4: reading the receipt's
-nonclaims tells you what the run never promised.
+First the [known issues](../known-issues.md), which list what is wrong in this release with the case each was measured
+on, and the first lines of the forecast's own output, which name the physics that ran, what the start holds and any
+correction left out.
 
-**Precipitation needs its own paragraph, because the two referees disagree in
-sign and only one of them is the WOOF-ArWen route's referee.** Against native
-MPAS-A the WOOF-ArWen route's domain-mean precipitation runs about **15 % dry**: a
-global mean against another model's physics. Against observations, which is
-the verification of record for WOOF-ArWen's physics, it is the other way round:
-scored on 2026-08-25 against NCEP/EMC Stage-IV hourly QPE over CONUS, the port
-is **wet in all four cases** (+0.0247 mm/h paired, 95 % [+0.0041, +0.0606]),
-and its frequency bias at 1 mm/h is above one in three of the four
-(1.59 / 1.35 / 1.38 / 0.77), it rains over **too much area**.
+Then what each default does by design:
 
-What that means for a run that looks wrong:
+- **A region or a country** runs MPAS-A's `convection_permitting`, which keeps a scale-aware convection scheme on at
+  3 km. It rounds off weak showers that HRRR and RRFS, which run no convection scheme there, leave as cells. For NOAA's
+  setting use `--physics-suite hrrrv5`.
+- **A global forecast** runs `gfs_v17`; [its page](../gfs-v17.md) lists what is not yet right.
+- **No echo at hour 0** means the source brought no rain: the [regional guide](../hex-point-hrrr.md#what-hour-zero-holds)
+  says which sources do.
+- **Maps end early or a window is missing**: a 24 h total needs 24 h of frames, and `PRODUCTS` lines in the output file
+  name every map that was not drawn, with the reason.
 
-- **Too wet, or rain spread over too much area.** That is the direction the
-  live referee measured on this build. It is a declared property, not a sign
-  your run failed. Judge it against observations rather than against a native
-  run before you change anything.
-- **Drier than a native MPAS-A run you are comparing with.** That is
-  divergence 2 and it is expected: the port's convective rain is about a
-  third below native's, with explicit microphysics making up roughly half.
-  It is not evidence that the run under-produced rain in absolute terms, and
-  the obs comparison says it did not.
-- **Either way, do not treat four cases as a skill assessment.** Two of the
-  four are the divergence cases themselves, one truncated at 23 h and carries
-  the largest bias (+56.9 %), and one is +41.5 % on almost no rain
-  (0.0156 against 0.0110 mm/h). The two clean, complete cases are +9.8 % and
-  +2.4 %. The numbers and their limits are in
-  [`docs/declared-divergences.md`](../declared-divergences.md).
+A run with WOOF-ArWen's physics (`--physics-suite arwen_mpas_column`) differs from native MPAS in known ways: more explicit
+rain, more condensate and an upper-level warm drift ([the register](../declared-divergences.md)). Scored on 2026-08-25
+against NCEP/EMC Stage-IV hourly rain over CONUS it was **wet in all four cases** (+0.0247 mm/h paired, 95 % [+0.0041,
++0.0606]), with rain over too much area in three of the four (frequency bias at 1 mm/h 1.59, 1.35, 1.38 and 0.77);
+against native MPAS-A its domain mean is about 15 % dry.
+
+Four cases are not a skill assessment. Two of the four are the divergence cases themselves: one is truncated at 23 h and
+carries the largest bias (+56.9 %), and one is +41.5 % on almost no rain (0.0156 against 0.0110 mm/h). The two clean,
+complete cases are +9.8 % and +2.4 %.

@@ -133,7 +133,7 @@ class Reservoirs:
     def __init__(self, arrays, metadata, *, strict=None):
         strict = _resolve_strict(strict)
         import cupy as cp
-        from numpy import int32, uint64
+        from numpy import int32, uint64, uintp
         n = arrays["height"].size
         specs = {
             "parameters": ("float32", (9, n)),
@@ -148,6 +148,16 @@ class Reservoirs:
             "dynamic_type": ("int32", (n,)), "active_source": ("int32", (n,)),
             "fault": ("int32", (n,)),
         }
+        arrays = dict(arrays)
+        if not strict:
+            # Fast numerics carry the stage unrounded: `height` is metres above
+            # sea level in f32, and one f32 step over a lake is up to tens of
+            # m3/s of net inflow. `levelpool_stage` hands it between the two
+            # kernels of one step.
+            for name in ("stage", "levelpool_stage"):
+                if name not in arrays:
+                    arrays[name] = arrays["height"].astype(cp.float64)
+                specs[name] = ("float64", (n,))
         device = cp.cuda.runtime.getDevice()
         for name, (dtype, shape) in specs.items():
             a = arrays[name]
@@ -167,12 +177,12 @@ class Reservoirs:
             raise ValueError("reservoir bundle must identify the audited t-route source pin")
         if not metadata.get("validated_csr"):
             raise ValueError("Rust must validate reservoir CSR bounds, type codes and increasing observation times before upload")
-        self.arrays = dict(arrays)
+        self.arrays = arrays
         # RFC bounds failures are sticky checkpoint carriers. Publish their
         # existing vector to the driver's output/checkpoint health boundary.
         self.status_arrays = MappingProxyType({"fault": self.arrays["fault"]} if n else {})
         self.restart_identity = {
-            "algorithm": "t-route-reservoirs-v1", "source_pin": SOURCE_PIN,
+            "algorithm": "t-route-reservoirs-v1" + ("" if strict else ", f64 stage"), "source_pin": SOURCE_PIN,
             "numerics": "strict" if strict else "fast",
             "network_sha256": metadata["network_sha256"],
             "parameters_sha256": metadata["parameters_sha256"],
@@ -191,6 +201,8 @@ class Reservoirs:
         self._assimilate = module.get_function("ngen_reservoir_assimilate")
         self._n, self._grid, self._block = int32(n), ((n + 127) // 128,), (128,)
         self._selection_args = (self._n, uint64(0), self._n)
+        self._stage_args = ((uintp(0), uintp(0)) if strict
+                            else (arrays["stage"], arrays["levelpool_stage"]))
         a = self.arrays
         self._lp_args = tuple(a[k] for k in ("parameters", "previous_inflow", "inflow", "lateral"))
         self._lp_output = tuple(a[k] for k in ("height", "initial_height", "levelpool_release", "levelpool_height"))
@@ -202,9 +214,11 @@ class Reservoirs:
         if not self._grid[0]:
             return
         self._levelpool(self._grid, self._block,
-                        (*self._selection_args, *self._lp_args, float32(dt_seconds), *self._lp_output), stream=stream)
+                        (*self._selection_args, *self._lp_args, float32(dt_seconds), *self._lp_output,
+                         *self._stage_args), stream=stream)
         self._assimilate(self._grid, self._block,
-                         (*self._selection_args, *self._da_input, float64(dt_seconds), *self._da_output), stream=stream)
+                         (*self._selection_args, *self._da_input, float64(dt_seconds), *self._da_output,
+                          *self._stage_args), stream=stream)
 
     def subset(self, rows, *, selection_sha256):
         """Prepare a network-level launch once; selected rows must be unique.

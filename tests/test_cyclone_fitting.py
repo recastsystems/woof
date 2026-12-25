@@ -172,7 +172,7 @@ def test_reduced_proposal_preserves_intent_and_uses_same_admission(monkeypatch, 
         assert kw["free_bytes"] == hardware["sizing"].free_bytes
         assert kw["vram_gib"] == hardware["sizing"].vram_gib
         assert kw["profile"] is hardware["sizing"].device_profile
-        assert kw["forcing_interval_seconds"] == 10800. and kw["source"] == "gfs"
+        assert kw["forcing_interval_seconds"] == 3600. and kw["source"] == "gfs"
         assert [d.run.dx for d in exp.domains] == [12000., 3000.]
     for exp, _kw in calls:
         if (exp, _kw) not in probes:
@@ -444,7 +444,7 @@ def test_cli_preview_then_exact_acceptance_writes_matching_toml_wps_receipt(
     assert parsed["geogrid"]["e_we"] == [171, 137]
     assert parsed["geogrid"]["e_sn"] == [137, 137]
     assert parsed["geogrid"]["parent_grid_ratio"] == [1, 4]
-    assert parsed["share"]["interval_seconds"] == [10800]
+    assert parsed["share"]["interval_seconds"] == [3600]
 
 
 def test_new_hardware_result_cannot_silently_replace_reviewed_proposal(
@@ -586,9 +586,9 @@ def test_real_planner_declared_hardware_no_gpu_probe(monkeypatch):
         exp = dw.experiment_from_text(result["config_text"], source=INTENT["source"])
         priced = dw._sizing_phases(exp, free_bytes=free, vram_gib=sizing.vram_gib,
                                   machine=machine, source="gfs", profile=sizing.device_profile,
-                                  forcing_interval_seconds=10800.)
+                                  forcing_interval_seconds=3600.)
         budget = dw.sizing_budget_bytes(exp, free_bytes=free, vram_gib=sizing.vram_gib,
-                                       profile=sizing.device_profile, forcing_interval_seconds=10800.)
+                                       profile=sizing.device_profile, forcing_interval_seconds=3600.)
         assert priced.peak_envelope_bytes <= budget - result["memory"]["fit_headroom_bytes"]
         assert tc.plan_cyclone(**INTENT, sizing=sizing, target_machine=machine) == result
         found_reduction |= result["fitting"]["changed"]
@@ -601,12 +601,13 @@ def test_real_planner_declared_hardware_no_gpu_probe(monkeypatch):
             # A reduction is the RESIDENT tree not fitting, never the
             # streamed road's fixed floor charged against a card that holds
             # the tree resident (the defect this sweep was written for).
-            assert "needs" in result["fitting"]["reason"]
-            assert "bytes resident" in result["fitting"]["reason"]
+            reason = result["fitting"]["reason"]
+            assert ("needs" in reason and "bytes resident" in reason) or "GiB peak envelope" in reason
     assert found_reduction, "declared hardware sweep must exercise an actual reduced plan"
     # 6 GiB reduces since the resident estimate of the requested tree
     # passed its admission budget there (6,037,078,783 B against
-    # 5,611,845,284 B at ceeb813561); every rung from 7.25 GiB admits it.
+    # 5,611,845,284 B at ceeb813561; 5.66 GiB against 5.50 since GFS edges
+    # are hourly); every rung from 7.25 GiB admits it.
     assert {7.25, 7.5, 8., 12.} <= unreduced
 
 

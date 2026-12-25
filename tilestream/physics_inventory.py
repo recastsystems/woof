@@ -571,6 +571,10 @@ def _carrier_reads(key):
     head, _, rest = key.partition("/")
     if not rest:
         return ()
+    if key == "radiation/o33d_grid":
+        # A tree's shared ozone field (streaming_manifest).  Unlocated, it kept every slab of every HRRR-suite nest
+        # on the full walk each step: a tenth of a split 3-1 km nest's time.
+        return (lambda s: getattr(s.physics, "o3rad", None),)
     parts = rest.split("/")
     if len(parts) == 1:
         name = parts[0]
@@ -679,7 +683,7 @@ def carrier_scalars(state) -> dict[str, object]:
         clock = host_clock(state)
         out["lightning_clock"] = {"activation": clock["activation"],
                                   "calendar": list(clock["calendar"])}
-    for name in ("_nwp_itimestep", "_native_nwp_prepared"):
+    for name in ("_nwp_itimestep", "_history_window", "_interval_origin", "_native_nwp_prepared"):
         if hasattr(state, name):
             out[name] = getattr(state, name)
     for name in SCHEME_STEP_COUNTERS:
@@ -711,6 +715,18 @@ def carrier_scalars(state) -> dict[str, object]:
     return out
 
 
+def carrier_row(row) -> dict[str, object]:
+    """One record of the carrier contract as :meth:`woof.core.radiation_carriers.CarrierContract.state` writes it.
+
+    THE BREAKAGE THIS PREVENTS: tiles, ranks and their checkpoints copied the source and the time and left ``step_seconds``
+    out, which an adaptive clock's record has. A run in tiles or on several cards that went on with half the step was then
+    stopped for stale radiation, as one card was before that step was kept.
+    """
+    stamp, step = row["last_update_model_time"], row.get("step_seconds")
+    return {"source": row["source"], "last_update_model_time": None if stamp is None else float(stamp),
+            **({} if step is None else {"step_seconds": float(step)})}
+
+
 def merge_carrier_records(driver, stored, *, elapsed=None) -> dict:
     """The DOMAIN's carrier records imposed on a buffer, produced-at kept
     monotone.
@@ -739,12 +755,9 @@ def merge_carrier_records(driver, stored, *, elapsed=None) -> dict:
     """
     contract = getattr(driver, "carriers", None)
     merged: dict = {} if contract is None else {
-        name: {"source": row["source"],
-               "last_update_model_time": row["last_update_model_time"]}
-        for name, row in contract.state().items()}
+        name: carrier_row(row) for name, row in contract.state().items()}
     for name, row in stored.items():
-        keep = {"source": row["source"],
-                "last_update_model_time": row["last_update_model_time"]}
+        keep = carrier_row(row)
         mine = merged.get(name)
         if (mine is not None
                 and mine["source"] == keep["source"]
@@ -754,7 +767,7 @@ def merge_carrier_records(driver, stored, *, elapsed=None) -> dict:
                 > keep["last_update_model_time"]
                 and (elapsed is None
                      or mine["last_update_model_time"] <= float(elapsed))):
-            keep["last_update_model_time"] = mine["last_update_model_time"]
+            keep = mine                 # its stamp and the step it was made on
         merged[name] = keep
     return merged
 
@@ -800,7 +813,7 @@ def set_carrier_scalars(state, values) -> None:
     if incoming is not None or getattr(state, "_lightning_host_clock", None) is not None:
         state._lightning_host_clock = (None if incoming is None else
             {"activation": incoming["activation"], "calendar": list(incoming["calendar"])})
-    for name in ("_nwp_itimestep", "_native_nwp_prepared"):
+    for name in ("_nwp_itimestep", "_history_window", "_interval_origin", "_native_nwp_prepared"):
         if name in values:
             setattr(state, name, values[name])
     for name in SCHEME_STEP_COUNTERS:

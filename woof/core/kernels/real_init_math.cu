@@ -34,6 +34,11 @@ extern "C" __global__ void real_thermo(
             value = real_div(real_mul(hundred, vapor), es);
             if (!isfinite(value)) atomicOr(bad, 2u);
         }
+    } else if (operation == 6) {
+        // Bolton's curve at the dewpoint (t) over Bolton's at the temperature (p).
+        value = real_mul(hundred, plm_exp(real_sub(
+            real_div(real_mul(svp2, real_sub(ti, svpt0)), real_sub(ti, svp3)),
+            real_div(real_mul(svp2, real_sub(pi, svpt0)), real_sub(pi, svp3)))));
     } else {
         value = real_mul(hundred, plm_exp(real_mul(xlv_over_rv,
             real_sub(real_div(1.0, pi), real_div(1.0, ti)))));

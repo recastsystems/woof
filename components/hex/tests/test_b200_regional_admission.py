@@ -28,6 +28,8 @@ PRODUCTS = '2089e7c81e9346af1c296b4d7b8baf8c1b3457e2c4e98d7de47bbe533c8e728e'
 @pytest.fixture
 def measured_les(monkeypatch):
     monkeypatch.setattr(numerics, "_mode", "fast")
+    # The measured rows are the binary64 lane's; the binary32 default's own price is held in test_fwd_speed_memory_price.
+    monkeypatch.setenv("WOOF_HEX_FAST_DEFAULT", "0")
     monkeypatch.setenv("WOOF_HEX_MEMBER_MEMORY", "compact")
     # Fictional points exercise row selection and arithmetic independently of
     # the release measurements.
@@ -127,6 +129,8 @@ def hrrr_shape(door, cells):
 @pytest.fixture
 def hrrr_door(door, monkeypatch):
     monkeypatch.setattr(numerics, "_mode", "fast")
+    # The measured rows are the binary64 lane's; the binary32 default's own price is held in test_fwd_speed_memory_price.
+    monkeypatch.setenv("WOOF_HEX_FAST_DEFAULT", "0")
     monkeypatch.setenv("WOOF_HEX_MEMBER_MEMORY", "compact")
     monkeypatch.delenv('WOOF_HEX_POOL_RELEASE', raising=False)
     hrrr_shape(door, HRRR_CELLS)

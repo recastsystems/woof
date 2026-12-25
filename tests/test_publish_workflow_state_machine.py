@@ -21,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 COMMIT = "a" * 40
 MANIFEST_SHA = "b" * 64
 VERSION = "9.8.7"
+#: The data keeps its own version while its files stay the same, so a release may carry an earlier one.
+DATA_VERSION = "9.8.5"
 
 
 @pytest.fixture(scope="module")
@@ -101,7 +103,8 @@ def test_oidc_and_github_write_are_in_separate_jobs(workflow):
     jobs = workflow["jobs"]
     # One trusted-publisher environment per job: PyPI refuses two identical pending
     # publishers, so gpuwm-kernels-startup is bound to pypi-startup in its own job.
-    publishers = {"publish": "pypi", "publish_companions": "pypi", "publish_startup": "pypi-startup"}
+    publishers = {"publish": "pypi", "publish_companions": "pypi", "publish_startup": "pypi-startup",
+                  "publish_native": "pypi-native"}
     for name, environment in publishers.items():
         assert jobs[name]["permissions"] == {"id-token": "write"}
         assert jobs[name]["environment"] == environment
@@ -134,6 +137,22 @@ def test_startup_companion_uploads_only_under_its_own_environment(workflow):
     uploads = [step for step in jobs["publish_startup"]["steps"]
                if step.get("uses", "").startswith("pypa/gh-action-pypi-publish@")]
     assert len(uploads) == 1 and uploads[0]["if"] == "steps.startup.outputs.upload_required == 'true'"
+
+
+def test_the_native_package_uploads_only_under_its_own_environment_and_before_the_engine(workflow):
+    """The engine pins recast-woof-rda == its own version: uploaded first, every install in between fails to resolve."""
+    jobs = workflow["jobs"]
+    native = scripts(jobs["publish_native"])
+    assert set(re.findall(r"--project\s+(\S+)", native)) == {"recast-woof-rda"}
+    for name, job in jobs.items():
+        if name != "publish_native":
+            assert "--project recast-woof-rda" not in scripts(job), name
+    assert "publish_native" in needs(jobs["publish"]) and "publish_native" in needs(jobs["release"])
+    assert "publish" not in ancestors(jobs, "publish_native")
+    uploads = [step["if"] for step in jobs["publish_native"]["steps"]
+               if step.get("uses", "").startswith("pypa/gh-action-pypi-publish@")]
+    # The wheel without programs goes last: before the other two it is what a Linux or Windows install would take.
+    assert uploads == ["steps.native.outputs.upload_required == 'true'", "steps.pure.outputs.upload_required == 'true'"]
 
 
 def test_release_jobs_execute_the_tested_controller_after_hash_verification(workflow):
@@ -262,7 +281,7 @@ def test_publish_selection_has_no_unbuilt_stage1_native_dependencies(workflow):
 
 def test_docker_publisher_upload_paths_are_workspace_relative(workflow):
     placed = {"data": "publish_companions", "kernels": "publish_companions", "startup": "publish_startup",
-              "native": "publish", "pure": "publish"}
+              "native": "publish_native", "pure": "publish_native", "engine": "publish"}
     for phase, job in placed.items():
         steps = workflow["jobs"][job]["steps"]
         stage = next(step for step in steps if step.get("id") == phase)
@@ -287,7 +306,7 @@ def test_packet_smoke_consumes_upload_bytes_before_any_public_mutation(workflow)
     # The shared _chain_static_staging_kept_off_the_network fixture imports
     # numpy before every selected metadata contract, even on a bare venv.
     assert "python -m pip install pytest pyyaml 'setuptools>=77' wheel 'numpy>=2'" in scripts(job)
-    for name in ("assets", "publish_startup", "publish_companions", "publish", "release"):
+    for name in ("assets", "publish_startup", "publish_companions", "publish_native", "publish", "release"):
         assert "test" in ancestors(jobs, name)
     uploads = [step for step in jobs["controller"]["steps"] if step.get("uses", "").startswith("actions/upload-artifact@")]
     assert len(uploads) == 1 and uploads[0]["with"]["name"] == "publication-controller"
@@ -297,12 +316,14 @@ def test_packet_smoke_consumes_upload_bytes_before_any_public_mutation(workflow)
 @pytest.fixture
 def controller_case(publication, monkeypatch, tmp_path):
     filenames = {
-        "recast-woof-data": [f"woof_data-{VERSION}-py3-none-any.whl", f"woof_data-{VERSION}.tar.gz"],
+        "recast-woof-data": [f"woof_data-{DATA_VERSION}-py3-none-any.whl", f"woof_data-{DATA_VERSION}.tar.gz"],
         "gpuwm-kernels": [f"gpuwm_kernels-{VERSION}-py3-none-any.whl", f"gpuwm_kernels-{VERSION}.tar.gz"],
         "gpuwm-kernels-startup": [f"gpuwm_kernels_startup-{VERSION}-py3-none-any.whl",
                                   f"gpuwm_kernels_startup-{VERSION}.tar.gz"],
-        "woof": [f"gpuwm-{VERSION}-py3-none-any.whl", f"gpuwm-{VERSION}-py3-none-manylinux_2_28_x86_64.whl",
-                  f"gpuwm-{VERSION}-py3-none-win_amd64.whl", f"gpuwm-{VERSION}.tar.gz"],
+        "recast-woof-rda": [f"recast_woof_rda-{VERSION}-py3-none-any.whl",
+                         f"recast_woof_rda-{VERSION}-py3-none-manylinux_2_28_x86_64.whl",
+                         f"recast_woof_rda-{VERSION}-py3-none-win_amd64.whl"],
+        "woof": [f"gpuwm-{VERSION}-py3-none-any.whl"],
     }
     dists = tmp_path / "dists"
     dists.mkdir()
@@ -315,13 +336,14 @@ def controller_case(publication, monkeypatch, tmp_path):
             pypi[project].append({"filename": name, "bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest()})
     captured = {"commit": COMMIT, "manifest_sha256": MANIFEST_SHA, "repository": "example-org/example-repo",
                 "tag": "v" + VERSION, "release_id": 42, "prerelease": False}
-    proven = {"captured": captured, "plan": {"version": VERSION, "pypi": pypi}}
+    versions = {project: DATA_VERSION if project == "recast-woof-data" else VERSION for project in pypi}
+    proven = {"captured": captured, "plan": {"version": VERSION, "versions": versions, "pypi": pypi}}
     monkeypatch.setattr(publication, "proof", lambda path: deepcopy(proven))
     events = []
     state = {"draft": True, "indexes": {project: (404, None) for project in pypi}}
 
     def fetch(project, version, timeout=30):
-        assert version == VERSION
+        assert version == versions[project]
         events.append(("index", project))
         return deepcopy(state["indexes"][project])
 
@@ -354,7 +376,7 @@ def controller_case(publication, monkeypatch, tmp_path):
 
 
 def payload(project, rows):
-    return {"info": {"name": project, "version": VERSION}, "urls": [
+    return {"info": {"name": project, "version": DATA_VERSION if project == "recast-woof-data" else VERSION}, "urls": [
         {"filename": row["filename"], "size": row["bytes"], "digests": {"sha256": row["sha256"]}}
         for row in rows]}
 
@@ -363,7 +385,8 @@ def test_draft_promotion_checks_both_indexes_before_the_only_write(publication, 
     case = controller_case
     publication.promote(case.args)
     assert case.events == [("index", "recast-woof-data"), ("index", "gpuwm-kernels"),
-                           ("index", "gpuwm-kernels-startup"), ("index", "woof"), ("remote", False),
+                           ("index", "gpuwm-kernels-startup"), ("index", "recast-woof-rda"), ("index", "woof"),
+                           ("remote", False),
                            ("patch", "/releases/42"), ("remote", True)]
     assert publication.read_json(case.args.out)["public_before_pypi"] is True
 
@@ -376,7 +399,7 @@ def test_an_already_public_retry_makes_no_github_write(publication, controller_c
     assert publication.read_json(case.args.out)["status"] == "PASS"
 
 
-@pytest.mark.parametrize("project", ["recast-woof-data", "gpuwm-kernels", "gpuwm-kernels-startup", "woof"])
+@pytest.mark.parametrize("project", ["recast-woof-data", "gpuwm-kernels", "gpuwm-kernels-startup", "recast-woof-rda", "woof"])
 def test_a_pypi_collision_prevents_github_promotion(publication, controller_case, project):
     case = controller_case
     collision = payload(project, case.proven["plan"]["pypi"][project])
@@ -414,14 +437,28 @@ def test_stage_rechecks_every_local_file_before_copying_any(publication, control
 
 def test_partial_index_retry_stages_only_missing_exact_bytes(publication, controller_case):
     case = controller_case
-    rows = case.proven["plan"]["pypi"]["woof"]
+    rows = case.proven["plan"]["pypi"]["recast-woof-rda"]
     native = [row for row in rows if row["filename"].endswith(("manylinux_2_28_x86_64.whl", "win_amd64.whl"))]
-    case.state["indexes"]["woof"] = (200, payload("woof", native[:1]))
-    args = SimpleNamespace(proof=case.args.proof, dists=case.dists, project="woof", phase="native", out=case.args.out)
+    case.state["indexes"]["recast-woof-rda"] = (200, payload("recast-woof-rda", native[:1]))
+    args = SimpleNamespace(proof=case.args.proof, dists=case.dists, project="recast-woof-rda", phase="native", out=case.args.out)
     publication.stage_missing(args)
     assert [path.name for path in args.out.iterdir()] == [native[1]["filename"]]
     assert (args.out / native[1]["filename"]).read_bytes() == (case.dists / native[1]["filename"]).read_bytes()
     assert case.events[-1] == ("outputs", {"upload_required": "true", "missing_count": "1"})
+
+
+def test_data_published_with_an_earlier_release_is_read_and_not_uploaded_again(publication, controller_case):
+    """A release whose tables did not change pins data that is on the index; its 188 MiB stay where they are."""
+    case = controller_case
+    rows = case.proven["plan"]["pypi"]["recast-woof-data"]
+    assert all(DATA_VERSION in row["filename"] for row in rows) and DATA_VERSION != VERSION
+    case.state["indexes"]["recast-woof-data"] = (200, payload("recast-woof-data", rows))
+    publication.promote(case.args)
+    args = SimpleNamespace(proof=case.args.proof, dists=case.dists, project="recast-woof-data", phase="all",
+                           out=case.args.out.parent / "upload")
+    publication.stage_missing(args)
+    assert not list(args.out.iterdir())
+    assert case.events[-1] == ("outputs", {"upload_required": "false", "missing_count": "0"})
 
 
 def test_complete_index_retry_does_not_upload_again(publication, controller_case):

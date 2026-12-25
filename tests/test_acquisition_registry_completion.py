@@ -161,14 +161,22 @@ def test_eda_default_provider_is_explicit_in_authored_intent(tmp_path):
     assert hints["retrieve"] is True
 
 
-def test_eda_manual_retrieval_refusal_agrees_at_both_doors(tmp_path):
+def test_eda_without_retrieve_is_admitted_alike_at_both_doors(tmp_path):
+    """An EDA member needs no retrieve = true at either door.
+
+    Since 2fb0658f3f every ERA5 fetch downloads, and a CDS member is checked
+    natively as it lands, so the command line stopped asking for --retrieve.
+    The [fetch] table kept refusing an EDA member without retrieve = true for a
+    check that runs anyway; both doors now admit it, and the command line goes
+    on to its next question (the area) before anything is written.
+    """
     hints = {"source": "era5", "cycle": "2026-07-29T00", "hours": 6,
              "cadence": 3, "member": 0, "era5_product": "ensemble_members"}
-    with pytest.raises(ValueError, match="native member verification"):
-        fetch.validate_fetch_hints(hints, source="intent.toml")
+    fetch.validate_fetch_hints(hints, source="intent.toml")
     argv = runplan._fetch_arguments_from_hints(hints, out=tmp_path / "download")
+    assert "--retrieve" not in argv
     args = cli.build_parser().parse_args(["fetch", *argv])
-    with pytest.raises(ValueError, match="native member verification"):
+    with pytest.raises(ValueError, match="requires --area or --point"):
         fetch.fetch_main(args)
     assert not (tmp_path / "download").exists()
 
@@ -207,6 +215,10 @@ def test_staged_chain_verifies_and_consumes_the_selected_member_tree(tmp_path, m
                "unbound_supplement_roles": []}
     (download / fetch_routes.PREP_ARGUMENTS_NAME).write_text(json.dumps(handoff))
     monkeypatch.setattr(runplan, "_run_fetch", lambda *args, **kwargs: {})
+    # The chain stages this run's geography first (99637fb89c); these inputs are a
+    # stand-in with no domain to fetch tiles for, so the geography is taken as present.
+    from woof import go_cli
+    monkeypatch.setattr(go_cli, "geography_refusal", lambda *a, **k: None)
     calls = []
     def select(document):
         calls.append("select")

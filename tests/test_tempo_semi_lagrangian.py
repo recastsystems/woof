@@ -131,7 +131,8 @@ def _run(rt, host, dt, calls, semi):
 
 def _budget(host, out, precip):
     host = {k: v.astype(np.float32).astype(np.float64) for k, v in host.items()}
-    rho = EPS * out["p"] / (RD * out["t"] * (out["qv"] + EPS))
+    # The layer's dry air as the state handed in has it, with the model's gas constants: no microphysics call changes it.
+    rho = host["p"] / (287.0 * host["t"] * (1.0 + host["qv"] * 461.6 / 287.0))
     water = lambda s: (s["qv"] + s["qc"] + s["qr"] + s["qi"] + s["qs"] + s["qg"])
     lost = ((water(host) - water(out)) * rho * host["dz"]).sum(axis=0).reshape(-1)
     condensate = ((host["qc"] + host["qr"] + host["qi"] + host["qs"] + host["qg"]) * rho * host["dz"]

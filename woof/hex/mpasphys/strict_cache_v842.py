@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import uuid
 
+from ..cuda_backend.aot import compiled_text, included_text
 from ..cuda_backend.compile_contract import (NvrtcCompileCapture,
     compile_platform_binding, canonical_sha256)
 
@@ -30,8 +31,11 @@ def compile_image(source, *, options, arch=None, cache_dir=None):
     from cupy.cuda import compiler
     device = cp.cuda.runtime.getDevice()
     arch = arch or _compilation_target(device, xp=cp)
-    source_hash = hashlib.sha256(source.encode('utf-8')).hexdigest()
-    identity = dict(schema=1, source_sha256=source_hash, options=list(options),
+    # The text the engine compiles, not the text asked for: a repair the engine makes on the way (aot.compiled_text) has to
+    # reach a machine that already holds the older image. Schema 1 named the text asked for.
+    text = compiled_text(source, options)
+    source_hash = hashlib.sha256(text.encode('utf-8')).hexdigest()
+    identity = dict(schema=2, source_sha256=source_hash, included=included_text(text, options), options=list(options),
                     arch=str(arch), platform=_platform(device))
     key = canonical_sha256(identity)
     root = Path(cache_dir or os.environ.get('CUPY_CACHE_DIR') or compiler.get_cache_dir()) / 'mpas-strict-v842'

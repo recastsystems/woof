@@ -84,8 +84,14 @@
 //! for every surface.
 //!
 //! `colormaps.levels` maps product names to explicit, strictly increasing
-//! physical boundaries in displayed units. It preserves the palette and leaves
-//! unnamed products unchanged. Use it for a common range across a sequence.
+//! physical boundaries. It preserves the palette and leaves unnamed products
+//! unchanged. Use it for a common range across a sequence.
+//!
+//! `colormaps.units` says what units the numbers of `levels`, `ranges` and
+//! ladder files are in where a product has two: `"us"` (inches, degrees F; the
+//! default) or `"metric"` (mm, cm of snow, degrees C).  A map drawn in the
+//! other unit gets the same steps converted.  A theme that names no units and
+//! has steps converted is told so in one warning line a render.
 //!
 //! `colormaps.ranges` maps product names to a fixed bar, `[low, high]` or
 //! `[low, high, step]`, and `colormaps.ladders` to a colour ladder, a
@@ -125,11 +131,12 @@
 //! tropical cyclone run's maps with.  It is composed from the two tables,
 //! not written out a third time.
 
+use crate::map_units::{MapUnits, StepUnits, steps_on_map};
 use crate::color::Rgba;
 use crate::request::{Color, ColorScale, DiscreteColorScale};
 use crate::request::ProductKey;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -374,11 +381,15 @@ pub struct ColormapSpec {
     pub diverging: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub products: BTreeMap<String, Vec<String>>,
-    /// Explicit physical colour boundaries, in the product's displayed units.
+    /// The units of the numbers in `levels`, `ranges` and `ladders` where a product is drawn in two: `us` (the
+    /// default) or `metric` (`crate::map_units`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<String>,
+    /// Explicit physical colour boundaries, in `units`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub levels: BTreeMap<String, Vec<f64>>,
-    /// A fixed bar per product: `[low, high]` or `[low, high, step]`, in the
-    /// product's displayed units (`crate::ladder`).
+    /// A fixed bar per product: `[low, high]` or `[low, high, step]`, in
+    /// `units` (`crate::ladder`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ranges: BTreeMap<String, Vec<f64>>,
     /// A colour ladder per product: a built-in name (`nws-reflectivity`) or a
@@ -776,6 +787,13 @@ pub struct RenderTheme {
     pub diverging: Vec<Rgba>,
     pub products: BTreeMap<String, Vec<Rgba>>,
     pub levels: BTreeMap<String, Vec<f64>>,
+    /// The units `levels`, `ranges` and `ladders` are written in (`colormaps.units`).
+    pub step_units: StepUnits,
+    /// Whether the theme names those units, or they are the default.
+    pub step_units_named: bool,
+    /// The ranges and ladders set on the command line, which are in the units the map shows.
+    pub shown_ranges: BTreeSet<String>,
+    pub shown_ladders: BTreeSet<String>,
     /// `colormaps.ranges` (or `rw_wrfbatch --range`): a fixed bar per product.
     pub ranges: BTreeMap<String, crate::ladder::ValueRange>,
     /// `colormaps.ladders` (or `rw_wrfbatch --ladder`): a colour ladder per product.
@@ -957,6 +975,7 @@ impl RenderTheme {
                 ],
                 products: BTreeMap::new(),
                 levels: BTreeMap::new(),
+                units: None,
                 ranges: BTreeMap::new(),
                 ladders: BTreeMap::new(),
             }),
@@ -1153,6 +1172,11 @@ impl RenderTheme {
                 return Err(format!("colormaps.levels.{slug}: need 2..4096 finite, strictly increasing boundaries"));
             }
         }
+        let step_units = match colormaps.units.as_deref() {
+            None | Some("us") => StepUnits::Us,
+            Some("metric") => StepUnits::Metric,
+            Some(other) => return Err(format!("colormaps.units: {other:?} is not \"us\" or \"metric\"")),
+        };
         let mut ranges = BTreeMap::new();
         for (slug, values) in &colormaps.ranges {
             let range = crate::ladder::ValueRange::from_values(values)
@@ -1282,6 +1306,10 @@ impl RenderTheme {
             diverging,
             products,
             levels: colormaps.levels.clone(),
+            step_units,
+            step_units_named: colormaps.units.is_some(),
+            shown_ranges: BTreeSet::new(),
+            shown_ladders: BTreeSet::new(),
             ranges,
             ladders,
             contours,
@@ -1361,11 +1389,13 @@ impl RenderTheme {
     }
 
     /// The product override for `product`, resampled onto `scale`'s own
-    /// levels, or `None` when the theme names no override for it.
+    /// levels, or `None` when the theme names no override for it.  `scale` is
+    /// in the units of `map`; the theme's own steps are converted to them.
     pub fn product_scale_override(
         &self,
         product: &ProductKey,
         scale: &ColorScale,
+        map: Option<MapUnits>,
     ) -> Option<ColorScale> {
         let ProductKey::Named(name) = product;
         // A user's range or ladder outranks the theme's own colours for the
@@ -1373,10 +1403,19 @@ impl RenderTheme {
         let range = self.ranges.get(name);
         let ladder = self.ladders.get(name);
         if range.is_some() || ladder.is_some() {
+            let written = |shown: &BTreeSet<String>| {
+                if shown.contains(name) { StepUnits::Shown } else { self.step_units }
+            };
+            // A ladder spread over a range lends its colours alone.
+            match (range, ladder) {
+                (Some(_), _) => self.say_steps_are_converted(written(&self.shown_ranges), map),
+                _ => self.say_steps_are_converted(written(&self.shown_ladders), map),
+            }
             return Some(ColorScale::Discrete(crate::ladder::apply_override(
                 &scale.resolved_discrete(),
-                range,
-                ladder,
+                range.map(|range| (range, written(&self.shown_ranges))),
+                ladder.map(|ladder| (ladder, written(&self.shown_ladders))),
+                map,
             )));
         }
         let anchors = self.products.get(name);
@@ -1386,7 +1425,8 @@ impl RenderTheme {
         }
         let mut discrete = scale.resolved_discrete();
         if let Some(levels) = levels {
-            discrete.levels = levels.clone();
+            self.say_steps_are_converted(self.step_units, map);
+            discrete.levels = steps_on_map(levels.clone(), self.step_units, map);
         }
         match (anchors, levels) {
             // Both named: one colour per band of the theme's own levels, so a
@@ -1403,6 +1443,28 @@ impl RenderTheme {
         Some(ColorScale::Discrete(discrete))
     }
 
+    /// One warning a render when steps of a theme that names no units are converted for a metric map.
+    ///
+    /// THE BREAKAGE THIS PREVENTS: metric maps were drawn before themes had units, so a theme written in mm for them was
+    /// right, and would be 25 times too large from here on with nothing said.
+    fn say_steps_are_converted(&self, written: StepUnits, map: Option<MapUnits>) {
+        if self.step_units_named || written != StepUnits::Us || !map.is_some_and(|map| map.metric) {
+            return;
+        }
+        let name = match &self.source {
+            Some(path) => format!("'{}' ({})", self.name, path.display()),
+            None => format!("'{}'", self.name),
+        };
+        crate::advisory::advise_once(
+            "theme-steps-read-as-us",
+            format!(
+                "warning: theme {name} names no units, so its colour steps were read as US units (inches, degrees F) \
+                 and converted for this map; if they are in mm, cm or degrees C already, add \"units\": \"metric\" to its \
+                 \"colormaps\""
+            ),
+        );
+    }
+
     /// True when the theme names both band edges and band colours for
     /// `product`: its scale is drawn as listed bands, not a smooth ramp.
     pub fn product_has_banded_scale(&self, product: &ProductKey) -> bool {
@@ -1411,14 +1473,16 @@ impl RenderTheme {
             || (self.products.contains_key(name) && self.levels.contains_key(name))
     }
 
-    /// Set a fixed bar for `product` (`rw_wrfbatch --range`).
+    /// Set a fixed bar for `product` in the units its map shows (`rw_wrfbatch --range`).
     pub fn set_range(&mut self, product: &str, range: crate::ladder::ValueRange) {
         self.ranges.insert(product.to_string(), range);
+        self.shown_ranges.insert(product.to_string());
     }
 
-    /// Set a colour ladder for `product` (`rw_wrfbatch --ladder`).
+    /// Set a colour ladder for `product` in the units its map shows (`rw_wrfbatch --ladder`).
     pub fn set_ladder(&mut self, product: &str, ladder: crate::ladder::ColorLadder) {
         self.ladders.insert(product.to_string(), ladder);
+        self.shown_ladders.insert(product.to_string());
     }
 
     /// Every product name a colour override (range, ladder, colours or
@@ -1446,11 +1510,17 @@ impl RenderTheme {
         if name == alias {
             return;
         }
-        if let Some(value) = self.ranges.get(name).copied() {
-            self.ranges.entry(alias.to_string()).or_insert(value);
+        if let (Some(value), false) = (self.ranges.get(name).copied(), self.ranges.contains_key(alias)) {
+            self.ranges.insert(alias.to_string(), value);
+            if self.shown_ranges.contains(name) {
+                self.shown_ranges.insert(alias.to_string());
+            }
         }
-        if let Some(value) = self.ladders.get(name).cloned() {
-            self.ladders.entry(alias.to_string()).or_insert(value);
+        if let (Some(value), false) = (self.ladders.get(name).cloned(), self.ladders.contains_key(alias)) {
+            self.ladders.insert(alias.to_string(), value);
+            if self.shown_ladders.contains(name) {
+                self.shown_ladders.insert(alias.to_string());
+            }
         }
         if !self.products.contains_key(alias) && !self.levels.contains_key(alias) {
             if let Some(value) = self.products.get(name).cloned() {
@@ -1990,7 +2060,7 @@ mod tests {
             mask_below: None,
         });
         let overridden = theme
-            .product_scale_override(&ProductKey::named("probe"), &scale)
+            .product_scale_override(&ProductKey::named("probe"), &scale, None)
             .expect("named product is overridden");
         let discrete = overridden.resolved_discrete();
         assert_eq!(discrete.levels.len(), 5);
@@ -1998,7 +2068,7 @@ mod tests {
         assert_eq!(discrete.colors[3], Color::rgba(255, 255, 255, 255));
         assert!(
             theme
-                .product_scale_override(&ProductKey::named("other"), &scale)
+                .product_scale_override(&ProductKey::named("other"), &scale, None)
                 .is_none()
         );
     }
@@ -2062,6 +2132,56 @@ pub fn aerosol_sequential_scale(aod: bool) -> DiscreteColorScale {
 #[cfg(test)]
 mod explicit_level_tests {
     use super::*;
+    use crate::map_units::UnitPair;
+
+    /// THE BREAKAGE THIS PREVENTS: a theme's inch steps were the steps of a map in millimetres (`crate::map_units`).
+    #[test]
+    fn a_themes_steps_are_in_its_own_units_and_a_command_lines_in_the_maps() {
+        let theme = |json: &str| RenderThemeFile::from_json(json).and_then(|file| RenderTheme::from_file_spec(&file, None));
+        let scale = ColorScale::Discrete(DiscreteColorScale {
+            levels: vec![0.25, 25.0, 250.0], colors: vec![Color::BLACK, Color::WHITE],
+            extend: crate::request::ExtendMode::Max, mask_below: Some(0.25),
+        });
+        let rain = ProductKey::named("rain");
+        let drawn = |theme: &RenderTheme, metric: bool| {
+            let map = Some(MapUnits { pair: UnitPair::InchMillimetre, metric });
+            theme.product_scale_override(&rain, &scale, map).unwrap().resolved_discrete()
+        };
+        let inches = theme(r#"{"colormaps":{"levels":{"rain":[0.01,1,8]}}}"#).unwrap();
+        assert_eq!(drawn(&inches, false).levels, [0.01, 1.0, 8.0]);
+        assert_eq!(drawn(&inches, true).levels, [0.25, 25.0, 200.0]);
+        assert_eq!(drawn(&inches, true).colors, drawn(&inches, false).colors);
+        let metric = theme(r#"{"colormaps":{"units":"metric","levels":{"rain":[0.25,25,200]}}}"#).unwrap();
+        assert_eq!(drawn(&metric, true).levels, [0.25, 25.0, 200.0]);
+        assert_eq!(drawn(&metric, false).levels, [0.01, 1.0, 8.0]);
+        assert!(theme(r#"{"colormaps":{"units":"mm"}}"#).unwrap_err().contains("colormaps.units"));
+
+        // One line says a theme without units was converted, and what to write if it was metric.
+        let said = |theme: &RenderTheme, metric: bool| {
+            crate::advisory::hold(|| drawn(theme, metric)).1.into_iter().map(|said| said.line).collect::<Vec<_>>()
+        };
+        let line = said(&inches, true);
+        assert_eq!(line.len(), 1, "{line:?}");
+        assert!(line[0].starts_with("warning: theme '") && line[0].contains(r#"add "units": "metric""#), "{line:?}");
+        assert!(said(&inches, false).is_empty());
+        assert!(said(&metric, true).is_empty());
+        let named = theme(r#"{"colormaps":{"units":"us","levels":{"rain":[0.01,1,8]}}}"#).unwrap();
+        assert_eq!(drawn(&named, true).levels, [0.25, 25.0, 200.0]);
+        assert!(said(&named, true).is_empty());
+
+        let mut ranged = theme(r#"{"colormaps":{"ranges":{"rain":[0,4,2]}}}"#).unwrap();
+        assert_eq!(said(&ranged, true).len(), 1);
+        assert_eq!(drawn(&ranged, true).levels, [0.0, 50.0, 100.0]);
+        ranged.set_range("rain", crate::ladder::ValueRange::parse("0:40:20").unwrap());
+        assert_eq!(drawn(&ranged, true).levels, [0.0, 20.0, 40.0]);
+        assert!(said(&ranged, true).is_empty());
+        // A command line's range keeps its units under the field name it is joined to.
+        let mut named = RenderTheme::default_theme();
+        named.set_range("total_rain", crate::ladder::ValueRange::parse("0:40:20").unwrap());
+        named.alias_scale_overrides("total_rain", "rain");
+        assert_eq!(drawn(&named, true).levels, [0.0, 20.0, 40.0]);
+    }
+
     #[test]
     fn levels_are_opt_in_and_leave_other_products_untouched() {
         let spec = RenderThemeFile::from_json(r#"{"colormaps":{"levels":{"wind":[0,40,80,120,160]}}}"#).unwrap();
@@ -2070,11 +2190,11 @@ mod explicit_level_tests {
             levels: vec![0., 30., 60.], colors: vec![Color::BLACK, Color::WHITE],
             extend: crate::request::ExtendMode::Max, mask_below: None,
         });
-        let changed = theme.product_scale_override(&ProductKey::named("wind"), &original).unwrap().resolved_discrete();
+        let changed = theme.product_scale_override(&ProductKey::named("wind"), &original, None).unwrap().resolved_discrete();
         assert_eq!(changed.levels, vec![0.,40.,80.,120.,160.]);
         assert_eq!(changed.colors, original.resolved_discrete().colors);
-        assert!(theme.product_scale_override(&ProductKey::named("rain"), &original).is_none());
-        assert!(RenderTheme::default_theme().product_scale_override(&ProductKey::named("wind"), &original).is_none());
+        assert!(theme.product_scale_override(&ProductKey::named("rain"), &original, None).is_none());
+        assert!(RenderTheme::default_theme().product_scale_override(&ProductKey::named("wind"), &original, None).is_none());
         assert!(!theme.is_default());
     }
     #[test]

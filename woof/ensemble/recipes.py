@@ -13,7 +13,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from woof.ensemble.seeds import member_seed
+from woof.ensemble.seeds import member_seed, variant_seed
 
 CONTRACT = "gpuwm-ensemble-source-recipe.v1"
 RECIPE_KINDS = ("wofs", "input-ensemble", "recentered", "time-lagged", "multi-model", "surface-state", "member-roster", "control")
@@ -349,7 +349,10 @@ def build_recipe(*, source: str, cycle: datetime, start: datetime, end: datetime
     member_seed(base_seed, 0)
     base = SourceTrajectory(source, cycle, member)
     start, end = _utc(start), _utc(end, whole_hour=kind != "wofs")
-    base.window(start, end, native_bracketing=True)
+    if not (kind == "member-roster" and trajectories):
+        # Such a roster runs its own list, each entry checked below, and no member takes the config's own run: members
+        # started six hours earlier with GFS edges were refused past 42 hours because HRRR stops at f48.
+        base.window(start, end, native_bracketing=True)
     adapter = get_source_adapter(base.source)
     if kind == "auto":
         if count == 1:
@@ -447,7 +450,7 @@ def build_recipe(*, source: str, cycle: datetime, start: datetime, end: datetime
     for item in (*selected, *population):
         item.window(start, end, native_bracketing=True)
     return SourceRecipe(kind, base, start, end,
-                        tuple(RecipeMember(index, member_seed(base_seed, index), item)
+                        tuple(RecipeMember(index, variant_seed(base_seed, index, variants), item)
                               for index, item in enumerate(selected)), population,
                          perturbation=surface, member_variants=variants)
 

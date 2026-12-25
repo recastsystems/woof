@@ -79,13 +79,84 @@ int pd_periodic(int index, int extent)
 #endif
 }
 
+#if GPUWM_WENO_SCALAR
+// WRF 4.7.1 advect_scalar_weno and advect_scalar_wenopd (moist_adv_opt and
+// scalar_adv_opt 3 and 4, and theta on the last RK stage whenever either is
+// 3 or 4): REAL stencil and smoothness expressions, DOUBLE PRECISION
+// nonlinear weights g_k/(eps + beta_k)^2 with eps = 1.0d-40.  The exact-C
+// build keeps WRF's binary64 weights and three divisions.  The default build
+// is binary32 throughout, because a default run compiles every kernel in
+// binary32 (gpuwm.fp32), and there eps = 1e-40 is a subnormal that flushes
+// to zero: the binary64 form, rewritten, gave 0/0 on a flat stencil and on
+// any mixing ratio whose squared smoothness underflowed (a real 3 km case
+// went non-finite in its first step).  It forms the weights relative to the
+// smoothest stencil, r_k = beta_min/beta_k in (0, 1], so nothing overflows
+// or underflows; stencils whose smoothness is zero take their linear
+// weights alone, the eps = 1e-40 limit.  Its quotients are correctly
+// rounded, as every quotient of a plain run is.  The upwind side is WRF's
+// vel*sign(1,time_step) >= 0 (horizontal faces) and -vel*sign(1,time_step)
+// >= 0 (vertical faces); the backward tier flips it (gpuwm.core.kernels
+// TIME_REVERSED_UPWIND_EDITS).  Mirrors advection.cu weno_scalar (WRF advect_scalar_wenopd's fluxes).
+__device__ __forceinline__
+real pd_weno_scalar(real qm3, real qm2, real qm1, real q0, real qp1,
+                 real qp2, real vel, bool vertical)
+{
+    bool from_left = vertical ? -vel >= 0.0f : vel >= 0.0f;
+    real a = from_left ? qm3 : qp2;
+    real b = from_left ? qm2 : qp1;
+    real c = from_left ? qm1 : q0;
+    real d = from_left ? q0 : qm1;
+    real e = from_left ? qp1 : qm2;
+#if GPUWM_WRF_EXACT_C_ADVECTION
+    real f0 = 0.3333333432674408f*a - 1.1666666269302368f*b
+            + 1.8333333730697632f*c;
+    real f1 = -0.1666666716337204f*b + 0.8333333134651184f*c
+            + 0.3333333432674408f*d;
+    real f2 = 0.3333333432674408f*c + 0.8333333134651184f*d
+            - 0.1666666716337204f*e;
+    real x0=a-2.0f*b+c, y0=a-4.0f*b+3.0f*c;
+    real x1=b-2.0f*c+d, y1=b-d;
+    real x2=c-2.0f*d+e, y2=e-4.0f*d+3.0f*c;
+    real beta0=1.0833333730697632f*(x0*x0)+0.25f*(y0*y0);
+    real beta1=1.0833333730697632f*(x1*x1)+0.25f*(y1*y1);
+    real beta2=1.0833333730697632f*(x2*x2)+0.25f*(y2*y2);
+    double t0=1.0e-40+(double)beta0, t1=1.0e-40+(double)beta1,
+           t2=1.0e-40+(double)beta2;
+    double w0=0.1/(t0*t0), w1=0.6/(t1*t1), w2=0.3/(t2*t2);
+    return (real)((double)vel*(w0*(double)f0+w1*(double)f1+w2*(double)f2)
+                  /(w0+w1+w2));
+#else
+    // In differences from the upwind cell c: a uniform stencil gives exactly c, and the quotients act on the
+    // difference alone.  The smoothest stencil's ratio is 1 without a division, a beta_min of zero included.
+    real da = a - c, db = b - c, dd = d - c, de = e - c;
+    real x0 = da - 2.0f*db, y0 = da - 4.0f*db;
+    real x1 = db + dd, y1 = db - dd;
+    real x2 = de - 2.0f*dd, y2 = de - 4.0f*dd;
+    real beta0 = 1.0833333730697632f*(x0*x0) + 0.25f*(y0*y0);
+    real beta1 = 1.0833333730697632f*(x1*x1) + 0.25f*(y1*y1);
+    real beta2 = 1.0833333730697632f*(x2*x2) + 0.25f*(y2*y2);
+    real low = fminf(fminf(beta0, beta1), beta2);
+    real r0 = beta0 > low ? __fdiv_rn(low, beta0) : 1.0f;
+    real r1 = beta1 > low ? __fdiv_rn(low, beta1) : 1.0f;
+    real r2 = beta2 > low ? __fdiv_rn(low, beta2) : 1.0f;
+    real w0 = 0.1f*(r0*r0), w1 = 0.6f*(r1*r1), w2 = 0.3f*(r2*r2);
+    real part = w0*(0.3333333432674408f*da - 1.1666666269302368f*db)
+              + w1*(0.3333333432674408f*dd - 0.1666666716337204f*db)
+              + w2*(0.8333333134651184f*dd - 0.1666666716337204f*de);
+    return vel*(c + __fdiv_rn(part, w0 + w1 + w2));
+#endif
+}
+#endif
+
 // --- flux operators, duplicated from advection.cu (modules compile
 // --- standalone); any change must be made in both files and the mirrors.
 __device__ __forceinline__
 real pd_flux5(real qm3, real qm2, real qm1, real q0, real qp1, real qp2,
               real vel)
 {
-#if GPUWM_HORDER == 2
+#if GPUWM_WENO_SCALAR
+    return pd_weno_scalar(qm3,qm2,qm1,q0,qp1,qp2,vel,false);
+#elif GPUWM_HORDER == 2
     return 0.5f*vel*(q0+qm1);
 #elif GPUWM_HORDER == 3
     real center=0.5833333134651184f*(q0+qm1)-0.0833333358168602f*(qp1+qm2);
@@ -133,6 +204,9 @@ __device__ __forceinline__
 real pd_flux5v(real qm3, real qm2, real qm1, real q0, real qp1, real qp2,
                real vel)
 {
+#if GPUWM_WENO_SCALAR
+    return pd_weno_scalar(qm3,qm2,qm1,q0,qp1,qp2,vel,true);
+#endif
 #if GPUWM_WRF_EXACT_C_ADVECTION
     real center = 0.6166666746139526f * (q0 + qm1)
                 - 0.13333334028720856f * (qp1 + qm2)

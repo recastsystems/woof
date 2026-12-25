@@ -50,6 +50,8 @@ CON_RV = 461.50
 CON_FVIRT = CON_RV / CON_RD - 1.0
 CON_HVAP = 2.5000e6
 RHO_FW = 1000.0
+#: heat the sea spends to melt a kilogram of snow, graupel or hail falling into it (J kg-1)
+CON_HFUS = 3.3358e5
 KELVIN = 273.15
 INSTALL = "pip install 'gpuwm-hex[ocean]' in an environment of its own (ArWen Global's ocean cannot share an environment with recast-woof)"
 #: what each option means; the door writes them as one JSON object in ENV
@@ -591,7 +593,8 @@ def extract_gfs_v17_step_fluxes(
       * ``acc_q_sw``  (J m-2): downward absorbed shortwave into ocean (> 0 warms ocean).
       * ``acc_q_ns``  (J m-2): downward net non-solar heat into ocean:
         ``semis_w * (dlw - sigma * tsfc_w^4) - sh_wat - lh_wat`` (includes reflected LW
-        ``(1 - semis_w) * dlw`` matching ``dcyc2t3`` and Noah-MP/MPAS-PWP).
+        ``(1 - semis_w) * dlw`` matching ``dcyc2t3`` and Noah-MP/MPAS-PWP), less the heat that melts the snow
+        falling on open water.
       * ``acc_taux``, ``acc_tauy`` (N m-2 s): geographic (east, north) wind stress ON ocean
         along relative wind ``(u1 - usfco, v1 - vsfco)`` when ocean currents are in ``gf``.
       * ``acc_fw``    (kg m-2): net freshwater INTO ocean ``open_frac * (precip - evap * dt) + routed_runoff``.
@@ -674,8 +677,10 @@ def extract_gfs_v17_step_fluxes(
         sr_raw = _gfs_pool_get(gf, "flag_for_precipitation_type")
     srflag = xp.clip(_clean_flux(sr_raw, xp), 0.0, 1.0) if sr_raw is not None else xp.zeros_like(precip)
     snowfall_rate = (precip / dt) * srflag
+    melt = CON_HFUS * snowfall_rate                  # W m-2 out of the open water the snow falls on
+    q_ns_wat = q_ns_wat - melt
 
-    heat_gross = open_frac * (xp.abs(q_sw_wat) + xp.abs(lw_net_wat) + xp.abs(sh_wat) + xp.abs(lh_wat)) * dt
+    heat_gross = open_frac * (xp.abs(q_sw_wat) + xp.abs(lw_net_wat) + xp.abs(sh_wat) + xp.abs(lh_wat) + melt) * dt
     water_gross = open_frac * (xp.abs(precip) + xp.abs(evap_wat * dt)) + xp.abs(runoff_inc)
 
     return {
@@ -756,7 +761,10 @@ def extract_noahmp_step_fluxes(
 
     q_sl_ice = flat(f["hfx"]) + flat(f["lh"])
     tau_ice = rho * flat(f["ust"]) ** 2
-    heat_gross = open_frac * (xp.abs(q_sw) + xp.abs(lw_net) + xp.abs(hfx_w) + xp.abs(lh_w)) * dt
+    frozen = precip * xp.clip(flat(f["sr"]), 0.0, 1.0) if f.get("sr") is not None else xp.zeros_like(precip)
+    melt = CON_HFUS * frozen / dt                    # W m-2 out of the open water the snow falls on
+    q_ns = q_ns - melt
+    heat_gross = open_frac * (xp.abs(q_sw) + xp.abs(lw_net) + xp.abs(hfx_w) + xp.abs(lh_w) + melt) * dt
     water_gross = open_frac * (xp.abs(precip) + xp.abs(evap * dt)) + xp.abs(runoff_inc)
 
     return {
@@ -776,7 +784,7 @@ def extract_noahmp_step_fluxes(
         "acc_q_sl_ice": ofrac * q_sl_ice * dt,
         "acc_taux_ice": ofrac * tau_ice * u10 / speed * dt,
         "acc_tauy_ice": ofrac * tau_ice * v10 / speed * dt,
-        "acc_snowfall": xp.zeros_like(precip),
+        "acc_snowfall": ofrac * frozen,
     }
 
 
@@ -799,9 +807,11 @@ def assert_books_close(book: dict, tol: float, *, time_s: float) -> None:
 
 
 def _raw_runoff_increment_gfs(service, gf, dt: float, cp):
-    for key in ("surface_runoff_flux", "subsurface_runoff_flux"):
-        if key in gf:
-            return cp.maximum(_clean_flux(gf[key], cp), 0.0) * float(dt)
+    # Both: the water that drains at the bottom of the soil reaches the sea too (0.7.14 returned the first and dropped it).
+    fluxes = [cp.maximum(_clean_flux(gf[key], cp), 0.0) for key in ("surface_runoff_flux", "subsurface_runoff_flux")
+              if key in gf]
+    if fluxes:
+        return sum(fluxes) * float(dt)
     if "lwe_thickness_of_surface_runoff_amount" in gf:
         cur = cp.maximum(_clean_flux(gf["lwe_thickness_of_surface_runoff_amount"], cp), 0.0) * RHO_FW
         prev = service.owned[PREFIX + "runoff_prev"]
@@ -811,16 +821,23 @@ def _raw_runoff_increment_gfs(service, gf, dt: float, cp):
     return None
 
 
+def runoff_above_highest(total, highest, cp):
+    """What the land's runoff total gives the sea in this step; ``highest`` is moved in place.
+
+    RUC's drainage total also falls, where its soil draws water up, so the sea gets what passes the highest total so far:
+    water that went up and down again is not sent twice."""
+    inc = cp.maximum(total - highest, 0.0)
+    highest[...] = cp.maximum(total, highest)
+    return inc
+
+
 def _raw_runoff_increment_noahmp(service, f, cp):
     if "sfcrunoff" not in f:
         return None
     cur = cp.maximum(_clean_flux(f["sfcrunoff"], cp), 0.0)
     if "udrunoff" in f:
         cur = cur + cp.maximum(_clean_flux(f["udrunoff"], cp), 0.0)
-    prev = service.owned[PREFIX + "runoff_prev"]
-    inc = cp.maximum(cur - prev, 0.0)
-    prev[...] = cur
-    return inc
+    return runoff_above_highest(cur, service.owned[PREFIX + "runoff_prev"], cp)
 
 
 #: The mEVP ice surface temperature (K) the atmosphere's sea ice reads (woof.hex.arwen_seaice, ``ocean.array("ice_temp")``),

@@ -136,7 +136,7 @@ RECEIPT .../conus3km/global-vr-receipt.json
 
 1,959,938 cells in 109.5 s for the whole command (generator 33.7 s, static 68.2 s) on an otherwise
 idle 24-core host, 20 Nov 2026; the smallest edge 0.79 of 3 km, the largest dual-triangle angle 87.0
-degrees. `--global-mesh` prices the forecast too, so it needs `--card`, and `--cards 4` here because
+degrees. `--global-mesh` prices the forecast too, for the card in the computer or the one `--card` names, and `--cards 4` here because
 one 96 GB card cannot hold this mesh's forecast (the plan names the fewest cards that can). A region
 or a zone of any shape is asked for with a mesh row (`--spec ROW.json`); [mesh rows](../mesh-rows.md)
 has the row's words and more measured builds (a 3 km region of 18,320 cells in 32 s).
@@ -151,7 +151,7 @@ icosahedral Goldberg grid at the resolution you ask for and builds the
 matching static in the same run, with no native toolchain anywhere in the
 loop. (This door was not present on the published gpuwm 2.5.2 wheel; it
 arrives with the 2.5.3 bundle, well below the floor this distribution's
-declared `gpuwm>=3.0.14,<4` range requires. The commands below were proven from a `woof` checkout.)
+declared `gpuwm>=3.1.0,<4` range requires. The commands below were proven from a `woof` checkout.)
 
 **See what a card can hold:**
 
@@ -327,26 +327,63 @@ woof fetch-geog --root <WPS_GEOG-root> --list     # what is staged / what would 
 fetch-geog: total 2.01 GiB download, ~27.7 GiB unpacked
 ```
 
+Two of its sets are not the ones NCAR's published static files were made from, so a mesh made here starts from a
+different ground than the same mesh with NCAR's file:
+
+| field | a mesh made here | NCAR's static files | difference |
+|---|---|---|---|
+| deep soil temperature | ERA5's 1990-2019 mean 2 m temperature at sea level | ISLSCP-I | about 2 C warmer over land: mean +1.9 K, 95 % of land cells -0.6 to +4.8 K |
+| soil type | SoilGrids | STATSGO in the United States, FAO elsewhere | other classes in many cells |
+
+ISLSCP-I has no stated licence and the FAO map is not free for every use, so neither is fetched or read unless it is
+named: `rw_mpas_static --soilcat-data STATSGO --soiltemp-data ISLSCP`, or `--deep-soil-temperature islscp-i` on the
+regional commands with an `hrrrv5` or RRFS suite. A forecast prints which sets its mesh was made from in its first
+lines (`START SETTING deep soil temperature from ERA5 ...`). [RRFS starts](../rrfs-init.md) has the numbers by region.
+
 Drop `--list` to actually stage (the proving box's root was staged by this
 command; `--datasets mesh` limits the set to what `woof mesh` needs). The
 soilgrids archive is ~13 GiB unpacked and only the mesh door reads it.
 
-**A known layout trap, stated so you do not lose an afternoon to it:**
-`woof fetch-geog` stages the soilgrids datasets *nested*
-(`WPS_GEOG/soilgrids/soilcomp`, `WPS_GEOG/soilgrids/texture_layer1`, …)
-while `rw_mpas_static` resolves them *flat* (`WPS_GEOG/soilcomp`, …). On a
-tree fetch-geog itself staged, the static build refuses naming five missing
-datasets. The working layout on the proving machine bridges the gap with
-directory junctions (symlinks on Linux) from the root to the nested copies:
+The soilgrids folders need no links: the static builder reads them where `woof fetch-geog` puts them
+(`WPS_GEOG/soilgrids/...`).
 
-```
-WPS_GEOG/soilcomp        -> WPS_GEOG/soilgrids/soilcomp
-WPS_GEOG/texture_layer1  -> WPS_GEOG/soilgrids/texture_layer1
-...and texture_layer2..4, texture_top, texture_bot
-```
+### Where albedo and the drag statistics lie
 
-This disagreement is a recorded cross-tool defect awaiting an engine-side
-fix; until then the bridge above is the supported layout.
+MPAS-A's own static puts three things beside their place, and hex puts them back (since 0.8.0):
+
+| in the static | MPAS-A | hex |
+|---|---|---|
+| ground albedo and largest snow albedo (MODIS, 0.05 degree) | 1.85 km south-east of their place, on every mesh | in place |
+| land cells on a lake shore | a water sample counts as 0.08 % of albedo, so some are nearly black | water samples are left out |
+| drag statistics (standard deviation, asymmetry and height share of the terrain) | taken from a box 0.9 to 1.4 km north and east of the cell | taken around the cell |
+
+It matters on fine meshes. At 3 km the ground albedo was wrong by 0.6 to 0.7 % of the sunlight in the mean over Oklahoma and by 13 %
+at worst, and the terrain's standard deviation by a quarter. At 60 km the drag statistics change by 2 %.
+On the published meshes the place itself matters little (0.1 % of the sunlight in the mean at 120 km, 0.2 at 30), the water samples
+more: with them left out, coastal land is brighter by over 1 % of the sunlight on 9.5 % of the land area at 120 km, 6.6 at 60 and
+4.7 at 30, and the darkest July land cell of the 60 km mesh goes from 5.0 to 7.7 %.
+
+A static in this form says so in the global attribute `rw_mpas_subpixels = "centred"`. A static without it, such as NCAR's
+published files or one from hex 0.7.13, holds MPAS-A's form. A run needs no option: it looks at its start, and when the form
+is not the one its mode reads it makes the other in a few seconds and says so (`ALBEDO  ground and snow albedo put on their MODIS pixels ...`). The start itself is
+not changed.
+
+- A plain run reads the centred form. On the published 240 to 30 km meshes it moves the two albedo fields and keeps MPAS-A's
+  drag statistics.
+- `--physics-mode exact` reads MPAS-A's form; `--physics-correct-skip AL1` does the same in a plain run.
+- `rw_mpas_static --native-subpixels` writes a static in MPAS-A's form, byte for byte what the builder wrote before.
+- Beside 180 degrees the default static reads the land-use and soil data's false water as the land next to it. MPAS-A's form keeps
+  it as stored, and so do the published 240 to 30 km meshes; a start made on one of those leaves the false water out.
+
+### Plants in towns
+
+The satellite's plant cover and leaf area are blank on 64 % of the pixels of towns and 93 % of those of land ice, and MPAS-A counts a
+blank pixel as bare ground. A town cell of a 3 km mesh held 18 % of plants where its known pixels say 47, and its afternoons
+came out 0.5 to 0.9 K too warm. Since 0.8 a static takes the mean of the pixels that hold a value, and says so in the global
+attribute `rw_mpas_blank_plants = "left out"`. The published 240, 120, 60 and 30 km statics are mended as they are read;
+a static an older version built for the 15 or 10 km globe is built again once. `rw_mpas_static --native-subpixels`, and
+`--physics-mode exact` on the global, country and zoom doors, count the blanks as MPAS-A does. More in
+[repairs of the start](../start-corrections.md#the-plant-cover-of-towns).
 
 ## 4.5 What a generated mesh is good for today: the exact boundary
 
@@ -440,8 +477,8 @@ sampled peaks of 28,974 and 29,182 MiB while sharing the cards. An
 independent forecast on the same layout sampled 29,240 and 29,260 MiB.
 The H100 regional ledger estimated 29,308 and 29,306 MiB before margin,
 which was 0.23% and 0.16% above the independent forecast's sampled peaks.
-[Walkthrough samples](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/kentucky-regional-walkthrough.json),
-[independent forecast admission and samples](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/kentucky-regional-r250-current-direct.json)
+[Walkthrough samples](https://github.com/recastsystems/gpuwm-hex/tree/v0.8.0/tree/benchmarks/receipts/kentucky-regional-walkthrough.json),
+[independent forecast admission and samples](https://github.com/recastsystems/gpuwm-hex/tree/v0.8.0/tree/benchmarks/receipts/kentucky-regional-r250-current-direct.json)
 
 On the 603,529-cell Kentucky HRRRv5 case, samples of the forecast processes
 peaked at 56,528 and 56,152 MiB. The revised ledger estimates 56,783 and
@@ -450,7 +487,7 @@ including halos, and adds fixed costs per rank. The forecast assembles
 global history in host memory. The H100 row was fitted to the measured
 two-process HRRRv5 regional cases with 59 levels. The admission receipt
 names the row that applies to your forecast.
-[Kentucky ledger reconciliation](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/kentucky-regional-h100-ledger.json)
+[Kentucky ledger reconciliation](https://github.com/recastsystems/gpuwm-hex/tree/v0.8.0/tree/benchmarks/receipts/kentucky-regional-h100-ledger.json)
 
 **The footprint is not a line in cell count, and you cannot size a mesh with
 a pocket calculator.** It has this shape:

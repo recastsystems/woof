@@ -1,0 +1,506 @@
+{
+ "what": "Exact word pins of the diff_opt=2 metric trajectories (3 steps, km_opt 2 and 4, open and periodic, dry and moist) and of the two legacy checkpoint resumes, from 3.0.20. The 3.0.16 and 2.8.8 pins are kept unchanged as the record of what those releases ran.",
+ "why": "km_opt 2's horizontal eddy coefficient takes WRF's slope factor of diff_opt 2 in its upper bound (module_diffusion_em.F tke_km, 1 + s*s/4), and the stability bound of the horizontal diffusion with it. Every km_opt 4 case is the word it was.",
+ "engine_commit": "e92143abb9",
+ "commit_before": "22090fbcc3",
+ "moved_words_before": 0,
+ "device": "NVIDIA RTX PRO 6000 Blackwell Server Edition (sm_120)",
+ "baseline_sha256": "abff3aba5eefb7724589e09d7cbb29ded0fc95f270ed126a82e5ad7d39ea2ae5",
+ "legacy_sha256": "36ea0579bf84ce5a6c23857c975a067576f1e5ee320bf0177e2cbd79b3937883",
+ "previous_baseline_sha256": "51adf3d0dbad2cc2c2b9405b029d8220e9450362346d43926028dcbd5815fb25",
+ "previous_legacy_sha256": "c97ee7fceee5ebcbaf560323daa25ce627252409f2b4c3c5d94e0229635c3959",
+ "baseline_fields": {
+  "diff2_k2_b0_m0_alt": {
+   "words": 648,
+   "moved": 221,
+   "max_share_of_largest": 2.675666896595642e-07
+  },
+  "diff2_k2_b0_m0_mup": {
+   "words": 108,
+   "moved": 106,
+   "max_share_of_largest": 9.1308207811862e-06
+  },
+  "diff2_k2_b0_m0_p": {
+   "words": 648,
+   "moved": 212,
+   "max_share_of_largest": 5.587583941475326e-07
+  },
+  "diff2_k2_b0_m0_php": {
+   "words": 756,
+   "moved": 539,
+   "max_share_of_largest": 3.295663333475717e-05
+  },
+  "diff2_k2_b0_m0_scratch_smag_kh": {
+   "words": 648,
+   "moved": 3,
+   "max_share_of_largest": 1.8313747086053917e-07
+  },
+  "diff2_k2_b0_m0_scratch_smag_khv": {
+   "words": 648,
+   "moved": 49,
+   "max_share_of_largest": 2.692233161427692e-05
+  },
+  "diff2_k2_b0_m0_scratch_smag_km": {
+   "words": 648,
+   "moved": 3,
+   "max_share_of_largest": 2.0602965000163792e-07
+  },
+  "diff2_k2_b0_m0_scratch_smag_kmv": {
+   "words": 648,
+   "moved": 44,
+   "max_share_of_largest": 2.5687019785793395e-05
+  },
+  "diff2_k2_b0_m0_scratch_smag_mut": {
+   "words": 108,
+   "moved": 1,
+   "max_share_of_largest": 6.542535575364318e-08
+  },
+  "diff2_k2_b0_m0_scratch_smag_rth": {
+   "words": 648,
+   "moved": 446,
+   "max_share_of_largest": 0.0026501874583070876
+  },
+  "diff2_k2_b0_m0_scratch_smag_rtke": {
+   "words": 648,
+   "moved": 180,
+   "max_share_of_largest": 3.694278063094358e-06
+  },
+  "diff2_k2_b0_m0_scratch_smag_ru": {
+   "words": 702,
+   "moved": 526,
+   "max_share_of_largest": 9.102426142459158e-06
+  },
+  "diff2_k2_b0_m0_scratch_smag_rv": {
+   "words": 720,
+   "moved": 432,
+   "max_share_of_largest": 5.729907817786576e-06
+  },
+  "diff2_k2_b0_m0_scratch_smag_rw": {
+   "words": 756,
+   "moved": 540,
+   "max_share_of_largest": 0.01315060399440166
+  },
+  "diff2_k2_b0_m0_scratch_smag_tke_tmp": {
+   "words": 648,
+   "moved": 113,
+   "max_share_of_largest": 4.2814939559576984e-06
+  },
+  "diff2_k2_b0_m0_thp": {
+   "words": 648,
+   "moved": 24,
+   "max_share_of_largest": 0.0004047763610605141
+  },
+  "diff2_k2_b0_m0_tke": {
+   "words": 648,
+   "moved": 34,
+   "max_share_of_largest": 1.8321773210526153e-07
+  },
+  "diff2_k2_b0_m0_u": {
+   "words": 702,
+   "moved": 671,
+   "max_share_of_largest": 2.5980617988780265e-05
+  },
+  "diff2_k2_b0_m0_v": {
+   "words": 720,
+   "moved": 667,
+   "max_share_of_largest": 7.604007829995662e-06
+  },
+  "diff2_k2_b0_m0_w": {
+   "words": 756,
+   "moved": 540,
+   "max_share_of_largest": 0.0004975378551425937
+  },
+  "diff2_k2_b0_m1_alt": {
+   "words": 648,
+   "moved": 255,
+   "max_share_of_largest": 3.210958702361682e-07
+  },
+  "diff2_k2_b0_m1_mup": {
+   "words": 108,
+   "moved": 107,
+   "max_share_of_largest": 4.1408873640353305e-06
+  },
+  "diff2_k2_b0_m1_p": {
+   "words": 648,
+   "moved": 236,
+   "max_share_of_largest": 5.562982136708061e-07
+  },
+  "diff2_k2_b0_m1_php": {
+   "words": 756,
+   "moved": 540,
+   "max_share_of_largest": 3.7750781872516936e-05
+  },
+  "diff2_k2_b0_m1_qv": {
+   "words": 648,
+   "moved": 18,
+   "max_share_of_largest": 1.164153027449797e-07
+  },
+  "diff2_k2_b0_m1_scratch_smag_kh": {
+   "words": 648,
+   "moved": 1,
+   "max_share_of_largest": 9.15687689696151e-08
+  },
+  "diff2_k2_b0_m1_scratch_smag_khv": {
+   "words": 648,
+   "moved": 29,
+   "max_share_of_largest": 2.2082097366077677e-05
+  },
+  "diff2_k2_b0_m1_scratch_smag_km": {
+   "words": 648,
+   "moved": 1,
+   "max_share_of_largest": 6.867657358289668e-08
+  },
+  "diff2_k2_b0_m1_scratch_smag_kmv": {
+   "words": 648,
+   "moved": 23,
+   "max_share_of_largest": 2.113555636189503e-05
+  },
+  "diff2_k2_b0_m1_scratch_smag_rqv": {
+   "words": 648,
+   "moved": 107,
+   "max_share_of_largest": 1.3174986160994536e-08
+  },
+  "diff2_k2_b0_m1_scratch_smag_rth": {
+   "words": 648,
+   "moved": 421,
+   "max_share_of_largest": 0.0070165622819139675
+  },
+  "diff2_k2_b0_m1_scratch_smag_rtke": {
+   "words": 648,
+   "moved": 193,
+   "max_share_of_largest": 2.9336792901799975e-06
+  },
+  "diff2_k2_b0_m1_scratch_smag_ru": {
+   "words": 702,
+   "moved": 523,
+   "max_share_of_largest": 8.632689494139885e-06
+  },
+  "diff2_k2_b0_m1_scratch_smag_rv": {
+   "words": 720,
+   "moved": 453,
+   "max_share_of_largest": 4.0109852955919404e-06
+  },
+  "diff2_k2_b0_m1_scratch_smag_rw": {
+   "words": 756,
+   "moved": 540,
+   "max_share_of_largest": 0.0125954481388675
+  },
+  "diff2_k2_b0_m1_scratch_smag_tke_tmp": {
+   "words": 648,
+   "moved": 80,
+   "max_share_of_largest": 9.156474380252509e-06
+  },
+  "diff2_k2_b0_m1_thp": {
+   "words": 648,
+   "moved": 29,
+   "max_share_of_largest": 0.0004046944556859571
+  },
+  "diff2_k2_b0_m1_tke": {
+   "words": 648,
+   "moved": 35,
+   "max_share_of_largest": 1.221455277239506e-07
+  },
+  "diff2_k2_b0_m1_u": {
+   "words": 702,
+   "moved": 682,
+   "max_share_of_largest": 1.342651355734784e-05
+  },
+  "diff2_k2_b0_m1_v": {
+   "words": 720,
+   "moved": 659,
+   "max_share_of_largest": 8.378452446061055e-06
+  },
+  "diff2_k2_b0_m1_w": {
+   "words": 756,
+   "moved": 540,
+   "max_share_of_largest": 0.0005376276462919399
+  },
+  "diff2_k2_b1_m0_alt": {
+   "words": 648,
+   "moved": 192,
+   "max_share_of_largest": 2.675604469886232e-07
+  },
+  "diff2_k2_b1_m0_mup": {
+   "words": 108,
+   "moved": 106,
+   "max_share_of_largest": 6.051042685945553e-06
+  },
+  "diff2_k2_b1_m0_p": {
+   "words": 648,
+   "moved": 181,
+   "max_share_of_largest": 3.987589345926885e-07
+  },
+  "diff2_k2_b1_m0_php": {
+   "words": 756,
+   "moved": 533,
+   "max_share_of_largest": 3.8090257269241246e-05
+  },
+  "diff2_k2_b1_m0_scratch_smag_kh": {
+   "words": 648,
+   "moved": 1,
+   "max_share_of_largest": 9.098139630604613e-08
+  },
+  "diff2_k2_b1_m0_scratch_smag_khv": {
+   "words": 648,
+   "moved": 35,
+   "max_share_of_largest": 1.84119991286911e-05
+  },
+  "diff2_k2_b1_m0_scratch_smag_km": {
+   "words": 648,
+   "moved": 3,
+   "max_share_of_largest": 6.823605033364016e-08
+  },
+  "diff2_k2_b1_m0_scratch_smag_kmv": {
+   "words": 648,
+   "moved": 24,
+   "max_share_of_largest": 1.7965629754099324e-05
+  },
+  "diff2_k2_b1_m0_scratch_smag_rth": {
+   "words": 648,
+   "moved": 355,
+   "max_share_of_largest": 8.489434600464949e-07
+  },
+  "diff2_k2_b1_m0_scratch_smag_rtke": {
+   "words": 648,
+   "moved": 208,
+   "max_share_of_largest": 8.750129481684816e-07
+  },
+  "diff2_k2_b1_m0_scratch_smag_ru": {
+   "words": 702,
+   "moved": 411,
+   "max_share_of_largest": 1.0257578950785108e-05
+  },
+  "diff2_k2_b1_m0_scratch_smag_rv": {
+   "words": 720,
+   "moved": 377,
+   "max_share_of_largest": 5.870395862842811e-06
+  },
+  "diff2_k2_b1_m0_scratch_smag_rw": {
+   "words": 756,
+   "moved": 350,
+   "max_share_of_largest": 0.020129373064197164
+  },
+  "diff2_k2_b1_m0_scratch_smag_tke_tmp": {
+   "words": 648,
+   "moved": 67,
+   "max_share_of_largest": 3.421425386871096e-06
+  },
+  "diff2_k2_b1_m0_thp": {
+   "words": 648,
+   "moved": 26,
+   "max_share_of_largest": 0.00020247013565499088
+  },
+  "diff2_k2_b1_m0_tke": {
+   "words": 648,
+   "moved": 34,
+   "max_share_of_largest": 1.1937219061279773e-07
+  },
+  "diff2_k2_b1_m0_u": {
+   "words": 702,
+   "moved": 575,
+   "max_share_of_largest": 1.7310369400442654e-05
+  },
+  "diff2_k2_b1_m0_v": {
+   "words": 720,
+   "moved": 523,
+   "max_share_of_largest": 7.941995035888275e-06
+  },
+  "diff2_k2_b1_m0_w": {
+   "words": 756,
+   "moved": 528,
+   "max_share_of_largest": 0.0005837221175776697
+  },
+  "diff2_k2_b1_m1_alt": {
+   "words": 648,
+   "moved": 185,
+   "max_share_of_largest": 3.210884126576905e-07
+  },
+  "diff2_k2_b1_m1_mup": {
+   "words": 108,
+   "moved": 101,
+   "max_share_of_largest": 4.704830266538497e-06
+  },
+  "diff2_k2_b1_m1_p": {
+   "words": 648,
+   "moved": 177,
+   "max_share_of_largest": 5.558035939371991e-07
+  },
+  "diff2_k2_b1_m1_php": {
+   "words": 756,
+   "moved": 526,
+   "max_share_of_largest": 3.7625252988317896e-05
+  },
+  "diff2_k2_b1_m1_scratch_smag_khv": {
+   "words": 648,
+   "moved": 28,
+   "max_share_of_largest": 1.870143902955693e-05
+  },
+  "diff2_k2_b1_m1_scratch_smag_kmv": {
+   "words": 648,
+   "moved": 25,
+   "max_share_of_largest": 1.5452421771560267e-05
+  },
+  "diff2_k2_b1_m1_scratch_smag_rqv": {
+   "words": 648,
+   "moved": 93,
+   "max_share_of_largest": 7.880334974168976e-10
+  },
+  "diff2_k2_b1_m1_scratch_smag_rth": {
+   "words": 648,
+   "moved": 379,
+   "max_share_of_largest": 0.0033473197193157377
+  },
+  "diff2_k2_b1_m1_scratch_smag_rtke": {
+   "words": 648,
+   "moved": 198,
+   "max_share_of_largest": 4.531858235058099e-06
+  },
+  "diff2_k2_b1_m1_scratch_smag_ru": {
+   "words": 702,
+   "moved": 412,
+   "max_share_of_largest": 6.317175009644411e-06
+  },
+  "diff2_k2_b1_m1_scratch_smag_rv": {
+   "words": 720,
+   "moved": 389,
+   "max_share_of_largest": 2.2048415801280664e-06
+  },
+  "diff2_k2_b1_m1_scratch_smag_rw": {
+   "words": 756,
+   "moved": 350,
+   "max_share_of_largest": 0.01933473955664316
+  },
+  "diff2_k2_b1_m1_scratch_smag_tke_tmp": {
+   "words": 648,
+   "moved": 68,
+   "max_share_of_largest": 5.358377760588942e-06
+  },
+  "diff2_k2_b1_m1_thp": {
+   "words": 648,
+   "moved": 30,
+   "max_share_of_largest": 0.0004050222762251924
+  },
+  "diff2_k2_b1_m1_tke": {
+   "words": 648,
+   "moved": 15,
+   "max_share_of_largest": 2.387444239747628e-07
+  },
+  "diff2_k2_b1_m1_u": {
+   "words": 702,
+   "moved": 587,
+   "max_share_of_largest": 1.788649794899386e-05
+  },
+  "diff2_k2_b1_m1_v": {
+   "words": 720,
+   "moved": 528,
+   "max_share_of_largest": 9.062856547237827e-06
+  },
+  "diff2_k2_b1_m1_w": {
+   "words": 756,
+   "moved": 531,
+   "max_share_of_largest": 0.0005535400303567652
+  }
+ },
+ "legacy_fields": {
+  "k2_alt": {
+   "words": 648,
+   "moved": 415,
+   "max_share_of_largest": 5.886493002993335e-07
+  },
+  "k2_mup": {
+   "words": 108,
+   "moved": 108,
+   "max_share_of_largest": 4.4588286255906e-06
+  },
+  "k2_p": {
+   "words": 648,
+   "moved": 394,
+   "max_share_of_largest": 9.580823024633892e-07
+  },
+  "k2_php": {
+   "words": 756,
+   "moved": 540,
+   "max_share_of_largest": 7.789596947214988e-05
+  },
+  "k2_scratch_smag_kh": {
+   "words": 648,
+   "moved": 4,
+   "max_share_of_largest": 9.173321376214697e-08
+  },
+  "k2_scratch_smag_khv": {
+   "words": 648,
+   "moved": 105,
+   "max_share_of_largest": 2.6243837757180125e-05
+  },
+  "k2_scratch_smag_km": {
+   "words": 648,
+   "moved": 4,
+   "max_share_of_largest": 1.3759981748760207e-07
+  },
+  "k2_scratch_smag_kmv": {
+   "words": 648,
+   "moved": 94,
+   "max_share_of_largest": 2.5130802616012174e-05
+  },
+  "k2_scratch_smag_mut": {
+   "words": 108,
+   "moved": 3,
+   "max_share_of_largest": 6.540595382548959e-08
+  },
+  "k2_scratch_smag_rth": {
+   "words": 648,
+   "moved": 578,
+   "max_share_of_largest": 0.0034683583073294904
+  },
+  "k2_scratch_smag_rtke": {
+   "words": 648,
+   "moved": 391,
+   "max_share_of_largest": 4.702060357356587e-06
+  },
+  "k2_scratch_smag_ru": {
+   "words": 702,
+   "moved": 662,
+   "max_share_of_largest": 1.4445883693208571e-05
+  },
+  "k2_scratch_smag_rv": {
+   "words": 720,
+   "moved": 631,
+   "max_share_of_largest": 9.348311886605956e-06
+  },
+  "k2_scratch_smag_rw": {
+   "words": 756,
+   "moved": 540,
+   "max_share_of_largest": 0.012612062774505668
+  },
+  "k2_scratch_smag_tke_tmp": {
+   "words": 648,
+   "moved": 210,
+   "max_share_of_largest": 3.3670222616288532e-06
+  },
+  "k2_thp": {
+   "words": 648,
+   "moved": 35,
+   "max_share_of_largest": 0.0004047763610605141
+  },
+  "k2_tke": {
+   "words": 648,
+   "moved": 67,
+   "max_share_of_largest": 2.4545893303297343e-07
+  },
+  "k2_u": {
+   "words": 702,
+   "moved": 696,
+   "max_share_of_largest": 2.977556697332723e-05
+  },
+  "k2_v": {
+   "words": 720,
+   "moved": 704,
+   "max_share_of_largest": 1.742260873621834e-05
+  },
+  "k2_w": {
+   "words": 756,
+   "moved": 540,
+   "max_share_of_largest": 0.0007741727614933
+  }
+ }
+}

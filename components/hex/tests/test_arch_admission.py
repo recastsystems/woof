@@ -382,7 +382,7 @@ def test_doctor_reports_an_unanchored_card_and_never_as_a_gap(monkeypatch, compu
     assert finding.evidence["evidence_sha256"] is None
     assert not doctor.blocking_gaps([finding])
     compact = doctor.render([finding], explain=False)
-    assert compact.startswith("OK") and "unanchored" in compact, compact
+    assert "1 other check" in compact and "unanchored" in doctor.render([finding], explain=True), compact
 
 
 def test_doctor_names_the_proven_floor_without_a_pin(monkeypatch):
@@ -408,8 +408,8 @@ def test_doctor_gap_is_only_a_card_nvrtc_cannot_compile_for(monkeypatch):
     assert "none of them could be built" in finding.detail
     assert "NOT a pip problem" in finding.remedy
     assert "pip install" not in doctor.render([finding], explain=False)
-    # Reported, not fatal: the render door needs no card.
-    assert not finding.required and not doctor.blocking_gaps([finding])
+    # No forecast runs on it, so the report fails.
+    assert doctor.blocking_gaps([finding]) == [finding]
 
 
 def test_doctor_names_the_nvrtc_upgrade_for_a_card_newer_than_its_nvrtc(monkeypatch):
@@ -436,12 +436,21 @@ def test_doctor_reports_an_nvrtc_that_cannot_be_asked(monkeypatch):
 
 @pytest.mark.parametrize(
     "probe",
-    [None, {"device_count": 0}, {"error": "CUDARuntimeError: cudaErrorNoDevice"}],
+    [{"cupy": "14.2.0", "device_count": 0}, {"cupy": "14.2.0", "error": "CUDARuntimeError: cudaErrorNoDevice"}],
 )
-def test_doctor_without_a_readable_card_is_context_not_a_gap(monkeypatch, probe):
+def test_doctor_without_a_card_is_a_gap_that_fails(monkeypatch, probe):
+    """0.7.13 passed a machine with no card, and its first forecast stopped after the downloads."""
+
     doctor, finding = _doctor_on(monkeypatch, probe)
-    assert finding.status == doctor.INFO
-    assert finding.detail.startswith("no card read")
+    assert finding.status == doctor.MISSING and doctor.blocking_gaps([finding]) == [finding]
+    assert finding.commands() and "no forecast runs here" in finding.detail
+
+
+def test_doctor_says_when_the_card_was_not_read(monkeypatch):
+    doctor, finding = _doctor_on(monkeypatch, None)
+    assert finding.status == doctor.WARN and "did not finish" in finding.detail
+    doctor, finding = _doctor_on(monkeypatch, {"error": "ModuleNotFoundError: No module named 'cupy'"})
+    assert finding.status == doctor.INFO and "CuPy" in finding.detail
 
 
 def test_doctor_does_not_touch_a_card_on_a_no_gpu_box(monkeypatch):
@@ -463,7 +472,7 @@ def test_doctor_reports_the_architecture_after_the_cuda_lane(monkeypatch):
     for name in dir(doctor):
         if name.startswith("check_") and name != "check_gpu_architecture":
             monkeypatch.setattr(
-                doctor, name, (lambda: [marker]) if name == "check_gpu_runtime" else (lambda: [])
+                doctor, name, (lambda: [marker]) if name == "check_gpu_runtime" else (lambda *rows: [])
             )
     monkeypatch.setattr(doctor, "_no_local_gpu", lambda: True)
     subjects = [finding.subject for finding in doctor.collect()]
@@ -499,7 +508,7 @@ def test_doctor_card_probe_reads_the_card_and_nvrtc_in_its_own_process(
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(tmp_path), str(package_root)]))
     probe = doctor._card_probe()
     assert probe == {
-        "device_count": 1, "name": "Stand-in GPU", "compute": [8, 9],
+        "cupy": "version unknown", "device_count": 1, "name": "Stand-in GPU", "compute": [8, 9],
         "nvrtc_targets": [75, 89, 120],
     }, probe
 
@@ -1335,10 +1344,14 @@ def test_every_device_record_in_a_campaign_anchor_evidence_is_its_card(receipts)
 
 
 def test_a_campaign_anchor_measured_its_ftz_route_grid_and_contraction_pin(receipts):
-    from woof.hex.cuda_backend.runtime import KernelCache
+    from woof.hex import numerics
 
-    port_options = list(KernelCache.__init__.__kwdefaults__["base_options"])
-    preserved = {"nvrtc_ftz_false_REPO_ROUTE", "nvrtc_default_no_flag"}
+    # The campaign measured the strict route's options.  The cache's own default is the process's numerics mode
+    # since 0.4.15 (None in its signature, test_kernel_cache_contraction_pin_is_architecture_independent), so the
+    # signature's default stopped being the route this compares; read before as `list(None)`, this test raised
+    # TypeError wherever the receipts were present, and skipped everywhere else.
+    port_options = list(numerics.kernel_base("strict"))
+    preserved ={"nvrtc_ftz_false_REPO_ROUTE", "nvrtc_default_no_flag"}
     flushed = {"nvrtc_ftz_true_NEGATIVE_CTL", "cupy_elementwise_arraymul", "port_kernelcache_route"}
     forms = {
         "nvrtc_fmad_false": "unfused",

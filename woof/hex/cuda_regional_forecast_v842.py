@@ -141,13 +141,13 @@ class RegionalResidentNativeCoupling:
         from .cuda_backend import DeviceAtmosphere
         from .cuda_physics_v841 import (prepare_mpas_post_transport_v842,
                                         prepare_mpas_transport_source_baseline_v842)
+        from .mpasphys.convection_forcing import handoff_scheme, resolved_forcing    # CF1, correct mode
         if self.transport is None:
             raise RuntimeError('native post-transport callback was not bound to the current CUDA step')
         state,saved,outer,rate=self.transport
         rth=self.cp.zeros_like(state.rho) if rate is None else rate
         rqv=self.cp.empty_like(state.rho)
-        convection=self.session.config.selectors['convection']
-        if convection in ('cu_grell_freitas','cu_ntiedtke') and rate is None:
+        if resolved_forcing(self.session.config) and rate is None:
             raise RuntimeError('native convection needs the final RK modified-theta rate')
         before=outer.scalars
         if (self.dycore.config.config_scalar_advection
@@ -163,7 +163,7 @@ class RegionalResidentNativeCoupling:
             self.session.put('state','scalars',before,level=1)
         prepare_mpas_post_transport_v842(before=before,after=state.scalars,
             theta_m=saved.theta_m,scalar_names=self.names,rqvdynten=rqv,rthdynten=rth,
-            convection_scheme=convection,monotonic=self.dycore.config.config_monotonic,
+            convection_scheme=handoff_scheme(self.session.config),monotonic=self.dycore.config.config_monotonic,
             dt=self.dycore.config.config_dt,n_cells_solve=self.session.layout.dimensions['nCellsSolve'],
             kernel_cache=self.physics_cache)
         atmosphere=self.dycore.atmosphere
@@ -310,6 +310,8 @@ def run_native_regional_dynamics(arguments, config, layout, payload, streams, li
     receipt['dynamics_compile_manifest']=dycore.cache.compile_manifest()
     from .device_memory_release import process_release
     receipt['device_memory_release']=process_release().receipt()
+    from .turbo_controls import close_fast_parts
+    receipt.update(close_fast_parts())
     (out/'native-physics-receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
     from .correct_mode import terminal_record
     print(json.dumps(terminal_record(receipt)))

@@ -11,6 +11,7 @@ import json
 import os
 import pickle
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -580,3 +581,23 @@ def test_the_tracker_frame_is_written_under_the_netcdf_lock(tmp_path, monkeypatc
         moving_v842.write_tracker_frame(tmp_path/'tracker-frame.00001800.nc', mesh=None, native=None, layout=layout,
                                         columns=None, vertical=None, cp=None)
     assert held == [True]
+
+
+@pytest.mark.parametrize("row", [4_000, 0])
+def test_the_memory_door_counts_what_the_continuing_run_holds_itself(monkeypatch, row):
+    """A run admitted at its start was refused at its first move for the memory it held itself (3 km, 38,802 cells)."""
+    from woof.hex import card_ledger, forecast_door
+
+    pool = SimpleNamespace(total_bytes=lambda: 3_000, used_bytes=lambda: 1_500, free_all_blocks=lambda: None)
+    runtime = SimpleNamespace(getDeviceCount=lambda: 1, memGetInfo=lambda: (12_000, 32_000))
+    monkeypatch.setitem(sys.modules, "cupy", SimpleNamespace(
+        cuda=SimpleNamespace(runtime=runtime), get_default_memory_pool=lambda: pool,
+        get_default_pinned_memory_pool=lambda: pool))
+    monkeypatch.setattr(resident, "_R", resident._Resident())
+    monkeypatch.setattr(resident, "forget_segment_kernels", lambda: 0)
+    monkeypatch.setattr(card_ledger, "nvidia_used_bytes", lambda pids: row if list(pids) == [os.getpid()] else 0)
+    for name in ("WOOF_HEX_NO_LOCAL_GPU", "GPUWM_NO_LOCAL_GPU"):
+        monkeypatch.delenv(name, raising=False)
+    assert forecast_door.measure_device_memory() == (12_000, 32_000)            # a first segment holds nothing
+    assert resident.release_device_memory()["held_card_bytes"] == max(row, 3_000)
+    assert forecast_door.measure_device_memory() == (12_000 + max(row, 3_000), 32_000)

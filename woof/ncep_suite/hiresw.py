@@ -4,8 +4,11 @@ NCEP retired HiresW on 2026-11-03 (Guam aside). The rows in ``configs/ncep-hires
 from NCEP's own hiresw.v8 namelists; this door turns such a run into
 ``hiresw.tCCz.arw_5km.fFF.<domain>.grib2`` plus ``.idx`` in NOAA's record order, grid and identities:
 
-  woof go configs/ncep-hiresw/hiresw_hi_arw.toml --grib2 --outdir runs
-  python -m woof.ncep_suite.hiresw post --run runs/<run folder> --domain hi --cycle 2026120112 --out products
+  woof hiresw run --domain hi --cycle 2026120112 --hours 48 --out hiresw
+  woof hiresw post --run RUN --domain hi --cycle 2026120112 --out products
+
+``run`` sets the domain's row to the cycle, runs it with ``woof go --grib2`` and writes the product files; ``post``
+writes them for a run that is already there.
 
 Two Rust programs do every array operation, on all cores and the card:
 
@@ -29,9 +32,13 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from woof import own_folders
+
 DATA = Path(__file__).resolve().parents[1] / "data" / "ncep_suite"
 TABLE = DATA / "hiresw_arw.json"
 EXTRAS_PROFILE = DATA / "hiresw_extras_profile.json"
+#: The domains' rows, in the ``configs`` folder of a checkout and of an install.
+CONFIGS = own_folders.path("configs/ncep-hiresw")
 DOMAINS = ("conus", "ak", "hi", "pr")
 EXTRAS_NAME = "hiresw-extras.t{HH}z.f{FF}.grib2"
 
@@ -125,7 +132,7 @@ def post(args) -> int:
     product = f"hiresw.arw_5km.{args.domain}"
     frames = history_frames(args.run)
     if not frames:
-        raise SystemExit(f"hiresw: no wrfout frames under {args.run}; run the row with `woof go ROW --grib2` first")
+        raise SystemExit(f"hiresw: no wrfout frames under {args.run}; run it with `woof hiresw run` or `woof go ROW --grib2` first")
     writer, products = doors()
     args.out.mkdir(parents=True, exist_ok=True)
     extras = None
@@ -159,24 +166,80 @@ def post(args) -> int:
     return 1 if bad else 0
 
 
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m woof.ncep_suite.hiresw",
-                                 description="NOAA-shaped HiresW ARW product files from one WOOF-ArWen run (experimental).")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+def row(domain: str, cycle: str, hours: int) -> str:
+    """The domain's row (configs/ncep-hiresw) set to a cycle and a length: its start, its [fetch] cycle 6 h before
+    (NCEP's own offset) and its run length. Everything else of the row stays as NCEP's namelist has it."""
+    start = datetime.strptime(cycle, "%Y%m%d%H")
+    if start.hour % 6:
+        raise SystemExit(f"hiresw: a run starts at 00, 06, 12 or 18 UTC (its GFS boundaries are 6 h old), not {start:%H}")
+    if int(hours) < 1:
+        raise SystemExit(f"hiresw: --hours is at least 1, not {hours}")
+    text = (CONFIGS / f"hiresw_{domain}_arw.toml").read_text(encoding="utf-8")
+    for pattern, value in ((r"(?m)^start_time = .*$", f"start_time = {start:%Y-%m-%dT%H:%M:%S}"),
+                           (r"(?m)^run_seconds = .*$", f"run_seconds = {float(int(hours) * 3600)}"),
+                           (r"(?m)^cycle = .*$", f'cycle = "{start - timedelta(hours=6):%Y-%m-%dT%H}"'),
+                           (r"(?m)^hours = .*$", f"hours = {int(hours)}")):
+        text, found = re.subn(pattern, value, text)
+        if found != 1:
+            raise SystemExit(f"hiresw: the {domain} row has {found} lines {pattern!r}, not one")
+    return text
+
+
+def run(args) -> int:
+    """Set the row, run it, write its product files under OUT/hiresw.YYYYMMDD (where `woof href --local-root OUT`
+    reads the CONUS member)."""
+    text = row(args.domain, args.cycle, args.hours)
+    root = args.out.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    config = root / f"hiresw_{args.domain}_arw_{args.cycle}.toml"
+    config.write_text(text, encoding="utf-8")
+    runs = root / f"run-{args.domain}-{args.cycle}"
+    command = [sys.executable, "-m", "woof.cli", "go", str(config), "--grib2", "--outdir", str(runs)]
+    print(f"hiresw: {config}")
+    if args.dry_run:
+        return subprocess.run([*command, "--dry-run"]).returncode
+    status = subprocess.run(command).returncode
+    if status:
+        return status
+    args.run, args.out = runs, root / f"hiresw.{args.cycle[:8]}"
+    return post(args)
+
+
+def add_arguments(ap):
+    sub = ap.add_subparsers(dest="hiresw_command", required=True)
+    p = sub.add_parser("run", help="run a HiresW ARW domain for a cycle and write its product files")
+    p.add_argument("--domain", choices=DOMAINS, required=True, help="the HiresW domain: conus, ak, hi or pr")
+    p.add_argument("--cycle", required=True, help="YYYYMMDDHH, the run start (00, 06, 12 or 18 UTC)")
+    p.add_argument("--hours", type=int, default=48, help="run length in hours (default 48, NCEP's own)")
+    p.add_argument("--out", type=Path, required=True,
+                   help="folder for the configuration, the run and the product files")
+    p.add_argument("--dry-run", action="store_true", help="write the config and print the plan; fetch and run nothing")
+    p.set_defaults(table=TABLE, jobs=4, threads=None, dt=None, no_extras=False)
     p = sub.add_parser("post", help="write the NOAA-shaped product files of one HiresW ARW run")
     p.add_argument("--run", type=Path, required=True, help="the run folder `woof go ROW --grib2` wrote")
-    p.add_argument("--domain", choices=DOMAINS, required=True)
+    p.add_argument("--domain", choices=DOMAINS, required=True,
+                   help="the HiresW domain of that run: conus, ak, hi or pr")
     p.add_argument("--cycle", required=True, help="YYYYMMDDHH, the run start")
-    p.add_argument("--hours", type=int, default=48)
-    p.add_argument("--out", type=Path, required=True)
-    p.add_argument("--table", type=Path, default=TABLE)
+    p.add_argument("--hours", type=int, default=48, help="last forecast hour to write (default 48)")
+    p.add_argument("--out", type=Path, required=True, help="folder for the product files and their requests")
+    p.add_argument("--table", type=Path, default=TABLE,
+                   help="the product table the files are written from (default: the bundled hiresw_arw.json)")
     p.add_argument("--jobs", type=int, default=4, help="hours written at once")
     p.add_argument("--threads", type=int, default=None, help="cores each hour uses (default all)")
     p.add_argument("--dt", type=float, default=None, help="model time step in s (default: the wrfout DT)")
     p.add_argument("--no-extras", action="store_true",
                    help="leave out the five records rw_rrfs_upp writes (LFTX, PLI, 4LFTX, HINDEX, ABSV)")
-    args = ap.parse_args(argv)
-    return post(args)
+
+
+def cli_main(args) -> int:
+    return {"run": run, "post": post}[args.hiresw_command](args)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="woof hiresw",
+                                 description="NOAA-shaped HiresW ARW product files from a WOOF-ArWen run (experimental).")
+    add_arguments(ap)
+    return cli_main(ap.parse_args(argv))
 
 
 if __name__ == "__main__":

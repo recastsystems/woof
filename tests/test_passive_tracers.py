@@ -93,6 +93,8 @@ def test_selectors_refuse_other_native_packages_and_operators():
         with pytest.raises(ValueError, match=message):
             validate_passive_tracers(_cfg(**changes))
     validate_passive_tracers(_cfg(tracer_opt=2))  # no PBL: native no-op
+    for option in (3, 4):  # WRF's WENO transports, 4 positive definite
+        validate_passive_tracers(_cfg(tracer_opt=2, tracer_adv_opt=option))
     # 3.0.16: the positive-definite final stage carries WRF's open edge
     # blocks (moist.add_open_pd_boundary_terms), so open domains are taken.
     validate_passive_tracers(_cfg(tracer_opt=2, open_x=True))

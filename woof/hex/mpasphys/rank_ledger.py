@@ -428,6 +428,9 @@ def cards_needed(cells: int, levels: int, suite: str | None, card_free_bytes: in
     (:func:`largest_rank`) priced by :func:`rank_ledger` (``required_bytes``; ``comfortable_bytes`` beside it).  One
     card: the one-member curve the forecast door prices one card with
     (``device_admission.route_required_free_bytes`` on the MPAS route, its margin included), not the ledger.
+    What fast mode holds is added where the run will take it, as its door does: with full work areas on a count of
+    cards that holds them (one card: also with the radiation's narrow batches), else with small ones (``work_areas`` of
+    the row; :mod:`woof.hex.fast_memory`).
     ``card``: the card profile for the one-card price (default the reference card).  ``cards`` is None when no
     count up to ``max_cards`` holds it.  Every count's price is in ``by_cards``."""
 
@@ -439,19 +442,24 @@ def cards_needed(cells: int, levels: int, suite: str | None, card_free_bytes: in
         free = sorted((int(value) for value in card_free_bytes), reverse=True)[:int(max_cards)]
     if not free:
         raise ValueError("cards_needed needs at least one card's free memory")
-    rows, chosen = [], None
-    for count in range(1, len(free) + 1):
-        shape = largest_rank(cells, count)
+    from .. import fast_memory
+
+    def priced(count, shape, small, narrow=False):
+        def state(required, margin=0.0, alone=None):
+            return fast_memory.with_fast(required, suite, regional=regional, run_margin=margin, small=small,
+                                         narrow=narrow, card=card, cells=alone, levels=int(levels))
+
         if count == 1:
             model = admission.model_for_card(card, "global", levels=int(levels))
-            required = int(admission.route_required_free_bytes(int(cells), model, route="mpas", suite=suite))
+            required = state(admission.route_required_free_bytes(int(cells), model, route="mpas", suite=suite), None,
+                             int(cells))
             row = {"cards": 1, **shape, "required_bytes": required, "comfortable_bytes": required,
                    "priced_by": "one-card curve (device_admission.route_required_free_bytes, its margin included)"}
         else:
             ledger = rank_ledger(shape["local_cells"], int(levels), suite=suite, owned_cells=shape["owned_cells"],
                                  regional_card=card if regional and count == 2 else None)
-            row = {"cards": count, **shape, "required_bytes": int(ledger["required_bytes"]),
-                   "comfortable_bytes": int(ledger["comfortable_bytes"]), "priced_by": "rank ledger",
+            row = {"cards": count, **shape, "required_bytes": state(ledger["required_bytes"]),
+                   "comfortable_bytes": state(ledger["comfortable_bytes"]), "priced_by": "rank ledger",
                    "ledger": ledger}
         row["free_bytes"] = free[count - 1]
         if count == 1:
@@ -462,6 +470,17 @@ def cards_needed(cells: int, levels: int, suite: str | None, card_free_bytes: in
             row["fits"] = row["admit_bytes"] <= row["free_bytes"]
             row["fits_with_override"] = row["required_bytes"] <= row["free_bytes"]
             row["override_margin"] = override_fraction(row["required_bytes"], row["free_bytes"])
+        return row
+
+    shrinks = fast_memory.automatic() and fast_memory.planned(suite, "limited-area" if regional else "global")[1]
+    rows, chosen = [], None
+    for count in range(1, len(free) + 1):
+        shape = largest_rank(cells, count)
+        row = priced(count, shape, False)
+        if shrinks and not row["fits"] and count == 1 and shrinks.narrow_runs and fast_memory.radiation_open():
+            row = priced(count, shape, False, True)
+        if shrinks and not row["fits"]:
+            row = {**priced(count, shape, True), "work_areas": "small"}
         rows.append(row)
         if row["fits"] and chosen is None:
             chosen = count

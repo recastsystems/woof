@@ -20,6 +20,8 @@ surface        one coherent donor column per new cell, the one the MPAS land sta
                the warm layer and cool skin, the mixed-layer terms), sea ice and its snow, and each surface
                type's skin temperature and roughness. Never averaged: averaging soil water from a wet and a
                dry soil type, or a warm-layer profile from two water columns, breaks their own budgets.
+               One exception, as on every suite: land's skin temperature is an area mean over the old land cells
+               of its donor's kind (bare, under snow, land ice; :func:`woof.hex.moving_physics.mean_over_like`).
 atmosphere     area overlap with height interpolation, as the MPAS atmospheric rows: every
                (level, column) and (interface, column) array and every tracer plane, which is how ozone
                and the sub-grid TKE (tracers of the GFS state) move with the region
@@ -40,8 +42,9 @@ belongs to the surface row by name, and any other field with unset slots joins i
 
 The surface donor of a column must also hold the GFS host's own surface type of the new cell (``sea_land_ice_mask``:
 land, open water or sea ice; and land ice, a land column of the land-ice vegetation type, which runs Noah-MP's
-glacier branch). Where the MPAS-role donor does not, the largest overlapping old cell that does is taken, else the
-nearest old cell that does; the receipt counts each.
+glacier branch). Where the MPAS-role donor does not, the largest overlapping old cell that does is taken. Where none
+lies under the new cell, open water takes the nearest that does and land or sea ice the member's own start; the receipt
+counts each.
 
 THE BREAKAGE THIS PREVENTS (surface types and unset slots; 4 Dec 2026, 60 km with a 15 km moving region, GFS
 3 Dec 00Z): the first move averaged 52 fields holding fill values as area means, so a coastal or ice-edge cell that
@@ -128,6 +131,19 @@ SURFACE = frozenset((
 ))
 #: Name parts of the surface row: fields that hold a value only where their own surface type is present.
 SURFACE_PARTS = ("_over_land", "_over_water", "_over_ice", "_for_noahmp", "_in_canopy")
+#: Open water's temperatures, long names and surface-table names: they stand on the member's own reference temperature
+#: (:func:`settle_water`). The warm layer and cool skin of the NSST profile are departures from it and move as they are.
+WATER_REFERENCE = "reference_sea_surface_temperature"
+WATER_TEMPERATURES = (
+    WATER_REFERENCE, "sea_surface_temperature", "surface_skin_temperature", "surface_skin_temperature_for_nsst",
+    "surface_skin_temperature_over_water", "surface_skin_temperature_after_iteration_over_water")
+WATER_TEMPERATURE_ROWS = ("tsfc", "tsfco", "tsfc_wat", "tsurf_wat")
+#: Land's skin temperature, long names and surface-table names, and its snow (kg m-2): the skin after a move is the area
+#: mean over the old land cells of the donor's kind (woof.hex.moving_physics.mean_over_like).
+LAND_SKIN = ("surface_skin_temperature", "surface_skin_temperature_over_land",
+             "surface_skin_temperature_after_iteration_over_land")
+LAND_SKIN_ROWS = ("tsfc", "tsfcl", "tsurf_lnd")
+SNOW = ("lwe_thickness_of_surface_snow_amount", "weasd")
 #: A value at or above this magnitude is an unset slot (the netCDF fill 9.97e36, the GFS host's 9.99e20), never data.
 UNSET_MAGNITUDE = 1.0e15
 #: The GFS host's own surface type of a column (0 open water, 1 land, 2 sea ice): the array, else the pool's row.
@@ -303,13 +319,56 @@ def _target_columns(layout: Any, ncol: int, garbage_donor: int | None) -> np.nda
     return ids
 
 
+def settle_water(state: dict, fresh: Mapping[str, Any], old_reference: np.ndarray | None) -> int:
+    """Open water on the new member's own reference temperature, with its donor's departures (warm layer, cool skin).
+
+    ``old_reference`` is the donor column's reference temperature. Without the NSST scheme the reference is the sea
+    surface temperature itself. Returns the number of columns moved by more than 0.1 K.
+
+    THE BREAKAGE THIS PREVENTS: the reference temperature of the GFS ocean skin does not change in a forecast, and a
+    move gave each new water cell its donor's for the rest of the run: with a 12 km region off Cape Hatteras in a 60 km
+    globe (GFS 15 Dec 2026 00Z) up to 5 K away in the region, and 783 of the globe's water cells more than 1 K away."""
+    own, kind = _water_reference(fresh), surface_type(fresh)
+    if own is None or old_reference is None or kind is None:
+        return 0
+    held = (own > 100.0) & (own < 400.0) & (old_reference > 100.0) & (old_reference < 400.0)
+    shift = np.where((kind == 0) & held, own - old_reference, 0.0)
+
+    def moved(values: np.ndarray) -> np.ndarray:
+        words = np.asarray(values, dtype=np.float64)
+        return np.where((words > 100.0) & (words < 400.0), words + shift, words).astype(np.asarray(values).dtype)
+
+    for name in WATER_TEMPERATURES:
+        if name in state["arrays"] and np.shape(state["arrays"][name])[-1:] == shift.shape:
+            state["arrays"][name] = moved(state["arrays"][name])
+    if state.get("surface") is not None:
+        from woof.core import gfs_surface as _gs
+        for index, name in enumerate(_gs.FIELDS):
+            if name in WATER_TEMPERATURE_ROWS:
+                state["surface"][index] = moved(state["surface"][index])
+    return int(np.count_nonzero(np.abs(shift) > 0.1))
+
+
+def _water_reference(state: Mapping[str, Any]) -> np.ndarray | None:
+    """The reference temperature of an export's water columns; without an NSST profile, its sea surface temperature."""
+    value = (state.get("arrays") or {}).get(WATER_REFERENCE)
+    if value is not None and np.any(np.asarray(value) > 100.0):
+        return np.asarray(value, dtype=np.float64).reshape(-1)
+    value = _host_field(state, ("sea_surface_temperature", "tsfco"))
+    return None if value is None else value.reshape(-1)
+
+
 def carry(sources: Sequence[Mapping[str, Any]], fresh: Mapping[str, Any], *, payload_layouts: Sequence[Any],
           weights: Any, layout: Any, donors: np.ndarray, step: int, garbage_donor: int | None = None,
-          cache: dict | None = None, source_mesh: Any = None, target_mesh: Any = None) -> tuple[dict, dict]:
+          cache: dict | None = None, source_mesh: Any = None, target_mesh: Any = None,
+          ocean_evolves: bool = False) -> tuple[dict, dict]:
     """The new class host's state: ``fresh`` (the new host's own export, from its member's start) with every
     carried field mapped from the old classes' exports ``sources`` by its table row. ``donors`` are the surface
-    donors (global old cells) of the new class's local cells (``land_state_donors``). Returns (state, receipt)."""
-    from .moving_physics import gather_owner_columns, largest_donors
+    donors (global old cells) of the new class's local cells (``land_state_donors``). Open water then stands on the
+    new member's own reference temperature (:func:`settle_water`), unless an ocean service moves it
+    (``ocean_evolves``). Returns (state, receipt)."""
+    from .moving_physics import (donors_from_elsewhere, dry_land_kind, gather_owner_columns, largest_donors,
+                                 mean_over_like)
 
     if cache is None:
         cache = {}
@@ -340,9 +399,20 @@ def carry(sources: Sequence[Mapping[str, Any]], fresh: Mapping[str, Any], *, pay
         cache["unit_cells"] = (unit_cells(source_mesh), unit_cells(target_mesh))
     source_xyz, target_xyz = cache["unit_cells"]
     radius = float(((getattr(source_mesh, "attrs", None) or {}).get("sphere_radius")) or 6371229.0)
-    surface_donors, type_counts = match_surface_type(surface_donors, columns, surface_type(fresh), old_type,
+    new_type = surface_type(fresh)
+    surface_donors, type_counts = match_surface_type(surface_donors, columns, new_type, old_type,
                                                      weights.overlap, source_xyz=source_xyz, target_xyz=target_xyz,
                                                      radius_m=radius, trees=cache.setdefault("type_trees", {}))
+    # Land or sea ice with nothing of its kind under it is the member's own: the start holds Noah-MP's cold start, the
+    # ice and the snow.  THE BREAKAGE THIS PREVENTS (240 km globe, 15 Jan 2026): the nearest old column of its type gave
+    # them, up to 3,349 km away.
+    alone = np.zeros(ncol, dtype=bool)
+    if new_type is not None:
+        alone = donors_from_elsewhere(weights, surface_donors, columns)
+        if old_type is not None:
+            alone |= old_type[surface_donors] != new_type      # no old column of its type anywhere
+        alone &= new_type != 0
+    type_counts["columns_from_the_start"] = int(alone.sum())
 
     unmixed = []
 
@@ -370,7 +440,7 @@ def carry(sources: Sequence[Mapping[str, Any]], fresh: Mapping[str, Any], *, pay
             else:
                 counts["class"] += 1
             continue
-        row = row_of(name, value, nlev)
+        row = own_row = row_of(name, value, nlev)
         if row == "geography":
             counts[row] += 1
             continue
@@ -392,12 +462,14 @@ def carry(sources: Sequence[Mapping[str, Any]], fresh: Mapping[str, Any], *, pay
         if out.shape != value.shape:
             raise ValueError(f"gfs_v17 moving remap: {name} maps to {out.shape}, the new host holds {value.shape}")
         state["arrays"][name] = np.ascontiguousarray(out.astype(value.dtype, copy=False))
+        if own_row == "surface" and alone.any():
+            state["arrays"][name] = np.where(alone, value, state["arrays"][name])
     if fresh.get("surface") is not None:
         from woof.core import gfs_surface as _gs
         table = np.array(fresh["surface"], copy=True)
         old = gathered(lambda source: np.asarray(source["surface"]))
         for index, name in enumerate(_gs.FIELDS):
-            row = next((r for r, names in SURFACE_ROWS.items() if name in names), "area mean")
+            row = own_row = next((r for r, names in SURFACE_ROWS.items() if name in names), "area mean")
             if row == "geography":
                 counts[row] += 1
                 continue
@@ -408,7 +480,31 @@ def carry(sources: Sequence[Mapping[str, Any]], fresh: Mapping[str, Any], *, pay
             counts[row] += 1
             table[index] = (plane[surface_donors] if row == "surface"
                             else whole_map(row, f"surface:{name}", plane)[columns])
+            if own_row == "surface":
+                table[index][alone] = np.asarray(fresh["surface"])[index][alone]
         state["surface"] = table
+    land_means = 0
+    if old_type is not None and new_type is not None and all(_host_field(source, SNOW) is not None for source in sources):
+        land = lambda kind: np.isin(kind, (1, LAND_ICE))
+        snow = gathered(lambda source: _host_field(source, SNOW)).reshape(-1)
+        kind = dry_land_kind(land(old_type), snow, old_type == LAND_ICE)
+        new_kind = np.where(land(new_type) & ~alone, kind[surface_donors], 0)
+        mean = mean_over_like(weights.overlap.tocsr()[columns], kind, new_kind)
+        for name in LAND_SKIN:
+            if name in state["arrays"] and np.shape(state["arrays"][name]) == (ncol,):
+                held, whole = state["arrays"][name], gathered(lambda source: np.asarray(source["arrays"][name]))
+                state["arrays"][name] = mean(whole.reshape(-1), held).astype(held.dtype)
+        if state.get("surface") is not None:
+            for index, name in enumerate(_gs.FIELDS):
+                if name in LAND_SKIN_ROWS:
+                    state["surface"][index] = mean(old[index], state["surface"][index])
+        land_means = int((new_kind > 0).sum())
+    references = [_water_reference(source) for source in sources]
+    settled = 0
+    if not ocean_evolves and all(value is not None for value in references):
+        by_source = {id(source): value for source, value in zip(sources, references)}
+        old_reference = gathered(lambda source: by_source[id(source)]).reshape(-1)
+        settled = settle_water(state, fresh, old_reference[surface_donors])
     if fresh.get("olr") is not None and all(source.get("olr") is not None for source in sources):
         olr = gathered(lambda source: np.asarray(source["olr"]))
         state["olr"] = np.ascontiguousarray(whole_map("area mean", "olr", olr)[..., columns])
@@ -429,10 +525,10 @@ def carry(sources: Sequence[Mapping[str, Any]], fresh: Mapping[str, Any], *, pay
     state["views"] = list(fresh.get("views") or sources[0].get("views") or ())
     receipt = {"rows": counts, "columns": ncol, "kdt": int(step), "schema": schema,
                "surface_donor_for_unset_slots": sorted(set(unmixed)),
-               "surface_type_donors": type_counts,
+               "surface_type_donors": type_counts, "water_columns_settled": settled, "land_skin_means": land_means,
                "surface_donor": "woof.hex.moving_physics.land_state_donors (role-matched coherent column), "
                                 "then the GFS surface type (sea_land_ice_mask): the largest overlapping old cell "
-                                "of that type, else the nearest"}
+                                "of that type, else the member's own start (open water: the nearest)"}
     return state, receipt
 
 
@@ -451,6 +547,11 @@ def new_class_host(backend: Any) -> Any:
     seam = getattr(backend, "_seam", None)
     if seam is None or not getattr(seam, "_gfs_group", False):
         return None
+    return build_host(seam).export_state()
+
+
+def build_host(seam: Any) -> Any:
+    """The seam's GFS host, built as the suite builds it at its first step when there is none yet."""
     if getattr(seam, "_gfs_host", None) is None:
         from woof import numerics
         from woof.core.gfs_v17_pool_f32 import fp32_pool_enabled
@@ -461,4 +562,4 @@ def new_class_host(backend: Any) -> Any:
             from woof.core.gfs_v17_host import GfsV17Host as Host
         seam._gfs_host = Host(ncol=seam._ncol, nlev=seam._nz, dt=seam._dt, numerics=numerics.mode(),
                               **seam._gfs_args)
-    return seam._gfs_host.export_state()
+    return seam._gfs_host

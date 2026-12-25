@@ -4,6 +4,7 @@ RRFS fork MPAS-Model-rrfs/src/core_atmosphere/physics/mpas_atmphys_driver_convec
 611-629,668-710,871-914,978-1080,1219-1255,1288-1433.
 """
 from . import cu_gfl_bf6a4b0 as gfl
+from .gfl_closed_column import FINDING as CLOSED, requested
 
 PREPARED = {'u':'u_p','v':'v_p','w':'w_p','t':'t_p','q':'qv_p','rho':'rho_p',
             'p':'pres_hyd_p','pi':'pi_p','p8w':'pres2_hyd_p','dz8w':'dz_p',
@@ -95,7 +96,7 @@ def from_mpas(pools,call):
     a['areacell']=cp.ascontiguousarray(mesh['areaCell'][:n]);a['ht']=cp.ascontiguousarray(mesh['zgrid'][0,:n])
     a['xland']=cp.ascontiguousarray(pools['sfc_input']['xland'][:n]);a['bilbc']=cp.ascontiguousarray(mesh['bdyMaskCell'][:n])
     a['dxcell']=cp.empty(n,dtype=cp.float32)
-    k=gfl._module(cp.cuda.runtime.getDevice())
+    k=gfl._module(cp.cuda.runtime.getDevice(),requested(call))
     if n:k.get_function('gfl_driver_dx')(((n+127)//128,),(128,),
         (np.int32(n),np.float32(pools['config_len_disp']),mesh['meshDensity'],a['dxcell']))
     a['rthraten']=cp.empty((n,nz+1),dtype=cp.float32)
@@ -144,7 +145,7 @@ def to_mpas(a,pools,call):
           else pools['mesh'][name] for name in ('cellsOnCell','cellsOnCellsOnCell','nEdgesOnCell',
                                                'nCellsOnCellsOnCell','bdyMaskCell')}
     gfl._spread_after_halo(values,subs,mesh=mesh,sigma_deep=diag['sigma_deep'],
-        sigma_deep_far=diag['sigma_deep_far'],config_gfl_sub3d=option,nCellsSolve=n)
+        sigma_deep_far=diag['sigma_deep_far'],config_gfl_sub3d=option,nCellsSolve=n,corrections=requested(call))
     for index,name in enumerate(CARRIERS):tend[name][:nz,:n]=values[index,:n,:].T
 
 
@@ -206,7 +207,7 @@ def pool_fields(pools, call):
     a['gdc']=a['qc_cu'];a['gdc2']=a['qi_cu']
     a['areacell']=mesh['areaCell'];a['ht']=mesh['zgrid'][0];a['xland']=pools['sfc_input']['xland'];a['bilbc']=mesh['bdyMaskCell']
     device=cp.cuda.runtime.getDevice()
-    held=_held(device,n,nz);k=gfl._module(device)
+    held=_held(device,n,nz);k=gfl._module(device,requested(call))
     a['dxcell']=held['dxcell'];a['rthraten']=held['rthraten']
     if n:
         k.get_function('gfl_driver_dx')(((n+127)//128,),(128,),
@@ -240,7 +241,7 @@ def pool_writeback(a,pools,call):
         chemistry[:,:nz,:n]=a['chem3d_in'][...,:nz].transpose(1,2,0)
     if not n:
         return
-    add=gfl._module(gfl_device()).get_function('gfl_add_subsidence')
+    add=gfl._module(gfl_device(),requested(call)).get_function('gfl_add_subsidence')
     for name in CARRIERS:
         target,sub=tend[name],tend['sub3d_'+name]
         add(((n*nz+127)//128,),(128,),(np.int32(n),np.int32(nz),np.int64(target.strides[0]//4),np.int64(target.strides[1]//4),
@@ -299,11 +300,12 @@ def launch(args, call, n, nz, order=None):
         groups = spacing_groups(args['dxcell'], n, order,
                                 key=None if density is None else (id(density), n))
     if groups is None:
-        return gfl.launch_columns(args, ncol=n, nz=nz, pbl_scheme=pbl, row_dx_first=args['dxcell'][:1], order=order)
+        return gfl.launch_columns(args, ncol=n, nz=nz, pbl_scheme=pbl, row_dx_first=args['dxcell'][:1], order=order,
+                                  corrections=requested(call))
     result = None
     for count, members, word in groups:
         result = gfl.launch_columns(args, ncol=n, nz=nz, pbl_scheme=pbl, row_dx_first=word, order=members,
-                                    positions=count)
+                                    positions=count, corrections=requested(call))
     return result
 
 
@@ -314,6 +316,13 @@ def gfl_device():
 
 def run_slot(call):
     """RRFS fork MPAS-Model-rrfs/src/core_atmosphere/physics/mpas_atmphys_driver_convection.F:611-629,668-710,871-1433."""
+    from ..convection_water import per_dry_air
+    from ..gf_plume_budget import XLF, on_model_layers
+    def publish():
+        prepared,tend=call.pools['prepared'],call.pools['tend_physics']
+        on_model_layers(call,tend,prepared['pres_hyd_p'],prepared['pres2_hyd_p'],n,nz,prepared['pi_p'],
+                        cp_air=1004.0,gravity=9.81,finding=CLOSED,ice_heat=XLF)    # GL2: module_cu_gfl_deep.F90's own constants
+        per_dry_air(call,tend,prepared['qv_p'],n,nz)    # WB6, correct mode
     pools=call.pools;n=int(pools['nCellsSolve']);nz=int(pools['nVertLevels'])
     if int(call.options['config_gfl_sub3d'])>0:
         # Neighbour spreading reads whole-entity words after a halo exchange: the marshalled path.
@@ -321,6 +330,7 @@ def run_slot(call):
         pools['prepared']['cu_act_flag'][:n].fill(False)
         result=launch(args,call,n,nz)
         to_mpas(args,pools,call)
+        publish()
         return result
     # Before this call's own writes: the activity the scheme left last call.
     order=activity_order(pools['diag_physics'],n)
@@ -329,4 +339,5 @@ def run_slot(call):
     pools['prepared']['cu_act_flag'][:n].fill(False)
     result=launch(args,call,n,nz,order)
     pool_writeback(args,pools,call)
+    publish()
     return result

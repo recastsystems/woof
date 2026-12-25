@@ -109,7 +109,7 @@ fn named_import_avoids_unused_diagnostics_and_preserves_every_named_picture() {
     // A generic variable explicitly requests the complete diagnostic import.
     // Discover the reference set before running the filtered named import.
     let catalog = render_inputs(&scratch.0, "catalog", "var:wrf_t2", &[input.clone()], true);
-    let expected_slugs: BTreeSet<String> = catalog
+    let mut expected_slugs: BTreeSet<String> = catalog
         .lines()
         .filter_map(|line| line.strip_prefix("PRODUCT\t"))
         .filter_map(|line| {
@@ -122,6 +122,9 @@ fn named_import_avoids_unused_diagnostics_and_preserves_every_named_picture() {
             .then(|| fields[0].to_string())
         })
         .collect();
+    // The one stored variable `all` draws, in place of the yes/no type maps the listing marks "opt-in".
+    assert!(!expected_slugs.contains("precipitation_type") && !expected_slugs.contains("categorical_snow"));
+    expected_slugs.insert("var:wrf_precip_type_rate".into());
     assert!(
         expected_slugs.len() > 20,
         "the fixture must exercise a complete named gallery"
@@ -129,7 +132,8 @@ fn named_import_avoids_unused_diagnostics_and_preserves_every_named_picture() {
     let mut products: Vec<_> = expected_slugs.iter().cloned().collect();
     products.push("var:wrf_t2".into());
     let full = render(&scratch.0, "full", &products.join(","), &input);
-    let named = render(&scratch.0, "named", "all", &input);
+    // Named beside `all`, the heat stress and wind chill maps are drawn whatever they show; `all` leaves out an empty one.
+    let named = render(&scratch.0, "named", "all,heat_index_2m,wbgt_2m,wind_chill_2m", &input);
     assert!(full.contains(": stp_effective"));
     assert!(
         !named.contains(": stp_effective"),

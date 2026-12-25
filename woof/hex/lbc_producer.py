@@ -1,8 +1,10 @@
 """Orchestrate the unchanged Rust writer as each MET endpoint is published."""
+from .met_names import met_name
 from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
+import sys
 import threading
 import time
 import subprocess
@@ -12,12 +14,45 @@ from .lbc_stream import atomic_json, checked_marker, file_name, FORMAT, READY, S
 #: ``--physics-mode`` of the boundary door (physics.mode, the shared key of woof.hex.correct_mode).
 #: ``correct`` is this door's default: boundary edge winds are extrapolated below and above the
 #: first-guess column the way the initial conditions are (IN4), every boundary file must carry its
-#: own valid time (IN5), and first-guess relative humidity the horizontal stencil returned below 0 is read
-#: as 0 (IN6).  ``exact`` reproduces native init_atmosphere v8.4.2 case 9.
+#: own valid time (IN5), first-guess relative humidity the horizontal stencil returned below 0 is read
+#: as 0 (IN6), and the driving model's cloud, rain, ice, snow and graupel are carried (IN7).  ``exact`` reproduces
+#: native init_atmosphere v8.4.2 case 9.
 LBC_PHYSICS_MODES = ("correct", "exact")
 
 
-def lbc_physics_mode(engine, mode):
+def boundary_hydrometeors(arguments, grid) -> dict:
+    """Whether the boundary times carry the driving model's cloud and rain (IN7): the run's own choice for its start.
+
+    ``--first-guess-hydrometeors`` decides; without it the start's receipt beside ``grid`` does, so an init made with
+    ``no`` gets edges without them too; else yes, and no under strict numerics. ``WOOF_HEX_SOURCE_CLOUD=off`` leaves
+    out what is only put on the layers from a column amount (``column_cloud``), as it does in the start.
+    ``condensate_load``: the edges' columns carry the weight of that cloud and rain, as the start beside them does."""
+    from . import column_cloud, numerics, start_corrections
+    from .init_balance import start_was_balanced
+    chosen, by = getattr(arguments, "first_guess_hydrometeors", None), "--first-guess-hydrometeors"
+    if chosen is None and numerics.is_strict():
+        chosen, by = "no", "strict numerics (native case 9)"
+    if chosen is None:
+        try:
+            start = json.loads(Path(f"{grid}.provenance.json").read_text(encoding="utf-8"))
+            chosen, by = (start.get("first_guess_hydrometeors") or {}).get("requested"), "the start's receipt"
+            if chosen is None and column_cloud.NOT_WANTED in str((start.get("column_cloud") or {}).get("reason")):
+                chosen = "no"  # a producer suite's start, whose receipt has no line for the switch
+        except (OSError, ValueError, AttributeError):
+            chosen = None
+    if chosen not in ("yes", "no"):
+        chosen, by = "yes", "default"
+    record = {"requested": chosen, "chosen_by": by}
+    if chosen == "yes" and column_cloud.switched_off():
+        record["column_cloud"] = "no"
+    if chosen == "yes" and start_was_balanced(grid):
+        record["condensate_load"] = True
+    if repairs := start_corrections.wanted_at_the_edges(grid):
+        record[start_corrections.RECEIPT] = repairs
+    return record
+
+
+def lbc_physics_mode(engine, mode, hydrometeors=None):
     """``(argv, record)``: the rw_mpas_lbc arguments for one physics mode and the correct-mode record
     for the door receipt (``None`` in exact mode).
 
@@ -29,12 +64,15 @@ def lbc_physics_mode(engine, mode):
     nothing of them.  In ``correct`` mode, an rw_mpas_lbc built before
     ``--physics-mode`` existed reads unknown flags without complaint, so it would silently write the
     native case-9 boundary winds.  Such an engine is not handed the flag; the run writes the native
-    case-9 series and its record names IN4, IN5 and IN6 as gaps, printed loudly (woof.hex.correct_mode: a
+    case-9 series and its record names IN4 to IN7 as gaps, printed loudly (woof.hex.correct_mode: a
     correction the run cannot apply is a named gap, never a refusal).  The record never says a
     correction was applied when the engine could not apply it.
+
+    ``hydrometeors`` is :func:`boundary_hydrometeors`' record: a run whose start took no cloud asks for none at the
+    edges either, and IN7 is then no part of its record.
     """
     from .hrrr_intermediate import IntermediateRefusal
-    from . import correct_mode
+    from . import correct_mode, start_corrections
     if mode not in LBC_PHYSICS_MODES:
         raise IntermediateRefusal(f"--physics-mode {mode!r} is not one of {LBC_PHYSICS_MODES}")
     try:
@@ -44,15 +82,32 @@ def lbc_physics_mode(engine, mode):
         speaks = False
     if mode == "exact":
         return (["--physics-mode", "exact"] if speaks else []), None
+    wanted = (hydrometeors or {}).get("requested", "yes") == "yes"
+    findings = tuple(f for f in correct_mode.LBC_FINDINGS if wanted or f != "IN7")
     if not speaks:
         gaps = [correct_mode.CorrectionGap(
             finding, "engine rw_mpas_lbc",
             f"{engine} does not speak --physics-mode (its --abi does not name it); the boundary series "
-            "is native init_atmosphere v8.4.2 case 9") for finding in correct_mode.LBC_FINDINGS]
+            "is native init_atmosphere v8.4.2 case 9") for finding in findings]
         return [], correct_mode.receipt_block(
             "correct", gaps=correct_mode.report_gaps(gaps, context="boundary door"))
-    return ["--physics-mode", "correct"], correct_mode.receipt_block(
-        "correct", applied=correct_mode.LBC_FINDINGS)
+    switches = [] if wanted else ["--first-guess-hydrometeors", "no"]
+    if (hydrometeors or {}).get("column_cloud") == "no":
+        switches += ["--column-cloud", "no"]
+    # An engine without the switch writes zero cloud and rain, which is what "no" asks, and is a gap under "yes".
+    switches = switches if "--first-guess-hydrometeors" in probe.stdout else []
+    if wanted and (hydrometeors or {}).get("condensate_load"):
+        if "--condensate-load" in probe.stdout:
+            switches += ["--condensate-load", "yes"]
+        else:
+            print(f"WARNING {engine} does not take --condensate-load: the pressure above a storm on the edge is too "
+                  "high by the weight of its cloud and rain. Stage the rw_mpas_lbc of this release", file=sys.stderr,
+                  flush=True)
+    repairs, applied = start_corrections.for_program(engine, (hydrometeors or {}).get(start_corrections.RECEIPT, ()))
+    record = correct_mode.receipt_block("correct", applied=findings)
+    if applied:
+        record[start_corrections.RECEIPT] = applied
+    return ["--physics-mode", "correct", *switches, *repairs], record
 
 
 def engine_receipts_of(path):
@@ -73,7 +128,7 @@ def settle_lbc_record(record, engine_receipts):
 
     THE BREAKAGE THIS PREVENTS (hex 0.7.0, IN6): the ``--abi`` probe tells an engine that speaks
     ``--physics-mode`` from one that does not, not which findings it carries.  The rw_mpas_lbc this wheel
-    bundles carries IN4, IN5 and IN6; one built before IN6 (named by ``WOOF_HEX_RW_MPAS_LBC``, or found in a
+    bundles carries IN4 to IN7; one built before IN6 (named by ``WOOF_HEX_RW_MPAS_LBC``, or found in a
     woof bridge directory) carries IN4 and IN5 only, and without this the receipt would say IN6 was applied
     while the boundary files kept the negative water vapour.  A record with nothing applied, an exact run and
     a run whose receipts are missing or list no corrections are returned as they are.
@@ -92,10 +147,11 @@ def settle_lbc_record(record, engine_receipts):
         finding, "engine rw_mpas_lbc",
         "the engine's receipt does not list it under corrections (an rw_mpas_lbc built before it)")
         for finding in missing]
-    return correct_mode.receipt_block(
+    settled = correct_mode.receipt_block(
         "correct", applied=[finding for finding in record["applied"] if finding in carried],
         skipped=record.get("skipped", ()),
         gaps=[*record.get("gaps", []), *correct_mode.report_gaps(gaps, context="boundary door")])
+    return {**record, **settled}
 
 
 def lbc_physics_mode_args(engine, mode):
@@ -107,7 +163,7 @@ def wait_intermediate_hour(met_dir, moment, hour):
     """The boundary hour's intermediate ``MET:YYYY-MM-DD_HH`` once its ready marker (INTERMEDIATE_READY) is
     published and checked; a failed endpoint (ENDPOINTS_FAILED) refuses at once, by name."""
     from .hrrr_intermediate import IntermediateRefusal
-    met = Path(met_dir).absolute() / f"MET:{moment:%Y-%m-%d_%H}"
+    met = Path(met_dir).absolute() / met_name("MET", f"{moment:%Y-%m-%d_%H}")
     marker = met.with_name(met.name + ".ready.json")
     started = time.monotonic()
     while not marker.exists():
@@ -141,7 +197,8 @@ def run_stream(arguments, engine):
     output = Path(arguments.out_dir).absolute()
     output.mkdir(parents=True, exist_ok=True)
     times = [start + timedelta(seconds=every * index) for index in range(int(span / every) + 1)]
-    physics, correct_record = lbc_physics_mode(engine, getattr(arguments, "physics_mode", "correct"))
+    hydrometeors = boundary_hydrometeors(arguments, Path(arguments.grid).absolute())
+    physics, correct_record = lbc_physics_mode(engine, getattr(arguments, "physics_mode", "correct"), hydrometeors)
     atomic_json(output / "lbc-series.json", {"schema": SERIES, "valid_times": [t.strftime(FORMAT) for t in times],
                                              **({"interval_seconds": every} if every != 3600 else {})})
     files = []
@@ -210,7 +267,7 @@ def run_producer_stream(arguments, producer, grid):
     from . import time_ledger
     from .hrrr_intermediate import IntermediateRefusal, dry_boundary_refusal, first_guess_moisture_refusal
     from .mpasphys.rrfs.cold_start_rrfs import (RrfsInitError, _sha256 as worker_sha256, boundary_recipe, case9_jobs,
-                                                 resolve_aerosol_table, resolve_worker, run_jobs)
+                                                 resolve_aerosol_table, resolve_worker, run_jobs, switches_worker_takes)
 
     start, stop = (datetime.strptime(value, FORMAT) for value in (arguments.start_time, arguments.stop_time))
     every = 3600 * max(1, int(getattr(arguments, "stream_interval_hours", None) or 1))
@@ -256,8 +313,9 @@ def run_producer_stream(arguments, producer, grid):
                 staging.mkdir(parents=True)
                 jobs = case9_jobs(chosen, init=grid, start_time=names[0], intervals=[mets[0], (name, met)],
                                   nfglevels=int(arguments.nfglevels), out_dir=staging, carrier=work / "carrier.nc",
-                                  aerosols=aerosols)
+                                  aerosols=aerosols, hydrometeors=boundary_hydrometeors(arguments, grid)["requested"])
                 jobs[-1]["config"]["stop_time"] = names[-1]
+                jobs = switches_worker_takes(worker, jobs)
                 attrs = {"hour": hour, "valid_time": name}
                 time_ledger.emit("prep.lbc.hour", "begin", attrs=attrs)
                 stages += run_jobs(worker, jobs if hour == 1 else jobs[1:], work / "logs" / f"{hour:04d}")
@@ -475,6 +533,9 @@ def reusable_decode(argv):
     named = next((word.split("=", 1)[1] for word in argv if word.startswith("--remap-window=")), None)
     expected_window = [float(x) for x in named.split(",")] if named else None
     met = Path(candidate.get("decode", {}).get("met", ""))
+    from .init_sources import met_pmin_for_vertical_spec
+    expected_pmin = met_pmin_for_vertical_spec(
+        argv[argv.index("--vertical-spec") + 1] if "--vertical-spec" in argv else None)
     # A receipt that went on to build an init (parent/init after an earlier run in this work dir) is not a
     # decode receipt: the init stage's --from-decoded refuses it, so the endpoint decodes again.
     if ("init" not in candidate and not candidate.get("failed")
@@ -484,6 +545,7 @@ def reusable_decode(argv):
             and candidate.get("lead_hours") == expected_lead
             and candidate.get("member") == expected_member
             and candidate.get("remap_window") == expected_window
+            and (candidate.get("decode") or {}).get("pmin_pa") == expected_pmin
             and met.is_file() and sha256(met) == candidate["decode"].get("met_sha256")):
         return candidate
     return None
@@ -526,7 +588,7 @@ def produce_source_endpoints(commands, met_dir, *, workers=2, runner=None, on_re
         source = Path(data["decode"]["met"])
         if sha256(source) != data["decode"]["met_sha256"]:
             raise MpasPortError(f"boundary intermediate digest differs: {source}")
-        dest = met_dir / ("MET:" + item["valid_time"][:13])
+        dest = met_dir / met_name("MET", item["valid_time"][:13])
         if dest.is_symlink():
             dest.unlink()
         elif dest.exists() and not stream:

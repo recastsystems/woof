@@ -141,6 +141,10 @@ def test_a_subclass_serving_its_own_module_writes_the_ordinary_words_under_the_d
             cp.cuda.get_current_stream().wait_event(self._tables_ready)
             return self.module.get_function(name)
 
+    # An engine built here, not the one an earlier test of this file built under the default: that one's 64-bit parts
+    # are in binary32 (woof/fp32.py), and this test is about which kernels run, not about that conversion.
+    monkeypatch.setenv("WOOF_BINARY32", "0")
+    monkeypatch.setattr(base, "_cuda", None)
     ordinary = _run_all(monkeypatch, fast=False)
     monkeypatch.setattr(base, "_cuda", OwnModule(tables()))
     monkeypatch.setattr(numerics, "_mode", None)
@@ -148,6 +152,7 @@ def test_a_subclass_serving_its_own_module_writes_the_ordinary_words_under_the_d
     for name in (rrtmg_fast.ENV, "GPUWM_FWD_SPEED", "WOOF_FWD_SPEED_ALL", "GPUWM_WRF_EXACT"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("WOOF_FAST_DEFAULTS", "1")  # inside one of ArWen's doors: the default is on
+    monkeypatch.setenv("WOOF_BINARY32", "0")  # the ordinary words above were made without the binary32 step
     assert rrtmg_fast.enabled()
     # The deck reaches the fused branch (the one that stopped the subclass) on this card.
     assert any(rrtmg_fast.sw_fused_fits(base._flag_key(cs[0])[5]) for cs in _deck_groups().values())

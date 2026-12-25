@@ -103,6 +103,7 @@ def test_a_replay_that_fails_leaves_the_next_record_as_it_was(monkeypatch):
 
 def test_tempos_tables_are_loaded_once_for_phase_two_and_the_radii(monkeypatch):
     """934 MiB of the same words were on the card twice."""
+    pytest.importorskip("cupy")      # the code under test imports it
     import woof.core.tempo_mixed as mixed
     import woof.core.tempo_runtime as runtime
     import woof.tempo_assets as assets

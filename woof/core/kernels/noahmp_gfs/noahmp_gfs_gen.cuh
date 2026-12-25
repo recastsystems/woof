@@ -3847,6 +3847,8 @@ __device__ void vege_flux(NmpState& ms, const noahmp_parameters& parameters, con
   real_t cw = 0;
   real_t fv = 0;
   real_t wstar = 0;
+  real_t ugst = 0;
+  real_t ucgst = 0;
   real_t z0mo = 0;
   real_t z0h = 0;
   real_t z0hg = 0;
@@ -3983,6 +3985,11 @@ __device__ void vege_flux(NmpState& ms, const noahmp_parameters& parameters, con
   {
     int _n1_1 = ((niterc) - (1) + (1)) / (1);
     for (iter = 1; _n1_1 > 0; --_n1_1, iter += (1)) {
+      ugst = ur;
+      if (((NMP_OPT_HEAT==1)&&(h>RL(0.1)))) {
+        ugst = sqrt(((ur*ur)+((RL(1.2)*RL(1.2))*nmp_pow((real_t)(((((nmp_lsm::grav/RL(270.0))*RL(1000.0))*h)/(rhoair*nmp_lsm::cpair))),(real_t)((RL(2.0)/RL(3.0)))))));
+      }
+      ucgst = (uc*(ugst/ur));
       nmp_lsm::thermalz0(ms, parameters, fveg, z0m, z0mg, zlvl, zpd, zpd, ustarx, vegtyp, vaie, ur, csigmaf0, csigmaf1, temptrs, temptrs, temptrs, 0, z0mo, z0hg);
       nmp_lsm::thermalz0(ms, parameters, fveg, z0m, z0mg, zlvl, zpd, zpd, ustarx, vegtyp, vaie, ur, csigmaf0, csigmaf1, temptrs, temptrs, temptrs, 1, z0mo, z0h);
       if ((NMP_OPT_SFC==1)) {
@@ -3997,7 +4004,7 @@ __device__ void vege_flux(NmpState& ms, const noahmp_parameters& parameters, con
         cm = (cm/ur);
       }
       if ((NMP_OPT_SFC==3)) {
-        nmp_lsm::sfcdif3(ms, parameters, iloc, jloc, iter, sfctmp, qair, ur, zlvl, tah, thsfc_loc, prslkix, prsik1x, prslk1x, z0m, z0h, zpd, snowh, shdfac, garea1, ustarx, fm, fh, fm2, fh2, fv, cm, ch);
+        nmp_lsm::sfcdif3(ms, parameters, iloc, jloc, iter, sfctmp, qair, ugst, zlvl, tah, thsfc_loc, prslkix, prsik1x, prslk1x, z0m, z0h, zpd, snowh, shdfac, garea1, ustarx, fm, fh, fm2, fh2, fv, cm, ch);
       }
       if ((NMP_OPT_SFC==4)) {
         nmp_lsm::sfcdif4(ms, iloc, jloc, uu, vv, sfctmp, sfcprs, psfc, pblhx, gdx, z0m, ep_1, ep_2, cp, itime, snwd, mnice, psi_opt, tah, qair, zlvl, &(iz0tlnd), qsfc, h, qfx, cm, ch, ch2v, cq2v, moz, fv, rb1v, fm, fh, stress1v, fm10, fh2, wspdv, flhcv, flqcv);
@@ -4006,14 +4013,14 @@ __device__ void vege_flux(NmpState& ms, const noahmp_parameters& parameters, con
         ch2v = (ch2v/wspdv);
       }
       if ((((NMP_OPT_SFC==1)||(NMP_OPT_SFC==2))||(NMP_OPT_SFC==3))) {
-        ramc = nmp_max<real_t>((real_t)(RL(1.0)),(real_t)((RL(1.0)/(cm*ur))));
-        rahc = nmp_max<real_t>((real_t)(RL(1.0)),(real_t)((RL(1.0)/(ch*ur))));
+        ramc = nmp_max<real_t>((real_t)(RL(1.0)),(real_t)((RL(1.0)/(cm*ugst))));
+        rahc = nmp_max<real_t>((real_t)(RL(1.0)),(real_t)((RL(1.0)/(ch*ugst))));
       } else if ((NMP_OPT_SFC==4)) {
         ramc = nmp_max<real_t>((real_t)(RL(1.0)),(real_t)((RL(1.0)/(cm*wspdv))));
         rahc = nmp_max<real_t>((real_t)(RL(1.0)),(real_t)((RL(1.0)/(ch*wspdv))));
       }
       rawc = rahc;
-      nmp_lsm::ragrb(ms, parameters, iter, vaie, rhoair, hg, tah, zpd, z0mg, z0hg, hcan, uc, z0h, fv, cwp, vegtyp, mpe, tv, mozg, fhg, fhgh, iloc, jloc, ramg, rahg, rawg, rb);
+      nmp_lsm::ragrb(ms, parameters, iter, vaie, rhoair, hg, tah, zpd, z0mg, z0hg, hcan, ucgst, z0h, fv, cwp, vegtyp, mpe, tv, mozg, fhg, fhgh, iloc, jloc, ramg, rahg, rawg, rb);
       t = tdc_sf(tv);
       nmp_lsm::esat(ms, t, esatw, esati, dsatw, dsati);
       if ((t>RL(0.0))) {
@@ -4583,6 +4590,7 @@ __device__ void bare_flux(NmpState& ms, const noahmp_parameters& parameters, con
   real_t cw = 0;
   real_t fv = 0;
   real_t wstar = 0;
+  real_t ugst = 0;
   real_t z0mo = 0;
   real_t z0h = 0;
   real_t rb = 0;
@@ -4667,6 +4675,10 @@ __device__ void bare_flux(NmpState& ms, const noahmp_parameters& parameters, con
   {
     int _n1_1 = ((niterb) - (1) + (1)) / (1);
     for (iter = 1; _n1_1 > 0; --_n1_1, iter += (1)) {
+      ugst = ur;
+      if (((NMP_OPT_HEAT==1)&&(h>RL(0.1)))) {
+        ugst = sqrt(((ur*ur)+((RL(1.2)*RL(1.2))*nmp_pow((real_t)(((((nmp_lsm::grav/RL(270.0))*RL(1000.0))*h)/(rhoair*nmp_lsm::cpair))),(real_t)((RL(2.0)/RL(3.0)))))));
+      }
       nmp_lsm::thermalz0(ms, parameters, fveg, z0m, z0m, zlvl, zpd, zpd, ustarx, vegtyp, RL(0.0), ur, csigmaf0, csigmaf1, temptrs, temptrs, temptrs, 0, z0mo, z0h);
       if ((NMP_OPT_SFC==1)) {
         nmp_lsm::sfcdif1(ms, parameters, iter, sfctmp, rhoair, h, qair, zlvl, zpd, z0m, z0h, ur, mpe, iloc, jloc, moz, mozsgn, fm, fh, fm2, fh2, fv, errflg, cm, ch, ch2);
@@ -4684,7 +4696,7 @@ __device__ void bare_flux(NmpState& ms, const noahmp_parameters& parameters, con
         }
       }
       if ((NMP_OPT_SFC==3)) {
-        nmp_lsm::sfcdif3(ms, parameters, iloc, jloc, iter, sfctmp, qair, ur, zlvl, tgb, thsfc_loc, prslkix, prsik1x, prslk1x, z0m, z0h, zpd, snowh, shdfac, garea1, ustarx, fm, fh, fm2, fh2, fv, cm, ch);
+        nmp_lsm::sfcdif3(ms, parameters, iloc, jloc, iter, sfctmp, qair, ugst, zlvl, tgb, thsfc_loc, prslkix, prsik1x, prslk1x, z0m, z0h, zpd, snowh, shdfac, garea1, ustarx, fm, fh, fm2, fh2, fv, cm, ch);
       }
       if ((NMP_OPT_SFC==4)) {
         nmp_lsm::sfcdif4(ms, iloc, jloc, uu, vv, sfctmp, sfcprs, psfc, pblhx, gdx, z0m, ep_1, ep_2, cp, itime, snwd, mnice, psi_opt, tgb, qair, zlvl, &(iz0tlnd), qsfc, h, qfx, cm, ch, ch2b, cq2b, moz, fv, rb1b, fm, fh, stress1b, fm10, fh2, wspdb, flhcb, flqcb);
@@ -4700,8 +4712,8 @@ __device__ void bare_flux(NmpState& ms, const noahmp_parameters& parameters, con
         }
       }
       if ((((NMP_OPT_SFC==1)||(NMP_OPT_SFC==2))||(NMP_OPT_SFC==3))) {
-        ramb = nmp_max<real_t>((real_t)(RL(1.0)),(real_t)((RL(1.0)/(cm*ur))));
-        rahb = nmp_max<real_t>((real_t)(RL(1.0)),(real_t)((RL(1.0)/(ch*ur))));
+        ramb = nmp_max<real_t>((real_t)(RL(1.0)),(real_t)((RL(1.0)/(cm*ugst))));
+        rahb = nmp_max<real_t>((real_t)(RL(1.0)),(real_t)((RL(1.0)/(ch*ugst))));
       } else if ((NMP_OPT_SFC==4)) {
         ramb = nmp_max<real_t>((real_t)(RL(1.0)),(real_t)((RL(1.0)/(cm*wspdb))));
         rahb = nmp_max<real_t>((real_t)(RL(1.0)),(real_t)((RL(1.0)/(ch*wspdb))));
@@ -9260,6 +9272,9 @@ __device__ void noahmpdrv_run(NmpState& ms, const int& im, const int& km, const 
       snwdph[((i)-(1))] = (snow_depth*RL(1000.0));
       hflx[((i)-(1))] = ((hflx[((i)-(1))]/density)/con_cp);
       evap[((i)-(1))] = ((evap[((i)-(1))]/density)/con_hvap);
+      if ((NMP_OPT_WATER==1)) {
+        evap[((i)-(1))] = (((evaporation_canopy+transpiration)+evaporation_soil)/density);
+      }
       potential_temperature = (temperature_forcing*prslki[((i)-(1))]);
       virtual_temperature = (temperature_forcing*(RL(1.0)+(RL(0.61)*spec_humidity_forcing)));
       penman_radiation = (sw_absorbed_total+radiation_lw_forcing);

@@ -30,12 +30,12 @@ _ADAPTIVE_PARENT = {
 _GEOMETRY = {"nx": 360, "ny": 640, "dx": 3000.0, "dy": 3000.0}
 
 
-def _child(parent_config, *, ratio=3, centre_lat=34.2, run_seconds=172800.0,
+def _child(parent_config, *, ratio=3, run_seconds=172800.0,
            output_interval_s=900.0, health=60.0):
     return _derive_child_run_config(
         parent_config, parent=dict(_GEOMETRY), ratio=ratio, child_nx=180,
         child_ny=150, run_seconds=run_seconds,
-        output_interval_s=output_interval_s, centre_lat=centre_lat,
+        output_interval_s=output_interval_s,
         clock_seconds=(health,))
 
 
@@ -62,10 +62,6 @@ def test_a_fixed_parent_keeps_its_step_over_the_ratio():
     assert merged["dt"] == 6.0
 
 
-def test_the_tropics_take_half_the_step():
-    assert _child(dict(_ADAPTIVE_PARENT), centre_lat=10.0)["dt"] == 2.5
-
-
 @pytest.mark.parametrize("output", [900.0, 600.0, 280.0, 77.0])
 def test_every_clock_the_child_keeps_is_a_whole_number_of_steps(output):
     merged = _child(dict(_ADAPTIVE_PARENT), output_interval_s=output,
@@ -79,7 +75,6 @@ def test_every_clock_the_child_keeps_is_a_whole_number_of_steps(output):
 
 def test_a_third_of_a_kilometre_lands_on_five_thirds_of_a_second():
     step = adaptive_parent_child_step(child_dx=1000.0 / 3, child_dy=1000.0 / 3,
-                                      centre_lat=34.0,
                                       clocks=(3600.0, 900.0, 0.0, 60.0))
     assert Fraction(step).limit_denominator(1000) == Fraction(5, 3)
     cfg = RunConfig(**dict(_child(dict(_ADAPTIVE_PARENT)),
@@ -88,11 +83,20 @@ def test_a_third_of_a_kilometre_lands_on_five_thirds_of_a_second():
     child_cadence(cfg, health_interval_seconds=60.0)
 
 
-def test_without_a_centre_the_parents_own_latitude_decides():
+def test_a_child_near_the_equator_takes_the_same_step():
     import numpy as np
 
     geometry = dict(_GEOMETRY, xlat=np.full((4, 4), 5.0))
     merged = _derive_child_run_config(
         dict(_ADAPTIVE_PARENT), parent=geometry, ratio=3, child_nx=180,
         child_ny=150, run_seconds=172800.0, output_interval_s=900.0)
-    assert merged["dt"] == 2.5
+    assert merged["dt"] == 5.0
+
+
+def test_a_parent_that_ran_storm_nests_hands_on_a_child_that_validates():
+    # A ladder run with --storm-nests runs the adaptive clock with adaptive_nest_lattice = true; the child runs a
+    # fixed clock with no nests, so it must not inherit the lattice (its config was refused before it started).
+    merged = _child(dict(_ADAPTIVE_PARENT, adaptive_nest_lattice=True))
+    assert merged["use_adaptive_time_step"] is False
+    assert merged["adaptive_nest_lattice"] is False
+    child_cadence(RunConfig(**merged), health_interval_seconds=60.0)

@@ -11480,7 +11480,8 @@ class MynnEdmfCuda:
         import cupy as cp
         from cupy_backends.cuda.libs import nvrtc
         from woof.hex.cuda_fp32 import CUDA_FTZ_HELPERS
-        source = CUDA_FTZ_HELPERS + self.shared_math_source + ARRAY_SUPPORT + module_cuda(self.corrections)
+        from ..binary32_source import default_text
+        source = default_text(CUDA_FTZ_HELPERS + self.shared_math_source + ARRAY_SUPPORT + module_cuda(self.corrections))
         smooth = _smooth.current()
         self._training_image = smooth is not None
         self._lane_widths.clear()
@@ -11701,7 +11702,8 @@ def prepare_pbl(backend: MynnEdmfCuda, common_arguments: Mapping, fields: Mappin
     if not hasattr(backend, '_geometry'):
         from woof.hex.cuda_backend.aot import raw_image
         from woof.hex.cuda_fp32 import CUDA_FTZ_HELPERS
-        source = CUDA_FTZ_HELPERS + backend.shared_math_source + PBL_GEOMETRY_CUDA
+        from ..binary32_source import default_text
+        source = default_text(CUDA_FTZ_HELPERS + backend.shared_math_source + PBL_GEOMETRY_CUDA)
         # The same raw NVRTC compile, through the box's warm store and the pack (woof.hex.cuda_backend.aot).
         module = cp.cuda.function.Module(); module.load(raw_image(source, _hex_numerics.options(CUDA_OPTIONS),
             _compilation_target(xp=cp), filename='rrfs_mynn_geometry.cu'))
@@ -11803,7 +11805,8 @@ def load_cuda_packet(packet, device):
     image = Path(packet['image']).read_bytes()
     metadata = json.loads(Path(packet['metadata']).read_text())
     from woof.hex.cuda_backend.source_identity import mynn_source_matches
-    source = CUDA_FTZ_HELPERS + mynn_glibc_source() + ARRAY_SUPPORT + MODULE_CUDA
+    from ..binary32_source import default_text
+    source = default_text(CUDA_FTZ_HELPERS + mynn_glibc_source() + ARRAY_SUPPORT + MODULE_CUDA)
     from woof.hip_backend import requested,compile_source
     if requested() == 'hip':
         if (not mynn_source_matches(source, metadata['source_sha256'])
@@ -11916,7 +11919,10 @@ def run_slot(call):
     prepared, _ = driver.pbl_from_mpas(
         **common, prepared=context['prepared'], kernel_cache=context['kernels'])
     arguments = native_driver_arguments(prepared, metadata, options, itimestep=call.itimestep)
+    from ..pbl_budget_v842 import mynnedmf_dry_mass_rates, mynnedmf_land_heat
+    mynnedmf_land_heat(call, arguments)
     result = context['backend'].run(arguments)
+    mynnedmf_dry_mass_rates(call, arguments)
     # Read off the step path (deferred_checks_v842): a forecast still stops on the flag, a replay at once.
     # THE COST THIS REMOVES: a host sync per PBL call; the writes below are stream-ordered device copies on the
     # resident route and host copies (which synchronize) on the native-library route.
@@ -11939,7 +11945,7 @@ def run_slot(call):
 # Exact mode never calls module_cuda with an id: its source is MODULE_CUDA byte for byte.
 # ---------------------------------------------------------------------------------------------------
 #: The fork correction ids this implementation applies (declared in the suite table's cuda_entries row).
-CORRECTIONS = ("MY1", "MY2", "MY3", "MY4", "MY5")
+CORRECTIONS = ("MY1", "MY2", "MY3", "MY4", "MY5", "MY7", "MY8", "MY9")
 #: MY1 (MYNN-EDMF f3c9d9e): the surface vapour-flux limiter, upstream's
 #: max(qvflux, min(1e-8 - p9*sqv(kts), 0)/(dtz(kts)*rhosfc*rhoinv(kts))), in its Fortran evaluation order.
 _MY1 = ('qvflux = mynn_max((float)(qvflux), (float)(r6_div(mynn_min((float)(r6_sub(r6_mul(0.9f, sqv(kts)), 1e-8f)), (float)(zero)), dtz(kts))));',
@@ -11955,6 +11961,13 @@ _MY2 = ('rhosfc = r6_div(psfc, r6_mul(r_d, r6_add(tk(kts), r6_mul(p608, qv(kts))
 #: sqi2), as the liquid-only branch and dqc / dqi already do. The pinned text used the values from before mixing.
 _MY3 = ('dth(k) = r6_div(r6_sub(r6_add(r6_add(thl(k), r6_mul(r6_div(xlvcp, exner(k)), sqc(k))), r6_mul(r6_div(xlscp, exner(k)), sqi(k))), th(k)), delt);',
         'dth(k) = r6_div(r6_sub(r6_add(r6_add(thl(k), r6_mul(r6_div(xlvcp, exner(k)), sqc2(k))), r6_mul(r6_div(xlscp, exner(k)), sqi2(k))), th(k)), delt);')
+
+
+#: MY3's other half: ``moisture_check`` fills negative cloud water, ice and snow from the vapour and adds the heat of
+#: the fill to the ``th`` it is handed, which here is thl.  With theta built from the filled sqc2 and sqi2 that heat is
+#: in both, so only the snow's stays in thl (the rebuilt theta holds no snow).  v6.1.0 builds theta before the call.
+_MY3_FILL = ('th(k) = r6_add(r6_add(th(k), r6_mul(r6_div(xlvcp, exner(k)), dqc2)), r6_mul(r6_div(xlscp, exner(k)), r6_add(dqi2, dqs2)));',
+             'th(k) = r6_add(th(k), r6_mul(r6_div(xlscp, exner(k)), dqs2));')
 
 
 #: MY4 (MYNN-EDMF 87af8c6, the unified driver): the driver turns the mixed specific contents of cloud water, ice and
@@ -11973,14 +11986,32 @@ _MY5 = (('th_sfc = r6_div(ts, ex1(kts));', 'th_sfc = r6_div(ts, exnerg);'),
          '// MPAS-Model-rrfs/src/core_atmosphere/physics/physics_noaa/MYNN-EDMF/module_bl_mynnedmf.F90:6328\nfor (k=mynn_max((int)(((kthv) + (1))), (int)(((kts) + (1)))); (1) > 0 ? k <= (((kte) - (1))) : k >= (((kte) - (1))); k += (1)) {'))
 
 
+#: MY7 (NCAR/MYNN-EDMF 552f748, 19 Nov 2026): the temperature a plume's condensation solves for, T = exner theta_l + (Lv/cp) qc.
+#: The text divided the latent heat by the Exner function, which belongs to theta, so a condensing plume came out too warm
+#: and held too little cloud water.
+_MY7 = ("t = r6_add(r6_mul(exn, thl), r6_mul(r6_div(xlvcp, exn), qc));", "t = r6_add(r6_mul(exn, thl), r6_mul(xlvcp, qc));")
+#: The same line for the air a downdraft brings (condensation_ddmf, config_mynn_edmf_dd), with the ice beside the water.
+_MY7_DOWN = ("t = r6_add(r6_add(r6_mul(exn, thl), r6_mul(r6_div(xlvcp, exn), qc)), r6_mul(r6_div(xlscp, exn), qi));",
+             "t = r6_add(r6_add(r6_mul(exn, thl), r6_mul(xlvcp, qc)), r6_mul(xlscp, qi));")
+
+#: MY8 (NCAR/MYNN-EDMF b7d8490, 20 Nov 2026): the water-friendly aerosol over the sea keeps the limit it has over land.  The
+#: text cut it to 6e8 per kg in the lowest 100 m at every step, and what is cut is lost.
+_MY8 = ("wfa_max2 = r6_add(r6_mul(r6_sub(one, wt), 6.e8f), r6_mul(wt, wfa_max));", "wfa_max2 = wfa_max;")
+
+
+from .bl_mynnedmf_v611 import _my9   # the same lines in both versions
+
+
 def module_cuda(corrections=()) -> str:
     """MODULE_CUDA with the MYNN corrections in ``corrections`` applied (MODULE_CUDA itself when none)."""
     source = MODULE_CUDA
     wanted = set(corrections or ())
-    for finding, pairs in (("MY1", (_MY1,)), ("MY2", (_MY2,)), ("MY3", (_MY3,)), ("MY4", _MY4), ("MY5", _MY5)):
+    for finding, pairs in (("MY1", (_MY1,)), ("MY2", (_MY2,)), ("MY3", (_MY3, _MY3_FILL)), ("MY4", _MY4), ("MY5", _MY5),
+                           ("MY7", (_MY7, _MY7_DOWN)), ("MY8", (_MY8,)), ("MY9", _my9)):
         if finding in wanted:
-            for pair in pairs:
-                if source.count(pair[0]) != 1:
+            for pair in pairs(source) if callable(pairs) else pairs:
+                # Each temperature is written twice, inside and behind the loop that solves for it.
+                if source.count(pair[0]) != (2 if finding == "MY7" else 1):
                     raise ValueError(f"MYNN correct mode: {finding} anchor found {source.count(pair[0])} times")
                 source = source.replace(*pair)
     return source

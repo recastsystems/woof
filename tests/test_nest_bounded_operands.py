@@ -366,6 +366,38 @@ def test_feedback_finalize_dispatches_on_parent_owner_independently(monkeypatch,
     assert coupler._prepared_feedback is None
 
 
+def test_a_split_parent_takes_its_setup_again_only_when_its_words_change(monkeypatch):
+    from woof.core.nest_operands import NestWindowSource
+    _numpy_device(monkeypatch)
+    told = []
+    owner = SimpleNamespace(store={'state/mup': np.zeros((4, 5), np.float32)},
+                            _geography={'setup/phb': np.ones((2, 4, 5), np.float32)},
+                            template_state=SimpleNamespace(),
+                            tiled_run=SimpleNamespace(setup_changed=lambda: told.append('setup')))
+    source = NestWindowSource(SimpleNamespace(_streamed_domain=owner))
+    window = (slice(1, 3), slice(1, 4))
+    source.write('mup', window, np.full((2, 3), 7., np.float32))
+    source.write('phb', window, np.ones((2, 2, 3), np.float32))
+    assert told == []
+    source.write('phb', window, np.full((2, 2, 3), 2., np.float32))
+    assert told == ['setup'] and (owner._geography['setup/phb'][:, 1:3, 1:4] == 2.).all()
+
+
+def test_a_split_parent_is_diagnosed_by_the_kernel_of_a_resident_one(monkeypatch):
+    from woof.core import diagnostics, nest_operands
+    monkeypatch.setitem(__import__('sys').modules, 'cupy', SimpleNamespace(empty=np.empty, float32=np.float32))
+    seen, field = [], np.zeros((2, 12, 9), np.float32)
+    source = SimpleNamespace(array=lambda name: field, write=lambda *a: None,
+                             device=lambda name, window: (None if name in ('use_theta_m', 'p_top')
+                                                          else field[(...,) + window]))
+    monkeypatch.setattr(diagnostics, 'update_diagnostics',
+                        lambda state, option, window=None: seen.append((state.p.shape, window)))
+    nest_operands.diagnose_canonical_parent(source, (slice(2, 9), slice(1, 8)), hypsometric_opt=2,
+                                            chunk_shape=(4, 7))
+    # A windowed call is what feedback_finalize launches on a resident parent.
+    assert seen == [((2, 4, 7), (0, 0, 4, 7)), ((2, 3, 7), (0, 0, 3, 7))]
+
+
 def _marked_parent_moved_on(state):
     """A marked parent whose store the sweep has moved on from its state."""
     facade = _host_facade(state)
@@ -735,6 +767,19 @@ def test_gpu_cam_ozone_transfer_writes_only_canonical_child_chunks(host_parent):
     assert child._streamed_domain.scalars["call_counts"]["cam_ozone"] == 1
     assert moved >= canonical.nbytes
     assert bool(cp.all(child.physics.o3rad == -88.))
+    # Between the parent's radiation calls FORCE only counts: opening the stores again is a whole drain each time.
+    canonical[:] = -77.
+    assert transfer_parent_ozone(node, reg) == 0 and np.all(canonical == -77.)
+    assert child._streamed_domain.scalars["call_counts"]["cam_ozone"] == 2
+    parent.physics.call_counts["cam_ozone"] = 5
+    assert transfer_parent_ozone(node, reg) >= canonical.nbytes
+    np.testing.assert_array_equal(canonical.view(np.uint32), expected.view(np.uint32))
+    # A restore wrote the field, so the same producer count no longer says what it holds.
+    from woof.core.cam_ozone import forget_ozone_transfer
+    canonical[:] = -77.
+    forget_ozone_transfer(child)
+    transfer_parent_ozone(node, reg)
+    np.testing.assert_array_equal(canonical.view(np.uint32), expected.view(np.uint32))
 
 
 @pytest.mark.gpu

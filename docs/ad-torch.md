@@ -25,6 +25,8 @@ pair them:
   builds. (Its first floor, `torch>=2.4`, let pip and uv choose torch 2.10.0, a CUDA 12.8 build, beside
   cupy-cuda13x, and no kernel compiled.) It also holds nvJitLink below 13.3, to the minor of the NVRTC torch 2.15.0
   pins (13.2.86); gpu-cu13 alone would take nvJitLink 13.4.92 beside it, which the ensemble's batched mixing refuses.
+  It holds PyTorch below 2.16: torch 2.16.0 pins a cuBLAS (13.4.3.11) other than the one of the CUDA toolkit it
+  pins (13.4.1.3 in cuda-toolkit 13.2.2), and `pip install "recast-woof[torch]"` stopped without installing.
 - `[regional-torch-cu12]` is `recast-woof[gpu-cu12]` with `torch>=2.4`: beside cupy-cuda12x's CUDA 12 toolkit the resolver
   keeps a CUDA 12 build (2.10.0 from PyPI, or a CUDA 12 build from pytorch.org already installed).
 - `recast-woof[gpu-cu12,regional-torch]` does not resolve (the two CUDA toolkits conflict), and pip says so at install time.
@@ -263,9 +265,85 @@ The transpose test (dot test) is the native adjoint's, kernel by kernel, run by 
 (docs/adjoint.md): the front adds no linear operator of its own. What it adds is checked by parity (it hands
 the native adjoint the seeds and returns its gradient unchanged, to the byte) and by linearity.
 
+## WeatherNext 2 frames
+
+**Experimental, opt-in.** `woof.ad.torch.weathernext` maps a WeatherNext 2 frame onto a WOOF-ArWen regional domain's
+start, and maps the engine's fields back onto the frame's grid. Both directions are PyTorch operations. A loss on
+the engine's window therefore reaches the frame through the engine's native adjoint and the map, and from the frame
+it goes on into the model that made it (Transformers' `WeatherNext2ForWeatherForecasting`).
+
+```
+pip install "recast-woof[gpu-cu13,weathernext2]"        # [torch] and transformers>=5.26
+pip install "recast-woof[gpu-cu12,weathernext2-cu12]"   # CUDA 12
+```
+
+```python
+from woof.ad.regional import session
+from woof.ad.regional.cases import build_case, real_case
+from woof.ad.torch import EngineModel
+from woof.ad.torch.weathernext import ArwenGeometry, FrameLayout, WeatherNextMap
+
+session.attach()                                               # before the engine's first step
+state, cfg = build_case(real_case("storm192"))                 # a WRF-input folder
+layout = FrameLayout.from_config(wn2.config)                   # the checkpoint's own layout
+geometry = ArwenGeometry.from_case(state, cfg, "storm192/wrfinput_d01")
+mapping = WeatherNextMap(layout, geometry, device="cpu")       # or the card
+engine = EngineModel("arwen-regional", state, cfg, inputs=mapping.fields, steps=40, slots=3)
+start = {k: v.cuda() for k, v in mapping.to_arwen(frame).items()}   # frame: the extractor's physical fields
+loss(engine(start)).backward()                                 # gradients on the frame's tensors
+back = mapping.from_arwen(engine(start), parent=frame)         # the window's end on the frame's grid
+```
+
+- **The frame.** It is the WeatherNext 2 feature extractor's physical field dictionary for one time. Fields have
+  long names, `[B, L, Y, X]` on the 13 pressure levels and `[B, Y, X]` at the surface. Latitude runs south to north,
+  longitude east from 0, in SI units. WOOF-RDA's `StateSchema` and hex's `woof.hex.torch_bridge.weather.WeatherGrid`
+  describe the same layout. `FrameLayout.of` reads either one as it stands, without importing either package.
+  `FrameLayout.from_config` reads the model's configuration.
+- **`to_arwen(frame)`** returns `u v thp mup php qv` in the engine's shapes:
+  - horizontal interpolation is bilinear;
+  - surface pressure is read where the frame's geopotential profile meets the model terrain;
+  - dry mass follows from that pressure and the vapour loading;
+  - vertical interpolation is linear in log pressure;
+  - winds are turned to the grid's axes with the domain's own rotation;
+  - geopotential is integrated up from the terrain with the engine's hydrostatic relation (`hypsometric_opt` 1 or 2).
+
+  `fraction=` blends the mapped fields with the engine's own start. Land, soil, vertical velocity and condensates
+  come from the case.
+- **`from_arwen(fields, parent=frame)`** returns, on the frame's levels:
+  - temperature, geopotential and specific humidity;
+  - east and north wind;
+  - sea-level pressure.
+
+  It writes the frame points inside the domain's interior (`mapping.support`, the lateral relaxation zone left
+  out). Every other point, and every level above the model top, keeps `parent`.
+
+Checked by `tests/test_ad_torch_weathernext.py` on the CPU in float64, on a 40 x 30 grid at 25 km turned against the
+1 degree frame:
+- In both directions the dot tests agree to 1e-12 relative.
+- Taylor remainders fall by a factor of 3.9 to 4.1 per halving.
+- A round trip returns the frame inside the domain to interpolation error. Outside it, the parent comes back to
+  the bit.
+- `import woof.ad.torch` loads neither this module, PyTorch nor Transformers.
+
+At working size `tools/ad/torch/weathernext_proof.py` ran on the storm192 domain: 192 x 192 x 50 at 3 km, HRRR
+18Z 21 May 2024. The frame was a WeatherNext 2 0.25 degree forecast valid 18Z, from ERA5 at 06Z and 12Z, run with
+the full checkpoint. 526 frame points lie inside the domain's interior, on 12 of the 13 levels.
+- `to_arwen`'s dot test at those shapes: under 1e-15 relative, on the CPU and on the card.
+- The case's own surface pressure, rebuilt from its dry mass and vapour, matches its `PSFC` to 2.2 Pa mean and
+  16.6 Pa at most.
+- The case's geopotential satisfies the same integration to 0.19 m mean. The largest departure is 20.6 m in a few
+  columns, and the case's own pressure field gives the same departure there.
+- The HRRR start, mapped to the frame grid by `from_arwen`, agrees with the WeatherNext 2 frame on those points:
+  correlation 0.994 for 500 hPa geopotential, 0.93 for 850 hPa temperature (1.1 K RMS), 0.93 for 250 hPa east
+  wind, 0.89 for 500 hPa north wind.
+
+The run's window and backward pass need a card that holds the regional adjoint on this domain. That is about 22 GB
+in single precision and 31 GB in double ('At the real size' in docs/adjoint.md).
+
 ## Not in it
 
 - No whole-step tangent-linear (forward-mode) through the front: the regional adjoint has none.
 - No second derivative: the backward pass is not itself differentiable (`once_differentiable`).
 - One context per model: a state copy per call, one card. Batches of cases are separate models.
-- Speed: the backward pass records the window again and runs the float64 adjoint; see the times above.
+- Speed: the backward pass records the window again and runs the adjoint, in float32 on a card that is slow in double
+  and in float64 on any other (docs/adjoint.md, "Single-precision derivative"); see the times above.

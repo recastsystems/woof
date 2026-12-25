@@ -3008,3 +3008,99 @@ def test_bigg_nearly_frozen_minimum_drops_keep_the_wrf_mass_remainder():
     np.testing.assert_array_equal(cp.asnumpy(fields[4]), want_mass)
     np.testing.assert_allclose(cp.asnumpy(fields[5]), want_number,
                                rtol=1.0e-6, atol=0.0)
+
+
+def _start(**given):
+    """A start as an analysis gives it: rain, snow, graupel and ice masses in 5 levels by 6 by 7, and no number."""
+    from types import SimpleNamespace
+
+    import cupy as cp
+    from woof.core.nssl2_driver_support import NSSL2_DRIVER_FIELDS
+
+    shape = (5, 6, 7)
+    pressure = np.linspace(9.5e4, 4.0e4, 5, dtype=np.float32)[:, None, None] * np.ones(shape, np.float32)
+    temperature = np.linspace(293.0, 255.0, 5, dtype=np.float32)[:, None, None] * np.ones(shape, np.float32)
+    mass = np.linspace(0.0, 1.0, 42, dtype=np.float32).reshape(6, 7)
+    fields = {name: np.zeros(shape, np.float32) for name in NSSL2_DRIVER_FIELDS}
+    fields["qv"][:] = 4e-3
+    fields["qr"][:3], fields["qs"][2:], fields["qg"][1:4], fields["qi"][3:] = 3e-3 * mass, 2e-3 * mass, 2e-3 * mass, 1e-4 * mass
+    fields.update(p=pressure, alt=287.0 * temperature / pressure, thp=temperature * (1e5 / pressure) ** (287.0 / 1004.5),
+                  thb=np.zeros(5, np.float32), **given)
+    buffers = {}
+    state = SimpleNamespace(**{name: cp.asarray(value, cp.float32) for name, value in fields.items()})
+    state.scratch = lambda size, name: buffers.setdefault(name, cp.empty(size, cp.float32))
+    return state
+
+
+def _nssl(**given):
+    from types import SimpleNamespace
+    return SimpleNamespace(**{**dict(mp_physics=18, nssl_2moment_on=-1, nssl_hail_on=-1, nssl_ccn_on=-1, nssl_density_on=-1,
+                                     nssl_3moment=0, nssl_alphah=0.0, nssl_alphahl=1.0, nssl_cccn=0.5e9), **given})
+
+
+@pytest.mark.parametrize("flags", [{}, dict(nssl_ccn_on=0), dict(nssl_hail_on=0), dict(nssl_cccn=1.0e9), dict(nssl_alphah=0.5)],
+                         ids=["mp 18", "mp 17 and 22", "hail off", "another cccn", "another graupel shape"])
+def test_the_start_hour_has_the_echo_of_the_masses_it_starts_from(flags, monkeypatch):
+    """THE BREAKAGE THIS PREVENTS (22 Dec 2026, ten 3 km members over Oklahoma): the member with this scheme showed 0 dBZ in
+    every cell of its first map, where the member beside it, from the same rain, snow and graupel, showed 55 dBZ storms."""
+    from types import SimpleNamespace
+
+    import cupy as cp
+    from woof.core import state_reflectivity
+    from woof.core.nssl2 import launch_initial_state
+    from woof.core.nssl2_driver_support import NSSL2_DRIVER_FIELDS
+    from woof.core.refl import analysis_refl_10cm
+
+    state, cfg = _start(), _nssl(**flags)
+    held = {name: cp.asnumpy(getattr(state, name)) for name in (*NSSL2_DRIVER_FIELDS, "p", "alt", "thp")}
+    drawn = cp.asnumpy(analysis_refl_10cm(state, cfg))
+    for name, before in held.items():
+        np.testing.assert_array_equal(cp.asnumpy(getattr(state, name)), before, err_msg=name)
+    assert (drawn[:3, 5, 6] > 45.0).all() and (drawn[:, 0, 0] == 0.0).all() and drawn.max() < 75.0
+    # A few levels at a time are all of them, and a host domain's slabs are the resident state's.
+    monkeypatch.setattr(state_reflectivity, "_NSSL_FIRST_FRAME_CELLS", 2 * 6 * 7)
+    np.testing.assert_array_equal(cp.asnumpy(analysis_refl_10cm(state, cfg)), drawn)
+    host = SimpleNamespace(**{name: cp.asnumpy(value) for name, value in vars(state).items()
+                              if name not in ("scratch", "qndrop", "qnn")})
+    np.testing.assert_array_equal(analysis_refl_10cm(host, cfg), drawn)
+    if "nssl_alphah" not in flags:
+        # The scheme's own numbers for these masses (calcnfromq, held to WRF's routine above), through the later hours' code.
+        numbered = [getattr(state, name).copy() for name in NSSL2_DRIVER_FIELDS]
+        launch_initial_state(cp.float32(1.0) / state.alt, *numbered)
+        later = _start()
+        for name, value in zip(NSSL2_DRIVER_FIELDS, numbered, strict=True):
+            setattr(later, name, value)
+        np.testing.assert_allclose(cp.asnumpy(state_reflectivity.diagnose(later, cfg)), drawn, rtol=0, atol=0.6)
+
+
+def test_a_start_that_has_its_numbers_keeps_them_and_later_echoes_are_as_they_were():
+    import cupy as cp
+    from woof.core import state_reflectivity
+    from woof.core.refl import analysis_refl_10cm
+
+    own = {name: np.full((5, 6, 7), value, np.float32) for name, value in (
+        ("qnr", 2e3), ("qni", 1e4), ("qns", 5e3), ("qng", 1e3), ("qvolg", 1e-6))}
+    state = _start(**own)
+    later = cp.asnumpy(state_reflectivity.diagnose(state, _nssl()))
+    assert later.max() > 45.0
+    np.testing.assert_array_equal(cp.asnumpy(analysis_refl_10cm(state, _nssl())), later)
+    # Between steps a mass without a number still draws nothing: that is the scheme's own later-hour diagnostic.
+    assert not cp.asnumpy(state_reflectivity.diagnose(_start(), _nssl())).any()
+
+
+def test_the_start_hours_echo_is_the_one_a_thompson_member_shows():
+    import cupy as cp
+    from types import SimpleNamespace
+    from woof.core.refl import analysis_refl_10cm
+
+    state = _start()
+    nssl = cp.asnumpy(analysis_refl_10cm(state, _nssl())).max(axis=0)
+    from woof.core.thompson_entry import make_rain_number
+    rho = 1.0 / cp.asnumpy(state.alt)
+    temperature = cp.asnumpy(state.thp) * (cp.asnumpy(state.p) / 1e5) ** (287.0 / 1004.5)
+    rain = cp.asnumpy(state.qr)
+    state.nr = cp.asarray(np.where(rain > 0, make_rain_number(np.maximum(rain * rho, 1e-12), temperature) / rho, 0.0), cp.float32)
+    thompson = cp.asnumpy(analysis_refl_10cm(state, SimpleNamespace(mp_physics=8))).max(axis=0)
+    storm = thompson > 35.0
+    assert storm.sum() > 25
+    assert np.abs(nssl - thompson)[storm].max() < 12.0, (nssl[storm], thompson[storm])

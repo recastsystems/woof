@@ -182,11 +182,11 @@ impl HrrrWindowedProduct {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Qpf1h => "1-h QPF",
-            Self::Qpf6h => "6-h QPF",
-            Self::Qpf12h => "12-h QPF",
-            Self::Qpf24h => "24-h QPF",
-            Self::QpfTotal => "Total QPF",
+            Self::Qpf1h => "1 h Precipitation",
+            Self::Qpf6h => "6 h Precipitation",
+            Self::Qpf12h => "12 h Precipitation",
+            Self::Qpf24h => "24 h Precipitation",
+            Self::QpfTotal => "Total Precipitation",
             Self::Uh25km1h => "Updraft Helicity: 2-5 km AGL (1 h max)",
             Self::Uh25km3h => "Updraft Helicity: 2-5 km AGL (3 h max)",
             Self::Uh25kmRunMax => "Updraft Helicity: 2-5 km AGL (run max)",
@@ -1949,6 +1949,57 @@ fn normalize_longitude_for_bounds(lon: f64) -> f64 {
     lon
 }
 
+/// A window's field and colour scale in the unit system of the map being built
+/// (`plot_design::active_unit_system`): precipitation in inches or millimetres on the scale the run total takes, cut at
+/// the window's own top; the 2 m temperature and dewpoint extremes in the degrees, and on the ladder, of the hourly
+/// 2 m map; their daily ranges in the same degrees. Every other window has one unit everywhere.
+///
+/// THE BREAKAGE THIS PREVENTS: a window never read the unit system its view is drawn in. A Europe view drew its
+/// 1 h, 6 h and 24 h precipitation in inches beside a run total in millimetres, and a view of the United States its
+/// 24 h temperature extremes in degrees C beside an hourly temperature in degrees F. A scale the caller set in the
+/// window's own units (`RUSTWX_WIND_MAX_KT`, wind only) is not touched here.
+fn in_the_maps_units(
+    product: HrrrWindowedProduct,
+    field: &Field2D,
+    scale: &rustwx_render::ColorScale,
+) -> (Field2D, rustwx_render::ColorScale) {
+    let mut field = field.clone();
+    let metric = crate::plot_design::active_unit_system() == crate::plot_design::UnitSystem::Metric;
+    let mut convert = |factor: f64, offset: f64, units: &str| {
+        for value in &mut field.values {
+            if value.is_finite() {
+                *value = (f64::from(*value) * factor + offset) as f32;
+            }
+        }
+        field.units = units.to_string();
+    };
+    match crate::windowed_decoder::surface_window_degrees(product) {
+        _ if product.is_qpf() && metric => convert(25.4, 0.0, "mm"),
+        Some((_, range)) if !metric => convert(1.8, if range { 0.0 } else { 32.0 }, "degF"),
+        _ => {}
+    }
+    (field, scale_in_the_maps_units(product, scale))
+}
+
+/// [`in_the_maps_units`]' colour scale: `scale` is the window's own, in inches or degrees C.
+pub(crate) fn scale_in_the_maps_units(
+    product: HrrrWindowedProduct,
+    scale: &rustwx_render::ColorScale,
+) -> rustwx_render::ColorScale {
+    use rustwx_render::ColorScale::Discrete;
+    let metric = crate::plot_design::active_unit_system() == crate::plot_design::UnitSystem::Metric;
+    match crate::windowed_decoder::surface_window_degrees(product) {
+        _ if product.is_qpf() && metric => Discrete(crate::qpf::in_millimetres(scale.resolved_discrete())),
+        Some((quantity, false)) => crate::plot_design::surface_degrees_scale(quantity),
+        Some((_, true)) if !metric => {
+            let mut discrete = scale.resolved_discrete();
+            discrete.levels.iter_mut().for_each(|level| *level *= 1.8);
+            Discrete(discrete)
+        }
+        _ => scale.clone(),
+    }
+}
+
 fn build_windowed_render_request(
     product: HrrrWindowedProduct,
     computed: &crate::windowed_decoder::ComputedWindowedField,
@@ -1960,6 +2011,11 @@ fn build_windowed_render_request(
     model: ModelId,
     source: SourceId,
 ) -> MapRenderRequest {
+    // Units by place, as every hourly map of the view is drawn (plot_design::UnitSystem::for_bounds).
+    let _units = crate::plot_design::enter_unit_system(
+        crate::plot_design::UnitSystem::for_bounds(request.domain.bounds),
+    );
+    let (field, scale) = in_the_maps_units(product, &computed.field, &computed.scale);
     let mut render_request = if product.is_uh() {
         // The UH tracks: the UH ramp without the haze below 25 m2/s2, outlined
         // at 75 (plot_design::apply_uh_track_style); RUSTWX_UH_FILL=off keeps
@@ -1969,8 +2025,11 @@ fn build_windowed_render_request(
         crate::plot_design::apply_uh_track_style(&mut tracks, &computed.field.values);
         tracks
     } else {
-        MapRenderRequest::from_core_field(computed.field.clone(), computed.scale.clone())
+        MapRenderRequest::from_core_field(field, scale)
     };
+    if product.is_qpf() {
+        render_request.empty_note = Some(rustwx_render::EmptyNote::Zero(crate::qpf::NO_PRECIPITATION_NOTE.into()));
+    }
     render_request.width = request.output_width;
     render_request.height = request.output_height;
     render_request.title = Some(static_title_with_suffix(

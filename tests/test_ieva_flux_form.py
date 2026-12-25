@@ -202,3 +202,33 @@ def test_column_mass_estimate_moves_with_the_acoustic_step():
     ring = np.ones((ny, nx), bool)
     ring[inner] = False
     assert np.array_equal(got[ring], mut_old[ring].astype(np.float32))
+
+
+@requires_gpu
+def test_a_column_without_implicit_flux_keeps_its_explicit_tendency(monkeypatch):
+    """The breakage this prevents: the solves pass over a column that carries no implicit flux (most of a storm-scale
+    domain), and one passed over by mistake, or solved into its neighbour, is a lost or doubled vertical transport.
+    The quiet half keeps its explicit tendencies word for word and the other half the words of the full solve."""
+    import cupy as cp
+
+    from woof.core import ieva
+    from test_zadvect_implicit import _kernel_results
+
+    data, nx, ny, nz, dt, dt_s = _fixture()
+    edge, split = nx // 2, ieva.split_omega
+    full = _kernel_results(cp, flux_form=True)
+    assert np.count_nonzero(full["wwI"][0].reshape(nz + 1, ny, nx)[:, :, edge + 1:]) > 0
+
+    def quiet_half(*args):
+        wwE, wwI = split(*args)
+        wwI[:, :, edge:] = 0.0
+        return wwE, wwI
+    monkeypatch.setattr(ieva, "split_omega", quiet_half)
+    got = _kernel_results(cp, flux_form=True)
+    for name, explicit in {"q_tend": "q_tend_explicit", "rth_t": "rth_t_explicit", "ru_t": "ru_t_explicit",
+                           "rv_t": "rv_t_explicit", "rph_t": "rph_t_explicit", "rw_t": "rw_t_explicit"}.items():
+        after, shape, region = got[name]
+        after, given, solved = (np.asarray(a, np.float32).reshape(shape) for a in (after, data[explicit], full[name][0]))
+        np.testing.assert_array_equal(after[..., edge + 1:], given[..., edge + 1:], err_msg=name)
+        np.testing.assert_array_equal(after[..., :edge - 1], solved[..., :edge - 1], err_msg=name)
+        assert not np.array_equal(solved[..., edge + 1:], given[..., edge + 1:]), name

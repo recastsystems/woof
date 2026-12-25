@@ -44,14 +44,41 @@ def test_prediction_uses_global_admission_and_keeps_the_model_provenance():
     twice = card_fit.predict(250000, card=mesh_point.resolve_card("96gb"), levels=55,
                              dt_seconds=45, hours=12)
     assert "EXTRAPOLATED" in once["runtime"]["basis"]
-    assert twice["runtime"]["stepping_seconds"] == pytest.approx(2 * once["runtime"]["stepping_seconds"], abs=.01)
-    assert twice["runtime"]["startup_seconds"] == once["runtime"]["startup_seconds"]
+    # Half the step is twice the steps, and the radiation, called by the clock, stays.
+    assert (1.3 * once["runtime"]["stepping_seconds"] < twice["runtime"]["stepping_seconds"]
+            < 2 * once["runtime"]["stepping_seconds"])
+    assert twice["runtime"]["startup_seconds"] < 0.5 * twice["runtime"]["stepping_seconds"]
 
 
-def test_runtime_never_borrows_a_different_card_measurement():
-    fit = card_fit.predict(100000, card=mesh_point.resolve_card("10gb"), levels=55,
-                           dt_seconds=90, hours=12)
-    assert fit["runtime"]["seconds"] is None
+def test_a_card_with_no_run_takes_the_suites_run_on_another_card_by_the_cards_speed():
+    """Most cards printed "no measured rate for this route/card" (0.7.14); the quote says whose run it stands on."""
+    from woof.hex.mesh_plan_door import _rate_words
+    pro = card_fit.predict(100000, card=mesh_point.resolve_card("96gb"), levels=55, dt_seconds=18, hours=12)
+    small = card_fit.predict(100000, card=mesh_point.resolve_card("10gb"), levels=55, dt_seconds=18, hours=12)
+    assert small["runtime"]["reference"]["card"] == "96gib-188sm" and small["runtime"]["card_ratio"] > 2
+    assert small["runtime"]["seconds"] > 1.5 * pro["runtime"]["seconds"]
+    assert "SCALED to 10gib-68sm by the cards' speed" in small["runtime"]["basis"]
+    assert "scaled from a measured run of" in _rate_words(small) and "another card" in _rate_words(small)
+
+
+def test_a_day_is_not_twenty_four_first_hours():
+    """The 0.7.15 plan quoted 6,276.7 s for 24 h of a 163,272-cell 3 km zoom globe on an RTX 5090: the only run on that
+    card was one forecast hour with its start-up in it.  A 149,322-cell one took 2,112 s for 24 h on 0.4.9."""
+    fit = card_fit.predict(163272, card=mesh_point.resolve_card("rtx-5090"), levels=55, dt_seconds=18, hours=24,
+                           suite="convection_permitting", profile="hrrr-like-aerosol")
+    assert 1200 < fit["runtime"]["seconds"] < 2400
+    assert fit["runtime"]["reference"]["startup_separated"]
+    storm = card_fit.predict(163272, card=mesh_point.resolve_card("rtx-5090"), levels=59, dt_seconds=18, hours=24,
+                             suite="hrrrv5")["runtime"]
+    assert storm["reference"]["suite"] == "hrrrv5" and 1200 < storm["seconds"] < 2700
+
+
+def test_the_card_speeds_hold_on_the_pairs_of_cards_that_ran_one_forecast():
+    pairs = card_fit._shipped_document()["card_speed"]["checked_on"]
+    assert len(pairs) == 3
+    for pair in pairs:
+        ratio = card_fit.card_speed(pair["faster"]) / card_fit.card_speed(pair["slower"])
+        assert ratio == pytest.approx(pair["measured_ratio"], rel=0.15), pair
 
 
 def test_runtime_is_the_measured_rate_of_this_route_card_and_card_count():
@@ -72,22 +99,26 @@ def test_runtime_is_the_measured_rate_of_this_route_card_and_card_count():
     rtx5090 = mesh_point.resolve_card("rtx-5090")
     two = card_fit.predict(286530, card=rtx5090, levels=55, dt_seconds=18, hours=2, cards=2)["runtime"]
     twelve = card_fit.predict(286530, card=rtx5090, levels=55, dt_seconds=18, hours=12, cards=2)["runtime"]
-    assert two["seconds"] == pytest.approx(288.0) and twelve["seconds"] == pytest.approx(78.0 + 12 * 105.0)
+    # Those runs are 0.4.9's; the hours are 0.7.6's, which ran the same zoom globe in 0.731 of the time.
+    assert two["seconds"] == pytest.approx(78.0 + 2 * 105.0 * 0.731, abs=0.01)
+    assert twelve["seconds"] == pytest.approx(78.0 + 12 * 105.0 * 0.731, abs=0.01)
 
 
 def test_runtime_never_borrows_another_route_or_card_count():
-    # The 5070 Ti has an ArWen-route x1.40962 rate and no MPAS-route run: the MPAS default gets no rate.
+    # The 5070 Ti has an ArWen-route x1.40962 rate and no MPAS-route run: the MPAS default takes the MPAS route's run on
+    # another card, never the ArWen route's on its own.
     card = mesh_point.resolve_card("rtx-5070-ti")
     mpas = card_fit.predict(40962, card=card, levels=55, dt_seconds=600, hours=24)
-    assert mpas["physics"]["route"] == "mpas" and mpas["runtime"]["seconds"] is None
-    assert "no measured rate for this route/card" in mpas["runtime"]["basis"]
+    assert mpas["physics"]["route"] == "mpas" and mpas["runtime"]["reference"]["route"] == "mpas"
+    assert mpas["runtime"]["reference"]["card"] != "16gib-70sm" and mpas["runtime"]["card_ratio"] > 1
     arwen = card_fit.predict(40962, card=card, levels=55, dt_seconds=300, hours=24, route="arwen",
                              suite="arwen_mpas_column")
     assert arwen["runtime"]["seconds"] == pytest.approx(5.5 * 24)
-    # No 3-card run on a 5090: not the 2- or 4-card rate.
-    three = card_fit.predict(286530, card=mesh_point.resolve_card("rtx-5090"), levels=55, dt_seconds=18, hours=12,
-                             cards=3)
-    assert three["runtime"]["seconds"] is None
+    # No 3-card run on a 5090: the 2-card time, and the quote says so.
+    two, three = (card_fit.predict(286530, card=mesh_point.resolve_card("rtx-5090"), levels=55, dt_seconds=18, hours=12,
+                                   cards=cards)["runtime"] for cards in (2, 3))
+    assert three["seconds"] == two["seconds"] and three["measured_cards"] == 2
+    assert "no run on 3 cards: the time of 2" in three["basis"]
 
 
 @pytest.mark.parametrize("key,value", [("cells", float("nan")), ("hours", 0), ("dt_seconds", -1),
@@ -132,7 +163,7 @@ def test_nonfitting_global_mesh_refused_before_generation(tmp_path, monkeypatch)
     monkeypatch.setattr("woof.hex.engines.resolve", lambda *a: Path("/engine"))
     monkeypatch.setattr(sizing, "dry_run", lambda *a, **k: {"predicted_cells": 2621442})
     monkeypatch.setattr(card_fit, "run_stage", lambda *a, **k: pytest.fail("must not start"))
-    with pytest.raises(MpasPortError, match="whole global mesh requires"):
+    with pytest.raises(MpasPortError, match=r"This globe needs [\d,]+ MiB free on the card.*Nothing was built"):
         mesh_plan_door.run_global_mesh(args(tmp_path, "--generate"))
     assert not (tmp_path / "global-vr-receipt.json").exists()
 
@@ -220,12 +251,7 @@ def test_whole_binding_keeps_generated_row_and_source_arguments(tmp_path, monkey
         assert "--physics-suite=arwen_mpas_column" in forecast[1]
     else:  # the forecast door's own step for the suite, as on the global door
         assert "--dt" not in forecast[1] and "--physics-suite=convection_permitting" in forecast[1]
-    if route == "mpas":
-        assert "--physics-mode=correct" in forecast[1]
-        assert "--physics-profile=hrrr-like-aerosol" in forecast[1]
-        init_argv = calls[4][1]
-        assert init_argv[init_argv.index("--physics-profile") + 1] == "hrrr-like-aerosol"
-    if route in ("native", "exact"):
+    if route in ("mpas", "native", "exact"):  # 15 km cells: the plain set; the 3 km globes' profile is tested below
         assert not any("--physics-profile" in flag for flag in forecast[1])
         assert "--physics-profile" not in calls[4][1]
     if route == "exact":
@@ -233,8 +259,6 @@ def test_whole_binding_keeps_generated_row_and_source_arguments(tmp_path, monkey
     assert str(tmp_path / "mesh-rows.json") in forecast[2]["WOOF_HEX_MESH_ROWS"]
     receipt = json.loads((tmp_path / "global-vr-receipt.json").read_text())
     assert receipt["physics"]["suite"] == ("convection_permitting" if route != "arwen" else "arwen_mpas_column")
-    if route == "mpas":
-        assert receipt["physics"]["profile"] == "hrrr-like-aerosol"
     # The mode the forecast door runs: a named suite with no mode runs correct, not exact (the shapes table was
     # read as exact-mode numbers from this label, 2026-10-29).
     assert receipt["physics"]["mode"] == ("exact" if route == "exact" else "correct")
@@ -403,8 +427,8 @@ def test_a_failed_door_stops_the_decode_beside_it(tmp_path, monkeypatch):
 def test_a_products_failure_after_a_finished_forecast_lets_the_live_export_finish(tmp_path, monkeypatch):
     """both-routes matrix, woof hex 0.4.14 candidate (2026-11-06): one products view refused after a finished
     forecast and the failure path told the live export the forecast had failed, so it was stopped within 30 s
-    instead of exporting the frames it still had to close. The door still fails (a map the user asked for is
-    missing); the export is not taken with it."""
+    instead of exporting the frames it still had to close. The forecast is whole, so the run is a success that names
+    the maps it lacks (woof.hex.drawing_programs), and the export is not taken with it."""
     from types import SimpleNamespace
     from woof.hex import export_door, init_sources
     from woof.hex.swath import sizing
@@ -452,11 +476,11 @@ def test_a_products_failure_after_a_finished_forecast_lets_the_live_export_finis
     monkeypatch.setattr(card_fit, "run_stage", run)
     monkeypatch.setattr(card_fit, "start_stage", fake_background(calls))
     monkeypatch.setattr("woof.hex.moving_mesh.rotate_grid", fake_rotation)
-    with pytest.raises(MpasPortError, match="products exited 1"):
-        mesh_plan_door.run_global_mesh(request)
+    mesh_plan_door.run_global_mesh(request)
     assert finished == [True]
     receipt = json.loads((tmp_path / "global-vr-receipt.json").read_text())
-    assert receipt["status"] == "failed" and receipt["live_export"]["status"] == "done"
+    assert receipt["status"] != "failed" and receipt["live_export"]["status"] == "done"
+    assert "products exited 1" in receipt["products_missing"][0]["why"]
 
 
 def test_background_stage_reports_its_own_wall_and_cpu(tmp_path):
@@ -681,12 +705,12 @@ def zoom_plan(tmp_path, monkeypatch, cells, *extra):
 
 
 def test_door_prices_the_zoom_globe_per_card_on_the_physics_it_runs(tmp_path, monkeypatch, capsys):
-    # 330,000 cells: one RTX 5090 no longer holds it, two do.  (r700's 286,530 now fits one: the AR + core run of
+    # From every source, and with none named, a 3 km globe runs the storm physics.  330,000 cells: one RTX 5090 no longer holds it, two do.  (r700's 286,530 now fits one: the AR + core run of
     # 301,378 cells completed held to a 5090's free memory, ask E8, 10 Dec 2026, and the forecast door asks 31,278 MiB.)
     request, out = zoom_plan(tmp_path, monkeypatch, 330000)
     assert mesh_plan_door.run_global_mesh(request) == 0
     plan = json.loads(out.read_text())["prediction_before_generation"]
-    assert plan["physics"] == {"route": "mpas", "suite": "convection_permitting"}
+    assert plan["physics"] == AEROSOL
     assert plan["cards"] == 1 and not plan["fits"] and plan["fewest_cards_that_fit"] == 2
     assert "fewest cards that fit: 2" in capsys.readouterr().out
     request, out = zoom_plan(tmp_path, monkeypatch, 330000, "--cards", "2")
@@ -703,6 +727,18 @@ def test_door_prices_the_zoom_globe_per_card_on_the_physics_it_runs(tmp_path, mo
         mesh_plan_door.run_global_mesh(request)
 
 
+@pytest.mark.parametrize("hours, minutes", [("4", 60), ("10", 60), ("1.5", 30), ("12", 60)])
+def test_a_zoom_globe_saves_hourly_whatever_its_length(tmp_path, monkeypatch, capsys, hours, minutes):
+    """Row 37 of the 20 Dec 2026 list: zoom globes saved every 3 h, and a 4 h or 10 h run was refused over it."""
+    plain = args
+    monkeypatch.setattr(sys.modules[__name__], "args", lambda path, *extra: plain(path, *extra, "--hours", hours))
+    test_whole_binding_keeps_generated_row_and_source_arguments(tmp_path, monkeypatch, "mpas")
+    forecast = json.loads((tmp_path / "global-vr-receipt.json").read_text())["started_stages"]["forecast"]["argv"]
+    assert forecast[forecast.index("--history-every-minutes") + 1] == str(minutes)
+    said = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("  history     one frame every"))
+    assert f"every {minutes} min, {int(float(hours) * 60 / minutes) + 1} frames of about" in said and "GB free" in said
+
+
 @pytest.mark.parametrize("route", ["mpas", "arwen"])
 def test_the_run_goes_on_the_cards_the_plan_priced(tmp_path, monkeypatch, route):
     """--cards 2 with --run: both predictions are per card on 2 cards and the forecast gets --samehost-devices 0,1."""
@@ -715,12 +751,10 @@ def test_the_run_goes_on_the_cards_the_plan_priced(tmp_path, monkeypatch, route)
     assert receipt["prediction_on_generated_mesh"]["cards"] == 2
 
 
-#: hex 0.4.10's regional GFS cold-start default, convection_permitting + hrrr-like-aerosol (physics-default
-#: recipe_rules), measured on the r700 96 -> 3 km zoom globe (286,530 cells, 55 levels) on RTX PRO 6000s, box eight-card system
+#: The default under 10 km, convection_permitting + hrrr-like-aerosol (physics-default.v1.json), measured on the r700 96 -> 3 km zoom globe (286,530 cells, 55 levels) on RTX PRO 6000s, box eight-card system
 #: 2026-10-29, the HB9 tip ed2dd96b, one process per card: (cards, the largest card's peak MiB).
 MEASURED_AEROSOL_2026_10_29 = [(1, 44989.0), (2, 30813.0), (4, 19929.0)]
 AEROSOL = {"route": "mpas", "suite": "convection_permitting", "profile": "hrrr-like-aerosol"}
-GFS_ZOOM_GLOBE = {"geometry": "zoom-globe", "source": "gfs", "start": "cold"}
 
 
 @pytest.mark.parametrize("cards,measured", MEASURED_AEROSOL_2026_10_29)
@@ -734,15 +768,15 @@ def test_the_aerosol_default_is_priced_from_its_own_runs(cards, measured):
     assert fit["fits"]
 
 
-def test_the_bare_default_is_priced_on_the_recipe_its_context_picks():
+def test_the_bare_default_is_priced_on_the_set_its_spacing_picks():
     card = mesh_point.resolve_card("rtx-pro-6000")
-    regional = card_fit.predict(286530, card=card, levels=55, dt_seconds=18, hours=1, cards=2, context=GFS_ZOOM_GLOBE)
+    regional = card_fit.predict(286530, card=card, levels=55, dt_seconds=18, hours=1, cards=2, finest_dx_m=3000.0)
     named = card_fit.predict(286530, card=card, levels=55, dt_seconds=18, hours=1, cards=2,
                              suite="convection_permitting", profile="hrrr-like-aerosol")
     assert regional["physics"] == AEROSOL and regional["predicted_peak_mib"] == named["predicted_peak_mib"]
-    # No recipe row for a global run or a warm cycle: the plain suite, as the forecast takes it.
-    for context in (None, {"geometry": "global", "source": "gfs", "start": "cold"}, dict(GFS_ZOOM_GLOBE, start="warm")):
-        plain = card_fit.predict(286530, card=card, levels=55, dt_seconds=18, hours=1, cards=2, context=context)
+    # 10 km and coarser, or a spacing nobody named: the plain suite, as the forecast takes it.
+    for dx in (None, 10000.0, 15000.0):
+        plain = card_fit.predict(286530, card=card, levels=55, dt_seconds=18, hours=1, cards=2, finest_dx_m=dx)
         assert plain["physics"] == {"route": "mpas", "suite": "convection_permitting"}
 
 
@@ -784,7 +818,8 @@ def test_door_prices_the_gfs_zoom_globe_on_the_aerosol_profile_it_runs(tmp_path,
     # 30,813 MiB, which refused this shape on 2 x 5090 (eight-card system 2026-10-29).
     assert plan["predicted_peak_mib"] == pytest.approx(27998.0 * (1 + card_fit.WHOLE_RUN_MARGIN), abs=.01)
     assert plan["fits"]
-    assert "convection_permitting + hrrr-like-aerosol (mpas route) on 2 cards" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "physics     convection_permitting with hrrr-like-aerosol" in printed and "free on each of 2 cards" in printed
     # The same globe with no source (a plan alone) or a named suite keeps the plain suite's price.
     request, out = zoom_plan(tmp_path, monkeypatch, 286530, "--cards", "2",
                              "--forecast-arg=--physics-suite=convection_permitting")

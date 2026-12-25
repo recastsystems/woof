@@ -379,6 +379,7 @@ def _obs_wheel_install(monkeypatch, tmp_path, frontdoor):
         monkeypatch.delenv(door.env_var, raising=False)
     monkeypatch.setattr(frontdoor, "crate_dir", lambda: tmp_path / "no-crate")
     monkeypatch.setattr(frontdoor, "_repo_root", lambda: tmp_path / "pkg")
+    monkeypatch.setattr(frontdoor, "packaged_bridge_dir", lambda: tmp_path / "no-programs")     # a checkout may hold them
     monkeypatch.setattr(frontdoor, "default_bridge_dir",
                         lambda: tmp_path / "userdir")
 

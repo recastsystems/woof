@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -42,6 +43,9 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
+# As the test that reads this runs (tests/conftest.py): a plain process is in fast numerics.
+if not os.environ.get("GPUWM_NUMERICS", "").strip():
+    os.environ["GPUWM_NUMERICS"] = "strict"
 
 
 def _load_guard():

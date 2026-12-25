@@ -10,6 +10,7 @@ from woof.domain_wizard import render_config
 from woof.namelist_import import import_namelists
 from ishmael_retirement import requested_by_own_number, without_retired_line
 from test_audit_parent_generic_bytes import (
+    OPEN_TOP_LINE, PINNED_LID_LINE, old_without_physics_line,
     without_import_capability_lines, without_recipe_capability_lines)
 from wrf_clock_lines import without_wrf_clock_lines
 from woof_engine_spelling import engine_spelling
@@ -72,7 +73,9 @@ def test_ordinary_namelist_bytes_match_tolerance_original_parent(case, tmp_path)
     wps, inp = tmp_path / "namelist.wps", tmp_path / "namelist.input"
     wps.write_bytes(documents["wps"].encode("utf-8"))
     inp.write_bytes(requested_by_own_number(documents["input"]).encode("utf-8"))
-    emitted, _ = import_namelists(wps, inp)
+    # The recorded parent wrote RTE+RRTMGP for radiation 4 on its own; today
+    # it is asked for (an import that says nothing keeps WRF's RRTMG).
+    emitted, _ = import_namelists(wps, inp, rrtmg_variant="rte-rrtmgp")
     _assert_old_bytes("original-nine", pins, "namelist/" + case,
                       without_import_capability_lines(emitted),
                       retired=without_retired_line)
@@ -93,7 +96,12 @@ def test_ordinary_ysu_noah_recipe_bytes_match_tolerance_original_parent(source):
     )
     # ... and exactly the lines every wizard recipe gained since (the
     # UH-layers line, on the GFS route the lake-ice table), as the sibling
-    # audit-parent controls take them out.
-    _assert_old_bytes("stable-recipes", pins, "recipe/" + source,
-                      without_recipe_capability_lines(
-                          source, without_recipe_generation(source, emitted)))
+    # audit-parent controls take them out.  Those controls also put back
+    # the lid their parents pinned (b2d09fe2d7); this parent's recipes
+    # already stated WRF's open top, so the open top stays.
+    candidate = without_recipe_capability_lines(
+        source, without_recipe_generation(source, emitted))
+    assert candidate.count(PINNED_LID_LINE) == 1
+    candidate = candidate.replace(PINNED_LID_LINE, OPEN_TOP_LINE, 1)
+    _assert_old_bytes("stable-recipes", pins, "recipe/" + source, candidate,
+                      retired=old_without_physics_line)

@@ -302,7 +302,7 @@ def prepare_slow_geopotential(state, cfg=None, *, ww="scratch:rk_ww", add_vertic
                 state.cfn, state.cfn1, a("msft"), a("msfu"), a("msfv"), a("mup"), a("mup"),
                 np.float32(0.25 / cfg.dx), np.float32(0.25 / cfg.dy), np.int32(state.has_msf),
                 np.int32(dycore._boundary_x(cfg)), np.int32(dycore._boundary_y(cfg)),
-                np.int32(dycore._boundary_forced(cfg)), np.int32(0),
+                np.int32(dycore.geopotential_edge(cfg)), np.int32(0),
                 np.int32(add_vertical), np.int32(cfg.h_sca_adv_order),
                 np.int32(len(_shape(state, "phb")) == 3),
                 np.int32(nz), np.int32(ny), np.int32(nx))
@@ -313,7 +313,7 @@ def prepare_slow_geopotential(state, cfg=None, *, ww="scratch:rk_ww", add_vertic
             state.cfn, state.cfn1, a("msft"), a("msfu"), a("msfv"),
             np.float32(0.25 * rdx), np.float32(0.25 * rdy), np.int32(state.has_msf),
             np.int32(dycore._boundary_x(cfg)), np.int32(dycore._boundary_y(cfg)),
-            np.int32(dycore._boundary_forced(cfg)), np.int32(cfg.h_sca_adv_order),
+            np.int32(dycore.geopotential_edge(cfg)), np.int32(cfg.h_sca_adv_order),
             np.int32(add_vertical), np.int32(len(_shape(state, "phb")) == 3),
             np.int32(nz), np.int32(ny), np.int32(nx))
     return _bound_launch(state, "slow_geopotential", args, ((nz * ny * nx + 255) // 256,), bindings={"ww": ww})

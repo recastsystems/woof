@@ -89,12 +89,17 @@ def test_off_is_absent_from_the_restart_identity():
     assert "p3_wet_ice_refl" not in values
 
 
-@pytest.mark.parametrize("option", ["pbl3d_opt", "cloud_shadow_3d"])
-def test_split_and_streamed_domains_refuse_the_neighbour_readers(option):
+def test_split_domains_refuse_the_cloud_shadow_ray():
     from woof.core.devices import DevicesRefused, validate_ranked_physics
     validate_ranked_physics(RunConfig(**SUN))
-    with pytest.raises(DevicesRefused, match=option):
-        validate_ranked_physics(RunConfig(**SUN, **{option: 1}))
+    with pytest.raises(DevicesRefused, match="cloud_shadow_3d"):
+        validate_ranked_physics(RunConfig(**SUN, cloud_shadow_3d=1))
+
+
+def test_a_split_domain_runs_the_3d_turbulence_terms():
+    """QKE crosses the seam every step and the terms reach one column: a split run takes pbl3d_opt = 1."""
+    from woof.core.devices import validate_ranked_physics
+    validate_ranked_physics(RunConfig(**MYNN, pbl3d_opt=1))
 
 
 def test_a_nest_may_run_the_two_grid_scale_options_alone():

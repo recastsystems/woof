@@ -14,6 +14,13 @@ import pytest
 from woof.hex.ad import f64_kernel_gen as K
 
 
+@pytest.fixture(autouse=True)
+def _the_named_route(monkeypatch):
+    """These are tests of the route a command names: a leased card smaller than the default example moves none of them
+    to the 120 km window (tests/test_ad_small_card.py), whose start is a download."""
+    monkeypatch.setattr("woof.hex.ad_doors.small_card_window", lambda args, door: False)
+
+
 def test_the_binary64_kernel_cache_names_no_machine_and_leaves_the_process_cache_alone(monkeypatch, tmp_path):
     assert K.F64_CUPY_CACHE_DIR is None
     monkeypatch.setenv("CUPY_CACHE_DIR", str(tmp_path / "mine"))

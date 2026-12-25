@@ -164,17 +164,16 @@ extern "C" __global__ void gfs_tend_unpack_f32(
     dtheta[idx] = ((t1[idx] - t0[idx]) / ex_mpas[idx]) * rdt;
     du[idx] = (u1[idx] - u0[idx]) * rdt;
     dv[idx] = (v1[idx] - v0[idx]) * rdt;
-    float qv1 = q1[idx];
-    float qv0 = q0[idx];
-    float inv1 = 1.0f / (1.0f - qv1);
-    float inv0 = 1.0f / (1.0f - qv0);
+    // GFS keeps the layer mass M = dp/g of the step start, so the dry mass the dynamics carries is M (1 - qv0) and
+    // every fraction change is divided by the STEP-START dry share (GfsV17Host.phase_one gives the derivation)
+    float inv0 = 1.0f / (1.0f - q0[idx]);
     float* outs[10] = {dq0, dq1, dq2, dq3, dq4, dq5, dq6, dq7, dq8, dq9};
     for (int n = 0; n < 10; ++n) {
         long long tidx = (long long)n * plane + idx;
         if (n == 8) {
             outs[n][idx] = (q1[tidx] - q0[tidx]) * rdt;
         } else {
-            outs[n][idx] = (q1[tidx] * inv1 - q0[tidx] * inv0) * rdt;
+            outs[n][idx] = ((q1[tidx] - q0[tidx]) * inv0) * rdt;
         }
     }
 }
@@ -427,17 +426,16 @@ extern "C" __global__ void gfs_tend_unpack_box_f32(
     dtheta[idx] = ((t1[idx] - t0[idx]) / ex_mpas[idx]) * rdt;
     du[idx] = (u1[idx] - u0[idx]) * rdt;
     dv[idx] = (v1[idx] - v0[idx]) * rdt;
-    float qv1 = q1[idx];
-    float qv0 = q0[idx];
-    float inv1 = 1.0f / (1.0f - qv1);
-    float inv0 = 1.0f / (1.0f - qv0);
+    // GFS keeps the layer mass M = dp/g of the step start, so the dry mass the dynamics carries is M (1 - qv0) and
+    // every fraction change is divided by the STEP-START dry share (GfsV17Host.phase_one gives the derivation)
+    float inv0 = 1.0f / (1.0f - q0[idx]);
     float* outs[10] = {dq0, dq1, dq2, dq3, dq4, dq5, dq6, dq7, dq8, dq9};
     for (int n = 0; n < 10; ++n) {
         long long tidx = (long long)n * plane + idx;
         if (n == 8) {
             outs[n][idx] = (q1[tidx] - q0[tidx]) * rdt;
         } else {
-            outs[n][idx] = (q1[tidx] * inv1 - q0[tidx] * inv0) * rdt;
+            outs[n][idx] = ((q1[tidx] - q0[tidx]) * inv0) * rdt;
         }
     }
 }
@@ -1399,9 +1397,11 @@ class GfsV17BindingsF32:
             pmb = ak[: self.nlev] + settings0.pref * bk[: self.nlev]
             zu = -7000.0 * np.log(pmb / settings0.pref)
             from woof.core import gfs_v17_whole_mesh     # the resolution row from the whole mesh's cells
-            area = gfs_v17_whole_mesh.cell_area(cp.asnumpy(_bind.need(f, "cell_area", s)))
+            own_area = cp.asnumpy(_bind.need(f, "cell_area", s))
+            area = gfs_v17_whole_mesh.cell_area(own_area)
             settings = U.GfsV17DragSettings.for_mesh(float(np.sqrt(area.mean())), **self.drag_overrides)
-            drag = U.GfsV17Drag(zu, settings, precision="single")
+            rows = U.column_rows(own_area, area, self.drag_overrides)   # a variable mesh: each cell's own row
+            drag = U.GfsV17Drag(zu, settings, precision="single", rows=rows)
             mnt = _bind.get(f, "statistical_measures_of_subgrid_orography_collection_array")
             hprime = _bind.get(f, "standard_deviation_of_subgrid_orography")
             statics = {
@@ -2409,7 +2409,7 @@ class GfsV17HostF32:
             and not will_rad
             and self.state is not None
             and not self._extra_reset_residual
-            and not _should_release_fast_arena_after_step(self._fast_fwd, self.ncol, self.nlev)
+            and not getattr(self, "_arena_released_last_step", True)
         )
         valid = self._clock(float(elapsed), defer_date_upload=can_graph)
         self.radiation_ran = self.radiation_due()
@@ -2448,7 +2448,18 @@ class GfsV17HostF32:
              ob["dqv"], ob["dqc"], ob["dqr"], ob["dqi"], ob["dqs"], ob["dqg"],
              ob["dni"], ob["dnr"], ob["dtke_edmf"], ob["do3mr"]),
         )
-        if _should_release_fast_arena_after_step(self._fast_fwd, self.ncol, self.nlev):
+        _arena = self.binder._fast_arena
+        _release = _should_release_fast_arena_after_step(
+            self._fast_fwd, self.ncol, self.nlev, arena_bytes=0 if _arena is None else _arena.nbytes)
+        self._arena_released_last_step = _release
+        if self._fast_fwd and self.nlev > 64 and not _release and not getattr(self, "_arena_keep_noted", False):
+            self._arena_keep_noted = True
+            import sys
+            print(f"woof: GFS v17 L{self.nlev} fast arena kept across steps "
+                  f"(arena {0 if _arena is None else _arena.nbytes / 2**30:.2f} GiB; the card has the headroom "
+                  f"_l127_arena_fits asks; WOOF_FAST_ARENA_RELEASE_EVERY_STEP=1 releases it every step)",
+                  file=sys.stderr, flush=True)
+        if _release:
             self._invalidate_graph("arena_release_after_step")
             if self.binder._fast_arena is not None:
                 self.binder._fast_arena.release()
@@ -2471,11 +2482,10 @@ class GfsV17HostF32:
             from woof.core import gfs_radiation_fast as _grf
             _use_fast_rad = _grf.fast_float_enabled(self.numerics)
             _RadCls = _grf.GfsRadiationFast if _use_fast_rad else GfsRadiation
-            from woof.core import gfs_v17_lid   # WOOF_GFS_V17_RAD_LID_LAYERS (experimental; off: _RadCls as is)
-            if _use_fast_rad:
-                gfs_v17_lid.refuse_on_fast_float(self.numerics)
-            self._rad = gfs_v17_lid.build(_RadCls, self.nlev, numerics=self.numerics, precision="single",
-                                          data_dir=rad_dir)
+            from woof.core import gfs_v17_lid   # clear layers that close the column above a low model top
+            _build = gfs_v17_lid.build_v2 if _use_fast_rad else gfs_v17_lid.build
+            self._rad = _build(_RadCls, self.nlev, numerics=self.numerics, precision="single", data_dir=rad_dir,
+                               top_pa=1.0e5 * float(f["sigma_pressure_hybrid_vertical_coordinate"][-1]))
             if self.nlev > 64 and getattr(self._rad, "chunk", 4096) > 2048:
                 self._rad.chunk = 2048
             self._rad_inputs = GfsRadiationInputs(self._lat_rad_host, self._lon_rad_host,
@@ -2676,7 +2686,7 @@ class GfsV17HostF32:
     def restore_state(self, payload: dict) -> None:
         """Restore a checkpointed pool in place: validates all shapes/dtypes and drains pending graph
         replays BEFORE mutating live state so no race or partial overwrite can occur."""
-        _host._ocean_refuse_resume(payload)
+        ocean_state = _host._ocean_of_checkpoint(payload)
         cp = self.cp
         schema = payload.get("schema") if isinstance(payload, dict) else type(payload).__name__
         if schema != STATE_SCHEMA:
@@ -2814,6 +2824,7 @@ class GfsV17HostF32:
                 self._rebuild_extra_reset_gpu()
             self.binder.invalidate_fast_caches(f)
         self.invalidate_masks("restore_state")
+        _host._ocean_resume(self, ocean_state)
 
 
 #: checkpoint payload of the binary32 pool (the binary64 host writes gpuwm.gfs_v17_host/v1)
@@ -2872,14 +2883,46 @@ def _persistent_fast_arena_cap_bytes(fast_fwd: bool, ncol: int, nlev: int) -> in
     return None
 
 
-def _should_release_fast_arena_after_step(fast_fwd: bool, ncol: int, nlev: int) -> bool:
-    """Release fast arena after plain steps only on L127 (>64 levels) or explicit env override."""
+# Headroom the card must still have, with the arena held, for the L127 arena to be kept across steps.
+# THE BREAKAGE IT PREVENTS: the per-step release on L127 (since 3.0.9) keeps the fast scratch arena
+# (SharedScratchArena, sized up to 28 % of free memory, at most 16 GiB) from holding memory that the rest of
+# the step (dynamics, history output, the next radiation step's set-up) needs on a card with little room,
+# where an L127 rank would stop with an out-of-memory error. Released every step, it cost 214 cudaFree and
+# 236 cudaMalloc calls per forecast hour (1.77 s/fh at 60 km L127) and stopped the phase-one CUDA graph
+# from being reused. So the arena is kept when, measured after the step with the arena held, the card has
+# free at least the arena's own size and an eighth of the card (12 GiB on a 96 GB card, 4 GiB on 32 GB).
+_L127_KEEP_HEADROOM_FRACTION = 0.125
+_L127_KEEP_HEADROOM_MIN_BYTES = 1 << 30
+
+
+def _l127_arena_fits(arena_bytes: int, free_bytes: int, total_bytes: int) -> bool:
+    """True when free_bytes (device free plus the pool's cached free blocks, arena held) covers the headroom."""
+    need = max(int(arena_bytes), int(int(total_bytes) * _L127_KEEP_HEADROOM_FRACTION), _L127_KEEP_HEADROOM_MIN_BYTES)
+    return int(free_bytes) >= need
+
+
+def _device_headroom_bytes() -> tuple[int, int]:
+    """(free bytes the next allocations can use, total bytes) of the current card: driver free plus pool free."""
+    import cupy as cp
+    free_b, total_b = cp.cuda.runtime.memGetInfo()
+    return int(free_b) + int(cp.get_default_memory_pool().free_bytes()), int(total_b)
+
+
+def _should_release_fast_arena_after_step(fast_fwd: bool, ncol: int, nlev: int, arena_bytes: int = 0) -> bool:
+    """Release the fast arena after a step: forced by WOOF_FAST_ARENA_RELEASE_EVERY_STEP=1 (L127 or large
+    ranks), and on L127 (>64 levels) only when the card lacks the headroom _l127_arena_fits asks for."""
     if not fast_fwd:
         return False
     raw = os.environ.get("WOOF_FAST_ARENA_RELEASE_EVERY_STEP", "").strip().lower()
     if raw in _ON_VALS:
         return _should_release_fast_arena(fast_fwd, ncol, nlev)
-    return int(nlev) > 64
+    if int(nlev) <= 64:
+        return False
+    try:
+        free_b, total_b = _device_headroom_bytes()
+    except Exception:  # noqa: BLE001 - no card to measure: keep the 3.0.9 per-step release
+        return True
+    return not _l127_arena_fits(arena_bytes, free_b, total_b)
 
 
 # Partitioned shapes measured by 3.0.9 (a record, not a gate): (nmesh, nlev, min_rank_ncol, max_rank_ncol)

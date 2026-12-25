@@ -39,11 +39,6 @@ _KNOWN_KEYS = frozenset({
 })
 _REQUIRED_KEYS = ("base_config", "n_members", "base_seed", "perturbation")
 
-#: An ensemble of more than this many members is refused as a typo
-#: guard.  Sequential execution means N members cost N forecasts; a
-#: mistyped n_members would otherwise burn a night of GPU time.
-MAX_MEMBERS = 512
-
 
 def canonical_sha256(value) -> str:
     """sha256 of a canonical JSON encoding (sorted keys, no whitespace)."""
@@ -169,12 +164,6 @@ def load_ensemble_config(path: str | Path) -> EnsembleConfig:
         raise ValueError(
             f"n_members in [ensemble] of {source} must be an integer >= 1, "
             f"got {n_members!r}")
-    if n_members > MAX_MEMBERS:
-        raise ValueError(
-            f"n_members = {n_members} in [ensemble] of {source} exceeds the "
-            f"{MAX_MEMBERS}-member guard; members run sequentially, so this "
-            "is almost certainly a typo. Raise MAX_MEMBERS deliberately if "
-            "it is not.")
 
     base_seed = entries["base_seed"]
     if not isinstance(base_seed, int) or isinstance(base_seed, bool) \

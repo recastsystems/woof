@@ -21,8 +21,8 @@ def met(path, source, field="TT"):
 
 
 @pytest.mark.parametrize("source,expected", [
-    ("NCEP GFS Model", (False, True)), ("ncep-gfs", (False, True)),
-    ("RAP", (True, False)), ("NCEP HRRR", (True, False)),
+    ("NCEP GFS Model", (False, True)), ("ncep-gfs", (False, True)), ("NCEP GFS Analysis", (False, True)),
+    ("RAP", (True, False)), ("NCEP HRRR", (True, False)), ("NCEP HRRR Analysis", (True, False)),
     ("RRFS", (True, False)), ("ECMWF", (False, False)),
     ("AI-GFS", (False, False)),
 ])
@@ -40,6 +40,22 @@ def test_noaa_parent_settings_on_every_producer_route(tmp_path, source, expected
             assert chosen["case7"] == row["case7"]
             assert row["lbc"]["absent_numbers"] == "from-mass"
             assert receipt["name"] == "noaa" and receipt["parents"][0]["map_source"] == source
+
+
+@pytest.mark.parametrize("parent", ["GFS", "HRRR"])
+def test_a_series_from_one_parent_analysis_and_forecasts_takes_one_setting(tmp_path, parent):
+    """THE BREAKAGE THIS PREVENTS (0.7.13): ``regional --noaa-settings`` from GFS was refused before its boundaries, as
+    parents of different settings, because the start's hour names its parent "NCEP GFS Analysis" and the later hours
+    "NCEP GFS Model"; only the second was read as GFS."""
+    producer = next(iter(cs.load_producers()["producers"].values()))
+    suite = producer["suite_routes"][0]
+    from woof.hex.physics_suites import load_table
+    _, row = cs.producer_for_suite(suite, pin_set=load_table()[producer["physics_table_key"]]["pin_set"])
+    series = [("2026-12-18_18:00:00", met(tmp_path / "a", f"NCEP {parent} Analysis")),
+              ("2026-12-18_19:00:00", met(tmp_path / "b", f"NCEP {parent} Model"))]
+    chosen, receipt = cs.boundary_recipe(row, "noaa", series)
+    assert [entry["parent"] for entry in receipt["parents"]] == [receipt["parents"][0]["parent"]] * 2
+    assert receipt["parents"][0]["parent"] != "other"
 
 
 def test_default_never_scans_or_changes_the_recipe():
@@ -85,9 +101,11 @@ def test_routes_without_a_producer_name_the_fields_they_would_drop(suite):
 
 @pytest.mark.parametrize("suite", sorted(cs.producer_suites()))
 @pytest.mark.parametrize("pin", ["rrfs-44c0849", "rrfs-1d6e370e"])
-def test_country_forwards_the_option_for_every_producer_suite(tmp_path, suite, pin):
+def test_country_forwards_the_option_for_every_producer_suite(tmp_path, monkeypatch, suite, pin):
     from woof.hex.cli import build_parser
     from woof.hex.country_door import plan
+    # The option's forwarding is read here; whether this install can run the suite is the door's own refusal.
+    monkeypatch.setattr("woof.hex.mpasphys.forecast_v842.forecast_args_slot_refusal", lambda flags, **spacing: None)
     args = build_parser().parse_args([
         "country", "--point", "40,-90", "--radius-km", "300", "--cycle", "2023-03-31T18",
         "--hours", "6", "--work-dir", str(tmp_path), "--boundary-recipe", "noaa",
@@ -107,7 +125,7 @@ def test_regional_forwards_the_option_for_every_producer_suite(tmp_path, monkeyp
     # What is read here is the option's forwarding, for every producer suite and pin set. Whether a release install
     # can run the suite (a slot on the CPU needs a site library) is the door's own refusal, read before the mesh
     # (tests/test_door_slot_refusal.py).
-    monkeypatch.setattr("woof.hex.mpasphys.forecast_v842.forecast_args_slot_refusal", lambda flags: None)
+    monkeypatch.setattr("woof.hex.mpasphys.forecast_v842.forecast_args_slot_refusal", lambda flags, **spacing: None)
     args = build_parser().parse_args([
         "regional", "--point", "40,-90", "--cycle", "2023-03-31T18", "--hours", "6",
         "--work-dir", str(tmp_path), "--boundary-recipe", "noaa",

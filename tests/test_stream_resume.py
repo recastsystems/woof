@@ -13,8 +13,8 @@ import pytest
 
 from woof.ingest import boundary_stream as stream
 from woof.ingest.stream_resume import (
-    CONTINUATION_ENV, DESCRIPTOR_NAME, POSTED_PREFIX_DIRNAME,
-    continue_prefix, preserve_posted_marker, seal_prefix, source_descriptor, verify_prefix,
+    CONTINUATION_ENV, DESCRIPTOR_NAME, POSTED_PREFIX_DIRNAME, adopt_machine_facts,
+    continue_prefix, portable, preserve_posted_marker, preserve_static_receipt, seal_prefix, source_descriptor, verify_prefix,
 )
 from test_boundary_stream import (
     PROOF_HEAD, _assert_same_interval, _chained_tree, _frames, _initial, _met,
@@ -514,3 +514,159 @@ def test_the_prefix_leaves_the_seal_written_wrf_export_to_the_seal(tmp_path):
     assert not (tmp_path / "prefix" / "wrf-native-input").exists()
     assert not any(name.startswith("wrf-native-input/") for name in descriptor["files"])
     writer._stop_heartbeat(final="stopped")
+
+
+# ---------------------------------------------------------------------------
+# A one-domain HRRR run's checkpoint, resumed on another machine
+# ---------------------------------------------------------------------------
+# THE BREAKAGE (a site run of 21 Dec 2026, gpuwm 3.0.18): every
+# checkpoint stored while the hours still arrived was refused by the
+# continuation, first because the static receipt records how long its build
+# took and its digest is bound into the head, then because the prefix held the
+# preparation's own working documents, which name its folders.
+
+def _static_receipt(root, *, seconds, folder="/srv/a/WPS_GEOG", digest="a" * 64):
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / "native-static-receipt.json"
+    path.write_text(json.dumps({"array_sha256": {"terrain": digest}, "geog_root": folder,
+                                "geog_selection": {"terrain": folder + "/topo"},
+                                "timing_seconds": {"cold_static_build": seconds}}))
+    return path
+
+
+def test_a_static_build_that_took_other_seconds_is_the_held_one(tmp_path, monkeypatch):
+    held, fresh = (_static_receipt(tmp_path / name, seconds=seconds) for name, seconds in (("held", 1.35), ("fresh", 1.69)))
+    preserve_static_receipt(fresh)                      # outside a continuation nothing is touched
+    assert fresh.read_bytes() != held.read_bytes()
+    monkeypatch.setenv(CONTINUATION_ENV, str(held.parent))
+    preserve_static_receipt(fresh)
+    assert fresh.read_bytes() == held.read_bytes()
+
+
+def test_other_static_fields_are_refused_and_named(tmp_path, monkeypatch):
+    held = _static_receipt(tmp_path / "held", seconds=1.0)
+    fresh = _static_receipt(tmp_path / "fresh", seconds=1.0, digest="b" * 64)
+    before = fresh.read_bytes()
+    monkeypatch.setenv(CONTINUATION_ENV, str(held.parent))
+    with pytest.raises(stream.BoundaryStreamError, match="static fields: /array_sha256/terrain: stored 'aaaa"):
+        preserve_static_receipt(fresh)
+    assert fresh.read_bytes() == before
+
+
+def test_a_refused_continuation_names_what_differs(tmp_path, monkeypatch):
+    old, original = _nested_metadata_source(tmp_path, name="original", stop_after=0)
+    prefix = tmp_path / "prefix"
+    seal_prefix(original, 60, prefix)
+    monkeypatch.setenv(CONTINUATION_ENV, str(prefix))
+    with pytest.raises(stream.BoundaryStreamError, match="prepared head: /proof_head/undeclared-science: stored 'None', now 'True'"):
+        _nested_metadata_source(tmp_path, name="changed", mutate="head-field")
+    old._stop_heartbeat(final="stopped")
+
+
+def test_a_late_hour_that_has_posted_since_keeps_the_original_start(tmp_path):
+    """The relaunch of a run stopped by f009 found f009 and f012 posted, and was refused."""
+    from woof.ingest.stream_resume import adopt_start_leads
+    held = {"start_marker_sha256": {"0": "a" * 64, "3": "b" * 64}, "forcing_leads": [0, 3, 6, 9]}
+    fresh = {**held, "start_marker_sha256": {**held["start_marker_sha256"], "6": "c" * 64, "9": "d" * 64}}
+    adopt_start_leads(fresh, held)
+    assert fresh == held
+    other = {**held, "start_marker_sha256": {"0": "a" * 64, "3": "e" * 64, "6": "c" * 64}}
+    before = json.loads(json.dumps(other))
+    adopt_start_leads(other, held)          # another file for a start hour is another start
+    assert other == before
+    adopt_start_leads(None, held)
+
+
+def test_the_prefix_leaves_the_preparations_own_files_out(tmp_path):
+    writer, original = _chained_tree(tmp_path, _snapshots(), name="original", stop_after=0)
+    own = ("native/chained-bundle.json", "native/hrrr-f00-f48-series.tsv", "native/pipeline-signals/f00.ready",
+           "native/pipeline-signals-admitted/f00.admitted", "native/pipeline-signals.decoder.log",
+           "native/preparation-report/report.json", "native/posted-source/SHA256SUMS", "native/native-bridge/SHA256SUMS",
+           "native/native-bridge/atmosphere-f00", "stage-binding.json")
+    for name in (*own, "experiment.toml", "native-static.npz"):
+        (original / name).parent.mkdir(parents=True, exist_ok=True)
+        (original / name).write_bytes(b"of this machine")
+    files = seal_prefix(original, 60, tmp_path / "prefix")["files"]
+    assert {"experiment.toml", "native-static.npz"} <= set(files)
+    assert not set(own) & set(files)
+    assert not [name for name in own if (tmp_path / "prefix" / name).exists()]
+    writer._stop_heartbeat(final="stopped")
+
+
+def test_a_continuation_copies_the_decoded_sources_checksums_and_not_the_fields(tmp_path):
+    writer, _, prefix = _prefix(tmp_path)
+    other, source = _chained_tree(tmp_path, _snapshots(), name="fresh")
+    bridge = source / "native/native-bridge"
+    bridge.mkdir(parents=True)
+    (bridge / "SHA256SUMS").write_text("sums")
+    (bridge / "atmosphere-f00").write_bytes(b"1.8 GB an hour")
+    (source / "native/chained-bundle.json").write_text("{}")
+    assert continue_prefix(prefix, source, poll_seconds=.01, timeout_seconds=60)["status"] == "PASS"
+    assert (prefix / "native/native-bridge/SHA256SUMS").read_text() == "sums"
+    assert (prefix / "native/chained-bundle.json").is_file()
+    assert not (prefix / "native/native-bridge/atmosphere-f00").exists()
+    writer._stop_heartbeat(final="stopped")
+
+
+# The start prepared again by another user, in another folder, on another
+# driver: the same arrays, so the same start.
+
+def test_another_folder_or_driver_is_the_same_start(tmp_path, monkeypatch):
+    held = _static_receipt(tmp_path / "held", seconds=1.0)
+    fresh = _static_receipt(tmp_path / "fresh", seconds=2.0, folder="/data/geog")
+    monkeypatch.setenv(CONTINUATION_ENV, str(held.parent))
+    preserve_static_receipt(fresh)
+    assert fresh.read_bytes() == held.read_bytes()
+    old = {"static_highres": {"cache_root": "/var/cache/x", "enabled": False}, "n": 1,
+           "wif": {"dataset": {"path": "C:\\data\\wif.dat", "sha256": "a" * 64}},
+           "report": {"cupy_version": "14.2.0", "backend": "cuda"}, "documents": {"path": "native/x/SHA256SUMS"}}
+    new = json.loads(json.dumps(old).replace("/var/cache/x", "/srv/b/.cache/x").replace("C:\\\\data", "D:\\\\w")
+                     .replace("14.2.0", "14.3.0"))
+    assert new != old and portable(new) == portable(old)
+    assert adopt_machine_facts(new, old) == old
+    changed = json.loads(json.dumps(new))
+    changed["wif"]["dataset"]["sha256"] = "b" * 64
+    changed["documents"]["path"] = "native/y/SHA256SUMS"
+    adopted = adopt_machine_facts(changed, old)
+    assert adopted["wif"]["dataset"] == {"path": "C:\\data\\wif.dat", "sha256": "b" * 64}
+    assert adopted["documents"] == {"path": "native/y/SHA256SUMS"}
+
+
+def test_a_continuation_under_another_home_keeps_the_original_head(tmp_path, monkeypatch):
+    def start(name, home, *, stop_after=None, science=1):
+        from woof.ingest.boundary_stream import PreparedTreeWriter
+        from woof.ingest.lateral_bc import StateBoundaryFrames
+        snapshots = _snapshots()
+        staging = tmp_path / (".tmp-" + name)
+        staging.mkdir()
+        writer = PreparedTreeWriter(staging=staging, output_root=tmp_path / name, chained=True, identity={
+            "source": "home-test", "static_highres": {"cache_root": home + "/.cache/highres"}, "science": science})
+        frames = StateBoundaryFrames(spec_bdy_width=5, spec_zone=1, relax_zone=4)
+        frames.add_snapshot(snapshots[0], index=0)
+        proof = {**PROOF_HEAD, "geog_root": home + "/WPS_GEOG"}
+        seconds = [0., 3600., 7200., 10800.]
+        writer.write_head(initial_result=_initial(), met=_met(), forcing=frames, metadata={"table": home + "/wif.dat"},
+            lbc={"spec_bdy_width": 5, "spec_zone": 1, "relax_zone": 4,
+                 "schedule": list(map(list, zip(seconds, seconds[1:]))), "fields": frames.inventory},
+            proof_head=proof, input_manifest_sha256="0" * 64)
+        for index in range(3):
+            frames.add_snapshot(snapshots[index + 1], index=index + 1)
+            writer.write_segment(index, frames.interval(index, _times(4)))
+            frames.release(index)
+            if stop_after == index:
+                return writer, writer.root
+        receipt = writer.seal_cache()
+        writer.publish({**proof, "prepared_cache": {"content_sha256": receipt["content_sha256"]},
+                        "boundary_stream": writer.boundary_stream_proof()})
+        return writer, writer.root
+
+    old, original = start("original", "/root", stop_after=0)
+    prefix = tmp_path / "prefix"
+    seal_prefix(original, 60, prefix)
+    monkeypatch.setenv(CONTINUATION_ENV, str(prefix))
+    _, fresh = start("fresh", "/srv/somebody")
+    assert stream.read_head(fresh)["head_sha256"] == stream.read_head(prefix)["head_sha256"]
+    assert continue_prefix(prefix, fresh, poll_seconds=.01, timeout_seconds=60)["status"] == "PASS"
+    with pytest.raises(stream.BoundaryStreamError, match="/identity/science: stored '1', now '2'"):
+        start("changed", "/srv/somebody", science=2)
+    old._stop_heartbeat(final="stopped")

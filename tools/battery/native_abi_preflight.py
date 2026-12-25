@@ -972,10 +972,10 @@ def discover_targets(
 
     if tree is not None:
         root = Path(tree)
-        # 1. Wheel-staged bridges under woof/libexec/bridges
-        libexec = root / "woof" / "libexec" / "bridges"
-        if libexec.is_dir():
-            candidates.extend(_scan_dir_for_elfs(libexec, recursive=False))
+        # 1. Bridges staged for the recast-woof-rda wheel
+        staged = root / "recast-woof-rda" / "recast_woof_native" / "bridges"
+        if staged.is_dir():
+            candidates.extend(_scan_dir_for_elfs(staged, recursive=False))
         # 2. Cargo release outputs under tools/*/target/release (and depth-2 workspaces; skip deps/build/incremental)
         tools_dir = root / "tools"
         if tools_dir.is_dir():
@@ -1130,7 +1130,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--dir", dest="dirs", action="append", type=Path, default=[], help="directory to scan for ELF artifacts")
     parser.add_argument("--env-sh", dest="env_files", action="append", type=Path, default=[], help="native env.sh file to parse")
     parser.add_argument("--receipt", dest="receipts", action="append", type=Path, default=[], help="battery_natives receipt.json")
-    parser.add_argument("--tree", type=Path, help="checkout root to scan (woof/libexec/bridges, tools/*/target/release)")
+    parser.add_argument("--tree", type=Path, help="checkout root to scan (recast-woof-rda/recast_woof_native/bridges, tools/*/target/release)")
     parser.add_argument("--check-env", action="store_true", help="check staged GPUWM_* native paths in os.environ")
     parser.add_argument("--require-nonempty", action="store_true", help="fail if zero ELF artifacts are discovered")
     parser.add_argument("--static-only", action="store_true", help="run pure-Python ELF VERNEED/header checks only (skip ldd and the child CDLL load)")

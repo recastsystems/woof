@@ -1,0 +1,1870 @@
+{
+ "forms": {
+  "ad_doors.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "e6b32efc0fb6c608",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "config_fullstep_lts.py": {
+   "measured": {
+    "case": "variable mesh, local time steps at rates 1, 2 and 4 all active",
+    "columns": 11664,
+    "pair": "every kernel call of the run with the plain and with the exact text on the same words"
+   },
+   "missing": "a second mesh",
+   "replaces": "one time step for the whole mesh",
+   "suites": "variable meshes with local time steps",
+   "text": "a8cd67f2489dd68b",
+   "verdict": "rounding"
+  },
+  "cuda_acoustic_fast_v841.py": {
+   "measured": {
+    "case": "s1-cp, steps 3 and 40",
+    "columns": 10739,
+    "pair": "one whole step, plain against ordinary"
+   },
+   "missing": "global and variable meshes with pentagons and heptagons, partition edges, budgets over many steps, branch sides, the 59-level split solve against the ordinary column",
+   "replaces": "the acoustic kernels of cuda_acoustic_v841, one launch a term",
+   "suites": "every suite",
+   "text": "42d4856e8466a35e",
+   "verdict": "rounding"
+  },
+  "cuda_acoustic_fusion_v841.py": {
+   "measured": {
+    "case": "s1-cp, steps 3 and 40",
+    "columns": 10739,
+    "pair": "one whole step, plain against ordinary"
+   },
+   "missing": "global and variable meshes with pentagons and heptagons, partition edges, budgets over many steps, branch sides, the 59-level split solve against the ordinary column",
+   "replaces": "the acoustic kernels of cuda_acoustic_v841, one launch a term",
+   "suites": "every suite",
+   "text": "7b8e2ffe11632f02",
+   "verdict": "rounding"
+  },
+  "cuda_acoustic_lts.py": {
+   "measured": {
+    "case": "variable mesh, local time steps at rates 1, 2 and 4 all active",
+    "columns": 11664,
+    "pair": "every kernel call of the run with the plain and with the exact text on the same words"
+   },
+   "missing": "a second mesh",
+   "replaces": "one time step for the whole mesh",
+   "suites": "variable meshes with local time steps",
+   "text": "dbdaed90ebcaefca",
+   "verdict": "rounding"
+  },
+  "cuda_acoustic_v841.py": {
+   "measured": {
+    "case": "s1-cp, steps 3 and 40",
+    "columns": 10739,
+    "pair": "one whole step, plain against ordinary"
+   },
+   "missing": "global and variable meshes with pentagons and heptagons, partition edges, budgets over many steps, branch sides",
+   "replaces": "the same kernels in the order native runs them",
+   "suites": "every suite",
+   "text": "db987daa490eb759",
+   "verdict": "rounding"
+  },
+  "cuda_backend/aot_build.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "e3b0c44298fc1c14",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "cuda_backend/arch_admission.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "15e65ce1917e2db4",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "cuda_backend/source_identity.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "e3b0c44298fc1c14",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "cuda_compile_rrfs.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "e3b0c44298fc1c14",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "cuda_courant_fullstep_lts.py": {
+   "measured": {
+    "case": "variable mesh, local time steps at rates 1, 2 and 4 all active",
+    "columns": 11664,
+    "pair": "every kernel call of the run with the plain and with the exact text on the same words"
+   },
+   "missing": "a second mesh",
+   "replaces": "one time step for the whole mesh",
+   "suites": "variable meshes with local time steps",
+   "text": "02fe73519b28ecb2",
+   "verdict": "rounding"
+  },
+  "cuda_driver.py": {
+   "measured": {
+    "case": "s1-cp, steps 3 and 40",
+    "columns": 10739,
+    "pair": "one whole step, plain against ordinary"
+   },
+   "missing": "global and variable meshes with pentagons and heptagons, partition edges, budgets over many steps, branch sides",
+   "replaces": "the same kernels in the order native runs them",
+   "suites": "every suite",
+   "text": "53ed20ba9a8dba07",
+   "verdict": "rounding"
+  },
+  "cuda_driver_fast_v841.py": {
+   "measured": {
+    "case": "s1-cp, steps 3 and 40",
+    "columns": 10739,
+    "pair": "one whole step, plain against ordinary"
+   },
+   "missing": "global and variable meshes with pentagons and heptagons, partition edges, budgets over many steps, branch sides",
+   "replaces": "the same kernels in the order native runs them",
+   "suites": "every suite",
+   "text": "2a4deef5a7ae211f",
+   "verdict": "rounding"
+  },
+  "cuda_dycore_fast_v841.py": {
+   "measured": {
+    "case": "s1-cp, steps 3 and 40",
+    "columns": 10739,
+    "pair": "one whole step, plain against ordinary"
+   },
+   "missing": "global and variable meshes with pentagons and heptagons, partition edges, budgets over many steps, branch sides",
+   "replaces": "the one-term kernels of cuda_horizontal_v841, cuda_driver and cuda_dynamics_v841",
+   "suites": "every suite",
+   "text": "cda6f28e6af8e8ff",
+   "verdict": "rounding"
+  },
+  "cuda_dynamics_v841.py": {
+   "measured": {
+    "case": "s1-cp, steps 3 and 40",
+    "columns": 10739,
+    "pair": "one whole step, plain against ordinary"
+   },
+   "missing": "global and variable meshes with pentagons and heptagons, partition edges, budgets over many steps, branch sides",
+   "replaces": "the same kernels in the order native runs them",
+   "suites": "every suite",
+   "text": "721cd37df7c4908c",
+   "verdict": "rounding"
+  },
+  "cuda_edge_hoist.py": {
+   "measured": {
+    "case": "s1-cp, steps 3 and 40",
+    "columns": 10739,
+    "pair": "one whole step, plain against ordinary"
+   },
+   "missing": "global and variable meshes with pentagons and heptagons, partition edges, budgets over many steps, branch sides",
+   "replaces": "the horizontal terms with coefficients formed inside the level loop",
+   "suites": "every suite",
+   "text": "3610b867115ec0f2",
+   "verdict": "rounding"
+  },
+  "cuda_fullstep_lts_active.py": {
+   "measured": {
+    "case": "variable mesh, local time steps at rates 1, 2 and 4 all active",
+    "columns": 11664,
+    "pair": "every kernel call of the run with the plain and with the exact text on the same words"
+   },
+   "missing": "a second mesh",
+   "replaces": "one time step for the whole mesh",
+   "suites": "variable meshes with local time steps",
+   "text": "8be7d212cc0409b2",
+   "verdict": "rounding"
+  },
+  "cuda_fullstep_lts_multi.py": {
+   "measured": {
+    "case": "variable mesh, local time steps at rates 1, 2 and 4 all active",
+    "columns": 11664,
+    "pair": "every kernel call of the run with the plain and with the exact text on the same words"
+   },
+   "missing": "a second mesh",
+   "replaces": "one time step for the whole mesh",
+   "suites": "variable meshes with local time steps",
+   "text": "6fa471bb211bc157",
+   "verdict": "rounding"
+  },
+  "cuda_fullstep_lts_scalars.py": {
+   "measured": {
+    "case": "variable mesh, local time steps at rates 1, 2 and 4 all active",
+    "columns": 11664,
+    "pair": "every kernel call of the run with the plain and with the exact text on the same words"
+   },
+   "missing": "a second mesh",
+   "replaces": "one time step for the whole mesh",
+   "suites": "variable meshes with local time steps",
+   "text": "0aa0060719ba80c6",
+   "verdict": "rounding"
+  },
+  "cuda_horizontal_fast_v841.py": {
+   "measured": {
+    "case": "s1-cp, steps 3 and 40",
+    "columns": 10739,
+    "pair": "one whole step, plain against ordinary"
+   },
+   "missing": "global and variable meshes with pentagons and heptagons, partition edges, budgets over many steps, branch sides",
+   "replaces": "the horizontal terms with coefficients formed inside the level loop",
+   "suites": "every suite",
+   "text": "41761a7c2dd95123",
+   "verdict": "rounding"
+  },
+  "cuda_horizontal_rrfs.py": {
+   "measured": {
+    "case": "3 km region, hrrrv5, 59 levels, steps 3 and 40",
+    "columns": 10739,
+    "pair": "one whole dynamics step on the same words"
+   },
+   "missing": "partition edges, a second mesh",
+   "replaces": "the mixing of NOAA's 8.3.1 fork, one launch a term",
+   "suites": "hrrrv5, rrfs_mesoscale_reference, rrfs_convection_permitting",
+   "text": "cabe02a4e73c27cd",
+   "verdict": "rounding"
+  },
+  "cuda_horizontal_v841.py": {
+   "measured": {
+    "case": "s1-cp, steps 3 and 40",
+    "columns": 10739,
+    "pair": "one whole step, plain against ordinary"
+   },
+   "missing": "global and variable meshes with pentagons and heptagons, partition edges, budgets over many steps, branch sides",
+   "replaces": "the horizontal terms with coefficients formed inside the level loop",
+   "suites": "every suite",
+   "text": "4ccd2be8090cbfa4",
+   "verdict": "rounding"
+  },
+  "cuda_physics_v841.py": {
+   "measured": {
+    "case": "s1-cp, steps 3 and 40",
+    "columns": 10739,
+    "pair": "one whole step, plain against ordinary"
+   },
+   "missing": "global and variable meshes with pentagons and heptagons, partition edges, budgets over many steps, branch sides",
+   "replaces": "the same kernels in the order native runs them",
+   "suites": "every suite",
+   "text": "7a78463c1c7616ee",
+   "verdict": "rounding"
+  },
+  "cuda_regional_forecast_fast_v841.py": {
+   "measured": {
+    "case": "s1-cp, steps 3 and 40",
+    "columns": 10739,
+    "pair": "one whole step, plain against ordinary"
+   },
+   "missing": "boundary rows of a second mesh; hexagons only so far",
+   "replaces": "the garbage column cleared after every launch, and the boundary ring copied by index arrays",
+   "suites": "regional runs, every suite",
+   "text": "9f094f59eb8c7685",
+   "verdict": "rounding"
+  },
+  "cuda_regional_forecast_v841.py": {
+   "measured": {
+    "case": "s1-cp, steps 3 and 40",
+    "columns": 10739,
+    "pair": "one whole step, plain against ordinary"
+   },
+   "missing": "boundary rows of a second mesh; hexagons only so far",
+   "replaces": "the garbage column cleared after every launch, and the boundary ring copied by index arrays",
+   "suites": "regional runs, every suite",
+   "text": "a1b94028f20271ee",
+   "verdict": "rounding"
+  },
+  "cuda_regional_v841.py": {
+   "measured": {
+    "before": {
+     "case": "s1-cp, steps 3 and 40",
+     "columns": 10739,
+     "pair": "one whole step, plain against ordinary"
+    },
+    "case": "whole forecasts of the text of 0.8.0: hrrrv5, 3 km over Iowa, 21 May 2024 12Z, 20 steps of 18 s, default fast against strict, both with strict's soil (the pinned RUC), edge rows and whole scalar step, so that only fast forms lie between them. The means of theta, density, wind and vapour differ by less than 8e-6 of what the run changed, 2 m temperature by +7e-5 K (rms 0.007 K). Radiation: columns without part cloud agree to 0.008 W/m2, mean +0.0014 (the direct beam's resonance, meant); in columns with part cloud the random sub-columns are drawn from the last digits of the pressure, so two builds draw differently (+0.045 W/m2, standard error 0.064)",
+    "columns": 10739,
+    "pair": "one whole forecast against the other",
+    "presence_z": 1.1
+   },
+   "missing": "the branch sides these columns did not take; the words of LT1 (five nudged rings) have no ordinary form to compare with, see limited_rings.py",
+   "replaces": "the same kernels in the order native runs them",
+   "suites": "every suite",
+   "text": "cb53e049c8e85b87",
+   "verdict": "rounding"
+  },
+  "cuda_solve_region_fast_v841.py": {
+   "measured": {
+    "case": "s1-cp, steps 3 and 40",
+    "columns": 10739,
+    "pair": "one whole step, plain against ordinary"
+   },
+   "missing": "boundary rows of a second mesh; hexagons only so far",
+   "replaces": "the garbage column cleared after every launch, and the boundary ring copied by index arrays",
+   "suites": "regional runs, every suite",
+   "text": "10b3ad461feecbf4",
+   "verdict": "rounding"
+  },
+  "cuda_solve_region_v841.py": {
+   "measured": {
+    "case": "s1-cp, steps 3 and 40",
+    "columns": 10739,
+    "pair": "one whole step, plain against ordinary",
+    "resealed": "24 Dec 2026: the check of a step also counts the elements that hold no number; it writes nothing the forecast reads. Iowa storm of 21 May 2024, 3 km, 86,380 cells, hrrrv5, one hour, old text against new: 618 fields, 0 differ"
+   },
+   "missing": "boundary rows of a second mesh; hexagons only so far",
+   "replaces": "the garbage column cleared after every launch, and the boundary ring copied by index arrays",
+   "suites": "regional runs, every suite",
+   "text": "c1c78f9e8368d756",
+   "verdict": "rounding"
+  },
+  "cuda_subcycle_graphs.py": {
+   "measured": {
+    "case": "s1-cp, steps 3 and 40",
+    "columns": 10739,
+    "pair": "one whole step, plain against ordinary"
+   },
+   "missing": "global and variable meshes with pentagons and heptagons, partition edges, budgets over many steps, branch sides, the 59-level split solve against the ordinary column; the form several ranks take was not in this measurement",
+   "replaces": "the acoustic kernels of cuda_acoustic_v841, one launch a term",
+   "suites": "every suite",
+   "text": "d1fc0e6bdd2641f3",
+   "verdict": "rounding"
+  },
+  "cuda_transport.py": {
+   "measured": {
+    "case": "s1-cp, steps 3 and 40",
+    "columns": 10739,
+    "pair": "one whole step, plain against ordinary"
+   },
+   "missing": "global and variable meshes with pentagons and heptagons, partition edges, budgets over many steps, branch sides",
+   "replaces": "the transport kernels of cuda_transport_v841",
+   "suites": "every suite",
+   "text": "fe4658f746d5aeb2",
+   "verdict": "rounding"
+  },
+  "cuda_transport_fast_v841.py": {
+   "measured": {
+    "before": {
+     "case": "s1-cp, steps 3 and 40",
+     "columns": 10739,
+     "pair": "one whole step, plain against ordinary"
+    },
+    "case": "whole forecasts of the text of 0.8.0: hrrrv5, 3 km over Iowa, 21 May 2024 12Z, 20 steps of 18 s, default fast against strict, both with strict's soil (the pinned RUC), edge rows and whole scalar step, so that only fast forms lie between them. The means of theta, density, wind and vapour differ by less than 8e-6 of what the run changed, 2 m temperature by +7e-5 K (rms 0.007 K). Radiation: columns without part cloud agree to 0.008 W/m2, mean +0.0014 (the direct beam's resonance, meant); in columns with part cloud the random sub-columns are drawn from the last digits of the pressure, so two builds draw differently (+0.045 W/m2, standard error 0.064)",
+    "columns": 10739,
+    "pair": "one whole forecast against the other",
+    "presence_z": 1.1
+   },
+   "missing": "the branch sides these columns did not take; the words of LT1 (five nudged rings) have no ordinary form to compare with, see limited_rings.py",
+   "replaces": "the transport kernels of cuda_transport_v841",
+   "suites": "every suite",
+   "text": "cfa64e9b40376b66",
+   "verdict": "rounding"
+  },
+  "cuda_transport_regional_slot_v841.py": {
+   "measured": {
+    "case": "s1-cp, steps 3 and 40",
+    "columns": 10739,
+    "pair": "one whole step, plain against ordinary"
+   },
+   "missing": "global and variable meshes with pentagons and heptagons, partition edges, budgets over many steps, branch sides",
+   "replaces": "the transport kernels of cuda_transport_v841",
+   "suites": "every suite",
+   "text": "5b70cc544e43e401",
+   "verdict": "rounding"
+  },
+  "cuda_transport_v841.py": {
+   "measured": {
+    "before": {
+     "case": "s1-cp, steps 3 and 40",
+     "columns": 10739,
+     "pair": "one whole step, plain against ordinary"
+    },
+    "case": "whole forecasts of the text of 0.8.0: hrrrv5, 3 km over Iowa, 21 May 2024 12Z, 20 steps of 18 s, default fast against strict, both with strict's soil (the pinned RUC), edge rows and whole scalar step, so that only fast forms lie between them. The means of theta, density, wind and vapour differ by less than 8e-6 of what the run changed, 2 m temperature by +7e-5 K (rms 0.007 K). Radiation: columns without part cloud agree to 0.008 W/m2, mean +0.0014 (the direct beam's resonance, meant); in columns with part cloud the random sub-columns are drawn from the last digits of the pressure, so two builds draw differently (+0.045 W/m2, standard error 0.064)",
+    "columns": 10739,
+    "pair": "one whole forecast against the other",
+    "presence_z": 1.1
+   },
+   "missing": "the branch sides these columns did not take; the words of LT1 (five nudged rings) have no ordinary form to compare with, see limited_rings.py",
+   "replaces": "the same kernels in the order native runs them",
+   "suites": "every suite",
+   "text": "349dc0ccdbcfd217",
+   "verdict": "rounding"
+  },
+  "cuda_winds_cell_v841.py": {
+   "measured": {
+    "case": "s1-cp, steps 3 and 40",
+    "columns": 10739,
+    "pair": "one whole step, plain against ordinary"
+   },
+   "missing": "global and variable meshes with pentagons and heptagons, partition edges, budgets over many steps, branch sides",
+   "replaces": "the horizontal terms with coefficients formed inside the level loop",
+   "suites": "every suite",
+   "text": "226365d5711a10d9",
+   "verdict": "rounding"
+  },
+  "cuda_winds_fast_w5.py": {
+   "missing": "a pair against the ordinary wind terms",
+   "replaces": "the wind kernels of cuda_dycore_fast_v841",
+   "suites": "opt-in: GPUWM_HEX_FAST_WAVE5",
+   "text": "1d5b27ebfaa346f3",
+   "verdict": "open"
+  },
+  "cycle/soil_wetness.py": {
+   "replaces": "native's choice at the start or in the files",
+   "suites": "every suite",
+   "text": "755c90f23721dc7b",
+   "verdict": "by-design",
+   "why": "strict keeps native's choice; the plain run's own choice is documented in the module and is not a fast form of it"
+  },
+  "device_admission.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "8a6438df84af9275",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "dot_bar.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "2e5bce26c1fd02d3",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "drivers/run_cuda_v841_forecast.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "adbdebe7593d137a",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "drivers/run_cuda_v841_full_physics_x4.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "3bde0e0272ef10e5",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "drivers/samehost_forecast_v841.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "4346c21ac19e5f04",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "drivers/samehost_rank_group_v841.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "8699d5d84055f649",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "forecast_door.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "bbd91759670a66dd",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "forecast_resume.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "74909a229e38f469",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "frozen_soil.py": {
+   "replaces": "nothing: it writes a second start",
+   "suites": "starts for RUC with GPUWM_HEX_FROZEN_SOIL=repaired",
+   "text": "6b9ff77d234b8f4d",
+   "verdict": "by-design",
+   "why": "host code that corrects the soil temperature of a start before the forecast; it holds no kernel"
+  },
+  "fwd_speed_prewarm.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "e3b0c44298fc1c14",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "gfs_v17_sea_records.py": {
+   "replaces": "native's choice at the start or in the files",
+   "suites": "every suite",
+   "text": "12b6e6e4762945a7",
+   "verdict": "by-design",
+   "why": "strict keeps native's choice; the plain run's own choice is documented in the module and is not a fast form of it"
+  },
+  "gfs_v17_start.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "6927829552e3563c",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "gfs_v17_water_table.py": {
+   "replaces": "native's choice at the start or in the files",
+   "suites": "every suite",
+   "text": "2423285a7a58aedd",
+   "verdict": "by-design",
+   "why": "strict keeps native's choice; the plain run's own choice is documented in the module and is not a fast form of it"
+  },
+  "global_door.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "2533325735de1fdc",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "global_ensemble.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "0a8e595af9eb10fc",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "hillclimb/recipe.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "e7558fc2be893dfb",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "history_compression.py": {
+   "replaces": "native's choice at the start or in the files",
+   "suites": "every suite",
+   "text": "e3b0c44298fc1c14",
+   "verdict": "by-design",
+   "why": "strict keeps native's choice; the plain run's own choice is documented in the module and is not a fast form of it"
+  },
+  "hrrr_intermediate.py": {
+   "replaces": "the published heights",
+   "suites": "starts from HRRR's own files",
+   "text": "1f67814c26d72f3f",
+   "verdict": "by-design",
+   "why": "strict numerics keeps the heights the file publishes; a plain start integrates them from the state"
+  },
+  "iau_v842.py": {
+   "measured": {
+    "case": "every operation of the text asks for its own rounding",
+    "columns": 0,
+    "pair": "read line by line; contraction has nothing to join"
+   },
+   "missing": "a card run",
+   "replaces": "native's text under native's compiler options",
+   "suites": "every suite",
+   "text": "e3bb9b0f8e826435",
+   "verdict": "rounding"
+  },
+  "ice_column.py": {
+   "replaces": "a straight line from the skin to 271.4 K inside the ice of an HRRR start",
+   "suites": "every suite started from the HRRR, over ice",
+   "text": "e3b0c44298fc1c14",
+   "verdict": "by-design",
+   "why": "strict numerics keeps the straight line; a plain run takes the HRRR's own temperatures. The module holds no kernel"
+  },
+  "ice_thickness.py": {
+   "replaces": "gpuwm's 1 m of sea ice at the start",
+   "suites": "suites that run gpuwm's prognostic sea ice",
+   "text": "e3b0c44298fc1c14",
+   "verdict": "by-design",
+   "why": "strict numerics starts the ice at the engine's own thickness; a plain run takes the source's. The module holds no kernel"
+  },
+  "init_balance.py": {
+   "replaces": "native's choice at the start or in the files",
+   "suites": "every suite",
+   "text": "e3b0c44298fc1c14",
+   "verdict": "by-design",
+   "why": "strict keeps native's choice; the plain run's own choice is documented in the module and is not a fast form of it"
+  },
+  "init_door.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "bca51dd1eac692f2",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "init_sources.py": {
+   "replaces": "the reader's own fields",
+   "suites": "every start",
+   "text": "83752d977851fdb6",
+   "verdict": "by-design",
+   "why": "strict numerics reads a start as the native programs do; what a plain start does otherwise is in the changelog, each with its own test"
+  },
+  "lagged_heating_v841.py": {
+   "measured": {
+    "case": "20 million built points",
+    "columns": 20000000,
+    "pair": "processor, both orders; the lean is at most 1e-9 K/s and the recovery takes it out again"
+   },
+   "missing": "nothing the form branches on",
+   "replaces": "native's order of the heating term",
+   "suites": "every suite",
+   "text": "e72fd1030bcb10d4",
+   "verdict": "rounding"
+  },
+  "lake_analysis.py": {
+   "replaces": "native's choice at the start or in the files",
+   "suites": "every suite",
+   "text": "0a2d3f8f9b727cf7",
+   "verdict": "by-design",
+   "why": "strict keeps native's choice; the plain run's own choice is documented in the module and is not a fast form of it"
+  },
+  "lbc_producer.py": {
+   "replaces": "native's choice at the start or in the files",
+   "suites": "every suite",
+   "text": "9c6d4329ecf02ecf",
+   "verdict": "by-design",
+   "why": "strict keeps native's choice; the plain run's own choice is documented in the module and is not a fast form of it"
+  },
+  "limited_rings.py": {
+   "replaces": "MPAS-A's edge of a region: two nudged rings in the limited step, a pull that may take more than a cell holds",
+   "suites": "every suite, on regions",
+   "text": "e3b0c44298fc1c14",
+   "verdict": "by-design",
+   "why": "exact physics and strict numerics keep MPAS-A's edge; a plain run writes all five rings and takes from a cell no more than it holds, so that no water is made there"
+  },
+  "mixing_v842_les.py": {
+   "measured": {
+    "case": "3 km region, 3-D eddy mixing, one hour",
+    "columns": 10739,
+    "pair": "every kernel call of the run with the plain and with the exact text on the same words"
+   },
+   "missing": "steep terrain at 250 m",
+   "replaces": "native's text under native's compiler options",
+   "suites": "every suite",
+   "text": "a2ec4afe2a6363fc",
+   "verdict": "rounding"
+  },
+  "moving_advection_cuda.py": {
+   "missing": "a pair on a real move",
+   "replaces": "the moving region's processor forms",
+   "suites": "moving regions",
+   "text": "2bb9676a10b7820e",
+   "verdict": "open"
+  },
+  "moving_balance_cuda.py": {
+   "missing": "a pair on a real move",
+   "replaces": "the moving region's processor forms",
+   "suites": "moving regions",
+   "text": "8b01af0d4308b87e",
+   "verdict": "open"
+  },
+  "moving_horizontal_cuda.py": {
+   "missing": "a pair on a real move",
+   "replaces": "the moving region's processor forms",
+   "suites": "moving regions",
+   "text": "c9bb2a9f975220c1",
+   "verdict": "open"
+  },
+  "moving_math_cuda.py": {
+   "missing": "a pair on a real move",
+   "replaces": "the moving region's processor forms",
+   "suites": "moving regions",
+   "text": "d2462c1ecde9c87a",
+   "verdict": "open"
+  },
+  "moving_momentum_cuda.py": {
+   "missing": "a pair on a real move",
+   "replaces": "the moving region's processor forms",
+   "suites": "moving regions",
+   "text": "87d251d1e0ab790f",
+   "verdict": "open"
+  },
+  "moving_pool_projection_cuda.py": {
+   "missing": "a pair on a real move",
+   "replaces": "the moving region's processor forms",
+   "suites": "moving regions",
+   "text": "a8b38ce864f25619",
+   "verdict": "open"
+  },
+  "moving_saturation_cuda.py": {
+   "missing": "a pair on a real move",
+   "replaces": "the moving region's processor forms",
+   "suites": "moving regions",
+   "text": "2903e55cde240f6f",
+   "verdict": "open"
+  },
+  "moving_surface_cuda.py": {
+   "missing": "a pair on a real move",
+   "replaces": "the moving region's processor forms",
+   "suites": "moving regions",
+   "text": "c1f74c1cbfc5766c",
+   "verdict": "open"
+  },
+  "moving_velocity_cuda.py": {
+   "missing": "a pair on a real move",
+   "replaces": "the moving region's processor forms",
+   "suites": "moving regions",
+   "text": "8ba415f76034a5e6",
+   "verdict": "open"
+  },
+  "moving_vertical_cuda.py": {
+   "missing": "a pair on a real move",
+   "replaces": "the moving region's processor forms",
+   "suites": "moving regions",
+   "text": "fbee64450edb7b30",
+   "verdict": "open"
+  },
+  "mpasdiag/cloud_v842.py": {
+   "measured": {
+    "case": "3 km region, mesoscale_reference, one hour with its output",
+    "columns": 10739,
+    "pair": "every kernel call of the run with the plain and with the exact text on the same words"
+   },
+   "missing": "weather this hour did not hold",
+   "replaces": "native's diagnostics",
+   "suites": "output only",
+   "text": "1da1077e5dcea848",
+   "verdict": "rounding"
+  },
+  "mpasdiag/convective_rrfs.py": {
+   "measured": {
+    "case": "3 km region, mesoscale_reference, one hour with its output",
+    "columns": 10739,
+    "pair": "every kernel call of the run with the plain and with the exact text on the same words"
+   },
+   "missing": "weather this hour did not hold",
+   "replaces": "native's diagnostics",
+   "suites": "output only",
+   "text": "4cd454134fc83199",
+   "verdict": "rounding"
+  },
+  "mpasdiag/convective_v842.py": {
+   "measured": {
+    "case": "3 km region, mesoscale_reference, one hour with its output",
+    "columns": 10739,
+    "pair": "every kernel call of the run with the plain and with the exact text on the same words"
+   },
+   "missing": "weather this hour did not hold",
+   "replaces": "native's diagnostics",
+   "suites": "output only",
+   "text": "3a721ab9be95f751",
+   "verdict": "rounding"
+  },
+  "mpasdiag/isobaric.py": {
+   "measured": {
+    "case": "3 km region, mesoscale_reference, one hour with its output",
+    "columns": 10739,
+    "pair": "every kernel call of the run with the plain and with the exact text on the same words"
+   },
+   "missing": "weather this hour did not hold",
+   "replaces": "native's diagnostics",
+   "suites": "output only",
+   "text": "e3b0c44298fc1c14",
+   "verdict": "rounding"
+  },
+  "mpasphys/binary32_source.py": {
+   "measured": {
+    "case": "s1-cp, steps 1 and 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take; the saturation fit below 210 K was repaired after this pair (tests/test_cold_saturation*.py); the MYNN surface layers' root (surface_root) was repaired after this pair: on an RTX 4090 198,656 real columns with v6.1.0, the 2,096 whose search gave up change and no other (tests/test_surface_layer_root.py)",
+   "replaces": "double helpers and native's compiler options",
+   "suites": "convection_permitting, mesoscale_reference",
+   "text": "0bca1b1bc31674b7",
+   "verdict": "rounding"
+  },
+  "mpasphys/bl_mynn_v842.py": {
+   "measured": {
+    "case": "3 km region, built columns with water and sea ice, step 1, convection_permitting; and the real afternoon at step 1300",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides these columns did not take",
+   "replaces": "the strict build of the same MPAS 8.4.2 scheme",
+   "suites": "convection_permitting",
+   "text": "f3e58ebd38b12d43",
+   "verdict": "rounding"
+  },
+  "mpasphys/compile_v842.py": {
+   "measured": {
+    "case": "s1-cp, steps 1 and 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "double helpers and native's compiler options",
+   "suites": "convection_permitting, mesoscale_reference",
+   "text": "e3b0c44298fc1c14",
+   "verdict": "rounding"
+  },
+  "mpasphys/device_pools_v842.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "5e0167caed2a26dc",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "mpasphys/forecast_v842.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "9f8a908a3b960318",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "mpasphys/gf_lanes.py": {
+   "measured": {
+    "case": "s1-cp, steps 1 and 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "the strict build of the same MPAS 8.4.2 scheme",
+   "suites": "convection_permitting",
+   "text": "434df93c217c3975",
+   "verdict": "rounding"
+  },
+  "mpasphys/gf_mpas_v842.py": {
+   "measured": {
+    "case": "s1-cp, steps 1 and 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "the strict build of the same MPAS 8.4.2 scheme",
+   "suites": "convection_permitting",
+   "text": "fe65be1ff0e34e44",
+   "verdict": "rounding"
+  },
+  "mpasphys/history_static.py": {
+   "replaces": "native's choice at the start or in the files",
+   "suites": "every suite",
+   "text": "cb8c648bd446e2a0",
+   "verdict": "by-design",
+   "why": "strict keeps native's choice; the plain run's own choice is documented in the module and is not a fast form of it"
+  },
+  "mpasphys/kain_fritsch_v842.py": {
+   "measured": {
+    "case": "3 km region, built columns, scheme named",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides these columns did not take",
+   "replaces": "the strict build of the same scheme",
+   "suites": "chosen by name only",
+   "text": "d8b3933ebf99a8c5",
+   "verdict": "rounding"
+  },
+  "mpasphys/kessler_v842.py": {
+   "measured": {
+    "case": "3 km region, built columns, scheme named",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides these columns did not take",
+   "replaces": "the strict build of the same scheme",
+   "suites": "chosen by name only",
+   "text": "36aa88aae72c3095",
+   "verdict": "rounding"
+  },
+  "mpasphys/kim_gwdo_2026.py": {
+   "measured": {
+    "case": "real and built profiles over made hills",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides these columns did not take",
+   "replaces": "the strict build of the same scheme",
+   "suites": "chosen by name only",
+   "text": "38057579adf07250",
+   "verdict": "rounding"
+  },
+  "mpasphys/lts_v842.py": {
+   "measured": {
+    "case": "variable mesh, local time steps at rates 1, 2 and 4 all active",
+    "columns": 11664,
+    "pair": "every kernel call of the run with the plain and with the exact text on the same words"
+   },
+   "missing": "a second mesh",
+   "replaces": "one time step for the whole mesh",
+   "suites": "variable meshes with local time steps",
+   "text": "11b2e19d220c4929",
+   "verdict": "rounding"
+  },
+  "mpasphys/mynn_copies_v842.py": {
+   "measured": {
+    "case": "s1-cp, steps 1 and 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "the strict build of the same MPAS 8.4.2 scheme",
+   "suites": "convection_permitting",
+   "text": "3ef4a89d43fa62c5",
+   "verdict": "rounding"
+  },
+  "mpasphys/noah_v842.py": {
+   "measured": {
+    "case": "s1-cp, steps 1 and 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "the strict build of the same MPAS 8.4.2 scheme",
+   "suites": "convection_permitting",
+   "text": "c884df4e6a165907",
+   "verdict": "rounding"
+  },
+  "mpasphys/ntiedtke_v842.py": {
+   "measured": {
+    "case": "3 km region, step 1, built columns, mesoscale_reference",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides these columns did not take",
+   "replaces": "the strict build of the same MPAS 8.4.2 scheme",
+   "suites": "mesoscale_reference",
+   "text": "c31a864c85831b76",
+   "verdict": "rounding"
+  },
+  "mpasphys/oml_v842.py": {
+   "measured": {
+    "case": "variable globe, ocean mixed layer, one hour",
+    "columns": 11664,
+    "pair": "every kernel call of the run with the plain and with the exact text on the same words"
+   },
+   "missing": "very shallow layers; the slab's snow and heat repairs of 21 and 22 December came after this pair and have tests of their own",
+   "replaces": "the strict build of the same scheme",
+   "suites": "chosen by name only",
+   "text": "c83eaab80e993c66",
+   "verdict": "rounding"
+  },
+  "mpasphys/precip_window_v842.py": {
+   "measured": {
+    "case": "3 km region, mesoscale_reference, one hour with its output",
+    "columns": 10739,
+    "pair": "every kernel call of the run with the plain and with the exact text on the same words"
+   },
+   "missing": "weather this hour did not hold",
+   "replaces": "native's diagnostics",
+   "suites": "output only",
+   "text": "2e148fb96455b6ff",
+   "verdict": "rounding"
+  },
+  "mpasphys/radshared_v842.py": {
+   "measured": {
+    "case": "s1-cp, steps 1 and 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "the strict build of the same MPAS 8.4.2 scheme",
+   "suites": "convection_permitting",
+   "text": "e447953dee3e6f54",
+   "verdict": "rounding"
+  },
+  "mpasphys/rank_ledger.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "3127b26899760f1f",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "mpasphys/resources_build.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "b6f9fed69c1a4d80",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "mpasphys/rrfs/bl_mynnedmf_c6d08709.py": {
+   "missing": "a verdict: the pair ran on real step 2 before the cloud fill was repaired (MY3)",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "hrrrv5 with an older NOAA MYNN named, rrfs_* suites",
+   "text": "d8508a7b5401dd9e",
+   "verdict": "open"
+  },
+  "mpasphys/rrfs/bl_mynnedmf_c942418.py": {
+   "missing": "a verdict: the pair ran on real step 2 before the cloud fill was repaired (MY3)",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "hrrrv5 with an older NOAA MYNN named, rrfs_* suites",
+   "text": "68e0f8c69a98e2fc",
+   "verdict": "open"
+  },
+  "mpasphys/rrfs/bl_mynnedmf_v611.py": {
+   "measured": {
+    "before": {
+     "case": "3 km region, hrrrv5, real step 2 and built columns (water, ice, night, calm, strong wind); heating keeps a lean of -4.1e-9 K/s (0.0004 K a day) on the real step, none on the built ones",
+     "columns": 10739,
+     "pair": "every slot on the same words, against one last-place step on the inputs"
+    },
+    "case": "whole forecasts of the text of 0.8.0: hrrrv5, 3 km over Iowa, 21 May 2024 12Z, 20 steps of 18 s, default fast against strict, both with strict's soil (the pinned RUC), edge rows and whole scalar step, so that only fast forms lie between them. The means of theta, density, wind and vapour differ by less than 8e-6 of what the run changed, 2 m temperature by +7e-5 K (rms 0.007 K). Radiation: columns without part cloud agree to 0.008 W/m2, mean +0.0014 (the direct beam's resonance, meant); in columns with part cloud the random sub-columns are drawn from the last digits of the pressure, so two builds draw differently (+0.045 W/m2, standard error 0.064)",
+    "columns": 10739,
+    "pair": "one whole forecast against the other",
+    "presence_z": 1.1
+   },
+   "missing": "the branch sides these columns did not take",
+   "replaces": "the strict MYNN-EDMF 6.1.1",
+   "suites": "hrrrv5",
+   "text": "ccb44eeaa855b109",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/cold_start_rrfs.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "ab98152bd5405f2d",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "mpasphys/rrfs/cu_gfl_bf6a4b0.py": {
+   "measured": {
+    "case": "3 km region, hrrrv5 with Grell-Freitas-Li named, step 2, built columns; one way out of each loop (22 December 2026) moves no word: both texts built for the host, 52,130,336 words of built columns, 50 of the 108 ways out taken",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides these columns did not take",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "rrfs_* suites",
+   "text": "9edb072123f1dd2e",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/driver_rrfs.py": {
+   "measured": {
+    "case": "s1-hrrrv5, step 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "hrrrv5",
+   "text": "2881f5bcd5ab9777",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/framework_init_rrfs.py": {
+   "measured": {
+    "case": "s1-hrrrv5, step 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "hrrrv5",
+   "text": "c4af910c0c34a224",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/glue_plan.py": {
+   "measured": {
+    "case": "s1-hrrrv5, step 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "hrrrv5",
+   "text": "a6d97c7b16b87bcb",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/mp_nssl2m.py": {
+   "missing": "a pair with every branch side counted; not a default suite, stopped on 22 December 2026",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "mp_nssl2m by name",
+   "text": "dfcbccf7084c0c4b",
+   "verdict": "open"
+  },
+  "mpasphys/rrfs/myj.py": {
+   "missing": "a pair of the rrfs_* suites",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "rrfs_* suites",
+   "text": "b16bab48ad549918",
+   "verdict": "open"
+  },
+  "mpasphys/rrfs/mynn_fast_v611.py": {
+   "measured": {
+    "before": {
+     "case": "3 km region, hrrrv5, real step 2 and built columns (water, ice, night, calm, strong wind); heating keeps a lean of -4.1e-9 K/s (0.0004 K a day) on the real step, none on the built ones",
+     "columns": 10739,
+     "pair": "every slot on the same words, against one last-place step on the inputs"
+    },
+    "case": "whole forecasts of the text of 0.8.0: hrrrv5, 3 km over Iowa, 21 May 2024 12Z, 20 steps of 18 s, default fast against strict, both with strict's soil (the pinned RUC), edge rows and whole scalar step, so that only fast forms lie between them. The means of theta, density, wind and vapour differ by less than 8e-6 of what the run changed, 2 m temperature by +7e-5 K (rms 0.007 K). Radiation: columns without part cloud agree to 0.008 W/m2, mean +0.0014 (the direct beam's resonance, meant); in columns with part cloud the random sub-columns are drawn from the last digits of the pressure, so two builds draw differently (+0.045 W/m2, standard error 0.064)",
+    "columns": 10739,
+    "pair": "one whole forecast against the other",
+    "presence_z": 1.1
+   },
+   "missing": "the branch sides these columns did not take",
+   "replaces": "the strict MYNN-EDMF 6.1.1",
+   "suites": "hrrrv5",
+   "text": "aff2766c3353944c",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/mynn_math.py": {
+   "measured": {
+    "case": "3 km region, hrrrv5, real step 2 and built columns (water, ice, night, calm, strong wind); heating keeps a lean of -4.1e-9 K/s (0.0004 K a day) on the real step, none on the built ones",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides these columns did not take",
+   "replaces": "the strict MYNN-EDMF 6.1.1",
+   "suites": "hrrrv5",
+   "text": "d90506984be81796",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/mynn_start_cover.py": {
+   "replaces": "nothing: it runs once before the first radiation call",
+   "suites": "hrrrv5 and the RRFS suites with MYNN-EDMF",
+   "text": "0e79a4de9a648e5d",
+   "verdict": "by-design",
+   "why": "the functions are those of bl_mynnedmf_v611, in the maths of the run: strict numerics takes its strict text and a plain run its fast one (tests/test_mynn_start_cover.py)"
+  },
+  "mpasphys/rrfs/noah_seaice.py": {
+   "replaces": "NOAA's fork text",
+   "suites": "hrrrv5",
+   "text": "e43793e22d232821",
+   "verdict": "by-design",
+   "why": "a plain run takes the operational HRRR's snow and leaf transpiration on purpose; strict keeps the fork's text"
+  },
+  "mpasphys/rrfs/nssl_fast.py": {
+   "missing": "a pair with every branch side counted; not a default suite, stopped on 22 December 2026",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "mp_nssl2m by name",
+   "text": "053fe72aeea80528",
+   "verdict": "open"
+  },
+  "mpasphys/rrfs/nssl_fastcond.py": {
+   "missing": "a pair with every branch side counted; not a default suite, stopped on 22 December 2026",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "mp_nssl2m by name",
+   "text": "42d4fbd7d2c6c559",
+   "verdict": "open"
+  },
+  "mpasphys/rrfs/nssl_fastsed.py": {
+   "missing": "a pair with every branch side counted; not a default suite, stopped on 22 December 2026",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "mp_nssl2m by name",
+   "text": "32a59b6b48246ee4",
+   "verdict": "open"
+  },
+  "mpasphys/rrfs/nssl_math.py": {
+   "missing": "a pair with every branch side counted; not a default suite, stopped on 22 December 2026",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "mp_nssl2m by name",
+   "text": "50918c95a9a218dc",
+   "verdict": "open"
+  },
+  "mpasphys/rrfs/nssl_phases.py": {
+   "missing": "a pair with every branch side counted; not a default suite, stopped on 22 December 2026",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "mp_nssl2m by name",
+   "text": "d03cea309f48afec",
+   "verdict": "open"
+  },
+  "mpasphys/rrfs/nssl_sediment.py": {
+   "missing": "a pair with every branch side counted; not a default suite, stopped on 22 December 2026",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "mp_nssl2m by name",
+   "text": "42196b336a8b7968",
+   "verdict": "open"
+  },
+  "mpasphys/rrfs/nssl_writeback.py": {
+   "missing": "a pair with every branch side counted; not a default suite, stopped on 22 December 2026",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "mp_nssl2m by name",
+   "text": "c0be8b2a55bbef98",
+   "verdict": "open"
+  },
+  "mpasphys/rrfs/part_ice_skin.py": {
+   "replaces": "MPAS-A's mean skin temperature of ice and water, read as the ice's own",
+   "suites": "hrrrv5 and the RRFS suites on cells partly under ice",
+   "text": "d6fc974e12825e80",
+   "verdict": "by-design",
+   "why": "exact mode reads the mean; a plain run gives the ice its own temperature (RP3), so the two differ wherever ice covers part of a cell"
+  },
+  "mpasphys/rrfs/radiation_rrfs.py": {
+   "measured": {
+    "case": "3 km region, hrrrv5, step 1, built columns with water and sea ice",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides these columns did not take; cloud above MYNN's tropopause, added after this pair (RC2)",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "hrrrv5 and the rrfs_* suites",
+   "text": "5d2883645976184c",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/resident_pbl_rrfs.py": {
+   "measured": {
+    "case": "3 km region, hrrrv5, real step 2 and built columns (water, ice, night, calm, strong wind); heating keeps a lean of -4.1e-9 K/s (0.0004 K a day) on the real step, none on the built ones",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides these columns did not take",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "hrrrv5",
+   "text": "1b0d27d26737df05",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/ruc_ground_cover.py": {
+   "replaces": "the pinned RUC's conductivity between the skin and the soil under plants",
+   "suites": "hrrrv5 and every suite on RUC",
+   "text": "fa17a6642999e8ad",
+   "verdict": "by-design",
+   "why": "strict numerics runs the pinned source, which joins the skin to the soil as if no plant grew on it; a plain run puts the plants between them by what they are: 85 % of grassland, crops and forest, 50 % of shrubs and tundra, none of towns, deserts and ice"
+  },
+  "mpasphys/rrfs/ruc_ground_step.py": {
+   "replaces": "the pinned RUC's vapour over wet ground, its heat between dry and wet soil and its heat of dew and of frost on snow",
+   "suites": "hrrrv5 and every suite on RUC",
+   "text": "8ad51d675a014b02",
+   "verdict": "by-design",
+   "why": "strict numerics runs the pinned source, which takes 0.622 e/p for saturated air, divides the heat between two soil layers by the capacity of neither and hands the skin a part of the heat of dew and of frost on snow; a plain run has all three right (tests/test_ruc_ground_step.py)"
+  },
+  "mpasphys/rrfs/ruc_lsm_8c9f1a8.py": {
+   "measured": {
+    "case": "s1-hrrrv5, step 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "hrrrv5",
+   "text": "02ce5cdf8357c36b",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/ruc_snow_hrrr.py": {
+   "replaces": "NOAA's fork text",
+   "suites": "hrrrv5",
+   "text": "81ee689dd5a6d8fb",
+   "verdict": "by-design",
+   "why": "a plain run takes the operational HRRR's snow and leaf transpiration on purpose; strict keeps the fork's text"
+  },
+  "mpasphys/rrfs/ruc_transpiration.py": {
+   "replaces": "NOAA's fork text",
+   "suites": "hrrrv5",
+   "text": "f44f2045da9764f0",
+   "verdict": "by-design",
+   "why": "a plain run takes the operational HRRR's snow and leaf transpiration on purpose; strict keeps the fork's text"
+  },
+  "mpasphys/rrfs/ruc_water.py": {
+   "replaces": "the pinned RUC's water on land",
+   "suites": "hrrrv5 and every suite on RUC",
+   "text": "6e764ca3ce7a4a98",
+   "verdict": "by-design",
+   "why": "strict numerics runs the pinned source, which loses or makes water at patchy snow, under plants and with dew; a plain run closes it"
+  },
+  "mpasphys/rrfs/sf_mynn_rrfs.py": {
+   "missing": "a pair of the rrfs_* suites",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "rrfs_* suites",
+   "text": "ce3e44c59cad5a2e",
+   "verdict": "open"
+  },
+  "mpasphys/rrfs/sf_mynnsfc_v600.py": {
+   "measured": {
+    "case": "s1-hrrrv5, step 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "hrrrv5",
+   "text": "4b430a850e36caa3",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/sf_mynnsfc_v610.py": {
+   "measured": {
+    "case": "s1-hrrrv5, step 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "hrrrv5",
+   "text": "cad73ca180f2aa7e",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/sfclay_mm5.py": {
+   "missing": "a pair of the rrfs_* suites",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "rrfs_* suites",
+   "text": "15f922931f4a1f77",
+   "verdict": "open"
+  },
+  "mpasphys/rrfs/smoke_5d2c71e2.py": {
+   "missing": "a pair with smoke on",
+   "replaces": "the ordinary smoke forms",
+   "suites": "runs with smoke",
+   "text": "1f2b47db28acd7d4",
+   "verdict": "open"
+  },
+  "mpasphys/rrfs/smoke_9652bbf.py": {
+   "missing": "a pair with smoke on",
+   "replaces": "the ordinary smoke forms",
+   "suites": "runs with smoke",
+   "text": "0a39c0b2c4f696a0",
+   "verdict": "open"
+  },
+  "mpasphys/rrfs/smoke_advect_levels.py": {
+   "missing": "a pair with smoke on",
+   "replaces": "the ordinary smoke forms",
+   "suites": "runs with smoke",
+   "text": "3c2a1a1eac11a72d",
+   "verdict": "open"
+  },
+  "mpasphys/rrfs/smoke_columns.py": {
+   "missing": "a pair with smoke on",
+   "replaces": "the ordinary smoke forms",
+   "suites": "runs with smoke",
+   "text": "37c093f884357c5e",
+   "verdict": "open"
+  },
+  "mpasphys/rrfs/smoke_default.py": {
+   "replaces": "four places of the pinned smoke scheme",
+   "suites": "runs with smoke",
+   "text": "e5111e7b20a550b7",
+   "verdict": "by-design",
+   "why": "strict numerics runs the pinned smoke graph; a plain run repairs four places of it"
+  },
+  "mpasphys/rrfs/smoke_micro_levels.py": {
+   "missing": "a pair with smoke on",
+   "replaces": "the ordinary smoke forms",
+   "suites": "runs with smoke",
+   "text": "29c10f46580eca8f",
+   "verdict": "open"
+  },
+  "mpasphys/rrfs/smoke_phases.py": {
+   "missing": "a pair with smoke on",
+   "replaces": "the ordinary smoke forms",
+   "suites": "runs with smoke",
+   "text": "e61f9786ebb6bb2a",
+   "verdict": "open"
+  },
+  "mpasphys/rrfs/smoke_resident.py": {
+   "missing": "a pair with smoke on",
+   "replaces": "the ordinary smoke forms",
+   "suites": "runs with smoke",
+   "text": "7bcfabb0400d0090",
+   "verdict": "open"
+  },
+  "mpasphys/rrfs/smoke_vectors.py": {
+   "missing": "a pair with smoke on",
+   "replaces": "the ordinary smoke forms",
+   "suites": "runs with smoke",
+   "text": "694beaaf55d0bad7",
+   "verdict": "open"
+  },
+  "mpasphys/rrfs/surface_rrfs.py": {
+   "measured": {
+    "case": "s1-hrrrv5, step 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "the strict build of NOAA's text",
+   "suites": "hrrrv5",
+   "text": "5ea1e66704d8c674",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/tempo_allfloat_v303.py": {
+   "measured": {
+    "case": "s1-hrrrv5, step 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "TEMPO's ordinary column",
+   "suites": "hrrrv5",
+   "text": "46285e3bc207e857",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/tempo_fast_v325.py": {
+   "measured": {
+    "case": "s1-hrrrv5, step 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "TEMPO's ordinary column",
+   "suites": "hrrrv5",
+   "text": "eb77b60fd8cc7bc9",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/tempo_fastdp_v303.py": {
+   "measured": {
+    "case": "3 km region, real step 2 and built columns, hrrrv5; 400,000 clouds in both TEMPO versions",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides these columns did not take",
+   "replaces": "TEMPO's ordinary column",
+   "suites": "hrrrv5",
+   "text": "a4bd2629973065f2",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/tempo_fastmath_v303.py": {
+   "measured": {
+    "case": "s1-hrrrv5, step 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "TEMPO's ordinary column",
+   "suites": "hrrrv5",
+   "text": "79f438ce19b3a651",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/tempo_fastsed_v303.py": {
+   "measured": {
+    "case": "s1-hrrrv5, step 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "TEMPO's ordinary column",
+   "suites": "hrrrv5",
+   "text": "5acda079ead9c593",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/tempo_math.py": {
+   "measured": {
+    "case": "s1-hrrrv5, step 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "TEMPO's ordinary column",
+   "suites": "hrrrv5",
+   "text": "d649f52b457b76c1",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/tempo_phase_v303.py": {
+   "measured": {
+    "case": "3 km region, real step 2 and built columns, hrrrv5; 400,000 clouds in both TEMPO versions",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides these columns did not take",
+   "replaces": "TEMPO 3.0.3's ordinary column",
+   "suites": "rrfs_* by name",
+   "text": "ced0ef1acfa1ff43",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/tempo_phase_v325.py": {
+   "measured": {
+    "case": "s1-hrrrv5, step 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "TEMPO's ordinary column",
+   "suites": "hrrrv5",
+   "text": "71b0d1f32fe42cd4",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/tempo_refl_v303.py": {
+   "measured": {
+    "case": "s1-hrrrv5, step 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "TEMPO's ordinary column",
+   "suites": "hrrrv5",
+   "text": "0171f801b2caaa0e",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/tempo_tinymass_v303.py": {
+   "measured": {
+    "case": "s1-hrrrv5, step 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "TEMPO's ordinary column",
+   "suites": "hrrrv5",
+   "text": "633c6fb272870de2",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrfs/tempo_v303.py": {
+   "measured": {
+    "case": "3 km region, real step 2 and built columns, hrrrv5; 400,000 clouds in both TEMPO versions; one way out of each loop (22 December 2026) moves no word: hour 1 of hrrrv5 (every field but the hail sizes gpuwm makes) and of rrfs_v2_tempo_candidate, 3 km over Iowa, 21 May 2024 12Z, against the text before",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the pair of the text of 0.8.0 (TP14, TP15, TP17); what stands under measured is of the text before it",
+   "replaces": "TEMPO 3.0.3's ordinary column",
+   "suites": "rrfs_* by name",
+   "text": "4e6648c87eb7e84b",
+   "verdict": "open"
+  },
+  "mpasphys/rrtmg_lw_v842.py": {
+   "measured": {
+    "case": "s1-cp, steps 1 and 2; one way out of each loop (22 December 2026) moves no word: 1 h forecast of 21 May 2024, 3 km, convection_permitting, old text against new, 69,166,564 words of the files",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "the strict build of the same MPAS 8.4.2 scheme",
+   "suites": "convection_permitting",
+   "text": "f5b53766daf7e519",
+   "verdict": "rounding"
+  },
+  "mpasphys/rrtmg_sw_v842.py": {
+   "measured": {
+    "before": {
+     "case": "3 km region, built columns with water and sea ice, step 1, convection_permitting; without the folded change 25ca54f5 (the direct beam's resonance divided out, +0.0023 W/m2 of 168 at the ground, meant); the bound on the aerosol type (66643c58) moves no word: this text, aerosol step on 4,096 columns, strict and default fast; the whole slot on a real hrrrv5 step, 3,393,583 words, strict and default fast, on a base from before the cold saturation curve; one way out of each loop (22 December 2026) moves no word: 1 h forecast of 21 May 2024, 3 km, convection_permitting, old text against new, 69,166,564 words of the files",
+     "columns": 10739,
+     "pair": "every slot on the same words, against one last-place step on the inputs"
+    },
+    "case": "whole forecasts of the text of 0.8.0: hrrrv5, 3 km over Iowa, 21 May 2024 12Z, 20 steps of 18 s, default fast against strict, both with strict's soil (the pinned RUC), edge rows and whole scalar step, so that only fast forms lie between them. The means of theta, density, wind and vapour differ by less than 8e-6 of what the run changed, 2 m temperature by +7e-5 K (rms 0.007 K). Radiation: columns without part cloud agree to 0.008 W/m2, mean +0.0014 (the direct beam's resonance, meant); in columns with part cloud the random sub-columns are drawn from the last digits of the pressure, so two builds draw differently (+0.045 W/m2, standard error 0.064)",
+    "columns": 10739,
+    "pair": "one whole forecast against the other",
+    "presence_z": 1.1
+   },
+   "missing": "the branch sides these columns did not take",
+   "replaces": "the strict build of the same MPAS 8.4.2 scheme",
+   "suites": "convection_permitting",
+   "text": "6bf3df5f48099675",
+   "verdict": "rounding"
+  },
+  "mpasphys/runtime_v842.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "09b00e48565ed511",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "mpasphys/samehost_v842.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "f6c76b4a8eab2712",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "mpasphys/seaice_v842.py": {
+   "measured": {
+    "case": "s1-cp, steps 1 and 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the measurement was made before the text held LB2 and SD2; and the branch sides real weather did not take",
+   "replaces": "the strict build of the same MPAS 8.4.2 scheme",
+   "suites": "convection_permitting",
+   "text": "472f678f92be6eac",
+   "verdict": "open"
+  },
+  "mpasphys/sf_mynn_v842.py": {
+   "measured": {
+    "case": "s1-cp, steps 1 and 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "the strict build of the same MPAS 8.4.2 scheme",
+   "suites": "convection_permitting",
+   "text": "84f19ba92fb31975",
+   "verdict": "rounding"
+  },
+  "mpasphys/sfclay_mm5_v842.py": {
+   "measured": {
+    "case": "3 km region, step 1, built columns, mesoscale_reference",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides these columns did not take",
+   "replaces": "the strict build of the same MPAS 8.4.2 scheme",
+   "suites": "mesoscale_reference",
+   "text": "dd91f4652b6e9040",
+   "verdict": "rounding"
+  },
+  "mpasphys/streams_output_v842.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "126e90cc9cac0639",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "mpasphys/surface_update_v842.py": {
+   "measured": {
+    "case": "s1-cp, steps 1 and 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "double helpers and native's compiler options",
+   "suites": "convection_permitting, mesoscale_reference",
+   "text": "3a11d391ae0ab746",
+   "verdict": "rounding"
+  },
+  "mpasphys/thompson_low_reflectivity.py": {
+   "measured": {
+    "case": "s1-cp, steps 1 and 2; one way out of each loop (22 December 2026) moves no word: 1 h forecast of 21 May 2024, 3 km, convection_permitting, old text against new, 69,166,564 words of the files",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "the strict build of the same MPAS 8.4.2 scheme",
+   "suites": "convection_permitting",
+   "text": "b521faf7158c76b9",
+   "verdict": "rounding"
+  },
+  "mpasphys/thompson_phases_v842.py": {
+   "measured": {
+    "case": "s1-cp, steps 1 and 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "the strict build of the same MPAS 8.4.2 scheme",
+   "suites": "convection_permitting",
+   "text": "6b37ec5165c62c28",
+   "verdict": "rounding"
+  },
+  "mpasphys/thompson_v842.py": {
+   "measured": {
+    "case": "3 km region, real step 2 and built columns; one way out of each loop, and one question over all levels (22 December 2026), move no word: hour 1 of convection_permitting (every field but the hail sizes gpuwm makes), 3 km over Iowa, 21 May 2024 12Z, against the text before",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the pair of the text of 0.8.0 (WB14, WB15); what stands under measured is of the text before it",
+   "replaces": "the strict build of the same MPAS 8.4.2 scheme",
+   "suites": "convection_permitting",
+   "text": "77b971d3147a142f",
+   "verdict": "open"
+  },
+  "mpasphys/tiedtke_v842.py": {
+   "measured": {
+    "case": "3 km region, step 1, built columns, mesoscale_reference, scheme named",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides these columns did not take",
+   "replaces": "the strict build of the same scheme",
+   "suites": "chosen by name only",
+   "text": "63a0fd784418077d",
+   "verdict": "rounding"
+  },
+  "mpasphys/ugwp_ngw_v842.py": {
+   "measured": {
+    "case": "s1-hrrrv5, step 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take; the non-orographic part",
+   "replaces": "the strict build of the same scheme",
+   "suites": "hrrrv5 (orographic), others by name",
+   "text": "bda2e836a06c2d4f",
+   "verdict": "rounding"
+  },
+  "mpasphys/ugwp_oro_v842.py": {
+   "measured": {
+    "before": {
+     "case": "s1-hrrrv5, step 2",
+     "columns": 10739,
+     "pair": "every slot on the same words, against one last-place step on the inputs"
+    },
+    "case": "whole forecasts of the text of 0.8.0: hrrrv5, 3 km over Iowa, 21 May 2024 12Z, 20 steps of 18 s, default fast against strict, both with strict's soil (the pinned RUC), edge rows and whole scalar step, so that only fast forms lie between them. The means of theta, density, wind and vapour differ by less than 8e-6 of what the run changed, 2 m temperature by +7e-5 K (rms 0.007 K). Radiation: columns without part cloud agree to 0.008 W/m2, mean +0.0014 (the direct beam's resonance, meant); in columns with part cloud the random sub-columns are drawn from the last digits of the pressure, so two builds draw differently (+0.045 W/m2, standard error 0.064)",
+    "columns": 10739,
+    "pair": "one whole forecast against the other",
+    "presence_z": 1.1
+   },
+   "missing": "the branch sides these columns did not take",
+   "replaces": "the strict build of the same scheme",
+   "suites": "hrrrv5 (orographic), others by name",
+   "text": "2b2c99c21e056a32",
+   "verdict": "rounding"
+  },
+  "mpasphys/wsm6_low_reflectivity.py": {
+   "measured": {
+    "case": "whole forecasts of the text of 0.8.0: mesoscale_reference, 3 km over Iowa, 21 May 2024 12Z, 20 steps of 18 s, default fast against strict, both with strict's edge rows and whole scalar step. The means of theta, density, wind and vapour differ by less than 1e-5 of what the run changed, rain by 5e-7 of it, 2 m temperature by +2e-5 K (rms 0.012 K); reflectivity at the start agrees to 2e-5 dBZ",
+    "columns": 10739,
+    "pair": "one whole forecast against the other",
+    "presence_z": 3.2
+   },
+   "missing": "the branch sides these columns did not take",
+   "replaces": "the strict build of the same MPAS 8.4.2 scheme",
+   "suites": "mesoscale_reference",
+   "text": "7ca806099ee2e50a",
+   "verdict": "rounding"
+  },
+  "mpasphys/wsm6_refl_start_v842.py": {
+   "measured": {
+    "case": "whole forecasts of the text of 0.8.0: mesoscale_reference, 3 km over Iowa, 21 May 2024 12Z, 20 steps of 18 s, default fast against strict, both with strict's edge rows and whole scalar step. The means of theta, density, wind and vapour differ by less than 1e-5 of what the run changed, rain by 5e-7 of it, 2 m temperature by +2e-5 K (rms 0.012 K); reflectivity at the start agrees to 2e-5 dBZ",
+    "columns": 10739,
+    "pair": "one whole forecast against the other",
+    "presence_z": 3.2
+   },
+   "missing": "the branch sides these columns did not take",
+   "replaces": "the strict build of the same MPAS 8.4.2 scheme",
+   "suites": "mesoscale_reference",
+   "text": "4c67f01b860d6f40",
+   "verdict": "rounding"
+  },
+  "mpasphys/wsm6_v842.py": {
+   "measured": {
+    "before": {
+     "case": "3 km region, mesoscale_reference and rrfs_mesoscale_reference, real step 2 and built columns",
+     "columns": 10739,
+     "pair": "every slot on the same words, against one last-place step on the inputs"
+    },
+    "case": "whole forecasts of the text of 0.8.0: mesoscale_reference, 3 km over Iowa, 21 May 2024 12Z, 20 steps of 18 s, default fast against strict, both with strict's edge rows and whole scalar step. The means of theta, density, wind and vapour differ by less than 1e-5 of what the run changed, rain by 5e-7 of it, 2 m temperature by +2e-5 K (rms 0.012 K); reflectivity at the start agrees to 2e-5 dBZ. The corrected and the exact columns are the native build's word for word (tests/mpas_wb5_v842)",
+    "columns": 10739,
+    "pair": "one whole forecast against the other",
+    "presence_z": 3.2
+   },
+   "missing": "the branch sides these columns did not take",
+   "replaces": "the strict build of the same MPAS 8.4.2 scheme",
+   "suites": "mesoscale_reference",
+   "text": "aa7ce7709de43881",
+   "verdict": "rounding"
+  },
+  "mpasphys/ysu_gwdo_v842.py": {
+   "measured": {
+    "case": "s1-cp, steps 1 and 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "the strict build of the same MPAS 8.4.2 scheme",
+   "suites": "convection_permitting",
+   "text": "33157f62f98499f1",
+   "verdict": "rounding"
+  },
+  "mpasphys/ysu_v842.py": {
+   "measured": {
+    "case": "3 km region, step 1, built columns, mesoscale_reference",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides these columns did not take",
+   "replaces": "the strict build of the same MPAS 8.4.2 scheme",
+   "suites": "mesoscale_reference",
+   "text": "f282f65434b0aaff",
+   "verdict": "rounding"
+  },
+  "mynn_glibc_math.py": {
+   "measured": {
+    "case": "s1-cp, steps 1 and 2",
+    "columns": 10739,
+    "pair": "every slot on the same words, against one last-place step on the inputs"
+   },
+   "missing": "the branch sides real weather did not take",
+   "replaces": "double helpers and native's compiler options",
+   "suites": "convection_permitting, mesoscale_reference",
+   "text": "c5a6ab5f859700c3",
+   "verdict": "rounding"
+  },
+  "native_geometry_math.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "e3b0c44298fc1c14",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "numerics.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "23c75a346875a215",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "physics_suites.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "923ca731b8c497a7",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "published_static.py": {
+   "replaces": "the ready global statics as published, with false water beside 180 degrees",
+   "suites": "every suite on the 240, 120, 60 and 30 km globes",
+   "text": "e3b0c44298fc1c14",
+   "verdict": "by-design",
+   "why": "strict numerics and exact mode read the published file as MPAS-A's own static has it; a plain run reads the cells beside 180 degrees without the false water. The module holds no kernel"
+  },
+  "regional_mint.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "656f90ed7f7daf96",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "ridge_temperature.py": {
+   "replaces": "native's choice at the start or in the files",
+   "suites": "every suite",
+   "text": "e3b0c44298fc1c14",
+   "verdict": "by-design",
+   "why": "strict keeps native's choice; the plain run's own choice is documented in the module and is not a fast form of it"
+  },
+  "ruc_soil.py": {
+   "replaces": "the pinned start's soil layers",
+   "suites": "starts that carry soil into RUC's levels",
+   "text": "181be5002ae9e117",
+   "verdict": "by-design",
+   "why": "strict numerics runs the pinned source's step; a plain start carries the soil layers as the source's own later correction does"
+  },
+  "scalar_substep.py": {
+   "measured": {
+    "case": "variable globe, one hour and the budgets of h-dynamics.md; regions over Iowa, 21 May 2024 12Z, HRRR, 20 s: 2.25 km for 2 h and 3 km for 6 h",
+    "columns": 11664,
+    "pair": "forecast with the sub-steps and without; on the regions the cloud ice made where a cell gave more than it held was 0.47 and 0.61 % without and below 0.0001 % with them"
+   },
+   "missing": "a mesh finer than 2.25 km",
+   "replaces": "scalars moved once a step; on by default on globes and regions",
+   "suites": "global and regional runs",
+   "text": "c02134c5238cd5d2",
+   "verdict": "rounding"
+  },
+  "sea_ice_share.py": {
+   "replaces": "native's choice at the start or in the files",
+   "suites": "every suite",
+   "text": "80eb858a0b55867d",
+   "verdict": "by-design",
+   "why": "strict keeps native's choice; the plain run's own choice is documented in the module and is not a fast form of it"
+  },
+  "seen_snow.py": {
+   "replaces": "native's choice at the start or in the files",
+   "suites": "every suite",
+   "text": "079d3b9347783c3e",
+   "verdict": "by-design",
+   "why": "strict keeps native's choice; the plain run's own choice is documented in the module and is not a fast form of it"
+  },
+  "snow_analysis.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "e3b0c44298fc1c14",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "snow_depth.py": {
+   "replaces": "native's choice at the start or in the files",
+   "suites": "every suite",
+   "text": "252aaa9e3c3b4e12",
+   "verdict": "by-design",
+   "why": "strict keeps native's choice; the plain run's own choice is documented in the module and is not a fast form of it"
+  },
+  "start_corrections.py": {
+   "replaces": "native's choice at the start or in the files",
+   "suites": "every suite",
+   "text": "154045d054974d56",
+   "verdict": "by-design",
+   "why": "strict keeps native's choice; the plain run's own choice is documented in the module and is not a fast form of it"
+  },
+  "start_vapour.py": {
+   "replaces": "relative humidity through two saturation curves",
+   "suites": "starts from pressure-level sources",
+   "text": "e3b0c44298fc1c14",
+   "verdict": "by-design",
+   "why": "strict numerics keeps the reader's relative humidity; a plain start takes the source's own mixing ratio"
+  },
+  "torch_bridge/global_case.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "e3b0c44298fc1c14",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "turbo_controls.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "e9567f5199c3feea",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  },
+  "verification_environment.py": {
+   "replaces": "nothing",
+   "suites": "every suite",
+   "text": "633df666e95d7292",
+   "verdict": "no-science",
+   "why": "reads or sets the run's mode, or carries text for the compiler; it holds no form of its own"
+  }
+ },
+ "schema": "gpuwm-hex.fast-forms/v1"
+}

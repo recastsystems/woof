@@ -409,3 +409,15 @@ def test_the_producers_forecast_configuration_is_carried(tmp_path, files):
     bundle = make(tmp_path, files, forecast_args=args)
     assert bundle.manifest["forecast"] == {"args": args}
     assert ab.parse_forecast_args(args)[1] == ("--fullstep-local-timestep", None)
+
+
+def test_the_two_metre_record_beside_the_analysis_goes_into_the_bundle(tmp_path, files):
+    """THE BREAKAGE THIS PREVENTS: a WOOF-RDA analysis hands on its 2 m temperature in a file beside it, the bundle left it
+    behind, and hour 0 of the forecast from it said there was no record."""
+    from woof.hex.start_two_metre import beside
+    beside(files["analysis"]).write_bytes(b"record")
+    bundle = make(tmp_path, files)
+    assert beside(bundle.root / ab.ANALYSIS).read_bytes() == b"record"
+    assert set(ab.load_bundle(bundle.root).files) == {ab.ANALYSIS, ab.INCREMENT}      # older readers take the bundle
+    beside(files["analysis"]).unlink()
+    assert not beside(make(tmp_path, files, name="without").root / ab.ANALYSIS).exists()

@@ -83,7 +83,9 @@ def prepare_posted_mapped_member(provider, member_index, *, posted_plan,
     from woof.ensemble.mapped_physical_contract import (
         mapped_physical_field_contract, require_mapped_physical_field_contract)
     from woof.core.grid import make_vertical_coord
-    from woof.boundary_fields import mapping_boundary_species
+    from woof.case_data import optional_case_data_from_config
+    from woof.ingest.snow_placement import SnowChoices
+    from woof.ingest.source_cloud import edge_species
     from woof.ingest.boundary_stream import (
         PreparedTreeWriter, prepared_head_urban_columns, producer_device_bytes)
     from woof.ingest.lateral_bc import StateBoundaryFrames
@@ -144,6 +146,9 @@ def prepare_posted_mapped_member(provider, member_index, *, posted_plan,
         extra_evidence={"raw_input_plan": head["basis"]["as_posted"]["input_plan_sha256"],
             **{"native_decoder_" + name: row["sha256"] for name, row in recorded_decoders.items()}})
 
+    boundary_species = edge_species(mapping_contract, SnowChoices.from_config(
+        experiment_config, optional_case_data_from_config(experiment_config)).cloud)
+
     class PhysicalTimes:
         valid_times = times
 
@@ -155,7 +160,7 @@ def prepare_posted_mapped_member(provider, member_index, *, posted_plan,
 
     preprocess = admit_preparation(preprocess,
         lambda: price_forcing_preparation("mapped", exp, PhysicalTimes(),
-            boundary_species=mapping_boundary_species(mapping_contract)),
+            boundary_species=boundary_species),
         workers=preprocess_workers)
     source_identity = deepcopy(ordinary_source)
     source_identity["preprocessing"] = preprocess_identity(preprocess.receipt())
@@ -181,7 +186,7 @@ def prepare_posted_mapped_member(provider, member_index, *, posted_plan,
             landmask=static["LANDMASK"], p_top=exp.vertical.p_top,
             sfcp_to_sfcp=case_policy["sfcp_to_sfcp"], preprocess_backend=preprocess,
             state_backend="preprocess", boundary_only=index != 0,
-            boundary_species=mapping_boundary_species(mapping_contract))
+            boundary_species=boundary_species)
         initialized.state.set_map_coriolis(*map_factors, *coriolis,
             sina=rotation[0], cosa=rotation[1])
         return met, initialized

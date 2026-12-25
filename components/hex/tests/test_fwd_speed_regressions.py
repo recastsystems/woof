@@ -342,7 +342,8 @@ def test_w4_3km_hrrrv5_defaults_and_glue_uint4_source(monkeypatch):
     assert tp.inline_mode() == ""
     pool = object.__new__(dp.NativeDevicePoolViews)
     pool.cp = SimpleNamespace(
-        cuda=SimpleNamespace(runtime=SimpleNamespace(memGetInfo=lambda: (80 * 1024**3, 96 * 1024**3))),
+        cuda=SimpleNamespace(runtime=SimpleNamespace(
+            getDevice=lambda: 901, memGetInfo=lambda: (80 * 1024**3, 96 * 1024**3))),
         get_default_memory_pool=lambda: SimpleNamespace(free_bytes=lambda: 0),
     )
     assert pool._prepared_release_due() is True
@@ -352,7 +353,8 @@ def test_w4_3km_hrrrv5_defaults_and_glue_uint4_source(monkeypatch):
     assert tp.inline_mode() == "TM"
     assert pool._prepared_release_due() is False
     pool.cp = SimpleNamespace(
-        cuda=SimpleNamespace(runtime=SimpleNamespace(memGetInfo=lambda: (5 * 1024**3, 96 * 1024**3))),
+        cuda=SimpleNamespace(runtime=SimpleNamespace(
+            getDevice=lambda: 902, memGetInfo=lambda: (5 * 1024**3, 96 * 1024**3))),
         get_default_memory_pool=lambda: SimpleNamespace(free_bytes=lambda: 0),
     )
     assert pool._prepared_release_due() is True

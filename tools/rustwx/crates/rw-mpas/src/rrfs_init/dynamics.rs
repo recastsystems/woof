@@ -26,7 +26,7 @@
 //! inconsistency while `theta` does not.
 //!
 //! [`VirtualFactor`] carries both arms.  `ReproduceFortran` is the comparison
-//! arm; `Consistent` uses `rvord - 1` in all five places.  Neither is silently
+//! arm; `Consistent` uses `rvord` for that `1.61`.  Neither is silently
 //! made the other.
 
 #![allow(clippy::needless_range_loop)]
@@ -59,7 +59,9 @@ pub enum VirtualFactor {
     /// `rvord - 1` at first formation, `1.61` in the three later places.
     /// What the Fortran does; the comparison arm.
     ReproduceFortran,
-    /// `rvord - 1` throughout, so the `theta` round trip closes.
+    /// `rvord` in the three later places, where the density is that of the dry air: the same air as `rvord - 1` with
+    /// the total density at first formation. (Up to gpuwm 3.0.20 this arm took `rvord - 1` there too, which made the
+    /// air 1.0 to 1.8 per cent too dense at 10 to 18 g/kg of vapour.)
     Consistent,
 }
 
@@ -70,7 +72,7 @@ impl VirtualFactor {
     fn late(self) -> f32 {
         match self {
             VirtualFactor::ReproduceFortran => 1.61,
-            VirtualFactor::Consistent => RVORD - 1.0,
+            VirtualFactor::Consistent => RVORD,
         }
     }
 }
@@ -465,9 +467,7 @@ pub fn edge_target_height(zk1: f32, zkp1: f32, zk2: f32, zkp2: f32) -> f32 {
 
 /// Interpolate one edge column with `extrap = 0`.
 ///
-/// Case 7 uses constant extrapolation at edges; `init_atm_case_lbc` uses
-/// linear for the same field.  That difference is real and the two are not
-/// unified here.
+/// Constant below the lowest level, at the start's edges and at the boundary times' alike.
 /// RRFSx/MPAS-Model src/core_init_atmosphere/mpas_init_atm_cases.F:7499-7742,10305-10365 at 1d6e370e.
 pub fn interp_edge_column(target: f32, coords: &[f32], values: &[f32]) -> f32 {
     vertical_interp(target, coords, values, Extrap::Constant).unwrap_or(values[values.len() - 1])

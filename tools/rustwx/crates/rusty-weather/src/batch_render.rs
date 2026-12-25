@@ -2319,6 +2319,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A regional run's outer rows hold its boundary's blend, not its answer:
+    /// with their width stated no map of the run holds them, a windowed map
+    /// included.  Fails before: every one of them was drawn, so the map read
+    /// 4000 J/kg along its edge round a 1000 J/kg interior.
+    #[test]
+    fn the_rows_a_regional_runs_boundary_holds_are_on_no_map() {
+        let root = test_dir("boundary-rows");
+        let run = "local_wrf_20200102_120000";
+        let (nx, ny, rows) = (30usize, 24usize, 5usize);
+        let cells = nx * ny;
+        let grid = LatLonGrid::new(
+            GridShape::new(nx, ny).unwrap(),
+            (0..cells).map(|cell| 35.0 + (cell / nx) as f32 * 0.1).collect(),
+            (0..cells).map(|cell| -100.0 + (cell % nx) as f32 * 0.1).collect(),
+        )
+        .unwrap();
+        let on_the_rim = |cell: usize| {
+            let (i, j) = (cell % nx, cell / nx);
+            i.min(nx - 1 - i).min(j).min(ny - 1 - j) < rows
+        };
+        let framed = |rim: f32, inside: f32| -> Vec<f32> {
+            (0..cells).map(|cell| if on_the_rim(cell) { rim } else { inside }).collect()
+        };
+        for hour in [0u16, 1] {
+            let field = |field, units: &str, values| {
+                SelectedField2D::new(field, units, grid.clone(), values).unwrap()
+            };
+            let temperature =
+                field(FieldSelector::height_agl(CanonicalField::Temperature, 2), "K", framed(310.0, 290.0));
+            let wind = framed(40.0, 10.0 + f32::from(hour));
+            write_hour_from_fields_with_derived(
+                &root,
+                "wrf",
+                run,
+                hour,
+                &[("temperature_2m", &temperature)],
+                &[
+                    DerivedFieldInput { name: "sbcape", units: "J/kg", values: &framed(4000.0, 1000.0) },
+                    DerivedFieldInput { name: "wrf_wspd10max", units: "m s-1", values: &wind },
+                ],
+                &[],
+                "batch-render-test",
+                1_800_000_000,
+            )
+            .unwrap();
+        }
+        let largest = |values: &[f32]| values.iter().copied().fold(f32::MIN, f32::max);
+        let open = || StoreFieldSource::open(&root, "wrf", run, 1).unwrap();
+        // Nothing stated: the whole grid, as before.
+        assert_eq!(largest(&open().generic_grid("sbcape").unwrap().values), 4000.0);
+
+        crate::render_all::set_boundary_rows(run, rows);
+        let store = open();
+        let cape = store.generic_grid("sbcape").unwrap();
+        assert_eq!((cape.grid.shape.nx, cape.grid.shape.ny), (nx - 2 * rows, ny - 2 * rows));
+        assert_eq!(cape.values.len(), (nx - 2 * rows) * (ny - 2 * rows));
+        assert_eq!(largest(&cape.values), 1000.0);
+        let warm = store.fetch(&FieldSelector::height_agl(CanonicalField::Temperature, 2)).unwrap();
+        assert_eq!(largest(&warm.values), 290.0);
+        assert!(!store.follows_moving_nest(), "a fixed grid is not a moving nest");
+        // The map is framed on the rows that are left.
+        let domain = native_grid_domain(&store).unwrap();
+        assert!((domain.bounds.0 - (-99.5 - 0.05)).abs() < 1e-4, "{:?}", domain.bounds);
+        assert!((domain.bounds.3 - (36.8 + 0.05)).abs() < 1e-4, "{:?}", domain.bounds);
+
+        // A windowed plane is computed on the stored grid and drawn on the same one as the other maps.
+        let outcome = crate::render_all::windowed_store::compute_windowed_products(
+            &root,
+            "wrf",
+            run,
+            &[0, 1],
+            &["10m_wind_run_max".to_string()],
+        )
+        .unwrap();
+        assert!(outcome.blockers.is_empty(), "{:?}", outcome.blockers);
+        let drawn = store.on_the_windowed_grid(outcome.grids[0].values.clone());
+        assert_eq!(drawn.len(), store.windowed_grid().shape.len());
+        let (low, high) = drawn.iter().fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+        assert!(high - low < 1e-6, "one interior wind, got {low} to {high}");
+        crate::render_all::set_boundary_rows(run, 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// One hour whose two bulk-shear planes hold `values` in `units`.
     fn write_shear_store(root: &std::path::Path, run: &str, units: &str, values: &[f32]) {
         let grid = batch_grid();

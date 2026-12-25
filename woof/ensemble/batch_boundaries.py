@@ -130,6 +130,16 @@ class MemberBoundaryTables:
                         shape = _side_shape(_field_shape(cfg, name), side, width)
                         for item in ("value", "tendency"):
                             specs.append(BatchArraySpec(f"evaluated:{interval}:{name}:{side}:{item}", shape, "member"))
+        if original.lateral_outflow.planned(cfg):
+            # The step's tables with the outflow rule, each member's from its own state.
+            for name in fields:
+                for side in _SIDES:
+                    shape = _side_shape(_field_shape(cfg, name), side, width)
+                    for item in ("value", "tendency"):
+                        specs.append(BatchArraySpec(f"served:{name}:{side}:{item}", shape, "member"))
+            for name, size in (("weights", original.lateral_outflow.weight_values(cfg)),
+                               ("shape", original.lateral_outflow.shape_values(cfg))):
+                specs.append(BatchArraySpec(f"served:{name}", (size,), "member"))
         specs += [BatchArraySpec("weights:fcx", (width,), "shared"),
                   BatchArraySpec("weights:gcx", (width,), "shared")]
         plan = BatchMemoryPlan(tuple(specs), reserved_bytes, allocation_quantum)
@@ -143,7 +153,7 @@ class MemberBoundaryTables:
     @classmethod
     def from_prepared(cls, boundaries, cfg, *, array_module, available_bytes,
                       reserved_bytes=0, allocation_quantum=512):
-        if getattr(cfg, "relax_theta_inflow_only", False):
+        if getattr(cfg, "relax_theta_inflow_only", False) and not original.lateral_outflow.applies(cfg):
             # Named breakage: the batched members relax through the sealed
             # ordinary kernel, which relaxes theta on every cell; the run
             # would say inflow-only and do WRF's zone.
@@ -192,7 +202,7 @@ class MemberBoundaryTables:
         result.width, result.dt, result.spec_exp = width, dt, spec_exp
         result.seam_sides = tuple(first.seam_sides)
         result.ring_ledgers = tuple(ring_ledgers)
-        result._evaluated_key = None
+        result._evaluated_key = result._served_key = None
         result._views = {}
         result._view_owners = {}
         result._view_cache = {}
@@ -220,9 +230,41 @@ class MemberBoundaryTables:
         return BoundarySelection(interval, clock.dtbc_launch_fp32)
 
     def value(self, selection, name, side, item, *, evaluated=False):
+        """``evaluated``: False the packed table, True its time law's words, "served" the step's with the
+        outflow rule."""
+        if evaluated == "served":
+            return self.storage.arrays[f"served:{name}:{side}:{item}"]
         key = (f"evaluated:{selection.interval}:{name}:{side}:{item}" if evaluated
                else _table_key(selection.interval, name, side, item))
         return self.storage.arrays[key]
+
+    def serve(self, state, cfg, clock, *, new_step=False):
+        """The tables this step is served: the time law's words, then the outflow rule on a specified root
+        (woof/ingest/lateral_outflow.py), evaluated from each member's start state with the step's first
+        tendency (``new_step``) and held for the rest of it."""
+        selection, evaluated = self.evaluate(self.select(clock))
+        rule = original.lateral_outflow
+        if "served:weights" not in self.storage.arrays or not rule.applies(cfg):
+            return selection, evaluated
+        key = (selection.interval, float(clock.dtbc_launch_fp32))
+        if new_step or self._served_key != key:
+            def launch(entry, pointers, scalars, count):
+                self.bind("lbc_outflow", entry, (*pointers, *scalars),
+                          _pairs(rule.POINTERS[entry], pointers), ((count + 255) // 256,), state=state)()
+
+            def pair(name, side, kind):
+                return tuple(self.value(selection, name, side, item, evaluated=kind)
+                             for item in ("value", "tendency"))
+
+            rule.evaluate(state, cfg, names=self.fields,
+                          table=lambda name, side: pair(name, side, evaluated),
+                          served=lambda name, side: pair(name, side, "served"),
+                          weights=self.storage.arrays["served:weights"],
+                          shape=self.storage.arrays["served:shape"], width=self.width,
+                          dtbc=selection.offset, seams=original._relax_side_mask(self),
+                          thb_3d=len(state.storage.specs["thb"].shape) == 3, launch=launch)
+            self._served_key = key
+        return BoundarySelection(selection.interval, np.float32(0.0)), "served"
 
     def evaluate(self, selection):
         """Run the original per-side reconstruction only when its interval needs it."""
@@ -430,6 +472,27 @@ def _relax(state, cfg, tables, selection, evaluated, name, tendency, held, *,
     return launch
 
 
+def _carry_relaxed_mass_heat(state, cfg):
+    """:func:`woof.ingest.lateral_bc.carry_relaxed_mass_heat` over every member."""
+    nz, ny, nx = _field_shape(cfg, "theta")
+    flat = (state.members, ny, nx)
+
+    def top(name):
+        array, spec = getattr(state, name), state.storage.specs[name]
+        member = spec.ownership == "member"
+        if len(spec.shape) == 3:
+            array = array.reshape((state.members if member else 1, nz, ny, nx))[:, -1]
+        elif len(spec.shape) == 1:
+            array = array.reshape((state.members if member else 1, nz))[:, -1][:, None, None]
+        else:
+            array = array.reshape((state.members if member else 1, ny, nx))
+        return array
+
+    original.carry_relaxed_mass_heat(
+        top("rth_t"), state.rmu_t.reshape(flat), top("thb"), top("thp"), top("rdnw"),
+        top("msft"), int(cfg.spec_zone))
+
+
 def prepare_dry_lateral_tendencies(state, cfg, tables, clock, *, rk_stage):
     """Bind the real stage-1 held relaxation and all-stage specified tendency work."""
     if not (cfg.specified or cfg.nested):
@@ -437,7 +500,7 @@ def prepare_dry_lateral_tendencies(state, cfg, tables, clock, *, rk_stage):
     _state_check(state, cfg, tables)
     if rk_stage not in (0, 1, 2):
         raise ValueError("rk_stage must be 0, 1, or 2")
-    selection, evaluated = tables.evaluate(tables.select(clock))
+    selection, evaluated = tables.serve(state, cfg, clock, new_step=rk_stage == 0)
     rows = [("u", state.ru_t), ("v", state.rv_t), ("theta", state.rth_t), ("phi", state.rph_t)]
     if cfg.nested or original.specified_relaxes_w(cfg):
         if "w" not in tables.fields:
@@ -474,8 +537,25 @@ def prepare_dry_lateral_tendencies(state, cfg, tables, clock, *, rk_stage):
                 clear.fill(np.float32(0.0))
             operation()
         mu()
+        if rk_stage == 0:
+            _carry_relaxed_mass_heat(state, cfg)
 
     return launch
+
+
+def force_back_scalars(cfg, fields) -> list[str]:
+    """The coupled scalars a packed member's forced rows are put back to after the step.
+
+    A member takes the edges it takes alone (lateral_bc.apply_state_boundary_values): under strict
+    numerics a specified root forces back water vapour alone, as wrf.exe does with have_bcs_moist off
+    (woof.boundary_fields.vapour_only_ring), and the other species take flow_dep_bdy
+    (batch_moist.supplied_ring).
+    """
+    from woof.boundary_fields import ring_scalar_names, scalar_array_boundary_fields
+    return list(ring_scalar_names(cfg, (
+        name for name in fields
+        if name in original.COUPLED_SCALAR_STATE_FIELDS
+        and (cfg.nested or name not in scalar_array_boundary_fields(cfg)))))
 
 
 def prepare_dry_boundary_values(state, cfg, tables, clock):
@@ -483,11 +563,8 @@ def prepare_dry_boundary_values(state, cfg, tables, clock):
     if not (cfg.specified or cfg.nested):
         return lambda: None
     _state_check(state, cfg, tables)
-    selection, evaluated = tables.evaluate(tables.select(clock))
-    from woof.boundary_fields import scalar_array_boundary_fields
-    scalar_names = [name for name in tables.fields
-                    if name in original.COUPLED_SCALAR_STATE_FIELDS
-                    and (cfg.nested or name not in scalar_array_boundary_fields(cfg))]
+    selection, evaluated = tables.serve(state, cfg, clock)
+    scalar_names = force_back_scalars(cfg, tables.fields)
     if state.members == 1:
         scalar = _BoundaryScalarState(state, tables)
         names = ["u", "v"] + (["w"] if cfg.nested or original.specified_relaxes_w(cfg) else []) + ["theta", "phi"] + scalar_names

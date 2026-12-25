@@ -108,7 +108,8 @@ def apply(snapshots,request_path,*,valid_time,source_sha256):
         output[native]=out;timing[native]=time.perf_counter()-tick
     initialized=Era5Snapshot(valid_time=prior.valid_time,levels_hpa=prior.levels_hpa,
         latitude=prior.latitude,longitude=prior.longitude,fields=output,
-        snow_placement=prior.snow_placement)
+        snow_placement=prior.snow_placement,analyzed_species=prior.analyzed_species,
+        condensate_in_pressure=prior.condensate_in_pressure,soil_source=prior.soil_source)
     binding={'schema':'gpuwm-native-tc-source-init/1','mode':'relocate','valid_time':valid_time,
         'request_sha256':hashlib.sha256(request_bytes).hexdigest(),'before_sha256':request['before_sha256'],
         'after_sha256':request['after_sha256'],'library_sha256':request['library_sha256'],

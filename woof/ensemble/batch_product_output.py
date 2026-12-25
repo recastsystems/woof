@@ -20,6 +20,7 @@ from woof.ensemble.batch_products import (FieldProducts, prepare_product_frame,
                                            without_neighbourhood,
                                            PRODUCT_CONTRACT, default_product_requests,
                                            DEFAULT_THRESHOLDS, PRODUCT_THRESHOLDS, ThresholdCondition,
+                                           LONG_RAIN_WINDOWS, LONG_WINDOW_EVERY_HOURS,
                                            PreparedCompoundField, compound_memory_plan)
 from woof.ensemble.physical_fields import sha256_of_file as _sha
 
@@ -287,6 +288,17 @@ def _gust_unavailable_rows(reason, asked, made):
     return [dict(field="gust", product="all", status="unavailable", reason=str(reason))]
 
 
+def _severe_unavailable_rows(reason, asked, made):
+    """A product_availability row for each field of the members' in-run severe diagnostics that failed this run
+    (HeadlineDiagnosticCollector severe) and is missing from the hour; none otherwise."""
+    if reason is None:
+        return []
+    from woof.ensemble.severe import FIELDS as SEVERE
+    have = {r.field for r in made}
+    return [dict(field=r.field, product="all", status="unavailable", reason=str(reason))
+            for r in asked if r.field in SEVERE and r.field not in have]
+
+
 def _without_percentiles(requests):
     """The same requests with no percentile levels (the switch-off requests); requests without levels are kept."""
     from dataclasses import replace
@@ -319,11 +331,15 @@ class NativeDiagnosticSpool:
                  unavailable_products=(), tile_rows=32, events=None,
                  member_order=None, member_metadata=(), export_coordinates=False,
                  gpu_replay=False, resume=False, source_label=None, member_pool=None, totals_since=None,
-                 percentile_unavailable=None, gust_unavailable=None):
+                 percentile_unavailable=None, gust_unavailable=None, severe_unavailable=None, starts=()):
         from woof.ensemble.batch_products import _positive_int
+        # What the members started from (start_labels.start_label_attrs rows), kept in each member's pool folder.
+        self.starts = tuple(starts)
         self.root = Path(root)
         # Why the members' in-run gust stopped (HeadlineDiagnosticCollector._contain_gust_failure), or None.
         self.gust_unavailable = None if gust_unavailable is None else str(gust_unavailable)
+        # The same for the severe-weather and pressure fields (_contain_severe_failure).
+        self.severe_unavailable = None if severe_unavailable is None else str(severe_unavailable)
         # Why the ensemble percentiles asked for (the `percentile` products keyword) are not made, or None: each
         # complete hour then lists them unavailable with this reason (product_availability) instead of failing.
         self.percentile_unavailable = None if percentile_unavailable is None else str(percentile_unavailable)
@@ -345,6 +361,7 @@ class NativeDiagnosticSpool:
         self.gpu_replay = bool(gpu_replay)
         self.requests = tuple(requests)
         self.latitude, self.longitude = np.asarray(latitude), np.asarray(longitude)
+        self.terrain = None  # the model's ground (m), set by the collector, for the member pools
         self.shape = self.latitude.shape
         if len(self.shape) != 2 or self.longitude.shape != self.shape or min(self.shape) < 1:
             raise ValueError("ensemble diagnostics need matching two-dimensional static coordinates")
@@ -645,13 +662,15 @@ class NativeDiagnosticSpool:
         self.member_files.sort(key=lambda row: (self.member_positions[row["member_id"]], row["path"]))
         self._manifest()
 
-    def submit(self, fields, *, member_ids, valid_time, unavailable_fields=(), array_module=None):
-        """Persist a resident diagnostic pack, publishing only roster progress."""
+    def submit(self, fields, *, member_ids, valid_time, unavailable_fields=(), array_module=None, maxima_since=None):
+        """Persist a resident diagnostic pack, publishing only roster progress.
+
+        ``maxima_since``: when each running maximum in it began ({field: time stamp}, maxima_periods), for the titles."""
         with self._lock:
-            return self._submit(fields, member_ids=member_ids, valid_time=valid_time,
+            return self._submit(fields, member_ids=member_ids, valid_time=valid_time, maxima_since=maxima_since,
                                 unavailable_fields=unavailable_fields, array_module=array_module)
 
-    def _submit(self, fields, *, member_ids, valid_time, unavailable_fields=(), array_module=None):
+    def _submit(self, fields, *, member_ids, valid_time, unavailable_fields=(), array_module=None, maxima_since=None):
         from woof.io.classic_product import ClassicProduct
         if array_module is None:
             import cupy as array_module
@@ -716,12 +735,36 @@ class NativeDiagnosticSpool:
             write_member_frames(self.member_pool, {name: (array if host else xp.asnumpy(array))
                                                    for name, array in fields.items()},
                                 member_ids=ids, valid_time=valid, requests=self.requests,
-                                latitude=self.latitude, longitude=self.longitude, domain=self.domain)
+                                latitude=self.latitude, longitude=self.longitude, domain=self.domain,
+                                starts=self.starts, terrain=self.terrain,
+                                **({"maxima_since": maxima_since} if maxima_since else {}))
+        if maxima_since:
+            from woof.ensemble.maxima_periods import merged
+            frame["maxima_since"] = merged(frame.get("maxima_since"), maxima_since)
         frame["packs"].append({"path": path, "member_ids": ids,
             "sha256": _sha(path), "bytes": path.stat().st_size})
+        # What this hour has in it, so the products no member has anything of are left out (frame_requests).
+        from woof.ensemble.batch_products import frame_signs, merged_signs
+        frame["signs"] = merged_signs(frame.get("signs"), frame_signs(fields, xp))
         frame["members_received"] = sorted(frame["members_received"] + list(ids))
         self._manifest()
         return len(frame["members_received"]) == self.members
+
+    def drop_undrawn_frame(self, valid_time):
+        """Forget an hour that was filed but never drawn (its draw failed or was stopped), so it can be filed again.
+
+        THE BREAKAGE THIS PREVENTS (24 Dec 2026): one failed draw of a pooled hour left the hour filed, the next draw of it
+        ended with "diagnostic member/time was already submitted", and the set got no further map."""
+        import shutil
+        valid = str(valid_time)
+        with self._lock:
+            frame = self.frames.get(valid)
+            if frame is not None and frame["status"] == "complete":
+                raise ValueError("a drawn hour is not dropped")
+            self.frames.pop(valid, None)
+            slug = hashlib.sha256(valid.encode("utf-8")).hexdigest()[:24]
+            shutil.rmtree(self.root / ".ensemble-diagnostics" / self.domain / slug, ignore_errors=True)
+            self._manifest()
 
     def adopt_committed_pack(self, path, *, member_ids, valid_time, available_fields,
                             unavailable_fields=(), sha256, bytes=None):
@@ -747,6 +790,9 @@ class NativeDiagnosticSpool:
             for field in fields:
                 if reader.variables[field].shape != (len(ids),) + self.shape:
                     raise ValueError("adopted diagnostic words do not match the receiving coordinate grid")
+            from woof.ensemble.batch_products import SIGN_FIELDS, frame_signs, merged_signs
+            signs = frame_signs({name: np.asarray(reader.variables[name][:], np.float32)
+                                 for name in SIGN_FIELDS if name in fields}, np)
         with self._lock:
             frame = self.frames.setdefault(valid, {"valid_time": valid, "domain": self.domain,
                 "status": "pending", "members_received": [], "members_expected": self.members,
@@ -769,6 +815,7 @@ class NativeDiagnosticSpool:
             pending.replace(destination)
             frame["packs"].append({"path": destination, "member_ids": ids,
                 "sha256": sha256, "bytes": destination.stat().st_size})
+            frame["signs"] = merged_signs(frame.get("signs"), signs)
             frame["members_received"] = sorted(frame["members_received"] + list(ids))
             self._manifest()
             return len(frame["members_received"]) == self.members
@@ -825,6 +872,71 @@ class NativeDiagnosticSpool:
                     self.deleted.append({"path": self._relative(path), "bytes": size})
             self._manifest()
             return {k: v for k, v in frame.items() if k != "packs"}
+
+    def for_members(self, order):
+        """This domain's spool as a set of ``order`` alone (the members that finished), on the same frames and files.
+
+        Its maps and files count those members only, and say how many were asked for ("9 of 10 members")."""
+        import copy
+        if not self.gpu_replay:
+            self._ensure_coordinate_file()
+        kept = [self.member_positions[member] for member in order]
+        view = copy.copy(self)
+        view._manifest = self._manifest
+        view.members_planned = max(self.members, getattr(self, "members_planned", None) or 0)
+        view.members, view.member_order = len(kept), tuple(order)
+        view.member_positions = {member: position for position, member in enumerate(view.member_order)}
+        # Each keeps the name it has beside the others. THE BREAKAGE THIS PREVENTS (24 Dec 2026): stamps and the paintball
+        # key count by place, so with member 4 of ten lost the fifth member's storms stood under "Member 4".
+        from woof.ensemble.batch_products import _stamp_order_numbers, _stamp_text
+        rows = (self.member_metadata if len(self.member_metadata) == self.members else
+                tuple({"member_id": member} for member in self.member_order))
+        numbers = _stamp_order_numbers(rows)
+        view.member_metadata = tuple(
+            rows[position] if any(_stamp_text(rows[position].get(key)) for key in ("member_label", "label", "key", "member_tag"))
+            else {**rows[position], "member_label": f"Member {numbers[position]}"} for position in kept)
+        # Every member with a weight is lost: those left count the same. THE BREAKAGE THIS PREVENTS (24 Dec 2026): with
+        # --family-weights ai=1,physics=0 and the AI members lost, the physics members' maps stopped on "not all zero".
+        if all(row.get("weight") == 0 for row in view.member_metadata):
+            view.member_metadata = tuple({key: value for key, value in row.items() if key != "weight"}
+                                         for row in view.member_metadata)
+        view.member_weights = roster_weights(view.member_order, view.member_metadata)
+        return view
+
+    def leave_out(self, order):
+        """Hours the members outside ``order`` did not all reach, left with the packs of ``order`` alone; their times.
+
+        An hour every member reached is drawn already, from all of them, and stays."""
+        from woof.ensemble.batch_products import SIGN_FIELDS, frame_signs, merged_signs
+        from woof.netcdf_bridge import open_dataset
+        order, ready = set(order), []
+        with self._lock:
+            for valid, frame in self.frames.items():
+                kept = [pack for pack in frame["packs"] if set(pack["member_ids"]) <= order]
+                received = sorted(member for pack in kept for member in pack["member_ids"])
+                if frame["status"] != "pending" or received != sorted(order):
+                    continue
+                left = [pack for pack in frame["packs"] if pack not in kept]
+                held, signs = None, None
+                for pack in kept:
+                    # What the hour holds and shows follows the members it is drawn from, not the one left out.
+                    with open_dataset(pack["path"]) as data:
+                        names = {name for name in data.variables if name != "member_ids"}
+                        held = names if held is None else held & names
+                        signs = merged_signs(signs, frame_signs({name: np.asarray(data.variables[name][:], np.float32)
+                                                                 for name in names.intersection(SIGN_FIELDS)}, np))
+                asked = {request.field for request in self.requests}
+                frame.update(packs=kept, members_received=received, member_order=[m for m in self.member_order if m in order],
+                             members_left_out=[m for m in self.member_order if m not in order], signs=signs,
+                             available_fields=sorted(held & asked), unavailable_fields=sorted(asked - held))
+                ready.append(valid)
+                self._manifest()
+                for pack in left:
+                    size = pack["path"].stat().st_size
+                    pack["path"].unlink()
+                    self.deleted.append({"path": self._relative(pack["path"]), "bytes": size})
+            self._manifest()
+        return ready
 
     def retire_pending_frame(self, valid_time, *, reason, status="incomplete"):
         """Finish roster accounting without publishing a partial probability."""
@@ -887,8 +999,11 @@ class NativeDiagnosticSpool:
             self.replay_memory_plan().admit(self.members, available_bytes=available_bytes)
         ny, nx = self.shape
         requests = tuple(r for r in self.requests if r.field in frame["available_fields"])
+        from woof.ensemble.batch_products import frame_requests
+        requests, left_out = frame_requests(requests, frame.get("signs"), valid_time=valid,
+                                            start=getattr(self, "totals_since", None))
         if not requests:
-            frame.update(status="complete", products=[], maps=[])
+            frame.update(status="complete", products=[], maps=[], product_availability=left_out)
             self._manifest()
             for pack in frame["packs"] if retire_diagnostics else ():
                 path = pack["path"]
@@ -907,6 +1022,12 @@ class NativeDiagnosticSpool:
         if any(r.percentiles for r in requests) and len(frame["members_received"]) < PERCENTILE_MIN_MEMBERS:
             percentile_reason = f"fewer than {PERCENTILE_MIN_MEMBERS} members ({len(frame['members_received'])})"
             requests = _without_percentiles(requests)
+        # A spaghetti map draws each member's own line from its values, so a field asked for its lines and not its stamps
+        # keeps the members' planes for the drawing too. THE BREAKAGE THIS CLOSES (24 Dec 2026): woof hex asks for no
+        # stamps of the 2 m temperature below freezing (they are the temperature's own), and its freezing lines were lost.
+        lines_only = tuple(r.field for r in requests
+                           if r.spaghetti and not r.postage_stamp and "spaghetti" in render_products)
+        requests = tuple(replace(r, postage_stamp=True) if r.field in lines_only else r for r in requests)
         started = time.perf_counter()
         try:
             outputs, requests, plan = self._reduce_frame(frame, requests, valid, available_bytes=available_bytes,
@@ -918,27 +1039,29 @@ class NativeDiagnosticSpool:
             _note_once(self, ("percentile-reduction", valid), f"ensemble percentiles at {valid}: {percentile_reason}")
             outputs, requests, plan = self._reduce_frame(frame, _without_percentiles(requests), valid,
                                                          available_bytes=available_bytes, array_module=xp)
-        # NMEP/LPMM (opt-in per request) are GPU reductions over the whole
-        # grid; the row tiles and the Rust CPU reduction carry the rest.
+        # The neighbourhood products: the Rust reducer makes the chances within a distance (NMEP) with the rest; the
+        # localized PMM, and the chances of a renderer without them, are GPU reductions over the whole grid.
         neighbourhood = tuple(r for r in requests if r.nmep_km or r.lpmm_km is not None)
         render_products = tuple(render_products) + tuple(kind for kind, asked in (
             ("nmep", any(r.nmep_km for r in neighbourhood)),
             ("lpmm", any(r.lpmm_km is not None for r in neighbourhood))) if asked and kind not in render_products
             and render_products)  # none asked (WOOF_ENSEMBLE_MAPS=none) stays none
-        if neighbourhood:
-            self._neighbourhood_replay(frame, neighbourhood, outputs, available_bytes=available_bytes)
+        on_card = tuple(r for r in neighbourhood if r.lpmm_km is not None
+                        or (r.nmep_km and f"{r.field}:nmep" not in outputs))
+        if on_card:
+            self._neighbourhood_replay(frame, on_card, outputs, available_bytes=available_bytes)
         reduction_seconds = time.perf_counter() - started
         metadata = {r.field: SimpleNamespace(shape=(self.members,) + self.shape) for r in requests}
         product = SimpleNamespace(calls=1, _xp=np, fields=metadata, requests=requests,
             members=self.members, outputs=outputs, member_order=self.member_order, member_weights=self.member_weights,
-            member_metadata=self.member_metadata)
+            member_metadata=self.member_metadata, left_out=tuple(left_out), lines_only=lines_only)
         token = valid.replace(":", "-").replace("/", "-").replace("\\", "-")
         directory = self.root / self.domain / "ensemble" / "products"
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / f"ensemble_{token}.nc"
         pending = path.with_suffix(".nc.pending")
         started = time.perf_counter()
-        # Postage source planes belong to the private render cache. The public
+        # Member planes belong to the private render cache. The public
         # aggregate contains only statistics, probabilities and membership.
         public = SimpleNamespace(**vars(product))
         public.requests = tuple(replace(r, postage_stamp=False) for r in requests)
@@ -959,11 +1082,20 @@ class NativeDiagnosticSpool:
         totals_since = getattr(self, "totals_since", None)
         if totals_since is not None:
             event_attrs["totals_since"] = totals_since
+        # When each running maximum began (rotation, hail, lightning): the frame's own record, so the isolated worker,
+        # a resumed run and this process title them alike.
+        from woof.ensemble.maxima_periods import attribute as maxima_attribute
+        event_attrs.update(maxima_attribute(frame.get("maxima_since"), {r.field for r in requests}))
+        # An hour drawn from the members that finished: the maps say "9 of 10 members" (rw-wrfbatch roster_words).
+        planned = getattr(self, "members_planned", None)
+        if planned is not None:
+            event_attrs["ensemble_members_planned"] = planned
         write_product_frame(pending, public, valid_time=valid, latitude=self.latitude, longitude=self.longitude,
                             global_attrs=event_attrs or None)
         pending.replace(path)
         render_source = None
-        if any(r.postage_stamp for r in requests) and "postage" in render_products:
+        # The stamps are the members' planes, and a spaghetti map draws each member's own line from its plane.
+        if any(r.postage_stamp for r in requests) and ("postage" in render_products or "spaghetti" in render_products):
             scratch = frame["packs"][0]["path"].parent
             render_source = scratch / "aggregate-render-source.nc"
             if render_source.exists():
@@ -1005,7 +1137,9 @@ class NativeDiagnosticSpool:
                 for r in requests for kind in ("mean", "spread", "min", "max", "probability", "pmm", "paintball", "spaghetti",
                                                "nmep", "lpmm", "percentile")
                 if f"{r.field}:{kind}" in outputs] + _percentile_unavailable_rows(percentile_reason, requests)
-                + _gust_unavailable_rows(getattr(self, "gust_unavailable", None), self.requests, requests),
+                + _gust_unavailable_rows(getattr(self, "gust_unavailable", None), self.requests, requests)
+                + _severe_unavailable_rows(getattr(self, "severe_unavailable", None), self.requests, requests)
+                + left_out,
             replay_backend="cuda_reference" if self.gpu_replay else "rust_cpu",
             gpu_replay_required_bytes=self.replay_memory_plan().required_bytes(self.members) if self.gpu_replay else 0,
             host_product_payload_bytes=sum(a.nbytes for a in outputs.values()),
@@ -1025,13 +1159,15 @@ class NativeDiagnosticSpool:
 
     def _reduce_frame(self, frame, requests, valid, *, available_bytes, array_module):
         """(outputs, requests, plan) of one complete hour: the CUDA reference replay or the Rust CPU reducer."""
+        from dataclasses import replace
         from woof import rustwx
         plan = product_memory_plan(requests, {r.field: self.shape for r in requests},
                                    members=self.members, include_pmm=True)
         if self.gpu_replay:
             return self._gpu_reference_replay(frame, requests, plan, available_bytes=available_bytes,
                                               array_module=array_module), requests, plan
-        plain = tuple(without_neighbourhood(r) for r in requests)
+        native = rustwx.ensemble_neighbourhood_native(self.renderer)
+        plain = tuple(replace(r, lpmm_km=None) if native and r.nmep_km else without_neighbourhood(r) for r in requests)
         outputs, retired = rustwx.reduce_ensemble_diagnostics(self.renderer,
             packs=frame["packs"], member_order=self.member_order, shape=self.shape,
             valid_time=valid, requests=plain, inventory=(plan if plain == requests else product_memory_plan(
@@ -1091,10 +1227,14 @@ class NativeDiagnosticSpool:
             if getattr(self, "totals_since", None) is not None:
                 # The isolated worker titles the totals with their period as the parent would.
                 request["totals_since"] = self.totals_since
+            if getattr(self, "members_planned", None) is not None:
+                request["members_planned"] = self.members_planned
             if getattr(self, "percentile_unavailable", None) is not None:
                 request["percentile_unavailable"] = self.percentile_unavailable
             if getattr(self, "gust_unavailable", None) is not None:
                 request["gust_unavailable"] = self.gust_unavailable
+            if getattr(self, "severe_unavailable", None) is not None:
+                request["severe_unavailable"] = self.severe_unavailable
             request_path.write_text(json.dumps(request, sort_keys=True) + "\n", encoding="utf-8")
             environment = dict(os.environ, CUDA_VISIBLE_DEVICES="", GPUWM_NO_LOCAL_GPU="1")
             consumer.run_owned([sys.executable, "-m", "woof.ensemble.product_worker",
@@ -1193,8 +1333,14 @@ class NativeDiagnosticSpool:
         from woof import rustwx
         xp = array_module
         ny, nx = self.shape
+        # The chances within a distance (NMEP) and the localized PMM are whole-grid reductions this replay does not make:
+        # their rows are left out, so the frame's neighbourhood pass (_neighbourhood_replay) makes them on the card.
+        # THE BREAKAGE THIS PREVENTS (hex zoom ensemble, 21 Dec 2026): every inventory row was allocated here unfilled,
+        # and the frame took the presence of "<field>:nmep" for done, so uh01, uh02 and uh03 (NMEP and no LPMM) kept
+        # uninitialised memory and the frame was refused as "probability ... outside [0,1]".
+        neighbourhood = (":nmep", ":lpmm", ":lpmm_order")
         outputs = {row["name"]: np.empty(row["shape"], dtype=row["dtype"])
-                   for row in plan.inventory(self.members)}
+                   for row in plan.inventory(self.members) if not row["name"].endswith(neighbourhood)}
         for request in requests:
             if request.thresholds:
                 outputs[f"{request.field}:thresholds"][:] = request.thresholds
@@ -1220,8 +1366,8 @@ class NativeDiagnosticSpool:
                 for local, member in enumerate(pack["member_ids"]):
                     member_cache[self.member_positions[member]] = words[local]
             if request.field in ("refl", "rain_total"):
-                from woof.ensemble.batch_products import probability_matched_mean
-                stack = xp.asarray(member_cache)
+                from woof.ensemble.batch_products import counted_values, probability_matched_mean
+                stack = counted_values(request.field, xp.asarray(member_cache), xp)
                 outputs[f"{request.field}:pmm"][:] = xp.asnumpy(probability_matched_mean(
                     stack, (xp.mean(stack, axis=0) if self.member_weights is None or len(set(self.member_weights)) == 1 else
                         xp.sum(stack.astype(xp.float64) * xp.asarray([w/max(self.member_weights) for w in self.member_weights], dtype=xp.float64)[:,None,None], axis=0) / sum(w/max(self.member_weights) for w in self.member_weights)),
@@ -1275,6 +1421,8 @@ extern "C" __global__ void ensemble_headline_diagnostics(
             double logarithm = log(__ddiv_rn(fmax(vapor, 1.0), 611.2));
             double td = __ddiv_rn(__dmul_rn(243.5, logarithm), __dsub_rn(17.67, logarithm));
             dewpoint[cell] = __double2float_rn(__dadd_rn(td, 273.15));
+            // Never above the 2 m temperature, as the Rust import makes it (screen_dewpoint_k).
+            if (dewpoint[cell] > t[cell]) dewpoint[cell] = t[cell];
         }
         if (!isfinite(t[cell]) || !isfinite(q[cell]) || !isfinite(p[cell]) || t[cell] <= 0.0f)
             humidity[cell] = missing;
@@ -1306,12 +1454,39 @@ extern "C" __global__ void ensemble_headline_composite(
 '''
 
 
+_HOUR_US = 3_600_000_000
+#: Every rain window of the default table and its hours: each frame's own up to six, the long ones every sixth hour.
+RAIN_WINDOWS = {"qpf_1h": 1, "qpf_3h": 3, "qpf_6h": 6, **LONG_RAIN_WINDOWS}
+#: A member's counters are kept at every frame for this long; past it, only at the endpoints of the long windows.
+_RAIN_KEEP_US = 6 * _HOUR_US
+
+
+def _long_window_endpoint(earlier, tick):
+    """Is the counter at ``earlier`` still the start of a 24 h or 48 h window made at or after ``tick``?
+
+    One plane every six hours for two days: eight a member (61 MB for 1.9 million cells), not one an output."""
+    return earlier % (LONG_WINDOW_EVERY_HOURS * _HOUR_US) == 0 and earlier >= tick - max(
+        LONG_RAIN_WINDOWS.values()) * _HOUR_US
+
+
+def _rain_windows(tick, history):
+    """``(field, first tick)`` of each rain window that ends at ``tick`` and whose first counter is held."""
+    out = []
+    for name, hours in RAIN_WINDOWS.items():
+        earlier = tick - hours * _HOUR_US
+        if name in LONG_RAIN_WINDOWS and tick % (LONG_WINDOW_EVERY_HOURS * _HOUR_US):
+            continue
+        if earlier >= 0 and earlier in history:
+            out.append((name, earlier))
+    return out
+
+
 def headline_diagnostic_memory_plan(shape, *, refl_levels=0, host_inputs=False):
     """Preallocated ordinary-member diagnostic buffers and host-frame uploads."""
     from woof.ensemble.batch_storage import BatchArraySpec, BatchMemoryPlan
     shape = tuple(shape)
     fields = ("wind10", "cumulative", "rain_total", "dewpoint2", "humidity2",
-              "refl", "initial", "earlier", "qpf_1h", "qpf_3h", "qpf_6h", "visibility", "fog_flag")
+              "refl", "initial", "earlier", *RAIN_WINDOWS, "visibility", "fog_flag")
     specs = [BatchArraySpec(f"headline:{name}", shape, "shared") for name in fields]
     from woof.ensemble.visibility import INPUT_NAMES
     specs.extend(BatchArraySpec(f"headline:visibility:{name}", (3,) + shape, "shared")
@@ -1332,6 +1507,10 @@ class HeadlineDiagnosticCollector:
     All derived member fields and ensemble reductions run on the GPU.
     """
 
+    #: {member id: {field: the times its running maximum was started again at}}, set by a caller whose model does not do
+    #: that at the frames it hands over (woof hex: at its diagnostics files; or some hours of many). None: at each frame.
+    member_window_times = None
+
     def __init__(self, root, *, members, renderer, start_time, requests=None,
                  thresholds=None, comparison=None, keep_member_files=False, available_bytes=None,
                  tile_rows=32, render_products=("mean", "spread", "min", "max", "prob", "paintball", "postage", "pmm", "spaghetti"),
@@ -1339,7 +1518,7 @@ class HeadlineDiagnosticCollector:
                  retain_member_diagnostics=False, defer_replay=False, gpu_replay=False, resume=False,
                  member_pool=None,
                  columns_end_time=None, masked_rain_counters=False, source_label=None, experimental=False,
-                 percentile=None, gust=None):
+                 percentile=None, gust=None, severe=None, starts=(), members_planned=None):
         if array_module is None:
             import cupy as array_module
         self.xp, self.root, self.members = array_module, Path(root), index(members)
@@ -1361,10 +1540,13 @@ class HeadlineDiagnosticCollector:
             self.member_archive = MemberDiagnosticArchive(self.root,
                 member_order=self.member_order, member_metadata=self.member_metadata, start_time=start_time,
                 **({"resume": True} if resume else {}))
-        # experimental: the winter types (EXPERIMENTAL_THRESHOLDS) beside the default set (the `experimental` products
-        # keyword); a request naming one in its thresholds asks for that one.
+        # experimental: accepted for callers that still name the winter fields' old opt-in; they are in every run.
         self.requests = tuple(requests) if requests is not None else default_product_requests(
-            PRODUCT_THRESHOLDS, thresholds=thresholds, comparison=comparison, experimental=experimental)[0]
+            PRODUCT_THRESHOLDS, thresholds=thresholds, comparison=comparison)[0]
+        # The chance of each reflectivity, rain and updraft-helicity event within 40 km (25 miles) of a point, beside
+        # its chance at the point: attached to each domain's own grid (_domain_requests). A caller that hands over its
+        # own requests has named what it wants.
+        self.neighbourhood = requests is None and array_module is not np
         self.events = {str(name): tuple(conditions) for name, conditions in (events or {}).items()}
         for name, conditions in self.events.items():
             if not conditions or any(not isinstance(c, ThresholdCondition) for c in conditions):
@@ -1415,6 +1597,10 @@ class HeadlineDiagnosticCollector:
         # The words in the source slot of every ensemble map (for example the init and member count of a hex
         # ensemble); None keeps the renderer stamp.
         self.source_label = source_label
+        # The maps' source line when the caller names none: what the members started from.
+        self.starts = tuple(starts)
+        from woof.start_labels import ensemble_label
+        self.map_label = source_label if source_label is not None else ensemble_label(self.starts)
         self.output_ticks = set()
         self.member_files = []
         self._lock = threading.RLock()
@@ -1432,20 +1618,27 @@ class HeadlineDiagnosticCollector:
         #: (:class:`woof.live_columns.MemberColumns`); armed on the first member frame, off with WOOF_COLUMNS=off.
         self.member_columns = None
         self._columns_end_time = columns_end_time
-        # gust (EXPERIMENTAL, opt-in): each member's 10 m gust made on the GPU from its own frame (woof.ensemble.gust,
-        # the single-run map's formula), so the table's gust rows are drawn. Off: nothing is compiled, allocated or
-        # run for it, and a member writing no GUST or WIND_GUST leaves the gust maps unavailable as before.
-        # Unsaid (None), it follows the percentile switch: the percentiles of gust need the members' gust, and with
-        # it the ensemble's gust mean, spread, extremes and chance maps are drawn too.
-        self.gust = self.percentile if gust is None else bool(gust)
+        # Each member's 10 m gust, made on the GPU from its own frame (woof.ensemble.gust, the single-run map's
+        # formula), so the table's gust rows are drawn. THE BREAKAGE THIS CLOSES (20 Dec 2026 list): it followed the
+        # percentile switch, and an ordinary ensemble had no gust map at all. gust=False leaves it out: nothing is then
+        # compiled, allocated or run for it, and a member writing no GUST or WIND_GUST lists gust unavailable.
+        self.gust = gust is None or bool(gust)
         # Why the members' gust stopped for this run, or None (_contain_gust_failure).
         self.gust_unavailable = None
+        # Each member's CAPE, helicity, shear, tornado parameter, sea-level pressure and 500 hPa height, made on the GPU
+        # from its own column at whole hours (woof.ensemble.severe). severe=False leaves them out: nothing is then
+        # compiled, allocated or run for them, and each hour lists them unavailable.
+        self.severe = severe is None or bool(severe)
+        self.severe_unavailable = None
+        # The size of the set where some of it did not finish before these members came here (woof hex draws its maps once
+        # every forecast has ended): the maps say "7 of 8 members".
+        self.members_planned = None if members_planned is None or int(members_planned) <= self.members else int(members_planned)
 
-    def _member_column_frame(self, *, state, streamed, fields, metadata, valid_time, domain, member_id, totals=None):
+    def _member_column_frame(self, *, state, streamed, fields, metadata, valid_time, domain, member_id, planes=None):
         """Queue this member frame for its column store when it is due. Never raises into the member.
 
-        ``totals``: the winter collectors' running totals at this frame, by the column frame's name
-        (:data:`woof.live_columns.WINTER_TOTALS`), which ``rw_soundings`` stores as they are."""
+        ``planes``: 2-D planes ``rw_soundings`` stores as they are, by the column frame's name: the winter collectors'
+        running totals at this frame (:data:`woof.live_columns.WINTER_TOTALS`) and the composite reflectivity (``REFC``)."""
         if self.xp is np:      # the host-only planning facade carries no model state
             return
         try:
@@ -1454,12 +1647,15 @@ class HeadlineDiagnosticCollector:
                 if not columns_enabled():
                     self.member_columns = False
                     return
-                self.member_columns = MemberColumns(self.root, end_time=self._columns_end_time)
+                attrs = {"SIMULATION_START_DATE": self.start_time.strftime("%Y-%m-%d_%H:%M:%S")}
+                if self.source_label:
+                    attrs["GPUWM_INITIAL_CONDITION_SOURCE"] = str(self.source_label)
+                self.member_columns = MemberColumns(self.root, end_time=self._columns_end_time, run_attrs=attrs)
             if self.member_columns:
                 self.member_columns.submit(member=f"member-{index(member_id):04d}", domain=domain,
                     valid_time=valid_time, state=None if streamed is not None else state,
                     streamed_fields=fields if streamed is not None else None, metadata=metadata,
-                    extra=totals or None)
+                    extra=planes or None)
         except Exception as error:  # noqa: BLE001 - a store never stops a member
             print(f"member columns: frame not queued: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
 
@@ -1598,6 +1794,65 @@ class HeadlineDiagnosticCollector:
             spool.gust_unavailable = self.gust_unavailable
         _note_once(self, "gust", f"ensemble gust: off for the rest of this run: {self.gust_unavailable}")
 
+    def _member_severe(self, *, state, fields, streamed, latitude, longitude, geometry, device):
+        """This member frame's severe and pressure planes on the device (woof.ensemble.severe), {} without its rows."""
+        from woof.ensemble.severe import diagnose, member_inputs, memory_plan as severe_memory_plan, pressure_grid
+        found = member_inputs(state=state, fields=fields, streamed=streamed)
+        if found is None:
+            return {}
+        workspaces = self.__dict__.setdefault("_severe_workspaces", {})
+        key = (device, tuple(latitude.shape))
+        if key not in workspaces:
+            from woof.ensemble.batch_storage import BatchStorage
+            workspaces[key] = BatchStorage(severe_memory_plan(latitude.shape), 1, array_module=self.xp,
+                                           available_bytes=self._budget())
+        rows, shift = found
+        # How the single run's map smooths sea-level pressure on this grid, for the last eight grids (a nest that moves
+        # makes a new one at every place).
+        held = self.__dict__.setdefault("_pressure_grids", {})
+        if geometry not in held:
+            while len(held) >= 8:
+                held.pop(next(iter(held)))
+            held[geometry] = pressure_grid(latitude, longitude)
+        return diagnose(rows, latitude=latitude, grid=held[geometry], workspace=workspaces[key].arrays,
+                        array_module=self.xp, shift=shift)
+
+    def _makes_severe(self):
+        """Whether this run asks for a field of woof.ensemble.severe and makes them."""
+        from woof.ensemble.severe import FIELDS as SEVERE
+        return bool(getattr(self, "severe", False)) and any(request.field in SEVERE for request in self.requests)
+
+    def _contain_severe_failure(self, error):
+        """The members' severe diagnostics failed: they are off for the rest of this run, as a failed gust is
+        (_contain_gust_failure), and every other product goes on."""
+        self.severe = False
+        self.severe_unavailable = f"the members' severe-weather fields failed: {type(error).__name__}: {error}"
+        self.__dict__.pop("_severe_workspaces", None)
+        if hasattr(self.xp, "get_default_memory_pool"):
+            try:
+                self.xp.get_default_memory_pool().free_all_blocks()
+            except Exception:  # noqa: BLE001 - freeing cached blocks is best effort
+                pass
+        for spool in self.spools.values():
+            spool.severe_unavailable = self.severe_unavailable
+        _note_once(self, "severe", f"ensemble severe-weather fields: off for the rest of this run: {self.severe_unavailable}")
+
+    def _domain_requests(self, latitude, longitude):
+        """This run's requests on one domain's grid: with the chance of each event within 40 km of a point.
+
+        The distance is counted in grid cells, so it needs the domain's spacing. A grid whose cells are not square, or
+        with fewer than two cells inside the distance, keeps the chances at the point, and says why once."""
+        if not getattr(self, "neighbourhood", False):
+            return self.requests
+        from woof import rustwx
+        from woof.ensemble.batch_products import default_neighbourhood_requests
+        reason = (None if self.gpu_replay or rustwx.ensemble_neighbourhood_native(self.renderer) else
+                  "this rw_ensbatch does not make them; build it from this source tree")
+        requests, reason = default_neighbourhood_requests(self.requests, latitude, longitude, unavailable=reason)
+        if reason is not None:
+            _note_once(self, "neighbourhood", f"ensemble chances within 40 km of a point: left out: {reason}")
+        return requests
+
     def _budget(self):
         if self.available_bytes is None:
             return int(self.xp.cuda.runtime.memGetInfo()[0])
@@ -1617,15 +1872,39 @@ class HeadlineDiagnosticCollector:
             raise ValueError("ensemble diagnostic clock precedes the forecast start")
         return tick
 
-    def _placement_key(self, grid, episode, member, geometry, *, advance):
+    def _recorded_placement(self, base, geometry, tick):
+        """The placement on record for a clock a restarted member goes through again, or None.
+
+        One saved state is written at each member's checkpoint while the others run on, so it can be ahead of a
+        member, which then repeats its moves. THE BREAKAGE THIS PREVENTS (23 Dec 2026): each repeated move was counted
+        as a new one, the frame was not known as taken, and the ensemble ended with "diagnostic member/time was
+        already submitted"."""
+        found = None
+        for key, last in self._resume_rain_ticks.items():
+            if key[:4] != (*base, geometry) or tick > last:
+                continue
+            first = (self.rain_initial_ticks.get(key, 0) if len(key) == 4 else
+                     next((row["ticks_us"] for row in self.rain_relocations if row.get("placement_sequence") == key[4]
+                           and (row["grid_id"], row["episode"], row["member_id"]) == base), 0))
+            if first <= tick:
+                found = key
+        return found
+
+    def _placement_key(self, grid, episode, member, geometry, *, advance, tick=None):
         """Rain-counter key for one uninterrupted footprint placement of a grid.
 
         A following nest that returns to an earlier footprint is a new placement:
         its cells were re-initialised on entry, so counters cannot be compared
         with the earlier visit. A grid that never moves keeps its plain key.
+        ``tick``: the frame's clock; one a restarted member repeats has its placement on record.
         """
         placements = self.__dict__.setdefault("_placements", {})
         base = (grid, episode, member)
+        kept = None if tick is None else self._recorded_placement(base, geometry, tick)
+        if kept is not None:
+            if advance:
+                placements[base] = (geometry, kept[4] if len(kept) > 4 else 0)
+            return kept
         last = placements.get(base)
         if last is None:
             sequence = 0
@@ -1637,6 +1916,46 @@ class HeadlineDiagnosticCollector:
             placements[base] = (geometry, sequence)
         key = (grid, episode, member, geometry)
         return key if sequence == 0 else key + (sequence,)
+
+    def _hour_hail(self, base, geometry, tick, plane, latitude, longitude):
+        """The member's largest hail since the last full hour of the run: on a full hour the plane, between hours None.
+
+        THE BREAKAGE THIS PREVENTS (23 Dec 2026): the model's largest hail starts again at every history frame, and the
+        hourly map took the full hour's frame alone, so with 15 min frames it showed the hour's last quarter: half the
+        cells with 25 mm or more had their largest stone earlier (42 of 84 in four forecasts)."""
+        kept = self.__dict__.setdefault("hail_hours", {})
+        held = kept.pop(base, None)
+        if tick % _HOUR_US == 0 and held is None:
+            return plane
+        # On the host, where the earlier frames' plane is kept: a card kernel for one maximum would be compiled at first use.
+        largest = np.array(plane.get() if hasattr(plane, "get") else plane, np.float32)
+        if held is not None:
+            largest = np.maximum(largest, held[1] if held[0] == geometry else self._moved_plane(held, latitude, longitude))
+        if tick % _HOUR_US == 0:
+            return self.xp.asarray(largest)
+        kept[base] = (geometry, largest, latitude, longitude)
+        return None
+
+    @staticmethod
+    def _moved_plane(held, latitude, longitude):
+        """A kept plane on a nest's new place: the cells both places share keep their values, new ground has none."""
+        _, plane, lat, lon = held
+        out = np.zeros_like(plane)
+        if plane.shape != latitude.shape:
+            return out
+        ny, nx = plane.shape
+        near = []
+        for j, i in ((0, 0), (0, nx - 1), (ny - 1, 0), (ny - 1, nx - 1)):
+            east = ((lon - longitude[j, i] + 180) % 360 - 180) * np.cos(np.radians(latitude[j, i]))
+            apart = np.hypot(lat - latitude[j, i], east)
+            jj, ii = np.unravel_index(int(np.argmin(apart)), apart.shape)
+            near.append((float(apart[jj, ii]), int(jj) - j, int(ii) - i))
+        apart, dj, di = min(near)
+        if apart > 0.5 * np.hypot(lat[1, 0] - lat[0, 0], lon[1, 0] - lon[0, 0]):
+            return out  # no shared ground
+        rows, cols = slice(max(0, -dj), min(ny, ny - dj)), slice(max(0, -di), min(nx, nx - di))
+        out[rows, cols] = plane[rows.start + dj:rows.stop + dj, cols.start + di:cols.stop + di]
+        return out
 
     def _fresh_rain_moves(self, key, relocations, shape):
         """The parent-side moves on this member grid's state that this collector has not yet applied."""
@@ -1778,8 +2097,9 @@ class HeadlineDiagnosticCollector:
                         if origin is not None else "unavailable: nonzero or missing forecast origin needs remapping"),
                     "rolling_qpf": "unavailable across relocation; requires both endpoints in this uninterrupted placement"})
         history[tick] = cumulative
+        long_windows = any(request.field in LONG_RAIN_WINDOWS for request in self.requests)
         for earlier in numeric_ticks:
-            if earlier < tick - 6 * 3_600_000_000:
+            if earlier < tick - _RAIN_KEEP_US and not (long_windows and _long_window_endpoint(earlier, tick)):
                 del history[earlier]
         return history
 
@@ -1826,8 +2146,9 @@ class HeadlineDiagnosticCollector:
                  np.uint64(cells), np.int32(0), np.int32(0), np.int32("RAINC" in resident),
                  np.int32("RAINSH" in resident), np.int32(0)))
             geometry = hashlib.sha256(latitude.tobytes() + longitude.tobytes()).hexdigest()
-            key = self._placement_key(index(grid_id), index(episode), index(member_id), geometry, advance=True)
-            self._record_rain(key, self._tick(valid_time), xp.asnumpy(get("cumulative")), relocations=relocations)
+            tick = self._tick(valid_time)
+            key = self._placement_key(index(grid_id), index(episode), index(member_id), geometry, advance=True, tick=tick)
+            self._record_rain(key, tick, xp.asnumpy(get("cumulative")), relocations=relocations)
             return True
 
     def has_rain_counter(self, valid_time, grid_id, episode, member_id, latitude, longitude):
@@ -1839,8 +2160,9 @@ class HeadlineDiagnosticCollector:
             if latitude.ndim != 2 or longitude.shape != latitude.shape:
                 raise ValueError("rain counter coordinates need matching two-dimensional grids")
             geometry = hashlib.sha256(latitude.tobytes() + longitude.tobytes()).hexdigest()
-            key = self._placement_key(index(grid_id), index(episode), index(member_id), geometry, advance=False)
-            return self._tick(valid_time) in self.rain_history.get(key, {})
+            tick = self._tick(valid_time)
+            key = self._placement_key(index(grid_id), index(episode), index(member_id), geometry, advance=False, tick=tick)
+            return tick in self.rain_history.get(key, {})
 
     @property
     def manifest_paths(self):
@@ -1867,6 +2189,9 @@ class HeadlineDiagnosticCollector:
             # The opt-in member gust's level planes (woof.ensemble.gust), only when it is on.
             from woof.ensemble.gust import memory_plan as gust_memory_plan
             specs.extend(gust_memory_plan(shape).arrays)
+        if self._makes_severe():
+            from woof.ensemble.severe import memory_plan as severe_memory_plan
+            specs.extend(severe_memory_plan(shape).arrays)
         for name, conditions in self.events.items():
             event_plan = compound_memory_plan(shape, conditions)
             for spec in event_plan.arrays:
@@ -1950,7 +2275,8 @@ class HeadlineDiagnosticCollector:
         self.product_consumer.wait_idle(timeout=None)
         for spool in tuple(self.spools.values()):
             spool.flush_manifest()
-        if self.cyclone_request is not None and set(self.cyclone_captures) != set(self.member_order):
+        finished = getattr(self, "finished_order", None)
+        if self.cyclone_request is not None and set(finished or self.member_order) - set(self.cyclone_captures):
             raise RuntimeError("every-step cyclone swaths are missing member captures")
         missing = self.receipt()["pending_rosters"]
         if self.defer_replay:
@@ -1999,21 +2325,41 @@ class HeadlineDiagnosticCollector:
                     self.cyclone_captures[member] = capture
         capture.committed_step(node=node, model=model)
 
+    def go_on_with(self, finished):
+        """Draw the hours a failed member did not reach from the members that finished, each hour a set of its own.
+
+        THE BREAKAGE THIS PREVENTS (23 Dec 2026): nine good members of ten left no combined map for any hour the tenth
+        did not reach. A chance is divided by the members its file holds, and the map says "9 of 10 members"."""
+        self.product_consumer.wait_idle(timeout=None)
+        self.finished_order = tuple(finished)
+        if self.defer_replay:
+            return
+        with self._lock:
+            ready = [(spool.for_members(self.finished_order), spool.leave_out(self.finished_order))
+                     for spool in tuple(self.spools.values())]
+        for view, valids in ready:
+            for valid in valids:
+                self._schedule_product(view, valid)
+
     def finish_run(self):
         """Retire unpublishable products and release only owned diagnostics."""
         self.stop_member_columns()
         self.product_consumer.close()
         with self._lock:
+            finished = getattr(self, "finished_order", None)  # None: every member did
             for member, capture in self.cyclone_captures.items():
-                if member not in self.cyclone_swaths:
+                if member not in self.cyclone_swaths and (finished is None or member in finished):
                     with capture.common.maximum.device:
                         capture.finish()
                     self.cyclone_swaths[member] = str((capture.root/'receipt.json').relative_to(self.root))
             if self.member_archive is not None:
                 self.member_archive.finish()
-            for (_, _, valid), entries in self.cohorts.items():
+            for (_, episode, valid), entries in self.cohorts.items():
                 union = set().union(*(entry["members"] for entry in entries.values()))
-                geometry_mismatch = len(entries) > 1 and union == set(self.member_order)
+                geometry_mismatch = len(entries) > 1 and union >= set(finished or self.member_order)
+                # A nest born on a storm (episode 1 and on) is each member's own: at an hour some of them have none.
+                # THE BREAKAGE THIS PREVENTS (23 Dec 2026): that hour failed the whole finished ensemble.
+                born = bool(episode) and not geometry_mismatch and not union >= set(finished or self.member_order)
                 for entry in entries.values():
                     spool = entry["spool"]
                     frame = spool.frames[valid]
@@ -2021,9 +2367,11 @@ class HeadlineDiagnosticCollector:
                         if self.defer_replay and frame["members_received"] == sorted(self.member_order):
                             continue
                         reason = ("member coordinates differ at this valid time; a common-grid aggregate would misplace weather"
-                                  if geometry_mismatch else "requested member output roster is incomplete")
+                                  if geometry_mismatch else
+                                  f"{len(union)} of {self.members} members had this nest at this time" if born else
+                                  "requested member output roster is incomplete")
                         spool.retire_pending_frame(valid, reason=reason,
-                            status="unavailable" if geometry_mismatch else "incomplete")
+                            status="unavailable" if geometry_mismatch or born else "incomplete")
             for spool in self.spools.values():
                 spool.retire_private_coordinates()
                 spool.flush_manifest()
@@ -2082,19 +2430,19 @@ class HeadlineDiagnosticCollector:
             return record
 
     def submit(self, *, state, streamed, metadata, refl_field, valid_time,
-               grid_id, episode, member_id):
+               grid_id, episode, member_id, maxima_clock=None):
         """Consume the ordinary writer callback's borrowed fields once."""
         with self._lock:
             self.product_consumer.check()
             return self._submit(state=state, streamed=streamed, metadata=metadata,
                 refl_field=refl_field, valid_time=valid_time, grid_id=grid_id,
-                episode=episode, member_id=member_id)
+                episode=episode, member_id=member_id, maxima_clock=maxima_clock)
 
     def __call__(self, **kwargs):
         return self.submit(**kwargs)
 
     def _submit(self, *, state, streamed, metadata, refl_field, valid_time,
-                grid_id, episode, member_id):
+                grid_id, episode, member_id, maxima_clock=None):
         xp = self.xp
         if streamed is not None:
             fields = streamed.history_fields()
@@ -2123,6 +2471,17 @@ class HeadlineDiagnosticCollector:
                 band = existing_scratch("up_heli_max" + suffix) if callable(existing_scratch) else None
                 if band is not None:
                     fields["UP_HELI_MAX" + suffix] = band
+            for plane, row in (("hailcast_diam_max", "HAILCAST_DIAM_MAX"), ("ltg3_max", "LTG3_MAX")):
+                held = existing_scratch(plane) if callable(existing_scratch) and row not in fields else None
+                if held is not None:
+                    fields[row] = held
+        # Run totals: what a run with bucket_mm emptied into its counters (a streamed frame carries them, a resident
+        # state holds them) is part of the rain every product below sums and differences.
+        from woof.core.bucket_totals import MM, size_of, whole, whole_of
+        for name, counter in MM.items():
+            if fields.get(name) is not None and size_of(state) is not None:
+                fields[name] = (whole(fields[name], fields[counter], size_of(state)) if counter in fields
+                                else whole_of(state, name, fields[name]) if streamed is None else fields[name])
         if "UP_HELI_MAX" in fields:
             fields["UH"] = fields["UP_HELI_MAX"]
         if refl_field is not None:
@@ -2139,30 +2498,37 @@ class HeadlineDiagnosticCollector:
             # cannot be painted on the earlier frame's static mesh.
             domain += "-grid-" + geometry[:12]
             key = (domain, geometry)
-        rain_key = self._placement_key(index(grid_id), index(episode), index(member_id), geometry, advance=True)
         tick = self._tick(valid_time)
+        rain_key = self._placement_key(index(grid_id), index(episode), index(member_id), geometry, advance=True, tick=tick)
         if (rain_key, tick) in self._resume_output_ticks:
             return None
         if key not in self.spools:
             self.spools[key] = NativeDiagnosticSpool(self.root, members=self.members,
-                requests=self.requests, latitude=latitude, longitude=longitude,
+                requests=self._domain_requests(latitude, longitude), latitude=latitude, longitude=longitude,
                 renderer=self.renderer, domain=domain, keep_member_files=self.keep_member_files,
                 member_order=self.member_order, member_metadata=self.member_metadata,
                 export_coordinates=self.defer_replay,
                 **({"member_pool": self.member_pool / domain} if getattr(self, "member_pool", None) is not None else {}),
-                gpu_replay=self.gpu_replay, source_label=self.source_label, totals_since=self.start_time,
+                gpu_replay=self.gpu_replay, source_label=self.map_label, starts=self.starts, totals_since=self.start_time,
                 **({"percentile_unavailable": self.percentile_unavailable}
                    if getattr(self, "percentile_unavailable", None) is not None else {}),
                 **({"gust_unavailable": self.gust_unavailable}
                    if getattr(self, "gust_unavailable", None) is not None else {}),
+                **({"severe_unavailable": self.severe_unavailable}
+                   if getattr(self, "severe_unavailable", None) is not None else {}),
                 tile_rows=self.tile_rows, events={name: [{"field": c.field, "units": c.units,
                     "threshold": c.threshold, "comparison": c.comparison} for c in conditions]
                     for name, conditions in self.events.items()})
+            self.spools[key].members_planned = getattr(self, "members_planned", None)
             for row in self.member_files:
                 if row["domain"] == domain or domain.startswith(row["domain"] + "-grid-"):
                     self.spools[key].add_member_file(self.root / row["path"],
                         member_id=row["member_id"], domain=row["domain"], identity=row)
         spool = self.spools[key]
+        if spool.terrain is None:
+            ground = metadata["HGT"] if "HGT" in metadata else getattr(state, "ht", None)
+            if ground is not None and np.size(ground) == latitude.size:
+                spool.terrain = np.asarray(ground.get() if hasattr(ground, "get") else ground, np.float32).reshape(latitude.shape)
         device = int(xp.cuda.runtime.getDevice())
         diagnose, difference, composite = self._device_kernels(device)
         buffers = self._workspace(latitude.shape, device)
@@ -2178,9 +2544,7 @@ class HeadlineDiagnosticCollector:
                 if array.shape != latitude.shape:
                     raise ValueError(f"{name} has a different surface grid than ordinary output metadata")
                 resident[name] = xp.ascontiguousarray(array)
-        rain_key = self._placement_key(index(grid_id), index(episode), index(member_id), geometry, advance=True)
         history = self.rain_history.setdefault(rain_key, {})
-        tick = self._tick(valid_time)
         output_key = (rain_key, tick)
         if output_key in self.output_ticks:
             raise ValueError("ensemble member output clock is duplicated")
@@ -2224,13 +2588,11 @@ class HeadlineDiagnosticCollector:
                        (get("cumulative"), get("initial"), get("rain_total"), np.uint64(cells)))
             if self.rain_initial_ticks[rain_key] == 0:
                 diagnosed["rain_total"] = get("rain_total")
-            for name, hours in (("qpf_1h", 1), ("qpf_3h", 3), ("qpf_6h", 6)):
-                earlier = tick - hours * 3_600_000_000
-                if earlier >= 0 and earlier in history:
-                    get("earlier").set(history[earlier])
-                    difference(((cells + 255) // 256,), (256,),
-                                     (get("cumulative"), get("earlier"), get(name), np.uint64(cells)))
-                    diagnosed[name] = get(name)
+            for name, earlier in _rain_windows(tick, history):
+                get("earlier").set(history[earlier])
+                difference(((cells + 255) // 256,), (256,),
+                           (get("cumulative"), get("earlier"), get(name), np.uint64(cells)))
+                diagnosed[name] = get(name)
         elif tick in history:
             # The ordinary counter sampler can serve declared off-scheme
             # zeros without manufacturing a surface physics driver.
@@ -2239,18 +2601,16 @@ class HeadlineDiagnosticCollector:
                        (get("cumulative"), get("initial"), get("rain_total"), np.uint64(cells)))
             if self.rain_initial_ticks[rain_key] == 0:
                 diagnosed["rain_total"] = get("rain_total")
-            for name, hours in (("qpf_1h", 1), ("qpf_3h", 3), ("qpf_6h", 6)):
-                earlier = tick - hours * 3_600_000_000
-                if earlier >= 0 and earlier in history:
-                    get("earlier").set(history[earlier])
-                    difference(((cells + 255) // 256,), (256,),
-                               (get("cumulative"), get("earlier"), get(name), np.uint64(cells)))
-                    diagnosed[name] = get(name)
+            for name, earlier in _rain_windows(tick, history):
+                get("earlier").set(history[earlier])
+                difference(((cells + 255) // 256,), (256,),
+                           (get("cumulative"), get("earlier"), get(name), np.uint64(cells)))
+                diagnosed[name] = get(name)
         mask = self.rain_masks.get(rain_key)
         if mask is not None and mask.any():
             # The difference kernel clamps at zero (fmaxf(0, NaN) is 0): put the off-domain mask back.
             off = xp.asarray(mask)
-            for name in ("rain_total", "qpf_1h", "qpf_3h", "qpf_6h"):
+            for name in ("rain_total", *RAIN_WINDOWS):
                 if name in diagnosed:
                     diagnosed[name][off] = np.float32(np.nan)
         if has_rain:
@@ -2284,16 +2644,6 @@ class HeadlineDiagnosticCollector:
             diagnosed.update(self.ptype.submit(rain_key, tick, ptype_fields, get("cumulative"), ratio=ratio))
         else:
             self.ptype.invalidate(rain_key)
-        # The member's column store, with the maps' own amounts by type since the start (MEMBER_COLUMN_TOTALS), so the
-        # point text's rain, freezing rain, sleet, snow and Kuchera are this member's maps at the point. Only where the
-        # typed split ran (the member writes SNOWNC): the four types are carried together or not at all, and a member
-        # without the snow counter writes the column frame it wrote before.
-        typed = "snow_liquid_total" in diagnosed
-        from woof.live_columns import WINTER_TOTALS as MEMBER_COLUMN_TOTALS
-        self._member_column_frame(state=state, streamed=streamed, fields=fields, metadata=metadata,
-            valid_time=valid_time, domain=domain, member_id=member_id,
-            totals={MEMBER_COLUMN_TOTALS[name]: diagnosed[name] for name in MEMBER_COLUMN_TOTALS
-                    if typed and name in diagnosed})
         if self.member_archive is not None:
             archive_fields = {name: resident[name] for name in ("T2", "U10", "V10") if name in resident}
             if "rain_total" in diagnosed:
@@ -2321,6 +2671,18 @@ class HeadlineDiagnosticCollector:
                 raise ValueError("reflectivity has a different grid than ordinary output metadata")
         elif "REFD_MAX" in resident:
             diagnosed["refl"] = resident["REFD_MAX"]
+        # The member's column store, with the maps' own amounts by type since the start (MEMBER_COLUMN_TOTALS), so the
+        # point text's rain, freezing rain, sleet, snow and Kuchera are this member's maps at the point. Only where the
+        # typed split ran (the member writes SNOWNC): the four types are carried together or not at all, and a member
+        # without the snow counter writes the column frame it wrote before. The composite echo goes with them, the map's
+        # own plane, taken only from the frame's volume: it is what makes an hour a thunderstorm at the point.
+        typed = "snow_liquid_total" in diagnosed
+        from woof.live_columns import WINTER_TOTALS as MEMBER_COLUMN_TOTALS
+        self._member_column_frame(state=state, streamed=streamed, fields=fields, metadata=metadata,
+            valid_time=valid_time, domain=domain, member_id=member_id,
+            planes={**{MEMBER_COLUMN_TOTALS[name]: diagnosed[name] for name in MEMBER_COLUMN_TOTALS
+                       if typed and name in diagnosed},
+                    **({"REFC": diagnosed["refl"]} if "REFL_10CM" in fields else {})})
         for name in ("GUST", "WIND_GUST"):
             if name in resident:
                 diagnosed["gust"] = resident[name]
@@ -2334,10 +2696,34 @@ class HeadlineDiagnosticCollector:
                 plane = None
             if plane is not None:
                 diagnosed["gust"] = plane
-        if "UH" in resident:
+        if tick % _HOUR_US == 0 and self._makes_severe():
+            try:
+                diagnosed.update(self._member_severe(state=state, fields=fields, streamed=streamed is not None,
+                                                     latitude=latitude, longitude=longitude, geometry=geometry,
+                                                     device=device))
+            except Exception as error:  # noqa: BLE001 - the member and every other product go on without them
+                self._contain_severe_failure(error)
+        if tick:
+            # Largest values since the last hour: nothing has passed at the start. The lightning is the model's own
+            # hourly maximum; the hail starts again at every frame, so its frames between hours are kept to the hour.
+            for name, row in (("hail", "HAILCAST_DIAM_MAX"), ("ltg3", "LTG3_MAX")):
+                if (name == "ltg3" and tick % _HOUR_US) or row not in fields or not any(
+                        request.field == name for request in self.requests):
+                    continue
+                plane = xp.asarray(fields[row], dtype=np.float32)
+                if plane.shape != latitude.shape:
+                    raise ValueError(f"{row} has a different surface grid than ordinary output metadata")
+                if name == "hail":
+                    plane = self._hour_hail(rain_key[:3], geometry, tick, plane, latitude, longitude)
+                    if plane is None:
+                        continue
+                diagnosed[name] = xp.ascontiguousarray(plane)
+        # Nor has any helicity at the start. THE BREAKAGE THIS PREVENTS (23 Dec 2026): in a set with a member begun
+        # earlier, that member filed its last hour's largest helicity at the product's start beside zeros for the rest.
+        if "UH" in resident and tick:
             diagnosed["uh"] = resident["UH"]
         for suffix in ("01", "02", "03"):
-            if "UP_HELI_MAX" + suffix in resident:
+            if "UP_HELI_MAX" + suffix in resident and tick:
                 diagnosed["uh" + suffix] = resident["UP_HELI_MAX" + suffix]
         for name, conditions in self.events.items():
             required = {condition.field for condition in conditions}
@@ -2352,8 +2738,21 @@ class HeadlineDiagnosticCollector:
                 diagnosed[name] = event()[0]
         requested = {request.field for request in self.requests}
         supplied = {name: array[None] for name, array in diagnosed.items() if name in requested}
+        # The member's frame before this one, on any footprint of the grid: the running maxima began there.
+        from datetime import timedelta
+        from woof.ensemble import maxima_periods
+        if self.member_window_times is None:
+            earlier = [old_tick for old_key, old_tick in self.output_ticks
+                       if old_key[:3] == rain_key[:3] and old_tick < tick]
+            last = lambda ticks: self.start_time + timedelta(microseconds=max(ticks)) if ticks else None
+            began = maxima_periods.windows(supplied, valid_time, start_time=self.start_time, clock=maxima_clock,
+                previous=last(earlier), on_the_hour=last([old for old in earlier if old % _HOUR_US == 0]))
+        else:
+            began = maxima_periods.closed_before(self.member_window_times.get(member_id), supplied, valid_time)
+        maxima = {name: totals_stamp(since) for name, since in began.items()}
         complete = spool.submit(supplied, member_ids=(member_id,), valid_time=valid,
-                                unavailable_fields=requested - set(supplied), array_module=xp)
+                                unavailable_fields=requested - set(supplied), array_module=xp,
+                                **({"maxima_since": maxima} if maxima else {}))
         if any(name in supplied for name in ("ice_accretion", "freezing_rain_total")):
             with spool._lock:
                 frame = spool.frames[valid]

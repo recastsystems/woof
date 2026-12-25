@@ -77,7 +77,7 @@ sys.path[:] = [entry for entry in sys.path
 sys.path.insert(0, str(REPOSITORY_ROOT))
 
 from woof.forecast_initialization import TreeInitialization  # noqa: E402
-from woof import __version__  # noqa: E402
+from woof import __version__, card_release  # noqa: E402
 from woof import prepared_single_domain_forecast as prepared_single  # noqa: E402
 from woof.certify.capsule import emit_run_capsule  # noqa: E402
 from woof.spectral_seam import (  # noqa: E402
@@ -121,6 +121,7 @@ from woof.supervisor import (  # noqa: E402
 )
 from woof.ingest.prepared_cache import (  # noqa: E402
     PreparedCacheReader,
+    refuse_old_southern_winds,
     compare_prepared_domain_config,
     effective_prepared_domain_config,
     prepared_domain_config_identity,
@@ -1149,7 +1150,7 @@ def admit_tiles_before_preparing(exp, *, door, initialization_type,
         except ResidentMemoryRefused as refusal:
             tiled = _external_door_streams(
                 exp, SimpleNamespace(), refusal, say=lambda *_, **__: None,
-                store_direct=bool(
+                store_direct=_loads_store_direct(initialization_type, exp) or bool(
                     callable(getattr(initialization_type, "store_physics", None))
                     and delayed_domain_ids(exp)))
             if tiled is None:
@@ -1158,6 +1159,45 @@ def admit_tiles_before_preparing(exp, *, door, initialization_type,
     except (CannotPlan, streaming.StreamingRefused, ResidentMemoryRefused) as error:
         raise ValueError(
             f"{door}: refused before anything was prepared. {error}") from error
+
+
+def _loads_store_direct(initialization, exp) -> bool:
+    """Whether an input adapter reads a streamed domain straight to host memory.
+
+    The WRF-input door's answer for its file (:meth:`woof.wrfinput_forecast
+    .WrfInitialization.loads_store_direct`).  Breakage it prevents: a domain
+    too big for the card was restored on it whole and streamed beside that
+    copy, so a card that could step the tiles had no room left for them.
+    """
+    answer = getattr(initialization, "loads_store_direct", None)
+    return bool(callable(answer) and answer(exp))
+
+
+def refuse_streamed_dormant_nests(exp, decisions, split_ids=()) -> None:
+    """Stop before the first step a run whose waiting nest the plan streams.
+
+    A spawned nest runs on the road the cold plan chose for it, and this
+    route has no streamed-domain builder for a newborn, so a slot the plan
+    put through host memory stopped the whole run when its storm formed,
+    hours into the forecast.  The plan is known before the first step; so is
+    the refusal.
+    """
+    late = [dc for dc in exp.domains
+            if getattr(dc, "spawn", None) is not None
+            and int(dc.grid_id) not in set(split_ids)
+            and getattr(decisions.get(int(dc.grid_id)), "stream", False)]
+    if not late:
+        return
+    names = ", ".join(
+        f"d{int(dc.grid_id):02d} ({int(dc.run.nx)} x {int(dc.run.ny)})"
+        for dc in late)
+    raise RuntimeError(
+        f"{names}: a storm nest that would wait in this run does not fit "
+        "beside its parent on this card, and a nest born mid-run cannot run "
+        "through host memory; it would stop the forecast when its storm "
+        "formed.  Give [storm_nests] a smaller size_km, fewer slots "
+        "(--storm-nests N), or a card with more room, or split the parent "
+        "over several cards with --devices")
 
 
 def _external_door_streams(exp, initialization, refusal, *, store_direct=False,
@@ -1241,7 +1281,8 @@ def _external_door_streams(exp, initialization, refusal, *, store_direct=False,
           f"tiles within the {budget / 2**30:.2f} GiB the restored domain "
           f"leaves ({held / 2**30:.2f} GiB held{beside})", flush=True)
     return replace(exp, tiles=streaming.StreamingOptions(
-        mode="auto", vram_budget_bytes=budget))
+        mode="auto", vram_budget_bytes=budget,
+        door_resident_bytes=int(refusal.need_bytes)))
 
 
 def resolve_execution_plan(exp) -> Mapping[str, object]:
@@ -1763,8 +1804,9 @@ class _BoundWinds:
 
     kind = "wind bound"
 
-    def __init__(self, source: str, cap: float | None = None):
+    def __init__(self, source: str, cap: float | None = None, jet: float | None = None):
         self.source = source
+        self._jet = jet
         #: Read every crest's bound no higher than this wind (``None``: the bound itself).
         self.cap = cap
 
@@ -1774,6 +1816,9 @@ class _BoundWinds:
 
     def strongest(self, crest_height):
         return (self._wind(crest_height), float(crest_height), "bound")
+
+    def jet(self):
+        return self._jet
 
     def column_band(self, tops):
         tops = np.asarray(tops, dtype=np.float64)
@@ -1814,12 +1859,15 @@ def head_clock_could_move(basis, run_clock) -> str | None:
     if not grids:
         return None
     head = derived_clock(run_clock)
+    # The jet of a later interval is taken to be up to a quarter stronger than any the head holds.
+    jets = {int(row["grid_id"]): 1.25 * float(row["jet_u_plus_v_m_s"])
+            for row in run_clock.get("domains", ()) if row.get("jet_u_plus_v_m_s")}
     moving: set[int] = set()
     # The map is not monotone in wind: a 12 km domain under a 5,630 m crest of slope 0.147 holds 36 s at 30 m/s and
     # less, 30 s at 31-40, 36 s at 41-50 and 30 s at 51-60.  A head equal to the clock at the bound can still move for
     # an interval at a wind between, so every wind row of the map up to the bound is read, and the bound itself.
     for cap in (*sorted({float(w) for w in measured_map().winds}), None):
-        starts = {gid: _BoundWinds(f"d{gid:02d}", cap=cap) for gid in grids}
+        starts = {gid: _BoundWinds(f"d{gid:02d}", cap=cap, jet=jets.get(gid)) for gid in grids}
         _, bound = clock_for_domains(
             basis.experiment, basis.acoustic, statics=basis.statics,
             starts=starts, corridors=basis.reach, announce=False)
@@ -1831,8 +1879,8 @@ def head_clock_could_move(basis, run_clock) -> str | None:
         return None
     return ("the terrain-derived clock of "
             + ", ".join(f"d{gid:02d}" for gid in moving)
-            + " could still be moved by a crest-level wind a later "
-            "boundary interval brings over its ground, so the forecast "
+            + " could still be moved by a wind a later "
+            "boundary interval brings, so the forecast "
             "starts on the seal's clock rather than stepping on the head's "
             "and starting again")
 
@@ -2187,6 +2235,7 @@ def preflight_prepared_tree(
     devices_options=None,
     simulated_radar=None,
     edge_hold: float | None = None,
+    branch_config: Path | None = None,
 ) -> PreparedTreeInputs:
     """Verify the complete hierarchy and resolve a runnable CPU-only plan.
 
@@ -2204,7 +2253,8 @@ def preflight_prepared_tree(
         experiment_config_sha256=experiment_config_sha256,
         physics_profile=physics_profile, devices=devices,
         devices_options=devices_options,
-        **({} if simulated_radar is None else {"simulated_radar": simulated_radar})))
+        **({} if simulated_radar is None else {"simulated_radar": simulated_radar}),
+        **({} if branch_config is None else {"branch_config": branch_config})))
     if (preparation_receipt_sha256 is None) == (prepared_head_sha256 is None):
         raise ValueError(
             "a prepared tree binds its sealed preparation receipt or its "
@@ -2282,6 +2332,12 @@ def preflight_prepared_tree(
                 "the one its evidence carries")
 
     exp = load_experiment(experiment_config)
+    if branch_config is not None:
+        # A `woof branch` of a prepared run: the bundle stays bound to the
+        # config it was prepared from, and the settings a restart may change
+        # come from the branch's copy.
+        from woof.branch import adopt_branch
+        exp = adopt_branch(exp, branch_config, bound_config=experiment_config)
     # [devices] on a tree: the bound TOML's own table, or the split handed in
     # beside it (woof sim --devices-table / --devices; the bundle binds the
     # TOML's bytes, so a split cannot be asked for by editing it).
@@ -2660,6 +2716,7 @@ def preflight_prepared_tree(
             reader.verify_all()
         else:
             reader = PreparedCacheReader(cache, expected_identity=identity)
+            refuse_old_southern_winds(reader.header, exp.projection, experiment_config)
             _validate_delayed_prepared_time(
                 exp, domain, reader, domain_receipt)
             # Retain only a wholly sealed tree. Head-bound child activation
@@ -2684,7 +2741,7 @@ def preflight_prepared_tree(
             prepared_single._refuse_stale_boundary(
                 domain.run, reader.header.get("metadata"),
                 published=prepared_single._boundary_publication(
-                    prepared_source, mapped_paths),
+                    prepared_source, mapped_paths, identity),
                 source=prepared_source, prepared_root=prepared_root)
         geometry_receipt = verify_native_static_receipt(
             geometry_path, static_path, grid, domain.run,
@@ -3285,6 +3342,7 @@ def fingerprint_across_stored_chain(header, fingerprint_as_built, model) -> str:
     and what the widened-exemption case passes.
     """
     from woof.core.nest_relocation import mark_fingerprint_across_move
+    from woof.io import restart_continuation
     from woof.io.restart import _identity_matches_under_current_rules
     from woof.runtime import restore_relocation_fingerprint_components
 
@@ -3310,8 +3368,9 @@ def fingerprint_across_stored_chain(header, fingerprint_as_built, model) -> str:
         replayed = mark_fingerprint_across_move(replayed, record_sha256)
     if replayed != stored_fingerprint:
         return marked
-    if not _identity_matches_under_current_rules(
-            {"experiment_fingerprint_components": base_components}, model):
+    base_header = {**header, "experiment_fingerprint_components": base_components}
+    if (not _identity_matches_under_current_rules(base_header, model)
+            and not restart_continuation.accepts(base_header, model)):
         return marked
     restore_relocation_fingerprint_components(model, chain)
     return replayed
@@ -3469,8 +3528,8 @@ def _admit_devices_tree(exp, split_ids, *, forcing_intervals,
     """
     import cupy as cp
     from woof.core.devices import DevicesRefused, validate_device_count
-    from woof.core.devices_memory import (devices_fit_advice, devices_gate,
-                                           estimate_devices_tree, fit_tree_cut)
+    from woof.core.devices_memory import (devices_fit_advice, devices_gate, estimate_devices_tree,
+                                           fit_tree_cut, fit_tree_mynn_width)
     from woof.core.preflight import host_available_bytes
 
     validate_device_count(exp.devices, cp.cuda.runtime.getDeviceCount())
@@ -3498,6 +3557,8 @@ def _admit_devices_tree(exp, split_ids, *, forcing_intervals,
     cards = {row["card"]: int(row["total_bytes"]) for row in estimate["cards"]}
     host = int(estimate["host_bytes"])
     rows = estimate["grids"]
+    # Admitted between the least it runs with and its full price: no frame copies there.
+    short_cards = [card for card, size in cards.items() if size > budgets[card]]
     if fitted_shares is not None:
         for row in rows:
             if row["road"] == "split":
@@ -3531,11 +3592,16 @@ def _admit_devices_tree(exp, split_ids, *, forcing_intervals,
         print("prepared tree: [devices] memory admission OVERRIDDEN by "
               "--no-memory-gate: the per-card figures are priced upper bounds "
               "and each card's own allocation now decides", flush=True)
+    width = None if refused else fit_tree_mynn_width(cut, split_ids, budgets, **pricing)
     return {"split_grid_ids": list(split_ids), "grids": rows,
+            **({} if width is None else {"mynn_column_width": width}),
             "card_bytes": {str(dev): cards[dev] for dev in ids},
+            "card_minimum_bytes": {str(row["card"]): int(row.get("minimum_bytes", row["total_bytes"]))
+                                   for row in estimate["cards"]},
             "card_free_bytes": {str(dev): budgets[dev] for dev in ids},
             "host_bytes": host, "verdict": verdict, "refused": bool(refused),
             "overridden": overridden,
+            **({"short_cards": short_cards} if short_cards else {}),
             **({} if fitted_shares is None else {"fitted_shares": fitted_shares})}
 
 
@@ -3579,14 +3645,23 @@ def _devices_tree_receipt(exp, split_ids, steppers, decisions, admission):
             "grids": grids}
 
 
-def _attach_ranked_tree_stepper(node, bundle, options, decision):
-    from woof.core.streaming import (
-        _STORE_ATTR, STREAMED_SCRATCH_ATTR, ranked_domain_builder,
-    )
+def _ranked_tree_stream(node, clock, bundle, options, decision, admission=None):
+    """The slabs of one split grid of a tree, cut from ``bundle`` as the run was admitted."""
+    from woof.core.devices_memory import frame_snapshot_limits
+    from woof.core.streaming import ranked_domain_builder
 
-    stream = ranked_domain_builder(
-        bundle, clock=node.clock, options=options, node=node)(
+    width = (admission or {}).get("mynn_column_width")
+    return ranked_domain_builder(
+        bundle, clock=clock, options=options, node=node,
+        snapshot_limits=frame_snapshot_limits(options, (admission or {}).get("short_cards")),
+        mynn_column_chunks=None if width is None else (width,) * len(options.device_ids()))(
             None, node.cfg.run, decision)
+
+
+def _attach_ranked_tree_stepper(node, bundle, options, decision, admission=None):
+    from woof.core.streaming import _STORE_ATTR, STREAMED_SCRATCH_ATTR
+
+    stream = _ranked_tree_stream(node, node.clock, bundle, options, decision, admission)
     stream._state = node.state
     node.state._streamed_domain = stream
     # The rolling nest coupler shares the host mirror. Taking stream.store
@@ -3801,8 +3876,14 @@ def run_prepared_tree(
     # the configured cards; every other grid runs resident on the first of
     # them.  Empty -- and every line below the one-card tree it always was --
     # when the experiment does not split.
-    from woof.core.devices import DevicesRefused, validate_tree_devices
+    from woof.core.devices import (
+        DevicesRefused, choose_cards, validate_tree_devices)
     split_ids = tuple(int(g) for g in validate_tree_devices(inputs.experiment))
+    if split_ids and initialization is None:
+        chosen = choose_cards(inputs.experiment, log=lambda line: print(line, flush=True))
+        if chosen is not inputs.experiment:
+            inputs, split_ids = replace(inputs, experiment=chosen), (
+                split_ids if chosen.devices.enabled else ())
     if split_ids:
         if initialization is not None:
             raise DevicesRefused(
@@ -3853,14 +3934,6 @@ def run_prepared_tree(
 
     split_spawn_ids = {gid for gid in split_ids
                        if inputs.experiment.domain(gid).spawn is not None}
-    if restart is not None and split_spawn_ids:
-        lifecycle = read_tree_lifecycle_header(validate_manifest_checkpoint(Path(restart)))
-        active_spawn_ids = split_spawn_ids.intersection(lifecycle.domain_ids)
-        if active_spawn_ids:
-            named = ", ".join(f"d{gid:02d}" for gid in sorted(active_spawn_ids))
-            raise DevicesRefused(
-                f"[devices] cannot restore an already-born split nest ({named}); "
-                "resume before its birth or run that nest resident")
 
     outdir = Path(output_directory).resolve()
     evidence = outdir / "evidence"
@@ -3987,7 +4060,8 @@ def run_prepared_tree(
     # GiB envelope at 3 km 1000x800x45), so --tiles could not run a domain
     # whose state alone outgrows the card.
     from woof.experiment import delayed_domain_ids
-    store_direct = initialization is None or bool(
+    store_direct = initialization is None or _loads_store_direct(
+        initialization, exp) or bool(
         callable(getattr(initialization, "store_physics", None))
         and (getattr(getattr(exp, "tiles", None), "enabled", False)
              or delayed_domain_ids(exp)))
@@ -4101,6 +4175,7 @@ def run_prepared_tree(
                 planning_exp, cold_nodes, machine=planning_machine,
                 decisions=cold_decisions, source=priced_boundary,
                 urban_columns=urban_columns)
+    refuse_streamed_dormant_nests(exp, cold_decisions, split_ids)
     store_ids = ({gid for gid, decision in cold_decisions.items() if decision.stream}
                  if store_direct else set()) | set(split_ids)
     resident_domains = tuple(dc for dc in exp.domains if dc.grid_id not in store_ids)
@@ -4350,22 +4425,38 @@ def run_prepared_tree(
             for slot in slots:
                 result.state.scratch((cfg.ny, cfg.nx), slot)
             return driver
+        def finish_slab(state, driver, slab_domain, slab_grid):
+            # What the resident road does to a restored domain, a slab at a time.
+            from woof.core.cam_ozone import configure_cam_ozone
+            from woof.core.radiation_composition import attach_modern_workspace
+            driver = configure_cam_ozone(state, slab_domain.run, exp=exp,
+                                         dc=slab_domain, grid=slab_grid)
+            attach_modern_workspace(getattr(driver, 'radiation_callable', None), radiation_workspace)
+            for slot in slots:
+                state.scratch((slab_domain.run.ny, slab_domain.run.nx), slot)
         with reservation.activate() if reservation is not None else nullcontext():
-            bundle = store_from_prepared_cache(source.cache,
-                expected_identity=dict(source.cache_identity), cfg=domain.run,
-                static=source.static_fields,
-                landuse_attrs=(native_landuse_identity(source.static_fields)
-                               if initialization is None
-                               else initialization.store_landuse_attrs(source)),
-                grid=grid, valid_time=exp.domain_start_time(domain.grid_id),
-                rows_per_slab=rows, budget_bytes=decision.detail.get('host_claim_bytes'),
-                constant_glw_wm2=declared_constant_glw(exp), physics_initializer=physics,
-                **({} if state_initializer is None else
-                   {"state_initializer": state_initializer}),
-                **({"reader": source.cache_reader,
-                    "boundary_source": boundary_source}
-                   if boundary_source is not None and domain.parent_id == 0
-                   else {}))
+            if initialization is not None and _loads_store_direct(initialization, exp):
+                bundle = initialization.store_domain(
+                    domain, grid, source, start_time=exp.start_time,
+                    rows_per_slab=rows,
+                    budget_bytes=decision.detail.get('host_claim_bytes'),
+                    finish_slab=finish_slab)
+            else:
+                bundle = store_from_prepared_cache(source.cache,
+                    expected_identity=dict(source.cache_identity), cfg=domain.run,
+                    static=source.static_fields,
+                    landuse_attrs=(native_landuse_identity(source.static_fields)
+                                   if initialization is None
+                                   else initialization.store_landuse_attrs(source)),
+                    grid=grid, valid_time=exp.domain_start_time(domain.grid_id),
+                    rows_per_slab=rows, budget_bytes=decision.detail.get('host_claim_bytes'),
+                    constant_glw_wm2=declared_constant_glw(exp), physics_initializer=physics,
+                    **({} if state_initializer is None else
+                       {"state_initializer": state_initializer}),
+                    **({"reader": source.cache_reader,
+                        "boundary_source": boundary_source}
+                       if boundary_source is not None and domain.parent_id == 0
+                       else {}))
         if perturbation_rows:
             receipt = copy(perturbation_rows[0])
             receipt['bubbles'] = [dict(row) for row in receipt['bubbles']]
@@ -4423,9 +4514,13 @@ def run_prepared_tree(
                              lambda state_initializer: restore_store_domain(
                                  domain, node.grid, bundle, state_initializer),
                              start_time=start_time)),
-                lambda store_bundle, temporary: streaming.store_domain_builder(
-                    store_bundle, node=temporary, clock=clock)(
-                        None, domain.run, cold_decisions[domain.grid_id]))
+                lambda store_bundle, temporary: (
+                    _ranked_tree_stream(temporary, clock, store_bundle, run_devices,
+                                        cold_decisions[domain.grid_id], devices_admission)
+                    if int(domain.grid_id) in split_ids else
+                    streaming.store_domain_builder(
+                        store_bundle, node=temporary, clock=clock)(
+                            None, domain.run, cold_decisions[domain.grid_id])))
             state = restored.initial_result.state
             reservation = initial_reservations.get(domain.grid_id)
             owner._reconstruction_reservation = reservation
@@ -4625,7 +4720,8 @@ def run_prepared_tree(
                         domain.run, run_devices, max_map_factor=maximum_map_factor(
                             geography=store_bundle.geography))
                     stream = _attach_ranked_tree_stepper(
-                        node, store_bundle, run_devices, cold_decisions[domain.grid_id])
+                        node, store_bundle, run_devices, cold_decisions[domain.grid_id],
+                        devices_admission)
                 else:
                     stream = streaming.store_domain_builder(store_bundle, node=node, clock=node.clock)(
                         None, domain.run, cold_decisions[domain.grid_id])
@@ -4818,7 +4914,34 @@ def run_prepared_tree(
         validate_fixed_domains(exp)
         for grid_id, node in nodes.items():
             allocate_held_tendencies(node.state, node.cfg.run, selected(exp, grid_id))
+
+    def _split_newborn_stepper(grid_id, node):
+        """The stepper of a split nest just built by its birth or by a resume; ``None`` for any other nest."""
+        grid_id = int(grid_id)
+        if grid_id not in split_spawn_ids:
+            return None
+        prepared = model._prepared_by_grid_id[grid_id]
+        bundle, decision, ranks = prepared.ranked_birth
+        bundle.scalars["elapsed_seconds"] = float(node.clock.elapsed_seconds)
+        from woof.core.devices_memory import frame_snapshot_limits
+        born = _birth_devices(bundle, grid_id, run_devices, devices_admission)
+        stream = streaming.ranked_domain_builder(
+            bundle, clock=node.clock, options=born, node=node, ready_ranks=ranks,
+            snapshot_limits=frame_snapshot_limits(born, bundle.short_cards))(
+                node.state, node.cfg.run, decision)
+        stream._state = node.state
+        node.state._streamed_domain = stream
+        setattr(node.state, streaming._STORE_ATTR, stream._run.raw_store)
+        setattr(node.state, streaming.STREAMED_SCRATCH_ATTR, node.state._scratch)
+        cold_decisions[grid_id] = decision
+        early_steppers[grid_id] = stream
+        del prepared.ranked_birth
+        return stream
+
     restart_info = None
+    # {grid_id: output episode} of the nests a resume rebuilt because the
+    # checkpoint was written after their birth; empty on every other run.
+    restored_episodes: dict[int, int] = {}
     if restart is not None:
         checkpoint = validate_manifest_checkpoint(Path(restart))
         # The lifecycle peek, before anything is reconstructed: one JSON
@@ -4827,6 +4950,33 @@ def run_prepared_tree(
         # run the same way the case-data route validates it.
         lifecycle = read_tree_lifecycle_header(checkpoint, model)
         checkpoint = lifecycle.root_path
+        # REBUILD THE NESTS THE CHECKPOINT HAD BORN, before anything is
+        # read against its member set.  The tree above is the one the
+        # config starts with, so a dormant slot that fired before the
+        # checkpoint was written is not in it, and the member set below
+        # refused the resume as partial ("expected [1], found [1, 2]").
+        # The case-data route rebuilds it the same way, through the same
+        # seam a leg boundary uses (runtime.restore_nest_lifecycle): the
+        # runner seeded from the block, each live episode materialized at
+        # its fired placement, the schedule re-aimed over the restored set.
+        # A born SPLIT nest gets its slabs in the same pass: its arrays are
+        # restored through its stepper.
+        if lifecycle.block is not None and spawn_runner is not None:
+            restored_episodes = runtime.restore_nest_lifecycle(
+                model, exp, lifecycle, spawn_runner=spawn_runner,
+                lbc_interval_s=float(inputs.boundary_interval_seconds),
+                split_stepper=_split_newborn_stepper if split_spawn_ids else None)
+        if restored_episodes:
+            nodes.update(model.nodes_by_grid_id)
+            # A follow target that was dormant at build time now exists;
+            # its runner is wired over the restored tree, as at a birth.
+            if inputs.statics_corridor is not None:
+                relocation_runner = runtime.build_prepared_tree_relocation_runners(
+                    exp, statics_corridor=inputs.statics_corridor, model=model,
+                    outdir=outdir, radiation_workspace=radiation_workspace)
+            runtime.publish_lifecycle_runners(
+                model, spawn_runner=spawn_runner,
+                relocation_runner=relocation_runner)
         # PUT THE NEST BACK WHERE IT WAS, before restoring into it.  The
         # tree above was built from the config, so a nest that moved
         # during the checkpointed run is sitting on its ORIGINAL ground
@@ -4896,7 +5046,8 @@ def run_prepared_tree(
             # cooldown anchors.  The `continuity` fallback below carries
             # two of those four and is what a checkpoint written before
             # the lifecycle block existed has instead.
-            seeded = runtime.restore_nest_followers(model, lifecycle)
+            seeded = runtime.restore_nest_followers(
+                model, lifecycle, spawn_runner=spawn_runner)
             if relocation_runner is not None and seeded:
                 relocation_runner.receipts.append({
                     "event": "follower-state-restored",
@@ -4943,11 +5094,15 @@ def run_prepared_tree(
         restart_info = restore_tree_restart(
             checkpoint, model,
             sealed_forcing_extension=sealed_forcing_extension)
+        runtime.settle_restored_nests(model, restored_episodes)
         model._resumed = True
         # The lakes now hold the checkpoint's fields, not the analysis
         # bound when each driver was built (item 5 review).
         from woof.ingest.lake_state import mark_restored
-        mark_restored(drivers.values(), checkpoint=checkpoint)
+        mark_restored([*drivers.values(), *(
+            driver for gid in sorted(restored_episodes)
+            if (driver := getattr(nodes[gid].state, "physics", None)) is not None)],
+            checkpoint=checkpoint)
     elif getattr(initialization, "warm_start_clocks", None):
         # A WRF warm start (woof.wrfinput_forecast.WrfRestartInitialization):
         # the state and physics were restored from the wrfrst files above,
@@ -5021,6 +5176,7 @@ def run_prepared_tree(
     memory_watch = GpuPeakMemoryWatcher(
         default_cupy_probes() + nvidia_smi_process_probes())
 
+    from woof.start_labels import separate_start
     writers = (
         PerDomainWrfoutWriters(
             model,
@@ -5037,12 +5193,16 @@ def run_prepared_tree(
             # provenance for sources whose front door publishes one.
             initial_condition=inputs.source_identity.get(
                 "initial_condition"),
-            source=inputs.source,
+            source=inputs.source, initial_source=separate_start(inputs),
             # The tree-wide [output] history selection; each domain's own
             # `output = {...}` overrides it inside the writer set.
             history_selection=exp.output,
             simulated_radar=exp.simulated_radar, radar_output_dir=outdir,
             restored_checkpoint=restart is not None,
+            # A domain resumed mid-episode-2 writes d0N/episode-002/ from its
+            # first frame; passed only on a resume that rebuilt born nests.
+            **({"episodes_by_grid_id": restored_episodes}
+               if restored_episodes else {}),
         )
         if io_mode == "history"
         else None
@@ -5098,6 +5258,7 @@ def run_prepared_tree(
                                 run_ticks=model.schedule.clock.run_ticks,
                                 restart_ticks=model.root.clock.spec.restart_ticks,
                                 restart_origin_ticks=model.root.clock.dfi_start_ticks,
+                                restart_round_ticks=model.root.clock.spec.restart_round_ticks,
                                 tick_den=model.schedule.clock.tick_den))
 
     def restart_handler(tree, ticks):
@@ -5313,27 +5474,21 @@ def run_prepared_tree(
         # (the reservation contract); it runs on the road that plan chose.
         decision = cold_decisions.get(int(grid_id))
         if grid_id in split_spawn_ids:
-            prepared = model._prepared_by_grid_id[grid_id]
-            bundle, decision, ranks = prepared.ranked_birth
-            bundle.scalars["elapsed_seconds"] = float(node.clock.elapsed_seconds)
-            stream = streaming.ranked_domain_builder(
-                bundle, clock=node.clock,
-                options=_birth_devices(bundle, grid_id, run_devices, devices_admission),
-                node=node, ready_ranks=ranks)(node.state, node.cfg.run, decision)
-            stream._state = node.state
-            node.state._streamed_domain = stream
-            setattr(node.state, streaming._STORE_ATTR, stream._run.raw_store)
-            setattr(node.state, streaming.STREAMED_SCRATCH_ATTR, node.state._scratch)
-            cold_decisions[grid_id] = decision
-            early_steppers[grid_id] = stream
-            del prepared.ranked_birth
-            return stream
+            return _split_newborn_stepper(grid_id, node)
         if decision is not None and getattr(decision, "stream", False):
             raise RuntimeError(
                 f"d{int(grid_id):02d} was planned to stream, and a spawned nest "
                 "has no streamed-domain builder on the prepared tree route; give "
                 "the slot a smaller size_km or the card more room")
         return None
+
+    if restored_episodes:
+        # A nest rebuilt by the resume joined the tree after its stepper
+        # mapping could see it: adjudicated as a birth adjudicates it.
+        steppers = runtime._adjudicate_newborn_steppers(
+            steppers, model,
+            [gid for gid in restored_episodes if gid not in (steppers or {})],
+            _newborn_stepper)
 
     def execute_leg(active_experiment):
         try:
@@ -5612,6 +5767,7 @@ def run_prepared_tree(
     mynn_column_chunk = mynn_column_chunk_receipt()
     from woof.hydro.runtime import current_settings as _hydro_settings, activation_receipt
     from woof import numerics as _numerics
+    from woof.config import transport_report as _transport_report
     from woof.core.regional_speed import report_fields as _regional_speed_record
     from woof.free_threading import host_threads_report as _host_threads_report
     from woof.smoke_receipts import receipt as smoke_execution_receipt
@@ -5624,6 +5780,7 @@ def run_prepared_tree(
         "numerics": _numerics.receipt(),
         # The experimental switches on (absent for a default run); see the single-domain report.
         **_regional_speed_record(),
+        **_transport_report(exp.domains),
         "host_threads": _host_threads_report(),
         **({} if inputs.physics_profile_assertion is None else
            {"physics_profile_assertion": dict(inputs.physics_profile_assertion)}),
@@ -5690,6 +5847,9 @@ def run_prepared_tree(
             # the receipt of the run that crossed it.
             "relocation_crossed": getattr(
                 model, "_restart_crossed_relocation", None),
+            # What differs from the run that wrote it: release, schemes, length.
+            **({"differs": list(model._restart_differs)}
+               if getattr(model, "_restart_differs", None) else {}),
         },
         "stability_recovery": recovery.receipt,
         # The [relocation] echo (None when the config never opted in).
@@ -6196,7 +6356,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--show-capabilities", action="store_true",
         help=("print this runner's capability JSON and exit; it must be "
               "the only argument"))
-    parser.add_argument("--prepared-root", type=Path, required=True)
+    parser.add_argument("--prepared-root", type=Path, required=True,
+                        help="the sealed prepared domain tree to run")
     # Exactly one of these two binds the preparation (checked in main).
     parser.add_argument("--preparation-receipt-sha256", default=None,
                         help="sha256 of the sealed tree's preparation "
@@ -6207,12 +6368,15 @@ def build_parser() -> argparse.ArgumentParser:
               "tree's preparation at its head, so the forecast starts while "
               "the root's later boundary intervals are prepared; the seal "
               "is bound at the end"))
-    parser.add_argument("--experiment-config", type=Path, required=True)
-    parser.add_argument("--experiment-config-sha256", required=True)
+    parser.add_argument("--experiment-config", type=Path, required=True,
+                        help="the experiment configuration the tree was prepared from")
+    parser.add_argument("--experiment-config-sha256", required=True,
+                        help="the SHA-256 that experiment configuration must have")
     parser.add_argument("--physics-profile", default=None, metavar="ID",
                         help="assert every hash-bound domain uses the named "
                              "suite; omit to preserve mixed per-domain physics")
-    parser.add_argument("--io-mode", choices=("history", "none"), default="history")
+    parser.add_argument("--io-mode", choices=("history", "none"), default="history",
+                        help="history (default) writes history files; none writes none")
     parser.add_argument(
         "--restart", type=Path,
         help="resume from any member of a gpuwmrst checkpoint set written "
@@ -6238,8 +6402,11 @@ def build_parser() -> argparse.ArgumentParser:
     from woof.cli_numbers import nonnegative_float
     parser.add_argument("--edge-hold", type=nonnegative_float, metavar="KM",
                         help="Specified root hydrometeor envelope in km. Zero keeps the linear table.")
-    parser.add_argument("--health-debug", action="store_true")
-    parser.add_argument("--outdir", type=Path, required=True)
+    from woof.branch import add_branch_config_argument
+    add_branch_config_argument(parser)
+    parser.add_argument("--health-debug", action="store_true",
+                        help="validate the whole model state at every step")
+    parser.add_argument("--outdir", type=Path, required=True, help="folder for the run's output")
     parser.add_argument("--render-products", default=None, metavar="SPEC",
                         help="plot selectors for every committed frame of every "
                              "grid, each drawn as it lands, 'all', or 'none'; "
@@ -6278,6 +6445,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_progress_arguments(parser)
     from woof.simulated_radar_config import add_execution_argument
     add_execution_argument(parser)
+    from woof.core import arwen_plus
+    arwen_plus.add_argument(parser)
     return parser
 
 
@@ -6319,7 +6488,9 @@ def main(argv=None, *, observer=None) -> int:
         print(f"prepared_domain_tree_forecast: {refusal}", file=sys.stderr)
         return 2
     # The experimental switches, as in the single-domain runner.
-    from woof.core import regional_speed
+    from woof.core import arwen_plus, regional_speed
+    if arwen_plus.OPTION in argv:
+        os.environ[arwen_plus.ENV] = "1"
     try:
         regional_speed.door()
     except ValueError as error:
@@ -6386,6 +6557,8 @@ def main(argv=None, *, observer=None) -> int:
     try:
         if args.edge_hold is not None:
             binding["edge_hold"] = args.edge_hold
+        if args.branch_config is not None:
+            binding["branch_config"] = args.branch_config
         if args.devices is not None:
             binding["devices"] = args.devices
         if args.devices_table is not None:
@@ -6557,6 +6730,9 @@ def main(argv=None, *, observer=None) -> int:
                 experiment=getattr(inputs, "experiment", None))
             report = run(inputs, first_products, rerun_args.restart)
         run_finished = True
+        # The tree is off the stack: its memory goes back before the maps
+        # and columns below are waited for (woof.card_release).
+        card_release.give_back(declare=False)
     except SourceBehind as behind:
         return _source_behind_exit(outdir, behind, observer)
     except MissingTableAssets as error:
@@ -6614,6 +6790,7 @@ def main(argv=None, *, observer=None) -> int:
         # likewise: a stop writes nothing more, a failure writes the frames
         # it committed.
         if not run_finished:
+            card_release.give_back(error=sys.exc_info()[1], declare=False)
             prepared_single._finish_owned_columns(columns, halt=interrupted)
             columns = None
         if first_products is not None and not run_finished:

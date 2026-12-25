@@ -1,8 +1,8 @@
-# Limits of the differentiable engine in 0.7.0
+# Limits of the differentiable engine
 
-Every limit here was measured, and each states where. Nothing on this page is a limit nobody has reproduced. When a
+This page is for woof hex 0.8.0. Every limit here was measured, and each states where. Nothing on this page is a limit nobody has reproduced. When a
 limit is lifted it leaves this page in the release that lifts it. [GUIDE.md](GUIDE.md) says what the tangent and
-adjoint are; the README's *The differentiable engine* has every number with its run.
+adjoint are; [README.md](README.md), *The differentiable engine*, has every number with its run.
 
 ## Hardware
 
@@ -10,7 +10,7 @@ adjoint are; the README's *The differentiable engine* has every number with its 
   series, RTX PRO Blackwell). On every other family they stop before any download and say so (one RTX 4090 was
   refused so). The derivative
   images, part of the kernel set and the example recordings are compiled for that family, and a recording replays
-  only on the family it was recorded on. Forward forecasts are not limited this way (README, *Requirements*).
+  only on the family it was recorded on. Forward forecasts are not limited this way ([the package README](../../README.md#which-card-runs-what), *Which card runs what*).
 - **One card a gradient.** Splitting one gradient over several cards (`sensitivity --cards 0,1 --rank-plans PREFIX`)
   is experimental. On the 5,548-cell 30 km made mesh two ranks sharing one card gave the one-card gradient (every
   stored start field within 4.3e-06 over 2 steps, read as every copy of a start field summed, `python -m
@@ -20,7 +20,9 @@ adjoint are; the README's *The differentiable engine* has every number with its 
   exchange; over `--cards` it says so before any download.
 - **Card memory.** 28,700 MiB free for the 12 km example, 73,156 MiB for the 120 km example (80,000 MiB on its
   full-physics row), 96,600 MiB for the 3 km storm box. A card whose whole memory is smaller is refused before any
-  download; free memory is checked after the row's mesh file (2 MB for the 12 km cut) and before the rest.
+  download; free memory is checked after the row's mesh file (2 MB for the 12 km cut) and before the rest. The one
+  exception is a command that names no row, mesh, plan or start on a card smaller than the 120 km example's need, or
+  in a Python other than 3.14: it runs the GFS v17 window at 120 km instead (about 30,000 MiB free; [gfs-v17-sensitivity.md](../gfs-v17-sensitivity.md)).
 - **Host memory on the 12 km example.** 47,104 MiB available. The README command peaked at 41,190 to 44,109 MiB on
   0.6.0's release builds and at 40,990 MiB on a pre-release build of 0.6.1, the same command with
   `--plant-error boundary-layer:1.01` at 46,486 MiB on another pre-release build of 0.6.1, and the check
@@ -40,13 +42,15 @@ adjoint are; the README's *The differentiable engine* has every number with its 
 
 ## What the linear model is of
 
-> **In WOOF 1.2.11** recording a plan from a user-supplied start (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.12** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 - **Experimental compiled reverse (`--reverse compiled`, off by default).** See
-  [COMPILED-REVERSE.md](COMPILED-REVERSE.md): the dry v8.4.1 dynamical core step only (no physics), one rank on one
-  card through the doors, meshes up to 60 km, from `--dycore-only --grid G --init I`; everything else is refused by
-  name before any card. The multi-rank halo adjoint and the physics-parameter tangents and reverses on it are Python
-  calls with no door yet.
+  [COMPILED-REVERSE.md](COMPILED-REVERSE.md): the dry dynamical-core step (`--dycore-only --grid G --init I`) on one
+  card, or one rank on each card with `--cards A,B,...` on `adjoint-test` and `sensitivity` (the multi-rank halo
+  adjoint); `param-grad --reverse compiled` for one call of four physics schemes; and `--compiled-model
+  regional-moist` (0.7.6) for the regional moist step. Measured on compute capability 12.0 and 8.9 and on meshes up to
+  the 210,178-cell 60-15 km variable mesh; since 0.7.4 another architecture or a larger mesh runs with one line saying
+  it is outside what was measured, and memory is priced against the card in hand.
 - **One table says what each physics suite differentiates, holds and refuses:**
   [COVERAGE-BY-SUITE.md](COVERAGE-BY-SUITE.md). Two switches in it are experimental and off by default.
   `--hrrrv5-rules experimental` enables window rules for `add_pair_inplace_f32`, `ozone_time_pair`,
@@ -83,7 +87,7 @@ adjoint are; the README's *The differentiable engine* has every number with its 
 
 ## What the checks show, and what they do not
 
-> **In WOOF 1.2.11** recording a plan from a user-supplied start (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.12** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 - **Radiation's cloud sample sets a floor under how small a change of the start a real forecast follows**
   (from 0.6.2). Under MPAS's seed rule, the default, RRTMG seeds each column's sub-column clouds from the fractional
@@ -300,7 +304,7 @@ adjoint are; the README's *The differentiable engine* has every number with its 
 
 ## Recordings
 
-> **In WOOF 1.2.11** recording a plan from a user-supplied start (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.12** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 - A plan recorded with `--init` has not passed the strict check; the receipt runs it.
 - A plan replays only on the card family that recorded it.

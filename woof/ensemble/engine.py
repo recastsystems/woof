@@ -16,6 +16,7 @@ Three rules the engine enforces and the tests pin:
 
 from __future__ import annotations
 
+import shutil
 import time
 import traceback
 from dataclasses import dataclass
@@ -223,6 +224,16 @@ def run_ensemble(cfg: EnsembleConfig, ens_root: str | Path, *,
 
     ran: list[int] = []
     skipped: list[int] = []
+    # Said before the first member starts: how many members this call
+    # runs.  No count is refused; once a member has finished, each
+    # ``ensemble-projection`` event gives the time and disk the members
+    # still to run will take, measured on the ones that ran.
+    to_run = [index for index in requested
+              if member_record(manifest, index).get("status") != "DONE"]
+    _emit(on_event, {"event": "ensemble-plan", "n_members": cfg.n_members,
+                     "members_to_run": len(to_run), "ens_root": str(root)})
+    spent_seconds = 0.0
+    spent_bytes = 0
     for index in requested:
         record = member_record(manifest, index)
         if record.get("status") == "DONE":
@@ -367,12 +378,53 @@ def run_ensemble(cfg: EnsembleConfig, ens_root: str | Path, *,
         _emit(on_event, {"event": "member-finished", "index": index,
                          "final_state_sha256": outcome.final_state_sha256,
                          "wall_seconds": float(outcome.wall_seconds)})
+        spent_seconds += float(outcome.wall_seconds)
+        spent_bytes += _tree_bytes(member_dir)
+        remaining = len(to_run) - len(ran)
+        if remaining > 0:
+            _emit(on_event, _projection(root, ran=len(ran),
+                                        remaining=remaining,
+                                        spent_seconds=spent_seconds,
+                                        spent_bytes=spent_bytes))
 
     manifest["status"] = rollup_status(manifest)
     write_manifest_atomically(manifest_path, manifest)
     return EnsembleResult(ens_root=root, manifest_path=manifest_path,
                           ran=tuple(ran), skipped=tuple(skipped),
                           status=manifest["status"])
+
+
+def _tree_bytes(directory: Path) -> int:
+    """Bytes of the files under ``directory`` (0 if it is gone)."""
+    total = 0
+    for path in Path(directory).rglob("*"):
+        try:
+            if path.is_file():
+                total += path.stat().st_size
+        except OSError:
+            continue
+    return total
+
+
+def _projection(root: Path, *, ran: int, remaining: int,
+                spent_seconds: float, spent_bytes: int) -> dict:
+    """Time and disk the remaining members take, at the mean of those run.
+
+    A warning, never a refusal: ``disk_short`` is true when the members
+    still to run would write more than the free space on ``root``'s disk.
+    """
+    seconds = spent_seconds / ran * remaining
+    projected = int(spent_bytes / ran * remaining)
+    try:
+        free = int(shutil.disk_usage(root).free)
+    except OSError:
+        free = None
+    return {"event": "ensemble-projection", "members_run": ran,
+            "members_remaining": remaining,
+            "projected_seconds": seconds,
+            "projected_bytes": projected,
+            "free_bytes": free,
+            "disk_short": free is not None and projected > free}
 
 
 def _emit(on_event, payload) -> None:

@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""`cargo` as the native recipes call it, while tools/build_windows_programs.sh runs them.
+
+A recipe builds its patched source, copies the program out and asks it questions (its --abi, its colour tables), which
+only a program of this host can answer.  So a `build` runs twice (once, for Windows, with HEX_WINDOWS_ONLY=1): as asked, for the recipe, and again for Windows with
+the same source and the same arguments; the Windows .exe and .dll files go to $HEX_WINDOWS_PROGRAMS.  Every other cargo
+command runs as asked."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+TARGET = "x86_64-pc-windows-gnu"
+real, args = os.environ["HEX_REAL_CARGO"], sys.argv[1:]
+action = next((word for word in args if not word.startswith(("-", "+"))), "")
+only = os.environ.get("HEX_WINDOWS_ONLY") == "1"       # the recipe asks its program nothing: no build for this host
+if only and action == "test":
+    raise SystemExit(0)                                # the Linux build of the same source ran them
+if action != "build" or not only:
+    first = subprocess.run([real, *args]).returncode
+    if first or action != "build":
+        raise SystemExit(first)
+env = dict(os.environ)
+if env.get("HEX_WINDOWS_NETCDF"):
+    env.update(LIBRARY_PATH=env["HEX_WINDOWS_NETCDF"] + "/lib",
+               **{name: env["HEX_WINDOWS_NETCDF"] for name in ("GPUWM_HEX_NETCDF_CLASSIC_PREFIX",
+                                                              "GPUWM_HEX_NETCDF4_PREFIX")})
+# The recipes set the flags of the host's own linker; the Windows build takes its own.
+for name in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"):
+    env.pop(name, None)
+env["RUSTFLAGS"] = os.environ.get("HEX_WINDOWS_RUSTFLAGS", "")
+if env.get("HEX_WINDOWS_NETCDF"):    # crates that say #[link(name = "netcdf")] and leave the folder to the linker's path
+    env["RUSTFLAGS"] = (env["RUSTFLAGS"] + " -L native=" + env["HEX_WINDOWS_NETCDF"] + "/lib").strip()
+at = args.index("build")
+command = [real, *args[:at], "zigbuild", *args[at + 1:], "--target", TARGET, "--message-format",
+           "json-render-diagnostics"]
+built = subprocess.run(command, env=env, stdout=subprocess.PIPE, text=True)
+kept = os.environ["HEX_WINDOWS_PROGRAMS"]
+for line in built.stdout.splitlines():
+    if not line.startswith("{"):
+        continue
+    message = json.loads(line)
+    if message.get("reason") != "compiler-artifact":
+        continue
+    files = [message["executable"]] if message.get("executable") else [
+        name for name in message.get("filenames", ()) if name.endswith(".dll") and "cdylib" in message["target"]["kind"]]
+    for path in files:
+        if "build-script" not in os.path.basename(path) and path.endswith((".exe", ".dll")):
+            shutil.copy2(path, kept)
+            if only:                                   # where the recipe copies the program from
+                place = os.path.join(os.path.dirname(path).replace(os.sep + TARGET + os.sep, os.sep))
+                os.makedirs(place, exist_ok=True)
+                name = os.path.basename(path)
+                shutil.copy2(path, os.path.join(place, "lib" + name[:-4] + ".so" if name.endswith(".dll") else name[:-4]))
+            print("windows program", os.path.basename(path), os.path.getsize(path), file=sys.stderr)
+if built.returncode:
+    print("windows build FAILED:", *args, file=sys.stderr)
+    with open(os.path.join(kept, "FAILED"), "a") as record:
+        record.write(" ".join(args) + "\n")
+    raise SystemExit(0 if os.environ.get("HEX_WINDOWS_KEEP_GOING") else built.returncode)

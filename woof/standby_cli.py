@@ -136,20 +136,39 @@ def standby_main(args):
 
 def register_cli(subparsers):
     parser = subparsers.add_parser("standby", help="warm a recipe and launch when its analysis appears")
-    parser.add_argument("--recipe", required=True)
-    parser.add_argument("--cycle", default="next")
-    parser.add_argument("--devices", type=int)
-    parser.add_argument("--poll-s", type=positive_seconds, default=3.0)
-    parser.add_argument("--wait-timeout-s", type=positive_seconds, default=7200.0)
-    parser.add_argument("--outdir", type=Path)
-    parser.add_argument("--hours", type=positive_seconds)
-    parser.add_argument("--tiles", choices=("auto", "on", "off"))
-    parser.add_argument("--geog-root", type=Path)
-    parser.add_argument("--data-dir", type=Path)
-    parser.add_argument("--hydro", default="auto", metavar="auto|off|SETTINGS")
+    parser.add_argument("--recipe", required=True,
+                        help="the region recipe to warm: a row of the packaged recipe table, or a recipe "
+                             "TOML file; it must name [fetch].initial_source")
+    parser.add_argument("--cycle", default="next",
+                        help="the analysis cycle to wait for, YYYY-MM-DDTHH, or next (the default): the "
+                             "source's next cycle hour after now")
+    parser.add_argument("--devices", type=int,
+                        help="cards the forecast runs on; replaces the recipe's [devices] count")
+    parser.add_argument("--poll-s", type=positive_seconds, default=3.0,
+                        help="seconds between looks for the analysis file (default 3)")
+    parser.add_argument("--wait-timeout-s", type=positive_seconds, default=7200.0,
+                        help="seconds to wait for the analysis file before giving up (default 7200)")
+    parser.add_argument("--outdir", type=Path,
+                        help="run folder (default standby-RECIPE-CYCLE); one that already holds a standby "
+                             "receipt gets a new attempt-TIME folder inside it")
+    parser.add_argument("--hours", type=positive_seconds,
+                        help="forecast length in hours (default: the recipe's)")
+    parser.add_argument("--tiles", choices=("auto", "on", "off"),
+                        help="[tiles] mode for the forecast (default: the recipe's); with --devices above 1, "
+                             "auto means the cards hold the domain")
+    parser.add_argument("--geog-root", type=Path,
+                        help="override the geography tree, as on woof go")
+    parser.add_argument("--data-dir", type=Path,
+                        help="use the files in DIR that match this run, as on woof go")
+    parser.add_argument("--hydro", default="auto", metavar="auto|off|SETTINGS",
+                        help="hydro coupling: auto (the default) leaves it to the decision woof go makes, "
+                             "off turns it off, a settings TOML couples it with those settings")
     from woof.smoke_execution import SMOKE_FLAG_HELP
     parser.add_argument("--smoke", action="store_true", default=False, help=SMOKE_FLAG_HELP)
-    parser.add_argument("--publish-root", type=Path)
-    parser.add_argument("--products", "--render-products", dest="products", default=None)
-    parser.add_argument("--fetch-workers", type=int, default=8)
+    parser.add_argument("--publish-root", type=Path,
+                        help="local static web root (default: the run folder's www)")
+    parser.add_argument("--products", "--render-products", dest="products", default=None,
+                        help="which products the render stage draws, spelled as on woof go --products")
+    parser.add_argument("--fetch-workers", type=int, default=8,
+                        help="parallel downloads for the analysis and its companion files (default 8)")
     parser.set_defaults(func=standby_main)

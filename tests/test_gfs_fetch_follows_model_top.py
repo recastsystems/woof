@@ -34,6 +34,9 @@ _INDEX = (Path(__file__).parent / "fixtures" / "gfs-inventory"
           / "gfs.t12z.pgrb2.0p25.f000.idx")
 _BUDGET = Path(__file__).parent / "fixtures" / "download_budget" / "gfs-3km.toml"
 
+#: The default suite reads WRF's aerosol climatology, which a clean machine does not hold.
+pytestmark = pytest.mark.usefixtures("staged_wif")
+
 
 def _grib2(messages: int) -> bytes:
     one = (b"GRIB" + b"\x00\x00" + b"\x00" + b"\x02"
@@ -66,7 +69,7 @@ def offline_gfs(monkeypatch):
     def download(url, destination, **_kw):
         urls.append(url)
         destination.write_bytes(_grib2(
-            gfs_transport.record_count_for_levels(len(_levels_asked(url)))))
+            fetch.container_record_count("gfs", tuple(_levels_asked(url)))))
 
     def no_whole_objects(*_a, **_k):
         raise AssertionError("a test reached the whole-object transport")
@@ -121,7 +124,8 @@ def test_a_default_gfs_plan_fetches_the_70_and_50_hpa_levels(
     assert min(manifest["pressure_levels_hpa"]) == 40.0
     assert manifest["source_top_pressure_pa"] == 4000.0
     (bar,) = manifest["record_bars"]
-    assert bar["expected"] == 139
+    # 24 levels x 5 fields + 19 + the five hydrometeors on 22 of them + the ice thickness.
+    assert bar["expected"] == 251
 
 
 def test_the_default_emission_and_its_printed_fetch_carry_50_hpa(
@@ -232,8 +236,8 @@ def test_the_download_price_counts_the_added_records(budget_cycle_is_recent):
     certified = download_budget.download_estimate(dict(hints))
     deep = download_budget.download_estimate(dict(hints, p_top_pa=5000.0))
     assert deep["objects"] == certified["objects"] == 9
-    assert deep["bytes"] == pytest.approx(certified["bytes"] * 139 / 124, abs=9)
-    assert "139 records per file against the 124 measured" in deep["basis"]
+    assert deep["bytes"] == pytest.approx(certified["bytes"] * 251 / 231, abs=9)
+    assert "251 records per file against the 231 measured" in deep["basis"]
     assert "records per file" not in certified["basis"]
     # The same request spelled as fetch flags is read back with its top.
     request = download_budget.request_from_arguments(
@@ -303,7 +307,7 @@ def test_run_plan_prices_the_download_its_chain_makes(tmp_path, capsys,
     assert run_plan_main(build_parser().parse_args(
         ["run-plan", "--estimate", str(plan)])) == 0
     download = json.loads(capsys.readouterr().out)["download"]
-    assert "139 records per file" in download["basis"]
+    assert "251 records per file" in download["basis"]
 
 
 def test_an_interrupted_deep_fetch_resumes_on_its_own_ladder(
@@ -315,7 +319,7 @@ def test_an_interrupted_deep_fetch_resumes_on_its_own_ladder(
         if len(calls) > 1:
             raise KeyboardInterrupt
         destination.write_bytes(_grib2(
-            gfs_transport.record_count_for_levels(len(_levels_asked(url)))))
+            fetch.container_record_count("gfs", tuple(_levels_asked(url)))))
 
     monkeypatch.setattr(gfs_transport, "_download", first_then_stop)
     with pytest.raises(RuntimeError, match="resume exactly with") as caught:
@@ -346,7 +350,7 @@ def test_a_folder_fetched_for_another_top_is_refused_with_the_reason(
 
     assert cli_main([*request, "--p-top-pa", "5000"]) != 0
     err = capsys.readouterr().err
-    assert "carries 124 GRIB2 messages, expected 139" in err
+    assert "carries 231 GRIB2 messages, expected 251" in err
     assert ("takes 24 isobaric levels up to 40 hPa and the file holds 21, "
             "so it was fetched for another model top") in err
 

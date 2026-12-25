@@ -1,5 +1,6 @@
 """Fire-danger orchestration. Rust owns weather I/O, indices and persistence.
 
+``woof fire-danger RUN`` (woof/fire_danger.py) is the command for a finished forecast.
 Run a native request with ``python -m woof.fire_danger_state run REQUEST.json``.
 This door serves Canadian FWI, NFDRS 2016 and KBDI with carried state. ``spinup``
 fetches ERA5's weather and its land mask; maps leave open water blank.
@@ -68,18 +69,23 @@ def run(request: Path, *, render: bool = False, land_mask: Path | None = None) -
     config = json.loads(request.read_text())
     receipt = json.loads(Path(config["receipt"]).read_text())
     if render:
-        renderer = rustwx.find_renderer()
-        if renderer is None:
-            raise FileNotFoundError("rw_wrfbatch is required for fire-danger maps")
-        output = Path(config["output"])
-        for daily in receipt["daily"]:
-            for product in receipt["products"]:
-                result = rustwx.run_cf_renderer(renderer, output, variable=product,
-                    out_dir=output.parent / "maps", valid=daily["valid"],
-                    receipt=output.parent / f"render-{product}-{daily['local_date']}.json")
-                if result:
-                    raise RuntimeError(f"Native renderer failed for {product} at {daily['valid']}")
+        draw(receipt, Path(config["output"]))
     return receipt
+
+
+def draw(receipt: dict, output: Path, *, quiet: bool = False) -> None:
+    """One map of every index for every day of ``receipt``, in ``maps`` beside ``output``."""
+    from woof import rustwx
+    renderer = rustwx.find_renderer()
+    if renderer is None:
+        raise FileNotFoundError("rw_wrfbatch is required for fire-danger maps")
+    for daily in receipt["daily"]:
+        for product in receipt["products"]:
+            result = rustwx.run_cf_renderer(renderer, output, variable=product, quiet=quiet,
+                out_dir=output.parent / "maps", valid=daily["valid"],
+                receipt=output.parent / f"render-{product}-{daily['local_date']}.json")
+            if result:
+                raise RuntimeError(f"Native renderer failed for {product} at {daily['valid']}")
 
 
 def spinup(config_path: Path) -> dict:

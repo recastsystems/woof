@@ -53,7 +53,8 @@
         "volumetric_soil_moisture",
         "sea_surface_temperature",
         "sea_ice_fraction",
-        "snow_water_equivalent"
+        "snow_water_equivalent",
+        "snow_density"
       ],
       "clock": "source_cycle_analysis_broadcast: donor analysis at the AI initialization, frozen at every lead",
       "grid_alignment": "bilinear_mask_aware_nearest",
@@ -67,7 +68,7 @@
   "donor": {
     "id": "era5-arco",
     "mapping": "rw-wps-era5-arco-netcdf-donor.mapping.json",
-    "sha256": "fc6d7a02be6610e29b8f4da8c723c3ce32a55407a4fd70543ab81bf2c7034682",
+    "sha256": "0eb33d4f59f1ecc56a0413cf32510ec9511525ab12e6055bc62de59ef07ea687",
     "clock": "source_cycle_analysis_broadcast"
   }
 }

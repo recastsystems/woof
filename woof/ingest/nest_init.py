@@ -1148,9 +1148,9 @@ def _prepare_child_input_on_grid_uncached(
             "ERA5-direct child initialization requires terrain_opt != 0")
 
     static_catalog = _static_catalog(catalog)
+    from woof.static.orographic import child_static_options
     static_fields = build_static_for_domain(
-        grid, static_catalog, child_dc.grid_id,
-        **({"cfg": cfg} if getattr(cfg, "sf_lake_physics", 0) else {}))
+        grid, static_catalog, child_dc.grid_id, **child_static_options(cfg))
     source = _initial_snapshot(catalog, child_dc.start_time)
     has_invariant = "SOILGEO" in tuple(getattr(catalog, "inventory", ()))
     catalog_declaration = _catalog_source_declaration(catalog)
@@ -1256,6 +1256,13 @@ def _prepare_child_input_on_grid_uncached(
             surface_fallback_radius=surface_fallback_radius,
             backend=preprocess,
             target_name=f"domain {child_dc.grid_id}")
+        provider = getattr(catalog, "lake_ice_provider", None)
+        if provider is not None and provider.wants_analysis:
+            # As on the root (tools/hrrr_single_domain_benchmark.py).
+            from woof.ingest.lake_ice import freeze_start
+            horizontal, mapping_receipt["lake_ice"] = freeze_start(
+                horizontal, provider, grid=grid, lake=lake_mask,
+                dx_m=float(cfg.dx), where=f"domain {child_dc.grid_id}")
         skin = _host(horizontal.fields["SKINTEMP"])
         lake_skin_temperature = np.where(lake_mask, skin, np.nan)
         if water_statics is not None:
@@ -1268,6 +1275,10 @@ def _prepare_child_input_on_grid_uncached(
             horizontal = assemble_horizontal_water_temperature(
                 horizontal, water_statics,
                 workers=host_step_workers(preprocess))
+            from woof.ingest import ice_share
+            horizontal = ice_share.given(
+                horizontal, grid, cfg, source=ice_share.HRRR_NATIVE, lake=lake_mask, land=water_statics.land,
+                policy=water_statics.policy, receipt=soil_mapping_report)
         mapping_receipt.update({
             "source_adapter": "hrrr-native-state-v1",
             "surface_fallback_radius_cells": surface_fallback_radius,
@@ -1285,14 +1296,18 @@ def _prepare_child_input_on_grid_uncached(
         # Masked-field target cells classify by the child's static LANDMASK,
         # matching metgrid's model-landmask processing.
         child_landmask = static_fields.get("LANDMASK")
+        # The child's own terrain, so a nest resolves the snow line its
+        # root could not.
+        from woof.ingest.snow_placement import SnowStatics
         snow_statics = None
         if getattr(source, "snow_placement", None) is not None:
-            # The child's own terrain, so a nest resolves the snow line its
-            # root could not.
-            from woof.ingest.snow_placement import SnowStatics
             snow_statics = SnowStatics.for_route(
                 terrain=static_fields["HGT_M"], lu_index=static_fields["LU_INDEX"],
                 landuse_attrs=landuse_attrs)
+        elif "SNOW_EC" in getattr(source, "fields", ()):
+            snow_statics = SnowStatics.for_era5(
+                policy=water_temperature_policy, terrain=static_fields["HGT_M"],
+                lu_index=static_fields["LU_INDEX"], landuse_attrs=landuse_attrs)
         horizontal = interpolate_era5_to_lambert(
             source, grid,
             source_orography_catalog=(catalog if has_invariant else None),
@@ -1308,6 +1323,11 @@ def _prepare_child_input_on_grid_uncached(
                 else None),
             backend=preprocess)
         mapping_receipt["source_adapter"] = "regular-grid-native-state-v1"
+        if water_statics is not None:
+            from woof.ingest import ice_share
+            horizontal = ice_share.given(
+                horizontal, grid, cfg, source=getattr(horizontal, "soil_source", None), lake=lake_mask,
+                land=water_statics.land, policy=water_statics.policy, receipt=mapping_receipt)
         provider = getattr(catalog, "lake_ice_provider", None)
         if provider is not None and getattr(provider, "wants_analysis", False):
             # Observed lake ice on the child's own grid: SEAICE (and XICE)
@@ -1322,7 +1342,8 @@ def _prepare_child_input_on_grid_uncached(
                 horizontal.fields, horizontal.fields["SKINTEMP"],
                 lat=child_lat, lon=child_lon, lake_mask=lake_mask,
                 dx_m=float(cfg.dx), where=f"domain {child_dc.grid_id}",
-                skin_name="SKINTEMP")
+                skin_name="SKINTEMP",
+                skin_from_air=getattr(horizontal, "skin_from_air", None))
             horizontal = _replace(horizontal, fields=fields)
             mapping_receipt["lake_ice"] = lake_ice_receipt
     return PreparedChildInput(
@@ -1536,6 +1557,7 @@ def finalize_prepared_child(
         fractional_seaice=_ruc_fractional_seaice(cfg),
         seaice_threshold=_seaice_threshold_of(cfg),
         num_soil_layers=soil_layer_count(cfg),
+        flag_sm_adj=int(getattr(cfg, "flag_sm_adj", 0)),
         soil_type=child_soil_type,
         deep_soil_temperature=static_fields["TMN"],
         lake_mask=(prepared.lake_mask
@@ -1547,6 +1569,7 @@ def finalize_prepared_child(
         # router builds (woof/ingest/soil.py: island_soil_columns).
         soil_no_source_land=getattr(
             horizontal, "soil_no_source_land", None),
+        soil_source=getattr(horizontal, "soil_source", None),
         terrain=(static_fields["HGT_M"]
                  if child_orography is not None else None),
         source_orography=child_orography,

@@ -184,7 +184,7 @@ def test_importing_the_forecast_and_hillclimb_loads_no_derivative_module():
         "    'woof.hex.ad.gfs_v17_forecast_start'))\n"
         "print(','.join(bad))\n")
     env = {k: v for k, v in __import__("os").environ.items()}
-    env["PYTHONPATH"] = str(Path(woof.hex.__file__).resolve().parents[1])
+    env["PYTHONPATH"] = str(Path(woof.hex.__file__).resolve().parents[2])
     env["CUDA_VISIBLE_DEVICES"] = ""
     out = subprocess.run([_sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=300)
     assert out.returncode == 0, out.stderr[-2000:]

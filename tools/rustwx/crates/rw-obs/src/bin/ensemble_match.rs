@@ -499,13 +499,14 @@ fn bilinear(values: &[f64], nx: usize, ny: usize, x: f64, y: f64) -> Result<f64>
         + values[j1 * nx + i1] * tx * ty)
 }
 fn rain_total(file: &WrfFile) -> Result<Vec<f64>> {
-    if file.global_attr_f64("BUCKET_MM").unwrap_or(-1.0) > 0.0 {
-        return Err(err(
-            "bucketed rainfall requires the bucket counters and is not supported by this matcher",
-        ));
-    }
-    let nc = field(file, "RAINNC")?;
-    let c = field(file, "RAINC")?;
+    // Rain the run emptied into its bucket counters is part of its total.
+    let whole = |name: &str| -> Result<Vec<f64>> {
+        let mut values = field(file, name)?;
+        rustwx_calc::buckets::refill_from(file, name, 0, &mut values).map_err(err)?;
+        Ok(values)
+    };
+    let nc = whole("RAINNC")?;
+    let c = whole("RAINC")?;
     let values = nc.iter().zip(c).map(|(a, b)| a + b).collect::<Vec<_>>();
     if values.iter().any(|x| !x.is_finite() || *x < 0.0) {
         return Err(err("forecast precipitation total is negative or nonfinite"));

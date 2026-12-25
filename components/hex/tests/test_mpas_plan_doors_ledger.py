@@ -137,7 +137,10 @@ def test_the_global_plan_card_estimate_on_the_mpas_suite_route_is_the_ledger(mon
     cells, expected = GLOBES[mesh]
     _host(monkeypatch)
     estimate = global_door.card_estimate(cells, None, suite="mesoscale_reference", levels=55)
-    assert estimate["selected_cards"] == estimate["mpas"]["cards_needed"] == expected
+    # The fewest cards that hold it are what the ledger says; the run takes the eight that pay for themselves
+    # (at least 65,536 columns each, woof.hex.card_choice), and the plan names them for the forecast door.
+    assert estimate["mpas"]["cards_needed"] == expected
+    assert estimate["selected_cards"] == 8 and estimate["devices"] == "0,1,2,3,4,5,6,7"
     assert estimate["card_free_mib"] == [EMPTY_FREE_MIB] * 8
     rows = {row["cards"]: row for row in estimate["mpas"]["by_cards"]}
     assert not rows[expected - 1]["fits"] and rows[expected]["fits"]
@@ -145,9 +148,9 @@ def test_the_global_plan_card_estimate_on_the_mpas_suite_route_is_the_ledger(mon
     assert global_door.card_estimate(cells, None)["row"] == "large-capacity-memory"
 
 
-def test_the_global_plan_of_the_15km_row_says_four_cards_and_leases_the_ledger(tmp_path, monkeypatch):
-    """``woof hex global --row global-15km --stage plan`` on a host of eight empty 96 GB cards: 4 cards (the
-    hex default suite on the MPAS route), and a lease of the largest rank's comfortable size."""
+def test_the_global_plan_of_the_15km_row_takes_the_cards_and_leases_the_ledger(tmp_path, monkeypatch):
+    """``woof hex global --row global-15km --stage plan`` on a host of eight empty 96 GB cards: four hold the hex
+    default suite on the MPAS route, eight step it faster, and the lease is the largest rank's comfortable size."""
     from woof.hex.cli import build_parser
 
     _host(monkeypatch)
@@ -163,9 +166,11 @@ def test_the_global_plan_of_the_15km_row_says_four_cards_and_leases_the_ledger(t
     monkeypatch.setattr(global_door, "global_default_suite", lambda *a, **k: None)
     value = global_door.plan(parse())
     suite = value["physics"]["suite"]
-    assert value["cards"]["selected_cards"] == 4
+    assert value["cards"]["mpas"]["cards_needed"] == 4 and value["cards"]["selected_cards"] == 8
+    argv = value["commands"]["forecast"]
+    assert argv[argv.index("--samehost-devices") + 1] == "0,1,2,3,4,5,6,7"
     lease = value["cards"]["lease"]
-    shape = ledger.largest_rank(2_621_442, 4)
+    shape = ledger.largest_rank(2_621_442, 8)
     priced = ledger.rank_ledger(shape["local_cells"], 55, suite=suite, owned_cells=shape["owned_cells"])
     assert lease["vram_mib_per_card"] == math.ceil(priced["comfortable_bytes"] / MIB)
     assert lease["required_mib_per_card"] == math.ceil(priced["required_bytes"] / MIB)

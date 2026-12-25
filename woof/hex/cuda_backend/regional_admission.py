@@ -895,8 +895,47 @@ class RegionalContract:
 #: host code only, no kernel text, launch or option moved, and on CuPy 14.2 every identity and request row is
 #: byte for byte as before. The former source set was
 #: 128cdde26f89795daee097b687aefda841aee06a435a62ca686583bf7669f242. Re-derived by tools/repin_source_tables.py.
+#: (54) 2026-12-20 (hex 0.7.15, the packs on CuPy 14.3): cuda_backend/aot.py, the only changed member since (53). A
+#: prebuilt pack is matched by its NVRTC build and CuPy's compile switches, not by CuPy's release; under a CuPy whose
+#: headers are not the pack's, a row whose source reaches one of them is served only where the wheel's table names its
+#: image as running the same code (data/pack-cupy-headers.v1.json). Host code only, no kernel text, launch or option
+#: moved, and under the CuPy a pack was built with every lookup is as before. The former source set was
+#: aa04193b97773cfd7c3ed58404810a9afd5dd97b11155443caa3a882857bd9ec. Re-derived by tools/repin_source_tables.py.
+#: (55) 2026-12-21 (hex 0.7.15, the freeze recording): cuda_backend/aot.py, the only changed member since (54). The
+#: compile recorder (WOOF_HEX_AOT_RECORD) adds each process's requests to the record file under a lock instead of
+#: replacing it, so a run of several processes keeps every one. Host code only, run only when that variable is set; no
+#: kernel text, launch or option moved. The former source set was
+#: 57482d55e23e73caf2f648eea9c6efd7e6e56b0a99eb3c09a227720f2e793ce9. Re-derived by tools/repin_source_tables.py.
+#: (56) 2026-12-21 (hex 0.7.15, the packs on CuPy 14.3): cuda_backend/aot.py, the only changed member since (55). The
+#: wheel's table of proven images is read for the compiler that made the pack: a kernel whose image changed with CuPy's
+#: headers under one CUDA major alone is served from the other's pack. Host code only, no kernel text, launch or option
+#: moved. The former source set was
+#: 9d1089190457416f802070fbd4bc628525538b486c3c3ff7fed905713d74fd58. Re-derived by tools/repin_source_tables.py.
+#: (57) 2026-12-22 (hex 0.7.15, the sponge correction): cuda_upper_damping_v841.py, the only changed member since (56).
+#: The eddy form of the upper sponge (EddyZonalBands, an option that refuses any mesh but a global one) reads the zonal
+#: mean at each edge's own latitude. A limited area never builds it; no kernel text, launch or argument of this set
+#: moved. The former source set was
+#: ea97613b76ff55323a176e50b7a4fe6fa9363f52e86d36d6d69aeb9e1e569ca5. Re-derived by tools/repin_source_tables.py.
+#: (58) 2026-12-22 (hex 0.7.15, the pack and the stores by the text compiled): cuda_backend/aot.py and
+#: cuda_backend/runtime.py, the only changed members since (57). The kernel pack is asked for the text woof compiles, the
+#: compile evidence names that text, and finished images on disk are named by it. Host code only: no kernel text, launch or
+#: option of this set moved, and woof rewrites none of its units, so each is looked up by the text it was looked up by
+#: before. The former source set was
+#: 21d77725fba8792272edf3038974fee44483df194aed04e777dc361e904eed4a. Re-derived by tools/repin_source_tables.py.
+#: (59) 2026-12-23 (LT1, and a region's water moved in parts): cuda_transport_v841.py and cuda_regional_forecast_v841.py,
+#: the only changed members since (58). This one IS a change of the arithmetic of a default
+#: region: the limited step of water, cloud and rain writes the nudged rings 1 to 5 and not 1 to 2 (woof.hex.limited_rings),
+#: and where the flow asks for more than one part of the transport step a region now takes them as a globe does
+#: (woof.hex.scalar_substep). An exact run and strict numerics hand the kernels the native ring and one part: the launches,
+#: arguments and words of the mint. The former source set was
+#: b5353c2d1d61d8b03e7213f42a5c0617fb8f9a198faf1b4632594ccd42b8631a. Re-derived by tools/repin_source_tables.py.
+#: (60) 2026-12-24 (LT1, the pull at the edge): cuda_regional_v841.py and cuda_regional_forecast_v841.py. One kernel more,
+#: regional_bdy_adjust_scalars_held_v841: the pull toward the boundary file takes from a cell no more of a species than the
+#: cell holds. A default region launches it in place of regional_bdy_adjust_scalars_compute_v841, whose text and arguments
+#: are unchanged and which an exact run, strict numerics and a recording launch as before. The former source set was
+#: 1c48d25133d130b59589d51c88608dd1874037470b9543947f970720ba74c32e. Re-derived by tools/repin_source_tables.py.
 MINTED_KERNEL_SET_SHA256 = (
-    "fdfc47f087c4bccf98aacbb8c96f2bea638f61a30e5913fc3373462e95ba315b"
+    "795c4a2234f60937900b66225ccbd15dacba1f0130c904cf0c7cbb6bac3de330"
 )
 
 _DRY_MINT_CAVEAT = (

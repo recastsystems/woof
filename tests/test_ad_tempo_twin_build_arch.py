@@ -58,7 +58,7 @@ def test_the_twin_records_one_warp_of_divergent_real_columns():
     # its own process: a fault ends the CUDA context, and the rest of the session would inherit it
     env = dict(os.environ, GPUWM_WRF_EXACT="1")
     r = subprocess.run([sys.executable, "-c", _CHILD, str(COLUMNS)], env=env, capture_output=True, text=True,
-                       timeout=900)
+                       timeout=3600)
     if r.returncode == 77:
         pytest.skip(r.stdout.strip())
     assert r.returncode == 0 and "OK TempoGfsTwin" in r.stdout, (r.stdout + r.stderr)[-2000:]

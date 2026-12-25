@@ -47,6 +47,11 @@ rm -rf "$OUT/work"
 # 2. the record bridge (the tree writes its own bridge source; built as a cdylib)
 (cd "$HEX_TREE" && PYTHONPATH="src:tests" "$PY" tests/rrfs_driver_dump_replay.py --prepare "$OUT/record-bridge") > "$OUT/receipts/bridge-prepare.log" 2>&1
 nice -n 10 make -C "$OUT/record-bridge" > "$OUT/receipts/bridge-build.log" 2>&1
+# 2b. the fork's driver arithmetic (selector control, tendency coupling, number carriers) and its alarm clock and reset
+for part in numeric alarm; do
+  RRFS_MPAS_REF=$RRFS_MPAS_SOURCE JOBS=${JOBS:-3} "$PY" "$HERE/physics/${part}_rrfs.py" "$OUT/driver-$part" \
+    > "$OUT/receipts/driver-$part-build.log" 2>&1
+done
 # 3. the column-parallel validate base (published woof hex 0.4.9, by sha256)
 VB=$OUT/work-vb; mkdir -p "$VB" "$OUT/validate-base"
 WHEEL=$(pin validate_base wheel)
@@ -69,6 +74,8 @@ export RRFS_DAMPING_ORACLE=$_hx11_rrfs/damping-oracle/oracle.so
 export RRFS_DEFORMATION_ORACLE=$_hx11_rrfs/deformation-oracle/oracle.so
 export RRFS_CONNECTIVITY_ORACLE=$_hx11_rrfs/connectivity-oracle/oracle.so
 export RRFS_DRIVER_RECORD_LIBRARY=$_hx11_rrfs/record-bridge/bridge.so
+export RRFS_PHYSICS_REFERENCE_DIR=$_hx11_rrfs/driver-numeric
+export RRFS_ALARM_REFERENCE_DIR=$_hx11_rrfs/driver-alarm
 export RRFS_VALIDATE_BASE_SRC=$_hx11_rrfs/validate-base
 # The fork dycore's Rust bridges come bundled in the wheel under test (woof/hex/libexec). tests/conftest.py puts the
 # tree's src first, where libexec does not exist, so name them from the venv run.sh is running (VENV).
@@ -86,6 +93,8 @@ sub = subprocess.run(["git", "-C", ref, "submodule", "status", "--recursive"], c
 src = "src/core_atmosphere/dynamics/mpas_atm_time_integration.F"
 outs = {f"{m}-oracle/{n}": sha(out / f"{m}-oracle" / n) for m in mods for n in ("oracle.f90", "oracle.so")}
 outs.update({f"record-bridge/{n}": sha(out / "record-bridge" / n) for n in ("bridge.rs", "bridge.so")})
+outs.update({n: sha(out / n) for n in ("driver-numeric/librrfs.so", "driver-numeric/libnumbers.so",
+                                        "driver-alarm/libclock.so", "driver-alarm/libreset.so")})
 outs.update({f"validate-base/{p.name}": sha(p) for p in sorted((out / "validate-base").glob("*.py"))})
 rec = {"schema": "hx11.referee/v1", "family": "rrfs", "fork_commit": pin,
        "physics_noahmp_on_disk": (pathlib.Path(ref) / "src/core_atmosphere/physics/physics_noahmp").exists(),

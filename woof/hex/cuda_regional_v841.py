@@ -544,6 +544,108 @@ extern "C" __global__ void regional_bdy_adjust_scalars_compute_v841(
     }
 }
 
+/* LT1 (hexcore.limited_rings), the default run's form of the kernel above: what the filter term takes out of a cell for
+   its neighbours is held to what the cell has.  The term evens out scalars - driving between neighbours, so a dry cell
+   beside a cell where the boundary file has more cloud than the model was asked for cloud it did not hold, went below
+   zero and was set back to zero.  The part (0 to 1) of its outflow such a cell can give is the part its neighbours get.
+   A cell that can give all of it, and a neighbour outside the relaxation zone, give the words of the kernel above. */
+static __device__ __forceinline__ float regional_pull_part(
+    const int t, const int k, const int cell, const int nlev, const int ncells,
+    const int max_edges, const float ten_dt, const float dt_rk,
+    const float relax_zone, const int *bdy_mask_cell,
+    const float *mesh_scaling_cell, const int *n_edges_on_cell,
+    const int *edges_on_cell, const int *cells_on_edge,
+    const float *edge_sign_on_cell, const float *dv_edge,
+    const float *inv_dc_edge, const float *scalars_new,
+    const float *scalars_driving)
+{
+    const int ring = bdy_mask_cell[cell];
+    if (ring < 2 || ring > REGIONAL_N_RELAX_ZONE) return 1.0f;
+    const float filter_coef = mpas_div(
+        mpas_div(mpas_mul(dt_rk, mpas_sub((float)ring, 1.0f)), relax_zone),
+        mpas_mul(ten_dt, mesh_scaling_cell[cell]));
+    const int i = RQ3(t, k, cell, nlev, ncells);
+    float given = 0.0f;
+    for (int s = 0; s < n_edges_on_cell[cell]; ++s) {
+        const int edge = edges_on_cell[RCES(cell, s, max_edges)];
+        const float sign = mpas_mul(edge_sign_on_cell[RCES(cell, s, max_edges)], dv_edge[edge]);
+        const int i1 = RQ3(t, k, cells_on_edge[2 * edge], nlev, ncells);
+        const int i2 = RQ3(t, k, cells_on_edge[2 * edge + 1], nlev, ncells);
+        const float flux = mpas_mul(mpas_mul(mpas_mul(sign, inv_dc_edge[edge]), filter_coef), mpas_sub(
+            mpas_sub(scalars_new[i2], scalars_driving[i2]),
+            mpas_sub(scalars_new[i1], scalars_driving[i1])));
+        if (flux < 0.0f) given = mpas_sub(given, flux);
+    }
+    const float excess = mpas_sub(scalars_new[i], scalars_driving[i]);
+    float have = scalars_new[i];
+    if (excess > 0.0f) have = mpas_sub(have, mpas_mul(mpas_div(filter_coef, relax_zone), excess));
+    if (given <= have || given <= 0.0f) return 1.0f;
+    return have > 0.0f ? mpas_div(have, given) : 0.0f;
+}
+
+extern "C" __global__ void regional_bdy_adjust_scalars_held_v841(
+    const int ntracers, const int nlev, const int ncells, const int nedges,
+    const int max_edges, const int nrelax, const int nspec,
+    const float ten_dt, const float dt_rk, const float relax_zone,
+    const int *relax_cells, const int *spec_cells, const int *bdy_mask_cell,
+    const float *mesh_scaling_cell, const int *n_edges_on_cell,
+    const int *edges_on_cell, const int *cells_on_edge,
+    const float *edge_sign_on_cell, const float *dv_edge,
+    const float *inv_dc_edge, const float *scalars_new,
+    const float *scalars_driving, float *updates)
+{
+    const int nowners = nrelax + nspec;
+    REGIONAL_ELEMENT_LOOP(ntracers * nlev * nowners) {
+        const int slot = element % nowners;
+        const int rest = element / nowners;
+        const int k = rest % nlev;
+        const int t = rest / nlev;
+        if (slot < nrelax) {
+            const int cell = relax_cells[slot];
+            const float mask = (float)bdy_mask_cell[cell];
+            const float filter_coef = mpas_div(
+                mpas_div(mpas_mul(dt_rk, mpas_sub(mask, 1.0f)),
+                         relax_zone),
+                mpas_mul(ten_dt, mesh_scaling_cell[cell]));
+            const float rayleigh_coef = mpas_div(filter_coef, relax_zone);
+            const int count = n_edges_on_cell[cell];
+            const int i = RQ3(t, k, cell, nlev, ncells);
+            const float own_part = regional_pull_part(t, k, cell, nlev, ncells, max_edges, ten_dt, dt_rk, relax_zone,
+                bdy_mask_cell, mesh_scaling_cell, n_edges_on_cell, edges_on_cell, cells_on_edge, edge_sign_on_cell,
+                dv_edge, inv_dc_edge, scalars_new, scalars_driving);
+            float column = scalars_new[i];
+            for (int s = 0; s < count; ++s) {
+                const int edge = edges_on_cell[RCES(cell, s, max_edges)];
+                float edge_sign = mpas_mul(
+                    edge_sign_on_cell[RCES(cell, s, max_edges)],
+                    dv_edge[edge]);
+                edge_sign = mpas_mul(edge_sign, inv_dc_edge[edge]);
+                edge_sign = mpas_mul(edge_sign, filter_coef);
+                const int cell1 = cells_on_edge[2 * edge];
+                const int cell2 = cells_on_edge[2 * edge + 1];
+                const int i1 = RQ3(t, k, cell1, nlev, ncells);
+                const int i2 = RQ3(t, k, cell2, nlev, ncells);
+                const float flux = mpas_mul(edge_sign, mpas_sub(
+                    mpas_sub(scalars_new[i2], scalars_driving[i2]),
+                    mpas_sub(scalars_new[i1], scalars_driving[i1])));
+                float part = own_part;
+                if (flux > 0.0f)
+                    part = regional_pull_part(t, k, cell1 == cell ? cell2 : cell1, nlev, ncells, max_edges, ten_dt, dt_rk,
+                        relax_zone, bdy_mask_cell, mesh_scaling_cell, n_edges_on_cell, edges_on_cell, cells_on_edge,
+                        edge_sign_on_cell, dv_edge, inv_dc_edge, scalars_new, scalars_driving);
+                column = mpas_add(column, part < 1.0f ? mpas_mul(part, flux) : flux);
+            }
+            column = mpas_sub(column, mpas_mul(rayleigh_coef,
+                mpas_sub(scalars_new[i], scalars_driving[i])));
+            updates[i] = column;
+        } else {
+            const int cell = spec_cells[slot - nrelax];
+            const int i = RQ3(t, k, cell, nlev, ncells);
+            updates[i] = scalars_driving[i];
+        }
+    }
+}
+
 /* Phase two, F:8399-8412: the copy-back admits every cell with
    bdyMaskCell > 1 -- ring 1 is never nudged. */
 extern "C" __global__ void regional_bdy_adjust_scalars_copyback_v841(
@@ -1635,6 +1737,7 @@ REGIONAL_KERNELS: tuple[str, ...] = (
     "regional_zero_speczone_w_v841",
     "regional_reset_speczone_values_v841",
     "regional_bdy_adjust_scalars_compute_v841",
+    "regional_bdy_adjust_scalars_held_v841",
     "regional_bdy_adjust_scalars_copyback_v841",
     "regional_bdy_set_scalars_v841",
     "regional_clamp_negative_scalars_v841",

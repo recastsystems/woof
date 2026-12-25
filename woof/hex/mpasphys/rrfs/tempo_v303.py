@@ -14,6 +14,7 @@ from __future__ import annotations
 from woof.hex import physics_training_smooth as _smooth
 from woof.hex import numerics as _hex_numerics
 from functools import lru_cache
+import re
 import numpy as np
 SCHEME = "mp_tempo"
 BACKEND = "hex-cuda"
@@ -1951,11 +1952,11 @@ TEMPO_HDN inline int find_melting_level(const TempoParams& P, int nz, const floa
   if (found > 0) k_melt = imax(found + 1, k_melt);
   TEMPO_SYNC();
 #else
-  for (int k = nz - 1; k >= 1; --k) {
-    if ((temp[k] > PS(t0)) && l_qr[k] && (l_qs[k + 1] || l_qg[k + 1])) {
-      k_melt = imax(k + 1, k_melt);
-      break;
-    }
+  bool found = false;   // one way out: a break here parts the columns of a group (hexcore/mpasphys/one_way_out.py)
+  for (int k = nz - 1; k >= 1 && !found; --k) {
+    found = (temp[k] > PS(t0)) && l_qr[k] &&
+            (l_qs[k + 1] || l_qg[k + 1]);
+    if (found) k_melt = imax(k + 1, k_melt);
   }
 #endif
   return k_melt;
@@ -4217,17 +4218,18 @@ def _column_source(numerics: str | None = None, corrections=()) -> str:
     (tempo_fastsed_v303.fast_sed_source, warp shape), narrows TEMPO's own binary64 arithmetic to binary32
     (tempo_fastdp_v303.fast_dp_source), removes every remaining binary64 (tempo_allfloat_v303.all_float_source:
     binary32 blob, constant-bank parameters, binary32 intrinsics; in place of tempo_fastmath_v303.fast_source),
-    then treats graupel traces below 1e-9 kg/kg as absent (tempo_tinymass_v303.tiny_mass_source).
+    then, where WOOF_HEX_TEMPO_TINY_MASS names it, takes a coarser test for traces (tempo_tinymass_v303).
+    Products with the time step keep TEMPO's own rounding (tempo_fastdp_v303.rounded_step_source).
     ``corrections``: correct mode's TEMPO fork ids (corrected_sources); empty is the exact column."""
     column = corrected_sources(corrections)[0]
     if not _fast(numerics):
         return column
-    from woof.hex.mpasphys.rrfs.tempo_fastdp_v303 import fast_dp_source
+    from woof.hex.mpasphys.rrfs.tempo_fastdp_v303 import fast_dp_source, rounded_step_source
     from woof.hex.mpasphys.rrfs.tempo_allfloat_v303 import all_float_source
     from woof.hex.mpasphys.rrfs.tempo_fastsed_v303 import fast_sed_source
     from woof.hex.mpasphys.rrfs.tempo_tinymass_v303 import tiny_mass_source
     from woof.hex.mpasphys.rrfs import tempo_math as _tempo_math
-    fast_col = tiny_mass_source(all_float_source(fast_dp_source(fast_sed_source(column))))
+    fast_col = rounded_step_source(tiny_mass_source(all_float_source(fast_dp_source(fast_sed_source(column)))))
     if _tempo_math.mixed_selected():
         fast_col = _tempo_math.apply_mixed_guardrails(fast_col)
     return fast_col
@@ -4250,7 +4252,8 @@ def _mpas_source(numerics: str | None = None, corrections=()) -> str:
     if not _fast(numerics):
         return source
     from woof.hex.mpasphys.rrfs.tempo_allfloat_v303 import all_float_mpas
-    return all_float_mpas(source)
+    from woof.hex.mpasphys.binary32_source import cold_saturation
+    return cold_saturation(all_float_mpas(source))
 
 
 @lru_cache(maxsize=None)
@@ -4450,6 +4453,13 @@ def _order_work(device: int, cells: int):
             _ORDER_WORK[key] = (cp.zeros(cells, dtype=cp.uint32), cp.empty(cells, dtype=cp.int32),
                                 cp.empty(128, dtype=cp.uint32))
         return _ORDER_WORK[key]
+
+
+def _borrowed_warp_work(lease, nz: int, warps: int, sizes):
+    """:func:`_warp_work`'s three arrays from the block the schemes of a default run share (woof.hex.physics_block)."""
+    work_bytes, state_bytes, _ = sizes
+    return (lease.array((warps * state_bytes,), np.uint8), lease.array((warps * work_bytes,), np.uint8),
+            lease.array((warps * nz * 2,), np.float32))
 
 
 def _warp_work(device: int, nz: int, warps: int, sizes):
@@ -5087,6 +5097,65 @@ def _session_tables(native,flags,cp):
     return tables
 
 
+#: The arrays of qr_acr_qs_data_tempo_v3 in the order TEMPO writes them (module_mp_tempo_driver.F90
+#: read_table_qr_acr_qs): big-endian binary64, first index fastest, no record marks.
+RAIN_SNOW_TABLES = ("tcs_racs1","tmr_racs1","tcs_racs2","tmr_racs2","tcr_sacr1","tms_sacr1","tcr_sacr2","tms_sacr2",
+                    "tnr_racs1","tnr_racs2","tnr_sacr1","tnr_sacr2")
+_SNOW_TABLE = {}
+
+
+def corrected_snow_table():
+    """The rain-snow collection table built with TP5's snow moments, or None where it cannot be had.
+
+    NCAR/TEMPO's own (release v3.3.0, the release that carries ace0eae); woof pins its size and SHA-256 and keeps
+    it beside its other TEMPO tables (woof.tempo_assets.corrected_snow_tables). None also under
+    WOOF_TEMPO_SNOW_MOMENTS=upstream. The moments and this table are one correction: without it TP5 is left out,
+    as woof does, so a run never puts the one with the other's table.
+    """
+    import os
+    from pathlib import Path
+    key=(os.environ.get("WOOF_TEMPO_SNOW_MOMENTS",""),os.environ.get("WOOF_TEMPO_TABLE_ROOT",""))
+    if key not in _SNOW_TABLE:
+        found=None
+        try:
+            from woof import tempo_assets
+            from ...table_store import ensure_tempo_tables
+            folder=tempo_assets.corrected_snow_tables(ensure_tempo_tables())
+            found=None if folder is None else Path(folder)/tempo_assets.TEMPO_SNOW_MOMENTS_ASSET.filename
+        except (ImportError,AttributeError,OSError,RuntimeError,ValueError) as reason:
+            import sys
+            print(f"woof hex: TEMPO's rain-snow table for the corrected snow moments is not here ({str(reason)[:300]}): "
+                  "this run keeps TEMPO's released snow moments, with the table made for them",file=sys.stderr,flush=True)
+        _SNOW_TABLE[key]=found
+    return _SNOW_TABLE[key]
+
+
+def live_corrections(ids):
+    """The run's fork corrections, without TP5 where its rain-snow table cannot be had, and the named experiments of TEMPO the
+    run asked for (trials; v3.2.5 has their text)."""
+    from .trials import TRIALS
+    asked=tuple(sorted({row[0] for row in TRIALS.values() if row[1]=="microphysics"}&set(ids or ())))
+    ids=_corrections_key(ids)
+    return (tuple(i for i in ids if i!="TP5") if "TP5" in ids and corrected_snow_table() is None else ids)+asked
+
+
+def lay_rain_snow_table(tables,path,cp):
+    """Put the rain-snow arrays of ``path`` in the device table blob, in its own kind."""
+    import math
+    count=math.prod(dict(TABLE_LAYOUT)[RAIN_SNOW_TABLES[0]])
+    words=np.fromfile(path,dtype=">f8")
+    if words.size!=count*len(RAIN_SNOW_TABLES):
+        raise ValueError(f"TEMPO rain-snow table has another extent: {path}")
+    offset=0;starts={}
+    for name,shape in TABLE_LAYOUT:
+        starts[name]=offset;offset+=math.prod(shape)
+    for index,name in enumerate(RAIN_SNOW_TABLES):
+        piece=cp.asarray(words[index*count:(index+1)*count].astype("<f8"))
+        tables[starts[name]:starts[name]+count]=piece if tables.dtype==cp.float64 else fast_tables(piece)
+    cp.cuda.get_current_stream().synchronize()
+    return tables
+
+
 def _hourly_switch(value):
     """The do_diag_dbz switch as launch_mpas takes it: the device int32 word stays on the device (tempo_radar reads
     it), anything else is a host value.  RRFS MPAS-Model-rrfs/src/core_atmosphere/physics/mpas_atmphys_driver_microphysics.F:553-559."""
@@ -5100,7 +5169,7 @@ def run_slot(call):
     p=call.pools["tempo_v303"]
     # Correct mode: the TEMPO fork corrections the run applies (fork_corrections); exact mode passes none.
     # Each TEMPO generation takes its own ids from this set (this module's CORRECTIONS, tempo_v325's).
-    p["corrections"]=_corrections_key(getattr(call,"corrections",()))
+    p["corrections"]=live_corrections(getattr(call,"corrections",()))
     try:
         flags=tuple(bool(call.options[n]) for n in CONFIG_ARGUMENTS)
         launch=launch_mpas
@@ -5118,6 +5187,23 @@ def run_slot(call):
         raise
     _finish_native_workspace(p,commit=True)
     return result
+
+
+def _pbl_carriers(provider,resource,shape):
+    """MYNN's subgrid cloud water and fraction for TEMPO's subgrid radii, or zeros when the boundary layer makes none.
+
+    qc_bl and cldfrac_bl are MYNN's (Registry.xml packages bl_mynn_in;bl_mynnedmf_in). Under YSU or MYJ the fork does
+    not allocate them and no boundary-layer cloud exists, so the subgrid term adds no water (module_mp_tempo_ml.F90:
+    qc_bl > 1e-9 and a positive fraction) and the radii come from the resolved cloud alone, as a MYNN column with
+    no subgrid cloud gives them. THE BREAKAGE THIS PREVENTS: hrrrv5 with config_pbl_scheme=bl_ysu stopped at its
+    first TEMPO call (KeyError diag_physics.qc_bl, 21 Dec 2026)."""
+    try:
+        qc_bl,fraction=provider["diag_physics"]["qc_bl"],provider["diag_physics"]["cldfrac_bl"]
+    except KeyError:
+        if "no_pbl_cloud" not in resource:
+            resource["no_pbl_cloud"]=provider.cp.zeros((2,*shape),dtype=provider.cp.float32)
+        return resource["no_pbl_cloud"]
+    return provider.cp.stack((qc_bl,fraction))
 
 
 def _allocated(native,name):
@@ -5234,14 +5320,9 @@ def first_call_column_here(provider):
     return int(ids[0]) == 1
 
 
-def _bind_native_views(provider,call):
-    """Pool binder; RRFS MPAS-Model-rrfs/src/core_atmosphere/physics/mpas_atmphys_interface.F:699-1110,1195-1616.
-
-    The session supplies native initialized, Rust-packed ``tempo_v303_resources``.
-    All persistent module and pool storage stays owned by the forecast session.
-    """
-    if provider.level!=2:raise ValueError("MPAS microphysics updates state time level 2")
-    resource=provider.tempo_v303_resources;flags=tuple(bool(call.options[n]) for n in CONFIG_ARGUMENTS)
+def session_tables(provider,resource,flags,corrections=()):
+    """Build the run's TEMPO table blob once, in the words this numerics mode reads, into ``resource["tables"]``."""
+    snow_table=corrected_snow_table() if "TP5" in live_corrections(corrections) else None
     if resource["tables"] is None:
         # One blob per card for the same-host ranks on it (threads share the array, rank processes its device
         # memory): the blob is const in every TEMPO kernel and its bytes are fixed by the native build, the live
@@ -5255,15 +5336,30 @@ def _bind_native_views(provider,call):
             tables=_session_tables(provider.native,flags,cp)
             if fast and tables.dtype!=cp.float32:
                 tables=fast_tables(tables);cp.cuda.get_current_stream().synchronize()
-            return tables
-        key=("tempo_v303.session_tables",flags,fast,json.dumps(provider.native.build,sort_keys=True,default=str))
+            return tables if snow_table is None else lay_rain_snow_table(tables,snow_table,cp)
+        key=("tempo_v303.session_tables",flags,fast,str(snow_table or ""),json.dumps(provider.native.build,sort_keys=True,default=str))
         resource["tables"]=shared_readonly(key,build,cp=cp)
-        resource["flags"]=flags
+        resource["flags"]=flags;resource["rain_snow_table"]=str(snow_table or "")
+    elif resource.setdefault("rain_snow_table","")!=str(snow_table or ""):
+        # A packed blob holds the pinned build's table; TP5's goes over it once.
+        resource["tables"]=lay_rain_snow_table(resource["tables"].copy(),snow_table,provider.cp)
+        resource["rain_snow_table"]=str(snow_table)
     if tuple(map(bool,resource["flags"]))!=flags:
         raise ValueError("native initialized TEMPO parameters differ from the live flags")
     # Fast numerics: the binary32 blob, converted once for the run; it replaces the binary64 one (half the VRAM).
     if _fast() and resource["tables"].dtype!=provider.cp.float32:
         resource["tables"]=fast_tables(resource["tables"])
+
+
+def _bind_native_views(provider,call):
+    """Pool binder; RRFS MPAS-Model-rrfs/src/core_atmosphere/physics/mpas_atmphys_interface.F:699-1110,1195-1616.
+
+    The session supplies native initialized, Rust-packed ``tempo_v303_resources``.
+    All persistent module and pool storage stays owned by the forecast session.
+    """
+    if provider.level!=2:raise ValueError("MPAS microphysics updates state time level 2")
+    resource=provider.tempo_v303_resources;flags=tuple(bool(call.options[n]) for n in CONFIG_ARGUMENTS)
+    session_tables(provider,resource,flags,getattr(call,"corrections",()))
     state=provider["state"];scalars=state["scalars"];model={}
     names=MODEL_ARGUMENTS[:8]+(MODEL_ARGUMENTS[8:11] if flags[0] else ())+ (MODEL_ARGUMENTS[11:13] if flags[1] else ())
     for name in names:
@@ -5308,7 +5404,7 @@ def _bind_native_views(provider,call):
     # Pack the two PBL carriers with a CUDA copy, with no host numerical processing. Only the PBL subgrid
     # radii read them, so a call without radii does not pack them.
     if flags[2] and p["radii"]:
-        p["pbl"]=provider.cp.stack((provider["diag_physics"]["qc_bl"],provider["diag_physics"]["cldfrac_bl"]))
+        p["pbl"]=_pbl_carriers(provider,resource,fields["qc"].shape)
     p["surface_inputs"]={n:provider["diag_physics"][n] for n in SURFACE_ARGUMENTS[8:10]+(SURFACE_ARGUMENTS[10:] if flags[0] else ())}
     p["profile_targets"]={n:provider["diag_physics"][n] for n in PROFILE_ARGUMENTS}
     if "config_microphysics_top" in call.options:
@@ -5381,7 +5477,7 @@ def reset_output_diagnostics(diagnostics):
 # Exact mode never calls corrected_sources: the exact module sources stay _COLUMN, _DRIVER and _WARP byte for byte.
 # ---------------------------------------------------------------------------------------------------
 #: The fork correction ids this implementation applies (declared in the suite table's cuda_entries row).
-CORRECTIONS = ("TP1", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7", "TP8", "TP9")
+CORRECTIONS = ("TP1", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7", "TP8", "TP9", "TP10", "TP11", "TP12", "TP13", "TP14", "TP15", "TP16", "TP17", "TP18")
 
 _TP1_OLD = """#if TEMPO_WARP
   // warp: the serial RETURN at the first level with |ssatw| < eps leaves every
@@ -5426,7 +5522,7 @@ _TP4_NEW = """        T.prg_gcw[k] = T.prg_gcw[k] * ratio;
 #: TP5 (NCAR/TEMPO ace0eae, #59): snow_moments' two branches the right way round.  With bm_s = 2 (TEMPO's value) the
 #: mass moment smob IS the second moment; the temperature fit turns another bm_s moment into the second.  The pinned
 #: text ran the fit for bm_s = 2 and took smob otherwise.  The rain-snow collection table was built with the same
-#: flip and is NOT rebuilt here (fork_corrections TP5 says so).
+#: flip, so the corrected moments run with the table built for them (corrected_snow_table), or not at all.
 _TP5_HEAD = ("""  if (bm_s > 2.0f - 1.e-3f && bm_s < 2.0f + 1.e-3f) {
     loga_ = SA(1) + SA(2) * tc + SA(3) * bm_s + SA(4) * tc * bm_s + SA(5) * tc * tc
 """, """  if (bm_s > 2.0f - 1.e-3f && bm_s < 2.0f + 1.e-3f) {
@@ -5495,7 +5591,9 @@ def tp6_warp(warp: str) -> str:
 
 
 def tp6_phases(phases: str, corrections) -> str:
-    """The phase kernels' prologue with TP6's land word (the context line of TPH_PROLOGUE), with TP6 only."""
+    """The phase kernels with TP6's land word (the context line of TPH_PROLOGUE) and TP13's dry air, as the column's."""
+    if "TP13" in tuple(corrections or ()):
+        phases = keep_dry_air(phases)
     if "TP6" not in tuple(corrections or ()):
         return phases
     import re
@@ -5542,6 +5640,242 @@ def _corrections_key(corrections) -> tuple[str, ...]:
     return chosen
 
 
+_DRY_AIR = re.compile(r"^( *W\.rho\[k\] = )((?:PS\(roverrv\)|roverrv) \* W\.pres\[k\] / \(PS\(rdry\) \* W\.temp\[k\] \* "
+                      r"\(W\.qv\[k\] \+ (?:PS\(roverrv\)|roverrv)\)\));\n", re.M)
+#: The model's own equation of state (MPAS rgas = 287.0, rv = 461.6; TEMPO writes 287.04 and 0.622, 0.014 per cent less air).
+_MODEL_DRY_AIR = "W.pres[k] / (287.0f * W.temp[k] * (1.0f + W.qv[k] * (461.6f / 287.0f)))"
+
+
+def keep_dry_air(text: str) -> str:
+    """TP13 (fork_corrections TP13): a column, or its phase kernels, with the model's dry air from the first line to the last."""
+    found = list(_DRY_AIR.finditer(text))
+    if len(found) != 5:
+        raise ValueError(f"TEMPO correct mode: TP13 found the density of dry air {len(found)} times, not 5")
+    first = found[0]
+    return text[:first.start(2)] + _MODEL_DRY_AIR + ";\n" + _DRY_AIR.sub("", text[first.end():])
+
+
+#: TP10 (fork_corrections TP10): at or above 0 C the heat of fusion of the cloud water snow and graupel collect.
+_TP10 = (
+'          + (PS(lfus) * ocp[k] * (-T.prr_sml[k] - T.prr_gml[k] - T.prr_rcg[k] - T.prr_rcs[k])\n',
+'          + (PS(lfus) * ocp[k] * (-T.prr_sml[k] - T.prr_gml[k] - T.prr_rcg[k] - T.prr_rcs[k]\n             // Correct mode TP10: cloud water collected at or above 0 C freezes onto the ice that took it.\n             + T.prs_scw[k] + T.prg_scw[k] + T.prg_gcw[k])\n',
+    "TP10 fusion heat of collected cloud water")
+
+
+#: TP12 (fork_corrections TP12): the depletion limits in the order giver before taker, each cut on the whole process.
+#: A limit is safe when every gain it counts is final.  Vapour, cloud water and cloud ice give to the others and come
+#: first.  Below t0 rain gives to snow and graupel: rain, snow, graupel.  At t0 and warmer graupel gives to rain (what
+#: rain sweeps up melts) and rain to snow: graupel, rain, snow; where snow gives to rain there, rain loses nothing.  Hail
+#: gives them only melt water, which no limit counts.  A cut takes the process whole, so a later limit only shrinks what
+#: the earlier species lose, and one pass leaves nothing below zero for any mix and any step; the pass that matched the
+#: two sides of a collection afterwards has nothing left to do and is gone.  Numbers and volumes go with their mass but
+#: for three counts of cloud ice (nuclei, frozen droplets, ice's own losses), which are closer to short steps left whole.
+#: One text for both versions: a line that ends in //hail is v3.2.5's.
+#: TP18 (none upstream): ice that melts takes the heat of fusion of the air it melts in, Ls - Lv(T), as freezing water gives it.
+_TP18 = (("          + (PS(lfus) * ocp[k] * (-T.prr_sml[k]", "          + (lfus2 * ocp[k] * (-T.prr_sml[k]", "TP18 melting snow and graupel"),
+         ("tten[k] = tten[k] - PS(lfus) * ocp[k] * xri", "tten[k] = tten[k] - (PS(lsub) - lvap[k]) * ocp[k] * xri", "TP18 melting cloud ice"))
+#: TP16 (NCAR/TEMPO cbd0ab4e9, #74): the drying term of the melting balance in kg of vapour per m3 of air, as the heat term
+#: beside it is written for.  The text took the mixing ratio, kg per kg.
+_TP16 = ("delqvs[k] = tmax(0.0f, calc_rslf(pres[k], t0) - qv[k]);",
+         "delqvs[k] = tmax(0.0f, calc_rslf(pres[k], t0) - qv[k]) * rho[k];  // Correct mode TP16: vapour density",
+         "TP16 vapour density of the melting balance")
+
+#: TP17 (fork_corrections TP17): cloud water falls in one pass, however long the step.  A layer thinner than the way its
+#: drops fall in the step handed on more than it held; it now hands on what it holds, and shorter steps never notice.
+_TP17 = (
+    ("      vt[k] = rhof[k] * PS(av_c) * PA2(ccg, 5, nu_c) * PA1(ocg2, nu_c) * pc;\n",
+     "      vt[k] = tmin((float)(rhof[k] * PS(av_c) * PA2(ccg, 5, nu_c) * PA1(ocg2, nu_c) * pc), "
+     "dz1d[k] * C.global_inverse_dt);  // Correct mode TP17\n", "TP17 cloud water"),
+    ("      vtn[k] = rhof[k] * PS(av_c) * PA2(ccg, 4, nu_c) * PA1(ocg1, nu_c) * pc;\n",
+     "      vtn[k] = tmin((float)(rhof[k] * PS(av_c) * PA2(ccg, 4, nu_c) * PA1(ocg1, nu_c) * pc), "
+     "dz1d[k] * C.global_inverse_dt);\n", "TP17 cloud droplets"),
+)
+
+
+def tp17_cloud_fall(column: str) -> str:
+    """Both shapes of the column's cloud_fallspeed (one warp per column, one thread per column) with TP17."""
+    for old, new, what in _TP17:
+        if column.count(old) != 2:
+            raise ValueError(f"TEMPO correct mode: {what} anchor found {column.count(old)} times, not 2")
+        column = column.replace(old, new)
+    return column
+
+
+_TP12_HELPERS = """TEMPO_HD void tempo_scale_rain_snow(TempoTend& T, int k, float ratio) {
+  T.prg_rcs[k] = T.prg_rcs[k] * ratio;
+  T.pbg_rcs[k] = T.pbg_rcs[k] * ratio;
+  T.pnr_rcs[k] = T.pnr_rcs[k] * ratio;
+  T.png_rcs[k] = T.png_rcs[k] * ratio;
+}
+TEMPO_HD void tempo_scale_rain_ice(TempoTend& T, int k, float ratio) {
+  T.prg_rci[k] = T.prg_rci[k] * ratio;
+  T.pbg_rci[k] = T.pbg_rci[k] * ratio;
+  T.pni_rci[k] = T.pni_rci[k] * ratio;
+  T.pnr_rci[k] = T.pnr_rci[k] * ratio;
+  T.png_rci[k] = T.png_rci[k] * ratio;
+}
+// graupel's losses: sublimation, splinters, melting and, at t0 and warmer, what rain sweeps up
+TEMPO_HD void tempo_limit_graupel(const TempoParams& P, const TempoCtx& C, int k, const bool* l_qg, const float* rg,
+    TempoTend& T) {
+  float sump = T.prg_gde[k] - T.prg_ihm[k] - T.prr_gml[k] + T.prg_rcg[k];
+  float rate_max = -rg[k] * C.global_inverse_dt;
+  if (l_qg[k]) {
+    if (sump < rate_max) {
+      float ratio = rate_max / sump;
+      T.prg_gde[k] = T.prg_gde[k] * ratio;
+      T.prg_ihm[k] = T.prg_ihm[k] * ratio;
+      T.prr_gml[k] = T.prr_gml[k] * ratio;
+      T.prg_rcg[k] = T.prg_rcg[k] * ratio;
+      T.pbg_rcg[k] = T.pbg_rcg[k] * ratio;
+      T.prr_rcg[k] = T.prr_rcg[k] * ratio;
+      T.pnr_rcg[k] = T.pnr_rcg[k] * ratio;
+      T.png_rcg[k] = T.png_rcg[k] * ratio;
+      T.png_gde[k] = T.png_gde[k] * ratio;
+      T.pnr_gml[k] = T.pnr_gml[k] * ratio;
+      T.pbg_gml[k] = T.pbg_gml[k] * ratio;
+      T.pni_ihm[k] = (T.prs_ihm[k] + T.prg_ihm[k]) / PS(xm0i);
+    }
+  }
+}
+
+"""
+_TP12_BODY = """  // Correct mode TP12: the giver is limited before the taker and a cut takes the whole process.
+  float sump; float  rate_max; float  ratio;
+  const float eps = PS(eps);
+  TEMPO_LEVELS(k, nz) {
+    const bool graupel_first = !(temp[k] < PS(t0));
+    sump = T.pri_inu[k] + T.pri_ide[k] + T.prs_ide[k] + T.prs_sde[k] + T.prg_gde[k] + T.pri_iha[k];
+    rate_max = (qv[k] - qvsi[k]) * rho[k] * C.global_inverse_dt * 0.999f;
+    if ((sump > eps && sump > rate_max) || (sump < -eps && sump < rate_max)) {
+      ratio = rate_max / sump;
+      T.pri_inu[k] = T.pri_inu[k] * ratio;
+      T.pri_ide[k] = T.pri_ide[k] * ratio;
+      T.pni_ide[k] = T.pni_ide[k] * ratio;
+      T.prs_ide[k] = T.prs_ide[k] * ratio;
+      T.prs_sde[k] = T.prs_sde[k] * ratio;
+      T.prg_gde[k] = T.prg_gde[k] * ratio;
+      T.png_gde[k] = T.png_gde[k] * ratio;
+      T.pri_iha[k] = T.pri_iha[k] * ratio;
+    }
+
+    sump = -T.prr_wau[k] - T.pri_wfz[k] - T.prr_rcw[k] - T.prs_scw[k] - T.prg_scw[k] - T.prg_gcw[k];
+    sump = sump - T.prh_hcw[k];  //hail
+    rate_max = -rc[k] * C.global_inverse_dt;
+    if (l_qc[k]) {
+      if (sump < rate_max) {
+        ratio = rate_max / sump;
+        T.prr_wau[k] = T.prr_wau[k] * ratio;
+        T.pnr_wau[k] = T.pnr_wau[k] * ratio;
+        T.pri_wfz[k] = T.pri_wfz[k] * ratio;
+        T.prr_rcw[k] = T.prr_rcw[k] * ratio;
+        T.prs_scw[k] = T.prs_scw[k] * ratio;
+        T.prg_scw[k] = T.prg_scw[k] * ratio;
+        T.png_scw[k] = T.png_scw[k] * ratio;
+        T.pbg_scw[k] = T.pbg_scw[k] * ratio;
+        T.prg_gcw[k] = T.prg_gcw[k] * ratio;
+        T.pbg_gcw[k] = T.pbg_gcw[k] * ratio;
+        T.prh_hcw[k] = T.prh_hcw[k] * ratio;  //hail
+        // rime that is cut makes fewer splinters
+        T.prs_ihm[k] = T.prs_ihm[k] * ratio;
+        T.prg_ihm[k] = T.prg_ihm[k] * ratio;
+        T.pni_ihm[k] = T.pni_ihm[k] * ratio;
+      }
+    }
+
+    sump = T.pri_ide[k] - T.prs_iau[k] - T.prs_sci[k] - T.pri_rci[k];
+    rate_max = -ri[k] * C.global_inverse_dt;
+    if (l_qi[k]) {
+      if (sump < rate_max) {
+        ratio = rate_max / sump;
+        T.pri_ide[k] = T.pri_ide[k] * ratio;
+        T.prs_iau[k] = T.prs_iau[k] * ratio;
+        T.prs_sci[k] = T.prs_sci[k] * ratio;
+        T.pri_rci[k] = T.pri_rci[k] * ratio;
+        T.prr_rci[k] = T.prr_rci[k] * ratio;
+        tempo_scale_rain_ice(T, k, ratio);
+      }
+    }
+
+    if (graupel_first) tempo_limit_graupel(P, C, k, l_qg, rg, T);
+
+    sump = -T.prg_rfz[k] - T.pri_rfz[k] - T.prr_rci[k] + T.prr_rcs[k] + T.prr_rcg[k];
+    sump = sump + T.prr_rch[k];  //hail
+    rate_max = -rr[k] * C.global_inverse_dt;
+    if (l_qr[k]) {
+      if (sump < rate_max) {
+        ratio = rate_max / sump;
+        T.prg_rfz[k] = T.prg_rfz[k] * ratio;
+        T.pbg_rfz[k] = T.pbg_rfz[k] * ratio;
+        T.pnr_rfz[k] = T.pnr_rfz[k] * ratio;
+        T.png_rfz[k] = T.png_rfz[k] * ratio;
+        T.pri_rfz[k] = T.pri_rfz[k] * ratio;
+        T.pni_rfz[k] = T.pni_rfz[k] * ratio;
+        T.prr_rci[k] = T.prr_rci[k] * ratio;
+        T.pri_rci[k] = T.pri_rci[k] * ratio;
+        tempo_scale_rain_ice(T, k, ratio);
+        T.prr_rcs[k] = T.prr_rcs[k] * ratio;
+        T.prs_rcs[k] = T.prs_rcs[k] * ratio;
+        tempo_scale_rain_snow(T, k, ratio);
+        T.prr_rcg[k] = T.prr_rcg[k] * ratio;
+        T.prg_rcg[k] = T.prg_rcg[k] * ratio;
+        T.pbg_rcg[k] = T.pbg_rcg[k] * ratio;
+        T.pnr_rcg[k] = T.pnr_rcg[k] * ratio;
+        T.png_rcg[k] = T.png_rcg[k] * ratio;
+        T.prr_rch[k] = T.prr_rch[k] * ratio;  //hail
+        T.prh_rch[k] = T.prh_rch[k] * ratio;  //hail
+        T.pnr_rch[k] = T.pnr_rch[k] * ratio;  //hail
+      }
+    }
+
+    sump = T.prs_sde[k] - T.prs_ihm[k] - T.prr_sml[k] + T.prs_rcs[k];
+    rate_max = -rs[k] * C.global_inverse_dt;
+    if (l_qs[k]) {
+      if (sump < rate_max) {
+        ratio = rate_max / sump;
+        T.prs_sde[k] = T.prs_sde[k] * ratio;
+        T.prs_ihm[k] = T.prs_ihm[k] * ratio;
+        T.pni_ihm[k] = (T.prs_ihm[k] + T.prg_ihm[k]) / PS(xm0i);
+        T.prr_sml[k] = T.prr_sml[k] * ratio;
+        T.pnr_sml[k] = T.pnr_sml[k] * ratio;
+        T.prs_rcs[k] = T.prs_rcs[k] * ratio;
+        T.prr_rcs[k] = T.prr_rcs[k] * ratio;
+        tempo_scale_rain_snow(T, k, ratio);
+      }
+    }
+
+    if (!graupel_first) tempo_limit_graupel(P, C, k, l_qg, rg, T);
+
+    // losses to hail: sublimation, melting  //hail
+    sump = T.prh_hde[k] - T.prr_hml[k];  //hail
+    rate_max = -rh[k] * C.global_inverse_dt;  //hail
+    if (l_qh[k]) {  //hail
+      if (sump < rate_max) {  //hail
+        ratio = rate_max / sump;  //hail
+        T.prr_hml[k] = T.prr_hml[k] * ratio;  //hail
+        T.pnr_hml[k] = T.pnr_hml[k] * ratio;  //hail
+        T.prh_hde[k] = T.prh_hde[k] * ratio;  //hail
+      }  //hail
+    }  //hail
+    T.pri_ihm[k] = T.prs_ihm[k] + T.prg_ihm[k];
+  }
+}
+"""
+
+
+def tp12_limits(column: str, hail: bool) -> str:
+    """``column`` with TP12's limits in place of the body of check_over_depletion (what TP4 and TP7 put there is in them).
+
+    ``hail``: v3.2.5's lines for the hail split from graupel."""
+    head = "TEMPO_HDN inline void check_over_depletion("
+    if column.count(head) != 1:
+        raise ValueError(f"TEMPO correct mode: TP12 limiter found {column.count(head)} times")
+    at = column.index(head)
+    opened, end = column.index("TempoTend& T) {\n", at), column.index("\n}\n", at) + 3
+    body = "".join(line.replace("  //hail", "") for line in _TP12_BODY.splitlines(keepends=True)
+                   if hail or "//hail" not in line)
+    return column[:at] + _TP12_HELPERS + column[at:opened] + "TempoTend& T) {\n" + body + column[end:]
+
+
 def corrected_sources(corrections=()) -> tuple[str, str, str]:
     """(column, driver, warp driver) sources with the TEMPO corrections in ``corrections`` applied.
 
@@ -5563,6 +5897,21 @@ def corrected_sources(corrections=()) -> tuple[str, str, str]:
     if "TP7" in chosen:
         for old, new, what in _TP7_PAIRS:
             column = _once(column, old, new, what)
+    if "TP12" in chosen:
+        column = tp12_limits(column, hail=False)
+    if "TP13" in chosen:
+        column = keep_dry_air(column)
+    if "TP10" in chosen:
+        column = _once(column, *_TP10)
+    if "TP16" in chosen:
+        column = _once(column, *_TP16)
+    if "TP18" in chosen:
+        for old, new, what in _TP18:
+            column = _once(column, old, new, what)
+    if "TP17" in chosen:
+        column = tp17_cloud_fall(column)
+    # TP11, TP14 and TP15 are v3.2.5's: this version has no hail split from graupel, does not weigh the density of frozen
+    # drops, and takes the volume of sublimed graupel at its own density, so it has nothing to change here.
     if "TP6" in chosen:
         column = _once(column, *_TP6_CTX_V303, "TP6 TempoCtx land word")
         column = _once(column, *_TP6_CALL, "TP6 activation land mask")

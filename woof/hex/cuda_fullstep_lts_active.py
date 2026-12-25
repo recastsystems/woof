@@ -70,7 +70,7 @@ import numpy as np
 
 from .cuda_fp32 import CUDA_FTZ_HELPERS
 from .fullstep_lts_classes import (
-    SCRATCH_FLAG, ClassPlan, child_flux_intervals, lts_acoustic_substeps, macro_schedule,
+    SCRATCH_FLAG, ClassPlan, child_flux_intervals, class_step_config, lts_acoustic_substeps, macro_schedule,
     plan_macros, plane_weights, planes_per_step, trajectory_plane)
 
 CELL_FIELDS = ("rho", "rho_theta", "theta_m", "exner", "density_perturbation",
@@ -449,12 +449,14 @@ class _Exchanger:
         self.rounds = {"A": 0, "B": 0, "C": 0, "D": 0, "E": 0, "P": 0}
         self._schedule = None
         self._split = self._stage = self._sub = self._transport = 0
+        self.scalar_part = (0, 1)   # the scalar pass in flight and how many this step takes
         self._direct: tuple[bool, ...] = ()
         self._reset: tuple[bool, ...] = ()
 
     def begin(self, schedule: Any, direct: Sequence[bool], reset: Sequence[bool]) -> None:
         self._schedule = schedule
         self._split = self._stage = self._sub = self._transport = 0
+        self.scalar_part = (0, 1)
         self._direct = tuple(direct)
         self._reset = tuple(reset)
 
@@ -552,6 +554,27 @@ class _Exchanger:
         cached = owner._spec_cache[key] = (cp.asarray(spec), cp.asarray(weight))
         return cached
 
+    def scalar_pass(self, index: int, count: int) -> None:
+        """The scalar step runs in ``count`` passes and pass ``index`` begins (woof.hex.fullstep_lts_scalar_substep)."""
+
+        self.scalar_part = (int(index), int(count))
+        if index:
+            self._transport = 0
+
+    def _scalar_spec_at(self, time: float) -> tuple[Any, Any]:
+        """:meth:`_scalar_spec` for a transport round at ``time``, a fraction of this class's step."""
+
+        from .fullstep_lts_scalar_substep import pass_spec
+
+        owner = self.owner
+        key = (self.klass.index, "scalar-pass", time, self._direct)
+        cached = owner._spec_cache.get(key)
+        if cached is None:
+            spec, weight = pass_spec(time, me=self.klass.index, direct=self._direct, depth=owner.plan.level_depth,
+                                     truth_plane=owner.scalars.truth_plane)
+            cached = owner._spec_cache[key] = (owner.cp.asarray(spec), owner.cp.asarray(weight))
+        return cached
+
     def round_step_boundary(self, state: Any, saved: Any) -> None:
         self.rounds["A"] += 1
         self.owner._fill_state(self.klass, state, saved, *self._spec("A", 0), 0)
@@ -613,8 +636,14 @@ class _Exchanger:
         self._transport += 1
         if entry > 3:
             raise RuntimeError("the scalar interface is specified for three transport stages per step")
-        if entry == 0:
+        index, count = self.scalar_part
+        if entry == 0 and index == 0:
             return      # a copy of the step-start block that round A has just filled
+        if count > 1:
+            from .fullstep_lts_scalar_substep import round_time
+
+            scalars.fill(self.klass, scalar_stage, *self._scalar_spec_at(round_time(entry, index, count)))
+            return
         scalars.fill(self.klass, scalar_stage, *self._scalar_spec("D", END if entry == 3 else MID))
 
     def begin_species_pass(self, first: int, last: int) -> None:
@@ -957,6 +986,10 @@ class FullStepLtsActive:
             from .cuda_fullstep_lts_scalars import ScalarInterfaces
 
             self.scalars = ScalarInterfaces(self, kernel_cache, area_cell, audit=clamp_audit)
+            # Each class takes the scalar sub-steps the fixed step takes (woof.hex.fullstep_lts_scalar_substep).
+            from .fullstep_lts_scalar_substep import install as install_scalar_passes
+
+            self.scalar_passes = [install_scalar_passes(klass) for klass in self.classes]
         self.events = {"step": 0, "sync": 0}
         self.reflux_stats: list[dict[str, float]] = []
         self.wall = {"step": [0.0] * len(drivers), "sync": [0.0] * len(drivers)}
@@ -1217,8 +1250,7 @@ class FullStepLtsActive:
 
         entry = klass.configs.get(seconds)
         if entry is None:
-            config = replace(klass.driver.config, config_dt=float(seconds))
-            config.validate()
+            config = class_step_config(klass.driver, seconds, self.base_dt)
             payload = cuda_configuration_payload(config)
             schedule = RKSchedule.from_mpas(
                 float(seconds), order=config.config_time_integration_order,
@@ -1505,6 +1537,8 @@ class FullStepLtsActive:
         return result
 
     def receipt(self) -> dict[str, Any]:
+        from .fullstep_lts_scalar_substep import receipt as scalar_passes
+
         return {
             "schema": "gpuwm-hex.fullstep-lts-active/v2",
             "scope": (("dynamics, scalar transport and per-class column physics, one device, static classes"
@@ -1524,6 +1558,7 @@ class FullStepLtsActive:
             "plan": self.plan.receipt(),
             "events": dict(self.events),
             "class_steps": [klass.steps for klass in self.classes],
+            "scalar_passes": None if self.scalars is None else scalar_passes(self.classes, self.scalar_passes),
             "rounds": [dict(klass.exchanger.rounds) for klass in self.classes],
             "registers_empty": self.registers_empty(),
             "class_wall_seconds": {key: list(values) for key, values in self.wall.items()}

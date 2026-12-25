@@ -802,7 +802,8 @@ pub fn decode_volume(path: &Path) -> Result<DecodedVolume, String> {
     let started = Instant::now();
     let raw = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let (stream, _framing) = pack::read_volume(&raw).map_err(|e| e.to_string())?;
-    let file = Level2File::parse_strict(&stream)?;
+    let mut file = Level2File::parse_strict(&stream)?;
+    crate::decode::settle_station_id(&mut file, &stream, path).map_err(|e| e.to_string())?;
     pack::validate_decoded(&file).map_err(|e| e.to_string())?;
     let site = resolve_site_from(&file.station_id, None, file.vol_site.as_ref())
         .map_err(|e| e.to_string())?;

@@ -4,7 +4,9 @@ Leaves ``woof.hex.cuda_driver`` byte-unchanged when ``GPUWM_FWD_SPEED`` is off.
 """
 from __future__ import annotations
 
+import functools
 import os
+import re
 import time
 import types
 from dataclasses import fields
@@ -12,6 +14,12 @@ from typing import Any
 
 import numpy as np
 
+from .turbo_controls import fast_part_taken
+# The acoustic sub-step is read through its module at every use, as cuda_driver's own loop reads it: that attribute is
+# where --local-timestep puts its own sub-step (cuda_driver_lts.attach).  THE BREAKAGE THIS FIXES (0.7.15): this loop held
+# a copy of the name, so a globe on --local-timestep went on with the fixed sub-step and stopped in its first step with
+# "divergence damping ran without a preceding local-timestep acoustic sub-step".
+from . import cuda_driver as _driver_module
 from .cuda_driver import (
     CUDA_LAYOUT_CONTRACT,
     CUDA_V841_AUTHORITY_NONCLAIMS,
@@ -44,7 +52,6 @@ from .cuda_driver import (
     _v841_physics_cadences,
     _v841_physics_receipt_lane,
     accumulate_split_flux_cuda_v841,
-    advance_acoustic_step_cuda_v841,
     advance_scalar_transport_cuda_v841,
     arwen_model_row,
     canonical_sha256,
@@ -58,10 +65,52 @@ def _fast_halo_exchanger_admitted(exchanger: Any | None) -> bool:
     """Admit only None or ordinary partition HaloExchanger / SameHostHaloExchanger."""
     if exchanger is None:
         return True
+    from .cuda_subcycle_graphs import rank_exchanger
     from .partition_executor_v841 import HaloExchanger
     from .partition_samehost_v841 import SameHostHaloExchanger
 
-    return type(exchanger) in (SameHostHaloExchanger, HaloExchanger)
+    return type(rank_exchanger(exchanger)) in (SameHostHaloExchanger, HaloExchanger)
+
+
+def fast_tendencies_refusal(driver: Any) -> str | None:
+    """Why this driver keeps the separate momentum and theta tendency kernels under fast numerics, or None.
+
+    THE BREAKAGE THIS PREVENTS (0.7.15): the fast tendencies compute the theta and w edge fluxes in one kernel of
+    another name.  A local-time-step class reads the third stage's theta flux where the separate kernel is launched, so
+    with fast numerics the default every moving region and every zoom globe on local time steps stopped in its first
+    step with "the third-stage theta edge flux was not observed before recovery"."""
+
+    if driver.v841_context is None:
+        return "no v8.4.1 dynamics context"
+    if driver.config.config_horiz_mixing == "3d_smagorinsky":
+        return "config_horiz_mixing is 3d_smagorinsky"
+    if getattr(driver, "lts_theta_correction_in_edge_flux", False):
+        return "a local-time-step class reads its theta flux from the separate kernel"
+    return None
+
+
+def _fast_transport_rounds_ok(hx: Any | None, ntracers: int) -> bool:
+    """Whether the fast scalar transport makes exactly the limiter rounds this exchanger declares; one card has none."""
+
+    if hx is None:
+        return True
+    if not _fast_halo_exchanger_admitted(hx):
+        return False
+    if getattr(hx, "begin_species_pass", None) is not None:
+        return False
+    declared = getattr(hx, "fct_scale_parts", None)
+    if not isinstance(declared, int) or isinstance(declared, bool) or declared < 1:
+        return False
+    from .cuda_transport_v841 import limiter_species_per_pass
+    from .cuda_transport_fast_v841 import _PACK_CHUNK_MAX
+
+    try:
+        per_pass = limiter_species_per_pass(ntracers, hx)
+    except ValueError:
+        return False
+    if per_pass < 1 or per_pass > _PACK_CHUNK_MAX:
+        return False
+    return len(range(0, ntracers, per_pass)) == declared
 
 
 def _fast_transport_preflight_ok(
@@ -93,28 +142,16 @@ def _fast_transport_preflight_ok(
             or getattr(scalar_source, "device", None) != getattr(outer_scalars, "device", None)
         ):
             return False
-    hx = driver.halo_exchanger_v841
-    if hx is None:
-        return True
-    if not _fast_halo_exchanger_admitted(hx):
-        return False
-    if getattr(hx, "begin_species_pass", None) is not None:
-        return False
-    declared = getattr(hx, "fct_scale_parts", None)
-    if not isinstance(declared, int) or isinstance(declared, bool) or declared < 1:
-        return False
-    from .cuda_transport_v841 import limiter_species_per_pass
-    from .cuda_transport_fast_v841 import _PACK_CHUNK_MAX
+    return _fast_transport_rounds_ok(driver.halo_exchanger_v841, int(outer_scalars.shape[0]))
 
-    ntracers = int(outer_scalars.shape[0])
-    try:
-        per_pass = limiter_species_per_pass(ntracers, hx)
-    except ValueError:
-        return False
-    if per_pass < 1 or per_pass > _PACK_CHUNK_MAX:
-        return False
-    parts = len(range(0, ntracers, per_pass))
-    return parts == declared
+
+def _density_after_sources(self) -> bool:
+    """GPUWM_HEX_FAST_B_OVERLAP on a rank: the sub-step forms its density tendency, the first reader of the physics
+    sources, last of what precedes its first stage, so that the sources can travel meanwhile."""
+    from .cuda_listed_columns_v841 import admitted, switched_on
+    from .turbo_controls import fast_dycore_enabled
+    return (switched_on() and self.halo_exchanger_v841 is not None and fast_dycore_enabled()
+            and self.les_dissipation is None and admitted(self.halo_exchanger_v841))
 
 
 def _advance_dynamics_subcycle_v841(
@@ -241,7 +278,7 @@ def _advance_dynamics_subcycle_v841_body(
         short_lifetimes
         and self.regional_v841 is None
         and self.halo_exchanger_v841 is None
-        and advance_acoustic_step_cuda_v841
+        and _driver_module.advance_acoustic_step_cuda_v841
         is _acoustic_v841_module.advance_acoustic_step_cuda_v841
     )
     witness = None
@@ -363,9 +400,11 @@ def _advance_dynamics_subcycle_v841_body(
         self.atmosphere.vertical.zxu,
     )
     from .turbo_controls import fast_dycore_enabled as _fast_dycore_init
-    if _fast_dycore_init():
+    _late_density = _density_after_sources(self)
+
+    def _fast_density_tendencies():
         from .cuda_dycore_fast_v841 import launch_density_tendency_pair_fast
-        tend_rho_dynamics, tend_rho_saved = launch_density_tendency_pair_fast(
+        return launch_density_tendency_pair_fast(
             self.horizontal,
             saved_state.rho_u,
             saved_state.rho_w,
@@ -373,6 +412,13 @@ def _advance_dynamics_subcycle_v841_body(
             physics_tendency=(None if physics_tendencies is None else physics_tendencies.rho),
             separate_saved=(self.regional_v841 is not None),
         )
+
+    if _late_density:
+        # The sources may still travel: the density tendency, their first reader, is formed after their fence, below
+        # the mixing tendencies and the acoustic coefficients, which read the sub-step's start alone.
+        tend_rho_dynamics = tend_rho_saved = None
+    elif _fast_dycore_init():
+        tend_rho_dynamics, tend_rho_saved = _fast_density_tendencies()
     else:
         tend_rho_dynamics = self.horizontal.density_tendency(
             saved_state.rho_u,
@@ -506,14 +552,23 @@ def _advance_dynamics_subcycle_v841_body(
         and not _acoustic_v841_module.ru_kernel_is_tapped(
             self.cache, (("nlev", self.nlev), ("nedges", self.nedges), ("ncells", self.ncells))
         )
-        and advance_acoustic_step_cuda_v841
+        and _driver_module.advance_acoustic_step_cuda_v841
         is _acoustic_v841_module.advance_acoustic_step_cuda_v841
         and _can_fast_recover_method
     )
+    if _fast_dycore_ac() and not _use_fast_acoustic:
+        from .turbo_controls import fast_part_not_taken as _not_taken_ac
+        _not_taken_ac("the fast acoustic step", (
+            "no v8.4.1 dynamics context" if self.v841_context is None else
+            "rate classes (a moving region, local time steps) exchange inside the acoustic steps" if not _fast_halo_exchanger_admitted(self.halo_exchanger_v841) else
+            "the run keeps every substep array (long lifetimes)" if self.regional_v841 is None and not short_lifetimes else
+            "local time stepping reads the acoustic steps" if getattr(self, "lts_acoustic_tapped", False) else
+            "a caller replaced one of its kernels or methods"))
     _fast_ac_pack = None
     _pending_final_damp = None
     if _use_fast_acoustic:
         from .cuda_acoustic_fast_v841 import build_subcycle_edge_pack_v841
+        fast_part_taken("the fast acoustic step")
         _fast_ac_pack = build_subcycle_edge_pack_v841(
             self.atmosphere.mesh, self.v841_context,
             theta_m=saved_diag.theta_m, zz=self.atmosphere.vertical.zz,
@@ -523,6 +578,10 @@ def _advance_dynamics_subcycle_v841_body(
             cells_on_edge_sentinel=(None if self.regional_v841 is None else self.regional_v841.cells_on_edge_sentinel),
             kernel_cache=self.cache,
         )
+    if _late_density:
+        self.halo_exchanger_v841.finish_open_round()
+        tend_rho_dynamics, tend_rho_saved = _fast_density_tendencies()
+    del _fast_density_tendencies
     for stage in schedule.stages:
         # mpas_atm_time_integration.F:2140-2176: assemble sources at the
         # first callback and hold them through every RK/dynamics substep.
@@ -547,11 +606,11 @@ def _advance_dynamics_subcycle_v841_body(
                 cqw=None if moist_coefficients is None else moist_coefficients.cqw,
                 qtot=None if moist_coefficients is None else moist_coefficients.qtot,
             )
-        _use_fast_slow = (
-            _fast_dycore_ac()
-            and self.v841_context is not None
-            and self.config.config_horiz_mixing != "3d_smagorinsky"
-        )
+        _slow_why = fast_tendencies_refusal(self)
+        _use_fast_slow = _fast_dycore_ac() and _slow_why is None
+        if _fast_dycore_ac() and not _use_fast_slow:
+            from .turbo_controls import fast_part_not_taken as _not_taken_slow
+            _not_taken_slow("the fast momentum and theta tendencies", _slow_why)
         from .cuda_dycore_fast_v841 import get_cached_mass_divergence as _get_mdiv
         _cached_mdiv = _get_mdiv(self.horizontal, current_state.rho_u) if _use_fast_slow else None
         mass_divergence = (
@@ -567,6 +626,7 @@ def _advance_dynamics_subcycle_v841_body(
         )
         if _use_fast_slow:
             from .cuda_dycore_fast_v841 import launch_vertical_u_and_momentum_fast
+            fast_part_taken("the fast momentum and theta tendencies")
             tend_ru = launch_vertical_u_and_momentum_fast(
                 self,
                 current_diag.normal_velocity,
@@ -750,7 +810,6 @@ def _advance_dynamics_subcycle_v841_body(
                 spec_zone_mask_cell=(None if self.regional_v841 is None else self.regional_v841.spec_zone_mask_cell),
                 n_cells_solve=(None if self.regional_v841 is None else int(self.regional_v841.n_cells_solve)),
                 halo_exchange=self.halo_exchanger_v841,
-                vertical=self.atmosphere.vertical,
                 kernel_cache=self.cache,
             )
             interior_work = None; rtheta_pp_old = None
@@ -776,20 +835,19 @@ def _advance_dynamics_subcycle_v841_body(
             diagnostics = None
             # A driver whose acoustic momentum update the local-time-step interface taps
             # (cuda_fullstep_lts_scalars.tap_acoustic_momentum) keeps the separate damping and the tapped kernel.
-            from .turbo_controls import fused_damp_ru_multi_enabled as _fused_damp_ru_multi
-            # GPUWM_HEX_FUSED_DAMP_RU_MULTI=1 (experimental, off): the fused pair also on several ranks.
-            _fuse_damp_ru_multi = self.halo_exchanger_v841 is not None and _fused_damp_ru_multi()
+            # The fused pair is one card's: it damps against the acoustic state's own rtheta_pp_old, which
+            # damping_reference_in_state admits only without a halo exchanger (several cards keep the separate damping
+            # and its Round C exchange).
             _fuse_damp_ru = (
                 not getattr(self, "lts_acoustic_tapped", False)
-                and (self.halo_exchanger_v841 is None or _fuse_damp_ru_multi)
+                and self.halo_exchanger_v841 is None
                 and damping_reference_in_state
                 and os.environ.get("WOOF_HEX_FUSED_DAMP_RU", "1") != "0"
                 and (
-                    (self.regional_v841 is None and advance_acoustic_step_cuda_v841 is _acoustic_v841_module.advance_acoustic_step_cuda_v841)
+                    (self.regional_v841 is None and _driver_module.advance_acoustic_step_cuda_v841 is _acoustic_v841_module.advance_acoustic_step_cuda_v841)
                     or self.regional_v841 is not None
                 )
             )
-            _fuse_damp_ru_multi = _fuse_damp_ru_multi and _fuse_damp_ru
             _fused_damp_spec = None
             if _fuse_damp_ru:
                 _len_disp = float(self.config.config_len_disp)
@@ -817,7 +875,7 @@ def _advance_dynamics_subcycle_v841_body(
                         small_step=small_step,
                     )
                 if self.regional_v841 is None:
-                    acoustic = advance_acoustic_step_cuda_v841(
+                    acoustic = _driver_module.advance_acoustic_step_cuda_v841(
                         self.atmosphere.mesh,
                         acoustic,
                         forcing,
@@ -867,7 +925,7 @@ def _advance_dynamics_subcycle_v841_body(
                     # K=2 cone).  ru_p moves in the same frame so the peer
                     # damps owner-truth momentum.
                     interior_work = None
-                    if interior_mask is not None and not (_fuse_damp_ru_multi and small_step < stage.acoustic_steps):
+                    if interior_mask is not None:
                         def interior_work():
                             self.horizontal.divergence_damping_3d(
                                 acoustic.ru_p, saved_diag.theta_m,
@@ -987,12 +1045,19 @@ def _advance_dynamics_subcycle_v841_body(
                     if (is_final_subcycle and not final_diagnostics)
                     else "rk3_subcycle"
                 )
+        _listed, _rest = None, []
         if _use_fast_recover:
             from .cuda_dycore_fast_v841 import recover_candidate_fast
             _rec_extents = self._rank_owned_extents_v841()
             # When Round B trims unchanged exner/pressure_perturbation on RK1/2, nothing
             # scatters into them so binding directly to read-only saved_diag skips 12 copies/step.
             _copy_unchanged = (_hx is not None) and (_b_role not in ("rk1", "rk2"))
+            _write_ru_p_back = stage.stage == 3 and acoustic_output_callback is not None
+            if _hx is not None and not _write_ru_p_back:
+                # GPUWM_HEX_FAST_B_OVERLAP=1: what no neighbour waits for is formed while Round B travels.
+                from .cuda_listed_columns_v841 import listed_columns, switched_on
+                if switched_on():
+                    _listed = listed_columns(_hx, self.atmosphere.mesh, self.regional_v841)
             current_state, current_diag, flux_u, flux_w = recover_candidate_fast(
                 self,
                 saved_state,
@@ -1006,11 +1071,13 @@ def _advance_dynamics_subcycle_v841_body(
                 large_timestep=stage.large_timestep,
                 consume_acoustic=_can_consume_ac,
                 pending_final_damp=_pending_final_damp if _use_fast_acoustic else None,
-                write_ru_p_back=(stage.stage == 3 and acoustic_output_callback is not None),
+                write_ru_p_back=_write_ru_p_back,
                 owned_cells=None if _rec_extents is None else _rec_extents[0],
                 owned_edges=None if _rec_extents is None else _rec_extents[1],
                 check_valid=_should_validate_ac(),
                 copy_unchanged_diag=_copy_unchanged,
+                listed=_listed,
+                rest=_rest,
             )
             _pending_final_damp = None
         else:
@@ -1060,6 +1127,20 @@ def _advance_dynamics_subcycle_v841_body(
                         _acc[2] = True
 
                     _b_work = _b_flux_work
+            if _rest:
+                # The rest of the recovery comes before the flux sums, which read its fluxes.
+                if _b_work is None:
+                    _b_called = [0]
+
+                def _b_rest_work(_form=_rest.pop(), _then=_b_work, _c=_b_called) -> None:
+                    _form()
+                    if _then is None:
+                        _c[0] += 1
+                    else:
+                        _then()
+
+                _b_work = _b_rest_work
+                del _b_rest_work   # it holds the acoustic arrays; the round below lets go of it
             if _b_role != "full" or _b_work is not None:
                 try:
                     self.halo_exchanger_v841.round_stage_entry(
@@ -1361,6 +1442,9 @@ def _step_device_v841(
                     current.rho, current.rho_u, carried.normal_velocity
                 )
                 _diag_for_cb = _SNS(h_edge=_rho_edge_cb)
+            if _density_after_sources(self) and getattr(_cb_self, "budget", None) is None:
+                # The sources' own round may leave its fence to the first sub-step (samehost_v842.exchange_sources).
+                self.halo_exchanger_v841.open_round = []
             physics_tendencies = _subcycle_stage_cb(
                 rk_step=1,
                 dynamics_substep=1,
@@ -1518,13 +1602,15 @@ def _step_device_v841(
                 _fast_dycore_enabled()
                 and self.regional_v841 is not None
                 and _fwd_speed_tr()
-                and self.halo_exchanger_v841 is None
+                and _fast_transport_rounds_ok(self.halo_exchanger_v841, int(_ss_old.shape[0]))
                 and self.config.config_monotonic
                 and not self.config.config_positive_definite
                 and len(_ss_schedule.stages) == 3
                 and _regional_tr_carriers_ok
             ):
                 from .cuda_transport_fast_v841 import advance_scalars_rk3_regional_fast_v841
+                fast_part_taken("the fast scalar transport")
+                _tr_extents = self._rank_owned_extents_v841()
                 scalar_stage = advance_scalars_rk3_regional_fast_v841(
                     self.regional_v841,
                     self.atmosphere.mesh,
@@ -1543,6 +1629,9 @@ def _step_device_v841(
                     config_coef_3rd_order=self.config.config_coef_3rd_order,
                     scalar_tendency=scalar_source,
                     validation_flag=column_flag,
+                    owned_flag=validation_flag,
+                    owned_cells=None if _tr_extents is None else _tr_extents[0],
+                    halo_exchange=self.halo_exchanger_v841,
                     kernel_cache=self.cache,
                 )
             elif (
@@ -1555,6 +1644,7 @@ def _step_device_v841(
                 )
             ):
                 from .cuda_transport_fast_v841 import advance_scalars_rk3_fast_v841
+                fast_part_taken("the fast scalar transport")
                 _tr_extents = self._rank_owned_extents_v841()
                 scalar_stage = advance_scalars_rk3_fast_v841(
                     self.atmosphere.mesh,
@@ -1580,6 +1670,12 @@ def _step_device_v841(
                     kernel_cache=self.cache,
                 )
             else:
+                if _fast_dycore_enabled():
+                    from .turbo_controls import fast_part_not_taken as _not_taken_tr
+                    _not_taken_tr("the fast scalar transport", (
+                        "the run is not monotonic with three transport stages" if not self.config.config_monotonic
+                        or self.config.config_positive_definite or len(_ss_schedule.stages) != 3 else
+                        "fewer than two species, rate classes (a moving region, local time steps), or an array layout it does not take"))
                 scalar_stage = cp.array(_ss_old, copy=True)
                 _skip_d1_fb = bool(getattr(self.halo_exchanger_v841, "skip_d1", False))
                 for stage in _ss_schedule.stages:
@@ -1706,6 +1802,7 @@ def _step_device_v841(
                 # The next pass reads the old level directly for limiter bounds.
                 self.halo_exchanger_v841.round_transport(scalar_stage)
             _ss_old = scalar_stage
+        _ss.close()
         if self.halo_exchanger_v841 is not None:
             if bool(getattr(self.halo_exchanger_v841, "skip_final_d", False)):
                 if not (
@@ -1983,9 +2080,69 @@ def _step_device_v841(
     return CudaDeviceStepResult(result_atmosphere, receipt)
 
 
+#: Kernels of the pinned dycore units that evaluate a binary64 powf or cosf/sinf. Their files are part of the admitted
+#: kernel set and are never edited; a default run compiles their text in binary32 under a key of its own, and with them
+#: every other kernel of the same text.
+_BINARY64_KERNELS = frozenset(("recover_cells_f32", "reference_wind_edge_v841_f32", "mixing_scaling_f32"))
+_DEFINES_ONE = re.compile(r"\bvoid\s+(?:" + "|".join(sorted(_BINARY64_KERNELS)) + r")\s*\(")
+
+#: Why an rrfs_* suite does not take the fast dynamics.
+FORK_KEEPS_ITS_DYNAMICS = ("this suite runs the dynamics of its reference, NOAA's fork of MPAS 8.3.1, which have one "
+                           "form; they compute in binary32")
+
+
+@functools.lru_cache(maxsize=32)
+def holds_a_binary64_kernel(source: str) -> bool:
+    """Whether ``source`` defines one of :data:`_BINARY64_KERNELS` and holds the GNU powf replica, which the engine's
+    binary32 pass cannot read (woof.hex.cuda_driver's text and the GNU mesh scaling's)."""
+    return "mpas_native_powf_positive(" in source and _DEFINES_ONE.search(source) is not None
+
+
+def runs_its_fork(driver: Any) -> bool:
+    """Whether ``driver`` runs the dynamics of an rrfs_* suite, NOAA's fork of MPAS 8.3.1."""
+    from .config_rrfs import RRFSDryDycoreConfig
+    return isinstance(getattr(driver, "config", None), RRFSDryDycoreConfig)
+
+
+def _compile_in_binary32(cache: Any) -> None:
+    """Have ``cache`` compile every kernel of a text that defines one of :data:`_BINARY64_KERNELS` from that text's
+    binary32 form (mpasphys.binary32_source).
+
+    THE BREAKAGE THIS PREVENTS (0.7.15's candidate, hrrrv5 on a zoom globe): the other kernels of woof.hex.cuda_driver
+    were compiled from the text as written. The engine's binary32 pass (woof.fp32) cannot read its GNU powf replica,
+    so it compiled the whole text as written, and the run said that euler_w_f32, vertical_u_flux_f32 and
+    vertical_u_finish_f32 stay in binary64. Under the fast options none of them holds a binary64 instruction, and their
+    instructions from the binary32 text are the same; the replica sat in the image unlaunched."""
+    if cache is None or getattr(cache, "_binary32_kernels", False):
+        return
+    from .mpasphys.binary32_source import default_text
+    original = cache.raw_kernel
+
+    def raw_kernel(name, source, *, module_key, options=()):
+        if name in _BINARY64_KERNELS or (isinstance(source, str) and holds_a_binary64_kernel(source)):
+            text = default_text(source)
+            if text is not source:
+                return original(name, text, module_key=module_key + ".binary32", options=options)
+        return original(name, source, module_key=module_key, options=options)
+
+    cache.raw_kernel = raw_kernel
+    cache._binary32_kernels = True
+
+
 def install_fast_driver_methods(driver: CudaDryDycoreDriver) -> None:
-    """Bind the opt-in fast v8.4.1 dycore methods onto a live driver instance."""
+    """Bind the fast v8.4.1 dycore methods, a default run's, onto a live driver instance."""
     if getattr(driver, "_fast_driver_v841_attached", False):
+        return
+    for owner in (driver, getattr(driver, "horizontal", None)):
+        for name in ("cache", "kernel_cache"):
+            _compile_in_binary32(getattr(owner, name, None))
+    if runs_its_fork(driver):
+        # THE BREAKAGE THIS PREVENTS (0.7.15's candidate): the methods below are MPAS 8.4's. Bound over the 8.3.1 fork
+        # they took the place of its own mixing, and an rrfs_* suite stopped in its first step asking for weights that
+        # only 8.4's mixing has. The fork's kernels that hold a GNU powf take their binary32 text above.
+        from .turbo_controls import fast_part_not_taken
+        fast_part_not_taken("the fast dynamics", FORK_KEEPS_ITS_DYNAMICS)
+        driver._fast_driver_v841_attached = True
         return
     driver._advance_dynamics_subcycle_v841 = types.MethodType(_advance_dynamics_subcycle_v841, driver)
     driver._step_device_v841 = types.MethodType(_step_device_v841, driver)

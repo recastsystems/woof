@@ -49,9 +49,14 @@ pub struct RenderOpts {
     pub subtitle_center: Option<String>,
     pub subtitle_right: Option<String>,
     pub cbar_tick_step: Option<f64>,
+    /// See [`crate::MapRenderRequest::cbar_names`].
+    pub cbar_names: Vec<(f64, String)>,
     pub colorbar_mode: crate::colormap::LegendMode,
     pub chrome_scale: ChromeScale,
     pub supersample_factor: u32,
+    /// Drawn pixels to one pixel of the output image: 1, or the factor of a supersampled draw (set by the
+    /// supersampling itself), so a limit in output pixels holds at any factor.
+    pub supersampled_by: u32,
     pub supersample_sharpen: bool,
     pub raster_sample_mode: RasterSampleMode,
     pub domain_frame: Option<DomainFrame>,
@@ -76,10 +81,9 @@ pub struct RenderOpts {
     pub barbs: Vec<BarbOverlay>,
     pub streamlines: Vec<StreamlineOverlay>,
     pub presentation: RenderPresentation,
-    /// The product's own note for a map with nothing to draw; `None` uses
-    /// [`EMPTY_MAP_NOTE`]. See [`empty_map_note`].
-    pub empty_note: Option<String>,
-    /// The map's line key (label, text colour): drawn in the colour bar's slot when the map has no colour bar,
+    /// The product's own reason for a map with nothing to draw. See [`crate::empty_note::empty_map_note`].
+    pub empty_note: Option<crate::empty_note::EmptyNote>,
+    /// The map's line key (label, line colour): drawn in the colour bar's slot when the map has no colour bar,
     /// which then keeps the slot a colour-bar map has (`crate::line_key`). Empty draws nothing.
     pub line_key: Vec<(String, Rgba)>,
     /// The layout of this map as one cell of a sheet (`MapRenderRequest::member_plan`).
@@ -89,7 +93,7 @@ pub struct RenderOpts {
 impl RenderOpts {
     /// Whether the layout keeps the colour bar's slot: for the bar, or for a line key drawn in its place. A map
     /// with neither lays out exactly as before.
-    fn legend_slot(&self) -> bool {
+    pub(crate) fn legend_slot(&self) -> bool {
         self.colorbar || !self.line_key.is_empty()
     }
 }
@@ -197,6 +201,9 @@ pub struct RenderImageTiming {
     /// wrong rather than trusting the adjustment by construction.
     #[serde(default)]
     pub postprocess_offset_x: i64,
+    /// The right end of the columns the map is centred on when its colour bar stands beside it: the bar and room for
+    /// four characters of numbers, whatever this product's numbers are. `None` with no bar there.
+    pub centring_right_px: Option<u32>,
     #[serde(default)]
     pub postprocess_offset_y: i64,
     #[serde(default)]
@@ -267,9 +274,11 @@ impl Default for RenderOpts {
             subtitle_center: None,
             subtitle_right: None,
             cbar_tick_step: None,
+            cbar_names: Vec::new(),
             colorbar_mode: crate::colormap::LegendMode::Stepped,
             chrome_scale: ChromeScale::default(),
             supersample_factor: 1,
+            supersampled_by: 1,
             supersample_sharpen: true,
             raster_sample_mode: RasterSampleMode::default(),
             domain_frame: None,
@@ -897,6 +906,21 @@ pub(crate) fn legend_ticks(cmap: &LeveledColormap, step: Option<f64>) -> Vec<f64
         .unwrap_or_else(|| pick_ticks(cmap.legend_levels_for_display(), step))
 }
 
+/// The values the colour bar is labelled at and their words: the map's own names where it carries them
+/// ([`crate::MapRenderRequest::cbar_names`]), otherwise [`legend_ticks`] as numbers.
+pub(crate) fn legend_labels(
+    cmap: &LeveledColormap,
+    step: Option<f64>,
+    names: &[(f64, String)],
+) -> (Vec<f64>, Vec<String>) {
+    if !names.is_empty() {
+        return names.iter().cloned().unzip();
+    }
+    let ticks = legend_ticks(cmap, step);
+    let labels = text::format_tick_labels(&ticks);
+    (ticks, labels)
+}
+
 /// A tick's place on the colour bar (0..1): linear in value, as the bar has
 /// always placed ticks, except on an equal-band threshold bar, where it is
 /// the boundary's own place ([`LeveledColormap::legend_fraction`]).
@@ -1060,7 +1084,7 @@ fn filter_tick_labels_to_fit(
 ) -> Vec<(f64, i32, String)> {
     let fracs: Vec<f64> = ticks.iter().map(|tick| (tick - lo) / range).collect();
     filter_tick_labels_at(
-        ticks, &fracs, cbar_x, cbar_w, label_left_bound, label_right_bound, img_w, text_scale,
+        ticks, &text::format_tick_labels(ticks), &fracs, cbar_x, cbar_w, label_left_bound, label_right_bound, img_w, text_scale,
     )
 }
 
@@ -1069,6 +1093,7 @@ fn filter_tick_labels_to_fit(
 /// its boundaries are drawn.
 fn filter_tick_labels_at(
     ticks: &[f64],
+    texts: &[String],
     fracs: &[f64],
     cbar_x: u32,
     cbar_w: u32,
@@ -1086,7 +1111,7 @@ fn filter_tick_labels_at(
     let mut labels = Vec::with_capacity(ticks.len());
     let mut last_right = i32::MIN / 4;
 
-    for ((tick_val, label), frac) in ticks.iter().zip(text::format_tick_labels(ticks)).zip(fracs) {
+    for ((tick_val, label), frac) in ticks.iter().zip(texts.iter().cloned()).zip(fracs) {
         let px = cbar_x as f64 + frac * cbar_w as f64;
         let lw = text::text_width(&label, text_scale) as i32;
         if lw >= max_x.saturating_sub(min_x) {
@@ -1119,7 +1144,7 @@ fn filter_vertical_tick_labels_to_fit(
 ) -> Vec<(f64, i32, String)> {
     let fracs: Vec<f64> = ticks.iter().map(|tick| (tick - lo) / range).collect();
     filter_vertical_tick_labels_at(
-        ticks, &fracs, cbar_y, cbar_h, label_top_bound, label_bottom_bound, img_h, text_scale,
+        ticks, &text::format_tick_labels(ticks), &fracs, cbar_y, cbar_h, label_top_bound, label_bottom_bound, img_h, text_scale,
     )
 }
 
@@ -1127,6 +1152,7 @@ fn filter_vertical_tick_labels_to_fit(
 /// given (`fracs`, 0 at the bottom, 1 at the top).
 fn filter_vertical_tick_labels_at(
     ticks: &[f64],
+    texts: &[String],
     fracs: &[f64],
     cbar_y: u32,
     cbar_h: u32,
@@ -1144,7 +1170,7 @@ fn filter_vertical_tick_labels_at(
     }
 
     let mut candidates = Vec::with_capacity(ticks.len());
-    for ((tick_val, label), &frac) in ticks.iter().zip(text::format_tick_labels(ticks)).zip(fracs) {
+    for ((tick_val, label), &frac) in ticks.iter().zip(texts.iter().cloned()).zip(fracs) {
         if !frac.is_finite() {
             continue;
         }
@@ -2519,6 +2545,7 @@ fn scale_render_opts_for_supersample(opts: &RenderOpts, factor: u32) -> RenderOp
         streamline.width = streamline.width.max(1).saturating_mul(factor);
     }
     scaled.supersample_factor = 1;
+    scaled.supersampled_by = factor;
     scaled
 }
 
@@ -3510,6 +3537,11 @@ impl ContourLabelPlacer {
         }
         self.occupied.push(padded);
         true
+    }
+
+    /// Ground another mark stands on: no label is placed there.
+    fn keep_clear(&mut self, rect: LabelRect) {
+        self.occupied.push(rect.padded(mark_rules().label_pad_px));
     }
 
     fn push(&mut self, label: DeferredContourLabel) {
@@ -4791,21 +4823,28 @@ fn percentile_pair(values: &[f64], low_percent: usize, high_percent: usize) -> O
     Some((low, high))
 }
 
-fn draw_extrema_labels(
-    img: &mut RgbaImage,
+/// The H and L marks a contour layer shows on this picture, chosen before any contour label is placed, so that the
+/// labels keep clear of them.
+fn extrema_marks(
     layout: &Layout,
     overlay: &ContourOverlay,
     contour_index: usize,
     pixel_points: Option<&[Option<(f32, f32)>]>,
     clip_mask: Option<&RgbaImage>,
-) {
+) -> Vec<ExtremaMark> {
     let source_ny = overlay.ny;
     let source_nx = overlay.nx;
     let source_data = &overlay.data;
     let analysis_stride = extrema_analysis_stride(source_nx, source_ny);
-    let Some((highs, lows)) = extrema_candidates_strided(source_data, source_nx, source_ny, analysis_stride) else {
-        return;
+    let wide = wide_extrema(layout, overlay, pixel_points);
+    let candidates = match &wide {
+        Some(marks) if analysis_stride == 1 => Some(marks.clone()),
+        _ => extrema_candidates_strided(source_data, source_nx, source_ny, analysis_stride),
     };
+    let Some((highs, lows)) = candidates else {
+        return Vec::new();
+    };
+    let spacing = ExtremaSpacing::of(layout, wide.is_some());
 
     // Convert grid (j,i) to pixel coordinates
     let to_px = |j: usize, i: usize| -> Option<(i32, i32)> {
@@ -4861,7 +4900,7 @@ fn draw_extrema_labels(
             })
             .collect(),
         true,
-        layout,
+        spacing,
     );
     let lows = select_extrema_labels(
         lows.into_iter()
@@ -4878,7 +4917,7 @@ fn draw_extrema_labels(
             })
             .collect(),
         false,
-        layout,
+        spacing,
     );
     // The marks this picture shows, in grid space (a second output gives a globe the renderer's own choice for
     // this grid: `sink::note_extrema`). With the analysis stride above 1 the place is the analysis cell's.
@@ -4890,37 +4929,176 @@ fn draw_extrema_labels(
             c.score,
         )
     };
-    crate::sink::note_extrema(contour_index, highs.iter().map(grid_of).collect(), lows.iter().map(grid_of).collect());
-
     // Deep royal blue for H, brick red for L — saturated enough to read as
     // labels but muted so they don't feel neon over colored data.
     let (h_color, l_color) = extrema_colors();
-    let halo = Rgba { a: 230, ..layout.halo };
+    let mut marks = highs
+        .into_iter()
+        .map(|point| ("H", point, h_color))
+        .chain(lows.into_iter().map(|point| ("L", point, l_color)))
+        .map(|(kind, point, color)| {
+            (point, ExtremaMark { kind, value: point.value, px: point.px, py: point.py, side: ValueSide::Below, color })
+        })
+        .collect::<Vec<_>>();
+    if wide.is_some() {
+        // On a wide map the marks stand closer: the stronger system takes its place first, whichever kind it is, and
+        // one that finds no room beside those already there is left out.
+        marks.sort_by(|a, b| b.0.score.abs().total_cmp(&a.0.score.abs()));
+        let mut kept: Vec<(ExtremaCandidate, ExtremaMark)> = Vec::with_capacity(marks.len());
+        for (point, mark) in marks {
+            if let Some(mark) = mark.placed(layout, clip_mask, kept.iter().map(|(_, other)| other)) {
+                kept.push((point, mark));
+            }
+        }
+        marks = kept;
+    }
+    let noted = |kind: &str| marks.iter().filter(|(_, mark)| mark.kind == kind).map(|(point, _)| grid_of(point)).collect();
+    crate::sink::note_extrema(contour_index, noted("H"), noted("L"));
+    marks.into_iter().map(|(_, mark)| mark).collect()
+}
 
-    for point in &highs {
-        draw_extrema_marker(
-            img,
-            layout,
-            "H",
-            point.value,
-            point.px,
-            point.py,
-            h_color,
-            halo,
-        );
+/// One H or L as it is drawn: its letter, its value and the pixel it stands on.
+struct ExtremaMark {
+    kind: &'static str,
+    value: f64,
+    px: i32,
+    py: i32,
+    side: ValueSide,
+    color: Rgba,
+}
+
+/// Where a mark's value stands from its letter. Under it on every regional map; a wide map takes the first with room.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ValueSide {
+    Below,
+    Above,
+    Right,
+    Left,
+}
+
+impl ExtremaMark {
+    /// The boxes of the letter and of its value. Under or over it, the pair is centred on the mark's place; beside
+    /// it, the letter is.
+    fn boxes(&self, layout: &Layout) -> (LabelRect, LabelRect) {
+        let (letter_scale, value_scale) = extrema_marker_scales(layout);
+        let letter_w = text::text_width_bold(self.kind, letter_scale) as i32;
+        let letter_h = text::bold_line_height(letter_scale) as i32;
+        let value_w = text::text_width(&text::format_tick(self.value), value_scale) as i32;
+        let value_h = text::regular_line_height(value_scale) as i32;
+        let gap = layout.text_scale.max(1) as i32;
+        let top = self.py - (letter_h + gap + value_h) / 2;
+        let boxed = |x: i32, w: i32, y: i32, h: i32| LabelRect { min_x: x, max_x: x + w, min_y: y, max_y: y + h };
+        let (letter_x, value_x) = (self.px - letter_w / 2, self.px - value_w / 2);
+        let beside = |x: i32| {
+            (boxed(letter_x, letter_w, self.py - letter_h / 2, letter_h), boxed(x, value_w, self.py - value_h / 2, value_h))
+        };
+        match self.side {
+            ValueSide::Below => (boxed(letter_x, letter_w, top, letter_h), boxed(value_x, value_w, top + letter_h + gap, value_h)),
+            ValueSide::Above => (boxed(letter_x, letter_w, top + value_h + gap, letter_h), boxed(value_x, value_w, top, value_h)),
+            ValueSide::Right => beside(letter_x + letter_w + 3 * gap),
+            ValueSide::Left => beside(letter_x - 3 * gap - value_w),
+        }
     }
 
-    for point in &lows {
-        draw_extrema_marker(
-            img,
-            layout,
-            "L",
-            point.value,
-            point.px,
-            point.py,
-            l_color,
-            halo,
-        );
+    /// The mark with its value where both are on the map whole and clear of the marks already there: under the
+    /// letter, over it, or beside it. At the limb of a whole globe the letter itself may need a step inward, never
+    /// more than its own height. None where there is no room: a mark away from its centre misleads.
+    ///
+    /// THE BREAKAGE THIS PREVENTS (whole-globe pressure maps, 20 Dec 2026): a value cut by the edge of the globe; a
+    /// high's value over the neighbouring low; and, to make room for the value, a low's letter 60 pixels off it.
+    fn placed<'a>(mut self, layout: &Layout, clip_mask: Option<&RgbaImage>, there: impl Iterator<Item = &'a ExtremaMark>) -> Option<Self> {
+        let taken: Vec<LabelRect> = there.flat_map(|mark| <[LabelRect; 2]>::from(mark.boxes(layout))).collect();
+        let map = map_box(layout);
+        let middle = (layout.map_x as i32 + layout.map_w as i32 / 2, layout.map_y as i32 + layout.map_h as i32 / 2);
+        let start = (self.px, self.py);
+        let toward = |from: i32, to: i32, by: i32| from + (to - from).signum() * by.min((to - from).abs());
+        let beside = if start.0 < middle.0 { [ValueSide::Right, ValueSide::Left] } else { [ValueSide::Left, ValueSide::Right] };
+        let reach = text::bold_line_height(extrema_marker_scales(layout).0) as i32;
+        for step in (0..=reach).step_by(3) {
+            for (dx, dy) in [(step, 0), (0, step), (step, step)] {
+                (self.px, self.py) = (toward(start.0, middle.0, dx), toward(start.1, middle.1, dy));
+                for side in [ValueSide::Below, ValueSide::Above, beside[0], beside[1]] {
+                    self.side = side;
+                    let boxes = <[LabelRect; 2]>::from(self.boxes(layout));
+                    let room = boxes.iter().all(|rect| {
+                        rect.min_x >= map.0 && rect.max_x <= map.2 && rect.min_y >= map.1 && rect.max_y <= map.3
+                            && label_rect_inside_clip_mask(layout, *rect, 2, clip_mask)
+                            && !taken.iter().any(|other| rect.padded(2).intersects(*other))
+                    });
+                    if room {
+                        return Some(self);
+                    }
+                }
+                if step == 0 {
+                    break;
+                }
+            }
+        }
+        None
+    }
+
+    fn draw(&self, img: &mut RgbaImage, layout: &Layout) {
+        let halo = Rgba { a: 230, ..layout.halo };
+        let (letter_scale, value_scale) = extrema_marker_scales(layout);
+        let (letter, value) = self.boxes(layout);
+        draw_text_halo(img, self.kind, letter.min_x, letter.min_y, self.color, halo, 2, letter_scale, 1.0, true);
+        draw_text_halo(img, &text::format_tick(self.value), value.min_x, value.min_y, self.color, halo, 2, value_scale, 1.0, false);
+    }
+}
+
+/// The highs and lows of a map that shows a continent or the globe, `(row, column, value, score)` as the regional
+/// search gives them: found by distance on the ground, at the field's own extrema (`crate::extrema`). None on any
+/// other map.
+#[allow(clippy::type_complexity)]
+fn wide_extrema(
+    layout: &Layout,
+    overlay: &ContourOverlay,
+    pixel_points: Option<&[Option<(f32, f32)>]>,
+) -> Option<(Vec<(usize, usize, f64, f64)>, Vec<(usize, usize, f64, f64)>)> {
+    let (rules, places) = (overlay.rules?, overlay.places.as_ref()?);
+    let view_km = view_short_side_km(layout, overlay, pixel_points)?;
+    if rules.wide_from_km == 0 || view_km < f64::from(rules.wide_from_km) {
+        return None;
+    }
+    let km_per_px = view_km / layout.map_w.min(layout.map_h).max(1) as f64;
+    let sigma_km = (12.0 * km_per_px).clamp(120.0, 220.0);
+    // A system is marked that has a line of its own, whatever the levels, and stands an interval from the ground about it.
+    let (levels, _, _) = ruled_levels(layout, overlay, rules, pixel_points);
+    let least = levels.windows(2).map(|pair| (pair[1] - pair[0]).abs()).fold(f64::INFINITY, f64::min);
+    let least = if least.is_finite() { least } else { 0.0 };
+    let wanted = |m: &crate::extrema::Mark, high: bool| {
+        m.stands_out >= least
+            && rules.wide_marks.is_none_or(|(low, tall)| if high { m.value >= f64::from(tall) } else { m.value <= f64::from(low) })
+    };
+    let find = |high: bool| {
+        crate::extrema::wide_marks(&overlay.data, places, high, sigma_km, least, |_| false)
+        .into_iter()
+        .filter(|m| wanted(m, high))
+        // Ranked by how far it stands out: the selection keeps the highest score of a high, the lowest of a low.
+        .map(|m| (m.j, m.i, m.value, if high { m.stands_out } else { -m.stands_out }))
+        .collect::<Vec<_>>()
+    };
+    Some((find(true), find(false)))
+}
+
+/// How far apart the H marks, and the L marks, of a picture stand, and how many it holds.
+#[derive(Debug, Clone, Copy)]
+struct ExtremaSpacing {
+    least_px: f64,
+    most: usize,
+}
+
+impl ExtremaSpacing {
+    /// A wide map has a system every few hundred pixels: its marks stand closer and grow in number with its area.
+    /// `ExtremaMark::placed` keeps them off one another, so the spacing only stops two marks in one system.
+    fn of(layout: &Layout, wide: bool) -> Self {
+        if wide {
+            let area = layout.map_w as f64 * layout.map_h as f64;
+            let short = layout.map_w.min(layout.map_h) as f64;
+            Self { least_px: (short * 0.085).clamp(44.0, 130.0), most: ((area / 35_000.0).round() as usize).clamp(4, 24) }
+        } else {
+            Self { least_px: extrema_label_min_spacing_px(layout), most: extrema_label_max_per_kind(layout) }
+        }
     }
 }
 
@@ -5036,6 +5214,16 @@ fn extrema_candidates_strided(
             }
         }
     }
+    // Each mark at the field's own extremum, with its value there: the smoothed field's can lie cells away, and the
+    // number printed there was not the low's.
+    for (marks, high) in [(&mut highs, true), (&mut lows, false)] {
+        for mark in marks.iter_mut() {
+            let (j, i) = crate::extrema::own_extremum(data, nx, ny, mark.0, mark.1, 2 * r, high);
+            (mark.0, mark.1, mark.2) = (j, i, data[j * nx + i]);
+        }
+        let mut seen = std::collections::HashSet::new();
+        marks.retain(|mark| seen.insert((mark.0, mark.1)));
+    }
     Some((highs, lows))
 }
 
@@ -5053,7 +5241,7 @@ struct ExtremaCandidate {
 fn select_extrema_labels(
     mut candidates: Vec<ExtremaCandidate>,
     high: bool,
-    layout: &Layout,
+    spacing: ExtremaSpacing,
 ) -> Vec<ExtremaCandidate> {
     if high {
         candidates.sort_by(|left, right| right.score.total_cmp(&left.score));
@@ -5061,9 +5249,8 @@ fn select_extrema_labels(
         candidates.sort_by(|left, right| left.score.total_cmp(&right.score));
     }
 
-    let min_spacing = extrema_label_min_spacing_px(layout);
-    let min_spacing_sq = min_spacing * min_spacing;
-    let max_labels = extrema_label_max_per_kind(layout);
+    let min_spacing_sq = spacing.least_px * spacing.least_px;
+    let max_labels = spacing.most;
     let mut selected = Vec::with_capacity(max_labels);
     for candidate in candidates {
         if selected.iter().all(|kept: &ExtremaCandidate| {
@@ -5091,55 +5278,8 @@ fn extrema_label_max_per_kind(layout: &Layout) -> usize {
     ((area / r.extrema_area_per).round() as usize).clamp(r.extrema_max_min, r.extrema_max_max)
 }
 
-fn draw_extrema_marker(
-    img: &mut RgbaImage,
-    layout: &Layout,
-    kind: &str,
-    value: f64,
-    center_x: i32,
-    center_y: i32,
-    color: Rgba,
-    halo: Rgba,
-) {
-    let letter_scale = layout.text_scale.max(1).saturating_add(1).min(4);
-    let value_scale = layout.text_scale.max(1).min(3);
-    let value_label = text::format_tick(value);
-
-    let letter_w = text::text_width_bold(kind, letter_scale) as i32;
-    let letter_h = text::bold_line_height(letter_scale) as i32;
-    let value_w = text::text_width(&value_label, value_scale) as i32;
-    let value_h = text::regular_line_height(value_scale) as i32;
-    let gap = layout.text_scale.max(1) as i32;
-    let total_h = letter_h + gap + value_h;
-    let letter_x = center_x - letter_w / 2;
-    let letter_y = center_y - total_h / 2;
-    let value_x = center_x - value_w / 2;
-    let value_y = letter_y + letter_h + gap;
-
-    draw_text_halo(
-        img,
-        kind,
-        letter_x,
-        letter_y,
-        color,
-        halo,
-        2,
-        letter_scale,
-        1.0,
-        true,
-    );
-    draw_text_halo(
-        img,
-        &value_label,
-        value_x,
-        value_y,
-        color,
-        halo,
-        2,
-        value_scale,
-        1.0,
-        false,
-    );
+fn extrema_marker_scales(layout: &Layout) -> (u32, u32) {
+    (layout.text_scale.max(1).saturating_add(1).min(4), layout.text_scale.max(1).min(3))
 }
 
 fn draw_streamlines(
@@ -5215,8 +5355,13 @@ fn draw_streamline_direction(
             break;
         }
 
-        i += direction * (u / speed) * overlay.step_cells;
-        j += direction * (v / speed) * overlay.step_cells;
+        let Some((along_i, along_j)) =
+            wind_along_grid(overlay.direction_projection.as_deref(), overlay.nx, overlay.ny, i, j, u, v)
+        else {
+            break;
+        };
+        i += direction * along_i * overlay.step_cells;
+        j += direction * along_j * overlay.step_cells;
         if i < 0.0
             || j < 0.0
             || i > overlay.nx.saturating_sub(1) as f64
@@ -5244,6 +5389,46 @@ fn draw_streamline_direction(
         }
         prev = next;
     }
+}
+
+/// The direction of an earth-relative wind (u east, v north) along the grid's rows (i) and columns (j), one cell long:
+/// the ground's east and north per cell at the nearest grid point, inverted.
+///
+/// THE BREAKAGE THIS PREVENTS (21 Dec 2026): streamlines stepped u along the rows and v along the columns.  A Lambert
+/// grid's rows run east only on its central meridian, and a latitude-longitude grid's cells are cos(lat) as wide as
+/// they are tall, so the lines crossed the wind they follow by 20 degrees and more.
+fn wind_along_grid(
+    projection: Option<&crate::overlay::DirectionProjection>, nx: usize, ny: usize, i: f64, j: f64, u: f64, v: f64,
+) -> Option<(f64, f64)> {
+    let unit = |a: f64, b: f64| {
+        let length = a.hypot(b);
+        (length > 0.0 && length.is_finite()).then(|| (a / length, b / length))
+    };
+    let Some(projection) = projection.filter(|p| p.lat_lon.len() >= nx * ny) else {
+        return unit(u, v);
+    };
+    let (ci, cj) = ((i.round().max(0.0) as usize).min(nx - 1), (j.round().max(0.0) as usize).min(ny - 1));
+    let flat = projection.projection.is_cartesian();
+    let at = |i: usize, j: usize| {
+        let (lat, lon) = projection.lat_lon[j * nx + i];
+        (lat as f64, lon as f64)
+    };
+    let east_scale = if flat { 1.0 } else { at(ci, cj).0.to_radians().cos() };
+    // (east, north) of one cell along an axis, across the two cells about the point (one at the grid's edge)
+    let per_cell = |from: (f64, f64), to: (f64, f64), cells: f64| {
+        let dlon = to.1 - from.1;
+        let dlon = if flat { dlon } else { (dlon + 540.0).rem_euclid(360.0) - 180.0 };
+        (dlon * east_scale / cells, (to.0 - from.0) / cells)
+    };
+    let (i0, i1) = (ci.saturating_sub(1), (ci + 1).min(nx - 1));
+    let (j0, j1) = (cj.saturating_sub(1), (cj + 1).min(ny - 1));
+    let row = per_cell(at(i0, cj), at(i1, cj), (i1 - i0) as f64);
+    let column = per_cell(at(ci, j0), at(ci, j1), (j1 - j0) as f64);
+    let det = row.0 * column.1 - column.0 * row.1;
+    if !(det.abs() > 0.0 && det.is_finite()) {
+        return None;
+    }
+    unit((u * column.1 - column.0 * v) / det, (row.0 * v - u * row.1) / det)
 }
 
 fn sample_vector_bilinear(
@@ -5506,7 +5691,10 @@ fn draw_barbs(
                     overlay.u[idx] as f64, overlay.v[idx] as f64, layout.map_w, layout.map_h) {
                     Some(vector) => vector, None => continue,
                 }
-            } else { (overlay.u[idx] as f64, overlay.v[idx] as f64) };
+            } else {
+                barb_on_map_north(overlay.direction_projection.as_deref(), idx,
+                    overlay.u[idx] as f64, overlay.v[idx] as f64, layout.map_w, layout.map_h)
+            };
             let southern = overlay.latitude_deg.as_ref().and_then(|lat| lat.get(idx)).is_some_and(|lat| *lat < 0.0);
             // The whole glyph, not only its anchor, inside the drawn domain: the anchor test above
             // let a shaft and its feathers cross the edge of the masked or projected domain.
@@ -5550,8 +5738,27 @@ fn accept_pixel_spaced_barb(
     true
 }
 
-// Project a short physical east/north displacement, then apply the map's
-// actual pixel aspect. Pick the shorter one-sided derivative at a map seam.
+/// The picture's displacement (x right, y up, pixels) for a short physical step east and one north of a grid point,
+/// both of the same ground length: the projection's own derivative with the map's pixel aspect, taken on the shorter
+/// side at a map seam.  `lat` is the latitude to take it at.
+fn map_east_north(
+    projection: &crate::overlay::DirectionProjection, lat: f64, lon: f64, width: u32, height: u32,
+) -> Option<((f64, f64), (f64, f64))> {
+    let origin = projection.projection.project(lat, lon);
+    let h = 1e-4;
+    let e = &projection.extent;
+    let tangent = |dlat: f64, dlon: f64| {
+        let a = projection.projection.project(lat + dlat, lon + dlon);
+        let b = projection.projection.project(lat - dlat, lon - dlon);
+        let forward = (a.0-origin.0, a.1-origin.1);
+        let backward = (origin.0-b.0, origin.1-b.1);
+        let step = if forward.0.hypot(forward.1) < backward.0.hypot(backward.1) { forward } else { backward };
+        (step.0 * width as f64 / (e.x_max-e.x_min), step.1 * height as f64 / (e.y_max-e.y_min))
+    };
+    let (east, north) = (tangent(0.0, h / lat.to_radians().cos()), tangent(h, 0.0));
+    [east.0, east.1, north.0, north.1].iter().all(|d| d.is_finite()).then_some((east, north))
+}
+
 fn projected_transport_direction(
     projection: Option<&crate::overlay::DirectionProjection>, idx: usize,
     u: f64, v: f64, width: u32, height: u32,
@@ -5559,22 +5766,39 @@ fn projected_transport_direction(
     let Some(projection) = projection else { return Some((u, v)); };
     let &(lat, lon) = projection.lat_lon.get(idx)?;
     let (lat, lon) = (lat as f64, lon as f64);
+    // A flat model plane: kilometres, not degrees, with east right and north up.
+    if projection.projection.is_cartesian() { return Some((u, v)); }
     if !lat.is_finite() || !lon.is_finite() || lat.abs() > 89.999 { return None; }
-    let origin = projection.projection.project(lat, lon);
-    let h = 1e-4;
-    let tangent = |dlat: f64, dlon: f64| {
-        let a = projection.projection.project(lat + dlat, lon + dlon);
-        let b = projection.projection.project(lat - dlat, lon - dlon);
-        let forward = (a.0-origin.0, a.1-origin.1);
-        let backward = (origin.0-b.0, origin.1-b.1);
-        if forward.0.hypot(forward.1) < backward.0.hypot(backward.1) { forward } else { backward }
-    };
-    let east = tangent(0.0, h / lat.to_radians().cos());
-    let north = tangent(h, 0.0);
-    let e = &projection.extent;
-    let x = (u*east.0+v*north.0) * width as f64 / (e.x_max-e.x_min);
-    let y = (u*east.1+v*north.1) * height as f64 / (e.y_max-e.y_min);
+    let (east, north) = map_east_north(projection, lat, lon, width, height)?;
+    let (x, y) = (u*east.0+v*north.0, u*east.1+v*north.1);
     (x.is_finite() && y.is_finite()).then_some((x, y))
+}
+
+/// A barb's wind turned from the earth's east and north to the picture's: the point's own east and north as the map
+/// draws them there, the speed unchanged (the feathers count it).  The barb keeps its compass angle to the drawn
+/// meridian and parallel, so a latitude-longitude map, whose north is up, draws what it always did.  A flat model
+/// plane has its own north: up.
+///
+/// THE BREAKAGE THIS PREVENTS (21 Dec 2026): barbs were drawn as if north were up everywhere.  On a Lambert map of
+/// North America they were 20 to 24 degrees off their wind at the sides, on a polar map up to 180.
+fn barb_on_map_north(
+    projection: Option<&crate::overlay::DirectionProjection>, idx: usize,
+    u: f64, v: f64, width: u32, height: u32,
+) -> (f64, f64) {
+    // A row on the pole itself has no east; its points take the directions a hundredth of a degree off it.
+    const POLE_ROW_DEG: f64 = 89.99;
+    let turned = || {
+        let projection = projection.filter(|p| !p.projection.is_cartesian())?;
+        let &(lat, lon) = projection.lat_lon.get(idx)?;
+        let lat = (lat as f64).clamp(-POLE_ROW_DEG, POLE_ROW_DEG);
+        let (east, north) = map_east_north(projection, lat, lon as f64, width, height)?;
+        let (le, ln) = (east.0.hypot(east.1), north.0.hypot(north.1));
+        let x = u * (east.0 / le) + v * (north.0 / ln);
+        let y = u * (east.1 / le) + v * (north.1 / ln);
+        let scale = u.hypot(v) / x.hypot(y);
+        (scale.is_finite() && scale > 0.0).then_some((x * scale, y * scale))
+    };
+    turned().unwrap_or((u, v))
 }
 
 fn draw_wind_barb_with_halo(
@@ -5922,16 +6146,36 @@ fn draw_variable_layers(
     if opts.rgba_grid.is_none() && !(opts.inverse_projected_grid.is_some() && opts.map_extent.is_some()) {
         rasterize::keep_lone_subpixel_values(&mut map_img, data, ny, nx, projected_pixels, &opts.cmap);
     }
+    // One listed colour a class, to the class's edge. See opaque_flat_classes.
+    if opts.rgba_grid.is_none() && opts.colorbar_mode == crate::colormap::LegendMode::FlatSteps {
+        rasterize::opaque_flat_classes(&mut map_img, &opts.cmap);
+    }
     let rasterize_ms = rasterize_start.elapsed().as_millis();
-    let projection_clip_mask =
-        if opts.inverse_projected_grid.is_some() && opts.cmap.mask_below.is_none()
-            // An explicit geographic viewport includes context outside a sparse
-            // weather footprint (for example a moving storm's wind swath).
-            && !matches!(opts.domain_frame, Some(frame) if matches!(frame.source, DomainFrameSource::MapViewport)) {
-            build_alpha_clip_mask(&map_img)
-        } else {
-            None
-        };
+    // An explicit geographic viewport includes context outside a sparse
+    // weather footprint (for example a moving storm's wind swath).
+    let map_viewport_frame = matches!(opts.domain_frame, Some(frame) if matches!(frame.source, DomainFrameSource::MapViewport));
+    let projection_clip_mask = match (opts.inverse_projected_grid.as_ref(), opts.map_extent.as_ref()) {
+        _ if map_viewport_frame => None,
+        (Some(_), _) if opts.cmap.mask_below.is_none() => build_alpha_clip_mask(&map_img),
+        // A field that leaves its low values blank (rain, snow, reflectivity) takes the edge from where the grid
+        // is, not from where it rained. THE BREAKAGE THIS PREVENTS: the whole-globe ensemble rain maps of 15 Dec
+        // 2026 (global-120km-rain-3h-p90) had a rectangle round the canvas and no globe outline, where the wind
+        // map of the same run beside them had the globe's edge.
+        (Some(inverse), Some(extent)) => build_alpha_clip_mask(&rasterize::rasterize_inverse_projected_footprint(
+            ny,
+            nx,
+            &inverse.lat_deg,
+            &inverse.lon_deg,
+            inverse.projector,
+            inverse.clip_bounds,
+            extent,
+            &opts.cmap,
+            opts.raster_sample_mode,
+            layout.map_w,
+            layout.map_h,
+        )),
+        _ => None,
+    };
     let raster_frame_clip_mask = if matches!(
         opts.domain_frame,
         Some(frame) if frame.clear_outside && matches!(frame.source, DomainFrameSource::RasterAlpha)
@@ -6032,14 +6276,14 @@ fn draw_variable_layers(
 
     let linework_start = Instant::now();
     if let Some(ref extent) = opts.map_extent {
-        draw_projected_lines(
-            img,
-            layout,
-            extent,
+        let lines = crate::admin1_density::thin_dense_admin1(
             &opts.projected_lines,
-            opts.presentation,
-            draw_clip_mask,
+            extent,
+            layout.map_w,
+            layout.map_h,
+            opts.supersampled_by,
         );
+        draw_projected_lines(img, layout, extent, &lines, opts.presentation, draw_clip_mask);
     }
     let linework_ms = linework_start.elapsed().as_millis();
 
@@ -6058,6 +6302,21 @@ fn draw_variable_layers(
     let contour_start = Instant::now();
     let mut contour_profile = ContourDrawTiming::default();
     let mut contour_label_placer = ContourLabelPlacer::default();
+    // The H and L marks first: a contour label placed without them stood under a mark's value.
+    let extrema_start = Instant::now();
+    let marks: Vec<ExtremaMark> = opts
+        .contours
+        .iter()
+        .enumerate()
+        .filter(|(_, contour)| contour.show_extrema && contour.nx >= 20 && contour.ny >= 20)
+        .flat_map(|(contour_index, contour)| extrema_marks(layout, contour, contour_index, projected_pixels, draw_clip_mask))
+        .collect();
+    for mark in &marks {
+        let (letter, value) = mark.boxes(layout);
+        contour_label_placer.keep_clear(letter);
+        contour_label_placer.keep_clear(value);
+    }
+    contour_profile.extrema_ms = contour_profile.extrema_ms.saturating_add(extrema_start.elapsed().as_millis());
     for contour in &opts.contours {
         contour_profile.add(draw_contours(
             img,
@@ -6118,14 +6377,8 @@ fn draw_variable_layers(
     contour_profile.label_draw_ms = contour_profile
         .label_draw_ms
         .saturating_add(label_draw_start.elapsed().as_millis());
-    for (contour_index, contour) in opts.contours.iter().enumerate() {
-        if contour.show_extrema && contour.nx >= 20 && contour.ny >= 20 {
-            let extrema_start = Instant::now();
-            draw_extrema_labels(img, layout, contour, contour_index, projected_pixels, draw_clip_mask);
-            contour_profile.extrema_ms = contour_profile
-                .extrema_ms
-                .saturating_add(extrema_start.elapsed().as_millis());
-        }
+    for mark in &marks {
+        mark.draw(img, layout);
     }
     let contour_ms = contour_line_ms.saturating_add(contour_label_start.elapsed().as_millis());
 
@@ -6486,7 +6739,7 @@ fn draw_chrome_and_colorbar(
             domain_frame_rect,
         );
         let levels = colorbar_levels_for_ticks(&opts.cmap);
-        let ticks = legend_ticks(&opts.cmap, opts.cbar_tick_step);
+        let (ticks, texts) = legend_labels(&opts.cmap, opts.cbar_tick_step, &opts.cbar_names);
         let (bar_x, bar_y, bar_w, bar_h) = colorbar::draw_pointed_ends(
             img,
             &opts.cmap,
@@ -6527,6 +6780,7 @@ fn draw_chrome_and_colorbar(
                         let label_color = opts.presentation.colorbar.label_color;
                         for (_, lx, label) in filter_tick_labels_at(
                             &ticks,
+                            &texts,
                             &tick_positions,
                             bar_x,
                             bar_w,
@@ -6584,6 +6838,7 @@ fn draw_chrome_and_colorbar(
                             as i32;
                         for (_, ly, label) in filter_vertical_tick_labels_at(
                             &ticks,
+                            &texts,
                             &tick_positions,
                             bar_y,
                             bar_h,
@@ -6630,7 +6885,7 @@ fn draw_chrome_and_colorbar(
                     // The header belongs to the map's title and timestamps.
                     // If the label has no complete row within the legend
                     // column, retain every glyph in the side margin.
-                    let tick_width = text::format_tick_labels(&ticks).iter().map(|label| {
+                    let tick_width = texts.iter().map(|label| {
                         text::text_width_with_factor(
                             label, layout.text_scale, layout.label_factor)
                     }).max().unwrap_or(0);
@@ -6697,7 +6952,7 @@ fn draw_line_key_in(
     key: &[(String, Rgba)],
     largest: f32,
     face: &crate::line_key::KeyFace,
-    heading_color: Rgba,
+    text_color: Rgba,
     draw: &dyn Fn(&mut RgbaImage, &str, i32, i32, Rgba, f32),
 ) {
     let labels: Vec<&str> = key.iter().map(|(label, _)| label.as_str()).collect();
@@ -6714,7 +6969,7 @@ fn draw_line_key_in(
             ),
         );
     }
-    crate::line_key::draw_line_key(img, &layout, &colors, heading_color, draw);
+    crate::line_key::draw_line_key(img, &layout, &colors, text_color, draw);
 }
 
 /// The map's rectangular frame, the domain frame outline and the domain
@@ -6908,7 +7163,7 @@ fn draw_planned_chrome(
         if let Some(bar) = plan.bar {
             let levels = colorbar_levels_for_ticks(&opts.cmap);
             if levels.len() >= 2 {
-                let ticks = legend_ticks(&opts.cmap, opts.cbar_tick_step);
+                let (ticks, texts) = legend_labels(&opts.cmap, opts.cbar_tick_step, &opts.cbar_names);
                 draw_plan_colorbar(
                     img,
                     plan,
@@ -6918,6 +7173,7 @@ fn draw_planned_chrome(
                     opts.colorbar_mode,
                     opts.presentation.colorbar,
                     &ticks,
+                    &texts,
                     levels[0],
                     levels[levels.len() - 1],
                 );
@@ -7143,6 +7399,7 @@ fn render_to_image_profile_inner(
         image_w: img.width(),
         image_h: img.height(),
         postprocess_offset_x: 0,
+        centring_right_px: centring_right(&layout, opts, domain_frame_rect),
         postprocess_offset_y: 0,
         has_projected_grid: opts.projected_grid.is_some(),
         has_inverse_raster: opts.inverse_projected_grid.is_some(),
@@ -7154,73 +7411,37 @@ fn render_to_image_profile_inner(
     (img, timing)
 }
 
-/// The note a filled map carries when it has nothing to draw and the product
-/// gave no reason of its own.
-pub const EMPTY_MAP_NOTE: &str = "No values to plot";
-
-/// The note to draw on a filled map that has nothing to draw: no value of
-/// the field takes a visible colour on its scale, no mesh cell does either,
-/// and no contour, barb, streamline or RGBA layer draws anything over it.
-/// `None` when anything is drawn, and for a map without a colour bar
-/// (overlay-only pictures are blank fills by design).
+/// The note of a radar map on a dry day: its values are there and all of them lie below the first colour of its scale.
+/// `None` for any other field, for a radar field with no value at all, and for a map that has an echo to draw.
 ///
-/// WHAT BREAKAGE THIS PREVENTS (gate law): a map with nothing to draw for a
-/// valid reason (no 0 C level in a cold column, the Haines layer below
-/// ground, an accumulation at F000) looked exactly like a failed render (R10
-/// look, 2.9.4).
-///
-/// The mesh layer counts as data. A `mesh:`/`meshdiff:` product carries its
-/// values on the cells and hands the raster a 2x2 NaN placeholder, so a
-/// check of `data` alone stamped "No values to plot" over every mesh panel
-/// whose cells were plainly coloured (autodiff U9 sheets, 2026-11-03).
-///
-/// An overlay counts only when it has a value to draw. A 500 mb chart of a
-/// les-batch plane whose model top is near 620 hPa holds no value in its
-/// fill, its height contours or its barbs, and with the overlays counted by
-/// presence alone it came out as a bare frame with no note (fx3012, every
-/// 200-500 mb chart of the plain render).
-pub fn empty_map_note(data: &[f64], opts: &RenderOpts) -> Option<String> {
-    let finite_pair = |u: f64, v: f64| u.is_finite() && v.is_finite();
-    let overlay_draws = opts
-        .contours
-        .iter()
-        .any(|layer| layer.data.iter().any(|value| value.is_finite()))
-        || opts.barbs.iter().any(|layer| {
-            layer.u.iter().zip(&layer.v).any(|(u, v)| finite_pair(f64::from(*u), f64::from(*v)))
-        })
-        || opts
-            .streamlines
-            .iter()
-            .any(|layer| layer.u.iter().zip(&layer.v).any(|(u, v)| finite_pair(*u, *v)));
-    if !opts.colorbar || opts.rgba_grid.is_some() || overlay_draws || data.is_empty() {
+/// WHAT BREAKAGE THIS PREVENTS: the first forecast of WOOF's README, on a dry morning over Oklahoma (24 Dec 2026),
+/// opened with a reflectivity map that said "No values to plot", as if the run had failed.
+pub(crate) fn no_echo_note(request: &crate::request::MapRenderRequest) -> Option<crate::empty_note::EmptyNote> {
+    if request.field.units != "dBZ" {
         return None;
     }
-    if data.iter().any(|value| opts.cmap.map(*value).a > 0) {
-        return None;
-    }
-    if let Some(mesh) = opts.mesh_cells.as_ref() {
-        if mesh
-            .cells
-            .iter()
-            .filter_map(|cell| cell.value)
-            .any(|value| opts.cmap.map(value).a > 0)
-        {
-            return None;
-        }
-    }
-    Some(
-        opts.empty_note
-            .clone()
-            .filter(|note| !note.trim().is_empty())
-            .unwrap_or_else(|| EMPTY_MAP_NOTE.to_string()),
-    )
+    let floor = request.scale.resolved_discrete().mask_below.filter(|floor| *floor > 0.0)?;
+    // A mesh map holds its values on the cells, over a placeholder grid with none.
+    let cells = request.mesh_cells.iter().flat_map(|mesh| &mesh.cells).filter_map(|cell| cell.value);
+    let mut values = request.field.values.iter().map(|value| f64::from(*value)).chain(cells)
+        .filter(|value| value.is_finite()).peekable();
+    values.peek()?;
+    values.all(|value| value < floor)
+        .then(|| crate::empty_note::EmptyNote::Always(format!("No echo of {floor} dBZ or more")))
 }
 
 /// Draw `note` centred on the map rectangle of a finished image, on a panel
 /// in the canvas colour with a hairline in the frame colour, so it reads as
 /// a statement about the map rather than as data.
 fn draw_empty_map_note(img: &mut RgbaImage, timing: &RenderImageTiming, note: &str, opts: &RenderOpts) {
-    let (map_x, map_y, map_w, map_h) = (timing.map_x, timing.map_y, timing.map_w, timing.map_h);
+    // The frame that is drawn, where it is narrower than the map's place: on a domain taller than wide the note of a
+    // chance map ran over the colour bar beside the frame (three members over Iowa, 21 May 2024).
+    let (map_x, map_y, map_w, map_h) = match timing.domain_clip_rect {
+        Some([left, right, top, bottom]) if right >= left + 39 && bottom >= top + 23 => {
+            (timing.map_x + left, timing.map_y + top, right - left + 1, bottom - top + 1)
+        }
+        _ => (timing.map_x, timing.map_y, timing.map_w, timing.map_h),
+    };
     if map_w < 40 || map_h < 24 {
         return;
     }
@@ -7240,7 +7461,7 @@ fn draw_empty_map_note(img: &mut RgbaImage, timing: &RenderImageTiming, note: &s
             text::text_width_px(text, size, true)
         }
     };
-    let mut size = (map_h as f32 / 28.0).clamp(10.0, 22.0);
+    let mut size = (timing.map_h as f32 / 28.0).clamp(10.0, 22.0);
     let mut text_w = width_at(note, size);
     while text_w + 2 * (size * 0.8) as u32 > map_w.saturating_sub(8) && size > 10.0 {
         size -= 1.0;
@@ -7335,7 +7556,7 @@ pub fn render_to_image_profile(
     HEADER_SHIFT.with(|cell| cell.set(held.0));
     HEADER_NEED.with(|need| need.set(held.1));
     let opts = grown.as_ref().unwrap_or(opts);
-    if let Some(note) = empty_map_note(data, opts) {
+    if let Some(note) = crate::empty_note::empty_map_note(data, opts) {
         draw_empty_map_note(&mut image, &timing, &note, opts);
     }
     (image, timing)
@@ -7377,6 +7598,7 @@ fn render_to_image_profile_unnoted(
     timing.postprocess_ms = timing.downsample_ms;
     timing.total_ms = total_start.elapsed().as_millis();
     timing.map_x /= factor;
+    timing.centring_right_px = timing.centring_right_px.map(|right| right / factor);
     timing.map_y /= factor;
     timing.map_w /= factor;
     timing.map_h /= factor;
@@ -7520,7 +7742,21 @@ pub(crate) fn center_horizontal_canvas_content(
     img: &RgbaImage,
     background: Rgba,
 ) -> (RgbaImage, i64) {
-    center_horizontal_canvas_content_on_rows(img, background, None)
+    center_horizontal_canvas_content_on_rows(img, background, None, None)
+}
+
+/// [`RenderImageTiming::centring_right_px`]. THE BREAKAGE THIS PREVENTS: centred on the numbers themselves, the 24 h
+/// temperature maps of a run stood two pixels right of its 6 h precipitation map on one 400 x 300 canvas, because the
+/// numbers beside one bar are wider than beside the other, and two maps of one hour did not lie on each other.
+fn centring_right(layout: &Layout, opts: &RenderOpts, frame_rect: Option<LocalRect>) -> Option<u32> {
+    let side = ColorbarOrientation::VerticalRight;
+    (opts.legend_slot() && matches!(opts.presentation.colorbar.orientation, ColorbarOrientation::VerticalRight)).then(|| {
+        let (bar_x, _, bar_w) = colorbar_anchor_rect(layout, side, opts.domain_frame, frame_rect);
+        bar_x
+            .saturating_add(bar_w)
+            .saturating_add(6 * layout.text_scale.max(1))
+            .saturating_add(text::text_width_with_factor("0.01", layout.text_scale, layout.label_factor))
+    })
 }
 
 /// The inked columns of `rows` (all rows when None), or None when nothing there is inked.
@@ -7549,6 +7785,7 @@ pub(crate) fn center_horizontal_canvas_content_on_rows(
     img: &RgbaImage,
     background: Rgba,
     rows: Option<(u32, u32)>,
+    right: Option<u32>,
 ) -> (RgbaImage, i64) {
     if img.width() <= 2 {
         return (img.clone(), 0);
@@ -7560,6 +7797,7 @@ pub(crate) fn center_horizontal_canvas_content_on_rows(
     let (min_x, max_x) = rows
         .and_then(|rows| inked_columns(img, background, Some(rows)))
         .unwrap_or((all_min, all_max));
+    let max_x = right.map_or(max_x, |right| right.clamp(min_x, img.width() - 1));
 
     let left_margin = min_x;
     let right_margin = img.width().saturating_sub(max_x).saturating_sub(1);

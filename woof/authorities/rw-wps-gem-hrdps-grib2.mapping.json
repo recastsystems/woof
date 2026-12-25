@@ -585,6 +585,35 @@
     "kind": "preserve_mask"
    }
   },
+  "volumetric_soil_ice": {
+   "optional": true,
+   "selectors": [
+    {
+     "format": "grib2",
+     "discipline": 2,
+     "category": 0,
+     "parameter": 38,
+     "level_type": 1
+    }
+   ],
+   "units": {
+    "source": "m3 m-3",
+    "target": "m3 m-3"
+   },
+   "source_axes": [
+    "y",
+    "x"
+   ],
+   "target_axes": [
+    "y",
+    "x"
+   ],
+   "location": "surface",
+   "staggering": "none",
+   "missing": {
+    "kind": "reject"
+   }
+  },
   "volumetric_soil_moisture": {
    "selectors": [
     {

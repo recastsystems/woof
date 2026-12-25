@@ -14,7 +14,7 @@ engine and from earlier runs, through the same reduction and renderer the
 run's own collector uses (:class:`woof.ensemble.batch_product_output.NativeDiagnosticSpool`).
 Frames are matched by valid time, so an earlier run's member is re-indexed by
 its lag (a run from C-6 supplies its hours 6-54 as the product's 0-48), and
-its totals since its own start (rain, snow, freezing rain:
+its totals since its own start (rain, snow, freezing rain, ice:
 :data:`CUMULATIVE_FIELDS`) are counted from the product's start: its total at
 the product's start is subtracted at every later hour.  A cell where any member is not finite (a hex member
 outside its core) is masked in the aggregate, as the collector's own
@@ -23,10 +23,10 @@ subtracted before reduction; it is off unless named.
 
 Stamps and the paintball and spaghetti keys name each member by its id and
 label in the member list (else its record's), never by its place in this
-set.  Two opt-in sets, off unless named: neighbourhood probabilities, the
-share of members with the event anywhere within a distance of a point
-(``--neighbourhood``, reduced on the GPU), and heavy-rain amounts with 24 h
-and 48 h rain windows (``--heavy-rain``).
+set.  Every set carries the neighbourhood probabilities (the share of
+members with the event anywhere within 40 km of a point; other distances
+with ``--neighbourhood``) and the heavy-rain amounts with 24 h and 48 h
+rain windows.
 """
 from __future__ import annotations
 
@@ -38,6 +38,8 @@ import threading
 
 import numpy as np
 
+from woof.ensemble.batch_products import LONG_RAIN_WINDOWS
+
 POOL_SCHEMA = "gpuwm.member-pool.v1"
 FRAME_CONTRACT = "gpuwm-ensemble-member-pool-frame.v1"
 RECEIPT_SCHEMA = "gpuwm.pooled-products.v1"
@@ -45,11 +47,16 @@ _LOCK = threading.Lock()
 #: Pool fields that are totals since the member's own start.
 CUMULATIVE_FIELDS = ("rain_total", "rain_liquid_total", "freezing_rain_total", "ice_pellets_total",
                      "snow_10to1_total", "snow_kuchera_total", "snow_liquid_total", "snow_model_total",
-                     "snow_nbm_total", "snow_depth_change")
+                     "snow_nbm_total", "snow_depth_change", "ice_accretion_horizontal", "ice_accretion")
 #: Totals that cannot fall: a re-based value below zero is float round-off and is held at zero.
 _NONNEGATIVE = frozenset(CUMULATIVE_FIELDS) - {"snow_depth_change"}
 #: Rain windows the pooled collector counts itself, from the members' totals at the window's two ends (hours).
-TOTAL_WINDOWS = {"qpf_24h": 24, "qpf_48h": 48}
+TOTAL_WINDOWS = LONG_RAIN_WINDOWS
+#: The 24 h snowfalls the members' frames carry at their own hours 24, 30, 36 ...: counted from the totals too, at those
+#: hours of the product. THE BREAKAGE THIS PREVENTS (23 Dec 2026): a member that began 3 h earlier files them at product
+#: hours 21, 27, 33 ..., so no hour was held by every member and the set drew no 24 h snowfall at any hour.
+SNOW_WINDOWS = {"snow_10to1_24h": "snow_10to1_total", "snow_kuchera_24h": "snow_kuchera_total",
+                "snow_nbm_24h": "snow_nbm_total", "snow_model_24h": "snow_model_total"}
 #: The radius of ``--neighbourhood`` with no distance named (km): batch_products.DEFAULT_NEIGHBOURHOODS's.
 DEFAULT_NEIGHBOURHOOD_KM = (40.0,)
 
@@ -70,8 +77,10 @@ def _token(valid):
 
 
 def write_member_frames(pool_root, fields, *, member_ids, valid_time, requests, latitude, longitude,
-                        domain="d01", engine="regional"):
-    """Write each member's slice of a diagnostic pack as its own pool frame."""
+                        domain="d01", engine="regional", starts=(), terrain=None, maxima_since=None):
+    """Write each member's slice of a diagnostic pack as its own pool frame (``terrain``: the model's ground, m, kept
+    beside the coordinates, for the station scores; ``maxima_since``: when each running maximum began, in the frame's
+    row, for the pooled maps' titles)."""
     from woof.io.classic_product import ClassicProduct
     pool_root = Path(pool_root)
     units = {request.field: request.units for request in requests}
@@ -88,7 +97,8 @@ def write_member_frames(pool_root, fields, *, member_ids, valid_time, requests, 
                 with ClassicProduct(coordinates) as writer:
                     writer.createDimension("south_north", shape[0])
                     writer.createDimension("west_east", shape[1])
-                    for name, values in (("XLAT", latitude), ("XLONG", longitude)):
+                    ground = () if terrain is None else (("HGT", terrain),)
+                    for name, values in (("XLAT", latitude), ("XLONG", longitude), *ground):
                         writer.createVariable(name, "float32", ("south_north", "west_east"))[:] = np.asarray(values, np.float32)
                 index = {"schema": POOL_SCHEMA, "member_index": int(member), "engine": engine, "domain": domain,
                          "shape": list(shape), "lattice_sha256": lattice,
@@ -96,6 +106,8 @@ def write_member_frames(pool_root, fields, *, member_ids, valid_time, requests, 
                          "units": {}, "frames": []}
             elif index["lattice_sha256"] != lattice:
                 raise ValueError(f"member {member}'s pool already holds another lattice")
+            if starts:
+                index["starts"] = [dict(row) for row in starts]          # what the pooled maps' source line names
             path = directory / f"frame_{_token(valid_time)}.nc"
             pending = path.with_suffix(".nc.pending")
             with ClassicProduct(pending) as writer:
@@ -112,11 +124,18 @@ def write_member_frames(pool_root, fields, *, member_ids, valid_time, requests, 
             index["units"].update({name: units.get(name, "") for name in fields})
             index["frames"] = [row for row in index["frames"] if row["valid_time"] != str(valid_time)]
             index["frames"].append({"valid_time": str(valid_time), "path": path.name, "sha256": _sha256(path),
-                                    "fields": sorted(fields)})
+                                    "fields": sorted(fields),
+                                    **({"maxima_since": dict(maxima_since)} if maxima_since else {})})
             index["frames"].sort(key=lambda row: row["valid_time"])
             temporary = index_path.with_suffix(".json.pending")
             temporary.write_text(json.dumps(index, indent=1) + "\n", encoding="utf-8")
             temporary.replace(index_path)
+
+
+def pooled_maxima(rows):
+    """{field: when its running maximum began} that every member's frame row of one valid time names alike."""
+    named = [row.get("maxima_since") or {} for row in rows]
+    return {name: since for name, since in named[0].items() if since and all(other.get(name) == since for other in named)}
 
 
 def _parse_valid(text):
@@ -128,17 +147,45 @@ def _parse_valid(text):
     raise ValueError(f"pool frame valid time {text!r} is not a timestamp")
 
 
+def _clock(moment):
+    """``2026-12-22T21Z``, with the minutes where there are any (a run may start at 21:30)."""
+    return f"{moment:%Y-%m-%dT%H}Z" if not (moment.minute or moment.second) else f"{moment:%Y-%m-%dT%H:%M}Z"
+
+
+def _words(identity, label, number):
+    """What a stamp's title and the paintball key call a member: its id, then its label."""
+    words = identity or f"Member {number}"
+    if label is None:
+        return words
+    return label if label.lower().split()[0] == words.lower() else f"{words} {label}"
+
+
+class AbsentMember:
+    """A member of the set that did not finish and left no fields: its name stays, so the maps can say how many were asked for."""
+
+    finished, frames, index, path = False, {}, {}, None
+
+    def __init__(self, identity, *, engine=None, lag_hours=0, label=None):
+        self.identity, self.engine, self.lag_hours, self.record = identity, engine or "regional", int(lag_hours), {}
+        self.label = " ".join(str(label).split()) or None if label is not None else None
+        self.words = _words(identity, self.label, None)
+
+
 class MemberPool:
-    """One pool folder, its index and frames checked on read."""
+    """One pool folder, its index and frames checked on read.
+
+    ``finished`` is False for a member whose forecast failed (its record's outcome, or the member list): an hour it holds
+    is drawn with it, and a later hour from the members that finished."""
 
     def __init__(self, path, *, identity=None, engine=None, lag_hours=0, label=None):
         path = Path(path)
+        record_path = path / "roster-member.json"
+        self.record = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else {}
+        self.finished = self.record.get("outcome") != "failed"
         if (path / "pool").is_dir():
-            record_path = path / "roster-member.json"
-            self.record = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else {}
             path = path / "pool"
-        else:
-            self.record = {}
+        elif self.record.get("held"):
+            path = path / self.record["held"]      # a failed member's fields stay where its run goes on with them
         self.path = path.resolve()
         self.index = json.loads((self.path / "pool.json").read_text(encoding="utf-8"))
         if self.index.get("schema") != POOL_SCHEMA:
@@ -155,10 +202,7 @@ class MemberPool:
         #: THE BREAKAGE THIS PREVENTS (a seven-member pooled hour, 11 Dec 2026): members were numbered by their place in
         #: the set, so with one member missing the fourth member's stamp read "Member 3", and on a set of four the
         #: fifth's did: no stamp or key could be read against the member list.
-        self.words = named or f"Member {int(self.index['member_index']) + 1}"
-        if self.label is not None:
-            self.words = (self.label if self.label.lower().split()[0] == self.words.lower()
-                          else f"{self.words} {self.label}")
+        self.words = _words(named, self.label, int(self.index["member_index"]) + 1)
         self.engine = engine or self.record.get("engine") or self.index.get("engine", "regional")
         self.lag_hours = int(lag_hours)
         self.frames = {_parse_valid(row["valid_time"]): row for row in self.index["frames"]}
@@ -167,7 +211,12 @@ class MemberPool:
         """When this member's own run began: its record's ``run_start``, else the product start less its lag."""
         stamp = self.record.get("run_start")
         if stamp:
-            return datetime.strptime(str(stamp)[:13], "%Y-%m-%dT%H").replace(tzinfo=timezone.utc)
+            for pattern in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%dT%H"):
+                try:
+                    return datetime.strptime(str(stamp).replace("Z", "")[:19], pattern).replace(tzinfo=timezone.utc)
+                except ValueError:
+                    continue
+            raise ValueError(f"member {self.identity}'s run start {stamp!r} is not a time")
         if product_start is not None:
             return product_start - timedelta(hours=self.lag_hours)
         return None
@@ -247,7 +296,10 @@ def rebase_totals(values, base):
 
 
 def load_members(path):
-    """``LIST.json``: a list of member folders or ``{pool, id, label, engine, lagHours}`` objects."""
+    """``LIST.json``: a list of member folders or ``{pool, id, label, engine, lagHours, finished}`` objects.
+
+    ``"finished": false`` names a member whose forecast failed; its ``pool`` holds the hours it reached, and without a
+    ``pool`` it held none. A member folder's own record says the same (``roster_door.file_members``)."""
     path = Path(path)
     document = json.loads(path.read_text(encoding="utf-8"))
     if isinstance(document, dict):
@@ -258,14 +310,34 @@ def load_members(path):
     for item in document:
         if isinstance(item, str):
             item = {"pool": item}
-        folder = Path(item["pool"])
-        if not folder.is_absolute():
-            folder = path.parent / folder
-        members.append(MemberPool(folder, identity=item.get("id"), engine=item.get("engine"),
-                                  lag_hours=item.get("lagHours", 0), label=item.get("label")))
+        named = dict(engine=item.get("engine"), lag_hours=item.get("lagHours", 0), label=item.get("label"))
+        lost = item.get("finished") is False
+        folder = path.parent / item["pool"] if item.get("pool") or not lost else None      # an absolute pool stays itself
+        record = None if folder is None else folder / "roster-member.json"
+        if record is not None and record.is_file() and not (folder / "pool").is_dir():
+            record = json.loads(record.read_text(encoding="utf-8"))
+            if record.get("outcome") == "failed" and not record.get("held"):
+                item, folder = {**item, "id": item.get("id") or record.get("row")}, None
+                named["label"] = named["label"] or record.get("label")
+        if folder is None:
+            if not item.get("id"):
+                raise ValueError(f"{path}: a member that did not finish and has no pool folder needs an id")
+            members.append(AbsentMember(item["id"], **named))
+            continue
+        members.append(MemberPool(folder, identity=item.get("id"), **named))
+        if lost:
+            members[-1].finished = False
     names = [member.identity for member in members]
     if len(set(names)) != len(names):
         raise ValueError(f"the member list repeats a member: {names}")
+    folders = {}
+    for member in members:
+        # THE BREAKAGE THIS PREVENTS: one folder under two ids was drawn as two members, its vote counted twice.
+        if member.path is None:
+            continue
+        if member.path in folders:
+            raise ValueError(f"members {folders[member.path]} and {member.identity} name one folder: {member.path}")
+        folders[member.path] = member.identity
     return members
 
 
@@ -285,28 +357,37 @@ def collect(members, out, *, start=None, hours=None, renderer=None, bias=None, r
     eight (608 s for sixteen with free CPUs at home) inside the time the run is told to take; drawn hour by hour while the
     members step, only the last hour is left at the end.
 
-    ``neighbourhood`` (experimental; radii in km): also the share of members with each event anywhere within each
-    radius of a point (``ens_nmep_*``), for reflectivity, the rain windows and totals and updraft helicity. Reduced on
-    the GPU: without a card it is refused by name before any hour is drawn. ``heavy_rain`` (experimental): also
-    :data:`woof.ensemble.batch_products.HEAVY_RAIN_THRESHOLDS`, with 24 h and 48 h rain at every hour whose window's
-    first frame every member holds. Both off: every file and map is the one drawn without them.
+    ``neighbourhood`` (radii in km; None: 40 km; an empty tuple: none): the share of members with each event anywhere
+    within each radius of a point (``ens_nmep_*``), for reflectivity, the rain windows and totals and updraft
+    helicity. The heavy-rain amounts and the 24 h and 48 h rain of the default table are drawn at every hour whose
+    window's first frame every member holds. ``experimental`` and ``heavy_rain`` asked for the winter fields and the
+    heavy rain while they were opt-in; both are in every set now, and the keywords are accepted and change nothing.
+
+    A member whose ``finished`` is False counts in every hour it holds. A later hour is drawn from the members that
+    finished, and its maps say "9 of 10 members"; every member keeps its name and colour.
     """
     from woof import rustwx
+    from woof.start_labels import ensemble_label
     from woof.ensemble.batch_product_output import NativeDiagnosticSpool
-    from woof.ensemble.batch_products import (DEFAULT_NEIGHBOURHOODS, HEAVY_RAIN_THRESHOLDS, PRODUCT_THRESHOLDS,
-                                               default_product_requests, with_heavy_rain_products,
+    from woof.ensemble.batch_products import (DEFAULT_NEIGHBOURHOODS, PRODUCT_THRESHOLDS,
+                                               default_neighbourhood_requests, default_product_requests,
                                                with_neighbourhood_products)
     if not members:
         raise ValueError("the pooled collector needs at least one member")
-    lattices = {member.lattice for member in members}
+    whole = [member for member in members if getattr(member, "finished", True)]
+    if not whole:
+        raise ValueError("no member of this set finished its forecast")
+    gone = [member for member in members if member not in whole]
+    filled = [member for member in members if member.frames]
+    lattices = {member.lattice for member in filled}
     if len(lattices) != 1:
         raise ValueError("pooled members must share one lattice: " + ", ".join(
-            f"{m.identity} {m.lattice[:12]}" for m in members))
-    latitude, longitude = members[0].coordinates()
+            f"{m.identity} {m.lattice[:12]}" for m in filled))
+    latitude, longitude = whole[0].coordinates()
     renderer = renderer or rustwx.find_renderer()
     if renderer is None:
         raise RuntimeError(rustwx.renderer_remedy())
-    valids = sorted(set.intersection(*(set(member.frames) for member in members)))
+    valids = sorted(set.intersection(*(set(member.frames) for member in whole)))
     if start is not None:
         end = start + timedelta(hours=int(hours)) if hours is not None else None
         valids = [v for v in valids if v >= start and (end is None or v <= end)]
@@ -322,24 +403,30 @@ def collect(members, out, *, start=None, hours=None, renderer=None, bias=None, r
     first = valids[0] if valids else None
     if only is not None:
         wanted = sorted(set(only))
-        lacking = [f"{moment:%Y-%m-%dT%H}Z" for moment in wanted if moment not in valids]
+        lacking = [_clock(moment) for moment in wanted if moment not in valids]
         if lacking:
             raise ValueError("not every member holds " + ", ".join(lacking) + " inside the product window")
         valids = wanted
     if not valids:
         raise ValueError("the members share no valid time")
-    # experimental: the winter types too (the `experimental` products keyword); the default set otherwise.
-    requests, unavailable = default_product_requests(PRODUCT_THRESHOLDS, experimental=experimental)
+    requests, unavailable = default_product_requests(PRODUCT_THRESHOLDS)
     requests = tuple(requests)
-    if heavy_rain:
-        requests = with_heavy_rain_products(requests)
-    spacing = None
-    if neighbourhood:
-        _card_free_bytes()
+    # The chance of each event within a distance of a point: 40 km unless other distances (or none) are asked. The Rust
+    # reducer makes them; a renderer without them needs a card, so it is asked only for distances someone named.
+    radii = DEFAULT_NEIGHBOURHOOD_KM if neighbourhood is None else tuple(float(km) for km in neighbourhood)
+    native = rustwx.ensemble_neighbourhood_native(renderer)
+    spacing = neighbourhood_reason = None
+    if radii and neighbourhood is not None:
+        if not native:
+            _card_free_bytes()
         spacing = lattice_spacing_m(latitude, longitude)
-        radii = tuple(float(km) for km in neighbourhood)
         requests = with_neighbourhood_products(requests, grid_spacing_m=spacing, table={
             field: {"nmep_km": radii} for field in (*DEFAULT_NEIGHBOURHOODS, *TOTAL_WINDOWS)})
+    elif radii:
+        requests, neighbourhood_reason = default_neighbourhood_requests(requests, latitude, longitude, radii_km=radii,
+            unavailable=None if native else "this rw_ensbatch does not make them; build it from this source tree")
+        if neighbourhood_reason is not None:
+            log(f"pool: chances within {radii[0]:g} km of a point left out: {neighbourhood_reason}")
     # percentile (experimental, opt-in; --percentile): the ensemble percentile maps, when this rw_ensbatch makes them
     # (rustwx.ensemble_percentile_unavailable); otherwise each hour lists them unavailable with the reason.
     if percentile is None:
@@ -369,31 +456,50 @@ def collect(members, out, *, start=None, hours=None, renderer=None, bias=None, r
                                   member_metadata=tuple({"member_id": position, "member_label": member.words}
                                                         for position, member in enumerate(members)),
                                   resume=only is not None and (out / "d01" / "ensemble-manifest.json").is_file(),
-                                  # The words in the maps' source slot (the run's own collector takes them from
-                                  # the job); None keeps the renderer's stamp.
-                                  source_label=source_label,
+                                  # The words in the maps' source slot: the caller's, else what the members' runs
+                                  # say they started from; None keeps the renderer's stamp.
+                                  source_label=source_label if source_label is not None else ensemble_label(
+                                      [row for member in members for row in getattr(member, "index", {}).get("starts", ())]),
                                   # The totals count from the product's start: their maps name the period from it.
                                   totals_since=origin,
                                   **({"percentile_unavailable": percentile_unavailable}
                                      if percentile_unavailable is not None else {}))
     bias = bias or {}
-    baselines, rebased = {}, []
+    baselines, rebased, begun = {}, [], {}
     for member in members:
-        began = member.run_start(origin)
-        if began is not None and began < origin:
-            if origin not in member.frames:
-                raise ValueError(f"member {member.identity} began at {began:%Y-%m-%dT%H}Z and has no frame at the "
-                                 f"product's start {origin:%Y-%m-%dT%H}Z to count its totals from")
-            have = [name for name in CUMULATIVE_FIELDS if name in member.frames[origin]["fields"]]
-            baselines[member.identity] = member.read(origin, have)
-            rebased.append({"id": member.identity, "run_start": began.isoformat(), "fields": have})
+        held = member.frames.get(origin)
+        if held is None and member in gone:
+            begun[member.identity] = None
+            continue                                    # it stopped before the product's start: no hour is drawn with it
+        began = begun[member.identity] = member.run_start(origin)
+        if began is not None and began > origin and held is None:
+            # THE BREAKAGE THIS PREVENTS: its totals were drawn beside the others' as if they counted from the product's start.
+            raise ValueError(f"member {member.identity} began at {_clock(began)}, after the product's start "
+                             f"{_clock(origin)}; its totals would miss the hours between")
+        earlier = began is not None and began < origin
+        if earlier and held is None:
+            raise ValueError(f"member {member.identity} began at {_clock(began)} and has no frame at the "
+                             f"product's start {_clock(origin)} to count its totals from")
+        have = [] if held is None else [name for name in CUMULATIVE_FIELDS if name in held["fields"]]
+        base = member.read(origin, have) if have else {}
+        if not earlier and not any(np.any(np.isfinite(plane) & (plane != 0)) for plane in base.values()):
+            continue
+        # THE BREAKAGE THIS PREVENTS (23 Dec 2026): a member whose list and record do not call it earlier, but whose
+        # totals at the product's start are not zero, had the rain from before the start in "since 21Z" maps (2.4 mm in
+        # the mean of ten). When it began is not known then, only that it was before.
+        if not earlier:
+            began = begun[member.identity] = None
+        baselines[member.identity] = base
+        rebased.append({"id": member.identity, "run_start": None if began is None else began.isoformat(), "fields": have})
+
     def leads(valid):
-        return {m.identity: None if m.record.get("cycle") is None else int(
-            (valid - datetime.strptime(m.record["cycle"], "%Y-%m-%dT%H").replace(
-                tzinfo=timezone.utc)).total_seconds() // 3600) for m in members}
+        # Hours since each member's own run began (its record's cycle is the roster's, the same for every member).
+        return {name: None if first is None else int((valid - first).total_seconds() // 3600)
+                for name, first in begun.items()}
 
     frames, kept = [], []
-    windows = {name: timedelta(hours=hours) for name, hours in TOTAL_WINDOWS.items() if name in names}
+    windows = {name: (timedelta(hours=hours), "rain_total") for name, hours in TOTAL_WINDOWS.items() if name in names}
+    windows.update({name: (timedelta(hours=24), total) for name, total in SNOW_WINDOWS.items() if name in names})
     for valid in valids:
         done = spool.frames.get(valid.strftime("%Y-%m-%d_%H:%M:%S")) or {}
         if only is not None and done.get("status") == "complete":
@@ -405,20 +511,23 @@ def collect(members, out, *, start=None, hours=None, renderer=None, bias=None, r
                          "products": len(done.get("products") or ()), "maps": len(done.get("maps") or ()),
                          "member_leads_hours": leads(valid), "kept": True})
             continue
+        # An hour every member holds is drawn from all of them; an hour a failed member did not reach from the others.
+        drawn = members if all(valid in m.frames and (m not in gone or origin in m.frames) for m in members) else whole
         # The fields every member supplied at this valid time, as the run's own collector draws a frame
         # (a 1 h rain total has no frame at the start; a 3 h one from the third hour).
-        available = sorted(name for name in names if all(name in member.frames[valid]["fields"] for member in members))
+        available = sorted(name for name in names if all(name in member.frames[valid]["fields"] for member in drawn))
         # A rain window the members' frames do not carry: each member's total here less its own total at the window's
         # first frame, where every member holds both.
-        counted = {name: valid - span for name, span in windows.items() if name not in available and all(
-            "rain_total" in (member.frames.get(moment) or {}).get("fields", ())
-            for member in members for moment in (valid, valid - span))}
+        since = (valid - origin).total_seconds() / 3600
+        counted = {name: (valid - span, total) for name, (span, total) in windows.items() if name not in available and
+                   (name not in SNOW_WINDOWS or since % 6 == 0) and all(
+            total in (member.frames.get(moment) or {}).get("fields", ())
+            for member in drawn for moment in (valid, valid - span))}
         stacks = {name: [] for name in (*available, *counted)}
-        for member in members:
+        for member in drawn:
             values = member.read(valid, available)
-            for name, first in counted.items():
-                values[name] = rebase_totals({"rain_total": values["rain_total"]},
-                                             member.read(first, ["rain_total"]))["rain_total"]
+            for name, (first, total) in counted.items():
+                values[name] = rebase_totals({total: values[total]}, member.read(first, [total]))[total]
             if member.identity in baselines:
                 values = rebase_totals(values, baselines[member.identity])
             for name in stacks:
@@ -430,27 +539,42 @@ def collect(members, out, *, start=None, hours=None, renderer=None, bias=None, r
         fields = {name: np.ascontiguousarray(np.stack(planes)) for name, planes in stacks.items()}
         available = sorted(stacks)
         label = valid.strftime("%Y-%m-%d_%H:%M:%S")
-        spool.submit(fields, member_ids=tuple(range(len(members))), valid_time=label,
-                     unavailable_fields=tuple(sorted(names - set(available))), array_module=np)
+        # When the members' running maxima began, where all of them say so and agree.
+        maxima = pooled_maxima([member.frames[valid] for member in drawn])
+        places = tuple(position for position, member in enumerate(members) if member in drawn)
+        if only is not None:
+            spool.drop_undrawn_frame(label)
+        spool.submit(fields, member_ids=places, valid_time=label,
+                     unavailable_fields=tuple(sorted(names - set(available))), array_module=np,
+                     **({"maxima_since": maxima} if maxima else {}))
         kwargs = {} if render_products is None else {"render_products": tuple(render_products)}
-        result = spool.finish(label, available_bytes=_card_free_bytes() if neighbourhood else 0, **kwargs)
+        view = spool
+        if drawn is not members:
+            # As a run goes on without a member (HeadlineDiagnosticCollector.go_on_with): the maps count those left.
+            view = spool.for_members(places)
+            spool.leave_out(places)
+        result = view.finish(label, available_bytes=_card_free_bytes() if neighbourhood and not native else 0,
+                             **kwargs)
         frames.append({"valid_time": valid.isoformat(), "fields": available,
                        "products": len(result.get("products") or []), "maps": len(result.get("maps") or []),
-                       "member_leads_hours": leads(valid)})
-        log(f"pool: {label} {len(members)} members, {len(available)} fields, "
-            f"{frames[-1]['maps']} maps")
+                       "member_leads_hours": leads(valid),
+                       **({} if drawn is members else {"members_left_out": [m.identity for m in members if m not in drawn]})})
+        log(f"pool: {label} {len(drawn)}{'' if drawn is members else f' of {len(members)}'} members, "
+            f"{len(available)} fields, {frames[-1]['maps']} maps")
     receipt = {"schema": RECEIPT_SCHEMA, "members": [
-        {"id": m.identity, "label": m.label, "engine": m.engine, "lag_hours": m.lag_hours, "pool": str(m.path),
-         "pool_index_sha256": _sha256(m.path / "pool.json"), "record": m.record or None} for m in members],
+        {"id": m.identity, "label": m.label, "engine": m.engine, "lag_hours": m.lag_hours,
+         "pool": None if m.path is None else str(m.path),
+         "pool_index_sha256": None if m.path is None else _sha256(m.path / "pool.json"), "record": m.record or None,
+         **({"finished": False} if m in gone else {})} for m in members],
         "lattice_sha256": next(iter(lattices)), "frames": frames, "missing": missing,
         "bias_removed": bias or None,
         "accumulations": {"from": origin.isoformat(), "rule": "totals since the product's start: a member from an "
                           "earlier start has its total at the product's start subtracted", "rebased": rebased}, "masking": "a cell where any member is not finite is masked in the aggregate",
         "reduction": "woof NativeDiagnosticSpool (the run collector's own reduction and Rust renderer)"}
-    if neighbourhood:
-        receipt["neighbourhood"] = {"radii_km": list(radii), "grid_spacing_m": spacing}
-    if heavy_rain:
-        receipt["heavy_rain"] = {name: list(amounts) for name, (_, amounts) in HEAVY_RAIN_THRESHOLDS.items()}
+    if radii:
+        receipt["neighbourhood"] = {"radii_km": list(radii), "grid_spacing_m": next(
+            (r.grid_spacing_m for r in requests if r.nmep_km), spacing), **(
+            {} if neighbourhood_reason is None else {"left_out": neighbourhood_reason})}
     # The spool's manifest is written by a thread; it is whole on disk before the receipt, so the next call (the next
     # hour, in this process or another) resumes every hour drawn here.
     spool.flush_manifest()
@@ -469,8 +593,10 @@ def collect(members, out, *, start=None, hours=None, renderer=None, bias=None, r
 
 
 def _radii_km(text):
-    """``--neighbourhood`` distances: one or more positive numbers of km, comma separated."""
+    """``--neighbourhood`` distances: one or more positive numbers of km, comma separated, or none."""
     import argparse
+    if text.strip().lower() == "none":
+        return ()
     try:
         radii = tuple(float(part) for part in text.split(","))
     except ValueError:
@@ -502,12 +628,12 @@ def build_parser():
                              "the rain windows, the rain total, 10 m wind and gust (ens_pct<NN>_<field>)")
     parser.add_argument("--neighbourhood", nargs="?", const=DEFAULT_NEIGHBOURHOOD_KM, default=None,
                         type=_radii_km, metavar="KM[,KM]",
-                        help="EXPERIMENTAL: also draw the chance of each reflectivity, rain and updraft-helicity event "
-                             "anywhere within KM of a point (40 when no distance is given; ens_nmep_<field>). Needs a "
-                             "GPU")
+                        help="the distances of the chance maps of each reflectivity, rain and updraft-helicity event "
+                             "anywhere within KM of a point (ens_nmep_<field>; default 40, which is 25 miles; none "
+                             "leaves them out)")
     parser.add_argument("--heavy-rain", action="store_true",
-                        help="EXPERIMENTAL: also draw heavy-rain amounts: 2 in within an hour, 2 to 12 in since the start, "
-                             "1 to 8 in over 24 h and 1 to 12 in over 48 h")
+                        help="accepted and changes nothing: the heavy-rain amounts (2 in within an hour, 2 to 12 in "
+                             "since the start, 1 to 8 in over 24 h, 1 to 12 in over 48 h) are in every set")
     parser.add_argument("--hour", action="append", default=None, metavar="VALID",
                         help="draw only this valid time (repeatable; 2026-11-18T09:00:00) into --out, beside the hours "
                              "from earlier calls. Totals still count from the product's start")
@@ -535,6 +661,12 @@ def main(argv=None):
         return 2
     print(f"woof ensemble-products: {len(receipt['frames'])} frames from {len(receipt['members'])} members "
           f"-> {args.out}")
+    missing = receipt.get("missing")
+    if missing and only is None:
+        # THE BREAKAGE THIS PREVENTS: a member that ends early took the later hours from every member without a word.
+        gone = sorted({name for row in missing for name in row["members"]})
+        print(f"woof ensemble-products: {len(missing)} hours not drawn, from {missing[0]['valid_time']} on: "
+              f"not held by {', '.join(gone)}")
     return 0
 
 

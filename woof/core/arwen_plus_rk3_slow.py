@@ -23,8 +23,8 @@ _MOD_LOCK = threading.Lock()
 _BLOCK = (32, 8, 1)
 
 
-def enabled() -> bool:
-    return arwen_plus.on(PART)
+def enabled(cfg=None) -> bool:
+    return arwen_plus.on(PART, cfg)
 
 
 def _module():
@@ -39,8 +39,9 @@ def _module():
         mod = _MOD_CACHE.get(key)
         if mod is None:
             src = kmod.module_source("dycore") + "\n" + _CUDA
+            # No contraction: a block's edge cells are formed twice (woof.numerics.effective_options).
             mod = kmod._load_module_preserving_subnormals(
-                "arwen_plus_rk3_slow", src, dycore_fast.FAST_UNIT_OPTIONS,
+                "arwen_plus_rk3_slow", src, (*dycore_fast.FAST_UNIT_OPTIONS, "-fmad=false", "-DGPUWM_BLOCK_EDGES_NO_CONTRACTION=1"),
             )
             _MOD_CACHE[key] = mod
     return mod
@@ -53,11 +54,13 @@ def get_kernel(name: str):
 def slow_applies(state, cfg) -> bool:
     """Whether the fused pressure gradient, buoyancy, Coriolis and geopotential forcing cover this domain."""
     from woof.core import dycore as _dy
-    if not state.has_msf or getattr(cfg, "use_theta_m", 0):
-        return False
-    if int(cfg.h_sca_adv_order) != 5:
-        return False
-    if (cfg.open_x or cfg.open_y) and not _dy._boundary_forced(cfg):
+    from woof.core.regional_speed import note_slow_path
+    why = ("no map factors" if not state.has_msf else
+           "use_theta_m = 1" if getattr(cfg, "use_theta_m", 0) else
+           f"h_sca_adv_order = {cfg.h_sca_adv_order}" if int(cfg.h_sca_adv_order) != 5 else
+           "open boundaries" if (cfg.open_x or cfg.open_y) and not _dy._boundary_forced(cfg) else None)
+    if why:
+        note_slow_path("ARWEN_PLUS_RK3_SLOW", why)
         return False
     return True
 
@@ -65,10 +68,16 @@ def slow_applies(state, cfg) -> bool:
 def prefold_applies(state, cfg, physics_tendencies) -> bool:
     """Whether the held dry and physics tendencies can be added up before the Runge-Kutta loop."""
     from woof.core import dycore as _dy
-    if _dy.WRF_EXACT or getattr(cfg, "use_theta_m", 0):
+    from woof.core.regional_speed import note_slow_path
+    if _dy.WRF_EXACT:
         return False
-    # Cumulus schemes consuming advective theta forcing need raw theta advection in rth_t
-    if getattr(cfg, "cu_physics", 0) in (3, 6, 16):
+    why = ("use_theta_m = 1" if getattr(cfg, "use_theta_m", 0) else
+           "the digital filter's diagnostics are being gathered"
+           if getattr(state, "_dfi_diagnostics", None) is not None else
+           f"held tendencies of type {type(physics_tendencies).__name__}"
+           if physics_tendencies is not None and type(physics_tendencies).__name__ != "PhysicsTendencies" else None)
+    if why:
+        note_slow_path("ARWEN_PLUS_RK3_SLOW (held tendencies)", why)
         return False
     if getattr(state, "_dfi_diagnostics", None) is not None:
         return False
@@ -130,14 +139,21 @@ def prefold_dry_fixed(state, cfg, physics_tendencies):
     return out_ru, out_rv, out_rw, out_rth, True
 
 
-def seed_stage_tendencies(state, cfg, prefolded) -> None:
-    """Start a stage's tendencies from the held sum, in one launch."""
+def held_after_advection(state, cfg, istage: int) -> bool:
+    """Whether this stage's theta tendency must hold advection alone until a cumulus scheme's forcing is taken from it
+    (dycore.capture_advective_theta_forcing: at the first stage, and at every stage for New Tiedtke's cu_physics = 16)."""
+    return getattr(state, "rthften", None) is not None and (istage == 0 or cfg.cu_physics == 16)
+
+
+def seed_stage_tendencies(state, cfg, prefolded, *, add: bool = False) -> None:
+    """Start a stage's tendencies from the held sum, in one launch; with ``add``, add the sum to tendencies that hold
+    the stage's own forcing already."""
     fix_ru, fix_rv, fix_rw, fix_rth, has_fix = prefolded
     nz, ny, nx = state.p.shape
     has_hdiab = int(cfg.mp_physics != 0)
     h_diab = state.h_diabatic if has_hdiab else state.p
     grid = ((nx + 32) // 32, (ny + 8) // 8, nz + 1)
-    get_kernel("arwen_plus_seed_stage_tendencies")(
+    get_kernel("arwen_plus_add_stage_tendencies" if add else "arwen_plus_seed_stage_tendencies")(
         grid, _BLOCK,
         (state.ru_t, state.rv_t, state.rw_t, state.rth_t, state.rph_t, state.rmu_t,
          fix_ru, fix_rv, fix_rw, fix_rth,
@@ -229,7 +245,7 @@ def prepare_small_step_finish_fused(state, cfg, hdiab_dt: float = 0.0):
 #: The fused kernels, compiled after the base unit's own text (_module).  They live here, not in
 #: woof/core/kernels/, so that folder holds the engine's own units only.
 _CUDA = r"""
-// WOOF-ArWen+ slow tendencies and small-step finish (gpuwm/core/arwen_plus_rk3_slow.py): experimental, read only
+// ArWen+ slow tendencies and small-step finish (gpuwm/core/arwen_plus_rk3_slow.py): experimental, read only
 // with ARWEN_PLUS=1.  Appended to dycore.cu, whose constants and index macros it uses.
 
 // ---------------------------------------------------------------------------
@@ -330,6 +346,51 @@ void arwen_plus_seed_stage_tendencies(
                 vt += hd;
             }
             rth_t[ix] = vt;
+        }
+    }
+}
+
+// The same sum added to a stage's forcing (a cumulus scheme reads the theta advection first).
+extern "C" __global__
+void arwen_plus_add_stage_tendencies(
+    real* __restrict__ ru_t, real* __restrict__ rv_t,
+    real* __restrict__ rw_t, real* __restrict__ rth_t,
+    real* __restrict__ rph_t, real* __restrict__ rmu_t,
+    const real* __restrict__ fix_ru,  const real* __restrict__ fix_rv,
+    const real* __restrict__ fix_rw,  const real* __restrict__ fix_rth,
+    const real* __restrict__ h_diab,
+    const real* __restrict__ mup, const real* __restrict__ mub2d,
+    const real* __restrict__ c1h, const real* __restrict__ c2h,
+    const real* __restrict__ msft,
+    int has_fix, int has_hdiab, int has_msf,
+    int nz, int ny, int nx)
+{
+    int i = blockIdx.x * 32 + threadIdx.x;
+    int j = blockIdx.y * 8 + threadIdx.y;
+    int k = blockIdx.z;
+    if (i > nx || j > ny || k > nz) return;
+
+    const int nxf = nx + 1, nyf = ny + 1;
+    if (k < nz && j < ny) {
+        size_t uix = I3S(k, j, i, ny, nxf);
+        if (has_fix) ru_t[uix] += fix_ru[uix];
+    }
+    if (k < nz && i < nx) {
+        size_t vix = I3S(k, j, i, nyf, nx);
+        if (has_fix) rv_t[vix] += fix_rv[vix];
+    }
+    if (i < nx && j < ny) {
+        size_t c = (size_t)j * nx + i;
+        size_t ix = (size_t)k * ny * nx + c;
+        if (has_fix) rw_t[ix] += fix_rw[ix];
+        if (k < nz) {
+            real vt = has_fix ? fix_rth[ix] : 0.0f;
+            if (has_hdiab) {
+                real hd = (c1h[k] * (mub2d[c] + mup[c]) + c2h[k]) * h_diab[ix];
+                if (has_msf) hd /= msft[c];
+                vt += hd;
+            }
+            rth_t[ix] += vt;
         }
     }
 }

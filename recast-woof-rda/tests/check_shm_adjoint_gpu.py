@@ -93,7 +93,7 @@ def check_filters(rank, layout, comm, halo):
     assert g.nVert == wc.nVert == 59
     ids = cp.asarray(layout.cell_l2g[: g.nOwnedCells])
     part = DistributedMultiScaleMpasB(g, halo)
-    whole = MultiScaleMpasB(wc, scales=part.scales)
+    whole = MultiScaleMpasB(wc, scales=part.scales, passes_as_given=True)
     assert 0 < int(cp.count_nonzero(g.bdyWeight[: g.nOwnedCells])) < g.nOwnedCells
 
     def probe(size, seed):

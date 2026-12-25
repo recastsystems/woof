@@ -367,6 +367,20 @@ def _cold_remap_plan(path, donor, contract, start_time):
 #: whose hydraulics it runs (woof/data/soil/land-state.v1.json).
 LAND_SURFACE_SOIL_MODEL = {"noah": "noah", "noahmp": "noah", "ruc": "ruc"}
 
+#: (source, target) soil models whose water a start copies as published although the soils differ, as real.exe and
+#: native MPAS-A copy it. woof's table (``copy_pairs`` in land-state.v1.json) names its own; ECMWF's water on Noah's
+#: soils is here for a woof whose table lacks that row. Moved by the index remap, IFS starts on Noah were worse against
+#: stations: 2 m temperature 2.52 -> 3.32 C over Iowa (28 Jul 2026 12Z), 1.21 -> 1.67 C over Spain (24 Jun 2026 06Z),
+#: 1.43 -> 1.43 C over Arkansas (12 Aug 2026 12Z). docs/init-sources.md.
+COPY_PAIRS = (("htessel", "noah"),)
+
+
+def copied_pair(source_model, target_model):
+    """True where the start keeps the source's water as published: this module's pairs and woof's table's."""
+    from woof.ingest.land_state import load_rules
+    rows = {(row["source"], row["target"]) for row in load_rules().get("copy_pairs", ())}
+    return (source_model, target_model) in {*COPY_PAIRS, *rows}
+
 
 def _read_soil(path):
     """(smois, sh2o or None, level depths, soil class, land, latitude, longitude) of an init; angles in degrees."""
@@ -389,6 +403,13 @@ def _read_soil(path):
     if sm.ndim != 2 or depths.shape != (sm.shape[1],):
         raise ValueError(f'soil conversion: smois {sm.shape} and zs {depths.shape} disagree')
     return sm, sw, depths, soil, land, *place
+
+
+def _shares_of(path):
+    from netCDF4 import Dataset
+    with NETCDF, Dataset(path) as init:
+        init.set_auto_mask(False)
+        return soil_shares(init.variables)
 
 
 def _write_soil(path, sm, sw, levels, converted):
@@ -445,6 +466,10 @@ def remap_deep_soil_levels(path, *, keep_above_m, source_model, source_id, land_
         cells = land & (soil != 14)
         converted, result = soil_moisture_index_remap(sm[:, deep].T, soil, source_model=source_model,
                                                       target_model=target, land=cells)
+        shares = _shares_of(path) if target == 'ruc' else None
+        if shares is not None:
+            converted[:, cells], mixed = on_the_soils_of_the_cell(converted[:, cells], soil[cells], shares[cells])
+            result = {**result, 'cells_on_the_mean_of_their_soils': mixed}
         receipt.update(result)
         _write_soil(path, sm, sw, deep, converted.T)
     Path(str(path) + '.deep-soil.json').write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n')
@@ -456,23 +481,37 @@ def source_soil_model(fields):
 
     The rows are those of woof's land-state table, each with the layers its land model has. A source may publish only
     the top of its column (AIFS: 0-7 and 7-28 cm), so the file's layers are matched from the surface down. A file on
-    soil nodes (SOILM..., RUC's and ICON's) names no row here.
+    soil nodes (SOILM..., RUC's and ICON's) is known by all of its nodes, each given as a layer of no thickness.
     """
     import re
     from woof.ingest.land_state import load_rules
 
     layers = sorted((int(m.group(1)), int(m.group(2))) for name in fields
                     if (m := re.fullmatch(r'SM(\d{3})(\d{3})', str(name))))
+    # An HRRR file for a four-layer land model also keeps RUC's nine nodes (SM004004): the start reads the layers.
+    layers = [pair for pair in layers if pair[0] < pair[1]] or layers
+    nodes = sorted(int(m.group(1)) for name in fields if (m := re.fullmatch(r'SOILM(\d{3})', str(name))))
     for name, row in load_rules()['soil_models'].items():
         for ladder in row.get('layer_ladders_cm', ()):
             if layers and [tuple(pair) for pair in ladder][:len(layers)] == layers:
                 return name, layers
-    return None, layers
+        if nodes and nodes in row.get('node_ladders_cm', ()):
+            return name, [(depth, depth) for depth in nodes]
+    return None, layers or [(depth, depth) for depth in nodes]
 
 
-def reads_as_published(source_model):
-    """Every hex land model's start reads Noah's layers as they come; so is a column with no soil model row."""
-    return source_model in (None, 'noah')
+def warn_of_unknown_soil(model, layers):
+    """Print that soil water is copied from soils woof's table does not name; ICON's was, until 0.7.15, in silence."""
+    import sys
+    if model is None and layers:
+        print(f"warning: soil water copied without conversion: the source's layers {[list(pair) for pair in layers]} cm "
+              "match no soil model in woof's land-state table, so it may sit wrongly between this land model's wilting "
+              "point and field capacity", file=sys.stderr, flush=True)
+
+
+def reads_as_published(source_model, target_model='noah'):
+    """Noah and the WOOF-ArWen route's Noah-MP hold Noah's layers on Noah's soils; a column with no soil model row stays as it is."""
+    return source_model in (None, target_model)
 
 
 def _remap_by_texture(theta, soil, *, source_model, target_model, land):
@@ -517,38 +556,123 @@ def _remap_by_texture(theta, soil, *, source_model, target_model, land):
             'level_mean_after': [round(float(v), 4) for v in moved[:, cells].mean(axis=1)]} if cells.any() else {})}
 
 
-def source_water_on(target_model, theta, soil, *, source_model, land, latitude=None, longitude=None, spacing_deg=None):
-    """``theta`` (levels, cells) moved from the source's soils to ``target_model``'s: woof's one function."""
+def soils_of_the_cell(soil, shares, *, model='ruc'):
+    """``(most common, mean, several)``: wilting point, field capacity, dry and full water of each cell's most common soil
+    and of the mean of all its soils by area (open water left out), and the cells that hold more than one."""
+    from woof.ingest.land_state import _hydraulics, load_rules
+    soil, rules = np.asarray(soil, dtype=np.int64), load_rules()
+    shares = np.where(np.isfinite(shares), np.asarray(shares, dtype=np.float64), 0.0)
+    one = np.stack(_hydraulics(rules, model, soil))
+    each = np.stack(_hydraulics(rules, model, np.arange(1, shares.shape[1] + 1)))
+    known = np.isfinite(each).all(axis=0)
+    area = shares[:, known].sum(axis=1)
+    single = shares[np.arange(soil.size), np.clip(soil, 1, shares.shape[1]) - 1]
+    return (one, (each[:, known] @ shares[:, known].T) / np.where(area > 0, area, 1.0),
+            np.isfinite(one).all(axis=0) & (area > 0) & (single < area))
+
+
+def on_the_soils_of_the_cell(theta, soil, shares, *, model='ruc'):
+    """``theta`` (levels, cells) on the cell's most common soil, moved onto the mean of all its soils.
+
+    ``shares``: (cells, classes), the fraction of each soil class (the start file's ``soilf``).  RUC as the RRFS suites run
+    it (``mosaic_soil = 1``, land_soilvegin) weighs its wilting point, field capacity, dry and full water by those
+    fractions, open water left out.  THE BREAKAGE THIS FIXES (science check, 23 Dec 2026): the start took the most common
+    soil alone, so in every cell of more than one soil RUC saw another wetness than the source's: 0.04 to 0.05 rms of the
+    range between wilting point and field capacity in Iowa, 0.11 to 0.14 in Florida.  A cell of one soil keeps its words.
+    """
+    theta = np.asarray(theta, dtype=np.float64)
+    one, mean, several = soils_of_the_cell(soil, shares, model=model)
+    cells = several & np.isfinite(theta).all(axis=0)
+    (wilt, field, _, full), (wilt_m, field_m, dry_m, full_m) = one, mean
+    with np.errstate(invalid='ignore', divide='ignore'):
+        below = wilt_m + (theta - wilt) / (field - wilt) * (field_m - wilt_m)
+        above = field_m + (theta - field) / (full - field) * (full_m - field_m)
+        moved = np.clip(np.where(theta > field, above, below), dry_m, full_m)
+    return np.where(cells, moved, theta), int(cells.sum())
+
+
+def soil_shares(variables):
+    """The fraction of each soil class (cells, classes) an init file carries, or None."""
+    if 'soilf' not in variables:
+        return None
+    shares = np.asarray(variables['soilf'][...])
+    return shares[0] if shares.ndim == 3 else shares
+
+
+def source_water_on(target_model, theta, soil, *, shares=None, **given):
+    """``theta`` (levels, cells) moved from the source's soils to ``target_model``'s, in RUC onto all soils of the cell
+    where ``shares`` (``soil_shares``) names them."""
+    moved, record = _on_the_most_common_soil(target_model, theta, soil, **given)
+    if target_model == 'ruc' and shares is not None:
+        moved, land = np.array(moved), np.asarray(given['land'], dtype=bool)
+        moved[:, land], mixed = on_the_soils_of_the_cell(moved[:, land], np.asarray(soil)[land], np.asarray(shares)[land])
+        record = {**record, 'cells_on_the_mean_of_their_soils': mixed}
+    return moved, record
+
+
+def _on_the_most_common_soil(target_model, theta, soil, *, source_model, land, latitude=None, longitude=None,
+                             spacing_deg=None, soil_source=None):
+    """woof's one function.
+
+    ``soil_source`` is the source's name in the decoded file: woof's table gives ERA5 its own map of soils, not the
+    9 km IFS's (a woof before 3.1 has no such word and reads both against the IFS's)."""
     import inspect
     from woof.ingest.land_state import soil_moisture_index_remap
 
-    if 'latitude' not in inspect.signature(soil_moisture_index_remap).parameters:
+    if source_model == 'noah':                        # the texture is the source's own class: no map, no position
+        return soil_moisture_index_remap(theta, soil, source_model=source_model, target_model=target_model, land=land)
+    takes = inspect.signature(soil_moisture_index_remap).parameters
+    if 'latitude' not in takes:
         return _remap_by_texture(theta, soil, source_model=source_model, target_model=target_model, land=land)
     return soil_moisture_index_remap(theta, soil, source_model=source_model, target_model=target_model, land=land,
-                                     latitude=latitude, longitude=longitude, source_spacing_deg=spacing_deg)
+                                     latitude=latitude, longitude=longitude, source_spacing_deg=spacing_deg,
+                                     **({'soil_source': soil_source} if 'soil_source' in takes else {}))
 
 
-def convert_source_soil(path, *, fields, land_surface, spacing_deg=None, enabled=True):
+def _within_pores(path, target):
+    """No level of an init's soil starts with more water than the target's soil has room for.
+
+    THE BREAKAGE THIS PREVENTS (Tyrol, IFS 20 Dec 2026 12Z, 3 km): ECMWF's soils have larger pores than Noah's, so its
+    water copied as published stood over saturation in the top layer of 1,946 of 13,318 snow-free land cells, and the
+    first hour shed it. Strict numerics keeps the copy, as native MPAS-A does."""
+    from woof.ingest.land_state import _hydraulics, load_rules
+    from .. import numerics
+
+    if numerics.is_strict():
+        return {}
+    sm, sw, _, soil, land, _, _ = _read_soil(path)
+    full = _hydraulics(load_rules(), target, soil)[3]
+    over = (land & (soil != 14) & np.isfinite(full))[:, None] & (sm > full[:, None] + 1e-6)
+    if over.any():
+        _write_soil(path, sm, sw, np.ones(sm.shape[1], dtype=bool), np.where(over, full[:, None], sm))
+    return {'held_at_saturation': {'cells_per_level': [int(v) for v in over.sum(axis=0)]}}
+
+
+def convert_source_soil(path, *, fields, land_surface, spacing_deg=None, enabled=True, soil_source=None):
     """Move an init's soil water from the soils of the source's land model to those of the model it starts.
 
-    THE BREAKAGE THIS PREVENTS (every start from IFS, AIFS or ERA5 on Noah or the WOOF-ArWen route): ECMWF's land model
-    holds its water on its own soils, whose wilting point and field capacity are not Noah's, and the init copied the
-    volume. Half-wet ground at the source was not half-wet ground here. The water now keeps its place between the two
-    points. ``fields`` are the first guess's field names. Returns the receipt; the file changes only when the
-    source's soil model is known and is not one the start reads as published.
+    The water keeps its place between wilting point and field capacity. A pair of ``copied_pair`` keeps the volume:
+    ECMWF's water on Noah's soils (Noah, the WOOF-ArWen route's Noah-MP), as real.exe and native MPAS-A keep it.
+    ``fields`` are the first guess's field names, ``soil_source`` the source its soil records name. Returns the receipt; the file changes only when the source's soil
+    model is known and is not one the start reads as published.
     """
     model, layers = source_soil_model(fields)
+    warn_of_unknown_soil(model, layers)
     target = LAND_SURFACE_SOIL_MODEL.get(str(land_surface))
     receipt = {'schema': 'hex.source-soil/v1', 'source_soil_model': model, 'source_layers_cm': [list(p) for p in layers],
                'target_soil_model': target, 'land_surface': land_surface}
     if reads_as_published(model) or model == target:
         return {**receipt, 'moisture': 'as published'}
+    if copied_pair(model, target):
+        return {**receipt, 'moisture': f'as published: {model} water on {target} soils is copied, as real.exe does',
+                **(_within_pores(path, target) if enabled else {})}
     if not enabled:
         return {**receipt, 'moisture': 'as published: --soil-remap off'}
     if target is None:
         raise ValueError(f'no soil model row for land surface {land_surface!r}')
     sm, sw, _, soil, land, latitude, longitude = _read_soil(path)
     converted, result = source_water_on(target, sm.T, soil, source_model=model, land=land & (soil != 14),
-                                        latitude=latitude, longitude=longitude, spacing_deg=spacing_deg)
+                                        latitude=latitude, longitude=longitude, spacing_deg=spacing_deg,
+                                        soil_source=soil_source, shares=_shares_of(path) if target == 'ruc' else None)
     _write_soil(path, sm, sw, np.ones(sm.shape[1], dtype=bool), converted.T)
     return {**receipt, **result}

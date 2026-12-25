@@ -93,9 +93,19 @@ mod tests {
             &request("20170918", 12, 6, "0p25")).unwrap().unwrap(),
             object_url(SourceId::Gdex, &old).unwrap().unwrap());
         assert!(object_url(SourceId::Ncei, &old).unwrap().is_err());
-        let coarse = request("20170918", 12, 6, "pgrb2.0p50");
-        assert!(object_url(SourceId::Ncei, &coarse).unwrap().unwrap()
-                .ends_with("/gfs_4_20170918_1200_006.grb2"));
+        // NCEI's trees as listed 2026-12-18: nothing in 2017, the historical
+        // tree in 2019, the forecast tree in 2023 and from 2025-12-13.
+        assert!(object_url(SourceId::Ncei, &request("20170918", 12, 6, "pgrb2.0p50"))
+                .unwrap().is_err());
+        let coarse = request("20190918", 12, 6, "pgrb2.0p50");
+        assert_eq!(object_url(SourceId::Ncei, &coarse).unwrap().unwrap(),
+            "https://www.ncei.noaa.gov/oa/prod-model/global-forecast-system/access/historical/forecast/grid-004-0.5-degree/201909/20190918/gfs_4_20190918_1200_006.grb2");
+        assert!(object_url(SourceId::Ncei, &request("20230301", 0, 6, "pgrb2.0p50")).unwrap().unwrap()
+                .contains("/grid-004-0.5-degree/forecast/202303/20230301/"));
+        assert!(object_url(SourceId::Ncei, &request("20240601", 0, 6, "pgrb2.0p50")).unwrap().is_err());
+        assert!(object_url(SourceId::Ncei, &request("20260101", 0, 6, "pgrb2.0p50")).unwrap().unwrap()
+                .ends_with("/forecast/202601/20260101/gfs_4_20260101_0000_006.grb2"));
+        assert!(object_url(SourceId::Ncei, &request("20260101", 0, 6, "pgrb2.1p00")).unwrap().is_err());
         let early = request("20210101", 0, 0, "pgrb2.0p25");
         assert!(object_url(SourceId::Aws, &early).unwrap().unwrap().contains("/00/gfs.t00z"));
         let late = request("20210322", 12, 0, "pgrb2.0p25");

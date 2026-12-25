@@ -93,7 +93,8 @@ def test_the_history_file_declares_no_soil_axis(runner, tmp_path):
     runner.write_snapshot_netcdf(path, snapshot, static)
     with netCDF4.Dataset(path) as dataset:
         assert "nSoilLevels" not in dataset.dimensions
-        assert not any(dim.isunlimited() for dim in dataset.dimensions.values())
+        # a zero-length soil axis would be written as an unlimited one; only the frame's Time is
+        assert {name for name, dim in dataset.dimensions.items() if dim.isunlimited()} <= {"Time"}
         assert "smois" not in dataset.variables and "tslb" not in dataset.variables
         assert "tsk" in dataset.variables
 

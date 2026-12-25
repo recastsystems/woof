@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 import shutil
+import sys
 from argparse import Namespace
 from pathlib import Path
 from .netcdf_lock import NETCDF
@@ -66,15 +67,20 @@ def unknown_suite_refusal(suite, known):
             f"{', '.join(sorted(set(known) | producer_suites()))} and every MPAS-A v8.4.2 suite")
 
 
-def producer_selection(suite, land_surface, *, pin_set=None):
+def producer_selection(suite, land_surface, *, pin_set=None, overrides=()):
     """``init --physics-suite`` for a suite whose model initializes with its own producer (RRFS-MPAS).
 
     The producer row of data/profiles/init-producers.v1.json carries the whole recipe: the fork's case-7 init with
     RUC's nine soil nodes, the v8.3.1 L60 grid, TEMPO aerosols and first-guess hydrometeors, its static and its
     boundaries.  RETIRES (2026-10-28, RRFS native-free item C): "hex does not make RRFS initial conditions in this
-    release", which sent every RRFS user to the fork's own Fortran init_atmosphere."""
+    release", which sent every RRFS user to the fork's own Fortran init_atmosphere.
+
+    A run that takes Noah in place of RUC (``--physics config_lsm_scheme=sf_noah``, or ``--land-surface noah``) starts
+    from the same recipe with Noah's four soil layers."""
     from .mpasphys.rrfs.cold_start_rrfs import producer_for_suite
-    key, row = producer_for_suite(suite, pin_set=pin_set)
+    picks = dict(item.split("=", 1) for item in overrides if "=" in item)
+    land_scheme = picks.get("config_lsm_scheme") or (f"sf_{land_surface}" if land_surface else None)
+    key, row = producer_for_suite(suite, pin_set=pin_set, land_scheme=land_scheme)
     return {"land_surface": land_surface or row["soil"]["land_surface"], "scalar_names": (),
             "producer": (key, row),
             "physics_initialization": {"suite": suite, "route": row["title"], "source_pin": row["source_pin"]}}
@@ -198,15 +204,24 @@ def init_selection(suite, land_surface, *, profile=None, pin_set=None, overrides
     from .mpasphys.rrfs.cold_start_rrfs import producer_for_suite
     known = [row["name"] for row in table["suites"]]
     if suite not in known and producer_for_suite(suite, pin_set=pin_set) is not None:
-        return producer_selection(suite, land_surface, pin_set=pin_set)
+        return producer_selection(suite, land_surface, pin_set=pin_set, overrides=overrides)
     if suite not in known and suite in set(table.get("mpasphys_v842", {}).get("suite_routes", {})):
         return mpas_v842_selection(suite, land_surface)
     if suite not in known:
         raise MpasPortError(unknown_suite_refusal(suite, known))
     selectors = suite_row(suite)["selectors"]
-    if overrides:
+    from .errors import ConfigurationRefusal
+    try:
+        species_row_for_scheme(selectors["config_microp_scheme"])
+        declared = True
+    except ConfigurationRefusal:
+        declared = False
+    if overrides or not declared:
         # The run's single scheme choices over the suite, resolved exactly as the forecast door resolves them, so
-        # the init carries the species and the soil levels of the schemes the forecast will run.
+        # the init carries the species and the soil levels of the schemes the forecast will run.  A suite whose
+        # microphysics no declared species row names (held_suarez: microphysics off) is resolved the same way,
+        # and its start carries the engine's own row.  THE BREAKAGE THIS PREVENTS: held_suarez stopped every
+        # regional start ("no species row declares 'off'", once the land row below was read).
         from .physics_suites import parse_override, resolve_physics
         resolved = resolve_physics(suite, [parse_override(item) for item in overrides])
         selectors = resolved.selectors
@@ -218,7 +233,10 @@ def init_selection(suite, land_surface, *, profile=None, pin_set=None, overrides
                 "choices": {"suite": suite, "overrides": dict(resolved.overrides),
                             "config_microp_scheme": selectors["config_microp_scheme"],
                             "config_lsm_scheme": selectors["config_lsm_scheme"]}}
-    land = table["options"]["config_lsm_scheme"][selectors["config_lsm_scheme"]]["carried"]["land_surface_scheme"]
+    # A land-surface row may carry no scheme name (sf_noah names none), and the start is then made with Noah's soil, as
+    # the resolved branch above does.  THE BREAKAGE THIS PREVENTS: KeyError 'carried' at the start.
+    land = (table["options"]["config_lsm_scheme"][selectors["config_lsm_scheme"]].get("carried") or {}).get(
+        "land_surface_scheme", "noah")
     names = species_row_for_scheme(selectors["config_microp_scheme"]).names()
     required = table["options"]["config_microp_scheme"][selectors["config_microp_scheme"]].get("carried", {}).get("requires_aerosol_climatology", False)
     return {"land_surface": land_surface or land, "scalar_names": names, "requires_climatology": required}
@@ -237,6 +255,28 @@ def profile_init_matches(output, flags):
     fields = json.loads(path.read_text()).get("physics_initialization") or {}
     return (fields.get("profile") == profile
             and (fields.get("resolution") or {}).get("matches_wrf_471_reference") is True)
+
+
+def complete_profile_start(init, flags, start_time):
+    """Give a start cut from a parent run's own state the fields the named physics profile reads (nc, nifa, nwfa).
+
+    The parent's frames carry an aerosol only when it ran the same microphysics; a coarse parent's do not, and the
+    profile refuses a start without them.  What the parent handed on is kept, and the aerosol climatology of the start's
+    month fills the rest, as it does for every analysis start.  Returns what was added, or None when nothing was."""
+    from .global_door import forecast_arg_physics
+    profile = forecast_arg_physics(flags or ()).get("profile")
+    if not profile:
+        return None
+    from netCDF4 import Dataset
+    from .init_door import resolve_engine
+    from .netcdf_lock import NETCDF
+    selection = {**init_selection(None, None, profile=profile), "force_climatology": False}
+    with NETCDF, Dataset(str(init)) as start:
+        missing = sorted(set(selection["scalar_names"]) - set(start.variables))
+    if not missing:
+        return None
+    return {"added": missing, **initialize_species(resolve_engine(None), Path(init), selection,
+                                                   Namespace(start_time=start_time, wif_climatology=None))}
 
 
 def _synthetic_source(path):
@@ -351,6 +391,28 @@ def initialize_species(engine, output, selection, arguments):
     return receipt
 
 
+def _give_working_name(start, working) -> None:
+    """Give the start file a private name for ``rw_mpas_init --augment-init``, without copying its bytes.
+
+    The tool writes a whole new file and renames it over the name it was handed, so the start itself is never written.
+    Copying it first moved every byte twice: 1.74 GB for a 60 km globe of 55 levels, on every forecast whose
+    microphysics or land needs fields the start lacks. Where a hard link cannot be made (another disk, another
+    owner's file) the start is copied."""
+    import os
+    try:
+        os.link(os.path.realpath(start), working)
+    except OSError:
+        shutil.copyfile(start, working)
+
+
+def _own_file(start, working) -> None:
+    """A working name the tool left untouched is still the start's own file: give it bytes of its own."""
+    import os
+    if os.path.samefile(start, working):
+        os.unlink(working)
+        shutil.copyfile(start, working)
+
+
 def prepare_forecast_init(init, destination, physics, start_time, mesh=None):
     """Complete selected physics from source analysis before opening the driver.
 
@@ -382,18 +444,22 @@ def _replay_keeps_its_source_clock(replayed, source_init, start_time) -> None:
     21 May forecast's RUC soil replay copied it, and the forecast refused "--start-time '2024-05-21_00:00:00'
     disagrees with the init's config_start_time '2024-05-22_00:00:00'".  The replay now carries its source init's
     clock (``start_time`` when the source names none); the text is the same 19 characters, so the classic header is
-    rewritten in place at constant size."""
+    rewritten in place at constant size. The source's level counts are stamped into the shared file the same way and go
+    the same way."""
     from netCDF4 import Dataset
     with NETCDF, Dataset(source_init) as source:
         clock = (str(source.getncattr("config_start_time")).strip()
                  if "config_start_time" in source.ncattrs() else (str(start_time).strip() if start_time else None))
-    if not clock:
-        return
+        counts = {name: source.getncattr(name) for name in ("config_nfglevels", "config_nfgsoillevels")
+                  if name in source.ncattrs()}
     with NETCDF, Dataset(replayed, "r+") as dataset:
         held = (str(dataset.getncattr("config_start_time")).strip()
                 if "config_start_time" in dataset.ncattrs() else None)
-        if held != clock:
+        if clock and held != clock:
             dataset.setncattr("config_start_time", clock)
+        for name, count in counts.items():
+            if name in dataset.ncattrs() and dataset.getncattr(name) != count:
+                dataset.setncattr(name, count)
 
 
 def _prepare_ordinary_init(init, destination, physics, start_time, *, in_place=False, source_init=None):
@@ -494,53 +560,21 @@ def _prepare_ordinary_init(init, destination, physics, start_time, *, in_place=F
     if destination.exists():
         raise ValueError(f"physics initialization destination already exists: {destination}")
 
-    def _stream_sha256(path: Path) -> str:
-        import hashlib
-        h = hashlib.sha256()
-        with open(path, "rb") as fh:
-            for block in iter(lambda: fh.read(1 << 22), b""):
-                h.update(block)
-        return h.hexdigest()
-
-    replay = None
+    again = None
     import os as _os, uuid as _uuid
-    private_target = None
+    private_target = private_folder = None
     if soil_change:
+        from . import start_again
+        from .file_digest import sha256_file
         source_receipt = provenance_source.with_name(provenance_source.name + ".provenance.json")
         if not source_receipt.is_file():
-            raise ValueError(f"{land['land_surface_scheme']} needs {land['n_soil_levels']} soil levels; "
-                f"{provenance_source} has {soil} and no source-analysis provenance. Reinitialize from MET with the forecast suite; four-to-nine padding is not valid")
+            raise ValueError(start_again.refusal(provenance_source, soil, land, physics,
+                                                 "it has no source-analysis provenance beside it"))
         source = json.loads(source_receipt.read_text())
-        original = source["engine_argv"]
-        flags = dict(zip(original[1::2], original[2::2]))
-        described = source["inputs"]["met"]
-        met = Path(described["path"])
-        if not met.is_file():
-            raise ValueError(f"soil replay needs the recorded source analysis at {met}; it has been removed")
-        if _stream_sha256(met) != described["sha256"]:
-            raise ValueError(f"soil replay refuses changed source analysis: {met}")
-        recorded_output = source["output"]
-        if _stream_sha256(provenance_source) != recorded_output["sha256"]:
-            raise ValueError(f"soil replay refuses changed initial state: {provenance_source}; its provenance describes different fields")
-        controls = ("nfglevels", "nfgsoillevels", "extrap-airtemp", "use-spechumd",
-            "theta-adv-order", "coef-3rd-order", "virtual-factor", "deep-soil-moisture",
-            "landuse-table", "frac-seaice", "tsk-seaice-threshold", "oned-underflow",
-            "model-name", "core-name", "model-version", "git-version")
-        for key in ("--static", "--capsule", "--reference"):
-            inp_p = Path(flags[key])
-            if not inp_p.is_file():
-                raise ValueError(f"soil replay needs its original {key} input at {flags[key]}; it has been removed")
-            rec_in = source.get("inputs", {}).get(key.lstrip("-"))
-            if isinstance(rec_in, dict) and rec_in.get("sha256"):
-                if _stream_sha256(inp_p) != rec_in["sha256"]:
-                    raise ValueError(f"soil replay refuses changed {key} input: {inp_p}")
-        private_target = destination.with_name(f"{destination.name}.{_os.getpid()}.{_uuid.uuid4().hex[:8]}.replay.nc")
-        target = private_target
-        replay = [str(engine), "--met", str(met), "--static", flags["--static"],
-            "--capsule", flags["--capsule"], "--reference", flags["--reference"], "--out", str(target),
-            "--start-time", start_time, "--land-surface", land["land_surface_scheme"]]
-        for key in controls:
-            replay.extend(("--" + key, flags["--" + key]))
+        if (source.get("output") or {}).get("sha256") != sha256_file(provenance_source):
+            raise ValueError(start_again.refusal(provenance_source, soil, land, physics,
+                                                 "it was changed after it was made, and its record does not say how"))
+        private_folder = destination.with_name(f".{destination.name}.{_os.getpid()}.{_uuid.uuid4().hex[:8]}.again")
     elif in_place:
         target = init
     else:
@@ -549,9 +583,16 @@ def _prepare_ordinary_init(init, destination, physics, start_time, *, in_place=F
 
     try:
         if soil_change:
-            completed = subprocess.run(replay, capture_output=True, text=True)
-            if completed.returncode:
-                raise ValueError("source-analysis soil replay failed: " + completed.stderr)
+            private_folder.mkdir()
+            try:
+                asked = start_again.words(source, land["land_surface_scheme"], physics)
+                print(f"START  {provenance_source.name}: made again for {land['land_surface_scheme']}'s "
+                      f"{land['n_soil_levels']} soil levels (it has {soil}) from {asked[asked.index('--met') + 1]}; a start "
+                      f"made with {start_again.directly(physics, land['land_surface_scheme'])} saves this step",
+                      file=sys.stderr, flush=True)
+                target, again = start_again.make(source, asked, private_folder, start_time=start_time, engine=engine)
+            except start_again.NotWhole as error:
+                raise ValueError(start_again.refusal(provenance_source, soil, land, physics, str(error))) from None
             _replay_keeps_its_source_clock(target, provenance_source, start_time)
             if in_place and init != provenance_source:
                 with NETCDF, Dataset(init) as src_o3, Dataset(target, "a") as dst_o3:
@@ -564,7 +605,7 @@ def _prepare_ordinary_init(init, destination, physics, start_time, *, in_place=F
                             var = dst_o3.variables["o3mr"]
                         var[...] = o3[...]
         elif not in_place:
-            shutil.copyfile(init, target)
+            _give_working_name(init, target)
         selection = {"land_surface": land["land_surface_scheme"], "scalar_names": names, "requires_climatology": required,
                      "force_climatology": synthetic_source,
                      "scalar_fill": source_absent_fill(
@@ -572,17 +613,27 @@ def _prepare_ordinary_init(init, destination, physics, start_time, *, in_place=F
                          physics.get("engine_physics"))}
         receipt = initialize_species(engine, target, selection,
             Namespace(start_time=start_time, wif_climatology=None))
-        receipt.update(source_init=str(provenance_source), soil_levels=land["n_soil_levels"], replay_argv=replay)
+        _own_file(provenance_source, target)
+        receipt.update(source_init=str(provenance_source), soil_levels=land["n_soil_levels"],
+                       replay_argv=None if again is None else again["engine_argv"])
+        if again is not None:
+            # What the readers of a start's record ask of it (init_balance, published_static), and the whole of it.
+            receipt.update({key: again[key] for key in ("published_static", "condensate_balance") if again.get(key)},
+                           start_again=again)
         prov_path = destination.with_name(destination.name + ".provenance.json")
         prov_tmp = destination.with_name(f"{destination.name}.{_os.getpid()}.{_uuid.uuid4().hex[:8]}.provenance.tmp")
         try:
             prov_tmp.write_text(json.dumps(receipt, indent=2) + "\n")
             if target != destination:
                 target.replace(destination)
+            from .start_two_metre import carry
+            carry(provenance_source if again is None else target, destination)
             prov_tmp.replace(prov_path)
         finally:
             prov_tmp.unlink(missing_ok=True)
     finally:
         if private_target is not None:
             private_target.unlink(missing_ok=True)
+        if private_folder is not None:
+            shutil.rmtree(private_folder, ignore_errors=True)
     return destination, receipt

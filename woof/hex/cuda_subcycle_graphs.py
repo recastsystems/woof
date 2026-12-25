@@ -2,12 +2,18 @@
 
 No arithmetic is replaced. Boundary interpolation remains an eager launch of
 the existing kernel so its binary32 clock arguments are refreshed on replay.
+
+A rank of a split mesh replays the same subcycle in pieces: one graph up to each
+halo round, the round itself with the rank's own exchanger, the next graph
+(:class:`_Segments`).
 """
 
 from __future__ import annotations
+from .graph_launches import launched as _graph_launched
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from copy import copy
 from dataclasses import dataclass, fields, is_dataclass, replace
 import enum
 import os
@@ -20,9 +26,32 @@ import numpy as np
 
 from .cuda_backend import runtime
 from .cuda_graph_tables import GraphTables
+from .turbo_controls import fast_part_taken
 
 
 _GRAPH_LAUNCH_SCOPE: ContextVar[bool] = ContextVar("hex_graph_launch_scope", default=False)
+_TABLE_STREAM: ContextVar[int | None] = ContextVar("hex_graph_table_stream", default=None)
+
+
+def table_stream(cp: Any) -> int:
+    """The stream a table kept per stream is looked up by: the current one, and during a capture the one the warm pass
+    ran on, whose tables are complete by then (it is synchronized first).
+
+    THE BREAKAGE THIS PREVENTS (0.4.15 to 0.7.13): the capture has a stream of its own, so the RRFS acoustic step built
+    its mesh tables again inside it. The allocations no longer matched the warm pass's, the capture was refused, and
+    every hrrrv5 region ran without the replayed graph and without a word."""
+
+    named = _TABLE_STREAM.get()
+    return int(cp.cuda.get_current_stream().ptr) if named is None else named
+
+
+@contextmanager
+def _tables_made_on(stream: int):
+    token = _TABLE_STREAM.set(stream)
+    try:
+        yield
+    finally:
+        _TABLE_STREAM.reset(token)
 
 
 @contextmanager
@@ -33,6 +62,12 @@ def graph_launch_scope():
         yield
     finally:
         _GRAPH_LAUNCH_SCOPE.reset(token)
+
+
+def preparing_graph() -> bool:
+    """True from the preparation pass of a subcycle graph to the end of its capture: the passes that must launch what
+    the graph will hold."""
+    return _GRAPH_LAUNCH_SCOPE.get()
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +102,8 @@ def attach_subcycle_graphs(driver: Any) -> "SubcycleGraphs":
     if existing is not None:
         return existing
     graphs = driver.subcycle_graphs = SubcycleGraphs(driver)
+    from .turbo_controls import fast_part_expected
+    fast_part_expected("the replayed dynamics graph")
     eager = driver._advance_dynamics_subcycle_v841
 
     def advance(state, **kwargs):
@@ -117,6 +154,19 @@ def graphs_enabled(cells: int | None = None) -> bool:
     if value != "auto":
         return value == "1"
     return cells is None or int(cells) < GRAPH_EAGER_FROM_CELLS
+
+
+def why_no_graph(cells: int, requested: bool) -> str:
+    """Why a run attaches no graph: the setting, the mesh's size, or the time stepping."""
+    setting = os.environ.get("WOOF_HEX_CUDA_GRAPHS", "auto")
+    if requested:
+        return "local time stepping or its shadow chooses each launch on the host"
+    if setting != "auto":
+        return f"WOOF_HEX_CUDA_GRAPHS={setting}"
+    if int(cells) >= GRAPH_EAGER_FROM_CELLS:
+        return (f"{int(cells):,} cells: from {GRAPH_EAGER_FROM_CELLS:,} the card is busy without it, and it holds "
+                "31 KB of card memory per column (WOOF_HEX_CUDA_GRAPHS=1 takes it)")
+    return "this device runtime has no stream capture"
 
 
 def graph_policy(cells: int) -> dict[str, Any]:
@@ -298,16 +348,38 @@ class _Allocations:
     release their blocks for normal pool reuse. The private pool retains all
     those blocks for the graph's lifetime. Capture borrows the recorded
     addresses in the same allocation order without allocating CUDA memory.
+
+    A borrowed address owns the memory it lies in: the state a replay returns is held by the driver, the late health
+    check and the next step after its graph is gone. THE BREAKAGE THIS PREVENTS (0.7.0 to 0.7.13): a graph captured
+    again gave its scratch back while the state of the step before still lay in it, and the check of that step read
+    memory of another owner, or stopped the run with cudaErrorIllegalAddress.
     """
 
     def __init__(self, cp: Any) -> None:
         self.cp = cp
         self.allocator = cp.cuda.get_allocator()
-        self.pool = cp.cuda.MemoryPool(self.allocator)
+        self.chunks: list[tuple[int, int, Any]] = []   # start, end, memory: what the pool asked of the caller's allocator
+        allocator, chunks = self.allocator, self.chunks
+
+        def chunk(size: int) -> Any:   # holds no reference to this object: a dropped graph frees its scratch at once
+            memory = allocator(size)
+            chunks.append((int(memory.ptr), int(memory.ptr) + int(size), memory.mem))
+            return memory
+
+        self.pool = cp.cuda.MemoryPool(chunk)
         self.device_id = cp.cuda.Device().id
         self.blocks: list[tuple[int, int]] = []
         self.replaying = False
         self.index = 0
+
+    def _owner(self, pointer: int) -> Any:
+        return next((memory for start, end, memory in self.chunks if start <= pointer < end), self.pool)
+
+    def release(self) -> None:
+        """Give the scratch back, but for the memory an array handed out still lies in: that goes with the array."""
+        self.blocks.clear()
+        self.chunks.clear()
+        self.pool.free_all_blocks()
 
     def __call__(self, size: int) -> Any:
         if not self.replaying:
@@ -319,7 +391,7 @@ class _Allocations:
         pointer = self.blocks[self.index][1]
         self.index += 1
         return self.cp.cuda.MemoryPointer(self.cp.cuda.UnownedMemory(
-            pointer, size, self.pool, device_id=self.device_id,
+            pointer, size, self._owner(pointer), device_id=self.device_id,
         ), 0)
 
 
@@ -333,6 +405,108 @@ class _Driving:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.base, name)
+
+
+def rank_exchanger(exchanger: Any) -> Any:
+    """The rank's own halo exchanger: ``exchanger``, or the one a round recorder stands in for."""
+
+    return exchanger._exchanger if type(exchanger) is _RoundRecorder else exchanger
+
+
+class _Segments:
+    """One subcycle of a rank as it is replayed: graphs and halo rounds, in the order the eager body makes them.
+
+    A capture holds launches only, and a round's packets, flags and peers belong to the exchanger, so each round
+    stays a call of it. The rounds read and write the captured arrays, whose addresses do not change.
+    """
+
+    def __init__(self, driver: Any, steps: list[tuple]) -> None:
+        self.driver, self.steps = driver, steps
+        self.graphs = sum((step[0] is None) + (step[0] is not None and step[3] is not None) for step in steps)
+        self.rounds = sum(step[0] is not None for step in steps)
+
+    def launch(self, stream: Any = None) -> None:
+        exchanger = self.driver.halo_exchanger_v841
+        for name, args, kwargs, graph in self.steps:
+            def replay(_graph=graph):
+                _graph.launch(stream=stream)
+                _graph_launched("rank_segment")
+
+            if name is None:
+                replay()
+            elif graph is None:
+                getattr(exchanger, name)(*args, **kwargs)
+            else:
+                getattr(exchanger, name)(*args, **kwargs, interior_work=replay)
+
+
+class _RoundRecorder:
+    """A rank's exchanger while its subcycle is prepared and captured: every round is noted and none is made.
+
+    The peers see a round only when the subcycle is replayed or runs eager, so what this rank does about its own
+    graph (a capture, a capture that failed, a card that is full) never changes the rounds the others wait for. The
+    words these passes compute behind a halo nobody filled are thrown away.
+    """
+
+    def __init__(self, exchanger: Any, stream: Any = None) -> None:
+        self._exchanger, self._stream = exchanger, stream
+        self._steps: list[tuple] = []
+
+    def __getattr__(self, name: str) -> Any:   # tables, link, masks, declared parts: the rank's own
+        return getattr(self._exchanger, name)
+
+    def begin(self) -> None:
+        if self._stream is not None:
+            self._stream.begin_capture()
+
+    def end(self) -> Any:
+        return None if self._stream is None else self._stream.end_capture()
+
+    def _round(self, name: str, args: tuple, kwargs: dict, interior_work: Any) -> None:
+        if self._stream is None:
+            if interior_work is not None:
+                interior_work()
+            return
+        self._steps.append((None, (), {}, self.end()))
+        graph = None
+        if interior_work is not None:
+            self.begin()
+            interior_work()
+            graph = self.end()
+        # The body may bind other arrays to the same state object after the round: keep what this round was given.
+        held = tuple(value if hasattr(value, "shape") else copy(value) for value in args)
+        self._steps.append((name, held, kwargs, graph))
+        self.begin()
+
+    def round_acoustic(self, *args: Any, interior_work: Any = None, **kwargs: Any) -> None:
+        self._round("round_acoustic", args, kwargs, interior_work)
+
+    def round_stage_entry(self, *args: Any, interior_work: Any = None, **kwargs: Any) -> None:
+        self._round("round_stage_entry", args, kwargs, interior_work)
+
+    def finish_open_round(self) -> None:
+        self._round("finish_open_round", (), {}, None)
+
+    def _unheld(self, name: str) -> None:
+        raise RuntimeError(f"the dynamics subcycle issued {name}, which its replay does not hold")
+
+    def round_transport(self, *args: Any, **kwargs: Any) -> None:
+        self._unheld("round_transport")
+
+    def round_fct_scale(self, *args: Any, **kwargs: Any) -> None:
+        self._unheld("round_fct_scale")
+
+    def segments(self, driver: Any, last: Any) -> _Segments:
+        return _Segments(driver, [*self._steps, (None, (), {}, last)])
+
+
+def _replays_its_rounds(exchanger: Any) -> bool:
+    """The partition exchangers; a local-time-step class exchanger ties its rounds to its peers' sub-steps."""
+    from .partition_executor_v841 import HaloExchanger
+    from .partition_samehost_v841 import SameHostHaloExchanger
+
+    return (type(exchanger) in (SameHostHaloExchanger, HaloExchanger)
+            and not getattr(exchanger, "trim_round_b", False))
 
 
 class SubcycleGraphs:
@@ -393,7 +567,7 @@ class SubcycleGraphs:
                                    for stage in self.schedule.stages] if self.schedule is not None else [],
             "reason": reason, "capture_error": detail,
             "breakage_prevented": {
-                "host_halo_exchange": "capture cannot perform host halo exchange",
+                "host_halo_exchange": "rate classes (a moving region, local time steps) exchange among themselves inside a step; the replay holds a rank's exchanges only",
                 "garbage_audit_readback": "capture cannot perform host garbage audit readback",
                 "external_capture": "nested stream capture is unsupported",
                 "staging_memory_exhausted": "fixed graph inputs exceed available device memory",
@@ -408,11 +582,17 @@ class SubcycleGraphs:
         self.fallbacks.append(row)
         counts = self.stats["fallback_reasons"]
         counts[reason] = counts.get(reason, 0) + 1
+        from .turbo_controls import fast_part_not_taken
+        fast_part_not_taken("the replayed dynamics graph", f"{reason}: {row['breakage_prevented']}")
         from . import time_ledger
         time_ledger.emit("forecast.graph_fallback", attrs=row)
         if self.require_replay:
             raise RuntimeError(f"CUDA graph replay required; eager fallback: {reason}; {detail}")
         self.stats["eager_subcycles"] += 1
+
+    def _stage_tendencies(self, tendencies: Any) -> None:
+        if self.inputs is not None:
+            self.inputs["physics_tendencies"] = _stage(tendencies, self.cp, self.inputs.get("physics_tendencies"))
 
     def _eager(self, eager: Any, state: Any, kwargs: Any, reason: str, error: Any = None) -> Any:
         self._fallback(state, reason, error)
@@ -532,6 +712,18 @@ class SubcycleGraphs:
                     )
 
     @contextmanager
+    def _round_scope(self, recorder: Any):
+        """The subcycle body with ``recorder`` in the place of the rank's exchanger; one card has neither."""
+        if recorder is None:
+            yield
+            return
+        exchanger, self.driver.halo_exchanger_v841 = self.driver.halo_exchanger_v841, recorder
+        try:
+            yield
+        finally:
+            self.driver.halo_exchanger_v841 = exchanger
+
+    @contextmanager
     def _boundary_scope(self):
         regional = self.driver.regional_v841
         if regional is None:
@@ -555,7 +747,8 @@ class SubcycleGraphs:
         regional = driver.regional_v841
         if self.last_launch is not None:
             cp.cuda.get_current_stream().wait_event(self.last_launch)
-        if driver.halo_exchanger_v841 is not None:
+        exchanger = driver.halo_exchanger_v841
+        if exchanger is not None and not _replays_its_rounds(exchanger):
             return self._eager(eager, state, kwargs, "host_halo_exchange")
         if regional is not None and (
             regional.discipline.measure or regional.discipline.audit is not None
@@ -574,6 +767,13 @@ class SubcycleGraphs:
         # from step 2 every replay ran without MPAS's lagged microphysics
         # heating while eager added it (_SubcycleTendencies).
         staged_kwargs = dict(kwargs)
+        if exchanger is not None:
+            # What only a trimmed Round B or its overlapped flux sums read (_replays_its_rounds admits no trimming):
+            # the sums are the caller's when they are not taken here, and a word that changes with the substep would
+            # capture the subcycle again every time.  The plain driver (strict numerics) has none of the three.
+            for name, value in (("split_flux_accum", None), ("is_final_subcycle", False), ("keep_final_theta_m", True)):
+                if name in staged_kwargs:
+                    staged_kwargs[name] = value
         tendencies = kwargs.get("physics_tendencies")
         if tendencies is not None:
             staged_kwargs["physics_tendencies"] = _subcycle_tendencies(tendencies, cp)
@@ -592,7 +792,7 @@ class SubcycleGraphs:
             _layout(getattr(getattr(driver, "horizontal", None), "_deformation_v841", None),
                     cp, pointers=True),
             repr(getattr(driver, "mixing_config_v841", None)),
-            id(regional), id(driver.cache.post_launch),
+            id(regional), id(driver.cache.post_launch), id(exchanger),
             None if regional is None else (
                 _layout(regional.masks, cp, pointers=True),
                 _layout(regional.mesh_scaling_cell, cp, pointers=True),
@@ -609,8 +809,7 @@ class SubcycleGraphs:
         if key != self.key:
             if self.graph is not None:
                 self.last_launch.synchronize()
-            if _fwd_graphs:
-                _deferred_free_alloc = self.allocations
+            _deferred_free_alloc = self.allocations
             self.graph = self.result = self.inputs = self.allocations = None
             self.tables = None
             self.boundaries.clear()
@@ -622,8 +821,7 @@ class SubcycleGraphs:
             self.disabled_key = self.disabled_error = None
         if key == self.disabled_key:
             if _deferred_free_alloc is not None:
-                _deferred_free_alloc.blocks.clear()
-                _deferred_free_alloc.pool.free_all_blocks()
+                _deferred_free_alloc.release()
             return self._eager(eager, state, kwargs, "capture_unavailable")
         try:
             if not hasattr(self, "_const_stage_ptrs"):
@@ -651,8 +849,14 @@ class SubcycleGraphs:
                     # bind self.inputs["state"].scalars to avoid a 182 MB/subcycle D2D copy!
                     _dyn_view = dict(dynamic)
                     _dyn_view["state"] = replace(state, scalars=self.inputs["state"].scalars)
+                _opened = getattr(exchanger, "open_round", None)
                 for _dk, _dv in _dyn_view.items():
                     if _dk in _skip_keys:
+                        continue
+                    if _opened and _dk == "physics_tendencies" and _dv is not None:
+                        # Their round is not in yet: they are staged behind its fence, which the replay places.
+                        _opened.append(lambda _late=_dv: self._stage_tendencies(_late))
+                        self._const_stage_ptrs[_dk] = _layout(_dv, cp, pointers=True)
                         continue
                     self.inputs[_dk] = _stage(_dv, cp, self.inputs.get(_dk))
                     if _no_cb and _dk in ("physics_tendencies", "moist_coefficients"):
@@ -661,6 +865,8 @@ class SubcycleGraphs:
                         else:
                             self._const_stage_ptrs[_dk] = _layout(_dv, cp, pointers=True)
             else:
+                if getattr(exchanger, "open_round", None):
+                    exchanger.finish_open_round()
                 self.inputs = _stage(dynamic, cp, self.inputs)
                 if _zc and kwargs.get("physics_stage_callback") is None and int(kwargs.get("dynamics_substep", 1) or 1) == 1:
                     for _ck in ("physics_tendencies", "moist_coefficients"):
@@ -697,8 +903,9 @@ class SubcycleGraphs:
             before_pool = {} if regional is None else dict(regional.discipline._unit_pool)
             preparation_error = None
             tracker_before = self._tracker_state()
+            unmade = None if exchanger is None else _RoundRecorder(exchanger)
             try:
-                with graph_launch_scope(), self._boundary_scope():
+                with graph_launch_scope(), self._round_scope(unmade), self._boundary_scope():
                     prepared = eager(self.inputs["state"], **{
                         k: v for k, v in self.inputs.items() if k != "state"
                     })
@@ -729,8 +936,7 @@ class SubcycleGraphs:
                 regional.bind_state_rho(self.inputs["state"].rho)
             if _deferred_free_alloc is not None:
                 cp.cuda.get_current_stream().synchronize()
-                _deferred_free_alloc.blocks.clear()
-                _deferred_free_alloc.pool.free_all_blocks()
+                _deferred_free_alloc.release()
                 _deferred_free_alloc = None
             mark = time.perf_counter()
             allocations = _Allocations(cp)
@@ -744,7 +950,8 @@ class SubcycleGraphs:
             warm_memory_failure = False
             tracker_before = self._tracker_state()
             try:
-                with cp.cuda.using_allocator(allocations), tables.scope(), graph_launch_scope(), self._boundary_scope():
+                with (cp.cuda.using_allocator(allocations), tables.scope(), graph_launch_scope(),
+                      self._round_scope(unmade), self._boundary_scope()):
                     warm = eager(self.inputs["state"], **{
                         k: v for k, v in self.inputs.items() if k != "state"
                     })
@@ -758,9 +965,8 @@ class SubcycleGraphs:
                 if regional is not None:
                     regional.discipline._unit_pool.clear()
                     regional.discipline._unit_pool.update(before_pool)
-                allocations.blocks.clear()
                 self.inputs = None
-                allocations.pool.free_all_blocks()
+                allocations.release()
                 self.disabled_key = key
                 self.stats["capture_seconds"] += time.perf_counter() - mark
                 return self._eager(eager, state, kwargs, "scratch_memory_exhausted")
@@ -771,6 +977,8 @@ class SubcycleGraphs:
                 self.pool = dict(regional.discipline._unit_pool)
             cp.cuda.get_current_stream().synchronize()
             stream = cp.cuda.Stream(non_blocking=True)
+            recorder = None if exchanger is None else _RoundRecorder(exchanger, stream)
+            producer = int(cp.cuda.get_current_stream().ptr)
             allocations.replaying = True
             tables.capturing = True
             if regional is not None:
@@ -781,7 +989,8 @@ class SubcycleGraphs:
                 regional.discipline._unit_pool.clear()
                 regional.discipline._unit_pool.update(before_pool)
             try:
-                with stream, cp.cuda.using_allocator(allocations), tables.scope(), graph_launch_scope(), self._boundary_scope():
+                with (stream, _tables_made_on(producer), cp.cuda.using_allocator(allocations), tables.scope(),
+                      graph_launch_scope(), self._round_scope(recorder), self._boundary_scope()):
                     stream.begin_capture()
                     try:
                         captured = eager(self.inputs["state"], **{
@@ -797,9 +1006,25 @@ class SubcycleGraphs:
                         raise
                     else:
                         graph = stream.end_capture()
+                        if recorder is not None:
+                            graph = recorder.segments(driver, graph)
                 if allocations.index != len(allocations.blocks):
                     raise RuntimeError("subcycle scratch allocation count changed")
             except (RuntimeError, cp.cuda.runtime.CUDARuntimeError) as error:
+                if recorder is not None:
+                    # The warm pass made no round, so its subcycle is not this rank's: the eager one is, rounds and all.
+                    self._set_counters(before)
+                    self._restore_tracker(tracker_before)
+                    if regional is not None:
+                        regional.discipline._unit_pool.clear()
+                        regional.discipline._unit_pool.update(before_pool)
+                    self.pool.clear()
+                    self.disabled_key = key
+                    self.disabled_error = _error_detail(error)
+                    self.inputs = None
+                    del warm
+                    self.stats["capture_seconds"] += time.perf_counter() - mark
+                    return self._eager(eager, state, kwargs, f"capture_failed:{type(error).__name__}:{error}", error)
                 self._set_counters(after)
                 self._restore_tracker(tracker_after)  # the warm pass's subcycle is the one published
                 if regional is not None:
@@ -821,16 +1046,23 @@ class SubcycleGraphs:
             self.stats["capture_seconds"] += time.perf_counter() - mark
             self._set_counters(before)
             self.stats["captured_subcycles"] += 1
+            if recorder is not None:
+                del warm
+                # Columns behind the unmade rounds may have set it in the warm pass.
+                cp.copyto(self.inputs["validation_flag"], kwargs["validation_flag"])
+                self.stats["rank_segments"] = {"graphs": graph.graphs, "halo_rounds": graph.rounds}
         before = self._counters()
         if regional is not None:
             regional.discipline._unit_pool.update(self.pool)
         self.graph.launch(stream=cp.cuda.get_current_stream())
+        _graph_launched("subcycle")
         cp.copyto(kwargs["validation_flag"], self.inputs["validation_flag"])
         if self.last_launch is None:
             self.last_launch = cp.cuda.Event(disable_timing=True)
         self.last_launch.record(cp.cuda.get_current_stream())
         self._set_counters(tuple(a + b for a, b in zip(before, self.counter_delta)))
         self.stats["replayed_subcycles"] += 1
+        fast_part_taken("the replayed dynamics graph")
         # Transport rebinds scalars and the outer step advances time_seconds.
         # Fresh host containers keep those edits out of the retained graph.
         return replace(self.result, state=replace(

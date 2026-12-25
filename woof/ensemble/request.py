@@ -51,11 +51,11 @@ class EnsembleRequest:
             for member, row in enumerate(self.provenance):
                 validate_record(row, member)
         if not isinstance(self.sounding_points, (list, tuple)):
-            raise ValueError("sounding_points must be a list of LAT,LON or NAME=LAT,LON points")
+            raise ValueError("sounding_points must be a list of LAT,LON, NAME=LAT,LON or station-code points")
         from woof.soundings import point
         for value in self.sounding_points:
             if not isinstance(value, str):
-                raise ValueError("sounding_points entries must be LAT,LON or NAME=LAT,LON strings")
+                raise ValueError("sounding_points entries must be LAT,LON, NAME=LAT,LON or station-code strings")
             point(value)
         object.__setattr__(self, "sounding_points", tuple(self.sounding_points))
         if self.perturbation == "none":
@@ -79,7 +79,10 @@ class EnsembleRequest:
             raise ValueError("keep_member_files must be true or false")
         if self.cyclone_products is not None and not isinstance(self.cyclone_products, dict):
             raise ValueError("cyclone_products must be a product request object")
-        if self.sounding_points or self.cyclone_products is not None:
+        # Soundings are cut from the members' column store, which every ensemble writes; only a run that switches the
+        # store off keeps whole member histories for them.
+        from woof.live_columns import columns_enabled
+        if self.cyclone_products is not None or (self.sounding_points and not columns_enabled()):
             object.__setattr__(self, "keep_member_files", True)
         if not isinstance(self.retain_member_diagnostics, bool):
             raise ValueError("retain_member_diagnostics must be true or false")
@@ -119,6 +122,9 @@ class EnsembleRequest:
                                  "remove the shared ensemble perturbation to prevent two competing surface states")
             from woof.ensemble.member_variants import normalize_member_variants
             variants = normalize_member_variants(variants, members, ladder=self.recipe == "wofs" or bool(trajectories))
+        if self.stochastic is None and any(row.get("seed") is not None for row in variants):
+            # Without stochastic physics nothing reads the number, and two members that differ in it are one.
+            raise ValueError("a member variant's seed belongs to stochastic physics: name [ensemble] stochastic")
         object.__setattr__(self, "member_variants", variants)
         if self.recipe is not None:
             from woof.ensemble.recipe_door import RECIPES
@@ -151,8 +157,8 @@ class EnsembleRequest:
                 import math
                 if len(weighted) != len(trajectories) or any(
                         isinstance(item["weight"], bool) or not isinstance(item["weight"], (int, float))
-                        or not math.isfinite(item["weight"]) or item["weight"] <= 0 for item in weighted):
-                    raise ValueError("supply finite positive weights for every trajectory")
+                        or not math.isfinite(item["weight"]) or item["weight"] < 0 for item in weighted):
+                    raise ValueError("supply a finite weight for every trajectory, none of them negative")
                 if not math.isclose(math.fsum(item["weight"] for item in weighted), 1., abs_tol=1e-12):
                     raise ValueError("trajectory weights must sum to one")
         elif self.recipe == "multi-model":
@@ -162,14 +168,23 @@ class EnsembleRequest:
         object.__setattr__(self, "trajectories", tuple(
             {**item, "source": model_identity(item["source"], item["model"])[1] if item.get("model") is not None else item["source"], **({"parent_receipt": parent_receipt(item["parent_receipt"])} if "parent_receipt" in item else {}), "cycle": item["cycle"] if isinstance(item["cycle"], str)
              else item["cycle"].isoformat()} for item in trajectories))
-        from woof.ensemble.lineage import family_weights, trajectory_records, weight_records
+        from woof.ensemble.lineage import (family_member_weights, family_weights, trajectory_records,
+                                            weight_records)
+        own = [item["weight"] for item in self.trajectories[:members] if "weight" in item] or None
         if self.provenance:
-            records, weights = weight_records(self.provenance, self.family_weights)
+            records, weights = weight_records(self.provenance, self.family_weights, own)
         elif trajectories:
             records, weights = trajectory_records(self.trajectories[:members], base_seed=self.base_seed,
                 variants=variants, stochastic=self.stochastic, weights=self.family_weights)
         else:
             records, weights = (), family_weights(self.family_weights)
+        # Family masses other than the members' own shares become each trajectory's weight, which the run's maps,
+        # points and cyclone maps count by.
+        shares = family_member_weights(records, weights, own) if self.trajectories else None
+        if shares is not None:
+            shares += [0.0] * (len(self.trajectories) - len(shares))
+            object.__setattr__(self, "trajectories", tuple(
+                {**item, "weight": share} for item, share in zip(self.trajectories, shares)))
         from woof.ensemble.lineage import record_stochastic
         records = record_stochastic(records, self.stochastic)
         object.__setattr__(self, "provenance", records)
@@ -261,7 +276,8 @@ class EnsembleRequest:
                 **({} if not self.member_variants else {"member_variants": [
                     {"name": item["name"], "physics": dict(item["physics"]),
                      "surface": dict(item["surface"]), **({"wind": item["wind"]} if item.get("wind") else {}),
-                     **({"anomaly": item["anomaly"]} if item.get("anomaly") else {})} for item in self.member_variants]}),
+                     **({"anomaly": item["anomaly"]} if item.get("anomaly") else {}),
+                     **({"seed": item["seed"]} if item.get("seed") is not None else {})} for item in self.member_variants]}),
                 **({"family_weights": dict(self.family_weights)} if self.family_weights else {}),
                 **({"provenance": list(self.provenance)} if self.provenance else {}),
                 **({"member_fetches": list(self.member_fetches)} if self.member_fetches else {}),

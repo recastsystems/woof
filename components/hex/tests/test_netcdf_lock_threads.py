@@ -62,6 +62,7 @@ MODULES = {
     "moving_jolt_check.py": "the jolt check's mesh family",
     "products_door.py": "the products pass: its views, parts, opening scan and store each run on a thread",
     "render_door.py": "each view's render, on the products pass's view threads",
+    "moving_totals.py": "the rain and tracks of a moving run's views, on the same threads (22 Dec, 3 km over four moves)",
     "first_look.py": "the host budget prices each view's import from its frame (the 19 Dec stall)",
     "tc_products.py": "the cyclone finder, beside the views",
     "store_record.py": "the kept store, beside the views",

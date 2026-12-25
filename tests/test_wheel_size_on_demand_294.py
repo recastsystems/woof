@@ -157,7 +157,8 @@ def test_doctor_reports_the_on_demand_row(pip_install, monkeypatch):
     monkeypatch.setattr(scoreboard, "BINARY", Stub())
     for check in (doctor._forecast_scoreboard_check(), doctor._tc_fields_check()):
         assert check.brief == "on demand; staged by its first fetch", check
-        assert check.severity == doctor.SEVERITY_OPT_IN and not check.blocking
+        # An info line under "programs that download themselves" since 6b8373e296: no gap, nothing to do.
+        assert check.status == "info" and check.group == doctor._GROUP_ON_DEMAND and not check.blocking
 
 
 def test_doctor_reports_the_history_grib2_exporter_on_demand(pip_install, monkeypatch):
@@ -168,7 +169,10 @@ def test_doctor_reports_the_history_grib2_exporter_on_demand(pip_install, monkey
     monkeypatch.setattr(bridge_partial, "fetch_partial",
                         lambda *a, **k: pytest.fail("doctor downloaded"))
     monkeypatch.setattr(bridges, "find_artifact", lambda env, filename, **kw: None)
+    # A tree whose recast-woof-rda holds the program staged finds it on its own ladder.
+    from woof.ml_export import Binary
+    monkeypatch.setattr(Binary, "find", lambda self: None)
     monkeypatch.delenv("WOOF_RW_HISTORY_GRIB2", raising=False)
     check = doctor._history_grib2_check()
     assert check.brief == "on demand; staged by its first fetch", check
-    assert check.severity == doctor.SEVERITY_OPT_IN and not check.blocking
+    assert check.status == "info" and check.group == doctor._GROUP_ON_DEMAND and not check.blocking

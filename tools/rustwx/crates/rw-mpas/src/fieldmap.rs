@@ -147,6 +147,11 @@ pub static FIELD_MAP: &[FieldMapping] = &[
     // as mpassit-only rows no hex render frame carried them at all.
     f("HAIL_MAXK1", Some("HAIL_MAXK1"), Rank::Surface, "m", "MAX HAIL DIAMETER AT THE LOWEST LEVEL", FieldSource::History, ""),
     f("HAIL_MAX2D", Some("HAIL_MAX2D"), Rank::Surface, "m", "MAX HAIL DIAMETER IN THE COLUMN", FieldSource::History, ""),
+    // The run's largest of each, which the run-maximum hail maps read.  THE BREAKAGE THIS PREVENTS: the frame carried
+    // each hour's maximum alone, so a hail swath over the whole run could not be drawn.
+    f("HAILCAST_RUNMAX", Some("HAILCAST_RUNMAX"), Rank::Surface, "mm", "MAX HAILCAST DIAMETER SINCE THE RUN BEGAN", FieldSource::History, ""),
+    f("HAIL_MAXK1_RUN", Some("HAIL_MAXK1_RUN"), Rank::Surface, "m", "MAX HAIL DIAMETER AT THE LOWEST LEVEL SINCE THE RUN BEGAN", FieldSource::History, ""),
+    f("HAIL_MAX2D_RUN", Some("HAIL_MAX2D_RUN"), Rank::Surface, "m", "MAX HAIL DIAMETER IN THE COLUMN SINCE THE RUN BEGAN", FieldSource::History, ""),
     // --- land surface --------------------------------------------------------
     f("TSLB", Some("tslb"), Rank::Soil, "K", "SOIL TEMPERATURE", FieldSource::History, ""),
     f("SMOIS", Some("smois"), Rank::Soil, "m3 m-3", "SOIL MOISTURE", FieldSource::History, ""),
@@ -212,6 +217,9 @@ pub static FIELD_MAP: &[FieldMapping] = &[
     f("REFL_10CM_1KM", Some("refl10cm_1km"), Rank::Surface, "dBZ", "1 KM AGL REFLECTIVITY (LAMBDA = 10 CM)", FieldSource::History, "mpassit"),
     f("REFD_MAX", Some("refl10cm_1km_max"), Rank::Surface, "dBZ", "MAX 1 KM AGL REFLECTIVITY OVER THE OUTPUT INTERVAL", FieldSource::History, "mpassit"),
     f("TH2", Some("th2m"), Rank::Surface, "K", "POT TEMP at 2 M", FieldSource::History, "mpassit"),
+    // Only the grib2 sets emit these two ([`GRIB2_ONLY`]).
+    f("GRDFLX", Some("grdflx"), Rank::Surface, "W m-2", "GROUND HEAT FLUX", FieldSource::History, "grib2"),
+    f("LAI", Some("lai"), Rank::Surface, "m-2/m-2", "LEAF AREA INDEX", FieldSource::History, "grib2"),
     f("UP_HELI_MAX", Some("updraft_helicity_max"), Rank::Surface, "m2 s-2", "MAX UPDRAFT HELICITY 2-5 KM", FieldSource::History, "mpassit"),
     f("W_UP_MAX", Some("w_velocity_max"), Rank::Surface, "m s-1", "MAX UPDRAFT VELOCITY", FieldSource::History, "mpassit"),
     f("W_MIN", Some("w_velocity_min"), Rank::Surface, "m s-1", "MAX DOWNDRAFT VELOCITY", FieldSource::History, "mpassit"),
@@ -304,7 +312,20 @@ pub static NEAREST_FIELDS: &[&str] = &["LANDMASK", "LU_INDEX", "TSLB", "SMOIS", 
 /// Interval maxima of a size: a pixel takes its cell's own value, so a stone's peak is not averaged away
 /// against the cells around it that hold none (a linear blend lowered a lone 50 mm cell; a conservative one
 /// would spread it).  They are in mm or m, so the accumulation rule (mm is conservative) names them apart.
-pub static PEAK_FIELDS: &[&str] = &["HAILCAST_DIAM_MAX", "HAIL_MAXK1", "HAIL_MAX2D"];
+///
+/// The echo and the updraft helicity are read for their peaks too: a storm's core, the highest level of a column, the
+/// strongest rotation of an interval. THE BREAKAGE THIS PREVENTS (3 km, 20 Aug 2026 18:30Z, Florida): between three cells
+/// the area of 40 dBZ came out 5 % and that of 50 dBZ 13 % too small, and from a volume smoothed level by level 16 % and
+/// 25 %; the strongest updraft helicity fell from 60 to 37 m2 s-2. ArWen draws its own cells, so a set of both engines
+/// gave the hex members fewer strong storms. The whole volume is here, not the column maximum alone: a map that takes
+/// the maximum of the frame's volume and one that reads REFC show the same cell.
+pub static PEAK_FIELDS: &[&str] = &["HAILCAST_DIAM_MAX", "HAIL_MAXK1", "HAIL_MAX2D", "HAILCAST_RUNMAX", "HAIL_MAXK1_RUN",
+    "HAIL_MAX2D_RUN", "REFC", "REFD_MAX", "REFL_10CM", "UP_HELI_MAX", "UP_HELI_MAX01", "UP_HELI_MAX02", "UP_HELI_MAX03"];
+
+/// The peaks NOAA's MPASSIT interpolates between cells. The `mpassit` set is the frame NOAA's post-processing reads, so
+/// there they stay linear.
+pub static MPASSIT_LINEAR_PEAKS: &[&str] = &["REFC", "REFD_MAX", "REFL_10CM", "UP_HELI_MAX", "UP_HELI_MAX01",
+    "UP_HELI_MAX02", "UP_HELI_MAX03"];
 
 /// Further MPAS carriers of a WRF variable, each with the factor that brings it to the row's unit, tried in
 /// order when the row's own carrier (and [`native_history_name`]) is in neither the history nor its diag file.
@@ -350,6 +371,27 @@ pub fn missed(mut absent: Vec<String>) -> Vec<String> {
 /// `full` and `surface` render frames keep exactly the fields they had.
 pub const MPASSIT_ONLY: &str = "mpassit";
 
+/// The note of a row only the `grib2` and `grib2-surface` sets emit.
+pub const GRIB2_ONLY: &str = "grib2";
+
+/// The mpassit rows the grib2 sets emit too: the surface fields a GRIB2 file of a forecast carries and a rendered
+/// frame has no use for.
+///
+/// THE BREAKAGE THIS PREVENTS (hex 0.7.15, a 120 km global run, 16 Dec 2026): the GRIB2 export of a hex frame left out
+/// the 2 m potential temperature, snow cover, ground heat flux, vegetation fraction, roughness length and leaf area
+/// index that the history held, because the `full` frame it is made from does not carry them.
+pub static GRIB2_ROWS: &[&str] = &["XLAND", "ALBEDO", "ZNT", "UST", "IVGTYP", "VEGFRA", "SHDMIN", "SHDMAX", "CANWAT",
+    "SNOWC", "TH2"];
+
+/// The set a grib2 set adds its rows to: `grib2` is `full` and them, `grib2-surface` is `surface` and them.
+fn base_field_set(field_set: &str) -> &str {
+    match field_set {
+        "grib2" => "full",
+        "grib2-surface" => "surface",
+        other => other,
+    }
+}
+
 /// Under `--remap cells` every field keeps its cell's own value (a picture of the mesh's cells) except these: the
 /// model-level winds, whose curl the renderer takes for vorticity. Differentiating a field that is constant over
 /// each cell gives spikes along the cell edges that depend on the grid it was sampled on (check 2: the hex route's
@@ -368,6 +410,15 @@ pub fn remap_class(wrf_name: &str) -> RemapClass {
     }
 }
 
+/// [`remap_class`] of a row in the field set asked for.
+pub fn remap_class_in(field_set: &str, wrf_name: &str) -> RemapClass {
+    if field_set == "mpassit" && MPASSIT_LINEAR_PEAKS.contains(&wrf_name) {
+        RemapClass::Linear
+    } else {
+        remap_class(wrf_name)
+    }
+}
+
 /// The named field sets. A global 0.25 degree window carries four million
 /// points per level, so the surface set keeps only what the surface,
 /// precipitation, MSLP, precipitable-water and 100 m wind products read -- which is the
@@ -378,6 +429,16 @@ pub fn field_set_allows(field_set: &str, mapping: &FieldMapping) -> bool {
     // (full or surface) carried any updraft helicity, so no hex run could draw a UH map.
     if matches!(mapping.wrf_name, "UP_HELI_MAX" | "UP_HELI_MAX01" | "UP_HELI_MAX02" | "UP_HELI_MAX03") {
         return true;
+    }
+    let asked = field_set;
+    let field_set = base_field_set(asked);
+    if mapping.note == GRIB2_ONLY || (mapping.note == MPASSIT_ONLY && GRIB2_ROWS.contains(&mapping.wrf_name)) {
+        if asked != field_set {
+            return true;
+        }
+    }
+    if mapping.note == GRIB2_ONLY {
+        return false;
     }
     if mapping.note == MPASSIT_ONLY {
         return field_set == "mpassit";
@@ -407,17 +468,20 @@ pub fn field_set_allows(field_set: &str, mapping: &FieldMapping) -> bool {
         // map of a surface export (the WOOF site's hex runs) drew clear sky,
         // and a hex run's point forecast had no cloud. The model's own cloud fractions ride for the same maps, which
         // read them before any diagnosis (rw-wrfbatch push_level_cloud_cover).
+        // QRAIN, QSNOW and QGRAUP ride for the visibility, the precipitation type and the snowfall by type, all surface
+        // maps read from them. THE BREAKAGE THIS PREVENTS: a surface export drew no visibility map, and the ensemble's
+        // counted the absent rain and snow as none: over New York in the snow of 3 Feb 2026 06Z, clear air.
         "surface" => matches!(
             mapping.wrf_name,
-            "T" | "P" | "PB" | "QVAPOR" | "PH" | "PHB" | "U" | "V" | "W" | "REFL_10CM" | "QCLOUD" | "QICE" | "CLDFRA"
-                | "CLDFRA_BL"
+            "T" | "P" | "PB" | "QVAPOR" | "PH" | "PHB" | "U" | "V" | "W" | "REFL_10CM" | "QCLOUD" | "QRAIN" | "QICE"
+                | "QSNOW" | "QGRAUP" | "CLDFRA" | "CLDFRA_BL"
         ) || matches!(mapping.rank, Rank::Surface | Rank::Soil),
         _ => true,
     }
 }
 
 pub fn field_set_is_known(field_set: &str) -> bool {
-    matches!(field_set, "full" | "surface" | "mpassit" | RECORD_FIELD_SET)
+    matches!(field_set, "full" | "surface" | "mpassit" | "grib2" | "grib2-surface" | RECORD_FIELD_SET)
 }
 
 /// The field set a kept store is converted with: every row `full` writes, plus every other plane the history and its
@@ -451,7 +515,8 @@ mod tests {
 
     #[test]
     fn export_carriers_survive_conversion_field_sets() {
-        for name in ["P", "PB", "PH", "PHB", "QVAPOR", "W", "U", "V", "T", "HGT", "QCLOUD", "QICE"] {
+        for name in ["P", "PB", "PH", "PHB", "QVAPOR", "W", "U", "V", "T", "HGT", "QCLOUD", "QICE", "QRAIN", "QSNOW",
+                     "QGRAUP"] {
             let row = FIELD_MAP.iter().find(|row| row.wrf_name == name).unwrap();
             assert!(field_set_allows("full", row), "full lost {name}");
             assert!(field_set_allows("surface", row), "surface lost {name}");
@@ -470,7 +535,7 @@ mod tests {
             }
         }
         assert_eq!(remap_class("T2"), RemapClass::Linear);
-        assert_eq!(remap_class("REFL_10CM"), RemapClass::Linear);
+        assert_eq!(remap_class("PBLH"), RemapClass::Linear);
     }
 
     #[test]
@@ -605,10 +670,38 @@ mod hail_tests {
                 assert!(field_set_allows(set, row), "{name} rides the {set} set");
             }
         }
+        for (name, units) in [("HAILCAST_RUNMAX", "mm"), ("HAIL_MAXK1_RUN", "m"), ("HAIL_MAX2D_RUN", "m")] {
+            let row = row_of(name);
+            assert_eq!((row.units, row.mpas_name), (units, Some(name)), "{name}: the run's largest");
+            assert!(field_set_allows("full", row), "{name} rides the full set");
+        }
+        for name in ["HAILCAST_DIAM_MAX", "HAIL_MAXK1", "HAIL_MAX2D", "HAILCAST_RUNMAX", "HAIL_MAXK1_RUN", "HAIL_MAX2D_RUN"] {
+            assert!(PEAK_FIELDS.contains(&name) && !MPASSIT_LINEAR_PEAKS.contains(&name), "{name}");
+        }
         for name in PEAK_FIELDS {
+            row_of(name);
             assert_eq!(remap_class(name), RemapClass::Nearest, "{name} keeps its peak");
         }
         assert!(alternate_carriers("T2").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod storm_peak_tests {
+    use super::*;
+
+    /// Every echo and updraft helicity row a map reads keeps its cell's own value, in every set but NOAA's own, whose
+    /// interpolation it follows. Fails before: all of them were blended between the cells around a map point.
+    #[test]
+    fn echo_and_rotation_keep_the_cells_own_value() {
+        for name in ["REFC", "REFD_MAX", "REFL_10CM", "UP_HELI_MAX", "UP_HELI_MAX01", "UP_HELI_MAX02", "UP_HELI_MAX03"] {
+            for set in ["full", "surface", "grib2", "grib2-surface", RECORD_FIELD_SET] {
+                assert_eq!(remap_class_in(set, name), RemapClass::Nearest, "{name} in {set}");
+            }
+            assert_eq!(remap_class_in("mpassit", name), RemapClass::Linear, "{name} as MPASSIT writes it");
+        }
+        assert_eq!(remap_class_in("mpassit", "HAIL_MAX2D"), RemapClass::Nearest);
+        assert_eq!(remap_class_in("mpassit", "RAINNC"), RemapClass::Conservative);
     }
 }
 
@@ -642,6 +735,33 @@ mod field_set_target_tests {
         let full: Vec<_> = FIELD_MAP.iter().filter(|row| field_set_allows("full", row) && row.wrf_name == "REFD_MAX")
             .map(|row| row.mpas_name).collect();
         assert_eq!(full, vec![Some("refl10cm_max")]);
+    }
+}
+
+#[cfg(test)]
+mod grib2_field_set_tests {
+    use super::*;
+
+    /// A grib2 set is its base set and the surface rows a GRIB2 file carries, each WRF name once.
+    #[test]
+    fn a_grib2_set_adds_its_rows_to_the_set_it_is_named_for() {
+        for (set, base) in [("grib2", "full"), ("grib2-surface", "surface")] {
+            assert!(field_set_is_known(set));
+            let mut names = std::collections::BTreeSet::new();
+            for row in FIELD_MAP {
+                let added = row.note == GRIB2_ONLY || (row.note == MPASSIT_ONLY && GRIB2_ROWS.contains(&row.wrf_name));
+                assert_eq!(field_set_allows(set, row), added || field_set_allows(base, row), "{set} {}", row.wrf_name);
+                if field_set_allows(set, row) {
+                    assert!(names.insert(row.wrf_name), "{set} writes {} twice", row.wrf_name);
+                }
+            }
+            for name in GRIB2_ROWS.iter().chain(&["GRDFLX", "LAI"]) {
+                assert!(names.contains(name), "{set} lacks {name}");
+            }
+        }
+        for row in FIELD_MAP.iter().filter(|row| row.note == GRIB2_ONLY) {
+            assert!(!field_set_allows("full", row) && !field_set_allows("surface", row) && !field_set_allows("mpassit", row));
+        }
     }
 }
 

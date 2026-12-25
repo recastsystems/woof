@@ -78,6 +78,9 @@ def bind_native_pools(provider, call):
         if not getattr(provider.native, 'framework_only', False):
             raise ValueError('native SMOKE replay requires its captured entry-state runtime')
         install(provider)
+    # --smoke: the model hour's fires go into e_bb_in, frp_in and fre_in before the slot binds them.
+    from ...smoke_inputs import update
+    update(provider)
     return _module(provider).bind_native_pools(provider, call)
 
 

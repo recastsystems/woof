@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 import sys
 import threading
+import traceback
 
 #: How long the waiting thread sleeps between looks at its members. A bounded
 #: wait is what lets the interpreter deliver an interrupt on every platform:
@@ -126,6 +127,45 @@ def failed_member_rows(error):
     return rows
 
 
+def may_lose(members):
+    """How many of a set's members may fail while it still goes on: at least half of them, and two, must finish."""
+    return max(0, int(members) - max(2, (int(members) + 1) // 2))
+
+
+class LostMembers:
+    """The members whose forecasts failed in an ensemble that goes on without them.
+
+    THE BREAKAGE THIS PREVENTS (23 Dec 2026): one failed member of ten cost the other nine every combined map from its
+    last hour on, the members not yet started, and the run. An ensemble goes on while at least half of the members asked
+    for, and at least two, can still finish: when most fail the cause is common, and the run ends with it."""
+
+    def __init__(self, members, *, whole_run=None, release=None):
+        self.allowed = may_lose(members)
+        self.whole_run = whole_run or (lambda error: False)
+        self.release = release or (lambda: None)
+        self.errors, self.count = [], 0
+        self._lock = threading.Lock()
+
+    def take(self, errors, count):
+        """Whether the run goes on after these errors ended ``count`` members."""
+        with self._lock:
+            if self.count + count > self.allowed or any(
+                    not isinstance(error, Exception) or self.whole_run(error) for error in errors):
+                return False
+            self.errors.extend(errors)
+            self.count += count
+        for error in errors:
+            _say(f"{error} ({type(error).__name__}); the run goes on with the other members")
+            # The error is kept for the run's record; the frames it holds are the failed member's model on the card.
+            held = set()
+            while error is not None and id(error) not in held:
+                held.add(id(error))
+                traceback.clear_frames(error.__traceback__)
+                error = error.__cause__ or error.__context__
+        self.release()
+        return True
+
+
 def _say(text):
     print(f"ensemble: {text}", file=sys.stderr, flush=True)
 
@@ -136,12 +176,13 @@ def _join_stopped(pending):
         _, pending = wait(pending, timeout=WAIT_POLL_SECONDS, return_when=FIRST_COMPLETED)
 
 
-def execute_concurrent_members(batch, execute_member, *, member_scope, control=None):
+def execute_concurrent_members(batch, execute_member, *, member_scope, control=None, lost=None):
     """Run admitted ordinary models in independent member stream scopes.
 
     Every model retains its own original clock and nesting operations. The
     caller supplies the priced wave and owns all output. Results and errors
-    keep roster order even when workers finish in another order.
+    keep roster order even when workers finish in another order. ``lost``
+    (LostMembers): a wave that some members finished returns those members.
     """
     from dataclasses import replace
     control = control or current_run_control() or MemberRunControl()
@@ -173,11 +214,11 @@ def execute_concurrent_members(batch, execute_member, *, member_scope, control=N
                     _join_stopped(pending)
                     raise stop
         errors = [future.exception() for _, future in jobs if future.exception() is not None]
-        if errors:
+        if errors and (lost is None or len(errors) == len(jobs) or not lost.take(errors, len(errors))):
             errors[0].ensemble_wave_errors = tuple(errors)
             raise errors[0]
         return {"status": "PASS", "backend": "ordinary_concurrent_members",
-                "members": [future.result() for _, future in jobs]}
+                "members": [future.result() for _, future in jobs if future.exception() is None]}
     except (KeyboardInterrupt, SystemExit) as stop:
         control.request_stop(f"{type(stop).__name__} during the ensemble forecast")
         _join_stopped({future for _, future in jobs if not future.cancel() and not future.done()})
@@ -186,13 +227,15 @@ def execute_concurrent_members(batch, execute_member, *, member_scope, control=N
         pool.shutdown(wait=True, cancel_futures=True)
 
 
-def execute_member_packing(plan, execute_batch, *, control=None):
+def execute_member_packing(plan, execute_batch, *, control=None, lost=None):
     """Independent cards refill their own queues as each batch completes.
 
     ``execute_batch`` owns a device context and the admitted state. A member
     error propagates after the other owned jobs in that wave finish, names
     its members, and carries every other error of the wave. No failed state
-    is retried, no member is dropped, and no same-card member processes exist.
+    is retried and no same-card member processes exist. With ``lost``
+    (LostMembers) the queues go on after a member's own failure, and the
+    batches that finished are returned.
 
     A ``KeyboardInterrupt`` or ``SystemExit`` in the waiting thread, or one
     raised by a member itself, stops the run: members not yet started are
@@ -222,17 +265,21 @@ def execute_member_packing(plan, execute_batch, *, control=None):
         while pending:
             done, _ = wait(pending, timeout=WAIT_POLL_SECONDS, return_when=FIRST_COMPLETED)
             finished_cards = []
-            # Inspect all completions before refilling: a failure must not
-            # dispatch another member from any card's queue.
+            # Inspect all completions before refilling: a failure that ends
+            # the run must not dispatch another member from any card's queue.
             for future in done:
                 batch = pending.pop(future)
                 error = future.exception()
                 if isinstance(error, (KeyboardInterrupt, SystemExit)) and not isinstance(error, MemberStopRequested):
                     raise error
                 if error is not None:
-                    errors.append(name_failing_members(error, batch.member_indices,
+                    name_failing_members(error, batch.member_indices,
                         device_id=batch.device_id, wave=batch.wave,
-                        execution_mode=batch.execution_mode))
+                        execution_mode=batch.execution_mode)
+                    if lost is not None and lost.take(getattr(error, "ensemble_wave_errors", (error,)), batch.members):
+                        finished_cards.append(batch.device_id)
+                    else:
+                        errors.append(error)
                 else:
                     results[(batch.wave, batch.device_id)] = (batch, future.result())
                     finished_cards.append(batch.device_id)
@@ -243,8 +290,13 @@ def execute_member_packing(plan, execute_batch, *, control=None):
             # Member order, not completion order: the cards finish in any
             # order, and the raised error names the lowest failing member
             # of the wave with the receipt rows following it.
+            # Members side by side on one card fail as one batch, whose error carries the others.
+            errors = [each for error in errors for each in getattr(error, "ensemble_wave_errors", None) or (error,)]
             errors.sort(key=lambda error: tuple(getattr(error, "ensemble_member_ids", ())))
             first = errors[0]
+            for other in errors[1:]:
+                _say(f"{other} ({type(other).__name__})")
+            errors.extend(() if lost is None else lost.errors)
             first.ensemble_wave_errors = tuple(errors)
             for other in errors[1:]:
                 first.add_note(f"also failed in this wave: {type(other).__name__}: {other}")
@@ -265,9 +317,10 @@ def execute_member_packing(plan, execute_batch, *, control=None):
         raise
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
-    return tuple(results[(batch.wave, batch.device_id)] for batch in plan.batches)
+    return tuple(results[(batch.wave, batch.device_id)] for batch in plan.batches
+                 if (batch.wave, batch.device_id) in results)
 
 
-__all__ = ["WAIT_POLL_SECONDS", "MemberStopRequested", "MemberRunControl",
+__all__ = ["WAIT_POLL_SECONDS", "may_lose", "LostMembers", "MemberStopRequested", "MemberRunControl",
            "current_run_control", "member_run_scope", "member_label",
            "name_failing_members", "failed_member_rows", "execute_member_packing", "execute_concurrent_members"]

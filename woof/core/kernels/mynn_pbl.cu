@@ -1545,7 +1545,7 @@ void mynn_condensation_default_columns(
     // kte-3 with a GOTO exit; falling through leaves the loop variable one
     // below kts, which collapses k_tropo onto kts+2.
     int found = 0;  // one-based WRF level, zero when the loop falls through.
-    for (int level = nz - 3; level >= 1; --level) {
+    for (int level = nz - 3; level >= 1 && found == 0; --level) {
         real theta1 = th[base + level - 1];
         real theta2 = th[base + level + 1];
         real ht1 = 44307.692f
@@ -1555,7 +1555,6 @@ void mynn_condensation_default_columns(
         real slope = (theta2 - theta1) / (ht2 - ht1);
         if (slope < 10.0f / 1500.0f && ht1 < 19000.0f && ht1 > 4000.0f) {
             found = level;
-            break;
         }
     }
     int k_tropo = max(3, found + 2);
@@ -3699,7 +3698,7 @@ void mynn_condensation_gsd41_columns(
 
     // :2353-2365 tropopause estimate; falling through gives kts+2.
     int found = 0;
-    for (int level = nz - 3; level >= 1; --level) {
+    for (int level = nz - 3; level >= 1 && found == 0; --level) {
         real theta1 = th[level - 1], theta2 = th[level + 1];
         real ht1 = MYNN_MUL(44307.692f, MYNN_SUB(1.0f, mynn_powf(
             MYNN_DIV(p[level - 1], 101325.0f), 0.190f)));
@@ -3709,7 +3708,6 @@ void mynn_condensation_gsd41_columns(
                 < MYNN_DIV(10.0f, 1500.0f)
             && ht1 < 19000.0f && ht1 > 4000.0f) {
             found = level;
-            break;
         }
     }
     int k_tropo = max(3, found + 2);  // one-based

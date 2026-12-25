@@ -353,7 +353,7 @@
   "vegetation_surface": {
    "source_id": "noaa-hrrr-conus-surface-vegetation-grib2",
    "mapping_role": "vegetation_surface_mapping",
-   "mapping_sha256": "adefc1d166ab4932616d91e206542e527b9c38e9a7e4e72ba8e04a9404049f8a",
+   "mapping_sha256": "2f650fe9c1fbc72549bd59111a48e982b2ee433365c75d464b7a7f4800cab094",
    "data_role": "vegetation_surface_data",
    "provenance_role": "vegetation_surface_provenance",
    "fields": [

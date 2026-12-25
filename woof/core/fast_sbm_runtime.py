@@ -4,6 +4,7 @@ The registry admission is separate from this adapter. Spectral distributions
 are carried by DomainState and advanced by the existing scalar transport.
 """
 import numpy as np
+from woof.core.domain_step import domain_elapsed
 from woof.core.fast_sbm_contract import STATE_FIELDS
 
 SURFACE_FIELDS=("xland","rainnc","rainncv","snownc","snowncv","graupelnc","graupelncv")
@@ -39,12 +40,10 @@ def apply(state,cfg,dt,*,refl_10cm_due=False):
                                         MicrophysicsDiagnostics)
     if getattr(state,"fast_sbm_bins",None) is None:
         raise ValueError("FAST_SBM requires the 142 transported spectral fields; bulk moisture alone does not specify a spectral state")
-    if refl_10cm_due:
-        raise ValueError("FAST_SBM polar radar diagnostics are not ported; a requested reflectivity frame would lack its scheme-native scattering calculation")
     driver=getattr(state,"physics",None)
     if driver is None or "xland" not in driver.fields:
         raise ValueError("FAST_SBM requires the initialized surface xland field to select the natural continental or maritime aerosol spectrum")
-    if getattr(state,"fast_sbm_itimestep",None) is None and float(getattr(state,"elapsed_seconds",0.)) == 0.:
+    if getattr(state,"fast_sbm_itimestep",None) is None and domain_elapsed(state) == 0.:
         # A bulk analysis carries no spectra. Its condensate is carried into
         # the bins mass-exactly (woof/core/fast_sbm_bulk_start.py) instead
         # of being discarded; cells that already hold bins are untouched.
@@ -109,7 +108,7 @@ def apply(state,cfg,dt,*,refl_10cm_due=False):
     dims=(1,nx+1,1,ny+1,1,nz+1,0,nx+1,0,ny+1,1,nz+1,
           width+1,nx-width,width+1,ny-width,1,nz)
     prior=getattr(state,"fast_sbm_itimestep",None)
-    if prior is None: prior=1 if float(getattr(state,"elapsed_seconds",0.))>0 else 0
+    if prior is None: prior=1 if domain_elapsed(state)>0 else 0
     step=int(prior)+1
     save_pre_mp_theta(state)
     launch(step,dt,cfg.dx,cfg.dy,dims,packed,state.scratch)
@@ -123,6 +122,9 @@ def apply(state,cfg,dt,*,refl_10cm_due=False):
     for name in SURFACE_FIELDS[1:]:
         source[name][:]=packed[name][1:nx+1,1:ny+1].T
     moist_physics_finish(state,cfg,th,dt)
+    if refl_10cm_due:
+        from woof.core.moment_refl import stash
+        stash(state,cfg)
     sr=state.scratch((ny,nx),"mp_sr")
     sr[:]=frozen_fraction(source["rainncv"],source["snowncv"],source["graupelncv"])
     return MicrophysicsDiagnostics(rainnc=source["rainnc"],rainncv=source["rainncv"],sr=sr,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build tables/href_conus_v3.tsv from archived NCEP HREF files (tooling).
+"""Build woof/data/ncep_suite/href_conus_v3.tsv from archived NCEP HREF files (tooling).
 
 Reads the section 4/5 identity of every record of NCEP's HREF CONUS files
 at one hourly forecast hour (f01: NCEP's hourly variable table) and one
@@ -7,7 +7,7 @@ at one hourly forecast hour (f01: NCEP's hourly variable table) and one
 inventories for the text, and writes one row per record with the method
 that computes it.  Byte parsing only; no GRIB decoding.
 
-    gen_table.py --ref DIR --idx DIR --out tables/href_conus_v3.tsv
+    gen_table.py --ref DIR --idx DIR --out woof/data/ncep_suite/href_conus_v3.tsv
 """
 import argparse
 import pathlib

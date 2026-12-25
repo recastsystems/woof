@@ -2,7 +2,8 @@
 
 `mp_physics=95` is the old Eta Ferrier scheme (`ETAMP_NEW`), distinct from
 Ferrier-Aligo selector 5. It transports total condensate QT and retains its
-ice, rain and rime fractions. Native WRF leaves reflectivity unwritten.
+ice, rain and rime fractions. Native WRF leaves reflectivity unwritten; the
+engine writes `REFL_10CM` from the scheme's own rain and ice sizes.
 Use the native legacy RRTMG radiation pair; RRTMGP optics are not qualified.
 
 `sf_sfclay_physics=89` prescribes heat flux, latent heat flux and skin
@@ -100,10 +101,12 @@ at run start for it while plan review called the same plan launchable;
 from 3.0.2 the run admits `mp_physics=29` as an explicit option, never a
 default, and the speed gap stays open.
 
-RCON reads one initialized table stream, `rcon-wrf471-tables.bin`
-(380,970,392 bytes, pinned by SHA-256): the scheme's lookup tables as a
-native WRF 4.7.1 build holds them after initialization. woof does not
-ship it and no shipped tool builds it. Without it the run refuses by
-name before any step, and plan review reports the same file and the
-places it looked. `woof fetch-tables --schemes rcon --from DIR`
-verifies a copy and installs it.
+RCON reads one table file, `rcon-wrf471-tables.bin` (380,970,392 bytes): the
+scheme's lookup tables as WRF 4.7.1 holds them after initialization. The first
+run that uses RCON builds it, and `woof fetch-tables --schemes rcon` builds it
+ahead of time. The build runs WRF's own `rcon_init` from the public source on up
+to eight processors and takes a few minutes, once. The file must have the
+pinned SHA-256, the same on every machine. It needs `gfortran` and `dpkg-deb`
+on Linux x86-64, or WSL Ubuntu with both on Windows; a run on a machine without
+them stops before it prepares anything and says so. `--from DIR` installs a
+copy made elsewhere.

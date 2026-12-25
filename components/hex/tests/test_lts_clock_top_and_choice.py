@@ -215,3 +215,17 @@ def test_the_door_takes_the_cheaper_top_class_and_its_step(tmp_path, monkeypatch
     clocked = forecast_door.lts_step(args, fixed, 1800.0)
     choice = forecast_door.lts_choice(args, route="arwen", fixed_dt=18.0, lts_dt=15.0, environ={})
     assert choice == "fixed" and forecast_door.chosen_step(args, fixed, clocked, choice)["dt_seconds"] == 18.0
+
+
+def test_a_top_rate_past_eight_is_said_to_be_experimental_before_the_run():
+    """16 went non-finite with physics between hours 6 and 11 on the 48-3 km mesh, and the switch took it silently."""
+    from types import SimpleNamespace
+    from woof.hex.config_fullstep_lts import take_door_mode, top_rate_warning
+    asked = lambda **values: take_door_mode(SimpleNamespace(**{
+        "fullstep_local_timestep": True, "fullstep_lts_mode": None, "fullstep_lts_max_rate": None, **values}))
+    for rate in (16, 32):
+        assert "experimental" in top_rate_warning(asked(fullstep_lts_max_rate=rate))
+        assert "--checkpoint-hours" in top_rate_warning(asked(fullstep_lts_max_rate=rate))
+        assert top_rate_warning(asked(fullstep_lts_max_rate=rate, fullstep_lts_mode="shadow")) is None
+        assert top_rate_warning(asked(fullstep_lts_max_rate=rate, fullstep_local_timestep=False)) is None
+    assert top_rate_warning(asked()) is None and top_rate_warning(asked(fullstep_lts_max_rate=8)) is None

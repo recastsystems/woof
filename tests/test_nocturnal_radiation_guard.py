@@ -60,7 +60,9 @@ def _emitted(profile, *, start=datetime(2011, 4, 26, 12), hours=48,
         name="guardcase", start_time=start, hours=hours,
         projection=dict(_PROJECTION), dims=[(120, 100)], ratios=(),
         fetch_hints={"source": "era5"}, case_data=None, profile=profile,
-        acknowledgements=tuple(acknowledgements))
+        # The suite as named, as --physics-profile writes it: this file is
+        # about radiation, and a derived 12 km root would add convection.
+        cumulus_requested=True, acknowledgements=tuple(acknowledgements))
 
 
 def _raw(text):
@@ -109,12 +111,12 @@ def test_every_door_default_is_full_radiation_and_route_admissible():
     ``cu_physics``.  Registry reachability is not route admissibility, so
     this asserts the emission actually survives the gate that rejects it.
     """
-    from woof.domain_interactive import DEFAULT_PHYSICS_PROFILE_BY_SOURCE
+    from woof.domain_interactive import default_physics_profile
     from woof.hrrr_route_inputs import validate_route_physics
 
     for source in ("gfs", "era5", "hrrr"):
         for profile in (resolved_physics_profile(source, None),
-                        DEFAULT_PHYSICS_PROFILE_BY_SOURCE[source]):
+                        default_physics_profile(source)):
             switches = single_domain_runtime_switches(profile)
             assert switches["ra_lw_physics"] == 4, (
                 f"{source} default {profile} runs longwave "
@@ -185,11 +187,11 @@ def test_no_door_defaults_to_an_asymmetric_pairing():
     written not to look.  A claim test that skips the failing case is
     the claim, restated.
     """
-    from woof.domain_interactive import DEFAULT_PHYSICS_PROFILE_BY_SOURCE
+    from woof.domain_interactive import default_physics_profile
 
     for source in ("gfs", "era5", "hrrr"):
         for profile in (resolved_physics_profile(source, None),
-                        DEFAULT_PHYSICS_PROFILE_BY_SOURCE[source]):
+                        default_physics_profile(source)):
             switches = single_domain_runtime_switches(profile)
             assert not (switches["ra_sw_physics"] > 0
                         and switches["ra_lw_physics"] == 0), (
@@ -605,7 +607,7 @@ def test_wizard_door_negative_controls_still_emit_without_any_ack(tmp_path):
     hrrr = tmp_path / "hrrr.toml"
     assert _domain(["domain", "--point", "33.8,-87.29", "--source", "hrrr",
                     "--cycle", "2026-08-05T00", "--hours", "6",
-                    "--out", str(hrrr)]) == 0
+                    "--root-dx", "12", "--out", str(hrrr)]) == 0
     assert _loaded(hrrr).acknowledgements == ()
     # This point root is 12 km on a cone centred on the point, not the HRRR
     # row's cone, so since f0acb58ada7 (development branch:
@@ -698,18 +700,18 @@ def test_no_shipped_door_defaults_to_an_asymmetric_pairing():
     ``wsm6-ysu-mm5-noah-no-radiation-v1`` on cases that are mostly
     nocturnal.
     """
-    from woof.domain_interactive import DEFAULT_PHYSICS_PROFILE_BY_SOURCE
+    from woof.domain_interactive import default_physics_profile
 
     doors = {
         "woof domain (era5)": resolved_physics_profile("era5", None),
         "woof domain (gfs)": resolved_physics_profile("gfs", None),
         "woof domain (hrrr)": resolved_physics_profile("hrrr", None),
         "woof domain --interactive (era5)":
-            DEFAULT_PHYSICS_PROFILE_BY_SOURCE["era5"],
+            default_physics_profile("era5"),
         "woof domain --interactive (gfs)":
-            DEFAULT_PHYSICS_PROFILE_BY_SOURCE["gfs"],
+            default_physics_profile("gfs"),
         "woof domain --interactive (hrrr)":
-            DEFAULT_PHYSICS_PROFILE_BY_SOURCE["hrrr"],
+            default_physics_profile("hrrr"),
     }
     asymmetric = {}
     for door, profile in doors.items():

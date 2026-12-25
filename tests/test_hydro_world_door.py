@@ -45,6 +45,11 @@ def clean_environment(monkeypatch):
     for name in (runtime.ENV_ENABLED, runtime.ENV_SETTINGS, door.ENV_DECISION,
                  door.ENV_TABLE, door.ENV_CACHE, "WOOF_RW_HYDRO_WORLD"):
         monkeypatch.delenv(name, raising=False)
+    # A program counts here only where a test names it: with recast-woof-rda
+    # installed the world row would cover every box below, and the run that
+    # expects a refusal fetched 10 GB of sources instead.
+    installed = door._executable
+    monkeypatch.setattr(door, "_executable", lambda spec: installed(spec) if os.environ.get(spec["env"]) else None)
 
 
 def box_geometry(south=30.0, north=31.0, west=-98.0, east=-97.0, lsm=4, center=None):

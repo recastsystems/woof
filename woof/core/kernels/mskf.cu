@@ -175,18 +175,31 @@ struct MsLut {
     float plutop, rdpr, rdthk;
 };
 
+/* These stay inside the array, as kf.cu's do; a row is left by air of theta-e
+ * above about 400 K at the ground (MS_LAST_CELL). */
+__device__ __forceinline__ int ms_within(int i, int n) {
+    return i < 0 ? 0 : (i < n ? i : n - 1);
+}
 __device__ __forceinline__ float ms_the0k(const MsLut& L, int i) {
-    return L.the0k[i - 1];
+    return L.the0k[ms_within(i - 1, 220)];
 }
 __device__ __forceinline__ float ms_alu(const MsLut& L, int i) {
-    return L.alu[i - 1];
+    return L.alu[ms_within(i - 1, 200)];
 }
 __device__ __forceinline__ float ms_ttab(const MsLut& L, int it, int ip) {
-    return L.ttab[(size_t)(it - 1) * 220 + (ip - 1)];
+    return L.ttab[ms_within((it - 1) * 220 + (ip - 1), 250 * 220)];
 }
 __device__ __forceinline__ float ms_qstab(const MsLut& L, int it, int ip) {
-    return L.qstab[(size_t)(it - 1) * 220 + (ip - 1)];
+    return L.qstab[ms_within((it - 1) * 220 + (ip - 1), 250 * 220)];
 }
+
+/* Air beyond the table goes on along its last cell, as in kf.cu (KF_LAST_CELL). */
+#ifdef KF_TABLE_GOES_ON
+#define MS_LAST_CELL(cell, part, at, cells) \
+    cell = ms_within(cell - 1, cells) + 1; part = at - (float)(cell - 1);
+#else
+#define MS_LAST_CELL(cell, part, at, cells)
+#endif
 
 /* ---- TPMIX2 (6925-7051), with the QSu output -------------------------- */
 __device__ void ms_tpmix2(const MsLut& L, float p, float thes, float* tu,
@@ -196,11 +209,13 @@ __device__ void ms_tpmix2(const MsLut& L, float p, float thes, float* tu,
     float tp = (p - L.plutop) * L.rdpr;
     float qq = tp - ms_aint(tp);
     int iptb = (int)tp + 1;
+    MS_LAST_CELL(iptb, qq, tp, 219)
     float bth = (ms_the0k(L, iptb + 1) - ms_the0k(L, iptb)) * qq
                 + ms_the0k(L, iptb);
     float tth = (thes - bth) * L.rdthk;
     float pp = tth - ms_aint(tth);
     int ithtb = (int)tth + 1;
+    MS_LAST_CELL(ithtb, pp, tth, 249)
     float t00 = ms_ttab(L, ithtb, iptb);
     float t10 = ms_ttab(L, ithtb + 1, iptb);
     float t01 = ms_ttab(L, ithtb, iptb + 1);
@@ -328,11 +343,13 @@ __device__ void ms_tpmix2dd(const MsLut& L, float p, float thes, float* ts,
     float tp = (p - L.plutop) * L.rdpr;
     float qq = tp - ms_aint(tp);
     int iptb = (int)tp + 1;
+    MS_LAST_CELL(iptb, qq, tp, 219)
     float bth = (ms_the0k(L, iptb + 1) - ms_the0k(L, iptb)) * qq
                 + ms_the0k(L, iptb);
     float tth = (thes - bth) * L.rdthk;
     float pp = tth - ms_aint(tth);
     int ithtb = (int)tth + 1;
+    MS_LAST_CELL(ithtb, pp, tth, 249)
     float t00 = ms_ttab(L, ithtb, iptb);
     float t10 = ms_ttab(L, ithtb + 1, iptb);
     float t01 = ms_ttab(L, ithtb, iptb + 1);
@@ -1712,7 +1729,7 @@ TRPPT = ((TRPPT+PPTLIQ(KQ))+PPTICE(KQ));
         {
             int lo = K - 1, hi = LTOP + 1, nsum = 0;
             bool early = false;
-            for (NK = lo; NK <= hi; ++NK) {
+            for (NK = lo; NK <= hi && !early; ++NK) {
                 if (NK < 1 || NK > KL) continue;
                 float envEsat;
                 if (T0(NK) <= 273.16f) {
@@ -1728,7 +1745,7 @@ TRPPT = ((TRPPT+PPTLIQ(KQ))+PPTICE(KQ));
                 if (NK > K && envRH < 0.99f) {
                     envRHavg = 0.0f;
                     early = true;
-                    break;
+                    continue;
                 }
                 envRHavg = envRHavg + envRH;
                 nsum = nsum + 1;
@@ -2179,7 +2196,8 @@ TRPPT = ((TRPPT+PPTLIQ(KQ))+PPTICE(KQ));
         int NSTEP = 1;
         float DTIME = 0.0f, AINCOLD = 0.0f, FABEOLD = 0.0f;
         bool bail = false;   /* a RETURN inside the iteration */
-        for (int NCOUNT = 1; NCOUNT <= 10; ++NCOUNT) {   /* iter */
+        bool iter = true;    /* one way out: a break here parts the columns of a group (gpuwm/loop_exits.py) */
+        for (int NCOUNT = 1; NCOUNT <= 10 && iter; ++NCOUNT) {   /* iter */
             float DTT = TIMEC;
             for (NK = 1; NK <= LTOP; ++NK) {
                 DOMGDP(NK) = -(UER(NK) - DER(NK) - UDR(NK) - DDR(NK))
@@ -2235,12 +2253,12 @@ TRPPT = ((TRPPT+PPTLIQ(KQ))+PPTICE(KQ));
                 THTAG(NK) = THPA(NK);
                 QG(NK) = QPA(NK);
             }
-            for (NK = 1; NK <= LTOP; ++NK) {
+            for (NK = 1; NK <= LTOP && !bail; ++NK) {
                 if (QG(NK) < 0.0f) {
                     if (NK == 1) {
                         atomicOr(out.status, MSKF_FATAL_QG_SURFACE);
                         bail = true;
-                        break;
+                        continue;
                     }
                     int NK1 = NK + 1;
                     if (NK == LTOP) NK1 = KLCL;
@@ -2256,11 +2274,15 @@ TRPPT = ((TRPPT+PPTLIQ(KQ))+PPTICE(KQ));
                     QG(NK - 1) = TMB * EMSD(NK - 1);
                 }
             }
-            if (bail) break;
+            if (bail) {
+                iter = false;
+                continue;
+            }
             float TOPOMG = (UDR(LTOP) - UER(LTOP)) * DP(LTOP) * EMSD(LTOP);
             if (fabsf(TOPOMG - OMG(LTOP)) > 1.E-3f) {
                 ISTOP = 1;
-                break;
+                iter = false;
+                continue;
             }
             for (NK = 1; NK <= LTOP; ++NK) {
                 EXN(NK) = MS_POW(P00 / P0(NK),
@@ -2268,7 +2290,10 @@ TRPPT = ((TRPPT+PPTLIQ(KQ))+PPTICE(KQ));
                 TG(NK) = THTAG(NK) / EXN(NK);
                 TVG(NK) = TG(NK) * (1.0f + 0.608f * QG(NK));
             }
-            if (ISHALL == 1) break;
+            if (ISHALL == 1) {
+                iter = false;
+                continue;
+            }
             TMIX = 0.0f;
             QMIX = 0.0f;
             for (NK = LC; NK <= KPBL; ++NK) {
@@ -2360,12 +2385,16 @@ THETEU(NK) = (A1KAY+THETEU(NK));
                 THETEU(NK1) = THETEU(NK1) * DDILFRC(NK1)
                               + THTEEG(NK1) * (1.0f - DDILFRC(NK1));
             }
-            if (NOITR == 1) break;
+            if (NOITR == 1) {
+                iter = false;
+                continue;
+            }
             float DABE = ms_max(ABE - ABEG, capeDX * ABE);
             FABE = ABEG / ABE;
             if (FABE > 1.0f && ISHALL == 0) {
                 bail = true;
-                break;
+                iter = false;
+                continue;
             }
             if (NCOUNT != 1) {
                 if (fabsf(AINC - AINCOLD) < 0.0001f) {
@@ -2382,12 +2411,14 @@ THETEU(NK) = (A1KAY+THETEU(NK));
             }
             AINCOLD = AINC;
             FABEOLD = FABE;
-            if (AINC / AINCMX > 0.999f && FABE > 1.05f - STAB) break;
+            if (AINC / AINCMX > 0.999f && FABE > 1.05f - STAB) {
+                iter = false;
+                continue;
+            }
             if ((FABE <= 1.05f - STAB && FABE >= 0.95f - STAB)
                     || NCOUNT == 10) {
-                break;
+                iter = false;
             } else {
-                if (NCOUNT > 10) break;
                 if (FABE == 0.0f) {
                     AINC = AINC * 0.5f;
                 } else {
@@ -2402,7 +2433,8 @@ THETEU(NK) = (A1KAY+THETEU(NK));
                 AINC = ms_min(AINCMX, AINC);
                 if (AINC < 0.05f) {
                     bail = true;
-                    break;
+                    iter = false;
+                    continue;
                 }
                 TDER = TDER2 * AINC;
                 PPTFLX = PPTFL2 * AINC;
@@ -2498,6 +2530,9 @@ THETEU(NK) = (A1KAY+THETEU(NK));
                            * DTIME * EMSD(NK);
             }
         }
+#ifdef KF_CLOSED_HEAT
+        KfHeat::follow(QLFXIN, FXM, DDR, UDR, EMSD, DTIME, NSTEP, LTOP);
+#endif
         for (NK = 1; NK <= LTOP; ++NK) {
             QLG(NK) = QLPA(NK); QIG(NK) = QIPA(NK);
             QRG(NK) = QRPA(NK); QSG(NK) = QSPA(NK);
@@ -2512,6 +2547,9 @@ THETEU(NK) = (A1KAY+THETEU(NK));
         /* the phase feedback (6624-6688) and MSKF_CPS 3951-3981.  QL0,
          * QI0, QR0 and QS0 are identically zero, and x - 0 is x for every
          * float, so the subtractions are not spelled. */
+#ifdef KF_CLOSED_HEAT
+        KfHeat heat = {0.0f, 0.0f};
+#endif
         for (int k = 1; k <= KX; ++k) {
             float dqc, dqi = 0.0f, dqr, dqs = 0.0f;
             if (cfg.warm_rain) {
@@ -2546,7 +2584,16 @@ THETEU(NK) = (A1KAY+THETEU(NK));
             }
             if (cfg.f_qi) out.rqicuten[IX(k)] = dqi;
             if (cfg.f_qs) out.rqscuten[IX(k)] = dqs;
+#ifdef KF_CLOSED_HEAT
+            if (k <= LTOP)
+                heat.add(EMS(k), CP, T0(k), Q0(k), in.pi[IX(k)], QLFXIN(k), dtdt, dqdt,
+                         cfg.f_qs ? dqi + dqs : (!cfg.warm_rain && k > ML ? dqc + dqr : 0.0f));
+#endif
         }
+#ifdef KF_CLOSED_HEAT
+        for (int k = 1; k <= LTOP; ++k)
+            out.rthcuten[IX(k)] -= heat.share(in.pi[IX(k)], QLFXIN(k)) / in.pi[IX(k)];
+#endif
         feedback = true;
         /* the CMT hand-off (6691-6866), flipped to J = KTE-KQ+1 */
         {

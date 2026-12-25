@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from woof.core.health import HealthCheckError, validate_fields_cpu
+from conftest import requires_cupy
 from woof.io import restart
 from woof.io.wrfout import PerDomainWrfoutWriters, wrfout_filename
 from woof.output_identity import completed_file_record
@@ -98,6 +99,10 @@ def test_policy_halves_actual_step_and_caps_the_next_adaptive_leg():
     assert reduced.epssm == cfg.epssm
 
 
+# NEEDS CUPY INSTALLED, and opens no device: the recovery restores a real checkpoint, and the restore imports
+# woof.core.microphysics (its spec-zone ring guard), which imports CuPy at module scope.  On an install without
+# CuPy, as the public CPU job is, the restore raised ModuleNotFoundError and no recovery was tested.
+@requires_cupy
 def test_real_two_domain_checkpoint_restores_corruption_and_records_retry(
         monkeypatch, tmp_path):
     model, exp, checkpoint = _checkpoint(monkeypatch, tmp_path)
@@ -134,6 +139,7 @@ def test_real_two_domain_checkpoint_restores_corruption_and_records_retry(
                for event in notices)
 
 
+@requires_cupy
 def test_retry_is_bounded_and_each_cap_shrinks(monkeypatch, tmp_path):
     model, exp, _ = _checkpoint(monkeypatch, tmp_path)
     recovery = NestedHealthRecovery(model=model, experiment=exp,
@@ -303,6 +309,7 @@ def test_actual_restart_resets_force_observation_without_relaxing_coverage(
             evidence, model, SimpleNamespace(name="restart-coverage"), resumed=True)
 
 
+@requires_cupy
 def test_retry_receipt_preserves_abandoned_force_observation(monkeypatch, tmp_path):
     model, exp, _checkpoint_path = _checkpoint(monkeypatch, tmp_path)
     child = model.node(2)
@@ -328,6 +335,32 @@ def test_retry_receipt_preserves_abandoned_force_observation(monkeypatch, tmp_pa
 
 
 
+@requires_cupy
+def test_what_the_failed_steps_left_in_the_nest_s_boundary_fields_does_not_stop_the_retry(monkeypatch, tmp_path):
+    """THE BREAKAGE: 12, 3 and 1 km over Mount Rainier went unstable, was taken back to its checkpoint, and was refused
+    there: "nest.scratch.nest_child_field ... non-finite value nan". No checkpoint holds these fields; the next FORCE
+    writes them before they are read."""
+    model, exp, _path = _checkpoint(monkeypatch, tmp_path)
+    child = model.node(2)
+    child.coupler = _counting_coupler(child)
+    left = {slot: np.full((3, 4), np.nan, np.float32) for slot in ("nest_parent_field", "nest_child_field", "nest_u_bxs", "nest_u_btxs")}
+    donors = np.arange(4.0, dtype=np.float32)
+    calls = []
+
+    def execute(_active):
+        calls.append(1)
+        if len(calls) == 1:
+            monkeypatch.setattr(child.state, "_scratch", {**getattr(child.state, "_scratch", {}), **left, "nest_sint_ci_m": donors},
+                                raising=False)
+            model.root.clock.ticks = 3710
+            raise _health_error()
+        return "replayed"
+    recovery = NestedHealthRecovery(model=model, experiment=exp, output_directory=tmp_path)
+    assert recovery.run(execute) == "replayed"
+    assert not any(value.any() for value in left.values())
+    assert donors.tolist() == [0.0, 1.0, 2.0, 3.0]
+
+
 def _step_gate_error(grid_id=2, step=4):
     from woof.core.health import StepStabilityError
     return StepStabilityError(
@@ -347,6 +380,7 @@ def test_step_gate_failure_is_typed_and_keeps_its_message():
     assert error.variable == "u/w/theta'"
 
 
+@requires_cupy
 def test_step_gate_failure_enters_recovery_and_retries(monkeypatch, tmp_path):
     """A blow-up trips the per-step gate before the full-state validator;
     that failure must reach the recovery, not bypass it.  THE BREAKAGE: the
@@ -408,6 +442,7 @@ def test_the_step_gates_raise_the_typed_failure():
     assert "StepStabilityError(" in inspect.getsource(streaming.defer_step_health)
 
 
+@requires_cupy
 def test_deferred_drain_failure_enters_recovery_and_retries(monkeypatch, tmp_path):
     """On a default run the health ledger is on, and a blow-up is found at
     its deferred drain, not at the per-step gate.  THE BREAKAGE: the drain
@@ -489,6 +524,7 @@ def _step_to(model, recovery, seconds, every=300):
         callback(model_elapsed_seconds=model.root.clock.elapsed_seconds)
 
 
+@requires_cupy
 def test_a_recovered_run_returns_to_its_clock_and_the_receipt_says_when(monkeypatch, tmp_path):
     model, exp, _ = _checkpoint(monkeypatch, tmp_path)
     recovery = NestedHealthRecovery(model=model, experiment=exp, output_directory=tmp_path)
@@ -519,6 +555,7 @@ def test_a_recovered_run_returns_to_its_clock_and_the_receipt_says_when(monkeypa
     assert receipt["status"] == "RECOVERED"
 
 
+@requires_cupy
 def test_a_failure_after_a_raise_keeps_the_shorter_clock_and_costs_no_retry(monkeypatch, tmp_path):
     model, exp, _ = _checkpoint(monkeypatch, tmp_path)
     recovery = NestedHealthRecovery(model=model, experiment=exp, output_directory=tmp_path)

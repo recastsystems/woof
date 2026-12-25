@@ -14,9 +14,9 @@ from types import SimpleNamespace
 import pytest
 
 from woof.hex.mpasphys import kessler_v842, thompson_v842, wsm6_v842
-from woof.hex.mpasphys.driver_v842 import CORRECTIONS_V842, correct_source, resolve_namelist, slot_corrections
+from woof.hex.mpasphys.driver_v842 import CORRECTIONS_V842, StepFlags, correct_source, resolve_namelist, slot_corrections
 
-from test_mpasphys_correct_mode_v842 import deck
+from test_mpasphys_correct_mode_v842 import GROUND, deck
 
 OWNERS = CORRECTIONS_V842['WB3']['owners']['microphysics']
 
@@ -26,7 +26,7 @@ def gap_keys(config):
 
 
 def test_WB3_is_requested_for_active_microphysics_and_settles_per_implementation():
-    native = resolve_namelist(deck(mode='correct', skip='RP3,WB5'))                   # WSM6, native-cpu
+    native = resolve_namelist(deck(mode='correct', skip='RP3,WB5,WB6,' + GROUND))                   # WSM6, native-cpu
     assert 'WB3' not in native.corrections
     assert gap_keys(native) == [('WB3', 'microphysics', 'mp_wsm6', 'native-cpu', OWNERS['mp_wsm6'])]
     for text, scheme in ((deck(mode='correct', skip='RP3'), 'mp_wsm6'),
@@ -92,7 +92,7 @@ def test_kessler_and_wsm6_slots_forward_the_runs_corrections(monkeypatch, correc
     seen = {}
     monkeypatch.setattr(kessler_v842, 'run_mpas', lambda **kw: seen.setdefault('kessler', kw))
     call = call_with(corrections, pools={}, dt=10.0, options={'config_bucket_rainnc': 0.0},
-                     flags=SimpleNamespace(rain_bucket=False, diagnostics=False))
+                     flags=StepFlags())
     kessler_v842.run_slot(call)
     assert seen['kessler'].get('corrections') == expected
     monkeypatch.setattr(wsm6_v842, 'step', lambda *a, **kw: seen.setdefault('wsm6', kw))
@@ -116,7 +116,7 @@ def test_thompson_slot_forwards_the_runs_corrections_to_the_precipitation_writeb
                                'l_acrain': False, 'dt_microp': 10.0, 'mp_top_level': 1,
                                'has_reqc': 1, 'has_reqi': 1, 'has_reqs': 1}}
     call = call_with(corrections, scheme=thompson_v842.SCHEME, backend=thompson_v842.BACKEND, pools=pools,
-                     dt=10.0, options={'config_bucket_rainnc': 0.0}, flags=SimpleNamespace(diagnostics=False))
+                     dt=10.0, options={'config_bucket_rainnc': 0.0}, flags=StepFlags())
     thompson_v842._run_bound_slot(call)
     assert [phase for phase, _ in seen] == ['from', 'to']
     assert seen[0][1].get('corrections') is None                 # the reset phase computes no precipw

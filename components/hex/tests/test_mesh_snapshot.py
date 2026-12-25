@@ -168,11 +168,11 @@ def test_mesh_snapshot_default_keeps_its_filesystem_reserve(files, monkeypatch, 
 
     def disk_usage(path):
         assert path == root
-        return SimpleNamespace(total=160 << 30, free=15 << 30)
+        return SimpleNamespace(total=160 << 30, free=10 << 30)
 
     monkeypatch.setattr(shutil, 'disk_usage', disk_usage)
     mesh, evidence = mesh_snapshot.load_dynamics_mesh(grid, static)
     assert mesh.provenance['precision_preserving_mesh_pair'] is evidence
     assert len(calls) == 1
     assert not list(root.rglob('*.npy'))
-    assert capsys.readouterr().err.count('prep cache skipped') == 1
+    assert capsys.readouterr().err.count("prep cache: this run's preparation is not kept") == 1

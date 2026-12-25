@@ -228,12 +228,14 @@ def _warn_fallback() -> None:
                 return
             _scoped_warned.add(binding.path)
         reason = binding.absent_reason
+    from woof import native_package
+
     sys.stderr.write(
         "[portable-math] WORKAROUND: " + str(reason) + "; the host "
         "preparation's exp, log, pow and trigonometric functions take the "
         "C library through math.* one element at a time, so the prepared "
         "state's last bits follow this host.  Build tools/grib1_bridge or "
-        "run `woof fetch-bridges` for the portable ones.\n")
+        f"run `{native_package.stage_command('gpuwm_preprocess_cpu')}` for the portable ones.\n")
 
 
 def _positive_workers(workers) -> int:

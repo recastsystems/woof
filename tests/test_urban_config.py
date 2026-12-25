@@ -244,9 +244,50 @@ def test_the_ucm_with_lcz_high_rise_on_a_25_m_first_level_is_refused_at_plan():
     assert "sf_urban_physics = 2 or 3" in text
 
 
+def test_the_default_grid_runs_the_single_layer_canopy_on_default_land_cover():
+    """Refused on every default grid over the commercial class (10.2 m), which
+    no cell has without Local Climate Zone land cover."""
+    from woof.domain_wizard import _ETA_LEVELS
+    from woof.experiment import ucm_first_level_refusal
+
+    assert ucm_first_level_refusal(_tree(1, 0, _ETA_LEVELS)) is None
+    thin = (1.0, 0.9985, *_ETA_LEVELS[1:])
+    text = ucm_first_level_refusal(_tree(1, 0, thin))
+    assert "URBPARM class 2 (high-density residential, 8.1 m)" in text
+    assert "class 3" not in text
+
+
+def test_the_city_suite_is_offered_and_its_first_level_clears_the_canopy_in_the_cold():
+    from types import SimpleNamespace
+
+    from woof.core.urban_tables import ucm_canopy_heights
+    from woof.domain_wizard import _ETA_LEVELS, clear_of_the_city_canopy
+    from woof.experiment import _first_layer_depth
+    from woof.physics_compat import (CITY_PROFILE_ID,
+                                      single_domain_runtime_switches)
+    from woof.prepared_single_domain_forecast import _SOURCE_PHYSICS_PROFILES
+
+    base = single_domain_runtime_switches("thompson-mp8-ysu-mm5-noah-rte-rrtmgp-v1")
+    city = single_domain_runtime_switches(CITY_PROFILE_ID)
+    moved = {key for key in city if city[key] != base.get(key)}
+    assert (city["sf_urban_physics"], base.get("sf_urban_physics", 0)) == (1, 0)
+    assert all("urban" in key or key == "use_wudapt_lcz" for key in moved)
+    for source in ("gfs", "era5", "hrrr"):
+        assert CITY_PROFILE_ID in _SOURCE_PHYSICS_PROFILES[source]
+
+    levels = clear_of_the_city_canopy(_ETA_LEVELS)
+    depths = [a - b for a, b in zip(levels, levels[1:])]
+    assert len(levels) == len(_ETA_LEVELS) and levels[5:] == tuple(_ETA_LEVELS[5:])
+    assert depths[:6] == sorted(depths[:6])
+    for p_top in (5000.0, 10000.0):
+        vertical = SimpleNamespace(hybrid_opt=2, etac=0.2, p_top=p_top)
+        first = 0.5 * _first_layer_depth(levels[1], vertical, 290.0)
+        assert first * 215.0 / 290.0 > ucm_canopy_heights(0)[2]
+
+
 @pytest.mark.parametrize("option,lcz", [(1, 0), (2, 1), (3, 1), (0, 1)])
 def test_the_same_grid_runs_everything_that_has_no_such_limit(option, lcz):
-    """NLCD's URBPARM classes (tallest canopy 10.2 m) clear the 25 m level,
+    """The land cover's city class (canopy 8.1 m) clears the 25 m level,
     and BEP/BEP+BEM spread the buildings over the levels."""
     from woof.experiment import ucm_first_level_refusal
 

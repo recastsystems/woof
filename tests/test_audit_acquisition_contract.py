@@ -200,16 +200,22 @@ def test_table_cli_resolves_latest_and_keeps_the_resolved_request(source, tmp_pa
     monkeypatch.setattr(fetch_routes, "handoff_lines", lambda *a: ())
     # The whole-cycle rule (A136 L2: as-posted is the default, so this
     # names --whole-cycle and keeps every assertion).
-    parsed = args("--whole-cycle", "--source", source, "--cycle", "latest", "--hours", str(hours),
+    # Since 9fd34a542e a plain typed name takes the publisher's finest grid
+    # (--source rap is rap13 from 2021-04-26); each route is asked for by
+    # the spelling that names it, as fetch hints and run plans write it.
+    from woof import source_adapters
+    parsed = args("--whole-cycle", "--source", source_adapters.written_source_name(source),
+                  "--cycle", "latest", "--hours", str(hours),
                   "--out", str(tmp_path / source), *source_parameter_args(source),
                   *(("--forecast-start-hour", str(start)) if start else ()))
     assert fetch.fetch_main(parsed) == 0
     assert calls[0][:3] == ("latest", source, start + hours)
     # Resolving latest already asked about the primary; only a declared
     # donor is asked again, and before the download.
-    donors = [("published", row.source, selected, max(row.leads)) for row in route.donors]
-    assert calls[1:-1] == donors
     assert calls[-1][0] == "download" and calls[-1][1].cycle == selected
+    # Each donor at the run it is taken from: ICON-EU's sea ice is an earlier GFS run's.
+    donors = [("published", row.source, row.cycle, max(row.leads)) for row in calls[-1][1].donors]
+    assert calls[1:-1] == donors and len(donors) == len(route.donors)
 
 
 def test_latest_route_checks_its_donor_publication_before_starting_download(tmp_path, monkeypatch):
@@ -227,10 +233,10 @@ def test_latest_route_checks_its_donor_publication_before_starting_download(tmp_
     parsed = args("--whole-cycle", "--source", "aigefs", "--cycle", "latest", "--hours", str(route.default_cadence),
                   "--out", str(tmp_path))
     with pytest.raises(RuntimeError, match=re.escape(
-            "--source aigefs takes part of its start from the GDAS analysis of its own "
-            f"cycle, and GDAS cycle {selected:%Y-%m-%dT%H}Z is not published")):
+            "--source aigefs takes part of its start from the GFS analysis of "
+            f"{selected:%Y-%m-%d %H} UTC, and GFS cycle {selected:%Y-%m-%dT%H}Z is not published")):
         fetch.fetch_main(parsed)
-    assert calls == [("gdas", selected, 0)]
+    assert calls == [("gfs", selected, 0)]
 
 
 def test_selected_ensemble_member_is_used_in_the_actual_publication_probe():
@@ -266,7 +272,7 @@ def test_named_route_checks_its_donor_publication_before_starting_download(tmp_p
     calls = []
     def published(source, cycle, last_hour, **kw):
         calls.append((source, cycle, last_hour))
-        if source == "gdas":
+        if source == "gfs":
             raise RuntimeError("fixture: donor analysis is not published")
     monkeypatch.setattr(fetch, "require_published_cycle", published)
     monkeypatch.setattr(fetch_routes, "run_plan", lambda *a, **kw: pytest.fail("download before donor publication check"))
@@ -278,7 +284,7 @@ def test_named_route_checks_its_donor_publication_before_starting_download(tmp_p
                   "--hours", str(route.default_cadence), "--out", str(tmp_path))
     with pytest.raises(RuntimeError, match="donor analysis"):
         fetch.fetch_main(parsed)
-    assert calls == [("aigfs", cycle, route.default_cadence), ("gdas", cycle, 0)]
+    assert calls == [("aigfs", cycle, route.default_cadence), ("gfs", cycle, 0)]
 
 
 def test_a_route_refuses_a_flag_it_does_not_take_before_reading_its_window(tmp_path):
@@ -310,7 +316,8 @@ def test_latest_era5_front_door_writes_template_for_the_resolved_start(tmp_path,
     calls = []
     monkeypatch.setattr(fetch, "write_era5_request", lambda **kw: calls.append(kw))
     assert fetch.fetch_main(args("--source", "era5", "--cycle", "latest", "--hours", "24",
-        "--cadence", "12", "--area", "30,-100,40,-90", "--out", str(tmp_path))) == 0
+        "--cadence", "12", "--area", "30,-100,40,-90", "--write-cds-request",
+        "--out", str(tmp_path))) == 0
     assert calls[0]["cycle"] == selected
     assert calls[0]["hours"] == 24 and calls[0]["cadence"] == 12
     assert asked == [{"provider": "cds"}]

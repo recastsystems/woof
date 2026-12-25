@@ -147,7 +147,7 @@ def _tree(points: np.ndarray):
             "building a remap plan needs scipy (the cKDTree neighbour "
             "search). scipy is a required dependency of woof, so this "
             "environment is incomplete: repair it with `pip install "
-            "--upgrade --force-reinstall woof`, or install the one "
+            "--upgrade --force-reinstall recast-woof`, or install the one "
             "package with `pip install 'scipy>=1.11'`") from error
 
     return cKDTree(points)

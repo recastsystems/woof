@@ -39,8 +39,8 @@ def declaration() -> dict:
 # ---------------------------------------------------------------------------
 def test_the_version_is_stated_in_exactly_one_place(declaration: dict) -> None:
     declared = declaration["project"]["version"]
-    assert declared == "0.7.13", (
-        "0.7.13 follows 0.7.12 (paired with woof 3.0, from 3.0.14); "
+    assert declared == "0.8.0", (
+        "0.8.0 follows 0.7.13 and goes with woof 3.1; "
         "moving it is a release decision, not an edit"
     )
 
@@ -298,7 +298,7 @@ def test_the_import_namespace_carries_no_other_project_name() -> None:
 #: dotted subpackage under hexcore -> (the extra's distributions it may import at module scope, the modules of it that
 #: other hexcore modules may import; "" is its __init__; none of them imports the extra at module scope)
 _EXTRA_SUBPACKAGES: dict[str, tuple[set[str], frozenset[str]]] = {
-    # The torch extra installs woof hex[ad], so its modules have cupy too (the training tools use it at line one).
+    # PyTorch stands beside a GPU extra, or in the training extra: its modules have cupy too (the training tools use it at line one).
     "torch_bridge": ({"torch", "cupy"}, frozenset()),
     # The Transformers adapter: no other module imports it, and docs/differentiable/WEATHER.md names the version.
     "torch_bridge.huggingface": ({"transformers"}, frozenset()),
@@ -411,7 +411,7 @@ def test_the_declared_engine_range_is_the_one_the_measurement_derives(
 
     THE BREAKAGE THAT MADE THIS NECESSARY, measured on a real install
     (``evidence/userwalk-20260827/``): the declaration carried an UNBOUNDED
-    floor, so ``pip install woof hex`` resolved the newest engine -- 2.5.7 --
+    floor, so ``pip install recast-woof`` resolved the newest engine -- 2.5.7 --
     whose ``woof/core/microphysics.py`` and ``woof/io/restart.py`` moved at
     that cut.  The forecast lane then refused at launch with two digests and
     no version, and ``doctor`` said everything passed.  A green install and a

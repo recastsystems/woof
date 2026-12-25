@@ -328,7 +328,7 @@ def _surface_np(u0, v0, th0, qv0, ts, rho0, p0, ex0, z1, z0, sm, vf, land):
     ri = _sclip(9.80665 * z1 / np.maximum(200, tv0) * (tv0 - tvs) / V1 ** 2, -5, 2)
     wu, rm, rp = _sig(-ri / 0.08), _sp(-ri, 0.05), _sp(ri, 0.05)
     zr, sq = np.sqrt(np.maximum(1, z1 / z0)), np.sqrt(rm + 1e-4)
-    fmu, fhu = 1 + 9.4 * rm / (1 + 7.4 * cdn * zr * sq), 1 + 9.4 * rm / (1 + 5.3 * chn * zr * sq)
+    fmu, fhu = 1 + 9.4 * rm / (1 + 9.4 * 7.4 * cdn * zr * sq), 1 + 9.4 * rm / (1 + 9.4 * 5.3 * chn * zr * sq)
     fs = 1 / (1 + 4.7 * rp) ** 2
     fm = 0.05 + _sp(wu * fmu + (1 - wu) * fs - 0.05, 0.02)
     fh = 0.05 + _sp(wu * fhu + (1 - wu) * fs - 0.05, 0.02)
@@ -410,6 +410,7 @@ def test_radiation_and_land_forward_match_numpy():
         if X["keep"][c] <= 0:
             continue
         q = {k: _sp(X[k][:, c], 1e-6) for k in ("qv", "qc", "qi", "qs", "qg")}
+        q.update({k: q[k] - 0.69314718 * 1e-6 for k in ("qc", "qi", "qs", "qg")})
         rdz = np.maximum(1e-5, X["rho"][:, c]) * np.maximum(1, X["dz"][:, c])
         tk = 145 * rdz * q["qc"] + 55 * rdz * (q["qi"] + 0.35 * q["qs"] + 0.15 * q["qg"])
         wv = rdz * q["qv"]

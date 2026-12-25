@@ -4624,12 +4624,12 @@ class CudaDryDycoreDriver:
             diagnostics = None
             # A driver whose acoustic momentum update the local-time-step interface taps
             # (cuda_fullstep_lts_scalars.tap_acoustic_momentum) keeps the separate damping and the tapped kernel.
-            from .turbo_controls import fused_damp_ru_multi_enabled as _fused_damp_ru_multi
-            # GPUWM_HEX_FUSED_DAMP_RU_MULTI=1 (experimental, off): the fused pair also on several ranks.
-            _fuse_damp_ru_multi = self.halo_exchanger_v841 is not None and _fused_damp_ru_multi()
+            # The fused pair is one card's: it damps against the acoustic state's own rtheta_pp_old, which
+            # damping_reference_in_state admits only without a halo exchanger (several cards keep the separate damping
+            # and its Round C exchange).
             _fuse_damp_ru = (
                 not getattr(self, "lts_acoustic_tapped", False)
-                and (self.halo_exchanger_v841 is None or _fuse_damp_ru_multi)
+                and self.halo_exchanger_v841 is None
                 and damping_reference_in_state
                 and os.environ.get("WOOF_HEX_FUSED_DAMP_RU", "1") != "0"
                 and (
@@ -4637,7 +4637,6 @@ class CudaDryDycoreDriver:
                     or self.regional_v841 is not None
                 )
             )
-            _fuse_damp_ru_multi = _fuse_damp_ru_multi and _fuse_damp_ru
             _fused_damp_spec = None
             if _fuse_damp_ru:
                 _len_disp = float(self.config.config_len_disp)
@@ -4715,7 +4714,7 @@ class CudaDryDycoreDriver:
                     # K=2 cone).  ru_p moves in the same frame so the peer
                     # damps owner-truth momentum.
                     interior_work = None
-                    if interior_mask is not None and not (_fuse_damp_ru_multi and small_step < stage.acoustic_steps):
+                    if interior_mask is not None:
                         def interior_work():
                             self.horizontal.divergence_damping_3d(
                                 acoustic.ru_p, saved_diag.theta_m,

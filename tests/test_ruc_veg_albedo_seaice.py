@@ -460,10 +460,12 @@ def test_a_case_catalogue_entry_may_set_the_three_hrrr_surface_switches():
 def test_monthly_surface_template_selects_the_switches_without_overrides():
     from woof.domain_wizard import experiment_from_text, render_config
     from woof.physics_compat import single_domain_runtime_switches
+    from woof.physics_source_defaults import suite_physics_defaults
     from woof.physics_registry import physics_registry
 
     profile = "thompson-mp8-mynn-mynn-ruc-monthly-rrtmg-legacy-v1"
-    settings = single_domain_runtime_switches(profile)
+    # the switches and the suite's own defaults, which the wizard writes together
+    settings = {**single_domain_runtime_switches(profile), **suite_physics_defaults(profile)}
     assert settings["usemonalb"] is True
     assert settings["rdlai2d"] is True
     assert settings["fractional_seaice"] == 1

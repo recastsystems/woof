@@ -89,7 +89,12 @@ from woof.core import noahmp_libm as _libm
 
 F = np.float32
 _U32 = 0xFFFFFFFF
-MAX_RADIATION_LAYERS = 128
+from woof.physics_vertical_contract import LEGACY_LONGWAVE_LAYER_TIERS, legacy_longwave_layer_tier
+#: The layers of the smallest march, and the size released woof hex wheels (0.7.6 to 0.7.14) give a per-thread array;
+#: woof's own limit is woof.physics_vertical_contract.MAX_LEGACY_LONGWAVE_LAYERS.
+#: THE BREAKAGE THIS PREVENTS: at 1,280 here, one of those wheels beside this woof takes 20 kB of card stack a thread
+#: instead of 2 kB, about 3.4 GiB on a 24 GB card.
+MAX_RADIATION_LAYERS = LEGACY_LONGWAVE_LAYER_TIERS[0]
 
 # ---------------------------------------------------------------------------
 # Section 0 -- glibc 2.39 FP32 libm (logf, expf, powf).
@@ -3432,6 +3437,24 @@ _GPU_MODULE = {}
 _GPU_KERNELS = {}
 _GPU_PREFLIGHTED = set()
 
+#: The layer count the march of the current call is compiled at (:func:`_bind_depth`).
+_LAYER_TIER = [LEGACY_LONGWAVE_LAYER_TIERS[0]]
+
+
+def _bind_depth(layers):
+    """Every kernel of this call comes from the module whose march holds ``layers``."""
+    _LAYER_TIER[0] = legacy_longwave_layer_tier(layers)
+
+
+def _at_depth(source, tier):
+    """``source`` with the march's per-thread columns ``tier`` layers long; the shipped text at 128."""
+    if tier == LEGACY_LONGWAVE_LAYER_TIERS[0]:
+        return source
+    shipped = "#define RLW_MAXLAY %d\n" % LEGACY_LONGWAVE_LAYER_TIERS[0]
+    if shipped not in source:
+        raise RuntimeError("rrtmg_lw_chain.cu no longer declares RLW_MAXLAY as the layer tiers expect")
+    return source.replace(shipped, "#define RLW_MAXLAY %d\n" % tier)
+
 
 def _gpu_source():
     import re
@@ -3818,7 +3841,7 @@ def _lw_coalesced_source(chain):
 
 
 @cuda_cache(maxsize=None)
-def _gpu_module():
+def _gpu_module(tier=LEGACY_LONGWAVE_LAYER_TIERS[0]):
     """Compile the translation unit via NVRTC DIRECTLY and load the PTX.
 
     cupy.RawModule cannot be used here: CuPy's _compile_with_cache_cuda
@@ -3840,12 +3863,12 @@ def _gpu_module():
     target changes.
     """
     import cupy as cp
-    device = int(cp.cuda.Device().id)
+    device = int(cp.cuda.Device().id), tier
     if device not in _GPU_MODULE:
         import cupy as cp
         from woof import nvrtc_ptx_cache as _cc
         ptx, _mapping = _cc.compile_using_nvrtc(
-            _float_math(_gpu_source()),
+            _at_depth(_float_math(_gpu_source()), tier),
             ("-std=c++17", "--ftz=false"),
             None, "rrtmg_lw.cu")
         mod = cp.cuda.function.Module()
@@ -3854,12 +3877,17 @@ def _gpu_module():
     return _GPU_MODULE[device]
 
 
-@cuda_cache(maxsize=None)
 def _gpu_kernel_ordinary(name):
+    return _gpu_kernel_ordinary_at(name, _LAYER_TIER[0])
+
+
+@cuda_cache(maxsize=None)
+def _gpu_kernel_ordinary_at(name, tier):
     import cupy as cp
-    key = (int(cp.cuda.Device().id), name)
+    key = (int(cp.cuda.Device().id), name, tier)
     if key not in _GPU_KERNELS:
-        _GPU_KERNELS[key] = _gpu_module().get_function(name)
+        module = _gpu_module() if tier == LEGACY_LONGWAVE_LAYER_TIERS[0] else _gpu_module(tier)
+        _GPU_KERNELS[key] = module.get_function(name)
     return _GPU_KERNELS[key]
 
 
@@ -3876,16 +3904,16 @@ def _float_math(source):
     return scrub_rrtmg_lw_f64(source)
 
 
-def _gpu_module_fast():
+def _gpu_module_fast(tier=LEGACY_LONGWAVE_LAYER_TIERS[0]):
     """GPUWM_RRTMG_FAST's longwave module (experimental, opt-in;
     woof/core/rrtmg_fast.py), assembled from :func:`_gpu_source` and
     compiled the way :func:`_gpu_module` compiles the ordinary one."""
     import cupy as cp
-    device = int(cp.cuda.Device().id)
+    device = int(cp.cuda.Device().id), tier
     if device not in _GPU_MODULE_FAST:
         from woof import nvrtc_ptx_cache as _cc
         from woof.core import rrtmg_fast
-        source = _float_math(rrtmg_fast.lw_fast_source(_gpu_source()))
+        source = _at_depth(_float_math(rrtmg_fast.lw_fast_source(_gpu_source())), tier)
         ptx, _mapping = _cc.compile_using_nvrtc(
             source, ("-std=c++17", "--ftz=false"), None, "rrtmg_lw_fast.cu")
         mod = cp.cuda.function.Module()
@@ -3896,12 +3924,16 @@ def _gpu_module_fast():
     return _GPU_MODULE_FAST[device]
 
 
-@cuda_cache(maxsize=None)
 def _gpu_kernel_fast(name):
+    return _gpu_kernel_fast_at(name, _LAYER_TIER[0])
+
+
+@cuda_cache(maxsize=None)
+def _gpu_kernel_fast_at(name, tier):
     import cupy as cp
-    key = (int(cp.cuda.Device().id), name)
+    key = (int(cp.cuda.Device().id), name, tier)
     if key not in _GPU_KERNELS_FAST:
-        _GPU_KERNELS_FAST[key] = _gpu_module_fast().get_function(name)
+        _GPU_KERNELS_FAST[key] = _gpu_module_fast(tier).get_function(name)
     return _GPU_KERNELS_FAST[key]
 
 
@@ -4121,9 +4153,9 @@ def gpu_rtrnmc(nlayers, istart, iend, iout, pz, semiss, ncbands, cldfmc,
                C, ncol=1):
     """Device rtrnmc pipeline; returns the NumPy-rtrnmc dict."""
     import cupy as cp
-    gpu_preflight()
     nl = int(nlayers)
-    assert nl <= MAX_RADIATION_LAYERS, "rlw_rtrn_march RLW_MAXLAY"
+    _bind_depth(nl)
+    gpu_preflight()
     if (istart, iend, iout) != (1, 16, 0):
         raise NotImplementedError("istart/iend/iout fixed to 1/16/0")
 
@@ -4816,6 +4848,7 @@ def gpu_rrtmg_lw_batched_device(ncol, nlay, icld, play, plev, tlay, tlev,
     if _accum not in ("ordered", "rows"):
         raise ValueError("_accum must be ordered or rows")
     import cupy as cp
+    _bind_depth(nlay)
     gpu_preflight()
     if icld < 1:
         raise ValueError(
@@ -4823,7 +4856,6 @@ def gpu_rrtmg_lw_batched_device(ncol, nlay, icld, play, plev, tlay, tlev,
             "read undefined inflag/iceflag/liqflag (documented divergence)")
     nl = int(nlay)
     ncol = int(ncol)
-    assert nl <= MAX_RADIATION_LAYERS, "rlw_rtrn_march RLW_MAXLAY"
     chunk = (int(column_chunk) if column_chunk
              else batch_column_chunk(NGPTLW, LW_BATCH_COLUMN_CHUNK_CEILING))
     if chunk < 1:

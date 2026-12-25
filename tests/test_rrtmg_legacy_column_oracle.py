@@ -29,9 +29,9 @@ own aer_opt = 3 optics differ from that generation in two lines of gt_aod
 report, not graded here.
 
 WRF's published RTHRATENSW is RTHRATEN - RTHRATENLW (driver :2866-2872),
-not RRTMG_SWRAD's own heating rate; WOOF publishes the latter and its
-theta tendency RTHRATENLW + RTHRATENSW equals WRF's RTHRATEN bit for bit
-(graded as ``rthraten``).
+not RRTMG_SWRAD's own heating rate, and WOOF publishes the same residual:
+it is graded against that difference of the fixture's two fields.  The
+driver's total RTHRATEN is graded as ``rthraten``.
 """
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ FIXTURE = REPO / "tests" / "data" / "oracles" / "rrtmg_legacy" / "column"
 TOOLS = REPO / "tools" / "rrtmg_legacy_column_oracle"
 
 #: WRF field -> WOOF output (tools/rrtmg_legacy_column_oracle/compare.py).
-GRADED = {"rthratenlw": "rthratenlw", "rthratensw_wrapper": "rthratensw",
+GRADED = {"rthratenlw": "rthratenlw", "rthratensw": "rthratensw",
           "rthraten": "rthraten", "glw": "glw", "olr": "olr", "gsw": "gsw",
           "swdown": "swdown", "coszen": "coszen", "cldfra": "cldfra",
           "swddir": "swddir", "swddif": "swddif", "o3rad": "o3rad"}
@@ -81,9 +81,17 @@ def bit_report(wrf, woof):
     return differ, int(np.abs(_ordered(wrf) - _ordered(woof)).max())
 
 
+def with_published_shortwave(fields):
+    """Add WRF's published RTHRATENSW, RTHRATEN - RTHRATENLW in REAL."""
+    for key in [k for k in fields if k.endswith("/rthraten")]:
+        fields[key + "sw"] = np.subtract(
+            fields[key], fields[key + "lw"], dtype=np.float32)
+    return fields
+
+
 @pytest.fixture(scope="module")
 def wrf():
-    return dict(np.load(FIXTURE / "wrf461.npz"))
+    return with_published_shortwave(dict(np.load(FIXTURE / "wrf461.npz")))
 
 
 @pytest.fixture(scope="module")

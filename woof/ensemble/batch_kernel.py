@@ -704,8 +704,10 @@ def batch_grid(grid: Sequence[int], members: int) -> tuple[int, int, int]:
     return gx * members, gy, gz
 
 
-def pack_pointer_strides(spec: KernelSpec, strides: Mapping[str, int]) -> np.void:
-    """Pack explicit per-pointer byte strides as one by-value CUDA parameter."""
+def pack_pointer_strides(spec: KernelSpec, strides: Mapping[str, int]) -> np.ndarray:
+    """Pack explicit per-pointer byte strides as one by-value CUDA parameter.
+
+    A zero-dimensional array, not its scalar: CuPy 14.0 refuses a scalar of more than 16 bytes."""
     expected = {pointer.name for pointer in spec.pointers}
     if set(strides) != expected:
         raise ValueError("pointer byte strides must name every declared pointer exactly")
@@ -722,7 +724,7 @@ def pack_pointer_strides(spec: KernelSpec, strides: Mapping[str, int]) -> np.voi
             raise ValueError(f"member pointer {pointer.name} needs a positive byte stride")
         values.append(int(stride))
     table = np.asarray(values or [0], dtype=np.uint64)
-    return table.view(np.dtype(("V", table.nbytes)))[0]
+    return table.view(np.dtype(("V", table.nbytes))).reshape(())
 
 
 @lru_cache(maxsize=None)

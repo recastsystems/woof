@@ -272,3 +272,44 @@ def test_a_finished_store_keeps_hourly_files_without_an_engine_series_writer(
     receipt = column_store.write_series(tmp_path, say=lambda *a, **k: None)
     assert receipt["files"] == 0 and "no series writer" in receipt["skipped"]
     assert hourly.read_bytes() == b"RWSTORE2"
+
+
+def _frame(path: Path, names) -> Path:
+    from netCDF4 import Dataset
+    with Dataset(str(path), "w") as dataset:
+        dataset.createDimension("x", 1)
+        for name in names:
+            dataset.createVariable(name, "f4", ("x",))
+    return path
+
+
+def test_a_frame_without_the_ground_fields_is_left_out_not_failed(monkeypatch, tmp_path):
+    """THE BREAKAGE (woof hex 0.7.13, the `none` suite, a 1 h 3 km region and a 1 h 120 km globe, 21 Dec 2026): the
+    frames had no T2, Q2, U10 or V10, every hour's write failed twice ("variable not found in WRF file: T2"), and the
+    products ended with exit 1, every map drawn. Such an hour is left out and said once; an hour with them is written."""
+    import woof.soundings as soundings
+
+    calls = []
+
+    def engine(frame, out):
+        calls.append(Path(frame).name)
+        if "14_00_00" not in Path(frame).name:
+            raise RuntimeError("column store not written: variable not found in WRF file: T2")
+        return [{"path": "x.wcol", "bytes": 7}]
+    monkeypatch.setattr(soundings, "write_columns", engine)
+    monkeypatch.delenv("WOOF_COLUMNS", raising=False)
+    bare = (*column_store.COLUMN_FIELDS, "PSFC")
+    frames = [_frame(tmp_path / f"wrfout_d01_2026-12-19_{h}_00_00", bare) for h in (12, 13)]
+    frames.append(_frame(tmp_path / "wrfout_d01_2026-12-19_14_00_00", bare + ("T2", "Q2", "U10", "V10")))
+    said = []
+    receipt = column_store.write(frames, tmp_path / "out", say=lambda line, **k: said.append(line))
+    assert calls == ["wrfout_d01_2026-12-19_14_00_00"]
+    assert receipt["files"] == 1 and receipt["failed"] == [] and receipt["missing"] is None
+    assert [(row["hour"], row["absent"]) for row in receipt["left_out"]] == [
+        ("2026-12-19 12:00Z", ["T2", "Q2", "U10", "V10"]), ("2026-12-19 13:00Z", ["T2", "Q2", "U10", "V10"])]
+    assert ("COLUMNS left out 2 hour(s): the frames carry no T2, Q2, U10, V10, which a sounding starts from (a run "
+            "without a surface layer writes no 2 m or 10 m fields); the maps are drawn") in said
+    calls.clear()
+    receipt = column_store.write(frames[:2], tmp_path / "out2", say=lambda *a, **k: None)
+    assert calls == [] and receipt["files"] == 0 and column_store.missing_line(receipt) is None
+    assert receipt["skipped"].startswith("the frames carry no T2, Q2, U10, V10")

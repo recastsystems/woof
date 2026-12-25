@@ -46,17 +46,21 @@ def test_294_source_set_is_admitted_on_the_ordinary_route():
 #: for a subclass serving its own kernels).
 #: gpuwm 3.0.14, the 0.7.6 floor by release policy: it carries the 3.0.13 seam and radiation helpers byte for byte
 #: (tools/repin_source_tables.py against the 3.0.13 tag with the 3.0.14 wheels known: 0 values moved, 8 Dec 2026).
+#: gpuwm 3.0.19, the 0.7.15 floor by release policy: its six helper files are those of row engine-3.0.16-source
+#: (6 of 6 sha256 equal in the published wheel, 21 Dec 2026).
+#: gpuwm 3.1.0, the 0.8.0 floor: its six helper files are those of row engine-3.0.20-source, an engine that was built and
+#: never published (6 of 6 sha256 equal in its text of 24 Dec 2026).
 FLOOR_HELPER_SET = {"2.9.10": "engine-2.9.7-source", "2.9.11": "engine-2.9.11-source", "2.9.12": "engine-2.9.12-source",
                     "3.0.0": "engine-2.9.12-source", "3.0.8": "engine-2.9.12-source",
                     "3.0.9": "engine-3.0.8-candidate-ce41866fe6-source",
                     "3.0.10": "engine-3.0.8-candidate-ce41866fe6-source",
                     "3.0.12": "engine-3.0.12-source", "3.0.13": "engine-3.0.13-source",
-                    "3.0.14": "engine-3.0.13-source"}
+                    "3.0.14": "engine-3.0.13-source", "3.1.0": "engine-3.0.20-source"}
 
 
 def test_the_floor_engine_has_an_admitted_helper_set():
     floor = engine_pin.gpuwm_floor()
     # The patch candidate advances the declared engine floor.
-    assert floor == "3.0.14"
+    assert floor == "3.1.0"
     assert FLOOR_HELPER_SET[floor] in scope.ADMITTED_SOURCE_SETS
     assert FLOOR_HELPER_SET[floor] in scope.PUBLISHED_MODES

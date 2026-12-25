@@ -55,6 +55,7 @@ cp "$OUT/native/stubs.f90" "$OUT/native/upper_blocks.f90" "$HERE/dycore/upper_de
 
 ENVHEAD='HX11_DYCORE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)'
 { echo "$ENVHEAD"
+  echo 'export HX11_DYCORE_SETS=$HX11_DYCORE'     # card_gate.py: the other env-*.sh here, one run each
   echo 'export WOOF_HEX_NATIVE_D1_FIXTURE=$HX11_DYCORE/native'
   echo 'export WOOF_HEX_D1_LENGTH_FIXTURE=$HX11_DYCORE/native'
   echo 'export WOOF_HEX_NATIVE_UPPER_FIXTURE=$HX11_DYCORE/upper'; } > "$OUT/env.sh"

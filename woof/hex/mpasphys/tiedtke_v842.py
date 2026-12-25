@@ -3269,14 +3269,15 @@ extern "C" __global__ void tiedtke_column(
 """
 
 
-@lru_cache(maxsize=1)
-def cuda_source():
-    """Shared glibc device maths; no private elementary-function implementation."""
+@lru_cache(maxsize=2)
+def cuda_source(corrections=()):
+    """Shared glibc device maths; no private elementary-function implementation. ``corrections`` names TK1 (tiedtke_budget)."""
     from importlib.resources import files
+    from .tiedtke_budget import FINDING, corrected
     headers = files("woof.core.kernels")
     return "\n".join(headers.joinpath(name).read_text() for name in
                      ("glibc_flt32.cuh", "glibc_trig_flt32.cuh")) + "\n" + \
-        SUPPORT_SOURCE + ROUTINES_SOURCE + DRIVER_SOURCE
+        SUPPORT_SOURCE + (corrected(ROUTINES_SOURCE) if FINDING in corrections else ROUTINES_SOURCE) + DRIVER_SOURCE
 
 
 def compile_module(source):
@@ -3287,8 +3288,9 @@ def compile_module(source):
     """
     import cupy as cp
     from cupy.cuda import compiler, function
+    from .binary32_source import default_text
     binary, _ = compiler.compile_using_nvrtc(
-        source, options=_hex_numerics.options(COMPILE_OPTIONS), arch=_compilation_target(xp=cp),
+        default_text(source), options=_hex_numerics.options(COMPILE_OPTIONS), arch=_compilation_target(xp=cp),
         cache_in_memory=True)
     module = function.Module()
     module.load(binary)
@@ -3296,15 +3298,15 @@ def compile_module(source):
 
 
 @lru_cache(maxsize=None)
-def _module(device):
+def _module(device, corrections=()):
     import cupy as cp
     with cp.cuda.Device(device):
-        return compile_module(cuda_source())
+        return compile_module(cuda_source(corrections))
 
 
-def _kernel():
+def _kernel(corrections=()):
     import cupy as cp
-    return _module(cp.cuda.Device().id).get_function("tiedtke_column")
+    return _module(cp.cuda.Device().id, corrections).get_function("tiedtke_column")
 
 
 def workspace_shapes(nz, ncol):
@@ -3322,7 +3324,7 @@ def _device_array(a, shape, dtype, name):
 
 
 def column_step(inputs, *, dt, itimestep=0, stepcu=1, f_qc=True, f_qi=True,
-                workspace=None, outputs=None, row_width=None):
+                workspace=None, outputs=None, row_width=None, corrections=()):
     """cu_tiedtke; module_cu_tiedtke.F:134-475.
 
     Bottom-up float32 levels are (nz,ncol), interfaces (nz+1,ncol), and
@@ -3330,6 +3332,7 @@ def column_step(inputs, *, dt, itimestep=0, stepcu=1, f_qc=True, f_qi=True,
     itimestep is MPAS initflag: 1 suppresses forcing, 0 enables it.
     Optional inactive tendencies retain their existing output words.
     row_width preserves each native horizontal tile's F:1004 predicate.
+    corrections: ("TK1",) closes the scheme's water and heat (tiedtke_budget); () is MPAS's text.
     """
     import cupy as cp
     if set(inputs) != set(INPUTS):
@@ -3368,7 +3371,7 @@ def column_step(inputs, *, dt, itimestep=0, stepcu=1, f_qc=True, f_qi=True,
         LEVEL_OUTPUTS + SURFACE_OUTPUTS + ("cu_act_flag",)) + tuple(workspace) + (
         np.float32(dt), np.int32(itimestep), np.int32(stepcu), np.int32(nz), np.int32(ncol),
         np.int32(f_qc), np.int32(f_qi), np.int32(0))
-    launch = _kernel()
+    launch = _kernel(tuple(corrections))
     grid, block = ((ncol + 31) // 32,), (32,)
     if width == 1:
         launch(grid, block, args)
@@ -3457,14 +3460,28 @@ def bind_native_pools(provider, call):
 
 
 def run_slot(call):
-    """driver_convection; mpas_atmphys_driver_convection.F:405-478,555-578."""
+    """driver_convection; mpas_atmphys_driver_convection.F:405-478,555-578.
+
+    Correct mode (WB6, convection_water): the vapour supply goes in on the scheme's own moist layer mass, and its water
+    comes back per unit of dry air; TK1 (tiedtke_budget) closes the scheme's own water and heat."""
+    from .convection_water import FINDING, per_dry_air, supply_per_moist_air
+    from .tiedtke_budget import FINDING as BUDGET
     inputs, outputs = convection_from_MPAS(call.pools)
     p = call.pools
+    corrections = tuple(getattr(call, "corrections", ()) or ())
+    if FINDING in corrections:
+        for name in ("qvften", "qvpblten"):                 # copies: the pools keep MPAS's own words
+            inputs[name] = inputs[name].copy()
+            supply_per_moist_air(corrections, inputs[name], inputs["qv3d"])
     outputs = column_step(inputs, dt=p["dt_dyn"],
                           itimestep=0 if p["config_do_restart"] or call.itimestep > 1 else 1,
                           stepcu=p["n_cu"], f_qc=p["f_qc"], f_qi=p["f_qi"],
-                          outputs=outputs, row_width=p.get("row_width"))
+                          outputs=outputs, row_width=p.get("row_width"),
+                          corrections=(BUDGET,) if BUDGET in corrections else ())
     convection_to_MPAS(outputs, p)
+    nz, cells = inputs["qv3d"].shape
+    per_dry_air(call, p["tend_physics"], inputs["qv3d"], cells, nz,
+                new_dry_share_dt=float(np.float32(p["dt_dyn"]) * np.float32(p["n_cu"])))
     return outputs
 
 

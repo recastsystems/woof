@@ -469,11 +469,13 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
     ) -> Dict[str, cp.ndarray]:
         """The TEMPO reverse of a step, its card need measured for a tape arena that waits for it (pool_peak)."""
         if not self.arena_waits_for_reverse_step:
-            return self._phase2_ad_step_run(mid_snap, xbar, a_rate)
-        with PoolPeak() as pk:
             out = self._phase2_ad_step_run(mid_snap, xbar, a_rate)
-        note_physics_reverse(self, pk.delta)
-        return out
+        else:
+            with PoolPeak() as pk:
+                out = self._phase2_ad_step_run(mid_snap, xbar, a_rate)
+            note_physics_reverse(self, pk.delta)
+        guard = getattr(self, "step_guard", None)              # single columns that run away here (column_guard.StepGuard)
+        return out if guard is None else guard(self, xbar, out)
 
     def _phase2_ad_step_run(
         self,

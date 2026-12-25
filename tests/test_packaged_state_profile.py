@@ -1,7 +1,6 @@
-"""An operational RRFS start reads all pressure-level condensates; its boundary profile does not grow.
+"""An operational RRFS run reads all pressure-level condensates; the vapour-only profile REFS members borrow from stays.
 
-Breakage: silently reusing the pressure-only profile initializes a clear model,
-while modifying that shared profile expands every WOOF-ArWen boundary decode and fetch.
+Breakage: silently reusing the pressure-only profile initializes a clear model with clear edges.
 """
 import json
 from woof.source_authorities import packaged_authorities
@@ -22,7 +21,8 @@ def test_state_fields_are_the_start_default_and_match_the_published_index_names(
               'SNMR': ('snow_mixing_ratio',25),
               'GRLE': ('graupel_or_hail_mixing_ratio',32)}
     assert initial_state_profile('rrfs') == 'rrfs-prslev-2dfld-state-grib2-v1'
-    original = mapped_record_levels('rrfs')
+    original = mapped_record_levels('rrfs', profile='rrfs-prslev-2dfld-grib2-v1')
+    assert mapped_record_levels('rrfs') == mapped_record_levels('rrfs', profile=initial_state_profile('rrfs'))
     selected = mapped_record_levels('rrfs', profile=initial_state_profile('rrfs'))
     for idx_name,(name,param) in fields.items():
         assert name not in before['fields']

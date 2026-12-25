@@ -45,6 +45,17 @@ def test_the_alias_table_is_the_registry_s_own():
         assert new in physics_registry()["templates"]
 
 
+def test_no_suite_name_grades_itself():
+    """Nine names ended in ``-implemented-unverified-v1``, the default below 1 km among them, so a new user's setup, its
+    file and every plan called their own forecast unverified. How far a suite is checked is its ``maturity``."""
+    names = physics_registry()["templates"]
+    assert [name for name in names if "unverified" in name or "validated" in name or "expert" in name] == []
+    aliased = {old for old in TEMPLATE_ID_ALIASES if old.endswith("-implemented-unverified-v1")}
+    assert len(aliased) == 9
+    for old in aliased:
+        assert TEMPLATE_ID_ALIASES[old] == old.replace("-implemented-unverified", "")
+
+
 # ---------------------------------------------------------------------------
 # HRRR preparation: tools.prepare_hrrr_wrf
 # ---------------------------------------------------------------------------

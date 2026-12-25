@@ -558,8 +558,7 @@ def test_externalized_assets_match_the_fetch_contract() -> None:
         root_excludes = [rule for rule in rules if rule.startswith("exclude ")]
         assert root_excludes == [
             # The announcement draft: swept in by `recursive-include docs/public
-            # *.md`, and it carries the project's own attribution text, which the
-            # packet's attribution gate refuses in a public asset (2.9.2 cut).
+            # *.md`; a draft is not documentation and a PyPI asset is permanent.
             "exclude docs/public/ANNOUNCEMENT-DRAFT.md",
         ], (
             "the root MANIFEST.in's `exclude` lines drifted.  Size- and "
@@ -571,15 +570,12 @@ def test_externalized_assets_match_the_fetch_contract() -> None:
             line.strip() for line in
             (REPO_ROOT / "RELEASE-EXCLUDE.txt").read_text(
                 encoding="utf-8").splitlines()}
-        # The one page the public tree keeps and the source archive does not
-        # ship, with its reason: the repository is where a draft is worked on
-        # (the claim-backing gate and the resolved-scale receipt read it
-        # there); a PyPI asset is permanent, and the packet's attribution gate
-        # refuses the project's own attribution text in one (2.9.2 cut).
-        sdist_only = {"docs/public/ANNOUNCEMENT-DRAFT.md"}
+        # Since 3.0.20 no page is left out of the source archive and kept on
+        # the public repository: the announcement draft, the last one, was
+        # readable there at v3.0.19, and RELEASE-EXCLUDE.txt now drops it too.
         for rule in root_excludes:
             path = rule.split(None, 1)[1].strip()
-            assert path in release_exclude or path in sdist_only, (
+            assert path in release_exclude, (
                 f"root MANIFEST.in excludes {path} from the sdist but "
                 "RELEASE-EXCLUDE.txt keeps it in the public tree, so the two "
                 "release surfaces disagree about whether it ships")
@@ -590,10 +586,11 @@ def test_externalized_assets_match_the_fetch_contract() -> None:
     #     fragment of it in woof's own sdist is worse than either whole
     #     answer: `woof_data/__init__.py` with none of its data is a
     #     package that says where the tables are and has none.
-    #   woof/libexec/bridges -- the staged Rust binaries, which are wheel
-    #     payload.  Measured on the 2.5.0 Linux shakeout: an sdist built
-    #     after staging swept the staged native ELF executables in -- the
-    #     18 declared at that commit -- for +19.67 MB.
+    #   recast-woof-rda        -- the companion that holds the prebuilt Rust
+    #     programs.  Measured on the 2.5.0 Linux shakeout, when they were
+    #     staged inside woof: an sdist built after staging swept 18 ELF
+    #     executables in for +19.67 MB.  A checkout that staged them then
+    #     still has woof/libexec/bridges, so that stays pruned too.
     #   tilestream/skeptic -- one-shot fault-injection/remote mutation
     #     helpers. The public/Build68 package did not carry these scripts.
     #     (The six skeptic_*.py MODULES beside tilestream's code are the
@@ -605,7 +602,7 @@ def test_externalized_assets_match_the_fetch_contract() -> None:
         "prune recast-woof-data", "prune gpuwm-kernels", "prune gpuwm-kernels-startup",
         # (1.2.3) the WOOF-RDA distribution's folder, for recast-woof-data's reason
         "prune recast-woof-rda",
-        "prune woof/libexec/bridges", "prune tilestream/skeptic",
+        "prune recast-woof-rda", "prune woof/libexec/bridges", "prune tilestream/skeptic",
         # The suite and its data stay in the repository (3.0.0 SIZE-01 for
         # the oracle fixtures; tests without their conftest, 3.0.8).
         "prune tests"}, (
@@ -729,28 +726,11 @@ def test_the_renderer_asset_tree_is_delivered_by_a_declared_mechanism(
 #: Patterns whose directory is BUILT, not authored, so an empty match in a
 #: source checkout is the correct state rather than drift.
 #:
-#: Exactly one entry, and it is not a loophole: the prebuilt Rust a platform
-#: wheel carries is staged into ``woof/libexec/bridges`` by
-#: ``tools/stage_wheel_bridges.py`` between ``cargo build`` and
-#: ``python -m build``, and the directory is gitignored.  A checkout that has
-#: not been through that step legitimately has nothing there -- which is also
-#: the state that produces the ``py3-none-any`` fallback wheel.
-#:
-#: The exemption is only for EMPTINESS.  When the directory does exist it must
-#: carry files, so a half-staged or hand-emptied tree still fails here; that a
-#: staged tree really produces a wheel carrying all eleven artifacts is proved
-#: separately, by ``tests/test_wheel_bridge_staging.py``.
-#:
-#: The release cut does NOT stage it.  It publishes the sdist and the single
-#: universal ``py3-none-any`` wheel this project has shipped 37 versions of,
-#: and proves that wheel carries NO staged artifacts; the prebuilt Rust
-#: reaches users as the per-platform release-asset bundles ``woof setup``
-#: stages.  So this pattern matching nothing in CI is the normal state, not a
-#: half-built release.
-_STAGED_AT_RELEASE: set[tuple[str, str]] = {("woof", "libexec/bridges/*"),
-                                            # the hex helpers, staged by the assembly's stage_hex_helpers.py
-                                            # for a platform or ops wheel; a PyPI wheel fetches them on use
-                                            ("woof.hex", "libexec/*")}
+#: None in woof since its prebuilt Rust programs moved to ``recast-woof-rda``
+#: (tests/test_native_package.py reads that package's own declaration).
+#: (WOOF) woof.hex: the hex helpers, staged by the assembly's stage_hex_helpers.py for an ops wheel; a PyPI wheel
+#: fetches them on first use.
+_STAGED_AT_RELEASE: set[tuple[str, str]] = {("woof.hex", "libexec/*")}
 
 
 def test_no_package_data_pattern_is_dead(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1434,6 +1414,30 @@ def test_verify_oracle_paths_resolve_to_the_checkout_here() -> None:
     for tree in data_assets.VERIFY_ORACLE_TREES:
         assert data_assets.verify_oracle_path(tree) == PACKAGE_ROOT / "data" / tree
         assert data_assets.data_path(tree) == PACKAGE_ROOT / "data" / tree
+
+
+def test_an_install_reads_each_oracle_from_the_wheel_that_ships_it(monkeypatch) -> None:
+    """A tree this wheel ships is read here, a companion's tree there.
+
+    3.0.20 moved nine trees back from gpuwm-kernels.  An install that still
+    looked for them in the companion would miss the prebuilt MYNN images and
+    fail `woof verify` on files it holds.
+    """
+
+    _require_source_tree()
+    from woof import data_assets
+
+    monkeypatch.setattr(data_assets, "_running_from_checkout", lambda: False)
+    for tree in ("mynn480/images", "mynn471/images", "mynn/oracle", "keps/oracle", "mrf/oracle",
+                 "gfs_pbl/oracle", "gbmpbl/oracle", "pxlsm/oracle"):
+        assert tree not in data_assets.VERIFY_ORACLE_TREES
+        assert data_assets.verify_oracle_path(tree) == PACKAGE_ROOT / "data" / tree
+        with pytest.raises(data_assets.CompanionDataMissing) as caught:
+            data_assets.require_verify_oracle(PACKAGE_ROOT / "data" / tree / "absent")
+        assert "--no-deps recast-woof" in str(caught.value) and "gpuwm-kernels" not in str(caught.value)
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "gpuwm-kernels"))
+    kept = data_assets.verify_oracle_path("noah/oracle")
+    assert kept.parts[-4:] == ("gpuwm_kernels", "verify_oracles", "noah", "oracle")
 
 
 def test_a_missing_verify_oracle_is_refused_plainly(tmp_path) -> None:

@@ -945,6 +945,66 @@ def test_setup_transaction():
         fab_fail.shutdown()
 
 
+def test_a_pair_that_falls_back_to_host_memory_says_so(monkeypatch, capsys):
+    """0.7.13 with CuPy 14.3.0: P2P was asked for, its check failed on every pair, the halos went through host memory
+    and the run's own output said nothing."""
+    from woof.hex import turbo_controls
+    monkeypatch.setenv("GPUWM_FWD_SPEED", "1")
+    u0, u1 = "gpu-00000000-0000-0000-0000-000000000000", "gpu-11111111-1111-1111-1111-111111111111"
+
+    def lines(pix=True, canary=True, fail=None):
+        monkeypatch.setattr(turbo_controls, "_NOT_TAKEN", {})
+        fabric = _SimulatedGpuFabric(async_delay_range=(0.0, 0.0))
+        socks = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        nonce = os.urandom(16).hex()
+
+        def rank(me, peer, uuids):
+            cfg = {"enabled": True, "protocol_version": 1, "run_nonce": nonce, "rank": me, "own_uuid": uuids[0],
+                   "peer_uuids": {peer: uuids[1]}, "pix_peers": [peer] if pix else [],
+                   "peer_reasons": {} if pix else {peer: "topology-not-pix:NODE"}, "run_canary": canary}
+            adapter = _FakeIpcAdapter(fabric, me, list(uuids), fail_on=fail)
+            manager = p2p_mod.P2PManager(rank=me, device=0, neighbours=[peer], p2p_config=cfg, adapter=adapter,
+                                         memfd_factory=_memfd)
+            stage, receive = _FakeStream(fabric), _FakeStream(fabric)
+            manager.negotiate_hello({peer: socks[me]}, stage_streams={peer: stage}, recv_stream_fn=lambda _: receive)
+            for schema in ("A", "B"):
+                manager.prepare_schema_routes({peer: socks[me]}, schema, 1, b"a" * 16, {peer: 4096}, {peer: 4096})
+            manager.collective_close({peer: socks[me]}, 1, b"c" * 16, drain_fn=lambda _t: None)
+
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                for job in [pool.submit(rank, 0, 1, (u0, u1)), pool.submit(rank, 1, 0, (u1, u0))]:
+                    job.result()
+        finally:
+            for sock in socks:
+                sock.close()
+            fabric.shutdown()
+        return capsys.readouterr().err.splitlines()
+
+    assert lines() == []
+    broken = {"ipc_open_mem_handle": OverflowError("value too large to convert to char")}
+    for case, why in ((dict(fail=broken), "value too large to convert to char"),
+                      (dict(fail=broken, canary=False), "value too large to convert to char"),
+                      (dict(pix=False), "topology-not-pix:NODE")):
+        said = lines(**case)
+        assert len(said) == 1, said
+        assert said[0].startswith("fast mode: card-to-card halos between ranks 0 and 1 (WOOF_HEX_P2P_HALO=1) not taken: ")
+        assert why in said[0] and said[0].endswith("; these halos go through host memory"), said
+
+
+def test_the_switch_says_when_nccl_carries_the_halos(monkeypatch, capsys):
+    from woof.hex import numerics, turbo_controls
+    monkeypatch.setattr(numerics, "_mode", "fast")       # the suite itself runs strict
+    monkeypatch.setattr(turbo_controls, "_NOT_TAKEN", {})
+    monkeypatch.setenv("GPUWM_FWD_SPEED", "1")
+    monkeypatch.delenv("WOOF_HEX_P2P_HALO", raising=False)
+    turbo_controls.p2p_halo_passed_over("NCCL")
+    assert capsys.readouterr().err == ""
+    monkeypatch.setenv("WOOF_HEX_P2P_HALO", "1")
+    turbo_controls.p2p_halo_passed_over("NCCL")
+    assert "not taken: the halos go through NCCL" in capsys.readouterr().err
+
+
 # ===========================================================================
 # 3. Nonblocking all-peer wire protocol over real Unix socketpairs + SCM_RIGHTS
 # ===========================================================================

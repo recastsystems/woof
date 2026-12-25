@@ -108,3 +108,25 @@ def test_a_nest_inside_its_parent_adds_no_second_terrain_job(monkeypatch, tmp_pa
         "terrain", NS(source_id="usgs-3dep-13as")))
     labels = [job.label for job in prefetch._highres_jobs(tmp_path / "c.toml")]
     assert labels == ["d03 terrain (usgs-3dep-13as)"]
+
+
+def test_a_door_run_as_a_command_reports_what_it_put_on_disk(tmp_path):
+    """The geography, tables and aerosol doors were reported as 0.0 MB, and the prefetch as 0.00 GB."""
+    import sys
+
+    root = tmp_path / "geog"
+    (root / "old").mkdir(parents=True)
+    (root / "old" / "kept.bin").write_bytes(b"x" * 1000)
+    (root / "grown.bin").write_bytes(b"x" * 100)
+    inner = tmp_path / "geog" / "other-job"
+    inner.mkdir()
+    door = ("import pathlib, sys; r = pathlib.Path(sys.argv[1]); "
+            "(r / 'new.bin').write_bytes(b'y' * 1_500_000); "
+            "(r / 'grown.bin').write_bytes(b'y' * 400); "
+            "(r / 'other-job' / 'theirs.bin').write_bytes(b'z' * 999)")
+    job = prefetch._command_job("geography", [sys.executable, "-c", door, str(root)],
+                                roots=[root], skip=[inner])
+    done = prefetch.run_jobs([job], progress=lambda line: None)[0]
+    assert done.error is None
+    assert done.bytes == 1_500_000 + 300            # the new file and what the other grew by
+    assert "1.5 MB downloaded" in done.line() and "2 file(s) new or grown" in done.detail

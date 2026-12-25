@@ -1,0 +1,60 @@
+{
+ "schema": "gpuwm-source-real-byte-headers-v1",
+ "source_id": "icon-eu",
+ "cycle": "2026122012",
+ "publisher": "Deutscher Wetterdienst open data (opendata.dwd.de), v1 tree",
+ "licence": "CC BY 4.0",
+ "attribution": "Source: Deutscher Wetterdienst",
+ "what": "GRIB2 Sections 0 through 6, verbatim, of real v1 objects of the 2026-12-20 12 UTC ICON-EU run (native grid 62), with each object's v1 key and the local name the route writes it under. Section 7 (the packed values) is not included.",
+ "objects": [
+  {
+   "key": "p/TQC/r/2026-12-20T12:00/s/PT003H00M.grib2",
+   "object": "icon-eu_europe_icosahedral_single-level_2026122012_003_TQC.grib2",
+   "message_bytes": 454910,
+   "object_sha256": "9fa53c0713a3ff4268202bac4d5fd6cf7a61f8dd805ea49b49fbea70dc7c8608",
+   "header_base64": "R1JJQv//AAIAAAAAAAbw/gAAABUBAE4A/xMBAQfqDBQMAAAAAQAAABsC/gAH6gwUDicPAAAAAAAAAAAAAAAAAQAAACMDAAALumAAAABlBgAAPgGDLBUH+8c+s4QTmJAJTSxgAAAAIgQAAAAAAUUCAAIAAAAAAAAAtAEAAAAAAP///////wAAABkFAAu6YAAqAAAAAIAOAAAQAA4gAIAAAAAGBv8="
+  },
+  {
+   "key": "p/TQI/r/2026-12-20T12:00/s/PT003H00M.grib2",
+   "object": "icon-eu_europe_icosahedral_single-level_2026122012_003_TQI.grib2",
+   "message_bytes": 595318,
+   "object_sha256": "fff055fc4251565ccbb5eaaaadfee4108f844800527d7ca1b70c8acfec075021",
+   "header_base64": "R1JJQv//AAIAAAAAAAkVdgAAABUBAE4A/xMBAQfqDBQMAAAAAQAAABsC/gAH6gwUDicPAAAAAAAAAAAAAAAAAQAAACMDAAALumAAAABlBgAAPgGDLBUH+8c+s4QTmJAJTSxgAAAAIgQAAAAAAUYCAAIAAAAAAAAAtAEAAAAAAP///////wAAABkFAAu6YAAqIzYh9YARAAAQAA4gAIAAAAAGBv8="
+  },
+  {
+   "key": "p/TQR/r/2026-12-20T12:00/s/PT003H00M.grib2",
+   "object": "icon-eu_europe_icosahedral_single-level_2026122012_003_TQR.grib2",
+   "message_bytes": 180402,
+   "object_sha256": "66bb2f8ee1f9d30c825c946f2d55cb1f4ed6419bb61e3c3f668cdb9ffeba713c",
+   "header_base64": "R1JJQv//AAIAAAAAAALAsgAAABUBAE4A/xMBAQfqDBQMAAAAAQAAABsC/gAH6gwUDicPAAAAAAAAAAAAAAAAAQAAACMDAAALumAAAABlBgAAPgGDLBUH+8c+s4QTmJAJTSxgAAAAIgQAAAAAAS0CAAIAAAAAAAAAtAEAAAAAAP///////wAAABkFAAu6YAAqJLu6GIAPAAAQAA4gAIAAAAAGBv8="
+  },
+  {
+   "key": "p/TQS/r/2026-12-20T12:00/s/PT003H00M.grib2",
+   "object": "icon-eu_europe_icosahedral_single-level_2026122012_003_TQS.grib2",
+   "message_bytes": 363329,
+   "object_sha256": "8a37f4c97f1b06531eb15e43d49f4cb6f54cd191aad78a5b8132ef04953bbc11",
+   "header_base64": "R1JJQv//AAIAAAAAAAWLQQAAABUBAE4A/xMBAQfqDBQMAAAAAQAAABsC/gAH6gwUDicPAAAAAAAAAAAAAAAAAQAAACMDAAALumAAAABlBgAAPgGDLBUH+8c+s4QTmJAJTSxgAAAAIgQAAAAAAS4CAAIAAAAAAAAAtAEAAAAAAP///////wAAABkFAAu6YAAqAAAAAIAMAAAQAA4gAIAAAAAGBv8="
+  },
+  {
+   "key": "p/CLCL/r/2026-12-20T12:00/s/PT003H00M.grib2",
+   "object": "icon-eu_europe_icosahedral_single-level_2026122012_003_CLCL.grib2",
+   "message_bytes": 992347,
+   "object_sha256": "e52aaf7bab58ad695234665924ab3ac0697c9dc44af9b87ee7535558b95d014b",
+   "header_base64": "R1JJQv//AAIAAAAAAA8kWwAAABUBAE4A/xMBAQfqDBQMAAAAAQAAABsC/gAH6gwUDicOAAAAAAAAAAAAAAAAAQAAACMDAAALumAAAABlBgAAPgGDLBUH+8c+s4QTmJAJTSxgAAAAIgQAAAAABhYCAAIAAAAAAAAAtGQAAAE4gAEAAAAAAAAAABkFAAu6YAAqAAAAAIAJAAAQAA4gAIAAAAAGBv8="
+  },
+  {
+   "key": "p/CLCM/r/2026-12-20T12:00/s/PT003H00M.grib2",
+   "object": "icon-eu_europe_icosahedral_single-level_2026122012_003_CLCM.grib2",
+   "message_bytes": 753819,
+   "object_sha256": "31065d4647b25324a912c29dfc872d9d17a6284979d5a4a4217ffaa302fe5975",
+   "header_base64": "R1JJQv//AAIAAAAAAAuAmwAAABUBAE4A/xMBAQfqDBQMAAAAAQAAABsC/gAH6gwUDicOAAAAAAAAAAAAAAAAAQAAACMDAAALumAAAABlBgAAPgGDLBUH+8c+s4QTmJAJTSxgAAAAIgQAAAAABhYCAAIAAAAAAAAAtGQAAACcQGQAAAE4gAAAABkFAAu6YAAqAAAAAIAJAAAQAA4gAIAAAAAGBv8="
+  },
+  {
+   "key": "p/CLCH/r/2026-12-20T12:00/s/PT003H00M.grib2",
+   "object": "icon-eu_europe_icosahedral_single-level_2026122012_003_CLCH.grib2",
+   "message_bytes": 592380,
+   "object_sha256": "dbe60d18c6d910b8a2e4f0c21f34d64a5fa655d45b657ec1067f9b95946eb99d",
+   "header_base64": "R1JJQv//AAIAAAAAAAkJ/AAAABUBAE4A/xMBAQfqDBQMAAAAAQAAABsC/gAH6gwUDicOAAAAAAAAAAAAAAAAAQAAACMDAAALumAAAABlBgAAPgGDLBUH+8c+s4QTmJAJTSxgAAAAIgQAAAAABhYCAAIAAAAAAAAAtGQAAAAAAGQAAACcQAAAABkFAAu6YAAqAAAAAIAJAAAQAA4gAIAAAAAGBv8="
+  }
+ ]
+}

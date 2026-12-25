@@ -11,14 +11,17 @@ vorticity on the corner column, integrated over the model layers lying
 ENTIRELY inside the band (bottom AGL >= band bottom, top AGL <= band top),
 a column whose 8-point-average w is non-positive anywhere in the band
 contributing nothing that step; then WRF's 9-point smoother and a running
-maximum.  0-2 and 0-3 km are exactly HRRR's bands; 0-1 km is RRFS's and is
+maximum, of the cyclonic sense of each cell's hemisphere as UP_HELI_MAX
+(:func:`woof.core.uh_diag.own_hemisphere`).  0-2 and 0-3 km are exactly HRRR's bands; 0-1 km is RRFS's and is
 the same operator with a 1000 m top.
 
 Window: like UP_HELI_MAX, each value is the maximum since the previous
 history write (the history writer resets them in
 :func:`woof.core.uh_diag.reset_up_heli_max`), so an hourly history holds
 HRRR's hourly-maximum UH.  The sample is the completed step's state, the
-same instant ``update_up_heli_max`` folds.
+same instant ``update_up_heli_max`` folds.  Under ``gsd_diagnostics = 1`` it
+is the fork's own window instead (``reset_interval1``, an hour by default), so
+that the four layers of one frame cover one stretch of time.
 
 Cost: one vorticity pass over the lowest levels only (those that can reach
 3 km AGL, found once from the first state with a 1500 m margin), three
@@ -26,8 +29,8 @@ column passes and three smoother folds per step, all on the device, no
 host synchronisation after the first step.
 
 Under ``gsd_diagnostics = 1`` the fork already keeps UP_HELI_MAX02/03 (on its
-own reset cadence), so this package adds only the 0-1 km band and never
-touches the fork's slots.
+own reset cadence), so this package adds only the 0-1 km band, on that same
+cadence, and never touches the fork's slots.
 
 DIAGNOSTIC ONLY: reads model state, writes only its own scratch slots; with
 ``uh_layers = 0`` nothing is allocated, launched or written.
@@ -149,6 +152,11 @@ def update(state, cfg) -> None:
     rdx = np.float32(1.0) / np.float32(cfg.dx)
     rdy = np.float32(1.0) / np.float32(cfg.dy)
     bands = [band for band in BANDS if f"up_heli_max{band[0]}" in slots]
+    from woof.core.gsd_diagnostics import interval_opens
+    if interval_opens(state, cfg):
+        # Before this step's sample, which belongs to the new window.
+        for slot in slots:
+            state.existing_scratch(slot)[...] = 0.0
 
     if isinstance(state.u, np.ndarray):
         from woof.core.uh_diag import (
@@ -161,10 +169,11 @@ def update(state, cfg) -> None:
                 _to_host(state.fnm), _to_host(state.fnp),
                 state.cf1, state.cf2, state.cf3, rdx, rdy,
                 bottom_m=bottom, top_m=top)
-            apply_uh_smoother_max_np(uh, use, state.existing_scratch(f"up_heli_max{suffix}"))
+            apply_uh_smoother_max_np(uh, use, state.existing_scratch(f"up_heli_max{suffix}"), state.f)
         return
 
     from woof.core.kernels import get_kernel
+    from woof.core.uh_diag import _sense
 
     levels = _levels(state, cfg)
     n = ny * nx
@@ -191,14 +200,23 @@ def update(state, cfg) -> None:
             (state.w, state.php, state.phb, phb3d, state.ht, rv,
              column, use, f(bottom), f(top), i(levels), i(ny), i(nx)))
         target = state.existing_scratch(f"up_heli_max{suffix}")
-        smooth(grid, block, (column, use, target, i(ny), i(nx)))
+        smooth(grid, block, (column, use, target, *_sense(state.f, column), i(ny), i(nx)))
         # WRF's boundary copies (:7541-7557), as for UP_HELI_MAX.
         target[:, 0] = target[:, 1]
         target[0, :] = target[1, :]
 
 
 def reset(state) -> None:
-    """Zero this package's maxima after their history frame is written."""
+    """Zero this package's maxima after their history frame is written.
+
+    Under ``gsd_diagnostics = 1`` they run on with the fork's (:func:`update`).
+    THE BREAKAGE THIS PREVENTS (science check, 23 Dec 2026): with frames every
+    15 minutes the 0-1 km map held the last quarter hour and the 0-2, 0-3 and
+    2-5 km maps beside it up to an hour.
+    """
+    existing = getattr(state, "existing_scratch", None)
+    if existing is not None and existing("gsd_step_count") is not None:
+        return
     from woof.core.uh_diag import _zero_domain_slot
     for slot in owned_slots(state):
         _zero_domain_slot(state, slot)

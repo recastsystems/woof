@@ -25,6 +25,10 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 ndarray = "0.17"
 netcrust = { path = "../../vendor/netcrust" }
 rayon = "1"
+rustwx-calc = { path = "../rustwx-calc" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 wx-core = { path = "../../vendor/wx-core", version = "0.3.10", default-features = false }
+
+[dev-dependencies]
+netcdf-writer = { path = "../netcdf-writer" }

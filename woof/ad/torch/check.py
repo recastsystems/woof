@@ -14,7 +14,8 @@ parity  ``x.grad`` after ``loss.backward()`` through the front equals the native
         adjoint's gradient (``woof.ad.regional.Adjoint``) for the same seeds,
         byte for byte, recorded whole and through the checkpoint schedule.
 linear  The backward pass is linear in its seeds: B(a w1 + b w2) against
-        a B(w1) + b B(w2), relative to their size (float64 rounding only).
+        a B(w1) + b B(w2), relative to their size (the adjoint's own rounding only: 1e-12 in float64, 1e-4 in
+        float32).
 G4      Two backward passes give the same bytes; a zero seed gives exactly zero.
 G3      Finite differences of the engine in the separate process against the
         directional derivative <x.grad, dx> from the front, at 9 fixed sizes
@@ -307,7 +308,8 @@ def check(case: str = "storm32-radstep", steps=(1, 6), *, slots: int = 3, refere
         gmix, _ = front_grad(n, {f: a * w1[f] + b * w2[f] for f in fields})
         lhs, rhs = flat(gmix), a * flat(gf) + b * flat(gw2)
         rel = float(np.linalg.norm(lhs - rhs) / max(np.linalg.norm(rhs), 1e-300))
-        win["linear"] = {"relative": rel, "tolerance": 1e-12, "holds": bool(rel <= 1e-12)}
+        tol = 1e-12 if session.gradient_precision() == "f64" else 1e-4      # the adjoint's own rounding
+        win["linear"] = {"relative": rel, "tolerance": tol, "holds": bool(rel <= tol)}
         log(f"  G4 repeat {win['g4']['repeat']['bytes_differing']} B, zero seed "
             f"{win['g4']['zero_seed']['nonzero_words']} nonzero words; linear {rel:.2e}")
         win["front"] = front_extras(model, n, w1, fd_fields=("thp",), log=log)
@@ -328,12 +330,16 @@ def check(case: str = "storm32-radstep", steps=(1, 6), *, slots: int = 3, refere
             rows = fd["rows"]
             derivative = float(sum(np.sum(gd[f] * dx[f]) for f in fields))
             floor = float(8.0 * np.finfo(np.float32).eps * fd["weighted_terms_l2"])
+            switches = [{"plus": r["switches_plus"], "minus": r["switches_minus"]} for r in rows]
             res = G.taylor_test(fd["J0"], [r["J_plus"] for r in rows], [r["J_minus"] for r in rows],
-                                list(RG.SIZES), derivative, floor=floor,
-                                switches=[{"plus": r["switches_plus"], "minus": r["switches_minus"]} for r in rows],
+                                list(RG.SIZES), derivative, floor=floor, switches=switches,
                                 plus_derivatives=[r["lin_plus"] / r["size"] for r in rows],
                                 central_derivatives=[(r["lin_plus"] - r["lin_minus"]) / (2 * r["size"])
                                                      for r in rows])
+            # The rule of `woof adjoint-test`. Breakage it prevents: over 6 steps of storm32-radstep the 6th-order
+            # filter's limiter decides otherwise on 83,000 faces and more at every size, and the two doors gave the
+            # same gradient, byte for byte, "not-judgeable" there and "fail" here.
+            res = RG._limiter_kink(res, switches)
             g3[dname] = {**res.as_dict(), "perturbed": list(pert), "measured": list(meas), "pattern": pattern,
                          "scoped_out": RG._scoped_out(n, pattern, cfg),
                          "reference": {k: fd[k] for k in ("woof", "gpuwm_file", "adjoint_imported", "record")}}

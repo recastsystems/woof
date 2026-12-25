@@ -517,14 +517,33 @@ pub fn derivation_shape_operand(operation: &Node) -> Option<(&'static str, bool)
     }
 }
 
-/// `gpuwm.ingest.real._surface_relative_humidity` — ungrib's 2 m RH from
-/// dewpoint (WPS `rrpr.F:compute_rh_dewpt`), deliberately unclipped.
+/// Whether this process was asked for the reference's own arithmetic
+/// (`gpuwm.wrf_exact.ENABLED`).
+pub(crate) fn wrf_exact() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("GPUWM_WRF_EXACT").is_ok_and(|value| value == "1"))
+}
+
+/// `gpuwm.ingest.real._surface_relative_humidity`: 2 m RH from dewpoint on
+/// the curve `saturation_mixing_ratio` reads it back with, deliberately
+/// unclipped.  `GPUWM_WRF_EXACT=1` keeps ungrib's constant-latent-heat
+/// form (WPS `rrpr.F:compute_rh_dewpt`).
 pub fn surface_relative_humidity(dewpoint: &[f64], temperature: &[f64]) -> Vec<f64> {
+    surface_relative_humidity_form(dewpoint, temperature, wrf_exact())
+}
+
+fn surface_relative_humidity_form(dewpoint: &[f64], temperature: &[f64], exact: bool) -> Vec<f64> {
     let xlv_over_rv = 2.5e6 / 461.5;
     dewpoint
         .iter()
         .zip(temperature.iter())
-        .map(|(d, t)| 100.0 * libm::exp(xlv_over_rv * (1.0 / t - 1.0 / d)))
+        .map(|(d, t)| {
+            100.0 * if exact {
+                libm::exp(xlv_over_rv * (1.0 / t - 1.0 / d))
+            } else {
+                libm::exp(SVP2 * (d - SVPT0) / (d - SVP3) - SVP2 * (t - SVPT0) / (t - SVP3))
+            }
+        })
         .collect()
 }
 
@@ -646,6 +665,46 @@ pub fn surface_pressure_from_sea_level(
         values.push(result);
     }
     Ok(values)
+}
+
+/// `mapped_source._relative_humidity_over_water`: a relative humidity on
+/// its producer's saturation curve (`water`, `gfs_mixed`, `ifs_mixed`) as a
+/// percentage of WRF's (Bolton) saturation over water.
+pub fn relative_humidity_over_water(
+    relative_humidity: &mut [f64],
+    temperature: &[f64],
+    saturation: &str,
+) -> Result<()> {
+    if saturation == "water" {
+        return Ok(());
+    }
+    if !["gfs_mixed", "ifs_mixed"].contains(&saturation) {
+        return Err(mapping_invalid(format!(
+            "unknown relative humidity saturation '{saturation}'"
+        )));
+    }
+    for (rh, &t) in relative_humidity.iter_mut().zip(temperature) {
+        let water = 1000.0 * SVP1 * libm::exp(SVP2 * (t - SVPT0) / (t - SVP3));
+        let ratio = if saturation == "gfs_mixed" {
+            if t < 273.15 {
+                let ice = libm::exp(
+                    9.550426 - 5723.265 / t + 3.53068 * libm::log(t) - 0.00728332 * t,
+                );
+                let liquid = ((t - 253.15) / 20.0).clamp(0.0, 1.0);
+                liquid + (1.0 - liquid) * (ice / water)
+            } else {
+                1.0
+            }
+        } else {
+            let over_water = 611.21 * libm::exp(17.502 * (t - 273.16) / (t - 32.19));
+            let over_ice = 611.21 * libm::exp(22.587 * (t - 273.16) / (t + 0.7));
+            let root = ((t - 250.16) / 23.0).clamp(0.0, 1.0);
+            let liquid = root * root;
+            (liquid * over_water + (1.0 - liquid) * over_ice) / water
+        };
+        *rh *= ratio;
+    }
+    Ok(())
 }
 
 /// `mapped_source._specific_humidity_from_rh`.
@@ -1050,11 +1109,18 @@ pub fn evaluate_derivation(
                 let mut references = humidity.source_references.clone();
                 references.extend(temperature.source_references.iter().cloned());
                 references.extend(pressure.source_references.iter().cloned());
-                (
-                    array::contiguous(&humidity.values).into_owned(),
-                    humidity.axes.clone(),
-                    references,
-                )
+                let mut percent = array::contiguous(&humidity.values).into_owned();
+                if humidity.values.shape() == temperature.values.shape() {
+                    relative_humidity_over_water(
+                        &mut percent,
+                        &array::contiguous(&temperature.values),
+                        operation
+                            .get("saturation")
+                            .and_then(Node::as_str)
+                            .unwrap_or("water"),
+                    )?;
+                }
+                (percent, humidity.axes.clone(), references)
             } else {
                 let Some(dewpoint) = dependency(operation, "dewpoint", available) else {
                     return Ok(None);
@@ -1765,6 +1831,52 @@ mod tests {
         assert!((saturated[0] - 100.0).abs() < 1e-9, "{}", saturated[0]);
         let supersaturated = surface_relative_humidity(&[292.0], &[290.0]);
         assert!(supersaturated[0] > 100.0, "{}", supersaturated[0]);
+    }
+
+    #[test]
+    fn dewpoint_gives_back_its_own_vapour() {
+        // e(Td) on Bolton's curve, whatever the air temperature over it.
+        for (dewpoint, temperature) in [(274.8, 319.3), (278.15, 308.15), (243.15, 253.15), (290.0, 295.0)] {
+            let p = [95_000.0];
+            let vapour = 611.2 * libm::exp(17.67 * (dewpoint - 273.15) / (dewpoint - 29.65));
+            let truth = 0.622 * vapour / (p[0] - 0.378 * vapour);
+            let of = |exact| {
+                let rh = surface_relative_humidity_form(&[dewpoint], &[temperature], exact);
+                specific_humidity_from_rh(&rh, &[temperature], &p)[0] / truth - 1.0
+            };
+            assert!(of(false).abs() < 1e-12, "{}", of(false));
+            // ungrib's form, kept for the byte-exact mode, is off by per cents
+            // in hot dry air.
+            assert!(dewpoint > 275.0 || temperature < 300.0 || of(true) < -0.04, "{}", of(true));
+        }
+    }
+
+    #[test]
+    fn relative_humidity_is_read_on_its_producers_curve() {
+        // ECMWF's open-data file of 2026-12-21 00Z + 6 h carries T, r and q
+        // together (300 hPa, medians): r of the q in the file.
+        let ecmwf = |t: f64| {
+            let root = ((t - 250.16) / 23.0f64).clamp(0.0, 1.0);
+            let water = 611.21 * (17.502 * (t - 273.16) / (t - 32.19)).exp();
+            let ice = 611.21 * (22.587 * (t - 273.16) / (t + 0.7)).exp();
+            root * root * water + (1.0 - root * root) * ice
+        };
+        for t in [213.15, 233.15, 253.15, 263.15, 283.15] {
+            let p = 50_000.0;
+            let e = 0.8 * ecmwf(t);
+            let truth = 0.622 * e / (p - 0.378 * e);
+            let read = |name: &str| {
+                let mut rh = [80.0];
+                relative_humidity_over_water(&mut rh, &[t], name).unwrap();
+                specific_humidity_from_rh(&rh, &[t], &[p])[0] / truth - 1.0
+            };
+            assert!(read("ifs_mixed").abs() < 1e-3, "{t}: {}", read("ifs_mixed"));
+            assert!(read("gfs_mixed").abs() < 0.03, "{t}: {}", read("gfs_mixed"));
+            if t < 254.0 {
+                assert!(read("water") > 0.2, "{t}: {}", read("water"));
+            }
+        }
+        assert!(relative_humidity_over_water(&mut [80.0], &[250.0], "over_ice").is_err());
     }
 
     #[test]

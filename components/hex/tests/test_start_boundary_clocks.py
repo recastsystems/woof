@@ -17,7 +17,8 @@ def request(tmp_path, *flags):
 
 
 def test_start_horizon_does_not_limit_gfs_boundaries(tmp_path):
-    _, v = request(tmp_path, '--source', 'rrfs', '--boundary-cycle', '2026-10-14T00', '--hours', '24')
+    _, v = request(tmp_path, '--source', 'rrfs', '--boundary-source', 'gfs', '--boundary-cycle', '2026-10-14T00',
+                   '--hours', '24')
     assert v['boundary_source']['id'] == 'gfs'
     assert v['boundary_lead_hours'] == 3
     assert v['start_time'] == '2026-10-14_03:00:00'
@@ -32,7 +33,7 @@ def test_start_horizon_does_not_limit_gfs_boundaries(tmp_path):
 
 def test_old_boundary_cycle_is_refused_by_source_and_cycle(tmp_path):
     with pytest.raises(door.RegionalRefusal, match='gfs boundary cycle 2026-09-27T00.*run.s end'):
-        request(tmp_path, '--source', 'rrfs', '--boundary-cycle', '2026-09-27T00')
+        request(tmp_path, '--source', 'rrfs', '--boundary-source', 'gfs', '--boundary-cycle', '2026-09-27T00')
 
 
 def test_coverage_refuses_in_plan_before_any_work(tmp_path):
@@ -42,7 +43,8 @@ def test_coverage_refuses_in_plan_before_any_work(tmp_path):
 
 
 def test_independent_receipt_levels_reach_separate_producer_calls(tmp_path, monkeypatch):
-    args, v = request(tmp_path, '--source', 'rrfs', '--cycle', '2026-10-14T00', '--forecast-arg=--physics-suite=hrrrv5')
+    args, v = request(tmp_path, '--source', 'rrfs', '--boundary-source', 'gfs', '--cycle', '2026-10-14T00',
+                      '--forecast-arg=--physics-suite=hrrrv5')
     for directory, levels, soil in [('met', 46, 9), ('lbc-met', 58, 4)]:
         root = tmp_path / directory
         root.mkdir()
@@ -101,7 +103,7 @@ def test_named_blend_is_row_driven_and_does_not_replace_defaults():
 
 def test_unpublished_gfs_boundary_cycle_is_refused_before_work(tmp_path):
     with pytest.raises(door.RegionalRefusal, match='gfs boundary cycle 2026-10-14T03 is not published'):
-        request(tmp_path, '--source', 'rrfs')
+        request(tmp_path, '--source', 'rrfs', '--boundary-source', 'gfs')
 
 
 def test_country_producer_splits_start_and_older_boundary_cycle(tmp_path):
@@ -125,6 +127,8 @@ def test_producer_cut_reuses_template_without_prepare(tmp_path, monkeypatch):
     monkeypatch.setattr(producer, 'resolve_worker', lambda *a: Path('worker'))
     monkeypatch.setattr(producer, 'resolve_aerosol_table', lambda *a: Path('aerosol'))
     monkeypatch.setattr(producer, '_refuse_cold_land_soil', lambda *a: None)
+    monkeypatch.setattr(producer, '_snow_by_height', lambda *a: {'applied': False})      # no worker runs here, so no start is made
+    monkeypatch.setattr(producer, '_column_cloud', lambda *a: {'applied': False})
     captured = []
     monkeypatch.setattr(producer, 'run_jobs', lambda worker, jobs, logs: captured.extend(jobs) or [])
     template = tmp_path / 'whole-cut.nc'

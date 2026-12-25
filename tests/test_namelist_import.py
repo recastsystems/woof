@@ -5,7 +5,7 @@ an explicit effective copy (both set to 0) and reproduces the committed
 ``configs/real74_4dom.toml`` byte-for-byte modulo the enumerated
 importer-behaviour changes (the rrtmg -v2 token; ``bl_pbl_physics = 11``
 importing natively since the Shin-Hong port).  Its SubstitutionReport
-names mp 55 -> 10 (Morrison) and ra -> RTE+RRTMGP; bl_pbl 11 stopped
+names mp 55 -> 10 (Morrison) and radiation 4 -> WRF RRTMG; bl_pbl 11 stopped
 being a substitution when the scheme was admitted.  Synthetic fixtures
 cover the importer's other rejection rules without needing the bundle.
 All CPU.
@@ -25,7 +25,7 @@ import pytest
 import woof.cli as cli
 from woof.physics_compat import CONSTANT_DOWNWARD_LONGWAVE_ACK
 from woof.experiment import DEFAULT_COLUMN_CHUNK, load_experiment
-from woof.namelist_import import (GF_SCHEME_GENERATION_NOTICE,
+from woof.namelist_import import (GF_SCHEME_GENERATION_NOTICE, NamelistRefusal,
                                    MYNN_MIXSCALARS_DEFAULT_NOTICE,
                                    MYNN_MIXSCALARS_DEFAULT_NOTICE_480,
                                    SubstitutionReport, import_namelists,
@@ -580,7 +580,7 @@ def test_synthetic_import_resolves_and_reports(tmp_path):
     # -v2: the importer emits the current WRF-matching snow-coupling token;
     # configurations carrying the older -v1 token keep the -v1 behavior.
     assert exp.root.run.wrf_rrtmg_compatibility == \
-        "wrf-rrtmg-4-4-to-rte-rrtmgp-v2"
+        "wrf-rrtmg-4-4-legacy-v1"
     # A scalar Fortran namelist assignment changes only the first Registry
     # array element; d02 retains WRF's initialized epssm=0.1 default,
     # written as the "auto" sentinel because the user did not choose it
@@ -595,7 +595,7 @@ def test_synthetic_import_resolves_and_reports(tmp_path):
     assert [dc.run.moist_cq for dc in exp.domains] == [True, True]
     assert toml_text.count('epssm = "auto"') == 1
     assert "epssm = 0.1" not in toml_text
-    assert 'wrf_rrtmg_compatibility = "wrf-rrtmg-4-4-to-rte-rrtmgp-v2"' \
+    assert 'wrf_rrtmg_compatibility = "wrf-rrtmg-4-4-legacy-v1"' \
         in toml_text
     # derived chain: the emitted TOML carries NO child dx/dt keys
     assert exp.dt_exact(2) == Fraction(20)
@@ -614,7 +614,7 @@ def test_synthetic_import_resolves_and_reports(tmp_path):
     assert not any(s.key == "bl_pbl_physics" for s in report.substitutions)
     assert all(dc.run.bl_pbl_physics == 11 for dc in exp.domains)
     assert subs[("ra_lw_physics/ra_sw_physics", 4)] == (
-        "ra_physics", 4, "RTE+RRTMGP")
+        "ra_physics", 4, "WRF legacy RRTMG")
     formatted = report.format()
     for token in ("RRTMG", "RTE+RRTMGP"):
         assert token in formatted, token
@@ -878,7 +878,8 @@ def test_mixed_modern_rrtmg_discloses_the_selected_spectrum_without_changing_opt
         " ra_sw_physics = 4, 4,", f" ra_sw_physics = {pair[1]}, {pair[1]},")
     # The native null-radiation branches keep their existing required physics acknowledgements.
     acknowledgements = (CONSTANT_DOWNWARD_LONGWAVE_ACK,) if pair[0] == 0 else ()
-    text, report = import_namelists(*_pair(tmp_path, inp=inp), acknowledgements=acknowledgements)
+    text, report = import_namelists(*_pair(tmp_path, inp=inp), acknowledgements=acknowledgements,
+                                    rrtmg_variant="rte-rrtmgp")
     output = tmp_path / "mixed-radiation.toml"
     output.write_text(text)
     exp = load_experiment(output)
@@ -1141,9 +1142,9 @@ def test_implicit_switches_come_from_the_shipped_profile_not_the_importer(
     WRF's namelist has no ``moist_cq`` key, so the importer asks the
     shipped physics profiles, as the HRRR root preparer and the domain
     wizard do.  ``top_lid`` IS a namelist key: since 2026-10-12 an omitted
-    one is WRF's Registry default (open top) whatever the profile's
-    certified lid, because that is the run the namelist describes; until
-    then it took the profile's lid.
+    one is WRF's Registry default (open top), because that is the run the
+    namelist describes; until then it took the sealed lid the profiles
+    carried until 3.0.20.
     """
 
     from woof.physics_compat import (
@@ -1164,9 +1165,8 @@ def test_implicit_switches_come_from_the_shipped_profile_not_the_importer(
         acknowledgements=(CONSTANT_DOWNWARD_LONGWAVE_ACK,))
 
     profile = single_domain_runtime_switches(WSM6_PROFILE_ID)
-    assert profile["moist_cq"] is True and profile["top_lid"] is True
+    assert profile["moist_cq"] is True and profile["top_lid"] is False
     assert "moist_cq = true" in toml_text
-    # The profile's rigid lid is not applied to a namelist that omits it.
     assert "top_lid = false" in toml_text
     applied = {entry.key: entry for entry in report.defaults_applied}
     assert "top_lid" not in applied
@@ -1370,7 +1370,7 @@ def test_grell_freitas_imports_natively_per_domain(tmp_path):
     assert exp.root.run.cudt_minutes == 0.0
     dropped = {entry.key: entry for entry in report.dropped}
     assert "cudt[1]" in dropped
-    assert "no cudt cadence" in dropped["cudt[1]"].reason
+    assert "every model step" in dropped["cudt[1]"].reason
     assert "cudt_minutes = 0.0" in toml_text
     assert "ishallow = 1" in toml_text
 
@@ -1390,8 +1390,9 @@ def test_grell_freitas_imports_natively_per_domain(tmp_path):
 def test_grell_freitas_imports_a_single_member_closure(tmp_path, capsys):
     """clos_choice = 10 is a WRF namelist the importer now takes as is.
 
-    It reaches the TOML and the loaded RunConfig unchanged, and the load
-    says the single-member closure is not verified against WRF.  A value
+    It reaches the TOML and the loaded RunConfig unchanged.  Closure 10 is
+    what the 4 to 15 km suite runs with nothing set, so it loads without a
+    warning; any other single member is said to be unverified.  A value
     with no meaning in WRF's closure code is still refused, with the
     run door's own sentence.
     """
@@ -1404,7 +1405,10 @@ def test_grell_freitas_imports_a_single_member_closure(tmp_path, capsys):
     exp = load_experiment(out)
     assert exp.root.run.cu_physics == 3
     assert exp.root.run.clos_choice == 10
-    assert "clos_choice=10 runs Grell-Freitas" in capsys.readouterr().err
+    assert "runs Grell-Freitas on closure member" not in capsys.readouterr().err
+    out.write_text(toml_text.replace("clos_choice = 10", "clos_choice = 7"))
+    assert load_experiment(out).root.run.clos_choice == 7
+    assert "clos_choice=7 runs Grell-Freitas" in capsys.readouterr().err
 
     with pytest.raises(ValueError, match="reads past the end"):
         import_namelists(
@@ -1511,14 +1515,43 @@ def test_omitted_required_surface_and_cumulus_schemes_are_rejected(
 
 @pytest.mark.parametrize(
     "replacement",
-    [" moist_adv_opt = 2, 2,",
-     " moist_adv_opt = 1, 1,\n scalar_adv_opt = 2, 2,"])
+    [" moist_adv_opt = 5, 5,",
+     " moist_adv_opt = 1, 1,\n scalar_adv_opt = 6, 6,"])
 def test_rejects_unimplemented_or_divergent_scalar_advection(
         tmp_path, replacement):
-    """Only WRF's matched PD option is implemented for both scalar classes."""
+    """A value WRF does not have is refused, and the message lists WRF's five."""
     inp = INPUT_TEXT.replace(" moist_adv_opt = 1, 1,", replacement)
-    with pytest.raises(ValueError, match="moist_adv_opt/scalar_adv_opt"):
+    with pytest.raises(ValueError, match="moist_adv_opt/scalar_adv_opt.*4 \\(WENO, positive definite\\)"):
         import_namelists(*_pair(tmp_path, inp=inp))
+
+
+@pytest.mark.parametrize("moist, scalar", [((3, 3), (3, 3)), ((4, 4), (4, 4)), ((1, 1), (4, 4)),
+                                           ((3, 3), (1, 1)), ((4, 4), (4, 1))])
+def test_the_weno_moisture_transports_import(tmp_path, moist, scalar):
+    """WRF's WENO transports (3) and (4, positive definite) of either array import and run."""
+    inp = INPUT_TEXT.replace(" moist_adv_opt = 1, 1,",
+                             f" moist_adv_opt = {moist[0]}, {moist[1]},\n"
+                             f" scalar_adv_opt = {scalar[0]}, {scalar[1]},")
+    text, _ = import_namelists(*_pair(tmp_path, inp=inp))
+    config = tmp_path / "case.toml"
+    config.write_text(text, encoding="utf-8")
+    from woof.experiment import load_experiment
+    runs = [domain.run for domain in load_experiment(config).domains]
+    assert [run.moist_adv_opt for run in runs] == list(moist)
+    assert [run.scalar_adv_opt for run in runs] == list(scalar)
+
+
+def test_the_monotonic_moisture_transport_imports(tmp_path):
+    """WRF's 4 km, 4 km IEVA and boundary-layer LES examples ask for option 2 of both arrays."""
+    inp = INPUT_TEXT.replace(" moist_adv_opt = 1, 1,",
+                             " moist_adv_opt = 2, 1,\n scalar_adv_opt = 2, 2,")
+    text, _ = import_namelists(*_pair(tmp_path, inp=inp))
+    config = tmp_path / "case.toml"
+    config.write_text(text, encoding="utf-8")
+    from woof.experiment import load_experiment
+    runs = [domain.run for domain in load_experiment(config).domains]
+    assert [run.moist_adv_opt for run in runs] == [2, 1]
+    assert [run.scalar_adv_opt for run in runs] == [2, 2]
 
 
 def test_gpuwm_supplied_values_are_recorded(tmp_path):
@@ -1596,7 +1629,7 @@ def test_rejects_implausible_max_dom(tmp_path):
 # ---------------------------------------------------------------------------
 
 def _import_with(tmp_path, extra_dynamics="", extra_physics="",
-                 extra_input="", inp_filter=None):
+                 extra_input="", inp_filter=None, **options):
     """INPUT_TEXT with lines appended inside &dynamics / &physics.
 
     ``inp_filter`` rewrites existing columns first (e.g. turning the
@@ -1614,7 +1647,7 @@ def _import_with(tmp_path, extra_dynamics="", extra_physics="",
                           " mp_physics = 10, 10,\n" + extra_physics)
     if extra_input:
         inp += extra_input
-    return import_namelists(*_pair(tmp_path, inp=inp))
+    return import_namelists(*_pair(tmp_path, inp=inp), **options)
 
 
 def _load(tmp_path, toml_text, name="knob.toml"):
@@ -1632,7 +1665,8 @@ def test_dynamics_runconfig_knobs_reach_the_run_config(tmp_path):
         extra_dynamics=" c_s = 0.18, 0.18,\n diff_6th_thresh = 0.25,\n")
     exp = _load(tmp_path, toml_text)
     assert [dc.run.c_s for dc in exp.domains] == [0.18, 0.18]
-    assert [dc.run.diff_6th_thresh for dc in exp.domains] == [0.25, 0.25]
+    # d02 is not named: the Registry default 0.10, as wrf.exe leaves it.
+    assert [dc.run.diff_6th_thresh for dc in exp.domains] == [0.25, 0.10]
     translated = {(t.section, t.key) for t in report.translated}
     assert ("dynamics", "c_s") in translated
     assert ("dynamics", "diff_6th_thresh") in translated
@@ -1853,7 +1887,8 @@ def test_tke_adv_opt_drops_as_inert(tmp_path):
     # (tests/test_terrain_drag_config.py).
     # CLM lake 0/1 and its WRF defaults are held by test_lake_options.py.
     # shcu_physics 0/2 is covered by the UW shallow-convection suite.
-    "kf_edrates", "flag_sm_adj",
+    # flag_sm_adj 0/1 is held by tests/test_ruc_moisture_adjustment.py.
+    "kf_edrates",
 ])
 def test_pinned_physics_neutrals_fix_at_zero_and_refuse_nonzero(
         tmp_path, key):
@@ -1872,12 +1907,16 @@ def test_sst_update_imports_into_the_runtime_configuration(tmp_path, value):
     assert {domain.run.sst_update for domain in experiment.domains} == {value}
 
 
-def test_use_mp_re_fixes_at_one_and_refuses_zero(tmp_path):
-    _, report = _import_with(tmp_path, extra_physics=" use_mp_re = 1,\n")
+def test_use_mp_re_zero_runs_on_wrfs_rrtmg_and_not_on_rte_rrtmgp(tmp_path):
+    text, _ = _import_with(tmp_path, extra_physics=" use_mp_re = 0,\n")
+    assert "use_mp_re = 0" in text
+    _, report = _import_with(tmp_path, extra_physics=" use_mp_re = 1,\n",
+                             rrtmg_variant="rte-rrtmgp")
     fixed = {(f.section, f.key): f for f in report.fixed}
     assert fixed[("physics", "use_mp_re")].fixed_value == 1
     with pytest.raises(ValueError, match="use_mp_re"):
-        _import_with(tmp_path, extra_physics=" use_mp_re = 0,\n")
+        _import_with(tmp_path, extra_physics=" use_mp_re = 0,\n",
+                     rrtmg_variant="rte-rrtmgp")
 
 
 def test_isfflx_zero_is_emitted_and_reaches_every_domain(tmp_path):
@@ -2140,7 +2179,7 @@ def test_domains_decomposition_keys_drop(tmp_path):
         assert ("domains", key) in dropped, key
 
 
-def test_auto_level_keys_inert_with_eta_refused_without(tmp_path):
+def test_auto_level_keys_are_inert_beside_explicit_eta(tmp_path):
     withkeys = INPUT_TEXT.replace(
         " p_top_requested = 5000,",
         " p_top_requested = 5000,\n auto_levels_opt = 2,\n"
@@ -2148,13 +2187,8 @@ def test_auto_level_keys_inert_with_eta_refused_without(tmp_path):
     _, report = import_namelists(*_pair(tmp_path, inp=withkeys))
     dropped = {(d.section, d.key): d for d in report.dropped}
     assert "inert" in dropped[("domains", "auto_levels_opt")].reason
-    # without explicit eta_levels the generator keys would select level
-    # generation woof cannot perform
-    noeta = withkeys.replace(
-        """ eta_levels = 1.0, 0.9, 0.8, 0.7, 0.6,
-              0.5, 0.4, 0.2, 0.0,\n""", "")
-    with pytest.raises(ValueError, match="automatic eta-level"):
-        import_namelists(*_pair(tmp_path, inp=noeta))
+    # Without eta_levels they steer WRF's generator
+    # (tests/test_wrf_example_namelists.py).
 
 
 def test_nssl_shape_and_cccn_imports_keep_invalid_shape_refusal(tmp_path):
@@ -2410,8 +2444,10 @@ def test_historical_adaptive_harmonization_refuses_missing_or_duplicate_block(tm
 def test_effective_bundle_round_trip_reproduces_committed_toml(tmp_path):
     """The explicit effective namelist reproduces the committed config."""
     effective = _effective_bundle_input(tmp_path)
+    # The campaign ran RTE+RRTMGP in RRTMG's place, today a named choice.
     toml_text, report = import_namelists(BUNDLE_WPS, effective,
-                                         name="real74_4dom")
+                                         name="real74_4dom",
+                                         rrtmg_variant="rte-rrtmgp")
     committed = (REPO / "configs" / "real74_4dom.toml").read_text()
     # The committed flagship config is a -v1 receipt of the campaign as it
     # ran; the importer now emits the -v2 WRF-matching snow-coupling token.
@@ -2490,7 +2526,8 @@ def test_effective_bundle_round_trip_reproduces_committed_toml(tmp_path):
 def test_effective_bundle_import_matches_loaded_committed_experiment(tmp_path):
     effective = _effective_bundle_input(tmp_path)
     toml_text, _ = import_namelists(BUNDLE_WPS, effective,
-                                    name="real74_4dom")
+                                    name="real74_4dom",
+                                    rrtmg_variant="rte-rrtmgp")
     regenerated = tmp_path / "regen.toml"
     regenerated.write_text(toml_text)
     from woof.case_data import load_experiment_case
@@ -2540,7 +2577,7 @@ def test_cli_import_namelist_writes_output_and_report(tmp_path, capsys):
                      "--output", str(out), "--name", "synth99"]) == 0
     captured = capsys.readouterr().out
     assert "Physics substitutions" in captured
-    assert "RTE+RRTMGP" in captured
+    assert "WRF legacy RRTMG" in captured
     assert out.exists()
     assert not out.with_suffix(out.suffix + ".tmp").exists()  # atomic
     exp = load_experiment(out)
@@ -2775,12 +2812,9 @@ def test_turbulence_row_refuses_out_of_range_values(tmp_path, key, bad):
         _import_with(tmp_path, extra_dynamics=f" {key} = {bad}\n")
 
 
-def test_tke_adv_opt_is_pinned_when_a_domain_selects_km_opt_2(tmp_path):
-    """woof advects the km_opt=2 TKE carrier through WRF's
-    positive-definite RK3 rows (woof/core/moist.py advance_tke_stage)
-    and implements no other transport, so tke_adv_opt = 1 is PINNED --
-    not dropped as inert, which is what it was until km_opt=2 falsified
-    that rationale."""
+def test_tke_adv_opt_1_is_recorded_when_a_domain_selects_km_opt_2(tmp_path):
+    """woof advects the km_opt=2 TKE carrier (woof/core/moist.py
+    advance_tke_stage), so tke_adv_opt is read, not dropped as inert."""
     _, report = _import_with(tmp_path, inp_filter=_les_root,
                              extra_dynamics=" tke_adv_opt = 1, 1,\n")
     fixed = {(f.section, f.key): f for f in report.fixed}
@@ -2795,6 +2829,17 @@ def test_tke_adv_opt_refuses_a_transport_gpuwm_does_not_implement(tmp_path):
     with pytest.raises(ValueError, match="tke_adv_opt"):
         _import_with(tmp_path, inp_filter=_les_root,
                      extra_dynamics=" tke_adv_opt = 0, 0,\n")
+
+
+@pytest.mark.parametrize("column, expected", [
+    ("4, 4,", [4, 4]), ("3, 4,", [3, 4]), ("4,", [4, 1])])
+def test_the_weno_tke_transports_import_per_domain(tmp_path, column, expected):
+    """WRF's 3 and 4 of a max_domains key; a nest the list does not name keeps the Registry's 1."""
+    text, _ = _import_with(tmp_path, inp_filter=_les_root,
+                           extra_dynamics=f" tke_adv_opt = {column}\n")
+    from woof.experiment import build_experiment
+    runs = [domain.run for domain in build_experiment(tomllib.loads(text), source="t").domains]
+    assert [run.tke_adv_opt for run in runs] == expected
 
 
 def test_tke_adv_opt_stays_inert_without_a_prognostic_tke_domain(tmp_path):
@@ -2862,26 +2907,24 @@ def test_shinhong_parent_chain_round_trips_per_domain_without_remap(
 
 
 @pytest.mark.parametrize("replacement", ["", " input_from_file = .true.,"])
-def test_input_from_file_omission_and_short_tail_take_the_registry_true(tmp_path, replacement):
-    """WRF's Registry default is .true. for every element (Registry.EM_COMMON).
+def test_input_from_file_omission_and_short_tail_start_from_files(tmp_path, replacement):
+    """An omitted key or tail imports, every domain from its own file.
 
-    The ordinary single-domain namelist never names the key, and a short
-    column leaves its tail at the Registry value, so both import.  The
-    importer briefly read the default as .false. and refused them with a
-    message asserting the opposite of the Registry (ENG-015).
+    WRF default is .false. for a nest (Registry.EM_COMMON:2202), so the
+    report says the nest starts differently there
+    (tests/test_namelist_short_columns.py).
     """
     inp = INPUT_TEXT.replace(" input_from_file = .true., .true.,", replacement)
     toml_text, report = import_namelists(*_pair(tmp_path, inp=inp))
     assert toml_text
-    # The resolved per-domain column is the Registry value on every element.
     entry = next(f for f in report.fixed if f.key == "input_from_file")
     assert entry.values == (True, True)
 
 
-def test_an_explicit_false_input_from_file_is_refused_with_the_registry_named(tmp_path):
+def test_an_explicit_false_input_from_file_is_refused(tmp_path):
     inp = INPUT_TEXT.replace(" input_from_file = .true., .true.,",
                              " input_from_file = .true., .false.,")
-    with pytest.raises(ValueError, match="Registry default is .true.") as refused:
+    with pytest.raises(ValueError, match="input_from_file") as refused:
         import_namelists(*_pair(tmp_path, inp=inp))
     assert "parent-interpolated" in str(refused.value)
 
@@ -2956,22 +2999,6 @@ def test_inactive_wrf_scalar_radiation_values_remain_declared(tmp_path):
     exp = load_experiment(output)
     assert all((dc.run.o3input, dc.run.use_mp_re, dc.run.icloud) == (0,0,0)
                for dc in exp.domains)
-
-
-def test_the_importer_and_the_loader_refuse_moving_nests_in_one_sentence(
-        tmp_path):
-    """One refusal, owned by the loader: the importer raises the loader's
-    own sentence, which names what breaks and what to write instead."""
-    inp = INPUT_TEXT.replace(
-        " time_step = 60,",
-        " time_step = 60,\n num_moves = 2,\n move_id = 2, 2,")
-    with pytest.raises(ValueError) as excinfo:
-        import_namelists(*_pair(tmp_path, inp=inp))
-    message = str(excinfo.value)
-    assert "[relocation]" in message
-    assert "[[relocation.move]]" in message
-    assert "SINT donor" in message
-    assert "static nests only" not in message
 
 
 def test_ref_x_ref_y_import_as_an_equivalent_centred_projection(tmp_path):
@@ -3249,7 +3276,8 @@ def test_non_source_fixed_triplet_keeps_current_staging_importer_bytes(tmp_path)
     fixture = Path(__file__).parent / "fixtures/source_requests/identity-bf8a9a71d-clock.json"
     text, report = import_namelists(
         *_single_domain_pair(tmp_path, _fixed_through_adaptive_input(60)),
-        name="fixed-triplet-control")
+        name="fixed-triplet-control",
+        rrtmg_variant="rte-rrtmgp")    # what the pinned importer wrote unasked
     baseline = json.loads(fixture.read_text())
     # Pinned before mp_physics = 55 was refused; the input now asks for
     # Morrison by its own number, and the retired header line put back
@@ -3257,13 +3285,12 @@ def test_non_source_fixed_triplet_keeps_current_staging_importer_bytes(tmp_path)
     from ishmael_retirement import with_retired_line
     # The pin also predates the capabilities campaign's three import lines.
     from capability_campaign_import import without_campaign_import_lines
-    # The pin also predates the package's name: the importer's comment lines
-    # name the program and its module paths (woof here), and the pinned bytes
-    # carry the engine's spelling of those words.
-    engine_spelling = "".join(line.replace("woof", "gpuwm") if line.startswith("#") else line
-                              for line in text.splitlines(keepends=True))
-    assert hashlib.sha256(with_retired_line(
-        without_campaign_import_lines(engine_spelling)).encode()).hexdigest() \
+    # And the line that keeps an imported setup's sea ice as WRF holds it.
+    pinned = text.replace("seaice_prognostic = false\n", "")
+    assert pinned != text
+    # (WOOF) the pin is of the engine's text, which names its own commands.
+    assert hashlib.sha256(re.sub(r"(?<![\w-])woof\b", "gpuwm", with_retired_line(
+        without_campaign_import_lines(pinned))).encode()).hexdigest() \
         == baseline["fixed_triplet_60"]
     assert "terrain_clock" not in text
     run = _load(tmp_path, text).root.run
@@ -3396,7 +3423,6 @@ def test_swint_opt_and_aer_opt_reach_the_run_config(tmp_path):
 
 @pytest.mark.parametrize(("line", "mp", "match"), [
     ("swint_opt = 3", 10, "swint_opt"),
-    ("aer_opt = 1", 28, "domain-1 aerod parent forcing"),
     ("aer_opt = 4", 28, "must be 0, 1, 2 or 3"),
     # mp_physics = 10 (Morrison): WRF gates aer_opt = 3 on the Thompson aerosol
     # package, so the namelist claims aerosol-aware radiation it would
@@ -3407,6 +3433,19 @@ def test_swint_opt_and_aer_opt_refusals_name_the_gap(tmp_path, line, mp,
                                                      match):
     with pytest.raises(ValueError, match=match):
         _import_radiation_options(tmp_path, [line], mp_physics=mp)
+
+
+def test_the_aerosol_climatology_imports_with_a_nest(tmp_path, monkeypatch):
+    """A two-domain namelist with aer_opt = 1 was refused at import; both
+    domains now carry it (in fast numerics each nest evaluates the
+    climatology on its own grid)."""
+    import woof.numerics as numerics
+    monkeypatch.setattr(numerics, "is_strict", lambda: False)
+    toml_text, _ = _import_radiation_options(tmp_path, ["aer_opt = 1"],
+                                             mp_physics=28)
+    domains = _load(tmp_path, toml_text).domains
+    assert len(domains) == 2
+    assert all(dc.run.aer_opt == 1 for dc in domains)
 
 
 def test_aer_opt_3_refuses_the_rte_rrtmgp_mapping(tmp_path):
@@ -3425,16 +3464,20 @@ def test_aer_opt_3_refuses_the_rte_rrtmgp_mapping(tmp_path):
                for dc in _load(tmp_path, toml_text).domains)
 
 
-def test_omitted_mapping_keeps_generic_bytes_and_explicit_none_keeps_legacy(tmp_path):
+def test_an_import_that_says_nothing_keeps_wrfs_rrtmg(tmp_path):
+    """Option 4 is RRTMG in WRF.  `import-namelist` alone wrote RTE+RRTMGP
+    while `run --met-em` and `--wrfinput` kept RRTMG, so one namelist gave
+    two forecasts."""
     pair = _pair(tmp_path)
-    omitted, _ = import_namelists(*pair)
-    modern, _ = import_namelists(*pair, rrtmg_variant="rte-rrtmgp")
+    omitted, report = import_namelists(*pair)
+    modern, chosen = import_namelists(*pair, rrtmg_variant="rte-rrtmgp")
     explicit_none, _ = import_namelists(*pair, rrtmg_variant=None)
     legacy, _ = import_namelists(*pair, rrtmg_variant="rrtmg_legacy")
-    assert omitted == modern
-    assert explicit_none == legacy
-    assert _load(tmp_path, omitted).root.run.ra_rrtmg_variant == "rte-rrtmgp"
-    assert _load(tmp_path, explicit_none).root.run.ra_rrtmg_variant == "rrtmg_legacy"
+    assert omitted == explicit_none == legacy != modern
+    assert _load(tmp_path, omitted).root.run.ra_rrtmg_variant == "rrtmg_legacy"
+    assert _load(tmp_path, modern).root.run.ra_rrtmg_variant == "rte-rrtmgp"
+    assert "--rrtmg-variant rte-rrtmgp" in report.format()
+    assert "--rrtmg-variant rte-rrtmgp" not in chosen.format()
 
 
 
@@ -3632,11 +3675,17 @@ def test_restart_interval_off_the_step_grid_rings_on_wrfs_step(tmp_path):
     toml_text, report = import_namelists(
         *_ncar_conus12km_pair(tmp_path, restart_interval=361), name="ncar361")
     assert _load(tmp_path, toml_text).restart_interval_s == 301 * 72
-    # 15 min = 12.5 steps: wrf.exe writes on steps 13, 25, 38, 50, ...,
-    # an uneven pattern a fixed cadence cannot reproduce.
-    with pytest.raises(ValueError, match="not a fixed step cadence"):
-        import_namelists(*_ncar_conus12km_pair(tmp_path, restart_interval=15),
-                         name="ncar15")
+    # 15 min = 12.5 steps: wrf.exe writes on steps 13, 25, 38, 50, ..., and
+    # so does this clock, from the interval itself.
+    from woof.core.clock import _next_ring, resolve_clock
+    toml_text, _ = import_namelists(
+        *_ncar_conus12km_pair(tmp_path, restart_interval=15), name="ncar15")
+    root = resolve_clock(_load(tmp_path, toml_text)).domains[0]
+    at, steps = 0, []
+    for _ in range(4):
+        at = _next_ring(at, 0, root.restart_ticks, root.restart_round_ticks)
+        steps.append(at // root.step_ticks)
+    assert steps == [13, 25, 38, 50]
 
 
 @pytest.mark.parametrize("values,expected", [

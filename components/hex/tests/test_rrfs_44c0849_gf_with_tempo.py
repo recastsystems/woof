@@ -42,7 +42,7 @@ def test_44c0849_routes_mpas_grell_freitas_to_the_cuda_port():
     table = load_table()
     entry = _plain(table[ROW]['slots']['convection']['cuda_entries']['cu_grell_freitas'])
     assert entry == _plain(table['mpasphys_rrfs']['slots']['convection']['cuda_entries']['cu_grell_freitas'])
-    assert entry == {'module': 'gf_mpas_v842', 'call': 'run_slot', 'bind': 'bind_native_pools'}
+    assert entry == {'module': 'gf_mpas_v842', 'call': 'run_slot', 'bind': 'bind_native_pools', 'corrections': ['WB6', 'WB7', 'CU2']}
     # The port transcribes the file native 44c0849 compiles (its physics_wrf/module_cu_gf.mpas.F).
     assert gf_mpas_v842.SOURCE_SHA256 == 'b63086afc7f7213d1ec04de13a2b4a77dde718167c22304a030741da05fb5baf'
 
@@ -91,8 +91,11 @@ def test_a_cpu_slot_without_a_library_stops_at_the_door_with_the_gpu_choices(mon
     RRFS tables (115 s) and stopped on "the packaged physics manifest has no assets for these pin sets"."""
     from argparse import Namespace
     from woof.hex.mpasphys import forecast_v842, resources_build
-    config = resolve_namelist(_deck('cu_tiedtke'), default_backend='hex-cuda', table_key=ROW)
-    assert str(config.backends['convection']) == 'native-cpu'
+    # Every cumulus scheme of the row runs on the GPU since 0.7.15 (cu_tiedtke and cu_kain_fritsch were the CPU ones), and
+    # so does the classic MM5 surface layer under YSU: CAM's longwave radiation is a slot that still does not.
+    config = resolve_namelist("&physics\nconfig_physics_suite='hrrrv5'\nconfig_radt_lw_scheme='cam_lw'\n/\n",
+                              default_backend='hex-cuda', table_key=ROW)
+    assert str(config.backends['radiation_lw']) == 'native-cpu'
     monkeypatch.delenv('MPAS_NATIVE_LIBRARY', raising=False)
 
     def not_installed(*_args, **_kwargs):
@@ -100,10 +103,10 @@ def test_a_cpu_slot_without_a_library_stops_at_the_door_with_the_gpu_choices(mon
 
     monkeypatch.setattr(resources_build, 'resolve_resource', not_installed)
     refusal = forecast_v842.cpu_slot_refusal(Namespace(native_physics_library=None), config)
-    assert 'convection=cu_tiedtke' in refusal
-    for scheme in ('off', 'cu_ntiedtke', 'cu_grell_freitas_li', 'cu_grell_freitas'):
-        assert f'--physics config_convection_scheme={scheme}' in refusal
+    assert 'radiation_lw=cam_lw ' in refusal
+    assert '--physics config_radt_lw_scheme=rrtmg_lw' in refusal
     # A named library, or a selection with every slot on the GPU, goes on.
     assert forecast_v842.cpu_slot_refusal(Namespace(native_physics_library='/site/libmpas.so'), config) is None
-    gpu = resolve_namelist(_deck('cu_grell_freitas'), default_backend='hex-cuda', table_key=ROW)
-    assert forecast_v842.cpu_slot_refusal(Namespace(native_physics_library=None), gpu) is None
+    for scheme in ('cu_grell_freitas', 'cu_tiedtke', 'cu_kain_fritsch'):
+        gpu = resolve_namelist(_deck(scheme), default_backend='hex-cuda', table_key=ROW)
+        assert forecast_v842.cpu_slot_refusal(Namespace(native_physics_library=None), gpu) is None

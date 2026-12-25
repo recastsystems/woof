@@ -80,7 +80,8 @@ def hrrr_coverage_envelope() -> tuple[float, float, float, float]:
 #: WPS's sphere (6,370 km, where the model integrates and where a target
 #: spelled from HRRR's own namelist.wps lands) and the GRIB header's
 #: (6,371.229 km, :data:`woof.ingest.hrrr.HRRR_EARTH_RADIUS_M`, which
-#: :func:`woof.ingest.hrrr.hrrr_source_grid` reproduces).  The two
+#: :func:`woof.ingest.hrrr.hrrr_source_grid` reproduces in the
+#: byte-exact mode alone).  The two
 #: agree at the south-west corner by construction and drift apart by
 #: the radius ratio (MEASURED: +0.173 / +0.102 cells in x / y at the
 #: centre, +0.347 / +0.204 at the north-east corner).  This tolerance

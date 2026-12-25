@@ -1,6 +1,7 @@
-"""Stage every declared native artifact into a platform wheel.
+"""Stage every declared native artifact into the recast-woof-rda wheel.
 
-Run after the release Cargo builds and before ``python -m build``. The shared
+Run after the release Cargo builds and before ``python -m build --wheel
+recast-woof-rda``. The shared
 rw_wrfbatch executable and its five native launchers carry the old tool names.
 Both package staging and a user's bridge directory receive the full roster.
 Basemap assets stay in recast-woof-data and the downloadable bridge bundle.
@@ -22,7 +23,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from woof import bridge_assets, bridges  # noqa: E402
+from woof import bridge_assets, bridges, native_package  # noqa: E402
 
 #: Name of the record this tool writes beside the staged artifacts.  A
 #: wheel that carries binaries must be able to SAY which platform they
@@ -65,12 +66,18 @@ _WORKSPACE_TARGET = {
 }
 
 
+def packaged_destination() -> Path:
+    """The directory of this checkout the recast-woof-rda wheel is built from."""
+
+    return native_package.checkout_bridge_dir(_REPO_ROOT)
+
+
 def purge_build_staging(root: Path | None = None) -> list[Path]:
     """Remove staged artifacts from setuptools' ``build/`` copy tree.
 
     setuptools copies package data into ``build/lib.<plat>-<pyver>/`` and
     never deletes files that have gone away, so building a second
-    platform wheel in the same checkout silently ships the FIRST
+    platform's wheel in the same checkout silently ships the FIRST
     platform's binaries alongside the second's.  Measured, not theorised:
     the linux wheel came out at 105.99 MB carrying 22 artifacts -- every
     Linux binary plus every Windows ``.exe`` and ``.dll`` -- which is
@@ -84,10 +91,11 @@ def purge_build_staging(root: Path | None = None) -> list[Path]:
 
     root = root or _REPO_ROOT
     removed: list[Path] = []
-    build = root / "build"
+    build = root / native_package.NATIVE_DISTRIBUTION / "build"
     if not build.is_dir():
         return removed
-    for staged in build.glob("lib*/woof/libexec"):
+    for staged in build.glob(
+            f"lib*/{native_package.NATIVE_PACKAGE}/{native_package.NATIVE_SUBDIR}"):
         shutil.rmtree(staged, ignore_errors=True)
         removed.append(staged)
     return removed
@@ -129,7 +137,7 @@ def _is_packaged_destination(destination: Path) -> bool:
     """
 
     try:
-        return destination.resolve() == bridges.packaged_bridge_dir().resolve()
+        return destination.resolve() == packaged_destination().resolve()
     except OSError:                              # pragma: no cover - exotic FS
         return False
 
@@ -162,7 +170,7 @@ def stage(platform: str, *, destination: Path | None = None) -> Path:
     commit.
     """
 
-    destination = destination or bridges.packaged_bridge_dir()
+    destination = destination or packaged_destination()
     roster = staged_artifacts(destination)
     missing: list[str] = []
     plan: list[tuple[bridge_assets.BundledArtifact, Path, Path]] = []
@@ -218,7 +226,7 @@ def stage_from_bundle(archive: Path, platform: str,
     The release builds each platform's binaries on its own target-native
     runner, then one job assembles the distributions.  That job cannot
     have a Windows cargo target directory and a Linux one, so the
-    platform wheels are staged from the BUNDLES those runners uploaded --
+    recast-woof-rda wheels are staged from the BUNDLES those runners uploaded --
     the identical bytes the release publishes and pins, which also means
     the wheel and the downloadable bundle can never disagree.
 
@@ -226,7 +234,7 @@ def stage_from_bundle(archive: Path, platform: str,
     basemap shapefiles, deliberately not shipped in the wheel (see the
     module docstring).    """
 
-    destination = destination or bridges.packaged_bridge_dir()
+    destination = destination or packaged_destination()
     wanted = {
         bridge_assets.artifact_filename(artifact, platform): artifact
         for artifact in staged_artifacts(destination)
@@ -279,15 +287,15 @@ def _staged_count(destination: Path) -> str:
 
 def clean(destination: Path | None = None) -> None:
     purge_build_staging()
-    destination = destination or bridges.packaged_bridge_dir()
+    destination = destination or packaged_destination()
     if destination.exists():
         shutil.rmtree(destination)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Stage built Rust artifacts into the package for a "
-                    "platform wheel.")
+        description="Stage built Rust artifacts into recast-woof-rda for one "
+                    "platform's wheel.")
     parser.add_argument(
         "--platform", choices=bridge_assets.SUPPORTED_PLATFORMS,
         default=bridge_assets.host_platform(),
@@ -319,7 +327,7 @@ def main(argv: list[str] | None = None) -> int:
                 "copies nobody here staged; delete those deliberately, "
                 "not as a flag combination")
         clean()
-        print(f"removed {bridges.packaged_bridge_dir()}")
+        print(f"removed {packaged_destination()}")
         return 0
     if args.from_bundle is not None:
         if args.platform is None:

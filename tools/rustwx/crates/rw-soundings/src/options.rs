@@ -53,6 +53,35 @@ pub struct DisplayOpts {
     pub spag_t: bool,
     pub spag_td: bool,
     pub spag_alpha: u8,
+    /// Metric readouts, when said: the `units` setting (`metric` or `us`), else `RUSTWX_UNITS`. Unsaid, the units
+    /// follow the place, as on the maps ([`metric_at`]).
+    pub metric: Option<bool>,
+}
+
+/// Whether the sounding at a point is drawn in metric units: as said, else by the run's place (`RUSTWX_UNITS_PLACE`,
+/// `<lat>,<lon>`), else by the point's own: US units in the United States and its territories, metric elsewhere.
+pub fn metric_at(said: Option<bool>, lat: f64, lon: f64) -> bool {
+    let place = std::env::var("RUSTWX_UNITS_PLACE").ok();
+    metric_at_from(said, place.as_deref(), lat, lon)
+}
+
+fn metric_at_from(said: Option<bool>, place: Option<&str>, lat: f64, lon: f64) -> bool {
+    use rustwx_calc::places::{parse_lat_lon, place_is_in_united_states};
+    said.unwrap_or_else(|| {
+        let (lat, lon) = place.and_then(parse_lat_lon).unwrap_or((lat, lon));
+        !place_is_in_united_states(lat, lon)
+    })
+}
+
+/// The unit system said for the window: the `units` setting, else the renderer's `RUSTWX_UNITS`; None: by place.
+pub fn metric_setting(q: &Q) -> Res<Option<bool>> {
+    let named = qs(q, "units").map(str::to_string).or_else(|| std::env::var("RUSTWX_UNITS").ok());
+    match named.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("") | Some("auto") => Ok(None),
+        Some("us") | Some("imperial") => Ok(Some(false)),
+        Some("metric") | Some("si") => Ok(Some(true)),
+        Some(other) => Err(format!("units: expected metric or us, got '{other}'")),
+    }
 }
 
 fn parse_color(s: &str) -> Res<Color32> {
@@ -298,5 +327,36 @@ pub fn parse_display(q: &Q) -> Res<DisplayOpts> {
         spag_t: spag.split(',').any(|s| s == "t"),
         spag_td: spag.split(',').any(|s| s == "td"),
         spag_alpha: qf(q, "spag_alpha")?.unwrap_or(110.0).clamp(10.0, 255.0) as u8,
+        metric: metric_setting(q)?,
     })
+}
+
+
+#[cfg(test)]
+mod metric_setting_tests {
+    use super::*;
+
+    /// render-anywhere item 50 (22 Nov 2026): the click window took no units setting.
+    #[test]
+    fn the_units_setting_chooses_the_readouts() {
+        let mut q = Q::new();
+        q.insert("units".to_string(), "metric".to_string());
+        assert_eq!(metric_setting(&q).unwrap(), Some(true));
+        q.insert("units".to_string(), "us".to_string());
+        assert_eq!(metric_setting(&q).unwrap(), Some(false));
+        q.insert("units".to_string(), "auto".to_string());
+        assert_eq!(metric_setting(&q).unwrap(), None);
+        q.insert("units".to_string(), "kelvin".to_string());
+        assert!(metric_setting(&q).is_err());
+    }
+
+    /// Every sounding of a run over Europe was drawn in degrees F and inches.
+    #[test]
+    fn a_sounding_reads_in_the_units_of_its_place() {
+        assert!(metric_at_from(None, None, 48.9, 2.35));
+        assert!(!metric_at_from(None, None, 39.7, -105.0));
+        assert!(metric_at_from(Some(true), None, 39.7, -105.0), "metric as said");
+        assert!(!metric_at_from(Some(false), None, 48.9, 2.35), "US as said");
+        assert!(!metric_at_from(None, Some("39.7,-105.0"), 51.0, -114.1), "the run's place decides");
+    }
 }

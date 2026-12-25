@@ -86,9 +86,13 @@ def update(state,cfg):
     from woof.core.nwp_diagnostics import active
     ps=s('misc_surface_pressure') if cfg.mp_physics else s('nwp_surface_pw') if active(cfg) else s('misc_pressure_w')[0]
     mu=state.mup;p=state.physics;f=getattr(p,'fields',{})
+    from woof.core.nwp_diagnostics import native_window
+    from woof.core.domain_step import domain_elapsed
+    # A late nest has no earlier pressure on its first step either; WRF asks XTIME == 0.
+    first=(state.elapsed_seconds if native_window() else domain_elapsed(state))==0.
     get_kernel('misc_diag_print','misc_print_fields')(((n+255)//256,),(256,),
-        (ps,mu,*(s(k) for k in PERSISTENT),np.float32(cfg.dt),i32(state.elapsed_seconds==0.),i32(n)))
-    if state.elapsed_seconds==0.:return
+        (ps,mu,*(s(k) for k in PERSISTENT),np.float32(cfg.dt),i32(first),i32(n)))
+    if first:return
     zero=s('misc_zero');micro=getattr(p,'microphysics',None)
     def amount(owner,key):
         a=getattr(owner,key,None);return zero if a is None else a

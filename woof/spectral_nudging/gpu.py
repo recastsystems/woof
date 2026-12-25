@@ -30,12 +30,14 @@ class FieldBinding:
 class SpectralNudger:
     def __init__(self, config: NudgingConfig, bindings, *, elapsed_seconds,
                  dt_seconds, interval_start, interval_end,
-                 record_before=None, record_after=None):
+                 record_before=None, record_after=None, live=False):
         if not config.enabled:
             raise ValueError("use build_nudger for the allocation-free off path")
         if set(bindings) - {"u", "v", "temperature", "geopotential", "qv"}:
             raise ValueError("bind the requested wind, temperature, geopotential or water vapor fields")
         self.config = config
+        #: The adaptive time step: the host writes every step's clock (:meth:`launch_step`).
+        self.live, self._last_dt = live, None
         self.bindings = dict(bindings)
         self._validate_clock(elapsed_seconds, dt_seconds, interval_start, interval_end)
         self.device = cp.cuda.runtime.getDevice()
@@ -57,7 +59,7 @@ class SpectralNudger:
                     raise ValueError(f"{name}.{field} must be contiguous GPU float32 {shape}")
             if config.convention == "wrf" and binding.vertical_weight is None:
                 raise ValueError("WRF nudging requires its field-specific vertical weights")
-            if config.cadence_steps(dt_seconds) > 1 and binding.held_tendency is None:
+            if (config.fgdt > 0. if live else config.cadence_steps(dt_seconds) > 1) and binding.held_tendency is None:
                 raise ValueError("fgdt requires restart-carried held tendencies")
         # An output overlapping any other binding silently changes the next
         # field's mismatch. Check address ranges at setup, without a readback.
@@ -71,7 +73,8 @@ class SpectralNudger:
                     array = getattr(binding, field)
                     if max(lo, array.data.ptr) < min(hi, array.data.ptr + array.nbytes):
                         raise ValueError(f"{name} output overlaps {other_name}.{field}")
-        self.clock = cp.asarray([elapsed_seconds, dt_seconds, interval_start, interval_end], dtype=cp.float64)
+        self.clock = cp.asarray([elapsed_seconds, dt_seconds, interval_start, interval_end, *((1., 0.) if live else ())],
+                                dtype=cp.float64)
         self.error = cp.zeros(1, dtype=cp.uint32)
         # GPU global-timer stamps are graph nodes. Read at output seams only.
         self.stage_times_ns = cp.zeros(2 * len(bindings), dtype=cp.uint64)
@@ -80,6 +83,9 @@ class SpectralNudger:
         self.stream = cp.cuda.Stream(non_blocking=True)
         self.pool = cp.cuda.MemoryPool()
         source = Path(__file__).with_name("kernels.cu").read_text()
+        if live:
+            from .live_clock import kernel_source
+            source = kernel_source(source)
         self.module = cp.RawModule(code=source, options=("--std=c++11",))
         from woof.certify.kernel_manifest import record_module
         record_module("woof.spectral_nudging.gpu:kernels", source=source,
@@ -139,6 +145,8 @@ class SpectralNudger:
         cfg = self.config
         wrf = np.int32(cfg.convention == "wrf")
         cadence = np.int32(cfg.cadence_steps(float(self.clock_metadata[1])))
+        if self.live:  # the kernels then ask only whether a tendency is held at all
+            cadence = np.int32(2 if cfg.fgdt > 0. else 1)
         end = np.float64(-1 if cfg.gfdda_end_h is None else cfg.gfdda_end_h * 3600.)
         ramp = np.float64(cfg.dtramp_min * 60. if cfg.if_ramping else 0.)
         for stage, (name, binding) in enumerate(self.bindings.items()):
@@ -176,6 +184,16 @@ class SpectralNudger:
         """Launch one captured operator on the caller's stream, without a sync."""
         self.graph.launch(stream=stream or cp.cuda.get_current_stream())
 
+    def launch_step(self, state, cfg):
+        """The operator for the step ``state`` is on, whatever its length (the adaptive time step)."""
+        from .live_clock import bracketed, schedule
+        elapsed, dt = float(state.elapsed_seconds), float(cfg.dt)
+        if self.config.fgdt > 0.:
+            self.clock[4:] = cp.asarray(np.asarray(schedule(elapsed, dt, self.config.fgdt, self._last_dt), np.float64))
+            self._last_dt = dt
+        self.clock[:2] = cp.asarray(np.asarray(bracketed(elapsed, dt, *self.clock_metadata[2:]), np.float64))
+        self.graph.launch()
+
     def check_at_seam(self):
         """Call only at an existing output or forcing seam, never each step."""
         if int(self.error.get()[0]):
@@ -204,4 +222,4 @@ class SpectralNudger:
         for name, (a, b) in analyses.items():
             self.bindings[name].analysis_start[...] = a
             self.bindings[name].analysis_end[...] = b
-        self.clock.set(np.asarray([elapsed_seconds, dt_seconds, interval_start, interval_end], dtype=np.float64))
+        self.clock[:4] = cp.asarray(np.asarray([elapsed_seconds, dt_seconds, interval_start, interval_end], np.float64))

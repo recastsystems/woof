@@ -46,6 +46,10 @@ def test_native_hourly_prepare_only_returns_published_authorities(tmp_path, monk
         returned.append(value)
         return value
     monkeypatch.setattr(runplan, '_hrrr_chain', preparation)
+    # The chain stages this run's geography first (99637fb89c); these inputs are a
+    # stand-in with no domain to fetch tiles for, so the geography is taken as present.
+    from woof import go_cli
+    monkeypatch.setattr(go_cli, "geography_refusal", lambda *a, **k: None)
     captured, _, stages = _drive(tmp_path, monkeypatch)
     assert not captured
     assert [row[0] for row in stages] == ['fetch', 'prepare']

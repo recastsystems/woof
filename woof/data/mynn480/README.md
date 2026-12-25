@@ -81,6 +81,12 @@ mixqt 0, mixscalars 0, mixaerosols 1 with no aerosol species, mixnumcon 0,
 output 0, tke_budget 0). `gpuwm.config` refuses other settings under
 `wrf_480` until each has its own native replay.
 
+Two upstream defects are repaired in a plain run (`mynn480_gpu.REPAIRS`, applied to the text before it is compiled; this
+`model.cu` and the strict images hold WRF's words): the temperature of the cloud in plumes and downdrafts, and the cut of the
+water-friendly aerosol over the sea (NCAR/MYNN-EDMF 552f748 and b7d8490, 19 and 20 Nov 2026).
+`tools/mynn_wrf480_port/plume_and_sea_check.py` measures both on the processor. The fast images in `images/` hold the text of
+an earlier release; a plain run compiles its own at first use until `prewarm.py` has made them again.
+
 Upstream defect carried as shipped: 8f8e8b59 still forms the theta tendency
 from pre-mixing condensate (fixed upstream in MYNN v6.1.0, e447691). The
 separate `v61fix` option owns that fix.

@@ -132,9 +132,8 @@ struct KfLut {
     /* Every in-bounds index reads exactly the Fortran's word.  An index
      * outside the whole array is an out-of-bounds read in WRF (it reads a
      * neighbouring module variable); here it is clamped to the array so
-     * the kernel never leaves its allocation.  No physical column reaches
-     * it: it needs p < PLUTOP = 50 hPa at an updraft level, or a dewpoint
-     * above ~44 C. */
+     * the kernel never leaves its allocation.  Leaving a ROW is within
+     * reach of real air: see KF_LAST_CELL. */
     __device__ __forceinline__ float tt(int it, int ip) const {
         return ttab[min(max((it - 1) + (ip - 1) * 250, 0), 250 * 220 - 1)];
     }
@@ -157,6 +156,17 @@ struct KfSvp {
     float aliq, bliq, cliq, dliq;
 };
 
+/* Air beyond the table goes on along its last cell.  At 1000 hPa the table
+ * ends at a theta-e of 399 K, saturated air of 32 C; WRF reads on into the
+ * next row there, whose first word is 150 K, and the updraft comes out tens
+ * of degrees too cold.  Strict numerics reads WRF's word. */
+#ifdef KF_TABLE_GOES_ON
+#define KF_LAST_CELL(cell, part, at, cells) \
+    cell = min(max(cell, 1), cells); part = at - (float)(cell - 1);
+#else
+#define KF_LAST_CELL(cell, part, at, cells)
+#endif
+
 /* ---------------------------------------------------------------- TPMIX2 */
 /* module_cu_kfeta.F:2695-2815 */
 __device__ __forceinline__ void kf_tpmix2(
@@ -166,10 +176,12 @@ __device__ __forceinline__ void kf_tpmix2(
     float tp = (p - L.plutop) * L.rdpr;
     float qq = tp - truncf(tp);
     int iptb = (int)tp + 1;
+    KF_LAST_CELL(iptb, qq, tp, 219)
     float bth = (L.th(iptb + 1) - L.th(iptb)) * qq + L.th(iptb);
     float tth = (thes - bth) * L.rdthk;
     float pp = tth - truncf(tth);
     int ithtb = (int)tth + 1;
+    KF_LAST_CELL(ithtb, pp, tth, 249)
     float t00 = L.tt(ithtb, iptb);
     float t10 = L.tt(ithtb + 1, iptb);
     float t01 = L.tt(ithtb, iptb + 1);
@@ -221,10 +233,12 @@ __device__ __forceinline__ void kf_tpmix2dd(
     float tp = (p - L.plutop) * L.rdpr;
     float qq = tp - truncf(tp);
     int iptb = (int)tp + 1;
+    KF_LAST_CELL(iptb, qq, tp, 219)
     float bth = (L.th(iptb + 1) - L.th(iptb)) * qq + L.th(iptb);
     float tth = (thes - bth) * L.rdthk;
     float pp = tth - truncf(tth);
     int ithtb = (int)tth + 1;
+    KF_LAST_CELL(ithtb, pp, tth, 249)
     float t00 = L.tt(ithtb, iptb);
     float t10 = L.tt(ithtb + 1, iptb);
     float t01 = L.tt(ithtb, iptb + 1);
@@ -407,10 +421,14 @@ __device__ __noinline__ bool kf_predict_trigger(
     }
     float surface_pressure = pressure[column];
     float threshold = surface_pressure - 1500.0f;
-    for (int candidate = 0; candidate < nz; ++candidate) {
+    bool searching = true, found = false;
+    for (int candidate = 0; candidate < nz && searching; ++candidate) {
         if (candidate > 0) {
             float p = pressure[candidate * ncol + column];
-            if (p < surface_pressure - 30000.0f) break;
+            if (p < surface_pressure - 30000.0f) {
+                searching = false;
+                continue;
+            }
             if (p >= threshold) continue;
             threshold -= 1500.0f;
         }
@@ -448,9 +466,10 @@ __device__ __noinline__ bool kf_predict_trigger(
             - 0.02f * fminf(__fdiv_rn(lcl_z, 2000.0f), 1.0f);
         float dt_lcl = wk < 1.0e-4f ? 0.0f : 4.64f * powf(wk, 0.33f);
         if (lcl_t + dt_lcl < env) continue;
-        return true;
+        found = true;
+        searching = false;
     }
-    return false;
+    return found;
 }
 
 #if KF_TRIGGER == 3
@@ -753,7 +772,8 @@ void kf_column(
     const float dxsq = dx * dx;
     bool returned = false;
 
-    for (;;) {                                       /* usl: DO */
+    bool usl = true;
+    while (usl) {                                    /* usl: DO */
         nu = nu + 1;
         if (nu > ncheck) {
             if (ishall == 1) {
@@ -771,7 +791,8 @@ void kf_column(
             } else {
                 ishall = 2;
                 returned = true;
-                break;
+                usl = false;
+                continue;
             }
         }
         int kmix = kcheck(nu);
@@ -791,7 +812,8 @@ void kf_column(
         if (dpthmx < dpmin) {
             ishall = 2;
             returned = true;
-            break;
+            usl = false;
+            continue;
         }
         kpbl = lc + nlayrs - 1;
         tmix = 0.0f; qmix = 0.0f; zmix = 0.0f; pmix = 0.0f;
@@ -816,7 +838,8 @@ void kf_column(
         if (zlcl > z0(kl)) {
             ishall = 2;
             returned = true;
-            break;
+            usl = false;
+            continue;
         }
         k = klcl - 1;
         if (k < 1) {
@@ -1077,12 +1100,12 @@ void kf_column(
         } else if (cldhgt(lc) > chmin && abe > 1.0f) {
             ishall = 0;
             for (int n = k; n <= ltop; ++n) KF_CLD(cldfra_sh, n, 0.0f);
-            break;                                   /* EXIT usl */
+            usl = false;                             /* EXIT usl */
         } else {
             ishall = 1;
             for (int n = k; n <= ltop; ++n) KF_CLD(cldfra_dp, n, 0.0f);
             if (nu == nuchm) {
-                break;                               /* EXIT usl */
+                usl = false;                         /* EXIT usl */
             } else {
                 for (int n = k; n <= ltop; ++n) {
                     umf(n) = 0.0f; udr(n) = 0.0f; uer(n) = 0.0f;
@@ -1443,7 +1466,8 @@ void kf_column(
             der(nk) = der2(nk) * ainc; ddr(nk) = ddr2(nk) * ainc;
         }
     }
-    for (int ncount = 1; ncount <= 10; ++ncount) {   /* iter */
+    bool iter = true;
+    for (int ncount = 1; ncount <= 10 && iter; ++ncount) {   /* iter */
         float dtt = timec;
         float domgdp_prev = 0.0f;
         for (int nk = 1; nk <= ltop; ++nk) {
@@ -1496,7 +1520,7 @@ void kf_column(
             }
         }
         for (int nk = 1; nk <= ltop; ++nk) qg(nk) = qpa(nk);
-        for (int nk = 1; nk <= ltop; ++nk) {
+        for (int nk = 1; nk <= ltop && !istop; ++nk) {
             if (qg(nk) < 0.0f) {
                 if (nk == 1) {
                     /* wrf_error_fatal('QG, QG(NK).LT.0'): WRF stops the
@@ -1504,7 +1528,7 @@ void kf_column(
                      * column no convection; the oracle counts any such
                      * column as a WRF abort, never as a match. */
                     istop = true;
-                    break;
+                    continue;
                 }
                 int nk1 = nk + 1;
                 if (nk == ltop) nk1 = klcl;
@@ -1520,17 +1544,24 @@ void kf_column(
                 qg(nk - 1) = tmb * emsd(nk - 1);
             }
         }
-        if (istop) break;
+        if (istop) {
+            iter = false;
+            continue;
+        }
         float topomg = ((udr(ltop) - uer(ltop)) * dp(ltop)) * emsd(ltop);
         if (fabsf(topomg - omg(ltop)) > 1.e-3f) {
             istop = true;                    /* wrf_error_fatal in WRF */
-            break;
+            iter = false;
+            continue;
         }
         for (int nk = 1; nk <= ltop; ++nk) {
             float exn = gfk_pow(p00 / p0(nk), 0.2854f * (1.0f - 0.28f * qg(nk)));
             tg(nk) = thpa(nk) / exn;
         }
-        if (ishall == 1) break;
+        if (ishall == 1) {
+            iter = false;
+            continue;
+        }
         tmix = 0.0f;
         qmix = 0.0f;
         for (int nk = lc; nk <= kpbl; ++nk) {
@@ -1565,7 +1596,8 @@ void kf_column(
         if (k < 1) {                     /* Z0(0): see the trigger's note */
             ishall = 2;
             returned = true;
-            break;
+            iter = false;
+            continue;
         }
         dlp = (zlcl - z0(k)) / (z0(klcl) - z0(k));
         tenv = tg(k) + (tg(klcl) - tg(k)) * dlp;
@@ -1601,13 +1633,17 @@ void kf_column(
                           + thteeg * (1.0f - ddilfrc(nk1));
             tvqu_prev = tvqu1;
         }
-        if (noitr == 1) break;
+        if (noitr == 1) {
+            iter = false;
+            continue;
+        }
         float dabe = fmaxf(abe - abeg, 0.1f * abe);
         fabe = abeg / abe;
         if (fabe > 1.0f && ishall == 0) {
             ishall = 2;
             returned = true;
-            break;
+            iter = false;
+            continue;
         }
         if (ncount != 1) {
             if (fabsf(ainc - aincold) < 0.0001f) {
@@ -1624,9 +1660,12 @@ void kf_column(
         }
         aincold = ainc;
         fabeold = fabe;
-        if (ainc / aincmx > 0.999f && fabe > 1.05f - stab) break;
+        if (ainc / aincmx > 0.999f && fabe > 1.05f - stab) {
+            iter = false;
+            continue;
+        }
         if ((fabe <= 1.05f - stab && fabe >= 0.95f - stab) || ncount == 10) {
-            break;
+            iter = false;
         } else {
             if (fabe == 0.0f) {
                 ainc = ainc * 0.5f;
@@ -1643,7 +1682,8 @@ void kf_column(
             if (ainc < 0.05f) {
                 ishall = 2;
                 returned = true;
-                break;
+                iter = false;
+                continue;
             }
             tder = tder2 * ainc;
             pptflx = pptfl2 * ainc;
@@ -1738,6 +1778,9 @@ void kf_column(
                                    * dtime) * emsd(nk);
         }
     }
+#ifdef KF_CLOSED_HEAT
+    KfHeat::follow(qlfxin, fxm, ddr, udr, emsd, dtime, nstep, ltop);
+#endif
     timec_kf = timec;
     pratec = (pptflx * (1.0f - fbfrc)) / dxsq;
     raincv = dt * pratec;
@@ -1750,6 +1793,9 @@ void kf_column(
     convected = true;
     } while (0);
 
+#ifdef KF_CLOSED_HEAT
+    KfHeat heat = {0.0f, 0.0f};
+#endif
     /* Feedback (:2577-2643) and KF_eta_CPS's mapping (:485-524). */
     for (int kk = 1; kk <= kx; ++kk) {
         size_t i3 = (size_t)(kk - 1) * ncol + column;
@@ -1798,6 +1844,11 @@ void kf_column(
             }
             dtdt = (tgk - t0(kk)) / timec;
             dqdt = (qgk - q0(kk)) / timec;
+#ifdef KF_CLOSED_HEAT
+            if (kk <= ltop)
+                heat.add(ems(kk), cp, t0(kk), q0(kk), pi3(kk), qlfxin(kk), dtdt, dqdt,
+                         f_qs ? dqidt + dqsdt : (!warm_rain && kk > ml ? dqcdt + dqrdt : 0.0f));
+#endif
         }
         rthcuten[i3] = dtdt / pi3(kk);
         rqvcuten[i3] = dqdt;
@@ -1813,6 +1864,10 @@ void kf_column(
         updraft_out[i3] = convected ? umf(kk) : 0.0f;
         downdraft_out[i3] = (convected && kk <= ltop) ? dmf(kk) : 0.0f;
     }
+#ifdef KF_CLOSED_HEAT
+    for (int kk = 1; convected && kk <= ltop; ++kk)
+        rthcuten[(size_t)(kk - 1) * ncol + column] -= heat.share(pi3(kk), qlfxin(kk)) / pi3(kk);
+#endif
     if (convected) {
         cutop = (float)ltop;
         cubot = (float)lcl;

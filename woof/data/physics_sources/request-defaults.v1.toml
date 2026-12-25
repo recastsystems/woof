@@ -93,15 +93,91 @@ ruc_2m_diagnostic = "log_profile"
 rdlai2d = true
 usemonalb = true
 
-# HRRR's snow scheme for the suite that is meant to be HRRR's, whatever the
-# start.  The row above gives it to an HRRR start alone.  WRF 4.6.1's scheme
-# holds the ground under melting snow at 0 C and averages that into the whole
-# cell on every step, so 8 % snow cover took the skin of one real column to
-# +0.2 C where bare ground had +1.0, and the shorter the step the colder
-# (12 s +0.18, 60 s +0.53, 300 s +1.00).  HRRR's gives +0.83 to +0.84 at each.
+# HRRR's own land settings (hrrr_wrf.nl &physics and the operational fork's
+# RUC forms) for the suite that is meant to be HRRR's, whatever the start.
+# The row above gives them to an HRRR start alone, so the same suite started
+# from GFS or ECMWF ran with the land-use table's leaf area (about 4.6 on the
+# Gulf Coast in December, where HRRR's own is 1.4).  HRRR's 2 m form
+# (ruc_2m_diagnostic) is left out: it changes the night hours alone, for the
+# better on the Gulf Coast in December and for the worse in New Mexico in May.
+#
+# The snow scheme came first, in 3.0.19.  WRF 4.6.1's holds the ground under
+# melting snow at 0 C and averages that into the whole cell on every step, so
+# 8 % snow cover took the skin of one real column to +0.2 C where bare ground
+# had +1.0, and the shorter the step the colder (12 s +0.18, 60 s +0.53, 300 s
+# +1.00).  HRRR's gives +0.83 to +0.84 at each.
+#
+# Every suite on the RUC land model takes them, not the HRRR suite alone: the
+# sub-km suite (Thompson, MYNN, RUC, RTE+RRTMGP) ran the land-use table's leaf
+# area and WRF 4.6.1's snow, the settings HRRR's cut a 4.5 F warm bias from to
+# 3.4 F.  Each is read by RUC.
 [[request]]
 source = "hrrr_suite_land"
-physics_profiles = ["thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1"]
+physics_profiles = ["*-ruc-*"]
 
 [request.defaults]
+ruc_irrigation = "wrf_45"
 ruc_snow = "wrf_45"
+rdlai2d = true
+usemonalb = true
+
+# HRRR's own vertical transport (hrrr_wrf.nl v_mom_adv_order = v_sca_adv_order
+# = 5) for the suite that is meant to be HRRR's, whatever the start.  The first
+# row gives it to an HRRR start alone, so the same suite started from GFS or
+# ECMWF moved heat, moisture and wind up and down with the third-order scheme.
+# Its filter strength (diff_6th_factor = 0.12, HRRR's) is the suite's own row
+# in the registry.  The root alone takes these, as with an HRRR start.
+[[request]]
+source = "hrrr_suite_transport"
+# RAP runs the same on its outermost grid (rap_wrf.nl, NCO rap.v5.1.25:
+# v_mom_adv_order = v_sca_adv_order = 5), so the RAP suite takes it too.
+physics_profiles = ["thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1",
+                    "thompson-mp28-mynn-gsd41-mynn-ruc-grell-freitas-rrtmg-legacy-v1"]
+
+[request.root_defaults]
+v_sca_adv_order = 5
+v_mom_adv_order = 5
+
+# What else HRRR runs with this physics (hrrr_wrf.nl &physics) and the package
+# had, from any start.  A mix that puts another scheme under the suite drops
+# the ones that scheme does not read
+# (physics_source_defaults.suite_setting_is_read).
+#
+# swint_opt = 1: the sun at the ground follows its own angle on every step.
+# Off, the last radiation call's sunshine stands for the whole 15 minutes, so
+# a morning run is lit by a sun up to 15 minutes old and heats late.
+#
+# alb_sol = 1: land is brighter under a low sun (hrrr_wrf.nl).  An HRRR or RAP start had it from its recipe alone, a GFS
+# or ECMWF start of the same suite did not.
+#
+# rrtmg_cloud_optics_form = "noaa_wrf39": HRRR's RRTMG wrapper sizes liquid cloud that carries no radius (MYNN's
+# subgrid cloud) at 5.4 um over land and 9.6 um over water; WRF 4.6.1's at 7.5 and 10.5.
+[[request]]
+source = "hrrr_suite_physics"
+physics_profiles = ["thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1",
+                    "thompson-mp28-mynn-gsd41-mynn-ruc-grell-freitas-rrtmg-legacy-v1"]
+
+[request.defaults]
+alb_sol = 1
+rrtmg_cloud_optics_form = "noaa_wrf39"
+swint_opt = 1
+gwd_opt = 3
+aer_opt = 3
+sf_lake_physics = 1
+fractional_seaice = 1
+seaice_threshold = 271.4
+mosaic_lu = 1
+mosaic_soil = 1
+
+# The 4 to 15 km suite's Grell-Freitas closure: member 10 (the cloud work
+# function removed over the adjustment time) in place of the 16-member mean.
+# The mean switches every member off on any step whose cloud work function
+# fell, so on 60 s and adaptive steps convective rain came on and off from
+# cell to cell in a 2 to 4 cell hatch (Manila, 12 km, GFS 20 Dec 2026 12Z,
+# 12 h); closure 10 rains smoothly on both.  Read by Grell-Freitas alone.
+[[request]]
+source = "rap_coarse_closure"
+physics_profiles = ["thompson-mp28-mynn-gsd41-mynn-ruc-grell-freitas-rrtmg-legacy-v1"]
+
+[request.defaults]
+clos_choice = 10

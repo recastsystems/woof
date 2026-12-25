@@ -68,7 +68,7 @@
                  if (qrk > W_QCRMIN && qck > W_QMIN) {
                      pracw = wmin((((c[C_PACRR] * sr_.r3) * sr_.rb) * qck) * denfac,
                                   qck / dtcld);
-@@ -1077,11 +1095,15 @@
+@@ -1084,11 +1102,15 @@
          temp = sqrtf(sqrtf((temp * temp) * temp));
          const float ni = wmin(wmax(5.38e7f * temp, 1.0e3f), 1.0e6f);
          const float rni = wmax(1.0e-6f, ni * rho);
@@ -84,7 +84,7 @@
          if (rqi > 1.0e-12f && rni > 1.0e-6f) {
              const float diai = 11.9f * sqrtf(rqi / ni);
              re_qi = wmax(10.01e-6f, wmin((0.75f * 0.163f) * diai, 125.0e-6f));
-@@ -1121,10 +1143,36 @@
+@@ -1128,10 +1150,36 @@
                       rainnc, rainncv, snownc, snowncv, graupelnc, graupelncv,
                       sr, effc, effi, effs, coef, delt, nz, stride, col,
                       wsb, (int)blockDim.x);
@@ -121,7 +121,7 @@
  // with mp_radar.F90's rayleigh_soak_wetgraupel / get_m_mix_nested /
  // get_m_mix / m_complex_maxwellgarnett for the melting particles, and the
  // wrapper's floor MAX(-35., dBZ) (module_mp_wsm6.F:246).
-@@ -1165,10 +1213,306 @@
+@@ -1172,10 +1220,306 @@
      RD_XXDS, RD_XDTS = RD_XXDS + WSM6_NRBINS, RD_XXDG = RD_XDTS + WSM6_NRBINS,
      RD_XDTG = RD_XXDG + WSM6_NRBINS, RD_SIMPSON = RD_XDTG + WSM6_NRBINS,
      WSM6_NRADAR_F64 = RD_SIMPSON + WSM6_NRBINS + 1
@@ -428,7 +428,7 @@
      WCplx z; z.re = re; z.im = im; return z;
  }
  __device__ __forceinline__ WCplx wc_add(WCplx a, WCplx b) {
-@@ -1458,5 +1802,7 @@
+@@ -1465,5 +1809,7 @@
          const float zsum = ze_rain + ze_snow[k] + ze_graupel[k];
          const float dbz = (float)(10.0 * log10((double)zsum * 1.0e18));
          refl[col + k * stride] = wmax(-35.0f, dbz);

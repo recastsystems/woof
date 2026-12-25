@@ -4234,7 +4234,7 @@ class SWBatchScratch:
         arr = self._consts.get(slot)
         if (arr is None or arr.dtype != np.dtype(dtype)
                 or arr.shape[1:] != shape[1:] or arr.shape[0] < shape[0]):
-            arr = self.xp.full(shape, fill, dtype=np.dtype(dtype))
+            arr = self.xp.full(shape, np.dtype(dtype).type(fill), dtype=np.dtype(dtype))
             self._consts[slot] = arr
             self.allocations += 1
             self.filled_bytes += arr.nbytes

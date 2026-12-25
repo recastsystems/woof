@@ -2187,6 +2187,7 @@ extern "C" __global__ void nssl2_sediment_all_parallel_64(
 
 extern "C" __global__ void nssl2_driver_reduce_precipitation(
     const float* __restrict__ category_export,
+    const float* __restrict__ cloud_export,
     const float* __restrict__ air_density,
     float* __restrict__ rainnc,
     float* __restrict__ rainncv,
@@ -2220,11 +2221,16 @@ extern "C" __global__ void nssl2_driver_reduce_precipitation(
     const float sum = ((xr + __fdiv_rn(xs * 1000.0f, xdn0r))
                        + __fdiv_rn(xh * 1000.0f, xdn0r))
                       + __fdiv_rn(xhl * 1000.0f, xdn0r);
-    const float rain_v = 0.0f + dtrho * sum;
-    const float snow_v = 0.0f + __fdiv_rn((dtrho * xs) * 1000.0f, xdn0r);
+    float rain_v = 0.0f + dtrho * sum;
+    float snow_v = 0.0f + __fdiv_rn((dtrho * xs) * 1000.0f, xdn0r);
     const float graupel_v = 0.0f + __fdiv_rn((dtrho * xh) * 1000.0f, xdn0r);
     const float hail_v = __fdiv_rn((dtrho * xhl) * 1000.0f, xdn0r);
 
+#ifdef NSSL2_GROUND_GETS_ALL
+    // Not WRF's: cloud ice and cloud drops that settle out of the lowest layer (kg/m2 already) are booked too.
+    snow_v = snow_v + category_export[ncol + column];
+    rain_v = (rain_v + category_export[ncol + column]) + cloud_export[column];
+#endif
     rainncv[column] = rain_v;
     snowncv[column] = snow_v;
     graupelncv[column] = graupel_v;

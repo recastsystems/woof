@@ -994,6 +994,17 @@ void slow_geopotential_jvp(
                 double d0 = ph_t(k, c) - ph_t(k, cm), dd0 = d_php[(size_t)k * st + c] - d_php[(size_t)k * st + cm];
                 double d1 = ph_t(k, cp) - ph_t(k, c), dd1 = d_php[(size_t)k * st + cp] - d_php[(size_t)k * st + c];
                 dhx = qrdx * ((df0 * d0 + f0 * dd0) + (df1 * d1 + f1 * dd1)) * inv_msf;
+            } else if (specified == 2 && (i == 2 || i == nx - 3)) {
+                double f0, df0, f1, df1;
+                fcx_jvp(i,     j, k, ny, nx, u, mup, mub2d, c1f, c2f, msfu, has_msf, top, (double)cfn_f, (double)cfn1_f, d_u, d_mup, f0, df0);
+                fcx_jvp(i + 1, j, k, ny, nx, u, mup, mub2d, c1f, c2f, msfu, has_msf, top, (double)cfn_f, (double)cfn1_f, d_u, d_mup, f1, df1);
+                double csx = f0 + f1, dcsx = df0 + df1;
+                size_t row = (size_t)j * nx;
+                double diff  = (8.0 * (ph_t(k, row + i + 1) - ph_t(k, row + i - 1))
+                              - 1.0 * (ph_t(k, row + i + 2) - ph_t(k, row + i - 2))) / 12.0;
+                double ddiff = (8.0 * (d_php[(size_t)k * st + row + i + 1] - d_php[(size_t)k * st + row + i - 1])
+                              - 1.0 * (d_php[(size_t)k * st + row + i + 2] - d_php[(size_t)k * st + row + i - 2])) / 12.0;
+                dhx = qrdx * (dcsx * diff + csx * ddiff) * inv_msf;
             }
         } else {
             double f0, df0, f1, df1;

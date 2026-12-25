@@ -98,22 +98,74 @@ def missing_tables(root: Path | None = None) -> list[str]:
     return out
 
 
-def require_tables(root: Path | None = None) -> Path:
+def stages_on_first_use(root: Path | None = None) -> bool:
+    """Will absent tables be staged on first use rather than refused?
+
+    True when nobody named a root (no ``root`` argument and
+    ``WOOF_ISHMAEL_TABLE_ROOT`` unset): the user table root is filled
+    from WRF's repository, pinned, as ``woof fetch-tables --ishmael``
+    fills it. A named root is the operator's mirror and is never filled
+    behind their back, as with the Thompson set.
+    """
+    return root is None and not os.environ.get(TABLE_ROOT_ENV)
+
+
+def stage_on_first_use(root: Path) -> str | None:
+    """Stage the absent tables into ``root``; None, or why it failed.
+
+    THE BREAKAGE THIS CLOSES (the 3.0.20 first-use doors, 21 Dec 2026): a
+    fresh install that chose ISHMAEL compiled its kernels and then stopped
+    before its first step, asking the user to run ``woof fetch-tables
+    --ishmael`` by hand; every other table set a scheme reads is staged on
+    first use. The bytes are checked against the pins before the atomic
+    install, so the source is a location, not trust.
+    """
+    import sys
+
+    from woof.table_assets import TableAssetError, fetch_asset_from_url
+
+    absent = set(missing_tables(root))
+    gaps = [asset for asset in ISHMAEL_TABLE_ASSETS if asset.filename in absent]
+    mib = sum(asset.bytes for asset in gaps) / (1024 * 1024)
+    print(f"woof: mp_physics=55 (ISHMAEL) first use on this machine: staging "
+          f"{', '.join(asset.filename for asset in gaps)} ({mib:.0f} MiB, SHA-256 "
+          f"verified against the packaged pins) into {root}, once -- offline "
+          "machines stage them with `woof fetch-tables --ishmael --from DIR`",
+          file=sys.stderr, flush=True)
+    try:
+        Path(root).mkdir(parents=True, exist_ok=True)
+        for asset in gaps:
+            fetch_asset_from_url(Path(root), asset, TABLE_URL_BASE + "/" + asset.filename)
+    except (TableAssetError, OSError, ValueError) as error:
+        return str(error)
+    return None
+
+
+def require_tables(root: Path | None = None, *, stage: bool = True) -> Path:
     """The table root, or a refusal naming the files and the staging command.
+
+    Absent tables are staged on first use when nobody named a root
+    (:func:`stages_on_first_use`); ``stage=False`` only asks.
 
     The breakage this prevents: without the three tables the scheme has no
     riming, ice-rain or gamma-function lookups at all, and a run would die
     inside its first microphysics call after paying for preparation.
     """
+    first_use = stages_on_first_use(root)
     root = table_root() if root is None else Path(root)
     missing = missing_tables(root)
+    why = None
+    if missing and stage and first_use:
+        why = stage_on_first_use(root)
+        missing = missing_tables(root)
     if missing:
         raise FileNotFoundError(
             "mp_physics=55 (ISHMAEL) needs WRF v4.6.1's lookup tables "
             f"{', '.join(missing)} in {root}; stage them with "
             "`woof fetch-tables --ishmael` (or set "
             f"{TABLE_ROOT_ENV} to a WRF run/ directory holding the "
-            "byte-identical files)")
+            "byte-identical files)"
+            + ("" if why is None else f"; staging them on first use failed: {why}"))
     return root
 
 
@@ -169,8 +221,11 @@ from woof.core.device_cache import cuda_cache
 
 
 @cuda_cache(maxsize=None)
-def module(source: str | None = None):
-    from woof.core.kernels import load_module, compile_ishmael_no_ftz
+def module(source: str | None = None, solid_radius: bool = False):
+    from woof.core.kernels import load_module, compile_ishmael_no_ftz, module_source
+    if solid_radius:
+        return compile_ishmael_no_ftz("ishmael-solid-radius", source or module_source("ishmael"),
+                                      (*compile_options(), "-DISH_SOLID_RADIUS=1"))
     if source is None:
         return load_module("ishmael")
     return compile_ishmael_no_ftz("ishmael-mutated", source, compile_options())
@@ -201,14 +256,17 @@ def device_tables(root: str | None = None, *, source: str | None = None):
 
 
 def run_column_step(fields: dict, diag: dict, surf: dict, scratch: dict, *,
-                    dt: float, tables=None, source: str | None = None) -> None:
+                    dt: float, tables=None, source: str | None = None,
+                    solid_radius: bool = False) -> None:
     """One MP_JENSEN_ISHMAEL call, in place, on device arrays.
 
     ``fields``/``diag``/``scratch`` map the slot names above to contiguous
     float32 cupy arrays of ``nz * ncol`` elements, level-major (woof's
     native ``(nz, ny, nx)`` storage is that with ncol = ny * nx); ``surf``
     to ``ncol`` elements.  ``p`` and ``dz`` are read only; every other field
-    is updated as WRF updates it.
+    is updated as WRF updates it.  ``solid_radius`` hands over the ice radius
+    of solid ice with the mass and the area of the three categories
+    (:mod:`woof.core.ice_size`) in place of their mean at three densities.
     """
     import cupy as cp
 
@@ -240,7 +298,7 @@ def run_column_step(fields: dict, diag: dict, surf: dict, scratch: dict, *,
     check(surf, SURF_SLOTS, ncol)
     if tables is None:
         tables = device_tables(source=source)
-    kernels = module(source)
+    kernels = module(source, True) if solid_radius else module(source)
     args = (*[fields[n] for n in FIELD_SLOTS],
         *[diag[n] for n in DIAG_SLOTS],
         *[scratch[n] for n in SCRATCH_SLOTS],

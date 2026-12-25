@@ -50,7 +50,10 @@ from woof.namelist_seal import namelist_extension_invariant
 from woof.ingest.preprocess_backend import preprocessing_math_scope
 
 
-REPO = Path(__file__).resolve().parents[1]
+#: This folder: ``tools/`` in a checkout, ``woof/_own/tools`` in an install.
+TOOLS = Path(__file__).resolve().parent
+#: What holds the ``woof`` package: a checkout's root, or ``site-packages``.
+REPO = TOOLS.parents[2] if TOOLS.parent.name == "_own" else TOOLS.parent
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
@@ -302,8 +305,11 @@ def _bridge_manifest_extension(*, predecessor: Path, suffix: Path,
     suffix_fields = gate_supplement_fields(suffix_gate)
     # The cycle's PBL height (HPBL) is one more atmosphere payload when the
     # wrfnat publishes it (hrrr_grib2_bridge OPTIONAL_SURFACE_SPECS).
-    from woof.ingest.native_supplements import gate_optional_surface_fields
+    from woof.ingest.native_supplements import gate_leaf_water, gate_optional_surface_fields
     suffix_surface_fields = gate_optional_surface_fields(suffix_gate)
+    # The water on the leaves is a start's alone: this hour may have it.
+    atmosphere_count -= sum(f"atmosphere-f{lead:02d}/{name}.f32le" in appended
+                            for name in gate_leaf_water(suffix_gate))
     suffix_soil_fields = gate_soil_surface_fields(suffix_gate)
     optional_soil_count = len(suffix_soil_fields)
     if suffix_fields and ("supplement-inventory.tsv" not in old_entries
@@ -548,11 +554,11 @@ def _stage_environment() -> dict[str, str]:
 #: documented build (README, install.sh, install.ps1, CONTRIBUTING) already
 #: ``cd``s here; this one now does too.
 #:
-#: It exists in a source checkout and NOT in a wheel install: a wheel's
-#: ``REPO`` is ``site-packages``, which has a ``tools`` package (this
-#: file is in it) and no Rust workspace at all.  Building here is
+#: It exists in a source checkout and NOT in a wheel install, whose
+#: ``tools`` folder (this file is in it) holds no Rust workspace at all.
+#: Building here is
 #: therefore the developer path only; see :func:`_decoder`.
-BRIDGE_CRATE = REPO / "tools" / "grib1_bridge"
+BRIDGE_CRATE = TOOLS / "grib1_bridge"
 
 
 def _decoder(env: dict[str, str], *, as_posted: bool = False) -> Path:
@@ -1424,7 +1430,7 @@ def _sealed_extension(args, *, valid_time: datetime,
     suffix_cache = extension_work / "prepared-cache"
     suffix_report_root = extension_work / "preparation-report"
     benchmark = [
-        sys.executable, str(REPO / "tools" / "hrrr_single_domain_benchmark.py"),
+        sys.executable, str(TOOLS / "hrrr_single_domain_benchmark.py"),
         "--bridge", str(suffix_bridge),
         "--valid-time", args.valid_time,
         "--forecast-start-hour", str(suffix_start),
@@ -1768,16 +1774,24 @@ def _require_microphysics_tables(profile: str) -> None:
     switches = (single_domain_runtime_switches(profile)
                 if isinstance(profile, str) else vars(profile))
     mp_physics = int(switches["mp_physics"])
-    if mp_physics == THOMPSON_MP_PHYSICS:
-        require_thompson_tables(assets=CLASSIC_TABLE_ASSETS)
-    elif mp_physics == 28:
-        # mp=28 reads the classic set plus CCN_ACTIVATE.BIN from the same
-        # root; staged here (first use) before the forcing download, not
-        # refused at root preparation after it.
+    # Only WRF 4.6.1's own Thompson (thompson_version "wrf_461") reads the
+    # classic set, as the authority stage asks since 4314e1d38d.  HRRR's
+    # (wrf_39_noaa, the mp=28 suites' default) reads the WRF 3.9 fork's
+    # set, which `woof go` stages before this, and needs beside it only
+    # CCN_ACTIVATE.BIN.  Asking the classic set here made a fresh home's
+    # first HRRR forecast make it on the card, then look for the
+    # activation table in the card's folder, where nothing had put it:
+    # go stopped at prepare (3.0.20, cut3020/fch hrrr3).
+    classic = str(switches.get("thompson_version") or "wrf_461") == "wrf_461"
+    needed = tuple(CLASSIC_TABLE_ASSETS) if classic and mp_physics in (THOMPSON_MP_PHYSICS, 28) else ()
+    if mp_physics == 28:
+        # The activation table is staged here (first use) before the
+        # forcing download, not refused at root preparation after it.
         from woof.core.thompson_aerosol_contract import AEROSOL_TABLE_ASSETS
 
-        require_thompson_tables(
-            assets=(*CLASSIC_TABLE_ASSETS, *AEROSOL_TABLE_ASSETS))
+        needed += tuple(AEROSOL_TABLE_ASSETS)
+    if needed:
+        require_thompson_tables(assets=needed)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -2093,9 +2107,8 @@ def _run_configured(args):
     # The terrain-drag statistics the configured physics reads (gwd_opt,
     # topo_wind).  Without them the forecast seam refused the prepared root
     # after the whole preparation (prepared_terrain_drag_missing; QA R4).
-    from woof.static.orographic import required_static_fields
-    drag_fields = required_static_fields(
-        configured.root.run.topo_wind or 0, configured.root.run.gwd_opt or 0)
+    from woof.static.orographic import required_static_fields_for
+    drag_fields = required_static_fields_for(configured.root.run)
     if drag_fields:
         static_arguments += ["--orographic", ",".join(drag_fields)]
     static_domain_arguments = ([] if args.domain_spec is None else [
@@ -2112,12 +2125,14 @@ def _run_configured(args):
             static_cache = output / "native-static.npz"
             static_receipt = output / "native-static-receipt.json"
             _run([
-                sys.executable, str(REPO / "tools" / "hrrr_build_native_static.py"),
+                sys.executable, str(TOOLS / "hrrr_build_native_static.py"),
                 "--geog-root", str(args.geog_root.resolve()),
                 *static_domain_arguments,
                 "--output", str(static_cache), "--receipt", str(static_receipt),
                 *static_arguments,
             ], env)
+            from woof.ingest.stream_resume import preserve_static_receipt
+            preserve_static_receipt(static_receipt)
         else:
             static_cache = args.static_cache.resolve()
             static_receipt = args.static_receipt.resolve()
@@ -2162,7 +2177,7 @@ def _run_configured(args):
                     or not smoothing_for(highres, 1).is_default))
                     or _receipt_attests_smoothing(static_receipt)):
                 _run([
-                    sys.executable, str(REPO / "tools" / "hrrr_build_native_static.py"),
+                    sys.executable, str(TOOLS / "hrrr_build_native_static.py"),
                     "--static-cache", str(static_cache), "--static-receipt", str(static_receipt),
                     *static_domain_arguments,
                     "--output", str(sealed_static), "--receipt", str(sealed_receipt),
@@ -2186,7 +2201,7 @@ def _run_configured(args):
             static_receipt = sealed_receipt
         geometry_command = [
             sys.executable,
-            str(REPO / "tools" / "write_hrrr_native_geometry_receipt.py"),
+            str(TOOLS / "write_hrrr_native_geometry_receipt.py"),
             "--static-cache", str(static_cache),
             "--hrrr-static-receipt", str(static_receipt),
             "--output", str(geometry_receipt),
@@ -2219,7 +2234,7 @@ def _run_configured(args):
         namelist_input, model_start_time, cycle=valid_time,
         lead=source_forecast_hours[0])
     benchmark = [
-        sys.executable, str(REPO / "tools" / "hrrr_single_domain_benchmark.py"),
+        sys.executable, str(TOOLS / "hrrr_single_domain_benchmark.py"),
         "--bridge", str(native / "native-bridge"),
         "--cycle", valid_time.strftime(HRRR_TIME_FORMAT),
         "--forecast-start-hour", str(source_forecast_hours[0]),

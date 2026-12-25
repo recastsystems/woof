@@ -92,8 +92,9 @@ def test_a_computed_flux_is_never_overwritten():
 def test_mpas_names_and_all_zero_humidity():
     frame = {"u10": np.full(4, MISSING, np.float32), "t2m": np.full(4, 281.0, np.float32),
              "q2": np.zeros(4, np.float32), "hpbl": np.zeros(4, np.float32),
-             "ust": np.zeros(4, np.float32)}
-    call = {"u10": np.ones(4, np.float32), "t2m": np.full(4, 283.0, np.float32),
+             "ust": np.zeros(4, np.float32), "lai": np.zeros(4, np.float32), "grdflx": np.zeros(4, np.float32)}
+    call = {"lai": np.full(4, 1.5, np.float32), "grdflx": np.full(4, -7.0, np.float32),
+            "u10": np.ones(4, np.float32), "t2m": np.full(4, 283.0, np.float32),
             "q2": np.full(4, 0.006, np.float32), "hpbl": np.full(4, 400.0, np.float32),
             "ust": np.full(4, 0.3, np.float32)}
     first.complete_start_frame(frame, call, analysis=first.MPAS_ANALYSIS,
@@ -103,6 +104,9 @@ def test_mpas_names_and_all_zero_humidity():
     np.testing.assert_array_equal(frame["q2"], np.float32(0.006))
     np.testing.assert_array_equal(frame["hpbl"], 400.0)
     np.testing.assert_array_equal(frame["ust"], np.float32(0.3))
+    # A 120 km start frame had no leaf area and no ground heat flux anywhere; its GRIB2 file held maps of zeros.
+    np.testing.assert_array_equal(frame["lai"], np.float32(1.5))
+    np.testing.assert_array_equal(frame["grdflx"], np.float32(-7.0))
 
 
 def test_mpas_non_finite_humidity_takes_the_first_call_cell_by_cell():
@@ -194,3 +198,61 @@ def test_levels_first_columns_are_read_as_the_arwen_route_stores_them():
                                      surface_pressure=pressure[0])
     t1 = theta[0] * (pressure[0] / 1e5) ** (287.04 / 1004.5)
     assert np.allclose(arrays["t2"], [t1[0] + 2.0, t1[1] - 2.0], atol=1e-3)
+
+
+def test_the_surface_layer_and_land_fields_of_the_start_frame_are_the_first_calls():
+    """The start frame is written before any physics: its friction velocity was the value the field was allocated with,
+    and a gfs_v17 start frame has no leaf area until the first call has run."""
+    frame = _frame() | {"ust": np.full(6, 1.0e-4, np.float32), "canwat": np.linspace(0, 1, 6, dtype=np.float32)}
+    call = _call() | {"ust": np.linspace(.1, .6, 6, dtype=np.float32), "lai": np.linspace(0, 5, 6, dtype=np.float32),
+                      "canwat": np.full(6, 9.0, np.float32)}
+    record = first.complete_arwen_start_frame(frame, call, {"q2": {"source": "start file q2"}})
+    np.testing.assert_array_equal(frame["ust"], call["ust"])
+    np.testing.assert_array_equal(frame["lai"], call["lai"])
+    np.testing.assert_array_equal(frame["canwat"], np.linspace(0, 1, 6, dtype=np.float32))    # the start's own
+    assert "canwat" in record["unchanged"] and {"ust", "lai"} <= set(record["fields"])
+
+
+def test_a_start_value_for_land_and_one_for_water_are_the_allocations_too():
+    """A 120 km gfs_v17 start frame held a roughness of 0.1 m on all land and 0.0001 m on all water, and a leaf area of 2
+    on all land; an hour later there were 37,313 and 19 values."""
+    land = np.array([1, 0, 1, 0, 1, 0], bool)
+    frame = _frame() | {"znt": np.where(land, .1, 1e-4).astype(np.float32), "lai": np.where(land, 2, 0).astype(np.float32),
+                        "ust": np.linspace(.1, .6, 6, dtype=np.float32)}
+    call = _call() | {"znt": np.linspace(.01, 1.4, 6, dtype=np.float32), "lai": np.linspace(0, 5, 6, dtype=np.float32),
+                      "ust": np.full(6, 9.0, np.float32)}
+    record = first.complete_arwen_start_frame(frame, call, {"q2": {"source": "start file q2"}})
+    np.testing.assert_array_equal(frame["znt"], call["znt"])
+    np.testing.assert_array_equal(frame["lai"], call["lai"])
+    assert "ust" in record["unchanged"]    # six values in six cells: computed, so kept
+
+
+def test_radiation_and_cloud_of_the_start_frame_are_the_first_calls():
+    """f000 showed 0 W m-2 of outgoing longwave everywhere and no cloud over an overcast start (0.7.15)."""
+    n, levels = 6, 4
+    cloud = np.linspace(0.0, 1.0, n * levels).astype(np.float32).reshape(n, levels)
+    olr, sun = np.linspace(110.0, 290.0, n).astype(np.float32), np.linspace(20.0, 850.0, n).astype(np.float32)
+    frame = {"t2m": np.full(n, 285.0, np.float32), "cldfrac": np.zeros_like(cloud), "olrtoa": np.zeros(n, np.float32),
+             "swdnb": np.zeros(n, np.float32), "acswdnb": np.zeros(n, np.float32)}
+    call = {"cldfrac": cloud, "olrtoa": olr, "swdnb": sun, "acswdnb": sun}
+    record = first.complete_start_frame(frame, call, analysis=first.MPAS_ANALYSIS,
+                                        placeholders=first.MPAS_PLACEHOLDERS, humidity=first.MPAS_HUMIDITY)
+    for name in ("cldfrac", "olrtoa", "swdnb"):
+        assert name in first.MPAS_FIELDS
+        np.testing.assert_array_equal(frame[name], call[name])
+        assert name in record["fields"]
+    # an accumulation starts at zero
+    np.testing.assert_array_equal(frame["acswdnb"], 0.0)
+
+    frame = {"t2": np.full(n, 285.0, np.float32), "q2": np.full(n, 0.004, np.float32),
+             "olr": np.zeros(n, np.float32), "swdown": np.zeros(n, np.float32), "cldfrac": np.zeros_like(cloud),
+             "glw": np.full(n, 300.0, np.float32)}
+    sky = np.linspace(180.0, 410.0, n).astype(np.float32)
+    first.complete_arwen_start_frame(frame, {"olr": olr, "swdown": sun, "cldfrac": cloud, "glw": sky},
+                                     {"q2": {"source": "start file q2"}})
+    np.testing.assert_array_equal(frame["olr"], olr)
+    np.testing.assert_array_equal(frame["swdown"], sun)
+    np.testing.assert_array_equal(frame["cldfrac"], cloud)
+    # the state's glw is allocated at 300 W m-2, not at zero
+    np.testing.assert_array_equal(frame["glw"], sky)
+    assert {"olr", "swdown", "cldfrac"} <= set(first.ARWEN_FIELDS)

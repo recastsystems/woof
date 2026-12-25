@@ -163,7 +163,7 @@ def inspect_namelist(path, *, case=None, input_directory=None):
     damp = _one(document, "dynamics", "damp_opt", 0)
     if damp in (1, 2):
         operation = "diffusive upper damping" if damp == 1 else "Rayleigh relaxation to the base state"
-        refusals.append(dict(code="upper_damping", breakage=f"damp_opt={damp} requests {operation}. This engine admits only 0 or 3, so replacing it would remove or change the requested damping tendency.", engine_evidence="woof/config.py:4004"))
+        refusals.append(dict(code="upper_damping", breakage=f"damp_opt={damp} requests {operation}. An ideal case runs here with damp_opt 0 or 3 only, and replacing it would remove or change the requested damping tendency.", engine_evidence="woof/config.py:4004"))
     files = []
     for name in row["required_files"]:
         target = directory / name
@@ -186,7 +186,8 @@ def _arguments(parser):
     parser.add_argument("namelist", type=Path, nargs="?", help="stock ideal namelist.input")
     parser.add_argument("--case", choices=[r["name"] for r in case_catalog()["cases"]],
                         help="WRF build-time test directory, required when no selector or directory identifies it")
-    parser.add_argument("--input-directory", type=Path)
+    parser.add_argument("--input-directory", type=Path,
+                        help="folder holding the case's input files (default: the namelist's folder)")
     parser.add_argument("--list", action="store_true", help="list source recipes and their missing runtime bindings")
     parser.add_argument("--json", action="store_true", help="emit the complete structured inspection receipt")
 

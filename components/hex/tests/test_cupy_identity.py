@@ -11,11 +11,13 @@ No test opens a device or loads CuPy: CuPy is a stand-in module carrying the 14.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
 import time
 import types
+from pathlib import Path
 
 import pytest
 
@@ -231,9 +233,8 @@ def test_doctor_fails_when_cupy_imports_and_the_identity_cannot_be_read(monkeypa
     assert finding.status == doctor.MISSING and finding.required
     assert doctor.blocking_gaps([finding]) == [finding]
     assert "14.3.0" in finding.detail and "_get_cupy_cache_key" in finding.detail
-    assert "Every check passed" not in doctor.summarise([finding])
-    assert "Every required check passed" not in doctor.summarise([finding])
-    assert doctor.render([finding], explain=False).startswith("MISSING ")
+    report = doctor.render([finding], explain=False)
+    assert report.startswith("woof hex doctor: NOT READY") and "\nMISSING " in report
 
 
 def test_doctor_probe_tells_an_installed_cupy_from_none(tmp_path, monkeypatch):
@@ -319,14 +320,357 @@ CUPY_143_IDENTITY = {"cupy": "14.3.0", "nvrtc": [12, 9], "cupy_package": "cupy-c
                      "use_ptx": False, "use_pch": False, "debug": "0"}
 
 
-def test_a_pack_refused_for_cupy_alone_names_cupy_and_not_the_loaded_nvrtc(monkeypatch):
+def test_a_pack_serves_another_cupy_release_with_the_same_nvrtc(monkeypatch):
+    """THE BREAKAGE (woof hex 0.7.13, 19 Dec 2026): a fresh install took CuPy 14.3.0, whose NVRTC was byte for byte the
+    one the pack was built with, and no pack was used: every kernel compiled in the first run."""
     from woof.hex import assets
 
     name, row, reason = assets.compatible_pack(CUPY_143_IDENTITY)
-    assert name is None and "CuPy 14.2.0" in reason and "CuPy 14.3.0" in reason
-    assert "matches no NVRTC" not in reason and 'pip install "cupy-cuda12x==14.2.0"' in reason
+    assert name == "kernel-pack-cuda12.json" and reason is None and row["compiler"]["cupy"] == "14.2.0"
     monkeypatch.setattr(doctor, "_compiler_identity_probe", lambda: {"cupy": "14.3.0", "identity": CUPY_143_IDENTITY})
     [finding] = doctor.check_kernel_pack()
-    assert finding.status == doctor.WARN and not finding.required
-    assert finding.remedy.startswith('pip install "cupy-cuda12x==14.2.0"')
-    assert "nvidia-cuda-nvrtc" not in finding.remedy.splitlines()[0]
+    # VERIFIED with the pack in this machine's cache, INFO where the first run fetches it.
+    assert finding.status in (doctor.VERIFIED, doctor.INFO) and f"{name} serves this install" in finding.detail
+    # Another NVRTC build takes the same pack; one of CuPy's switches that change what NVRTC is asked is still refused.
+    for change in ({"nvrtc_library_sha256": "0" * 64}, {"nvrtc": [12, 8]}):
+        assert assets.compatible_pack({**CUPY_143_IDENTITY, **change})[0] == name, change
+    for change in ({"use_ptx": True}, {"use_pch": True}, {"debug": "1"}):
+        assert assets.compatible_pack({**CUPY_143_IDENTITY, **change})[0] is None, change
+
+
+#: The two folders CuPy's and the toolkit's headers are in, as CuPy 14.3's helpers add them.
+def _core_143(site):
+    cccl = tuple(f"-I{site}/cupy/_core/include/cupy/_cccl/{name}" for name in ("cub", "thrust", "libcudacxx"))
+    return types.SimpleNamespace(
+        assemble_cupy_compiler_options=lambda options: (*options, "--std=c++17"),
+        add_cupy_include_dirs=lambda options: (*cccl, *options, f"-I{site}/cupy/_core/include"),
+        add_runtime_include_dirs=lambda options: (*options, f"-I{site}/nvidia/cuda_runtime/include"))
+
+
+def test_a_14_3_request_and_its_14_2_form_turn_into_each_other():
+    from woof.hex.cuda_backend import cupy_compat
+
+    core = _core_143("/s")
+    cub, thrust, cudacxx = (f"-I/s/cupy/_core/include/cupy/_cccl/{name}" for name in ("cub", "thrust", "libcudacxx"))
+    own, cupy, kit = ("--std=c++17", "--fmad=true"), "-I/s/cupy/_core/include", "-I/s/nvidia/cuda_runtime/include"
+    in_14_2 = (cub, thrust, cudacxx, *own, cupy, kit, "-ftz=true")
+    in_14_3 = (cub, thrust, cudacxx, *own, kit, "-ftz=true", cupy)
+    assert cupy_compat.recorded_options(in_14_3, core=core) == in_14_2
+    assert cupy_compat.final_options(in_14_2, core=core) == in_14_3
+    assert cupy_compat.final_options((*own, "-ftz=true"), bundled=True, toolkit=True, core=core) == in_14_3
+    assert cupy_compat.recorded_options(own, bundled=True, toolkit=True, core=core) == in_14_2[:-1]
+    # A request that names no folder of CuPy's keeps none.
+    assert cupy_compat.final_options((*own, "-ftz=true"), core=core) == (*own, "-ftz=true")
+
+
+def test_cupys_own_kernels_are_written_as_14_3_writes_them():
+    from woof.hex.cuda_backend.cupy_compat import source_for_14_3
+
+    head = "#include <cupy/carray.cuh>\n"
+    assert (source_for_14_3(head + "void k(const CArray<float, 2, 1, 1> a, CArray<complex<float>, 1, 0, 1> b, CIndexer<2, 1> i)")
+            == head + "void k(const CArray<float, 2, 1, 1, 0> a, CArray<complex<float>, 1, 0, 1, 0> b, CIndexer<2, 1> i)")
+    for source in (head + "CArray<float, 2, 1, 1, 0> a; CArray<T, n> b;", "CArray<float, 2, 1, 1> a;"):
+        assert source_for_14_3(source) == source
+
+
+def test_a_source_reaches_cupys_headers_by_name_through_another_folder_or_not_at_all(tmp_path):
+    from woof.hex.cuda_backend.cupy_compat import reaches_bundled_header
+
+    site = tmp_path / "site"
+    for name in ("cupy/_core/include/cupy/complex.cuh", "cupy/_core/include/cupy/_cccl/libcudacxx/cuda/barrier",
+                 "nvidia/cuda_runtime/include/cuda_fp16.h", "engine/kernels/plain.cuh", "engine/kernels/deep.cuh"):
+        path = site / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#include <cupy/complex.cuh>\n" if path.name == "deep.cuh" else "\n")
+    core, engine = _core_143(site.as_posix()), (f"-I{site.as_posix()}/engine/kernels",)
+    reaches = lambda source, options=(): reaches_bundled_header(source, options, core=core)
+    assert reaches("#include <cupy/complex.cuh>\n") and reaches("  #  include <cuda/barrier>\n")
+    assert not reaches("#include <stdint.h>\n#include <cmath>\n#include <cuda_fp16.h>\nvoid k(){}\n")
+    assert not reaches('#include "plain.cuh"\n', engine) and reaches('#include "deep.cuh"\n', engine)
+    # What these open is not known from the text, so they are never served across CuPy releases.
+    assert reaches("#define H <x.h>\n#include H\n") and reaches("void k(){}", ("--pre-include", "x.h"))
+
+
+def _pack_built_under_14_2(tmp_path, monkeypatch, rows, proven):
+    from woof.hex import kernel_pack
+
+    path = tmp_path / "pack.json"
+    built = {**CUPY_143_IDENTITY, "cupy": "14.2.0", "cache_key": "87417f5ddafec4c853dab1863f8bb308dafc152c"}
+    kernel_pack.write(path, built, rows)
+    monkeypatch.delenv("WOOF_HEX_AOT", raising=False)
+    monkeypatch.setattr(aot, "proven_images", lambda headers, compiler=None: proven if headers == FULL_HEADER_KEY_143 else {})
+    return aot.Pack(path, identity={**CUPY_143_IDENTITY, "cupy_headers": FULL_HEADER_KEY_143}), path, built
+
+
+def test_a_row_is_served_under_another_cupy_only_when_its_headers_allow_it(tmp_path, monkeypatch):
+    from woof.hex.cuda_backend import cupy_compat
+
+    core = _core_143("/s")
+    monkeypatch.setattr(cupy_compat, "reaches_bundled_header", lambda source, options=(): "cupy/" in source)
+    monkeypatch.setattr(cupy_compat, "_folders", lambda given=None, original=cupy_compat._folders: original(core))
+    head = "#include <cupy/carray.cuh>\n"
+    generated, unproven, plain = head + "CArray<float, 1, 1, 1> a;", head + "CArray<int, 1, 1, 1> a;", "void step(){}"
+    own = ("--std=c++17",)
+    recorded = list(cupy_compat.recorded_options(own, bundled=True, toolkit=True, core=core))
+
+    def row(source):
+        entry = aot.recipe({"source": source, "options": recorded, "extra_source": "CuPy 14.2's header text"})
+        return {**{key: value for key, value in entry.items() if key != "source"}, "arch": "sm_120"}
+
+    now = cupy_compat.source_for_14_3
+    proven = {aot.source_hash(now(generated)): aot.source_hash(generated)}
+    pack, path, built = _pack_built_under_14_2(tmp_path, monkeypatch, [row(generated), row(unproven), row(plain)], proven)
+    assert pack.reason is None and pack.proven == proven
+    asked = aot.request_metadata({"use_bundled_headers": True, "use_toolkit_headers": True})
+
+    def select(source, metadata=asked, options=own):
+        return pack.select("cupy.cache." + aot.source_hash(source), source, options, "sm_120", metadata=metadata)
+
+    assert select(now(generated))[0]["source_sha256"] == aot.source_hash(generated)
+    assert select(now(unproven)) == (None, "cupy_headers_differ")
+    assert select(plain)[0]["source_sha256"] == aot.source_hash(plain)
+    # Everything else still has to match: the options, the request, the source.
+    assert select(plain, options=("--std=c++17", "--fmad=true"))[1] == "options_mismatch"
+    assert select(plain, metadata={**asked, "name_expressions": ["k<int>"]})[1] == "compile_request_mismatch"
+    assert select("void other(){}")[1] == "module_missing"
+    # Under the CuPy the pack was built with, nothing is translated and nothing is looked up in the table.
+    same = aot.Pack(path, identity=built)
+    assert same.proven is None
+    request = aot.request_metadata({"extra_source": "CuPy 14.2's header text"})
+    assert same.select("cupy.cache." + aot.source_hash(unproven), unproven, recorded, "sm_120", metadata=request)[0] is not None
+
+
+def test_a_pack_under_its_own_cupy_translates_no_request(tmp_path, monkeypatch):
+    """The packs are built under CuPy 14.2, which has no add_cupy_include_dirs: a request flagged as CuPy 14.3 makes it
+    (gpuwm 3.0.20's) is looked up as it is, never translated, so a build that reuses a bound pack does not stop."""
+    from woof.hex.cuda_backend import cupy_compat
+
+    def no_helpers(core=None):
+        raise AttributeError("module 'cupy._core.core' has no attribute 'add_cupy_include_dirs'")
+
+    plain = "void step(){}"
+    request = aot.request_metadata({"use_bundled_headers": True, "use_toolkit_headers": True})
+    entry = aot.recipe({"source": plain, "options": ["--std=c++17"], "compile_request": request})
+    row = {**{key: value for key, value in entry.items() if key != "source"}, "arch": "sm_120"}
+    pack, path, built = _pack_built_under_14_2(tmp_path, monkeypatch, [row], {})
+    same = aot.Pack(path, identity=built)
+    assert same.proven is None
+    monkeypatch.setattr(cupy_compat, "_folders", no_helpers)
+    key = "cupy.cache." + aot.source_hash(plain)
+    found, why = same.select(key, plain, ("--std=c++17",), "sm_120", metadata=request)
+    assert why is None or found is None
+    assert same.select(key, plain, ("--std=c++17", "--fmad=true"), "sm_120", metadata=request)[0] is None
+
+
+def test_the_pool_knows_what_the_pack_serves_on_14_3(tmp_path, monkeypatch):
+    """A kernel the pack serves is not compiled ahead as well, and one it cannot serve is."""
+    from woof.hex.cuda_backend import cupy_compat
+
+    core = _core_143("/s")
+    monkeypatch.setattr(cupy_compat, "reaches_bundled_header", lambda source, options=(): "cupy/" in source)
+    monkeypatch.setattr(cupy_compat, "_folders", lambda given=None, original=cupy_compat._folders: original(core))
+    monkeypatch.setattr(cupy_compat, "adds_headers_itself", lambda compiler=None: True)
+    monkeypatch.setattr(woof.numerics, "effective_options", tuple)
+    own = ("--std=c++17",)
+    recorded = list(cupy_compat.recorded_options(own, bundled=True, toolkit=True, core=core))
+    entry = aot.recipe({"source": "void step(){}", "options": recorded, "extra_source": "text"})
+    pack, _, _ = _pack_built_under_14_2(tmp_path, monkeypatch, [{**entry, "arch": "sm_120"}], {})
+    held = kernel_plan._aot_coverage(pack)
+    final = cupy_compat.final_options((*own, "-ftz=true"), bundled=True, toolkit=True, core=core)
+    arguments = dict(source="void step(){}", options=list(final), arch="device", name_expressions=None, method=None, filename="x.cu")
+    assert kernel_plan._aot_cached(arguments, "120", held)
+    assert not kernel_plan._aot_cached({**arguments, "source": "#include <cupy/carray.cuh>\n"}, "120", held)
+
+
+def test_a_kernel_the_table_cannot_name_is_served_from_an_image_made_with_the_loaded_headers(tmp_path, monkeypatch):
+    """THE BREAKAGE THIS PREVENTS (CuPy 14.3.0): kernels whose image changed with CuPy's headers compiled in every new
+    install's first run.  The pack holds a second image of each, for that CuPy alone."""
+    from woof.hex.cuda_backend import aot
+    from woof.hex.kernel_pack import write
+    monkeypatch.delenv("WOOF_HEX_AOT", raising=False)
+    built = {"cupy": "14.2.0", "nvrtc": [12, 9], "nvrtc_library_sha256": "a" * 64, "cache_key": "old", "use_ptx": False,
+             "use_pch": False, "debug": "0"}
+    text = "#include <cupy/carray.cuh>\n// a kernel of CuPy's own"
+    row = lambda image, **more: {"module_key": "k", "arch": "sm_120", "source_sha256": aot.source_hash(text), "options": ["-O3"],
+                                 "cubin_sha256": image, **more}
+    path = tmp_path / "pack.json"
+    write(path, built, [row("old"), row("new", cupy_headers="headers of 14.3")])
+    monkeypatch.setattr(aot, "proven_images", lambda headers, compiler=None: {})
+    monkeypatch.setattr(aot, "without_toolkit", list)
+    from woof.hex.cuda_backend import cupy_compat
+    monkeypatch.setattr(cupy_compat, "reaches_bundled_header", lambda source, options=(), core=None: "#include" in source)
+
+    def served(key, headers):
+        pack = aot.Pack(path, identity={**built, "cache_key": key, "cupy_headers": headers})
+        found, reason = pack.select("k", text, ["-O3"], "sm_120")
+        return found["cubin_sha256"] if found else reason
+    assert served("old", "old") == "old"
+    assert served("derived", "headers of 14.3") == "new"
+    assert served("derived", "headers of 14.4") == "cupy_headers_differ"
+
+
+def test_the_table_of_proven_images_is_for_the_pinned_packs():
+    """tools/prove_pack_cupy.py wrote the table from the packs this package pins; a rebuilt pack needs a new table."""
+    from importlib import resources
+    from woof.hex import assets
+
+    table = json.loads(resources.files("woof.hex.data").joinpath(aot.PROVEN_HEADERS).read_text(encoding="utf-8"))
+    pinned = {name: row["sha256"] for name, row in assets.load_pins()["assets"].items() if row.get("kind") == "kernel-pack"}
+    assert FULL_HEADER_KEY_143 in table["headers"]
+    for headers, row in table["headers"].items():
+        held = {name: [known] if isinstance(known, str) else known for name, known in row["packs"].items()}
+        assert set(held) == set(pinned) and all(pinned[name] in held[name] for name in pinned), headers
+        # A pack that cannot be had leaves the published one before it in use: the table holds for that one too.
+        for name, pin in assets.load_pins()["assets"].items():
+            if pin.get("earlier"):
+                assert pin["earlier"]["sha256"] in held[name], name
+        assert row["sources"] and all(len(key) == len(value) == 64 for key, value in row["sources"].items())
+    row = table["headers"][FULL_HEADER_KEY_143]
+    assert aot.proven_images(FULL_HEADER_KEY_143) == row["sources"]
+    # A kernel one compiler's proof refused is named for the other's packs alone, and is in no common row.
+    for package, own in row.get("one_compiler", {}).items():
+        assert own and not set(own) & set(row["sources"])
+        assert aot.proven_images(FULL_HEADER_KEY_143, package) == {**row["sources"], **own}
+    assert aot.proven_images("another CuPy") == {}
+
+
+def test_a_kernel_one_compiler_refuses_is_named_for_the_other(tmp_path):
+    """THE BREAKAGE THIS PREVENTS (0.7.15's packs, 21 Dec 2026): the sine and cosine of the cells' coordinates differ under
+    CUDA 12's compiler alone, so no table row named them and every CUDA 13 install compiled both in its first run."""
+    import argparse
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("prove_pack_cupy", Path(__file__).resolve().parents[1] / "tools/prove_pack_cupy.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+
+    def proof(name, package, equal, not_equal):
+        path = tmp_path / f"{name}.proof.json"
+        path.write_text(json.dumps({"schema": tool.SCHEMA, "cupy_headers": "h", "cupy": "14.3.0", "pack": name, "pack_sha256": name,
+                                    "nvrtc_package": package, "equal": equal, "not_equal": [{"now": now} for now in not_equal]}))
+        return path
+    out = tmp_path / "table.json"
+    tool.table(argparse.Namespace(output=out, family=[proof("a", "nvrtc==12", {"both": "1", "only12": "2"}, ["cos", "never"]),
+                                                      proof("b", "nvrtc==13", {"both": "1", "cos": "3"}, ["never"])]))
+    row = json.loads(out.read_text())["headers"]["h"]
+    assert row["sources"] == {"both": "1", "only12": "2"}
+    assert row["one_compiler"] == {"nvrtc==13": {"cos": "3"}}
+
+
+def test_the_proof_compares_what_a_card_runs():
+    """A newer header's unread constants change an image's file and not its code; a changed constant, table or
+    instruction is a difference."""
+    import importlib.util
+    from pathlib import Path
+
+    pytest.importorskip("cupy")
+    from cupy.cuda import compiler
+
+    spec = importlib.util.spec_from_file_location("prove_pack_cupy", Path(__file__).parents[1] / "tools/prove_pack_cupy.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    kernel = """
+    __device__ const float table[6] = {1.f, 2.f, 3.f, 4.f, 5.f, %(last)s};
+    namespace lib { inline namespace %(release)s { struct pair { double a, b; }; } }
+    __device__ __noinline__ double slow(lib::pair p, int n) { while (n-- > 0) p.a = p.a * p.b + 1.0; return p.a; }
+    extern "C" __global__ void run(float* out, const int* at, int n) {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) out[i] = table[at[i]] * %(factor)s + out[i] + (float)slow(lib::pair{out[i], 2.0}, at[i]);
+    }
+    %(extra)s"""
+    plain = {"release": "THRUST_300102_SM_890_NS", "extra": "", "last": "6.f", "factor": "2.5f"}
+    targets = ("89", "90", "100", "120")
+
+    def image(target, unit="kern.cu", **changed):
+        options = ("-arch=sm_" + target, "-std=c++17", "-ftz=true")
+        program = compiler._NVRTCProgram(kernel % {**plain, **changed}, unit, method="cubin")
+        return program.compile(options)[0]
+
+    original = compiler._get_arch_for_options_for_nvrtc
+    try:
+        compiled = {target: image(target) for target in targets}
+    except Exception as error:
+        pytest.skip(f"no NVRTC here: {error}")
+    finally:
+        assert compiler._get_arch_for_options_for_nvrtc is original
+    for target, base in compiled.items():
+        assert tool.same_code(base, base) == ""
+        more = image(target, extra="template <class T> struct trait { static const int value = 3; };"
+                                   "template <class T> const int trait<T>::value; template struct trait<int>;")
+        assert more != base and tool.same_code(base, more) == "", target
+        other = image(target, unit="another.cu", release="_V_300500_SM_890")
+        assert b"THRUST_300102" in base and b"THRUST_300102" not in other
+        assert tool.same_code(base, other) == "", target
+        assert tool.same_code(base, image(target, last="7.f")) != "", target
+        assert tool.same_code(base, image(target, factor="2.25f")) != "", target
+    assert tool.plain_name("_ZN6thrust23THRUST_300102_SM_890_NS7complexIdEE") == "_ZN6thrust<CCCL>7complexIdEE" \
+        == tool.plain_name("_ZN6thrust16_V_300500_SM_8907complexIdEE")
+    assert tool.plain_name("_ZN36_INTERNAL_00000000_7_kern_cu_3289a9c17g64_log10__log_dataE") \
+        == tool.plain_name("_ZN36_INTERNAL_00000000_10_hex_aot_cu_3289a9c17g64_log10__log_dataE")
+
+
+def _pack(path, images):
+    path.write_text(json.dumps({"entries": [{"arguments": {"source_sha256": source, "options": ["-O"], "arch": "sm_89",
+                                                           "cubin_sha256": image}} for source, image in images.items()]}))
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_a_rebuilt_pack_takes_over_a_proof_only_with_the_same_images(tmp_path):
+    import argparse
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("prove_pack_cupy", Path(__file__).resolve().parents[1] / "tools/prove_pack_cupy.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    (tmp_path / "old").mkdir(), (tmp_path / "new").mkdir()
+    name = "kernel-pack-cuda12.json"
+    old = _pack(tmp_path / "old" / name, {"proven": "1", "other": "2"})
+    table = tmp_path / "table.json"
+    table.write_text(json.dumps({"headers": {"h": {"packs": {name: old}, "sources": {"now": "proven"}}}}))
+    args = argparse.Namespace(source=tmp_path / "old", to=tmp_path / "new", table=table)
+    _pack(tmp_path / "new" / name, {"proven": "9", "other": "2"})
+    with pytest.raises(SystemExit, match="1 proven images differ"):
+        tool.carry(args)
+    assert json.loads(table.read_text())["headers"]["h"]["packs"] == {name: old}
+    new = _pack(tmp_path / "new" / name, {"proven": "1", "other": "3", "added": "4"})
+    tool.carry(args)
+    assert json.loads(table.read_text())["headers"]["h"]["packs"] == {name: [old, new]}
+
+
+def test_the_table_names_an_earlier_pack_only_when_its_proven_images_are_the_pinned_ones(tmp_path):
+    """The wheel reads the table by CuPy header key whichever pack it loaded, the earlier one included."""
+    import argparse
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("prove_pack_cupy", Path(__file__).resolve().parents[1] / "tools/prove_pack_cupy.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    (tmp_path / "pinned").mkdir(), (tmp_path / "earlier").mkdir()
+    name = "kernel-pack-cuda12.json"
+    pinned = _pack(tmp_path / "pinned" / name, {"proven": "1", "late": "5", "other": "2"})
+    table = tmp_path / "table.json"
+    table.write_text(json.dumps({"headers": {"h": {"packs": {name: pinned}, "sources": {"now": "proven", "now2": "late"}}}}))
+    pins = tmp_path / "pins.json"
+    args = argparse.Namespace(packs=tmp_path / "pinned", earlier=tmp_path / "earlier", pins=pins, table=table)
+
+    def falls_back_to(images):
+        sha = _pack(tmp_path / "earlier" / name, images)
+        pins.write_text(json.dumps({"assets": {name: {"kind": "kernel-pack", "sha256": pinned, "earlier": {"sha256": sha}}}}))
+        return sha
+    falls_back_to({"proven": "9"})
+    with pytest.raises(SystemExit, match="1 proven images of the earlier pack differ"):
+        tool.earlier(args)
+    assert json.loads(table.read_text())["headers"]["h"]["packs"] == {name: pinned}
+    old = falls_back_to({"proven": "1", "other": "7"})          # lacks "late": a miss, which compiles
+    tool.earlier(args)
+    assert json.loads(table.read_text())["headers"]["h"]["packs"] == {name: [old, pinned]}
+
+
+def test_the_proof_replaces_its_workers_and_a_killed_one_is_an_error():
+    """With ``max_tasks_per_child`` the pool lost its last worker during one family of six and waited for ever."""
+    import importlib.util
+    from concurrent.futures.process import BrokenProcessPool
+
+    spec = importlib.util.spec_from_file_location("prove_pack_cupy", Path(__file__).resolve().parents[1] / "tools/prove_pack_cupy.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    assert sorted(tool.in_fresh_workers(abs, range(-40, 0), 3, per_worker=4)) == list(range(1, 41))
+    with pytest.raises(BrokenProcessPool):
+        list(tool.in_fresh_workers(os._exit, [3], 1))

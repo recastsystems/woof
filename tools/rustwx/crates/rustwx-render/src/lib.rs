@@ -1,3 +1,4 @@
+mod admin1_density;
 pub mod advisory;
 pub mod bare_frame;
 pub mod chrome_plan;
@@ -8,13 +9,16 @@ mod colormaps;
 mod contour_fill;
 pub mod difference;
 mod draw;
+pub mod empty_note;
 mod error;
+mod extrema;
 mod features;
 pub mod footer;
 pub mod georeference;
 pub mod ladder;
 pub mod layout_plan;
 pub mod line_key;
+pub mod map_units;
 pub mod mesh_cells;
 mod neutral_band;
 mod overlay;
@@ -39,6 +43,7 @@ pub use contour_fill::{
     ProjectedContourGeometry, ProjectedContourGeometryTiming, ProjectedContourLineStyle,
     build_projected_contour_geometry, build_projected_contour_geometry_profile,
 };
+pub use empty_note::EmptyNote;
 pub use error::RustwxRenderError;
 pub use layout_plan::{
     BarSide, CanvasPlan, LayoutMode, LayoutTable, PlanRect, SectionPlan, SheetPlan, SizeClass,
@@ -760,6 +765,7 @@ impl RustRenderer {
                             &image,
                             opts.presentation.canvas_background,
                             plot_rows,
+                            image_timing.centring_right_px,
                         );
                         moved_x += shift_x;
                         centered
@@ -915,7 +921,7 @@ pub fn render_planned_sheet(
         cmap: LeveledColormap,
         mode: LegendMode,
         colorbar: presentation::ColorbarPresentation,
-        ticks: Vec<f64>,
+        ticks: (Vec<f64>, Vec<String>),
         units: String,
     }
     let mut chrome: Option<Chrome> = None;
@@ -945,7 +951,7 @@ pub fn render_planned_sheet(
                     cmap: opts.cmap.clone(),
                     mode: opts.colorbar_mode,
                     colorbar: opts.presentation.colorbar,
-                    ticks: render::legend_ticks(&opts.cmap, opts.cbar_tick_step),
+                    ticks: render::legend_labels(&opts.cmap, opts.cbar_tick_step, &opts.cbar_names),
                     units: opts.colorbar_units.clone().unwrap_or_default(),
                 });
             }
@@ -1001,7 +1007,8 @@ pub fn render_planned_sheet(
                 &chrome.cmap,
                 chrome.mode,
                 chrome.colorbar,
-                &chrome.ticks,
+                &chrome.ticks.0,
+                &chrome.ticks.1,
                 levels[0],
                 levels[levels.len() - 1],
             );
@@ -1082,7 +1089,7 @@ pub(crate) fn fill_colormap(
     // A theme may name this product's colormap; the scale keeps its own
     // levels, extend mode and mask, only the colours are replaced.
     let themed_scale =
-        theme::active_theme().product_scale_override(&request.field.product, &request.scale);
+        theme::active_theme().product_scale_override(&request.field.product, &request.scale, request.units);
     let cmap = if overlay_only {
         blank_fill_colormap()
     } else if difference::drawing_stepped()
@@ -1415,8 +1422,17 @@ fn with_render_state_profile_with_style<T>(
         let contour_start = Instant::now();
         let mut contours = Vec::with_capacity(request.contours.len());
         for layer in &request.contours {
+            let mut data = scratch.fill_f64_from_f32(&layer.data);
+            let cartesian = request.resolved_projection.is_some_and(|p| p.is_cartesian());
+            if layer.rules.is_some() && !cartesian && poles_drawn_as_lines(&request.field.grid, projected_domain) {
+                for (value, lat) in data.iter_mut().zip(&request.field.grid.lat_deg) {
+                    if lat.abs() > extrema::POLE_ROWS_FROM_DEG {
+                        *value = f64::NAN;
+                    }
+                }
+            }
             contours.push(ContourOverlay {
-                data: scratch.fill_f64_from_f32(&layer.data),
+                data,
                 ny: shape.ny,
                 nx: shape.nx,
                 levels: scratch.fill_f64_from_f64(&layer.levels),
@@ -1429,10 +1445,17 @@ fn with_render_state_profile_with_style<T>(
                 major_width: layer.major_width,
                 rules: layer.rules,
                 spans_km: if layer.rules.is_some() {
-                    grid_spans_km(&request.field.grid, request.resolved_projection.is_some_and(|p| p.is_cartesian()))
+                    grid_spans_km(&request.field.grid, cartesian)
                 } else {
                     Vec::new()
                 },
+                places: (layer.rules.is_some() && layer.show_extrema && !cartesian)
+                    .then(|| {
+                        let grid = &request.field.grid;
+                        extrema::GridPlaces::new(&grid.lat_deg, &grid.lon_deg, grid.shape.nx, grid.shape.ny)
+                    })
+                    .flatten()
+                    .map(std::sync::Arc::new),
             });
         }
         let contour_fills = request
@@ -1444,7 +1467,7 @@ fn with_render_state_profile_with_style<T>(
 
         let barb_start = Instant::now();
         let direction_projection = request.resolved_projection.zip(projected_domain)
-            .filter(|_| request.wind_barbs.iter().any(|layer| layer.direction_arrows || layer.quiver.is_some()))
+            .filter(|_| !request.wind_barbs.is_empty() || !request.wind_streamlines.is_empty())
             .map(|(projection, domain)| {
             std::sync::Arc::new(crate::overlay::DirectionProjection {
                 projection,
@@ -1461,11 +1484,7 @@ fn with_render_state_profile_with_style<T>(
         };
         for layer in &request.wind_barbs {
             barbs.push(BarbOverlay {
-                direction_projection: if layer.direction_arrows || layer.quiver.is_some() {
-                    direction_projection.clone()
-                } else {
-                    None
-                },
+                direction_projection: direction_projection.clone(),
                 latitude_deg: barb_latitude.clone(),
                 direction_arrows: layer.direction_arrows,
                 quiver: layer.quiver.clone(),
@@ -1488,6 +1507,7 @@ fn with_render_state_profile_with_style<T>(
         let mut streamlines = Vec::with_capacity(request.wind_streamlines.len());
         for layer in &request.wind_streamlines {
             streamlines.push(crate::overlay::StreamlineOverlay {
+                direction_projection: direction_projection.clone(),
                 u: scratch.fill_f64_from_f32(&layer.u),
                 v: scratch.fill_f64_from_f32(&layer.v),
                 ny: shape.ny,
@@ -1520,6 +1540,7 @@ fn with_render_state_profile_with_style<T>(
             subtitle_right: theme::active_theme()
                 .source_subtitle(request.subtitle_right.clone()),
             cbar_tick_step: if cropped { request.legend_crop_step } else { request.cbar_tick_step },
+            cbar_names: request.cbar_names.clone(),
             colorbar_mode: if cropped { LegendMode::Cropped } else { request.legend.mode },
             chrome_scale: request.chrome_scale,
             // A category map draws each grid value's own code. Interpolating
@@ -1531,6 +1552,7 @@ fn with_render_state_profile_with_style<T>(
             } else {
                 plot_style.supersample_factor(request.supersample_factor)
             },
+            supersampled_by: 1,
             supersample_sharpen: !category_map
                 && plot_style.supersample_sharpen(request.supersample_sharpen),
             raster_sample_mode: if category_map || cell_sharp {
@@ -1567,7 +1589,7 @@ fn with_render_state_profile_with_style<T>(
             barbs,
             streamlines,
             presentation,
-            empty_note: request.empty_note.clone(),
+            empty_note: request.empty_note.clone().or_else(|| render::no_echo_note(request)),
             member_plan: request.member_plan,
             line_key: request
                 .line_key
@@ -1615,6 +1637,7 @@ pub fn build_colormap(scale: &ColorScale, options: ColormapBuildOptions) -> Leve
     // A difference, increment, error or anomaly scale reads alike on both sides of zero, on the map and on the bar.
     if !cmap.categories
         && !cmap.equal_bands
+        && options.legend.mode != LegendMode::FlatSteps
         && cmap.mask_below.is_none()
         && neutral_band::has_neutral_band(&discrete.levels, &colors)
     {
@@ -1855,7 +1878,28 @@ pub fn draw_right_text_line_with_factor(
 /// The grid's latitudes when it reaches south of the equator, for the side its barbs' feathers are on; `None` for a grid
 /// wholly north of it and for a flat model plane (`cartesian`), whose coordinates are kilometres.
 fn southern_latitudes(grid: &crate::request::LatLonGrid, cartesian: bool) -> Option<std::sync::Arc<Vec<f32>>> {
-    (!cartesian && grid.lat_deg.iter().any(|lat| *lat < 0.0)).then(|| std::sync::Arc::new(grid.lat_deg.clone()))
+    (!cartesian && grid.lat_deg.iter().any(|lat| *lat < 0.0)).then(|| std::sync::Arc::new(grid.lat_deg.to_vec()))
+}
+
+/// Whether the map draws a pole of a whole-globe grid as a line, as a Robinson or a plate carree map does: its last
+/// row, one place on the ground, is a good part of the map wide.
+///
+/// THE BREAKAGE THIS PREVENTS (hex whole-globe pressure maps, 20 Dec 2026): the isobars of the last rows, stretched
+/// along that line, were a black band across the top of the map.  Contour lines under rules stop short of it.
+fn poles_drawn_as_lines(grid: &crate::request::LatLonGrid, domain: Option<&ProjectedDomain>) -> bool {
+    let (nx, ny) = (grid.shape.nx, grid.shape.ny);
+    let Some(domain) = domain.filter(|d| nx > 1 && ny > 1 && d.x.len() == nx * ny && grid.lat_deg.len() == nx * ny) else {
+        return false;
+    };
+    let width = |row: std::ops::Range<usize>| {
+        let (lo, hi) = domain.x[row].iter().filter(|x| x.is_finite()).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(*x), hi.max(*x)));
+        hi - lo
+    };
+    let map = width(0..nx * ny);
+    [0, ny - 1].into_iter().any(|j| {
+        let row = j * nx..(j + 1) * nx;
+        grid.lat_deg[row.clone()].iter().all(|lat| lat.abs() > extrema::POLE_ROWS_FROM_DEG) && width(row) > 0.25 * map
+    })
 }
 
 /// Neighbouring grid points and the kilometres between them, about forty each way across the grid. The coordinates

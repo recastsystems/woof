@@ -9,13 +9,15 @@ def register_cli(sub):
     from woof.storm_detect import register_cli as register_detector
     register_detector(sub)
     parser = sub.add_parser('storm-diagnostics', help='named-height w, Earth-relative vertical vorticity, reflectivity and time series')
-    parser.add_argument('--input-list', type=Path, required=True)
-    parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--input-list', type=Path, required=True,
+                        help="a text file naming one history file per line")
+    parser.add_argument('--out', type=Path, required=True, help="folder for the diagnostics and pictures")
     parser.add_argument('--heights', default='500,1000,3000', help='geometric heights AGL in metres, comma separated')
     parser.add_argument('--gravity', type=float, required=True, help='gravity used by the producing model for PH/PHB')
-    parser.add_argument('--jobs', type=int, default=8)
-    parser.add_argument('--render', action='store_true')
-    parser.add_argument('--label', default='Storm diagnostics')
+    parser.add_argument('--jobs', type=int, default=8, help="files processed at once (default 8)")
+    parser.add_argument('--render', action='store_true', help="also draw the diagnostics")
+    parser.add_argument('--label', default='Storm diagnostics',
+                        help="the title on the pictures (default Storm diagnostics)")
     parser.set_defaults(func=main)
 
 

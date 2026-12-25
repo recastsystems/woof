@@ -13,10 +13,11 @@ diff_opt 1 km_opt 4, positive-definite advection, spec_bdy_width 5, hourly histo
 | hiresw_pr_arw | Puerto Rico 3 km | 577 x 382 x 50 | 18 3/4 s | RAP analysis start, GFS boundaries (`gfs-pressure`) |
 | *mem2 rows | same grids, 41 levels, MYJ / Eta | | | no [fetch]: NCEP drove them from NAM; they need the WOOF-NAM source row (not built) |
 
-The dates in each row are an example cycle; a scheduled run sets start_time and [fetch].cycle.
+The dates in each row are an example cycle; `woof hiresw run --domain hi --cycle YYYYMMDDHH --out DIR` sets them, runs
+the row and writes its product files.
 `*_proof12h.toml` are the 12 h proof variants that were run (2026-11-06 00Z CONUS, 06Z Alaska).
 
-Products (experimental, opt-in; docs/ncep-suite.md): `python -m woof.ncep_suite.hiresw post --run RUN --domain hi
+Products (experimental, opt-in; docs/ncep-suite.md): `woof hiresw post --run RUN --domain hi
 --cycle YYYYMMDDHH --out DIR` writes NOAA's hiresw.tCCz.arw_5km.fFF.{conus,ak,hi,pr}.grib2 shapes with `rw_rrfs_upp`
 (woof/data/ncep_suite/hiresw_extras_profile.json) and `rw_ncep_products` (woof/data/ncep_suite/hiresw_arw.json).
 Not claimed bitwise to WRF: same configuration on WOOF-ArWen; our static fields are not NCEP's '2m' geog.

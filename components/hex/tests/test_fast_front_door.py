@@ -48,6 +48,7 @@ _HEX_MEMBERS = {
     "WOOF_HEX_PREPARE_OVERLAP": lambda: tc.prepare_overlap_enabled(),
     "WOOF_HEX_DEFER_RUC_SYNC": lambda: tc.defer_ruc_sync_enabled(),
     "WOOF_HEX_VALIDATE_CADENCE": lambda: tc.validate_cadence() == 0,
+    "WOOF_HEX_FAST_PHYSICS": lambda: tc.fast_physics_enabled(),
     "WOOF_HEX_FAST_NATIVE_MATH": lambda: tc.fast_native_math_enabled(),
     "WOOF_HEX_FAST_GFS_FOLD": lambda: tc.fast_gfs_fold_enabled(),
     "WOOF_HEX_MOVING_BUDGET_GPU": lambda: tc.moving_budget_gpu_enabled(),
@@ -86,7 +87,8 @@ def test_the_umbrella_sets_the_engine_words_the_user_left_unset(clean_env):
     assert env["WOOF_SATMEDMF_FAST_FLOAT"] == "1"
     assert env["WOOF_SATMEDMF_SCALAR_PROMOTE"] == "1"
     assert env["WOOF_SAS_FAST_FLOAT"] == "0"          # the user's own word is kept
-    assert set(applied) == {"WOOF_SATMEDMF_FAST_FLOAT", "WOOF_SATMEDMF_SCALAR_PROMOTE"}
+    assert set(applied) == {"WOOF_SATMEDMF_FAST_FLOAT", "WOOF_SATMEDMF_SCALAR_PROMOTE", "WOOF_BINARY32",
+                            "WOOF_FAST_DEFAULTS"}
 
 
 @pytest.mark.parametrize("env,argv", [

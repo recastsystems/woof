@@ -133,6 +133,20 @@ def test_the_door_mapping_becomes_the_suite_mapping():
         "xland_source", "xland_land_columns", "xland_water_columns"}
 
 
+def test_a_configuration_row_reaches_the_engine_with_and_without_a_column_switch():
+    """THE BREAKAGE THIS PREVENTS: a name the generic mapping never imported stopped every gfs_v17 run at its first step."""
+    from collections import defaultdict
+    from types import SimpleNamespace
+
+    from woof.hex.convection_admission import COLUMN_SWITCH_KEY
+
+    values = defaultdict(lambda: 1.0, physics={}, orographic_statistics=None, dx_column_m=[2000.0, 5000.0])
+    mapping = lambda: suite.SealedSuiteConstructorV841._generic_kwargs(SimpleNamespace(_values=values))
+    assert "cumulus_active_column" not in mapping()
+    values[COLUMN_SWITCH_KEY] = 3000.0
+    assert mapping()["cumulus_active_column"].tolist() == [False, True]
+
+
 def test_the_sealed_constructor_refuses_a_soil_column_for_another_land_surface():
     mapped = suite.constructor_values_for(
         _frozen_values(soil_levels=4), row_name=ROW, orographic_statistics=_oro())

@@ -279,10 +279,13 @@ def _import(slot, builder, build, device, cp, attempt=0):
     marker = slot.with_suffix(f".user{os.getpid()}")
     marker.write_text(str(os.getpid()))
     try:
-        pointer = int(cp.cuda.runtime.ipcOpenMemHandle(bytes.fromhex(record["handle"])))
-    except BaseException:
+        from .cuda_backend.ipc_handles import open_memory
+        pointer = open_memory(cp, bytes.fromhex(record["handle"]))
+    except Exception as error:
         marker.unlink(missing_ok=True)
-        raise
+        print(f"woof hex: card {device}: the read-only table of rank process {record['pid']} could not be mapped, "
+              f"this one builds its own ({type(error).__name__}: {error})", file=sys.stderr, flush=True)
+        return build()
     import numpy as np
     memory = cp.cuda.UnownedMemory(pointer, int(record["nbytes"]), None, int(device))
     value = cp.ndarray(tuple(record["shape"]), np.dtype(record["dtype"]), cp.cuda.MemoryPointer(memory, 0))

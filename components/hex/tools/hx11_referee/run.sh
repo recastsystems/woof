@@ -1,5 +1,5 @@
 #!/bin/bash
-# HX11 device leg: run hex device test files with every card grant set and the native referees named.
+# HX11 device leg: run hex device test files with every card grant and program switch set and the native referees named.
 #
 # usage: run.sh VENV TREE LIST OUT [ENVFILE...]
 #   VENV     a venv holding the woof hex wheel under test and its woof pair
@@ -16,7 +16,7 @@ mkdir -p "$OUT/junit" "$OUT/logs" "$OUT/home" "$OUT/tmp"
 OUT=$(cd "$OUT" && pwd)
 ENVS=()
 for e in "$@"; do ENVS+=("$(cd "$(dirname "$e")" && pwd)/$(basename "$e")"); done
-GR=$(grep -v '^#' "$HERE/grants.txt" | grep '=' | tr '\n' ' ')
+GR=$(cat "$HERE/grants.txt" "$HERE/programs.txt" | grep -v '^#' | grep '=' | tr '\n' ' ')
 NCARD=$(echo "${CUDA_VISIBLE_DEVICES:-0}" | tr ',' '\n' | grep -c .)
 [ "$NCARD" -ge 2 ] && GR="$GR HEX_TWO_CARD_GPU=1"
 NV=$(find -L "$VENV/lib" -path '*/nvidia/cu13/lib' -type d -print -quit 2>/dev/null)

@@ -1065,7 +1065,45 @@ def _declared_length(response) -> int | None:
         return None
 
 
-def _transfer(opener, url: str, partial: Path) -> int:
+#: A file this large is named with its size as its transfer starts, and
+#: then every PROGRESS_EVERY_S.  The global land-cover GeoTIFF is one: a
+#: preparation sat on it for nine minutes with nothing said.
+PROGRESS_FROM_BYTES = 100_000_000
+PROGRESS_EVERY_S = 15.0
+
+
+class _Progress:
+    """The lines a person waiting for one large file sees."""
+
+    def __init__(self, name: str, url: str, total: int | None, have: int):
+        self.name, self.total, self.have = name, total, have
+        self.quiet = total is None or total < PROGRESS_FROM_BYTES
+        self.start = self.said = time.monotonic()
+        self.first = have
+        if not self.quiet:
+            host = urllib.parse.urlsplit(url).netloc
+            self._say(f"downloading {total / 1e6:,.0f} MB from {host}"
+                      + (f", {have / 1e6:,.0f} MB of it here already" if have else "")
+                      + "; kept for later runs")
+
+    def _say(self, text: str) -> None:
+        print(f"[static.highres] {self.name}: {text}", file=sys.stderr, flush=True)
+
+    def add(self, count: int) -> None:
+        self.have += count
+        now = time.monotonic()
+        if self.quiet or now - self.said < PROGRESS_EVERY_S:
+            return
+        self.said = now
+        rate = (self.have - self.first) / max(now - self.start, 1e-3)
+        left = (self.total - self.have) / rate if rate else None
+        self._say(f"{self.have / 1e6:,.0f} of {self.total / 1e6:,.0f} MB"
+                  + (f", {rate / 1e6:.1f} MB/s, about "
+                     + (f"{left / 60:.0f} min" if left >= 90 else f"{left:.0f} s") + " left"
+                     if left is not None else ""))
+
+
+def _transfer(opener, url: str, partial: Path, name: str = "") -> int:
     """One request, appended to what ``partial`` already holds.
 
     Returns once ``partial`` holds the whole payload.  A body shorter
@@ -1101,6 +1139,7 @@ def _transfer(opener, url: str, partial: Path) -> int:
                     f"invalid Content-Range {content_range!r} at offset {offset}")
             total = int(match.group(3))
     received = 0
+    progress = _Progress(name or partial.name, url, total, offset if mode == "ab" else 0)
     with response, partial.open(mode) as stream:
         while True:
             block = response.read(_CHUNK)
@@ -1108,6 +1147,7 @@ def _transfer(opener, url: str, partial: Path) -> int:
                 break
             stream.write(block)
             received += len(block)
+            progress.add(len(block))
         stream.flush()
         os.fsync(stream.fileno())
     if declared is not None and received != declared:
@@ -1276,7 +1316,7 @@ def fetch_file(url: str, path: Path, *, urlopen=None,
         waited_s = 0.0
         for attempt in range(1, FETCH_ATTEMPTS + 1):
             try:
-                total_bytes = _transfer(opener, url, partial)
+                total_bytes = _transfer(opener, url, partial, path.name)
                 break
             except Exception as error:  # noqa: BLE001 - classified below
                 delay = fetch_endpoints.retry_delay(

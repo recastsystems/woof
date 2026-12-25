@@ -408,10 +408,11 @@ __device__ void sh_mixlen(const real *u, const real *v, const real *theta,
     const real ct = 0.0f;                        // :1881 (inout, zeroed here)
     for (int k = 2; k <= kte; ++k)               // :1887-1889
         dth[k] = SH_THX(k) - SH_THX(k - 1);
-    for (int k = 3; k <= kte; ++k) {             // :1891-1896
+    bool found = false;
+    for (int k = 3; k <= kte && !found; ++k) {   // :1891-1896
         if (dth[k] > 0.0f && dth[k - 1] <= 0.0f) {
             dth[k] = dth[k] + ct;                // ct == 0.; dth[k] > 0 so exact
-            break;
+            found = true;
         }
     }
     for (int k = kte; k >= 2; --k) {             // :1900-1926

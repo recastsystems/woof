@@ -202,13 +202,21 @@ impl ProductRow {
                     .filled
                     .selector
                     .ok_or("recipe has no fill selector")?;
+                // The ladder of the units the row's values are in: metric values (degrees C, mm) take the
+                // renderer's metric ladder, as the engine's own maps of the same place do (render-anywhere item 62).
+                let units = rustwx_products::direct::unit_system_of_fill_units(
+                    recipe,
+                    selector,
+                    &self.display_units,
+                );
+                let _units = rustwx_products::plot_design::enter_unit_system(units);
                 Ok(
                     rustwx_products::plot_design::operational_fill_scale_for_recipe(
                         recipe, selector,
                     ),
                 )
             }
-            None => Ok(crate::scales::probability_scale()),
+            None => Ok(crate::scales::smooth_probability_scale()),
         }
     }
 }
@@ -549,6 +557,12 @@ impl CfGrid {
         named_duration(&text(var, "long_name"))
     }
 
+    /// The accumulation window of variable `name` in seconds, when the file says it (time bounds, an attribute, or
+    /// the long name); None for a variable that is not there or says no window.
+    pub fn accumulation_window(&self, name: &str) -> Option<u32> {
+        self.accumulation_seconds(&self.file.variable(name)?)
+    }
+
     pub fn field(&self, name: &str, rows: &[ProductRow]) -> Result<(Vec<f32>, ProductRow), String> {
         let var = self
             .file
@@ -836,6 +850,50 @@ mod tests {
             assert!(resolve(&rows, "kbdi", "").unwrap().levels.contains(&stage));
         }
     }
+    /// render-anywhere item 62 (Fiji, Sabah, Riau and the Cape, 22 Nov 2026): the map kit hands the CF door 2 m
+    /// temperatures in degrees C under the renderer's own 2m_temperature recipe. The door coloured them on the US
+    /// ladder (-60 to 120, read as F), so 25-30 C, the tropics' whole range, came out the pale blues of 25-30 F and
+    /// the kit could not draw the engine's warm metric ladder. Now a row in degrees C takes the metric ladder (-50 to
+    /// 50 C, red-orange at 27 C), a row in F keeps the US one, and a kit scale's mask_below leaves dry cells blank.
+    #[test]
+    fn a_recipe_row_in_degrees_c_takes_the_metric_ladder_and_a_scale_keeps_its_mask() {
+        let row = |units: &str| ProductRow {
+            levels: vec![],
+            class_standard: None,
+            class_names: vec![],
+            land_only: false,
+            title_first: false,
+            accumulation: false,
+            names: vec!["f".into()],
+            standard_names: vec![],
+            product: "t2m".into(),
+            title: "2 m temperature".into(),
+            recipe: Some("2m_temperature".into()),
+            default_units: units.into(),
+            display_units: units.into(),
+            unit_factors: [(units.to_string(), 1.0)].into_iter().collect(),
+            contour_level: None,
+            observation_product: None,
+            scale: None,
+            half_range: None,
+        };
+        let colour_at = |scale: &ColorScale, v: f64| {
+            let d = scale.resolved_discrete();
+            let i = d.levels.windows(2).position(|w| w[0] <= v && v < w[1]).expect("inside the ladder");
+            (d.levels[0], *d.levels.last().unwrap(), d.colors[i])
+        };
+        let (lo, hi, c) = colour_at(&row("\u{b0}C").scale().unwrap(), 27.25);
+        assert!(lo >= -50.5 && hi <= 50.5, "a degrees C row: ladder {lo}..{hi} (want the metric -50..50 C)");
+        assert!(c.r > 180 && c.g < 110 && c.b < 90, "27 C on the metric ladder is red-orange: {c:?}");
+        let (lo, hi, _) = colour_at(&row("\u{b0}F").scale().unwrap(), 80.5);
+        assert!(lo <= -59.5 && hi >= 119.5, "a degrees F row keeps the US ladder: {lo}..{hi}");
+        let masked: CfScale = serde_json::from_str(r#"{"levels":[0,1,2],"colors":[[1,2,3],[4,5,6]],"mask_below":0.01}"#).unwrap();
+        match masked.color_scale().unwrap() {
+            ColorScale::Discrete(d) => assert_eq!(d.mask_below, Some(0.01), "a CF scale's mask_below is kept"),
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn cf_reader_rotates_north_to_south_classic_grid() {
         use netcdf_writer::{AttrValue, NcFormat, NcType, NcWriter, Schema, VarData};

@@ -602,6 +602,22 @@ fn compact_label(label: &str, value: f64, span: u32, size: f32) -> String {
     signed_label(&compact)
 }
 
+/// The labels of a bar's ticks: thousands as `k` where a label is wider than `span` ([`compact_label`]), and every number in
+/// full on a bar where that would change one.
+///
+/// THE BREAKAGE THIS CLOSES (a typhoon's sea-level pressure, 24 Dec 2026): 1000, 1010, 1020, 1030 and 1040 hPa stood
+/// under the bar as `1k`, `1.0k`, `1.0k`, `1.0k`, `1.0k`.
+fn bar_labels(ticks: &[f64], texts: &[String], lo: f64, hi: f64, span: u32, size: f32) -> Vec<String> {
+    let full: Vec<String> = texts.iter().map(|text| signed_label(text)).collect();
+    let short: Vec<String> =
+        full.iter().zip(ticks).map(|(label, value)| compact_label(label, *value, span, size)).collect();
+    // One place of thousands holds whole hundreds.
+    let changed = ticks.iter().zip(full.iter().zip(&short)).any(|(value, (full, short))| {
+        (lo..=hi).contains(value) && full != short && (value / 100.0 - (value / 100.0).round()).abs() > 1e-6
+    });
+    if changed { full } else { short }
+}
+
 /// The colour bar for a planned canvas: the swatches, a tick mark on the
 /// label side, and the labels, thinned so neighbours keep the table's
 /// spacing.
@@ -615,6 +631,7 @@ pub(crate) fn draw_plan_colorbar(
     mode: LegendMode,
     presentation: ColorbarPresentation,
     ticks: &[f64],
+    texts: &[String],
     lo: f64,
     hi: f64,
 ) {
@@ -642,20 +659,19 @@ pub(crate) fn draw_plan_colorbar(
     let size = plan.tick_px;
     let line_h = text::line_height_px(size, false) as i32;
     let tick_len = (4.0 * plan.scale).round().max(2.0) as u32;
-    let labels = text::format_tick_labels(ticks);
     let min_spacing = (plan.tick_spacing_px as f64 * 0.6).max(line_h as f64 + 4.0);
     let mut last: Option<f64> = None;
     let mut last_right = i32::MIN / 4;
     // An end label may stand a little past its bar, never against the canvas edge.
     let overhang = if plan.header.x >= 8 { 8 } else { plan.header.x.saturating_sub(2) as i32 };
+    let labels = bar_labels(ticks, texts, lo, hi, plan.bar_label_span, size);
     for (value, label) in ticks.iter().zip(labels.iter()) {
         let frac = (value - lo) / range;
         if !frac.is_finite() || !(-1e-9..=1.0 + 1e-9).contains(&frac) {
             continue;
         }
         let frac = crate::render::legend_tick_position(cmap, *value, lo, range).clamp(0.0, 1.0);
-        let label = compact_label(&signed_label(label), *value, plan.bar_label_span, size);
-        let label_w = text::text_width_px(&label, size, false) as i32;
+        let label_w = text::text_width_px(label, size, false) as i32;
         match side {
             BarSide::Right => {
                 let y = bar.y as f64 + (1.0 - frac) * (bar.h.saturating_sub(1)) as f64;
@@ -671,7 +687,7 @@ pub(crate) fn draw_plan_colorbar(
                     .clamp(0, img.height() as i32 - line_h);
                 text::draw_text_px(
                     img,
-                    &label,
+                    label,
                     (bar.right() + plan.bar_tick_gap) as i32,
                     top,
                     presentation.label_color,
@@ -696,7 +712,7 @@ pub(crate) fn draw_plan_colorbar(
                 last_right = left + label_w;
                 text::draw_text_px(
                     img,
-                    &label,
+                    label,
                     left,
                     (bar.bottom() + plan.bar_tick_gap) as i32,
                     presentation.label_color,
@@ -706,7 +722,7 @@ pub(crate) fn draw_plan_colorbar(
             }
         }
     }
-    draw_band_names(img, plan, bar, side, cmap, presentation, &labels);
+    draw_band_names(img, plan, bar, side, cmap, presentation, texts);
 }
 
 /// The names of a bar's bands between its edge labels: every name, or none when one does not fit.
@@ -887,6 +903,19 @@ mod tests {
         assert_eq!(compact_label("1500", 1500.0, 20, 14.0), "1.5k");
         assert_eq!(compact_label("120", 120.0, 20, 14.0), "120");
     }
+
+    #[test]
+    fn no_number_on_a_bar_is_changed_by_shortening_it() {
+        let labels = |ticks: &[f64]| {
+            let texts: Vec<String> = ticks.iter().map(|value| text::format_tick(*value)).collect();
+            bar_labels(ticks, &texts, ticks[0], ticks[ticks.len() - 1], 20, 14.0)
+        };
+        assert_eq!(labels(&[980.0, 990.0, 1000.0, 1010.0, 1020.0]), ["980", "990", "1000", "1010", "1020"]);
+        assert_eq!(labels(&[1000.0, 1250.0, 1500.0]), ["1000", "1250", "1500"]);
+        // Shortened without a loss: as before.
+        assert_eq!(labels(&[4800.0, 5000.0, 5200.0]), ["4.8k", "5k", "5.2k"]);
+        assert_eq!(labels(&[0.0, 500.0, 12000.0]), ["0", "500", "12k"]);
+    }
 }
 
 #[cfg(test)]
@@ -908,7 +937,8 @@ mod band_name_tests {
         let mut img = RgbaImage::new(plan.canvas_w, plan.canvas_h);
         draw_plan_colorbar(&mut img, &plan, plan.bar.unwrap(), plan.bar_side, &cmap, LegendMode::Thresholds,
             crate::presentation::RenderPresentation::for_mode(
-                crate::presentation::ProductVisualMode::FilledMeteorology).colorbar, &levels, 0.0, 101.0);
+                crate::presentation::ProductVisualMode::FilledMeteorology).colorbar, &levels,
+            &text::format_tick_labels(&levels), 0.0, 101.0);
         (img, plan.bar_side)
     }
 

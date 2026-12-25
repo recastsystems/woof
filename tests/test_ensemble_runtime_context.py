@@ -42,7 +42,7 @@ def test_tree_capture_uses_live_streamed_owner_and_keeps_actual_paths_empty(tmp_
     writer._archived_paths = []
     live_store = object()
     state = SimpleNamespace(_streamed_domain=live_store)
-    node = SimpleNamespace(state=state, cfg=SimpleNamespace(grid_id=2),
+    node = SimpleNamespace(state=state, cfg=SimpleNamespace(grid_id=2, run=SimpleNamespace()),
                            clock=SimpleNamespace(tick_den=10))
     refl = object()
     with member_output_scope(MemberOutputCapture(lambda **kw: rows.append(kw), 4)):

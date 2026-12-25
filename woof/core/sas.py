@@ -304,6 +304,7 @@ class GfsSas:
         import cupy as cp
         from woof.core.physics_inventory import PBL_RQI_MICROPHYSICS
         from woof.core.physics import CumulusResult, _model_clock_dt
+        from woof.core.sas_budget import option_word
 
         nz, ny, nx = state.p.shape
         ncol = ny * nx
@@ -329,7 +330,8 @@ class GfsSas:
             dz8w=lev(atmosphere["dz"]), p8w=lev(atmosphere["p_interface"], nz + 1),
             xland=cp.ascontiguousarray(fields["xland"], dtype=cp.float32).reshape(ncol),
             dt=dt, stepcu=stepcu, pgcon=float(cfg.sas_pgcon),
-            has_qc=has_qc, has_qi=has_qi, shalconv=int(cfg.shalconv),
+            has_qc=has_qc, has_qi=has_qi,
+            shalconv=option_word(int(cfg.shalconv), getattr(cfg, "sas_closed_budget", False), has_qi),
             workspace=self._sas_workspace,
             precision=getattr(cfg, "gfs_sas_precision", "double"),
             convective_cloud=bool(self.convective_cloud))
@@ -446,7 +448,7 @@ def _module():
 
 def launch_column(variant: SasVariant, *, inputs, znu, dt, dx, stepcu,
                   mp_physics, f_qc, f_qi, constants=WRF_MODEL_CONSTANTS,
-                  outputs=None, workspace=None, function=None):
+                  outputs=None, workspace=None, function=None, closed=False):
     """Run one variant over every column of ``inputs``.
 
     ``inputs`` maps the driver names to device float32 arrays: level fields
@@ -455,7 +457,8 @@ def launch_column(variant: SasVariant, *, inputs, znu, dt, dx, stepcu,
     ``(ncol,)``, all C-contiguous.  Returns the output dict (the six
     tendencies ``(nz, ncol)`` and ``raincv pratec hbot htop`` ``(ncol,)``).
     ``function`` substitutes another compiled entry point (the planted-bit
-    test uses it); ``workspace`` reuses a caller's buffer.
+    test uses it); ``workspace`` reuses a caller's buffer.  ``closed`` runs
+    the statements that close the column's water and heat (core/sas_budget.py).
     """
     import cupy as cp
 
@@ -484,6 +487,8 @@ def launch_column(variant: SasVariant, *, inputs, znu, dt, dx, stepcu,
         workspace = cp.empty(need, dtype=DTYPE)
     fn = function or _module().get_function(variant.kernel)
     consts = tuple(np.float32(constants[name]) for name in CONSTANT_ORDER)
+    from woof.core.sas_budget import condensate_classes
+    ncloud = condensate_classes(ksas_ncloud(int(mp_physics)), closed, bool(f_qi))
     for col0 in range(0, ncol, tile):
         ncw = min(tile, ncol - col0)
         fn(((ncw + SAS_BLOCK - 1) // SAS_BLOCK,), (SAS_BLOCK,), (
@@ -496,7 +501,7 @@ def launch_column(variant: SasVariant, *, inputs, znu, dt, dx, stepcu,
             outputs["raincv"], outputs["pratec"], outputs["hbot"],
             outputs["htop"], workspace,
             np.float32(dt), np.float32(dx), np.int32(stepcu),
-            np.int32(ksas_ncloud(int(mp_physics))), np.int32(bool(f_qc)),
+            np.int32(ncloud), np.int32(bool(f_qc)),
             np.int32(bool(f_qi)), np.int32(nz), np.int32(col0),
             np.int32(ncw), np.int32(ncol)) + consts)
     return outputs
@@ -516,7 +521,6 @@ class SasCumulus:
         self._hold = None
         self._hold_live = False
         self._workspace = None
-        self.raincv = None
         self.hbot = None
         self.htop = None
 
@@ -584,12 +588,15 @@ class SasCumulus:
         out = launch_column(
             variant, inputs=inputs, znu=znu, dt=_model_clock_dt(cfg),
             dx=float(cfg.dx), stepcu=stepcu, mp_physics=int(cfg.mp_physics),
-            f_qc=has_qc, f_qi=has_qi, workspace=self._workspace)
+            f_qc=has_qc, f_qi=has_qi, workspace=self._workspace,
+            closed=bool(getattr(cfg, "sas_closed_budget", False)))
 
         def grid(a):
             return a.reshape(nz, ny, nx)
 
-        self.raincv = out["raincv"].reshape(ny, nx)
+        # Handed on, not kept: an array that first exists after the first call
+        # is one a split or streamed run's plan does not know.
+        raincv = out["raincv"].reshape(ny, nx)
         for name in ("hbot", "htop"):
             fields[name][...] = out[name].reshape(ny, nx)
         self.hbot = fields["hbot"]
@@ -602,7 +609,7 @@ class SasCumulus:
             rqicuten=grid(out["rqicuten"]) if has_qi else None,
             rucuten=grid(out["rucuten"]), rvcuten=grid(out["rvcuten"]),
             pratec=out["pratec"].reshape(ny, nx), persistent_pratec=True,
-            raincv=self.raincv)
+            raincv=raincv)
 
 
 def workspace_bytes(variant_or_nz, nz_or_columns, columns=None):

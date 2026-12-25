@@ -1,7 +1,8 @@
-"""WOOF_GFS_V17_RAD_LID_LAYERS (experimental, opt-in): radiation layers above the gfs_v17 model lid.
+"""Radiation layers above the gfs_v17 model top (WOOF_GFS_V17_RAD_LID_LAYERS): on by default for a low model top.
 
 Off, the radiation object is the one the host always built; on, the column the radiation sees is closed above the
-lid and the model's layers get their share of the result. Run on the CPU with numpy standing in for the card.
+model top and the model's layers get their share of the result. Run on the CPU with numpy standing in for the card;
+the binary32 RRTMGP v2 kernel's own closed column is compared with the wrapper's on a card.
 """
 from __future__ import annotations
 
@@ -50,13 +51,61 @@ def _cols():
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
     monkeypatch.delenv(lid.ENV, raising=False)
+    monkeypatch.setenv("WOOF_ICE_SIZE", "0")               # compiles a unit of its own (tests/test_ice_size_gfs_v17.py)
 
 
 def test_off_builds_the_radiation_the_host_always_built():
     rad = lid.build(_Inner, L, numerics="fast", precision="single", data_dir="x")
     assert type(rad) is _Inner and rad.nlay == L and rad.kw == {"precision": "single", "data_dir": "x"}
     lid.refuse_in_derivative("twin")
-    lid.refuse_on_fast_float("fast")
+
+
+def test_a_low_model_top_is_closed_by_default_and_a_high_one_or_strict_is_not(monkeypatch):
+    low, high = 1143.0, 1.1                             # the 55-level grid's top and the 127-level grid's (Pa)
+    assert lid.lid_layers("fast", low) == lid.DEFAULT_LAYERS > 0
+    assert lid.lid_layers("fast", high) == 0 and lid.lid_layers("strict", low) == 0 and lid.lid_layers("fast") == 0
+    rad = lid.build_v2(_Inner, L, numerics="fast", top_pa=low, precision="single")
+    assert (rad.nlay, rad.n_lid) == (L, lid.DEFAULT_LAYERS)
+    monkeypatch.setenv(lid.ENV, "0")
+    assert lid.lid_layers("fast", low) == 0
+
+
+def test_the_v2_kernels_column_is_the_wrappers(monkeypatch):
+    """The column gfs_rad_prep_v2 closes on the card, against LidClosedRadiation's, on three made columns."""
+    cp = pytest.importorskip("cupy")
+    import ctypes
+    from woof import numerics
+    from woof.core import gfs_radiation_fast as fast
+    monkeypatch.setattr(numerics, "_mode", "fast")          # the test process itself runs strict
+    try:
+        if not cp.cuda.runtime.getDeviceCount():
+            pytest.skip("no card")
+        rad = lid.build_v2(fast.GfsRadiationFast, L, numerics="fast", top_pa=1143.0, precision="single")
+    except (FileNotFoundError, cp.cuda.runtime.CUDARuntimeError) as e:
+        pytest.skip(str(e))
+    n, tot = rad.n_lid, L + rad.n_lid
+    cols = _cols()
+    want = lid.LidClosedRadiation(type("I", (_Inner,), {"lw": rad.lw})(tot), L, n).extend_columns(cols)
+    dev = {k: cp.asarray(v, cp.float32) for k, v in cols.items()}
+    dev.update(lat=cp.zeros(NC, cp.float32), lon=cp.ones(NC, cp.float32), co2=cp.full((12, 24), 4.0e-4, cp.float32))
+    arena = fast._PoolRadArenaV2(cp, NC, tot, int(rad.lw["ngpt"]), int(rad.sw["ngpt"]))
+    d = fast._PoolRadDescV2()
+    for k in ("prsl", "tgrs", "prsi", "q", "o3", "qc", "qi", "qr", "qs", "effc", "effi", "effs", "tsfc", "lat", "lon"):
+        setattr(d, k, dev[k].data.ptr)
+    tab = [cp.asarray(a, cp.float32) for a in lid.climatology()]
+    d.lid_tlnp, d.lid_t, d.lid_olnp, d.lid_o3 = (a.data.ptr for a in tab)
+    d.co2map, d.co2_glb_cyc, d.nstp = dev["co2"].data.ptr, 4.0e-4, 1
+    d.nrank, d.nlay, d.nmodel, d.lid_nt, d.lid_no = NC, tot, L, tab[0].size, tab[2].size
+    desc = cp.asarray(np.frombuffer(bytes(d), np.uint8).copy())
+    rad._k_prep_v2((1,), (128,), (desc, arena.scratch_dev, rad._v2_prep_const, np.int32(0), np.int32(NC), np.int32(NC)))
+    got = {k: arena.bufs[k].get() for k in ("p_lay", "p_lev", "t_lay", "vmr_o3", "vmr_h2o", "cf", "lwp")}
+    np.testing.assert_allclose(got["p_lev"], want["prsi"], rtol=2e-5)
+    np.testing.assert_allclose(got["p_lay"], want["prsl"], rtol=2e-5)
+    np.testing.assert_allclose(got["t_lay"], want["tgrs"], rtol=2e-5)
+    np.testing.assert_allclose(got["vmr_o3"], want["o3"] * 0.60344763, rtol=1e-4)
+    np.testing.assert_allclose(got["vmr_h2o"][L:], got["vmr_h2o"][L - 1:L].repeat(n, 0), rtol=1e-6)
+    assert np.all(got["cf"][L:] == 0.0)
+    assert np.all(got["lwp"][L:] == 0.0)
 
 
 def test_on_closes_the_column_above_the_lid_and_returns_the_model_layers(monkeypatch):
@@ -93,12 +142,10 @@ def test_a_bad_count_is_refused_by_name(monkeypatch, raw):
         lid.lid_layers("fast")
 
 
-def test_strict_numerics_the_fast_radiation_and_the_derivative_refuse_it(monkeypatch):
+def test_strict_numerics_and_the_derivative_refuse_it(monkeypatch):
     monkeypatch.setenv(lid.ENV, "4")
     with pytest.raises(ValueError, match="strict"):
         lid.build(_Inner, L, numerics="strict")
-    with pytest.raises(ValueError, match="RRTMGP v2"):
-        lid.refuse_on_fast_float("fast")
     with pytest.raises(ValueError, match="derivative"):
         lid.refuse_in_derivative("GFS_radiation twin")
 
@@ -110,3 +157,11 @@ def test_a_model_top_at_the_table_floor_has_no_room(monkeypatch):
     cols["prsi"][-1] = 1.0
     with pytest.raises(ValueError, match="no layer fits"):
         rad.run(cols, {}, np.arange(NC), NC)
+
+
+def test_a_run_records_the_number_of_layers_it_sets(monkeypatch):
+    from woof.core import regional_speed as rs
+    monkeypatch.setattr(rs, "strict_requested", lambda environ=None: False)
+    assert rs.switches_set({}) == {}
+    for value in ("0", "8"):
+        assert rs.switches_set({lid.ENV: value}) == {lid.ENV: value}

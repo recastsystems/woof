@@ -1,0 +1,9 @@
+{
+  "schema": "gpuwm-cross-source-provenance-v1",
+  "source": "NOAA NCEP GFS 0.25-degree analysis (gfs.tHHz.pgrb2.0p25.f000), the newest 00, 06, 12 or 18 UTC run at least three hours before the start: ICEC, sea-ice area fraction",
+  "field": "sea_ice_fraction",
+  "time_policy": "one analysis, three to eight hours old at the start, broadcast to every valid time of the window (GFS reads one sea-ice analysis a day, and sea ice is frozen during the forecast); nearest published 0.25-degree cell",
+  "why": "DWD open data publishes no sea-ice field for ICON-EU at any lead, so a winter start had open sea where there is ice",
+  "license": "NOAA public domain",
+  "license_url": "https://www.weather.gov/disclaimer"
+}

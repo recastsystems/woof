@@ -157,26 +157,39 @@ def clip_gradient(g_in: cp.ndarray, layout: StepLayout) -> cp.ndarray:
     return cp.concatenate(parts).astype(cp.float32)
 
 
+#: No block's scale is more than this many times the smallest one above zero. 10 is better for one report alone (cost 73.2, the
+#: lowest, against 79.6) and worse for a full day: 20 August 2026 ended at 1.45 million against 1.15 with 100 and 1.16 with none.
+SCALE_SPREAD = 100.0
+
+
 def block_preconditioner(g_safe: cp.ndarray, layout: StepLayout) -> cp.ndarray:
-    """One scale per block: its relative size over the root mean square of its active gradient entries."""
-    blocks = []
+    """One scale per block: its relative size over the root mean square of its active gradient entries, and at most
+    ``SCALE_SPREAD`` times the smallest scale of all blocks.
+
+    THE BREAKAGE THE LIMIT PREVENTS: the background term gives every block a curvature of at least 1, so a block on which
+    the reports hardly pull must not step further than the others. Its first gradient is close to zero and its scale was up
+    to 270,000 times the smallest: it moved for no reason and the search spent its steps undoing that. One aircraft wind
+    alone ended at a cost of 92.7 where 73.2 is the lowest; now at 79.6."""
+    scales = []
     for i, (s0, s1) in enumerate(layout.slices):
         gi = g_safe[s0:s1]
         rel = layout.scale(i)
         if layout.sizes[i] == 0 or rel <= 0.0:
-            blocks.append(cp.zeros((s1 - s0,), dtype=cp.float32))
+            scales.append(np.float32(0.0))
             continue
         abs_g = cp.abs(gi)
         max_g = layout.peak(abs_g, i)
         if max_g <= 1e-12:
-            blocks.append(cp.zeros((s1 - s0,), dtype=cp.float32))
+            scales.append(np.float32(0.0))
             continue
         act = gi[abs_g > np.float32(1e-3 * max_g)]
         n_act = layout.count(act.size, i)
         rms_i = layout.rms(act, n_act, i) if n_act >= 8 else layout.rms(gi, layout.sizes[i], i)
-        sc = np.float32(rel / max(1e-6, rms_i)) if rms_i > 1e-12 else np.float32(0.0)
-        blocks.append(cp.full((s1 - s0,), sc, dtype=cp.float32))
-    return cp.concatenate(blocks)
+        scales.append(np.float32(rel / max(1e-6, rms_i)) if rms_i > 1e-12 else np.float32(0.0))
+    # Each scale comes from values combined over the cards, so the smallest one is the same on every card.
+    most = np.float32(SCALE_SPREAD) * min((s for s in scales if s > 0), default=np.float32(0.0))
+    return cp.concatenate([cp.full((s1 - s0,), min(s, most), dtype=cp.float32)
+                           for s, (s0, s1) in zip(scales, layout.slices)])
 
 
 def cap_step(d: cp.ndarray, d_rms: float, max_step_rms: float, layout: StepLayout) -> cp.ndarray:

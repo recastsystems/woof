@@ -15,6 +15,10 @@ NATIVE_INITIALIZATION_PATCH_SHA256 = "f1de712df75eb18936e907bdfb61f9403c78e7e64f
 INPUT_COLUMNS = ("dt", "qup", "quc", "qdp", "ql", "dx", "bw", "tw", "twcc",
                  "n", "ncc", "cs", "s0", "velp", "depthp")
 OUTPUT_COLUMNS = ("qdc", "velc", "depthc", "ck", "cn", "X")
+# Fast numerics step a long reach as pieces of at most this length (at 300 s;
+# longer in proportion at a longer step, so a piece still holds a wave of
+# 3.3 m/s for one step). See mc_conserving_step in kernels/troute_mc.cu.
+SEGMENT_M, SEGMENT_DT = 500.0, 300.0
 
 
 @dataclass(frozen=True)
@@ -182,6 +186,25 @@ def _module(device_id, strict):
     return compile_module(source, options, f"hydro/troute-mc/{device_id}/{strict}")
 
 
+def _piece_length(parameters, dt_seconds):
+    """Length (m) a reach is stepped in at most: SEGMENT_M, on a flatter reach its characteristic length, in a faster
+    river 1.3 times the way the full channel's water goes in a step.
+
+    That length, 0.6 h / s0 at the full channel's depth h (Kalinin and Miljukov, 1958), spreads a wave in
+    one storage as the river itself does; shorter pieces of a flat reach spread it too little. A piece passes nothing on
+    in less than half a step, so in shorter ones a flood in a river faster than about 2.2 m/s fell behind: 5 h late 100 km
+    down a slope of 0.02 to 0.05.
+    """
+    import numpy as np
+    p = np.asarray(parameters, np.float64)
+    banks = np.maximum(0.5 * (p[:, 2] - p[:, 1]) * np.where(p[:, 6] == 0, 1.0, p[:, 6]), 0.0)
+    side = 1.0 / np.where(p[:, 6] == 0, 1.0, p[:, 6])
+    area, wet = (p[:, 1] + side * banks) * banks, p[:, 1] + 2 * banks * np.sqrt(1 + side ** 2)
+    speed = np.cbrt(area / wet) ** 2 * np.sqrt(p[:, 7]) / p[:, 4]
+    return np.maximum.reduce([np.full(len(p), SEGMENT_M * max(1.0, dt_seconds / SEGMENT_DT)),
+                              0.6 * banks / np.maximum(p[:, 7], 1e-9), 1.3 * speed * dt_seconds])
+
+
 class MuskingumCunge:
     """A fixed network and timestep, prepared once on the parent card.
 
@@ -274,7 +297,26 @@ class MuskingumCunge:
                 "reach_id": channel_ids, "discharge_m3_s": channel_values[0],
                 "velocity_m_s": channel_values[1], "channel_depth_m": channel_values[2]}
         cp.copyto(previous, state)
-        self.restart_identity = dict(identity, algorithm="troute-muskingum-cunge",
+        strict_numerics = mode() == "strict"
+        # Null carriers select t-route's own step (strict). Fast numerics keep
+        # the water of every reach: (discharge, depth, storage) per piece.
+        segment_offsets = segments = np.uintp(0)
+        if not strict_numerics:
+            routed = ordered_nodes.get()
+            length = _piece_length(parameters.get()[routed], float(dt_seconds))
+            pieces = np.zeros(n + 1, np.int64)
+            pieces[routed + 1] = np.maximum(1, np.ceil(
+                parameters.get()[routed, 0].astype(np.float64) / length - 1e-6))
+            pieces = np.cumsum(pieces)
+            if pieces[-1] > 2147483647 // 3:
+                raise ValueError("MC reach pieces exceed int32 indexing")
+            segment_offsets = cp.asarray(pieces.astype(np.int32))
+            segments = cp.zeros((max(1, int(pieces[-1])), 3), dtype=cp.float32)
+            self.arrays.update(segment_offsets=segment_offsets, segments=segments)
+        self._segment_args = (segment_offsets, segments)
+        self.restart_identity = dict(identity, algorithm=(
+                                         "troute-muskingum-cunge" if strict_numerics else
+                                         "muskingum-cunge-todini-2007-storage-carried"),
                                      source_pin=SOURCE_PIN, numerics=mode(),
                                      first_secant_residual="explicit zero",
                                      native_reference_patch_sha256=NATIVE_INITIALIZATION_PATCH_SHA256,
@@ -289,6 +331,14 @@ class MuskingumCunge:
         level = compiled.get_function("troute_mc_level")
         self._snapshot = None
         self._publish = None
+        self._seed = None
+        if not strict_numerics and ordered_nodes.size:
+            self._seed = (compiled.get_function("troute_mc_segments_seed"),
+                          ((ordered_nodes.size+127)//128,), (128,),
+                          (np.int32(ordered_nodes.size), np.float32(dt_seconds), ordered_nodes,
+                           upstream_offsets, upstream_indices, parameters, state,
+                           segment_offsets, segments))
+            self.seed_segments()
         if n:
             self._snapshot = (snapshot, ((3*n+127)//128,), (128,),
                               (np.int32(n), state, previous))
@@ -306,11 +356,18 @@ class MuskingumCunge:
                 args = (np.int32(a), np.int32(b-a), np.float32(dt_seconds),
                         np.int32(bool(assume_short_ts)), ordered_nodes,
                         upstream_offsets, upstream_indices, parameters, lateral,
-                        boundary_previous, boundary_current, previous, state, diagnostics)
+                        boundary_previous, boundary_current, previous, state, diagnostics,
+                        *self._segment_args)
                 launches.append((level, ((b-a+127)//128,), (128,), args))
             self._level_launches.append(launches)
         self._base_arrays = dict(self.arrays)
         self.bind_level_hooks(level_hooks or {})
+
+    def seed_segments(self, *, stream=None):
+        """Setup only: water in every reach piece from the bound state and parameters."""
+        if self._seed is not None:
+            kernel, grid, block, args = self._seed
+            kernel(grid, block, args, stream=stream)
 
     def bind_level_hooks(self, hooks):
         """Setup only: insert prepared reservoir components at dependency levels.
@@ -352,7 +409,8 @@ class MuskingumCunge:
                     np.float32(self.dt_seconds), np.int32(self.assume_short_ts),
                     ar["ordered_nodes"], ar["upstream_offsets"], ar["upstream_indices"],
                     ar["parameters"], ar["lateral"], ar["boundary_previous"],
-                    ar["boundary_current"], ar["previous"], ar["state"], ar["diagnostics"])
+                    ar["boundary_current"], ar["previous"], ar["state"], ar["diagnostics"],
+                    *self._segment_args)
                 launch = (self._thin_level, (1,), (128,), args)
                 sequence.append(launch)
                 profiles.append(describe(f"MC/levels-{index}-{end - 1}", launch))
@@ -499,7 +557,7 @@ class ReservoirLevel:
         self.restart_identity = dict(reservoirs.restart_identity,
                                      selection_sha256=selection_sha256,
                                      mapping_sha256=mapping_sha256,
-                                     inflow_convention="current/current; lateral=collapsed routing-node discharge")
+                                     inflow_convention="current/current; the collapsed routing node's own discharge is part of the inflow")
         compiled = module()
         self._gather = compiled.get_function("troute_mc_reservoir_gather_routed")
         self._scatter = compiled.get_function("troute_mc_reservoir_scatter")

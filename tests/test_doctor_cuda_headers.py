@@ -179,9 +179,9 @@ def test_no_box_is_ever_told_to_install_a_tombstone_wheel(monkeypatch,
     for name in ("nvidia-cuda-runtime", "nvidia-cuda-nvrtc"):
         assert f"{name}-cu13" not in check.remedy
         assert f"{name}-cu12" not in check.remedy
-        # The unsuffixed name, pinned to the major the box actually serves.
-        assert f'"{name}=={box_major}.*"' in check.remedy
-    assert "pip install --no-deps " in check.remedy
+    # The toolkit package, pinned to the major the box actually serves: the unsuffixed library packages have no
+    # version 12 at all, so 3.0.19's line named nothing pip could find on a CUDA 12 box.
+    assert f'pip install "cuda-toolkit[cudart,nvrtc]=={box_major}.*"' in check.remedy
     other = 12 if box_major == 13 else 13
     assert f"=={other}.*" not in check.remedy
 
@@ -652,8 +652,7 @@ def test_the_docs_guard_would_catch_the_line_that_shipped():
     assert _TOMBSTONE_NAMES.findall(shipped) == [
         "nvidia-cusolver-cu12", "nvidia-cublas-cu12", "nvidia-cusparse-cu12"]
     # And the spelling that replaced it is clean.
-    fixed = ('pip install --no-deps "nvidia-cusolver==12.*"'
-             ' "nvidia-cublas==12.*" "nvidia-cusparse==12.*"')
+    fixed = 'pip install "cuda-toolkit[cusolver]==12.*"'
     assert _TOMBSTONE_NAMES.findall(fixed) == []
     # A prose mention carries no install and must NOT be flagged.
     prose = "`nvidia-cusolver-cu12` resolves as a deprecation tombstone."

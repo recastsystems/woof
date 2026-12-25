@@ -40,7 +40,7 @@ _ARRAY_METADATA = ("water_temperature", "water_temperature_source", "soil_no_sou
 _SCALAR_METADATA = (
     "specific_humidity_authority", "specific_humidity_undershoot_floor",
     "analyzed_species", "water_temperature_receipt", "horizontal_operators",
-    "masked_field_repairs")
+    "masked_field_repairs", "condensate_in_pressure", "soil_source")
 
 
 def _plain(value):

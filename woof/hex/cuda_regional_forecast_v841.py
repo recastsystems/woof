@@ -66,6 +66,7 @@ from .cuda_regional_v841 import (
 )
 from .diagnostics import edge_signs_on_vertices
 from .lbc import LbcFile, LbcInventory
+from .limited_rings import pull_kernel
 from .regional_v841 import (
     N_BDY_ZONE,
     RegionalAdmissionError,
@@ -1986,6 +1987,20 @@ def _boundary_driving_reuse_on() -> bool:
     return os.environ.get("WOOF_HEX_BOUNDARY_DRIVING_REUSE", "1").strip().lower() not in ("0", "off", "false", "no")
 
 
+
+def scalar_pull_times(regional: Any, rk_step: int) -> tuple[Any, Any]:
+    """The seconds the rim pull of one scalar stage covers, and the seconds into the model step of the boundary values it
+    pulls to (``atm_srk3:2676-2717``: both are the stage's own length).
+
+    ``regional.scalar_part`` is (index, count) while a step's scalars move in ``count`` parts (woof.hex.scalar_substep), one
+    part as long as step/count: each part is pulled for its own length, to the boundary of its own time. THE BREAKAGE THIS
+    PREVENTS: with the whole step's length every part would pull the rim as hard as a whole step, N times in a step of N parts."""
+    index, count = getattr(regional, "scalar_part", (0, 1))
+    step = regional.outer_dt if count == 1 else float(regional.outer_dt) / count
+    dt_rk = transport_rk_timestep_f32(outer_dt=step, rk_step=int(rk_step), order=regional.time_integration_order)
+    return dt_rk, dt_rk if index == 0 else np.float32(index * step + float(dt_rk))
+
+
 class CudaRegionalRuntimeV841:
     """Everything ``_step_device_v841`` needs for the regional branch.
 
@@ -2519,17 +2534,14 @@ class CudaRegionalRuntimeV841:
     def bdy_adjust_scalars(self, scalars: Any, rk_step: int) -> None:
         """``atm_srk3:2688-2717``."""
 
-        dt_rk = transport_rk_timestep_f32(
-            outer_dt=self.outer_dt, rk_step=int(rk_step),
-            order=self.time_integration_order,
-        )
+        dt_rk, at = scalar_pull_times(self, rk_step)
         if self._ring_scalars_on() and hasattr(self.driving, "state_at_support"):
-            driving, support = self.driving.state_at_support("scalars", self.clock, dt_rk)
+            driving, support = self.driving.state_at_support("scalars", self.clock, at)
             if support is not None:
                 self._bdy_adjust_scalars_ring(scalars, driving, dt_rk)
                 return
             del driving, support
-        driving = self.driving.state_at("scalars", self.clock, dt_rk)
+        driving = self.driving.state_at("scalars", self.clock, at)
         masks = self.masks
         mesh = self.atmosphere.mesh
         ntracers = self._driven_tracer_count(scalars)
@@ -2538,7 +2550,7 @@ class CudaRegionalRuntimeV841:
         ten_dt = np.float32(np.float32(10.0) * np.float32(self.outer_dt))
         updates = self.cp.zeros_like(scalars)
         self.kernels.launch(
-            "regional_bdy_adjust_scalars_compute_v841",
+            pull_kernel(),
             max(ntracers * self.nlev
                 * (masks.n_relax_cells + masks.n_spec_cells), 1),
             (
@@ -2666,7 +2678,7 @@ class CudaRegionalRuntimeV841:
         local = cp.ascontiguousarray(scalars[:ntracers, :, plan["support"]])
         updates = cp.zeros_like(local)
         self.kernels.launch(
-            "regional_bdy_adjust_scalars_compute_v841",
+            pull_kernel(),
             max(ntracers * self.nlev
                 * (masks.n_relax_cells + masks.n_spec_cells), 1),
             (

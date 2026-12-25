@@ -97,6 +97,19 @@ history_interval_s = 900.0
 """
 
 
+#: What `woof run` reads: a config without it is a prepared (`woof go`)
+#: run's, whose branch is tests/test_branch_from_go_run.py.
+CASE = """
+[case_data]
+forcing = "forcing.nc"
+vtable = "Vtable.SOURCE"
+wps_namelist = "namelist.wps"
+geog_root = "geog"
+sfcp_to_sfcp = true
+output_title = "synth"
+"""
+
+
 def _write_checkpoint(path: Path, *, grid_id: int, domain_ids=None) -> None:
     """A genuine-format restart NPZ: real header, real array manifest."""
     arrays = {
@@ -125,7 +138,7 @@ def source_run(tmp_path):
     run = tmp_path / "source-run"
     run.mkdir()
     config = tmp_path / "exp.toml"
-    config.write_text(BASE, newline="\n")
+    config.write_text(BASE + CASE, newline="\n")
     instant = "1974-04-03_12_15_00"
     for gid in (1, 2):
         _write_checkpoint(run / f"gpuwmrst_d{gid:02d}_{instant}__set1.npz",
@@ -184,6 +197,44 @@ def test_an_unchanged_branch_takes_the_checkpoint_plain_resume_would(
                           outdir=tmp_path / "branch-run")
     assert plan.checkpoint == resolve_resume_checkpoint(
         run, "latest", config=config).checkpoint
+
+
+def _root(config):
+    from woof.experiment import load_experiment
+    exp = load_experiment(config)
+    return exp, {d.grid_id: d.run.dt for d in exp.domains}
+
+
+@pytest.mark.parametrize("step, steps", [
+    ("30", {1: 30.0, 2: 10.0}), ("22.5", {1: 22.5, 2: 7.5})])
+def test_a_branch_may_run_on_at_another_time_step(source_run, tmp_path, step, steps):
+    config, run = source_run
+    plan = prepare_branch(config=config, from_run=run, outdir=tmp_path / "branch-run",
+                          settings=[f"time_step={step}"])
+    assert _root(plan.config_path)[1] == steps
+    receipt = json.loads((tmp_path / "branch-run" / "branch_receipt.json").read_text())
+    row = [r for r in _rows(receipt) if r["setting"] == "time_step"]
+    assert [(r["from"], r["to"]) for r in row] == [(60.0, float(step))]
+
+
+def _rows(node):
+    if isinstance(node, dict):
+        if "setting" in node and "to" in node:
+            yield node
+        for value in node.values():
+            yield from _rows(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _rows(value)
+
+
+@pytest.mark.parametrize("step", ("0", "-5", "fast", "true"))
+def test_a_time_step_that_is_no_step_is_refused(source_run, tmp_path, step):
+    config, run = source_run
+    with pytest.raises(ValueError, match="not a time step"):
+        prepare_branch(config=config, from_run=run, outdir=tmp_path / "branch-run",
+                       settings=[f"time_step={step}"])
+    assert not (tmp_path / "branch-run").exists()
 
 
 # --- pinned settings refuse BY NAME with the pinned reason ---------------
@@ -435,20 +486,22 @@ def _parse(argv):
     class _Stop(Exception):
         pass
 
-    original = cli.argparse.ArgumentParser.parse_args
+    from woof.cli_help import ForecastParser
+
+    original = ForecastParser.parse_args
 
     def capture(self, args=None, namespace=None):
         namespace = original(self, args, namespace)
         captured["args"] = namespace
         raise _Stop()
 
-    cli.argparse.ArgumentParser.parse_args = capture
+    ForecastParser.parse_args = capture
     try:
         cli.main(argv)
     except _Stop:
         pass
     finally:
-        cli.argparse.ArgumentParser.parse_args = original
+        ForecastParser.parse_args = original
     return captured["args"]
 
 
@@ -475,9 +528,9 @@ def test_cli_branch_dispatches_as_run_into_the_new_outdir(
     def fake_load(path, **kwargs):
         from types import SimpleNamespace
         seen["config"] = Path(path)
-        return SimpleNamespace(name="stub-exp"), object()
+        return SimpleNamespace(name="stub-exp", domains=()), object()
 
-    def fake_run(exp, data, outdir, *, restart=None, health_debug=False):
+    def fake_run(exp, data, outdir, *, restart=None, health_debug=False, source=None):
         from types import SimpleNamespace
         seen["restart"] = restart
         seen["outdir"] = Path(outdir)

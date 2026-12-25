@@ -1,8 +1,13 @@
 # Storm-following nests: `[storm_nests]`, `--storm-nests`, `--nest-at`
 
-Fine nests that spawn on storms, follow them and stop on their own, on any
-single-root configuration. The headline shape is the packaged HRRR v4 recipe
-(`hrrr_v4_gsd41`, full CONUS at 3 km) with 1 km nests. Off unless asked.
+Fine nests that spawn on storms, follow them and stop on their own. The headline
+shape is the packaged HRRR v4 recipe (`hrrr_v4_gsd41`, full CONUS at 3 km) with
+1 km nests. Off unless asked.
+
+On a configuration with fixed nests they hang off the finest of them: a 12-3 km
+ladder gets 1 km storm nests inside its 3 km grid. A tree whose fixed nests
+branch names the grid in `[storm_nests] parent = <grid_id>`. A storm nest does
+not yet carry a finer nest of its own.
 
 ## Asking for them
 
@@ -12,6 +17,7 @@ In the configuration:
 [storm_nests]
 slots = 3                      # automatic nests at once; "auto" prices them from the card
 points = [{lat = 41.25, lon = -96.0, at = "2024-04-27T19:00:00"}]   # on command
+parent = 2                     # the grid they hang off; default the finest fixed nest
 ```
 
 Or on the command line, which overrides the table's `slots` and adds points:
@@ -39,6 +45,12 @@ statics corridor, the forecast) reads that copy.
 * **Following.** Every `follow_cadence_s` (15 min) a nest re-centres on its
   storm's UH centroid, moving at most the parent cells its overlap floor
   allows; reflectivity takes over when the UH is weak.
+  On the ground it kept, a nest that moves (here, by a follow table or by a
+  `[[relocation.move]]` row) keeps every field its land and boundary-layer
+  schemes hold. On new ground those come from the parent, land from land and
+  water from water, with land temperature moved to the nest's own height and
+  soil moisture to its own soil type. Rain totals and the hour's maxima start
+  at zero there. Each move's receipt lists the fields and the cells.
 * **Stopping.** A nest retires when the UH under it stays at or below
   `retire_threshold` (25 m2 s-2) for `retire_sustained_s` (30 min) after it has
   lived `min_lifetime_s` (1 h). The receipt names why: `decayed`,
@@ -71,15 +83,15 @@ statics corridor, the forecast) reads that copy.
 
 ## What the nests run, and the parent
 
-The nests run the parent's physics with five stated differences, each forced by
+The nests run the parent's physics with four stated differences, each forced by
 a named limit of a nest rebuilt mid-run: no cumulus scheme (`cu_physics = 0`,
-convection resolved at 1 km), no GSL orographic drag (`gwd_opt = 0`; a child's
-statics carry no sub-grid orography statistics), no lake model
+convection resolved at 1 km), no lake model
 (`sf_lake_physics = 0`; the rebuild does not carry the lake column), a
 5-minute radiation interval, and WPS 30-arc-second terrain rather than the 30 m
 overlay (a slot's corridor spans the whole parent, and the overlay over the
 contiguous US is a ~3,000-tile, ~80 GB mosaic; a configuration that declares its
-own `[static.highres]` keeps it). The parent keeps its own configuration except its
+own `[static.highres]` keeps it). The parent's terrain drag they keep: each
+birth and move builds the sub-grid orography statistics of the new ground. The parent keeps its own configuration except its
 history interval, which drops to the follow cadence (the tracker's reflectivity
 fallback is stashed at the parent's history cadence).
 
@@ -107,11 +119,9 @@ fallback is stashed at the parent's history cadence).
 
 ## Routes
 
-The `woof go` prepared tree route (any `[fetch]` source on the mapped chain,
-HRRR recipe included) and the case-data route (`woof run`). Moving or spawned
-nests cannot run on a split-card (`[devices]`) tree: the parent runs on one
-card, streamed through host memory if it does not fit. The rap-native mapping
-prepares at most four domains (`max_dom = 4` in its rw-wps mapping), so that
-route carries the root and up to three nests, automatic and on-command
-together. The GFS and ERA5 direct prepared caches still refuse spawn tables by
-name.
+The `woof go` prepared tree route from every `[fetch]` source (GFS, ERA5, the
+HRRR recipe and the mapped sources) and the case-data route (`woof run`). On a
+tree split over cards (`[devices]`) a nest may move or follow a storm; a nest
+that is spawned may be split when its birth time is set, it starts no nest of
+its own and its parent runs on one card. Every prepared route carries up to 21
+domains, WRF's own limit, automatic and on-command nests together.

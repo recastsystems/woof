@@ -15,6 +15,7 @@ THE BREAKAGE THIS PREVENTS
 """
 from __future__ import annotations
 
+import inspect
 import re
 import types
 from pathlib import Path
@@ -28,17 +29,20 @@ REPO = Path(__file__).resolve().parents[1]
 
 # --- geography -----------------------------------------------------------------------------------
 
-def test_an_unfetched_geography_tree_blocks_a_default_run(tmp_path):
+def test_an_unfetched_geography_tree_is_an_option_and_not_a_failure(tmp_path):
+    # Breakage it prevents (3.0.19): the README's first two commands, install and doctor, ended in exit 1 on a
+    # good install.  Since 3.0.20 a forecast fetches the land data under its own domains (woof.geog_area), so
+    # the whole tree is not a step before the first forecast: the report says READY and names the command.
     checks = doctor._geog_tree_checks(tmp_path / "WPS_GEOG")
     assert len(checks) == 1
     check = checks[0]
-    assert check.status == "missing" and check.blocking
-    assert check.severity == doctor.SEVERITY_UNREACHABLE
+    assert check.status == "missing" and check.severity == doctor.SEVERITY_OPT_IN
     assert check.action == "woof fetch-geog"
-    assert doctor.blocking_gaps(checks) == checks
-    assert doctor.unfetched_geography(check)
-    brief = doctor.format_brief([doctor.Check("python", "verified", "3.12"), check])
-    assert "1 of them blocking" in brief
+    assert doctor.blocking_gaps(checks) == [] and doctor.next_steps(checks) == []
+    brief = doctor.format_brief([doctor.Check("python", "verified", "3.12"), check]).splitlines()
+    assert brief[0].startswith("woof doctor: READY")
+    assert any(line.strip().startswith("MISSING WPS_GEOG") and line.endswith("-> woof fetch-geog")
+               for line in brief)
 
 
 def test_a_partial_tree_is_not_the_unfetched_one(tmp_path):
@@ -49,12 +53,29 @@ def test_a_partial_tree_is_not_the_unfetched_one(tmp_path):
     assert not any(doctor.unfetched_geography(c) for c in checks)
 
 
+@pytest.mark.parametrize("held", [("regional",), ("static_sources",), ("regional", "static_sources")])
+def test_the_first_forecast_leaves_the_computer_ready(tmp_path, held):
+    # Breakage it prevents (3.0.20 before release): the tiles woof go fetches for its own domains, and HRRR's land
+    # data, lie under the same root, so after the first forecast doctor found "9 of 9 dataset(s) absent", said NOT
+    # READY, exited 1 and asked for the whole world, while the next forecast ran.
+    tree = tmp_path / "WPS_GEOG"
+    for name in held:
+        (tree / name / "topo_gmted2010_30s").mkdir(parents=True)
+    checks = doctor._geog_tree_checks(tree)
+    assert [check.name for check in checks] == ["WPS_GEOG"]
+    assert doctor.blocking_gaps(checks) == [] and checks[0].action == "woof fetch-geog"
+    assert "holds only the tiles of forecasts made here" in checks[0].detail
+    # One dataset of the world tree beside them is a download that stopped: still a gap that blocks.
+    (tree / "albedo_modis").mkdir()
+    assert doctor.blocking_gaps(doctor._geog_tree_checks(tree, consumers=("wrf",)))
+
+
 def test_setup_without_geography_does_not_fail_on_the_tree_it_skipped(monkeypatch, capsys):
     from woof import setup_cli
 
     geog = doctor.Check("WPS_GEOG", "missing", "/x does not exist (the default geog_root)",
                         action="woof fetch-geog", brief="/x does not exist",
-                        severity=doctor.SEVERITY_UNREACHABLE)
+                        severity=doctor.SEVERITY_NEXT_STEP, blocking=False)
     other = doctor.Check("bridge x", "missing", "not staged", action="woof fetch-bridges",
                          brief="not staged")
     found = {"checks": [doctor.Check("python", "verified", "3.12"), geog]}
@@ -123,7 +144,10 @@ def test_no_renderer_is_a_warning_line_and_a_record_in_the_run_folder(tmp_path, 
     assert "rw_soundings could not be fetched" in record.read_text(encoding="utf-8")
     err = capsys.readouterr().err
     lines = [line for line in err.splitlines() if line.strip()]
-    assert lines and all(line.startswith("warning: ") for line in lines)
+    # Since dccc8f4d76 the warning that names what was not drawn is followed by
+    # the command that draws it from the finished run, indented under it.
+    assert lines and lines[0].startswith("warning: ")
+    assert all(line.startswith(("warning: ", "  woof soundings ")) for line in lines), lines
     assert str(record) in err
 
 
@@ -156,3 +180,26 @@ def test_the_readme_hex_line_names_a_floor_and_the_extra_for_each_cuda():
     assert re.search(r"woof hex \d+\.\d+\.\d+ or newer", flat)
     assert "`woof hex[gpu-cu13]` beside `all-cu13`" in flat
     assert "`woof hex[gpu-cu12]` beside `all-cu12`" in flat
+
+
+@pytest.mark.skip(reason="(WOOF) both models are one install; the page names no separate hex release")
+def test_the_pairing_page_names_the_readmes_hex_floor_and_no_other_release():
+    """THE BREAKAGE (3.0.19): the page said "The woof hex release on PyPI is 0.3.3" and that installing it replaces this
+    woof with 2.8.0, more than thirty hex releases after both had stopped being true."""
+    floor = r"woof hex (\d+\.\d+\.\d+) or newer"
+    readme = " ".join((REPO / "README.md").read_text(encoding="utf-8").split())
+    page = " ".join((REPO / "docs/public/WITH-GPUWM-HEX.md").read_text(encoding="utf-8").split())
+    assert re.findall(floor, page) == re.findall(floor, readme) != []
+    assert set(re.findall(r"(?:woof hex|hex) v?(\d+\.\d+\.\d+)", page)) == set(re.findall(floor, page))
+    assert "2.8." not in page and "woof hex==" not in page
+
+
+@pytest.mark.skip(reason="(WOOF) the README opens with a forecast of its own; the doctor's first command is the engine's")
+def test_ready_names_the_first_command_of_the_readme_s_first_forecast():
+    """THE BREAKAGE: READY said ``next: woof go forecast.toml`` on a new machine, which has no such file."""
+
+    from woof import doctor
+    lines = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8").splitlines()
+    assert doctor.FIRST_FORECAST in lines
+    assert lines[lines.index(doctor.FIRST_FORECAST) + 2] == "woof go forecast.toml"
+    assert "FIRST_FORECAST" in inspect.getsource(doctor.verdict)

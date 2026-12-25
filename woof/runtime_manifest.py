@@ -409,6 +409,8 @@ def wheel_record_identity(*, verify: bool = False) -> dict[str, object]:
             # shipped 1.4.0 wheel, whenever bytecode was not already
             # warm.  That is the new-user path exactly.
             continue
+        if _is_installer_file(item):
+            continue
         digest = item.hash
         if digest is None:
             unhashed += 1
@@ -446,6 +448,25 @@ def wheel_record_identity(*, verify: bool = False) -> dict[str, object]:
     if verify:
         identity["record_verified_file_count"] = verified
     return identity
+
+
+def _is_installer_file(item) -> bool:
+    """Whether the installer wrote this RECORD entry itself, for this install.
+
+    A launch script begins with the path of its environment's Python, and
+    pip's own notes name the wheel's folder, so their digests differ for the
+    same wheel installed in another folder.  Bound, they refused a checkpoint
+    taken in one environment and resumed in another of the same version.
+    """
+
+    name = str(item).replace("\\", "/")
+    return (name.startswith("../")
+            or (name.split("/")[0].endswith(".dist-info")
+                and name.rsplit("/", 1)[-1] in _INSTALLER_NOTES))
+
+
+_INSTALLER_NOTES = frozenset({
+    "INSTALLER", "REQUESTED", "direct_url.json", "uv_cache.json"})
 
 
 def _urlsafe_b64_nopad(raw: bytes) -> str:

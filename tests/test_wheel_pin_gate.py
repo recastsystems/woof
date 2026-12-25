@@ -35,6 +35,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import zipfile
 
 import pytest
 
@@ -111,6 +112,13 @@ def _synthetic_tree(tmp_path: Path, pins: dict | None) -> Path:
     # wheel carries xz-compressed (PyPI's per-file limit).
     shutil.copyfile(SETUP.parent / "woof" / "packed_data.py",
                     tree / "woof" / "packed_data.py")
+    # setup.py writes the files of woof's old program folder from this module (by path).
+    shutil.copyfile(SETUP.parent / "woof" / "native_forwarders.py",
+                    tree / "woof" / "native_forwarders.py")
+    # setup.py moves the top-level folders into woof/_own with the two
+    # names this module declares (run by path, never imported).
+    shutil.copyfile(SETUP.parent / "woof" / "own_folders.py",
+                    tree / "woof" / "own_folders.py")
     (tree / "pyproject.toml").write_text(
         '[build-system]\n'
         'requires = ["setuptools"]\n'
@@ -215,7 +223,13 @@ def test_a_pinned_tree_builds_a_wheel(tmp_path):
     completed = _bdist_wheel(tree, _env())
     output = completed.stdout + completed.stderr
     assert completed.returncode == 0, output
-    assert list(tree.glob("dist/*.whl")), output
+    wheels = list(tree.glob("dist/*.whl"))
+    assert wheels, output
+    # The published hex and nam packages start programs from here (tests/test_native_forwarders.py).
+    with zipfile.ZipFile(wheels[0]) as wheel:
+        modes = {info.filename: info.external_attr >> 16 for info in wheel.infolist()
+                 if info.filename.startswith("woof/libexec/bridges/")}
+    assert modes and set(modes.values()) == {0o100755}, modes
 
 
 def test_the_dev_override_builds_and_says_unpublishable(tmp_path):

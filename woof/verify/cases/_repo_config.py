@@ -14,9 +14,9 @@ loader refusal *"... does not exist; pass the experiment .toml that
 emit these configs, and the module that printed it accepted no path to
 pass.
 
-Since 2.5.0 ``configs`` ships as a top-level directory of the wheel and
-the sdist, so ``<site-packages>/configs/NAME`` is exactly where the file
-now is and this module's first-choice path is the one that resolves.  The
+Since 2.5.0 ``configs`` ships in the wheel and the sdist, and since 3.0.20
+the wheel keeps it inside the package (``woof/_own/configs``,
+:mod:`woof.own_folders`), where no other package can overwrite it.  The
 resolution ladder below is unchanged and still matters: an environment
 that predates 2.5.0, a partial install, or a config a reader keeps outside
 the tree all still land in the refusal path, which is why
@@ -35,6 +35,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from woof import own_folders
+
 #: Environment override, for a checkout kept somewhere else.  Names a
 #: DIRECTORY that holds the config files, standing in for the
 #: repository's own ``configs/``.
@@ -51,9 +53,8 @@ def module_name(name: str, spec) -> str:
 
     return getattr(spec, "name", None) or name
 
-#: Where the repository's configs live, relative to this package, when
-#: this package is being imported out of a source checkout.
-_CHECKOUT_ROOT = Path(__file__).resolve().parents[3]
+#: What holds ``configs/``: a checkout's root, or an install's ``woof/_own``.
+_CHECKOUT_ROOT = own_folders.root()
 
 
 def config_roots() -> tuple[Path, ...]:
@@ -89,7 +90,7 @@ def default_path(name: str) -> Path:
 
 
 def shipped_in_wheel() -> bool:
-    """Whether ``configs/`` is present next to the installed package."""
+    """Whether ``configs/`` is present on this machine."""
 
     return (_CHECKOUT_ROOT / "configs").is_dir()
 
@@ -113,7 +114,7 @@ def missing_config_message(name: str, *, flag: str = "--config") -> str:
         lines += [
             "This case is the module half of a case whose other half is a "
             "TOML under the repository's top-level `configs/` directory.  "
-            "gpuwm 2.5.0 and later ship that directory beside the package, "
+            "gpuwm 2.5.0 and later ship that directory with the package, "
             "and this install has no copy of it -- so it is either older "
             "than 2.5.0, where `configs/` was in no wheel and no sdist at "
             "all, or it is incomplete.",

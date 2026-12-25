@@ -28,7 +28,7 @@ from __future__ import annotations
 import functools
 import json
 import shutil
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -49,7 +49,7 @@ def test_ifs_current_download_is_priced(cycle):
     # The IFS window (9 leads, each object's mapped records by its .index)
     # plus its declared sea-ice donor: the same cycle's GFS f000 ICEC record
     # by the .idx (ECMWF open data publishes sea-ice thickness only).
-    assert download_budget.download_estimate(request)["bytes"] == 9 * 37_500_000 + GFS_ICEC_RECORD
+    assert download_budget.download_estimate(request)["bytes"] == 9 * 41_300_000 + GFS_ICEC_RECORD
 
 #: The EF4 2021 run of the 12 GB layout: du of its run folder by part at
 #: the first forecast step (downloads, chain/hrrr-root-prep, chain/run).
@@ -58,6 +58,22 @@ EF4_REQUEST = {"source": "hrrr", "cycle": "2021-12-10T18", "hours": 15,
                "area": "29.50,-97.49,43.91,-79.35"}
 #: The 18 hour HRRR run's fetch: 38 files, as its stage_finished event reported.
 HRRR_FULL_FETCHED = 22_319_909_555
+#: One lead of the default .idx subset from the AWS archive: wrfnat with the
+#: analysed aerosol, and wrfprs's soil records (measured 2026-12-21).
+HRRR_SUBSET_PER_LEAD = 612_919_196 + 27_910_405
+
+
+@pytest.mark.parametrize("transport, host, mode", [(None, "nomads", "full-file"), ("s3", "s3", "idx-subset")])
+def test_a_new_hrrr_cycle_is_priced_by_the_host_the_fetch_asks_first(transport, host, mode):
+    """NOMADS serves a cycle it keeps as whole objects first; the archive as an .idx subset."""
+    now = datetime.now().replace(minute=0, second=0, microsecond=0) - timedelta(hours=12)
+    request = {"source": "hrrr", "cycle": now.strftime("%Y-%m-%dT%H"), "hours": 18}
+    if transport:
+        request["transport"] = transport
+    download = download_budget.download_estimate(request)
+    assert f"auto is priced as {mode}" in download["basis"] and f"asked of {host} first" in download["basis"]
+    per_lead = HRRR_SUBSET_PER_LEAD if mode == "idx-subset" else 738_600_000 + 428_000_000
+    assert download["bytes"] == 19 * per_lead
 
 
 #: The clock the GFS review is read at: the fixture's cycle is a day old,
@@ -66,9 +82,9 @@ REVIEW_NOW = datetime(2026, 9, 26, 12)
 #: The whole-object size the full-file transport is priced at, per GFS and GDAS object.
 GFS_OBJECT, GDAS_OBJECT = 513_100_000, 483_100_000
 #: The grib-filter records the archive transport takes by .idx, per GFS and GDAS object.
-GFS_RECORDS, GDAS_RECORDS = 88_500_000, 184_500_000
+GFS_RECORDS, GDAS_RECORDS = 109_700_000, 184_900_000
 #: The ICEC:surface record a sea-ice donor takes from the GFS f000 by its .idx.
-GFS_ICEC_RECORD = 101_000
+GFS_ICEC_RECORD = 225_000
 GFS_BOX = "17.61,-116.54,53.24,-79.36"
 
 
@@ -99,11 +115,14 @@ def test_the_hrrr_review_prices_the_download_its_config_makes(tmp_path, capsys, 
     document = _estimate(tmp_path, capsys, monkeypatch, "central-us-hrrr.toml")
     download = document["download"]
     assert "no [fetch]" not in download["basis"]
-    # The fetch default (auto) is priced at its upper bound, the whole objects.
+    # The fetch default (auto) takes the archive's .idx subset for a cycle
+    # NOMADS no longer keeps: priced as those records, not as whole objects
+    # (22 GB, the figure that could refuse a run for room it never needed).
     assert (download["source"], download["mode"]) == ("hrrr", "auto")
-    assert "auto is priced as full-file" in download["basis"]
+    assert "auto is priced as idx-subset" in download["basis"]
     assert (download["objects"], download["leads"]) == (38, 19)
-    assert abs(download["bytes"] - HRRR_FULL_FETCHED) <= 0.25 * HRRR_FULL_FETCHED
+    assert download["bytes"] == 19 * HRRR_SUBSET_PER_LEAD
+    assert download["bytes"] < 0.6 * HRRR_FULL_FETCHED
     disk = document["disk"]
     assert disk["download_bytes"] == download["bytes"]
     assert disk["preparation_bytes"] > 0
@@ -119,8 +138,8 @@ def test_the_gfs_review_says_it_downloads(tmp_path, capsys, monkeypatch):
     assert "no [fetch]" not in download["basis"]
     assert (download["source"], download["mode"]) == ("gfs", "grib-filter")
     assert (download["objects"], download["leads"]) == (9, 9)
-    # The run fetched 9 cropped files, about 34 MB.
-    assert 0.75 * 34e6 <= download["bytes"] <= 1.25 * 34e6
+    # Nine crops of 6.9 MB, the size of the 2026-12-18 18Z ones with the source's cloud, ice, rain, snow and graupel.
+    assert 0.75 * 62e6 <= download["bytes"] <= 1.25 * 62e6
     assert document["disk"]["bytes"] > download["bytes"]
 
 
@@ -138,7 +157,7 @@ def test_an_archived_gfs_start_is_priced_as_the_records_the_fetch_reads(monkeypa
     assert "older than the grib-filter host keeps" in estimate["basis"]
     # The same request a day old is the crop it always was.
     recent = download_budget.download_estimate(dict(request, cycle="2026-09-26T06"))
-    assert recent["mode"] == "grib-filter" and recent["bytes"] < 50e6
+    assert recent["mode"] == "grib-filter" and recent["bytes"] < 70e6
     # A named mode is the request's own choice and is kept whatever the cycle's age.
     named = download_budget.download_estimate(dict(request, mode="full-file"))
     assert named["mode"] == "full-file" and "older than" not in named["basis"]
@@ -191,7 +210,8 @@ def _ef4_floor() -> float:
 
 @pytest.mark.usefixtures("classic_history_frames")
 def test_the_projection_counts_what_the_ef4_run_wrote_before_its_first_step():
-    p = disk_budget.projected_run_bytes(_ef4_layout(), keep_checkpoints=1, fetch=EF4_REQUEST,
+    # That run fetched whole objects, before the archive subset was the default.
+    p = disk_budget.projected_run_bytes(_ef4_layout(), keep_checkpoints=1, fetch=dict(EF4_REQUEST, mode="full-file"),
                                         chain="prepared:hrrr", render=True)
     assert p["unpriced"] == []
     assert p["download_bytes"] >= 0.95 * EF4_DOWNLOAD
@@ -291,7 +311,8 @@ def test_run_plan_refuses_before_the_download_a_run_whose_download_does_not_fit(
     fetched = []
     monkeypatch.setattr(runplan, "_run_fetch", lambda *args, **kwargs: fetched.append(args))
     monkeypatch.setattr(runplan, "_hrrr_chain", lambda *args, **kwargs: fetched.append("chain"))
-    monkeypatch.setattr(disk_budget, "free_bytes", lambda path: 30 * GIB)
+    # The whole projection is 27.6 GiB (11.3 of it the archive subset), the old one 7.4.
+    monkeypatch.setattr(disk_budget, "free_bytes", lambda path: 20 * GIB)
     config = tmp_path / "central-us-hrrr.toml"
     shutil.copyfile(FIXTURES / "central-us-hrrr.toml", config)
     path = tmp_path / "plan.json"
@@ -331,10 +352,10 @@ def test_run_plan_refuses_before_the_download_an_archived_gfs_start_that_does_no
     assert runplan.run_plan_main(build_parser().parse_args(["run-plan", "--estimate", str(path)])) == 0
     document = json.loads(capsys.readouterr().out)
     download = document["download"]
-    # The fixture's 100 hPa top needs one level above it (70 hPa): 129
-    # records per lead against the 124 the row measured, priced per record.
+    # The fixture's 100 hPa top needs one level above it (70 hPa): 236
+    # records per lead against the 231 the row measured, priced per record.
     assert download["mode"] == "idx-subset"
-    assert download["bytes"] == round(9 * GFS_RECORDS * 129 / 124)
+    assert download["bytes"] == round(9 * GFS_RECORDS * 236 / 231)
     free = document["disk"]["bytes"] - download["bytes"] // 2
 
     monkeypatch.setattr(capabilities, "require", lambda *args, **kwargs: None)
@@ -474,8 +495,9 @@ def test_a_route_lead_the_request_does_not_ask_for_is_not_credited(tmp_path):
 #: 2026-10-28 00Z (fix/gefs-record-subset, each half's mapped records by its .idx)
 #: kept 98,380,295 B of a and b records and wrote 98,380,295 B of pairs from them
 #: (whole objects were 342,113,952 B); GDPS (2026-09-27 00Z) kept its 1,044
-#: per-field objects and wrote 552,387,259 B of valid times.
-COMPOSED_FETCHES = {"gefs": 196_760_590, "gem-gdps": 1_106_308_271}
+#: per-field objects and wrote 552,387,259 B of valid times.  The GEFS rows read cloud water since 3.0.20: its 78
+#: records in the same .idx files add 1,962,217 B to each copy.
+COMPOSED_FETCHES = {"gefs": 200_685_024, "gem-gdps": 1_106_308_271}
 
 
 @pytest.mark.parametrize("source", sorted(COMPOSED_FETCHES))

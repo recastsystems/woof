@@ -11,10 +11,25 @@ import subprocess
 import tempfile
 
 
+def frames(paths):
+    """History files as given, with a run folder standing for its outer domain's history.
+
+    A run folder is read by :func:`woof.render_layout.history_frames`, which skips the
+    readiness JSON beside each frame and a frame still being written.
+    """
+    from woof.render_layout import history_frames
+    found = []
+    for path in paths:
+        found.extend([frame.path for frame in history_frames(path) if frame.grid == "d01"]
+                     if path.is_dir() else [path])
+    return found
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="woof verify haze", description=__doc__)
     parser.add_argument("--observations", type=Path, nargs="+", required=True)
-    parser.add_argument("--frames", type=Path, nargs="*", default=[])
+    parser.add_argument("--frames", type=Path, nargs="*", default=[],
+                        help="forecast history files, or run folders (every wrfout in them)")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--max-distance-km", type=float, default=10.)
     parser.add_argument("--max-time-gap-seconds", type=int, default=3600)
@@ -29,7 +44,7 @@ def main(argv=None):
         parser.error("rw_netcdf needs aeronet_aod_v1; rebuild tools/rustwx package rw-netcdf")
     manifest = dict(schema="gpuwm-aeronet-aod-v1",
                     observations=[str(p.resolve(strict=True)) for p in args.observations],
-                    frames=[str(p.resolve(strict=True)) for p in args.frames],
+                    frames=[str(p.resolve(strict=True)) for p in frames(args.frames)],
                     max_distance_km=args.max_distance_km,
                     max_time_gap_seconds=args.max_time_gap_seconds)
     args.out.mkdir(parents=True, exist_ok=True)

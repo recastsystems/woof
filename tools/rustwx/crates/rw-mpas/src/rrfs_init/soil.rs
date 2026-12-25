@@ -55,8 +55,11 @@ pub enum SeaiceCleanup {
 
 /// Fork initialize_real.F:918-1048 at the original pin, and :1046-1060
 /// at 44c0849. Each cell is independent, including its soil rewrites.
+/// `whole_share`: a cell that is ice for its skin temperature alone becomes all ice in its share too. The fork leaves
+/// the share it came with, 0: the surface schemes then take such a lake as open water under an ice class, and its skin
+/// starts a clear night 9 to 12 K too warm (400 of 519 ice cells of a Lake Superior start, 23 Dec 2026).
 #[allow(clippy::too_many_arguments)]
-pub fn physics_init_seaice(frac:bool,threshold_skin:f32,cleanup:SeaiceCleanup,ice_lu:i32,land:&[i32],skin:&[f32],ice:&mut [f32],sea:&mut [f32],snow:&mut [f32],snowc:&mut [f32],snowh:&mut [f32],veg:&mut [f32],alb:&mut [f32],lu:&mut [i32],soil:&mut [i32],xland:&mut [f32],tmn:&mut [f32],ts:&mut [Vec<f32>],moist:&mut [Vec<f32>],liq:&mut [Vec<f32>],rel:&mut [Vec<f32>])->SeaiceCounts {
+pub fn physics_init_seaice(frac:bool,threshold_skin:f32,whole_share:bool,cleanup:SeaiceCleanup,ice_lu:i32,land:&[i32],skin:&[f32],ice:&mut [f32],sea:&mut [f32],snow:&mut [f32],snowc:&mut [f32],snowh:&mut [f32],veg:&mut [f32],alb:&mut [f32],lu:&mut [i32],soil:&mut [i32],xland:&mut [f32],tmn:&mut [f32],ts:&mut [Vec<f32>],moist:&mut [Vec<f32>],liq:&mut [Vec<f32>],rel:&mut [Vec<f32>])->SeaiceCounts {
     let threshold=if frac {0.02} else {0.5};
     let (converted,zeroed,cleared) = (ice,sea,snow,snowc,snowh,veg,alb,lu,soil).into_par_iter()
         .zip((xland,tmn,ts,moist,liq,rel).into_par_iter()).enumerate()
@@ -67,6 +70,7 @@ pub fn physics_init_seaice(frac:bool,threshold_skin:f32,cleanup:SeaiceCleanup,ic
             *sea=0.;
             if *ice>=threshold || (land[c]==0 && skin[c]<threshold_skin) {
                 if land[c]==0 {*tmn=271.4;}
+                if whole_share && *ice<threshold {*ice=1.;}
                 *lu=ice_lu; *soil=16; *alb=0.75; *veg=0.; *xland=1.; *sea=1.;
                 *snowh=snowh.min(1.2); *snow=snow.min(360.);
                 let n=ts.len();
@@ -156,4 +160,32 @@ pub fn init_surface_companions(land:&[i32],snow:&[f32],albedo:&[Vec<f32>],green:
         snow_cover:snow.par_iter().map(|&v|if v>=10. {1.} else {0.}).collect(),
         snow_height:snow.par_iter().map(|&v|v*5./1000.).collect(),
         land:land.par_iter().map(|&v|if v==1 {1.} else if v==0 {2.} else {0.}).collect()}
+}
+
+#[cfg(test)]
+mod lake_ice_tests {
+    use super::*;
+
+    /// THE BREAKAGE THIS PREVENTS: a small lake that starts as ice for its cold skin kept the ice share 0 it came with; the
+    /// forecast then held its skin all night, 9 to 12 K too warm, and took its snow away in the first step.
+    #[test]
+    fn a_lake_that_is_ice_for_its_skin_has_an_ice_share() {
+        let run = |whole: bool| {
+            // A cold lake without ice in the source, one with 30 per cent, one that is warm, and cold land.
+            let (land, skin) = ([0, 0, 0, 1], [265.0f32, 265.0, 280.0, 265.0]);
+            let mut ice = vec![0.0f32, 0.3, 0.0, 0.0];
+            let n = land.len();
+            let f = |v: f32| vec![v; n];
+            let (mut sea, mut snow, mut cover, mut depth, mut veg, mut alb) = (f(0.0), f(10.0), f(1.0), f(0.05), f(0.5), f(0.6));
+            let (mut lu, mut category, mut xland, mut deep) = (vec![21; n], vec![14; n], f(2.0), f(275.0));
+            let layers = || vec![vec![270.0f32; 9]; n];
+            let (mut ts, mut moist, mut liquid, mut relative) = (layers(), layers(), layers(), layers());
+            physics_init_seaice(true, 271.4, whole, SeaiceCleanup::KeepInterpolated, 15, &land, &skin, &mut ice, &mut sea,
+                &mut snow, &mut cover, &mut depth, &mut veg, &mut alb, &mut lu, &mut category, &mut xland, &mut deep,
+                &mut ts, &mut moist, &mut liquid, &mut relative);
+            (ice, sea, lu)
+        };
+        assert_eq!(run(true), (vec![1.0, 0.3, 0.0, 0.0], vec![1.0, 1.0, 0.0, 0.0], vec![15, 15, 21, 21]));
+        assert_eq!(run(false).0, [0.0, 0.3, 0.0, 0.0], "the fork's words");
+    }
 }

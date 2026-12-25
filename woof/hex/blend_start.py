@@ -113,6 +113,11 @@ WATER_SURFACE_FIELDS = ("sst", "skintemp", "tmn", "tslb")
 #: blended; ``inside`` blends all water like every other field; ``outside_all`` gives every open-water cell, ocean
 #: included, the outside init's surface (the 0.7.6 post-fix behaviour of 71279938, kept by name only).
 WATER_FROM = ("outside", "inside", "outside_all")
+#: The ground of a cell that only one half gives ice: it is taken whole from one half (:func:`ice_from_one_half`).
+#: With its vegetation and soil types: an init gives ice its own (15 and 16), and the field blend leaves integers alone.
+ICE_GROUND_FIELDS = WATER_SURFACE_FIELDS + (
+    "xice", "seaice", "ice_thickness", "xland", "ivgtyp", "isltyp", "snow", "snowh", "snowc", "smois", "sh2o", "snoalb",
+    "sfc_albbck", "vegfra")
 
 
 def ocean_cells(water: np.ndarray, cells_on_edge: np.ndarray,
@@ -235,6 +240,325 @@ def water_from_outside(outside: Path, target: Path, *, cells_on_edge: np.ndarray
             var[:] = data
     record.update(applied=True, open_water_cells=open_water, cells_moved=int(moved_any.sum()), fields_moved=moved)
     return record
+
+
+def ice_from_one_half(outside: Path, inside: Path, target: Path, *, where: np.ndarray, weight: np.ndarray,
+                      kept_outside=frozenset()) -> dict[str, Any]:
+    """In place on ``target`` (the blend of the two): a cell that only one half gives ice takes its whole ground
+    (:data:`ICE_GROUND_FIELDS`) from the half that weighs more, as its ``xland`` does already.
+
+    THE BREAKAGE (12 km region round 42.5N 88W, hrrr-gfs 2026-12-20 18Z, rrfs_v2_dev): HRRR had ice on Lake Winnebago,
+    GFS had none, and HRRR weighed less than half there. The blend averaged the ice fraction to 0.05 and 0.11 and left
+    ``xland`` at water, and the forecast refused the start ("2 sea-ice column(s) carry xland 2"). Averaged, the lake's
+    skin was a mix of ice and water too. ``where``: the parent's cell of each cell of the cut; ``weight``: the
+    parent's cell weights."""
+    from netCDF4 import Dataset
+
+    record: dict[str, Any] = {"cells": 0}
+    with NETCDF, Dataset(str(outside)) as first, Dataset(str(inside)) as second, Dataset(str(target), "r+") as out:
+        for dataset in (first, second, out):
+            dataset.set_auto_maskandscale(False)
+        if "xland" not in first.variables or "xland" not in second.variables:
+            return record
+        flat = lambda dataset: np.asarray(dataset["xland"][:]).reshape(-1)  # noqa: E731
+        part = np.flatnonzero((flat(first)[where] != flat(second)) & (weight[where] > 0.0))
+        if not part.size:
+            return record
+        cells = np.asarray(where)[part]
+        from_inside = weight[cells] >= 0.5
+        moved = []
+        for name in ICE_GROUND_FIELDS:
+            if name in kept_outside or not all(name in dataset.variables for dataset in (first, second, out)):
+                continue
+            var = out.variables[name]
+            if var.dimensions != second.variables[name].dimensions or "nCells" not in var.dimensions:
+                continue
+            axis = var.dimensions.index("nCells")
+            data = np.moveaxis(np.asarray(var[:]), axis, 0)
+            data[cells] = np.moveaxis(np.asarray(first.variables[name][:]), axis, 0)[cells]
+            data[cells[from_inside]] = np.moveaxis(np.asarray(second.variables[name][:]), axis, 0)[part[from_inside]]
+            var[:] = np.moveaxis(data, 0, axis)
+            moved.append(name)
+    record.update(cells=int(cells.size), from_inside=int(from_inside.sum()), fields=moved)
+    return record
+
+
+def ice_thickness_from_one_half(outside: Path, inside: Path, target: Path, *, where: np.ndarray, weight: np.ndarray,
+                                kept_outside=frozenset()) -> int:
+    """In place on ``target``: ice in both halves whose thickness only one half knows keeps that thickness; the cells.
+
+    ``ice_thickness`` 0 on ice means the source has none (HRRR, RRFS), not thin ice. THE BREAKAGE: averaged in, GFS's
+    0.5 m became 0.1 m at HRRR weight 0.8, and woof's sea ice started from it."""
+    from netCDF4 import Dataset
+
+    with NETCDF, Dataset(str(outside)) as first, Dataset(str(inside)) as second, Dataset(str(target), "r+") as out:
+        for dataset in (first, second, out):
+            dataset.set_auto_maskandscale(False)
+        if "ice_thickness" in kept_outside or not all(name in dataset.variables for dataset in (first, second, out)
+                                                      for name in ("ice_thickness", "xice")):
+            return 0
+        flat = lambda dataset, name: np.asarray(dataset[name][:]).reshape(-1)  # noqa: E731
+        one, other = flat(first, "ice_thickness")[where], flat(second, "ice_thickness")
+        part = np.flatnonzero((flat(first, "xice")[where] > 0) & (flat(second, "xice") > 0) & (weight[where] > 0.0)
+                              & ((one > 0) != (other > 0)))
+        if part.size:
+            values = np.asarray(out["ice_thickness"][:])
+            values.reshape(-1)[np.asarray(where)[part]] = np.maximum(one, other)[part]
+            out["ice_thickness"][:] = values
+    return int(part.size)
+
+
+#: Cloud and precipitation a start program writes only when its source has them.  Absent means none in the air.
+CLOUD_FIELDS = ("qc", "qr", "qi", "qs", "qg", "qh", "nc", "nr", "ni", "ns", "ng", "nh", "volg", "volh", "qir", "qib")
+#: Rain drops per kg of rain when a start gives rain and no number: the 1.0 mm median volume size Thompson's scheme takes
+#: at its entry, 3672**3 / (pi x 1000).
+DROPS_PER_KG_OF_RAIN = 1.576e7
+
+
+def cloud_only_inside(outside: Path, inside: Path, target: Path, names: Sequence[str], *, where: np.ndarray,
+                      weight: np.ndarray, lid_m: Sequence[float] | None = None) -> dict[str, float]:
+    """In place on ``target`` (the blend of the two): each of ``names`` (:data:`CLOUD_FIELDS`) that only the inside half
+    holds comes in at the weight of every other field, against none in the outside half; its largest value by name.
+
+    THE BREAKAGE (hrrr-gefs, 3 km over Oklahoma and Arkansas, 2026-12-23 06Z): GEFS posts cloud water alone, so its
+    start holds no snow, graupel or ice, and the blend left out HRRR's: the storms started with 1.7 of 11.9 mm of cloud
+    and rain, and 28 instead of 62 thousand km2 of echo over 20 dBZ, while the head of this file promises them.  A
+    number the outside lacks is none there too: the forecast starts an absent field at zero, and its scheme sizes the
+    drops itself.  Only in the taper the outside's rain brings that number along; the inside's few drops alone would make
+    the mixed rain 2.5 mm large.  ``where``: the parent's cell of each cell of the cut; ``weight``: its cell weights."""
+    from netCDF4 import Dataset
+
+    record: dict[str, float] = {}
+    with NETCDF, Dataset(str(outside)) as first, Dataset(str(inside)) as second, Dataset(str(target), "r+") as out:
+        for dataset in (first, second, out):
+            dataset.set_auto_maskandscale(False)
+        take = [name for name in CLOUD_FIELDS if name in names and name not in out.variables
+                and second.variables[name].dimensions[-2:] == ("nCells", "nVertLevels")]
+        if not take:
+            return record
+        made = {}
+        for name in take:       # every definition before the first value: a classic file is moved once, not per field
+            source = second.variables[name]
+            made[name] = out.createVariable(name, source.dtype, source.dimensions)
+            made[name].setncatts({key: source.getncattr(key) for key in source.ncattrs() if key != "_FillValue"})
+        share = weight[where][:, None]
+        if lid_m is not None:
+            zgrid = np.asarray(first.variables["zgrid"][:], dtype=np.float64)[where]
+            share = share * lid_factor(0.5 * (zgrid[:, 1:] + zgrid[:, :-1]), lid_m)
+        cells = len(out.dimensions["nCells"])
+        for name in take:
+            incoming = np.asarray(second.variables[name][:], dtype=np.float64)
+            if not np.isfinite(incoming[..., weight[where] > 0.0, :]).all():
+                raise BlendRefusal(f"the inside init's {name} is not finite where it is blended in")
+            values = np.zeros((*incoming.shape[:-2], cells, incoming.shape[-1]), dtype=made[name].dtype)
+            mixed = share * np.where(share > 0.0, incoming, 0.0)
+            if name == "nr" and "qr" in first.variables:
+                rain = np.maximum(np.asarray(first.variables["qr"][:], dtype=np.float64)[..., where, :], 0.0)
+                mixed += np.where(share > 0.0, (1.0 - share) * rain * DROPS_PER_KG_OF_RAIN, 0.0)
+            values[..., where, :] = mixed
+            made[name][:] = values
+            record[name] = float(np.max(np.abs(values))) if values.size else 0.0
+    return record
+
+
+#: The seam's wind change is solved until this share of the false flow is left.
+SEAM_LEFT = 1e-3
+#: The wind change grows from nothing at the outer rim of the blend to its full size where the weight reaches this.
+SEAM_RIM = 0.1
+
+
+def _solve_flat(points: np.ndarray, a: np.ndarray, b: np.ndarray, k: np.ndarray, rhs: np.ndarray) -> np.ndarray:
+    """``x`` with ``sum over the edges of k (x_a - x_b) = rhs`` in every cell, to :data:`SEAM_LEFT` of ``rhs``, whose sum
+    over each connected part is zero.  Conjugate gradients behind a multigrid cycle on ever larger cubes of cells
+    (``points``, km), so the steps do not grow with the mesh."""
+    from scipy.sparse import coo_matrix, csr_matrix
+
+    n = len(rhs)
+    matrix = coo_matrix((np.concatenate([k, k, -k, -k]), (np.concatenate([a, b, a, b]), np.concatenate([a, b, b, a]))),
+                        shape=(n, n)).tocsr()
+
+    def damping(of) -> np.ndarray:      # none for a cell, or a cube holding a whole part, that no edge leaves
+        diagonal = of.diagonal()
+        return 0.6 / np.where(diagonal > 1e-9 * diagonal.max(), diagonal, np.inf)
+
+    levels, size = [], 2.0 * float(np.min(np.linalg.norm(points[a] - points[b], axis=1)))
+    while matrix.shape[0] > 400:
+        boxes = np.floor(points / size).astype(np.int64)
+        _, first, group = np.unique(boxes, axis=0, return_index=True, return_inverse=True)
+        size *= 2.0
+        if len(first) > 0.7 * len(points):
+            if size > 4.0e4:
+                break
+            continue
+        up = csr_matrix((np.ones(len(points)), (np.arange(len(points)), group.reshape(-1))),
+                        shape=(len(points), len(first)))
+        levels.append((matrix, damping(matrix), up))
+        matrix, points = (up.T @ matrix @ up).tocsr(), points[first]
+    bottom = np.linalg.pinv(matrix.toarray(), hermitian=True) if matrix.shape[0] <= 4000 else None
+    last = damping(matrix) if bottom is None else None
+
+    def cycle(depth: int, right: np.ndarray) -> np.ndarray:
+        if depth == len(levels):
+            return bottom @ right if bottom is not None else last * right
+        fine, damp, up = levels[depth]
+        x = damp * right
+        x += damp * (right - fine @ x)
+        for _ in range(2 if depth else 1):       # twice on the smaller ones: cubes of cells alone converge slowly
+            x += up @ cycle(depth + 1, up.T @ (right - fine @ x))
+        x += damp * (right - fine @ x)
+        return x + damp * (right - fine @ x)
+
+    fine = levels[0][0] if levels else matrix
+    x, residual, target = np.zeros(n), rhs.copy(), SEAM_LEFT * float(np.linalg.norm(rhs))
+    direction, before = None, 1.0
+    for _ in range(500):
+        if np.linalg.norm(residual) <= target:
+            break
+        step = cycle(0, residual)
+        now = float(residual @ step)
+        direction = step if direction is None else step + (now / before) * direction
+        pushed = fine @ direction
+        length = now / float(direction @ pushed)
+        x += length * direction
+        residual -= length * pushed
+        before = now
+    return x
+
+
+def still_the_seam(outside: Path, inside: Path, target: Path, *, cell_index: np.ndarray, edge_index: np.ndarray,
+                   weight: np.ndarray, cells_on_edge: np.ndarray, lid_m: Sequence[float] | None = None) -> dict[str, Any]:
+    """In place on ``target`` (the blend of the two): a small change of the wind where the blend has weight, so that
+    each column of the seam gains or loses air as the two halves' own columns do, in the blend's shares.
+
+    THE BREAKAGE (hrrr-gefs, 3 km over Oklahoma and Arkansas, 2026-12-23 06Z, run on the forecast's own dynamics): two
+    winds mixed with a weight that slopes blow air together, 18 hPa an hour over 100 km where either half has 6.  That
+    made a pressure wave of 1.3 hPa in the seam after 10 minutes and 1.0 hPa in the fine area after 15, 3.5 at most:
+    as large as what two members differ by, for half an hour.
+
+    The change is the slope of one flat field, so it adds no turning, the same at every height under the lid; no edge
+    of a cell without weight is touched.  Over the outermost strip (:data:`SEAM_RIM`) it is eased in.  THE BREAKAGE THAT
+    PREVENTS (the same start): the full slope up to the rim ended there in a step of up to 1.9 m/s from one cell to the
+    next, a ring of false turning of up to 2.6e-4 per second, where the start's own wind turns 1.0e-4 (square mean).
+    ``cell_index``/``edge_index``: the parent's element of each of the cut's."""
+    from netCDF4 import Dataset
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    a, b = cells_on_edge[:, 0], cells_on_edge[:, 1]
+    seam = (weight > 0.0) & (weight < 1.0)
+    inner = (a >= 0) & (b >= 0)
+    near = np.flatnonzero(inner & (seam[a] | seam[b]))              # every edge of a cell of the seam
+    free = np.flatnonzero(inner & (weight[a] > 0.0) & (weight[b] > 0.0))
+    if not near.size or not free.size:
+        return {"applied": False, "reason": "the blend has no seam"}
+    block = 200_000
+
+    def rows(dataset, name, wanted):
+        """The rows ``wanted`` (ascending) of a field, read block by block."""
+        variable = dataset.variables[name]
+        lead = (0,) if variable.dimensions[0] == "Time" else ()
+        parts = []
+        for start in range(0, variable.shape[len(lead)], block):
+            low, high = np.searchsorted(wanted, [start, start + block])
+            if high > low:
+                parts.append(np.asarray(variable[(*lead, slice(start, start + block))])[wanted[low:high] - start])
+        return np.concatenate(parts).astype(np.float64)
+
+    def air(dataset, wanted):
+        thick = np.diff(rows(dataset, "zgrid", wanted), axis=1)
+        return rows(dataset, "rho", wanted) * (1.0 + rows(dataset, "qv", wanted)) * thick
+
+    with NETCDF, Dataset(str(outside)) as first, Dataset(str(inside)) as second, Dataset(str(target), "r+") as out:
+        for dataset in (first, second, out):
+            dataset.set_auto_maskandscale(False)
+        missing = [name for name in ("zgrid", "rho", "qv", "u") if name not in second.variables] + [
+            name for name in ("zgrid", "rho", "qv", "u", "dvEdge", "dcEdge", "areaCell") if name not in first.variables]
+        if missing:
+            return {"applied": False, "reason": f"no {', '.join(sorted(set(missing)))} in the starts"}
+        dv, dc, area = (np.asarray(first.variables[name][:], dtype=np.float64) for name in ("dvEdge", "dcEdge", "areaCell"))
+        cells = np.unique(np.concatenate([a[near], b[near]]))
+        ia, ib = np.searchsorted(cells, a[near]), np.searchsorted(cells, b[near])
+        zgrid = rows(first, "zgrid", cells)
+        share = weight[cells][:, None] * lid_factor(0.5 * (zgrid[:, 1:] + zgrid[:, :-1]), lid_m)
+        cut_cell, cut_edge = np.full(len(weight), -1, dtype=np.int64), np.full(len(a), -1, dtype=np.int64)
+        cut_cell[cell_index], cut_edge[edge_index] = np.arange(len(cell_index)), np.arange(len(edge_index))
+
+        def gained(dataset, own_cells, own_edges):
+            """Air into each of ``cells`` through the edges ``near``, by level, kg/s; none where the file has no cell."""
+            has_cell, has_edge = own_cells >= 0, own_edges >= 0
+            mass, wind = np.zeros(share.shape), np.zeros((len(near), share.shape[1]))
+            order = np.argsort(own_cells[has_cell])
+            mass[np.flatnonzero(has_cell)[order]] = air(dataset, own_cells[has_cell][order])
+            order = np.argsort(own_edges[has_edge])
+            wind[np.flatnonzero(has_edge)[order]] = rows(dataset, "u", own_edges[has_edge][order])
+            flow = 0.5 * (mass[ia] + mass[ib]) * wind * dv[near][:, None]
+            spread = coo_matrix((np.concatenate([np.full(len(near), -1.0), np.ones(len(near))]),
+                                 (np.concatenate([ia, ib]), np.tile(np.arange(len(near)), 2))),
+                                shape=(len(cells), len(near))).tocsr()
+            return spread @ flow
+
+        false = np.zeros(len(weight))
+        false[cells] = (gained(out, cells, near) - share * gained(second, cut_cell[cells], cut_edge[near])
+                        - (1.0 - share) * gained(first, cells, near)).sum(axis=1)
+        false[~seam] = 0.0
+        # One field for the whole height: how much air the change moves at each edge.
+        column = np.zeros(len(weight))
+        for start in range(0, len(weight), block):
+            some = np.arange(start, min(start + block, len(weight)))
+            if (weight[some] > 0.0).any():
+                heights = np.asarray(first.variables["zgrid"][start:start + block], dtype=np.float64)
+                column[some] = (air(out, some) * lid_factor(0.5 * (heights[:, 1:] + heights[:, :-1]), lid_m)).sum(axis=1)
+        active = np.flatnonzero(weight > 0.0)
+        ja, jb = np.searchsorted(active, a[free]), np.searchsorted(active, b[free])
+        count, part = connected_components(coo_matrix((np.ones(len(free)), (ja, jb)), shape=(len(active),) * 2),
+                                           directed=False)
+        # Air is neither made nor lost by the change: what is left over in all is spread over the seam.
+        spare = (area * weight * (1.0 - weight))[active]
+        total = np.bincount(part, spare, count)
+        left = np.bincount(part, false[active], count) / np.where(total > 0.0, total, 1.0)
+        right = -(false[active] - spare * left[part])
+        if not np.any(right):
+            return {"applied": False, "reason": "the two halves blow alike in the seam"}
+        points = _coordinates(first, "Cell")[active]
+        points = points / np.linalg.norm(points, axis=1)[:, None] * EARTH_RADIUS_KM
+        eased = np.clip(weight / SEAM_RIM, 0.0, 1.0)
+        eased = np.maximum(0.5 * (eased[a[free]] + eased[b[free]]), 1e-6)
+        push = eased * 0.5 * (column[a[free]] + column[b[free]]) * dv[free] / dc[free]
+        x = _solve_flat(points, ja, jb, push, right)
+        change = np.zeros(len(a))
+        change[free] = eased * (x[jb] - x[ja]) / dc[free]
+        after = false[active] + (np.bincount(ja, push * (x[ja] - x[jb]), len(active))
+                                 + np.bincount(jb, push * (x[jb] - x[ja]), len(active)))
+        wind = out.variables["u"]
+        lead = (0,) if wind.dimensions[0] == "Time" else ()
+        for start in range(0, len(a), block):
+            some = np.arange(start, min(start + block, len(a)))
+            touched = change[some] != 0.0
+            if not touched.any():
+                continue
+            values = np.asarray(wind[(*lead, slice(start, start + block))])
+            one = some[touched]
+            factor = np.ones((1, 1))
+            if lid_m is not None:
+                ends = np.unique(np.concatenate([a[one], b[one]]))
+                heights = rows(first, "zgrid", ends)
+                factor = lid_factor(0.5 * (heights[:, 1:] + heights[:, :-1]), lid_m)
+                factor = 0.5 * (factor[np.searchsorted(ends, a[one])] + factor[np.searchsorted(ends, b[one])])
+            values[touched] = (values[touched].astype(np.float64) + change[one][:, None] * factor).astype(values.dtype)
+            wind[(*lead, slice(start, start + block))] = values
+
+    def rate(flow):         # hPa an hour, square mean over the seam
+        here = seam[active]
+        return round(float(np.sqrt(np.sum(flow[here] ** 2 / area[active][here]) / area[active][here].sum())
+                           * 9.80616 * 36.0), 3)
+
+    changed = change[free]
+    return {"applied": True, "added_hpa_per_hour": rate(false[active]), "left_hpa_per_hour": rate(after),
+            "wind_change_ms": {"largest": round(float(np.abs(changed).max()), 3),
+                               "seam_rms": round(float(np.sqrt(np.mean(change[near] ** 2))), 3),
+                               "full_weight_rms": round(float(np.sqrt(np.mean(
+                                   change[free[(weight[a[free]] >= 1.0) & (weight[b[free]] >= 1.0)]] ** 2)))
+                                   if ((weight[a[free]] >= 1.0) & (weight[b[free]] >= 1.0)).any() else 0.0, 3)}}
 
 
 def effective_row(table: Mapping[str, Any], row: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -1554,6 +1878,17 @@ def _blend_inits(outside: Path, inside: Path, out: Path, *, taper_km: float, par
                                  only_inside=only_inside, categorical=categorical,
                                  keep_outside=keep_outside, kept_outside=kept_outside, step=step)
     step("fields")
+    brought = cloud_only_inside(outside, inside, partial, only_inside, where=index["Cell"], weight=cell_w, lid_m=lid_m)
+    only_inside = [name for name in only_inside if name not in brought]
+    step("cloud_only_inside")
+    seam_wind = ({"applied": False, "reason": "the wind is not blended"} if "u" not in changed else still_the_seam(
+        outside, inside, partial, cell_index=index["Cell"], edge_index=index["Edge"], weight=cell_w,
+        cells_on_edge=cells_on_edge, lid_m=lid_m))
+    step("seam_wind")
+    one_half_ice = ice_from_one_half(outside, inside, partial, where=index["Cell"], weight=cell_w,
+                                     kept_outside=frozenset(keep_outside))
+    one_half_ice["thickness_cells"] = ice_thickness_from_one_half(
+        outside, inside, partial, where=index["Cell"], weight=cell_w, kept_outside=frozenset(keep_outside))
     if water_from == "inside":
         water = {"water_from": "inside"}
     else:
@@ -1576,8 +1911,13 @@ def _blend_inits(outside: Path, inside: Path, out: Path, *, taper_km: float, par
         "fields_blended": changed,
         "fields_switched_not_averaged": sorted(categorical),
         "fields_equal": sorted(unchanged),
+        # Cloud and precipitation the outside half has none of, blended against zero; every other field only the inside
+        # half holds is left out.
+        "cloud_only_inside": brought,
         "fields_only_inside": sorted(only_inside),
+        "seam_wind": seam_wind,
         "fields_kept_outside": sorted(kept_outside),
+        "ice_from_one_half": one_half_ice,
         "water": water,
         "seconds": round(time.perf_counter() - started, 3),
         "step_seconds": steps,
@@ -1728,7 +2068,8 @@ def blend_members(row: Mapping[str, Any], inside_row: Mapping[str, Any], outside
     by both halves would start the outside GFS as "member 3" (a row with no members) or fetch GEFS member 3 when the
     caller meant REFS m003; and a half that needs a member and was given none would fail after the other half's whole
     download.  With ``--outside-init`` the outside half is the caller's file, so its member is optional (named only for
-    the receipt).  ``--start-condensate companion`` needs an inside row whose intermediate declares a companion."""
+    the receipt).  ``--start-condensate companion`` needs an inside row whose intermediate declares a companion; unset, a
+    REFS inside half takes its companion's cloud and precipitation (packaged_intermediate.resolved_condensate)."""
 
     inside = getattr(arguments, "member", None)
     outside = getattr(arguments, "outside_member", None)
@@ -1752,8 +2093,8 @@ def blend_members(row: Mapping[str, Any], inside_row: Mapping[str, Any], outside
         if not (outside_row.get("generation") and control is not None):
             raise BlendRefusal(f"{row['id']}: the outside row {outside_row['id']} is an ensemble; pass "
                                f"--outside-member ({_declared_members(outside_row)})")
-    condensate = getattr(arguments, "start_condensate", None) or "source"
-    if condensate != "source":
+    condensate = getattr(arguments, "start_condensate", None) or "auto"
+    if condensate == "companion":
         from .packaged_intermediate import condensate_profile, handles
 
         intermediate = str((inside_row.get("intermediate") or {}).get("row", ""))
@@ -1774,7 +2115,7 @@ def inside_words(arguments: Any, *, prefetch: bool = False) -> list[str]:
     words: list[tuple[str, str]] = []
     if getattr(arguments, "member", None) is not None:
         words.append(("--member", str(int(arguments.member))))
-    if (getattr(arguments, "start_condensate", None) or "source") != "source":
+    if (getattr(arguments, "start_condensate", None) or "auto") != "auto":
         words.append(("--start-condensate", str(arguments.start_condensate)))
     if getattr(arguments, "source_cache", None) is not None:
         words.append(("--source-cache", str(Path(arguments.source_cache).expanduser().absolute())))
@@ -1933,7 +2274,7 @@ def physics_words(arguments: Any) -> list[str]:
 
 
 #: What the inside half's land may start from (--hrrr-surface, WOOF_HEX_HRRR_SURFACE): hrrr_surface_carry.door_carry.
-SURFACE_WORDS = ("carry", "table", "rrfs")
+from .hrrr_surface_carry import WORDS as SURFACE_WORDS  # noqa: E402
 
 
 def check_halves(arguments: Any, table: Mapping[str, Any], inside_row: Mapping[str, Any], outside_row: Mapping[str, Any],
@@ -1991,7 +2332,6 @@ def run_blend(arguments: argparse.Namespace, table: Mapping[str, Any], row: Mapp
     admit_cycle(inside_row, source_cycle)
     members = blend_members(row, inside_row, outside_row, arguments,
                             outside_given=getattr(arguments, "outside_init", None) is not None)
-    condensate = getattr(arguments, "start_condensate", None) or "source"
     valid = source_cycle.when + timedelta(hours=lead)
     given_outside = given_outside_init(getattr(arguments, "outside_init", None), valid)
     if given_outside is None:
@@ -2057,8 +2397,6 @@ def run_blend(arguments: argparse.Namespace, table: Mapping[str, Any], row: Mapp
     }
     if given_outside is not None:
         receipt["blend"]["outside_init_given"] = given_outside
-    if condensate != "source":
-        receipt["blend"]["start_condensate"] = condensate
     stages: dict[str, float] = dict(prior.get("stage_seconds") or {})
     if prior.get("blend", {}).get("prefetch"):
         receipt["blend"]["prefetch"] = prior["blend"]["prefetch"]
@@ -2304,6 +2642,17 @@ def _recover_fitted_cut(grid: Path, decoder_grid: Path, taken: Mapping[str, Any]
     return cut, wider, region_path, cut_grid
 
 
+def _two_metre(init: Path, document: Mapping[str, Any] | None, outside_init: Path, inside_met: Path, weights: Any) -> dict:
+    """The blend's own 2 m record; its receipt. The outside half's is of another 2 m temperature and another air. How far that
+    half moves comes from its first guess, by its provenance ``document``; a region's outside start has none beside it (its
+    first guess is a larger mesh's), and its own record says how far."""
+    from .start_two_metre import keep
+    met = ((document or {}).get("inputs") or {}).get("met")
+    met = met.get("path") if isinstance(met, dict) else met
+    met = met if met and Path(met).is_file() else None
+    return keep(init, met, inside=(inside_met, weights), outside=None if met else outside_init)
+
+
 def _build_inside_and_blend(arguments, row, block, inside_row, intermediate, source_cycle, lead, valid,
                             outside_init: Path, inside_dir: Path, init: Path, receipt, stages,
                             outside: OutsideHalf | None = None) -> dict[str, Any]:
@@ -2443,6 +2792,9 @@ def _build_inside_and_blend(arguments, row, block, inside_row, intermediate, sou
     stages["inside_template_after_intermediate"] = round(time.time() - t0, 3)
     t0 = time.time()
     intermediate_receipt = json.loads((met_dir / "intermediate-receipt.json").read_text(encoding="utf-8"))
+    if intermediate_receipt.get("condensate") in ("companion",) or intermediate_receipt.get("condensate_fallback"):
+        # What the start holds, not what was asked for: a companion that could not be used leaves a dry REFS half.
+        receipt["blend"]["start_condensate"] = intermediate_receipt["condensate"]
     stamp = valid.strftime("%Y-%m-%d_%H")
     mets = [Path(item["path"]) for item in intermediate_receipt["files"] if Path(item["path"]).name.endswith(stamp)]
     if len(mets) != 1:
@@ -2532,13 +2884,16 @@ def _build_inside_and_blend(arguments, row, block, inside_row, intermediate, sou
              f"weight, {100 * share['full_weight_area_fraction']:.1f} % at full weight, "
              f"{100 * share['zero_weight_area_fraction']:.1f} % {receipt['blend']['outside']} alone")
     np.save(inside_dir / "cell-weights.npy", cell_w.astype(np.float32))
-    if provenance.is_file():
-        document = json.loads(provenance.read_text(encoding="utf-8"))
-
+    document = json.loads(provenance.read_text(encoding="utf-8")) if provenance.is_file() else None
+    result["start_two_metre"] = _two_metre(init, document, outside_init, mets[0], cell_w)
+    if document is not None:
         document["blend"] = {"schema": BLEND_SCHEMA, "outside_init": document.get("output"),
                              "inside_init": inside_described.result(), "taper_km": float(block["taper_km"]),
                              "cells": weights["cells"]}
+        if (carried or {}).get("observed_snow"):
+            document["observed_snow"] = {**(document.get("observed_snow") or {}), "inside_half": carried["observed_snow"]}
         document["output"] = _described(init)
+        document["start_two_metre"] = result["start_two_metre"]
         init.with_name(init.name + ".provenance.json").write_text(
             json.dumps(document, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8", newline="\n")
     stages["blend"] = round(time.time() - t0, 3)

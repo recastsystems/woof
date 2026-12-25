@@ -211,11 +211,26 @@ def rank_lake_column_bounds(specs, lake_mask):
     return counts
 
 
+def cached_margin_bytes(estimate) -> int:
+    """The part of a forecast price the allocator can give back.
+
+    The pool margin covers blocks the pool keeps for reuse.  When a request
+    does not fit, CuPy frees every cached block and asks again, so a card
+    without room for the margin still runs.  A suite whose arrays the
+    itemization is measured short on (``FORECAST_ITEMIZATION_GAP_ROWS``) needs
+    its margin, and has none to give back.
+    """
+    from woof.core import preflight as pf
+    if estimate.headroom > pf.FORECAST_POOL_HEADROOM:
+        return 0
+    return max(0, int(estimate.alloc_estimate_bytes) - int(estimate.subtotal_bytes))
+
+
 def estimate_devices(exp, *, options=None, max_map_factor=1.0,
                      forcing_intervals=None, forcing_interval_seconds=3600.0,
                      vram_gib=None, profile=None, inventory=None,
                      geography=None, source=None, profiles=None, budgets=None,
-                     streaming_boundaries=False, lake_mask=None):
+                     streaming_boundaries=False, lake_mask=None, mynn_width=None):
     """Price rank resident envelopes, packed bands, template, and pinned host.
 
     The lazy rank APIs own halo and decomposition validation. No device is
@@ -225,7 +240,9 @@ def estimate_devices(exp, *, options=None, max_map_factor=1.0,
     A preparation head uses one reusable device interval while retaining
     the complete host series as its segments arrive.  ``lake_mask`` (see
     :func:`rank_lake_column_bounds`) prices each rank's sparse lake arrays
-    at its own lake columns instead of every column.
+    at its own lake columns instead of every column.  ``mynn_width`` prices
+    every rank's MYNN workspace at that many columns (:func:`fit_tree_mynn_width`)
+    instead of the narrowest.
     """
     from woof.core import preflight as pf
     from woof.core.streaming import ranked_halo, ranked_specs
@@ -270,7 +287,8 @@ def estimate_devices(exp, *, options=None, max_map_factor=1.0,
     first = ids[min(local)]
     cards = {ids[rank]: {"card": ids[rank], "ranks": [], "resident_bytes": 0,
                          "seam_bytes": 0, "template_bytes": 0,
-                         "frame_snapshot_bytes": 0, "context_and_stack_bytes": 0}
+                         "frame_snapshot_bytes": 0, "context_and_stack_bytes": 0,
+                         "pool_margin_bytes": 0, "step_transient_bytes": 0}
              for rank in sorted(local)}
     lake_counts = (None if lake_mask is None
                    or int(getattr(cfg, "sf_lake_physics", 0) or 0) != 1
@@ -329,7 +347,9 @@ def estimate_devices(exp, *, options=None, max_map_factor=1.0,
     host_physics = 0
     mynn_candidates = (mynn_rank_chunk_candidates(int(cfg.nz))
                        if int(cfg.bl_pbl_physics) == 5 else ())
-    initial_mynn_chunk = mynn_candidates[0] if mynn_candidates else None
+    initial_mynn_chunk = (max([mynn_candidates[0], *(width for width in mynn_candidates
+                                                     if mynn_width is not None and width <= mynn_width)])
+                          if mynn_candidates else None)
     for rank, (dev, spec) in enumerate(zip(ids, specs)):
         run = tile_config(cfg, spec.cnx, spec.cny)
         rank_runs.append(run)
@@ -348,6 +368,8 @@ def estimate_devices(exp, *, options=None, max_map_factor=1.0,
         if rank in local:
             cards[dev]["ranks"].append(rank)
             cards[dev]["resident_bytes"] += estimate.peak_envelope_bytes
+            cards[dev]["pool_margin_bytes"] += cached_margin_bytes(estimate)
+            cards[dev]["step_transient_bytes"] += int(estimate.transient_peak_bytes)
             cards[dev]["context_and_stack_bytes"] = max(
                 cards[dev]["context_and_stack_bytes"],
                 estimate.non_pool_device_bytes - estimate.column_workspace_bytes)
@@ -432,6 +454,12 @@ def estimate_devices(exp, *, options=None, max_map_factor=1.0,
                        ("resident_bytes", "seam_bytes", "template_bytes"))
         row["required_bytes"] = (max(required, loader) if row["card"] == first
                                  else required)
+        # What the card must hold: no frame copies, no widened workspace and
+        # no blocks the pool can give back.  Only this refuses a run.
+        row["minimum_bytes"] = required - row["pool_margin_bytes"]
+        if row["card"] == first:
+            row["minimum_bytes"] = max(
+                row["minimum_bytes"], loader - cached_margin_bytes(loader_estimate))
         budget = None if budgets is None else budgets.get(row["card"])
         if budget is not None and len(mynn_candidates) > 1:
             # Rank threads spend the same Python dispatch and validation
@@ -577,7 +605,7 @@ def tree_grid_as_root(dc):
 def estimate_devices_tree(exp, *, split_ids=None, forcing_intervals=None,
                           forcing_interval_seconds=3600.0, source=None,
                           vram_gib=None, profile=None, profiles=None,
-                          streaming_boundaries=False):
+                          streaming_boundaries=False, mynn_width=None):
     """Price a split TREE per card: the one pricing the door and the runner share.
 
     Each split grid is priced the way a split single domain is
@@ -606,6 +634,11 @@ def estimate_devices_tree(exp, *, split_ids=None, forcing_intervals=None,
                    "frame_snapshot_bytes": 0,
                    "grids": {}} for dev in ids}
     shared_floors = {dev: [] for dev in ids}
+    # Per card, each grid's (steady, step transient) minimum.  The grids of a
+    # tree step one after another, so one grid's step transients are gone when
+    # the next one's are made, and a birth's workspace is gone before its
+    # first step.
+    minimum = {dev: [] for dev in ids}
     host = {"host_store_bytes": 0, "host_staging_bytes": 0,
             "host_boundary_bytes": 0, "host_physics_bytes": 0}
     # Each grid is priced as a one-grid experiment, so the split it carries
@@ -614,6 +647,12 @@ def estimate_devices_tree(exp, *, split_ids=None, forcing_intervals=None,
     split_options = replace(options, domains=None)
     grids, halos = [], {}
     resident_floors, split_floors = [], {}
+    from woof.core.streamed_relocation import ranked_reconstruction_price
+    from woof.static.corridor import relocating_subtree_grid_ids
+    # A nest that moves is built again at each move, in an arena on the first
+    # card beside its slabs, and beside its outgoing host store.  Nests are
+    # rebuilt one after another, so the host holds one store twice.
+    moving, twice = set(relocating_subtree_grid_ids(exp)), 0
     for dc in exp.domains:
         gid = int(dc.grid_id)
         local = replace(exp, domains=(tree_grid_as_root(dc),),
@@ -623,7 +662,8 @@ def estimate_devices_tree(exp, *, split_ids=None, forcing_intervals=None,
                 local, forcing_intervals=forcing_intervals,
                 forcing_interval_seconds=forcing_interval_seconds,
                 source=source, vram_gib=vram_gib, profile=profile,
-                profiles=profiles, streaming_boundaries=streaming_boundaries)
+                profiles=profiles, streaming_boundaries=streaming_boundaries,
+                mynn_width=mynn_width)
             spawn_workspace = {}
             if getattr(dc, "spawn", None) is not None:
                 # SINT output, captured base geopotential and thermodynamic
@@ -634,17 +674,27 @@ def estimate_devices_tree(exp, *, split_ids=None, forcing_intervals=None,
                     size = 8 * 4 * (int(dc.run.nz) + 1) * (ny + 1) * (nx + 1)
                     card = rank["card"]
                     spawn_workspace[card] = max(spawn_workspace.get(card, 0), size)
+            arena = 0
+            if gid in moving:
+                arena = ranked_reconstruction_price(
+                    dc.run, max(rank["compute_shape"][0] * rank["compute_shape"][1]
+                                for rank in estimate["rank_shapes"]), float(exp.vertical.p_top))[1]
+                twice = max(twice, int(estimate["host_store_bytes"]))
             for row in estimate["cards"]:
                 extra = spawn_workspace.get(row["card"], 0)
+                kept = arena if row["card"] == first else 0
                 target = cards[row["card"]]
                 for key in ("resident_bytes", "seam_bytes", "template_bytes",
                             "frame_snapshot_bytes", "total_bytes"):
                     target[key] += int(row[key])
-                target["total_bytes"] += extra
-                target["template_bytes"] += extra
+                target["total_bytes"] += extra + kept
+                target["template_bytes"] += extra + kept
                 target["ranks"].extend(f"d{gid:02d}:{rank}" for rank in row["ranks"])
                 target["grids"][gid] = (target["grids"].get(gid, 0)
-                                        + int(row["total_bytes"]) + extra)
+                                        + int(row["total_bytes"]) + extra + kept)
+                transient = int(row["step_transient_bytes"])
+                minimum[row["card"]].append(
+                    (max(0, int(row["minimum_bytes"]) - transient) + kept, max(transient, extra)))
                 shared_floors[row["card"]].append(row["context_and_stack_bytes"])
                 split_floors.setdefault(gid, {})[row["card"]] = int(
                     row["context_and_stack_bytes"])
@@ -655,9 +705,12 @@ def estimate_devices_tree(exp, *, split_ids=None, forcing_intervals=None,
                           "grid": estimate["grid"],
                           "cards": [{"card": r["card"],
                                      "total_bytes": int(r["total_bytes"])
-                                     + spawn_workspace.get(r["card"], 0)}
+                                     + spawn_workspace.get(r["card"], 0)
+                                     + (arena if r["card"] == first else 0),
+                                     "minimum_bytes": sum(minimum[r["card"]][-1])}
                                     for r in estimate["cards"]],
                           **({"spawn_workspace_bytes": spawn_workspace} if spawn_workspace else {}),
+                          **({"move_arena_bytes": arena} if arena else {}),
                           "host_bytes": int(estimate["host_bytes"])})
         else:
             resident = pf.estimate_experiment(
@@ -672,12 +725,16 @@ def estimate_devices_tree(exp, *, split_ids=None, forcing_intervals=None,
             cards[first]["grids"][gid] = cards[first]["grids"].get(gid, 0) + size
             resident_floors.append(
                 resident.non_pool_device_bytes - resident.column_workspace_bytes)
+            resident_minimum = (
+                size - cached_margin_bytes(resident) - int(resident.transient_peak_bytes),
+                int(resident.transient_peak_bytes))
             if int(dc.run.sf_surface_physics) == 3:
                 from woof.core.ruc_memory import ruc_pinned_host_bytes
                 host["host_physics_bytes"] += ruc_pinned_host_bytes(
                     int(dc.run.nx) * int(dc.run.ny), pf.soil_layer_count(dc.run))
             grids.append({"grid_id": gid, "road": "resident", "card": first,
                           "total_bytes": size})
+    host["host_store_bytes"] += twice
     resident_dcs = tuple(dc for dc in exp.domains if int(dc.grid_id) not in split)
     if len(resident_dcs) > 1:
         # THE RESIDENT GRIDS ARE ONE TREE ON THE FIRST CARD (i05, 18 Dec 2026).
@@ -702,6 +759,11 @@ def estimate_devices_tree(exp, *, split_ids=None, forcing_intervals=None,
         cards[first]["resident_bytes"] -= sharing
         cards[first]["total_bytes"] -= sharing
         resident_floors = [together.non_pool_device_bytes - together.column_workspace_bytes]
+        resident_minimum = (
+            int(together.peak_envelope_bytes) - cached_margin_bytes(together)
+            - int(together.transient_peak_bytes), int(together.transient_peak_bytes))
+    if resident_dcs:
+        minimum[first].append(resident_minimum)
     shared_floors[first].extend(resident_floors)
     for dev, floors in shared_floors.items():
         # The primary CUDA context and its largest kernel-local backing
@@ -710,6 +772,9 @@ def estimate_devices_tree(exp, *, split_ids=None, forcing_intervals=None,
         credit = sum(floors) - max(floors, default=0)
         cards[dev]["shared_context_and_stack_credit_bytes"] = credit
         cards[dev]["total_bytes"] -= credit
+        cards[dev]["minimum_bytes"] = (
+            sum(steady for steady, _ in minimum[dev])
+            + max((transient for _, transient in minimum[dev]), default=0) - credit)
     # What of that floor a nest born mid-run finds on its card already: the
     # grids before it hold the context and backing, so the birth does not ask
     # for them again (birth_need_bytes).
@@ -748,6 +813,25 @@ def birth_need_bytes(row):
             for card in row["cards"]}
 
 
+def birth_minimum_bytes(row):
+    """``{card: bytes}`` below which a split nest cannot be born on a card."""
+    return {int(card["card"]): int(card.get("minimum_bytes", card["total_bytes"]))
+            - int(card.get("held_floor_bytes", 0)) for card in row["cards"]}
+
+
+def frame_snapshot_limits(options, short_cards):
+    """Per rank, the bytes its history-frame copy may take; ``None`` for the default.
+
+    The copy lets the next step start while a frame leaves the card.  A card
+    admitted below its full price has no room to give it: its ranks send
+    their frames straight from the live fields."""
+    if not short_cards:
+        return None
+    short = {int(card) for card in short_cards}
+    return tuple(0 if int(card) in short else FRAME_SNAPSHOT_LIMIT_BYTES
+                 for card in options.device_ids())
+
+
 def birth_repricer(exp, split_ids, grid_id, **pricing):
     """``options -> admission row`` of one split nest, priced as the run was admitted."""
     def price(options):
@@ -784,6 +868,10 @@ def fit_tree_cut(exp, estimate, budgets, **pricing):
         return {int(row["card"]): sum(int(size) for gid, size in row["grids"].items()
                                       if int(gid) in split) for row in priced["cards"]}
 
+    def runs(priced):
+        return all(int(row["minimum_bytes"]) <= int(budgets[int(row["card"])])
+                   for row in priced["cards"] if "minimum_bytes" in row)
+
     def at(cut):
         return estimate_devices_tree(replace(exp, devices=cut), split_ids=sorted(split),
                                      **pricing)
@@ -800,6 +888,8 @@ def fit_tree_cut(exp, estimate, budgets, **pricing):
     if fitted is options:
         return exp, estimate
     priced = at(fitted)
+    if runs(estimate) and not runs(priced):
+        return exp, estimate
     grids = ", ".join(f"d{gid:02d}" for gid in sorted(split))
     priced["fitted_cut"] = {
         "shares": list(fitted.shares),
@@ -812,6 +902,32 @@ def fit_tree_cut(exp, estimate, budgets, **pricing):
     return replace(exp, devices=fitted), priced
 
 
+def fit_tree_mynn_width(exp, split_ids, budgets, **pricing):
+    """The widest MYNN column block every split grid of a tree can walk in the cards' free memory, else None.
+
+    The single-domain door widens each rank's block the same way (:func:`estimate_devices` with ``budgets``).  A tree
+    took no width, so its slabs walked the narrowest: a 900 x 840 nest on two cards ran 47 blocks a step, each some 40
+    launches, and its cards waited for the host (measured: 395 ms a step split against 371 on one card).  The width
+    never changes a byte of output.
+    """
+    from woof.core.mynn_pbl_scratch import mynn_rank_chunk_candidates
+    runs = [dc.run for dc in exp.domains
+            if int(dc.grid_id) in split_ids and int(getattr(dc.run, "bl_pbl_physics", 0) or 0) == 5]
+    if not runs or budgets is None:
+        return None
+    widths = mynn_rank_chunk_candidates(int(runs[0].nz))
+    if len(widths) < 2:
+        return None
+    for width in (98304, 65536, 49152, 32768, 24576, 16384):
+        if width not in widths:
+            continue
+        priced = estimate_devices_tree(exp, split_ids=split_ids, mynn_width=width, **pricing)
+        if all(budgets.get(row["card"]) is not None and int(row["total_bytes"]) <= int(budgets[row["card"]])
+               for row in priced["cards"]):
+            return width
+    return None
+
+
 def devices_gate(estimate, *, budgets=None, host_budget=None):
     from woof.core import preflight as pf
     lines = []
@@ -820,7 +936,9 @@ def devices_gate(estimate, *, budgets=None, host_budget=None):
     refused = False
     for row in estimate["cards"]:
         budget = None if budgets is None else budgets.get(row["card"])
-        over = budget is not None and row["total_bytes"] > budget
+        minimum = int(row.get("minimum_bytes", row["total_bytes"]))
+        over = budget is not None and minimum > budget
+        short = budget is not None and not over and row["total_bytes"] > budget
         refused |= over
         verdict = "UNMEASURED" if budget is None else "REFUSED" if over else "ADMITTED"
         # Machine-readable admission per card for `woof check --json`: the
@@ -846,8 +964,11 @@ def devices_gate(estimate, *, budgets=None, host_budget=None):
                              ("template_bytes", "template"),
                              ("frame_snapshot_bytes", "frame snapshots"))])
                 term = max(terms, key=lambda item: item[1])[0]
-            binding = (f"; over by {(row['total_bytes'] - budget)/GIB:.2f} GiB"
-                       f" (largest term: {term})")
+            binding = (f"; needs at least {minimum/GIB:.2f} GiB, over by "
+                       f"{(minimum - budget)/GIB:.2f} GiB (largest term: {term})")
+        elif short:
+            binding = (f"; runs from {minimum/GIB:.2f} GiB, and what the allocator "
+                       "keeps for reuse above that is given back when the card fills")
         if "grids" in row:
             # A split tree: show each grid and the shared allocation credit.
             terms = " + ".join(f"d{gid:02d} {size/GIB:.2f} GiB"

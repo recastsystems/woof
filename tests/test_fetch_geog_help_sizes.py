@@ -19,8 +19,8 @@ import pytest
 
 from woof import geog_assets
 from woof.geog_assets import (
-    GEOG_CONSUMER_WRF, MANDATORY_BUNDLE_BYTES, archive_for, parse_datasets,
-    size_phrase,
+    GEOG_CONSUMER_WRF, MANDATORY_BUNDLE_BYTES, archive_for, parse_children, parse_datasets,
+    part_sizes, size_phrase,
 )
 
 REPO = Path(__file__).resolve().parents[1]
@@ -78,18 +78,17 @@ def test_help_states_the_wrf_selection_size_the_fetch_stages():
     datasets_help = next(a.help for a in parser._actions
                          if "--datasets" in a.option_strings)
     wrf = parse_datasets(GEOG_CONSUMER_WRF)
-    assert size_phrase(wrf) in datasets_help
-    assert f"only those {len(wrf)} ({size_phrase(wrf)})" in datasets_help
+    # What `--datasets wrf` stages: of soilgrids, the two folders the WRF door reads.
+    staged = size_phrase(wrf, consumers=(GEOG_CONSUMER_WRF,))
+    assert f"only those {len(wrf)} ({staged})" in datasets_help
     defaults = parse_datasets("default")
     left_out = tuple(n for n in defaults if n not in wrf)
     assert size_phrase(left_out) in datasets_help
-    # The phrase's numbers are the table's sums over the same rows.
-    compressed, unpacked = (float(x) for x in
-                            re.findall(r"~([\d.]+) GB", size_phrase(wrf)))
-    assert compressed == round(sum(archive_for(n).archive_bytes
-                                   for n in wrf) / 1e9, 1)
-    assert unpacked == round(sum(archive_for(n).extracted_bytes
-                                 for n in wrf) / 1e9)
+    # The phrase's numbers are the table's sums over the same rows and folders.
+    compressed, unpacked = (float(x) for x in re.findall(r"~([\d.]+) GB", staged))
+    children = parse_children(GEOG_CONSUMER_WRF)
+    assert compressed == round(sum(part_sizes(n, children.get(n))[0] for n in wrf) / 1e9, 1)
+    assert unpacked == round(sum(part_sizes(n, children.get(n))[1] for n in wrf) / 1e9)
 
 
 def test_help_summary_states_the_default_size_from_the_table():
@@ -127,14 +126,14 @@ def test_wrf_table_total_is_the_staged_tree_within_tolerance():
         WRF_STAGED_TOLERANCE * MEASURED_WRF_STAGED_BYTES, total
 
 
-def _figures(datasets) -> tuple[str, str]:
-    compressed, unpacked = re.findall(r"~([\d.]+) GB", size_phrase(datasets))
+def _figures(datasets, **consumers) -> tuple[str, str]:
+    compressed, unpacked = re.findall(r"~([\d.]+) GB", size_phrase(datasets, **consumers))
     return compressed, unpacked
 
 
 def _doc_phrases():
     d_c, d_u = _figures(parse_datasets("default"))
-    w_c, w_u = _figures(parse_datasets(GEOG_CONSUMER_WRF))
+    w_c, w_u = _figures(parse_datasets(GEOG_CONSUMER_WRF), consumers=(GEOG_CONSUMER_WRF,))
     wrf = parse_datasets(GEOG_CONSUMER_WRF)
     left = tuple(n for n in parse_datasets("default") if n not in wrf)
     _, l_u = _figures(left)
@@ -142,7 +141,7 @@ def _doc_phrases():
         ("docs/public/FIRST-LIGHT.md",
          f"(~{d_c} GB one-time download, ~{d_u} GB unpacked;", 1),
         ("docs/public/FIRST-LIGHT.md",
-         f"WPS_GEOG static tree: ~{d_c} GB down, ~{d_u} GB unpacked", 2),
+         f"the whole world: ~{d_c} GB down, ~{d_u} GB unpacked", 2),
         ("docs/public/WITHOUT-A-GPU.md",
          f"woof fetch-geog # ~{d_c} GB down, ~{d_u} GB unpacked", 1),
         ("docs/public/DOWNSCALE.md",
@@ -184,7 +183,8 @@ def test_list_total_carries_the_help_figures_in_gb(tmp_path, capsys):
     assert main(["fetch-geog", "--datasets", GEOG_CONSUMER_WRF, "--list",
                  "--root", str(tmp_path)]) == 0
     out = capsys.readouterr().out
-    archive = sum(archive_for(n).archive_bytes for n in wrf)
-    extracted = sum(archive_for(n).extracted_bytes for n in wrf)
+    children = parse_children(GEOG_CONSUMER_WRF)
+    archive = sum(part_sizes(n, children.get(n))[0] for n in wrf)
+    extracted = sum(part_sizes(n, children.get(n))[1] for n in wrf)
     assert (f"total {archive / 1024 ** 3:.2f} GiB download ({archive / 1e9:.2f} GB), "
             f"~{extracted / 1024 ** 3:.1f} GiB unpacked ({extracted / 1e9:.1f} GB)") in out

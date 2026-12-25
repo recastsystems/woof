@@ -43,6 +43,9 @@ def compute(state, cfg, km, kh, specs, *, time_t, physics_tendencies=None):
         if a[name] is None:
             # module_physics_init.F cold-starts friction velocity at 1.e-4.
             work(name, (ny, nx)).fill(1.0e-4 if name == "ust" else 0)
+    if "hfx" in fields:
+        from woof.core import pbl_budget
+        a["hfx"] = pbl_budget.mixing_heat_flux(state, cfg, fields)
     # USTM is WRF's surface friction velocity at the diffusion boundary.
     a["ustm"] = fields.get("ustm", a["ust"])
     a["hpbl"] = fields.get("pblh")
@@ -111,6 +114,9 @@ def compute(state, cfg, km, kh, specs, *, time_t, physics_tendencies=None):
          + maps + ["hpbl", "dlk", "kmh", "khh", "kmv", "khv", "xkmv_meso", f(cfg.dx), f(cfg.dy),
                    f(cfg.c_s), f(cfg.c_k), f(1 / 3), f(d._tke_seed(cfg)),
                    integer(nx + 1), integer(ny), integer(nx), integer(ny + 1)], cells=True)
+    if cfg.damp_opt == 1:
+        # calculate_km_kh: cal_dampkm after tke_km, before the boundary rows.
+        d.launch_wrf_cal_dampkm(state, cfg, km, kh, a["kmv"], a["khv"], time_t=time_t)
     if bx or by:
         # xkmv_meso has the same unwritten, cold-zero active ring as Km.
         # Its implicit momentum stencil reads that ring at i-1 / j-1.

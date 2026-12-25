@@ -18,6 +18,9 @@ use rayon::prelude::*;
 use crate::error::{MpasError, MpasResult};
 use crate::staticfile::coordframe::CoordinateRepresentation;
 use crate::static_geog::{GeogDataset, SourceGeometry, SourceKind, TileRef};
+use crate::static_mean::{
+    fill_soil_columns_without_a_sample, flush_i32, flush_i64, plane_raw_at, CellSums, MeanPolicy,
+};
 use crate::static_memory::{
     checked_len, checked_vec, checked_vec_filled, checked_vec_with, plan_tile_parallelism,
     BufferLedger, MemoryReceipt, TileParallelPlan,
@@ -141,6 +144,14 @@ pub struct StaticBuildConfig {
     pub supersample: usize,
     pub supersample_landuse: usize,
     pub supersample_30s: usize,
+    /// Lay the sub-pixels of a factor above 1 where the fork's own
+    /// init_atmosphere lays them, for a file compared with a native one built
+    /// at the same factor. Off, every cut field is centred on its source pixel
+    /// ([`crate::static_native::tile_latlon_centred`]), MODIS albedo and snow
+    /// albedo included: their factor is 3 on every mesh, and the fork's places
+    /// put them 1.85 km south-east ([`crate::static_builder::albedo_place`]).
+    #[serde(default)]
+    pub native_subpixels: bool,
     pub host_memory_limit_bytes: Option<u64>,
     /// Tiles to process concurrently.  `None` takes the host CPU count,
     /// which the host-memory budget then bounds.  A build is deterministic
@@ -1721,9 +1732,16 @@ struct GeogContext<'a> {
     workers: usize,
     pool: Option<&'a rayon::ThreadPool>,
     cache: &'a TileMapCache,
+    native_subpixels: bool,
 }
 
 impl GeogContext<'_> {
+    /// Open a dataset whose tiles are mapped, with its sub-pixels where this
+    /// build lays them (see [`StaticBuildConfig::native_subpixels`]).
+    fn open(&self, path: &Path) -> MpasResult<GeogDataset> {
+        Ok(GeogDataset::open(path)?.native_reading(self.native_subpixels))
+    }
+
     /// The destination map for one tile, from the cache when it is there.
     /// RRFSx/MPAS-Model src/core_init_atmosphere/mpas_init_atm_static.F:110-1422 at 1d6e370e (whole module driver boundary).
     fn tile_map(&self, ds: &GeogDataset, tile: &TileRef, factor: usize) -> MpasResult<Vec<i32>> {
@@ -1799,38 +1817,6 @@ fn map_reaches_no_cell(map: &[i32]) -> bool {
     map.iter().all(|&cell| cell < 0)
 }
 
-/// Add a run of equal-cell contributions with one atomic operation.
-///
-/// Consecutive source pixels overwhelmingly land in the same destination
-/// cell, so folding the run before touching the shared accumulator is what
-/// keeps the parallel loop from being a queue at a handful of cache lines.
-/// The fold is integer addition, which is what makes it free of consequences.
-#[inline]
-// MPAS: mpas_init_atm_static.F:1511,1537. I8KIND integer accumulation.
-/// RRFSx/MPAS-Model src/core_init_atmosphere/mpas_init_atm_static.F:110-1422 at 1d6e370e (whole module driver boundary).
-fn flush_i64(target: &[AtomicI64], index: usize, acc: i64) {
-    if acc != 0 {
-        target[index].fetch_add(acc, Ordering::Relaxed);
-    }
-}
-
-#[inline]
-// MPAS: mpas_init_atm_static.F:140,1512,1538,1772. Default INTEGER counts.
-/// RRFSx/MPAS-Model src/core_init_atmosphere/mpas_init_atm_static.F:110-1422 at 1d6e370e (whole module driver boundary).
-fn flush_i32(target: &[AtomicI32], index: usize, acc: i32) {
-    if acc != 0 {
-        target[index].fetch_add(acc, Ordering::Relaxed);
-    }
-}
-
-#[inline]
-/// RRFSx/MPAS-Model src/core_init_atmosphere/mpas_init_atm_static.F:110-1422 at 1d6e370e (whole module driver boundary).
-fn plane_raw_at(ds: &GeogDataset, plane: &[i64], i: usize, j: usize) -> i64 {
-    let b = ds.index.tile_bdr as usize;
-    let nx = ds.index.full_tile_nx();
-    plane[(j + b) * nx + (i + b)]
-}
-
 enum CategoricalField {
     LandUse,
     Soil,
@@ -1847,7 +1833,7 @@ fn categorical_fractions(
     field: CategoricalField,
 ) -> MpasResult<(Vec<i32>, Vec<f32>, i64, i64, GeogDataset)> {
     let mesh = ctx.mesh;
-    let ds = GeogDataset::open(path)?;
+    let ds = ctx.open(path)?;
     if ds.index.kind != SourceKind::Categorical || ds.index.nz() != 1 {
         return Err(MpasError::Refusal(format!(
             "{} must be a one-plane categorical WPS_GEOG dataset",
@@ -1911,15 +1897,17 @@ fn categorical_fractions(
         Ok(())
     })?;
 
-    if matches!(field, CategoricalField::LandUse) {
+    let land_use = matches!(field, CategoricalField::LandUse);
+    if land_use || !ctx.native_subpixels {
         let has_no_votes = |c: usize| {
             counts[c * ncat..(c + 1) * ncat]
                 .iter()
                 .all(|count| count.load(Ordering::Relaxed) == 0)
         };
         let empty: Vec<_> = (0..mesh.n_cells).filter(|&c| has_no_votes(c)).collect();
-        // A mesh finer than the land-use raster can have cells that received
-        // no votes. Seed their histograms with one vote from the nearest pixel.
+        // A mesh finer than the raster can have cells that received no votes.
+        // Seed their histograms with one vote from the nearest pixel. Without it
+        // the soil fractions were 0/0; native's form keeps that word for them.
         for (k, hits) in ds.centre_pixels(&mesh.lat_cell, &mesh.lon_cell, &empty) {
             let plane = ds.read_plane(&ds.tiles[k], 0)?;
             for (c, i, j) in hits {
@@ -1929,7 +1917,7 @@ fn categorical_fractions(
                 }
             }
         }
-        if let Some(&c) = empty.iter().find(|&&c| has_no_votes(c)) {
+        if let Some(&c) = empty.iter().find(|&&c| land_use && has_no_votes(c)) {
             return Err(MpasError::Refusal(format!(
                 "{}: cell {} has no land-use votes and no valid nearest raster pixel",
                 path.display(),
@@ -1976,10 +1964,6 @@ fn categorical(
 /// RRFSx/MPAS-Model src/core_init_atmosphere/mpas_init_atm_static.F:110-1422 at 1d6e370e (whole module driver boundary).
 fn take_spread_rounds() -> usize { 0 }
 
-/// MPAS: mpas_init_atm_static.F:1668-1676,736-879,972-1113,488-640.
-#[derive(Clone, Copy)]
-enum MeanPolicy { Terrain, Green, Albedo, Snow, Lai }
-
 /// Integer accumulation followed by the RKIND assignment in each native driver.
 /// MPAS: mpas_init_atm_static.F:1721-1783,736-879,972-1113,488-640.
 /// RRFSx/MPAS-Model src/core_init_atmosphere/mpas_init_atm_static.F:110-1422 at 1d6e370e (whole module driver boundary).
@@ -1988,85 +1972,22 @@ fn continuous_mean(
     landmask: Option<&[i32]>, policy: MeanPolicy,
 ) -> MpasResult<(Vec<f32>, GeogDataset)> {
     let mesh = ctx.mesh;
-    let ds = GeogDataset::open(path)?;
+    let ds = ctx.open(path)?;
     if ds.index.kind != SourceKind::Continuous {
         return Err(MpasError::Refusal(format!("{} must be continuous", path.display())));
     }
     let nz = ds.index.nz();
     let slots = checked_len(mesh.n_cells, nz, "continuous", "plane accumulator")?;
-    let sums = checked_vec_with(slots, "continuous", "plane accumulator", || AtomicI64::new(0))?;
-    // MPAS: mpas_init_atm_static.F:140,566,587,816,835,1050,1068,1512.
-    let count = checked_vec_with(slots, "continuous", "sample counts", || AtomicI32::new(0))?;
-    ctx.for_each_tile(&ds.tiles, |tile| {
-        let map = ctx.tile_map(&ds, tile, factor)?;
-        if map_reaches_no_cell(&map) { return Ok(()); }
-        let sub = factor * factor;
-        for z in 0..nz {
-            let plane = ds.read_plane(tile, z)?;
-            let mut run_slot = usize::MAX;
-            let mut acc = 0i64;
-            let mut n = 0i32;
-            for j in 0..ds.index.tile_y as usize {
-                for i in 0..ds.index.tile_x as usize {
-                    let mut raw = plane_raw_at(&ds, &plane, i, j);
-                    // MPAS: mpas_init_atm_static.F:564,585 converts snow's
-                    // missing value to I8KIND; monthly fields compare RKIND
-                    // directly at 809,828,1043,1061.
-                    let missing = match policy {
-                        MeanPolicy::Green | MeanPolicy::Albedo | MeanPolicy::Lai => ds.index.missing_value_rkind == Some(raw as f32),
-                        _ => ds.index.missing_value == Some(raw),
-                    };
-                    if missing {
-                        match policy {
-                            MeanPolicy::Snow => continue,
-                            MeanPolicy::Green | MeanPolicy::Lai => raw = 0,
-                            MeanPolicy::Albedo => raw = 8,
-                            MeanPolicy::Terrain => {},
-                        }
-                    }
-                    let pixel = j * ds.index.tile_x as usize + i;
-                    for q in 0..sub {
-                        let c = map[pixel * sub + q];
-                        if c < 0 || landmask.map_or(false, |m| if matches!(policy,MeanPolicy::Lai) {m[c as usize]!=1} else {m[c as usize]==0}) { continue; }
-                        let slot = c as usize * nz + z;
-                        if slot != run_slot {
-                            if run_slot != usize::MAX {
-                                flush_i64(&sums, run_slot, acc);
-                                flush_i32(&count, run_slot, n);
-                            }
-                            run_slot = slot; acc = 0; n = 0;
-                        }
-                        acc = acc.wrapping_add(raw); n = n.wrapping_add(1);
-                    }
-                }
-            }
-            if run_slot != usize::MAX {
-                flush_i64(&sums, run_slot, acc);
-                flush_i32(&count, run_slot, n);
-            }
-        }
-        Ok(())
-    })?;
-    let mut out = checked_vec::<f32>(slots, "continuous", "destination field")?;
-    for c in 0..mesh.n_cells {
-        if landmask.map_or(false, |m| if matches!(policy,MeanPolicy::Lai) {m[c]!=1} else {m[c]==0}) {
-            // MPAS: mpas_init_atm_static.F:1104-1110: no accumulated
-            // albedo samples (including water) use unscaled fillVal=8.
-            if matches!(policy,MeanPolicy::Albedo) {out[c*nz..(c+1)*nz].fill(8.0);}
-            continue;
-        }
-        for z in 0..nz {
-            let slot = c * nz + z;
-            let n = count[slot].load(Ordering::Relaxed);
-            let sum = sums[slot].load(Ordering::Relaxed);
-            out[slot] = if n == 0 && !matches!(policy, MeanPolicy::Terrain) {
-                if matches!(policy, MeanPolicy::Albedo) { 8.0 } else { 0.0 }
-            } else {
-                let scale = if matches!(policy, MeanPolicy::Green) { 1.0 } else { ds.index.scale_factor as f32 };
-                crate::static_native::scaled_mean(sum, n, scale)
-            };
-        }
-    }
+    let field = CellSums {
+        ds: &ds, policy, landmask, native: ctx.native_subpixels,
+        sums: checked_vec_with(slots, "continuous", "plane accumulator", || AtomicI64::new(0))?,
+        // MPAS: mpas_init_atm_static.F:140,566,587,816,835,1050,1068,1512.
+        count: checked_vec_with(slots, "continuous", "sample counts", || AtomicI32::new(0))?,
+    };
+    ctx.for_each_tile(&ds.tiles, |tile| field.add_tile(tile, &ctx.tile_map(&ds, tile, factor)?, factor))?;
+    // Native's form keeps native's word in a cell without a sample.
+    if !ctx.native_subpixels { field.fill_cells_without_a_sample(&mesh.lat_cell, &mesh.lon_cell)?; }
+    let out = field.means()?;
     Ok((out, ds))
 }
 
@@ -2079,7 +2000,7 @@ fn soilcomp(
     landmask: &[i32],
 ) -> MpasResult<(Vec<f32>, GeogDataset)> {
     let mesh = ctx.mesh;
-    let ds = GeogDataset::open(path)?;
+    let ds = ctx.open(path)?;
     let nz = ds.index.nz();
     if nz == 0 {
         return Err(MpasError::Refusal(format!("{} has no soil components", path.display())));
@@ -2146,6 +2067,9 @@ fn soilcomp(
         Ok(())
     })?;
 
+    if !ctx.native_subpixels {
+        fill_soil_columns_without_a_sample(&ds, &mesh.lat_cell, &mesh.lon_cell, landmask, &sums, &count)?;
+    }
     let sums: Vec<i64> = sums.iter().map(|v| v.load(Ordering::Relaxed)).collect();
     let count: Vec<i32> = count.iter().map(|v| v.load(Ordering::Relaxed)).collect();
     let mut out = checked_vec::<f32>(slots, "soilcomp", "destination field")?;
@@ -2878,6 +2802,12 @@ fn write_static(
     // The coordinate frame is DECLARED, never inferred.  See
     // `staticfile::coordframe` for what an inferred one breaks.
     gattrs.extend(cfg.coordinates.declaration_attributes(mesh.sphere_radius));
+    if !cfg.native_subpixels && cfg.supersample.max(cfg.supersample_landuse).max(cfg.supersample_30s) > 1 {
+        gattrs.push(NcAttr::text(crate::static_builder::SUBPIXELS_ATTR, crate::static_builder::SUBPIXELS_CENTRED));
+    }
+    if !cfg.native_subpixels && !cfg.stages.vegetation_ncep {
+        gattrs.push(NcAttr::text(crate::static_builder::BLANKS_ATTR, crate::static_builder::BLANKS_LEFT_OUT));
+    }
 
     let mut w = NcClassicWriter::create(
         &cfg.out_path,
@@ -3244,6 +3174,7 @@ pub fn build_static_reporting(
         workers: plan.workers,
         pool: pool.as_ref(),
         cache: &cache,
+        native_subpixels: cfg.native_subpixels,
     };
 
     memory.event("operators", None, "before operator construction", None, None, None, vec![]);
@@ -3796,6 +3727,7 @@ pub fn build_terrain_reporting(
     let ctx = GeogContext {
         mesh: &mesh, tree: &tree, max_d2: mesh.max_search_distance2(),
         workers: plan.workers, pool: pool.as_ref(), cache: &cache,
+        native_subpixels: cfg.native_subpixels,
     };
     let started = Instant::now();
     take_spread_rounds();

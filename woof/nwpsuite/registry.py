@@ -5,6 +5,8 @@ import json
 import math
 from pathlib import Path
 
+from woof import own_folders
+
 DATA = Path(__file__).resolve().parents[1] / "data" / "nwpsuite"
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -27,8 +29,9 @@ class Registries:
 
     def require(self, registry, name, context):
         if registry == 'recipes':
-            target = ROOT / 'configs' / 'recipes' / (name + '.toml')
-            if target.parent == ROOT / 'configs' / 'recipes' and target.is_file():
+            recipes = own_folders.path('configs/recipes')
+            target = recipes / (name + '.toml')
+            if target.parent == recipes and target.is_file():
                 return
         if registry == "sources":
             from woof.source_adapters import get_source_adapter

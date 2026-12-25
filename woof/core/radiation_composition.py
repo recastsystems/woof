@@ -390,6 +390,8 @@ def make_radiation(cfg, start_time, latitude_deg, longitude_deg, *,
                 smoke_options["transported_smoke"] = transported
             return RRTMGLegacyRadiation(*args, p_top=p_top, o3input=cfg.o3input,
                 ghg_input=int(getattr(cfg, "ghg_input", 0)),
+                cldovrlp=int(getattr(cfg, "cldovrlp", 2)),
+                idcor=int(getattr(cfg, "idcor", 0)),
                 ozone_parent=ozone_parent, ozone_routing=ozone_routing,
                 longwave=longwave, shortwave=shortwave,
                 aer_opt=int(getattr(cfg, "aer_opt", 0)) if shortwave else 0,
@@ -517,7 +519,7 @@ class ColumnTableRadiation:
         if cup_active:
             from woof.core.kfcup_radiation import merge_kfcup_clouds
             moist['qc'],cf=merge_kfcup_clouds(moist['qc'].copy(),cf,flags,fields,cfg,level_major=True)
-        from woof.core.mynn_radiation import merge_mynn_bl_clouds, mynn_bl_cloud_active, wrf_itimestep, phase_elapsed
+        from woof.core.mynn_radiation import merge_mynn_bl_clouds, mynn_bl_cloud_active, resolved_cloud_kept, wrf_itimestep, phase_elapsed
         active_bl=(int(cfg.icloud)!=3 and mynn_bl_cloud_active(
             getattr(cfg,'bl_pbl_physics',0),getattr(cfg,'icloud_bl',0)))
         if active_bl:
@@ -530,7 +532,7 @@ class ColumnTableRadiation:
             icloud_bl=0 if int(cfg.icloud)==3 else getattr(cfg,'icloud_bl',0),
             itimestep=wrf_itimestep(phase_elapsed(state),cfg.dt) if active_bl else 1,
             bl_mynn_version=getattr(cfg,'bl_mynn_version','wrf_461'),
-            temperature=t if active_bl else None)
+            temperature=t if active_bl else None, keep_resolved=resolved_cloud_kept(cfg))
         from woof.core.column_cumulus import merge_column_cumulus_clouds
         moist['qc'],moist['qi'],cf=merge_column_cumulus_clouds(
             moist['qc'],moist['qi'],cf,fields=fields,cfg=cfg,columns=grid)
@@ -542,7 +544,14 @@ class ColumnTableRadiation:
         julian,xtime,gmt=calendar_scalars(self.start_time,state.elapsed_seconds,generation=getattr(cfg,'solar_generation','wrf_480'))
         declin,solcon=radconst(julian)
         minutes=np.float32(cfg.radt if cfg.radt>0 else cfg.radt_minutes)
-        cosine=cp.asarray(calc_coszen(julian,xtime+minutes*np.float32(.5),gmt,
+        if getattr(cfg,'solar_generation','wrf_480')=='almanac':
+            from datetime import timedelta
+            from woof.core.solar import solar_geometry_device
+            pair,cosine,_=solar_geometry_device(julian,xtime+minutes*np.float32(.5),gmt,
+                cp.asarray(self.latitude_deg).reshape(-1),cp.asarray(self.longitude_deg).reshape(-1),generation='almanac',
+                year=(self.start_time+timedelta(seconds=float(state.elapsed_seconds))).year)
+            solcon=np.float32(cp.asnumpy(pair)[1])
+        else:cosine=cp.asarray(calc_coszen(julian,xtime+minutes*np.float32(.5),gmt,
             cp.asnumpy(self.latitude_deg).reshape(-1),cp.asnumpy(self.longitude_deg).reshape(-1),declin))
         defs=(('GDD_MAX_LEVELS',nz),)
         kernel=lambda name:get_kernel_int_defines('goddard',name,defs)

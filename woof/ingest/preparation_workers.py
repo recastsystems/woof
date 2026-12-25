@@ -5,10 +5,13 @@ and the smallest CPU cgroup quota remain hard limits.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
+import time
 
 THREAD_DEFAULTS = (
     "RAYON_NUM_THREADS", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
@@ -340,3 +343,70 @@ def configure_preparation_workers(requested):
                f"affinity={receipt['affinity_cpus']}, cgroup={receipt['cgroup_cpus'] or 'unlimited'}; "
                "Rust kernels use explicit worker widths")
     return receipt
+
+
+#: ``N:DIR``: the companion valid times (a REFS member's whole-CONUS RRFS, about 12 GB each) that may be composed at
+#: once by every preparation that sees this variable, and the folder their turns are kept in.
+COMPANION_TURNS_ENV = "WOOF_COMPANION_TURNS"
+#: The mapped engine's shared companion decodes (tools/rw_wps mapped-engine bank.rs).
+COMPANION_BANK_ENV = "GPUWM_COMPANION_BANK"
+COMPANION_BANK_READERS_ENV = "GPUWM_COMPANION_BANK_READERS"
+
+
+class CompanionTurns:
+    """Share the host's room for companion valid times among an ensemble's preparations (:func:`companion_turn`).
+
+    Breakage it prevents: each member sized its own to the whole headroom, so members were prepared one after another
+    or, side by side, had their engines killed for memory (exit -9, five REFS members, 17 Dec 2026).
+
+    ``sharing`` members lay the same companion run over their columns.  Two or more get one folder to keep its decodes
+    in (the engine's ``bank``): the first member to need a valid time unpacks it, cut to the domain, and the others read
+    that, each entry going after its last reader.  Breakage it prevents: every member unpacked the same whole-US records
+    again, 248 of them for one valid time."""
+
+    def __init__(self, count, folder, *, sharing=1):
+        self.count, self.bank = int(count), None
+        settings = {COMPANION_TURNS_ENV: f"{self.count}:{folder}"}
+        if sharing > 1:
+            self.bank = Path(folder) / "companion-decodes"
+            self.bank.mkdir(parents=True, exist_ok=True)
+            settings.update({COMPANION_BANK_ENV: str(self.bank.resolve()),
+                             COMPANION_BANK_READERS_ENV: str(int(sharing))})
+        self.before = {name: os.environ.get(name) for name in settings}
+        os.environ.update(settings)
+
+    def close(self):
+        for name, value in self.before.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        if self.bank is not None:
+            shutil.rmtree(self.bank, ignore_errors=True)
+
+
+@contextmanager
+def companion_turn(composes_companion, *, poll_seconds=0.2):
+    """Hold one of the ensemble's turns while one valid time is composed; nothing to wait for outside an ensemble.
+
+    A turn is a file lock, so a preparation that dies gives its turn back."""
+    setting = os.environ.get(COMPANION_TURNS_ENV)
+    if not composes_companion or not setting:
+        yield None
+        return
+    import fcntl
+    count, _, folder = setting.partition(":")
+    while True:
+        for index in range(max(1, int(count))):
+            handle = open(Path(folder) / f"companion-turn-{index}.lock", "a", encoding="utf-8")
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                handle.close()
+                continue
+            try:
+                yield index
+            finally:
+                handle.close()
+            return
+        time.sleep(poll_seconds)

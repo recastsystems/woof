@@ -110,7 +110,8 @@ def test_tmn_real_driver_runs_before_land_every_step(oracle):
     func = oracle_function(oracle)
     for step in range(12):
         valid = start+timedelta(seconds=step*5.)
-        julian = np.float32(valid.timetuple().tm_yday+(valid.hour+valid.minute/60.+valid.second/3600.)/24.)
+        # grid%julian: 0.0 at 00Z on 1 January (module_domain.F:2165).
+        julian = np.float32(valid.timetuple().tm_yday-1+(valid.hour+valid.minute/60.+valid.second/3600.)/24.)
         tsk=cp.asnumpy(driver.fields["tsk"])
         oracle_step(func, host, tsk, julian, 5., valid.year)
         run_steps(state,cfg,1)

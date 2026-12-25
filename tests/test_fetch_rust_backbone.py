@@ -220,7 +220,8 @@ def test_an_accepted_change_becomes_the_bar_and_is_recorded():
     bar = resolve_bar("gfs", 130, accept_inventory_change=True,
                       progress=said.append)
     assert bar.expected == 130
-    assert bar.certified == CERTIFIED_RECORD_BARS["gfs"] == 124
+    # 229 since 748ded8f62: the five cloud and precipitation masses join each of the 21 levels; the sea-ice thickness; the water on the leaves.
+    assert bar.certified == CERTIFIED_RECORD_BARS["gfs"] == 231
     assert bar.tripped
     assert bar.as_manifest()["inventory_change_accepted"] is True
     assert said and "130" in said[0]

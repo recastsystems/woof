@@ -1251,7 +1251,7 @@ def test_go_runs_its_tree_arm_through_run_chained():
     assert "say_prepared_sealed(" not in body
     arm = body[body.index(
         "from woof.ingest.boundary_stream import run_chained"):]
-    arm = arm[:arm.index("rendered = _render_stage")]
+    arm = arm[:arm.index("except BaseException as stopped")]
     assert "run_chained(" in arm
     assert "forecast(None)" not in arm
 

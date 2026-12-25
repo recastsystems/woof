@@ -19,6 +19,8 @@ Both properties are tested here: budgets buy grids, and saturation is audible.
 from __future__ import annotations
 
 import datetime
+import sys
+import tomllib
 
 import pytest
 
@@ -139,3 +141,37 @@ def test_min_scale_still_bounds_the_search_from_below() -> None:
     """Raising the ceiling must not disturb the floor, which is essential."""
     assert dw._MIN_SCALE == 0.55
     assert dw._dims_for_scale(dw._MIN_SCALE, ())[0] == (60, 48)
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="the Windows pool floor is another price curve")
+# 20 GiB once found 30 % more grid above its first refusal.  With 3.0.20's
+# prices the first refusal is already the largest layout: on a host pinned to
+# 128 GiB and 8 CPUs, 16, 18, 20, 22, 24 and 28 GiB cards each searched to the
+# layout their first refusal gave (20 GiB: 316 x 254 both), on a development machine since
+# the merge of fix/arwen-defaults (5fa5ae8794; 252 x 202 first before it) and
+# on the four-card machine before it.  What stays is that the search never
+# returns less than the first refusal.
+@pytest.mark.parametrize("gib, gain", [(20, 1.0), (24, 1.0)])
+def test_a_larger_nested_layout_that_fits_is_taken(
+        gib: int, gain: float, tmp_path, monkeypatch, capsys) -> None:
+    """24 GB got 322 x 258 while 386 x 310, 44 % larger, priced lower.
+
+    The price is not monotone in size: the column workspaces are cut to
+    what the card has left, so a larger layout can come back under the
+    budget the bisection stopped at.
+    """
+    from woof.cli import main
+
+    def columns(name: str) -> int:
+        out = tmp_path / name
+        assert main(["domain", "--point=35.3,-97.5", "--vram-gib", str(gib),
+                     "--root-dx", "3", "--chain", "3", "--source", "hrrr",
+                     "--cycle", "2026-07-29T18", "--hours", "6",
+                     "--out", str(out)]) == 0, capsys.readouterr()
+        root = tomllib.loads(out.read_text(encoding="utf-8"))["domain"][0]
+        return root["nx"] * root["ny"]
+
+    chosen = columns("searched.toml")
+    monkeypatch.setattr(dw, "_RESCAN_STEPS", 0)
+    assert chosen >= gain * columns("first-refusal.toml")

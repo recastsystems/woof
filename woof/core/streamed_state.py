@@ -5,10 +5,23 @@ arrays must resolve through canonical store/geography keys. This object is
 not a device DomainState and cannot run resident physics methods.
 """
 from collections.abc import Mapping
+from contextlib import contextmanager
 
 
 class CanonicalStateRefused(RuntimeError):
     pass
+
+
+class _CanonicalArrays(dict):
+    """``{id(template array): canonical array}``, and how a reader has one brought up to date first."""
+    refresh = None
+    names = {}
+
+    def fresh(self, array):
+        name = None if self.refresh is None else self.names.get(id(array))
+        if name is not None:
+            self.refresh((name,))
+        return array
 
 
 class _CanonicalView:
@@ -20,7 +33,7 @@ class _CanonicalView:
     def _view(self, value):
         replacement = self._canonical_arrays.get(id(value))
         if replacement is not None:
-            return replacement
+            return self._canonical_arrays.fresh(replacement)
         if hasattr(value, "shape") and hasattr(value, "dtype"):
             if value.ndim >= 2:
                 raise CanonicalStateRefused("horizontal template array has no canonical store mapping")
@@ -55,7 +68,7 @@ class CanonicalStoreState(_CanonicalView):
     _tslist_resume = None
     def __init__(self, template, cfg, *, store, geography, scalars,
                  inventory, geography_inventory, scratch_allocator=None):
-        arrays = {}
+        arrays = _CanonicalArrays()
         for names, canonical in ((inventory, store), (geography_inventory, geography)):
             for key, value in names.items():
                 if key not in canonical:
@@ -77,14 +90,15 @@ class CanonicalStoreState(_CanonicalView):
     def __getattr__(self, name):
         store = self.__dict__.get("_canonical_store", {})
         if name in store:
-            return store[name]
+            return self._canonical_arrays.fresh(store[name])
         geography = self.__dict__.get("_canonical_geography", {})
         if "setup/"+name in geography:
             return geography["setup/"+name]
         return super().__getattr__(name)
 
     def existing_scratch(self, slot):
-        return self._scratch.get(slot)
+        value = self._scratch.get(slot)
+        return None if value is None else self._canonical_arrays.fresh(value)
 
     def scratch(self, shape, slot, dtype=None):
         value = self._scratch.get(slot)
@@ -97,3 +111,32 @@ class CanonicalStoreState(_CanonicalView):
         value = self._scratch_allocator(shape, slot, dtype=dtype)
         self._scratch[slot] = value
         return value
+
+
+@contextmanager
+def fresh_reads(streams):
+    """Within the block, an array read off a split domain's state is first brought from the cards that hold it.
+
+    BREAKAGE THIS PREVENTS: a split domain steps on its cards and its host arrays wait for whoever asks.  A follower
+    reads its parent through the parent's state, which asks nobody, so it would have looked for the storm in the
+    fields of the last history frame.
+    """
+    held = []
+    try:
+        for stream in streams:
+            state = getattr(stream, "state", None)
+            if not getattr(stream, "ranked", False) or not isinstance(state, CanonicalStoreState):
+                continue
+            arrays, run = state._canonical_arrays, stream.tiled_run
+            arrays.names = {id(value): key for key, value in state._canonical_store.items()}
+            arrays.refresh = lambda names, run=run: None if run.closed else run.read_members(names)
+            held.append(arrays)
+        yield
+    finally:
+        for arrays in held:
+            arrays.names, arrays.refresh = {}, None
+
+
+def callable_state(state):
+    """The state whose physics can be called: a store-held domain keeps its resident objects on its slab template."""
+    return state._template_metadata if isinstance(state, CanonicalStoreState) else state

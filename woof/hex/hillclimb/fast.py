@@ -8,11 +8,10 @@ import json
 import math
 import os
 from pathlib import Path
-import shlex
 import subprocess
 import sys
 
-from . import bench_receipt, fast_data as data, ml
+from . import bench_receipt, fast_data as data, ml, pool
 from .bench_common import canonical_json, cases_table_sha256, sha256_file, sha256_text, utc_now, write_json
 
 SCHEMA = "gpuwm-hex.hillclimb-fast/1"
@@ -84,8 +83,8 @@ def run(cache, out, *, store=STORE, root=None, **kwargs):
 
 
 def _launch(out, minutes):
-    template = os.environ.get("WOOF_HEX_HILLCLIMB_FAST_POOL") or os.environ.get("WOOF_HEX_HILLCLIMB_POOL", "")
-    prefix = shlex.split(template.format(name="fast-" + sha256_text(str(out))[:10], vram=8192, host=8192, est=minutes * 60 + 30))
+    prefix = pool.prefix("fast-" + sha256_text(str(out))[:10], est_s=minutes * 60 + 30, vram_mib=8192, host_mib=8192,
+                         first=("WOOF_HEX_HILLCLIMB_FAST_POOL",))
     cmd = prefix + [sys.executable, "-m", "woof.hex.hillclimb.fast", str(out / "request.json")]
     log = out / "fit.log"
     with log.open("x") as fd:

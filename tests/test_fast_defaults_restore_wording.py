@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from _woof_snapshot import rules
+
 REPO = Path(__file__).resolve().parents[1]
 
 
@@ -18,8 +20,8 @@ def _flat(path: str) -> str:
     return re.sub(r"\s+", " ", (REPO / path).read_text(encoding="utf-8"))
 
 
-def test_readme_states_the_restored_path_word_identical():
-    from _woof_snapshot import rules
+def test_readme_leaves_the_restored_path_to_the_page_that_states_it():
+    """Where the README names the switch it says what 3.0.20's defaults leave true: it turns the fast parts off."""
     text = _flat("README.md")
     if rules():
         # Recast WOOF's front page says what the switch does and leaves the 3.0.12 comparison to regional-fast.md.

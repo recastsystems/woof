@@ -30,10 +30,17 @@ NOW = datetime(2026, 9, 28, 12)
 #: The run a probe URL names: the retired trees' ``_YYYYMMDDHH_`` file
 #: stamp, or DWD's v1 tree's ``/r/YYYY-MM-DDTHH:00/`` directory.
 _STAMP = re.compile(r"_(\d{10})_|/r/(\d{4})-(\d{2})-(\d{2})T(\d{2}):00/")
+#: A GFS object's run: ``gfs.YYYYMMDD/HH/``.
+_GFS_RUN = re.compile(r"/gfs\.(\d{8})/(\d{2})/")
 
 
 def _rolling_door(source: str, *, lag_hours: int = 3, dropped=()):
-    """What DWD's door answers: each cycle hour's newest run published by ``NOW``, less ``dropped``."""
+    """What DWD's door answers: each cycle hour's newest run published by ``NOW``, less ``dropped``.
+
+    ICON-EU borrows its sea ice from an earlier GFS analysis (23f820416a),
+    so ``latest`` also asks GFS: the stand-in holds every GFS run whose
+    f000 has posted by ``NOW`` (about + 3 h 30 min).
+    """
 
     held = set()
     for hour in fetch_routes.route_for(source).cycle_hours:
@@ -44,6 +51,9 @@ def _rolling_door(source: str, *, lag_hours: int = 3, dropped=()):
             held.add(f"{run:%Y%m%d%H}")
 
     def probe(url):
+        gfs = _GFS_RUN.search(url)
+        if gfs:
+            return datetime.strptime("".join(gfs.groups()), "%Y%m%d%H") + timedelta(hours=3, minutes=30) <= NOW
         stamp = _STAMP.search(url)
         if not stamp:
             return False

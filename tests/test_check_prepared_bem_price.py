@@ -243,11 +243,35 @@ def test_prepared_check_still_refuses_another_configuration_for_a_run_folder(tmp
     fixture = _prepared_fixture(tmp_path, "gfs", physics_profile=None)
     _bind_synthetic_preflight_geometry(monkeypatch, hierarchy=False)
     launched, _generated = _go_run_folder_around(fixture, tmp_path)
+    # Another microphysics scheme is not a branch (woof.branch): refused, by name.
     edited = tmp_path / "edited.toml"
-    edited.write_text(launched.read_text(encoding="utf-8").replace(
-        "history_interval_s = 3600.0", "history_interval_s = 1800.0"), encoding="utf-8")
-    assert edited.read_bytes() != launched.read_bytes()
+    text = launched.read_text(encoding="utf-8")
+    assert text.count("mp_physics = 6\n") == 1
+    edited.write_text(text.replace("mp_physics = 6\n", "mp_physics = 8\n"), encoding="utf-8")
     args = argparse.Namespace(config=edited, prepared_root=fixture.prepared,
                               wps_namelist=None)
     with pytest.raises(GoRefusal, match="is not that configuration"):
         pf._prepared_check_inputs(args)
+
+
+def test_prepared_check_binds_a_branch_of_a_run_folder_as_go_does(tmp_path, monkeypatch):
+    # Since e14e28d1f5 go runs a prepare-only bundle under a branch of the
+    # configuration it was prepared for (here another history interval),
+    # bound through that configuration; check refused the same launch
+    # "supplied experiment_config differs from the portable source manifest".
+    from test_prepared_single_domain_forecast import (
+        _bind_synthetic_preflight_geometry, _prepared_fixture)
+
+    fixture = _prepared_fixture(tmp_path, "gfs", physics_profile=None)
+    _bind_synthetic_preflight_geometry(monkeypatch, hierarchy=False)
+    launched, generated = _go_run_folder_around(fixture, tmp_path)
+    branch = tmp_path / "branch.toml"
+    text = launched.read_text(encoding="utf-8")
+    assert text.count("history_interval_s = 3600.0") == 1
+    branch.write_text(text.replace("history_interval_s = 3600.0", "history_interval_s = 1800.0"),
+                      encoding="utf-8")
+    args = argparse.Namespace(config=branch, prepared_root=fixture.prepared,
+                              wps_namelist=None)
+    inputs = pf._prepared_check_inputs(args)
+    assert Path(args.bound_config) == generated
+    assert inputs.experiment.root.history_interval_s == 1800.0

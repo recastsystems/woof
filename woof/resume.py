@@ -148,11 +148,27 @@ def retention_scope(keep: int | None, *, named=None):
     them stays.  Keeping the newest alone removed the earlier named set the
     moment the later one was whole.
     """
-    previous = os.environ.get(KEEP_CHECKPOINTS_ENV)
-    if keep is None and not (previous or "").strip():
+    with retention_restored():
+        choose_retention(keep, named=named)
+        yield
+
+
+def choose_retention(keep: int | None, *, named=None) -> None:
+    """The one retention rule of every door, written where the writer reads it.
+
+    A number asked for wins, then a policy already in the environment, then
+    the newest set alone (every set for the instants ``--checkpoint-at`` names).
+    """
+    if keep is None and not os.environ.get(KEEP_CHECKPOINTS_ENV, "").strip():
         keep = 0 if named else DEFAULT_KEEP_CHECKPOINTS
     if keep is not None:
         os.environ[KEEP_CHECKPOINTS_ENV] = str(int(keep))
+
+
+@contextlib.contextmanager
+def retention_restored():
+    """Give the environment its checkpoint retention back on the way out."""
+    previous = os.environ.get(KEEP_CHECKPOINTS_ENV)
     try:
         yield
     finally:

@@ -114,6 +114,21 @@ def test_parent_terrain_cannot_supply_new_drag_statistics(tmp_path):
     assert not geography.load_child_static_policy(config, _cfg()).own
 
 
+def test_a_derived_child_drops_drag_it_cannot_run(capsys):
+    """The suite's drag made a --parent-terrain child, and one on the LES
+    closure, refuse itself."""
+    from woof.downscale import _on_parent_terrain, child_physics_config
+
+    parent = {"gwd_opt": 3, "topo_wind": 0, "dx": 3000.0}
+    assert _on_parent_terrain(parent)["gwd_opt"] == 0
+    assert "without gwd_opt" in capsys.readouterr().err
+    assert _on_parent_terrain({"gwd_opt": 0}) == {"gwd_opt": 0}
+    assert _on_parent_terrain({"mosaic_lu": 1, "mosaic_soil": 1}) == {"mosaic_lu": 0, "mosaic_soil": 0}
+    assert _on_parent_terrain({"sf_lake_physics": 1})["use_lakedepth"] == 0
+    les, _, _ = child_physics_config(parent, child_dx_m=200.0, requested="parent", les_below_m=250.0)
+    assert (les["bl_pbl_physics"], les["gwd_opt"]) == (0, 0)
+
+
 def test_missing_drag_dataset_is_named_at_child_admission(tmp_path, monkeypatch):
     selection = GeogSelection.fallback(tmp_path)
     for field in ("terrain", "landuse", "soil_top", "soil_bottom", "greenfrac",

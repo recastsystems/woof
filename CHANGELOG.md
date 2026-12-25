@@ -1,5 +1,222 @@
 # Changelog
 
+## 1.2.12
+
+WOOF 1.2.12 repairs WOOF-RDA and moves to newer engines, gpuwm 3.1.0 (1.2.11 carried 3.0.18) and gpuwm-hex 0.8.0 (1.2.11 carried
+0.7.13). **Every default forecast and every WOOF-RDA analysis differs from 1.2.11's.** The figures for WOOF-RDA below were
+measured with one change at a time, on the days named; no forecast skill is claimed for the changes together. The engines' own
+release pages list what changes in them: [gpuwm 3.1.0](https://github.com/recastsystems/arwen/releases/tag/v3.1.0),
+[gpuwm-hex 0.8.0](https://github.com/recastsystems/gpuwm-hex/releases/tag/v0.8.0).
+
+**Prepare again:** `woof` refuses a start that 1.2.11 or older prepared, because the settings it was made with are described anew.
+
+The engines, in short:
+
+- Starts hold the cloud, rain, snow and sea ice of their source from hour 0 and through the edges, in both models. Over the US
+  the snow of the national analysis is carried to the hour of the start.
+- Repairs that keep heat and water from being made or lost are on by default, in the cloud, land, boundary-layer, convection and
+  radiation schemes. WOOF-ArWen's `GPUWM_WRF_EXACT=1` and WOOF-HEX-A's `--physics-mode exact` keep the answers of WRF and MPAS-A.
+- WOOF-ArWen takes longer steps at 4 km and finer in new files, except over steep mountains and under a strong jet stream, has
+  an open model top by default, as WRF has, and downloads the land data under its own domains and not the whole world.
+- WOOF-HEX-A computes every suite in binary32 by default, brings weather whole through the edge of a region, takes the idle
+  cards of the machine for a region by itself, and keeps a checkpoint in every forecast from which the same command goes on.
+- A region of WOOF-HEX-A spends up to 11 % more time on a storm day on moving its water in parts (one 3 km case);
+  `WOOF_HEX_SCALAR_SUBSTEP=0` turns that off.
+- Ensemble maps of both models show the storms their members made, with maps of snow, gust, CAPE and hail. When a member failed,
+  WOOF-HEX-A's say "7 of 8 members".
+- The first map of a WOOF-HEX-A run with NSSL microphysics shows the storms of its start; it was empty.
+- Maps of a region shade the ground outside its forecast grey, in WOOF-HEX-A and WOOF-RDA; a town out there looked dry and calm.
+  The outer seven rows of cells, which follow the driving model, are not drawn and lie in the grey.
+- Ctrl-C while a WOOF-HEX-A forecast writes an hour no longer loses that hour. A run that an older version or a power cut left
+  short by an hour goes on from the checkpoint before it and makes the hour again.
+- GFS files that `woof go` downloaded with 1.2.11 or older are fetched again: they lack the cloud, the leaves' water and the
+  ice's thickness it reads now. The old folder stays and the new files land beside it, so a saved GFS case needs the network once.
+- The second member of a machine's first HRRR ensemble no longer gives up after 600 s while the first still downloads the land
+  data (1.11 GB): a run waits as long as bytes arrive.
+- **A two-way nest of WOOF-ArWen whose parent is split over cards (`[devices]`) gives one card's forecast.** The parent went on
+  with its own terrain under the nest: on a 3-1 km pair up to 150 Pa off after one step, 2 m temperature up to 2.6 K at single
+  cells after 3 h. The seams of a split run count the cell its positive-definite limiter reads; last digits beside them were off.
+- **A kernel compile process that dies no longer leaves the run waiting for ever**, in both models. Under Python 3.12.1 to
+  3.12.7 (Ubuntu 24.04 brings 3.12.3) and 3.13.0, a compile process that ran out of memory or crashed, or was still at work as
+  the run ended or was stopped with Ctrl-C, hung the program without a word. The kernel is compiled once
+  more and the run goes on, or ends.
+
+recast-woof:
+
+- **A finished `woof hex global` leaves nothing running.** It started a second program that compared the forecast with radiosondes,
+  stations and radar rain, and ended without waiting for it: after the README's own line (120 km, 24 h) that program ran 34
+  minutes more and filled 6 GB of disk. A forecast is now compared only when asked: `woof hex score RUN/forecast`, or `--score` on
+  `woof hex global` and `woof hex country`. It says first how much it will download and for how long (about 3.0 GB for that run,
+  1.7 GB of disk at the peak), leaves 5 GB of the disk free, and ends with Ctrl-C or `kill`. The forecast and the scores are the
+  same as before. `WOOF_HEX_OBSERVATION_SCORING=background` brings the old way back, for a live cycle whose observations are not
+  there yet.
+- `woof hex score --config` keeps the run's own region; a globe was scored with 3,024 of 7,569 stations.
+- `woof hex` takes the ready-made kernels of a GFS v17 forecast from the downloaded pack. The pack names the engine's header folder
+  as gpuwm does, WOOF by its own name, and some comments inside the kernel texts read differently, so a first start compiled
+  kernels that were in the pack: 8 of them, in 76 s, for a 240 km forecast on one 32 GB card. The kernels are the same.
+- The first `woof hex global` on a computer without the land data goes on after downloading it (2 GB) when the mesh has no ready
+  static file. It stopped there on "no geography root"; the second try worked.
+- A plain `kill` of a `woof hex` command ends its forecast too; the forecast went on and held the card. A forecast whose maps are
+  still being drawn when it ends says so, and names the switch that waits for them.
+- WOOF's own programs come with the package `recast-woof-rda`. `recast-woof` asks for it, so there is nothing to install by
+  hand. The command `woof rda` is therefore in every WOOF install; it stays experimental, and nothing of it runs until it is
+  called.
+- New extras: `ad-example`, with the versions the packaged derivative example was made with, and `weathernext2` (CUDA 12:
+  `weathernext2-cu12`), for gradients of a WOOF-ArWen window with respect to a WeatherNext 2 frame (experimental, docs/ad-torch.md).
+- The repair lines of `woof doctor` install `recast-woof`. Several said `pip install woof`, which is not this package.
+- The README names the size of the whole geography for each engine: about 1.3 GB to download and 17 GB on disk for `woof go`,
+  2.2 GB and 30 GB for `woof hex`.
+- The README, FAMILY.md and the GFS v17 page say that `woof hex global` runs the GFS v17 physics by default, as it does. Links on
+  the PyPI pages lead to pages that exist.
+
+WOOF-RDA, reports (`build-obs` and what the analysis takes from it):
+
+- **Radar files from before June 2016 are read.** The archive zips them once more, and they were read as noise without a word, so
+  a past case ran without any radar. A storm of 20 May 2013, 20:15Z: no report before, 24,730 of echo and 24,174 of wind now.
+- **`--live-chunks` reads whole scans.** It read the newest 16 parts of a running scan, 19 to 30 % of it, each alone, and parts
+  from after the analysis time. A run started late no longer moves its window past the analysis time.
+- **Radar winds a whole fold wrong are left out.** Radar measures wind only up to a folding speed. Where HRRR's wind was not used,
+  as with `--live-chunks`, 7 % of the wind reports of 41 radars were wrong by 40 to 58 m/s (Mid-South, 15 March 2025). A report
+  further than 1.25 folding speeds from the analysis's first guess is now left out: 98 of 100 wrong ones, and 4 of 10,000 right ones, on 14
+  scans of five storm cases. `--live-chunks` now reads HRRR's wind as well, and
+  `build-obs --wind-files FILE...` unfolds with the wind of the run's own start.
+- **Winds of migrating birds are left out**, from sunset into the morning in the months of migration, where HRRR's wind (or that
+  of `--wind-files`) shows them. Tested on made-up scans; without such a wind they stay in.
+- **Hills are known.** Gates behind a hill said "no echo" there; a table of the ground round 144 radars now takes them out, and a
+  gate counts by the depth of its beam. The scans under 0.25 degree of radars on high ground are read: 9,684 to 10,714 echo
+  reports in Missouri, 21 May 2024 (3 radars). A no-echo report stands only where a beam looked.
+- Reports stand at their place on the flattened earth. They were up to 573 m off at 150 km from the radar and 890 m at 230 km, and
+  are now 6 and 14 m off, so every radar report moves a little.
+- **A radar beam belongs to the window it was measured in.** 11 to 16 % of the radar reports were up to 3 minutes later than the
+  analysis time, and the next analysis used them again.
+- The two halves of one radar tilt, echo and wind, stay together at radars that scan two low tilts one after the other.
+- **Airports keep their temperature and dew point.** The five-minute reports hold neither, and as the newest report of an airport
+  they took the place of the full one: 116 of 437 airports had no temperature on seven storm days.
+- **A broken station is left out.** Its value has to lie far both from the forecast and from its five neighbours (15 K, 20 m/s, a
+  dew point 25 K too dry or 10 K too moist). Cold air under a storm and dry lines stay in.
+- **A land station on the coast is compared with land.** Where its nearest cell of 3 km is water it now takes the nearest land
+  cell: 38 to 47 stations of a Florida analysis were read 2.2 to 2.6 C against sea air at midday, and heated the air over the
+  water. Buoys and tide gauges keep the water. In both engines.
+- A station report from after the analysis time is no longer read when two analyses share one folder.
+- A radar whose listing fails is named, days of old station reports are asked for until the time is used up, and `--t0` without a
+  time zone is UTC. On Windows a damaged wind file no longer stops the gather.
+
+WOOF-RDA, the 4D-Var:
+
+- **The analysis file keeps very cold ground.** Ground colder than -33 C was written as -33 C, also where the analysis changed
+  nothing: North Dakota, 30 January 2019 13Z, was 7.0 C too warm on average in 99 % of the cells. Snow no longer starts warmer than
+  0 C. gpuwm-hex 0.8 takes the ground of the analysis in a restart; use this version with it.
+- **Each cell's echo is read with its own graupel.** One kind for the region read hail cores among light graupel 10 to 13 dB too
+  weak (Iowa, 21 May 2024, points of 40 dBZ and more, two hours); there the mean difference is now under 1 dB. Over Florida, where
+  one kind nearly fitted, it stays 1.5 to 4 dB too weak at 40 to 50 dBZ and is within 0.6 dB above.
+- **Graupel that the analysis adds is drawn by the forecast as it was fitted.** The file held about 14 times as many particles (20
+  August 2026) and the forecast drew that graupel 7 to 12 dB too weak at its start. 1.2.11 had this fault, earlier versions not.
+  From one hour on the two forecasts are the same.
+- **A radar report the forecast already agrees with asks for nothing.** Light rain is read 3 to 9 dB too weak by the search, so
+  such reports added rain, snow and graupel. With reports made from the forecast's own echo (Iowa, 21 May 2024) it added 1.4 Tg of
+  rain, and now 0.01.
+- **The second pass keeps what the first one changed.** It took the first pass's state for a new forecast and heard the same
+  reports again.
+- **The limits on the written change keep the pressure and the forecast's own ice.** Each field was cut alone, which left false
+  pressures of 3 hPa in storm cores, up to 13.6 in single cells, pushed air into columns, and took half of the ice crystals out of
+  anvils that the analysis had not touched.
+- **"No echo" leaves cloud that no radar can see.** The search took thin high cloud away for it. A box of weak echo now holds the
+  forecast at 5 dBZ; it was read by no term, and rings of 10 dBZ stood round storms.
+- Rain that is added inside the window gets the drops the echo was read with.
+- WOOF-RDA's maps are drawn to the frame. A white margin of about 3 % stood on each side, and storms ended at it in a straight line.
+- **The first 2 m temperature map fits the analysis.** Over land it was 0.7 to 0.9 C too cold on four Florida days. The analysis
+  file now has its 2 m temperature beside it, which gpuwm-hex 0.8 and later read.
+- The model inside the window: the sun reaches the ground on clear days (Florida, 20 August 2026 18:15Z: 869 W/m2 where the
+  forecast has 921; it was 730); over ground warmer than the air it no longer holds the wind 1.3 to 2 times too hard; it has the
+  forecast's roughness in every window of a chain.
+- One temperature of the ground in the file: skin and top soil level were changed by two values. A ground report reaches as far as
+  named (46 km for 45; it was 64).
+- The search: no part of the change is stepped more than 100 times as far as another, so few reports are followed more closely,
+  and a day with many ends at the same cost.
+- Spreads by height (`--config measured-spread`) are read at each cell's own heights; at 3,265 m they were up to 32 % off.
+- The wind on the outermost edges of a region is whole in the analysis file; it was halved.
+- On global and variable meshes corrections have no steps between neighbouring cells.
+- Small regions, under 15,000 cell edges a card, run; they stopped with "fct_finish_v841".
+- The 4D-Var over several cards (a Python function; there is no command for it yet) stopped with "KeyError: init_source" after it
+  had written its analysis. It now ends as it should.
+- The forecast of the run command takes the 4 sound steps its recipe names; it took 2.
+- On a busy machine, where `nvidia-smi` takes more than a few seconds to answer, `woof rda` no longer says that there is no
+  card.
+- The 4D-Var refuses a mesh of more than 64 levels by name; parts of its backward run gave zero above that without a word.
+- A run stops at its start, and says why, when the start file is an old one, when the window holds no report, and when the main
+  memory is too small for the window (48 GiB on a 3 km region of the size of the README's, 108 at 2.25 km). The receipt names the
+  versions and a sum over the files of the program.
+- With a user's own files: the GOES water vapour channels look at the right heights (the 7.3 um channel at 620 hPa in a standard
+  column, where line by line gives 611; it was 506), and the height of an aircraft report is taken as the pressure height it is.
+
+WOOF-RDA, the fast engine:
+
+- **It no longer pours snow into its start, nor cuts the forecast's own storms.** Its start of 20 August 2026 17Z (Florida, 3 km)
+  held 13.3 Mt of snow where the first guess had 5.0, and now holds 5.3. Writing a change of nothing cost that start 15 % of its
+  rain, 29 % of its graupel and 31 % of its strong updraughts, and now costs none.
+- Silence on radar is no longer read as dry air; the water is carried as water; a radar report is read once where it is new (65 %
+  were read three times on 20 August 2026); lift and warmth are asked for only where the forecast lacks the storm.
+- The spreads the recipe names are the ones that act: wind 2.0 m/s, warmth 0.7 K, vapour 0.6 g/kg.
+- The moisture of an airport is judged by the airports round it and not by the forecast alone. A fixed limit left out 69 of 419
+  airports on six Florida summer days, 61 of them because the forecast was too dry.
+- Radar files of another day are refused, and boundary files that end too early are named before the search. The control forecast
+  starts from the first start file.
+
+WOOF-RDA, the global engine:
+
+- **Aircraft and GPS profiles count by their real errors.** An aircraft temperature was taken as 4.5 K wrong and its wind as 8.5
+  m/s; now 1.3 K and 2.5 m/s. GPS profiles count by their misfit to the GFS analysis at each height (45,998 reports, 22 December
+  2026 12Z), those their own centre marked bad are left out, and so are values more than 8 % from the first guess.
+- **A balloon's level counts where and when it was measured**, not at the place and time of its launch. A temperature more than
+  20 K from the first guess is left out: one broken sensor in Indonesia, 45 K too cold, pulled its place by 1.4 K.
+- A station's pressure counts once; the file holds it twice. At stations far above or below the model's ground it is brought to
+  their height cell by cell, where it stood 0.8 hPa too high at stations over 600 m off.
+- A correction's warmth near the ground keeps to what balloons show: its spread near 900 hPa was 2.7 K, against 0.9 K at 500
+  hPa. Corrections have no steps between neighbouring cells, and wind across a pole keeps its direction.
+- A search that cannot start stops and says so. It handed on the forecast as the analysis without a word.
+- These changes were tested part by part. No global analysis has been run with all of them.
+
+WOOF-RDA, the global reports and `sharp-acars`:
+
+- **Satellite winds need their producer's confidence**, 80 or more, 60 for the polar satellites. On 31 March 2023 that leaves out
+  88,232 Meteosat winds, 6.3 m/s off the GFS analysis where those kept are 3.6 off. Few satellite winds are left there over Europe,
+  Africa and the Atlantic. No global analysis has been run with it.
+- A file cut short stops the ingest with its name, and a surface report or a buoy counts once. Temperatures and winds that NOAA
+  refused are not taken from the aircraft dump. Winds held back to check the analysis are held back by boxes of 2 degrees, so
+  they no longer lie beside the ones used.
+- `sharp-acars` writes only levels below 700 hPa, where the aircraft is still near the airport, and refuses reports younger than
+  48 hours.
+
+Known limits:
+
+- On the two summer days compared (Georgia and Florida, 3 km, one forecast a day from 17:15 UTC, trial builds of this version), the
+  storms of the first two hours after a 4D-Var analysis overlap the radar's less than with an earlier build of our own that stood
+  between the published versions. One hour in, echo of 20 dBZ and more, 1 is perfect: 0.61 against 0.67 on 20 August 2026 (behind
+  for four hours; this day ran on the older engines, gpuwm 3.0.18 and gpuwm-hex 0.7.13) and 0.86 against 0.88 on 13 July 2026
+  (behind for two hours; on the new engines). The cause is not found. The five storm rules that a recipe can take back (below) are
+  not it (tried on 20 August).
+- A forecast that goes unstable can hold the card without end inside its microphysics: no new step is printed and the card stays
+  at full load. End the run and start it again with a smaller time step. gpuwm did so before 3.1.0, at 3 km with a step of 45 s taken on purpose.
+
+New, experimental, off by default:
+
+- `build-obs --radar-winds volume` unfolds each radar scan with the wind found in the scan itself, so it needs no HRRR wind. On
+  70 scans held against the Weather Service's own unfolded winds, 0.14 % of the gates were more than 10 m/s off without HRRR's
+  wind, for 4.39 % the usual way, and 0.11 % with it, for 0.71 %. It takes 4 to 6 seconds more a scan and 2.5 GB
+  of main memory for each scan read at a time; fewer are read at once where memory is short. It is the default with
+  `--live-chunks` alone, whose wind reports change by it; every other `build-obs` works as without it.
+- `build-obs --dense-no-echo`: about 20 times as many no-echo reports. Lower the recipe's weight of them with it.
+- `observations.leave_out_bright_band` in a 4D-Var recipe leaves out echo reports in melting snow. Tried on one column.
+- A steadier backward run of the 4D-Var: `WOOF_RDA_GRADIENT_GUARD=steps` (or `ends`, `columns`) holds single columns whose slope
+  grows without bound, and `WOOF_RDA_TEMPO_SLOPE_AT_SATURATION`, `WOOF_RDA_TEMPO_TABLE_SLOPE`, `WOOF_RDA_TEMPO_LEFTOVER_SLOPE` and
+  `WOOF_RDA_RAIN_NUMBER_SHARE` (`=1`) mend slopes of the cloud scheme.
+- `observations: {storm_rules: {NAME: false}}` in a 4D-Var recipe takes back one of five rules that 1.2.11 brought for
+  storm water, moisture and radar weights: `moist_air_above_cloud_base_only`, `echo_weight_from_reports_read`,
+  `rain_added_near_freezing_or_warmer_only`, `added_rain_has_forecast_drops`, `radial_wind_over_beam_without_fall`. All stand as
+  they did.
+- `--share-balloon-layers` in the global engine: the values of one balloon in one model layer count as one report. Balloons held
+  back gain from it over North America and not over Asia and Europe.
+
 ## 1.2.11 (2026-12-22)
 
 WOOF 1.2.11 is a patch release on 1.2.10 for WOOF-RDA. `recast-woof` and `recast-woof-data` move to 1.2.11 with
@@ -52,10 +269,10 @@ unfolding of radial wind, the line search, the station reader, and hail in the r
   size and depth that HRRR's one-hour forecasts had against soundings (July to September 2025, south-east), in place of the
   default's set values, and takes each station network's difference from nearby airports off its reports. It picks its file by
   the hour the window ends, from 06 to 13 UTC or from 14 to 05 UTC. Tested with HRRR starts at 3 km on eight storm days of
-  2025, none in the West. On five of them (15 June, 2 July, 5 and 10 August in Florida, 20 September in the southern Plains; with a table
+  2025, none in the West. On five of them (15 June, 2 July, 5 and 10 August in Florida, 20 September in Oklahoma; with a table
   of 2026) it placed storms over 30 dBZ better in the mean than the default (0.50 against 0.40, one to three hours) and made
   1.43 times the observed rain of three hours (default 1.02). On the three others, with the files of this release, it was
-  closer to the radar on 29 July in Minnesota and about even on 19 May in the southern Plains and 29 November in Illinois, with 0.63,
+  closer to the radar on 29 July in Minnesota and about even on 19 May in Oklahoma and 29 November in Illinois, with 0.63,
   0.98 and 0.87 of the observed rain (default 0.80, 0.83 and 0.75).
 - **An analysis carries its own surface pressure.** Both engines wrote the forecast's surface pressure into the
   analysis file while the air above it changed: 60 Pa rms and up to 268 Pa on two days of 2025. It is now that of the

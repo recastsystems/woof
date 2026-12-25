@@ -60,3 +60,15 @@ def test_old_land_receipt_has_no_new_physics_metadata(tmp_path):
         SimpleNamespace(grid_id=1, run=SimpleNamespace(sf_surface_physics=3,num_soil_layers=6)),)))}
     session._remember_member_land_layouts(inputs)
     assert "resolved_physics" not in session._variant_receipt(0)
+
+
+def test_an_arm_turns_off_the_suite_settings_its_schemes_do_not_read():
+    """A default config writes aer_opt = 3, which only aerosol-carrying Thompson can give: other members refused it."""
+    from woof.ensemble.wofs_recipe import PHYSICS_ARMS, member_physics
+    raw = {"shared": {"mp_physics": 28, "ra_sw_physics": 4, "ra_lw_physics": 4, "ra_rrtmg_variant": "rrtmg_legacy",
+                      "aer_opt": 3}, "domain": [{"grid_id": 1}]}
+    for name, arm in PHYSICS_ARMS:
+        assert member_physics(raw, arm).get("aer_opt") == (None if name == "base" else 0), name
+    assert member_physics(raw, {"bl_pbl_physics": 1}) == {"bl_pbl_physics": 1}      # still Thompson: kept
+    raw["shared"]["aer_opt"] = 0
+    assert member_physics(raw, dict(PHYSICS_ARMS)["wsm6-ysu"]) == dict(PHYSICS_ARMS)["wsm6-ysu"]

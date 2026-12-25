@@ -370,8 +370,8 @@ fn regrid_record(row: &GuidanceField, bytes: &[u8], grid: &RunGrid) -> Result<(V
         })?;
     let field = rustwx_io::extract_message_field(message, &row.units).map_err(|e| format!("NBM record: {e}"))?;
     let source = GridData {
-        lat: field.grid.lat_deg.clone(),
-        lon: field.grid.lon_deg.clone(),
+        lat: field.grid.lat_deg.to_vec(),
+        lon: field.grid.lon_deg.to_vec(),
         ny: field.grid.shape.ny,
         nx: field.grid.shape.nx,
         projection: None,

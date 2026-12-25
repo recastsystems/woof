@@ -148,6 +148,13 @@ USER_INPUT = """\
  nested = .false., .true.,
 /
 """
+#: The levels are not what these tests are about: without them the importer
+#: writes WRF's own, whose lowest level (25 m) is under the LCZ high-rises,
+#: and the single-layer canopy model refuses the pair as wrf.exe would.
+USER_INPUT = USER_INPUT.replace(
+    " p_top_requested = 5000,",
+    " p_top_requested = 5000,\n eta_levels = "
+    + ", ".join(f"{1 - index / 49:.6f}" for index in range(50)) + ",")
 
 #: Noah mosaic (sf_surface_mosaic, mosaic_cat) is the mosaic lane's door,
 #: not this one's; these tests read the land-use keys with it set aside.

@@ -15,6 +15,10 @@ build and run scripts are in the engine tree's `tools/wrf480_gate/`.
 | A071 | Kessler, YSU, Grell-Freitas, revised MM5 surface layer, Noah, RRTMG | 654,871,971 across 215 fields and 241 frames | 0 |
 | A195 (the HRRR recipe) | Thompson, MYNN-EDMF (`bl_mynn_mixlength = 1`), MYNN surface layer, RUC with 9 soil layers, RRTMG, no cumulus | 605,907,981 across 221 fields and 241 frames | 0 |
 
+The A195 hour was run again on 21 December 2026 with 3.1's engine, on
+inputs made again from the same HRRR hour and a new native run: 0 of
+605,907,981 values differ. A071 was not run again.
+
 The scheme generations were named on the command line as WRF 4.8.0 has
 them: for A071 `cu_gf_version=gfl_873b414`, `solar_generation=wrf_480`,
 `ysu_version=wrf_480`; for A195 `bl_mynn_version=wrf_480`,

@@ -198,6 +198,52 @@ def closed_frames(forecast_dir: Path) -> list[tuple[_dt.datetime, Path]]:
     return sorted(rows)
 
 
+#: Seconds a run folder that does not exist yet is given: a launcher that starts the run and its nest together may ask
+#: for the nest first. A wrong name is refused after them.
+RUN_FOLDER_GRACE_SECONDS = 10.0
+#: Seconds between the lines that say what add-nest is waiting for.
+WAIT_WORDS_SECONDS = 60.0
+
+
+def require_run_folder(root: Path, *, grace_seconds: float = RUN_FOLDER_GRACE_SECONDS) -> None:
+    """Refuse a run folder that does not exist, naming the folders beside it that look like it.
+
+    THE BREAKAGE IT PREVENTS (0.7.13): one wrong letter in the name made add-nest wait --wait-minutes (30) without a
+    word and then ask for five flags; nothing said that the folder does not exist."""
+
+    root = Path(root)
+    deadline = time.monotonic() + max(0.0, grace_seconds)
+    while not root.exists() and time.monotonic() < deadline:
+        time.sleep(min(0.5, max(0.01, grace_seconds)))
+    if root.is_dir():
+        return
+    if root.exists():
+        raise AddNestRefusal(f"{root} is a file; add-nest takes the hex run's folder")
+    import difflib
+    try:
+        beside = sorted(entry.name for entry in root.absolute().parent.iterdir() if entry.is_dir())
+    except OSError:
+        beside = []
+    near = difflib.get_close_matches(root.absolute().name, beside, n=3, cutoff=0.6)
+    words = (f"; did you mean {' or '.join(str(root.absolute().parent / name) for name in near)}?" if near else
+             "" if beside else f"; {root.absolute().parent} does not exist or holds no folders")
+    raise AddNestRefusal(f"there is no run folder {root}{words}")
+
+
+class WaitWords:
+    """One line on the screen when a wait begins and one a minute while it lasts."""
+
+    def __init__(self, seconds_left, *, every: float | None = None):
+        self._left, self._every = seconds_left, WAIT_WORDS_SECONDS if every is None else every
+        self._next = time.monotonic()
+
+    def say(self, what: str) -> None:
+        now = time.monotonic()
+        if now >= self._next:
+            self._next = now + self._every
+            print(f"add-nest: waiting for {what} (gives up in {max(0.0, self._left()) / 60:.0f} min)", flush=True)
+
+
 def choose_start(frames: Sequence[tuple[_dt.datetime, Path]], start: str,
                  *, wait_seconds: float = 0.0, forecast_dir: Path | None = None,
                  cadence_hours: float = 1.0, on_hour: bool = False) -> _dt.datetime:
@@ -210,6 +256,7 @@ def choose_start(frames: Sequence[tuple[_dt.datetime, Path]], start: str,
     """
 
     deadline = time.monotonic() + wait_seconds
+    waiting = WaitWords(lambda: deadline - time.monotonic())
     text = start.strip()
     while True:
         if forecast_dir is not None:
@@ -236,6 +283,9 @@ def choose_start(frames: Sequence[tuple[_dt.datetime, Path]], start: str,
         if time.monotonic() >= deadline:
             raise AddNestRefusal(f"the parent has closed no frame for --start {start!r} yet "
                                  f"({len(frames)} closed)")
+        waiting.say(f"the parent to close its frame for --start {start}: {len(frames)} closed"
+                    + (f", the last {_stamp(frames[-1][0])}" if frames else "")
+                    + (f", in {forecast_dir}" if forecast_dir is not None else ""))
         time.sleep(1.0)
 
 
@@ -723,7 +773,9 @@ def add_nest(arguments: argparse.Namespace, *, lat: float | None = None, lon: fl
     budget_seconds = hold_budget_seconds(arguments.stop_after_cents, arguments.usd_per_hour)
     # A nest placed at launch (shape 1) is given with the hex run, before its mesh, static and init
     # stages have built the forecast: wait for the forecast's start record, as --watch does.
+    require_run_folder(Path(arguments.run))
     deadline = time.monotonic() + arguments.wait_minutes * 60
+    waiting = WaitWords(lambda: deadline - time.monotonic())
     while True:
         parent = parent_run(Path(arguments.run))
         for key, option in (("forecast", "forecast_dir"), ("mesh", "mesh"), ("init", "init"),
@@ -734,6 +786,7 @@ def add_nest(arguments: argparse.Namespace, *, lat: float | None = None, lon: fl
         missing = [k for k in PARENT_FLAGS if not parent.get(k)]
         if not missing or time.monotonic() >= deadline:
             break
+        waiting.say(f"the forecast in {arguments.run} to start (it has not said its {', '.join(missing)} yet)")
         time.sleep(2.0)
     if missing:
         raise AddNestRefusal(f"the parent run at {arguments.run} does not say its {missing} yet (no "
@@ -781,12 +834,6 @@ def add_nest(arguments: argparse.Namespace, *, lat: float | None = None, lon: fl
     timeline.mark("start_frame", valid=_stamp(start_valid), hours=whole,
                   parent_frames_closed=len(closed_frames(forecast_dir)))
     timeline.mark("disk_checked", **disk_check(out, size_km=arguments.size_km, dx_km=arguments.dx_km, hours=whole))
-    from .static_cache import geography_cycle_refusal
-    nest_root = nest_geog(arguments.geog)
-    geography_cycle = geography_cycle_refusal(nest_root) if nest_root else None
-    if geography_cycle:
-        # Read before the nest is announced or its prep starts (static_cache.geography_cycle_refusal).
-        raise AddNestRefusal(geography_cycle)
     # The parent's trigger loop skips storms this nest covers (nest_triggers LIVE_NESTS_NAME).
     from .nest_triggers import note_live_nest
     note_live_nest(forecast_dir, {"event": "started", "name": name, "lat": lat, "lon": lon,
@@ -1064,12 +1111,15 @@ def watch(arguments: argparse.Namespace) -> int:
 
     from .nest_triggers import read_firings
 
+    require_run_folder(Path(arguments.run))
     deadline = time.monotonic() + arguments.wait_minutes * 60
+    waiting = WaitWords(lambda: deadline - time.monotonic())
     while True:
         parent = parent_run(Path(arguments.run))
         forecast_dir = arguments.forecast_dir or parent.get("forecast")
         if forecast_dir or time.monotonic() >= deadline:
             break
+        waiting.say(f"the forecast in {arguments.run} to start")
         time.sleep(2.0)  # the forecast has not written its start record yet
     forecast_dir = Path(forecast_dir or arguments.run)
     if arguments.simulation_start:

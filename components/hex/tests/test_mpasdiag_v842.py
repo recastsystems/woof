@@ -762,9 +762,9 @@ def test_real_native_pool_output_adapter_refresh_and_alarm(gpu, native, tmp_path
     from woof.hex.mpasphys.native_backend import NativePhysics
     from woof.hex.mpasphys.session_v842 import NativePhysicsSession
     from woof.hex.mpasdiag.cloud_v842 import NativeCloudPVSoundingsOutput
-    library = os.environ.get('MPAS_DIAG_POOL_LIBRARY')
+    library = os.environ.get('MPAS_NATIVE_TAP_LIBRARY')
     if not library:
-        pytest.skip('real native pool provider required')
+        pytest.skip('set MPAS_NATIVE_TAP_LIBRARY to the native physics library tools/hx11_referee builds')
     nc, nz = 3, 6
     dimensions = dict(nCells=nc, nCellsSolve=nc, nVertLevels=nz)
     pp = F(np.zeros((nz, nc+1)))

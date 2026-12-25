@@ -61,6 +61,21 @@ impl PureRustFile {
         }
     }
 
+    /// The rows `rows` of dimension `axis` of one record, without holding the rest of it; `None` for a variable that
+    /// has no such record.
+    pub fn read_f64_rows(
+        &self,
+        name: &str,
+        time_index: usize,
+        axis: usize,
+        rows: std::ops::Range<usize>,
+    ) -> WrfResult<Option<Vec<f64>>> {
+        match self {
+            Self::Classic(reader) => reader.read_f64_rows(name, time_index, axis, rows),
+            Self::Hdf5(reader) => reader.read_f64_rows(name, time_index, axis, rows),
+        }
+    }
+
     pub fn read_u8(&self, name: &str) -> WrfResult<Vec<u8>> {
         match self {
             Self::Classic(reader) => reader.read_u8(name),

@@ -110,6 +110,8 @@ class CommonWind:
             cu = node.state.existing_scratch('cu_rainc')
             if nc is None:
                 raise ValueError('nest rain swath requires a prognostic precipitation counter')
+            from woof.core.bucket_totals import whole_of
+            nc, cu = whole_of(node.state, 'rainnc', nc), whole_of(node.state, 'rainc', cu)
             total = self.sample(nc if cu is None else nc + cu)
             from woof.core.physics_continuation import accumulation_ring
             ring = accumulation_ring(node.cfg.run)
@@ -289,6 +291,8 @@ def render_roster(root, trajectories, request, *, member_order, history_ledger):
     groups = {}
     by_member = {}
     for row in records:
+        if row['member_id'] not in member_order:
+            continue  # a member that did not finish: its histories stay, and it has no track
         if row['retirement_state'] == 'retired':
             raise RuntimeError('cyclone products require histories before raw retirement')
         groups.setdefault((row['member_id'], row['domain']), []).append(row)

@@ -491,6 +491,17 @@ __device__ void mg_mmicro_pcond(int pver, R8 deltatin, V tn, V qn, V qc_in,
                 }
                 // heterogeneous freezing of cloud water
                 if (qcic(k) >= qsmall && t(k) < R8(269.15)) {
+#ifdef GPUWM_CAM_FAST
+                    // WRF multiplies the drop number by the freezing factor, 1e18 at 210 K and 4e21 at 198 K, before it
+                    // divides by the slope to the sixth power.  The default run compiles this file in binary32, where
+                    // that product is infinite at a cold storm top and the column came back as NaN.  The factor is per
+                    // drop volume, 1 / lamc**3, so it is divided by that first; the terms are WRF's.
+                    const R8 frzc = bimm * ((mg_exp(aimm * (R8(273.15) - t(k))) - ONE) / ip3(lamc(k)));
+                    mnuccc(k) = cons9 / (cons3 * cons19) * pi * pi / R8(36.) * rhow
+                                * (cdist1(k) * (mg_gamma(R8(7.) + pgam(k), bad) / ip3(lamc(k)))) * frzc;
+                    nnuccc(k) = cons10 / (cons3 * qcvar) * pi / R8(6.) * cdist1(k)
+                                * mg_gamma(pgam(k) + R8(4.), bad) * frzc;
+#else
                     mnuccc(k) = cons9 / (cons3 * cons19) * pi * pi / R8(36.) * rhow
                                 * cdist1(k) * mg_gamma(R8(7.) + pgam(k), bad)
                                 * bimm * (mg_exp(aimm * (R8(273.15) - t(k))) - ONE)
@@ -498,6 +509,7 @@ __device__ void mg_mmicro_pcond(int pver, R8 deltatin, V tn, V qn, V qc_in,
                     nnuccc(k) = cons10 / (cons3 * qcvar) * pi / R8(6.) * cdist1(k)
                                 * mg_gamma(pgam(k) + R8(4.), bad) * bimm
                                 * (mg_exp(aimm * (R8(273.15) - t(k))) - ONE) / ip3(lamc(k));
+#endif
                     R8 tcnt = mg_pow(R8(270.16) - t(k), R8(1.3));
                     R8 viscosity = R8(1.8e-5) * mg_pow(t(k) / R8(298.0), R8(0.85));
                     R8 mfp = R8(2.0) * viscosity
@@ -593,10 +605,17 @@ __device__ void mg_mmicro_pcond(int pver, R8 deltatin, V tn, V qn, V qc_in,
                 }
                 // heterogeneous freezing of rain
                 if (t(k) < R8(269.15) && qric(k) >= qsmall) {
+#ifdef GPUWM_CAM_FAST
+                    // The same factor and the same order as for cloud water above.
+                    const R8 frzr = bimm * ((mg_exp(aimm * (R8(273.15) - t(k))) - ONE) / ip3(lamr(k)));
+                    mnuccr(k) = R8(20.) * pi * pi * rhow * (nric(k) / ip3(lamr(k))) * frzr;
+                    nnuccr(k) = pi * nric(k) * frzr;
+#else
                     mnuccr(k) = R8(20.) * pi * pi * rhow * nric(k) * bimm
                                 * (mg_exp(aimm * (R8(273.15) - t(k))) - ONE) / ip3(lamr(k)) / ip3(lamr(k));
                     nnuccr(k) = pi * nric(k) * bimm
                                 * (mg_exp(aimm * (R8(273.15) - t(k))) - ONE) / ip3(lamr(k));
+#endif
                 } else {
                     mnuccr(k) = ZERO;
                     nnuccr(k) = ZERO;

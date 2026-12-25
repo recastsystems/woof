@@ -141,6 +141,12 @@ class NudgingConfig:
         # WRF module_physics_init: nearest integer, at least one step.
         return max(1, int(self.fgdt * 60.0 / dt + 0.5))
 
+    def holds(self, cfg):
+        """Whether a refresh is kept for later steps, on the fixed clock or the adaptive one."""
+        if getattr(cfg, 'use_adaptive_time_step', False):
+            return self.fgdt > 0.
+        return self.cadence_steps(cfg.dt) > 1
+
     def held_steps(self, dt):
         """Most steps one refresh's tendency is applied (kernels.cu relax).
 
@@ -220,10 +226,69 @@ class NudgingOptions:
         return {str(key): value.to_dict() for key, value in self.domains}
 
 
+#: WRF's &fdda names for controls a [nudging] table spells its own way.  A
+#: user who copies ``xwavenum = 3`` or ``grid_fdda = 1`` from a namelist means
+#: exactly that, so the WRF spelling is read rather than refused.
+WRF_SPELLINGS = {"xwavenum": "cutoff_x", "ywavenum": "cutoff_y"}
+#: WRF ``grid_fdda``: 0 off, 1 grid (analysis) nudging, 2 spectral nudging.
+GRID_FDDA_MODES = {1: "grid", 2: "spectral"}
+
+
+def _table_row(row, where):
+    """One [nudging] row with WRF's spellings read and unknown keys refused.
+
+    Breakage: ``grid_fdda = 1`` -- WRF's own name for analysis nudging --
+    reached ``NudgingConfig(**row)`` and stopped ``woof check`` with a
+    Python ``TypeError`` traceback instead of a sentence.
+    """
+    row = dict(row)
+    for wrf, ours in WRF_SPELLINGS.items():
+        if wrf in row:
+            value = row.pop(wrf)
+            if ours in row and row[ours] != value:
+                raise ValueError(
+                    f"{where} sets {wrf} = {value!r} and {ours} = {row[ours]!r}; "
+                    f"{wrf} is WRF's name for {ours}, so set one of them")
+            row[ours] = value
+    if "grid_fdda" in row:
+        value = row.pop("grid_fdda")
+        if isinstance(value, bool) or value not in (0, 1, 2):
+            raise ValueError(
+                f"{where} grid_fdda = {value!r}: WRF's grid_fdda is 0 (off), "
+                "1 (grid nudging) or 2 (spectral nudging)")
+        if value == 0:
+            if row.get("enabled") is True:
+                raise ValueError(f"{where} sets grid_fdda = 0 (off) and enabled = true; set one of them")
+            row["enabled"] = False
+        else:
+            mode = GRID_FDDA_MODES[value]
+            if "mode" in row and row["mode"] != mode:
+                raise ValueError(
+                    f"{where} sets grid_fdda = {value} ({mode} nudging) and mode = {row['mode']!r}; "
+                    "set one of them")
+            if row.get("enabled") is False:
+                raise ValueError(f"{where} sets grid_fdda = {value} and enabled = false; set one of them")
+            row.update(mode=mode, enabled=True)
+            row.setdefault("convention", "wrf")
+    known = set(NudgingConfig.__dataclass_fields__)
+    unknown = sorted(set(row) - known)
+    if unknown:
+        from woof.experiment import did_you_mean
+        from woof.explain import layered
+        spelled = known | set(WRF_SPELLINGS) | {"grid_fdda"}
+        named = ", ".join(f"{key!r}{did_you_mean(key, spelled)}" for key in unknown)
+        raise ValueError(layered(
+            f"{where} does not have a key {named}; no key is ignored, because a dropped key runs a "
+            "default under the name of your value.",
+            f"Known {where} keys: {sorted(spelled)}."))
+    return row
+
+
 def from_mapping(row, domain_ids=(1,)):
     """Parse a root request and optional [nudging.domain.N] overrides."""
     row = dict(row)
     selected = row.pop("domain", {})
+    row = _table_row(row, "[nudging]")
     result = {}
     if row:
         row.setdefault("enabled", True)
@@ -236,7 +301,7 @@ def from_mapping(row, domain_ids=(1,)):
         grid_id = int(key)
         if grid_id not in domain_ids:
             raise ValueError(f"nudging domain {grid_id} does not exist")
-        settings = {**row, **value}
+        settings = {**row, **_table_row(value, f"[nudging.domain.{grid_id}]")}
         settings.setdefault("enabled", True)
         if settings.get("mode") == "grid":
             settings.setdefault("convention", "wrf")

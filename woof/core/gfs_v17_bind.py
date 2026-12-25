@@ -310,9 +310,11 @@ class GfsV17Bindings:
         pmb = ak[: self.nlev] + settings0.pref * bk[: self.nlev]
         zu = -7000.0 * np.log(pmb / settings0.pref)
         from woof.core import gfs_v17_whole_mesh     # the resolution row from the whole mesh's cells
-        area = gfs_v17_whole_mesh.cell_area(cp.asnumpy(need(f, "cell_area", s)))
+        own_area = cp.asnumpy(need(f, "cell_area", s))
+        area = gfs_v17_whole_mesh.cell_area(own_area)
         settings = U.GfsV17DragSettings.for_mesh(float(np.sqrt(area.mean())), **self.drag_overrides)
-        drag = U.GfsV17Drag(zu, settings, precision="double" if self.numerics == "strict" else "single")
+        rows = U.column_rows(own_area, area, self.drag_overrides)   # a variable mesh: each cell's own ladder row
+        drag = U.GfsV17Drag(zu, settings, precision="double" if self.numerics == "strict" else "single", rows=rows)
         statics = self._drag_statics_from_pool(f)
         geometry = {"dx": need(f, "characteristic_grid_lengthscale", s),
                     "xlat_d": need(f, "latitude_in_degree", s), "sinlat": need(f, "sine_of_latitude", s)}
@@ -1215,7 +1217,8 @@ class GfsV17Bindings:
         cfg = tr.TempoConfig(
             aerosolaware=False, hailaware=False, hailhyperaware=False,
             semi_sedi=GFS_V17_SEMI_FLAG, refl10cm=do_radar,
-            rain_snow_limiter="upstream")  # GFS v17's TEMPO in both numerics (tempo_runtime.rain_snow_limiter)
+            # strict: NOAA's own words; fast: the closed limiter (tempo_runtime.rain_snow_limiter)
+            rain_snow_limiter="upstream" if self.numerics == "strict" else None)
         prcp = cp.ascontiguousarray(need(f, "lwe_thickness_of_explicit_precipitation_amount", s), dtype=cp.float64).copy()
         rain = cp.ascontiguousarray(need(f, "lwe_thickness_of_explicit_rain_amount", s), dtype=cp.float64).copy()
         graupel = cp.ascontiguousarray(need(f, "lwe_thickness_of_graupel_amount", s), dtype=cp.float64).copy()

@@ -94,7 +94,7 @@ def test_the_named_forecast_pair_is_masked_digest_identical(receipts):
 SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     "src/hexcore/cuda_driver.py": {
         "recorded": "cb6477ef2fd02ad551e9b6c8af0724c94fc4d90bdc712fff1378d218662f5d04",
-        "current": "3169e94c686f72aed553e86789592bff1ea5527ec0f7c76afab075f6dbdf4aa9",
+        "current": "42eddc9ee9376044aeb5ee05a9a2236ae1427c6f533541976b2339cd1bd0bfdf",
         "why": (
             "the convection rule by spacing: _v841_physics_cadences reports "
             "convection: None when no cumulus scheme is selected instead of "
@@ -143,9 +143,29 @@ SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
             "with LES off, so the arithmetic they measured is unchanged"
         ),
     },
+    "src/hexcore/cuda_v841.py": {
+        "recorded": "e638896c75c72d714697247f006cad2c3eb428550411cfa451844e3f5ea9df18",
+        "current": "6fe1adb04f7a3bde16371f4127879a375a9afc22da2b3169f4853d1aa2753ff4",
+        "why": (
+            "Moved by the same-host rank speed work (between the 6 Oct 2026 "
+            "tree and the 0.4.15 release of 7 Nov 2026): "
+            "DeviceContext.validate runs its full check once per context and "
+            "dimension set, and a repeat call with the same dimensions only "
+            "confirms that the context still holds the very arrays it admitted, "
+            "with the same shapes (the dycore and acoustic launches call it on "
+            "every launch: host work that slowed eight same-host ranks).  The "
+            "whole difference is that memo: two imports, a module-level "
+            "attrgetter of the ten context arrays, one dataclass field that is "
+            "not compared, and the early return and the store in validate.  "
+            "Host only; no CUDA source, launch or arithmetic line moved, and a "
+            "first call runs the check it ran before.  Found when the 0.7.14 "
+            "gate first ran these receipts (21 Dec 2026): from November to "
+            "then they skipped at every gate, so the drift went unrecorded"
+        ),
+    },
     "src/hexcore/cuda_regional_forecast_v841.py": {
         "recorded": "3aa30ec3c3a11c1152a67d1fcbc8b2d470fd8ac2446ec8f7ec34906873421e88",
-        "current": "54827d5625e479b8c97d150187b9b220452101b08ecf293376f272ac6c187077",
+        "current": "f781651a8bd772d56541be266a506e8b83f65cca3fbd5538363a87ec0b1ac39c",
         "why": (
             "Integration 2026-10-04 adds explicit rank constructor dispatch "
             "and preserves the ordinary constructor. The twelve arithmetic "
@@ -190,7 +210,7 @@ SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     },
     "src/hexcore/regional_v841.py": {
         "recorded": "e74d345e3a2e02fe6887840e7ad3a8166ea302082e6a505d138c5293fef69a43",
-        "current": "9c8ff0ff283c096cf2f5ac9d965bc14f277ee3dbf100383c076ec007920136bd",
+        "current": "4f2c7b13d4f4799416ed83fa1e9ab62982cbfe81140182b8a3834ff52d1abf3a",
         "why": (
             "provenance scrub, 2026-08-27: ONE line of the module "
             "docstring named the machine the native v8.4.1 sources were "
@@ -213,7 +233,7 @@ SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     },
     "src/hexcore/cuda_backend/runtime.py": {
         "recorded": "4deab4b3a37467491a531750e8618705c6884c19c0395891bc426fce2ea6ba5a",
-        "current": "f85dc5fa4075e34c002bbe86b375bf556d211f4e6e2d259404f157f528819fc4",
+        "current": "6677a7760051950f6e2024109293aa425a8e1a6ff9eaecc10f4201c93baa9b69",
         "why": (
             "2026-10-15: require_cuda's default runtime floor 13000 -> 12000 "
             "(CUDA 12 support) and one docstring paragraph; host Python "
@@ -272,7 +292,7 @@ SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     },
     "src/hexcore/cuda_acoustic_v841.py": {
         "recorded": "fc5059cfc3fc894c60371caf0d8b89f309605152360a18f983b31e4d32cb6ed2",
-        "current": "6a263274cf71e56043c4c2f1a18c7040df17b013d7649db5ebc85662dbd105a6",
+        "current": "de20dd9b26a769f913f6d3b9bd3b3fe2d72667a736ad5e0f6a3f6d8585de809c",
         "why": (
             "2026-10-19 LTS hook repair: unspecialized lookups retain their "
             "two-part key; the acoustic tap uses the launched shape identity. "
@@ -362,7 +382,7 @@ SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     },
     "src/hexcore/cuda_regional_v841.py": {
         "recorded": "b9f1dbdbbd123066f1fec2ebebbb664da7b4d5b62bce06a15f42dc96193a4ab5",
-        "current": "755b4383edb5d741b6d071ea034e8a0fc2e15ff91c95c942e198e96290ab6377",
+        "current": "a6bad689ee5ee1fd35f91019f703da97b947d4d6b127bd8df4b06716a823aa5b",
         "why": (
             "0.2.0 package rename, 2026-08-28: the token mpas_port became "
             "hexcore. This file is byte-identical to the copy these receipts "
@@ -393,7 +413,7 @@ SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     },
     "src/hexcore/cuda_transport_v841.py": {
         "recorded": "55c66759d9c81f65ed71ce77570897c102fd64661da6ad6c37b438b27771ab23",
-        "current": "d59485c78830d813b72b124b2214b15b2898ee423add98b40b87c098730d799d",
+        "current": "8508ba1002d859ba15e7bd878364091129b05d5ce27c69994172457840686f84",
         "why": (
             "2026-10-28 level-parallel integer zero classification: cells then "
             "levels preserve uint32 OR exactly; fast and strict device "

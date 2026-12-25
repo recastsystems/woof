@@ -457,13 +457,14 @@ def test_the_cli_registers_version_and_it_exits_zero(capsys):
 def test_doctor_reports_which_copy_of_gpuwm_produced_it(argv, capsys):
     """A report that diagnoses an estate has to say whose.
 
-    First line, in both widths: it reframes everything under it.
+    Directly under the verdict, in both widths: it reframes everything after it.
     """
     from woof import cli
 
     cli.main(argv)
-    out = capsys.readouterr().out
-    assert out.splitlines()[0] == version_cli.headline()
+    head = capsys.readouterr().out.splitlines()[:4]
+    assert head[0].startswith("woof doctor: ")
+    assert any(line.strip().removeprefix("info").strip() == version_cli.headline() for line in head[1:]), head
 
 
 def test_the_json_report_is_still_only_json(capsys):

@@ -34,7 +34,7 @@ def _nccl_or_skip():
 
 
 def _gate(out, *extra):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GPUWM_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GPUWM_", "WOOF_"))}
     env.setdefault("PYTHON_GIL", "0")
     done = subprocess.run([sys.executable, "-m", "tilestream.hosts_gate", *extra,
                            "--steps", "12", "--out", str(out)],

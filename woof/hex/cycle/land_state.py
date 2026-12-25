@@ -57,7 +57,9 @@ LAND_FIELDS = (
     # Noah diagnoses Q1=Q2+ETA_KINEMATIC*CP/RCH (signed dew flux),
     # then QSFC=Q1/(1-Q1); native noahlsm:805 and noahdrv:1283.
     LandField('qsfc', units='kg kg-1', role='diagnostic'),
-    LandField('sfcrunoff', lower=0, units='mm'), LandField('udrunoff', lower=0, units='mm'),
+    LandField('sfcrunoff', lower=0, units='mm'),
+    # Nine-level RUC draws water up where its deepest level is the wetter one, and the total falls (ruc_water).
+    LandField('udrunoff', lower=0, units='mm', role='diagnostic', signed_diagnostic_soil_levels=(9,)),
     # Native RUC land_snowtemp L4334-4344 evaluates
     # snwepr/delt - (snwepr/(epot*ras*delt))*epot*ras, then GOTO 88
     # skips MAX(0,smelt). L3249 accumulates that signed cancellation

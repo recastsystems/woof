@@ -55,11 +55,11 @@ def test_a_valid_interval_still_authors(tmp_path, capsys):
 def test_the_clock_helper_names_a_nonfinite_interval_and_ignores_an_unused_nest_one():
     for bad in (float("inf"), float("nan"), 0.0, -1.0):
         with pytest.raises(ValueError, match="history interval must be a finite"):
-            derived_time_step_s(40.0, 12000.0, run_seconds=3600.0, ratios=(),
+            derived_time_step_s(12000.0, run_seconds=3600.0, ratios=(),
                                 history_interval_s=bad)
         with pytest.raises(ValueError, match="nest history interval must be a finite"):
-            derived_time_step_s(40.0, 12000.0, run_seconds=3600.0, ratios=(3,),
+            derived_time_step_s(12000.0, run_seconds=3600.0, ratios=(3,),
                                 nest_history_interval_s=bad)
     # A single-domain ladder never reads the nest interval.
-    assert derived_time_step_s(40.0, 12000.0, run_seconds=3600.0, ratios=(),
+    assert derived_time_step_s(12000.0, run_seconds=3600.0, ratios=(),
                                nest_history_interval_s=float("inf")) > 0

@@ -15,7 +15,9 @@ them, and the stop has to reach them at a step boundary.
 Nothing is mocked here. The tests need a CUDA card, the provider network
 (a small GFS window, cached under ``WOOF_GO_DOOR_OUTDIR`` when that is set)
 and the WPS geography tree, and they are gated on ``WOOF_NETWORK_TESTS=1``
-like the recipe door's own real-door file.
+like the recipe door's own real-door file.  The release's device leg runs
+the same door from a kept window, without the network, in
+tests/test_ensemble_front_door_gpu.py.
 """
 import json
 import os
@@ -125,7 +127,7 @@ def test_go_with_plain_members_completes_or_is_refused_at_the_door(tmp_path):
     the fetch and the preparation is not.
     """
     config, case_root = _tiny_config(tmp_path)
-    ran, runs = _go(config, case_root, "--members", "2", "--keep-member-files")
+    ran, runs = _go(config, case_root, "--members", "2", "--recipe", "wofs", "--keep-member-files")
     text = ran.stdout + ran.stderr
     assert "Traceback" not in text and "is not callable" not in text, text[-6000:]
     if ran.returncode != 0:
@@ -197,7 +199,7 @@ def test_interrupt_stops_a_running_ensemble_at_the_door(tmp_path, members):
     """
     config, case_root = _tiny_config(tmp_path)
     code, seconds, text, runs = _interrupt_once_a_member_is_stepping(
-        config, case_root, tmp_path / "door.log", "--members", str(members), "--keep-member-files")
+        config, case_root, tmp_path / "door.log", "--members", str(members), "--recipe", "wofs", "--keep-member-files")
     assert "Traceback" not in text, text[-6000:]
     if seconds is None and code == 2 and members > 1:
         assert [line for line in text.splitlines() if line.startswith("woof go: ")], text[-6000:]

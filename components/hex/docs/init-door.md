@@ -6,10 +6,14 @@ case-7 port); this door finds the engine, refuses bad inputs by name before an
 engine run, and writes a provenance receipt beside the init file.
 
 After species initialization the door completes the pressure balance with the
-weight of cloud, rain, ice, snow and graupel, preserving column mass. This is on
+weight of cloud, rain, ice, snow and graupel, keeping the source's lowest pressure
+and every temperature. This is on
 by default for both producer routes; `--condensate-balance no` retains the old
 output for strict comparisons. See [condensate balance](init-condensate-balance.md)
 for the equations, fields changed and precision limits.
+
+The engine's own repairs (pressure, vapour and lowest layers from a source with few levels, the first updraught over hills,
+ice on lakes and sea) have one page: [repairs of the start](start-corrections.md).
 
 ## Invocation (native-free, the normal mode)
 
@@ -115,14 +119,24 @@ of water to kg m-2. A sea-ice area-fraction row selects 10-2-0 when present;
 it does not select sea-ice thickness 10-2-1. The public indexes carry
 thickness but no area fraction at any lead (0.25 and 0.1 degree, checked
 2026-10-28), so the IFS rows declare a `surface_input`: the same cycle's GFS
-analysis ICEC and LAND records (about 130 kB) are written to a second WPS
+analysis ICEC, ICETK and LAND records (about 200 kB) are written to a second WPS
 intermediate and passed to the init as `--sfc-met` (MPAS `config_input_sst`).
 The init interpolates that SEAICE over water with the GFS file's OWN land mask.
 MPAS's rule that marks water below 271 K as ice reads the SST of the surface
 input, so it applies only when that input carries an SST (or SKINTEMP) record;
-this companion carries none, and the init keeps GFS's own concentration (with
-gpuwm 3.0.14; earlier engines applied the rule to the first guess's skin and
-set every water cell below 271 K to ice concentration 1).
+this companion carries none, and the init keeps GFS's own concentration.
+
+Sea-ice thickness (`ICETK`, GRIB2 10-2-1) travels beside the ice fraction: from GFS, GEFS, CFS and both ICONs, and from
+the GFS records the ECMWF and AI-model rows borrow. The init stores it as `ice_thickness`, and suites that run woof's
+prognostic sea ice (gpuwm 3.1.0 and later) start their ice from it, kept within 0.1 to 8 m; a cell without one starts
+at 1 m, as every cell did before. NOAA's own suites and MPAS's sea ice use their fixed 3 m and do not read it. Strict
+numerics takes none.
+
+The temperatures inside sea ice and lake ice come from the source where it is a RUC model whose first guess holds the nine
+levels (HRRR). An ice cell takes the mean of the ice points round it that are frozen at every level; HRRR's small lakes
+hold older ground there and give none. RUC takes them at its own levels, a land model with 3 m of ice in equal layers at
+the middle of each. Elsewhere, and under strict numerics, the start program's line from the skin to 271.4 K stays. The
+receipt has it under `ice_column`.
 
 `SOILGEO` is a scratch input and `SOILHGT` is a declared derived output.
 The existing writer computes `SOILHGT = SOILGEO / 9.81`; the output row is
@@ -137,8 +151,11 @@ size. That is why the sea-ice companion travels as the separate surface
 input above, never as an extra input to the primary writer.
 
 `verification/ifs-open-data/source-contract.json` records the level, soil and
-gap contract. Hydrometeors start at zero on this cold-start path for both
-sources. Soil uses the MPAS engine's existing depth interpolation onto Noah
+gap contract. ECMWF publishes cloud for the whole column only: since 0.8.0 an
+IFS start puts it, and the column's rain, into the moistest layers, and an AIFS start, whose files hold
+none, begins with a clear sky. The boundary files carry
+the same ([what hour zero
+holds](hex-point-hrrr.md#what-hour-zero-holds)). Soil uses the MPAS engine's existing depth interpolation onto Noah
 midpoints. The WRF mapped composition's conservative layer remap is a
 different path and is not claimed for hex.
 

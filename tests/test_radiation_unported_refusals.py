@@ -10,7 +10,7 @@ import pytest
 from woof import config as config_mod
 from woof.namelist_import import import_namelists
 
-from test_namelist_import import INPUT_TEXT, _pair
+from test_namelist_import import INPUT_TEXT, WPS_TEXT, _pair
 
 #: WRF v4.6.1/v4.7.1 Registry.EM_COMMON radiation selector values.
 WRF_RA_LW = (0, 1, 3, 4, 5, 7, 14, 24, 31, 99)
@@ -58,12 +58,14 @@ def _cfg(**kw):
     return base_cfg(**kw)
 
 
-def test_aer_opt_1_selects_the_legacy_rrtmg_spectrum_like_2_and_3():
-    """aer_opt 1 runs only on legacy RRTMG shortwave, so an ordinary namelist
-    selecting it takes that spectrum by default instead of refusing and
-    asking for --rrtmg-variant (aer_opt 2 and 3 already did)."""
+def test_aer_opt_1_and_2_import_without_naming_a_radiation_variant(tmp_path):
+    """The aerosol options run on WRF's own RRTMG shortwave, which a plain
+    import keeps, so neither asks for --rrtmg-variant."""
     from woof.physics_compat import RRTMG_VARIANT_LEGACY
-    from woof.namelist_import import _default_rrtmg_variant_for_namelist
-    for value in (1, 2, 3):
-        inp = {"physics": {"aer_opt": [value], "bl_pbl_physics": [1]}}
-        assert _default_rrtmg_variant_for_namelist(inp) == RRTMG_VARIANT_LEGACY
+    for value, domains in ((1, 1), (2, 2)):
+        inp = INPUT_TEXT.replace("&physics\n", f"&physics\n aer_opt = {value},\n")
+        inp = inp.replace(" max_dom = 2", f" max_dom = {domains}")
+        wps = WPS_TEXT.replace(" max_dom = 2", f" max_dom = {domains}")
+        text, _ = import_namelists(*_pair(tmp_path, wps=wps, inp=inp))
+        assert f'ra_rrtmg_variant = "{RRTMG_VARIANT_LEGACY}"' in text
+        assert f"aer_opt = {value}" in text

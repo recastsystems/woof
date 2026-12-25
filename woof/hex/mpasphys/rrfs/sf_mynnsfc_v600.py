@@ -8,6 +8,8 @@ from __future__ import annotations
 from woof.backend import compilation_target as _compilation_target
 from woof.hex import numerics as _hex_numerics
 from importlib.resources import files
+import re
+
 import numpy as np
 
 SCHEME = 'sf_mynnsfclay'
@@ -3519,20 +3521,40 @@ extern "C" __global__ void mynnsfc_subnormal(float *x) {
 
 _MODULES = {}
 
+# The land, water and ice helpers (the z/L solve, the stability tables, the roughness lengths) as SOURCE declares them.
+_HELPER_CALL = re.compile(r"__device__ __noinline__ ((?:void|float) m_(?:land|water|ice)_(?!mynnsfc_))")
 
-def cuda_source(waves=False, corrections=(), *, native_math=False):
+
+def inline_helpers(text):
+    """The surface layer with every land, water and ice helper compiled into its caller; no statement changes.
+
+    NVRTC 12.9 builds the helper calls wrongly for the newest compute target (sm_120): where the columns of one launch
+    block part ways between stable and unstable air over snow or sea ice, an unstable column came back with z/L = 0,
+    psi_m = 0 and psi_h = 0, so its fluxes missed the stability correction and depended on which columns stood beside
+    it. Without the calls the columns are independent again (tests/test_mynnsfc_neighbours.py)."""
+    out, found = _HELPER_CALL.subn(r"__device__ __forceinline__ \1", text)
+    if not found:
+        raise ValueError("MYNN-SFC v6.0.0: no land, water or ice helper declaration found to inline")
+    return out
+
+
+def cuda_source(waves=False, corrections=(), *, native_math=False, stable=None):
     """RRFS MPAS-Model-rrfs/src/core_atmosphere/physics/physics_noaa/MYNN-SFC/MPAS/module_sf_mynnsfc_driver.F90:73-87 @1d6e370e.
 
     ``corrections``: correct mode's fork ids (SF1); none is the pinned source byte for byte.
     ``native_math`` (the experimental WOOF_HEX_FAST_NATIVE_MATH): the surface layer's log, exp, pow and atan are
     CUDA's own binary32 functions instead of the glibc-exact ones, whose kernels hold binary64 steps; the body and
-    every other line are the same."""
+    every other line are the same. ``stable``: the limit on z/L in stable air (stable_surface), else the environment's."""
+    from .. import stable_surface
     kernels=files('woof').joinpath('core/kernels')
     body=SOURCE
     if "SF1" in _corrections_key(corrections):
         if body.count(_SF1[0])!=1:
             raise ValueError(f"MYNN-SFC correct mode: SF1 anchor found {body.count(_SF1[0])} times")
         body=body.replace(*_SF1)
+    if stable_surface.form(stable) == "gfs":
+        body=stable_surface.noaa_source(body)
+    body = inline_helpers(body)
     maths = ("#define SL_LOG logf\n#define SL_EXP expf\n#define SL_POW powf\n#define SL_ATAN atanf\n" if native_math else
              "#define SL_LOG mynn_glibc_logf\n#define SL_EXP mynn_glibc_expf\n#define SL_POW mynn_glibc_powf\n"
              "#define SL_ATAN glibc_atanf\n")
@@ -3556,8 +3578,12 @@ def module(waves=False, corrections=()):
     native=fast_native_math_enabled()
     if native:
         key = key + ('native-math',)
+    from ..stable_surface import form
+    if form() != 'mynn':
+        key = key + (form(),)
     if key not in _MODULES:
-        binary,_=compiler.compile_using_nvrtc(cuda_source(waves=waves, corrections=chosen, native_math=native),
+        from ..binary32_source import default_text
+        binary,_=compiler.compile_using_nvrtc(default_text(cuda_source(waves=waves, corrections=chosen, native_math=native)),
             options=_hex_numerics.options(('--std=c++17','--fmad=false','--ftz=false',
                      '--prec-div=true','--prec-sqrt=true')),
             arch=_compilation_target(dev, xp=cp),cache_in_memory=True)
@@ -3678,7 +3704,8 @@ def from_mpas(mesh, diagnostics, surface, profiles, *, len_disp,
     packed=cp.zeros((len(FIELDS),n),cp.float32)
     for name in _DIAG_INPUT: packed[FIELDS.index(name)]=diagnostics[name]
     packed[FIELDS.index('pblh')]=diagnostics['hpbl']
-    for name,key in _SURFACE.items(): packed[FIELDS.index(name)]=surface[key]
+    from woof.hex.mpasphys.stable_surface import noaa_fields
+    for name,key in noaa_fields(_SURFACE).items(): packed[FIELDS.index(name)]=surface[key]
     packed[FIELDS.index('psfcpa')]=profiles['psfcpa']
     for name in ('u3d','v3d','t3d','qv3d','p3d','dz8w','th3d','rho3d'):
         packed[FIELDS.index(name)]=profiles[name][0]
@@ -3710,7 +3737,7 @@ def driver(mesh, diagnostics, surface, profiles, *, itimestep,len_disp,
            xice_threshold,config_frac_seaice=False,config_do_restart=False,
            config_do_DAcycling=False,config_lsm_scheme='sf_ruc',
            config_mynn_sfcflux_land=0,config_mynn_sfcflux_water=0,spp_pbl=0,
-           sea_state=None, ocean_z0=None, corrections=()):
+           sea_state=None, ocean_z0=None, corrections=(), part_ice=False):
     """RRFS MPAS-Model-rrfs/src/core_atmosphere/physics/mpas_atmphys_driver_sfclayer.F:1148-1209,1390-1463 @1d6e370e."""
     import cupy as cp
     initflag=int(not (config_do_restart or config_do_DAcycling or itimestep>1))
@@ -3722,11 +3749,17 @@ def driver(mesh, diagnostics, surface, profiles, *, itimestep,len_disp,
     options=cp.asarray([values[name] for name in OPTIONS],cp.int32)
     packed,sea=from_mpas(mesh,diagnostics,surface,profiles,len_disp=len_disp,
                          xice_threshold=xice_threshold,config_frac_seaice=config_frac_seaice)
+    if part_ice:
+        from .part_ice_skin import separate
+        skin=packed[FIELDS.index('tsk')]
+        separate(skin,surface['sst'],surface['xice'],xice_threshold,own=skin)
     errors=run_packed(packed,options,xice_threshold=xice_threshold,ocean_z0=ocean_z0,corrections=corrections)
     if config_frac_seaice:
         # hpbl_p is shared by both native calls; the first cold-start update
         # is visible to the sea call, without modifying diag_physics%hpbl.
         sea[FIELDS.index('pblh')]=packed[FIELDS.index('pblh')]
+        from woof.hex.mpasphys.rrfs.part_ice_skin import open_water
+        open_water(sea,FIELDS,corrections)
         errors=run_packed(sea,options,xice_threshold=xice_threshold,errors=errors,ocean_z0=ocean_z0,corrections=corrections)
         # RRFS MPAS-Model-rrfs/src/core_atmosphere/physics/mpas_atmphys_driver_sfclayer.F:335-361,1434-1445 @1d6e370e
         # These globals survive sfclayer deallocation for native sea-ice/RUC.
@@ -3750,6 +3783,7 @@ def launch_slot(call):
     mesh,diag,sfc,atm,configs,state=(pools[k] for k in
         ('mesh','diag_physics','sfc_input','atm_input','configs','scalar_state'))
     from ...wave_surface import feedback
+    from .part_ice_skin import applies
     return driver(mesh,diag,sfc,atm,itimestep=call.itimestep,
         len_disp=configs['config_len_disp'],xice_threshold=state['xice_threshold'],
         config_do_restart=configs['config_do_restart'],config_do_DAcycling=configs['config_do_DAcycling'],
@@ -3757,7 +3791,8 @@ def launch_slot(call):
         config_lsm_scheme=call.options['config_lsm_scheme'],
         config_mynn_sfcflux_land=call.options['config_mynn_sfcflux_land'],
         config_mynn_sfcflux_water=call.options['config_mynn_sfcflux_water'],
-        sea_state=pools['prepared'],ocean_z0=feedback(pools),corrections=getattr(call,'corrections',()))
+        sea_state=pools['prepared'],ocean_z0=feedback(pools),corrections=getattr(call,'corrections',()),
+        part_ice=applies(call))
 
 
 def register_backend(registry):
@@ -3770,14 +3805,16 @@ def register_backend(registry):
 # Exact mode never calls cuda_source with an id: its source is the pinned transcription byte for byte.
 # ---------------------------------------------------------------------------------------------------
 #: The fork correction ids this implementation applies (declared in the suite table's cuda_entries row).
-CORRECTIONS = ("SF1",)
+#: SF1 is a change of the source, SF2 of what the second call is handed (part_ice_skin.open_water).
+CORRECTIONS = ("SF1", "SF2")
 #: SF1 (MYNN-SFC f0c1839): the cold-start reset condition, upstream's .not.(restart .or. loc_cycle).
 _SF1 = ("if (((itimestep==1)&&((!restart)||(!loc_cycle)))) {",
         "if (((itimestep==1)&&(!(restart||loc_cycle)))) {")
 
 
 def _corrections_key(corrections) -> tuple:
-    return tuple(sorted(set(corrections or ()) & set(CORRECTIONS)))
+    """The ids that change the source, in one order: the kernel's own key."""
+    return tuple(sorted(set(corrections or ()) & {"SF1"}))
 
 
 # WOOF_HEX_AD_PARAMS (default unset: nothing changes) runs the forward at chosen values of the carried constants.

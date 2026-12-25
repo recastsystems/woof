@@ -468,6 +468,12 @@ def _release_vertical_geometry(release, handle, nbytes):
         _vertical_geometry_bytes -= nbytes
 
 
+def _column_form(extrap, ground_floor) -> int:
+    """The bridge's column form: bit 0 is the ``T`` extrapolation below ground, bit 1 ``vinterp_ground_floor``."""
+
+    return int(extrap == "temperature") | (2 if ground_floor else 0)
+
+
 class _NativeVerticalGeometry:
     """Own immutable Rust geometry while each field keeps its original checks."""
 
@@ -489,14 +495,14 @@ class _NativeVerticalGeometry:
             self._release()
 
     def apply(self, field, surface_value, source_pressure, surface_pressure,
-              target_pressure, *, extrap, vboundb, workers):
+              target_pressure, *, extrap, vboundb, workers, ground_floor=False):
         with self._lock:
             return self._apply(field, surface_value, source_pressure,
                 surface_pressure, target_pressure, extrap=extrap,
-                vboundb=vboundb, workers=workers)
+                vboundb=vboundb, workers=workers, ground_floor=ground_floor)
 
     def _apply(self, field, surface_value, source_pressure, surface_pressure,
-               target_pressure, *, extrap, vboundb, workers):
+               target_pressure, *, extrap, vboundb, workers, ground_floor=False):
         if extrap not in ("constant", "temperature"):
             raise ValueError("extrap must be 'constant' or 'temperature'")
         values, source, sv, sp, target = (
@@ -514,7 +520,7 @@ class _NativeVerticalGeometry:
         code = int(entry(ctypes.c_void_p(self.handle),
             *[ctypes.c_void_p(value.ctypes.data) for value in
               (values, sv, source, sp, target, output)],
-            int(extrap == "temperature"), int(vboundb), _workers(workers, sp.size)))
+            _column_form(extrap, ground_floor), int(vboundb), _workers(workers, sp.size)))
         if code == 126:
             return None
         self.backend._raise(code, "vertical interpolation")
@@ -2045,9 +2051,13 @@ class CpuPreprocessBackend:
             target_pressure, *, interp_in_logp: bool = True,
             extrap: str = "constant", force_sfc_in_vinterp: int = 1,
             zap_close_levels: float = 500.0, vboundb: int = 4,
-            workers: int | None = None,
+            workers: int | None = None, ground_floor: bool = False,
     ) -> np.ndarray:
-        """Apply WRF-real vertical interpolation with dynamic level counts."""
+        """Apply WRF-real vertical interpolation with dynamic level counts.
+
+        ``ground_floor`` is ``RunConfig.vinterp_ground_floor``, as
+        :func:`woof.verify.npref.np_wrf_real_vert_interp` states it.
+        """
 
         if extrap not in ("constant", "temperature"):
             raise ValueError("extrap must be 'constant' or 'temperature'")
@@ -2092,7 +2102,7 @@ class CpuPreprocessBackend:
             ctypes.c_void_p(target.ctypes.data),
             ctypes.c_void_p(output.ctypes.data),
             nsource, ntarget, ncolumn,
-            int(bool(interp_in_logp)), int(extrap == "temperature"),
+            int(bool(interp_in_logp)), _column_form(extrap, ground_floor),
             int(force_sfc_in_vinterp), float(zap_close_levels),
             int(vboundb), count,
         ))

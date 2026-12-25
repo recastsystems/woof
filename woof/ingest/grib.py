@@ -141,14 +141,24 @@ _NATIVE_LAKE_SPECS = {
     (98, 228, 13, 1, 0): "LAKE_ICE_TEMP",
     (98, 228, 14, 1, 0): "LAKE_ICE_DEPTH",
 }
+# ECMWF's snow density (table 128, rsn).  Optional and bound the same way:
+# the Vtables this route reads name the snow water alone.
+_NATIVE_SNOW_SPECS = {(98, 128, 33, 1, 0): "SNOW_DEN"}
+# ECMWF's cloud, rain and snow by level (table 128: clwc, ciwc, crwc, cswc),
+# bound without a Vtable row too: WPS's Vtable.ERA5_CDO has none of them.
+_NATIVE_CLOUD_SPECS = {
+    (98, 128, 246, 100): "QC", (98, 128, 247, 100): "QI",
+    (98, 128, 75, 100): "QR", (98, 128, 76, 100): "QS",
+}
 
 
 def _native_canonical_name(message, canonical):
     identity = tuple(int(message.get(name, -1)) for name in
                      ("center", "table_version", "parameter", "level_type", "level"))
-    lake = _NATIVE_LAKE_SPECS.get(identity)
-    if lake is not None:
-        return lake
+    native = (_NATIVE_LAKE_SPECS.get(identity) or _NATIVE_SNOW_SPECS.get(identity)
+              or _NATIVE_CLOUD_SPECS.get(identity[:4]))
+    if native is not None:
+        return native
     # Unknown local-table fields must not alias an ordinary Vtable parameter.
     if identity[1] == 228:
         return None
@@ -261,6 +271,17 @@ class Era5Snapshot:
     #: between points with and without snow (woof/ingest/snow_placement.py);
     #: ``None`` maps the snow as WPS does.
     snow_placement: str | None = None
+    #: The hydrometeor masses the source publishes and ``fields`` holds
+    #: (``QC``, ``QR``, ``QI``, ``QS``, ``QG``); ``()`` when it publishes
+    #: none.  ``None`` is a producer that does not say, whose start is the
+    #: one real.exe makes without FLAG_QC and its fellows: no cloud.
+    analyzed_species: tuple[str, ...] | None = None
+    #: Whether the source's pressure holds the weight of its cloud and rain
+    #: (:data:`woof.ingest.source_cloud.CONDENSATE_IN_PRESSURE`).
+    condensate_in_pressure: bool = False
+    #: The source's id when the soil table has a row for its frozen soil
+    #: (woof/ingest/frozen_soil.py).
+    soil_source: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.valid_time, datetime):
@@ -310,6 +331,13 @@ class Era5Snapshot:
         object.__setattr__(self, "latitude", axes["latitude"])
         object.__setattr__(self, "longitude", axes["longitude"])
         object.__setattr__(self, "fields", MappingProxyType(copied_fields))
+        if self.analyzed_species is not None:
+            species = tuple(self.analyzed_species)
+            missing = [name for name in species if name not in copied_fields]
+            if missing:
+                raise ValueError(
+                    f"the snapshot declares {missing} but holds no such field")
+            object.__setattr__(self, "analyzed_species", species)
 
     def _checked_field(self, name, raw, nlev, horizontal):
         """``raw`` as an array held to its dtype and shape contract."""
@@ -395,7 +423,8 @@ class Era5Snapshot:
 
         if not replacements:
             return self
-        updated = replace(self, fields=replacements)
+        updated = replace(self, fields=replacements, analyzed_species=None)
+        object.__setattr__(updated, "analyzed_species", self.analyzed_species)
         object.__setattr__(updated, "fields", MappingProxyType({
             **self.fields, **updated.fields}))
         return updated
@@ -421,6 +450,10 @@ class Era5Snapshot:
         payload.update({f"field__{name}": self.fields[name] for name in names})
         if self.snow_placement is not None:
             payload["snow_placement"] = np.asarray(self.snow_placement)
+        if self.condensate_in_pressure:
+            payload["condensate_in_pressure"] = np.asarray(True)
+        if self.soil_source is not None:
+            payload["soil_source"] = np.asarray(self.soil_source)
         np.savez(Path(path), **payload)
 
     @classmethod
@@ -438,6 +471,9 @@ class Era5Snapshot:
                 fields=fields,
                 snow_placement=(str(archive["snow_placement"].item())
                                 if "snow_placement" in archive.files else None),
+                condensate_in_pressure="condensate_in_pressure" in archive.files,
+                soil_source=(str(archive["soil_source"].item())
+                             if "soil_source" in archive.files else None),
             )
 
 

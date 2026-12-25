@@ -101,6 +101,7 @@ def test_lake_runtime_preserves_nonlake_cells_and_frozen_mask_conversion():
 
         f={"lakemask":field(np.ones(12)),"isltyp":field(seed[0],3),
            "tsk":field(seed[2],299),"snow":field(seed[3]),"xice":field(seed[4]),
+           # NOAA's start gives the ice class (15, land) to a lake colder than 271.4 K whatever its ice share.
            "ivgtyp":cp.full(shape,15,cp.int32),"xland":cp.ones(shape,cp.float32),
            "glw":field(forcing[7]),"emiss":field(forcing[8]),
            "swdown":field(forcing[10]),"albedo":field(forcing[11],0.21)}
@@ -108,10 +109,9 @@ def test_lake_runtime_preserves_nonlake_cells_and_frozen_mask_conversion():
             f[name]=cp.full(shape,-999,cp.float32)
         before={name:value.copy() for name,value in f.items()}
         owner=initialize_lake(f,latitude=field(forcing[12]),lake_depth=field(seed[1]),iswater=16)
-        frozen=seed[4]>.5
-        np.testing.assert_array_equal(cp.asnumpy(f["ivgtyp"])[0,:12],np.where(frozen,16,15))
-        np.testing.assert_array_equal(cp.asnumpy(f["xland"])[0,:12],np.where(frozen,2,1))
-        np.testing.assert_array_equal(cp.asnumpy(f["xice"])[0,:12],np.where(frozen,0,seed[4]))
+        np.testing.assert_array_equal(cp.asnumpy(f["ivgtyp"])[0,:12],16)
+        np.testing.assert_array_equal(cp.asnumpy(f["xland"])[0,:12],2)
+        np.testing.assert_array_equal(cp.asnumpy(f["xice"])[0,:12],0)
         atmosphere={name:field(forcing[row])[None] for name,row in
                     (("temperature",0),("dz",3),("qv",4),("u",5),("v",6))}
         atmosphere["p_interface"]=cp.stack((field(forcing[1]),field(forcing[2])))

@@ -203,6 +203,7 @@ def apply_warm_start(child, cfg, driver, *, checkpoint, shift,
     store is filled from the warmed state.
     """
     from woof.core.diagnostics import update_diagnostics
+    from woof.core.bucket_totals import MM_SLOTS, whole
     from woof.core.nest_relocation import (
         HostStateSnapshot, Placement, plan_relocation, relocatable_attrs,
         transplant_overlap)
@@ -297,6 +298,11 @@ def apply_warm_start(child, cfg, driver, *, checkpoint, shift,
     for slot in STRIP_ACCUMULATOR_HISTORY:
         target = existing(slot) if callable(existing) else None
         source = stored.get(f"scratch/{slot}")
+        # This child starts with empty bucket counters, so what the earlier
+        # one emptied into its own (bucket_mm) goes back into the amount.
+        if source is not None and slot in MM_SLOTS:
+            source = whole(source, stored.get(f"scratch/{MM_SLOTS[slot]}"),
+                           config.get("bucket_mm"))
         if target is None:
             continue
         entry = {"overlap_cells": 0, "strip_cells": 0}

@@ -46,7 +46,7 @@ def _child(parent_config, *, ratio=3, run_seconds=28 * _HOUR,
         parent={"nx": parent_config["nx"], "ny": parent_config["ny"],
                 "dx": parent_config["dx"], "dy": parent_config["dy"]},
         ratio=ratio, child_nx=120, child_ny=120, run_seconds=run_seconds,
-        output_interval_s=output_interval_s, centre_lat=40.0,
+        output_interval_s=output_interval_s,
         clock_seconds=(health, frame_seconds))
 
 
@@ -115,21 +115,30 @@ def test_a_step_that_already_landed_is_kept_exactly(parent_dt, ratio):
     _lands_on_every_clock(merged)
 
 
-def test_the_parent_frame_interval_is_a_clock_the_step_lands_on():
+def test_the_parent_frame_interval_is_a_clock_the_step_lands_on(monkeypatch):
     """The boundary seam falls on every parent frame: a 40 s step lands on
     the run, the history and a 120 s health line but not on a 900 s frame
-    interval (22.5 steps), which the runner refuses at its first boundary.
-    Without the frame interval the step is unchanged."""
+    interval (22.5 steps), which strict numerics refuses and fast numerics
+    enters 20 s late.  Without the frame interval the step is unchanged."""
+    from woof import numerics
     parent = _parent(9000.0, 40.0)
     without_frames = _derive_child_run_config(
         parent, parent={"nx": 386, "ny": 308, "dx": 9000.0, "dy": 9000.0},
         ratio=1, child_nx=120, child_ny=120, run_seconds=2 * _HOUR,
         output_interval_s=_HOUR, clock_seconds=(120.0,))
     assert without_frames["dt"] == 40.0
-    with pytest.raises(OfflineChildContractError, match="boundary seam"):
-        _child_boundary_clock(RunConfig(**without_frames),
-                              lbc_interval_seconds=900.0, steps=180,
-                              output_steps=90)
+
+    def clock():
+        return _child_boundary_clock(RunConfig(**without_frames),
+                                     lbc_interval_seconds=900.0, steps=180,
+                                     output_steps=90)
+
+    monkeypatch.setattr(numerics, "strict_promised", lambda: True)
+    with pytest.raises(OfflineChildContractError,
+                       match="parent cadence 900 s is not a whole number of"):
+        clock()
+    monkeypatch.setattr(numerics, "strict_promised", lambda: False)
+    assert clock().spec.lbc_round_ticks == clock().spec.step_ticks
     merged = _child(parent, ratio=1, run_seconds=2 * _HOUR,
                     frame_seconds=900.0, health=120.0)
     assert merged["dt"] == 30.0

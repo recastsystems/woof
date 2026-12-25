@@ -2,7 +2,7 @@
 
 The ranks of a threaded split run refresh their stage-advanced fields across
 the seams between RK stages (tilestream.stage_exchange), so the halo covers
-one stage (``3 + ns`` plus the seam fiction) instead of the whole step, and
+one stage (``3 + ns``, the limiter's cell and the seam fiction) instead of the whole step, and
 the post-step seam leaves out the carriers tilestream.seam_carriers names.
 Every test drives the rank gate (tilestream.ranks_gate.integrate): ranks on
 one card against the resident one-card run, every carrier of the store, the
@@ -40,7 +40,7 @@ compute streams overlap too little for a missing wait to show; that order is
 held by the code (``StageExchange._issue``) and by the 8-card run.
 
 Configurations the rungs below do not reach and no one has shown at home:
-cumulus with a stage seam, a ranked nest, a sea-ice or ocean model on the
+cumulus with a stage seam, a sea-ice or ocean model on the
 seam, ``rk_ord = 2``, IEVA, ``WOOF_ACOUSTIC_GRAPH`` and open or periodic
 boundaries on ranks.  The stage radius ``3 + ns`` had zero measured slack on
 the real 3 km mp 8 suite at ``ns = 8`` (one cell narrower changed values).
@@ -59,6 +59,8 @@ cupy = pytest.importorskip("cupy")
 
 
 WIND = 25.0
+#: Steps every run takes.  An emptied stage seam (the control) reaches owned cells within 24 steps, not within 12.
+STEPS = 24
 
 
 def _stage_halo(cfg):
@@ -70,13 +72,13 @@ def _stage_halo(cfg):
 def test_two_ranks_with_a_stage_seam_equal_one_card(rung):
     from tilestream.ranks_gate import config, integrate
     cfg = config(nx=96, ny=80, nz=12, rung=rung)
-    result = integrate(cfg, grid=(1, 2), mode="threads", nsteps=12, wind=WIND)
+    result = integrate(cfg, grid=(1, 2), mode="threads", nsteps=STEPS, wind=WIND)
     devices = result["devices"]
     assert devices["halo"] == _stage_halo(cfg)
     from woof.core.streaming import ranked_halo
     assert devices["halo"] < ranked_halo(cfg, stage_exchange=False)
     stage = devices["stage_seam"]
-    assert stage["exchanges"] == 2 * 12, stage
+    assert stage["exchanges"] == 2 * STEPS, stage
     assert devices["seam_carriers"] > 0 and devices["seam_carriers_left_out"] > 0, devices
     assert {"state/u", "state/v", "state/w", "state/thp", "state/php", "state/mup",
             "state/qv"} <= set(stage["fields"])
@@ -85,7 +87,7 @@ def test_two_ranks_with_a_stage_seam_equal_one_card(rung):
 def test_four_ranks_on_a_balanced_cut_equal_one_card():
     from tilestream.ranks_gate import config, integrate
     cfg = config(nx=96, ny=80, nz=12)
-    result = integrate(cfg, grid=(1, 4), mode="threads", nsteps=12, wind=WIND)
+    result = integrate(cfg, grid=(1, 4), mode="threads", nsteps=STEPS, wind=WIND)
     windows = [shape[1] for shape in result["devices"]["rank_shapes"]]
     assert max(windows) - min(windows) <= 1, windows
 
@@ -95,7 +97,7 @@ def test_two_ranks_with_the_emdiv_filter_equal_one_card():
     seam carries it."""
     from tilestream.ranks_gate import config, integrate
     cfg = replace(config(nx=96, ny=80, nz=12), emdiv=0.01)
-    result = integrate(cfg, grid=(1, 2), mode="threads", nsteps=12, wind=WIND)
+    result = integrate(cfg, grid=(1, 2), mode="threads", nsteps=STEPS, wind=WIND)
     assert "scratch/acoustic_mudf" in result["devices"]["stage_seam"]["fields"]
 
 
@@ -117,7 +119,7 @@ def test_emptied_stage_seam_is_seen_by_the_gate(monkeypatch):
     with pytest.raises((AssertionError, RankedRunError),
                        match="differ from resident|must be finite"):
         integrate(config(nx=96, ny=80, nz=12), grid=(1, 2), mode="threads",
-                  nsteps=12, change_live=False, wind=WIND)
+                  nsteps=STEPS, change_live=False, wind=WIND)
 
 
 def test_a_failing_rank_releases_the_stage_seam_and_the_next_step_runs(monkeypatch):
@@ -186,7 +188,7 @@ def gate(mode):
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         try:
-            integrate(config(nx=96, ny=80, nz=12), grid=(1, 2), mode=mode, nsteps=12, wind=25.0)
+            integrate(config(nx=96, ny=80, nz=12), grid=(1, 2), mode=mode, nsteps=STEPS, wind=25.0)
         except AssertionError:
             pass
     rows = [json.loads(line) for line in out.getvalue().splitlines() if line.startswith('{"config"')]
@@ -212,7 +214,7 @@ out = io.StringIO()
 caught = None
 with contextlib.redirect_stdout(out):
     try:
-        integrate(config(nx=96, ny=80, nz=12), grid=(1, 2), mode="threads", nsteps=12,
+        integrate(config(nx=96, ny=80, nz=12), grid=(1, 2), mode="threads", nsteps=STEPS,
                   wind=25.0, change_live=False)
     except (AssertionError, RankedRunError) as error:
         caught = str(error)[:300]
@@ -234,9 +236,9 @@ def test_two_ranks_with_a_stage_seam_equal_one_card_on_more_configurations(rung)
         cfg = replace(config(nx=96, ny=80, nz=12), **rung)
     except Exception as error:          # noqa: BLE001 - a combination the gate grid refuses
         pytest.skip(f"{rung}: {error}")
-    result = integrate(cfg, grid=(1, 2), mode="threads", nsteps=12, wind=WIND)
+    result = integrate(cfg, grid=(1, 2), mode="threads", nsteps=STEPS, wind=WIND)
     stages = int(getattr(cfg, "rk_ord", 3))
-    assert result["devices"]["stage_seam"]["exchanges"] == (stages - 1) * 12
+    assert result["devices"]["stage_seam"]["exchanges"] == (stages - 1) * STEPS
 
 
 @pytest.mark.parametrize("variant", ["wrf_471", "wrf_legacy"])
@@ -247,8 +249,8 @@ def test_two_ranks_with_a_stage_seam_equal_one_card_with_the_conservative_rows(v
     from tilestream.ranks_gate import config, integrate
     monkeypatch.setattr(ieva, "_FLUX_FORM", True)
     cfg = replace(config(nx=96, ny=80, nz=12), zadvect_implicit=1, zadvect_implicit_variant=variant)
-    result = integrate(cfg, grid=(1, 2), mode="threads", nsteps=12, wind=WIND)
-    assert result["devices"]["stage_seam"]["exchanges"] == (int(getattr(cfg, "rk_ord", 3)) - 1) * 12
+    result = integrate(cfg, grid=(1, 2), mode="threads", nsteps=STEPS, wind=WIND)
+    assert result["devices"]["stage_seam"]["exchanges"] == (int(getattr(cfg, "rk_ord", 3)) - 1) * STEPS
 
 
 def test_strict_carried_masses_left_off_the_stage_seam_are_seen():
@@ -257,7 +259,7 @@ def test_strict_carried_masses_left_off_the_stage_seam_are_seen():
     route)."""
     import json
     env = dict(os.environ, GPUWM_WRF_EXACT="1")
-    proc = subprocess.run([sys.executable, "-c", _STRICT_NO_MASSES], env=env,
+    proc = subprocess.run([sys.executable, "-c", _STRICT_NO_MASSES.replace("STEPS", str(STEPS))], env=env,
                           capture_output=True, text=True, timeout=1800)
     if "lacks the strict scalar ASIN contract" in proc.stderr:
         pytest.skip("no strict scalar contract in this checkout's static-fields bridge")
@@ -286,7 +288,7 @@ def test_strict_numerics_stage_seam_adds_no_difference_to_the_whole_step_halo():
     """
     import json
     env = dict(os.environ, GPUWM_WRF_EXACT="1")
-    proc = subprocess.run([sys.executable, "-c", _STRICT], env=env,
+    proc = subprocess.run([sys.executable, "-c", _STRICT.replace("STEPS", str(STEPS))], env=env,
                           capture_output=True, text=True, timeout=1800)
     if "lacks the strict scalar ASIN contract" in proc.stderr:
         pytest.skip("this checkout's static-fields bridge has no strict scalar contract, so "

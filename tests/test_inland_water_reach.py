@@ -182,6 +182,8 @@ def test_an_unresolved_basin_takes_the_air_temperature_not_far_water(capsys):
     skin = np.asarray(met.fields["SKINTEMP"], dtype=np.float64)
     # The lakes: this time's 2 m air temperature, not the sea 100 km east.
     assert np.all(skin[lakes] == np.float32(291.5))
+    # And the lake ice is told which skins are the air's (woof.ingest.lake_ice).
+    np.testing.assert_array_equal(met.skin_from_air, lakes)
     # Open water on the domain edge keeps metgrid's whole-array search.
     edge = ~land & ~lakes
     assert np.all(skin[edge] == np.float32(288.0))
@@ -231,6 +233,7 @@ def test_a_resolved_lake_keeps_its_own_source_water():
         water_temperature_statics=statics, backend=_NumpyBackend())
     skin = np.asarray(met.fields["SKINTEMP"], dtype=np.float64)
     assert np.all(skin[lakes] == np.float32(288.0))
+    assert met.skin_from_air is None
     assert met.masked_field_repairs["SKINTEMP"].get(
         "inland_air_temperature", 0) == 0
 

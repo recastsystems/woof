@@ -81,11 +81,15 @@ def test_a_met_em_check_needs_no_geography_and_prices_as_the_config_route(
     assert report["met_em"] == str(metgrid) == report["config"]
 
     # The same pricing as `woof check CONFIG --vram-gib` on the imported
-    # pair at the directory's interval_seconds; only the geography differs.
+    # pair at the directory's interval_seconds.  Since 99637fb89c the CONFIG
+    # route is not blocked by an absent geography tree either: woof go
+    # fetches the tiles under its domains, and check says so in a line.
     config_code = cli.combined_check_main(
         _args(str(CONFIG), "--json", "--forcing-interval-s", "10800", *DECLARED))
-    config_report = json.loads(capsys.readouterr().out)
-    assert config_code == cli.EXIT_GEOGRAPHY_MISSING
+    config_captured = capsys.readouterr()
+    config_report = json.loads(config_captured.out)
+    assert config_code == 0, config_captured.err
+    assert config_report["geography_blocker"] is None
     for key in ("peak_envelope_bytes", "scratch_arena_request_bytes",
                 "envelope_budget_bytes", "memory_verdict", "phase_verdict"):
         assert report[key] == config_report[key], key

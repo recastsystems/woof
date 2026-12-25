@@ -332,3 +332,19 @@ def test_plan_aot_hint_uses_real_pack_validation_and_single_flight(
             "rejection_reason": expected_reason}, sort_keys=True))
     finally:
         kernel_plan.close(wait=True)
+
+
+def test_a_stopped_process_keeps_the_requests_it_recorded(tmp_path, monkeypatch):
+    """3.0.20 rehearsal: the pre-warm process is stopped, wrote no catalog, and the packs missed its kernels."""
+    from woof.kernel_pack import compiler_of, read
+    monkeypatch.setenv("WOOF_AOT_RECORD", str(tmp_path / "rec-{pid}.json"))
+    monkeypatch.setattr(aot, "_RECORDED", {})
+    monkeypatch.setattr(aot, "compiler_identity", lambda: {"test": 1})
+    entry = aot.raw_entry({key: value for key, value in request().items() if key != "route"})
+    for _ in range(2):
+        aot._keep(entry)
+    (journal,) = tmp_path.iterdir()  # no exit hook ran
+    with journal.open("a", encoding="utf-8") as stream:
+        stream.write('{"source": "cut o')
+    assert journal.suffix == ".jsonl" and compiler_of(journal) == {"test": 1}
+    assert read(journal, {"test": 1}) == [entry]

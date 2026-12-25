@@ -41,10 +41,9 @@ prologue, the three ``sfctmp`` stages, the epilogue with SFCDIAGS, and a
 commit that writes the fields only when no check failed), one read of the
 flag words at the end, and SFCDIAGS's two power expressions on the host,
 through glibc's ``powf`` on every host (:func:`sfcdiags_exner_powers`).
-Enabled ``spp_lsm=1`` uses the retained device-resident orchestration
-with the historical WRF hydraulic operator between soil-property and moisture
-transport calls; its arrays remain on the GPU. The disabled fused path is
-unchanged. The ``sfctmp`` stages are generated from the array
+``spp_lsm=1`` compiles the same kernels with the historical WRF hydraulic
+operator (:mod:`woof.core.ruc_spp`) behind the soil properties, so a
+perturbed member runs the land step every other run does. The ``sfctmp`` stages are generated from the array
 orchestration by ``tools/ruc_fused/gen_sfctmp.py`` and call ``ruc.cu``'s
 leaves as device functions, so the column arithmetic has one source.
 
@@ -61,10 +60,9 @@ import edge directly so it cannot rot back.
 
 The published option identity
 -----------------------------
-:data:`woof.config.RUC_OPTION_IDENTITY` is the enforced part -- one accepted
-value per namelist knob, refused by ``validate_run_config`` before a run
-starts.  :data:`RUC_RUNTIME_RESTRICTIONS` is the rest: every restriction the
-identity schema has no field for.  The first entry is the one a user is most
+``validate_run_config`` refuses a namelist knob's unported value before a run
+starts.  :data:`RUC_RUNTIME_RESTRICTIONS` is the rest: every restriction that
+check has no field for.  The first entry is the one a user is most
 likely to be bitten by and is not a namelist knob at all -- it is a
 compile-time branch of WRF that woof's own core would have taken.
 """
@@ -76,6 +74,7 @@ from collections.abc import Mapping
 import numpy as np
 
 from woof.checkpoint_identity import LAND_SURFACE_ALGORITHM_IDENTITIES
+from woof.core.landuse import WATER_ALBEDO
 from woof.core.noahmp_libm import powf_array
 from woof.core.ruc import (RUC_DRIVER_ARW_FORCING,
                             RUC_DRIVER_COLUMN_FORCING,
@@ -269,6 +268,17 @@ RUC_MEASURED_LIVE_CARRIERS: tuple[str, ...] = (
     "tsk", "tslb", "udrunoff", "znt",
 )
 
+#: Where the land columns run, as the restart identity names it: on the card,
+#: in FP32 (the fused kernels of :mod:`woof.core.ruc_fused`, or the
+#: device-resident orchestration under ``spp_lsm = 1``).
+RUC_COLUMN_SOLVER = "device-fp32"
+#: Earlier spellings of the same solver in a checkpoint header.  "host-fp32"
+#: was written by every build since the device path replaced the host column
+#: loop, which no build has run since; a resume reads it as
+#: :data:`RUC_COLUMN_SOLVER` (woof.io.restart) so those checkpoints still load.
+RUC_COLUMN_SOLVER_EARLIER = ("host-fp32",)
+
+
 #: Restrictions the option-identity schema has no field for.  Each entry is
 #: (name, what woof does, why it differs).  Published as data, as registry
 #: warnings and in ``docs/wrf_ruc_runtime_admission.md``, because a
@@ -294,9 +304,8 @@ RUC_RUNTIME_RESTRICTIONS: tuple[tuple[str, str, str], ...] = (
         "carries per-profile source-absent-state tables with no RUC row "
         "(selectable without them would KeyError on the first source-absent "
         "field), and the column loop runs on the host (see "
-        "the_column_loop_runs_on_the_host).  flag_sm_adj stays refused for "
-        "a different reason -- it is a real.exe knob, not a runtime one "
-        "(see below).",
+        "the_column_loop_runs_on_the_host).  flag_sm_adj is a real.exe "
+        "knob: the soil start reads it and the runtime does not.",
     ),
     (
         "p8w_is_the_layer_mid_pressure",
@@ -361,16 +370,6 @@ RUC_RUNTIME_RESTRICTIONS: tuple[tuple[str, str, str], ...] = (
         "the else arms are dead in the pinned object.  Their T2 form is "
         "CHS/CHS2-ratio based rather than HFX based and would be a "
         "different diagnostic, not a smaller one.",
-    ),
-    (
-        "the_column_loop_runs_on_the_host",
-        "Every column goes through woof.core.ruc.ruc_land_surface_step in "
-        "host FP32, with one device->host copy of the surface slab before "
-        "and one host->device copy after.",
-        "woof/core/ruc_gpu.py has no device sfctmp and no device lsmruc -- "
-        "the CUDA leaves stop at ruc_snow_soil_step_cuda -- so there is "
-        "nothing to launch.  This is the scheme's scaling blocker and the "
-        "measured per-column cost is in the registry warnings.",
     ),
     (
         "sr_is_a_BINARY_phase_proxy_off_the_wsm_family",
@@ -583,7 +582,7 @@ class RucRuntimeParameters:
             "c2sn": float(C2SN),
             "defined_ilnb": int(DEFINED_ILNB),
             "ilnb_chain": False,
-            "column_solver": "host-fp32",
+            "column_solver": RUC_COLUMN_SOLVER,
             "tables": payload,
         }
         # Absent at their defaults, as in a header written before the
@@ -733,22 +732,9 @@ def _validate_runtime_options(
     ruc_snow_form(ruc_snow)
     from woof.core.ruc_spp import validate_spp_mode
     enabled_spp = validate_spp_mode(spp_lsm)
-    if int(flag_sm_adj) != 0:
-        # Not a runtime knob at all: share/module_soil_pre.F:2063 reads it
-        # inside init_soil_3_real, i.e. in real.exe.  It is refused here
-        # rather than accepted-and-ignored so a plan that asks for it is told,
-        # and it stays refused now that a RUC ingest exists -- LSMRUC is a
-        # timestep, and by the time it runs the adjustment has either already
-        # happened at setup or never will.  It belongs to
-        # woof.ingest.ruc_soil.remap_soil_to_ruc_levels, whose
-        # moisture_adjustment argument implements it at max_ulp 0.
-        raise ValueError(
-            f"flag_sm_adj={flag_sm_adj}: this is a real.exe knob "
-            "(share/module_soil_pre.F:2063, RUC soil-moisture adjustment "
-            "from a Noah initial state) and not an LSMRUC argument.  Ask for "
-            "it at setup, through "
-            "woof.ingest.ruc_soil.remap_soil_to_ruc_levels"
-            "(moisture_adjustment=True)")
+    # real.exe's knob, not LSMRUC's: the soil start has read it
+    # (woof.ingest.ruc_soil), and no step does.
+    mosaic_option(flag_sm_adj, "flag_sm_adj")
 
     return enabled_spp
 
@@ -849,18 +835,10 @@ def ruc_lsm_step(
         ruc_irrigation, ruc_soilprop, ruc_qvg_cold_start,
         ruc_2m_diagnostic, ruc_snow)
 
+    spp = None
     if enabled_spp:
-        # The retained orchestration stays on the GPU. The disabled route
-        # retains its original fused kernels and allocation inventory.
-        return _ruc_lsm_step_reference(
-            fields, atmosphere, params=params, precipitation=precipitation,
-            dt=dt, itimestep=itimestep, mosaic_lu=mosaic_lu,
-            mosaic_soil=mosaic_soil, flag_sm_adj=flag_sm_adj, spp_lsm=1,
-            lakemodel=lakemodel,
-            pattern_spp_lsm=pattern_spp_lsm, field_sf=field_sf,
-            ruc_irrigation=ruc_irrigation, ruc_soilprop=ruc_soilprop,
-            ruc_qvg_cold_start=ruc_qvg_cold_start,
-            ruc_2m_diagnostic=ruc_2m_diagnostic, ruc_snow=ruc_snow)
+        from woof.core.ruc_spp import pattern_inputs
+        spp = pattern_inputs(1, pattern_spp_lsm, field_sf, (len(params.zs), *fields["tsk"].shape), arrays=cp)
 
     from woof.core.ruc_fused import step
 
@@ -869,7 +847,7 @@ def ruc_lsm_step(
                 mosaic_soil=mosaic_soil, lakemodel=lakemodel,
                 irrigation=ruc_irrigation, soilprop=ruc_soilprop,
                 qvg_cold_start=ruc_qvg_cold_start,
-                diagnostic_2m=ruc_2m_diagnostic, snow=ruc_snow)
+                diagnostic_2m=ruc_2m_diagnostic, snow=ruc_snow, spp=spp)
 
 
 def _ruc_lsm_step_reference(
@@ -937,7 +915,7 @@ def _ruc_lsm_step_reference(
     # module_surface_driver.F:3461-3473.  The static optics are grid-cell
     # blends; LSMRUC must receive the full ice component.
     device["albedo"] = _ruc_fractional_deblend(
-        device["albedo"], 0.08, ice_fraction, ice_component, arrays=cp)
+        device["albedo"], WATER_ALBEDO, ice_fraction, ice_component, arrays=cp)
     device["emiss"] = _ruc_fractional_deblend(
         device["emiss"], 0.98, ice_fraction, ice_component, arrays=cp)
     device["tsk"] = cp.where(
@@ -1022,7 +1000,7 @@ def _ruc_lsm_step_reference(
     # rebuild the grid-cell blend from the open-water component captured by
     # the fractional surface-layer wrapper.  TSK_SAVE remains ice-only.
     device["albedo"] = _ruc_fractional_reblend(
-        device["albedo"], np.float32(0.08), ice_fraction, ice_component,
+        device["albedo"], np.float32(WATER_ALBEDO), ice_fraction, ice_component,
         arrays=cp)
     device["emiss"] = _ruc_fractional_reblend(
         device["emiss"], np.float32(0.98), ice_fraction, ice_component,
@@ -1304,7 +1282,7 @@ __all__ = [
     "RUC_FRACTIONAL_SEAICE_FIELDS",
     "RUC_PACKAGE_STATE_FIELDS",
     "RUC_PROFILE_BINDING",
-    "RUC_RUNTIME_RESTRICTIONS",
+    "RUC_COLUMN_SOLVER", "RUC_COLUMN_SOLVER_EARLIER", "RUC_RUNTIME_RESTRICTIONS",
     "RUC_STATE_2D",
     "RUC_STATE_3D",
     "RUC_STATE_BINDING",

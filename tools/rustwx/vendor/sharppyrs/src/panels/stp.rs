@@ -304,14 +304,7 @@ pub fn draw(painter: &Painter, rect: Rect, prof: &Profile, dv: &DerivedParams, s
     } else {
         f64::NAN
     };
-    let mut esrh = prof.right_esrh;
-    let mut stpc = dv.stp_cin;
-    let mut stpf = dv.stp_fixed;
-    if prof.latitude() < 0.0 {
-        esrh = -esrh;
-        stpc = -stpc;
-        stpf = -stpf;
-    }
+    let (esrh, stpc, stpf) = (prof.right_esrh, dv.stp_cin, dv.stp_fixed);
 
     draw_stp(&painter, &g, style, stpc);
     draw_prob_box(

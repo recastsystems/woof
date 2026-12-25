@@ -701,11 +701,19 @@ _EXACT_OR_ORDER_TERMS = re.compile(
     re.M)
 
 
+#: WENO's own statement functions under the exact selector, with the directive they stand before.
+_WENO_AND_EXACT = re.compile(r"^#if GPUWM_WENO_SCALAR && GPUWM_WRF_EXACT_C_ADVECTION\n(?:(?!#).*\n)*"
+                             r"#elif (GPUWM_WRF_EXACT_C_ADVECTION)$", re.M)
+
+
 def _default_order_terms(source: str) -> str:
     """The advection exact selector is undefined (0) in the default compile,
     so such a directive is its order terms alone, still decided by the
     compiler.  Only this enumerated form is rewritten; default_source keeps
-    refusing every other compound expression with an exact selector."""
+    refusing every other compound expression with an exact selector.  The WENO
+    arm that also asks for the exact selector is never compiled here: it goes,
+    and the exact arm after it opens the conditional."""
+    source = _WENO_AND_EXACT.sub(lambda match: "#if " + match.group(1), source)
     return _EXACT_OR_ORDER_TERMS.sub(lambda match: match.group(1) + match.group(2), source)
 
 

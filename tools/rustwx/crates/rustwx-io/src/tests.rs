@@ -1806,7 +1806,7 @@ fn extract_field_from_grib2_returns_selector_backed_field() {
     assert_eq!(field.units, "K");
     assert_eq!(field.grid.shape.nx, 2);
     assert_eq!(field.grid.shape.ny, 1);
-    assert_eq!(field.grid.lon_deg, vec![-99.0, -98.0]);
+    assert_eq!(*field.grid.lon_deg, vec![-99.0, -98.0]);
     assert_eq!(field.values, vec![255.0, 256.5]);
 }
 

@@ -389,6 +389,35 @@ def grib_messages(path: Path) -> int:
     return count
 
 
+def grib2_parameters(path: Path) -> set[tuple[int, int, int]]:
+    """The (discipline, category, parameter) of every field in ``path``, GRIB2 submessages included."""
+    found = set()
+    with Path(path).open("rb") as handle:
+        handle.seek(0, 2)
+        size = handle.tell()
+        offset = 0
+        while offset < size:
+            handle.seek(offset)
+            head = handle.read(16)
+            if len(head) < 16 or head[:4] != b"GRIB" or head[7] != 2:
+                raise ValueError(f"no GRIB2 message starts at byte {offset}")
+            end = offset + int.from_bytes(head[8:16], "big")
+            if end <= offset + 20 or end > size:
+                raise ValueError(f"the GRIB message at byte {offset} runs past the file")
+            at = offset + 16
+            while at < end - 4:
+                handle.seek(at)
+                section = handle.read(11)
+                length = int.from_bytes(section[:4], "big")
+                if len(section) < 11 or length < 5:
+                    raise ValueError(f"the GRIB section at byte {at} is damaged")
+                if section[4] == 4:
+                    found.add((head[6], section[9], section[10]))
+                at += length
+            offset = end
+    return found
+
+
 def _object_size(url: str, *, opener, timeout: float) -> int:
     options = {"opener": opener} if opener is not None else {}
     request = Request(url, method="HEAD", headers={"User-Agent": _USER_AGENT})

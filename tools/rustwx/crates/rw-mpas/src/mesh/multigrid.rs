@@ -31,8 +31,9 @@ use serde::Serialize;
 use crate::error::{MpasError, MpasResult};
 use crate::mesh::density::{Coverage, DensityField, fibonacci_point, predicted_cells_of};
 use crate::mesh::derive::Rings;
-use crate::mesh::geom::{V3, add, scale, sub, unit};
+use crate::mesh::geom::{V3, add, cross, dot, scale, sub, unit};
 use crate::mesh::hull::{SplitMix, delaunay_rings, delaunay_triangulation, repair_rings};
+use crate::mesh::icosa;
 use crate::mesh::polish::{TriangleCensus, triangle_census};
 
 /// How the construction is driven.
@@ -86,6 +87,23 @@ pub struct MultigridLevel {
     pub census: TriangleCensus,
     pub min_dv_over_dc: f64,
     pub level_seconds: f64,
+}
+
+impl MultigridLevel {
+    fn progress_line(&self) -> String {
+        format!(
+            "LEVEL\t{}\t{}\t{}\t{:.4e}\t{}\t{}\t{:.3}\t{:.4e}\t{:.2}",
+            self.level,
+            self.cells,
+            self.sweeps,
+            self.mean_delta_over_h,
+            self.non_hexagons,
+            self.census.obtuse_triangles,
+            self.census.max_angle_deg,
+            self.min_dv_over_dc,
+            self.level_seconds
+        )
+    }
 }
 
 /// What the construction did, for the receipt.
@@ -431,18 +449,7 @@ pub fn generate<F: DensityField + Sync>(
             min_dv_over_dc: q,
             level_seconds: t.elapsed().as_secs_f64(),
         };
-        progress(&format!(
-            "LEVEL\t{}\t{}\t{}\t{:.4e}\t{}\t{}\t{:.3}\t{:.4e}\t{:.2}",
-            row.level,
-            row.cells,
-            row.sweeps,
-            row.mean_delta_over_h,
-            row.non_hexagons,
-            row.census.obtuse_triangles,
-            row.census.max_angle_deg,
-            row.min_dv_over_dc,
-            row.level_seconds
-        ));
+        progress(&row.progress_line());
         levels.push(row);
     }
     // The pair handed back is the Delaunay of the points handed back.
@@ -455,6 +462,134 @@ pub fn generate<F: DensityField + Sync>(
         levels,
     };
     Ok((points, rings, report))
+}
+
+/// Where the map that takes each `from` generator to its `to` place takes
+/// `p`: linear on the triangle of `rings` (the Delaunay of `from`) that holds
+/// it. `hint` is a cell to start the walk at; the cell nearest `p` comes back.
+fn carry(p: V3, from: &[V3], to: &[V3], rings: &Rings, hint: usize) -> (V3, usize) {
+    let mut near = hint;
+    let mut best = dot(p, from[near]);
+    loop {
+        let here = near;
+        for &j in rings.ring(here) {
+            let d = dot(p, from[j as usize]);
+            if d > best {
+                best = d;
+                near = j as usize;
+            }
+        }
+        if near == here {
+            break;
+        }
+    }
+    // The nearest cell's Voronoi polygon lies inside the triangles round it
+    // where none is obtuse (every seed here), so one of them holds `p`; the
+    // one whose smallest weight is largest is that triangle.
+    let ring = rings.ring(near);
+    let mut held = (f64::NEG_INFINITY, to[near]);
+    for k in 0..ring.len() {
+        let (i, a, b) = (near, ring[k] as usize, ring[(k + 1) % ring.len()] as usize);
+        let volume = |x: V3, y: V3, z: V3| dot(x, cross(y, z));
+        let w = [
+            volume(p, from[a], from[b]),
+            volume(from[i], p, from[b]),
+            volume(from[i], from[a], p),
+        ];
+        let total = w[0] + w[1] + w[2];
+        let least = w[0].min(w[1]).min(w[2]) / total;
+        if total != 0.0 && least > held.0 {
+            let moved = add(
+                add(scale(to[i], w[0] / total), scale(to[a], w[1] / total)),
+                scale(to[b], w[2] / total),
+            );
+            held = (least, unit(moved).unwrap_or(p));
+        }
+    }
+    (held.1, near)
+}
+
+/// The seed of an even globe GP(m, n) with the long-wave part of its
+/// relaxation already done.
+///
+/// A sweep moves a cell by its neighbours' unevenness, so unevenness `L` cells
+/// wide takes about `L^2` sweeps to leave. The subdivided icosahedron's is as
+/// wide as its faces, `m` cells, and its cells differ in area by a factor of
+/// two; a relaxation that stops on the mean residual stops with most of that
+/// still there, and with more of it the finer the globe. MEASURED (2026-12-21,
+/// spacing against the globe's mean, tolerance 1e-3): 240 km 199 to 247 km
+/// (2.9 % rms), 120 km 93 to 126 (4.2 %), 60 km 42.7 to 65.3 (6.3 %), 20 km
+/// 14.4 to 22.0 (6.9 %). The published even globes are 1.8 % at every size.
+///
+/// So the same globe is relaxed all the way at a quarter of the cells, and at
+/// a quarter of those, down to about `base_cells`, and each level's movement
+/// from its own seed is carried onto the next level's seed. The count, the
+/// numbering of the seed and the twelve pentagons are GP(m, n)'s own.
+pub fn even_seed<F: DensityField + Sync>(
+    field: &F,
+    m: u32,
+    n: u32,
+    opts: &MultigridOptions,
+    mut progress: impl FnMut(&str),
+) -> MpasResult<(Vec<V3>, Vec<MultigridLevel>)> {
+    let coarser = |k: u32| {
+        let part = |v: u32| (v as f64 / 2f64.powi(k as i32)).round() as u32;
+        (part(m).max(1), part(n))
+    };
+    let mut depth = 0u32;
+    while icosa::goldberg_cells(coarser(depth + 1).0, coarser(depth + 1).1) >= opts.base_cells {
+        depth += 1;
+    }
+    let mut levels = Vec::with_capacity(depth as usize);
+    // The level before: its seed, that seed's Delaunay, and where it relaxed to.
+    let mut before: Option<(Vec<V3>, Rings, Vec<V3>)> = None;
+    for k in (0..=depth).rev() {
+        let t = std::time::Instant::now();
+        let (mk, nk) = coarser(k);
+        let seed = icosa::seed(mk, nk)?;
+        let mut points = match &before {
+            None => seed.clone(),
+            Some((from, rings, to)) => seed
+                .par_chunks(1024)
+                .flat_map_iter(|chunk| {
+                    let mut hint = 0usize;
+                    chunk
+                        .iter()
+                        .map(|&p| {
+                            let (moved, near) = carry(p, from, to, rings, hint);
+                            hint = near;
+                            moved
+                        })
+                        .collect::<Vec<V3>>()
+                })
+                .collect(),
+        };
+        if k == 0 {
+            return Ok((points, levels));
+        }
+        let cap = if before.is_none() {
+            opts.base_sweeps
+        } else {
+            ((opts.level_work / points.len() as u64) as usize).clamp(opts.min_sweeps, opts.base_sweeps)
+        };
+        let relaxed = relax_level(&mut points, field, cap, opts.tolerance, opts.omega)?;
+        let (q, _) = crate::mesh::surgery::min_dv_over_dc(&points, &relaxed.rings);
+        let row = MultigridLevel {
+            level: (depth - k) as usize,
+            cells: points.len(),
+            sweeps: relaxed.sweeps,
+            mean_delta_over_h: relaxed.mean,
+            non_hexagons: non_hexagons(&relaxed.rings),
+            census: triangle_census(&points, &relaxed.rings),
+            min_dv_over_dc: q,
+            level_seconds: t.elapsed().as_secs_f64(),
+        };
+        progress(&row.progress_line());
+        levels.push(row);
+        let rings = delaunay_rings(&seed)?;
+        before = Some((seed, rings, points));
+    }
+    unreachable!("level 0 returns")
 }
 
 /// The count the field asks for.

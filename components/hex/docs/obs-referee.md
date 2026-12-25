@@ -166,7 +166,9 @@ default history stream:
   carries occasional small negatives, and dewpoint consumers clamp at their
   own boundary). The model bundle's `dewpoint_k` is the engine's own
   dewpoint-from-mixing-ratio on `Q2`/`PSFC`, transcribed exactly from
-  `rustwx-calc/src/derived.rs:653-658`, which scores `asos-dewpoint-rmse`.
+  `rustwx-calc/src/derived.rs`, which scores `asos-dewpoint-rmse`. It is never
+  above the 2 m temperature, as in the maps: over snow on a calm night `T2` can
+  fall with the snow while `Q2` stays the air's.
 
 A history stream produced before this publication is refused by the model
 bundle producer by field name; re-run the forecast rather than repacking

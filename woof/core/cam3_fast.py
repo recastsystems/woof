@@ -83,6 +83,36 @@ def _implicit_aerosol(source):
     return source.replace(call,'    if (state->cg_strat_volcanic__) '+call.strip())
 
 
+def _last_table_cell(source):
+    """Weigh the water-vapour table by the cell that was taken, so the table's last entry can be reached.
+
+    module_ra_cam.F ends each axis one part in 10 million before its last entry (max_lp_h2o = -0.0000001, max_tp_h2o =
+    349.999999, max_rh_h2o = 1.19999999), so that a clamped value falls in the last cell with a weight next to one.  In
+    REAL32 those ends round onto the entry itself: the cell stayed the last one and the weight, the value minus its floor,
+    became zero, which is the entry before.  Layers near the ground at more than 1013 hPa, where the pressure axis ends,
+    took the absorption of water vapour at 0.46 atmospheres: up to 0.05 of 0.3, and 0.5 W/m2 at the ground.
+
+    WRF has the same fault on every axis but the pressure's.  Its ends are four-byte literals: 1.19999999 is 1.2 there, and a
+    path at 120 % of saturation or more takes the entry for 100 %.  Warm moist air over a skin 25 to 45 K colder gets there
+    in its lowest half layer, 0.9 W/m2 at the ground at most on built columns.  Strict and exact runs keep that.
+    """
+    source,count=re.subn(r'\bw(tp|te|rh|u|p|uc) = dvar - cam_floor__\(&dvar\);',r'w\1 = dvar - (i\1 - 1);',source)
+    if count!=34:raise ValueError('CAM water vapour table contract changed')
+    return source
+
+
+def _cloud_edge_found(source):
+    """Find the level a cloud's edge radiates from although its share of black-body light is one and a rounding.
+
+    radclwmx looks for the level that gives the flux at a cloud's edge a share between 0 and 1.  Next to an opaque cloud the
+    share is 1.  In REAL32 it came out up to 3e-7 above, the search went on to the wrong level, and one column of 300 sent
+    0.1 to 0.3 W/m2 too much or too little to space.
+    """
+    asked='emx0 >= 0.f && emx0 <= 1.f'
+    if source.count(asked)!=4:raise ValueError('CAM cloud edge contract changed')
+    return source.replace(asked,'emx0 >= -1e-6f && emx0 <= 1.000001f')
+
+
 def fast_source(source):
     source=re.sub(r'\bdouble\b','float',source)
     source=source.replace('(8/sizeof(T))','(4/sizeof(T))')
@@ -118,5 +148,5 @@ def fast_source(source):
         while depth:
             depth+=(source[at]=='{')-(source[at]=='}');at+=1
         source=source[:start]+source[at:]
-    return _native_cloud_bands(_resonant_layers(source))
+    return _native_cloud_bands(_resonant_layers(_cloud_edge_found(_last_table_cell(source))))
 

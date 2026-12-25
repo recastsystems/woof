@@ -497,9 +497,12 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
     # 1984 (10.3 h) with the matched interface flux, at step 2112 (11.0 h) with the earlier
     # coupling (c06273b), at step 1168 (6.1 h) with the matched momentum flux alone.  Top rate
     # 8 runs the same 24 h.  The dry dynamics and transport run 24 h at top rates 16 and 32,
-    # so this is not the retired rate-16/8 interface instability of the dry dynamics; the
-    # cause is not found (first suspect: the column physics at a 300 s class step).  Rates 16
-    # and 32 stay selectable.
+    # so this is not the retired rate-16/8 interface instability of the dry dynamics.  On
+    # 0.7.15 the same case ran 15 h at 16 with ArWen physics, with the classes' scalar passes
+    # (woof.hex.fullstep_lts_scalar_substep) and without them: the stop does not reproduce, and
+    # its cause is not found.  The default stays 8: its coarsest class at 16 runs at the native
+    # step limit with no margin for winds that grow (docs/fullstep-local-timestep.md).
+    # Rates 16 and 32 stay selectable.
     max_rate = int(policy.get("fullstep_lts_max_rate", 8))
     rates, rate_info = admit_mesh_rates(
         mesh, prepared.state, prepared.saved_diagnostics, prepared.vertical, dt=base_dt, max_rate=max_rate,
@@ -562,6 +565,14 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
               "radiation interval": float(host["constructor_values"]["radiation_seconds"])}
     for step in sorted(captures - {0}):
         events[f"history frame at base step {step}"] = step * base_dt
+    if cycling is not None and cycling.get("rolling_steps"):
+        # A rolling checkpoint is taken only where every class stands at one clock; one the macro step passes over
+        # is left out, never a reason to refuse the run.
+        between = {step for step in cycling["rolling_steps"] if step % top}
+        cycling = {**cycling, "rolling_steps": cycling["rolling_steps"] - between,
+                   "checkpoint_steps": cycling["checkpoint_steps"] - between}
+        if cycling["rolling_only"] and not cycling["rolling_steps"]:
+            cycling = None
     seals = set((cycling or {}).get("checkpoint_steps", ()))
     for step in sorted(seals):
         events[f"checkpoint at base step {step}"] = step * base_dt
@@ -599,7 +610,11 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
     from woof.hex.drivers.samehost_identity_v841 import assemble_owned_arrays
     from woof.hex.drivers.samehost_physics_scope_v841 import scoped_physics_resources
 
-    capability = require_cuda(min_compute=(12, 0), cache_dir=cache_root)
+    # The box's kernel images, as the single-rate route takes them: in a folder per class under the run's scratch no
+    # segment of a moving run, and no later run, found an image again.
+    from woof.hex.cuda_backend.cupy_cache import forecast_directory
+    images = forecast_directory(cache_root)
+    capability = require_cuda(min_compute=(12, 0), cache_dir=images)
     memory = (proof.gpu_memory_admission(cp) if required_free_bytes is None
               else proof.gpu_memory_admission(cp, minimum=int(required_free_bytes)))
     declarations = dict(getattr(mesh, "variable_dimensions", {}) or {})
@@ -658,9 +673,17 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
                 Path(cycling["da_analysis"]), init_path=Path(cycling["init_path"]), mesh=mesh,
                 vertical=prepared.vertical, terrain_metrics=prepared.terrain_metrics,
                 expected_reference=prepared.reference, scalar_names=host["scalar_names"],
+                expected_valid_time=str(checkpoint["valid_time"]),
                 n_cells=n_global_cells, n_edges=n_global_edges, n_levels=int(first["rho"].shape[0]),
                 allow_regional_sentinels=host.get("regional") is not None,
                 time_seconds=float(start_step) * base_dt, work_dir=Path(output_root))
+            from woof.hex.cycle.analysed_ground import lay_backend_ground
+            da_receipt["ground"] = lay_backend_ground(
+                [(entry["backend_state"], tables.layout.cell_l2g)
+                 for tables, entry in zip(plan.classes, checkpoint["classes"])],
+                cycling["da_analysis"], checkpoint["valid_time"],
+                [np.asarray(first["scalars"])[list(host["scalar_names"]).index("qv"), 0][tables.layout.cell_l2g]
+                 for tables in plan.classes])
             restart_receipt["da_cycling"] = da_receipt
             restart_receipt["interface"] = (
                 "rebuilt from the analysis on every local column of every class, as a cold start "
@@ -691,9 +714,7 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
         stacks, areas, physics_remaps = [], [], []
         mapped_physics_cache = {"target_landmask": host["constructor_values"]["landmask"]}
         for tables in plan.classes:
-            class_cache = Path(cache_root) / f"class{tables.index}-of-{len(plan.classes)}"
-            class_cache.mkdir(parents=True, exist_ok=True)
-            cache = KernelCache(capability=capability, cache_dir=str(class_cache))
+            cache = KernelCache(capability=capability, cache_dir=str(images))
             local_host = class_physics_host(host, tables.layout, base_dt=base_dt, rate=tables.rate)
             with physics_scope.rank(tables.index, int(cp.cuda.Device().id)):
                 moving_kwargs = {}
@@ -733,10 +754,15 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
                 from woof.hex.uh_layers import attach_rank
                 attach_rank(stack, local_host["prepared"].mesh, cp,
                             initial=start_step == 0 and moving_resume is None)
+                # The strongest 10 m wind of every step, on this class's cells (woof.hex.wind_max).
+                from woof.hex import wind_max
+                wind_max.attach_rank(stack, cp, initial=start_step == 0 and moving_resume is None,
+                                     physics=host.get("physics"))
                 if start_step:
                     from woof.hex.uh_layers import restore_words
                     entry = checkpoint["classes"][len(stacks)]
                     restore_words(stack.get("uh_layers"), entry.get("uh_layers", {}))
+                    wind_max.restore_words(stack.get("wind_max"), entry.get("wind_max", {}))
                 cp.cuda.get_current_stream().synchronize()
             edge_extent = int(stack["driver"].horizontal.nedges)
             stack["owned_health_extents"] = {
@@ -748,10 +774,11 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
             areas.append(area[tables.layout.cell_l2g.astype(np.int64)])
         mapped_physics_cache.clear()
         # gfs_v17: the whole mesh's step-1 interface pressure and cell areas for every class host.
-        from woof.hex import gfs_v17_lts
+        from woof.hex import gfs_v17_class_memory, gfs_v17_lts
         gfs_v17_lts.register_whole_mesh(stacks, layouts, area, scalar_names=host["scalar_names"],
                                         first_step=start_step == 0 and moving_resume is None)
-        shared_cache = KernelCache(capability=capability, cache_dir=str(Path(cache_root) / "fullstep-lts"))
+        gfs_v17_class_memory.share_scratch(stacks)
+        shared_cache = KernelCache(capability=capability, cache_dir=str(images))
         active = FullStepLtsActive(plan, [stack["driver"] for stack in stacks], base_dt=base_dt,
                                    kernel_cache=shared_cache, area_cell=areas, dzw=dzw)
         if moving_resume is not None and moving_weights is None:
@@ -805,6 +832,9 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
         class_calls = [{"steps": 0, "radiation": 0, "surface_pbl": 0, "cumulus": 0,
                         "radiation_times_seconds": []} for _ in stacks]
         checkpoint_files: dict[str, Any] = {}
+        from woof.hex.checkpoint_io import CheckpointWriter
+        checkpoint_writer = CheckpointWriter(output_root, checkpoint_files,
+                                             rolling_steps=(cycling or {}).get("rolling_steps") or ())
         jedi_files: dict[str, Any] = {}
         init_fallback_cache: dict[str, Any] = {}
         if checkpoint is not None:
@@ -883,6 +913,9 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
                 from woof.hex.uh_layers import rank_update
                 with physics_scope.rank(index, int(cp.cuda.Device().id)):
                     rank_update(stack)
+            from woof.hex import wind_max
+            with physics_scope.rank(index, int(cp.cuda.Device().id)):
+                wind_max.rank_update(stack)
             if first_call is not None and not first_call.done and index not in first_reads:
                 with physics_scope.rank(index, int(cp.cuda.Device().id)):
                     # A limited-area seam is one column wider than the local cells (the garbage column); the first call's fields are
@@ -1053,7 +1086,10 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
             radar.note_history(step)
             if step == 0 and first_call is not None:
                 snapshot["receipt"]["f000_first_call_diagnostics"] = (
-                    forecast.complete_f000_from_first_call(snapshot, first_call.take()))
+                    forecast.complete_f000_from_first_call(snapshot, first_call.take(), host.get("surface_init_path")))
+            if step == 0 and "f000_completed_surface_diagnostics" in snapshot["receipt"]:
+                from woof.hex.parcel_fields import refresh
+                refresh(snapshot["arrays"], host["prepared"].vertical.zgrid)   # the parcels of the completed 2 m fields
             physical_gates[str(step)] = proof.physical_snapshot_gate(
                 snapshot, allow_initial_negative_qv=(step == 0), scalar_names=host["scalar_names"],
                 surface_accumulators=host["surface_accumulators"])
@@ -1157,10 +1193,13 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
                                    host=host, physics_scope=physics_scope)
 
         def write_checkpoint(step: int) -> None:
-            from woof.hex.checkpoint_io import checkpoint_time, write_checkpoint as publish_checkpoint
+            from woof.hex.checkpoint_io import checkpoint_time
 
             valid_time = checkpoint_time(schedule, step)
             label = valid_time.replace(":", ".")
+            target = Path(output_root) / f"checkpoint.{label}.pkl"
+            if not checkpoint_writer.wanted(step, target):
+                return
             payload = lts_restart.download_checkpoint(
                 active=active, stacks=stacks, forcing=forcing, class_calls=class_calls, step=step,
                 label=label, valid_time=valid_time,
@@ -1173,12 +1212,8 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
                 from woof.hex.iau_native import IAU_WINDOW_KEY, window_record
 
                 payload[IAU_WINDOW_KEY] = window_record(iau)
-            target = Path(output_root) / f"checkpoint.{label}.pkl"
-            publish_checkpoint(target, payload)
-            del payload
-            checkpoint_files[str(step)] = {"path": str(target), "bytes": target.stat().st_size,
-                                           "sha256": proof.sha256_file(target),
-                                           "schema": lts_restart.CHECKPOINT_SCHEMA}
+            checkpoint_writer.submit(step, target, payload, record=lambda _held: {
+                "schema": lts_restart.CHECKPOINT_SCHEMA})
 
         totals(start_step)
         if os.environ.get("WOOF_HEX_MOVING_SHOCK") == "1":
@@ -1282,6 +1317,7 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
                         break
                 stop_loop.boundary(where='macro boundary', step=int(done),
                                    model_seconds=clock_offset + done * base_dt)
+                stop_loop.leg_end(clock_offset + done * base_dt)
             if first_call is not None and held_f000:
                 first_call.put(None)  # the first macro was refused: publish f000 as captured
                 publish(0, held_f000.pop(), boundary_done=True)
@@ -1292,6 +1328,7 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
             radar.close()
             loop_seconds = time.perf_counter() - started
             try:
+                checkpoint_writer.close()
                 drain_writes()
             finally:
                 if process_history is not None:
@@ -1401,7 +1438,8 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
             },
             "snapshot_files": frame_records, "all_published_field_hashes": frame_hashes,
             "physics_resource_scope": None,
-            "jedi_contract": None if cycling is None else {
+            **({"rolling_checkpoints": checkpoint_files} if cycling and cycling.get("rolling_only") else {}),
+            "jedi_contract": None if cycling is None or cycling.get("rolling_only") else {
                 "background_files": jedi_files, "soil_levels": int(cycling.get("soil_levels", 9)),
                 "checkpoint_files": checkpoint_files, "restart": restart_receipt,
                 "start_step": start_step},
@@ -1518,11 +1556,14 @@ def _execute_multi(forecast, *, policy, host, schedule, cache_root, output_root,
     layouts = [tables.layout for tables in bplan.blocks]
     block_devices = [int(tables.device) for tables in bplan.blocks]
     from woof.hex.drivers import fullstep_lts_restart_v841 as lts_restart
-    from woof.hex.checkpoint_io import checkpoint_time, write_checkpoint
+    from woof.hex.checkpoint_io import checkpoint_time
 
     checkpoint = restart_receipt = None
     start_step = 0
     checkpoint_files = {}
+    from woof.hex.checkpoint_io import CheckpointWriter
+    checkpoint_writer = CheckpointWriter(output_root, checkpoint_files,
+                                         rolling_steps=(cycling or {}).get("rolling_steps") or ())
     seals = set((cycling or {}).get("checkpoint_steps", ()))
     if cycling and cycling.get("restart_from") is not None:
         import pickle
@@ -1562,12 +1603,12 @@ def _execute_multi(forecast, *, policy, host, schedule, cache_root, output_root,
         stacks: list[Any] = [None] * len(bplan.blocks)
         areas: list[Any] = [None] * len(bplan.blocks)
         lane_caches: dict[int, Any] = {}
+        from woof.hex.cuda_backend.cupy_cache import forecast_directory
+        images = forecast_directory(cache_root)
         for device in sorted(set(devices)):
-            lane_dir = Path(cache_root) / f"fullstep-lts-card{device}"
-            lane_dir.mkdir(parents=True, exist_ok=True)
             with cp.cuda.Device(device):
-                capability = require_cuda(device_id=device, min_compute=(12, 0), cache_dir=lane_dir)
-                lane_caches[device] = KernelCache(capability=capability, cache_dir=str(lane_dir))
+                capability = require_cuda(device_id=device, min_compute=(12, 0), cache_dir=images)
+                lane_caches[device] = KernelCache(capability=capability, cache_dir=str(images))
         # The remapped physics of every block is read from one host-side map of the carrier's
         # owner columns (moving_physics.mapped_owner_field), built once and shared: the blocks
         # of different cards construct on their own threads, so its use is serialised.
@@ -1579,10 +1620,8 @@ def _execute_multi(forecast, *, policy, host, schedule, cache_root, output_root,
             for tables in bplan.blocks:
                 if tables.rank != rank:
                     continue
-                block_dir = Path(cache_root) / f"block{tables.gid}-class{tables.index}-card{tables.device}"
-                block_dir.mkdir(parents=True, exist_ok=True)
-                capability = require_cuda(device_id=tables.device, min_compute=(12, 0), cache_dir=block_dir)
-                cache = KernelCache(capability=capability, cache_dir=str(block_dir))
+                capability = require_cuda(device_id=tables.device, min_compute=(12, 0), cache_dir=images)
+                cache = KernelCache(capability=capability, cache_dir=str(images))
                 local_host = class_physics_host(host, tables.layout, base_dt=base_dt, rate=tables.rate)
                 with physics_scope.rank(tables.gid, tables.device):
                     moving_kwargs: dict[str, Any] = {}
@@ -1623,9 +1662,12 @@ def _execute_multi(forecast, *, policy, host, schedule, cache_root, output_root,
                     # Each block's own updraft-helicity layers (woof.hex.uh_layers.attach_rank), as on one card.
                     from woof.hex.uh_layers import attach_rank
                     attach_rank(stack, local_host["prepared"].mesh, cp, initial=cold_start)
+                    from woof.hex import wind_max
+                    wind_max.attach_rank(stack, cp, initial=cold_start, physics=host.get("physics"))
                     if checkpoint is not None:
                         from woof.hex.uh_layers import restore_words
                         restore_words(stack.get("uh_layers"), entry.get("uh_layers", {}))
+                        wind_max.restore_words(stack.get("wind_max"), entry.get("wind_max", {}))
                     cp.cuda.get_current_stream().synchronize()
                 edge_extent = int(stack["driver"].horizontal.nedges)
                 stack["owned_health_extents"] = {
@@ -1647,10 +1689,11 @@ def _execute_multi(forecast, *, policy, host, schedule, cache_root, output_root,
                     construct(rank)
         mapped_physics_cache.clear()
         # gfs_v17: the whole mesh's step-1 interface pressure and cell areas for every block host.
-        from woof.hex import gfs_v17_lts
+        from woof.hex import gfs_v17_class_memory, gfs_v17_lts
         by_gid = sorted(bplan.blocks, key=lambda b: b.gid)
         gfs_v17_lts.register_whole_mesh(stacks, [b.layout for b in by_gid], area, scalar_names=host["scalar_names"],
                                         first_step=cold_start, devices=[b.device for b in by_gid])
+        gfs_v17_class_memory.share_scratch(stacks, threads=[b.rank for b in by_gid])
         active = FullStepLtsMulti(bplan, [stack["driver"] for stack in stacks], base_dt=base_dt,
                                   kernel_caches=lane_caches, area_cell=areas, dzw=dzw)
         interior_budget = None
@@ -1730,6 +1773,9 @@ def _execute_multi(forecast, *, policy, host, schedule, cache_root, output_root,
                 from woof.hex.uh_layers import rank_update
                 with physics_scope.rank(gid, block.device):
                     rank_update(stack)
+            from woof.hex import wind_max
+            with physics_scope.rank(gid, block.device):
+                wind_max.rank_update(stack)
             if first_call is not None and not first_call.done and gid not in first_reads:
                 with physics_scope.rank(gid, block.device):
                     # A limited-area seam is one column wider than the local cells (the garbage column); the first call's fields are
@@ -1903,7 +1949,10 @@ def _execute_multi(forecast, *, policy, host, schedule, cache_root, output_root,
             radar.note_history(step)
             if step == 0 and first_call is not None:
                 snapshot["receipt"]["f000_first_call_diagnostics"] = (
-                    forecast.complete_f000_from_first_call(snapshot, first_call.take()))
+                    forecast.complete_f000_from_first_call(snapshot, first_call.take(), host.get("surface_init_path")))
+            if step == 0 and "f000_completed_surface_diagnostics" in snapshot["receipt"]:
+                from woof.hex.parcel_fields import refresh
+                refresh(snapshot["arrays"], host["prepared"].vertical.zgrid)   # the parcels of the completed 2 m fields
             physical_gates[str(step)] = proof.physical_snapshot_gate(
                 snapshot, allow_initial_negative_qv=(step == 0), scalar_names=host["scalar_names"],
                 surface_accumulators=host["surface_accumulators"])
@@ -1941,6 +1990,8 @@ def _execute_multi(forecast, *, policy, host, schedule, cache_root, output_root,
             valid_time = checkpoint_time(schedule, step)
             label = valid_time.replace(":", ".")
             target = Path(output_root) / f"checkpoint.{label}.pkl"
+            if not checkpoint_writer.wanted(step, target):
+                return
             payload = lts_restart.download_checkpoint(
                 active=active, stacks=stacks, forcing=forcing, class_calls=class_calls, step=step,
                 label=label, valid_time=valid_time, base_dt=base_dt, top=top, rates=rates,
@@ -1948,9 +1999,8 @@ def _execute_multi(forecast, *, policy, host, schedule, cache_root, output_root,
                 physics_scope=physics_scope,
                 global_state={**active.gather(_STATE),
                               **({"scalars": active.gather_scalars()} if active.ntr else {})})
-            write_checkpoint(target, payload)
-            checkpoint_files[str(step)] = dict(path=str(target), bytes=target.stat().st_size,
-                                               sha256=proof.sha256_file(target), schema=lts_restart.CHECKPOINT_SCHEMA)
+            checkpoint_writer.submit(step, target, payload, record=lambda _held: {
+                "schema": lts_restart.CHECKPOINT_SCHEMA})
 
         try:
             totals(start_step)
@@ -2019,6 +2069,7 @@ def _execute_multi(forecast, *, policy, host, schedule, cache_root, output_root,
                             break
                     stop_loop.boundary(where='macro boundary', step=int(done),
                                        model_seconds=clock_offset + done * base_dt)
+                    stop_loop.leg_end(clock_offset + done * base_dt)
                 if first_call is not None and held_f000:
                     first_call.put(None)  # the first macro was refused: publish f000 as captured
                     publish(0, held_f000.pop(), boundary_done=True)
@@ -2028,6 +2079,7 @@ def _execute_multi(forecast, *, policy, host, schedule, cache_root, output_root,
                     first_call.put(None)
                 radar.close()
                 loop_seconds = time.perf_counter() - started
+                checkpoint_writer.close()
             stop_loop.close()
             if refusal is None and not active.registers_empty():
                 raise RuntimeError("an interface register is not empty at the end of the run")
@@ -2107,7 +2159,8 @@ def _execute_multi(forecast, *, policy, host, schedule, cache_root, output_root,
                 },
                 "snapshot_files": frame_records, "all_published_field_hashes": frame_hashes,
                 "physics_resource_scope": None,
-                **({} if cycling is None else {"jedi_contract": {
+                **({"rolling_checkpoints": checkpoint_files} if cycling and cycling.get("rolling_only") else {}),
+                **({} if cycling is None or cycling.get("rolling_only") else {"jedi_contract": {
                     "checkpoint_files": checkpoint_files, "restart": restart_receipt,
                     "start_step": start_step, "background_files": {}}}),
             }

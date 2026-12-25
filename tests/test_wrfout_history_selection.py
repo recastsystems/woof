@@ -73,7 +73,7 @@ def test_a_trimmed_tape_is_smaller_and_the_variable_is_simply_absent(tmp_path):
         assert not ({"QCLOUD", "QRAIN", "REFL_10CM"} & names)
         # Structure survives: the file is still a wrfout.
         assert {"Times", "XLAT", "XLONG", "ZNU", "ZNW", "T2"} <= names
-        assert ds.GPUWM_HISTORY_PRESET == "full"
+        assert ds.GPUWM_HISTORY_PRESET == "standard"
         assert "REFL_10CM" in ds.GPUWM_HISTORY_DROPPED
 
 

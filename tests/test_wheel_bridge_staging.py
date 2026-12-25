@@ -1,4 +1,4 @@
-"""The wheel carries the Rust, and carries it in a usable state.
+"""The recast-woof-rda wheel carries the Rust, and carries it in a usable state.
 
 Four defects are pinned here, all of them found by building and
 installing rather than by reading:
@@ -13,7 +13,7 @@ installing rather than by reading:
    ``pip install``.  Defect 4 below is the reason, found later; the
    repair in :func:`woof.bridges.ensure_executable` stays for wheels
    published before that fix.
-3. A wheel with an empty ``libexec/bridges`` is indistinguishable from a
+3. A wheel with an empty bridge directory is indistinguishable from a
    correct one until a door is opened, so the staging tool must refuse
    rather than produce one.
 4. The wheel stamped its staged artifacts ``0o755`` with no file-type
@@ -33,7 +33,7 @@ import sys
 
 import pytest
 
-from woof import bridge_assets, bridges
+from woof import bridge_assets, bridges, native_package
 
 _TOOLS = Path(bridges.__file__).resolve().parent.parent / "tools"
 if str(_TOOLS.parent) not in sys.path:
@@ -42,20 +42,16 @@ if str(_TOOLS.parent) not in sys.path:
 stage_wheel_bridges = pytest.importorskip("tools.stage_wheel_bridges")
 
 
-def test_packaged_bridge_dir_is_inside_the_package():
-    """It must be package data, or the wheel cannot carry it.
-
-    ``<root>/libexec/bridges`` -- the sealed-runtime layout -- sits BESIDE
-    the package and can never be swept into a wheel.  This rung is the
-    one that can.
-    """
+def test_packaged_bridge_dir_is_never_inside_gpuwm():
+    """pip installs the new recast-woof-rda first and then removes the old woof,
+    whose record names ``woof/libexec/bridges``: programs written there would
+    be gone after the first upgrade from 3.0.19."""
 
     packaged = bridges.packaged_bridge_dir()
     package_root = Path(bridges.__file__).resolve().parent
-    assert packaged.is_relative_to(package_root), (
-        f"{packaged} is not inside {package_root}, so setuptools cannot "
-        f"ship it as package data")
+    assert not packaged.is_relative_to(package_root), packaged
     assert packaged.name == "bridges"
+    assert packaged.parent.name.startswith(native_package.NATIVE_PACKAGE)
 
 
 def test_every_ladder_offers_the_in_package_rung():
@@ -84,8 +80,8 @@ def test_every_ladder_offers_the_in_package_rung():
                if not any(packaged in candidate.parents
                           for candidate in candidates)]
     assert not missing, (
-        f"{len(missing)} of {len(ladders)} ladders never look inside the "
-        f"package, so a wheel install cannot reach their artifact: {missing}")
+        f"{len(missing)} of {len(ladders)} ladders never look in "
+        f"recast-woof-rda, so a wheel install cannot reach their artifact: {missing}")
 
 
 def test_staging_refuses_rather_than_producing_an_empty_wheel(tmp_path,
@@ -111,8 +107,8 @@ def test_purge_removes_a_stale_platform_from_the_build_tree(tmp_path):
     the next wheel.
     """
 
-    stale = (tmp_path / "build" / "lib.win-amd64-cpython-313" / "woof"
-             / "libexec" / "bridges")
+    stale = (tmp_path / "recast-woof-rda" / "build" / "lib.win-amd64-cpython-313"
+             / "recast_woof_native" / "bridges")
     stale.mkdir(parents=True)
     (stale / "rw_wrfbatch.exe").write_bytes(b"windows binary")
     (stale / "rw_netcdf.exe").write_bytes(b"windows binary")
@@ -159,7 +155,7 @@ def test_resolution_repairs_the_mode_pip_did_not_preserve(tmp_path,
     produced on Linux.
     """
 
-    packaged = tmp_path / "woof" / "libexec" / "bridges"
+    packaged = tmp_path / "recast_woof_native" / "bridges"
     packaged.mkdir(parents=True)
     binary = packaged / "rw_netcdf"
     binary.write_bytes(b"#!/bin/sh\nexit 0\n")
@@ -221,7 +217,7 @@ spec.loader.exec_module(setup)
 wheel = pathlib.Path(sys.argv[2])
 staged = [setup._STAGED_PREFIX + "rw_mpas_mesh",
           setup._STAGED_PREFIX + "librw_netcdf.so"]
-plain = ["woof/__init__.py", setup._STAGED_PREFIX + "BUNDLE.json"]
+plain = ["recast_woof_native/__init__.py", setup._STAGED_PREFIX + "BUNDLE.json"]
 with zipfile.ZipFile(wheel, "w") as archive:
     for name in staged + plain:
         # 0o100644: what bdist_wheel records for a data file, copied from
@@ -277,10 +273,11 @@ def test_the_wheel_stamps_a_mode_pip_will_honour_on_every_staged_artifact(
 
     import subprocess
 
-    setup_py = Path(bridges.__file__).resolve().parent.parent / "setup.py"
+    setup_py = (Path(bridges.__file__).resolve().parent.parent
+                / "recast-woof-rda" / "setup.py")
     if not setup_py.exists():      # an installed copy carries no setup.py
         pytest.skip("setup.py is not present outside a source tree")
-    wheel = tmp_path / "gpuwm-0.0.0-py3-none-manylinux_2_28_x86_64.whl"
+    wheel = tmp_path / "recast_woof_rda-0.0.0-py3-none-manylinux_2_28_x86_64.whl"
     completed = subprocess.run(
         [sys.executable, "-c", _WHEEL_MODE_PROBE, str(setup_py), str(wheel)],
         capture_output=True, text=True, timeout=600)
@@ -319,7 +316,7 @@ def test_netcdf_decoder_is_a_declared_bundled_artifact():
     names = {artifact.name for artifact in bridge_assets.BUNDLED_ARTIFACTS}
     assert "rw_netcdf" in names, (
         "rw_netcdf is not in BUNDLED_ARTIFACTS, so no release bundle and no "
-        "platform wheel carries it")
+        "recast-woof-rda wheel carries it")
     artifact = next(a for a in bridge_assets.BUNDLED_ARTIFACTS
                     if a.name == "rw_netcdf")
     from woof import netcdf_bridge
@@ -469,10 +466,11 @@ def test_the_platform_wheel_is_rewritten_at_deflate_level_nine(tmp_path):
 
     import subprocess
 
-    setup_py = Path(bridges.__file__).resolve().parent.parent / "setup.py"
+    setup_py = (Path(bridges.__file__).resolve().parent.parent
+                / "recast-woof-rda" / "setup.py")
     if not setup_py.exists():      # an installed copy carries no setup.py
         pytest.skip("setup.py is not present outside a source tree")
-    wheel = tmp_path / "gpuwm-0.0.0-py3-none-manylinux_2_28_x86_64.whl"
+    wheel = tmp_path / "recast_woof_rda-0.0.0-py3-none-manylinux_2_28_x86_64.whl"
     completed = subprocess.run(
         [sys.executable, "-c", _WHEEL_LEVEL_PROBE, str(setup_py), str(wheel)],
         capture_output=True, text=True, timeout=600)

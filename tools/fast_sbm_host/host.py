@@ -13,6 +13,7 @@ windows-2025 runner carries).
 from __future__ import annotations
 
 import ctypes
+import getpass
 import hashlib
 import os
 import shutil
@@ -115,7 +116,7 @@ def library() -> ctypes.CDLL:
     if cxx is None:
         raise HostBuildUnavailable("no C++ compiler (g++, c++ or clang++) on PATH")
     cache = Path(os.environ.get("WOOF_FSBM_HOST_CACHE",
-                                Path(tempfile.gettempdir()) / "gpuwm-fsbm-host"))
+                                Path(tempfile.gettempdir()) / f"gpuwm-fsbm-host-{getpass.getuser()}"))
     cache.mkdir(parents=True, exist_ok=True)
     so = cache / f"libfsbm_host_{_source_digest()}{LIB_SUFFIX}"
     if not so.exists():

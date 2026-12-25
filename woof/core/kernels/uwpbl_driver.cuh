@@ -103,9 +103,12 @@ __device__ void uw_camuwpbl_column(int nk, const UwColumnIn& in,
     }
     V stnd=ws.r8(nk),utnd=ws.r8(nk),vtnd=ws.r8(nk),sl_pre=ws.r8(nk),qt_pre=ws.r8(nk);
     V tem2=ws.r8(nk),ftem=ws.r8(nk),ftem_pre=ws.r8(nk),dtk=ws.r8(nk);
+    // In 32 bits every level of a mixed layer rounds 3e5 J/kg alike, 1 to 2 W/m2 of a column's heat.  The solver leaves a constant
+    // alone, so there it takes the departure from the lowest layer.  In 64 bits the constant is zero and no bit changes.
+    const R8 sref = sizeof(R8)==8 ? R8(0.0) : s(nk);
     for (int k=1; k<=nk; ++k) {
         for (int m=0; m<5; ++m) cloudtnd[m](k)=cloud[m](k);
-        stnd(k)=s(k); utnd(k)=u(k); vtnd(k)=v(k);
+        stnd(k)=s(k)-sref; utnd(k)=u(k); vtnd(k)=v(k);
         sl_pre(k)=stnd(k)-R8(UW_LATVAP)*cloudtnd[1](k)-(R8(UW_LATVAP)+R8(UW_LATICE))*cloudtnd[2](k);
         qt_pre(k)=cloudtnd[0](k)+cloudtnd[1](k)+cloudtnd[2](k);
     }
@@ -124,7 +127,7 @@ __device__ void uw_camuwpbl_column(int nk, const UwColumnIn& in,
         R8 sl=stnd(k)-R8(UW_LATVAP)*cloudtnd[1](k)-(R8(UW_LATVAP)+R8(UW_LATICE))*cloudtnd[2](k);
         R8 qt=cloudtnd[0](k)+cloudtnd[1](k)+cloudtnd[2](k);
         slten(k)=(sl-sl_pre(k))*rztodt; qtten(k)=(qt-qt_pre(k))*rztodt;
-        stnd(k)=(stnd(k)-s(k))*rztodt; utnd(k)=(utnd(k)-u(k))*rztodt; vtnd(k)=(vtnd(k)-v(k))*rztodt;
+        stnd(k)=(stnd(k)-(s(k)-sref))*rztodt; utnd(k)=(utnd(k)-u(k))*rztodt; vtnd(k)=(vtnd(k)-v(k))*rztodt;
         for (int m=0; m<5; ++m) cloudtnd[m](k)=(cloudtnd[m](k)-cloud[m](k))*rztodt;
         R8 qv_aft=cloud[0](k)+cloudtnd[0](k)*ztodt;
         R8 ql_aft=cloud[1](k)+cloudtnd[1](k)*ztodt;

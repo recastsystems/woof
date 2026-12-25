@@ -68,8 +68,9 @@ def _module_on(device: int):
     import cupy as cp
     from cupy.cuda import compiler
     # Direct NVRTC keeps --ftz=false (CuPy's RawModule cache appends forced FTZ).
+    from ..binary32_source import default_text
     binary, _ = compiler.compile_using_nvrtc(
-        _CUDA, options=tuple(_hex_numerics.options(CUDA_OPTIONS, keep_ftz=True)),
+        default_text(_CUDA), options=tuple(_hex_numerics.options(CUDA_OPTIONS, keep_ftz=True)),
         arch=_compilation_target(device, xp=cp))
     with cp.cuda.Device(device):
         module = cp.cuda.function.Module()

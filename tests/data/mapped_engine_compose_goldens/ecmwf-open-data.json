@@ -42,7 +42,7 @@
   },
   "composition": {
     "name": "rw-wps-ecmwf-open-data-oper-grib2.composition.json",
-    "sha256": "c27e40444043ff8d8e52f271c81b0bbad74650d206a06a253061a815d85877cc"
+    "sha256": "069b4f3c4afb516ad8f195c1e0c74c57c5a986c9785096c5a4f0c1e7ebd13f95"
   },
   "contributing_sources": [
     {
@@ -64,10 +64,14 @@
           "2026-08-16T00:00:00"
         ],
         "field_subset_sha256": {
-          "sea_ice_fraction": "c706404ecebae33c3fb9d4ac2646f16e6e3ffb01ed6dc7225ff371aa70b8083e"
+          "sea_ice_fraction": "c706404ecebae33c3fb9d4ac2646f16e6e3ffb01ed6dc7225ff371aa70b8083e",
+          "sea_ice_thickness": "f47cc232b5bc2fc6f8966c0e497084a0558240d77995d4f9f94eb8fe4197444b",
+          "snow_depth": "a4f0222287bd928916b906b5903a142dd43aa8a87b78b4bca3b52529f1a140ff"
         },
         "fields": [
-          "sea_ice_fraction"
+          "sea_ice_fraction",
+          "sea_ice_thickness",
+          "snow_depth"
         ],
         "grid_alignment": "nearest_coordinate",
         "latitude_index_range": [
@@ -99,18 +103,20 @@
         }
       ],
       "fields": [
-        "sea_ice_fraction"
+        "sea_ice_fraction",
+        "sea_ice_thickness",
+        "snow_depth"
       ],
       "mapping": {
         "path": "rw-wps-earth2-gdas-donor.mapping.json",
-        "sha256": "e24542b3a9747c37614451d29eb4047b5f17f6068e3e63c299a2cc5367d8d8a1"
+        "sha256": "76e7aac0a3b7b5653faaeaac5b37cdf4d8e760cdb5d4f348cb8d0770a865f0f0"
       },
       "primary_published": [
         "snow_water_equivalent"
       ],
       "provenance": {
         "path": "rw-wps-gfs-analysis-seaice-snow.provenance.json",
-        "sha256": "e8181b3e5d076b8b43e6bec638a588a849a695393c58a832d99919bea6c08339"
+        "sha256": "6855b638fe87bccda387c961e607558671000bc3cda6e1683e7675981488d223"
       },
       "source_id": "earth2-gfs-physical-analysis-donor"
     }
@@ -294,6 +300,21 @@
           "staggering": "none",
           "units": "1"
         },
+        "sea_ice_thickness": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "f47cc232b5bc2fc6f8966c0e497084a0558240d77995d4f9f94eb8fe4197444b",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "m"
+        },
         "skin_temperature": {
           "axes": [
             "y",
@@ -323,6 +344,21 @@
           ],
           "staggering": "none",
           "units": "kg m-3"
+        },
+        "snow_depth": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "a4f0222287bd928916b906b5903a142dd43aa8a87b78b4bca3b52529f1a140ff",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "m"
         },
         "snow_water_equivalent": {
           "axes": [
@@ -380,7 +416,7 @@
           ],
           "location": "surface",
           "missing_count": 0,
-          "sha256": "84dbc95bdf04f0ad8e8f04cab9697728378965e7612029134c72ce5adbc6506b",
+          "sha256": "c33da140e2d05596fdab17cad4c8a90e6aad04860ece6b4a3bcb0561ea9849b1",
           "shape": [
             721,
             1440
@@ -418,6 +454,36 @@
           "staggering": "none",
           "units": "m"
         },
+        "total_cloud_cover": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "2f04dbbce9ce006ef44d2f029b4ad80b509ef6123baec486a2d40c0f1db9d0b9",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "1"
+        },
+        "total_water_path": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "ef7d3a723808226e3537566b8d5351586b6d27d89d2450b1a448cec91fc99695",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "kg m-2"
+        },
         "volumetric_soil_moisture": {
           "axes": [
             "soil",
@@ -434,6 +500,21 @@
           ],
           "staggering": "none",
           "units": "m3 m-3"
+        },
+        "water_vapour_path": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "2531f00d262f2ec3cef1001749102e9da572f836c5e63b941a2c60dbc2d19a00",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "kg m-2"
         }
       },
       "grid_fingerprint": "a2f9620a8ff98506bf256cf3975020a6910f029562813ea49879cc1c3f5b9b2d",
@@ -460,7 +541,7 @@
         "sha256": "71b86113b1a966c6fc5962ec9be7ee8c26cf759621bf1f424f5b0c79a7f8d5ea"
       },
       "member": null,
-      "portable_header_sha256": "205b1e34bd53aecef3980eecbbdf73ddfcf40c9692c679fa984fe8914e7bc2ef",
+      "portable_header_sha256": "ec890e0b5061d1e8fefec1d24db0d9006d3e821261aaf26cf0ce2135436ead14",
       "source_cycle": "2026-08-16T00:00:00",
       "valid_time": "2026-08-16T00:00:00",
       "vertical": {
@@ -647,6 +728,21 @@
           "staggering": "none",
           "units": "1"
         },
+        "sea_ice_thickness": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "f47cc232b5bc2fc6f8966c0e497084a0558240d77995d4f9f94eb8fe4197444b",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "m"
+        },
         "skin_temperature": {
           "axes": [
             "y",
@@ -676,6 +772,21 @@
           ],
           "staggering": "none",
           "units": "kg m-3"
+        },
+        "snow_depth": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "a4f0222287bd928916b906b5903a142dd43aa8a87b78b4bca3b52529f1a140ff",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "m"
         },
         "snow_water_equivalent": {
           "axes": [
@@ -733,7 +844,7 @@
           ],
           "location": "surface",
           "missing_count": 0,
-          "sha256": "cc180beaf8100299c5fbe99d0cf7fcac1d2a5bbc88ee2c5784258321dd9cf5de",
+          "sha256": "66749813e571614c94465c66ea67017aa61e97cb727014eeae2b10d68b468b86",
           "shape": [
             721,
             1440
@@ -771,6 +882,36 @@
           "staggering": "none",
           "units": "m"
         },
+        "total_cloud_cover": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "2b0d9c6e22907e5b04f130d3d2259a738bb69d901e4d176f756f345bcdc90251",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "1"
+        },
+        "total_water_path": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "5b4e898122c9dfa9ea0216af11480e6c4d06e1715181c39da42778be791b4ef9",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "kg m-2"
+        },
         "volumetric_soil_moisture": {
           "axes": [
             "soil",
@@ -787,6 +928,21 @@
           ],
           "staggering": "none",
           "units": "m3 m-3"
+        },
+        "water_vapour_path": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "4b43d375d4c3379f2909dd03f3c2c5eb49065f40b33403e6f74a5c8993e629ff",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "kg m-2"
         }
       },
       "grid_fingerprint": "a2f9620a8ff98506bf256cf3975020a6910f029562813ea49879cc1c3f5b9b2d",
@@ -813,7 +969,7 @@
         "sha256": "71b86113b1a966c6fc5962ec9be7ee8c26cf759621bf1f424f5b0c79a7f8d5ea"
       },
       "member": null,
-      "portable_header_sha256": "cc92f79c4b2d5d4e748636b8216ec19e3799e294399a6833359417079736b6b8",
+      "portable_header_sha256": "47f783b38abf353015b215ebe2e3f8cd26340143e5ea9c650f3bee0cc4e0968c",
       "source_cycle": "2026-08-16T00:00:00",
       "valid_time": "2026-08-16T03:00:00",
       "vertical": {
@@ -827,7 +983,7 @@
   "header_rule": "gpuwm-portable-frame-header-v1",
   "mapping": {
     "name": "rw-wps-ecmwf-open-data-oper-grib2.mapping.json",
-    "sha256": "86dbb7cfdc63654756df03381461be288a2a81a699c254b2b46c6ae90ea6dc93"
+    "sha256": "dfef15665494a7decd1663cde5c3c4884518c3cee5070ce0051d30569a500265"
   },
   "measured_on": {
     "machine": "x86_64",

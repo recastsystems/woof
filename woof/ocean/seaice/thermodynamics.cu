@@ -42,7 +42,7 @@ extern "C" __global__ void ice_step(
     const float *sst,const float *ta,const float *qa,const float *p,const float *ch,
     const float *sw,const float *lw,float *hfx,float *lh,float *qfx,
     float *qsfc,float *albedo,float *emiss,float *snow,float *snowh,float *znt,
-    float dt0,float qo0,float hnew0,int n) {
+    float *grdflx,float dt0,float qo0,float hnew0,float ground_sign,int n) {
     int i=blockDim.x*blockIdx.x+threadIdx.x; if(i>=n || mask[i]==0)return;
     double a=ap[i], v=vp[i], s=sp[i], dt=dt0, qo=qo0;
     double oldv=v, olds=s, olda=a, oldenergy=-lf*(rhoi*v+s);
@@ -139,9 +139,12 @@ extern "C" __global__ void ice_step(
         lh[i]=lv*qfx[i];
         qsfc[i]=a*qsat(ts,p[i],true)+(1.-a)*qsat(water_t,p[i],false);
         tsk[i]=a*ts+(1.-a)*water_t;
-        albedo[i]=a*alb+(1.-a)*.06;emiss[i]=.98;
+        albedo[i]=a*alb+(1.-a)*WATER_ALBEDO;emiss[i]=.98;
         snow[i]=a>0?s/a:0;snowh[i]=a>0?s/(rhos*a):0;
         znt[i]=a*.001+(1.-a)*.0001;
+        // The heat the ice and its snow conduct to the surface, for the cell.
+        // The land surface's number here was its own fixed ice's.
+        grdflx[i]=a>0?ground_sign*olda*c:0;
     }
 }
 
@@ -166,17 +169,21 @@ extern "C" __global__ void ice_class_crossing(
     if(i>=n || !(xland[i]<1.5f && before[i]>=threshold && a[i]<threshold))return;
     xland[i]=2.f; ivgtyp[i]=iswater; isltyp[i]=14; vegfra[i]=0.f;
     snow[i]=0.f; snowc[i]=0.f; snowh[i]=0.f; tmn[i]=sst[i];
-    albedo[i]=.08f; albbck[i]=.08f; emiss[i]=.98f; embck[i]=.98f;
+    albedo[i]=WATER_ALBEDO; albbck[i]=WATER_ALBEDO; emiss[i]=.98f; embck[i]=.98f;
     for(int k=0;k<nsoil;k++){
         tslb[k*n+i]=sst[i]; smois[k*n+i]=1.f; sh2o[k*n+i]=1.f;
     }
 }
 
+// The surface the air sees after the ocean step, which worked on SST. Without
+// the second line a sea with ice anywhere on the grid kept its first TSK on
+// all its open water: the ocean cooled and the air never felt it.
 extern "C" __global__ void ice_blend_ocean(const float *mask,const float *a,
-    const float *skin,const float *sst,float *tsk,int n) {
+    const float *skin,const float *sst,const float *xland,float *tsk,int lakes,int n) {
     int i=blockDim.x*blockIdx.x+threadIdx.x;
-    if(i<n && mask[i]>0 && a[i]>0)
-        tsk[i]=a[i]*skin[i]+(1.f-a[i])*fmaxf(271.35f,sst[i]);
+    if(i>=n)return;
+    if(a[i]>0) {if(mask[i]>0)tsk[i]=a[i]*skin[i]+(1.f-a[i])*fmaxf(271.35f,sst[i]);}
+    else if(xland[i]>1.5f && (mask[i]>0 || lakes))tsk[i]=sst[i];
 }
 
 // Mixed-layer supercooling freezes into the column, conserving the heat of
@@ -193,7 +200,7 @@ __device__ void freeze_heat_into_column(int i,double heat,
     double na=fmin(1.,olda+vol/hnew);
     v[i]=nv;a[i]=na;hi[i]=nv/na;hs[i]=s[i]/(rhos*na);
     snow[i]=s[i]/na;snowh[i]=hs[i];
-    albedo[i]=na*(s[i]>1.e-8?.80:.65)+(1.-na)*.06;
+    albedo[i]=na*(s[i]>1.e-8?.80:.65)+(1.-na)*WATER_ALBEDO;
     znt[i]=na*.001+(1.-na)*.0001;
     if(olda==0)skin[i]=tf;
     growth[i]+=vol;energy[i]-=heat;ocean[i]+=heat;

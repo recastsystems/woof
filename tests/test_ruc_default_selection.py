@@ -90,8 +90,11 @@ def test_generic_snow_dispatch_selects_the_exact_pre_switch_kernel():
     assert hashlib.sha256(changed.encode()).hexdigest() != PRE_SNOW_KERNEL_SHA256
 
 
-def test_generic_irrigation_device_arm_is_the_pre_switch_arithmetic():
-    source = (ROOT / 'tools/ruc_fused/driver_body.cuh').read_text(encoding='utf-8')
+def test_generic_irrigation_device_arm_is_the_pre_switch_arithmetic(monkeypatch):
+    from woof.core import ruc_tier
+    # GPUWM_RUC_DRAINAGE also counts the water put in (tests/test_ruc_drainage.py); without it the words are WRF's.
+    monkeypatch.setattr(ruc_tier, 'drainage_counted', lambda: False)
+    source = ruc_tier.resolve_ruc_guards((ROOT / 'tools/ruc_fused/driver_body.cuh').read_text(encoding='utf-8'))
     legacy = _braced_block(source, 'if(irrigation==1)')
     arithmetic = _braced_block(legacy, 'if(mosaic_lu)')
     normalized = re.sub(r'\s+', '', arithmetic)

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import datetime as dt
 import importlib
+import os
 import json
 import sys
 import types
@@ -148,17 +149,18 @@ def test_lbfgs_solver_obs_norm_scale_lookup_and_pdiag_persistence():
     """
     fake_cp, wrap = _make_numpy_cupy_shim()
 
-    # 2 blocks with wildly different curvatures: block 0 (scale 1e4), block 1 (scale 1e-4)
+    # 2 blocks with very different curvatures: block 0 as under many reports, block 1 with the background term alone (1; no
+    # block of the real cost has less)
     n0, n1 = 16, 16
     target = np.concatenate([np.full(n0, 0.4, dtype=np.float32), np.full(n1, -0.5, dtype=np.float32)])
-    curv = np.concatenate([np.full(n0, 1.0e4, dtype=np.float32), np.full(n1, 1.0e-4, dtype=np.float32)])
+    curv = np.concatenate([np.full(n0, 1.0e4, dtype=np.float32), np.full(n1, 1.0, dtype=np.float32)])
 
     class _DummyXform:
         total_size = n0 + n1
         block_slices = [(0, n0), (n0, n0 + n1)]
         block_scale_rel = (1.0, 1.0)
         cfg = types.SimpleNamespace(jb_weight=0.0)
-        base = types.SimpleNamespace(n0r_cnz=None, n0g_cnz=None, rhog_cnz=None, hail_cnz=None)
+        base = types.SimpleNamespace(echo_kinds=types.SimpleNamespace(at=lambda step, n_steps: {}))
 
         def forward(self, v_vec):
             return {"v": v_vec.copy()}, {}
@@ -336,6 +338,41 @@ def test_fourdvar_plus0m_u10_v10_diagnostic_writer_and_zero_shock(tmp_path):
         assert stats_zero["v10_rmse_inc_ms"] == 0.0
         assert stats_zero["t2m_rmse_inc_K"] == 0.0
         assert stats_zero["skintemp_max_abs_inc_K"] == 0.0
+
+        # Case C: ground colder than -33 C stays as cold as the forecast has it, snow is not lifted over 0 C and shields
+        # the soil below it (up to 1.2.11 every cell under 240 K was written as 240 K, untouched ones too).
+        def _winter(path, snowc):
+            _make_nc(path)
+            with nc.Dataset(str(path), "r+") as ds:
+                ds["skintemp"][0, :] = [225.0, 225.0, 239.0, 272.65, 272.65, 230.0, 290.0, 226.0, 239.5, 250.0]
+                ds["tslb"][0, :, :] = np.linspace(228.0, 262.0, nC)[:, None]
+                ds["t2m"][0, :] = 215.0
+                if snowc is not None:
+                    ds.createVariable("snowc", "f4", ("Time", "nCells"))[0, :] = snowc
+            with nc.Dataset(str(path)) as ds:
+                return np.asarray(ds["skintemp"][0]), np.asarray(ds["tslb"][0])
+
+        snowc = np.array([1, 0, 0, 1, 0, 1, 0, 1, 0, 1], dtype=np.float32)
+        p_cold = tmp_path / "an_cold_zero.nc"
+        skin, soil = _winter(p_cold, snowc)
+        write_fn(mdl, p_cold, bg_pad, bg_state_pad=bg_pad, update_diagnostics=True)
+        with nc.Dataset(str(p_cold)) as ds:
+            np.testing.assert_array_equal(ds["skintemp"][0], skin)
+            np.testing.assert_array_equal(ds["tslb"][0], soil)
+            np.testing.assert_array_equal(ds["t2m"][0], np.float32(215.0))
+
+        for name, cover in (("an_cold_inc.nc", snowc), ("an_cold_nosnow.nc", None)):
+            skin, soil = _winter(tmp_path / name, cover)
+            write_fn(mdl, tmp_path / name, opt_pad, bg_state_pad=bg_pad, update_diagnostics=True)
+            want = np.where(keep_mask > 0.5, 1.5, 0.0)
+            if cover is not None:
+                want[3] = 0.5                       # -0.5 C under snow: up to 0 C and no further
+            with nc.Dataset(str(tmp_path / name)) as ds:
+                np.testing.assert_allclose(ds["skintemp"][0] - skin, want, atol=1e-4)
+                bare = 1.0 if cover is None else 1.0 - cover
+                top = want * bare                   # the top soil level takes the skin's own change
+                for level, share in enumerate((1.0, 0.84, 0.48, 0.15)):
+                    np.testing.assert_allclose(ds["tslb"][0, :, level] - soil[:, level], share * top, atol=1e-4)
     sys.modules.pop("woof_rda.engines.fourdvar.inner_physics_model", None)
 
 
@@ -357,7 +394,7 @@ def _make_dummy_mesh_receipt(tmp_path: Path, xtime_str: str = "2026-12-06_18:45:
             ds.createVariable("dcEdge", "f8", ("nEdges",))[:] = [smallest_edge_m, 12000.0]
     rec = tmp_path / "mesh_receipt.json"
     rec.write_text(json.dumps({
-        "mesh_row": "q3.test", "grid_nc": str(grid), "static_nc": str(stat),
+        "mesh_row": "q3.test", "nCells": 1000, "grid_nc": str(grid), "static_nc": str(stat),
         "init_nc": str(init_nc), "lbc_dir": str(lbc),
     }), encoding="utf-8")
     return rec, bg_beg, bg_end
@@ -559,6 +596,7 @@ def _card(free_gib, total_gib=31.84):
 
 
 # 1.2.5: the 4dvar gate sizes the card's need from the mesh, not a fixed 80 GiB (the tape spills to host memory)
+@mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "0", "WOOF_RDA_CARDS": "0"})   # the card list below is made up
 def test_fourdvar_vram_gate_admits_a_32gb_card_for_a_mesh_it_holds(tmp_path):
     # the builtin recipe still says min_vram_gib: 80; it is no longer a floor
     cfg, _, _ = load_and_validate_config("4dvar", background="rrfs", verify_lock=True)
@@ -570,6 +608,7 @@ def test_fourdvar_vram_gate_admits_a_32gb_card_for_a_mesh_it_holds(tmp_path):
     assert budget == 29.0
 
 
+@mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "0", "WOOF_RDA_CARDS": "0"})   # the card list below is made up
 def test_fourdvar_vram_gate_budget_without_max_vram_gib(tmp_path):
     cfg, _, _ = load_and_validate_config("4dvar", background="rrfs", verify_lock=True)
     rec = _sized_receipt(tmp_path, 125_667)
@@ -580,6 +619,7 @@ def test_fourdvar_vram_gate_budget_without_max_vram_gib(tmp_path):
         assert R.check_fourdvar_vram_upfront(0, cfg, mesh_receipt_path=rec) == 88.0
 
 
+@mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "0", "WOOF_RDA_CARDS": "0"})   # the card list below is made up
 def test_fourdvar_vram_gate_refuses_a_mesh_the_card_cannot_hold_rc5(tmp_path):
     cfg, _, _ = load_and_validate_config("4dvar", background="rrfs", verify_lock=True)
     with mock.patch.object(R, "query_nvidia_gpus", return_value=_card(31.36)):
@@ -595,6 +635,7 @@ def test_fourdvar_vram_gate_refuses_a_mesh_the_card_cannot_hold_rc5(tmp_path):
     assert exc_cap.value.exit_code == 5 and "below" in str(exc_cap.value)
 
 
+@mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "0", "WOOF_RDA_CARDS": "0"})   # the card list below is made up
 def test_fourdvar_vram_gate_refuses_a_budget_larger_than_the_card_rc5(tmp_path):
     # --max-vram-gib 92 on a 32 GB card: the tape would never spill and the card would run out
     cfg, _, _ = load_and_validate_config("4dvar", background="rrfs", verify_lock=True)
@@ -663,6 +704,7 @@ def test_run_full_cycle_hands_the_gate_budget_to_the_analysis(tmp_path):
     assert "--max-vram-gib" in cmd and cmd[cmd.index("--max-vram-gib") + 1] == "29.0"
 
 
+@mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "0", "WOOF_RDA_CARDS": "0"})   # the card list below is made up
 def test_doctor_4dvar_strict_sizes_the_card_from_the_mesh(tmp_path):
     from woof_rda import doctor as D
     with mock.patch.object(D, "query_nvidia_gpus", return_value=_card(31.36)), \
@@ -819,6 +861,8 @@ def _aux_modules():
     fake_mr = types.ModuleType("woof_rda.engines.fast.multi_radar_obs_gpu")
     fake_mr.build_obs_interp3d = lambda geom, tree, lat, lon, z: (types.SimpleNamespace(nObs=len(lat)), np.arange(len(lat)))
     fake_mr.station_on_model_ground = lambda elev, geom, cells: np.ones(len(cells), dtype=bool)
+    fake_mr.station_cells = lambda geom, tree, lats, lons, cos_ref, networks=None: tree.query(
+        np.column_stack([np.asarray(lats), np.asarray(lons) * cos_ref]), k=1)
     fake_mr.mixing_ratio = lambda q: q / (1.0 - q)
     fake_mr.start_air = lambda start_nc: (np.full((200, 3), 253.15), None)
     fake_all7 = types.ModuleType("woof_rda.engines.fourdvar.all7_obs_operators_gpu")

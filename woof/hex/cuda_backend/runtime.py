@@ -458,8 +458,9 @@ class KernelCache:
         if module is None:
             from .cupy_cache import bind
             bind(self.cache_directory)
+            from .aot import compiled_text
             module, load_reason, aot_entry = self._aot_pack.load(
-                cp, self.cache_directory, stable_module_key, source,
+                cp, self.cache_directory, stable_module_key, compiled_text(source, requested_options),
                 requested_options, self.capability.sm,
             )
             if module is not None:
@@ -485,7 +486,9 @@ class KernelCache:
             with NvrtcCompileCapture() as capture:
                 kernel = module.get_function(name)
             try:
-                effective_compile = capture.evidence(hashlib.sha256(source.encode('utf-8')).hexdigest())
+                from .aot import compiled_text
+                effective_compile = capture.evidence(
+                    hashlib.sha256(compiled_text(source, requested_options).encode('utf-8')).hexdigest())
                 self._compile_manifest.record_effective_compile(
                     stable_module_key,
                     effective_compile,

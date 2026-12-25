@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import re
 import threading
+from contextlib import contextmanager
 
 ENV = "WOOF_THOMPSON_F32"
 UNIT = "thompson"
@@ -63,6 +64,8 @@ def enabled() -> bool:
     by = regional_speed.requested_by(ENV)
     if by is None:
         return False
+    if by == regional_speed.BY_DEFAULT:
+        return regional_speed.fast_default_holds(ENV)
     regional_speed.refuse_under_wrf_exact(f"{by}=1")
     from woof import numerics
     if numerics.mode() == "strict":
@@ -197,7 +200,39 @@ def _inject_graph_dt_override(source: str) -> str:
     return _GRAPH_DT_GLOBALS + "\n" + _KERNEL_HEADER.sub(repl, source)
 
 
+#: Compiles an aerosol-aware unit of another generation (the operational HRRR's WRF 3.9 fork, the hail-aware
+#: scheme) with the replayed graph's step words, as every binary32 unit has them.  woof.core.kernels
+#: .module_source_int_defines reads it.
+#: THE BREAKAGE THIS PREVENTS (3.0.20, the HRRR suite's nest): those kernels took the step as a scalar, so a graph held
+#: one step length and the adaptive clock made a new graph at every change.  Each kept about 6 MB; a 3-1 km nest filled a
+#: 16 GB card after 3 h 13 min of forecast.
+GRAPH_STEP_DEFINE = ("THOMPSON_AA_GRAPH_STEP", 1)
+
 _GRAPH_DT_STATE: dict = {}
+_GRAPH_DT_LOCKS: dict = {}
+_GRAPH_DT_LAST: dict = {}
+_TABLE_LOCK = threading.Lock()
+
+
+@contextmanager
+def graph_step(dt: float, units: tuple[str, ...]):
+    """The step words of one microphysics call: written, read and released in turn by the ranks of one card.
+
+    THE BREAKAGE THIS PREVENTS (mp_physics = 28, a card named twice in ``[devices]``): each rank launches on its own
+    stream and the words are one per card, so a rank read a step length, and tables, the other had not written yet: up to
+    0.63 K and 0.47 g/kg off one card after two steps, with nothing delayed in three of four runs."""
+    import cupy as cp
+    card, stream = int(cp.cuda.Device().id), cp.cuda.get_current_stream()
+    with _TABLE_LOCK:
+        lock = _GRAPH_DT_LOCKS.setdefault(card, threading.RLock())
+    with lock:
+        last = _GRAPH_DT_LAST.get(card)
+        if last is not None and last[0] != stream.ptr:
+            stream.wait_event(last[1])
+        try:
+            yield sync_graph_dt(dt, units)
+        finally:
+            _GRAPH_DT_LAST[card] = (stream.ptr, stream.record())
 
 
 def _unit_kernel(unit: str, func: str):
@@ -205,7 +240,9 @@ def _unit_kernel(unit: str, func: str):
     if unit == thompson_fast_pow.F32_UNIT:
         return thompson_fast_pow.get_kernel(func, unit)
     if unit in AEROSOL_F32_UNITS:
-        return aerosol_module(unit[:-4]).get_function(func)
+        # the module the current call launches: the active generation's
+        from woof.core.thompson_aerosol_launch import aerosol_kernel
+        return aerosol_kernel(unit[:-4], func)
     from woof.core.kernels import get_kernel as _get
     return _get(unit, func)
 
@@ -232,10 +269,12 @@ def sync_graph_dt(dt: float, units: tuple[str, ...]):
         st["dt_dev"].fill(np.float32(dt_f))
         st["last_dt"] = dt_f
         st["synced"].clear()
+    from woof.core.thompson_aerosol_launch import active_hail_aware, active_thompson_version
+    generation = (active_thompson_version(), active_hail_aware())
     for unit in units:
-        if unit not in st["synced"]:
+        if (unit, generation) not in st["synced"]:
             _unit_kernel(unit, "thompson_set_graph_dt")((1,), (1,), (np.float32(dt_f),))
-            st["synced"].add(unit)
+            st["synced"].add((unit, generation))
     return st["dt_dev"]
 
 
@@ -252,8 +291,9 @@ def _closed_form(file_name: str, text: str) -> str:
     woof.core.kernels._unit_text and _extra_header_text apply to the ordinary units."""
     from woof.core import micro_w30, thompson_closed
     if micro_w30.enabled() or thompson_closed.enabled():
-        return thompson_closed.patched(file_name, text)
-    return text
+        text = thompson_closed.patched(file_name, text)
+    from woof.core.pass_bound import bounded
+    return bounded(text)
 
 
 def rewrite_source(source: str) -> str:
@@ -265,7 +305,7 @@ def rewrite_source(source: str) -> str:
     out = _DOUBLE.sub("float", out)
     out = _FLOAT_LITERAL.sub(_literal_to_float, out)
     out = _inject_graph_dt_override(out)
-    return "// WOOF_THOMPSON_F32=1: binary32 tables, rates and literals\n" + out
+    return "// GPUWM_THOMPSON_F32=1: binary32 tables, rates and literals\n" + out
 
 
 def rewrite_aerosol_source(unit_name: str, kernel_dir) -> str:
@@ -274,10 +314,11 @@ def rewrite_aerosol_source(unit_name: str, kernel_dir) -> str:
     The unit's source and the shared ``thompson_aerosol_common.cuh`` with every ``double``
     made ``float``, floating literals made binary32, the binary64 round-to-nearest words and
     libm calls made their binary32 forms, ``thompson_aa_add/sub/mul/div`` made plain operators
-    (so multiply-adds contract), and the binary64 software libm header replaced by CUDA's
-    binary32 libm.  ``common.cuh`` is prepended unchanged.  The unit and the shared header are first
+    (so multiply-adds contract, but where :func:`_remainders_rounded` says), and the binary64 software libm header
+    replaced by CUDA's binary32 libm.  ``common.cuh`` is prepended unchanged.  The unit and the shared header are first
     composed as the ordinary route composes them (:func:`_closed_form`: the closed limiter where it
-    holds), so the switch changes the rounding and not the limiter.  The ordinary units are untouched.
+    holds) and take the corrections the ordinary route gives them (:func:`woof.core.kernels.fast_fix_text`), so the
+    switch changes the rounding and not the limiter.  The ordinary units are untouched.
     """
     from pathlib import Path
     kdir = Path(kernel_dir)
@@ -340,8 +381,37 @@ __device__ __forceinline__ float thompson_aa_atan2(float y, float x) { return at
     body = body.replace("return __fsub_rn(a, b);", "return a - b;")
     body = body.replace("return __fmul_rn(a, b);", "return a * b;")
     body = body.replace("return __fdiv_rn(a, b);", "return a / b;")
+    body = _remainders_rounded(unit_name, body)
     body = _inject_graph_dt_override(body)
-    return common + "\n" + fast_libm_shim + "\n" + body
+    from woof.core.kernels import fast_fix_text
+    return common + "\n" + fast_libm_shim + "\n" + fast_fix_text(unit_name) + body
+
+
+#: Where WRF's rounding of a product decides whether a species a step has used up is wholly gone: by unit, the kernel,
+#: the products kept rounded in it, and how many there are.
+_REMAINDERS = {
+    "thompson_aerosol_sed": ("thompson_aa_final_phase_cleanup", r"thompson_aa_mul\(", 23),            # :3943-3973
+    "thompson_aerosol_state": ("thompson_aa_terminal_rain_ice", r"thompson_aa_mul\((?=\w+ten\[)", 4),   # :4023-4053
+}
+
+
+def _remainders_rounded(unit_name: str, body: str) -> str:
+    """``body`` with the products of :data:`_REMAINDERS` rounded on their own, as WRF rounds them.
+
+    THE BREAKAGE THIS PREVENTS (21 Dec 2026): all cloud below -38 C freezes at the end of a step, and what is left of it
+    is the rounding of ``qc + qcten*DT`` after ``qcten - xrc*odt``.  Compiled into fused multiply-adds, cloud of 1e-12 to
+    1e-10 kg/kg was left in 36 of 100 frozen cells at an 18 s step, and the next step froze it again with its droplets.
+    WRF's column leaves it in 6 of 100, and so do these products now.  The working
+    cloud is applied with the same rounding (woof.core.microphysics_aerosol._MP28_AXPY_SRC)."""
+    if unit_name not in _REMAINDERS:
+        return body
+    kernel, product, expected = _REMAINDERS[unit_name]
+    start = body.index(f"void {kernel}(")
+    end = body.index('extern "C"', start)
+    text, count = re.subn(product, "__fmul_rn(", body[start:end])
+    if count != expected:
+        raise ValueError(f"{kernel} has {count} of these products, {expected} expected: kernels/{unit_name}.cu moved")
+    return body[:start] + text + body[end:]
 
 
 _AEROSOL_MODULES: dict = {}
@@ -385,12 +455,20 @@ def _binary32_table(array):
     """A binary32 copy of a float64 device table, made once per (card, address, shape) and kept."""
     import cupy as cp
     key = (int(array.device.id), int(array.data.ptr), array.shape, array.strides)
+    stream = cp.cuda.get_current_stream()
     entry = _F32_TABLES.get(key)
     if entry is None or entry[0] is not array:
-        order = "F" if array.flags.f_contiguous and not array.flags.c_contiguous else "C"
-        with cp.cuda.using_allocator(cp.get_default_memory_pool().malloc):
-            copy = cp.array(array, dtype=cp.float32, order=order)
-        entry = _F32_TABLES[key] = (array, copy)
+        with _TABLE_LOCK:
+            entry = _F32_TABLES.get(key)
+            if entry is None or entry[0] is not array:
+                order = "F" if array.flags.f_contiguous and not array.flags.c_contiguous else "C"
+                with cp.cuda.using_allocator(cp.get_default_memory_pool().malloc):
+                    copy = cp.array(array, dtype=cp.float32, order=order)
+                # The streams that may read the copy: its writer, and each other once it has waited for the write.
+                entry = _F32_TABLES[key] = (array, copy, stream.record(), {stream.ptr})
+    if stream.ptr not in entry[3]:
+        stream.wait_event(entry[2])
+        entry[3].add(stream.ptr)
     return entry[1]
 
 
@@ -428,6 +506,18 @@ def get_kernel(func: str):
 
 
 _ROUTER_LOCK = threading.Lock()
+
+
+def route_launches() -> None:
+    """Give the classic adapter's launches the units the switches name (binary32, algebraic powers); thompson.py's bytes stay.
+
+    Every caller of a launch in ``woof.core.thompson`` calls this first.  THE BREAKAGE THIS PREVENTS: the start's cloud
+    sizes are launched before the first microphysics, so the first forecast of a process took them from the ordinary unit
+    and every later one from the binary32 unit; the two parted in the last bits from the first radiation on.
+    """
+    from woof.core import thompson_fast_pow
+    if enabled() or thompson_fast_pow.enabled():
+        install_launch_router()
 
 
 def install_launch_router() -> None:

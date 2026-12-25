@@ -511,7 +511,10 @@ def prepare_era5_wrf(
     from woof.experiment import (
         deferred_initial_perturbation, refuse_unrouted_spawn,
     )
-    refuse_unrouted_spawn(exp, "ERA5-direct prepared-cache")
+    # A storm nest waiting for its trigger is prepared with the tree, as in
+    # woof.gfs_direct; one domain alone has no tree to spawn on.
+    if len(exp.domains) < 2:
+        refuse_unrouted_spawn(exp, "ERA5-direct single-domain prepared-cache")
     initial_perturbation = deferred_initial_perturbation(
         exp, "ERA5-direct prepared-cache")
     # A present [case_data] defaults the adapter inputs the caller left
@@ -694,7 +697,7 @@ def prepare_era5_wrf(
             f"[{first.isoformat()} .. {last.isoformat()}] does not.  "
             "Either fetch a window that covers the start hour (`woof "
             f"fetch --source era5 --cycle {exp.start_time:%Y-%m-%dT%H} "
-            "--retrieve` downloads one that begins there), or set "
+            "` downloads one that begins there), or set "
             "[experiment].start_time in "
             f"{paths['experiment_config']} to an hour the series carries.")
     if start_index:
@@ -707,6 +710,23 @@ def prepare_era5_wrf(
             f"initializing at {exp.start_time.isoformat()}.",
             file=sys.stderr)
         snapshots = snapshots[start_index:]
+    # ERA5's own snow density becomes its snow depth, or is left out for
+    # real.exe's 200 kg/m3 ([ingest] snow_depth).
+    from woof.ingest.snow_placement import ERA5_SNOW_DENSITY, SnowChoices, era5_snow_depth
+    snow_choice = SnowChoices.from_config(paths["experiment_config"], declared).depth
+    snow_binding = ({"snow_depth": snow_choice} if snow_choice == "wrf"
+                    and ERA5_SNOW_DENSITY in snapshots[0].fields else {})
+    snapshots = tuple(era5_snow_depth(value, snow_choice) for value in snapshots)
+    # ERA5's own cloud, rain and snow, for the start and every edge frame, or
+    # none for the start real.exe makes ([ingest] cloud_fields).
+    from woof.case_data import gfs_preparation_policy_from_config
+    from woof.ingest.source_cloud import era5_cloud, snapshot_boundary_species
+    start_policy = gfs_preparation_policy_from_config(
+        paths["experiment_config"], declared)
+    cloud_choice = start_policy["cloud_fields"]
+    snapshots = tuple(era5_cloud(value, cloud_choice) for value in snapshots)
+    boundary_species = snapshot_boundary_species(snapshots[0])
+    cloud_binding = {"cloud_fields": list(boundary_species)} if boundary_species else {}
     # Optional hi-res water-temperature overlay (task #71): applied to
     # the snapshots that feed BOTH the single-domain loop and the nested
     # hierarchy, before any horizontal interpolation.  Absent, this is
@@ -729,7 +749,7 @@ def prepare_era5_wrf(
             "--source-orography artifact was passed, and the config "
             "declares no [case_data] source_orography.  Fix ONE of these: "
             "fetch the combined GRIB with the invariant geopotential "
-            "included (`woof fetch --source era5 --retrieve` writes it into "
+            "included (`woof fetch --source era5 --era5-provider cds` writes it into "
             "era5-combined.grib), pass --source-orography PATH "
             "(--source-orography-variable NAME, default SOILHGT), or "
             "declare source_orography + source_orography_variable in "
@@ -828,6 +848,11 @@ def prepare_era5_wrf(
     # daily-mean 2 m air temperature (WRF use_tavg_for_tsk).
     from woof.ingest.horiz import with_inland_air_temperature
     water_statics = with_inland_air_temperature(water_statics, snapshots)
+    # The terrain and land ice ERA5's snow is placed with.
+    from woof.ingest.snow_placement import SnowStatics
+    snow_statics = SnowStatics.for_era5(
+        policy=water_temperature_policy, terrain=static["HGT_M"],
+        lu_index=static["LU_INDEX"], landuse_attrs=landuse_attrs)
 
     nudging_writer = None
     if getattr(exp, "nudging", None) is not None:
@@ -843,7 +868,8 @@ def prepare_era5_wrf(
             source_orography_catalog=source_orography_catalog,
             backend=preprocess,
             target_landmask=np.asarray(static["LANDMASK"]) >= 0.5,
-            water_temperature_statics=water_statics)
+            water_temperature_statics=water_statics,
+            snow_statics=snow_statics)
         terrain_blend.before_initialize(
             source_terrain if source_terrain is not None
             else met.fields.get("SOURCE_OROGRAPHY"))
@@ -857,6 +883,7 @@ def prepare_era5_wrf(
             p_top=exp.vertical.p_top, sfcp_to_sfcp=case_policy["sfcp_to_sfcp"],
             preprocess_backend=preprocess,
             state_backend="preprocess", boundary_only=index != 0,
+            boundary_species=boundary_species,
             **({"experimental_dry": True} if experimental_dry else {}))
         initialized.state.set_map_coriolis(
             static["MAPFAC_M"], static["MAPFAC_U"], static["MAPFAC_V"],
@@ -894,6 +921,20 @@ def prepare_era5_wrf(
     # (woof/core/chem_statics.py).
     from woof.core.chem_statics import attach_chem_statics
     attach_chem_statics(initial_result.state, grid, geog_root, None)
+    # Observed lake ice, where these files hold none of ERA5's own lake
+    # model; the provider rides the children's catalog (woof.ingest.lake_ice).
+    from woof.ingest.lake_ice import (
+        freeze_start, has_lake_model_ice, resolve_lake_ice_provider, start_choice)
+    lake_ice_provider = resolve_lake_ice_provider(
+        "wps" if water_statics is None else
+        start_choice(start_policy["lake_ice"], own=has_lake_model_ice(initial_met)),
+        times[0], where=f"the ERA5 start {times[0]:%Y-%m-%d %H} UTC")
+    lake_ice_binding = {}
+    if lake_ice_provider.wants_analysis:
+        initial_met, lake_ice_receipt = freeze_start(
+            initial_met, lake_ice_provider, grid=grid, lake=water_statics.lake,
+            dx_m=float(cfg.dx), where=f"domain {exp.root.grid_id}")
+        lake_ice_binding = {"lake_ice": lake_ice_receipt}
 
     # No lake skin override: metgrid's masked=both SKINTEMP chain with
     # static-landmask targets already yields water-source skin at lakes,
@@ -918,6 +959,7 @@ def prepare_era5_wrf(
         # Resolved, not defaulted: see woof/ingest/hrrr_physics.py for the
         # failure this closes.  Inert at every geometry but RUC's six.
         num_soil_layers=soil_layer_count(cfg),
+        flag_sm_adj=int(getattr(cfg, "flag_sm_adj", 0)),
         soil_type=static["SCT_DOM"],
         deep_soil_temperature=static["TMN"],
         landmask=static["LANDMASK"],
@@ -969,6 +1011,9 @@ def prepare_era5_wrf(
     native_source_identity = {
         "adapter": "era5-grib1-direct-v1",
         **({"experimental_dry": True} if experimental_dry else {}),
+        **snow_binding,
+        **cloud_binding,
+        **lake_ice_binding,
         **({"static_highres": static_highres_identity(static_highres)}
            if static_highres is not None else {}),
         "preparation_case_policy": {**case_policy,
@@ -1057,6 +1102,7 @@ def prepare_era5_wrf(
                 static_highres=static_highres,
                 sfcp_to_sfcp=case_policy["sfcp_to_sfcp"],
                 water_temperature_policy=water_temperature_policy,
+                lake_ice_provider=lake_ice_provider,
                 # The GPU runner consumes hierarchy-artifacts/; the
                 # unchanged-WRF file set beside it is a companion, as on
                 # the GFS, mapped and HRRR tree routes.  Required, a

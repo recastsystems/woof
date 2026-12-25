@@ -237,7 +237,7 @@ SCIPY = Requirement(
     remedy=("  remedy: pip install --upgrade --force-reinstall 'scipy>=1.11'\n"
             "  # scipy is a BASE dependency of woof, so this is a damaged\n"
             "  # environment rather than a missing extra; `pip install\n"
-            "  # --force-reinstall woof` restores the whole set."))
+            "  # --force-reinstall recast-woof` restores the whole set."))
 
 #: Pillow is in NO woof extra.  It arrives transitively with
 #: matplotlib, a base dependency, so on a healthy install it is already
@@ -314,7 +314,7 @@ def _geog_remedy() -> str:
     install 'recast-woof[geog]'`` would resolve, succeed and install nothing.
     Since the warp substrate flipped onto the Rust static-fields library
     the extra carries them again -- and a remedy of ``pip install
-    --upgrade woof`` would now be the empty one, because the default
+    --upgrade recast-woof`` would now be the empty one, because the default
     high-resolution path does not read either library.  Consuming the
     owning module's string is what keeps this correct without anybody
     remembering which way round it currently is.
@@ -360,7 +360,7 @@ def _base_dependency(module: str, distribution: str, unlocks: str
                 f"'{distribution}'\n"
                 f"  # {distribution} is a BASE dependency of woof, so this\n"
                 f"  # is a damaged environment rather than a missing extra;\n"
-                f"  # `pip install --force-reinstall woof` restores the set."))
+                f"  # `pip install --force-reinstall recast-woof` restores the set."))
 
 
 #: Every module any woof front door can be missing, and its remedy.
@@ -535,8 +535,8 @@ def refusal(door: str, requirement: Requirement, *,
     return layered(action, _WHY.format(
         module=requirement.module,
         distribution=requirement.distribution,
-        extras=(", ".join(f"woof[{extra}]" for extra in requirement.extras)
-                or "no woof extra -- see the remedy")))
+        extras=(", ".join(f"recast-woof[{extra}]" for extra in requirement.extras)
+                or "no recast-woof extra -- see the remedy")))
 
 
 _WHY = (

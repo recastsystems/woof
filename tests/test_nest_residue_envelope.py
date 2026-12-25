@@ -30,11 +30,14 @@ def _priced(row, *, as_measured=False):
 
     Every row was measured on 3.0.8 or 3.0.9, which held one array per
     zero-only component of an LES run's inactive PBL and cumulus stacks.
-    3.0.10 keeps each stack on one backing (f618c5a6f3), so the run would
+    3.0.10 keeps each stack on one backing (f618c5a6f3), and 3.0.20 the
+    cumulus stack of every domain with no convection scheme, so the run would
     now hold those bytes less: the peak compared is the measured one less
     what the estimator itself prices with and without the shared backing.
-    ``as_measured`` returns the estimate as the measured build priced it
-    (one backing per component) and the peak as measured.
+    Those builds also held every forcing interval of the root's edges, where
+    this one holds one.  ``as_measured`` returns the estimate as the measured
+    build priced it (one backing per component, every interval) and the peak
+    as measured.
     """
     from unittest import mock
 
@@ -54,7 +57,11 @@ def _priced(row, *, as_measured=False):
 
     with mock.patch.object(physics_inventory,
                            "inactive_les_tendency_components",
-                           lambda cfg: ()):
+                           lambda cfg: ()), \
+            mock.patch.object(physics_inventory,
+                              "held_zero_cumulus_components",
+                              lambda cfg: ("ru", "rv") if cfg.cu_physics == 1 else ()), \
+            mock.patch.object(pf, "CARD_FORCING_INTERVALS", intervals):
         measured_build = estimate()
     if as_measured:
         return measured_build, int(peak)

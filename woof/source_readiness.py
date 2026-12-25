@@ -136,7 +136,8 @@ def resolve_window(source: str, cycle: datetime, hours: int, *,
                           transport=transport, provider=provider, plan=plan,
                           hours=hours)
         if source in fetch.GFS_CONTAINER_SOURCES:
-            leads = fetch.container_forecast_hours(source, hours, cadence, start)
+            leads = fetch.container_forecast_hours(source, hours, cadence, start,
+                                                   cycle=cycle, transport=transport)
         elif source == "hrrr":
             leads = fetch.hrrr_forecast_hours(hours, cycle, start)
         else:
@@ -340,8 +341,13 @@ def lead_answer(window: Window, lead: int, *, probe=None,
 
 
 def donor_answer(donor_source: str, cycle: datetime, lead: int, *, probe=None,
-                 now: datetime | None = None) -> dict[str, object]:
-    """:func:`lead_answer` for a same-cycle donor, on the donor's own ladder."""
+                 now: datetime | None = None, indexed: bool = False) -> dict[str, object]:
+    """:func:`lead_answer` for a same-cycle donor, on the donor's own ladder.
+
+    ``indexed``: the fetch takes the donor's records by the ``.idx`` beside
+    the object, which GFS posts 10 to 20 s after it; asked for the object
+    alone, a start in those seconds found no index to read and stopped.
+    """
 
     from woof import fetch
 
@@ -351,6 +357,8 @@ def donor_answer(donor_source: str, cycle: datetime, lead: int, *, probe=None,
     for rung in fetch_endpoints.serving_ladder(donor_source, cycle=cycle, now=now):
         urls = fetch.cycle_probe_urls(donor_source, cycle, lead,
                                       transport=rung.name)
+        if indexed:
+            urls = (*urls, *(f"{url}.idx" for url in urls if not url.endswith(".idx")))
         found, url = _ask(urls, probe, first_probe)
         answers.append((found, url, rung.name))
         if found is True:
@@ -456,11 +464,24 @@ def start_needs(window: Window, *, late_after_minutes: float | None = None,
     return tuple(needs)
 
 
+def _need_cycle(window: Window, source: str) -> datetime:
+    """The run of ``source`` a start need reads: the windows own, or its donors."""
+    donors = window.plan.donors if window.plan is not None else ()
+    return next((donor.cycle for donor in donors if donor.source == source), window.cycle)
+
+
+def _donor_is_indexed(window: Window, source: str) -> bool:
+    """Whether the fetch takes this donor's records by its object's index."""
+    donors = window.plan.donors if window.plan is not None else ()
+    return any(donor.source == source and donor.records for donor in donors)
+
+
 def need_answer(window: Window, need: Need, *, probe=None,
                 now: datetime | None = None) -> dict[str, object]:
     if need.source != window.source:
-        return donor_answer(need.source, window.cycle, int(need.lead),
-                            probe=probe, now=now)
+        return donor_answer(need.source, _need_cycle(window, need.source), int(need.lead),
+                            probe=probe, now=now,
+                            indexed=_donor_is_indexed(window, need.source))
     lead = window.start_lead if need.lead is None else need.lead
     objects = need.objects or None
     return lead_answer(window, lead, probe=probe, now=now, objects=objects)
@@ -984,11 +1005,12 @@ def resolve_startable_cycle(source: str, *, start_hour: int = 0, hours: int,
             complete = True
             for need in needs:
                 if need.source != source:
-                    key = (need.source, window.cycle, need.lead)
+                    key = (need.source, _need_cycle(window, need.source), need.lead)
                     if key not in donors_seen:
                         donors_seen[key] = donor_answer(
-                            need.source, window.cycle, int(need.lead),
-                            probe=probe, now=now)["answer"] == POSTED
+                            need.source, key[1], int(need.lead),
+                            probe=probe, now=now,
+                            indexed=_donor_is_indexed(window, need.source))["answer"] == POSTED
                     if not donors_seen[key]:
                         complete = False
                         break

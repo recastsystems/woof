@@ -23,9 +23,11 @@ none: it cries wolf until somebody deletes it.
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import pathlib
 import re
+import subprocess
 
 import pytest
 
@@ -76,12 +78,37 @@ def _checker():
 
 CHECKER = _checker()
 
+#: The receipt whose stated revision tells whether this clone holds the development history.
+B4_RECEIPT = (REPOSITORY_ROOT / "docs" / "public" / "receipts" / "obsbattery"
+              / "B4-ROUTE-QUALIFICATION.md")
+
+
+@functools.cache
+def _without_pinned_history() -> bool:
+    """Whether this clone cannot hold the revisions the receipts pin: the public export, or a tree run beside a
+    partial history.
+
+    THE BREAKAGE (21 Dec 2026): the four-card test machine runs a copy of the tree beside a git directory that does
+    not hold fc15d9ae or 0279f0f2, so the 27 pinned citations read "not in this clone" there and three tests failed
+    on the machine while the development clone resolves every one of them.  Such a clone is judged as the export is.
+    """
+    if _exported():
+        return True
+    if not B4_RECEIPT.is_file():
+        return False
+    revision = CHECKER.revision_of(B4_RECEIPT.read_text(encoding="utf-8"))
+    if revision is None:
+        return False
+    found = subprocess.run(["git", "cat-file", "-e", f"{revision}^{{commit}}"], cwd=REPOSITORY_ROOT,
+                           capture_output=True)
+    return found.returncode != 0
+
 
 def test_no_documentation_anchor_has_drifted() -> None:
     """The property: every resolvable in-scope citation lands on its anchor."""
 
     result = CHECKER.survey()
-    offences = _offences(result, _exported())
+    offences = _offences(result, _without_pinned_history())
     assert not offences, (
         "these documentation citations no longer point at the key or symbol "
         "their own sentence names.  Re-point the citation at the line the "
@@ -156,13 +183,12 @@ def test_a_document_that_names_its_revision_is_resolved_there() -> None:
     its citations are correct there and stale against HEAD.
     """
 
-    receipt = (REPOSITORY_ROOT / "docs" / "public" / "receipts" / "obsbattery"
-               / "B4-ROUTE-QUALIFICATION.md")
+    receipt = B4_RECEIPT
     if not receipt.is_file():
         pytest.skip("the observation battery's B4 receipt is not in this tree")
-    if _exported():
-        pytest.skip("the public export's history does not hold the development revision the receipt pins; Stage 1 "
-                    "of the development tree resolves it there")
+    if _without_pinned_history():
+        pytest.skip("this clone (the public export, or a tree beside a partial history) does not hold the development "
+                    "revision the receipt pins; Stage 1 of the development clone resolves it there")
     revision = CHECKER.revision_of(receipt.read_text(encoding="utf-8"))
     assert revision is not None and re.fullmatch(r"[0-9a-f]{7,40}", revision), (
         "the B4 receipt states the revision it was written against in its "

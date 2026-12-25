@@ -350,6 +350,21 @@
 #define MY2_CHLF 0.334e+6f
 #define MY2_CPD 0.100546e+4f
 #define MY2_RGASD 0.28705e+3f
+#ifdef MY2_CLOSED_FALL
+// Fast numerics only; strict keeps WRF's statements.  WRF's fallout does not
+// close the water budget, for three reasons:
+//   its layers are the gaps between mass levels (DZ from the pressure
+//   difference of the mass points, half a layer at the ground), not the
+//   layers the mixing ratios are the means of;
+//   sedi_1D divides the flux difference of layer k by the thickness of the
+//   layer above (iDZ1d(k+kdir), :716-720);
+//   its density is p/(Rd T) and is taken again on the new temperature inside
+//   the call, while the mixing ratios are per kg of dry air.
+// Here DZ is the model's layer and DE its dry-air density at entry, for the
+// whole call, so what leaves a layer is what the next one, or the ground, gets.
+// It takes the model's gas constant, not the scheme's 287.05: the ground got 0.02 % less rain than the column lost.
+#define MY2_DRY(t, q) ((287.0f * (t)) * (1.0f + RVOVRD * (q)))
+#endif
 #define MY2_RGASV 0.46151e+3f
 #define MY2_EPS1 0.62194800221014f
 #define MY2_GRAV 0.980616e+1f
@@ -530,7 +545,11 @@ void milbrandt2_prelim(
     QSW[gid] = qsw;
     QSI[gid] = qsi;
 
+#ifdef MY2_CLOSED_FALL
+    float de = pr / MY2_DRY(t, Q[gid]);
+#else
     float de = pr / (MY2_RGASD * t);       // :1224
+#endif
     float ide = 1.0f / de;                 // :1225
     DE[gid] = de;
     iDE[gid] = ide;
@@ -664,9 +683,14 @@ void milbrandt2_geometry(
     } else {
         iDP = 1.0f / (pres[gid - plane] - pres[gid]);      // :1552
     }
+#ifdef MY2_CLOSED_FALL
+    (void)iDP;
+    iDZ[gid] = 1.0f / DZ[gid];             // DZ holds the model's layers
+#else
     float idz = DE[gid] * MY2_GRAV * iDP;                  // :1557
     iDZ[gid] = idz;
     DZ[gid] = 1.0f / idz;                                  // :1558
+#endif
 }
 
 // ==========================================================================
@@ -740,6 +764,11 @@ void milbrandt2_cold(
 
     float qvs0 = my2_qsat(MY2_TRPL, pr, 0);              // :1641
     float DELqvs = qvs0 - q;                             // :1642
+#ifdef MY2_MELTS_BY_VAPOUR_DENSITY
+    const float melt_vapour = de * DELqvs;               // a density, as QHwet's below and as the heat term asks
+#else
+    const float melt_vapour = DELqvs;                    // WRF's words
+#endif
 
     float tmp1, tmp2, tmp3, tmp4, tmp5, tmp6, tmp8, tmp9, tmp10;
     float iQC = 0.0f, iQR = 0.0f, iQI = 0.0f, iQN = 0.0f, iQG = 0.0f;
@@ -1126,7 +1155,7 @@ void milbrandt2_cold(
         NMLir = ny_;
         if (qn > MY2_epsQ) {
             QMLsr = dt * (PI2 * ide * iCHLF * No_s * VENTs
-                          * (Ka * Tc - MY2_CHLC * Cdiff * DELqvs)
+                          * (Ka * Tc - MY2_CHLC * Cdiff * melt_vapour)
                           + MY2_CPW * iCHLF * Tc * (QCLcs + QCLrs) * idt);
             QMLsr = fminf(fmaxf(QMLsr, 0.0f), qn);
             NMLsr = nn * iQN * QMLsr;
@@ -1135,7 +1164,7 @@ void milbrandt2_cold(
         }
         if (qg > MY2_epsQ) {
             QMLgr = dt * (PI2 * ide * iCHLF * No_g * VENTg
-                          * (Ka * Tc - MY2_CHLC * Cdiff * DELqvs)
+                          * (Ka * Tc - MY2_CHLC * Cdiff * melt_vapour)
                           + MY2_CPW * iCHLF * Tc * (QCLcg + QCLrg) * idt);
             QMLgr = fminf(fmaxf(QMLgr, 0.0f), qg);
             NMLgr = ng * iQG * QMLgr;
@@ -1147,7 +1176,7 @@ void milbrandt2_cold(
                     + MY2_Bvx * ScTHRD * sqrtf(gam * MY2_afh * iMUkin) * GH09
                       * gfk_pow(iLAMh, 2.5f + 0.5f * MY2_bfh + MY2_alpha_h);
             QMLhr = dt * (PI2 * ide * iCHLF * No_h * VENTh
-                          * (Ka * Tc - MY2_CHLC * Cdiff * DELqvs)
+                          * (Ka * Tc - MY2_CHLC * Cdiff * melt_vapour)
                           + MY2_CPW / MY2_CHLF * Tc * (QCLch + QCLrh) * idt);
             QMLhr = fminf(fmaxf(QMLhr, 0.0f), qh);
             NMLhr = nh * iQH * QMLhr;
@@ -1725,7 +1754,11 @@ void milbrandt2_cold(
         + LSP * (QNUvi + QVDvi + QVDvs + QVDvg + QVDvh);
 
     // --- Ensure consistency between moments (:2733-2816) -----------------
+#ifdef MY2_CLOSED_FALL
+    tmp1 = de;
+#else
     tmp1 = pr / (MY2_RGASD * t);       // :2734 updated air density
+#endif
     if (qc > MY2_epsQ && nc < MY2_epsN) {
         nc = N_c_SM;
     } else if (qc <= MY2_epsQ) {
@@ -1997,10 +2030,12 @@ void milbrandt2_warm(
                          * (3.1484e6f - 2370.0f * t) * qsw)
                         / ((1005.0f * (1.0f + 0.887f * q)) * 461.5f * (t * t)));
         (void)X;   // :3041-3045 computes X and never uses it again
+#ifndef MY2_CLOSED_FALL
         de = pr / (MY2_RGASD * t);            // :3046 in-place DE refresh
         ide = 1.0f / de;
         DE[gid] = de;
         iDE[gid] = ide;
+#endif
         float gam = sqrtf(MY2_DEo * ide);
         tmp1 = 1.0f / nr;
         iLAMr = my2_iLAMDA_x(de, qr, tmp1, icexr9, MY2_thrd);
@@ -2086,6 +2121,11 @@ void milbrandt2_warm(
 
 // sedi_1D (:608-785).  ``QX``/``NX`` are column views with stride ``st``.
 // kbot = 0, kdir = +1, so every Fortran ``k+kdir`` is ``k+1``.
+#ifdef MY2_CLOSED_FALL
+#define MY2_FALL_LAYER o
+#else
+#define MY2_FALL_LAYER o1                  // iDZ1d(k+kdir)
+#endif
 template <int KMAX>
 __device__ void my2_sedi_1D(
         float* QX, float* NX, int cat,
@@ -2165,9 +2205,9 @@ __device__ void my2_sedi_1D(
             size_t o = (size_t)k * st, o1 = (size_t)(k + 1) * st;
             QX[o] = QX[o] + dtx * iDE[o]
                     * (-DE[o1] * QX[o1] * VVQ[k + 1] + DE[o] * QX[o] * VVQ[k])
-                    * iDZ[o1];
+                    * iDZ[MY2_FALL_LAYER];
             NX[o] = NX[o] + dtx
-                    * (-NX[o1] * VVN[k + 1] + NX[o] * VVN[k]) * iDZ[o1];
+                    * (-NX[o1] * VVN[k + 1] + NX[o] * VVN[k]) * iDZ[MY2_FALL_LAYER];
             QX[o] = fmaxf(QX[o], 0.0f);
             NX[o] = fmaxf(NX[o], 0.0f);
         }
@@ -2449,7 +2489,7 @@ void milbrandt2_diagnostics(
         float* __restrict__ NG, float* __restrict__ NH,
         const float* __restrict__ pres,
         float* __restrict__ ZET,
-        const float* __restrict__ ck,
+        const float* __restrict__ ck, const float* __restrict__ iDE,
         int nz, int ny, int nx)
 {
     long long n = (long long)nz * ny * nx;
@@ -2461,7 +2501,11 @@ void milbrandt2_diagnostics(
     Q[gid] = q;
 
     float t = T[gid], pr = pres[gid];
+#ifdef MY2_CLOSED_FALL
+    float de = 1.0f / iDE[gid];
+#else
     float de = pr / (MY2_RGASD * t);                         // :3400
+#endif
     float tmp9 = de * de;
 
     float N_c = NC[gid], N_r = NR[gid], N_i = NY[gid];
@@ -2495,7 +2539,12 @@ void milbrandt2_diagnostics(
     ZET[gid] = fmaxf(zet, MY2_minZET);
 
     // :3467-3473 -- N back to #/kg on the FINAL temperature
+#ifdef MY2_CLOSED_FALL
+    float ide = iDE[gid];                  // the density they came in on
+#else
+    (void)iDE;
     float ide = (MY2_RGASD * t) / pr;
+#endif
     NC[gid] = N_c * ide;
     NR[gid] = N_r * ide;
     NY[gid] = N_i * ide;

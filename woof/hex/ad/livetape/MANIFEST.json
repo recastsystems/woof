@@ -7,9 +7,9 @@
     "satmedmf_column.cuh": "67cbf35ff3d5f0f5f5498b98c5f38a81addcccff9afc0c28b2b2dbefd0faffbf",
     "satmedmf_column_gfsv17.cuh": "0cffd4233af593ca6de55126a3d5505003be4edeee6f866e590c4953304eb797"
   },
-  "engine_version_at_generation": "1.2.3",
+  "engine_version_at_generation": "3.0.8",
   "generator": "hexcore.ad.livetape.generate",
-  "notice": "Derivative kernels generated from woof's transcription of the CCPP scale-aware TKE moist EDMF\n(satmedmfvdifq, ccpp-physics, Apache-2.0) and woof's maths headers. The engine source text is\nincluded below with its own notices (Apache-2.0; Arm optimized-routines and CORE-MATH under MIT),\nunchanged except that each `double` of the column source is replaced by the derivative type.",
+  "notice": "Derivative kernels generated from gpuwm's transcription of the CCPP scale-aware TKE moist EDMF\n(satmedmfvdifq, ccpp-physics, Apache-2.0) and gpuwm's maths headers. The engine source text is\nincluded below with its own notices (Apache-2.0; Arm optimized-routines and CORE-MATH under MIT),\nunchanged except that each `double` of the column source is replaced by the derivative type.",
   "schema": "gpuwm-hex.livetape-kernels/v1",
   "templates_sha256": {
     "satmedmf_column_ad_entry.cuh": "023d5610155118f0bd8607ba7bd2730a7ceb0c318523826f619cc892b174c1c6",
@@ -38,7 +38,7 @@
       "kernels": [
         "satmedmf_column_ad"
       ],
-      "sha256": "810c388a7e4fb11228839496677ff70741d239049968468ce1b354f47cf9b31b",
+      "sha256": "6e7a787864b8a62f82bb6452c6eb80218b0d5fbb1570e8252fc294aadaf01ab6",
       "templates": [
         "satmedmf_column_ad_vocab.cuh",
         "satmedmf_column_ad_entry.cuh"
@@ -55,7 +55,7 @@
       "kernels": [
         "satmedmf_column_tl"
       ],
-      "sha256": "cf9d678eb2eaa78fae52d793f6adb4b2612de2605d1b535eddefd5eb5e92d9b4",
+      "sha256": "6d5e51bbaf9246fc70968b46476173f1ffee3e5937c8b55235ea02ae16a3c404",
       "templates": [
         "satmedmf_column_tl_vocab.cuh",
         "satmedmf_column_tl_entry.cuh"
@@ -72,7 +72,7 @@
         "satmedmf_exner_tl",
         "satmedmf_exner_ad"
       ],
-      "sha256": "389bdfb69c9a6380270c98ef68612bbebbfb6314c049360941a1ea0e8b575d42",
+      "sha256": "0ccd0783046108155de723624ca4d0dad1303f9fb5631e7e282860eea9e1a1bf",
       "templates": [
         "satmedmf_exner.cuh"
       ]
@@ -91,7 +91,7 @@
       "kernels": [
         "satmedmf_gfsv17_tempo_column_ad"
       ],
-      "sha256": "73b3bbd87bb112464e7c44517bbca0da99930dc443300e7c66f4953dc77a5c6d",
+      "sha256": "37272595700f2bc1fe6d70305cef5e09f524aac2eb7682b2c872b9b457c7ed7a",
       "templates": [
         "satmedmf_gfsv17_tempo_column_ad_vocab.cuh",
         "satmedmf_gfsv17_tempo_column_ad_entry.cuh"
@@ -110,7 +110,7 @@
       "kernels": [
         "satmedmf_gfsv17_tempo_column_tl"
       ],
-      "sha256": "3e2b28737ca76d7e58f0ae5c7d74cc6e536530f6010c7e0d7069d4fe96ac5d5e",
+      "sha256": "f3ceda4499e6bdb3d321c9c10d0af0121bf5e0c9fd2e7f266984a0d05fe9cf53",
       "templates": [
         "satmedmf_column_tl_vocab.cuh",
         "satmedmf_gfsv17_tempo_column_tl_entry.cuh"
@@ -127,7 +127,7 @@
       "kernels": [
         "satmedmf_gfsv17_tempo_s2s_f32_column_ad"
       ],
-      "sha256": "eca2a5344f9b9d98f1d3302c3a9b876ed30a8b4f111f30845a4e92595fbd936f",
+      "sha256": "82cd62876a753de61abc970d05c74d75f668470cdbef6bf0af7305215c887297",
       "templates": [
         "satmedmf_df32_core.cuh",
         "satmedmf_gfsv17_tempo_s2s_f32_vocab.cuh",
@@ -147,7 +147,7 @@
       "kernels": [
         "satmedmf_gfsv17_tempo_f32_column_tl"
       ],
-      "sha256": "2f7b28a9164e06507a611ed0271fba64956fc1b566abbef44a582a925d159b93",
+      "sha256": "670f9c087f0c76292dcd5c28538ff765cbec321f2b4b0d497b8809a14ff84c13",
       "templates": [
         "satmedmf_df32_core.cuh",
         "satmedmf_column_f32_tl_vocab.cuh",
@@ -168,7 +168,7 @@
       "kernels": [
         "satmedmf_gfsv17_tempo_held_massflux_column_ad"
       ],
-      "sha256": "8fa4abe6add11166b102c577306c5d88976a91573e792c240b23c817cd1300c9",
+      "sha256": "2687e11f9b7796d3b26738a0066124be8936675f2af078557324cca493fa5ffb",
       "templates": [
         "satmedmf_gfsv17_tempo_column_ad_vocab.cuh",
         "satmedmf_gfsv17_tempo_column_ad_entry.cuh"
@@ -188,7 +188,7 @@
       "kernels": [
         "satmedmf_gfsv17_tempo_held_massflux_column_tl"
       ],
-      "sha256": "36b6d9915a4a50eb96684b39eae21f1aab057916b33d0440c4e1191cf7a09da4",
+      "sha256": "8f2a48c939cf01b493e96e94d9daaf0b14c8e4d3027a8f18d43cdce32eb55c63",
       "templates": [
         "satmedmf_column_tl_vocab.cuh",
         "satmedmf_gfsv17_tempo_column_tl_entry.cuh"
@@ -208,7 +208,7 @@
       "kernels": [
         "satmedmf_gfsv17_tempo_heldk_column_ad"
       ],
-      "sha256": "39ba8236fa3eda3b19590678c1dc2d86930e6175baac10710b75991c943afb6f",
+      "sha256": "5e9b409f28744dbc03da3ff44448cc4d4722f51f157b6b2557e4dfce47e7c675",
       "templates": [
         "satmedmf_gfsv17_tempo_column_ad_vocab.cuh",
         "satmedmf_gfsv17_tempo_column_ad_entry.cuh"
@@ -228,7 +228,7 @@
       "kernels": [
         "satmedmf_gfsv17_tempo_heldk_column_tl"
       ],
-      "sha256": "236364b2bbb342baf8b68d32545a05826e2e912dce84c4235337ff1e88743c5f",
+      "sha256": "adb376bfd42f2a4fcdd625ec7ca65269b4b4a155bade6541ba9565fc00b33901",
       "templates": [
         "satmedmf_column_tl_vocab.cuh",
         "satmedmf_gfsv17_tempo_column_tl_entry.cuh"

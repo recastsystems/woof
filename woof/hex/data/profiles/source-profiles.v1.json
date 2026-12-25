@@ -1032,6 +1032,7 @@
       "fetch_entry": "woof.fetch:fetch_gfs_fullfile",
       "fetch_source": "gfs",
       "interval_hours": 3,
+      "hourly_through_hours": 120,
       "intermediate": {"binary": "met_intermediate", "map_source": "ncep-gfs", "vtable": {"resource": "data/profiles/Vtable.GFS", "sha256": "1d196a00bf15bc01c87c4897fd2817b1a046a87ec156701f0d15430a7af1ac4a", "source": "https://raw.githubusercontent.com/wrf-model/WPS/v4.6.0/ungrib/Variable_Tables/Vtable.GFS"}, "nfglevels": 42, "nfgsoillevels": 4},
       "init_switches": {"extrap-airtemp": "linear", "use-spechumd": "no", "theta-adv-order": 3, "coef-3rd-order": 0.25, "virtual-factor": "reproduce-fortran", "deep-soil-moisture": "reproduce-fortran", "frac-seaice": "yes", "tsk-seaice-threshold": 271.4, "oned-underflow": "preserve"}
     }

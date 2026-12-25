@@ -42,6 +42,7 @@ def _records(source: str = "gfs") -> list[tuple[str, str]]:
     rows += [("HGT", "surface"), ("PRES", "surface"), ("TMP", "surface"),
              ("WEASD", "surface"), ("WEASD", "surface"), ("SNOD", "surface"),
              ("CAPE", "surface"), ("LAND", "surface"), ("ICEC", "surface"),
+             ("ICETK", "surface"),
              ("TMP", "80 m above ground")]
     for layer in ("0-0.1", "0.1-0.4", "0.4-1", "1-2"):
         rows += [("TSOIL", f"{layer} m below ground"),
@@ -145,14 +146,36 @@ def test_the_selection_is_the_grib_filter_cross_product(source):
         gfs_transport.nomads_variables(source), gfs_transport.NOMADS_LEVELS, levels)
     # Two WEASD:surface records (instantaneous and accumulated) are both
     # kept, as the grib-filter keeps both; 50/70 mb, SPFH, VVEL, ABSV,
-    # CAPE, SOILL, PRMSL and 80 m TMP are not.  For GDAS the grib-filter
-    # asks for the five hydrometeors its mapping binds too (22 levels).
+    # CAPE, SOILL, PRMSL and 80 m TMP are not.  The five hydrometeors are:
+    # on 22 levels for GDAS's whole ladder, on GFS's 21 to 100 hPa.
     expected = fetch_bars.count_index_selection(index, pairs)
     hydrometeors = sum(variable in HYDROMETEORS for variable, _level in _records(source)
                        if (variable, _level) in pairs)
-    assert hydrometeors == (len(HYDROMETEORS) * 22 if source == "gdas" else 0)
+    assert hydrometeors == len(HYDROMETEORS) * (22 if source == "gdas" else 21)
     assert record_index.count_ncep(index.encode(), selection["select"]) == expected
     assert selection["format"] == "ncep-idx"
+
+
+@pytest.mark.parametrize("source", fetch.GFS_CONTAINER_SOURCES)
+def test_cloud_water_is_taken_from_an_index_that_calls_it_clwmr(source):
+    """NCEP's GFS and GDAS cycles from 2021 into February 2023 do.  The start of 29 January 2022 06 UTC held cloud ice,
+    rain, snow and graupel and no cloud water at any point, and its edges brought none in for the whole forecast."""
+    levels = fetch.container_subset_levels(source)
+    selection = fetch.gfs_record_selection(source, levels)["select"]
+    today = _object(0, source)[1]
+    older = today.replace(":CLMR:", ":CLWMR:")
+    assert older != today
+    assert record_index.count_ncep(older.encode(), selection) == record_index.count_ncep(today.encode(), selection)
+
+
+@pytest.mark.parametrize("source", fetch.GFS_CONTAINER_SOURCES)
+def test_a_cycle_before_the_ice_thickness_still_moves_by_its_records(source):
+    """NCEP publishes ICETK since 22 March 2021: an older index has everything else that is asked for."""
+    selection = fetch.gfs_record_selection(source, fetch.container_subset_levels(source))["select"]
+    today = _object(0, source)[1]
+    older = "".join(line for line in today.splitlines(keepends=True) if ":ICETK:" not in line)
+    assert older != today
+    assert record_index.count_ncep(older.encode(), selection) == record_index.count_ncep(today.encode(), selection) - 1
 
 
 def test_records_fetch_moves_only_the_grib_filter_records(tmp_path, monkeypatch):
@@ -173,11 +196,11 @@ def test_records_fetch_moves_only_the_grib_filter_records(tmp_path, monkeypatch)
         # The records are copied unchanged: the file is exactly the
         # whole object's kept messages, in their order.
         assert (out / item["name"]).read_bytes() == _kept(hour)
-        assert item["idx_records"] == item["grib2_messages"] == 125
+        assert item["idx_records"] == item["grib2_messages"] == 231
         assert item["object_bytes"] == len(_object(hour)[0])
     assert all(method != "GET" or rng is not None or url.endswith(".idx")
                for method, url, rng in asked)
-    assert any("125 records" in line and "idx-subset" in line for line in lines)
+    assert any("231 records" in line and "idx-subset" in line for line in lines)
 
     # A re-run is answered from the receipt: no host is asked again.
     asked.clear()
@@ -271,5 +294,44 @@ def test_records_are_priced_as_records():
     records = download_budget.download_estimate(request)
     whole = download_budget.download_estimate(dict(request, mode="full-file"))
     assert records["mode"] == "idx-subset" and records["objects"] == 9
-    # About a sixth of the whole objects (88.5 of 513.1 MB per lead).
-    assert 0.15 < records["bytes"] / whole["bytes"] < 0.2
+    # About a fifth of the whole objects (109.7 of 513.1 MB per lead).
+    assert 0.18 < records["bytes"] / whole["bytes"] < 0.25
+
+
+@pytest.mark.parametrize("source", fetch.GFS_CONTAINER_SOURCES)
+def test_a_second_run_of_a_past_cycle_uses_the_records_the_first_one_fetched(
+        tmp_path, monkeypatch, capsys, source):
+    """``woof go X.toml`` again, with another setting or after a stop, on a cycle only the archive has.
+
+    The folder's record files carry the whole objects' names, so the second
+    run took them for whole objects, asked for ``full-file`` and stopped at
+    its download: "already holds a idx-subset fetch and this request is
+    full-file".
+    """
+    from woof.cli import build_parser
+
+    asked, _whole = _host(monkeypatch, source=source)
+    monkeypatch.setenv("WOOF_FETCH_LOCK_ROOT", str(tmp_path / "locks"))
+    monkeypatch.setattr(fetch, "archive_only_cycle", lambda *a, **k: True)
+    monkeypatch.setattr(fetch, "require_published_cycle", lambda *a, **k: None)
+    out = tmp_path / "data"
+
+    def run():
+        args = build_parser().parse_args([
+            "fetch", "--source", source, "--cycle", f"{CYCLE:%Y-%m-%dT%H}", "--hours", "3",
+            "--cadence", "3", "--area", "30,-100,40,-90", "--out", str(out)])
+        args.folder_note = tmp_path / "note.json"          # as woof go starts it
+        assert fetch.fetch_main(args) == 0
+        return json.loads((out / "fetch-manifest.json").read_text())
+
+    first = run()
+    assert first["mode"] == "idx-subset"
+    kept = {path.name: path.read_bytes() for path in out.glob("*.pgrb2.0p25.f???")}
+    assert len(kept) == 2
+    asked.clear()
+    capsys.readouterr()
+    second = run()
+    assert "whole pgrb2.0p25 objects" not in capsys.readouterr().out
+    assert second["mode"] == "idx-subset"
+    assert {path.name: path.read_bytes() for path in out.glob("*.pgrb2.0p25.f???")} == kept
+    assert not [url for method, url, rng in asked if rng]

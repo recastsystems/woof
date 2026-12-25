@@ -304,21 +304,23 @@ def test_insufficient_scientific_extent_refuses_without_publication(tmp_path, mo
     assert not list(tmp_path.iterdir())
 
 
-def test_eight_gib_refusal_points_to_a_fitting_profile_for_the_same_question(tmp_path, known_products):
+def test_eight_gib_refusal_points_to_a_fitting_profile_for_the_same_question(tmp_path, known_products, monkeypatch):
+    # Sized as a plain run is: the suite's strict numerics hold more memory, and a question that needs 1200 km stays 24 km short on 8 GiB.
+    monkeypatch.setenv("GPUWM_NUMERICS", "fast")
     for hardware_class in ("24", "32"):
-        args = _args(tmp_path, "tropical-track.steering", f"--hardware-class={hardware_class}")
+        args = _args(tmp_path, "synoptic-gust.gradient", f"--hardware-class={hardware_class}")
         args.point = "25,-80"
-        with pytest.raises(ValueError, match="1200 km minimum span") as failed:
+        with pytest.raises(ValueError, match="1000 km minimum span") as failed:
             research.create_workspace(args)
-        assert "Retry this same question (tropical-track.steering)" in str(failed.value)
+        assert "Retry this same question (synoptic-gust.gradient)" in str(failed.value)
         assert "--hardware-class 8" in str(failed.value)
         assert not list(tmp_path.iterdir())
     args.hardware_class = "8"
     receipt = research.create_workspace(args)
-    assert receipt["recipe"]["id"] == "tropical-track.steering"
+    assert receipt["recipe"]["id"] == "synoptic-gust.gradient"
     assert receipt["hardware"]["capacity_gib"] == 8
     assert receipt["hardware"]["selected_class"] == "8"
-    assert min(receipt["domains"][0]["span_x_km"], receipt["domains"][0]["span_y_km"]) >= 1200
+    assert min(receipt["domains"][0]["span_x_km"], receipt["domains"][0]["span_y_km"]) >= 1000
     assert receipt["admission"]["forecast_started"] is False
 
 
@@ -343,6 +345,8 @@ def test_native_sources_preserve_companions_and_labels_are_not_data_paths(
     if source == "era5":
         from woof import fetch
         monkeypatch.setattr(fetch, "cds_credentials_present", lambda: provider == "cds")
+        # The CDS is read only for a window the public store does not hold yet.
+        monkeypatch.setattr(fetch, "era5_default_provider", lambda *a, **k: (provider, None))
     cycle = "2015-09-05T18" if source == "20crv3" else "2020-09-05T18"
     # This checks source companions, using enough capacity for HRRR's default suite.
     args = _args(tmp_path, "regional-evolution.reference", f"--source={source}", "--hours=3",

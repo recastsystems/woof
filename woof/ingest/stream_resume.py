@@ -13,7 +13,8 @@ import hashlib
 import json
 import math
 import os
-from pathlib import Path
+from collections.abc import Mapping
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import shutil
 import socket
 import subprocess
@@ -38,6 +39,26 @@ CONTINUATION_ENV = "WOOF_CONTINUATION_PREFIX"
 #: never be resumed, so they store sealed inputs only.
 PREFIX_BINDS_AT_HEAD = True
 PRODUCER_LOCK_ENV = "WOOF_CONTINUATION_PRODUCER_LOCK_FILE"
+STATIC_RECEIPT = "native-static-receipt.json"
+#: What a native HRRR preparation keeps for its own use, by path from the prepared root.  No forecast on the prefix reads
+#: them.  They name this machine's folders, or grow while hours arrive, so the copy a continuation writes never matched
+#: and the resume ended ("continuation changes an immutable prefix file: native/chained-bundle.json").
+PREPARATION_ONLY = ("native/chained-bundle.json", "native/pipeline-signals", "native/preparation-report/",
+                    "native/posted-source/", "native/native-bridge/", "stage-binding.json")
+#: The source fields as decoded for the preparation: for HRRR on its own grid 1.8 GB an hour, 87 of a 48 h run's 99 GB.
+DECODED_SOURCE = "native/native-bridge/"
+
+
+def preparation_only(relative):
+    """Whether a file of a prepared root serves the preparation alone (its path from the root)."""
+    name = Path(relative).as_posix()
+    return name.startswith(PREPARATION_ONLY) or (name.startswith("native/") and name.endswith("-series.tsv"))
+
+
+def decoded_source(relative):
+    """Whether it is a decoded source field; the sealed root's proof binds their checksum list alone."""
+    name = Path(relative).as_posix()
+    return name.startswith(DECODED_SOURCE) and name != DECODED_SOURCE + "SHA256SUMS"
 
 
 def _sha(path):
@@ -138,13 +159,17 @@ def source_descriptor(config, *, transport=None, supplements=()):
 
 
 def seal_prefix(prepared_root, checkpoint_seconds, output_root, *, source=None,
-                required_intervals=None):
+                required_intervals=None, next_interval=True):
     """Copy a committed forcing prefix and publish its inventory last.
 
     The prefix includes the interval containing the first step after the
     checkpoint. At an exact forcing boundary this is the next interval.
     A checkpoint's declared count may ask for a longer prefix than its clock
     alone, so callers pass that count too. Missing forcing defers publication.
+
+    With ``next_interval`` false the prefix ends at a checkpoint that stands on a
+    forcing boundary. A forecast a late source stopped stands there because the
+    next interval was never published; its continuation's producer makes it.
     """
     root, output = Path(prepared_root), Path(output_root)
     seconds = float(checkpoint_seconds)
@@ -156,7 +181,8 @@ def seal_prefix(prepared_root, checkpoint_seconds, output_root, *, source=None,
     cache = head["basis"]["cache"]
     schedule = cache["lbc"]["schedule"]
     count = next((index + 1 for index, (_, end) in enumerate(schedule)
-                  if float(end) > seconds), len(schedule))
+                  if float(end) > seconds or (not next_interval and float(end) == seconds > 0)),
+                 len(schedule))
     count = max(count, int(required_intervals or 0))
     if seconds > float(schedule[-1][1]) or count > len(schedule):
         raise stream.BoundaryStreamError("forcing prefix ends before the checkpoint clock")
@@ -193,6 +219,8 @@ def seal_prefix(prepared_root, checkpoint_seconds, output_root, *, source=None,
         if relative.parts[0] in excluded or relative == cache_dir / "header.json":
             continue
         if relative.parent == cache_dir:
+            continue
+        if preparation_only(relative):
             continue
         if (any(part.startswith(".") for part in relative.parts) or path.name.endswith(".tmp")
                 or path.name.startswith("progress") or path.name.endswith(".log")):
@@ -267,6 +295,105 @@ def preserve_posted_marker(candidate):
     return held
 
 
+def changed_entries(held, fresh, limit=6):
+    """The entries that differ between two JSON documents, by path, with both values: what a refusal must name."""
+    found = []
+
+    def walk(old, new, where):
+        if isinstance(old, dict) and isinstance(new, dict):
+            for key in sorted(set(old) | set(new)):
+                if old.get(key) != new.get(key):
+                    walk(old.get(key), new.get(key), f"{where}/{key}")
+        else:
+            found.append(f"{where or '/'}: stored {str(old)[:80]!r}, now {str(new)[:80]!r}")
+
+    walk(held, fresh, "")
+    return "; ".join(found[:limit]) + (f"; and {len(found) - limit} more" if len(found) > limit else "")
+
+
+#: What a start's documents record of the machine that prepared it, beside its folders: its caches, how long the work
+#: took, and the versions of its array library and driver.  Every array of a start is held by its own digest, so none of
+#: these can change the forecast.  Bound as they were, they refused the same start prepared again by another user, in
+#: another folder or on another driver.
+MACHINE_FACTS = frozenset({"cache_root", "cuda_runtime_version", "cupy_version", "input_preparation_seconds",
+                           "timing_seconds"})
+
+
+def _machine_fact(key, value):
+    return key in MACHINE_FACTS or (isinstance(value, str) and "\n" not in value and (
+        PurePosixPath(value).is_absolute() or PureWindowsPath(value).is_absolute()))
+
+
+def portable(document):
+    """``document`` without its machine facts: the part two machines must agree on."""
+    if isinstance(document, Mapping):
+        return {key: portable(value) for key, value in document.items() if not _machine_fact(key, value)}
+    if isinstance(document, (list, tuple)):
+        return [None if _machine_fact(None, value) else portable(value) for value in document]
+    return document
+
+
+def adopt_machine_facts(fresh, held):
+    """``fresh`` with the machine facts ``held`` records in the same places; every other value stays its own."""
+    if isinstance(fresh, Mapping) and isinstance(held, Mapping):
+        return {key: (value if key not in held else held[key]
+                      if _machine_fact(key, value) and _machine_fact(key, held[key])
+                      else adopt_machine_facts(value, held[key]))
+                for key, value in fresh.items()}
+    if isinstance(fresh, (list, tuple)) and isinstance(held, (list, tuple)) and len(fresh) == len(held):
+        return [old if _machine_fact(None, new) and _machine_fact(None, old) else adopt_machine_facts(new, old)
+                for new, old in zip(fresh, held)]
+    return fresh
+
+
+def held_cache_facts(identity, metadata=None):
+    """A continuation's cache identity and metadata under the held start's machine facts; unchanged outside one."""
+    held_root = os.environ.get(CONTINUATION_ENV)
+    if not held_root:
+        return identity, metadata
+    held = stream.read_head(held_root)["basis"]["cache"]
+    return (adopt_machine_facts(identity, held["identity"]),
+            None if metadata is None else adopt_machine_facts(metadata, held["metadata"]))
+
+
+def preserve_static_receipt(receipt):
+    """A continuation's static fields are the held prefix's, and so is their receipt.
+
+    The native HRRR static receipt records how long its build took, and its file digest is bound into the prepared
+    head: a second preparation of the same fields never reproduced that head, and every checkpoint stored while a
+    one-domain HRRR run's hours were still arriving was refused ("continuation changes its immutable prepared head
+    cache"; a site run of 21 Dec 2026). Everything but those seconds and this machine's folders must match
+    before the original receipt is adopted.
+    """
+    held_root = os.environ.get(CONTINUATION_ENV)
+    if not held_root:
+        return
+    held, receipt = Path(held_root) / STATIC_RECEIPT, Path(receipt)
+    if not held.is_file():
+        return
+    old, new = (portable(_json(path)) for path in (held, receipt))
+    if old != new:
+        raise stream.BoundaryStreamError("continuation changes its static fields: " + changed_entries(old, new))
+    temporary = receipt.with_name(receipt.name + ".continuation-tmp")
+    shutil.copyfile(held, temporary)
+    os.replace(temporary, receipt)
+
+
+def adopt_start_leads(posted, held):
+    """The held start's own leads, when this preparation found more of them posted.
+
+    An as-posted head names the source hours that were there when its start was decoded.  By the time a run stopped
+    by a late hour is launched again, that hour and later ones usually are there, so the second start of the same
+    fields named more hours and was refused ("continuation changes its immutable prepared head:
+    /as_posted/start_marker_sha256/9", a GFS run, 21 Dec 2026).  Every hour the held start names must be the same
+    one here; the seal binds the others with their boundary intervals.
+    """
+    if posted and held:
+        fresh, old = posted.get("start_marker_sha256") or {}, held.get("start_marker_sha256") or {}
+        if old and all(fresh.get(lead) == digest for lead, digest in old.items()):
+            posted["start_marker_sha256"] = dict(old)
+
+
 def preserve_child_receipts(root, head):
     """Reuse declared telemetry only after the scientific head/cache bytes match."""
     held_root = os.environ.get(CONTINUATION_ENV)
@@ -280,7 +407,8 @@ def preserve_child_receipts(root, head):
         return head
     cache = head["basis"]["cache"]
     if cache != held["basis"]["cache"]:
-        raise stream.BoundaryStreamError("continuation changes its immutable prepared head cache")
+        raise stream.BoundaryStreamError("continuation changes its immutable prepared head cache: "
+                                         + changed_entries(held["basis"]["cache"], cache))
     from woof.ingest.prepared_cache import read_manifest_array
     for key, spec in cache["arrays"].items():
         read_manifest_array(Path(root) / cache["directory"], key, spec)
@@ -289,6 +417,10 @@ def preserve_child_receipts(root, head):
     # proof also carries machine/worker measurements, which may differ on
     # a replacement box without changing any prepared array.
     from woof.ingest.preprocess_backend import preprocess_identity, preprocess_reports_identity
+    for key in ("proof_head", "tree"):
+        if head["basis"].get(key) is not None:
+            head["basis"][key] = adopt_machine_facts(head["basis"][key], held["basis"].get(key))
+    adopt_start_leads(head["basis"].get("as_posted"), held["basis"].get("as_posted"))
     proof, old_proof = head["basis"]["proof_head"], held["basis"]["proof_head"]
     if "preprocessing" in proof and "preprocessing" in old_proof:
         if preprocess_identity(proof["preprocessing"]) != preprocess_identity(old_proof["preprocessing"]):
@@ -302,7 +434,8 @@ def preserve_child_receipts(root, head):
     tree = head["basis"].get("tree")
     if tree is None:
         if head["basis"] != held["basis"]:
-            raise stream.BoundaryStreamError("continuation changes its immutable prepared head")
+            raise stream.BoundaryStreamError("continuation changes its immutable prepared head: "
+                                             + changed_entries(held["basis"], head["basis"]))
         return head
     replacements = []
     for label in tree.get("children_receipts") or {}:
@@ -319,8 +452,9 @@ def preserve_child_receipts(root, head):
                 prepared_artifact = artifacts.get("prepared_cache")
                 if isinstance(prepared_artifact, dict):
                     prepared_artifact.pop("header_sha256", None)
-        if old_artifacts != new_artifacts:
-            raise stream.BoundaryStreamError(f"continuation changes {label}'s artifacts")
+        if portable(old_artifacts) != portable(new_artifacts):
+            raise stream.BoundaryStreamError(f"continuation changes {label}'s artifacts: "
+                                             + changed_entries(portable(old_artifacts), portable(new_artifacts)))
         def receipt_identity(receipt, artifacts):
             identity = dict(receipt)
             identity["artifacts"] = artifacts
@@ -331,16 +465,21 @@ def preserve_child_receipts(root, head):
                 identity["preprocess_receipt"] = preprocess_reports_identity(
                     preprocess_identity(identity["preprocess_receipt"]))
             return identity
-        if receipt_identity(old_receipt, old_artifacts) != receipt_identity(new_receipt, new_artifacts):
-            raise stream.BoundaryStreamError(f"continuation changes {label}'s receipt identity")
+        old_identity, new_identity = (portable(receipt_identity(*pair)) for pair in (
+            (old_receipt, old_artifacts), (new_receipt, new_artifacts)))
+        if old_identity != new_identity:
+            raise stream.BoundaryStreamError(f"continuation changes {label}'s receipt identity: "
+                                             + changed_entries(old_identity, new_identity))
         old_cache, new_cache = _json(old_dir / "prepared-cache/header.json"), _json(new_dir / "prepared-cache/header.json")
         for receipt, directory in ((old_receipt, old_dir), (new_receipt, new_dir)):
             digest = receipt.get("artifacts", {}).get("prepared_cache", {}).get("header_sha256")
             if digest is not None and digest != _sha(directory / "prepared-cache/header.json"):
                 raise stream.BoundaryStreamError(f"continuation {label}'s receipt fails its header digest")
-        if ({key: value for key, value in old_cache.items() if key != "created_utc"}
-                != {key: value for key, value in new_cache.items() if key != "created_utc"}):
-            raise stream.BoundaryStreamError(f"continuation changes {label}'s prepared cache")
+        old_cache, new_cache = (portable({key: value for key, value in document.items() if key != "created_utc"})
+                                for document in (old_cache, new_cache))
+        if old_cache != new_cache:
+            raise stream.BoundaryStreamError(f"continuation changes {label}'s prepared cache: "
+                                             + changed_entries(old_cache, new_cache))
         excluded = {Path("receipt.json"), Path("prepared-cache/header.json"),
                     Path("preparation-runtime.json")}
         def payloads(directory):
@@ -355,7 +494,8 @@ def preserve_child_receipts(root, head):
         replacements.append((old_dir, new_dir))
         tree["children_receipts"][label] = held["basis"]["tree"]["children_receipts"][label]
     if head["basis"] != held["basis"]:
-        raise stream.BoundaryStreamError("continuation changes its immutable prepared head")
+        raise stream.BoundaryStreamError("continuation changes its immutable prepared head: "
+                                         + changed_entries(held["basis"], head["basis"]))
     # No original provenance is adopted until every domain's bound bytes
     # and every unknown head/receipt field has passed verification.
     for old_dir, new_dir in replacements:
@@ -378,6 +518,7 @@ def preserve_seal_metadata(root, proof):
         return proof
     from woof.ingest.preprocess_backend import preprocess_identity
     old = held["basis"]["proof_head"]
+    proof = adopt_machine_facts(proof, old)
     measurements = {}
     if "preprocessing" in proof and "preprocessing" in old:
         if preprocess_identity(proof["preprocessing"]) != preprocess_identity(old["preprocessing"]):
@@ -531,6 +672,8 @@ def continue_prefix(prepared_root, producer_root, *, producer_argv=None,
                                 stream.PRODUCER_NAME, stream.FAILED_NAME, stream.STOP_NAME}:
                             continue
                         if path.name.endswith(".tmp") or ".tmp-" in str(relative):
+                            continue
+                        if decoded_source(relative):  # read by no forecast; its checksum list is copied
                             continue
                         _copy_verified(path, target / relative,
                                        share_existing=process is not None)

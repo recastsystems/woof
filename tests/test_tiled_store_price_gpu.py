@@ -133,6 +133,10 @@ def test_the_store_price_covers_every_array_the_store_holds(switches, request):
     cfg = _config(switches)
     # Every suite priced here is one a configuration may select.
     validate_run_config(cfg)
+    if int(cfg.mp_physics) == 29:
+        from woof.core import rcon
+        if not (rcon.table_root() / rcon.TABLE_FILENAME).is_file():
+            pytest.skip("RCON's table is made by the user (docs/public/misc-wrf471.md) and is not on this machine")
     state, _ = harness.make_physics_state(
         cfg, geography=harness.make_geography(cfg), **_land_fractions(cfg))
     try:

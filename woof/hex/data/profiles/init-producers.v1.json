@@ -7,7 +7,7 @@
       "parents": {
         "gfs": {
           "map_sources": [
-            "(?:NCEP[ -])?GFS(?: Model)?"
+            "(?:NCEP[ -])?GFS(?: Model| Analysis)?"
           ],
           "config": {
             "hydrometeors_rrfs": false,
@@ -18,7 +18,7 @@
         },
         "rap-hrrr-rrfs": {
           "map_sources": [
-            "(?:NCEP[ -])?(?:RAP|HRRR|RRFS)(?: Model)?"
+            "(?:NCEP[ -])?(?:RAP|HRRR|RRFS)(?: Model| Analysis)?"
           ],
           "config": {
             "hydrometeors_rrfs": true,

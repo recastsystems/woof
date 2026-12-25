@@ -51,6 +51,9 @@ def load_pins(paths: list[Path]) -> list[dict]:
             # Source-owned prebuilts (rw_wrfbatch, rw_sfc_series) ride the bridge release: publish.yml
             # downloads them by SHA-256 because the public floor tag cannot build them.
             entries += list(document.get("source_prebuilts", {}).get("files", {}).items())
+        # A kernel pack's per-card files, which an install downloads instead of the whole pack.
+        entries += [(part["name"], {**part, **({"release_tag": pin["release_tag"]} if "release_tag" in pin else {})})
+                    for _, pin in list(entries) for part in (pin.get("parts") or {}).values()]
         for name, pin in entries:
             name = safe_component(name)
             size, digest = pin["bytes"], pin["sha256"]

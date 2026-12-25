@@ -49,6 +49,20 @@ __device__ float fitch_curve(const float* c,int start,int n,float u,int field,co
  }
  return curve(c,start,n,u,field);
 }
+// A curve measured in air of density -limits[4] is read at the wind that carries the same power there,
+// speed*(rho/reference)^(1/3) (IEC 61400-12-1, turbines with active power control): a turbine above its
+// rated wind holds its rated power in thin and in dense air.  Cut-in and cut-out stay at the wind itself, so
+// dense air reads no further than the curve's last row but one.
+__device__ float curve_speed(const float* c,int start,int n,float u,float density,const float* limits){
+ float lo=c[5*start],hi=c[5*(start+n-1)];
+ if(limits[4]>=0.f || u<lo || u>hi)return u;
+ return clampw(u*cbrtf(density/-limits[4]),lo,fmaxf(u,c[5*(start+n-2)]));
+}
+// The power coefficient in the model's air of a machine whose curve is read at that wind.
+__device__ float power_coefficient(float cp,float u,float at,float density,const float* limits){
+ if(limits[4]>=0.f || !(u>0.f))return cp;
+ float x=at/u;return cp*(x*x*x*(-limits[4]/density));
+}
 __device__ float diskprimitive(float z,float r){
  z=clampw(z,-r,r);return z*sqrtf(fmaxf(0.f,r*r-z*z))+r*r*asinf(z/r);
 }
@@ -83,8 +97,10 @@ extern "C" __global__ void wind_fitch_sparse(int nc,int nz,const int* cols,
    float uh=u[q]+f*(u[q+nc]-u[q]),vh=v[q]+f*(v[q+nc]-v[q]);
    float sp=hypotf(u[q],v[q])+f*(hypotf(u[q+nc],v[q+nc])-hypotf(u[q],v[q]));
    float mag=hypotf(uh,vh);if(mag>0.f){uh*=sp/mag;vh*=sp/mag;}
-   hs[0]=sp;hs[1]=fitch_curve(curves,meta[5*a],meta[5*a+1],sp,1,limits+5*a)*t[5*a+4];
-   hs[2]=fitch_curve(curves,meta[5*a],meta[5*a+1],sp,2,limits+5*a);hs[3]=limits[5*a+4]>0.f?limits[5*a+4]:rho[q]+f*(rho[q+nc]-rho[q]);
+   hs[3]=limits[5*a+4]>0.f?limits[5*a+4]:rho[q]+f*(rho[q+nc]-rho[q]);
+   float at=curve_speed(curves,meta[5*a],meta[5*a+1],sp,hs[3],limits+5*a);
+   hs[0]=sp;hs[1]=fitch_curve(curves,meta[5*a],meta[5*a+1],at,1,limits+5*a)*t[5*a+4];
+   hs[2]=power_coefficient(fitch_curve(curves,meta[5*a],meta[5*a+1],at,2,limits+5*a),sp,at,hs[3],limits+5*a);
    hs[4]=uh;hs[5]=vh;
   }
   float A=k<nz?diskprimitive(zi[p+nc]-h,R)-diskprimitive(zi[p]-h,R):0.f;
@@ -94,8 +110,9 @@ extern "C" __global__ void wind_fitch_sparse(int nc,int nz,const int* cols,
   if(k==0){float* o=hub+10*a;o[0]=hs[4];o[1]=hs[5];o[2]=hs[0];o[3]=hs[1];o[4]=hs[3];o[5]=0.f;o[6]=h;
    o[7]=.5f*hs[3]*PI*R*R*hs[2]*hs[0]*hs[0]*hs[0]*t[5*a+4];o[8]=hs[2];o[9]=ec;}
   if(k<nz && A>0.f && t[5*a+4]!=0.f){
-   float ct=hubnormalize?hs[1]:fitch_curve(curves,meta[5*a],meta[5*a+1],U,1,limits+5*a);
-   float cp=hubnormalize?hs[2]:fitch_curve(curves,meta[5*a],meta[5*a+1],U,2,limits+5*a);
+   float at=hubnormalize?U:curve_speed(curves,meta[5*a],meta[5*a+1],U,hs[3],limits+5*a);
+   float ct=hubnormalize?hs[1]:fitch_curve(curves,meta[5*a],meta[5*a+1],at,1,limits+5*a);
+   float cp=hubnormalize?hs[2]:power_coefficient(fitch_curve(curves,meta[5*a],meta[5*a+1],at,2,limits+5*a),U,at,hs[3],limits+5*a);
    if(!hubnormalize)ec=1.f;
    float coeff=.5f*A*msf[c]*msf[c]/area/(zi[p+nc]-zi[p]);
    float drag=ct*U*ec;su-=coeff*drag*u[p];sv-=coeff*drag*v[p];
@@ -121,9 +138,10 @@ extern "C" __global__ void wind_sample(int nt,int nc,int nz,const int* col,
  float sp=hypotf(u[p],v[p])+f*(hypotf(u[p+nc],v[p+nc])-hypotf(u[p],v[p]));
  if(mag>0.f){uh*=sp/mag;vh*=sp/mag;}
  float* o=hub+10*a;
- o[0]=uh;o[1]=vh;o[2]=sp;o[3]=fitch_curve(curves,meta[5*a],meta[5*a+1],sp,1,limits+5*a)*t[5*a+4];
- o[4]=limits[5*a+4]>0.f?limits[5*a+4]:rho[p]+f*(rho[p+nc]-rho[p]);o[5]=fmaxf(0.f,km[p]+f*(km[p+nc]-km[p]));
- o[6]=zi[c]+t[5*a+2];o[8]=fitch_curve(curves,meta[5*a],meta[5*a+1],sp,2,limits+5*a);
+ o[4]=limits[5*a+4]>0.f?limits[5*a+4]:rho[p]+f*(rho[p+nc]-rho[p]);
+ float at=curve_speed(curves,meta[5*a],meta[5*a+1],sp,o[4],limits+5*a);
+ o[0]=uh;o[1]=vh;o[2]=sp;o[3]=fitch_curve(curves,meta[5*a],meta[5*a+1],at,1,limits+5*a)*t[5*a+4];o[5]=fmaxf(0.f,km[p]+f*(km[p+nc]-km[p]));
+ o[6]=zi[c]+t[5*a+2];o[8]=power_coefficient(fitch_curve(curves,meta[5*a],meta[5*a+1],at,2,limits+5*a),sp,at,o[4],limits+5*a);
  float integral=0.f,R=t[5*a+3];
  for(int kk=0;kk<nz;++kk){float A=diskprimitive(zi[(kk+1)*nc+c]-h,R)-diskprimitive(zi[kk*nc+c]-h,R);float U=hypotf(u[kk*nc+c],v[kk*nc+c]);integral+=A*U*U*U;}
  o[9]=(o[8]>0.f && integral>0.f)?PI*R*R*sp*sp*sp/integral:1.f;
@@ -182,8 +200,9 @@ extern "C" __global__ void wind_source(int scheme,int nc,int nz,int nx,int ny,
   float drag=0.f,tk=0.f;
   if(scheme==3){
    for(int s=0;s<7;++s){float ws=wake[7*a+s],r=Uh>0.f?ws/Uh:0.f;
+    // A waked rotor feels r*(u, v), so its drag is ct*|r*U|*r*(u, v), and what the flow loses is ct*uk^3.
     float ct=curve(curves,off,n,ws,1),cp=curve(curves,off,n,ws,2),uk=r*U;
-    drag+=weights[s]*ct*uk;tk+=weights[s]*factor*(ct-cp)*uk*uk*uk;
+    drag+=weights[s]*ct*uk*r;tk+=weights[s]*factor*(ct-cp)*uk*uk*uk;
    }drag/=wt;tk/=wt;
   }else{float ct=hubnormalize?hub[10*a+3]:fitch_curve(curves,off,n,U,1,limits+5*a),cp=hubnormalize?hub[10*a+8]:fitch_curve(curves,off,n,U,2,limits+5*a);
    float ec=hubnormalize?hub[10*a+9]:1.f;drag=ct*U*ec;tk=factor*fmaxf(0.f,ct-cp)*U*U*U*ec;}
@@ -228,7 +247,7 @@ extern "C" __global__ void wind_gad(int nc,int nz,int nx,float dx,float dy,float
   float B=(float)meta[5*a+4],sol=B*chord/(2.f*PI*r),at=0.f,cn=0.f,ct=0.f,vr2=0.f;bool converged=false;
   for(int it=0;it<maxiter;++it){
    float vn=speed*.98f,vt=omega*r*(1.f+at),psi=atan2f(vn,vt),s=sinf(psi),co=cosf(psi);
-   float alpha=__fdiv_rn(psi*180.f,PI)-twist+pitch;
+   float alpha=__fdiv_rn(psi*180.f,PI)-twist-pitch; // both turn the leading edge into the wind (feather)
    float cl0=polar(polars,pm,(int)bb[3],alpha,1),cd0=polar(polars,pm,(int)bb[3],alpha,2);
    float cl=cl0+f*(polar(polars,pm,(int)bb[7],alpha,1)-cl0);
    float cd=cd0+f*(polar(polars,pm,(int)bb[7],alpha,2)-cd0);

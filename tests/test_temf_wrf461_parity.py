@@ -84,8 +84,8 @@ def test_a_planted_one_bit_constant_change_is_caught(digests, monkeypatch):
     word = dict((n, w) for n, _, w in TEMF_CONSTANTS)["K0P608"]
     original = temf.module_source
 
-    def planted(*, verify_stock_wrf=False):
-        src = original(verify_stock_wrf=verify_stock_wrf)
+    def planted(**arms):
+        src = original(**arms)
         old = f"0x{word:08X}u,  // ["
         assert src.count(old) == 1
         return src.replace(old, f"0x{word ^ 1:08X}u,  // [")

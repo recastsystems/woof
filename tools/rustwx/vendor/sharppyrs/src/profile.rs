@@ -115,7 +115,10 @@ pub struct Profile {
     /// Bunkers storm motion `(right_u, right_v, left_u, left_v)` (kts),
     /// parcel-based like the original renderer.
     pub srwind: (f64, f64, f64, f64),
-    /// Effective SRH (right mover) (m2/s2).
+    /// Whether the storm-relative numbers follow the left mover: south of the equator, where the left mover is the
+    /// cyclonic supercell. Read the motion through [`Profile::storm`].
+    pub storm_left: bool,
+    /// Effective SRH of [`Profile::storm`], positive for a cyclonic updraft in either hemisphere (m2/s2).
     pub right_esrh: f64,
     /// Max 2-6 km AGL lapse rate: `(value C/km, pbot hPa, ptop hPa)`.
     pub max_lapse_rate_2_6: (f64, f64, f64),
@@ -194,12 +197,17 @@ impl Profile {
         let mut etopm = f64::NAN;
         let mut right_esrh = f64::NAN;
         let srwind;
+        let storm_left = inner.station.latitude < 0.0;
         if qc(ebottom) && qc(etop) {
             ebotm = inner.to_agl(inner.interp_hght(ebottom));
             etopm = inner.to_agl(inner.interp_hght(etop));
             srwind = extras::bunkers_storm_motion(&inner, &mupcl, ebottom);
             if qc(ebotm) && qc(etopm) {
-                right_esrh = extras::helicity(&inner, ebotm, etopm, srwind.0, srwind.1).0;
+                right_esrh = if storm_left {
+                    -extras::helicity(&inner, ebotm, etopm, srwind.2, srwind.3).0
+                } else {
+                    extras::helicity(&inner, ebotm, etopm, srwind.0, srwind.1).0
+                };
             }
         } else {
             srwind = winds::non_parcel_bunkers_motion(&inner).unwrap_or((
@@ -234,6 +242,7 @@ impl Profile {
             ebotm,
             etopm,
             srwind,
+            storm_left,
             right_esrh,
             max_lapse_rate_2_6,
             dcape: dc.dcape,
@@ -266,6 +275,23 @@ impl Profile {
     /// Latitude (degrees north) from the station metadata.
     pub fn latitude(&self) -> f64 {
         self.inner.station.latitude
+    }
+
+    /// The storm motion every storm-relative number and panel uses, kt: the right mover, or the left mover south of
+    /// the equator. The maps' rule (rustwx-calc `severe.rs`); the soundings drew the right mover everywhere, so an
+    /// Argentine supercell's helicity and composites were those of the storm that does not rotate.
+    pub fn storm(&self) -> (f64, f64) {
+        if self.storm_left { (self.srwind.2, self.srwind.3) } else { (self.srwind.0, self.srwind.1) }
+    }
+
+    /// The Bunkers mover [`Profile::storm`] is not.
+    pub fn other_mover(&self) -> (f64, f64) {
+        if self.storm_left { (self.srwind.0, self.srwind.1) } else { (self.srwind.2, self.srwind.3) }
+    }
+
+    /// The factor that makes helicity positive for a cyclonic updraft: -1 south of the equator, 1 elsewhere.
+    pub fn cyclonic(&self) -> f64 {
+        if self.latitude() < 0.0 { -1.0 } else { 1.0 }
     }
 }
 

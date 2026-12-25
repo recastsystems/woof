@@ -136,12 +136,11 @@ _DOMAIN_PREPARATION_OVERRIDES = frozenset({
     # woof.ingest.prepared_cache already keeps it out of the trajectory
     # identity.  A storm slot keeps its own 15-minute cadence.
     "history_interval2_s", "history_interval_change_s",
-    # A storm slot (woof.storm_nests) runs without the GSL drag and the
-    # lake model: a child's statics carry no sub-grid orography statistics
-    # (experiment._refuse_child_terrain_drag) and a rebuilt nest does not
-    # carry the lake column (experiment._refuse_rebuilt_nest_lake).  The
-    # child is prepared from its OWN namelist column, which carries both
-    # zeros, so preparation builds exactly the child the forecast runs.
+    # A storm slot (woof.storm_nests) runs without the lake model: a
+    # rebuilt nest does not move the lake column
+    # (experiment._refuse_rebuilt_nest_lake).  The child is prepared from its
+    # OWN namelist column, so preparation builds exactly the child the
+    # forecast runs, its drag statistics included.
     "gwd_opt", "sf_lake_physics",
     # The per-domain turbulence row (woof/experiment.py
     # _DOMAIN_RUN_OVERRIDES, "a PBL parent may carry a PBL-off
@@ -357,7 +356,8 @@ def _require_raw_stock_delta(
     mean CO2 for the run's calendar year (``woof/core/rrtmgp.py``).
     Pinning it is mandatory either way: WRF's default ``1`` reads the
     time-varying CAM gas table and is not a valid implicit substitute for
-    the fixed-gas configurations used by the acceptance gate.
+    the fixed-gas configurations used by the acceptance gate.  A run that
+    asks for the time-varying gases declares ``ghg_input=1`` in both files.
 
     ``do_radar_ref=1`` is the second stock-only key and is mandatory for
     the same class of reason: it is a setting the native arm answers in
@@ -501,9 +501,11 @@ def _require_raw_stock_delta(
             "&dynamics/use_theta_m = 0 or 1, matching the exported "
             f"prognostic variable; got native {native_theta}, stock {stock_theta}")
     stock_lw_expected = [1 if value == 0 else value for value in native_lw]
+    # WRF's time-varying gases are asked for in both halves or in neither.
+    native_ghg = native["physics"].get("ghg_input")
     if (not _same_typed_values(stock_lw, stock_lw_expected)
-            or "ghg_input" in native["physics"]
-            or not _same_typed_values(stock_ghg, [0])
+            or (native_ghg is not None and not _same_typed_values(native_ghg, [1]))
+            or not _same_typed_values(stock_ghg, [0] if native_ghg is None else [1])
             # do_radar_ref stays FORBIDDEN in the native namelist (the
             # loop above) and is now MANDATORY at 1 in the stock one:
             # woof evaluates REFL_10CM at output time whatever a
@@ -520,7 +522,7 @@ def _require_raw_stock_delta(
             "the evidenced raw namelist deltas require ra_lw_physics "
             "0 -> 1 exactly where the native entry is 0 (a native 4 "
             "carries to the stock arm unchanged), "
-            "stock-only ghg_input=0, and stock-only do_radar_ref=1")
+            "stock-only ghg_input=0 (or ghg_input=1 in both), and stock-only do_radar_ref=1")
     normalized_stock = deepcopy(stock)
     # Stock 4.6.1 rejects unknown keys even when their values are zero.
     # Validate each omitted control before allowing the raw comparison.
@@ -547,7 +549,8 @@ def _require_raw_stock_delta(
             "reason": "Stock WRF 4.6.1 has no such namelist key.",
         }
     normalized_stock["physics"]["ra_lw_physics"] = list(native_lw)
-    normalized_stock["physics"].pop("ghg_input")
+    if native_ghg is None:
+        normalized_stock["physics"].pop("ghg_input")
     normalized_stock["physics"].pop("do_radar_ref")
     if native_alb_sol is not None:
         # Only the typed value verified above is normalized. Its actual
@@ -586,7 +589,7 @@ def _require_raw_stock_delta(
             **fork_deltas,
             "physics.ra_lw_physics": {
                 "native": list(native_lw), "stock": stock_lw_expected},
-            "physics.ghg_input": {"native": None, "stock": [0]},
+            **({"physics.ghg_input": {"native": None, "stock": [0]}} if native_ghg is None else {}),
             "physics.do_radar_ref": {"native": None, "stock": [1]},
         },
         ("shared_moist_theta" if native_theta[0] else "shared_dry_theta"): {
@@ -2117,9 +2120,19 @@ def prepare_hrrr_hierarchy(
             [domain.grid_id for domain in native_exp.domains],
             **selection_carrier_kwargs(static_highres))
         require_root_selection(catalog_receipt, static_receipt)
+        # The root's choice (woof.ingest.lake_ice); one sealed before it was
+        # recorded kept HRRR's ice.
+        lake_ice = identity["source_identity"].get("lake_ice", "wps")
+        lake_ice_provider = None
+        if lake_ice != "wps":
+            from woof.ingest.lake_ice import resolve_lake_ice_provider
+            start = snapshots[0].valid_time
+            lake_ice_provider = resolve_lake_ice_provider(
+                lake_ice, start, where=f"the start {start:%Y-%m-%d %H} UTC")
         catalog = NestedInputCatalog(
             snapshots=snapshots, static_catalog=static_catalog,
             water_temperature_policy=case_policy["water_temperature_policy"],
+            lake_ice_provider=lake_ice_provider,
             files=tuple(static_catalog.files), static_highres=static_highres,
             provenance={
                 "adapter": "native-HRRR-hierarchy-direct-v1",

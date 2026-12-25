@@ -7,6 +7,9 @@ whole-cell classification.
 """
 import numpy as np
 
+from woof.core.landuse import WATER_ALBEDO
+from woof.core.domain_step import domain_itimestep
+
 
 def active(cfg):
     return int(cfg.sf_surface_physics) in (2, 4) and bool(cfg.fractional_seaice)
@@ -63,7 +66,7 @@ def blend(f, names):
 def before_lsm(f, itimestep, surface_due=True):
     import cupy as cp
     F=np.float32; x=f['xice']; mask=(x>=F(.02)) & (x<=F(1)); denominator=cp.where(mask,x,F(1))
-    for n,sea in (('albedo',.08),('emiss',.98)):
+    for n,sea in (('albedo',WATER_ALBEDO),('emiss',.98)):
         f[n][...] = cp.where(mask,(f[n]-(F(1)-x)*F(sea))/denominator,f[n])
     if not surface_due:
         f['tsk'][...] = ice_temperature(f,itimestep,surface=False)
@@ -72,7 +75,7 @@ def before_lsm(f, itimestep, surface_due=True):
 def after_lsm(f, surface_due=True):
     import cupy as cp
     F=np.float32; x=f['xice']; mask=(x>=F(.02)) & (x<=F(1))
-    for n,sea in (('albedo',.08),('emiss',.98)):
+    for n,sea in (('albedo',WATER_ALBEDO),('emiss',.98)):
         f[n][...] = cp.where(mask,f[n]*x+(F(1)-x)*F(sea),f[n])
     if surface_due:
         blend(f, ('flhc','flqc','cpm','cqs2','chs2','chs','qsfc','qgh',
@@ -87,7 +90,7 @@ def mm5(driver, atmosphere, cfg):
     from woof.core.sfclay import launch_sfclay, SFClayResult
     from woof.core.physics_inventory import SFCLAY_OUTPUTS
     f=driver.fields; F=np.float32
-    step=int(np.floor(float(driver.state.elapsed_seconds)/cfg.dt+.5))+1
+    step=domain_itimestep(driver.state,cfg.dt)
     local=ice_temperature(f,step)
     mask=(f['xice']>=F(.02)) & (f['xice']<=F(1))
     hold_regime=f['regime'].copy()

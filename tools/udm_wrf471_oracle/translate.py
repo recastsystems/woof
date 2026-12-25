@@ -249,14 +249,92 @@ REFL_RAIN_NUMBER_REPAIR = ("#if !GPUWM_WRF_EXACT\n"
     "if((nr1d[0+(k-(kts))*(1)]<=nrmin)) { float qrk=qr1d[0+(k-(kts))*(1)],nrk=nr1d[0+(k-(kts))*(1)],rhok=rho[0+(k-(kts))*(1)]; "
     "adjust_number_concent(1,1,&qrk,&nrk,&rhok,pidnr,drcoeff,qrmin,nrmin,nrmax,di1000,drmin,drmax); "
     "nr[0+(k-(kts))*(1)] = (nrk*rhok); }\n"
+    "// repair, not WRF's: the scheme's drops are counted per cubic metre already and are N lambda^2 D exp(-lambda D),\n"
+    "// where this radar routine takes N lambda^3 D^2 exp(-lambda D)/2.  Same water and count: the echo of the first is\n"
+    "// 8.75/5.6 that of the second, and the echo goes as 1/N.\n"
+    "nr[0+(k-(kts))*(1)] = 0.64f*(nr[0+(k-(kts))*(1)]/rho[0+(k-(kts))*(1)]);\n"
     "#endif\n")
 
 
 def repair_reflectivity_rain_number(text):
-    """Add the one statement of the generated header that is not WRF's; a moved anchor fails the generation."""
+    """Add the two statements of the generated header that are not WRF's; a moved anchor fails the generation."""
     if text.count(REFL_RAIN_NUMBER) != 1:
         raise ValueError("the UDM reflectivity's rain number statement moved")
     return text.replace(REFL_RAIN_NUMBER, REFL_RAIN_NUMBER+REFL_RAIN_NUMBER_REPAIR)
+
+
+#: The dry-air density, as the transcription leaves it (module_mp_udm.F:779).
+DRY_DENSITY = (
+    "dend[0+(k-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))] = tc_div(((tc_div(p[0+(k-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))],t[0+(k-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))])-(den[0+(k-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))]*rv))),((rd-rv)));\n")
+#: THE BREAKAGE THIS PREVENTS: the driver hands over the dry air's density, and WRF subtracts the vapour from it once
+#: more, so rain falls through less air than the column holds: 3.7 % more water at the ground than the column lost, on
+#: 1,024 real soundings.  woof.core.kernels defines the macro outside strict numerics.
+DRY_DENSITY_REPAIR = (
+    "#ifdef UDM_DENSITY_AS_GIVEN\n"
+    "// repair, not WRF's: the density handed in is the dry air's already; WRF takes the vapour off a second time\n"
+    "dend[0+(k-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))] = den[0+(k-(kts))*(1)+(i-(its))*(1*((kte)-(kts)+1))];\n"
+    "#else\n" + DRY_DENSITY + "#endif\n")
+
+
+def repair_dry_density(text):
+    """Offer the density as given beside WRF's statement; a moved anchor fails the generation."""
+    if text.count(DRY_DENSITY) != 1:
+        raise ValueError("the UDM dry density statement moved")
+    return text.replace(DRY_DENSITY, DRY_DENSITY_REPAIR)
+
+
+#: Ice at or below qcmin has no size in the transcription (module_mp_udm.F:1262), so its rate is zero, and WRF's test of
+#: the rate's sign (:1868) takes that for growth: in dry air it used the whole deficit and snow could not sublimate.
+ICE_RATE_SIGN = "if((pidep[0+(k-(kts))*(1)]<0.f)) {\n"
+ICE_RATE_SIGN_REPAIR = ("#if !GPUWM_WRF_EXACT\n"
+    "// repair, not WRF's: ice at or below qcmin has no size here, so its rate is zero and has no sign; dry air took the growth\n"
+    "// branch, it used the whole deficit, and snow beside any trace of ice could not sublimate\n"
+    "if((rh_ice[0+(k-(kts))*(1)]<1.f)) {\n#else\n" + ICE_RATE_SIGN + "#endif\n")
+
+
+def repair_ice_rate_sign(text):
+    """The branch of sublimating ice by the humidity; a moved anchor fails the generation."""
+    if text.count(ICE_RATE_SIGN) != 1:
+        raise ValueError("the UDM ice deposition's sign test moved")
+    return text.replace(ICE_RATE_SIGN, ICE_RATE_SIGN_REPAIR)
+
+
+#: Where cldf_diag gives a level fraction zero its contents are not divided by it (module_mp_udm.F:1001), but every heat
+#: of melting and freezing (:1046 on) is multiplied by it: snow melting below a cloud cooled nothing.
+CLEAR_LEVEL = "// source:999\n"
+CLEAR_LEVEL_REPAIR = ("#if !GPUWM_WRF_EXACT\n"
+    "// repair, not WRF's: a level without cloud has fraction zero, its contents are those of the whole cell and are not divided\n"
+    "// below, but the heat of melting and freezing is multiplied by the fraction: snow melting under the cloud cooled nothing\n"
+    "for(k=kte; k>=kts; k+=(-1)) { if((cldf[0+(k-(kts))*(1)]<=0.f)) cldf[0+(k-(kts))*(1)] = 1.f; }\n"
+    "#endif\n")
+
+
+def repair_clear_level_heat(text):
+    """Fraction one where there is no cloud, before the contents are divided by it; a moved anchor fails the generation."""
+    if text.count(CLEAR_LEVEL) != 1:
+        raise ValueError("the UDM in-cloud contents moved")
+    return text.replace(CLEAR_LEVEL, CLEAR_LEVEL_REPAIR+CLEAR_LEVEL)
+
+
+#: What leaves cloud water at and above 0 C, as the transcription leaves it (module_mp_udm.F:2266).
+WARM_CLOUD_LOSS = (
+    "source = ((((((praut[0+(k-(kts))*(1)]+pracw[0+(k-(kts))*(1)])+paacw[0+(k-(kts))*(1)])+paacw[0+(k-(kts))*(1)])"
+    "-phacw[0+(k-(kts))*(1)]))*dtcld);\n")
+#: THE BREAKAGE THIS PREVENTS: at and above 0 C the cloud water hail collects is shed as rain, and the sum that is held to
+#: the cloud water there takes that term with the wrong sign (the cold levels, and WSM7 at every level, add it).  With hail
+#: in a warm cloud, rain is given more water than the cloud has: 2.5 mm from 0.3 mm in one built column at 60 s.
+#: woof.core.kernels defines the macro outside strict numerics.
+WARM_CLOUD_LOSS_REPAIR = (
+    "#ifdef UDM_CLOSED_WATER\n"
+    "// repair, not WRF's: what hail collects leaves the cloud water, as at the cold levels\n"
+    + WARM_CLOUD_LOSS.replace("-phacw", "+phacw") + "#else\n" + WARM_CLOUD_LOSS + "#endif\n")
+
+
+def repair_warm_cloud_loss(text):
+    """Offer the sum with hail's collection added beside WRF's statement; a moved anchor fails the generation."""
+    if text.count(WARM_CLOUD_LOSS) != 1:
+        raise ValueError("the UDM warm cloud water statement moved")
+    return text.replace(WARM_CLOUD_LOSS, WARM_CLOUD_LOSS_REPAIR)
 
 
 def generate(source, directory, output, radar_source=None):
@@ -391,8 +469,8 @@ def generate(source, directory, output, radar_source=None):
             lines.append("return result;")
         lines.append("}")
     lines.append("};")
-    output.write_text(repair_reflectivity_rain_number(
-        re.sub(r"\btc_(exp|log|log10|pow)\b", r"udm_\1", "\n".join(lines))+"\n"))
+    output.write_text(repair_warm_cloud_loss(repair_dry_density(repair_clear_level_heat(repair_ice_rate_sign(repair_reflectivity_rain_number(
+        re.sub(r"\btc_(exp|log|log10|pow)\b", r"udm_\1", "\n".join(lines))+"\n"))))))
     (directory/"udm-tables.bin").write_bytes(table_raw)
     (directory/"table-schema.json").write_text(json.dumps(table_schema,indent=2)+"\n")
 

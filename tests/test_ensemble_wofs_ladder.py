@@ -93,7 +93,7 @@ def test_gfs_stays_gfs_and_knobs_remain_selectable():
 
 def test_canonical_label_is_identical_in_request_and_wrfout_metadata(monkeypatch):
     monkeypatch.setattr("woof.fetch.cds_credentials_present", lambda: False)
-    result = ladder("era5", members=4)
+    result = ladder("era5", members=4, stochastic=False)
     request = EnsembleRequest.from_mapping(result.ensemble_table())
     restored = EnsembleRequest.from_mapping(request.receipt())
     for member, row in zip(result.members, restored.provenance):
@@ -180,3 +180,39 @@ def test_provenance_rejects_a_receipt_label_that_does_not_match_the_member(monke
 def test_invalid_ladder_controls_name_the_bad_input(options):
     with pytest.raises(LadderRefusal):
         WofsOptions(**options)
+
+
+def _created_domain(tmp_path, monkeypatch, *flags):
+    """The domain command ``woof ensemble --source ... --init ... --center ...`` writes its config with."""
+    from woof import domain_wizard
+    from woof.ensemble import wofs_recipe
+    from woof.cli import build_parser
+    seen = {}
+
+    def stop(args):
+        seen["args"] = args
+        return 3
+
+    monkeypatch.setattr(domain_wizard, "domain_main", stop)
+    args = build_parser().parse_args(["ensemble", "--source", "hrrr", "--init", "2026-12-15T12", "--center", "35,-97", "--members", "4",
+                                      "--outdir", str(tmp_path), *flags])
+    with pytest.raises(wofs_recipe.LadderRefusal, match="exit 3"):
+        wofs_recipe.prepare_launch(args)
+    return seen["args"]
+
+
+def test_the_one_command_ensemble_passes_card_memory_spacing_and_levels(tmp_path, monkeypatch):
+    """THE BREAKAGE THIS PREVENTS (20 Dec 2026 list): the sizing refusal said to pass --vram-gib, and the ensemble command
+    then dropped it; its grid was fixed at 3 km and 49 levels."""
+    plain = _created_domain(tmp_path, monkeypatch)
+    assert (plain.root_dx, plain.nz, plain.vram_gib) == (3.0, 49, None)
+    asked = _created_domain(tmp_path, monkeypatch, "--vram-gib", "32", "--spacing-km", "2", "--levels", "60")
+    assert (asked.root_dx, asked.nz, asked.vram_gib) == (2.0, 60, 32.0) and asked.out != plain.out
+
+
+def test_the_ladder_keeps_members_surface_fields_and_whole_histories_only_when_asked():
+    """THE BREAKAGE THIS PREVENTS (20 Dec 2026 list): the recipe kept every member's full files unasked."""
+    plan = ladder("hrrr", members=4)
+    table = plan.ensemble_table({})
+    assert table["keep_member_files"] is False and table["retain_member_diagnostics"] is True
+    assert plan.ensemble_table({"keep_member_files": True})["keep_member_files"] is True

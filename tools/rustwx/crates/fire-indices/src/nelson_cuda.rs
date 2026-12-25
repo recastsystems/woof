@@ -3,12 +3,50 @@
 use crate::{Cell, Result};
 use cudarc::{
     driver::{CudaContext, CudaFunction, CudaStream, LaunchConfig, PushKernelArg},
-    nvrtc::{CompileOptions, compile_ptx_with_opts},
+    nvrtc::{CompileOptions, Ptx, compile_ptx_with_opts, result, sys},
 };
 use rayon::prelude::*;
 use std::sync::Arc;
 pub struct Backend {
     device: Option<(Arc<CudaStream>, CudaFunction, u32)>,
+}
+/// The kernel built for this card. PTX is the driver's to finish, and a driver refuses PTX of a compiler library newer
+/// than itself (CUDA_ERROR_UNSUPPORTED_PTX_VERSION), which a pip install easily has. Falls back to PTX for a card the
+/// library does not know.
+fn compiled(ctx: &CudaContext, source: &str) -> std::result::Result<Ptx, String> {
+    if !cudarc::gpuwm_hip::requested()
+        && let Ok(image) = for_this_card(ctx, source)
+    {
+        return Ok(Ptx::from_binary(image));
+    }
+    compile_ptx_with_opts(
+        source,
+        CompileOptions {
+            fmad: Some(false),
+            ..Default::default()
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+fn for_this_card(ctx: &CudaContext, source: &str) -> std::result::Result<Vec<u8>, String> {
+    let (major, minor) = ctx.compute_capability().map_err(|e| e.to_string())?;
+    let text = std::ffi::CString::new(source).map_err(|e| e.to_string())?;
+    let program = result::create_program(&text, None).map_err(|e| e.to_string())?;
+    let options = [format!("-arch=sm_{major}{minor}"), "--fmad=false".into()];
+    // SAFETY: the program is live until it is destroyed below, and the buffer has the size NVRTC reports for it.
+    let image = unsafe {
+        result::compile_program(program, &options)
+            .and_then(|()| {
+                let mut size = 0;
+                sys::nvrtcGetCUBINSize(program, &mut size).result()?;
+                let mut image = vec![0u8; size];
+                sys::nvrtcGetCUBIN(program, image.as_mut_ptr().cast()).result()?;
+                Ok(image)
+            })
+            .map_err(|e| e.to_string())
+    };
+    let _ = unsafe { result::destroy_program(program) };
+    image
 }
 impl Backend {
     pub fn open(choice: &str) -> Result<Self> {
@@ -20,15 +58,9 @@ impl Backend {
         let opened = std::panic::catch_unwind(|| -> std::result::Result<_, String> {
             let ctx = CudaContext::new(0).map_err(|e| e.to_string())?;
             let stream = ctx.new_stream().map_err(|e| e.to_string())?;
-            let ptx = compile_ptx_with_opts(
-                include_str!("nelson.cu"),
-                CompileOptions {
-                    fmad: Some(false),
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| e.to_string())?;
-            let module = ctx.load_module(ptx).map_err(|e| e.to_string())?;
+            let module = ctx
+                .load_module(compiled(&ctx, include_str!("nelson.cu"))?)
+                .map_err(|e| e.to_string())?;
             let function = module
                 .load_function("nelson_hour")
                 .map_err(|e| e.to_string())?;

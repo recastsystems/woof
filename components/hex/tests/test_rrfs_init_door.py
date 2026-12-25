@@ -101,6 +101,39 @@ def test_case9_jobs_make_the_carrier_from_the_init(tmp_path):
     assert (case9["start_time"], case9["stop_time"]) == ("2023-07-08_13:00:00", "2023-07-08_14:00:00")
 
 
+def test_the_edges_weigh_their_condensate_and_give_graupel_its_volume(tmp_path, monkeypatch, capsys):
+    """The fork's case 9 balances on vapour alone and writes a graupel number with no volume, which TEMPO reads as its
+    densest class (800 kg/m3). Fast numerics asks the worker for both; strict numerics and NOAA's own recipe do not."""
+    from woof.hex import numerics
+    init = tmp_path / "init.nc"
+
+    def config(row=None, **kwargs):
+        return cs.case9_jobs(row or _row(), init=init, start_time="2023-07-08_12:00:00",
+                             intervals=[("2023-07-08_13:00:00", tmp_path / "m13")], nfglevels=34, out_dir=tmp_path,
+                             carrier=tmp_path / "c.nc", aerosols=tmp_path / "q", hydrometeors="no", **kwargs)[1]["config"]
+
+    monkeypatch.setattr(numerics, "is_strict", lambda: False)
+    assert config()["tempo_graupel"] is True and config()["condensate_load"] is True
+    assert "condensate_load" not in config(condensate_load=False)
+    (tmp_path / "init.nc.provenance.json").write_text('{"condensate_balance": {"enabled": false}}')
+    assert "condensate_load" not in config() and config()["tempo_graupel"] is True
+    noaa = dict(_row(), lbc=dict(_row()["lbc"], absent_numbers="zero"))
+    assert not {"tempo_graupel", "condensate_load"} & set(config(noaa, condensate_load=True))
+    monkeypatch.setattr(numerics, "is_strict", lambda: True)
+    assert not {"tempo_graupel", "condensate_load"} & set(config(condensate_load=True))
+
+    monkeypatch.setattr(numerics, "is_strict", lambda: False)
+    worker = tmp_path / "worker"
+    jobs = [{"stage": "artifact", "config": {}}, {"stage": "case9", "config": config(condensate_load=True)}]
+    for answer, kept in (('{"lbc_series":true}', set()),
+                         ('{"lbc_condensate_load":true,"lbc_tempo_graupel":true}', {"tempo_graupel", "condensate_load"})):
+        worker.write_text(f"#!/bin/sh\necho '{answer}'\n")
+        worker.chmod(0o755)
+        taken = cs.switches_worker_takes(worker, jobs)[1]["config"]
+        assert {"tempo_graupel", "condensate_load"} & set(taken) == kept
+        assert ("does not take condensate_load" in capsys.readouterr().err) is not bool(kept)
+
+
 def test_source_first_aerosols_are_enabled_on_every_producer():
     for row in cs.load_producers()["producers"].values():
         if row["aerosols"]["rule"] == "source-first":

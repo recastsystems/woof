@@ -21,6 +21,15 @@ card and graded on another.  The capture is therefore kept PER CARD
 (``PIN_FILES`` below).  The BUILDERS are unchanged and must stay
 Task-3-free, which is what keeps a future re-derivation possible.
 
+The captures were made under a closed model top, the default until 3.0.20 opened
+it as WRF does, so a builder states ``top_lid=True`` unless told otherwise.  Without it
+the RTX 4090 and RTX 5070 Ti readings both move by the lid's own size (dry_flat/u 0.296 m/s
+in the top layer after five steps); with it 3.0.19 and the 4090 file agree bit for bit.
+
+The same builders with nothing said about the top (``build(top={})``) are the second pin,
+``OPEN_TOP_PIN``: what a run gives when nobody names the top.  Until it was added no stored
+whole-step result covered that default.
+
 Each builder returns ``(state, cfg)`` ready for ``run_steps``.
 """
 
@@ -35,6 +44,10 @@ from woof.config import RunConfig
 #: Fields compared bitwise after the pinned number of steps, per case.
 PIN_FIELDS = ("u", "v", "w", "thp", "php", "mup")
 PIN_STEPS = 5
+
+#: The model top of the captures made before 3.0.20, and the pin of the default top.
+CLOSED_TOP = {"top_lid": True}
+OPEN_TOP_PIN = "open_top_step_regression"
 
 import _card_pins
 from _card_pins import (PIN_DIR, REFERENCE_CARD, device_compute_capability,  # noqa: F401
@@ -116,12 +129,12 @@ def _shear_u(s, cfg, u0=5.0):
     s.u[...] = cp.asarray(u, dtype=cp.float32)
 
 
-def build_dry_flat():
+def build_dry_flat(top=CLOSED_TOP):
     """Dry flat periodic acoustic case (Phase 1 core paths)."""
     from woof.core.grid import make_base_state, make_vertical_coord
     from woof.core.state import init_theta_perturbation
     cfg = RunConfig(nx=14, ny=12, nz=16, dx=500.0, dy=500.0, ztop=8000.0,
-                    dt=2.0, run_seconds=0.0)
+                    dt=2.0, run_seconds=0.0, **top)
     vc = make_vertical_coord(cfg.nz)
     th = lambda z: 300.0 * np.exp(1e-4 * np.asarray(z, float) / 9.81)
     b = make_base_state(vc, th, p_surf=cfg.p_surf, ztop=cfg.ztop)
@@ -130,13 +143,13 @@ def build_dry_flat():
     return s, cfg
 
 
-def build_moist():
+def build_moist(top=CLOSED_TOP):
     """Moist Kessler + PD transport + km_opt=4 + diff6 (Phase 2 paths)."""
     from woof.core.grid import make_base_state, make_vertical_coord
     from woof.core.moist import init_moist_balanced
     cfg = RunConfig(nx=14, ny=12, nz=16, dx=500.0, dy=500.0, ztop=8000.0,
                     dt=2.0, run_seconds=0.0, moist=True, mp_physics=1,
-                    diff_6th_opt=2, diff_6th_factor=0.12, km_opt=4)
+                    diff_6th_opt=2, diff_6th_factor=0.12, km_opt=4, **top)
     vc = make_vertical_coord(cfg.nz)
     th = lambda z: 300.0 * np.exp(1e-4 * np.asarray(z, float) / 9.81)
     b = make_base_state(vc, th, p_surf=cfg.p_surf, ztop=cfg.ztop)
@@ -146,14 +159,14 @@ def build_moist():
     return s, cfg
 
 
-def build_terrain():
+def build_terrain(top=CLOSED_TOP):
     """Bell-hill terrain + hybrid coordinate (Phase 2 Task 4 paths)."""
     from woof.core.grid import make_base_state, make_vertical_coord
     from woof.core.state import init_theta_perturbation
     from woof.core.terrain import bell_hill
     cfg = RunConfig(nx=16, ny=10, nz=16, dx=1000.0, dy=1000.0, ztop=10000.0,
                     dt=2.0, run_seconds=0.0, terrain_opt=1, hybrid_opt=2,
-                    hill_height=300.0, hill_halfwidth=3000.0)
+                    hill_height=300.0, hill_halfwidth=3000.0, **top)
     vc = make_vertical_coord(cfg.nz, hybrid_opt=cfg.hybrid_opt, etac=cfg.etac)
     th = lambda z: 300.0 * np.exp(1e-4 * np.asarray(z, float) / 9.81)
     tz = bell_hill(cfg)
@@ -166,14 +179,14 @@ def build_terrain():
     return s, cfg
 
 
-def build_open():
+def build_open(top=CLOSED_TOP):
     """Open lateral boundaries + emdiv + w_damping + smag/diff6 (Task 9-11
     paths); dry."""
     from woof.core.grid import make_base_state, make_vertical_coord
     from woof.core.state import init_theta_perturbation
     cfg = RunConfig(nx=16, ny=14, nz=16, dx=500.0, dy=500.0, ztop=8000.0,
                     dt=2.0, run_seconds=0.0, open_x=True, open_y=True,
-                    emdiv=0.01, w_damping=1, diff_6th_opt=2, km_opt=4)
+                    emdiv=0.01, w_damping=1, diff_6th_opt=2, km_opt=4, **top)
     vc = make_vertical_coord(cfg.nz)
     th = lambda z: 300.0 * np.exp(1e-4 * np.asarray(z, float) / 9.81)
     b = make_base_state(vc, th, p_surf=cfg.p_surf, ztop=cfg.ztop)

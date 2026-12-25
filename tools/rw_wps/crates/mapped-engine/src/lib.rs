@@ -18,6 +18,7 @@
 
 pub mod array;
 pub mod assemble;
+pub mod bank;
 pub mod codec;
 pub mod compose;
 pub mod derive;
@@ -68,11 +69,16 @@ pub const FRAMESET_SCHEMA: &str = "gpuwm-mapped-frameset-v1";
 /// "window field pressure_vertical_velocity is outside the atmospheric
 /// regular-join inventory".
 ///
-/// `bound-clocks=window-start` is the composition clock
-/// `source_cycle_window_start_broadcast` (join.rs): a composition that
-/// declares it would be refused by an engine built before it as an
-/// unknown clock.
-pub const ABI_CONTRACT: &str = "gpuwm-mapped-engine-abi frameset=gpuwm-mapped-frameset-v1 height-interfaces=1 window-fields=omega bound-clocks=window-start grib2-drt=0,2,3,4,40,41,42,50,51,61,200,40000,40010";
+/// `companion` in it: a companion on the primary's grid is read over the
+/// window too, and the memory price the Python side gives one valid time
+/// (`mapped_direct.companion_time_bytes`) counts on it; an engine built
+/// before it holds the whole-US columns, 11.3 GB where 3 GB was priced.
+///
+/// `bound-clocks=window-start,earlier-analysis` are the composition clocks
+/// `source_cycle_window_start_broadcast` and `earlier_analysis_broadcast`
+/// (join.rs): a composition that declares one would be refused by an
+/// engine built before it as an unknown clock.
+pub const ABI_CONTRACT: &str = "gpuwm-mapped-engine-abi frameset=gpuwm-mapped-frameset-v1 height-interfaces=1 window-fields=omega,companion bound-clocks=window-start,earlier-analysis grib2-drt=0,2,3,4,40,41,42,50,51,61,200,40000,40010";
 pub const REFUSAL_SCHEMA: &str = "gpuwm-mapped-refusal-v1";
 pub const PROGRESS_SCHEMA: &str = "gpuwm-mapped-engine-progress-v1";
 pub const INSPECTION_SCHEMA: &str = "gpuwm-mapped-source-inspection-v1";

@@ -3760,6 +3760,14 @@ class Context:
             # the mesh part: a kernel set pinned to this mesh's derived topology tables
             self.kset_assets = _rows.ensure_kset(self.table, self.row_name, self.row, self.plan, self.root)
             self.assets.update(self.kset_assets)
+            # derivative images repaired since the set was published (woof.hex.ad.kset_repair)
+            from .ad import kset_repair as _repair
+            try:
+                mended = _repair.ensure(Path(self.assets["cubins"]), _rows.rows_cache()) if self.assets.get("cubins") else {}
+            except _repair.KsetRepairError as error:
+                raise AdDoorError(f"row {self.row_name}: {error}") from error
+            self.assets.update(mended)
+            self.kset_assets = {**self.kset_assets, **mended}
             tempo_image_for_plan(self, args)   # a plan that runs the PBL radii path: the F08 image, or what to pass
             self.rank_prefix, self.rank_maps, self.rank_plan_check = None, None, None
             if self.split:   # the rank plans and their maps back to the global mesh, before any card work
@@ -4408,11 +4416,120 @@ def refuse_backend(args: argparse.Namespace, door: str) -> None:
         raise AdDoorError(f"{door}: {line}")
 
 
+#: The window a plain command runs on a card smaller than the default row's need: GFS v17 at 120 km, from the start
+#: of docs/gfs-v17-sensitivity.md (the global door's row from GFS: its plan and start; the window runs its own steps).
+SMALL_CARD_WINDOW = {"mesh": "x1.40962", "cells": 40962, "dt_s": 720.0, "global_row": "global-120km",
+                     "cycle": "2024-05-21T00", "steps": 2}
+#: Set by the first process to the start it chose, so the window's own restart (strict numerics) runs the same.
+SMALL_CARD_ENV = "WOOF_HEX_AD_SMALL_CARD_START"
+#: What makes a command not plain: it names its own row, mesh, plan, start, case, cards or route.
+_OWN_CHOICE = ("row", "mesh", "grid", "plan", "init", "case", "cards", "rank_plans", "gradient_plan", "dycore_only")
+
+
+def small_card_window(args: argparse.Namespace, door: str) -> bool:
+    """A plain command (no row, mesh, plan, start, case or cards named, the hrrrv5 plan route) on a card whose whole
+    memory is less than the default row's need, or in an install without the library files the default example
+    replays (any Python but 3.14), runs the GFS v17 window at 120 km instead; ``args`` are set for it and its start is
+    made once with the global door (kept in the hex cache). True when it switched.
+    THE BREAKAGE THIS PREVENTS (0.7.13): every plain command asked for the 120 km hrrrv5 example's 73,156 MiB, so
+    every card of 48 GB or less was refused, while the GFS v17 window runs on a 32 GB card when named."""
+    start = os.environ.get(SMALL_CARD_ENV)
+    if not start:
+        if any(getattr(args, key, None) not in (None, False, "") for key in _OWN_CHOICE):
+            return False
+        if (getattr(args, "suite", "hrrrv5") != "hrrrv5" or getattr(args, "ad_backend", "plan") != "plan"
+                or getattr(args, "reverse", None) not in (None, "window")):
+            return False
+        try:
+            whole = _first_card_total(args)
+        except AttributeError:   # a caller's namespace without the card words: no card is read
+            return False
+        table = load_table()
+        name, row = _row(table, None, door)
+        need = int(row.get("need_free_mib") or 0)
+        w = SMALL_CARD_WINDOW
+        if whole is not None and whole < need:
+            why = (f"card {cards_of(args)[0]} has {whole:,} MiB in all and the default example (row {name}) needs "
+                   f"{need:,} MiB")
+        elif (other := example_libraries_not_here(table, row)) is not None:
+            why = (f"the default example (row {name}) replays the CUDA library files of the Python 3.14 install of the "
+                   f"ad extra byte for byte, and {other} here")
+        else:
+            return False
+        print(f"woof hex {door}: {why}, so this command runs the GFS v17 window at 120 km instead (mesh "
+              f"{w['mesh']}, GFS {w['cycle']}Z; docs/gfs-v17-sensitivity.md). --row NAME runs a named row", flush=True)
+        start = str(small_card_start(door))
+        os.environ[SMALL_CARD_ENV] = start
+    w = SMALL_CARD_WINDOW
+    args.suite, args.mesh, args.init = "gfs_v17", w["mesh"], start
+    if not getattr(args, "steps", None):
+        args.steps = w["steps"]
+    # The steps were written for the example's own window; a gradient door takes the longest window run for its quantity
+    # on this mesh when they ask for more (the README's `--steps 3 --metric theta_m` is 36 minutes here, and theta_m's
+    # window was run over 24).
+    from .ad import gfs_v17_door as _gfs
+    metric = getattr(args, "metric", None) or "theta_m"
+    hours = int(args.steps) * w["dt_s"] / 3600.0
+    if door in _gfs.LONGEST_SHOWN and _gfs.window_run(door, hours, cells=w["cells"], metric=metric) is None:
+        row = _gfs.longest_run(door, cells=w["cells"], metric=metric)
+        most = int(row.hours * 3600.0 / w["dt_s"] + 1e-9) if row else 0
+        if 0 < most < int(args.steps):
+            if not os.environ.get(_gfs.REEXEC_ENV):
+                print(f"woof hex {door}: --steps {args.steps} is the example's window; the GFS v17 window for {metric} at "
+                      f"120 km was run over {most} steps of {w['dt_s']:g} s, so this runs {most}", flush=True)
+            args.steps = most
+    return True
+
+
+def example_libraries_not_here(table: dict, row: dict) -> str | None:
+    """Which of the library files the row's example plan replays this install lacks or holds in another build (a
+    Python other than 3.14, or another extra), in words; None when every one is here.  THE BREAKAGE THIS PREVENTS
+    (0.7.13): the package installs on any Python and its documented example refused every Python but 3.14."""
+    try:
+        refuse_plan_libraries_missing(table, "", row, install_site_packages())   # the plan route's own check
+    except AdDoorError as error:
+        said = str(error)
+        state = "is not in this install" if "is not in this install" in said else "is another build here"
+        lib = next((lib for lib in plan_libraries(table, row) if f" {lib['path']} " in said), None)
+        return f"{lib['path']} ({lib.get('from', 'a CUDA library')}) {state}" if lib else f"one of them {state}"
+    return None
+
+
+def small_card_start_dir() -> Path:
+    w = SMALL_CARD_WINDOW
+    base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return base / "woof hex" / "ad" / f"gfs_v17-start-{w['mesh']}-{w['cycle'].replace('-', '').replace('T', '')}"
+
+
+def small_card_start(door: str) -> Path:
+    """The 120 km gfs_v17 start of the small-card window: the guide's global run folder, made once, without its
+    forecast.  The window reads the folder's plan and init.nc and steps the forecast itself, so the hour of forecast
+    the guide runs is not made.  THE BREAKAGE THIS PREVENTS (first real run, 21 Dec 2026): that hour's forecast asked
+    for a card of its own before the window's, and waited 35 minutes for one on a shared machine."""
+    import shlex
+    folder, w = small_card_start_dir(), SMALL_CARD_WINDOW
+    done = folder / "start-made.json"
+    if done.is_file() and (folder / "init" / "init.nc").is_file():
+        return folder
+    argv = [sys.executable, "-m", "woof.hex.cli", "global", "--row", w["global_row"], "--cycle", w["cycle"],
+            "--hours", "1", "--work-dir", str(folder), "--physics-suite", "gfs_v17",
+            "--skip", "forecast", "--skip", "products", "--skip", "score", "--skip", "export"]
+    print(f"woof hex {door}: making the start once: woof hex {shlex.join(argv[3:])}", flush=True)
+    rc = subprocess.run(argv).returncode
+    if rc != 0 or not (folder / "init" / "init.nc").is_file():
+        raise AdDoorError(f"the GFS v17 start of the small-card window was not made (woof hex global exited {rc}; its "
+                          f"folder is {folder}). Nothing ran on a card")
+    done.write_text(json.dumps({"argv": argv[1:], "row": w["global_row"], "cycle": w["cycle"]}) + "\n",
+                    encoding="utf-8")
+    return folder
+
+
 def gfs_v17_window(args: argparse.Namespace, door: str) -> int | None:
     """--suite gfs_v17: the door runs the coupled gfs_v17 step's window (woof.hex.ad.gfs_v17_door), not the plan
     route; None for every other suite. THE BREAKAGE THIS PREVENTS: every derivative door refused gfs_v17 while the
     engine's twins covered every piece of its step, and a row with backend gfs_v17_coupled was made that no door ran."""
     from .ad import gfs_v17_door as _gfs
+    small_card_window(args, door)   # a plain command on a card the default row does not fit
     if not _gfs.wants(args):
         if getattr(args, "proof", False):   # read by nothing on another route: refused, not ignored
             raise AdDoorError(f"{door}: --proof is a word of the gfs_v17 window's check (--suite gfs_v17); this "
@@ -8280,12 +8397,13 @@ def _common(parser: argparse.ArgumentParser, steps_help: str) -> None:
                           "in some columns the check is also judged on the columns that kept theirs (at most 5 per "
                           "cent of the region set aside, every set-aside column named in the receipt); a result "
                           "offered that way reads AGREES ON N OF M COLUMNS and names what it did not judge")
-    gfs.add_argument("--ad-preset", choices=("6h",), default=None,
+    gfs.add_argument("--ad-preset", choices=("damped", "6h"), default=None,
                      help="EXPERIMENTAL, off by default: the engine's named stabilisation preset for the window's "
-                          "twins. 6h: the long-window setting (held convective and boundary-layer mass flux and TEMPO "
-                          "precipitation, Noah-MP's frozen-soil phase change and the orographic drag held, every "
-                          "damping scale times 0.25, binary64 gradient accumulation); the derivative is of that held "
-                          "and damped model, not the exact one. Its measured scope: docs/gfs-v17-sensitivity.md")
+                          "twins. damped: held convective and boundary-layer mass flux and TEMPO precipitation, "
+                          "Noah-MP's frozen-soil phase change and the orographic drag held, every damping scale times "
+                          "0.25, binary64 gradient accumulation; the derivative is of that held and damped model, not "
+                          "the exact one. Run over 2 steps, not shown over hours; 6h is its older name. Its measured "
+                          "scope: docs/gfs-v17-sensitivity.md")
     gfs.add_argument("--chunk-cols", type=int, default=None,
                      help="columns the physics runs at a time (default: the most that fit the card's free memory, "
                           "by the door's measured cost)")
@@ -8302,7 +8420,7 @@ def _common(parser: argparse.ArgumentParser, steps_help: str) -> None:
     src = parser.add_argument_group("plan package (the recorded forecast the window replays)")
     src.add_argument("--plan", type=Path, default=None, help="a recorded plan package directory")
     src.add_argument("--init", type=Path, default=None,
-                     help="record a plan package from this init first (needs the recorder); not supported in WOOF 1.2.11: use --row's example plans")
+                     help="record a plan package from this init first (needs the recorder); not supported in WOOF 1.2.12: use --row's example plans")
     src.add_argument("--record-route", choices=RECORD_ROUTES, default=None,
                      help="with --init: the forecast's kernel forms the recording runs (derivative, the default: the "
                           "forms this release has derivative rows for; forecast: the forecast's own defaults, the "

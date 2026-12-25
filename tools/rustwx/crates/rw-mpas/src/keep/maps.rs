@@ -285,6 +285,15 @@ impl StoreMaps {
         })
     }
 
+    /// Maps made in memory, for the tests of what reads them.
+    #[cfg(test)]
+    pub(crate) fn of_views(mesh: MeshCoordinates, views: Vec<ViewMap>) -> StoreMaps {
+        StoreMaps {
+            dir: PathBuf::new(), mesh_path: mesh.source_path.clone(), mesh_sha256: String::new(),
+            plan_sha256: String::new(), n_cells: mesh.n_cells(), mesh, views,
+        }
+    }
+
     pub fn n_cells(&self) -> usize {
         self.n_cells
     }

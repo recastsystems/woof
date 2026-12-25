@@ -133,10 +133,7 @@ __device__ void wrf_get_env_condition(float s[][202], int k1, int k2, int& kmt, 
         wrf_set_grid(s);
     }
     znz = s[53][k2];
-    for (k=200; k>=1; k+=-1) {
-        if ((s[26][k] < znz)) {
-            break;
-        }
+    for (k=200; k>=1 && !(s[26][k] < znz); k+=-1) {
     }
     kmt = min(k, 199);
     nk = ((k2 - k1) + 1);
@@ -209,10 +206,7 @@ __device__ void wrf_set_flam_vert(float s[][202], float* ztopmax, int& k1, int& 
     int kl = 0;
     int _a = 0;
     for (imm=1; imm<=2; imm+=1) {
-        for (k=1; k<=(nkp - 1); k+=1) {
-            if ((zzcon[k] > ztopmax[imm])) {
-                break;
-            }
+        for (k=1; k<=(nkp - 1) && !(zzcon[k] > ztopmax[imm]); k+=1) {
         }
         k_lim[imm] = k;
     }
@@ -227,7 +221,8 @@ __device__ void wrf_set_flam_vert(float s[][202], float* ztopmax, int& k1, int& 
         xxx = __uint_as_float(0x00000000u);
         k_initial = 0;
         k_final = 0;
-        for (ko=(nkp - 10); ko>=2; ko+=-1) {
+        bool rising = true;
+        for (ko=(nkp - 10); ko>=2 && rising; ko+=-1) {
             if ((w_vmd[imm][ko] < w_thresold)) {
                 continue;
             }
@@ -236,7 +231,7 @@ __device__ void wrf_set_flam_vert(float s[][202], float* ztopmax, int& k1, int& 
             }
             if ((pl_fsub(w_vmd[imm][ko], __uint_as_float(0x3f800000u)) > w_vmd[imm][(ko - 1)])) {
                 k_initial = ko;
-                break;
+                rising = false;
             }
         }
         if (((k_final > 0) && (k_initial > 0))) {
@@ -354,7 +349,8 @@ __device__ void wrf_makeplume(float s[][202], int kmt, float& ztopmax, int ixx, 
     wrf_initial(s, kmt);
     izprint = 0;
     rmaxtime = float(int(s[93][0]));
-    while ((s[89][0] <= rmaxtime)) {
+    bool rising = true;
+    while (rising && (s[89][0] <= rmaxtime)) {
         s[62][0] = min(kmt, (kkmax + deltak));
         s[88][0] = pl_fmin(__uint_as_float(0x40a00000u), pl_fdiv(pl_fsub(s[25][2], s[25][1]), pl_fmul(s[60][0], wmax)));
         s[89][0] = pl_fadd(s[89][0], s[88][0]);
@@ -423,7 +419,7 @@ __device__ void wrf_makeplume(float s[][202], int kmt, float& ztopmax, int ixx, 
                 for (k=2; k<=int(s[62][0]); k+=1) {
                     (s+94)[imm][k] = s[0][k];
                 }
-                break;
+                rising = false;
             }
         }
     }
@@ -1256,22 +1252,27 @@ __device__ void wrf_htint(float s[][202], int nzz1, float* vctra, float* eleva, 
     int kk = 0;
     float wt = 0;
     l = 1;
-    for (k=1; k<=nzz2; k+=1) {
-        while (true) {
+    bool inside = true;
+    for (k=1; k<=nzz2 && inside; k+=1) {
+        bool seeking = true;
+        while (seeking) {
             if (((elevb[k] < eleva[1]) || ((elevb[k] >= eleva[l]) && (elevb[k] <= eleva[(l + 1)])))) {
                 wt = pl_fdiv(pl_fsub(elevb[k], eleva[l]), pl_fsub(eleva[(l + 1)], eleva[l]));
                 vctrb[k] = pl_fadd(vctra[l], pl_fmul(pl_fsub(vctra[(l + 1)], vctra[l]), wt));
-                break;
+                seeking = false;
+                continue;
             } else if ((elevb[k] > eleva[nzz1])) {
                 wt = pl_fdiv(pl_fsub(elevb[k], eleva[nzz1]), pl_fsub(eleva[(nzz1 - 1)], eleva[nzz1]));
                 vctrb[k] = pl_fadd(vctra[nzz1], pl_fmul(pl_fsub(vctra[(nzz1 - 1)], vctra[nzz1]), wt));
-                break;
+                seeking = false;
+                continue;
             }
             l = (l + 1);
             if ((l == nzz1)) {
                 for (kk=1; kk<=l; kk+=1) {
                 }
-                return;
+                seeking = false;
+                inside = false;
             }
         }
     }
@@ -1321,11 +1322,7 @@ __device__ void gsl_get_env_condition(float s[][202], int k1, int k2, int& kmt, 
     }
     znz = s[53][k2];
     ;
-    for (k=200; k>=1; k+=-1) {
-        if ((s[26][k] < znz)) {
-            ;
-            break;
-        }
+    for (k=200; k>=1 && !(s[26][k] < znz); k+=-1) {
     }
     if ((errflg != 0)) {
         ;
@@ -1407,10 +1404,7 @@ __device__ void gsl_set_flam_vert(float s[][202], float* ztopmax, int& k1, int& 
     int* k_lim = reinterpret_cast<int*>(s[126]);  // workspace row 126: was a 202-word local array
     for (int _z=0; _z<202; ++_z) k_lim[_z] = 0;
     for (imm=1; imm<=2; imm+=1) {
-        for (k=1; k<=(nkp - 1); k+=1) {
-            if ((zzcon[k] > ztopmax[imm])) {
-                break;
-            }
+        for (k=1; k<=(nkp - 1) && !(zzcon[k] > ztopmax[imm]); k+=1) {
         }
         k_lim[imm] = k;
     }
@@ -1522,7 +1516,8 @@ __device__ void gsl_makeplume(float s[][202], int kmt, float& ztopmax, int ixx, 
     gsl_initial(s, kmt, alpha);
     izprint = 0;
     rmaxtime = float(int(s[93][0]));
-    while ((s[89][0] <= rmaxtime)) {
+    bool rising = true;
+    while (rising && (s[89][0] <= rmaxtime)) {
         s[62][0] = min(kmt, (kkmax + deltak));
         s[88][0] = pl_fmax(__uint_as_float(0x3c23d70au), pl_fmin(__uint_as_float(0x40a00000u), pl_fdiv(pl_fsub(s[25][2], s[25][1]), pl_fmul(s[60][0], wmax))));
         dtknt = (dtknt + 1);
@@ -1591,7 +1586,7 @@ __device__ void gsl_makeplume(float s[][202], int kmt, float& ztopmax, int ixx, 
         kkmax = max(kk, kkmax);
         if ((int(s[91][0]) > 10)) {
             if ((pl_fabs(pl_fsub(s[107][int(s[91][0])], s[107][(int(s[91][0]) - 10)])) < delz_thresold)) {
-                break;
+                rising = false;
             }
         }
     }
@@ -2362,15 +2357,18 @@ __device__ void gsl_htint(float s[][202], int nzz1, float* vctra, float* eleva, 
     float wt = 0;
     l = 1;
     for (k=1; k<=nzz2; k+=1) {
-        while (true) {
+        bool seeking = true;
+        while (seeking) {
             if (((elevb[k] < eleva[1]) || ((elevb[k] >= eleva[l]) && (elevb[k] <= eleva[(l + 1)])))) {
                 wt = pl_fdiv(pl_fsub(elevb[k], eleva[l]), pl_fsub(eleva[(l + 1)], eleva[l]));
                 vctrb[k] = pl_fadd(vctra[l], pl_fmul(pl_fsub(vctra[(l + 1)], vctra[l]), wt));
-                break;
+                seeking = false;
+                continue;
             } else if ((elevb[k] > eleva[nzz1])) {
                 wt = pl_fdiv(pl_fsub(elevb[k], eleva[nzz1]), pl_fsub(eleva[(nzz1 - 1)], eleva[nzz1]));
                 vctrb[k] = pl_fadd(vctra[nzz1], pl_fmul(pl_fsub(vctra[(nzz1 - 1)], vctra[nzz1]), wt));
-                break;
+                seeking = false;
+                continue;
             }
             l = (l + 1);
             if ((l == nzz1)) {

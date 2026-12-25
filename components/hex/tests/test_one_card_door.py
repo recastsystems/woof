@@ -12,6 +12,8 @@ THE BREAKAGES THESE PREVENT (2026-11-25/26, 96 GB RTX PRO 6000 cards):
 * Rank processes kept every field a step handed to a halo round until a later round retired it (22.5 GB a rank at
   24 km on two cards): WOOF_HEX_HALO_FIELD_RELEASE is read, and its default releases after the fence.
 """
+import os
+
 import pytest
 
 from woof.hex import global_door
@@ -53,6 +55,23 @@ def test_the_one_card_is_found_among_the_cards_this_process_may_use(monkeypatch)
     assert global_door.one_card_visible("3") == "3"
 
 
+def test_the_forecast_door_takes_one_named_card(monkeypatch):
+    """THE BREAKAGE (22 Dec 2026): ``forecast --physics-suite hrrrv5 --devices 0`` stopped after admission with
+    "same-host MPAS physics needs at least two rank devices"."""
+    from woof.hex.forecast_door import bind_one_named_card
+    monkeypatch.setattr("woof.hex.card_queue.granted", lambda environ=None: [])
+    monkeypatch.delenv("WOOF_HEX_HOSTS", raising=False)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "4,6")
+    one = build_parser().parse_args(["forecast", "--devices", "1"])
+    bind_one_named_card(one)
+    assert one.samehost_devices is None and os.environ["CUDA_VISIBLE_DEVICES"] == "6"
+    two = build_parser().parse_args(["forecast", "--devices", "0,0"])
+    bind_one_named_card(two)
+    assert two.samehost_devices == "0,0" and os.environ["CUDA_VISIBLE_DEVICES"] == "6"
+    with pytest.raises(ValueError, match="may use 1 card"):
+        bind_one_named_card(build_parser().parse_args(["forecast", "--devices", "3"]))
+
+
 def test_the_memory_margin_reaches_the_forecast_door(tmp_path, monkeypatch):
     monkeypatch.setattr(global_door, "_visible_cards", lambda: [])
     forecast = global_door.plan(_args(tmp_path, "--devices", "0", "--memory-margin", "0.02"))["commands"]["forecast"]
@@ -74,7 +93,7 @@ def test_the_24km_globe_on_one_card_needs_the_override_and_the_refusal_says_so()
                              total=TOTAL, required=_priced(None), peak=peak, priced=_priced,
                              run_margin=ROUTE_RUN_MARGIN)
     assert "peaks at 94,049.0 MiB on one card" in words
-    assert "It needs 2 cards: woof hex global --devices 0,1 (the rank ledger asks" in words
+    assert "It needs 2 cards like this one: woof hex global --devices 0,1 (the rank ledger asks" in words
     assert "--memory-margin 0.028" in words and "Forecast has not started" in words
 
 

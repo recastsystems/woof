@@ -1,5 +1,2024 @@
 # Changelog
 
+## 0.8.0
+
+0.8.0 follows 0.7.13. 0.7.14 and 0.7.15 were not released, so this entry holds every change since 0.7.13. It needs gpuwm 3.1.0 or
+later (`gpuwm>=3.1.0,<4`): `pip install -U recast-woof` brings it with its programs and kernels, and beside an older one a forecast
+command stops and prints the line that updates it.
+
+### In short
+
+Each line has its measurements and its switches in the entries below.
+
+- Forecast values change in every suite. A plain forecast computes in binary32 on the fast path throughout, and the physics
+  carries the repairs listed below on by default. `--physics-mode exact` keeps MPAS-A's own answers and `--numerics strict` its
+  arithmetic.
+- Starts: the cloud, rain, snow and sea ice of the source from hour 0 and through the edges; valleys, ridges, towns, lakes and
+  coasts at their own temperature; soils that hold the source's water; over the US the mountain snow of the national analysis.
+- Heat and water add up: the ground's evaporation reaches the air whole, rain no longer shrinks as it falls, melting takes its
+  whole heat, and the cumulus schemes give the rain they take from the air.
+- Regions: weather comes in whole at the edge, a region uses the idle cards of the machine by itself, and `hrrrv5` regions take a
+  third to nearly half less time.
+- Ensembles: maps show the storms the members made, with chance, snow, gust, CAPE and hail maps; random physics has the strength of
+  NOAA's settings; one folder holds one order; lost members come back when the command is given again.
+- Moving regions: a move keeps the air near the ground, the rain totals, the sea and the ice as they are.
+- The default global run feels the whole mountains again, and past 24 hours it follows its source's sea temperature and ice.
+- A new install loads the prebuilt kernels again, with any release of CuPy and NVRTC. On 0.7.12 and 0.7.13 a first run compiles
+  every kernel since 19 December 2026.
+- Every forecast keeps a checkpoint, and a run that loses stability goes back to it and on with a shorter step.
+- A finished run leaves nothing running in the background; a forecast is scored only when asked.
+- A run no longer waits for ever when a kernel compile process dies, or is still at work as the run ends. 0.7.13 can, on Python
+  3.12.1 to 3.12.7 (Ubuntu 24.04 has 3.12.3) and 3.13.0.
+- Maps: 86 on a global view in place of 15, in full words and one unit system a view, with a map of the line between rain and
+  snow and snowfall totals.
+- New commands and options: `zoom --storms`, `moving follow`, `--host-memory on` for runs larger than the card, `export --grib2`,
+  `--smoke`, `sounding`, `noaa-mesh`, a 240 km globe, regions from the Alaska HRRR and the archived NAM.
+
+### Known limits
+
+- Moving water in parts costs time on storm days. A region of 86,380 cells at 3 km took 11 % longer over 3 hours (`hrrrv5`, 20 s
+  steps, more than 500 of 540 steps in parts); a calm day takes no parts. `WOOF_HEX_SCALAR_SUBSTEP=0` turns it off, and a storm
+  core may then again make a little ice from nothing. With it on, ice, snow, rain and graupel gain nothing, and cloud water still
+  gains a little: 0.05 % of it over the same three hours.
+- Four speed switches are off by default: `GPUWM_HEX_HAILCAST_ONE_STONE`, `GPUWM_HEX_FAST_B_OVERLAP`,
+  `WOOF_HEX_FAST_TR_OVERLAP` and `WOOF_HEX_HALO_HOT_STAGING`. They were tried on `hrrrv5` regions alone: 3 km, 86,380 cells,
+  one hour on two and on four cards, with the same forecast in all 618 fields, and 1.25 km on four cards. A globe, another suite
+  and several machines were not tried.
+- Some places come out worse than in 0.7.13, and the entries say where: `hrrrv5` over France, Spain and Arkansas on single
+  summer days, Chicago on one August night, ice coasts of Hudson Bay on one December day. Over Iowa on the afternoon of 21 May
+  2024 the air at 2 m is 0.9 C colder than the airports report 6 hours in, for 0.35 C with 0.7.13, as plants and wet ground give
+  more vapour. A winter night over Kansas and a December day in the West come out nearer to the airports in temperature.
+- `hrrrv5` makes too many of its storms strong, and edges that come every six hours bring false storms (docs/known-issues.md).
+- A forecast that goes unstable can hold the card without end inside its microphysics: no new step is printed and the card stays at
+  full load. End the run and start it again with a smaller `--dt`. gpuwm did so before 3.1.0, at 3 km with a step of 45 s taken on purpose; no hex run has
+  shown it (docs/known-issues.md).
+- No hex forecast has run yet from the prebuilt kernels for cards of compute capability 7.5, 8.0 and 8.6.
+- A first run with `--numerics strict` compiles its boundary-layer kernel on the machine, as it is not among the prebuilt ones:
+  MYNN-EDMF (`hrrrv5`) about 13 minutes and 40 GB of main memory, MYNN (`convection_permitting`) 7 to 14 minutes and 9 GB. A
+  default run needs neither.
+- `moving follow` with its defaults (290,562 cells) needs a card of more than 32 GB. On a 32 GB card it put the rest into the
+  computer's main memory, reached 90 GB of it and was ended by the system before its first hour. Take a smaller region there
+  (`--fine-radius-km`).
+- A region that follows a storm with WOOF-ArWen's physics (`--physics-suite arwen_mpas_column`) needs more card memory than the
+  command asks for. One of 102,914 cells at 3 km was let on with 11.1 GB free and stopped, out of card memory, before its first
+  map. On a whole 32 GB card such runs held 25 to 32 GB, and one of four segments stopped at a move. Give it a 32 GB card to
+  itself, or take a smaller region or another suite. If it stops, the same command goes on from the last saved state, every 12
+  hours unless `--seal-every-hours` says otherwise.
+- A restart on an analysis takes the analysis's ground. The analysis files of recast-woof-rda 1.2.11 and older hold no ground colder
+  than -33 C, so in such cold use the recast-woof-rda released beside this version.
+
+### Starts: the air, its cloud and rain, the edges
+
+The repairs of the start and its edges have names, on one page: docs/start-corrections.md. `WOOF_HEX_START_REPAIRS=none`,
+`--physics-mode exact` and `--numerics strict` leave them out.
+
+- Ridges are no longer too cold at the start, from sources on pressure levels (GFS, GEFS, IFS, AIFS, ERA5). Ground above the
+  source's own took the source's skin, soil and 2 m temperature by a fixed 6.5 K per km; it now takes the fall of the source's own
+  air, 6.5 K per km at most, so it starts warmer than before or the same, never colder. Western airports and slope stations 50 m
+  and more above the source's ground, 19 December 2026 12Z: -3.8 K (5.5 rms) to -2.5 K (4.1) with AIFS, 420 stations; -2.4 K (4.0)
+  to -1.5 K (3.1) with GFS, 413. On the hot afternoon of 26 July 2026 00Z they stay level: 2.4 to 2.3 K and 2.8 to 2.7 K rms.
+  Eastern hills, 22 December 2026 12Z, 17 stations: -5.2 to -1.2 K. After one hour of forecast little of it is left: 3.55 to 3.44
+  K rms over Oregon and northern California, 3.67 to 3.54 K over Colorado (19 December, AIFS). Ground below the source's keeps 6.5
+  K per km. `WOOF_HEX_RIDGE_TEMPERATURE=fixed` or strict numerics leaves it out.
+- Starts and edges from AIFS, ECMWF open data and ICON (four to seven levels in the lowest 3 km): the pressure at the ground is no
+  longer 0.3 to 0.7 hPa too low on high ground, the air between two levels no longer 7 % too moist, and the lowest layers begin
+  with the source's own 2 m temperature, dew point and 10 m wind. Starts from GFS, GEFS, ERA5, ICON-EU and HRRR keep these fields
+  bit for bit.
+- A start over hills begins at rest with its ground. The first vertical wind had the sign of the wind along the levels reversed: the
+  first map showed air sinking where the wind climbs a hill, by up to 1 m/s. The forecast puts it right within minutes. All sources.
+- A start has the water vapour of its source. Sources that give relative humidity were read through another saturation curve than
+  the one that made it: a GFS start held 0.15 kg/m2 more than GFS on the global mean and 11 % more at 100 hPa; now 0.004 and 0.02
+  %. An AIFS start has vapour above 50 hPa, where it had none. Heights that a source gives as geopotential are divided by that
+  centre's gravity (10 m at 10 hPa). A level that is part the source's and part GFS's holds the two sources' own vapour in those
+  parts (ICON-D2's 250 hPa held 23 to 33 % too much). Strict starts keep MPAS's own recipe. tests/test_start_vapour.py,
+  docs/init-sources.md.
+- A start carries the weight of its cloud and rain once. The surface pressure of HRRR and the other sources already holds it,
+  and it was added again: 47 Pa too much on average in a 3 km Iowa start from HRRR, and 166 Pa under heavy cloud; it is now
+  within 3 Pa. HRRR's level heights come from its own pressure, not from the published heights, which leave cloud out.
+- Boundary files carry the weight of their cloud and rain as the start does; the edge pressure was up to 215 Pa off in storms.
+- `hrrrv5` boundaries bring graupel with its volume. It came over the edge without one and was read as the densest class.
+- RUC's nine soil levels are read from a four-layer source with each layer at its middle: soil temperature 0.6 to 1.6 m down
+  is within 0.4 K where it was 1.6 to 2.8 K off, and 18 mm of soil water is no longer lost.
+- A region starts with the cloud and rain its source publishes, on every physics, and its edges bring them in for the whole
+  forecast. The edges carried water vapour alone from every source, and a start from the IFS, ICON or ERA5 had a clear sky. GFS,
+  HRRR, RRFS and RAP give cloud water, ice, rain, snow and graupel by level, ERA5 cloud water and ice; the IFS and ICON give
+  column totals, which go into the moistest layers under the source's own cloud cover. The bundled `rw_mpas_lbc` writes them into
+  every boundary time; `WOOF_HEX_SOURCE_CLOUD=off` brings back the clear edges, and edges made in exact mode are the same byte
+  for byte as with 0.7.13 (two regions, from GFS and from ECMWF's AIFS, 184,111,334 values). For this change alone, 3 km from the
+  IFS, 47.5N 123W, 18 December 2026 18Z, against the IFS: cloud cover error at hour 3 18.1 to 6.7 %, sunshine error over hours 0
+  to 3 59.8 to 30.2 W/m2, 6 h rain in the inflow rim 0.38 to 1.10 mm (IFS 2.05). 3 km from GFS, Great Lakes, 20 July 2026 18Z:
+  cover error at hour 3 13.7 to 12.1 %, 6 h rain in the inflow rim 0.18 to 0.31 mm (GFS 2.94). With the IFS's cloud in the start
+  alone, as the mean absolute error of 2 m temperature in 3 km `hrrrv5` forecasts: over Iowa on 28 July 2026, 15Z to 00Z, about 62
+  stations, 4.17 to 3.43 C (dew point 4.14 to 3.76 C); over eastern France on 7 July 2026, 09Z to 18Z, 38 stations, 1.64 to 1.74
+  C, with `--ruc-soil-step top-kept` in both runs, which is not the default; there on 18 December 2026, 03Z to 12Z, up to 38
+  stations, with the default soil step, 1.27 to 1.17 C (dew point 0.71 to 0.69 C). `WOOF_HEX_SOURCE_CLOUD=off`,
+  `--first-guess-hydrometeors no` and strict numerics leave them out. tests/test_column_cloud.py, docs/init-sources.md.
+- Cloud of a source that gives a column total and no levels, GFS among them, is laid at the height it has there: a cold layer
+  takes less of it than a warm one. The cloud of a GFS start stood 60 hPa too high, with twice the ice above 400 hPa.
+  tests/test_column_cloud.py, docs/init-sources.md.
+- Regions from ECMWF's 0.1 degree files start with ECMWF's cloud and rain, as the 0.25 degree ones do; they started clear. On
+  a 3 km region round 47.5N 123W from 20 December 2026 12Z the start holds column cloud in 27,414 of 27,711 cells, a mean
+  of 247.0 g/m2 against ECMWF's 252.1. tests/test_column_cloud.py.
+- A start from HRRR keeps its cloud at the edges. It had 6 % less cloud water and 13 % fewer droplets than HRRR.
+  tests/test_projected_intermediate_native.py.
+- The thin high cloud of a start from GFS, or from HRRR over Alaska, stays. These sources give cloud ice by mass alone and every
+  crystal was taken as 0.1 mm wide, which the rain schemes make snow of: over the sea ice near Nome (3 km, 20 December 2026) 0.5
+  g/m2 were left after an hour, where HRRR has 8.2; now 4.9. A crystal is now as wide as HRRR's own are at that temperature, 0.028
+  to 0.060 mm.
+- Storms from HRRR no longer jump up in the first seconds. HRRR gives graupel by mass alone, and the first step made all of it 5
+  mm across: the area over 35 dBZ within 150 km of 41.5 N 94.5 W on 21 May 2024 12Z went from 16 to 30 % in 20 s. The start now
+  gives it the number and volume TEMPO itself takes for that mass, as the edge files do, and the area goes from 25 to 23 %, where
+  HRRR's own echo has 17. The first map shows somewhat more strong echo than HRRR's; after ten minutes both forecasts are equal,
+  and so is the rain of the first hour (`hrrrv5` and the TEMPO suites, 3 km).
+- A region or zoom globe started from a REFS member has clouds and rain at hour 0. The member files carry none, and the
+  deterministic RRFS that has them was used only with `--start-condensate companion`; it is the default now. One valid time
+  is priced at 27.0 GB of host memory in place of 11: on a machine without it the member is built dry, as before, and one
+  `START` line gives the reason. `--start-condensate source` keeps the dry start. The same on the Alaska, Hawaii and
+  Puerto Rico maps. tests/test_refs_member_start.py, docs/refs-members.md.
+- A start from a REFS member has the cloud, rain and snow of the RRFS of the same map again.
+- A start from HRRR has the 2 m dew point HRRR publishes. HRRR's relative humidity at 2 m is not that of its vapour, dew point
+  and temperature, and the start made its 2 m vapour from it, so hour 0 on the map, the meteogram and in the scores was up to
+  1.2 C off in the mean (0.9 C too dry on a winter night, 1.0 to 1.2 C too moist on warm days). The start now forms the
+  relative humidity from the published vapour. Strict numerics keeps the published record. tests/test_hrrr_intermediate.py.
+- Hour 0 holds the start's own 2 m temperature, moved to the model's ground at 6.5 C per km. It was the value of the first
+  physics call. Mean absolute error of hour 0 against stations: northern New York from HRRR, 3 February 2026 00Z, 3.33 to
+  1.75 C; northern Borneo from GFS, 19 December 2026 12Z, 1.98 to 1.35 C; Colorado from GFS, the same hour, 3.93 to 3.80
+  C; Arkansas from the IFS, 12 August 2026 12Z, 0.86 to 0.94 C. Hour 1 and every later hour are as before. Over calm snow
+  the step from hour 0 to hour 1 is larger than it was. A start without the record, or changed after it was made, keeps
+  the first call's value, and the file and the log say why. Exact mode writes native's hour 0.
+  tests/test_hour0_two_metre.py, docs/declared-divergences.md.
+- Hour 0 of a region cut out of a larger start (`woof hex country`, `cull`) has the start's own 2 m temperature, as globes
+  and `regional` have. The record of it stayed with the larger start, so the region's hour 0 took the first physics call's
+  and its log said the start was made before the record existed. 12 km region off the Carolinas, 20 Dec 2026 00Z: 0.5 C too
+  cold on average over land, 4.5 C at worst. A blended start of `country` and `regional` has the blend's own. Later hours
+  are unchanged. tests/test_hour0_two_metre.py.
+- A region on aerosol-aware Thompson or TEMPO takes its start's aerosol in through the edges. The boundary files carry
+  none, so air that came in carried none and its cloud rained at once: north-south bands of 20 to 40 dBZ were drawn in
+  from the southern edge over the Gulf on a Louisiana region on the default suite (HRRR, 28 Dec 2024 18Z), where radar
+  had none. At hour 4 the area above 20 dBZ there halves (7,487 to 3,780 km2), and the storms inland change by under 2
+  %. Exact mode is unchanged. tests/test_edge_aerosol_held.py.
+- A start blended from HRRR or REFS inside GEFS keeps the inside's snow, graupel, ice and drop numbers. They were left out
+  because a GEFS start has none: the squall line over Oklahoma and Arkansas of 23 December 2026 06 UTC started with 1.7 of
+  its 11.9 mm of cloud and rain, and with 28 instead of 62 thousand km2 of echo over 20 dBZ. Blends with GFS outside were
+  whole; with IFS outside they lacked snow, graupel and drop numbers. docs/init-sources.md,
+  tests/test_blend_cloud_only_inside.py.
+- A blended start no longer sends a pressure wave out of its seam. The two winds, mixed over the taper, blew air together
+  where neither source does: 1.3 hPa in the seam after 10 minutes and 1.0 hPa in the fine area after 15, gone within the
+  hour. This holds for every blend (`hrrr-gfs`, `rrfs-gfs`, ...); the wind of the fine area and the taper changes by
+  about 0.6 m/s in the mean and 2.3 at most (HRRR in GEFS, 23 December 2026), the outside not at all. docs/init-sources.md,
+  tests/test_blend_seam_wind.py.
+- A blended start whose two sources disagree on ice over a lake or a coast runs. The blend averaged the ice fraction but
+  kept the water flag of the source that weighed more, and the forecast refused the start ("sea-ice column(s) carry xland
+  2 instead of native's 1"). Such a cell now takes its whole ground (ice, skin, soil column, snow, vegetation and soil
+  type) from the source that weighs more there. 12 km region round 42.5 N 88 W, `--source hrrr-gfs`, 20 Dec 2026 18Z:
+  HRRR had ice on Lake Winnebago and GFS had none. The start's receipt counts these cells (`ice_from_one_half`). Ice in
+  both sources keeps the thickness that one of them knows (GFS): HRRR's "none" was averaged in as 0 m.
+  tests/test_blend_water_from_outside.py.
+- `regional` and `country` with a blend (`--source hrrr-gfs`, `hrrr-gefs`) and `--boundary-cycle` start the outside half from that
+  run too, as the globe doors do. They took only the edges from it and asked GFS or GEFS for a run at the start's own hour, so
+  HRRR at 21Z inside the 18Z GFS was planned and stopped with HTTP 404 once its mesh was built. Where the outside source has run
+  at the start's hour as well, its half of the start now also comes from the named cycle. An hour it does not run, with no
+  cycle named, is refused in the plan with the word to add. tests/test_regional_blend_source.py, tests/test_country_door.py.
+- A region from a blended start (`country` and `regional`, `--source hrrr-gfs` and the other blends) takes `--geog` on every
+  suite. The doors handed the folder on to the blend, which refuses a geography its start does not read, so with
+  `--geog` named the suites without a start program of their own (`rrfs_v2_dev`, `mesoscale_reference` and others)
+  stopped after the outside start was made. A `country` region on `rrfs_v2_dev` or `rrfs_v2_tempo_candidate` takes a blended start:
+  its inside half is made for the suite, with RUC's nine soil levels as the outside half has; it had four, and the two could
+  not be joined. tests/test_regional_blend_source.py.
+- A region whose start and edges come from different runs (an HRRR start with GFS edges, a GEFS or AIFS member at the edges)
+  takes the air of its two outermost rows from the edge files at the start too. Their density stayed the start's for the
+  whole forecast while temperature and wind followed the edges. In an HRRR member with GFS ensemble edges the weight of that
+  air was off by about 0.65 hPa along the rim, 1.6 at most. In a Florida forecast from HRRR with AIFS edges the pressure
+  stood 0.47 hPa too high in the row beside it and 0.18 hPa over the whole region after two hours; both are gone. A start
+  and edges from one run are bit for bit as before.
+- Starts and edges from ICON, ICON-EU, ICON-D2, HRDPS, IFS with GFS above it, WeatherNext 2 and REFS members have no step in
+  height any more where the second model's air begins.
+- A forecast whose suite has other soil levels than its start keeps the source's clouds, rain and snow. The plain start has
+  Noah's four levels and RUC (`rrfs_v2_dev`, `rrfs_v2_tempo_candidate`, `--physics config_lsm_scheme=sf_ruc`) steps nine, so
+  the forecast made the start again, without the options the start program had since learned: from 0.4.10 on it began with
+  no cloud water, rain, ice, snow or graupel at all, from 0.4.12 on with land's skin temperature on coastal water and the
+  reverse, and without the later steps of a start (lakes, snow depth, the source's own soil water). 60 km globe from GFS 20 Dec
+  2026 00Z: cloud water in 78,824 cells of the start and in none of the forecast's, skin temperature different in 12,102
+  cells, by 25 K at most. `global`, a `country` region and a start made by `init` or `init-source` without
+  `--physics-suite` reached it; `hrrrv5`, the zoom globe, `regional` and every suite on four levels did not. `woof hex init`
+  now makes the start again, with the files and choices of its record, and all its fields are those of a start made for the
+  suite directly, byte for byte. One line on the screen says that it is done. A start that cannot be made again whole (a file
+  gone or changed, the start changed after it was made, no network for the lake analysis the first start has, a blend of two
+  sources, whose record names one) stops the forecast with one line that names the command to make it directly.
+  tests/test_start_again.py, docs/physics-suites.md.
+- `global` and `country` name such a suite to the start they make, so nothing is made twice.
+- A `country` region on `rrfs_v2_dev` or `rrfs_v2_tempo_candidate` runs. It was prepared and then refused ("requires 9 RUC
+  soil levels; limited-area mesh row ... declares 4"): the door wrote four into the region's row whatever its start held.
+  tests/test_country_door.py.
+- Aerosol Thompson (the WOOF-ArWen route's, and the scheme chosen over another suite) fetches its monthly aerosol climatology,
+  as TEMPO does, and stops with the reason when it cannot. Where the file was not already on the machine it started from
+  a made-up height profile without saying so, so two machines could give two forecasts of one command.
+  tests/test_init_physics.py.
+- A region on the WOOF-ArWen route sets the ice, snow and graupel its boundary files lack to zero at the rim, as native WRF does.
+  A region started from REFS member 3 (7 December 2026 00Z, 3 km) showed a straight 35-40 dBZ strip along its west rim,
+  with 6.0 mm of rain by hour 2; now 1.6 mm. tests/test_lbc_zero_inflow.py, docs/refs-members.md.
+
+### Starts: sources and choice of region
+
+- `woof hex regional` with no `--source` starts a region anywhere. HRRR covers the contiguous United States and stays the
+  start there; a region that reaches past HRRR's grid starts from GFS, and one line says so. Every region outside HRRR
+  stopped before. A `--source hrrr` that does not cover the region names `--source gfs` in one sentence.
+  tests/test_region_source_choice.py, docs/init-sources.md.
+- A region from HRRR runs past HRRR's own last hour. HRRR ends at 18 hours for most cycles (48 hours at 00, 06, 12 and 18
+  UTC); a longer run stopped at the plan. Its edges now come from GFS, whose cycle the plan prints. The start stays HRRR,
+  and `--boundary-source hrrr` keeps HRRR's edges. A region from RRFS does the same past RRFS's last hour, and takes its
+  edges from GFS when asked with `--boundary-source gfs`. tests/test_region_source_choice.py, docs/init-sources.md.
+- `woof hex regional` starts from the 3 km Alaska HRRR (`--source hrrr-ak`, cycles since 11 July 2018) and from the archived 12
+  km NAM (`--source nam`, 16 September 2021 to 3 November 2026 06Z); both were unknown names. Prepared for real, start and edges,
+  at 3 km: a 150 km region round Anchorage from HRRR of 20 December 2026 12Z, and one in eastern Kansas from NAM of 15 April 2026
+  12Z. Both end at 50 hPa, so `hrrrv5` and the RRFS suites take the air above from GFS at the same hour (Alaska: cycles from 22
+  March 2021, 12 UTC on). An unknown source name is answered with the nearest names instead of the whole table.
+  tests/test_regional_sources_alaska_nam.py, docs/init-sources.md, docs/source-matrix.md.
+- `woof hex country` takes a blended start (`--source hrrr-gfs`, `rrfs-gfs`, `hrrr-ifs`): the region runs from the
+  outside source and the inside one is laid over its start, as `regional` does. It refused and named two steps to run by
+  hand. Both commands take the blends with a REFS member inside too: `--member 3` names it, and `--outside-member` names
+  the GEFS member of `refs-gefs`. tests/test_country_door.py, docs/init-sources.md.
+- `region --source hrrr` with `--boundary-source` of another model starts. It was refused after the whole download,
+  because its start asked HRRR's decoder for one hour and the decoder takes no fewer than two.
+  tests/test_refs_member_start.py.
+- A region from `hafs-a` or `hafs-b` starts again. The storm's name was not passed on, and each start stopped at its
+  download with "--source-parameters requires STORM=VALUE". tests/test_mapped_intermediate_grid.py.
+- Regions from `cfs` start again. The forecast hours are read from NOAA's bucket first, because NCEI no longer answers for
+  the 2025 and 2026 cycles tried.
+- `hrrrv5` and the RRFS suites refuse an ECMWF cycle before 12 May 2026 06Z by name, before the mesh and any download.
+  ECMWF's open data ended at 50 hPa then, about 20 km, below these suites' model top, and the start failed after the
+  whole download. For the IFS the refusal names `ifs-gfs-top`, which takes the air above from GFS.
+  tests/test_init_first_guess_check.py.
+- A start of `hrrrv5` or an RRFS suite from an AI model that ends at 50 hPa (`earth2-fcn3`, `earth2-sfno`, `earth2-aurora`), and
+  edges from a source that ends there (`--boundary-source ifs` with a cycle before 12 May 2026, 06 UTC), are refused at the plan
+  with a source that works. Both stopped in the start or edge program, after mesh, download and, for the AI models, their own run.
+- A packaged source that cannot be prepared gives its reason. When GFS could not be reached for the air above, woof's version
+  line stood there.
+- A start from the keyless ERA5 made again in the same folder no longer stops on "rw_zarr: output already exists".
+  tests/test_gfs_v17_row_era5.py.
+- A start from RRFS on `hrrrv5` over the Great Lakes starts. It stopped at cells of open water for which RRFS publishes a
+  soil temperature and no soil water. tests/test_soil_handover_open_water.py.
+- A source's other names pick the same physics as its own: `--source ecmwf` ran another set than `--source ifs`.
+- A forecast prints what its start was made with, and who chose it: the soils the water was read on, the snow's depth, the
+  source's cloud (lines that begin `START SETTING`). docs/init-sources.md.
+- A region whose edges leave HRRR's grid starts from HRRR inside it and GFS outside it, when its centre is on the grid and the
+  start is a GFS cycle hour; one line says so. A 300 km region at Miami or Seattle started from GFS alone, or was refused with
+  `--source hrrr`. tests/test_region_source_choice.py.
+- A region started from HRRR keeps each downloaded file once. Every hour was kept three times; a boundary hour's download (about
+  0.5 GB) now goes as soon as its intermediate file is written. tests/test_regional_source_prefetch.py, docs/hex-point-hrrr.md.
+- `woof hex regional` runs any length: `--hours 6.5` was refused, and so was a nowcast of 30 or 90 minutes.
+  tests/test_regional_door.py.
+- `woof hex regional` runs on Windows. Every regional forecast stopped there before its start was made, on a colon in the name
+  of an intermediate file. tests/test_met_names.py.
+- The plan of a region opens with one sentence that gives the spacing, radius, hours and physics that will run. Its first lines
+  were those of the template the run began from. tests/test_regional_door.py.
+
+### Water, lakes and sea ice
+
+- A named sea stays along the coast. A start with `--sfc-met` keeps that file's sea temperature in every water cell with a water
+  point of the file near it, and the `SST` a first-guess file holds beside its skin is read; it was ignored. A coastal cell that
+  takes the source's skin instead begins with part of the land's temperature: on a 3 km start over Florida from AIFS (20 August
+  2026 16Z), given the satellite's sea of the day before, 1,405 sea cells within 10 km of land stood 1.9 K too warm that way (2.2
+  K rms, 40 % off by more than 2 K) and are now 0.2 K rms off. All suites. Without a sea temperature in either file nothing
+  changes.
+- Water beside land no longer starts with the land's afternoon heat on `hrrrv5` and the RRFS suites. Their start program
+  averages the skin temperature over land and water alike, and the sea temperature it writes is held for the whole run.
+  Each such cell now takes the source's water alone, as the other suites do. In a 3 km zoom globe from HRRR and GFS, 10
+  December 2026 18Z, 342 open-water cells began above 306 K, the hottest at 321.6 K; now 1 does, at 306.9 K. On every
+  suite a water point of the source file that itself holds the land's heat (GFS has some beside islands) is left out.
+  tests/test_water_start.py.
+- A small lake of a region started from HRRR follows that rule on every suite. Only the RRFS suites did it: Red Rock Lake, Iowa,
+  on 21 May 2024 12Z began at 284.4 K on the default suite and at 290.3 K on `hrrrv5`.
+- Small lakes start with a lake's temperature and a lake's ice, from HRRR and RRFS by the same rule as in WOOF-ArWen. A lake under
+  1,000 km2 kept that model's own temperature for the whole run; open water now starts half way between that and the shallow soil
+  round it. Against 41 USGS lake gauges, at five hours from April to December 2026, the mean absolute error is 2.1 C for HRRR's
+  own lakes and 1.3 C now. The lake keeps HRRR's ice or open water; one that HRRR has below freezing without ice, under a skin or
+  air colder than 271.4 K, begins as NOAA's daily ice map at 1 km sees it, and without the map (one line says so) it is frozen
+  where its own skin is under 271.4 K. From ICON the rule for small lakes was skipped, so a reservoir could take the temperature
+  of a sea far away. The sea and larger lakes keep the source's. A first guess made by an older version lacks the lake's own skin
+  and gives a mean with the shore's. tests/test_water_start.py, docs/start-corrections.md.
+- Small lakes freeze by the calendar and not by the hour. Ice was decided by the ground beside the lake at the start's hour: a cold
+  night froze 5,035 of 7,233 lake cells of a 3 km winter region where HRRR has 957. A start now asks NOAA's daily snow and ice map
+  (0.4 MB), and without it the source's soil. AIFS publishes no ice, so the lakes it holds itself take the map's word too.
+- Frozen lakes have ice: the ice share of every lake cell that started frozen was 0, so its skin stayed at the first hour's
+  temperature for the whole run and its snow was dropped.
+- The Great Lakes start with the day's observed ice and water temperature (NOAA's GLSEA analysis), as woof's starts do;
+  they kept the driving model's. A 3 km start over Lake Erie from GFS of 10 February 2026 12Z: mean ice on its 4,020 lake
+  cells 0.70 before and 0.91 now. The analysis is fetched when a region or globe holds a cell of the lakes; if it cannot
+  be read the start says so and keeps the driving model's lakes. `WOOF_HEX_LAKE_ANALYSIS=off` and strict numerics leave
+  it out. tests/test_lake_analysis.py, docs/init-sources.md.
+- HRRR's sea ice, which it publishes as yes or no, takes how much of each cell is covered from the newest GFS analysis (1 MB;
+  `WOOF_HEX_SEA_ICE_SHARE=off` keeps closed ice).
+- Sea ice starts at the source's own thickness on the suites that run woof's prognostic sea ice; it started 1 m thick
+  everywhere. GFS, GEFS, CFS, both ICONs, and the ECMWF and AI-model rows that borrow GFS's ice carry it (22 December 2025
+  12Z over Hudson Bay: 0.26 m in the middle of the range). NOAA's suites and MPAS's sea ice keep their fixed 3 m, strict
+  numerics keeps 1 m. The run's line on its sea ice names the thickness it uses. tests/test_ice_thickness.py,
+  docs/init-door.md.
+- Ice from an HRRR start keeps the HRRR's own temperatures below its surface. The start program laid a line from the skin
+  to 271.4 K by the level's number, about 1.5 to 3 K too warm from 1 cm to 1 m on 1,825 cells of ice round Lake Ontario
+  (3 Feb 2026 00Z). Strict numerics keeps the line. tests/test_ice_column.py, docs/init-door.md.
+- Sea ice that covers a cell only in part keeps its own temperature, on the suites with the Noah land models (the
+  default suite among them). Each physics step took the mean surface temperature of ice and water as that of the ice, as
+  MPAS-A v8.4.2 does: with half the cell under ice of 250 K the next step started from 260.7 K. The ice's temperature is
+  now taken back out of the mean, with the water at its own. The surface layer already held its half, which was not
+  applied without the sea-ice step's; the two now run together, and the lines "RP3 on seaice: slot does not implement
+  it" at the start of a run are gone. The step leaves cells wholly under ice, open water and land as they were. Western
+  Hudson Bay from GFS, 10 December 2025 12Z, 12 h at 3 km on the default suite: on the 14,462 cells partly under ice the
+  skin is 0.12 to 0.21 K colder on average than with MPAS-A's own step, and the 2 m air 0.40 to 0.54 K colder (in one
+  cell of twenty by more than 1.2 to 1.8 K); cells wholly under ice, open water and land move by under 0.06 K on
+  average, through the air. At the three stations within reach (Chesterfield Inlet, Coral Harbour, Rankin Inlet), all on
+  the coast, the mean absolute error of 2 m temperature goes from 1.71 to 1.78 C, with both runs about 1.5 C too cold;
+  one case. `--physics-mode exact`, or `--physics-correct-skip RP3`, runs MPAS-A's own step.
+  tests/test_seaice_correct_mode_v842.py, docs/manual/mpas-physics-seam.md.
+- Ice that covers part of a cell keeps its own temperature in every RRFS suite too, `hrrrv5` among them: their sea ice,
+  Noah's and RUC's, stepped from the mean of ice and water, as `mesoscale_reference` did. And
+  `rrfs_convection_permitting` and `rrfs_mesoscale_reference` get the corrections their namesakes have on land: snow that
+  holds heat (RP12), city ground (RP10), and NOAA's limit on stable air in the MYNN surface layer (RP11, the first of the
+  two).
+  `--physics-mode exact` keeps the fork's own words, and `--physics-correct-skip` takes any of the four out.
+  tests/test_rrfs_shared_surface_corrections.py.
+- The open water of a cell that sea or lake ice covers in part gets the exchange of open water (correction SF2, MYNN's surface
+  layer). It got that of ice: at -15 C 5 % more heat, 7 % more vapour, and a seventh of the latent heat in the fields.
+  Exact mode keeps NOAA's. tests/test_part_ice_open_water.py.
+- New snow no longer sets the whole pack on land ice (SD1) and sea ice (SD2) to 200 kg/m3 with the Noah land surface: 0.1 mm of
+  snowfall made a pack of 330 kg/m3 1.65 times deeper in one step, and the pack held back 3.2 times more of the heat from
+  below. It keeps the density its mass gives, in every suite with Noah's ice and under WOOF-ArWen's Noah-MP.
+  tests/test_ice_snow_keeps_its_density.py.
+- A `gfs_v17` globe longer than 24 hours follows its source's forecast of sea temperature and sea ice, every six hours:
+  GFS's own, or GFS's then CFS's for a source without one. The door says which, and the receipt lists every record taken
+  (`gfs_sea_records`). In 0.7.13 such a run kept the start's sea to its last hour without saying so. `--sea start` keeps
+  that; strict numerics and runs of 24 hours or less keep it and say why. Five-day 60 km runs of 19 January and 8 February
+  2025 took 17 records each and formed and melted sea ice. docs/global-door.md, tests/test_gfs_v17_sea_records.py.
+- The slab ocean (`config_oml1d`) stores the heat its surface gives it. In a default run at an 18 s step it warmed by
+  0.28 C in two days of 50 W/m2, where 0.04 C is right. Snow falling on open water takes its melting heat from the coupled
+  ocean. tests/test_oml_heat_budget.py, tests/test_ocean_coupled_snow_on_open_water.py.
+- The mixed-layer and column oceans (options) keep the heat they are given. In 32 bits a step's change was smaller than the last
+  place of the temperature: two days of +25 W/m2 stored nothing, or a quarter too much, depending on the step. Snow falling into
+  open water now takes its melting heat from it, on both physics routes. tests/test_mixed_layer_books.py.
+
+### Snow
+
+- A start takes the snow depth of its source. Every land model got the source's snow water laid at 200 kg/m3, about
+  twice as dense as fresh snow. Mean depth of the cells with snow in one start each: HRRR, 10 December 2025 14Z, 300 km
+  round 41.5N 84.5W, 8.8 to 15.2 cm; GFS, the same day 12Z and region, 13.3 to 9.8 cm; IFS, 19 December 2026 12Z, 45N
+  85W, 3.6 to 3.9 cm; RRFS, the same day 06Z, 44.5N 87W, 0.8 to 0.6 cm; ERA5, 10 December 2025 12Z, 41.5N 84.5W, 6.3 to
+  8.0 cm. The AIFS rows, and IFS cycles before 20 November 2025 12Z, take GFS's snow; its water is now doubled there, as
+  in a start from GFS. Where a source gives water only, the snow stays at 200 kg/m3. Two forecasts from HRRR have
+  been scored, at 3 km, as the mean absolute error of 2 m temperature with the depth of before and with the new one.
+  Northern New York, 3 February 2026 00Z, 03Z to 12Z of that one night, about 60 stations, all on snow: 4.08 to 3.48 C
+  with `hrrrv5`, and 3.06 to 3.36 C with `convection_permitting`. The new depth makes the night colder over the snow, by
+  2.7 to 3.3 C with `hrrrv5` and by 1.1 to 1.3 C with `convection_permitting`, whose error rises at 03Z and 06Z (2.79 to
+  3.45 C) and falls at 09Z and 12Z (3.33 to 3.26 C). Ohio and Michigan, 10 December 2025 14Z, 3 h, 112 stations: 0.60 to
+  0.61 C with RUC and 0.74 to 0.75 C with Noah. `WOOF_HEX_SNOW_DEPTH=mpas` and strict numerics lay the
+  water at 200 kg/m3 as before. tests/test_snow_depth.py, docs/init-sources.md (a table by source).
+- A start over the US takes the snow on the ground from the national snow analysis (SNODAS, 06Z each day), carried to the hour of
+  the start with HRRR's hourly analyses. It kept its source's snow, which is far too light in the western mountains. A 3 km
+  Colorado start from HRRR of 22 December 2026 21Z on `hrrrv5`, at 223 stations that measured 518 mm of depth: 100 mm before and
+  322 now, with a mean absolute error of 426 and 219 mm. Within 200 km beyond the edge of the analysis the correction fades to
+  none; water, sea ice and all other land keep the source's snow. A start that cannot read the analysis keeps its source's snow
+  and says so. In one 12 h forecast from that start the 2 m temperature error at 34 to 38 stations with snow was 3.7 F at hour 12,
+  against 4.0 F with the old snow; at 26 to 30 stations on bare ground 4.6 and 4.8 F. One night; a start blended from two sources
+  has not been run on. `WOOF_HEX_SNOW_ANALYSIS=off`, `--noaa-settings` and strict numerics leave it out.
+  tests/test_snow_analysis.py, docs/init-sources.md.
+- A start on GFS's snow keeps GFS's snow water and depth on sea ice. It had twice the water, because WPS's doubling, which
+  brings the water on land nearer to observations, was also taken over the ice, where GFS's files give water and depth at
+  its ice model's own 330 kg/m3. On the 120 km globe of 21 May 2024 12Z the Arctic ice had 181 mm of snow water for GFS's
+  90.5, and 0.82 m of snow one hour into the forecast for GFS's 0.30. GFS v17 starts were right, and land is unchanged.
+  `WOOF_HEX_SNOW_DEPTH=mpas` and strict numerics keep WPS's doubling. tests/test_snow_depth.py, docs/init-sources.md.
+- Starts from `hafs-a` and `hafs-b`, from `gfs` with `--storm-merge` or `--source-parameters`, and from the AI models on
+  GFS's or GDAS's land had half of GFS's snow water. They now have it doubled, as plain GFS starts do. Read as far as
+  the first guess: HAFS-A over Tibet, 27 November 2025 12Z, 3.75 to 7.50 mm on average over snow; FourCastNet 3's row on
+  GDAS land, doubled at all 223,439 points with snow. `WOOF_HEX_GFS_SNOW_CONVENTION=raw` keeps the published water on
+  every start that takes GFS's or GEFS's snow; GFS v17 starts do not read it. tests/test_snow_depth.py.
+- A start from ECMWF fields, ERA5 included, places its snow by height where the source's four points round a cell
+  disagree. ECMWF's analyses hold a glacier in single grid points, and the average put their snow and cold ground on
+  every cell within 25 km, valleys included. Against the snow cover map of the US National Ice Center over the Alps,
+  50,100 land cells at 3 km, starts from the IFS: cells with snow where the map has none fall from 525 to 254 on 7 July
+  2026, from 1,528 to 1,464 on 15 April and from 601 to 600 on 15 January. Cells with snow where the map has it go from
+  122 to 116 in July and stay the same on the other two days. What remains: some false snow near small glaciers, and
+  ERA5 starts near large ice caps, where the rule helps little (Iceland, 7 July 2026: 2,816 to 2,801 cells of 11,838).
+  Land ice keeps its snow. `WOOF_HEX_SNOW_BY_HEIGHT=off` keeps the averaged snow. tests/test_snow_by_height.py,
+  tests/test_snow_placement.py, docs/init-sources.md.
+- A start from ERA5, or from ECMWF's open data before May 2026, gives a glacier's ice to the glacier only, in winter
+  too. Cells within 25 km of one began under metres of ice, and the placement by height above took the snow of the
+  nearest clear points only where the ground was warm. Cells off land ice under more than 3 m of snow, without and with
+  the rule for cold ground: Iceland from ERA5, 15 January 2026 00Z, 1,737 to 153; the Karakoram from the IFS, 15 March
+  2026 00Z, 7,488 to 1,196. On cold ground a cell keeps at least 20 mm of its snow and its own ground temperature. A
+  point of 0.3 to 1 m beside a glacier counts as one where it holds more than five times the snow of every clear point
+  round it that is as high, and in winter a cell as high as a mark keeps its ice only if no bare ground as high stands
+  next to the mark: from the IFS over the Karakoram, 15 March 2026 00Z, at 3 km, cells off land ice with more than 1 m
+  of snow water go from 651 to 490. tests/test_snow_by_height.py, docs/init-sources.md.
+- A start from ERA5 no longer covers high plateaus with thin snow that is not there. ECMWF's analysis takes the satellite
+  snow map below 1,500 m only; above it, ERA5's snow under 50 mm now stays only as far as NOAA's daily snow map (IMS) sees
+  snow. 120 km globe, 27 November 2026 00Z, Tibet above 3,000 m: 90 % of the land under 1 mm of snow water or more before,
+  66 % now; there the map sees 34 % covered, and the cover that land model Noah makes of ERA5's water falls from 49 % to
+  35 %. No forecast has been scored with it yet. The map is fetched (0.5 MB, from 2004 on); without it the start says so
+  and keeps ERA5's snow, as `WOOF_HEX_SNOW_MAP=off` and strict numerics do. tests/test_seen_snow.py, docs/init-sources.md.
+- `hrrrv5` and the RRFS suites melt thin snow as the operational HRRR does. Their RUC land model had the snow of WRF 4.6.1, which
+  holds the skin of the whole snow tile at freezing while any of it melts: 3 mm of snow under air of 1.4 C left the skin at 0.3 C
+  after an hour, beside bare ground at 1.2 C; with the HRRR's form it is at 1.0 C. Norway and Sweden from the IFS of 19 December
+  2026 12Z, 12 h at 3 km, 11 stations: mean absolute error of 2 m temperature 1.33 to 1.15 C, dew point 1.11 to 0.94 C. One night;
+  no other has been scored with this release's starts. `WOOF_HEX_RUC_SNOW=ruclsm` brings the former snow back, and strict
+  numerics keep it. tests/test_ruc_snow_forms.py, docs/physics-suites.md.
+- Rain and snowfall give a snow surface their heat once (LB1), and the surface of sea ice (LB2), in every default run with
+  Noah. MPAS-A counts it twice: 6 mm/h of snowfall 9 C warmer than the surface gave it 32 W/m2 too much.
+  `--physics-correct-skip=LB1,LB2` leaves both out; exact mode keeps MPAS-A's.
+  tests/test_snow_takes_precipitation_heat_once.py, docs/physics-suites.md, "Calm, cold ground".
+- Calm, cold ground: snow holds heat, and the air and the ground stay coupled (RP11, RP12), in every default run of the
+  suites with Noah. The first step no longer drops the surface of a snow cover to the balance of one step's fluxes, and
+  `convection_permitting` keeps z/L in stable air under the limit of NOAA's GFS (`sfc_diff.f`, Zheng et al. 2017).
+  Northern New York, 3 February 2026 00Z, 3 km, 60 stations: the 2 m temperature error at hour 1 goes from -3.70 to
+  -1.65 C and the night's mean absolute error from 3.29 to 2.98 C. `--physics-correct-skip=RP11,RP12` leaves both out;
+  exact mode keeps MPAS-A's. `WOOF_HEX_STABLE_SURFACE=gfs` gives the limit to `hrrrv5` and the `rrfs_v2` suites too,
+  where it is off by default: there it made New York's temperature worse (3.48 to 3.71 C).
+  tests/test_noah_ground_v842.py, tests/test_stable_surface.py, docs/physics-suites.md, "Calm, cold ground".
+- Rain on cold, patchy snow no longer makes hot spots on the 2 m map (the Noah land surface: `convection_permitting`,
+  `mesoscale_reference` and the other MPAS suites). Noah froze all the rain that fell on ground below freezing, however
+  much, and gave the heat of freezing to the ground. Now no more rain freezes than brings the ground to 0 C, and the rest
+  runs through the snow into the soil. One column under 10 mm of rain an hour, air at 0.5 C, 1 mm of snow on a twentieth
+  of the ground: 21.5 C at the ground in one step before, 0.0 C now. Exact mode keeps MPAS-A's own.
+  tests/test_noah_rain_on_snow.py.
+- A start from HRRR on a RUC suite (`hrrrv5`, the RRFS suites), region or country, takes HRRR's own green cover, canopy
+  water, snow water and snow depth of that hour, as the blend rows do. It kept the monthly table's green cover (72 %
+  over Iowa on 28 July 2026, where HRRR's live cover had 95 %) and a dry canopy. hrrrv5, 3 km, 12 h from HRRR at 12Z,
+  mean absolute error of the daytime station reports, table against HRRR's land: Ohio 22 April 2026 (100 stations) 2 m
+  temperature 1.33 / 1.30 C, dew point 2.02 / 1.93 C, wind 1.33 / 1.32 m/s; Iowa 28 July 2026 (74 stations) 1.28 / 1.24
+  C, 2.13 / 2.12 C, 1.11 / 1.10 m/s. `WOOF_HEX_HRRR_SURFACE=table` keeps the table and a dry canopy, and
+  `WOOF_HEX_SNOW_DEPTH=mpas` holds in this step too. tests/test_hrrr_surface_carry.py, docs/init-sources.md.
+
+### Soil, plants and towns
+
+- `hrrrv5` and the RRFS suites start from GFS and GEFS with the water moved to the soils RUC runs on, whose wilting points lie
+  above Noah's, as their starts from ECMWF fields do since 0.7.13. At 3 km over Iowa on 28 July 2026 12Z the top metre holds 199
+  mm, where 0.7.13 held 173. Measured there for this change alone, against about 62 stations, 15Z to 00Z on that one day, as the
+  mean absolute error of 3 km `hrrrv5` forecasts: 1.86 to 1.34 C in 2 m temperature and 5.11 to 4.12 C in dew point. What remains:
+  that forecast is still 4 C too dry in dew point, and no other region has been scored. `--soil-remap off` on `init` keeps the
+  water as published, as NOAA's code does. Noah, the WOOF-ArWen route and `gfs_v17` hold GFS's water as before. tests/test_ruc_soil.py,
+  docs/init-sources.md, docs/rrfs-init.md.
+- A start from four soil layers (GFS, GEFS, ECMWF) no longer dries 45 cm of soil where the soil is drier upward. NOAA's code
+  takes 25 to 5 % off the top five levels; against HRRR's own columns this left 20 to 4 % too little water from 1 to 30 cm, by
+  day and by night, and a fifth too much at the surface. The levels below the surface now keep the source's water, and the
+  surface holds HRRR's own share of the water 1 cm down: half in dry soil, all of it near field capacity.
+  Starts from HRRR and RRFS files, whose nine levels are read as they are, do not change. tests/test_ruc_soil.py, docs/rrfs-init.md.
+- `hrrrv5` and the RRFS suites start their soil water on all the soils of a cell. The land model mixes the soils in each cell
+  and the start looked at the most common one alone, so the ground began too wet or too dry where soils meet: the place between
+  wilting point and field capacity was off by 0.04 to 0.05 (rms) in Iowa, 0.06 to 0.07 in the Virginias and 0.11 to 0.14 in
+  Florida, with no lean to either side. It is now right at every cell. HRRR's own soil levels are taken as they are.
+  tests/test_ruc_soil.py.
+- Soil water from ICON is moved onto RUC's soils, as the IFS's is; it was copied. Soil water of a land model the table does
+  not know is copied with a printed warning.
+- ECMWF's soil water reaches Noah, and the WOOF-ArWen route's Noah-MP, as published, as real.exe and native MPAS-A have it.
+  Since 0.7.13 a start from the IFS, ERA5 or the AIFS on these land models moved it by the soil-moisture index remap,
+  which dries it: ECMWF's wilting point lies well above Noah's (0.151 against 0.066 for a loam). IFS starts on
+  `convection_permitting`, 3 km, 12 h, mean absolute error of 2 m temperature against stations with the water moved and
+  as published: Spain, 24 June 2026 06Z, 11 stations, 1.67 to 1.21 C (dew point 2.99 to 2.43 C); Arkansas, 12 August
+  2026 12Z, 58 stations, 1.43 to 1.43 C (dew point 1.89 to 1.84 C). Water into RUC is still moved, and `hrrrv5` is as
+  before. tests/test_source_soil_water.py, docs/init-sources.md.
+- A start from the IFS, ERA5 or AIFS on Noah gives no soil layer more water than Noah's soil has room for. ECMWF's soils
+  have larger pores, and its water is copied as published: over the eastern Alps, 20 December 2026 12Z at 3 km, 1,946 of
+  13,318 snow-free land cells began over saturation in the top 10 cm and shed the excess in the first hour. They begin at
+  saturation. tests/test_source_soil_water.py.
+- RUC's water on land closes. Of 5 mm of patchy snow that melted in the sun, 0.4 mm reached the soil, the runoff or the air
+  and the rest was lost; it all arrives now, so the ground under a melting patch ends wetter and the skin up to 2 C cooler
+  once the snow is gone. A pack under plants gave up 1.7 kg of water for each kg the air received, and the soil took a
+  night's dew up to 1.7 times. Bare soil wetter than field capacity gave up to 1.6 times the vapour the air receives, and
+  what drains from the soil at the bottom, some 10 mm an hour from wet sand, was in no output: it is in `udrunoff`.
+  `sfcevp` held the evaporation twice. The pinned RUC and WRF 4.6.1 have all six. Strict numerics and `--noaa-settings`
+  keep the pinned form; `WOOF_HEX_RUC_WATER=ruclsm` brings it back. tests/test_ruc_water.py.
+- Wet ground gives the vapour it should, in every suite with RUC's land (`hrrrv5` and the RRFS suites). RUC took 0.622 e/p for
+  saturated air at the skin, which is 2 % short at 15 C, 4 % at 30 C and 8 % at 40 C on high ground, so wet ground in the sun
+  gave 5 to 10 % too little vapour. WRF 4.6.1 and the HRRR have the same line. Two more statements of RUC's ground are put
+  right with it: heat that crosses from dry into wet soil, or back, is no longer made or lost on the way (8 to 23 W/m2 in a
+  column of sand; ground with frost in it is as before), and dew gives the skin all of its heat, as does frost on snow with
+  plants above it (the skin was 0.2 C too cold at 30 % green and 0.5 C at 80 %). `WOOF_HEX_RUC_GROUND_STEP=ruclsm`, strict
+  numerics and `--noaa-settings` keep the pinned code's. tests/test_ruc_ground_step.py, docs/physics-suites.md.
+- Deep soil no longer drifts by rounding under RUC's land (`hrrrv5` and the RRFS suites). At 1.6 m a time step changes the soil by
+  a millionth of a degree and a 32-bit kelvin holds steps of 3e-5 C, so the level moved by up to 0.1 C a day on its own, 0.2 to
+  0.6 C in ten days: nothing for a two-day forecast, much for runs of weeks and for soil handed from run to run. Each level now
+  takes its change and keeps what a kelvin drops with its freezing flag (`keepfr3d` in the files: 0 or 1, and that rest). Strict
+  numerics, `--noaa-settings` and `WOOF_HEX_RUC_GROUND_STEP=ruclsm` keep the pinned form. tests/test_ruc_ground_step.py.
+- Plants insulate the soil from RUC's skin, as in woof. RUC joins its skin to the soil 1 cm down with the bare soil's
+  conductivity under any plants, so on calm, clear nights the soil held the 2 m temperature up. The part of a cell that its plants
+  cover now has a conductance of 10 W/m2/K in series with the soil's, ECMWF's values for low vegetation: 85 % of grassland, crops
+  and forest, 50 % of shrubs and tundra, and none of towns, deserts and ice. Bare ground and snow keep RUC's path.
+  `WOOF_HEX_RUC_GROUND_COVER=0`, strict numerics and `--noaa-settings` leave it out. tests/test_ruc_ground_cover.py,
+  docs/physics-suites.md.
+- RUC's crops, grass and forest transpire by their leaf area. The pinned RUC lets a well-watered canopy transpire at 0.8 of
+  the potential rate only past a leaf area of 4, and below that at its land class's coefficient, 0.40 for crops and grass,
+  so summer maize and soybeans transpired as if they had just come up. The coefficient times the leaf area, between the
+  coefficient and 0.8, is the alternative RUC's authors left in its source. 3 km `hrrrv5`, 12 h, mean absolute error of 2 m
+  temperature and dew point, before and after:
+  - Georgia, 10 July 2025, 97 stations by day: 2.02 to 1.92 C, 2.18 to 1.96 C.
+  - Iowa, 28 July 2026, 43 stations: from HRRR 2.14 to 1.65 C, 2.86 to 2.02 C; from IFS 3.26 to 2.58 C, 3.33 to 2.60 C; from GFS
+    1.45 to 1.22 C, 3.80 to 2.88 C.
+  - Eastern France, 7 July 2026, from IFS, 21 stations, worse: 1.28 to 1.55 C, 1.73 to 1.85 C.
+  - Arkansas, 12 August 2026, from GFS, 29 stations, temperature worse: 1.25 to 1.56 C; dew point 2.07 to 2.06 C.
+  - Spain, 24 June 2026, from GFS, 7 stations, worse: 1.31 to 1.39 C, 2.10 to 2.34 C.
+  Strict numerics and `--noaa-settings` keep the pinned form; `WOOF_HEX_RUC_TRANSPIRATION=ruclsm`
+  brings it back. tests/test_ruc_transpiration.py.
+- A region or country started from HRRR on `hrrrv5` or an RRFS suite takes vegetation cover, canopy water and snow from
+  the HRRR cell each point lies in. HRRR is laid out on a sphere of 6,370 km, not the 6,371.229 km its files state, so
+  they came from 0.6 km away on average and 1.2 km at most, and 27 % of the land cells of a 3 km Iowa region had a
+  neighbour's vegetation cover. The atmosphere needs gpuwm 3.1.0 for the same fix. tests/test_hrrr_surface_carry.py.
+- Towns have their plants. The satellite's blank pixels over built-up ground counted as bare ground: 18 % of plant cover where the
+  known pixels say 47, and town afternoons 0.5 to 0.9 K too warm. Every static built here has it, and starts on the published 240,
+  120, 60 and 30 km globes are mended from the package. A 15 or 10 km globe's static from an older version is built again once.
+- Cities no longer stay too warm on clear nights. With the Noah land surface a city's ground conducts heat as its own soil
+  does, the city keeps the green cover of its map and gives off its own heat (RP10, on by default in correct mode, which
+  every plain run uses; exact mode keeps MPAS-A's, `--physics-correct-skip=RP10` leaves it out). At 10 city stations in
+  Dallas and Oklahoma City on the night of 8 December 2026 (3 km, 24 h, 139 reports) the mean 2 m temperature error went
+  from +3.11 to +0.37 C and the mean absolute error from 3.21 to 1.05 C; by day (100 reports) from 1.60 to 1.27 C. Where the
+  model already had a city too cold it comes out colder: at 8 stations of Chicago on the night of 6 August 2026 the mean
+  absolute error went from 0.85 to 1.04 C (84 reports). tests/test_noah_ground_v842.py, docs/physics-suites.md.
+- `rrfs_v2_dev` and `rrfs_v2_tempo_candidate` start from the land the start file carries: albedo, snow albedo, emissivity, green
+  range and leaf area. They had one albedo for the whole mesh and 5.1 of leaf area over Iowa in May where the start has 0.9. Over
+  the Antarctic ice the albedo is 0.82 instead of 0.64. tests/test_arwen_land_statics.py.
+- Surface humidity no longer goes below zero over cold snow and sea ice on MPAS-A's own physics with Noah or Noah-MP
+  land. Frost over nearly calm air carried the history's `q2` and `qsfc` negative, as in native MPAS-A (120 km globe,
+  hours 1 and 2: `q2` in up to 58 of 40,962 cells, `qsfc` in up to 423). Such a value becomes saturation over ice at
+  the skin, or the lowest level's vapour where that is less. Exact mode keeps the native values.
+  tests/test_mpas_q2_mynn_bound.py.
+- A forecast says in its first lines which soil map and which deep soil temperature its mesh was made from. A mesh made
+  here starts with ground about 2 C warmer over land than the same mesh with NCAR's file, and only the `hrrrv5` page said
+  so; the region page and the mesh chapter have both differences now. tests/test_hour0_two_metre.py,
+  docs/manual/04-meshes-and-static.md.
+- Every history of the WOOF-physics route holds the water that has left the land since the start, over the ground and at
+  the bottom of the soil (`sfcrunoff`, `udrunoff`), as the MPAS suites' does; `gfs_v17` writes them into `gfs-sfcf` too
+  (`ssrun_acc`, `watr_acc`). None of these runs had either, so rain could not be compared with evaporation, runoff and what
+  the ground kept. A coupled ocean under `gfs_v17` gets both; the water that drains from the soil was left out.
+- The water table of a `gfs_v17` start, the default global run's, is in balance with the soil above it. It stood at 2.5 m under
+  all land, and the soil between 1 and 2 m took up 0.053 of water in six hours without rain; now 0.011 (60 km globe, GFS of 8
+  December 2026 12Z). Evergreen forest keeps 2.5 m where the balance is deeper. The 2 m temperature at 2,283 stations in
+  daylight is as good as before (mean absolute error 1.38 K for 1.37), at 165 in South America a little worse (2.82 K for 2.75).
+  Strict numerics and `WOOF_HEX_GFS_V17_WATER_TABLE_BALANCE=0` keep 2.5 m. tests/test_gfs_v17_water_table.py, docs/gfs-v17.md.
+
+### Surface layer and boundary layer
+
+- MPAS suites, heat: over land the air gets the whole surface heat flux. YSU and MYNN diffuse potential temperature and Noah
+  gives its flux as energy, so MPAS-A warms the column by the flux times (surface pressure / 1000 hPa)^0.286: 5 % short at
+  840 hPa, 14 % at 590 hPa. Correct mode's `PB1`, on by default, on the RRFS suites with Noah land and MYNN-EDMF too,
+  and in a large-eddy run with varying surface fluxes. tests/test_pbl_budget_correct_mode_v842.py.
+- MPAS suites, water: what evaporates reaches the column. YSU's moisture rates were 0.7 to 0.9 % short by day and MYNN's 1 %
+  over, because the moist and the dry mass of a layer were taken for one another. `PB2`.
+- MPAS suites, MYNN: dew and frost take their water from the air. Every downward vapour flux was deleted, up to half a
+  millimetre in a night. `PB3`. And the column gets the flux the surface gave, not 1.0 to 1.3 % more. `PB4`.
+- MYNN-EDMF of the RRFS suites (`hrrrv5`) gives the column the water the surface gave it, not 1.4 % more. `MY6`.
+- MYNN's heat adds up (`MY9` for MYNN-EDMF, `PB6` for the MPAS suites' MYNN). The heat of friction arrived 19 to 24 % short, 1.2 to
+  1.9 W/m2, because a factor meant for the air above 100 hPa cut it at every height and it was added to potential temperature
+  as if it were temperature; and the heat solve made 1.8 to 2.0 W/m2 from rounding in the first half hour, up to 0.45 after
+  it. The two partly hid each other, so they are repaired together: the solve now asks for the change of temperature.
+  tests/test_mynn_heat_solve.py.
+- A cloudy plume of MYNN in `convection_permitting` and `rrfs_convection_permitting` has its right weight (`PB7`). It was too
+  heavy, by 0.22 K with 1.9 g/kg of cloud at 850 hPa and 0.72 K with 2.7 g/kg at 700 hPa, so it stopped rising too low. `hrrrv5`
+  and the other suites with MYNN-EDMF had it right. After 3 h over north Florida (29 October 2026 16Z, HRRR, 3 km) 7.2 % of the
+  columns hold cloud water, for 8.5 % before; the mean 2 m temperature moves by 0.01 K. tests/test_mynn_plume_weight.py.
+- The plumes of MYNN-EDMF hold the cloud water they condense (`MY7`), and sea air keeps its aerosol (`MY8`). The heat
+  of condensation in a plume was divided by the Exner function: 3.8 g/kg of cloud for 4.1 at 700 hPa, a fifth less in real
+  storm-day columns, and plume tops 40 to 70 m low. Over the sea the water-friendly aerosol was cut to 6e8 per kg in the lowest
+  100 m at every step, and 29 % of it in the lowest kilometre was gone after an hour off Florida, against 8 % over land.
+  Both are NCAR's repairs of November 2026. tests/test_scheme_trials.py. The downdrafts of these plumes
+  (`config_mynn_edmf_dd`, off in every suite) had the first fault too, and have the same repair.
+- MYNN heats the cloud it fills in once. Where mixing left negative cloud water or ice, the vapour used to fill it gave its
+  heat twice: 68 W/m2 too much over a 3 km region of Iowa at 18:30Z on 21 May 2024, a cumulus afternoon, and
+  nothing in its early morning. RRFS suites and the MPAS suites with MYNN.
+- The MYNN surface layers find z/L, the stability of their lowest layer, wherever their search for it gives up. Over snow-covered
+  trees in light wind 19 steps were not enough and the scheme took its first guess, 5 to 9 times too large: 1,801 of the 846,671
+  stable land columns of the HRRR's analysis of 24 January 2026 09 UTC, whose downward heat flux was 23 W/m2 too small on average
+  and 146 at most. Strict numerics keep the schemes' own. tests/test_surface_layer_root.py.
+- 2 m humidity over open sea is MPAS's own again on the MPAS suites with the MYNN surface layer. Since 0.7.6 it was held
+  to 1.05 times the lowest model level's, a bound made for hot wet land. Dry air over warm sea has more vapour than that
+  at 2 m: on the 120 km globe of 21 May 2024 12Z, one hour in, 170 sea cells (Persian Gulf, Red Sea, Gulf of California)
+  had 6.3 g/kg for 8.0 by MPAS and by similarity theory and 7.9 in GFS's analysis, a dew point 3.4 C too low on average and
+  10 C at worst. Land and sea ice keep the bound. The forecast itself does not change. tests/test_mpas_q2_mynn_bound.py.
+- The 2 m dew point is never above the 2 m temperature. Over cold snow on a calm night the model's 2 m temperature falls with the
+  snow while its 2 m moisture stays the air's, and maps showed a dew point above the temperature: in a 3 km run over western
+  Hudson Bay (GFS, 10 December 2025 12Z, the default suite) at 280 to 453 of 43,116 cells from hour 3 on, by 1.5 to 1.8 K on
+  average and up to 7.2 K. Maps, station scores and boundary searches hold it at the temperature; `q2` in the history files is as
+  the model has it (engine patch 0069 of the bundled renderer). tests/test_storm_tracker.py, tests/test_history_refl_q2.py,
+  docs/obs-referee.md.
+- Strict `hrrrv5` keeps the stability of its surface layer over snow and sea ice. On cards of compute capability 12.0 the
+  compiler built the pinned MYNN 6.0 kernel wrongly, and where snow lay under unstable air a column could come back with no
+  stability correction, so the strict forecast left NOAA's MPAS from the first step there. The default run's kernel
+  (MYNN 6.1) did not have it. tests/test_mynnsfc_neighbours.py.
+- The plain MYNN 6.1.1 (`hrrrv5`) forms its tendencies with correctly rounded divisions. The card's approximate division took
+  0.003 mm of water a day out of every column and cooled it by 0.001 K a day, always the same way; what is left is 0.0004 K a
+  day. 0.2 ms a step. tests/test_mynn_v611_tendency_divisions.py.
+- An RRFS suite refuses a `config_pbl_interval` longer than its step, naming it: these suites run their land and boundary
+  layer at every step, and each then stepped by the whole interval, 15 times too far at 5 minutes over 20 s. Exact mode
+  runs it as given.
+
+### Rain, snow, hail and convection
+
+- Rain of the default Thompson microphysics no longer shrinks on its way down (`WB10`). MPAS-A lets it fall by a density of the air
+  recomputed from the new temperature while the model keeps the layer's air: 0.1 per cent of the rain of a 3 km region was lost, up
+  to 3.5 per cent in a column under a strong updraft. Exact mode keeps MPAS-A's answer. tests/test_thompson_fallout_mass.py.
+- What falls out of Thompson is weighed with the model's own gas constants (`WB10`): every raining column still lost 0.014 % of
+  its rain.
+- Rain of TEMPO microphysics no longer shrinks on its way down (`TP13`, on by default; `hrrrv5` and the `rrfs` suites). TEMPO
+  lets it fall by a density of the air worked out from the step's new temperature while the model keeps the layer's air: 0.06 % of
+  the rain was lost in every step.
+- Thompson microphysics makes no water or heat. Where rain, snow and graupel compete for the same drops, its limiters cut one
+  part of a collection and left the parts it feeds, up to 13 g/kg and 1.7 K in one 20 s step on built columns with every
+  species present; and cloud water collected at or above 0 C gives its heat of fusion. Correct mode's `WB8`, on by default.
+- Thompson microphysics no longer loses ice crystals where it freezes the last of a cloud below -38 C (`WB9`, on by default).
+  With a fixed droplet number the number left over could be minus 100 to 300 per cm3 and was handed to the ice.
+- Thompson's rain and snow collect each other at the right speed (`WB12`, on by default). MPAS builds the lookup table of that
+  process with another second moment of snow than its own steps use: between 0 and -2.5 C rain and snow collected each other
+  14 % too fast and made 24 % too much graupel, 5 % and 7 % at -10 C. The table is made on the card when the run starts and
+  checked against its SHA-256. Exact runs read MPAS's own file.
+- TEMPO and Thompson microphysics make no water at long time steps (`TP12`, `WB11`, on by default). In dry air just above
+  0 C the limit on rain counted melting graupel that graupel's own limit took back a moment later: at steps of 60 s and
+  more, coarse meshes, up to 1.5 g/kg in a layer of a built column. Graupel is now limited first there, below 0 C rain, and
+  a cut in a process takes its particles with its mass. `gfs_v17` gets the same from gpuwm 3.1.0, which also stops its
+  TEMPO from making 2 % of its rain in the fall; exact mode keeps each scheme's own words.
+  tests/test_tempo_limit_order.py, tests/test_thompson_limit_order.py.
+- TEMPO microphysics (`hrrrv5`, `rrfs` suites) gives the heat of fusion of cloud water collected at or above 0 C (`TP10`):
+  a layer could be 0.9 K too cold after one step just under the melting level. Hail returns to graupel with its particles as
+  well as its mass (`TP11`).
+- TEMPO's corrected snow moments (`hrrrv5`) run with the rain-snow collection table built for them; the two together were up to 83 %
+  apart in single entries. tests/test_tempo_rain_snow_table.py.
+- Hail and graupel keep the density they should have in TEMPO (`TP14`, `TP15`; `hrrrv5` and the TEMPO suites). Drops that froze
+  onto graupel brought their mass and a thousandth of their volume, so graupel turned denser with each of them; graupel
+  that dried out gave up its volume at 50 kg/m3 whatever it weighed, and stood at 632 kg/m3 after 20 minutes where 373 is
+  right. NCAR has the first repair in TEMPO after v3.2.5. tests/test_tempo_graupel_volume.py.
+- Melting snow, graupel, hail and cloud ice take their whole heat from the air in TEMPO (`TP18`; `hrrrv5` and the TEMPO suites).
+  They melted with the heat of fusion of 0 C while water froze with that of its own temperature, so melting cooled the air 3.6 %
+  too little: 2.9 W/m2 on average over 8,000 storm columns of the Iowa case, 21 May 2024. tests/test_melting_takes_its_heat.py.
+- Ice that melts in dry air melts at the right speed (`TP16`, TEMPO v3.2.5, NCAR's repair of 24 November 2026): one term had
+  the wrong unit, which made graupel melt 4 % and snow 8 % too slowly in storms.
+- TEMPO makes no water from fog and low cloud at long steps (`TP17`): at 300 s a thin layer near the ground passed on more cloud
+  water than it held, up to 0.004 mm in a step in one real column of ten thousand. Steps of 120 s and less do not change.
+  tests/test_tempo_fallout_mass.py.
+- A plain `hrrrv5` run, or any suite on TEMPO microphysics, keeps graupel down to TEMPO's own limit, 1e-12 kg/kg; fast
+  numerics dropped it below 1e-9 kg/kg. TEMPO slows the evaporation of rain beside melting graupel, so without the traces
+  rain evaporated about half again too fast at the warm points that held one, on two steps of a real 3 km region.
+  `WOOF_HEX_TEMPO_TINY_MASS=graupel` keeps the old limit. tests/test_tempo_tinymass_v303.py,
+  tests/test_tempo_fast_thresholds.py.
+- TEMPO microphysics in fast numerics (`hrrrv5` and the other suites on it) empties a cloud that freezes or melts whole, as
+  exact mode does. In 11 % of such clouds about 1e-8 of the water was left; no map showed it.
+  tests/test_tempo_step_products.py.
+- Snow and graupel melt at the right speed in dry air in Thompson too (`WB14`; every suite with Thompson). The heat that
+  drying takes from melting ice was worked with a mixing ratio where the balance needs vapour per volume: a third too much
+  at 600 hPa, where nothing melted at 2 C in air just moister than the point of balance, and a fifth too little at sea level.
+  NCAR has made the same repair in TEMPO (`TP16` above), not in Thompson. tests/test_thompson_melting_and_fog.py.
+- Thompson makes no water from fog at long steps (`WB15`; every suite with Thompson). Cloud water falls in one pass, and a thin
+  layer near the ground passed on more than it held: 0.09 mm of water from nothing in one 300 s step of a built fog of 0.5 g/kg,
+  40 m deep. Steps in which no layer empties give the same words. tests/test_thompson_melting_and_fog.py.
+- WSM6 lets snow and graupel sublimate where only a trace of cloud ice is left. In a 3 km region 106 of 590,645 points of a
+  step skipped it, keeping up to 0.04 g/kg of snow and up to 0.15 K of cooling.
+- WSM6 no longer loses ice at the top of the model (`WB13`; `mesoscale_reference` and every MPAS suite with WSM6). Ice in the
+  highest layer fell into nothing: 0.09 to 0.12 mm of water a 120 s step in a built column with 1 g/kg there. Columns without
+  ice in that layer do not change. tests/test_wsm6_lid.py.
+- WSM6 runs with its own gamma constants in a default run; rain at the ground was 0.012 % too low.
+  tests/test_wsm6_gamma_constants.py.
+- Kessler microphysics on the MPAS 8.4.2 suites lets rain fall through layers of their own depth (`KS1`); on stretched
+  levels the water the column gave up was not the rain at the ground.
+- NSSL two-moment microphysics of the RRFS suites freezes rain at the right rate where it meets cloud ice (`NS1` to `NS3`).
+- Kessler, Thompson and WSM6 on the RRFS suites and `hrrrv5` carry the same corrections as on the MPAS suites. Both routes
+  run the same scheme, and a namelist that named one of them on an RRFS suite ran it uncorrected.
+- Saturation below 210 K keeps its digits in 32 bits in the default run's microphysics and boundary layer. MPAS's polynomial lost
+  them: over ice it was 0.95 % too high on average between 193 and 200 K. Strict numerics keep MPAS's text.
+  tests/test_cold_saturation.py.
+- HAILCAST stays on when the run carries no species of its own: an absent one reads as zero. With no physics it switched
+  itself off at the first step, and on Kessler it read other species' values as its ice, snow and graupel.
+  tests/test_hailcast_wiring.py.
+- The convection scheme stays out of cells finer than 4 km in the storm physics, and off a region finer than 4 km on
+  WOOF-ArWen's physics, so a 3 km region runs without one, as HRRR does; an 800 m region ran it in every cell. Over six 3 km
+  radar cases the skill of the 20 dBZ area is 0.617 without the scheme and 0.591 with it (HRRR 0.586), and of the 35 dBZ
+  area 0.410 and 0.383 (HRRR 0.419). `--convection gf` brings it back. docs/declared-divergences.md.
+- Grell-Freitas convection gives the rain it takes from the air. Its plumes did not book the rain that falls and evaporates
+  through each layer's faces, so at 10 km and coarser it made rain and heat from nothing: 31 W/m2 on average where deep
+  convection ran on a 120 km globe.
+- Grell-Freitas and GF-Li convection take from under a cloud the vapour the boundary layer brought there (`WB6`): the supply was
+  counted per kilogram of dry air and used per kilogram of moist air, 0.2 to 1.8 % too much.
+  tests/test_grell_freitas_supply.py.
+- GF-Li (`cu_grell_freitas_li`) keeps the heat of its column. It took the heat that melts its frozen rain and never gave
+  the heat that froze it, and a raining column of a 120 km globe lost 28 W/m2 on average, 436 W/m2 at worst.
+  `--physics-correct-skip GL2` brings the old column back. tests/test_gfl_closed_column.py.
+- Every cumulus scheme (New Tiedtke, Grell-Freitas, GF-Li, Kain-Fritsch, the older Tiedtke) hands its water to the dynamics
+  on the dry air it is kept on. The column and the rain gauge parted by 1 to 2 % of the convective rain, most in warm air.
+- The shallow convection of New Tiedtke and of the older Tiedtke is supplied with vapour on its own layer mass; it was about
+  1 % too strong.
+- Kain-Fritsch (`cu_kain_fritsch`) with a convection interval of three steps or more (`config_conv_interval`) goes on
+  working. MPAS's own ran it at the first step only, and its rain ended within the first hour.
+- Kain-Fritsch keeps the heat of its column. It lost 5 W/m2 on average where it rained and 29 W/m2 or more in one raining
+  column of twenty, all in the cold air its downdrafts leave near the ground. `--physics-correct-skip KF2` brings the old
+  column back. tests/test_older_cumulus_budgets.py.
+- The older Tiedtke (`cu_tiedtke`) and GF-Li (`cu_grell_freitas_li`) are given the vapour and heat the winds bring, which
+  they read and MPAS leaves at zero. The older Tiedtke hardly ever started deep convection without them.
+- The older Tiedtke rains what it takes from the air. Its downdrafts evaporated more rain than its clouds made, 3 to 4 %
+  of its rain made from nothing, and the freezing of its lifted cloud water cooled the air by 2 W/m2 where deep convection
+  runs, where it should have warmed it.
+- The ice that the default suite's storms (`convection_permitting`, Grell-Freitas) leave in air colder than 258 K brings its heat of
+  fusion (`CU2`): MPAS-A hands it over without, and the air pays for it when it melts, 0.2 to 0.3 W/m2 over the globe.
+  Exact mode keeps MPAS-A's answer. tests/test_gf_ice_fusion.py.
+- ArWen physics on a zoom globe finer than 3 km runs convection in its coarse cells. Any cell under 3 km switched the
+  scheme off over the whole planet, so cells of 48 to 96 km made no convective rain; Grell-Freitas runs now in every
+  cell of 3 km and coarser with that cell's own spacing, and no scheme runs in the finer ones. Regions whose cells all
+  resolve storms (under 6 km) and P3 or ISHMAEL on a region still run without one.
+  tests/test_convection_admission_variable_mesh.py, tests/test_ntiedtke_column_row.py, docs/declared-divergences.md.
+- `woof hex s2s` runs New Tiedtke convection on its 120 km globe in place of Grell-Freitas, which chills the upper
+  tropics on a coarse globe: against radiosondes between 20S and 20N at 250 hPa, -2.29 K after 48 h and -2.57 K after 72
+  h with Grell-Freitas and -0.61 and -0.96 K with New Tiedtke, on WOOF-ArWen's physics. A run that names its physics keeps
+  it, and a work directory begun with the other scheme is refused rather than continued. tests/test_s2s_door.py,
+  docs/s2s/README.md, docs/declared-divergences.md.
+- `hrrrv5` on a zoom globe runs Grell-Freitas convection in its cells over 5 km, and says so. NOAA's 3 km settings have none, so
+  the 10 to 96 km cells of the 96 to 3 km globe made no convective rain. Regions, exact mode and namelists do not change, and
+  `--physics config_convection_scheme=off` takes it out. tests/test_hrrrv5_coarse_convection.py.
+
+### Sun, longwave and cloud cover
+
+- Meshes finer than 5 km work out their radiation every 10 to 15 minutes, not every 30, `hrrrv5` at 1, 2 and 4 km included;
+  between two radiation calls the sunshine at the ground follows the sun every step. Over 113 station times at Manhattan, Kansas,
+  and Lincoln, Nebraska, on 2 November 2025, together with the sun's true place (next but one), the mean error of the sunshine
+  falls from 60 to 36 W/m2, its afternoon bias from +61 to +20 W/m2, and the error of the 2 m temperature from 1.67 to 1.36 C.
+- The sun at the ground of `rrfs_v2_dev` and `rrfs_v2_tempo_candidate` follows its height between radiation calls.
+  tests/test_arwen_ground_sun.py.
+- The sun of every MPAS-physics suite stands where the almanac puts it. MPAS-A's formula was off by up to 1.2 degrees of
+  declination (late September) and gave 9 W/m2 too much sunlight on average at the top of the air; both are now within
+  0.004 degrees and 0.23 W/m2 for 2024 to 2028.
+- The RRFS suites' sunshine at the ground follows the sun between radiation calls, as the other MPAS suites' does. It
+  stood still and jumped by 43 to 46 W/m2 at each call at low sun; 17 to 18 W/m2 is left.
+- RRTMG shortwave has no layer that goes wrong where the sun's angle meets the layer's own rate of extinction; single
+  columns were off by up to 32 W/m2.
+- RRTMG takes the carbon dioxide of the forecast's year (425.6 ppm in 2025) in place of 2005's 379 ppm, worth about
+  0.5 W/m2 at the top of the air.
+- The sun solver no longer puts too much ozone above the model top (`SW5` on the RRFS suites, `RP18` on the MPAS suites). Its one
+  layer from the top to space took the ozone of half the top's pressure, where ozone is richest: 175 Dobson units for 149
+  under a 22.8 hPa top, and 1.0 W/m2 too little sun at the ground under a clear high sun. It now holds the climatology's mean
+  over the layer. tests/test_ozone_above_the_top.py.
+- Radiation reads cloud ice and snow at the sizes its tables are laid out in (`RP17` on the MPAS suites, `SW4` and `LW2` on
+  `hrrrv5` and the RRFS suites). RRTMG's ice table asks for 1.54 times the radius the microphysics hands over, so cloud ice was
+  1.54 times too thick to sunshine and snow of 0.3 mm six times too thin. Against GOES-16 the sunshine at the ground of one
+  January day over a 3 km region was 66 W/m2 too much and is 23 too much; a July day is unchanged. The longwave to space is up to
+  1.7 W/m2 worse there, because the forecast has too little thin ice cloud. Exact mode keeps the reference's sizes.
+  tests/test_ice_size_v842.py.
+- The radiation of the default storm physics (`convection_permitting`, under 10 km) reads the droplet, ice and snow sizes
+  its aerosol Thompson computes, as HRRRv5 and WOOF-ArWen do; it took stock sizes, as MPAS-A's registry sets
+  `config_microp_re` off. A plain suite and exact mode keep MPAS-A's setting; `--physics config_microp_re=false` brings
+  the stock sizes back. tests/test_physics_default.py, docs/hrrr-like.md.
+- The first radiation call of a run on Thompson microphysics (`convection_permitting`) sees the start's snow, ice and cloud water
+  at the sizes the scheme gives them (`RP16`). It took all snow as the finest flakes: over New Zealand the longwave to space was
+  150 W/m2 at the first call, 178 now, 175 in the global run the region was cut from. Exact mode keeps MPAS-A's answer.
+  tests/test_start_particle_sizes.py.
+- The first radiation call of a TEMPO run (`hrrrv5`, `rrfs_v2` and the other TEMPO suites) reads the particle sizes of the
+  start. Radiation comes before microphysics in a step, so that call took every snowflake as one of 10 microns and the
+  snow of the start was 22 to 32 times too opaque until the second call, 10 to 15 minutes into the forecast. A restart
+  and a moved region keep the sizes they bring. Correct mode's `RC3`, on by default. tests/test_start_tempo_sizes.py.
+- The same holds for the drop, ice and snow sizes of a start with NSSL or Thompson microphysics on NOAA's suites (`RC3`). Exact
+  mode keeps NOAA's. tests/test_start_nssl_sizes.py.
+- The first radiation call after a start or an analysis sees the cloud cover of the new air, on both physics routes (`hrrrv5` and
+  the RRFS suites with MYNN-EDMF; correction RC4). Radiation reads the cover the boundary layer left behind and runs before it,
+  so for one radiation interval an analysis's cloud met the old forecast's cover, and a fresh start had no unresolved cloud:
+  the sun at the ground was 30 to 190 W/m2 too strong in the mean over Florida. MYNN's own cover is now formed once before
+  that call. A plain restart keeps the cover it carries; exact mode keeps NOAA's order. tests/test_mynn_start_cover.py.
+- The top of deep cloud is cloud to the radiation on `hrrrv5` and the RRFS suites (correction `RC2`). MYNN sets its cloud
+  fraction to zero from its own tropopause up, and the radiation read nothing else: one hour into a squall line 14 % of the
+  cloudy cells were clear air to it, nearly all at 12 to 13 km. Exact mode keeps NOAA's code.
+  tests/test_rrfs_resolved_cloud_radiation_gpu.py.
+- The short wave of `hrrrv5` and the MPAS suites refuses a column whose land mask is neither land nor water, by name. It has no
+  aerosol type, and the optics tables were read at an unset index: the run could die with an illegal memory access. Starts made by
+  `woof hex` hold land or water in every column and do not change. tests/test_mpas_rrtmg_sw_aerosol_passes.py.
+
+### Mountains, land use and meshes
+
+- The mountains the default global run's drag feels are whole again. The drag's large-scale statistics came from terrain
+  with every shape wider than 20 km taken out, on every mesh, so on the 120 km globe they held 42 m of standard deviation
+  over land where MPAS-A 8.4.2 makes 135 m (Rockies 98 for 293, Himalaya 141 for 352, Andes 134 for 465). They now come
+  from the unfiltered 2.5-arc-minute terrain less what the grid itself resolves, as MPAS-A and RRFS make them: 135 m,
+  correlation 1.000 on that globe, and 0.995 for 0.951 on RRFS's 12 km mesh. Cells under 7 km are unchanged. A statistics
+  file made by an earlier release is made anew when a run needs it. tests/test_gfs_v17_inputs_by_identity.py,
+  rust/ugwp-oro/tests/large_scale.rs, docs/physics-suites.md.
+- The GFS v17 drag blocks the flow below the highest terrain of the cell itself. It took that height from the KIM drag's
+  statistics, whose box is twice the cell each way, so a neighbour's peak counted: over the mountains of the 120 km globe
+  1902 m above the surface for 1454 m, and 1.6 times the stress of blocked flow over land. The start no longer builds the
+  KIM statistics. Applies to the default global run (`gfs_v17`) and the `gfs_v17_drag` option.
+  tests/test_gfs_v17_inputs_by_identity.py, rust/ugwp-oro/tests/large_scale.rs.
+- The terrain statistics of the GSL drag (`hrrrv5`, the RRFS suites, `gfs_v17`) are taken from the box of terrain nearest
+  the cell. A box of an even number of pixels lay half a pixel, about 0.45 km, north and east of its cell, on half the
+  cells of a mesh. Error of the small-scale height spread against exact areas: 1.07 to 0.75 m of 5.9 (Oklahoma, 3 km),
+  42.8 to 41.6 m of 76.9 (Alps, 1 km), 7.5 to 5.7 m of 33.0 (Colorado on a 15 to 3 km mesh). A file that an older version
+  built is built anew. rust/ugwp-oro/tests/box_place.rs, docs/physics-suites.md.
+- The terrain statistics of the gravity-wave and blocking drag are taken around their own cell on every mesh made here. MPAS-A
+  takes them 0.9 to 1.4 km north and east: 1.36 km off at 3 km, where the terrain's standard deviation was a quarter wrong. The
+  published 240 to 30 km meshes keep MPAS-A's (3 to 4 % at 30 km, 2 % at 60 km). Same switches. tests/test_albedo_place.py.
+- The drag of small hills on calm nights is the same at every time step (`UG1`, `hrrrv5` and the RRFS suites). It was 37 %
+  larger at a 12 s step than at the 20 s it was tuned for, 7 % larger at 18 s and 14 % smaller at 25 s, over 35,874 columns of a
+  3 km night. A 20 s step gives the same words as before. tests/test_ugwp_step_length.py.
+- A mesh asked for at up to about 1.6 km has its terrain, soil and vegetation in place. The point, region and country
+  doors laid the parts of each 30-second pixel from its centre towards the next pixel, so those fields sat 230 to 400 m
+  to the north-east of the land use. In the Alps the terrain error against the true mean of each cell was 78 m rms at 1
+  km and is 27; at 1.5 km it was 67 and is 17. At 3 km these fields were in place. Stored statics of fine meshes are made
+  again. tests/test_prep_store.py.
+- Ground albedo and snow albedo lie in their place on every mesh. They sat 1.85 km south-east, as in MPAS-A. On a 3 km Oklahoma
+  mesh the ground albedo was wrong by 0.7 % of the sunlight in the mean and 13 % at worst, and is now by 0.15 and 1.8; over the
+  Alps at 1 km up to 34 W/m2 of absorbed sun was in the wrong valley. Land cells on a lake shore are no longer nearly black (33 of
+  25,057 at 3 km). In starts of `hrrrv5` and the RRFS suites on meshes finer than about 2 km, cells that no satellite sample fell
+  into had an albedo of 8 % and a snow albedo of 0, in stripes: 47 to 53 % of the land under 1.6 km, 5 to 8 % at 1.6 to 2.5 km,
+  now none. Make such a start again. A start made by an older version, or with NCAR's static, is corrected at the start of the
+  forecast in a few seconds. `--physics-mode exact` keeps MPAS-A's fields, `--physics-correct-skip AL1` too.
+  tests/test_albedo_place.py.
+- Land beside 180 degrees is no longer sea or water-soiled in a mesh made here: a region, a zoom globe, a generated or turned
+  mesh. The land use has false water, lake and ice in the columns on that line and the soil data a strip of false water 0.48
+  degrees wide just west of it (Fiji, Chukotka); both are read as the land beside them. On a 60 km globe a land cell at 65.4N
+  179.7W was sea and eight cells had water for soil; every other cell is the same byte for byte. The ready 240, 120, 60 and 30 km
+  globes keep their published files, and a start made on one leaves that water out (below). `--physics-mode exact` keeps MPAS-A's
+  reading. tests/test_engine_bridges_bundled.py.
+- `global` takes the ready static file of the published 240, 120, 60 and 30 km meshes from the mirror. A first 120 km
+  forecast needed the whole geography, 2.5 GiB to download and 31.3 GiB on the disk, to make one 75 MB file that is the
+  same on every machine. Where the mirror does not serve the file it is built as before. The README says what a first
+  run downloads and holds. tests/test_global_door.py, docs/global-door.md.
+- Those files have false water beside 180 degrees, from the land-use and soil data. The start is made without it: 19 cells of
+  Chukotka and Fiji on the 30 km globe and one on the 60 km globe are land and no longer sea, and 18 and 8 more have their own
+  soil. `WOOF_HEX_PUBLISHED_STATIC=stored` and exact mode leave them as in the file. tests/test_published_static.py.
+- Where the mirror does not have the ready file, `global` says so on the screen once and builds the static.
+- The default 3 km zoom globe has no pinched cell edge; 35 of 308,352 were shorter than 0.15 of the distance between
+  their cells, all outside the 3 km core. An even globe comes out even: at 60 km the cell width ran from 42.7 to 65.3
+  km and now runs from 49.3 to 60.7. Generated globes are made again on first use, and a 30 km globe takes 16 s to make
+  instead of 9. tests/test_mesh_geometry2.py, docs/mesh-rows.md.
+- Two runs building the same mesh's drag statistics at the same time both finish. tests/test_kim_gwd_release_kit.py.
+- The prepared-mesh cache keeps a fixed 10 GiB free on a disk of any size. It kept 10 % of the disk, up to 100 GiB, so
+  on a disk of 1 TB or more with less free nothing was stored and every run prepared its mesh again, printing up to
+  eight lines of raw byte counts; a store that cannot be kept now prints one line per cache folder with the free space
+  and the variable that moves the cache. tests/test_prep_cache.py.
+- Two forecasts on meshes of the user's own whose output folders lie side by side no longer refuse each other. Both wrote
+  `own-mesh-rows.json` into the folder above `--out`, and the run whose row was gone stopped with "declares nVertLevels".
+  The file has the name of the run's output folder now (`OUT.own-mesh-rows.json`) and is written in one step.
+  tests/test_own_mesh_door.py.
+- A geography folder that holds a link back to itself no longer stops a run. The link is skipped, in one line.
+  tests/test_geography_cycle_link.py.
+- `--geog DIR` holds for the whole command. A `gfs_v17` zoom globe ordered with it, on a machine without woof's own copy
+  of the geography, built its mesh and start and then stopped at the forecast on "no geography root". A zoom globe also
+  makes that suite's drag statistics and fetches its tables beside the start, not while it holds the card.
+  tests/test_hrrrv5_zoomglobe.py.
+
+### Dynamics, time steps and the edges of a region
+
+- Every suite computes in binary32. A plain forecast, regional or global, takes the fast dynamics, transport, boundaries
+  and column physics that `GPUWM_FWD_SPEED=1` turned on by hand until now (`gfs_v17` has taken them since 0.7.6), and no
+  kernel of a default run holds a binary64 word: Noah and RUC land, the MM5 and MYNN surface layers, YSU, MYNN and
+  MYNN-EDMF, Thompson, WSM6, TEMPO and NSSL, the cumulus schemes, RRTMG, the drags, the carriers between them and the
+  run's dry-mass record. Forecast values change in their low digits, and convective rain by more than that.
+  `WOOF_HEX_FAST_DEFAULT=0` brings back the default of 0.7.13, and each part has a switch of its own. `--numerics strict`
+  is unchanged, source text and bytes. docs/fast-mode.md, tests/test_default_is_binary32.py.
+- A part of the fast path that a run does not take is named once, with the reason, on the screen
+  (`fast mode: <part> not taken: <why>`) and in the run's receipt (`fast_parts_not_taken`); a part that
+  never ran is named at the run's end, and `fast_parts_taken` lists the ones that did.
+  tests/test_plain_run_takes_every_fast_part.py.
+- `hrrrv5` runs four sound sub-steps on every mesh finer than 10 km, as NOAA does. Between NOAA's own grid sizes (under
+  1.04 km, 1.5 to 2.5 km, 3.6 to 10 km) it ran two, and on a 2.25 km box over Iowa (21 May 2024 12Z, 2 h, 12 s) the wind's
+  divergence had 2 % more ripple and there was 0.5 % more rain; no map looked different. NOAA's 5 km settings (25 s, four,
+  radiation every 15 minutes) are now used from 4.5 to 5.5 km. It costs about 5 % more time on those meshes;
+  `--acoustic-substeps 2` is the old number. tests/test_hrrrv5_noaa_deck.py.
+- Weather that enters a region arrives whole at its edge. Inside the two outermost rings of cells, five are nudged toward the
+  boundary files, the innermost being ring 1; in rings 3 to 5 water, cloud and rain moved only half a step at a time, and what
+  crossed from ring 3 to ring 2 was never taken from ring 3. Weather came in 3 to 5 minutes late there. The pull toward the
+  boundary files also took cloud from cells that had none, beside the clouds of the files. With hourly HRRR edges both together
+  made 0.14 mm/h of water in those rings (a 3 km box over Iowa, 21 May 2024 12Z, 6 h). The limited step now writes all five rings,
+  and a cell gives its neighbours no more than it has. MPAS-A stops at ring 2 and pulls without that limit: `--physics-mode exact`
+  and `--numerics strict` do as it does, and so does `WOOF_HEX_MPAS_LT1=0`. tests/test_limited_rings.py.
+- A region moves its water in parts when the wind up or down crosses more than a layer in one step, as globes have done since
+  0.7.4. In storm cores at steps of 18 to 20 s a cell could give more than it held, and what went below zero was set to zero: over
+  Iowa (21 May 2024, HRRR, 20 s) 0.5 to 0.6 % of the cloud ice and 0.02 % of the snow of a forecast of 2 to 6 h came from nothing,
+  now none. A step under that number is unchanged word for word. The run's log names the steps that take parts;
+  `WOOF_HEX_SCALAR_SUBSTEP=0` turns them off. A storm day pays for it (see the known limits): the same region, 3 h at 20 s with
+  more than 500 of the 540 steps in parts, takes 11 % longer (85 s for 77, two runs each). tests/test_scalar_substep_region.py.
+- With `WOOF_HEX_MPAS_LB1=0`, or exact mode with fast numerics, a region's cumulus schemes read the right heating rate in
+  the outer two rows of its boundary zone; it was off by up to 3e-3 K/s there. A plain run does not change.
+  tests/test_fast_dycore_fusion.py.
+- A 3 km region runs a 20 s step where its cut holds it (the cut's own limit is 22 s or more), the step of the zoom
+  globe and NOAA's setup; it stepped every 18 s, 11 % more steps per forecast hour. A physics namelist keeps its
+  config_dt, and the plan names the step the forecast takes. tests/test_region_step.py, docs/hex-point-hrrr.md.
+- A 3 km zoom globe or region of the default storm suite (`convection_permitting`) runs a 20 s step, NOAA's own near
+  3 km, where its shortest edge leaves 10 per cent of room: a tenth fewer steps. It always ran 18 s, though the 96 to
+  3 km globe's own limit is 22.4 s. That globe ran 24 h at 20 s with no non-finite value, and its maps and rain over
+  18 h match the 18 s run's beside it. 24 s stays out: it is over the limit of every 3 km zoom made today.
+  `--forecast-arg=--dt=18` keeps the former step. tests/test_physics_default.py.
+- `tempo_edmf` and `rrfs_v2_tempo_candidate` run at the mesh's own step, 360 s at 60 km and 720 s at 120 km. They were held to
+  150 s, so a 60 km day took 576 steps in place of 240, and a longer `--dt` was refused. tests/test_tempo_substep_door.py.
+- `--local-timestep` runs on a globe on the fast path, now the default. There it stopped in the first step: "damping ran without a
+  preceding ... sub-step". tests/test_local_timestep.py.
+- `--fullstep-local-timestep` runs on a region with the random wind of `--skeb` and in its measuring mode
+  (`--fullstep-lts-mode shadow`), and restarts on an analysis. The first two stopped with "invalid closed-mesh edge geometry",
+  the restart with a missing time. tests/test_local_steps_on_a_region.py.
+- `--fullstep-local-timestep` runs local time stepping. Alone, the switch only measured what could be saved, on a shorter
+  step than the run would have taken without it. The measuring mode (`--fullstep-lts-mode shadow`) and the switches of
+  the older acoustic ladder are listed as developer options. tests/test_forecast_door.py, docs/fullstep-local-timestep.md.
+- Local time stepping, and so every moving region: a rate class damps the divergence as fast as the fixed step does. It
+  damped less by its rate, up to 8 times. The dynamics-only `--local-timestep` has the same repair.
+  tests/test_lts_divergence_damping.py.
+- `gfs_v17` runs with local time stepping (`--fullstep-local-timestep`) when a run names both, and says the pair is
+  experimental. It was refused unless a switch was set. A 192 to 3 km globe ran 6 h that way with the same storm lines
+  as the fixed step, in about half the time an hour. It needs more memory (23.7 GB against 14.3 GB there), and the plan
+  and the forecast's memory check now ask for it. docs/gfs-v17.md, tests/test_gfs_v17_lts_moving.py.
+- `--fullstep-lts-max-rate 16` and `32` say before the run that they are experimental and that runs with physics went
+  non-finite between hours 6 and 11; they were taken without a word. tests/test_lts_clock_top_and_choice.py.
+- The check of a time step you set by hand counts the damping of sound waves. It took steps the run could not hold: 24 s with
+  two sound steps on a 2.25 km region failed after four minutes. The limit is now about a fifth lower, and the refusal names
+  the number of sound steps that would do. No default step is near it. tests/test_step_check_counts_the_damping.py.
+- Every command and every source runs the storm physics (`convection_permitting` with aerosol-aware Thompson) where the
+  finest spacing is under 10 km. It was the default only for regions started from GFS, and a 3 km zoom globe from GFS ran
+  GFS v17. One option (`--physics KEY=VALUE`, `--convection SCHEME`) is laid over the default set and changes nothing else;
+  before, it swapped the whole set for WOOF-ArWen's. A run that names a cloud scheme only WOOF-ArWen's physics has (P3, TEMPO, NSSL)
+  keeps the default boundary layer and land on every command. Every command prints the set that will run.
+- **A plain `gfs_v17` run on a small region can stop at its second step in 0.7.6 to 0.7.13** (one card, fewer than 40,962 cells).
+  It no longer does. The dry-air check of the first step ran late and read memory the second step had already given back.
+  tests/test_owned_dry_mass_columns.py, tests/test_cuda_subcycle_graphs.py.
+- held_suarez runs again on the regional and global doors. A regional start stopped with KeyError 'carried', and a
+  global forecast was refused at its mesh bind ("n_soil_levels=4, column physics requires 0"). A suite with no land
+  surface reads no soil, so a mesh that carries soil levels now binds, and the start carries the suite's own species.
+  tests/test_held_suarez.py.
+- TEMPO on a plain region of 4 km or coarser runs. On WOOF-ArWen's physics MYNN beside Grell-Freitas runs its mass flux without
+  MPAS's shallow arm; the run was planned and prepared, then refused when the forecast began. The same held for
+  `--physics config_pbl_scheme=bl_mynn` on `arwen_mpas_column`. tests/test_physics_suites.py.
+- `rrfs_mesoscale_reference` and `rrfs_convection_permitting` run again. Their default history listed eleven terms of a
+  potential-vorticity budget that this route does not compute, and with it both stopped before the first step in every
+  release that has them, 0.4.10 to 0.7.13. tests/test_mpasphys_streams_output_v842.py.
+- The NSSL microphysics of `hrrrv5` compiles on cards of compute capability 7.5, where it stopped at its first kernel.
+  tests/test_rrfs_nssl_fast.py.
+- On Windows a global forecast no longer stops as it begins ("argument of type 'NoneType' is not iterable"): the
+  physics' scalar sine and cosine come from Windows' C runtime, where Linux takes libm. tests/test_c_math_windows.py.
+- The experimental eddy sponge (`config_rayleigh_damp_eddy_levels`) leaves the zonal-mean jet alone. It read the mean as a
+  staircase of latitude bands and called up to 3.3 m/s of a purely zonal wind an eddy.
+- The default time step is the largest up to 6 s for each km that divides the hour. It had to divide the 30 minutes between
+  radiation calls in whole seconds, so 120 km ran 600 s and runs 720 s now, 3.75 km 20 s and now 22.5, 750 m 4 s and now 4.5,
+  250 m 1 s and now 1.5. The step of 60, 30 and 15 km does not change. `--dt` runs as given. tests/test_default_step.py.
+- Where the default step holds only for winds the mesh's shortest edge can bear, the forecast reads the strongest wind of its
+  start, gives it a quarter more room, and takes a shorter step if it needs one; a line says which. The plan had printed a limit
+  that the step then broke. tests/test_start_wind_step.py.
+- Every forecast option on the MPAS suites is used or refused by name. `--horiz-mixing off`, `--preset fast` and `--max-wind`
+  did nothing there, a damping value equal to the option's default was dropped on `hrrrv5`, and any time step ran (2,000 s on a
+  120 km mesh). tests/test_mpas_route_flags.py, tests/test_suite_damping_flags.py.
+- A region runs the packaged 127-level grids with their upper damping (`--vertical-spec l127-v3`, from GFS), and a region cut
+  from a 127-level globe takes that globe's grid. The first was refused, the second got 55 levels to 30 km.
+  tests/test_regional_nest_vertical.py.
+- One scheme named with `--physics` brings the only partner it runs with, and a line says so: `config_pbl_scheme=bl_mynn` was
+  refused until its cloud scheme was named too, and `gfs_v17` with its convection off was refused over a setting of that
+  convection. MPAS's CAM radiation and Thompson's cloud fraction run too. tests/test_physics_suites.py, docs/physics-suites.md.
+- A regional run whose folder lacks one of its boundary files does not start, and names the two times around the gap. It laid a
+  straight line over the missing hour without a word; at that hour its edge was off by about 1 m/s and 0.3 C. tests/test_lbc.py.
+
+### Moving regions
+
+- A move of a storm-following region no longer warms the air near the ground. Every field was read at its height above
+  the sea, so over uneven ground a new cell got the air from above its neighbours' cold surface layer. Half an hour after a
+  move of 140 km (`rrfs_v2_dev`, a 3 km region in a 48 km globe, GFS of 15 Jan 2026 00Z), 2 m temperature stood 0.17 K
+  above that of the same forecast without the move over snow and 0.16 K over bare land, on average over the globe, and
+  the lowest model level 0.29 K; now it is 0.02, 0.00 and 0.03 K. Temperature, vapour, wind and the rates of the physics
+  follow the ground in the lowest 250 m, the pressure stays at its own height, and the density follows from the two. Every
+  suite, and the start of a region from a parent run, uses this map. tests/test_moving_near_ground.py,
+  tests/test_moved_run_by_surface.py, docs/moving-nest.md.
+- The skin temperature of land after a move is an area mean over the old cells of its kind (bare land, land under snow,
+  glacier) under the new cell. It was the skin of one old cell. On the same case the skin over snow lies 0.18 K from that
+  of the unmoved run for 0.39 K, and 2 m temperature 0.16 K for 0.25 K; over bare land 0.31 K for 0.34 K and 0.22 K for
+  0.24 K. Water, ice and land of another kind stay out of the mean; soil and snow still come whole from one old cell.
+  On `gfs_v17` the GFS host's own copies of that skin follow the same rule.
+  tests/test_moving_surface_totals.py.
+- Moving regions, on by default; the answers of every moving run change. tests/test_moving_totals.py,
+  tests/test_moving_surface_totals.py.
+  - Rain and snow maps over a move add up what fell on each mesh. Before, they subtracted totals of two meshes: with
+    Helene's observed rain on a 3 km region moved 2 degrees, the hour ending at the move was up to 73 mm wrong at a
+    point and held 38 % too much rain.
+  - Storm tracks and the strongest-wind maps keep the hour that ends at a move. It was blank, and missing from the 3 h
+    and whole-run maps.
+  - The rain, snow and radiation of the run are area means at a move (MPAS suites): the water of the run is kept, where
+    it changed by 0.3 % in that case.
+  - Open water stands on the new region's own sea surface temperature (MPAS, WOOF-ArWen and GFS v17 physics). It kept
+    another place's for the rest of the run: up to 5 K off in a 12 km region off Cape Hatteras.
+    With MPAS's mixed-layer ocean the cold wake moves with it.
+  - The first step after a move carries the last microphysics heating (ArWen physics).
+  - RRFS suites (`hrrrv5`): the accumulated freezing rain (`frainnc`) is an area mean at a move as the other totals are, and
+    the rain and snow of the output period (`prec_acc_c`, `prec_acc_nc`, `snow_acc_nc`) go over with the region. The new
+    mesh began the period again at zero, so its first frame held one step's rain, and a period the move fell into lost the
+    rain before it. tests/test_moving_period_totals.py.
+  - A move is computed in binary64 inside the binary32 forecast, and a column whose mass turns back with height is refused
+    above the bound its own arithmetic gives, the same on the card and on the processor (a few 1e-14 of the column's
+    mass). The processor took up to 1e-9 with a line. tests/test_moving_units_keep_binary64.py,
+    tests/test_moving_reversal_bound.py, docs/fast-mode.md.
+  - A path given ahead that is too fast for the check interval is checked more often from the start, and the run says so.
+    A 118 km/h path, a check every 60 minutes and 80 km of safe radius: accepted at the start, stopped after an hour; now
+    checked every 30 minutes. Where no interval holds the path the run stops before the forecast. A resumed run keeps its
+    interval. tests/test_moving_known_path.py, docs/moving-nest.md.
+- In a moving run, a new cell of land or sea ice with nothing of its kind under it in the old mesh (an island, a cape, new
+  ice) takes its soil, snow and ice from the new region's own start. It took them from the nearest such cell of the old
+  mesh. With `hrrrv5` on a 60 km region in a 240 km globe, 15 Jan 2026, that was 59 and 47 of 15,530 cells at two moves, with
+  ground from up to 3,349 km away: a cell off Iceland got a metre of Greenland's snow, ice off Alaska 67 mm of snow water,
+  and their starts have none. Every suite. tests/test_moving_surface_totals.py, tests/test_gfs_v17_lts_moving.py,
+  tests/test_moving_seaice.py.
+- A moving run keeps the albedo of its sea ice over a move, and `hrrrv5` no longer stops there ("RUC reached a pinned
+  native fatal-error branch"). A part-ice cell stores the mean albedo of its ice and its water; the new region's cell took
+  the mean of an old cell with another ice share, and the next step took it apart with its own. On a 60 km region in a 240
+  km globe, 21 May 2024 12Z, 39 of 472 ice cells of the globe got an ice albedo above 1. RUC stops on that; the suites
+  with the Noah land model have the same arithmetic and no such stop. The skin temperature of such a cell is a mean too
+  and is carried the same way. A move also carries RUC's frozen-soil flag and the cloud fraction held between radiation
+  calls, which began again at zero. tests/test_moving_mpas_route.py.
+- A moving region with the mixed-layer ocean (option) keeps the heat of the water at each move. Temperature and depth of the layer
+  were averaged apart, which took 0.64 MJ/m2 out of a storm's cold wake of 20 km half width at every move; the snow on the sea ice
+  went the same way. tests/test_moving_ocean_gpu.py.
+- A moving run that goes on without a move keeps the sun where it belongs. On the MPAS suites with local time steps (the
+  default), a run started again with `--resume`, or one that went on from its last seal after a failure, took over the
+  time already forecast but not the hour of day that time counts from, so its sun stood ahead by the hours already run.
+  Two hours into a run at 3 km (GFS, 15 Jan 2026 00Z), half an hour after such a stop, sunlit land got 344 W/m2 of
+  shortwave radiation for 248, and its skin was 2.8 K too warm. Every version since 0.4.15 has it. Unbroken runs, runs
+  right after a move, plain runs continued from a checkpoint and the suites on the WOOF-ArWen route were right. A seal written
+  by an older version is read right too. tests/test_resumed_sun.py.
+- A run on same-host ranks goes on from its seal again on the MPAS suites. Since 0.7.13 it stopped there with "incomplete or
+  incompatible checkpoint updraft-helicity layers": a rank holds its rim's cells too, and only a row of that length was
+  taken. tests/test_between_frame_restart.py.
+- A moving run on a known path takes a region left by an earlier run for a planned move only where that region can hold the
+  storm. It took any region near the planned place at the launch, could not use it at the move, and prepared the right one
+  then: `hrrrv5` at 3 km stood 134 s and 146 s at two of its four moves. tests/test_moving_known_path.py.
+- `tempo_edmf` runs on after a move. It stopped at its first radiation call there: "effc is outside the
+  physical-plausibility band". TEMPO's effective radius is 0 where a species is absent, and the move averaged those zeros
+  with the radii of the cloud beside them. A radius is now the mean of the places that have one.
+  tests/test_moving_balance.py.
+- A moving run with `rrfs_v2_dev` or `rrfs_v2_tempo_candidate` gets past its first move. It died there twice over: with
+  "seam identity seals neither xice_threshold nor fractional_seaice", because the move looked for the fractional-ice switch in
+  another place, and then with "RUC CUDA snow preparation alb must be below 1". On this route too a part-ice cell stores the
+  mean of its ice and its water: it took the ice share of the carried ice and the albedo of the new region's own start. It now
+  takes the albedo, emissivity and temperatures of the ice that reaches it. tests/test_moving_patch.py,
+  tests/test_moving_seaice.py.
+- A moving run with `hrrrv5` or another suite that has the GSL drag makes the orographic statistics of a new region while it
+  prepares that region. The forecast made them itself after the move and waited: 237 s on a busy machine for a 60 km
+  region in a 240 km globe. tests/test_moving_member_recovery.py.
+- Moving corridor cases, static zones and `--zone-carry` run on the default physics: each move takes the whole-domain
+  remap, which carries the physics state. They stopped at their first move ("zone carry ... is a named gap on the MPAS
+  suite route"), the packaged corridor cases included. tests/test_moving_door.py, docs/moving-nest.md.
+- A moving region runs with `gfs_v17` when the case names it (`--physics-arg=--physics-suite=gfs_v17`), and says it is
+  experimental. It was refused unless a switch was set, though it had run through its moves since 0.7.12.
+  tests/test_gfs_v17_lts_moving.py, docs/gfs-v17.md.
+- A moving run prepares as many regions at once as the machine holds: one for each 12 free cores, as many as the memory holds (one
+  preparation measured at about 7 GB on a 290,562-cell member), and `--max-preparing` takes any positive number. It held two, so
+  on a large machine a storm that sped up or turned queued its next regions. tests/test_moving_member_floor.py.
+- The prebuilt kernels cover a run whose region moves (the default suite and `hrrrv5`), `--smoke`, `--nudge` and the
+  dynamics of a run on several cards. The first such run compiled them on the card: thirty of a moving run in the
+  course of its first segments, about a minute in all. Still compiled on the card at the first such run: five small
+  copy kernels of a run on several cards (0.5 s in all), two small ones that a moving `hrrrv5` run can ask for (0.3
+  s), and the binary64 text of `gfs_v17` with its fast default off (28 kernels, about four minutes).
+  tests/test_kernel_pack_documented_rows.py.
+- A moving run finds the kernels of its earlier segments. The list of kernels a run prepares while it starts was filed under
+  the region's own name and files, so no segment after a move found one; it is one list for the whole run now. Two of the
+  dynamics' kernels had the mesh's sizes written into their text and were compiled anew for every region and rate class
+  (six in a run of three classes, 3 s of standing still at each move); in a moving run they take the sizes as arguments,
+  with the same answers. tests/test_kernel_plan.py, tests/test_cuda_shape.py.
+- A run with local time stepping keeps its compiled kernels where every other run does. They went into the run's own scratch, so
+  nothing was used again by the next segment or the next run. With this alone, a `gfs_v17` run with a 60 km region in a 240 km
+  globe (21 May 2024, a busy machine) stood 155 s and 309 s at two moves. With the kernel changes above as well, runs stood
+  39 s and 36 s in a run of the same kind (15 Jan 2026, 15,530 cells, one 32 GB card). tests/test_shared_kernel_images.py.
+- A moving run that fills most of the card no longer stops at its first move with "Not enough GPU memory on one card". After
+  a move the same process goes on, and the memory check read what that process itself holds as taken: `hrrrv5`, 38,802
+  cells at 3 km, was admitted with 15.9 GiB free and refused at the first move with 11.9 GiB. It counts them as free now.
+  tests/test_moving_resident.py.
+- A moving `hrrrv5` region is priced from measured moving runs. It steps its cells in rate classes, each with arrays of its own,
+  and asks for more than a run without them: 72,076 MiB for 290,562 cells, and for 111,362 cells 32,923, or 23,647 with small work
+  areas. A moving region of 100 km radius (35,778 cells) runs on a 16 GB card. tests/test_fwd_speed_memory_price.py.
+- A moving run does not stop half way because its card is a little fuller at a move. A later segment goes on with up to 10 % less
+  memory free than its price, and says so in one line. The first segment and a `--memory-margin` you name are as before.
+  tests/test_moving_prelaunch_admission.py.
+- The maps of a moving run's whole-globe view take about 6 GB of host memory for one hour of 70 million points with woof
+  3.1.0, where they took 18 GB or more, and the step waits until that much is free. tests/test_live_draw_beside_forecast.py.
+- A moving run whose last region runs half an hour no longer says its maps were not drawn. It had drawn them all (290 in a
+  `gfs_v17` run) and reported every view as missing, because the 1 h rain and the run's strongest wind are drawn on whole
+  hours and that region had none. tests/test_heat_and_cold_maps.py.
+- A member of a storm-following ensemble with random physics (SPPT, SKEB) goes on after its region moves.
+  tests/test_moving_carrier_stochastic.py.
+- A small lake that the old mesh did not hold keeps its own ice, the snow on it and its temperatures at a move, on woof's sea
+  ice; it stood open with an ice-cold skin. Ice whose cell became land is no longer piled on the water beside it, so coast ice
+  and its snow are never more than the most of the cells they came from. tests/test_moving_seaice.py.
+
+### Ensembles and random physics
+
+- When a member failed, the ensemble maps say "7 of 8 members" (with gpuwm 3.1 or later); they said "7 members", as if seven
+  had been asked for. tests/test_ensemble_products.py.
+- Random physics (SPPT) of the ensembles has the strength and the width NOAA's settings mean. The smooth bound had twice the slope
+  at zero, so amplitude 0.8 gave a random factor of size 0.56 where NOAA's published ensemble output has 0.35, and the length 450
+  km was read as the distance of a correlation of 0.61 where NOAA's output has 0.37, so the pattern was 1.4 times too wide. Near
+  the ground the factor now has NOAA's weights: nothing in the lowest level, half in the second, all of it from the third up,
+  where it rose slowly to 500 m before. This holds for `hrrrv5` ensembles and for a namelist's `config_sppt_*`. A run without
+  random physics is unchanged; a member with it has other random numbers than in 0.7.13. A `--stochastic` JSON written to correct
+  the strength by hand (for example with amplitude 0.4) must be dropped. A checkpoint that an older version wrote for such a
+  member cannot be continued: run the member again from its start.
+- Random physics no longer adds or takes water and heat on a globe. The random factor changes what the physics gives the air
+  and not what the ground gives, so each member made or lost some; now its additions are brought to zero over the whole
+  globe at every step, as ECMWF's ensemble has done since 2016. A region has open sides and keeps them: what a member gains
+  or loses there is written in docs/stochastic-physics.md.
+- The random wind of SKEB no longer piles up along the edge of a region. With SKEB on (`regional --members`, or `--skeb` on a
+  region) the wind in the first ring of cells inside the boundary zone was up to about 20 m/s too strong an hour into the
+  run, because the step from random wind to none was taken inside the curl that makes the wind. It is now taken on the wind
+  itself. In a 3 km region over Iowa (`hrrrv5`, HRRR of 21 May 2024 12Z, one hour in) the random wind 500 m up reached
+  21 m/s in that ring, 7.8 m/s rms, and stood at 0.60 m/s rms 40 km and more inside, where the edge's error had spread;
+  now it reaches 0.6 m/s, and the rms are 0.21 and 0.17 m/s. What SKEB adds farther in than that ring is the same word for
+  word. Runs without SKEB, and globes, do not change. tests/test_stochastic.py.
+- Short patterns of the stochastic physics are no longer widened by the sum that makes them: 10 km gave 24. A length the grid
+  cannot hold is refused. tests/test_stochastic.py.
+- A member split over the cards of one machine runs with its random perturbations on the default physics. `global
+  --members` on a mesh that needs more than one card turned SPPT and SKEB on and was then refused at the forecast, after
+  every start had been built. The cards share the sums the perturbations are normalised by, once a step. A member split
+  over several machines is still refused with them. tests/test_stochastic.py, docs/stochastic-physics.md.
+- A strict ensemble member split over cards with SPPT and SKEB is the one-card member word for word. The split ranks
+  added float64 partials where one card sums in float32, so the two parted at the first step (120 km gfs_v17 globe: 131
+  Pa at most after 1 h). tests/test_stochastic_split_sums.py.
+- An ensemble with random physics takes its seed from the start time when none is given; `--stochastic-seed` still sets
+  one. It was 53 (1729 for the long range) in every order, so the same member had the same random pattern in every storm
+  and at every start, and errors counted over many cases were not independent. A run begun with an older version and
+  resumed with this one needs `--stochastic-seed 53` (or 1729).
+- The one member left of two keeps its random physics, also when the other was left out as the order was planned (HRRR in
+  an order for 60 h, a cycle its source does not publish). This holds for regions and for zoom globes.
+- `woof hex regional --members 1-8` runs eight members from one HRRR, RRFS, GFS or IFS start, as the help said and as
+  `global --members` does: the start and its boundaries are prepared once, and each member draws its own SPPT and SKEB
+  stream. It was refused with "it declares no members". The source's own name in the list adds one more member, and
+  from an HRRR, GFS or IFS start `--boundary-source gefs --boundary-member 1-8` gives each member another GEFS member's
+  edges. tests/test_regional_ensemble.py, tests/test_member_spec.py, docs/regional-ensemble.md.
+- The members of a region's or a zoom globe's ensemble can run different physics: `woof hex regional --members 1-6
+  --member-physics hrrrv5,convection_permitting` deals the suites to the members in turn, and
+  `gep03=mesoscale_reference` gives one member its own; a zoom roster takes `physics` in each row. A member whose
+  physics was not the first member's was refused. The members share the mesh, each suite has its own start and
+  boundaries where it needs them, and members of one suite share a card. tests/test_regional_ensemble.py,
+  tests/test_zoom_ensemble_door.py, tests/test_zoom_roster.py, docs/regional-ensemble.md, docs/zoom-ensemble.md.
+- An ensemble from an HRRR or REFS blend, on a zoom globe or in a region, starts at every hour the inside source does, as a
+  single forecast could, with `--boundary-cycle` naming the outside run; 20 of 24 hours were refused. On a globe `--lagged 0,3`
+  keeps its older members. `regional --source hrrr-gefs --members 1-8` takes GEFS members 1 to 8 around HRRR; it refused all eight.
+- Members of a zoom roster made from a start at rest are no longer refused for the rounding of their file (8 of 8 on a GFS
+  start), and the two members of a pair are centred on the start in pressure too; both stood 2 hPa off it on a blend.
+- Members that differ only in their edges, and the members of ECMWF's AIFS ensemble, are no longer refused as repeats.
+- Members put round an analysis (`recentre`, `--recenter-on`, `ensemble --analysis`) share the analysis's rain. The one
+  member that had rain at a point got the rain of all and the others none: over Florida on 20 August 2026 a column of 34
+  kg/m2 became 157 in one member. Two storms at one place no longer add their updrafts. docs/recentre.md.
+- A work folder belongs to one order. A second order for another member, source, cycle, lead, place, mesh or edge source in a used
+  `--work-dir` stops before anything is changed and says what the folder holds. It went on with the first order's mesh, start and
+  edges, reported "done" in seconds, and the record named the second order. This holds for `regional`, for its ensembles, for a
+  region cut from a kept run and for a country row on its own mesh. A folder in which an older version already mixed two orders is
+  known by its mesh and its start files and is stopped too. It is not known when only its edges belong to the other order, or when
+  its decoded source files were deleted: use a new folder for such a region.
+- An ensemble ordered again with a longer `--hours` gets longer edges and longer forecasts; it stayed short and said done.
+  A single region of GEFS, GFS, IFS or AIFS does too; it stopped at the edges with "the intermediates do not cover".
+- A region from HRRR or RRFS that was stopped while it downloaded goes on when the same command is given again: whole hours
+  are kept and the unfinished one is fetched again. Until now such a folder stopped for good, with "carries no readable
+  fetch-manifest.json" and then "File exists: met/admissions". `--stage` in a folder without a mesh names the command to give first.
+- Ctrl-C while a region decodes its HRRR hours ends the run at once; it took a minute.
+- A region stopped while its mesh was built builds it again when the same command is given; it stopped at a file that
+  "exists".
+- A regional ensemble shows each stage, each member as it ends, a sign of life every minute, and at the end the folder of
+  its maps; after the mesh it said nothing until the last member was drawn.
+- Members lost to an outage come back when the same command is given again, also when every member was lost.
+- A member whose own maps failed keeps its forecast in the ensemble. It stayed out for good, and a region where every
+  member's own maps failed got no ensemble maps at all.
+- A member of a `global`, `regional` or zoom ensemble that stops goes on from its last checkpoint, and the same command run
+  again keeps the finished members and resumes the others. A member that stopped at hour 44 of 48 was run again from hour
+  0, and nothing continued after the machine restarted. In runs longer than 12 hours each member writes a checkpoint
+  every quarter of its run and removes it when it has ended well; `GPUWM_HEX_MEMBER_CHECKPOINTS=0` writes none.
+  tests/test_member_resume.py, docs/regional-ensemble.md.
+- A storm-following ensemble that lost its machine goes on from its folder with `moving-ensemble --resume`: members that
+  passed keep their output, a member whose controller left its state goes on from it (`moving run --resume`), and a
+  member begun without one runs again from its start. The receipt names the members kept. The command refused its own
+  `--out` folder, so every member ran again from hour 0. tests/test_moving_ensemble_resume.py.
+- An ensemble member that loses stability is run again on the shorter step its stop record names, on every ensemble door,
+  instead of again on its own step, where it was lost from the ensemble. Strict numerics and `GPUWM_HEX_RECOVERY=off`
+  keep the old way. tests/test_ensemble_member_shorter_step.py.
+- Hex ensembles start each member's forecast as soon as its start is ready (`--no-prepare-ahead` waits for the last;
+  `--recenter-on` still waits), and the ensemble maps take the frames each member's export already holds, every frame read in one
+  pass (`--ensemble-frames convert` converts them again). 8 GEFS members on a 60 km globe, 6 h, one card: the ensemble maps in 86
+  s where the former way took 425 s, all 1,089 maps the same byte for byte. tests/test_ensemble_frames_export.py,
+  tests/test_prepare_ahead.py.
+- A region or zoom globe larger than the measured sizes puts as many members on a card as their priced memory allows (up
+  to 4 from 64 GB, 3 on a 32 GB card, 2 on a 16 GB card). It ran one after another on any card.
+  tests/test_co_tenancy_vr_globe_rows.py, docs/zoom-ensemble.md.
+- Ensemble maps show the storms the members made. Their echo came from a smoothed copy of each member, which lost 16 percent
+  of the area above 40 dBZ and 25 percent above 50 dBZ, so the ensemble's strongest echo stood below the member's own map.
+  Members' rain, snow and graupel now count in the ensemble's visibility and precipitation type; before, a visibility map of
+  heavy snow or rain showed the fog alone. docs/regional-ensemble.md, tests/test_ensemble_map_inputs.py.
+- Ensemble maps for gust, CAPE and its cap, storm-relative helicity, sea-level pressure and hail are drawn with the others. An
+  ensemble with snow or graupel in any member draws snowfall (ten to one, and by the Kuchera ratio), sleet, and the chance of
+  snow, sleet and freezing rain, at the hours with winter weather in a member and not for hail on a warm afternoon; its members'
+  frames held the amounts and the ensemble stage did not read them. The snowfall maps have the single run's inches and colours.
+  tests/test_ensemble_products.py, docs/regional-ensemble.md.
+- "Within 40 km of a point" is a circle of 40 km on the ground at every spacing. On globes it was too small. A view too
+  coarse for it (a whole globe at 0.25 degree) has no such maps now.
+- A zoom globe ordered as a member roster gets its ensemble maps.
+- The ensemble maps of a whole globe read as many members' hours at once as the computer's free memory holds. On a computer
+  with 32 GB the 0.25 degree view of three members asked for more than 37 GB and stopped; it now reads one hour at a time
+  there, and an hour's memory is given back before the next is read (11 GB at the highest).
+- A hex ensemble draws its soundings: the members' mean, and all the members with their 10th to 90th percentile envelope,
+  every whole hour, at the places the members' own are drawn, in `ensemble-products/soundings`. It had one per member and
+  none of the ensemble. tests/test_ensemble_soundings.py, docs/regional-ensemble.md.
+- `woof hex global --members` ends with the maps of the ensemble (mean, spread, extremes, chance, postage stamps) in
+  `RUN/ensemble-products`. It ended with each member's maps and named no second command. `--skip ensemble-products`
+  leaves them out. `products --ensemble RUN` keeps maps that are newer than every member's frames and sets older ones
+  aside, where it refused to run. tests/test_global_percentiles.py, tests/test_ensemble_products.py,
+  docs/global-door.md.
+- A storm-following ensemble (`woof hex moving-ensemble`) ends with its own maps: mean, spread, chance of passing each
+  threshold, stamps and the rest, on one window that stands still around every member's refined area. It made tracks and
+  intensity charts only. `woof hex products --ensemble OUT` draws them again; `--skip ensemble-products` leaves them
+  out, and `--retire-member-raw` now deletes the histories after the maps. tests/test_moving_ensemble.py,
+  docs/moving-ensemble.md.
+- The track chart of a storm-following ensemble ends its spread where only one member is left; it fell to 0 km there, as if the
+  members agreed. Its wind is in knots, as on the maps. tests/test_moving_tenths.py.
+- The 10, 50 and 90 percent lines of the storm-following chart stand at the right member: the middle of eight is halfway between
+  the fourth and the fifth, where it was the fourth. For Ian (28 September 2022 00 UTC) the middle line stood 0.9 m/s under the
+  true middle.
+- The packaged storm-following ensemble runs on a case that names no physics. Its rows set an option of the default suite
+  without naming the suite, so every member was refused before its first step. tests/test_moving_ensemble.py.
+- `woof hex moving-ensemble --source gefs --members 1-8` stages and prepares each source member and runs them; the
+  folders and the roster had to be made by hand. The mesh is built once for all of them. tests/test_moving_ensemble.py,
+  docs/moving-ensemble.md.
+- A copied region folder uses its own mesh and writes its own edge files. The copy wrote them over those of the run it was
+  copied from, and on another machine it stopped with "names a grid that is not a file".
+
+### Maps, soundings and what is drawn
+
+- The first map of a run with NSSL microphysics on hex's ArWen physics (`--physics config_microp_scheme=mp_nssl2m`) shows the storms of
+  its start; it was 0 dBZ in every cell. The picture alone changes, not the forecast. tests/test_initial_reflectivity.py.
+- Maps are drawn by the map code of gpuwm 3.1.0 with hex's additions, so one field looks the same from both engines.
+  Titles are in full words (`850 hPa Temperature / Height / Winds`, `Sea Level Pressure`) and give the valid day and
+  year (`Valid Sat 19 Dec 2026 13Z`). Visibility is coloured to 16 km, where all above 2 km had one colour, and the wind
+  and gust scales go to 120 kt. The total of grid-scale snow is named `snow_accumulation_liquid`; `nc`, its old name,
+  still draws it. `render --products all` also draws downdraft CAPE, lapse rates, lifted index, the condensation level,
+  dew point depression, theta-e and temperature advection. The sounding a click opens gives the 4-6 km storm-relative
+  wind of that layer, where it gave the 4-5 km layer's, and a single run's file ends in `_det` in place of `_mean`.
+  tests/test_default_map_set.py.
+- Maps whose numbers change with that map code, on the same forecast files:
+  - Absolute vorticity is taken from the winds on the pressure surface and on the sphere's own distances. On a global view
+    the 500 hPa map had its relative vorticity 20 % too weak at 40 to 60 degrees and 30 to 35 % at 60 to 75.
+  - Winds near the poles are turned to each map point's own north: the 10 m wind was up to 24 kt off in the rows at the
+    poles (15 kt on average). Nothing changes equatorward of 60 degrees.
+  - Wind barbs point along their wind on a projected map. On a map as wide as the United States they were up to 24 degrees
+    off at its sides, and on a map of Antarctica they stood upside down beyond the pole.
+  - Shear starts at the 10 m wind; helicity, the storm parameters and the soundings use one storm motion (Bunkers, 2000, with
+    the mean wind by height). 0-1 km helicity and shear change by a step or two of their scales.
+  - Outside a region's forecast the 2 m dew point depression is empty; it was drawn as 0.
+- A products pass draws every map the run carries the fields for. It made 15 on a global view and up to 49 on a region
+  and left out visibility, fog, humidity aloft, heat index and fire weather, which someone had to know by name. For
+  one hour of a 120 km globe the global view is now 86 maps, at 222 s of processor time in place of 66 and 129 MB of
+  pictures in place of 22; its Europe view is 96 maps, 5.2 s in place of 2.8. `--map-set standard` draws the shorter
+  set, and a host whose memory cannot hold the full one draws it by itself. The ECAPE family stays a choice.
+  tests/test_default_map_set.py, docs/products-door.md.
+- Every map of a view is in one unit system. Over Europe the rain of one hour was in inches beside total rain in mm,
+  and the day's temperature extremes in F beside hourly temperature in C (engine patch 0091). `--units us` and
+  `--units metric` on `products` and `render` choose it; `auto`, the default, goes by the place as before.
+  tests/test_units_option.py, docs/products-door.md.
+- A region's maps show where its forecast ends. The ground outside is grey, the edge is drawn, and the line under the
+  title says that there is no forecast outside it. A town past the edge, such as Sacramento on a 3 km region round Los
+  Angeles, was drawn like a dry and calm town inside it (`woof hex redraw` shades the same). CAPE, shear, helicity and
+  humidity maps show it too, with
+  towns and the grid of latitude and longitude. The outer seven rows of cells follow the driving model, are not drawn
+  and lie in the grey. A region that moves is not outlined. tests/test_forecast_area.py, docs/products-door.md.
+- Echo and rotation maps give each point the strongest value of its own model cell, on a single run's maps and an ensemble's
+  alike. Hail maps already did.
+- Total, low, middle and high cloud are four full-size maps on every view. The one default cloud map was a sheet of
+  three thumbnails, 1104 x 427 pixels beside maps of 1400 x 1000. tests/test_default_map_set.py.
+- One map shows the line between rain and snow. Rain, freezing rain, ice pellets, a mix and snow have a colour each,
+  in three depths by rate, in place of four small yes/no maps in one red (engine patch 0094). The four are still drawn
+  by name: `categorical_rain` and its companions, or `precipitation_type`. tests/test_map_corrections_0715.py,
+  docs/products-door.md.
+- Winter runs draw their snowfall: run totals at ten to one and by the Kuchera ratio on every view with snow in it. A
+  default December run made snow depth and a yes/no snow map, but no snowfall map. Histories of the MPAS suites store
+  `graupelnc` beside `snownc`.
+- The Kuchera snowfall map counts only what fell as snow, by the precipitation type of each stored interval. Sleet, and ice
+  inside freezing rain, count on the 10:1 map, whose title says snow and sleet, and no longer get the depth of snow. On a
+  60 km globe of 5 January 2025 with hourly frames, the 24 h Kuchera total falls from 27.6 to 9.7 in at Louisville and from
+  17.9 to 10.6 in at Charleston, West Virginia; the 10:1 total does not change. Ice that lands where the 2 m air is
+  3 C or warmer is hail and counts in neither: a storm run over Iowa in May showed 2 to 3 inches of snow.
+- Snow depth has its own colours, to 15 ft or 450 cm, and a plain title.
+- A region with cells finer than 4 km draws its hail by default: the hour's largest hail and the run's, from the
+  hailstone model, at the ground and in the column. Such a run already paid for the hail model, 20.8 s in place of
+  about 18.3 s a forecast hour on a 38,278 cell 3 km region with 0.6.2, and no map showed it. Its frames carry the
+  run's largest hail too: `HAILCAST_RUNMAX`, `HAIL_MAXK1_RUN` and `HAIL_MAX2D_RUN`.
+  tests/test_hailcast_run_maximum.py, tests/test_default_map_set.py.
+- Sea-surface temperature maps use a scale for the sea, 28 to 95 F in 2 F steps, and draw ice in one grey. They used
+  the air-temperature scale, on which every warm ocean was one dark red, and showed the temperature of the ice as if
+  it were water, down to -36 F (engine patch 0094). Opened on a 120 km globe of 16 December 2026.
+  tests/test_map_corrections_0715.py.
+- The false line across the Arctic Ocean is gone from whole-globe sea-surface temperature and sea-ice maps. A coast
+  that ends on the date line, Wrangel Island's, was drawn from one edge of the map to the other (engine patch 0090 of
+  the bundled renderer). The known issue it had since 0.7.6 is closed. tests/test_map_corrections_0715.py.
+- On vorticity maps a storm of the Southern Hemisphere has the colours of a northern one. The maps draw absolute
+  vorticity cyclonic positive on both sides of the equator and say so under the title; southern storms, whose
+  vorticity is negative, were faint grey (engine patch 0092). Opened on a 120 km globe of 16 December 2026.
+  tests/test_map_corrections_0715.py.
+- Pressure maps: sea-level pressure is smoothed over all sloping ground, global and continental maps draw thin isobars
+  every 4 hPa, highs and lows are marked where they are with their value, and a cell at the edge of a whole-globe map
+  no longer paints a band across it. The freezing-level map is drawn at high latitudes, and its grey marks only ground
+  colder than 0 C (engine patches 0070 to 0072 of the bundled renderer).
+- Global and continental pressure maps keep every H and L on its centre with its value beside it, and mark only systems with
+  a closed isobar of their own (engine patch 0074).
+- A temperature keeps its colour on every map: a whole globe's temperature and dewpoint maps have the colours of a regional
+  map (the bar is widened, to -100 and 130 F at 2 m), and so has a small or flat grid.
+- Heat index, wind chill, apparent temperature, wet bulb and wet bulb globe temperature are in the unit of the 2 m
+  temperature map: F in the United States, C elsewhere. The heat stress maps show no false hot spots in calm air at midday.
+- The full map set leaves the wet-bulb globe temperature, heat index and wind chill maps out of a view until one cell in a
+  hundred of the map reaches their scale (50 F wet-bulb globe temperature, 80 F heat index, air at 50 F or colder), and
+  names each once under `products_unavailable` with the reason; such a map is neither skipped nor failed, and a map named
+  in `WOOF_HEX_VIEW_PRODUCTS` or `--products` is drawn whatever it shows. On a 3 km snowstorm of 5 January 2025 the
+  wet-bulb globe temperature map was one dark blue disc at every hour. Wind chill joins the full set (engine patch 0089).
+- The wind chill map is drawn, in air at 50 F or colder. It was on the product list and always skipped.
+- A whole globe's 2 m temperature map through `woof hex render` shows the cold below -60 F in its own colours: on a 60 km
+  globe of 22 May 2024 12Z the door held the bar to -60 to 120 F, and 1,935 of 163,842 cells, down to -104 F, were one
+  colour; the bar runs -100 to 120 F. tests/test_one_colour_scale_per_run.py.
+- The simulated satellite map sees snow, graupel and thin high cloud. In a 3 km snowstorm (6 January 2025, 00Z) 72 % of
+  the region is colder than 260 K, where GOES-16 saw 77 % and 0.7.13 showed 29 %.
+- The gust map no longer brings the wind at the top of the boundary layer to the ground. Against one-minute station peaks
+  (65 station-hours of the same storm) the mean error falls from +5.6 to +2.0 kt and the absolute error from 6.4 to
+  3.7 kt. Histories carry the friction velocity `UST` for it.
+- The strongest-wind maps read the largest 10 m wind of every model step on every suite. They were drawn from the wind at
+  the top of each hour, so a squall line that passed between two hours was missing. Histories gain `wind_speed_10m_max`.
+- The strongest-wind map of hour 0 on the WOOF-physics suites shows the start's own 10 m wind; it was calm everywhere (0 m/s
+  in every cell of a 3 km Iowa region under winds up to 19.6 m/s). tests/test_f000_start_frame.py.
+- Storms south of the equator have their updraft helicity and storm-relative helicity on the MPAS suites and `hrrrv5`, and fire the
+  `uh25` trigger of `[hex_nests]`. MPAS-A counts only counterclockwise rotation; exact mode keeps that.
+- On a region split across cards (same-host ranks or rate classes), the 0-1, 0-2 and 0-3 km updraft-helicity maxima are
+  written on their own cells; before, each band sat one to three cells off, and hour 0 differed from one card's by up to
+  1.58 m2 s-2. tests/test_uh_layers_partitions.py.
+- A zoom globe with cells of 4 km or finer writes the 0-1, 0-2 and 0-3 km updraft helicity that its map list names, as a
+  region does. Nine maps over its fine area were listed and reported as not stored. `--uh-layers off` leaves them out.
+  tests/test_regional_uh_layers_default.py.
+- Smoke maps are titled "Near-Surface Smoke" and "Column-Integrated Smoke", in the colours of woof's own smoke maps. The title
+  was the name of the variable in the file, and the colours stretched to each hour's own range.
+- Continent maps draw national borders and wide state lines only: the Europe view lost its departement, municipality and
+  county lines and its black blots over the Balkans, and the North America view its US county mesh.
+- Maps with wind barbs have no flow lines drawn under the barbs any more.
+- Wind arrows (`--quivers`, `--curved-quivers`) that would touch are left out. In a wind stronger than the key's,
+  neighbouring arrows ran into each other and a row of them read as one line. The same points keep their arrow from hour
+  to hour (engine patch 0067 of the bundled renderer).
+- The cloud levels sheet of a run with no cloud fraction says "cloud water or ice: yes/no" once, in its title, and names
+  its panels Low, Middle and High cloud. Each panel carried the whole sentence, and the middle one ran to two lines. On
+  every map, state and province lines are left out where they lie closer together than 6 pixels on average over an
+  eighth of the map's width and height; a full-size map of the United States or of France keeps them. On the sheet's
+  small panels an island such as Ireland still keeps its county lines, because the sea round it counts as room (engine
+  patch 0068).
+- A whole-globe run draws close-ups of South America, Africa, Asia and Australia beside North America and Europe.
+  tests/test_continent_views.py.
+- A whole-globe run draws its soundings and meteograms at one or two cities a continent (Oklahoma City, Sao Paulo,
+  London, Nairobi, New Delhi, Tokyo, Sydney); half were in Kansas and Oklahoma. tests/test_world_soundings.py.
+- The maps of a globe with several fine areas (`zoom --storms`) are headlined by the place each area is over, not by the
+  mean of them all: a map of Florida read `44.77N 23.23W`. tests/test_map_headline_place.py.
+- Maps, soundings and meteograms of the 120 km globe are headlined 120 km; they read 121 km from the measured cell
+  spacing. tests/test_uniform_globe_label.py.
+- A sounding writes "Wind (kt)" under its lowest wind barb; the 10 m barb was drawn through it.
+- A sounding point outside one of the grids is left out of that grid by name. It used to stop the whole request.
+- `woof hex forecast` draws each hour's maps as the hour is written, as the global, country and variable-resolution
+  doors do. Its first map waited for the whole forecast: on a 2 h 60 km run the first map came at 152 s, after the
+  forecast had ended at 104 s, and a 24 h run showed none before its last hour.
+- A run with maps more often than hourly ends whole. The maps over a window of hours (rainfall of 1 hour, the run's
+  strongest wind, updraft helicity tracks) close at whole hours only; on a zoom globe with maps every 15 minutes each
+  frame between two hours was asked for them alone, made none, and counted as a failed map, so the run ended with a
+  failed products step although every map was there, and those frames were drawn twice (0.7.6 to 0.7.13).
+  tests/test_quarter_hour_maps.py.
+- Products of a run with no surface layer (the none and held_suarez suites) end with exit 0 and draw every map their
+  frames hold; the soundings, the 2 m and 10 m maps, the parcel fields and the cyclone tracks are left out with a line
+  that says why. held_suarez frames after the start carried a 2 m temperature of 0 K (its map read -273 C everywhere),
+  and the none suite's products exited 1 with every map drawn. tests/test_column_store.py, tests/test_held_suarez.py,
+  tests/test_parcel_fields.py, tests/test_tc_products.py.
+- A map program that finds no border data says so once on stderr, naming where it looked; it made maps without
+  coastlines, borders or county lines in silence. The products door sets the border data, so its runs print nothing.
+- A map or sounding program that does not load on the machine is named before the first step, and the forecast ends with
+  exit status 0 and its files kept; `products-missing.json` names what was not drawn and the command that draws it. Such a
+  run ended as a failure after the whole forecast. tests/test_drawing_programs.py.
+- The colour steps of a theme file (`WOOF_HEX_THEME_BASE`) are converted to the unit of the map. They are read as inches
+  and degrees F, but were laid unchanged on maps in mm and degrees C, as maps outside the United States are: a rain map
+  became one colour. A theme with steps written in mm, cm or degrees C now needs `"units": "metric"` in its `colormaps`;
+  without it the render prints one warning. Maps without such a theme are unchanged.
+- `WOOF_HEX_THEME_BASE` names a theme file laid under every map theme the render door writes, so a host's theme (curved
+  wind arrows, for one) reaches the maps of every command. `global`, `regional`, `country`, `mesh-plan` and `moving`
+  draw their maps themselves and take no `--curved-quivers`. Unset, every map is drawn as before.
+  tests/test_render_theme_base.py.
+
+### Files a run writes
+
+- One name for a field on every route. The default globe called 2 m temperature `t2` and a region on an MPAS suite
+  `t2m`, and nine fields differed so. Every history file has MPAS-A's names now, with its units and descriptions. The
+  old names (`t2`, `tsk`, `pblh`, `olr`, `glw`, `swdown`, `u_zonal`, `v_meridional`, `normal_u`) still open the same
+  data for one release, and no data is stored twice, in the file or in a kept store. A region started from a later hour
+  of a default run takes that hour's skin temperature now; the names did not match, so it kept the first hour's.
+  tests/test_mpas_names.py, docs/manual/06-forecast.md.
+- The files of a default (`gfs_v17`) or WOOF-physics run carry sea-level pressure, 500 hPa height, CAPE and CIN:
+  `mslp`, `height_500hPa`, `cape` and `cin`, the names and units of an MPAS suite's `diag` file, by the same kernels.
+  They came as maps or in the run's store only before. On an idle 32 GB card a frame of 163,842 cells and 40 levels
+  took 0.24 s of card time; the forecast does not move. `WOOF_HEX_COLUMN_FIELDS=off` leaves them out.
+  tests/test_column_fields.py, docs/manual/06-forecast.md.
+- `export --nc-format` writes the format it names. `cdf5`, the default, and `cdf2` both wrote compressed netCDF-4
+  under those names, and the receipt repeated them, so a program that reads classic netCDF alone could not open the
+  file. The default is `netcdf4` now, the same compressed file as before under its own name; `cdf5` and `cdf2` are the
+  uncompressed classic formats, and the receipt says what was written. The same holds for the frames `render
+  --keep-scratch` keeps. tests/test_nc_format.py.
+- The frames of the default global run (`cuda-history.*.nc`) carry an unlimited time axis, as MPAS-A's files do. With
+  0.7.13 it had the fixed size 1, and `convert_mpas` took it for one more dimension of every field: on a 60 km run it
+  asked for 2.3 TB of memory. tests/test_history_time_axis.py.
+- The header of the default global run's frames names the run: woof hex and woof with their versions, the physics
+  suite, each scheme, the time step and the start. In 0.7.13 it held a fixed engine commit and notes on the
+  Grell-Freitas convection scheme, which `gfs_v17` does not run, and no suite or version.
+  tests/test_history_run_header.py.
+- History, diag and restart files of a run on the MPAS suites name the program that wrote them, its version, the
+  command, the run's length and its physics mode with the corrections it applied. In 0.7.13 a default 6 h regional
+  run's files said the processor build of MPAS had made a five-day run. Exact mode (`--physics-mode exact`) writes
+  MPAS-A's own words, as before. tests/test_native_stream_header.py.
+- Exported frames name woof hex, its version, the physics suite and the mesh in TITLE and their releases in
+  MPAS_SOURCE, and SST declares NaN as its missing value; they were titled as an MPAS-A v8.4.1 port history. Data bytes
+  are unchanged. tests/test_export_product_name.py.
+- History frames name their two surface pressures: `surface_pressure` is diagnosed at the valid time from the equation
+  of state (MPAS-A's psfc_p), and `psfc` is the hydrostatic lowest-interface pressure the surface physics received at
+  the start of the step. Both carry units and a long name; values are unchanged.
+  tests/test_history_surface_pressure_labels.py.
+- Hour 0 shows the radiation and cloud cover of the first physics call, and for `gfs_v17` the reflectivity of the start's own
+  cloud; the frame held zeros. tests/test_f000_first_call.py, tests/test_initial_refl10cm_nonfinite.py.
+- The first frame of a run holds the roughness and leaf area of the first physics call on every suite. A 120 km `gfs_v17`
+  run wrote one roughness for all land, one for all water and a leaf area of 2 everywhere. tests/test_f000_first_call.py.
+- The land ice of the default globe has a leaf area of 0; it held the land model's undefined value, -1e36, with no fill
+  value on the file. The first frame of the MPAS suites has the leaf area and ground heat flux of the first physics call,
+  and every run writes the downward shortwave at the ground, so a GRIB2 file of any run has it.
+- The `gfs-sfcf` files of a `gfs_v17` run give the land mask and the soil and vegetation types the suite runs on, from hour
+  0. They gave those of the static file, which are of another list: on a 60 km globe of 19 January 2025, 376 cells the
+  suite runs as water read as land, and 209 more as ice. tests/test_gfs_history_gfs_v17_placeholders.py.
+- The GFS-style history writes `hgt_hyblev1` above the ground, as GFS does; it was the height above the sea.
+  tests/test_gfs_history.py.
+- The model's own heat capacity (cp 1004.5) where 1003 stood: the GFS-style history's temperature (0.13 K too cold at
+  250 hPa), the ozone start, the SPPT humidity guard, and the tracker's CAPE, which also took the mixing ratio for a
+  specific humidity in its 2 m dewpoint. tests/test_gfs_history.py, tests/test_storm_tracker.py.
+- Reflectivity and relative humidity in every output stream are those of the file's own time. A stream written more
+  often than the diagnostics stream, or on another period, repeated the last values computed: on the 60 km globe with
+  radar files every 12 minutes and hourly diagnostics, 11 of 15 radar files of three hours were repeats.
+  tests/test_stream_alarm_fields.py.
+- `--history-from-minutes` starts every forecast output stream at its lead. Radar, gravity-wave and user-defined
+  streams were written from hour 0. Restart and analysis files keep their own times.
+  tests/test_history_from_every_stream.py.
+- Running maxima, means and precipitation accumulations keep their full window when a faster stream also writes them.
+  The running 1 km reflectivity maximum is sampled on every step on Thompson and WSM6, from the two levels around 1 km.
+  tests/test_window_owner.py, tests/test_reflectivity_1km_sampling.py.
+- On the RRFS suites the 0-2 km integrated wind uses both wind components, the 0-2 km maximum wind stops at 2 km, the
+  mean 10 m wind and vertical velocity are means over the file's own window, and the precipitation-rate maximum is
+  written for every microphysics scheme. Default files no longer hold fields that the run does not compute.
+  tests/test_convective_named_quantities.py, tests/test_interval_maxima.py.
+- After a restart between two whole hours the hourly strongest wind of the MPAS suites starts again at each hour. It kept the
+  strongest wind of the run, up to 11.4 m/s too strong. tests/test_wind_max.py.
+- Zoom, 15 km and 10 km globes save every hour, fitted to the run's length (runs of 4 and 10 hours were refused), and the
+  plan prints the frames, their size and the free disk first.
+- The dry-air mass of each step in the receipt of a one-card run (`gfs_v17` and the other suites with WOOF-ArWen's columns) is that
+  step's. It was the next step's since 0.7.0, and under `gfs_v17` the first one could be a random number. A sum that is no number
+  is now a note in the receipt; it ended the run, which then started again with half the step.
+  tests/test_owned_dry_mass_columns.py.
+- The receipt of a `gfs_v17` run records woof's radiation and cloud switches `WOOF_GFS_V17_RAD_LID_LAYERS`,
+  `WOOF_GFS_V17_SEA_DROPLETS` and `WOOF_GFS_RRTMGP_W30`; docs/gfs-v17.md gives what gpuwm 3.1.0 corrects in the top
+  layer and over dry-season land.
+- History files are 21 to 27 % smaller after the first on the MPAS suites. The ozone climatology, which never changes in a
+  forecast, is written in the first file only, and each later file names that one; `--history-ozone every` writes it in all, as
+  strict numerics and exact mode do. tests/test_history_static_once.py.
+- History files are compressed with a faster coder at about 1 to 1.6 % more size and the same values. The former one took 1.7 to
+  2.0 times the processor work. The files are ordinary deflate NetCDF. Strict numerics, exact mode and a zlib level you name keep
+  zlib. tests/test_history_compression.py.
+
+### Restarts and runs that stop
+
+- A kernel compile process that dies no longer leaves the run waiting for ever. Under Python 3.12.1 to 3.12.7 (Ubuntu 24.04 brings
+  3.12.3) and 3.13.0, a compile process of its own (a large kernel) that ran out of memory or crashed, or was still compiling as
+  the run ended, hung the program without a word. The kernel is compiled once more and the run goes on, or ends. 0.7.13 has the
+  fault. tests/test_compile_memory.py.
+- Every forecast keeps a rolling checkpoint, written beside the steps so the card does not wait for the file. The same
+  command in the same folder, or `woof hex resume FOLDER`, goes on from it, and no finished hour or checkpoint is removed.
+  No run kept a checkpoint unless one was asked for, the forecast door refused its own folder, and a rerun of a country
+  region deleted the whole forecast folder. tests/test_forecast_resume.py, docs/other-commands.md.
+- Ctrl-C on the step of a full output hour no longer loses that hour. It ended the program that was writing the hour's files
+  while the checkpoint of the same step was sealed, and the forecast went on from there one hour short, without a word. The
+  writer now finishes. A run that an older version, a power cut or a full disk left that way heals: it goes on from the
+  checkpoint before the missing hour, makes it again, and says so. Files moved away after they were finished count as made.
+  tests/test_forecast_resume.py, tests/test_stream_writer_ctrl_c.py.
+- The 15 km globe (2,621,442 cells, the default suite) ran 6 h on four 96 GB cards of one host. docs/gfs-v17.md names what
+  it held: up to 92,253 MiB a card and 348 GB of the machine's main memory.
+- A step that loses stability goes back to the newest checkpoint and on with half the step, then on its own step again, on
+  every route; the run ended there. Strict numerics stops as before. tests/test_forecast_resume.py.
+- A forecast that loses stability again after going back keeps the shorter step to its end; a resumed forecast that lost
+  it stopped with exit status 1. tests/test_forecast_resume.py.
+- `woof hex resume RUN --hours N` runs a region past the hours it was prepared for: the boundaries are written through
+  the new end. The run stopped at its old last hour. tests/test_regional_lbc_series_complete.py.
+- A run resumed with its earlier hours put back in its folder, as on another machine, draws the maps over an hour window
+  (1 h and 6 h rain, updraft helicity and run wind maxima) as each later hour closes; they waited for the end pass, as
+  the run's list of closed hours began at the restart. tests/test_first_look.py.
+- A resumed global run is one run again. `woof hex global` moves the stopped forecast's folder aside before it
+  resumes, and the maps, the export and the scoring then read the resumed hours only: a ten-day run resumed at day 6
+  ended with four days of maps. The hours before the resume are linked back into the forecast folder, and no space is
+  used twice. tests/test_resume_keeps_one_forecast.py, docs/global-door.md.
+- A zoom globe that goes on from a checkpoint (`--forecast-arg=--restart-from`) exports beside its forecast only the
+  hours after the checkpoint; the live export waited for the hours before it, which the forecast does not write again,
+  and the command then waited its full 15 minutes after the forecast. tests/test_resumed_live_export.py.
+- A run continued from a checkpoint takes the same first step as the run that did not stop. Its first wind reconstruction
+  took another kernel, which rounds differently in binary32: on a 3 km `convection_permitting` region the two runs were up
+  to 0.9 K apart in 2 m temperature within the hour. A checkpoint also carries the cloud fraction held between two
+  radiation calls; a continued run had no cloud until its next one. tests/test_mpas_resident_sync_v842.py,
+  tests/test_moving_mpas_route.py.
+- A default global run resumes from its checkpoint with another time step, on one card or several, so a run that stopped
+  on an instability goes on with a shorter step from where it stopped. The checkpoint's time must be a whole number of
+  the new steps; one that is not is refused with one that is. tests/test_restart_step.py.
+- A run that stopped on several cards resumes on any count of cards. With the default global physics and the WOOF-ArWen suites a
+  checkpoint holds each card's own columns; it now names them, so it is put together and cut again for the cards of the resumed
+  run (an array that cannot be cut is refused by name). A plain resume takes the count that wrote it, or what the machine has;
+  it chose its cards anew, so a checkpoint written on two cards was refused on a machine with four. One written by 0.7.13 or
+  earlier resumes on its own count only, and asking for another is refused at once with the command that resumes it.
+  tests/test_restart_ranks.py, docs/manual/12-same-host-ranks.md.
+- A checkpoint refused for its physics names the settings that differ, with the checkpoint's value and the run's.
+- A forecast restarted with an analysis takes the ground of the analysis too: skin temperature, soil temperature and water, water
+  on leaves, and snow, as NOAA's own cycling start does. It took the air alone, so what an analysis had put right in the ground
+  was lost, and nothing said so. It also takes the particle numbers and the graupel volume, where the file names them (global
+  attribute `analysed_numbers`): from 0.4.11 to 0.7.13 graupel that an analysis had added began with no particles, which TEMPO
+  reads as the densest hail. A value goes in where it differs from the forecast's own; an analysis that leaves the ground alone
+  changes nothing. What the file does not hold goes on from the forecast. A land surface with four soil layers takes the change of
+  soil temperature from a file on nine levels as the mean of each layer. The run prints both lists and the receipt keeps them
+  (`ground`). On one card, several cards and local time steps, with every physics but `gfs_v17`, whose land has its own fields.
+  With `--iau on` the analysis comes in as an increment of the air; the ground then goes on from the checkpoint, and the run says
+  so. tests/test_analysed_ground_in_a_restart.py, tests/test_rda_restart_numbers.py.
+- A forecast that restarts on an analysis no longer cools or warms dry ground at its first step (`hrrrv5` and every suite with
+  the RUC land). The land charged the ground for the vapour the analysis had put into the air: 2 g/kg more cooled the skin of
+  dry west Texas by 1.7 C in the first step and the 2 m temperature by 0.25 C, gone in 6 to 12 minutes. The vapour at the skin
+  now follows the air where the ground is dry, and 0.01 C is left. The run's receipt says how many cells moved.
+  `--physics-mode exact` keeps MPAS-A's. tests/test_analysed_ground_in_a_restart.py.
+- `python -m woof.hex.mpasphys.rrfs.tempo_refl_v303 FILE` rewrites an analysis' reflectivity with the corrections the run
+  that wrote the file had (its `physics_corrections`). It used the pinned operator, up to 1.6 dB lower in melting snow and
+  0.03 dB on average (3 km, Iowa, 21 May 2024).
+- A forecast that turns unstable stops at the step that did it and says the hour, the place, the height, the strongest updraft
+  and wind, the step it used and the step to try, on the screen and in `forecast-stopped.json`. It said that a validation flag
+  had refused the step, and on the MPAS suites it ran on to the next output first. tests/test_forecast_stop.py,
+  tests/test_checked_step_winds.py.
+- A map that falls between two whole seconds no longer ends the forecast, as with steps of 22.5 s and maps every 10 minutes. A
+  run that lost stability and went on with such a step by itself met it too. tests/test_native_geometry.py.
+- A resumed global run that stops again resumes with the same command; the second time it named a checkpoint that had moved.
+  tests/test_resume_aside_relative.py.
+- A forecast that died on a full disk no longer holds its card. The command and the program that keeps its hours waited for each
+  other: one held a card for 2 h 13 min. tests/test_store_record.py.
+- Ctrl-C or `kill` on `global`, `regional`, `country`, `mesh-plan`, `s2s` and `hillclimb` ends the forecast it started, is
+  recorded as stopped and said in one line. After a `kill` the forecast went on and held the card. A forecast whose maps are
+  still being drawn when it ends says so, and names the switch that waits for them. tests/test_run_stop.py,
+  tests/test_nothing_left_running.py.
+
+### Cards, memory and speed
+
+- A `hrrrv5` region takes a third to nearly half less time than with 0.7.13. Seconds of steps a forecast hour, without the start
+  and the files, 0.7.13 then 0.8.0, one run of each on one 32 GB card, 86,000 to 121,000 cells: a storm day over Iowa at 3 km
+  40.8 and 26.0, a winter night over Kansas at 3 km 47.2 and 26.0, the West in December at 3 km 37.5 and 24.1, Iowa at 1.25 km
+  150.1 and 84.2. A step is shorter to compute (0.145 s for 0.204, Iowa) and longer in the forecast (20 s for 18 s at 3 km). It
+  uses more card memory where the card has it: 24.9 GB at the highest for 19.6 (Iowa, 86,380 cells).
+- A run takes as many cards as pay for themselves. A default 60 km globe on a machine of eight cards took all eight for
+  1.9 times the speed of one (3.3 s against 1.7 s a forecast hour, 0.7.6), and a run on the MPAS suites took one card
+  however many stood idle. A run takes a further card now where each keeps about 65,000 columns of 55 levels: 60 km takes
+  two, 30 km eight and 120 km one; it takes more where only that holds the run. A card another program uses is left
+  alone, and the run prints its choice. The count for each mesh follows the splits measured on 0.7.6 (two, four and
+  eight cards) and was not timed again on this version. `--devices` names cards as before. tests/test_card_choice.py,
+  docs/global-door.md.
+- A region on the MPAS suites uses the idle cards of the machine by itself. It ran on one card unless `--devices` named
+  more: a 558,999-cell 3 km `hrrrv5` region stepped a forecast hour in 182 s on one card, 95 s on two, 51 s on four and
+  32 s on eight (0.7.6). The regional door takes the free cards that pay, as the global doors do. A region too large for
+  its cards is refused before the mesh and any download, in words that say how many cards like these hold it.
+  tests/test_region_takes_cards.py.
+- A run takes any number of cards, not only 1, 2, 4 or 8. A machine with three cards ran a 30 km globe on two, and one
+  with five, six or seven ran it on four. tests/test_card_choice.py, tests/test_samehost_automatic_v841.py.
+- On Windows and WSL2 a run that fits one card stays on one. Such a machine has no rank processes, so several cards run
+  as threads of one process, slower than one card (1.03 s a step on two against 0.50 s on one, a 1 km region, 0.7.6), and
+  a machine with two cards took both. A run that does not fit one card still runs over several there, and says that fast
+  runs on several cards need Linux. tests/test_card_choice.py, docs/manual/12-same-host-ranks.md.
+- A forecast on several cards takes the fast parts one card takes: the replayed dynamics, the fast scalar transport of a region and
+  the fused acoustic step of 59 levels. A 3 km `hrrrv5` region of 31,251 cells takes 0.031 s a step on two cards, for 0.060 before
+  and 0.045 on one; one of 120,467 cells 0.097 s, for 0.103 and 0.166. Large globes take the time they took. In strict numerics
+  two ranks give one card's words. tests/test_fast_regional_transport_ranks.py, docs/fast-mode.md.
+- In the default numerics a forecast on one card and the same forecast on several differ by rounding, which grows as in any
+  forecast: after 6 hours of a storm day over Iowa 8.0 and 8.1 % of the region had echo over 35 dBZ. Two and four cards gave the
+  same forecast in every field. For one answer on any count of cards use `--numerics strict`. docs/manual/12-same-host-ranks.md.
+- The rank processes of a forecast on several cards run on the processors of their own card by default; only the thread
+  route did, and only with `WOOF_HEX_RANK_AFFINITY` set. Each rank prints the mask it runs on, or why it is not bound, and
+  the receipt keeps it (`cpu_affinity`) with the count of graph launches. tests/test_rank_affinity.py.
+- The GPU extras (`gpu-cu12`, `gpu-cu13`) install NCCL on Linux, so `--samehost-transport auto`, the default, copies
+  halos card to card wherever every pair of cards reaches the other. On a plain `pip install "recast-woof[gpu]"` it found
+  no NCCL and staged every halo through host memory: 8.6 GB per card over 60 steps of a 1 km region on two cards. The
+  NCCL floor is 2.27, so each CUDA extra installs beside a PyTorch of the same CUDA. tests/test_extra_pairs.py,
+  docs/manual/12-same-host-ranks.md.
+- Asking for card-to-card copies (`--samehost-transport peer`) no longer makes two cards slower than one. It moved the
+  run from one process per card to threads of one process: 1.03 s a step on two cards for a 1 km region, where one card
+  takes 0.50 s and two processes 0.27 s (0.7.6). The run keeps one process per card and copies card to card through NCCL
+  where every pair of cards reaches the other, through host memory elsewhere, and says which. On the default physics the
+  word was ignored and does the same now. A run that has to use threads says what they cost. tests/test_rank_processes.py,
+  docs/manual/12-same-host-ranks.md.
+- The peer-to-peer halo switch (`WOOF_HEX_P2P_HALO=1`, option) copies card to card again with CuPy 14.3.0, and a run that
+  asks for it and cannot have it says so on the screen: `fast mode: card-to-card halos between ranks 0 and 1 ... not
+  taken: <why>; these halos go through host memory`. With CuPy 14.3.0 0.7.13 staged every halo through host memory, and
+  only the transport's receipt said it. Where NCCL carries the halos one line says that the switch does nothing.
+  tests/test_p2p_halo_transport_v841.py.
+- Two rank processes on one card (`--devices 0,0`, or more ranks than cards) run again with CuPy 14.3.0, which a fresh
+  install of 0.7.13 brings. CuPy 14.3.0 refuses a CUDA memory handle that holds a byte above 127, so the ranks could not
+  share TEMPO's tables and a `hrrrv5` or RRFS forecast stopped at its start with "OverflowError: value too large to
+  convert to char". With `--numerics strict` two ranks give the one-rank `hrrrv5`
+  forecast in every word (3 km region, 1 h). tests/test_device_share_radiation_budget.py.
+- A run on several cards with `WOOF_HEX_PER_RANK_OUTPUT=1` (one file a card) no longer stops at its first frame when it writes
+  the largest 10 m wind, hail or smoke. The first card was handed those fields for the whole mesh; now every card keeps its own
+  cells. tests/test_hailcast_wiring.py.
+- `woof hex forecast --devices 0` runs an MPAS suite on that card; it was refused with "needs at least two rank devices".
+- Automatic card choice on a machine without CuPy goes on without the cards' free memory instead of stopping with "No
+  module named 'cupy'". tests/test_samehost_automatic_v841.py.
+- The column schemes of a default run take their work memory in turn from one block: MYNN-EDMF sizes it, TEMPO and RRTMG
+  borrow it. RRTMG runs the engine's one-kernel solvers, which keep no array for each g-point (`WOOF_FAST_DEFAULTS`, now
+  set by the hex door). On a 10,739-cell `hrrrv5` region the arrays alive at the fullest moment fall from 6,195 to
+  4,218 MiB. The block changes no byte of a forecast; `GPUWM_HEX_PHYSICS_BLOCK=0` gives each scheme an area of its own.
+  docs/fast-mode.md, tests/test_physics_block.py.
+- Card prices come from measured runs of the binary32 default, and the card decides how much work memory a run takes. The price is
+  the highest use measured with that much work memory, plus 10 %. A run that fits with full work areas takes them; one that does
+  not takes small ones, which give the same bytes about a fifth slower. One line of the log says which and why (`woof hex: work
+  areas: ...`), and `mesh-plan`, every plan, the card counts and every refusal follow the same rule. The binary32 default holds
+  more than the default of 0.7.13 did: 18,152 MiB against 15,064 for a 59,327-cell `hrrrv5` region (3 km, 324 km radius), and
+  13,984 with small work areas. That region runs on a 24 GB card with full areas and on a 16 GB card with small ones. An `hrrrv5`
+  region of about 108,000 cells keeps full work areas on a 32 GB card, with radiation batches of 1,024 columns: 25,926 MiB and
+  .160 s a step, against .183 s with small ones, every field the same. `WOOF_HEX_FAST_SMALL_WORK=1` or `=0` takes the choice from
+  the card. The front page and chapter 6 of the manual list what a plain command asks for. docs/fast-mode.md,
+  tests/test_fwd_speed_memory_price.py, tests/test_readme_card_table.py.
+- A region too large for the card is refused with the largest one that fits, as the option that asks for it
+  (`--radius-km 282`). tests/test_fwd_speed_memory_price.py.
+- The card check counts what fast mode holds on every suite of the MPAS physics, on globes and regions, in the plans that count
+  cards too. Only an `hrrrv5` region was priced: any other run with `GPUWM_FWD_SPEED=1` was admitted at the price of default
+  numerics and could run out of card memory part way. The rest use the one measured price (1,700 MiB and 13.5 % more) until each
+  has its own. Where only the fast path's work memory is too much, the run keeps binary32 with small work areas and says so
+  (`WOOF_HEX_FAST_SMALL_WORK=1`): the same forecast, a little slower. tests/test_fwd_speed_memory_price.py.
+- A globe or region on the MPAS suites whose card has the memory asked for and little more takes its radiation in batches
+  of 1,024 columns instead of up to 4,096, with the same forecast value for value: an hour at 120 km held 6,586 MiB
+  instead of 7,422 on a 24 GB card. The wide batches came with 0.7.10 and the prices are older than they are.
+  tests/test_compact_memory_admission.py.
+- In binary64 (`WOOF_HEX_FAST_DEFAULT=0`) a 10 or 12 GB card is asked for what a 120 km globe with the `convection_permitting`
+  physics holds: 6,182 to 6,510 MiB, 10,078 before, which refused a 10 GB card a run the manual showed it doing. Only two card
+  sizes had a measured low-memory price; the others are carried from them by the count of multiprocessors, with 10 per cent on top
+  (24 GB cards: 8,085 MiB at 120 km, 18,611 at 60 km). A plain command, which computes in binary32, asks 8,736 MiB at 120 km, and
+  20,605 at 60 km on a 24 GB card. The manual says what each card is asked for now, and that the default physics takes a 16 GB
+  card at 120 km. tests/test_compact_memory_admission.py, docs/manual/06-forecast.md.
+- Globes and regions of the default physics with fewer than 41,000 cells are priced by their size. Every such mesh asked
+  the 13,112 MiB of a 120 km globe, so a 240 km globe with a 60 km region (13,194 cells) was refused on a 10 GB card; it
+  asks 8,150 MiB now. A 240 km globe held 6,930 MiB for 6 h. tests/test_gfs_v17_price_cliff.py.
+- A 60 km globe with the default physics asks one card for 28,877 MiB, 31,600 before, so a 32 GB card that draws a desktop
+  runs it. The physics took as much of the card for its scratch as it could use; a card without room for that much keeps
+  the scratch at 1,024 MiB and steps the same columns in more passes. A 60 km globe with a 30 km region asks 31,298 MiB,
+  34,021 before. A card with room keeps the whole scratch. tests/test_physics_scratch.py, docs/gfs-v17.md.
+- The card check counts the coupled ocean. A run with `--ocean-mode coupled` was priced as the same run uncoupled: at
+  120 km with the 1 degree ocean it held 13,674 MiB where the check asked 13,112 MiB, and could run out part way. The
+  ocean's part follows its grid (about 2.1 GB for the 1 degree ocean of 75 levels), on the card it runs on, on both
+  physics routes and over several cards. tests/test_coupled_ocean_card_memory.py, docs/coupled-ocean.md.
+- The computer's own memory is checked before any download. Only the card was: a computer with 31 GB of memory stopped a
+  120 km forecast part way, twice (0.7.6), and the manual called the need modest. The global, regional and forecast doors
+  compare the free memory with what the forecast's process holds (about 5 GB at 120 km, 11 to 15 GB at 60 km), refuse in
+  one sentence where it does not fit, and keep that much free from the kernel compiles. Every plan names it, and
+  `woof hex doctor` says the largest mesh this computer holds. tests/test_host_need.py, docs/manual/01-what-this-is.md.
+- A forecast that runs out of card memory says so. It blamed another program, or said "the physics seam is retired", or on
+  the MPAS suites printed a bare traceback. It says now how far it got, what it held of the card and what makes it fit,
+  on both physics routes and over several cards; running out of the computer's own memory has its own sentence.
+  tests/test_driver_floor_refusal_words.py.
+- A 15 km globe on four or more cards warns when other cards of the machine are at work, by number, before it starts. Such
+  a run restarted one whole machine three times and completed with the other cards idle; the cause is not known. It is in
+  docs/known-issues.md now; only a paragraph of docs/gfs-v17.md said so. tests/test_card_choice.py.
+- The list of globes says what the 120 km one needs with today's default physics: a 16 GB card with 13.1 GB free. It
+  said the default asked a larger card, which was true of the older binary64 state. data/global-runs.v1.json.
+- A globe replays its dynamics step as one CUDA graph again. The passes before the capture ran the acoustic steps another
+  way than the capture could, so kernels were loaded inside the recording, the card refused it, and every step ran without
+  the graph. tests/test_fast_dycore_fusion.py.
+- A `hrrrv5` region replays its dynamics step as one CUDA graph, as `convection_permitting` does. The capture built its
+  mesh tables again on its own stream, no longer matched its trial pass and was dropped without a word, in every release
+  since 0.4.15. The scalar boundary ring of every region uses its copy kernels; a wrong attribute name had kept them
+  off. tests/test_plain_run_takes_every_fast_part.py.
+- A region on the suites of the other physics route (`rrfs_v2_*`, `arwen_*`, `tempo_edmf`) takes the fast boundary ring copies
+  too. The forecast is the same, byte for byte. tests/test_plain_run_takes_every_fast_part.py.
+- A run's stored hours catch up faster: a view keeps one waiting hour for every 4 of its cores, at most 6, at once; the
+  bytes of every stored hour are the same. `WOOF_HEX_KEEP_HOURS_AT_ONCE=1` keeps one after the other.
+  tests/test_store_record.py, docs/store.md.
+- The stored hours of a run (its maps' and globe's data) catch up faster. When hours wait, the next one is converted while
+  the one before it is imported, and the keeper takes every core once the forecast has ended instead of half of them.
+  Seven hours of a 120 km globe took 33.6, 79.2 and 40.4 s against 44.9, 90.1 and 41.8 s, in turns on one busy 24-core
+  computer, and the stored files hold the same bytes. An hour still costs more processor time than the card needs to
+  forecast it at 60 km.
+- The plan of a zoom globe quotes the time the forecast takes. A 24 h storm run on a 163,000-cell 3 km zoom globe was
+  quoted 1 hour 45 minutes on one 32 GB card, from a one-hour run whose start-up was counted 24 times; it is quoted 25
+  minutes now, from 0.7.6 runs that tell start-up, steps and radiation apart. A card nobody timed gets the time of the
+  same suite on another card, scaled by the two cards' speed, where the plan printed "no measured rate"; the line says
+  whose run it is. tests/test_global_vr_mesh_plan.py, src/hexcore/data/card-fit-observations.v1.json.
+- A 60 km globe with the default physics runs on a 24 GB card from a plain command. What an empty card could not hold of a
+  one-card run waits in the computer's memory, if that is less than 15 % of the card (`--host-memory auto`, the default; `off`
+  never does). On a card held to 22,695 MiB, against the 28,877 asked, every history value of one hour was equal to the run on a
+  free card, and a step took 0.537 s in place of 0.310. Not on Windows, WSL or AMD, nor for ensemble members or several cards.
+  tests/test_host_memory.py.
+- A zoom globe with `gfs_v17` and local time steps holds one copy of the aerosol climatology of its radiation instead of one for
+  each rate class: 1,713 MiB for 6,853 with four classes. tests/test_gfs_v17_class_memory.py.
+- A card number names the same card for hex, for `nvidia-smi` and for CUDA. On a machine with two kinds of card `--devices 1`
+  could run on the other one, and the lists of cards counted another way than the run did. tests/test_card_order.py.
+- A limit on CuPy's memory (`CUPY_GPU_MEMORY_LIMIT`) counts as the free memory of a run: it takes the small work areas or is
+  refused before it starts, and one line says so. It was let on and ran out of memory in its first steps.
+  tests/test_pool_limit_admission.py.
+
+### Install and prebuilt kernels
+
+- A new install loads the prebuilt kernels again, whatever CuPy and NVRTC release it has. A kernel pack served only the CuPy
+  release and the NVRTC build it was made with. Since gpuwm 3.0.18 came out on 19 December 2026, pip installs CuPy 14.3.0 with
+  0.7.12 and 0.7.13: no pack fitted, and the first run compiled every kernel. The same happened to an install that took CuPy for
+  CUDA 13 without the package's extra, which gets NVRTC 13.5.79 since 7 December. Measured with 0.7.13 for one forecast hour of a
+  3 km `hrrrv5` region of 200 km radius, from an empty home on a 24 GB card and 24 processor threads: 192 s in place of 102 s in
+  all, and 113 s in place of 32 s from the first kernel image loaded to the end. The packs hold finished machine code, so they are
+  now matched by CUDA major, card, source text and options alone, and one pack for each CUDA major takes the place of six files. A
+  kernel that reads CuPy's headers is served under another CuPy only where it was shown to run the same instructions on the same
+  constants; for the others the pack holds a second image, made with CuPy 14.3's headers. On 0.7.12 and 0.7.13, `pip install
+  "cupy-cuda12x==14.2.0"` (or `cupy-cuda13x==14.2.0` with `nvidia-cuda-nvrtc==13.4.92`) brings the packs back.
+  tests/test_cupy_identity.py, tests/test_hex_aot.py, docs/kernel-packs.md.
+- The kernel packs hold the RRTMG longwave kernel that a current install asks for. They were built beside an older
+  woof, whose longwave source differs, so every run with gpuwm 3.0.13 or newer compiled that one kernel at its first
+  use: 5.7 s with fast numerics and 3.6 s with strict ones on one processor core. Where a new pack cannot be fetched,
+  the one published before it is used. tests/test_hex_aot.py, tests/test_on_demand_assets.py.
+- Prebuilt kernels for cards of compute capability 7.5, 8.0 and 8.6: one file for each of them and each CUDA major,
+  fetched only on such a card, with the kernels of default runs; a strict run compiles there, as before.
+  docs/kernel-packs.md, tests/test_older_card_packs.py.
+- The GPU extras no longer ask for cuSPARSE, cuSOLVER and cuRAND, which no forecast loads: 0.8 GB less to download and 1.1 GB
+  less on disk. With NCCL, which they now bring on Linux (0.3 GB), `recast-woof[gpu]` is about 2.1 GB to download and 4.0 GB on
+  disk. The moving ocean, the moving wave spectrum and the seasonal reference compute without the three.
+  tests/test_gpu_libraries.py.
+- The store of compiled kernels keeps kernels built with CuPy 14.3's headers. Those headers name their includes through a
+  macro with a parameter, which the store could not follow, so it kept none of these kernels and every segment of a moving
+  `gfs_v17` run compiled the same ones again in the background (boundary layer, convection and radiation, 5 to 14 s each).
+  tests/test_kernel_warm.py.
+- The kernels a later run loads ahead of its forecast are recorded with the width they were compiled at, and are loaded
+  only while the forecast would compile the same text. Plans recorded by 0.7.13 and older are not read: the first forecast
+  of each kind records its plan again. tests/test_kernel_prewarm_form.py.
+- Compiled kernels kept on disk follow a repair in woof. woof changes some kernels on their way to the compiler, and the
+  stores hex keeps (the RRFS physics folders of docs/caches.md, and `mpas-strict-v842`, `hex-noah` and `mpas_mynn_v842` in
+  the CuPy cache) named each image by the text before that. A machine that had run once kept its images when a later woof
+  repaired a kernel. They are named by the text that is compiled, with the compiler, the options and the headers a kernel
+  includes; what an older version stored in the RRFS folders and `mpas-strict-v842` is compiled once more.
+  tests/test_mpasphys_strict_cache_v842.py, docs/caches.md.
+- Columns that leave a search at different levels stay together on cards of compute capability 7.5 to 9.0. A break or a
+  goto out of a condition let some of a group's 32 columns run on as a group of their own, and an address or a level
+  counter the compiler keeps once for the group was then moved once by each: a value could go to another place, or the run
+  stop. The searches of Thompson, WSM6, TEMPO, NSSL, MYJ, Kain-Fritsch, Grell-Freitas-Li, RRTMG's ozone lookup and the
+  start's level search now end by their loop's own test, with the values they had; gpuwm 3.1.0 does the same for its own
+  schemes. Runs of 0.7.13 over the Alps and the globe, compared call by call with one column to a group, gave one probable
+  case: one call of the glacier land scheme, temperatures up to 0.0099 K off, not seen again.
+  `tools/build_kernel_packs.py` reads the machine code of every kernel it ships and stops at one with such an exit; it
+  needs NVIDIA's `nvdisasm`. tests/test_one_way_out.py, tests/test_kernel_lane_exits.py, docs/kernel-packs.md.
+- RUC land and the MYNN surface layer of MYNN 6.1 no longer use approximate exponentials, logarithms and division in fast
+  mode; they take the accurate binary32 functions of CUDA and exact division. tests/test_fwd_speed_guards.py.
+- TEMPO's tables are the same with glibc 2.36 (Debian 12) as with 2.39 and 2.43. One of their 770,560 words, a
+  collection efficiency, came out different there in its sixteenth digit, because the table program took the arc tangent
+  from the system's C library. It carries its own now. With 2.39 and 2.43 no word changes.
+  tests/test_tempo_table_programs.py.
+- Hex asks the installed woof where its programs are (`grib2_inventory`, `grib2_dump`, `met_intermediate`, `rw_wrfbatch`
+  and the others). It read woof's package folder itself, so a woof that keeps them elsewhere would have looked as if it
+  had none. tests/test_gpuwm_program_places.py.
+- A new install downloads the prebuilt kernels of its own card alone, says how far it is, and goes on where a dropped connection
+  left it. It fetched those of four kinds of card (235 MB) without a word. tests/test_pack_by_card.py.
+- The physics tables of a first forecast come before it asks for the card, several at once, with their size said first. The 973
+  MB that `gfs_v17` and `hrrrv5` share are downloaded and stored once, not twice. tests/test_table_downloads.py.
+
+### Commands
+
+- A finished `global` or `country` run leaves nothing running. It had started a scorer that went on for more than half an hour
+  after the command had ended (a 24 h run on the 120 km globe, over a slow line) and filled 6 GB of disk without a look at the
+  room left. The last line now says how to compare the run and what that costs: `woof hex score RUN/forecast`, or `--score`
+  with the run. The scoring runs inside its command, says first what it downloads (about 3 GB for those 25 hours, at most
+  1.9 GB on the disk at a time), reads only the messages it needs from an IFS file (36 of 142 MB), leaves 5 GB of the disk
+  free, and Ctrl-C or `kill` ends it with its downloads. `WOOF_HEX_OBSERVATION_SCORING=background` is the old way, for a
+  live cycle whose observations are still to come. The forecast is unchanged byte for byte. tests/test_nothing_left_running.py.
+- One word works on every command. The output folder (`--work-dir`, `--out-dir`, `--casedir`, `--out`, `--output`), the
+  place (`--point`, `--at`, `--lat` with `--lon`, `--center-lat` with `--center-lon`), the grid spacing (`--fine-dx-m`,
+  `--fine-km`, `--dx-km`, `--resolution-km`) and the analysis of a recentred ensemble (`--analysis`, `--recenter-on`) had a
+  different name on each command, and another's stopped it. Each command reads them all now. `ensemble --analysis`
+  recentres water and snow as a ratio to the members' mean, as `recentre` and `regional` do; it added the difference,
+  which could go negative and stop the run. `--recenter-humidity specific` (or `additive`, the old word) keeps that.
+  tests/test_option_spellings.py, docs/recentre.md, docs/hourly-ensemble.md.
+- `woof hex --help` groups the commands, and `global`, `regional` and `forecast --help` show their everyday options;
+  `--help-all` lists every one. tests/test_help_pages.py.
+- `woof hex doctor` says in its first line whether a forecast will run here and what to type next, and fails where
+  none can. `woof hex fetch-assets` takes only the files this machine uses; `--all` fetches every pinned one.
+- `woof hex doctor` names a first forecast that fits the card.
+- READY in `woof hex doctor` prints the README's first forecast word for word (`--row global-240km` on a 10 or 12 GB
+  card). It printed another line, after which the README's own forecast was refused in the same folder.
+- `woof hex doctor --backend amd` names its first failed check with the install step for it and skips the CUDA kernel
+  pack check; it gave the command that had just failed as its remedy. tests/test_hip_doctor.py.
+- A misspelt option stops the command and names the one meant, also when it is passed on with `--forecast-arg`:
+  `--physics-suit=hrrrv5` ran the default suite. Option names are no longer accepted shortened.
+- A name in a physics namelist that MPAS does not have is refused before the run starts, with the closest real one; it
+  was ignored. A misspelt cloud-overlap word (`config_radt_cld_overlap` and its decorrelation-length word) is refused
+  before any download, with the closest valid word.
+- A scheme typed with `--physics` that another choice of the run replaces is refused while the run is planned, with the
+  scheme that would run and the reason. `config_sfclayer_scheme=sf_monin_obukhov` on the default suite was accepted and ran
+  `sf_mynn` without a word. A namelist that holds the word is read as MPAS reads it.
+- A suite that exists but is not one the command runs (`woof hex global --physics-suite rrfs_convection_permitting`, a
+  suite of NOAA's fork) is named as such, with what it is for; before, the refusal said there was no suite of that name
+  and asked whether the same name was meant. tests/test_physics_guide.py.
+- The plan of a region or globe refuses what its forecast would refuse. A forecast option the command does not know, a
+  physics or time step the run cannot take, wind farms without the MYNN boundary layer or on a region, and chemistry on
+  another suite than the ones that carry it passed the plan and stopped the run after the mesh, the download and the
+  start were made. tests/test_door_slot_refusal.py.
+- `--preset fast` with `hrrrv5` says what to do. It sent you to `config_pbl_interval`, which NOAA's suites refuse; they call
+  land and boundary layer at every step, and the message now says so. In exact mode NOAA's code takes that setting and still
+  calls both at every step, each over the whole interval; the message names that too. tests/test_mpas_route_flags.py.
+- `--card` of the planning commands takes 8gb, 12gb, 40gb, 48gb and 80gb. A size with no measured row is priced as the
+  card of that size with the most multiprocessors, and says so.
+- `add-nest` names the folder it cannot find and says what it waits for. A mistyped run folder was waited for without a
+  word for as long as the command ran; it stops after 10 seconds and names the folders beside it, and a wait prints a
+  line at its start and one a minute. tests/test_nest_addon_fixes.py.
+- `gfs_v17` carries smoke and dust (`--chemistry-config`): a plain global run with it keeps its suite. It left it for the storm
+  physics, or was refused when `gfs_v17` was named. On one card with one time step for the whole mesh.
+  tests/test_chem_transport.py, docs/chemistry-transport.md.
+- `woof hex global` has a 240 km row (`--row global-240km`, the MPAS project's x1.10242 mesh), and `sensitivity --suite
+  gfs_v17` takes a 3 h window of surface pressure on it from 15,000 MiB of free card memory. In the one such window that
+  was run, on a 16 GB card, the forecast followed a 1 K change to 86 % of what the gradient predicts.
+- `woof hex tc-verify` downloads its program on first use, as `woof tc-verify` does. It stopped with "executable
+  unavailable" in every install. `woof hex --help` no longer lists `oracle-gate`, which needs a source checkout, or `ask`,
+  which answers three kinds of question so far: both still run by name, and one line at the end of the list says so.
+- The manual's quickstart is the two commands that make a forecast, `global` and `regional`, with today's output; the
+  route by hand is an appendix. The manual says how to stop a forecast and go on from a checkpoint, and what the
+  commands download, where it said neither exists. docs/manual/02-quickstart.md, docs/manual/06-forecast.md.
+- The regional guide shows two measured runs, and the quickstart shows the health check as it prints. The front page starts
+  with the install, a first forecast and what each card runs. The prebuilt kernels cover the 240 km globe.
+- The quickstart's regional example is a day with storms on the map (Iowa, 21 May 2024 18Z), with the numbers of a fresh
+  install.
+- `global`, `regional` and `country` show each stage, each forecast hour, the warnings and the map page; the rest goes to
+  `COMMAND-output.log` in the run's folder. Three 6 h regions had printed 4.3 MB. `WOOF_HEX_SCREEN=full` shows everything.
+  tests/test_run_screen.py.
+- `woof hex physics list` is a plain table of the suites, what each is for and where it is the default; a suite name nobody has
+  gets the nearest one. `woof hex physics import` reads MPAS's own namelists by the forecast's rules.
+  tests/test_physics_guide.py.
+- Smoke and dust (`--chemistry-config`) emitted at the ground mix out of the lowest layer. The mixing of each layer had been
+  read one level off, on the WOOF-ArWen column and the MPAS suites. tests/test_chem_transport.py.
+
+### Scores, cyclone tools and long range
+
+- The observation scorecard compares 2 m temperature and dew point at the station's height, for hex and for each reference that
+  carries its terrain: 0.0065 K a metre for temperature (WMO's rate) and 0.0012 for dew point (our choice). On a 60 km globe
+  against 4,953 stations one hour into a run the temperature bias goes from -0.53 K to 0.00 K and the rms from 2.72 to 2.47 K.
+- `woof hex s2s`: the wind products near the poles point the right way. The nearest cell's wind was taken without turning it
+  to the grid point's own axes, so the rows at the poles were 10 to 18 m/s wrong; 2 m/s is left. Equatorward of 60 degrees
+  nothing changes to speak of.
+- The tracker that follows CAPE and shear reads the mixed layer by mass and the vapour as a mixing ratio; its CAPE was
+  24 % too high on a real start. tests/test_setup_targets.py.
+
+### Derivatives and questions about a forecast
+
+- A gradient can ask for cloud, rain, ice, snow or graupel where the forecast has none. The derivative there was exactly 0
+  in the transport's limiter, in a region's second floor at zero and in TEMPO, so an analysis could never add any; it is now
+  the one from above. On the packed 12 km example 0.3 g/kg of cloud water put into clear air changes the forecast by -0.172 K
+  over 15 minutes, and the gradient says -0.176 where it said -0.008; on a real 3 km region (compiled route) -0.580 K, -0.602
+  and -0.017. Rain reads 2.2 times the forecast's change there and snow 1.4; cloud water in air colder than 236 K is not to
+  be used. The forecast does not change. A reverse step of that region takes 10 to 12 % longer. A kernel set made earlier has
+  its two transport kernels replaced when it is loaded; a plan recorded earlier in which one of the species was zero
+  everywhere has to be recorded again for that species. docs/differentiable/COMPILED-REVERSE.md,
+  tests/test_ad_recorded_clear_air.py.
+- `--reverse compiled` gives a derivative to cloud, rain, ice, snow and graupel added to clear air by the tracer transport, and to
+  every species that is zero everywhere at the start; both read zero. tests/test_ad_compiled_clear_air.py,
+  tests/test_ad_compiled_forward_forms.py.
+- The full check of `sensitivity`, `adjoint-test` and `tangent` on `gfs_v17` reads the change up and the change down
+  apart. It read their mean alone, so a forecast that followed a gradient one way only would have been offered it as
+  AGREES TO FIRST ORDER. No measured window has shown this; it was found with a test model. Such a window now reads NOT
+  JUDGEABLE, and an edit is placed only where both ways are inside the range. tests/test_ad_gfs_v17_door_taylor.py,
+  docs/gfs-v17-sensitivity.md.
+- `adjoint-test --compiled-model regional-moist` no longer fails one time and passes the next on a block too small to judge.
+  The condensate changed the measure by 9e-8 of 283, two runs of one command part by 7e-8, and the block was judged when
+  two such differences happened to agree. A block now counts only ten times above the measure's rounding.
+  tests/test_ad_compiled_regional.py, docs/differentiable/COMPILED-REVERSE.md.
+- `woof hex param-grad --knobs sas` compiles against gpuwm 3.1.0, whose convection has one argument more.
+  tests/test_ad_compiled_reverse.py.
+- `ask` and `hillclimb investigate` measure a question about the wind by the mean 10 m wind speed in its circle
+  (`--measure wind10_mean`). It was the strongest wind there, which is one point of the map; "strongest wind" and "gust"
+  still ask for that. A question about a high that names no place takes the high with the largest error; it took a low.
+  Both kinds are still refused while planning, because none has been run from start to finish that way. Can be asked:
+  what caused this (a low, rain); would another start have caught it (a low); a forecast (a low). Refused while
+  planning, by name: would another start have caught the rain; what caused the temperature; what caused the strongest
+  wind; what caused the wind; would another start have caught the wind; would another start have caught the temperature;
+  any question about a high; any question about where the rain fell; any question about a box's mean surface pressure;
+  was it the physics; how uncertain is it; is it a bias; what if; zoom in; a forecast's rain, 10 m wind or 2 m
+  temperature. tests/test_hillclimb_investigate.py.
+- A question to `ask` or `hillclimb investigate` about the deepest low, or the strongest high, that names no place
+  measures that one. It took the low whose pressure differed most from the analysis, which can be another low. A question
+  about "the low" still takes that one, and the plan says which rule it follows. On the maps, the labels of two lows that
+  lie close together no longer cover each other. tests/test_hillclimb_investigate.py.
+- The report of a "what caused this" question gives each edited member's largest change in sea-level pressure beyond the
+  edit's reach (4,860 km in 3 h). In one question of 20 December the members, the decoy's too, had spots of up to about
+  1 hPa in a low far from their edits, and nothing said that the edits had not made them. Any change to a run leaves
+  such spots, however small. On the 240 km mesh, 2 h on and beyond 5,000 km, an edit of 0.001 K changed the surface
+  pressure by up to 2.3 hPa, as one of 1 K did.
+- `ask` and `hillclimb investigate` refuse a "what caused this" or a "would another start have caught it" question while
+  planning when the hour it ends at has no analysis yet. With a `--cycle` whose last hour was still ahead they ran the
+  forecasts first and failed at the analysis step. The refusal names the newest `--cycle` that can be judged. A forecast
+  question still runs for an hour ahead. tests/test_hillclimb_investigate.py.
+- `ask` and `hillclimb investigate` take the 120 km forecast on a card that cannot hold the 60 km one, from 20,500 MiB
+  free, and the plan says so. Every question on a 24 GB card was refused. "What caused this" about a low takes its
+  gradient on the 240 km mesh there, for direction only; about rain it stays refused. docs/hillclimb-investigate.md.
+- The `aim` of `hillclimb edit` gives in `aim.json` the hour its prediction is for and whether the runs keep a history
+  frame then. With the defaults they keep none: the prediction is for 48 minutes and the first frame is at 6 h. The help
+  of `--one-lease` says that an aim's gradient and the first hour of a mesh-plan base ask for the card themselves.
+  tests/test_hillclimb_edit_aim.py, docs/hillclimb-edit.md.
+- `woof hex hillclimb` compares two recipes on the cases both ran, and a range over a few cases holds the true mean as often as it
+  says. tests/test_hillclimb_climb.py.
+- Gradients on more than 64 levels no longer lack three parts: the weight of moist air, the vertical transport and the
+  coefficients of the sound waves gave zero there without a word. tests/test_ad_reverse_above_64_levels.py.
+- With `--inner-physics simplified` (option) a clear sky is clear, 886 W/m2 of sun at the ground where it had 752, and heat no
+  longer leaves warm ground up to twice too fast. tests/test_ad_compiled_simplified_physics_gpu.py.
+- The derivative to rain in clear air below 0 C no longer has the wrong sign. It was read with a trace of ice, snow and graupel
+  beside it, onto which the rain froze. Rain colder than -20 C is still not to be used. tests/test_ad_clear_air_table.py,
+  docs/differentiable/COMPILED-REVERSE.md.
+
+### For those who build the package
+
+- The release check of this package runs every capability once on each physics route on a card, and times local time
+  stepping against the fixed step on the 96 to 3 km zoom globe. The program for it was in the tree and nothing called
+  it; a release check without a full passing run of the same source is red now. tests/test_both_routes_gate.py.
+- The repository's own `battery` workflow can run its tests again. It was red on every release from 0.7.8 to 0.7.13; on
+  0.7.13 two test files needed CuPy, which its machine does not have, and it stopped before the first test. Behind them
+  stood seven tests that needed CuPy, eight decode workers or two threads alive at once, and now say so. A region cut
+  from a kept run with a single scheme choice (`--physics config_microp_scheme=mp_p3`) now stops by name on a machine
+  without CuPy, where the choice cannot be read. It was prepared for the suite's own microphysics, with no word said.
+  tests/test_handover_numbers.py.
+- The release workflow uploads a Windows wheel attached to the release only when the wheel it built, made for Windows
+  with that wheel's own programs, is the same bytes (`tools/build_windows_wheel.py --same-as`); a release without one
+  uploads the Linux wheel and the sdist as before. tests/test_windows_wheel_release.py.
+
+### New commands and options
+
+- `woof hex zoom --storms` and `mesh-plan --storms`: fine areas round the next day's storms from one command. They read
+  the next 24 h of the GFS run of `--cycle` (rain, 10 m wind and gusts, sea-level pressure, 850 hPa vorticity, CAPE),
+  find and rank the storms, size their areas to `--storm-cells` (by default what the card holds) and hand them to the
+  mesh door; `--storm-guidance` takes an archive in place of GFS. tests/test_storm_regions.py.
+- `woof hex moving follow`: a storm (`--storm SID`, its IBTrACS track fetched) or a place (`--point LAT,LON` with
+  `--target`, `--tracks`, `--best-track`, `--segment` or `--path`) followed from one command, which runs the moving
+  case, stage, prepare, run and products in order. A step whose output is in `--out` is passed over, and `--resume`
+  continues a stopped run. tests/test_moving_door.py, docs/moving-nest.md.
+- `--host-memory on` runs a region or a globe larger than its card's free memory on one card: the arrays come from memory
+  the card and the machine share, and what was read longest ago waits outside the card. The kernels and their numbers are
+  the run's own: a 59,265-column `hrrrv5` region with the card held to 16,000 and 12,000 MiB free against 18,980 asked
+  gave every history value of the run on the free card, in 36 and 57 s against 33 s. Every refusal for card memory names
+  it; a card that cannot move memory while a kernel runs (Windows, WSL, HIP) says so. tests/test_host_memory.py.
+- `woof hex export --grib2` writes GRIB2 beside the NetCDF files: one `wrfsfc` and one `wrfprs` file a valid time
+  with a manifest, by the exporter the engine package installs. `woof hex global --grib2` hands it to the export
+  stage and `woof hex forecast --grib2` exports the finished run on its own grid. Hex could write NetCDF only before.
+  With the new converter field sets `grib2` and `grib2-surface` the files also carry 2 m potential temperature, snow
+  cover, ground heat flux, vegetation fraction, roughness length and leaf area index where the history has them.
+  tests/test_grib2_door.py, docs/global-door.md.
+- `--smoke` runs NOAA's wildfire smoke scheme on `hrrrv5`, over North America, with the fires a satellite saw: it sets the
+  scheme's options, fetches NOAA's RAVE fires for each hour and maps them onto the run's cells. The history holds the
+  smoke at the ground and in the column, and the maps show both. Until now it took eleven namelist options, and with those
+  alone the forecast had no fires. docs/smoke.md names what it leaves out. tests/test_smoke_switch.py.
+- `--smoke`: each forecast hour burns its own hour of fires, rain takes smoke out of cloud at the rate the cloud turns to rain
+  (10.1 % in an hour of 20 mm/h where 21.5 % went), and the deposition fields are the fluxes they are labelled.
+  tests/test_smoke_default_forms.py.
+- `--smoke` runs on the cards of one machine (`--samehost-devices`): each card takes the fires of its own cells, and the
+  two smoke planes are gathered into the one frame, as the wind maxima are. It was refused; several machines (`--hosts`)
+  stay refused by name. tests/test_smoke_switch.py, docs/smoke.md.
+- `hrrrv5` takes Thompson, WSM6 or NSSL microphysics, three cumulus schemes, Noah land or no drag, one at a time or
+  together, with `--physics`. Only the whole selections of its table were admitted. Noah gets a start with four soil layers.
+- `woof hex noaa-mesh --cycle YYYYMMDDHH --hours N --out PREP` fetches NOAA's public 3 km CONUS mesh and makes its start and
+  its boundaries from GFS, hourly through 120 h. docs/benchmarks.md, tests/test_noaa_mesh_hourly_edges.py.
+- `woof hex sounding RUN --point LAT,LON` draws the sounding at any place for every stored hour of a run, also while it runs.
+  tests/test_sounding_door.py, docs/products-door.md.
+- `--noaa-settings` on `regional`, `country` and `forecast` runs `hrrrv5` with NOAA's own choices where this release makes
+  others; docs/hrrrv5-and-noaa.md has the table. tests/test_noaa_settings.py.
+- `--checkpoint-hours every:N` writes a checkpoint each N hours and keeps the newest two; `--keep-checkpoints K` keeps another
+  count. tests/test_checkpoint_keep.py.
+- `--radiation-seconds` sets the interval of the `gfs_v17` radiation (3,600 s by default), and `--fast off` runs the default of
+  0.7.13 on every command that runs a forecast. tests/test_gfs_v17_radiation_default.py, tests/test_switches.py.
+- `hrrrv5` also takes Kain-Fritsch, the older Tiedtke, Kessler, aerosol-aware Thompson, the YSU, MYJ and older MYNN boundary
+  layers, both MM5 surface layers, and the YSU and KIM drags. tests/test_route_table_rrfs.py.
+- A point source (`woof hex pair`, `--source-table`) runs as a passive tracer on `convection_permitting`, `mesoscale_reference`
+  and `hrrrv5`. tests/test_point_release.py.
+
+### New, experimental, off by default
+
+- `woof hex regional --roster ROSTER.json` runs the hex rows of a member roster as the members of one region, each with its
+  own start, edges and random physics. Every member writes a pool folder in the form of woof's own ensemble members, so
+  `woof ensemble-products --members LIST.json` draws members of both engines as one set. docs/regional-roster.md.
+- A forecast can be restarted with one analysis after the other, each brought in over a time window (`--iau on`). After the
+  first window the next one was refused. Another analysis inside a window that is still open is refused as before.
+  tests/test_iau_new_window_on_restart.py.
+- `--physics config_tempo_drops=experimental`: more and smaller raindrops under the melting level. Every graupel that melts
+  away leaves a drop, and big drops break up as fast as in the laboratory.
+- `--physics config_tempo_growth=experimental`: rain beside melting graupel evaporates in full, vapour that condenses on
+  melting ice gives it its heat, rain and ice collect each other at their own sizes in place of the next table entry, and snow
+  rimes at the speed it falls.
+- `--physics config_mynn_sea_plumes=experimental`: plumes start over the sea at NCAR's looser thresholds of 20 November 2026,
+  and take in more air inside cloud than NCAR gives them.
+- `GPUWM_HEX_HAILCAST_ONE_STONE=1`: HAILCAST runs one hail stone a thread and looks for each stone's level first where it was a
+  step ago. A call over 94 to 6,000 storm columns of 50 levels takes 5.1 to 5.9 ms, where it took 24.4 to 25.2 in fast mode and
+  38.4 to 38.9 outside it (one 32 GB card, `wrf_39_noaa`). Outside fast mode every word is the same. In fast mode the hail sizes
+  differ by rounding (at most .08 mm after 90 minutes of a 1.25 km region) and no other field does. Needs gpuwm 3.1.0.
+  tests/test_hail_stones_v842.py.
+- `GPUWM_HEX_FAST_B_OVERLAP=1`, and `WOOF_HEX_FAST_TR_OVERLAP=1` in a region as well, with the fast path on several cards of one
+  machine: each card forms first what its neighbours wait for, and the rest while the exchange travels.
+  `WOOF_HEX_HALO_HOT_STAGING=1` sends the packets in pieces through a small ring of shared main memory. On a 1.25 km region of
+  108,724 cells on four 32 GB cards a step took .0538 s with the three, .0519 and .0511 s with the hail stones above as well, and
+  .0559 and .0561 s with the switches off (720 steps each, in turn); after 90 minutes every field but the hail sizes was equal
+  to the last bit.
+  tests/test_listed_columns_v841.py, tests/test_hot_ring_v841.py, tests/test_open_round_v841.py.
+- `WOOF_HEX_RUC_HEAT=whole` closes the heat of RUC's soil and snow to 0.03 W/m2: in the pinned RUC, and in WRF 4.6.1's, soil that
+  freezes or thaws, thin or patchy snow and dry ground at noon gain or lose heat from nothing. The 2 m temperature is better on some
+  nights and worse on others and by day, so the pinned form stays the default. docs/physics-suites.md, tests/test_ruc_heat.py.
+- `WOOF_HEX_FROZEN_SOIL=repaired` brings the frozen soil of HRRR, RRFS and RAP starts nearer to 0 C: it is 4 to 6 C too cold
+  against 114 soil stations on 45 winter days. On one frozen day in Kansas without snow, 3 km, 30 h, the 2 m temperature error falls
+  from 1.89 to 1.76 C in woof; with `WOOF_HEX_RUC_HEAT=whole` hex's falls by about 0.1 C from 2.19 C, and over deep snow in
+  New York it grows by up to 0.06 C. docs/init-sources.md, tests/test_frozen_soil.py.
+- `--ruc-soil-step top-kept`: the start of `hrrrv5` and the RRFS suites without the drying of the surface level that the default
+  makes (above, "no longer dries 45 cm of soil"). tests/test_ruc_soil.py, docs/rrfs-init.md.
+- `--nudge spectral` or `--nudge grid` holds a region or a globe to its driving model above the boundary layer, the large scales
+  alone or all of them, as WRF's analysis nudging does. A region reads its boundary files; `global --nudge` makes the driving
+  model's files on its own mesh first. docs/nudging.md, tests/test_nudging.py.
+- `--vertical-spec l59-v1`: a region with 59 levels and a lowest layer of 18 m. On a snow-covered New York night it was colder
+  at 2 m than the 55 levels (bias -1.30 C for -0.22), so those stay the default. docs/hex-point-hrrr.md.
+
+### Known failures (experimental, off by default)
+
+- `--compiled-tempo` and `--compiled-tempo-smooth`: on one real start, 2 of the 27 tests of their reverse miss the bar of 1e-4,
+  cloud ice by 1.9e-4 and, smoothed, rain by 1.1e-3 to 2.5e-3. docs/differentiable/COMPILED-TEMPO.md.
+
 ## 0.7.13
 
 Requires gpuwm 3.0.14 or later in the 3.x series. Runs on the published gpuwm 3.0.14, 3.0.15, 3.0.16, 3.0.17 and
@@ -99,6 +2118,9 @@ Results that change:
   1.5 dam, 142.5 could read as 142:5.
 - The build stops when the renderer it made lacks this release's map work, or when a renderer patch is in the tree and the
   recipe does not apply it. tests/test_s2s_renderer_packaging.py.
+- `tools/build_engine_bridges.sh` builds every bundled program from one gpuwm 3.1.0 source. The static builder's all-cores
+  change and the surface series' lock were cut for an older woof, and the build stopped at each. Statics are the same bytes as
+  gpuwm 3.1.0's own, in a quarter to a half of the time on 4 cores. tests/test_engine_bridges_bundled.py.
 - The bundled renderer ends isobars at the map frame when a map is zoomed with its own `--bounds` (engine patch 0062). On
   sea-level pressure and 2 m temperature maps they ran up to a grid cell's width over the frame, into the margin and the
   colour bar. gpuwm 3.0.18 has the same fix. The maps of `woof hex products` and `render` are cut to their view before
@@ -1400,8 +3422,8 @@ Fixed (on by default):
   takes the ocean's SST at the start only where the init's MPAS ice fraction, the GFS ice fraction and slmsk all
   say open water, and the opt-in `--coupled-ocean-sst-match` leaves out the same ice cells; the uncoupled path is
   unchanged. Test: `tests/test_ocean_coupled_start_ice_skin.py` (CPU).
-- `--ocean-mode coupled` with gpuwm-global 0.5.1 stopped at its start on a bare TypeError; the door now names the
-  gpuwm-global the coupler needs (0.5.2 or later) and `gpuwm-hex[ocean]` asks for it.
+- `--ocean-mode coupled` with woof global 0.5.1 stopped at its start on a bare TypeError; the door now names the
+  woof global the coupler needs (0.5.2 or later) and `recast-woof[ocean]` asks for it.
 - `woof hex global`: --help says --row, --cycle and --work-dir are required (except with --list) and the refusal
   names each missing one; a refused attempt's forecast folder moves aside so the same command runs again; the first
   line names the precision this run uses; --physics-row's help and doctor no longer call the MPAS suite the global
@@ -1480,7 +3502,7 @@ Fixed (on by default):
   release's folder is read); `doctor`'s remedy names that folder.
 - A coupled-ocean run says, right after `coupled ocean active`, that the coupled ocean sets the SST of its coupled sea
   cells and that the engine's `no ocean model (sf_ocean_physics = 0)` line above it names the engine's own ocean
-  option. The coupled-ocean page installs `gpuwm-global[ocean]` beside `gpuwm-hex[ocean]` and names
+  option. The coupled-ocean page installs `woof global[ocean]` beside `recast-woof[ocean]` and names
   `gpuwm-ocean fetch`.
 - Fast mode no longer prints `time ledger: cannot append ... unknown C1 stage`; a stage the installed engine's
   taxonomy does not know is left out of the time ledger (the forecast summary carries the graph fallback reasons).
@@ -2271,8 +4293,8 @@ Experimental, opt-in (off by default):
   sizes at that sample in each forecast rank's receipt.
 - Regional speed switches, each off by default and with no speed claim in this release: `GPUWM_HEX_MYNN_CADENCE_SECONDS=N`
   (MYNN called every N seconds instead of every step; fields change), `WOOF_HEX_FAST_REGIONAL_ACOUSTIC=1` (a
-  regional acoustic path for an untaped one-card step), `WOOF_HEX_MYNN_HRRRV5_COLUMNS=1` (a MYNN kernel specialized
-  to the `hrrrv5` columns), `WOOF_HEX_INLINE_SCRUB=1` (regional host and word-copy fast paths),
+  regional acoustic path for an untaped one-card step), `GPUWM_HEX_MYNN_HRRRV5_COLUMNS=1` (a MYNN kernel specialized
+  to the `hrrrv5` columns), `GPUWM_HEX_INLINE_SCRUB=1` (regional host and word-copy fast paths),
   `WOOF_HEX_ASYNC_CHECKPOINT=1` and `WOOF_HEX_ASYNC_OUTPUT_CHECKS=1` (checkpoint writes and output checks
   on a worker thread).
 - `WOOF_HEX_HALO_STATIC_TEMPLATE=1`: each halo round layout's pack and unpack table is uploaded once and the fields'
@@ -3943,14 +5965,14 @@ Fixed:
 - RUC land: frozen-soil runoff matches native MPAS in the last bit.
 - Strict runs refuse TEMPO tables that are not the strict ones, and a named table folder must hold every table.
 - Prebuilt kernel packs cover NVRTC 13.5.37 and 13.4.59, so a fresh `[gpu-cu13]` install starts without compiling. The RRFS MYNN-EDMF kernel compiles to the same machine code every time.
-- `woof hex[gpu-cu12]` and `[gpu-cu13]` also install woof's extra of the same name, so the pair resolves one CUDA stack: on CUDA 13 that is NVRTC 13.4.92, the one this release was gated on (before, a fresh `[gpu-cu13]` install took NVRTC 13.5.37, which gpuwm 3.0 excludes).
+- `recast-woof[gpu-cu12]` and `[gpu-cu13]` also install woof's extra of the same name, so the pair resolves one CUDA stack: on CUDA 13 that is NVRTC 13.4.92, the one this release was gated on (before, a fresh `[gpu-cu13]` install took NVRTC 13.5.37, which gpuwm 3.0 excludes).
 
 ## 0.4.13
 
 Requires gpuwm>=2.9.12,<2.10.
 
 Fixed:
-- A fresh `woof hex[gpu-cu13]` install loads prebuilt kernels again instead of compiling them for about 100 s: the extra keeps NVRTC below 13.5, which has no pack yet. A 13.5 pack comes in a later release.
+- A fresh `recast-woof[gpu-cu13]` install loads prebuilt kernels again instead of compiling them for about 100 s: the extra keeps NVRTC below 13.5, which has no pack yet. A 13.5 pack comes in a later release.
 - `woof hex doctor` warns when the loaded NVRTC has no prebuilt kernel pack.
 - Storm-following and setup-following runs write the 0-1/0-2/0-3 km updraft-helicity maxima on every segment.
 - The README, the PyPI page and the manual state this release's version, engine range and kernel packs, and the PyPI page's links work.
@@ -4968,7 +6990,7 @@ Changed:
   below: this replaces the affine row and the flat headroom outright.
 
 Fixed:
-- **A fresh `pip install woof hex` resolved an engine this port's own pin
+- **A fresh `pip install recast-woof` resolved an engine this port's own pin
   refuses.** The dependency was `gpuwm>=2.5.5` with no ceiling, so pip took
   the newest published engine (at the time 2.5.7) and the forecast lane
   then refused at launch with two SHA-256 digests and no version number while

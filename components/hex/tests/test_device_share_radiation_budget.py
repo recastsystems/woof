@@ -175,7 +175,8 @@ def test_rank_process_launcher_tells_every_rank_its_card_count():
 def test_tempo_table_blob_is_held_once_per_card():
     import inspect
     from woof.hex.mpasphys.rrfs import tempo_v303
-    assert "shared_readonly(" in inspect.getsource(tempo_v303._bind_native_views)
+    assert "shared_readonly(" in inspect.getsource(tempo_v303.session_tables)
+    assert "session_tables(provider," in inspect.getsource(tempo_v303._bind_native_views)
 
 
 def test_read_only_objects_are_built_once_per_card_while_ranks_share_it():
@@ -250,6 +251,75 @@ def test_rank_processes_map_one_table_per_card(tmp_path):
     assert sorted(int(out[0]) for out in outs) == [0, 1]  # one built and exported it, the other mapped it
     # one export (builder + its record) and one importer; all slots cleaned at exit
     assert not [p for p in share.iterdir() if ".user" in p.name or p.suffix in (".builder", ".json")]
+
+
+def test_an_ipc_handle_with_bytes_over_127_reaches_the_driver_unchanged(monkeypatch):
+    # THE BREAKAGE: CuPy 14.3.0 copies a handle into signed chars and stops at the first byte over 127, so the second
+    # rank process on a card stopped where it maps TEMPO's tables.
+    import ctypes
+    from types import SimpleNamespace
+    from woof.hex.cuda_backend import ipc_handles
+    handle = bytes(range(192, 256))
+
+    def signed_chars(value, flags=1):
+        if any(byte > 127 for byte in value):
+            raise OverflowError("value too large to convert to char")
+        return 0
+    cp = SimpleNamespace(cuda=SimpleNamespace(runtime=SimpleNamespace(
+        is_hip=False, memGetInfo=lambda: (0, 0), ipcOpenMemHandle=signed_chars, ipcOpenEventHandle=signed_chars)))
+    seen = []
+
+    def opened(out, taken, *flags):
+        seen.append((bytes(taken.reserved), *flags))
+        out._obj.value = 0x7000
+        return 0
+    monkeypatch.setattr(ipc_handles, "_DRIVER",
+                        SimpleNamespace(cuIpcOpenMemHandle_v2=opened, cuIpcOpenEventHandle=opened))
+    assert ipc_handles.open_memory(cp, handle) == ipc_handles.open_event(cp, handle) == 0x7000
+    assert seen == [(handle, 1), (handle,)]
+    with pytest.raises(ValueError, match="64 bytes, this one 63"):
+        ipc_handles.open_memory(cp, handle[:-1])
+    assert ctypes.sizeof(ipc_handles._Handle) == 64
+
+
+_READER = r"""
+import sys, cupy as cp
+from woof.hex.partition_p2p_ipc_v841 import CudaIpcAdapter
+adapter, stream = CudaIpcAdapter(cp, 0), cp.cuda.Stream()
+source, event = (bytes.fromhex(word) for word in sys.argv[1:3])
+memory, ready = adapter.ipc_open_mem_handle(source), adapter.ipc_open_event_handle(event)
+here = adapter.malloc_raw(4096)
+adapter.stream_wait_event(stream, ready)
+adapter.memcpy_d2d_async(here, memory, 4096, stream)
+stream.synchronize()
+print(adapter.memcpy_d2h_sync(here, 4096).hex())
+adapter.free_raw(here); adapter.destroy_event(ready); adapter.ipc_close_mem_handle(memory)
+"""
+
+
+@pytest.mark.gpu
+def test_another_process_opens_the_halo_exchanges_memory_and_event():
+    # The card-to-card halo exchange opens a peer's memory and its event; both handles hold bytes over 127.
+    cupy = pytest.importorskip("cupy")
+    import os
+    import subprocess
+    import sys
+    from woof.hex.partition_p2p_ipc_v841 import CudaIpcAdapter
+    adapter, stream = CudaIpcAdapter(cupy, 0), cupy.cuda.Stream()
+    sent = bytes(index * 7 % 256 for index in range(4096))
+    memory, event = adapter.malloc_raw(4096), adapter.create_ipc_event()
+    try:
+        keep = adapter.memcpy_h2d_async(memory, sent, stream)
+        adapter.event_record(event, stream)
+        stream.synchronize()
+        read = subprocess.run([sys.executable, "-c", _READER, adapter.ipc_get_mem_handle(memory).hex(),
+                               adapter.ipc_get_event_handle(event).hex()], capture_output=True, text=True, timeout=300,
+                              env=dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path)))
+        assert read.returncode == 0, read.stderr
+        assert bytes.fromhex(read.stdout.split()[-1]) == sent and len(keep) == 4096
+    finally:
+        adapter.destroy_event(event)
+        adapter.free_raw(memory)
 
 
 # --- admission: co-tenant ranks are priced from the measured row (INTAKE 2026-11-06T00:10Z) ---------------------

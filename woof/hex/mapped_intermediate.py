@@ -5,6 +5,7 @@ names, products, cadence, selectors and donors are all table declarations.
 """
 from __future__ import annotations
 
+from .met_names import met_name
 from datetime import timedelta
 import json
 from pathlib import Path
@@ -116,13 +117,13 @@ def run(args, row):
         subprocess.run(fetch, check=True)
         inventory = initial_inputs_from_fetch(engine_source, dest, dest / "initial-inputs.json")
         declaration = json.loads(inventory.read_text())
-        met = out / f"{args.prefix}:{moment:%Y-%m-%d_%H}"
+        met = out / met_name(args.prefix, f"{moment:%Y-%m-%d_%H}")
         # The receipt and declarations survive; full canonical weather arrays
         # belong only to this lead and are removed before fetching the next.
         workspace = tempfile.TemporaryDirectory(prefix=f"composition-{hour:03d}-", dir=out)
         work = Path(workspace.name)
         try:
-            command = [sys.executable, "-m", "woof", "source-intermediate", "--source", engine_source,
+            command = [sys.executable, "-m", "woof.hex.packaged_export", "--source", engine_source,
                        "--profile", spec["profile"], "--valid-time", moment.isoformat(),
                        "--out", str(met), "--work-dir", str(work), "--workers", str(args.workers),
                        "--coverage", "regional", "--target-area", area]

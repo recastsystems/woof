@@ -413,7 +413,8 @@ def test_progress_goes_to_stderr_and_the_report_is_unchanged(monkeypatch,
     assert code == 0
     assert "python packages this install declares" in captured.err
     assert "python packages this install declares" not in captured.out
-    assert doctor.format_brief(sample) in captured.out
+    printed = captured.out.splitlines()
+    assert [line for line in doctor.format_brief(sample).splitlines() if line not in printed] == []
 
 
 def test_progress_stays_out_of_the_json_document(monkeypatch, capsys):

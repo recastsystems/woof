@@ -38,7 +38,7 @@ def test_the_differing_configuration_field_is_named():
 
 def test_validate_names_it_in_the_refusal():
     a, b = _host(), _host(config_dt=180.0)
-    checkpoint = {"schema": restart.SCHEMA, "identity": _ids(a), "identity_detail": restart.identity_detail(host=a)}
+    checkpoint = {"schema": restart.SCHEMA, "ranks": [{}], "identity": _ids(a), "identity_detail": restart.identity_detail(host=a)}
     with pytest.raises(ValueError, match="Differs: configuration_sha256; configuration/config_dt: 360.0 != 180.0"):
         restart.validate(checkpoint, expected=_ids(b), schedule={}, rank_count=1,
                          detail=restart.identity_detail(host=b))
@@ -46,7 +46,7 @@ def test_validate_names_it_in_the_refusal():
 
 def test_an_older_checkpoint_without_detail_still_names_the_key():
     a, b = _host(), _host(config_dt=180.0)
-    checkpoint = {"schema": restart.SCHEMA, "identity": _ids(a)}
+    checkpoint = {"schema": restart.SCHEMA, "ranks": [{}], "identity": _ids(a)}
     with pytest.raises(ValueError, match="Differs: configuration_sha256$"):
         restart.validate(checkpoint, expected=_ids(b), schedule={}, rank_count=1, detail=restart.identity_detail(host=b))
 

@@ -139,3 +139,42 @@ def test_an_unnumbered_tag_is_written_and_read_with_its_number():
         parse_one_member("pf51", aifs)
     refs = resolve_source(load_table(), "rrfs-ens", coverage="limited_area")
     assert published_words(refs) == "published: m001..m005, no control"
+
+
+# -- members generated from a deterministic row's one start ----------------------------------------------------------
+HRRR = {"id": "hrrr", "aliases": ["hrrr-conus", "ncep-hrrr"], "coverage": "limited_area"}
+
+
+def test_a_deterministic_row_takes_numbers_as_generated_members_when_the_door_generates():
+    refs = parse_member_spec("1-3, m5, mem008", HRRR, TABLE, generated=True)
+    assert keys(refs) == ["mem001", "mem002", "mem003", "mem005", "mem008"]
+    assert [ref.generated for ref in refs] == [1, 2, 3, 5, 8] and {ref.number for ref in refs} == {None}
+    assert {ref.row for ref in refs} == {"hrrr"}
+    assert keys(with_lags(refs[:2], [0, 6])) == ["mem001", "mem002", "mem001-l06", "mem002-l06"]
+    # Other deterministic starts, and the start row's own unnumbered member, still join by name.
+    assert keys(parse_member_spec("hrrr,1-2,rrfs", HRRR, TABLE, generated=True)) == ["hrrr", "mem001", "mem002", "rrfs"]
+
+
+def test_generated_members_need_a_number_and_a_door_that_generates():
+    with pytest.raises(MemberSpecRefusal, match="names no number of members; give how many to generate from it"):
+        parse_member_spec("all", HRRR, TABLE, generated=True)
+    with pytest.raises(MemberSpecRefusal, match="runs backwards"):
+        parse_member_spec("8-1", HRRR, TABLE, generated=True)
+    with pytest.raises(MemberSpecRefusal, match="names mem002 twice"):
+        parse_member_spec("1-2,2", HRRR, TABLE, generated=True)
+    with pytest.raises(MemberSpecRefusal, match="it declares no members"):
+        parse_member_spec("1-3", HRRR, TABLE)
+    # A row with members of its own reads numbers as those members either way.
+    assert keys(parse_member_spec("1-2", REFS, TABLE, generated=True)) == ["m001", "m002"]
+
+
+def test_an_ensemble_that_tags_every_perturbed_member_alike_keeps_its_numbers():
+    """THE BREAKAGE THIS PREVENTS (0.7.15): AIFS ENS names all fifty perturbed members "pf", so ``--members 0-3`` was
+    refused with "names pf twice" and no region or zoom globe could run that ensemble."""
+    from woof.hex.init_sources import load_table
+    table = load_table()
+    row = next(row for row in table["sources"] if ((row.get("members") or {}).get("perturbed") or {}).get("tag") == "pf")
+    refs = parse_member_spec("0-3", row, table)
+    assert [ref.number for ref in refs] == [0, 1, 2, 3]
+    assert len({ref.key for ref in refs}) == 4 and refs[0].tag == "cf"
+    assert [ref.number for ref in parse_member_spec(",".join(ref.tag for ref in refs), row, table)] == [0, 1, 2, 3]

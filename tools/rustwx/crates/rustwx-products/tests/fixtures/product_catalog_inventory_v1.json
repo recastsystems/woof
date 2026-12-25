@@ -291,7 +291,6 @@
       "nbm_qmd_prob_2m_temperature_above_316p483k",
       "nbm_qmd_prob_2m_temperature_below_270p928k",
       "nbm_qmd_prob_2m_temperature_below_273p15k",
-      "nc",
       "olr",
       "ozone_near_surface",
       "pm25_near_surface",
@@ -342,6 +341,7 @@
       "smoke_near_surface",
       "smoke_pm25_native",
       "snow_10to1_window",
+      "snow_accumulation_liquid",
       "snow_column_max",
       "snow_depth_change",
       "snow_depth_total",
@@ -470,7 +470,7 @@
       "slug": "scp_mu_0_3km_0_6km_proxy",
       "status": "supported",
       "supported_targets": 24,
-      "title": "SCP (MU / 0-3 km / 0-6 km PROXY)"
+      "title": "Supercell Composite (0-3 km Helicity, 0-6 km Shear)"
     },
     "derived:theta_e_2m_10m_winds": {
       "aliases": [
@@ -507,7 +507,7 @@
       "slug": "2m_temperature",
       "status": "partial",
       "supported_targets": 23,
-      "title": "2m AGL Temperature"
+      "title": "2 m Temperature"
     },
     "direct:composite_reflectivity_uh": {
       "aliases": [],
@@ -525,7 +525,7 @@
       "slug": "composite_reflectivity_uh",
       "status": "partial",
       "supported_targets": 8,
-      "title": "Composite Reflectivity / UH"
+      "title": "Composite Reflectivity / Updraft Helicity"
     },
     "direct:mslp_10m_winds": {
       "aliases": [],
@@ -543,7 +543,7 @@
       "slug": "mslp_10m_winds",
       "status": "partial",
       "supported_targets": 23,
-      "title": "MSLP / 10m Winds"
+      "title": "Sea Level Pressure / 10 m Winds"
     },
     "direct:total_qpf": {
       "aliases": [],
@@ -561,7 +561,7 @@
       "slug": "total_qpf",
       "status": "partial",
       "supported_targets": 23,
-      "title": "Total QPF"
+      "title": "Total Precipitation"
     },
     "heavy:severe_proof_panel": {
       "aliases": [],
@@ -615,7 +615,7 @@
       "slug": "qpf_1h",
       "status": "supported",
       "supported_targets": 1,
-      "title": "1-h QPF"
+      "title": "1 h Precipitation"
     },
     "windowed:qpf_total": {
       "aliases": [],
@@ -631,7 +631,7 @@
       "slug": "qpf_total",
       "status": "supported",
       "supported_targets": 13,
-      "title": "Total QPF"
+      "title": "Total Precipitation"
     },
     "windowed:uh_2to5km_run_max": {
       "aliases": [],

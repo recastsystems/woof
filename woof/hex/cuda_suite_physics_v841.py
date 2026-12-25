@@ -58,6 +58,8 @@ from .cuda_arwen_physics_v841 import (
     _CONSTRUCTOR_KEYS,
     _ISICE_TABLE,
     _OPTIONAL_ARWEN_EXPORT_FIELDS,
+    unheld_land_fields,
+    without_undefined,
     _REQUIRED_ARWEN_EXPORT_FIELDS,
     _SOIL_DIAGNOSTIC_FIELDS,
     _SURFACE_FLOAT_FIELDS,
@@ -506,6 +508,19 @@ def unnumbered_convective_ice(physics: Mapping[str, Any]) -> str | None:
     return refusal(int(physics.get("mp_physics") or 0), "on" if cu else "off")
 
 
+def _tempo_as_written(words: Mapping[str, Any], runs_tempo: bool, values: Mapping[str, Any]) -> dict[str, Any]:
+    """``words`` (RunConfig assignments); an exact run on TEMPO also names TEMPO's own depletion limits.
+
+    THE BREAKAGE THIS PREVENTS: the engine's limits make no water by default (gpuwm 3.0.20, every TEMPO profile, GFS
+    v17's included), and an exact run, which promises the scheme as written, got them too outside strict numerics."""
+
+    from . import correct_mode
+
+    if runs_tempo and not correct_mode.sealed_scalars(values):
+        return {"tempo_rain_snow_limiter": "upstream", **words}
+    return dict(words)
+
+
 @dataclass(frozen=True, slots=True)
 class SealedSuiteConstructorV841:
     """Complete, immutable constructor mapping for the selectable suite."""
@@ -520,16 +535,18 @@ class SealedSuiteConstructorV841:
     def from_mapping(cls, values: Mapping[str, Any]) -> "SealedSuiteConstructorV841":
         if not isinstance(values, Mapping):
             raise TypeError("suite constructor values must be a mapping")
-        from . import correct_mode
+        from . import arwen_land_statics, convection_admission, correct_mode
 
-        keys = set(values) - correct_mode.OPTIONAL_CONSTRUCTOR_KEYS
+        keys = set(values) - correct_mode.OPTIONAL_CONSTRUCTOR_KEYS - {convection_admission.COLUMN_SWITCH_KEY}
         if "xice_threshold" in keys and values.get("land_surface_scheme") == "noahmp":
             keys.discard("xice_threshold")
         generation = values.get("generation")
         keys.discard("generation")
         keys.discard("cell_area_m2")
+        keys -= set(arwen_land_statics.FIELDS)
         if generation is not None and not isinstance(generation, Mapping):
             raise TypeError("generation must be a mapping of generation selectors")
+        generation = _tempo_as_written(generation or {}, values.get("microphysics_scheme") == "tempo", values)
         if values.get("physics") is not None:
             keys.discard("physics")
             keys.discard("xice_threshold")
@@ -632,6 +649,7 @@ class SealedSuiteConstructorV841:
             **seaice,
             # physics.mode: present only in correct mode (woof.hex.correct_mode).
             **correct_mode.sealed_scalars(values),
+            **convection_admission.column_switch(values, cumulus_scheme=scheme),
         }
         if generation:
             scalars["generation"] = MappingProxyType(dict(generation))
@@ -648,6 +666,10 @@ class SealedSuiteConstructorV841:
         if np.any(dx_column <= np.float32(0.0)):
             raise ValueError("dx_column_m must be positive")
         arrays["dx_column_m"] = dx_column
+        # The init's land fields (woof.hex.arwen_land_statics): bound to the driver after construction.
+        if "shdmax" in values:
+            arrays["shdmax"] = _host_exact_array(values, "shdmax", dtype=np.dtype(np.float32), shape=(ncol,))
+        arrays.update(arwen_land_statics.sealed(values, ncol, _host_exact_array))
         if values.get("cell_area_m2") is not None:
             area = _host_exact_array(values, "cell_area_m2", dtype=np.dtype(np.float64), shape=(ncol,))
             if np.any(area <= 0):
@@ -718,7 +740,7 @@ class SealedSuiteConstructorV841:
         held to.
         """
 
-        from . import convection_admission
+        from . import arwen_land_statics, convection_admission
         import woof.core.mpas_column_suite as suite_module
 
         nlev, ncol = int(values["n_levels"]), int(values["n_columns"])
@@ -730,7 +752,7 @@ class SealedSuiteConstructorV841:
         radiation_seconds = _positive_real("radiation_seconds", values["radiation_seconds"])
         surface_pbl_seconds = _positive_real("surface_pbl_seconds", values["surface_pbl_seconds"])
         scheme = values["cumulus_scheme"]
-        physics = dict(values["physics"])
+        physics = _tempo_as_written(values["physics"], values["physics"].get("mp_physics") == 900, values)
         physics["cu_physics"] = convection_admission.cu_physics_for_constructor_scheme(scheme)
         notice = unnumbered_convective_ice(physics)
         if notice:
@@ -764,6 +786,12 @@ class SealedSuiteConstructorV841:
                         f"physics selects {key}={physics[key]!r} and physics.mode "
                         f"= 'correct' sets it to {value!r}; name one")
                 physics[key] = value
+            # The sun at the ground follows its height between radiation calls, as on the MPAS suites
+            # (mpasphys.sunshine_v842) and in the HRRR (swint_opt = 1).
+            # THE BREAKAGE THIS PREVENTS: it stood still for 15 minutes; an hour into a 3 km Iowa morning the mean was 6 W/m2 low.
+            shortwave = int(physics.get("ra_sw_physics", physics.get("ra_physics", 0)) or 0)
+            if settings and shortwave == 4 and radiation_seconds > dt:
+                physics.setdefault("swint_opt", 1)
         # The mesh bind hands every scheme the model step as its cadence;
         # the engine's spelling of "every step" is no hold at all.
         cumulus_seconds = None
@@ -818,6 +846,7 @@ class SealedSuiteConstructorV841:
             # entry, so the sealed mode never has to be inferred from the
             # physics keys (a skip of every finding injects none).
             **correct,
+            **convection_admission.column_switch(values, cumulus_scheme=scheme),
         }
         arrays: dict[str, np.ndarray] = {}
         for name in _SURFACE_FLOAT_FIELDS:
@@ -833,6 +862,10 @@ class SealedSuiteConstructorV841:
         if np.any(dx_column <= np.float32(0.0)):
             raise ValueError("dx_column_m must be positive")
         arrays["dx_column_m"] = dx_column
+        # The init's land fields (woof.hex.arwen_land_statics): bound to the driver after construction.
+        if "shdmax" in values:
+            arrays["shdmax"] = _host_exact_array(values, "shdmax", dtype=np.dtype(np.float32), shape=(ncol,))
+        arrays.update(arwen_land_statics.sealed(values, ncol, _host_exact_array))
         if values.get("cell_area_m2") is not None:
             area = _host_exact_array(values, "cell_area_m2", dtype=np.dtype(np.float64), shape=(ncol,))
             if np.any(area <= 0):
@@ -982,7 +1015,14 @@ class SealedSuiteConstructorV841:
             raise TypeError("suite constructor mapping is not sealed")
         if self._values.get("physics") is not None:
             return self._generic_kwargs()
-        kwargs = dict(self._values)
+        from .convection_admission import COLUMN_SWITCH_KEY, engine_column_switch
+
+        kwargs = {**self._values, **engine_column_switch(self._values)}
+        kwargs.pop(COLUMN_SWITCH_KEY, None)
+        from .arwen_land_statics import FIELDS
+
+        for name in FIELDS:
+            kwargs.pop(name, None)
         oro = kwargs.pop("orographic_statistics")
         kwargs["orographic_statistics"] = None if oro is None else dict(oro)
         if "generation" in kwargs:
@@ -996,6 +1036,8 @@ class SealedSuiteConstructorV841:
         ``xice_threshold`` rides in it only under Noah-MP, whose keyword it
         is.  ``statics`` is exactly the plan's static fields.
         """
+
+        from .convection_admission import engine_column_switch
 
         values = self._values
         surface = {
@@ -1028,6 +1070,7 @@ class SealedSuiteConstructorV841:
             "cell_area_m2": values.get("cell_area_m2"),
             "surface": surface,
             "statics": {} if oro is None else dict(oro),
+            **engine_column_switch(values),
         }
 
     def receipt(self) -> Mapping[str, Any]:
@@ -1534,7 +1577,9 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
             if getattr(self, "_held_suarez_momentum", None) is None:
                 self._held_suarez_momentum = HeldSuarezMeshMomentum()
             kwargs["rk_momentum"] = self._held_suarez_momentum
-        seam = self._factory(**kwargs)
+        from .ice_thickness import engine_line_held, say_ice
+        with engine_line_held() as ice_line:
+            seam = self._factory(**kwargs)
         expected = {
             "run_phase1", "run_phase2", "export_state", "restore_state",
             "accumulated_precipitation", "surface_classification", "selection",
@@ -1545,6 +1590,11 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
         if dict(seam.selection) != self._constructor.selection:
             raise ValueError("the suite seam was built with another selection")
         self._validate_surface_classification(seam)
+        from . import arwen_land_statics
+        self.land_statics_receipt = arwen_land_statics.bind(seam, self._constructor._values)
+        # gfs_v17's radiation on the run's own interval (--radiation-seconds); nothing at its default 3600 s.
+        from . import gfs_v17_radiation_period
+        gfs_v17_radiation_period.install(seam, float(kwargs["radiation_seconds"]))
         if _DOMAIN_OCEAN_ICE:
             prime_rank_ocean_ice(seam)
         # A coupled hex ocean owns ocean ice through the Noah-MP sea-ice hook,
@@ -1560,6 +1610,7 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
         if hex_owns_ice() and self._constructor.selection.get("land_surface_scheme") == "noahmp":
             from .arwen_seaice import install_noahmp_seaice
             install_noahmp_seaice(self, seam)
+        say_ice(ice_line, seam, self._constructor._values)
         # Otherwise woof's prognostic ice stays the owner and moves XICE every step: a column that crosses
         # Noah-MP's threshold is converted (melted ice to open water, new ice to sea ice) before the step's
         # physics, and that layout is the step's census authority.  THE BREAKAGE THIS PREVENTS: global 10 km
@@ -1848,7 +1899,9 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
         pbl = self._constructor.selection["pbl_scheme"] if include_native_cloud else None
         cloud_names = (*(arwen_cloud_fields(pbl) if include_native_cloud else ()),
                        *(("cldfra",) if include_radiation_cloud else ()))
-        names = (*_REQUIRED_ARWEN_EXPORT_FIELDS, *_OPTIONAL_ARWEN_EXPORT_FIELDS, *cloud_names)
+        unheld = unheld_land_fields(self._seam, self._constructor.n_soil_levels)
+        names = (*_REQUIRED_ARWEN_EXPORT_FIELDS,
+                 *(name for name in _OPTIONAL_ARWEN_EXPORT_FIELDS if name not in unheld), *cloud_names)
         exported, export_inventory = diagnostic_export(self._seam, names, selective=selective, resident=resident)
         if (
             not isinstance(exported, Mapping)
@@ -1906,6 +1959,7 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
                 if normalized.shape != (ncol,):
                     raise ValueError(f"suite export {key!r} has shape {host.shape}")
                 shape = (ncol,)
+            normalized = without_undefined(name, normalized, cp if resident else np)
             if resident:
                 device_value = cp.ascontiguousarray(normalized)
             else:
@@ -2049,8 +2103,15 @@ def build_column_backend(
             "seam_options", sorted(seam_options),
             "the suite row reads no seam options", "no seam options",
         )
-    del cell_area_m2  # every suite slot is columnar; nothing weighs by area
     suite = _suite_for_row(row.name)
+    if suite.get("chemistry"):
+        # --chemistry-config on a suite that carries the tracers (woof.hex.chem_transport.carry).
+        from .chem_transport import build_suite_backend
+        return build_suite_backend(
+            row, suite, constructor=constructor, cell_area_m2=cell_area_m2, prep_geometry=prep_geometry,
+            kernel_cache=kernel_cache, gwdo_static=gwdo_static, gwdo_kernel_cache=gwdo_kernel_cache,
+            arwen_checkout=checkout, rollback_snapshot=bool(rollback_snapshot))
+    del cell_area_m2  # every suite slot is columnar; nothing weighs by area
     return PersistentSuiteCudaPhysicsBackendV841(
         constructor=constructor,
         prep_geometry=prep_geometry,

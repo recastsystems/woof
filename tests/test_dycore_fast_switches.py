@@ -34,11 +34,10 @@ def _clean(monkeypatch):
 DEFAULTS = SWITCHES[:3]
 
 
-def test_the_defaults_are_the_three_and_slow_is_not_one():
+def test_every_dycore_part_is_a_default():
     from woof.core import regional_speed
-    assert [env for env, _ in DEFAULTS] == [e for e in regional_speed.FAST_DEFAULT_ENVS
+    assert [env for env, _ in SWITCHES] == [e for e in regional_speed.FAST_DEFAULT_ENVS
                                             if e.startswith("GPUWM_DYCORE_FAST_")]
-    assert dycore_fast.SLOW_ENV not in regional_speed.FAST_DEFAULT_ENVS
 
 
 @pytest.mark.parametrize("env,enabled", DEFAULTS)
@@ -72,12 +71,14 @@ def test_on_by_default_is_silently_off_under_the_adjoint_tape(env, enabled, monk
     assert enabled() is False
 
 
-def test_slow_is_off_by_default_and_not_part_of_the_speed_group(monkeypatch):
+def test_slow_is_on_by_default_and_not_part_of_the_speed_group(monkeypatch):
     env, enabled = SWITCHES[3]
-    assert enabled() is False
-    monkeypatch.setenv("GPUWM_FWD_SPEED", "1")
-    assert enabled() is False
+    assert enabled() is True
     monkeypatch.setenv(env, "0")
+    assert enabled() is False
+    monkeypatch.delenv(env)
+    monkeypatch.setenv("WOOF_FAST_DEFAULTS", "0")
+    monkeypatch.setenv("GPUWM_FWD_SPEED", "1")
     assert enabled() is False
 
 

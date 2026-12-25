@@ -488,14 +488,14 @@ def test_no_existing_profile_changed_its_microphysics():
         "morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1": 10,
         "nssl2-mp18-ysu-mm5-noah-kf-rte-rrtmgp-wrf-comparison-candidate-v1": 18,
         "nssl2-mp18-ysu-mm5-noah-kf-rrtmg-legacy-wrf-comparison-candidate-v1": 18,
-        "wsm6-mynn-mynn-noah-no-radiation-implemented-unverified-v1": 6,
-        "wsm6-mynn-mynn-noah-rte-rrtmgp-implemented-unverified-v1": 6,
-        "wsm6-ysu-mm5-ruc-no-radiation-implemented-unverified-v1": 6,
-        "wsm6-mynn-mynn-ruc-no-radiation-implemented-unverified-v1": 6,
-        "wsm6-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1": 6,
-        "wsm6-ysu-mm5-noahmp-no-radiation-expert-only-v1": 6,
-        "wsm6-mynn-mynn-noahmp-no-radiation-expert-only-v1": 6,
-        "wsm6-mynn-mynn-noahmp-rte-rrtmgp-expert-only-v1": 6,
+        "wsm6-mynn-mynn-noah-no-radiation-v1": 6,
+        "wsm6-mynn-mynn-noah-rte-rrtmgp-v1": 6,
+        "wsm6-ysu-mm5-ruc-no-radiation-v1": 6,
+        "wsm6-mynn-mynn-ruc-no-radiation-v1": 6,
+        "wsm6-mynn-mynn-ruc-rte-rrtmgp-v1": 6,
+        "wsm6-ysu-mm5-noahmp-no-radiation-v1": 6,
+        "wsm6-mynn-mynn-noahmp-no-radiation-v1": 6,
+        "wsm6-mynn-mynn-noahmp-rte-rrtmgp-v1": 6,
     }
     for profile, mp_physics in before.items():
         assert profile in SINGLE_DOMAIN_PHYSICS_PROFILES, profile
@@ -543,6 +543,9 @@ def test_no_existing_profile_changed_its_microphysics():
         "thompson-mp8-mynn-mynn-ruc-monthly-rrtmg-legacy-v1": 8,
         "thompson-mp8-mynn-mynn-ruc-monthly-solar-rrtmg-legacy-v1": 8,
         "thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1": 28,
+        # NOAA's RRFS v2 schemes, the first suite with TEMPO.
+        "tempo-mynn-mynn-ruc-rte-rrtmgp-v1": 900,
+        "thompson-mp28-mynn-gsd41-mynn-ruc-grell-freitas-rrtmg-legacy-v1": 28,
     }
     for profile, mp_physics in thompson_mynn_ruc_siblings.items():
         assert single_domain_runtime_switches(
@@ -553,7 +556,7 @@ def test_no_existing_profile_changed_its_microphysics():
             == set(before) | {P3_LEGACY_RRTMG_PROFILE_ID}
             | set(COMPOSITION_SUITE_PROFILE_IDS) | set(aggregate_kf)
             | thompson_mynn_ruc | set(thompson_mynn_ruc_siblings)
-            | {"lin-mp2-ysu-mm5-noah-rrtmg-legacy-implemented-unverified-v1",
+            | {"lin-mp2-ysu-mm5-noah-rrtmg-legacy-v1",
                    "morrison-mp10-ysu-mm5-slab-kf-rte-rrtmgp-v1"})
     # ...and none of those six moved an EXISTING profile's microphysics,
     # which is what this test is named for: each is its own row.

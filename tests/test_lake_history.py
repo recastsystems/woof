@@ -58,13 +58,14 @@ def test_reductions_read_the_right_words_and_zero_outside_lakes():
     expected = {"LAKE_ICEFRAC": 1.0, "LAKE_ICE_THICKNESS": np.float32(0.1) + np.float32(0.5),
                 "T_LAKE_SFC": 272.5, "T_GRND2D": 270.0, "LAKEDEPTH2D": 9.5,
                 "H2OSNO2D": 3.0, "SNOWDP2D": 0.02}
-    from woof.core.lake import LAKE_TEMPERATURES
+    from woof.core.lake import LAKE_MISSING
     for name, value in expected.items():
         assert out[name].dtype == np.float32 and out[name].shape == (ny, nx)
         np.testing.assert_allclose(out[name][lake], value, rtol=1e-6, err_msg=name)
-        if name in LAKE_TEMPERATURES:
-            assert np.isnan(out[name][~lake]).all(), name   # missing, not 0 K
-        else:
+        assert np.isfinite(out[name]).all(), name
+        if name in LAKE_MISSING:      # declared missing, not 0 K and not NaN
+            assert (out[name][~lake] == np.float32(LAKE_MISSING[name])).all(), name
+        else:                         # WRF's own value there (T_GRND2D included)
             assert not out[name][~lake].any(), name
 
 
@@ -144,7 +145,10 @@ def test_a_split_frame_derives_the_lake_rows_on_the_host():
     assert out["LAKE_ICE_THICKNESS"][lake].tobytes() == thickness[lake].tobytes()
     assert not out["LAKE_ICE_THICKNESS"][~lake].any()
     assert out["LAKE_ICEFRAC"][lake].tobytes() == words["lake_columns"][ice][lake].tobytes()
-    assert np.isnan(out["T_LAKE_SFC"][~lake]).all() and (out["T_LAKE_SFC"][lake] == 275.0).all()
+    from woof.core.lake import LAKE_MISSING_VALUE
+    assert (out["T_LAKE_SFC"][~lake] == np.float32(LAKE_MISSING_VALUE)).all()
+    assert (out["T_LAKE_SFC"][lake] == 275.0).all()
+    assert all(np.isfinite(out[name]).all() for name in names)
     assert set(names) <= set(out)
 
 
@@ -235,3 +239,59 @@ def test_a_started_lake_reports_its_start_skin_and_depth():
     np.testing.assert_allclose(out["T_LAKE_SFC"][lake], 273.4, rtol=1e-6)
     np.testing.assert_allclose(out["LAKEDEPTH2D"][lake], [9.0, 120.0], rtol=1e-6)
     assert not out["LAKE_ICEFRAC"].any() and not out["LAKE_ICE_THICKNESS"].any()
+
+
+@pytest.mark.gpu
+@requires_gpu
+@pytest.mark.parametrize("engine", ["rust", "python"])
+def test_every_float_field_of_a_lake_frame_is_finite_or_declared_missing(tmp_path, engine):
+    """A history frame of a run with lake columns, written by either engine:
+    every float value is finite, or is the ``missing_value`` its variable
+    declares; T_GRND2D is WRF's 0 outside the lakes.
+
+    Breakage it prevents: T_LAKE_SFC and T_GRND2D were NaN at every cell
+    outside a lake in every frame (60,414 of 67,160 cells of the 292 x 230
+    HRRR-route Ohio frame, 3.0.16 and 3.0.17), so the history differed from
+    WRF's in T_GRND2D and tripped every finite-value check downstream.
+    """
+    import cupy as cp
+    from woof.core.lake import LAKE_HISTORY, LAKE_MISSING, initialize_lake
+    from woof.io import wrfout
+    from woof.io.netcdf_serialization import netCDF4
+    from tilestream.test_io import build_state
+
+    cfg, state = build_state("full+MYNN+Noah-MP")
+    f = state.physics.fields
+    ny, nx = f["tsk"].shape
+    mask = np.zeros((ny, nx), np.float32)
+    mask[ny // 3:ny // 2, nx // 3:nx // 2] = 1
+    f["lakemask"] = cp.asarray(mask)
+    state.physics.lake = initialize_lake(
+        f, latitude=cp.full((ny, nx), 41.5, cp.float32),
+        lake_depth=cp.full((ny, nx), 20.0, cp.float32))
+    frame = {k: (cp.asnumpy(v) if isinstance(v, cp.ndarray) else v)
+             for k, v in wrfout._device_state_frame(state).items()}
+    assert set(LAKE_HISTORY) <= set(frame)
+    path = tmp_path / "wrfout.nc"
+    with wrfout.WrfoutWriter(path, nx=cfg.nx, ny=cfg.ny, nz=cfg.nz, dx=cfg.dx,
+                             dy=cfg.dy, field_schema=frame, engine=engine) as writer:
+        writer.write_frame("2025-12-10_14:00:00", frame)
+    lake = mask == 1
+    with netCDF4.Dataset(path) as ds:
+        ds.set_auto_mask(False)
+        floats = [name for name, var in ds.variables.items() if var.dtype.kind == "f"]
+        assert set(LAKE_HISTORY) <= set(floats)
+        for name in floats:
+            var = ds.variables[name]
+            values = np.asarray(var[:])
+            missing = getattr(var, "missing_value", None)
+            if missing is not None:
+                values = values[values != np.float32(missing)]
+            assert np.isfinite(values).all(), name
+        for name, value in LAKE_MISSING.items():
+            var = ds.variables[name]
+            assert np.float32(var.missing_value) == np.float32(value)
+            assert (np.asarray(var[0])[~lake] == np.float32(value)).all(), name
+            assert np.isfinite(np.asarray(var[0])[lake]).all(), name
+        assert not np.asarray(ds.variables["T_GRND2D"][0])[~lake].any()
+        assert (np.asarray(ds.variables["T_GRND2D"][0])[lake] == 277.0).all()

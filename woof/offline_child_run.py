@@ -1287,11 +1287,19 @@ class ChildCheckpoints:
     """
 
     def __init__(self, outdir: Path, *, grid_id: int, keep: int | None,
-                 write) -> None:
+                 write=None, prepare=None, landed=None) -> None:
+        from woof.prepared_single_domain_forecast import _CheckpointPublisher
+
         self.outdir = Path(outdir)
         self.grid_id = int(grid_id)
         self.keep = keep
         self._write = write
+        # ``prepare(path)`` takes the snapshot now and returns ``(publish,
+        # deferrable)``; ``landed(path, retired)`` is told of each set once it
+        # is whole on disk.
+        self._prepare = prepare
+        self._landed = landed
+        self._publisher = _CheckpointPublisher()
         self.written: list[Path] = []
         self.retired: list[Path] = []
 
@@ -1308,6 +1316,38 @@ class ChildCheckpoints:
         retired = retire_superseded_checkpoints(self.outdir, self.keep or 0)
         self.retired.extend(retired)
         return path, retired
+
+    def start(self, valid_time) -> None:
+        """Snapshot the set valid at ``valid_time`` and write it beside the steps.
+
+        The archive and its fsync used to run between two steps with the card
+        idle.  The set before this one is joined first, so one write is in
+        flight at most, and superseded sets go only after this one is whole.
+        """
+        from woof.io.restart import restart_filename
+        from woof.resume import retire_superseded_checkpoints
+
+        self.wait()
+        publish, deferrable = self._prepare(self.outdir / restart_filename(
+            valid_time, domain=f"d{self.grid_id:02d}"))
+
+        def write():
+            written = publish()
+            self.written.append(Path(getattr(written, "path", written)))
+
+        def retire():
+            retired = retire_superseded_checkpoints(self.outdir, self.keep or 0)
+            self.retired.extend(retired)
+            if self._landed is not None:
+                self._landed(self.written[-1], retired)
+
+        self._publisher.submit(write, then=retire)
+        if not deferrable:
+            self.wait()
+
+    def wait(self) -> None:
+        """Join the write in flight; a write that failed is raised here."""
+        self._publisher.wait()
 
     @property
     def last(self) -> Path | None:
@@ -1420,18 +1460,18 @@ def _child_boundary_clock(cfg, *, lbc_interval_seconds: float, steps: int,
     tick_den = math.lcm(dt.denominator, interval.denominator)
     step_ticks = int(dt * tick_den)
     interval_ticks = int(interval * tick_den)
-    if interval_ticks % step_ticks != 0:
-        raise OfflineChildContractError(
-            f"parent cadence {lbc_interval_seconds:g} s is not a whole "
-            f"number of child steps (dt={cfg.dt:g} s); the boundary seam "
-            "must fall on a child step boundary")
+    from woof.experiment import boundary_seam_inside_a_step
+    refusal = boundary_seam_inside_a_step(interval, dt, grid="the child's")
+    if refusal is not None:
+        raise OfflineChildContractError(f"parent cadence {lbc_interval_seconds:g} s {refusal}")
     spec = DomainTicks(
         grid_id=int(cfg.grid_id), parent_id=0, parent_time_step_ratio=1,
         step_ticks=step_ticks, dt_fp32=np.float32(cfg.dt),
         history_ticks=int(output_steps) * step_ticks,
         restart_ticks=None, radt_ticks=None, stepra=None,
         cudt_ticks=None, stepcu=None, bldt_ticks=None, stepbl=None,
-        lbc_interval_ticks=interval_ticks)
+        lbc_interval_ticks=interval_ticks,
+        lbc_round_ticks=step_ticks if interval_ticks % step_ticks else 1)
     return DomainClock(spec, tick_den, int(steps) * step_ticks)
 
 
@@ -1584,7 +1624,7 @@ def _initialize_child_physics(child, cfg, initial, surface, start_time, *,
         liquid_moisture=fields.get("SH2O"),
         ivgtyp=fields["LU_INDEX"], isltyp=fields["ISLTYP"],
         vegfra=fields["VEGFRA"], tmn=fields["TMN"], xice=xice,
-        snow=fields["SNOW"],
+        ice_thickness=fields.get("ICETHICK"), snow=fields["SNOW"],
         snow_depth=fields.get("SNOWH", np.zeros_like(fields["SNOW"])),
         pblh=fields.get("PBLH", 0.0),
         # The parent's running land state, not a source's: lake ice the parent
@@ -2985,23 +3025,6 @@ def _render_command_text(render_plan: dict) -> str:
     return printable(render_command(render_plan))
 
 
-def _renderer_said(text: str) -> str:
-    """The render stage's last lines, indented under one heading.
-
-    Indented rather than run into the sentence: these are the engine's
-    own lines and a reader has to be able to tell them from ours, and a
-    capsule read in a run view has no other formatting to do it with.
-
-    The block carries no leading space and no trailing newline.  The
-    caller joins the refusal's paragraphs with one newline each, so
-    this heading and the ``Next:`` clause under it each begin a line
-    of their own instead of running on from the sentence before.
-    """
-
-    body = "\n".join(f"  {line}" for line in text.splitlines() if line.strip())
-    return f"The render stage said:\n{body}" if body else ""
-
-
 def _record_products(progress: "_ChildProgress", report: dict,
                      **block) -> None:
     """Record what became of this child's pictures, in its own report.
@@ -3087,42 +3110,32 @@ def _finish_child_render(progress: "_ChildProgress", *,
 
     :func:`woof.runplan._finish_render` is the finalize render every
     other route runs: it opens the finalize stage, hands the plan to
-    :func:`woof.go_cli._render_stage`, and refuses -- naming the render
-    command to run by hand -- when a requested product set produced
-    nothing.  A child gets that function, not a copy of it.
+    :func:`woof.go_cli.draw_finished_run`, and returns what was not
+    drawn.  A child gets that function, not a copy of it.
 
-    A stage that EXITS NONZERO is a different outcome from one that drew
-    nothing, and it is the outcome a product the renderer cannot draw
-    for these frames produces.  That is a
-    :class:`woof.go_cli.GoStageFailed`, which subclasses ``Exception``
-    and nothing the CLI boundary recognises -- so it left this door
-    printing a traceback at exit 1 over a ``report.json`` that said
-    ``PASS``.  It becomes this door's own refusal here: one sentence,
-    exit 2, with the command that draws the finished frames by hand, and
-    a ``products`` block in the report so the two documents agree.
+    A renderer that drew nothing, failed on one product or did not start
+    leaves a finished child: the run says what is missing and the command
+    that draws it, its record holds the same (:mod:`woof.products_missing`)
+    and the report's ``products`` block says ``FAILED`` with the reason.
     """
 
-    from woof.live_columns import require_complete
-
     if progress.render_plan is None:
-        progress.stop_columns()
-        # An hour without its sounding after two tries fails the finished child, its one line the message.
-        require_complete(getattr(progress, "columns_summary", None))
+        _say_missing(progress, None)
         return
     from woof.go_cli import GoStageFailed
     from woof.runplan import _finish_render
 
     try:
-        _finish_render(progress.render_plan, observer=progress,
-                       door="downscale")
+        undrawn = _finish_render(progress.render_plan, observer=progress,
+                                 door="downscale")
     except GoStageFailed as failure:
-        if failure.code == 130 or failure.code == -int(signal.SIGINT):
-            # The render answered the Ctrl-C its whole process group got
-            # before this process observed its own: that is the user's
-            # stop, not a render that failed.
-            from woof.go_cli import GoInterrupted
+        # The render answered the Ctrl-C its whole process group got
+        # before this process observed its own: that is the user's
+        # stop, not a render that failed.
+        from woof.go_cli import GoInterrupted
 
-            raise GoInterrupted("render", None) from failure
+        raise GoInterrupted("render", None) from failure
+    if undrawn is not None:
         command = _render_command_text(progress.render_plan)
         early = progress.early_pictures()
         drawn, uncounted = progress.pictures_drawn()
@@ -3147,44 +3160,39 @@ def _finish_child_render(progress: "_ChildProgress", *,
                        + ", and at least one product was not drawn")
         else:
             outcome = "this run has no pictures"
-        # THE RENDERER'S OWN LAST LINES, in the refusal itself.  This
-        # sentence used to carry the command and the exit code and
-        # nothing else, and the stage's output went only to a terminal
-        # -- which a desktop run view does not have.  A reader was shown
-        # a 24-product render command and left to re-run the whole thing
-        # to find out which product had failed.  The stage already
-        # composes this tail for its event; the exception carries it, so
-        # the refusal says what the renderer said.
-        said = (failure.diagnostic or "").strip()
         _record_products(
             progress, report, status="FAILED",
-            reason=(f"the render stage exited {failure.code}; the "
-                    "forecast itself passed and its frames are on disk"),
+            reason=f"{undrawn['why']}; the forecast itself passed and its frames are on disk",
             render_command=command, drawn_early=early,
             pictures_on_disk=drawn, pictures_on_disk_error=uncounted,
-            renderer_output=said)
-        # ONE newline between paragraphs, so the heading above and
-        # the "Next:" clause below each begin a line of their own.
-        # The sentence that opens this refusal already runs past the
-        # 220 characters a run view shows of a first line, so the
-        # break pushes nothing off that used to be visible.
-        paragraphs = [
-            "The child integrated and its frames are on disk, but the "
-            f"render stage exited {failure.code}, so {outcome}.",
-            *([_renderer_said(said)] if said else []),
-            "Next: draw the saved frames by hand, which names the "
-            "product that could not be drawn:\n  " + command,
-        ]
-        raise OfflineChildContractError(
-            "\n".join(paragraphs)) from failure
+            renderer_output=undrawn.get("said") or "")
+        progress.finish_stage()
+        _say_missing(progress, {**undrawn, "why": f"{undrawn['why']}; {outcome}"})
+        return
     progress.finish_stage()
     _record_products(
         progress, report, status="DRAWN",
         render_products=str(progress.render_plan.get("render_products")),
         render_summary=progress._render_summary,
         render_command=_render_command_text(progress.render_plan))
+    _say_missing(progress, None)
+
+
+def _say_missing(progress, undrawn) -> None:
+    """End the child's column store, then name what its drawing programs could not make.
+
+    The child's forecast is complete either way (:mod:`woof.products_missing`).
+    """
+
+    from woof import products_missing
+
     progress.stop_columns()
-    require_complete(getattr(progress, "columns_summary", None))
+    run = Path(progress.outdir)
+    rows = [row for row in (undrawn, products_missing.columns_row(
+        getattr(progress, "columns_summary", None), run)) if row]
+    products_missing.write(run, rows)
+    if rows:
+        print(f"warning: {products_missing.sentence(rows)}", file=sys.stderr, flush=True)
 
 
 #: Two-dimensional-looking names that start with Q and are not species.
@@ -3218,7 +3226,7 @@ def _run(args: argparse.Namespace,
         lateral_boundary_resident_bytes,
     )
     from woof.acoustic_adaptation import acoustic_receipt
-    from woof.io.restart import auto_epssm_header, write_restart
+    from woof.io.restart import auto_epssm_header, prepare_restart
     from woof.io.wrfout import wrfout_filename
 
     started = time.perf_counter()
@@ -3235,7 +3243,12 @@ def _run(args: argparse.Namespace,
         from woof.go_cli import render_extra_missing
 
         missing = render_extra_missing()
-        if missing is not None:
+        from woof.products_missing import DOES_NOT_LOAD, launch_check
+
+        if missing is not None and DOES_NOT_LOAD in missing:
+            for line in launch_check(render_products=render_products):
+                print(f"warning: {line}", file=sys.stderr, flush=True)
+        elif missing is not None:
             from woof.explain import layered
 
             raise OfflineChildContractError(layered(
@@ -3277,8 +3290,10 @@ def _run(args: argparse.Namespace,
     devices = resolve_child_device_options(
         args.child_config, getattr(args, "devices", None), tiles=tiles)
     if devices.enabled:
-        from woof.core.devices import (DevicesRefused, validate_device_count,
+        from woof.core.devices import (DevicesRefused, tiles_beside_split,
+                                        validate_device_count,
                                         validate_ranked_physics)
+        tiles, _ = tiles_beside_split(devices, tiles)
         try:
             validate_ranked_physics(cfg)
             validate_device_count(devices, cp.cuda.runtime.getDeviceCount())
@@ -3437,12 +3452,10 @@ def _run(args: argparse.Namespace,
         from woof.offline_child_resume import (
             admit_child_checkpoint, kept_frames, locate_child_checkpoint)
 
-        if devices.enabled:
-            raise OfflineChildContractError(
-                "--restart continues a child on one card; a child split "
-                "across cards ([devices] count > 1) has not been continued "
-                "from a checkpoint and checked against its unbroken run, so "
-                "it is run again from its start")
+        # A child split across cards continues too: the checkpoint is the
+        # whole child (the ranked road writes it through
+        # refresh_streamed_state), it is restored into the child built whole
+        # on the first card below, and the slabs are cut from that.
         restart_path, restart_skipped = locate_child_checkpoint(
             outdir, restart_spec, grid_id=int(cfg.grid_id))
         child_restart = admit_child_checkpoint(
@@ -3737,8 +3750,9 @@ def _run(args: argparse.Namespace,
                 prepared.boundaries, cfg, contract.interval_seconds)
             prepared = replace_prepared(prepared, boundaries=boundaries)
         elif edge_report["near_zero"]:
-            print("WARNING: Child edge serves less than 5% of the parent for "
-                  + ", ".join(edge_report["near_zero"]), file=sys.stderr, flush=True)
+            from woof.explain import tell
+            from woof.ingest.lateral_bc import edge_condensate_words
+            tell(edge_condensate_words(edge_report["near_zero"], "this run"))
     if edge.policy == "auto":
         # An archive that already resolves the cores keeps its own linear
         # clock, and the prepared tables' report says so.
@@ -3974,12 +3988,19 @@ def _run(args: argparse.Namespace,
             int(cfg.grid_id),
             (int(cfg.grid_id),) if child_epssm_is_auto(args.child_config)
             else ())}
+    def checkpoint_landed(path, retired) -> None:
+        _log("child_checkpoint", elapsed_seconds=checkpoint_seconds[path],
+             path=str(path), bytes=path.stat().st_size,
+             retired=[str(old) for old in retired])
+
+    checkpoint_seconds: dict[Path, float] = {}
     checkpoints = ChildCheckpoints(
         outdir, grid_id=cfg.grid_id, keep=keep_checkpoints,
-        write=lambda path: (
-            stepper.write_restart(path, cfg, tree_header=restart_header or None).path
+        prepare=lambda path: (
+            stepper.prepare_restart(path, cfg, tree_header=restart_header or None)
             if detached else
-            write_restart(path, child, cfg, tree_header=restart_header or None)))
+            (prepare_restart(path, child, cfg, tree_header=restart_header or None), True)),
+        landed=checkpoint_landed)
     carriers_refreshed = 0
 
     def emit_checkpoint() -> None:
@@ -3993,10 +4014,10 @@ def _run(args: argparse.Namespace,
                               _refresh_child_checkpoint(stepper, child))
         valid = initial.valid_time + timedelta(
             seconds=float(clock.elapsed_seconds))
-        path, retired = checkpoints.emit(valid)
-        _log("child_checkpoint", elapsed_seconds=float(clock.elapsed_seconds),
-             path=str(path), bytes=path.stat().st_size,
-             retired=[str(old) for old in retired])
+        from woof.io.restart import restart_filename
+        checkpoint_seconds[outdir / restart_filename(
+            valid, domain=f"d{int(cfg.grid_id):02d}")] = float(clock.elapsed_seconds)
+        checkpoints.start(valid)
 
     progress.emit("stage_started", stage="forecast", phase="integrate")
     if strip is not None:
@@ -4165,6 +4186,7 @@ def _run(args: argparse.Namespace,
             if strips is not None:
                 strips.flush()
             emit_checkpoint()
+    checkpoints.wait()
     restart = checkpoints.last
     sample = np.asarray(step_seconds, dtype=np.float64)
     warm = sample[1:] if sample.size > 1 else sample

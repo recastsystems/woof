@@ -11,7 +11,7 @@ const SURFACE_LAYER_HEIGHT_M: f64 = 0.0;
 
 fn resolved_storm_motion_method(opts: &ComputeOpts) -> StormMotionMethod {
     opts.storm_motion_method
-        .unwrap_or(StormMotionMethod::PressureWeighted)
+        .unwrap_or(StormMotionMethod::NonPressureWeighted)
 }
 
 fn opts_with_default_parcel_type(opts: &ComputeOpts, parcel_type: &str) -> ComputeOpts {
@@ -166,20 +166,13 @@ pub fn compute_effective_bulk_wind_difference(
 
 /// Significant Tornado Parameter -- fixed layer (dimensionless). `[ny, nx]`
 ///
-/// Thompson et al. (2003) formulation with proper term limits.
-/// Uses SURFACE-BASED parcel for CAPE and LCL, 0-1 km SRH, 0-6 km shear.
-///   STP = cape_term * lcl_term * srh_term * shear_term
+/// The Storm Prediction Center's fixed-layer formulation with its term limits.
+/// Uses SURFACE-BASED parcel for CAPE, CIN and LCL, 0-1 km SRH, 0-6 km shear.
+///   STP = cape_term * lcl_term * srh_term * shear_term * cin_term
 ///
 /// SRH is computed through the canonical compute_srh_field path (earth-rotated + 10m prepend).
 pub fn compute_stp(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Vec<f64>> {
-    let h_agl = f.height_agl(t)?;
-    let u = f.u_destag(t)?;
-    let v = f.v_destag(t)?;
-    let nx = f.nx;
-    let ny = f.ny;
-    let nz = f.nz;
-
-    let (sbcape, _, lcl, _) =
+    let (sbcape, sbcin, lcl, _) =
         crate::diag::cape::compute_cape_fields(f, t, "sb", None, opts.lake_interp)?;
 
     // 0-1 km SRH via canonical path (earth-rotated winds + 10m prepend)
@@ -192,9 +185,9 @@ pub fn compute_stp(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Vec<f
     )?;
 
     // 0-6 km shear magnitude
-    let shear6 = crate::met::composite::compute_shear(&u, &v, &h_agl, nx, ny, nz, 0.0, 6000.0);
+    let shear6 = crate::diag::srh::compute_shear_0_6km(f, t, opts)?;
 
-    Ok(stp_fixed_from_components(&sbcape, &lcl, &srh1, &shear6))
+    Ok(stp_fixed_from_components(&sbcape, &sbcin, &lcl, &srh1, &shear6))
 }
 
 /// Effective-layer Significant Tornado Parameter (dimensionless). `[ny, nx]`
@@ -230,33 +223,10 @@ pub fn compute_stp_generic(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResu
     }
 }
 
-/// Fixed-layer STP: 4-term formula (no CIN).
-///   STP = (sbCAPE/1500) * ((2000-LCL)/1000) * (SRH/150) * (shear/20)
-fn stp_fixed_from_components(cape: &[f64], lcl: &[f64], srh: &[f64], shear: &[f64]) -> Vec<f64> {
-    cape.iter()
-        .zip(lcl.iter())
-        .zip(srh.iter())
-        .zip(shear.iter())
-        .map(|(((c, l), s), sh)| {
-            let cape_term = (c / 1500.0).max(0.0);
-            let lcl_term = if *l >= 2000.0 {
-                0.0
-            } else if *l <= 1000.0 {
-                1.0
-            } else {
-                (2000.0 - l) / 1000.0
-            };
-            let srh_term = (s / 150.0).max(0.0);
-            let shear_term = if *sh < 12.5 {
-                0.0
-            } else if *sh >= 30.0 {
-                1.5
-            } else {
-                sh / 20.0
-            };
-            cape_term * lcl_term * srh_term * shear_term
-        })
-        .collect()
+/// Fixed-layer STP: the effective-layer formula's five terms with the surface parcel, 0-1 km SRH and 0-6 km shear.
+///   STP = (sbCAPE/1500) * ((2000-sbLCL)/1000) * (SRH/150) * (shear/20) * ((200+sbCIN)/150)
+fn stp_fixed_from_components(cape: &[f64], cin: &[f64], lcl: &[f64], srh: &[f64], shear: &[f64]) -> Vec<f64> {
+    stp_eff_from_components(cape, lcl, cin, srh, shear)
 }
 
 /// Effective-layer STP: 5-term formula with CIN.
@@ -725,83 +695,66 @@ pub fn compute_critical_angle(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfR
     Ok(result)
 }
 
-/// Significant Hail Parameter (dimensionless). `[ny, nx]`
-/// Significant Hail Parameter (dimensionless). `[ny, nx]`
+/// Significant Hail Parameter (dimensionless), the Storm Prediction Center's. `[ny, nx]`
 ///
-/// Full SHIP formula (per SPC):
-///   SHIP = (MUCAPE * MR_500 * LR_700_500 * (-T500) * SHEAR_0_6km) / 42000000
+///   SHIP = (MUCAPE * MR_mu * LR_700_500 * (-T500) * SHEAR_0_6km) / 42,000,000
 ///
-/// Where:
-///   MUCAPE = most-unstable CAPE (J/kg)
-///   MR_500 = mixing ratio at 500 hPa (g/kg)
-///   LR_700_500 = 700-500 hPa lapse rate (degC/km)
-///   T500 = temperature at 500 hPa (degC, typically negative)
-///   SHEAR_0_6km = 0-6 km bulk wind shear magnitude (m/s)
+/// with the most unstable parcel's mixing ratio MR_mu kept in 11 to 13.6 g/kg, the shear in 7 to 27 m/s and T500 no
+/// warmer than -5.5 C; then times MUCAPE/1300 under 1300 J/kg, the lapse rate over 5.8 under 5.8 C/km, and the freezing
+/// level over 2400 under 2400 m above ground.  Missing where 500 hPa is under the ground.
 pub fn compute_ship(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Vec<f64>> {
-    let pres = f.full_pressure(t)?;
-    let pres_hpa: Vec<f64> = pres.iter().map(|p| p / 100.0).collect();
+    let pres_hpa = f.pressure_hpa(t)?;
     let tc = f.temperature_c(t)?;
     let qv = f.qvapor(t)?;
     let h_agl = f.height_agl(t)?;
-    let u = f.u_destag(t)?;
-    let v = f.v_destag(t)?;
-
-    let nx = f.nx;
-    let ny = f.ny;
-    let nz = f.nz;
-    let nxy = nx * ny;
+    let psfc = f.psfc(t)?;
+    let t2 = f.t2_for_opts(t, opts)?;
+    let q2 = f.q2_for_opts(t, opts)?;
+    let (nz, nxy) = (f.nz, f.nx * f.ny);
 
     let (mucape, _, _, _) =
         crate::diag::cape::compute_cape_fields(f, t, "mu", None, opts.lake_interp)?;
+    let shear6 = crate::diag::srh::compute_shear_0_6km(f, t, opts)?;
+    let lr_700_500 = crate::diag::extra::compute_lapse_rate_700_500(f, t, opts)?;
 
-    // 0-6 km shear
-    let shear6 = crate::met::composite::compute_shear(&u, &v, &h_agl, nx, ny, nz, 0.0, 6000.0);
-
-    // 700-500 hPa lapse rate
-    let lr_opts = {
-        let mut o = opts.clone();
-        o.bottom_p = Some(700.0);
-        o.top_p = Some(500.0);
-        o
-    };
-    let lr_700_500 = crate::diag::extra::compute_lapse_rate(f, t, &lr_opts)?;
-
-    // T500 and MR_500: interpolate per column
-    let mut t500 = vec![0.0f64; nxy];
-    let mut mr500 = vec![0.0f64; nxy];
-    t500.iter_mut()
-        .zip(mr500.iter_mut())
-        .enumerate()
-        .for_each(|(ij, (t500_val, mr500_val))| {
-            for k in 0..nz - 1 {
-                let idx = k * nxy + ij;
-                let idx1 = (k + 1) * nxy + ij;
-                if pres_hpa[idx] >= 500.0 && pres_hpa[idx1] < 500.0 {
-                    let frac = (500.0 - pres_hpa[idx1]) / (pres_hpa[idx] - pres_hpa[idx1]);
-                    *t500_val = tc[idx1] + frac * (tc[idx] - tc[idx1]);
-                    // Mixing ratio at 500 hPa in g/kg
-                    let q_interp = qv[idx1] + frac * (qv[idx] - qv[idx1]);
-                    *mr500_val = q_interp.max(0.0) * 1000.0; // kg/kg -> g/kg
-                    break;
+    Ok((0..nxy)
+        .into_par_iter()
+        .map(|ij| {
+            let (p, temperature, dewpoint, h) = crate::diag::cape::build_surface_augmented_thermo_column(
+                &pres_hpa, &tc, &qv, &h_agl, psfc[ij], t2[ij], q2[ij], nz, nxy, ij,
+            );
+            let Some(k) = (1..=nz).find(|&k| p[k] <= 500.0 && p[k - 1] > 500.0) else {
+                return f64::NAN;
+            };
+            if !(mucape[ij] > 0.0) {
+                return mucape[ij];
+            }
+            let frac = (p[k - 1] / 500.0).ln() / (p[k - 1] / p[k]).ln();
+            let t500 = temperature[k - 1] + frac * (temperature[k] - temperature[k - 1]);
+            let mixing_ratio = crate::met::thermo::most_unstable_mixing_ratio(
+                &p[1..], &temperature[1..], &dewpoint[1..], &h[1..], p[0], temperature[0], dewpoint[0], 300.0,
+            );
+            // The lowest place the air falls to freezing; the ground itself where it is already colder.
+            let freezing_level = if temperature[0] <= 0.0 {
+                0.0
+            } else {
+                match (1..=nz).find(|&k| temperature[k] <= 0.0) {
+                    Some(k) => {
+                        h[k - 1] + (h[k] - h[k - 1]) * temperature[k - 1] / (temperature[k - 1] - temperature[k])
+                    }
+                    None => f64::INFINITY,
                 }
-            }
-        });
-
-    // SHIP = (MUCAPE * MR_500 * LR * (-T500) * SHEAR) / 42000000
-    Ok(mucape
-        .iter()
-        .zip(mr500.iter())
-        .zip(lr_700_500.iter())
-        .zip(t500.iter())
-        .zip(shear6.iter())
-        .map(|((((cape, mr), lr), t5), shr)| {
-            if *cape <= 0.0 {
-                return 0.0;
-            }
-            let result = (cape * mr * lr * (-t5).max(0.0) * shr) / 42_000_000.0;
-            result.max(0.0)
+            };
+            ship_value(mucape[ij], mixing_ratio, lr_700_500[ij], t500, shear6[ij], freezing_level)
         })
         .collect())
+}
+
+/// The hail parameter of one column from its ingredients (J/kg, g/kg, C/km, C, m/s, m above ground).
+fn ship_value(mucape: f64, mixing_ratio: f64, lapse_rate: f64, t500: f64, shear6: f64, freezing_level: f64) -> f64 {
+    let ship = mucape * mixing_ratio.clamp(11.0, 13.6) * lapse_rate.max(0.0) * -t500.min(-5.5) * shear6.clamp(7.0, 27.0)
+        / 42_000_000.0;
+    ship * (mucape / 1300.0).min(1.0) * (lapse_rate / 5.8).clamp(0.0, 1.0) * (freezing_level / 2400.0).min(1.0)
 }
 
 /// Bulk Richardson Number (dimensionless). `[ny, nx]`
@@ -1000,6 +953,7 @@ mod tests {
     fn fixed_stp_uses_operational_shear_gates() {
         let stp = stp_fixed_from_components(
             &[1500.0, 1500.0, 1500.0],
+            &[0.0, -50.0, -10.0],
             &[1000.0, 1000.0, 1000.0],
             &[150.0, 150.0, 150.0],
             &[12.0, 20.0, 40.0],
@@ -1008,6 +962,14 @@ mod tests {
         assert_close(stp[0], 0.0);
         assert_close(stp[1], 1.0);
         assert_close(stp[2], 1.5);
+    }
+
+    #[test]
+    fn hail_parameter_keeps_the_published_limits() {
+        // Each limit at work: moisture, shear and 500 hPa temperature, then the three reductions.
+        assert_close(ship_value(3000.0, 13.0, 7.0, -12.0, 25.0, 4000.0), 3000.0 * 13.0 * 7.0 * 12.0 * 25.0 / 42.0e6);
+        assert_close(ship_value(3000.0, 18.0, 7.0, -3.0, 40.0, 4000.0), 3000.0 * 13.6 * 7.0 * 5.5 * 27.0 / 42.0e6);
+        assert_close(ship_value(650.0, 5.0, 2.9, -20.0, 3.0, 1200.0), 650.0 * 11.0 * 2.9 * 20.0 * 7.0 / 42.0e6 / 8.0);
     }
 
     #[test]

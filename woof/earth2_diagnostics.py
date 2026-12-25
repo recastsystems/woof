@@ -40,10 +40,12 @@ def register_cli(subparsers):
     parser = subparsers.add_parser("earth2-diagnose", help="run diagnostic authority rows on an Earth2Studio export")
     parser.add_argument("store", nargs="?", type=Path, help="consumer export, alias of --input")
     parser.add_argument("--model", help=", ".join(sorted(diagnostic_rows())))
-    parser.add_argument("--input", type=Path)
+    parser.add_argument("--input", type=Path, help="the Earth2Studio export to read (the same as STORE)")
     parser.add_argument("--for", dest="consumers", help="comma-separated consumer rows")
-    parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--device", default="cuda")
+    parser.add_argument("--out", required=True, type=Path,
+                        help="folder for the diagnostic's request, diagnostic.nc and runner log")
+    parser.add_argument("--device", default="cuda",
+                        help="the torch device the diagnostic model runs on (default cuda)")
     parser.set_defaults(func=main)
 
 

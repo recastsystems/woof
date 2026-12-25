@@ -308,7 +308,16 @@ __device__ void cammgmp_column(const MgColumnIn& in, MgColumnOut& out, Ws& ws,
     for (int kw = 1; kw <= kte; ++kw) {
         const int kf = kte + 1 - kw;
         pmid(kf) = w8(in.p_hyd(kw));
+#ifdef CAMMGMP_ONE_AIR_MASS
+        // Contents are per kg of dry air and vapour (multFrc below), so the layer's mass is that of its dry air and vapour.
+        // WRF takes the pressure difference, which also carries the weight of cloud, rain and snow; the scheme's own rain and
+        // snow are a flux of one step written as a content, up to 300 g/kg in a storm, and the rain grew by that much.
+        // The pressure was made with the model's gravity, 9.81; the scheme divides by CAM's, 9.80616.
+        const R8 dp = w8(__fsub_rn(in.p8w(kw), in.p8w(kw + 1))) * (gravit / R8(9.81)) * (R8(1.0) + w8(out.qv(kw)))
+            / (R8(1.0) + w8(out.qv(kw)) + w8(out.qc(kw)) + w8(out.qr(kw)) + w8(out.qi(kw)) + w8(out.qs(kw)));
+#else
         const R8 dp = w8(__fsub_rn(in.p8w(kw), in.p8w(kw + 1)));
+#endif
         pdel(kf) = dp;
         rpdel(kf) = R8(1.0) / dp;
         zm(kf) = w8(__fsub_rn(in.z(kw), in.ht));
@@ -568,9 +577,16 @@ __device__ void cammgmp_column(const MgColumnIn& in, MgColumnOut& out, Ws& ws,
     // ---- back to WRF (:1324-1392) ----
     for (int kw = 1; kw <= kte; ++kw) {
         const int kf = kte - kw + 1;
+#ifdef CAMMGMP_ONE_AIR_MASS
+        // Back to kg per kg of dry air with the air of the way in: WRF takes the vapour that is left, and the water that
+        // condensed left the sum.
+        const R8 multFrc = R8(1.0) + w8(out.qv(kw));
+        out.qv(kw) = n4(sq1(kf) * multFrc);
+#else
         const float qv_new = n4(sq1(kf) / (R8(1.0) - sq1(kf)));
         out.qv(kw) = qv_new;
         const R8 multFrc = R8(1.0) + w8(qv_new);
+#endif
         out.qc(kw) = n4(sq2(kf) * multFrc);
         out.qi(kw) = n4(sq3(kf) * multFrc);
         out.qs(kw) = n4(mo.qsout(kf) * multFrc);

@@ -56,7 +56,8 @@ def _compile_cuda_device(source, device_id):
     import cupy as cp
     from cupy.cuda import compiler
     with cp.cuda.Device(device_id):
-        binary, _ = compiler.compile_using_nvrtc(source,
+        from ..mpasphys.binary32_source import default_text
+        binary, _ = compiler.compile_using_nvrtc(default_text(source),
             options=_hex_numerics.options(("--std=c++17", "--fmad=false", "--ftz=false",
                      "--prec-div=true", "--prec-sqrt=true")),
             arch=_compilation_target(device_id, xp=cp))

@@ -35,17 +35,23 @@ __device__ float stoch_gaussian(unsigned int index, unsigned int step,
                                unsigned int stream, unsigned long long seed) {
     // WRF gauss_noise:1492-1513, polar transform with |z| < 3 rejection.
     // Every attempted pair has its own counter, independent of other cells.
-    for (unsigned int attempt = 0; ; ++attempt) {
+    // The loop ends by its own condition: a `return` from inside it can leave the columns of a group of 32 in two parts
+    // on compute capability 8.0 (tools/kernel_lane_exits.py).
+    float z = 0.0f;
+    bool taken = false;
+    for (unsigned int attempt = 0; !taken; ++attempt) {
         uint4 r = stoch_philox(make_uint4(index, step, stream, attempt), seed);
         float u = __fmul_rn((float)(r.x >> 8), 0x1p-24f);
         float v = __fmul_rn((float)(r.y >> 8), 0x1p-24f);
         float x = __fsub_rn(__fmul_rn(2.0f, u), 1.0f);
         float y = __fsub_rn(__fmul_rn(2.0f, v), 1.0f);
         float radius = __fadd_rn(__fmul_rn(x, x), __fmul_rn(y, y));
-        if (!(radius > 0.0f && radius < 1.0f)) continue;
-        float z = __fmul_rn(sqrtf(__fdiv_rn(__fmul_rn(-2.0f, logf(radius)), radius)), x);
-        if (fabsf(z) < 3.0f) return z;
+        if (radius > 0.0f && radius < 1.0f) {
+            z = __fmul_rn(sqrtf(__fdiv_rn(__fmul_rn(-2.0f, logf(radius)), radius)), x);
+            taken = fabsf(z) < 3.0f;
+        }
     }
+    return z;
 }
 
 extern "C" __global__ void stoch_spectrum_weights(

@@ -8,20 +8,28 @@ convective product sets. Supply the CLI's normal wrfout and output arguments.
 
 | Product | Method and units | Required native fields beyond grid metadata |
 | --- | --- | --- |
-| heat_index_2m | NWS two-step Steadman/Rothfusz, °C | T2, Q2, PSFC, U10, V10 |
-| apparent_temperature_2m | NWS heat index / wind chill / air temperature convention, °C | T2, Q2, PSFC, U10, V10 |
-| wetbulb_2m | Thermodynamic wet bulb, °C | T2, Q2, PSFC, U10, V10 |
-| wbgt_2m | Liljegren 2008 natural wet bulb and globe sensor balances, °C | Above, SWDOWN, native temperature and height profiles, valid UTC time |
+| heat_index_2m | NWS two-step Steadman/Rothfusz, °F | T2, Q2, PSFC, U10, V10 |
+| apparent_temperature_2m | NWS heat index / wind chill / air temperature convention, °F | T2, Q2, PSFC, U10, V10 |
+| wetbulb_2m | Thermodynamic wet bulb, °F | T2, Q2, PSFC, U10, V10 |
+| wbgt_2m | Liljegren 2008 natural wet bulb and globe sensor balances, °F | Above, SWDOWN, native temperature and height profiles, valid UTC time |
 | hot_dry_windy | Independent maxima of wind and surface-adjusted VPD in lowest 500 m, hPa m/s | Above and native pressure, temperature, vapor, horizontal wind, geopotential, terrain |
 | haines_low/mid/high | Published pressure-layer stability and dewpoint-depression categories, 2–6 | Native pressure, temperature, vapor, geopotential, terrain |
 | lightning_threat_1/2/3 | McCaul calibrated updraft–graupel, ice-column and 0.95/0.05 blend, flashes/km²/5 min | Native pressure, temperature, vertical velocity, graupel, snow, cloud ice, vapor, interfaces, terrain |
 | pr92_flash_rate | WRF PR92 domain maximum updraft and widest >20 dBZ echo area, flashes/s/cell | Native vertical velocity and reflectivity inputs |
 
+`--products all` draws `wbgt_2m` from the first frame on which one cell in a hundred of the map reaches 50 °F (10 °C),
+where its colours begin, `heat_index_2m` once as many reach 80 °F (27 °C), the first entry of the National Weather
+Service's chart, and `wind_chill_2m` once as many have air at 50 °F or colder. Fewer is a speck on a map of one colour. A run without one names it once with the reason, and it is no failed map. A map named in
+`--products` is drawn whatever it shows.
+
 HDW is instantaneous; daily maximum and climatological percentile are separate
 statistics. Haines levels below terrain remain missing. Missing microphysics
 never becomes zero lightning. LTG fields are experimental calibrated proxies;
 they are sensitive to microphysics and resolution. PR92 depends on the entire
-imported domain. WBGT uses the original rural SRDT wind reduction to sensor height,
+imported domain. The wind it starts from is the 10 m wind with the
+gusts of daytime convection in it (Beljaars 1995: 1.2 times the convective velocity from HFX and PBLH, added in
+quadrature), at least 1 m/s without those fields, so a cell whose mean wind vanishes for one hour is not drawn as a
+hot spot of its own. WBGT uses the original rural SRDT wind reduction to sensor height,
 with temperature at 10 m interpolated from native levels. It requires radiation;
 the thermodynamic wet bulb product is a different quantity.
 

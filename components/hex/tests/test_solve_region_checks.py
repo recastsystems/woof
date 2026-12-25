@@ -309,6 +309,13 @@ def test_the_envelope_equals_the_cupy_reductions_on_the_trimmed_views():
             assert (low, high) == (expected_low, expected_high), name
             assert not has_nan, name
             assert argmax == int(cp.argmax(cp.abs(view))), name
+        # Where the first element without a finite number is and how many there are, and the strongest value beside them.
+        host = array if n_solve is None else array[..., :n_solve]
+        holes = np.flatnonzero(~np.isfinite(host))
+        assert (measured[name].holes, measured[name].hole) == (len(holes), holes[0] if len(holes) else -1), name
+        assert measured[name].columns == host.shape[-1], name
+        kept = np.where(np.isnan(host), 0.0, host).ravel()
+        assert abs(measured[name].strongest) == np.abs(kept).max() == abs(kept[argmax]), name
     # The second call hits the table cache: same arrays, same geometry.
     uploads = kernels.table_uploads
     kernels.envelope([(name, device[name], fields[name][1]) for name in fields])
@@ -344,18 +351,17 @@ def test_the_validators_see_only_the_solve_region():
 
 
 @pytest.mark.parametrize(
-    ("inline", "copies", "strict", "forward_speed", "table_uploads"),
+    ("copies", "strict", "forward_speed", "table_uploads"),
     [
-        (False, 1, False, False, 1),
-        (True, 1, False, False, 0),
-        (True, 5, False, False, 0),
-        (True, 9, False, False, 1),
-        (True, 1, True, False, 1),
-        (False, 9, False, True, 0),
+        (1, False, False, 1),
+        (9, False, False, 1),
+        (1, True, False, 1),
+        (1, False, True, 0),
+        (9, False, True, 0),
     ],
 )
 def test_the_fused_restoration_writes_the_bytes_the_fills_wrote(
-    monkeypatch, inline, copies, strict, forward_speed, table_uploads,
+    monkeypatch, copies, strict, forward_speed, table_uploads,
 ):
     import cupy as cp
 
@@ -363,7 +369,6 @@ def test_the_fused_restoration_writes_the_bytes_the_fills_wrote(
     from woof.hex.cuda_solve_region_v841 import SolveRegionKernels
 
     monkeypatch.setenv("GPUWM_FWD_SPEED", str(int(forward_speed)))
-    monkeypatch.setenv("WOOF_HEX_INLINE_SCRUB", str(int(inline)))
     monkeypatch.setattr(numerics, "is_strict", lambda: strict)
     kernels = SolveRegionKernels.for_cache(_kernel_cache())
     rng = np.random.default_rng(11)

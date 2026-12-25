@@ -111,6 +111,7 @@ class _Window:
 
 
 def test_the_exact_tangent_runs_with_the_policy_off_and_puts_it_back():
+    pytest.importorskip("cupy")      # the code under test imports it
     r = object.__new__(door.Run)
     r.window, r.steps, r.door, r.stages = _Window(), 1, "adjoint-test", []
     pol = r.window.stabilize_policy

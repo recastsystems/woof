@@ -77,6 +77,10 @@ struct FieldRequest {
     /// token of `--ensemble-products-abi` (the reducer's own ABI line is unchanged, so an older Python accepts it).
     #[serde(default)]
     percentile_bits: Vec<u32>,
+    /// Radii of the neighbourhood chances (NMEP) in cells of this grid, float64 words. A binary that makes them says so
+    /// with the `nmep-cpu` token of `--ensemble-products-abi`.
+    #[serde(default)]
+    nmep_cell_bits: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -168,8 +172,9 @@ fn validate_request(request: &Request) -> Result<(), String> {
         );
     }
     if let Some(weights) = &request.member_weights {
-        if weights.len() != request.member_order.len() || weights.iter().any(|w| !w.is_finite() || *w <= 0.0) {
-            return Err("member_weights needs one finite positive mass per member".into());
+        if weights.len() != request.member_order.len() || weights.iter().any(|w| !w.is_finite() || *w < 0.0)
+            || !weights.iter().any(|w| *w > 0.0) {
+            return Err("member_weights needs one finite mass per member, none negative and not all zero".into());
         }
     }
     checked_elements(&[
@@ -209,6 +214,15 @@ fn validate_request(request: &Request) -> Result<(), String> {
                     field.field
                 ));
             }
+        }
+        let radii: Vec<_> = field.nmep_cell_bits.iter().copied().map(f64::from_bits).collect();
+        for (index, &radius) in radii.iter().enumerate() {
+            if !radius.is_finite() || radius <= 0.0 || radii[..index].contains(&radius) {
+                return Err(format!("{} neighbourhood radii must be unique positive finite cells", field.field));
+            }
+        }
+        if !radii.is_empty() && thresholds.is_empty() {
+            return Err(format!("{} neighbourhood chances need thresholds", field.field));
         }
         if (field.paintball || field.spaghetti) && thresholds.is_empty() {
             return Err(format!("{} contour products need thresholds", field.field));
@@ -371,7 +385,19 @@ fn member_values(
     Ok(values)
 }
 
-fn statistics(values: &[f32], cell: usize, cells: usize, members: usize) -> Statistics {
+/// The least value a member brings to the mean, the spread and the matched mean of a field: `COUNTED_FROM` in
+/// batch_products.py, the same table. Echo below 0 dBZ counts as 0: the cloud schemes write "no echo" as 0 (NSSL), -20,
+/// -35 or -99 dBZ, and averaged as written that word alone made a spread of 11 dB under a clear sky with one NSSL member
+/// of ten. The smallest and largest member, chances, paintballs and stamps keep the members' own values.
+fn counted_from(field: &str) -> f32 {
+    if field == "refl" { 0.0 } else { f32::NEG_INFINITY }
+}
+
+fn counted(value: f32, lowest: f32) -> f32 {
+    if cuda_float(value) < lowest { lowest } else { value }
+}
+
+fn statistics(values: &[f32], cell: usize, cells: usize, members: usize, lowest: f32) -> Statistics {
     let mut finite = 0u32;
     let mut total = 0.0f64;
     let mut minimum = values[cell];
@@ -380,7 +406,7 @@ fn statistics(values: &[f32], cell: usize, cells: usize, members: usize) -> Stat
         let value = values[member * cells + cell];
         if value.is_finite() {
             finite += 1;
-            total += cuda_promote(value);
+            total += cuda_promote(counted(value, lowest));
             // PTX compares flushed operands, then stores the original word.
             // Strict comparisons retain the first signed zero/subnormal tie.
             if cuda_float(value) < cuda_float(minimum) {
@@ -403,7 +429,7 @@ fn statistics(values: &[f32], cell: usize, cells: usize, members: usize) -> Stat
     let average = total / members as f64;
     let mut deviations = 0.0f64;
     for member in 0..members {
-        let delta = cuda_promote(values[member * cells + cell]) - average;
+        let delta = cuda_promote(counted(values[member * cells + cell], lowest)) - average;
         let squared = delta * delta;
         deviations += squared;
     }
@@ -452,26 +478,27 @@ fn scaled_weights(request: &Request) -> Option<Vec<f64>> {
 }
 
 fn weighted_statistics(values: &[f32], cell: usize, cells: usize, members: usize,
-                       weights: Option<&[f64]>) -> Statistics {
-    let Some(weights) = weights else { return statistics(values, cell, cells, members); };
-    let mut stat = statistics(values, cell, cells, members);
+                       weights: Option<&[f64]>, lowest: f32) -> Statistics {
+    let Some(weights) = weights else { return statistics(values, cell, cells, members, lowest); };
+    let mut stat = statistics(values, cell, cells, members, lowest);
     if stat.finite_count != members as u32 { return stat; }
     let mut total = 0.0;
     let mut mass = 0.0;
     let mut pairs = 0.0;
     for (member, &w) in weights.iter().enumerate() {
-        total += w * cuda_promote(values[member * cells + cell]);
+        total += w * cuda_promote(counted(values[member * cells + cell], lowest));
         pairs += mass * w;
         mass += w;
     }
     let mean = total / mass;
     let mut deviations = 0.0;
     for (member, &w) in weights.iter().enumerate() {
-        let delta = cuda_promote(values[member * cells + cell]) - mean;
+        let delta = cuda_promote(counted(values[member * cells + cell], lowest)) - mean;
         deviations += w * (delta * delta);
     }
     stat.mean = cuda_demote(mean);
-    stat.spread = if members == 1 { 0.0 } else { cuda_demote((deviations / (2.0 * pairs / mass)).sqrt()) };
+    // One member with all the weight has no spread (its pairs weigh nothing: 0 / 0).
+    stat.spread = if pairs > 0.0 { cuda_demote((deviations / (2.0 * pairs / mass)).sqrt()) } else { 0.0 };
     stat
 }
 
@@ -494,11 +521,13 @@ fn weighted_probability(values: &[f32], cell: usize, cells: usize, members: usiz
 // Members are ordered by value, ties by member index (a stable sort). With equal weights the p-th percentile of n
 // members is numpy's default ("linear", Hyndman and Fan type 7): h = (n - 1) * p / 100, k = floor(h), and
 // x(k) + (h - k) * (x(k+1) - x(k)) between the order statistics x(0) <= ... <= x(n-1).
-// With unequal member weights w (members of zero weight take no part) the order statistic x(i) sits at
-//     c(i) = (S(i) - w(i)/2 - w(0)/2) / (W - w(0)/2 - w(n-1)/2),
-// S(i) the weight of x(0) .. x(i) (summed in member order), W the total, and the percentile is the linear
-// interpolation of x over c at p / 100. With equal weights c(i) = i / (n - 1), which is type 7 exactly; c(0) = 0 and
-// c(n-1) = 1 always. A cell where any member is not finite is the canonical NaN, as mean, min and max are.
+// With unequal member weights w it is Akinshin's weighted type 7 (arXiv 2304.07265). The members lie end to end in the
+// order of their values, each as long as its weight, W long in all; the percentile is the mean of what lies in the window
+// of length L = sum(w^2) / W that begins at (W - L) * p / 100, each value counted by the length of it inside. With equal
+// weights L is one member and the window holds x(k) and x(k+1): type 7 again. Members of one value lie in the order of
+// their weights and every sum runs in that order, so the numbering of the members changes no bit; a member of small
+// weight moves the result by a small amount only, a member of no weight not at all.
+// A cell where any member is not finite is the canonical NaN, as mean, min and max are.
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
     // numpy's _lerp: from the nearer end, so t = 1 gives b exactly.
     let d = b - a;
@@ -512,8 +541,10 @@ fn percentile_order(values: &[f32], cell: usize, cells: usize, members: usize,
         if weights.is_some_and(|w| w[member] <= 0.0) { continue; }
         order.push((cuda_float(values[member * cells + cell]), member));
     }
-    // Finite keys: partial_cmp never fails; sort_by is stable, so ties keep member order.
-    order.sort_by(|a, b| a.0.partial_cmp(&b.0).expect("finite member values"));
+    // Finite keys: partial_cmp never fails; sort_by is stable, so equal members keep their order. Of unequal weights the
+    // lighter member of one value comes first.
+    order.sort_by(|a, b| a.0.partial_cmp(&b.0).expect("finite member values")
+        .then_with(|| weights.map_or(std::cmp::Ordering::Equal, |w| w[a.1].total_cmp(&w[b.1]))));
 }
 
 fn cell_percentiles(values: &[f32], cell: usize, cells: usize, members: usize, levels: &[f32],
@@ -534,42 +565,83 @@ fn cell_percentiles(values: &[f32], cell: usize, cells: usize, members: usize, l
         }
         return;
     };
-    if n == 1 {
-        out.iter_mut().for_each(|slot| *slot = cuda_demote(value(0)));
-        return;
+    // The whole length W and the window's, summed in the members' order of value.
+    let (mut total, mut squares) = (0.0f64, 0.0f64);
+    for &(_, member) in order.iter() {
+        total += weights[member];
+        squares += weights[member] * weights[member];
     }
-    // S(i) in member order: the weight of every member at or before x(i) in the stable order.
-    let rank_key = |position: usize| (order[position].0, order[position].1);
-    let mut total = 0.0f64;
-    for member in 0..members {
-        if weights[member] > 0.0 { total += weights[member]; }
-    }
-    let first = weights[order[0].1];
-    let last = weights[order[n - 1].1];
-    let denominator = (total - 0.5 * first) - 0.5 * last;
-    let positions: Vec<f64> = (0..n).map(|position| {
-        let (key, member) = rank_key(position);
-        let mut through = 0.0f64;
-        for other in 0..members {
-            if weights[other] <= 0.0 { continue; }
-            let other_key = cuda_float(values[other * cells + cell]);
-            if other_key < key || (other_key == key && other <= member) { through += weights[other]; }
-        }
-        ((through - 0.5 * weights[member]) - 0.5 * first) / denominator
-    }).collect();
+    let width = squares / total;
     for (slot, &level) in out.iter_mut().zip(levels) {
-        let q = f64::from(level) / 100.0;
-        let mut a = 0;
-        for (position, &c) in positions.iter().enumerate() {
-            if c <= q { a = position; }
+        let start = f64::from(level) / 100.0 * (total - width);
+        let end = start + width;
+        let (mut left, mut sum, mut length) = (0.0f64, 0.0f64, 0.0f64);
+        for position in 0..n {
+            if left >= end { break; }
+            let right = left + weights[order[position].1];
+            let inside = right.min(end) - left.max(start);
+            if inside > 0.0 {
+                sum += inside * value(position);
+                length += inside;
+            }
+            left = right;
         }
-        *slot = if a + 1 >= n {
-            cuda_demote(value(a))
-        } else {
-            let span = positions[a + 1] - positions[a];
-            let t = if span > 0.0 { ((q - positions[a]) / span).min(1.0) } else { 0.0 };
-            cuda_demote(lerp(value(a), value(a + 1), t))
-        };
+        *slot = cuda_demote(sum / length);
+    }
+}
+
+/// The neighbourhood maximum ensemble probability (Schwartz and Sobash 2017), the arithmetic of
+/// `batch_products._NEIGHBOURHOOD_SOURCE`'s `ensemble_nmep`: each member is reduced to "the event is somewhere in the
+/// disc dy*dy + dx*dx <= r*r around this point", clipped to the grid, then the member fraction is taken. A point where
+/// any member is not finite is NaN; a non-finite neighbour is skipped.
+///
+/// The disc is walked by rows: a cell is hit when, in some row dy, the nearest event cell of that row lies within the
+/// disc's half-width there, so one member and threshold costs 2 floor(r) + 1 comparisons a cell. Order of the result:
+/// (threshold, y, x), appended to `out` for this radius.
+fn neighbourhood_probability(values: &[f32], shape: [usize; 2], members: usize, thresholds: &[f32], relation: Comparison,
+                             radius: f64, stats: &[Statistics], weights: Option<&[f64]>, out: &mut Vec<f32>) {
+    let [ny, nx] = shape;
+    let cells = ny * nx;
+    let reach = radius.floor() as i64;
+    let radius_sq = radius * radius;
+    // Half-width of the disc in the row dy rows away (cells): the largest dx with dy*dy + dx*dx <= r*r.
+    let half: Vec<(i64, u32)> = (-reach..=reach).map(|dy| {
+        let mut dx = reach;
+        while (dy * dy + dx * dx) as f64 > radius_sq { dx -= 1; }
+        (dy, dx as u32)
+    }).collect();
+    let mass = match weights { Some(w) => w.iter().fold(0.0, |sum, w| sum + w), None => members as f64 };
+    for &threshold in thresholds {
+        let mut hits = vec![0.0f64; cells];
+        for member in 0..members {
+            let field = &values[member * cells..(member + 1) * cells];
+            // Distance along the row to the nearest cell with the event (u32::MAX / 2: none in the row).
+            const NONE: u32 = u32::MAX / 2;
+            let mut nearest = vec![NONE; cells];
+            nearest.par_chunks_mut(nx).zip(field.par_chunks(nx)).for_each(|(row, line)| {
+                let mut last = NONE;
+                for x in 0..nx {
+                    last = if line[x].is_finite() && relation.selected(line[x], threshold) { 0 } else { (last + 1).min(NONE) };
+                    row[x] = last;
+                }
+                for x in (0..nx - 1).rev() { row[x] = row[x].min(row[x + 1] + 1); }
+            });
+            if nearest.par_iter().all(|&distance| distance >= NONE) { continue; }
+            let weight = weights.map_or(1.0, |w| w[member]);
+            hits.par_chunks_mut(nx).enumerate().for_each_init(|| vec![false; nx], |found, (y, line)| {
+                found.fill(false);
+                for &(dy, width) in &half {
+                    let other = y as i64 + dy;
+                    if other < 0 || other >= ny as i64 { continue; }
+                    let row = &nearest[other as usize * nx..(other as usize + 1) * nx];
+                    for (hit, &distance) in found.iter_mut().zip(row) { *hit |= distance <= width; }
+                }
+                for (total, &hit) in line.iter_mut().zip(found.iter()) { if hit { *total += weight; } }
+            });
+        }
+        out.par_extend(hits.par_iter().zip(stats.par_iter()).map(|(&hit, stat)| {
+            if stat.finite_count != members as u32 { MISSING } else { cuda_demote(hit / mass) }
+        }));
     }
 }
 
@@ -715,7 +787,12 @@ fn write_buffer<T: StoredWord>(
 // Global intensity distribution matched to the mean's spatial ranks. Equal
 // mean ranks share their assigned intensities, avoiding row-major artifacts.
 fn probability_matched_mean(values: &[f32], means: &[f32]) -> Vec<f32> {
-    let mut pool: Vec<f32> = values.par_iter().copied().filter(|v| v.is_finite()).collect();
+    // Only the cells every member holds, the cells the ranks are made over. THE BREAKAGE THIS PREVENTS (23 Dec 2026): in
+    // a set with hex members, empty outside their core, the whole-map members' values from outside it were dealt to the
+    // cells inside: 58.8 mm of rain where no member had more than 25.2.
+    let cells = means.len();
+    let mut pool: Vec<f32> = values.par_iter().enumerate()
+        .filter(|&(i, v)| v.is_finite() && means[i % cells].is_finite()).map(|(_, &v)| v).collect();
     pool.par_sort_unstable_by(|a, b| b.total_cmp(a));
     let mut order: Vec<usize> = (0..means.len()).into_par_iter().filter(|&i| means[i].is_finite()).collect();
     order.par_sort_unstable_by(|&a, &b| means[b].total_cmp(&means[a]).then(a.cmp(&b)));
@@ -730,13 +807,27 @@ fn probability_matched_mean(values: &[f32], means: &[f32]) -> Vec<f32> {
         for &cell in &order[start..end] { out[cell] = matched; }
         start = end;
     }
+    hold_to_members(&mut out, values, None);
     out
+}
+
+// NOAA's HREF rule (pmatch_mean): a cell gets no more than its strongest member there and no less than its weakest. The
+// ranks are made over the whole map at once: without it one member's 58.8 mm in Mississippi was drawn in Kansas, 800 km
+// away, where no member had more than 40.8.
+// A member of no weight does not count here either.
+fn hold_to_members(out: &mut [f32], values: &[f32], weights: Option<&[f64]>) {
+    let cells = out.len();
+    out.par_iter_mut().enumerate().filter(|(_, v)| v.is_finite()).for_each(|(cell, v)| {
+        let at = || values.iter().skip(cell).step_by(cells).enumerate()
+            .filter(|(member, _)| weights.is_none_or(|w| w[*member] > 0.0)).map(|(_, &value)| value);
+        *v = (*v).min(at().fold(f32::NEG_INFINITY, f32::max)).max(at().fold(f32::INFINITY, f32::min));
+    });
 }
 
 fn weighted_pmm(values: &[f32], means: &[f32], weights: Option<&[f64]>) -> Vec<f32> {
     let Some(weights) = weights else { return probability_matched_mean(values, means); };
     let cells = means.len();
-    let mut pool: Vec<_> = values.iter().copied().enumerate().filter(|(_, v)| v.is_finite())
+    let mut pool: Vec<_> = values.iter().copied().enumerate().filter(|(i, v)| v.is_finite() && means[i % cells].is_finite())
         .map(|(i, v)| (v, weights[i / cells], i)).collect();
     pool.par_sort_unstable_by(|a,b| b.0.total_cmp(&a.0).then(a.2.cmp(&b.2)));
     let mut cumulative = Vec::with_capacity(pool.len());
@@ -758,6 +849,7 @@ fn weighted_pmm(values: &[f32], means: &[f32], weights: Option<&[f64]>) -> Vec<f
         for &cell in &order[start..end] { out[cell] = value; }
         start = end;
     }
+    hold_to_members(&mut out, values, Some(weights));
     out
 }
 
@@ -777,15 +869,17 @@ fn reduce(request: &Request, output: &Path) -> Result<Receipt, String> {
     let mut buffers = Vec::new();
     for field in &request.fields {
         let values = member_values(&packs, &field.field, members, cells)?;
+        let lowest = counted_from(&field.field);
         let stats: Vec<_> = (0..cells)
             .into_par_iter()
-            .map(|cell| weighted_statistics(&values, cell, cells, members, weights.as_deref()))
+            .map(|cell| weighted_statistics(&values, cell, cells, members, weights.as_deref(), lowest))
             .collect();
         let shape = request.shape.to_vec();
         if matches!(field.field.as_str(), "refl" | "rain_total") {
             let means: Vec<_> = stats.iter().map(|stat| stat.mean).collect();
+            let ranked: Vec<_> = values.par_iter().map(|&value| counted(value, lowest)).collect();
             buffers.push(write_buffer(&output, &field.field, "pmm", shape.clone(),
-                                      weighted_pmm(&values, &means, weights.as_deref()))?);
+                                      weighted_pmm(&ranked, &means, weights.as_deref()))?);
         }
         for (index, kind) in ["mean", "spread", "min", "max"].into_iter().enumerate() {
             buffers.push(write_buffer(
@@ -871,6 +965,20 @@ fn reduce(request: &Request, output: &Path) -> Result<Receipt, String> {
                 "percentile",
                 vec![count, request.shape[0], request.shape[1]],
                 (0..count * cells).map(|index| by_cell[(index % cells) * count + index / cells]),
+            )?);
+        }
+        if !field.nmep_cell_bits.is_empty() {
+            let mut planes = Vec::with_capacity(field.nmep_cell_bits.len() * thresholds.len() * cells);
+            for &bits in &field.nmep_cell_bits {
+                neighbourhood_probability(&values, request.shape, members, &thresholds, field.comparison,
+                                          f64::from_bits(bits), &stats, weights.as_deref(), &mut planes);
+            }
+            buffers.push(write_buffer(
+                &output,
+                &field.field,
+                "nmep",
+                vec![field.nmep_cell_bits.len(), thresholds.len(), request.shape[0], request.shape[1]],
+                planes,
             )?);
         }
         if field.paintball {
@@ -971,6 +1079,63 @@ pub fn cli(args: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// The statistics of a field whose members count as they are.
+    fn statistics(values: &[f32], cell: usize, cells: usize, members: usize) -> Statistics {
+        super::statistics(values, cell, cells, members, f32::NEG_INFINITY)
+    }
+
+    fn weighted_statistics(values: &[f32], cell: usize, cells: usize, members: usize, weights: Option<&[f64]>) -> Statistics {
+        super::weighted_statistics(values, cell, cells, members, weights, f32::NEG_INFINITY)
+    }
+
+    /// The disc by its definition: every offset with dy*dy + dx*dx <= r*r, clipped to the grid.
+    fn nmep_by_definition(values: &[f32], shape: [usize; 2], members: usize, threshold: f32, relation: Comparison,
+                          radius: f64, weights: Option<&[f64]>) -> Vec<f32> {
+        let [ny, nx] = shape;
+        let cells = ny * nx;
+        let reach = radius.floor() as i64;
+        (0..cells).map(|cell| {
+            if (0..members).any(|m| !values[m * cells + cell].is_finite()) { return MISSING; }
+            let (y, x) = ((cell / nx) as i64, (cell % nx) as i64);
+            let (mut hit, mut mass) = (0.0f64, 0.0f64);
+            for m in 0..members {
+                let w = weights.map_or(1.0, |w| w[m]);
+                mass += w;
+                let found = (-reach..=reach).any(|dy| (-reach..=reach).any(|dx| {
+                    let (yy, xx) = (y + dy, x + dx);
+                    (dy * dy + dx * dx) as f64 <= radius * radius && yy >= 0 && xx >= 0 && yy < ny as i64 && xx < nx as i64
+                        && { let v = values[m * cells + yy as usize * nx + xx as usize]; v.is_finite() && relation.selected(v, threshold) }
+                }));
+                if found { hit += w; }
+            }
+            cuda_demote(hit / mass)
+        }).collect()
+    }
+
+    #[test]
+    fn neighbourhood_chances_match_their_definition() {
+        let shape = [23usize, 31usize];
+        let (members, cells) = (5usize, shape[0] * shape[1]);
+        let mut seed = 20261220u64;
+        let mut next = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as f32 / 2147483648.0 };
+        let mut values: Vec<f32> = (0..members * cells).map(|_| next() * 60.0).collect();
+        values[17] = f32::NAN;
+        values[2 * cells + 400] = f32::NAN;
+        let weights = [1.0, 0.5, 0.25, 1.0, 0.75];
+        for weights in [None, Some(&weights[..])] {
+            let stats: Vec<_> = (0..cells).map(|cell| weighted_statistics(&values, cell, cells, members, weights)).collect();
+            for relation in [Comparison::Ge, Comparison::Gt, Comparison::Le, Comparison::Lt] {
+                for radius in [1.0, 2.5, 5.0, 13.333] {
+                    let thresholds = match relation { Comparison::Ge | Comparison::Gt => [59.0f32, 59.9], _ => [0.6f32, 0.05] };
+                    let mut got = Vec::new();
+                    neighbourhood_probability(&values, shape, members, &thresholds, relation, radius, &stats, weights, &mut got);
+                    let want: Vec<f32> = thresholds.iter().flat_map(|&t| nmep_by_definition(&values, shape, members, t, relation, radius, weights)).collect();
+                    assert_eq!(got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), want.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), "{relation:?} {radius}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn pmm_preserves_missing_cells_and_averages_tied_ranks() {
         let values = [100.0, 1.0, f32::NAN, 90.0, 2.0, f32::NAN];
@@ -978,6 +1143,71 @@ mod tests {
         assert_eq!(&result[..2], &[100.0, 2.0]);
         assert!(result[2].is_nan());
         assert_eq!(probability_matched_mean(&[4.0, 0.0, 0.0, 4.0], &[2.0, 2.0]), vec![2.0, 2.0]);
+    }
+
+    /// Breakage this prevents (hex and ArWen members in one set, 23 Dec 2026): the second member ends after cell 1; the
+    /// first member's 60 mm in cell 2 was drawn in cell 0, where the members have 10 and 12.
+    #[test]
+    fn pmm_takes_nothing_from_a_cell_it_does_not_draw() {
+        let values = [10.0, 1.0, 60.0, 12.0, 3.0, f32::NAN];
+        let means = [11.0, 2.0, f32::NAN];
+        for weights in [None, Some(&[1.0, 2.0][..])] {
+            let result = weighted_pmm(&values, &means, weights);
+            assert_eq!(result[0], 12.0, "{weights:?}");
+            assert!(result[1] <= 3.0 && result[2].is_nan(), "{weights:?} {result:?}");
+        }
+        // The pool of the two cells is 90, 50, 10, 1: the second cell gets 10 (with the 60 among them it got 50, which
+        // its own members allow).
+        let values = [10.0, 1.0, 60.0, 90.0, 50.0, f32::NAN];
+        assert_eq!(probability_matched_mean(&values, &[50.0, 25.5, f32::NAN])[..2], [90.0, 10.0]);
+    }
+
+    /// A member left out by its weight (--family-weights ai=1,physics=0) does not widen the hold: cell 0 has 5 and 6 in the
+    /// members that count, 90 in the one that does not, and gets no 50 from cell 1.
+    #[test]
+    fn pmm_is_held_by_the_members_that_count() {
+        let values = [5.0, 50.0, 6.0, 0.0, 90.0, 0.0f32];
+        assert_eq!(weighted_pmm(&values, &[30.0, 25.0], Some(&[1.0, 1.0, 0.0])), vec![6.0, 5.0]);
+    }
+
+    /// Breakage this prevents (22 Dec 2026, rain): the strongest value of the map was dealt to the cell with the largest
+    /// mean, 800 km from the member that made it. Here member 0 has 60 in cell 3 alone; the mean is largest in cell 0,
+    /// where the members have 20 to 30.
+    #[test]
+    fn pmm_stays_between_the_weakest_and_the_strongest_member_of_the_cell() {
+        let values = [30.0, 0.0, 0.0, 60.0, 20.0, 2.0, 0.0, 0.0, 28.0, 4.0, 1.0, 0.0f32];
+        let (cells, members) = (4, 3);
+        for weights in [None, Some(&[1.0, 2.0, 3.0][..])] {
+            let means: Vec<f32> = (0..cells).map(|c| weighted_statistics(&values, c, cells, members, weights).mean).collect();
+            let result = weighted_pmm(&values, &means, weights);
+            for (cell, &v) in result.iter().enumerate() {
+                let at: Vec<f32> = (0..members).map(|m| values[m * cells + cell]).collect();
+                let (low, high) = (at.iter().copied().fold(f32::INFINITY, f32::min), at.iter().copied().fold(0.0, f32::max));
+                assert!(low <= v && v <= high, "{weights:?} cell {cell}: {v} outside {low} to {high}");
+            }
+            assert_eq!(result[0], 30.0, "{weights:?}");
+        }
+    }
+
+    /// Breakage this prevents: one NSSL member writes 0 dBZ where the others write -35, and the spread was 11 dB with
+    /// nothing in the sky.
+    #[test]
+    fn echo_below_zero_counts_as_zero_in_mean_and_spread_only() {
+        let mut sky = [-35.0f32; 10];
+        sky[3] = 0.0;
+        sky[4] = -99.0;
+        let lowest = counted_from("refl");
+        let weights: Vec<f64> = (1..=10).map(f64::from).collect();
+        for weights in [None, Some(&weights[..])] {
+            let stat = super::weighted_statistics(&sky, 0, 1, 10, weights, lowest);
+            assert_eq!((stat.mean, stat.spread), (0.0, 0.0));
+            assert_eq!((stat.minimum, stat.maximum), (-99.0, 0.0), "the smallest and largest member are as written");
+        }
+        let stat = super::statistics(&[-35.0, 40.0], 0, 1, 2, lowest);
+        assert_eq!((stat.mean, stat.minimum), (20.0, -35.0));
+        for field in ["t2", "dewpoint2", "cin", "rain_total"] {
+            assert_eq!(super::statistics(&[-35.0, 40.0], 0, 1, 2, counted_from(field)).mean, 2.5, "{field}");
+        }
     }
 
     struct Fixture {
@@ -1137,12 +1367,34 @@ mod tests {
     }
 
     #[test]
-    fn weighted_percentiles_follow_the_documented_positions_and_mask_nonfinite_cells() {
-        // x = 0, 10, 20 with w = 1, 2, 1: c = (0, 0.5, 1); the median is the heavy member, p25 halfway to it.
+    fn weighted_percentiles_are_akinshins_type_7_in_any_member_order_and_mask_nonfinite_cells() {
+        // x = 0, 10, 20 with w = 1, 2, 1: W = 4, the window is (1 + 4 + 1) / 4 = 1.5 long and begins at 2.5 p / 100.
+        // p25 holds 0.625 to 2.125: 0.375 of 0 and 1.125 of 10 = 7.5; p100 holds 2.5 to 4: 0.5 of 10 and 1 of 20.
         let got = one_cell(&[20.0, 0.0, 10.0], &[25.0, 50.0, 75.0, 100.0], Some(&[1.0, 1.0, 2.0]));
-        assert_eq!(got, vec![5.0, 10.0, 15.0, 20.0]);
-        // x = 0, 10 with w = 1, 3: W - 1/2 - 3/2 = 2, c = (0, (4 - 1.5 - 0.5)/2) = (0, 1): linear in p.
-        assert_eq!(one_cell(&[0.0, 10.0], &[40.0], Some(&[1.0, 3.0])), vec![4.0]);
+        assert_eq!(got, vec![7.5, 10.0, 12.5, (50.0f64 / 3.0) as f32]);
+        // Rain of 0 0 0 0 0 4 9 20 mm, one of the dry members with six times the weight: which of the five is listed as
+        // the heavy one changes nothing (the 90th percentile moved by 3.2 mm with it).
+        let rain = [0.0f32, 0.0, 0.0, 0.0, 0.0, 4.0, 9.0, 20.0];
+        let want = one_cell(&rain, &[75.0, 90.0], Some(&[6.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]));
+        assert!((want[0] - 0.70).abs() < 0.005 && (want[1] - 4.12).abs() < 0.005, "{want:?}");
+        for heavy in 1..5 {
+            let mut weights = [1.0; 8];
+            weights[heavy] = 6.0;
+            let mut mixed = rain;
+            mixed.reverse();
+            weights.reverse();
+            assert_eq!(one_cell(&mixed, &[75.0, 90.0], Some(&weights)), want);
+        }
+        // A member with a billionth of the weight is not an end of the range; one with 99 percent of it is nearly all.
+        let faint = one_cell(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 50.0], &[90.0],
+                             Some(&[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1e-9]));
+        assert!((faint[0] - 8.2).abs() < 1e-5, "{faint:?}");
+        let mut weights = [0.01 / 9.0; 10];
+        weights[4] = 0.99;
+        let most = one_cell(&[0.0, 0.0, 5.0, 8.0, 10.0, 12.0, 14.0, 20.0, 30.0, 40.0], &[10.0, 90.0], Some(&weights));
+        assert!(most.iter().all(|v| (v - 10.0).abs() < 0.2), "{most:?}");
+        // A member of no weight takes no part.
+        assert_eq!(one_cell(&[0.0, 10.0, 99.0], &[50.0, 100.0], Some(&[1.0, 1.0, 0.0])), vec![5.0, 10.0]);
         // One member: every level is it.
         assert_eq!(one_cell(&[7.5], &[10.0, 90.0], Some(&[2.0])), vec![7.5, 7.5]);
         for missing in [f32::NAN, f32::INFINITY] {
@@ -1173,6 +1425,14 @@ mod tests {
         assert_eq!(stat.spread, (32.0f32).sqrt());
         assert_eq!(weighted_probability(&[0.0,8.0], 0,1,2,4.0,Comparison::Ge,true,Some(&weights)), 0.75);
         assert_eq!(weighted_pmm(&[8.0,0.0,4.0,2.0], &[5.0,1.0], Some(&weights)), vec![8.0,2.0]);
+        // A family given no mass (ai=1, physics=0) takes no part, and one member with all the weight has no spread.
+        let alone = weighted_statistics(&[3.0, 8.0], 0, 1, 2, Some(&[1.0, 0.0]));
+        assert_eq!((alone.mean, alone.spread, alone.maximum), (3.0, 0.0, 8.0));
+        let mut declared = request();
+        for (weights, fine) in [(vec![1.0, 0.0], true), (vec![0.0, 0.0], false), (vec![1.0, -1.0], false), (vec![1.0], false)] {
+            declared.member_weights = Some(weights);
+            assert_eq!(validate_request(&declared).is_ok(), fine);
+        }
     }
 
     #[test]

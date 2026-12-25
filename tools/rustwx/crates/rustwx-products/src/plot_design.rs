@@ -128,6 +128,8 @@ pub fn apply_static_map_design(
     visual_mode: ProductVisualMode,
     overlay_only: bool,
 ) {
+    let rustwx_render::ProductKey::Named(name) = &request.field.product;
+    request.units = map_units(name, &request.field.units);
     request.visual_mode = visual_mode;
     request.render_density = RenderDensity {
         fill: high_detail_fill_density(),
@@ -181,6 +183,134 @@ impl Hemisphere {
         }
     }
 }
+
+/// The units a map's fill is drawn in (render-anywhere item 11, 22 Nov 2026).
+///
+/// THE BREAKAGE THIS PREVENTS: every map of a run over Singapore, Fiji, the
+/// Cape, Svalbard or Lhasa was drawn in degrees Fahrenheit and inches, with
+/// no way to ask for anything else, for users who read Celsius and
+/// millimetres.
+///
+/// The rule: `RUSTWX_UNITS=us` or `RUSTWX_UNITS=metric` is obeyed as said.
+/// Unset (or `auto`), a map is drawn in US units when its place lies in the
+/// United States or a US territory and in metric units everywhere else.  The
+/// place is `RUSTWX_UNITS_PLACE=<lat>,<lon>` when the caller names one (a
+/// run's main region, so every view of one run shares one unit system), else
+/// the map's own centre.  A whole-globe map with no named place keeps US
+/// units, as before.  Metric means temperature and dewpoint in degrees C,
+/// precipitable water and precipitation in mm, snow in cm.  Wind stays in
+/// knots on every map, because barbs are drawn in knots by WMO convention and
+/// a fill in another unit beside them would be read against them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitSystem {
+    Us,
+    Metric,
+}
+
+/// The renderer's unit switch: `us`, `metric` or `auto` (the default).
+pub const UNITS_ENV: &str = "RUSTWX_UNITS";
+/// The place `auto` judges by: `<lat>,<lon>` in degrees.
+pub const UNITS_PLACE_ENV: &str = "RUSTWX_UNITS_PLACE";
+
+thread_local! {
+    static ACTIVE_UNIT_SYSTEM: std::cell::Cell<Option<UnitSystem>> = const { std::cell::Cell::new(None) };
+}
+
+/// The unit system of a program whose every picture is of one place ([`draw_every_map_in`]).
+static PROCESS_UNIT_SYSTEM: std::sync::OnceLock<UnitSystem> = std::sync::OnceLock::new();
+
+/// The unit system of the map this thread is building: the map's own ([`enter_unit_system`]), else the program's
+/// ([`draw_every_map_in`]), else US, so the store viewer and every other caller read what they read before.
+pub fn active_unit_system() -> UnitSystem {
+    ACTIVE_UNIT_SYSTEM
+        .with(|cell| cell.get())
+        .or_else(|| PROCESS_UNIT_SYSTEM.get().copied())
+        .unwrap_or(UnitSystem::Us)
+}
+
+/// Draw every picture of this program in `units`, on every thread: a program that compares, scores or pools runs over
+/// one domain. The first call counts.
+pub fn draw_every_map_in(units: UnitSystem) {
+    let _ = PROCESS_UNIT_SYSTEM.set(units);
+}
+
+/// Restores the previous unit system when dropped.
+pub struct UnitSystemGuard(Option<UnitSystem>);
+
+impl Drop for UnitSystemGuard {
+    fn drop(&mut self) {
+        let previous = self.0;
+        ACTIVE_UNIT_SYSTEM.with(|cell| cell.set(previous));
+    }
+}
+
+/// Draw this thread's next map in `units` until the guard drops.
+pub fn enter_unit_system(units: UnitSystem) -> UnitSystemGuard {
+    UnitSystemGuard(ACTIVE_UNIT_SYSTEM.with(|cell| cell.replace(Some(units))))
+}
+
+impl UnitSystem {
+    /// The unit system of a grid of points, by the rule on [`UnitSystem`]: its box is that of its finite points.
+    pub fn for_points(lat: &[f32], lon: &[f32]) -> Self {
+        let mut b = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+        for (&lat, &lon) in lat.iter().zip(lon).filter(|(lat, lon)| lat.is_finite() && lon.is_finite()) {
+            let (lat, lon) = (f64::from(lat), f64::from(lon));
+            b = (b.0.min(lon), b.1.max(lon), b.2.min(lat), b.3.max(lat));
+        }
+        if b.0 > b.1 {
+            b = (-180.0, 180.0, -90.0, 90.0);
+        }
+        // A regional grid over the date line has points on both sides of 180 and none between: its box runs across it.
+        let mid = lon.iter().filter(|lon| lon.abs() < 90.0).count();
+        if b.1 - b.0 > 180.0 && mid == 0 && b.0 < 0.0 {
+            let east = lon.iter().filter(|lon| **lon < 0.0).fold(f32::NEG_INFINITY, |a, b| a.max(*b));
+            let west = lon.iter().filter(|lon| **lon > 0.0).fold(f32::INFINITY, |a, b| a.min(*b));
+            b = (f64::from(west), f64::from(east), b.2, b.3);
+        }
+        Self::for_bounds(b)
+    }
+
+    /// The unit system for a map with (W, E, S, N) `bounds`, by the rule
+    /// on [`UnitSystem`].
+    pub fn for_bounds(bounds: (f64, f64, f64, f64)) -> Self {
+        let named = std::env::var(UNITS_ENV).ok();
+        let place = std::env::var(UNITS_PLACE_ENV).ok().and_then(|text| parse_lat_lon(&text));
+        Self::resolve(named.as_deref(), place, bounds)
+    }
+
+    /// [`UnitSystem::for_bounds`] with the environment passed in.
+    pub fn resolve(
+        named: Option<&str>,
+        place: Option<(f64, f64)>,
+        bounds: (f64, f64, f64, f64),
+    ) -> Self {
+        match named.map(|text| text.trim().to_ascii_lowercase()).as_deref() {
+            Some("us") | Some("imperial") => return Self::Us,
+            Some("metric") | Some("si") => return Self::Metric,
+            _ => {}
+        }
+        let (lat, lon) = match place {
+            Some(place) => place,
+            None if is_global_scale_domain(bounds) => return Self::Us,
+            None => {
+                let (west, east, south, north) = bounds;
+                let mut east = east;
+                if east < west {
+                    east += 360.0;
+                }
+                (0.5 * (south + north), 0.5 * (west + east))
+            }
+        };
+        if place_is_in_united_states(lat, lon) {
+            Self::Us
+        } else {
+            Self::Metric
+        }
+    }
+}
+
+pub use rustwx_calc::places::place_is_in_united_states;
+use rustwx_calc::places::parse_lat_lon;
 
 /// Absolute-vorticity fill, in the sign convention of the hemisphere the
 /// domain is in.
@@ -686,6 +816,10 @@ pub fn operational_fill_scale_for_recipe_in(
         return ColorScale::Discrete(ten_meter_wind_speed_scale());
     }
 
+    if recipe.slug == "10m_wind_gusts" {
+        return ColorScale::Discrete(strong_wind_scale());
+    }
+
     if recipe.slug == "10m_wind_speed_and_direction" {
         return ColorScale::Discrete(standalone_ten_meter_wind_speed_scale());
     }
@@ -717,30 +851,7 @@ pub fn operational_fill_scale_for_recipe_in(
     if let Some(scale) = chem_scale { return ColorScale::Discrete(scale); }
 
     let discrete = match recipe.style {
-        RenderStyle::WeatherTemperature => {
-            let (lo, hi, step, crop_f) = match filled_selector.vertical {
-                VerticalSelector::HeightAboveGroundMeters(2) => {
-                    (-60.0, 120.0, 1.0, Some((-60.0, 120.0)))
-                }
-                VerticalSelector::IsobaricHpa(200) => (-70.0, -29.0, 1.0, Some((-40.0, 70.0))),
-                VerticalSelector::IsobaricHpa(250) => (-70.0, -29.0, 1.0, Some((-40.0, 70.0))),
-                VerticalSelector::IsobaricHpa(300) => (-70.0, -29.0, 1.0, Some((-40.0, 70.0))),
-                VerticalSelector::IsobaricHpa(500) => (-50.0, 6.0, 1.0, Some((-40.0, 70.0))),
-                VerticalSelector::IsobaricHpa(600) => (-45.0, 16.0, 1.0, Some((-40.0, 80.0))),
-                VerticalSelector::IsobaricHpa(700) => (-40.0, 26.0, 1.0, Some((-40.0, 90.0))),
-                VerticalSelector::IsobaricHpa(850) => (-40.0, 40.0, 5.0, Some((-40.0, 110.0))),
-                _ => (-50.0, 50.5, 0.5, Some((-40.0, 120.0))),
-            };
-            DiscreteColorScale {
-                levels: range_step(lo, hi, step),
-                colors: temperature_palette_cropped_f(
-                    crop_f,
-                    (((hi - lo) / step).round() as usize).max(2),
-                ),
-                extend: ExtendMode::Both,
-                mask_below: None,
-            }
-        }
+        RenderStyle::WeatherTemperature => temperature_ladder(filled_selector.vertical).scale(),
         RenderStyle::WeatherReflectivity | RenderStyle::WeatherRadarReflectivity => {
             reflectivity_dbz_scale()
         }
@@ -875,6 +986,7 @@ pub fn operational_fill_scale_for_recipe_in(
         RenderStyle::WeatherQpf => crate::qpf::qpf_inches_scale(),
         RenderStyle::WeatherSnowfall => crate::qpf::snowfall_inches_scale(),
         RenderStyle::WeatherIceLiquid => crate::qpf::ice_liquid_inches_scale(),
+        RenderStyle::WeatherSnowDepth => crate::qpf::snow_depth_inches_scale(),
         RenderStyle::WeatherSnowDepthChange => {
             let mut scale = rustwx_render::difference::difference_scale(rustwx_render::difference::DifferenceTable::builtin(), 24.0);
             // Preserve sub-inch melt/settling without losing the storm-depth tails.
@@ -904,15 +1016,18 @@ pub fn operational_fill_scale_for_recipe_in(
             extend: ExtendMode::Neither,
             mask_below: (filled_selector.field != CanonicalField::FogFlag).then_some(0.5),
         },
-        // Aviation display range; larger values retain the final clear-air color.
-        // The diagnostic itself remains uncapped by this 2 km display range.
+        // The aviation limits, in the metres a report gives them in: 200, 400 (1/4 mi), 800 (1/2), 1600 (1), 3200 (2),
+        // 4800 (3), 8000 (5) and 16000 (10).  Reds are under a mile, orange and yellow under 3, greens under 5, blue
+        // under 10, and clear air is near white.  THE BREAKAGE THIS PREVENTS (Great Lakes, 15 Feb 2014 06Z): the bar
+        // stopped at 2 km, so 5.5 % of the map, snow between 1 and 3 miles, was drawn in clear air's own teal.
         RenderStyle::WeatherVisibility => DiscreteColorScale {
-            levels: vec![0.0, 100.0, 200.0, 400.0, 600.0, 1000.0, 1600.0, 2000.0],
+            levels: vec![0.0, 200.0, 400.0, 800.0, 1600.0, 3200.0, 4800.0, 8000.0, 16000.0],
             colors: vec![
-                Color::rgba(128, 0, 38, 255), Color::rgba(189, 0, 38, 255),
-                Color::rgba(240, 59, 32, 255), Color::rgba(253, 141, 60, 255),
-                Color::rgba(254, 217, 118, 255), Color::rgba(199, 233, 180, 255),
-                Color::rgba(127, 205, 187, 255), Color::rgba(65, 182, 196, 255),
+                Color::rgba(103, 0, 31, 255), Color::rgba(165, 15, 21, 255),
+                Color::rgba(222, 45, 38, 255), Color::rgba(251, 106, 74, 255),
+                Color::rgba(253, 164, 60, 255), Color::rgba(254, 217, 118, 255),
+                Color::rgba(161, 217, 155, 255), Color::rgba(158, 202, 225, 255),
+                Color::rgba(241, 246, 250, 255),
             ],
             extend: ExtendMode::Max,
             mask_below: None,
@@ -928,7 +1043,8 @@ pub fn operational_fill_scale_for_recipe_in(
         RenderStyle::WeatherCape => rustwx_render::weather::WeatherPreset::Cape.scale(),
         RenderStyle::WeatherCin => rustwx_render::weather::WeatherPreset::Cin.scale(),
         RenderStyle::WeatherWbgt => DiscreteColorScale {
-            levels: range_step(10.0, 46.0, 1.0), colors: weather_palette(WeatherPalette::Temperature),
+            // Degrees F, 10 to 45 C in the steps the C ladder had.
+            levels: range_step(50.0, 113.9, 1.8), colors: weather_palette(WeatherPalette::Temperature),
             extend: ExtendMode::Both, mask_below: None,
         },
         RenderStyle::WeatherHdw => DiscreteColorScale {
@@ -965,7 +1081,119 @@ pub fn operational_fill_scale_for_recipe_in(
             mask_below: None,
         },
     };
-    ColorScale::Discrete(discrete)
+    ColorScale::Discrete(if active_unit_system() == UnitSystem::Metric {
+        metric_fill_scale(recipe, filled_selector, discrete)
+    } else {
+        discrete
+    })
+}
+
+/// The metric map's scale of a recipe whose US scale is `us`. The US map's own unit says what changes: degrees F take
+/// the Celsius ladders, inches their millimetre or centimetre classes under the same colours, and a map drawn in any
+/// other unit (kt, dBZ, J/kg, a spread in K) is the same map in both systems.
+fn metric_fill_scale(recipe: &PlotRecipe, selector: FieldSelector, us: DiscreteColorScale) -> DiscreteColorScale {
+    match crate::direct::us_fill_units(recipe, selector) {
+        Some("degF") => match recipe.style {
+            RenderStyle::WeatherDewpoint => surface_dewpoint_celsius_scale(),
+            RenderStyle::WeatherWbgt => {
+                let mut scale = us;
+                scale.levels.iter_mut().for_each(|f| *f = ((*f - 32.0) / 1.8 * 10.0).round() / 10.0);
+                scale
+            }
+            _ => surface_temperature_celsius_scale(),
+        },
+        Some("in") if recipe.style == RenderStyle::WeatherPrecipitableWater => precipitable_water_mm_scale(),
+        Some("in") if snow_is_measured_in_centimetres(recipe.style) => crate::qpf::in_centimetres(us),
+        Some("in") => crate::qpf::in_millimetres(us),
+        _ => us,
+    }
+}
+
+/// The two units the product `name` (a recipe's slug, or the field name its scale is keyed by) is drawn in, when the
+/// map in hand is drawn in `shown`: what a theme's colour steps are converted by. `None` for a product with one unit
+/// everywhere, and for a name or a unit this crate does not draw. The difference of two maps goes by the name with
+/// `_difference` after it.
+pub fn map_units(name: &str, shown: &str) -> Option<rustwx_render::map_units::MapUnits> {
+    if let Some(product) = name.strip_suffix("_difference") {
+        return map_units(product, shown).map(rustwx_render::map_units::MapUnits::of_a_difference);
+    }
+    use rustwx_render::map_units::{MapUnits, UnitPair};
+    let shown = unit_of_a_pair(shown)?;
+    let metric = !matches!(shown, "in" | "degF");
+    let window = crate::windowed::HrrrWindowedProduct::from_slug(name);
+    let pair = if let Some((_, range)) = window.and_then(crate::windowed_decoder::surface_window_degrees) {
+        if range { UnitPair::DegreesOfRange } else { UnitPair::Degrees }
+    } else if window.is_some_and(|window| window.is_qpf()) {
+        UnitPair::InchMillimetre
+    } else if crate::derived::drawn_on_the_surface_temperature_ladder(name) {
+        UnitPair::Degrees
+    } else {
+        recipe_unit_pair(name).or_else(|| NAMED_UNIT_PAIRS.read().ok()?.get(name).copied())?
+    };
+    let units = match pair {
+        UnitPair::InchMillimetre => ["in", "mm"],
+        UnitPair::InchCentimetre => ["in", "cm"],
+        UnitPair::Degrees | UnitPair::DegreesOfRange => ["degF", "degC"],
+    };
+    (units[usize::from(metric)] == shown).then_some(MapUnits { pair, metric })
+}
+
+/// `text` as one of the units that come in pairs, whichever way it is spelled.
+fn unit_of_a_pair(text: &str) -> Option<&'static str> {
+    ["in", "mm", "cm", "degF", "degC"].into_iter().find(|unit| crate::direct::same_units(unit, text))
+}
+
+/// The pairs of the products a program names itself ([`name_unit_pair`]).
+static NAMED_UNIT_PAIRS: std::sync::RwLock<std::collections::BTreeMap<String, rustwx_render::map_units::UnitPair>> =
+    std::sync::RwLock::new(std::collections::BTreeMap::new());
+
+/// Say what two units the product `name` is drawn in, for a map this crate has no recipe of under that name: a stored
+/// field (`var:NAME`), an ensemble's statistic, a comparison's panel. Before its request is designed.
+///
+/// THE BREAKAGE THIS PREVENTS: a stored field is drawn in mm or degrees C as a product is, but a theme's steps for it
+/// stayed in inches or degrees F, so the map was one patch.
+pub fn name_unit_pair(name: &str, pair: Option<rustwx_render::map_units::UnitPair>) {
+    if let (Some(pair), Ok(mut pairs)) = (pair, NAMED_UNIT_PAIRS.write()) {
+        pairs.insert(name.to_string(), pair);
+    }
+}
+
+/// The unit pair of a map whose unit is `unit_of_map`, asked under each unit system. `None` when it is one unit in both.
+pub fn unit_pair_drawn(unit_of_map: impl Fn() -> Option<String>) -> Option<rustwx_render::map_units::UnitPair> {
+    use rustwx_render::map_units::UnitPair;
+    let drawn = |units| {
+        let _units = enter_unit_system(units);
+        unit_of_a_pair(&unit_of_map()?)
+    };
+    match (drawn(UnitSystem::Us)?, drawn(UnitSystem::Metric)?) {
+        ("in", "mm") => Some(UnitPair::InchMillimetre),
+        ("in", "cm") => Some(UnitPair::InchCentimetre),
+        ("degF", "degC") => Some(UnitPair::Degrees),
+        _ => None,
+    }
+}
+
+/// The unit pair of the direct recipe `name` is the slug of, else of the one that fills the field `name`.
+fn recipe_unit_pair(name: &str) -> Option<rustwx_render::map_units::UnitPair> {
+    use rustwx_render::map_units::UnitPair;
+    let pair = |recipe: &PlotRecipe| match crate::direct::us_fill_units(recipe, recipe.filled.selector?) {
+        Some("degF") => Some(UnitPair::Degrees),
+        Some("in") if snow_is_measured_in_centimetres(recipe.style) => Some(UnitPair::InchCentimetre),
+        Some("in") => Some(UnitPair::InchMillimetre),
+        _ => None,
+    };
+    if let Some(recipe) = rustwx_models::plot_recipe(name) {
+        return pair(recipe);
+    }
+    rustwx_models::built_in_plot_recipes()
+        .iter()
+        .filter(|recipe| recipe.filled.key == name || recipe.filled.selector.is_some_and(|s| s.key() == name))
+        .find_map(pair)
+}
+
+/// Snow on the ground or fallen, a depth of snow: centimetres on a metric map. Every other amount is water: millimetres.
+pub(crate) fn snow_is_measured_in_centimetres(style: RenderStyle) -> bool {
+    matches!(style, RenderStyle::WeatherSnowfall | RenderStyle::WeatherSnowDepth | RenderStyle::WeatherSnowDepthChange)
 }
 
 /// The environment switch for the UH overlay shading: `0`, `off`, `false` or
@@ -1155,6 +1383,26 @@ const HEIGHT_LINE_RULES: rustwx_render::ContourRules = rustwx_render::ContourRul
     wide_from_km: 4500,
     wide_every: 1,
     wide_widths: (1, 2),
+    wide_marks: None,
+};
+
+/// How the isobars of every sea-level pressure map are drawn.
+///
+/// THE BREAKAGE THIS PREVENTS (hex whole-globe maps, 20 Dec 2026): isobars every 2 hPa, every second one heavy, ran
+/// into solid black over the Southern Ocean and about every deep low.  A map of a continent or the globe draws every
+/// 4 hPa in thin lines; on any other, lines closer than a few pixels are thinned as the height lines are.
+const PRESSURE_LINE_RULES: rustwx_render::ContourRules = rustwx_render::ContourRules {
+    casing_px: 0,
+    halve_below_km: [0, 0],
+    min_gap_px: 4,
+    label_all_up_to: 8,
+    always_label: true,
+    min_ring_px: 12,
+    wide_from_km: 4500,
+    wide_every: 2,
+    wide_widths: (1, 1),
+    // Either side of the normal 1013 hPa.
+    wide_marks: Some((1010, 1016)),
 };
 
 /// The speed of the key wind arrow, in knots, by the wind's level: the first row whose pressure is at or under the
@@ -1237,7 +1485,9 @@ pub fn operational_contour_layer_for_values(
                         show_extrema,
                     )
                 }
-                None => operational_pressure_contour_policy(range_step(960.0, 1045.0, 2.0)),
+                // From the deepest typhoon on record to the strongest winter high: a ladder that stopped at 960 hPa left
+                // the middle of every deep low without a line.
+                None => operational_pressure_contour_policy(range_step(864.0, 1086.0, 2.0)),
             }
         }
         FieldSelector {
@@ -1292,7 +1542,11 @@ pub fn operational_contour_layer_for_values(
         pattern: ContourLinePattern::Solid,
         major_every,
         major_width,
-        rules: None,
+        rules: (selector.field == CanonicalField::PressureReducedToMeanSeaLevel).then(|| rustwx_render::ContourRules {
+            // A theme's own isobars are drawn as it names them.
+            wide_every: if rustwx_render::theme::active_theme().contour_levels("mslp").is_some() { 1 } else { PRESSURE_LINE_RULES.wide_every },
+            ..PRESSURE_LINE_RULES
+        }),
     })
 }
 
@@ -1416,6 +1670,46 @@ fn ten_meter_wind_speed_scale() -> DiscreteColorScale {
     }
 }
 
+/// The top of the gust and maximum 10 m wind bars, in knots.
+pub const STRONG_WIND_TOP_KT: f64 = 120.0;
+
+/// The colours of a wind bar from `lo` to [`STRONG_WIND_TOP_KT`]: the wind palette over `lo` to 60 kt, exactly as the
+/// 60 kt bar had it, then dark brown, greens from 75 kt and greys from 105 kt, hues the palette below does not use.
+fn wind_colors_to_strong(lo: f64) -> Vec<Color> {
+    const LOW_STEPS: usize = 60;
+    let step = (60.0 - lo) / LOW_STEPS as f64;
+    let mut colors = winds_palette_segments(LOW_STEPS + 1);
+    let above: [(f64, [u8; 3]); 9] = [
+        (60.0, [160, 90, 10]), (70.0, [74, 38, 4]), (75.0, [0, 68, 27]), (85.0, [31, 154, 74]), (95.0, [161, 227, 154]),
+        (100.0, [222, 247, 214]), (105.0, [189, 189, 189]), (115.0, [77, 77, 77]), (STRONG_WIND_TOP_KT, [17, 17, 17]),
+    ];
+    let count = ((STRONG_WIND_TOP_KT - 60.0) / step).round() as usize;
+    for index in 1..=count {
+        let speed = 60.0 + (STRONG_WIND_TOP_KT - 60.0) * index as f64 / count as f64;
+        let at = above.windows(2).position(|pair| speed <= pair[1].0 + 1e-9).unwrap_or(above.len() - 2);
+        let ((from, a), (to, b)) = (above[at], above[at + 1]);
+        let part = ((speed - from) / (to - from)).clamp(0.0, 1.0);
+        let mix = |channel: usize| {
+            (f64::from(a[channel]) + (f64::from(b[channel]) - f64::from(a[channel])) * part).round() as u8
+        };
+        colors.push(Color::rgba(mix(0), mix(1), mix(2), 255));
+    }
+    colors
+}
+
+/// The gust map's bar, and the hourly and run maximum 10 m wind's: 10 to 120 kt in 5 kt steps.
+///
+/// THE BREAKAGE THIS PREVENTS (Iowa derecho, 15 Jul 2024): the gust bar stopped at 60 kt and the maxima's at 70 kt, so
+/// a core of 86 kt was one flat brown patch and a 65 kt gust read the same as the storm's peak.
+pub fn strong_wind_scale() -> DiscreteColorScale {
+    DiscreteColorScale {
+        levels: range_step(10.0, STRONG_WIND_TOP_KT, 5.0),
+        colors: wind_colors_to_strong(10.0),
+        extend: ExtendMode::Max,
+        mask_below: Some(10.0),
+    }
+}
+
 /// Fill scale for the STANDALONE 10 m wind chart (knots).
 ///
 /// Deliberately NOT [`ten_meter_wind_speed_scale`].  That one masks
@@ -1432,8 +1726,8 @@ fn ten_meter_wind_speed_scale() -> DiscreteColorScale {
 /// top of the ramp rather than clipping.
 fn standalone_ten_meter_wind_speed_scale() -> DiscreteColorScale {
     DiscreteColorScale {
-        levels: range_step(0.0, 60.0, 2.5),
-        colors: winds_palette_segments(60),
+        levels: range_step(0.0, STRONG_WIND_TOP_KT, 2.5),
+        colors: wind_colors_to_strong(0.0),
         extend: ExtendMode::Max,
         mask_below: None,
     }
@@ -1498,6 +1792,26 @@ fn surface_dewpoint_colors() -> Vec<Color> {
     if let Some(last) = colors.last().copied() {
         colors.push(last);
     }
+    // Below 0 F (render-anywhere item 26, 22 Nov 2026).  THE BREAKAGE THIS
+    // PREVENTS: the dry ramp ran brown to dark brown from -40 to 0 F, so the
+    // Arctic view's 2 m dewpoint (about -30 to 0 F over the ice) was one brown
+    // wash and the moisture a forecaster reads for snow could not be seen.
+    // The 40 one-degree bands under 0 F take a cold ramp of their own, pale
+    // violet at -40 F to slate blue at 0 F; every band from 0 F up keeps its
+    // colour, so a map warmer than 0 F is drawn as before.
+    const COLD: [(u8, u8, u8); 5] = [
+        (244, 238, 250),
+        (205, 190, 228),
+        (160, 142, 201),
+        (112, 106, 163),
+        (70, 82, 118),
+    ];
+    let cold: Vec<Color> = COLD.iter().map(|&(r, g, b)| Color::rgba(r, g, b, 255)).collect();
+    for (band, color) in resampled_palette(&cold, 40).into_iter().enumerate() {
+        if band < colors.len() {
+            colors[band] = color;
+        }
+    }
     colors
 }
 
@@ -1541,7 +1855,162 @@ fn cloud_cover_scale() -> DiscreteColorScale {
     }
 }
 
+/// The bands below a quarter inch of precipitable water (render-anywhere
+/// item 26, 22 Nov 2026).
+///
+/// THE BREAKAGE THIS PREVENTS: the ladder started at 0.25 in, so an Arctic
+/// map holding 2 to 8 mm (0.08 to 0.32 in) at NW Spitsbergen was one solid
+/// dark-brown panel.  The ladder now starts at zero, one fixed physical
+/// ladder for the planet: 0, 0.05, 0.10, 0.15, 0.20 in (about 1, 2.5, 4 and
+/// 5 mm), then the old quarter-inch bands with their old colours, so a map
+/// whose air holds more than a quarter inch is drawn as before.
+const PRECIPITABLE_WATER_DRY_COLORS: [(u8, u8, u8); 5] = [
+    (236, 233, 242),
+    (203, 196, 218),
+    (168, 154, 186),
+    (136, 116, 140),
+    (104, 84, 92),
+];
+
 fn precipitable_water_inches_scale() -> DiscreteColorScale {
+    let mut scale = precipitable_water_quarter_inch_scale();
+    let mut levels = vec![0.0, 0.05, 0.10, 0.15, 0.20];
+    levels.extend(scale.levels);
+    let mut colors: Vec<Color> = PRECIPITABLE_WATER_DRY_COLORS
+        .iter()
+        .map(|&(r, g, b)| Color::rgba(r, g, b, 255))
+        .collect();
+    colors.extend(scale.colors);
+    scale.levels = levels;
+    scale.colors = colors;
+    scale.extend = ExtendMode::Max;
+    scale
+}
+
+/// Precipitable water in millimetres (metric maps): the same colours at
+/// round millimetre levels, 0 to 75 mm.
+fn precipitable_water_mm_scale() -> DiscreteColorScale {
+    let wet = precipitable_water_quarter_inch_scale();
+    let mut levels = vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+    levels.extend(range_step(10.0, 75.1, 5.0));
+    let mut colors: Vec<Color> = PRECIPITABLE_WATER_DRY_COLORS
+        .iter()
+        .map(|&(r, g, b)| Color::rgba(r, g, b, 255))
+        .collect();
+    // 5..75 mm in 5 mm bands over the quarter-inch colours (6.35..76.2 mm).
+    colors.extend(resampled_palette(&wet.colors, levels.len() - 1 - colors.len()));
+    DiscreteColorScale {
+        levels,
+        colors,
+        extend: ExtendMode::Max,
+        mask_below: None,
+    }
+}
+
+/// The 2 m temperature or dewpoint ladder of the unit system being drawn, the one the hourly 2 m maps take.
+pub(crate) fn surface_degrees_scale(quantity: CanonicalField) -> ColorScale {
+    let metric = active_unit_system() == UnitSystem::Metric;
+    let selector = FieldSelector::height_agl(quantity, 2);
+    if quantity == CanonicalField::Dewpoint {
+        return ColorScale::Discrete(if metric {
+            surface_dewpoint_celsius_scale()
+        } else {
+            dewpoint_scale_for_selector(selector)
+        });
+    }
+    if metric {
+        return ColorScale::Discrete(surface_temperature_celsius_scale());
+    }
+    let recipe = rustwx_models::plot_recipe("2m_temperature").expect("the 2 m temperature is a catalog row");
+    operational_fill_scale_for_recipe(recipe, selector)
+}
+
+/// The warm half of the metric 2 m temperature ladder: (degrees C, colour), from 10 C (where it meets the
+/// Fahrenheit ladder's 50 F anchor) to 50 C, a new hue every 3 to 4 degrees: pale yellow, gold, amber, orange,
+/// red-orange, red, crimson, magenta, purple, orchid.
+///
+/// THE BREAKAGE THIS PREVENTS (render-anywhere item 52, Fiji, Sabah and Riau, 22 Nov 2026): on the Fahrenheit ladder
+/// 70 to 90 F (21 to 32 C) runs dark red to dull pink in two shades, so a tropical 2 m temperature map was one
+/// maroon field where only dashed isotherms carried the contrast between sea, coast and hills. Most people outside
+/// the United States live in that range half the year. The ladder stays FIXED (one colour for one temperature on
+/// every map, never stretched to a map's own range); below 10 C it is the Fahrenheit ladder's, band for band, and US
+/// maps keep their ladder byte for byte.
+const METRIC_WARM_TEMPERATURE: &[(f64, [u8; 3])] = &[
+    (10.0, [0xf8, 0xee, 0xa2]),
+    (14.0, [0xf7, 0xd6, 0x6e]),
+    (18.0, [0xf5, 0xc0, 0x3f]),
+    (22.0, [0xef, 0x8f, 0x2a]),
+    (25.0, [0xe0, 0x60, 0x2a]),
+    (28.0, [0xc9, 0x3a, 0x2c]),
+    (31.0, [0xa3, 0x19, 0x2f]),
+    (34.0, [0x7c, 0x14, 0x62]),
+    (37.0, [0x8a, 0x3a, 0xa0]),
+    (40.0, [0xb6, 0x5c, 0xbc]),
+    (45.0, [0xe0, 0xa0, 0xe6]),
+    (50.0, [0xf6, 0xdc, 0xf8]),
+];
+
+/// The metric warm ladder's colour at `celsius` (at or above 10 C), linear between its anchors.
+fn metric_warm_temperature_color(celsius: f64) -> Color {
+    let anchors = METRIC_WARM_TEMPERATURE;
+    let last = anchors.len() - 1;
+    let mut i = 0;
+    while i + 1 < last && celsius > anchors[i + 1].0 {
+        i += 1;
+    }
+    let (c0, a) = anchors[i];
+    let (c1, b) = anchors[i + 1];
+    let t = ((celsius - c0) / (c1 - c0)).clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * t).round() as u8;
+    Color::rgba(mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2]), 255)
+}
+
+/// 2 m temperature in degrees C (metric maps), -50..50 C in half-degree
+/// bands.  Below 10 C each band wears the colour the Fahrenheit ladder gives
+/// the same temperature; from 10 C up it takes METRIC_WARM_TEMPERATURE.
+fn surface_temperature_celsius_scale() -> DiscreteColorScale {
+    let fahrenheit = temperature_palette_cropped_f(Some((-60.0, 120.0)), 180);
+    let levels = range_step(-50.0, 50.1, 0.5);
+    let colors = levels
+        .windows(2)
+        .map(|band| {
+            let mid = (band[0] + band[1]) * 0.5;
+            if mid >= METRIC_WARM_TEMPERATURE[0].0 {
+                return metric_warm_temperature_color(mid);
+            }
+            let f = mid * 9.0 / 5.0 + 32.0;
+            fahrenheit[((f + 60.0).floor().max(0.0) as usize).min(fahrenheit.len() - 1)]
+        })
+        .collect();
+    DiscreteColorScale {
+        levels,
+        colors,
+        extend: ExtendMode::Both,
+        mask_below: None,
+    }
+}
+
+/// 2 m dewpoint in degrees C (metric maps), -40..32 C in half-degree bands,
+/// each band in the colour the Fahrenheit ladder gives that dewpoint.
+fn surface_dewpoint_celsius_scale() -> DiscreteColorScale {
+    let fahrenheit = surface_dewpoint_colors();
+    let levels = range_step(-40.0, 32.1, 0.5);
+    let colors = levels
+        .windows(2)
+        .map(|band| {
+            let f = (band[0] + band[1]) * 0.5 * 9.0 / 5.0 + 32.0;
+            fahrenheit[((f + 40.0).floor().max(0.0) as usize).min(fahrenheit.len() - 1)]
+        })
+        .collect();
+    DiscreteColorScale {
+        levels,
+        colors,
+        extend: ExtendMode::Both,
+        mask_below: None,
+    }
+}
+
+fn precipitable_water_quarter_inch_scale() -> DiscreteColorScale {
     DiscreteColorScale {
         levels: vec![
             0.25, 0.50, 0.75, 1.00, 1.25, 1.50, 1.75, 2.00, 2.25, 2.50, 2.75, 3.00,
@@ -1622,64 +2091,177 @@ fn hydrometeor_mixing_ratio_scale() -> DiscreteColorScale {
 
 /// `n` bands linearly interpolated through `anchors`, so a level set has
 /// exactly one colour per interval whatever its length.
-/// An isobaric temperature ladder moved onto the field it colours.
+/// A temperature fill's fixed ladder: its ends, its band, and the stretch of the temperature palette (degrees F on the
+/// 2 m map's own ladder) its bands run through.
+#[derive(Clone, Copy)]
+struct TemperatureLadder {
+    low: f64,
+    high: f64,
+    step: f64,
+    palette_f: (f64, f64),
+}
+
+const fn ladder_row(low: f64, high: f64, step: f64, palette_f: (f64, f64)) -> TemperatureLadder {
+    TemperatureLadder { low, high, step, palette_f }
+}
+
+/// The fixed temperature ladders: 2 m in degrees F, 300 hPa and above, 500, 600, 700 and 850 hPa, any other level, all
+/// in degrees C.
+const TEMPERATURE_LADDERS: [TemperatureLadder; 7] = [
+    ladder_row(-60.0, 120.0, 1.0, (-60.0, 120.0)),
+    ladder_row(-70.0, -29.0, 1.0, (-40.0, 70.0)),
+    ladder_row(-50.0, 6.0, 1.0, (-40.0, 70.0)),
+    ladder_row(-45.0, 16.0, 1.0, (-40.0, 80.0)),
+    ladder_row(-40.0, 26.0, 1.0, (-40.0, 90.0)),
+    ladder_row(-40.0, 40.0, 5.0, (-40.0, 110.0)),
+    ladder_row(-50.0, 50.5, 0.5, (-40.0, 120.0)),
+];
+
+fn temperature_ladder(vertical: VerticalSelector) -> TemperatureLadder {
+    TEMPERATURE_LADDERS[match vertical {
+        VerticalSelector::HeightAboveGroundMeters(2) => 0,
+        VerticalSelector::IsobaricHpa(200 | 250 | 300) => 1,
+        VerticalSelector::IsobaricHpa(500) => 2,
+        VerticalSelector::IsobaricHpa(600) => 3,
+        VerticalSelector::IsobaricHpa(700) => 4,
+        VerticalSelector::IsobaricHpa(850) => 5,
+        _ => 6,
+    }]
+}
+
+impl TemperatureLadder {
+    fn bands(&self) -> usize {
+        (((self.high - self.low) / self.step).round() as usize).max(2)
+    }
+
+    fn scale(&self) -> DiscreteColorScale {
+        DiscreteColorScale {
+            levels: range_step(self.low, self.high, self.step),
+            colors: temperature_palette_cropped_f(Some(self.palette_f), self.bands()),
+            extend: ExtendMode::Both,
+            mask_below: None,
+        }
+    }
+
+    /// The colour of band `i` counted from the ladder's bottom, on past either end at the ladder's own rate through the
+    /// palette; None where the palette ends.
+    fn band_color(&self, i: f64) -> Option<Color> {
+        let (from, to) = self.palette_f;
+        color_beyond_f(from + (to - from) * i / (self.bands() - 1) as f64)
+    }
+}
+
+/// The 2 m temperature ladder's colour at `f` degrees F, from -100 to 130 F: past -60 F navy, then greys the rest of the
+/// ladder does not use; past 120 F near black. None further out.
+fn color_beyond_f(f: f64) -> Option<Color> {
+    const COLD: &[(f64, [u8; 3])] = &[
+        (-100.0, [0xd4, 0xd6, 0xd8]),
+        (-90.0, [0x93, 0x97, 0x9b]),
+        (-80.0, [0x55, 0x5b, 0x61]),
+        (-70.0, [0x1c, 0x2e, 0x40]),
+        (-60.0, [0x2b, 0x5d, 0x7e]),
+    ];
+    const HOT: &[(f64, [u8; 3])] = &[(120.0, [0x5c, 0x00, 0x66]), (130.0, [0x1e, 0x00, 0x22])];
+    if !(-101.0..=131.0).contains(&f) {
+        return None;
+    }
+    if f < -60.0 {
+        return Some(color_between(COLD, f));
+    }
+    if f > 120.0 {
+        return Some(color_between(HOT, f));
+    }
+    let palette = temperature_palette_cropped_f(Some((-60.0, 120.0)), 1801);
+    palette.get(((f + 60.0) * 10.0).round() as usize).copied()
+}
+
+/// The 2 m dewpoint ladder's colour at `f` degrees F past its ends: under -40 F on from pale violet through pale and
+/// deep blue to -100 F, over 90 F paler to 100 F.
+fn dewpoint_beyond_f(f: f64) -> Option<Color> {
+    const COLD: &[(f64, [u8; 3])] = &[
+        (-100.0, [0x1c, 0x3c, 0x5c]),
+        (-80.0, [0x4e, 0x8c, 0xb0]),
+        (-60.0, [0xa9, 0xcd, 0xde]),
+        (-40.0, [0xf4, 0xee, 0xfa]),
+    ];
+    const MOIST: &[(f64, [u8; 3])] = &[(90.0, [0xa2, 0x73, 0x82]), (100.0, [0xdc, 0xc6, 0xcd])];
+    match f {
+        f if (-101.0..-40.0).contains(&f) => Some(color_between(COLD, f)),
+        f if (90.0..=101.0).contains(&f) => Some(color_between(MOIST, f)),
+        _ => None,
+    }
+}
+
+/// The colour at `x` on `anchors` (ascending), linear between them, the end anchor's past either end.
+fn color_between(anchors: &[(f64, [u8; 3])], x: f64) -> Color {
+    let i = anchors.iter().rposition(|(at, _)| *at <= x).unwrap_or(0).min(anchors.len().saturating_sub(2));
+    let ((from, a), (to, b)) = (anchors[i], anchors[i + 1]);
+    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+    let mix = |k: usize| (f64::from(a[k]) + (f64::from(b[k]) - f64::from(a[k])) * t).round() as u8;
+    Color::rgba(mix(0), mix(1), mix(2), 255)
+}
+
+/// The colour of a band past the end of `scale`: band `i` counted from its bottom, `middle` in its units. Known by the
+/// ladder's own ends and band; None where the ladder has no colours further out.
+fn band_beyond(scale: &DiscreteColorScale, i: f64, middle: f64) -> Option<Color> {
+    let (first, last) = (*scale.levels.first()?, *scale.levels.last()?);
+    let step = scale.levels.get(1)? - first;
+    let is = |low: f64, high: f64, band: f64| (first - low).abs() + (last - high).abs() + (step - band).abs() < 1e-6;
+    if is(-40.0, 90.0, 1.0) {
+        return dewpoint_beyond_f(middle);
+    }
+    TEMPERATURE_LADDERS.iter().find(|row| is(row.low, row.high, row.step)).and_then(|row| row.band_color(i))
+}
+
+/// `scale` with its ends moved out to take in `low` and `high`, as far as the ladder has colours: the bands it had keep
+/// their values and their colours, and new bands are added past them.
+pub fn widened(scale: DiscreteColorScale, low: f64, high: f64) -> DiscreteColorScale {
+    let count = scale.levels.len();
+    if count < 3 || scale.colors.len() + 1 != count {
+        return scale;
+    }
+    let (first, last) = (scale.levels[0], scale.levels[count - 1]);
+    let step = scale.levels[1] - first;
+    if !(step > 0.0) {
+        return scale;
+    }
+    let bands = |gap: f64| if gap.is_finite() { (gap / step - 1e-6).ceil().clamp(0.0, 400.0) as usize } else { 0 };
+    let below: Vec<Color> = (1..=bands(first - low))
+        .map_while(|k| band_beyond(&scale, -(k as f64), first - (k as f64 - 0.5) * step))
+        .collect();
+    let above: Vec<Color> = (0..bands(high - last))
+        .map_while(|k| band_beyond(&scale, (count - 1 + k) as f64, last + (k as f64 + 0.5) * step))
+        .collect();
+    if below.is_empty() && above.is_empty() {
+        return scale;
+    }
+    let mut levels: Vec<f64> = (1..=below.len()).rev().map(|k| first - k as f64 * step).collect();
+    levels.extend(&scale.levels);
+    levels.extend((1..=above.len()).map(|k| last + k as f64 * step));
+    let mut colors: Vec<Color> = below.into_iter().rev().collect();
+    colors.extend(&scale.colors);
+    colors.extend(above);
+    DiscreteColorScale { levels, colors, ..scale }
+}
+
+/// A fixed temperature or dewpoint ladder on the field it colours: unchanged, byte for byte, when all but the coldest
+/// and warmest half percent of the field lies inside it, otherwise widened past the field to the next multiple of 5
+/// beyond a margin of 5 (in its units), so a run held on its first frame's ladder has room.
 ///
-/// The ladders above are fixed per level for mid-latitude air (300 hPa:
-/// -70..-29 C).  A tropical domain sits wholly above the warm end: Milton's
-/// d02 at f000 (2.9.4 rolling pass) drew one saturated colour over the
-/// whole map.  When the field's 2nd..98th percentile already lies inside
-/// the ladder it is returned unchanged, byte for byte, so mid-latitude maps
-/// and the comparability of two of them are untouched.  Otherwise the
-/// ladder keeps its step and width and is moved, by whole steps, to centre
-/// on the field, narrowed to the field's span with a margin (at least 12
-/// steps, never wider than the fixed ladder); a field wider than the ladder
-/// widens it to the field.  The palette is resampled over the new count.  The same colours, in the same
-/// order, still run cold to warm.
-pub fn fit_isobaric_temperature_scale(
-    scale: DiscreteColorScale,
-    values: &[f32],
-) -> DiscreteColorScale {
-    let levels = &scale.levels;
-    if levels.len() < 3 {
+/// THE BREAKAGE THIS PREVENTS (21 Dec 2026): the ladder was moved over such a field with its colours. A whole-globe 2 m
+/// temperature map ran from -84 to 96 F: white at -14 F where every other map has it at 10 F, 0 F the colour of 24 F,
+/// and the Sahara, Arabia and India one flat purple above 95 F. A tropical 300 hPa map gave its -30 C the colour -60 C
+/// has on a mid-latitude one.
+pub fn fit_ladder_to_field(scale: DiscreteColorScale, values: &[f32]) -> DiscreteColorScale {
+    let (Some(&first), Some(&last)) = (scale.levels.first(), scale.levels.last()) else {
         return scale;
-    }
-    let mut finite: Vec<f32> = values.iter().copied().filter(|v| v.is_finite()).collect();
-    if finite.len() < 16 {
+    };
+    let Some((low, high)) = field_quantiles(values, 0.005) else {
         return scale;
-    }
-    let mut quantile = |q: f64| {
-        let index = ((finite.len() - 1) as f64 * q).round() as usize;
-        let (_, value, _) = finite.select_nth_unstable_by(index, |a, b| a.total_cmp(b));
-        f64::from(*value)
     };
-    let (low, high) = (quantile(0.02), quantile(0.98));
-    let step = levels[1] - levels[0];
-    let (lo, last) = (levels[0], levels[levels.len() - 1]);
-    // The ladder runs lo..=last (range_step is inclusive).
-    if !(step > 0.0) || (low >= lo && high <= last) {
-        return scale;
-    }
-    let width = last - lo;
-    let (start, stop) = if high - low <= width {
-        // As wide as the field needs with a margin (at least 12 steps, at
-        // most the fixed ladder), so a narrow tropical field gets the
-        // palette's contrast instead of a third of it.
-        let fitted = (((high - low) * 1.6 / step).ceil() * step).clamp(12.0 * step, width);
-        let start = (((low + high) * 0.5 - fitted * 0.5) / step).floor() * step;
-        (start, start + fitted)
-    } else {
-        ((low / step).floor() * step, (high / step).ceil() * step)
-    };
-    let new_levels = range_step(start, stop, step);
-    // Keep the ladder's own colours-per-level relation (one colour per
-    // interval for these ladders).
-    let colors = if new_levels.len() == levels.len() {
-        scale.colors.clone()
-    } else {
-        let count = (new_levels.len() + scale.colors.len()).saturating_sub(levels.len());
-        resampled_palette(&scale.colors, count)
-    };
-    DiscreteColorScale { levels: new_levels, colors, ..scale }
+    let low = if low < first { ((low - 5.0) / 5.0).floor() * 5.0 } else { first };
+    let high = if high > last { ((high + 5.0) / 5.0).ceil() * 5.0 } else { last };
+    widened(scale, low, high)
 }
 
 /// The fitted-scale table (data/fitted-scales.json): which fixed ladders are
@@ -1720,11 +2302,14 @@ pub struct FittedScaleRow {
     /// the first frame that sets it ([`held_fill_scale`]), so the later frames of the run fall inside it.
     #[serde(default)]
     pub hold_pad: Option<f64>,
-    /// On the globe's tiles ([`styles_fixed_for_the_run`]), where this row's fixed ladder starts at a pressure level,
-    /// keyed by the level in hPa: the same ladder (step, bands and colours) moved there, for every view and hour of
-    /// every run. A level without an entry keeps the fixed ladder as it is.
+    /// `hold_pad` on a metric map, whose ladder is in degrees C.
     #[serde(default)]
-    pub tile_start: std::collections::BTreeMap<String, f64>,
+    pub hold_pad_celsius: Option<f64>,
+    /// On the globe's tiles ([`styles_fixed_for_the_run`]), the range this row's fixed ladder is widened to, for every view
+    /// and hour of every run: by the pressure level in hPa, or by the unit system (`us`, `metric`) at 2 m. Without an
+    /// entry the fixed ladder is kept as it is.
+    #[serde(default)]
+    pub tile_range: std::collections::BTreeMap<String, (f64, f64)>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -1737,6 +2322,7 @@ impl FittedScaleRow {
     pub fn names(&self, selector: FieldSelector) -> bool {
         let field = match self.field.as_str() {
             "temperature" => CanonicalField::Temperature,
+            "dewpoint" => CanonicalField::Dewpoint,
             _ => return false,
         };
         if selector.field != field {
@@ -1762,21 +2348,41 @@ pub fn fitted_scale_rows() -> &'static [FittedScaleRow] {
 
 /// The fitted-scale row for a filled field, if the table has one.
 pub fn fitted_scale_row(selector: FieldSelector) -> Option<&'static FittedScaleRow> {
-    fitted_scale_rows().iter().find(|row| row.names(selector))
+    static METRIC_ROWS: std::sync::OnceLock<Vec<FittedScaleRow>> = std::sync::OnceLock::new();
+    let rows = if active_unit_system() == UnitSystem::Metric {
+        METRIC_ROWS.get_or_init(|| {
+            let metric = |row: &FittedScaleRow| FittedScaleRow {
+                hold_pad: row.hold_pad_celsius.or(row.hold_pad),
+                ..row.clone()
+            };
+            fitted_scale_rows().iter().map(metric).collect()
+        })
+    } else {
+        fitted_scale_rows()
+    };
+    rows.iter().find(|row| row.names(selector))
 }
 
-/// The ladder a fitted fill is coded on for the globe's tiles: its fixed ladder, moved to the row's `tile_start` for
-/// the fill's pressure level where the table gives one (step, bands and colours unchanged). Fixed by the table, not by
-/// a frame, so every view and hour of a run share it.
+/// The ladder a fitted fill is coded on for the globe's tiles: its fixed ladder, widened to the row's `tile_range` where
+/// the table gives one. Fixed by the table, not by a frame, so every view and hour of a run share it, and every value has
+/// the colour it has on a single map.
 pub fn tile_ladder(scale: DiscreteColorScale, selector: FieldSelector, row: &FittedScaleRow) -> DiscreteColorScale {
-    let VerticalSelector::IsobaricHpa(level) = selector.vertical else {
-        return scale;
+    let key = match selector.vertical {
+        VerticalSelector::IsobaricHpa(level) => level.to_string(),
+        _ => active_unit_name().to_string(),
     };
-    let (Some(start), Some(first)) = (row.tile_start.get(&level.to_string()).copied(), scale.levels.first().copied()) else {
-        return scale;
-    };
-    let shift = start - first;
-    DiscreteColorScale { levels: scale.levels.iter().map(|l| l + shift).collect(), ..scale }
+    match row.tile_range.get(&key) {
+        Some((low, high)) => widened(scale, *low, *high),
+        None => scale,
+    }
+}
+
+/// The key of a surface row's `tile_range`: `us` or `metric`.
+fn active_unit_name() -> &'static str {
+    match active_unit_system() {
+        UnitSystem::Us => "us",
+        UnitSystem::Metric => "metric",
+    }
 }
 
 /// A fixed ladder fitted to the field it colours, by its table row, on a grid
@@ -1788,7 +2394,7 @@ pub fn fit_scale_to_field(scale: DiscreteColorScale, values: &[f32], row: &Fitte
 /// A fixed ladder fitted to the field it colours, by its table row, on a grid
 /// whose longer side is `grid_km` (None: unknown, drawn as a large grid).
 ///
-/// - A row with `min_bands` 0 is the isobaric rule (fit_isobaric_temperature_scale, unchanged).
+/// - A row with `min_bands` 0 keeps the fixed ladder, widened when the field lies outside it (fit_ladder_to_field).
 /// - A grid no longer than the row's `small_grid_km` is drawn on the narrow ladder cut for its field at every frame
 ///   (unless the field needs the whole fixed ladder anyway).  The narrow range is narrow_window's: with the row's
 ///   `range_snap` its ends are whole multiples of it about the field's 2nd and 98th percentiles, so it holds still
@@ -1808,7 +2414,7 @@ pub fn fit_scale_to_field_on(
     grid_km: Option<f64>,
 ) -> DiscreteColorScale {
     if !(row.min_bands > 0.0) {
-        return fit_isobaric_temperature_scale(scale, values);
+        return fit_ladder_to_field(scale, values);
     }
     let levels = &scale.levels;
     if levels.len() < 3 {
@@ -1826,7 +2432,7 @@ pub fn fit_scale_to_field_on(
     let (low, high) = (quantile(0.02), quantile(0.98));
     let step = levels[1] - levels[0];
     if !(step > 0.0) {
-        return fit_isobaric_temperature_scale(scale, values);
+        return fit_ladder_to_field(scale, values);
     }
     let (first, last) = (levels[0], levels[levels.len() - 1]);
     let spread = high - low;
@@ -1835,25 +2441,26 @@ pub fn fit_scale_to_field_on(
         _ => false,
     };
     let (narrow_low, narrow_high, fine) = narrow_window(low, high, row, step);
+    let whole = widened(scale.clone(), narrow_low, narrow_high);
     if small_grid {
         if narrow_high - narrow_low >= last - first {
             // The field needs the whole fixed ladder (or more) anyway.
-            return fit_isobaric_temperature_scale(scale, values);
+            return fit_ladder_to_field(scale, values);
         }
-        return cut_ladder(scale, steps_down(narrow_low, fine), steps_up(narrow_high, fine), fine);
+        return cut_ladder(whole, steps_down(narrow_low, fine), steps_up(narrow_high, fine), fine);
     }
     let narrow_below = row.min_bands * step;
     if spread < narrow_below {
-        return cut_ladder(scale, steps_down(narrow_low, fine), steps_up(narrow_high, fine), fine);
+        return cut_ladder(whole, steps_down(narrow_low, fine), steps_up(narrow_high, fine), fine);
     }
     let fixed_from = row
         .full_bands
         .filter(|bands| *bands > row.min_bands)
         .map_or(narrow_below, |bands| bands * step);
     if spread >= fixed_from {
-        // Wide enough for the fixed ladder: the isobaric rule (unchanged
-        // inside the ladder, moved onto a field outside it).
-        return fit_isobaric_temperature_scale(scale, values);
+        // Wide enough for the fixed ladder, widened when the field lies
+        // outside it.
+        return fit_ladder_to_field(scale, values);
     }
     // Between the two: each end slides from the narrow ladder's (as
     // narrow_window cuts it at this spread) to the fixed ladder's, widened to
@@ -1861,9 +2468,10 @@ pub fn fit_scale_to_field_on(
     let x = (spread - narrow_below) / (fixed_from - narrow_below);
     let t = x * x * (3.0 - 2.0 * x);
     let (to_low, to_high) = (first.min(low), last.max(high));
+    let whole = widened(whole, to_low, to_high);
     let lo = narrow_low + (to_low - narrow_low) * t;
     let hi = narrow_high + (to_high - narrow_high) * t;
-    cut_ladder(scale, (lo / step).floor(), (hi / step).ceil(), step)
+    cut_ladder(whole, (lo / step).floor(), (hi / step).ceil(), step)
 }
 
 /// The narrow range of a field whose 2nd and 98th percentiles are `low` and
@@ -1910,19 +2518,37 @@ fn steps_up(x: f64, step: f64) -> f64 {
     (x / step - 1e-9).ceil()
 }
 
-/// `scale`'s palette over a new ladder from `start * step` to `stop * step`
-/// (whole multiples of `step`, written without float dust), keeping the
-/// ladder's own colours-per-level relation.
+/// A new ladder from `start * step` to `stop * step` (whole multiples of `step`, written without float dust) on
+/// which every value keeps the colour it has on `scale`: the bar is cropped to the field, the palette never stretched.
+///
+/// WHAT BREAKAGE THIS PREVENTS (20 Dec 2026): the whole palette was squeezed into the new range, so 70 F was icy white
+/// on a small or flat grid's map and the darkest red on the next run's, and no two maps could be compared.
 fn cut_ladder(scale: DiscreteColorScale, start: f64, stop: f64, step: f64) -> DiscreteColorScale {
     let count = (stop - start).max(1.0) as usize;
     let decimals = (-step.log10()).ceil().max(0.0) as i32;
     let unit = 10f64.powi(decimals);
-    let new_levels: Vec<f64> = (0..=count)
-        .map(|i| ((start + i as f64) * step * unit).round() / unit)
-        .collect();
-    let count = (new_levels.len() + scale.colors.len()).saturating_sub(scale.levels.len());
-    let colors = resampled_palette(&scale.colors, count);
-    DiscreteColorScale { levels: new_levels, colors, ..scale }
+    let levels: Vec<f64> = (0..=count).map(|i| ((start + i as f64) * step * unit).round() / unit).collect();
+    let colors = levels.windows(2).map(|band| color_on_ladder(&scale, 0.5 * (band[0] + band[1]))).collect();
+    DiscreteColorScale { levels, colors, ..scale }
+}
+
+/// The colour `value` has on `scale`, mixed between the two bands whose middles enclose it; past the ladder's ends,
+/// the end band's.
+fn color_on_ladder(scale: &DiscreteColorScale, value: f64) -> Color {
+    let bands = scale.levels.len().saturating_sub(1).min(scale.colors.len());
+    if bands == 0 {
+        return scale.colors.first().copied().unwrap_or(Color::rgba(0, 0, 0, 0));
+    }
+    let middle = |i: usize| 0.5 * (scale.levels[i] + scale.levels[i + 1]);
+    let above = (0..bands).find(|i| middle(*i) >= value).unwrap_or(bands - 1);
+    if above == 0 || middle(above) <= value {
+        return scale.colors[above];
+    }
+    let below = above - 1;
+    let t = (value - middle(below)) / (middle(above) - middle(below));
+    let (a, b) = (scale.colors[below], scale.colors[above]);
+    let mix = |x: u8, y: u8| (f64::from(x) + (f64::from(y) - f64::from(x)) * t).round() as u8;
+    Color::rgba(mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), mix(a.a, b.a))
 }
 
 /// The longer side, in km, of a grid given by its cell-centre latitudes and
@@ -2126,7 +2752,7 @@ fn read_or_publish_held_scale(
 /// `<product>.grid-<nx>x<ny>-<lat>-<lon>` from the grid's shape and its first cell with a position.
 pub fn hold_key(slug: &str, lat_deg: &[f32], lon_deg: &[f32], nx: usize, ny: usize, grid_km: Option<f64>) -> String {
     if grid_km.is_some_and(|km| km.is_finite() && km > 0.0 && km <= SHARED_HOLD_GRID_KM) {
-        return format!("{slug}.small-grids");
+        return narrow_key(slug);
     }
     let corner = lat_deg
         .iter()
@@ -2134,22 +2760,31 @@ pub fn hold_key(slug: &str, lat_deg: &[f32], lon_deg: &[f32], nx: usize, ny: usi
         .find(|(lat, lon)| lat.is_finite() && lon.is_finite())
         .map(|(lat, lon)| format!("{lat:.2}-{lon:.2}"))
         .unwrap_or_else(|| "unplaced".to_string());
-    format!("{slug}.grid-{nx}x{ny}-{corner}")
+    format!("{slug}.grid-{nx}x{ny}-{corner}{}", held_units())
+}
+
+/// What a held scale's key says of its units: a run drawn again in degrees C must not take the scale it held in
+/// degrees F.
+fn held_units() -> &'static str {
+    match active_unit_system() {
+        UnitSystem::Us => "",
+        UnitSystem::Metric => ".metric",
+    }
 }
 
 /// The shared key a grid's product takes when its held scale is the narrow one.
 fn narrow_key(slug: &str) -> String {
-    format!("{slug}.small-grids")
+    format!("{slug}{}.small-grids", held_units())
 }
 
 /// A fitted fill's scale held for the whole run (the fitted-scale table's rows: 2 m temperature and the isobaric
 /// temperatures), chosen once from the first frame drawn:
 ///
-/// - isobaric (`min_bands` 0): the fixed ladder, moved onto the first frame's field when that lies outside it
-///   ([`fit_isobaric_temperature_scale`]), held per grid;
+/// - isobaric and dewpoint (`min_bands` 0): the fixed ladder, widened past the first frame's field when that lies outside it
+///   ([`fit_ladder_to_field`]), held per grid;
 /// - 2 m temperature on a grid no longer than `small_grid_km`, or on a larger grid whose first frame spans fewer
 ///   than `full_bands` bands: one narrow range shared by every such grid of the run ([`run_narrow_scale`]);
-/// - otherwise the fixed ladder (moved onto the field when it lies outside), held per grid.
+/// - otherwise the fixed ladder (widened when the field lies outside it), held per grid.
 ///
 /// A later frame whose field leaves the held range takes the end colours under the colour bar's arrows; the colour
 /// bar states the range. Nothing here reads a later frame, so frames drawn as they land need nothing more.
@@ -2163,7 +2798,7 @@ pub fn held_fill_scale(
     grid_km: Option<f64>,
 ) -> DiscreteColorScale {
     if !(row.min_bands > 0.0) {
-        return hold.hold(key, || fit_isobaric_temperature_scale(scale, values));
+        return hold.hold(key, || fit_ladder_to_field(scale, values));
     }
     let small_grid = match (grid_km, row.small_grid_km) {
         (Some(km), Some(limit)) => km.is_finite() && km > 0.0 && km <= limit,
@@ -2183,7 +2818,7 @@ pub fn held_fill_scale(
     let first = if narrow {
         hold.hold(&narrow_key(slug), || run_narrow_scale(scale, values, row))
     } else {
-        fit_isobaric_temperature_scale(scale, values)
+        fit_ladder_to_field(scale, values)
     };
     hold.hold(key, || first)
 }
@@ -2195,6 +2830,11 @@ fn field_spread(values: &[f32]) -> Option<f64> {
 }
 
 fn field_percentiles(values: &[f32]) -> Option<(f64, f64)> {
+    field_quantiles(values, 0.02)
+}
+
+/// The values `tail` in from either end of a field's order (None under 16 finite values).
+fn field_quantiles(values: &[f32], tail: f64) -> Option<(f64, f64)> {
     let mut finite: Vec<f32> = values.iter().copied().filter(|v| v.is_finite()).collect();
     if finite.len() < 16 {
         return None;
@@ -2204,7 +2844,7 @@ fn field_percentiles(values: &[f32]) -> Option<(f64, f64)> {
         let (_, value, _) = finite.select_nth_unstable_by(index, |a, b| a.total_cmp(b));
         f64::from(*value)
     };
-    Some((quantile(0.02), quantile(0.98)))
+    Some((quantile(tail), quantile(1.0 - tail)))
 }
 
 /// The narrow range a run holds, from its first frame: the 2nd percentile less the row's `hold_pad`, rounded down,
@@ -2233,11 +2873,11 @@ pub fn run_narrow_scale(scale: DiscreteColorScale, values: &[f32], row: &FittedS
     let bottom = ((low - pad) / snap).floor() * snap;
     let top = (((high + pad) / snap).ceil() * snap).max(bottom + snap);
     if top - bottom >= last - first {
-        return fit_isobaric_temperature_scale(scale, values);
+        return fit_ladder_to_field(scale, values);
     }
     let min_step = row.min_step.filter(|s| *s > 0.0).unwrap_or(step);
     let fine = nice_step_at_most((top - bottom) / 60.0).max(min_step).min(step);
-    let mut narrow = cut_ladder(scale, steps_down(bottom, fine), steps_up(top, fine), fine);
+    let mut narrow = cut_ladder(widened(scale, bottom, top), steps_down(bottom, fine), steps_up(top, fine), fine);
     narrow.extend = ExtendMode::Both;
     narrow
 }
@@ -2365,7 +3005,8 @@ pub fn user_range_scale(scale: DiscreteColorScale, min: f64, max: f64, step: Opt
 /// 3 h at 6, 6 h at 8; 12 h the whole 0.01-15 in; 24 h and longer the run total's scale). Drawn with
 /// [`qpf_window_legend_mode`]. See `crate::qpf::qpf_window_inches_scale` for the breakage it prevents.
 pub fn qpf_window_scale(hours: u32) -> DiscreteColorScale {
-    crate::qpf::qpf_window_inches_scale(hours)
+    let inches = crate::qpf::qpf_window_inches_scale(hours);
+    if active_unit_system() == UnitSystem::Metric { crate::qpf::in_millimetres(inches) } else { inches }
 }
 
 /// How every precipitation amount map draws its classes: one listed colour per class, every class the same length on
@@ -2415,7 +3056,24 @@ fn resampled_palette(anchors: &[Color], n: usize) -> Vec<Color> {
 /// operational scale in this module: two domains stay comparable.
 fn terrain_elevation_scale() -> DiscreteColorScale {
     let levels = terrain_elevation_levels_m();
-    let colors = terrain_palette(levels.len().saturating_sub(1));
+    // The ramp to 4,500 m keeps its colours; the bands above it (render-anywhere
+    // item 31, 22 Nov 2026) run from the old top's near-white through cool
+    // greys into violet, so the highest terrain on Earth (8,849 m) is resolved.
+    // THE BREAKAGE THIS PREVENTS: the ladder stopped at 4,500 m, so every peak
+    // and the whole Tibetan Plateau were one flat white on the Everest map.
+    let mut colors = terrain_palette(30);
+    let high: Vec<Color> = [
+        (226, 226, 234),
+        (196, 198, 220),
+        (160, 158, 204),
+        (126, 112, 182),
+        (96, 70, 152),
+        (66, 36, 110),
+    ]
+    .iter()
+    .map(|&(r, g, b)| Color::rgba(r, g, b, 255))
+    .collect();
+    colors.extend(resampled_palette(&high, levels.len().saturating_sub(1) - 30));
     DiscreteColorScale {
         levels,
         colors,
@@ -2428,7 +3086,9 @@ fn terrain_elevation_levels_m() -> Vec<f64> {
     vec![
         0.0, 25.0, 50.0, 75.0, 100.0, 150.0, 200.0, 250.0, 300.0, 400.0, 500.0, 600.0, 700.0,
         800.0, 900.0, 1000.0, 1200.0, 1400.0, 1600.0, 1800.0, 2000.0, 2250.0, 2500.0, 2750.0,
-        3000.0, 3250.0, 3500.0, 3750.0, 4000.0, 4250.0, 4500.0,
+        3000.0, 3250.0, 3500.0, 3750.0, 4000.0, 4250.0, 4500.0, 4750.0, 5000.0, 5250.0,
+        5500.0, 5750.0, 6000.0, 6250.0, 6500.0, 6750.0, 7000.0, 7250.0, 7500.0, 7750.0,
+        8000.0, 8250.0, 8500.0, 8750.0, 9000.0,
     ]
 }
 
@@ -2527,26 +3187,60 @@ mod isobaric_temperature_fit_tests {
     fn a_midlatitude_field_keeps_the_fixed_ladder_byte_for_byte() {
         let fixed = ladder_300();
         let values: Vec<f32> = (0..1000).map(|i| -60.0 + 25.0 * i as f32 / 999.0).collect();
-        let fitted = fit_isobaric_temperature_scale(fixed.clone(), &values);
+        let fitted = fit_ladder_to_field(fixed.clone(), &values);
         assert_eq!(fitted.levels, fixed.levels);
         assert_eq!(fitted.colors, fixed.colors);
     }
 
     #[test]
-    fn a_tropical_field_moves_the_ladder_onto_itself() {
+    fn a_tropical_field_widens_the_ladder_and_moves_no_colour() {
         // Milton-like 300 hPa air: -33..-24 C, above the fixed -29 C top.
         let fixed = ladder_300();
         let values: Vec<f32> = (0..1000).map(|i| -33.0 + 9.0 * i as f32 / 999.0).collect();
-        let fitted = fit_isobaric_temperature_scale(fixed.clone(), &values);
+        let fitted = fit_ladder_to_field(fixed.clone(), &values);
         let (lo, hi) = (fitted.levels[0], *fitted.levels.last().unwrap());
         assert!(lo <= -33.0 && hi >= -24.0, "ladder {lo}..{hi} misses the field");
-        // Fitted to the field's span (9 C, x1.6 margin -> 15 steps), not the
-        // fixed 41-step width, so the palette's contrast lands on the field.
-        assert!(hi - lo <= 20.0, "ladder {lo}..{hi} is wider than the field needs");
+        assert_eq!((lo, hi), (-70.0, -15.0));
         assert_eq!(fitted.levels.len() - fitted.colors.len(), fixed.levels.len() - fixed.colors.len());
         assert_eq!(fitted.levels[1] - fitted.levels[0], fixed.levels[1] - fixed.levels[0]);
-        assert_eq!(fitted.colors.first(), fixed.colors.first());
-        assert_eq!(fitted.colors.last(), fixed.colors.last());
+        assert_eq!(fitted.colors[..fixed.colors.len()], fixed.colors[..], "every band it had keeps its colour");
+        let past = &fitted.colors[fixed.colors.len() - 1..];
+        assert!(past.windows(2).all(|pair| pair[0] != pair[1]), "and every new one its own: {past:?}");
+    }
+
+    /// The colour of 14 F, 32 F and 100 F is one colour on a region's map and on a whole globe's, and the globe's bar holds
+    /// the Antarctic plateau and the Sahara. Fails before: the globe's ladder ran -84..96 F with the palette moved 24 F.
+    #[test]
+    fn a_whole_globe_keeps_the_colours_of_a_region() {
+        let row = |field| fitted_scale_row(FieldSelector::height_agl(field, 2)).expect("a 2 m row");
+        let ladder = |slug: &str, field| {
+            let recipe = rustwx_models::plot_recipe(slug).unwrap();
+            operational_fill_scale_for_recipe(recipe, FieldSelector::height_agl(field, 2)).resolved_discrete()
+        };
+        let ramp = |lo: f32, hi: f32| (0..4000).map(|i| lo + (hi - lo) * i as f32 / 3999.0).collect::<Vec<f32>>();
+        let fixed = ladder("2m_temperature", CanonicalField::Temperature);
+        let globe = fit_scale_to_field_on(fixed.clone(), &ramp(-88.0, 124.0), row(CanonicalField::Temperature), Some(20015.0));
+        assert_eq!((globe.levels[0], *globe.levels.last().unwrap()), (-95.0, 130.0));
+        for f in [-59.5, 10.5, 14.5, 32.5, 70.5, 100.5, 119.5] {
+            assert_eq!(color_on_ladder(&globe, f), color_on_ladder(&fixed, f), "{f} F");
+        }
+        assert!(globe.colors.windows(2).all(|pair| pair[0] != pair[1]), "no two bands beside each other are one colour");
+        let dew = ladder("2m_dewpoint", CanonicalField::Dewpoint);
+        let polar = fit_scale_to_field_on(dew.clone(), &ramp(-92.0, 78.0), row(CanonicalField::Dewpoint), Some(20015.0));
+        assert_eq!((polar.levels[0], *polar.levels.last().unwrap()), (-100.0, 90.0));
+        assert_eq!(color_on_ladder(&polar, 60.5), color_on_ladder(&dew, 60.5));
+        assert_eq!(polar.colors[60..], dew.colors[..]);
+    }
+
+    /// The map over Kuwait on its own 200 km grid: 118 to 126 F are drawn apart, not all as 120 F.
+    #[test]
+    fn a_small_hot_grid_is_cut_from_the_widened_ladder() {
+        let recipe = rustwx_models::plot_recipe("2m_temperature").unwrap();
+        let selector = FieldSelector::height_agl(CanonicalField::Temperature, 2);
+        let fixed = operational_fill_scale_for_recipe(recipe, selector).resolved_discrete();
+        let values: Vec<f32> = (0..1000).map(|i| 118.0 + 8.0 * i as f32 / 999.0).collect();
+        let cut = fit_scale_to_field_on(fixed, &values, fitted_scale_row(selector).unwrap(), Some(200.0));
+        assert_ne!(color_on_ladder(&cut, 121.0), color_on_ladder(&cut, 126.0));
     }
 }
 
@@ -2567,6 +3261,24 @@ mod fitted_scale_table_tests {
         fitted_scale_row(FieldSelector::height_agl(CanonicalField::Temperature, 2)).expect("a 2 m row")
     }
 
+    /// 70 F has one colour: on a 60 km nest that spans 4 F, on a flat 500 km grid and on a continental map.
+    #[test]
+    fn a_temperature_keeps_its_colour_on_every_grid() {
+        let row = row_2m();
+        let full = ladder_2m();
+        assert_eq!(full.colors.len(), full.levels.len() - 1, "one colour a band");
+        let ramp = |lo: f32, hi: f32| (0..400).map(|i| lo + (hi - lo) * i as f32 / 399.0).collect::<Vec<f32>>();
+        for (values, km) in [(ramp(68.0, 72.0), Some(60.0)), (ramp(66.0, 73.5), Some(500.0)), (ramp(66.0, 71.5), None)] {
+            let cut = fit_scale_to_field_on(full.clone(), &values, row, km);
+            assert!(cut.levels.len() < full.levels.len(), "the bar is cropped to the field");
+            for f in [68.5, 70.0, 71.0] {
+                let (a, b) = (color_on_ladder(&full, f), color_on_ladder(&cut, f));
+                let gap = [(a.r, b.r), (a.g, b.g), (a.b, b.b)].iter().map(|(x, y)| x.abs_diff(*y)).max().unwrap();
+                assert!(gap <= 4, "{f} F is {a:?} on the full ladder and {b:?} on this one");
+            }
+        }
+    }
+
     #[test]
     fn every_row_parses_and_names_a_filled_field() {
         assert!(!fitted_scale_rows().is_empty());
@@ -2577,7 +3289,7 @@ mod fitted_scale_table_tests {
     }
 
     #[test]
-    fn an_isobaric_row_is_the_isobaric_rule() {
+    fn an_isobaric_row_only_widens_its_ladder() {
         let recipe = rustwx_models::plot_recipe("300mb_temperature_height_winds").unwrap();
         let selector = FieldSelector::isobaric(CanonicalField::Temperature, 300);
         let fixed = match operational_fill_scale_for_recipe(recipe, selector) {
@@ -2591,7 +3303,7 @@ mod fitted_scale_table_tests {
             (0..1000).map(|i| -45.0 + 0.5 * i as f32 / 999.0).collect(),
         ] {
             let by_row = fit_scale_to_field(fixed.clone(), &values, row);
-            let by_rule = fit_isobaric_temperature_scale(fixed.clone(), &values);
+            let by_rule = fit_ladder_to_field(fixed.clone(), &values);
             assert_eq!(by_row.levels, by_rule.levels);
             assert_eq!(by_row.colors, by_rule.colors);
         }
@@ -2618,8 +3330,10 @@ mod fitted_scale_table_tests {
         assert!(step < 1.0 && step >= 0.1 - 1e-9, "step {step}");
         assert!(1.4 / step >= 6.0, "the field spans {} bands", 1.4 / step);
         assert_eq!(fitted.levels.len() - fitted.colors.len(), fixed.levels.len() - fixed.colors.len());
-        assert_eq!(fitted.colors.first(), fixed.colors.first());
-        assert_eq!(fitted.colors.last(), fixed.colors.last());
+        // Finer bands, the same colours: 62 F here is 62 F on the full ladder.
+        for (i, color) in fitted.colors.iter().enumerate() {
+            assert_eq!(*color, color_on_ladder(&fixed, fitted.levels[i] + 0.5 * step));
+        }
         // Levels are whole multiples of the step, written without float dust.
         assert!(fitted.levels.iter().all(|v| ((v / step).round() * step - v).abs() < 1e-9));
     }
@@ -2841,7 +3555,7 @@ pub fn present_cloud_plane(request: &mut MapRenderRequest, slug: &str, stored_un
 /// Whether this process draws for the globe's data tiles (a tile sink is installed: `RW_OUTPUTS` names `tiles`).
 /// The tile folder serves one style per plane for every hour and every view of a run, so on this path no ladder is
 /// fitted to a frame's field: a fill the fitted-scale table names (data/fitted-scales.json) takes its table ladder
-/// ([`tile_ladder`]: the fixed ladder, moved where the table says for the whole globe, 300 hPa to -65..-24 C), and the
+/// ([`tile_ladder`]: the fixed ladder, widened where the table says for the whole globe, 2 m to -100..130 F), and the
 /// surface wind keeps its fixed ladder. A ladder fixed by the run, not by a frame (an explicit `RUSTWX_WIND_MAX_KT`),
 /// still applies. A single PNG keeps the fitting.
 /// THE BREAKAGE THIS PREVENTS (store replay, variable mesh F003, 27 Nov 2026): the 300 hPa temperature fill was coded on
@@ -2981,7 +3695,7 @@ mod tests {
         }
         // The older rows: the operational sets, untouched.
         let mslp = operational_contour_layer_for_values(FieldSelector::mean_sea_level(CanonicalField::PressureReducedToMeanSeaLevel), &[101_000.0]).unwrap();
-        assert_eq!((mslp.levels[0], *mslp.levels.last().unwrap()), (960.0, 1044.0));
+        assert_eq!((mslp.levels[0], *mslp.levels.last().unwrap()), (864.0, 1086.0));
         let z500 = operational_contour_layer_for_values(FieldSelector::isobaric(CanonicalField::GeopotentialHeight, 500), &[5600.0]).unwrap();
         assert_eq!((z500.levels[0], z500.major_every), (450.0, Some(2)));
         assert!(row_contours("mslp_10m_winds").is_none() && row_contours("500mb_height_winds").is_none());
@@ -3233,7 +3947,7 @@ mod tests {
         .expect("pressure contour layer");
 
         assert_eq!(layer.data[0], 1000.0);
-        assert_eq!(layer.levels.first().copied(), Some(960.0));
+        assert_eq!((layer.levels.first().copied(), layer.levels.last().copied()), (Some(864.0), Some(1086.0)));
         assert_eq!(layer.width, 1);
         assert_eq!(layer.major_every, Some(2));
         assert_eq!(layer.major_width, Some(2));
@@ -3659,11 +4373,12 @@ mod olr_scale_tests {
         assert_eq!(request.legend.mode, LegendMode::Categories);
     }
 
-    /// `nc` is the model's own grid-scale snow since the run began, in mm on the snowfall table. Fails before: `nc` was
-    /// not in the renderer's catalog.
+    /// The model's own grid-scale snow since the run began, in mm on the snowfall table, under a name that says so; its
+    /// old name `nc` asks for the same map.
     #[test]
-    fn nc_is_the_models_grid_scale_snow_on_the_snowfall_table() {
-        let recipe = rustwx_models::plot_recipe("nc").expect("nc is a named product");
+    fn snow_accumulation_liquid_is_the_models_grid_scale_snow_on_the_snowfall_table() {
+        let recipe = rustwx_models::plot_recipe("nc").expect("the old name still asks for it");
+        assert_eq!(recipe.slug, "snow_accumulation_liquid");
         let selector = recipe.filled.selector.expect("a selector");
         assert_eq!(selector, FieldSelector::surface(CanonicalField::GridScaleSnowAccumulation));
         assert_eq!(selector.key(), "grid_scale_snow_accumulation_surface");
@@ -3757,8 +4472,9 @@ mod held_scale_tests {
         assert_eq!(ends(&scales[0]), (15.0, 85.0));
         assert_eq!(scales[0].levels[1] - scales[0].levels[0], 1.0);
         assert_eq!(scales[0].extend, ExtendMode::Both);
-        assert_eq!(scales[0].colors.first(), fixed.colors.first());
-        assert_eq!(scales[0].colors.last(), fixed.colors.last());
+        // Every band the colour it has on the full ladder, so 32 F looks the same on every run.
+        assert_eq!(scales[0].colors.first().copied(), Some(color_on_ladder(&fixed, 15.5)));
+        assert_eq!(scales[0].colors.last().copied(), Some(color_on_ladder(&fixed, 84.5)));
     }
 
     /// The 1 km nest (222 x 174 km) of a 12-3-1 km run of the 1 Feb 2026 Florida freeze from HRRR's 31 Jan 18Z
@@ -3828,6 +4544,54 @@ mod held_scale_tests {
         assert_eq!(later, nest);
     }
 
+    /// What a theme's steps are converted by is what the map itself is converted by: every recipe, under its slug and
+    /// under the field name its scale is keyed by.
+    #[test]
+    fn every_recipes_unit_pair_is_the_one_its_maps_are_drawn_in() {
+        use rustwx_render::map_units::UnitPair;
+        let mut two_units = 0;
+        for recipe in rustwx_models::built_in_plot_recipes() {
+            let Some(selector) = recipe.filled.selector else { continue };
+            let shown = |units| {
+                let _units = enter_unit_system(units);
+                crate::direct::direct_fill_unit_conversion(recipe, selector).1
+            };
+            let (us, metric) = (shown(UnitSystem::Us), shown(UnitSystem::Metric));
+            let differ = us != metric;
+            two_units += usize::from(differ);
+            for name in [recipe.slug.to_string(), selector.key()] {
+                for (units, is_metric) in [(us, false), (metric, true)] {
+                    let found = map_units(&name, units.unwrap_or(""));
+                    assert_eq!(found.is_some(), differ, "{name} in {units:?}");
+                    assert!(found.is_none_or(|found| found.metric == is_metric), "{name} in {units:?}");
+                }
+            }
+        }
+        assert!(two_units > 10, "{two_units}");
+        let pair = |name, shown| map_units(name, shown).map(|units| units.pair);
+        assert_eq!(pair("qpf_6h", "mm"), Some(UnitPair::InchMillimetre));
+        assert_eq!(pair("total_precipitation_surface", "mm"), Some(UnitPair::InchMillimetre));
+        assert_eq!(pair("heat_index_2m", "degC"), Some(UnitPair::Degrees));
+        assert_eq!(pair("2m_temp_0_24h_max", "degC"), Some(UnitPair::Degrees));
+        assert_eq!(pair("2m_temp_0_24h_range", "degC"), Some(UnitPair::DegreesOfRange));
+        assert_eq!(pair("1km_reflectivity", "dBZ"), None);
+        assert_eq!(pair("2m_temperature", "\u{b0}C"), Some(UnitPair::Degrees));
+        assert_eq!(pair("2m_temperature_difference", "degC"), Some(UnitPair::DegreesOfRange));
+        // A stored field: by the unit its own style has in each system.
+        let stored = |variable: &str, selector: rustwx_core::FieldSelector, units: &str| {
+            let selector = serde_json::to_value(selector).unwrap();
+            crate::viewer::store_variable_unit_pair(variable, &selector, units, rustwx_core::ModelId::WrfGdex)
+        };
+        use rustwx_core::{CanonicalField, FieldSelector};
+        let t2 = stored("wrf_t2", FieldSelector::height_agl(CanonicalField::Temperature, 2), "K");
+        assert_eq!(t2, Some(UnitPair::Degrees));
+        assert_eq!(stored("wrf_refl", FieldSelector::entire_atmosphere(CanonicalField::CompositeReflectivity), "dBZ"), None);
+        assert_eq!(pair("var_test_of_a_stored_t2", "degC"), None);
+        name_unit_pair("var_test_of_a_stored_t2", t2);
+        assert_eq!(pair("var_test_of_a_stored_t2", "degC"), Some(UnitPair::Degrees));
+        assert_eq!(pair("var_test_of_a_stored_t2", "K"), None);
+    }
+
     #[test]
     fn an_isobaric_temperature_is_held_per_grid() {
         let selector = FieldSelector::isobaric(CanonicalField::Temperature, 300);
@@ -3874,6 +4638,14 @@ mod held_scale_tests {
 
     #[test]
     fn hold_keys_share_small_grids_and_separate_large_ones() {
+        // A metric map holds a scale of its own; the small-grid file keeps the suffix a downscaled child seeds from.
+        {
+            let _metric = enter_unit_system(UnitSystem::Metric);
+            assert_eq!(hold_key("2m_temperature", &[10.0], &[20.0], 1, 1, Some(36.0)), "2m_temperature.metric.small-grids");
+            assert!(hold_key("2m_temperature", &[10.0], &[20.0], 1, 1, Some(900.0)).ends_with(".metric"));
+            let row = fitted_scale_row(FieldSelector::height_agl(CanonicalField::Temperature, 2)).unwrap();
+            assert_eq!(row.hold_pad, Some(17.0), "30 F of margin is 17 C");
+        }
         let lat = [27.5f32, 27.6, 27.5, 27.6];
         let lon = [-80.9f32, -80.9, -80.8, -80.8];
         assert_eq!(hold_key("2m_temperature", &lat, &lon, 2, 2, Some(36.0)), "2m_temperature.small-grids");
@@ -3910,5 +4682,205 @@ mod held_scale_tests {
         let stepped = user_range_scale(fixed, 35.0, 41.0, Some(0.5));
         assert_eq!(stepped.levels.len(), 13);
         assert_eq!(stepped.levels[1], 35.5);
+    }
+}
+
+/// Render-anywhere round 2 (22 Nov 2026): fixed physical ladders wide enough
+/// for the planet, and units by place.
+#[cfg(test)]
+mod render_anywhere_tests {
+    use super::*;
+    use rustwx_render::DiscreteColorScale;
+
+    fn band_of(scale: &DiscreteColorScale, value: f64) -> Option<usize> {
+        scale.levels.windows(2).position(|band| value >= band[0] && value < band[1])
+    }
+
+    fn distinct_bands(scale: &DiscreteColorScale, values: &[f64]) -> usize {
+        let mut colors: Vec<Color> = values
+            .iter()
+            .filter_map(|value| band_of(scale, *value).map(|band| scale.colors[band]))
+            .collect();
+        colors.dedup();
+        colors.len()
+    }
+
+    fn recipe(slug: &str) -> &'static PlotRecipe {
+        rustwx_models::plot_recipe(slug).expect("recipe is registered")
+    }
+
+    fn scale_for(slug: &str, units: UnitSystem) -> DiscreteColorScale {
+        let recipe = recipe(slug);
+        let _guard = enter_unit_system(units);
+        // A window's recipe names no stored field of its own; its fill is precipitation.
+        let selector = recipe.filled.selector.unwrap_or(FieldSelector::surface(CanonicalField::TotalPrecipitation));
+        operational_fill_scale_for_recipe(recipe, selector).resolved_discrete()
+    }
+
+    /// Item 26: NW Spitsbergen held 2 to 8 mm of precipitable water and rendered
+    /// one colour.  The values must fall in several bands, and nothing at or
+    /// above a quarter inch may change colour.
+    #[test]
+    fn arctic_precipitable_water_is_resolved_and_the_wet_bands_are_unchanged() {
+        let scale = scale_for("precipitable_water", UnitSystem::Us);
+        let arctic_inches: Vec<f64> = [2.0, 3.0, 4.0, 5.0, 6.5, 8.0].iter().map(|mm| mm / 25.4).collect();
+        assert!(distinct_bands(&scale, &arctic_inches) >= 4, "{:?}", scale.levels);
+        assert_eq!(scale.levels[0], 0.0);
+        let old = precipitable_water_quarter_inch_scale();
+        for (index, level) in old.levels.iter().enumerate().take(old.colors.len()) {
+            let band = band_of(&scale, level + 0.01).unwrap();
+            assert_eq!(scale.colors[band], old.colors[index], "band from {level} in");
+        }
+        let metric = scale_for("precipitable_water", UnitSystem::Metric);
+        assert!(distinct_bands(&metric, &[2.0, 3.0, 4.0, 5.0, 6.5, 8.0]) >= 4);
+        assert_eq!(metric.colors.len(), metric.levels.len() - 1);
+    }
+
+    /// Item 26: the Arctic 2 m dewpoint (-30 to 0 F) rendered one brown wash.
+    #[test]
+    fn arctic_surface_dewpoint_is_resolved_below_zero_f_and_unchanged_above() {
+        let scale = scale_for("2m_dewpoint_10m_winds", UnitSystem::Us);
+        assert!(distinct_bands(&scale, &[-35.0, -25.0, -15.0, -5.0]) == 4);
+        let colors = surface_dewpoint_colors();
+        let mut stock = weather_palette(WeatherPalette::Dewpoint);
+        stock.remove(0);
+        stock.push(*stock.last().unwrap());
+        assert_eq!(colors[40..], stock[40..], "0 F and up keep their colours");
+        let luminance = |c: Color| 0.3 * c.r as f64 + 0.59 * c.g as f64 + 0.11 * c.b as f64;
+        assert!(luminance(colors[0]) - luminance(colors[39]) > 120.0, "the cold ramp has range");
+    }
+
+    /// Item 31: terrain above 4,500 m was one white; Everest is 8,849 m.
+    #[test]
+    fn terrain_ladder_reaches_the_highest_ground_and_keeps_its_low_colours() {
+        let scale = scale_for("terrain_height", UnitSystem::Us);
+        assert!(*scale.levels.last().unwrap() >= 8900.0);
+        assert!(distinct_bands(&scale, &[4600.0, 5200.0, 5800.0, 6500.0, 7200.0, 8000.0, 8800.0]) == 7);
+        assert_eq!(scale.colors[..30], terrain_palette(30)[..]);
+    }
+
+    /// Item 11: units by place.
+    #[test]
+    fn units_follow_the_place_and_an_explicit_choice_wins() {
+        let at = |lat: f64, lon: f64| UnitSystem::resolve(None, Some((lat, lon)), (0.0, 1.0, 0.0, 1.0));
+        for (name, lat, lon) in [
+            ("Seattle", 47.6, -122.3), ("Chicago", 41.9, -87.6), ("Cleveland", 41.5, -81.7),
+            ("Rochester", 43.16, -77.6), ("Boston", 42.36, -71.06), ("Miami", 25.8, -80.2),
+            ("Key West", 24.56, -81.78), ("Brownsville", 25.9, -97.5), ("El Paso", 31.76, -106.45),
+            ("San Diego", 32.72, -117.16), ("Duluth", 46.79, -92.1), ("Bangor", 44.8, -68.77),
+            ("Anchorage", 61.2, -149.9), ("Honolulu", 21.3, -157.86), ("San Juan", 18.47, -66.1),
+            ("Guam", 13.45, 144.79), ("Pago Pago", -14.28, -170.7), ("Denver", 39.74, -104.99),
+        ] {
+            assert_eq!(at(lat, lon), UnitSystem::Us, "{name}");
+        }
+        for (name, lat, lon) in [
+            ("Vancouver", 49.28, -123.12), ("Toronto", 43.65, -79.38), ("Montreal", 45.5, -73.57),
+            ("Winnipeg", 49.9, -97.1), ("Tijuana", 32.45, -117.0), ("Monterrey", 25.67, -100.3),
+            ("Havana", 23.1, -82.4), ("Nassau", 25.05, -77.35), ("Singapore", 1.35, 103.82),
+            ("Suva", -18.14, 178.44), ("Longyearbyen", 78.22, 15.65), ("Cape Town", -33.92, 18.42),
+            ("Lhasa", 29.65, 91.13), ("Kota Kinabalu", 5.98, 116.07), ("Apia", -13.83, -171.76),
+        ] {
+            assert_eq!(at(lat, lon), UnitSystem::Metric, "{name}");
+        }
+        // The map's own centre when no place is named; a whole globe stays US.
+        assert_eq!(UnitSystem::resolve(None, None, (102.0, 105.0, -1.0, 2.0)), UnitSystem::Metric);
+        assert_eq!(UnitSystem::resolve(None, None, (-123.0, -121.0, 37.0, 39.0)), UnitSystem::Us);
+        assert_eq!(UnitSystem::resolve(None, None, (-180.0, 180.0, -90.0, 90.0)), UnitSystem::Us);
+        // A box written across 180 (Fiji).
+        assert_eq!(UnitSystem::resolve(None, None, (176.0, -178.0, -20.0, -15.0)), UnitSystem::Metric);
+        assert_eq!(UnitSystem::resolve(Some("us"), Some((1.35, 103.82)), (0.0, 1.0, 0.0, 1.0)), UnitSystem::Us);
+        assert_eq!(UnitSystem::resolve(Some("metric"), None, (-123.0, -121.0, 37.0, 39.0)), UnitSystem::Metric);
+    }
+
+    /// render-anywhere item 52 (Fiji, Sabah and Riau, 22 Nov 2026): a tropical 2 m temperature map was one maroon
+    /// field. From 20 to 36 C the metric ladder now passes through at least five hues (30-degree hue sectors), where
+    /// the Fahrenheit ladder's 68 to 97 F spends two; it stays fixed, and joins the Fahrenheit ladder at 10 C.
+    #[test]
+    fn a_warm_metric_temperature_map_spreads_over_distinct_hues() {
+        fn hue_sector(color: &Color) -> Option<i32> {
+            let (r, g, b) = (color.r as f64 / 255.0, color.g as f64 / 255.0, color.b as f64 / 255.0);
+            let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+            if max - min < 0.12 {
+                return None; // greyish: no hue
+            }
+            let h = if max == r {
+                60.0 * (((g - b) / (max - min)).rem_euclid(6.0))
+            } else if max == g {
+                60.0 * ((b - r) / (max - min) + 2.0)
+            } else {
+                60.0 * ((r - g) / (max - min) + 4.0)
+            };
+            Some((h / 30.0).floor() as i32)
+        }
+        let sectors = |scale: &DiscreteColorScale, lo: f64, hi: f64, step: f64| {
+            let mut seen = std::collections::BTreeSet::new();
+            let mut v = lo;
+            while v <= hi {
+                if let Some(s) = hue_sector(&scale.colors[band_of(scale, v).unwrap()]) {
+                    seen.insert(s);
+                }
+                v += step;
+            }
+            seen.len()
+        };
+        let c = scale_for("2m_temperature_10m_winds", UnitSystem::Metric);
+        let f = scale_for("2m_temperature_10m_winds", UnitSystem::Us);
+        let metric = sectors(&c, 20.25, 36.0, 0.5);
+        let us = sectors(&f, 68.5, 96.5, 1.0);
+        assert!(metric >= 5, "metric 20-36 C: {metric} hue sectors");
+        assert!(us <= 3, "the US ladder is unchanged: {us} hue sectors");
+        // Neighbouring whole degrees from 20 to 36 C never share a colour.
+        for whole in 20..36 {
+            let a = c.colors[band_of(&c, whole as f64 + 0.25).unwrap()];
+            let b = c.colors[band_of(&c, whole as f64 + 1.25).unwrap()];
+            assert_ne!(a, b, "{whole} C");
+        }
+        // It meets the Fahrenheit ladder's 50 F anchor at 10 C.
+        let joined = c.colors[band_of(&c, 10.25).unwrap()];
+        assert!((joined.r as i32 - 0xf8).abs() <= 2 && (joined.g as i32 - 0xee).abs() <= 6, "{joined:?}");
+    }
+
+    /// Metric ladders wear the US ladder's colour for the same physical value,
+    /// so two maps of one field compare whichever units they are in.
+    #[test]
+    fn metric_temperature_and_dewpoint_match_the_fahrenheit_colours() {
+        let f = scale_for("2m_temperature_10m_winds", UnitSystem::Us);
+        let c = scale_for("2m_temperature_10m_winds", UnitSystem::Metric);
+        assert_eq!(c.colors.len(), c.levels.len() - 1);
+        // Band midpoints, so the Fahrenheit value is the one the band was coloured by.
+        // Below 10 C; from 10 C up the metric ladder has its own warm half (item 52, its own test).
+        for celsius in [-39.75, -12.25, 0.25, 4.75, 9.25] {
+            let fahrenheit = celsius * 9.0 / 5.0 + 32.0;
+            assert_eq!(
+                c.colors[band_of(&c, celsius).unwrap()],
+                f.colors[band_of(&f, fahrenheit).unwrap()],
+                "{celsius} C"
+            );
+        }
+        let fd = scale_for("2m_dewpoint_10m_winds", UnitSystem::Us);
+        let cd = scale_for("2m_dewpoint_10m_winds", UnitSystem::Metric);
+        for celsius in [-34.75, -19.75, -4.75, 10.25, 24.25] {
+            let fahrenheit = celsius * 9.0 / 5.0 + 32.0;
+            assert_eq!(
+                cd.colors[band_of(&cd, celsius).unwrap()],
+                fd.colors[band_of(&fd, fahrenheit).unwrap()],
+                "{celsius} C"
+            );
+        }
+        // Precipitation and snow in metric keep the inch ladders' colours.
+        for (slug, last) in [("total_qpf", 750.0), ("1h_qpf", 75.0), ("snow_10to1_window", 150.0), ("snow_depth_total", 450.0),
+                             ("freezing_rain_accumulation", 50.0)] {
+            let (us, metric) = (scale_for(slug, UnitSystem::Us), scale_for(slug, UnitSystem::Metric));
+            assert_eq!(metric.colors, us.colors, "{slug}: one amount, one colour");
+            assert_eq!(metric.levels.len(), us.levels.len(), "{slug}");
+            assert_eq!(metric.levels.last(), Some(&last), "{slug}");
+            assert!(metric.levels.windows(2).all(|pair| pair[1] > pair[0]), "{slug}: {:?}", metric.levels);
+        }
+        // Outdoor heat stress keeps its colours; a spread in K, wind and reflectivity are one map in both systems.
+        let (us, metric) = (scale_for("wbgt_2m", UnitSystem::Us), scale_for("wbgt_2m", UnitSystem::Metric));
+        assert_eq!((metric.levels[0], &metric.colors), (10.0, &us.colors));
+        for slug in ["href_sprd_2m_temperature", "10m_wind_gusts", "composite_reflectivity", "850mb_temperature_height_winds"] {
+            assert_eq!(scale_for(slug, UnitSystem::Us), scale_for(slug, UnitSystem::Metric), "{slug}");
+        }
     }
 }

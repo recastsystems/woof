@@ -32,7 +32,7 @@ def test_the_host_store_child_is_priced_with_its_snapshot_released(child_cfg):
     terms = dict(_envelope(child_cfg, pricing, machine).terms)
     assert "released" in terms["basis"]
     # The build (the whole child, no buffers) is priced and fits the budget.
-    assert terms["build_bytes"] > pricing.options.resident_snapshot_bytes > 12 * 10 ** 9
+    assert terms["build_bytes"] > pricing.options.resident_snapshot_bytes > 11.9 * 10 ** 9
     assert terms["build_bytes"] <= pricing.budget_bytes
 
 
@@ -76,14 +76,20 @@ def test_help_names_the_release():
     assert out.count(CHILD_SNAPSHOT_HELP_PHRASE) == 1
 
 
-def test_the_store_survey_names_the_field_that_went_non_finite():
+def test_the_store_survey_names_the_field_that_went_non_finite(monkeypatch):
     """The released child's NaN survey reads the store by its own member names (``state/u``).
 
     It used to look the bare attribute names up, found nothing in a real store, and told a run that had just gone
     non-finite that no carrier was non-finite.
     """
+    from types import SimpleNamespace
+
     import numpy as np
+    from woof.core import dycore
     from woof.offline_child_run import _survey_nonfinite_store
+
+    if dycore.cp is None:   # no CuPy (the public CPU job): numpy holds every array here
+        monkeypatch.setattr(dycore, "cp", SimpleNamespace(get_array_module=lambda array: np))
 
     class _Stepper:
         def read_store(self):

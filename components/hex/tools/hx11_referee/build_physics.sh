@@ -58,6 +58,11 @@ diag_build() {
 }
 part diagnostics diag_build
 
+# 3b. The driver's own arithmetic: selector control, tendency coupling, alarm clock, radiation accumulation, transport
+#     preparation, edge projection and number carriers, each a slice of the pinned source behind a C binding.
+numeric_build() { rm -rf "$OUT/numeric" && MPAS_REF=$MPAS_REF JOBS=$JOBS "$PY" "$HERE/physics/numeric_v842.py" "$OUT/numeric"; }
+part numeric numeric_build
+
 # 4. The surface update modules (P25): pristine surface routines with pointer-pool stubs.
 surf_build() {
   cd "$HEX_TREE/tests" && MPAS_REF=$MPAS_REF PYTHONPATH=$HEX_TREE/src:$HEX_TREE/tests "$PY" surface_native_v842.py \
@@ -119,6 +124,8 @@ tap_build() {
 }
 case " ${HX11_PARTS:-} " in *" tap "*) part tap tap_build ;; esac
 
+[ -z "${HX11_X1_2562_INIT:-}" ] || { mkdir -p "$OUT/start" && cp -f "$HX11_X1_2562_INIT" "$OUT/start/x1.2562.init.nc"; }
+
 # env.sh: every path relative to the env.sh's own folder, so the folder can be copied whole to another host.
 rel() { [ -e "$OUT/$1" ] && echo "export $2=\"\$H/$1\""; }
 LIB=$(cd "$OUT" && { find resources/native/library -name libmpasphys_native.so 2>/dev/null; find resources -name libmpasphys_native.so 2>/dev/null; } | head -n 1)  # the relocated copy first
@@ -129,7 +136,8 @@ LIB=$(cd "$OUT" && { find resources/native/library -name libmpasphys_native.so 2
                      echo "export MPAS_CONVECTIVE_NATIVE_LIBRARY=\"\$H/$LIB\""; }
   rel convective MPAS_CONVECTIVE_REFERENCE
   rel diagnostics MPAS_DIAGNOSTICS_REFERENCE
-  rel diagnostics MPAS_PHYSICS_REFERENCE_DIR
+  rel numeric MPAS_PHYSICS_REFERENCE_DIR
+  rel start/x1.2562.init.nc WOOF_HEX_CKPT_INIT
   rel diagnostics/columns MPAS_PHYSICS_REAL_COLUMNS
   rel surface P25_NATIVE_DIR
   echo 'export P25_RECEIPTS="${TMPDIR:-/tmp}/hx11-p25-receipts"'
@@ -140,8 +148,9 @@ LIB=$(cd "$OUT" && { find resources/native/library -name libmpasphys_native.so 2
   echo 'export MPAS_NTIEDTKE_RECEIPT="${TMPDIR:-/tmp}/hx11-ntiedtke-receipt.json"'
   rel mpas-source MPAS_REF
   if [ -x "$OUT/tap/probe_cloudiness_capture" ]; then   # the tap variant (part 9) names the library the seam tests load
-    rel tap/libmpasphys_native.so MPAS_NATIVE_LIBRARY
+    rel tap/libmpasphys_native.so MPAS_NATIVE_TAP_LIBRARY
     rel mesh/x1.2562.grid.nc MPAS_NATIVE_MESH
+    rel mesh/x1.2562.grid.nc WOOF_HEX_CKPT_GRID
     rel mesh/x1.2562.graph.info MPAS_NATIVE_GRAPH
   fi
 } > "$OUT/env.sh"
@@ -151,3 +160,5 @@ mkdir -p "$OUT/mpas-source" && (cd "$MPAS_REF" && tar --exclude=.git --exclude=s
 
 "$PY" "$HERE/physics_receipt.py" "$OUT" "$MPAS_REF" "$HEX_TREE" > "$OUT/receipt.json"
 cat "$OUT/parts.tsv"
+# A part that did not build is this script's failure: the caller logs the family by name and keeps no READY mark.
+! grep -P "\tfailed\t" "$OUT/parts.tsv"

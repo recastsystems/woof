@@ -7,9 +7,13 @@ this prevents: a prefetched array that differs from the per-variable read
 (policy, masking, dtype, order of records), and prefetch silently falling
 back to one process per variable.
 """
+import gc
+import weakref
+
 import numpy as np
 
 from woof import netcdf_bridge
+from woof.bridges import BRIDGE_ABI_MARKERS
 from woof.obs.radar_grid import read_radar_grid
 
 from test_obs_radar_grid_v2 import _grid, _merged, _params, _write
@@ -126,3 +130,36 @@ def test_decode_beside_serves_default_reads_once_and_never_a_moved_file(tmp_path
         assert runs.count("dump") == 1
     finally:
         netcdf_bridge.forget_beside()
+
+
+def test_a_closed_file_gives_its_decoded_arrays_back(tmp_path):
+    grid, params = _grid(), _params()
+    path = tmp_path / "radar.nc"
+    _write(path, _merged(grid, params, dense=False), grid, params)
+    collecting = gc.isenabled()
+    gc.disable()        # the memory comes back when the file is closed, not when the cycle collector happens to run
+    try:
+        with netcdf_bridge.open_dataset(path) as dataset:
+            dataset.set_auto_mask(False)
+            names = [n for n, v in dataset.variables.items() if not v.is_character]
+            dataset.prefetch(names)
+            held = [weakref.ref(dataset.variables[n]._values) for n in names]
+            kept = np.array(dataset.variables[names[0]][:])
+            assert all(one() is not None for one in held)
+        assert sum(one() is not None for one in held) == 0
+    finally:
+        if collecting:
+            gc.enable()
+    np.testing.assert_array_equal(dataset.variables[names[0]][:], kept)
+
+
+def test_a_slow_answer_does_not_make_a_good_reader_unusable(tmp_path):
+    """THE BREAKAGE THIS PREVENTS (24 Dec 2026): on a computer busy with other work the reader took longer than the 5 s
+    it had to name what it can do, and every file of that process was refused."""
+    good = netcdf_bridge.find_netcdf_bin()
+    slow = tmp_path / "rw_netcdf"
+    # The contract's marker is looked for in the file itself, so the slow one carries it as text.
+    marker = BRIDGE_ABI_MARKERS[netcdf_bridge.NETCDF_NAME].decode("ascii")
+    slow.write_text(f'#!/bin/sh\n# {marker}\nsleep 6\nexec "{good}" "$@"\n', encoding="utf-8")
+    slow.chmod(0o755)
+    assert netcdf_bridge.reader_abi_problem(slow) is None

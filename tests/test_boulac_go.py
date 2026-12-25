@@ -38,7 +38,9 @@ def test_go_wrfinput_calls_the_existing_forecast_owner(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("flag,value", [("--prepared-root", "bundle"),
                                         ("--source", "gfs"),
-                                        ("--tiles", "auto"),
+                                        # --tiles on and auto are taken on a WRF folder since 3.0.20 (f1e71252f4);
+                                        # off names what the route does unasked and is still refused.
+                                        ("--tiles", "off"),
                                         ("--nudging", "grid")])
 def test_wrfinput_never_silently_ignores_prepared_options(flag, value):
     with pytest.raises(GoRefusal, match=flag):

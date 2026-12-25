@@ -18,6 +18,8 @@ def main():
                              "finished image here so an interrupted build resumes")
     parser.add_argument("--reserve-gib", type=float, default=8.0,
                         help="With --job-dir: memory left free for the rest of the machine (default 8)")
+    parser.add_argument("--older-card", metavar="SM",
+                        help="Build the file for one older card family (sm_75, sm_80 or sm_86) instead of the main pack")
     parser.add_argument("--physics-family", action="append",
                         help="Build only these direct physics families, under both numerics modes")
     parser.add_argument("--workers", type=int, help="Maximum concurrent compiler processes")
@@ -58,7 +60,8 @@ def main():
         if unknown:
             parser.error("unknown physics families: " + ", ".join(sorted(unknown)))
         entries = [row for row in available if row["physics_family"] in families]
-    print(json.dumps(build(args.output, entries=entries, base_pack=args.base_pack,
+    cards = {} if args.older_card is None else {"architectures": (args.older_card,)}
+    print(json.dumps(build(args.output, entries=entries, base_pack=args.base_pack, **cards,
                            workers=args.workers, prune=args.prune, job_dir=args.job_dir,
                            reserve_bytes=int(args.reserve_gib * 2**30)), sort_keys=True))
 

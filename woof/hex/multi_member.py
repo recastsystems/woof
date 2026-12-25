@@ -295,9 +295,34 @@ def capture_exclusion(lock):
         runtime.deviceSynchronize = synchronize
 
 
+#: Static arrays the ArWen route's physics preparation writes and puts back every call: on a limited-area mesh the pad
+#: column (native's extra element, all zeros) is lent a real column's values while the columns are prepared
+#: (cuda_physics_prep_v841.prepare_mpas_to_phys_cuda_v841).
+LENT_PAD_COLUMN = {"DeviceVerticalGrid": ("zz", "zgrid"), "DeviceReferenceState": ("pressure_base",)}
+
+
+def own_pad_column(name, container):
+    """Give one member its own copy of the arrays whose pad column the physics preparation lends (LENT_PAD_COLUMN).
+
+    THE BREAKAGE THIS PREVENTS (7 Dec 2026, 30,120 cells, a 32 GB card, 14 members of REFS): resident members shared
+    these three arrays, and one member put the zeros back while another was preparing its columns from them. That
+    member's pad column was then a 0 Pa, 0 m atmosphere and the preparation refused it: about half of the groups of two
+    or three ArWen-route members stopped in their first steps. A mesh with no pad column keeps one copy for all."""
+    names = LENT_PAD_COLUMN.get(name, ())
+    arrays = {field: getattr(container, field, None) for field in names}
+    if not names or any(getattr(array, "ndim", 0) < 1 for array in arrays.values()):
+        return container
+    if bool(arrays[names[-1]][..., -1].any()):
+        return container            # a real column stands last: a whole globe, which lends nothing
+    for field, array in arrays.items():
+        setattr(container, field, array.copy())
+    return container
+
+
 @contextmanager
 def shared_device_tables(*, containers=None):
-    """Reuse the static arrays already marked immutable by regional residency."""
+    """Reuse the static arrays already marked immutable by regional residency (:func:`own_pad_column` names the three
+    that are not)."""
     if containers is None:
         from .cuda_backend import containers
     import numpy as np
@@ -342,7 +367,7 @@ def shared_device_tables(*, containers=None):
                 else:
                     counters[name]["reused"] += 1
                 # Members own the small container, sharing only static arrays.
-                return copy.copy(objects[key])
+                return own_pad_column(name, copy.copy(objects[key]))
         return classmethod(load)
 
     try:
@@ -499,6 +524,8 @@ def roster_members(arguments, door):
     Shared by the WOOF-ArWen roster (``roster_requests``) and the MPAS suite roster (``run_suite_members``), so both
     routes read the same records the same way.
     """
+    from .checkpoint_io import hours_list
+
     records = json.loads(Path(arguments.members).read_text(encoding="utf-8"))
     # 0.7.3: no upper bound (it was 4, with no breakage named); the co-tenancy memory price decides how many fit.
     if not isinstance(records, list) or len(records) < 1:
@@ -526,6 +553,8 @@ def roster_members(arguments, door):
         for name, value in record.items():
             if name != "run_id":
                 setattr(member, name, Path(value) if name == "restart_from" else value)
+        # A member's own hours are given as a list (global_ensemble, s2s); every:N is the shared command's.
+        member.checkpoint_hours = hours_list(getattr(member, "checkpoint_hours", None), getattr(member, "hours", None))
         if 'stochastic' in record:
             # A member overrides selected controls, retaining the shared seed,
             # spectrum and other settings it did not name, even in a solo group.
@@ -873,10 +902,15 @@ def run_suite_members(arguments, door, root, scratch):
         if gate is not None:
             gate.acquire()
         processes = []
+        # A lone member keeps the shared-card layout when the ensemble door says its card is shared (a member that
+        # started alone on a member queue, global_ensemble.run_forecasts); otherwise it takes the compact one.
+        # THE COST THIS REMOVES (8 GEFS members at 60 km, 21 Dec 2026): the first member, alone, compiled the compact
+        # layout's kernels, which no first-run pack held, for 498 s while the next group waited 483 s for the card.
+        shared = len(members) > 1 or os.environ.get("WOOF_HEX_MEMBER_MEMORY", "").strip().lower() == "shared-card"
         for run_id, member in members:
             log = root / f"{run_id}.log"
             process = context.Process(target=_suite_member_process, args=(member, str(log),
-                                              "shared-card" if len(members) > 1 else "compact"),
+                                              "shared-card" if shared else "compact"),
                                       name=f"hex-suite-member-{run_id}")
             process.start()
             processes.append((run_id, member, log, process))

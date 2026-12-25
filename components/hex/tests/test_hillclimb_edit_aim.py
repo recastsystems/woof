@@ -42,7 +42,7 @@ def _run(tmp_path: Path, monkeypatch, *, code: int, writes: tuple[str, ...], che
     read = []
     monkeypatch.setattr(edit_aim, "propose", lambda aim, gradient, init, leave_out=(): read.append(Path(gradient)) or {
         "proposed_edit": {"kind": "thermal"}, "columns_left_out": len(leave_out)})
-    run = SimpleNamespace(out=tmp_path, spec={"base": {"mesh": "global-120km", "suite": "gfs_v17"}, "aim": AIM,
+    run = SimpleNamespace(out=tmp_path, spec={"base": {"mesh": "global-120km", "suite": "gfs_v17", "history_every_hours": 6.0}, "aim": AIM,
                                               "members": [{"name": "mine", "edits": []}]},
                           base={"init": tmp_path / "init.nc", "forecast_argv": ["forecast", "--mesh", "x1.40962"]},
                           prefix=[], one_lease=None, receipt={}, save=lambda: None, found=found)
@@ -103,6 +103,8 @@ def test_a_set_run_again_gives_the_job_an_empty_folder(tmp_path, monkeypatch):
     run, read = _run(tmp_path, monkeypatch, code=0, writes=("sensitivity.nc",), check=PASSED)
     edit_aim.run_aim(run, AIM)
     assert run.found == [[]] and read and kept.is_file()
+    said = json.loads((tmp_path / "aim/aim.json").read_text())
+    assert said["predicted_for_hour"] > 0 and said["history_frame_then"] is False and "every 6 h" in said["prediction_words"]
 
 
 def test_the_set_goes_on_without_the_aimed_member(tmp_path, monkeypatch):
@@ -383,3 +385,13 @@ def test_the_rule_is_asked_for_the_aims_own_quantity(rule, monkeypatch):
     edit_aim.aim_window(spec)
     edit_aim.aim_window(_asked(1))
     assert asked == ["theta_m", "ps"]
+
+
+def test_an_aim_says_for_which_hour_it_predicts_and_whether_a_frame_stands_there():
+    """THE BREAKAGE THIS PREVENTS (20 Dec 2026): with the defaults the prediction is for 48 min and the first frame comes at 6 h, and
+    nothing said that the two cannot be read side by side."""
+    none = edit_aim.prediction_hour({"hours": 4 * 720 / 3600.0}, 6.0)
+    assert none["predicted_for_hour"] == 0.8 and none["history_frame_then"] is False
+    assert "0.8 h" in none["prediction_words"] and "every 6 h" in none["prediction_words"]
+    assert edit_aim.prediction_hour({"hours": 5 * 720 / 3600.0}, 1.0) == {"predicted_for_hour": 1.0, "history_frame_then": True}
+    assert edit_aim.prediction_hour({"hours": 15 * 720 / 3600.0}, 1.0)["history_frame_then"] is True

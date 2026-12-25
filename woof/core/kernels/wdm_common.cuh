@@ -292,11 +292,24 @@ __device__ __forceinline__ float wdm_plm_remap(
         for (int kk = kb; kk < nz; ++kk) {
             if (zi[k] <= za[kk + 1]) { kb = kk; break; }
         }
+#ifdef FALL_FINDS_LID
+        // repair, not WRF's (its find_kt stops at za(km)): the top of a layer is looked for up to the lid, as WSM3, WSM5 and
+        // WSM7 do here.  Without it the two layers under the lid are left empty in every step in which anything falls in
+        // the column, and what they held is in no other layer and not on the ground.
+        {
+            int ktf = nz + 1;
+            for (int kk = kt; kk <= nz; ++kk) {
+                if (zi[k + 1] <= za[kk]) { ktf = kk; break; }
+            }
+            kt = (kb > ktf - 1) ? kb : ktf - 1;
+        }
+#else
         for (int kk = kt; kk < nz; ++kk) {
             if (zi[k + 1] <= za[kk]) { kt = kk; break; }
         }
         // Native WRF decrements the search result unconditionally.
         --kt;
+#endif
         if (kt == kb) {
             // tl2 = tl*tl and th2 = th*th are their own roundings.
             float tl = (zi[k] - za[kb]) / dza[kb];
@@ -331,7 +344,14 @@ __device__ __forceinline__ float wdm_plm_remap(
         if (za[k] < 0.0f && za[k + 1] < 0.0f) {
             precip = precip + qa[k] * dza[k];
         } else if (za[k] < 0.0f && za[k + 1] >= 0.0f) {
+#ifdef FALL_GROUND_PROFILE
+            // repair, not WRF's (finding WB5, as WSM3, WSM5, WSM6, WSM7 and WDM6 have it): the part of the lowest cell that has
+            // passed the ground is taken from the same sloped profile as the part the remap above leaves aloft
+            const float th = (0.0f - za[k]) / dza[k];
+            precip += dza[k] * (qmi[k] * th + 0.5f * (qpi[k] - qmi[k]) * th * th);
+#else
             precip = precip + qa[k] * (0.0f - za[k]);
+#endif
             break;
         } else {
             break;

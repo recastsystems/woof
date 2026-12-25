@@ -5,11 +5,11 @@ use crate::direct::{
 };
 use rustwx_core::{CanonicalBundleDescriptor, Field2D, ModelId, ProductKey, SourceId};
 use rustwx_render::{
-    Color, ColorScale, DerivedProductStyle, DiscreteColorScale, ExtendMode, LevelDensity,
+    Color, ColorScale, DerivedProductStyle, ExtendMode, LevelDensity,
     MapRenderRequest, PngWriteOptions, ProjectedContourLineStyle, ProjectedDomain, ProjectedExtent,
     ProjectedMap, RasterSampleMode, RenderImageTiming, WeatherPalette, WeatherProduct,
     WindBarbLayer, build_projected_contour_geometry_profile, densify_discrete_scale,
-    map_frame_aspect_ratio, save_png_profile_with_options, weather::temperature_palette_cropped_f,
+    map_frame_aspect_ratio, save_png_profile_with_options,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -80,6 +80,7 @@ pub(crate) use recipes::{DerivedRecipe, derived_compute_recipes_need_pressure};
 pub use store::{
     StoreComputeInputs, StoreDerivedGrid, StoreDerivedGridF32, StoreHeavyGrids, StoreHeavyGridsF32,
     StoreHeavySkip, StoreHeavyTiming, compute_store_derived_grids, compute_store_derived_grids_f32,
+    compute_store_derived_grids_for,
     compute_store_heavy_grids, compute_store_heavy_grids_f32, prepare_store_compute_inputs,
     store_derived_recipe_slugs, store_heavy_recipe_slugs,
 };
@@ -1698,6 +1699,8 @@ fn build_render_artifact_with_contour_mode(
     contour_mode: NativeContourRenderMode,
     native_fill_level_multiplier: usize,
 ) -> Result<HrrrDerivedLiveArtifact, Box<dyn std::error::Error>> {
+    // Units by place, as the direct maps of the view are drawn (plot_design::UnitSystem::for_bounds).
+    let _units = crate::plot_design::enter_unit_system(crate::plot_design::UnitSystem::for_bounds(domain_bounds));
     let (field, mut request) = match recipe {
         DerivedRecipe::Sbcape => weather_request(
             recipe,
@@ -1793,13 +1796,10 @@ fn build_render_artifact_with_contour_mode(
             ExtendMode::Max,
             Some(8.0),
         )?,
-        DerivedRecipe::Wetbulb2m => scale_request(
+        DerivedRecipe::Wetbulb2m => surface_temperature_request(
             recipe,
             grid,
-            "degC",
-            required_values(&computed.wetbulb_2m_c, recipe, "wetbulb_2m_c")?.clone(),
-            surface_temperature_scale_c(0.5),
-            Some(5.0),
+            required_values(&computed.wetbulb_2m_c, recipe, "wetbulb_2m_c")?,
         )?,
         DerivedRecipe::FireWeatherComposite => custom_scale_request(
             recipe,
@@ -1816,37 +1816,20 @@ fn build_render_artifact_with_contour_mode(
             ExtendMode::Neither,
             Some(20.0),
         )?,
-        DerivedRecipe::ApparentTemperature2m => derived_style_request(
+        DerivedRecipe::ApparentTemperature2m => surface_temperature_request(
             recipe,
             grid,
-            "degC",
-            required_values(
-                &computed.apparent_temperature_2m_c,
-                recipe,
-                "apparent_temperature_2m_c",
-            )?
-            .clone(),
-            DerivedProductStyle::ApparentTemperature,
+            required_values(&computed.apparent_temperature_2m_c, recipe, "apparent_temperature_2m_c")?,
         )?,
-        DerivedRecipe::HeatIndex2m => palette_request(
+        DerivedRecipe::HeatIndex2m => surface_temperature_request(
             recipe,
             grid,
-            "degC",
-            required_values(&computed.heat_index_2m_c, recipe, "heat_index_2m_c")?.clone(),
-            WeatherPalette::Temperature,
-            range_step(-30.0, 51.0, 5.0),
-            ExtendMode::Both,
-            Some(5.0),
+            required_values(&computed.heat_index_2m_c, recipe, "heat_index_2m_c")?,
         )?,
-        DerivedRecipe::WindChill2m => palette_request(
+        DerivedRecipe::WindChill2m => surface_temperature_request(
             recipe,
             grid,
-            "degC",
-            required_values(&computed.wind_chill_2m_c, recipe, "wind_chill_2m_c")?.clone(),
-            WeatherPalette::Temperature,
-            range_step(-40.0, 31.0, 5.0),
-            ExtendMode::Both,
-            Some(5.0),
+            required_values(&computed.wind_chill_2m_c, recipe, "wind_chill_2m_c")?,
         )?,
         DerivedRecipe::LiftedIndex => palette_request(
             recipe,
@@ -2066,6 +2049,8 @@ fn build_render_artifact_with_contour_mode_profiled(
     native_fill_level_multiplier: usize,
 ) -> Result<(HrrrDerivedLiveArtifact, DerivedLiveArtifactBuildTiming), Box<dyn std::error::Error>> {
     let total_start = Instant::now();
+    // Units by place, as the direct maps of the view are drawn (plot_design::UnitSystem::for_bounds).
+    let _units = crate::plot_design::enter_unit_system(crate::plot_design::UnitSystem::for_bounds(domain_bounds));
     let request_base_build_start = Instant::now();
     let (field, mut request) = match recipe {
         DerivedRecipe::Sbcape => weather_request(
@@ -2162,13 +2147,10 @@ fn build_render_artifact_with_contour_mode_profiled(
             ExtendMode::Max,
             Some(8.0),
         )?,
-        DerivedRecipe::Wetbulb2m => scale_request(
+        DerivedRecipe::Wetbulb2m => surface_temperature_request(
             recipe,
             grid,
-            "degC",
-            required_values(&computed.wetbulb_2m_c, recipe, "wetbulb_2m_c")?.clone(),
-            surface_temperature_scale_c(0.5),
-            Some(5.0),
+            required_values(&computed.wetbulb_2m_c, recipe, "wetbulb_2m_c")?,
         )?,
         DerivedRecipe::FireWeatherComposite => custom_scale_request(
             recipe,
@@ -2185,37 +2167,20 @@ fn build_render_artifact_with_contour_mode_profiled(
             ExtendMode::Neither,
             Some(20.0),
         )?,
-        DerivedRecipe::ApparentTemperature2m => derived_style_request(
+        DerivedRecipe::ApparentTemperature2m => surface_temperature_request(
             recipe,
             grid,
-            "degC",
-            required_values(
-                &computed.apparent_temperature_2m_c,
-                recipe,
-                "apparent_temperature_2m_c",
-            )?
-            .clone(),
-            DerivedProductStyle::ApparentTemperature,
+            required_values(&computed.apparent_temperature_2m_c, recipe, "apparent_temperature_2m_c")?,
         )?,
-        DerivedRecipe::HeatIndex2m => palette_request(
+        DerivedRecipe::HeatIndex2m => surface_temperature_request(
             recipe,
             grid,
-            "degC",
-            required_values(&computed.heat_index_2m_c, recipe, "heat_index_2m_c")?.clone(),
-            WeatherPalette::Temperature,
-            range_step(-30.0, 51.0, 5.0),
-            ExtendMode::Both,
-            Some(5.0),
+            required_values(&computed.heat_index_2m_c, recipe, "heat_index_2m_c")?,
         )?,
-        DerivedRecipe::WindChill2m => palette_request(
+        DerivedRecipe::WindChill2m => surface_temperature_request(
             recipe,
             grid,
-            "degC",
-            required_values(&computed.wind_chill_2m_c, recipe, "wind_chill_2m_c")?.clone(),
-            WeatherPalette::Temperature,
-            range_step(-40.0, 31.0, 5.0),
-            ExtendMode::Both,
-            Some(5.0),
+            required_values(&computed.wind_chill_2m_c, recipe, "wind_chill_2m_c")?,
         )?,
         DerivedRecipe::LiftedIndex => palette_request(
             recipe,
@@ -2783,6 +2748,7 @@ fn render_derived_heavy_recipe(
             projection,
         )?;
     }
+    apply_derived_overlays(&mut render_request, request, grid, projection)?;
     // The user's own scale for this product, if one was set (plot_design::apply_user_scale).
     crate::plot_design::apply_user_scale(recipe.slug(), &mut render_request);
     let save_timing =
@@ -3238,18 +3204,40 @@ fn derived_style_request(
     Ok((field, request))
 }
 
-fn surface_temperature_scale_c(level_step_c: f64) -> ColorScale {
-    let lo = -50.0;
-    let hi = 50.5;
-    ColorScale::Discrete(DiscreteColorScale {
-        levels: range_step(lo, hi, level_step_c),
-        colors: temperature_palette_cropped_f(
-            Some((-40.0, 120.0)),
-            (((hi - lo) / level_step_c).round() as usize).max(2),
-        ),
-        extend: ExtendMode::Both,
-        mask_below: None,
-    })
+/// Wet bulb, apparent temperature, heat index and wind chill, from their stored degrees C: the 2 m temperature map's
+/// own unit and ladder (degrees F in the United States, degrees C elsewhere), so the maps a forecaster lays side by side speak one unit and one set of colours.
+///
+/// WHAT BREAKAGE THIS PREVENTS (20 Dec 2026): 2 m temperature was drawn in F and these in C, each on another ladder,
+/// and nothing switched either.
+fn surface_temperature_request(
+    recipe: DerivedRecipe,
+    grid: &rustwx_core::LatLonGrid,
+    values_c: &[f64],
+) -> Result<(Field2D, MapRenderRequest), Box<dyn std::error::Error>> {
+    let metric = crate::plot_design::active_unit_system() == crate::plot_design::UnitSystem::Metric;
+    let values: Vec<f64> = if metric { values_c.to_vec() } else { values_c.iter().map(|c| c * 1.8 + 32.0).collect() };
+    let field: Vec<f32> = values.iter().map(|v| *v as f32).collect();
+    let scale = crate::plot_design::fit_ladder_to_field(surface_temperature_scale()?.resolved_discrete(), &field);
+    let (units, step) = if metric { ("degC", 5.0) } else { ("degF", 10.0) };
+    let (field, mut request) = scale_request(recipe, grid, units, values, ColorScale::Discrete(scale), Some(step))?;
+    if recipe == DerivedRecipe::WindChill2m {
+        request.empty_note = DerivedProductStyle::WindChill.empty_note();
+    }
+    Ok((field, request))
+}
+
+/// Whether `slug` is a map of [`surface_temperature_request`].
+pub(crate) fn drawn_on_the_surface_temperature_ladder(slug: &str) -> bool {
+    [DerivedRecipe::Wetbulb2m, DerivedRecipe::ApparentTemperature2m, DerivedRecipe::HeatIndex2m, DerivedRecipe::WindChill2m]
+        .iter()
+        .any(|recipe| recipe.slug() == slug)
+}
+
+/// The fixed ladder of the `2m_temperature` map in the units being drawn.
+fn surface_temperature_scale() -> Result<ColorScale, Box<dyn std::error::Error>> {
+    let recipe = rustwx_models::plot_recipe("2m_temperature").ok_or("no 2m_temperature recipe")?;
+    let selector = recipe.filled.selector.ok_or("2m_temperature names no field")?;
+    Ok(crate::plot_design::operational_fill_scale_for_recipe(recipe, selector))
 }
 
 fn core_field(
@@ -3353,6 +3341,28 @@ fn thread_render_error(err: impl std::fmt::Display) -> io::Error {
     io::Error::other(err.to_string())
 }
 
+/// The request's `--overlays` payload on one derived map, as every other map of the view draws it. THE BREAKAGE THIS
+/// PREVENTS (gpuwm-hex 0.7.15, 22 Dec 2026): CAPE, shear, helicity and humidity maps of a round region showed no edge of
+/// the forecast, no town and no graticule, so ground outside the forecast read as ground with no CAPE.
+fn apply_derived_overlays(
+    render_request: &mut MapRenderRequest,
+    request: &DerivedBatchRequest,
+    grid: &rustwx_core::LatLonGrid,
+    projection: Option<&rustwx_core::GridProjection>,
+) -> Result<(), String> {
+    match request.geographic_overlays.as_ref() {
+        Some(overlays) => overlays.apply(
+            render_request,
+            &grid.lat_deg,
+            &grid.lon_deg,
+            projection,
+            request.domain.bounds,
+            map_frame_aspect_ratio(request.output_width, request.output_height, true, true),
+        ),
+        None => Ok(()),
+    }
+}
+
 fn render_derived_output_recipe(
     request: &DerivedBatchRequest,
     recipe: DerivedRecipe,
@@ -3444,6 +3454,7 @@ fn render_derived_output_recipe(
         )
         .map_err(thread_render_error)?;
     }
+    apply_derived_overlays(&mut render_request, request, grid_ref, projection).map_err(thread_render_error)?;
     // The user's own scale for this product, if one was set (plot_design::apply_user_scale).
     crate::plot_design::apply_user_scale(recipe.slug(), &mut render_request);
     let save_timing =
@@ -3525,7 +3536,7 @@ pub(crate) struct DerivedLaneStyle {
     pub render_density: rustwx_render::RenderDensity,
     pub legend: rustwx_render::LegendControls,
     pub title: String,
-    pub empty_note: Option<String>,
+    pub empty_note: Option<rustwx_render::EmptyNote>,
 }
 
 /// Resolve the production render styling for one derived/heavy store slug
@@ -3546,8 +3557,8 @@ pub(crate) fn derived_store_variable_style(
     let recipe = DerivedRecipe::parse(slug).map_err(std::io::Error::other)?;
     let grid = rustwx_core::LatLonGrid {
         shape: rustwx_core::GridShape::new(2, 2)?,
-        lat_deg: vec![35.0, 35.0, 36.0, 36.0],
-        lon_deg: vec![-100.0, -99.0, -100.0, -99.0],
+        lat_deg: vec![35.0, 35.0, 36.0, 36.0].into(),
+        lon_deg: vec![-100.0, -99.0, -100.0, -99.0].into(),
     };
     let projected = ProjectedMap {
         projected_x: grid.lon_deg.iter().map(|&v| f64::from(v)).collect(),

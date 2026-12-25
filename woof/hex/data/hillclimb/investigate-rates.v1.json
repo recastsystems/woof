@@ -150,6 +150,11 @@
       "projected": "copying a 120 km init and one frame's fields"
     },
     {
+      "stage": "rain_truth",
+      "seconds": 116.0,
+      "measured": "20 Dec 2026: 24 hours of MRMS radar and gauge rain and of what the radars saw, fetched and summed on a busy 24-processor machine, no card"
+    },
+    {
       "stage": "aim_edits",
       "seconds": 10.0,
       "projected": "CPU"

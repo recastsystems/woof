@@ -24,8 +24,10 @@ def register_cli(subparsers):
     parser = subparsers.add_parser("tc-verify", add_help=False,
         help="score TC forecasts against observed best tracks and generate storm pages")
     parser.add_argument("-h", "--help", action="store_true", dest="tc_verify_help")
-    parser.add_argument("--version", action="store_true", dest="tc_verify_version")
-    parser.add_argument("tc_verify_args", nargs=argparse.REMAINDER)
+    parser.add_argument("--version", action="store_true", dest="tc_verify_version",
+                        help="print the tc-verify version")
+    parser.add_argument("tc_verify_args", nargs=argparse.REMAINDER,
+                        help="everything after tc-verify, passed to the tc-verify program unchanged")
     # Every token after the door name goes to the binary verbatim (its own
     # fetch/score/export grammar); only a leading --help/--version is read
     # here, and it is forwarded too.  Marked as the obs doors are.

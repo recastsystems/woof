@@ -11,6 +11,7 @@ MPAS's own pool fluxes:
   ``-hfx - lh``;
 - momentum: ``rho_air*ust^2`` along the lowest-level reconstructed wind, as the OML1D driver
   takes its wind;
+- the snow, graupel and hail of the grid-scale precipitation (``sr*rainncv``) take their melting heat;
 - freshwater: ``(raincv + rainncv)/dt - qfx`` (virtual salt flux).
 
 The top layer is published as ``sst`` and ``skintemp`` (what the surface layer reads next step) and
@@ -36,13 +37,14 @@ import numpy as np
 STEFAN_BOLTZMANN = 5.67051e-8
 
 CUDA_SOURCE = r"""
+#define HFUS 3.3358e5   // J to melt a kilogram of snow, as hexcore.ocean_coupled.CON_HFUS
 extern "C" __global__ void pwp_mpas_step(const int n, const double dt, const double rain_dt,
     const double omega, const double mixed_depth, const double gradient,
     const float* xland, const float* xice, const float* lake,
     const float* hfx, const float* lh, const float* qfx, const float* gsw, const float* glw,
     const float* emiss, const float* ust, const float* u, const long long us,
     const float* v, const long long vs, const float* psfc, const float* t2m,
-    const float* rain_c, const float* rain_nc, const float* lat,
+    const float* rain_c, const float* rain_nc, const float* frozen, const float* lat,
     double* columns, const double* pp, double* diagnostics,
     float* sst, float* tsk, float* t_oml, float* h_oml, float* hu_oml, float* hv_oml)
 {
@@ -55,7 +57,7 @@ extern "C" __global__ void pwp_mpas_step(const int n, const double dt, const dou
   double* d = diagnostics + 4*(long long)c;
   if (d[3] < 0.5) {
     // A column that has not started: this cell's SST over the configured thermocline prior
-    // (the WOOF-ArWen route's PWP initialization), fixed salinity, at rest.
+    // (the ArWen route's PWP initialization), fixed salinity, at rest.
     const double top = double(sst[c]);
     for (int k = 0; k < nz; k++) {
       const double z = (k + 0.5)*dz;
@@ -73,7 +75,8 @@ extern "C" __global__ void pwp_mpas_step(const int n, const double dt, const dou
   const double stress = rho_air*double(ust[c])*double(ust[c]);
   const double qsw = double(gsw[c]);
   const double e = double(emiss[c]);
-  const double qnon = e*double(glw[c]) - e*5.67051e-8*t*t*t*t - double(hfx[c]) - double(lh[c]);
+  const double qnon = e*double(glw[c]) - e*5.67051e-8*t*t*t*t - double(hfx[c]) - double(lh[c])
+    - (rain_nc && frozen ? fmax(0.0, double(rain_nc[c]))*fmin(1.0, fmax(0.0, double(frozen[c])))*HFUS/rain_dt : 0.0);
   double rain = 0.0;
   if (rain_c) rain += fmax(0.0, double(rain_c[c]));
   if (rain_nc) rain += fmax(0.0, double(rain_nc[c]));
@@ -311,6 +314,7 @@ class MpasPwpOcean:
                                                     "t_oml", "h_oml", "hu_oml", "hv_oml")}
         rain_c = vec("diag_physics", "raincv", required=False)
         rain_nc = vec("diag_physics", "rainncv", required=False)
+        frozen = vec("diag_physics", "sr", required=False)
         psfc = vec("diag", "surface_pressure")
         lat = mesh["latCell"]
         p = self.options
@@ -322,7 +326,7 @@ class MpasPwpOcean:
                 sfc["xland"], sfc["xice"], _pointer(self.lake),
                 dp["hfx"], dp["lh"], dp["qfx"], dp["gsw"], dp["glw"], dp["sfc_emiss"], dp["ust"],
                 u, np.int64(u.strides[0]//4), v, np.int64(v.strides[0]//4), psfc, dp["t2m"],
-                _pointer(rain_c), _pointer(rain_nc), lat, self.columns, self.parameters, self.diagnostics,
+                _pointer(rain_c), _pointer(rain_nc), _pointer(frozen), lat, self.columns, self.parameters, self.diagnostics,
                 sfc["sst"], sfc["skintemp"], dp["t_oml"], dp["h_oml"], dp["hu_oml"], dp["hv_oml"]))
         self.steps += 1
 
@@ -333,7 +337,7 @@ class MpasPwpOcean:
                     options=self.options, steps=self.steps, active_columns=active,
                     mixing_iteration_limit_hits=failures, initialization=self.initialization,
                     source="HYCOM PWP technical specification; DOI 10.1029/JC091iC07p08411",
-                    forcing="MPAS pool gsw, glw*sfc_emiss, hfx, lh, ust, raincv+rainncv, qfx; lowest-level wind",
+                    forcing="MPAS pool gsw, glw*sfc_emiss, hfx, lh, ust, raincv+rainncv, sr, qfx; lowest-level wind",
                     scope="open-water columns (no sea ice, no preserved lake); no horizontal ocean dynamics")
 
 

@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
 from pathlib import Path
+
+from woof.products_missing import DOES_NOT_LOAD, loader_words
 import re
 import subprocess
 import sys
@@ -62,7 +65,7 @@ def find_binary() -> Path | None:
     for candidate in candidates:
         if candidate.is_file():
             return accept_resolved(candidate.resolve())
-    # On demand since 2.9.3 (not in the platform wheel): staged from this release's bundle on first use.
+    # On demand since 2.9.3 (not in recast-woof-rda): staged from this release's bundle on first use.
     from woof.bridges import fetch_on_demand
     if fetch_on_demand("rw_soundings") and (default_bridge_dir() / filename).is_file():
         return accept_resolved((default_bridge_dir() / filename).resolve())
@@ -71,7 +74,13 @@ def find_binary() -> Path | None:
 
 def probe(path) -> tuple[bool, str]:
     """Does this build answer the ``--abi`` line ``woof soundings`` refuses by?"""
-    result = subprocess.run([str(path), "--abi"], capture_output=True, text=True, timeout=30)
+    try:
+        result = subprocess.run([str(path), "--abi"], capture_output=True, text=True, timeout=30)
+    except OSError as error:
+        return False, f"it {DOES_NOT_LOAD}: {error}"
+    needs = loader_words(result.stderr) if result.returncode else None
+    if needs:
+        return False, f"it {DOES_NOT_LOAD}: {needs}"
     if result.returncode or ABI not in result.stdout:
         return False, f"--abi does not report {ABI!r}; rebuild rw-soundings"
     return True, f"--abi reports {ABI!r}"
@@ -104,7 +113,8 @@ def _cause(stderr: str) -> str:
 
 
 class RendererUnavailable(FileNotFoundError):
-    """No sounding renderer on this install: not built, not staged, and not fetched on demand.
+    """No sounding renderer on this install: not built, not staged and not fetched on demand, or one that does not
+    load here (built against a newer system library: every hour would fail the same way).
 
     A ``FileNotFoundError``, as before, so every caller that caught that still does. The live column store tells it
     apart from a write that failed (:mod:`woof.live_columns`): with no renderer there is no store to complete."""
@@ -128,26 +138,102 @@ def binary() -> Path:
                               crate_relative=RUSTWX_CRATE_RELATIVE,
                               one_liner=rustwx_build_hint(), artifact="rw_soundings"))
     ok, evidence = probe(found)
+    if not ok and DOES_NOT_LOAD in evidence:
+        raise RendererUnavailable(f"the sounding program (rw_soundings) {evidence.removeprefix('it ')}")
     if not ok:
         raise RuntimeError(f"{found} does not support this sounding request ({evidence})")
     return found
 
 
+STATION_TABLE = Path(__file__).resolve().parent / "data" / "stations" / "world-stations.v1.json"
+
+
+def known_site(code: str) -> tuple[float, float] | None:
+    """``(lat, lon)`` of an airport's ICAO or IATA code (KOUN, OUN) or a radiosonde site's WMO number (72357), from
+    the packaged public-domain table (tools/build_station_table.py), or None."""
+    global _SITES
+    if _SITES is None:
+        table = json.loads(STATION_TABLE.read_text(encoding="utf-8"))
+        _SITES = (table["stations"], table["aliases"])
+    sites, aliases = _SITES
+    key = code.strip().upper()
+    row = sites.get(aliases.get(key, key))
+    return None if row is None else (float(row[0]), float(row[1]))
+
+
+_SITES = None
+
+
 def point(text: str, stations=None) -> dict:
-    """LAT,LON, NAME=LAT,LON, or an ID from a user-supplied station catalogue."""
+    """LAT,LON, NAME=LAT,LON, an ID from a user-supplied station catalogue, or an airport or sounding-site code."""
     label, sep, coordinates = text.partition("=")
     if not sep:
         coordinates = text
         if stations and text.upper() in stations:
-            coordinates = ",".join(map(str, stations[text.upper()]))
+            coordinates = ",".join(map(str, stations[text.upper()][:2]))
+        elif "," not in text and (site := known_site(text)) is not None:
+            coordinates = f"{site[0]},{site[1]}"
     try:
         lat, lon = map(float, coordinates.split(","))
     except ValueError:
-        raise ValueError(f"point {text!r} needs LAT,LON, NAME=LAT,LON, or an ID in --stations JSON") from None
+        raise ValueError(f"point {text!r} needs LAT,LON, NAME=LAT,LON, an airport's ICAO or IATA code, a sounding "
+                         "site's WMO number, or an ID in --stations JSON") from None
     if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
         raise ValueError(f"invalid latitude/longitude for {text!r}")
     return {"label": label if sep or coordinates != text else f"{lat:g},{lon:g}",
             "lat": lat, "lon": lon}
+
+
+@contextlib.contextmanager
+def _netcdf_locks():
+    """woof's process-wide netCDF lock, and woof hex's first when hex is loaded.
+
+    THE BREAKAGE: woof hex draws each map view's column store from its own thread and holds its own lock
+    (``woof.hex.netcdf_lock.NETCDF``, every hex since 0.4.4) around the netCDF calls it makes; this open took neither,
+    so two views of a global run were inside HDF5 at once and the process died (SIGSEGV in netCDF4's HDF5, a CUDA 12
+    and a CUDA 13 recording of 21 Dec 2026).  Hex releases already published cannot take woof's lock, so woof takes
+    theirs."""
+    from woof.io.netcdf_serialization import netcdf4_session
+    hex_lock = getattr(sys.modules.get("woof.hex.netcdf_lock"), "NETCDF", None)
+    with contextlib.ExitStack() as stack:
+        if hex_lock is not None:
+            stack.enter_context(hex_lock)
+        stack.enter_context(netcdf4_session())
+        yield
+
+
+def _carries_sounding_state(path: Path) -> bool:
+    """Whether a netCDF history file holds every field a sounding is drawn from (the column writer's own list)."""
+    from netCDF4 import Dataset
+    from woof.live_columns import STATE_FIELDS
+    try:
+        with _netcdf_locks(), Dataset(path) as dataset:
+            return all(name in dataset.variables for name in STATE_FIELDS)
+    except OSError:  # not netCDF: the renderer reads it as it always did
+        return True
+
+
+def _state_frames(run: Path, files: list[Path]) -> list[Path]:
+    """``files`` without the netCDF histories that carry no 3-D state, said once.
+
+    THE BREAKAGE: a run that saves light surface files between its full hours (``[history]`` subsets by lead) handed
+    every file to the renderer, which stopped at the first light one, so no sounding of the run could be drawn, the
+    full hours' included."""
+    netcdf = [path for path in files if path.suffix not in (".rws", ".wcol")]
+    light = [path for path in netcdf if not _carries_sounding_state(path)]
+    if not light:
+        return files
+    kept = [path for path in files if path not in set(light)]
+    stamps = sorted(m[0] for m in (re.search(r"\d{4}-\d{2}-\d{2}_\d{2}[:_]\d{2}[:_]\d{2}", p.name)
+                                   for p in kept if p.suffix not in (".rws", ".wcol")) if m)
+    if not kept:
+        raise ValueError(f"none of the {len(light)} history files in {run} carries the 3-D state a sounding is drawn "
+                         "from (they are light surface frames); save full frames at the hours wanted, or draw from "
+                         "the run's column store (columns/)")
+    span = f" ({stamps[0]} to {stamps[-1]})" if stamps else ""
+    print(f"soundings: {len(light)} of {len(netcdf)} history files in {run} carry no 3-D state (light surface frames) "
+          f"and are skipped; the soundings come from the other {len(kept)}{span}", file=sys.stderr)
+    return kept
 
 
 def inventory(run: Path, *, domain=None) -> list[dict]:
@@ -168,6 +254,7 @@ def inventory(run: Path, *, domain=None) -> list[dict]:
         # The any-point column store (rw-store v2): a run that keeps no histories, such as a default ensemble,
         # still has every member's columns under columns/members/<member>/<domain>/.
         files = sorted(run.rglob("*.wcol"))
+    files = _state_frames(run, files)
     rows = []
     for path in files:
         relative = path.relative_to(run if run.is_dir() else run.parent)
@@ -197,8 +284,108 @@ def inventory(run: Path, *, domain=None) -> list[dict]:
     return rows
 
 
-def render_run(run, *, points, out=None, modes=("mean", "all"), domain=None,
+#: The file a run with several grids of one forecast writes beside them (a global forecast's globe, continents and fine
+#: region): every grid's column store, the finest first. Every store in it calls its own grid ``d01``.
+VIEWS_NAME = "columns-index.json"
+
+
+def views(run) -> list[dict]:
+    """The grids of a run folder that lists its column stores in :data:`VIEWS_NAME`, finest first; [] for any other.
+
+    Each row is the index's own (``view``, ``window``, ``bounds``, ``centre``, ``spacing_km``) with ``folder`` the store's
+    absolute path. A folder that holds several forecasts, such as a set of members, is refused by name."""
+    root = Path(run).resolve()
+    if not root.is_dir():
+        return []
+    found = []
+    for path in sorted(root.rglob(VIEWS_NAME)):
+        if any(part.startswith(".") for part in path.relative_to(root).parts[:-1]):
+            continue
+        try:
+            rows = json.loads(path.read_text(encoding="utf-8")).get("views") or []
+        except (OSError, ValueError, AttributeError):
+            continue
+        rows = [{**row, "folder": str(path.parent / row["folder"])} for row in rows
+                if isinstance(row, dict) and row.get("folder") and (path.parent / row["folder"]).is_dir()]
+        if rows:
+            found.append((path.parent, rows))
+    if len(found) > 1:
+        names = [str(folder.relative_to(root)) for folder, _ in found]
+        raise ValueError(f"{run} holds {len(found)} forecasts; name one of them: " + ", ".join(names[:8])
+                         + (" ..." if len(names) > 8 else ""))
+    return found[0][1] if found else []
+
+
+def view_holds(view: dict, lat: float, lon: float) -> bool:
+    """Whether a row of :func:`views` covers a place, from its window. Near the edge of a projected window this is the
+    window's rectangle on a plane about its centre, good to a few km; the renderer has the last word."""
+    window = str(view.get("window") or "")
+    if window == "global" or view.get("view") == "global":
+        return True
+    bounds = view.get("bounds")
+    if bounds:
+        west, south, east, north = map(float, bounds)
+        return south <= lat <= north and (lon - west) % 360.0 <= (east - west) % 360.0 or east - west >= 360.0
+    centre = view.get("centre") or {}
+    half = [float(centre.get("half_extent_km") or 0.0)] * 2
+    if window.startswith("region:"):
+        try:
+            clat, clon, width, height = map(float, window.partition(":")[2].split(",")[:4])
+            centre, half = {"lat": clat, "lon": clon}, [width / 2.0, height / 2.0]
+        except ValueError:
+            pass
+    if "lat" not in centre:
+        return False
+    a, b = math.radians(float(centre["lat"])), math.radians(lat)
+    d = math.radians(lon - float(centre["lon"]))
+    distance = 6371.2 * math.acos(max(-1.0, min(1.0, math.sin(a) * math.sin(b) + math.cos(a) * math.cos(b) * math.cos(d))))
+    bearing = math.atan2(math.sin(d) * math.cos(b), math.cos(a) * math.sin(b) - math.sin(a) * math.cos(b) * math.cos(d))
+    return abs(distance * math.sin(bearing)) <= half[0] and abs(distance * math.cos(bearing)) <= half[1]
+
+
+#: What a run is drawn as when nothing is asked: the mean and the all-member view, and for a run that lists its members
+#: (``ensemble-run.json``) each member too, so the page's picker can show every one. A single forecast draws one picture.
+DEFAULT_MODES = ("mean", "all")
+#: The mode that is every member of the run.
+MEMBERS_MODE = "members"
+
+
+def points_off_grid(points, experiment) -> dict[str, str]:
+    """The requested points no domain of ``experiment`` holds, each with the reason, before anything is run.
+
+    Reads the grids the run itself is placed by. A point on any domain is good (each domain draws the points it holds),
+    and a run whose grids cannot be placed here names none: the renderer says it then."""
+    from woof.static.projection import grids_from_projection_config
+    try:
+        grids = tuple(grids_from_projection_config(experiment))
+    except Exception:  # noqa: BLE001 - an advance check; the renderer locates every point again
+        return {}
+    off = {}
+    for value in points:
+        place = point(value) if isinstance(value, str) else value
+        inside = False
+        for grid in grids:
+            # Mass points 1 .. e_we - 1 and 1 .. e_sn - 1, as the renderer's locator takes them.
+            i, j = (float(v) for v in grid.latlon_to_ij(place["lat"], place["lon"]))
+            inside |= 1.0 <= i <= grid.e_we - 1 and 1.0 <= j <= grid.e_sn - 1
+        if not inside:
+            off[place["label"]] = (f"({place['lat']:g},{place['lon']:g}) is outside "
+                                   + ("the domain" if len(grids) == 1 else f"all {len(grids)} domains"))
+    return off
+
+
+def render_run(run, *, points, out=None, modes=None, domain=None,
                interval_minutes=60, settings=None, threads=4):
+    """Draw the soundings of a run folder. ``modes`` are drawn exactly as given: ``mean``, ``all``, ``members`` (every
+    member) or a member's name; None draws :data:`DEFAULT_MODES`. A point off a domain is noted in the manifest's
+    ``not_drawn`` rows and the others are drawn.
+
+    A run with several grids of one forecast (:func:`views`) draws each point from the finest grid that covers it; the
+    files go under that grid's name, and ``domain`` names one grid to draw from."""
+    grids = views(run)
+    if grids:
+        return _render_views(run, grids, points=points, out=out, modes=modes, domain=domain,
+                             interval_minutes=interval_minutes, settings=settings, threads=threads)
     exe = binary()
     resolved = [point(p) if isinstance(p, str) else p for p in points]
     labels = [re.sub(r"[^A-Za-z0-9_-]", "_", p["label"]) for p in resolved]
@@ -208,12 +395,69 @@ def render_run(run, *, points, out=None, modes=("mean", "all"), domain=None,
     output = Path(out) if out is not None else (root if root.is_dir() else root.parent) / "render"
     output.mkdir(parents=True, exist_ok=True)
     listing = member_listing(run)
-    modes = tuple(modes)
-    if listing and any(mode in ("mean", "all") for mode in modes):
-        # The public picker can select every real member with the same native renderer.
-        available = {row["member"] for row in inventory(Path(run), domain=domain)}
-        modes = tuple(dict.fromkeys((*modes, *(row["member"] for row in listing if row["member"] in available))))
-    request = {"sources": inventory(Path(run), domain=domain), "points": resolved,
+    sources = inventory(Path(run), domain=domain)
+    if modes is None:
+        modes = (*DEFAULT_MODES, MEMBERS_MODE) if listing else DEFAULT_MODES
+    # "members" becomes their names here, so a renderer built before it knew the word draws them too.
+    members = sorted({row["member"] for row in sources})
+    modes = tuple(dict.fromkeys(name for mode in modes
+                                for name in (members if mode == MEMBERS_MODE else (mode,))))
+    _draw(exe, sources, resolved, output, modes, interval_minutes, settings, threads)
+    if listing:
+        lineage_viewer(output, listing)
+    return output / "soundings-manifest.json"
+
+
+def _render_views(run, grids, *, points, out, modes, domain, interval_minutes, settings, threads):
+    """:func:`render_run` for a run whose grids are listed in :data:`VIEWS_NAME`.
+
+    THE BREAKAGE THIS PREVENTS (3.0.14): a global run's folder ended in ``RuntimeError: sounding renderer exited 1:
+    duplicate input for member det at the same valid time``, since the globe's store and each continent's all call
+    their grid d01; nothing said which folder to name instead."""
+    exe = binary()
+    resolved = [point(p) if isinstance(p, str) else p for p in points]
+    if len({re.sub(r"[^A-Za-z0-9_-]", "_", p["label"]) for p in resolved}) != len(resolved):
+        raise ValueError("point names must produce distinct output filenames")
+    names = [str(grid.get("view")) for grid in grids]
+    if domain is not None:
+        if domain not in names:
+            raise ValueError(f"{run} has no grid {domain!r}; it has {', '.join(names)}")
+        grids = [grid for grid in grids if str(grid.get("view")) == domain]
+    output = Path(out) if out is not None else Path(run) / "render"
+    output.mkdir(parents=True, exist_ok=True)
+    left, pictures, notes, why = list(resolved), [], [], {}
+    for grid in grids:
+        name = str(grid.get("view"))
+        sources = [{**row, "domain": name} for row in inventory(Path(grid["folder"]))]
+        for place in [p for p in left if view_holds(grid, p["lat"], p["lon"])]:
+            # One point a call: the renderer's own locator settles a point on the grid's edge, and one it refuses is
+            # taken from the next grid.
+            try:
+                _draw(exe, sources, [place], output, modes or ("mean",), interval_minutes, settings, threads)
+            except RuntimeError as error:
+                why[place["label"]] = f"{name}: {error}"
+                continue
+            document = json.loads((output / "soundings-manifest.json").read_text(encoding="utf-8"))
+            if not document.get("pictures"):
+                continue
+            pictures += [{**row, "view": name} for row in document["pictures"]]
+            notes += document.get("not_drawn", [])
+            left.remove(place)
+    if not pictures:
+        raise RuntimeError("no sounding was drawn: " + "; ".join(
+            why.get(p["label"]) or f"{p['label']} ({p['lat']:g},{p['lon']:g}) is outside {', '.join(names)}" for p in left))
+    notes += [{"point": p["label"], "domain": ", ".join(names), "times": [],
+               "reason": why.get(p["label"]) or f"({p['lat']:g},{p['lon']:g}) is outside every grid of the run"}
+              for p in left]
+    manifest = output / "soundings-manifest.json"
+    manifest.write_text(json.dumps({"schema": "gpuwm-soundings.v1", "pictures": pictures, "not_drawn": notes}, indent=2)
+                        + "\n", encoding="utf-8")
+    return manifest
+
+
+def _draw(exe, sources, resolved, output, modes, interval_minutes, settings, threads) -> None:
+    """One call of the renderer; its cause line is the error's text."""
+    request = {"sources": sources, "points": resolved,
                "out": str(output.resolve()), "modes": list(modes),
                "interval_minutes": interval_minutes, "settings": {**env_settings(), **(settings or {})},
                "threads": threads}
@@ -223,7 +467,9 @@ def render_run(run, *, points, out=None, modes=("mean", "all"), domain=None,
         path.write_text(json.dumps(request), encoding="utf-8")
         # stderr is relayed line by line and its cause line kept, so a failure
         # names what broke instead of a bare exit status.
-        process = subprocess.Popen([str(exe), str(path)], stderr=subprocess.PIPE, text=True)
+        from woof.map_units import environment
+        process = subprocess.Popen([str(exe), str(path)], stderr=subprocess.PIPE, text=True,
+                                   env=environment(dict(os.environ), [row["path"] for row in sources if "path" in row]))
         tail = []
         for row in process.stderr:
             sys.stderr.write(row)
@@ -232,9 +478,6 @@ def render_run(run, *, points, out=None, modes=("mean", "all"), domain=None,
     if returncode:
         cause = _cause("".join(tail))
         raise RuntimeError(f"sounding renderer exited {returncode}" + (f": {cause}" if cause else ""))
-    if listing:
-        lineage_viewer(output, listing)
-    return output / "soundings-manifest.json"
 
 
 COLUMNS_ABI = "columns-v1"
@@ -358,11 +601,14 @@ def register_cli(sub):
     parser = sub.add_parser("soundings", help="Draw the website-style sounding window from a run folder")
     parser.add_argument("run", type=Path, help="single run, ensemble member folder, wrfout, or rw-store folder")
     parser.add_argument("--point", "--station", action="append",
-                        help="LAT,LON, NAME=LAT,LON or an ID in --stations; repeat for multiple points")
-    parser.add_argument("--stations", type=Path, help='JSON station catalogue: {"ID": [lat, lon]}')
+                        help="LAT,LON, NAME=LAT,LON, an airport's ICAO or IATA code (KOUN, OUN), a sounding "
+                             "site's WMO number (72357), or an ID in --stations; repeat for multiple points")
+    parser.add_argument("--stations", type=Path, help='JSON station catalogue: {"ID": [lat, lon]}; its IDs come '
+                        "before the built-in airports and sounding sites")
     parser.add_argument("--out", type=Path, help="render root (default RUN/render)")
-    parser.add_argument("--domain", help="domain identifier to select")
-    parser.add_argument("--mode", action="append", help="mean, all (members + P10-P90), or member directory ID; repeat (default mean and all)")
+    parser.add_argument("--domain", help="domain identifier to select; for a global run, the grid to draw from "
+                        "(default: the finest one that covers each point)")
+    parser.add_argument("--mode", action="append", help="mean, all (members + P10-P90), members (every member, one picture each), or a member directory ID; repeat. Exactly what is named is drawn (default mean and all, and members for an ensemble run)")
     parser.add_argument("--interval-minutes", type=int, default=60, help="profile cadence from first available valid time (default hourly)")
     parser.add_argument("--threads", type=int, default=None, help="CPU workers (default 4 for pictures, every core for --columns)")
     parser.add_argument("--setting", action="append", default=[], metavar="KEY=VALUE", help="website window setting, e.g. theme=light, parcel=ml, brand=..., init=2026-10-22T00:00Z (the lead's start)")
@@ -388,6 +634,8 @@ def cli_main(args):
         rows = write_columns(args.run, args.columns, domain=args.domain, threads=args.threads,
                              every_minutes=args.every_minutes)
         total = sum(r.get("bytes", 0) for r in rows)
+        from woof.products_missing import drawn
+        drawn(args.columns, soundings=True)
         print(f"Column store: {len(rows)} files, {total / 1e6:.1f} MB in {args.columns}")
         return 0
     if not args.point:
@@ -402,8 +650,10 @@ def cli_main(args):
             raise ValueError("--setting takes KEY=VALUE")
         settings[key] = val
     manifest = render_run(args.run, points=[point(p, stations) for p in args.point],
-                          out=args.out, modes=args.mode or ("mean", "all"), domain=args.domain,
+                          out=args.out, modes=args.mode or None, domain=args.domain,
                           interval_minutes=args.interval_minutes, settings=settings, threads=args.threads or 4)
+    for row in json.loads(manifest.read_text(encoding="utf-8")).get("not_drawn", ()):
+        print(f"Not drawn: {row['point'] or 'every point'} on {row['domain']} at {len(row['times'])} time(s): {row['reason']}")
     print(f"Soundings: {manifest}")
     return 0
 

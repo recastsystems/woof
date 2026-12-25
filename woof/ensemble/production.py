@@ -6,7 +6,7 @@ The ordinary fallback retains the original runner, clock and physics.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, is_dataclass, replace
 from collections.abc import Mapping
 import json
@@ -17,8 +17,9 @@ import re
 import time
 from datetime import timedelta
 
+from woof.core import arwen_plus
 from woof.ensemble.execution import (
-    MemberRunControl, execute_member_packing, failed_member_rows, member_run_scope,
+    LostMembers, MemberRunControl, execute_member_packing, failed_member_rows, member_label, member_run_scope,
     name_failing_members, execute_concurrent_members,
 )
 from woof.ensemble.request import EnsembleRequest
@@ -178,19 +179,6 @@ def _prepared_component_route_plan(member_inputs, *, card, collector, array_modu
     return (decision, None) if decision.eligible else (None, decision.ordinary_reason)
 
 
-def products_experimental(render_products=None):
-    """True when the products carry the ``experimental`` keyword (``--products all,experimental``).
-
-    The one switch for 3.0.15's experimental maps: the renderer's experimental rows (rustwx-products
-    plot_design::EXPERIMENTAL_ROWS) and the ensemble's winter types (batch_products.EXPERIMENTAL_THRESHOLDS).
-    """
-    from woof.rustwx import EXPERIMENTAL_KEYWORD, product_spec_terms
-    if isinstance(render_products, (list, tuple)):
-        render_products = ",".join(str(value) for value in render_products)
-    return any(term.strip().casefold() == EXPERIMENTAL_KEYWORD
-               for term in product_spec_terms(str(render_products or "")))
-
-
 #: The host switch for the ensemble percentile maps, beside the `percentile` products keyword: on, 1 or true (any
 #: case) turns them on at every level of batch_products.PERCENTILE_LEVELS; a comma list of some of those levels (for
 #: example 10,50,90) turns them on at those levels only; anything else, or unset, leaves them off. A host that sets it
@@ -236,6 +224,16 @@ def products_percentile(render_products=None):
         return True
     return any(term.strip().casefold() == PERCENTILE_KEYWORD
                for term in product_spec_terms(str(render_products or "")))
+
+
+def map_names(collector, order, members):
+    """What the maps call each of ``members``: its label, else "Member N" counted from 1 (the folders count from 0)."""
+    from types import SimpleNamespace
+    from woof.ensemble.batch_products import _member_stamp_metadata
+    labels, _ = _member_stamp_metadata(SimpleNamespace(members=len(order), member_order=tuple(order),
+                                                       member_metadata=getattr(collector, "member_metadata", None)))
+    labels = labels or [f"Member {number}" for number in range(1, len(order) + 1)]
+    return [labels[tuple(order).index(member)] for member in members]
 
 
 def ensemble_maps_off(render_products=None):
@@ -387,7 +385,22 @@ class PreparedEnsembleSession:
             "This ensemble session was given no member sources, so every member "
             "would run the same prepared inputs."))
 
+    def _packed_step_may_run(self, member_inputs):
+        """Whether these members can still go to the packed step, which launches kernels of its own for them all."""
+        if self.source_execution is not None or self.request.members < 2:
+            return False
+        if self.native_executor is not None:
+            return True
+        from woof.ensemble.prepared_batch import native_prepared_eligibility
+        return all(native_prepared_eligibility(prepared, members=self.request.members).eligible
+                   for prepared in member_inputs)
+
+    @arwen_plus.hosts_members
     def run_prepared(self, runner, inputs, *, output_directory=None, **runner_options):
+        with ExitStack() as held:
+            return self._run_prepared(runner, inputs, held, output_directory=output_directory, **runner_options)
+
+    def _run_prepared(self, runner, inputs, held, *, output_directory=None, **runner_options):
         from woof.ensemble.initial_perturbation import is_initial_perturbation
         experiment = getattr(inputs, "experiment", None)
         if self.stochastic_provider is not None:
@@ -397,6 +410,8 @@ class PreparedEnsembleSession:
         started_monotonic = time.monotonic()
         out = Path(output_directory or self.output_directory)
         out.mkdir(parents=True, exist_ok=True)
+        from woof.ensemble.restart_roster import working_in
+        held.enter_context(working_in(out))
         if self.request.recipe == "wofs":
             from woof.ensemble.checkpoint_fill import CheckpointFill
             self._checkpoint_fill = CheckpointFill(out / "parents")
@@ -406,6 +421,10 @@ class PreparedEnsembleSession:
         if (out / "ensemble-run.json").exists() and self.restart_roster is None:
             raise FileExistsError("ensemble output already exists; use a new run directory")
         exp = inputs.experiment
+        if self.request.sounding_points:
+            from woof.soundings import points_off_grid
+            for label, reason in points_off_grid(self.request.sounding_points, exp).items():
+                print(f"ensemble soundings: {label} {reason}; no sounding is drawn there", flush=True)
         if self.stochastic_provider is not None:
             inputs = self._configured_member_inputs(inputs)
             exp = inputs.experiment
@@ -426,9 +445,16 @@ class PreparedEnsembleSession:
                 self.input_provider(shared_inputs=inputs, member_id=member, request=self.request))
             member_inputs_by_id[member] = self._configured_member_inputs(prepared)
         if self.restart_roster is None:
-            from woof.prepared_single_domain_forecast import refuse_start_without_ring_numbers
-            for prepared in member_inputs_by_id.values():
-                refuse_start_without_ring_numbers(prepared)
+            from woof.boundary_fields import RING_NUMBERS_SINCE
+            # Asked only of the suites it is about: the forecast runner needs
+            # packages an ensemble build without river routing does not have.
+            asked = [prepared for prepared in member_inputs_by_id.values() if int(getattr(getattr(getattr(
+                getattr(prepared, "experiment", None), "root", None), "run", None), "mp_physics", 0) or 0)
+                in RING_NUMBERS_SINCE]
+            if asked:
+                from woof.prepared_single_domain_forecast import refuse_start_without_ring_numbers
+                for prepared in asked:
+                    refuse_start_without_ring_numbers(prepared)
         # Native selectors belong to each original member configuration. An
         # automatic owner preserves off variants while owning active variants.
         if self.stochastic_provider is None and any(
@@ -499,9 +525,9 @@ class PreparedEnsembleSession:
             elif self.member_roster is not None:
                 metadata = self.member_roster.receipts
             elif self.request.retain_member_diagnostics:
-                from woof.ensemble.seeds import member_seed
+                from woof.ensemble.seeds import variant_seed
                 metadata = tuple({"member_id": member,
-                    "seed": member_seed(self.request.base_seed, member),
+                    "seed": variant_seed(self.request.base_seed, member, self.request.member_variants),
                     "source": getattr(prepared, "source", None),
                     "prepared_authority_sha256": dict(getattr(prepared, "authority_sha256", {}) or {}),
                     "prepared_head_sha256": getattr(prepared, "prepared_head_sha256", None)}
@@ -518,7 +544,17 @@ class PreparedEnsembleSession:
                     "weight": self.request.trajectories[position]["weight"],
                     "stratum": self.request.trajectories[position].get("stratum")}
                     for position, member in enumerate(self.member_order))
+            # What the members started from, and the credit those data ask for, on every ensemble map.
+            # A member's roster row names the source of its edges, so a start of its own is asked of its preparation.
+            from woof.start_labels import separate_start, start_label_attrs
+            own_starts = {member: separate_start(prepared) for member, prepared in member_inputs_by_id.items()}
+            sources = dict.fromkeys(pair for pair in (
+                *((row.get("source"), own_starts.get(row.get("member_id", row.get("member"))))
+                  for row in metadata if isinstance(row, dict)),
+                *((getattr(prepared, "source", None), own_starts[member])
+                  for member, prepared in member_inputs_by_id.items())) if any(pair))
             self.collector = HeadlineDiagnosticCollector(out, members=self.request.members,
+                starts=[start_label_attrs(source, exp.start_time, own) for source, own in sources],
                 renderer=renderer, start_time=exp.start_time,
                 thresholds=self.request.thresholds, comparison=self.request.comparison,
                 keep_member_files=self.request.keep_member_files,
@@ -537,7 +573,6 @@ class PreparedEnsembleSession:
                 # PREVENTS (12 Dec 2026): `woof run --member-pool --products none` drew 500 or more maps of its one
                 # member every hour.
                 **({"render_products": ()} if ensemble_maps_off(getattr(self, "render_products", None)) else {}),
-                **({"experimental": True} if products_experimental(getattr(self, "render_products", None)) else {}),
                 **({"percentile": True} if products_percentile(getattr(self, "render_products", None)) else {}),
                 columns_end_time=exp.start_time + timedelta(seconds=float(exp.run_seconds)),
                 **({"resume": True} if resumed is not None else {}))
@@ -581,6 +616,9 @@ class PreparedEnsembleSession:
                 raise ValueError("ensemble continuation needs its durable diagnostic collector, including completed members")
             restore()
         member_archive = getattr(self.collector, "member_archive", None)
+        # ArWen+ for every member or none, before their kernels are warmed and their memory priced.
+        arwen_plus.settle_members([prepared.experiment for prepared in member_inputs_by_id.values()],
+            packed=lambda: self._packed_step_may_run(member_inputs_by_id.values()))
         if self.request.recipe == "wofs":
             from woof.ensemble.wofs_recipe import prewarm_member_kernels
             prewarm_member_kernels(prepared.experiment for prepared in member_inputs_by_id.values())
@@ -757,7 +795,9 @@ class PreparedEnsembleSession:
                     "ordinary runner preserves this configuration and each member clock"))
         component_plans, component_rows = {}, []
         component_candidate = (not checkpoint_members and self.request.members > 1 and self.native_executor is None and
-            original_source and not has_radar and ordinary_cuda_available and concurrent_ordinary)
+            original_source and not has_radar and ordinary_cuda_available and concurrent_ordinary and
+            # The components of this route are packed forms of the ordinary physics; ArWen+'s members step their own.
+            not arwen_plus.requested())
         if component_candidate:
             from woof.ensemble.production_component_route import source_component_route_reason
             accepts_handoff = ("schedule_dispatch" in parameters or any(
@@ -1013,6 +1053,36 @@ class PreparedEnsembleSession:
                 if packed else "ordinary_concurrent_members"), "members": results,
                 "complete_native_rk_graph": False, "component_route": route}
 
+        def whole_run(error):
+            """An error that ends the run whichever member met it: a source lead that is late (exit 75: the same command
+            goes on from there), or the maps' own process, which every member's next hour would meet."""
+            from woof.ingest.boundary_stream import SourceBehind
+            check = getattr(self.collector, "check_products", None)
+            try:
+                if check is not None:
+                    check()
+            except Exception:  # noqa: BLE001 - the member's error is raised, and names the map process's
+                return True
+            return isinstance(error, SourceBehind)
+
+        def release_card():
+            import gc
+            gc.collect()
+            if cp is not None and hasattr(cp, "get_default_memory_pool"):
+                for card in cards:
+                    with scope(card.device_id):
+                        cp.get_default_memory_pool().free_all_blocks()
+
+        # A member that fails leaves the others running and their maps drawn. Two kinds of run keep a rule of their own
+        # for a member that is missing: a source still being posted, and NextGen's reaches, whose files hold every member.
+        # One of several runs of a named roster counts its own members here: with two it still ends as failed when one of
+        # them fails, and the set goes on from the records of its runs (roster_door.run_groups).
+        # THE BREAKAGE THIS PREVENTS (24 Dec 2026): `woof ensemble CONFIG --members 10` on a 3 km domain is a named
+        # roster, so the plain order still ended as failed at the first member that failed.
+        lost = (None if any(nextgen) or not original_source
+                or not callable(getattr(self.collector, "go_on_with", None)) else
+                LostMembers(self.request.members, whole_run=whole_run, release=release_card))
+
         def execute(batch):
             # Packing owns local slots. All source, RNG and output interfaces
             # retain the original global member identifiers.
@@ -1026,7 +1096,7 @@ class PreparedEnsembleSession:
                     from woof.ensemble.member_stream import member_cuda_scope
                     return execute_concurrent_members(batch, execute_admitted,
                         member_scope=lambda **kwargs: member_cuda_scope(array_module=cp, **kwargs),
-                        control=run_control)
+                        control=run_control, lost=lost)
                 if concurrent_ordinary and batch.execution_mode == "ordinary_member":
                     # A one-member wave on each of several cards still needs
                     # independent grid-ID CFL banks and physics cache owners.
@@ -1273,15 +1343,38 @@ class PreparedEnsembleSession:
                 results = ()
                 completed_records = first_result.report["member_results"]
             else:
-                results = execute_member_packing(packing, execute, control=run_control)
+                results = execute_member_packing(packing, execute, control=run_control, lost=lost)
                 completed_records = [{"packing": batch.receipt(), "result": result}
                                      for batch, result in results]
             publish_member_provenance()
             products_started = time.monotonic()
+            finished = tuple(member for member in self.member_order if member in manifest["members_completed"])
+            gone = tuple(member for member in self.member_order if member not in finished) if lost and lost.errors else ()
+            if gone:
+                import sys
+                said = (f"{len(finished)} of {len(self.member_order)} members finished; {member_label(gone)} "
+                        f"({' and '.join(map_names(self.collector, self.member_order, gone))} on the maps) did not. The "
+                        f"maps of the hours {'it' if len(gone) == 1 else 'they'} did not reach are drawn from the others")
+                manifest.update(members_not_completed=list(gone), note=said, failed_members=[
+                    row for error in lost.errors for row in failed_member_rows(error)])
+                _atomic_json(out / "ensemble-run.json", manifest)
+                print(f"ensemble: {said}", file=sys.stderr, flush=True)
+                if checkpoint_members:
+                    # Sealed before those hours are drawn, and not after: a restart runs the failed member again from
+                    # here, and the hours it then reaches are drawn from every member.
+                    from woof.ensemble.restart_roster import seal
+                    self.collector.product_consumer.wait_idle(timeout=None)
+                    try:
+                        seal(out, collector=self.collector)
+                    except Exception as seal_error:  # noqa: BLE001 - the finished members keep their maps
+                        manifest["restart_roster_seal_error"] = (
+                            f"the restart roster could not be sealed: {type(seal_error).__name__}: {seal_error}")
+                self.collector.go_on_with(finished)
             products = self.collector.finish_run()
             self.collector.require_complete()
             if self.source_execution is not None:
-                manifest["posted_source_execution"] = self.source_execution.require_complete()
+                manifest["posted_source_execution"] = (self.source_execution.receipt() if gone else
+                                                       self.source_execution.require_complete())
             files = sorted(out.glob("members/**/wrfout_*"))
             files = [path for path in files if path.is_file() and path.suffix != ".json"]
             ledger = getattr(self.collector, "history_ledger", None)
@@ -1305,13 +1398,12 @@ class PreparedEnsembleSession:
                 manifest["initial_perturbations"] = [self._initial_receipts[member]
                     for member in self.member_order if member in self._initial_receipts]
             if self.request.sounding_points:
-                from woof.soundings import render_run
-                manifest["products"]["soundings"] = str(render_run(
-                    out, points=self.request.sounding_points, out=out / "render"))
+                self._draw_soundings(out, manifest)
             if self.request.cyclone_products is not None:
                 from woof.ensemble.cyclone_products import render_roster
-                products["cyclone"] = render_roster(out, self.request.trajectories,
-                    self.request.cyclone_products, member_order=self.member_order,
+                products["cyclone"] = render_roster(out, tuple(row for member, row in
+                    zip(self.member_order, self.request.trajectories) if member in finished) if gone else
+                    self.request.trajectories, self.request.cyclone_products, member_order=finished,
                     history_ledger=self.collector.history_ledger)
             manifest["timing_seconds"] = self._timing_seconds(started_monotonic, products_started)
             _atomic_json(out / "ensemble-run.json", manifest)
@@ -1323,7 +1415,7 @@ class PreparedEnsembleSession:
                 "requested_run_seconds": float(exp.run_seconds),
                 "members_completed": list(manifest["members_completed"]),
                 "ensemble_manifest": "ensemble-run.json"})
-            if checkpoint_members:
+            if checkpoint_members and not gone:
                 # The completed tree is the durable one. The roster last
                 # sealed at the final member's completion named files that
                 # finish_run then retired (the worker-only coordinates.nc)
@@ -1379,6 +1471,22 @@ class PreparedEnsembleSession:
                         _atomic_json(out / "ensemble-run.json", manifest)
                         error.add_note(note)
             raise
+
+    def _draw_soundings(self, out, manifest):
+        """The requested soundings of a finished forecast, from the members' column store. A point off the grid or a
+        renderer that stops is a note in the manifest, never a failed ensemble: the forecast and its maps are done."""
+        from woof.soundings import render_run
+        try:
+            drawn = render_run(out, points=self.request.sounding_points, out=out / "render")
+            manifest["products"]["soundings"] = str(drawn)
+            notes = json.loads(Path(drawn).read_text(encoding="utf-8")).get("not_drawn", [])
+        except Exception as error:  # noqa: BLE001 - named in the manifest and on the console
+            notes = [{"point": "", "domain": "", "reason": f"{type(error).__name__}: {error}", "times": []}]
+        if notes:
+            manifest["soundings_not_drawn"] = notes
+            for row in notes:
+                print("ensemble soundings: not drawn: " + " ".join(filter(None, (
+                    row["point"], f"on {row['domain']}:" if row["domain"] else "", row["reason"]))), flush=True)
 
     def _timing_seconds(self, started, products_started):
         """Where this run's wall went, as stage_timing.timing_coverage reads it.
@@ -1487,8 +1595,8 @@ class PreparedEnsembleSession:
             prepared_member = self.member_roster.select((member_id,))[0]
         if prepared_member is not None:
             return prepared_member.seed
-        from woof.ensemble.seeds import member_seed
-        return member_seed(self.request.base_seed, member_id)
+        from woof.ensemble.seeds import variant_seed
+        return variant_seed(self.request.base_seed, member_id, self.request.member_variants)
 
     def _variant_receipt(self, member_id, *, seed=None, prepared_member=None):
         variant = self.request.member_variants[member_id]

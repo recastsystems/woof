@@ -5,7 +5,9 @@ Since 2.9.12 the native-WRF captures under ``woof/data/<scheme>/oracle``
 ship in this distribution instead of the ``woof`` wheel.  The reason is
 the 100,000,000-byte per-file limit: the 2.9.12 ``woof`` manylinux wheel
 measured 109,246,370 bytes with them and ``recast-woof-data`` had 1.37 MB of room,
-so they moved to the one required companion with space for them.
+so they moved to the one required companion with space for them.  Since
+3.0.20 the nine largest trees ship in the ``woof`` wheel again, and this
+one carries the rest.
 ``woof.data_assets.verify_oracle_path`` reads them from here on an install.
 
 The repository keeps ONE copy, in ``woof/data``, where the oracle builders

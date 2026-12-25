@@ -1,5 +1,6 @@
 mod climatology;
 mod compare;
+mod forcing;
 mod land;
 mod nfdrs_verify;
 mod station;
@@ -57,6 +58,9 @@ struct Request {
     annual_rain_source: String,
     initial_kbdi: Option<f64>,
     initial_fwi: Option<FwiState>,
+    /// A new record's rain before it began: the yearly rain, spread evenly over the growing season index's window.
+    #[serde(default)]
+    normal_rain_history: bool,
     fork_member: Option<String>,
 }
 fn auto_backend() -> String {
@@ -180,10 +184,7 @@ fn writer(
     let yd = s.def_dim("latitude", lat.len(), false)?;
     let xd = s.def_dim("longitude", lon.len(), false)?;
     s.put_global_attr("Conventions", AttrValue::Text("CF-1.8".into()))?;
-    s.put_global_attr(
-        "source",
-        AttrValue::Text(format!("run {member}")),
-    )?;
+    s.put_global_attr("source", AttrValue::Text(format!("run {member}")))?;
     s.put_global_attr(
         "nfdrs_configuration",
         AttrValue::Text(serde_json::to_string(nfdrs)?),
@@ -209,7 +210,10 @@ fn writer(
         let v = s.def_var("land_sea_mask", NcType::Float, &[yd, xd])?;
         for (key, text) in [
             ("standard_name", "land_area_fraction"),
-            ("long_name", "land fraction; fire maps are blank where it is under 0.5"),
+            (
+                "long_name",
+                "land fraction; fire maps are blank where it is under 0.5",
+            ),
             ("units", "1"),
         ] {
             s.put_var_attr(v, key, AttrValue::Text(text.into()))?;
@@ -380,20 +384,27 @@ fn run(path: &Path, land_mask: Option<&Path>) -> Result<()> {
             longitude: lon.clone(),
             last_hour: first_time - 3600,
             completed_days: 0,
-            cells: vec![
-                Cell {
+            cells: annual
+                .iter()
+                .map(|mm| Cell {
                     fwi: initial,
-                    nfdrs: nfdrs::State::default(),
+                    nfdrs: nfdrs::State {
+                        precipitation_history: if r.normal_rain_history {
+                            vec![mm / 365.25; r.nfdrs.precipitation_days.saturating_sub(1)]
+                        } else {
+                            vec![]
+                        },
+                        ..Default::default()
+                    },
                     kbdi: KbdiState {
                         deficit,
-                        wet_event_mm: 0.
+                        wet_event_mm: 0.,
                     },
                     rain: 0.,
                     tmax: -90.,
-                    hours: 0
-                };
-                count
-            ],
+                    hours: 0,
+                })
+                .collect(),
             lineage: vec![],
             land_mask: None,
         }
@@ -459,7 +470,14 @@ fn run(path: &Path, land_mask: Option<&Path>) -> Result<()> {
         fs::create_dir_all(p)?;
     }
     let _cleanup = PendingOutput(temporary.clone());
-    let (mut out, tv, vv) = writer(&temporary, &lat, &lon, &st.member, &r.nfdrs, st.land_mask.as_deref())?;
+    let (mut out, tv, vv) = writer(
+        &temporary,
+        &lat,
+        &lon,
+        &st.member,
+        &r.nfdrs,
+        st.land_mask.as_deref(),
+    )?;
     let mut record = 0;
     let mut hours = 0;
     let mut io_wall = 0.;
@@ -648,14 +666,19 @@ fn main() {
             ));
             Ok(())
         }
+        [_, command, path] if command == "forcing" => forcing::run(Path::new(path)),
         [_, command, path] if command == "compare" => compare::run(Path::new(path)),
         [_, command, path] if command == "verify-nfdrs" => nfdrs_verify::run(Path::new(path)),
         [_, command, path] if command == "verify" => station::run(Path::new(path)),
         [_, command, path] if command == "climatology" => climatology::run(Path::new(path)),
-        [_, path, flag, mask] if flag == "--land-mask" => run(Path::new(path), Some(Path::new(mask))),
+        [_, path, flag, mask] if flag == "--land-mask" => {
+            run(Path::new(path), Some(Path::new(mask)))
+        }
         [_, path] => run(Path::new(path), None),
         _ => {
-            eprintln!("usage: rw_fire_indices REQUEST.json [--land-mask FILE.nc] | verify|verify-nfdrs|climatology|compare REQUEST.json");
+            eprintln!(
+                "usage: rw_fire_indices REQUEST.json [--land-mask FILE.nc] | forcing|verify|verify-nfdrs|climatology|compare REQUEST.json"
+            );
             std::process::exit(2)
         }
     };

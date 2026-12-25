@@ -10,14 +10,22 @@ is the analysis's (the output starts as a copy of it).  A field the members carr
 member's own.
 
 Water and number concentrations.  Under ``relative`` humidity (the default here) vapour, condensate and snow on the
-ground move as a ratio, ``a * x_i / mean`` (``a`` where every member has none), so they are never negative and the
-members' mean ratio is one.  A negative value in a start reads as zero.  Under ``specific`` they move additively and a
+ground move as a ratio, so they are never negative and the members' mean ratio is one: vapour (and the aerosol
+numbers) as ``a * x_i / mean``, cloud, rain, ice and snow as ``a * (x_i + a) / (mean + a)`` (:data:`PLAIN_RATIO`), ``a``
+where every member has none.  A negative value in a start reads as zero.  Under ``specific`` they move additively and a
 member that would go below zero is refused by name (no clipping: a clip moves the centre and the covariance).  THE
 BREAKAGE ``relative`` PREVENTS (30 Nov 2026, 27 Nov 06Z, 24/3 km globe): an RRFS-GFS analysis plus GEFS
 member-minus-mean perturbations made vapour negative in 270,283 to 354,830 of 95,479,582 cell-levels per member, so the
 additive recentre refused every member.  Number concentrations move as a ratio under either setting: an additive
-count has no meaning.  A member that starts dry (a REFS member, init cloud all zero) takes the analysis's cloud and
+count has no meaning.  THE BREAKAGE THE SECOND FORM PREVENTS (Florida, 20 Aug 2026 17:15 UTC, five members): with
+``a * x_i / mean`` for rain too, the one member of n that had rain at a point got n times the analysis's and the others
+none, a trace of 1e-12 kg/kg included, and a column of 34 kg/m2 of rain and hail became 157.  A member that starts dry (a REFS member, init cloud all zero) takes the analysis's cloud and
 precipitation: the members' mean is zero there, so the ratio is one.
+
+The updraft.  ``w`` moves additively like the other winds, but where the analysis and a member hold the same storm the
+sum of both is no storm either of them has: 25 and 30 m/s became 48.  Where a result would pass the strongest up- or
+downdraft that the analysis and the members have at that point by more than :data:`W_MARGIN`, the members' departures
+are made smaller there, all by one factor, so their mean stays the analysis (:func:`_updraft_share`).
 
 The rim (limited-area meshes).  A regional member's lateral boundaries are its own forecast, so the increment
 ``recentred - member`` is tapered to zero over the boundary zone: weight 1 inside (``bdyMaskCell == 0``), a linear ramp
@@ -78,6 +86,12 @@ REQUIRED = ("theta", "rho", "qv", "u", "w")
 #: Fields every member and the analysis must share bit for bit: the same mesh, order, vertical grid and clock.
 IDENTITY = ("indexToCellID", "indexToEdgeID", "zgrid", "rho_base", "theta_base", "xtime")
 WATER_KINDS = ("water", "count")
+#: Never near zero in air, so the plain ratio ``a * x / mean`` is right for them and keeps the members' whole spread.
+#: Every other water or count field is absent from most of the air and takes ``a * (x + a) / (mean + a)``.
+PLAIN_RATIO = ("qv", "q2", "nifa", "nwfa")
+#: How far past the strongest vertical wind of the analysis and the members at a point a result may go, m/s.  Waves and
+#: slope winds in quiet air stay under it and are not touched; two storms added are far over it.
+W_MARGIN = 1.0
 
 
 class RecentreRefusal(EnsembleRefusal):
@@ -322,13 +336,18 @@ def recentre_files(members: Sequence[str | Path], analysis: str | Path, outputs:
                 for x in xs:
                     mean += x / n
                 weight = _weights_for(cp, field, cells, edges, start, stop)
+                share = _updraft_share(cp, a, xs, mean) if name == "w" else None
                 finals = []
                 for i, x in enumerate(xs):
                     if ratio:
+                        lean = 0.0 if name in PLAIN_RATIO else a
+                        total = mean + lean
                         quotient = cp.ones_like(x)
-                        positive = mean > 0
-                        quotient[positive] = x[positive] / mean[positive]
+                        positive = total > 0
+                        quotient[positive] = (x + lean)[positive] / total[positive]
                         full = a * quotient
+                    elif share is not None:
+                        full = cp.where(share < 1.0, a + share * (x - mean), a + x - mean)
                     else:
                         full = a + x - mean
                     if weight is not None:
@@ -351,8 +370,9 @@ def recentre_files(members: Sequence[str | Path], analysis: str | Path, outputs:
                     if inside is not None:
                         sums["interior_before"] += float(d0[inside].sum())
                         sums["interior_after"] += float(d1[inside].sum())
-                counts["all"] += int(a.size) * n
-                counts["interior"] += (int(inside.sum()) if inside is not None else int(a.size)) * n
+                # n - 1, as in the forecast's own spread files.
+                counts["all"] += int(a.size) * (n - 1)
+                counts["interior"] += (int(inside.sum()) if inside is not None else int(a.size)) * (n - 1)
                 del a, xs, finals, mean, after_mean
             facts["spread_before"][name] = (sums["before"] / max(1, counts["all"])) ** 0.5
             facts["spread_after"][name] = (sums["after"] / max(1, counts["all"])) ** 0.5
@@ -370,9 +390,10 @@ def recentre_files(members: Sequence[str | Path], analysis: str | Path, outputs:
                 target[:] = variable[:]
             words = {
                 "ensemble_recenter": "analysis + member - ensemble mean; coupled cold start rebuilt by hex"
-                                     + ("; water and snow: analysis * member / ensemble mean"
+                                     + ("; vapour: analysis * member / ensemble mean; cloud, rain and snow: "
+                                        "analysis * (member + analysis) / (ensemble mean + analysis)"
                                         if humidity == "relative" else "")
-                                     + ("; number concentrations: analysis * member / ensemble mean"
+                                     + ("; number concentrations: the same ratio as cloud, aerosols the same as vapour"
                                         if any(FIELD_KINDS[f] == "count" for f in fields) else ""),
                 "ensemble_recenter_fields": ",".join(fields),
                 "ensemble_inherited_fields": ",".join(inherited),
@@ -388,6 +409,22 @@ def recentre_files(members: Sequence[str | Path], analysis: str | Path, outputs:
                 cp, members[i], outputs[i], Path(pair[0]), Path(pair[1]), fields, labels[i], humidity)
     facts["seconds"] = round(time.monotonic() - started, 3)
     return facts
+
+
+def _updraft_share(cp, a, xs, mean):
+    """The share of the members' vertical-wind departures that is kept at each point (1 almost everywhere): the largest
+    for which no result passes the strongest up- or downdraft of the analysis and the members there by more than
+    :data:`W_MARGIN`.  One share for all members, so the mean of the results is still the analysis."""
+    top, low = a, a
+    for x in xs:
+        top, low = cp.maximum(top, x), cp.minimum(low, x)
+    share = cp.ones_like(a)
+    for x in xs:
+        step = x - mean
+        room = cp.where(step > 0, top + W_MARGIN - a, a - low + W_MARGIN)
+        size = cp.abs(step)
+        share = cp.where(size > room, cp.minimum(share, room / cp.where(size > 0, size, 1.0)), share)
+    return share
 
 
 def _check(cp, name: str, kind: str, value, label: str, humidity: str) -> None:
@@ -445,10 +482,16 @@ def recentre_boundary_frame(cp, member: Path, recentred: Path, frame: Path, outp
                 before_gap[name] = float(cp.abs(b - x)[rim].max()) if bool(rim.any()) else 0.0
             kind = FIELD_KINDS[name]
             if kind == "count" or (kind == "water" and humidity == "relative"):
-                # The start moved by a factor where it held any (final / member >= 0): the frame takes the same
-                # factor, so it stays non-negative; where the member held none, the same amount is added.
-                held = x > 0
-                value = cp.where(held, b * (y / cp.where(held, x, 1.0)), b + (y - x))
+                if name in PLAIN_RATIO:
+                    # The start moved by a factor (final / member >= 0): the frame takes the same factor, so it stays
+                    # non-negative; where the member held none, the same amount is added.
+                    held = x > 0
+                    value = cp.where(held, b * (y / cp.where(held, x, 1.0)), b + (y - x))
+                else:
+                    # The frame takes the amount the start took, never below zero.  Its rain need not be the start's
+                    # (edges of another model, a start some hours into its forecast): by the start's factor 1e-9 kg/kg
+                    # in the start and 0.01 g/kg in the frame gave 10 kg of rain per kg of air.
+                    value = cp.maximum(b + (y - x), 0.0)
             else:
                 value = b + (y - x)
             _check(cp, key, kind, value, f"{label}'s boundary frame", humidity)
@@ -506,6 +549,10 @@ def prepared(member: Mapping[str, Any], lost: set[str]) -> bool:
     member's ``outcome`` cannot say it, because regional_ensemble.Record writes "missing" for every member until its
     forecast ran, and this stage runs before the forecasts.  THE BREAKAGE THIS PREVENTS (real case, 2026-12-07):
     ``regional --members 1-3 --recenter-on A`` prepared m001 and m002 and the recentre stage refused with "lists 0"."""
+    # A member that reads another member's start (a generated member of a deterministic row) is that start again: it
+    # is counted once and moved once, with the member that owns it.
+    if member.get("start_from"):
+        return False
     return (member_key(member) not in lost and not member.get("missing") and bool(member.get("init"))
             and Path(member["init"]).is_file())
 
@@ -517,7 +564,7 @@ def recentred_on(member: Mapping[str, Any], analysis_sha256: str | None = None) 
     named its start "RRFS v1 ensemble member (REFS) ... 2026-12-07T00" with no word of the recentre, so modified data
     read as the published member; and ``regional --members ... --recenter-on A --stage forecast`` after a preparation
     with ``--skip recentre`` would have run members no recentre had touched under a command that says they were."""
-    init, work = member.get("init"), member.get("work_dir")
+    init, work = member.get("init"), member.get("start_dir") or member.get("work_dir")
     if not (init and work):
         return None
     try:
@@ -692,6 +739,11 @@ def recentre_ensemble(run: str | Path, analysis: str | Path, *, humidity: str = 
 # ---------------------------------------------------------------------------------------------------------------------
 # the doors
 # ---------------------------------------------------------------------------------------------------------------------
+def humidity_word(text: str) -> str:
+    """``relative`` or ``specific``; ``additive``, the word ``ensemble`` used, is ``specific``."""
+    return {"additive": "specific"}.get(str(text), str(text))
+
+
 def add_recentre_arguments(parser: argparse.ArgumentParser) -> None:
     """``--recenter-on`` and ``--recenter-humidity`` for a door that runs an ensemble (woof hex regional)."""
     group = parser.add_argument_group("recentre (experimental, opt-in)")
@@ -699,8 +751,8 @@ def add_recentre_arguments(parser: argparse.ArgumentParser) -> None:
                        help="experimental: recentre every member's start on this analysis (a hex init on the same "
                             "mesh and start time): analysis plus member minus the members' mean, on the GPU, the "
                             "increment tapered to zero over the boundary zone; needs --members")
-    group.add_argument("--recenter-humidity", choices=HUMIDITY, default=None,
-                       help="with --recenter-on: water and snow move as a ratio to the members' mean (relative, "
+    group.add_argument("--recenter-humidity", type=humidity_word, choices=HUMIDITY, default=None,
+                       help="with --recenter-on: vapour, cloud and snow move as a ratio (relative, "
                             "the default; never negative) or additively (specific; a negative member is refused)")
 
 
@@ -763,8 +815,8 @@ def add_recentre_parser(commands: argparse._SubParsersAction) -> None:
                         help="a hex init on the members' mesh at their start time")
     parser.add_argument("--ensemble", type=Path, required=True, metavar="RUN",
                         help="an ensemble's work folder (its ensemble.json) or the ensemble.json itself")
-    parser.add_argument("--recenter-humidity", "--humidity", dest="recenter_humidity", choices=HUMIDITY,
-                        default="relative", help="water and snow as a ratio to the members' mean (relative, default) "
+    parser.add_argument("--recenter-humidity", "--humidity", dest="recenter_humidity", type=humidity_word, choices=HUMIDITY,
+                        default="relative", help="vapour, cloud and snow as a ratio (relative, default) "
                                                  "or additively (specific)")
     parser.add_argument("--no-rim-taper", action="store_true",
                         help="recentre the boundary zone fully too (a limited-area member then starts on the "

@@ -75,7 +75,9 @@ class CyclingExecution:
                 seconds=time.perf_counter() - began, parallelism='Rust CDF-5 writer'))
 
     def receipt(self):
-        return dict(schema='mpas-native-cycling-v1', analysis=self.analysis_receipt,
+        ground = getattr(getattr(self, 'route', None), 'ground_receipt', None)
+        analysis = self.analysis_receipt if ground is None else {**self.analysis_receipt, 'ground': ground}
+        return dict(schema='mpas-native-cycling-v1', analysis=analysis,
                     backgrounds=self.backgrounds)
 
 
@@ -181,7 +183,8 @@ def run_native_dynamics(arguments, config, layout, payload, streams, library,
             library, start, stop, dt, steps, out, moving=moving)
     from . import runtime_v842 as runtime
     execution = None
-    bind_inputs = getattr(moving, 'bind_inputs', None)
+    # A plain run that only keeps rolling checkpoints runs as a plain run: no cycling execution (runtime_v842).
+    bind_inputs = None if getattr(moving, 'rolling_only', False) else getattr(moving, 'bind_inputs', None)
     if (getattr(arguments, 'jedi_background', False) or getattr(arguments, 'da_analysis', None)
             or bind_inputs is not None):
         import inspect

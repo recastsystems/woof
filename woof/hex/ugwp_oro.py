@@ -23,8 +23,8 @@ MPAS's ``len_disp / meshDensity**0.25`` (``nominalMinDc`` and
 a grid carries no usable density the cell's own mean ``dcEdge`` is used.
 
 Validated against RRFS's published files on RRFS's own meshes (conus12km,
-157,859 cells; conus3km, 2,341,818 cells): docs/physics-suites.md has the
-table.  The file is a product of the mesh and the terrain alone, so it is
+157,859 cells; conus3km, 2,341,818 cells) and MPAS-A v8.4.2's own file for the
+120 km globe: docs/physics-suites.md has the table.  The file is a product of the mesh and the terrain alone, so it is
 stored in the per-mesh preparation store with the static
 (``woof.hex.prep_store``, kind ``ugwp_oro``) and fetched, never rebuilt, where
 the store holds it.
@@ -46,8 +46,12 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 SCHEMA = "gpuwm-hex.ugwp-oro-data/v1"
-#: Bump when the method (rust/ugwp-oro defaults) changes: it keys the store.
-METHOD = "hex-ugwp-oro/1"
+#: Bump when the method (rust/ugwp-oro defaults) changes: it keys the store, and a file an older one made is made anew.
+#: 2: "ls" from unfiltered 2.5-arc-minute terrain less the grid's own resolved terrain, as MPAS-A v8.4.2 and RRFS make
+#: it.  1 took it from terrain less its 20 km mean, so a 120 km cell kept a third of its mountains (42 m for 135 m).
+#: 3: a box an even number of pixels wide or high lies about its cell; 2 laid it half a pixel (0.46 km) east or north.
+METHOD_NAME = "hex-ugwp-oro"
+METHOD = f"{METHOD_NAME}/3"
 TOPO_DATASET = "topo_gmted2010_30s"
 BINARY_ENV = "WOOF_HEX_RW_UGWP_ORO"
 FILE_SUFFIX = ".ugwp_oro_data.nc"
@@ -64,6 +68,13 @@ for _scale, _what in (("ls", "meso-scale GWD"), ("ss", "small-scale GWD")):
     for _k, _flow in enumerate(("westerly", "southerly", "south-westerly", "north-westerly"), start=1):
         VARIABLES[f"ol{_k}{_scale}"] = ("unitless", f"effective orographic length for {_flow} flow ({_what})")
 ORDER = tuple(VARIABLES)
+#: The generator's own field after RRFS's twenty: the blocking height of the GFS v17 form of the drag.
+#: THE BREAKAGE THIS PREVENTS (2026-12-21): that drag took its elvmax from the KIM drag's statistics, whose box is
+#: twice the cell each way (config_gwd_cell_scaling 2.0), so a peak in a neighbouring cell blocked the flow here: over
+#: the mountains of a 120 km globe 1902 m above the surface where the cell's own terrain reaches 1454 m, and the drag of
+#: blocked flow over land came out twice its size.
+CELL_MAXIMUM = "elvmax"
+FIELDS = ORDER + (CELL_MAXIMUM,)
 
 
 from .errors import MpasPortError
@@ -177,7 +188,8 @@ def cell_boxes(grid: str | Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, di
 
 
 def write(path: Path, fields: np.ndarray, *, provenance: Mapping[str, Any]) -> None:
-    """The twenty fields as RRFS lays them out: float32 [nCells], RRFS's names, units and long names."""
+    """The twenty fields as RRFS lays them out: float32 [nCells], RRFS's names, units and long names; then the
+    cell's highest terrain where ``fields`` carries it."""
     import netCDF4
 
     n = fields.shape[1]
@@ -185,8 +197,8 @@ def write(path: Path, fields: np.ndarray, *, provenance: Mapping[str, Any]) -> N
     partial.unlink(missing_ok=True)
     with NETCDF, netCDF4.Dataset(partial, "w", format="NETCDF3_64BIT_DATA") as out:
         out.createDimension("nCells", n)
-        for k, name in enumerate(ORDER):
-            units, long_name = VARIABLES[name]
+        for k, name in enumerate(FIELDS[:len(fields)]):
+            units, long_name = VARIABLES.get(name, ("m", "highest terrain in the cell, above sea level"))
             var = out.createVariable(name, "f4", ("nCells",))
             var.units = units
             var.long_name = long_name
@@ -219,9 +231,10 @@ def build(grid: str | Path, out: str | Path, geog: str | Path, *, receipt: str |
         if result.returncode != 0:
             raise UgwpOroError(f"rw_hex_ugwp_oro exited {result.returncode}: {result.stderr.strip()}")
         stats = json.loads(result.stdout)
-        fields = np.fromfile(values, dtype="<f4").reshape(len(ORDER), lat.size)
-    if list(stats["variables"]) != list(ORDER):
-        raise UgwpOroError(f"rw_hex_ugwp_oro wrote {stats['variables']}, expected {list(ORDER)}")
+        if stats.get("made_as") != METHOD or list(stats["variables"]) != list(FIELDS):
+            raise UgwpOroError(f"{exe} makes {stats.get('made_as', 'an older form of the drag statistics')}, this woof hex needs {METHOD}: "
+                               "the program is of another version. Reinstall woof hex, or build it from rust/ugwp-oro")
+        fields = np.fromfile(values, dtype="<f4").reshape(len(FIELDS), lat.size)
     if not np.all(np.isfinite(fields)):
         raise UgwpOroError("rw_hex_ugwp_oro wrote non-finite statistics")
     provenance = {"schema": SCHEMA, "method": METHOD, "grid": grid.name, "mesh_sha256": mesh_identity(grid),
@@ -232,7 +245,8 @@ def build(grid: str | Path, out: str | Path, geog: str | Path, *, receipt: str |
               "seconds": {"grid_read": round(read_s, 2), "total": round(time.perf_counter() - started, 2)},
               "summary": {name: {"mean": float(fields[k].mean()), "max": float(fields[k].max()),
                                  "nonzero_fraction": float(np.mean(fields[k] != 0))}
-                          for k, name in enumerate(ORDER) if name in ("var2dls", "var2dss", "conss", "ol1ss")}}
+                          for k, name in enumerate(FIELDS)
+                          if name in ("var2dls", "var2dss", "conss", "ol1ss", CELL_MAXIMUM)}}
     if receipt is not None:
         Path(receipt).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return record
@@ -242,11 +256,22 @@ def ensure(grid: str | Path, out: str | Path, geog: str | Path | None = None, *,
            receipt: str | Path | None = None, log=None) -> dict[str, Any]:
     """``out`` for ``grid``: kept if present, else fetched from the preparation store, else built (and staged).
 
-    ``geog`` defaults to the root the static builder reads (``mesh_point.resolve_geog``).
+    A file an older method of this module made is not kept (:func:`superseded`): it is made anew in its place, and put
+    back if that cannot be done.  ``geog`` defaults to the root the static builder reads (``mesh_point.resolve_geog``).
     """
     out = Path(out)
     if out.is_file():
-        return {"source": "present", "out": str(out)}
+        if not superseded(out):
+            return {"source": "present", "out": str(out)}
+        old = out.with_name(out.name + ".old-method")
+        os.replace(out, old)
+        try:
+            got = ensure(grid, out, geog, receipt=receipt, log=log)
+        except BaseException:
+            os.replace(old, out)
+            raise
+        old.unlink()
+        return got
     if geog is None:
         from .mesh_point import PointPlanRefusal, resolve_geog
         try:
@@ -288,6 +313,25 @@ def _recorded(path: Path) -> tuple[int | None, dict[str, Any] | None, str | None
     return cells, provenance if isinstance(provenance, dict) else None, None
 
 
+def cell_maximum_for(grid: str | Path, statistics: str | Path) -> Path:
+    """The file that carries each cell's own highest terrain (``elvmax``) for ``grid``: ``statistics`` itself where this
+    module made it, else (a published or native file holds RRFS's twenty fields alone) this module's file for the mesh,
+    kept beside the grid as ``<mesh>.cell_terrain.nc``."""
+    from woof.netcdf_bridge import open_dataset
+    if CELL_MAXIMUM in open_dataset(Path(statistics)).variables:
+        return Path(statistics)
+    grid = Path(grid)
+    own = grid.with_name(grid.name.split(".grid.nc")[0] + ".cell_terrain.nc")
+    ensure(grid, own)
+    return own
+
+
+def superseded(path: str | Path) -> bool:
+    """Was this statistics file made by an older method of this module?  Its header says; a published file never is."""
+    method = str((_recorded(Path(path))[1] or {}).get("method") or "")
+    return method.startswith(METHOD_NAME + "/") and method != METHOD
+
+
 def _content_digest(path: Path) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as stream:
@@ -303,7 +347,8 @@ def statistics_for(grid: str | Path, names: Sequence[str] = ()) -> Path | None:
     provenance records.  The mesh's own names are ``names`` and the global door's vertical-spec variants of them
     (``<name>-v<12 hex digits>``, its runtime mesh name).  A file recording this mesh's identity is this mesh's.  A
     file with no recorded identity (an RRFS-published file, or one built before identities were recorded) counts only
-    at one of the mesh's own names and only with this mesh's cell count.  Modification times never choose.
+    at one of the mesh's own names and only with this mesh's cell count.  Modification times never choose.  A file an
+    older method of this module made never counts: the caller's ``ensure`` makes it anew.
 
     Of the files that count, the first of ``names`` present wins; otherwise one file, or several files with the same
     bytes (the statistics depend on the grid and the terrain alone, so a door's variants of one mesh are equal), the
@@ -341,6 +386,8 @@ def statistics_for(grid: str | Path, names: Sequence[str] = ()) -> Path | None:
             why = f"nCells {cells}, the mesh has {grid_cells}"
         elif recorded and recorded != digest:
             why = f"records mesh {recorded[:16]}, the mesh is {digest[:16]}"
+        elif superseded(path):
+            continue
         elif recorded or own:
             matched.append(path)
             continue

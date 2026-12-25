@@ -48,12 +48,12 @@ DERIVED_ON_WRFOUT = ("10m_wind_gusts", "precipitation_type", "cloud_cover")
 # ---------------------------------------------------------------------------
 
 
-def test_the_default_preset_asks_for_nothing_a_local_run_cannot_draw():
+def test_the_default_preset_asks_for_what_a_local_run_can_draw():
     document = tui_products.presets()
     general = next(row for row in document["presets"]
                    if row["id"] == document["default"])
-    for slug in PRESET_DROPPED:
-        assert slug not in general["products"], slug
+    # Gusts came back when the renderer learned to derive them: they were drawable from hour 0 and in no preset.
+    assert "10m_wind_gusts" in general["products"]
     # The cloud panel a wrfout DOES carry: low, middle and high layers.
     assert "cloud_cover_levels" in general["products"]
     count = len(general["products"])

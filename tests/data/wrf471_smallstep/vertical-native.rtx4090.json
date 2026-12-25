@@ -1,0 +1,73 @@
+{
+  "advance_w": {
+    "real_evolved": {
+      "ph": {
+        "differing_words": 181,
+        "max_abs": 9.5367431640625e-07,
+        "max_ulp": 4,
+        "nonfinite_equal": true,
+        "nonfinite_words": 0,
+        "words": 2800
+      },
+      "w": {
+        "differing_words": 1401,
+        "max_abs": 0.0029296875,
+        "max_ulp": 2336,
+        "nonfinite_equal": true,
+        "nonfinite_words": 0,
+        "words": 2800
+      }
+    },
+    "rigid_lid": {
+      "ph": {
+        "differing_words": 191,
+        "max_abs": 9.5367431640625e-07,
+        "max_ulp": 3,
+        "nonfinite_equal": true,
+        "nonfinite_words": 0,
+        "words": 2800
+      },
+      "w": {
+        "differing_words": 1345,
+        "max_abs": 0.00390625,
+        "max_ulp": 32808,
+        "nonfinite_equal": true,
+        "nonfinite_words": 0,
+        "words": 2800
+      }
+    },
+    "zero_near_zero": {
+      "ph": {
+        "differing_words": 931,
+        "max_abs": 3.00551864986181e-35,
+        "max_ulp": 327272,
+        "nonfinite_equal": true,
+        "nonfinite_words": 0,
+        "words": 2800
+      },
+      "w": {
+        "differing_words": 1107,
+        "max_abs": 2.5281441638728197e-31,
+        "max_ulp": 116440,
+        "nonfinite_equal": true,
+        "nonfinite_words": 0,
+        "words": 2800
+      }
+    }
+  },
+  "arrays_sha256": "1aff1c3f9ab923f895c2e4609894dc2621786409c2aa6f698add985403984252",
+  "environment": {
+    "code": "d50ffd8e056a6f071e7bd5dedc3c2c372e29a6cd",
+    "compute_capability": [
+      8,
+      9
+    ],
+    "cupy": "14.2.0",
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "nvrtc": "13.4.92",
+    "recorded": "2026-12-23"
+  },
+  "format_version": 1,
+  "kernel_source_sha256": "d4c1442ae180397e26e7573c3e2405a9191b2f36f335f2c4bf3b0cd3714dbe85",
+  "note": "Only the words that differ from vertical-native.json. Every other array of the eleven cases is the same on both cards. In advance_w the compiler fuses the other product of two sums, (1+epssm)*A + (1-epssm)*B and dtau*rw_t + c*(...); with sm_120's choice written out this card gives vertical-reference.npz's words in all eleven cases."
+}

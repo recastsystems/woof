@@ -203,3 +203,17 @@ def test_native_history_consumes_mc_output_view_contract(packet):
     assert next(a for a in capture.arrays if a.name == "reach_id").alias_of == "routing/fabric/node_ids"
     assert next(a for a in capture.arrays if a.name == "inputs/velocity_m_s").offset_bytes == 6742*4
     assert "history/reach_id" not in row["backings"]
+
+
+def test_fast_numerics_price_the_unrounded_stage_and_the_reach_pieces(packet):
+    path, manifest, settings, context, options, roptions, runoff = packet
+    runoff = replace(runoff, evidence=json.dumps({"context": {"numerics": "fast"}}))
+    resource, route = construct((path, manifest, settings, replace(context, numerics="fast"),
+                                 options, roptions, runoff))
+    lakes = next(a for a in resource.arrays if a.name == "height").shape
+    for name in ("stage", "levelpool_stage"):
+        own = next(a for a in resource.arrays if a.name == name)
+        assert (own.shape, own.dtype, own.checkpointed) == (lakes, "float64", True)
+        assert any(a.name == "reservoir/" + name for a in route.arrays)
+    assert next(a for a in route.arrays if a.name == "segment_offsets").shape == (6743,)
+    assert any("reach pieces" in gap for gap in route.gaps)

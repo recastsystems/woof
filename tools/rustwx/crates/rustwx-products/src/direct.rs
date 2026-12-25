@@ -39,7 +39,71 @@ mod query;
 mod rendering;
 mod titles;
 mod types;
+pub(crate) use rendering::us_fill_units;
 pub use titles::{local_accumulation_window, local_accumulation_window_from_cycle};
+
+/// The unit system a caller that hands the renderer its own values (the CF door) has them in, for a production
+/// recipe's ladder: metric when the recipe's metric map is drawn in other units than its US map and `display_units`
+/// names those metric units (degrees C, mm, cm), else US.
+///
+/// THE BREAKAGE THIS PREVENTS (render-anywhere item 62, 22 Nov 2026): the CF door coloured every recipe row on the
+/// US ladder whatever units its values were in, so a caller with values in degrees C (the map kit, outside the United
+/// States) could not reach the metric 2 m temperature ladder, and its tropical maps stayed the maroon wash the
+/// engine's own maps of the same run no longer show. A row in US units draws exactly as before.
+pub fn unit_system_of_fill_units(
+    recipe: &rustwx_models::PlotRecipe,
+    selector: rustwx_core::FieldSelector,
+    display_units: &str,
+) -> crate::plot_design::UnitSystem {
+    use crate::plot_design::{enter_unit_system, UnitSystem};
+    let in_units = |units: UnitSystem| {
+        let _units = enter_unit_system(units);
+        rendering::direct_fill_unit_conversion(recipe, selector).1
+    };
+    let (metric, us) = (in_units(UnitSystem::Metric), in_units(UnitSystem::Us));
+    match metric {
+        Some(m) if metric != us && same_units(m, display_units) => UnitSystem::Metric,
+        _ => UnitSystem::Us,
+    }
+}
+
+/// Whether two unit labels name one unit: "degC", "C" with or without a degree sign, and "deg C" are one; case and
+/// spaces are ignored.
+pub(crate) fn same_units(a: &str, b: &str) -> bool {
+    let norm = |text: &str| {
+        let t = text.trim().to_ascii_lowercase().replace('\u{b0}', "").replace(' ', "");
+        match t.as_str() {
+            "degc" | "c" | "celsius" | "degreesc" => "c".to_string(),
+            "degf" | "f" | "fahrenheit" | "degreesf" => "f".to_string(),
+            _ => t,
+        }
+    };
+    norm(a) == norm(b)
+}
+
+#[cfg(test)]
+mod cf_units_tests {
+    use super::*;
+    use crate::plot_design::UnitSystem;
+
+    /// render-anywhere item 62: a CF row's values in degrees C or mm take the metric ladder; in degrees F or inches,
+    /// or for a recipe whose metric map is in its US units (wind in knots), the US one.
+    #[test]
+    fn a_cf_row_takes_the_ladder_of_its_own_units() {
+        let at = |slug: &str, units: &str| {
+            let recipe = rustwx_models::plot_recipe(slug).unwrap();
+            unit_system_of_fill_units(recipe, recipe.filled.selector.unwrap(), units)
+        };
+        assert_eq!(at("2m_temperature", "\u{b0}C"), UnitSystem::Metric);
+        assert_eq!(at("2m_temperature", "degC"), UnitSystem::Metric);
+        assert_eq!(at("2m_temperature", "\u{b0}F"), UnitSystem::Us);
+        assert_eq!(at("2m_dewpoint", "\u{b0}C"), UnitSystem::Metric);
+        assert_eq!(at("precipitable_water", "mm"), UnitSystem::Metric);
+        assert_eq!(at("precipitable_water", "in"), UnitSystem::Us);
+        assert_eq!(at("10m_wind_speed_and_direction", "kt"), UnitSystem::Us);
+        assert_eq!(at("composite_reflectivity", "dBZ"), UnitSystem::Us);
+    }
+}
 pub use types::AccumulationWindow;
 
 /// The component slugs of a product drawn as a composed canvas of several panels (`cloud_cover_levels`,

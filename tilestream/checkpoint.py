@@ -120,10 +120,12 @@ from typing import Any, Mapping
 
 import numpy as np
 
+from woof.io.history_layout import VERTICAL_GRID_ARRAYS, VERTICAL_GRID_SCALARS
 from woof.io import restart as _restart
 from woof.state_serialization_contract import (
     STATE_SETUP_ARRAYS, STATE_SETUP_SCALARS,
 )
+from tilestream.physics_inventory import carrier_row
 
 
 __all__ = [
@@ -244,6 +246,9 @@ class DomainSetup:
     def output_statics(self, nz: int, ny: int, nx: int) -> dict:
         """The setup fields a wrfout frame carries, at output shape.
 
+        The vertical grid's numbers are WRF's fixed words, in the names
+        :mod:`woof.io.history_layout` gives a resident frame.
+
         ``PB`` and ``PHB`` are the 1-D base state broadcast to a full column
         field -- the device frame materialises them the same way, so the
         on-disk layout is identical with and without terrain -- and the rest
@@ -262,12 +267,12 @@ class DomainSetup:
                 np.broadcast_to(phb3, (nz + 1, ny, nx))),
             "MUB": np.ascontiguousarray(np.asarray(self.mub2d)),
             "HGT": np.ascontiguousarray(np.asarray(self.ht)),
-            "ZNU": np.ascontiguousarray(np.asarray(self.znu)),
-            "ZNW": np.ascontiguousarray(np.asarray(self.znw)),
             "P_TOP": np.asarray(self.p_top, dtype=np.float32),
         }
-        if self.cfg.mp_physics == 55:
-            statics.update(C1H=self.c1h, C2H=self.c2h)
+        for name in VERTICAL_GRID_ARRAYS:
+            statics[name.upper()] = np.ascontiguousarray(np.asarray(getattr(self, name)))
+        for name in VERTICAL_GRID_SCALARS:
+            statics[name.upper()] = np.asarray(_restart._host(getattr(self, name)), dtype=np.float32)
         return statics
 
 
@@ -420,13 +425,7 @@ def restart_scalars(header: Mapping[str, Any]) -> dict:
         # the producers once before anything consumes them.
         carriers = driver.get("carriers")
         if carriers is not None:
-            scalars["carriers"] = {
-                str(name): {
-                    "source": row["source"],
-                    "last_update_model_time":
-                        (None if row["last_update_model_time"] is None
-                         else float(row["last_update_model_time"]))}
-                for name, row in carriers.items()}
+            scalars["carriers"] = {str(name): carrier_row(row) for name, row in carriers.items()}
             policy = driver.get("surface_radiation_policy")
             if policy is not None:
                 scalars["surface_radiation_policy"] = str(policy)
@@ -456,13 +455,7 @@ def driver_restart_header(scalars: Mapping[str, Any]) -> dict | None:
         # cannot carry, and test_io.case_header_equivalence compares the
         # two headers as values, not as key subsets.
         if "carriers" in scalars:
-            driver_header["carriers"] = {
-                str(name): {
-                    "source": row["source"],
-                    "last_update_model_time":
-                        (None if row["last_update_model_time"] is None
-                         else float(row["last_update_model_time"]))}
-                for name, row in scalars["carriers"].items()}
+            driver_header["carriers"] = {str(name): carrier_row(row) for name, row in scalars["carriers"].items()}
         if "surface_radiation_policy" in scalars:
             driver_header["surface_radiation_policy"] = str(
                 scalars["surface_radiation_policy"])

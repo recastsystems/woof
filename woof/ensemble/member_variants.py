@@ -51,8 +51,11 @@ def normalize_member_variants(value, count, *, ladder=False):
     names = set()
     descriptors = {}
     for number, row in enumerate(value):
-        if not isinstance(row, dict) or set(row) - {"name", "physics", "surface", "wind", "anomaly"}:
-            raise ValueError(f"member variant {number} takes name, physics, surface, wind and anomaly")
+        if not isinstance(row, dict) or set(row) - {"name", "physics", "surface", "wind", "anomaly", "seed"}:
+            raise ValueError(f"member variant {number} takes name, physics, surface, wind, anomaly and seed")
+        seed = row.get("seed")
+        if seed is not None and (type(seed) is not int or not 0 <= seed < 2 ** 63):
+            raise ValueError(f"member variant {number} seed must be a whole number from 0 to 2**63 - 1")
         anomaly = row.get("anomaly")
         if anomaly is not None and not (isinstance(anomaly, str) and re.fullmatch(r"[0-9a-f]{64}", anomaly)):
             raise ValueError(f"member variant {number} anomaly must be its declaration's sha256 "
@@ -111,12 +114,15 @@ def normalize_member_variants(value, count, *, ladder=False):
         if anomaly is not None:
             # The roster's anomaly declaration makes the member, on its shared trajectory.
             descriptor += (anomaly,)
+        if seed is not None:
+            descriptor += (seed,)       # the number its stochastic physics draws from (seeds.variant_seed)
         if descriptor in descriptors and not ladder:
             raise ValueError(f"member variants {descriptors[descriptor]} and {name} select identical "
                              "FP32 physics and surface controls; repeating them would fabricate ensemble size")
         descriptors[descriptor] = name
         result.append({"name": name, "physics": dict(physics), "surface": surface, **({"wind": wind} if wind else {}),
-                       **({"anomaly": anomaly} if anomaly is not None else {})})
+                       **({"anomaly": anomaly} if anomaly is not None else {}),
+                       **({"seed": seed} if seed is not None else {})})
     return tuple(result)
 
 
@@ -346,6 +352,8 @@ def require_distinct_variants(raw, variants, *, experiments, trajectories=(), fe
             key = (key, index)  # the member seed owns the actual offset
         if variant.get("anomaly"):
             key = (key, variant["anomaly"])
+        if variant.get("seed") is not None:
+            key = (key, "seed", variant["seed"])
         if key in previous:
             raise ValueError(f"member variants {previous[key]} and {variant['name']} select identical "
                              "land and surface states; repeating them would fabricate ensemble size")

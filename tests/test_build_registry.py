@@ -341,7 +341,7 @@ def test_a_citation_that_stopped_resolving_is_replaced() -> None:
 def test_gfs_noahmp_is_declared_expert_with_its_existing_discipline() -> None:
     registry = physics_registry()
     route = registry["runner_routes"]["tools.prepared_single_domain_forecast"]
-    noahmp = "wsm6-ysu-mm5-noahmp-no-radiation-expert-only-v1"
+    noahmp = "wsm6-ysu-mm5-noahmp-no-radiation-v1"
 
     assert noahmp in route["expert_template_ids"]["gfs"]
     assert route["expert_acknowledgement_id"] == (

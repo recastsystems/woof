@@ -1,54 +1,13 @@
-"""Incremental ocean ABI driver. Field arithmetic runs in the CUDA library."""
+"""Incremental ocean ABI driver. Field arithmetic runs in the kernels of kernels/device.cu."""
 from __future__ import annotations
 
-import ctypes as C
-import hashlib
 import math
-import os
-from pathlib import Path
-import shutil
-import subprocess
 
+import numpy as np
 
-class _Parameters(C.Structure):
-    _fields_ = [(n, C.c_int) for n in ("nx", "ny", "boundary_mask")] + [
-        (n, C.c_double) for n in ("dx", "dy")] + [
-        (n, C.c_float) for n in ("dry", "manning", "initial_level", "boundary_level",
-                                "reference_pressure", "cfl")]
+from . import _gpu
 
-
-def _library():
-    source = Path(__file__).parent / "kernels" / "device.cu"
-    from woof.hip_backend import active,compile_shared
-    if active():
-        library=compile_shared(source.read_text())
-    else:
-        nvcc = shutil.which("nvcc")
-        if nvcc is None:
-            raise FileNotFoundError("nvcc is required for the surge device library")
-        identity = hashlib.sha256(source.read_bytes() + source.with_name("surge.cu").read_bytes()
-                                  + subprocess.check_output([nvcc, "--version"])).hexdigest()[:20]
-        cache = Path(os.environ.get("WOOF_SURGE_DEVICE_CACHE", os.environ.get(
-            "CUPY_CACHE_DIR", str(Path.home() / ".woof" / "cache" / "surge"))))
-        cache.mkdir(parents=True, exist_ok=True)
-        # The rename prevents another ensemble member loading a partial library; the lock, one build each.
-        from woof.kernel_cache_lock import held
-        library = cache / ("surge-device-" + identity + ".so")
-        with held(cache / (identity + ".lock"), "the surge library", ready=library.exists):
-            if not library.exists():
-                temporary = library.with_suffix(f".{os.getpid()}.so")
-                with (cache / (identity + ".log")).open("w") as log:
-                    subprocess.run([nvcc, "-O3", "-std=c++17", "--shared", "--cudart=shared", "-Xcompiler=-fPIC",
-                                    "-gencode=arch=compute_80,code=compute_80", str(source),
-                                    "-o", str(temporary)], check=True, timeout=180,
-                                   stdout=log, stderr=subprocess.STDOUT)
-                temporary.replace(library)
-    native = C.CDLL(str(library))
-    args = [C.POINTER(_Parameters), C.POINTER(C.c_void_p), C.c_void_p]
-    native.surge_device_init.argtypes = args
-    native.surge_device_step.argtypes = args + [C.c_float, C.c_int]
-    native.surge_device_init.restype = native.surge_device_step.restype = C.c_int
-    return native
+_ZERO, _ONE = np.int32(0), np.int32(1)
 
 
 class DeviceSurgeSolver:
@@ -89,9 +48,12 @@ class DeviceSurgeSolver:
                 or values['max_dt'] <= 0 or int(values['boundary_mask']) != values['boundary_mask']
                 or not 0 <= values['boundary_mask'] <= 15):
             raise ValueError("invalid surge wet/dry, friction, CFL, boundary or substep bounds")
-        self.parameters = _Parameters(grid.nx, grid.ny, int(values['boundary_mask']), grid.dx, grid.dy,
-                                     *(values[n] for n in ('dry', 'manning', 'initial_level',
-                                        'boundary_level', 'reference_pressure', 'cfl')))
+        self.parameters = _gpu.record(
+            _gpu.DEVICE_PARAMETERS, nx=grid.nx, ny=grid.ny, boundary_mask=int(values['boundary_mask']),
+            dx=grid.dx, dy=grid.dy, **{n: values[n] for n in (
+                'dry', 'manning', 'initial_level', 'boundary_level', 'reference_pressure', 'cfl')})
+        # the face kernels are the standalone solver's; they read only the shape and the dry depth here
+        self._base = _gpu.record(_gpu.PARAMETERS, nx=grid.nx, ny=grid.ny, dry=values['dry'])
         # Only the constructor reads this reduction. No bathymetric/forcing
         # inspection or reduction to the host occurs in set_* or step.
         if not bool(cp.isfinite(self._inputs['bed']).all().get()):
@@ -99,7 +61,6 @@ class DeviceSurgeSolver:
         depth = float(cp.maximum(-self._inputs['bed'], 0).max().get())
         speed = values['max_velocity'] + math.sqrt(9.80665 * (
             depth + abs(values['initial_level']) + values['max_surface_rise']))
-        self.internal_dt = min(values['max_dt'], values['cfl'] / (speed*(1/grid.dx+1/grid.dy)))
         n = grid.nx*grid.ny
         self._state = [cp.empty(n*16, cp.uint8) for _ in range(3)]
         self._flux = [cp.empty((grid.nx+1)*grid.ny*40, cp.uint8),
@@ -107,12 +68,16 @@ class DeviceSurgeSolver:
         self._clock = cp.empty(80, cp.uint8)
         self._theta = cp.empty(grid.shape, cp.float32)
         self._stress = cp.empty((3, *grid.shape), cp.float32)
+        self._spacing = [cp.empty(grid.shape, cp.float32) for _ in range(2)]
         self._zero = cp.zeros(grid.shape, cp.float32)
         self.diagnostics = cp.zeros(4, cp.int32)  # nonfinite, negative depth, CFL, invalid forcing
         self._outputs = SurgeOutputs(cp.empty(grid.shape, cp.float32), cp.empty(grid.shape, cp.float32))
         self.forcing = self.waves = None
-        self.native = _library()
-        self._call(self.native.surge_device_init)
+        self._launch = _gpu.kernels("device.cu")
+        self._launch("device_metric", n, (self.parameters, self._planes(), self._plane(grid.longitude, "lon")))
+        narrow = [float(a.min().get()) for a in self._spacing]
+        self.internal_dt = min(values['max_dt'], values['cfl'] / (speed*sum(1/width for width in narrow)))
+        self._launch("device_init", n, (self.parameters, self._planes()))
 
     def _plane(self, array, name):
         from woof.ocean.interface import validate_plane
@@ -146,18 +111,13 @@ class DeviceSurgeSolver:
         self._inputs.update(bound)
         self.waves = waves
 
-    def _call(self, function, *args):
-        if self.cp.cuda.runtime.getDevice() != self.device:
-            raise ValueError("surge solver must be used on its creation device")
+    def _planes(self):
+        """Device addresses of every bound plane; the structure is copied at each launch."""
         names = ('bed', 'wet', 'lat', 'ca', 'sa', 'psfc', 'tau_x', 'tau_y', 'hs', 'tp', 'direction')
         arrays = [self._inputs.get(k, self._zero) for k in names] + self._state + self._flux + [
             self._clock, self._theta, self._stress, self.outputs.eta, self.outputs.inundation,
-            self.diagnostics]
-        pointers = (C.c_void_p*len(arrays))(*(a.data.ptr for a in arrays))
-        rc = function(C.byref(self.parameters), pointers,
-                      C.c_void_p(self.cp.cuda.get_current_stream().ptr), *args)
-        if rc:
-            raise RuntimeError(f"surge device kernel launch failed (CUDA error {rc})")
+            self.diagnostics] + self._spacing
+        return _gpu.record(_gpu.DEVICE_PLANES, **{n: a.data.ptr for n, a in zip(_gpu.PLANES, arrays)})
 
     def step(self, dt):
         if self.forcing is None:
@@ -167,7 +127,35 @@ class DeviceSurgeSolver:
         pieces = math.ceil(dt/self.internal_dt)
         if pieces > 2147483647:
             raise ValueError("surge interval exceeds native substep counter capacity")
-        self._call(self.native.surge_device_step, C.c_float(dt/pieces), pieces)
+        if self.cp.cuda.runtime.getDevice() != self.device:
+            raise ValueError("surge solver must be used on its creation device")
+        self._launch("device_clock", 1, (self._clock, np.float32(dt/pieces)), 1)
+        # A step writes its result into the third state; exchanging the two buffers replaces a copy.
+        here = self._planes()
+        self._state[0], self._state[2] = self._state[2], self._state[0]
+        there = self._planes()
+        self._state[0], self._state[2] = self._state[2], self._state[0]
+        for _ in range(pieces):
+            self._substep(here)
+            here, there = there, here
+            self._state[0], self._state[2] = self._state[2], self._state[0]
+
+    def _substep(self, planes):
+        launch, p, base, bed = self._launch, self.parameters, self._base, self._inputs['bed']
+        nx, ny = self.grid.nx, self.grid.ny
+        cells, faces_x, faces_y = nx*ny, (nx+1)*ny, nx*(ny+1)
+        state, first, second = self._state
+        xf, yf = self._flux
+        clock, theta = self._clock, self._theta
+        for stage, u, out in ((_ZERO, state, first), (_ONE, first, second)):
+            launch("device_stress", cells, (p, planes, u))
+            launch("faces", faces_x, (base, u, bed, None, None, None, clock, xf, _ZERO, stage, None))
+            launch("faces", faces_y, (base, u, bed, None, None, None, clock, yf, _ONE, stage, None))
+            launch("device_boundary", 2*(nx+ny), (p, planes, u))
+            launch("device_draining", cells, (p, planes, u))
+            launch("limit_faces", faces_x, (base, xf, theta, clock, _ZERO))
+            launch("limit_faces", faces_y, (base, yf, theta, clock, _ONE))
+            launch("device_advance", cells, (p, planes, u, out, stage))
 
 
 def create_solver(grid, bathymetry, *, config=None):

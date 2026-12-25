@@ -121,25 +121,23 @@ def test_each_resident_row_carries_its_own_domains_bytes_and_the_tree_shares_the
 
 
 def test_the_run_door_and_the_plan_review_take_that_same_decision():
-    # THE BAND.  The door used to price the admission with the prepared
-    # cache's retained forcing intervals; the review priced it without
-    # them.  For a budget between the two envelopes the review admitted
-    # the tree and the door refused it -- after authority, fetch, manifest
-    # and prepare.  Both now ask preflight.admission_estimate, so the band
-    # has one answer in it.
+    # The door used to price the admission with the prepared cache's
+    # retained forcing intervals; the review priced it without them, and a
+    # budget between the two was admitted by the one and refused by the
+    # other after the preparation.  Both ask preflight.admission_estimate,
+    # and the card holds one interval however many are retained (3.0.20).
     exp = _cyclone()
     machine = _machine()
     lean = pf.admission_estimate(exp, machine=machine).peak_envelope_bytes
-    rich = pf.estimate_experiment(
-        exp, forcing_intervals=24).peak_envelope_bytes
-    assert rich > lean, "the retained-interval term must still move the envelope"
+    assert pf.estimate_experiment(
+        exp, forcing_intervals=24).peak_envelope_bytes == lean
 
     nodes = st._config_tree_nodes(exp.domains)
     mark_reconstruction_nodes(nodes, exp)
     withheld = st._relocation_rebuild_bytes(nodes, pf.admission_estimate(
         exp, machine=machine))
-    # A budget strictly inside the band, expressed as the card that yields it.
-    budget = (lean + rich) // 2
+    # A budget just over the envelope, expressed as the card that yields it.
+    budget = lean + 8 * 1024 ** 2
     inside = _machine(budget + pf.EXTERNAL_MARGIN_BYTES + withheld)
 
     review = st.tree_road_plan(exp, machine=inside,
@@ -491,17 +489,15 @@ class _Model:
 
 
 def _band_machine(exp):
-    """A card in the band the two admissions used to disagree across."""
+    """A card that holds the admitted envelope and the nest's rebuild, and little more."""
     machine = _machine()
     lean = pf.admission_estimate(exp, machine=machine).peak_envelope_bytes
-    rich = pf.estimate_experiment(exp, forcing_intervals=24).peak_envelope_bytes
-    assert rich > lean, "the retained-interval term must still move the envelope"
     nodes = st._config_tree_nodes(exp.domains)
     mark_reconstruction_nodes(nodes, exp)
     withheld = st._relocation_rebuild_bytes(
         nodes, pf.admission_estimate(exp, machine=machine))
-    assert withheld > 0, "this tree must move a nest for the band to exist"
-    budget = (lean + rich) // 2
+    assert withheld > 0, "this tree must move a nest"
+    budget = lean + 8 * 1024 ** 2
     return _machine(budget + pf.EXTERNAL_MARGIN_BYTES + withheld), lean, withheld
 
 

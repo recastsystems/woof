@@ -16,7 +16,7 @@ INVOCATION_SCHEMA = "gpuwm.render-invocation.v1"
 SUMMARY_FILENAME = "render-summary.json"
 _MAX_RECEIPT_BYTES = 64 * 1024 * 1024
 _MAX_STATUS_BYTES = 60 * 1024  # headroom within the selected-job 64 KiB envelope
-_CATALOG_REQUESTS = {"all", "direct", "derived", "generic", "heavy", "windowed",
+_CATALOG_REQUESTS = {"all", "standard", "standard_windows", "direct", "derived", "generic", "heavy", "windowed",
                      "variables"}
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _PLAIN_BYTES = frozenset(b"abcdefghijklmnopqrstuvwxyz0123456789_")

@@ -102,6 +102,8 @@ def geog_unavailable_detail(missing: tuple[str, ...] = ()) -> str:
     BOTH ways out, default first, because reinstalling the library the
     product actually ships on is the better answer nearly every time.
     """
+    from woof import native_package
+
     roles = dict(GEOG_MODULES)
     if missing:
         named = ", ".join(
@@ -118,7 +120,7 @@ def geog_unavailable_detail(missing: tuple[str, ...] = ()) -> str:
         "WOOF_STATIC_PYTHON=1 is set or that library could not be "
         "loaded.\n"
         "  remedy: unset WOOF_STATIC_PYTHON and stage the library:\n"
-        "    woof fetch-bridges\n"
+        f"    {native_package.stage_command('static_fields')}\n"
         "  #   ... or, to run the fallback anyway, install its libraries:\n"
         f"  #   pip install --upgrade 'recast-woof[{GEOG_EXTRA}]'\n"
         "  #   ... or just those two:\n"

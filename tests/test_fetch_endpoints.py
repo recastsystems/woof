@@ -624,4 +624,6 @@ def test_archives_that_lag_do_not_serve_a_cycle_younger_than_their_delay():
     day_old = [e.name for e in serving_ladder("gfs", cycle=datetime(2026, 10, 25, 0), now=now)]
     assert "gdex" not in day_old
     old = [e.name for e in serving_ladder("gfs", cycle=datetime(2026, 10, 20, 0), now=now)]
-    assert "gdex" in old and "ncei-0p5" in old
+    assert "gdex" in old and "ncei-0p5" not in old  # NCEI's tree ran about a week behind on 2026-12-18
+    older = [e.name for e in serving_ladder("gfs", cycle=datetime(2026, 10, 17, 0), now=now)]
+    assert "gdex" in older and "ncei-0p5" in older

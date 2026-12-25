@@ -364,23 +364,22 @@ These are limits of the current build, not opinions about LES.
   0.1% and a 0.9998 pattern correlation.
 - **Each scheme's own column bound is the ceiling.** Every bound below is
   refused by name at the door (`woof check`; `woof/physics_compat.py`,
-  single-sourced from `woof/physics_vertical_contract.py`). The legacy
-  longwave bound counts model levels PLUS the cap layers above the model top,
-  so it moves with `p_top`:
+  single-sourced from `woof/physics_vertical_contract.py`):
 
   | component | the bound | max `nz` at `p_top = 5,000 Pa` |
   |---|---|---|
-  | legacy RRTMG, longwave | model + cap layers <= 128 | **115** |
   | Shin-Hong / MYJ PBL, SASE | `nz <= 128` | 128 |
   | Kessler / Morrison / NSSL-2 | `nz <= 256` | 256 |
   | Thompson / Thompson-aerosol, UDM, RCON | `nz <= 1024` | 1,024 |
-  | RTE+RRTMGP, legacy RRTMG shortwave, YSU, MYNN, WSM6, Kain-Fritsch, Grell-Freitas | none | 1,024 (the solver's) |
+  | RTE+RRTMGP, legacy RRTMG, YSU, MYNN, WSM6, Kain-Fritsch, Grell-Freitas | none | 1,024 (the solver's) |
   | acoustic solve | `nz <= 1024` | 1,024 |
 
   RTE+RRTMGP's only bound is its kernels' 32-bit indices per chunk (2,683
-  layers at the default chunk). A full-physics real-data column on legacy
-  RRTMG longwave is capped at 115 levels at the usual `p_top`; on
-  RTE+RRTMGP with Thompson and MYNN it runs to the solver's 1,024.
+  layers at the default chunk). Legacy RRTMG longwave stopped at 115 levels
+  until 3.0.19; it now compiles its column to the run's depth, so on either
+  radiation code a full-physics real-data column with Thompson and MYNN runs
+  to the solver's 1,024. Past 128 radiation layers the longwave program is
+  compiled on the machine at the first radiation call, once per depth step.
   §2 prices what the vertical grid costs: at 128 the resolved fraction is
   0.921, and the nested child's shared 49-level grid gives up 4.8 points
   of it. The battery extends that sweep, strictly monotone: **0.92476 at
@@ -432,7 +431,14 @@ These are limits of the current build, not opinions about LES.
   inert on everything a user would begin from. It is still live on the
   five archived records that reproduce committed runs, and it stays
   registered because the divergence is in the operator, not in the
-  configs. Full argument in `PROVENANCE.md`, section D8.
+  configs. Strict numerics take WRF's choice. Full argument in
+  `PROVENANCE.md`, section D8.
+- **`km_opt` 2 and 3 run on terrain.** WRF caps their horizontal
+  coefficient for level surfaces only, and native WRF v4.8.0 blows up with
+  `km_opt = 3` at 3 km where the ground rises three layer depths per cell.
+  Default numerics count the slope in the cap; over level ground that is
+  WRF's cap (`docs/manual/02-dynamics-grids-nesting.md`,
+  section 2.7). Strict numerics keep WRF's cap.
 
 ### The mixing length on every shipped LES child, and why it is 1
 

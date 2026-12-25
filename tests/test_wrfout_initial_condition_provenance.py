@@ -29,6 +29,7 @@ from woof.io.wrfout import (
     WrfoutWriter, initial_condition_global_attrs,
 )
 from woof.runtime import _global_wrf_attrs
+from woof.start_labels import START_MODEL_ATTRIBUTE
 
 _NX, _NY, _NZ = 4, 3, 5
 
@@ -312,4 +313,5 @@ def test_the_golden_attribute_set_carries_the_provenance_shape():
          / "wrfout_global_attribute_set_v1.json").read_text())
     base = set(golden["global_attributes"])
     with_provenance = set(golden["global_attributes_with_initial_condition"])
-    assert with_provenance - base == set(INITIAL_CONDITION_GLOBAL_ATTRS)
+    # The start model's name (woof/start_labels.py) comes with a known start.
+    assert with_provenance - base == {*INITIAL_CONDITION_GLOBAL_ATTRS, START_MODEL_ATTRIBUTE}

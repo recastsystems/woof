@@ -44,7 +44,8 @@ def memory_shapes(cfg, controls, run_seconds):
                    "surface_fdda.analyses": (records, 2, 4, *plane),
                    "surface_fdda.densities": (records, 2, *plane),
                    "surface_fdda.operator_density": (4, *plane),
-                   "surface_fdda.clock_and_controls": (2*records+5,)})
+                   # The adaptive time step adds the step's length, refresh and clear.
+                   "surface_fdda.clock_and_controls": (2*records+5+(3 if getattr(cfg, "use_adaptive_time_step", False) else 0),)})
     for group in ("rates", "combined"):
         shapes.update({f"surface_fdda.{group}.{name}": shape for name, shape in
                        zip(("ru", "rv", "rtheta", "rqv", "rqc"), (u, v, mass, mass, mass))})
@@ -85,8 +86,9 @@ class SurfaceForecast:
             raise ValueError("SurfaceForecast requires grid_sfdda=1 or 2")
         self.fasdas = controls.grid_sfdda == 2
         self.carried = (*HELD,"hfx_fdda",*(FASDAS_HELD if self.fasdas else ()))
-        if cfg.use_adaptive_time_step:
-            raise ValueError("SURFACE_FDDA_ADAPTIVE_CLOCK: the graph requires a fixed model step")
+        #: The adaptive time step: the host writes each step's start, length and
+        #: schedule into the clock before the graph runs (:meth:`fold`).
+        self.live, self._last_dt, self._dt = bool(getattr(cfg, "use_adaptive_time_step", False)), None, float(cfg.dt)
         if not (cfg.specified or cfg.nested):
             raise ValueError("surface FDDA needs a regional specified root or nest")
         self.state, self.cfg, self.controls = state, cfg, controls
@@ -104,6 +106,7 @@ class SurfaceForecast:
             raise ValueError("SURFACE_FDDA_ANALYSIS_COVERAGE: native OLD/NEW records must bracket the requested surface window from model start")
         selected = [i for i,offset in enumerate(offsets) if offset < max(needed, 1.)]
         offsets = [offsets[i] for i in selected]
+        self._record_times = list(offsets)
         nz, ny, nx = state.thp.shape
         shape, surface = (nz,ny+1,nx+1), (ny+1,nx+1)
         self.fields = f = {name:cp.empty(shape,cp.float32) for name in
@@ -145,9 +148,12 @@ class SurfaceForecast:
         allocate(state,self.fasdas)
         self.rates=PhysicsTendencies.zeros(state)
         self.combined=PhysicsTendencies.zeros(state)
-        self.clock=cp.asarray([state.elapsed_seconds],dtype=cp.float64)
+        self.clock=cp.asarray([state.elapsed_seconds,*self._live_tail()],dtype=cp.float64)
         self.control=cp.zeros(3,cp.int32)
         source=Path(__file__).with_suffix(".cu").read_text()
+        if self.live:
+            from .live_clock import SURFACE_EDITS, kernel_source
+            source=kernel_source(source,SURFACE_EDITS)
         if getattr(state,"use_theta_m",0):source="#define GPUWM_THETA_M 1\n"+source
         options=("--std=c++17","--fmad=false") if _strict(None) else ("--std=c++17",)
         self.module=cp.RawModule(code=source,options=options)
@@ -212,6 +218,7 @@ class SurfaceForecast:
                             self.upper_analyses[out,e,n] = cp.pad(cp.asarray(value),
                                 ((0,0),(0,shape[1]-value.shape[1]),(0,shape[2]-value.shape[2])),mode="edge")
             self.upper_offsets = cp.asarray([upper_offsets[i] for i in indices],cp.float64)
+            self._record_times += [upper_offsets[i] for i in indices]
             self.upper_args = (self.clock,self.upper_offsets,np.int32(len(indices)),self.upper_analyses,
                                *(f[name] for name in ("u","v","theta","qv","wpbl","wzfac","tendencies")),
                                *self.ints[:3],np.float64(cfg.dt),np.float32(controls.gfdda_interval_m),
@@ -226,7 +233,7 @@ class SurfaceForecast:
             saved=[getattr(state,name).copy() for name in self.carried]
             self.record()
             self.stream.synchronize()
-            self.clock.set(np.asarray([state.elapsed_seconds],np.float64))
+            self.clock.set(np.asarray([state.elapsed_seconds,*self._live_tail()],np.float64))
             for name,value in zip(self.carried,saved):getattr(state,name)[...]=value
             self.stream.synchronize()
             self.stream.begin_capture()
@@ -253,7 +260,21 @@ class SurfaceForecast:
     def grid_size(self):
         return self.fields["ht"].size
 
-    def fold(self,base):
+    def _live_tail(self):
+        """The clock after its first word on the adaptive time step: length, refresh, clear."""
+        return (self._dt,1.,0.) if self.live else ()
+
+    def _write_clock(self,cfg):
+        """This step's start, length and schedule, from the run's own clock (the adaptive time step)."""
+        from .live_clock import on_record, schedule
+        dt=float((cfg or self.cfg).dt)
+        elapsed=on_record(float(self.state.elapsed_seconds),self._record_times)
+        refresh,clear=schedule(elapsed,dt,self.controls.fgdt,self._last_dt)
+        self._last_dt=self._dt=dt
+        self.clock.set(np.asarray([elapsed,dt,float(refresh),float(clear and self.controls.fgdtzero)],np.float64))
+
+    def fold(self,base,cfg=None):
+        if self.live:self._write_clock(cfg)
         self.graph.launch()
         self.steps+=1
         if base is None:return self.rates
@@ -267,11 +288,12 @@ class SurfaceForecast:
         o.extra_scalars=getattr(base,"extra_scalars",None)
         return o
 
-    def update_qnorm(self, dqv, qv):
-        """Native YSU moisture normalization, after its PBL call."""
+    def update_qnorm(self, dqv, qv, dt=None):
+        """Native YSU moisture normalization, after its PBL call; ``dt`` the step's own on the adaptive clock."""
         n=self.cfg.nx*self.cfg.ny
+        step=float(dt) if self.live and dt is not None else self.cfg.dt
         self.kernels["qnorm"](((n+127)//128,),(128,),
-            (dqv,qv,self.state.qnorm,np.float32(self.cfg.dt),np.int32(n)))
+            (dqv,qv,self.state.qnorm,np.float32(step),np.int32(n)))
 
     def noah_inputs(self, atmosphere):
         f=self.state.physics.fields

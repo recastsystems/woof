@@ -16,6 +16,7 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 netcrust = { path = "../../vendor/netcrust" }
 obs-regrid = { path = "../obs-regrid" }
+obs-score = { path = "../obs-score" }
 rustwx-core = { path = "../rustwx-core" }
 rustwx-io = { path = "../rustwx-io" }
 serde.workspace = true

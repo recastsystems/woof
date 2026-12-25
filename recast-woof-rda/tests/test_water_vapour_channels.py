@@ -21,8 +21,10 @@ def _standard_column(levels=120, top=30000.0):
     return z, t[:, None], q[:, None], rho[:, None], p[:, None], np.full((levels, 1), top / levels)
 
 
-@pytest.mark.parametrize("name,lo,hi", [("c08", 300.0, 420.0), ("c09", 390.0, 500.0), ("c10", 500.0, 680.0)])
+@pytest.mark.parametrize("name,lo,hi", [("c08", 350.0, 420.0), ("c09", 430.0, 510.0), ("c10", 570.0, 680.0)])
 def test_each_channel_sees_its_own_layer(name, lo, hi):
+    """A line-by-line calculation of a standard column has 381, 467 and 611 hPa. With one absorption strength a channel
+    (WOOF-RDA 1.2.11) this column gave 315, 410 and 506: the 7.3 um channel looked about 110 hPa too high."""
     z, t, q, rho, p, path = _standard_column()
     tb, back = wv_brightness(name, t, q, rho, p, path)
     of_temperature = back(np.ones(1))[0][:, 0]

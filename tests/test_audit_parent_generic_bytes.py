@@ -56,9 +56,12 @@ def controls(parent):
 #: from a capability lane that added a default-on key the importer always
 #: states: d4ce97c6bbc (GPU eclipse shortwave, RunConfig ra_sw_eclipse = 1)
 #: and 97e9a3ca061 (GPU HAILCAST diagnostic, hailcast_opt = -1 automatic,
-#: haildt = 60 s).  Each must appear exactly once; nothing else may move.
+#: haildt = 60 s); and 08240824a6 (3.0.20), by which an imported WRF setup
+#: keeps its sea ice as WRF does (namelist_import.IMPORTED_WRF_SETTINGS).
+#: Each must appear exactly once; nothing else may move.
 IMPORT_CAPABILITY_LINES = (
     "ra_sw_eclipse = 1\n", "hailcast_opt = -1\n", "haildt = 60.0\n",
+    "seaice_prognostic = false\n",
 )
 
 
@@ -86,6 +89,8 @@ def assert_old_bytes(parent, pins, key, candidate):
         # the omitted lid, now WRF's open top.
         old = without_retired_line(old)
         candidate = without_import_capability_lines(candidate)
+    if key.startswith("recipe/"):
+        old = old_without_physics_line(old)
     assert without_wrf_clock_lines(candidate).encode("utf-8") == old
 
 
@@ -102,6 +107,21 @@ FORK_GENERATION_LINES = {"rap": ('mynn_sfclay_variant = "gsl_wrf39"\n',)}
 #: AUTHORED_RUC_DEFAULTS) into [shared].  A non-RUC recipe must not carry it.
 RUC_AUTHORING_LINE = 'ruc_qvg_cold_start = "air"\n'
 
+#: What a RUC recipe gained in 3.0.20 (88ffd6cf2f, 422f333462): every RUC
+#: suite runs HRRR's land settings from every start, written into [shared]
+#: with the header's note on the snow scheme.
+RUC_HRRR_LAND_LINES = (
+    "# SNOW: snow on land runs HRRR's scheme (ruc_snow = \"wrf_45\"), every RUC\n",
+    "# suite's default from every start; ruc_snow = \"wrf_461\" in the file brings\n",
+    "# back WRF 4.6.1's.\n",
+    'ruc_irrigation = "wrf_45"\n', 'ruc_snow = "wrf_45"\n',
+    "rdlai2d = true\n", "usemonalb = true\n",
+)
+
+#: 3.0.20 opened the model top (WRF's open top is the default, top_lid =
+#: false), and the wizard states it where the parents stated the old lid.
+OPEN_TOP_LINE, PINNED_LID_LINE = "top_lid = false\n", "top_lid = true\n"
+
 
 def uh_layers_line(shared):
     """The line every wizard recipe gained after these parents were pinned:
@@ -115,7 +135,7 @@ def uh_layers_line(shared):
 #: item 7 (3.0.2) writes the lake-ice choice into [ingest], since such a file
 #: has no [case_data], the only table that carried it before.
 LAKE_ICE_TABLE = re.compile(
-    r'\n# Lake ice: [^\n]*\n\[ingest\]\ngfs_lake_ice = "observed"\n')
+    r'\n# Lake ice: [^\n]*\n\[ingest\]\nlake_ice = "observed"\n')
 
 
 def without_lake_ice_table(source, candidate):
@@ -126,7 +146,7 @@ def without_lake_ice_table(source, candidate):
         assert not found and "[ingest]" not in candidate
         return candidate
     assert len(found) == 1, candidate
-    assert tomllib.loads(candidate)["ingest"] == {"gfs_lake_ice": "observed"}
+    assert tomllib.loads(candidate)["ingest"] == {"lake_ice": "observed"}
     return LAKE_ICE_TABLE.sub("", candidate)
 
 
@@ -145,11 +165,30 @@ def assert_old_recipe_bytes(parent, pins, source, candidate):
                      without_recipe_capability_lines(source, "".join(lines)))
 
 
+#: The header line every recipe emission reworded after these parents were
+#: pinned: "# PHYSICS:" names each scheme by the configuration editor's label
+#: (New Tiedtke cumulus, MYNN PBL, RUC land-surface model) where it printed
+#: "parameterized cumulus" and bare switch numbers.  One line, taken out of
+#: both sides; the switches themselves are still the parent's bytes.
+PHYSICS_LINE = re.compile(r"^# PHYSICS: [^\n]*\n", re.M)
+
+
+def without_physics_line(text):
+    found = PHYSICS_LINE.findall(text)
+    assert len(found) == 1, text
+    return PHYSICS_LINE.sub("", text)
+
+
+def old_without_physics_line(old: bytes) -> bytes:
+    return without_physics_line(old.decode("utf-8")).encode("utf-8")
+
+
 def without_recipe_capability_lines(source, candidate):
     """A recipe emission without exactly the lines every wizard recipe
     gained after these parents were pinned, whatever the source row adds:
-    on RUC land the RUC air cold-start line, the UH-layers line, and on the
-    GFS route the lake-ice table.  Byte controls pinned by other parents of
+    on RUC land the RUC air cold-start line, the UH-layers line, on the
+    GFS route the lake-ice table, and the reworded PHYSICS header line
+    (:data:`PHYSICS_LINE`).  Byte controls pinned by other parents of
     the same era take out the same lines (and nothing more)."""
     candidate = without_lake_ice_table(source, candidate)
     lines = candidate.splitlines(keepends=True)
@@ -158,13 +197,19 @@ def without_recipe_capability_lines(source, candidate):
         assert lines.count(RUC_AUTHORING_LINE) == 1
         assert shared["ruc_qvg_cold_start"] == "air"
         lines.remove(RUC_AUTHORING_LINE)
+        for line in RUC_HRRR_LAND_LINES:
+            assert lines.count(line) == 1, line
+            lines.remove(line)
     else:
         assert RUC_AUTHORING_LINE not in lines
+        assert not set(RUC_HRRR_LAND_LINES) & set(lines)
+    assert lines.count(OPEN_TOP_LINE) == 1 and shared["top_lid"] is False
+    lines[lines.index(OPEN_TOP_LINE)] = PINNED_LID_LINE
     uh_line = uh_layers_line(shared)
     assert lines.count(uh_line) == 1, uh_line
     assert shared["uh_layers"] == shared["nwp_diagnostics"]
     lines.remove(uh_line)
-    return "".join(lines)
+    return without_physics_line("".join(lines))
 
 
 @pytest.mark.parametrize("parent", PARENTS)
@@ -175,7 +220,9 @@ def test_non_hrrr_imported_config_bytes_match_original_audit_parent(parent, case
     wps, inp = tmp_path / "namelist.wps", tmp_path / "namelist.input"
     wps.write_text(documents["wps"], encoding="utf-8")
     inp.write_text(documents["input"], encoding="utf-8")
-    emitted, _ = import_namelists(wps, inp)
+    # The recorded parent wrote RTE+RRTMGP for radiation 4 on its own; today
+    # it is asked for (an import that says nothing keeps WRF's RRTMG).
+    emitted, _ = import_namelists(wps, inp, rrtmg_variant="rte-rrtmgp")
     assert_old_bytes(parent, pins, "namelist/" + case, emitted)
 
 

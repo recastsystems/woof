@@ -139,7 +139,8 @@ __device__ void uw_zisocl(int pver, V z, V zi, V n2, V s2, V bprod, V sprod, R8 
     extend_up = false; // F:3318 extend_up = .false.
     extend_dn = false; // F:3319 extend_dn = .false.
     ncv = 1; // F:3325 ncv = 1
-    while ((ncv <= ncvfin)) { // F:3327 do while( ncv .le. ncvfin(i) )
+    bool stopped = false; // a WRF stop ends the loops below by this flag
+    while (!stopped && (ncv <= ncvfin)) { // F:3327 do while( ncv .le. ncvfin(i) )
         ncvinit = ncv; // F:3329 ncvinit = ncv
         cntu = 0; // F:3330 cntu    = 0
         cntd = 0; // F:3331 cntd    = 0
@@ -206,7 +207,7 @@ __device__ void uw_zisocl(int pver, V z, V zi, V n2, V s2, V bprod, V sprod, R8 
         dl2n2 = (((lz * lz) * n2(kt)) * dzinc); // F:3550 dl2n2 = lz*lz*n2(i,kt)*dzinc
         dl2s2 = (((lz * lz) * s2(kt)) * dzinc); // F:3551 dl2s2 = lz*lz*s2(i,kt)*dzinc
         dwinc = ((-(sh * dl2n2)) + (sm * dl2s2)); // F:3552 dwinc = -sh*dl2n2 + sm*dl2s2
-        while ((((-dl2n2) > (-((R8(-0x1.47ae147ae147bp-5) * l2n2) / R8(0x1.0a3d70a3d70a4p+0)))) && ((kt - 1) > 1))) { // F:3563 do while ( -dl2n2 .gt. (-rinc*l2n2/(1._r8-rinc)) .and. kt-1 .gt. ntop_turb )
+        while (!stopped && (((-dl2n2) > (-((R8(-0x1.47ae147ae147bp-5) * l2n2) / R8(0x1.0a3d70a3d70a4p+0)))) && ((kt - 1) > 1))) { // F:3563 do while ( -dl2n2 .gt. (-rinc*l2n2/(1._r8-rinc)) .and. kt-1 .gt. ntop_turb )
             lint = (lint + dzinc); // F:3574 lint = lint + dzinc
             l2n2 = (l2n2 + dl2n2); // F:3575 l2n2 = l2n2 + dl2n2
             l2n2 = (-uw_min((-l2n2), ((R8(0x1.4000000000000p+4) * lint) / (R8(0x1.7333333333333p+2) * sh)))); // F:3576 l2n2 = -min(-l2n2, tkemax*lint/(b1*sh))
@@ -216,7 +217,7 @@ __device__ void uw_zisocl(int pver, V z, V zi, V n2, V s2, V bprod, V sprod, R8 
             extend = true; // F:3583 extend    = .true.
             extend_up = true; // F:3584 extend_up = .true.
             if ((kt == 1)) { // F:3585 if( kt .eq. ntop_turb ) then
-                *ws.err = 3590; return; // F:3590 stop
+                *ws.err = 3590; stopped = true; continue; // F:3590 stop
             }
             ktinc = (kbase(((ncv + cntu) + 1)) - 1); // F:3599 ktinc = kbase(i,ncv+cntu+1) - 1
             if ((kt == ktinc)) { // F:3601 if( kt .eq. ktinc ) then
@@ -244,6 +245,7 @@ __device__ void uw_zisocl(int pver, V z, V zi, V n2, V s2, V bprod, V sprod, R8 
             dl2s2 = (((lz * lz) * s2(kt)) * dzinc); // F:3659 dl2s2 = lz*lz*s2(i,kt)*dzinc
             dwinc = ((-(sh * dl2n2)) + (sm * dl2s2)); // F:3660 dwinc = -sh*dl2n2 + sm*dl2s2
         }
+        if (stopped) continue;
         if ((cntu > 0)) { // F:3670 if( cntu .gt. 0 ) then
             for (incv = 1; incv <= (ncvfin - ncv); incv += 1) { // F:3671 do incv = 1, ncvfin(i) - ncv
                 kbase((ncv + incv)) = kbase(((ncv + cntu) + incv)); // F:3672 kbase(i,ncv+incv) = kbase(i,ncv+cntu+incv)
@@ -321,7 +323,7 @@ __device__ void uw_zisocl(int pver, V z, V zi, V n2, V s2, V bprod, V sprod, R8 
                 }
             }
             if (((kb == (pver + 1)) && (ncv != 1))) { // F:3853 if( (kb.eq.pver+1) .and. (ncv.ne.1) ) then
-                *ws.err = 3858; return; // F:3858 stop
+                *ws.err = 3858; stopped = true; continue; // F:3858 stop
             }
         }
         if ((cntd > 0)) { // F:3869 if( cntd .gt. 0 ) then
@@ -391,6 +393,7 @@ __device__ void uw_zisocl(int pver, V z, V zi, V n2, V s2, V bprod, V sprod, R8 
         smcl(ncv) = sm; // F:3989 smcl(i,ncv) = sm
         ncv = (ncv + 1); // F:3996 ncv = ncv + 1
     }
+    if (stopped) return;
     for (ncv = (ncvfin + 1); ncv <= ncvmax; ncv += 1) { // F:4004 do ncv = ncvfin(i) + 1, ncvmax
         ktop(ncv) = 0; // F:4005 ktop(i,ncv)  = 0
         kbase(ncv) = 0; // F:4006 kbase(i,ncv) = 0

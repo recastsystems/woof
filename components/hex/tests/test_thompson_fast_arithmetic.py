@@ -71,7 +71,8 @@ def test_offline_pack_records_matching_thompson_source_and_options(monkeypatch):
     for selected in ("strict", "fast"):
         rows = [row for row in physics_inventory(selected)
                 if row["physics_family"] == "thompson_workspace"]
-        assert len(rows) == 6  # exact, WB3, WB1+WB3 variants, on the MPAS (55) and RRFS (59) level grids
+        # exact, WB3+WB8 to WB11, WB1+WB3+WB8 to WB11 variants, on the MPAS (55) and RRFS (59) level grids; fast: in both its forms
+        assert len(rows) == (6 if selected == "strict" else 12)
         for row in rows:
             assert ("float r=__fadd_rn(a,b)" in row["source"]) == (selected == "strict")
             expected = "--fmad=false" if selected == "strict" else "--fmad=true"
@@ -84,19 +85,33 @@ def test_offline_pack_holds_the_thompson_aerosol_image_the_forecast_compiles(mon
     Before this row the inventory declared only mp_thompson, so every pack missed the default's microphysics
     and a fresh box compiled the whole column on one core at the first microphysics step."""
     from woof.hex.cuda_backend.aot import source_hash
-    from woof.hex.cuda_backend.aot_build import physics_inventory
+    from woof.hex.cuda_backend.aot_build import _as_compiled, physics_inventory
     from woof.hex.mpasphys import resources_build as resources, thompson_aero_v842 as thompson_aero
     maths = resources.thompson_maths(resources._vendored_maths())
     for selected in ("strict", "fast"):
         rows = [row for row in physics_inventory(selected)
                 if row["physics_family"] == "thompson_aero_workspace"]
-        assert len(rows) == 4  # exact and WB1+WB3 on the MPAS (55) and RRFS (59) level grids
+        # exact and WB1+WB3+WB8 to WB11+WB14+WB15 on the MPAS (55) and RRFS (59) level grids; fast: in both its forms
+        forms = ("strict",) if selected == "strict" else ("fast", "fast64")
+        assert len(rows) == 4 * len(forms)
         # What _aero_module compiles in a process of that numerics (launch_driver's default workspace path).
         monkeypatch.setattr(numerics, "mode", lambda: selected)
-        for row, (levels, fixes) in zip(rows, ((n, c) for n in (55, 59) for c in ((), ("WB1", "WB3")))):
+        if selected == "fast":
+            monkeypatch.setenv("GPUWM_FWD_SPEED", "1")      # what every front door sets in a default run
+        keys = {row["module_key"] for row in rows}
+        assert len(keys) == len(rows)
+        for form, levels, fixes in ((f, n, c) for f in forms for n in (55, 59)
+                                    for c in ((), ("WB1", "WB3", "WB8", "WB9", "WB10", "WB11", "WB14", "WB15"))):
+            if form == "fast64":
+                monkeypatch.setenv("WOOF_HEX_FAST_PHYSICS", "0")
             runtime = thompson_aero.cuda_source(device_math_source=maths, max_levels=levels, workspace=True,
                                                  corrections=fixes)
-            assert row["module_key"] == "nvrtc.direct." + source_hash(runtime)
+            # As it goes to the compiler: woof writes a unit's saturation fits for the cold on the way there.
+            asked = {r["source"] for r in _as_compiled([{**rows[0], "source": runtime, "source_sha256": source_hash(runtime)}], selected)}
+            held = [r for r in rows if r["source"] in asked]
+            assert {r["source"] for r in held} == asked, (form, levels, fixes)
+            row = held[0]
+            assert row["module_key"] == "nvrtc.direct." + source_hash(row["source"])
             assert "static constexpr bool is_aerosol_aware = true;" in row["source"]
             assert list(row["options"]) == list(numerics.options(thompson.COMPILE_OPTIONS, numerics=selected))
         monkeypatch.undo()

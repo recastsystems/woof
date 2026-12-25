@@ -12,6 +12,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -477,6 +478,27 @@ def test_the_forecast_door_waits_for_its_follower_when_the_forecast_dies(tmp_pat
     slow.wait()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="a real child process stands in for the follower")
+def test_the_door_does_not_wait_for_a_follower_it_could_not_tell(tmp_path):
+    """A died forecast whose end mark cannot be written (a full disk): the follower learns the end only when the door
+    exits, so the door returns instead of the two waiting for each other while the card is held."""
+
+    from woof.hex import forecast_door
+
+    out = tmp_path / "fc"
+    (out / (store_record.FORECAST_ENDED + ".tmp")).mkdir(parents=True)   # the mark cannot be written
+    untold = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    forecast_door._STORE_FOLLOWERS.append((untold, out))
+    started = time.monotonic()
+    try:
+        forecast_door.finish_store_followers(1, "Disk quota exceeded")
+        assert time.monotonic() - started < 30 and untold.poll() is None
+        assert not (out / store_record.FORECAST_ENDED).exists()
+    finally:
+        untold.kill()
+        untold.wait()
+
+
 def test_the_follower_is_a_cpu_only_tail_the_card_runner_leaves_to_finish():
     from woof.hex import forecast_door
 
@@ -616,7 +638,7 @@ def test_the_forecast_door_keeps_the_store_while_the_forecast_runs():
     assert source.index("start_store_follower(arguments, out=request.out") < source.index(
         "rc = int(driver.main(driver_argv))\n        else:")
     assert source.index("start_store_follower(\n                arguments, out=Path(arguments.out)") < source.index(
-        "rc = run_native_physics(arguments, native_config, native_text)")
+        "lambda: run_native_physics(arguments, native_config, native_text)")
 
 
 def test_only_drawable_draws_what_it_can_and_names_the_rest():
@@ -985,6 +1007,152 @@ def test_a_view_starts_its_next_hour_without_waiting_for_the_slow_view(tmp_path)
     assert at[("start", "fast", 2)][4] < at[("end", "slow", 0)][4], "the fast view waited for the slow one"
     # Once the fast view has nothing left, the slow view's next start takes every core.
     assert at[("start", "slow", 0)][3] == 4 and at[("start", "slow", 2)][3] == 8, record.events
+
+
+class _ConvertingRecord(_TimedRecord):
+    """One view on the one-call route: an hour is converted, then imported."""
+
+    def __init__(self, start, convert=0.2, import_=0.3):
+        super().__init__(start, {"globe": import_})
+        self.convert, self.done, self.dropped = convert, {}, 0
+        self.room = True
+
+    def _views_all_frame(self, name, history, hour, source):
+        import time as _time
+
+        with self.lock:
+            job = self.done.setdefault(hour, {"lock": __import__("threading").Lock(), "ended": False})
+        with job["lock"]:
+            if not job["ended"]:
+                self.events.append(("convert", name, hour, 0, _time.monotonic()))
+                _time.sleep(self.convert)
+                job["ended"] = True
+
+    def _keep_view_hour_locked(self, view, history, hour, source, threads):
+        self._views_all_frame(view["name"], history, hour, source)
+        return super()._keep_view_hour_locked(view, history, hour, source, threads)
+
+    def converted(self, history, hour):
+        return bool(self.done.get(hour, {}).get("ended"))
+
+    def converts_ahead(self):
+        return self.room
+
+    def convert_ahead(self, history, hour, source):
+        self._views_all_frame("globe", history, hour, source)
+
+    def drop_frames(self):
+        self.dropped += 1
+
+
+def _kept_in(record, tmp_path, hours):
+    import time as _time
+
+    for h in range(hours):
+        (tmp_path / f"history.2026-11-25_{h:02d}.00.00.nc").write_bytes(b"")
+    pipe, got, started = record.pipeline(), [], _time.monotonic()
+    try:
+        for h in range(hours):
+            pipe.submit(tmp_path / f"history.2026-11-25_{h:02d}.00.00.nc")
+        while len(got) < hours:
+            got += [hour for _, hour, _rows in pipe.take(timeout=5.0)]
+    finally:
+        pipe.close()
+    assert got == list(range(hours)) and record.dropped == 1
+    return _time.monotonic() - started
+
+
+def test_the_next_hour_is_converted_while_this_one_is_imported(tmp_path):
+    """458: the converter waited for the import before it, so an hour cost both. Fails before: 5 hours took 5 x both."""
+
+    record = _ConvertingRecord("2026-11-25_00:00:00")
+    took = _kept_in(record, tmp_path, 5)
+    assert took < 5 * 0.5 - 0.4, took
+    at = {(e[0], e[2]): e[4] for e in record.events}
+    assert at[("convert", 2)] < at[("end", 1)] and at[("convert", 3)] > at[("end", 1)] - 0.05, "one hour ahead, not more"
+    assert [e[2] for e in record.events if e[0] == "convert"] == [0, 1, 2, 3, 4]      # each hour once
+    short = _ConvertingRecord("2026-11-25_00:00:00")
+    short.room = False                                                                # no memory for it: one by one
+    _kept_in(short, tmp_path, 3)
+    at = {(e[0], e[2]): e[4] for e in short.events}
+    assert at[("convert", 1)] > at[("end", 0)]
+
+
+def test_a_view_with_hours_waiting_keeps_several_at_once(tmp_path):
+    """458: an import leaves most cores idle and the next hour waited for it. The first hour is kept alone (it makes the
+    store's grid), then as many as the cores hold, and the hours come back in order whichever ended first."""
+
+    record = _TimedRecord("2026-11-25_00:00:00", {"globe": 0.3}, cpu_threads=16)
+    record.hours_at_once = lambda threads: store_record.Record.hours_at_once(record, threads)
+    keep, wait = record._keep_view_hour_locked, {1: 0.5}
+    def slow_first(view, history, hour, source, threads):
+        row = keep(view, history, hour, source, threads)
+        __import__("time").sleep(wait.get(hour, 0.0))
+        return row
+    record._keep_view_hour_locked = slow_first
+    for h in range(9):
+        (tmp_path / f"history.2026-11-25_{h:02d}.00.00.nc").write_bytes(b"")
+    pipe, got = record.pipeline(), []
+    try:
+        for h in range(9):
+            pipe.submit(tmp_path / f"history.2026-11-25_{h:02d}.00.00.nc")
+        while len(got) < 9:
+            got += [hour for _, hour, _rows in pipe.take(timeout=5.0)]
+    finally:
+        pipe.close()
+    assert got == list(range(9)) == record.kept
+    at = {(e[0], e[2]): e for e in record.events}
+    assert at[("start", 1)][4] >= at[("end", 0)][4] and at[("start", 0)][3] == 16
+    beside = max(sum(at[("start", b)][4] <= at[("start", a)][4] < at[("end", b)][4] for b in range(9)) for a in range(9))
+    assert beside == 4 and {at[("start", h)][3] for h in range(1, 6)} == {4}, record.events
+
+
+def test_hours_at_once_can_be_named(monkeypatch):
+    at_once = store_record.Record.hours_at_once
+    monkeypatch.delenv("WOOF_HEX_KEEP_HOURS_AT_ONCE", raising=False)
+    assert [at_once(None, n) for n in (1, 4, 8, 16, 96)] == [1, 1, 2, 4, store_record.MOST_HOURS_AT_ONCE]
+    monkeypatch.setenv("WOOF_HEX_KEEP_HOURS_AT_ONCE", "1")
+    assert at_once(None, 96) == 1
+    monkeypatch.setenv("WOOF_HEX_KEEP_HOURS_AT_ONCE", "0")
+    with pytest.raises(store_record.StoreError):
+        at_once(None, 96)
+
+
+def test_the_import_that_ends_last_lists_every_hour(tmp_path):
+    """Two hours of one view imported at once: the later end had listed the store before the other hour was in it."""
+
+    view, record = tmp_path / "globe", store_record.Record.__new__(store_record.Record)
+    view.mkdir()
+    for name, hour, stored in (("late", 2, [0, 1, 2]), ("early", 1, [0, 1]), ("other", 0, [0])):
+        (tmp_path / name).write_text(json.dumps(
+            {"run": "b" if name == "other" else "a", "stored_slots": stored, "frame_sources": [[hour, "frame"]]}))
+    listed = [record._merge_import(view, tmp_path / "late", 2, Path("h2.nc")),
+              record._merge_import(view, tmp_path / "early", 1, Path("h1.nc"))]
+    doc = json.loads((view / "import.json").read_text())
+    assert doc["stored_slots"] == [0, 1, 2] and doc["frame_sources"] == [[1, "h1.nc"], [2, "h2.nc"]]
+    record._merge_import(view, tmp_path / "other", 0, Path("h0.nc"))
+    assert json.loads((view / "import.json").read_text())["stored_slots"] == [0]      # another run's hours
+
+    # The products over several hours come from the import that saw them all, whichever hour that was.
+    told = []
+    record._listed, record.root = {}, tmp_path
+    record.refresh_index = lambda **k: told.append(k["catalogs"])
+    row = lambda hours, products: {"view": "globe", "ok": True, "seconds": 1, "listed_from_hours": hours, "products": products}
+    record._hour_done(1, [row(listed[0], ["rain", "run_wind_max"])])
+    record._hour_done(2, [row(listed[1], ["rain"])])
+    assert listed == [3, 2] and told == [{"globe": ["rain", "run_wind_max"]}, {}]
+
+
+def test_the_store_takes_every_core_once_the_forecast_has_ended(tmp_path):
+    """458: the forecast door's follower kept half the cores for a forecast that was over."""
+
+    forecast = tmp_path / "fc"
+    _died_forecast(forecast, start_hour=0, hours=4, durable=3)
+    record = _TimedRecord("2026-11-23_00:00:00", {"a": 0.01})
+    record.cpu_threads_ended = 16
+    store_record.follow(record, forecast, poll_seconds=0.01, settle_seconds=3600.0,
+                        done_file=forecast / store_record.FORECAST_ENDED)
+    assert {e[3] for e in record.events} == {16}
 
 
 def test_follow_keeps_through_the_pipeline_and_records_the_forecast(tmp_path):

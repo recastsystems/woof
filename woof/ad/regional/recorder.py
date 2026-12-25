@@ -22,6 +22,7 @@ from __future__ import annotations
 import functools
 import os
 import sys
+import types
 from typing import Callable
 
 import numpy as np
@@ -219,6 +220,12 @@ DEFAULT_OUT_INDICES: dict[str, set[int]] = {
     "thompson_effective_radius": {7, 8, 9},
     "thompson_negative_vapour_fill": {0},
     "thompson_adapter_finish": {2, 3, 4, 8},
+    "edge_outflow_weight": {13},
+    "edge_outflow_columns": {9, 10, 11, 12, 13, 14, 15, 16},
+    "edge_wind_shape": {14},
+    "edge_outflow_wind": {6, 7},
+    "edge_outflow_scalar": {6, 7},
+    "edge_outflow_corner": {0, 1, 2, 3, 4, 5, 6, 7},
 }
 
 # Kernels with no float derivative: checks, integer masks and geometry, the
@@ -239,6 +246,7 @@ PASSIVE_KERNELS = frozenset({
     "hail_prepare",
     "hail_duration",
     "hail_psd",
+    "hail_psd_moments",
     "hailcast_columns_wrf39",
 })
 
@@ -258,6 +266,7 @@ _PASSIVE_KERNEL_OUTS: dict[str, frozenset[int]] = {
     "hail_prepare": frozenset({7, 8, 9, 10}),
     "hail_duration": frozenset({3}),
     "hail_psd": frozenset({7, 8, 9, 10}),
+    "hail_psd_moments": frozenset({8, 9, 10, 11}),
     # 13-21: the five embryos, maximum, mean, sd and run maximum it writes (11-12, terrain and
     # duration, are read only and stay listed); 25: the stone model's column workspace
     # (woof.core.hail), scratch it overwrites.  The set read 11-15 alone, so a later launch could
@@ -322,6 +331,12 @@ _UNREAD_OUTPUTS: dict[str, frozenset[int]] = {
     "diff6_seam_v": frozenset({1}),
     "state_specified_relaxation": frozenset({0}),
     "ysu_column": frozenset({23, 24, 25, 26, 27, 28, 29, 31, 32, 33, 34, 36, 37, 43}),
+    "edge_outflow_weight": frozenset({13}),
+    "edge_outflow_columns": frozenset({9, 10, 11, 12, 13, 14, 15, 16}),
+    "edge_wind_shape": frozenset({14}),
+    "edge_outflow_wind": frozenset({6, 7}),
+    "edge_outflow_scalar": frozenset({6, 7}),
+    "edge_outflow_corner": frozenset(range(8)),            # linear in the tables: the sizes alone are read
     # HAILCAST's column workspace (25) is scratch its pass-through adjoint never reads.
     "hailcast_columns_wrf39": frozenset({25}),
 }
@@ -425,6 +440,32 @@ class _DirectGradMap(dict):
         for idx, g in self._fallback.items():
             if g is not None and idx in self._live:
                 self._rec.add_grad(self._live[idx], g)
+
+
+class _Buffers:
+    """The two things :class:`_DirectGradMap` asks of a recorder, over buffers that are already there."""
+
+    _const_bids = frozenset()
+
+    def __init__(self, buffers: dict):
+        self._buffers = buffers
+        self.grad_dtype = next(iter(buffers.values())).dtype if buffers else None
+
+    def _gview(self, r):
+        return self._buffers[r.bid]
+
+
+def gradient_map(handler, buffers: dict):
+    """What a window hands ``handler`` as ``grads_in``, over ``buffers`` (argument index -> its zero-filled gradient).
+
+    THE BREAKAGE THIS PREVENTS: the per-kernel dot test handed every handler a plain dict that held all its entries, and a
+    window hands a map whose entries appear when they are asked for.  A handler that copied the map (``--trace-ice`` as first
+    written) lost the gradient of every other input in a window, 0.05 for the forecast's 15.4, and passed the dot test.
+    """
+    if getattr(handler, "__module__", "").startswith(_PLAIN_GRADS_MODULES):
+        return buffers
+    live = {i: types.SimpleNamespace(bid=i, c_contig=True, shape=b.shape) for i, b in buffers.items()}
+    return _DirectGradMap(_Buffers(buffers), live)
 
 
 _DET_SUM_SRC = r"""
@@ -534,12 +575,12 @@ DIAGNOSTIC_OUTPUTS = {
     "gsd_diagnostics::gsd_hail_probe": (3, (1,)),
     "gsd_helicity::gsd_vorticity": (20, (16,)),
     "gsd_helicity::gsd_uh_columns": (13, (6, 7)),
-    "gsd_helicity::gsd_uh_fold": (6, (2, 3)),
+    "gsd_helicity::gsd_uh_fold": (8, (2, 3)),
     "gsd_helicity::gsd_vorticity_fold": (12, (5, 6, 7)),
     "uh_diag::uh_columns": (23, (18, 19)),
-    "uh_diag::uh_smooth_max": (5, (2,)),
+    "uh_diag::uh_smooth_max": (7, (2,)),
     "output_diagnostics::precipitation_buckets": (11, (5, 6, 7, 8)),
-    "output_diagnostics::native_precipitation_buckets": (13, (5, 6, 7, 8)),
+    "output_diagnostics::native_precipitation_buckets": (14, (5, 6, 7, 8)),
     "refl::refl10cm_morrison_column": (20, (16,)),
     "refl::refl10cm_thompson_column": (18, (14,)),
     "refl::refl10cm_kessler_cell": (6, (4,)),
@@ -551,7 +592,7 @@ DIAGNOSTIC_OUTPUTS = {
     "wdm6_refl::refl10cm_wdm6_column": (14, (10,)),
     "morrison_aero_refl::refl10cm_morrison_aero_column": (20, (16,)),
     "nwp_windows::nwp_windows": (20, (10,)),
-    "nwp_windows::nwp_window_resident": (30, tuple(range(12, 21))),
+    "nwp_windows::nwp_window_resident": (31, tuple(range(12, 21))),
     "nwp_windows::nwp_prepare": (13, (7, 8, 9)),
     "nwp_windows::nwp_prepare_resident": (15, (9, 10, 11)),
     "nwp_hail::nwp_hail": (28, (8, 9)),
@@ -1031,7 +1072,8 @@ class Recorder:
     def record_custom_op(self, name: str, bwd_fn: Callable[[], None]):
         self._ops.append((name, bwd_fn))
 
-    def reverse(self):
+    def reverse(self, mark=None):
+        """Pull the recorded window back.  ``mark`` is (a number of operations, a function called once after so many)."""
         # No launch is recorded after this: each copy now lives only as long as its launch's
         # reverse closure, so the card frees it once that closure has run.
         self._kept.clear()
@@ -1048,6 +1090,8 @@ class Recorder:
                 self._profile_grads(name, force=True)
                 raise
             n += 1
+            if mark is not None and n == mark[0]:
+                mark[1]()
             if prof and n % 50 == 0:
                 self._profile_grads(name)
         cp.cuda.Stream.null.synchronize()

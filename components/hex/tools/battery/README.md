@@ -58,6 +58,11 @@ exported through `OUT/rust/g0-rust-env.sh`. A program that does not build is nam
 skipping by name. `g0_summary.py` joins the three junit files: a test failed in any leg is failed; it is
 skipped only when every leg skipped it. Exit 1 on any failure.
 
+G0 also needs a run of the both-routes leg (below) on a card. `G0_ROUTES="<options of both_routes_gate.py>"` runs it at the
+end of `g0.sh`; `G0_ROUTES_RECEIPT=both-routes.json` names a run already made. `both_routes_gate.py --check RECEIPT`
+accepts it only when it ran every leg on both routes, every leg passed, and it ran this tree's `src/hexcore` byte for
+byte. Without one the gate is red. Until 0.7.15 nothing called the leg, and the last run on record was of 7 November 2026.
+
 Breakage it prevents: 0.7.1's G0 ran leg A alone with no Rust programs exported, so about 94 CuPy, 15 torch
 and 88 Rust-program tests skipped on every gate and 5 engine tests ran nowhere, while the gate read green.
 
@@ -82,8 +87,12 @@ broken checkout rather than a missing asset.
 ## Tier 3 (`gpu_gates.txt`) needs a big card
 
 ```sh
-# On a reserved CUDA device, run the device tests including the opt-in kernel comparisons.
-HEX_TEST_CUDA=1 PYTHONPATH=src python -m pytest -q -m 'gpu and not bigcard' $(awk '/^tests\/.*\.py$/ {print $1}' tools/battery/gpu_gates.txt)
+# On a reserved CUDA device: every card test, HEX_TEST_CUDA=1 as the one switch for all of them. Red on a failure
+# and on a listed test that did not run, unless card_skips.txt says what it waits for.
+# --references names the native MPAS and RRFS programs the word-for-word comparisons read; without them the gate
+# does not start (exit 2) and says how to build them. They are built once, on the machine that runs the gate:
+HX11_BUILD_ONLY=1 JOBS=16 HX11_INPUTS=<hx11-referee-inputs> bash tools/hx11_referee/hx11.sh WORK VENV "$PWD"
+python tools/battery/card_gate.py --out /tmp/card-gate --references WORK/ref-new/referee.env
 PYTHONPATH=src python -m pytest -q -m bigcard        # the capacity preflight
 # then the harnesses named in gpu_gates.txt
 # Optional extra device gate for gpu cases outside this list, including slow cases.

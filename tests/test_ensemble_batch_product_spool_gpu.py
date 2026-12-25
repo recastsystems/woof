@@ -297,6 +297,36 @@ def test_async_owned_stream_and_independent_process_spills_match_synchronous_byt
     assert values.get().tobytes() == before
 
 
+def test_a_chance_within_a_distance_alone_is_made_on_the_card_replay(tmp_path):
+    """THE BREAKAGE THIS PREVENTS (hex zoom ensemble, 21 Dec 2026): the card replay (gpu_replay) allocated every
+    inventory row unfilled and the frame took the NMEP row's presence for done, so a field with NMEP and no LPMM (uh01,
+    uh02, uh03) kept uninitialised memory and the frame was refused as a probability outside [0,1]."""
+    import cupy as cp
+    from woof import netcdf_bridge
+    renderer = _renderer()
+    latitude = np.broadcast_to(np.linspace(35, 35.3, 9, dtype=np.float32)[:, None], (9, 11)).copy()
+    longitude = np.broadcast_to(np.linspace(-99, -98.6, 11, dtype=np.float32), (9, 11)).copy()
+    requests = (FieldProducts("uh01", "m2 s-2", (25.0,), nmep_km=(10.0,), grid_spacing_m=3000.0),)
+    values = np.zeros((2, 9, 11), np.float32)
+    values[0, 4, 5] = 40.0
+    values[1, 2, 8] = 60.0
+    valid = "2026-12-21_13:00:00"
+    spool = NativeDiagnosticSpool(tmp_path / "card", members=2, requests=requests,
+        latitude=latitude, longitude=longitude, renderer=renderer, gpu_replay=True)
+    spool.submit({"uh01": cp.asarray(values)}, member_ids=(0, 1), valid_time=valid)
+    row = spool.finish(valid, available_bytes=1 << 27)
+    names = []
+    for product in row["products"]:
+        with netcdf_bridge.Dataset(spool.root / product) as reader:
+            for name, variable in reader.variables.items():
+                if name.endswith("_nmep"):
+                    plane = np.asarray(variable[:], dtype=np.float64)
+                    assert np.isfinite(plane).all() and plane.min() >= 0.0 and plane.max() <= 1.0, name
+                    assert plane.max() > 0.0, name
+                    names.append(name)
+    assert names, "the frame wrote no NMEP plane"
+
+
 @pytest.mark.parametrize("comparison", ["ge", "gt", "le", "lt"])
 def test_rust_cpu_reducer_matches_cuda_file_bytes_for_degenerate_member_words(tmp_path, comparison):
     import cupy as cp

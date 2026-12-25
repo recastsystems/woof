@@ -64,7 +64,7 @@ DEFAULT_LOCK_TIMEOUT_S = 600.0
 
 #: Override for the wait budget (seconds).  A test or a batch driver
 #: that would rather fail fast than queue sets this.
-LOCK_TIMEOUT_ENV = "WOOF_FETCH_LOCK_TIMEOUT_S"
+LOCK_TIMEOUT_ENV = "GPUWM_FETCH_LOCK_TIMEOUT_S"
 
 #: Override for the lock root: a folder this account can write.  Set it
 #: to one folder that every account writing the same output folders can
@@ -678,8 +678,16 @@ class OutputLock:
 def hold(kind: str, target: str | Path, *, timeout_s: float | None = None,
          progress=print,
          holder_progress: Callable[[], object] | None = None) -> OutputLock:
-    """``with hold('fetch-out', out):`` -- the single-writer contract."""
+    """``with hold('fetch-out', out):`` -- the single-writer contract.
 
+    A geography folder's waiter always watches the holder's bytes. The
+    first HRRR run of a machine downloads 1.11 GB into it, and at 2 MB/s
+    the second member of the same ensemble gave up after 600 s beside a
+    download that was still arriving (25 Dec 2026).
+    """
+
+    if holder_progress is None and kind == "fetch-geog":
+        holder_progress = DirectoryProgress(target)
     return OutputLock(kind, target, timeout_s=timeout_s, progress=progress,
                       holder_progress=holder_progress)
 

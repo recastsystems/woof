@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import importlib
 import math
+import os
+import time
 
 import numpy as np
 
@@ -27,9 +29,9 @@ from woof.ad.regional import options as _options
 from woof.ad.regional import precision as _precision
 from woof.ad.regional.cases import (StateCheckpointSlot, borrow_pinned_slab, return_pinned_slab,
                                      roots_by_path as _roots_by_path, snapshot)
-from woof.ad.regional.suite import (CHECKPOINTS, HELD, HELD_PREFIXES, HELD_RADIATION, HELD_SWITCHES,
-                                      RefusedOption, check_config, check_state, held_radiation_steps,
-                                      note_held_radiation, refuse_held_radiation)
+from woof.ad.regional.suite import (CHECKPOINTS, HELD, HELD_PREFIXES, HELD_SWITCHES, RefusedOption,
+                                      check_config, check_state, held_radiation_steps,
+                                      refuse_held_limiter_alone)
 
 __all__ = ["FAMILIES", "PROGNOSTIC", "attach", "detach", "attached", "load_handlers", "Adjoint",
            "RefusedOption", "Regularisation", "get_field", "set_field"]
@@ -37,7 +39,7 @@ __all__ = ["FAMILIES", "PROGNOSTIC", "attach", "detach", "attached", "load_handl
 Regularisation = _options.Regularisation
 
 FAMILIES = ("elementwise_glue", "dycore_core", "acoustic_adv", "diff_lbc", "thompson_mp",
-            "pbl_sfclay_noah", "rrtmgp_rad", "les")
+            "pbl_sfclay_noah", "rrtmgp_rad", "les", "lbc_outflow")
 
 ATMOSPHERE = ("u", "v", "w", "thp", "mup", "php", "qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr")
 LAND = ("tslb", "smois", "sh2o", "tsk")
@@ -74,6 +76,19 @@ def set_field(state, name, value):
         setattr(state, name, value)
     else:
         state.physics.fields[name] = value
+
+
+def gradient_precision(choice: str | None = None, *, rate: int | None = None) -> str:
+    """The derivative's arithmetic for ``choice``: None is ``WOOF_AD_GRAD_PREC``, then ``"auto"``.
+
+    ``"auto"`` is single precision on a card whose double rate is 1/16 of its single rate or less (every
+    GeForce and RTX PRO card) and double on any other.  THE BREAKAGE THIS PREVENTS: with double as the
+    default, ``woof sensitivity`` took 45 s and 31 GB of the card on a 576 km storm domain at 3 km where
+    single takes 15 s and 22 GB, for maps that cannot be told apart.
+    """
+    if choice is None and not os.environ.get(_precision.ENV, "").strip():
+        choice = "auto"
+    return _precision.resolve(choice, rate=rate)
 
 
 def load_handlers():
@@ -151,7 +166,9 @@ def attach(*, allow_unproven_arch: bool = False):
         raise RuntimeError("woof.ad.regional.attach() must run before the first model step in this "
                            "process: kernels are already loaded, and handles kept from before would not "
                            "be watched. Start a new process and attach first.")
+    from woof import fp32
     from woof.core import regional_speed
+    fp32.hold_binary64("the regional adjoint")    # its derivative kernels were checked against the binary64 text
     regional_speed.arwen_door_scope()    # no kernel is loaded yet: the whole process runs one arithmetic
     from woof.ad import observer
     from woof.core import ad_seams
@@ -235,11 +252,11 @@ def require_proven_families(cfg, *, allow_unproven_arch: bool = False, families=
 class Adjoint:
     """The adjoint of ``steps`` engine steps from ``state`` (which the steps advance).
 
-    ``held_radiation="allow"`` (the default since 3.0.11) runs a window in
-    which radiation is called and its heating is then held across later steps
-    of the window, with one log line citing what was measured over such
-    windows (``suite.note_held_radiation``); ``"refuse"`` stops it by name
-    before the reverse sweep (``suite.refuse_held_radiation``).
+    A window in which radiation is called and its heating is then held across
+    later steps runs like any other: the gradient is carried back through the
+    held heating to the call that made it (docs/adjoint.md, "Held radiation").
+    ``held_radiation`` is accepted as ``"allow"`` only, for scripts written
+    before the refusal was removed.
     ``regularisation`` (a :class:`Regularisation`, default None = the exact
     derivative) sets the experimental derivative-only options of options.py;
     the recorded forward is the engine's own whatever it holds.
@@ -259,13 +276,13 @@ class Adjoint:
     ``radiation="held"`` a window that holds radiation heating is not refused,
     since no derivative of radiation is taken.
 
-    ``precision`` (experimental, opt-in; ``woof.ad.regional.precision``) is the
-    arithmetic of the derivative: ``"f64"``, ``"f32"`` or ``"auto"`` (single on a
-    card whose double rate is 1/16 of its single rate or less).  None, the
-    default, reads ``WOOF_AD_GRAD_PREC`` and then takes ``"f64"``, which is the
-    derivative of every release before it, byte for byte.  The recorded forecast
-    is the same bytes in each.  The gradients are returned as float64 arrays in
-    each, and ``info["precision"]`` says which ran.
+    ``precision`` (``woof.ad.regional.precision``) is the arithmetic of the
+    derivative: ``"f64"``, ``"f32"`` or ``"auto"`` (single on a card whose double
+    rate is 1/16 of its single rate or less, double on any other).  None, the
+    default, reads ``WOOF_AD_GRAD_PREC`` and then takes ``"auto"``
+    (:func:`gradient_precision`).  The recorded forecast is the same bytes in
+    each.  The gradients are returned as float64 arrays in each, and
+    ``info["precision"]`` says which ran.
 
     ``checkpoints="host"`` keeps the checkpoint schedule's stored states
     (``slots``) in host memory the card reads directly, instead of on the card;
@@ -294,9 +311,13 @@ class Adjoint:
                  tke: str = "allow", cloud_water: str = "allow", rain_water: str = "allow",
                  allow_unproven_arch: bool = False, precision: str | None = None):
         from woof.ad.regional import les
-        self.precision = _precision.resolve(precision)
-        if held_radiation not in HELD_RADIATION:
-            raise ValueError(f"held_radiation must be one of {HELD_RADIATION}, not {held_radiation!r}")
+        self.precision = gradient_precision(precision)
+        if held_radiation != "allow":
+            raise ValueError(
+                f"held_radiation={held_radiation!r}: the refusal of held-radiation windows was removed in 3.1 "
+                "(storm32's php derivative read the same few per cent from the finite difference with radiation "
+                "called every step as with its heating held; docs/adjoint.md, 'Held radiation'); "
+                "every window runs, and the keyword takes only 'allow'")
         switches = {"pbl_top": pbl_top, "cloud_top_mixing": cloud_top_mixing, "limiters": limiters,
                     "microphysics": microphysics, "radiation": radiation}
         for name, val in switches.items():
@@ -304,8 +325,13 @@ class Adjoint:
                 raise ValueError(f"{name} must be one of {HELD}, not {val!r}")
         if checkpoints not in CHECKPOINTS:
             raise ValueError(f"checkpoints must be one of {CHECKPOINTS}, not {checkpoints!r}")
-        self.held_radiation = held_radiation
         self.held = tuple(n for n in HELD_SWITCHES if switches[n] == "held")
+        #: called in a window of three steps or more with the seconds the whole window takes at the pace so far: after the
+        #: second step is recorded (its reverse taken to be as long, which is the least it is), and once a step's share of the
+        #: tape is pulled back; with stored states, once the last step is recorded and pulled back
+        self.on_pace = None
+        self._recording_seconds = 0.0
+        refuse_held_limiter_alone(self.held)
         self.checkpoints = checkpoints
         self._overrides = _held_handlers(self.held)
         self._held_prefixes = tuple(p for n in self.held for p in HELD_PREFIXES.get(n, ()))
@@ -354,14 +380,6 @@ class Adjoint:
         if self.rec.active and self.stabilisers.step_filtered:
             self._record_step_filter(state)
         self._called[k] = self.rec.radiation_launches > n0
-        called = []
-        while len(called) in self._called:
-            called.append(self._called[len(called)])
-        if "radiation" not in self.held:
-            if self.held_radiation == "refuse":
-                refuse_held_radiation(called)
-            else:
-                note_held_radiation(called)
 
     def _arm(self, state):
         """Install this adjoint's handlers and held kernels on the recorder (undone by ``_disarm``).
@@ -445,9 +463,17 @@ class Adjoint:
         rec.held_launches = {}
         self._arm(self.state)
         rec.active = True
+        t_start = time.perf_counter()
         try:
             for k in range(int(steps)):
+                timed = k == 1 and int(steps) > 2 and self.on_pace is not None
+                if timed:                            # the second step: the first compiles and calls radiation
+                    cp.cuda.Stream.null.synchronize()
+                    t0 = time.perf_counter()
                 self._step(self.state, k)
+                if timed:
+                    cp.cuda.Stream.null.synchronize()
+                    self.on_pace(2.0 * int(steps) * (time.perf_counter() - t0))
         except RefusedOption:
             rec.active = False
             rec.close()
@@ -456,6 +482,7 @@ class Adjoint:
             rec.active = False
             self._disarm()
         cp.cuda.Stream.null.synchronize()
+        self._recording_seconds = time.perf_counter() - t_start
         rec.note_recorded()
         self.info = {"ops": rec.op_count, "kernels_seen": len(rec.kernel_counts),
                      "launches_seen": int(sum(rec.kernel_counts.values())), **self._radiation_info(),
@@ -464,7 +491,6 @@ class Adjoint:
 
     def _refuse_checkpoint_memory(self, slots: int) -> None:
         """Refuse a checkpointed large-eddy window whose slots cannot fit, before it runs (``les.checkpoint_memory``)."""
-        import os
         import cupy as cp
         from woof.ad.regional import les
         from woof.ad.regional.cases import _walk
@@ -494,13 +520,19 @@ class Adjoint:
         ``seeds`` maps prognostic field names to arrays (CuPy or NumPy) of the
         field's shape.  The state is advanced by ``steps`` steps.  ``slots``
         (an int) runs the checkpoint schedule with that many stored states.
+
+        ``seeds`` may instead be a function: it is called with the state at the
+        window's end and returns ``[(array, dJ/darray), ...]`` for any float
+        arrays that state holds (``woof.ad.regional.measures``: the rain on the
+        ground, the 2 m temperature, radar reflectivity).
         """
-        unknown = sorted(set(seeds) - set(self.fields))
+        from woof.ad.regional import les
+        named = {} if callable(seeds) else seeds
+        unknown = sorted(set(named) - set(self.fields))
         if unknown:
             raise ValueError(f"seeds name fields the adjoint does not report: {unknown}")
-        from woof.ad.regional import les
-        les.refuse_les_seeds(seeds, tke=self.tke, cloud_water=self.cloud_water, rain_water=self.rain_water)
-        if ("qr" in seeds and self.rain_water == "allow" and les.is_les(self.cfg)
+        les.refuse_les_seeds(named, tke=self.tke, cloud_water=self.cloud_water, rain_water=self.rain_water)
+        if ("qr" in named and self.rain_water == "allow" and les.is_les(self.cfg)
                 and int(getattr(self.cfg, "mp_physics", 0)) == 1):
             les.note_rain_water()
         if slots is not None and les.is_les(self.cfg):
@@ -509,15 +541,23 @@ class Adjoint:
         self.rec.close()                      # the registry is empty before its type is set
         self.rec.precision = self.precision
         self.rec.double_launches = {}
-        seeds, unscale = self._scaled_seeds(seeds)
+        self._unscale = 1.0
         with _options.use(self.regularisation), _precision.use(self.precision):
             if slots is not None:
                 grads = self._gradient_checkpointed(int(steps), seeds, int(slots))
             else:
                 grads = self._gradient_whole(int(steps), seeds)
-        return self._responses(self._reported(grads, unscale))
+        return self._responses(self._reported(grads, self._unscale))
 
-    def _scaled_seeds(self, seeds: dict) -> tuple[dict, float]:
+    def _seed(self, state, seeds) -> None:
+        """Put dJ/dx of the window's end state into the gradient buffers (``seeds``: a dict or a function)."""
+        import cupy as cp
+        pairs = seeds(state) if callable(seeds) else [(get_field(state, f), w) for f, w in seeds.items()]
+        words, self._unscale = self._scaled_seeds([w for _, w in pairs])
+        for (arr, _), w in zip(pairs, words):
+            self.rec.add_grad(arr, cp.asarray(w, dtype=self.rec.grad_dtype))
+
+    def _scaled_seeds(self, seeds: list) -> tuple[list, float]:
         """In single precision: the seeds times the power of two that brings their largest word to [1, 2),
         and the factor that undoes it (in double precision: the seeds themselves, and 1).
 
@@ -530,15 +570,14 @@ class Adjoint:
             return seeds, 1.0
         import cupy as cp
         big = 0.0
-        for w in seeds.values():
+        for w in seeds:
             if getattr(w, "size", 0):
                 big = max(big, float(abs(w).max()))
         if not (big > 0.0 and math.isfinite(big)):
             return seeds, 1.0
         exponent = math.frexp(big)[1] - 1
         scale = math.ldexp(1.0, -exponent)
-        return ({f: cp.asarray(w, dtype=cp.float64) * scale for f, w in seeds.items()},
-                math.ldexp(1.0, exponent))
+        return [cp.asarray(w, dtype=cp.float64) * scale for w in seeds], math.ldexp(1.0, exponent)
 
     def _reported(self, grads: dict, unscale: float) -> dict:
         """The gradients as float64 arrays in the seeds' own units, with ``info`` naming the precision that ran."""
@@ -551,16 +590,27 @@ class Adjoint:
         return {f: g.astype(cp.float64) * unscale for f, g in grads.items()}
 
     def _gradient_whole(self, steps: int, seeds: dict) -> dict:
-        import cupy as cp
         start = self._record(steps)
         rec = self.rec
-        for f, w in seeds.items():
-            rec.add_grad(get_field(self.state, f), cp.asarray(w, dtype=rec.grad_dtype))
-        rec.reverse()
+        self._seed(self.state, seeds)
+        rec.reverse(self._pace_mark(steps))
         out = {f: rec.grad_view(start[f]).copy() for f in self.fields}
         rec.close()
         self.info.update(rec.tape_info())
         return out
+
+    def _pace_mark(self, steps: int):
+        """Where :meth:`Recorder.reverse` tells ``on_pace``: once a step's share of the recorded operations is pulled back."""
+        if steps <= 2 or self.on_pace is None:
+            return None
+        import cupy as cp
+        cp.cuda.Stream.null.synchronize()
+        whole, share, t0 = self.rec.op_count, max(1, self.rec.op_count // steps), time.perf_counter()
+
+        def pulled():
+            cp.cuda.Stream.null.synchronize()
+            self.on_pace(self._recording_seconds + whole / share * (time.perf_counter() - t0))
+        return share, pulled
 
     def _responses(self, grads: dict) -> dict:
         """The gradients reported, and ``info`` naming what is approximate or refused.
@@ -583,7 +633,6 @@ class Adjoint:
     # -- checkpointed: one step recorded at a time ----------------------------------------------
     def _gradient_checkpointed(self, steps: int, seeds: dict, slots: int) -> dict:
         import gc
-        import os
         import cupy as cp
         from woof.ad import revolve
 
@@ -636,6 +685,10 @@ class Adjoint:
         def reverse(step):
             nonlocal carry_host_slab, carry_on_host
             st = holder[0]
+            timed = step == steps - 1 and steps > 2 and self.on_pace is not None
+            if timed:
+                cp.cuda.Stream.null.synchronize()
+                t0 = time.perf_counter()
             rec.close()
             rec.register_state(st)
             rec.set_const_roots(_static_grid_roots(st))
@@ -661,8 +714,7 @@ class Adjoint:
                     end.append(end_slot)
                 else:
                     end.append(st)
-                for f, w in seeds.items():
-                    rec.add_grad(get_field(st, f), cp.asarray(w, dtype=rec.grad_dtype))
+                self._seed(st, seeds)
             else:
                 after = _roots_by_path(st)
                 if carry_on_host:
@@ -694,6 +746,9 @@ class Adjoint:
                             rec.grad_view(root).reshape(-1)[...] += g.reshape(-1)
                     carry_dev.clear()
             rec.reverse()
+            if timed:
+                cp.cuda.Stream.null.synchronize()
+                self.on_pace(steps * (time.perf_counter() - t0))
             if step > 0:
                 active = []
                 total = 0

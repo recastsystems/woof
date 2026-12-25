@@ -23,9 +23,23 @@ For each interval the liquid precipitation is the difference of RAINNC +
 RAINC + RAINSH. The native precipitation-type classifier uses the lowest-level
 microphysics fall fluxes (rain 5, snow 1, graupel 3 m/s), a total flux of at
 least 0.1 mm/h, and a liquid fraction of at least 0.7. The surface gate is
-T2 < 273.15 K or, when supplied, TSK < 273.15 K. A cold surface alone does
-not convert snow or ice pellets into freezing rain. Missing QSNOW is not
-interpreted as rain.
+T2 <= 273.15 K or, when supplied, TSK < 273.15 K with T2 below 276.15 K. A cold
+surface alone does not convert snow or ice pellets into freezing rain. Missing
+QSNOW is not interpreted as rain. The snow and graupel that reached the ground
+within the interval (the change of SNOWNC + GRAUPELNC) are not freezing rain:
+they are sleet. The liquid of a rain and snow mix, and of an interval with no
+type at its end, is freezing rain where T2 <= 273.15 K.
+
+The snow, sleet, freezing rain and rain amounts of single runs and ensembles
+follow one rule, and together they are the precipitation:
+
+- Each saved interval takes the type at its end. Rain that fell before a change
+  to snow is therefore counted as snow for that one interval, and hourly output
+  keeps this small.
+- Snow and graupel that fell in an interval that ends as rain or freezing rain
+  are sleet.
+- Where the 2 m air is 3 C or warmer at the interval's end, all of it is rain.
+  Ice that reaches the ground there is hail or melting graupel.
 
 FRAM uses interval-average liquid rate, endpoint 10 m wind magnitude and a
 pressure-aware psychrometric wet-bulb temperature from T2/Q2/PSFC. Predictor
@@ -73,10 +87,16 @@ licence; CUDA and Python driver changes use the engine Apache-2.0 licence.
 
 ## Observation binding
 
-`python -m woof.ensemble.ice_accretion verify REQUEST.json OUTDIR` (the
+`woof verify ice RUN OUTDIR` (the
 packaged `rw_ice_verify` Rust binary) binds the native ensemble NetCDF files to
-ASOS CSV reports and an optional mPING archive export. The request names
-`frames`, `asos_csv`, `mping_json` and `max_distance_km` (default 15 km).
+ASOS CSV reports and an optional mPING archive export. Given a run folder it
+reads each domain's product frames that carry ice products
+(`<domain>/ensemble/products/ensemble_*.nc`), fetches the IEM ASOS reports with
+weather codes, METAR and hourly ice for the domain's box and the run's span
+(`--asos-csv FILE` uses a saved export instead), and writes one request per
+domain into `OUTDIR/dNN` (`--domain dNN` for one; `--mping-json`,
+`--max-distance-km`). Given a REQUEST.json it binds what that names: `frames`,
+`asos_csv`, `mping_json` and `max_distance_km` (default 15 km).
 IEM CSV input must include station, valid, lat, lon and wxcodes or metar;
 tmpf and ice_accretion_1hr are optional. mPING input accepts a JSON report
 array or an API results array, with descriptive labels, observation_time or

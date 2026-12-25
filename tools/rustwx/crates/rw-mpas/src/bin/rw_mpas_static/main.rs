@@ -28,6 +28,7 @@
 //! 2. a first argument naming a tool (`rw_mpas_static verify --request ...`);
 //! 3. otherwise the static door, with the argument vector it always had.
 
+mod albedo_place;
 mod bounded;
 mod door;
 mod gwd_replace;
@@ -56,7 +57,7 @@ pub struct Tool {
 
 /// Every tool besides the door, in the order `--abi` and `--help` list them.
 /// A new tool is a row here and a module; nothing else dispatches.
-pub const TOOLS: [Tool; 5] = [
+pub const TOOLS: [Tool; 6] = [
     Tool {
         name: "bounded",
         legacy: "rw_mpas_static_bounded",
@@ -86,6 +87,12 @@ pub const TOOLS: [Tool; 5] = [
         legacy: "rw_mpas_verify",
         summary: "stored-word MPAS stream comparison (reads through the netCDF C library)",
         run: verify::main_with,
+    },
+    Tool {
+        name: "albedo-place",
+        legacy: "rw_mpas_albedo_place",
+        summary: "give a static or init the centred (or native) form of its two MODIS albedo fields, in a side file",
+        run: albedo_place::main_with,
     },
 ];
 

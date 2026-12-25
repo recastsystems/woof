@@ -53,14 +53,15 @@ def _compute_coszen_now(rad_callable, state, cfg) -> cp.ndarray:
             + valid_time.microsecond / 3.6e9)
     julian = F((julday - 1) + hour / 24.0)
     generation = getattr(cfg, "solar_generation", "wrf_480")
-    if generation == "wrf_480":
+    if generation != "wrf_461":
         from woof.core.solar import radiation_calendar, solar_geometry_device
         julian, xtime, gmt = radiation_calendar(
             rad_callable.start_time, float(state.elapsed_seconds))
         radt_minutes = F(cfg.radt if cfg.radt > 0.0 else cfg.radt_minutes)
         xt_mid = xtime + radt_minutes * F(0.5)
         _ds, coszen_d, _hrang = solar_geometry_device(
-            julian, xt_mid, gmt, lat_flat, lon_flat)
+            julian, xt_mid, gmt, lat_flat, lon_flat,
+            generation=generation, year=valid_time.year)
         return coszen_d.reshape(ny, nx)
     gmt = F(rad_callable.start_time.hour + rad_callable.start_time.minute / 60.0
             + rad_callable.start_time.second / 3600.0

@@ -114,7 +114,7 @@ extern "C" __global__ void g4_aux_refl(const float *qv,const float *qr,const flo
         if(lg[k])ilg[k]=1./glibc_pow((double)((float)t[5]*(float)t[6])*t[2]/(double)rg[k],(double)(1.f/4.f));
     }
     int k0=0;bool melting=false;
-    for(int k=nz-2;k>=0;--k)if(temp[k*ncol+col]>273.15f&&lr[k]&&(ls[k+1]||lg[k+1])){k0=max(k+1,k0);melting=true;break;}
+    for(int k=nz-2;k>=0&&!melting;--k)if(temp[k*ncol+col]>273.15f&&lr[k]&&(ls[k+1]||lg[k+1])){k0=max(k+1,k0);melting=true;}
     const float common=(.176f/.93f)*(6.f/3.1415926536f)*(6.f/3.1415926536f);
     float sc=common*((float)t[4]/900.f)*((float)t[4]/900.f),gc=common*((float)t[5]/900.f)*((float)t[5]/900.f);
     cd mw=cd_make(t[15],t[16]),mi=cd_make(t[17],t[18]);

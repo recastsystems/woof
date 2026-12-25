@@ -28,9 +28,9 @@ consumer name rather than a new code path.
 
 The default set carries only permissively licensed sources.  Soil categories come from the SoilGrids250m
 tiles (CC BY 4.0) in the ``soilgrids`` archive, and deep-soil temperature
-from ``soiltemp_era5_1deg``, which is not downloaded at all: it is BUILT
-into the root from ERA5 by ``rw_zarr soiltemp-climatology``
-(:data:`GEOG_PRODUCERS`).  WPS's own defaults for those two fields, the
+from ``soiltemp_era5_1deg``, which is not downloaded at all: the finished
+dataset, reduced from ERA5 by ``rw_zarr soiltemp-climatology``
+(:data:`GEOG_PRODUCERS`), ships in this package and is copied into the root.  WPS's own defaults for those two fields, the
 FAO-UNESCO soil tiles and ISLSCP-I's ``soiltemp_1deg``, and the BNU soil
 pair WPS offers beside them are pins with a
 ``licence_hold``: fetched and selected by name only, with their terms
@@ -213,11 +213,10 @@ class GeogArchive:
     ``available_sources`` lists the hosts that carry these exact bytes.
     The first serves requests whose preferred host does not carry the file.
 
-    ``producer`` names a row of :data:`GEOG_PRODUCERS` for a dataset that
-    is BUILT into the root from a public source rather than downloaded as
-    a tarball (no filename, no tarball pin; ``archive_bytes`` is what the
-    build reads over the network, so the size quoted before a fetch is
-    right).  ``licence_hold`` is non-empty for a dataset whose licence
+    ``producer`` names a row of :data:`GEOG_PRODUCERS` for a dataset
+    reduced from a public source rather than downloaded as a tarball (no
+    filename, no tarball pin).  The finished dataset is in this package
+    (:data:`SHIPPED_GEOG`), so ``archive_bytes`` is 0.  ``licence_hold`` is non-empty for a dataset whose licence
     does not clear the public-package bar (permissive terms only on any
     default path; WPS_GEOG soil sources that are not permissive are held
     out of the default geog set): it is
@@ -256,6 +255,12 @@ class GeogArchive:
     producer: str | None = None
     licence_hold: str = ""
     mirror_hold: str = ""
+    # A container's children by door, for a door that reads fewer than all
+    # of them: ``((consumer, (child, ...)), ...)``.  A door without a row
+    # reads every child.  ``--datasets wrf`` stages only its own children
+    # (two of soilgrids' seven, 1.9 of 13.1 GB) by byte range out of the
+    # same pinned archive (:func:`parse_children`).
+    children_for: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 #: The terms of the WPS_GEOG sources held out of the default set, quoted
@@ -312,6 +317,7 @@ class GeogProducer:
     ``command`` is the ``rw_zarr`` subcommand, ``request`` the JSON it
     reads (sources, reduction constants); ``licence`` and ``attribution``
     travel into the dataset's ``PROVENANCE.json`` and the fetch manifest.
+    ``read_bytes`` is what building it again reads over the network.
     """
 
     command: str
@@ -319,6 +325,12 @@ class GeogProducer:
     source: str
     licence: str
     attribution: str
+    read_bytes: int = 0
+
+
+#: Finished :data:`GEOG_PRODUCERS` datasets, one folder each. THE BREAKAGE THIS PREVENTS: every fresh
+#: ``woof fetch-geog`` read 459 MB of ERA5 to write the same two 69 kB tiles.
+SHIPPED_GEOG = Path(__file__).resolve().parent / "data" / "geog"
 
 
 #: Deep-soil temperature, SOILTEMP: ERA5's 1990-2019 hourly climatology
@@ -355,8 +367,7 @@ GEOG_PRODUCERS: dict[str, GeogProducer] = {
         source=("ERA5 hourly climatology 1990-2019 (WeatherBench 2, Google "
                 "Cloud public bucket gs://weatherbench2)"),
         licence=("Licence to Use Copernicus Products (https://cds.climate."
-                 "copernicus.eu/api/v2/terms/static/licence-to-use-"
-                 "copernicus-products.pdf): "
+                 "copernicus.eu/licences/licence-to-use-copernicus-products): "
                  "free, worldwide, commercial use allowed, attribution "
                  "required"),
         attribution=("Contains modified Copernicus Climate Change Service "
@@ -365,7 +376,9 @@ GEOG_PRODUCERS: dict[str, GeogProducer] = {
                      "processed by WeatherBench 2 (Rasp et al. 2024, "
                      "doi:10.1029/2023MS004019). Neither the European "
                      "Commission nor ECMWF is responsible for any use of "
-                     "this information.")),
+                     "this information."),
+        # The 2 m temperature cube's 13 chunks on GCS, measured 2026-10-21.
+        read_bytes=459_000_000),
 }
 
 
@@ -427,13 +440,11 @@ GEOG_ARCHIVES: tuple[GeogArchive, ...] = (
         "maxsnowalb_modis", "maxsnowalb_modis.tar.bz2", 4446019,
         "eca29b1707e184c942eb8f1bfdbafbb4e6650cb97c15784c293fda39e24c1371",
         52359972, required_by=_WRF_AND_MESH),
-    # The default deep-soil temperature, built at fetch time from ERA5
-    # (GEOG_PRODUCERS) in soiltemp_1deg's exact layout.  459 MB is the
-    # network read (the 2 m temperature cube's 13 chunks on GCS, measured
-    # 2026-10-21; built in 8.4 s on a rented box); the dataset itself is
-    # two 69 kB tiles, its index and PROVENANCE.json.
+    # The default deep-soil temperature, reduced from ERA5 (GEOG_PRODUCERS)
+    # in soiltemp_1deg's exact layout: two 69 kB tiles, their index and
+    # PROVENANCE.json, copied from this package (SHIPPED_GEOG).
     GeogArchive(
-        "soiltemp_era5_1deg", "", 459_000_000, "", 143_000,
+        "soiltemp_era5_1deg", "", 0, "", 143_000,
         in_mandatory_bundle=False, required_by=_WRF_AND_MESH,
         available_sources=GEOG_SOURCES, pin_date="2026-10-21",
         pin_host="storage.googleapis.com",
@@ -462,7 +473,10 @@ GEOG_ARCHIVES: tuple[GeogArchive, ...] = (
         ("soilcomp", "texture_top", "texture_bot",
          "texture_layer1", "texture_layer2",
          "texture_layer3", "texture_layer4"),
-        in_mandatory_bundle=False, required_by=_WRF_AND_MESH),
+        in_mandatory_bundle=False, required_by=_WRF_AND_MESH,
+        # The WRF static builder reads the soil categories only: 31.7 MB of
+        # the 864 MB archive, 1.9 GB of the 13.1 GB it unpacks to.
+        children_for=((GEOG_CONSUMER_WRF, ("texture_top", "texture_bot")),)),
     # The mesh door's native static (2.9.0 default) reads land use exactly
     # as MPAS-A v8.4.2 init_atmosphere does: MODIFIED_IGBP_MODIS_NOAH from
     # the 20-class archive WITHOUT lakes (a lake is water, category 17;
@@ -555,10 +569,7 @@ GEOG_ARCHIVES: tuple[GeogArchive, ...] = (
         download_source="ncar", licence_hold=ISLSCP_SOILTEMP_HOLD),
     # Alternative 30 arc-second, 16-category soil textures selected by
     # geog_data_res=bnu_soil_30s. No one states their licence, so they are
-    # fetched by name only. An HRRR start off HRRR's own grid reads them where
-    # a tree holds them and builds on the default texture where it does not
-    # (woof.static.build.without_held_datasets). Pinned from official TLS
-    # downloads.
+    # fetched by name only. Pinned from official TLS downloads.
     GeogArchive(
         "bnu_soiltype_top", "bnu_soiltype_top.tar.bz2", 8198836,
         "7a7eb86d585c3dc6b32297f1ea4622d929aacadc70f16e14e0193a06f233038a",
@@ -750,7 +761,8 @@ def packaged_recipe_datasets() -> tuple[str, ...]:
     return tuple(a.dataset for a in GEOG_ARCHIVES if a.dataset in owners)
 
 
-def size_phrase(datasets: tuple[str, ...] | None = None) -> str:
+def size_phrase(datasets: tuple[str, ...] | None = None, *,
+                consumers: tuple[str, ...] | None = None) -> str:
     """``'~2.2 GB compressed, ~30 GB unpacked'`` for a set of pins.
 
     ``None`` means the default fetch set. Decimal
@@ -766,8 +778,11 @@ def size_phrase(datasets: tuple[str, ...] | None = None) -> str:
 
     chosen = (tuple(a for a in GEOG_ARCHIVES if a.fetch_by_default) if datasets is None
               else tuple(archive_for(name) for name in datasets))
-    compressed = sum(archive.archive_bytes for archive in chosen) / 1e9
-    unpacked = sum(archive.extracted_bytes for archive in chosen) / 1e9
+    # ``consumers``: what those doors stage of a container (part_sizes).
+    sizes = [part_sizes(archive.dataset, children_needed(archive.dataset, consumers)
+                        if consumers else None) for archive in chosen]
+    compressed = sum(size[0] for size in sizes) / 1e9
+    unpacked = sum(size[1] for size in sizes) / 1e9
     return (f"~{compressed:.1f} GB compressed, "
             f"~{unpacked:.0f} GB unpacked")
 
@@ -820,6 +835,77 @@ def parse_datasets(raw: str) -> tuple[str, ...]:
             f"'all', a consumer name ({', '.join(GEOG_CONSUMERS)}), or names "
             f"from: {', '.join(known)}")
     return tuple(name for name in known if name in picked)
+
+
+def children_needed(dataset: str, consumers) -> tuple[str, ...]:
+    """The child folders of ``dataset`` that ``consumers``' doors read, in table order.
+
+    ``()`` for a dataset without children.  A door with no row in
+    ``children_for`` reads every child.
+    """
+
+    archive = archive_for(dataset)
+    if not archive.index_subdirs:
+        return ()
+    rows = dict(archive.children_for)
+    wanted: set[str] = set()
+    for consumer in consumers:
+        wanted.update(rows.get(consumer, archive.index_subdirs))
+    return tuple(child for child in archive.index_subdirs if child in wanted)
+
+
+def _child_members(archive: GeogArchive, children) -> list[str] | None:
+    """The archive members under ``children``, or None when only the whole archive will do.
+
+    None for a dataset without children, for all of them, and for an
+    archive this package carries no block table of (woof.geog_area).
+    """
+
+    if not children or not archive.index_subdirs or set(archive.index_subdirs) <= set(children):
+        return None
+    from woof import geog_area
+    tiles = geog_area.table(archive.filename)
+    if tiles is None:
+        return None
+    return [name for name in tiles.members
+            if len(parts := name.split("/")) > 2 and parts[1] in children]
+
+
+def part_sizes(dataset: str, children=None) -> tuple[int, int]:
+    """``(download, unpacked)`` bytes of ``dataset``, or of only ``children`` of it."""
+
+    archive = archive_for(dataset)
+    members = _child_members(archive, children)
+    if members is None:
+        return archive.archive_bytes, archive.extracted_bytes
+    from woof import geog_area
+    tiles = geog_area.table(archive.filename)
+    return (geog_area.download_bytes(tiles, members),
+            sum(tiles.members[name][1] for name in members))
+
+
+def parse_children(raw: str) -> dict[str, tuple[str, ...]]:
+    """``{dataset: children}`` for the containers ``--datasets raw`` stages only part of.
+
+    THE BREAKAGE THIS PREVENTS: ``--datasets wrf``, the regional setup,
+    downloaded the 864 MB soilgrids archive and unpacked all seven of its
+    folders, 13.1 GB, where the WRF static builder reads two of them
+    (texture_top and texture_bot, 1.9 GB, 31.7 MB by byte range).
+
+    Only a request made of door names stages part of a container.  A
+    dataset named outright, ``default`` and ``all`` stage all of it, and so
+    does a door set that together reads every child (``wrf,mesh``).
+    """
+
+    doors = [part.strip() for part in raw.split(",") if part.strip()]
+    if not doors or not all(door in GEOG_CONSUMERS for door in doors):
+        return {}
+    subsets = {}
+    for dataset in parse_datasets(raw):
+        children = children_needed(dataset, doors)
+        if _child_members(archive_for(dataset), children) is not None:
+            subsets[dataset] = children
+    return subsets
 
 
 def resolve_source(source: str | None, bundle: bool) -> str:
@@ -1056,7 +1142,8 @@ def installed_receipt(root: Path, dataset: str) -> dict | None:
 
 
 def validate_dataset_dir(root: Path, dataset: str, *,
-                         check_receipt: bool = True) -> tuple[bool, str]:
+                         check_receipt: bool = True,
+                         children: tuple[str, ...] | None = None) -> tuple[bool, str]:
     """(ok, detail) for one staged dataset directory.
 
     The bar is doctor's own -- the directory exists and carries its WPS
@@ -1081,6 +1168,9 @@ def validate_dataset_dir(root: Path, dataset: str, *,
 
     ``check_receipt=False`` asks for the historical index-only bar, for
     callers validating a tree they have just staged themselves.
+
+    ``children`` judges only those folders of a container (a door that
+    reads part of it, :func:`children_needed`); None judges every one.
     """
 
     directory = root / dataset
@@ -1090,6 +1180,8 @@ def validate_dataset_dir(root: Path, dataset: str, *,
         subdirs = archive_for(dataset).index_subdirs
     except ValueError:
         subdirs = ()
+    if children is not None and subdirs:
+        subdirs = tuple(child for child in subdirs if child in children)
     # A single-dataset archive carries one index at the top; a container
     # archive carries one per declared child.  Every index named here has
     # to pass, so a container missing one child is a finding, not a pass
@@ -1243,8 +1335,12 @@ def download_archive(url: str, dest: Path, *, expected_bytes: int,
                      progress, label: str, strict_size: bool = True,
                      urlopen_fn=_default_urlopen,
                      report_every_bytes: int | None = None,
-                     expected_sha256: str | None = None) -> dict | None:
-    """Default transport: bounded Rust range GETs with an in-stream pin."""
+                     expected_sha256: str | None = None,
+                     offset: int | None = None) -> dict | None:
+    """Default transport: bounded Rust range GETs with an in-stream pin.
+
+    ``offset`` takes only the ``expected_bytes`` that start there in a longer
+    file; the pin is then theirs."""
     # Retain the explicit injected legacy transport for pre-existing callers.
     # Production callers always supply the hash and use the Rust door.
     if urlopen_fn is not _default_urlopen:
@@ -1270,6 +1366,7 @@ def download_archive(url: str, dest: Path, *, expected_bytes: int,
         try:
             record = _rw_asset("asset", url=url, output=dest,
                                bytes=expected_bytes, sha256=expected_sha256,
+                               **({} if offset is None else {"offset": offset}),
                                on_progress=lambda received, total: progress(
                                    f"fetch-geog {label}: {received:,} of {total or expected_bytes:,} B"))
         except GeogFetchError as error:
@@ -1743,8 +1840,47 @@ PRODUCED_PROVENANCE_NAME = "PROVENANCE.json"
 PRODUCED_PROVENANCE_SCHEMA = "arwen.geog-produced-dataset.v1"
 
 
+def _published(root: Path, dataset: str, provenance: dict):
+    """The fetch engine's ``(manifest key, entry, None, label, 1)`` for a dataset now in place."""
+    files, total = dataset_corpus(root, dataset)
+    entry = {key: provenance[key] for key in ("producer", "source", "licence", "attribution", "request", "sha256")}
+    entry |= {"datasets": {dataset: {"files": files, "bytes": total}},
+              "fetched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    return f"produced:{dataset}", entry, None, dataset, 1
+
+
+def stage_shipped_dataset(root: Path, dataset: str, *, progress=print):
+    """Copy the finished dataset this package carries into ``root``; None when the package has none.
+
+    Its ``PROVENANCE.json`` names the source, licence, attribution and tile hashes; every file is checked against
+    those hashes before the folder is renamed into place."""
+    shipped = SHIPPED_GEOG / dataset
+    if not (shipped / PRODUCED_PROVENANCE_NAME).is_file():
+        return None
+    provenance = json.loads((shipped / PRODUCED_PROVENANCE_NAME).read_text(encoding="utf-8"))
+    work = root / ARCHIVE_SUBDIR / f"{dataset}.produce"
+    shutil.rmtree(work, ignore_errors=True)
+    copied = work / dataset
+    copied.mkdir(parents=True)
+    for name in (*provenance["sha256"], PRODUCED_PROVENANCE_NAME):
+        shutil.copyfile(shipped / name, copied / name)
+    for name, digest in provenance["sha256"].items():
+        if sha256_file(copied / name) != digest:
+            raise GeogFetchError(f"{shipped / name} does not match its recorded sha256; reinstall woof")
+    target = root / dataset
+    if target.exists():
+        _quarantine(target, progress, dataset)
+    os.replace(copied, target)
+    shutil.rmtree(work, ignore_errors=True)
+    progress(f"fetch-geog {dataset}: copied from this package ({provenance['source']})")
+    return _published(root, dataset, provenance)
+
+
 def produce_dataset(root: Path, dataset: str, *, progress=print):
-    """Build a :data:`GEOG_PRODUCERS` dataset into ``root``.
+    """Build a :data:`GEOG_PRODUCERS` dataset into ``root`` from its source.
+
+    Only for ``--rebuild-soil-temperature``, or a package without the finished copy
+    (:func:`stage_shipped_dataset`).
 
     The native reader (``rw_zarr <command>``) reads the public source,
     reduces it and writes the WPS tiles and index; this function only
@@ -1812,19 +1948,11 @@ def produce_dataset(root: Path, dataset: str, *, progress=print):
         _quarantine(target, progress, dataset)
     os.replace(built, target)
     shutil.rmtree(work, ignore_errors=True)
-    files, total = dataset_corpus(root, dataset)
     out = receipt.get("output", {})
     progress(f"fetch-geog {dataset}: built in {provenance['wall_s']} s, "
              f"{out.get('land_cells')} land cells, "
              f"{out.get('min_k', 0):.2f}..{out.get('max_k', 0):.2f} K")
-    entry = {
-        "producer": archive.producer, "source": producer.source,
-        "licence": producer.licence, "attribution": producer.attribution,
-        "request": producer.request, "sha256": tiles,
-        "datasets": {dataset: {"files": files, "bytes": total}},
-        "fetched_at": produced_at,
-    }
-    return f"produced:{dataset}", entry, None, dataset, 1
+    return _published(root, dataset, provenance)
 
 
 # ---------------------------------------------------------------------------
@@ -1832,7 +1960,8 @@ def produce_dataset(root: Path, dataset: str, *, progress=print):
 # ---------------------------------------------------------------------------
 
 def _print_listing(datasets: tuple[str, ...], source: str,
-                   root: Path, *, explain: bool = False) -> None:
+                   root: Path, *, explain: bool = False,
+                   children: dict[str, tuple[str, ...]] | None = None) -> None:
     # The total is what a fetch of this root would DOWNLOAD, so it sums
     # the datasets marked "needed" and nothing else -- the same skip
     # decision fetch_geog takes.  It used to sum every requested dataset
@@ -1847,17 +1976,17 @@ def _print_listing(datasets: tuple[str, ...], source: str,
           f"({archive_url('<archive>', source)})")
     for name in datasets:
         archive = archive_for(name)
-        ok, _ = validate_dataset_dir(root, name)
+        part = (children or {}).get(name)
+        download, unpacked = part_sizes(name, part)
+        ok, _ = validate_dataset_dir(root, name, children=part)
         if not ok:
             needed += 1
-            total_archive += archive.archive_bytes
-            total_extracted += archive.extracted_bytes
+            total_archive += download
+            total_extracted += unpacked
         state = "staged" if ok else "needed"
         if archive.producer:
             producer = GEOG_PRODUCERS[archive.producer]
-            print(f"  {state}  {name}: built from {producer.source}, "
-                  f"~{archive.archive_bytes / (1024 * 1024):.0f} MiB read; "
-                  f"{producer.licence}")
+            print(f"  {state}  {name}: in this package, no download; from {producer.source}; {producer.licence}")
             continue
         # The host the fetch itself will use (stage_one's choice), so the
         # plan names the URL the download will actually open.
@@ -1866,9 +1995,11 @@ def _print_listing(datasets: tuple[str, ...], source: str,
             else archive.available_sources[0])
         source_note = (f"; {actual_source} only, absent from mirror"
                        if actual_source != source else f"; source {source}")
-        print(f"  {state}  {name}: {archive.filename} "
-              f"{archive.archive_bytes / (1024 * 1024):.1f} MiB "
-              f"(~{archive.extracted_bytes / (1024 * 1024):.0f} MiB "
+        what = (f"{', '.join(part)} of {archive.filename}, by byte range" if part
+                else archive.filename)
+        print(f"  {state}  {name}: {what} "
+              f"{download / (1024 * 1024):.1f} MiB "
+              f"(~{unpacked / (1024 * 1024):.0f} MiB "
               f"unpacked){source_note}")
         if archive.licence_hold:
             print(f"           held out of the default geography: "
@@ -1939,12 +2070,16 @@ def _share_with_root_group(folder: Path, root: Path) -> None:
 
 def fetch_geog(*, root: Path, datasets: tuple[str, ...], source: str,
                bundle: bool = False, keep_archives: bool = False,
-               allow_drift: bool = False, progress=print,
-               urlopen_fn=_default_urlopen) -> int:
+               allow_drift: bool = False, rebuild: bool = False, progress=print,
+               urlopen_fn=_default_urlopen,
+               children: dict[str, tuple[str, ...]] | None = None) -> int:
     """Stage ``datasets`` under ``root``; the fetch-geog engine.
 
     Returns the count of datasets newly staged (0 = everything was
-    already present and valid).
+    already present and valid).  ``rebuild`` builds each produced dataset
+    from its source again, staged or not, instead of copying the package's.
+    ``children`` (:func:`parse_children`) stages only those folders of a
+    container, by byte range.
 
     One writer per geog root: the classification, the archive
     downloads, the extractions and every manifest publication run under
@@ -1957,8 +2092,8 @@ def fetch_geog(*, root: Path, datasets: tuple[str, ...], source: str,
     with fetch_guard.hold("fetch-geog", root, progress=progress):
         return _fetch_geog_locked(
             root=root, datasets=datasets, source=source, bundle=bundle,
-            keep_archives=keep_archives, allow_drift=allow_drift,
-            progress=progress, urlopen_fn=urlopen_fn)
+            keep_archives=keep_archives, allow_drift=allow_drift, rebuild=rebuild,
+            progress=progress, urlopen_fn=urlopen_fn, children=children)
 
 
 # GMTED EAST OF 180.  The WPS_GEOG GMTED2010 30" terrain stores 0 m on land
@@ -2043,13 +2178,15 @@ def repair_gmted_east_of_180(root: Path, *, progress=print) -> int:
 
 def _fetch_geog_locked(*, root: Path, datasets: tuple[str, ...], source: str,
                        bundle: bool, keep_archives: bool, allow_drift: bool,
-                       progress, urlopen_fn) -> int:
+                       progress, urlopen_fn, rebuild: bool = False,
+                       children: dict[str, tuple[str, ...]] | None = None) -> int:
     """The fetch-geog engine, with the geog-root lock already held."""
 
+    children = {} if bundle else dict(children or {})
     needed: list[str] = []
     for name in datasets:
-        ok, detail = validate_dataset_dir(root, name)
-        if ok:
+        ok, detail = validate_dataset_dir(root, name, children=children.get(name))
+        if ok and not (rebuild and archive_for(name).producer):
             progress(f"fetch-geog {name}: {detail} -- skipped")
         else:
             needed.append(name)
@@ -2114,11 +2251,11 @@ def _fetch_geog_locked(*, root: Path, datasets: tuple[str, ...], source: str,
     # need staging (the ones above were skipped as already valid);
     # under --bundle the download is the one bundle archive however few
     # datasets are extracted from it.
-    download = ((MANDATORY_BUNDLE_BYTES
-                 + sum(archive_for(name).archive_bytes for name in produced))
-                if bundle else
-                sum(archive_for(name).archive_bytes for name in needed))
-    unpacked = sum(archive_for(name).extracted_bytes for name in needed)
+    download = (MANDATORY_BUNDLE_BYTES if bundle and set(needed) - set(produced) else
+                sum(part_sizes(name, children.get(name))[0] for name in needed))
+    if rebuild:
+        download += sum(GEOG_PRODUCERS[archive_for(name).producer].read_bytes for name in produced)
+    unpacked = sum(part_sizes(name, children.get(name))[1] for name in needed)
     progress(f"fetch-geog: {len(needed)} of {len(datasets)} requested "
              f"datasets need staging: {_bytes_label(download)} download, "
              f"~{_human_size(unpacked)} unpacked")
@@ -2221,9 +2358,55 @@ def _fetch_geog_locked(*, root: Path, datasets: tuple[str, ...], source: str,
             progress(f"fetch-geog {label}: removed verified archive "
                      f"{dest.name} (--keep-archives retains it)")
 
+    def stage_children(name, wanted, actual_source):
+        # A door that reads part of a container gets that part: its members
+        # by byte range out of the same pinned archive, each held to its
+        # SHA-256 (woof.geog_area), published as one folder with a receipt
+        # naming the children.  A later request for the rest finds them
+        # missing and stages the whole archive over it.
+        from woof import geog_area
+        archive = archive_for(name)
+        tiles = geog_area.table(archive.filename)
+        members = _child_members(archive, wanted)
+        sources = [actual_source, *(item for item in archive.available_sources if item != actual_source)]
+        urls = [archive_url(archive.filename, item) for item in sources]
+        download, unpacked = part_sizes(name, wanted)
+        progress(f"fetch-geog {name}: {', '.join(wanted)}, the {len(wanted)} of its "
+                 f"{len(archive.index_subdirs)} folders this door reads: {_bytes_label(download)} "
+                 f"by byte range, ~{_human_size(unpacked)} unpacked (--datasets {name} stages all of them)")
+        tmp = _extraction_staging(root)
+        final = root / name
+        try:
+            geog_area.fetch_members(tiles, members, tmp, urls,
+                                    opener=urlopen if urlopen_fn is _default_urlopen else urlopen_fn)
+            ok, detail = validate_dataset_dir(tmp, name, check_receipt=False, children=wanted)
+            if not ok:
+                raise GeogFetchError(f"fetch-geog {name}: {detail}; incomplete tiles must not be published")
+            if final.exists():
+                _quarantine(final, progress, name)
+            os.replace(tmp / name, final)
+        finally:
+            if tmp.exists():
+                shutil.rmtree(tmp)
+        files, total = dataset_corpus(root, name)
+        progress(f"fetch-geog {name}: staged {final} ({files} files, {total:,} B)")
+        entry = {
+            "url": urls[0], "source": actual_source,
+            "archive_bytes": archive.archive_bytes,
+            "archive_sha256": archive.archive_sha256, "pinned": True,
+            "byte_ranges": True,
+            "datasets": {name: {"files": files, "bytes": total, "children": list(wanted)}},
+            "fetched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        return archive.filename, entry, None, name, 1
+
+    def stage_produced(name):
+        return ((None if rebuild else stage_shipped_dataset(root, name, progress=progress))
+                or produce_dataset(root, name, progress=progress))
+
     if bundle:
         for name in produced:
-            publish_finished(produce_dataset(root, name, progress=progress))
+            publish_finished(stage_produced(name))
         downloaded = tuple(name for name in needed if name not in produced)
         if downloaded:
             publish_finished(run_archive(
@@ -2233,12 +2416,14 @@ def _fetch_geog_locked(*, root: Path, datasets: tuple[str, ...], source: str,
         def stage_one(name):
             archive = archive_for(name)
             if archive.producer:
-                return produce_dataset(root, name, progress=progress)
+                return stage_produced(name)
             actual_source = (source if source in archive.available_sources
                              else archive.available_sources[0])
             if actual_source != source:
                 progress(f"fetch-geog {name}: unavailable on {source}; "
                          f"using {actual_source}")
+            if name in children:
+                return stage_children(name, children[name], actual_source)
             return run_archive(archive.filename, archive.archive_bytes,
                         archive.archive_sha256, (name,), name, actual_source)
         # Four codecs and four bounded network pools. No unbounded CPU fanout.
@@ -2255,7 +2440,7 @@ def _fetch_geog_locked(*, root: Path, datasets: tuple[str, ...], source: str,
 
     failures = []
     for name in datasets:
-        ok, detail = validate_dataset_dir(root, name)
+        ok, detail = validate_dataset_dir(root, name, children=children.get(name))
         if not ok:
             failures.append(detail)
     if failures:
@@ -2289,15 +2474,14 @@ def archive_names_for_paths(required) -> set[str]:
     return {owners[name] for name in required}
 
 
-def geography_for_run(config_path: Path, *, geog_root: Path | None = None) -> dict:
+def geography_for_run(config_path: Path, *, footprints: bool = False) -> dict:
     """Read the same selectors and grid applicability as the static builder.
 
-    Without ``geog_root`` this is what ``fetch-geog --config`` stages.  With
-    it, what a run builds from that tree: datasets a static source's table
-    chose and the tree lacks give way to the default ones, as they do in the
-    build (woof.static.build.unstaged_recipe), and ``unstaged_recipe`` maps
-    the source to them.  A table's choice of a dataset whose licence is held
-    out is never staged: only its name on ``--datasets`` fetches one.
+    ``paths`` names the dataset folders themselves (two children of the soil
+    archive, not its seven).  ``footprints`` adds what woof.geog_area fetches
+    tiles by: ``grids`` by domain id, and ``domains_reading``, the domains over
+    whose ground each folder is read.  A nest that moves reads over its
+    nearest parent that does not: its statics are cut from one corridor there.
 
     A complete published source supplies the unchanged default legend metadata.
     Partial sources retain the entire baseline because the builder builds it all.
@@ -2305,9 +2489,9 @@ def geography_for_run(config_path: Path, *, geog_root: Path | None = None) -> di
     from woof.case_data import optional_case_data_from_tables
     from woof.experiment import load_experiment
     from woof.static.build import (GeogSelection, _DEFAULT_GEOG_DIRS, _BASE_STATIC_FIELDS,
-                                    unstaged_recipe, without_held_datasets)
+)
     from woof.static.external_source import (off_grid_tokens, served_names,
-                                             source_window)
+                                             source_window, takes_soil_cells)
     from woof.static.projection import grids_from_wps_namelist, grids_from_projection_config
     from woof.static.highres_production import resolve_static_highres
     from woof.wps_domain_ids import domain_ids_from_wps_text
@@ -2341,8 +2525,11 @@ def geography_for_run(config_path: Path, *, geog_root: Path | None = None) -> di
         grids = grids_from_projection_config(experiment)
         ids = [domain.grid_id for domain in experiment.domains]
     domains = {domain.grid_id: domain for domain in experiment.domains}
-    required, statics, unstaged = set(), set(), {}
+    required, statics, soils = set(), set(), set()
+    reading: dict[str, set[int]] = {}
+    binding: dict[str, set[int]] = {}
     for domain_id, grid in zip(ids, grids):
+        before, required = required, set()
         if data is not None:
             selection = GeogSelection.from_case_data(data, domain_id=domain_id, own_recipe=False)
         else:
@@ -2356,6 +2543,9 @@ def geography_for_run(config_path: Path, *, geog_root: Path | None = None) -> di
                 served = served_names(source)
                 statics.add(source.row.id)
             else:
+                if (takes_soil_cells(source)
+                        and selection.resolution_tokens == ("default",)):
+                    soils.add(source.row.id)
                 # A native source's child can rebuild from different WPS
                 # datasets. Resolve its row's recipe exactly as build_static
                 # does, before fetch-geog stages or go checks those datasets.
@@ -2366,13 +2556,12 @@ def geography_for_run(config_path: Path, *, geog_root: Path | None = None) -> di
                 # datasets, which `fetch-geog --config` never staged.
                 tokens = (off_grid_tokens(source, grid)
                           if selection.resolution_tokens == ("default",) else None)
-                tokens, held = without_held_datasets(source, tokens, geog_root)
-                lacking = (unstaged_recipe(selection, tokens, geog_root)
-                           if geog_root is not None and source.recipe_yields else ())
-                if geog_root is not None and (held or lacking):
-                    unstaged[source.id] = tuple(sorted({*held, *lacking}))
-                if not lacking:
-                    selection = selection.with_off_grid_tokens(tokens)
+                selection = selection.with_off_grid_tokens(tokens)
+        # A nested run's catalog check (hrrr_native_static.verified_static_catalog)
+        # binds the index of every dataset each domain selects, a root its source
+        # serves included, though that root reads none of their tiles.
+        for role in _DEFAULT_GEOG_DIRS:
+            binding.setdefault(getattr(selection, role), set()).add(domain_id)
         if _BASE_STATIC_FIELDS <= served:
             from woof.static.geog import DEFAULT_LANDUSE_ATTRS as _DEFAULT_LANDUSE_ATTRS
             attrs = source.row.attrs_map
@@ -2385,19 +2574,40 @@ def geography_for_run(config_path: Path, *, geog_root: Path | None = None) -> di
         cfg = domains[domain_id].run
         if getattr(cfg, "sf_lake_physics", 0) and "LAKE_DEPTH" not in served:
             required.add("lake_depth")
-        from woof.static.orographic import required_static_fields_for, orographic_paths
+        from woof.static.orographic import (GWDO_480_TOPO_DATASET, orographic_paths,
+                                             required_static_fields_for)
         drag = tuple(name for name in required_static_fields_for(cfg) if name not in served)
+        if "ELVMAX" in drag:
+            required.add(GWDO_480_TOPO_DATASET)
         if drag:
             paths = orographic_paths(drag, selection.root, selection.resolution_tokens)
             required.update(path.relative_to(selection.root).as_posix() for path in paths.values())
             required.add(selection.landuse)
+        for name in required:
+            reading.setdefault(name, set()).add(domain_id)
+        required |= before
+    folders = sorted(required)
     required = archive_names_for_paths(required)
     datasets = [a.dataset for a in GEOG_ARCHIVES if a.dataset in required]
     from woof.static.external_source import static_source_row
-    return {"datasets": datasets, "static_sources": sorted(statics),
-            **({} if geog_root is None else {"unstaged_recipe": unstaged}),
+    soils -= statics  # The whole file holds its soil block.
+    more = {}
+    if footprints:
+        from woof.core.nest_reach import mover_reach
+
+        def ground(domain_id):
+            while (parent := getattr(domains[domain_id], "parent_id", None)) in domains and parent != domain_id \
+                    and mover_reach(experiment, domain_id) is not None:
+                domain_id = parent
+            return domain_id
+        more = {"grids": dict(zip(ids, grids)),
+                "domains_reading": {name: sorted({ground(i) for i in where}) for name, where in reading.items()},
+                "domains_binding_index": {name: sorted(where) for name, where in binding.items()}}
+    return {"datasets": datasets, "paths": folders, "static_sources": sorted(statics), **more,
+            "static_soil": sorted(soils),
             "archive_bytes": sum(archive_for(name).archive_bytes for name in datasets),
-            "static_bytes": sum(static_source_row(name).bytes for name in statics)}
+            "static_bytes": (sum(static_source_row(name).bytes for name in statics)
+                             + sum(static_source_row(name).soil_cells_bytes for name in soils))}
 
 
 #: The table that marks an ArWen Global experiment (gpuwm-global).
@@ -2515,16 +2725,39 @@ def _print_only(args) -> bool:
     return bool(getattr(args, "list", False)) or explain_enabled(args)
 
 
+def _fetch_tiles(config_path: Path, plan: dict, root: Path, print_only: bool) -> int:
+    """``fetch-geog --config --tiles``: the tiles under this experiment's domains, as ``woof go`` fetches them."""
+    from woof import geog_area
+    root.mkdir(parents=True, exist_ok=True)
+    if print_only:
+        print(json.dumps({**plan, "reads_from": str(geog_area.run_tree(root, config_path)),
+                          "summary": geog_area.fetch_note(root, config_path)}, indent=2))
+        return 0
+    tree = geog_area.stage_for_run(root, config_path)
+    from woof.static.external_source import fetch_soil_cells, fetch_static_source
+    for source_id in plan["static_sources"]:
+        fetch_static_source(source_id, tree)
+    for source_id in plan["static_soil"]:
+        fetch_soil_cells(source_id, tree)
+    return 0
+
+
 def fetch_geog_main(args) -> int:
     from woof.explain import explain_enabled
 
     print_only = _print_only(args)
     config_path = getattr(args, "config", None)
+    tiles = getattr(args, "tiles", False)
+    if tiles and (config_path is None or args.bundle):
+        raise GeogFetchError("--tiles goes with --config FILE, and not with --bundle")
     if config_path is not None:
         import tomllib
 
         config_path = resolve_run_config(config_path)
         raw = tomllib.loads(Path(config_path).read_text(encoding="utf-8-sig"))
+        if tiles and (is_global_config(raw) or "case_data" in raw):
+            raise GeogFetchError("--tiles is for the runs woof go prepares; an ArWen Global experiment and a "
+                                 "configuration with [case_data] read whole datasets: leave --tiles out")
         if is_global_config(raw):
             plan = geography_for_global_run(Path(config_path), raw)
             root = (Path(args.root) if args.root is not None
@@ -2542,13 +2775,17 @@ def fetch_geog_main(args) -> int:
         else:
             plan = geography_for_run(Path(config_path))
             root = Path(args.root) if args.root is not None else config_geog_root(Path(config_path))
+            if tiles:
+                return _fetch_tiles(Path(config_path), plan, root, print_only)
         if print_only:
             print(json.dumps(plan, indent=2))
             return 0
         root.mkdir(parents=True, exist_ok=True)
-        from woof.static.external_source import fetch_static_source
+        from woof.static.external_source import fetch_soil_cells, fetch_static_source
         for source_id in plan["static_sources"]:
             fetch_static_source(source_id, root)
+        for source_id in plan.get("static_soil", ()):
+            fetch_soil_cells(source_id, root)
         fetch_geog(root=root, datasets=tuple(plan["datasets"]),
                    source=resolve_source(args.source, args.bundle),
                    bundle=args.bundle, keep_archives=args.keep_archives,
@@ -2559,18 +2796,27 @@ def fetch_geog_main(args) -> int:
         # A published static file a configuration names with [static]
         # source (woof.static.external_source), staged beside the
         # datasets under <root>/static_sources/<id>/.
-        from woof.static.external_source import fetch_static_source
+        from woof.static.external_source import fetch_soil_cells, fetch_static_source
         root = Path(args.root) if args.root is not None else default_geog_root()
+        soil_only = getattr(args, "soil_only", False)
         if print_only:
             from woof.static.external_source import static_source_row
             row = static_source_row(static_source)
+            if soil_only and row.soil_cells is not None:
+                print(f"fetch-geog: would stage the soil types of static source "
+                      f"{row.id} ({row.soil_cells_bytes:,} B) from {row.url} into "
+                      f"{root / 'static_sources' / row.id}; nothing fetched")
+                return 0
             print(f"fetch-geog: would stage static source {row.id} "
                   f"({row.filename}, {row.bytes:,} B) from {row.url} "
                   f"into {root / 'static_sources' / row.id}; nothing fetched")
             return 0
-        fetch_static_source(static_source, root)
+        (fetch_soil_cells if soil_only else fetch_static_source)(static_source, root)
         return 0
+    if getattr(args, "soil_only", False):
+        raise GeogFetchError("--soil-only goes with --static-source ID")
     datasets = parse_datasets(args.datasets)
+    children = parse_children(args.datasets)
     source = resolve_source(args.source, args.bundle)
     if args.root is not None:
         root = Path(args.root)
@@ -2579,7 +2825,8 @@ def fetch_geog_main(args) -> int:
         print(f"fetch-geog: --root not given; staging into {root} "
               f"({default_geog_root_reason()})")
     if print_only:
-        _print_listing(datasets, source, root, explain=explain_enabled(args))
+        _print_listing(datasets, source, root, explain=explain_enabled(args),
+                       children=children)
         if explain_enabled(args):
             print("fetch-geog: --explain prints the plan only; nothing was "
                   "downloaded or written.  Run the same command without "
@@ -2587,7 +2834,9 @@ def fetch_geog_main(args) -> int:
         return 0
     fetch_geog(root=root, datasets=datasets, source=source,
                bundle=args.bundle, keep_archives=args.keep_archives,
-               allow_drift=args.allow_upstream_drift)
+               allow_drift=args.allow_upstream_drift,
+               rebuild=getattr(args, "rebuild_soil_temperature", False),
+               children=children)
     return 0
 
 
@@ -2611,6 +2860,10 @@ def register_cli(subparsers) -> None:
         help="resolve only the geography this experiment's domains read; includes selected published static sources. "
              "An ArWen Global experiment works too, by path or, with gpuwm-global installed, by its shipped name")
     parser.add_argument(
+        "--tiles", action="store_true",
+        help="with --config: fetch only the tiles under its domains, into <root>/regional, as woof go does by "
+             "itself; for a computer that goes offline before the run")
+    parser.add_argument(
         "--root", type=Path, default=None, metavar="DIR",
         help="geog root to stage into (default: $GPUWM_WPS_GEOG when set, "
              "else $GPUWM_CASE_DATA_ROOT/WPS_GEOG, exactly what woof doctor "
@@ -2630,7 +2883,7 @@ def register_cli(subparsers) -> None:
              f"a regional forecast reads, HRRR's own soil texture included, '{GEOG_CONSUMER_MESH}' is what "
              "woof mesh needs for the static half of its pair.  Use "
              f"'--datasets {GEOG_CONSUMER_WRF}' to stage only those "
-             f"{wrf_count} ({size_phrase(wrf_set)}) and leave out the "
+             f"{wrf_count} ({size_phrase(wrf_set, consumers=(GEOG_CONSUMER_WRF,))}) and leave out the "
              f"other {len(skipped)} of the default set "
              f"({size_phrase(skipped)}); --list prints the plan's own "
              "total for any selection")
@@ -2651,6 +2904,12 @@ def register_cli(subparsers) -> None:
         help="keep the verified tarballs under <root>/"
              f"{ARCHIVE_SUBDIR} after extraction (default: remove each "
              "one after its datasets validate)")
+    read = GEOG_PRODUCERS[archive_for("soiltemp_era5_1deg").producer].read_bytes
+    parser.add_argument(
+        "--rebuild-soil-temperature", action="store_true",
+        help="build soiltemp_era5_1deg from the ERA5 archive again "
+             f"({read / 1e6:.0f} MB read) instead of copying the finished "
+             "dataset this package carries; the tiles come out the same")
     parser.add_argument(
         "--allow-upstream-drift", action="store_true",
         help="legacy spelling; refused by the native production route "
@@ -2663,6 +2922,10 @@ def register_cli(subparsers) -> None:
              "file a configuration names with [static] source; verified "
              "against the row's size and SHA-256 and staged under "
              "<root>/static_sources/<ID>/")
+    parser.add_argument(
+        "--soil-only", action="store_true",
+        help="with --static-source, stage only the file's soil types, which a "
+             "domain on another spacing or map projection reads")
     parser.add_argument(
         "--list", action="store_true",
         help="print the dataset/size/source table and per-dataset "
@@ -2689,5 +2952,6 @@ __all__ = [
     "geog_datasets", "packaged_recipe_datasets", "parse_datasets",
     "register_cli", "resolve_source",
     "sha256_file", "size_phrase", "validate_dataset_dir",
+    "children_needed", "parse_children", "part_sizes",
     "WRF_FETCH_COMMAND",
 ]

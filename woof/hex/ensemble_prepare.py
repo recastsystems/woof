@@ -1,6 +1,7 @@
 """Prepare table-driven source members and earlier cycles at one valid time."""
 from __future__ import annotations
 
+from .met_names import met_glob
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 import json
@@ -95,7 +96,7 @@ def run_prepare(args):
                     if path.is_file() and not path.name.endswith((".json", ".log")):
                         deleted.append({"path": str(path), "bytes": path.stat().st_size})
                         path.unlink()
-        for pattern in ("MET:*", "*.vertical.nc", "derived-geometry-*.npz"):
+        for pattern in (met_glob("MET"), "*.vertical.nc", "derived-geometry-*.npz"):
             for path in root.glob(pattern):
                 if path.is_file():
                     deleted.append({"path": str(path), "bytes": path.stat().st_size})

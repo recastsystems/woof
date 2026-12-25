@@ -56,6 +56,36 @@ def identity(monkeypatch):
     monkeypatch.setattr(model, "restart_identity_payload", lambda exp: {"dt": 3, "physics": 16})
 
 
+def test_a_resume_given_while_the_ensemble_still_runs_is_refused_and_changes_nothing(tmp_path, identity):
+    """THE BREAKAGE THIS PREVENTS (24 Dec 2026): ``woof resume`` given while the run was still going put the folder back to
+    the last checkpoint under it; the run lost a member and the resume ended with "product worker input or artifact is not
+    an owned file"."""
+    first, seen = Collector(tmp_path), []
+
+    def never(inputs, **options):
+        raise AssertionError("a second run began in the folder of the first")
+
+    def files():
+        return {path.relative_to(tmp_path).as_posix(): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+
+    def running(inputs, **options):
+        member = current_capture().member_id
+        first.submit(member_id=member)
+        if member == 1:
+            before = files()
+            for roster in (tmp_path / restart_roster.ROSTER, None):   # resume, and the same run given twice
+                with pytest.raises(ValueError, match="is still running") as refused:
+                    session(tmp_path, Collector(tmp_path), roster).run_prepared(never, prepared(0))
+                seen.append(str(refused.value))
+            assert files() == before
+        return {"status": "PASS", "member": member, "state_sha256": f"member-{member}-state"}
+
+    session(tmp_path, first).run_prepared(running, prepared(0))
+    assert len(seen) == 2 and str(tmp_path) in seen[0] and first.rows == [0, 1, 2]
+    with restart_roster.working_in(tmp_path):   # free again once the run has ended
+        pass
+
+
 def test_finished_members_are_retained_and_fresh_session_restores_the_original_roster(tmp_path, identity):
     first = Collector(tmp_path)
     def interrupted(inputs, **options):
@@ -744,6 +774,79 @@ def test_resume_reuses_only_exact_prepared_bindings(tmp_path, monkeypatch):
     args = SimpleNamespace(restart_roster=tmp_path / restart_roster.ROSTER, outdir=tmp_path)
     assert restart_roster.resume_prepared_roster(args, object()) == 0
     assert opened == [2, 4, 5]
+    assert captured["render_products"] is None
+
+
+@pytest.mark.parametrize("kept, asked, passed", [
+    (["mean", "prob", "percentile"], None, "all,percentile"), (["mean", "prob"], None, None), ([], None, "none"),
+    (["mean", "prob", "percentile"], "all,percentile", "all,percentile"), (["mean", "percentile"], "all", "all")])
+def test_a_resumed_ensemble_draws_the_maps_its_first_run_asked_for(tmp_path, monkeypatch, kept, asked, passed):
+    """The breakage this prevents: an ensemble started with ``--products all,percentile`` was refused when it resumed,
+    as one with "different members, seeds, products or accumulation start": the resume passed no products on."""
+    from contextlib import contextmanager
+    from woof import stage_cli, prepared_single_domain_forecast
+    from woof.ensemble import door
+    from woof.ensemble.production import products_percentile
+    restart_roster.atomic_json(tmp_path / restart_roster.INPUTS, {"members": [
+        dict(member_id=0, prepared_root=str(tmp_path / "bank"), experiment_config=str(tmp_path / "a.toml"),
+             wps_namelist=None)]})
+    restart_roster.atomic_json(tmp_path / restart_roster.IDENTITIES, {"member_order": [0]})
+    (tmp_path / ".ensemble-resume").mkdir()
+    restart_roster.atomic_json(tmp_path / ".ensemble-resume" / "collector.json", {"replay": {"render_products": kept}})
+    monkeypatch.setattr(restart_roster, "verify_roster", lambda *a, **kw: None)
+    monkeypatch.setattr(stage_cli, "resolve_bundle", lambda root: {"layout": "single"})
+    monkeypatch.setattr(stage_cli, "sim_command", lambda *a, **kw: ["python", "-m", "runner"])
+    monkeypatch.setattr(restart_roster, "resume_recipe_request", lambda request, _: request)
+    captured = {}
+
+    @contextmanager
+    def scope(*a, **kw):
+        captured.update(kw)
+        yield
+
+    monkeypatch.setattr(door, "production_run_scope", scope)
+    monkeypatch.setattr(prepared_single_domain_forecast, "main", lambda *a, **kw: 0)
+    args = SimpleNamespace(restart_roster=tmp_path / restart_roster.ROSTER, outdir=tmp_path, render_products=asked)
+    assert restart_roster.resume_prepared_roster(args, object()) == 0
+    assert captured["render_products"] == passed
+    if asked is None:
+        assert products_percentile(passed) == ("percentile" in kept)
+
+
+@pytest.mark.parametrize("before, again", [
+    ({"status": "forecasting"}, {}),
+    ({"status": "complete", "members_not_completed": [3], "failed_members": [{"member_ids": [3]}], "note": "9 of 10"}, {}),
+    ({"status": "complete", "members_not_completed": [3], "note": "9 of 10"}, {"members_not_completed": [3], "note": "9 of 10"})])
+def test_a_finished_continuation_is_in_the_receipt_of_the_run_it_continued(tmp_path, monkeypatch, before, again):
+    """THE BREAKAGE THIS PREVENTS (24 Dec 2026): an ensemble finished by ``woof resume`` was "forecasting" for good in its
+    ensemble-recipe.json, and one whose lost member had run again would still have named it as missing."""
+    from contextlib import contextmanager
+    from woof import stage_cli, prepared_single_domain_forecast
+    from woof.ensemble import door
+    root = tmp_path / "run"
+    restart_roster.atomic_json(root / restart_roster.INPUTS, {"members": [
+        dict(member_id=0, prepared_root=str(tmp_path / "bank"), experiment_config=str(tmp_path / "a.toml"), wps_namelist=None)]})
+    restart_roster.atomic_json(root / restart_roster.IDENTITIES, {"member_order": [0]})
+    restart_roster.atomic_json(tmp_path / "ensemble-recipe.json", {"config": "a.toml", **before})
+    monkeypatch.setattr(restart_roster, "verify_roster", lambda *a, **kw: None)
+    monkeypatch.setattr(stage_cli, "resolve_bundle", lambda root: {"layout": "single"})
+    monkeypatch.setattr(stage_cli, "sim_command", lambda *a, **kw: ["python", "-m", "runner"])
+    monkeypatch.setattr(restart_roster, "resume_recipe_request", lambda request, _: request)
+
+    @contextmanager
+    def scope(*a, **kw):
+        yield
+        restart_roster.atomic_json(root / "ensemble-run.json", {"status": "PASS", **again})
+
+    monkeypatch.setattr(door, "production_run_scope", scope)
+    codes = iter((75, 0))
+    monkeypatch.setattr(prepared_single_domain_forecast, "main", lambda *a, **kw: next(codes))
+    args = SimpleNamespace(restart_roster=root / restart_roster.ROSTER, outdir=root, render_products=None)
+    said = lambda: json.loads((tmp_path / "ensemble-recipe.json").read_text())
+    assert restart_roster.resume_prepared_roster(args, object()) == 75
+    assert said() == {"config": "a.toml", **before}, "a continuation that stopped changes nothing"
+    assert restart_roster.resume_prepared_roster(args, object()) == 0
+    assert said() == {"config": "a.toml", "status": "complete", **again}
 
 
 def test_member_completion_seal_defers_when_the_product_drain_is_busy(tmp_path, identity):

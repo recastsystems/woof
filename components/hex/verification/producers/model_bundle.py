@@ -23,8 +23,8 @@ because a bundle that derives silently is a bundle nobody can check:
 * `dewpoint_k` is formed from `Q2` and `PSFC` by the engine's own
   dewpoint-from-mixing-ratio (rustwx-calc/src/derived.rs:653-658, transcribed
   exactly): e = max(q*p/(0.622+q), 1e-10 hPa), Td = 243.5*ln(e/6.112) /
-  (17.67 - ln(e/6.112)). q2 is clamped nonnegative at this boundary only --
-  the history stream preserves the scheme's occasional small negatives.
+  (17.67 - ln(e/6.112)), never above T2. q2 is clamped nonnegative at this boundary
+  only -- the history stream preserves the scheme's occasional small negatives.
 
 ```sh
 python verification/producers/model_bundle.py \
@@ -68,16 +68,18 @@ def composite_reflectivity_dbz(refl_levels: "np.ndarray") -> "np.ndarray":
     return np.max(refl_levels, axis=0)
 
 
-def dewpoint_k(q2_kgkg: "np.ndarray", psfc_pa: "np.ndarray") -> "np.ndarray":
+def dewpoint_k(q2_kgkg: "np.ndarray", psfc_pa: "np.ndarray", t2_k=None) -> "np.ndarray":
     """The engine's dewpoint-from-mixing-ratio, transcribed exactly from
-    rustwx-calc/src/derived.rs:653-658, in kelvin."""
+    rustwx-calc/src/derived.rs, in kelvin, and never above the 2 m temperature
+    ``t2_k`` of the same air, as the engine's maps and stores have it."""
 
     q = np.maximum(np.asarray(q2_kgkg, dtype=np.float64), 0.0)
     pressure_hpa = np.asarray(psfc_pa, dtype=np.float64) / 100.0
     vapor_pressure_hpa = np.maximum(
         q * pressure_hpa / (0.622 + q), 1.0e-10)
     ln_e = np.log(vapor_pressure_hpa / 6.112)
-    return (243.5 * ln_e) / (17.67 - ln_e) + 273.15
+    dewpoint = (243.5 * ln_e) / (17.67 - ln_e) + 273.15
+    return dewpoint if t2_k is None else np.where(dewpoint > t2_k, t2_k, dewpoint)
 
 
 def digest(path: pathlib.Path) -> str:
@@ -130,7 +132,7 @@ def read_frame(path: pathlib.Path) -> dict:
             "wind_speed_ms": np.hypot(surface("U10"), surface("V10")),
             "surface_pressure_pa": surface("PSFC"),
             "reflectivity_dbz": composite_reflectivity_dbz(surface("REFL_10CM")),
-            "dewpoint_k": dewpoint_k(surface("Q2"), surface("PSFC")),
+            "dewpoint_k": dewpoint_k(surface("Q2"), surface("PSFC"), surface("T2")),
             "absent_wrf_fields": str(getattr(dataset, "MPAS_ABSENT_WRF_FIELDS", "")),
         }
 

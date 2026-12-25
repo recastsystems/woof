@@ -57,13 +57,14 @@ void gwdo480_column(const real *u, const real *v, const real *t,
                     const real *ol4, const real *omax_in, const real *sina,
                     const real *cosa, real *du, real *dv,
                     real *dtaux3d, real *dtauy3d, real *dusfcg, real *dvsfcg,
-                    real dxmeter, real deltim, real dx_factor, int if_nonhyd,
+                    TD_DX_ARG, real deltim, real dx_factor, int if_nonhyd,
                     real g_, real cp_, real rd_, real fv_, real pi_,
                     int nz, int ny, int nx)
 {
     int col = blockIdx.x * blockDim.x + threadIdx.x;
     int st = ny * nx;
     if (col >= st || nz > TD_KMAX) return;
+    TD_DX_READ
     const int kgwdmin = 2, mdir = 8;
     const real qmin = 1.0e-30f, ric = 0.25f, velmin = 1.0f, rimin = -100.0f;
     const real bnv2min = 1.0e-5f, efacmin = 0.0f, efacmax = 10.0f;

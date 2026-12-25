@@ -410,6 +410,11 @@ def morrison_refl_melting_for(state, cfg) -> bool:
         return explicit
     if type(state).__module__ == MPAS_SEAM_STATE_MODULE:
         return False
+    return _exact_physics(cfg)
+
+
+def _exact_physics(cfg) -> bool:
+    """Whether ``cfg`` asks for WRF's own words (``physics.mode = "exact"``)."""
     from woof import correct_mode
     if not any(hasattr(cfg, key) for key in correct_mode.CORRECTION_KEYS):
         # A configuration that carries no mode at all (a bare namespace a
@@ -417,6 +422,37 @@ def morrison_refl_melting_for(state, cfg) -> bool:
         return not correct_mode.CORRECT_KEYS_DEFAULT
     return (correct_mode.resolution_of(cfg).mode
             == correct_mode.PHYSICS_MODE_EXACT)
+
+
+_MORRISON_DRY_F32 = """
+    const float rho = 0.622f * p / ({R}f * t * (fmaxf(qv, 1.0e-10f) + 0.622f));
+    float z = 3.0e-4f;                                  // mm^6 m^-3: the three 1e-22 floors
+    bool bad = false;
+    const float q[3] = {{qr, qs, qg}}, n[3] = {{nr, ns, ng}};
+    const float a[3] = {{ar, as, ag}}, d[3] = {{dr, ds, dg}};
+    for (int i = 0; i < 3; ++i) {{
+        if (!(q[i] > 1.0e-9f)) continue;
+        const float number = n[i] * rho;
+        if (!(number > 0.0f) || !isfinite(number)) {{ bad = true; continue; }}
+        // 1e18 number g7 / lam^6, the lengths in millimetres
+        const float mm = 1.0e3f / cbrtf(a[i] * number / (q[i] * rho)), mm2 = mm * mm;
+        z += d[i] * number * mm2 * mm2 * mm2 - 1.0e-4f;
+    }}
+    refl = bad ? nanf("") : fmaxf(10.0f * log10f(z), -35.0f);
+"""
+_MORRISON_DRY_KERNEL: list = []
+
+
+def _morrison_dry_binary32(qv, qr, nr, qs, ns, qg, ng, t, p, refl, slopes, factors) -> None:
+    """:func:`launch_refl10cm_morrison_dry` on the default path: one binary32 kernel over the field."""
+    import cupy as cp
+    if not _MORRISON_DRY_KERNEL:
+        _MORRISON_DRY_KERNEL.append(cp.ElementwiseKernel(
+            "float32 qv, float32 qr, float32 nr, float32 qs, float32 ns, float32 qg, float32 ng, float32 t, "
+            "float32 p, float32 ar, float32 as, float32 ag, float32 dr, float32 ds, float32 dg",
+            "float32 refl", _MORRISON_DRY_F32.format(R=repr(float(_R))), "gpuwm_refl10cm_morrison_dry"))
+    f32 = np.float32
+    _MORRISON_DRY_KERNEL[0](qv, qr, nr, qs, ns, qg, ng, t, p, *map(f32, slopes), *map(f32, factors), refl)
 
 
 def launch_refl10cm_morrison_dry(qv, qr, nr, qs, ns, qg, ng, t, p, refl, *,
@@ -428,7 +464,8 @@ def launch_refl10cm_morrison_dry(qv, qr, nr, qs, ns, qg, ng, t, p, refl, *,
     ``refl10cm_hm``'s rain, dry snow and dry graupel Rayleigh sums
     (module_mp_morr_two_moment.F:4536-4620, :4670) with the wrapper's -35
     floor (:916), in float64 on the arrays' own device (CuPy or NumPy), one
-    model level at a time so the transient memory is a few 2-D planes.  An
+    model level at a time so the transient memory is a few 2-D planes; on the
+    card and outside strict numerics, one binary32 kernel (woof.fp32).  An
     active mass with a zero, negative or non-finite number is left NaN, as
     the WRF-path kernel leaves it.  ``xam_*`` are the scheme's m = am D^3
     coefficients and ``gamma4`` / ``gamma7`` its Gamma(4) and Gamma(7)
@@ -440,6 +477,12 @@ def launch_refl10cm_morrison_dry(qv, qr, nr, qs, ns, qg, ng, t, p, refl, *,
                (qs, ns, float(xam_s), dry * (float(xam_s) / 900.0) ** 2),
                (qg, ng, float(xam_g), dry * (float(xam_g) / 900.0) ** 2))
     a4, g7 = float(gamma4), float(gamma7)
+    if xp is not np:
+        from woof import fp32
+        if fp32.takes("gpuwm_refl10cm_morrison_dry"):
+            _morrison_dry_binary32(qv, qr, nr, qs, ns, qg, ng, t, p, refl, [am * a4 for _, _, am, _ in species],
+                                   [dielectric * g7 for *_, dielectric in species])
+            return
     for k in range(refl.shape[0]):
         qvk = xp.maximum(qv[k].astype(xp.float64), 1.0e-10)
         rho = 0.622 * p[k].astype(xp.float64) / (
@@ -528,7 +571,14 @@ def launch_refl10cm_kessler(qv, qr, t, p, refl) -> None:
 MPAS_SEAM_STATE_MODULE = "woof.core.mpas_column_batch"
 
 
-def refl_melting_for(state) -> bool:
+#: The two kinds of history frame (``frame=``) whose melting term is a map
+#: question, not an operator's: the one diagnosed from the start's own
+#: hydrometeors before the first step, and every later one.
+START_FRAME = "start"
+FORECAST_FRAME = "forecast"
+
+
+def refl_melting_for(state, cfg=None, *, frame=None, wsm6=False) -> bool:
     """Whether ``state``'s REFL_10CM (WSM6 or Thompson) keeps the melting term.
 
     1. An explicit ``state.refl10cm_from_melting`` of True or False wins
@@ -543,17 +593,58 @@ def refl_melting_for(state) -> bool:
        Measured on hex conus3km 2026-10-03 12Z f01: WSM6's term added a
        median +9 dB at the composite maximum and tripled 35 dBZ coverage
        against MRMS.
-    3. Every other state (ARW ``DomainState``, tiles, DA views) keeps
-       WRF's ``refl10cm_wsm6`` verbatim.
+    3. A forecast's history frames, outside ``physics.mode = "exact"``:
+
+       - the START frame has no term under either scheme.  The analysis
+         carries another model's snow and rain in one cell, so the light
+         rain under its melting layer reads as wet snow the size of the
+         flakes.  Iowa derecho start, HRRR 15 Jul 2024 18Z, 420 x 340 at
+         3 km, cells of 30 dBZ or more in the column maximum away from the
+         edges: 1,905 with the term, 307 without, HRRR's own map 367, MRMS
+         276 (fraction score at 51 km against MRMS 0.31, 0.85, HRRR 0.94).
+         HRRR's Thompson leaves it out on its first step too
+         (``melti`` is false at itimestep 1).
+       - WSM6 has none on later frames either: rule 2's measurement is of
+         the same kernel.  Nor have WDM5, WDM6 and WDM7, whose snow is
+         WSM6's (``wsm6=True``).  Thompson keeps it there: on the same case the two
+         arms score the same from hour 3 on, and the term is what HRRR's own
+         hourly maps carry.
+    4. Every other caller (a DA operator, a bare diagnostic) keeps WRF's
+       routine verbatim.
     """
     explicit = getattr(state, "refl10cm_from_melting", None)
     if explicit is True or explicit is False:
         return explicit
-    return type(state).__module__ != MPAS_SEAM_STATE_MODULE
+    if type(state).__module__ == MPAS_SEAM_STATE_MODULE:
+        return False
+    if frame == START_FRAME or (frame == FORECAST_FRAME and wsm6):
+        # Strict numerics keeps WRF's routine: Thompson's calc_refl10cm and
+        # WSM6's refl10cm_wsm6 find the melting level from the temperature
+        # and the rain and snow alone (module_mp_thompson.F:5881-5890,
+        # physics_mmm/mp_wsm6.F90:2355-2361, WRF 4.8), on every call.
+        from woof.numerics import strict_promised
+        return _exact_physics(cfg) or strict_promised()
+    return True
 
 
 #: The original name, kept because hex imports it.
 wsm6_refl_melting_for = refl_melting_for
+
+
+def _without_melting_level(t, p):
+    """Temperature and pressure in which a radar routine finds no melting level, with its dry echo unchanged.
+
+    WDM5, WDM6, WDM7 and Lin turn the snow and graupel below the highest rainy
+    level warmer than 273.15 K into wet ice, and their kernels have no switch
+    for it.  They read the temperature twice more: for the air density, which
+    the pressure returned here keeps, and for the snow intercept, which is
+    flat above 273.15 K.
+    """
+    import cupy as cp
+    cold = cp.minimum(t, np.float32(273.15))
+    pressure = cp.divide(cold, t)
+    pressure *= p
+    return cold, pressure
 
 
 def stand_in_refl_melting(state):
@@ -925,10 +1016,7 @@ class NativeReflectivityScheme(ValueError):
 # These schemes never write a forecast reflectivity diagnostic in WRF.
 # Keep this separate from schemes that compute and stash their own field.
 SCHEME_ABSENT_REFL_10CM: dict[int, str] = {
-    96: "WRF MADWRF_MP is empty and never writes REFL_10CM",
-    95: "WRF phys/module_mp_etanew.F writes no REFL_10CM diagnostic",
     0: "no microphysics, no reflectivity",
-    11: "WRF CAMMGMP never writes REFL_10CM; its initialized zero field is retained",
 }
 
 SCHEME_NATIVE_REFL_10CM: dict[int, str] = {
@@ -954,7 +1042,6 @@ SCHEME_NATIVE_REFL_10CM: dict[int, str] = {
         "branch here could read its state.  Note the floor: Ferrier's "
         "clear-air value is DBZmin = -20 dBZ (:1191), not -35."
     ),
-    30: "FAST_SBM spectral polar-scattering diagnostics require the native bin operator; the generic bulk operator cannot reproduce it",
     24: (
         "WSM7 uses its own wsm7 translation unit via the WSM-family "
         "table runner. The runner fills the refl_10cm slot on output-due "
@@ -1042,6 +1129,12 @@ SCHEME_NATIVE_REFL_10CM: dict[int, str] = {
         "clear-air floor."
     ),
 }
+from woof.core.moment_refl import SCHEMES as _MOMENT_REFL_SCHEMES
+SCHEME_NATIVE_REFL_10CM.update({
+    mp: (f"{name} has no radar routine this engine carries; woof.core.moment_refl "
+         "sums the melted diameters of the scheme's own particles, and its adapter "
+         "stashes that field")
+    for mp, name in _MOMENT_REFL_SCHEMES.items()})
 # mp=51 (CASE (P3_1CATEGORY_NC), module_microphysics_driver.F:1607-1647)
 # binds diag_zdbz_3d to refl_10cm exactly as mp=50 does, and its Z reads
 # rain and ice only (the predicted droplet number does not enter it), so the
@@ -1159,8 +1252,12 @@ def _missing_refl_inputs(state, mp_physics: int) -> list[str]:
 
 def compute_refl_10cm(
         state, cfg, *, temperature=None, pressure=None,
-        thompson_graupel_number=None):
+        thompson_graupel_number=None, frame=None):
     """Compute REFL_10CM (dBZ, FP32 ``(nz, ny, nx)``).
+
+    ``frame`` names the history frame the field is for (:data:`START_FRAME`,
+    :data:`FORECAST_FRAME`), which decides WSM6's and Thompson's melting term
+    (:func:`refl_melting_for`); ``None``, an operator's call, keeps WRF's.
 
     The microphysics adapters pass BOTH ``temperature`` and ``pressure``:
     respectively the scheme's post-call temperature and the unchanged
@@ -1313,7 +1410,7 @@ def compute_refl_10cm(
                 launch_aa_refl10cm(
                     state.qv, state.qr, state.nr, state.qs, state.qg,
                     thompson_graupel_number, t, p, refl,
-                    melting=refl_melting_for(state),
+                    melting=refl_melting_for(state, cfg, frame=frame),
                     graupel_volume=getattr(state, "qvolg", None))
                 if hail:
                     stash_hail_size(state)
@@ -1321,12 +1418,14 @@ def compute_refl_10cm(
             launch_refl10cm_thompson(
                 state.qv, state.qr, state.nr, state.qs, state.qg,
                 thompson_graupel_number, t, p, refl,
-                melting=refl_melting_for(state))
+                melting=refl_melting_for(state, cfg, frame=frame))
     elif cfg.mp_physics == 14:
         missing = _missing_refl_inputs(state, 14)
         if missing:
             raise ValueError("mp_physics=14 reflectivity lacks WDM5 fields: "
                              + ", ".join(missing))
+        if not refl_melting_for(state, cfg, frame=frame, wsm6=True):
+            t, p = _without_melting_level(t, p)
         launch_refl10cm_wdm5(state.qv, state.qr, state.nr, state.qs,
                              t, p, refl)
     elif cfg.mp_physics in (16, 26):
@@ -1336,6 +1435,8 @@ def compute_refl_10cm(
             raise ValueError(f"mp_physics={mp} reflectivity lacks "
                              f"{'WDM6' if mp == 16 else 'WDM7'} fields: "
                              + ", ".join(missing))
+        if not refl_melting_for(state, cfg, frame=frame, wsm6=True):
+            t, p = _without_melting_level(t, p)
         # WDM7 has no hail_opt: its radar constants are WDM6's hail_opt = 0
         # set (wdm7init sets xam_g from deng = 500, module_mp_wdm7.F:2499).
         launch_refl10cm_wdm6(state.qv, state.qr, state.nr, state.qs,
@@ -1355,9 +1456,11 @@ def compute_refl_10cm(
         cp.subtract(state.qs, graupel, out=snow)
         launch_refl10cm_wsm6(
             state.qv, state.qr, snow, graupel, t, p, refl,
-            hail_opt=0, melting=refl_melting_for(state))
+            hail_opt=0, melting=refl_melting_for(state, cfg, frame=frame, wsm6=True))
     elif cfg.mp_physics == 2:
         from woof.core.lin import launch_refl10cm_lin
+        if not refl_melting_for(state, cfg, frame=frame):
+            t, p = _without_melting_level(t, p)
         launch_refl10cm_lin(state.qv, state.qr, state.qs, state.qg, t, p, refl)
     elif cfg.mp_physics == 3:
         rain = state.scratch((nz, ny, nx), "refl_wsm3_rain")
@@ -1367,23 +1470,22 @@ def compute_refl_10cm(
         no_graupel.fill(DTYPE(0.0))
         launch_refl10cm_wsm6(
             state.qv, rain, snow, no_graupel, t, p, refl, hail_opt=0,
-            melting=refl_melting_for(state))
+            melting=refl_melting_for(state, cfg, frame=frame, wsm6=True))
     elif cfg.mp_physics in (6, 106):
         mp = int(cfg.mp_physics)
         missing = _missing_refl_inputs(state, mp)
         if missing:
             raise ValueError(f"mp_physics={mp} reflectivity lacks WSM6 "
                              "fields: " + ", ".join(missing))
-        # The melting-particle term is a property of the state's owner,
-        # not of RunConfig: an ARW DomainState keeps WRF's routine
-        # verbatim, while the MPAS column seam's state takes the MPAS-side
-        # default, off.  See wsm6_refl_melting_for.
+        # The melting-particle term: off on a forecast's history frames and
+        # on the MPAS seam, WRF's in exact mode and for a DA operator.  See
+        # refl_melting_for.
         # WSM6R's graupel constants are WSM6's hail_opt = 0 set
         # (module_mp_wsm6r.F:7,16-18: n0g 4e6, avtg 330, bvtg 0.8, deng 500).
         launch_refl10cm_wsm6(
             state.qv, state.qr, state.qs, state.qg, t, p, refl,
             hail_opt=cfg.wsm6_hail_opt if mp == 6 else 0,
-            melting=refl_melting_for(state),
+            melting=refl_melting_for(state, cfg, frame=frame, wsm6=True),
             # A strict (GPUWM_WRF_EXACT=1) run replays the stock scalar
             # build's radar_init words; a default run keeps the column
             # oracle's, as 2.9.1 did.
@@ -1491,7 +1593,7 @@ ANALYSIS_SLAB_FIELDS: tuple[str, ...] = (
     "nr", "ni", "ns", "ng", "nh", "nc", "qir", "qib", "qirv", "qhw", "qhl",
     "volg", "f_rimef", "qrimef", "qzi", "qi2", "qi3", "ni2", "ni3", "qir2", "qib2",
     "qvoli", "qvoli2", "qvoli3", "qaoli", "qaoli2", "qaoli3", "qnr", "qni", "qns", "qng", "qnh",
-    "qvolg", "qvolh")
+    "qvolg", "qvolh", "f_rimef_phy")
 
 
 def analysis_refl_10cm(state, cfg=None, *, shape=None, array_module=None):
@@ -1532,8 +1634,7 @@ def analysis_refl_10cm(state, cfg=None, *, shape=None, array_module=None):
     # WRF analysis array is zero (Registry hdu; real MP7 capture at step 1).
     # Keep that initial value in both arithmetic modes rather than sending
     # MP7 to the standalone operator, which correctly refuses this scheme.
-    # CAMMGMP never writes REFL_10CM, at analysis or on later steps.
-    native_inactive_initial = getattr(cfg, "mp_physics", None) in (7, 11)
+    native_inactive_initial = getattr(cfg, "mp_physics", None) == 7
     # Native mp=38 leaves its history-only radar field at the initialized
     # zero until a diagnostic-due microphysics call. Its real initialization
     # also leaves number/volume moments zero, so evaluating a PSD against
@@ -1555,6 +1656,7 @@ def analysis_refl_10cm(state, cfg=None, *, shape=None, array_module=None):
         import cupy as cp
         return cp.zeros(shape, dtype=cp.float32)
     import cupy as cp
+    from functools import partial
     from types import SimpleNamespace
     from woof.core.state_reflectivity import diagnose
 
@@ -1562,6 +1664,8 @@ def analysis_refl_10cm(state, cfg=None, *, shape=None, array_module=None):
         cfg = state.physics.refl_config
     if initial_gsd:
         from woof.core.gsd_initial_reflectivity import diagnose
+    else:
+        diagnose = partial(diagnose, frame=START_FRAME)
     if not host:
         # The scheme diagnostics write the resident state's shared
         # ``refl_10cm`` scratch, which the forecast microphysics later fills
@@ -1633,11 +1737,9 @@ def compute_and_stash_refl_10cm(
     """Compute from WRF's microphysics-time inputs and stage for output."""
     from woof.wrf_exact import ENABLED
     from woof.core.physics_inventory import WRF_INACTIVE_REFL_MICROPHYSICS
-    if (cfg.mp_physics == 11 or
-            ENABLED and cfg.mp_physics in WRF_INACTIVE_REFL_MICROPHYSICS):
+    if ENABLED and cfg.mp_physics in WRF_INACTIVE_REFL_MICROPHYSICS:
         # Stock Kessler never writes the forecast radar slot. Retain its
-        # real initialized value. CAMMGMP also never writes this slot and
-        # has no standalone radar operator, under either arithmetic mode.
+        # real initialized value.
         refl = state.scratch(state.p.shape, "refl_10cm")
         refl.fill(0.0)
         stash_refl_10cm(state, refl)
@@ -1645,7 +1747,8 @@ def compute_and_stash_refl_10cm(
     stash_refl_10cm(
         state, compute_refl_10cm(
             state, cfg, temperature=temperature, pressure=pressure,
-            thompson_graupel_number=thompson_graupel_number))
+            thompson_graupel_number=thompson_graupel_number,
+            frame=FORECAST_FRAME))
 
 
 # ---------------------------------------------------------------------------

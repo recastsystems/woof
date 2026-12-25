@@ -559,8 +559,15 @@ def mosaic_ucm_source(ua_phys=False):
     ua = ""
     if ua_phys:
         ua = (_KDIR / "noah_ua.cuh").read_text(encoding="utf-8") + "\n"
-    return ("#define NOAH_MOSAIC_UCM 1\n" + module_source("urban_ucm")
-            + "\n" + ua + (_KDIR / "noah_mosaic.cu").read_text(encoding="utf-8"))
+    # This unit reads the mosaic's file itself, so the three snow fixes module_source gives the plain mosaic are asked
+    # for here. THE BREAKAGE THIS PREVENTS: with sf_urban_physics = 1 the mosaic ran without them.
+    from .noah_ice_snow import density_kept
+    from .noah_precip_heat import counted_once
+    from .noah_rain import limited
+    tiles = (_KDIR / "noah_mosaic.cu").read_text(encoding="utf-8")
+    for fix in (counted_once, density_kept, limited):
+        tiles = fix("noah_mosaic", tiles)
+    return "#define NOAH_MOSAIC_UCM 1\n" + module_source("urban_ucm") + "\n" + ua + tiles
 
 
 @lru_cache(maxsize=None)

@@ -146,7 +146,7 @@ def main() -> None:
         "--orographic", default="",
         help=("comma-separated geo_em orographic statistics the "
               "configuration's terrain drag reads (topo_wind, gwd_opt; "
-              "woof.static.orographic.required_static_fields)"))
+              "woof.static.orographic.required_static_fields_for)"))
     configuration = parser.add_mutually_exclusive_group()
     configuration.add_argument("--experiment-config", type=Path)
     configuration.add_argument(
@@ -180,11 +180,8 @@ def main() -> None:
             from woof.experiment import load_experiment
             run = load_experiment(args.experiment_config).root.run
             need_lake_depth |= bool(run.sf_lake_physics == 1 and run.use_lakedepth == 1)
-            from woof.static.orographic import required_static_fields
-            need_orographic += [
-                name for name in required_static_fields(
-                    run.topo_wind or 0, run.gwd_opt or 0)
-                if name not in need_orographic]
+            from woof.static.orographic import required_static_fields_for
+            need_orographic += [name for name in required_static_fields_for(run) if name not in need_orographic]
     if args.output.exists() or args.receipt.exists():
         raise FileExistsError("native static output/receipt already exists")
 
@@ -229,7 +226,9 @@ def main() -> None:
     if source_fallback is not None:
         if held is not None:
             from woof.static.external_source import off_grid_tokens
-            source_fallback["geog_data_res"] = off_grid_tokens(held, grid)
+            tokens = off_grid_tokens(held, grid)
+            if tokens is not None:
+                source_fallback["geog_data_res"] = tokens
         print(f"static source {source_fallback['id']}: "
               f"{source_fallback['reason']} (projection "
               f"{source_fallback['projection_mismatch']})", flush=True)
@@ -299,8 +298,12 @@ def main() -> None:
         selection = GeogSelection.fallback(args.geog_root)
         if need_lake_depth:
             selection = replace(selection, lake_depth=True)
+        from woof.static.orographic import GWDO_480_EXTRA_FIELDS
         if need_orographic:
             selection = selection.with_orographic(need_orographic)
+        if set(GWDO_480_EXTRA_FIELDS) & set(need_orographic):
+            # ELVMAX (WRF v4.8.0's gwd_opt = 1) is no table row: the build makes it from the terrain.
+            selection = replace(selection, gwdo_480=True)
         if smoothing_attestation is not None:
             selection = replace(selection, terrain_smoothing=smoothing)
         selection = replace(selection, static_source=static_source_for(highres))
@@ -315,11 +318,7 @@ def main() -> None:
             recipe = geog_source_coverage["static_source_recipe"]
             selection = selection.with_off_grid_tokens(recipe["geog_data_res"])
             if source_fallback is not None:
-                # What was built, not what the row asks for: a tree without
-                # the row's datasets built on the default ones.
                 source_fallback["geog_data_res"] = recipe["geog_data_res"]
-                if recipe.get("missing"):
-                    source_fallback["not_staged"] = recipe["missing"]
     fields, overlay_binding = apply_prepared_highres(
         fields, grid, config=highres, domain_id=1, case_date=args.case_date,
         landuse_attrs=(selection.landuse_global_attrs()
@@ -342,9 +341,9 @@ def main() -> None:
 
     geog_tile_hashes: dict[str, str] = {}
     for name, evidence in geog_source_coverage.items():
-        if name in ("static_source", "static_source_recipe"):
-            # Neither is a dataset: the file's fields, and the row's choice
-            # of WPS_GEOG datasets (each of which has its own record here).
+        if name in ("static_source", "static_source_recipe", "static_source_soil"):
+            # None is a dataset: the file's fields, its soil types, and the
+            # row's choice of WPS_GEOG datasets (each with its own record here).
             continue
         if not isinstance(evidence, dict):
             raise TypeError("GEOG source-coverage evidence must be a mapping")

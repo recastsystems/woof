@@ -497,8 +497,16 @@ def test_the_hrrr_estimate_costs_no_vram(tmp_path, monkeypatch):
                                            _hrrr_follow(tmp_path))))
     base = _emit(tmp_path / "b", "hrrr-base", "hrrr")
     still_config = tmp_path / "b" / "hrrr-still.toml"
-    still_config.write_text(_with_child(base, follow=False),
-                            encoding="utf-8")
+    # Since the HRRR suite runs the lake model (3.0.20), a moving nest runs
+    # without it (experiment.REBUILT_NEST_RUNS_WITHOUT: the rebuild does not
+    # carry the lake column's heat), so the still child states the same, and
+    # the two plans again differ by the move alone.
+    child = "nx = 45\nny = 45\n"
+    still_text = _with_child(base, follow=False)
+    assert still_text.count(child) == 1
+    still_config.write_text(
+        still_text.replace(child, child + "sf_lake_physics = 0\n"),
+        encoding="utf-8")
     still = estimate_plan(load_plan(_plan(tmp_path / "b", still_config)))
 
     assert moving["vram"] == still["vram"]

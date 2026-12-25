@@ -8,15 +8,17 @@ after the stop, and a failed run walked out on it still running.
 
 from __future__ import annotations
 
+import copy
 import os
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
 
 import pytest
 
-from woof import first_products, go_cli, render
+from woof import first_products, go_cli, render, runplan
 from woof.runplan import EventStream, RunObserver
 
 
@@ -38,6 +40,23 @@ def _armed(tmp_path):
     frame.write_bytes(b"CPU history identity fixture")
     observer.output_committed(domain=1, valid_time=datetime(2026, 9, 27), path=frame)
     return observer
+
+
+def _the_first_question(monkeypatch, *, held=None):
+    """The every-frame worker's first question, what the renderer can draw, answered before the run.
+
+    Asked for the first time in a source checkout it waits for ``git status``, 5 s in a large one, and a stop that
+    falls into the question waits its 3 s in vain: these tests were red for that, on a quiet machine too (25 Dec
+    2026).  ``held`` keeps the question open until that event is set.
+    """
+    answer = runplan.render_catalog()
+
+    def asked():
+        if held is not None:
+            held.wait(60)
+        return copy.deepcopy(answer)
+
+    monkeypatch.setattr(runplan, "render_catalog", asked)
 
 
 def _process_of(worker) -> subprocess.Popen:
@@ -66,6 +85,7 @@ def _tidy(observer, process) -> None:
 def test_a_stopped_run_ends_its_analysis_render(tmp_path, monkeypatch,
                                                 later_frame_waiting):
     _render_process_runs(monkeypatch, 30)
+    _the_first_question(monkeypatch)
     observer = _armed(tmp_path)
     early = observer.first_products
     process = None
@@ -84,6 +104,51 @@ def test_a_stopped_run_ends_its_analysis_render(tmp_path, monkeypatch,
         assert not observer.live_products.running
     finally:
         _tidy(observer, process)
+
+
+def _stopped_in_the_first_question(tmp_path, monkeypatch, look):
+    """One stop while the every-frame worker still asks its first question; ``look`` sees the run just after it."""
+    held = threading.Event()
+    _render_process_runs(monkeypatch, 30)
+    _the_first_question(monkeypatch, held=held)
+    observer = _armed(tmp_path)
+    process = None
+    try:
+        process = _process_of(observer.first_products)
+        later = tmp_path / "wrfout_d01_2026-09-27_01_00_00"
+        later.write_bytes(b"CPU later history fixture")
+        observer.output_committed(domain=1, valid_time=datetime(2026, 9, 27, 1), path=later)
+        observer.stop_live_products(halt=True)
+        look(observer, process, held)
+    finally:
+        held.set()
+        _tidy(observer, process)
+
+
+def test_a_stop_in_the_first_question_draws_nothing_and_leaves_nothing(tmp_path, monkeypatch):
+    def look(observer, process, held):
+        live = observer.live_products
+        assert process.poll() is not None, "the stop left the analysis render running"
+        assert live._abandoned and not live._workers
+        held.set()
+        assert live._ended.wait(20), "the every-frame worker never returned"
+        assert not list((tmp_path / "png").rglob("*.*"))
+        with first_products._RUNNING_LOCK:
+            assert not first_products._RUNNING
+
+    _stopped_in_the_first_question(tmp_path, monkeypatch, look)
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "known in 3.1.0: a stop that falls into the every-frame worker's first question waits its 3 s for nothing and "
+    "leaves that worker to end by itself with the answer (git status at most 30 s, the renderer's list at most "
+    "120 s); it draws nothing any more"))
+def test_a_stop_in_the_first_question_ends_the_worker_at_once(tmp_path, monkeypatch):
+    def look(observer, process, held):
+        assert not observer.live_products.running
+
+    _stopped_in_the_first_question(tmp_path, monkeypatch, look)
+
 
 
 def test_a_failed_run_collects_its_analysis_render(tmp_path, monkeypatch):

@@ -315,8 +315,10 @@ def test_the_checkpoint_read_back_is_worded_as_a_check(tmp_path):
         ", checking checkpoint")
     assert go_cli._heartbeat_note("writing:history-d01") == (
         ", writing history d01")
-    assert go_cli._heartbeat_note("finalizing:write-receipts") == (
-        ", finalizing write receipts")
+    # After the last step the line says what a person is waiting for.
+    assert go_cli._heartbeat_note("finalizing:finish-first-products") == ", drawing the remaining maps"
+    assert go_cli._heartbeat_note("finalizing:drain-history-writers-d01") == ", writing the last output files"
+    assert go_cli._heartbeat_note("finalizing:write-receipts") == ", finishing its files"
     assert go_cli._heartbeat_note("integrating") is None
 
     stream = StringIO()

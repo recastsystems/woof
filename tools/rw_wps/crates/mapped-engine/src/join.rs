@@ -59,8 +59,13 @@ pub const TERRAIN_TIME_ALIGNMENTS: [&str; 2] = ["valid_time_exact", "cycle_invar
 
 /// The DECLARED clocks a cross-source binding can run on
 /// (`mapped_composition._BOUND_TIME_ALIGNMENTS`).
-pub const BOUND_TIME_ALIGNMENTS: [&str; 6] = [
+/// How old the one analysis of an `earlier_analysis_broadcast` may be at the primary's cycle
+/// (`mapped_composition.EARLIER_ANALYSIS_HOURS`).
+pub const EARLIER_ANALYSIS_HOURS: i64 = 12;
+
+pub const BOUND_TIME_ALIGNMENTS: [&str; 7] = [
     "cycle_invariant_broadcast",
+    "earlier_analysis_broadcast",
     "static_broadcast",
     "source_cycle_analysis_broadcast",
     "source_cycle_analysis_select_broadcast",
@@ -861,6 +866,8 @@ struct CompanionPlan {
     composed: Vec<f64>,
     above: Vec<usize>,
     ascending: bool,
+    /// The primary's top level on both ladders, `None` where the companion has no such level.
+    seam: Option<Seam>,
     chosen: BTreeMap<(String, NaiveDateTime), crate::assemble::DirectKey>,
     extension_bytes: u64,
     /// Fields the companion lends whole on the composed ladder (the
@@ -915,6 +922,147 @@ pub fn companion_ladder(
     Ok((composed, above, ascending))
 }
 
+/// The rows and columns of a companion field that was decoded over the
+/// primary's window alone, `None` for one held on the donor's whole grid.
+fn window_shape(donor: &DecodedCollection, value: &DirectValue) -> Option<[usize; 2]> {
+    let extent = |name: &str| {
+        value.axes.iter().position(|axis| axis == name).map(|axis| value.values.shape()[axis])
+    };
+    let shape = [extent("y")?, extent("x")?];
+    (shape != [donor.latitude.len(), donor.longitude.len()]).then_some(shape)
+}
+
+/// Whether any field of the companion is held over the window alone.
+pub fn holds_a_window(donor: &DecodedCollection) -> bool {
+    donor.direct.values().any(|value| window_shape(donor, value).is_some())
+}
+
+/// Whether the primary decoded a field this companion extends on its whole
+/// grid at `key` while the companion holds only the window of it: a valid
+/// time whose files leave out a level is decoded whole to complete it
+/// (`DecodeStream::slice`), and its companion must be whole too.
+pub fn needs_the_whole_companion(
+    plan: &BindingPlan,
+    donor: &DecodedCollection,
+    slice: &DecodedCollection,
+    key: &TimeKey,
+) -> bool {
+    let Some(companion) = &plan.companion else { return false };
+    companion.fields.iter().any(|name| {
+        let Some(own) = slice.direct.get(&(key.0, key.1.clone(), name.clone())) else { return false };
+        let held = companion.chosen.get(&(name.clone(), key.0)).and_then(|entry| donor.direct.get(entry));
+        window_shape(slice, own).is_none() && held.is_some_and(|value| window_shape(donor, value).is_some())
+    })
+}
+
+/// The cells of the primary's grid one companion field is lent on.
+fn lent_cells(donor: &DecodedCollection, name: &str, latitude: &[usize], longitude: &[usize]) -> u64 {
+    donor.direct.values().find(|value| value.name == name)
+        .and_then(|value| window_shape(donor, value))
+        .map_or(latitude.len() as u64 * longitude.len() as u64, |[ny, nx]| ny as u64 * nx as u64)
+}
+
+/// The canonical fields the seam of a companion's levels is made of.
+const COMPANION_HEIGHT: &str = "geopotential_height";
+const COMPANION_AIR: &str = "air_temperature";
+
+/// Where the primary's top level lies on both ladders, and the metres one
+/// kelvin of difference there adds to the first layer above it.
+#[derive(Clone, Copy)]
+struct Seam {
+    own_top: usize,
+    donor_top: usize,
+    metres_per_kelvin: f64,
+}
+
+/// `mapped_composition._companion_seam`. `None` when the companion has no
+/// level at the primary's top: then nothing says how far apart the two
+/// columns stand, and its heights stay its own.
+fn companion_seam(primary: &[f64], companion: &[f64], above: &[usize]) -> Option<Seam> {
+    let top = primary.iter().copied().fold(f64::INFINITY, f64::min);
+    let own_top = primary.iter().position(|level| *level == top)?;
+    let donor_top = companion.iter().position(|level| *level == top)?;
+    let following = above.iter().map(|index| companion[*index]).fold(f64::NEG_INFINITY, f64::max);
+    Some(Seam { own_top, donor_top, metres_per_kelvin: 287.0 / 9.80665 * 0.5 * (top / following).ln() })
+}
+
+/// What the companion's heights above the primary's top are moved by, one
+/// plane: the primary's own height there less the companion's, and what the
+/// difference of their temperatures there adds to the first layer.
+///
+/// THE BREAKAGE THIS PREVENTS: with the companion's own heights the layer at
+/// the seam held the difference of two forecasts' whole columns (RRFS
+/// ensemble member 1, 24 December 2026: 7 m rms in the 735 m from 250 to
+/// 225 hPa, 2.2 K of its air), and a start that reads its pressure off the
+/// heights took it over.
+fn companion_height_shift(
+    plan: &BindingPlan,
+    companion: &CompanionPlan,
+    donor: &DecodedCollection,
+    slice: &DecodedCollection,
+    key: &TimeKey,
+    decode_window: Option<&crate::window::Window>,
+) -> Result<Option<ArrayD<f64>>> {
+    let Some(seam) = companion.seam else { return Ok(None) };
+    let over = |name: &str| -> Result<Option<ArrayD<f64>>> {
+        let Some(own) = slice.direct.get(&(key.0, key.1.clone(), name.to_owned())) else { return Ok(None) };
+        let Some(value) = companion.chosen.get(&(name.to_owned(), key.0)).and_then(|entry| donor.direct.get(entry))
+        else { return Ok(None) };
+        if value.axes != own.axes {
+            return Ok(None); // the join itself refuses this by name
+        }
+        let axis = own.axes.iter().position(|axis| axis == "vertical").expect("a stacked field has a vertical axis");
+        let (latitude, longitude) = companion_cells(plan, donor, value, own, name, decode_window);
+        let lent = take_subset_levels(&value.values, &value.axes, &latitude, &longitude,
+                                      Some((axis, &[seam.donor_top][..])))?;
+        let top = own.values.select(Axis(axis), &[seam.own_top]);
+        Ok((top.shape() == lent.shape()).then(|| top - lent))
+    };
+    let Some(mut shift) = over(COMPANION_HEIGHT)? else { return Ok(None) };
+    if let Some(warmer) = over(COMPANION_AIR)?.filter(|warmer| warmer.shape() == shift.shape()) {
+        shift.zip_mut_with(&warmer, |metres, kelvin| *metres += seam.metres_per_kelvin * kelvin);
+    }
+    shift.mapv_inplace(|metres| if metres.is_finite() { metres } else { 0.0 });
+    Ok(Some(shift))
+}
+
+/// The rows and columns of the companion's field `value` that the primary's
+/// `own` field covers.
+fn companion_cells(
+    plan: &BindingPlan,
+    donor: &DecodedCollection,
+    value: &DirectValue,
+    own: &DirectValue,
+    name: &str,
+    decode_window: Option<&crate::window::Window>,
+) -> (Vec<usize>, Vec<usize>) {
+    // A donor field decoded over the window is already cut to it.
+    if let Some([ny, nx]) = window_shape(donor, value) {
+        return ((0..ny).collect(), (0..nx).collect());
+    }
+    // A primary atmospheric field may already have been decoded over
+    // the granted window while borrowed surface fields stay whole. Cut
+    // the donor in that same source index space before stacking it. A
+    // hydrostatic-completion fallback can decode the primary whole even
+    // when a window was granted, so its actual shape remains authoritative.
+    let y_axis = own.axes.iter().position(|axis| axis == "y").unwrap();
+    let x_axis = own.axes.iter().position(|axis| axis == "x").unwrap();
+    let full_shape = [plan.latitude_indices.len(), plan.longitude_indices.len()];
+    let own_shape = [own.values.shape()[y_axis], own.values.shape()[x_axis]];
+    match decode_window {
+        Some(window) if own_shape != full_shape
+            && window.fields.contains(name)
+            && window.source_shape == full_shape
+            && own_shape == [window.rows[1] - window.rows[0],
+                             window.columns[1] - window.columns[0]] =>
+        {
+            (plan.latitude_indices[window.rows[0]..window.rows[1]].to_vec(),
+             plan.longitude_indices[window.columns[0]..window.columns[1]].to_vec())
+        }
+        _ => (plan.latitude_indices.clone(), plan.longitude_indices.clone()),
+    }
+}
+
 /// Stack the companion's levels above the primary's top, at one valid time.
 fn apply_companion(
     plan: &BindingPlan,
@@ -955,6 +1103,7 @@ fn apply_companion(
             python_list_repr(&short)
         )));
     }
+    let shift = companion_height_shift(plan, companion, donor, slice, key, decode_window)?;
     for name in &companion.fields {
         let entry = (key.0, key.1.clone(), name.clone());
         let Some(own) = slice.direct.get(&entry) else {
@@ -995,29 +1144,12 @@ fn apply_companion(
             .iter()
             .position(|axis| axis == "vertical")
             .expect("the primary field was planned on its vertical axis");
-        // A primary atmospheric field may already have been decoded over
-        // the granted window while borrowed surface fields stay whole. Cut
-        // the donor in that same source index space before stacking it. A
-        // hydrostatic-completion fallback can decode the primary whole even
-        // when a window was granted, so its actual shape remains authoritative.
-        let y_axis = own.axes.iter().position(|axis| axis == "y").unwrap();
-        let x_axis = own.axes.iter().position(|axis| axis == "x").unwrap();
-        let full_shape = [plan.latitude_indices.len(), plan.longitude_indices.len()];
-        let own_shape = [own.values.shape()[y_axis], own.values.shape()[x_axis]];
-        let (latitude, longitude) = match decode_window {
-            Some(window) if own_shape != full_shape
-                && window.fields.contains(name)
-                && window.source_shape == full_shape
-                && own_shape == [window.rows[1] - window.rows[0],
-                                 window.columns[1] - window.columns[0]] =>
-            {
-                (&plan.latitude_indices[window.rows[0]..window.rows[1]],
-                 &plan.longitude_indices[window.columns[0]..window.columns[1]])
-            }
-            _ => (plan.latitude_indices.as_slice(), plan.longitude_indices.as_slice()),
-        };
-        let slab = take_subset_levels(&value.values, &value.axes, latitude, longitude,
-                                      Some((axis, &companion.above)))?;
+        let (latitude, longitude) = companion_cells(plan, donor, value, own, name, decode_window);
+        let mut slab = take_subset_levels(&value.values, &value.axes, &latitude, &longitude,
+                                          Some((axis, &companion.above)))?;
+        if let Some(shift) = shift.as_ref().filter(|_| name == COMPANION_HEIGHT) {
+            slab = slab + shift;
+        }
         let joined = if companion.ascending {
             ndarray::concatenate(Axis(axis), &[slab.view(), own.values.view()])
         } else {
@@ -1049,8 +1181,8 @@ fn apply_companion(
         slice.direct.insert(entry, joined_value);
     }
     // The lent columns: the companion's own values at every composed
-    // level, over the whole primary grid (they are not among the fields a
-    // decode window was granted for, so the frame publishes them whole).
+    // level, over the window where the companion was decoded over it and
+    // over the whole primary grid where it was not.
     for name in &companion.lent_columns {
         let donor_key = companion.chosen.get(&(name.clone(), key.0)).ok_or_else(|| {
             frame_invalid(format!(
@@ -1072,8 +1204,12 @@ fn apply_companion(
             .iter()
             .position(|axis| axis == "vertical")
             .expect("a lent column was planned on its vertical axis");
-        let column = take_subset_levels(&value.values, &value.axes, &plan.latitude_indices,
-                                        &plan.longitude_indices, Some((axis, &companion.lent_levels)))?;
+        let within = window_shape(donor, value).map(|[ny, nx]| ((0..ny).collect::<Vec<_>>(), (0..nx).collect::<Vec<_>>()));
+        let (latitude, longitude) = within.as_ref().map_or(
+            (plan.latitude_indices.as_slice(), plan.longitude_indices.as_slice()),
+            |(y, x)| (y.as_slice(), x.as_slice()));
+        let column = take_subset_levels(&value.values, &value.axes, latitude, longitude,
+                                        Some((axis, &companion.lent_levels)))?;
         let missing_count = crate::array::contiguous(&column).iter().filter(|item| item.is_nan()).count();
         slice.direct.insert(
             (key.0, key.1.clone(), name.clone()),
@@ -1422,6 +1558,39 @@ pub fn plan_bound_fields(
                 }
                 Some(*entry)
             }
+            // The donor's ONE analysis, from the primary's own cycle or up to twelve hours before it. THE BREAKAGE
+            // THIS PREVENTS: ICON-EU publishes no sea ice and runs every 3 h, and GFS analyses it every 6 h and posts
+            // after ICON-EU, so no same-cycle analysis could be lent and every start had open sea where there is ice.
+            "earlier_analysis_broadcast" => {
+                if primary_cycles.len() != 1 {
+                    return Err(mixed_cycles("earlier-analysis broadcast", &primary_cycles));
+                }
+                if supplied.len() != 1 {
+                    return Err(frame_invalid(format!(
+                        "contributing source binding {quoted} supplies {} at {} valid times; the \
+                         earlier-analysis broadcast requires exactly one analysis",
+                        crate::refusal::python_repr(name),
+                        supplied.len()
+                    )));
+                }
+                let (analysis_time, entry) = supplied.iter().next().expect("one record");
+                let age = primary_cycles[0] - *analysis_time;
+                if entry.0.source_cycle != *analysis_time
+                    || age < chrono::Duration::zero()
+                    || age > chrono::Duration::hours(EARLIER_ANALYSIS_HOURS)
+                {
+                    return Err(frame_invalid(format!(
+                        "contributing source binding {quoted} supplies {} valid at {} from cycle {}; the \
+                         earlier-analysis broadcast needs an analysis from the primary cycle {} or at most \
+                         {EARLIER_ANALYSIS_HOURS} h before it",
+                        crate::refusal::python_repr(name),
+                        naive_isoformat(*analysis_time),
+                        naive_isoformat(entry.0.source_cycle),
+                        naive_isoformat(primary_cycles[0])
+                    )));
+                }
+                Some(*entry)
+            }
             // A donor tied to no forecast cycle at all -- a reanalysis's
             // fixed-field file, such as NARR's rr-fixed.grb (dated 1979) --
             // lends its ONE record to every valid time of the series,
@@ -1642,13 +1811,13 @@ fn plan_companion(
     }
     let (composed, above, ascending) =
         companion_ladder(primary.vertical_values, &donor.vertical_values, binding_name)?;
+    let seam = companion_seam(primary.vertical_values, &donor.vertical_values, &above);
     let mut chosen: BTreeMap<(String, NaiveDateTime), crate::assemble::DirectKey> = BTreeMap::new();
     let mut slab_hashes: BTreeMap<String, String> = BTreeMap::new();
     // The slab digests are taken once every refusal below has had its
     // turn, all fields at once, each streamed from its donor array.
     let mut deferred_slabs: Vec<(&str, &DirectValue, usize)> = Vec::new();
     let mut extension_bytes: u64 = 0;
-    let cells = (primary.latitude.len() as u64) * (primary.longitude.len() as u64);
     for name in &declared.fields {
         let supplied: BTreeMap<NaiveDateTime, (&crate::assemble::DirectKey, &DirectValue)> = donor
             .direct
@@ -1694,8 +1863,9 @@ fn plan_companion(
             }
             chosen.insert((name.clone(), key.0), (*entry).clone());
         }
-        extension_bytes = extension_bytes
-            .saturating_add(cells.saturating_mul(above.len() as u64).saturating_mul(16));
+        extension_bytes = extension_bytes.saturating_add(
+            lent_cells(donor, name, latitude_indices, longitude_indices)
+                .saturating_mul(above.len() as u64).saturating_mul(16));
     }
     // A lent column is taken whole at every composed level, each from the
     // companion's own record at that exact level: the companion's ladder
@@ -1759,8 +1929,9 @@ fn plan_companion(
             }
             chosen.insert((name.clone(), key.0), (*entry).clone());
         }
-        extension_bytes = extension_bytes
-            .saturating_add(cells.saturating_mul(composed.len() as u64).saturating_mul(16));
+        extension_bytes = extension_bytes.saturating_add(
+            lent_cells(donor, name, latitude_indices, longitude_indices)
+                .saturating_mul(composed.len() as u64).saturating_mul(16));
     }
     let jobs: Vec<(bool, &str, &DirectValue, usize, &[usize])> = deferred_slabs.iter()
         .map(|(name, value, axis)| (false, *name, *value, *axis, above.as_slice()))
@@ -1770,8 +1941,11 @@ fn plan_companion(
     let digests: Vec<Result<String>> = crate::threads::install(|| {
         use rayon::prelude::*;
         jobs.par_iter().map(|(_lent, _name, value, axis, levels)| {
-            subset_digest(&value.values, &value.axes, latitude_indices, longitude_indices,
-                          Some((*axis, *levels)))
+            // A field decoded over the window is digested over the window.
+            let within = window_shape(donor, value).map(|[ny, nx]| ((0..ny).collect::<Vec<_>>(), (0..nx).collect::<Vec<_>>()));
+            let (latitude, longitude) = within.as_ref().map_or(
+                (latitude_indices, longitude_indices), |(y, x)| (y.as_slice(), x.as_slice()));
+            subset_digest(&value.values, &value.axes, latitude, longitude, Some((*axis, *levels)))
         }).collect()
     });
     for ((lent, name, _value, _axis, _levels), digest) in jobs.iter().zip(crate::threads::in_order(digests)?) {
@@ -1808,6 +1982,7 @@ fn plan_companion(
             composed,
             above,
             ascending,
+            seam,
             chosen,
             extension_bytes,
             lent_columns: declared.lent_columns.clone(),
@@ -2406,6 +2581,149 @@ mod tests {
     }
 
     #[test]
+    fn the_companions_heights_go_on_from_the_primarys_top() {
+        // Every layer of the joined column is as thick as its own air is
+        // warm, over the whole grid and over a decode window, on a ladder of
+        // either order; without a level at the primary's top on the
+        // companion's ladder its heights stay its own.
+        let time = at("2026-10-05 12:00:00");
+        let key = (time, None);
+        let cycles = BTreeMap::from([(key.clone(), time)]);
+        let names = BTreeSet::from(["air_temperature".to_owned(), "geopotential_height".to_owned()]);
+        let rd_g = 287.0 / 9.80665;
+        let air = |level: f64, y: usize, x: usize, base: f64| {
+            base + 12.0 * (level / 25000.0_f64).ln() + 0.25 * (3 * y + x) as f64
+        };
+        let height = |level: f64, y: usize, x: usize, base: f64, ground: f64| {
+            // The exact integral of air() over ln(p) from 1000 hPa.
+            let (a, b) = ((100000.0_f64 / 25000.0).ln(), (level / 25000.0_f64).ln());
+            ground + rd_g * ((base + 0.25 * (3 * y + x) as f64) * (a - b) + 6.0 * (a * a - b * b))
+        };
+        let field = |name: &str, levels: &[f64], base: f64, ground: f64| {
+            let mut value = column(time, name, None, levels.len(), 0.0);
+            value.values = ndarray::Array::from_shape_fn((levels.len(), 2, 3), |(z, y, x)|
+                if name == "air_temperature" { air(levels[z], y, x, base) }
+                else { height(levels[z], y, x, base, ground) }).into_dyn();
+            value
+        };
+        let mut rule = companion_binding();
+        rule.companion.as_mut().unwrap().fields = vec!["air_temperature".into(), "geopotential_height".into()];
+        for (ours, lent, seam) in [
+            (vec![25000.0, 50000.0, 100000.0], vec![5000.0, 20000.0, 22500.0, 25000.0, 50000.0, 100000.0], true),
+            (vec![100000.0, 50000.0, 25000.0], vec![5000.0, 20000.0, 22500.0, 25000.0, 50000.0, 100000.0], true),
+            (vec![25000.0, 50000.0, 100000.0], vec![5000.0, 20000.0, 22500.0, 50000.0, 100000.0], false),
+        ] {
+            let header = PrimaryHeader {
+                latitude: &[10.0, 11.0], longitude: &[0.0, 1.0, 2.0],
+                vertical_values: &ours, source_cycles: &cycles, direct_names: &names,
+            };
+            let mut donor = collection(header.latitude, header.longitude, vec![]);
+            donor.vertical_values = lent.clone();
+            donor.source_cycles.insert(key.clone(), time);
+            for name in &names {
+                donor.direct.insert((time, None, name.clone()), field(name, &lent, 222.0, 140.0));
+            }
+            let (plan, _) = plan_bound_fields(&header, &donor, &rule).unwrap();
+            let window = crate::window::Window {
+                rows: [1, 2], columns: [1, 3], source_shape: [2, 3], fields: names.clone(),
+            };
+            for cropped in [false, true] {
+                let mut slice = collection(header.latitude, header.longitude, vec![]);
+                slice.vertical_values = ours.clone();
+                for name in &names {
+                    let mut own = field(name, &ours, 220.0, 100.0);
+                    if cropped { own.values = take_subset(&own.values, &own.axes, &[1], &[1, 2]).unwrap(); }
+                    slice.direct.insert((time, None, name.clone()), own);
+                }
+                let before = slice.direct[&(time, None, "geopotential_height".to_owned())].values.clone();
+                apply_bound_fields(&plan, &donor, &mut slice, &key, Some(&window)).unwrap();
+                let levels = slice.vertical_values.clone();
+                let at_level = |name: &str, level: f64, y: usize, x: usize| {
+                    let z = levels.iter().position(|own| *own == level).unwrap();
+                    slice.direct[&(time, None, name.to_owned())].values[[z, y, x]]
+                };
+                let (ny, nx, y0, x0) = if cropped { (1, 2, 1, 1) } else { (2, 3, 0, 0) };
+                for y in 0..ny { for x in 0..nx {
+                    for (z, level) in ours.iter().enumerate() {
+                        assert_eq!(at_level("geopotential_height", *level, y, x), before[[z, y, x]]);
+                    }
+                    if !seam {
+                        assert_eq!(at_level("geopotential_height", 22500.0, y, x),
+                                   height(22500.0, y + y0, x + x0, 222.0, 140.0));
+                        continue;
+                    }
+                    for (low, high) in [(25000.0_f64, 22500.0_f64), (22500.0, 20000.0), (20000.0, 5000.0)] {
+                        let thick = at_level("geopotential_height", high, y, x) - at_level("geopotential_height", low, y, x);
+                        let warm = rd_g * 0.5 * (low / high).ln()
+                            * (at_level("air_temperature", low, y, x) + at_level("air_temperature", high, y, x));
+                        assert!((thick - warm).abs() < 1.0e-6, "{low} to {high}: {thick} m, its air {warm} m");
+                    }
+                }}
+            }
+        }
+    }
+
+    #[test]
+    fn a_companion_decoded_over_the_window_joins_what_the_whole_one_joins() {
+        let time = at("2026-10-05 12:00:00");
+        let cycles = BTreeMap::from([((time, None), time)]);
+        let names = BTreeSet::from(["air_temperature".to_owned()]);
+        let header = PrimaryHeader {
+            latitude: &[10.0, 11.0], longitude: &[0.0, 1.0, 2.0],
+            vertical_values: &[25000.0, 50000.0, 100000.0],
+            source_cycles: &cycles, direct_names: &names,
+        };
+        let mut rule = companion_binding();
+        rule.companion.as_mut().unwrap().lent_columns = vec!["cloud_water_mixing_ratio".into()];
+        let donor = |cut: bool| {
+            let mut donor = collection(header.latitude, header.longitude, vec![]);
+            donor.vertical_values = vec![200.0, 5000.0, 25000.0, 50000.0, 100000.0];
+            donor.source_cycles.insert((time, None), time);
+            for (name, base) in [("air_temperature", 500.0), ("cloud_water_mixing_ratio", 9000.0)] {
+                let mut value = column(time, name, None, 5, base);
+                value.values = ndarray::Array::from_shape_fn((5, 2, 3), |(z, y, x)|
+                    base + (100 * z + 10 * y + x) as f64).into_dyn();
+                if cut {
+                    value.values = take_subset(&value.values, &value.axes, &[1], &[1, 2]).unwrap();
+                }
+                donor.direct.insert((time, None, name.into()), value);
+            }
+            donor
+        };
+        let window = crate::window::Window {
+            rows: [1, 2], columns: [1, 3], source_shape: [2, 3], fields: names.clone(),
+        };
+        let slice = |cropped: bool| {
+            let mut slice = collection(header.latitude, header.longitude, vec![]);
+            slice.vertical_values = header.vertical_values.to_vec();
+            let mut own = column(time, "air_temperature", None, 3, 100.0);
+            if cropped {
+                own.values = take_subset(&own.values, &own.axes, &[1], &[1, 2]).unwrap();
+            }
+            slice.direct.insert((time, None, "air_temperature".into()), own);
+            slice
+        };
+        let key = (time, None);
+        let entry = |name: &str| (time, None, name.to_owned());
+        let (whole, cut) = (donor(false), donor(true));
+        assert!(holds_a_window(&cut) && !holds_a_window(&whole));
+        let (whole_plan, _) = plan_bound_fields(&header, &whole, &rule).unwrap();
+        let (cut_plan, _) = plan_bound_fields(&header, &cut, &rule).unwrap();
+        assert!(cut_plan.extension_bytes() < whole_plan.extension_bytes());
+        let (mut a, mut b) = (slice(true), slice(true));
+        assert!(!needs_the_whole_companion(&cut_plan, &cut, &b, &key));
+        apply_bound_fields(&whole_plan, &whole, &mut a, &key, Some(&window)).unwrap();
+        apply_bound_fields(&cut_plan, &cut, &mut b, &key, Some(&window)).unwrap();
+        assert_eq!(a.direct[&entry("air_temperature")].values, b.direct[&entry("air_temperature")].values);
+        // The lent column is the window's cells of the whole one.
+        let lent = &a.direct[&entry("cloud_water_mixing_ratio")];
+        assert_eq!(b.direct[&entry("cloud_water_mixing_ratio")].values,
+                   take_subset(&lent.values, &lent.axes, &[1], &[1, 2]).unwrap());
+        // A valid time the primary decoded whole needs the whole companion.
+        assert!(needs_the_whole_companion(&cut_plan, &cut, &slice(false), &key));
+    }
+
+    #[test]
     fn only_a_declared_companion_may_lend_another_members_values() {
         let time = at("2026-10-05 12:00:00");
         let cycles = BTreeMap::from([((time, Some("1".to_owned())), time)]);
@@ -2490,6 +2808,42 @@ mod tests {
     }
 
     #[test]
+    fn an_earlier_analysis_lends_sea_ice_to_a_run_between_the_donors_cycles() {
+        // ICON-EU's 03Z run and the 00Z GFS analysis: no analysis exists at 03Z to borrow.
+        let start = at("2026-01-20 03:00:00");
+        let later = at("2026-01-20 04:00:00");
+        let cycles = BTreeMap::from([((start, None), start), ((later, None), start)]);
+        let names = BTreeSet::new();
+        let header = PrimaryHeader {
+            latitude: &[10.0, 11.0],
+            longitude: &[0.0, 1.0, 2.0],
+            vertical_values: &[],
+            source_cycles: &cycles,
+            direct_names: &names,
+        };
+        let plan = |cycle: NaiveDateTime, valid: NaiveDateTime| {
+            let mut record = field(valid, "land_fraction", grid(2, 3));
+            record.source_cycle = cycle;
+            let mut donor = collection(&[10.0, 11.0], &[0.0, 1.0, 2.0], vec![]);
+            donor.direct.insert((valid, None, "land_fraction".into()), record);
+            donor.source_cycles.insert((valid, None), cycle);
+            plan_bound_fields(&header, &donor, &binding("earlier_analysis_broadcast")).map(|_| ())
+        };
+        let analysis = at("2026-01-20 00:00:00");
+        assert!(plan(analysis, analysis).is_ok());
+        assert!(plan(start, start).is_ok());
+        // Older than twelve hours, later than the start, or a forecast.
+        for (cycle, valid) in [
+            (at("2026-01-19 12:00:00"), at("2026-01-19 12:00:00")),
+            (at("2026-01-20 06:00:00"), at("2026-01-20 06:00:00")),
+            (at("2026-01-19 18:00:00"), analysis),
+        ] {
+            let refusal = plan(cycle, valid).expect_err("accepted");
+            assert!(refusal.message.contains("at most 12 h before it"), "{}", refusal.message);
+        }
+    }
+
+    #[test]
     fn a_datetime_list_is_spelled_the_way_python_repr_spells_it() {
         let value =
             NaiveDateTime::parse_from_str("2026-08-17 06:00:00", "%Y-%m-%d %H:%M:%S").unwrap();
@@ -2540,7 +2894,10 @@ pub fn register_projected_subset(
     };
     if p.latin1 != d.latin1 || p.latin2 != d.latin2
         || crate::lambert::wrap180(p.lov - d.lov) != 0.0
-        || p.dx_m != d.dx_m || p.dy_m != d.dy_m || p.earth_radius_m != d.earth_radius_m {
+        || p.dx_m != d.dx_m || p.dy_m != d.dy_m
+        // The spheres the two sources' cells lie on: under GPUWM_WRF_EXACT=1 StormCast keeps its file's 6,371.229 km
+        // and HRRR's header reads the same, whatever radius each row declares.
+        || p.sphere_radius_m() != d.sphere_radius_m() {
         return Err(frame_invalid("projected composition needs matching Lambert projection and spacing"));
     }
     let grid = crate::lambert::LambertGrid::from_declaration(&d);
@@ -2567,6 +2924,36 @@ mod projected_registration_tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/projected.mapping.json");
         Mapping::load(path.to_str().unwrap()).unwrap()
+    }
+
+    /// The breakage this prevents: a StormCast start under GPUWM_WRF_EXACT=1 stopped at prepare, because the shipped
+    /// StormCast and HRRR rows name different radii there although their cells lie on one sphere.  The switch is read
+    /// once a process, so the test runs itself again with it set.
+    #[test]
+    fn stormcast_joins_the_hrrr_analysis_in_default_and_exact_numerics() {
+        const NAME: &str = "join::projected_registration_tests::stormcast_joins_the_hrrr_analysis_in_default_and_exact_numerics";
+        let load = |name: &str| {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../../woof/authorities").join(format!("rw-wps-earth2-{name}.mapping.json"));
+            Mapping::load(path.to_str().unwrap()).unwrap()
+        };
+        let donor = load("hrrr-native-donor");
+        // The first cell of each window, counted from HRRR's first cell.
+        for (name, x0, y0) in [("stormcast-hrrr-netcdf", 579, 273), ("stormcast-conus-hrrr-netcdf", 3, 17)] {
+            let mut collection = DecodedCollection {
+                latitude: vec![], longitude: vec![], vertical_values: vec![], direct: BTreeMap::new(),
+                source_cycles: BTreeMap::new(), grid_fingerprint: "fixture".into(), hybrid_a: vec![], hybrid_b: vec![],
+                original_pressure_hpa: None,
+            };
+            register_projected_subset(&load(name), &donor, &mut collection).unwrap();
+            assert_eq!((collection.longitude[x0], collection.latitude[y0]), (0.0, 0.0), "{name}");
+        }
+        if std::env::var_os("GPUWM_WRF_EXACT").is_none() {
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([NAME, "--exact"]).env("GPUWM_WRF_EXACT", "1").output().unwrap();
+            let said = String::from_utf8_lossy(&run.stdout).into_owned();
+            assert!(run.status.success() && said.contains("1 passed"), "with GPUWM_WRF_EXACT=1: {said}");
+        }
     }
 
     #[test]

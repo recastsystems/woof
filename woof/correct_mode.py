@@ -43,6 +43,9 @@ WB1  Thompson's cloud-water sedimentation computes the flux out of the
 WB4  New Tiedtke water tendencies are per unit of the scheme's moist-air
      frame mass (dp/g) but are added to mixing ratios on fixed dry mass;
      about 1% of convective precipitation is not taken out of the column.
+     The Kain-Fritsch family, Grell-Freitas, Betts-Miller-Janjic, CAM's
+     Zhang-McFarlane and the original Tiedtke have the same gap
+     (:data:`CUMULUS_DRY_MASS_POWER`).
 WB5  WSM6 sedimentation books the below-ground part of the straddling cell
      at the flat cell mean while the remap that keeps the rest aloft uses
      the sloped piecewise-linear profile; the column + surface water budget
@@ -138,6 +141,90 @@ MY3  MYNN's moisture repair (moisture_check) fills a layer's negative cloud
      other half of the same upstream fix); both are their own generated
      sources and are listed as uncorrected (:data:`KEY_UNREAD`).
 
+GF1  Grell-Freitas does not close the heat of its column.  WRF 4.8.0's
+     Grell-Freitas-Li (cu_gf_version gfl_873b414) cools the melting layer by
+     the heat that melts the precipitation formed as ice and never gives the
+     heat that froze it, hands ice to the model with the heat of a liquid,
+     and adds the heat of a loss of wind energy that neither WRF nor this
+     engine takes from the wind.  Over an 11 h, 12 km May forecast the
+     column was short by 15 W m-2 of 225 on the area mean (17 of freezing
+     heat missing, 2 made from wind).  WRF 4.6.1's
+     generation (wrf_461) carries the last two, and adds the rain that
+     evaporated to the rain that reached the ground instead of taking it
+     off (module_cu_gf_deep.F:3346, 3348).  Both cut the column at the mean
+     pressure of neighbouring levels and hand the rates of those layers to
+     the model's.  Correct mode closes all of them
+     (woof/core/gf_closed_column.py, kernels/gf.cu GF_CLOSED_BUDGET).
+     Grell-Devenyi (cu_physics 93) divides the change of a layer by the air
+     of the layer below it (module_cu_gd.F:2187), starts its downdraft with
+     heat it takes from nowhere, removes zu times the rain it reports, and
+     changes its mass flux on the way up the column; correct mode closes
+     these too (kernels/gd.cu GD_CLOSED_BUDGET). Grell 3D (cu_physics 5)
+     has the same text and gives its detrained cloud water a second time as
+     vapour (module_cu_g3.F:1614-1628; kernels/g3.cu G3_CLOSED_BUDGET).
+TK1  The original Tiedtke (cu 6) rains more than its column loses: its
+     downdraft's evaporation, worked out with the first guess of the cloud
+     and scaled with the mass flux afterwards, can take more rain than the
+     final cloud makes, and the negative rain is set to zero.  On 27,308 real
+     columns of a 120 km globe that was 3.5% of its rain, all of it in 64 of
+     the 1,512 deep columns.  The heat of freezing the cloud water its
+     updraft lifts through 273.16 K had the wrong sign: 2.2 W m-2 of cooling
+     in the deep columns' mean, 120 at worst.  Correct mode replaces those
+     statements in the compiled source (woof/core/tiedtke_budget.py); water,
+     rain and heat then close to rounding.
+KF2  The Kain-Fritsch schemes (cu 1, 10, 11, 99) check their column's water
+     and never its heat: the heat that melts their snow is charged to the
+     downdraft by the updraft's mass flux, and the downdraft's air mixes at
+     constant equivalent potential temperature.  2,672 raining columns of the
+     same globe lost 4.7 W m-2 of 937 on average, 29 and more in one of
+     twenty.  Correct mode gives the remainder to the air the downdraft
+     leaves behind (woof/core/kernels/kf_closed_heat.cuh).
+
+SA1  The Arakawa-Schubert schemes (cu 14, 94, 96 and NCEP's shallow
+     convection, shcu 4) hand the air around a plume the plume's water after
+     its condensate has left, not the water that air carried: 4 to 10 % more
+     water leaves the column than rains (27,308 real columns of a 120 km
+     globe).  They and the old GFS scheme (95) also hand over ice without
+     the heat that froze it.  Correct mode runs the closed statements of
+     their kernels (woof/core/sas_budget.py); water and heat then close to
+     rounding.
+UW1  WRF's driver of UW shallow convection (shcu 2) takes the rain rate its
+     scheme returns in m s-1 for a depth and divides it by the time step
+     (module_shcu_camuwshcu.F:642): at 60 s, 1/60 of the rain the column
+     paid for reaches the ground.  Correct mode keeps the rate.
+
+FIVE MORE HAVE NO KEY (:data:`TEXT_CORRECTIONS`): the repair is in the text a
+plain run compiles, on in every process that is not strict, and a strict one
+(GPUWM_WRF_EXACT=1) compiles WRF's words to the byte.
+
+WB14 Thompson melts snow and graupel by the heat the air conducts to them less
+     the heat their vapour takes, and gives the second as a difference of
+     mixing ratios where a vapour density belongs (delQvs,
+     module_mp_thompson.F:1977; RCON the same).  At 500 hPa ice stays dry in
+     air that should melt it, at 1000 hPa it melts in air too dry for it: at
+     3 C the air may be 0.63 and 1.25 times as dry as the balance allows.
+     NCAR repaired it in TEMPO (24 Nov 2026).
+WB15 Thompson's cloud water falls in one pass however long the step is: a thin
+     layer of fog hands on more water than it holds and the floor at zero
+     makes water of the rest (0.001 of 0.029 mm in one step of 300 s in 10 m
+     layers; none at 60 s or less).  RCON also loses the water of a lowest
+     layer that empties.  The fall is held at the layer's depth in the step.
+MY7  MYNN of WRF 4.8.0 makes the temperature in its plumes and downdrafts from
+     exner*thl + Lv/(cp*exner)*qc, one exner too many under the cloud water:
+     1 K too warm at 700 hPa with 4 g/kg, so the plume keeps 6 % too little
+     cloud and 0.6 K too little buoyancy (NCAR/MYNN-EDMF 552f748, 19 Nov
+     2026).
+MY8  The same source cuts the water-friendly aerosol over the sea to 6e8 per
+     kg, whatever the wind brought, and leaves it alone over land
+     (NCAR/MYNN-EDMF b7d8490, 20 Nov 2026).  It is read only where MYNN mixes
+     the aerosol (bl_mynn_mixaerosols = 1), which no 4.8.0 run of this engine
+     may ask for yet.
+MY10 MYNN before WRF 4.8.0 (4.6.1, NOAA's 3.9 fork that HRRR runs, 4.7.1)
+     weighs the cloud of a plume with thl + Lv/cp*qc where its potential
+     temperature is thl + Lv/(cp*exner)*qc: with 1.3 g/kg at 850 hPa the
+     plume is 0.16 K too heavy, with 2.4 g/kg at 700 hPa 0.64 K, so cumulus
+     stops too low (NCAR/MYNN-EDMF 97a1392, 20 May 2025; WRF 4.8.0 has it).
+
 WHICH SCHEMES CARRY EACH FINDING is data too (:attr:`Correction.carriers`),
 separate from which schemes a key corrects (:data:`KEY_SCOPE`).  A domain
 whose schemes carry a finding that no key in scope corrects is listed as
@@ -195,6 +282,43 @@ class Correction:
         return self.keys[0]
 
 
+#: The cumulus schemes besides New Tiedtke whose water does not close on the
+#: dry mass the engine, like WRF, carries mixing ratios on, and the power of
+#: (1+qv) that closes it, measured per scheme on real columns.  Kain-Fritsch
+#: (1), Grell-Freitas (3), Grell 3D (5), KF-CuP (10), multi-scale KF (11) and
+#: Grell-Devenyi (93) book their
+#: rates per unit of moist air, rho*dz with rho = rho_dry*(1+qv): 1 % less
+#: water left the column than rained.  Betts-Miller-Janjic (2) turns specific
+#: humidity into mixing ratio with 1/(1-q)^2 where the fixed dry air of the
+#: layer asks for 1/(1-q): 1 % more left than rained.  The Arakawa-Schubert
+#: schemes have a layer mass of their own (:data:`SAS_CUMULUS_SCHEMES`).
+CUMULUS_DRY_MASS_POWER: Mapping[int, int] = {1: 1, 2: -1, 3: 1, 5: 1, 10: 1, 11: 1, 93: 1}
+
+#: Zhang-McFarlane from CAM (7) hands its cloud water and ice over with
+#: (1+qv), which is right, and its vapour with (1+qv)^2 (module_cu_camzm_
+#: driver.F:545, 605), the derivative of q/(1-q) at constant moist mass: the
+#: vapour alone needs the inverse, 0.85 % of its rain on real columns.
+CUMULUS_VAPOUR_DRY_MASS_POWER: Mapping[int, int] = {7: -1}
+
+#: The original Tiedtke (6) is told on the same key what the winds and the
+#: boundary layer bring per unit of moist air, and hands its vapour back as
+#: the change of q/(1-q): its adapter scales each (woof/core/tiedtke.py).
+TIEDTKE_DRY_MASS_SCHEMES: tuple[int, ...] = (6,)
+
+#: The Arakawa-Schubert schemes weigh a layer as p dz/(R T): the driver maps
+#: their heat, wind and water onto the model's (woof/core/sas_budget.py).
+SAS_CUMULUS_SCHEMES: tuple[int, ...] = (14, 94, 95, 96)
+
+#: The shallow schemes the engine scales: UW (2) hands its vapour over with
+#: (1+qv)^2 like Zhang-McFarlane, GRIMS (3) closes on the moist mass, NCEP
+#: (4) on the Arakawa-Schubert schemes'.  Deng (5) and SAMF (6) hand theirs
+#: over on the dry mass.
+SHALLOW_DRY_MASS_SCHEMES: tuple[int, ...] = (2, 3, 4)
+
+#: The schemes that hold an event for NCA seconds: Kain-Fritsch (1), KF-CuP
+#: (10), multi-scale KF (11) and the previous Kain-Fritsch (99).
+CUMULUS_HOLD_SCHEMES: tuple[int, ...] = (1, 10, 11, 99)
+
 #: Every correction this engine carries.  Order is the receipt order.
 CORRECTIONS: tuple[Correction, ...] = (
     Correction(
@@ -210,13 +334,22 @@ CORRECTIONS: tuple[Correction, ...] = (
     ),
     Correction(
         finding="WB4",
-        keys=("ntiedtke_dry_mass_coupling",),
+        keys=("ntiedtke_dry_mass_coupling", "cumulus_dry_mass_coupling",
+              "cumulus_rain_ends_with_hold", "shallow_dry_mass_coupling"),
         summary=(
             "New Tiedtke water tendencies mapped from the scheme's moist "
             "frame mass dp/g = m_dry*(1+qv) onto dry mass (x(1+qv)); vapour "
-            "forcing converted mixing ratio -> specific humidity "
-            "(/(1+qv)^2)"),
-        carriers=(("cu_physics", (16,)),),
+             "forcing given per unit of the same moist mass (/(1+qv)); the "
+             "Kain-Fritsch family's, Grell-Freitas's, Betts-Miller-"
+             "Janjic's, CAM's Zhang-McFarlane's, the original Tiedtke's and "
+             "the Arakawa-Schubert schemes' water tendencies mapped onto dry "
+             "mass; Kain-Fritsch rain stops when its tendencies do; UW, GRIMS "
+             "and NCEP shallow convection's water mapped onto dry mass"),
+         carriers=(("cu_physics", (16, *CUMULUS_DRY_MASS_POWER,
+                                   *CUMULUS_VAPOUR_DRY_MASS_POWER,
+                                   *TIEDTKE_DRY_MASS_SCHEMES,
+                                   *SAS_CUMULUS_SCHEMES, 99)),
+                   ("shcu_physics", SHALLOW_DRY_MASS_SCHEMES)),
     ),
     Correction(
         finding="WB5",
@@ -243,11 +376,13 @@ CORRECTIONS: tuple[Correction, ...] = (
             "its mass; P3 and ISHMAEL get the number of the mass a "
             "convection scheme feeds them alone, too"),
         # Thompson (8, 28): the ring force-back and the downscale closure;
-        # Morrison (10), Thompson graupel-hail (38) and TEMPO (900): the
-        # prep, downscale and ring closure; P3 (50 to 53) and ISHMAEL (55):
+        # Morrison (10, 40), CAM 5.1 Morrison-Gettelman (11), Thompson
+        # graupel-hail (38) and TEMPO (900): the prep, downscale and ring
+        # closure; P3 (50 to 53) and ISHMAEL (55):
         # those, and the number of the mass a convection scheme feeds them
         # (woof/core/fed_numbers.py).
-        carriers=(("mp_physics", (8, 10, 28, 38, 50, 51, 52, 53, 55, 900)),),
+        carriers=(("mp_physics", (8, 10, 11, 28, 38, 40, 50, 51, 52, 53, 55,
+                                  900)),),
     ),
     Correction(
         finding="SN1",
@@ -318,7 +453,134 @@ CORRECTIONS: tuple[Correction, ...] = (
         # into wrf_461 and gsd_41 (KEY_UNREAD names the other two).
         carriers=(("bl_pbl_physics", (5,)),),
     ),
+    Correction(
+        finding="GF1",
+        keys=("gf_closed_column",),
+        summary=(
+            "Grell-Freitas closes its column: the heat that froze the "
+            "convection's ice is given to the air, as the heat that melts it "
+            "is taken; no heat is made from wind energy the wind keeps; the "
+            "older scheme's evaporated rain is taken from the rain, not "
+            "added; each model layer receives what the scheme booked for it; "
+            "Grell-Devenyi and Grell 3D weigh each layer with its own air, not the layer "
+            "below's, and their downdraft and rain take what they carry"),
+        # Both generations of cu_physics = 3 (cu_gf_version), Grell 3D and Grell-Devenyi.
+        carriers=(("cu_physics", (3, 5, 93)),),
+    ),
+    Correction(
+        finding="TK1",
+        keys=("tiedtke_closed_budget",),
+        summary=(
+            "The original Tiedtke rains what it takes from the column: a "
+            "downdraft evaporates no more rain than there is, rain and snow "
+            "that run out are supplied by each other with the heat of "
+            "fusion, and cloud water lifted through the freezing level "
+            "warms the layer it freezes in instead of cooling it"),
+        # New Tiedtke (16) is another code (module_cu_ntiedtke.F) and closes.
+        carriers=(("cu_physics", (6,)),),
+    ),
+    Correction(
+        finding="KF2",
+        keys=("kf_closed_heat",),
+        summary=(
+            "The Kain-Fritsch schemes keep the heat of their column: what the "
+            "melting of their snow and the mixing of their downdraft lose or "
+            "make goes into the air the downdraft leaves behind"),
+        carriers=(("cu_physics", CUMULUS_HOLD_SCHEMES),),
+    ),
+    Correction(
+        finding="SA1",
+        keys=("sas_closed_budget", "nscv_closed_budget"),
+        summary=(
+            "The Arakawa-Schubert schemes and NCEP's shallow convection keep "
+            "the water and heat of their column: the air a plume gives up "
+            "takes its condensate along, a downdraft evaporates with its own "
+            "layer's mass flux, and ice left in the air brings the heat that "
+            "froze it"),
+        carriers=(("cu_physics", SAS_CUMULUS_SCHEMES),
+                  ("shcu_physics", (4,))),
+    ),
+    Correction(
+        finding="UW1",
+        keys=("uwshcu_surface_rain",),
+        summary=(
+            "UW shallow convection's rain reaches the ground whole: WRF "
+            "divides its rate by the time step a second time"),
+        carriers=(("shcu_physics", (2,)),),
+    ),
 )
+
+
+def _thompson_repaired(values: Mapping) -> bool:
+    """RCON and WRF 4.4's Thompson take the repair in every process that is not strict; the others with the
+    closed limiter's text (woof.core.thompson_closed)."""
+    if (_selector_value(values, "mp_physics") == 29
+            or values.get("thompson_version") == "wrf_44"):
+        return _not_strict(values)
+    from woof.core import thompson_closed
+    return thompson_closed.enabled()
+
+
+def _not_strict(values: Mapping) -> bool:
+    from woof.numerics import is_strict
+    return not is_strict()
+
+
+def _plume_buoyancy(values: Mapping) -> bool:
+    """WOOF_MYNN_W30=1 (experimental) replaces the statement in the 4.6.1 and gsd_41 texts by one that never had the fault."""
+    from woof.core import mynn_w30
+    return _not_strict(values) and not (mynn_w30.enabled() and values.get("bl_mynn_version") != "wrf_471")
+
+
+#: Corrections that are part of the compiled text and have no key: the row,
+#: the other selections a configuration needs to reach the statement (a value,
+#: or any of several), and whether this process compiles it repaired.  TEMPO (900) has WB14 in its own
+#: headers; its closed limiter always held the cloud fall.
+TEXT_CORRECTIONS: tuple[tuple[Correction, tuple[tuple[str, object], ...], object], ...] = (
+    (Correction(
+        finding="WB14", keys=(),
+        summary=(
+            "Thompson snow and graupel melt by the vapour density of the air "
+            "around them, not its mixing ratio"),
+        carriers=(("mp_physics", (8, 28, 29, 38)),)), (), _thompson_repaired),
+    (Correction(
+        finding="WB15", keys=(),
+        summary=(
+            "Thompson cloud water falls no further than its layer in one "
+            "step, so a thin fog hands on no more water than it holds"),
+        carriers=(("mp_physics", (8, 28, 29, 38)),)), (), _thompson_repaired),
+    (Correction(
+        finding="MY7", keys=(),
+        summary=(
+            "WRF 4.8.0's MYNN gives the cloud in its plumes and downdrafts "
+            "the temperature exner * theta"),
+        carriers=(("bl_pbl_physics", (5,)),)), (("bl_mynn_version", "wrf_480"),), _not_strict),
+    (Correction(
+        finding="MY8", keys=(),
+        summary=(
+            "WRF 4.8.0's MYNN leaves the water-friendly aerosol over the sea "
+            "at what the wind brought, as it does over land"),
+        carriers=(("bl_pbl_physics", (5,)),)),
+     (("bl_mynn_version", "wrf_480"), ("bl_mynn_mixaerosols", 1)), _not_strict),
+    (Correction(
+        finding="MY10", keys=(),
+        summary=(
+            "MYNN before WRF 4.8.0 weighs the cloud of its plumes with their "
+            "potential temperature, thl + Lv/(cp*exner)*qc"),
+        carriers=(("bl_pbl_physics", (5,)),)),
+     (("bl_mynn_version", (None, "wrf_461", "gsd_41", "wrf_471")),), _plume_buoyancy),
+)
+
+
+def text_corrections(cfg) -> list[str]:
+    """The findings of :data:`TEXT_CORRECTIONS` whose repaired statement this configuration's schemes run here."""
+    names = ("mp_physics", "bl_pbl_physics", "thompson_version", "bl_mynn_version", "bl_mynn_mixaerosols")
+    values = {n: cfg[n] for n in names if n in cfg} if isinstance(cfg, Mapping) else {
+        n: getattr(cfg, n) for n in names if hasattr(cfg, n)}
+    return [c.finding for c, also, repaired in TEXT_CORRECTIONS
+            if any(_selector_value(values, selector) in schemes for selector, schemes in c.carriers)
+            and all(values.get(n) in (v if isinstance(v, tuple) else (v,)) for n, v in also) and repaired(values)]
+
 
 #: Finding -> ``(selector, absent value, values)``: a carrier that is a
 #: scheme generation, not a scheme number.  The finding is carried only when
@@ -354,6 +616,11 @@ KEY_GENERATIONS: Mapping[str, tuple[str, str, tuple[str, ...]]] = {
 #: schemes never read it echoes and digests as it did before the key.
 KEY_SCOPE: Mapping[str, tuple[str, tuple[int, ...]]] = {
     "ntiedtke_dry_mass_coupling": ("cu_physics", (16,)),
+    "cumulus_dry_mass_coupling": (
+        "cu_physics", (*CUMULUS_DRY_MASS_POWER, *CUMULUS_VAPOUR_DRY_MASS_POWER,
+                       *TIEDTKE_DRY_MASS_SCHEMES, *SAS_CUMULUS_SCHEMES)),
+    "shallow_dry_mass_coupling": ("shcu_physics", SHALLOW_DRY_MASS_SCHEMES),
+    "cumulus_rain_ends_with_hold": ("cu_physics", CUMULUS_HOLD_SCHEMES),
     "wsm6_conservative_surface": ("mp_physics", (6,)),
     "wdm6_conservative_surface": ("mp_physics", (16,)),
     "wsm3_conservative_surface": ("mp_physics", (3,)),
@@ -365,7 +632,7 @@ KEY_SCOPE: Mapping[str, tuple[str, tuple[int, ...]]] = {
     "thompson_cloud_surface_booking": ("mp_physics", (8, 28, 38)),
     # HN1: the schemes whose number moments the handover closure writes.
     "hydrometeor_handover_numbers": (
-        "mp_physics", (8, 10, 28, 38, 50, 51, 52, 53, 55, 900)),
+        "mp_physics", (8, 10, 11, 28, 38, 40, 50, 51, 52, 53, 55, 900)),
     # SN1: VEGE_FLUX/BARE_FLUX (and GECROS's VEGE_FLUX) of Noah-MP.
     "noahmp_melt_reset_esat": ("sf_surface_physics", (4,)),
     # MY1: the MYNN PBL, at the wrf_461 generation (KEY_GENERATIONS).  The
@@ -379,6 +646,17 @@ KEY_SCOPE: Mapping[str, tuple[str, tuple[int, ...]]] = {
     "mynn_column_mass": ("bl_pbl_physics", (5,)),
     # MY3: the tendency kernel of the wrf_461/gsd_41 MYNN unit.
     "mynn_fill_heat_once": ("bl_pbl_physics", (5,)),
+    # GF1: the Grell adapters (woof/core/gfl.py, woof/core/gf.py, woof/core/g3.py).
+    "gf_closed_column": ("cu_physics", (3, 5, 93)),
+    # TK1: the original Tiedtke's column kernel.
+    "tiedtke_closed_budget": ("cu_physics", (6,)),
+    # KF2: the column kernels of the four Kain-Fritsch schemes.
+    "kf_closed_heat": ("cu_physics", CUMULUS_HOLD_SCHEMES),
+    # SA1: the Arakawa-Schubert kernels, and the shallow one's.
+    "sas_closed_budget": ("cu_physics", SAS_CUMULUS_SCHEMES),
+    "nscv_closed_budget": ("shcu_physics", (4,)),
+    # UW1: the rain UW shallow convection leaves at the ground.
+    "uwshcu_surface_rain": ("shcu_physics", (2,)),
 }
 
 #: Key -> ``(selector, values)``: selections inside :data:`KEY_SCOPE` under
@@ -530,6 +808,13 @@ def resolve(mode: str | None = None,
         correct_skip = (correct_skip,)
     skipped: list[str] = []
     for finding in correct_skip:
+        if finding in [c.finding for c, *_ in TEXT_CORRECTIONS]:
+            raise ValueError(
+                f"physics.correct_skip names {finding!r}, which has no key: "
+                "it is part of the text every run compiles that is not "
+                "strict.  GPUWM_WRF_EXACT=1 runs WRF's words"
+                + ("; WOOF_THOMPSON_CLOSED=0 runs them for Thompson 8, 28 "
+                   "and 38 alone" if finding in ("WB14", "WB15") else ""))
         if finding not in CORRECTIONS_BY_FINDING:
             raise ValueError(
                 f"physics.correct_skip names {finding!r}, which is not a "
@@ -646,7 +931,8 @@ def in_effect(cfg) -> dict:
     output: keys that are on AND read by its schemes (:data:`KEY_SCOPE`),
     with their findings.  A correct-mode run whose schemes read no key
     (no WSM3/5/6/7, WDM6, Thompson mp 8 or 28 or New Tiedtke) has none in
-    effect and ran the matched arithmetic, though its mode is correct."""
+    effect and ran the matched arithmetic, though its mode is correct.
+    The findings of :data:`TEXT_CORRECTIONS` that reached it follow."""
 
     selectors = {selector: getattr(cfg, selector, 0)
                  for selector, _ in KEY_SCOPE.values()}
@@ -655,7 +941,8 @@ def in_effect(cfg) -> dict:
     keys = [key for c in CORRECTIONS for key in c.keys
             if getattr(cfg, key, False) is True and key_in_scope(key, selectors)]
     return {"findings": [c.finding for c in CORRECTIONS
-                         if any(key in keys for key in c.keys)],
+                         if any(key in keys for key in c.keys)]
+            + text_corrections(cfg),
             "keys": keys}
 
 
@@ -698,7 +985,7 @@ __all__ = [
     "OUTPUT_ONLY_KEYS", "PHYSICS_MODES", "SCOPE_SELECTORS",
     "PHYSICS_MODE_CORRECT",
     "PHYSICS_MODE_DEFAULT", "PHYSICS_MODE_EXACT", "STRICT",
-    "STRICT_FORCED_BY", "in_effect", "key_in_scope", "resolution_of",
-    "resolve",
-    "run_receipt", "uncorrected", "uncorrected_notice",
+    "STRICT_FORCED_BY", "TEXT_CORRECTIONS", "in_effect", "key_in_scope",
+    "resolution_of", "resolve",
+    "run_receipt", "text_corrections", "uncorrected", "uncorrected_notice",
 ]

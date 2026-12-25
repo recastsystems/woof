@@ -29,6 +29,15 @@ multiplied by exactly ``1.0`` on every reachable grid, so dropping it
 leaves every northern-hemisphere field byte-identical while making the
 southern branch follow geogrid.
 
+That authority names geogrid's *field*, not the angle.  On a southern
+Lambert or polar grid the meridians close toward the south, so the true
+angle has the other sign, and metgrid turns the winds with it
+(``rotate_winds_module.F:173,224`` multiply by ``hemi``).  Winds are
+therefore turned with :meth:`ProjectedGrid.wind_rotation` in every mode;
+the stored field is geogrid's in strict numerics and the true angle in the
+fast default, which the Coriolis turn, the drag, the slopes, the ocean's
+stress and every map of the wind read.
+
 Registration, nesting, Coriolis, and constants are shared verbatim with
 the Lambert implementation; see :mod:`woof.static.lambert` for the
 geo_em-arbitrated conventions.
@@ -173,6 +182,28 @@ def _wrap180(dlon):
     d = np.where(d > 180.0, d - 360.0, d)
     d = np.where(d < -180.0, d + 360.0, d)
     return d
+
+
+def _stores_geogrids_rotation() -> bool:
+    """Strict numerics store SINALPHA as geogrid writes it."""
+    from woof import numerics, wrf_exact
+    return wrf_exact.ENABLED or numerics.peek() == "strict"
+
+
+def stored_sinalpha(sinalpha, longitude, *, map_proj, truelat1, stand_lon):
+    """A WPS or WRF file's SINALPHA as the model stores it.
+
+    geogrid's field has the northern sign on a southern Lambert or polar grid
+    too (the module text).  Strict numerics keep the file's words; the fast
+    default stores the true angle, which the field already is where its sign
+    is not geogrid's.
+    """
+    if (int(map_proj) not in (1, 2) or float(truelat1) >= 0.0
+            or _stores_geogrids_rotation()):
+        return sinalpha
+    west = _wrap180(float(stand_lon) - np.asarray(longitude, dtype=np.float64))
+    geogrids = float(np.sum(np.asarray(sinalpha, dtype=np.float64) * west)) > 0.0
+    return -np.asarray(sinalpha) if geogrids else sinalpha
 
 
 class ProjectedGrid:
@@ -456,9 +487,10 @@ class ProjectedGrid:
                and name not in self.__dict__ for name in methods):
             mass = self._rust_arrays(0, (2, 3, 4, 5, 6))
             if mass is not None:
+                sina, cosa = self._stored_rotation((mass[3], mass[4]))
                 return {"MAPFAC_M": mass[0], "MAPFAC_U": self.mapfac_u(),
                         "MAPFAC_V": self.mapfac_v(), "F": mass[1], "E": mass[2],
-                        "SINALPHA": mass[3], "COSALPHA": mass[4]}
+                        "SINALPHA": sina, "COSALPHA": cosa}
         result = {"MAPFAC_M": self.mapfac_m(), "MAPFAC_U": self.mapfac_u(),
                   "MAPFAC_V": self.mapfac_v()}
         result["F"], result["E"] = self.coriolis_m()
@@ -541,26 +573,42 @@ class ProjectedGrid:
         return (2.0 * OMEGA_E * np.sin(lat * _RAD_PER_DEG),
                 2.0 * OMEGA_E * np.cos(lat * _RAD_PER_DEG))
 
-    def rotation_m(self):
-        """(SINALPHA, COSALPHA) at mass points."""
-        routed = self._rust_arrays(0, (5, 6))
+    def _geogrid_rotation(self, stagger: int):
+        """geogrid's get_rotang pair at one staggering (0 mass, 1 U, 2 V)."""
+        routed = self._rust_arrays(stagger, (5, 6))
         if routed is not None:
             return routed
-        return self.rotation(self.latlon_mass()[1])
+        place = (self.latlon_mass, self.latlon_u, self.latlon_v)[stagger]
+        return self.rotation(place()[1])
+
+    def turns_from_the_south(self) -> bool:
+        """Whether the true angle is minus geogrid's (see the module text)."""
+        return self.hemi < 0.0 and self.map_proj in ("lambert", "polar")
+
+    def _stored_rotation(self, pair):
+        """The pair the model stores: geogrid's in strict numerics."""
+        if not self.turns_from_the_south() or _stores_geogrids_rotation():
+            return pair
+        return -pair[0], pair[1]
+
+    def rotation_m(self):
+        """The stored field (SINALPHA, COSALPHA) at mass points."""
+        return self._stored_rotation(self._geogrid_rotation(0))
+
+    def wind_rotation(self, stagger: int = 0):
+        """(sin, cos) of the angle from true north to grid north, by which an
+        earth-relative wind is turned onto the grid: metgrid's, in every mode.
+        """
+        sina, cosa = self._geogrid_rotation(stagger)
+        return (-sina if self.turns_from_the_south() else sina), cosa
 
     def rotation_u(self):
-        """(SINALPHA, COSALPHA) at U points."""
-        routed = self._rust_arrays(1, (5, 6))
-        if routed is not None:
-            return routed
-        return self.rotation(self.latlon_u()[1])
+        """The wind's rotation at U points."""
+        return self.wind_rotation(1)
 
     def rotation_v(self):
-        """(SINALPHA, COSALPHA) at V points."""
-        routed = self._rust_arrays(2, (5, 6))
-        if routed is not None:
-            return routed
-        return self.rotation(self.latlon_v()[1])
+        """The wind's rotation at V points."""
+        return self.wind_rotation(2)
 
     # -- nesting -------------------------------------------------------------
 

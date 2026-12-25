@@ -15,7 +15,11 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+#: Binary32 throughout but for one place, the answers at the floors r1 and r2 between the rain fall's sub-steps, so the
+#: unit marks its own widths: the binary32 rewrite of the compile boundary (woof.fp32) would take that place's binary64
+#: away, and with it 2 % of the rain at the ground.
 KERNEL_GFS_FAST = r"""
+#define GPUWM_OWN_WIDTHS 1
 #include "tempo_common.cuh"
 
 // Table-index helpers (binary32 transliteration of tempo_processes.cuh:99-196)
@@ -234,15 +238,22 @@ struct TempoWorkGfs {
 #undef GFS_WA_MEMBER
 };
 
-// Level-local scalar check_and_update helpers (single-moment cloud nc = nt_c_l, single-moment graupel idx = idx_bg1)
+// Level-local scalar check_and_update helpers (single-moment cloud nc_k = the column's droplet number,
+// single-moment graupel idx = idx_bg1)
+// Where a process uses a species up, TEMPO's binary64 start value plus tendency reads back 1e-16 of the start, below its
+// floor r1, and the level holds none.  In binary32 the same sum leaves up to 2.4e-7 of the start, above r1 wherever the
+// level held more than 1e-5: melted snow counted as snow, fell at a speed of its own instead of the speed of the snow
+// above, and the snow at the ground left the spread of the binary64 column in 32 of 2,867 and 40 of 3,072 real columns, by
+// up to 40 mm a day.  What reads back below 5e-7 of the start (eight roundings) is therefore none.
+static constexpr float gfs_used_up = 5.0e-7f;
+
 TEMPO_HDN inline bool gfs_cloud_check_k(
-    const TempoParams& P, float dt_, float odt_, float rho_k,
+    const TempoParams& P, float nc_k, float dt_, float odt_, float rho_k,
     float& qc_k, float& qcten_k, float& rc_k, float& ilamc_k, float& mvd_c_k) {
   float qnew = qc_k + qcten_k * dt_;
-  if (qnew > PS(r1)) {
+  if (qnew > tmax(PS(r1), gfs_used_up * qc_k)) {
     rc_k = qnew * rho_k;
     qc_k = qnew;
-    float nc_k = PS(nt_c_l);
     int nu_c = get_nuc(P, nc_k);
     float lamc = tempo_pow((nc_k * PS(am_r) * PA2(ccg, 2, nu_c) * PA1(ocg1, nu_c) / rc_k), PS(obmr));
     ilamc_k = 1.0f / lamc;
@@ -263,7 +274,7 @@ TEMPO_HDN inline bool gfs_rain_check_k(
     float& qr_k, float& nr_k, float& qrten_k, float& nrten_k,
     float& rr_k, float& nr_rho_k, float& ilamr_k, float& mvd_r_k) {
   float qnew = qr_k + qrten_k * dt_;
-  if (qnew > PS(r1)) {
+  if (qnew > tmax(PS(r1), gfs_used_up * qr_k)) {
     bool hit_limit = false;
     rr_k = qnew * rho_k;
     qr_k = qnew;
@@ -310,7 +321,7 @@ TEMPO_HDN inline bool gfs_ice_check_k(
     float& qi_k, float& ni_k, float& qiten_k, float& niten_k,
     float& ri_k, float& ni_rho_k, float& ilami_k) {
   float qnew = qi_k + qiten_k * dt_;
-  if (qnew > PS(r1)) {
+  if (qnew > tmax(PS(r1), gfs_used_up * qi_k)) {
     bool hit_limit = false;
     ri_k = qnew * rho_k;
     qi_k = qnew;
@@ -353,7 +364,7 @@ TEMPO_HDN inline bool gfs_snow_check_k(
     const TempoParams& P, float dt_, float odt_, float rho_k,
     float& qs_k, float& qsten_k, float& rs_k) {
   float qnew = qs_k + qsten_k * dt_;
-  if (qnew > PS(r1)) {
+  if (qnew > tmax(PS(r1), gfs_used_up * qs_k)) {
     rs_k = qnew * rho_k;
     qs_k = qnew;
     return true;
@@ -369,7 +380,7 @@ TEMPO_HDN inline bool gfs_graupel_check_k(
     const TempoParams& P, float dt_, float odt_, float rho_k, int idx_bg1,
     float& qg_k, float& qgten_k, float& rg_k, float& ng_k, float& ilamg_k) {
   float qnew = qg_k + qgten_k * dt_;
-  if (qnew > PS(r1)) {
+  if (qnew > tmax(PS(r1), gfs_used_up * qg_k)) {
     rg_k = qnew * rho_k;
     qg_k = qnew;
     float ygra1 = tempo_log10(tmax(1.e-9f, rg_k));
@@ -631,7 +642,8 @@ extern "C" __global__ void tempo_gfs_fast_step(
     float* __restrict__ ni_g, float* __restrict__ nr_g,
     double* __restrict__ sfc,
     float* __restrict__ refl_out,
-    float* __restrict__ effc_out, float* __restrict__ effi_out, float* __restrict__ effs_out) {
+    float* __restrict__ effc_out, float* __restrict__ effi_out, float* __restrict__ effs_out,
+    const float* __restrict__ land_g) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= ncol_chunk) return;
   const long long g = (long long)c0 + i;
@@ -644,7 +656,9 @@ extern "C" __global__ void tempo_gfs_fast_step(
   const float min_qv = PS(min_qv), roverrv = PS(roverrv), rdry = PS(rdry);
   const float rho_not = PS(rho_not), cp_val = PS(cp), lvap0 = PS(lvap0), lsub = PS(lsub);
   const float orv = PS(orv), pi_val = PS(pi), olfus = PS(olfus);
-  const float nt_c_l = PS(nt_c_l);
+  // The column's droplet number: TEMPO's sea value off land, its land value where no mask is given
+  // (tempo.sea_droplets_mask).
+  const float nt_c_l = (land_g && land_g[g] != 1.0f) ? PS(nt_c_o) : PS(nt_c_l);
   const int idx_bg1 = PI(idx_bg1);
   const bool closed = C.rain_snow_closed_flag != 0;
   const bool do_micro_flag = !C.turn_off_micro_flag;
@@ -728,7 +742,7 @@ extern "C" __global__ void tempo_gfs_fast_step(
     float rs_k;
     bool l_qs = gfs_snow_check_k(P, dt_, odt_, rho_k, qs1d_k, qsten_k, rs_k);
     float rc_k, ilamc_k, mvd_c_k;
-    bool l_qc = gfs_cloud_check_k(P, dt_, odt_, rho_k, qc1d_k, qcten_k, rc_k, ilamc_k, mvd_c_k);
+    bool l_qc = gfs_cloud_check_k(P, nt_c_l, dt_, odt_, rho_k, qc1d_k, qcten_k, rc_k, ilamc_k, mvd_c_k);
     float rg_k, ng_k, ilamg_k;
     bool l_qg = gfs_graupel_check_k(P, dt_, odt_, rho_k, idx_bg1, qg1d_k, qgten_k, rg_k, ng_k, ilamg_k);
 
@@ -1029,7 +1043,8 @@ extern "C" __global__ void tempo_gfs_fast_step(
 
       // 6) melting (ONLY when temp_k > t0!)
       if (temp_k > t0) {
-        float delqvs_k = (l_qs || l_qg) ? tmax(0.0f, calc_rslf(pres_k, t0) - qv_k) : 0.0f;
+        // closed: a density, as the heat term beside it is written for (kernels/tempo325/tempo_column.cuh)
+        float delqvs_k = (l_qs || l_qg) ? tmax(0.0f, calc_rslf(pres_k, t0) - qv_k) * (closed ? rho_k : 1.0f) : 0.0f;
         float t1_subl_warm = 0.0f;
         bool has_t1_warm = false;
         float rvs = rho_k * qvsi_k;
@@ -1087,8 +1102,23 @@ extern "C" __global__ void tempo_gfs_fast_step(
         }
       }
 
-      // 7) check_over_depletion (in registers!)
+      // 7) check_over_depletion (in registers!).  Closed, the giver is limited before the taker and a
+      // cut takes the whole process with its particles; the order and the reason are in
+      // kernels/tempo325/tempo_column.cuh.
       {
+        const bool graupel_first = closed && !(temp_k < t0);
+        auto limit_graupel = [&]() {
+          float sump = prg_gde - prg_ihm - prr_gml + prg_rcg;
+          float rmax = -rg_k * odt_;
+          if (sump < rmax) {
+            float ratio = rmax / sump;
+            prg_gde *= ratio; prg_ihm *= ratio; prr_gml *= ratio; prg_rcg *= ratio;
+            if (closed) {
+              prr_rcg *= ratio; pnr_rcg *= ratio; pnr_gml *= ratio;
+              pni_ihm = (prs_ihm + prg_ihm) / PS(xm0i);
+            }
+          }
+        };
         float sump = pri_inu + pri_ide + prs_ide + prs_sde + prg_gde;
         if ((sump > eps && sump > rate_max_ice) || (sump < -eps && sump < rate_max_ice)) {
           float ratio = rate_max_ice / sump;
@@ -1102,6 +1132,9 @@ extern "C" __global__ void tempo_gfs_fast_step(
             float ratio = rmax / sump;
             prr_wau *= ratio; pri_wfz *= ratio; prr_rcw *= ratio;
             prs_scw *= ratio; prg_scw *= ratio; prg_gcw *= ratio;
+            if (closed) {
+              pnr_wau *= ratio; prs_ihm *= ratio; prg_ihm *= ratio; pni_ihm *= ratio;
+            }
           }
         }
         if (l_qi) {
@@ -1115,6 +1148,7 @@ extern "C" __global__ void tempo_gfs_fast_step(
             }
           }
         }
+        if (l_qg && graupel_first) limit_graupel();
         if (l_qr) {
           sump = -prg_rfz - pri_rfz - prr_rci + prr_rcs + prr_rcg;
           float rmax = -rr_k * odt_;
@@ -1124,9 +1158,8 @@ extern "C" __global__ void tempo_gfs_fast_step(
             prr_rcs *= ratio; prr_rcg *= ratio;
             if (closed) {
               pri_rci *= ratio; prg_rci *= ratio; pni_rci *= ratio; pnr_rci *= ratio;
-              if (temp_k < t0) {
-                prs_rcs *= ratio; prg_rcs *= ratio; pnr_rcs *= ratio;
-              }
+              prs_rcs *= ratio; prg_rcs *= ratio; pnr_rcs *= ratio;
+              prg_rcg *= ratio; pnr_rcg *= ratio; pnr_rfz *= ratio; pni_rfz *= ratio;
             }
           }
         }
@@ -1136,72 +1169,22 @@ extern "C" __global__ void tempo_gfs_fast_step(
           if (sump < rmax) {
             float ratio = rmax / sump;
             prs_sde *= ratio; prs_ihm *= ratio; prr_sml *= ratio; prs_rcs *= ratio;
-            if (closed && temp_k < t0) {
-              prr_rcs *= ratio; prg_rcs *= ratio; pnr_rcs *= ratio;
+            if (closed) {
+              prr_rcs *= ratio; prg_rcs *= ratio; pnr_rcs *= ratio; pnr_sml *= ratio;
+              pni_ihm = (prs_ihm + prg_ihm) / PS(xm0i);
             }
           }
         }
-        if (l_qg) {
-          sump = prg_gde - prg_ihm - prr_gml + prg_rcg;
-          float rmax = -rg_k * odt_;
-          if (sump < rmax) {
-            float ratio = rmax / sump;
-            prg_gde *= ratio; prg_ihm *= ratio; prr_gml *= ratio; prg_rcg *= ratio;
-          }
-        }
+        if (l_qg && !graupel_first) limit_graupel();
         pri_ihm = prs_ihm + prg_ihm;
-        {
+        if (!closed) {
           float ratio = tmin(fabsf(prr_rcg), fabsf(prg_rcg));
           prr_rcg = ratio * tsign(1.0f, prr_rcg);
           prg_rcg = -prr_rcg;
-        }
-        if (temp_k >= t0) {
-          float ratio = tmin(fabsf(prr_rcs), fabsf(prs_rcs));
-          prr_rcs = ratio * tsign(1.0f, prr_rcs);
-          prs_rcs = -prr_rcs;
-        }
-        if (C.rain_snow_closed_flag == 2) {
-          if (l_qr) {
-            float r_gain = prr_wau + prr_rcw + prr_sml + prr_gml + tmax(0.0f, prr_rcs) + tmax(0.0f, prr_rcg);
-            float r_loss = -prg_rfz - pri_rfz - prr_rci + tmin(0.0f, prr_rcs) + tmin(0.0f, prr_rcg);
-            float r_cap = -rr_k * odt_ - r_gain;
-            if (r_loss < r_cap && r_loss < -eps) {
-              float ratio = tmax(0.0f, r_cap / r_loss);
-              prg_rfz *= ratio; pri_rfz *= ratio; prr_rci *= ratio; pri_rci *= ratio;
-              prg_rci *= ratio; pni_rci *= ratio; pnr_rci *= ratio;
-              if (prr_rcs < 0.0f) {
-                prr_rcs *= ratio; prs_rcs *= ratio;
-                if (temp_k < t0) { prg_rcs *= ratio; pnr_rcs *= ratio; }
-              }
-              if (prr_rcg < 0.0f) { prr_rcg *= ratio; prg_rcg *= ratio; }
-            }
-          }
-          if (l_qs) {
-            float s_gain = prs_iau + prs_sci + prs_scw + prs_ide + tmax(0.0f, prs_sde) + tmax(0.0f, prs_rcs);
-            float s_loss = tmin(0.0f, prs_sde) - prs_ihm - prr_sml + tmin(0.0f, prs_rcs);
-            float s_cap = -rs_k * odt_ - s_gain;
-            if (s_loss < s_cap && s_loss < -eps) {
-              float ratio = tmax(0.0f, s_cap / s_loss);
-              if (prs_sde < 0.0f) prs_sde *= ratio;
-              prs_ihm *= ratio; prr_sml *= ratio;
-              if (prs_rcs < 0.0f) {
-                prs_rcs *= ratio; prr_rcs *= ratio;
-                if (temp_k < t0) { prg_rcs *= ratio; pnr_rcs *= ratio; }
-              }
-              pri_ihm = prs_ihm + prg_ihm;
-            }
-          }
-          if (l_qg) {
-            float g_gain = prg_scw + prg_rfz + prg_gcw + prg_rci + prg_rcs + tmax(0.0f, prg_gde) + tmax(0.0f, prg_rcg);
-            float g_loss = tmin(0.0f, prg_gde) - prg_ihm - prr_gml + tmin(0.0f, prg_rcg);
-            float g_cap = -rg_k * odt_ - g_gain;
-            if (g_loss < g_cap && g_loss < -eps) {
-              float ratio = tmax(0.0f, g_cap / g_loss);
-              if (prg_gde < 0.0f) prg_gde *= ratio;
-              prg_ihm *= ratio; prr_gml *= ratio;
-              if (prg_rcg < 0.0f) { prg_rcg *= ratio; prr_rcg *= ratio; }
-              pri_ihm = prs_ihm + prg_ihm;
-            }
+          if (temp_k >= t0) {
+            ratio = tmin(fabsf(prr_rcs), fabsf(prs_rcs));
+            prr_rcs = ratio * tsign(1.0f, prr_rcs);
+            prs_rcs = -prr_rcs;
           }
         }
       }
@@ -1226,6 +1209,9 @@ extern "C" __global__ void tempo_gfs_fast_step(
         } else {
           tten_k = (PS(lfus) * ocp_k * (-prr_sml - prr_gml - prr_rcg - prr_rcs)
                   + lsub * ocp_k * (prs_sde + prg_gde)) * orho;
+          // closed: the melting above takes heat for all the ice, collected cloud water included, so
+          // freezing that cloud water gives its heat (tempo_column.cuh collected_cloud_fusion_heat)
+          if (closed) tten_k += PS(lfus) * ocp_k * (prs_scw + prg_scw + prg_gcw) * orho;
         }
       }
 
@@ -1238,7 +1224,7 @@ extern "C" __global__ void tempo_gfs_fast_step(
 
       float xtmp, xntmp;
       xtmp = qc1d_k;
-      l_qc = gfs_cloud_check_k(P, dt_, odt_, rho_k, xtmp, qcten_k, rc_k, ilamc_k, mvd_c_k);
+      l_qc = gfs_cloud_check_k(P, nt_c_l, dt_, odt_, rho_k, xtmp, qcten_k, rc_k, ilamc_k, mvd_c_k);
       xtmp = qr1d_k; xntmp = nr1d_k;
       l_qr = gfs_rain_check_k(P, dt_, odt_, rho_k, xtmp, xntmp, qrten_k, nrten_k,
                               rr_k, nr_rho_k, ilamr_k, mvd_r_k);
@@ -1316,7 +1302,7 @@ extern "C" __global__ void tempo_gfs_fast_step(
         tten_k += lvap_k * ocp_k * prw_vcd;
 
         float xtmp = qc1d_k;
-        l_qc = gfs_cloud_check_k(P, dt_, odt_, rho_k, xtmp, qcten_k, rc_k, ilamc_k, mvd_c_k);
+        l_qc = gfs_cloud_check_k(P, nt_c_l, dt_, odt_, rho_k, xtmp, qcten_k, rc_k, ilamc_k, mvd_c_k);
         qv_k = tmax(min_qv, qv1d_k + qvten_k * dt_);
         temp_k = t1d_k + tten_k * dt_;
         rho_k = roverrv * pres_k / (rdry * temp_k * (qv_k + roverrv));
@@ -1396,6 +1382,23 @@ extern "C" __global__ void tempo_gfs_fast_step(
                               rr_k, nr_rho_k, ilamr_k, mvd_r_k);
     }
 
+    if (C.rain_snow_closed_flag) {
+      // The fall is worked at the density of the state handed in (tempo_column.cuh, fall_on_host_mass).
+      const float rho_host = roverrv * pres_k / (rdry * t1d_k * (tmax(min_qv, qv1d_k) + roverrv));
+      const float same_mass = rho_host / rho_k;
+      if (l_qr) { rr_k *= same_mass; nr_rho_k *= same_mass; }
+      if (mask_rr_evap.get(k)) W.vt1[k] *= same_mass;
+      if (l_qc) rc_k = (qc1d_k + qcten_k * dt_) * rho_host;
+      if (l_qi) {
+        const float held = (qi1d_k + qiten_k * dt_) * rho_host;
+        ni_rho_k *= held / ri_k;
+        ri_k = held;
+      }
+      if (l_qs) rs_k = (qs1d_k + qsten_k * dt_) * rho_host;
+      if (l_qg) rg_k = (qg1d_k + qgten_k * dt_) * rho_host;
+      rho_k = rho_host;
+    }
+
     W.temp[k] = temp_k;
     W.qv[k] = qv_k;
     W.rho[k] = rho_k;
@@ -1464,7 +1467,39 @@ extern "C" __global__ void tempo_gfs_fast_step(
     }
     substeps = imax((int)((float)substeps / semi_sedi_factor) + 1, 1);
     const bool need_vtrr_after = mask_qs.any() && mask_prr_sml.any();
+    // After each sub-step TEMPO reads rain q and number back from the tendencies, and a level is one of three:
+    // no rain (q <= r1; its tendencies are reset), rain that takes its fall speed from the level above
+    // (q > r1, q * rho <= r1), or rain with a speed of its own, which the deformation limit of the next
+    // sub-step carries down the column.  A sub-step that empties a level leaves it the floors r1 and r2, where
+    // the last bit of TEMPO's binary64 sums decides between the three, and between drops of 1 mm and the drops
+    // that r1 of rain in r2 of number make.  The same sums in binary32 are off by the rounding of what the level
+    // held, 6e-8 of it or up to 60 r1.  So the answers at the floors are taken here in binary64, for the levels
+    // that hold rain (mask_rr_held).
+    GfsMask mask_rr_held = mask_qr, mask_floor_q, mask_floor_r, mask_floor_n;
     for (int n = 1; n <= substeps; ++n) {
+      if (n < substeps || need_vtrr_after) {
+        mask_floor_q.clear(); mask_floor_r.clear(); mask_floor_n.clear();
+        const double ddt = (double)dt_, dodt = 1.0 / ddt, dr1 = 1.0e-12, dr2 = 1.0e-6;
+        for (int k = 1; k <= nz; ++k) {
+          if (!mask_rr_held.get(k)) continue;
+          const long long o = (long long)(k - 1) * nt + g;
+          const double q0 = (double)qr_g[o], n0 = (double)nr_g[o], rh = (double)W.rho[k], orh = 1.0 / rh;
+          const double t0 = (double)W.qrten[k], m0 = (double)W.nrten[k];
+          double r_old = (q0 + t0 * ddt) * rh;
+          double n_old = (n0 + m0 * ddt) * rh;
+          if (n_old < dr2) n_old = dr2;
+          if (n == 1 && mask_rr_evap.get(k)) {   // the density step of pass 1's evaporation
+            const float lam0 = 1.0f / W.ilamr[k];
+            r_old -= (double)W.vt1[k];
+            n_old -= (double)(W.vt1[k] * PA1(crg, 2) * PS(org3) * tempo_pow(lam0, PS(bm_r)) / PS(am_r));
+          }
+          const double q1 = q0 + (t0 + (dr1 - r_old) * orh * dodt) * ddt;
+          const double n1 = (n0 + (m0 + (dr2 - n_old) * orh * dodt) * ddt) * rh;
+          if (q1 > dr1) mask_floor_q.set(k);
+          if (q1 > dr1 && q1 * rh > dr1) mask_floor_r.set(k);
+          if (n1 > dr2) mask_floor_n.set(k);
+        }
+      }
       gfs_semilag_sedi(P, C, nz, nt, g, W, dz_g, zi_ready, W.rr, W.qrten, W.vtrr, substeps, r1, &rain_precip);
       zi_ready = true;
       gfs_semilag_sedi(P, C, nz, nt, g, W, dz_g, true, W.nr, W.nrten, W.vt2, substeps, r2, nullptr);
@@ -1475,26 +1510,37 @@ extern "C" __global__ void tempo_gfs_fast_step(
           long long o = (long long)(k - 1) * nt + g;
           float qrk = qr_g[o], nrk = nr_g[o];
           float qrten_k = W.qrten[k], nrten_k = W.nrten[k];
-          float rrk, nr_rhok, ilamrk, mvdrk;
+          float rrk, nr_rhok, ilamrk;
           bool own_speed;
-          if (n == 1 && mask_rr_evap.get(k) && W.rr[k] == r1) {
-            // Trace rain.  The first sub-step emptied this level to the floor r1.  TEMPO reads the level's rain
-            // back from the tendency, which returns r1 plus the density step of pass 1's evaporation (W.vt1):
-            // above the floor, so the level keeps a fall speed of its own, and the deformation limit of the
-            // next sub-step carries that speed down the column.  Read back in binary32 the sum is r1 give or
-            // take the rounding of the rain the level held before (6e-8 of it, up to several r1), and the
-            // level kept its speed or lost it as that rounding fell: surface rain 3 % low in total on real
-            // 60 km columns against the binary64 column.  The same sum, formed from its two small terms:
-            const float res = W.vt1[k];
-            const float lam0 = 1.0f / W.ilamr[k];
-            rrk = r1 + res;
-            const float nr_in = W.nr[k] + res * PA1(crg, 2) * PS(org3) * tempo_pow(lam0, PS(bm_r)) / PS(am_r);
-            gfs_rain_trace_k(P, odt_, W.rho[k], nrk, rrk, nr_in, nrten_k, nr_rhok, ilamrk);
-            own_speed = true;
+          // The content TEMPO reads back: at a level that held rain what the sub-step gave it, plus in the first
+          // sub-step the density step of pass 1's evaporation (W.vt1); at one that held none what it gained
+          // over the floor.  Formed so, and not as start value plus tendency, whose binary32 sum loses it
+          // wherever little is left of what the level began with.
+          const bool held = mask_rr_held.get(k), at_floor = held && W.rr[k] == r1;
+          float nr_in;
+          if (held) {
+            const float res = (n == 1 && mask_rr_evap.get(k)) ? W.vt1[k] : 0.0f;
+            rrk = W.rr[k] + res;
+            nr_in = W.nr[k];
+            if (res > 0.0f) {
+              const float lam0 = 1.0f / W.ilamr[k];
+              nr_in += res * PA1(crg, 2) * PS(org3) * tempo_pow(lam0, PS(bm_r)) / PS(am_r);
+            }
+            if (W.nr[k] <= r2) nr_in = mask_floor_n.get(k) ? tmax(nr_in, r2 * 1.000001f) : r2;
           } else {
-            gfs_rain_check_k(P, dt_, odt_, W.rho[k], qrk, nrk, qrten_k, nrten_k,
-                             rrk, nr_rhok, ilamrk, mvdrk);
-            own_speed = rrk > r1;
+            rrk = W.rr[k] - r1;
+            nr_in = W.nr[k] - r2;
+          }
+          if (at_floor ? mask_floor_q.get(k) : rrk > r1 * W.rho[k]) {
+            own_speed = at_floor ? mask_floor_r.get(k) : rrk > r1;
+            mask_rr_held.set(k);
+            gfs_rain_trace_k(P, odt_, W.rho[k], nrk, rrk, nr_in, nrten_k, nr_rhok, ilamrk);
+          } else {
+            own_speed = false;
+            mask_rr_held.clr(k);
+            rrk = r1; nr_rhok = r2; ilamrk = 0.0f;
+            qrten_k = -qrk * odt_;
+            nrten_k = -nrk * odt_;
           }
           W.qrten[k] = qrten_k; W.nrten[k] = nrten_k;
           W.rr[k] = rrk; W.nr[k] = nr_rhok; W.ilamr[k] = ilamrk;
@@ -1517,7 +1563,7 @@ extern "C" __global__ void tempo_gfs_fast_step(
     for (int k = 1; k <= nz + 1; ++k) W.vtrr[k] = 0.0f;
   }
 
-  // 2b) Graupel (semi-Lagrangian, rg ONLY: ng & rb are dead when hailaware==0!)
+  // 2b) Graupel (semi-Lagrangian, rg ONLY — ng & rb are dead when hailaware==0!)
   if (mask_qg.any()) {
     W.vt1[nz + 1] = 0.0f;
     int substeps = 1;
@@ -1639,7 +1685,7 @@ extern "C" __global__ void tempo_gfs_fast_step(
     }
   }
 
-  // 2e) Cloud (explicit sedimentation, rc ONLY: ncten is dead when nc1d==nullptr!)
+  // 2e) Cloud (explicit sedimentation, rc ONLY — ncten is dead when nc1d==nullptr!)
   if (mask_qc.any()) {
     int ktop = 1;
     float hgt = 0.0f;
@@ -1710,7 +1756,7 @@ extern "C" __global__ void tempo_gfs_fast_step(
         float ocp_k = 1.0f / (cp_val * (1.0f + 0.887f * qv_k));
         qcten_k += xri * odt_;
         ncten_k += ni1d_k * odt_;
-        qiten_k -= xri * odt_;
+        qiten_k = -qi1d_k * odt_;
         niten_k = -ni1d_k * odt_;
         tten_k -= PS(lfus) * ocp_k * xri * odt_;
       }
@@ -1722,7 +1768,7 @@ extern "C" __global__ void tempo_gfs_fast_step(
         float xnc = nt_c_l / rho_k + ncten_k * dt_;
         qiten_k += xrc * odt_;
         niten_k += xnc * odt_;
-        qcten_k -= xrc * odt_;
+        qcten_k = -qc1d_k * odt_;
         tten_k += lfus2 * ocp_k * xrc * odt_;
       }
     }
@@ -1732,7 +1778,7 @@ extern "C" __global__ void tempo_gfs_fast_step(
     rho_k = roverrv * pres_k / (rdry * temp_k * (qv_k + roverrv));
 
     float rc_k, ilamc_k, mvd_c_k;
-    bool l_qc = gfs_cloud_check_k(P, dt_, odt_, rho_k, qc1d_k, qcten_k, rc_k, ilamc_k, mvd_c_k);
+    bool l_qc = gfs_cloud_check_k(P, nt_c_l, dt_, odt_, rho_k, qc1d_k, qcten_k, rc_k, ilamc_k, mvd_c_k);
     float rr_k, nr_rho_k, ilamr_k, mvd_r_k;
     bool l_qr = gfs_rain_check_k(P, dt_, odt_, rho_k, qr1d_k, nr1d_k, qrten_k, nrten_k,
                                  rr_k, nr_rho_k, ilamr_k, mvd_r_k);
@@ -1851,7 +1897,32 @@ extern "C" __global__ void tempo_gfs_fast_step(
 """
 
 
-def gfs_fast_source(directory: Path) -> str:
+#: gfs_snow_moments' second moment: TEMPO v3.2.5's flipped branches, and the mass moment itself at bm_s = 2
+#: (woof.core.tempo_fast.corrected_snow_moments has the reason).
+_SNOW_FLIPPED = """    smo2_ = tempo_pow(sb_val / a_, 1.0f / b_);
+  } else {
+    smo2_ = sb_val;
+  }
+"""
+_SNOW_MASS = """    smo2_ = tempo_pow(sb_val / a_, 1.0f / b_);
+  }
+"""
+_SNOW_TEST = ("  if (bm_s > 2.0f - 1.e-3f && bm_s < 2.0f + 1.e-3f) {\n",
+              "  if (bm_s > 2.0f - 1.e-3f && bm_s < 2.0f + 1.e-3f) {\n    smo2_ = sb_val;\n  } else {\n")
+
+
+def _kernel(snow_moments: str) -> str:
+    if snow_moments != "mass":
+        return KERNEL_GFS_FAST
+    text = KERNEL_GFS_FAST
+    for old, new in ((_SNOW_FLIPPED, _SNOW_MASS), _SNOW_TEST):
+        if text.count(old) != 1:
+            raise ValueError("GFS TEMPO: gfs_snow_moments' bm_s branch not found once")
+        text = text.replace(old, new)
+    return text
+
+
+def gfs_fast_source(directory: Path, snow_moments: str = "upstream") -> str:
     """Expand ``tempo_common.cuh`` in binary32/tiled form with ``KERNEL_GFS_FAST``."""
     from woof.core.tempo_fast import _float_header
     from woof.core.tempo_runtime import _QUOTED_INCLUDE
@@ -1867,11 +1938,12 @@ def gfs_fast_source(directory: Path) -> str:
             seen.add(path)
             text = path.read_text(encoding="utf-8")
             if path.parent == directory:
-                text = _float_header(text, path.name)
+                text = _float_header(text, path.name, snow_moments)
             return expand(text, path.parent)
         return _QUOTED_INCLUDE.sub(one, source)
 
-    return expand(KERNEL_GFS_FAST, directory)
+    from woof.core.pass_bound import bounded
+    return bounded(expand(_kernel(snow_moments), directory))
 
 
 def gfs_fast_fingerprint() -> str:

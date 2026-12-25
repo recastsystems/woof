@@ -173,15 +173,27 @@ impl PointSampler {
         // MPAS initializes unavailable diagnostics (notably F000 U10/V10)
         // to -1e30. NetCDF's default float fill is positive ~1e37. Mask
         // before interpolation so neither sentinel becomes a finite wind.
-        let flat = if values.iter().any(|v| !v.is_finite() || v.abs() >= 1e29) {
-            let clean: Vec<f32> = values.iter().map(|&v| {
-                if v.is_finite() && v.abs() < 1e29 { v } else { f32::NAN }
-            }).collect();
-            self.linear.gather(&clean, *levels)
-        } else {
-            self.linear.gather(values, *levels)
+        let unmasked = |values: &[f32]| -> Option<Vec<f32>> {
+            values.iter().any(|v| !v.is_finite() || v.abs() >= 1e29).then(|| {
+                values.iter().map(|&v| if v.is_finite() && v.abs() < 1e29 { v } else { f32::NAN }).collect()
+            })
         };
+        let clean = unmasked(values);
+        let values: &[f32] = clean.as_deref().unwrap_or(values);
+        let mut flat = self.linear.gather(values, *levels);
         let n = self.points.len();
+        // Winds near a pole are read on the point's own east and north (crate::earth_winds).
+        if let Some((partner, east)) = crate::earth_winds::partner(wrf_name) {
+            if let Some((other, _)) = frame.fields.get(&partner) {
+                let clean = unmasked(other);
+                let (lat, lon): (Vec<f64>, Vec<f64>) = self.points.iter().map(|p| (p.lat, p.lon)).unzip();
+                crate::earth_winds::turn_to_points(
+                    &mut flat, values, clean.as_deref().unwrap_or(other), east, *levels,
+                    (&lat, &lon), (&frame.latitude_degrees, &frame.longitude_degrees),
+                    |p| Some((self.linear.cells[p], self.linear.weights[p])),
+                );
+            }
+        }
         Some(
             (0..n)
                 .map(|p| (0..*levels).map(|k| f64::from(flat[k * n + p])).collect())
@@ -363,6 +375,36 @@ mod tests {
         let b = compact.linear.gather(&subset, levels);
         assert_eq!(a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), b.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
         assert_eq!(compact.nearest_cell, sampler.nearest_cell);
+    }
+
+    /// Breakage prevented (21 Dec 2026): a sounding at a pole averaged the u and v of cells whose east and north point
+    /// every way, and its wind vanished or turned.
+    #[test]
+    fn a_wind_across_the_pole_is_whole_at_a_point_beside_it() {
+        let points = parse_points("pole@90,0;beside@89.6,140").unwrap();
+        // three cells round the pole, a 10 m/s wind along the meridian of 0 toward 180: the earth vector (-10, 0, 0)
+        let (lat, lon) = (vec![89.0, 89.0, 89.0], vec![0.0, 120.0, 240.0]);
+        let across = |lat: f64, lon: f64| (10.0 * lon.to_radians().sin(), 10.0 * lat.to_radians().sin() * lon.to_radians().cos());
+        let (u, v): (Vec<f32>, Vec<f32>) = lat.iter().zip(&lon).map(|(&a, &o)| { let w = across(a, o); (w.0 as f32, w.1 as f32) }).unzip();
+        let sampler = PointSampler {
+            points,
+            linear: LinearWeights { cells: vec![[0, 1, 2]; 2], weights: vec![[1.0 / 3.0; 3], [0.2, 0.6, 0.2]], contained: 2, widened: 0, clamped: 0 },
+            nearest_cell: vec![0, 1], nearest_km: vec![0.0; 2], off_mesh: vec![false; 2], local_spacing_m: vec![200_000.0; 2],
+        };
+        let mut frame = MpasFrame {
+            history_path: "unused".into(), history_sha256: String::new(), init_path: None, init_sha256: None,
+            valid_time: crate::history::Timestamp::parse("2024-01-01_00:00:00").unwrap(),
+            n_cells: 3, n_levels: 1, n_soil_levels: 0, fields: Default::default(),
+            latitude_degrees: lat, longitude_degrees: lon, absent: vec![], science_attributes: vec![], split: None, companion_diag: None,
+            passthrough: vec![], not_kept: vec![],
+        };
+        frame.fields.insert("U10".into(), (u, 1));
+        frame.fields.insert("V10".into(), (v, 1));
+        let (u, v) = (sampler.field(&frame, "U10").unwrap(), sampler.field(&frame, "V10").unwrap());
+        for (p, spec) in sampler.points.iter().enumerate() {
+            let due = across(spec.lat, spec.lon);
+            assert!((u[p][0] - due.0).hypot(v[p][0] - due.1) < 0.02, "{}: ({:.2}, {:.2}) m/s, due {due:.2?}", spec.name, u[p][0], v[p][0]);
+        }
     }
 
     #[test]

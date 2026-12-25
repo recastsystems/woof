@@ -468,19 +468,20 @@ fn draw_smv(
     p.circle_stroke(g.pt(rx, ry), 5.0, stroke);
     p.circle_stroke(g.pt(lx, ly), 5.0, stroke);
 
-    // Effective inflow layer markers: lines from the right mover to the
+    // Effective inflow layer markers: lines from the storm's own mover to the
     // interpolated wind at the layer bottom/top.
+    let (sx, sy) = if prof.storm_left { (lx, ly) } else { (rx, ry) };
     if qc(prof.etop) && qc(prof.ebottom) {
         let (utop, vtop) = prof.inner.interp_wind(prof.etop);
         let (ubot, vbot) = prof.inner.interp_wind(prof.ebottom);
         let eff = Stroke::new(1.0, EFF_INFLOW_COLOR);
         if qc(ubot) && qc(vbot) {
             let (bx, by) = g.uv_to_pix(ubot, vbot);
-            p.line_segment([g.pt(rx, ry), g.pt(bx, by)], eff);
+            p.line_segment([g.pt(sx, sy), g.pt(bx, by)], eff);
         }
         if qc(utop) && qc(vtop) {
             let (tx, ty) = g.uv_to_pix(utop, vtop);
-            p.line_segment([g.pt(rx, ry), g.pt(tx, ty)], eff);
+            p.line_segment([g.pt(sx, sy), g.pt(tx, ty)], eff);
         }
     }
 

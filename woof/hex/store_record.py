@@ -59,7 +59,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import render_door, step_watch
+from . import forecast_area, render_door, step_watch
 
 SCHEMA = "gpuwm-hex.store-index/v1"
 RECEIPT_SCHEMA = "gpuwm-hex.store-receipt/v1"
@@ -165,7 +165,8 @@ def importer_keeps_globe(renderer_exe: Path) -> bool:
 
 def reader_planes(forecast_dir: Path | None = None) -> list[str]:
     """The planes hex's own doors draw from a store that the renderer's catalog does not name: the products door's
-    ``var:`` maps (``REGIME_PRODUCTS``: the snow level on high ground, sea ice, the sea surface) and a chemistry run's
+    ``var:`` maps (the default lists' precipitation type, and ``REGIME_PRODUCTS``: the snow level on high ground, sea
+    ice, the sea surface) and a chemistry run's
     species planes (``chem_transport.product_slugs``). The importer keeps them beside the ``globe`` profile
     (``--keep-planes``); read from those tables, so a ``var:`` map added to either is kept with no edit here. None of
     the heavy family, ever.
@@ -177,6 +178,7 @@ def reader_planes(forecast_dir: Path | None = None) -> list[str]:
     from . import products_door
 
     slugs = [slug for _why, _test, maps in products_door.REGIME_PRODUCTS for slug in maps]
+    slugs += [slug for products in products_door.view_product_lists(()) for slug in products]
     if forecast_dir is not None:
         try:
             from . import chem_transport
@@ -832,9 +834,10 @@ BETWEEN_HOURS_MARK = "frames between whole forecast hours"
 
 
 @contextlib.contextmanager
-def _held_lock(path: Path):
+def _held_lock(path: Path, *, one_time: bool = False):
     """An exclusive POSIX lock on ``path`` held for a whole view-hour (minutes): unlike render_door.folder_lock it takes
-    no process-wide lock, so the views of one hour still keep side by side. Without fcntl (Windows tests), none."""
+    no process-wide lock, so the views of one hour still keep side by side. Without fcntl (Windows tests), none.
+    ``one_time``: the file goes with the lock (a file an hour would fill the folder)."""
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -843,12 +846,22 @@ def _held_lock(path: Path):
     except ImportError:
         yield
         return
-    with open(path, "a+b") as handle:
+    while True:
+        handle = open(path, "a+b")
         with step_watch.waiting():      # the forecast door's follower may hold it
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:                            # the holder before may have taken the file away while this one waited on it
+            if not one_time or os.path.samestat(os.fstat(handle.fileno()), os.stat(path)):
+                break
+        except OSError:
+            pass
+        handle.close()
+    with handle:
         try:
             yield
         finally:
+            if one_time:
+                path.unlink(missing_ok=True)
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
@@ -860,6 +873,9 @@ def _source_key(history: Path) -> dict:
 def host_available_bytes(meminfo: Path = Path("/proc/meminfo")) -> int | None:
     """MemAvailable, in bytes; None where the kernel does not say (the memory gate is then open)."""
 
+    if sys.platform == "win32":
+        from .windows_host import host_memory
+        return host_memory()[1]
     try:
         for line in meminfo.read_text(encoding="ascii", errors="replace").splitlines():
             if line.startswith("MemAvailable:"):
@@ -953,7 +969,8 @@ class Record:
 
     def __init__(self, out_case: Path, *, mesh: Path, init: Path | None, start: str, case: str,
                  convert_exe: Path, renderer_exe: Path, model_label: str = render_door.DEFAULT_MODEL_LABEL,
-                 heavy: bool = False, cpu_threads: int | None = None, views: list[dict] | None = None,
+                 heavy: bool = False, cpu_threads: int | None = None, cpu_threads_ended: int | None = None,
+                 views: list[dict] | None = None,
                  limited_area: bool | None = None, label: str | None = None, remap: str = STORE_REMAP,
                  keep_profile: str | None = None, keep_route: str | None = None,
                  keep_planes: list[str] | None = None):
@@ -996,8 +1013,11 @@ class Record:
         # views-all: each hour's one converter call, shared by the views keeping that hour (_views_all_frame).
         self._frames: dict[tuple[int, str], dict] = {}
         self._frames_lock = threading.Lock()
+        self._listed: dict[str, int] = {}    # how many hours the list of products in the index was made from, by view
+        self._convert_peak = 0      # the converter's own peak memory, from its last call
         self.memory = MemoryGate()
         self.cpu_threads = int(cpu_threads or len(os.sched_getaffinity(0)))
+        self.cpu_threads_ended = int(cpu_threads_ended or self.cpu_threads)
         self.label = label or f"hex_{case}"
         self.root.mkdir(parents=True, exist_ok=True)
         (self.root / "receipts").mkdir(exist_ok=True)
@@ -1263,15 +1283,16 @@ class Record:
         return False
 
     def _keep_view_hour_locked(self, view: dict, history: Path, hour: int, source: dict, threads: int) -> dict | None:
-        """:meth:`_keep_view_hour` under the view's lock, asked again inside it: ``None`` when another process kept
-        this hour from this same file meanwhile.
+        """:meth:`_keep_view_hour` under this view-hour's lock, asked again inside it: ``None`` when another process
+        kept this hour from this same file meanwhile. Two hours of one view may be imported at once: the importer
+        writes under the run's own lock, one hour after the other.
 
         THE BREAKAGE THIS PREVENTS: the forecast door's follower keeps each hour while the forecast runs, and the
         product door keeps the store again when the forecast ends; the two could import the last hour into one view's
         rw-store run at once (one incremental run, two writers)."""
 
         try:
-            with _held_lock(self.root / "receipts" / f".keep-{view['name']}.lock"):
+            with _held_lock(self.root / "receipts" / f".keep-{view['name']}-f{hour:03d}.lock", one_time=True):
                 if self.held(view["name"], hour, source):
                     return None
                 return self._keep_view_hour(view, history, hour, threads)
@@ -1320,6 +1341,8 @@ class Record:
                     command += ["--init", str(self.init)]
                 result, measured = _run_measured(command, env)
                 job["measured"] = dict(measured, shared_by=len(job["views"]))
+                if measured.get("max_rss_mb"):
+                    self._convert_peak = int(measured["max_rss_mb"] * 2**20 * 1.1)
                 if result.returncode != 0:
                     tail = [l for l in (result.stderr or result.stdout or "").splitlines() if l.strip()]
                     job["error"] = (f"rw_mpas_convert --views exited {result.returncode}: "
@@ -1333,6 +1356,38 @@ class Record:
         if job["error"]:
             raise StoreError(job["error"])
         return (job["reports"][name].get("frames") or [{}])[0], job["measured"]
+
+    def converted(self, history: Path, hour: int) -> bool:
+        """Whether the hour's one converter call has ended (views-all; :meth:`_views_all_frame`)."""
+
+        with self._frames_lock:
+            job = self._frames.get((hour, str(history)))
+        return job is not None and (job["reports"] is not None or job["error"] is not None)
+
+    def converts_ahead(self) -> bool:
+        """Whether the next hour may be converted while this one is imported: the one-call route, on a host whose free
+        memory holds the converter's last peak beside the imports under way."""
+
+        if self.keep_route != "views-all" or not self._convert_peak:
+            return False
+        free = self.memory.available()
+        return free is None or free - sum(list(self.memory.held.values())) >= self._convert_peak + self.memory.headroom
+
+    def convert_ahead(self, history: Path, hour: int, source: dict) -> None:
+        todo = [v["name"] for v in self.views if not self.held(v["name"], hour, source)]
+        if todo:
+            with contextlib.suppress(StoreError):   # kept with the hour's call and raised to the views that ask for it
+                self._views_all_frame(todo[0], history, hour, source)
+
+    def drop_frames(self) -> None:
+        """Frames converted ahead for hours the keep will not reach (it was stopped)."""
+
+        with self._frames_lock:
+            jobs = list(self._frames.values())
+            self._frames.clear()
+        for job in jobs:
+            if job["work"] is not None:
+                shutil.rmtree(job["work"], ignore_errors=True)
 
     def _release_frames(self, name: str, history: Path, hour: int) -> None:
         """``name`` is done with ``hour`` (kept, refused, or held already): the hour's views-all frames are deleted
@@ -1402,6 +1457,11 @@ class Record:
             if not overlays.is_file():
                 meridian = self.drawing.get("globe_central_meridian") if view.get("role") == "globe" else None
                 path, _ = render_door.write_graticule_overlays(frame, work, central_meridian=meridian)
+                area = forecast_area.overlay(self.mesh, [history])
+                if area is not None:  # a redrawn map shades what the products pass shades
+                    area_file = work / "forecast-area.json"
+                    area_file.write_text(json.dumps({"areas": [area]}) + "\n", encoding="utf-8")
+                    path = render_door.merge_overlays(path, area_file, work)
                 if path is not None:
                     shutil.copyfile(path, work / "overlays.tmp")
                     os.replace(work / "overlays.tmp", overlays)
@@ -1436,7 +1496,7 @@ class Record:
             for line in (result.stderr or "").splitlines():
                 if line.strip() and not line.startswith(("PROCESS", "IMPORTED")):
                     row.setdefault("import_notes", []).append(line.strip())
-            self._merge_import(view_root, work / "import.json", hour, history)
+            row["listed_from_hours"] = self._merge_import(view_root, work / "import.json", hour, history)
             contents = view_contents(view_root)
             run_json = view_root / contents.get("run_json", "")
             hour_file = run_json.parent / f"f{hour:03d}.rws"
@@ -1487,23 +1547,30 @@ class Record:
             flags += ["--keep-planes", ",".join(self.keep_planes)]
         return flags
 
-    def _merge_import(self, view_root: Path, new: Path, hour: int, history: Path) -> None:
+    def _merge_import(self, view_root: Path, new: Path, hour: int, history: Path) -> int:
         """The view's import.json: the renderer's newest saved import (it lists every stored hour, from run.json),
-        with each hour's source named by its history file rather than the deleted frame."""
+        with each hour's source named by its history file rather than the deleted frame. The hours this import listed."""
 
         with render_door.folder_lock(view_root, "import"):
             doc = json.loads(new.read_text(encoding="utf-8"))
+            listed = len(doc.get("stored_slots") or ())
             target = view_root / "import.json"
             sources: dict[int, str] = {}
             if target.is_file():
                 try:
-                    for slot, name in json.loads(target.read_text(encoding="utf-8")).get("frame_sources") or []:
+                    before = json.loads(target.read_text(encoding="utf-8"))
+                    for slot, name in before.get("frame_sources") or []:
                         sources[int(slot)] = name
-                except (ValueError, TypeError):
+                    # Of two hours imported at once, the one that ends last may have listed the store before the other
+                    # was in it: a run's hours are only ever added.
+                    if doc.get("stored_slots") and before.get("run") == doc.get("run"):
+                        doc["stored_slots"] = sorted({*doc["stored_slots"], *(before.get("stored_slots") or ())})
+                except (ValueError, TypeError, AttributeError):
                     pass
             sources[hour] = Path(history).name
             doc["frame_sources"] = [[slot, sources[slot]] for slot in sorted(sources)]
             _write_json(target, doc)
+        return listed
 
     def keep_hour(self, history: Path) -> list[dict]:
         """Put one history hour into every view (side by side, the cores shared between them); a view that holds
@@ -1531,6 +1598,15 @@ class Record:
                                  todo))
         return self._hour_done(hour, [row for row in rows if row is not None])
 
+    def hours_at_once(self, threads: int) -> int:
+        """How many hours a view with ``threads`` cores keeps side by side while hours wait:
+        WOOF_HEX_KEEP_HOURS_AT_ONCE (a whole number, 1 or more), else one for every :data:`CORES_AN_HOUR` cores."""
+
+        text = os.environ.get("WOOF_HEX_KEEP_HOURS_AT_ONCE", "").strip()
+        if text and not (text.isdigit() and int(text) > 0):
+            raise StoreError(f"WOOF_HEX_KEEP_HOURS_AT_ONCE={text!r} is not a whole number of 1 or more")
+        return max(1, min(int(text) if text else threads // CORES_AN_HOUR, MOST_HOURS_AT_ONCE))
+
     def pipeline(self) -> "KeepPipeline":
         """Hours kept view by view as they come (:class:`KeepPipeline`); the caller closes it."""
 
@@ -1553,9 +1629,13 @@ class Record:
         # What the history carries and no view can hold is the same for every view: said once an hour.
         for line in dict.fromkeys(line for row in rows for line in row.get("not_kept") or ()):
             print(f"STORE f{hour:03d} not kept: {line}", flush=True)
+        # Of hours kept at once, an earlier one may have been listed later: the list of an import that saw fewer hours
+        # lacks the products over several of them (a run's rain, its highest wind) and never replaces a fuller one.
+        newest = [row for row in rows if (row.get("listed_from_hours") or 0) >= self._listed.get(row["view"], 0)]
+        self._listed.update({row["view"]: row.get("listed_from_hours") or 0 for row in newest if row.get("products")})
         self.refresh_index(not_kept=sorted({line for row in rows for line in row.get("not_kept") or ()}),
-                           catalogs={row["view"]: row.get("products") for row in rows if row.get("products")},
-                           heavy_catalogs={row["view"]: row["products_heavy"] for row in rows
+                           catalogs={row["view"]: row.get("products") for row in newest if row.get("products")},
+                           heavy_catalogs={row["view"]: row["products_heavy"] for row in newest
                                            if row.get("products_heavy")})
         try:
             (self.root / ".work").rmdir()  # only when no other view is mid-hour
@@ -1564,13 +1644,22 @@ class Record:
         return rows
 
 
+#: An hour's import runs on 4 to 6 cores and leaves the rest idle, so a view with hours waiting keeps one more beside
+#: it for every so many of its cores, up to this many (:meth:`Record.hours_at_once`).
+CORES_AN_HOUR = 4
+MOST_HOURS_AT_ONCE = 6
+
+
 class KeepPipeline:
-    """The hours of a store kept view by view, as they come: each view keeps its hours in order on a thread of its
-    own, and starts the next hour as soon as it has finished one, without waiting for the other views. At each start
-    a view takes its share of ``cpu_threads`` among the views that still have work (queued or running), so the cores
-    of a view with nothing left go to the views still keeping. An hour is done (its lines printed, the index written,
-    :meth:`take` hands it back) when its last view has kept it; hours finish in order, since every view keeps its
-    hours in order. At most one process a view runs at once, as :meth:`Record.keep_hour` runs them.
+    """The hours of a store kept view by view, as they come: each view starts its next hour as soon as it has finished
+    one, without waiting for the other views. At each start a view takes its share of ``cpu_threads`` among the views
+    that still have work (queued or running), so the cores of a view with nothing left go to the views still keeping.
+    A view with hours waiting keeps several at once where its share has the cores (:meth:`Record.hours_at_once`), once
+    it holds its first (which makes the store's grid). An hour is done (its lines printed, the index written,
+    :meth:`take` hands it back) when its last view has kept it, and hours are handed back in order.
+
+    THE BREAKAGE SEVERAL HOURS AT ONCE PREVENTS (60 km globe, 0.7.13): an import leaves most cores idle, so a store that
+    kept one hour after the other took 18 s an hour of a forecast the card stepped in 5 to 8 and ended long after it.
 
     THE BREAKAGE THIS PREVENTS (profile, 27 Nov 2026): an hour ended when its slowest view ended, and only then did
     the next hour start: on the variable mesh the finished views' cores sat idle while the 9.3 km view ran 267 s, and a
@@ -1582,12 +1671,17 @@ class KeepPipeline:
         self.record = record
         self.cond = threading.Condition()
         self.queues: dict[str, list[int]] = {v["name"]: [] for v in record.views}
-        self.running: set[str] = set()
+        self.running: dict[str, set[int]] = {v["name"]: set() for v in record.views}     # the hours a view keeps now
+        self.first: set[str] = set()          # views that hold an hour
         self.jobs: dict[int, dict] = {}
+        self.told = threading.Lock()
         self.finished = collections.deque()
         self.closed = False
-        self.threads = [threading.Thread(target=self._work, args=(v,), daemon=True, name=f"store-{v['name']}")
-                        for v in record.views]
+        self.at_once = getattr(record, "hours_at_once", lambda threads: 1)
+        self.threads = [threading.Thread(target=self._work, args=(v,), daemon=True, name=f"store-{v['name']}-{n}")
+                        for v in record.views for n in range(MOST_HOURS_AT_ONCE if hasattr(record, "hours_at_once") else 1)]
+        if hasattr(record, "convert_ahead"):
+            self.threads.append(threading.Thread(target=self._ahead, daemon=True, name="store-ahead"))
         for thread in self.threads:
             thread.start()
 
@@ -1615,44 +1709,95 @@ class KeepPipeline:
             self.cond.notify_all()
         return hour
 
+    def _next_to_convert(self) -> int | None:
+        """The next hour no view has started, once the hours under way are converted; one hour ahead at most."""
+
+        running = set().union(*self.running.values())
+        waiting = [hour for hour in sorted(self.jobs) if hour not in running and self.jobs[hour]["left"]]
+        under_way = [hour for hour in self.jobs if hour in running]
+        done = lambda hour: self.record.converted(self.jobs[hour]["history"], hour)   # noqa: E731
+        if not waiting or not under_way or not all(done(hour) for hour in under_way) or any(done(h) for h in waiting):
+            return None
+        return waiting[0] if self.record.converts_ahead() else None
+
+    def _ahead(self) -> None:
+        """Convert the next hour while this one is imported.
+
+        THE BREAKAGE THIS PREVENTS (60 km globe, 27 Nov 2026: 18.2 s to keep and tile an hour the card stepped in 5 to
+        8): the converter waited for the import before it, though the two share nothing, so a store that fell behind the
+        forecast stayed behind by both."""
+
+        while True:
+            with self.cond:
+                hour = self._next_to_convert()
+                while hour is None and not self.closed:
+                    self.cond.wait(0.25 if self.jobs else None)
+                    hour = self._next_to_convert()
+                if self.closed:
+                    return
+                job = self.jobs[hour]
+            self.record.convert_ahead(job["history"], hour, job["source"])
+
     def _share(self, view: dict) -> int:
-        busy = {v["name"]: v for v in self.record.views if self.queues[v["name"]] or v["name"] in self.running}
+        busy = {v["name"]: v for v in self.record.views if self.queues[v["name"]] or self.running[v["name"]]}
         busy[view["name"]] = view
         total = sum(int(v.get("points") or 1) for v in busy.values())
         return max(2, round(self.record.cpu_threads * int(view.get("points") or 1) / total))
+
+    def _may_start(self, view: dict) -> bool:
+        """Whether the view starts its next hour now: nothing of it is under way, or its cores hold one more beside."""
+
+        name = view["name"]
+        beside = len(self.running[name])
+        return bool(self.queues[name]) and (not beside or (name in self.first and
+                                                           beside < self.at_once(self._share(view))))
 
     def _work(self, view: dict) -> None:
         name = view["name"]
         while True:
             with self.cond:
-                while not self.queues[name] and not self.closed:
+                while not self._may_start(view) and not (self.closed and not self.queues[name]):
                     self.cond.wait()
                 if not self.queues[name]:
                     return
+                share = self._share(view)
+                hours = min(self.at_once(share) if name in self.first else 1,
+                            len(self.running[name]) + len(self.queues[name]))
+                threads = max(2, share // max(1, hours))
                 hour = self.queues[name].pop(0)
-                threads = self._share(view)
-                self.running.add(name)
+                self.running[name].add(hour)
                 job = self.jobs[hour]
             try:
                 row = self.record._keep_view_hour_locked(view, job["history"], hour, job["source"], threads)
             except Exception as error:  # noqa: BLE001 -- said in the hour's rows, never lost with the thread
                 row = {"view": name, "hour": hour, "ok": False, "refusal": f"{type(error).__name__}: {error}"}
             with self.cond:
-                self.running.discard(name)
+                self.running[name].discard(hour)
+                if row is None or row.get("ok"):
+                    self.first.add(name)
                 if row is not None:
                     job["rows"].append(row)
                 job["left"].discard(name)
-                last = not job["left"]
-                if last:
-                    del self.jobs[hour]
                 self.cond.notify_all()
-            if last:
+            self._tell()
+
+    def _tell(self) -> None:
+        """Hand back every hour kept in all its views, up to the first that is not."""
+
+        with self.told:
+            while True:
+                with self.cond:
+                    hour = min(self.jobs, default=None)
+                    if hour is None or self.jobs[hour]["left"]:
+                        return
+                    job = self.jobs[hour]
                 try:
                     rows = self.record._hour_done(hour, job["rows"])
                 except Exception as error:  # noqa: BLE001
                     rows = job["rows"] + [{"view": "index", "hour": hour, "ok": False,
                                            "refusal": f"the index was not written: {type(error).__name__}: {error}"}]
                 with self.cond:
+                    del self.jobs[hour]
                     self.finished.append((job["history"], hour, rows))
                     self.cond.notify_all()
 
@@ -1680,6 +1825,8 @@ class KeepPipeline:
             self.cond.notify_all()
         for thread in self.threads:
             thread.join()
+        if hasattr(self.record, "drop_frames"):
+            self.record.drop_frames()
 
 
 def _drawing(mesh: Path) -> dict:
@@ -1726,7 +1873,7 @@ def keep_histories(record: Record, histories: list[Path]) -> dict:
         print(f"STORE {line}", flush=True)
         record.refresh_index(not_kept=[line])
     if hasattr(record, "pipeline"):
-        # Every hour queued at once: each view keeps them in order, the next as soon as it has finished one.
+        # Every hour queued at once: each view starts the next as soon as its cores are free.
         pipe = record.pipeline()
         try:
             wanted = {h for h in (pipe.submit(history) for history in whole) if h is not None}
@@ -2011,6 +2158,8 @@ def follow(record: Record, forecast_dir: Path, *, poll_seconds: float = 30.0, se
         while True:
             outcome = forecast_outcome(forecast_dir, done_file, forecast_pid=forecast_pid)
             ended = outcome["state"] != "running" or (Path(forecast_dir) / FORECAST_RECEIPT).is_file()
+            if ended and getattr(record, "cpu_threads_ended", 0) > getattr(record, "cpu_threads", 0):
+                record.cpu_threads = record.cpu_threads_ended     # the forecast's host side needs its cores no more
             try:
                 histories = sorted(discover_histories(forecast_dir), key=lambda p: p.name)
             except Exception:  # noqa: BLE001 -- a forecast folder that does not exist yet, or holds no history yet
@@ -2314,7 +2463,11 @@ def redraw(store: Path, *, products: str, hours: str = "all", view: str | None =
     if drawing.get("units_place") and render_door.UNITS_PLACE_ENV not in os.environ:
         env[render_door.UNITS_PLACE_ENV] = drawing["units_place"]
     if render_door.engine_accepts(exe, "--source-label") and source_label is None:
-        source_label = render_door.default_source_label()
+        source_label = "Hex forecast"
+    # ``all`` leaves out the heat stress and wind chill maps with nothing to show; one named beside it is drawn.
+    asked = {p.strip() for p in str(products).split(",")}
+    waits = render_door.when_shown_arguments(
+        exe, [p for p in render_door.HEAT_AND_COLD_PRODUCTS if p not in asked]) if "all" in asked else []
     started = time.monotonic()
     drawn: list[str] = []
     refused: list[str] = []
@@ -2364,6 +2517,7 @@ def redraw(store: Path, *, products: str, hours: str = "all", view: str | None =
                 tag = "all hours" if hour is None else f"F{hour:03d}"
                 if heavy:
                     command.append("--heavy")
+                command += waits
                 if source_label is not None:
                     command += ["--source-label", source_label]
                 if box is not None:
@@ -2382,7 +2536,7 @@ def redraw(store: Path, *, products: str, hours: str = "all", view: str | None =
                 # (beside the store, in the same delivered tree), else ones of this redraw's own folder.
                 held = store.parent if (store.parent / render_door.SCALE_HOLD_FOLDER).is_dir() else out
                 view_env = {**view_env, **render_door.scale_environment(
-                    held, index.get("simulation_start"), globe=v.get("role") == "globe", env=view_env)}
+                    held, index.get("simulation_start"), env=view_env)}
                 result = subprocess.run(command, capture_output=True, text=True, errors="replace", env=view_env)
                 for line in result.stdout.splitlines():
                     if line.startswith("SKIPPED "):
@@ -2506,6 +2660,7 @@ def run_store(args) -> int:
                     case=case, convert_exe=render_door.resolve_convert_exe(args.convert_exe),
                     renderer_exe=render_door.resolve_renderer_exe(args.renderer_exe), model_label=args.model_label,
                     heavy=args.heavy, cpu_threads=args.cpu_threads,
+                    cpu_threads_ended=getattr(args, "cpu_threads_ended", None),
                     remap=getattr(args, "remap", None) or STORE_REMAP, keep_profile=keep_profile_of(args),
                     keep_route=getattr(args, "keep_route", None), keep_planes=reader_planes(forecast_dir))
     if getattr(args, "remap", None) and record.remap != args.remap:
@@ -2767,6 +2922,7 @@ def add_store_parsers(commands) -> None:
                               help="also import the heavy products (the ECAPE family; about doubles an hour's import)")
     add_keep_arguments(store_parser)
     store_parser.add_argument("--cpu-threads", type=int, default=None)
+    store_parser.add_argument("--cpu-threads-ended", type=int, default=None, help=argparse.SUPPRESS)
     store_parser.add_argument("--remap", default=None, choices=STORE_REMAPS,
                               help="how a new store's views take the mesh's fields: cells (the default: every grid "
                                    "point holds the value of the mesh cell it falls in, so maps and tiles drawn from "

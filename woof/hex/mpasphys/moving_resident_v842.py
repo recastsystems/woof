@@ -65,6 +65,7 @@ class _Resident:
         self.watch_stop = threading.Event()
         self.continuation: dict | None = None     # the spec the last stop handed its carrier to
         self.segment_began: float | None = None
+        self.held_card_bytes = 0                  # what this process kept on the card over its last move
 
 
 _R = _Resident()
@@ -337,8 +338,13 @@ def prepare(spec: dict) -> None:
         if moved is not None:
             fresh = str(_kim_statistics(moved).resolve())
             swap.update({str(Path(s).resolve()): fresh for s in call['sources'] if str(s).endswith(_KIM_SUFFIX)})
-    predicted = dict(call, sources=[Path(swap.get(str(Path(s).resolve()), str(s))) for s in call['sources']],
-                     output=scratch / 'native-pools')
+    # The side file of the albedo's places belongs to one start: the moved region's own is made here, where the run
+    # will look for it (woof.hex.albedo_place).
+    from ..albedo_place import with_places as _with_albedo_places
+    moved_sources, _ = _with_albedo_places(
+        [Path(swap.get(str(Path(s).resolve()), str(s))) for s in call['sources']],
+        getattr(call['config'], 'mode', 'exact'), getattr(call['config'], 'correct_skip', ()), scratch)
+    predicted = dict(call, sources=moved_sources, output=scratch / 'native-pools')
     key = _decode_key(predicted)
     layout = timed('pool-decode', lambda: decode_registry_pools(
         Path(predicted['reader']), Path(predicted['source']), predicted['config'], predicted['text'],
@@ -581,12 +587,26 @@ def release_device_memory() -> dict[str, Any] | None:
     for arena in _ARENAS:
         arena.large.free_all_blocks()
     modules = sys.modules.get('woof.hex.moving_kernel_modules')
+    from ..card_ledger import nvidia_used_bytes
+    kept = int(pool.total_bytes()) + sum(int(a.large.total_bytes()) for a in _ARENAS)
+    _R.held_card_bytes = max(kept, nvidia_used_bytes([os.getpid()]))      # 0 where nvidia-smi names no process (WSL)
     return dict(pool_bytes_before=before, pool_bytes_after=int(pool.total_bytes()),
+                held_card_bytes=_R.held_card_bytes,
                 pool_used_bytes_after=int(pool.used_bytes()),
                 arena_used_bytes_after=sum(int(a.large.used_bytes()) for a in _ARENAS),
                 forgotten_kernels=forgotten,
                 seconds=time.perf_counter() - began,
                 resident_modules=None if modules is None else modules.stats())
+
+
+def held_card_bytes() -> int:
+    """Card memory this process kept over its last move (context, kernels, tables, pool); 0 before the first one.
+
+    THE BREAKAGE THIS PREVENTS (hrrrv5, 38,802 cells at 3 km, 22 Dec 2026): the memory door prices a segment as a whole
+    process and read only the card's free memory, so a run it had admitted with 15.9 GiB free was refused at its first
+    move with 11.9 GiB free: the other 4 GiB were the run's own.
+    """
+    return _R.held_card_bytes
 
 
 def trim_host_heap() -> dict[str, Any] | None:

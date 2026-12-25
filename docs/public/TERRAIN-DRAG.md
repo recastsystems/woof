@@ -1,8 +1,9 @@
 # Sub-grid terrain drag
 
-These optional WRF v4.7.1 schemes use terrain statistics below the model
-grid scale. Both selectors default to 0. Turning them on changes the
-forecast; column agreement with WRF does not establish forecast skill.
+These WRF v4.7.1 schemes use terrain statistics below the model grid scale.
+Files written by `woof domain`, `woof go` and `woof downscale` with the HRRR
+suite set `gwd_opt = 3`, as NOAA's HRRR does. In any other file both selectors
+default to 0. Column agreement with WRF does not establish forecast skill.
 
 | Selector | Values | Behavior |
 |---|---|---|
@@ -60,10 +61,17 @@ across cards through `[devices]`, a streamed `[tiles]` root, and a separate
 downscale of saved history on its own geography. Each tile receives its
 static fields with the same halo and edge mapping as its initial state.
 Topographic wind curvature uses the neighboring domain terrain across
-stored row slabs. The downscale builds the
-requested statistics from WPS_GEOG and passes them to child physics.
-Parent-terrain downscales and children inside a running domain tree are
-refused because those initializers do not supply the required statistics.
+stored row slabs. The downscale and every fixed nest build the
+requested statistics from WPS_GEOG on their own grid.
+
+A nest that follows a storm, moves or is spawned mid-run runs the drag too:
+each birth and each move builds the statistics of its new ground (from
+WPS_GEOG on the case-data route, from the statics corridor on the prepared
+routes, which builds them with the nest's own options). A domain whose table
+turns the boundary-layer scheme off runs without drag that `[shared]` sets,
+with a warning, and a value its own table states is refused. `woof downscale --parent-terrain` turns
+the drag off with a warning, because the parent's terrain carries no statistics
+for the child's grid.
 `topo_wind` with BEP or BEP+BEM is refused because
 that YSU arm does not contain the surface momentum term it would scale.
 

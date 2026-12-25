@@ -34,4 +34,8 @@ Some caches are per user and do not move with `WOOF_HEX_CACHE_ROOT` (an ensemble
 | `native/` | CPU helper libraries built from source | `WOOF_HEX_NATIVE_CPU_CACHE` |
 | `mynn-fast/`, `mynnsfc-fast/`, `ruc-fast/`, `rrfs-nvrtc-cache/`, `strict-phys-cache/`, `hoist-lpt-cache.json` | compiled RRFS physics kernels and launch plans | |
 
+A compiled kernel is kept under the text the compiler was given, the compiler's build, the card family, the options and the
+headers it includes. A new woof that changes a kernel, or a new CUDA compiler, therefore compiles it again and leaves the old
+file behind; the folders can be deleted at any time.
+
 The engine (woof) keeps its own caches under `~/.cache/gpuwm`; see its documentation.

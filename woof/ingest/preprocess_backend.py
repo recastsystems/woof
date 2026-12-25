@@ -462,8 +462,10 @@ def _rotate_earth_to_grid_cpu(u_earth, v_earth, sinalpha, cosalpha):
             np.asarray(v * cosa - u * sina, dtype=np.float32))
 
 
-def _era5_rh_to_water_cpu(relative_humidity, temperature):
-    """WPS v4.6 ``rrpr.F:fix_gfs_rh`` mixed-phase RH to liquid RH (CPU).
+def _era5_rh_to_water_cpu(relative_humidity, temperature, curve="gfs_mixed"):
+    """Mixed-phase RH to liquid RH (CPU); ``curve`` as :func:`woof.ingest.horiz._era5_rh_to_water_gpu`.
+
+    ``gfs_mixed`` is WPS v4.6 ``rrpr.F:fix_gfs_rh``.
 
     Same transcription as the CUDA path: Murphy and Koop 2005 ice saturation
     vapor pressure, Bolton 1980 liquid, linear 253.15-273.15 K blend, only
@@ -482,14 +484,14 @@ def _era5_rh_to_water_cpu(relative_humidity, temperature):
     threads = (host_threads(rh.size // _RH_SLAB_MIN_VALUES)
                if rh.size >= 2 * _RH_SLAB_MIN_VALUES else 1)
     if threads == 1:
-        return _rh_to_water_block(rh, t, workers=None)
+        return _rh_to_water_block(rh, t, workers=None, curve=curve)
     rh_flat = np.ascontiguousarray(rh).reshape(-1)
     t_flat = np.ascontiguousarray(t).reshape(-1)
     edges = np.linspace(0, rh_flat.size, threads + 1).astype(np.int64)
     slabs = [(int(a), int(b)) for a, b in zip(edges[:-1], edges[1:]) if b > a]
     parts = map_ordered(
         lambda slab: _rh_to_water_block(
-            rh_flat[slab[0]:slab[1]], t_flat[slab[0]:slab[1]], workers=1),
+            rh_flat[slab[0]:slab[1]], t_flat[slab[0]:slab[1]], workers=1, curve=curve),
         slabs, workers=threads)
     return np.concatenate(parts).reshape(rh.shape)
 
@@ -498,9 +500,19 @@ def _era5_rh_to_water_cpu(relative_humidity, temperature):
 _RH_SLAB_MIN_VALUES = 1 << 18
 
 
-def _rh_to_water_block(rh, t, *, workers):
+def _rh_to_water_block(rh, t, *, workers, curve="gfs_mixed"):
     from woof.core import portable_math as pm
 
+    if curve == "ifs_mixed":
+        ice = 6.1121 * pm.exp(22.587 * (t - 273.16) / (t + 0.7), workers=workers)
+        water = 6.1121 * pm.exp(17.502 * (t - 273.16) / (t - 32.19), workers=workers)
+        bolton = 6.112 * pm.exp(17.67 * (t - 273.15) / ((t - 273.15) + 243.5), workers=workers)
+        root = np.clip((t - 250.16) / 23.0, 0.0, 1.0)
+        liquid = root * root
+        return np.asarray(
+            rh * ((liquid * water + (1.0 - liquid) * ice) / bolton), dtype=np.float32)
+    if curve != "gfs_mixed":
+        raise ValueError(f"unknown mixed-phase relative humidity curve {curve!r}")
     eis = 0.01 * pm.exp(9.550426 - 5723.265 / t + 3.53068 * pm.log(t, workers=workers)
                         - 0.00728332 * t, workers=workers)
     ews = 6.112 * pm.exp(17.67 * (t - 273.15) / ((t - 273.15) + 243.5),
@@ -529,10 +541,7 @@ class _CpuVerticalPlan:
         # CUDA can skip a redundant finite-value scan after a caller-side
         # validation.  The native CPU ABI always validates at its boundary.
         options.pop("values_are_finite", None)
-        if options.pop("ground_floor", False):
-            from woof.ingest.vert import GROUND_FLOOR_CPU_REFUSAL
-            raise ValueError(GROUND_FLOOR_CPU_REFUSAL)
-        known = {"interp_in_logp", "extrap", "force_sfc_in_vinterp",
+        known = {"ground_floor", "interp_in_logp", "extrap", "force_sfc_in_vinterp",
                  "zap_close_levels", "vboundb"}
         geometry_types = (isinstance(options.get("interp_in_logp", True), (bool, np.bool_))
             and isinstance(options.get("force_sfc_in_vinterp", 1), (int, np.integer))
@@ -560,7 +569,8 @@ class _CpuVerticalPlan:
                 result = native.apply(field, surface_value,
                     self.source_pressure, self.surface_pressure, self.target_pressure,
                     extrap=options.get("extrap", "constant"),
-                    vboundb=options.get("vboundb", 4), workers=self.backend.workers)
+                    vboundb=options.get("vboundb", 4), workers=self.backend.workers,
+                    ground_floor=bool(options.get("ground_floor", False)))
                 if result is not None:
                     return result
                 native.close()
@@ -707,9 +717,9 @@ class ParallelCpuPreprocessBackend:
     def rotate_earth_to_grid(*args):
         return _rotate_earth_to_grid_cpu(*args)
 
-    def era5_rh_to_water(self, *args):
+    def era5_rh_to_water(self, *args, **curve):
         with preprocessing_math_scope(self):
-            return _era5_rh_to_water_cpu(*args)
+            return _era5_rh_to_water_cpu(*args, **curve)
 
     def prepare_wrf_vertical(self, source_pressure, surface_pressure,
                              target_pressure):
@@ -859,10 +869,10 @@ class CudaPreprocessBackend:
         return rotate_earth_to_grid_gpu(*args)
 
     @staticmethod
-    def era5_rh_to_water(*args):
+    def era5_rh_to_water(*args, **curve):
         from woof.ingest.horiz import _era5_rh_to_water_gpu
 
-        return _era5_rh_to_water_gpu(*args)
+        return _era5_rh_to_water_gpu(*args, **curve)
 
     def prepare_wrf_vertical(self, source_pressure, surface_pressure,
                              target_pressure):
@@ -1371,7 +1381,8 @@ def _cuda_not_yet_initialized() -> bool:
     return driver.cuDeviceGetCount(ctypes.byref(count)) == 3
 
 
-def _mask_to_the_least_busy_card(environ=None) -> str | None:
+def _mask_to_the_least_busy_card(environ=None, *, label="preprocess",
+                                 what="preparing") -> str | None:
     """On a multi-card host with no mask, prepare on the least-busy card, not card 0.
 
     THE BREAKAGE: a preparation with no ``CUDA_VISIBLE_DEVICES`` on a shared
@@ -1414,11 +1425,13 @@ def _mask_to_the_least_busy_card(environ=None) -> str | None:
     index, uuid, free_mib, utilization = max(idle, key=lambda card: (card[2], -card[0]))
     from woof.gpu_smi import visibility_environment
     environ.update(visibility_environment(uuid))
-    print(f"preprocess: {len(cards)} cards visible and no CUDA_VISIBLE_DEVICES; "
-          f"preparing on card {index} ({uuid}, {free_mib} MiB free, "
+    others = "; ".join(f"card {i} {free / 1024:.1f} GiB free, {busy}% busy"
+                       for i, _uuid, free, busy in cards if i != index)
+    print(f"{label}: {len(cards)} cards visible and no CUDA_VISIBLE_DEVICES; "
+          f"{what} on card {index} ({uuid}, {free_mib} MiB free, "
           f"{utilization}% busy): the most free memory of the cards under "
           f"{AUTO_BUSY_UTILIZATION_PERCENT}% busy (set CUDA_VISIBLE_DEVICES "
-          "to choose)",
+          f"to choose; {others})",
           file=sys.stderr, flush=True)
     return uuid
 

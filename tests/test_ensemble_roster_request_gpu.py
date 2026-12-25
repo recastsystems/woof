@@ -61,3 +61,25 @@ def test_roster_callbacks_record_member_name_land_seed_and_unity_control_bytes(t
     np.testing.assert_array_equal(models[2][1].state.physics.fields["smois"].get(),
                                   np.full((4, 4, 5), 0.4, np.float32))
     assert float(models[2][1].state.physics.fields["tsk"][0, 0].get()) == 289
+
+
+def test_a_pattern_member_of_a_turned_grid_is_made_on_the_card_as_on_the_host(tmp_path):
+    """THE BREAKAGE THIS PREVENTS (25 Dec 2026): the donor's wind lay in host memory and the grid's turning on the
+    card, so `woof go --members 2` from HRRR stopped at its second member wherever the start was made on the card."""
+    cp = pytest.importorskip("cupy")
+    from dataclasses import replace
+    from woof.static.lambert import LambertGrid
+    from test_roster_anomaly import NX, NY, START, _anomaly, _met
+    grid = LambertGrid(33.0, -80.0, 28.0, 38.0, -80.0, 100000.0, 100000.0, NX + 1, NY + 1)
+    lat, lon = (np.asarray(value, dtype=np.float64) for value in grid.latlon_mass())
+    met = _met()
+    host = _anomaly(tmp_path / "host").apply(met, lat, lon, start_time=START, rotation=grid.rotation_m())
+    there = replace(met, fields={key: cp.asarray(value) for key, value in met.fields.items()})
+    card = _anomaly(tmp_path / "card").apply(there, lat, lon, start_time=START, rotation=grid.rotation_m())
+    assert set(card.fields) == set(host.fields)
+    for key, value in card.fields.items():
+        assert isinstance(value, cp.ndarray), key
+        expected = np.asarray(host.fields[key], dtype=np.float64)
+        spacing = float(np.spacing(np.float32(np.abs(expected).max())))
+        assert np.abs(value.get().astype(np.float64) - expected).max() <= 2.0 * spacing, key
+    assert np.abs(card.fields["UU"].get() - met.fields["UU"]).max() > 0.1

@@ -124,8 +124,11 @@ impl<'g> GroupEExecutor<'g> {
         set(c.lh.is_some(), WF_LH);
         set(c.tke.is_some(), WF_TKE);
         set(earth, WF_EARTH | WF_ROT);
-        set(opt.gust == GustMethod::MixedLayerTke, WF_GUST_B);
-        {
+        set(opt.gust != GustMethod::Similarity, WF_GUST_B);
+        // The kernel makes one gust a launch: the lower of the two is a second launch for the other one.
+        let gust_plane = super::OUT_NAMES.iter().position(|name| *name == "gust").expect("a gust plane");
+        let mut similar: Option<Vec<f32>> = None;
+        for flags in [(opt.gust == GustMethod::Lower).then_some(flags & !WF_GUST_B), Some(flags)].into_iter().flatten() {
             let f = self.g.function(FIELDS_KERNEL).map_err(|e| format!("CUDA resolve {FIELDS_KERNEL}: {e}"))?;
             let mut l = stream.launch_builder(f);
             l.arg(&thv).arg(&tk).arg(&pc).arg(&zm).arg(&um).arg(&vm);
@@ -145,10 +148,19 @@ impl<'g> GroupEExecutor<'g> {
             l.arg(&ncell).arg(&nz).arg(&flags);
             l.arg(&mut out);
             unsafe { l.launch(cfg) }.map_err(|e| derr("launch field kernel", e))?;
+            if opt.gust == GustMethod::Lower && similar.is_none() {
+                let plane = out.slice(gust_plane * n..(gust_plane + 1) * n);
+                similar = Some(stream.clone_dtoh(&plane).map_err(|e| derr("download", e))?);
+            }
         }
         stream.synchronize().map_err(|e| derr("sync", e))?;
         let t2_ = std::time::Instant::now();
-        let planes = stream.clone_dtoh(&out).map_err(|e| derr("download", e))?;
+        let mut planes = stream.clone_dtoh(&out).map_err(|e| derr("download", e))?;
+        for (gust, other) in planes[gust_plane * n..].iter_mut().zip(similar.iter().flatten()) {
+            if *other < *gust {
+                *gust = *other;
+            }
+        }
         let t3 = std::time::Instant::now();
         Ok((
             planes,

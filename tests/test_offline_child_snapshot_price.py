@@ -215,7 +215,9 @@ terrain = "own"
 '''
 
 GIB = 1024 ** 3
-MEASURED_SNAPSHOT_BYTES = 12_260_538_880
+#: Measured with a zero plane of its own for each cumulus tendency; since 3d86c11e03d a domain without convection holds
+#: one shared zero in place of these four (three mass planes and one of the wind, this child's shapes).
+MEASURED_SNAPSHOT_BYTES = 12_260_538_880 - (3 * 100_265_760 + 100_402_176)
 
 
 @pytest.fixture(scope="module")
@@ -228,7 +230,10 @@ def child_cfg(tmp_path_factory):
 
 def _card(free_gib=15.24):
     from woof import downscale_pricing as dp
-    return dp.declared_machine(free_bytes=int(free_gib * GIB), name="declared 16 GB card")
+    machine = dp.declared_machine(free_bytes=int(free_gib * GIB), name="declared 16 GB card")
+    # The host's memory is declared with the card's: on a 16 GB machine (the public CPU job's) the host budget refused
+    # these children before the card's did.
+    return replace(machine, host_bytes=64 * GIB, host_source="declared")
 
 
 def _auto():
@@ -251,7 +256,7 @@ def test_the_streamed_child_is_priced_with_its_snapshot_and_fits_the_budget(chil
     machine = _card()
     pricing = dp.price_child(child_cfg, _auto(), machine=machine, basis=dp.DECLARED_BASIS)
     assert pricing.decision.stream
-    assert pricing.options.resident_snapshot_bytes > 12 * 10 ** 9
+    assert pricing.options.resident_snapshot_bytes > MEASURED_SNAPSHOT_BYTES
     envelope = streaming.streamed_envelope(child_cfg, pricing.options, machine=machine,
                                            decision=pricing.decision,
                                            resident_estimate=pricing.estimate)

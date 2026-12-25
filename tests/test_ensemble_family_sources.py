@@ -11,7 +11,7 @@ from woof.ensemble.wofs_recipe import (
     LadderRefusal, WofsOptions, parse_source_spec, plan_families, plan_ladder,
     summary_lines, expand_config,
 )
-from woof.ensemble.seeds import member_seed
+from woof.ensemble.seeds import member_seed, seed_root
 from woof.source_adapters import (
     canonical_source_token, ensemble_source_ids, get_source_adapter,
 )
@@ -139,7 +139,7 @@ def test_mixed_ladders_use_family_rungs_global_seeds_and_arms():
         'gefs': {'source-member': 18, 'time-lagged': 0, 'perturbation': 0},
         'gfs': {'source-member': 1, 'time-lagged': 1, 'perturbation': 16}}
     assert [m.index for m in ladder.members] == list(range(36))
-    assert [m.seed for m in ladder.members] == [member_seed(333, i) for i in range(36)]
+    assert [m.seed for m in ladder.members] == [member_seed(seed_root(333, START), i) for i in range(36)]
     assert ladder.members[20].surface is not None
     assert ladder.members[20].physics_arm == 'thompson-ysu'
     assert ladder.describe()['families'] == ladder.family_counts()
@@ -259,7 +259,7 @@ def test_selection_owner_fetches_are_batched_per_family(tmp_path, monkeypatch):
     target, ladder = expand_config(path, WofsOptions(members=4, base_seed=333))
     raw = tomllib.loads(target.read_text())
     hints = raw['ensemble']['member_fetches']
-    assert [m.seed for m in ladder.members] == [member_seed(333, i) for i in range(4)]
+    assert [m.seed for m in ladder.members] == [member_seed(seed_root(333, ladder.start), i) for i in range(4)]
     assert calls == [('earth2-fcn3', 'fcn3', 0), ('earth2-sfno', 'sfno', 2)]
     assert [h['source'] for h in hints] == ['earth2-fcn3']*2+['earth2-sfno']*2
     assert [h['model'] for h in hints] == ['fcn3']*2+['sfno']*2
@@ -397,4 +397,4 @@ def test_each_family_reads_its_own_declared_physics_arm_table(monkeypatch):
     ladder = plan_families(sources='gfs:2,rap:2', cycle=START, start=START,
         end=START+timedelta(hours=6), options=WofsOptions(members=4, physics='all'))
     assert [m.physics for m in ladder.members] == [{}, {'mp_physics':8}, {}, {'mp_physics':10}]
-    assert [m.seed for m in ladder.members] == [member_seed(0, i) for i in range(4)]
+    assert [m.seed for m in ladder.members] == [member_seed(seed_root(0, START), i) for i in range(4)]

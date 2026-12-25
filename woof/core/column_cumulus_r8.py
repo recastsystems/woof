@@ -175,14 +175,14 @@ def gfs_funcphys_tables(module_name: str):
     """Build (once per card) and verify the gfuncphys tables on the device."""
     import cupy as cp
 
-    from woof.core.kernels import load_module_int_defines
+    from woof.fp32 import table_builder
 
     device = cp.cuda.Device().id
     key = (module_name, device)
     cached = _TABLE_CACHE.get(key)
     if cached is not None:
         return cached
-    module = load_module_int_defines(module_name, (("OSAS_TABLE_BUILD", 1),))
+    module = table_builder(module_name, (("OSAS_TABLE_BUILD", 1),))
     tb = cp.zeros(GFS_FUNCPHYS_WORDS, dtype=cp.float64)
     limits = gfs_funcphys_limits()
     n = 7501
@@ -473,7 +473,10 @@ class ColumnCumulus:
         has_qc = getattr(state, "qc", None) is not None
         has_qi = (getattr(state, "qi", None) is not None
                   and cfg.mp_physics in PBL_RQI_MICROPHYSICS)
+        from woof.core.sas_budget import option_word
+        flags = self.scheme.strict_flags if wrf_exact.ENABLED else self.scheme.flags
         out = run_columns(self.scheme, inputs, draw, dt=dt, stepcu=stepcu,
+                          flags=option_word(flags, getattr(cfg, "sas_closed_budget", False), has_qi),
                           want_qc=has_qc, want_qi=has_qi)
         self.last_htop[...] = out["htop"].reshape(ny, nx)
         self.last_hbot[...] = out["hbot"].reshape(ny, nx)

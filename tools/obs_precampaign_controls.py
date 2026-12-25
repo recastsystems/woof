@@ -120,6 +120,11 @@ def _score(parameters, *, model, source, init_time, leads, grid, region):
         model=model, obs_source=source, init_time=init_time,
         lead_hours=leads, grid=grid, scored_region=region,
         collected_provenance=collected)
+    if scores["primary_scalar"] is None:
+        raise SystemExit(
+            f"no score for {init_time}: neither map holds an echo of "
+            f"{scores['primary_threshold_dbz']:g} dBZ in any scored hour, so "
+            f"this day cannot qualify the instrument; choose a day with storms")
     return scores, collected
 
 

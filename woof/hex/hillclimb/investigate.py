@@ -32,6 +32,8 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from . import investigate_plan as P
+from . import investigate_rain as RAIN
+from . import pool
 
 SESSION_SCHEMA = "gpuwm-hex.investigate-session/v1"
 PROPOSAL_SCHEMA = "gpuwm-hex.investigate-proposal/v1"
@@ -119,6 +121,8 @@ class Session:
         return Path(adopted) if adopted else self.root / "runs" / self._key(step)
 
     def truth_dir(self, step: Mapping[str, Any]) -> Path:
+        if step["source"] == RAIN.SOURCE:              # on the radar's own pixels: one for every mesh
+            return self.root / "truths" / f"{step['source']}-{step['hours']:g}h-{step['cycle'].replace('-', '').replace('T', '')}"
         return self.root / "truths" / f"{step['source']}-{str(step['row']).removeprefix('global-')}-{step['cycle'].replace('-', '').replace('T', '')}"
 
     def find_run(self, step: Mapping[str, Any]) -> Path | None:
@@ -126,6 +130,8 @@ class Session:
         from . import investigate_measure as M
         if step["kind"] == "truth":
             d = self.truth_dir(step)
+            if step["source"] == RAIN.SOURCE:          # and it holds every hour over this question's own place
+                return d if RAIN.holds(d / "rain.npz", step["region"]) else None
             return d if (d / "init" / "init.nc").is_file() else None
         d = self.run_dir(step)
         plan = d / "global-plan.json"
@@ -234,14 +240,14 @@ def default_budget_min(plan: Mapping[str, Any]) -> float:
     return max(2.0 * total, total + 1200.0) / 60.0
 
 
-def default_cycle(kind: str, lead_h: float, now: datetime | None = None) -> str:
+def default_cycle(kind: str, lead_h: float, now: datetime | None = None, *, truth_h: float = 6.0) -> str:
     """The newest GFS cycle that has posted (6 h back), and for a question about an error, whose lead is past too, so
-    its truth exists."""
+    its truth exists (``truth_h``: how long after its hour that truth is out)."""
     now = now or _utc()
     posted = now - timedelta(hours=6)
     cycle = posted.replace(hour=posted.hour - posted.hour % 6, minute=0, second=0, microsecond=0)
     if kind in ("cause", "start", "uncertainty", "physics"):
-        while cycle + timedelta(hours=lead_h) > posted:
+        while cycle + timedelta(hours=lead_h) > now - timedelta(hours=truth_h):
             cycle -= timedelta(hours=6)
     return cycle.strftime("%Y-%m-%dT%H")
 
@@ -261,6 +267,7 @@ def plan_question(session: Session, text: str, fields: Mapping[str, Any] | None 
         if P.parse_lead(text or "", None)[0] is None:
             fields.setdefault("lead_h", last["lead_h"])
     q = P.parse_question(text, fields, case=session.case())
+    P.refuse_a_question_it_would_misread(q)
     P.refuse_a_question_not_run(q)
     if last and fields.get("at") == f"{last['feature']['lat']},{last['feature']['lon']}":
         q["parsed"].append({"field": "region", "value": fields["at"],
@@ -366,7 +373,8 @@ def run_plan(where: Path | str, *, session: Session | None = None, budget_min: f
         cheaper = ", ".join(f"{a['id']} ({a['about']})" for a in plan.get("alternatives", [])) or "none"
         raise P.PlanError(f"the plan is quoted {plan['quote']['words']}, over the budget of {budget_s / 60:.0f} min; "
                           f"cheaper alternatives: {cheaper}")
-    card_runner = card_runner if card_runner is not None else os.environ.get(CARD_RUNNER_ENV) or None
+    # the one card queue setting of every hillclimb job (hillclimb/pool.py); the older name of its own is read first
+    card_runner = card_runner if card_runner is not None else pool.configured(CARD_RUNNER_ENV) or None
     if not dry and any(s.get("card") and not s.get("cached") for s in plan["steps"]):
         # THE BREAKAGE THIS PREVENTS: a plan laid out on another machine ran its forecasts here, and the derivative
         # door then refused its window for card or host memory.
@@ -712,7 +720,8 @@ def _run_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--budget-min", type=float, help="hard budget, minutes: a step that would pass it is not started, "
                                                      "and a running one is stopped")
     p.add_argument("--card-runner", default=None,
-                   help=f"command prefix for card steps, with {{name}} {{mib}} {{host_mib}} {{est}} (default ${CARD_RUNNER_ENV})")
+                   help=f"command prefix for card steps, with {{name}} {{vram}} {{host}} {{est}} (default ${pool.ENV}; unset, the "
+                        "visible card)")
     p.add_argument("--follow-ups", type=int, default=1, help="follow-up questions an autonomous run may chain (default 1)")
     p.add_argument("--dry-run", action="store_true", help="print the commands, run nothing")
 

@@ -18,7 +18,7 @@ import re
 import sys
 import tempfile
 
-from woof import __version__, command_output
+from woof import __version__, command_output, own_folders
 from woof.cli_numbers import positive_float
 from woof.explain import add_explain_flag, explain_enabled
 from woof.source_adapters import (
@@ -361,8 +361,11 @@ def _parser(*, prog: str = "woof-wrf-init", add_help: bool = True,
         dest="source_sha256s_sha256",
         help="expected SHA-256 of --source-sha256s",
     )
-    parser.add_argument("--static-cache", type=Path)
-    parser.add_argument("--static-receipt", type=Path)
+    parser.add_argument("--static-cache", type=Path,
+                        help="sealed static fields to reuse instead of building them from --geog-root; "
+                             "give --static-receipt with it")
+    parser.add_argument("--static-receipt", type=Path,
+                        help="the receipt of --static-cache or --static-input, given with it")
     parser.add_argument(
         "--root-preparation",
         type=Path,
@@ -397,7 +400,9 @@ def _parser(*, prog: str = "woof-wrf-init", add_help: bool = True,
             "nested layouts come from --wps-namelist/--namelist-input"
         ),
     )
-    parser.add_argument("--namelist-input", type=Path)
+    parser.add_argument("--namelist-input", type=Path,
+                        help="the run's WRF namelist.input (required on the HRRR route); nested layouts "
+                             "come from it and --wps-namelist")
     parser.add_argument(
         "--physics-profile", type=canonical_template_id,
         help=(
@@ -433,8 +438,11 @@ def _parser(*, prog: str = "woof-wrf-init", add_help: bool = True,
              "--source hrrr this is the CYCLE; model time zero is cycle + "
              "--forecast-start-hour and is derived for every stage",
     )
-    parser.add_argument("--output-root", type=Path)
-    parser.add_argument("--run-seconds", type=int)
+    parser.add_argument("--output-root", type=Path,
+                        help="folder the prepared tree is written to")
+    parser.add_argument("--run-seconds", type=int,
+                        help="forecast length in seconds the preparation covers (default: the "
+                             "--experiment-config run length)")
     parser.add_argument(
         "--history-interval-seconds",
         type=float,
@@ -451,8 +459,11 @@ def _parser(*, prog: str = "woof-wrf-init", add_help: bool = True,
         "--forecast-end-hour", type=int,
         help="inclusive absolute HRRR source lead",
     )
-    parser.add_argument("--pipeline-workers", type=int)
-    parser.add_argument("--prepare-workers", type=int)
+    parser.add_argument("--pipeline-workers", type=int,
+                        help=f"HRRR route: decode workers, 1 to {MAX_PIPELINE_WORKERS} (default 8)")
+    parser.add_argument("--prepare-workers", type=int,
+                        help="HRRR route: independent boundary-slab initializers from f01 on, 1 to 32; f00 "
+                             "uses the same count for its CPU column work (default 2)")
     parser.add_argument(
         "--child-workers",
         type=int,
@@ -479,7 +490,10 @@ def _parser(*, prog: str = "woof-wrf-init", add_help: bool = True,
               "--preprocess-backend cuda, the threads of the host steps "
               "(masked soil, snow, skin temperature and sea ice), default "
               "every CPU"))
-    preprocessing.add_argument("--cpu-preprocess-bridge", type=Path)
+    preprocessing.add_argument("--cpu-preprocess-bridge", type=Path,
+                               help="with --preprocess-backend cpu, the preprocessing library the CPU "
+                                    "backend loads (default: the one the resolution ladder picks; "
+                                    "WOOF_CPU_PREPROCESS_BRIDGE sets it for every backend)")
     preprocessing.add_argument("--physical-input-store", type=Path,
                                help="sealed native physical snapshots on the target grid")
     preprocessing.add_argument("--physical-input-provider", type=Path,
@@ -507,9 +521,14 @@ def _parser(*, prog: str = "woof-wrf-init", add_help: bool = True,
         type=Path,
         help="standard WPS geometry/static-selection namelist",
     )
-    era5.add_argument("--static-input", type=Path)
-    era5.add_argument("--source-orography", type=Path)
-    era5.add_argument("--source-orography-variable")
+    era5.add_argument("--static-input", type=Path,
+                      help="prepared static input to reuse instead of --geog-root; give --static-receipt "
+                           "with it")
+    era5.add_argument("--source-orography", type=Path,
+                      help="the file that holds the source model's terrain height")
+    era5.add_argument("--source-orography-variable",
+                      help="the variable of --source-orography that holds it (the ERA5 route's default: "
+                           "SOILHGT)")
     era5.add_argument(
         "--domain-source-orography",
         action="append",
@@ -520,7 +539,8 @@ def _parser(*, prog: str = "woof-wrf-init", add_help: bool = True,
             "--source-orography-variable"
         ),
     )
-    era5.add_argument("--experiment-config", type=Path)
+    era5.add_argument("--experiment-config", type=Path,
+                      help="the experiment TOML being prepared; its run length stands in for --run-seconds")
     era5.add_argument("--experiment-config-suite", action="store_true",
                       help="bind the explicitly configured physics suite in the native export")
     gfs = parser.add_argument_group("GFS pgrb2.0p25 adapter")
@@ -2000,7 +2020,7 @@ def _hrrr_command(args: argparse.Namespace) -> list[str]:
             command.append("--no-stock-wrf-export")
         return command
 
-    tools = Path(__file__).resolve().parent.parent / "tools"
+    tools = own_folders.path("tools")
     command = [
         sys.executable,
         str(tools / "prepare_hrrr_wrf.py"),
@@ -2637,6 +2657,22 @@ def _stage_configuration_wif(args: argparse.Namespace) -> str | None:
     return None
 
 
+def _analyzed_aerosol_refusal(args: argparse.Namespace) -> str | None:
+    """Why ``--source`` cannot give the ``--experiment-config`` its analysed aerosol, asked before any decode."""
+    path = getattr(args, "experiment_config", None)
+    source = getattr(args, "source", None)
+    if path is None or source is None:
+        return None
+    from woof.experiment import load_experiment
+    from woof.preparation_assets import experiment_aerosol_refusal
+
+    try:
+        experiment = load_experiment(path)
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        return None   # the route's own loader names what is wrong with it
+    return experiment_aerosol_refusal(experiment, source)
+
+
 def _experiment_coverage_refusal(args: argparse.Namespace,
                                  adapter) -> str | None:
     """Why ``--source`` cannot force the ``--experiment-config`` root.
@@ -3025,7 +3061,7 @@ def _hrrr_geography_command(option: Callable, cache: Path, receipt: Path) -> lis
     # The same executable the HRRR wrapper calls before decode.  Its
     # highres/date/smoothing receipt is also the wrapper's original
     # authority, and the wrapper verifies and reuses an identical carrier.
-    tools = Path(__file__).resolve().parent.parent / "tools"
+    tools = own_folders.path("tools")
     target = option("--domain-spec")
     if target is None:
         raise ValueError("automatic HRRR geography requires its actual target-domain authority")
@@ -3729,7 +3765,7 @@ def _dispatch(args: argparse.Namespace, *,
         print(f"prep: {aerosol_refusal}", file=sys.stderr)
         return EXIT_CONFIG
 
-    uncovered = _experiment_coverage_refusal(args, adapter)
+    uncovered = _analyzed_aerosol_refusal(args) or _experiment_coverage_refusal(args, adapter)
     if uncovered is not None:
         print(f"REFUSED: {uncovered}", file=sys.stderr)
         return EXIT_CONFIG

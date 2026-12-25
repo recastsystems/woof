@@ -251,6 +251,11 @@ def execute_request(request):
         raise ValueError("product worker totals_since must be text")
     # The run's totals' start, as the parent's spool holds it: the maps name their period from it.
     spool.totals_since = totals_since
+    # The members asked for, when the hour is drawn from fewer (the maps say "9 of 10 members").
+    members_planned = request.get("members_planned")
+    if members_planned is not None and (type(members_planned) is not int or members_planned <= len(order)):
+        raise ValueError("product worker members_planned must count more members than it draws")
+    spool.members_planned = members_planned
     # Percentiles asked for and not made: the hour lists them unavailable with this reason, as the parent would.
     percentile_unavailable = request.get("percentile_unavailable")
     if percentile_unavailable is not None and not isinstance(percentile_unavailable, str):
@@ -261,6 +266,10 @@ def execute_request(request):
     if gust_unavailable is not None and not isinstance(gust_unavailable, str):
         raise ValueError("product worker gust_unavailable must be text")
     spool.gust_unavailable = gust_unavailable
+    severe_unavailable = request.get("severe_unavailable")
+    if severe_unavailable is not None and not isinstance(severe_unavailable, str):
+        raise ValueError("product worker severe_unavailable must be text")
+    spool.severe_unavailable = severe_unavailable
     spool._lock, spool._processing = threading.RLock(), set()
     spool.frames, spool.deleted, spool.member_files = {valid: frame}, [], []
     spool.keep_member_files, spool.unavailable_products = True, ()

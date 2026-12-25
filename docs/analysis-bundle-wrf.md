@@ -24,8 +24,13 @@ A bundle is one directory:
 No other file may be listed. A file present in the directory but not listed is refused, because
 no digest covers it. Every NetCDF file of a bundle is NetCDF classic (CDF-1, CDF-2 or CDF-5): a
 derived file (the background, an analysis made from an increment, a rebased boundary) is a patched
-copy of its template with every other byte unchanged, written by the Rust classic writer. A
-NetCDF-4 file is refused by name.
+copy of its template with every other byte unchanged, written by the Rust classic writer. NetCDF-4
+files, which WRF writes unless it was built otherwise, are taken as they are by `make` and as a run's
+`wrfinput` and `wrfbdy` files; a NetCDF-4 file inside a bundle is refused by name.
+
+A run with `use_theta_m = 1`, WRF's default, starts from `THM`, the moist potential temperature, and never reads `T`. The
+analysed temperature is `T`: every start made here holds the `THM` its own `T` and `QVAPOR` give, whatever the analysis
+file had in it.
 
 ### `analysis.nc`
 
@@ -139,6 +144,23 @@ door's own inputs, so the forecast runs the code a plain `--wrfinput` run does:
 | warm start | `--restart-from WRFRST` at `valid_time` | the WRF restart's state, the increment added at the restart instant or forced from it |
 | cycling restart | `--restart CHECKPOINT` at `valid_time` | the member's own WOOF-ArWen checkpoint, the increment added or forced from the restored instant |
 
+**Nests.** The bundle is the outer domain's, and every nest takes its share of it. The outer increment is interpolated
+to each nest's place, onto the nest's own levels: wind, temperature, moisture, hydrometeors and dry mass, with moisture
+held at zero or above and the geopotential worked out again on the nest's columns. The nest keeps its own terrain, soil
+and finer detail.
+
+- Forced over a window (the default with `increment.nc`): each nest starts from its own `wrfinput_d0N` and is forced over
+  the same window as the outer domain, inside every one of its own RK stages, so parent and nest take the same share of
+  the increment at the same time and two-way feedback finds nothing to undo. A nest that moves inside the window takes
+  the rest of the increment where it stands.
+- Direct insertion (`--iau off`): the nest's share is added to its `wrfinput_d0N` before the start.
+- At a restart (`--restart CHECKPOINT`, `--restart-from WRFRST`) with the run's nests, from this run or another: each nest
+  takes its share from the restored instant, at once or over the window.
+
+The nest's share is written beside the run (`nest-split-dNN.npz` in the analysis work folder), so a resumed window forces
+the same numbers. The run's report has one row per nest (`nests`): the steps the window took there and what it added. A
+nest that ends its window short of the increment fails the run.
+
 The same command with `--restart` at a checkpoint inside the window resumes an interrupted
 analysis leg: the forcing is rebuilt from the bundle and the model clock, and the leg continues
 bit for bit (the forcing holds no state the bundle and the clock do not determine; the checkpoint
@@ -159,12 +181,12 @@ Around every start:
   an increment band that reaches the western and eastern rims (600 s window): the 3000 m vertical
   velocity's departure from no-DA at +15 min was at most 0.050 m/s on the rims with the background
   boundary and 0.095 m/s with the analysis boundary, so the background is the default. Neither
-  ramps the rim with the window (named gap G8i), and a restart reads its own boundary at the
-  restart instant (named gap G8b).
+  ramps the rim with the window, and a restart reads its own boundary at the restart instant.
 - **What the RK forcing cannot carry goes in at the window start, balanced.** A moving `MU` (a
   surface-pressure increment) has no dry-mass slot with the mass term every coupled tendency would
-  need (named gap G9b), so it goes in at the window start with its own geopotential share
-  (integrated on the background's columns); the rest of the geopotential is forced. Under
+  need, so it and its own geopotential share (integrated on the background's columns) are added after
+  each step, spread over the window, or at the window start with `WOOF_IAU_MASS=at-once`; the rest of
+  the geopotential is forced. Under
   `--iau-fields dynamics` the hydrometeor masses and numbers go in at the window start too.
 - **Records.** `forecast-start.json` in the output directory names the start before the first
   step. The run receipt's `analysis_bundle` block records the bundle, every check, the plan,
@@ -185,12 +207,8 @@ Each names the breakage it prevents:
   flag would be read by nothing);
 - `--iau on` without `increment.nc`; `--iau on --iau-mode oneshot`; `--iau off --iau-mode 3d`;
   an IAU window flag on a direct insertion;
-- `--iau-mode split` (named gap G12: the tree executor has no after-step hook) and `--iau-mode 4d`
-  (named gap G11: a v1 bundle carries one increment, a 4D window needs slot records and a start
-  half a window before the analysis);
-- an IAU window that ends after the run (G10), refused before any step, and a run that reached
+- an IAU window that ends after the run, refused before any step, and a run that reached
   the window's end with part of the increment unapplied, refused when the receipt is written;
-- a run with nests (named gap G7);
 - a `wrfout`-form analysis on a cold start;
 - a restart before the analysis time;
 - a cold start whose analysis time falls outside the boundary's first interval (a start inside

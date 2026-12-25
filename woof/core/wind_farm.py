@@ -83,7 +83,9 @@ class WindFarm:
         self.curve_params = cp.asarray([
             [spec.get("cut_in_m_s", -1), spec.get("cut_out_m_s", -1),
              spec.get("standing_ct", 0), spec.get("cutout_ct", 0),
-             spec.get("reference_density_kg_m3", 0) if spec.get("wrf_curve") else 0]
+             # A native WRF curve makes power in its reference density; below zero, the curve was drawn at that
+             # density and is read at the wind of equal power in the model's air (curve_speed).
+             spec.get("reference_density_kg_m3", 0) * (1 if spec.get("wrf_curve") else -1)]
             for spec in (self.data["types"][t["type"]] for t in rows)], dtype=cp.float32)
         self.farm_ids = list(dict.fromkeys(t.get("farm_id", "farm") for t in rows))
         farm_index = {name: i for i, name in enumerate(self.farm_ids)}

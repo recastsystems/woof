@@ -274,16 +274,14 @@ def test_legacy_assets_bind_the_packaged_rrtmg_data_files():
 # Namelist import (peer mapping, byte-identical default)
 # ---------------------------------------------------------------------
 
-def test_import_maps_44_to_legacy_only_on_request(tmp_path):
+def test_import_keeps_44_as_legacy_and_takes_rte_rrtmgp_on_request(tmp_path):
     import test_namelist_import as tni
     from woof.namelist_import import import_namelists
 
     wps, inp = tni._pair(tmp_path)
-    default_text, default_report = import_namelists(wps, inp, name="synth")
-    explicit_text, _ = import_namelists(
+    kept_text, _ = import_namelists(wps, inp, name="synth")
+    default_text, default_report = import_namelists(
         wps, inp, name="synth", rrtmg_variant=RRTMG_VARIANT_RTE_RRTMGP)
-    assert explicit_text == default_text, (
-        "explicit rte-rrtmgp must be byte-identical to the default")
     # Post-assembly the modern importer default is the -v2 receipt (the
     # seam branch's snow-discount coupling); -v1 remains accepted for
     # committed historical configs but is never emitted fresh.
@@ -295,6 +293,8 @@ def test_import_maps_44_to_legacy_only_on_request(tmp_path):
         wps, inp, name="synth", rrtmg_variant=RRTMG_VARIANT_LEGACY)
     assert f'wrf_rrtmg_compatibility = "{WRF_RRTMG_LEGACY}"' in legacy_text
     assert 'ra_rrtmg_variant = "rrtmg_legacy"' in legacy_text
+    # WRF's 4/4 is legacy RRTMG, and an import that names no variant keeps it.
+    assert kept_text == legacy_text
     # No substitution-family token of any version may appear in a
     # legacy-variant import.
     assert "wrf-rrtmg-4-4-to-rte-rrtmgp" not in legacy_text
@@ -326,13 +326,14 @@ def test_rrtmg_option_keys_are_ratified_with_failclosed_ranges(tmp_path):
         formatted = report.format()
         for key in ("cldovrlp", "idcor", "o3input", "ghg_input", "aer_opt"):
             assert key in formatted, f"{key} drop must be receipted"
-    rte_text, _ = import_namelists(
-        wps2, inp2, name="synth", rrtmg_variant=RRTMG_VARIANT_RTE_RRTMGP)
-    assert rte_text == base_text, (
+    legacy_text, _ = import_namelists(wps2, inp2, name="synth")
+    base_text = base_text.replace("ghg_input = 1\n", "")   # WRF V4's default, said to be 0 above
+    assert legacy_text == base_text, (
         "pinned-value radiation keys must not perturb the emitted TOML")
     # ghg_input = 1 is WRF's CAMtr gases, implemented since 2.9.10 (woof.core.camtr_gases, fix/wrf461-2dom-exact):
     # it imports and is carried (below); the fail-closed range is now what WRF does not define.
-    for key, bad in (("cldovrlp", 3), ("idcor", 1), ("o3input", 0),
+    # cldovrlp 1 to 5 and idcor 0 and 1 are WRF's values, on WRF's RRTMG.
+    for key, bad in (("cldovrlp", 6), ("idcor", 2), ("o3input", 1),
                      ("ghg_input", 2), ("aer_opt", 1)):
         inp_bad = tni.INPUT_TEXT.replace(
             "&physics\n", f"&physics\n {key} = {bad},\n")
@@ -426,3 +427,36 @@ def test_tree_radiation_workspace_selection_is_variant_aware():
     # either way: modern still builds, legacy still must not.
     assert uses_modern_rrtmgp_workspace(exp_of(modern, dark))
     assert not uses_modern_rrtmgp_workspace(exp_of(legacy, dark))
+
+
+@pytest.mark.parametrize("overlap,idcor", [(1, 0), (3, 0), (4, 1), (5, 0)])
+def test_wrfs_other_cloud_overlaps_reach_the_run(tmp_path, overlap, idcor):
+    """A namelist with cldovrlp 1, 3, 4 or 5 was refused by name; it runs."""
+    import tomllib
+
+    import test_namelist_import as tni
+    from woof.core.rrtmg_legacy import RRTMGLegacyRadiation
+    from woof.experiment import build_experiment
+    from woof.namelist_import import import_namelists
+
+    pair = tni._pair(tmp_path, inp=tni.INPUT_TEXT.replace(
+        "&physics\n", f"&physics\n cldovrlp = {overlap},\n idcor = {idcor},\n"))
+    text, _ = import_namelists(*pair)
+    runs = [domain.run for domain in
+            build_experiment(tomllib.loads(text), source="overlap").domains]
+    assert {(run.cldovrlp, run.idcor) for run in runs} == {(overlap, idcor)}
+    # The adapter of one overlap does not serve a run of another.
+    adapter = object.__new__(RRTMGLegacyRadiation)
+    adapter.__dict__.update(
+        cldovrlp=overlap, idcor=idcor, o3input=runs[0].o3input,
+        ghg_input=runs[0].ghg_input, shortwave=True, aer_opt=0)
+    adapter._check_pins(runs[0])
+    with pytest.raises(ValueError, match="constructed for cldovrlp"):
+        adapter._check_pins(build_experiment(tomllib.loads(text.replace(
+            f"cldovrlp = {overlap}\n", "")), source="default").root.run)
+    with pytest.raises(ValueError, match="maximum-random overlap only"):
+        import_namelists(*pair, rrtmg_variant=RRTMG_VARIANT_RTE_RRTMGP)
+    with pytest.raises(ValueError, match="maximum-random overlap only"):
+        build_experiment(tomllib.loads(text.replace(
+            'ra_rrtmg_variant = "rrtmg_legacy"', 'ra_rrtmg_variant = "rte-rrtmgp"')),
+            source="modern")

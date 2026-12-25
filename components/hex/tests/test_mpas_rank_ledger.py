@@ -174,6 +174,8 @@ def test_h100_regional_plan_uses_the_measured_row_for_two_cards_only(monkeypatch
     from woof.hex import card_fit, numerics
 
     monkeypatch.setattr(numerics, "_mode", "fast")
+    # The measured rows are the binary64 lane's; the binary32 default's own price is held in test_fwd_speed_memory_price.
+    monkeypatch.setenv("WOOF_HEX_FAST_DEFAULT", "0")
     options = dict(card={"admission_card": "h100-80gb", "nameplate_mib": 81_559}, levels=59, dt_seconds=6,
                    hours=1, suite="hrrrv5", observations=[])
     globe = card_fit.by_card_count(500_000, **options)["by_cards"]

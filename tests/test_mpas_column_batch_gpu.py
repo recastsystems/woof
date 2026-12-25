@@ -142,6 +142,34 @@ def test_phase1_leaves_every_input_byte_identical():
             f"phase 1 mutated caller array {name!r}")
 
 
+def test_a_step_under_the_fast_defaults_adds_the_columns_water_over_its_dry_air(monkeypatch):
+    """woof hex runs this seam with the fast defaults on; its state has no ``dnw``.  THE BREAKAGE THIS PREVENTS: the
+    water of the boundary layer was put over the dry mass through ``state.dnw``, and the first YSU call stopped with
+    an AttributeError.  The rates must also be the scheme's own times 1 + qv, the moist layer over the dry one."""
+    from woof import numerics
+    from woof.core import pbl_budget
+    monkeypatch.setattr(numerics, "_mode", None)
+    monkeypatch.setenv("GPUWM_NUMERICS", "fast")
+    monkeypatch.setenv("WOOF_FAST_DEFAULTS", "1")
+    seen = []
+    real = pbl_budget.dry_mass_rates
+
+    def spy(cfg, state, atmosphere, rates, dt):
+        before = {name: cp.asnumpy(rates[name]) for name in ("dqv", "dqc")}
+        real(cfg, state, atmosphere, rates, dt)
+        seen.append((before, {name: cp.asnumpy(rates[name]) for name in before}, cp.asnumpy(atmosphere["qv"])))
+
+    monkeypatch.setattr(pbl_budget, "dry_mass_rates", spy)
+    inputs = _profile()
+    result, _ = _step(_seam(), inputs, _phase2_state(inputs))
+    assert all(np.isfinite(cp.asnumpy(getattr(result, name))).all() for name in mcb._OUTPUT_BUFFERS)
+    assert seen
+    for before, after, qv in seen:
+        for name in before:
+            np.testing.assert_allclose(after[name], before[name] * (1.0 + qv.reshape(before[name].shape)), rtol=1e-5,
+                                       atol=1e-14, err_msg=name)
+
+
 def test_radiation_cadence_and_holds_over_ten_calls(kf_run):
     _, _, _, snapshots = kf_run
     flags = [snap["flags"][0] for snap in snapshots]

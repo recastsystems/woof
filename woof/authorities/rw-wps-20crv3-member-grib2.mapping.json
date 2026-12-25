@@ -103,6 +103,12 @@
       "source_axes": ["y", "x"], "target_axes": ["y", "x"],
       "location": "surface", "staggering": "none", "missing": {"kind": "reject"}
     },
+    "snow_depth": {
+      "selectors": [{"format": "grib2", "discipline": 0, "category": 1, "parameter": 11, "center": 7, "subcenter": 2, "master_table_version": 2, "local_table_version": 1, "level_type": 1, "level_value": 0}],
+      "units": {"source": "m", "target": "m"},
+      "source_axes": ["y", "x"], "target_axes": ["y", "x"],
+      "location": "surface", "staggering": "none", "missing": {"kind": "value", "value": 0.0}
+    },
     "sea_ice_fraction": {
       "selectors": [{"format": "grib2", "discipline": 10, "category": 2, "parameter": 0, "center": 7, "subcenter": 2, "master_table_version": 2, "local_table_version": 1, "level_type": 1, "level_value": 0}],
       "units": {"source": "fraction", "target": "1"},
@@ -134,7 +140,7 @@
   },
   "derivations": [
     {"name": "pressure-from-coordinate", "operation": "pressure_from_vertical_coordinate"},
-    {"name": "humidity-2m-from-rh", "operation": "specific_humidity_from_rh", "relative_humidity": "relative_humidity_2m", "temperature": "air_temperature_2m", "pressure": "surface_pressure"}
+    {"name": "humidity-2m-from-rh", "operation": "specific_humidity_from_rh", "saturation": "gfs_mixed", "relative_humidity": "relative_humidity_2m", "temperature": "air_temperature_2m", "pressure": "surface_pressure"}
   ],
   "target": {
     "name": "gpuwm/WRF-real NOAA 20CRv3 member source",
@@ -172,8 +178,8 @@
       "snow_mixing_ratio": "explicit_zero_with_adapter_validation",
       "graupel_or_hail_mixing_ratio": "explicit_zero_with_adapter_validation",
       "vertical_velocity": "explicit_zero_with_adapter_validation",
-      "snow_water_equivalent": "not_present_in_supplied_20crv3_sample",
-      "snow_depth": "source_available_but_bitmap_semantics_not_yet_bound"
+      "snow_water_equivalent": "from_snow_depth_at_wrf_density",
+      "snow_depth": "published_depth_placed_by_height"
     }
   }
 }

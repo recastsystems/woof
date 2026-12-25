@@ -53,9 +53,19 @@ def run_regime(cols_dir: Path, meta: dict, name: str) -> dict:
     for q, on in present.items():
         setattr(state, q, grid3(g[q]) if on else None)
     hc, hi, hs = r["has_req"]
-    state.effc = grid3(g["effc"]) if hc else None
-    state.effi = grid3(g["effi"]) if hi else None
-    state.effs = grid3(g["effs"]) if hs else None
+    from woof.wrf_exact import ENABLED
+
+    def radius(a):
+        # WRF's input file holds metres (make_columns.radius_meters) and the
+        # wrapper multiplies by 1.e6.  A strict forecast's state holds that
+        # product and the adapter takes it as it is; a default one converts
+        # the microns to metres itself.
+        a = np.asarray(a, F)
+        return grid3((a * F(1.0e-6)).astype(F) * F(1.0e6) if ENABLED else a)
+
+    state.effc = radius(g["effc"]) if hc else None
+    state.effi = radius(g["effi"]) if hi else None
+    state.effs = radius(g["effs"]) if hs else None
     if r["aer_opt"] == 3:
         state.nwfa = grid3(g["nwfa"])
         state.nifa = grid3(g["nifa"])
@@ -67,8 +77,10 @@ def run_regime(cols_dir: Path, meta: dict, name: str) -> dict:
     cfg = SimpleNamespace(mp_physics=r["mp"], radt=0.0,
                           radt_minutes=meta["radt_minutes"], icloud=1,
                           cldovrlp=2, idcor=0, ghg_input=0, aer_opt=r["aer_opt"],
+                          rrtmg_aer3_source="operational_fork",
                           o3input=r["o3input"], use_mp_re=1,
                           sf_surface_physics=2, bl_pbl_physics=0, icloud_bl=0,
+                          use_theta_m=0,
                           rrtmg_cloud_optics_form=os.environ.get(
                               "RRTMG_CLOUD_OPTICS_FORM", "wrf_461"),
                           rrtmg_smoke_manifest="", dt=20.0,
@@ -84,7 +96,11 @@ def run_regime(cols_dir: Path, meta: dict, name: str) -> dict:
         v = getattr(res, key)
         v = cp.asnumpy(v)
         out[key] = (v.reshape(nz, ncol).T.copy() if v.ndim == 3 else v.reshape(ncol))
-    out["rthraten"] = cp.asnumpy(res.rthratenlw + res.rthratensw).reshape(nz, ncol).T.copy()
+    # The driver's total: the adapter's own where it keeps one (strict mode,
+    # theta_m runs), else the sum the physics driver forms.
+    total = getattr(res, "rthraten_total", None)
+    total = res.rthratenlw + res.rthratensw if total is None else total
+    out["rthraten"] = cp.asnumpy(total).reshape(nz, ncol).T.copy()
     o3 = adapter._o33d_grid
     if o3 is not None:
         out["o3rad"] = np.asarray(o3, F).reshape(nz, ncol).T.copy()

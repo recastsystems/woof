@@ -105,7 +105,7 @@ extern "C" __global__ void catchment_pet(
     model->pet_forcing.wind_speed_m_per_s =
         model->pet_forcing.wind_speed_m_per_s * numerator / denominator;
   }
-  // Native run_pet mutates this after every call, including the first.
+  // The wind above is now the 2 m wind.
   model->pet_params.wind_speed_measurement_height_m = 2.0;
   model->surf_rad_forcing.incoming_shortwave_radiation_W_per_sq_m = shortwave[i];
   model->surf_rad_forcing.incoming_longwave_radiation_W_per_sq_m = longwave[i];
@@ -122,7 +122,11 @@ extern "C" __global__ void catchment_pet(
   }
   if (result < 0.0) result = 0.0;
   potential_et_m_s[i] = result;
+#ifdef PET_STRICT
+  // The native module overwrites the wind's height with 2 m after its first
+  // step and takes the measured wind as the 2 m wind from then on.
   p[0] = model->pet_params.wind_speed_measurement_height_m;
+#endif
   p[2] = model->pet_params.vegetation_height_m;
   p[4] = model->pet_params.momentum_transfer_roughness_length_m;
   p[5] = model->pet_params.heat_transfer_roughness_length_m;

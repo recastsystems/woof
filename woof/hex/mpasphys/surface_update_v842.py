@@ -149,8 +149,9 @@ def _module_on(device: int):
     directory = resources.files("woof").joinpath("core/kernels")
     # CuPy's RawModule cache compiler appends forced FTZ, losing native
     # subnormal accumulation words. Direct NVRTC preserves --ftz=false.
+    from .binary32_source import default_text
     binary, _ = compiler.compile_using_nvrtc(
-        _CUDA, options=(*_hex_numerics.options(CUDA_OPTIONS, keep_ftz=True), f"-I{directory}"),
+        default_text(_CUDA), options=(*_hex_numerics.options(CUDA_OPTIONS, keep_ftz=True), f"-I{directory}"),
         arch=_compilation_target(device, xp=cp))
     with cp.cuda.Device(device):
         module = cp.cuda.function.Module()

@@ -192,11 +192,12 @@ def test_a_rank_checkpoint_entry_carries_the_stream(monkeypatch):
         def restart_state(self):
             return {}
 
+    layout = types.SimpleNamespace(cell_l2g=np.arange(5), edge_l2g=np.arange(7), n_owned_cells=5, n_owned_edges=7)
     stream = gfs_history.GfsHistory(np, n_cells=5)
     stream.seed({name: np.ones(5, np.float32) for name in FIELD_NAMES} | {"precip_total": np.ones(5),
                                                                            "wind10m": np.ones(5, np.float32)},
                 t_seconds=0.0)
-    entry = restart.download_rank({"driver": _Driver(), "backend": _Backend(), "gfs_history": stream}, None, None)
+    entry = restart.download_rank({"driver": _Driver(), "backend": _Backend(), "gfs_history": stream}, layout, None)
     assert entry[gfs_history.CHECKPOINT_KEY]["n"] == 5
-    entry = restart.download_rank({"driver": _Driver(), "backend": _Backend()}, None, None)
+    entry = restart.download_rank({"driver": _Driver(), "backend": _Backend()}, layout, None)
     assert entry[gfs_history.CHECKPOINT_KEY] is None

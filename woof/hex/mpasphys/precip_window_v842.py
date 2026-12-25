@@ -85,7 +85,8 @@ def compile_strict(source: str) -> Any:
     left native from the first drizzle onwards (x1.2562, correct mode, interval = dt: 7,320,211 words in 2 h).
     """
     from cupy.cuda import compiler, function
-    image, _ = compiler.compile_using_nvrtc(source, options=_hex_numerics.options(OPTIONS), cache_in_memory=True)
+    from .binary32_source import default_text
+    image, _ = compiler.compile_using_nvrtc(default_text(source), options=_hex_numerics.options(OPTIONS), cache_in_memory=True)
     module = function.Module()
     module.load(image)
     return module

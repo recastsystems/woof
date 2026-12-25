@@ -165,9 +165,11 @@ def validate_fourdvar_config(cfg: Dict[str, Any]) -> None:
             raise RefusedInputError(f"{stage_key}: {exc}") from exc
 
     from woof_rda.engines.fourdvar.station_networks import station_network_settings
+    from woof_rda.engines.fourdvar.storm_rules import storm_rules
 
     try:
         station_network_settings(cfg.get("observations") or {})
+        storm_rules(cfg.get("observations") or {})
     except ValueError as exc:
         raise RefusedInputError(str(exc)) from exc
 

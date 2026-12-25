@@ -45,15 +45,7 @@ def reconstruction_claim(node, decision, options):
     cfg = node.cfg.run
     cells = (int(decision.tile_nx)+2*int(decision.halo)) * (int(decision.tile_ny)+2*int(decision.halo)) * int(cfg.nz)
     fp = radiation_footprint(cfg, options)
-    from woof.config import radiation_scheme_ids
-    from woof.physics_compat import rrtmg_variant, RRTMG_VARIANT_LEGACY
-    lw, sw = radiation_scheme_ids(cfg)
-    transient = int(fp.radiation_transient_bytes)
-    if 4 in (lw, sw) and rrtmg_variant(cfg) == RRTMG_VARIANT_LEGACY:
-        from woof.core.rrtmg_legacy import legacy_radiation_vram_bytes
-        transient = legacy_radiation_vram_bytes(
-            ncol=cells//int(cfg.nz), nz=cfg.nz, p_top=node._reconstruction_p_top,
-            column_chunk=None, longwave=lw == 4, shortwave=sw == 4)
+    transient = _radiation_transient(cfg, fp, cells//int(cfg.nz), node._reconstruction_p_top)
     # A slab contains no more horizontal cells than one compute window.
     # Its full inventory remains as metadata beside the live tile owner.
     cap = int(np.ceil((fp.marginal_bytes(cells, int(decision.nbuffers)+1)+transient)/512))*512
@@ -62,11 +54,25 @@ def reconstruction_claim(node, decision, options):
     return cap
 
 
+def _radiation_transient(cfg, footprint, columns, p_top):
+    """What one radiation call takes on top of a slab of that many columns."""
+    from woof.config import radiation_scheme_ids
+    from woof.physics_compat import rrtmg_variant, RRTMG_VARIANT_LEGACY
+    lw, sw = radiation_scheme_ids(cfg)
+    if 4 in (lw, sw) and rrtmg_variant(cfg) == RRTMG_VARIANT_LEGACY:
+        from woof.core.rrtmg_legacy import legacy_radiation_vram_bytes
+        return legacy_radiation_vram_bytes(ncol=columns, nz=cfg.nz, p_top=p_top, column_chunk=None,
+                                           longwave=lw == 4, shortwave=sw == 4)
+    return int(footprint.radiation_transient_bytes)
+
+
 def wire_reconstruction_runner(runner):
     """Use the allocation reservation admitted with each live moving store."""
     def factory(node, *, initializer, preparer):
         from woof.core.streaming import StreamingRefused
         stream = getattr(node.state, "_streamed_domain", None)
+        if getattr(stream, "ranked", False):
+            return RankedChildReconstruction(stream, node, initializer=initializer, preparer=preparer)
         reservation = getattr(stream, "_reconstruction_reservation", None)
         if reservation is None:
             raise StreamingRefused("moving host store has no admitted reconstruction reservation")
@@ -96,7 +102,7 @@ def canonical_parent_node(parent_node):
     parent = copy(parent_node)
     template = parent_stream.template if parent_stream.template is not None else parent_node.state
     parent.state = StreamedChildReconstruction._facade(
-        template, parent_node.cfg.run, parent_stream.store,
+        template, parent_node.cfg.run, parent_stream.read_store(),
         parent_stream._geography, parent_stream.scalars)
     return parent
 
@@ -127,7 +133,7 @@ class StreamedChildReconstruction:
         stream = getattr(state, "_streamed_domain", None)
         if stream is None:
             return live_state_sha256(state)
-        store = stream.store
+        store = stream.read_store()
         return hash_state_arrays((name, store[f"state/{name}"])
                                  for name in serialized_state_attrs() if f"state/{name}" in store)
 
@@ -149,7 +155,8 @@ class StreamedChildReconstruction:
                   if getattr(facade, name, None) is not None}
         # Borrow the immutable outgoing host arrays. This object outlives the
         # closed tile owner, and no operation writes its carrier store.
-        return HostStateSnapshot(fields, pinned=True)
+        return HostStateSnapshot(fields, pinned=True, prepared_base=getattr(
+            node.state, "_setup_feedback_base", None))
 
     def release_outgoing(self, node):
         from woof.core.nest_relocation import release_state_arrays
@@ -216,14 +223,18 @@ class StreamedChildReconstruction:
         from woof.ingest.reconstruction_store import rederive_reconstructed_store
         from woof.ingest.relocation_init import relocation_base_changed_cells
         changed = relocation_base_changed_cells(source_state, target_state, plan)
-        cfg, decision = self.new_dc.run, self.stream.decision
+        cfg = self.new_dc.run
+        tile_nx, tile_ny = self._rederive_tile(cfg)
         receipt = rederive_reconstructed_store(self.bundle, cfg, reservation=self.reservation,
-            tile_nx=min(int(decision.tile_nx), cfg.nx-2),
-            tile_ny=min(int(decision.tile_ny), cfg.ny-2))
+                                               tile_nx=tile_nx, tile_ny=tile_ny)
         self.rk_seeds = tuple(receipt["rk_seeded"])
         target_state._relocation_held_physics_recoupled = True
         return {**receipt, "base_changed_cells": changed, "diagnostics_rederived": True,
                 "perturbation_carry": "bitwise; totals resplit against the rebuilt base"}
+
+    def _rederive_tile(self, cfg):
+        decision = self.stream.decision
+        return min(int(decision.tile_nx), cfg.nx-2), min(int(decision.tile_ny), cfg.ny-2)
 
     def commit(self, node):
         from woof.core.streaming import store_domain_builder
@@ -233,3 +244,69 @@ class StreamedChildReconstruction:
         self.stream.rebind_after_reconstruction(replacement, state=node.state)
         self.stream._reconstruction_reservation = self.reservation
         self.bundle = None
+
+
+def ranked_reconstruction_price(cfg, window_columns, p_top):
+    """``(rows per slab, bytes)`` a split nest's move takes on the first card, and keeps until the next move.
+
+    The nest is built again in row slabs of a quarter of one rank's window, and of no more than 65536 columns, so
+    the arena stays small beside the ranks.  The last slab stays as the domain's template: the arena holds two, the
+    template and the slab or the tile in work.
+    """
+    from woof.core.streaming import radiation_footprint
+    nx, ny, nz = int(cfg.nx), int(cfg.ny), int(cfg.nz)
+    rows = max(min(8, ny), min(ny, int(window_columns)//4//nx, 65536//nx))
+    columns = (nx+2) * (rows+2)
+    fp = radiation_footprint(cfg)
+    needed = fp.marginal_bytes(columns*nz, 2) + _radiation_transient(cfg, fp, columns, p_top)
+    return rows, int(np.ceil(needed/512))*512
+
+
+class RankedChildReconstruction(StreamedChildReconstruction):
+    """The move of a nest split over cards: its slabs are cut again from the store built at the new placement.
+
+    BREAKAGE THIS PREVENTS: a move that rebuilt the nest and left its ranks alone kept them stepping the old
+    position, so a split run refused every moving or following nest.
+    """
+
+    def __init__(self, stream, node, *, initializer, preparer):
+        rows, budget = ranked_reconstruction_price(
+            node.cfg.run, max(spec.cnx*spec.cny for spec in stream.tiled_run.specs), float(node.state.p_top))
+        held = (*stream._planning_store().values(), *(stream._geography or {}).values())
+        super().__init__(stream, initializer=initializer, preparer=preparer, device_budget_bytes=budget,
+                         host_budget_bytes=2*sum(int(getattr(value, "nbytes", 0)) for value in held),
+                         rows_per_slab=rows)
+        run = stream.tiled_run
+        self.options = run.options
+        self.limits = dict(snapshot_limits=run._snapshot_limits, mynn_column_chunks=run._mynn_column_chunks)
+        self.cards = tuple(dict.fromkeys(run.devices))
+
+    def release_outgoing(self, node):
+        released = super().release_outgoing(node)
+        self.reservation = None
+        self._free_cards()
+        return released
+
+    def _free_cards(self):
+        """Hand each card's idle pool back: the arena here and the new ranks are allocated from the driver."""
+        import cupy as cp
+        gc.collect()
+        for card in self.cards:
+            with cp.cuda.Device(card):
+                cp.cuda.runtime.deviceSynchronize()
+                cp.get_default_memory_pool().free_all_blocks()
+
+    def _rederive_tile(self, cfg):
+        return min(int(self.stream.decision.tile_nx), cfg.nx-2), min(int(self.rows_per_slab), cfg.ny-2)
+
+    def commit(self, node):
+        from woof.core import streaming
+        from woof.core.adaptive_clock import maximum_map_factor
+        # The new ground has map factors of its own, and the halo follows them.
+        decision = streaming.ranked_decision(
+            node.cfg.run, self.options, max_map_factor=maximum_map_factor(geography=self.bundle.geography))
+        replacement = streaming.ranked_domain_builder(
+            self.bundle, node=node, clock=node.clock, options=self.options, **self.limits)(
+                None, node.cfg.run, decision)
+        self.stream.rebind_after_reconstruction(replacement, state=node.state)
+        self.bundle = self.reservation = None

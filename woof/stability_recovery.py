@@ -431,6 +431,10 @@ class NestedHealthRecovery:
                 self.model.nodes_by_grid_id[gid].cfg = cfg
             raise
         for node in self.model.walk_parent_first():
+            clear = getattr(node.coupler, "clear_rolling_fields", None)
+            if clear is not None:
+                clear()
+        for node in self.model.walk_parent_first():
             health_validator_for_domain(self.model, node).require_healthy(
                 phase=f"stability-retry-restored.d{int(node.cfg.grid_id):02d}")
         # The observer stops render consumers before any output is rewound.

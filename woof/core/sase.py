@@ -42,11 +42,12 @@ from __future__ import annotations
 import math
 
 import numpy as np
-import cupy as cp
 
 from woof.core.kernels import get_kernel_int_defines
 from woof.core.sase_limits import THREADS_PER_BLOCK
-from woof.core.state import DTYPE
+# CuPy, or None on a machine without it (woof.core.state): planning a physics selection imports this module and
+# touches no card, so CuPy is needed only where the card is used.
+from woof.core.state import DTYPE, cp
 from woof.verify.sase_ref import (BL89_MIX_EXP, BLACKADAR_LAMBDA, C_E,
                                    MAX_COLUMN_LEVELS,
                                    C_ED,
@@ -847,8 +848,13 @@ def launch_sase_step(u, v, w, theta, e, *, dx: float, dy: float, dz: float,
                      z0: float = 0.0, zdamp: float | None = None,
                      ust=None, wspd_sfc=None, n2_moist=None,
                      stable_dissipation: bool = False,
-                     additive_dissipation: bool = False):
+                     additive_dissipation: bool = False, air=None):
     """One fused SPLIT SASE-L1 step on device arrays, in place (S3-6c).
+
+    ``air`` (``dz_col`` steps; :mod:`woof.core.pbl_budget`, GPUWM_PBL_AIR_DENSITY) is each layer's density over the
+    density the surface stress is given at.  With it the implicit vertical solves of wind and subgrid energy, and the
+    production paired with them, move mass times wind: the column loses what the ground takes.  None is the
+    authority's step, which conserves the sum of thickness times wind.
 
     Device mirror of the authority :func:`woof.verify.sase_ref.
     sase_split_step` -- explicit horizontal channel, implicit vertical
@@ -1150,6 +1156,15 @@ def launch_sase_step(u, v, w, theta, e, *, dx: float, dy: float, dz: float,
     kv, leps = launch_vertical_channel(
         e, theta, f=f, n2=n2_eff, dz=dz if uniform else None,
         dz_col=dz_col, z0=z0, **mlkw)
+    kv_solve, thick_solve = kv, dz_col
+    if air is not None:
+        if uniform:
+            raise ValueError("air needs per-column layer thicknesses (dz_col)")
+        _check_field("air", air, shape)
+        # K*air**2 over layers dz*air thick: air*K*d/dz between them is the flux of the density-carrying operator.
+        kv_solve, thick_solve = kv * air, dz_col * air
+        kv_solve *= air
+        t_arr, t_dz, t_mode = _thickness_args(shape, dz_col=thick_solve)
     # 3. Full clamped strain + the S3-6e GOVERNED stress: one tau
     # evaluation plus the governed diffusivity field km (stress,
     # e-transport, and driver scalar K_h all ride it) and the smag
@@ -1207,7 +1222,7 @@ def launch_sase_step(u, v, w, theta, e, *, dx: float, dy: float, dz: float,
     wspd_arg = kv if wspd_sfc is None else wspd_sfc
     _kern("sase_thomas_momentum")(
         col_grid, col_block,
-        (u, v, w, tend[0], tend[1], tend[2], kv,
+        (u, v, w, tend[0], tend[1], tend[2], kv_solve,
          ust_arg, np.int32(0 if ust is None else 1),
          wspd_arg, np.int32(0 if wspd_sfc is None else 1),
          np.float64(SFC_WSPD_FLOOR), t_arr, t_dz, t_mode,
@@ -1218,7 +1233,7 @@ def launch_sase_step(u, v, w, theta, e, *, dx: float, dy: float, dz: float,
     # identity-(ii) pairing.
     pv = cp.empty(shape, dtype=DTYPE)
     _kern("sase_vertical_production")(
-        grid, block, (u, v, w, kv, t_arr, t_dz, t_mode, pv, *dims))
+        grid, block, (u, v, w, kv_solve, t_arr, t_dz, t_mode, pv, *dims))
     # S3-6e damping-layer taper weights (authority damp_taper_weights;
     # the driver passes cfg.zdamp under damp_opt == 3).  With no taper
     # the kernel receives ``e`` as a stand-in pointer gated hard off by
@@ -1270,8 +1285,8 @@ def launch_sase_step(u, v, w, theta, e, *, dx: float, dy: float, dz: float,
          DTYPE(E_MIN), np.int32(nblocks), *dims))
     # 7b. Implicit vertical e-transport (2*K_v faces) + E_MIN re-floor.
     launch_implicit_vertical_diffusion(
-        e, kv, dt=dt, kfac=2.0, dz=dz if uniform else None,
-        dz_col=dz_col, floor=E_MIN)
+        e, kv_solve, dt=dt, kfac=2.0, dz=dz if uniform else None,
+        dz_col=thick_solve, floor=E_MIN)
     sums_m = cp.asnumpy(partials_m).sum(axis=1)
     sums_e = cp.asnumpy(partials_e).sum(axis=1)
     dke_expl = float(sums_m[0])

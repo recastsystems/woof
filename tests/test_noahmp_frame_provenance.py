@@ -1325,6 +1325,10 @@ def test_fast_libm_rows_describe_the_fast_images():
 
 def test_switch_off_pricing_reads_only_the_ordinary_rows(monkeypatch):
     _fast_numerics(monkeypatch)
+    # The fast words are on by default inside an ArWen door (3.0.20), and there the fast rows price the run.
+    monkeypatch.setenv("WOOF_FAST_DEFAULTS", "1")
+    assert prov.recordings_for() is kfr.NOAHMP_FAST_LIBM_COMPOSED_FRAME_RECORDINGS
+    monkeypatch.setenv("WOOF_FAST_DEFAULTS", "0")
     assert prov.recordings_for() is kfr.NOAHMP_COMPOSED_FRAME_RECORDINGS
     basis = prov.frame_basis_for_profile(RTX_4090_FAST_ROW_PROFILE)
     assert not basis.fast_libm and not basis.assumed_bound

@@ -11,8 +11,15 @@
 # by AST so an unmarked test cannot leak into this tier by omission.
 
 # what the distribution declares, against what the package actually is
+tests/test_engine_copy.py
 tests/test_engine_ice_crossing.py
 tests/test_era5_region_window.py
+tests/test_fetch_words.py
+tests/test_nothing_left_running.py
+tests/test_restart_resplit.py
+tests/test_host_memory.py
+tests/test_restart_step.py
+tests/test_rrfs_reference_without_noahmp.py
 tests/test_height_line_interval.py
 tests/test_packaging_declaration.py
 # the engine range and the two surfaces that must name it: the derived
@@ -70,6 +77,8 @@ tests/test_render_run_start.py
 tests/test_doors_without_posix_modules.py
 tests/test_kernel_pack_rows_name_no_builder_folder.py
 tests/test_kernel_pack_documented_rows.py
+tests/test_point_products.py
+tests/test_sounding_door.py
 tests/test_products_door.py
 tests/test_first_look.py
 tests/test_first_maps.py
@@ -271,6 +280,11 @@ tests/test_blend_water_from_outside.py
 tests/test_blend_box_fits_region.py
 tests/test_blend_members.py
 tests/test_blend_cut_holds_native_grid.py
+tests/test_blend_cloud_only_inside.py
+tests/test_blend_seam_wind.py
+tests/test_copied_region.py
+tests/test_ensemble_start_seed.py
+tests/test_moving_tenths.py
 tests/test_init_balance.py
 tests/test_soil_handover.py
 tests/test_mesh_point.py
@@ -290,9 +304,9 @@ tests/test_pbl_cadence_suite_route.py
 # the physics stage's test_tier_membership run found them.
 tests/test_fullstep_lts_shadow.py
 tests/test_fullstep_lts_pilot_hashes.py
-tests/test_fullstep_lts_cuda_monitor.py
 tests/test_fullstep_lts_classes.py
 tests/test_fullstep_lts_scalars.py
+tests/test_fullstep_lts_scalar_substep.py
 tests/test_fullstep_lts_physics_clock.py
 # The multi-card stage: the block index law (CPU) and the factor/apply split
 # of the donor guard and reserve cap (CUDA half skips without
@@ -340,6 +354,10 @@ tests/test_tracked_file_writers_keep_lf.py
 # caption logic, the backend row builder, the species-row extras hook, and
 # the entry-point group further backend rows arrive through.
 tests/test_pair_door.py
+# --source-table on the suites a user runs: the table, the released mass and the doors (host-only).
+tests/test_point_release.py
+# A plain derivative command on a card smaller than the default example runs the GFS v17 window (host-only).
+tests/test_ad_small_card.py
 tests/test_plot_pair_gallery.py
 # The tracer release-line instrument: the table arithmetic pinned to the
 # engine's point-source epoch, and the upwind placement read off a synthetic
@@ -409,6 +427,9 @@ tests/test_samehost_forecast_check_instrument.py
 tests/test_forecast_receipt_input_digest.py
 tests/test_prepared_execution_sealing.py
 tests/test_samehost_identity_v841.py
+tests/test_rank_affinity.py
+tests/test_rolling_checkpoint_pickles.py
+tests/test_live_draws_hold_no_card.py
 # gfs_v17 on several same-host ranks: the per-rank column counts of its host state are assembled to the one-card
 # count, and every rank gets the whole mesh's set-up values before step 1 (stand-in ranks; no card, no assets).
 tests/test_samehost_rank_column_counts.py
@@ -444,6 +465,7 @@ tests/test_repin_source_tables.py
 tests/test_measure_engine_verdicts_network.py
 # Background replay of the previous run's NVRTC compiles (kernel prewarm).
 tests/test_kernel_prewarm.py
+tests/test_kernel_prewarm_form.py
 # Every direct and cached NVRTC route participates in the parallel compile plan.
 # The run's whole kernel set compiled ahead on every core, every NVRTC route.
 tests/test_kernel_plan.py
@@ -600,6 +622,7 @@ tests/test_mpas_native_backend.py
 tests/test_mpasphys_contract_v842.py
 tests/test_mpasphys_driver_v842.py
 tests/test_mpasphys_correct_mode_v842.py
+tests/test_correction_names.py
 tests/test_native_physics_oracle.py
 tests/test_native_physics_reference.py
 # Driver slot ABI storage/selection checks; no GPU or native fixture.
@@ -661,6 +684,7 @@ tests/test_wsm6_v842.py
 # bl-mynn CPU contracts and GPU lease admission metadata
 tests/test_mpas_mynn_v842_contract.py
 tests/mpas_mynn_v842/test_mynn_rp8_boulac_down_sign.py
+tests/test_mynn_plume_weight.py
 # ysu: CPU proof guards; strict native/artifact members skip when unavailable.
 tests/mpas_ysu_v842/test_oracle.py
 # ugwp-ngw: CPU boundary contract; native and CUDA replay require explicit opt-in.
@@ -835,6 +859,7 @@ tests/test_moving_door.py
 tests/test_analysis_remap.py
 # merge/correct-mode-2: WB3 settlement, CUDA text substitution and slot forwarding.
 tests/test_mpasphys_wb3_correct_mode_v842.py
+tests/test_pbl_budget_correct_mode_v842.py
 # merge/correct-mode-2: WB5 settlement and the two rain-out text substitutions.
 tests/test_mpasphys_wb5_correct_mode_v842.py
 # the one-command global run (plan, mesh fetch against a local archive, the
@@ -1077,7 +1102,6 @@ tests/test_moving_seaice.py
 tests/test_prognostic_ice_census.py
 tests/test_scorecard_future_frames.py
 # 0.4.5 folds, round 2 (host path, G6, regional MPAS suite, LTS region, region lead, GSL drag statistics, rg2): CPU members; members that reach CuPy are auto-marked gpu and skip.
-tests/test_deferred_checks_v842.py
 tests/test_fullstep_lts_regional_tap.py
 tests/test_kernel_resolution_memo.py
 tests/test_moving_ensemble_mpas_route.py
@@ -1126,6 +1150,7 @@ tests/test_mpas_frame_async_capture.py
 tests/test_mpas_tracker_frame_setup.py
 # MPAS physics is the hex default on every door; ArWen stays --physics-suite arwen_mpas_column (0.4.6).
 tests/test_physics_default.py
+tests/test_physics_guide.py
 # Full-step LTS: a default step moves onto the class clock (2c56994f from feat/multi-zoom-door), host-only.
 tests/test_lts_class_clock.py
 # Hex init thread pools held to the container CPU quota (R-H1 48c32452), host-only.
@@ -1246,6 +1271,7 @@ tests/test_regional_gfs_profile_default.py
 tests/test_soil_wetness.py
 tests/test_source_soil_water.py
 tests/test_ruc_soil.py
+tests/test_column_cloud.py
 tests/test_aerosol_workspace.py
 tests/test_cloud_merge_oracle.py
 tests/test_transport_species_batch.py
@@ -1272,6 +1298,9 @@ tests/test_route_pin_rrfs.py
 tests/test_rrfs_vertex_order.py
 tests/test_streams_registry_pins_rrfs.py
 # TEMPO fast numerics source transforms (rrfs/tempo3km e8778341), host-only.
+tests/test_kernel_stack.py
+tests/test_longwave_stack.py
+tests/test_tempo_fast_thresholds.py
 tests/test_tempo_fastdp_v303.py
 tests/test_tempo_fastmath_v303.py
 # RRFS dycore lane proofs (rrfs/speed3-dycore d38acc4): their host members (lane mapping, stencil extent refusals,
@@ -1451,6 +1480,8 @@ tests/test_wave_shared_bathymetry.py
 # updraft-helicity layers on the ArWen route: default 2-5 km band, LTS classes and same-host ranks.
 tests/test_uh_layers_arwen_default.py
 tests/test_uh_layers_partitions.py
+# the strongest 10 m wind of every step: both physics routes, rate classes and ranks, checkpoints, the converter's patch.
+tests/test_wind_max.py
 # hex 0.4.15 fixes, host-only: the MPAS rank gate takes the first gate's compact row on one card; memory-neutral --physics keys;
 # global-vr receipts are standard JSON; S2S forecast forcing, t2m products and swdnb history; dead-owner handoff sweep.
 tests/test_admission_single_card_compact_row.py
@@ -1463,6 +1494,7 @@ tests/test_stream_handoff_sweep.py
 # hex 0.5.0 folds, host-only (GPU cases skip by marker): MYNN v6.1 option and default, MMM-physics 550b5b4, KIM drag wiring
 # and kernel replay, TEMPO v3.2.5, UGWP alpha_fd books.
 tests/test_rrfs_mynn_version.py
+tests/test_mynn_v611_tendency_divisions.py
 tests/test_mmm_version.py
 tests/test_arwen_census_engine_labels.py
 tests/test_kim_engine_static_builder.py
@@ -1607,6 +1639,9 @@ tests/test_physics_refused_settings.py
 tests/test_regional_density_check_no_host_wait.py
 tests/test_shared_kernel_images.py
 tests/test_suite_damping_flags.py
+tests/test_mpas_route_flags.py
+tests/test_forecast_stop.py
+tests/test_investigate_places.py
 tests/test_wind_reconstruction_refusal.py
 tests/test_ad_external_tendency.py
 # the forward routes around the external-tendency slot: no table, the same arrays to the coupling; a split run
@@ -1640,6 +1675,7 @@ tests/test_ad_hrrrv5_new_rules.py
 tests/test_store_record.py
 tests/test_store_columns.py
 tests/test_verify_mpas_door_artifacts.py
+tests/test_verify_mpas_own_fields.py
 tests/test_store_levels.py
 tests/test_store_tiles.py
 # the globe publish gate (woof hex globe-check): real .wpk files packed by the codec rule, a directory as
@@ -1677,6 +1713,7 @@ tests/test_rank_margin_rule.py
 tests/test_limiter_width_auto.py
 # A history frame labels every species of the run's row (units, long name) from the species registry.
 tests/test_history_species_units.py
+tests/test_history_surface_pressure_labels.py
 # The column store points woof at the wheel rw_soundings (fix/070-render-soundings); no card.
 tests/test_column_store_writer.py
 tests/test_fused_acoustic_level_limit.py
@@ -1684,7 +1721,8 @@ tests/test_standard_high_fluxes_launch_grid.py
 tests/test_mynn_math_optin.py
 tests/test_samehost_request_options_keywords.py
 # A regional rerun in a killed run's folder is refused in words before the forecast stage.
-tests/test_regional_forecast_folder_in_use.py
+tests/test_forecast_resume.py
+tests/test_drawing_programs.py
 # The documented RRFS regional command reaches its default GFS boundary download through the door, every suite.
 tests/test_regional_rrfs_default_boundaries.py
 # The local-time-step interface keeps the acoustic momentum kernels it taps (0.7.0 speed fold).
@@ -1759,7 +1797,6 @@ tests/test_ad_taped_branch_rules.py
 # The compiled reverse regional moist model TEMPO options (experimental, off): --compiled-tempo zero-tape and
 # --compiled-tempo-smooth, their refusals, the pinned splice and the gate derivative (no card).
 tests/test_ad_compiled_tempo_fast.py
-tests/test_ad_packet_links.py
 tests/test_ad_compiled_tempo_twin_build.py
 # The 127-level, 45 km-top declaration carries the wind sponge (vertical-spec/v3, packaged l127-v2) on either
 # radiation route; every other declaration keeps its digest and its forecast arguments.
@@ -1809,6 +1846,8 @@ tests/test_gfs_v17_radiation_default.py
 tests/test_gfs_v17_public_sources.py
 tests/test_gfs_v17_start_door.py
 tests/test_gfs_v17_o3mr_retry.py
+tests/test_default_step.py
+tests/test_history_defaults.py
 tests/test_history_static_once.py
 tests/test_kim_gwd_release_kit.py
 tests/test_gfs_v17_no_machine_paths.py
@@ -1829,7 +1868,6 @@ tests/test_ad_gfs_v17_check_precision.py
 tests/test_ad_gfs_v17_door_taylor.py
 # The gfs_v17 window gives back its reverse tape's pinned host memory when the reverse ends, and the doors price host
 # memory as the kernel counts it (anonymous plus shared), against their measured runs and the 60 km kill (host-only).
-tests/test_ad_gfs_v17_pinned_tape.py
 tests/test_ad_gfs_v17_host_price.py
 tests/test_ad_gfs_v17_stabilised_verdict.py
 tests/test_ad_gfs_v17_param_chain_tool.py
@@ -1884,7 +1922,8 @@ tests/test_cuda_regional_transport_flux_fusion.py
 tests/test_fct_regional_inplace.py
 tests/test_lbc_edge_template.py
 tests/test_lbc_host_storage.py
-tests/test_mynn_hrrrv5_columns.py
+tests/test_mynnsfc_neighbours.py
+tests/test_start_file_not_copied.py
 tests/test_resident_les_frame_storage.py
 tests/test_rrfs_regional_mixing_references.py
 tests/test_samehost_fast_gate_shape.py
@@ -1956,11 +1995,10 @@ tests/test_gfs_v17_row_gefs.py
 tests/test_gfs_v17_row_icon.py
 tests/test_gfs_v17_roster_start.py
 tests/test_gfs_v17_lts_moving.py
-tests/test_gfs_v17_refusals_074.py
+tests/test_gfs_v17_moving_door.py
 tests/test_global_default_gfs_v17.py
 # gfs_v17 start: the water table in balance with the start's 1-2 m soil layer (0.7.5 known issue: deep soil wetted)
 tests/test_gfs_v17_water_table.py
-
 # 0.7.6: the moving remap's overlap workers on a many-core host, and the same operator whatever their count.
 tests/test_moving_remap_workers.py
 # 0.7.6: the gfs-sfcf writer's encoder at 60 km L127 and 30 km L55 (the straight chunk writes, the unlimited Time's
@@ -1994,7 +2032,6 @@ tests/test_member_spec.py
 tests/test_refs_member_start.py
 tests/test_refs_domains.py
 tests/test_boundary_member.py
-tests/test_recentre.py
 tests/test_ensemble_products.py
 tests/test_claims_match_renderer.py
 # gfs_v17 history psfc is the surface pressure the step read; DA-cycling restarts on same-host ArWen ranks refused
@@ -2044,7 +2081,6 @@ tests/test_multihost_speed_statement.py
 # row missing an input its reverse reads both stop with the kernel name (a NumPy stand-in for CuPy, no card).
 tests/test_ad_compiled_dead_tape_prune.py
 # 0.7.6 release doors: a geography root with a directory link to its own ancestor is refused by name before any static
-tests/test_geography_cycle_refusal.py
 # 0.7.6: gfs_v17 takes the binary32 fast path by default; WOOF_HEX_GFS_V17_FAST_DEFAULT=0, GPUWM_FWD_SPEED=0 or strict numerics keeps binary64.
 tests/test_gfs_v17_fast_default.py
 # Fast limited-area route: bounded per-stream/per-thread boundary scratch, the per-card pool keep
@@ -2053,9 +2089,7 @@ tests/test_fast_regional_scratch.py
 tests/test_fast_rank_pool_keep.py
 # 0.7.6: every woof hex cache folder follows XDG_CACHE_HOME (the vertical cache wrote ~25 GB to the home folder).
 tests/test_cache_root_xdg.py
-# The RUC snowfall depth reaches the snowfall_window maps in mm: the converter patch, its recipe and the bundled
-# converter pin (hex 0.7.6 release walk, 8 Dec 2026); host-only.
-tests/test_snowfallac_units.py
+tests/test_snow_takes_precipitation_heat_once.py
 # 0.7.6 coupled ocean: the products stage draws the coupled ocean and sea ice; gfs-sfcf icec takes the coupled ice
 tests/test_coupled_ocean_products.py
 # 0.7.6: --coupled-ocean-start-currents geostrophic (experimental): the coupled ocean start balanced from its sea level.
@@ -2081,6 +2115,9 @@ tests/test_mesh_file_spacing_unit_sphere.py
 tests/test_co_tenancy_vr_globe_rows.py
 # cape/hex-roster (10 Dec 2026): a gpuwm.roster.v1 member roster through the zoom-globe ensemble door; host-only.
 tests/test_zoom_roster.py
+# 0.7.9: a roster on a region, and every hex member's hours in woof's own member pool; host-only.
+tests/test_regional_roster.py
+tests/test_member_pool.py
 tests/test_plan_one_card_peak_across_cards.py
 tests/test_mesh_ask_spacing_grid.py
 # 0.7.7: the 0.7.6 site rows folded as source, one test each (fail on published 0.7.6).
@@ -2104,7 +2141,6 @@ tests/test_strict_radiation_pricing.py
 tests/test_icon_window_longitudes.py
 tests/test_zoom_rrfs_v2_dev_price.py
 tests/test_rrfs_v2_tempo_candidate_price.py
-
 # The column-physics step receipt names the selected schemes (host-only stand-in provenance).
 tests/test_step_receipt_names_what_ran.py
 # One-stream source objects several at once; a store entry staged twice describes the bytes it holds (host-only).
@@ -2156,6 +2192,8 @@ tests/test_hillclimb_bench_correction.py
 tests/test_hillclimb_options.py
 # The hill-climb climb: propose order, card-hour budget, stop rule, test-split refusal, gradient step (host-only).
 tests/test_hillclimb_climb.py
+# One card-queue setting for every hillclimb job, the visible card without one, no limit nobody asked for (host-only).
+tests/test_hillclimb_card_setting.py
 tests/test_hillclimb_compare.py
 tests/test_hillclimb_trials.py
 tests/test_hillclimb_screen.py
@@ -2171,12 +2209,19 @@ tests/test_hillclimb_edit_aim.py
 tests/test_hillclimb_edit_noise.py
 # The hillclimb investigate word: plan, approve, run, report, propose (host-only parts; experimental).
 tests/test_hillclimb_investigate.py
+tests/test_investigate_rain.py
 # The gfs_v17 window clears the physics' warm card memory before each dynamics reverse to the room the price gives it (host-only).
 tests/test_ad_gfs_v17_dynamics_room.py
 # The host-memory budget: live draws, catalogs, the products pass and converters planned from measured peaks; an over-size step refused by name, never admitted alone (host-only, Linux flock).
 tests/test_host_budget.py
 # A SIGTERM to the forecast door (a moving controller's start over, a runner ending the lease) stops the forecast in seconds, during setup or at its next step boundary, with a receipt and no frame cut mid-write; the door does not wait for its store follower (host-only, POSIX).
 tests/test_forecast_sigterm_stop.py
+tests/test_run_stop.py
+tests/test_run_screen.py
+tests/test_switches.py
+tests/test_noaa_settings.py
+tests/test_nudging.py
+tests/test_forecast_flags_direct.py
 tests/test_station_seed_reader.py
 tests/test_live_draw_beside_forecast.py
 tests/test_swath_track_lost.py
@@ -2190,4 +2235,261 @@ tests/test_download_retry_sites.py
 tests/test_ad_gfs_v17_tapes_in_turn.py
 tests/test_ad_step_parts_cpu.py
 tests/test_ad_tempo_sweep_cpu.py
+tests/test_gpuwm_program_places.py
+tests/test_hillclimb_options_portable_cores.py
+tests/test_hour0_two_metre.py
+tests/test_ruc_snow_forms.py
+tests/test_ruc_transpiration.py
+tests/test_regional_fine_vertical.py
+tests/test_seaice_correct_mode_v842.py
+tests/test_snow_by_height.py
+tests/test_snow_depth.py
+tests/test_ice_thickness.py
+tests/test_ice_column.py
+tests/test_snow_placement.py
+tests/test_stable_surface.py
+tests/test_default_is_binary32.py
+tests/test_physics_block.py
+tests/test_plain_run_takes_every_fast_part.py
+tests/test_card_choice.py
+tests/test_coupled_ocean_card_memory.py
+tests/test_history_run_header.py
+tests/test_history_time_axis.py
+tests/test_native_stream_header.py
+tests/test_region_takes_cards.py
+tests/test_solar_time_v842.py
+tests/test_surface_sunshine_v842.py
+tests/test_radiation_interval_by_spacing.py
+tests/test_convection_fine_cells_v842.py
+tests/test_profile_start_from_parent.py
+tests/test_geography_cycle_link.py
+tests/test_host_need.py
+tests/test_noah_rain_on_snow.py
+tests/test_older_card_packs.py
+tests/test_region_source_choice.py
+tests/test_water_start.py
+# Tests that no list named: each ran on no gate.
+tests/test_column_fields.py
+tests/test_parcel_fields.py
+tests/test_default_map_set.py
+tests/test_ensemble_soundings.py
+tests/test_forecast_area.py
+tests/test_grib2_door.py
+tests/test_hailcast_run_maximum.py
+tests/test_map_corrections_0715.py
+tests/test_member_resume.py
+tests/test_mpas_names.py
+tests/test_nc_format.py
+tests/test_option_spellings.py
+tests/test_physics_scratch.py
+tests/test_convective_named_quantities.py
+tests/test_history_from_every_stream.py
+tests/test_interval_maxima.py
+tests/test_reflectivity_1km_sampling.py
+tests/test_stream_alarm_fields.py
+tests/test_window_owner.py
+tests/test_restart_ranks.py
+tests/test_resume_keeps_one_forecast.py
+tests/test_tc_verify_door.py
+tests/test_units_option.py
+tests/test_doctor_first_hour.py
+tests/test_lake_analysis.py
+tests/test_regional_sources_alaska_nam.py
+tests/test_seen_snow.py
+tests/test_checkpoint_keep.py
+tests/test_misspelt_options.py
+# CPU tests that stood on the card list, where the card selection never took them.
+tests/test_species_row.py
+tests/test_mpasphys_compile_v842.py
+tests/test_mpasphys_micro_interface_rrfs.py
+tests/test_nvrtc_capture_threads.py
+tests/test_ad_gfs_v17_coupled_cpu.py
+tests/test_ad_gfs_v17_record_replay.py
+tests/test_card_gate.py
+tests/test_hx11_references.py
+# Saved files: every stream gets the fields of its own time, one stream closes a window, no field of zeros.
+tests/test_help_pages.py
+tests/test_noah_ground_v842.py
+# A local-time-step class reads its theta flux under fast numerics: the default no longer stops a moving region.
+tests/test_lts_theta_flux_under_fast_numerics.py
+# A member with SPPT or SKEB goes on after its region moves, on rate classes and on ranks.
+tests/test_moving_carrier_stochastic.py
+# a new install's downloads: one card's kernels, a line while the bytes come, a dropped connection goes on
+tests/test_pack_by_card.py
+tests/test_table_downloads.py
+tests/test_install_lines.py
+tests/test_quarter_hour_maps.py
+tests/test_readme_card_table.py
+# The chemistry decoder gets the public netCDF-4 files in the format it reads.
+tests/test_chem_source_formats.py
+# The MPAS schemes no MPAS suite runs are on the compatibility page.
+tests/test_mpas_scheme_gaps.py
+# --smoke: the scheme's options, the fires, the refusals.
+tests/test_smoke_switch.py
+# A compiler that refuses a flag given twice (NVRTC 12.8, beside PyTorch) builds the binary32 columns too.
+tests/test_nvrtc_repeated_flags.py
+tests/test_gpu_libraries.py
+tests/test_gfs_v17_sea_records.py
+tests/test_windows_host.py
+tests/test_windows_build_tools.py
+tests/test_lbc_zero_inflow.py
+tests/test_samehost_hour0_heights.py
+tests/test_heat_and_cold_maps.py
+# An ensemble member that lost stability is tried again on a shorter step.
+tests/test_ensemble_member_shorter_step.py
+
+# The gfs_v17 hosts of one card share the aerosol climatology and the scratch buffer.
+tests/test_gfs_v17_class_memory.py
+
+# The zoom globe in one command, its plan in plain words, and --cycle latest on every command with a cycle.
+tests/test_zoom_command.py
+tests/test_latest_cycle_everywhere.py
+tests/test_hrrrv5_coarse_convection.py
+
+# The products page by place, spacing and start, its maps by what they show.
+tests/test_products_page_titles.py
+tests/test_map_headline_place.py
+# The YSU drag on a start with no orographic statistics (hrrrv5): small netCDF files in tmp_path, no card.
+tests/test_ysu_gwd_start.py
+# An exported frame names woof hex, its version, suite and mesh, and SST declares its missing value: small netCDF files in tmp_path, no card.
+tests/test_export_product_name.py
+tests/test_met_names.py
+tests/test_manual_restarts.py
+tests/test_documented_defaults.py
+tests/test_gfs_v17_cloud_sampling_doc.py
+tests/test_wind_farm_plan_cards.py
+tests/test_start_wind_step.py
+tests/test_coarse_physics_line.py
+tests/test_mesh_build_steps.py
+tests/test_noaa_mesh_hourly_edges.py
+# The pip extras pairs test (6cb87b76a) reads pyproject.toml only: CPU tier.
+tests/test_extra_pairs.py
+tests/test_map_follower.py
+# A gate names the held-out receipts folder with WOOF_HEX_EVIDENCE and the receipt checks run: files in tmp_path, no card.
+tests/test_held_out_receipts.py
+# A member split over cards takes the same SKEB sums as on one card: numpy only, no card.
+tests/test_stochastic_split_sums.py
+tests/test_world_soundings.py
+tests/test_continent_views.py
+tests/test_edge_aerosol_held.py
+tests/test_uniform_globe_label.py
+tests/test_region_step.py
+tests/test_one_card_options_page.py
+tests/test_resumed_live_export.py
+tests/test_moving_resume_elsewhere.py
+tests/test_moving_ensemble_resume.py
+tests/test_render_theme_base.py
+tests/test_engine_soundings_lock.py
+tests/test_windows_wheel_release.py
+tests/test_c_math_windows.py
+tests/test_moving_corridor_geometry2.py
+tests/test_removed_speed_switches.py
+tests/test_convection_water_dry_mass.py
+tests/test_older_cumulus_budgets.py
+tests/test_gfl_closed_column.py
+tests/test_almanac_sun.py
+tests/test_co2_for_the_date.py
+tests/test_rrtmg_two_stream_resonance.py
+tests/test_ruc_heat.py
+tests/test_ruc_water.py
+tests/test_gf_plume_budget.py
+tests/test_mpasphys_kessler_fallout_v842.py
+tests/test_rrfs_nssl_corrections.py
+tests/test_tempo_fallout_mass.py
+tests/test_tempo_melting_level.py
+tests/test_tempo_limit_order.py
+tests/test_thompson_limit_order.py
+tests/test_thompson_snow_moment_table.py
+tests/test_thompson_closed_collection.py
+tests/test_rrfs_shared_microphysics_corrections.py
+tests/test_rrfs_shared_surface_corrections.py
+tests/test_ice_snow_keeps_its_density.py
+# Thompson WB9 and its step products, and the WSM6 ice trace: source text compiled on the processor.
+tests/test_thompson_freezing_droplets.py
+tests/test_thompson_step_products.py
+tests/test_wsm6_ice_trace.py
+tests/test_lts_divergence_damping.py
+tests/test_moving_surface_totals.py
+tests/test_moving_totals.py
+tests/test_tempo_step_products.py
+tests/test_oml_heat_budget.py
+tests/test_ocean_coupled_snow_on_open_water.py
+tests/test_mynn_fill_heat_once.py
+tests/test_ozone_start.py
+tests/test_gf_ice_fusion.py
+tests/test_thompson_fallout_mass.py
+# A move inside a binary32 forecast: every kernel of it stays in binary64, how far rounding can turn a column back, and
+# the rain and snow of an open output period.
+tests/test_moving_period_totals.py
+tests/test_moving_reversal_bound.py
+tests/test_moving_units_keep_binary64.py
+# A move beside the run that did not move: the air at the ground keeps its height above it, and each kind of surface is
+# compared with its own (the forecast itself on a card, on prepared starts). A resumed run keeps the sun in its place.
+tests/test_moving_near_ground.py
+tests/test_moved_run_by_surface.py
+tests/test_resumed_sun.py
+tests/test_case_interval.py
+tests/test_mixed_layer_books.py
+tests/test_arwen_land_statics.py
+tests/test_tempo_rain_snow_table.py
+tests/test_arwen_ground_sun.py
+tests/test_smoke_default_forms.py
+tests/test_start_vapour.py
+tests/test_cold_saturation.py
+tests/test_wsm6_gamma_constants.py
+tests/test_albedo_place.py
+tests/test_every_fast_form_is_measured.py
+tests/test_kernel_lane_exits.py
+tests/test_one_way_out.py
+tests/test_ad_recorded_clear_air.py
+# TEMPO's derivative in clear air: the runner's table of amounts and passes is woof's own (needs woof 3.1's table)
+tests/test_ad_clear_air_table.py
+tests/test_start_tempo_sizes.py
+tests/test_surface_layer_root.py
+tests/test_mpas_rrtmg_sw_aerosol_passes.py
+tests/test_rda_restart_numbers.py
+tests/test_published_static.py
+tests/test_frozen_soil.py
+tests/test_ruc_ground_cover.py
+tests/test_start_again.py
+# The start's snow analysis, and the switches of a run on several cards (work inside the exchanges, the hot ring, the hail
+# stones one to a thread): their card tests skip here and run with -m gpu.
+tests/test_snow_analysis.py
+tests/test_hail_stones_v842.py
+tests/test_hot_ring_v841.py
+tests/test_listed_columns_v841.py
+tests/test_open_round_v841.py
+tests/test_ruc_ground_step.py
+tests/test_part_ice_open_water.py
+tests/test_blank_plants.py
+tests/test_sea_ice_share.py
+tests/test_start_corrections.py
+tests/test_mynn_start_cover.py
+tests/test_ensemble_map_inputs.py
+tests/test_outer_rows_at_start.py
+tests/test_stochastic_closure.py
+tests/test_stochastic_noaa_setting.py
+tests/test_used_folder.py
+tests/test_region_after_a_cut_download.py
+tests/test_ridge_temperature.py
+tests/test_analysed_ground_in_a_restart.py
+tests/test_grell_freitas_supply.py
+tests/test_iau_new_window_on_restart.py
+tests/test_limited_rings.py
+tests/test_local_steps_on_a_region.py
+tests/test_melting_takes_its_heat.py
+tests/test_mynn_heat_solve.py
+tests/test_ozone_above_the_top.py
+tests/test_scalar_substep_region.py
+tests/test_card_order.py
+tests/test_checked_step_winds.py
+tests/test_pool_limit_admission.py
+tests/test_scheme_trials.py
+tests/test_start_nssl_sizes.py
+tests/test_step_check_counts_the_damping.py
+# 0.8.0, the kernel repairs of a region's edge, the storm schemes and the small-hill drag: source text compiled on the processor.
+tests/test_tempo_graupel_volume.py
+tests/test_ugwp_step_length.py
+tests/test_wsm6_lid.py
+tests/test_thompson_melting_and_fog.py
 tests/test_door_geography.py

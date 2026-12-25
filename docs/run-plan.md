@@ -118,7 +118,7 @@ A `physics_profile` with no `physics_choices` is the suite the wizard
 writes. The chain's stages are told the config is that suite only where
 the written file is that suite on every domain, the conflict check
 `woof go` derives its `--physics-profile` with. With nests it usually
-is not: the wizard turns cumulus off on nests below the gray zone and
+is not: the wizard turns cumulus on at 4 km and coarser and off below it, and
 steps their sixth-order damping down the ladder, so a tree whose suite
 has cumulus, or damps harder than the nests' ladder, runs its file as
 written, the suite on the root; a cumulus-free suite that the ladder
@@ -805,7 +805,10 @@ asks for. A `disk` block gives
 `bytes`, the whole of what the run writes: the download, the
 preparation (priced per grid cell from real preparations of the same
 chain), the history files, the kept checkpoints and the pictures, each
-also given on its own. It is the
+also given on its own. For an HRRR start most of the preparation is the
+source fields as decoded for it (6.9 GB of an 18 GB run of 12 hours);
+they are counted here, and removed once the forecast has finished
+(`WOOF_KEEP_DECODED_SOURCE=1` keeps them). It is the
 projection `woof run-plan` refuses on before its download, and the
 figure the event page compares with free disk. A source or transport
 with no measured size is left out by name in `disk.unpriced` and
@@ -918,12 +921,13 @@ does a suite added to the shipped list.
 `basis`, and whether this source's route admits it: `admitted` for a
 single domain and `admitted_nested` for a domain with nests, each with
 the route's own sentence (`why_not`, `why_not_nested`) when it does not.
-Today there are two rows, finest first: below 1 km the default is
+Today there are three rows, finest first: below 1 km the default is
 Thompson with MYNN and RUC on both radiation streams, the suite that kept
 coastal fog and stratus; below 4 km (the convection-permitting line,
 `storm_scale: true`) it is the source's storm-scale suite, the HRRR
 route's `thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1` unless the
-source declares its own. A run no row admits keeps `default_profile_id`.
+source declares its own; and at 4 km and coarser, the row that carries
+`finest_dx_at_or_above_m`, it is that suite with Grell-Freitas cumulus. A run no row admits keeps `default_profile_id`.
 `woof cyclone-setup` skips the 4 km row: its tropical-cyclone surface
 flux needs the MM5 surface layer.
 `admitted_nested` equals `admitted` for every source today: the one

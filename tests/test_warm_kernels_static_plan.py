@@ -193,6 +193,7 @@ def test_a_cpu_only_preparation_neither_spawns_the_prewarm_nor_logs_a_traceback(
     monkeypatch.delenv("WOOF_BACKEND", raising=False)
     monkeypatch.delenv("GPUWM_NO_LOCAL_GPU", raising=False)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    monkeypatch.delenv("WOOF_TIME_LEDGER", raising=False)   # a launch earlier in this worker names its own timeline
     started = []
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: started.append(a))
     go_cli.SpeedHooks.warm_kernels_spawn(_go_args(), {"config": tmp_path / "d.toml", "root": tmp_path})
@@ -252,6 +253,8 @@ def test_registered_moving_tree_go_reaches_prewarm_before_fetch(monkeypatch, tmp
     monkeypatch.setattr("woof.local_gpu.no_local_gpu", lambda: False)
     monkeypatch.setattr(go_cli, "_local_card_gap", lambda: None)
     monkeypatch.delenv(kernel_plan.ENVIRONMENT, raising=False)
+    # A named card: go asks nvidia-smi for the least busy one otherwise, through the Popen this test replaces.
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     order = []
 
     class Process:
@@ -295,6 +298,7 @@ def test_go_failed_spawn_names_reason_in_terminal_and_timeline(monkeypatch, tmp_
     monkeypatch.setattr("woof.local_gpu.no_local_gpu", lambda: False)
     monkeypatch.setattr(go_cli, "_local_card_gap", lambda: None)
     monkeypatch.delenv(kernel_plan.ENVIRONMENT, raising=False)
+    monkeypatch.delenv("WOOF_TIME_LEDGER", raising=False)
 
     def fail(*a, **k):
         raise OSError("process unavailable")

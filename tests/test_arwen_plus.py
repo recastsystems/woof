@@ -3,9 +3,11 @@
 THE BREAKAGES THESE PREVENT
 * A plain forecast that is not the base's: an edited path that composes another kernel text, compiles with other
   options, keys its module otherwise or loads the fused family with the switch unset.
-* A forecast the fused kernels hold no terms for running anyway, or stopping midway: nests, tiles, several cards,
-  another physics suite, a digital-filter start, strict numerics, an ensemble, a switch that replaces the same
-  kernels.  Each is refused by name at the door, before anything is fetched.
+* A domain taking a fused kernel that holds no term of its configuration: each domain takes the parts its own
+  values allow and the ordinary kernels for the rest, and the run prints one line a domain saying which.
+* A forecast no part holds running fused anyway, or stopping midway: tiles, several cards, moist theta, chemistry, a
+  digital-filter start, strict numerics, an ensemble, a switch that replaces the same kernels.  Asked for by name, each
+  is refused by name at the door, before anything is fetched.
 * A switch that changes forecast values without the history saying so.
 """
 from __future__ import annotations
@@ -178,6 +180,9 @@ def _clean(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("GPUWM_NUMERICS", "fast")
     monkeypatch.setattr(numerics, "_mode", "fast")
+    monkeypatch.setattr(arwen_plus, "_SAID", set())
+    monkeypatch.setattr(arwen_plus, "_DOMAINS", [])
+    monkeypatch.setattr(arwen_plus, "_RUN_OFF", set())
 
 
 def _experiment(tmp_path, text=CASE, **shared):
@@ -274,7 +279,7 @@ def test_the_switch_off_composes_and_compiles_every_edited_kernel_as_the_base_do
     from conftest import CUPY_INSTALLED
     if not CUPY_INSTALLED:
         pytest.skip("no CuPy in this install")
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("ARWEN_PLUS", "GPUWM_"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ARWEN_PLUS", "GPUWM_", "WOOF_"))}
     env["CUDA_VISIBLE_DEVICES"] = ""
     env["PYTHONPATH"] = os.pathsep.join([str(REPO), env.get("PYTHONPATH", "")])
     out = subprocess.run([sys.executable, "-c", _OFF_PROBE], env=env, capture_output=True, text=True,
@@ -291,6 +296,7 @@ def test_the_switch_off_composes_and_compiles_every_edited_kernel_as_the_base_do
 def test_the_switch_off_leaves_the_mynn_fast_text_as_it_was(monkeypatch):
     """The same text with the switch unset and with the switch on but its boundary-layer part off."""
     from woof.core.kernels import module_source
+    monkeypatch.setenv(regional_speed.FAST_DEFAULTS_ENV, "0")      # the ordinary text, before the fast rewrite
     text = module_source("mynn_pbl")
     off = regional_speed.rewrite_mynn_pbl_fast_libm(text)
     monkeypatch.setenv(arwen_plus.ENV, "1")
@@ -325,54 +331,122 @@ def _with(exp, **change):
     return replace(exp, domains=(replace(exp.domains[0], run=run),))
 
 
+DYNAMICS = set(arwen_plus.DYNAMICS)
+
+
+@pytest.mark.parametrize("change, lost", [
+    ({"mp_physics": 8}, {"ARWEN_PLUS_TEMPO"}),
+    ({"bl_pbl_physics": 1, "sf_sfclay_physics": 1}, {"ARWEN_PLUS_MYNN"}),
+    ({"bl_pbl_physics": 0}, {"ARWEN_PLUS_MYNN", "ARWEN_PLUS_MIXING"}),
+    ({"bl_mynn_version": "wrf_461"}, {"ARWEN_PLUS_MYNN"}),
+    ({"bl_mynn_tkeadvect": True}, {"ARWEN_PLUS_MYNN"}),
+    ({"sf_surface_physics": 2}, {"ARWEN_PLUS_LAND"}),
+    ({"ra_rrtmg_variant": "rte-rrtmgp"}, {"ARWEN_PLUS_RADIATION"}),
+    ({"km_opt": 2}, {"ARWEN_PLUS_MIXING"}),
+    ({"h_mom_adv_order": 3}, {"ARWEN_PLUS_ADVECTION"}),
+    ({"h_sca_adv_order": 3}, {"ARWEN_PLUS_ADVECTION", "ARWEN_PLUS_RK3_SLOW", "ARWEN_PLUS_SCALARS"}),
+    ({"moist_adv_opt": 2}, {"ARWEN_PLUS_SCALARS"}),
+    ({"cu_physics": 1}, set()),
+    ({"tempo_version": "v3.0.3"}, {"ARWEN_PLUS_TEMPO"}),
+    ({"tempo_precision": "mixed"}, {"ARWEN_PLUS_TEMPO"}),
+])
+def test_a_domain_takes_the_parts_its_configuration_allows(change, lost, tmp_path, monkeypatch, capsys):
+    exp = _with(_experiment(tmp_path), **change)
+    monkeypatch.setenv(arwen_plus.ENV, "1")
+    assert arwen_plus.unsupported(exp) == []
+    arwen_plus.validate_experiment(exp)
+    run = exp.domains[0].run
+    assert {part for part in arwen_plus.PARTS if not arwen_plus.on(part, run)} == lost
+    assert "WOOF-ArWen+ on d01, 1 km: " in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("change, named", [
-    ({"mp_physics": 8}, "mp_physics = 8"),
-    ({"bl_pbl_physics": 1, "sf_sfclay_physics": 1}, "bl_pbl_physics = 1"),
-    ({"bl_mynn_version": "wrf_461"}, "bl_mynn_version = 'wrf_461'"),
-    ({"sf_surface_physics": 2}, "sf_surface_physics = 2"),
-    ({"km_opt": 2}, "km_opt = 2"),
     ({"use_theta_m": 1}, "use_theta_m = 1"),
-    ({"bl_mynn_tkeadvect": True}, "bl_mynn_tkeadvect = True"),
-    ({"cu_physics": 1}, "cu_physics = 1"),
     ({"chem_sets": "smoke"}, "chem_sets = 'smoke'"),
     ({"dfi_opt": 3}, "dfi_opt"),
-    ({"tempo_version": "v3.0.3"}, "tempo_version = 'v3.0.3'"),
-    ({"tempo_precision": "mixed"}, "tempo_precision = 'mixed'"),
+    ({"specified": False}, "boundaries other than specified or nested ones"),
 ])
-def test_another_suite_is_refused_by_name(change, named, tmp_path, monkeypatch):
+def test_a_run_no_part_holds_is_refused_by_name_and_only_when_asked_for(change, named, tmp_path, monkeypatch, capsys):
     exp = _with(_experiment(tmp_path), **change)
     monkeypatch.setenv(arwen_plus.ENV, "1")
     with pytest.raises(ValueError, match="ARWEN_PLUS=1 does not run this forecast") as err:
         arwen_plus.validate_experiment(exp)
     assert named in str(err.value)
+    monkeypatch.delenv(arwen_plus.ENV)
+    with arwen_plus.environment_scope():
+        arwen_plus.validate_experiment(exp)
+        assert not arwen_plus.requested()
+    assert named in capsys.readouterr().err
 
 
-def test_nests_tiles_and_cards_are_refused_by_name(tmp_path, monkeypatch):
-    import copy
+def test_each_nest_takes_its_own_parts_and_says_so(tmp_path, monkeypatch, capsys):
+    from dataclasses import replace
     exp = _experiment(tmp_path, text=CASE + NEST)
     monkeypatch.setenv(arwen_plus.ENV, "1")
-    with pytest.raises(ValueError, match=r"2 domains \(one domain without nests\)"):
-        arwen_plus.validate_experiment(exp)
+    root = _with(exp, bl_pbl_physics=1, sf_surface_physics=2, mp_physics=10, cu_physics=1).domains[0]
+    exp = replace(exp, domains=(root, exp.domains[1]))
+    arwen_plus.validate_experiment(exp)
+    said = [line for line in capsys.readouterr().err.splitlines() if "WOOF-ArWen+ on d0" in line]
+    assert len(said) == 2
+    for words in ("d01, 1 km: advection, mixing, slow tendencies, acoustic step", "microphysics (mp_physics = 10)",
+                  "cumulus (cu_physics = 1)", "boundary layer (bl_pbl_physics = 1)", "land (sf_surface_physics = 2)"):
+        assert words in said[0], (words, said[0])
+    assert "TEMPO, MYNN, longwave, RUC land" in said[1] and "ordinary" not in said[1]
+    d01, d02 = (dc.run for dc in exp.domains)
+    assert all(arwen_plus.on(part, run) for part in arwen_plus.DYNAMICS for run in (d01, d02))
+    assert not arwen_plus.on("ARWEN_PLUS_LAND", d01) and arwen_plus.on("ARWEN_PLUS_LAND", d02)
+    assert arwen_plus.default_record()["domains"] == [line.split("note: ")[1].split(" (docs")[0] for line in said]
+
+
+def test_the_boundary_layers_shared_work_planes_are_one_form_for_the_run(tmp_path, monkeypatch):
+    """The fused MYNN's plumes hold one word of shared scratch; a nest running the ordinary plumes on it would write
+    past it."""
+    from dataclasses import replace
+    exp = _experiment(tmp_path, text=CASE + NEST)
+    monkeypatch.setenv(arwen_plus.ENV, "1")
+    root = _with(exp, bl_mynn_tkeadvect=True).domains[0]
+    exp = replace(exp, domains=(root, exp.domains[1]))
+    arwen_plus.validate_experiment(exp)
+    assert not arwen_plus.on("ARWEN_PLUS_MYNN") and not arwen_plus.on("ARWEN_PLUS_MYNN", exp.domains[1].run)
+    arwen_plus.validate_experiment(_experiment(tmp_path))
+    assert arwen_plus.on("ARWEN_PLUS_MYNN")
+
+
+def test_a_tree_is_priced_before_it_runs(tmp_path, monkeypatch):
+    """Every work plane of a tree has a lifetime row (binary32 Thompson's had none: KeyError in the estimate)."""
+    from woof.core import preflight
+    monkeypatch.setenv(arwen_plus.ENV, "1")
+    monkeypatch.setenv("WOOF_THOMPSON_F32", "1")
+    text = (CASE + NEST).replace("mp_physics = 900\ntempo_version = \"v3.2.5\"", "mp_physics = 28")
+    exp = _experiment(tmp_path, text=text, thompson_cloud_surface_booking=True)
+    shapes = preflight.shared_scratch_arena_shapes(exp.domains)
+    assert {"mp_cloud_before_fast", "arwen_plus_fix_ru", "arwen_plus_phiw"} <= set(shapes)
+    assert not any(slot.startswith("arwen_plus_pblmix_") for slot in shapes)
+
+
+def test_several_cards_and_tiles_take_it(tmp_path):
+    """Each slab and tile steps a window with a whole step's halo (tests/test_arwen_plus_windows_gpu.py)."""
+    import copy
     one = _experiment(tmp_path)
-    for table, named in (("devices", "[devices] (one card)"), ("tiles", "[tiles] (the whole domain on the card)")):
+    for table in ("devices", "tiles"):
         changed = copy.copy(one)
         object.__setattr__(changed, table, SimpleNamespace(enabled=True))
-        assert named in arwen_plus.unsupported(changed)
+        assert arwen_plus.unsupported(changed) == []
 
 
 def test_go_refuses_before_anything_is_fetched(tmp_path, monkeypatch):
     """At go's door, for every source's chain (an HRRR start does not plan through plan_from_config)."""
     from woof import go_cli
     from woof.cli import build_parser
-    path = tmp_path / "nested.toml"
-    path.write_text(CASE + NEST + f'''
+    path = tmp_path / "moist_theta.toml"
+    path.write_text(CASE.replace("[shared]\n", "[shared]\nuse_theta_m = 1\n") + f'''
 [fetch]
 source = "hrrr"
 cycle = "2026-05-26T16"
 hours = 2
 out = "{(tmp_path / 'inputs').as_posix()}"
 ''', encoding="utf-8")
-    with pytest.raises(go_cli.GoRefusal, match="ARWEN_PLUS=1 does not run this forecast: 2 domains"):
+    with pytest.raises(go_cli.GoRefusal, match="ARWEN_PLUS=1 does not run this forecast: use_theta_m = 1"):
         monkeypatch.setenv(arwen_plus.ENV, "1")
         go_cli._refuse_arwen_plus(SimpleNamespace(config=path), None)
     monkeypatch.delenv(arwen_plus.ENV)
@@ -381,13 +455,10 @@ out = "{(tmp_path / 'inputs').as_posix()}"
                                                   str(tmp_path / "run")])
     with arwen_plus.environment_scope():
         arwen_plus.take_argument(args)
-        with pytest.raises(go_cli.GoRefusal, match="ARWEN_PLUS=1 does not run this forecast: 2 domains"):
+        with pytest.raises(go_cli.GoRefusal, match="ARWEN_PLUS=1 does not run this forecast: use_theta_m = 1"):
             go_cli.go_main(args)
     assert not (tmp_path / "run").exists() and not (tmp_path / "inputs").exists()
     assert arwen_plus.ENV not in os.environ, "the option is the one command's"
-    with pytest.raises(go_cli.GoRefusal, match="does not run an ensemble"):
-        monkeypatch.setenv(arwen_plus.ENV, "1")
-        go_cli._refuse_arwen_plus(SimpleNamespace(config=path), SimpleNamespace(recipe=None, members=8))
 
 
 def test_strict_numerics_refuses_it_by_name(monkeypatch):
@@ -404,12 +475,63 @@ def test_a_switch_that_replaces_the_same_kernels_is_refused_by_name(other):
     arwen_plus.refuse_conflicts({other: "1"})
 
 
-@pytest.mark.parametrize("command", ["ensemble", "branch"])
-def test_shared_launch_commands_are_refused(command, monkeypatch):
+@pytest.fixture
+def member_session():
+    from woof.ensemble import runtime_context
+    token = runtime_context._SESSION.set(object())
+    yield
+    runtime_context._SESSION.reset(token)
+
+
+def test_an_ensembles_members_take_one_decision_between_them(tmp_path, monkeypatch, capsys, member_session):
+    """THE BREAKAGE THIS PREVENTS: members run in threads of one process and the switch is the process's.  A member
+    whose configuration the parts do not hold would turn them off in the middle of another member's step."""
+    held, moist = _experiment(tmp_path), _with(_experiment(tmp_path), use_theta_m=1)
+
+    @arwen_plus.hosts_members
+    def run(experiments, packed=False):
+        arwen_plus.settle_members(experiments, packed=packed)
+        decided = os.environ.get(arwen_plus.ENV)
+        for exp in experiments:
+            arwen_plus.validate_experiment(exp)
+            with arwen_plus.priced_for(exp):
+                assert os.environ.get(arwen_plus.ENV) == decided
+            assert os.environ.get(arwen_plus.ENV) == decided
+        return decided
+
+    monkeypatch.setattr(regional_speed, "fast_defaults_active", lambda *a: True)
+    monkeypatch.setattr(arwen_plus, "_SAID", set())
+    assert run([held, held]) == arwen_plus.DEFAULT_WORD
+    assert "WOOF-ArWen+ on d01" in capsys.readouterr().err
+    assert run([held, moist]) is None
+    assert "use_theta_m = 1" in capsys.readouterr().err
+    assert run([held, held], packed=True) is None
+    assert "share packed launches" in capsys.readouterr().err
+    assert arwen_plus.ENV not in os.environ and not arwen_plus._MEMBERS, "the decision ends with the ensemble"
     monkeypatch.setenv(arwen_plus.ENV, "1")
-    with pytest.raises(ValueError, match=f"does not run with woof {command}"):
-        arwen_plus.refuse_command(command)
-    arwen_plus.refuse_command("go")
+    assert run([held, held]) == "1"
+    with pytest.raises(ValueError, match="does not run this ensemble: use_theta_m = 1"):
+        run([held, moist])
+
+
+def test_one_members_boundary_layer_form_turns_the_part_off_for_all(tmp_path, monkeypatch, member_session):
+    held, other = _experiment(tmp_path), _with(_experiment(tmp_path), bl_mynn_tkeadvect=True)
+    monkeypatch.setenv(arwen_plus.ENV, "1")
+
+    @arwen_plus.hosts_members
+    def run():
+        arwen_plus.settle_members([held, other], packed=False)
+        arwen_plus.validate_experiment(held)
+        return arwen_plus.on("ARWEN_PLUS_MYNN"), arwen_plus.on("ARWEN_PLUS_LAND")
+
+    assert run() == (False, True)
+    assert arwen_plus.on("ARWEN_PLUS_MYNN")
+
+
+def test_the_packed_step_is_not_taken_with_it():
+    from woof.ensemble import prepared_batch
+    import inspect
+    assert "arwen_plus.requested()" in inspect.getsource(prepared_batch.native_prepared_eligibility)
 
 
 def test_the_adjoint_is_refused(tmp_path, monkeypatch):
@@ -459,5 +581,5 @@ def test_the_page_names_every_part_and_what_is_refused():
     page = (REPO / "docs" / "arwen-plus.md").read_text(encoding="utf-8")
     for name in (arwen_plus.ENV, arwen_plus.OPTION, *arwen_plus.PARTS, *arwen_plus.CONFLICTS):
         assert f"`{name}" in page, name
-    for word in ("nests", "[tiles]", "[devices]", "strict", "ensemble", "EXPERIMENTAL"):
+    for word in ("nest", "[tiles]", "[devices]", "strict", "ensemble"):
         assert word in page, word

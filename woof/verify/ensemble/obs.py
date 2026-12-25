@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from . import grib, native
+from .ndbc_anemometers import HEIGHTS_M
 
 KT = 0.514444
 # Observation error standard deviations (added to spread in quadrature and to members for the rank histogram).
@@ -52,16 +53,23 @@ def iem_stations(networks):
     return rows
 
 
-def fetch_asos(networks, lattice, start, end, cache: Path):
-    """IEM ASOS reports (routine and specials) for stations inside the lattice box; written to cache as CSV."""
+#: The IEM columns the surface scorers read (2 m temperature and dew point, wind, gust, pressure).
+ASOS_SURFACE_DATA = ("tmpf", "dwpf", "sknt", "gust", "mslp")
+
+
+def fetch_asos(networks, lattice, start, end, cache: Path, data=ASOS_SURFACE_DATA):
+    """IEM ASOS reports (routine and specials) for stations inside the lattice box; written to cache as CSV.
+
+    ``data`` names the IEM columns; the ice scorer asks for the weather codes, the METAR and the hourly ice."""
     stations = [s for s in iem_stations(networks) if lattice.in_box(s["lat"], s["lon"])]
     ids = sorted({s["id"] for s in stations})
     out = cache / f"asos-{start:%Y%m%d%H}-{end:%Y%m%d%H}.csv"
     text = []
+    columns = "".join(f"&data={name}" for name in data)
     for k in range(0, len(ids), 80):
         q = "&".join(f"station={s}" for s in ids[k:k + 80])
-        url = ("https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py?" + q +
-               "&data=tmpf&data=dwpf&data=sknt&data=gust&data=mslp&tz=Etc/UTC&format=onlycomma&latlon=yes&elev=yes"
+        url = ("https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py?" + q + columns +
+               "&tz=Etc/UTC&format=onlycomma&latlon=yes&elev=yes"
                "&missing=M&trace=T&direct=no&report_type=3&report_type=4"
                f"&year1={start:%Y}&month1={start.month}&day1={start.day}&hour1={start.hour}&minute1={start.minute}"
                f"&year2={end:%Y}&month2={end.month}&day2={end.day}&hour2={end.hour}&minute2={end.minute}")
@@ -186,7 +194,34 @@ def ndbc_locations(table: Path):
     return loc
 
 
-def read_ndbc(files, table, valids, match_minutes=30):
+def ndbc_heights(given=None) -> dict:
+    """{station id: height in m}: OBS.json's ``ndbc.heights`` (a table or the path of one) over the table shipped here."""
+    if isinstance(given, (str, Path)):
+        given = json.loads(Path(given).read_text())
+    return {**HEIGHTS_M, **{str(k).upper(): float(v) for k, v in (given or {}).items()}}
+
+
+def sea_wind_at_10m(speed, height_m):
+    """Wind speed (m/s) at 10 m from the speed at ``height_m`` over the sea: the neutral wind law, the water's roughness
+    from the wind itself (Charnock 0.011, and the smooth-water part)."""
+    if not speed > 0.0:
+        return speed
+    ustar = 0.035 * speed
+    for _ in range(30):
+        rough = 0.011 * ustar ** 2 / 9.80665 + 0.11 * 1.5e-5 / ustar
+        ustar = 0.4 * speed / np.log(height_m / rough)
+    return speed + ustar / 0.4 * np.log(10.0 / height_m)
+
+
+def read_ndbc(files, table, valids, match_minutes=30, heights=None):
+    """Buoy wind at 10 m and pressure nearest each valid hour, the stations, and the sites whose wind is left out
+    because the height of their anemometer is not known.
+
+    THE BREAKAGE THIS PREVENTS: a buoy measures its wind at 3 to 5 m, where it is 0.8 to 1.7 m/s weaker than at 10 m in a
+    wind of 11 m/s; scored as it was, every model looked that much too windy at sea.
+    """
+    height = ndbc_heights(heights)
+    unknown = set()
     loc = ndbc_locations(Path(table))
     best = {}
     stations = {}
@@ -219,10 +254,13 @@ def read_ndbc(files, table, valids, match_minutes=30):
     for (sid, vt), (_, r) in best.items():
         w, p = _num(r.get("WSPD")), _num(r.get("PRES"))
         if np.isfinite(w) and w < 90:
-            out["ws10_buoy"].append((vt, sid, w))
+            if sid in height:
+                out["ws10_buoy"].append((vt, sid, sea_wind_at_10m(w, height[sid])))
+            else:
+                unknown.add(sid)
         if np.isfinite(p) and p < 9000:
             out["pres_buoy"].append((vt, sid, p * 100.0))
-    return out, list(stations.values())
+    return out, list(stations.values()), sorted(unknown)
 
 
 # ------------------------------------------------------------------------------------------------ MRMS
@@ -291,19 +329,38 @@ def mrms(lattice, valids, product, tolerance_s, work: Path):
 
 
 # ------------------------------------------------------------------------------------------------ GLM
+#: A full hour of GLM is 180 files of 20 seconds.
+GLM_HOUR_FILES = 170
+#: GOES-19 took over from GOES-16 as the eastern satellite on 7 April 2025; its files before then have gaps of days.
+GOES19_FROM = datetime(2025, 4, 7, tzinfo=timezone.utc)
+
+
+def glm_satellite(valid):
+    """The eastern satellite of the hour ending at ``valid``."""
+    return "goes16" if valid - timedelta(hours=1) < GOES19_FROM else "goes19"
+
+
 def glm(lattice, valids, satellite, work: Path):
-    """Flash counts per lattice cell in the hour ending at each valid time (GOES GLM L2 LCFA flash centroids)."""
+    """Flash counts per lattice cell in the hour ending at each valid time (GOES GLM L2 LCFA flash centroids).
+
+    ``satellite`` None takes the eastern one of each hour. An hour with fewer than GLM_HOUR_FILES files is missing (NaN).
+    THE BREAKAGE THIS PREVENTS: an hour without files was an hour without lightning, so every forecast of lightning in it
+    was scored as a false alarm. GOES-19 has one file in the 47 hours from 15 July 2026 20Z, and none before 15 January 2025.
+    """
     import netCDF4
     from woof.io.netcdf_serialization import netcdf4_session
     lat0, lat1, lon0, lon1 = lattice.box(0.2)
     rows = []
     files_seen = 0
+    sats = [satellite or glm_satellite(v) for v in valids]
+    hours = [{"files": 0, "flashes_in_box": 0, "satellite": s} for s in sats]   # per valid hour, for the per-hour cache
 
-    def hour_keys(v):
+    def hour_keys(item):
+        v, sat = item
         start = v - timedelta(hours=1)
         keys = []
         for h in (start, v):
-            for k in _s3_keys(f"noaa-{satellite}", f"GLM-L2-LCFA/{h:%Y}/{h.timetuple().tm_yday:03d}/{h:%H}/"):
+            for k in _s3_keys(f"noaa-{sat}", f"GLM-L2-LCFA/{h:%Y}/{h.timetuple().tm_yday:03d}/{h:%H}/"):
                 m = re.search(r"_s(\d{4})(\d{3})(\d{2})(\d{2})(\d{2})", k)
                 if not m:
                     continue
@@ -315,17 +372,18 @@ def glm(lattice, valids, satellite, work: Path):
 
     def download(item):
         n, key = item
-        return n, grib.get(f"https://noaa-{satellite}.s3.amazonaws.com/{key}")
+        return n, grib.get(f"https://noaa-{sats[n]}.s3.amazonaws.com/{key}")
 
     jobs = []
     with ThreadPoolExecutor(8) as pool:
-        for n, keys in enumerate(pool.map(hour_keys, valids)):
+        for n, keys in enumerate(pool.map(hour_keys, zip(valids, sats))):
             jobs += [(n, k) for k in keys]
     # Downloads in threads; the NetCDF reads in this thread only: the HDF5 library is not thread-safe (reading
     # inside the pool crashed the process with signal 11).
     with ThreadPoolExecutor(16) as pool:
         for n, data in pool.map(download, jobs):
             files_seen += 1
+            hours[n]["files"] += 1
             if not data:
                 continue
             with netcdf4_session(), netCDF4.Dataset("glm", memory=data) as d:
@@ -333,10 +391,14 @@ def glm(lattice, valids, satellite, work: Path):
                 lo = np.asarray(d.variables["flash_lon"][:], np.float64)
             keep = (la >= lat0) & (la <= lat1) & (lo >= lon0) & (lo <= lon1)
             rows += [f"{n}\t{a:.5f}\t{b:.5f}" for a, b in zip(la[keep], lo[keep])]
+            hours[n]["flashes_in_box"] += int(keep.sum())
     pts = work / "glm-flashes.tsv"
     pts.write_text("\n".join(rows) + ("\n" if rows else ""))
     grid = work / "glm-counts.f32"
     info = json.loads(native.run("bin", lattice.lat_path, lattice.lon_path, lattice.ny, lattice.nx, len(valids), pts,
                                  grid, lattice.dx_km))
     counts = np.fromfile(grid, "<f4").reshape(len(valids), lattice.ny, lattice.nx)
-    return counts, {"files": files_seen, "flashes_in_box": len(rows), **info}
+    for n, hour in enumerate(hours):
+        if hour["files"] < GLM_HOUR_FILES:
+            counts[n] = np.nan
+    return counts, {"files": files_seen, "flashes_in_box": len(rows), **info, "hours": hours}

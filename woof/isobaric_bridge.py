@@ -94,7 +94,7 @@ def resolve_isobaric_bridge() -> Path:
             raise FileNotFoundError(
                 f"{ISOBARIC_BRIDGE_ENV} names a missing file: {candidate}")
     rendered = "\n  ".join(str(c) for c in library_candidates())
-    from woof import bridges
+    from woof import bridges, native_package
 
     separator = ";" if bridges.WINDOWS_SHELL else " &&"
     raise FileNotFoundError(
@@ -102,8 +102,8 @@ def resolve_isobaric_bridge() -> Path:
         "isobaric height can be read between layer interfaces (a layer-mean "
         "height at the mass-level pressure reads 4 to 6 m high at 500 hPa); "
         "searched:\n  " + rendered
-        + "\n  # stage it with the rest of the bundle:\n"
-        "  woof fetch-bridges\n"
+        + "\n  # stage it with the other native programs:\n"
+        f"  {native_package.stage_command('rw_isobaric')}\n"
         "  # or build it from a checkout:\n"
         f"  cd tools/rustwx{separator} cargo build --release "
         f"-p rw-isobaric --offline{separator} cd ../..")

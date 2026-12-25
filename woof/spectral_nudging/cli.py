@@ -80,21 +80,19 @@ def source_preparation(args, config, payload):
     from woof.case_data import config_fetch_out
     from woof.experiment import load_experiment
     from woof.geog_assets import config_geog_root
-    from woof.go_cli import (_registered_launch, fetch_run_geography, geography_fetch_note,
-                             geography_to_fetch)
+    from woof.go_cli import _registered_launch, geography_refusal, GoRefusal
     from woof.toml_document import emit_experiment_toml
     module = import_module(owner)
     geog = Path(args.geog_root) if args.geog_root is not None else config_geog_root(config)
-    geography = geography_to_fetch(geog, config=config)
+    refusal = geography_refusal(geog,config=config)
+    if refusal:
+        raise GoRefusal(refusal)
     identity = hashlib.sha256(config.read_bytes()).hexdigest()
     case = Path(args.outdir) if args.outdir is not None else config.parent/(config.stem+'-go')
     root = case/'preparation'/identity[:16]
     if getattr(args, 'dry_run', False):
-        if geography:
-            print("go: " + geography_fetch_note(geog, geography))
         return _dry_run(args, config=config, payload=payload, source=source,
                         owner=owner, root=root, case=case, ranked=ranked)
-    fetch_run_geography(geog, geography, config=config)
     root.mkdir(parents=True,exist_ok=True)
     target = root/'source.toml'
     raw = deepcopy(payload)

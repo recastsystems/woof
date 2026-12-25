@@ -32,7 +32,14 @@ def test_the_default_and_mixed_requests_keep_the_release_fetch(tmp_path, monkeyp
     staged, fetched = [], []
     monkeypatch.setattr(rb, "assemble_rrfs_source", lambda cache, **kw: staged.append(kw["pin_set"]) or {"path": "x"})
     monkeypatch.setattr(rf, "fetch", lambda *a, **kw: fetched.append(kw.get("pin_sets")) or {})
+    monkeypatch.delenv(rf.FROM_ENV, raising=False)
+    # the plain command (the README's install steps) brings the hrrrv5 tables too; 0.7.13 left them to the first forecast
     assert rf.command(_arguments(tmp_path, None)) == 0
-    assert fetched == [("v8.4.2",)] and staged == []
+    assert fetched == [("v8.4.2",)] and staged == ["rrfs-44c0849"]
     assert rf.command(_arguments(tmp_path, ["v8.4.2", "rrfs"])) == 0
-    assert fetched[-1] == ("v8.4.2",) and staged == ["rrfs"]
+    assert fetched[-1] == ("v8.4.2",) and staged[-1] == "rrfs"
+    # an offline folder holds the release files only
+    offline = _arguments(tmp_path, None)
+    offline.from_directory = tmp_path
+    assert rf.command(offline) == 0
+    assert fetched[-1] == ("v8.4.2",) and len(staged) == 2

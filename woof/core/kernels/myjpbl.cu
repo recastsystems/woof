@@ -155,7 +155,11 @@ extern "C" __global__ void myjpbl_column(
     // outputs (n)
     real* __restrict__ pblh_a, int* __restrict__ kpbl_a,
     real* __restrict__ mixht_a,
-    real dtturbl, int flqi, int nz, int n)
+    real dtturbl, int flqi, int nz, int n
+#ifdef PBL_GIVEN_FLUX
+    , const real* __restrict__ hfx_a, const real* __restrict__ qfx_a
+#endif
+    )
 {
     int col = blockIdx.x * blockDim.x + threadIdx.x;
     if (col >= n) return;
@@ -214,10 +218,11 @@ mixlen_110:
     for (int m = 0; m < nzm; ++m) s1[m] = the[m] - the[m + 1];
     {
         real ct = ct_a[col];
-        for (int kf = lmh - 2; kf >= 1; --kf) {
+        bool found = false;
+        for (int kf = lmh - 2; kf >= 1 && !found; --kf) {
             if (s1[kf - 1] > 0.0f && s1[kf] <= 0.0f) {
                 s1[kf - 1] = s1[kf - 1] + ct;
-                break;
+                found = true;
             }
         }
         ct_a[col] = 0.0f;                      // :852
@@ -498,11 +503,23 @@ mixlen_110:
                 gm[m] = -gm[m - 1] * cf + (rkct_prev - rkct_cur) * s1[m]
                         + var[m] * rhok[m];
             }
+#ifndef PBL_GIVEN_FLUX
             real rkss = akhs_dens * clow;
             real cmsb = -cmb + (rkhh + rkss) * dtozs + rhok[lmh - 1];
+#endif
             real rssb = -gm[nh - 1] * cfb + ((s2[nh - 1] * cts) * 0.5f) * dtozs
                         + var[lmh - 1] * rhok[lmh - 1];
+#ifdef PBL_GIVEN_FLUX
+            // GPUWM_PBL_SURFACE_FLUX (gpuwm/core/pbl_budget.py): the lowest
+            // layer takes the flux the surface scheme published, not AKHS
+            // times the difference of the skin and the layer's new value.
+            (void)sz0; (void)clow;
+            real given = (s == 0) ? __fdiv_rn(hfx_a[col], MYJP_CP) : (s == 1) ? qfx_a[col] : 0.0f;
+            var[lmh - 1] = (dtozs * given + rssb)
+                           / (-cmb + rkhh * dtozs + rhok[lmh - 1]);
+#else
             var[lmh - 1] = (dtozs * rkss * sz0 + rssb) / cmsb;
+#endif
             for (int m = nh - 1; m >= 0; --m) {
                 // RCML=1./CM(K) then MULTIPLY (:1512-1514): a float32
                 // reciprocal-then-multiply is not a float32 divide.
@@ -525,10 +542,20 @@ mixlen_110:
         real qvup = MYJ_UP(qv_a, kup);
         real qold = qvup / (1.0f + qvup);
         real dqdt = (qk[m] - qold) * rdtturbl;
+#ifdef PBL_DRY_RATES
+        // GPUWM_PBL_COLUMN_WATER (gpuwm/core/pbl_budget.py): the water moved
+        // per unit of moist air, on the dry air the coupling multiplies by.
+        real per_dry = (1.0f + qvup) * rdtturbl;
+        MYJ_UP(rqvblten_a, kup) = (qk[m] - qold) * per_dry;
+        MYJ_UP(rqcblten_a, kup) = (cwm[m] - MYJ_UP(qc_a, kup)) * per_dry;
+        MYJ_UP(rqiblten_a, kup) = flqi ? (qci - MYJ_UP(qi_a, kup)) * per_dry : 0.0f;
+        (void)dqdt;
+#else
         MYJ_UP(rqvblten_a, kup) = dqdt / ((1.0f - qk[m]) * (1.0f - qk[m]));
         MYJ_UP(rqcblten_a, kup) = (cwm[m] - MYJ_UP(qc_a, kup)) * rdtturbl;
         MYJ_UP(rqiblten_a, kup) = flqi
             ? (qci - MYJ_UP(qi_a, kup)) * rdtturbl : 0.0f;
+#endif
     }
 
     // ================= main_integration, momentum (:714-757) ============

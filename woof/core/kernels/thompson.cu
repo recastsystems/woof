@@ -904,12 +904,33 @@ __device__ __forceinline__ void thompson_ice_sediment_impl(
                 const float prefix = __fdiv_rn(oig2 * ri, am_i);
                 nn = fminf(999.0e3f,
                            (float)((double)prefix * pow(lambda, 3.0)));
-            } else if (diameter > 300.0e-6f) {
+#ifdef THOMPSON_STRICT_ICE_FALL
+            } else if (diameter > 300.0e-6f) {      // strict numerics keeps the words it had before 3.0.20
+#endif
+#ifndef THOMPSON_STRICT_ICE_FALL
+            } else if (diameter > 300.0e-6f && nn < 0.95f * 999.0e3f) {
+#endif
                 diameter = 300.0e-6f;
                 lambda = 4.0 / (double)diameter;
                 const float prefix = __fdiv_rn(oig2 * ri, am_i);
                 nn = (float)((double)prefix * pow(lambda, 3.0));
             }
+            // WRF caps the number at 999 per litre AFTER the 5..300 micron bound
+            // (:3036-3055) and takes the fall speed from the capped number (:3669),
+            // so from 1.18 g m-3 of cloud ice up the mean crystal is larger than
+            // 300 microns.  The sources cap it in the density before this step's
+            // heating, so a number within 5 percent of the cap is the cap.
+            // THE BREAKAGE THIS PREVENTS (3.0.20): the 300 micron bound was applied
+            // again here without the cap.  The ice of a strong updraft, whose cloud
+            // freezes at -38 C, fell too slowly (by a factor 1.6 at 5 g m-3) and
+            // gained crystals, so it stayed aloft
+            // (tests/test_thompson_mp8_cold_cloud.py).
+#ifndef THOMPSON_STRICT_ICE_FALL
+            if (nn > 999.0e3f || diameter == 5.0e-6f) {
+                nn = fminf(999.0e3f, nn);
+                lambda = (double)powf(am_i * 6.0f * nn / ri, 1.0f / 3.0f);
+            }
+#endif
             ice_mass[k] = ri;
             ice_number[k] = nn;
 
@@ -4434,7 +4455,27 @@ __device__ __forceinline__ void thompson_final_phase_cleanup_impl(
         const float latent_fusion = 2.834e6f - latent_vapor;
         qc[idx] = 0.0f;
         qi[idx] += transferred;
+        // The droplets that freeze are those of the cloud that is there.
+        // WRF adds nc1d + ncten*DT (:3960), its fixed 100 per cm3 less what
+        // the sources took and bounded to a mean size of 1 micron or more
+        // (:2985-3003).  THE BREAKAGE THIS PREVENTS (3.0.20): all 100 per
+        // cm3 were added wherever any cloud was left, and the source stage
+        // leaves a rounding remainder (1e-11 kg/kg) of most clouds it has
+        // just frozen, so ice of few large crystals got a second set of 100
+        // per cm3 with no mass.  2.8655e15 is the number of droplets in 1 kg
+        // at D0c = 1 micron: Gamma(13)/Gamma(16)/am_r*(16/D0c)^3.
+        //
+        // WRF's own number can fall BELOW zero here: its evaporation takes
+        // Nt_c a second time from a cloud the sources emptied (:3429), and a
+        // rounding remainder then removes 100 per cm3 of ice crystals.  That
+        // is an accident of its arithmetic and is kept only by the strict
+        // route (thompson_classic.cu).
+#ifdef THOMPSON_STRICT_ICE_FALL
         ni[idx] += 100.0e6f / rho;
+#endif
+#ifndef THOMPSON_STRICT_ICE_FALL
+        ni[idx] += fminf(100.0e6f, 2.8655e15f * rho * transferred) / rho;
+#endif
         temperature[idx] += latent_fusion * inverse_cp * transferred;
     }
 
@@ -8973,12 +9014,33 @@ extern "C" __global__ void thompson_ice_sediment_levels_64_with_density(
                 const float prefix = __fdiv_rn(oig2 * ri, am_i);
                 nn = fminf(999.0e3f,
                            (float)((double)prefix * pow(lambda, 3.0)));
-            } else if (diameter > 300.0e-6f) {
+#ifdef THOMPSON_STRICT_ICE_FALL
+            } else if (diameter > 300.0e-6f) {      // strict numerics keeps the words it had before 3.0.20
+#endif
+#ifndef THOMPSON_STRICT_ICE_FALL
+            } else if (diameter > 300.0e-6f && nn < 0.95f * 999.0e3f) {
+#endif
                 diameter = 300.0e-6f;
                 lambda = 4.0 / (double)diameter;
                 const float prefix = __fdiv_rn(oig2 * ri, am_i);
                 nn = (float)((double)prefix * pow(lambda, 3.0));
             }
+            // WRF caps the number at 999 per litre AFTER the 5..300 micron bound
+            // (:3036-3055) and takes the fall speed from the capped number (:3669),
+            // so from 1.18 g m-3 of cloud ice up the mean crystal is larger than
+            // 300 microns.  The sources cap it in the density before this step's
+            // heating, so a number within 5 percent of the cap is the cap.
+            // THE BREAKAGE THIS PREVENTS (3.0.20): the 300 micron bound was applied
+            // again here without the cap.  The ice of a strong updraft, whose cloud
+            // freezes at -38 C, fell too slowly (by a factor 1.6 at 5 g m-3) and
+            // gained crystals, so it stayed aloft
+            // (tests/test_thompson_mp8_cold_cloud.py).
+#ifndef THOMPSON_STRICT_ICE_FALL
+            if (nn > 999.0e3f || diameter == 5.0e-6f) {
+                nn = fminf(999.0e3f, nn);
+                lambda = (double)powf(am_i * 6.0f * nn / ri, 1.0f / 3.0f);
+            }
+#endif
             ice_mass = ri;
             ice_number = nn;
 

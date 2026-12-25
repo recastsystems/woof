@@ -314,6 +314,10 @@ def test_c015_staged_chain_consumes_local_manifest_without_network(tmp_path, mon
     def no_fetch(*a, **k):
         pytest.fail("local input attempted a network fetch")
     monkeypatch.setattr(runplan, "_run_fetch", no_fetch)
+    # The chain stages this run's geography first (99637fb89c); these inputs are a
+    # stand-in with no domain to fetch tiles for, so the geography is taken as present.
+    from woof import go_cli
+    monkeypatch.setattr(go_cli, "geography_refusal", lambda *a, **k: None)
     seen = []
     class Prepared(Exception):
         pass
@@ -352,6 +356,7 @@ def test_c035_local_mapped_source_names_the_missing_handoff(tmp_path):
         inspect_local_inputs("era5-l137", tmp_path, cycle=CYCLE, hours=6, cadence=3)
 
 
+@pytest.mark.usefixtures("staged_wif")
 def test_c015_real_plan_review_binds_local_inputs(tmp_path):
     root = tmp_path / "archive"
     _local_member_archive(root)
@@ -617,6 +622,7 @@ def test_d_a_source_alias_reaches_the_same_local_admission():
     assert runplan.drivability_for("not-a-source") == {}
 
 
+@pytest.mark.usefixtures("staged_wif")
 def test_d_an_alias_config_is_admitted_as_a_local_input_plan(tmp_path):
     """A config spelling an alias gets the local admission, not a download.
 
@@ -667,6 +673,7 @@ def _generated_local_config(tmp_path, root) -> Path:
     return next(generated.glob("*.toml"))
 
 
+@pytest.mark.usefixtures("staged_wif")
 def test_e_a_local_input_config_missing_a_key_is_a_refused_plan(tmp_path):
     """Not a KeyError from inside the review: the missing line is named."""
 
@@ -821,6 +828,7 @@ def _root_only_config(tmp_path, root) -> Path:
     return config
 
 
+@pytest.mark.usefixtures("staged_wif")
 def test_r_a_config_root_alone_drives_the_go_door(tmp_path):
     """`[fetch].source_root` is the whole root a local-input config needs.
 
@@ -840,6 +848,7 @@ def test_r_a_config_root_alone_drives_the_go_door(tmp_path):
     assert cli_main(["go", str(config), "--dry-run"]) == 0
 
 
+@pytest.mark.usefixtures("staged_wif")
 def test_r_a_local_config_with_no_root_names_the_keys_it_wants(tmp_path, capsys):
     """The refusal names the config key, never a path the reader never typed."""
 
@@ -862,6 +871,7 @@ def test_r_a_local_config_with_no_root_names_the_keys_it_wants(tmp_path, capsys)
     assert "Traceback" not in error
 
 
+@pytest.mark.usefixtures("staged_wif")
 def test_r_an_explicit_data_dir_still_wins_over_the_config(tmp_path):
     """The flag the reader typed outranks the key the wizard wrote."""
 

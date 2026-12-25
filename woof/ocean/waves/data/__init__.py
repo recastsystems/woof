@@ -83,7 +83,7 @@ def load_prepared(path, *, forcing=None):
 def register_cli(doors):
     for name in ("stage", "catalog", "prepare", "forcing", "audit", "verify", "products", "observations"):
         door = doors.add_parser(name)
-        door.add_argument("request", type=Path)
+        door.add_argument("request", type=Path, help="the JSON request for this wave data step")
         door.set_defaults(func=main, wave_data_operation=name)
     return doors
 

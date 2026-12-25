@@ -416,10 +416,12 @@ def _reusable(rows: list[dict[str, Any]], entry: dict[str, Any], *, field_set: s
 
     found: dict[str, dict[str, Any]] = {}
     for row in rows:
-        if (row.get("window"), row.get("field_set"), row.get("remap"), row.get("nc_format"), row.get("domain", 1)) != (
-                entry["window"], field_set, remap, nc_format, entry["domain"]):
-            continue
         history, frame = row.get("history"), row.get("frame")
+        # The format of the file itself: a list written before 0.7.15 says cdf5 of a compressed netCDF-4 frame.
+        written = render_door.written_format(frame) or row.get("nc_format")
+        if (row.get("window"), row.get("field_set"), row.get("remap"), written, row.get("domain", 1)) != (
+                entry["window"], field_set, remap, render_door.asked_format(nc_format), entry["domain"]):
+            continue
         if not history or not frame or row.get("history_identity") != _history_identity(history):
             continue
         try:
@@ -429,6 +431,11 @@ def _reusable(rows: list[dict[str, Any]], entry: dict[str, Any], *, field_set: s
             continue
         found[_same_file(history)] = row
     return found
+
+
+def _format_of(rows: list[dict[str, Any]], asked: str) -> str:
+    """The format the delivered frames are in, read from the first; the one asked for where no frame can be read."""
+    return next((found for row in rows[:1] if (found := render_door.written_format(row.get("frame")))), asked)
 
 
 def _read_receipt(path: Path) -> dict[str, Any] | None:
@@ -551,6 +558,84 @@ def seaice_without_gaps(frame: Path) -> int:
     return count
 
 
+#: History attributes that can name the MPAS-A release a run followed (an exact-mode history keeps the reference
+#: build's ``git_version = "v8.4.2-dirty"``); a value that names woof hex itself is not one.
+_MPAS_VERSION_ATTRIBUTES = ("git_version", "version", "source")
+_RELEASE = re.compile(r"\bv?(\d+\.\d+\.\d+)\b")
+
+
+def _history_facts(history: Path | None) -> dict[str, Any]:
+    """What the exported frame's own words need from the history it came from: the woof hex and woof releases, the
+    physics suite and the MPAS-A release, where the history says them."""
+
+    facts: dict[str, Any] = {}
+    if history is None:
+        return facts
+    try:
+        import netCDF4
+        with netCDF4.Dataset(history, "r") as ds:
+            attrs = {name: ds.getncattr(name) for name in ds.ncattrs()}
+    except (OSError, RuntimeError, ImportError):
+        return facts
+    for name in ("gpuwm_hex_version", "gpuwm_version", "config_physics_suite"):
+        value = str(attrs.get(name, "")).strip()
+        if value and value != "unknown":
+            facts[name] = value
+    for name in _MPAS_VERSION_ATTRIBUTES:
+        value = str(attrs.get(name, "")).strip()
+        found = _RELEASE.search(value)
+        if found and not any(own in value.lower() for own in ("woof", "gpuwm")):   # git_version = gpuwm-hex-VERSION
+            facts["mpas_version"] = found.group(1)
+            break
+    return facts
+
+
+def name_the_product(frame: Path, history: Path | None) -> bool:
+    """Give an exported frame the product's own name and a fill value for sea-surface temperature, in place.
+
+    THE BREAKAGE THIS PREVENTS (0.7.13 export of an MPAS-A v8.4.2 history): the converter titles every frame
+    ``"MPAS-A v8.4.1 CUDA port history resampled for rw_wrfbatch"``, names its source ``"MPAS-A v8.4.1 full-physics CUDA
+    port"`` and adds an internal note (``MPAS_NONCLAIM``), so a file handed to another model or a client named an old
+    MPAS release and an internal program, and never woof hex, its version, suite or mesh.  SST is not defined over
+    land and was written as NaN there, over a third of the globe, with no ``_FillValue``; it now declares NaN as its
+    ``missing_value`` (CF; a ``_FillValue`` cannot be added once the data is written), so readers mask it.  The data
+    bytes are not rewritten.  Returns whether the file changed."""
+
+    import netCDF4
+    import numpy as np
+    from . import __version__
+
+    facts = _history_facts(history)
+    try:
+        ds = netCDF4.Dataset(frame, "r+")
+    except OSError:        # not a netCDF file this reader opens (a converter stand-in): filed as the converter wrote it
+        return False
+    with ds:
+        attrs = set(ds.ncattrs())
+        hex_version = facts.get("gpuwm_hex_version") or str(__version__)
+        source = f"woof hex {hex_version}"
+        if facts.get("gpuwm_version"):
+            source += f" with woof {facts['gpuwm_version']}"
+        if facts.get("mpas_version"):
+            source += f", MPAS-A v{facts['mpas_version']}"
+        title = f"woof hex {hex_version} forecast"
+        if facts.get("config_physics_suite"):
+            title += f", {facts['config_physics_suite']} physics"
+        if "MPAS_NATIVE_NCELLS" in attrs:
+            title += f", {int(ds.getncattr('MPAS_NATIVE_NCELLS')):,}-cell mesh"
+        title += ", on a latitude-longitude grid"
+        if "MPAS_NONCLAIM" in attrs:
+            ds.delncattr("MPAS_NONCLAIM")
+        ds.setncattr("TITLE", title)
+        ds.setncattr("MPAS_SOURCE", source)
+        if "SST" in ds.variables:
+            variable = ds["SST"]
+            names = set(variable.ncattrs())
+            if variable.dtype.kind == "f" and not names & {"_FillValue", "missing_value"}:
+                variable.setncattr("missing_value", np.array(np.nan, dtype=variable.dtype))
+    return True
+
+
 def _sha256(path: Path) -> str:
     import hashlib
     digest = hashlib.sha256()
@@ -571,9 +656,10 @@ def _convert_and_file(entry: dict[str, Any], histories: list[Path], *, args, mes
 
     scratch = Path(scratch) / f"d{entry['domain']:02d}"
     shutil.rmtree(scratch, ignore_errors=True)
+    from .grib2_door import converter_field_set
     report, command = render_door.convert_frames(
         convert_exe, histories=histories, mesh=mesh, scratch=scratch, window=entry["window"],
-        field_set=args.field_set, simulation_start=start, nc_format=args.nc_format,
+        field_set=converter_field_set(args.field_set, getattr(args, "grib2", False), convert_exe), simulation_start=start, nc_format=args.nc_format,
         init=init, model_label=args.model_label, remap=remap, jobs=jobs)
     by_valid = {}
     for history in histories:
@@ -600,7 +686,8 @@ def _convert_and_file(entry: dict[str, Any], histories: list[Path], *, args, mes
         if history is None and len(histories) == 1:
             history = histories[0]
         filled = seaice_without_gaps(target)
-        sha256 = source.get("output_sha256") if not filled else _sha256(target)
+        named = name_the_product(target, history)
+        sha256 = _sha256(target) if (filled or named) else source.get("output_sha256")
         rows.append({"frame": str(target), "bytes": target.stat().st_size, "domain": entry["domain"],
                      "view": entry["view"], "window": entry["window"], "sha256": sha256,
                      "valid_time": source.get("valid_time"), "history": str(history) if history else None,
@@ -705,7 +792,8 @@ def run_follow(args: argparse.Namespace) -> int:
         rows.sort(key=lambda row: (order.get(str(row.get("history")), len(order)), row["domain"]))
         with ready_path.open("a", encoding="utf-8") as stream:
             for row in rows:
-                row.update(field_set=args.field_set, remap=remap, nc_format=args.nc_format, seconds=seconds,
+                row.update(field_set=args.field_set, remap=remap, seconds=seconds,
+                           nc_format=render_door.written_format(row["frame"]) or args.nc_format,
                            ready_unix=round(time.time(), 3))
                 stream.write(json.dumps(row, sort_keys=True) + "\n")
         converted.update(_same_file(p) for p in pending)
@@ -720,7 +808,7 @@ def run_follow(args: argparse.Namespace) -> int:
         "created_utc": _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat(),
         "forecast": str(forecast_dir), "mesh": str(mesh), "init": str(init),
         "simulation_start": args.simulation_start, "window": plan[0]["window"], "view": plan[0]["view"],
-        "stack": plan, "field_set": args.field_set, "remap": remap, "nc_format": args.nc_format,
+        "stack": plan, "field_set": args.field_set, "remap": remap, "nc_format": _format_of(done, args.nc_format),
         "frames": done, "bytes": int(sum(row["bytes"] for row in done)),
         "seconds": round(time.monotonic() - started, 3),
     }
@@ -754,6 +842,12 @@ def run_export(args: argparse.Namespace) -> int:
     from .products_door import (FORECAST_RECEIPT, discover_histories, forecast_receipt,
                                 receipt_text, simulation_start)
 
+    if getattr(args, "grib2", False):
+        from .grib2_door import exporter
+        if getattr(args, "follow", False):
+            raise ExportDoorError("--grib2 is written from the whole run: run the export without --follow when the "
+                                  "forecast has ended (it takes the frames the follower wrote as they are)")
+        exporter()
     if getattr(args, "follow", False):
         return run_follow(args)
     started = time.monotonic()
@@ -831,7 +925,8 @@ def run_export(args: argparse.Namespace) -> int:
             with (out / READY_NAME).open("a", encoding="utf-8") as stream:
                 for row in rows:
                     stream.write(json.dumps({**row, "field_set": args.field_set, "remap": remap,
-                                             "nc_format": args.nc_format, "ready_unix": round(time.time(), 3)},
+                                             "nc_format": render_door.written_format(row["frame"]) or args.nc_format,
+                                             "ready_unix": round(time.time(), 3)},
                                             sort_keys=True) + "\n")
         entry["converted"], entry["reused"] = len(rows), len(taken)
         entry["bytes"] = int(sum(int(row["bytes"]) for row in [*taken, *rows]))
@@ -855,7 +950,7 @@ def run_export(args: argparse.Namespace) -> int:
         "stack": plan,
         "field_set": args.field_set,
         "remap": remap,
-        "nc_format": args.nc_format,
+        "nc_format": _format_of(delivered, args.nc_format),
         "frames": delivered,
         "bytes": int(sum(int(row["bytes"]) for row in delivered)),
         # The first grid's converter, as before the stack; every grid's is in "converters".
@@ -879,6 +974,9 @@ def run_export(args: argparse.Namespace) -> int:
     value["columns"] = write_columns([Path(row["frame"]) for row in delivered], columns, field_set=args.field_set)
     # The export is finished: each grid's point-forecast series from the store just written.
     value["columns"]["series"] = write_series(columns)
+    if getattr(args, "grib2", False):
+        from .grib2_door import write_grids
+        value["grib2"] = write_grids(delivered, out, field_set=args.field_set)
     out.mkdir(parents=True, exist_ok=True)
     (out / receipt_name).write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     if not args.keep_scratch:
@@ -902,7 +1000,7 @@ LIVE_EXPORT_NICE = 10
 
 
 def live_export_command(forecast: Path, *, grid, init, start_time: str, frames: int,
-                        environ=None) -> list[str] | None:
+                        environ=None, follow_from: str | None = None) -> list[str] | None:
     """The ``export --follow`` command a door starts beside its forecast, or None when ``WOOF_HEX_EXPORT_LIVE``
     names no export (unset, empty or unreadable: the export then runs after the forecast, as before).
 
@@ -922,10 +1020,12 @@ def live_export_command(forecast: Path, *, grid, init, start_time: str, frames: 
         return None
     if not isinstance(flags, list) or not all(isinstance(item, str) for item in flags):
         return None
-    banned = {"--follow", "--mesh", "--init", "--simulation-start", "--follow-frames", "--history"}
+    banned = {"--follow", "--mesh", "--init", "--simulation-start", "--follow-frames", "--history",
+              *(("--follow-from",) if follow_from else ())}
     flags = [item for item in flags if item.split("=", 1)[0] not in banned]
     argv = [sys.executable, "-m", "woof.hex.cli", "export", str(forecast), "--follow", "--mesh", str(grid),
-            "--init", str(init), "--simulation-start", str(start_time), "--follow-frames", str(int(frames)), *flags]
+            "--init", str(init), "--simulation-start", str(start_time), "--follow-frames", str(int(frames)),
+            *(("--follow-from", str(follow_from)) if follow_from else ()), *flags]
     nice = shutil.which("nice")
     return [nice, "-n", str(LIVE_EXPORT_NICE), *argv] if nice else argv
 
@@ -934,8 +1034,10 @@ class LiveExport:
     """``export --follow`` beside a door's forecast (:func:`live_export_command`). Nothing here can fail the run: a
     follower that fails, lags or is stopped leaves the export step after the forecast to convert what it did not."""
 
-    def __init__(self, forecast: Path, *, grid, init, start_time: str, frames: int, log: Path):
-        self.argv = live_export_command(Path(forecast), grid=grid, init=init, start_time=start_time, frames=frames)
+    def __init__(self, forecast: Path, *, grid, init, start_time: str, frames: int, log: Path,
+                 follow_from: str | None = None):
+        self.argv = live_export_command(Path(forecast), grid=grid, init=init, start_time=start_time, frames=frames,
+                                        follow_from=follow_from)
         self.log = Path(log)
         self.proc = None
         self.began = None
@@ -1008,8 +1110,12 @@ def add_export_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--remap", default="product", choices=("product", "nearest"),
                         help="product: linear state, conservative accumulations (default); nearest: "
                              "the nearest cell's value")
-    parser.add_argument("--nc-format", default="cdf5", choices=("cdf2", "cdf5"),
-                        help="NetCDF variant (default cdf5: a global frame passes the CDF-2 size limit)")
+    parser.add_argument("--nc-format", default="netcdf4", choices=render_door.NC_FORMATS,
+                        help="netcdf4 (default): compressed, for any reader of netCDF 4. cdf5 or cdf2: uncompressed "
+                             "classic files, for a reader that has nothing newer; cdf2 holds no variable over 4 GiB. "
+                             "The receipt names the format written")
+    from .grib2_door import add_argument as add_grib2_argument
+    add_grib2_argument(parser, more=". The files go to <out>/<view>/grib2")
     parser.add_argument("--simulation-start", default=None, metavar="YYYY-MM-DD_HH:MM:SS")
     parser.add_argument("--model-label", default=render_door.DEFAULT_MODEL_LABEL)
     parser.add_argument("--jobs", type=int, default=1, metavar="N", help="frames converted at once")
@@ -1042,3 +1148,34 @@ def add_export_parser(commands: Any) -> None:
         description=__doc__.split("\n\n")[0])
     add_export_arguments(parser)
     parser.set_defaults(handler=run_export)
+
+
+def resumed_frames(extra, start_time: str, hours: float, every_minutes: float) -> tuple[int, str | None]:
+    """The frames a forecast writes and the first valid time it writes, from its forecast arguments: every frame of the
+    run and no start time, or, when it goes on from a checkpoint (``--restart-from``), only the frames after the
+    checkpoint's time and that time plus one frame.
+
+    THE BREAKAGE THIS PREVENTS (a zoom globe resumed on another machine, 21 Dec 2026): the follower waited for every
+    frame of the run while the resumed forecast closes only the hours after its checkpoint, so the door sat at the
+    follower's 15 min end wait after the forecast; the hours before the checkpoint come back into the folder from
+    elsewhere and the export step after the door converts them."""
+    from .rolling_checkpoint import valid_at
+
+    every = float(every_minutes)
+    total = int(round(float(hours) * 60 / every)) + 1
+    words = [str(item) for item in extra or ()]
+    named = None
+    for i, word in enumerate(words):
+        if word.startswith("--restart-from="):
+            named = word.split("=", 1)[1]
+        elif word == "--restart-from" and i + 1 < len(words):
+            named = words[i + 1]
+    if not named:
+        return total, None
+    start = _dt.datetime.strptime(str(start_time).replace("T", "_").rstrip("Z"), "%Y-%m-%d_%H:%M:%S")
+    valid = valid_at(Path(named), start)
+    if valid is None or valid <= start:
+        return total, None
+    made = int((valid - start).total_seconds() // (every * 60)) + 1
+    first = start + _dt.timedelta(minutes=every * made)
+    return max(1, total - made), first.strftime("%Y-%m-%d_%H:%M:%S")

@@ -5,7 +5,7 @@ by name.  This file pins the shape finishing that story must take: the
 source becomes runnable through a CROSS-SOURCE packaged profile -- a hybrid
 mapping whose nine missing land-surface canonicals are ``composition_bound``
 and whose surface pressure is derived from its own mean-sea-level pressure, a
-composition whose ``field_sources`` binding pins the same-cycle GDAS
+composition whose ``field_sources`` binding pins the same-cycle GFS
 analysis donor's own mapping by SHA-256, and a profile row that carries the
 donor mapping as a fourth pinned authority so the front door can pass it as
 ``--contributing-mapping``.  Still zero AIGFS code: every fact above is a
@@ -43,12 +43,13 @@ PROVENANCE_ROLE = "physical_analysis_surface_provenance"
 
 #: The land-surface state the operational AIGFS product does not
 #: publish; every one of these is composition_bound in the hybrid mapping
-#: and bound to the GDAS analysis donor in the composition.  Surface
+#: and bound to the GFS analysis donor in the composition.  Surface
 #: pressure is not among them: borrowed, it held every lead at the
 #: analysis column mass, so it is derived from each lead's own PRMSL.
 BORROWED = [
     "land_fraction",
     "sea_ice_fraction",
+    "sea_ice_thickness",
     "skin_temperature",
     "snow_depth",
     "snow_water_equivalent",
@@ -157,7 +158,7 @@ def test_the_hybrid_mapping_keeps_the_operational_identity_pins():
     assert target["soil_layer_count"] == 4
     required = {item["name"] for item in target["required_fields"]}
     # Snow and sea ice are state a start may lack; the other borrowed fields are not.
-    assert set(BORROWED) - {"sea_ice_fraction", "snow_depth", "snow_water_equivalent"} | {"surface_pressure"} <= required
+    assert set(BORROWED) - {"sea_ice_fraction", "sea_ice_thickness", "snow_depth", "snow_water_equivalent"} | {"surface_pressure"} <= required
 
 
 def test_the_aigfs_row_is_runnable_through_the_hybrid_profile():
@@ -168,7 +169,7 @@ def test_the_aigfs_row_is_runnable_through_the_hybrid_profile():
     assert adapter.runner == "mapped_composition_v1"
     assert adapter.status is AdapterStatus.RUNNABLE_NOT_CERTIFIED
     # The composition note still names what is borrowed and from where.
-    for named in ("soil", "orography", "GDAS"):
+    for named in ("soil", "orography", "GFS"):
         assert named in adapter.composition_requirement
 
 

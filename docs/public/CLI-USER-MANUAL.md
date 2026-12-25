@@ -1,8 +1,8 @@
-# Command-line user manual (engine 2.7)
+# WOOF-ArWen command-line user manual
 
 WOOF-ArWen's `woof` command creates configurations, acquires forcing, prepares model inputs, integrates forecasts, and renders saved history. You can run the complete workflow with `go` or use each stage independently.
 
-This manual describes the 2.7 interface. Check your executing version with `woof version`; the command makes no network request unless `--check-pypi` is given.
+This manual describes the interface of gpuwm 3.1.0, the release it ships with. Check your executing version with `woof version`; the command makes no network request unless `--check-pypi` is given. For the keyboard-and-mouse interface, see the [terminal workspace user manual](TUI-USER-MANUAL.md).
 
 ## Contents
 
@@ -66,6 +66,7 @@ Windows PowerShell:
 
 ```powershell
 python -m venv .venv
+Set-ExecutionPolicy -Scope Process RemoteSigned -Force   # Windows runs no scripts until told; this window only
 .\.venv\Scripts\Activate.ps1
 ```
 
@@ -85,7 +86,7 @@ woof setup
 woof doctor
 ```
 
-`setup` verifies staged artifacts and reuses valid existing copies. To include static geography, use `woof setup --with-geog`, or run `woof fetch-geog` separately. Geography requires tens of gigabytes unpacked; use the command's current size estimate and allow space for forcing, preparations, history, checkpoints, and pictures.
+`setup` verifies staged artifacts and reuses valid existing copies. A forecast downloads the geography under its own domains itself. To stage the whole world, use `woof setup --with-geog`, or run `woof fetch-geog` separately. The whole world requires tens of gigabytes unpacked; use the command's current size estimate and allow space for forcing, preparations, history, checkpoints, and pictures.
 
 For supplied offline bridge/table artifacts, `woof setup --from ARTIFACT_DIR` performs the same verification. Geography has its own acquisition options. Match artifacts to the installed release; arbitrary native executables are not interchangeable with its verified tools.
 
@@ -102,13 +103,14 @@ Or in PowerShell:
 
 ```powershell
 .\install.ps1 -Cuda 12
+Set-ExecutionPolicy -Scope Process RemoteSigned -Force   # Windows runs no scripts until told; this window only
 .\.venv\Scripts\Activate.ps1
 ```
 
 Use `13` when appropriate, or omit the CUDA option to use detection. The scripts install the checkout's matching `recast-woof-data` companion before the main editable package, stage external tables, and build all twenty-seven native workspaces: the GRIB bridges (`tools/grib1_bridge`), the renderer (`tools/rustwx`), the Zarr reader (`tools/zarr_bridge`), the mapped decode engine (`tools/rw_wps`), the dealiasing library (`tools/region_global_dealias`), hydro payload (`tools/nextgen_hydrofabric`), hydro forcing (`tools/nextgen_forcing`), gauge verification (`tools/nextgen_verify`) and hydro preparation (`tools/hydro_world`, `tools/hydro_world_params`, `tools/nextgen_reservoir_prepare`, `tools/hydro_world_init`) and ocean preparation (`tools/ocean_prepare`, `tools/rw-bathy`) and the wind-turbine table decoder (`tools/wind-table`) and hydro output (`tools/nextgen_output`) and the Icechunk store writer (`tools/rw_icechunk`) and CAM table initialization (`tools/cam_tables`), wave helpers (`tools/waves_data`), digital-filter initialization (`tools/dfi-runtime`), station output (`tools/tslist_bridge`), public aerosol climatology preparation (`tools/aerosol_grid`) and the tropical-cyclone tools (`tools/storm_merge`, `tools/tc_vitals`, `tools/tc_frames_io`, `tools/tc-verify`). The hydro and ocean workspaces fetch their locked registry dependencies before the offline build. Missing Rust prompts for rustup consent; `--yes` / `-Yes` supplies that consent. The scripts make `.venv` on free-threaded Python 3.14t (a `python3.14t` on PATH, or one uv finds or installs), because multi-card `--devices` forecasts run about twice as fast on it; `--python` / `-Python` picks another interpreter, and when no 3.14t can be had the install goes on with a warning that names the cost. `--no-render` / `-NoRender` skips the renderer build, and `--no-fetch-tables` / `-NoFetchTables` defers the external table download.
 
 
-The release's Linux x86-64 platform wheel targets manylinux 2.28. Use the artifact appropriate to your operating system and architecture, and verify the installed environment with Doctor. See [installation details](../install.md) for distribution-specific setup.
+The Linux x86-64 wheel of `recast-woof-rda`, which holds the native programs, targets manylinux 2.28. Use the artifact appropriate to your operating system and architecture, and verify the installed environment with Doctor. See [installation details](../install.md) for distribution-specific setup.
 
 ## 3. Create and run a first forecast
 
@@ -123,7 +125,7 @@ woof go configs/first.toml --outdir runs/first --products t2,refl
 
 `domain` writes the TOML and companion authorities, including its WPS namelist, and prints the actual geometry and next steps. `check` evaluates configuration and resource readiness. `go --dry-run` validates the route and shows the launch without fetching or integrating. Removing `--dry-run` starts the chain.
 
-On a fresh install without static geography, `domain` still exits 0 when its memory checks pass. It names the missing datasets and their size, and `go` fetches them before its first stage. To stage them beforehand, run `woof fetch-geog --config CONFIG.toml`. A failing memory check still makes configuration creation exit nonzero.
+On a fresh install, `domain` still exits 0 when its memory checks pass and only static geography is missing. It prints the size of the geography that `woof go` downloads first for the file it created. `woof fetch-geog --config CONFIG.toml --tiles` downloads it ahead of time. For a configuration with a `[case_data]` table it names the missing datasets and that command, and they are staged before launching. A failing memory check still makes configuration creation exit nonzero.
 
 Bare `woof domain` opens guided questions. Specify `--source` in scripts: its default need not be GFS. For an 8 GiB planning target, add `--vram-gib 8`; this declares capacity rather than measuring current free memory. Check again on the machine that will run it.
 
@@ -182,9 +184,9 @@ Use UTC cycles such as `YYYY-MM-DDTHH`. `latest` may access the network. Public 
 
 `--forecast-start-hour K` begins at lead `K` from a cycle; `--hours N` remains the length of the requested window. Thus `K=12`, `N=6` requires source leads 12 through 18 and initializes from a forecast, not the cycle's analysis. Review both the cycle and the resulting model start time.
 
-Go downloads missing ERA5 using the saved `[fetch]` recipe. `woof domain` picks the provider: Copernicus CDS when a CDS key is present (`~/.cdsapirc`, `CDSAPI_RC`, or `CDSAPI_URL`/`CDSAPI_KEY`), otherwise Google's public hourly ARCO archive, which needs no key, and it prints which one it chose and why; `--era5-provider` names one explicitly. ERA5 is published about a week behind real time, so with no key a bare `woof domain` for a window the ARCO archive does not hold yet runs on GFS instead and says so (`--source era5` keeps ERA5 and is refused for such a window, naming the newest cycle the archive holds). A `[fetch]` table that names no provider uses the CDS. Set `era5_provider = "arco"` in `[fetch]` to use Google's public hourly ARCO archive without a key, and declare `era5-combined.nc` in `[case_data].forcing`; CDS produces `era5-combined.grib` in the same fetch output directory. The Google adapter reads all 37 pressure levels and the required surface and soil fields into native NetCDF for the existing preparation path. Long windows, upper atmospheric coverage, and regional bounds must match the source's available data.
+Go downloads missing ERA5 using the saved `[fetch]` recipe. `woof domain` reads Google's public hourly ARCO archive, which needs no key and has no queue, whether or not a Copernicus key is present. Where a key is present (`~/.cdsapirc`, `CDSAPI_RC`, or `CDSAPI_URL`/`CDSAPI_KEY`) and that archive does not hold the window yet, it takes the Copernicus CDS. It prints which one it chose and why; `--era5-provider` names one explicitly. ERA5 is published about a week behind real time, so with no key a bare `woof domain` for a window the ARCO archive does not hold yet runs on GFS instead and says so (`--source era5` keeps ERA5 and is refused for such a window, naming the newest cycle the archive holds). A `[fetch]` table that names no provider uses the CDS. Set `era5_provider = "arco"` in `[fetch]` to use Google's public hourly ARCO archive without a key, and declare `era5-combined.nc` in `[case_data].forcing`; CDS produces `era5-combined.grib` in the same fetch output directory. The Google adapter reads all 37 pressure levels and the required surface and soil fields into native NetCDF for the existing preparation path. Long windows, upper atmospheric coverage, and regional bounds must match the source's available data.
 
-For a separate acquisition, use `woof fetch --source era5 --era5-provider cds --retrieve` or `woof fetch --source era5 --era5-provider arco`, adding the desired `--cycle`, `--hours`, `--area`, `--cadence`, and `--out`. Without `--retrieve` or the ARCO provider, the legacy CDS request-template command remains available.
+For a separate acquisition, use `woof fetch --source era5`, which chooses the same way, or add `--era5-provider cds` for the Copernicus CDS, with the desired `--cycle`, `--hours`, `--area`, `--cadence`, and `--out`. A stopped download goes on where it stopped, and more hours in the same `--out` fetch only the new times. `--write-cds-request` writes the CDS request and a script that retrieves it by hand, and downloads nothing.
 
 ### Acquire data separately
 
@@ -255,7 +257,7 @@ woof check CONFIG.toml --json
 
 The concise report gives the outcome and actionable diagnostics. `--explain` adds detailed estimates and evidence; JSON is available for programs. GPU capacity, currently free VRAM, allocation budget, forecast peak, initialization requirements, and host RAM are different measurements. A large nominal card can be busy. Read measured physical capacity separately from any declared target capacity, and requested allocation budget separately from the effective budget.
 
-When the configuration needs geography that is not on the machine, `go` fetches it before downloading forcing data, and says what it downloads and how large it is first. `check` and `go --dry-run` download nothing and print what the run would fetch. This applies to the machine's default geography folder. Where the configuration or `--geog-root` names another folder, or `WOOF_GEOG_FETCH=off` is set, nothing is fetched: `go` refuses, and `check` exits 6 when its memory checks pass and names the missing datasets with the remedy `woof fetch-geog --config CONFIG.toml`. A failing memory check keeps its own exit code.
+When the configuration needs geography that is not staged, `check` prints the size `go` downloads first. A configuration with a `[case_data]` table reads the tree it names and nothing else: `check` exits 6 and names the missing datasets with the remedy `woof fetch-geog --config CONFIG.toml`, and `go`, including `--dry-run`, refuses before downloading forcing data. A failing memory check keeps its own exit code.
 
 An estimate can report **INCOMPLETE** when only some gates could be evaluated. Exit zero then means those evaluated gates fit; it does not qualify an absent GPU or unevaluated requirements. An unpriced source-decode RAM requirement is unknown, not zero.
 
@@ -332,7 +334,7 @@ For a declared 8 GiB target, use `--hardware-class 8 --vram-gib 8`. Without `--v
 
 Recipes requiring archived parents or existing scenario state cannot create those inputs from an ordinary analysis. Use the archive/downscale or existing-state workflow. Fresh controlled-scenario creation works from every source: each source's domain-tree preparation records the bubble as deferred, and the tree forecast applies it at the start and validates warm-bubble coverage.
 
-Research creation uses packaged diagnostic metadata and does not need to execute a built renderer. The current selector subset has 40 members; actual files and complete time windows still decide availability. Read **Additional analysis required** in the command output and `further_analysis` in the catalog. Gusts, visibility, precipitation-type categories, DCAPE, and several near-surface derived quantities are not supplied by this history-rendering route. Related state fields provide context, not an equivalent diagnostic.
+Research creation uses packaged diagnostic metadata and does not need to execute a built renderer. The recipes ask for 46 different maps between them, gusts, visibility and precipitation type included; the files a run wrote and its complete time windows still decide which are drawn. Read **Additional analysis required** in the command output and `further_analysis` in the catalog. Downdraft CAPE (DCAPE), dewpoint depression, theta-e and wind chill as a map of its own are not drawn. Related state fields provide context, not an equivalent diagnostic.
 
 ### Historical-case catalog
 
@@ -435,6 +437,7 @@ To translate a WRF namelist pair into an editable experiment and review substitu
 ```text
 woof import-namelist namelist.wps namelist.input
 woof import-namelist namelist.wps namelist.input --output configs/imported.toml
+woof import-namelist namelist.wps namelist.input --source hrrr --output configs/imported.toml
 ```
 
 Without `--output`, the command reports without writing the resolved TOML. An import can substitute an implementation or refuse unsupported settings; read its report. Translation alone neither acquires the declared input data nor qualifies every WRF option. Use the producing files, not a loosely similar namelist.
@@ -507,7 +510,8 @@ Replace `runs/case` with the actual run directory. Review the selection before d
 | Option | Use |
 |---|---|
 | `--products t2,refl,wind10` | Common aliases for temperature, reflectivity, and 10 m wind. |
-| `--products all` | Request the native catalog's available products; output can be large. |
+| `--products standard` | The default: about thirty maps a forecaster opens first. `standard,NAME` adds to them. |
+| `--products all` | Request the native catalog's available products, 146 to 171 maps an hour; many are empty in quiet weather. The wet bulb globe temperature, heat index and wind chill maps are left out, with a note, until one cell in a hundred of the map has the heat or the cold they show; `all,wbgt_2m` draws the one it names all the same. |
 | `--timeidx N` | Select an index within each file, or each timeline with `--series`; default is all. |
 | `--source-label "Stock WRF"` | Label files produced by a model other than WOOF-ArWen correctly. |
 | `--size 1600x1200` | Draw a fixed canvas of that many pixels. Without it every picture is sized from the domain, so a wide or tall domain fills its picture. |
@@ -526,12 +530,34 @@ The default native engine needs its matching executable and map assets. If they 
 | Requested quantity | What the current WOOF-ArWen history route provides |
 |---|---|
 | 10 m wind and window maxima | Wind fields and documented snapshot/interval maxima. A snapshot maximum is not gust magnitude. |
+| 10 m gusts | `10m_wind_gusts`, from hour 0: the strongest boundary-layer wind the turbulence below it can bring down at each saved time, at most the 10 m wind and 7.71 times the turbulent wind at the ground. The turbulence is the boundary-layer scheme's own; a scheme that has none (YSU, ACM2, MRF, Shin-Hong), and every run at its first frame, takes it from the friction velocity and surface heating. At the first frame those (`UST`, `HFX`, `QFX`, `LH`) are worked out from the starting ground and lowest air. |
+| Visibility, precipitation type | `visibility` and `precipitation_type`, from hour 0: estimates from the model's cloud, rain, snow, humidity and temperature at each saved time. |
+| Heat and dryness at 2 m | `heat_index_2m`, `apparent_temperature_2m`, `wetbulb_2m`, `wbgt_2m` and `vpd_2m`, from hour 0. |
 | One- or six-hour precipitation | Accumulation products when their required saved times and fields exist. A run-total field is not a fixed-duration accumulation. |
 | 24-hour temperature minimum/maximum | Complete required hourly history through 24 hours, not a shorter forecast stretched into a daily statistic. |
-| Low/middle/high cloud | Layer cloud diagnostics. They do not establish total cloud fraction or visibility distance. |
+| Low/middle/high and total cloud | `cloud_cover_levels` for the layers and `cloud_cover` for the total, by overlap of the model's layers. |
 | Plain-temperature lapse rates | `var:wrf_lapse_rate_0_3km` and `var:wrf_lapse_rate_700_500`, when listed, in degC/km. They are not virtual-temperature lapse rates. |
-| Gusts, visibility, precipitation-type categories, DCAPE | Not supplied by this history-rendering route; require separate analysis or observations. |
-| 2 m wet bulb, heat index, wind chill, VPD, dewpoint depression, equivalent potential temperature | Related state plots are context; these derived quantities are not supplied by the current route. |
+| DCAPE, wind chill on its own, dewpoint depression, equivalent potential temperature | Not drawn from a forecast file; the list below says what to use instead. |
+
+Every map `woof render` draws from a WOOF-ArWen forecast file, by the name `--products` takes:
+
+<!-- maps of a forecast file: written by tools/battery/record_lane_products.py -->
+
+**Drawn from any saved hour** (152): `100m_wind_speed`, `10m_u_wind`, `10m_v_wind`, `10m_wind_gusts`, `10m_wind_speed_and_direction`, `1km_reflectivity`, `1km_reflectivity_uh0to1km`, `1km_reflectivity_uh0to2km`, `1km_reflectivity_uh0to3km`, `1km_reflectivity_uh2to5km`, `1km_vertical_velocity`, `200mb_absolute_vorticity_height_winds`, `200mb_height_winds`, `200mb_rh_height_winds`, `200mb_temperature_height_winds`, `250mb_height_wind_speed`, `250mb_height_winds`, `250mb_temperature_height_winds`, `2m_dewpoint`, `2m_dewpoint_10m_winds`, `2m_relative_humidity`, `2m_relative_humidity_10m_winds`, `2m_temperature`, `2m_temperature_10m_winds`, `2m_temperature_mslp_isobars`, `300mb_absolute_vorticity_height_winds`, `300mb_height_wind_speed`, `300mb_height_winds`, `300mb_rh_height_winds`, `300mb_temperature_height_winds`, `3km_vertical_velocity`, `500mb_absolute_vorticity_height_winds`, `500mb_cyclonic_vorticity_height_winds`, `500mb_height_wind_speed`, `500mb_height_winds`, `500mb_omega`, `500mb_rh_height_winds`, `500mb_temperature_height_winds`, `500mb_u_wind`, `500mb_v_wind`, `600mb_temperature_height_winds`, `700mb_absolute_vorticity_height_winds`, `700mb_dewpoint_height_winds`, `700mb_height_winds`, `700mb_rh_height_winds`, `700mb_temperature_height_winds`, `700mb_u_wind`, `700mb_v_wind`, `850mb_absolute_vorticity_height_winds`, `850mb_dewpoint_height_winds`, `850mb_height_winds`, `850mb_rh_height_winds`, `850mb_specific_humidity`, `850mb_temperature_height_winds`, `850mb_u_wind`, `850mb_v_wind`, `925mb_height_winds`, `apparent_temperature_2m`, `ar_outline`, `bulk_shear_0_1km`, `bulk_shear_0_6km`, `categorical_freezing_rain`, `categorical_ice_pellets`, `categorical_rain`, `categorical_snow`, `cloud_cover`, `cloud_cover_levels`, `cloud_fraction_column_max`, `cloud_ice_column_max`, `cloud_water_column_max`, `composite_reflectivity`, `composite_reflectivity_uh`, `composite_reflectivity_uh0to1km`, `composite_reflectivity_uh0to2km`, `composite_reflectivity_uh0to3km`, `ehi_0_1km`, `fire_weather_composite`, `fog_flag`, `freezing_level`, `freezing_rain_accumulation`, `graupel_column_max`, `haines_high`, `haines_low`, `haines_mid`, `heat_index_2m`, `high_cloud_cover`, `hot_dry_windy`, `ice_pellets_accumulation`, `ice_water_path`, `isotherm_height_0c`, `isotherm_height_minus10c`, `isotherm_height_minus20c`, `ivt`, `ivt_column`, `ivt_column_eastward`, `ivt_column_northward`, `ivt_eastward_1000_300`, `ivt_eastward_full_column`, `ivt_full_column`, `ivt_northward_1000_300`, `ivt_northward_full_column`, `ivt_vectors`, `iwv`, `lightning_threat_1`, `lightning_threat_2`, `lightning_threat_3`, `low_cloud_cover`, `middle_cloud_cover`, `mlcape`, `mlcin`, `mslp_10m_wind_speed`, `mslp_10m_winds`, `mucape`, `mucin`, `pr92_flash_rate`, `precipitable_water`, `precipitation_type`, `rain_accumulation`, `rain_water_column_max`, `sbcape`, `sbcin`, `simulated_ir_satellite`, `snow_10to1_window`, `snow_column_max`, `snow_depth_change`, `snow_depth_total`, `snow_kuchera_window`, `snow_liquid_accumulation`, `snow_nbm_window`, `snowfall_10to1_24h`, `snowfall_explicit_24h`, `snowfall_kuchera_24h`, `snowfall_liquid_equivalent`, `snowfall_nbm_24h`, `snowfall_window`, `srh_0_1km`, `srh_0_3km`, `stp_fixed`, `supercooled_water_path`, `supercooled_water_path_0_3km`, `supercooled_water_path_3_6km`, `terrain_height`, `total_qpf`, `uh_0to1km`, `uh_0to2km`, `uh_0to3km`, `uh_2to5km`, `visibility`, `vpd_2m`, `wbgt_2m`, `wetbulb_2m`, `wind_chill_2m`.
+
+**Drawn once their window closes** (49; the hour it first closes): `10m_wind_0_24h_max` (24 h), `10m_wind_0_48h_max` (48 h), `10m_wind_1h_max` (1 h), `10m_wind_24_48h_max` (48 h), `10m_wind_run_max` (1 h), `2m_dewpoint_0_24h_max` (24 h), `2m_dewpoint_0_24h_min` (24 h), `2m_dewpoint_0_24h_range` (24 h), `2m_dewpoint_0_48h_max` (48 h), `2m_dewpoint_0_48h_min` (48 h), `2m_dewpoint_0_48h_range` (48 h), `2m_dewpoint_24_48h_max` (48 h), `2m_dewpoint_24_48h_min` (48 h), `2m_dewpoint_24_48h_range` (48 h), `2m_rh_0_24h_max` (24 h), `2m_rh_0_24h_min` (24 h), `2m_rh_0_24h_range` (24 h), `2m_rh_0_48h_max` (48 h), `2m_rh_0_48h_min` (48 h), `2m_rh_0_48h_range` (48 h), `2m_rh_24_48h_max` (48 h), `2m_rh_24_48h_min` (48 h), `2m_rh_24_48h_range` (48 h), `2m_temp_0_24h_max` (24 h), `2m_temp_0_24h_min` (24 h), `2m_temp_0_24h_range` (24 h), `2m_temp_0_48h_max` (48 h), `2m_temp_0_48h_min` (48 h), `2m_temp_0_48h_range` (48 h), `2m_temp_24_48h_max` (48 h), `2m_temp_24_48h_min` (48 h), `2m_temp_24_48h_range` (48 h), `2m_vpd_0_24h_max` (24 h), `2m_vpd_0_24h_min` (24 h), `2m_vpd_0_24h_range` (24 h), `2m_vpd_0_48h_max` (48 h), `2m_vpd_0_48h_min` (48 h), `2m_vpd_0_48h_range` (48 h), `2m_vpd_24_48h_max` (48 h), `2m_vpd_24_48h_min` (48 h), `2m_vpd_24_48h_range` (48 h), `qpf_12h` (12 h), `qpf_1h` (1 h), `qpf_24h` (24 h), `qpf_6h` (6 h), `qpf_total` (1 h), `uh_2to5km_1h_max` (1 h), `uh_2to5km_3h_max` (3 h), `uh_2to5km_run_max` (1 h).
+
+**Not drawn from a forecast file:**
+
+| Name | Why, and what to use |
+|---|---|
+| `dcape` | The current WOOF-ArWen history renderer does not produce DCAPE. Moisture and temperature context cannot establish downdraft energy; that parcel calculation requires separate analysis. |
+| `dewpoint_depression_2m` | Air temperature and dewpoint are shown separately. Dewpoint depression is not calculated by this history-rendering path and requires separate analysis. |
+| `lapse_rate_0_3km` | The stored 0-3 km lapse-rate plot uses plain temperature. It is not the virtual-temperature lapse rate; the virtual-temperature quantity requires separate analysis. |
+| `lapse_rate_700_500` | The stored 700-500 hPa lapse-rate plot uses plain temperature. It is not the virtual-temperature lapse rate; the virtual-temperature quantity requires separate analysis. |
+| `theta_e_2m_10m_winds` | The plots show temperature, dewpoint and winds separately. The current WOOF-ArWen history renderer does not calculate 2 m equivalent potential temperature; that quantity requires separate analysis. |
+
+<!-- end of the maps of a forecast file -->
 
 Keep the renderer's strategy and skip messages with a scientific interpretation. A more frequent history cadence does not automatically satisfy every fixed-hour native window convention. A field with a similar name can represent a different height, layer, time interval, or physical quantity.
 
@@ -543,13 +569,17 @@ History files and checkpoint files serve different purposes. Restart files are `
 
 Enable the intended positive `restart_interval_s` in the experiment before running; zero disables checkpoint writing. Cadence must satisfy the configuration's time-step rules. Keep the original configuration and input identities available for restoration.
 
-### Continue a config-driven run
+### Continue a run
 
 ```text
-woof resume CONFIG.toml --outdir runs/direct-case --from latest
+woof resume CONFIG.toml                                          # a forecast woof go started
+woof resume CONFIG.toml --hours 12                               # the same forecast, run on to hour 12
+woof resume CONFIG.toml --outdir runs/direct-case --from latest   # a direct run
 ```
 
-This locates the newest valid complete checkpoint set in the interrupted run's output directory. To select an explicit checkpoint, replace `latest` with its real path. `resume` uses the same direct-run restart contract; it does not accept a different scientific configuration merely because the filenames match.
+For a forecast `woof go` started, `resume` finds the newest valid checkpoint and hands it to `woof go --restart`, which reads the prepared bundle and namelist that run used. `--outdir` may name the `run-...` folder or the case folder that holds it; without it, `<config-stem>-go` beside the configuration is searched. The rest of the forecast goes to a run folder of its own beside the first. The run's folder may stand in for the configuration. `--hours N` runs a finished forecast longer: only the added hours are fetched and computed (PREPARED-RESTART.md). `woof run CONFIG.toml` likewise hands a configuration that names a download, and no prepared inputs, to `woof go`.
+
+For a direct run, `resume` locates the newest valid complete checkpoint set in the interrupted run's output directory. To select an explicit checkpoint, replace `latest` with its real path. `resume` uses the same direct-run restart contract; it does not accept a different scientific configuration merely because the filenames match.
 
 The configuration argument is resolved against the run directory as well as
 the working directory. An argument that is not a readable file is tried with
@@ -621,6 +651,8 @@ $LASTEXITCODE
 ```
 
 Treat nonzero as a request to inspect the named failure. Codes have command-specific meanings; do not build automation around an assumed universal meaning for `1` versus `2`.
+
+`go`, `run`, `run-plan` and `downscale` exit 69 when the forecast finished and passed but the maps it asked for were not drawn, because the renderer could not be used or failed. The forecast files are kept, and `products-missing.json` in the run folder names the reason and the `woof render` line that draws the maps from them without running the model again. A run with `--products none` asks for no maps and exits 0; a run whose only missing product is the any-point soundings exits 0 and names them the same way.
 
 
 Collect diagnostics without submitting anything:
@@ -707,12 +739,12 @@ Keep return codes, exact command arguments, configuration copies, and reported o
 | `prep` | Prepare caller-supplied inputs. | `--dry-run`, `--show-source`, support reports. |
 | `sim` | Run a finished prepared bundle. | `--print-command`. |
 | `go` | Select and execute the preparation/forecast/render chain. | `--dry-run`. |
-| `hydro` | Prepare pinned NextGen inputs or run a complete GPU hydrology realization. | `demo lower-colorado-tx --prepare-only`; see [HYDRO.md](HYDRO.md) for current runtime limits. |
+| `hydro` | Run a river demo, build a river network, or run a prepared GPU hydrology realization. | `demo --dry-run`; see [HYDRO.md](HYDRO.md). |
 | `run` | Run declared local case data, WRF real output, or WPS met_em. | Check/import the configuration or producing namelists first. |
 | `import-namelist` | Translate a WRF namelist pair and report substitutions. | Omit `--output`. |
 | `downscale` | Integrate an offline child from archived history. | `--dry-run` writes a derived plan into new output. |
 | `render` | Draw saved history. | `--list-products`, preferably with actual inputs and `--series`. |
-| `resume` | Continue a direct run from its valid checkpoint. | Inspect the selected original run and checkpoint. |
+| `resume` | Continue a run from its newest valid checkpoint. | Inspect the selected original run and checkpoint. |
 | `branch` | New run with permitted checkpoint-compatible changes. | `--prepare-only` writes branch artifacts without integration. |
 | `remote` | Durable Linux-node jobs. | `probe`; `start/resume --dry-run`; `list/status/logs`. |
 | `doctor` | Inspect the installed environment and remedies. | `--explain`, `--source ID`. |
@@ -730,7 +762,7 @@ Specialist surfaces such as ensembles, observations, verification campaigns, cyc
 | Wrong version or missing command | `woof version`; ensure the intended environment is activated. Use `python -m woof.cli` to bind the interpreter explicitly. |
 | Missing or mismatched `recast-woof-data` | Install the companion matching the main package's exact version. In a checkout, install the local `recast-woof-data` before the main editable package. |
 | Missing native tool or wrong render contract | Run Doctor and stage the release's matching artifacts with `fetch-bridges`, or build the correct checkout workspace. |
-| Missing geography | `go` fetches it into the machine's default folder. For another folder or command, use `fetch-geog` or point the route at a valid existing WPS_GEOG tree. |
+| Missing geography | Connect to the network so that `go` can download its own tiles, use `fetch-geog`, or point the route at a valid existing WPS_GEOG tree. |
 | Source/cycle unavailable | Inspect its coverage, cycle hours, lead horizon, publication state, and acquisition requirements. A calendar entry does not prove file availability. |
 | Configuration or companion already exists | Use a new filename and stem. Preserve the previous configuration and its authorities. |
 | GPU memory refused | Read the binding phase and actual free budget. Fit a new copy, use planned streaming with enough RAM, or free the intended GPU. Declaring more capacity is not a repair. |

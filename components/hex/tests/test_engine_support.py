@@ -32,10 +32,10 @@ def test_the_minimum_the_range_and_the_list_agree():
     assert list(tested) == sorted(tested, key=engine_pin._key)
     assert engine_pin.gpuwm_requirement().startswith(f"woof>={tested[0]},<")
     ceiling = engine_pin._key(engine_pin.gpuwm_ceiling())
-    for version in (*tested, "3.0.99", "3.1.0"):   # no 3.x is shut out
+    for version in (*tested, "3.1.99", "3.2.0"):   # no 3.x is shut out
         assert engine_pin._key(version) < ceiling
     for row in engine_pin.ENGINE_SUPPORT["features"]:
-        assert engine_pin._key(tested[0]) < engine_pin._key(row["needs"]) <= engine_pin._key(tested[-1]), row["id"]
+        assert engine_pin._key(row["needs"]) <= engine_pin._key(tested[-1]), row["id"]
 
 
 @pytest.mark.parametrize("path", [README, REFERENCE], ids=["README", "manual 9.6"])
@@ -74,6 +74,7 @@ def test_every_check_that_names_a_version_takes_it_from_the_file(monkeypatch):
 
 def test_the_file_is_true_of_the_installed_engine():
     """On each engine the suite runs on: what the file calls missing is missing, and what it calls present is there."""
+    from importlib import import_module
     from importlib.util import find_spec
 
     installed = engine_pin.installed_version()
@@ -87,35 +88,60 @@ def test_the_file_is_true_of_the_installed_engine():
                "ensemble-percentiles": hasattr(batch_products, "PERCENTILE_LEVELS"),
                "roster-patterns": find_spec("woof.ensemble.roster") is not None}
     start = init_sources.resolve_source(init_sources.load_table(), "earth2-weathernext2")
+    present["ad-preset-6h"] = "6h" in getattr(import_module("woof.ad.gfs_v17.stabilize"), "STAB_PRESETS", {})
     present["weathernext2-start"] = init_sources.generated_engine_refusal(start) is None
     missing = {row["id"] for row in engine_pin.features_missing_on(installed)}
     assert {name for name, there in present.items() if not there} == missing & set(present), installed
 
 
-@pytest.mark.parametrize("version, words, features", [
-    ("3.0.14", ("tested with this release, which ran its tests and a forecast on woof 3.0.14",
-                "they are the seam manifest's bytes (woof 3.0.14); 6 features need a newer woof"),
-     {"weathernext2-start", "p3-convective-number", "gfs-v17-land-heat", "ensemble-percentiles", "icon-ruc-soil", "roster-patterns"}),
-    ("3.0.15", ("tested with this release", "6 differ from the bytes of woof 3.0.14 that the seam manifest holds; "
-                "4 features need a newer woof"),
-     {"weathernext2-start", "p3-convective-number", "gfs-v17-land-heat", "ensemble-percentiles"}),
-    ("3.0.16", ("tested with this release", "8 differ from the bytes of woof 3.0.14 that the seam manifest holds; "
-                "1 feature needs a newer woof"), {"weathernext2-start"}),
-    ("3.0.17", ("tested with this release", "8 differ from the bytes of woof 3.0.14 that the seam manifest holds; "
-                "1 feature needs a newer woof"), {"weathernext2-start"}),
-    ("3.0.18", ("tested with this release", "8 differ from the bytes of woof 3.0.14 that the seam manifest holds."),
-     set()),
-    ("3.0.16+local.1", ("woof 3.0.16+local.1: tested with this release, which ran its tests and a forecast on woof "
-                        "3.0.16",), {"weathernext2-start"}),
-    ("3.1.0", ("nothing is refused for that",), set()),
+@pytest.mark.parametrize("version, words", [
+    ("3.1.0", ("tested with this release, which ran its tests and a forecast on woof 3.1.0",
+                "10 differ from the bytes of woof 3.0.14 that the seam manifest holds.")),
+    ("3.1.0+local.1", ("woof 3.1.0+local.1: tested with this release, which ran its tests and a forecast on woof 3.1.0",)),
+    ("3.2.0", ("nothing is refused for that",)),
 ])
-def test_doctor_says_what_the_installed_engine_is_too_old_for(version, words, features):
+def test_doctor_names_the_installed_engine(version, words):
     finding = doctor._check_engine_support(version)
-    assert finding.status == doctor.INFO and not finding.required
+    assert finding.status == doctor.INFO and not finding.required and not finding.remedy
     for fragment in words:
         assert fragment in finding.detail, finding.detail
-    assert set(finding.evidence["too_old_for"]) == features
-    assert bool(finding.remedy) is bool(features)
+
+
+@pytest.mark.parametrize("version", ["3.0.14", "3.0.19", "3.0.20"])
+def test_an_older_engine_is_a_gap_and_no_forecast_starts_beside_it(monkeypatch, capsys, version):
+    """THE BREAKAGE THIS PREVENTS (0.7.15): `pip install recast-woof==3.0.19` after woof hex puts an older engine back with a
+    warning, and the default globe ran partly in binary64 without a word."""
+    from woof.hex import cli
+
+    finding = doctor._check_engine_support(version)
+    assert finding.status == doctor.MISSING and finding.required
+    assert finding.remedy == "pip install -U 'recast-woof>=3.1.0,<4'"
+    monkeypatch.setattr(engine_pin, "older_than_minimum", lambda: version)
+    for command in ("global", "regional", "forecast", "mesh-plan"):
+        assert cli.main([command]) == 2
+        said = capsys.readouterr().err
+        assert f"needs woof 3.1.0 or later, and woof {version} is installed" in said and f"{command} was not started" in said
+        assert "pip install -U 'recast-woof>=3.1.0,<4'" in said and len(said.strip().splitlines()) == 1
+    for quiet in (["doctor"], ["global", "--help"], [], ["--version"]):
+        assert cli._engine_too_old(quiet) is None
+
+
+def test_only_an_installed_older_gpuwm_counts(tmp_path, monkeypatch):
+    from importlib.metadata import PackageNotFoundError, distribution
+
+    try:
+        here = Path(str(distribution("woof").locate_file("")))
+    except PackageNotFoundError:
+        pytest.skip("no woof distribution is installed")
+    monkeypatch.setattr(engine_pin, "installed_root", lambda: here)
+    monkeypatch.setattr(engine_pin, "installed_version", lambda: "3.0.19")
+    assert engine_pin.older_than_minimum() == "3.0.19"
+    monkeypatch.setattr(engine_pin, "installed_root", lambda: tmp_path)      # a source tree in front of it
+    assert engine_pin.older_than_minimum() is None
+    monkeypatch.setattr(engine_pin, "installed_root", lambda: here)
+    for version in (None, "3.1.0", "3.1.0+x.1", "3.2.0"):
+        monkeypatch.setattr(engine_pin, "installed_version", lambda version=version: version)
+        assert engine_pin.older_than_minimum() is None
 
 
 def test_this_woof_is_read_as_the_engine_it_carries(monkeypatch):
@@ -152,7 +178,7 @@ def _both_lines(monkeypatch, root, manifest, version):
     return seam, support
 
 
-@pytest.mark.parametrize("version", ["3.0.16", "3.0.17", "3.0.18"])
+@pytest.mark.parametrize("version", ["3.1.0"])
 def test_the_seam_line_and_the_versions_line_read_together(tmp_path, monkeypatch, version):
     """THE BREAKAGE THIS PREVENTS (0.7.8 final pass, 16 Dec 2026): doctor on gpuwm 3.0.16 printed "The seam manifest
     was last measured on gpuwm 3.0.14" beside "gpuwm 3.0.16: tested with this release", and a reader took the first
@@ -160,7 +186,7 @@ def test_the_seam_line_and_the_versions_line_read_together(tmp_path, monkeypatch
     release ran on the installed engine, and that it measured that engine's seam files one by one."""
     row = engine_pin.engine(version)
     assert row is not None and row.moved
-    root, manifest = _engine_tree(tmp_path, row.moved, ("docs/mpas-seam.md", "woof/core/gf.py"))
+    root, manifest = _engine_tree(tmp_path, row.moved, ("docs/mpas-seam.md", "woof/core/kernels/noahmp_glacier.cu"))
     seam, support = _both_lines(monkeypatch, root, manifest, version)
     wanted = engine_pin.wanted_version()
     count = len(row.moved)
@@ -179,10 +205,10 @@ def test_the_seam_line_and_the_versions_line_read_together(tmp_path, monkeypatch
 def test_an_engine_this_release_never_ran_on_is_named_so_on_both_lines(tmp_path, monkeypatch):
     moved = ("woof/config.py", "woof/core/physics.py")
     root, manifest = _engine_tree(tmp_path, moved, ("docs/mpas-seam.md",))
-    seam, support = _both_lines(monkeypatch, root, manifest, "3.0.99")
-    assert "this release has no file-by-file measurement of woof 3.0.99" in seam.detail, seam.detail
+    seam, support = _both_lines(monkeypatch, root, manifest, "3.1.99")
+    assert "this release has no file-by-file measurement of woof 3.1.99" in seam.detail, seam.detail
     assert "tests and a forecast ran on" not in seam.detail
-    assert "woof 3.0.99: not one this release was tested with" in support.detail, support.detail
+    assert "woof 3.1.99: not one this release was tested with" in support.detail, support.detail
 
 
 def test_bytes_other_than_the_measured_row_are_not_called_that_row(tmp_path, monkeypatch):

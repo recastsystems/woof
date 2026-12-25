@@ -52,8 +52,10 @@ def test_weighted_pmm_matches_replicated_population_and_ties():
     replicated = np.concatenate([values[:1], np.repeat(values[1:], 3, axis=0)])
     np.testing.assert_array_equal(probability_matched_mean(values, mean, np, [.25, .75]),
                                   probability_matched_mean(replicated, mean, np))
+    # Tied means share one value: 57.5, the mean of the four draws 60, 60, 60 and 50, which every cell's members span.
+    values = np.array([[[0, 10, 15, 50]], [[60, 60, 60, 60]]], np.float32)
     tied = np.full_like(mean, mean.mean())
-    assert np.unique(probability_matched_mean(values, tied, np, [.25, .75])).size == 1
+    np.testing.assert_array_equal(probability_matched_mean(values, tied, np, [.25, .75]), np.full_like(mean, 57.5))
 
 
 def test_weighted_statistics_mask_missing_cells_and_keep_probability_mass():
@@ -84,6 +86,30 @@ def test_scores_use_existing_rust_masks_and_several_neighbourhoods():
     assert all(row["fss"] == 1 and row["critical_success_index"] == 1 for row in rows)
     assert {row["box_length_m"] for row in rows} == {3000, 9000, 21000}
     assert all(row["total"] == 34 for row in rows)
+
+
+def test_the_boxes_of_the_radar_score_are_as_wide_as_the_grid_makes_them():
+    """23 Dec 2026: every grid's boxes were named for 3 km cells, so 21 cells of a 1 km nest were filed as 63 km."""
+    import argparse
+    from woof.ensemble.family_products import add_arguments, cell_size_m
+    parser = argparse.ArgumentParser()
+    add_arguments(parser)
+    assert parser.parse_args(["run", "--out", "out"]).dx_m is None
+    step = np.degrees(1000 / 6370000.)
+    lat = np.repeat(35 + step * np.arange(40)[:, None], 50, axis=1)
+    lon = -97 + step * np.arange(50)[None] / np.cos(np.radians(lat[20, 0])) * np.ones((40, 1))
+    size = cell_size_m(lat, lon)
+    assert size == pytest.approx(1000, rel=0.002) and cell_size_m(lat, lon, 1500) == 1500
+    values = np.zeros((5, 7))
+    values[2, 3] = 50
+    rows = score_reflectivity({("combined", "mean"): values}, values, np.ones_like(values, bool), dx_m=size, half_widths=(10,))
+    assert rows[0]["box_length_m"] == pytest.approx(21000, rel=0.002)
+    # Cells of 0.01 degrees at 60 N are 1.1 km by 0.56 km: their boxes have no one length.
+    lat, lon = np.meshgrid(60 + .01 * np.arange(40), -97 + .01 * np.arange(50), indexing="ij")
+    size = cell_size_m(lat, lon)
+    assert size is None
+    rows = score_reflectivity({("combined", "mean"): values}, values, np.ones_like(values, bool), dx_m=size)
+    assert {row["box_length_m"] for row in rows} == {None}
 
 
 def test_postrun_rejects_receipt_without_retained_members(tmp_path):

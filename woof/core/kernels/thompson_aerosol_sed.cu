@@ -623,13 +623,11 @@ extern "C" __global__ void thompson_aa_cloud_sediment_256_diagnostic(
 //     niten(k) = niten(k) + xnc*odt
 //     ncten(k) = ncten(k) - xnc*odt
 //
-// FLAGGED FOR THE RECORD, DELIBERATELY NOT FIXED: thompson.cu:3780 uses
-// 100.0e6f/rho for that xnc, ignoring the accumulated ncten -- which is NOT
-// zero even in mp=8, since mp=8 accumulates all five droplet sinks plus the
-// balance limiter plus sedimentation into it and only discards it at
-// mp_gt_driver's writeback.  That is a real pre-existing mp=8 deviation.
-// Correcting thompson.cu would move a model-validated trajectory and confound
-// the mp=28 gate, so it is recorded, not repaired.
+// thompson.cu carries no droplet number (mp=8 fixes it at 100 per cm3 and
+// drops ncten at mp_gt_driver's writeback), so its cleanup takes that number
+// bounded to a mean size of 1 micron or more, WRF's own bound of the cloud
+// left by the sources; see thompson_final_phase_cleanup_impl.  Until 3.0.20
+// it added all 100 per cm3 for a rounding remainder of cloud as well.
 //
 // The two branches are written as WRF writes them -- two sequential IFs, not
 // an IF/ELSE -- even though T_0 > HGFR makes them mutually exclusive, because
@@ -722,9 +720,14 @@ extern "C" __global__ void thompson_aa_final_phase_cleanup(
         const float latent_vapor = 2.5e6f
             + (2106.0f - 4218.0f) * (temp0 - 273.15f);
         const float latent_fusion = 2.834e6f - latent_vapor;
-        const float xnc = thompson_aa_add(
+        float xnc = thompson_aa_add(
             cloud_number_entry[idx],
             thompson_aa_mul(cloud_number_tendency[idx], dt));
+#ifdef THOMPSON_AA_COUNTS_ITS_DROPS
+        // repair, not WRF's: what freezes is the droplets of the water that is there, none under 1 micron
+        xnc = fmaxf(0.0f, fminf(xnc, thompson_aa_div(
+            transferred, THOMPSON_AA_AM_R * THOMPSON_AA_D0C * THOMPSON_AA_D0C * THOMPSON_AA_D0C)));
+#endif
         if (qcten != nullptr) {
             // :3962, `qcten(k) = qcten(k) - xrc*odt`.
             qcten[idx] = thompson_aa_sub(qcten[idx],
@@ -2545,12 +2548,32 @@ __device__ __forceinline__ void thompson_aa_wrf39_ice_sediment_impl(
                 const float prefix = __fdiv_rn(oig2 * ri, am_i);
                 nn = fminf(THOMPSON_AA_WRF39_NI_MAX,
                            (float)((double)prefix * thompson_aa_pow(lambda, 3.0)));
-            } else if (diameter > 300.0e-6f) {
+            #ifdef THOMPSON_STRICT_ICE_FALL
+            } else if (diameter > 300.0e-6f) {      // strict numerics keeps the words it had before 3.0.20
+            #endif
+            #ifndef THOMPSON_STRICT_ICE_FALL
+            } else if (diameter > 300.0e-6f
+                       && nn < 0.95f * THOMPSON_AA_WRF39_NI_MAX) {
+            #endif
                 diameter = 300.0e-6f;
                 lambda = 4.0 / (double)diameter;
                 const float prefix = __fdiv_rn(oig2 * ri, am_i);
                 nn = (float)((double)prefix * thompson_aa_pow(lambda, 3.0));
             }
+            // The fork caps the number at 499 per litre AFTER the size bound
+            // and takes the fall speed from the capped number, so from
+            // 0.59 g m-3 of cloud ice up the mean crystal is larger than 300
+            // microns.  A number within 5 percent of the cap is the cap: the
+            // sources apply it in the density before this step's heating.
+            // Without the cap heavy ice fell too slowly here, the fault
+            // thompson_ice_sediment_impl of thompson.cu had.
+            #ifndef THOMPSON_STRICT_ICE_FALL
+            if (nn > THOMPSON_AA_WRF39_NI_MAX || diameter == 5.0e-6f) {
+                nn = fminf(THOMPSON_AA_WRF39_NI_MAX, nn);
+                lambda = (double)thompson_aa_powf(am_i * 6.0f * nn / ri,
+                                                  0.33333334326744080f);
+            }
+            #endif
             ice_mass[k] = ri;
             ice_number[k] = nn;
             const float rhof = sqrtf(rho_not / rho);
@@ -2703,6 +2726,20 @@ __device__ __forceinline__ void thompson_aa_wrf39_graupel_sediment_impl(
     if (column >= ny * nx || active_columns[column] == 0.0f) return;
     const int j = column / nx;
     const int i = column - j * nx;
+    // A COLUMN WITH A CELL THAT IS NOT A NUMBER IS LEFT AS IT IS.  THE
+    // BREAKAGE THIS PREVENTS (21 Dec 2026): with one cell of infinite cloud
+    // water entering the WRF 3.9 Thompson, this fall-out held the card for
+    // minutes, so the step never ended and the health check after it never
+    // named the cell.  Left as it is, the column keeps its non-finite state
+    // and the health check names the field and the cell.  A finite column
+    // takes no other path.
+    for (int k = 0; k < nz; ++k) {
+        const size_t at = IDX3(k, j, i);
+        if (!(isfinite(qg[at]) && isfinite(temperature[at])
+              && isfinite(pressure[at]) && isfinite(qv[at])
+              && isfinite(melt_rain_qr[at]) && isfinite(melt_rain_nr[at])
+              && isfinite(melt_rain_density[at]))) return;
+    }
 
     float density[KMAX];
     float graupel_mass[KMAX];

@@ -26,6 +26,8 @@ import time
 import warnings
 
 SCHEMA = "gpuwm-hex.kernel-warm/v2"
+#: A header tree's stored definitions; 2 keeps the macros of one parameter.
+TREE_SCHEMA = SCHEMA + "/tree-2"
 DIRECTORY_ENVIRONMENT = "WOOF_HEX_WARM_PACK_DIR"
 #: Read-only stores a run also reads after its own (os.pathsep list); a box image bakes its warm store there.
 SYSTEM_ENVIRONMENT = "WOOF_HEX_SYSTEM_KERNEL_CACHE"
@@ -108,11 +110,12 @@ def _atomic(path, content):
 
 
 def _include_metadata(source):
-    """Read object-like definitions without evaluating conditional branches.
+    """Read definitions without evaluating conditional branches.
 
     Every definition is retained, so conditional alternatives over-bind rather
-    than omit a possible file input. Function-like computed include names keep
-    ordinary compilation until their dependency closure can be bound.
+    than omit a possible file input. A macro of one parameter is kept as
+    ``\\0parameter\\0body``; any other function-like one is None and keeps ordinary
+    compilation where an include names it.
     """
     source = re.sub(r"\\\r?\n", "", source)
     tokens = r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?\*/|//[^\n]*'
@@ -120,7 +123,11 @@ def _include_metadata(source):
                     " " + "\n" * m[0].count("\n"), source, flags=re.S)
     macros = {}
     for name, rest in re.findall(r'^[^\S\n]*#[^\S\n]*define[^\S\n]+([A-Za-z_]\w*)([^\n]*)', source, re.M):
-        macros.setdefault(name, set()).add(None if rest.startswith("(") else rest.strip())
+        value = rest.strip()
+        if rest.startswith("("):
+            call = re.fullmatch(r"\(\s*([A-Za-z_]\w*)\s*\)([^#]*)", value)
+            value = f"\0{call[1]}\0{call[2].strip()}" if call else None
+        macros.setdefault(name, set()).add(value)
     includes = re.findall(r'^[^\S\n]*#[^\S\n]*include[^\S\n]+([^\n]+)', source, re.M)
     return macros, [value.strip() for value in includes]
 
@@ -136,7 +143,12 @@ def _tree_listing(root, files):
 
 
 def _expanded_headers(operand, macros):
-    """Conservatively expand finite object-like header alternatives."""
+    """Conservatively expand finite header alternatives, macros of one parameter included.
+
+    THE BREAKAGE THIS PREVENTS (CuPy 14.3, 22 Dec 2026): its Thrust headers name their includes through such macros
+    (``__THRUST_HOST_SYSTEM_ALGORITH_HEADER_INCLUDE(fill.h)``), so no kernel compiled with CuPy's header trees had a key
+    and the store held none of them: every segment of a moving gfs_v17 run compiled its boundary layer again.
+    """
     if operand.startswith(('"', '<')):
         values = {operand}
     else:
@@ -146,10 +158,23 @@ def _expanded_headers(operand, macros):
             expanded = set()
             for value in values:
                 pieces = {""}
-                for token in re.findall(token_pattern, value):
+                tokens = re.findall(token_pattern, value)
+                position = 0
+                while position < len(tokens):
+                    token = tokens[position]
+                    position += 1
                     replacements = macros.get(token, {token})
                     if None in replacements:
                         raise ValueError("function-like computed include cannot be bound")
+                    if any(text.startswith("\0") for text in replacements):
+                        rest = "".join(tokens[position:])
+                        call = re.match(r"\s*\(([^(),]*)\)", rest)
+                        if call is None or not all(text.startswith("\0") for text in replacements):
+                            raise ValueError("function-like computed include cannot be bound")
+                        tokens[position:] = re.findall(token_pattern, rest[call.end():])
+                        bodies = (text.split("\0")[1:] for text in replacements)
+                        replacements = {"".join(call[1].strip() if part == name else part
+                                                for part in re.findall(token_pattern, body)) for name, body in bodies}
                     pieces = {left + right for left in pieces for right in replacements}
                     if len(pieces) > 256:
                         raise ValueError("computed include has too many alternatives")
@@ -454,7 +479,7 @@ class Store:
         """
         try:
             stored = json.loads(self._tree_path(token).read_text())
-            if (stored.get("schema") != SCHEMA or stored.get("token") != token
+            if (stored.get("schema") != TREE_SCHEMA or stored.get("token") != token
                     or stored.get("listing") != listing):
                 return None
             definitions = [{name: {value for value in values} for name, values in row.items()}
@@ -470,7 +495,7 @@ class Store:
             return  # racily clean: a file changed within a second of the parse; parse again next time
         try:
             _atomic(self._tree_path(token), json.dumps({
-                "schema": SCHEMA, "token": token, "listing": listing, "digest": digest,
+                "schema": TREE_SCHEMA, "token": token, "listing": listing, "digest": digest,
                 "definitions": [{name: sorted(values, key=lambda v: (v is not None, v or ""))
                                  for name, values in row.items()} for row in definitions],
                 "computed": [list(entry) for entry in computed]}).encode())

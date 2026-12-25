@@ -42,6 +42,45 @@
         "second_level_value": 0.0
       }
     },
+    "CLCH": {
+      "kind": "single-level",
+      "mode": "idw4",
+      "selector": {
+        "category": 6,
+        "discipline": 0,
+        "level_type": 100,
+        "level_value": 0.0,
+        "parameter": 22,
+        "second_level_type": 100,
+        "second_level_value": 40000.0
+      }
+    },
+    "CLCL": {
+      "kind": "single-level",
+      "mode": "idw4",
+      "selector": {
+        "category": 6,
+        "discipline": 0,
+        "level_type": 100,
+        "level_value": 80000.0,
+        "parameter": 22,
+        "second_level_type": 1,
+        "second_level_value": 0.0
+      }
+    },
+    "CLCM": {
+      "kind": "single-level",
+      "mode": "idw4",
+      "selector": {
+        "category": 6,
+        "discipline": 0,
+        "level_type": 100,
+        "level_value": 40000.0,
+        "parameter": 22,
+        "second_level_type": 100,
+        "second_level_value": 80000.0
+      }
+    },
     "CLON": {
       "kind": "time-invariant",
       "mode": "nearest",
@@ -102,6 +141,19 @@
         "level_type": 1,
         "level_value": 0.0,
         "parameter": 0,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "H_ICE": {
+      "kind": "single-level",
+      "mode": "nearest",
+      "selector": {
+        "category": 2,
+        "discipline": 10,
+        "level_type": 1,
+        "level_value": 0.0,
+        "parameter": 1,
         "second_level_type": 255,
         "second_level_value": 0.0
       }
@@ -243,6 +295,58 @@
         "level_type": 100,
         "level_value": null,
         "parameter": 0,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "TQC": {
+      "kind": "single-level",
+      "mode": "idw4",
+      "selector": {
+        "category": 1,
+        "discipline": 0,
+        "level_type": 1,
+        "level_value": 0.0,
+        "parameter": 69,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "TQI": {
+      "kind": "single-level",
+      "mode": "idw4",
+      "selector": {
+        "category": 1,
+        "discipline": 0,
+        "level_type": 1,
+        "level_value": 0.0,
+        "parameter": 70,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "TQR": {
+      "kind": "single-level",
+      "mode": "idw4",
+      "selector": {
+        "category": 1,
+        "discipline": 0,
+        "level_type": 1,
+        "level_value": 0.0,
+        "parameter": 45,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "TQS": {
+      "kind": "single-level",
+      "mode": "idw4",
+      "selector": {
+        "category": 1,
+        "discipline": 0,
+        "level_type": 1,
+        "level_value": 0.0,
+        "parameter": 46,
         "second_level_type": 255,
         "second_level_value": 0.0
       }

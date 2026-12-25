@@ -57,7 +57,7 @@ def check_pins():
     man = manifest()
     bad = []
     for rel, want in man["forward_sha256"].items():
-        with open(os.path.join(ENGINE, os.pardir, rel), "rb") as f:
+        with open(os.path.join(ENGINE, os.pardir, rel.replace("gpuwm/", "woof/", 1)), "rb") as f:     # (WOOF) the pins are gpuwm's
             got = hashlib.sha256(f.read()).hexdigest()
         if got != want:
             bad.append(rel)

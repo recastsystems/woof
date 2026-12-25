@@ -78,7 +78,7 @@ def test_shared_rain_clock_keeps_native_ksas_rounding(monkeypatch, cu):
         # (woof/core/surface_forcing.py); the clock checks for the set.
         fields={name: np.zeros((1, 1), np.float32)
                 for name in SURFACE_PRECIPITATION_FIELDS},
-        finish_step=lambda: None)
+        _end_rain_with_hold=lambda cfg: None, finish_step=lambda: None)
     cfg = SimpleNamespace(dt=150., cu_physics=cu)
     physics.PhysicsDriver._advance_cumulus_clock(
         driver, SimpleNamespace(elapsed_seconds=0.), cfg)

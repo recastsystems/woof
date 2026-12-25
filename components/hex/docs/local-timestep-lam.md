@@ -308,9 +308,10 @@ open beside it (`cuda_driver.py:3454-3810`):
   interface edge damps the coarse jump once, at the coarse sub-step, with
   the fine coefficient: over a stage the edge receives what the global-rate
   run would apply. An edge with both cells coarse damps once per coarse
-  sub-step at one third of the coefficient, which is the damping a model
-  running at 3 dts applies. Consistent with the per-class coefficient the
-  module declares.
+  sub-step with the same coefficient: the pressure change of that sub-step is
+  three times as large, so the edge is damped as fast as in the global-rate
+  run. Up to 0.7.13 it had one third of the coefficient and was
+  damped three times less.
 - **Time-average recovery.** `lts_recover_edges`/`lts_recover_interfaces`
   divide `ru_avg`/`ww_avg` by the count each entity ran, with the same
   `mpas_add(saved, mpas_div(avg, (float)count))` arithmetic as the pinned

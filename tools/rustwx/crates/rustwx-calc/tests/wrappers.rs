@@ -181,7 +181,7 @@ fn severe_wrappers_match_underlying_grid_math() {
     let shear = compute_shear(wind, 0.0, 6000.0).unwrap();
     let srh = compute_srh(wind, 3000.0).unwrap();
     let grid = GridShape::new(1, 1).unwrap();
-    let stp = compute_stp(grid, &[1500.0], &[1000.0], &[150.0], &[20.0]).unwrap();
+    let stp = compute_stp(grid, &[1500.0], &[0.0], &[1000.0], &[150.0], &[20.0]).unwrap();
     let ehi = compute_ehi(grid, &[2000.0], &[200.0]).unwrap();
     let scp = compute_scp(grid, &[3000.0], &[150.0], &[20.0]).unwrap();
 
@@ -223,9 +223,18 @@ fn surface_thermo_wrappers_match_point_formulas() {
     assert!(theta_e[0].is_finite());
     assert!(theta_e[0] > 320.0);
     assert!(heat_index[0].is_finite());
-    assert!(wind_chill[0].is_finite());
+    assert!(wind_chill[0].is_nan(), "warm air has no wind chill");
     assert!(apparent[0].is_finite());
     assert_eq!(apparent, heat_index);
+}
+
+#[test]
+fn the_screen_dewpoint_is_never_above_the_temperature() {
+    let grid = GridShape::new(1, 1).unwrap();
+    let surface = SurfaceInputs { t2_k: &[253.15], q2_kgkg: &[0.00125], ..sample_surface_inputs() };
+    let temperature_c = 253.15 - 273.15;
+    assert_eq!(compute_2m_dewpoint(grid, surface).unwrap(), vec![temperature_c]);
+    assert!((compute_2m_relative_humidity(grid, surface).unwrap()[0] - 100.0).abs() < 1e-9);
 }
 
 #[test]
@@ -434,18 +443,20 @@ fn ecape_triplet_wrapper_matches_masked_fields() {
 
 #[test]
 fn fixed_stp_wrapper_uses_operational_thresholds() {
-    let grid = GridShape::new(3, 1).unwrap();
+    let grid = GridShape::new(6, 1).unwrap();
 
     let stp = compute_stp_fixed(FixedStpInputs {
         grid,
-        sbcape_jkg: &[1500.0, 1500.0, 1500.0],
-        lcl_m: &[500.0, 1000.0, 1000.0],
-        srh_1km_m2s2: &[150.0, 150.0, 150.0],
-        shear_6km_ms: &[20.0, 12.0, 40.0],
+        sbcape_jkg: &[1500.0, 1500.0, 1500.0, 1500.0, 1500.0, 0.0],
+        sbcin_jkg: &[0.0, -50.0, -10.0, -125.0, -200.0, f64::NAN],
+        lcl_m: &[500.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0],
+        srh_1km_m2s2: &[150.0; 6],
+        shear_6km_ms: &[20.0, 12.0, 40.0, 20.0, 20.0, 20.0],
     })
     .unwrap();
 
-    assert_eq!(stp, vec![1.0, 0.0, 1.5]);
+    // The capped place reads half, the closed one nothing (Storm Prediction Center, the CIN term).
+    assert_eq!(stp, vec![1.0, 0.0, 1.5, 0.5, 0.0, 0.0]);
 }
 
 #[test]
@@ -472,15 +483,16 @@ fn compatibility_stp_wrapper_routes_to_fixed_formula() {
     let explicit = compute_stp_fixed(FixedStpInputs {
         grid,
         sbcape_jkg: &[1500.0],
+        sbcin_jkg: &[-80.0],
         lcl_m: &[500.0],
         srh_1km_m2s2: &[150.0],
         shear_6km_ms: &[20.0],
     })
     .unwrap();
-    let compat = compute_stp(grid, &[1500.0], &[500.0], &[150.0], &[20.0]).unwrap();
+    let compat = compute_stp(grid, &[1500.0], &[-80.0], &[500.0], &[150.0], &[20.0]).unwrap();
 
     assert_eq!(compat, explicit);
-    assert_eq!(compat, vec![1.0]);
+    assert_eq!(compat, vec![0.8]);
 }
 
 #[test]

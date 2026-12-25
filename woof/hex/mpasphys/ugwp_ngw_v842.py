@@ -122,7 +122,7 @@ static const float hex_divisor_47a8c000 = 86400.f;
 
 #ifndef NGW_HOST
 #define NGW_DEVICE __device__
-// bl_ugwpv1_ngw.F:211-231, single-precision additive arithmetic.
+// bl_ugwpv1_ngw.F:211-231 — single-precision additive arithmetic.
 // cires_tauamf_data.F:100-109; cires_ugwpv1_solv2.F:732-733,807-808:
 // strict x86 arithmetic preserves quiet operand NaNs and produces negative
 // indefinite for invalid arithmetic. CUDA's canonical 0x7fffffff differs.
@@ -181,7 +181,7 @@ NGW_DEVICE float ngw_max(float a,float b) {return a!=a || b!=b ? a : (a>b?a:b);}
 NGW_DEVICE float ngw_min(float a,int b) {return ngw_min(a,float(b));}
 NGW_DEVICE float ngw_max(float a,int b) {return ngw_max(a,float(b));}
 
-// cires_ugwpv1_initialize.F:65-100, init_nazdir; cardinal directions are exact for naz=4.
+// cires_ugwpv1_initialize.F:65-100 — init_nazdir; cardinal directions are exact for naz=4.
 NGW_DEVICE void ngw_init_nazdir(int naz,float pi2,float *xaz,float *yaz) {
   float drad=ngw_div(pi2,float(naz));
   if(naz!=4) {
@@ -194,7 +194,7 @@ NGW_DEVICE void ngw_init_nazdir(int naz,float pi2,float *xaz,float *yaz) {
     xaz[3]=-1.f;yaz[3]=0.f;xaz[4]=0.f;yaz[4]=-1.f;
   }
 }
-// cires_ugwpv1_initialize.F:216-269,302-334,363-391, full default source spectra.
+// cires_ugwpv1_initialize.F:216-269,302-334,363-391 — full default source spectra.
 NGW_DEVICE void ngw_init_sources(float pi2,float *out) {
   float ch[NW+1],spf[NW+1],xaz[NA+1],yaz[NA+1];
   const float bns=.02f,bns2=bns*bns,bns4=bns2*bns2,mstar=6.28e-3f/hex_divisor_40000000;
@@ -222,7 +222,7 @@ NGW_DEVICE void ngw_init_sources(float pi2,float *out) {
     }
   }
 }
-// cires_ugwpv1_initialize.F:416-440, unused default alternative solver metadata initialization.
+// cires_ugwpv1_initialize.F:416-440 — unused default alternative solver metadata initialization.
 NGW_DEVICE void ngw_initsolv_lsatdis(int nwaves,int nazdir,int nstoch,float effac,
                                     int &nwav,int &nazd,int &nst,float &eff) {
   if(nwaves==0 || nstoch==1) {nwav=4;nazd=4;nst=0;eff=1.f;}
@@ -237,7 +237,7 @@ const float *prsi,const float *zmet,const float *zmeti,const float *raincv,const
 float *rublten,float *rvblten,float *rthblten,float *pdudt,float *pdvdt,float *pdtdt,float *dked,float *zngw,
 float *init_state,int *index_state,float *weight_state,int *status,
 const float *native_xlat=0,const int *native_indices=0,const float *native_weights=0,int *launch_state=0,bool initialize_only=false) {
-// bl_ugwpv1_ngw.F:54-104, native single-precision constants and zeta centers.
+// bl_ugwpv1_ngw.F:54-104 — native single-precision constants and zeta centers.
 const int levs=NL, nwav=NW, nazd=NA;
 int ilaunch=55;
 const float pi=3.141592653589793f, grav=9.80616f, cpd=1004.5f, rd=287.f, rv=461.6f;
@@ -255,7 +255,7 @@ const float dw2min=1.f, omega2=ngw_mul(2.f,omega1);
 const float hpscale=7000.f, rhp=ngw_div(1.f,hpscale), rh4=ngw_mul(.25f,rhp);
 const float mkzmin=ngw_div(pi2,80000.f), mkz2min=ngw_mul(mkzmin,mkzmin);
 const float mkzmax=ngw_div(pi2,500.f), ucrit=ngw_div(.02f,mkzmax);
-// cires_ugwpv1_module.F:29-76,115-154, fixed MPAS module controls.
+// cires_ugwpv1_module.F:29-76,115-154 — fixed MPAS module controls.
 const float maxdudt=450.e-5f, max_eps=450.f*4.e-4f, maxdtdt=(450.f*4.e-4f)*1.e-3f;
 const float dked_min=.01f, dked_max=450.f, ipr_ktgw=1.f/hex_divisor_40400000, pr_kdis=1.f/(1.f+1.f);
 const int knob_ugwp_doheat=1, knob_ugwp_dokdis=2;
@@ -266,7 +266,7 @@ float kvg[NL+2],ktg[NL+2],krad[NL+2],kion[NL+2];
 float zci[NW+1],zdci[NW+1],zcosang[NA+1],zsinang[NA+1];
 init_zu[1]=ngw_div(.5f,rdzw[0]);
 for(int k=2;k<=levs;++k) init_zu[k]=ngw_add(init_zu[k-1],dzu[k-1]);
-// cires_ugwpv1_module.F:214-245, background pressure and initial launch layer.
+// cires_ugwpv1_module.F:214-245 — background pressure and initial launch layer.
 for(int k=1;k<=levs;++k) {
   zkm[k]=ngw_mul(.001f,init_zu[k]);
   pmb[k]=ngw_mul(101325.f,ngw_exp(ngw_div(ngw_neg(init_zu[k]),hpscale)));
@@ -274,7 +274,7 @@ for(int k=1;k<=levs;++k) {
 int initial_k;
 for(initial_k=levs;initial_k>=1;--initial_k) if(pmb[initial_k]>psrc) break;
 ilaunch=ngw_max(initial_k-1,5);
-// cires_ugwpv1_initialize.F:103-178, init_global_gwdis, including super RF.
+// cires_ugwpv1_initialize.F:103-178 — init_global_gwdis, including super RF.
 const float vusurf=2.e-5f, musurf=2.e-5f/hex_divisor_3ff9999a, alpha=1.f/hex_divisor_47a8c000/hex_divisor_41700000, kdrag=1.f/hex_divisor_47a8c000/hex_divisor_41f00000;
 float rtau_fv3=ngw_div(ngw_div(1.f,86400.f),10.f);
 float pih_dlog=ngw_div(pih,ngw_log(ngw_div(750.f,pmb[levs])));
@@ -292,7 +292,7 @@ for(int k=1;k<=levs;++k) {
   }
 }
 kion[levs+1]=kion[levs]; krad[levs+1]=krad[levs]; kvg[levs+1]=kvg[levs]; ktg[levs+1]=ktg[levs];
-// cires_ugwpv1_initialize.F:545-646, initsolv_wmsdis, MPAS version=1.
+// cires_ugwpv1_initialize.F:545-646 — initsolv_wmsdis, MPAS version=1.
 const float v_kxw=ngw_div(pi2,lhmet), rv_kxw=ngw_div(1.f,v_kxw), zms=ngw_div(pi2,lzstar);
 float zang=ngw_div(pi2,float(nazd)), znorm=0.f;
 for(int a=1;a<=nazd;++a) {
@@ -301,7 +301,7 @@ for(int a=1;a<=nazd;++a) {
   znorm=ngw_add(znorm,ngw_abs(zcosang[a]));
 }
 float zaz_fct=ngw_div(2.f,znorm);
-// cires_ugwpv1_initialize.F:588-615, native Scinocca stretching, before version=1 overwrites it.
+// cires_ugwpv1_initialize.F:588-615 — native Scinocca stretching, before version=1 overwrites it.
 float zxmax=ngw_div(1.f,2.5f),zxmin=ngw_div(1.f,125.f);
 float zxran=ngw_sub(zxmax,zxmin), zdx0=ngw_div(zxran,float(nwav-1));
 float ae1=ngw_div(zxran,.25f);
@@ -313,7 +313,7 @@ for(int w=1;w<=nwav;++w) {
   zci[w]=ngw_div(1.f,zx);
   zdci[w]=ngw_mul(ngw_mul(ngw_mul(ngw_mul(zci[w],zci[w]),ngw_div(zx1,.25f)),ngw_exp(a)),zdx0);
 }
-// cires_ugwpv1_initialize.F:621-642, version is fixed to 1 by native module controls.
+// cires_ugwpv1_initialize.F:621-642 — version is fixed to 1 by native module controls.
 const float bnfix=6.28f/hex_divisor_43960000;
 float dlzmet=ngw_div(ngw_sub(lzmax,lzmin),float(nwav-1));
 for(int w=1;w<=nwav;++w) {
@@ -328,24 +328,24 @@ if(init_state && col==0) {
   for(int a=1;a<=nazd;++a) {init_state[2*nwav+a-1]=zcosang[a];init_state[2*nwav+nazd+a-1]=zsinang[a];}
   for(int k=1;k<=levs+1;++k) {init_state[2*nwav+2*nazd+k-1]=kvg[k];init_state[2*nwav+2*nazd+levs+1+k-1]=kion[k];}
 }
-// cires_tauamf_data.F:14-57, cires_indx_ugwp latitude indices (one based).
+// cires_tauamf_data.F:14-57 — cires_indx_ugwp latitude indices (one based).
 float lat_deg=ngw_mul(rad_to_deg,lat_r[col]);
 int j2=ntlat;
 for(int i=1;i<=ntlat;++i) if(lat_deg<taulat[i-1]) {j2=i;break;}
 j2=ngw_min(j2,ntlat); int j1=ngw_max(j2-1,1);
 float lat_w2=j1!=j2?ngw_div(ngw_sub(lat_deg,taulat[j1-1]),ngw_sub(taulat[j2-1],taulat[j1-1])):1.f;
 float lat_w1=ngw_sub(1.f,lat_w2);
-// bl_ugwpv1_ngw.F:132-157, preserve the inner driver's saved latitude arguments.
+// bl_ugwpv1_ngw.F:132-157 — preserve the inner driver's saved latitude arguments.
 if(native_indices) {j1=native_indices[col];j2=native_indices[nc+col];
 lat_w1=native_weights[col];lat_w2=native_weights[nc+col];}
 if(index_state) {index_state[col]=j1;index_state[nc+col]=j2;}
 if(weight_state) {weight_state[col]=lat_w1;weight_state[nc+col]=lat_w2;}
 if(initialize_only) return;
-// mpas_atmphys_driver_gwdo.F:304,474-511, intentionally different rad2deg constant.
+// mpas_atmphys_driver_gwdo.F:304,474-511 — intentionally different rad2deg constant.
 float xlat_value=ngw_mul(lat_r[col],180.f/hex_divisor_40490fda);
 if(native_xlat) xlat_value=native_xlat[col];
 float local_xlat[1]={xlat_value};
-// cires_tauamf_data.F:60-110, tau_amf_interp; one time search per column.
+// cires_tauamf_data.F:60-110 — tau_amf_interp; one time search per column.
 // cires_tauamf_data.F:82-110: outside the final DAYS entry native leaves
 // it2 unset. Published strict runs sometimes fault, but every completed
 // probe has the ordinary finite NGW rates (the climate multiplier is zero).
@@ -360,7 +360,7 @@ float tw1=ngw_sub(1.f,tw2);
 float tx1_source=ngw_add(ngw_mul(tau[(it1-1)*ntlat+j1-1],lat_w1),ngw_mul(tau[(it1-1)*ntlat+j2-1],lat_w2));
 float tx2_source=ngw_add(ngw_mul(tau[(it2-1)*ntlat+j1-1],lat_w1),ngw_mul(tau[(it2-1)*ntlat+j2-1],lat_w2));
 float tau_amf=ngw_add(ngw_mul(tx1_source,tw1),ngw_mul(tw2,tx2_source));
-// cires_ugwpv1_triggers.F:11-62, slat_geos5_2020.
+// cires_ugwpv1_triggers.F:11-62 — slat_geos5_2020.
 float latdeg=ngw_abs(xlat_value),flat_gw,tem;
 if(latdeg<15.3f) {
   tem=ngw_div(ngw_sub(latdeg,3.f),12.5f);
@@ -377,7 +377,7 @@ if(xlat_value<=-31.f) {
   if(latdeg>=60.f) {tem=ngw_div(ngw_sub(latdeg,60.f),30.f);flat_gw=ngw_exp(ngw_mul(ngw_neg(tem),tem));}
 }
 float tau_value=ngw_mul(amp,flat_gw);
-// bl_ugwpv1_ngw.F:183-204 and cires_ugwpv1_module.F:326-383, rain conversion and ngwflux_update.
+// bl_ugwpv1_ngw.F:183-204 and cires_ugwpv1_module.F:326-383 — rain conversion and ngwflux_update.
 float rain=ngw_mul(ngw_add(raincv[col],rainncv[col]),.001f);
 float tau_3dt=ngw_add(ngw_mul(tau_value,1.f),ngw_mul(0.f,tau_amf));
 if(rain>0.f) {
@@ -1395,7 +1395,7 @@ pdtdt[((k-1)*nc)+col] = ngw_add(pdtdt[((k-1)*nc)+col], mf_diss_heat);
 }
 // cires_ugwpv1_solv2.F:993
 }
-// bl_ugwpv1_ngw.F:211-231, additive driver tendencies; diagnostics remain temperature rates.
+// bl_ugwpv1_ngw.F:211-231 — additive driver tendencies; diagnostics remain temperature rates.
 for(int k=1;k<=levs;++k) {
   int i=(k-1)*nc+col;
   rthblten[i]=ngw_add(rthblten[i],ngw_div(pdtdt[i],prslk[i]));
@@ -1406,7 +1406,7 @@ for(int k=1;k<=levs;++k) {
   rvblten[i]=ngw_add(rvblten[i],pdvdt[i]);
 }
 status[col]=0;
-// cires_ugwpv1_solv2.F:249-253, SAVE ilaunch after the final native column.
+// cires_ugwpv1_solv2.F:249-253 — SAVE ilaunch after the final native column.
 if(launch_state) launch_state[col]=ilaunch;
 }
 
@@ -1420,7 +1420,7 @@ if(col<nc) ngw_column(col,nc,ntlat,0,1.f,0.f,0.f,rdzw,dzu,lat_r,taulat,
   nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,
   initial,indices,weights,nullptr,nullptr,nullptr,nullptr,nullptr,true);
 }
-// bl_ugwpv1_ngw.F:167-236, whole-column driver launch.
+// bl_ugwpv1_ngw.F:167-236 — whole-column driver launch.
 extern "C" __global__ void ngw_run(int nc,int ntlat,int ntday,float dtp,float amp,float day,
 const float *rdzw,const float *dzu,const float *lat_r,const float *taulat,const float *days,const float *tau,
 const float *um,const float *vm,const float *tm,const float *qm,const float *prsl,const float *prslk,
@@ -1430,7 +1430,7 @@ float *init_state,int *index_state,float *weight_state,int *status) {
 int col=blockDim.x*blockIdx.x+threadIdx.x;
 if(col<nc) ngw_column(col,nc,ntlat,ntday,dtp,amp,day,rdzw,dzu,lat_r,taulat,days,tau,um,vm,tm,qm,prsl,prslk,prsi,zmet,zmeti,raincv,rainncv,rublten,rvblten,rthblten,pdudt,pdvdt,pdtdt,dked,zngw,init_state,index_state,weight_state,status);
 }
-// bl_ugwpv1_ngw.F:120-236, exact captured inner MPAS argument boundary.
+// bl_ugwpv1_ngw.F:120-236 — exact captured inner MPAS argument boundary.
 extern "C" __global__ void ngw_run_boundary(int nc,int ntlat,int ntday,float dtp,float amp,float day,
 const float *rdzw,const float *dzu,const float *lat_r,const float *taulat,const float *days,const float *tau,
 const float *um,const float *vm,const float *tm,const float *qm,const float *prsl,const float *prslk,
@@ -1441,7 +1441,7 @@ const float *native_xlat,const int *native_indices,const float *native_weights,i
 int col=blockDim.x*blockIdx.x+threadIdx.x;
 if(col<nc) ngw_column(col,nc,ntlat,ntday,dtp,amp,day,rdzw,dzu,lat_r,taulat,days,tau,um,vm,tm,qm,prsl,prslk,prsi,zmet,zmeti,raincv,rainncv,rublten,rvblten,rthblten,pdudt,pdvdt,pdtdt,dked,zngw,init_state,index_state,weight_state,status,native_xlat,native_indices,native_weights,launch_state);
 }
-// mpas_atmphys_driver_gwdo.F:648-657,676-683, whole-GWDO subtraction and writeback.
+// mpas_atmphys_driver_gwdo.F:648-657,676-683 — whole-GWDO subtraction and writeback.
 extern "C" __global__ void ngw_writeback(int nword,int diags,
 const float *ru,const float *rv,const float *rt,const float *du,const float *dv,const float *dt,
 const float *before_u,const float *before_v,
@@ -1510,7 +1510,7 @@ def shared_math_header() -> str:
     if _tc.fast_native_math_enabled():
         # experimental WOOF_HEX_FAST_NATIVE_MATH: CUDA's own binary32 functions, no binary64 steps
         return (
-            "// WOOF_HEX_FAST_NATIVE_MATH: CUDA binary32 elementary functions\n"
+            "// GPUWM_HEX_FAST_NATIVE_MATH: CUDA binary32 elementary functions\n"
             "#define ngw_exp(x) expf((x))\n"
             "#define ngw_log(x) logf((x))\n"
             "#define ngw_pow(x,y) powf((x),(y))\n"
@@ -1550,7 +1550,8 @@ def _module(nlev: int, math_header: str, device_id: int):
     if not math_header.strip():
         raise RuntimeError("UGWP needs the shared float32 device math header; "
                            "the base rkind_libm.py has host hooks only")
-    source = cuda_source(nlev, math_header)
+    from .binary32_source import default_text
+    source = default_text(cuda_source(nlev, math_header))
     with cp.cuda.Device(device_id):
         # Direct NVRTC preserves --ftz=false; CuPy RawModule appends --ftz=true.
         # The native physics door need not install the generic CuPy AOT bridge.

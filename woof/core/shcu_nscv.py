@@ -156,7 +156,8 @@ def launch_shcu_nscv(*, t, qv, qc, qi, p, p8w, pi, rho, u, v, dz8w, w,
                      raincv, xland, hpbl, hfx, qfx, hbot, htop,
                      dt: float, mp_physics: int, pgcon: float,
                      f_qc: bool, f_qi: bool, out=None,
-                     check_status: bool = True, convective_cloud: bool = False):
+                     check_status: bool = True, convective_cloud: bool = False,
+                     closed: bool = False):
     """Run NSCV over FP32 device columns; return its WRF-named outputs.
 
     Level arrays are ``(nz, ny, nx)``; ``p8w`` and ``w`` are
@@ -167,7 +168,8 @@ def launch_shcu_nscv(*, t, qv, qc, qi, p, p8w, pi, rho, u, v, dz8w, w,
     ``convective_cloud`` also returns ``cnvw`` / ``cnvc`` (nz, ny, nx): the
     shallow updraft's convective cloud water (kg/kg) and cover as NOAA's SAMF
     diagnoses them for the radiation (ccpp-physics samfshalcnv.f).  Output
-    only: no other output moves a word.
+    only: no other output moves a word.  ``closed`` runs the statements that
+    close the column's water and heat (core/sas_budget.py).
     """
     import cupy as cp
 
@@ -218,6 +220,8 @@ def launch_shcu_nscv(*, t, qv, qc, qi, p, p8w, pi, rho, u, v, dz8w, w,
     from woof.core.kernels import get_kernel
 
     kernel = get_kernel("shcu_nscv", "shcu_nscv_column")
+    from woof.core.sas_budget import condensate_classes
+    ncloud = condensate_classes(nscv_ncloud(mp_physics), closed, bool(f_qi))
     k = nscv_constants()
     ncol = ny * nx
     tile = nscv_tile_columns(kernel, ncol)
@@ -231,7 +235,7 @@ def launch_shcu_nscv(*, t, qv, qc, qi, p, p8w, pi, rho, u, v, dz8w, w,
             out["rthshten"], out["rqvshten"], out["rqcshten"],
             out["rqishten"], out["rushten"], out["rvshten"],
             out["pratesh"], hbot, htop, status, ws,
-            DTYPE(dt), DTYPE(pgcon), np.int32(nscv_ncloud(mp_physics)),
+            DTYPE(dt), DTYPE(pgcon), np.int32(ncloud),
             np.int32(bool(f_qc)), np.int32(bool(f_qi)),
             k["cp"], k["cliq"], k["cpv"], k["g"], k["xlv"], k["r_d"],
             k["r_v"], k["ep_1"], k["cice"], k["xls"], k["psat"],

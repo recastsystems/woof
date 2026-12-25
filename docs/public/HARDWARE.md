@@ -11,14 +11,37 @@ separately and by hand:
 
 ## The short version
 
-Tell the wizard your card; it sizes the grids:
+The wizard measures the card in the computer and sizes the grid to it:
 
 ```bash
-# --card, --cycle and --out are the required trio; --vram-gib N
-# replaces --card for a capacity between the named tiers.
-woof domain --point 35.3,-97.5 --card 24gb \
-  --cycle 1999-05-03T12 --hours 6 --out configs/myarea.toml
+woof domain --point 41.5,-94 --root-dx 3 --source hrrr \
+  --cycle 2024-05-21T18 --hours 1 --out configs/myarea.toml
 ```
+
+`--card 24gb` sizes for another card, and `--vram-gib N` for a capacity between
+the named ones; a computer without a card needs one of the two.
+
+What that writes for each card when nothing else is set (49 levels, the 3 km suite):
+
+| Card | Grid cells | Area | Card memory set aside for the suite's kernels |
+|---|---:|---:|---:|
+| 8 GB | 236 x 188 | 708 x 564 km | 2.23 GiB |
+| 10 GB | 316 x 252 | 948 x 756 km | 2.29 GiB |
+| 12 GB | 378 x 302 | 1134 x 906 km | 2.36 GiB |
+| 16 GB | 476 x 380 | 1428 x 1140 km | 2.48 GiB |
+| 24 GB | 592 x 472 | 1776 x 1416 km | 2.71 GiB |
+| 32 GB | 732 x 584 | 2196 x 1752 km | 2.95 GiB |
+| 48 GB | 954 x 762 | 2862 x 2286 km | 3.58 GiB |
+| 96 GB | 1038 x 830 | 3114 x 2490 km | 3.79 GiB |
+
+At 96 GB the HRRR's own grid, not the card, stops the domain at this point: the wizard says so, and sizes the forecast at
+54 GiB of a 90 GiB budget. The memory set aside depends on the physics suite and grows with the card; `woof domain`
+prints it ("Reserved from free VRAM") for the card and suite it sizes.
+
+Host RAM does not follow the card. It is set by the forcing, which is decoded in float64 on the source's own grid for
+every valid time in the files, so the same card needs about 1.4 GiB of RAM for a 40 x 50 degree ERA5 box and 44 GiB for
+the global field over the same 8 times. Budget 8 to 16 times the forcing GRIB's size on disk; `woof run` prints what
+the decode holds. [Host memory](#host-memory-ram-which-nothing-above-prices) gives the sum.
 
 Choose the vertical resolution and streaming mode before sizing:
 
@@ -68,24 +91,17 @@ a missing time is diagnosed before the config is written. The same cadence
 is written to the case, WPS namelist, and fetch hints. With no supplied files,
 the source defaults are unchanged.
 
-A wider supplied window also costs memory: preparation and a resident
-forecast retain every boundary interval after the start, including intervals beyond
-the requested forecast end. The wizard, `woof check`, and launch admission
-use that actual retained count. Shortening `--hours` alone does not remove
-those intervals; supply a narrower input window to reduce them.
-
-| card tier | flat reserve | working budget | what fits (measured examples) |
-|---|---|---|---|
-| 12 GiB | 4 GiB | 8 GiB | Four domains: 156x126 / 312x256 / 336x276 / 268x220, or 398x318 single-domain at 12 km. **Windows: experimental** (see below) |
-| 16 GiB | 4 GiB | 12 GiB | full 12-3-1-0.5 km four-domain ladder at ~3.3 GiB alloc estimate |
-| 24 GiB | 4 GiB | 20 GiB | four domains: 170x136 (12 km), 336x272 (3 km), 360x294 (1 km), 288x236 (500 m) |
-| 32 GiB | 6 GiB | 26 GiB | the reference-class case: 4 domains to 500 m at 400x400+ |
+A longer forecast does not cost card memory: the card holds one interval of the
+lateral boundary series, on one card or several, with or without nests, and the
+next is loaded from host memory at each forcing time. The wizard, `woof check` and the
+launch gate price that one interval. Preparation keeps the whole series in host
+memory, including intervals of a wider supplied window beyond the forecast end.
 
 ## Drivers, CUDA majors and GPU architectures
 
 The GPU extra comes in two CUDA majors. Install one per environment.
 
-| | `all-cu12` (also `gpu-cu12`, `gpu`, `all` and the desktop runtime) | `all-cu13` |
+| | `all-cu12` (also `gpu-cu12`, `gpu` and `all`) | `all-cu13` |
 |---|---|---|
 | Minimum NVIDIA driver | R525: 525.60.13 on Linux, 527.41 on Windows (CUDA 12.0) | R580 (CUDA 13.0) |
 | NVRTC that compiles the forecast kernels on your machine | 12.9 (12.9.86 on 2026-10-15) | 13.4 (13.4.92 on 2026-10-15) |
@@ -580,7 +596,7 @@ envelope terms anywhere.)
 So on Linux the projection **is** the itemized alloc estimate, and the
 envelope over it is the affine form described above.
 
-**The reserve is not flat either.** It carries the same local-memory
+**The reserve depends on the physics suite.** It carries the same local-memory
 backing store, which is a property of the SELECTED KERNEL SET: 1.93 GiB
 for WSM6 + MYNN, 2.91 for the Thompson default, 3.94 for NSSL2
 double-moment, all on the reference 5090 profile. The wizard used to
@@ -607,10 +623,14 @@ it is the one that runs out first. The two fail nothing alike:
 - **VRAM** runs out as a Python exception, with a traceback naming the
   allocation.
 - **Host RAM** runs out as a signal. The kernel OOM killer sends
-  SIGKILL, which no process can catch: your shell prints `Killed` and
-  that is the whole message. systemd stopping the session scope after
-  an OOM (`OOMPolicy=stop`), or a userspace watchdog such as `earlyoom`
-  or `nohang`, sends SIGTERM first -- your shell prints `Terminated`,
+  SIGKILL, which no process can catch. A run whose stage was killed this
+  way reads the kernel's count of such kills and says that the computer
+  ran out of memory, how much its largest process held, and which setting
+  to lower. When the kill took the `woof` command itself, your shell
+  prints `Killed` and that is the whole message. systemd stopping the
+  session scope after an OOM (`OOMPolicy=stop`), or a userspace watchdog
+  such as `earlyoom` or `nohang`, sends SIGTERM first -- your shell
+  prints `Terminated`,
   and woof catches that one: it prints the phase the run had reached,
   its own resident set size, its CuPy pool, the senders worth checking,
   and the paths of the worker logs your terminal never saw.
@@ -630,9 +650,9 @@ host bytes  ~  8 B  x  2-D fields per valid time
 Every factor is larger than it first looks:
 
 - **2-D fields per valid time** counts horizontal slices, not
-  variables. `woof fetch --source era5` asks CDS for 5 pressure-level
-  variables on the 37 standard levels plus 23 single-level variables --
-  208 full 2-D arrays at every valid time. The certified GFS ladder is
+  variables. `woof fetch --source era5` asks for 9 pressure-level
+  variables on the 37 standard levels plus 24 single-level variables --
+  357 full 2-D arrays at every valid time. The certified GFS ladder is
   5 x 21 + 19 = 124. These are the retrievals this tool writes; a
   narrower request decodes proportionally less, and `woof check`
   prices the count your forcing files actually carry rather than this
@@ -654,12 +674,12 @@ Every factor is larger than it first looks:
   keeps one frozen set after that, because a nest re-ingests the same
   forcing onto its own grid.
 
-Worked, at ERA5's 208 fields per valid time over 8 valid times:
+Worked, at ERA5's 357 fields per valid time over 8 valid times:
 
 | forcing extent | source grid | per valid time | 8 times, held twice |
 |---|---|---|---|
-| global, 0.25 deg | 721 x 1440 | 1.61 GiB | **25.74 GiB** |
-| 40 x 50 deg box, 0.25 deg | 161 x 201 | 51.4 MiB | **0.80 GiB** |
+| global, 0.25 deg | 721 x 1440 | 2.76 GiB | **44.19 GiB** |
+| 40 x 50 deg box, 0.25 deg | 161 x 201 | 88.1 MiB | **1.38 GiB** |
 
 A factor of 32 for the same forecast on the same card. It is why the
 first question to ask about a run that died without saying anything is
@@ -707,9 +727,7 @@ case as well as its size.
      --area 25,-110,50,-70 --out data/era5
    ```
 
-   For ERA5 that writes the two-part CDS request and the script that
-   retrieves it, with `--area` as the box CDS crops to; for the
-   downloading sources it crops the fetch itself. `woof domain`
+   `--area` crops the fetch itself. `woof domain`
    suggests areas with the required margin already built in.
 
 2. **Ask for only the window the forecast consumes.** The host cost is
@@ -805,14 +823,13 @@ not price that.
   `--reserve-gib`. The same affine estimator applies without the WDDM
   pool-slack term (see above), so the same card sizes a somewhat larger
   grid than its Windows twin -- both lanes are measured now.
-- Throughput is better than the Windows numbers below suggest.
+- Throughput is better than Windows gives on the same card.
   Node 2's 438x352x49 single domain at dt 60 s, Morrison + RTE-RRTMGP +
   YSU + Noah + KF, ran 6 simulated hours in 400 s on a 4090 --
   **0.147 wall-s per simulated minute per Mcell**. The same physics and
   time step on the Windows/WDDM 5090 costs 0.229 by the same measure, on
-  the stronger card: the gap is the platform, not the hardware, so size a
-  Linux run against the Linux figure rather than the Windows tables
-  below.
+  the stronger card: the gap is the platform, not the hardware. The tables
+  below are Linux runs.
 - Output volume, not VRAM, is the binding constraint on a long Linux
   run: node 1's 6 h two-domain 12/3 km forecast wrote 24 GB of
   `wrfout` (32 frames at 15-minute cadence), and node 2's 438x352x49
@@ -824,17 +841,36 @@ not price that.
 - The stock-WRF interoperability receipts (serial and 12/24-rank MPI)
   were produced on Linux nodes ([WRF-INTEROP.md](WRF-INTEROP.md)).
 
-## Throughput reference points (all measured, RTX 5090)
+## Throughput reference points
 
-| workload | rate |
-|---|---|
-| 250x200x49 single domain, Morrison + RTE+RRTMGP + YSU + Noah + Kain-Fritsch, dt 60 s (the [FIRST-LIGHT acceptance run](FIRST-LIGHT.md#5-run-measured-6-h-forecast-in-36-min)) | ~0.55 s/step incl. output; 6 h in 3.6 min |
-| four domains 12/3/1/0.5 km to 400x400, matched-run configuration | 67.2 wall-s per simulated minute whole-tree (61.4 pre-convective, 72.9 convective) |
-| 500 m offline downscaled child, 400x400x49, dt 2.5 s | 0.91 s/step warm; 3 h in 66 min |
-| legacy RRTMG vs RTE+RRTMGP (same 3-domain stack, radt 12/3/1) | 34.8 vs 18.7 wall-s per simulated minute |
+Seconds of wall time per forecast hour, each read from the run's own files. The
+3 km rows are the benchmark recipe of [benchmarks.md](../benchmarks.md) (GFS
+start, 15 s step, Thompson, MYNN, RUC and legacy RRTMG, hourly history), on
+one host with eight 96 GB cards of compute capability 12.0 and gpuwm 3.0.14;
+a row is the median of its repeats.
 
-Absolute numbers are properties of that machine (they vary up to ~30%
+| Forecast | Grid | Cards | Seconds per forecast hour |
+|---|---|---|---|
+| 600 km wide, 3 km | 200 x 160 x 49 | 1 | 7.3 |
+| 1050 km wide, 3 km | 350 x 280 x 49 | 1 | 15.5 |
+| 1500 km wide, 3 km | 500 x 400 x 49 | 1 | 33.0 (strict numerics 37.9) |
+| 1950 km wide, 3 km | 650 x 520 x 49 | 1 | 52.8 |
+| 3600 km square, 3 km | 1200 x 1200 x 50 | 1 / 2 / 4 / 8 | 228 / 132 / 77 / 54 |
+| CONUS, 3 km, HRRR start, 20 s step | 1799 x 1059 x 50 | 2 / 4 / 8 | 164 / 86 / 60 |
+
+Two later runs, on smaller cards:
+
+| Forecast | Grid | Card | Seconds per forecast hour |
+|---|---|---|---|
+| 900 km wide, 3 km, HRRR start, 6 h, nothing set (3.1) | 300 x 300 x 49 | 16 GB, compute capability 12.0 | 20.5 of model steps (3.0.18: 30.5) |
+| 12 km with a 3 km nest, adaptive step, 12 h, every map drawn during the run (3.0.18) | 134 x 138 x 49 and 232 x 248 x 49 | 32 GB, compute capability 12.0 | 20.6 for both grids together |
+
+A nest costs what its own grid costs at its own time step, plus the outer
+grid's: 3 km to 1 km is three nest steps for each outer step.
+
+Absolute numbers are properties of the machine (they vary up to ~30%
 between sessions on the same box); ratios travel better than absolutes.
+`woof bench report RUN` prints the same figure for a run of your own.
 
 ## FP32, subnormals, and GPU-model caveats
 

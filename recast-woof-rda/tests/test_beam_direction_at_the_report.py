@@ -28,4 +28,5 @@ def test_a_uniform_south_wind_is_read_back_everywhere():
     vr = build_multi_radar_3d_obs([volume], grid, 0.0, 120.0, build_clear_air=False)["vr"]
     assert len(vr["latitude"]) > 5000
     error = vr["radialVelocity"] - 30.0 * vr["cosAzimuthCosTilt"]
-    assert np.abs(error).max() < 0.05, np.abs(error).max()                                # was 0.7 m/s 200 km to the east
+    # was 0.7 m/s 200 km to the east; _along is a round earth's direction, 0.1 degree or 0.05 m/s from the flattened one's
+    assert np.abs(error).max() < 0.1, np.abs(error).max()

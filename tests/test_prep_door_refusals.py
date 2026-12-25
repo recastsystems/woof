@@ -27,6 +27,7 @@ reconciling doors named in one message.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -189,9 +190,12 @@ def walk(tmp_path_factory):
     assert imported.returncode == 0, imported.stderr
     config = (root / "mycase.toml").read_text(encoding="utf-8")
     assert "nz = 44" in config, config
-    # No LADDER -- the importer mentions eta_levels in a comment, but a
-    # stock WRF namelist carries none to translate, so no key lands.
-    assert "eta_levels =" not in config, config
+    # The importer writes the levels WRF computes for a namelist that lists
+    # none.  A config without a ladder is still written by hand, and its
+    # refusals are what this file covers, so the ladder is taken out.
+    config, found = re.subn(r"(?ms)^eta_levels = \[.*?^\]\n", "", config)
+    assert found == 1, config
+    (root / "mycase.toml").write_text(config, encoding="utf-8")
 
     data = root / "data"
     data.mkdir()

@@ -74,7 +74,13 @@ its inputs and references are retained under
 `FARM_POWER` and `FARM_HUB_WIND` carry individual and farm diagnostics;
 `WIND_TKE_SOURCE` and `WIND_TKE_SOURCE_MAX` carry the TKE source in m2/s3.
 The run receipt records turbine and farm order, input identity and
-options. Power is an ideal aerodynamic diagnostic, not metered generation:
+options. Inventory curves are drawn at 1.225 kg/m3 and read at the wind of equal
+power in the model's air (IEC 61400-12-1), so a farm above its rated wind makes
+its rated power at any elevation. Native WRF tables are read the same way by
+the WRF 4.8 Fitch scheme (the default). `WOOF_WIND_AIR_DENSITY=0`, strict
+numerics, `physics.mode = "exact"`, the WRF 4.7.1 pin and the MAV scheme keep
+WRF's power, that of 1.225 kg/m3 air everywhere.
+Power is an ideal aerodynamic diagnostic, not metered generation:
 availability, curtailment and electrical losses are not modeled. Generic
 inventory curves are not certified manufacturer curves.
 

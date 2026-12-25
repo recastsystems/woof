@@ -1684,11 +1684,12 @@ class GfsSasParamAD:
         # Parameterize sascnvn's c0 and c1 literals (pgcon is already an SD argument!)
         old_c0c1 = "const SD c0 = SL(.002), c1 = SL(.002), delta = fv;"
         assert enum_phys.count(old_c0c1) == 1
-        enum_phys = enum_phys.replace(
-            "SD pgcon, SD sas_mass_flux)",
-            "SD pgcon, SD sas_mass_flux, SD p_c0, SD p_c1)",
-            1,
-        )
+        # gpuwm 3.0.20 ends the signature and the call with the closed budget's bits (woof/core/sas_budget.py). THE
+        # BREAKAGE THIS PREVENTS: the constants went in at the closing bracket, so against that text the evaluator did
+        # not compile ('identifier "p_c0" is undefined') and param-grad --knobs sas stopped.
+        flux = "SD pgcon, SD sas_mass_flux"
+        assert enum_phys.count(flux) == 1
+        enum_phys = enum_phys.replace(flux, flux + ", SD p_c0, SD p_c1", 1)
         enum_phys = enum_phys.replace(old_c0c1, "const SD c0 = p_c0, c1 = p_c1, delta = fv;", 1)
 
         def _kbody(kname: str) -> str:
@@ -1740,10 +1741,9 @@ class GfsSasParamAD:
         b_col = b_col[b_col.index("V del =") : b_col.index("#undef LV")]
         b_col = b_col.replace("const SD pgcon_use = wid(pgconf);", "const SD pgcon_use = p_pgcon;")
         b_col = b_col.replace("const SD ps = wid(__fmul_rn(LV(p8w, 1), .001f));", "const SD ps = wid_fmul_c(rd_f32(p_p8w, g), .001f);")
-        b_col = b_col.replace(
-            "q1, t1, u1, v1, SD(1.0), slimsk, dot, pgcon_use, massf);",
-            "q1, t1, u1, v1, SD(1.0), slimsk, dot, pgcon_use, massf, p_c0, p_c1);",
-        )
+        call = "q1, t1, u1, v1, SD(1.0), slimsk, dot, pgcon_use, massf"
+        assert b_col.count(call) == 1
+        b_col = b_col.replace(call, call + ", p_c0, p_c1")
         b_col = b_col.replace(
             "const float raincv1 = nar(o.rn * SD(1000.0) / SD((double)stepcu));\n"
             "    const float pratec1 = nar(o.rn * SD(1000.0) / wid(__fmul_rn((float)stepcu, dt)));",

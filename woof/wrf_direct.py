@@ -176,6 +176,7 @@ def resolve_wrfinput_engine(engine: str | None = None) -> str:
 def _require_rust_writer() -> None:
     """Refuse, rather than downgrade, when the Rust writer is not here."""
 
+    from woof import native_package
     from woof.io import nc_writer_bridge
 
     reason = nc_writer_bridge.unavailable_reason()
@@ -190,7 +191,8 @@ def _require_rust_writer() -> None:
         "state and quietly un-test the default, so it is refused instead. "
         "Remedies: build the library from a checkout (cd tools/rustwx; "
         "cargo build --release --locked --offline -p netcdf-writer; "
-        "cd ../..), or run `woof fetch-bridges` on an installed wheel; "
+        "cd ../..), or run "
+        f"`{native_package.stage_command('netcdf_writer')}` on an installed wheel; "
         f"or set {WRFINPUT_WRITER_ENV}=python to select the netCDF4 "
         "writer as an explicit workaround.")
 
@@ -300,6 +302,11 @@ def _direct_export_soil_geometry(
             np.asarray(depths, dtype=np.float64),
             np.asarray(thicknesses, dtype=np.float64),
         )
+    if scheme == 7:
+        from woof.ingest.ruc_soil import PX_SOIL_GEOMETRY as px
+        if count != len(px["depths_m"]):
+            raise ValueError(f"Pleim-Xiu direct export requires two soil layers, got {count}")
+        return np.asarray(px["depths_m"], np.float64), np.asarray(px["thickness_m"], np.float64)
     from woof.physics_registry import column_surface_contract
     ingest = (column_surface_contract(scheme) or {}).get("soil_ingest")
     if ingest is not None:
@@ -310,7 +317,7 @@ def _direct_export_soil_geometry(
     raise ValueError(
         f"sf_surface_physics={scheme} has no source-driven direct-export "
         "soil geometry; woof/ingest/ruc_soil.py:"
-        "preprocess_land_surface_soil implements selectors 0, 1, 2, 3, and 4")
+        "preprocess_land_surface_soil implements selectors 0, 1, 2, 3, 4, 7 and 8")
 
 
 @dataclass(frozen=True)
@@ -1928,10 +1935,11 @@ def _wrfinput_fields(cache: PreparedCache, static: Mapping[str, np.ndarray],
         # WRF's selected prognostic record. At 0 this equals dry T; theta_m
         # above still enters the equation of state, as it does in WRF.
         "THM": prognostic_perturbation,
-        # T_INIT is not trajectory-active after input.  The prepared cache
-        # retains the final dry-theta state but not real.exe's pre-adjustment
-        # diagnostic, so bind it to the final dry theta explicitly.
-        "T_INIT": dry_theta_perturbation,
+        # WRF's T_INIT is the base state's potential temperature minus t0:
+        # wrf.exe takes T minus T_INIT as the departure from the base state,
+        # and damp_opt 1 and 2, the diffusion of the perturbation and km_opt
+        # 1 read it.  It carried the start's own dry theta until 23 Dec 2026.
+        "T_INIT": np.asarray(cache.array("base/thb"), dtype=np.float32) - np.float32(_THETA_OFFSET_K),
         "MU": cache.array("state/mup"),
         "MUB": cache.array("base/mub"),
         "P": pressure_perturbation,
@@ -2217,14 +2225,45 @@ def _wrfbdy_hydrometeor_plan(cache: PreparedCache, inventory,
 
 def _held_wrfbdy_fields(cache: PreparedCache, interval_index: int,
                         plan: Mapping[str, object],
-                        duration_seconds: float) -> dict[str, np.ndarray]:
-    """One record's hydrometeor arrays, as the forecast ring serves them."""
+                        duration_seconds: float, *,
+                        initial_head: Mapping[str, np.ndarray] | None = None,
+                        ) -> dict[str, np.ndarray]:
+    """One record's hydrometeor arrays, as the forecast ring serves them.
+
+    ``initial_head`` (record 0 only, :func:`_initial_boundary_head` of the
+    wrfinput written beside the file) makes the first record of the LINEAR
+    tables (``lbc_hydrometeor_envelope_km = 0``) that file's own coupling,
+    as water vapour's is (:func:`_wrfbdy_fields`): real.exe's first record
+    always is, and the experimental WRF-input door's ``--edge-hold``, which
+    reads these tables, checks it against the wrfinput.  THE BREAKAGE THIS
+    CLOSES (HRRR 6 May 2024 21Z, 300 x 264 x 49, mp 38, 15 Dec 2026): the
+    first record was the prepared table, in woof's coupling order, and the
+    door refused woof's own export ('wrfbdy QRAIN north does not match
+    initial wrfinput_d01: 1 of 73500 points differ'); a start replaced
+    after the boundary was built (``--initial-inputs``) was refused at
+    every point.  Held tables (an envelope above 0) are what the ring
+    serves, capped frames the door does not take, and stay as they are.
+    """
     from woof.ingest.lateral_bc import hold_ring_tables
 
     fields = plan["fields"]
     if not fields:
         return {}
     radius = int(plan["radius"])
+    headed: dict[str, np.ndarray] = {}
+    if initial_head is not None and radius == 0:
+        # A table whose moment the wrfinput does not hold (a scheme's
+        # optional number) has no coupling to start from; it keeps the
+        # prepared record, and the door does not check it.
+        own = {wrf_name: logical for wrf_name, logical in fields.items()
+               if logical in initial_head}
+        headed = _wrfbdy_fields(cache, interval_index, initial_head=initial_head,
+                                duration_seconds=duration_seconds,
+                                export_fields=own)
+        fields = {wrf_name: logical for wrf_name, logical in fields.items()
+                  if wrf_name not in own}
+        if not fields:
+            return headed
     sides = tuple(_WRFBDY_SUFFIX_SIDES.values())
     if radius and any(
             f"lbc/{interval_index}/{logical}/{side}/quadratic" in cache._arrays
@@ -2245,6 +2284,7 @@ def _held_wrfbdy_fields(cache: PreparedCache, interval_index: int,
                 tables[(logical, side, "value")], logical, side)
             result[f"{wrf_name}_BT{suffix}"] = _side_to_wrf(
                 tables[(logical, side, "tendency")], logical, side)
+    result.update(headed)
     return result
 
 
@@ -2404,7 +2444,8 @@ def _write_wrfbdy(path: Path, contract: Mapping[str, object],
             if hydrometeor_plan is not None:
                 fields.update(_held_wrfbdy_fields(
                     cache, time_index, hydrometeor_plan,
-                    boundary_interval_seconds))
+                    boundary_interval_seconds,
+                    initial_head=initial_head if time_index == 0 else None))
             stamp = _date_text(boundary_time)
             next_stamp = _date_text(
                 boundary_time
@@ -3322,13 +3363,21 @@ def export_prepared_wrf(prepared_cache, static_cache, geometry_receipt,
             cache, physics_inventory, bdy_contract, cfg)
         bdy_contract = _with_hydrometeor_attribute(
             bdy_contract, hydrometeor_plan["statement"])
+        # The linear hydrometeor tables' first record is the wrfinput's own
+        # coupling too (_held_wrfbdy_fields); held tables keep their frames.
+        head_fields = dict(export_fields)
+        if not int(hydrometeor_plan["radius"]):
+            head_fields.update(
+                (wrf_name, logical)
+                for wrf_name, logical in hydrometeor_plan["fields"].items()
+                if wrf_name in wrfinput_fields)
         _write_wrfbdy(
             staging / "wrfbdy_d01", bdy_contract, bdy_dimensions,
             updates, cache, boundary_times, boundary_interval_seconds,
             engine, export_fields=export_fields,
             hydrometeor_plan=hydrometeor_plan,
             initial_head=_initial_boundary_head(
-                wrfinput_fields, export_fields, use_theta_m=int(cfg.get("use_theta_m", 0))))
+                wrfinput_fields, head_fields, use_theta_m=int(cfg.get("use_theta_m", 0))))
         files = {
             "wrfinput_d01": _validate_file(
                 staging / "wrfinput_d01", input_contract,

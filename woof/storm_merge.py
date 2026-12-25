@@ -16,11 +16,19 @@ import subprocess
 
 def add_arguments(parser):
     parser.add_argument("--storm-merge", metavar="SOURCE", help="inner-core donor source; opt-in balanced initialization")
-    parser.add_argument("--storm-merge-input", action="append", type=Path, default=[], metavar="FILE")
-    parser.add_argument("--storm-merge-supplement", action="append", default=[], metavar="ROLE=FILE")
+    parser.add_argument("--storm-merge-input", action="append", type=Path, default=[], metavar="FILE",
+                        help="a donor source file (repeatable; required with --storm-merge): the files the "
+                             "donor source's ordinary fetch writes")
+    parser.add_argument("--storm-merge-supplement", action="append", default=[], metavar="ROLE=FILE",
+                        help="a supplementary donor file under the role its packaged composition names "
+                             "(repeatable)")
     parser.add_argument("--storm-center", metavar="LAT,LON", help="vitals/tracker storm center in degrees")
-    parser.add_argument("--storm-merge-radius-km", type=float, default=150.)
-    parser.add_argument("--storm-merge-width-km", type=float, default=150.)
+    parser.add_argument("--storm-merge-radius-km", type=float, default=150.,
+                        help="radius around --storm-center inside which the donor core replaces the "
+                             "background whole (default 150 km)")
+    parser.add_argument("--storm-merge-width-km", type=float, default=150.,
+                        help="width of the ring outside that radius over which the donor blends smoothly "
+                             "into the background (default 150 km)")
     parser.add_argument("--storm-merge-grid", metavar="SOUTH,WEST,DEGREES,NX,NY",
                         help="initialization lattice; background is resampled before insertion")
     parser.add_argument("--storm-merge-into-member", action="store_true",

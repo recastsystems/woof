@@ -172,3 +172,51 @@ def test_the_card_choice_stays_out_of_the_way(monkeypatch, environ, stdout, init
     before = dict(environ)
     assert pb._mask_to_the_least_busy_card(environ) is None
     assert environ == before
+
+
+def _go_args(config, **extra):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(config=config, dry_run=False, devices=None, hosts=None, members=None,
+                           prepare_only=False, vortex_init="off", **extra)
+
+
+def test_go_runs_on_the_least_busy_card_and_names_the_others(monkeypatch, capsys, tmp_path):
+    """Breakage: on a box of several cards `woof go` priced and ran its forecast on card 0, busy or not."""
+    from woof import go_cli
+    from woof.ingest import preprocess_backend as pb
+
+    monkeypatch.delenv("GPUWM_NO_LOCAL_GPU", raising=False)
+    monkeypatch.setattr(pb, "_cuda_not_yet_initialized", lambda: True)
+    monkeypatch.setattr(pb.subprocess, "run", _smi(
+        "0, GPU-a, 2000, 100\n1, GPU-b, 30000, 0\n2, GPU-c, 31000, 80\n"))
+    config = tmp_path / "case.toml"
+    config.write_text('[experiment]\nname = "a"\n', encoding="utf-8")
+    environ = {}
+    assert go_cli._take_the_freest_card(_go_args(config), environ) == "GPU-b"
+    assert environ == {"CUDA_VISIBLE_DEVICES": "GPU-b"}
+    err = capsys.readouterr().err
+    assert "go: 3 cards visible" in err and "running on card 1" in err
+    assert "card 0 2.0 GiB free, 100% busy" in err and "card 2 30.3 GiB free" in err
+
+
+@pytest.mark.parametrize("text,extra", [
+    ('[devices]\ncount = 2\n', {}),          # a split takes several cards
+    ('[ensemble]\nmembers = 4\n', {}),       # so may the members of an ensemble
+    ('', {"devices": 2}),
+    ('', {"dry_run": True}),
+])
+def test_go_keeps_every_card_for_a_run_over_several(monkeypatch, tmp_path, text, extra):
+    from woof import go_cli
+    from woof.ingest import preprocess_backend as pb
+
+    monkeypatch.delenv("GPUWM_NO_LOCAL_GPU", raising=False)
+    monkeypatch.setattr(pb, "_cuda_not_yet_initialized", lambda: True)
+    monkeypatch.setattr(pb.subprocess, "run", _smi("0, GPU-a, 2000, 100\n1, GPU-b, 30000, 0\n"))
+    config = tmp_path / "case.toml"
+    config.write_text('[experiment]\nname = "a"\n' + text, encoding="utf-8")
+    args = _go_args(config)
+    vars(args).update(extra)
+    environ = {}
+    assert go_cli._take_the_freest_card(args, environ) is None
+    assert environ == {}

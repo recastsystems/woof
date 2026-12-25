@@ -25,7 +25,7 @@ FAILED_DOMAIN_SHA256 = (
 # does); this shifted target still needs row j=-1.
 FAILED_COVERAGE_ERROR = (
     "target domain plus required interpolation halo leaves HRRR coverage: "
-    "required zero-based inclusive window i=651..1378, j=-1..495; native "
+    "required zero-based inclusive window i=650..1378, j=-1..495; native "
     "limits are i=0..1798, j=0..1058"
 )
 
@@ -91,20 +91,20 @@ def test_validate_hrrr_domain_accepts_packaged_ohio_target(capsys):
     }
     window = receipt["window"]
     assert window["zero_based_inclusive"] == {
-        "i": [1190, 1428],
+        "i": [1190, 1427],
         "j": [512, 722],
     }
-    assert window["shape"] == [211, 239]
+    assert window["shape"] == [211, 238]
     assert window["parabolic_halo_cells"] == {
         "below_floor": 1,
         "above_floor": 2,
     }
     assert window["surface_fallback_radius_cells"] == 10
     assert window["target_source_i_range"] == pytest.approx(
-        [1199.0772575200124, 1418.6930088547429]
+        [1198.8459574130013, 1418.4193452165528]
     )
     assert window["target_source_j_range"] == pytest.approx(
-        [521.2074577905555, 712.9177907585818]
+        [521.1069176960739, 712.7802700440003]
     )
     assert rendered == _canonical(receipt) + "\n"
 

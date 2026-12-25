@@ -23,6 +23,13 @@ from woof.hex.ad import params
 FIVE = ["coare30_charnock", "mynnsfc_zil_kczil", "tofd_beljaars_a1", "mesoscale_gwd_xlinv", "flow_blocking_cd"]
 
 
+@pytest.fixture(autouse=True)
+def _the_named_route(monkeypatch):
+    """These are tests of the route a command names: a leased card smaller than the default example moves none of them
+    to the 120 km window (tests/test_ad_small_card.py), whose start is a download."""
+    monkeypatch.setattr("woof.hex.ad_doors.small_card_window", lambda args, door: False)
+
+
 def test_a_row_made_from_the_any_mesh_template_runs_param_grad():
     table = d.load_table()
     template = table["rows"]["hrrrv5-any"]

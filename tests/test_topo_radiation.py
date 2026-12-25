@@ -23,7 +23,9 @@ values of the v4.6.1 chain on glibc 2.43, 7,492 on glibc 2.39).
 """
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -439,6 +441,36 @@ def test_the_carrier_is_rebuilt_and_its_arrays_ride_the_fields():
     assert rebound == [], rebound
 
 
+def test_a_streamed_tile_holds_the_shadow_reach_and_gathers_the_slope_geography():
+    """slope_rad = 1 was refused streamed.  A tile's halo now reaches as far
+    as the shadow scan, and the scheme's latitude and longitude are gathered
+    per tile: a buffer serves many tiles, so the solar geometry must follow
+    the window it holds, not the first tile it was built for."""
+    import inspect
+    from dataclasses import replace
+
+    from woof.config import RunConfig
+    from woof.core import streaming
+    from woof.core.topo_radiation import TopoShortwave, shadow_reach
+    from tilestream import driver
+
+    cfg = RunConfig(nx=360, ny=300, nz=30, dx=1000.0, dy=1000.0,
+                    ztop=20000.0, dt=6.0, run_seconds=60.0, ra_lw_physics=4,
+                    ra_sw_physics=4, sf_surface_physics=2, slope_rad=1,
+                    topo_shading=1)
+    assert shadow_reach(cfg) == 30
+    assert streaming._halo_for(cfg) == 30
+    assert streaming._halo_for(replace(cfg, slope_rad=0)) < 30
+    assert ("topo", "topo_shortwave") in driver._SCHEME_GEOGRAPHY
+    assert {"latitude_deg", "longitude_deg"} <= set(
+        driver._SCHEME_GEOGRAPHY_ATTRS)
+    source = inspect.getsource(TopoShortwave.__init__)
+    assert "self.latitude_deg =" in source and "_xlat_host =" not in source
+    # The declination is held as a plane: the tile transport windows every
+    # carrier, and refused the one-element array the first streamed run met.
+    assert 'fields["topo_declin"] = cp.zeros(self.shape' in source
+
+
 def test_the_checkpoint_echo_carries_the_slope_keys_only_when_on():
     """Off, a checkpoint is byte-identical to one written before the keys
     existed; on, all three bind the resume."""
@@ -453,3 +485,73 @@ def test_the_checkpoint_echo_carries_the_slope_keys_only_when_on():
     shaded = {"slope_rad": 1, "topo_shading": 1, "shadlen": 30000.0}
     _drop_inert_topo_radiation(shaded)
     assert shaded == {"slope_rad": 1, "topo_shading": 1, "shadlen": 30000.0}
+
+
+SHADE_START = datetime(2026, 9, 23, 13)
+
+
+def _shortwave(ht, *, lat, lon, start, dx=3000.0, shading=False, generation="almanac"):
+    """The slope-and-shadow carrier of one flat-map domain, and the state it reads."""
+    import cupy as cp
+    from woof.core.topo_radiation import TopoShortwave
+    ht = cp.asarray(ht, cp.float32)
+    one, zero = cp.ones_like(ht), cp.zeros_like(ht)
+    state = SimpleNamespace(ht=ht, msft=one, sina=zero, cosa=one, elapsed_seconds=0.0)
+    cfg = SimpleNamespace(nested=False, topo_shading=int(shading), dx=dx, dy=dx, shadlen=60000.0,
+                          ra_physics=4, ra_lw_physics=4, ra_sw_physics=4, radt=12.0, radt_minutes=12.0,
+                          solar_generation=generation)
+    fields = {"swdown": cp.zeros_like(ht), "gsw": cp.zeros_like(ht)}
+    return TopoShortwave(state=state, cfg=cfg, fields=fields, latitude=cp.full_like(ht, lat),
+                         longitude=cp.full_like(ht, lon), start_time=start), state, cfg
+
+
+@requires_gpu
+def test_the_diffuse_fraction_is_the_radiation_calls_own():
+    """swint_opt = 1 moves SWDOWN to the present sun before the slope reads it.
+
+    A quarter of the light is diffuse at the middle of the interval; just after
+    sunrise the present sun gives a tenth of that flux, and the fraction was
+    then the whole of it: the slope lost its direct beam.
+    """
+    import cupy as cp
+    ramp = np.broadcast_to(np.arange(12)[None, :] * 600.0, (9, 12)).copy()
+    topo, state, cfg = _shortwave(ramp, lat=40.0, lon=-105.0, start=SHADE_START)
+    call = cp.full(ramp.shape, 60.0, cp.float32)
+    topo.fields["swdown"].fill(6.0)
+    topo.after_radiation(SimpleNamespace(swdown=call, swddif=call * 0.25), state, cfg)
+    np.testing.assert_array_equal(cp.asnumpy(topo.fields["diffuse_frac"]), np.float32(0.25))
+
+
+@requires_gpu
+@pytest.mark.parametrize("start,lat", [(datetime(2026, 11, 3, 14), 40.0), (datetime(2026, 11, 3, 23), 40.0),
+                                       (datetime(2026, 2, 11, 23, 30), 40.0), (datetime(2026, 11, 3, 13), -33.0)])
+def test_the_shadow_falls_from_the_sun_that_lights_the_slope(start, lat):
+    """A 2.5 km ridge on a plain: the shaded columns are those whose line to the almanac's sun meets it."""
+    import math
+    import cupy as cp
+    from woof.core.solar import almanac_sun
+    ny, nx, dx = 61, 81, 1000.0
+    x = np.arange(nx) - nx // 2
+    ridge = np.broadcast_to(2500.0 * np.exp(-(x / 3.0) ** 2), (ny, nx)).copy()
+    topo, state, cfg = _shortwave(ridge, lat=lat, lon=-105.0, start=start, dx=dx, shading=True)
+    call = cp.full(ridge.shape, 100.0, cp.float32)
+    topo.after_radiation(SimpleNamespace(swdown=call, swddif=call * 0.25), state, cfg)
+    shaded = cp.asnumpy(topo.fields["shadowmask"]) == 1
+
+    julian = start.timetuple().tm_yday - 1 + start.hour / 24 + start.minute / 1440
+    longitude, minutes = almanac_sun(julian, start.year)
+    dec = math.asin(math.sin(math.radians(23.436)) * math.sin(math.radians(longitude)))
+    hour = math.radians(15.0 * (start.hour + (start.minute + 6.0 + minutes) / 60.0 - 105.0 / 15.0 - 12.0))
+    phi = math.radians(lat)
+    up = math.sin(phi) * math.sin(dec) + math.cos(phi) * math.cos(dec) * math.cos(hour)
+    east = -math.cos(dec) * math.sin(hour)
+    assert 0.02 < up < 0.35
+    steps = np.arange(200.0, 50000.0, 200.0)
+    truth = np.zeros(nx, bool)
+    for i in range(nx):
+        there = i + steps * east / dx / math.hypot(east, math.cos(phi) * math.sin(dec) - math.sin(phi) * math.cos(dec) * math.cos(hour))
+        height = np.interp(there, np.arange(nx), ridge[0], left=0.0, right=0.0)
+        truth[i] = (height > ridge[0, i] + steps * up / math.sqrt(1.0 - up * up) + 1.0).any()
+    row = shaded[ny // 2]
+    assert truth.sum() > 5
+    assert int((row != truth).sum()) <= 1

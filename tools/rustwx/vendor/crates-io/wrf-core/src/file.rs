@@ -175,6 +175,34 @@ impl ColumnSample {
         Some(Self { full_nx: nx, full_ny: ny, full_nx_stag: nx_stag, full_ny_stag: ny_stag, xs, ys, xs_stag, ys_stag })
     }
 
+    /// Every column of the mass rows `rows` of a grid: a band of it, read as a file of its own.  Its staggered rows
+    /// are the ones on either side of its mass rows, so `stag = mass + 1` holds.  `None` where the rows are not
+    /// inside the grid or the staggered grid is not one row longer.
+    pub fn band(nx: usize, ny: usize, nx_stag: usize, ny_stag: usize, rows: std::ops::Range<usize>) -> Option<Self> {
+        if rows.is_empty() || rows.end > ny || ny_stag != ny + 1 {
+            return None;
+        }
+        Some(Self {
+            full_nx: nx,
+            full_ny: ny,
+            full_nx_stag: nx_stag,
+            full_ny_stag: ny_stag,
+            xs: (0..nx).collect(),
+            xs_stag: (0..nx_stag).collect(),
+            ys_stag: (rows.start..rows.end + 1).collect(),
+            ys: rows.collect(),
+        })
+    }
+
+    /// The rows of a dataset of `shape` this sample reads whole and side by side, with the dimension they are on:
+    /// what a reader that can seek reads instead of the record.  `None` for scattered columns.
+    fn row_range(&self, shape: &[usize]) -> Option<(usize, std::ops::Range<usize>)> {
+        let axis = shape.len().checked_sub(2)?;
+        let (ys, xs) = (self.y_axis(shape[axis])?, self.x_axis(shape[axis + 1])?);
+        let (first, last) = (*ys.first()?, *ys.last()?);
+        (xs.len() == shape[axis + 1] && last + 1 - first == ys.len()).then_some((axis, first..last + 1))
+    }
+
     fn axis(n: usize, points: usize) -> Vec<usize> {
         if n <= points {
             return (0..n).collect();
@@ -317,7 +345,13 @@ pub struct WrfFile {
     /// whole record is decoded to sample it, so a field several products
     /// read is decoded once.  Empty without a sample.
     sampled_reads: Mutex<HashMap<(String, usize), SharedField>>,
+    /// Whether `sample` is a band of rows ([`WrfFile::open_band`]).
+    banded: bool,
+    /// Answers about the whole frame ([`WrfFile::frame_holds_nonzero`]), shared by a file and its bands.
+    frame_facts: FrameFacts,
 }
+
+type FrameFacts = Arc<Mutex<HashMap<(String, usize), bool>>>;
 
 pub type SharedField = Arc<[f64]>;
 
@@ -359,6 +393,8 @@ impl WrfFile {
             // The column sample is read by the pure-Rust reader only.
             sample: None,
             sampled_reads: Mutex::new(HashMap::new()),
+            banded: false,
+            frame_facts: FrameFacts::default(),
         })
     }
 
@@ -433,7 +469,51 @@ impl WrfFile {
 impl WrfFile {
     /// Open a WRF output file and read grid dimensions using Rust-only readers.
     pub fn open<P: AsRef<Path>>(path: P) -> WrfResult<Self> {
-        let path = path.as_ref().to_path_buf();
+        Self::open_with(path.as_ref(), None)
+    }
+
+    /// The mass rows `rows` of this file as a file of their own (every column of them): `ny` is the band's, and a
+    /// read holds the band's rows alone.  A frame of 74 million points is imported band by band this way, holding one
+    /// band's 3-D fields at a time.
+    pub fn open_band(&self, rows: std::ops::Range<usize>) -> WrfResult<Self> {
+        let mut band = Self::open_with(&self.path, Some(rows))?;
+        band.frame_facts = Arc::clone(&self.frame_facts);
+        Ok(band)
+    }
+
+    /// Whether this file is a band of rows of its frame ([`Self::open_band`]).
+    pub fn is_band(&self) -> bool {
+        self.banded
+    }
+
+    /// Whether any value of `name` in the WHOLE frame is not zero, of which `values` is what this file read.  A
+    /// diagnostic that asks this of its field (the generic reflectivity: does the frame carry snow at all) has to
+    /// ask it of the frame, not of the band it is computed on, or a band without snow turns its cold rain to snow.
+    pub fn frame_holds_nonzero(&self, name: &str, t: usize, values: &[f64]) -> bool {
+        let nonzero = |values: &[f64]| values.iter().any(|&value| value != 0.0);
+        if nonzero(values) || !self.banded || !self.has_var(name) {
+            return nonzero(values);
+        }
+        let mut facts = self.frame_facts.lock().unwrap();
+        *facts.entry((name.to_string(), t)).or_insert_with(|| {
+            let (Some(sample), Ok(shape)) = (&self.sample, self.hdf5.dataset_shape(name)) else {
+                return false;
+            };
+            let Some((axis, rows)) = sample.row_range(&shape) else {
+                return false;
+            };
+            let step = rows.len().max(1);
+            (0..shape[axis]).step_by(step).any(|start| {
+                match self.hdf5.read_f64_rows(name, t, axis, start..(start + step).min(shape[axis])) {
+                    Ok(Some(values)) => nonzero(&values),
+                    _ => self.hdf5.read_f64_slice(name, t).is_ok_and(|values| nonzero(&values)),
+                }
+            })
+        })
+    }
+
+    fn open_with(path: &Path, rows: Option<std::ops::Range<usize>>) -> WrfResult<Self> {
+        let path = path.to_path_buf();
         let hdf5 = crate::pure_reader::PureRustFile::open(&path)?;
         let static_frame = Self::open_static_frame(&path, &hdf5);
 
@@ -465,8 +545,17 @@ impl WrfFile {
         let dx = hdf5.global_attr_f64("DX").unwrap_or(1000.0);
         let dy = hdf5.global_attr_f64("DY").unwrap_or(1000.0);
 
-        let sample = column_sample_points()
-            .and_then(|points| ColumnSample::new(nx, ny, nx_stag, ny_stag, points));
+        let banded = rows.is_some();
+        let sample = match rows {
+            Some(rows) => {
+                let asked = format!("{rows:?}");
+                Some(ColumnSample::band(nx, ny, nx_stag, ny_stag, rows).ok_or_else(|| {
+                    WrfError::DimMismatch(format!("rows {asked} are not a band of a grid of {ny} rows ({ny_stag} staggered)"))
+                })?)
+            }
+            None => column_sample_points()
+                .and_then(|points| ColumnSample::new(nx, ny, nx_stag, ny_stag, points)),
+        };
         let (nx, ny, nx_stag, ny_stag) = match &sample {
             Some(sample) => sample.dims(),
             None => (nx, ny, nx_stag, ny_stag),
@@ -489,6 +578,8 @@ impl WrfFile {
             cache_timeidx: Mutex::new(None),
             sample,
             sampled_reads: Mutex::new(HashMap::new()),
+            banded,
+            frame_facts: FrameFacts::default(),
         })
     }
 
@@ -567,6 +658,17 @@ impl WrfFile {
         let Some(sample) = &self.sample else {
             return reader.read_f64_slice(name, record);
         };
+        if self.banded {
+            // A band reads its rows straight from the file and keeps none of them: the memoized fields above this
+            // hold what several products read, as on a whole frame.
+            let shape = reader.dataset_shape(name)?;
+            if let Some((axis, rows)) = sample.row_range(&shape) {
+                if let Some(values) = reader.read_f64_rows(name, record, axis, rows)? {
+                    return Ok(values);
+                }
+            }
+            return Ok(sample.sample_dataset(reader.read_f64_slice(name, record)?, &shape));
+        }
         let key = (name.to_string(), t);
         if let Some(values) = self.sampled_reads.lock().unwrap().get(&key) {
             return Ok(values.to_vec());

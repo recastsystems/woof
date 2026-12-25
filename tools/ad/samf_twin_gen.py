@@ -492,6 +492,13 @@ extern "C" __global__ void samf_cnvc90_twin(
 """
 
 
+def engine_words(text: str) -> str:
+    """The engine's own names in the comments.  THE BREAKAGE THIS PREVENTS: a prebuilt kernel is found by the sha256 of its
+    source, comments included; with WOOF's folder names here the twins matched none and compiled for minutes."""
+    return (text.replace("woof/core/", "gpuwm/core/").replace("woof.core.", "gpuwm.core.")
+            .replace("WOOF-ArWen contribution", "ArWen contribution"))
+
+
 def generate():
     pins = {k: sha(p) for k, p in FWD.items()}
     pre_d, body_d = split_forward(FWD["deep"])
@@ -537,7 +544,7 @@ def generate():
     src = ("\n".join(head) + SHIMS + "\n" + to_r(pre_d) + "\n\nnamespace samf_deep_twin {\n" + to_r(body_d)
            + "\n} // namespace samf_deep_twin\n\nnamespace samf_shal_twin {\n" + to_r(body_s)
            + "\n} // namespace samf_shal_twin\n" + POST + wrap)
-    cnvc_src = generate_cnvc90(pins)
+    src, cnvc_src = engine_words(src), engine_words(generate_cnvc90(pins))
     # Also generate pure-FP32 zero-Wengert-tape source-to-source reverse twins from the exact same forward AST
     import importlib.util
     _rc_spec = importlib.util.spec_from_file_location("samf_rev_codegen", Path(__file__).with_name("samf_rev_codegen.py"))
@@ -555,6 +562,7 @@ def generate():
         _pin_lines,
     )
     f32_cnvc_src = _rc.generate_cnvc90_f32_rev(FWD["post"].read_text(), _pin_lines)
+    f32_chain_src, f32_cnvc_src = engine_words(f32_chain_src), engine_words(f32_cnvc_src)
     meta = {
         "what": "TL/AD twin of woof.core.samf_ccpp.SamfGfsV17.chain and .cnvc90 (GFS v17 convection)",
         "generator": "tools/ad/samf_twin_gen.py",
@@ -572,7 +580,7 @@ def generate():
         "chain_f32_rev_sha256": hashlib.sha256(f32_chain_src.encode()).hexdigest(),
         "cnvc90_f32_rev_sha256": hashlib.sha256(f32_cnvc_src.encode()).hexdigest(),
     }
-    return src, cnvc_src, f32_chain_src, f32_cnvc_src, json.dumps(meta, indent=1, sort_keys=True) + "\n"
+    return src, cnvc_src, f32_chain_src, f32_cnvc_src, engine_words(json.dumps(meta, indent=1, sort_keys=True) + "\n")
 
 
 def main(argv):

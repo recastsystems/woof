@@ -210,7 +210,7 @@
   "derivations": [
     {"name": "height-from-geopotential", "operation": "geopotential_height", "geopotential": "geopotential", "gravity_m_s2": 9.80665},
     {"name": "pressure-from-coordinate", "operation": "pressure_from_vertical_coordinate"},
-    {"name": "humidity-from-rh", "operation": "specific_humidity_from_rh", "relative_humidity": "relative_humidity", "temperature": "air_temperature", "pressure": "air_pressure"},
+    {"name": "humidity-from-rh", "operation": "specific_humidity_from_rh", "saturation": "ifs_mixed", "relative_humidity": "relative_humidity", "temperature": "air_temperature", "pressure": "air_pressure"},
     {"name": "humidity-2m-from-dewpoint", "operation": "specific_humidity_from_dewpoint", "dewpoint": "dewpoint_2m", "temperature": "air_temperature_2m", "pressure": "surface_pressure"}
   ],
   "target": {

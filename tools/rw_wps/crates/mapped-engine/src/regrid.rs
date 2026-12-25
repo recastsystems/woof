@@ -111,7 +111,7 @@ fn interpolate(value: &DirectValue, ys: &[Bracket], xs: &[Bracket], mask: Option
     let strides: Vec<usize> = (0..shape.len()).map(|i| shape[i+1..].iter().product()).collect();
     let restricted = match value.name.as_str() {
         "soil_temperature" | "volumetric_soil_moisture" => Some(true),
-        "sea_surface_temperature" | "sea_ice_fraction" => Some(false),
+        "sea_surface_temperature" | "sea_ice_fraction" | "sea_ice_thickness" => Some(false),
         _ => None,
     };
     let mask_sensitive = restricted.is_some() || value.name == "skin_temperature";

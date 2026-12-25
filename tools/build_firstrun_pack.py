@@ -194,19 +194,31 @@ def fitted(rows, limit, first, output, identity):
     return best
 
 
+def unit_forms(unit, options=()):
+    """The texts a run compiles of a unit: its assembled source, and for HAILCAST the binary32 form a door takes, each as
+    woof.fp32.source_for hands it to the compiler."""
+    from woof.core import kernels
+    from woof.fp32 import source_for
+    texts = [kernels.module_source(unit)]
+    if unit == "hail":
+        from woof.core.arwen_plus_acoustic import hail_f32_source
+        texts.append(hail_f32_source())
+    return [source_for(text, options) for text in texts]
+
+
 def unit_sources():
-    """{source sha256: unit} for every kernel unit whose plain assembled source (woof.core.kernels.module_source)
-    a request can carry, so the door manifest can name the unit and a test can find a request the tree's source no
+    """{source sha256: unit} for every kernel unit whose source (:func:`unit_forms`) a request can carry, so the door manifest can name the unit and a test can find a request the tree's source no
     longer makes.  A unit that does not assemble on its own (fragments, generated tiers) is left out."""
     from woof.core import kernels
     from woof.kernel_aot import source_hash
     found = {}
     for path in sorted(kernels._KDIR.glob("*.cu")):
         try:
-            text = kernels.module_source(path.stem)
+            texts = unit_forms(path.stem)
         except (OSError, ValueError, KeyError, ImportError):
             continue
-        found.setdefault(source_hash(text), path.stem)
+        for text in texts:
+            found.setdefault(source_hash(text), path.stem)
     return found
 
 
@@ -314,6 +326,8 @@ def main():
     from woof import kernel_aot as aot
     from woof.kernel_aot_build import build
     from woof.kernel_pack import alone, binding, read, write
+    from woof.core.regional_speed import arwen_door_scope
+    arwen_door_scope()  # the recordings are doors' runs: their units are named from the sources a door compiles
     # Packs are bound to the NVRTC build, not the CuPy release (woof.kernel_pack.binding).
     identity = binding(aot.compiler_identity())
     if args.write_door_requests:

@@ -1,9 +1,32 @@
-# Default forecast observation scorecard
+# Forecast observation scorecard
 
-`woof hex score RUN/fc` scores every retained history frame and writes
-`RUN/fc/observation-scorecard/scorecard.json` and `scorecard.md`. Forecasts call
-the same scorer on a CPU worker after their history writer has drained. The forecast receipt
-records observation coverage separately from numerical forecast completion.
+`woof hex score RUN/fc` compares every retained history frame with radiosondes, surface stations, MRMS rain and the GFS
+and IFS forecasts of the same cycle, and writes `RUN/fc/observation-scorecard/scorecard.json` and `scorecard.md`. It
+uses the CPU and no card.
+
+A forecast is scored only when it is asked for, because the comparison downloads gigabytes that the forecast itself does
+not need: 3.0 GB for a 24 h global run with hourly history. At most 1.7 GB of it lay on the disk at a time (120 km,
+25 frames, two hours scored at once). Fetching the globe's station list alone takes 9 minutes, at the archive's pace. Three
+ways to ask:
+
+| command | what it does |
+|---|---|
+| `woof hex score RUN/fc` | scores a finished run, with the region and settings the run was made with |
+| `woof hex global ... --score`, `woof hex country ... --score` | scores the run as the command's last stage |
+| `woof hex global ... --stage score`, `woof hex country ... --stage score` | scores a finished run folder of that command |
+
+Each says what it will download, how much of it is on the disk at a time and about how long it takes before it fetches
+anything, works inside the command, and says each hour it has scored. Ctrl-C ends it and its downloads. A run that was
+not scored ends with the line that scores it, and nothing is left running.
+
+**Disk.** From each GFS and IFS file only the messages the score reads are fetched (55 of about 548 MB and 36 of 142 MB), and
+each file is deleted once no later hour reads it. Scoring leaves 5 GB of the disk free: with less room it scores fewer
+hours at once, and when even one does not fit it says so and fetches nothing. It stops when the disk fills meanwhile. The hours
+scored before a stop stay in the scorecard; the others say why they are missing. A plain `kill` ends it the same way.
+
+**Slow lines.** On a 16 Mbit/s line the radiosonde archive ran into its reader's time limit; the scorecard then says so and
+the other sources are scored. `--timeout` gives each other download more than its 180 seconds. `--config` adds to the
+settings the run was made with.
 
 The native scorer must be built once against the engine's existing Rust
 workspace. On a compute box:
@@ -26,7 +49,12 @@ Native netcrust and rustwx-io read forecast NetCDF and reference GRIB. Surface
 wind is vector RMSE with speed bias. Station pressure comes from the native
 ASOS altimeter inversion, never a comparison of station pressure with MSLP.
 The station terrain difference must be at most 50 m before the hydrostatic
-height adjustment is used.
+height adjustment is used. The 2 m temperature and dew point are moved from the
+model's ground to the station's, for hex and for every reference that carries its terrain (each row's
+`station_height` says which): 0.0065 K a metre for temperature, the rate of
+WMO-No. 485, and 0.0012 for dew point, our choice (air lifted with its moisture
+loses about 0.0018). A report farther than 50 hPa from hex and from every
+reference is a mistyped one; it is left out and named under `gross_errors`.
 
 Radiosonde QC, balloon drift coordinates, sensible-temperature conversion,
 three-cell gnomonic weights and pressure interpolation are taken from
@@ -71,15 +99,18 @@ Acquired inputs are private to the command and are deleted after the receipts
 are extracted. The scorecard lists every deleted file and its bytes. Caller
 histories, init files and decoded inputs are never deleted. Logs and native
 receipts are retained. Failed sources are explicit missing rows, including
-observations not yet posted for a future valid time. The default forecast hook
-queues a CPU-only worker and returns immediately, so it does not retain a GPU
-lease during observation retrieval. The worker scores leads as reports arrive;
+observations not yet posted for a future valid time.
+
+**A live cycle.** Its observations arrive hours after the forecast ends. Score it later with `woof hex score`.
+`WOOF_HEX_OBSERVATION_SCORING=background` leaves a CPU-only scorer at work after the forecast command has ended.
+Nothing else does. The command then says so, with the process id, the size and how to stop it. That process scores each
+hour as its reports arrive;
 the default wait is seven hours after valid time for the global GDAS dump and
 is configurable with `observation_delay_hours`. A `.keep` marker names the
 required history frames, and a hardlink holds the init without a second prepared
 copy. The worker releases its own link and marker after writing the receipt.
 On different filesystems the original init remains a stated input dependency.
-`woof hex score` can also refresh the run manually.
+`WOOF_HEX_OBSERVATION_SCORING=off` (`--skip score` on a command) turns scoring off where a script asks for it.
 
 Local parameter encodings and unit conversions are table rows in
 `woof/hex/data/observation-grib-parameters.json`. ECMWF's local total-precipitation

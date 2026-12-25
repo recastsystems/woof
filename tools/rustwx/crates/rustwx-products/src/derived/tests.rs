@@ -1,4 +1,4 @@
-use super::compute::{PressureFieldSet, haversine_m, pressure_level_slice_or_interp};
+use super::compute::{PressureFieldSet, pressure_level_slice_or_interp};
 use super::*;
 use crate::shared_context::{DomainSpec, TitleProvenance};
 use rustwx_render::PngCompressionMode;
@@ -133,13 +133,6 @@ fn canonical_depth_ehi_slugs_are_supported_and_legacy_aliases_canonicalize() {
     );
     assert!(DerivedRecipe::parse("scp").is_err());
     assert!(DerivedRecipe::parse("stp_effective").is_err());
-}
-
-#[test]
-fn haversine_is_reasonable_for_one_degree_latitude() {
-    let distance = haversine_m(35.0, -97.0, 36.0, -97.0);
-    assert!(distance > 100_000.0);
-    assert!(distance < 120_000.0);
 }
 
 #[test]
@@ -357,11 +350,11 @@ fn wetbulb_uses_raster_temperature_scale_without_contour_promotion() {
         panic!("wet-bulb scale should be discrete");
     };
     assert_eq!(scale.extend, ExtendMode::Both);
-    assert_eq!(scale.levels[0], -50.0);
-    assert_eq!(scale.levels[1] - scale.levels[0], 0.5);
-    assert!(scale.levels.contains(&0.0));
-    assert!(scale.levels.contains(&40.0));
-    assert_ne!(scale.levels[1] - scale.levels[0], 5.0);
+    // The 2 m temperature map's own ladder, in its own unit (degF).
+    assert_eq!(scale.levels[0], -60.0);
+    assert_eq!(scale.levels[1] - scale.levels[0], 1.0);
+    assert!(scale.levels.contains(&32.0));
+    assert!(scale.levels.contains(&100.0));
 }
 
 #[test]
@@ -942,7 +935,50 @@ fn sample_local_import_derived_request() -> DerivedBatchRequest {
         subtitle_left_override: None,
         subtitle_right_override: Some("source: ArWen".to_string()),
         title_provenance: TitleProvenance::default(),
+        geographic_overlays: None,
     }
+}
+
+/// gpuwm-hex 0.7.15 (22 Dec 2026): the CAPE and shear maps of a round region did not show where its forecast ends,
+/// though every other map of the view did.
+#[test]
+fn a_derived_map_draws_the_overlays_the_other_maps_draw() {
+    let shape = rustwx_core::GridShape::new(41, 41).unwrap();
+    let (mut lat, mut lon) = (Vec::new(), Vec::new());
+    for j in 0..41 {
+        for i in 0..41 {
+            lat.push(40.0 + 0.1 * j as f32);
+            lon.push(-104.0 + 0.1 * i as f32);
+        }
+    }
+    let grid = rustwx_core::LatLonGrid::new(shape, lat, lon).unwrap();
+    let planes = ["bulk_shear_0_6km", "sbcape"].map(|slug| StoreProductGrid {
+        slug: slug.to_string(),
+        units: if slug == "sbcape" { "J/kg" } else { "kt" }.to_string(),
+        values: vec![30.0; 41 * 41],
+    });
+    let out = std::env::temp_dir().join(format!("rustwx-derived-overlays-{}", std::process::id()));
+    let mut request = sample_local_import_derived_request();
+    request.recipe_slugs = planes.iter().map(|plane| plane.slug.clone()).collect();
+    let mut draw = |name: &str, overlays: Option<&str>| -> Vec<Vec<u8>> {
+        request.out_dir = out.join(name);
+        request.geographic_overlays = overlays.map(|text| serde_json::from_str(text).unwrap());
+        render_derived_recipes_from_store_grids(&request, 8, &grid, None, &planes, None, Vec::new())
+            .unwrap()
+            .iter()
+            .map(|map| std::fs::read(&map.output_path).unwrap())
+            .collect()
+    };
+    let plain = draw("plain", None);
+    let edged = draw(
+        "edged",
+        Some(r#"{"lines": [{"points": [[41.0, -103.0], [41.0, -101.0], [43.0, -101.0], [43.0, -103.0]]}]}"#),
+    );
+    assert_eq!(plain, draw("again", None), "a map with no overlays is the same map");
+    for (map, (a, b)) in plain.iter().zip(&edged).enumerate() {
+        assert_ne!(a, b, "map {map} does not show the line");
+    }
+    std::fs::remove_dir_all(&out).unwrap();
 }
 
 #[test]
@@ -972,6 +1008,7 @@ fn cycle_pinned_fastest_native_only_run_skips_pair_resolution() {
         subtitle_left_override: None,
         subtitle_right_override: None,
         title_provenance: TitleProvenance::default(),
+        geographic_overlays: None,
     };
     let planned = plan_native_thermo_routes_with_surface_product(
         request.model,
@@ -1026,4 +1063,49 @@ fn pressure_level_slice_or_interp_interpolates_native_pressure_columns() {
 
     assert!((slice[0] - expected0).abs() < 1.0e-6);
     assert!((slice[1] - expected1).abs() < 1.0e-6);
+}
+
+/// Heat index, wind chill, apparent temperature and wet bulb are in the unit and the colours of the 2 m temperature
+/// map: 21.11 C is 70 F and wears 70 F's colour.
+#[test]
+fn the_feels_like_maps_speak_the_temperature_maps_unit() {
+    let shape = rustwx_core::GridShape::new(2, 2).unwrap();
+    let grid = rustwx_core::LatLonGrid::new(shape, vec![40.0, 40.0, 41.0, 41.0], vec![-95.0, -94.0, -95.0, -94.0]).unwrap();
+    let ladder = surface_temperature_scale().unwrap();
+    for recipe in [
+        DerivedRecipe::Wetbulb2m,
+        DerivedRecipe::ApparentTemperature2m,
+        DerivedRecipe::HeatIndex2m,
+        DerivedRecipe::WindChill2m,
+    ] {
+        let (field, request) = surface_temperature_request(recipe, &grid, &[0.0, 21.111_111, 37.777_778, -40.0]).unwrap();
+        assert_eq!(field.units, "degF");
+        for (value, want) in field.values.iter().zip([32.0, 70.0, 100.0, -40.0]) {
+            assert!((value - want).abs() < 1.0e-3, "{value} F, not {want}");
+        }
+        assert_eq!(request.scale, ladder);
+    }
+}
+
+/// Outside the United States the same four maps are in degrees C, on the metric 2 m temperature map's ladder.
+#[test]
+fn the_feels_like_maps_are_in_celsius_on_a_metric_map() {
+    use crate::plot_design::{UnitSystem, enter_unit_system};
+    let shape = rustwx_core::GridShape::new(2, 2).unwrap();
+    let grid = rustwx_core::LatLonGrid::new(shape, vec![48.0, 48.0, 49.0, 49.0], vec![8.0, 9.0, 8.0, 9.0]).unwrap();
+    let fahrenheit = surface_temperature_scale().unwrap();
+    let _metric = enter_unit_system(UnitSystem::Metric);
+    let ladder = surface_temperature_scale().unwrap();
+    assert_ne!(ladder, fahrenheit);
+    for recipe in [
+        DerivedRecipe::Wetbulb2m,
+        DerivedRecipe::ApparentTemperature2m,
+        DerivedRecipe::HeatIndex2m,
+        DerivedRecipe::WindChill2m,
+    ] {
+        let (field, request) = surface_temperature_request(recipe, &grid, &[0.0, 21.0, 38.0, -40.0]).unwrap();
+        assert_eq!(field.units, "degC");
+        assert_eq!(field.values, vec![0.0, 21.0, 38.0, -40.0]);
+        assert_eq!(request.scale, ladder);
+    }
 }

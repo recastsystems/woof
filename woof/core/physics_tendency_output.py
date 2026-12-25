@@ -55,6 +55,7 @@ def prepare_microphysics(state,cfg):
 def update(state,cfg):
  if not getattr(cfg,'acc_phy_tend',0):return
  from woof.core.kernels import get_kernel
+ from woof.core.output_diagnostics import interval_step
  p=state.physics;fields=getattr(p,'fields',{});null=np.uint64(0)
  # The common PBL/CU producer records are uncoupled at the completed
  # acoustic mass by finish_history_mass, just as phy_prep_part2 does.
@@ -63,7 +64,8 @@ def update(state,cfg):
         None,None,None,None,
         *(fields.get(k) for k in ('rthblten','rqvblten','rublten','rvblten')),
         getattr(p,'rthratenlw',None),getattr(p,'rthratensw',None))
- s=state.existing_scratch;epoch=float(getattr(state,'domain_start_offset',0.) or 0.)
+ s=state.existing_scratch
+ from woof.core.domain_step import interval_seconds
  sz=int(cfg.spec_zone) if cfg.specified or cfg.nested else 0
  get_kernel('output_diagnostics','native_physics_tendency_accumulation')(
   (((cfg.nz*cfg.ny*cfg.nx+255)//256),),(256,),
@@ -72,7 +74,8 @@ def update(state,cfg):
    np.int32(cfg.nz*cfg.ny*cfg.nx),np.int32(cfg.nx),np.int32(cfg.ny),
    np.int32(sz),np.int32(bool(cfg.mp_physics and not cfg.no_mp_heating)),
    np.int32(bool(cfg.cu_physics)),np.int32(0),
-   np.float64(state.elapsed_seconds-epoch),np.float32(cfg.output_interval_s),np.float32(cfg.dt)))
+   np.float64(interval_seconds(state)),np.float32(cfg.output_interval_s),np.float32(cfg.dt),
+   np.float32(interval_step(cfg))))
 
 def registry_rows(registry):
  registry['parameters']['acc_phy_tend']={'type':'integer','default':0,'enum':[0,1],

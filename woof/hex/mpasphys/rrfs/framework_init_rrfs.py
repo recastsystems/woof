@@ -316,6 +316,7 @@ class FrameworkInitializationRRFS(FrameworkInitialization):
         # the CUDA surface-layer modules bind their own constants.
         if c['config_pbl_scheme'].strip() == 'bl_mynn':
             pass  # bl_mynn_init constants are bound in the shared CUDA MYNN module.
+        self.initialize_surface_layer()
         if c['config_lsm_scheme'].strip() == 'sf_ruc':
             self.initialize_ruc()
         if c['config_lsm_scheme'].strip() == 'sf_noah':
@@ -478,6 +479,16 @@ class FrameworkInitializationRRFS(FrameworkInitialization):
                 value[..., :cells] = cp.asnumpy(arguments[name])
                 n.put_field(pool, name, value, nlevels=n._fields[pool, name][2])
 
+    def initialize_surface_layer(self):
+        """init_sfclayer (driver_sfclayer.F:1083-1140) for the one case that writes the pools: sf_myj.
+
+        MYJSFCINIT sets the lowest layer above ground to 1 in every cell, restart or not, and only lowlyr is written
+        back (ust and z0 stay local). The MM5 and MYNN layers' initializers set module constants, which their CUDA
+        modules bind themselves. THE BREAKAGE THIS PREVENTS: hrrrv5 with bl_myj read the Registry's 0 as a one-based
+        layer and went unstable at its first step (21 Dec 2026)."""
+        if self.configs['config_sfclayer_scheme'].strip() == 'sf_myj':
+            self.write('diag_physics', 'lowlyr', np.int32(1), count=self.dimensions['nCells'])
+
     def initialize_ngw(self):
         """Fork init.F:452-466: initialize NGW spectra, profiles and latitude interpolation on CUDA."""
         from ..ugwp_ngw_v842 import initialize
@@ -542,7 +553,10 @@ class FrameworkInitializationRRFS(FrameworkInitialization):
             # Fork driver_microphysics.F:294-300 initializes scheme constants only;
             # the shared CUDA WSM6 loader performs that initialization.
             return
-        if c['config_microp_scheme'].strip() == 'mp_thompson':
+        if c['config_microp_scheme'].strip() == 'mp_kessler':
+            # Fork init_microphysics (driver_microphysics.F:428-510) has no case for Kessler.
+            return
+        if c['config_microp_scheme'].strip() in ('mp_thompson', 'mp_thompson_aerosols'):
             # Fork driver_microphysics.F:276-290, identical to v8.4.2.
             ns, f = self.dimensions['nCellsSolve'], np.float32
             land = self.field('sfc_input', 'landmask')[:ns]
@@ -550,6 +564,9 @@ class FrameworkInitializationRRFS(FrameworkInitialization):
             nt[land == 1], nt[land == 0] = f(300e6), f(100e6)
             self.write('diag_physics', 'nt_c', nt, count=ns)
             self.write('diag_physics', 'mu_c', np.minimum(f(15), f(f(1000e6)/nt)+f(2)), count=ns)
+            if c['config_microp_scheme'].strip() == 'mp_thompson_aerosols' and not c['config_do_restart']:
+                # Fork init_microphysics.F init_thompson_aerosols_forMPAS, byte-identical to v8.4.2's.
+                self.initialize_thompson_aerosols()
             return
         if c['config_microp_scheme'].strip() != 'mp_tempo':
             self._gap('microphysics_init')

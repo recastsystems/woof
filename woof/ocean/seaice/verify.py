@@ -153,17 +153,37 @@ def compare(history: Path, analysis: Path, out: Path, *, radius: int = 3,
     return receipt
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--history', type=Path, required=True)
+def _history(path: Path, valid: str | None) -> Path:
+    """A history file, or the one in a run folder valid at ``valid``."""
+    if not path.is_dir():
+        return path
+    from woof.render_layout import history_frames
+    files = [frame.path for frame in history_frames(path) if frame.grid == 'd01']
+    if valid:
+        # ArWen names a frame wrfout_d01_2026-12-21_00_15_00; WRF spells the clock with colons.
+        stamp = valid.replace('T', '_').rstrip('Z').replace(':', '_')
+        files = [f for f in files if f.name.replace(':', '_').startswith(f'wrfout_d01_{stamp}')]
+    if not files:
+        raise SystemExit(f'woof verify sea-ice: {path} holds no wrfout_d01 history'
+                         + (f' valid at {valid}' if valid else ''))
+    return files[-1]
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='woof verify sea-ice', description=__doc__)
+    parser.add_argument('--history', type=Path, required=True,
+                        help='a wrfout history file, or a run folder (its last d01 history, '
+                             'or the one at --valid)')
+    parser.add_argument('--valid', default=None, metavar='YYYY-MM-DDTHH:MM:SS',
+                        help='with a run folder: the history valid at this time')
     parser.add_argument('--analysis', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--radius', type=int, default=3)
     parser.add_argument('--threshold', type=float, default=.15)
     parser.add_argument('--render', action='store_true')
     parser.add_argument('--initial-history', type=Path)
-    args = parser.parse_args()
-    print(json.dumps(compare(args.history, args.analysis, args.out, radius=args.radius,
+    args = parser.parse_args(argv)
+    print(json.dumps(compare(_history(args.history, args.valid), args.analysis, args.out, radius=args.radius,
                              threshold=args.threshold, render=args.render,
                              initial_history=args.initial_history), indent=2))
 

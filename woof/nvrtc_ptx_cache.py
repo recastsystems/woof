@@ -279,6 +279,8 @@ def compile_using_nvrtc(source, options=(), arch=None, filename="kern.cu",
         raise RuntimeError(
             f"{NO_LOCAL_GPU_ENV} forbids local NVRTC compilation")
     from woof.hip_backend import active, compile_source
+    from woof.fp32 import as_written, source_for
+    source = source_for(source, options)
     if active():
         return compile_source(source, options, arch, filename, name_expressions,
                               log_stream, cache_in_memory, jitify, method)
@@ -331,9 +333,17 @@ def compile_using_nvrtc(source, options=(), arch=None, filename="kern.cu",
                 if result is not None:
                     event["status"] = "hit"
             if result is None:
-                result = _compile_and_store(compiler, source, options, arch, filename, path,
-                                            identity, event, name_expressions, log_stream,
-                                            jitify, method, cache_in_memory)
+                try:
+                    result = _compile_and_store(compiler, source, options, arch, filename, path,
+                                                identity, event, name_expressions, log_stream,
+                                                jitify, method, cache_in_memory)
+                except Exception as error:
+                    given = as_written(source, error)
+                    if given is None:
+                        raise
+    if result is None:       # its binary32 form does not compile: the text it was made from, under its own key
+        return compile_using_nvrtc(given, options, arch, filename, name_expressions, log_stream,
+                                   cache_in_memory, jitify, method)
     event["image_bytes"] = len(result[0])
     event["total_seconds"] = time.perf_counter() - began
     # A static-plan capture that found its image on disk stops here: it adds

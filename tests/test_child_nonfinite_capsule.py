@@ -343,6 +343,20 @@ def _les_cfg():
 # --- the survey, run against a real DomainState ------------------------
 
 
+@pytest.fixture(autouse=True)
+def _the_survey_reads_numpy_without_cupy(monkeypatch):
+    """The survey asks CuPy which module holds an array. Where CuPy is not
+    installed (the public CPU job) that is numpy for every array here."""
+
+    from types import SimpleNamespace
+
+    from woof.core import dycore
+
+    if dycore.cp is None:
+        monkeypatch.setattr(dycore, "cp", SimpleNamespace(
+            get_array_module=lambda array: np))
+
+
 def _domain_state(nz=6, ny=8, nx=10):
     from woof.core.state import DomainState
 

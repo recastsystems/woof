@@ -1252,11 +1252,15 @@ class NtPipeline:
     #     sum_k m_d,k (dr_v + dr_c + dr_i)_k + P = 0
     # holds to roundoff.  Heating and momentum are not touched.
     def correct_forcing(self) -> None:
-        """WB4: hand the scheme dq/dt, not dr/dt, as its vapour forcing.
+        """WB4: hand the scheme the vapour per unit of its own air mass.
 
         ``ntiedtke_convert`` copies the driver's mixing-ratio tendency into
-        pqte (cu_ntiedtke.F90:273) while converting the state itself to
-        specific humidity; the derivative of q = r/(1+r) is 1/(1+r)^2.
+        pqte (cu_ntiedtke.F90:273).  The scheme weighs pqte with dp/g, the
+        moist mass, and its shallow closure spends that mass of vapour under
+        cloud base (:509, :711).  The vapour supplied is dry mass times dr, and
+        dry mass is dp/g / (1+r): one factor, as on the way out.  The derivative
+        of q = r/(1+r) has two, and left the layer 1.25 % short on 223 real
+        shallow columns (WRF's form 1.04 % over; one factor 0.11 %).
         Runs between ``ntiedtke_convert`` and :meth:`snapshot_forcing`, so
         zqq snapshots the converted forcing and the convective increment
         (pqte - zqq) is unchanged in meaning.
@@ -1264,8 +1268,7 @@ class NtPipeline:
         nz = self.w.nz
         q = self.w.bind("qvf", 0)[:nz]         # scheme order, input vapour
         forcing = self.w.bind("pqte", 0)[:nz]  # scheme order
-        frame = q + 1.0
-        forcing[...] = forcing / (frame * frame)
+        forcing[...] = forcing / (q + 1.0)
 
     def correct_water_tendencies(self) -> None:
         """WB4: replace post_run's water tendencies with dry-mass ones.
@@ -1755,8 +1758,7 @@ class NewTiedtke:
                 dest[lo:hi] = p.w.bind(name, 1)[:n]
         p.end_llo3_batch()
 
-        from woof.wrf_exact import ENABLED as wrf_exact
-        if not wrf_exact:
+        if donor_bound_active():
             bound_donor_depletion(
                 out_lev, out_sfc,
                 {"rqvcuten": flat_lev["qv3d"], "rqccuten": flat_lev["qc3d"],
@@ -1770,16 +1772,16 @@ class NewTiedtke:
         # (module_cu_ntiedtke.F:253-271): RQCCUTEN and RQICUTEN are stored
         # only where the run carries that species, and phy_cu_ten adds them
         # only where P_QC / P_QI is allocated.  With a microphysics that
-        # carries no ice (Kessler, mp_physics = 1) the scheme's detrained
-        # ice is therefore dropped, as WRF drops it; the scheme itself read
-        # qi = 0 (the zero ice the atmosphere seam hands it, WRF's unused
-        # moist slot).  Handing the ice tendency up crashed every such run
-        # in the driver's frozen-category check (combo A028, Kessler with
-        # New Tiedtke, 2026-10-07 combo sweep round 2).  Declared: the
-        # dropped tendency is condensate WRF's driver discards, so those
-        # runs do not conserve the detrained ice's water.
+        # carries no ice (Kessler, mp_physics = 1) WRF drops the scheme's
+        # detrained ice; the scheme itself read qi = 0 (the zero ice the
+        # atmosphere seam hands it, WRF's unused moist slot).  Here its
+        # water and heat go to the cloud (woof.core.cumulus_ice), and the
+        # exact mode drops it as WRF does.
         carries_qc = getattr(state, "qc", None) is not None
         carries_qi = getattr(state, "qi", None) is not None
+        if carries_qc and not carries_qi:
+            from woof.core.cumulus_ice import into_cloud
+            into_cloud(out_lev, temperature=flat_lev["t3d"], exner=flat_lev["exner"], qv=flat_lev["qv3d"], cfg=cfg)
 
         return CumulusResult(
             rthcuten=grid(out_lev["rthcuten"]),
@@ -1821,6 +1823,18 @@ class NewTiedtke:
             # machinery KF and GF both traverse, for a field nothing
             # currently reads.  Deferred on purpose, not overlooked.
             rainc=out_sfc["raincv"].reshape(ny, nx))
+
+
+def donor_bound_active() -> bool:
+    """Whether :func:`bound_donor_depletion` runs: the fast numerics only.
+
+    Strict numerics computes what wrf.exe computes for the same namelist, and
+    WRF v4.6.1's cu_ntiedtke applies the scheme's rates unbounded; so does a
+    strict WRF process (GPUWM_WRF_EXACT=1).
+    """
+    from woof import numerics
+    from woof.wrf_exact import ENABLED
+    return not (ENABLED or numerics.peek() == "strict")
 
 
 def bound_donor_depletion(out_lev, out_sfc, donors, dt: float) -> None:

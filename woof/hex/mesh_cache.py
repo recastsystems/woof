@@ -228,6 +228,10 @@ def fetch(cache: Path, key: dict[str, Any], out_dir: Path) -> dict[str, Any] | N
         for path in written:
             path.unlink(missing_ok=True)
         return {"hit": False, "key": name, "refused": str(error)}
+    except BaseException:                   # Ctrl-C: half a mesh in the run's folder would stop the same command
+        for path in written:
+            path.unlink(missing_ok=True)
+        raise
     return {"hit": True, "key": name, "files": len(written), "seconds": round(time.monotonic() - started, 3)}
 
 

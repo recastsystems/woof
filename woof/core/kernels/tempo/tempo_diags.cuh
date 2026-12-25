@@ -80,10 +80,9 @@ TEMPO_HDN inline void effective_radius(const TempoParams& P, const TempoCtx& C, 
 TEMPO_HDN inline int find_melting_level(const TempoParams& P, int nz, const double* temp,
                                         const bool* l_qr, const bool* l_qs, const bool* l_qg) {
   int k_melt = 1;
-  for (int k = nz - 1; k >= 1; --k) {
+  for (int k = nz - 1; k >= 1 && k_melt == 1; --k) {  // one way out (gpuwm/loop_exits.py)
     if ((temp[k] > PS(t0)) && l_qr[k] && (l_qs[k + 1] || l_qg[k + 1])) {
       k_melt = imax(k + 1, k_melt);
-      break;
     }
   }
   return k_melt;

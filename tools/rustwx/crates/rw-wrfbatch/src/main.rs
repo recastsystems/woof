@@ -27,10 +27,12 @@ mod local_import;
 mod nest_move;
 #[path = "postproc_severe.rs"]
 mod postproc_severe;
+mod row_bands;
 #[path = "wrf_process.rs"]
 mod wrf_process;
 #[path = "wrf_volumes.rs"]
 mod wrf_volumes;
+mod isobaric_vorticity;
 mod wrf_chart_planes;
 mod wrf_column_planes;
 mod ivt;
@@ -58,6 +60,7 @@ use rw_wrfbatch::ptype_series;
 mod viewer_profile;
 mod worker;
 mod keep_profile;
+mod left_out;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -73,6 +76,7 @@ pub static GPUWM_BRIDGE_SOURCE_REV_STAMP: &str =
     concat!("GPUWM_BRIDGE_SOURCE_REV=", env!("GPUWM_BRIDGE_SOURCE_REV"));
 
 use rustwx_products::shared_context::TitleProvenance;
+use rustwx_products::standard_maps::{STANDARD_KEYWORD, STANDARD_WINDOWS_KEYWORD, is_standard_map};
 use rusty_weather::batch_render::{
     BatchHourScope, BatchRenderDomain, BatchRenderEvent, BatchRenderLimits, BatchRenderRequest,
     inspect_renderable_products_over, run_batch_render,
@@ -121,6 +125,9 @@ fn default_source_label() -> String {
 ///   Vocabulary v2: `all` is every NAMED product the frames can draw and
 ///   no longer every stored variable; the stored variables are the
 ///   `variables` keyword, asked for by name;
+///   Vocabulary v3: `standard` is the set a render draws when nobody names a
+///   product (`rustwx_products::standard_maps`), and `standard_windows` its
+///   windows; a build without them answers `unknown product 'standard'`;
 ///
 /// The PRODUCT row carries a sixth field, `code`: a stable machine
 /// spelling of WHY the row has the status it has.  The detail column
@@ -167,7 +174,7 @@ gpuwm-rw-wrfbatch-wrfout-lane-v1\tWRFOUT\tslug\tkind\tverdict\tminimum_hour\tdet
 gpuwm-rw-wrfbatch-events-v2\tRENDERED\tSKIPPED\tFAILED\tframe-attributed\t\
 gpuwm-rw-wrfbatch-sections-v1\tSECTIONFILL\tslug\tlo\thi\tabsence\trule\t\
 gpuwm-rw-wrfbatch-inputs-json-v1\t\
-gpuwm-rw-wrfbatch-vocabulary-v2\tgeneric\tvar:\tvariables\txsec:\tmesh:\tmeshdiff:\tselectable_slugs\t\
+gpuwm-rw-wrfbatch-vocabulary-v3\tgeneric\tvar:\tvariables\tstandard\tstandard_windows\txsec:\tmesh:\tmeshdiff:\tselectable_slugs\t\
 gpuwm-rw-wrfbatch-layout-v1\t--layout\tauto\tfixed\t--size-class\t--scale\t--pair-sheet\t\
 gpuwm-rw-wrfbatch-wind-arrows-v1\t--quivers\t--curved-quivers\t--quiver-reference\t\
 gpuwm-rw-wrfbatch-difference-v2\t--diff-against\t--diff-inputs-json\t--diff-label-a\t--diff-label-b\t--diff-labels\t--diff-sheet\tDIFFERENCE\tdiffering_cells\tRUSTWX_DIFFERENCE_TABLE\tdifference-composite-fill\t\
@@ -197,6 +204,9 @@ struct Args {
     /// own readers, [`keep_profile::KeepProfile::apply_keeping`]). Empty: the profile alone.
     keep_planes: Vec<String>,
     list_products: bool,
+    /// `--when-shown SLUGS`: the heat-stress and wind chill maps of `--products` that a door's own list named, not the
+    /// user: each is drawn from the first frame that has something to show on it ([`left_out`]).
+    when_shown: Vec<String>,
     /// `--streamlines` / `--barbs`: the wind layer this invocation asks
     /// for.  `None` leaves `RUSTWX_WIND_STREAMLINES`, and then the
     /// automatic per-grid choice, in charge.
@@ -361,9 +371,9 @@ fn with_scale_overrides(
 }
 
 fn usage() -> &'static str {
-    "usage: rw_wrfbatch --store-root DIR --out-dir DIR [--products all|SLUGS] \
+    "usage: rw_wrfbatch --store-root DIR --out-dir DIR [--products standard|all|SLUGS] \
 [--frames all|N] [--layout auto|fixed] [--size-class standard|phone|large] [--scale S] \
-[--width N] [--height N] [--heavy] [--streamlines|--barbs|--quivers|--curved-quivers] [--quiver-reference KT] \
+[--width N] [--height N] [--heavy] [--when-shown SLUGS] [--streamlines|--barbs|--quivers|--curved-quivers] [--quiver-reference KT] \
 [--source-label TEXT] [--theme NAME|FILE.json] [--radar-colors standard|classic] [--range PRODUCT=LOW:HIGH[:STEP]]... [--ladder PRODUCT=NAME|FILE]... [--radar-volumes FILES|DIRS] [--section lat,lon,lat,lon|FILE.json] \
 [--section-across KM] [--isotherms L,L,...[@H]] [--section-top-km N] \
 [--section-size WxH] [--section-reference-km N] \
@@ -372,7 +382,7 @@ fn usage() -> &'static str {
 [--footer-note TEXT] [--diff-against WRFOUT]... [--diff-inputs-json FILE] \
 [--diff-labels A,B] [--diff-label-a TEXT] [--diff-label-b TEXT] [--diff-sheet] \
 [--list-products] [--save-import FILE] [--keep-profile globe|all] [--keep-planes NAME,...] [--from-import FILE] [--inputs-json FILE] wrfout...\n       \
-rw_wrfbatch --cf FILE.nc --variable NAME --out-dir DIR [--valid UTC] [--bounds W,E,S,N] [--overlays FILE.json] [--observation FILE]\n       rw_wrfbatch --help | --abi | --worker-abi\n       rw_wrfbatch --worker --worker-host-mib N [fixed render options]"
+rw_wrfbatch --cf FILE.nc --variable NAME --out-dir DIR [--valid UTC] [--bounds W,E,S,N] [--overlays FILE.json] [--observation FILE]\n       rw_wrfbatch --help | --abi | --worker-abi\n       a stored field is a product named var:FIELD, e.g. var:wrf_precip_type_rate (rain, freezing rain, ice pellets and snow in one map, shaded by rate)\n       rw_wrfbatch --worker --worker-host-mib N [fixed render options]"
 }
 
 /// What went wrong, and therefore what the user should be shown.
@@ -458,7 +468,7 @@ fn requested_product_count(spec: &str) -> usize {
 fn print_product_catalog() -> Result<(), CliError> {
     let slugs = rusty_weather::render_all::known_product_slugs();
     println!(
-        "group keywords: all, direct, derived, heavy, windowed, {VARIABLES_KEYWORD}, {}",
+        "group keywords: {STANDARD_KEYWORD}, {STANDARD_WINDOWS_KEYWORD}, all, direct, derived, heavy, windowed, {VARIABLES_KEYWORD}, {}",
         rustwx_products::plot_design::EXPERIMENTAL_KEYWORD
     );
     // The generic family's vocabulary belongs to the STORE, not this
@@ -466,7 +476,7 @@ fn print_product_catalog() -> Result<(), CliError> {
     // names each `var:` row it can serve.
     println!(
         "generic products: var:<stored 2-D variable name>; '{VARIABLES_KEYWORD}' draws every \
-         stored variable no named product draws ('all' draws named products only)"
+         stored variable no named product draws ('all' draws named products, and {PRECIPITATION_TYPE_MAP})"
     );
     println!(
         "mesh products: mesh:<history variable>[:colmax|:colmin|:level=K][@LO[..HI]][~log] and \
@@ -569,7 +579,7 @@ fn named_product_request(products: &str) -> bool {
     let known = rusty_weather::render_all::known_product_slugs();
     let terms: Vec<_> = products.split(',').map(str::trim).collect();
     !terms.is_empty() && terms.iter().all(|term| {
-        matches!(*term, "all" | "direct" | "derived" | "windowed" | "experimental")
+        matches!(*term, "all" | "standard" | "standard_windows" | "direct" | "derived" | "windowed" | "experimental")
             || known.iter().any(|slug| slug == term)
     })
 }
@@ -578,7 +588,8 @@ fn named_product_request(products: &str) -> bool {
 /// group keywords [`named_product_request`] accepts.
 fn names_a_product(products: &str) -> bool {
     products.split(',').map(str::trim).any(|term| {
-        !term.is_empty() && !matches!(term, "all" | "direct" | "derived" | "windowed" | "experimental")
+        !term.is_empty()
+            && !matches!(term, "all" | "standard" | "standard_windows" | "direct" | "derived" | "windowed" | "experimental")
     })
 }
 
@@ -792,6 +803,20 @@ fn refuse_old_store_cloud_masks(
     Ok(())
 }
 
+/// The one map of precipitation type: rain, freezing rain, ice pellets and snow, a colour for each, darker where it
+/// falls harder.
+const PRECIPITATION_TYPE_MAP: &str = "var:wrf_precip_type_rate";
+
+/// The maps [`PRECIPITATION_TYPE_MAP`] replaces in `all` and `standard`: the four yes/no types, and the sheet of the
+/// four. Each is drawn when named, and by the keyword from frames that do not hold the one map's field.
+const PRECIPITATION_TYPE_YES_NO_MAPS: [&str; 5] = [
+    "precipitation_type",
+    "categorical_rain",
+    "categorical_freezing_rain",
+    "categorical_ice_pellets",
+    "categorical_snow",
+];
+
 /// A keyword stands for what THESE frames can draw, read off the
 /// store-aware catalog: `all` is every named product, `windowed` every
 /// window the run's last stored frame closes, `variables` every stored
@@ -804,32 +829,48 @@ fn expand_catalog_keywords(
 ) -> Result<String, String> {
     use rusty_weather::batch_render::BatchProductKind;
 
-    if !is_catalog_keyword_spec(spec) {
-        return Ok(spec.to_string());
-    }
     let tokens: Vec<&str> = spec
         .split(',')
         .map(str::trim)
         .filter(|token| !token.is_empty())
         .collect();
+    // `standard,NAME,...` is the standard maps the frames can draw and the products named beside them; `all,NAME` names a
+    // map `all` leaves out of a frame with nothing to show on it.
+    if !is_catalog_keyword_spec(spec) && !tokens.iter().any(|token| [STANDARD_KEYWORD, "all"].contains(token)) {
+        return Ok(spec.to_string());
+    }
+    let named: Vec<&str> = tokens.iter().copied().filter(|token| !is_catalog_keyword_spec(token)).collect();
     let is = |token: &str, keyword: &str| token.eq_ignore_ascii_case(keyword);
     let wants = |word: &str| tokens.iter().any(|token| is(token, word));
+    let one_type_map = catalog.products.iter().any(|product| product.slug == PRECIPITATION_TYPE_MAP);
     let slugs: Vec<&str> = catalog
         .products
         .iter()
         .filter(|product| match product.kind {
+            BatchProductKind::Generic if product.slug == PRECIPITATION_TYPE_MAP => {
+                wants("all") || wants(STANDARD_KEYWORD) || wants(VARIABLES_KEYWORD)
+            }
+            BatchProductKind::Direct
+                if one_type_map && PRECIPITATION_TYPE_YES_NO_MAPS.contains(&product.slug.as_str()) =>
+            {
+                false
+            }
             // No raw plane of the heavy family without --heavy.
             BatchProductKind::Generic => {
                 wants(VARIABLES_KEYWORD) && (heavy || !wrf_process::is_heavy_plane_name(&product.slug))
             }
-            BatchProductKind::Windowed => wants("all") || wants("windowed"),
+            BatchProductKind::Windowed => wants("all") || wants("windowed")
+                || ((wants(STANDARD_KEYWORD) || wants(STANDARD_WINDOWS_KEYWORD)) && is_standard_map(&product.slug)),
             // A row drawn only when named is in the catalog (so a store draws it when named) but never in `all`;
             // the experimental rows are drawn by the `experimental` keyword too.
-            _ => (wants("all") && !rustwx_products::direct::direct_recipe_is_named_only(&product.slug))
+            _ => (wants(STANDARD_KEYWORD) && is_standard_map(&product.slug))
+                || (wants("all") && !rustwx_products::direct::direct_recipe_is_named_only(&product.slug))
                 || (wants(rustwx_products::plot_design::EXPERIMENTAL_KEYWORD)
                     && rustwx_products::plot_design::row_is_experimental(&product.slug)),
         })
         .map(|product| product.slug.as_str())
+        .filter(|slug| !named.contains(slug))
+        .chain(named.iter().copied())
         .collect();
     if slugs.is_empty() {
         return Err(format!(
@@ -841,8 +882,50 @@ fn expand_catalog_keywords(
     Ok(slugs.join(","))
 }
 
+/// `product_spec` without the standard maps that would come out empty, and one reason per map left out.
+///
+/// Only the `standard` keyword leaves a map out: `all` and a product named by itself draw what they name. `largest` is
+/// the largest value stored under a plane's name in any frame of the store, or `None` when no frame stores it.
+fn without_empty_standard_maps(
+    asked: &str,
+    product_spec: String,
+    largest: impl Fn(&str) -> Option<f32>,
+) -> (String, Vec<(String, String)>) {
+    let asked: Vec<&str> = asked.split(',').map(str::trim).collect();
+    if asked.contains(&"all") || !asked.iter().any(|term| [STANDARD_KEYWORD, STANDARD_WINDOWS_KEYWORD].contains(term)) {
+        return (product_spec, Vec::new());
+    }
+    let mut left_out = Vec::new();
+    let mut kept = Vec::new();
+    for slug in product_spec.split(',') {
+        let empty = rustwx_products::standard_maps::waits_for_weather(slug)
+            .filter(|_| !asked.contains(&slug))
+            .filter(|row| {
+                let planes = wrf_process::required_fields_for_products(slug).unwrap_or_default();
+                let seen: Vec<f32> = planes.iter().filter_map(|name| largest(name)).collect();
+                !seen.is_empty() && seen.iter().all(|value| *value < row.shows_from)
+            });
+        match empty {
+            Some(row) => left_out.push((slug.to_string(), format!("nothing to show yet: no {} in these frames", row.weather))),
+            None => kept.push(slug),
+        }
+    }
+    if kept.is_empty() { (product_spec, Vec::new()) } else { (kept.join(","), left_out) }
+}
+
+/// The largest value stored under `name` in any of `slots`.
+fn largest_stored(stores: &[rusty_weather::render_all::store_render::StoreFieldSource], name: &str) -> Option<f32> {
+    stores
+        .iter()
+        .filter(|store| store.surface_variable(name).is_some())
+        .filter_map(|store| store.generic_grid(name).ok())
+        .flat_map(|field| field.values)
+        .filter(|value| value.is_finite())
+        .reduce(f32::max)
+}
+
 /// Whether `spec` is made only of the keywords [`expand_catalog_keywords`]
-/// expands: `all`, `windowed` and [`VARIABLES_KEYWORD`], alone or together.
+/// expands: `all`, `standard`, `windowed` and [`VARIABLES_KEYWORD`], alone or together.
 fn is_catalog_keyword_spec(spec: &str) -> bool {
     let tokens: Vec<&str> = spec
         .split(',')
@@ -851,7 +934,7 @@ fn is_catalog_keyword_spec(spec: &str) -> bool {
         .collect();
     !tokens.is_empty()
         && tokens.iter().all(|token| {
-            ["all", "windowed", VARIABLES_KEYWORD, rustwx_products::plot_design::EXPERIMENTAL_KEYWORD]
+            ["all", STANDARD_KEYWORD, STANDARD_WINDOWS_KEYWORD, "windowed", VARIABLES_KEYWORD, rustwx_products::plot_design::EXPERIMENTAL_KEYWORD]
                 .iter()
                 .any(|keyword| token.eq_ignore_ascii_case(keyword))
         })
@@ -900,6 +983,7 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Invocation, 
     let mut quivers_curved: Option<bool> = None;
     let mut quiver_reference_kt: Option<f64> = None;
     let mut source_label = default_source_label();
+    let mut when_shown: Vec<String> = Vec::new();
     let mut overlays_path: Option<PathBuf> = None;
     let mut annotate_path: Option<PathBuf> = None;
     let mut theme_spec: Option<String> = None;
@@ -964,7 +1048,7 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Invocation, 
                 ));
             }
             "--products" => {
-                products = raw.next().ok_or("--products requires a value")?;
+                products = plain_plane_names(&raw.next().ok_or("--products requires a value")?);
             }
             "--frames" => {
                 let value = raw.next().ok_or("--frames requires 'all' or an index")?;
@@ -1264,6 +1348,10 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Invocation, 
             }
             "--diff-sheet" => diff_sheet = true,
             "--heavy" => heavy = true,
+            "--when-shown" => {
+                let value = raw.next().ok_or("--when-shown requires a comma-separated product list")?;
+                when_shown = value.split(',').map(|slug| slug.trim().to_string()).filter(|slug| !slug.is_empty()).collect();
+            }
             "--keep-profile" => {
                 let value = raw.next().ok_or_else(|| {
                     CliError::Usage("--keep-profile requires a profile: globe or all".to_string())
@@ -1450,6 +1538,7 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Invocation, 
         keep_profile,
         keep_planes,
         list_products,
+        when_shown,
         streamlines,
         quivers,
         source_label,
@@ -2300,6 +2389,46 @@ fn run(mut args: Args) -> Result<(), String> {
         &drawn_slots,
     )?;
     let product_spec = expand_catalog_keywords(&store_products, &catalog, args.heavy)?;
+    let (product_spec, empty_maps) = {
+        let stores: Vec<_> = stored_slots
+            .iter()
+            .filter_map(|&slot| {
+                rusty_weather::render_all::store_render::StoreFieldSource::open(
+                    &args.store_root, &import_model, &import_run_slug, slot).ok()
+            })
+            .collect();
+        without_empty_standard_maps(&store_products, product_spec, |name| largest_stored(&stores, name))
+    };
+    for (slug, reason) in &empty_maps {
+        println!("SKIPPED {slug} {reason}");
+    }
+    // A heat-stress or wind chill map of the set that would show nothing is left out, and its reason said once.
+    let (product_spec, nothing_shown) = {
+        let run_folder = std::env::var_os(rustwx_products::plot_design::SCALE_HOLD_ENV)
+            .filter(|folder| !folder.is_empty())
+            .map(PathBuf::from);
+        let mut stores = None;
+        left_out::without_maps_that_show_nothing(&store_products, &args.when_shown, &product_spec, |row| {
+            let stores = stores.get_or_insert_with(|| {
+                drawn_slots
+                    .iter()
+                    .filter_map(|&slot| {
+                        rusty_weather::render_all::store_render::StoreFieldSource::open(
+                            &args.store_root, &import_model, &import_run_slug, slot).ok()
+                    })
+                    .collect::<Vec<_>>()
+            });
+            left_out::found_in(stores, row, run_folder.as_deref())
+        })
+    };
+    for (slug, reason) in &nothing_shown {
+        println!("SKIPPED {slug} {reason}");
+    }
+    if product_spec.is_empty() && section_products.is_empty() && fire_rendered + fire_skipped + fire_failed == 0 {
+        // Every map asked for was one of them: nothing was due, and nothing failed.
+        println!("FINISHED rendered=0 skipped={} failed=0 elapsed_ms=0", nothing_shown.len());
+        return Ok(());
+    }
     // A kept store drawn again (a retile): refuse cloud planes an older importer stored as a percentage although
     // they are a yes/no mask (wrf_process::old_store_cloud_mask), rather than draw them as "Cloud Cover (%)".
     if args.from_import.is_some() && product_spec.contains("cloud") {
@@ -2535,9 +2664,11 @@ fn saved_import(path: &std::path::Path) -> Result<ImportedRun, String> {
     let run_context = wrf_process::WrfRunContext::from_json(&value["run_context"]);
     run_context.apply();
     println!("IMPORTED from {} (no frame reopened)", path.display());
+    let run = text("run")?;
+    run_context.state_boundary_rows(&run);
     Ok(ImportedRun {
         model: text("model")?,
-        run: text("run")?,
+        run,
         stored_slots,
         frame_sources,
         run_context,
@@ -2571,6 +2702,45 @@ fn print_keep_timing(stage: &str, started: std::time::Instant) {
 /// Import `inputs` into `store_root` for the store products asked for.
 /// Whether an import of `store_products` takes the named plan (only what
 /// those products read) rather than the whole plan.
+/// Plain names of maps the wrfout import draws from planes of its own, with the stored plane each asks for. The recipe
+/// catalog has no recipe for these (its supercell and effective-layer tornado recipes wait on GRIB profiles), so a
+/// plain name reached no map. A name the catalog knows keeps the catalog's map.
+/// THE BREAKAGE THIS PREVENTS (a 3 km Iowa frame, 20 Dec 2026): `--products scp` was refused as an unknown product
+/// while `--list-products` printed a row for it and `var:scp` drew it; LCL, LFC, EL, the hail parameter and the
+/// mixing depth were hidden the same way.
+const WRF_PLANE_NAMES: [(&str, &str); 14] = [
+    ("scp", "scp"),
+    ("scp_effective", "scp"),
+    ("stp_effective", "stp_effective"),
+    ("lcl", "lcl"),
+    ("lfc", "lfc"),
+    ("el", "el"),
+    ("ship", "wrf_ship"),
+    ("significant_hail_parameter", "wrf_ship"),
+    ("hdw", "wrf_hdw"),
+    ("effective_srh", "wrf_effective_srh"),
+    ("pblh", "wrf_pblh"),
+    ("pbl_height", "wrf_pblh"),
+    ("mixed_layer_depth", "wrf_pblh"),
+    ("boundary_layer_height", "wrf_pblh"),
+];
+
+/// `--products` with each plain name of [`WRF_PLANE_NAMES`] the catalog does not know written as its `var:` plane.
+fn plain_plane_names(spec: &str) -> String {
+    spec.split(',')
+        .map(|token| {
+            let name = token.trim();
+            match WRF_PLANE_NAMES.iter().find(|(plain, _)| *plain == name) {
+                Some((_, plane)) if rusty_weather::render_all::partition_products(name).is_err() => {
+                    format!("var:{plane}")
+                }
+                _ => token.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 fn import_is_named(store_products: &str, heavy: bool, list_products: bool) -> bool {
     !heavy
         && named_product_request(store_products)
@@ -3319,6 +3489,10 @@ const NAMED_ONLY_CODE: &str = "opt-in-named-row";
 /// The one line of prose that goes with it.
 const NAMED_ONLY_REASON: &str = "a new row: never included by 'all', name the slug explicitly";
 
+/// The prose of a yes/no type map of frames that hold [`PRECIPITATION_TYPE_MAP`]'s field: `all` draws that one instead.
+const ONE_TYPE_MAP_REASON: &str =
+    "'all' and 'standard' draw var:wrf_precip_type_rate instead; name the slug for this one";
+
 /// The prose of an experimental row (`plot_design::EXPERIMENTAL_ROWS`), whose code is [`NAMED_ONLY_CODE`].
 const EXPERIMENTAL_REASON: &str =
     "experimental (opt-in): never included by 'all'; drawn by the 'experimental' keyword or by name";
@@ -3409,9 +3583,13 @@ fn list_products(
                         Some(selector) => format!("{} [fill: {}]", spec.title, selector.key()),
                         None => spec.title.clone(),
                     };
-                    let named_only = rustwx_products::direct::direct_recipe_is_named_only(&spec.slug);
+                    let replaced = renderable_slugs.contains(PRECIPITATION_TYPE_MAP)
+                        && PRECIPITATION_TYPE_YES_NO_MAPS.contains(&spec.slug.as_str());
+                    let named_only = replaced || rustwx_products::direct::direct_recipe_is_named_only(&spec.slug);
                     let detail = if opt_in {
                         format!("{detail}; {OPT_IN_REASON}")
+                    } else if replaced {
+                        format!("{detail}; {ONE_TYPE_MAP_REASON}")
                     } else if rustwx_products::plot_design::row_is_experimental(&spec.slug) {
                         format!("{detail}; {EXPERIMENTAL_REASON}")
                     } else if named_only {
@@ -3501,6 +3679,11 @@ fn list_products(
                      state; no stored hour holds it)",
                     entry.slug
                 ),
+                None if wrf_process::shared_light_recipe_slugs().contains(&entry.slug) => format!(
+                    "not stored: the wrfout import computes '{0}' from the frame's isobaric levels when it is asked \
+                     for (--products {0}, or all); no stored hour holds it",
+                    entry.slug
+                ),
                 None => format!(
                     "not realized by the wrfout import lane: it writes no '{}' plane (wrf-core has no diagnostic \
                      of that name), so no store it writes can draw this recipe",
@@ -3517,13 +3700,15 @@ fn list_products(
         }
     }
     for entry in rustwx_products::derived::blocked_derived_recipe_inventory() {
-        rows.push((
-            entry.slug.to_string(),
-            "derived",
-            "excluded",
-            entry.reason.to_string(),
-            "recipe-blocked",
-        ));
+        // The wrfout import draws some of these from a plane of its own: the row says how to ask for it.
+        let reason = match WRF_PLANE_NAMES.iter().find(|(plain, _)| *plain == entry.slug) {
+            Some((plain, plane)) => format!(
+                "the recipe {}; a wrfout frame draws it from its own plane: name it (--products {plain}) or var:{plane}",
+                entry.reason
+            ),
+            None => entry.reason.to_string(),
+        };
+        rows.push((entry.slug.to_string(), "derived", "excluded", reason, "recipe-blocked"));
     }
 
     // Generic rows come straight off the shared catalog: every stored 2-D
@@ -3935,6 +4120,7 @@ mod tests {
             keep_profile: keep_profile::KeepProfile::All,
             keep_planes: Vec::new(),
             list_products: false,
+            when_shown: Vec::new(),
             streamlines: None,
             quivers: None,
             source_label: default_source_label(),
@@ -4259,6 +4445,94 @@ mod tests {
         assert!(NAMED_ONLY_CODE.starts_with("opt-in"));
     }
 
+    /// `all` drew the precipitation type as one sheet of four small yes/no maps in one red, and the same four again as
+    /// maps of their own, so no default map showed where rain turned to snow. Fails before: the one map was a stored
+    /// variable, drawn only when named.
+    #[test]
+    fn all_draws_the_one_precipitation_type_map_and_not_the_four_yes_no_maps() {
+        use rusty_weather::batch_render::{BatchProductKind, BatchProductOption, BatchRenderCatalog};
+        let option = |slug: &str, kind| BatchProductOption {
+            slug: slug.to_string(),
+            kind,
+            source_fields: Vec::new(),
+            units: None,
+        };
+        let mut products = vec![option("total_qpf", BatchProductKind::Direct)];
+        products.extend(PRECIPITATION_TYPE_YES_NO_MAPS.iter().map(|slug| option(slug, BatchProductKind::Direct)));
+        products.push(option("var:wrf_hfx", BatchProductKind::Generic));
+        let without = BatchRenderCatalog { products: products.clone(), stored_hours: vec![0] };
+        assert_eq!(expand_catalog_keywords("all", &without, false).unwrap(),
+                   format!("total_qpf,{}", PRECIPITATION_TYPE_YES_NO_MAPS.join(",")),
+                   "frames without the one map's field keep the yes/no maps");
+        products.push(option(PRECIPITATION_TYPE_MAP, BatchProductKind::Generic));
+        let catalog = BatchRenderCatalog { products, stored_hours: vec![0] };
+        assert_eq!(expand_catalog_keywords("all", &catalog, false).unwrap(), format!("total_qpf,{PRECIPITATION_TYPE_MAP}"));
+        assert_eq!(expand_catalog_keywords("variables", &catalog, false).unwrap(),
+                   format!("var:wrf_hfx,{PRECIPITATION_TYPE_MAP}"));
+        // The maps a render draws when nobody names one: the one map, or the sheet where the frames have no other.
+        assert_eq!(expand_catalog_keywords("standard", &catalog, false).unwrap(), format!("total_qpf,{PRECIPITATION_TYPE_MAP}"));
+        assert_eq!(expand_catalog_keywords("standard", &without, false).unwrap(), "total_qpf,precipitation_type");
+        assert_eq!(expand_catalog_keywords("standard,precipitation_type", &catalog, false).unwrap(),
+                   format!("total_qpf,{PRECIPITATION_TYPE_MAP},precipitation_type"));
+        assert!(wrf_process::required_fields_for_products("standard").unwrap().iter()
+                    .any(|name| name == wrf_process::PRECIP_TYPE_RATE), "the import of the set holds the one map's field");
+        assert_eq!(expand_catalog_keywords("precipitation_type,categorical_snow", &catalog, false).unwrap(),
+                   "precipitation_type,categorical_snow", "each is drawn when named");
+        for slug in PRECIPITATION_TYPE_YES_NO_MAPS {
+            assert!(rustwx_models::plot_recipe(slug).is_some(), "{slug} is a recipe row");
+        }
+        assert_eq!(PRECIPITATION_TYPE_MAP, format!("var:{}", wrf_process::PRECIP_TYPE_RATE));
+    }
+
+    #[test]
+    fn standard_draws_its_table_and_leaves_out_a_map_with_nothing_on_it() {
+        use rusty_weather::batch_render::{BatchProductKind, BatchProductOption, BatchRenderCatalog};
+        let option = |slug: &str, kind| BatchProductOption {
+            slug: slug.to_string(), kind, source_fields: Vec::new(), units: None,
+        };
+        let direct = ["composite_reflectivity", "composite_reflectivity_uh", "2m_temperature", "snow_10to1_window",
+                      "ivt", "10m_u_wind", "hail_max_column"];
+        let mut products: Vec<_> = direct.iter().map(|slug| option(slug, BatchProductKind::Direct)).collect();
+        products.push(option("sbcape", BatchProductKind::Derived));
+        products.push(option("var:W@1500m", BatchProductKind::Generic));
+        products.extend(["qpf_1h", "qpf_6h", "uh_2to5km_run_max"].map(|slug| option(slug, BatchProductKind::Windowed)));
+        let catalog = BatchRenderCatalog { products, stored_hours: vec![0, 1] };
+        let spec = expand_catalog_keywords("standard", &catalog, false).unwrap();
+        assert_eq!(spec, "composite_reflectivity,2m_temperature,snow_10to1_window,sbcape,qpf_1h,uh_2to5km_run_max");
+        assert_eq!(expand_catalog_keywords("standard_windows", &catalog, false).unwrap(), "qpf_1h,uh_2to5km_run_max");
+        assert_eq!(
+            expand_catalog_keywords("standard,sbcape,hail_max_column", &catalog, false).unwrap(),
+            "composite_reflectivity,2m_temperature,snow_10to1_window,qpf_1h,uh_2to5km_run_max,sbcape,hail_max_column"
+        );
+        // A warm hour with no rotation: the snow and helicity maps would be empty.
+        let (drawn, left_out) = without_empty_standard_maps("standard", spec.clone(), |_| Some(0.4));
+        assert_eq!(drawn, "composite_reflectivity,2m_temperature,sbcape,qpf_1h");
+        assert_eq!(left_out.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(), ["snow_10to1_window", "uh_2to5km_run_max"]);
+        assert_eq!(left_out[0].1, "nothing to show yet: no new snow in these frames");
+        // With the weather there, or with the map asked for by name or by `all`, it is drawn.
+        assert_eq!(without_empty_standard_maps("standard", spec.clone(), |_| Some(60.0)).0, spec);
+        assert_eq!(without_empty_standard_maps("standard,snow_10to1_window", "snow_10to1_window".into(), |_| Some(0.0)).0,
+                   "snow_10to1_window");
+        assert_eq!(without_empty_standard_maps("all", spec.clone(), |_| Some(0.0)).0, spec);
+        // A plane no frame stores is left to the draw, which says so by name.
+        assert_eq!(without_empty_standard_maps("standard", spec.clone(), |_| None).0, spec);
+    }
+
+    #[test]
+    fn the_standard_import_holds_what_the_standard_maps_read_and_no_more() {
+        let names = wrf_process::required_fields_for_products("standard").expect("a closed set scopes its import");
+        for slug in rustwx_products::standard_maps::STANDARD_MAPS {
+            for name in wrf_process::required_fields_for_products(slug).unwrap() {
+                assert!(names.contains(&name), "{slug} reads {name}");
+            }
+        }
+        assert!(!names.iter().any(|name| name.contains("ecape")), "no parcel suite the standard maps do not draw");
+        assert!(wrf_process::required_fields_for_products("all").is_none());
+        let windows = wrf_process::required_fields_for_products("standard_windows").unwrap();
+        assert!(!windows.is_empty() && windows.len() < names.len());
+        assert!(import_is_named("standard", false, false) && !import_is_named("standard", false, true));
+    }
+
     /// The experimental rows (3.0.15's new winter maps): `all` draws none of them, so `--products all` draws what
     /// 3.0.14 drew; the `experimental` keyword adds exactly them, alone or beside `all`; each is drawn when named.
     #[test]
@@ -4277,6 +4551,7 @@ mod tests {
         assert_eq!(expand_catalog_keywords("all", &catalog, false).unwrap(), "total_qpf,snow_10to1_window");
         assert_eq!(expand_catalog_keywords(EXPERIMENTAL_KEYWORD, &catalog, false).unwrap(), EXPERIMENTAL_ROWS.join(","));
         let both = expand_catalog_keywords("all,experimental", &catalog, false).unwrap();
+        assert_eq!(expand_catalog_keywords("all,wbgt_2m", &catalog, false).unwrap(), "total_qpf,snow_10to1_window,wbgt_2m");
         assert_eq!(both, format!("total_qpf,snow_10to1_window,{}", EXPERIMENTAL_ROWS.join(",")));
         assert_eq!(expand_catalog_keywords("rain_accumulation", &catalog, false).unwrap(), "rain_accumulation");
         let all_slugs = rustwx_products::direct::store_direct_recipe_slugs_for_all();
@@ -4668,6 +4943,25 @@ fn render_main() -> ExitCode {
             // store failure.
             eprintln!("{message}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod plain_plane_name_tests {
+    use super::plain_plane_names;
+
+    /// a 3 km Iowa frame, 20 Dec 2026: `--products scp` was refused as an unknown product.
+    #[test]
+    fn a_plain_name_asks_for_the_imports_own_plane() {
+        assert_eq!(plain_plane_names("scp"), "var:scp");
+        assert_eq!(plain_plane_names("all,scp_effective,stp_effective"), "all,var:scp,var:stp_effective");
+        assert_eq!(plain_plane_names("lcl,lfc,el,ship,hdw,pblh"),
+                   "var:lcl,var:lfc,var:el,var:wrf_ship,var:wrf_hdw,var:wrf_pblh");
+        // A name the catalog knows keeps the catalog's map, and anything else is left for the catalog to judge.
+        assert_eq!(plain_plane_names("sbcape,stp_fixed,var:scp,nonsense"), "sbcape,stp_fixed,var:scp,nonsense");
+        for (plain, _) in super::WRF_PLANE_NAMES {
+            assert!(rusty_weather::render_all::partition_products(&plain_plane_names(plain)).is_ok(), "{plain}");
         }
     }
 }

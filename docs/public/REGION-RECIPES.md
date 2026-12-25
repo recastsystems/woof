@@ -2,7 +2,7 @@
 
 `woof domain --recipe hrrr_v4_gsd41 --region PH --spacing-km 3 --source gfs --cycle 2025-11-03T00 --hours 6 --out country.toml`
 
-HRRR-Smoke is off by default in 2.9.4 (opt in with --smoke; it currently costs ~11x per step); history is hourly (the 15-min history subset stream is next release); add `--smoke` to write the recipe with HRRR-Smoke on.
+HRRR-Smoke is off by default (opt in with --smoke). With 2.9.4 a full-CONUS step on 8 RTX 5090 cards took 3.50 s with it against 0.295 s without; it has not been timed since. History is written at the domain's history interval, hourly unless `--history-interval` sets another; add `--smoke` to write the recipe with HRRR-Smoke on.
 
 Run `woof check country.toml`, stage the required geography and tables, then
 `woof go country.toml`. The recipe contains the physics, eta ladder, model

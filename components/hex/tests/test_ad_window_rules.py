@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import re
 import os
 import subprocess
 import sys
@@ -55,7 +56,7 @@ def test_each_rule_is_generated_from_the_forward_as_it_stands():
         want = hashlib.sha256(make().encode("utf-8")).hexdigest()
         meta = json.loads((WR.GENERATED_DIR / f"{stem}_ad_meta.json").read_text(encoding="utf-8"))
         assert meta["source_sha256"] == want, f"{stem} was not generated from today's {kernel}"
-        assert meta["source"] == label and [k["name"] for k in meta["kernels"]] == [kernel]
+        assert re.sub("^gpuwm/", "woof/", re.sub("^hexcore/", "woof/hex/", meta["source"])) == label and [k["name"] for k in meta["kernels"]] == [kernel]
         for kind in ("tl", "ad"):
             text = (WR.GENERATED_DIR / f"{stem}_{kind}.cu").read_text(encoding="utf-8")
             head = text.splitlines()[:4]

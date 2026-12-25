@@ -52,7 +52,10 @@ densities and lambda bounds):
   writes NDCNST = 250 per cm^3 over every cell it runs on, every call
   (morrison.cu ``nc3d = NDCNST*1e6/rho``).  A handed-over Morrison state
   starts with exactly that value everywhere, so the first frame and any
-  cell the scheme does not visit carry the number the scheme would.
+  cell the scheme does not visit carry the number the scheme would.  With
+  prescribed aerosol (mp=40) it is transported, so it starts at that value
+  where there is cloud water and at zero elsewhere, which is what the
+  scheme leaves in clear air.
 
 THE SWITCH.  The closure is correct-mode finding HN1
 (:mod:`woof.correct_mode`), RunConfig key ``hydrometeor_handover_numbers``.
@@ -96,6 +99,21 @@ COOPER_CAP_PER_M3 = 500.0e3
 #: Thompson rows are real.exe's own (woof.boundary_fields
 #: COLD_START_SEEDED_NUMBERS); the Morrison row is this module's closure.
 MORRISON_HANDOVER_NUMBERS = (("qr", "nr"), ("qi", "ni"), ("qs", "ns"), ("qg", "ng"))
+#: The schemes that take it.  Morrison with prescribed aerosol (mp=40) is
+#: mp=10's process code under the same distributions and bounds.  Its droplet
+#: number is a transported scalar, so it is seeded with its mass and rides the
+#: ring like the other four, at the NDCNST the scheme itself holds
+#: (module_mp_morr_two_moment_aero.F:1799; aercu_opt=2 then predicts it).
+#: CAM 5.1 Morrison-Gettelman (mp=11) carries the same moments without graupel
+#: and sizes a mass at N = 0 at its own slope limit, a 50 um droplet: from a
+#: 3 km GFS start (20250519 18Z) its cloud water drizzled out at once, over
+#: 20 dBZ on 24 % of the area after 5 min against 4 % under mp=10, and 4 %
+#: with this row.
+MORRISON_FAMILY_NUMBERS = {
+    10: MORRISON_HANDOVER_NUMBERS,
+    11: (("qc", "nc"), ("qr", "nr"), ("qi", "ni"), ("qs", "ns")),
+    40: (("qc", "nc"), *MORRISON_HANDOVER_NUMBERS),
+}
 _SPECIES_KIND = {"qc": "cloud", "qr": "rain", "qi": "ice", "qs": "snow", "qg": "graupel"}
 
 #: The number moment that sizes each hydrometeor mass, where a scheme
@@ -170,8 +188,8 @@ def closure_active(cfg) -> bool:
 
 
 def _closure_pairs(mp: int) -> tuple[tuple[str, str], ...]:
-    if mp == 10:
-        return MORRISON_HANDOVER_NUMBERS
+    if mp in MORRISON_FAMILY_NUMBERS:
+        return MORRISON_FAMILY_NUMBERS[mp]
     from woof.boundary_fields import (
         COLD_START_SEEDED_NUMBERS, HANDOVER_GRAUPEL_MOMENTS,
         HANDOVER_SEEDED_NUMBERS)
@@ -256,6 +274,8 @@ def morrison_number_per_kg(kind: str, mass, rho, temperature, *, rimed: int = 1)
         n0 = MORRISON_SNOW_N0 if kind == "snow" else MORRISON_GRAUPEL_N0[int(rimed)]
         lam = (np.pi * density * n0 / mass_m3) ** 0.25
         number = _bounded_number(xp, mass_m3, n0 / lam, density, kind)
+    elif kind == "cloud":
+        number = xp.full_like(mass_m3, MORRISON_NDCNST_PER_CM3 * 1.0e6)
     else:
         raise ValueError(f"no Morrison number relation for {kind!r}")
     # A vanishing mass keeps a representable positive number (the smallest
@@ -332,8 +352,9 @@ def close_numbers(mp_physics: int, masses: Mapping[str, object],
             return value(idx)
         return take(value, idx, shape)
 
+    morrison = mp in MORRISON_FAMILY_NUMBERS
     receipt = {"mp_physics": mp, "species": {}, "cells_total": 0,
-               "policy": ("morrison-handover-closure-v1" if mp == 10
+               "policy": ("morrison-handover-closure-v1" if morrison
                           else "thompson-real-exe-seed")}
     for mass_name, number_name in pairs:
         if mass_name not in masses or number_name not in numbers:
@@ -344,7 +365,7 @@ def close_numbers(mp_physics: int, masses: Mapping[str, object],
         # Any mass above zero, as real.exe's Thompson seed reads it: a
         # number left at zero beside a positive mass is the defect itself.
         seed = (xp.asarray(q) > 0) & (xp.asarray(n) <= 0)
-        if mp == 10:
+        if morrison and _SPECIES_KIND[mass_name] in MORRISON_LAMBDA_BOUNDS:
             # So is a number far below the least Morrison's own limiter
             # allows its mass (lambda under lammin): an interpolation that
             # carried the mass and rounded the number to ~0 (measured: rain
@@ -365,7 +386,7 @@ def close_numbers(mp_physics: int, masses: Mapping[str, object],
         rs = xp.asarray(at(rho, idx, seed.shape))
         ts = xp.asarray(at(temperature, idx, seed.shape))
         kind = _SPECIES_KIND[mass_name]
-        if mp == 10:
+        if morrison:
             value = morrison_number_per_kg(kind, qs, rs, ts, rimed=rimed)
         elif kind == "graupel":
             value, _ = graupel_moments(mp, qs, rs)
@@ -460,6 +481,59 @@ def _bound_thompson_numbers(masses, numbers, *, rho, at, receipt) -> None:
         n[cells] = xp.asarray(bounded[moved]).astype(n.dtype)
 
 
+def _thompson_least_number(species: str) -> float:
+    """The number per kg of mass at which Thompson's entry block holds its largest particle.
+
+    2.5 mm median volume diameter for rain, 300 um for cloud ice, 100 um for droplets.  Read off the entry block
+    itself (:func:`woof.core.thompson_entry.np_thompson_entry_numbers`) at a mass whose ten particles per m^3 are
+    far too large; the ratio does not depend on the mass or the density.
+    """
+    from woof.core.thompson_entry import np_thompson_entry_numbers
+    return float(np_thompson_entry_numbers(species, 1.0e-4, 10.0, 1.0)) / 1.0e-4
+
+
+#: Rain, ice and droplet numbers of an analysis, and the schemes whose rain and ice are Thompson's own species.
+_ANALYSED_NUMBERS = (("qr", "nr", "rain"), ("qc", "nc", "cloud"), ("qi", "ni", "ice"))
+_THOMPSON_ICE = frozenset({8, 28, 29, 38, 900})
+
+
+def drop_lost_numbers(mp_physics: int, state) -> dict:
+    """Set to zero, in place, analysed numbers that were lost on their way beside a mass that was kept.
+
+    THE BREAKAGE THIS PREVENTS (3.0.20 before release).  HRRR's files hold its rain, ice and droplet numbers packed
+    with a fixed step, so a small number comes out as zero or as a leftover of 1e-7 per kg.  Zeros were seeded from
+    their mass; the leftovers were kept, and the start frame drew them: 1.6e-5 kg/kg of rain in drops of metres,
+    102 dBZ.  Start of 21 May 2024 18 UTC over Iowa: 100 of the 105 columns above 60 dBZ on the first map were such
+    cells, 222 of the 383 above 50 dBZ, dotted along the edges of the echoes; 5,240 cells in all.
+
+    A number under half of what the scheme's largest particle needs for the mass is such a leftover (half, so that
+    a cell the source model itself held at the limit is kept).  At zero the cold start sizes it from its mass, as it
+    does the neighbours whose number was packed to nothing.  A scheme whose start seeds no number gets the number of
+    the largest particle instead.  Ice is read for the schemes whose cloud ice is Thompson's.
+    """
+    seeded = {number for _, number in _closure_pairs(int(mp_physics))}
+    counts = {}
+    for mass_name, number_name, species in _ANALYSED_NUMBERS:
+        mass, number = getattr(state, mass_name, None), getattr(state, number_name, None)
+        if mass is None or number is None or (species == "ice" and int(mp_physics) not in _THOMPSON_ICE) or (
+                species == "cloud" and number_name not in seeded):
+            continue
+        xp = _xp(number)
+        least = _thompson_least_number(species)
+        found = 0
+        # A level at a time: the whole field's masks are several copies of a large domain.
+        for level in range(number.shape[0]):
+            q, n = xp.asarray(mass[level]), number[level]
+            lost = (n > 0) & (n < xp.float32(0.5 * least) * q)
+            count = int(lost.sum())
+            if count:
+                n[lost] = 0.0 if number_name in seeded else (xp.float32(least) * q[lost]).astype(n.dtype)
+                found += count
+        counts[number_name] = found
+    return {"lost_number_cells": counts,
+            "rule": "0 < number < half of the number of the scheme's largest particle for the mass"}
+
+
 def temperature_from_theta(theta, pressure):
     """Absolute temperature from potential temperature and full pressure."""
     xp = _xp(theta)
@@ -477,7 +551,7 @@ def density_from_state(pressure, temperature, qv):
 
 __all__ = [
     "HANDOVER_NUMBERS_KEY", "MORRISON_HANDOVER_NUMBERS", "close_numbers",
-    "closure_active",
+    "closure_active", "drop_lost_numbers",
     "density_from_state", "handover_number_pairs", "morrison_droplet_number",
     "morrison_number_per_kg", "graupel_moments",
     "temperature_from_theta",

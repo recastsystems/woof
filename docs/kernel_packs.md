@@ -93,6 +93,25 @@ their small startup requests. The shipped entries bind complete include trees
 with the retained-image cache's existing verifier, including conditional CCCL
 headers. Compiler, source, option and header mismatches retain normal fallback.
 
+A row holds the digest of its source, so a kernel edit leaves rows behind that no
+run can use: the kernel compiles at first use and nothing names the row.
+`tests/test_kernel_pack_sources.py` fails on such a row in a shipped pack, and on
+a row whose image no pack loaded beside it holds. Drop the rows, or rebuild them
+and name the new sources' calls in `tools/kernel_pack_sources.json`:
+
+```sh
+python tools/kernel_pack_sources.py --check
+python tools/kernel_pack_sources.py --prune [--pack WHOLE_FIRST_RUN_PACK...]
+python tools/kernel_pack_sources.py --write [--recordings "$scratch"/fast-*.json]
+```
+
+Every pack passes this check before it ships. It names a kernel whose columns can part
+at the exit of a loop and then share an address (`tools/kernel_lane_exits.py` says why):
+
+```sh
+python tools/kernel_lane_exits.py --nvdisasm NVDISASM PACK_OR_WHEEL_OR_FOLDER...
+```
+
 ## Warm plan and receipts
 
 Supported cubin requests, including first-start static captures, compile in

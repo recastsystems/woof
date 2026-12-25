@@ -19,6 +19,23 @@ def default_ad_dtype():
     return cp.float32 if (os.environ.get('WOOF_GFS_V17_AD_F32', '0').strip().lower() in ('1', 'true', 'yes', 'on') or os.environ.get('WOOF_GFS_V17_ANALYTICAL_AD', '0').strip().lower() in ('1', 'true', 'yes', 'on')) else cp.float64
 
 
+class HostDraws:
+    """Random directions for the derivative checks: NumPy's generator, handed over as arrays of ``cp``.
+
+    Drawn on the host because cupy's generator needs cuRAND, which the GPU extras leave out; a seed gives the same
+    directions on every card."""
+
+    def __init__(self, cp, seed: int):
+        import numpy as np
+        self._cp, self._rng = cp, np.random.default_rng(seed)
+
+    def standard_normal(self, shape):
+        return self._cp.asarray(self._rng.standard_normal(shape))
+
+    def uniform(self, low, high, size):
+        return self._cp.asarray(self._rng.uniform(low, high, size))
+
+
 def base_of(std: str):
     """(base name, row or tracer index or None) of a standard name in the GFS pool."""
     if std in B._SLICES:

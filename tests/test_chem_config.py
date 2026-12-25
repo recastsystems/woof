@@ -37,8 +37,9 @@ def test_chem_is_off_by_default_and_its_keys_are_inert(monkeypatch):
                               dmsemis_opt=1, cu_physics=1))
 
 
-def test_tracer_set_is_admitted():
-    validate_run_config(_cfg(chem_sets="tracer_test"))
+@pytest.mark.parametrize("option", [1, 2, 3, 4])
+def test_tracer_set_is_admitted(option):
+    validate_run_config(_cfg(chem_sets="tracer_test", chem_adv_opt=option))
 
 
 @pytest.mark.parametrize("overrides, match", [
@@ -47,8 +48,7 @@ def test_tracer_set_is_admitted():
     (dict(chem_sets="no_such_set"), "unknown set"),
     (dict(chem_sets="tracer_test", chem_sources="no_such_source"),
      "unknown source"),
-    (dict(chem_sets="tracer_test", chem_adv_opt=3), "not transcribed"),
-    (dict(chem_sets="tracer_test", cu_physics=1), "under the cloud base"),
+    (dict(chem_sets="tracer_test", chem_adv_opt=0), "not transcribed"),
     (dict(chem_sets="tracer_test", wetscav_onoff=1), "mechanism"),
     (dict(chem_sets="tracer_test", dust_opt=4), "no dust would be"),
     (dict(chem_sets="tracer_test", dmsemis_opt=1), "absent field"),
@@ -61,7 +61,7 @@ def test_tracer_set_is_admitted():
     (dict(chem_sets="tracer_test", aer_ra_feedback=1),
      "optics nothing computes"),
 ], ids=["list", "bad-name", "unknown-set", "unknown-source",
-        "weno", "conv-tr", "aqueous", "uoc-dust", "dms", "mynn-chem",
+        "weno", "aqueous", "uoc-dust", "dms", "mynn-chem",
         "fire-mode", "mp-coupling", "ra-feedback"])
 def test_each_refusal_names_its_breakage(overrides, match):
     with pytest.raises(ValueError, match=match):
@@ -176,7 +176,7 @@ def test_the_chem_block_is_appended_after_every_older_field():
              "nest_accumulation_archive",
              # 2.9.10, keyword-only: WRF's ghg_input (fix/wrf461-2dom-exact,
              # placed last by d1e35bf2da).
-             "ghg_input", "umove", "vmove",
+             "ghg_input", "cldovrlp", "idcor", "umove", "vmove",
              # 2.9.11, keyword-only: the Fitch wind-farm controls
              # (labs/windfarm 73cb37dd11), folded after ds-umove's frame.
              "wind_farm_scheme", "wind_farms", "wind_farm_table",
@@ -276,15 +276,12 @@ def test_a_chem_domain_prices_its_process_and_prep_arrays():
     assert not [name for name in passive if name.startswith("chemprep_")]
 
 
-def test_an_emission_source_no_frame_provider_serves_is_refused_at_the_door():
-    """EDGAR's annual flux densities have no fetch route and no remap into
-    emission frames in this build; enabling them passed the door and stopped
-    the run at its first chem step after a whole preparation."""
+def test_edgar_s_city_emissions_pass_the_door():
+    """EDGAR was refused here: nothing fetched its files or put them on the grid."""
     base = dict(chem_sets="gocart_primary", bl_pbl_physics=1,
                 sf_sfclay_physics=1, sf_surface_physics=2)
     validate_chem_config(_cfg(**base))
-    with pytest.raises(ValueError, match="no emission frame provider"):
-        validate_chem_config(_cfg(**base, chem_sources="edgar-v81"))
+    validate_chem_config(_cfg(**base, chem_sources="edgar-v81"))
     validate_chem_config(_cfg(chem_sets="smoke", chem_sources="rave-3km",
                               bl_pbl_physics=1, sf_sfclay_physics=1,
                               sf_surface_physics=2))

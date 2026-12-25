@@ -741,3 +741,24 @@ def test_without_highres_the_corridor_bounds_its_slope_and_births_the_child(
         assert born[name].tobytes() == declared[name].tobytes(), name
     assert born["HGT_M"].tobytes() != baseline["HGT_M"].tobytes()
     verify_receipt(receipt_of(born), born["HGT_M"], domain_id=2)
+
+
+def test_a_corridor_carries_the_drag_statistics_its_nest_reads(corridor_build):
+    """A storm nest with the suite's GSL drag stopped its preparation:
+    the corridor built the sub-grid orography statistics and its own check
+    then refused them as an unexpected inventory (a 3 km GFS run with one
+    storm slot, 21 Dec 2026)."""
+    from woof.static.orographic import GSL_LS_FIELDS, GSL_SS_FIELDS
+
+    ny = int(corridor_build.entry["corridor_ny"])
+    nx = int(corridor_build.entry["corridor_nx"])
+    fields = dict(corridor_build.fields)
+    fields.update({name: np.zeros((ny, nx)) for name in GSL_LS_FIELDS + GSL_SS_FIELDS})
+    corridor_module._validate_corridor_fields(fields, corridor_build.entry)
+    fields["NOT_A_STATIC"] = np.zeros((ny, nx))
+    with pytest.raises(CorridorRefusal, match="unexpected"):
+        corridor_module._validate_corridor_fields(fields, corridor_build.entry)
+    child = _child_dc()
+    drag = SimpleNamespace(**{**vars(child), "run": SimpleNamespace(**{**vars(child.run), "gwd_opt": 3})})
+    plain, priced = corridor_cost(child, _parent_run()), corridor_cost(drag, _parent_run())
+    assert priced["planes_per_cell"] == plain["planes_per_cell"] + len(GSL_LS_FIELDS + GSL_SS_FIELDS)

@@ -221,7 +221,9 @@ def resident_fallback_receipt(refusal, *, road, tile_budget_bytes):
     ``road`` names what it fell back to (``"streamed through host memory in
     tiles, [tiles] mode = 'auto'"``).  The line goes at the top of the run's
     output, before its first step; the field goes in its receipt as
-    ``resident_fallback``.
+    ``resident_fallback``.  ``tile_budget_bytes`` is None where the tiles are
+    planned in all of the card's free memory (a domain restored straight into
+    the host store): int() of it ended such a run before its first step (3.1).
     """
     tries = list(getattr(refusal, "admission_tries", None) or [])
     waited = max((t["waited_s"] for t in tries), default=0.0)
@@ -240,7 +242,7 @@ def resident_fallback_receipt(refusal, *, road, tile_budget_bytes):
         "free_bytes": (None if refusal.free_bytes is None
                        else int(refusal.free_bytes)),
         "terms": {str(k): int(v) for k, v in dict(refusal.terms).items()},
-        "tile_vram_budget_bytes": int(tile_budget_bytes),
+        "tile_vram_budget_bytes": None if tile_budget_bytes is None else int(tile_budget_bytes),
         "tries": tries,
         "memory_gate_overridden": memory_gate_overridden(),
         "shared_gpu_allowed": shared_gpu_allowed(),

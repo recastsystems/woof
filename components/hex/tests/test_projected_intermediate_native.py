@@ -239,3 +239,144 @@ def test_hour_markers_publish_in_order_while_the_next_fetch_is_pending(monkeypat
     assert [e["attrs"]["hour"] for e in events if e["phase"] == "mark"] == [0, 1, 2]
     assert [e["phase"] for e in events] == ["begin", "end", "mark"] * 3
     assert all(Path(item["completion_marker"]).is_file() for item in receipt["files"])
+
+
+
+def _published_heights_snapshot(tmp_path, target):
+    """A window of one column repeated, in balance with its vapour and condensate, whose heights are published the way
+    UPP makes them: each interface at the mean of the mid-layer pressures around it, each mid height halfway between
+    two interfaces, no weight for condensate.  Returns (row, snapshot, the balanced heights, the published ones)."""
+    row, snap = snapshot(tmp_path, target)
+    levels = snap.fields["PRES"].shape[0]
+    surface, top, ground = 97000.0, 2000.0, 300.0
+    eta = 1.0 - (0.0010 + np.r_[0.0, np.cumsum(np.linspace(0.003, 0.036, levels - 1))])
+    p = top + eta * (surface - top)
+    t, q = 295.0 * (p / 1.0e5) ** 0.19, 0.012 * (p / 1.0e5) ** 3
+    water = {"QC": 1.0e-3, "QR": 2.0e-3, "QI": 0.0, "QS": 5.0e-4, "QG": 1.0e-3}
+    water = {name: np.where(p > 3.0e4, value, 0.0) for name, value in water.items()}
+    vapour = q / (1.0 - q)
+    loaded = t * (1.0 + 461.6 / 287.0 * vapour) / (1.0 + vapour + sum(water.values()))
+    mean = np.r_[loaded[0], 0.5 * (loaded[1:] + loaded[:-1])]
+    balanced = ground + np.cumsum(287.0 / 9.80616 * mean * np.log(np.r_[surface, p[:-1]] / p))
+    interface = np.r_[surface, 0.5 * (p[1:] + p[:-1]), top]
+    edges = ground + np.r_[0.0, np.cumsum(287.04 / 9.81 * t * (1.0 + 0.608 * q) * np.log(interface[:-1] / interface[1:]))]
+    published = 0.5 * (edges[1:] + edges[:-1])
+    for name, column in {"PRES": p, "TT": t, "SPFH": q, "HGT": published, "PSFC": surface, "SOILHGT": ground, **water}.items():
+        field = snap.fields[name]
+        path, shape = field.filename, field.shape
+        column = np.reshape(column, (-1,) + (1,) * (len(shape) - 1)) if len(shape) == 3 else column
+        np.broadcast_to(np.asarray(column, dtype="<f4"), shape).tofile(path)
+    return row, snap, balanced, published
+
+
+def _met_records(path):
+    from woof.hex.wps_intermediate import WpsIntermediateReader
+    with WpsIntermediateReader(path) as records:
+        return {(r.field, float(r.level)): np.array(r.values) for r in records.iter_fields()}
+
+
+def test_a_fast_start_reads_the_heights_of_the_source_s_own_pressure(monkeypatch, tmp_path):
+    """HRRR 2024-05-21 12Z: its published heights put the lowest level 2.1 m above where its pressure is, and every
+    start's surface pressure came out 0.2 to 0.4 hPa too high.  Strict numerics keeps the published heights."""
+    _needs_native()
+    from woof.ingest.preprocess_backend import resolve_preprocess_backend
+    from woof.hex import numerics
+    target = hi.LatLonTarget(41.90, -94.85, 0.025, 0.025, 3, 3)
+    row, snap, balanced, published = _published_heights_snapshot(tmp_path, target)
+    assert published[0] - balanced[0] > 1.5            # the fault is in the stand-in as it is in HRRR's file
+    written = {}
+    for strict in (True, False):
+        monkeypatch.setattr(numerics, "is_strict", lambda strict=strict: strict)
+        written[strict], _ = hi.regrid_hour(row, hi._engine_pieces(row), snap, target,
+                                            backend=resolve_preprocess_backend("cpu"), path=tmp_path / f"{strict}.met")
+    assert written[True]["heights"] == "as published" and written[False]["heights"] == "hydrostatic"
+    before, after = (_met_records(tmp_path / f"{strict}.met") for strict in (True, False))
+    assert before.keys() == after.keys()
+    levels = [key for key in before if key[0] == "GHT" and key[1] < 1000.0]
+    assert len(levels) == len(balanced)
+    for key in before:
+        if key in levels:
+            k = int(key[1]) - 1
+            np.testing.assert_allclose(before[key], published[k], atol=0.01, rtol=2e-7)
+            np.testing.assert_allclose(after[key], balanced[k], atol=0.01, rtol=2e-7)
+        elif key != ("RH", 200100.0) and key[0] not in row.nonnegative:       # 2 m humidity (two_metre_humidity), cloud and precipitation move by four points in fast (_atmosphere_method)
+            assert before[key].tobytes() == after[key].tobytes(), key
+
+
+def test_an_entry_that_reads_past_the_heights_order_is_refused(monkeypatch, tmp_path):
+    """An older woof ignores the key it does not know and writes the published heights: refused, not started from."""
+    from woof.hex import numerics
+    row = hi.source_row("hrrr")
+    monkeypatch.setattr(numerics, "is_strict", lambda: False)
+    order = hi.hydrostatic_heights(row)
+    assert order["height"] == "HGT" and order["gravity"] == 9.80616
+    monkeypatch.setattr(numerics, "is_strict", lambda: True)
+    assert hi.hydrostatic_heights(row) is None
+    _needs_native()
+    from woof.ingest.preprocess_backend import resolve_preprocess_backend
+    target = hi.LatLonTarget(41.90, -94.85, 0.025, 0.025, 3, 3)
+    row, snap, _, _ = _published_heights_snapshot(tmp_path, target)
+    real = json.dumps
+
+    def older(value, *args, **kwargs):
+        if isinstance(value, dict):
+            value = {k: v for k, v in value.items() if k != "hydrostatic_heights"}
+        return real(value, *args, **kwargs)
+
+    monkeypatch.setattr(numerics, "is_strict", lambda: False)
+    monkeypatch.setattr(hi.json, "dumps", older)
+    with pytest.raises(hi.IntermediateRefusal, match="predates hydrostatic heights"):
+        hi.regrid_hour(row, hi._engine_pieces(row), snap, target,
+                       backend=resolve_preprocess_backend("cpu"), path=tmp_path / "older.met")
+def _slabs(path, wanted):
+    """{field: [levels, ny, nx]} of the version-5 records of ``path``."""
+    import struct
+    raw, at, out = path.read_bytes(), 0, {}
+
+    def record():
+        nonlocal at
+        size = struct.unpack_from(">i", raw, at)[0]
+        payload = raw[at + 4:at + 4 + size]
+        at += size + 8
+        return payload
+    while at < len(raw):
+        record()
+        header = record()
+        name, (_, nx, ny, _) = header[60:69].decode().strip(), struct.unpack(">fiii", header[140:156])
+        record(), record()
+        slab = np.frombuffer(record(), ">f4").reshape(ny, nx)
+        if name in wanted:
+            out.setdefault(name, []).append(slab)
+    return {name: np.stack(levels) for name, levels in out.items()}
+
+
+def test_cloud_and_its_counts_keep_their_amount_at_a_cloud_edge(tmp_path, monkeypatch):
+    """The breakage: the overlapping parabola returns zero where one of its two middle points is clear, so a start from
+    HRRR lost 6 per cent of its cloud water and 12 per cent of its droplets at cloud edges (_atmosphere_method)."""
+    _needs_native()
+    monkeypatch.setenv("WOOF_HEX_NUMERICS", "fast")
+    from woof.ingest import hrrr
+    from woof.ingest.preprocess_backend import resolve_preprocess_backend
+    target = hi.LatLonTarget(41.90, -94.85, 0.025, 0.025, 7, 5)
+    row, snap, _, _ = _published_heights_snapshot(tmp_path, target)
+    names = ("QC", "QR", "QI", "QS", "QG", "QNC", "QNI", "QNR")
+    for name in names:
+        # Broken cloud: every other pair of source columns is clear.
+        cloud = np.array(snap.fields[name])
+        cloud[..., np.arange(cloud.shape[-1]) % 4 < 2] = 0.0
+        cloud.astype("<f4").tofile(snap.fields[name].filename)
+    out = tmp_path / "fast.met"
+    hi.regrid_hour(row, hi._engine_pieces(row), snap, target, backend=resolve_preprocess_backend("cpu"), path=out)
+    made = _slabs(out, names + ("TT",))
+    x, y = (np.asarray(value, dtype=np.float64) - 1.0 for value in hrrr.hrrr_source_grid().latlon_to_ij(*target.mesh()))
+    j, i = np.floor(y).astype(int), np.floor(x).astype(int)
+    v, u = y - j, x - i
+    j, i = j - snap.j_start, i - snap.i_start
+    edges = 0
+    for name in names:
+        q = np.asarray(snap.fields[name], dtype=np.float64)
+        four = ((1 - v) * ((1 - u) * q[:, j, i] + u * q[:, j, i + 1])
+                + v * ((1 - u) * q[:, j + 1, i] + u * q[:, j + 1, i + 1]))
+        np.testing.assert_allclose(made[name], four, rtol=3e-4, atol=3e-4)
+        edges += int(np.count_nonzero((q[:, j, i] * q[:, j, i + 1] == 0) & (four > 0)))
+    assert edges > 1000

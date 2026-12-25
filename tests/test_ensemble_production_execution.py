@@ -104,6 +104,30 @@ def test_thin_diagnostics_bind_default_member_seeds_and_actual_input_authority(t
     assert [row["member_id"] for row in metadata] == [0, 1]
     assert all(row["prepared_authority_sha256"] == prepared.authority_sha256 for row in metadata)
     assert all(row["prepared_head_sha256"] == prepared.prepared_head_sha256 for row in metadata)
+    assert captured["starts"] == [{"GPUWM_START_MODEL": "GFS"}]
+
+
+def test_the_maps_name_the_start_and_not_the_source_of_the_edges(tmp_path, monkeypatch):
+    """Members that started from HRRR with GFS at their edges were labelled "GFS start" on every map."""
+    from woof.ensemble import batch_product_output
+    prepared = inputs()
+    prepared.source = "gfs-pressure"
+    prepared.proof = {"initial_source": {"source": "hrrr-native"}}
+    captured = {}
+    class ThinCollector(Collector):
+        def __init__(self, *args, **kwargs):
+            super().__init__()
+            captured.update(kwargs)
+            self.member_archive = SimpleNamespace(expect_member_forecast=lambda member, exp: None)
+    monkeypatch.setattr(batch_product_output, "HeadlineDiagnosticCollector", ThinCollector)
+    monkeypatch.delenv("WOOF_SOURCE_CREDIT", raising=False)
+    run = PreparedEnsembleSession({"members": 2, "base_seed": 67, "retain_member_diagnostics": True},
+        output_directory=tmp_path, renderer=tmp_path / "renderer", identical_members=COPIES,
+        cards=(CardBudget(0, 1000),), device_scope=lambda _: nullcontext(),
+        memory_model=EnsembleMemoryModel((MemoryComponent("ordinary", "ordinary", fixed_bytes=100),)))
+    assert run.run_prepared(lambda *args, **kwargs: {"status": "PASS"}, prepared)["status"] == "PASS"
+    assert [row["source"] for row in captured["member_metadata"]] == ["gfs-pressure"] * 2
+    assert captured["starts"] == [{"GPUWM_START_MODEL": "HRRR"}]
 
 
 def test_provider_is_called_for_each_global_member_without_ignored_descriptors(tmp_path):
@@ -266,3 +290,82 @@ def test_cyclone_hook_consumes_completed_member_histories_before_pass(tmp_path, 
     assert saved['products']['cyclone'] == result['products']['cyclone']
     assert saved['timing_seconds'] == result['timing_seconds']
     assert seen == [tmp_path]
+
+
+class GoingOn(Collector):
+    """A collector that can draw from the members that finished, as the run's own does."""
+
+    def go_on_with(self, finished):
+        self.finished_order = tuple(finished)
+
+
+def test_a_failed_member_does_not_cost_the_others_their_run(tmp_path, capsys):
+    """THE BREAKAGE THIS PREVENTS (23 Dec 2026): member 1 of ten failed, the members after it were not started, and the
+    run ended as failed with no combined map from that hour on."""
+    collector, seen = GoingOn(), []
+    def runner(*args, **kw):
+        member = current_capture().member_id
+        seen.append(member)
+        if member == 1:
+            raise RuntimeError("non-finite member")
+        return {"status": "PASS"}
+    result = session(tmp_path, request={"members": 10}, collector=collector).run_prepared(runner, inputs())
+    assert seen == list(range(10)) and collector.finished and collector.finished_order == (0, *range(2, 10))
+    kept = json.loads((tmp_path / "ensemble-run.json").read_text())
+    assert result["status"] == kept["status"] == "PASS"
+    assert kept["members_not_completed"] == [1] and kept["members_completed"] == [0, *range(2, 10)]
+    assert [row["member_ids"] for row in kept["failed_members"]] == [[1]]
+    assert "non-finite member" in kept["failed_members"][0]["error"]
+    assert kept["note"].startswith("9 of 10 members finished; member 1 (Member 2 on the maps) did not.")
+    assert kept["note"] in capsys.readouterr().err
+
+
+def test_a_named_rosters_run_goes_on_without_a_failed_member_too(tmp_path):
+    """THE BREAKAGE THIS PREVENTS (24 Dec 2026): a plain member count on a 3 km domain is a named roster, and its run still
+    ended as failed at the first member that failed."""
+    collector, shared = GoingOn(), inputs()
+    collector.member_metadata = tuple({"member_label": f"m{n}"} for n in range(1, 11))
+    shared.experiment.domains = ()
+    roster = SimpleNamespace(members=tuple(SimpleNamespace(member_id=n) for n in range(10)), receipts=(),
+                             select=lambda ids: tuple(SimpleNamespace(inputs=shared, seed=n) for n in ids),
+                             receipt=lambda: {"member_order": list(range(10))})
+    owner = session(tmp_path, collector=collector, member_roster=roster, request={
+        "members": 10, "recipe": "member-roster",
+        "trajectories": [{"source": "gfs", "cycle": f"2026-12-{n:02d}T00"} for n in range(1, 11)]})
+    def runner(*args, **kw):
+        if current_capture().member_id == 6:
+            raise RuntimeError("non-finite member")
+        return {"status": "PASS"}
+    result = owner.run_prepared(runner, shared)
+    assert result["status"] == "PASS" and result["members_not_completed"] == [6]
+    assert collector.finished_order == tuple(n for n in range(10) if n != 6)
+    assert result["note"].startswith("9 of 10 members finished; member 6 (m7 on the maps) did not.")
+
+
+@pytest.mark.parametrize("failing, started", ((range(6), 6), ((0,), 1)))
+def test_a_run_most_of_whose_members_fail_ends_with_their_error(tmp_path, failing, started):
+    """Six of ten: the cause is common to them. One of two: a single member is no ensemble."""
+    members = 10 if started == 6 else 2
+    collector, seen = GoingOn(), []
+    def runner(*args, **kw):
+        seen.append(current_capture().member_id)
+        if seen[-1] in failing:
+            raise RuntimeError(f"lost {seen[-1]}")
+        return {"status": "PASS"}
+    with pytest.raises(RuntimeError, match=f"lost {started - 1}"):
+        session(tmp_path, request={"members": members}, collector=collector).run_prepared(runner, inputs())
+    assert len(seen) == started and not collector.finished
+    kept = json.loads((tmp_path / "ensemble-run.json").read_text())
+    assert kept["status"] == "failed"
+    assert sorted(member for row in kept["failed_members"] for member in row["member_ids"]) == list(failing)
+
+
+def test_a_late_source_file_still_ends_the_run(tmp_path):
+    from woof.ingest.boundary_stream import SourceBehind
+    seen = []
+    def runner(*args, **kw):
+        seen.append(current_capture().member_id)
+        raise SourceBehind({}, "lead 5 is not posted yet")
+    with pytest.raises(SourceBehind):
+        session(tmp_path, request={"members": 10}, collector=GoingOn()).run_prepared(runner, inputs())
+    assert seen == [0]

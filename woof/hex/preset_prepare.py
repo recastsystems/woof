@@ -6,6 +6,7 @@ after every door has succeeded. No supplied native initialization is used.
 """
 from __future__ import annotations
 
+from .met_names import met_name
 import argparse
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -118,14 +119,28 @@ def request(args):
     mesh_set = profile["mesh_set"]
     mesh = mesh_set["meshes"][args.mesh]
     source = source_profile(mesh_set["preparation_source"])
-    interval = source["interval_hours"]
-    if args.hours < 1 or args.hours % interval:
-        raise ValueError(f"hours must be a positive multiple of {interval}")
     return cycle, profile, mesh, source
+
+
+def boundary_interval(source, hours, asked=None):
+    """The hours between a prepared run's boundary times: every hour the source posts hourly through the run's last
+    hour (GFS: through f120), else its ``interval_hours``; ``asked`` (``--boundary-hours``) names one.
+
+    THE BREAKAGE THIS PREVENTS (row 540 of the 20 Dec 2026 list): NOAA's own 3 km CONUS mesh was fed its edges every
+    3 hours from GFS, which posts every hour through 120 h, where NOAA's own runs take them hourly."""
+    hourly = source.get("hourly_through_hours") or 0
+    interval = int(asked) if asked else (1 if hours <= hourly else int(source["interval_hours"]))
+    if interval < 1 or (interval < source["interval_hours"] and hours > hourly):
+        raise ValueError(f"{source['id']} posts every {source['interval_hours']} h past {hourly} h; "
+                         f"--boundary-hours {interval} needs --hours {hourly} or less")
+    if hours < 1 or hours % interval:
+        raise ValueError(f"hours must be a positive multiple of {interval}")
+    return interval
 
 
 def prepare(args):
     cycle, profile, mesh, source = request(args)
+    interval = boundary_interval(source, args.hours, getattr(args, "boundary_hours", None))
     out = args.out.expanduser().absolute()
     # Re-running into a published cycle must not mix old and new inputs.
     out.mkdir(parents=True, exist_ok=True)
@@ -171,7 +186,7 @@ def prepare(args):
     # Archive selection, inventories and transfers stay on the engine's fetch road.
     raw = out / "raw"
     entry(source["fetch_entry"])(cycle=cycle,
-        hours=tuple(range(0, args.hours+1, source["interval_hours"])), area=None,
+        hours=tuple(range(0, args.hours+1, interval)), area=None,
         out=raw, source=source["fetch_source"], all_levels=True)
     met = out / "met"
     met.mkdir(exist_ok=True)
@@ -183,20 +198,20 @@ def prepare(args):
     vtable = out / "Vtable"
     publish_config(vtable, table_bytes)
     commands = []
-    for hour in range(0, args.hours+1, source["interval_hours"]):
+    for hour in range(0, args.hours+1, interval):
         candidates = list(raw.glob(f"*.pgrb2.*.f{hour:03d}"))
         if len(candidates) != 1:
             raise ValueError(f"native fetch produced {len(candidates)} GRIB files for hour {hour}")
         stamp = (cycle + timedelta(hours=hour)).strftime("%Y-%m-%d_%H:%M:%S")
         commands.append(checked_command([str(met_engine), "--vtable", str(vtable),
             "--date", stamp, "--map-source", source["intermediate"]["map_source"],
-            "--out", str(met / ("MET:" + stamp)), str(candidates[0])], logs / f"met-{hour:03d}.log"))
+            "--out", str(met / met_name("MET", stamp)), str(candidates[0])], logs / f"met-{hour:03d}.log"))
     stamp = cycle.strftime("%Y-%m-%d_%H:%M:%S")
     switches = {**source["init_switches"],
                 "landuse-table": profile["mesh_set"]["preparation_landuse_table"]}
     argv = [sys.executable, "-m", "woof.hex.cli", "init", "--grid", str(out / "grid.nc"),
         "--static", str(out / "static.nc"),
-        "--met", str(met / ("MET:" + stamp)), "--out", str(out / "init.nc"),
+        "--met", str(met / met_name("MET", stamp)), "--out", str(out / "init.nc"),
         "--start-time", stamp, "--nfglevels", str(source["intermediate"]["nfglevels"]),
         "--nfgsoillevels", str(source["intermediate"]["nfgsoillevels"])]
     if suite_available:
@@ -229,28 +244,57 @@ def prepare(args):
         "cycle": args.cycle, "hours": args.hours, "inputs": inputs, "commands": commands,
         "init": describe(out / "init.nc"),
         "lbc": [describe(path) for path in sorted((out / "lbc").glob("*.nc"))]}
-    if len(result["lbc"]) != args.hours // source["interval_hours"] + 1:
+    result["boundary_hours"] = interval
+    if len(result["lbc"]) != args.hours // interval + 1:
         raise ValueError("boundary door did not publish every requested time")
     with manifest.open("x") as stream:
         stream.write(json.dumps(result, indent=2) + "\n")
     return result
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source-profile", required=True)
-    parser.add_argument("--physics-suite", required=True)
-    parser.add_argument("--cycle", required=True)
-    parser.add_argument("--mesh", required=True)
-    parser.add_argument("--hours", type=int, required=True)
-    parser.add_argument("--out", type=Path, required=True)
-    args = parser.parse_args(argv)
+def _options(parser, *, defaults: bool):
+    """The preparation's options; ``woof hex noaa-mesh`` gives NOAA's 3 km CONUS mesh and its suite by default."""
+    named = {"source_profile": "rrfs-v2", "physics_suite": "hrrrv5", "mesh": "conus3km"}
+    for flag, dest, words in (("--source-profile", "source_profile", "the source profile that names the mesh set"),
+                              ("--physics-suite", "physics_suite", "the suite the start is made for"),
+                              ("--mesh", "mesh", "the mesh of the set")):
+        if defaults:
+            parser.add_argument(flag, dest=dest, default=named[dest], help=f"{words} (default {named[dest]})")
+        else:
+            parser.add_argument(flag, dest=dest, required=True, help=words)
+    parser.add_argument("--cycle", required=True, help="the GFS cycle, YYYYMMDDHH at 00, 06, 12 or 18 UTC")
+    parser.add_argument("--hours", type=int, required=True, help="the forecast length the boundaries cover")
+    parser.add_argument("--boundary-hours", type=int, default=None, metavar="N",
+                        help="hours between boundary times (default 1 through 120 h of GFS, else 3)")
+    parser.add_argument("--out", type=Path, required=True, help="a new folder for the mesh, start and boundaries")
+
+
+def run(args) -> int:
     try:
         print(json.dumps(prepare(args), indent=2))
         return 0
     except (MpasPortError, OSError, ValueError, KeyError) as error:
         print(f"public preparation: {error}", file=sys.stderr)
         return 2
+
+
+def add_noaa_mesh_parser(commands) -> None:
+    """``woof hex noaa-mesh``: NOAA's own public 3 km CONUS mesh, with a start and hourly boundaries from GFS.
+
+    THE BREAKAGE THIS PREVENTS (row 540 of the 20 Dec 2026 list): it was reached only by ``python -m
+    woof.hex.preset_prepare`` with six required options."""
+    parser = commands.add_parser(
+        "noaa-mesh", help="NOAA's public 3 km CONUS mesh with a start and hourly boundaries from GFS",
+        description="Fetch NOAA's own public 3 km CONUS mesh (RRFS v2's conus3km) and make its start and boundaries "
+                    "from a GFS cycle, for `woof hex forecast --mesh conus3km`.")
+    _options(parser, defaults=True)
+    parser.set_defaults(handler=run)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    _options(parser, defaults=False)
+    return run(parser.parse_args(argv))
 
 
 if __name__ == "__main__":

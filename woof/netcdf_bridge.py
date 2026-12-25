@@ -128,6 +128,11 @@ def netcdf_candidates() -> tuple[Path, ...]:
     return tuple(candidates)
 
 
+#: How long the reader may take to name what it can do; it answers in milliseconds. At 5 s a computer busy with other
+#: work called a good reader unusable for the rest of the process (24 Dec 2026).
+READER_ANSWER_SECONDS = 60
+
+
 def reader_abi_problem(path: Path) -> str | None:
     """Check once per binary, including after an in-place reinstall."""
     try:
@@ -148,7 +153,9 @@ def _probe_reader(path: Path, identity: tuple[int, int, int]) -> str | None:
         with quiet_loader_errors():
             reply = subprocess.run(
                 [str(ensure_executable(path)), "--abi"], capture_output=True,
-                timeout=5, check=True)
+                timeout=READER_ANSWER_SECONDS, check=True)
+    except subprocess.TimeoutExpired:
+        return f"gave no answer to --abi within {READER_ANSWER_SECONDS} s"
     except (OSError, subprocess.SubprocessError):
         return "cannot report its capabilities with --abi"
     available = reply.stdout.decode("ascii", errors="replace").split()
@@ -585,10 +592,22 @@ class Dataset:
         return self
 
     def __exit__(self, *_exception) -> bool:
+        self.close()
         return False
 
     def close(self) -> None:
-        return None
+        """Give the decoded arrays back; a later read decodes again.
+
+        THE BREAKAGE THIS PREVENTS (24 Dec 2026): a dataset and its variables
+        hold each other, so what a closed file had decoded stayed in memory
+        until Python's cycle collector ran.  Six member hours of a whole globe
+        kept 5.7 GB each, and the ensemble's maps took 30 GB with one hour
+        read at a time.
+        """
+
+        for variable in self.variables.values():
+            variable._values = None
+            variable._times = None
 
     def ncattrs(self) -> list[str]:
         return self.global_attributes.ncattrs()

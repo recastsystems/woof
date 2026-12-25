@@ -83,10 +83,7 @@ def test_the_six_doors_are_bundled_on_demand_and_not_in_the_wheel():
                 "rw_storm_merge", "rw_tc_vitals", "public-aerosol-build",
                 "aerosol-grid"}
         # 3.0.10: the opt-in NCEP suite doors (HiresW, HREF/SREF products, the field-set writer).
-        | {"rw_rrfs_upp", "rw_ncep_products", "rw_href"}
-        # WOOF 1.1.6 (PyPI per-file limit): the ERA5 ARCO reader, the GRIB2 exporter, the
-        # radar ingest and superob, and the hydro forcing library.
-        | {"rw_zarr", "rw_grib2export", "rw_nexrad", "rw_superob", "arwen_nextgen_forcing"})
+        | {"rw_rrfs_upp", "rw_ncep_products", "rw_href"})
 
 
 def test_every_stream_with_a_door_names_a_bundled_artifact():
@@ -197,8 +194,10 @@ def test_doctor_reports_each_stream_door(pip_install):
     checks = doctor._obs_stream_door_checks()
     assert [c.name.split()[3] for c in checks] == list(STREAM_DOORS)
     for check in checks:
-        assert check.status == "missing"
-        assert check.severity == doctor.SEVERITY_OPT_IN
+        # An info line under "programs that download themselves" since
+        # 6b8373e296: no gap and nothing to do until a fetch needs it.
+        assert check.status == "info"
+        assert check.group == doctor._GROUP_ON_DEMAND
         assert check.blocking is False
         assert "fetched on demand" in check.detail
     for name in STREAM_DOORS:

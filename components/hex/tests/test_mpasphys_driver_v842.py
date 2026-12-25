@@ -42,6 +42,8 @@ def native_control(native, suite, overrides):
     return proc, slots
 
 
+# Options hex offers that MPAS-A gained after v8.4.2: the KIM orographic drag (MPAS-Model PR #1409).
+LATER_THAN_V842 = ('bl_kim_gwdo',)
 _CONTROL_CASES = [('none',{}),('mesoscale_reference',{}),('convection_permitting',{})]
 for slot, row in load_table()['mpasphys_v842']['slots'].items():
     if row['selector'] is None:continue
@@ -62,7 +64,16 @@ _CONTROL_CASES += [
 @pytest.mark.parametrize('suite,overrides',_CONTROL_CASES)
 def test_control_matches_pristine_fortran(native,suite,overrides):
     proc, slots = native_control(native,suite,overrides)
-    if proc.returncode:
+    if overrides.get('config_gwdo_scheme') in LATER_THAN_V842:
+        # v8.4.2 does not know the name and refuses it; hex takes it, and nothing else in the deck changes.
+        assert proc.returncode, 'v8.4.2 takes this name now: compare it as the others are'
+        result = resolve_namelist(deck(suite,**overrides))
+        plain, _ = native_control(native,suite,{})
+        lines = plain.stdout.splitlines()
+        assert [result.selectors[s] for s in slots] == [
+            overrides['config_gwdo_scheme'] if s == 'gwdo' else line for s, line in zip(slots,lines[:9])]
+        assert result.moist_physics == (lines[9]=='T')
+    elif proc.returncode:
         with pytest.raises(ValueError):
             resolve_namelist(deck(suite,**overrides))
     else:

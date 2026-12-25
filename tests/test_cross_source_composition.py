@@ -619,3 +619,25 @@ def test_window_start_broadcast_takes_the_run_s_own_record_at_the_first_time():
         np.testing.assert_array_equal(
             own_window.direct[(time, None, "terrain_height")].values,
             analysis_window.direct[(time, None, "terrain_height")].values)
+
+
+def test_an_earlier_analysis_lends_sea_ice_to_a_run_between_the_donor_s_cycles():
+    """ICON-EU starts every 3 h and publishes no sea ice; GFS analyses it every 6 h and posts later.
+
+    Breakage it prevents: a 03 UTC start had no analysis of its own hour to borrow, so its sea had no ice.
+    """
+    binding = dict(_BINDING, time_alignment="earlier_analysis_broadcast")
+    start = datetime(2026, 1, 20, 3)
+    times = (start, start + timedelta(hours=1))
+    analysis = start - timedelta(hours=3)
+    combined, receipt = _compose_bound_fields(
+        _lagged_primary(start, times), _lagged_donor(analysis, (analysis,)), binding_name="donor", binding=binding)
+    assert receipt["status"] == "PASS" and receipt["donor_valid_times"] == [analysis.isoformat()]
+    assert receipt["broadcast_primary_valid_times"] == [time.isoformat() for time in times]
+    assert all((time, None, "terrain_height") in combined.direct for time in times)
+    # Not older than twelve hours, never later than the start, never a forecast.
+    for cycle, valid in ((start - timedelta(hours=15),) * 2, (start + timedelta(hours=3),) * 2,
+                         (start - timedelta(hours=9), analysis)):
+        with pytest.raises(ValueError, match="at most 12 h before it"):
+            _compose_bound_fields(_lagged_primary(start, times), _lagged_donor(cycle, (valid,)),
+                                  binding_name="donor", binding=binding)

@@ -1587,19 +1587,16 @@ def _require_agreement_with_the_registry() -> None:
             projected["route"] = "native-not-separable"
         return projected
 
+    from woof.core import moment_refl
     require_consumer_rows_agreement(
         "woof.da.obsop (CLEAR_AIR_FLOOR_DBZ, CLEAR_AIR_FLOOR_IS_NOT_ONE_NUMBER, "
         "NATIVE_Z_NOT_SEPARABLE_FROM_THE_STEP)",
         "microphysics", "radar_da", observed, project=project,
         cited_absences={
             0: "no microphysics, no reflectivity operator",
-            11: ("CAMMGMP never writes REFL_10CM; initialized zeros are "
-                 "retained by woof.core.refl, and no radar H(x) is bound"),
-            30: ("FAST_SBM writes no REFL_10CM (woof.core.fast_sbm_runtime."
-                 "apply refuses a due frame), so radar DA has no H(x) on "
-                 "mp_physics=30 until a reflectivity operator over the bin "
-                 "spectra is wired"),
-            95: "WRF module_mp_etanew.F has no REFL_10CM producer or radar operator",
+            # woof.core.moment_refl fills REFL_10CM for these four.
+            **{mp: f"no radar H(x) or clear-air floor is bound for {name}"
+               for mp, name in moment_refl.SCHEMES.items()},
             # 3.0.0 port folds: each scheme keeps its own native field (or
             # none) and no standalone radar H(x) is bound for it yet.
             27: ("UDM writes REFL_10CM inside udm_step (woof.core.refl."
@@ -1608,9 +1605,6 @@ def _require_agreement_with_the_registry() -> None:
             29: ("RCON computes REFL_10CM inside rcon_step (woof.core.refl."
                  "SCHEME_NATIVE_REFL_10CM[29]); no standalone radar H(x) or "
                  "clear-air floor is bound for mp_physics=29"),
-            96: ("WRF's MADWRF_MP arm is empty and never writes REFL_10CM "
-                 "(woof.core.refl.SCHEME_ABSENT_REFL_10CM[96]); there is no "
-                 "reflectivity to assimilate"),
         })
 
 

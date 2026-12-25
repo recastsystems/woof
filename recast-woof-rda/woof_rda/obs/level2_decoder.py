@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import bz2
 import concurrent.futures as cf
+import gzip
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -106,6 +107,8 @@ def _bzip2_all(stream: bytes, whole: bool = False) -> bytes:
 def message_buffers(raw: bytes, workers: int = 1, whole: bool = False) -> List[bytes]:
     """The uncompressed message bytes of a volume or chunk, one buffer per LDM record.  ``whole``: a file that ends in the
     middle of a record raises EOFError in place of giving the part before the cut."""
+    if raw[:2] == b"\x1f\x8b":        # the archive's files of before June 2016 are zipped as a whole; a cut one raises EOFError
+        raw = gzip.decompress(raw)
     pos = VOLUME_HEADER_BYTES if raw[:4] in (b"AR2V", b"ARCH") else 0
     if raw[pos:pos + 3] == b"BZh":
         return [_bzip2_all(raw[pos:], whole)]
@@ -121,6 +124,8 @@ def message_buffers(raw: bytes, workers: int = 1, whole: bool = False) -> List[b
             pos += 4 + size
             continue
         # no length-prefixed bzip2 record here: the rest is uncompressed messages
+        if whole and pieces and any(raw[pos:]):
+            raise ValueError(f"its record {len(pieces) + 1} is damaged, {n - pos:,} bytes from there on cannot be read")
         pieces.append((False, raw[pos:]))
         break
 
@@ -221,8 +226,8 @@ def decode_buffers(buffers: Sequence[bytes], want: set[str], fallback_icao: str 
             if nblocks == 0 or _MSG31_HEADER.size + 4 * nblocks > len(body):
                 continue
             pointers = struct.unpack_from(f">{nblocks}I", body, _MSG31_HEADER.size)
-            if not icao:
-                icao = radar_id.decode("ascii", "replace").strip("\x00 ").upper()
+            has_vol = False
+            named, icao = icao, icao or radar_id.decode("ascii", "replace").strip("\x00 ").upper()
             nyq = float("nan")
             radial_moments: List[Tuple[str, int, float, float, np.ndarray, np.ndarray]] = []
             for ptr in pointers:
@@ -231,6 +236,7 @@ def decode_buffers(buffers: Sequence[bytes], want: set[str], fallback_icao: str 
                 kind = bytes(body[ptr:ptr + 1])
                 name = bytes(body[ptr + 1:ptr + 4])
                 if kind == b"R" and name == b"VOL" and ptr + _VOL_BLOCK.size <= len(body):
+                    has_vol = True
                     vol = _VOL_BLOCK.unpack_from(body, ptr)
                     lat, lon, height_m, feedhorn_m = vol[5], vol[6], vol[7], vol[8]
                     site = (float(lat), float(lon), float(height_m) + float(feedhorn_m))
@@ -242,6 +248,9 @@ def decode_buffers(buffers: Sequence[bytes], want: set[str], fallback_icao: str 
                                                name.decode("ascii", "replace").strip())
                     if mname in want:
                         radial_moments.append(_moment_values(body, ptr))
+            if not has_vol:             # every beam carries this block; what has none is noise read as a beam
+                icao = named
+                continue
             sb = sweeps.setdefault(int(elev_num), _SweepBuilder())
             i = len(sb.az)
             sb.az.append(float(az))

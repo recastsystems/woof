@@ -165,3 +165,44 @@ def test_the_background_half_runs_the_stage_function_on_the_plan(tmp_path, monke
                         lambda args, value, status: seen.append((args.workers, value)) or status.note("ok"))
     assert door._decode_table_source([str(plan), "6"]) == 0
     assert seen == [(6, {"hours": 3})]
+
+
+def test_an_hrrr_hour_is_kept_once_and_downloaded_once(tmp_path, monkeypatch):
+    """0.7.13 left the download cache of every hour beside its files: 2.0 GB beside 1.0 GB for two HRRR hours."""
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    import woof.fetch
+    from woof.hex import hrrr_intermediate as hi
+
+    row, calls = hi.source_row("hrrr"), []
+    monkeypatch.setattr(woof.fetch, "select_fetch_engine",
+                        lambda *a, **k: SimpleNamespace(engine="rust", binary=None, selection="rust"))
+
+    def fetch(*, cycle, hours, out, cache_dir, analyzed_aerosol=False, extras=(), **_more):
+        calls.append(hours[0])
+        cache_dir.mkdir(parents=True)
+        (cache_dir / "object").write_bytes(b"x" * 64)
+        for path in row.hour_files(out, cycle, hours[0]):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"x" * 32)
+
+    monkeypatch.setattr(woof.fetch, "fetch_hrrr", fetch)
+    request = SimpleNamespace(source=row, grib_dir=tmp_path / "grib", cycle=datetime(2026, 11, 30, 18),
+                              out_dir=tmp_path / "met", workers=4)
+    roots = [hi._ensure_hour(request, hour, lambda text: None) for hour in (0, 1)]
+    assert not (tmp_path / "met" / "fetch-cache").exists()
+    # The stage's own call after the download beside the mesh finds the hour whole and asks for nothing.
+    assert [hi._ensure_hour(request, hour, lambda text: None) for hour in (0, 1)] == roots
+    assert calls == [0, 1]
+    # A cut file is fetched again.
+    row.hour_files(roots[1], request.cycle, 1)[0].write_bytes(b"x")
+    hi._ensure_hour(request, 1, lambda text: None)
+    assert calls == [0, 1, 1]
+    # A boundary hour's files go once they are used; the caller's own folder is never touched.
+    hi._drop_fetched_hour(tmp_path / "met", roots[1])
+    assert not roots[1].exists() and roots[0].is_dir()
+    staged = tmp_path / "grib"
+    staged.mkdir()
+    hi._drop_fetched_hour(tmp_path / "met", staged)
+    assert staged.is_dir()

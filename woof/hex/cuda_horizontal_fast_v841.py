@@ -719,7 +719,11 @@ def solve_vorticity(self, rho: Any, rho_u: Any, *, normal_velocity: Any | None =
 
 
 def install_fast_horizontal_methods(horizontal: Any) -> None:
-    """Bind the opt-in fast v8.4.1 horizontal methods onto a live operator instance."""
+    """Bind the opt-in fast v8.4.1 horizontal methods onto a live operator instance; the horizontal of NOAA's 8.3.1
+    fork (an rrfs_* suite) keeps its own, as its driver does (cuda_driver_fast_v841.install_fast_driver_methods)."""
+    from .cuda_horizontal_rrfs import CudaHorizontalRRFS
+    if isinstance(horizontal, CudaHorizontalRRFS):
+        return
     horizontal.mass_flux_divergence = types.MethodType(mass_flux_divergence, horizontal)
     horizontal.solve_diagnostics = types.MethodType(solve_diagnostics, horizontal)
     horizontal.solve_vorticity = types.MethodType(solve_vorticity, horizontal)

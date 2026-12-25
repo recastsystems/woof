@@ -93,6 +93,7 @@ def _contribution(site_id, valid_time, vr_cells,
         nyquist_min=np.full(SHAPE, 25.5),
         vr_rejected=np.zeros(SHAPE, dtype=np.int64),
         z0_count=np.zeros(SHAPE, dtype=np.int64),
+        z_below_count=np.zeros(SHAPE, dtype=np.int64),
         clear_air_source=clear_air_source,
         counts=counts, provenance={}, fold_suspicion=[],
         # The merge composes each radar's window into the domain instead of

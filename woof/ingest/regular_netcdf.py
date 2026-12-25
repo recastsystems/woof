@@ -14,14 +14,16 @@ from woof.netcdf_bridge import Dataset
 from woof.ingest.grib import Era5DecodeResult, Era5Snapshot
 from woof.zarr_bridge import regular_netcdf_record
 from woof.ingest.lake_temperature import LAKE_FIELD_UNITS, source_lake_fields
+from woof.ingest.source_cloud import ERA5_CLOUD
 
 REGULAR_SCHEMA = "arwen.regular-forcing.v1"
 REGULAR_FIELD_UNITS = {
     "Z": "m2 s-2", "T": "K", "U": "m s-1", "V": "m s-1",
     "SPFH": "kg kg-1", "PRES": "Pa", "Q2": "kg kg-1",
+    "QC": "kg kg-1", "QI": "kg kg-1", "QR": "kg kg-1", "QS": "kg kg-1",
     "U10": "m s-1", "V10": "m s-1", "T2": "K", "D2": "K",
     "LANDSEA": "1", "SOILGEO": "m2 s-2", "PSFC": "Pa", "PMSL": "Pa",
-    "SKINTEMP": "K", "SEAICE": "1", "SST": "K", "SNOW_EC": "m",
+    "SKINTEMP": "K", "SEAICE": "1", "SST": "K", "SNOW_EC": "m", "SNOW_DEN": "kg m-3",
     "ST000007": "K", "ST007028": "K", "ST028100": "K", "ST100289": "K",
     "SM000007": "m3 m-3", "SM007028": "m3 m-3",
     "SM028100": "m3 m-3", "SM100289": "m3 m-3",
@@ -33,7 +35,6 @@ class RegularNetcdfSnapshot(Era5Snapshot):
     """Explicit direct specific-humidity authority for native schema files."""
 
     specific_humidity_authority = True
-    analyzed_species = ()
 
 
 def _schema(dataset):
@@ -139,7 +140,8 @@ def decode_regular_netcdf_files(paths, *, valid_times=None,
 
                     snapshots[valid_time] = RegularNetcdfSnapshot.from_field_items(
                         valid_time=valid_time, levels_hpa=levels,
-                        latitude=latitude, longitude=longitude, field_items=items())
+                        latitude=latitude, longitude=longitude, field_items=items(),
+                        analyzed_species=tuple(name for name in ERA5_CLOUD if name in fields))
                     source_lake_fields(snapshots[valid_time].fields)
     ordered = tuple(sorted(snapshots))
     if selection is not None and ordered != selection:

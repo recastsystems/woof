@@ -62,6 +62,10 @@ def init_fast_backend(rad) -> None:
     # WOOF_GFS_RRTMGP_W30=1 (experimental, opt-in): another cloud form, applied in memory.
     from woof.core.gfs_radiation_w30 import unit_source
     src = unit_source("gfs_rrtmgp_fast.cu", src)
+    # WOOF_ICE_SIZE (on by default): the cloud tables are looked up in the sizes they are laid out in.
+    from woof.core import ice_size
+    if ice_size.gfs_v17():
+        src = ice_size.gfs_v17_source(src)
     from woof.certify.kernel_manifest import record_module
     rad.mod = cp.RawModule(code=src, options=tuple(opts), name_expressions=None)
     record_module("gfs_v17:gfs_radiation_fast:init_fast_backend", source=src, options=tuple(opts), module=rad.mod)
@@ -327,6 +331,7 @@ def init_fast_backend(rad) -> None:
     rad._v2_dcyc_ev = cp.cuda.Event(disable_timing=True)
     rad._v2_dcyc_ev_pending = False
     rad._v2_last_keep = None
+    rad._v2_lid_dev = None
 
 
 def run_fast(rad, cols, ts, cells, nmesh, aer=None, sync=True, timers=None, clear_sky=True):
@@ -523,6 +528,7 @@ class GfsRadiationFast(_gr.GfsRadiation):
         self.tbpvs, self.c1xpvs, self.c2xpvs, self.nxpvs = _gr.fpvs_table()
         self.dt = np.float32
         self._fast_float = True
+        self.n_lid = 0             # clear layers above the model top (gfs_v17_lid.build_v2)
         init_fast_backend(self)
 
     def run(self, cols, ts, cells, nmesh, aer=None, sync=True, timers=None, clear_sky=True):
@@ -828,6 +834,8 @@ class _PoolRadDescV2(ctypes.Structure):
         ("sdlw", _P), ("sdsw", _P), ("cells_i32", _P),
         # Monthly CO2
         ("co2map", _P),
+        # The column closed above the model top (gfs_v17_lid)
+        ("lid_tlnp", _P), ("lid_t", _P), ("lid_olnp", _P), ("lid_o3", _P),
         # Direct outputs
         ("out_htrsw", _P), ("out_htrlw", _P),
         ("out_sfcdlw", _P), ("out_sfculw", _P), ("out_sfcdsw", _P), ("out_sfcnsw", _P), ("out_sfcdswc", _P),
@@ -843,6 +851,7 @@ class _PoolRadDescV2(ctypes.Structure):
         # Int scalars
         ("nrank", _I), ("nlay", _I), ("nlat", _I), ("nlon", _I), ("nstp", _I),
         ("ibd_vis", _I), ("ibd_uv", _I),
+        ("nmodel", _I), ("lid_nt", _I), ("lid_no", _I),
     ]
 
 
@@ -1108,6 +1117,7 @@ def run_pool_radiation_v2(host, seam_state, valid) -> None:
         raise RuntimeError("run_pool_radiation_v2 requires GfsRadiationFast")
     n = int(host.ncol)
     L = int(host.nlev)
+    LT = L + int(rad.n_lid)            # the radiation's layers: the model's and those that close the column above it
     nmesh = int(host.nmesh)
     if n <= 0 or L <= 0 or nmesh <= 0:
         raise ValueError(f"Invalid radiation geometry (ncol={n}, nlev={L}, nmesh={nmesh})")
@@ -1405,14 +1415,14 @@ def run_pool_radiation_v2(host, seam_state, valid) -> None:
                 rad._v2_co2_key = co2_key
 
             # Bounded persistent chunk arena
-            W = _v2_chunk_width(n, L)
+            W = _v2_chunk_width(n, LT)
             ngl, ngs = int(rad.lw["ngpt"]), int(rad.sw["ngpt"])
             arena = rad._v2_arena
-            if arena is None or arena.W != W or arena.L != L:
+            if arena is None or arena.W != W or arena.L != LT:
                 if arena is not None:
                     arena.release()
                     rad._v2_graph_cache.clear()
-                arena = _PoolRadArenaV2(cp, W, L, ngl, ngs, int(rad.lw["nbnd"]), int(rad.sw["nbnd"]))
+                arena = _PoolRadArenaV2(cp, W, LT, ngl, ngs, int(rad.lw["nbnd"]), int(rad.sw["nbnd"]))
                 rad._v2_arena = arena
 
             # Persistent single device descriptor + pinned staging slot
@@ -1484,6 +1494,12 @@ def run_pool_radiation_v2(host, seam_state, valid) -> None:
             desc_st.sdsw = sdsw.data.ptr
             desc_st.cells_i32 = cells_i32_d.data.ptr
             desc_st.co2map = rad._v2_co2_dev.data.ptr
+            if rad._v2_lid_dev is None:
+                from woof.core import gfs_v17_lid
+                rad._v2_lid_dev = [cp.asarray(a, cp.float32) for a in gfs_v17_lid.climatology()]
+            for nm, a in zip(("lid_tlnp", "lid_t", "lid_olnp", "lid_o3"), rad._v2_lid_dev):
+                setattr(desc_st, nm, a.data.ptr)
+            desc_st.lid_nt, desc_st.lid_no = int(rad._v2_lid_dev[0].size), int(rad._v2_lid_dev[2].size)
 
             desc_st.out_htrsw = _out_ptr("tendency_of_air_temperature_due_to_shortwave_heating_on_radiation_timestep", True)
             desc_st.out_htrlw = _out_ptr("tendency_of_air_temperature_due_to_longwave_heating_on_radiation_timestep", True)
@@ -1518,7 +1534,8 @@ def run_pool_radiation_v2(host, seam_state, valid) -> None:
             desc_st.con_fvirt = float(gr.CON_FVIRT)
 
             desc_st.nrank = n
-            desc_st.nlay = L
+            desc_st.nlay = LT
+            desc_st.nmodel = L
             desc_st.nlat = nlat
             desc_st.nlon = nlon
             desc_st.nstp = int(ts["nstp"])
@@ -1530,14 +1547,14 @@ def run_pool_radiation_v2(host, seam_state, valid) -> None:
 
             # Launch captured CUDA Graph (or eager sequence when WOOF_RRTMGP_V2_GRAPH=0)
             if _v2_graph_enabled():
-                gkey = (dev_id, n, L, W, id(arena), rad._v2_desc_dev.data.ptr)
+                gkey = (dev_id, n, LT, W, id(arena), rad._v2_desc_dev.data.ptr)
                 graph = rad._v2_graph_cache.get(gkey)
                 if graph is None:
                     cap_stream = cp.cuda.Stream(non_blocking=True)
                     with cap_stream:
                         cap_stream.begin_capture(mode=cp.cuda.runtime.streamCaptureModeThreadLocal)
                         try:
-                            _launch_chunk_sequence_v2(rad, rad._v2_desc_dev, arena.scratch_dev, n, L, W, ngl, ngs)
+                            _launch_chunk_sequence_v2(rad, rad._v2_desc_dev, arena.scratch_dev, n, LT, W, ngl, ngs)
                         except Exception:
                             try:
                                 cap_stream.end_capture()
@@ -1548,7 +1565,7 @@ def run_pool_radiation_v2(host, seam_state, valid) -> None:
                     _bounded_cache_put(rad._v2_graph_cache, gkey, graph, 4)
                 graph.launch(stream=stream)
             else:
-                _launch_chunk_sequence_v2(rad, rad._v2_desc_dev, arena.scratch_dev, n, L, W, ngl, ngs)
+                _launch_chunk_sequence_v2(rad, rad._v2_desc_dev, arena.scratch_dev, n, LT, W, ngl, ngs)
 
             for std, tmp in fallback_out_copies:
                 f[std][...] = tmp

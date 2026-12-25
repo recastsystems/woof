@@ -142,13 +142,13 @@ def test_supplied_hourly_window_is_priced_before_fit_and_retained_in_config(
                                     forcing_intervals=count)
     clipped = preflight.estimate_phases(exp, source="era5", forcing_interval_seconds=cadence,
                                        ingest_forcing_interval_seconds=cadence)
-    # Six extra retained intervals each own one packed FP32 root boundary table.
-    extra = 6 * 4 * preflight.lbc_interval_values(exp.root.run)
+    # Six extra supplied intervals stay in host memory: the card holds one.
     assert (full.forecast.domains[0].category_bytes("lbc")
-            - clipped.forecast.domains[0].category_bytes("lbc")) == extra
+            == clipped.forecast.domains[0].category_bytes("lbc"))
     assert full.ingest.n_forcing_times == 9
     assert clipped.ingest.n_forcing_times == 3
-    assert full.peak_envelope_bytes > clipped.peak_envelope_bytes
+    assert full.ingest.peak_envelope_bytes > clipped.ingest.peak_envelope_bytes
+    assert full.forecast.peak_envelope_bytes == clipped.forecast.peak_envelope_bytes
 
 
 @pytest.mark.parametrize("hours, window, message", [
@@ -231,7 +231,7 @@ def test_check_and_go_price_actual_window_despite_six_hour_fetch_hint(
     config = tmp_path / "admission.toml"
     config.write_text(text)
     profile = preflight.card_local_memory_profile(12.)
-    probe = {"free_bytes": int(11.25 * preflight.GIB),
+    probe = {"free_bytes": int(11.25 * preflight.GIB), "total_bytes": int(12 * preflight.GIB),
              "profile": dataclasses.asdict(profile)}
     monkeypatch.setattr(preflight, "device_memory_probe_subprocess", lambda: probe)
     monkeypatch.setattr(preflight, "profile_from_device_probe", lambda _: profile)
@@ -245,8 +245,6 @@ def test_check_and_go_price_actual_window_despite_six_hour_fetch_hint(
         return actual(exp, **kwargs)
 
     monkeypatch.setattr(preflight, "estimate_phases", record)
-    # Compare the same retained-table road first. Default go chains its
-    # preparation and holds one boundary slot, unlike this unprepared check.
     monkeypatch.setenv("WOOF_CHAINED_PREP", "0")
     parser = argparse.ArgumentParser()
     preflight.register_cli(parser.add_subparsers(dest="command", required=True))
@@ -263,8 +261,8 @@ def test_check_and_go_price_actual_window_despite_six_hour_fetch_hint(
     assert report["peak_envelope_bytes"] == gate["phases"].peak_envelope_bytes
     assert report["envelope_budget_bytes"] == gate["budget_bytes"]
 
-    # Chaining keeps the supplied nine-time ingest schedule, but only one
-    # forecast boundary slot. Fetch cadence must change neither decision.
+    # Chained or not, the ingest keeps the supplied nine-time schedule and the
+    # forecast holds one interval. Fetch cadence must change neither decision.
     monkeypatch.setenv("WOOF_CHAINED_PREP", "1")
     chained = go_cli.memory_gate({"config": str(config), "cadence": 6}, vram_gib=12.)
     assert len(calls) == 3
@@ -273,11 +271,9 @@ def test_check_and_go_price_actual_window_despite_six_hour_fetch_hint(
     assert calls[-1]["forcing_intervals"] == 8
     assert calls[-1]["resident_forcing_intervals"] == 1
     assert chained["phases"].ingest.n_forcing_times == 9
-    retained_lbc = gate["phases"].forecast.domains[0].category_bytes("lbc")
-    streamed_lbc = chained["phases"].forecast.domains[0].category_bytes("lbc")
-    exp = wizard.experiment_from_text(text, source=str(config))
-    assert retained_lbc - streamed_lbc == 7 * 4 * preflight.lbc_interval_values(exp.root.run)
-    assert chained["phases"].peak_envelope_bytes < report["peak_envelope_bytes"]
+    assert (gate["phases"].forecast.domains[0].category_bytes("lbc")
+            == chained["phases"].forecast.domains[0].category_bytes("lbc"))
+    assert chained["phases"].peak_envelope_bytes == report["peak_envelope_bytes"]
     assert chained["budget_bytes"] == gate["budget_bytes"]
     args.forcing_interval_s = 21600
     with pytest.raises(ValueError, match="disagrees with the supplied forcing cadence"):

@@ -22,7 +22,7 @@ import uuid
 import numpy as np
 from woof.ingest.preparation_evidence import scientific_preprocessing
 
-from woof.boundary_fields import mapping_boundary_species
+from woof.ingest.source_cloud import edge_species
 from woof.config import soil_layer_count
 from woof.core.grid import make_vertical_coord
 from woof.explain import warn
@@ -80,6 +80,8 @@ from woof.ingest.source_coverage import (
     owns_source_coverage_refusal,
 )
 from woof.ingest.land_state import land_state_context
+from woof.ingest.ice_share import given as _ice_share_given
+from woof.ingest.start_air import correct_route_start
 from woof.ingest.ruc_soil import preprocess_land_surface_soil
 from woof.ingest.water_temperature import WaterTemperatureStatics
 from woof.mapped_composition import (
@@ -187,19 +189,19 @@ def _forcing_series(bundle):
         snapshots, key=lambda snapshot: snapshot.valid_time))
 
 
-def under_snow_convention(snapshots, convention):
-    """The series under the config's ``gfs_snow_convention``, and its identity entry.
+def under_snow_choices(snapshots, choices):
+    """The series under the config's two choices on snow, and their identity entries.
 
-    The entry is empty unless the start's snow is NCEP's global field, so no
-    other source's preparation identity moves.  A plain tuple of finished
-    snapshots passes through.
+    An entry is there only where its choice acts, so no other source's
+    preparation identity moves.  A plain tuple of finished snapshots passes
+    through.
     """
 
-    apply = getattr(snapshots, "with_gfs_snow_convention", None)
+    apply = getattr(snapshots, "with_snow_choices", None)
     if apply is None:
         return snapshots, {}
-    snapshots = apply(convention)
-    return snapshots, snapshots.gfs_snow_binding()
+    snapshots = apply(choices)
+    return snapshots, snapshots.snow_binding()
 
 
 def _forcing_valid_times(snapshots) -> tuple:
@@ -790,10 +792,39 @@ def _naive_time(value):
 #: the worker price is kept at a quarter GiB as a margin.
 COMPANION_TIME_BASE_BYTES = 12 * 1024**3
 COMPANION_WORKER_BYTES = 256 * 1024**2
+#: One valid time over a domain: the engine reads the companion over the
+#: domain's window, not over the whole US.  Measured on REFS m001
+#: 2026-12-20T12Z f000 through ``woof source-intermediate``, 4 workers:
+#: maximum resident set 1.56, 1.59, 2.59, 5.61 and 10.31 GB for target boxes
+#: of 0.09, 0.47, 2.2, 6.5 and 12.1 million km2.  Breakage it prevents: at the
+#: whole-US price a 30 GB host composed the members of an ensemble one valid
+#: time after another, and a 123 GB host seven at once whatever their domain.
+COMPANION_WINDOW_BASE_BYTES = 2 * 1024**3
+COMPANION_WINDOW_BYTES_PER_KM2 = 900
+
+
+def companion_time_bytes(ground_km2=None) -> int:
+    """Host bytes one valid time of a companion composition holds over a domain of ``ground_km2``.
+
+    Without a domain the companion is decoded whole, and that is its price.
+    """
+
+    if ground_km2 is None:
+        return COMPANION_TIME_BASE_BYTES
+    return min(COMPANION_TIME_BASE_BYTES, COMPANION_WINDOW_BASE_BYTES
+               + int(float(ground_km2) * COMPANION_WINDOW_BYTES_PER_KM2))
+
+
+def grids_ground_km2(grids) -> float | None:
+    """The ground of a run's outermost domain; ``None`` where the run names no grid."""
+
+    return max((float(grid.e_we) * float(grid.dx) * float(grid.e_sn) * float(grid.dy) / 1.0e6
+                for grid in grids or ()
+                if all(hasattr(grid, name) for name in ("e_we", "e_sn", "dx", "dy"))), default=None)
 
 
 def companion_compose_workers(requested=None, *, available_bytes=None,
-                              cpus=None) -> int:
+                              cpus=None, ground_km2=None) -> int:
     """Engine workers for one valid time of a companion composition.
 
     ``--preprocess-workers`` wins when it is given.  Otherwise the count is
@@ -812,16 +843,16 @@ def companion_compose_workers(requested=None, *, available_bytes=None,
     available = host_available_bytes() if available_bytes is None else available_bytes
     if available is None:
         return max(1, min(cores, 4))
-    spare = int(available * WORKER_MEMORY_SHARE) - COMPANION_TIME_BASE_BYTES
+    spare = int(available * WORKER_MEMORY_SHARE) - companion_time_bytes(ground_km2)
     return max(1, min(cores, spare // COMPANION_WORKER_BYTES))
 
 
 def companion_compose_plan(leads, requested=None, *, available_bytes=None,
-                           cpus=None) -> tuple[int, int]:
+                           cpus=None, ground_km2=None) -> tuple[int, int]:
     """``(valid times composed at once, engine workers each)`` for a companion composition.
 
     As many valid times run side by side as the host's headroom holds at one
-    valid time's price (and no more than the leads or the cores); the cores
+    valid time's price over the domain (:func:`companion_time_bytes`; and no more than the leads or the cores); the cores
     are then shared among them, each engine taking the workers its share of
     the headroom holds (:func:`companion_compose_workers`), or the
     ``--preprocess-workers`` count when it is given.  A host whose headroom
@@ -837,11 +868,11 @@ def companion_compose_plan(leads, requested=None, *, available_bytes=None,
         return 1, (max(1, int(requested)) if requested is not None
                    else max(1, min(cores, 4)))
     slots = int(available * WORKER_MEMORY_SHARE) // (
-        COMPANION_TIME_BASE_BYTES + COMPANION_WORKER_BYTES)
+        companion_time_bytes(ground_km2) + COMPANION_WORKER_BYTES)
     concurrent = max(1, min(int(leads), int(slots), cores))
     workers = companion_compose_workers(
         requested, available_bytes=available // concurrent,
-        cpus=max(1, cores // concurrent))
+        cpus=max(1, cores // concurrent), ground_km2=ground_km2)
     return concurrent, workers
 
 
@@ -1336,22 +1367,9 @@ class _PostedMappedSource:
         # The reader still waits for and verifies each selected marker.
         if self.schedule.get("shape") == "whole_cycle":
             return len(self.leads)
+        from woof.ingest.boundary_stream import scheduled_leads_posted
 
-        if now is None:
-            from datetime import datetime, timezone
-
-            now = datetime.now(timezone.utc).replace(tzinfo=None)
-        count = 0
-        for row in self.schedule.get("leads") or ():
-            due = row.get("expected_at")
-            try:
-                due = None if due is None else _naive_time(due)
-            except ValueError:
-                due = None
-            if due is not None and due > now:
-                break
-            count += 1
-        return count
+        return scheduled_leads_posted(self.schedule, now)
 
     def prepare_independent_times(self) -> bool:
         """Whether an already posted window may build its times in parallel.
@@ -1444,7 +1462,7 @@ class _PostedMappedSource:
             # While a forecast holds the card the decode runs under one
             # process's reserved price (limit_future_decode), one at a time.
             concurrent, workers = companion_compose_plan(
-                end + 1 - start, self.workers)
+                end + 1 - start, self.workers, ground_km2=grids_ground_km2(self.grids))
             if self.decode_memory_budget_bytes is not None:
                 concurrent = 1
             parts = _side_by_side(
@@ -1462,7 +1480,7 @@ class _PostedMappedSource:
 
         if not self.companion_roles:
             return self.workers
-        return companion_compose_plan(1, self.workers)[1]
+        return companion_compose_plan(1, self.workers, ground_km2=grids_ground_km2(self.grids))[1]
 
     def _decode_leads(self, start: int, end: int, ordinal: int, workers):
         """Decode ``leads[start:end + 1]`` in one engine process; nothing of
@@ -1867,9 +1885,31 @@ def _seal_posted_mapped(posted_source, *, writer, plan, mapping_contract,
     }
 
 
+def _lake_ice_provider(met, policy, *, mapping, valid_time, where):
+    """The lake-ice provider of one start, by its source's own rule (woof.ingest.lake_ice.start_choice)."""
+    from woof.ingest.lake_ice import has_lake_model_ice, resolve_lake_ice_provider, start_choice
+    return resolve_lake_ice_provider(
+        start_choice(policy, source_id=mapping.get("name"), own=has_lake_model_ice(met)),
+        valid_time, where=where)
+
+
+def _start_lake_ice(met, policy, *, mapping, grid, lake, dx_m, valid_time, where):
+    """``(met, receipt)``: one start with its lake ice decided by its source's own rule."""
+    from woof.ingest.lake_ice import freeze_start
+    provider = _lake_ice_provider(met, policy, mapping=mapping, valid_time=valid_time, where=where)
+    return freeze_start(met, provider, grid=grid, lake=lake, dx_m=dx_m, where=where)
+
+
 #: The outside start's lake-ice choice on a blended start: the GFS route's own default
 #: (woof.case_data.GFS_LAKE_ICE_CHOICES[0], woof.ingest.lake_ice).
 BLEND_OUTSIDE_LAKE_ICE = "observed"
+
+
+def _with_ice_share(met, grid, cfg, water_statics):
+    """The start with an analysis's ice share, where its source says only yes or no (woof.ingest.ice_share)."""
+
+    return _ice_share_given(met, grid, cfg, source=getattr(met, "soil_source", None), lake=water_statics.lake,
+                            land=water_statics.land, policy=water_statics.policy)
 
 
 def _blend_outside_lake_ice(met, *, grid, lake, dx_m, valid_time):
@@ -1881,21 +1921,10 @@ def _blend_outside_lake_ice(met, *, grid, lake, dx_m, valid_time):
     plain GFS start of the same domain froze them.  HRRR's own lake ice stays inside, as on an HRRR
     start.  The provider asks for nothing when the domain has no lake cells and falls back loudly,
     for this run only, when no analysis can be read.  Returns ``(met, receipt)``."""
-    from dataclasses import replace
-    from woof.ingest.lake_ice import resolve_lake_ice_provider
+    from woof.ingest.lake_ice import freeze_start, resolve_lake_ice_provider
     where = f"the blended start's outside {valid_time:%Y-%m-%d %H} UTC"
     provider = resolve_lake_ice_provider(BLEND_OUTSIDE_LAKE_ICE, valid_time, where=where)
-    lat, lon = grid.latlon_mass()
-    skin = getattr(met, "water_temperature", None)
-    fields, capped, receipt = provider.freeze(
-        met.fields, met.fields["SKINTEMP"] if skin is None else skin, lat=lat, lon=lon,
-        lake_mask=lake, dx_m=dx_m, where=where)
-    if fields is met.fields:
-        return met, receipt
-    changes = {"fields": fields}
-    if skin is not None:
-        changes["water_temperature"] = np.asarray(capped).astype(np.asarray(skin).dtype)
-    return replace(met, **changes), receipt
+    return freeze_start(met, provider, grid=grid, lake=lake, dx_m=dx_m, where=where)
 
 
 @preprocess_math_call
@@ -2324,15 +2353,16 @@ def prepare_mapped_wrf(
     from woof.static.highres_production import (
         load_static_highres, apply_prepared_highres, static_highres_identity)
     static_highres = load_static_highres(experiment_config)
-    from woof.case_data import (
-        gfs_preparation_policy_from_config, optional_case_data_from_config,
-        preparation_case_policy)
+    from woof.case_data import optional_case_data_from_config, preparation_case_policy
     case_data = optional_case_data_from_config(experiment_config)
     case_policy = preparation_case_policy(case_data)
     # Read here too: the snow water NCEP's global files publish reaches this
     # route from GDAS, GEFS and every source that borrows it.
-    gfs_snow_convention = gfs_preparation_policy_from_config(
-        experiment_config, case_data)["gfs_snow_convention"]
+    from woof.ingest.snow_placement import SnowChoices
+    snow_choices = SnowChoices.from_config(experiment_config, case_data)
+    from woof.case_data import gfs_preparation_policy_from_config
+    lake_ice_policy = gfs_preparation_policy_from_config(
+        experiment_config, case_data)["lake_ice"]
     from woof.ingest.water_overlay import (
         load_bound_water_overlay, overlay_snapshot_sequence, verify_overlay_sequence)
     water_overlay, water_overlay_binding = load_bound_water_overlay(
@@ -2537,7 +2567,7 @@ def prepare_mapped_wrf(
         early_initial = _EarlyInitialDecode(
             initial_request, output_parent=output_root.parent, grids=decode_grids,
             valid_time=exp.start_time, workers=preprocess_workers,
-            decoders=decoders, gfs_snow_convention=gfs_snow_convention)
+            decoders=decoders, snow_choices=snow_choices)
         import atexit
         atexit.register(early_initial.close)
     with prep_stage("root_initialize" if physical_provider is not None else "source_decode",
@@ -2599,7 +2629,7 @@ def prepare_mapped_wrf(
                     input_manifest_sha256=input_manifest_sha256,
                     output_root=output_root, grids=grids,
                     **dict(zip(("concurrent", "workers"), companion_compose_plan(
-                        len(lead_batches), preprocess_workers))),
+                        len(lead_batches), preprocess_workers, ground_km2=grids_ground_km2(grids)))),
                     source_format=str(mapping_contract["format"]))
             else:
                 bundle = decode_composed_source(
@@ -2670,8 +2700,7 @@ def prepare_mapped_wrf(
     for_grids = getattr(snapshots, "for_grids", None)
     if for_grids is not None:
         snapshots = for_grids(grids)
-    snapshots, gfs_snow_binding = under_snow_convention(
-        snapshots, gfs_snow_convention)
+    snapshots, snow_binding = under_snow_choices(snapshots, snow_choices)
     snapshots = _within_run_window(snapshots, exp.start_time, exp.run_seconds)
     # The backend resolves later; an explicit --preprocess-workers is the
     # count every host step takes, and without one the automatic count.
@@ -2790,7 +2819,7 @@ def prepare_mapped_wrf(
             preprocess,
             lambda: price_forcing_preparation(
                 "mapped", exp, snapshots,
-                boundary_species=mapping_boundary_species(mapping_contract)),
+                boundary_species=edge_species(mapping_contract, snow_choices.cloud)),
             workers=preprocess_workers)
     # The start time is built before the head exists, so no forecast sits
     # beside it: it takes the whole card when the build fits there, and
@@ -2861,6 +2890,8 @@ def prepare_mapped_wrf(
         initial_result = None
         initial_met = None
         initial_source_receipt = None
+        # The source the start itself is read from.
+        start_mapping = mapping_contract
         initial_source_evidence = None
         initial_soil_contract = bundle.soil_layer_contract
         initial_soil_mesh = None
@@ -2880,7 +2911,7 @@ def prepare_mapped_wrf(
         # every frame, so the root's specified boundary carries them
         # (woof.boundary_fields); a mapping that declares none keeps
         # water vapour only.
-        boundary_species = mapping_boundary_species(mapping_contract)
+        boundary_species = edge_species(mapping_contract, snow_choices.cloud)
         # WRF's smooth_cg_topo (woof.ingest.cg_topo): the root terrain is
         # blended toward the source's once, before the first
         # initialization reads it.  Off, this does nothing.
@@ -2899,7 +2930,7 @@ def prepare_mapped_wrf(
                                                    else receipt_identity_sha256),
                     "preparation_case_policy": case_policy,
                     "water_temperature_overlay": water_overlay_binding,
-                    **gfs_snow_binding,
+                    **snow_binding,
                     **({"static_highres": static_highres_identity(static_highres)}
                        if static_highres is not None else {})}
             physical_geometry = native_geometry_contract(grid, cfg)
@@ -2988,7 +3019,8 @@ def prepare_mapped_wrf(
                     # On the domain's own mass points, also for a blend's
                     # clamped inside read: the anomaly is a field over the domain.
                     anomaly_lat, anomaly_lon = grid.latlon_mass()
-                    met = anomaly.apply(met, anomaly_lat, anomaly_lon, start_time=times[0])
+                    met = anomaly.apply(met, anomaly_lat, anomaly_lon, start_time=times[0],
+                                        rotation=grid.rotation_m())
                     anomaly.write_receipt()
             else:
                 if source_override is not None:
@@ -3105,6 +3137,10 @@ def prepare_mapped_wrf(
         if hierarchy and not chain_tree:
             for index in start_last_forcing_order(len(snapshots)):
                 met, initialized = build_forcing_time(index)
+                if index == 0 and initial_request is None:
+                    initialized, _start_air_receipt = correct_route_start(
+                        initialized, grid=grid, cfg=cfg, valid_time=times[0],
+                        source=start_mapping.get("name"))
                 forcing.add_state(initialized.state, index=index)
                 if index == 0:
                     initial_met = met
@@ -3128,6 +3164,14 @@ def prepare_mapped_wrf(
             else:
                 initial_met, initial_result = build_forcing_time(0)
             start_preprocess = None
+            if initial_request is None:
+                # The start's low-level vapour from HRRR's analysis where it
+                # covers the domain (woof/ingest/start_air.py), before the
+                # first boundary record is made from the start.
+                initial_result, _start_air_receipt = correct_route_start(
+                    initial_result, grid=grid, cfg=cfg, valid_time=times[0],
+                    source=start_mapping.get("name"))
+                root_steps.mark("start_air")
             forcing.add_state(initial_result.state, index=0)
             root_steps.mark("start_time_build")
             if initial_request is not None:
@@ -3183,7 +3227,7 @@ def prepare_mapped_wrf(
                             initial_request, output_parent=output_root.parent,
                             grids=decode_grids, valid_time=exp.start_time,
                             workers=preprocess_workers, decoders=decoders,
-                            gfs_snow_convention=gfs_snow_convention)) as analysis:
+                            snow_choices=snow_choices)) as analysis:
                         root_steps.mark("initial_analysis_decode_wait")
                         if boundary_prestage is not None:
                             boundary_prestage.receipt["stages"].append({
@@ -3216,7 +3260,15 @@ def prepare_mapped_wrf(
                             # surface fields as a blended copy.  The soil is
                             # blended below, from each start's own router.
                             from woof.initial_blend import StartBlender
-                            start_blend.inside_met = initial_met
+                            initial_met = _with_ice_share(initial_met, grid, cfg, water_statics)
+                            # The inside is HRRR's or RRFS's: its lakes as on
+                            # a start of its own.
+                            start_blend.inside_met, inside_lake_ice = _start_lake_ice(
+                                initial_met, lake_ice_policy, mapping=analysis.mapping,
+                                grid=grid, lake=water_statics.lake, dx_m=float(cfg.dx),
+                                valid_time=times[0], where="the blended start's inside")
+                            start_blend.lake_ice = {
+                                "outside": start_blend.lake_ice, "inside": inside_lake_ice}
                             start_blend.blender = StartBlender(
                                 start_blend.row, start_blend.weights,
                                 start_blend.outside_result)
@@ -3227,6 +3279,12 @@ def prepare_mapped_wrf(
                             initial_met = start_blend.blender.value(
                                 "met", start_blend.outside_met, start_blend.inside_met)
                             root_steps.mark("start_blend_met")
+                        if start_blend is None:
+                            # A separate start that is not HRRR's own takes
+                            # HRRR's low-level vapour where it covers.
+                            initial_result, _start_air_receipt = correct_route_start(
+                                initial_result, grid=grid, cfg=cfg, valid_time=times[0],
+                                source=analysis.mapping.get("name"))
                         # The first boundary record is the start state's
                         # own coupling, its tendency running to the next
                         # boundary-source record: WRFDA da_update_bc's rule,
@@ -3238,6 +3296,7 @@ def prepare_mapped_wrf(
                         if boundary_prestage is not None:
                             boundary_prestage.complete(forcing, times)
                             boundary_prestage.receipt["forcing_stage_timings"] = forcing_timings
+                        start_mapping = analysis.mapping
                         initial_soil_contract = analysis.soil_layer_contract
                         initial_soil_mesh = soil_mesh_plan_from_case(
                             analysis.snapshot, grid, experiment_config)
@@ -3259,6 +3318,24 @@ def prepare_mapped_wrf(
         from woof.core.chem_statics import attach_chem_statics
         attach_chem_statics(initial_result.state, grid, geog_root, selection)
         root_steps.mark("chem_statics")
+        if start_blend is None:
+            initial_met = _with_ice_share(initial_met, grid, cfg, water_statics)
+            root_steps.mark("ice_share")
+        # OBSERVED LAKE ICE, for a source with none of its own
+        # (woof.ingest.lake_ice).  The provider rides the children's catalog,
+        # so every nest is frozen from the same analysis.  A blended start
+        # froze its outside and its inside above, each by its own rule.
+        from woof.ingest.lake_ice import freeze_start
+        lake_ice_provider = _lake_ice_provider(
+            initial_met, lake_ice_policy, mapping=start_mapping, valid_time=times[0],
+            where=f"the start {times[0]:%Y-%m-%d %H} UTC")
+        lake_ice_binding = {}
+        if lake_ice_provider.wants_analysis and start_blend is None:
+            initial_met, lake_ice_receipt = freeze_start(
+                initial_met, lake_ice_provider, grid=grid, lake=water_statics.lake,
+                dx_m=float(cfg.dx), where=f"domain {exp.root.grid_id}")
+            lake_ice_binding = {"lake_ice": lake_ice_receipt}
+            root_steps.mark("lake_ice")
         # No lake skin override: the masked=both SKINTEMP chain with
         # static-landmask targets already yields water-source skin at lakes,
         # matching real.exe's no-TAVGSFC behavior, except inland water with no
@@ -3292,6 +3369,7 @@ def prepare_mapped_wrf(
                 sf_surface_physics=int(cfg.sf_surface_physics),
                 # Resolved, not defaulted: see woof/ingest/hrrr_physics.py.
                 num_soil_layers=soil_layer_count(cfg),
+                flag_sm_adj=int(getattr(cfg, "flag_sm_adj", 0)),
                 soil_type=door_reconciled_soil_category(
                     static, initial_met.fields, selection.landuse_global_attrs(),
                     route="mapped source"),
@@ -3302,6 +3380,7 @@ def prepare_mapped_wrf(
                 # router builds (woof/ingest/soil.py: island_soil_columns).
                 soil_no_source_land=getattr(
                     initial_met, "soil_no_source_land", None),
+                soil_source=getattr(initial_met, "soil_source", None),
                 terrain=static["HGT_M"],
                 source_orography=initial_met.fields["SOURCE_OROGRAPHY"],
                 water_temperature=getattr(initial_met, "water_temperature", None),
@@ -3464,7 +3543,8 @@ def prepare_mapped_wrf(
             "preprocessing": preprocess_identity(preprocess_receipt),
             "preparation_case_policy": case_policy,
             "water_temperature_overlay": water_overlay_binding,
-            **gfs_snow_binding,
+            **snow_binding,
+            **lake_ice_binding,
             **({"initial_source": initial_source_receipt}
                if initial_source_receipt is not None else {}),
             **({"member_anomaly": anomaly.identity} if anomaly is not None else {}),
@@ -3516,6 +3596,7 @@ def prepare_mapped_wrf(
                 cpu_bridge=cpu_bridge, hierarchy_workers=hierarchy_workers,
                 statics_corridor=statics_corridor,
                 static_highres=static_highres, case_policy=case_policy,
+                lake_ice_provider=lake_ice_provider,
                 stock_wrf_export=stock_wrf_export,
                 run_control_before=run_control_before,
                 static_seconds=static_seconds, decode_seconds=decode_seconds,
@@ -3595,6 +3676,7 @@ def prepare_mapped_wrf(
                 sfcp_to_sfcp=case_policy["sfcp_to_sfcp"],
                 water_temperature_policy=case_policy["water_temperature_policy"],
                 stock_wrf_export=stock_wrf_export,
+                lake_ice_provider=lake_ice_provider,
             )
             hierarchy_seconds = time.perf_counter() - hierarchy_started
             verify_overlay_sequence(snapshots)
@@ -4116,6 +4198,7 @@ def _prepare_chained_mapped_tree(c) -> dict[str, object]:
             preprocess_backend=backend,
             cpu_bridge=c.cpu_bridge,
             soil_layer_contract=bundle.soil_layer_contract,
+            lake_ice_provider=c.lake_ice_provider,
             preprocess_selection=c.preprocess_receipt.get("selection"),
             source_manifest_sha256=manifest_sha256,
             statics_corridor=c.statics_corridor,
@@ -4669,9 +4752,10 @@ def _next_command_lines(args, proof: Mapping[str, object]) -> list[str]:
     Where a complete command cannot be printed, this prints prose saying
     so.  It never prints a partial one: the whole value of the line is
     that it runs when pasted, and the two ways it could not are a
-    preparation made from a user's own mapping (which the prepared
-    runners do not accept by name) and a hand-written call to this
-    module that never said which source id it is preparing.
+    preparation made from a user's own mapping, which runs through
+    ``woof sim`` as source ``mapped`` (docs/public/MAPPED-FORECAST.md)
+    and gets that command, and a hand-written call to this module that
+    never said which source id it is preparing.
     """
 
     # `packaged_profile_sources()`, NOT the forecast runner's own
@@ -4697,15 +4781,19 @@ def _next_command_lines(args, proof: Mapping[str, object]) -> list[str]:
             "command here.",
         ]
     if source not in packaged_profile_sources():
+        # A mapping of your own runs as source `mapped`: `woof sim`
+        # binds its mapping, composition and manifest through the
+        # bundle's receipts (f99b144b7e; docs/public/MAPPED-FORECAST.md).
+        import shlex
         return [
             "",
-            f"rw-wps: preparation complete, and there is no forecast "
-            f"command to print for --source {source}: the "
-            f"prepared-forecast runners bind a bundle to a PACKAGED "
-            f"source certificate, and this preparation was made from a "
-            f"mapping of your own.  The bundle under "
-            f"{args.output_root} is complete; a run of it goes through "
-            f"the same runner with a packaged source id.",
+            f"rw-wps: preparation complete from a mapping of your own "
+            f"(--source {source}); it runs as source mapped:",
+            "  " + shlex.join([
+                "woof", "sim", str(args.output_root),
+                "--experiment-config", str(args.experiment_config),
+                "--wps-namelist", str(args.wps_namelist),
+                "--outdir", "forecast"]),
         ]
     return prepared_forecast_next_command(
         proof, output_root=args.output_root,

@@ -1,11 +1,13 @@
-"""TEMPO with RTE+RRTMGP: a species absent from a cell reaches radiation at the Thompson family's background radius.
+"""TEMPO and Goddard's 4ICE with RTE+RRTMGP: a species absent from a cell reaches radiation at the background radius.
 
 THE BREAKAGE THIS PREVENTS (2026-11-09, TEMPO picked with RTE+RRTMGP on a hex zoom globe): TEMPO's effective-radius
 routine returns zero for an absent species, the Thompson-family radiation branch gates effc/effi/effs against micron
 bands that a zero is outside of, and the run stopped at its first radiation call after a microphysics step: "effc is
-outside the physical-plausibility band [0.5, 100.0] microns".  CPU only.
+outside the physical-plausibility band [0.5, 100.0] microns".  Goddard's 4ICE (mp_physics = 7) returns the same zeros and
+stopped the same way at the second radiation call of every run (3.0.19).  CPU only.
 """
 import numpy as np
+import pytest
 
 from woof.core.rrtmgp import (
     EFFECTIVE_RADIUS_PLAUSIBLE_UM, THOMPSON_BACKGROUND_RADII_UM, absent_radii_at_background)
@@ -17,9 +19,10 @@ def _radii():
             "effs": np.array([[0.0, 5.01, 999.0]], np.float32)}
 
 
-def test_tempo_zeros_become_the_family_background_and_present_values_are_untouched():
+@pytest.mark.parametrize("scheme", [TEMPO.mp_id, 7])
+def test_the_zeros_become_the_family_background_and_present_values_are_untouched(scheme):
     given = _radii()
-    made = absent_radii_at_background(TEMPO.mp_id, given)
+    made = absent_radii_at_background(scheme, given)
     for name, value in made.items():
         lower, upper = EFFECTIVE_RADIUS_PLAUSIBLE_UM[name]
         assert value.dtype == np.float32

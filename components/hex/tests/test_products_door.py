@@ -113,6 +113,11 @@ class TestHelpers:
 def _stand_in_engines(monkeypatch, tmp_path, *, uniform: bool, seen: list):
     """Converter, catalog and renderer stand-ins through render_door._run."""
 
+    # Stand-in frames carry no column state, so the column store is off for every caller, not only for the tests
+    # in this file (its autouse fixture). THE BREAKAGE THIS PREVENTS (the 0.7.15 public battery, 21 Dec 2026): a test in
+    # another file ran the whole pass with an install whose sounding program loads, wrote the store from the stand-in
+    # frames through the stand-in subprocess, and the door ended 1 ("soundings missing for 2 hour(s)").
+    monkeypatch.setenv("WOOF_COLUMNS", "off")
     basemap = tmp_path / "basemap"
     (basemap / "natural_earth_110m").mkdir(parents=True, exist_ok=True)
     (basemap / "natural_earth_110m" / "ne_110m_coastline.shp").write_bytes(b"s")
@@ -159,7 +164,7 @@ def _stand_in_engines(monkeypatch, tmp_path, *, uniform: bool, seen: list):
         elif log_prefix == "CATALOG":
             result.stdout = ("PRODUCT\t2m_temperature_10m_winds\tdirect\trenderable\tready\t\n"
                              "PRODUCT\ttotal_qpf\tdirect\trenderable\tready\t\n"
-                             "PRODUCT\tprecipitation_type\tdirect\tmissing-fields\tnot stored: categorical_rain_surface\t\n"
+                             "PRODUCT\tvar:wrf_precip_type_rate\tvariable\tmissing-fields\tnot stored: qrain\t\n"
                              "PRODUCT\tqpf_6h\twindowed\trenderable\t6 h APCP differenced (F006 minus F000)\trenderable\n"
                              "PRODUCT\tqpf_24h\twindowed\tblocked\t24-h QPF requires forecast hour >= 24\twindowed-blocked\n")
         elif log_prefix == "RENDER":
@@ -184,7 +189,7 @@ def _stand_in_engines(monkeypatch, tmp_path, *, uniform: bool, seen: list):
 
 def _points_stand_in(monkeypatch, seen: list):
     # Stand-in history bytes do not carry real NetCDF headers.
-    monkeypatch.setattr(products_door, "histories_without_surface_pressure", lambda histories: [])
+    monkeypatch.setattr(products_door, "histories_without_ground", lambda histories: ([], []))
     class Done:
         returncode, stderr = 0, ""
         stdout = "POINT\tx\nFINISHED\tpoints=1\n"
@@ -264,9 +269,10 @@ def test_a_refined_mesh_gets_global_core_context_and_points_in_the_ruled_layout(
     assert (case / "refined-core" / "total_qpf" / "2026-10-03"
             / "hex48-3km_refined-core_total_qpf_f000.png").is_file()
     assert (case / "refined-context" / "total_qpf" / "2026-10-03").is_dir()
-    assert (case / "points" / "sounding-oklahoma-city" / "2026-10-03"
-            / "sounding_oklahoma-city_20261003_1800_f006.png").is_file()
-    assert (case / "points" / "meteogram-oklahoma-city" / "2026-10-03").is_dir()
+    # the middle of the fine region first, before any listed city
+    assert (case / "points" / "sounding-refined-core-centre" / "2026-10-03"
+            / "sounding_refined-core-centre_20261003_1800_f006.png").is_file()
+    assert (case / "points" / "meteogram-refined-core-centre" / "2026-10-03").is_dir()
     assert not list(case.rglob("rustwx_*"))
 
     converts = [c for stage, c in seen if stage == "CONVERT"]
@@ -283,6 +289,7 @@ def test_a_refined_mesh_gets_global_core_context_and_points_in_the_ruled_layout(
         assert windows.index(context_window) < windows.index("global-mesh")
     renders = [c for stage, c in seen if stage == "RENDER"]
     assert all("precipitation_type" not in c[c.index("--products") + 1] for c in renders)
+    assert all("wrf_precip_type_rate" not in c[c.index("--products") + 1] for c in renders)
     # one renderer start per view, every frame in it, one shared store
     assert len(renders) == 3
     assert all(sum(Path(c).name.startswith("wrfout_d01_") for c in r) == 2 for r in renders)
@@ -300,15 +307,15 @@ def test_a_refined_mesh_gets_global_core_context_and_points_in_the_ruled_layout(
     # ... and a window the run is too short for is named, never dropped
     index = (case / "index.html").read_text(encoding="utf-8")
     assert "refined-core/qpf_6h/2026-10-03/hex48-3km_refined-core_qpf_6h_f006.png" in index
-    assert "points/sounding-oklahoma-city" in index
+    assert "points/sounding-refined-core-centre" in index
 
     manifest = json.loads((case / "products-manifest.json").read_text())
     core = next(v for v in manifest["views"] if v["view"] == "refined-core")
-    assert "precipitation_type" in core["products_unavailable"]
+    assert "precipitation_type" not in core["products_unavailable"], "the four-panel sheet is drawn when named"
     # a window the run is too short for is not requested, and named with the reason in the manifest
     assert "qpf_24h" not in core["products_unavailable"]
     assert "needs 24 h" in manifest["windows_not_requested"]["qpf_24h"]
-    assert "categorical_rain_surface" in core["products_unavailable"]["precipitation_type"]
+    assert "not stored: qrain" in core["products_unavailable"]["var:wrf_precip_type_rate"]
     # the door's one history-header read also runs through subprocess.run, which this stand-in records
     points = [c for stage, c in seen if stage == "POINTS" and Path(str(c[0])).name == "rw_hex_points"][0]
     named = points[points.index("--points") + 1]
@@ -325,7 +332,7 @@ def test_a_uniform_mesh_draws_global_and_the_default_regions(monkeypatch, tmp_pa
     assert products_door.run_products(args) == 0
     manifest = json.loads(next((tmp_path / "out").rglob("products-manifest.json")).read_text())
     views = {v["view"]: v for v in manifest["views"]}
-    assert set(views) == {"global", "refined-core", "north-america", "europe"}
+    assert set(views) == {"global", "refined-core", *products_door.DEFAULT_REGIONS}
     assert views["refined-core"]["note"].startswith("uniform mesh")
     # the door's one history-header read also runs through subprocess.run, which this stand-in records
     points = [c for stage, c in seen if stage == "POINTS" and Path(str(c[0])).name == "rw_hex_points"][0]
@@ -345,7 +352,7 @@ def test_a_uniform_globe_draws_the_default_regions_when_the_converter_draws_its_
     assert products_door.run_products(args) == 0
     manifest = json.loads(next((tmp_path / "out").rglob("products-manifest.json")).read_text())
     views = {v["view"]: v for v in manifest["views"]}
-    assert set(views) == {"global", "refined-core", "north-america", "europe"}
+    assert set(views) == {"global", "refined-core", *products_door.DEFAULT_REGIONS}
     assert views["refined-core"]["note"].startswith("uniform mesh")
     converts = [c for stage, c in seen if stage == "CONVERT"]
     assert all(c[c.index("--window") + 1] != "mesh" for c in converts)   # no core conversion at all
@@ -386,6 +393,7 @@ def test_a_missing_points_engine_is_refused_by_name(monkeypatch, tmp_path):
 
     monkeypatch.delenv(products_door.POINTS_ENV, raising=False)
     monkeypatch.delenv(engines.POINTS.gpuwm_env, raising=False)
+    monkeypatch.setattr(engines, "bundled_candidate", lambda spec: tmp_path / "none" / spec.name)
     monkeypatch.setattr(engines, "gpuwm_candidates", lambda spec: ())
     monkeypatch.setattr(engines.shutil, "which", lambda name: None)
     with pytest.raises(MpasPortError, match="rw_hex_points not found") as refusal:
@@ -483,6 +491,8 @@ def test_the_forecast_door_can_hand_the_product_stage_to_its_own_process(monkeyp
 
     import subprocess
 
+    from woof.hex import engines
+    monkeypatch.setattr(engines, "_loader_answer", lambda *a: None)      # it starts a program of its own to ask
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
     out = tmp_path / "fc"
     out.mkdir()
@@ -499,7 +509,7 @@ def test_the_forecast_door_can_hand_the_product_stage_to_its_own_process(monkeyp
     assert (out / "products.log").is_file()
 
 
-def test_the_product_stage_is_detached_by_default_so_the_cards_are_released(monkeypatch, tmp_path):
+def test_the_product_stage_is_detached_by_default_so_the_cards_are_released(monkeypatch, tmp_path, capsys):
     """A bare forecast must not hold its card grant while CPU-only products draw
     (rented box 2026-10-13: four cards held ~66 GB each for 30 min after the forecast)."""
     from woof.hex import forecast_door
@@ -520,6 +530,7 @@ def test_the_product_stage_is_detached_by_default_so_the_cards_are_released(monk
 
     import subprocess
 
+    monkeypatch.setattr("woof.hex.engines.does_not_load", lambda path: None)   # asked with a process of its own
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
     out = tmp_path / "fc"
     out.mkdir()
@@ -528,6 +539,8 @@ def test_the_product_stage_is_detached_by_default_so_the_cards_are_released(monk
     # a caller that never set the flag gets the default, the detached stage
     assert forecast_door.run_default_products(request, [out / "h.nc"], argparse.Namespace()) == 0
     assert started["command"][1:4] == ["-m", "woof.hex.cli", "products"]
+    said = capsys.readouterr().out.splitlines()[-1]
+    assert "still being drawn, by process 4343" in said and "--no-products-detached" in said
 
 
 def test_releasing_device_memory_is_a_no_op_without_a_device_stack(monkeypatch):
@@ -706,15 +719,18 @@ def test_window_products_follow_the_stored_frames(tmp_path):
                 for h in range(0, hours + 1, step)]
     start = "2024-10-08_12:00:00"
     hourly, withheld = products_door.windowed_for_history(frames(24, 1), start)
-    assert hourly == products_door.WINDOWED_PRODUCTS and withheld == {}
+    second_day = {slug for slug, (_, hours) in products_door.WINDOWED_REQUIREMENTS.items() if hours == 48}
+    assert set(hourly) == set(products_door.WINDOWED_PRODUCTS) - second_day and set(withheld) == second_day
+    two_days, withheld = products_door.windowed_for_history(frames(48, 1), start)
+    assert two_days == products_door.WINDOWED_PRODUCTS and withheld == {}
     three, withheld = products_door.windowed_for_history(frames(24, 3), start)
-    assert three == ("qpf_6h", "qpf_24h")
-    assert set(withheld) == {"qpf_1h", "10m_wind_run_max", "2m_temp_0_24h_max", "2m_temp_0_24h_min",
-                             "uh_2to5km_1h_max", "uh_2to5km_3h_max", "uh_2to5km_run_max"}
+    assert three == ("qpf_6h", "qpf_24h", "qpf_12h")
+    assert {"qpf_1h", "10m_wind_run_max", "10m_wind_1h_max", "2m_temp_0_24h_max", "2m_temp_0_24h_min",
+            "2m_rh_0_24h_min", "uh_2to5km_1h_max", "uh_2to5km_3h_max", "uh_2to5km_run_max"} <= set(withheld)
     assert "every 1 h" in withheld["qpf_1h"] and "F001" in withheld["qpf_1h"]
     short, withheld = products_door.windowed_for_history(frames(6, 1), start)
     assert short == ("qpf_1h", "qpf_6h", "10m_wind_run_max", "uh_2to5km_1h_max", "uh_2to5km_3h_max",
-                     "uh_2to5km_run_max")
+                     "uh_2to5km_run_max", "10m_wind_1h_max")
     assert "needs 24 h" in withheld["qpf_24h"]
     two, withheld = products_door.windowed_for_history(frames(2, 1), start)
     assert "uh_2to5km_1h_max" in two and "uh_2to5km_run_max" in two
@@ -968,10 +984,44 @@ def test_a_limited_area_run_defaults_to_the_cities_on_its_mesh(monkeypatch, tmp_
     assert products_door.run_products(_arguments(tmp_path, histories)) == 0
     points = [c for stage, c in seen if stage == "POINTS" and Path(str(c[0])).name == "rw_hex_points"][0]
     names = [item.split("@")[0] for item in points[points.index("--points") + 1].split(";")]
-    assert names[0] == "Oklahoma City"  # nearest the domain centre first
+    assert names[:2] == ["Domain centre", "Oklahoma City"]  # the middle of the domain, then the cities nearest it
     assert {"Wichita", "Tulsa"} <= set(names)
     assert not {"London", "Tokyo", "Sydney", "Denver", "Chicago"} & set(names)
     assert len(names) <= products_door.DEFAULT_REGION_POINT_COUNT
+    # the frames are 6 h apart, so every one has a sounding
+    assert points[points.index("--sounding-every-hours") + 1] == "6"
+
+
+def test_a_region_asked_for_at_a_point_draws_that_point_first(monkeypatch, tmp_path):
+    seen: list = []
+    _stand_in_engines(monkeypatch, tmp_path, uniform=False, seen=seen)
+    _points_stand_in(monkeypatch, seen)
+    monkeypatch.setattr(products_door, "forecast_receipt", lambda path: {
+        "admission": {"configuration": "limited-area"}})
+    histories = _histories(tmp_path)
+    _write_patch_mesh(tmp_path / "patch.grid.nc")
+    args = _arguments(tmp_path, histories, case="patch-case", requested_point="36.9,-97.1")
+    assert products_door.run_products(args) == 0
+    points = [c for stage, c in seen if stage == "POINTS" and Path(str(c[0])).name == "rw_hex_points"][0]
+    names = points[points.index("--points") + 1].split(";")
+    assert names[0] == "Requested point@36.9,-97.1" and "Oklahoma City@35.47,-97.52" in names
+    # The same command given by hand, without the door's words, draws the same places.
+    seen.clear()
+    assert products_door.run_products(_arguments(tmp_path, histories, case="patch-case")) == 0
+    again = [c for stage, c in seen if stage == "POINTS" and Path(str(c[0])).name == "rw_hex_points"][0]
+    assert again[again.index("--points") + 1].split(";") == names
+
+
+def test_a_place_asked_for_on_a_uniform_globe_is_drawn_first(monkeypatch, tmp_path):
+    """0.7.15: a globe of one spacing left the place out, with nothing said, and drew six cities."""
+    seen: list = []
+    _stand_in_engines(monkeypatch, tmp_path, uniform=True, seen=seen)
+    _points_stand_in(monkeypatch, seen)
+    args = _arguments(tmp_path, _histories(tmp_path), requested_point="41.6,-93.6")
+    assert products_door.run_products(args) == 0
+    points = [c for stage, c in seen if stage == "POINTS" and Path(str(c[0])).name == "rw_hex_points"][0]
+    names = points[points.index("--points") + 1].split(";")
+    assert names[0] == "Requested point@41.6,-93.6" and "Tokyo" in {name.split("@")[0] for name in names}
 
 
 def test_a_limited_area_run_with_no_city_takes_its_centre(monkeypatch, tmp_path):
@@ -1274,6 +1324,16 @@ def test_a_unit_sphere_zoom_globe_is_branded_with_its_finest_spacing(tmp_path):
     assert metadata["spacing_km"] == pytest.approx(UNIT_FINE * 6371.229)      # 49.06 km
 
 
+def test_a_registered_globe_is_branded_with_its_declared_spacing(tmp_path):
+    """THE BREAKAGE (0.7.13, a 120 km globe): the run recorded no mesh name, the brand measured the grid's median
+    edge (121.2 km on x1.40962) and every sounding and meteogram read "Global 121 km"."""
+    grid = _sphere_grid(tmp_path / "x1.40962.grid.nc", 1.0, scale=1.0)
+    metadata = products_door.run_brand_metadata(
+        forecast_dir=None, receipt={}, mesh=grid, limited_area=False, uniform=None, start="2026-11-30_12:00:00")
+    assert metadata["spacing_km"] == 120.0 and not metadata["spacing_measured"]
+    assert products_door.default_brand(**metadata) == "WOOF-HEX-A · Global 120 km · Init 30 Nov 2026 12Z"
+
+
 def test_the_same_mesh_reads_the_same_spacing_on_either_sphere(tmp_path):
     """A file already scaled to the Earth reads as before; one that names no sphere is read as metres."""
     earth = products_door.MPAS_EARTH_RADIUS_M
@@ -1353,13 +1413,49 @@ def test_a_view_gets_the_maps_its_ground_snow_and_ice_call_for():
     barents, why = door.regime_products(fields, "region:77.5,29.0,400,300", None)
     assert barents == ("var:wrf_seaice",) and why == ["sea ice"]
     spitsbergen, _ = door.regime_products(fields, "region:79.2,14.4,260,300", None)
-    assert "snowfall_window" in spitsbergen and "terrain_height" not in spitsbergen
+    assert {"snow_10to1_total", "snow_kuchera_total"} <= set(spitsbergen) and "terrain_height" not in spitsbergen
+    # The land model's own snowfall depth: only where a frame holds it (the RUC land model writes it, Noah does not).
+    assert "snowfall_window" in spitsbergen
+    assert "snowfall_window" not in door.regime_products(dict(fields, snowfall_depth=False),
+                                                         "region:79.2,14.4,260,300", None)[0]
     assert door.regime_products(fields, "region:-17.5,178.7,500,500", None) == ((), [])   # Fiji: none
     assert door.regime_products(fields, "region:-41.1,18.5,380,280", None) == ((), [])    # open Southern Ocean
     whole, _ = door.regime_products(fields, "latlon:-90,90,-180,179.8,0.2", None)
     assert "var:wrf_seaice" in whole and "terrain_height" in whole
     assert door.regime_products(None, "global", None) == ((), [])
 
+
+
+def test_a_view_where_snow_falls_draws_the_runs_snowfall_from_the_whole_series(tmp_path):
+    """THE BREAKAGE THIS GUARDS (woof hex 0.7.13, a December run over snow on the default suite): the only snowfall map
+    asked for was the land model's own depth, which the default suite does not write, so a winter region drew no
+    snowfall map at all. The 10:1 and Kuchera run totals read what every suite stores."""
+    import numpy as np
+    from netCDF4 import Dataset
+
+    from woof.hex import products_door as door
+
+    mesh, frame = tmp_path / "mesh.nc", tmp_path / "history.2026-12-16_18.00.00.nc"
+    with Dataset(mesh, "w") as data:
+        data.createDimension("nCells", 3)
+        for name, words in (("latCell", [47.0, 47.1, 25.0]), ("lonCell", [-85.0, -85.1, -80.0])):
+            data.createVariable(name, "f8", ("nCells",))[:] = np.radians(words)
+    with Dataset(frame, "w") as data:
+        data.createDimension("Time", None)
+        data.createDimension("nCells", 3)
+        data.createVariable("ter", "f4", ("nCells",))[:] = 200.0
+        # Snow in the air over bare ground: no depth yet, 2 mm of water fallen as snow at the first cell.
+        data.createVariable("snowh", "f4", ("Time", "nCells"))[0] = [0.0, 0.0, 0.0]
+        data.createVariable("snownc", "f4", ("Time", "nCells"))[0] = [2.0, 0.0, 0.0]
+    fields = door.regime_fields(mesh, [frame])
+    assert fields["snow"].tolist() == [True, False, False] and fields["snowfall_depth"] is False
+    added, why = door.regime_products(fields, "region:47,-85,300,300", None)
+    assert why == ["snow"] and {"snow_10to1_total", "snow_kuchera_total"} <= set(added)
+    assert "snowfall_window" not in added
+    assert door.regime_products(fields, "region:25,-80,300,300", None) == ((), [])      # Florida draws none
+    # They read every stored hour, so they go with the windowed maps and never into a frame's own draw.
+    assert door.windowed_alone(added) == door.SNOWFALL_TOTALS
+    assert not set(door.SNOWFALL_TOTALS) & set(door.WINDOWED_PRODUCTS)
 
 
 def test_the_whole_globe_is_never_tiled_whichever_spelling_its_window_takes():
@@ -1461,7 +1557,7 @@ def test_a_step_the_host_budget_refuses_is_named_and_the_other_views_still_draw(
     words = "HOST-BUDGET refused refined-context:CATALOG over 2 frames: it needs 116.5G"
 
     def refuse_the_context(command, *, log_prefix, env=None):
-        if log_prefix == "CATALOG" and any("/render-refined-context/" in str(c) for c in command):
+        if log_prefix == "CATALOG" and any("/render-refined-context" in str(c) for c in command):
             raise render_door.HostBudgetRefusal(words)
         return run(command, log_prefix=log_prefix, env=env)
 
@@ -1474,6 +1570,32 @@ def test_a_step_the_host_budget_refuses_is_named_and_the_other_views_still_draw(
     assert manifest["failed_views"] == []
     assert (tmp_path / "out" / "patch-case" / "refined-core" / "total_qpf").is_dir()
     assert f"PRODUCTS budget refused view=refined-context part=frames: {words}" in capsys.readouterr().out
+
+
+def test_a_host_that_cannot_hold_the_full_set_draws_the_standard_one(monkeypatch, tmp_path, capsys):
+    """The full set's import holds more memory than the standard set's (a 1.62 M point globe: 22.3 GB against 16.4):
+    where the host budget refuses it, the view draws the standard maps, never nothing."""
+    monkeypatch.setenv("WOOF_HEX_HOST_BUDGET_DIR", str(tmp_path / "holders"))
+    seen: list = []
+    _stand_in_engines(monkeypatch, tmp_path, uniform=False, seen=seen)
+    _points_stand_in(monkeypatch, seen)
+    run = render_door._run
+    asked = []
+
+    def refuse_the_full_set(command, *, log_prefix, env=None):
+        if log_prefix == "CATALOG" and any("/render-refined-context" in str(c) for c in command):
+            asked.append(set(command[command.index("--products") + 1].split(",")))
+            if "visibility" in asked[-1]:
+                raise render_door.HostBudgetRefusal("HOST-BUDGET refused")
+        return run(command, log_prefix=log_prefix, env=env)
+
+    monkeypatch.setattr(render_door, "_run", refuse_the_full_set)
+    assert products_door.run_products(_arguments(tmp_path, _histories(tmp_path), case="patch-case")) == 0
+    manifest = json.loads((tmp_path / "out" / "patch-case" / "products-manifest.json").read_text())
+    assert manifest["budget_refused"] == [] and manifest["failed_views"] == []
+    assert len(asked) == 2 and asked[1] < asked[0] and "2m_temperature_10m_winds" in asked[1]
+    assert (tmp_path / "out" / "patch-case" / "refined-context" / "total_qpf").is_dir()
+    assert "PRODUCTS view=refined-context draws the standard maps alone" in capsys.readouterr().out
 
 
 def test_a_live_view_deferred_beside_the_forecast_is_drawn_by_the_products_pass_and_the_rest_of_its_frame_stands(
@@ -1536,3 +1658,32 @@ def test_a_live_view_deferred_beside_the_forecast_is_drawn_by_the_products_pass_
     assert rest["refined-core"] == rest["refined-context"] == ["wrfout_d01_2026-10-03_18_00_00"]
     assert (case / "global" / "2m_temperature_10m_winds" / "2026-10-03"
             / "hex48-3km_global_2m_temperature_10m_winds_f000.png").is_file()
+
+
+def test_point_pictures_are_skipped_when_the_frames_lack_the_ground_fields(monkeypatch):
+    """THE BREAKAGE (woof hex 0.7.13, the `none` suite, a 1 h 3 km region, 21 Dec 2026): the frames had
+    surface_pressure but no t2m, q2, u10 or v10; only surface_pressure was looked for, rw_hex_points refused ("carries
+    no T2, which a sounding needs") and the products ended with exit 1, every map drawn."""
+    from types import SimpleNamespace
+
+    import woof.netcdf_bridge as bridge
+
+    full = {"surface_pressure", "t2m", "q2", "u10", "v10"}
+    heads = {"history.2026-12-19_12.00.00.nc": full, "history.2026-12-19_13.00.00.nc": {"surface_pressure"}}
+    monkeypatch.setattr(bridge, "open_dataset",
+                        lambda path: SimpleNamespace(variables=dict.fromkeys(heads[Path(path).name])))
+    frames = [Path("/run") / name for name in heads]
+    assert products_door.histories_without_ground(frames) == (frames, ["t2m", "q2", "u10", "v10"])
+    heads["history.2026-12-19_13.00.00.nc"] = full
+    assert products_door.histories_without_ground(frames) == ([], [])
+
+
+def test_the_done_line_counts_the_maps_drawn_while_the_forecast_ran(tmp_path):
+    """A 1 h held_suarez run on a 3 km region (21 Dec 2026) drew both frames live, 199 maps, and its products pass
+    ended "maps=0": the tree's maps are counted, the point pictures apart."""
+    for rel in ("refined-core/500mb_height_winds/2026-12-19/a_f001.png", "refined-core/qpf_1h/2026-12-19/a_f001.png",
+                "points/milan/a_f001.png"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(b"png")
+    assert products_door.maps_in_tree(tmp_path) == 2
+    assert products_door.maps_in_tree(tmp_path / "absent") == 0

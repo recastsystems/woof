@@ -24,7 +24,9 @@ MICRO=('mp_wsm6','mp_thompson_aerosols','mp_tempo','mp_tempo')
 
 @pytest.fixture(scope='module')
 def authority():
-    folder=Path(os.environ['RRFS_PHYSICS_REFERENCE_DIR'])
+    folder=os.environ.get('RRFS_PHYSICS_REFERENCE_DIR')
+    if not folder: pytest.skip('set RRFS_PHYSICS_REFERENCE_DIR to the native physics programs tools/hx11_referee builds')
+    folder=Path(folder)
     lib=ctypes.CDLL(str(folder/'librrfs.so'))
     lib.couple.argtypes=[ctypes.c_int]*13+[ctypes.c_void_p]*11
     numbers=ctypes.CDLL(str(folder/'libnumbers.so'))

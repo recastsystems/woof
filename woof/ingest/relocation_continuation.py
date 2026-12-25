@@ -14,6 +14,10 @@ class RelocationContinuation:
     #: The parent land interpolator's receipt on a move with no overlap
     #: (``fill`` is then ``None``: there are no donor columns).
     parent_land_receipt: dict | None = None
+    #: The parent's columns on the ground the nest reached (moved_ground.ParentGround), None where the route has none.
+    ground: object = None
+    #: The other per-column driver fields on the new footprint (moved_ground.MovedColumns).
+    columns: object = None
 
     @property
     def new_placement(self) -> bool:
@@ -31,8 +35,13 @@ NEW_PLACEMENT_STATICS_VERDICT = {
 
 
 def stage_relocation_continuation(captured, new_dc, static, *, plan=None, parent_node=None,
-                                  parent_land=None):
-    """Shift on the full domain and choose global same-class donor columns.
+                                  parent_land=None, parent_ground=None):
+    """Shift on the full domain; new ground takes the parent's columns of the same kind.
+
+    ``parent_ground(new)`` builds the parent's side for the cells the nest
+    did not hold before (woof.ingest.moved_ground).  Where the parent has
+    no cell of the kind, or does not hold the field, the nearest old column
+    of the same class stands in.
 
     The result may be sliced for bounded device construction afterwards.
     Choosing donors separately within slabs would change scientific fill at
@@ -77,7 +86,7 @@ def stage_relocation_continuation(captured, new_dc, static, *, plan=None, parent
             child_nx=int(cfg.nx), child_ny=int(cfg.ny))
     if plan.disjoint:
         return _stage_new_placement(captured, new_dc, static, plan,
-                                    parent_node, parent_land)
+                                    parent_node, parent_land, parent_ground)
     if captured["static_fields"] is None:
         raise RelocationRefusal(
             "the outgoing child's statics are not on record, so the "
@@ -94,10 +103,17 @@ def stage_relocation_continuation(captured, new_dc, static, *, plan=None, parent
     # Resident forecasts already own a CUDA context. Keep nearest-donor
     # search there; the old pairwise CPU search stalled every ocean move.
     from woof.core.physics_continuation import _array_module
+    new_cells = ~overlap_mask_for_plan(plan, (cfg.ny, cfg.nx))
+    # The nest's own outermost cells are held to the parent's edge: their
+    # ground saw another sky than the nest's.  Inside the new footprint they
+    # take the parent's columns too, or a line of them stays behind.
+    from woof.core.physics_continuation import _old_ring_inside, accumulation_ring
+    edge = _old_ring_inside((cfg.ny, cfg.nx), plan.window((cfg.ny, cfg.nx)), accumulation_ring(cfg))
+    ground = None if parent_ground is None else parent_ground(new_cells | edge)
     device = captured.get("device", False) or any(
         hasattr(value, "__cuda_array_interface__")
         for value in captured.get("continuation", {}).values())
-    fill = donor_fill_plan(overlap_mask=overlap_mask_for_plan(plan, (cfg.ny, cfg.nx)),
+    fill = donor_fill_plan(overlap_mask=~new_cells,
                            landmask=np.asarray(static["LANDMASK"]), device=device)
     # Ocean profiles on newly exposed water come from the live parent.
     # The overlap retains the outgoing child bit for bit, including its wake.
@@ -119,7 +135,12 @@ def stage_relocation_continuation(captured, new_dc, static, *, plan=None, parent
             staged = xp.zeros_like(old)
             staged[..., dst_j, dst_i] = old[..., src_j, src_i]
             moved[name] = fill.apply(staged)
-    return RelocationContinuation(captured, plan, verdict, fill, moved)
+            if ground is not None:
+                ground.fill(name, moved[name])
+    from woof.ingest.moved_ground import MovedColumns
+    return RelocationContinuation(
+        captured, plan, verdict, fill, moved, ground=ground,
+        columns=MovedColumns(captured.get("columns") or {}, plan, fill, ground, new_cells))
 
 
 def _parent_ocean(captured, new_dc, static, parent_node):
@@ -140,7 +161,7 @@ def _parent_ocean(captured, new_dc, static, parent_node):
 
 
 def _stage_new_placement(captured, new_dc, static, plan, parent_node,
-                         parent_land):
+                         parent_land, parent_ground=None):
     """The land state of a move with no overlap: all of it from the parent.
 
     Nothing of the outgoing child's land state is on the new ground, so
@@ -160,6 +181,12 @@ def _stage_new_placement(captured, new_dc, static, plan, parent_node,
             "ground nor the parent's has no soil, snow or skin state")
     interpolated = parent_land()
     land = dict(interpolated["fields"])
+    from woof.ingest.moved_ground import MovedColumns
+    new_cells = np.ones((int(new_dc.run.ny), int(new_dc.run.nx)), bool)
+    ground = None if parent_ground is None else parent_ground(new_cells)
+    for name in land if ground is not None else ():
+        land[name] = np.array(land[name])
+        ground.fill(name, land[name])
     from woof.core.physics_continuation import _array_module
     for name, value in _parent_ocean(captured, new_dc, static, parent_node).items():
         old = captured["fields"][name]
@@ -169,4 +196,5 @@ def _stage_new_placement(captured, new_dc, static, plan, parent_node,
         land[name] = staged
     return RelocationContinuation(
         captured, plan, dict(NEW_PLACEMENT_STATICS_VERDICT), None, land,
-        parent_land_receipt=interpolated.get("receipt"))
+        parent_land_receipt=interpolated.get("receipt"), ground=ground,
+        columns=MovedColumns(captured.get("columns") or {}, plan, None, ground, new_cells))

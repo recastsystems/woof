@@ -33,7 +33,7 @@ def arguments():
     parser.add_argument("--reserve-mib", type=int, default=512)
     parser.add_argument("--km-opt", type=int, choices=(1, 4), default=1)
     parser.add_argument("--diff6", type=int, choices=(0, 1, 2), default=0)
-    parser.add_argument("--layout-trial", choices=("none", "outermost", "innermost"), default="none")
+    parser.add_argument("--layout-trial", choices=("none", "outermost"), default="none")
     parser.add_argument("--advection-family", action="store_true")
     parser.add_argument("--terrain-height", type=float, default=0.0)
     parser.add_argument("--mapped", action="store_true")
@@ -187,21 +187,14 @@ def run(args):
     cfg = configuration(args)
     plan, shared, extras, slots = allocation_plan(cfg, args.reserve_mib * 1024**2,
                                                 has_msf=getattr(args, "mapped", False))
-    from woof.ensemble.batch_layout_trials import (
-        layout_trial_workspace_bytes, layout_trial_workspace_payload_bytes)
     trial_selection = getattr(args, "layout_trial", "none")
-    def required_bytes(count):
-        return plan.required_bytes(count) + layout_trial_workspace_bytes(cfg, count, trial_selection)
     receipt = {"schema": "ensemble-dry-rk-step-probe-v1", "workload": vars(args).copy(),
                "scope": "periodic dry acoustic RK3; no source-driven weather skill or history timing",
                "allocation_scope": "explicit state/scratch/glue plus declared reserve; not whole forecast admission",
                "rows": []}
     receipt["workload"]["receipt"] = str(args.receipt)
     if args.estimate_only:
-        receipt["rows"] = [{"members": n, "required_bytes": required_bytes(n),
-                             "additional_trial_workspace_bytes": layout_trial_workspace_bytes(cfg, n, trial_selection),
-                             "additional_trial_workspace_payload_bytes": layout_trial_workspace_payload_bytes(cfg, n, trial_selection)}
-                            for n in args.members]
+        receipt["rows"] = [{"members": n, "required_bytes": plan.required_bytes(n)} for n in args.members]
         return receipt
     import cupy as cp
     from woof.core import dycore
@@ -219,15 +212,12 @@ def run(args):
         gc.collect()
         pool.free_all_blocks()
         available, total = cp.cuda.runtime.memGetInfo()
-        trial_bytes = layout_trial_workspace_bytes(cfg, count, trial_selection)
-        fits = [n for n in range(1, 51) if required_bytes(n) <= available]
-        row = {"members": count, "required_bytes": required_bytes(count),
-               "additional_trial_workspace_bytes": trial_bytes,
-               "additional_trial_workspace_payload_bytes": layout_trial_workspace_payload_bytes(cfg, count, trial_selection),
+        fits = [n for n in range(1, 51) if plan.required_bytes(n) <= available]
+        row = {"members": count, "required_bytes": plan.required_bytes(count),
                "available_bytes": available, "total_bytes": total,
                "largest_that_fits": max(fits, default=0)}
         try:
-            plan.admit(count, available_bytes=available - trial_bytes)
+            plan.admit(count, available_bytes=available)
         except MemoryError as error:
             row.update(status="refused", reason=str(error))
             receipt["rows"].append(row)
@@ -236,7 +226,7 @@ def run(args):
         inputs = host_members(cfg, count, extras,
                               terrain_height=getattr(args, "terrain_height", 0.0),
                               mapped=getattr(args, "mapped", False))
-        batch = BatchedDomainState.from_prepared(inputs, array_module=cp, available_bytes=available - trial_bytes,
+        batch = BatchedDomainState.from_prepared(inputs, array_module=cp, available_bytes=available,
                     shared_fields=shared, extra_specs=extras, scratch_slots={slot: np.float32 for slot in slots},
                     reserved_bytes=plan.reserved_bytes)
         if batch.plan.required_bytes(count) != plan.required_bytes(count):
@@ -246,7 +236,7 @@ def run(args):
         row["layout_trial"] = step.trial_receipt
         for _ in range(args.warmup):
             step()
-        planned_pool_bytes = plan.required_bytes(count) - plan.reserved_bytes + trial_bytes
+        planned_pool_bytes = plan.required_bytes(count) - plan.reserved_bytes
         steady_pool_bytes = pool.used_bytes()
         if steady_pool_bytes != planned_pool_bytes:
             raise RuntimeError(

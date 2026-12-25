@@ -13,12 +13,14 @@ each, twelve weather regimes x 8 seeded variants plus ten edge columns.
 
 The standard: built with ``MORR_ROW37_OFF`` (WRF's arithmetic alone) every
 returned word is bitwise WRF's.  The production build keeps the
-owner-ruled row-37 corrections, and on these columns only the
-deposition-nucleation cap fires: in cold (T < 215 K) ice-supersaturated
-cirrus and lower-stratosphere columns, where the cap keeps each nucleated
-crystal at its seed mass and WRF's FUDGEF rescale shrinks the mass but not
-the number.  Every other column, all ten other regimes included, is
-bitwise in production too.  The wide freezing rates fire only where WRF's
+owner-ruled row-37 corrections and sedimentation's floor, and two of them
+fire on these columns.  The deposition-nucleation cap fires in cold
+(T < 215 K) ice-supersaturated cirrus and lower-stratosphere columns,
+where it keeps each nucleated crystal at its seed mass and WRF's FUDGEF
+rescale shrinks the mass but not the number.  The floor fires where a
+source tendency cancels its category to a negative FP32 residue, which
+WRF's sedimentation then carries down as negative water.  Every other
+column is bitwise in production too.  The wide freezing rates fire only where WRF's
 own output is not finite (the stress sets, tools/morrison_wrf461_oracle/
 row37_attribution.py); no regime column reaches them.
 
@@ -46,11 +48,15 @@ TOOLS = REPO / "tools" / "morrison_wrf461_oracle"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-#: Columns whose production words may differ (the nucleation cap's
-#: regimes), and how many of them differ per set, measured on the test host's RTX PRO
-#: 6000 (strict and default arithmetic alike).
+#: Columns the nucleation cap moves (its regimes, and how many per set), and
+#: the columns sedimentation's floor moves besides: negative residues in the
+#: warm-rain, deep and edge columns.  Measured with each correction compiled
+#: alone; together they are every column production changes.
 CAP_REGIMES = {"cirrus_anvil", "edge_stratosphere", "edge_supersat_homog"}
-PRODUCTION_DIFFERING_COLUMNS = {"m0_dt72_nz50": 4, "m1_dt20_nz50_x30": 3}
+CAP_DIFFERING_COLUMNS = {"m0_dt72_nz50": 4, "m1_dt20_nz50_x30": 3}
+FLOOR_DIFFERING_COLUMNS = {"m0_dt72_nz50": 6, "m1_dt20_nz50_x30": 5}
+#: The floor's line in kernels/morrison.cu.
+FLOOR_LINE = "dmass = FMAXK(dmass, 0.0f);"
 
 
 def _load():
@@ -60,7 +66,7 @@ def _load():
 
 def test_fixture_covers_every_regime_and_both_modes():
     rc, sets, labels = _load()
-    assert [s[0] for s in sets] == list(PRODUCTION_DIFFERING_COLUMNS)
+    assert [s[0] for s in sets] == list(CAP_DIFFERING_COLUMNS)
     assert set(labels) == set(rc.REGIMES) | set(rc.EDGES)
     assert len(labels) == 12 * 8 + 10
     assert {s[3] for s in sets} == {0, 1}           # graupel and hail
@@ -71,18 +77,22 @@ def test_fixture_covers_every_regime_and_both_modes():
             assert np.isfinite(want[key]).all(), (name, key)
 
 
-def _variant(row37_off: bool):
+def _variant(build: str):
+    """``wrf``: WRF's arithmetic alone.  ``cap``: production without
+    sedimentation's floor.  ``production``: the shipped unit."""
     import cupy as cp
     from woof.core import kernels
     original = kernels.load_module
 
     def load(name):
-        if name != "morrison" or not row37_off:
+        if name != "morrison" or build == "production":
             return original(name)
+        source = kernels.module_source("morrison")
+        assert source.count(FLOOR_LINE) == 1
+        source = {"wrf": "#define MORR_ROW37_OFF 1" + chr(10) + source,
+                  "cap": source.replace(FLOOR_LINE, "")}[build]
         module = cp.RawModule(
-            code="#define MORR_ROW37_OFF 1" + chr(10)
-            + kernels.module_source("morrison"),
-            options=kernels.module_options("morrison"))
+            code=source, options=kernels.module_options("morrison"))
         module.compile()
         return module
 
@@ -111,10 +121,10 @@ def _columns_per_call(chunking, ncol):
             "single": 1}[chunking]
 
 
-def _run(row37_off, chunking="whole"):
+def _run(build, chunking="whole"):
     from woof.core import kernels
     rc, sets, labels = _load()
-    original = _variant(row37_off)
+    original = _variant(build)
     try:
         out = {}
         for name, ncol, nz, mode, steps, dt, fields, surf, want in sets:
@@ -133,7 +143,7 @@ def _run(row37_off, chunking="whole"):
 @pytest.mark.skipif(not __import__("woof.wrf_exact", fromlist=["ENABLED"]).ENABLED,
                     reason="WRF word-for-word oracle of the strict (GPUWM_WRF_EXACT=1) path; a default process runs 2.9.1's arithmetic")
 def test_wrf_arithmetic_is_bitwise_on_every_regime_column(chunking):
-    out, _ = _run(row37_off=True, chunking=chunking)
+    out, _ = _run("wrf", chunking=chunking)
     for name, (bad, _) in out.items():
         assert int(bad.sum()) == 0, name
 
@@ -143,11 +153,17 @@ def test_wrf_arithmetic_is_bitwise_on_every_regime_column(chunking):
 @pytest.mark.parametrize("chunking", CHUNKINGS)
 @pytest.mark.skipif(not __import__("woof.wrf_exact", fromlist=["ENABLED"]).ENABLED,
                     reason="WRF word-for-word oracle of the strict (GPUWM_WRF_EXACT=1) path; a default process runs 2.9.1's arithmetic")
-def test_production_differs_only_where_the_nucleation_cap_fires(chunking):
-    out, labels = _run(row37_off=False, chunking=chunking)
+def test_production_differs_only_where_the_cap_and_the_floor_fire(chunking):
+    capped, labels = _run("cap", chunking=chunking)
+    production, _ = _run("production", chunking=chunking)
     labels = np.asarray(labels)
-    for name, (bad, fields) in out.items():
-        assert int(bad.sum()) == PRODUCTION_DIFFERING_COLUMNS[name], name
-        assert set(labels[bad].tolist()) <= CAP_REGIMES, name
+    for name, (cap, fields) in capped.items():
+        assert int(cap.sum()) == CAP_DIFFERING_COLUMNS[name], name
+        assert set(labels[cap].tolist()) <= CAP_REGIMES, name
         tmin = (fields["th"] * fields["pii"]).min(axis=0)
-        assert float(tmin[bad].max()) < 215.0, name
+        assert float(tmin[cap].max()) < 215.0, name
+        bad = production[name][0]
+        assert bool((bad | ~cap).all()), name       # the cap's columns stay
+        floor = bad & ~cap
+        assert int(floor.sum()) == FLOOR_DIFFERING_COLUMNS[name], name
+        assert not set(labels[floor].tolist()) & CAP_REGIMES, name

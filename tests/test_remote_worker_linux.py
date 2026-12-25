@@ -207,7 +207,9 @@ def test_stop_reaps_owned_descendants_and_spares_unrelated_process(case, descend
         # consumers to finish, then compare the complete terminal snapshot.
         def drained_status():
             status = rw._status(directory)
-            return status if all(status[channel]["done"] for channel in
+            # A consumer that has not written its first receipt yet has no
+            # entry: it is not drained, and the wait goes on (a loaded host).
+            return status if all(status.get(channel, {}).get("done") for channel in
                                  ("native_plots", "background_maps")) else None
 
         drained = wait_for(drained_status)

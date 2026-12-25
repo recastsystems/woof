@@ -265,7 +265,44 @@ struct Geom {
     yrange: f64,
 }
 
+/// The standard window's bottom and top (hPa) and its bottom-left and bottom-right temperatures (C).
+const STANDARD_PMAX: f64 = 1050.0;
+const STANDARD_PMIN: f64 = 100.0;
+
+/// The window's bottom for a column whose ground stands at `surface_hpa`: the next 50 hPa at least 30 hPa under the
+/// ground, never below the standard 1050 hPa. THE BREAKAGE THIS PREVENTS (render-anywhere items 33 and 53, 22 Nov
+/// 2026): a click sounding on the Tibetan Plateau (ground 500-650 hPa) or a summit (390 hPa) filled only the top of a
+/// chart fixed to run from 1050 hPa, and the site had nothing to pass to change it.
+pub fn window_bottom_for_surface(surface_hpa: f64) -> f64 {
+    if surface_hpa.is_finite() && surface_hpa + 30.0 < STANDARD_PMAX {
+        (((surface_hpa + 30.0) / 50.0).ceil() * 50.0).min(STANDARD_PMAX)
+    } else {
+        STANDARD_PMAX
+    }
+}
+
 impl Geom {
+    /// The standard chart slid up so its bottom sits just under the column's ground ([`window_bottom_for_surface`]),
+    /// keeping its log-pressure span and skew: the bottom temperatures move by the skew the slide carries, rounded to
+    /// the isotherm step so the labels stay whole tens.
+    fn for_surface(rect: Rect, surface_hpa: f64) -> Geom {
+        let mut g = Geom::new(rect);
+        let pmax = window_bottom_for_surface(surface_hpa);
+        if pmax >= STANDARD_PMAX {
+            return g;
+        }
+        let span = STANDARD_PMAX.ln() - STANDARD_PMIN.ln();
+        let slide = (STANDARD_PMAX.ln() - pmax.ln()) / span;
+        let shift = ((slide * g.yrange) / g.dt).round() * g.dt;
+        g.pmax = pmax;
+        g.pmin = (pmax.ln() - span).exp();
+        g.log_pmax = pmax.ln();
+        g.log_pmin = g.pmin.ln();
+        g.bltmpc -= shift;
+        g.brtmpc -= shift;
+        g
+    }
+
     fn new(rect: Rect) -> Geom {
         let w = rect.width() as f64;
         let h = rect.height() as f64;
@@ -387,7 +424,7 @@ impl Widget for SkewT<'_> {
         if !ui.is_rect_visible(rect) || rect.width() < 50.0 || rect.height() < 50.0 {
             return response;
         }
-        let g = Geom::new(rect);
+        let g = Geom::for_surface(rect, surface_pressure(self.prof));
         let fonts = Fonts::new(g.hgt, &self.style);
         let painter = ui.painter_at(rect);
         // Every label of this picture is placed through one book, so none
@@ -398,7 +435,7 @@ impl Widget for SkewT<'_> {
         self.draw_data(&painter, &g, &fonts, &mut book);
         if self.cursor_readout
             && let Some(pos) = response.hover_pos()
-            && let Some(pres) = hover_pressure(rect, pos)
+            && let Some(pres) = hover_pressure_for(rect, pos, surface_pressure(self.prof))
         {
             self.draw_readout(&painter, &g, pres);
         }
@@ -443,9 +480,9 @@ impl SkewT<'_> {
             t += g.dt;
         }
 
-        // Dry adiabats.
+        // Dry adiabats (a window slid up for high ground reaches warmer potential temperatures at its top).
         let mut theta = g.bltmpc;
-        while theta < 80.0 {
+        while theta < 80.0 + (STANDARD_PMAX - g.pmax) / 2.0 {
             let mut pts = Vec::new();
             let mut p = g.pmax;
             while p >= g.pmin {
@@ -464,9 +501,11 @@ impl SkewT<'_> {
             let t1 = thermo::temp_at_mixrat(w, g.pmax);
             let x1 = g.tmpc_to_pix(t1, g.pmax);
             let y1 = g.pres_to_pix(g.pmax);
-            let t2 = thermo::temp_at_mixrat(w, 600.0);
-            let x2 = g.tmpc_to_pix(t2, 600.0);
-            let y2 = g.pres_to_pix(600.0);
+            // To 600 hPa on the standard window; as far up the log-pressure span on a window slid up for high ground.
+            let top = 600.0 * g.pmax / STANDARD_PMAX;
+            let t2 = thermo::temp_at_mixrat(w, top);
+            let x2 = g.tmpc_to_pix(t2, top);
+            let y2 = g.pres_to_pix(top);
             let text = int2str(w);
             gp.line_segment(
                 [g.pt(x1, y1), g.pt(x2, y2)],
@@ -501,7 +540,9 @@ impl SkewT<'_> {
         painter.line_segment([g.pt(g.lpad, g.bry), g.pt(g.lpad, g.tpad)], border);
 
         // Major isobars + labels.
-        for p in [1000.0, 850.0, 700.0, 500.0, 300.0, 200.0, 100.0] {
+        let high_ground = [600.0, 400.0, 250.0, 150.0, 70.0, 50.0];
+        let elevated = if g.pmax < STANDARD_PMAX { &high_ground[..] } else { &[] };
+        for p in [1000.0, 850.0, 700.0, 500.0, 300.0, 200.0, 100.0].iter().chain(elevated.iter()).copied() {
             let y = g.pres_to_pix(p);
             if y >= g.tpad && y <= g.hgt {
                 painter.line_segment(
@@ -750,8 +791,8 @@ impl SkewT<'_> {
         };
         for (value, dir, must) in [(temp, 1.0, true), (dewp, -1.0, true), (wetbulb, 0.0, false)] {
             let Some(v) = value else { continue };
-            // Surface units default: Fahrenheit (like the original config).
-            let text = int2str(thermo::ctof(v.value));
+            // Surface units default: Fahrenheit (like the original config); Celsius in a metric window.
+            let text = if crate::metric_units() { int2str(v.value) } else { int2str(thermo::ctof(v.value)) };
             let w = measure(painter, &text, &fonts.env_trace).x + 4.0;
             // The wetbulb lies between the other two: it has its own place
             // under its trace or none (beside them it would read as one of them).
@@ -1387,6 +1428,10 @@ impl SkewT<'_> {
             }
         };
 
+        // The fill is bounded by the parcel's own LFC and EL (the dominant buoyant layer's, as its table numbers
+        // are): CIN from the start to the LFC, CAPE from the LFC to the EL, nothing above the EL and nothing at all
+        // for a parcel with no LFC. Breakpoints at the LFC and EL keep the fill's edges on them.
+        let (p_p, p_tv) = with_breaks(&p_p, &p_tv, &[pcl.lfcpres, pcl.elpres]);
         let n = p_p.len();
         let mut env_on_parcel = vec![f64::NAN; n];
         for k in 0..n {
@@ -1396,48 +1441,25 @@ impl SkewT<'_> {
             let poly: Vec<Pos2> = pts.iter().map(|(x, y)| g.pt(*x, *y)).collect();
             fp.add(Shape::convex_polygon(poly, color, Stroke::NONE));
         };
-        for k in 0..n - 1 {
-            if !env_on_parcel[k].is_finite() || !env_on_parcel[k + 1].is_finite() {
-                continue;
-            }
-            let d0 = p_tv[k] - env_on_parcel[k];
-            let d1 = p_tv[k + 1] - env_on_parcel[k + 1];
-            if d0 == 0.0 && d1 == 0.0 {
-                continue;
-            }
+        for piece in buoyancy_fill_plan(&p_p, &p_tv, &env_on_parcel, pcl.lfcpres, pcl.elpres) {
+            let k = piece.k;
             let y0 = g.pres_to_pix(p_p[k]);
             let y1 = g.pres_to_pix(p_p[k + 1]);
             let xp0 = g.tmpc_to_pix(p_tv[k], p_p[k]);
             let xp1 = g.tmpc_to_pix(p_tv[k + 1], p_p[k + 1]);
             let xe0 = g.tmpc_to_pix(env_on_parcel[k], p_p[k]);
             let xe1 = g.tmpc_to_pix(env_on_parcel[k + 1], p_p[k + 1]);
-            if d0 * d1 >= 0.0 {
-                let color = if d0 + d1 > 0.0 {
-                    st.cape_fill_color
-                } else {
-                    st.cin_fill_color
-                };
-                fill(&[(xp0, y0), (xp1, y1), (xe1, y1), (xe0, y0)], color);
-            } else {
-                let f = d0 / (d0 - d1);
-                let ym = y0 + f * (y1 - y0);
-                let xm = xp0 + f * (xp1 - xp0);
-                fill(
-                    &[(xp0, y0), (xm, ym), (xe0, y0)],
-                    if d0 > 0.0 {
-                        st.cape_fill_color
-                    } else {
-                        st.cin_fill_color
-                    },
-                );
-                fill(
-                    &[(xm, ym), (xp1, y1), (xe1, y1)],
-                    if d1 > 0.0 {
-                        st.cape_fill_color
-                    } else {
-                        st.cin_fill_color
-                    },
-                );
+            let color = if piece.cape { st.cape_fill_color } else { st.cin_fill_color };
+            match piece.part {
+                FillPart::Whole => fill(&[(xp0, y0), (xp1, y1), (xe1, y1), (xe0, y0)], color),
+                FillPart::Lower(f) => {
+                    let (ym, xm) = (y0 + f * (y1 - y0), xp0 + f * (xp1 - xp0));
+                    fill(&[(xp0, y0), (xm, ym), (xe0, y0)], color)
+                }
+                FillPart::Upper(f) => {
+                    let (ym, xm) = (y0 + f * (y1 - y0), xp0 + f * (xp1 - xp0));
+                    fill(&[(xm, ym), (xp1, y1), (xe1, y1)], color)
+                }
             }
         }
     }
@@ -1511,7 +1533,17 @@ impl SkewT<'_> {
 /// skew-T drawn into `rect` — shared by the widget's own readout and by
 /// [`crate::SoundingView`]'s linked hodograph cursor.
 pub(crate) fn hover_pressure(rect: Rect, pos: Pos2) -> Option<f64> {
-    let g = Geom::new(rect);
+    hover_pressure_for(rect, pos, f64::NAN)
+}
+
+/// The surface pressure (hPa) of a profile, the bottom of its window.
+pub(crate) fn surface_pressure(prof: &Profile) -> f64 {
+    prof.inner.pres.get(prof.inner.sfc).copied().unwrap_or(f64::NAN)
+}
+
+/// [`hover_pressure`] on the window drawn for a column whose ground is at `surface_hpa`.
+pub(crate) fn hover_pressure_for(rect: Rect, pos: Pos2, surface_hpa: f64) -> Option<f64> {
+    let g = Geom::for_surface(rect, surface_hpa);
     let x = (pos.x - rect.min.x) as f64;
     let y = (pos.y - rect.min.y) as f64;
     if x < g.lpad || x > g.wid + g.rpad || y <= g.tpad || y >= g.bry {
@@ -1616,5 +1648,191 @@ mod typography_tests {
             .with_font_preset(SoundingFontPreset::CleanProportional)
             .regular_font(10.0);
         assert_eq!(clean.family, FontFamily::Proportional);
+    }
+}
+
+
+/// Which part of a parcel-trace segment a buoyancy fill covers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum FillPart {
+    Whole,
+    /// From the segment's lower end to the crossing at this fraction.
+    Lower(f64),
+    /// From the crossing at this fraction to the segment's upper end.
+    Upper(f64),
+}
+
+/// One filled piece of the trace: segment `k` (from `p[k]` up to `p[k + 1]`), its part, CAPE (true) or CIN.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FillPiece {
+    pub k: usize,
+    pub part: FillPart,
+    pub cape: bool,
+}
+
+/// The trace with points added at each finite pressure of `at` that falls inside a segment (the parcel's virtual
+/// temperature interpolated in log pressure), so a fill can stop exactly there.
+pub(crate) fn with_breaks(p: &[f64], tv: &[f64], at: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    let mut op = Vec::with_capacity(p.len() + at.len());
+    let mut ot = Vec::with_capacity(p.len() + at.len());
+    for k in 0..p.len() {
+        op.push(p[k]);
+        ot.push(tv[k]);
+        if k + 1 < p.len() {
+            let (a, b) = (p[k], p[k + 1]);
+            let mut inside: Vec<f64> = at.iter().copied().filter(|&x| x.is_finite() && x < a.max(b) && x > a.min(b)).collect();
+            inside.sort_by(|x, y| if a > b { y.total_cmp(x) } else { x.total_cmp(y) });
+            for x in inside {
+                let f = (x.ln() - a.ln()) / (b.ln() - a.ln());
+                op.push(x);
+                ot.push(tv[k] + f * (tv[k + 1] - tv[k]));
+            }
+        }
+    }
+    (op, ot)
+}
+
+/// The pieces of a buoyancy fill (pressures `p` falling up the trace, parcel `tv` and environment `env` on them):
+/// negative area only below the LFC (CIN, the table's definition), positive area only from the LFC to the EL (CAPE),
+/// nothing above the EL, and nothing for a parcel with no LFC. SHARPpy's fill shades the whole trace: it shaded
+/// every stable layer to 100 hPa as "CIN" under a table reading CIN "--".
+pub(crate) fn buoyancy_fill_plan(p: &[f64], tv: &[f64], env: &[f64], lfc: f64, el: f64) -> Vec<FillPiece> {
+    let mut out = Vec::new();
+    if !lfc.is_finite() || p.len() < 2 {
+        return out;
+    }
+    // CAPE (Some(true)), CIN (Some(false)) or nothing (None) allowed over a segment, by its middle pressure.
+    let allowed = |a: f64, b: f64| -> Option<bool> {
+        let mid = 0.5 * (a + b);
+        if mid > lfc {
+            Some(false)
+        } else if !el.is_finite() || mid >= el {
+            Some(true)
+        } else {
+            None
+        }
+    };
+    for k in 0..p.len() - 1 {
+        if !env[k].is_finite() || !env[k + 1].is_finite() {
+            continue;
+        }
+        let Some(want_cape) = allowed(p[k], p[k + 1]) else { continue };
+        let d0 = tv[k] - env[k];
+        let d1 = tv[k + 1] - env[k + 1];
+        if d0 == 0.0 && d1 == 0.0 {
+            continue;
+        }
+        if d0 * d1 >= 0.0 {
+            let cape = d0 + d1 > 0.0;
+            if cape == want_cape {
+                out.push(FillPiece { k, part: FillPart::Whole, cape });
+            }
+        } else {
+            let f = d0 / (d0 - d1);
+            if (d0 > 0.0) == want_cape {
+                out.push(FillPiece { k, part: FillPart::Lower(f), cape: d0 > 0.0 });
+            }
+            if (d1 > 0.0) == want_cape {
+                out.push(FillPiece { k, part: FillPart::Upper(f), cape: d1 > 0.0 });
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod fill_tests {
+    use super::*;
+
+    fn env_at(x: f64) -> f64 {
+        20.0 - (1000.0 - x) * 0.09
+    }
+
+    fn trace() -> (Vec<f64>, Vec<f64>) {
+        // A parcel colder than its environment to 800 hPa, warmer from 800 to 300, colder above.
+        let p: Vec<f64> = (0..=18).map(|k| 1000.0 - 50.0 * k as f64).collect();
+        let tv: Vec<f64> = p
+            .iter()
+            .map(|&x| {
+                let e = env_at(x);
+                if x > 800.0 {
+                    e - 2.0
+                } else if x > 300.0 {
+                    e + 3.0
+                } else {
+                    e - 4.0
+                }
+            })
+            .collect();
+        (p, tv)
+    }
+
+    /// A parcel with no LFC has no fill (before, the whole negative trace up to 100 hPa was shaded as CIN).
+    #[test]
+    fn no_lfc_no_fill() {
+        let (p, tv) = trace();
+        let env: Vec<f64> = p.iter().map(|&x| env_at(x)).collect();
+        assert!(buoyancy_fill_plan(&p, &tv, &env, f64::NAN, f64::NAN).is_empty());
+    }
+
+    /// CIN only under the LFC, CAPE only from the LFC to the EL, nothing above the EL.
+    #[test]
+    fn fill_stays_between_start_lfc_and_el() {
+        let (p, tv) = trace();
+        let (lfc, el) = (825.0, 325.0);
+        let (p, tv) = with_breaks(&p, &tv, &[lfc, el]);
+        let env: Vec<f64> = p.iter().map(|&x| env_at(x)).collect();
+        let plan = buoyancy_fill_plan(&p, &tv, &env, lfc, el);
+        assert!(plan.iter().any(|x| x.cape) && plan.iter().any(|x| !x.cape));
+        for piece in &plan {
+            let mid = 0.5 * (p[piece.k] + p[piece.k + 1]);
+            if piece.cape {
+                assert!(mid <= lfc && mid >= el, "CAPE at {mid}");
+            } else {
+                assert!(mid > lfc, "CIN at {mid}");
+            }
+        }
+        // The stable air above the EL (325 to 100 hPa) is not shaded.
+        assert!(plan.iter().all(|x| 0.5 * (p[x.k] + p[x.k + 1]) >= el));
+    }
+
+    #[test]
+    fn breaks_land_on_the_lfc_and_el() {
+        let p = vec![1000.0, 900.0, 700.0];
+        let tv = vec![20.0, 15.0, 5.0];
+        let (bp, bt) = with_breaks(&p, &tv, &[850.0, 750.0, f64::NAN]);
+        assert_eq!(bp, vec![1000.0, 900.0, 850.0, 750.0, 700.0]);
+        assert!(bt[2] < 15.0 && bt[2] > 5.0 && bt[3] < bt[2]);
+    }
+}
+
+
+#[cfg(test)]
+mod surface_window_tests {
+    use super::*;
+
+    /// render-anywhere items 33 and 53 (22 Nov 2026): the click sounding window ran from 1050 hPa wherever the ground
+    /// was.
+    #[test]
+    fn a_high_ground_window_starts_just_under_its_ground_with_the_standard_skew() {
+        assert_eq!(window_bottom_for_surface(1013.0), 1050.0);
+        assert_eq!(window_bottom_for_surface(f64::NAN), 1050.0);
+        assert_eq!(window_bottom_for_surface(388.0), 450.0);
+        assert_eq!(window_bottom_for_surface(650.0), 700.0);
+        let rect = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(800.0, 800.0));
+        let standard = Geom::new(rect);
+        let summit = Geom::for_surface(rect, 388.0);
+        assert_eq!(summit.pmax, 450.0);
+        assert!(((summit.log_pmax - summit.log_pmin) - (standard.log_pmax - standard.log_pmin)).abs() < 1e-9);
+        // The ground sits inside the bottom of the window, and whole-ten isotherm labels survive.
+        let y = summit.pres_to_pix(388.0);
+        assert!(y < summit.bry && y > summit.tpad);
+        assert_eq!(summit.bltmpc % 10.0, 0.0);
+        // A summit's -26 C reads inside the plot.
+        let x = summit.tmpc_to_pix(-26.0, 388.0);
+        assert!(x > summit.lpad && x < summit.brx, "{x}");
+        // the standard window is unchanged
+        let low = Geom::for_surface(rect, 1013.0);
+        assert_eq!((low.pmax, low.pmin, low.bltmpc, low.brtmpc), (standard.pmax, standard.pmin, standard.bltmpc, standard.brtmpc));
     }
 }

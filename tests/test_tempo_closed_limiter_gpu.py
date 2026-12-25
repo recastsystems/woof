@@ -89,24 +89,23 @@ def _q(f):
 
 
 def _layer_mass(f):
-    """TEMPO's metric: local processes close level by level in mixing ratio; sedimentation closes in
-    r rho dz with the density TEMPO recomputes from the updated T and qv before anything falls, which
-    is the end-of-call density.  So the end-of-call layer mass weighs the water before and after."""
+    """What the model's layers weigh: rho dz of the state handed in, which a call does not change.  The
+    closed form works its fall on it; upstream works it on the density after the phase changes, so its
+    ground gets more or less than the layers lose."""
     t = f["t"].astype(cp.float64)
     qv = cp.maximum(f["qv"].astype(cp.float64), 1e-10)
-    rho = (287.04 / 461.6) * f["p"].astype(cp.float64) / (287.04 * t * (qv + 287.04 / 461.6))
+    rho = f["p"].astype(cp.float64) / (287.0 * t * (1.0 + qv * 461.6 / 287.0))
     return rho * f["dz"].astype(cp.float64)
 
 
 def _created(rt, columns, limiter, dtype, dt=300.0, **cfg):
     from woof.core.tempo_runtime import STATE_FIELDS, TempoConfig
     f = {k: cp.ascontiguousarray(cp.asarray(columns[k], dtype=dtype)) for k in STATE_FIELDS}
-    q0 = _q(f)
+    q0, m = _q(f), _layer_mass(f)
     out = rt.step(f, dt, TempoConfig(rain_snow_limiter=limiter, **cfg))
     s = out["surface"]
     precip = (s["rain_precip"] + s["ice_liquid_equiv_precip"] + s["snow_liquid_equiv_precip"]
               + s["graupel_liquid_equiv_precip"])
-    m = _layer_mass(f)
     w0 = (q0 * m).sum(axis=0)
     return cp.asnumpy(((_q(f) - q0) * m).sum(axis=0) + precip).ravel(), cp.asnumpy(w0.ravel())
 
@@ -132,21 +131,19 @@ def test_saved_t127_columns_close_with_closed_limiter(fast_float, precision, mon
         for k in ("w", "nwfa", "nifa", "qb"):
             f[k] = zero
         q0 = _q(f)
+        m = _layer_mass(dict(f, t=f["t"].astype(cp.float64) * cp.asarray(z["exner"]).astype(cp.float64)))
         out = rt.step(f, float(z["dt"]), trt.TempoConfig(rain_snow_limiter=limiter, **SUITE_CFG),
                       exner=cp.asarray(z["exner"]))
         s = out["surface"]
         precip = (s["rain_precip"] + s["ice_liquid_equiv_precip"] + s["snow_liquid_equiv_precip"]
                   + s["graupel_liquid_equiv_precip"])
-        g = dict(f, t=f["t"].astype(cp.float64) * cp.asarray(z["exner"]).astype(cp.float64))
-        m = _layer_mass(g)
         created[limiter] = cp.asnumpy((((_q(f) - q0) * m).sum(axis=0) + precip).ravel())
     up, closed = created["upstream"], created["closed"]
     assert up[0] > 30.0, f"the failing column created {up[0]:.2f} kg m-2 upstream (36 on the run's card)"
-    # Closed: no column gains water beyond rounding of a ~130 kg m-2 column; the largest loss on this
-    # call (5.5e-3 kg m-2, identical under both limiters) is outside the limiters.
+    # Closed: no column gains or loses water beyond rounding of a ~130 kg m-2 column.  Cloud water that
+    # settles out of the column is booked as rain (upstream drops it: 1.4e-3 kg m-2 in one of these), and
+    # the fall is worked on the layers' own mass (upstream's loses up to 5.5e-3 kg m-2 here).
     assert closed.max() < 1e-4, f"closed limiter still creates {closed.max():.3e} kg m-2"
-    # Cloud water that settles out of the column is booked as rain when closed (upstream drops it:
-    # 1.4e-3 kg m-2 in one of these columns), so no column loses water either.
     assert closed.min() > -1e-4, f"closed limiter loses {closed.min():.3e} kg m-2"
 
 
@@ -154,23 +151,20 @@ def test_saved_t127_columns_close_with_closed_limiter(fast_float, precision, mon
 @pytest.mark.parametrize("version,dt,hail", [("v3.2.5", 60.0, False), ("v3.2.5", 300.0, False),
                                              ("v3.2.5", 300.0, True), ("v3.0.3", 300.0, False)])
 def test_random_columns_closed_limiter_creates_no_water(version, dt, hail, precision, monkeypatch):
-    """Synthetic mixed-phase columns, binary64, hail-aware off: upstream creates water in every
-    column (more than 1 kg m-2 somewhere); closed stays within the few 1e-3 kg m-2 these extreme
-    columns lose or gain outside the limiters.  v3.0.3 at dt 300 s also needs the closed
-    sedimentation (a substep moves at most what the level holds): without it graupel
-    sedimentation created up to 56.5 kg m-2 in one of these columns.  Hail-aware at dt 300 s
-    needs the closure after the re-closures (a paired source shrunk below a species' losses),
-    the opt-in "closed-reclosure": without it 0.040 kg m-2 was created."""
+    """Synthetic mixed-phase columns, binary64: upstream creates water in every column (more than
+    1 kg m-2 somewhere); closed neither creates nor loses any.  v3.0.3 at dt 300 s also needs the
+    closed sedimentation (a substep moves at most what the level holds): without it graupel
+    sedimentation created up to 56.5 kg m-2 in one of these columns.  Hail-aware at dt 300 s needs the
+    limits in the order giver before taker: until 3.0.20 rain counted graupel that its own limit then
+    cut, and 0.040 kg m-2 was created.  All of them need the fall on the layers' own mass: until 3.0.20
+    up to 1e-2 kg m-2 was lost at dt 300 s."""
     rt = _runtime(version, monkeypatch, False, hailaware=hail, precision=precision)
     cols = _columns(2048, seed=7)
     up, _ = _created(rt, cols, "upstream", np.float64, dt=dt, hailaware=hail)
-    closed, _ = _created(rt, cols, "closed-reclosure" if hail else "closed", np.float64, dt=dt,
-                         hailaware=hail)
+    closed, _ = _created(rt, cols, "closed", np.float64, dt=dt, hailaware=hail)
     assert up.max() > 1.0 and (up > 1e-2).mean() > 0.5
-    # Created: none beyond these columns' floor.  Lost: up to 1e-2 kg m-2 at dt 300 s, the same
-    # kind of loss upstream has outside the limiters (5.5e-3 on the saved T127 call, both limiters).
-    assert closed.max() < 5e-3, f"closed creates {closed.max():.3e} kg m-2"
-    assert closed.min() > -2e-2, f"closed loses {closed.min():.3e} kg m-2"
+    assert closed.max() < 1e-4, f"closed creates {closed.max():.3e} kg m-2"
+    assert closed.min() > -1e-4, f"closed loses {closed.min():.3e} kg m-2"
 
 
 def test_auto_is_closed_in_fast_and_upstream_in_strict(monkeypatch):
@@ -212,7 +206,7 @@ extern "C" __global__ void limiter_probe(const double* blob, TempoCtx C, int nco
     for (int m = 0; m < 14; ++m) ten[m][k] = 0.0;
   }
   check_over_depletion(P, C, nz, rho, temp, qvsi, qv, lc, rc, li, ri, lr, rr, ls, rs, lg, rg, lh, rh, T);
-  sum_tendencies(P, nz, rho, temp, idx, lvap, ocp, T, ten[0], ten[1], ten[2], ten[3], ten[4], ten[5],
+  sum_tendencies(P, C, nz, rho, temp, idx, lvap, ocp, T, ten[0], ten[1], ten[2], ten[3], ten[4], ten[5],
                  ten[6], ten[7], ten[8], ten[9], ten[10], ten[11], ten[12]);
   double* o = out + (long long)c * 14 * TEMPO_NZP;
   for (int m = 0; m < 14; ++m) for (int k = 0; k < TEMPO_NZP; ++k) o[m * TEMPO_NZP + k] = ten[m][k];
@@ -358,12 +352,17 @@ def test_mixed_column_stays_near_binary64_on_the_saved_call(monkeypatch):
     no species or the surface precipitation is further from it than the default binary32 column is
     (with a 1e-4 floor).  A column that dropped a process or a tendency fails these (the call moves
     temperature by up to 1 % and precipitation by the whole fallout).  On an RTX 4090 the mixed column
-    read T 2.8e-8, qv 1.9e-7, qi 6.4e-6 (binary32 1.8e-5), qg 0.245 (binary32 0.245)."""
+    read T 2.8e-8, qv 1.9e-7, qi 6.4e-6 (binary32 1.8e-5), qg 0.245 (binary32 0.245).
+
+    All three take v3.2.5's own snow moments.  In a fast process the two binary32 columns take the corrected
+    ones by default and the binary64 column has only v3.2.5's, so the comparison read that change of
+    formula instead of the precision, and failed."""
     z = np.load(FIXTURE)
     nz = z["f_qv"].shape[0]
-    ref = _saved_call(_runtime("v3.2.5", monkeypatch, False, nz=nz, fmad=True))
-    single = _saved_call(_runtime("v3.2.5", monkeypatch, True, nz=nz, fmad=True))
-    mixed = _saved_call(_runtime("v3.2.5", monkeypatch, False, precision="mixed", nz=nz, fmad=True))
+    same = dict(nz=nz, fmad=True, snow_moments="upstream")
+    ref = _saved_call(_runtime("v3.2.5", monkeypatch, False, **same))
+    single = _saved_call(_runtime("v3.2.5", monkeypatch, True, **same))
+    mixed = _saved_call(_runtime("v3.2.5", monkeypatch, False, precision="mixed", **same))
 
     def rel(run, k):
         return np.linalg.norm(run[k] - ref[k]) / max(np.linalg.norm(ref[k]), 1e-30)
@@ -376,14 +375,18 @@ def test_mixed_column_stays_near_binary64_on_the_saved_call(monkeypatch):
 
 def test_default_runtime_is_the_column_it_was(monkeypatch):
     """Nothing named and the developer word unset: the runtime compiles the code it compiled before
-    the option existed (the fast binary32 v3.2.5 column in fast numerics, binary64 otherwise)."""
+    the option existed (the fast binary32 v3.2.5 column in fast numerics, with the corrected snow
+    moments where their table is at hand, binary64 otherwise)."""
     from woof.core import tempo_fast, tempo_runtime as trt
-    from woof.tempo_assets import ensure_tempo_tables
+    from woof.tempo_assets import corrected_snow_tables, ensure_tempo_tables
     monkeypatch.delenv("WOOF_TEMPO_MIXED_PRECISION", raising=False)
     for version in ("v3.2.5", "v3.0.3"):
-        rt = trt.TempoRuntime(table_dir=ensure_tempo_tables(), nz_max=NZ, version=version)
+        tables = ensure_tempo_tables()
+        rt = trt.TempoRuntime(table_dir=tables, nz_max=NZ, version=version)
         assert rt.mixed is False
         assert rt.fast_float == trt.fast_float_selected(version)
-        expected = (tempo_fast.kernel_source(trt.kernel_dir(version)) if rt.fast_float else trt._KERNEL)
+        assert rt.snow_moments == ("mass" if rt.fast_float and corrected_snow_tables(tables) else "upstream")
+        expected = (tempo_fast.kernel_source(trt.kernel_dir(version), rt.snow_moments) if rt.fast_float
+                    else trt.plain_column_text(trt._KERNEL))
         assert rt.module.code == expected
         assert rt.blob.dtype == (cp.float32 if rt.fast_float else cp.float64)

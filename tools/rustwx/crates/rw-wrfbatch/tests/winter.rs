@@ -35,7 +35,8 @@ fn fixture(dir: &Path, hour: usize) -> PathBuf {
     for (name, value, units) in [
         ("HGT", 1000., "m"), ("PBLH", 500., "m"),
         ("T2", 270., "K"), ("PSFC", 90000., "Pa"),
-        ("U10", 5., "m/s"), ("V10", 0., "m/s"),
+        ("U10", 5., "m/s"), ("V10", 0., "m/s"), ("Q2", 0.001, "kg/kg"),
+        ("UST", 0.5, "m/s"), ("HFX", 0., "W/m2"), ("QFX", 0., "kg/m2/s"), ("LH", 0., "W/m2"),
         ("SNOWNC", hour as f32, "mm"), ("GRAUPELNC", 0., "mm"),
         ("SNOWFALLAC", 10. * hour as f32, "mm"),
     ] { add(name, &[t,y,x], vec![value; NX*NY], units); }
@@ -104,7 +105,8 @@ fn winter_planes_and_real_renderer_binaries_produce_output() {
     let src = StoreFieldSource::open(&store,&import.model,&import.run,6).unwrap();
     let gust = src.fetch(&FieldSelector::height_agl(CanonicalField::WindGust,10)).expect("missing winter gust plane");
     assert_eq!(gust.values.len(),NX*NY);
-    assert!(gust.values.iter().all(|&v| v == 16.25));
+    // No turbulence energy and no surface heat: the 10 m wind and 7.71 friction velocities of 0.5 m/s.
+    assert!(gust.values.iter().all(|&v| (v - 8.855).abs() < 0.01), "{:?}", &gust.values[..4]);
     for (field,want) in [(CanonicalField::CategoricalRain,0.),(CanonicalField::CategoricalFreezingRain,0.),(CanonicalField::CategoricalIcePellets,0.),(CanonicalField::CategoricalSnow,1.)] {
         let plane = src.fetch(&FieldSelector::surface(field)).expect("missing categorical plane");
         assert!(plane.values.iter().all(|&v| v == want));

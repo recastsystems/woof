@@ -10,6 +10,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use rw_mpas::corrections::Corrections;
 use rw_mpas::init::dynamics::VirtualFactor;
 use rw_mpas::init::hinterp::Underflow;
 use rw_mpas::init::soil::DeepMoisture;
@@ -62,7 +63,8 @@ fn usage() -> String {
         \x20                    case 7, which starts every hydrometeor at zero\n\
          --masked-skintemp yes | no (optional, default no): yes interpolates SKINTEMP to water\n\
         \x20                    cells from water source points and to land cells from land points\n\
-        \x20                    (the WPS METGRID.TBL rule); no is MPAS-A v8.4.2 case 7 (unmasked)\n\n\
+        \x20                    (the WPS METGRID.TBL rule); no is MPAS-A v8.4.2 case 7 (unmasked)\n\
+         --corrections NAME,NAME (optional, default none, which is MPAS-A v8.4.2 case 7):\n{}\n\
          Physics completion of an existing init (each mode stands alone):\n\
         \x20 --augment-init INIT.nc --scalar-names a,b [--aerosol-fields DIR]\n\
         \x20                    [--land-surface noah|noahmp|ruc] [--scalar-fill a=VALUE,b=VALUE]\n\
@@ -70,8 +72,13 @@ fn usage() -> String {
         \x20 --aerosol-status INIT.nc\n\
         \x20 --aerosol-target INIT.nc --target-dir DIR\n\
         \x20 DIR holds little-endian float32 files, cell-major.",
-        rw_mpas::init::surface::SURFACE_ABI
+        rw_mpas::init::surface::SURFACE_ABI, corrections_help()
     )
+}
+
+fn corrections_help() -> String {
+    rw_mpas::corrections::CORRECTIONS.iter()
+        .map(|(name, without)| format!("                      {name}: without it {without}\n")).collect()
 }
 
 struct Args {
@@ -261,6 +268,8 @@ fn run() -> Result<String, String> {
             None => false,
             Some(value) => yes_no("masked-skintemp", &value)?,
         },
+        // Optional, and native (none) when absent; the hex init door names them all unless its numerics are strict.
+        corrections: Corrections::parse(&args.get_optional("corrections").unwrap_or_default())?,
         lineage: Lineage {
             // Optional, and defaulted to this engine's own identity, so a
             // caller that says nothing still writes an init rw_mpas_lbc will

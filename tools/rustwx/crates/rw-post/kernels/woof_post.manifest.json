@@ -3,24 +3,24 @@
   "artifacts": [
     {
       "architecture": "sm_100",
-      "bytes": 1969472,
+      "bytes": 1786928,
       "file": "woof_post_sm100.cubin",
       "generator": "NVIDIA NVRTC 13.4",
-      "sha256": "4923054640665dc097a11df647fd2e99bec0720d71e3afea530865b9073aea18"
+      "sha256": "a724c525c50385e248ef8e923ecfb3efd9b764165e85e8a33798fdf83dd95493"
     },
     {
       "architecture": "sm_120",
-      "bytes": 1927176,
+      "bytes": 1742552,
       "file": "woof_post_sm120.cubin",
       "generator": "NVIDIA NVRTC 13.4",
-      "sha256": "11581dfdc31685658275a1e7d7e3358c1f14328aab7dce0ed06031c128741d9c"
+      "sha256": "f2fa04533ae427e6bdaf9adad1cf53c6226cb11136c80cbb5cee32bd9a62207f"
     },
     {
       "architecture": "compute_60 PTX fallback",
-      "bytes": 1256565,
+      "bytes": 1102555,
       "file": "woof_post.ptx",
       "generator": "NVIDIA NVRTC 12.0",
-      "sha256": "8efbfd651f3c106bc937612c3f35842cb108756e5379ed5d5a5de52b8d94aba0"
+      "sha256": "c2c40a244dc10366be066c7449a139c417135142218bb0f72108ab0bb6c60e42"
     }
   ],
   "kernel_set": "woof_post",
@@ -74,7 +74,7 @@
     },
     {
       "file": "severe_c.cu",
-      "sha256": "a4cb20f9f70366a9a73fc3474b962d1e936d79ce811fb5e9b76c9b8ca4402994"
+      "sha256": "bd402c5ddfe45ecf0d98581dc457e323761a180ec176866a6642aa8faad25b2c"
     },
     {
       "file": "group_e.cu",
@@ -89,5 +89,5 @@
       "sha256": "00b46819077a7f887c7ee40d5c28e4801f9ff675c64aca9ebd0bed2c26677678"
     }
   ],
-  "translation_unit_sha256": "9cb6c6e5553ca04d05b76b2bc721e8994411c6ebd47d5800512447643bda9e24"
+  "translation_unit_sha256": "1325cd172623812c0f0e944f8f03cfed6ab095f86087962e5790f1a5d7a042d6"
 }

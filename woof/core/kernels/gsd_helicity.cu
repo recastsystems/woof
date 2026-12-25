@@ -39,7 +39,7 @@ extern "C" __global__ void gsd_uh_columns(
  uh[c]=sum;usecol[c]=use;
 }
 extern "C" __global__ void gsd_uh_fold(const real* uh,const real* use,
- real* maximum,real* minimum,int ny,int nx){
+ real* maximum,real* minimum,const real* f,int own_hemisphere,int ny,int nx){
  int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=nx*ny)return;
  int y=c/nx,x=c%nx;if(x<1||x>nx-2||y<1||y>ny-2)return;
  real edge=__fadd_rn(uh[c+1],uh[c-1]);
@@ -47,6 +47,8 @@ extern "C" __global__ void gsd_uh_fold(const real* uh,const real* use,
  real corner=__fadd_rn(uh[c+nx+1],uh[c-nx+1]);
  corner=__fadd_rn(corner,uh[c+nx-1]);corner=__fadd_rn(corner,uh[c-nx-1]);
  real val=__fadd_rn(__fadd_rn(__fmul_rn(.25f,uh[c]),__fmul_rn(.125f,edge)),__fmul_rn(.0625f,corner));
+ // South of the equator the cyclonic sense is the negative one (uh_diag.cu, uh_smooth_max).
+ if(own_hemisphere&&f[c]<0.f)val=-val;
  if(use[c]!=0.f){if(val>maximum[c])maximum[c]=val;if(val<minimum[c])minimum[c]=val;}
 }
 extern "C" __global__ void gsd_vorticity_fold(const real* rv,const real* ph,

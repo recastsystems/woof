@@ -28,6 +28,11 @@ import zipfile
 
 import pytest
 
+try:  # A test here changes sys.platform; CuPy's path finder reads it once, at its first import in the process.
+    import cuda.pathfinder  # noqa: F401
+except ImportError:
+    pass
+
 from woof import bridge_assets, bridges
 
 # CuPy's library loader chooses its platform when it is first imported. The tests below change sys.platform, so it is

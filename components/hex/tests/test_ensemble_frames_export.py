@@ -3,7 +3,7 @@
 The site's hex globe percentile pass reads each member frame the door's export step already converted
 (``members/<run_id>/export``) instead of converting the member's history again, and reads each frame in one run of the
 engine's reader, several frames at once. These tests hold the parts that make it the same pass: the one-run read gives
-``read_frame``'s values bit for bit, an export is taken only when it is the frame this stage would convert, and the
+the row-by-row read's values bit for bit, an export is taken only when it is the frame this stage would convert, and the
 stage converts only what no export holds, onto the export's lattice, hands the collector the frames in the same order,
 and never removes the door's export. The card path is proven on the real case (the site's shape), not here."""
 
@@ -84,10 +84,16 @@ class TestOneRunReader:
             runs.append(name)
             return real(self, name, **kwargs)
 
-        old, old_lat, old_lon = ep.read_frame(path, ("U",))
+        # one run of the reader per row, as every frame was read until 0.7.15
+        with netcdf_bridge.open_dataset(path) as dataset:
+            rows = {name: np.asarray(dataset.variables[name][:], np.float32) for name in
+                    ("XLAT", "XLONG", *(n for n in ep.FRAME_FIELDS + ("U",) if n in dataset.variables))}
+        rows = {k: v[0] if v.ndim >= 3 and v.shape[0] == 1 else v for k, v in rows.items()}
+        old_lat, old_lon = rows.pop("XLAT"), rows.pop("XLONG")
+        old = rows
         netcdf_bridge.Dataset._decode = counted
         try:
-            new, new_lat, new_lon = ep.read_frame_once(path, ("U",))
+            new, new_lat, new_lon = ep.read_frame(path, ("U",))
         finally:
             netcdf_bridge.Dataset._decode = real
         assert len(runs) == 1 and sorted(runs[0]) == ["T2", "U", "U10", "XLAT", "XLONG"]
@@ -105,13 +111,12 @@ class TestOneRunReader:
         except netcdf_bridge.NetcdfBridgeMissing:
             pytest.skip("no rw_netcdf here")
         path = _write_frame(tmp_path / "wrfout_d01_2026-11-18_07_00_00")
-        fields, _, _ = ep.read_frame_once(path, ("U",), skip=("U", "T2"))
+        fields, _, _ = ep.read_frame(path, ("U",), skip=("U", "T2"))
         assert sorted(fields) == ["U10"]
-        assert not set(ep.PERCENTILE_UNUSED_FIELDS) & set(ep.GUST_FRAME_FIELDS + ("U10", "V10", "RAINNC", "RAINC",
-                                                                                   "RAINSH", "T2"))
+        assert not set(ep.PERCENTILE_UNUSED_FIELDS) & {"U10", "V10", "RAINNC", "RAINC", "RAINSH", "T2"}
 
 
-def _export_run(tmp_path, *, field_set="surface", stack=1, forecast=None, remap="product"):
+def _export_run(tmp_path, *, field_set="surface", stack=1, forecast=None, remap="product", start_file=None):
     """A global door's run with one member (mem000): three history frames and its export of all three."""
     root = tmp_path / "run"
     member_forecast = root / "members" / "mem000" / "forecast"
@@ -138,7 +143,8 @@ def _export_run(tmp_path, *, field_set="surface", stack=1, forecast=None, remap=
         frames.append({k: row[k] for k in ("frame", "bytes", "domain", "view")} | {"valid_time": stamp})
     (export / "export-ready.jsonl").write_text("\n".join(ready) + "\n")
     (export / "export-receipt.json").write_text(json.dumps({
-        "forecast": str(forecast or member_forecast), "mesh": str(mesh), "init": str(init),
+        "forecast": str(forecast or member_forecast), "mesh": str(mesh),
+        "init": str(start_file(member_forecast) if start_file else init),
         "simulation_start": START, "window": "global-mesh", "view": "global",
         "stack": [{"domain": d + 1, "window": "global-mesh"} for d in range(stack)], "field_set": field_set,
         "remap": remap, "nc_format": "cdf5", "frames": frames}))
@@ -153,7 +159,7 @@ class TestExportFrames:
         frames, call = ep.member_export_frames(item, root, START)
         assert sorted(frames) == list(STAMPS)
         assert all(p.is_file() and ep.frame_time(p) == s for s, p in frames.items())
-        assert call == {"window": "global-mesh", "remap": "product", "nc_format": "cdf5"}
+        assert call == {"window": "global-mesh", "remap": "product", "nc_format": "netcdf4"}
 
     def test_a_history_written_again_after_its_export_is_converted(self, tmp_path):
         root, item, _ = _export_run(tmp_path)
@@ -180,6 +186,26 @@ class TestExportFrames:
         assert ep.member_export_frames(item, root, start) == ({}, None)
 
 
+    def test_an_export_converted_against_the_forecasts_own_physics_start_is_taken(self, tmp_path):
+        # A gfs_v17 member's forecast writes <forecast>.physics-init.nc from the member's start and its receipt names
+        # that file, so the door's export (which takes its init from the forecast's receipt) names it too.
+        def physics_start(forecast):
+            path = forecast.with_name(forecast.name + ".physics-init.nc")
+            path.write_bytes(b"physics init")
+            return path
+        root, item, _ = _export_run(tmp_path, start_file=physics_start)
+        frames, call = ep.member_export_frames(item, root, START)
+        assert sorted(frames) == list(STAMPS) and call is not None
+
+    def test_an_export_converted_against_another_forecasts_start_is_not_taken(self, tmp_path):
+        def other_start(forecast):
+            path = forecast.parent / "elsewhere.physics-init.nc"
+            path.write_bytes(b"another start")
+            return path
+        root, item, _ = _export_run(tmp_path, start_file=other_start)
+        assert ep.member_export_frames(item, root, START) == ({}, None)
+
+
 class _Collector:
     """The engine collector's surface the stage drives: it records each member frame it is given and, at the end,
     writes the manifest the spool writes."""
@@ -190,7 +216,7 @@ class _Collector:
         self.root = Path(root)
 
     def submit(self, *, streamed, valid_time, member_id, **kwargs):
-        _Collector.seen.append((member_id, valid_time.strftime(ep.TIME_FORMAT), streamed.history_fields()["path"]))
+        _Collector.seen.append((member_id, valid_time.strftime(ep.TIME_FORMAT), Path(str(streamed.history_fields()["path"]))))
 
     def finish_run(self):
         stamps = sorted({s for _, s, _ in _Collector.seen})
@@ -236,11 +262,10 @@ def stage(tmp_path, monkeypatch):
     monkeypatch.setattr(ep, "_cuda", lambda: SimpleNamespace(cuda=SimpleNamespace(Device=lambda: SimpleNamespace(id=0))))
     np = pytest.importorskip("numpy")
     lattice = (np.zeros((2, 2), np.float32), np.ones((2, 2), np.float32))
-    reads = {"read_frame": [], "read_frame_once": []}
-    monkeypatch.setattr(ep, "read_frame", lambda path, extra=(): reads["read_frame"].append(path)
-                        or ({"path": path}, *lattice))
-    monkeypatch.setattr(ep, "read_frame_once", lambda path, extra=(), skip=(): reads["read_frame_once"].append(
-                        (path, skip)) or ({"path": path}, *lattice))
+    reads = []
+    monkeypatch.setattr(ep, "frames_hold_condensate", lambda exported: True)
+    monkeypatch.setattr(ep, "read_frame", lambda path, extra=(), skip=(): reads.append((path, skip))
+                        or ({"path": np.array(str(path))}, *lattice))
     monkeypatch.setattr(batch_product_output, "HeadlineDiagnosticCollector", _Collector)
     _Collector.seen = []
     return SimpleNamespace(root=root, item=item, export=export, conversions=conversions, reads=reads)
@@ -254,8 +279,8 @@ class TestExportRoute:
         exported = sorted(str(p) for p in (stage.export / "global").rglob("wrfout_d01_*"))
         assert sorted(str(p) for _, _, p in _Collector.seen) == exported and len(exported) == 3
         assert all(Path(p).is_file() for p in exported)          # the door's export is read, never removed
-        assert stage.reads["read_frame"] == [] and len(stage.reads["read_frame_once"]) == 3
-        assert all(skip == () for _, skip in stage.reads["read_frame_once"])   # every row unless percentiles only
+        assert len(stage.reads) == 3
+        assert all(skip == () for _, skip in stage.reads)        # every row unless percentiles only
         assert receipt["member_frames_source"] == {"source": "export", "taken_from_export": 3, "converted": 0,
                                                    "members_without_export": []}
         assert receipt["window"] == "global-mesh"
@@ -266,7 +291,7 @@ class TestExportRoute:
         receipt = ep.run_ensemble_products(stage.root, out=stage.root / "pct", keep_member_frames=False,
                                            frames="export")
         assert stage.conversions == [{"histories": [stage.item["frames"][STAMPS[1]]], "window": "global-mesh",
-                                      "remap": "product", "nc_format": "cdf5"}]
+                                      "remap": "product", "nc_format": "netcdf4"}]
         assert receipt["member_frames_source"]["taken_from_export"] == 2
         assert receipt["member_frames_source"]["converted"] == 1
         assert [s for _, s, _ in _Collector.seen] == list(STAMPS)
@@ -286,11 +311,23 @@ class TestExportRoute:
         assert receipt["member_frames_source"] == {"source": "export-only", "taken_from_export": 3, "converted": 0,
                                                    "members_without_export": []}
 
-    def test_convert_is_the_default_and_unchanged(self, stage):
+    def test_the_export_is_the_default(self, stage):
+        """Fails on 0.7.15's tip, which converted every member's history again unless told not to."""
         receipt = ep.run_ensemble_products(stage.root, out=stage.root / "pct", keep_member_frames=False)
+        assert stage.conversions == [] and receipt["member_frames_source"]["taken_from_export"] == 3
+
+    def test_an_export_of_another_window_is_not_taken(self, stage):
+        ep.run_ensemble_products(stage.root, out=stage.root / "pct", keep_member_frames=False, window="refined-core")
+        assert [c["window"] for c in stage.conversions] == ["refined-core"]
+        assert ep.same_lattice("mesh", "global-mesh", ep.GLOBAL_SCHEMA)
+        assert not ep.same_lattice("mesh", "global-mesh", ep.ZOOM_SCHEMA)
+
+    def test_convert_converts_every_frame_again(self, stage):
+        receipt = ep.run_ensemble_products(stage.root, out=stage.root / "pct", keep_member_frames=False,
+                                           frames="convert")
         assert [c["window"] for c in stage.conversions] == ["mesh"]
         assert stage.conversions[0]["histories"] == [stage.item["frames"][s] for s in STAMPS]
-        assert stage.reads["read_frame_once"] == [] and len(stage.reads["read_frame"]) == 3
+        assert len(stage.reads) == 3 and receipt["parallelism"]["frames_read_at_once"] >= 1
         assert "member_frames_source" not in receipt and receipt["window"] == "mesh"
         assert all(p.is_file() for p in (stage.export / "global").rglob("wrfout_d01_*"))
 
@@ -303,9 +340,29 @@ class TestExportRoute:
         monkeypatch.setattr(batch_products, "PERCENTILE_MIN_MEMBERS", 1, raising=False)
         receipt = ep.run_ensemble_products(stage.root, out=stage.root / "pct", keep_member_frames=False,
                                            frames="export", percentiles_only=True)
-        assert {skip for _, skip in stage.reads["read_frame_once"]} == {ep.PERCENTILE_UNUSED_FIELDS}
+        assert {skip for _, skip in stage.reads} == {ep.PERCENTILE_UNUSED_FIELDS}
         assert [s for _, s, _ in _Collector.seen] == list(STAMPS)
         assert receipt["render_products"] == ["percentile"]
+
+    def test_a_percentile_pass_that_draws_gust_reads_its_temperature_and_moisture(self, stage, monkeypatch):
+        """The gust is made from the column's stability: left out, every gust percentile of the site's pass was absent."""
+        batch_products = pytest.importorskip("woof.ensemble.batch_products")
+        if not hasattr(batch_products, "with_percentiles"):
+            pytest.skip("engine without percentiles")
+        from woof.ensemble import batch_product_output
+
+        class GustCollector(_Collector):
+            def __init__(self, root, *, gust=False, **kwargs):
+                super().__init__(root, **kwargs)
+
+        monkeypatch.setattr(batch_product_output, "HeadlineDiagnosticCollector", GustCollector)
+        monkeypatch.setattr(ep, "_optional_render_products", lambda renderer, asked=(): tuple(asked))
+        monkeypatch.setattr(batch_products, "PERCENTILE_MIN_MEMBERS", 1, raising=False)
+        ep.run_ensemble_products(stage.root, out=stage.root / "pct", keep_member_frames=False, frames="export",
+                                 percentiles_only=True)
+        left_out = {skip for _, skip in stage.reads}
+        assert left_out == {tuple(n for n in ep.PERCENTILE_UNUSED_FIELDS
+                                  if n not in ("T", "QVAPOR", *ep.GUST_FRAME_FIELDS))}
 
     def test_too_few_members_draw_the_rest_and_the_receipt_never_says_drawn(self, stage, monkeypatch):
         batch_products = pytest.importorskip("woof.ensemble.batch_products")
@@ -341,5 +398,5 @@ class TestExportRoute:
         parser = argparse.ArgumentParser()
         products_door.add_products_arguments(parser)
         assert parser.parse_args(["--ensemble", "R", "--ensemble-frames", "export"]).ensemble_frames == "export"
-        assert parser.parse_args(["--ensemble", "R"]).ensemble_frames == "convert"
+        assert parser.parse_args(["--ensemble", "R"]).ensemble_frames == "export"
         assert parser.parse_args(["--ensemble", "R", "--ensemble-frames", "export-only"]).ensemble_frames == "export-only"

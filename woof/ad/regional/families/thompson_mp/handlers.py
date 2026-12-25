@@ -435,6 +435,58 @@ def _make_jvp_handler(func_name: str) -> Callable:
     return _jvp
 
 
+#: The kernel that gives ice arriving without a number its 5-micron crystals, and its cloud-ice argument
+_TRACE_KERNEL, _TRACE_ARG = "thompson_frozen_vapor_cloud_network", 0
+
+
+def _trace_split(pre_args):
+    """``(small, raised)`` for the option ``trace_ice`` = Q > 0: the cells whose cloud ice is below Q, and the arguments
+    with Q in them; None when the option is off."""
+    from woof.ad.regional.options import current
+    amount = np.float32(current().trace_ice)
+    if not amount > 0.0:
+        return None
+    ice = pre_args[_TRACE_ARG]
+    small = ice < amount
+    raised = list(pre_args)
+    raised[_TRACE_ARG] = cp.where(small, amount, ice)
+    return small, tuple(raised)
+
+
+def _trace_ice_bwd(base: Callable) -> Callable:
+    """``base`` with the derivative to a trace of cloud ice taken at the amount asked for (options.trace_ice)."""
+    def _bwd(meta_launch, pre_args, cotangents_out, grads_in):
+        split = _trace_split(pre_args) if grads_in.get(_TRACE_ARG) is not None else None
+        if split is None:
+            return base(meta_launch, pre_args, cotangents_out, grads_in)
+        small, raised = split
+        target = grads_in[_TRACE_ARG]
+        held, above = target.copy(), cp.zeros_like(target)
+        # The recorder's map makes its entries when they are asked for, so it is handed on whole: a copy of it is empty,
+        # and the derivative to temperature, vapour and every other input would be lost.
+        base(meta_launch, pre_args, cotangents_out, grads_in)
+        base(meta_launch, raised, cotangents_out, {_TRACE_ARG: above})
+        target[...] = cp.where(small, held + above, target)
+    _bwd.__name__ = base.__name__
+    return _bwd
+
+
+def _trace_ice_jvp(base: Callable) -> Callable:
+    """The tangent-linear of :func:`_trace_ice_bwd`: the same two points, so the pair stays a transpose."""
+    def _jvp(meta_launch, pre_args, tangents_in):
+        split = _trace_split(pre_args) if tangents_in.get(_TRACE_ARG) is not None else None
+        if split is None:
+            return base(meta_launch, pre_args, tangents_in)
+        small, raised = split
+        d = tangents_in[_TRACE_ARG]
+        zero = d.dtype.type(0)
+        out = base(meta_launch, pre_args, {**tangents_in, _TRACE_ARG: cp.where(small, zero, d)})
+        above = base(meta_launch, raised, {_TRACE_ARG: cp.where(small, d, zero)})
+        return {k: v + above[k] for k, v in out.items()}
+    _jvp.__name__ = base.__name__
+    return _jvp
+
+
 HANDLERS: dict[str, Callable] = {}
 JVP_HANDLERS: dict[str, Callable] = {}
 
@@ -459,6 +511,78 @@ _ALL_18_FUNCS = [
     "thompson_adapter_finish",
 ]
 
+#: The two launches of the closed fall (kernels/thompson_fall.cu), whose derivative is written out below.
+OUT_INDICES = {"thompson_layer_air": {3}, "thompson_fall_air": {2, 3, 4}}
+
+
+def _add(grads_in, index, value) -> None:
+    target = grads_in.get(index)
+    if target is not None:
+        target += value.astype(target.dtype)
+
+
+def _layer_air_parts(pre_args):
+    """(air, d ln air / dT, d ln air / dp, d ln air / dqv) of thompson_layer_air."""
+    t, p, qv = (pre_args[i].astype(W.dtype) for i in range(3))
+    moist = 1.0 + qv * (461.6 / 287.0)
+    return p / (287.0 * t * moist), -1.0 / t, 1.0 / p, -(461.6 / 287.0) / moist
+
+
+def _layer_air_bwd(meta_launch, pre_args, cotangents_out, grads_in):
+    ct = cotangents_out.get(3)
+    if ct is None:
+        return
+    air, dt, dp, dq = _layer_air_parts(pre_args)
+    ct = ct.astype(W.dtype) * air
+    for index, part in enumerate((dt, dp, dq)):
+        _add(grads_in, index, ct * part)
+
+
+def _layer_air_jvp(meta_launch, pre_args, tangents_in):
+    air, *parts = _layer_air_parts(pre_args)
+    out = cp.zeros(air.shape, dtype=W.dtype)
+    for index, part in enumerate(parts):
+        if tangents_in.get(index) is not None:
+            out += tangents_in[index].astype(W.dtype) * part * air
+    return {3: out}
+
+
+def _fall_air_parts(pre_args):
+    """(layer air, rain's sign, factor, d factor / dT, d factor / dqv) of thompson_fall_air."""
+    t, qv, own, rain = (pre_args[i].astype(W.dtype) for i in (0, 1, 2, 4))
+    wet, sign = cp.maximum(qv, 1.0e-10) + 0.622, cp.sign(rain)
+    slope = 287.04 / 0.622
+    return own, sign, slope * t * wet, slope * wet, slope * t * (qv > 1.0e-10)
+
+
+def _fall_air_bwd(meta_launch, pre_args, cotangents_out, grads_in):
+    own, sign, factor, by_t, by_q = _fall_air_parts(pre_args)
+    pressure, frozen, rain = (cotangents_out.get(i) for i in (2, 3, 4))
+    back = cp.zeros(own.shape, dtype=W.dtype)
+    if pressure is not None:
+        pressure = pressure.astype(W.dtype)
+        _add(grads_in, 0, pressure * own * by_t)
+        _add(grads_in, 1, pressure * own * by_q)
+        back += pressure * factor
+    if frozen is not None:
+        back += frozen.astype(W.dtype)
+    if rain is not None:
+        rain = rain.astype(W.dtype)
+        back += rain * sign
+        _add(grads_in, 4, rain * (sign == 0))       # a level without rain keeps what it held
+    _add(grads_in, 2, back)
+
+
+def _fall_air_jvp(meta_launch, pre_args, tangents_in):
+    own, sign, factor, by_t, by_q = _fall_air_parts(pre_args)
+    zero = cp.zeros(own.shape, dtype=W.dtype)
+    t, qv, air, rain = ((zero if tangents_in.get(i) is None else tangents_in[i].astype(W.dtype)) for i in (0, 1, 2, 4))
+    return {2: air * factor + own * (by_t * t + by_q * qv), 3: air.copy(), 4: air * sign + rain * (sign == 0)}
+
+
+HANDLERS.update(thompson_layer_air=_layer_air_bwd, thompson_fall_air=_fall_air_bwd)
+JVP_HANDLERS.update(thompson_layer_air=_layer_air_jvp, thompson_fall_air=_fall_air_jvp)
+
 for _fn in _ALL_18_FUNCS:
     if _fn in ("thompson_adapter_masks", "thompson_hydrometeor_column_mask"):
         HANDLERS[_fn] = _make_noop_bwd(_fn)
@@ -466,3 +590,5 @@ for _fn in _ALL_18_FUNCS:
     else:
         HANDLERS[_fn] = _make_bwd_handler(_fn)
         JVP_HANDLERS[_fn] = _make_jvp_handler(_fn)
+HANDLERS[_TRACE_KERNEL] = _trace_ice_bwd(HANDLERS[_TRACE_KERNEL])
+JVP_HANDLERS[_TRACE_KERNEL] = _trace_ice_jvp(JVP_HANDLERS[_TRACE_KERNEL])

@@ -12,7 +12,9 @@ extern "C" __global__ void flg_column_driver(
     float* fd,float* fu,float* dt,float* direct,float* diffuse,int* errors,float* workspace)
 {
     const int col=blockIdx.x*blockDim.x+threadIdx.x;
-    if(col>=ncol) return;
+    // A refused column leaves the scheme's loops at once.  With the whole column under one condition the compiler keeps no
+    // address for a group of 32 columns, which can part at such an exit (tools/kernel_lane_exits.py).
+    if(col<ncol){
     const int nv=nv1-1;
     int flags[29];
     for(int i=0;i<29;++i) flags[i]=controls[col*29+i];
@@ -25,4 +27,6 @@ extern "C" __global__ void flg_column_driver(
         fds+col*nv1,fus+col*nv1,dts+col*nv,fdir+col*nv1,fuir+col*nv1,dtir+col*nv,
         fd+col*nv1,fu+col*nv1,dt+col*nv,direct+col*nv1,diffuse+col*nv1,
         tables,offsets,gas_values+col*11,flags,errors+col);
+    }
+    __syncwarp();
 }

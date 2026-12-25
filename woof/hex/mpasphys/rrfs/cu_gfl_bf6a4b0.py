@@ -9,6 +9,7 @@ from woof.hip_backend import runtime_limit as _runtime_limit
 
 from woof.backend import compilation_target as _compilation_target
 from woof.hex import numerics as _hex_numerics
+from woof.hex.mpasphys.one_way_out import ways as _ways
 from functools import lru_cache
 import re
 import threading
@@ -43750,8 +43751,8 @@ extern "C" __global__ void gfl_driver_radiation(int n,int nz,int nc,const float*
 
 '''
 
-def cuda_source():
-    """Maths for MPAS-Model-rrfs/src/core_atmosphere/physics/physics_noaa/GFL/module_cu_gfl_deep.F90:5239-5395.
+def cuda_source(corrections=()):
+    """``corrections`` names GL2 (gfl_closed_column) and WB6 (convection_water); () is the fork's text. Maths for MPAS-Model-rrfs/src/core_atmosphere/physics/physics_noaa/GFL/module_cu_gfl_deep.F90:5239-5395.
 
     Use shared glibc 2.43 elementary functions, preserving subnormals.
     """
@@ -43764,12 +43765,16 @@ def cuda_source():
     # The older Thompson log10f reduction targets glibc 2.39 instead.
     urban = Path(kernels.__file__).with_name('urban_bem.cuh').read_text()
     log10 = urban[urban.index('// log10f: CORE-MATH'):urban.index('\n'+'__device__ '+'void bem_bem(')]
+    from ..convection_water import plume_supply_per_moist_air
+    from .gfl_closed_column import FINDING, WATER, close_column_heat
+    scheme = close_column_heat(_SCHEME_SOURCE) if FINDING in corrections else _SCHEME_SOURCE
+    scheme = plume_supply_per_moist_air(scheme, "cu_gfl_bf6a4b0") if WATER in corrections else scheme
     return (header + '\n' + double + '\n' + extra + '\n' + trig + '\n' + log10 + '\n'
-            + lower(_SUPPORT, _SCHEME_SOURCE, _lane_entry()) + '\n' + _DRIVER)
+            + lower(_SUPPORT, scheme, _lane_entry()) + '\n' + _DRIVER)
 
 
 @lru_cache(maxsize=None)
-def _module(device):
+def _module(device, corrections=()):
     """CUDA build for MPAS-Model-rrfs/src/core_atmosphere/physics/mpas_atmphys_driver_convection.F:668-710."""
     import cupy as cp
     from ...cuda_backend.aot import raw_image
@@ -43778,7 +43783,8 @@ def _module(device):
         arch = _compilation_target(device, xp=cp)
         # The same raw NVRTC compile (program name, options, target), through the box's warm store, the
         # pack and the kernel plan's pool: a cold start no longer compiles it on one core at the first call.
-        binary = raw_image(cuda_source(), _hex_numerics.options(COMPILER_OPTIONS), arch, filename='cu_gfl_bf6a4b0.cu')
+        from ..binary32_source import default_text
+        binary = raw_image(default_text(cuda_source(corrections)), _hex_numerics.options(COMPILER_OPTIONS), arch, filename='cu_gfl_bf6a4b0.cu')
         module = cp.cuda.function.Module()
         module.load(binary)
         return module
@@ -43900,16 +43906,19 @@ _WORKSPACE_NEW = '''struct GFWorkspace {
   // Mutable SAVE, including the early return: MPAS-Model-rrfs/src/core_atmosphere/physics/physics_noaa/GFL/module_cu_gfl_deep.F90:2641-2705
   bool fct1d3_error;
   char* bytes;unsigned long long bcapacity,bposition;
+  // An array past the end is noted and starts the slab again; gfl_columns stops the run behind its loop. A stop inside
+  // the scheme's loops would let the columns of a warp part there (hexcore.mpasphys.one_way_out).
+  bool full;
 // Typed CUDA support for MPAS-Model-rrfs/src/core_atmosphere/physics/physics_noaa/GFL/MPAS/module_cu_gfl_common.F90:1-11
   __device__ void* allocate(unsigned long long n){
     n=(n+15)&~15ULL;
-    if(position+n>capacity){gf_trap();return nullptr;}
-    void* result=data+position*GF_LANES;position+=n;highwater=gf_max(highwater,position);return result;
+    highwater=gf_max(highwater,position+n);if(position+n>capacity){full=true;position=0;}
+    void* result=data+position*GF_LANES;position+=n;return result;
   }
   // Character and logical arrays are read bytewise: contiguous per thread.
   __device__ void* allocate_bytes(unsigned long long n){
     n=(n+15)&~15ULL;
-    if(bposition+n>bcapacity){gf_trap();return nullptr;}
+    if(bposition+n>bcapacity){full=true;bposition=0;}
     void* result=bytes+bposition;bposition+=n;return result;
   }
 };
@@ -44022,6 +44031,7 @@ def lower(support: str, scheme: str, entry: str) -> str:
     scheme = re.sub(r'\bint \*', 'GIP ', scheme)
     if before < 1000 or re.search(r'\bGFReal \*|\bint \*', scheme):
         raise ValueError(f"GF-Li pointers: {before}")
+    scheme = _ways(scheme)
     return _DEFINES + support + "\n" + scheme + "\n" + entry
 
 
@@ -44141,15 +44151,18 @@ extern "C" __global__ void __launch_bounds__(GF_LANES,GF_MIN_BLOCKS) gfl_columns
  const long long slots=(long long)gridDim.x*blockDim.x;
  const int lane=(int)(slot%GF_LANES);
  char* slab=scratch+(slot/GF_LANES)*(capacity+GF_CHARACTER_BYTES)*GF_LANES;
+ bool full=false;
  for(long long position=slot;position<ncol;position+=slots){
   const long long column=order?(long long)order[position]:position;
   GFWorkspace workspace{slab+4*lane,capacity,0,0,0,GFReal(row_dx_first[0]),atomicAdd(saved_fct_error,0u)!=0,
-   slab+capacity*GF_LANES+(long long)lane*GF_CHARACTER_BYTES,GF_CHARACTER_BYTES,0};
+   slab+capacity*GF_LANES+(long long)lane*GF_CHARACTER_BYTES,GF_CHARACTER_BYTES,0,false};
   gfl_column(column,nz,ptrs,strides,kstrides,pbl,pbl_len,workspace,""" + forwarded + r""",kms,kme,kds,kde,kts,kte);
   diagnostics[column]=workspace.diagnostics;highwater[column]=workspace.highwater;
   // MPAS-Model-rrfs/src/core_atmosphere/physics/physics_noaa/GFL/module_cu_gfl_deep.F90:2641-2705
   if(workspace.fct1d3_error)atomicOr(saved_fct_error,1u);
+  full|=workspace.full;
  }
+ if(full)gf_trap();
 }
 #endif
 
@@ -44164,7 +44177,7 @@ def _word(value, kind):
 
 
 def launch_columns(fields, *, ncol, nz, pbl_scheme, row_dx_first, native_dimensions=None, saved_fct_error=None, order=None,
-                   positions=None):
+                   positions=None, corrections=()):
     """RRFS fork MPAS-Model-rrfs/src/core_atmosphere/physics/physics_noaa/GFL/MPAS/module_cu_gfl_mpas.F90:33-745 at 1d6e370e.
 
     Fields are read and written where they are: :class:`Levels` wraps an MPAS pool array [level, column]; a plain
@@ -44226,13 +44239,13 @@ def launch_columns(fields, *, ncol, nz, pbl_scheme, row_dx_first, native_dimensi
                 raise ValueError(f'GFL level {name} must be contiguous')
             column_bytes, level_words = array.strides[0], 1
         table[:, index] = (array.data.ptr, column_bytes, level_words)
-    held = _session(device, ncol, nz, vertical, scalars['num_chem'], table, pbl_scheme)
+    held = _session(device, ncol, nz, vertical, scalars['num_chem'], table, pbl_scheme, tuple(corrections))
     diagnostics, highwater, tables = held['diagnostics'], held['highwater'], held['tables']
     tile, capacity = held['tile'], held['capacity']
     result = {'diagnostics': diagnostics, 'scratch_highwater': highwater, 'saved_fct_error': saved_fct_error}
     if ncol == 0 or positions == 0:
         return result
-    kernel = _module(device).get_function('gfl_columns')
+    kernel = _module(device, tuple(corrections)).get_function('gfl_columns')
     numbers = [np.int32(scalars[name]) if name in INTEGER_FIELDS else np.float32(scalars[name]) for name in _SCALARS]
     kernel((tile // LANES,), (LANES,), (np.int32(positions), np.int32(nz), tables[0], tables[1], tables[2], tables[3],
         np.int64(len(pbl_scheme.encode('ascii'))), held['scratch'], np.uint64(capacity), diagnostics, highwater, row_dx_first,
@@ -44265,7 +44278,7 @@ def _workspace_slots(ncol, slot_bytes, kernel, device, free_bytes):
     return min(max(LANES, wanted), affordable)
 
 
-def _session(device, ncol, nz, vertical, chem, table, pbl_scheme):
+def _session(device, ncol, nz, vertical, chem, table, pbl_scheme, corrections=()):
     """Held for the run: scratch and records sized once, the argument table uploaded only when a pointer moves.
 
     THE BREAKAGE THIS FIXES (hrrrv5 + storm scheme on the 96 -> 3 km zoom globe, 90,320 columns, RTX 5090,
@@ -44279,7 +44292,7 @@ def _session(device, ncol, nz, vertical, chem, table, pbl_scheme):
     key = (device, threading.get_ident(), ncol, nz, vertical, chem, pbl_scheme)
     held = _SESSIONS.get(key)
     if held is None:
-        kernel = _module(device).get_function('gfl_columns')
+        kernel = _module(device, corrections).get_function('gfl_columns')
         capacity = _column_bytes(vertical[1] - vertical[0] + 1, vertical[5], chem)
         slot_bytes = capacity + CHARACTER_BYTES
         free, _ = cp.cuda.runtime.memGetInfo()
@@ -44340,12 +44353,12 @@ def spread_subsidence(tendencies, subsidence, *, mesh, sigma_deep, sigma_deep_fa
 
 
 def _spread_after_halo(tendencies, subsidence, *, mesh, sigma_deep, sigma_deep_far,
-                       config_gfl_sub3d, nCellsSolve):
+                       config_gfl_sub3d, nCellsSolve, corrections=()):
     """RRFS fork MPAS-Model-rrfs/src/core_atmosphere/physics/mpas_atmphys_driver_convection.F:1367-1433 at 1d6e370e."""
     import cupy as cp
     import numpy as np
     _, nc, nz = tendencies.shape
-    _module(cp.cuda.runtime.getDevice()).get_function('gfl_spread')(
+    _module(cp.cuda.runtime.getDevice(), corrections).get_function('gfl_spread')(
         ((nCellsSolve*nz+127)//128,), (128,), (np.int32(nc), np.int32(nCellsSolve),
          np.int32(nz), np.int32(mesh['cellsOnCell'].shape[1]),
          np.int32(mesh['cellsOnCellsOnCell'].shape[1]), np.int32(config_gfl_sub3d),
@@ -44371,8 +44384,8 @@ def bind_native_pools(provider, call):
 
 
 #: Correct mode: the fork corrections this slot carries (woof.hex.mpasphys.rrfs.fork_corrections). GL1: the mid-level
-#: plume's spacing test per column (driver_gfl_bf6a4b0.spacing_groups); the CUDA text is the same in both modes.
-CORRECTIONS = ("GL1",)
+#: plume's spacing test per column (driver_gfl_bf6a4b0.spacing_groups). GL2: the closed column heat, a second CUDA text.
+CORRECTIONS = ("CF1", "GL1", "GL2", "WB6")
 
 
 def register(registry):

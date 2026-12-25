@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import re
 import hashlib
 import json
 from pathlib import Path
@@ -34,6 +35,20 @@ def test_retained_clone_namelist_imports_the_fork(tmp_path, name):
                for default in report.defaults_applied)
 
 
+@pytest.mark.parametrize("land", (1, 2, 4, 7))
+def test_a_suite_on_other_land_takes_no_ruc_setting_from_an_hrrr_start(land):
+    """HRRR's RUC land settings were written for every land model and the
+    loader then said they were not used (a WSM6 Noah suite on the native
+    route, 3.0.20)."""
+    from woof.physics_source_defaults import land_scoped_defaults
+    hrrr = recipe_physics_defaults("hrrr")
+    assert {"ruc_snow", "ruc_irrigation", "ruc_qvg_cold_start"} <= set(hrrr)
+    kept = land_scoped_defaults(hrrr, land)
+    assert not [key for key in kept if key.startswith("ruc_")]
+    assert land_scoped_defaults(hrrr, 3).keys() >= {
+        key for key in hrrr if key.startswith("ruc_")}
+
+
 def test_unnamed_namelist_keeps_the_global_default(tmp_path):
     from woof.namelist_import import import_namelists
     namelist = tmp_path / "namelist.input"
@@ -46,20 +61,23 @@ def test_unnamed_namelist_keeps_the_global_default(tmp_path):
     marker = b" output_diagnostics                  = 1\n"
     assert source.count(marker) == 1
     namelist.write_bytes(source.replace(marker, b""))
-    text, report = import_namelists(FIXTURE / "hrrr_namelist.wps.c18", namelist)
+    # The pinned importer wrote RTE+RRTMGP on its own; it is asked for here.
+    text, report = import_namelists(FIXTURE / "hrrr_namelist.wps.c18", namelist,
+                                    rrtmg_variant="rte-rrtmgp")
     # The staged sea-ice importer change predates this surface generation.
     # This pin was emitted by that committed importer, not this module.
     baseline = json.loads((FIXTURE / "identity-6c2dd1535.json").read_text())
     document = tomllib.loads(text)
-    assert document["shared"]["scalar_pblmix"] == 1
-    assert any(default.key == "scalar_pblmix" and default.value == 1
-               and "resets scalar_pblmix to 1 for mp_physics = 28" in default.reason
-               and "share/module_check_a_mundo.F:2477-2495" in default.reason
+    # WRF 4.8.0's MYNN mixes the aerosol numbers by its own default (bl_mynn_mixaerosols = 1), so
+    # wrf.exe leaves scalar_pblmix off here (share/module_check_a_mundo.F:2499-2528).
+    assert document["shared"]["bl_mynn_mixaerosols"] == 1
+    assert "scalar_pblmix" not in document["shared"]
+    assert any(default.key == "bl_mynn_mixaerosols" and default.value == 1
                for default in report.defaults_applied)
-    # WRF's aerosol IC/BC reset is now emitted explicitly. Its exact single
+    # That default is emitted explicitly. Its exact single
     # line is the only text delta from the historical canonical-coordinate
     # constructor recorded by this pin; bind the live correction separately.
-    scalar_line = "scalar_pblmix = 1\n"
+    scalar_line = "bl_mynn_mixaerosols = 1\n"
     emitted_lines = text.splitlines(keepends=True)
     assert emitted_lines.count(scalar_line) == 1
     historical = "".join(line for line in emitted_lines if line != scalar_line)
@@ -87,13 +105,26 @@ def test_unnamed_namelist_keeps_the_global_default(tmp_path):
     # The namelist omits &dynamics top_lid: the pinned importer resolved the
     # rigid lid, this one reads WRF's open top (2026-10-12).  That one line
     # put back, the pinned hash holds.
+    # ... and 08240824a6 (3.0.20): an imported WRF setup keeps its sea ice as
+    # WRF does, so the importer states seaice_prognostic = false.
+    assert historical.count("\nseaice_prognostic = false\n") == 1
+    historical = historical.replace("\nseaice_prognostic = false\n", "\n", 1)
+    # ... and since 3.1 an imported file whose schemes name a shipped suite
+    # states WRF's own value of each suite switch the namelist leaves out, so
+    # that the run does not take the suite's.
+    for line in ("alb_sol = 0", "gwd_opt = 0", "mosaic_lu = 0", "mosaic_soil = 0", "rdlai2d = false",
+                 'ruc_irrigation = "wrf_461"', 'ruc_snow = "wrf_461"', "seaice_threshold = 100.0",
+                 "sf_lake_physics = 0", "swint_opt = 0", "usemonalb = false", "v_mom_adv_order = 3",
+                 "v_sca_adv_order = 3"):
+        assert historical.count(f"\n{line}\n") == 1, line
+        historical = historical.replace(f"\n{line}\n", "\n", 1)
     from operational_namelist_edits import with_parent_lid
     from woof_engine_spelling import engine_spelling
     assert hashlib.sha256(engine_spelling(with_parent_lid(historical)).encode()
                           ).hexdigest() == baseline["namelist"]
     assert "mynn_sfclay_variant" not in document["shared"]
     run = build_experiment(document, source="unnamed import").root.run
-    assert run.scalar_pblmix == 1
+    assert (run.scalar_pblmix, run.bl_mynn_mixaerosols) == (0, 1)
     assert run.mynn_sfclay_variant == RunConfig.__dataclass_fields__["mynn_sfclay_variant"].default == "wrf_461"
     assert run.terrain_clock == RunConfig.__dataclass_fields__["terrain_clock"].default == "local_face"
 
@@ -179,6 +210,11 @@ def test_non_source_requests_keep_the_same_bytes_and_default():
     # nwp_diagnostics = 1. Every other byte holds.
     ruc_line = 'ruc_qvg_cold_start = "air"\n'
     uh_line = "uh_layers = 1\n"
+    hrrr_land_lines = (
+        "# SNOW: snow on land runs HRRR's scheme (ruc_snow = \"wrf_45\"), every RUC\n"
+        "# suite's default from every start; ruc_snow = \"wrf_461\" in the file brings\n"
+        "# back WRF 4.6.1's.\n",
+        'ruc_irrigation = "wrf_45"\nruc_snow = "wrf_45"\nrdlai2d = true\nusemonalb = true\n')
     for source in ("gfs", "era5", "rrfs"):
         assert recipe_physics_defaults(source) == {}
         text = _recipe(source)
@@ -188,10 +224,32 @@ def test_non_source_requests_keep_the_same_bytes_and_default():
         # ... and door item 7 (3.0.2): a GFS-route recipe states its lake-ice
         # choice in [ingest].
         from test_audit_parent_generic_bytes import without_lake_ice_table
+        # ... and 3.0.20 opened the model top, a sealed lid at 7260e48f4.
+        assert text.count("\ntop_lid = false\n") == 1
         pinned = without_lake_ice_table(source, text).replace(
-            ruc_line, "", 1).replace(uh_line, "", 1)
-        from woof_engine_spelling import engine_spelling
-        assert hashlib.sha256(engine_spelling(pinned).encode()).hexdigest() == baseline["recipes"][source]
+            ruc_line, "", 1).replace(uh_line, "", 1).replace(
+                "\ntop_lid = false\n", "\ntop_lid = true\n")
+        # ... and 3.0.20: every RUC suite takes HRRR's land settings from every
+        # start, with the header's note on its snow scheme.
+        for line in hrrr_land_lines:
+            assert pinned.count(line) == 1
+            pinned = pinned.replace(line, "", 1)
+        # ... and dc3f08e3e9 gave the suite its plain name; the pin's header
+        # carries the name it had.
+        header = "# PHYSICS: wsm6-mynn-mynn-ruc-no-radiation-v1:"
+        assert pinned.count(header) == 1
+        pinned = pinned.replace(header, header.replace(
+            "-no-radiation-v1", "-no-radiation-implemented-unverified-v1"), 1)
+        # ... and 99ffa78dfd names each scheme in that line by the editor's
+        # label; the pin has the bare switch numbers it printed.
+        for label, bare in (("WSM6 / MP6 microphysics, ", "mp_physics 6, "),
+                            ("MYNN PBL (bl_pbl_physics 5), RUC land-surface model (sf_surface_physics 3).",
+                             "bl_pbl_physics 5, sf_surface_physics 3.")):
+            assert pinned.count(label) == 1, label
+            pinned = pinned.replace(label, bare, 1)
+        # (WOOF) the pin is of the engine's text, which names its own commands
+        pinned = re.sub(r"(?<![\w-])woof\b", "gpuwm", pinned)
+        assert hashlib.sha256(pinned.encode()).hexdigest() == baseline["recipes"][source]
         assert "mynn_sfclay_variant" not in tomllib.loads(text)["shared"]
         assert with_physics_defaults_text(text, recipe_physics_defaults(source)) is text
     assert namelist_physics_defaults("namelist.input") == {}

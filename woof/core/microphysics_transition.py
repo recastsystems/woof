@@ -186,8 +186,10 @@ MIXED_EDGE_ENTRY_NOTES = {
     13: ("SBU-YLin child: RIMI is diagnosed from cloud water, snow and "
          "density using WRF 4.6.1 module_mp_sbu_ylin.F:500-520, including "
          "the first column maximum propagated downward."),
-    16: ("WDM6 child: nc and nr enter at zero and the CCN reservoir nn at "
-         "this domain's wdm6_ccn_conc, the seed a WDM6 inflow face uses."),
+    16: ("WDM6 child: nc enters at zero, nr is carried from a Morrison or "
+         "Thompson parent and otherwise diagnosed as on the mp=8 edge, and "
+         "the CCN reservoir nn enters at this domain's wdm6_ccn_conc, the "
+         "seed a WDM6 inflow face uses."),
     28: ("Thompson aerosol-aware child: nr and ni are carried from a "
          "Morrison or Thompson parent and otherwise diagnosed as on the "
          "mp=8 edge; nc, nwfa and nifa enter at WRF's non-aerosol-aware "
@@ -378,6 +380,29 @@ _MOMENT_FIELDS = {
 #: the inflow edges for the whole run.
 _CARRIED_NUMBER_SCHEMES = frozenset({8, 10, 28})
 _CARRIED_NUMBERS = ("nr", "ni")
+
+#: The two-moment rain schemes whose entry or exit arm drops the rain number:
+#: with ``carry_numbers`` on, an edge into or out of one of them takes the
+#: parent's rain number where the parent predicts one
+#: (:data:`_RAIN_NUMBER_SCHEMES`), else the number Thompson's edge gives the
+#: same mass (:func:`_close_number_field`).  WDM6 holds its number per cubic
+#: metre (lamdar^3 = 4 pi rho_w nr/(rho qr), wdm6.cu), the others per kilogram.
+#:
+#: THE BREAKAGE THIS PREVENTS (New Mexico, 3 km, 31 May 2026 21 UTC, median
+#: mean-mass drop 0.54 mm in the Thompson parent).  P3 (50) took P3's largest
+#: slope, 3.6 mm in every rainy cell: 25 dBZ more echo from the same water, in
+#: the start state and along the whole ring.  WDM6 (16) took a zero, which the
+#: scheme reads as its smallest drops, 0.06 mm: rain that neither falls nor
+#: lasts.  P3's ice took all snow and graupel as fresh 1 um crystals up to the
+#: scheme's cap of 2000 per litre, 0.06 mm ice where the parent held 1 mm snow;
+#: it takes the sum of the numbers of the categories merged into it.
+_CLOSED_RAIN_SCHEMES = frozenset({16, 50})
+_RAIN_NUMBER_SCHEMES = _CARRIED_NUMBER_SCHEMES | _CLOSED_RAIN_SCHEMES
+#: Exponential intercept (m^-4) and bulk density (kg m^-3) of the categories
+#: merged into P3's ice, the ones woof.ingest.handover_numbers sizes them by.
+P3_EDGE_MERGED_SNOW = (3.0e6, 100.0)
+P3_EDGE_MERGED_GRAUPEL = (4.0e6, 400.0)
+P3_EDGE_MERGED_HAIL = (4.0e4, 900.0)
 
 #: What a mixed edge touching each refused selector WOULD have to move,
 #: recorded so the refusal is specific and so a future package does not have
@@ -681,7 +706,67 @@ class MicrophysicsTransitionContract:
                 and target_field in _MOMENT_FIELDS[self.source_mp_physics]
                 and target_field in _MOMENT_FIELDS[self.target_mp_physics]):
             return target_field
+        if (target_field == "nr" and self.closes_number(target_field)
+                and self.source_mp_physics in _RAIN_NUMBER_SCHEMES):
+            return target_field
         return None
+
+    def closes_number(self, target_field: str) -> bool:
+        """Whether :func:`_close_number_field` gives this number."""
+
+        return bool(self.mixed and self.carry_numbers and (
+            (target_field == "nr"
+             and self.target_mp_physics in _RAIN_NUMBER_SCHEMES
+             and (self.target_mp_physics in _CLOSED_RAIN_SCHEMES
+                  or self.source_mp_physics in _CLOSED_RAIN_SCHEMES))
+            or self._sizes_morrison(target_field)
+            or (target_field == "ni" and self.target_mp_physics == 50)))
+
+    def _sizes_morrison(self, target_field: str) -> bool:
+        """A Morrison number its parent does not hold, sized from the mass.
+
+        THE BREAKAGE THIS PREVENTS: the entry arm answers what Morrison makes
+        of N = 0, its largest particles: 5 mm rain, 3.6 mm snow and graupel,
+        20 to 30 dBZ over the parent's own echo in a nest's start state and
+        along its ring.  ``woof downscale`` already closed its start state
+        (woof.ingest.handover_numbers); the ring and the online nest did not.
+        """
+
+        return bool(self.target_mp_physics == 10 and (
+            target_field in ("ns", "ng")
+            or (target_field == "nr"
+                and self.source_mp_physics not in _RAIN_NUMBER_SCHEMES)
+            or (target_field == "ni"
+                and self.source_mp_physics not in _CARRIED_NUMBER_SCHEMES)))
+
+    def merged_rimed_masses(self) -> tuple[tuple[str, ...], str] | None:
+        """``(source masses, target mass)`` where rimed categories join.
+
+        THE BREAKAGE THIS PREVENTS: a scheme with one rimed category calls it
+        graupel or hail by a namelist switch, and the edge matched it by that
+        word.  Morrison's default says hail, Thompson's and WSM6's graupel, so
+        a Thompson nest of a Morrison parent (what ``woof downscale`` makes by
+        default) and a Morrison nest of a Thompson parent lost all of it, in
+        the start state and along the whole ring: a fifth of all condensate on
+        a New Mexico storm afternoon.  A one-category target takes all the rimed mass there is, and one
+        without a rimed category (WSM5, SBU-YLin) takes it as snow.  Kessler
+        has no ice to put it in.  Exact mode keeps the match by name.
+        """
+
+        if not (self.mixed and self.carry_numbers):
+            return None
+        source = _MASS_FIELDS[self.source_mp_physics]
+        target = _MASS_FIELDS[self.target_mp_physics]
+        rimed = (("qg",) if self.source_mp_physics == 50 else
+                 tuple(name for name in ("qg", "qh") if name in source))
+        if not rimed or "qs" not in target:
+            return None
+        if "qg" not in target:
+            return rimed, "qs"
+        if (self.target_mp_physics in _DUAL_RIMED_SELECTORS
+                or self.source_mp_physics == 50):
+            return None
+        return rimed, "qg"
 
     def mass_source(self, target_field: str) -> str | None:
         """Source mass field for one target mass, or ``None`` for default."""
@@ -697,6 +782,9 @@ class MicrophysicsTransitionContract:
                     if target_field in _MASS_FIELDS[self.source_mp_physics]
                     else None)
         if target_field == "qg":
+            merged = self.merged_rimed_masses()
+            if merged is not None and merged[1] == "qg":
+                return "qg"
             if self.target_mp_physics in _DUAL_RIMED_SELECTORS:
                 if self.source_mp_physics in _DUAL_RIMED_SELECTORS:
                     # Both ends name graupel and hail separately, so the
@@ -782,6 +870,16 @@ class MicrophysicsTransitionContract:
                     "target_field": target,
                     "reason": "shared_physical_mass_species",
                 })
+        merged = self.merged_rimed_masses()
+        for source in (merged[0] if merged is not None else ()):
+            if source not in consumed and self.source_mp_physics != 50:
+                consumed.add(source)
+                rows.append({
+                    "action": "mapped",
+                    "source_field": source,
+                    "target_field": merged[1],
+                    "reason": "rimed_mass_joins_the_targets_nearest_category",
+                })
         carried: set[str] = set()
         for target in _MOMENT_FIELDS[self.target_mp_physics]:
             source = self.number_source(target)
@@ -806,7 +904,16 @@ class MicrophysicsTransitionContract:
             # The seeded entries name their VALUE and its authority, so a
             # receipt reader can see what a mixed edge put in the child
             # rather than only that something was diagnosed.
-            if self.mixed and self.target_mp_physics == 13:
+            if self.closes_number(target):
+                row["reason"] = (
+                    "number_of_the_same_rain_mass_at_a_thompson_edge"
+                    if target == "nr"
+                    else "sum_of_the_merged_frozen_categories_numbers"
+                    if self.target_mp_physics == 50
+                    else "number_of_the_same_mass_at_a_fixed_intercept"
+                    if target in ("ns", "ng")
+                    else "number_of_the_same_ice_mass_at_a_thompson_edge")
+            elif self.mixed and self.target_mp_physics == 13:
                 row["reason"] = "wrf_sbu_ylin_cloud_snow_riming_diagnosis"
                 row["units"] = "fraction"
                 row["source"] = "WRF 4.6.1 module_mp_sbu_ylin.F:500-520"
@@ -943,6 +1050,16 @@ class MicrophysicsTransitionContract:
                 "mass_conserving": True,
                 "degenerate_cases_exact": ["zero_ice", "zero_rime"],
             }
+            if self.closes_number("ni"):
+                # The two constants above size nothing on this edge.
+                receipt["p3_edge"]["number_closure"] = {
+                    "rain": (self.number_source("nr")
+                             or "thompson_edge_rain_number"),
+                    "ice": "sum_of_the_merged_frozen_categories_numbers",
+                    "snow_intercept_and_density": list(P3_EDGE_MERGED_SNOW),
+                    "graupel_intercept_and_density": list(P3_EDGE_MERGED_GRAUPEL),
+                    "hail_intercept_and_density": list(P3_EDGE_MERGED_HAIL),
+                }
         return receipt
 
 
@@ -1534,6 +1651,10 @@ def launch_microphysics_edge_field(
             state, field_name, out=out, coupled=coupled,
             nssl_cccn=contract.target_nssl_cccn,
             nssl_shapes=contract.target_nssl_shapes)
+    if contract.closes_number(field_name):
+        return _close_number_field(
+            contract, state, field_name, out=out, coupled=coupled)
+    state = _joined_rimed_source(contract, state, field_name)
     if (contract.number_source(field_name) is not None
             and getattr(state, field_name, None) is not None):
         # A parent that does not hold the number (a frame written without
@@ -1632,6 +1753,45 @@ def launch_microphysics_edge_field(
     return out
 
 
+class _JoinedRimedSource:
+    """A source state with one mass plane replaced, for one launch."""
+
+    def __init__(self, state, **planes):
+        self._state = state
+        self.__dict__.update(planes)
+
+    def __getattr__(self, name):
+        return getattr(self.__dict__["_state"], name)
+
+
+def _joined_rimed_source(contract, state, field_name):
+    """``state`` as an edge that joins rimed categories reads it
+    (:meth:`MicrophysicsTransitionContract.merged_rimed_masses`)."""
+
+    merged = contract.merged_rimed_masses()
+    if merged is None:
+        return state
+    names, target = merged
+    if field_name != target and not (target == "qs" and field_name == "rimi"):
+        return state
+    import cupy as cp
+
+    if contract.source_mp_physics == 50:
+        # A rime density of fresh snow sends all rime to the snow of the split.
+        return _JoinedRimedSource(state, qib=cp.asarray(
+            state.qir, dtype=cp.float32) / np.float32(P3_EDGE_FRESH_SNOW_RIME_DENSITY))
+    planes = [getattr(state, name, None)
+              for name in dict.fromkeys((target,) + names)]
+    planes = [cp.asarray(value, dtype=cp.float32)
+              for value in planes if value is not None]
+    if len(planes) < 2:
+        return state
+    total = planes[0] + planes[1]
+    for value in planes[2:]:
+        total += value
+    return _JoinedRimedSource(state, **{target: total})
+
+
 _CARRY_NUMBER_KERNEL = None
 
 
@@ -1671,6 +1831,130 @@ def _carry_number_field(state, source_name: str, *, out, coupled: bool):
         cp.asarray(state.c2h, dtype=cp.float32).reshape(nz, 1, 1),
         cp.asarray(state.mub2d, dtype=cp.float32).reshape(1, ny, nx),
         cp.asarray(state.mup, dtype=cp.float32).reshape(1, ny, nx), out)
+    return out
+
+
+_CLOSE_NUMBER_KERNELS = {}
+_CLOSE_NUMBER_PREAMBLE = """
+// thompson_edge_rain_number of nest_microphysics.cu: 1 mm median volume drop.
+static __device__ __forceinline__ float edge_rain_number(float q)
+{
+    const float lambda = 3.672f/1.0e-3f;
+    return q <= 1.0e-12f ? 0.0f
+        : __fdiv_rn(__fdiv_rn(1.0f, 6.0f)*q, 3.1415926536f*1000.0f/6.0f)*lambda*lambda*lambda;
+}
+// thompson_edge_ice_number, per kilogram: 5 to 300 um, at most 999 a litre.
+static __device__ __forceinline__ float edge_ice_number(float q, float rho)
+{
+    if (q <= 1.0e-12f) return 0.0f;
+    const float am = 3.1415926536f*890.0f/6.0f, mass = q*rho;
+    const float small = 4.0f/5.0e-6f, large = 4.0f/300.0e-6f;
+    float number = fminf(999.0e3f, __fdiv_rn(__fdiv_rn(mass, 6.0f), am)*small*small*small);
+    if (4.0f/cbrtf(am*6.0f*number/mass) > 300.0e-6f)
+        number = __fdiv_rn(__fdiv_rn(mass, 6.0f), am)*large*large*large;
+    return number/rho;
+}
+// An exponential of fixed intercept n0 (m^-4) and bulk density, per kilogram,
+// no larger than Morrison's own 2 mm slope bound.
+static __device__ __forceinline__ float edge_exponential_number(float q, float rho, float n0, float bulk)
+{
+    if (q <= 1.0e-12f) return 0.0f;
+    const float pib = 3.1415926536f*bulk;
+    const float lambda = fmaxf(sqrtf(sqrtf(pib*n0/(rho*q))), 500.0f);
+    return q*lambda*lambda*lambda/pib;
+}
+"""
+
+
+def _close_number_field(contract, state, field_name, *, out, coupled):
+    """Rain number into or out of P3 and WDM6, ice number into P3, and
+    the numbers of a Morrison child its parent does not hold."""
+
+    import cupy as cp
+
+    shape = tuple(int(v) for v in state.qv.shape)
+    if tuple(out.shape) != shape or out.dtype != cp.float32:
+        raise ValueError(
+            f"microphysics transition output must be float32 with shape {shape}")
+    nz, ny, nx = shape
+    source_mp = contract.source_mp_physics
+
+    def source(name):
+        value = getattr(state, name, None)
+        if value is None or name not in _MASS_FIELDS[source_mp]:
+            return np.float32(0.0)
+        return cp.asarray(value, dtype=cp.float32)
+
+    column = (
+        cp.asarray(state.c1h, dtype=cp.float32).reshape(nz, 1, 1),
+        cp.asarray(state.c2h, dtype=cp.float32).reshape(nz, 1, 1),
+        cp.asarray(state.mub2d, dtype=cp.float32).reshape(1, ny, nx),
+        cp.asarray(state.mup, dtype=cp.float32).reshape(1, ny, nx),
+        np.int32(coupled))
+    mass = ("float mass = coupled ? __fadd_rn(__fadd_rn(__fmul_rn(c1, mub), c2), "
+            "__fmul_rn(c1, mup)) : 1.0f; ")
+    tail = "float32 c1, float32 c2, float32 mub, float32 mup, int32 coupled"
+    if contract._sizes_morrison(field_name):
+        if "morrison" not in _CLOSE_NUMBER_KERNELS:
+            _CLOSE_NUMBER_KERNELS["morrison"] = cp.ElementwiseKernel(
+                "float32 alt, float32 q, int32 kind, float32 n0, float32 bulk, " + tail,
+                "float32 out", mass +
+                "out = mass*(kind == 0 ? edge_rain_number(q) : kind == 1 "
+                "? edge_ice_number(q, 1.0f/alt) "
+                ": edge_exponential_number(q, 1.0f/alt, n0, bulk));",
+                "gpuwm_edge_close_morrison", preamble=_CLOSE_NUMBER_PREAMBLE)
+        # The mass this edge hands over, a P3 split or an NSSL merge included.
+        handed = cp.empty(shape, dtype=cp.float32)
+        launch_microphysics_edge_parent_field(
+            contract, state, "q" + field_name[1], out=handed, coupled=False)
+        n0, bulk = (P3_EDGE_MERGED_SNOW if field_name == "ns"
+                    else P3_EDGE_MERGED_GRAUPEL
+                    if contract.target_morrison_rimed_density < 600.0
+                    else P3_EDGE_MERGED_HAIL)
+        _CLOSE_NUMBER_KERNELS["morrison"](
+            cp.asarray(state.alt, dtype=cp.float32), handed,
+            np.int32({"nr": 0, "ni": 1}.get(field_name, 2)),
+            np.float32(n0), np.float32(bulk), *column, out)
+        return out
+    if field_name not in _CLOSE_NUMBER_KERNELS:
+        if field_name == "nr":
+            head = "float32 alt, float32 qr, float32 nr, int32 from_volume, int32 to_volume, "
+            body = ("float number = nr > 0.0f ? (from_volume ? nr*alt : nr) "
+                    ": edge_rain_number(qr); "
+                    "out = mass*(to_volume ? number/alt : number);")
+        else:
+            head = ("float32 alt, float32 qi, float32 ni, int32 carried, float32 qs, "
+                    "float32 qg, float32 qh, int32 hail, ")
+            body = (
+                "float rho = 1.0f/alt; float number = 0.0f; "
+                "if (qi + qs + qg + qh >= 1.0e-14f) { "
+                "number = (carried ? fmaxf(ni, 0.0f) : edge_ice_number(qi, rho)) "
+                f"+ edge_exponential_number(qs, rho, {P3_EDGE_MERGED_SNOW[0]}f, {P3_EDGE_MERGED_SNOW[1]}f) "
+                f"+ edge_exponential_number(hail ? 0.0f : qg, rho, {P3_EDGE_MERGED_GRAUPEL[0]}f, {P3_EDGE_MERGED_GRAUPEL[1]}f) "
+                f"+ edge_exponential_number(hail ? qg : qh, rho, {P3_EDGE_MERGED_HAIL[0]}f, {P3_EDGE_MERGED_HAIL[1]}f); "
+                f"number = fminf(number, {P3_EDGE_MAX_TOTAL_NI_PER_M3}f*alt); }} "
+                "out = mass*number;")
+        _CLOSE_NUMBER_KERNELS[field_name] = cp.ElementwiseKernel(
+            head + tail, "float32 out", mass + body, f"gpuwm_edge_close_{field_name}",
+            preamble=_CLOSE_NUMBER_PREAMBLE)
+    kernel = _CLOSE_NUMBER_KERNELS[field_name]
+    if field_name == "nr":
+        nr = getattr(state, "nr", None)
+        if nr is None or source_mp not in _RAIN_NUMBER_SCHEMES:
+            nr = np.float32(0.0)
+        else:
+            nr = cp.asarray(nr, dtype=cp.float32)
+        kernel(cp.asarray(state.alt, dtype=cp.float32), source("qr"), nr,
+               np.int32(source_mp == 16),
+               np.int32(contract.target_mp_physics == 16), *column, out)
+        return out
+    ni = getattr(state, "ni", None)
+    carried = source_mp in _CARRIED_NUMBER_SCHEMES and ni is not None
+    kernel(cp.asarray(state.alt, dtype=cp.float32), source("qi"),
+           cp.asarray(ni, dtype=cp.float32) if carried else np.float32(0.0),
+           np.int32(carried), source("qs"), source("qg"), source("qh"),
+           np.int32(contract.source_rimed_category == "hail"
+                    and source_mp not in _DUAL_RIMED_SELECTORS), *column, out)
     return out
 
 

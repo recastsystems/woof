@@ -159,6 +159,23 @@ def test_static_key_depends_on_grid_geog_and_options(env):
     assert ps.static_request(argv, {})[0] != k1
 
 
+def test_a_static_read_as_stored_at_180_degrees_is_not_a_plain_runs(env, monkeypatch):
+    """THE BREAKAGE THIS PREVENTS (22 Dec 2026): GPUWM_GEOG_SEAM_REPAIR=off gave another static under the plain run's key,
+    so the next plain run on that mesh had the source's false water beside 180 degrees."""
+    tmp, _, _ = env
+    grid = tmp / "grid.nc"
+    grid.write_bytes(b"grid-1")
+    argv = [*_engine(tmp, "rw_mpas_static"), "--grid", str(grid), "--geog", str(_geog(tmp / "geog")), "--out", str(tmp / "s.nc")]
+    keys = {}
+    for value in (None, "on", " OFF ", "0"):
+        monkeypatch.delenv("GPUWM_GEOG_SEAM_REPAIR", raising=False)
+        if value is not None:
+            monkeypatch.setenv("GPUWM_GEOG_SEAM_REPAIR", value)
+        keys[value] = ps.static_request(argv, {})[0], ps.static_request(argv + ["--native-subpixels"], {})[0]
+    assert keys[None][0] == keys["on"][0] != keys[" OFF "][0] == keys["0"][0]
+    assert len({native for _, native in keys.values()}) == 1      # native's reading never repairs
+
+
 @pytest.mark.parametrize("dataset", ["soilgrids/texture_top", "soiltemp_era5_1deg",
                                      "soiltype_top_30s", "soiltemp_1deg"])
 def test_static_key_tracks_current_and_older_soil_inputs(env, dataset):
@@ -383,16 +400,33 @@ def test_the_native_static_flags_are_keyed(tmp_path):
     assert "native_init" not in plain[1]["options"]  # keys built without the flags are unchanged
 
 
+def test_a_static_sampled_finer_than_its_pixels_is_not_the_one_stored_before_its_sub_pixels_were_centred(tmp_path):
+    """hex 0.7.15: the builder's sub-pixels lie about their pixel's centre. THE BREAKAGE THIS PREVENTS: the new builder
+    keys as the old one, and a store holding a 1 km mesh's static from 0.7.14 would go on serving terrain 232 m out of
+    place."""
+    geog = _geog(tmp_path / "geog")
+    grid = tmp_path / "grid.nc"
+    grid.write_bytes(b"g")
+    base = [*_engine(tmp_path, "rw_mpas_static"), "--grid", str(grid), "--geog", str(geog), "--out",
+            str(tmp_path / "s.nc")]
+    fine, native = (ps.static_request([*base, "--supersample-30s", "2", *words], {}) for words in ((), ("--native-subpixels",)))
+    assert fine[1]["options"]["supersample_30s"] == "2" and fine[1]["options"]["subpixels"].startswith("centred")
+    assert "subpixels" not in native[1]["options"] and native[0] != fine[0]  # MPAS-A's own places: the 0.7.14 key
+    overlay = ps.static_request([*base, "--terrain-only", "--supersample-30s", "2"], {})
+    assert overlay[1]["options"]["subpixels"] == "centred"
+
+
 def test_the_bundled_static_builder_keys_as_the_builder_it_reproduces(monkeypatch):
-    """hex 0.7.8: the wheel's rw_mpas_static (engine-bridges-v0.7.8) writes the 0.7.7 builder's statics byte for byte
-    (data/prep-store-engines.json names the evidence), so its keys are the 0.7.7 builder's and every stored static
-    still hits. Re-pinning the builder without a new attestation would rebuild every stored static on the box."""
+    """hex 0.7.8 and 0.7.15: the wheel's rw_mpas_static writes the 0.7.7 builder's statics byte for byte where every
+    cell is wider than a pixel (data/prep-store-engines.json names the evidence), so its keys are the 0.7.7 builder's
+    and every stored static still hits. Re-pinning the builder without a new attestation would rebuild every stored static on the box."""
     monkeypatch.delenv(ps.ENV_ENGINES, raising=False)
     pins = json.loads((Path(ps.__file__).parent / "data/engine-bridges.json").read_text(encoding="utf-8"))
     bundled = pins["bridges"]["rw_mpas_static"]["sha256"]
     registry = ps.engine_registry([])
     assert registry[bundled]["class"] == "sha256:51ffc09d7774d96b568fb63d2bbe74f3195ab3d300d7bf214a6d20400894bbe2"
     assert "23ac45bc013bf6d1c3a58a8fe62f2a912ddf4c72a134352565a301466f97b505" in registry[bundled]["evidence"]
+    assert "883284979ac6d3f4fc7f4acf28fb85da2d665d3e1975d397fb8ea35dbce00695" in registry[bundled]["evidence"]
     # A store's or the environment's attestation keeps the final word over the packaged one.
     other = Path(ps.__file__).parent / "data/prep-store-engines.json"
     data = json.loads(other.read_text(encoding="utf-8"))

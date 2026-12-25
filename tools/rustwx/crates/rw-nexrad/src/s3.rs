@@ -194,10 +194,17 @@ pub fn window_days(start: DateTime<Utc>, end: DateTime<Utc>) -> Vec<NaiveDate> {
 /// chunk remnant) are still refused: they are not volumes, and a `.gz`
 /// suffix is accepted only as a whole trailing `.gz` on an otherwise
 /// alphanumeric token.
+///
+/// **The legacy archive has no format token at all.**  Volumes from 1991
+/// through 2008 (the Message-1 era) are named `KTLX19990503_233134.gz`,
+/// and until 2026-12-18 that spelling was refused here too, so a window
+/// before 2009 listed nothing and the decoder never saw those volumes.
+/// It parses now with an empty `format`, which is what the key says.  A
+/// trailing `_` with nothing after it (`..._200356_.gz`) is still refused.
 pub fn parse_volume_key(key: &str) -> Option<VolumeKey> {
     let name = key.rsplit('/').next()?;
-    // `SSSS` + `YYYYMMDD` + `_` + `HHMMSS` + `_` + `FMT` [+ `.gz`]
-    if name.len() < 20 {
+    // `SSSS` + `YYYYMMDD` + `_` + `HHMMSS` [+ `_` + `FMT`] [+ `.gz`]
+    if name.len() < 19 {
         return None;
     }
     // `str::len` is a BYTE count and every slice below is at a fixed BYTE
@@ -230,21 +237,26 @@ pub fn parse_volume_key(key: &str) -> Option<VolumeKey> {
     if !clock.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    if name.as_bytes()[19] != b'_' {
-        return None;
-    }
-    let tail = &name[20..];
-    let (format, gzipped) = match tail.strip_suffix(".gz") {
-        Some(stem) => (stem, true),
-        None => (tail, false),
+    let (format, gzipped) = match &name[19..] {
+        // The legacy spelling: the clock is the last thing in the name.
+        "" => ("", false),
+        ".gz" => ("", true),
+        rest => {
+            let tail = rest.strip_prefix('_')?;
+            let (format, gzipped) = match tail.strip_suffix(".gz") {
+                Some(stem) => (stem, true),
+                None => (tail, false),
+            };
+            // `V06` / `V03` and nothing else: `..._V06_MDM` is a per-volume
+            // metadata sidecar and `..._V08.001` is a chunk remnant on the
+            // rolling mirror.  Neither is a volume, and both would otherwise
+            // be counted as one and then fail at decode.
+            if format.is_empty() || !format.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return None;
+            }
+            (format, gzipped)
+        }
     };
-    // `V06` / `V03` and nothing else: `..._V06_MDM` is a per-volume
-    // metadata sidecar and `..._V08.001` is a chunk remnant on the rolling
-    // mirror.  Neither is a volume, and both would otherwise be counted as
-    // one and then fail at decode.
-    if format.is_empty() || !format.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return None;
-    }
     let naive = NaiveDateTime::parse_from_str(
         &format!("{stamp}{clock}"),
         "%Y%m%d%H%M%S",
@@ -417,16 +429,18 @@ pub fn list_s3(agent: &ureq::Agent, request: ListRequest<'_>) -> Result<S3Listin
             url.push_str("&continuation-token=");
             url.push_str(&url_query_encode(token));
         }
-        let mut response = rw_http::get(agent, &url)
-            .map_err(|err| describe_request_failure(err, bucket, prefix))?;
-        if server_date.is_none() {
-            server_date = response
+        let (date, xml) = rw_http::names::fetch(|| {
+            let mut response = rw_http::get(agent, &url)
+                .map_err(|err| describe_request_failure(err, bucket, prefix))?;
+            let date = response
                 .headers()
                 .get("date")
                 .and_then(|value| value.to_str().ok())
                 .and_then(parse_http_date);
-        }
-        let xml = response.body_mut().read_to_string()?;
+            let xml = response.body_mut().read_to_string()?;
+            Ok::<_, Box<dyn Error>>((date, xml))
+        })?;
+        server_date = server_date.or(date);
         // Named at the call site rather than folded into one entry point:
         // the two are different contracts, and which one a page is being
         // held to is decided by what this client sent, not by what came
@@ -706,16 +720,18 @@ pub fn download_object(
         });
     }
     let url = object_url(bucket, &object.key);
-    let mut response = rw_http::get(agent, &url)?;
     let limit = object
         .size_bytes
         .saturating_add(16 * 1024 * 1024)
         .max(64 * 1024 * 1024);
-    let bytes = response
-        .body_mut()
-        .with_config()
-        .limit(limit)
-        .read_to_vec()?;
+    let bytes = rw_http::names::fetch(|| {
+        let mut response = rw_http::get(agent, &url)?;
+        response
+            .body_mut()
+            .with_config()
+            .limit(limit)
+            .read_to_vec()
+    })?;
     if object.size_bytes > 0 && bytes.len() as u64 != object.size_bytes {
         return Err(boxed_error(format!(
             "downloaded byte count mismatch for {}: expected {}, got {}",
@@ -2386,21 +2402,22 @@ pub fn build_agent() -> ureq::Agent {
         rustls::crypto::CryptoProvider::install_default(rustls_rustcrypto::provider()).ok();
     });
     let crypto = std::sync::Arc::new(rustls_rustcrypto::provider());
-    ureq::Agent::config_builder()
-        .timeout_resolve(Some(CONNECT_TIMEOUT))
-        .timeout_connect(Some(CONNECT_TIMEOUT))
-        .timeout_send_request(Some(SEND_REQUEST_TIMEOUT))
-        .timeout_recv_response(Some(RECV_RESPONSE_TIMEOUT))
-        .timeout_recv_body(Some(RECV_BODY_TIMEOUT))
-        .tls_config(
-            ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::Rustls)
-                .root_certs(ureq::tls::RootCerts::WebPki)
-                .unversioned_rustls_crypto_provider(crypto)
-                .build(),
-        )
-        .build()
-        .new_agent()
+    rw_http::names::agent(
+        ureq::Agent::config_builder()
+            .timeout_resolve(Some(CONNECT_TIMEOUT))
+            .timeout_connect(Some(CONNECT_TIMEOUT))
+            .timeout_send_request(Some(SEND_REQUEST_TIMEOUT))
+            .timeout_recv_response(Some(RECV_RESPONSE_TIMEOUT))
+            .timeout_recv_body(Some(RECV_BODY_TIMEOUT))
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::Rustls)
+                    .root_certs(ureq::tls::RootCerts::WebPki)
+                    .unversioned_rustls_crypto_provider(crypto)
+                    .build(),
+            )
+            .build(),
+    )
 }
 
 pub fn boxed_error(message: impl Into<String>) -> Box<dyn Error> {
@@ -4819,6 +4836,29 @@ mod tests {
                 false,
                 "2026-07-29T00:02:34Z",
             ),
+            // The legacy (Message-1) era carries no format token: real keys
+            // off `unidata-nexrad-level2`, 1995 through 2008.  These were
+            // refused until 2026-12-18, so no window before 2009 listed a
+            // single volume.
+            (
+                "1999/05/03/KTLX/KTLX19990503_233134.gz",
+                "",
+                true,
+                "1999-05-03T23:31:34Z",
+            ),
+            (
+                "1995/05/03/KTLX/KTLX19950503_000257.gz",
+                "",
+                true,
+                "1995-05-03T00:02:57Z",
+            ),
+            (
+                "2008/05/03/KTLX/KTLX20080503_000232.gz",
+                "",
+                true,
+                "2008-05-03T00:02:32Z",
+            ),
+            ("KTLX19990503_233134", "", false, "1999-05-03T23:31:34Z"),
         ] {
             let parsed = parse_volume_key(key).unwrap_or_else(|| panic!("{key}"));
             assert_eq!(parsed.site, "KTLX", "{key}");
@@ -4844,6 +4884,12 @@ mod tests {
             "2013/05/20/KTLX/KTLX20130520_200356_V06.gz.gz",
             "2013/05/20/KTLX/KTLX20130520_200356_.gz",
             "2013/05/20/KTLX/KTLX20130520_200356_V06.bz2",
+            // Legacy spellings with anything but a bare `.gz` after the clock.
+            "1999/05/03/KTLX/KTLX19990503_233134.gzip",
+            "1999/05/03/KTLX/KTLX19990503_233134.gz.gz",
+            "1999/05/03/KTLX/KTLX19990503_233134.001",
+            "1999/05/03/KTLX/KTLX19990503_233134_",
+            "1999/05/03/KTLX/KTLX19990503_23313",
         ] {
             assert!(parse_volume_key(junk).is_none(), "{junk}");
         }

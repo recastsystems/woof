@@ -49,6 +49,7 @@ def kernel_family(module, entry):
         "ensemble_bookkeeping": "bookkeeping", "coriolis_map": "rotation",
         "big_step": "big_step", "openbc": "open_boundaries",
         "lbc_state": "lateral_boundaries", "lbc_flow": "lateral_boundaries",
+        "lbc_outflow": "lateral_boundaries",
         "lbc_time": "lateral_boundaries", "diffusion": "mixing", "smag2d": "mixing",
     }.get(module, "other")
 

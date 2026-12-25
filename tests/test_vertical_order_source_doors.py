@@ -19,9 +19,12 @@ def test_explicit_order3_keeps_exact_current_staging_importer_bytes(tmp_path):
     from test_namelist_import import _import_with
     baseline = json.loads((FIXTURE / "identity-e62a72e48-vadv.json").read_text())
     assert baseline["revision"] == "e62a72e480d7dafff7381db4c9d35eca22285a87"
+    # The pinned importer wrote RTE+RRTMGP for radiation 4 on its own; since
+    # 539078db02 an import runs WRF's own RRTMG unless asked, so it is asked.
     explicit, _ = _import_with(tmp_path,
-        extra_dynamics=" v_sca_adv_order = 3, 3,\n v_mom_adv_order = 3, 3,\n")
-    omitted, _ = _import_with(tmp_path)
+        extra_dynamics=" v_sca_adv_order = 3, 3,\n v_mom_adv_order = 3, 3,\n",
+        rrtmg_variant="rte-rrtmgp")
+    omitted, _ = _import_with(tmp_path, rrtmg_variant="rte-rrtmgp")
     assert explicit == omitted
     from wrf_clock_lines import WRF_CLOCK_BLOCK, without_wrf_clock_lines
     assert WRF_CLOCK_BLOCK in explicit
@@ -39,6 +42,10 @@ def test_explicit_order3_keeps_exact_current_staging_importer_bytes(tmp_path):
     added = "ra_sw_eclipse = 1\nhailcast_opt = -1\nhaildt = 60.0\n"
     assert text.count("\n" + added) == 1, text
     text = text.replace("\n" + added, "\n", 1)
+    # ... and 08240824a6 (3.0.20): an imported WRF setup keeps its sea ice as
+    # WRF does, so the importer states seaice_prognostic = false.
+    assert text.count("\nseaice_prognostic = false\n") == 1, text
+    text = text.replace("\nseaice_prognostic = false\n", "\n", 1)
     assert hashlib.sha256(text.encode()).hexdigest() == baseline["explicit_order3"]
 
 

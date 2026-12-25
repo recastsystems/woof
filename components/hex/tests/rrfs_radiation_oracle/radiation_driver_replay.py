@@ -7,7 +7,7 @@ import argparse, hashlib, json, subprocess, sys
 from pathlib import Path
 from cloud_records import Records
 
-# Banks recaptured 12 Dec 2026 on a development machine from the fork 1d6e370e built GNU strict, single precision, with the
+# Banks recaptured 12 Dec 2026 from the fork 1d6e370e built GNU strict, single precision, with the
 # clean-room Noah-MP licence stub (atmosphere_model ee7e3f7a, stub 2a59f66b): x1.2562, one step, MPI1, the same deck.
 # The earlier banks came from 0b822cc7, a build that compiled Noah-MP v5.0; that binary is retired.
 NATIVE_BINARY_SHA256='ee7e3f7a568053be68d2f18e3fad2a2c2f4fea51e5a7b3e0571d3bbf14177294'

@@ -34,8 +34,11 @@ physics runs on every local column, as a class's does on one card, so the frames
 
 Not identical to the fixed step, by design (a different time scheme); the dycore of each class is the pinned
 MPAS numerics at its own step.  Refused by name, each with its breakage (``admission_refusal``):
-DA cycling / IAU / chemistry, the balance series and nest triggers, timed surface updating, a
-limited-area mesh, a non-v8.4.2 dycore row, and stochastic forcing on several cards (as on the WOOF-ArWen route).  A
+DA cycling / IAU / the JEDI background / chemistry, the balance series and nest triggers, a native-file restart,
+timed surface updating, a limited-area mesh without its lateral boundaries bound (--lbc-dir and config_apply_lbcs),
+and stochastic forcing on several cards (as on the WOOF-ArWen route).  Another dycore row than MPAS-A v8.4.2 (the forked
+RRFS dycore) runs, with a line that the class coordinator was measured on the v8.4.2 row only.  The list of
+docs/fullstep-local-timestep.md is checked against this function (tests/test_mpas_suite_lts_refusal.py).  A
 moving segment runs on the classes (``ClassMoving``: the move hooks at macro boundaries, as on the WOOF-ArWen route's
 class executor).
 
@@ -834,7 +837,8 @@ class ClassMoving:
         self._alarm_phase = alarm_phase
         self._receipt = self.route.receipt()
         self._restored = restored      # this class's projected carrier words, in memory (project_restored_words)
-        self._accumulators = None      # a projected continuation's running accumulators on this class's owned cells
+        self._accumulators = None      # a projected continuation's running accumulators on this class's own columns
+        self._period_totals = None     # a move's period sums on this class's owned cells (restore_period_totals)
         self._maps = None              # the partitions' id maps, built once on class 0 (partition_maps)
         self._frame_snapshot = None    # (step, snapshot) of the last frame, reused by finish at the same step
         # A checkpoint route (CheckpointRoute: --checkpoint-hours, --restart-from): this class's own copy seals its
@@ -893,7 +897,18 @@ class ClassMoving:
         restored, self._restored = self._restored, None
         apply_restored(session, restored)
         self._accumulators = restored.get('accumulators')
+        self._period_totals = restored.get('period_totals')
         return self.prepared['restore_receipt']
+
+    def restore_period_totals(self, diagnostics):
+        """``MovingRoute.restore_period_totals`` with this class's own cells."""
+        if self._class_resume:
+            return self._own.restore_period_totals(diagnostics)
+        if self._period_totals is None:
+            return self._inner.restore_period_totals(diagnostics)
+        from .moving_v842 import hand_on_period_totals
+        totals, self._period_totals = self._period_totals, None
+        return hand_on_period_totals(totals, diagnostics)
 
     def physics_clock_offset(self, dt):
         """The straight run's physics steps and seconds before this segment, at this class's step (one-card rule)."""
@@ -903,8 +918,14 @@ class ClassMoving:
         """The one-card continuation restore (``CheckpointRoute.restore_continuation``) on this class's session.
 
         From the class's own carrier on a resume from sealed class state (every local column, as the straight run's
-        class held them); else from the global carrier with its accumulators projected onto the owned cells, as on
+        class held them); else from the global carrier with its accumulators projected onto the class's columns, as on
         the same-host ranks (``DistributedMoving.restore_continuation``).
+
+        THE BREAKAGE THIS FIXES (22 Dec 2026, before a release): the projection gives every local column, halo
+        included (``class_partitions``), and this took them for the owned cells alone, so no run on rate classes went on
+        from a seal that carries accumulators ("could not broadcast input array from shape (257090,) into shape
+        (256161,)").  A word without a diagnostics buffer (HAILCAST's, the updraft-helicity layers', the wind maximum's)
+        goes on to the diagnostic that holds it, as on the ranks.
         """
         if self._own is None:
             return None
@@ -914,18 +935,18 @@ class ClassMoving:
             # in its session, so the carrier keeps only what a later seal reads (field list, alarm phase, flags).
             self._own.carrier = self.carrier = spent_carrier(self._own.carrier)
             return receipt
-        owned, self._accumulators = self._accumulators, None
+        columns, self._accumulators = self._accumulators, None
         local = None
-        if owned and diagnostics is not None:
-            count = int(self.partitions[self.comm.Get_rank()].n_owned_cells)
+        if columns and diagnostics is not None:
             local = {}
-            for name, value in owned.items():
+            for name, value in columns.items():
+                value = np.asarray(value)
                 buffer = diagnostics.buffers.get(('diag', name))
-                if buffer is None:
-                    continue
-                words = np.array(diagnostics.cp.asnumpy(buffer), copy=True)
-                words[..., :count] = value
-                local[name] = words
+                if buffer is not None:
+                    words = np.array(diagnostics.cp.asnumpy(buffer), copy=True)
+                    words[..., :value.shape[-1]] = value
+                    value = words
+                local[name] = value
         return self._own.restore_continuation(session=session, diagnostics=diagnostics, dt=dt, accumulators=local)
 
     def restore_alarm_phase(self, session, config):
@@ -969,7 +990,7 @@ class ClassMoving:
         from types import SimpleNamespace as NS
         from . import moving_v842 as mv
         from .moving_mpi_v842 import (HostArrays, ServiceWords, WindowWords, assemble_columns, assemble_continuation,
-                                      gather_pool_words, snapshot_wanted)
+                                      assemble_period_totals, gather_pool_words, snapshot_wanted)
         from .partition_v842 import partition_maps
         rank, layout = self.comm.Get_rank(), self.prepared['layout']
         if rank == 0 and self._maps is None:
@@ -993,6 +1014,7 @@ class ClassMoving:
         ocean = getattr(session, 'ocean_pwp', None)
         oceans = self.comm.gather(None if ocean is None else ocean.restart_state(), root=0)
         psfc = self.comm.gather(None if columns is None else dycore.cp.asnumpy(columns.psfc_p), root=0)
+        periods = self.comm.gather(mv.period_total_state(session), root=0)
         continuations = None
         if continuation:
             # The global carrier's continuation (scheme flags, start hour, accumulators over every class's owned
@@ -1019,8 +1041,12 @@ class ClassMoving:
                    surface_service=None if services[0] is None else ServiceWords(services[0]),
                    continuation=(None if continuations is None else
                                  assemble_continuation(continuations, self.partitions)),
+                   period_totals=assemble_period_totals(periods, self.partitions),
                    ocean_pwp=None if global_ocean is None else OceanWords(global_ocean))
-        global_dycore = NS(cp=HostArrays, atmosphere=NS(state=NS(**state), saved=NS(**saved)))
+        # The member's one spectral process (every class forces through it), sealed as on one step: without it the next
+        # segment of a moving member with SPPT or SKEB refused to start.
+        global_dycore = NS(cp=HostArrays, atmosphere=NS(state=NS(**state), saved=NS(**saved)),
+                           stochastic=getattr(dycore, 'stochastic', None))
         global_columns = None if psfc[0] is None else NS(psfc_p=assemble_columns(psfc, self.partitions, entity='cell'))
         return proxy, global_dycore, global_columns
 
@@ -1057,7 +1083,10 @@ class ClassMoving:
         macro, macros = round(elapsed / macro_dt), round(int(values['steps']) * dt / macro_dt)
         if due:
             self._seal_class(step, values)
-        snapshot = (self._snapshot(values['session'], values['dycore'], values['columns'], continuation=due)
+        # A frame may seal (a stop, a recovery seal, the end), so it carries the continuation as the ranks' frame does.
+        # THE BREAKAGE THIS FIXES: a moving run resumed on its own mesh had no start hour in its seal, and the sun
+        # stood ahead by the time the run had already covered (2 h after a stop at 2 h).
+        snapshot = (self._snapshot(values['session'], values['dycore'], values['columns'], continuation=True)
                     if frame or due else self._shock_snapshot(values['dycore'], values['columns']))
         self._frame_snapshot = (int(step), snapshot) if frame else None
         result = False
@@ -1114,7 +1143,7 @@ class ClassMoving:
             # gather the same words a second time (about 11 s on the storm-following 3 km region).
             snapshot = held[1]
         else:
-            snapshot = self._snapshot(values['session'], values['dycore'])
+            snapshot = self._snapshot(values['session'], values['dycore'], continuation=True)
         if self.comm.Get_rank() == 0:
             session, dycore, _ = snapshot
             self.route.finish(**{**values, 'session': session, 'dycore': dycore, 'mesh': self.prepared['mesh'],
@@ -1771,6 +1800,7 @@ def run_lts_classes(arguments, config, layout, payload, streams, start, stop, dt
                 break
             stop_loop.boundary(where='macro boundary', macro=int(macro),
                                model_seconds=clock_offset + float(macro * top) * base_dt)
+            stop_loop.leg_end(clock_offset + float(macro * top) * base_dt)
             mark = time.perf_counter()
             if member_stochastic is not None:
                 member_stochastic.begin_macro(clock_offset + float(macro * top) * base_dt, float(top) * base_dt)

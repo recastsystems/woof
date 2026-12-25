@@ -57,7 +57,7 @@ DEBT = BATTERY / "mutation_survivors.txt"
 #: LOWERING IT IS THE WORK.  Every entry removed is a mutation the suite
 #: now notices; drop the number to match.  Raising it says a hole was
 #: accepted rather than closed, and that is a ruling, not a commit.
-DEBT_CEILING = 986
+DEBT_CEILING = 928
 
 
 def _load(name: str):
@@ -284,3 +284,34 @@ def test_the_grib_core_path_dependency_is_staged(entries):
         "mutation run is about to fail its baseline build.")
     for path in escaping:
         assert path.is_dir(), path
+
+
+def test_an_escaping_crate_that_inherits_from_its_workspace_is_staged_with_it(tmp_path, monkeypatch):
+    """Breakage: rw-netcdf's path dependency on tools/rw_wps/crates/wrf-surface
+    was staged as the crate directory alone; wrf-surface takes its edition
+    from tools/rw_wps/Cargo.toml, so every staged copy failed ``cargo
+    metadata`` and the gate could not test a single mutant.
+    """
+
+    root = tmp_path / "repo"
+    rustwx = root / "tools" / "rustwx"
+    for manifest, text in {
+        rustwx / "Cargo.toml": '[workspace]\nmembers = ["crates/a"]\n',
+        rustwx / "crates" / "a" / "Cargo.toml":
+            '[dependencies]\nwrf-surface = { path = "../../../rw_wps/crates/wrf-surface" }\n'
+            'grib-core = { path = "../../../grib1_bridge/vendor/grib-core" }\n',
+        root / "tools" / "rw_wps" / "Cargo.toml":
+            '[workspace]\nmembers = ["crates/wrf-surface"]\n[workspace.package]\nedition = "2024"\n',
+        root / "tools" / "rw_wps" / "crates" / "wrf-surface" / "Cargo.toml":
+            '[package]\nname = "wrf-surface"\nedition.workspace = true\n',
+        root / "tools" / "grib1_bridge" / "vendor" / "grib-core" / "Cargo.toml":
+            '[package]\nname = "grib-core"\nedition = "2021"\n',
+    }.items():
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(gate, "REPOSITORY_ROOT", root.resolve())
+    escaping = gate.escaping_path_dependencies(rustwx.resolve())
+    assert set(escaping) == {(root / "tools" / "rw_wps").resolve(),
+                             (root / "tools" / "grib1_bridge" / "vendor" / "grib-core").resolve()}, escaping
+    staged = gate.stage_copy(rustwx.resolve(), escaping, tmp_path / "stage")
+    assert (staged.parent / "rw_wps" / "Cargo.toml").is_file()

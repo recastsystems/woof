@@ -519,6 +519,10 @@ def test_runtime_execution_boundaries(monkeypatch, tmp_path, resident, injected)
     (True, False, True, False),
     (True, True, False, False),
     (True, True, True, True),
+    # Unset: the default since 0.7.16. A one-card execution that declares writer checks validates its history
+    # frames on the writer, as a plain forecast does; before, it kept the forecast-thread wait unless the switch was 1.
+    (None, True, True, True),
+    (None, True, False, False),
 ])
 def test_frame_checks_stay_on_forecast_thread_for_pool_readers(
         monkeypatch, tmp_path, enabled, single_card, capable, writer):
@@ -527,7 +531,10 @@ def test_frame_checks_stay_on_forecast_thread_for_pool_readers(
     h = harness(monkeypatch, tmp_path, resident=True, injected=True)
     h.execution.single_card = single_card
     h.execution.history_writer_checks = capable
-    monkeypatch.setenv('WOOF_HEX_ASYNC_OUTPUT_CHECKS', '1' if enabled else '0')
+    if enabled is None:
+        monkeypatch.delenv('WOOF_HEX_ASYNC_OUTPUT_CHECKS', raising=False)
+    else:
+        monkeypatch.setenv('WOOF_HEX_ASYNC_OUTPUT_CHECKS', '1' if enabled else '0')
     original = DeferredChecks.before_output
 
     def before_output(checks):

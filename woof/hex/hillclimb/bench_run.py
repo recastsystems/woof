@@ -8,12 +8,12 @@ forecast arguments added. The plain default recipe therefore runs exactly what `
 
 from __future__ import annotations
 
+from ..met_names import met_glob
 import datetime as _dt
 import json
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -22,7 +22,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from . import bench_fields as bf
+from . import bench_fields as bf, pool
 from .bench_common import (NC_DIGEST_RULE, BenchError, cycle_datetime, dir_lock, load_cases, load_scorer,
                            nc_content_digest, sha256_file, write_json)
 from .bench_truth import load_pack, obs_from_pack, rain_days, save_pack
@@ -87,7 +87,7 @@ def _prepare_case_locked(case: dict, table: dict, cdir: Path, key: str, extra_gl
         # the decoded intermediate of the GFS start: the forecast reads init.nc and the GFS products, not this.
         # THE BREAKAGE THIS PREVENTS (start-mode builds, 18 Dec 2026): the gfs_v17 start of any other source reads the
         # MET file at the forecast, so a start built with --source keeps it
-        for p in init.parent.glob("MET:*"):
+        for p in init.parent.glob(met_glob("MET")):
             p.unlink()
     meta = {
         "case": case["id"], "cycle": case["cycle"], "key": key, "extra_global": extra_global or [],
@@ -121,16 +121,12 @@ def case_forecast_argv(case_id: str, out_dir: str | Path, root: str | Path | Non
 
 
 def pool_prefix(name: str, est_s: int) -> list[str]:
-    tpl = os.environ.get("WOOF_HEX_HILLCLIMB_POOL", "").strip()
-    # inside a caller's own card lease (the climb runner's leased child) no second lease is taken
-    if not tpl or os.environ.get("WOOF_HEX_HILLCLIMB_IN_LEASE") == "1":
-        return []
-    return shlex.split(tpl.format(name=name, est=int(est_s), vram=VRAM_MIB, host=HOST_MIB))
+    return pool.prefix(name, est_s=est_s, vram_mib=VRAM_MIB, host_mib=HOST_MIB)
 
 
 def run_forecast(argv: list[str], env: dict | None, cdir: Path, name: str, est_s: int = 1500) -> dict:
     """One ``woof hex forecast`` (``argv`` without the program: ``["forecast", ...]``) through the card pool when
-    WOOF_HEX_HILLCLIMB_POOL is set; the post-run observation scorecard of the forecast door is off (the global
+    WOOF_HEX_POOL_RUN is set (:mod:`.pool`); the post-run observation scorecard of the forecast door is off (the global
     door's ``--skip score``: the bench scores with its own scorer). Returns {returncode, seconds, log}."""
 
     cdir.mkdir(parents=True, exist_ok=True)
@@ -237,7 +233,7 @@ def reduce_case(forecast_dir: Path, case: dict, truth: dict, grid: Path, init: P
 
 def run_case(case: dict, recipe: Any, out_dir: Path, root: Path, *, keep_output: bool = False,
              start_info: dict | None = None, defer_finish: bool = False, log: Callable = print) -> dict:
-    """One recipe on one frozen case: forecast (through the card pool when WOOF_HEX_HILLCLIMB_POOL is set), output
+    """One recipe on one frozen case: forecast (through the card pool when WOOF_HEX_POOL_RUN is set), output
     hashes, the reduced pack; the history is deleted afterwards unless ``keep_output``."""
 
     from .bench_receipt import card

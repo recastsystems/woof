@@ -64,7 +64,8 @@ DEFAULT_VERSION = "wrf_39_noaa"
 #: 3.0.8 candidate up to b11b38c25e), the stone model's seven column arrays in each thread's local frame, one thread a
 #: column.  ``workspace``: the gpuwm 3.0.8 candidate from c0b307503d, the same arithmetic with those arrays in a
 #: global workspace the launch passes (``woof.core.hail.launch_hailcast``; the driver no longer backs a 7,392 B
-#: frame for every resident thread of the card), held to the same 94 Fortran columns by tests/test_hailcast.py.
+#: frame for every resident thread of the card), held to the same 94 Fortran columns by tests/test_hailcast.py. The row holds woof
+#:  3.0.20's files (bd5e98ea21), whose searches leave their loops one way only; the 94 columns pass on them.
 #: THE BREAKAGE THIS PREVENTS: an installed woof whose stone model differs would write hail sizes no Fortran
 #: comparison stands behind, under the same names.
 SHARED_GENERATIONS = {
@@ -75,10 +76,10 @@ SHARED_GENERATIONS = {
         "hailcast_wrf39.cuh": "1057e2bde6bebbc2",
     },
     "workspace": {
-        "hail.cu": "cd47cb8654b908ed",
+        "hail.cu": "b86c6f390c322e29",
         "hailcast_support.cuh": "a6b82a22fc3d4a80",
-        "hailcast_wrf.cuh": "09f89a2439f6a0d4",
-        "hailcast_wrf39.cuh": "68bb879352c31fb3",
+        "hailcast_wrf.cuh": "463476d4c1a7fd36",
+        "hailcast_wrf39.cuh": "161f265a09adfeb0",
     },
 }
 #: The file names every generation pins.
@@ -86,15 +87,23 @@ SHARED_FILES = tuple(SHARED_GENERATIONS["frame"])
 HAILCAST_FIELDS = ("HAILCAST_DIAM_MAX", "HAILCAST_DIAM_MEAN", "HAILCAST_DIAM_STD",
                    *(f"HAILCAST_DHAIL{i}" for i in range(1, 6)))
 PSD_FIELDS = ("HAIL_MAXK1", "HAIL_MAX2D")
+#: The largest value since the start of the run, beside each hour's: WRF's own name for HAILCAST's, and the two of the
+#: size distribution. The maps ``hail_max_hailcast_run``, ``hail_max_surface_run`` and ``hail_max_column_run`` read them.
+RUN_FIELD = "HAILCAST_RUNMAX"
+PSD_RUN_FIELDS = ("HAIL_MAXK1_RUN", "HAIL_MAX2D_RUN")
 #: The prefix of HAILCAST's words among a seal's output accumulators (Hailcast.carry).
 CARRY = "hailcast:"
-UNITS = {**{name: "mm" for name in HAILCAST_FIELDS}, **{name: "m" for name in PSD_FIELDS}}
+UNITS = {**{name: "mm" for name in (*HAILCAST_FIELDS, RUN_FIELD)},
+         **{name: "m" for name in (*PSD_FIELDS, *PSD_RUN_FIELDS)}}
 LONG_NAMES = {
     "HAILCAST_DIAM_MAX": "HAILCAST maximum surviving hail diameter, maximum since the last whole-hour diagnostics frame",
     "HAILCAST_DIAM_MEAN": "HAILCAST mean surviving hail diameter of the five embryos",
     "HAILCAST_DIAM_STD": "HAILCAST standard deviation of the five embryos' hail diameters",
     "HAIL_MAXK1": "maximum hail diameter of the size distribution at the lowest model level",
     "HAIL_MAX2D": "maximum hail diameter of the size distribution in the column",
+    "HAILCAST_RUNMAX": "HAILCAST maximum surviving hail diameter, maximum since the start of the run",
+    "HAIL_MAXK1_RUN": "maximum hail diameter of the size distribution at the lowest model level, since the start of the run",
+    "HAIL_MAX2D_RUN": "maximum hail diameter of the size distribution in the column, since the start of the run",
 }
 #: MPAS microphysics -> woof.core.hail.PSD_ROWS row (graupel density kg m-3, intercept m-4, Thompson's n0).
 PSD_ROWS = {
@@ -348,6 +357,7 @@ class Hailcast:
         self.window = cp.zeros((len(HAILCAST_FIELDS), self.n_out), f32)
         self.runmax = cp.zeros(self.n_out, f32)
         self.psd_window = cp.zeros((2, self.n_out), f32) if psd else None
+        self.psd_run = cp.zeros((2, self.n_out), f32) if psd else None
         self.module = cp.RawModule(code=_SOURCE)
         self._stone = gpuwm_kernel(KERNELS[stone_model]) if self.generation == "frame" else None
         # The workspace generation's column arrays, sized once for every fine column (a launch over fewer columns
@@ -357,6 +367,7 @@ class Hailcast:
         self.last = None                    # model time (s) of the last fold
         self.updates = self.integrations = self.columns = self.frames = 0
         self.error = None
+        self._one_stone = None              # hail_stones_v842 where GPUWM_HEX_HAILCAST_ONE_STONE=1 is taken, else False
         self._side = None                   # the stone model's side stream (_stone_stream)
         self._inflight = None               # (event, gathered columns) of the last side-stream stone
         if self.generation == "workspace" and self.n_fine:
@@ -522,10 +533,18 @@ class Hailcast:
         maximum, mean, sd = (cp.ascontiguousarray(slots[i]) for i in range(3))
         # woof hailcast_columns*: (t, z, p, rho, qv, qi, qc, qr, qs, qg, w, ht, dur, e1..e5, max, mean, sd, runmax,
         # nx, ny, nz[, workspace]) with every column array (nz, ny*nx): here ny = 1, nx = K.
-        if self.generation == "workspace" and self._workspace is None:
-            self._workspace = stone_workspace(cp, self.generation, nl, self.n_fine)
-        launch_stone(self.stone_model, self.generation, tuple(out[v] for v in range(11)), ht, dur,
-                     (*embryos, maximum, mean, sd, runmax), K, nl, self._workspace)
+        profiles, outputs = tuple(out[v] for v in range(11)), (*embryos, maximum, mean, sd, runmax)
+        if self._one_stone is None:
+            from . import hail_stones_v842 as one_stone
+            self._one_stone = one_stone if one_stone.taken(self.generation) else False
+        if self._one_stone:
+            from woof.core.hail import workspace_shape
+            self._workspace = self._one_stone.launch(cp, self.stone_model, profiles, ht, dur, outputs, K, nl,
+                                                     workspace_shape, self._workspace)
+        else:
+            if self.generation == "workspace" and self._workspace is None:
+                self._workspace = stone_workspace(cp, self.generation, nl, self.n_fine)
+            launch_stone(self.stone_model, self.generation, profiles, ht, dur, outputs, K, nl, self._workspace)
         if os.environ.get("WOOF_HEX_HAILCAST_DEBUG") and self.integrations % 15 == 0:
             j = 0
             print(f"hailcast debug K={K} cell={int(idx[j])} max_out={float(maximum.max()):.2f} landed={int((maximum > 0).sum())} "
@@ -560,6 +579,7 @@ class Hailcast:
             self._join()
             host = self.cp.asnumpy(self.window)
             out = {name: (host[i], ("nCells",), UNITS[name]) for i, name in enumerate(HAILCAST_FIELDS)}
+            out[RUN_FIELD] = (self.cp.asnumpy(self.runmax), ("nCells",), UNITS[RUN_FIELD])
             if os.environ.get("WOOF_HEX_HAILCAST_DEBUG"):
                 # the instant's column-maximum w as this module reads it, its 10 m/s mask and the updraft count
                 pad = lambda a: np.pad(self.cp.asnumpy(a), (0, self.n_out - self.n))
@@ -569,6 +589,8 @@ class Hailcast:
             if self.psd_window is not None:
                 psd = self.cp.asnumpy(self.psd_window)
                 out.update({name: (psd[i], ("nCells",), UNITS[name]) for i, name in enumerate(PSD_FIELDS)})
+                run = np.maximum(self.cp.asnumpy(self.psd_run), psd)
+                out.update({name: (run[i], ("nCells",), UNITS[name]) for i, name in enumerate(PSD_RUN_FIELDS)})
         except Exception as error:  # noqa: BLE001
             self.fail("fields", error)
             return {}
@@ -579,6 +601,7 @@ class Hailcast:
         self._join()
         self.window.fill(0)
         if self.psd_window is not None:
+            self.psd_run = self.cp.maximum(self.psd_run, self.psd_window)
             self.psd_window.fill(0)
 
     def carry(self) -> dict[str, np.ndarray]:
@@ -591,6 +614,7 @@ class Hailcast:
                CARRY + "last": np.full(n, np.nan if self.last is None else self.last, np.float64)}
         if self.psd_window is not None:
             out[CARRY + "psd"] = host(self.psd_window[:, :n])
+            out[CARRY + "psd_run"] = host(self.psd_run[:, :n])
         return out
 
     def resume(self, state: Mapping[str, Any]) -> list[str]:
@@ -614,6 +638,7 @@ class Hailcast:
         put("window", self.window)
         put("runmax", self.runmax)
         put("psd", self.psd_window)
+        put("psd_run", self.psd_run)
         last = state.get(CARRY + "last")
         if last is not None and np.size(last) and np.isfinite(np.asarray(last).reshape(-1)[0]):
             self.last = float(np.asarray(last).reshape(-1)[0])
@@ -625,7 +650,8 @@ class Hailcast:
         return {"stone_model": self.stone_model, "kernel_generation": self.generation, "psd": self.psd,
                 "fine_cells": self.n_fine, "cells": self.n,
                 "updates": self.updates, "integrations": self.integrations, "columns_integrated": self.columns,
-                "frames": self.frames, "fields": list(HAILCAST_FIELDS) + (list(PSD_FIELDS) if self.psd else []),
+                "frames": self.frames,
+                "fields": [*HAILCAST_FIELDS, RUN_FIELD] + ([*PSD_FIELDS, *PSD_RUN_FIELDS] if self.psd else []),
                 "halo_exchanges": self.exchanges, "resumed_from_seal": self.resumed, "error": self.error}
 
 
@@ -636,7 +662,17 @@ def gather_to_rank0(comm: Any, rank: int, cell_l2g: Any, n_owned: int, global_ce
     Only the cells where some field is not zero travel (hail is sparse).  A rank with no words (switched off) sends
     None and rank 0 then writes none of these fields: half a map is worse than none.  Every rank calls this at
     every diagnostics frame, in the same order (it is a collective on ``comm``).
+
+    With ``WOOF_HEX_PER_RANK_OUTPUT=1`` every rank writes a file of its own cells, so every rank keeps its own words.
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.15, four cards): rank 0 handed 121,308 gathered cells to its file of
+    30,325, and the run stopped at its first frame ("wind_speed_10m_max: nCells=121308 differs from authority 30325").
     """
+    from .mpasphys import per_rank_output
+    if per_rank_output.enabled():
+        if not all(comm.allgather(bool(fields))):
+            return {}
+        return {name: (np.ascontiguousarray(np.asarray(words).reshape(-1)[:n_owned]), dims, units)
+                for name, (words, dims, units) in fields.items()}
     packet = None
     if fields:
         names = sorted(fields)
@@ -764,9 +800,14 @@ def _arm_mpas(diagnostics, output, hail, *, execution, indices, psd):
             ("diag", "pressure_base"), ("diag", "pressure_p"), ("mesh", "zgrid"), ("mesh", "zz"))}
         scalars = a("state", "scalars")
         for name in ("qv", "qi", "qc", "qr", "qs", "qg"):
-            key = ("state", f"index_{name}")
-            if key in indices:
-                out[name] = scalars[int(indices[key]) - 1]
+            # A species the run does not carry has index -1 (MPAS's word for an unselected constituent), not a
+            # missing key; HAILCAST reads it as zero. THE BREAKAGE THIS PREVENTS (a physics-free 1 h run, 3 km
+            # region, 21 Dec 2026): scalars[-1 - 1] stood past the end of the one-species (qv only) array, so HAILCAST
+            # switched itself off ("Index -2 is out of bounds for axis 0 with size 1"); on a scheme without ice
+            # (Kessler: qv, qc, qr) the same index read another species' words as the ice, snow and graupel.
+            index = int(indices.get(("state", f"index_{name}"), -1))
+            if index > 0:
+                out[name] = scalars[index - 1]
         if psd == "tempo":
             for name in ("max_hail_diameter_sfc", "max_hail_diameter_column"):
                 out[name] = a("diag_physics", name)

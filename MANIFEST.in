@@ -60,20 +60,10 @@ prune gpuwm-kernels-startup
 # tests/test_sdist_carries_no_tests.py measures it.
 prune tests
 
-# The staged Rust artifacts are wheel payload, and a SOURCE
-# distribution has no business carrying one platform's executables.
-# Measured on the 2.5.0 Linux shakeout: `python -m build` after
-# `tools/stage_wheel_bridges.py --platform linux-x86_64` swept all 18
-# native ELF artifacts in here -- the sdist went from 95,236,252 B to
-# 114,906,421 B and shipped Linux binaries as source.  `package-data`
-# sweeps the directory into the wheel deliberately (that is the whole
-# platform-wheel design) and setuptools folds the same declaration into
-# the sdist's default file set, so this is the line that separates the
-# two.  setup.py additionally REFUSES an sdist of a staged tree: with
-# the prune alone, `python -m build` would build its wheel from the
-# pruned sdist and quietly produce a py3-none-any wheel while the
-# operator was staging for a platform one.
-# tests/test_sdist_excludes_staged_bridges.py measures both halves.
+# Where the engine wheel carried the native programs through 3.0.19.  A
+# checkout that staged them then still has the directory, and a source
+# archive must not carry one platform's executables.  The small files the wheel
+# holds there now are written by the build (woof/native_forwarders.py).
 prune woof/libexec/bridges
 
 # Development fault-injection probes are not part of the operational package.
@@ -104,11 +94,15 @@ include install.sh install.ps1
 recursive-include docs/public *.md
 # The NCEP suite page the 3.0.14 release note names.
 include docs/ncep-suite.md
-# A draft is not documentation: the announcement draft carries the
-# project's own attribution text, which the packet's attribution gate
-# refuses in a public asset (2.9.2 cut, packet verifier).  It stays
-# under docs/public because the claim-backing gate and the resolved-
-# scale receipt read it there.
+include docs/nest-relocation-identity-decision.md docs/prepared-followers.md
+include docs/mcp-server.md
+# Pages the 3.1 changelog names.
+include docs/branch-from-checkpoint.md
+include docs/soundings.md
+# A draft is not documentation, and a PyPI asset is permanent: the
+# announcement draft is worked on in the development tree, where the
+# claim-backing gate reads it.  RELEASE-EXCLUDE.txt keeps it off the
+# public repository as well.
 exclude docs/public/ANNOUNCEMENT-DRAFT.md
 include docs/public/receipts/physics-composition-walk.json
 include docs/public/receipts/surface-moisture-ledger-accounting.json
@@ -120,6 +114,7 @@ include docs/amd-backend.md docs/rocm-license-audit.json
 include docs/ad.md docs/physics-options.md
 include docs/colour-scales.md docs/regional-fast.md docs/storm-scale-fast.md
 include docs/arwen-plus.md docs/lake-state-initialization.md
+include docs/soil-texture-downscaling.md
 # The pages the release note and the README send readers to (tests/test_sdist_carries_named_docs.py).
 include docs/receipts/gfs-v17-columns.json
 include docs/receipts/gfs-v17-precipitation-transpose.json
@@ -136,6 +131,9 @@ include docs/rda.md
 # pages the `--storm-nests` and `--smoke-radiation` help lines name.
 # tests/test_sdist_carries_referenced_docs.py walks all three sources.
 include CHANGELOG.md PROVENANCE.md
+# The request schemas `woof hydro products` (3b4fda48e6) and `woof ocean`'s
+# prepare and forcing doors (93d5f27995) name in their help lines.
+include docs/nextgen-products.md docs/ocean/README.md
 include docs/SNOW-PAPERS.md docs/analysis-bundle-wrf.md docs/background-contract.md
 include docs/cumulus-bmj.md docs/cumulus-cu6.md docs/cumulus-cu99.md docs/cumulus-osas.md
 include docs/dynamics-options.md docs/intermediate-format.md
@@ -147,6 +145,8 @@ include tools/amd_qualification.sh
 include docs/benchmark.md docs/benchmarks.md docs/cells.md docs/cumulus-new-tiedtke.md
 include docs/public-cumulus-aerosol.md docs/cumulus-mskf.md docs/mp40-aerosol-status.md
 include docs/dev/a65-preparation-peaks.md docs/dev/mynn-gsd41.md docs/dev/verify-exact.md
+# The install page sends RW-WPS archive builders here.
+include docs/dev/rw-wps-sealed-archives.md
 include docs/ensemble-output-contract.md docs/ensemble-wrf-stochastic-import.md
 include docs/awips-export.md docs/gf_gamma_known_delta.md docs/grib2-export.md docs/install.md docs/simulated-radar.md
 include docs/migrating-from-wps.md docs/ml-export.md docs/mpas-seam.md
@@ -154,6 +154,7 @@ include docs/mpas-mesh-generation.md
 include docs/native_source_adapters.md docs/nest-lifecycle.md docs/nowcast-frames.md docs/obs-scorecard.md
 include docs/verify-ensemble.md
 include docs/cf-diagnostic-rendering.md
+include docs/kernel_packs.md
 include docs/render-output-layout.md docs/run-output-folders.md docs/run-plan.md
 include docs/scoreboard-nightly.md docs/water-temperature-overlay.md
 recursive-include docs/manual *.md

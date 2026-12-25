@@ -137,6 +137,16 @@ class NativePhysicsSession:
             self.precipitation_window = SurfacePrecipitationWindow(native, dims['nCellsSolve'],
                                                                    config.selectors, cuda_device)
             external.update(self.precipitation_window.operations())
+        # RP13, SW3 (correct mode): the surface shortwave follows the sun between radiation calls (sunshine_v842).
+        self.surface_sunshine = None
+        from .sunshine_v842 import wanted as sunshine_wanted
+        if sunshine_wanted(config):
+            if cuda_device is None:
+                raise RuntimeError('correct mode scales the surface shortwave on the CUDA device (RP13, SW3); '
+                                   'this session has none')
+            from .sunshine_v842 import SurfaceSunshine
+            self.surface_sunshine = SurfaceSunshine(native, layout, cuda_device)
+            external.update(self.surface_sunshine.operations())
         external.update(core_operations or {})
         self.hooks = NativeDriverHooks(native, self.arguments,
             after_call=self.after_call, external=external,

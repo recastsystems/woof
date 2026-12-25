@@ -33,11 +33,13 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 
 from .errors import MpasPortError
 from . import engines
+from . import point_products
 from . import render_door
 from . import step_watch
 from .fine_regions import separate_regions, wide_window
@@ -66,7 +68,17 @@ BUDGET_REFUSED_RC = 4
 #: killed the forecast with it.
 BUDGET_DEFERRED_RC = 5
 
-#: The standard map set.  The renderer's own slugs: a member a history
+#: The one map of precipitation type (rw_wrfbatch's stored field ``wrf_precip_type_rate``), and the sheet of four yes/no
+#: maps a renderer built before it draws in its place.
+PRECIPITATION_TYPE_MAP = "var:wrf_precip_type_rate"
+PRECIPITATION_TYPE_SHEET = "precipitation_type"
+#: Maps another default map shows better: drawn when named (``woof hex render --products``) or listed for a view
+#: (WOOF_HEX_VIEW_PRODUCTS).
+REPLACED_PRODUCTS = (PRECIPITATION_TYPE_SHEET, "categorical_rain", "categorical_freezing_rain",
+                     "categorical_ice_pellets", "categorical_snow", "cloud_cover_levels")
+
+#: The standard map set (``--map-set standard``: what every view drew by default through 0.7.13). The default,
+#: ``--map-set full``, adds MORE_PRODUCTS and the longer windows below. The renderer's own slugs: a member a history
 #: cannot draw is named in the manifest with the catalog's reason, never
 #: dropped silently (``render_door`` standard-set mode).
 GLOBAL_PRODUCTS = (
@@ -88,7 +100,10 @@ GLOBAL_PRODUCTS = (
     "simulated_ir_satellite",
     "sbcape",
     "composite_reflectivity",
-    "precipitation_type",
+    # Rain, freezing rain, ice pellets and snow in one map, a colour a type, shaded by rate. THE BREAKAGE THIS PREVENTS
+    # (120 km globe, Europe view, 16 Dec 2026 13Z): `precipitation_type` is one sheet of four small yes/no maps in one
+    # red, so no map showed where rain turned to snow. It and the four categorical maps are drawn when named.
+    PRECIPITATION_TYPE_MAP,
 )
 #: Interval products: each is the difference (or the extreme) of several
 #: stored frames, so each needs the frames its window spans.  The value is
@@ -115,7 +130,25 @@ WINDOWED_REQUIREMENTS = {
     "uh_2to5km_3h_max": (1, 3),
     "uh_2to5km_run_max": (1, 1),
 }
+#: The windows ``--map-set full`` adds: 12 h precipitation, the hour's strongest wind, and the first day, second day and
+#: two-day extremes of wind, 2 m temperature, dewpoint, relative humidity and vapour pressure deficit.
+MORE_WINDOWS = {
+    "qpf_12h": (12, 12),
+    "10m_wind_1h_max": (1, 1),
+    **{f"10m_wind_{hours}h_max": (1, need) for hours, need in (("0_24", 24), ("24_48", 48), ("0_48", 48))},
+    **{f"2m_{field}_{hours}h_{which}": (1, need) for field in ("temp", "dewpoint", "rh", "vpd")
+       for hours, need in (("0_24", 24), ("24_48", 48), ("0_48", 48)) for which in ("max", "min", "range")},
+}
+STANDARD_WINDOWS = tuple(WINDOWED_REQUIREMENTS)
+MORE_WINDOWS = {slug: need for slug, need in MORE_WINDOWS.items() if slug not in STANDARD_WINDOWS}
+WINDOWED_REQUIREMENTS = {**WINDOWED_REQUIREMENTS, **MORE_WINDOWS}
 WINDOWED_PRODUCTS = tuple(WINDOWED_REQUIREMENTS)
+#: The run's snowfall so far, at 10:1 and by the Kuchera ratio. They read the whole stored series, so they are drawn with
+#: the windowed maps, but only on a view with snow in it (the snow row of REGIME_PRODUCTS). They need no even spacing:
+#: every stored hour from F001 on closes one.
+SNOWFALL_TOTALS = ("snow_10to1_total", "snow_kuchera_total")
+#: Every map that reads the whole series rather than its own frame.
+SERIES_PRODUCTS = WINDOWED_PRODUCTS + SNOWFALL_TOTALS
 #: Windowed maps only a regional view draws: storm-scale swaths that a global view's spacing cannot hold.
 REGIONAL_WINDOWED_PRODUCTS = ("uh_2to5km_1h_max", "uh_2to5km_3h_max", "uh_2to5km_run_max")
 BASE_GLOBAL_PRODUCTS = GLOBAL_PRODUCTS
@@ -126,7 +159,13 @@ REGIONAL_EXTRA_PRODUCTS = (
     "850mb_height_winds",
     "925mb_height_winds",
     "mucape",
-    "cloud_cover_levels",
+    # Total, low, middle and high cloud, a full-size map each. THE BREAKAGE THIS PREVENTS (Europe view, 16 Dec 2026
+    # 13Z): the one cloud map drawn by default was `cloud_cover_levels`, three thumbnails on a 1104 x 427 sheet beside
+    # maps of 1400 x 1000.
+    "cloud_cover",
+    "low_cloud_cover",
+    "middle_cloud_cover",
+    "high_cloud_cover",
     # 1 km AGL reflectivity and running-max updraft helicity (woof.hex.uh_layers), alone and over composite and
     # 1 km reflectivity.  A run without the UH fields names each UH map unavailable ("not stored"); none is drawn.
     "1km_reflectivity",
@@ -162,9 +201,47 @@ REGIONAL_EXTRA_PRODUCTS = (
     # columns (fork jacobbieker/woof PR 433; the rest of that PR's set was already here).
     "lightning_threat_3",
     "10m_wind_gusts",
+    # Hail size: the hour's largest stone and the run's, from the hail model that runs by itself with cells finer than
+    # 4 km, and at the ground from the microphysics (woof.hex.hailcast). THE BREAKAGE THIS PREVENTS: every such run
+    # paid for the hail model and no hail map was drawn. A run without the fields names each one unavailable.
+    "hail_max_hailcast",
+    "hail_max_hailcast_run",
+    "hail_max_surface",
+    "hail_max_surface_run",
 )
-GLOBAL_PRODUCTS = BASE_GLOBAL_PRODUCTS + WINDOWED_PRODUCTS
+GLOBAL_PRODUCTS = BASE_GLOBAL_PRODUCTS + STANDARD_WINDOWS
 REGIONAL_PRODUCTS = GLOBAL_PRODUCTS + REGIONAL_EXTRA_PRODUCTS
+
+#: What ``--map-set full`` (the default) adds on every view: every other map a hex frame carries the fields for. THE
+#: BREAKAGE THIS PREVENTS (0.7.13): the doors drew 15 to 49 maps where the same frames draw 118, so visibility, fog,
+#: humidity aloft, heat index and fire weather were made only for someone who knew their names, while ArWen drew every
+#: named map it could. Left out, and drawn when named: the ECAPE family (it doubles the time of a view), the single
+#: wind and transport components, REPLACED_PRODUCTS, and maps that repeat another's shading without its winds.
+MORE_PRODUCTS = (
+    "2m_relative_humidity_10m_winds", "visibility", "fog_flag",
+    "apparent_temperature_2m", "heat_index_2m", "wind_chill_2m", "wetbulb_2m", "wbgt_2m", "vpd_2m",
+    "fire_weather_composite", "hot_dry_windy", "haines_low", "haines_mid", "haines_high",
+    "100m_wind_speed", "2m_temperature_mslp_isobars", "mslp_10m_wind_speed",
+    "olr", "snow_accumulation_liquid", "850mb_specific_humidity", "500mb_omega",
+    "200mb_height_winds", "700mb_height_winds",
+    "250mb_height_wind_speed", "300mb_height_wind_speed", "500mb_height_wind_speed",
+    "200mb_temperature_height_winds", "250mb_temperature_height_winds", "300mb_temperature_height_winds",
+    "500mb_temperature_height_winds", "600mb_temperature_height_winds", "700mb_temperature_height_winds",
+    "200mb_rh_height_winds", "300mb_rh_height_winds", "500mb_rh_height_winds", "700mb_rh_height_winds",
+    "850mb_rh_height_winds", "700mb_dewpoint_height_winds", "850mb_dewpoint_height_winds",
+    "200mb_absolute_vorticity_height_winds", "300mb_absolute_vorticity_height_winds",
+    "700mb_absolute_vorticity_height_winds", "850mb_absolute_vorticity_height_winds",
+    "isotherm_height_minus10c", "isotherm_height_minus20c",
+    "cloud_fraction_column_max", "cloud_water_column_max", "rain_water_column_max", "cloud_ice_column_max",
+    "snow_column_max", "graupel_column_max",
+)
+#: Added on a regional view alone, beside MORE_PRODUCTS: vertical motion and lightning at a storm's own scale.
+MORE_REGIONAL_PRODUCTS = ("1km_vertical_velocity", "3km_vertical_velocity", "lightning_threat_1", "lightning_threat_2",
+                          "pr92_flash_rate", "hail_max_column", "hail_max_column_run")
+#: The regional extras that are storm-scale, so the global view does not take them in the full set either.
+STORM_SCALE = ("uh_", "_uh", "hail_", "lightning_", "1km_reflectivity")
+#: What the full set adds to the global view: the regional extras a global spacing can hold, and MORE_PRODUCTS.
+MORE_GLOBAL_PRODUCTS = tuple(p for p in REGIONAL_EXTRA_PRODUCTS if not any(w in p for w in STORM_SCALE)) + MORE_PRODUCTS
 
 #: The maps a tropical cyclone's own view draws (woof.hex.tc_products): pressure and wind, the run's wind swath and
 #: the satellite picture, each with the track, centres and wind radii drawn over it.
@@ -196,7 +273,12 @@ REGIME_PRODUCTS = (
                                 "var:wrf_snow_level_ft")),
     ("high ground under 700 hPa", "terrain_700", ("700mb_temperature_height_winds",)),
     ("high ground under 600 hPa", "terrain_600", ("600mb_temperature_height_winds",)),
-    ("snow", "snow", ("snow_depth_total", "categorical_snow", "snow_column_max", "snowfall_window")),
+    # The two run totals read the accumulated snow and graupel every suite stores. The land model's own snowfall depth is
+    # asked for only where a frame holds it (regime_products). THE BREAKAGE THIS PREVENTS (woof hex 0.7.13, a December
+    # run over snow on the default suite): this row asked for the land model's depth alone, which only the RUC land
+    # model writes, so the run gave snow on the ground and a yes/no snow map and no map of the snowfall.
+    ("snow", "snow", ("snow_depth_total", "categorical_snow", "snow_column_max", *SNOWFALL_TOTALS,
+                      "snowfall_window")),
     ("sea ice", "ice", ("var:wrf_seaice",)),
     ("open sea", "sea", ("var:wrf_sst",)),
 )
@@ -215,37 +297,72 @@ CONTEXT_LEFT_OUT = ("sbcape", "mlcape", "mucape", "sbcin", "mlcin", "mucin", "st
                     "srh_0_1km", "srh_0_3km", "bulk_shear_0_1km", "bulk_shear_0_6km")
 #: The per-view product lists an order may name instead (the site's per-view table and the order's choice), as JSON
 #: {view: [slugs]}: a view named draws only the members of its list, in the order the door builds; a view not named draws
-#: its whole set. Unset, empty or "full": every view its whole set (the default). "lite" (opt-in): refined-context
-#: less CONTEXT_LEFT_OUT, every other view whole.
+#: its whole set. Unset, empty or "full": every view its whole set (the default). "standard" (opt-in, the quicker set):
+#: every view what 0.7.13 drew by default, less MORE_PRODUCTS and MORE_WINDOWS. "lite" (opt-in): the standard set, with
+#: refined-context less CONTEXT_LEFT_OUT too. ``woof hex products --map-set`` sets the same choice.
 VIEW_PRODUCTS_ENV = "WOOF_HEX_VIEW_PRODUCTS"
+MAP_SETS = ("full", "standard", "lite")
+#: The table row that speaks for every view with no row of its own.
+EVERY_VIEW = "*"
 
 
 def view_products_table() -> dict:
     """{view: ("keep" | "drop", slugs)} from VIEW_PRODUCTS_ENV, else the default (every view whole). A value that is
-    not "full", "lite" or a JSON object of slug lists stops the door with its reason (a run that silently made another
-    set than the one ordered is the breakage)."""
+    not "full", "standard", "lite" or a JSON object of slug lists stops the door with its reason (a run that silently
+    made another set than the one ordered is the breakage)."""
     text = os.environ.get(VIEW_PRODUCTS_ENV, "").strip()
     if not text or text.lower() == "full":
         return {}
+    if text.lower() == "standard":
+        return standard_table()
     if text.lower() == "lite":
-        return {"refined-context": ("drop", frozenset(CONTEXT_LEFT_OUT))}
+        table = standard_table()
+        return {**table, "refined-context": ("drop", table[EVERY_VIEW][1] | frozenset(CONTEXT_LEFT_OUT))}
     try:
         table = json.loads(text)
     except ValueError as error:
-        raise SystemExit(f"{VIEW_PRODUCTS_ENV} is not full, lite or JSON: {error}") from None
+        raise SystemExit(f"{VIEW_PRODUCTS_ENV} is not full, standard, lite or JSON: {error}") from None
     if not isinstance(table, dict) or not all(
             isinstance(v, list) and all(isinstance(p, str) for p in v) for v in table.values()):
-        raise SystemExit(f"{VIEW_PRODUCTS_ENV} must be full, lite or a JSON object of slug lists, got {text[:200]}")
-    return {str(view): ("keep", frozenset(slugs)) for view, slugs in table.items()}
+        raise SystemExit(f"{VIEW_PRODUCTS_ENV} must be full, standard, lite or a JSON object of slug lists, got "
+                         f"{text[:200]}")
+    renamed = render_door.RENAMED_PRODUCTS
+    return {str(view): ("keep", frozenset(renamed.get(p, p) for p in slugs)) for view, slugs in table.items()}
+
+
+def standard_table() -> dict:
+    """The view table of ``--map-set standard``: every view less what the full set adds to it."""
+    added = frozenset(MORE_WINDOWS) | frozenset(MORE_PRODUCTS) | frozenset(MORE_REGIONAL_PRODUCTS)
+    return {EVERY_VIEW: ("drop", added), "global": ("drop", added | frozenset(MORE_GLOBAL_PRODUCTS))}
+
+
+def standard_only(name: str, products) -> tuple:
+    """The members of ``products`` the standard set draws on view ``name``."""
+    return view_kept(name, products, standard_table())
 
 
 def view_kept(name: str, products, table: dict) -> tuple:
     """``products`` less what the view table leaves out of view ``name`` (all of them when the table has no row)."""
-    row = table.get(name)
+    row = table.get(name) or table.get(EVERY_VIEW)
     if row is None:
         return tuple(products)
     how, slugs = row
     return tuple(p for p in products if (p in slugs) == (how == "keep"))
+
+
+def when_shown(name: str, table: dict) -> tuple:
+    """The heat stress and wind chill maps view ``name`` draws only where a frame has something to show on them: all of
+    them, less those the view's own list names."""
+    how, slugs = table.get(name) or ("drop", frozenset())
+    return tuple(p for p in render_door.HEAT_AND_COLD_PRODUCTS if how == "drop" or p not in slugs)
+
+
+def view_named(name: str, products, table: dict) -> tuple:
+    """:func:`view_kept`, and with it the maps view ``name``'s own list names that the default no longer draws
+    (REPLACED_PRODUCTS): a list written for 0.7.13 that names ``precipitation_type`` still draws it."""
+    how, slugs = table.get(name) or ("drop", frozenset())
+    named = [p for p in REPLACED_PRODUCTS if p in slugs and p not in products] if how == "keep" else []
+    return (*view_kept(name, products, table), *named)
 
 
 def _view_cells(lat_deg, lon_deg, window: str, mesh) -> "object | None":
@@ -307,6 +424,7 @@ def regime_fields(mesh, histories) -> "dict | None":
         snow = np.zeros(lat.shape, dtype=bool)
         ice = np.zeros(lat.shape, dtype=bool)
         water = None
+        snowfall_depth = False
         for frame in frames:
             with NETCDF, Dataset(frame) as data:
                 names = data.variables
@@ -322,8 +440,12 @@ def regime_fields(mesh, histories) -> "dict | None":
                         terrain = read("ter")
                 if "snowh" in names:
                     snow |= np.nan_to_num(read("snowh")) >= SNOW_DEPTH_M
+                # Accumulated snow: metres of snow from the RUC land model, else mm of water from the microphysics.
                 if "snowfallac" in names:
-                    snow |= np.nan_to_num(read("snowfallac")) > 0.1
+                    snowfall_depth = True
+                    snow |= np.nan_to_num(read("snowfallac")) > 0.001
+                if "snownc" in names:
+                    snow |= np.nan_to_num(read("snownc")) > 0.1
                 if "xice" in names:
                     ice |= np.nan_to_num(read("xice")) >= SEA_ICE_FRACTION
                 if water is None and "xland" in names:
@@ -332,7 +454,8 @@ def regime_fields(mesh, histories) -> "dict | None":
                     water = np.nan_to_num(read("landmask")) < 0.5
         if terrain is None or terrain.shape != lat.shape:
             return None
-        fields = {"lat": lat, "lon": lon, "terrain": terrain, "snow": snow, "ice": ice}
+        fields = {"lat": lat, "lon": lon, "terrain": terrain, "snow": snow, "ice": ice,
+                  "snowfall_depth": snowfall_depth}
         if water is not None and water.shape == lat.shape:
             fields["water"] = water
         return fields
@@ -358,10 +481,11 @@ def regime_products(fields, window: str, mesh) -> tuple[tuple[str, ...], list[st
              "sea": bool("water" in fields and float(np.mean(fields["water"][cells])) >= OPEN_SEA_SHARE)}
     added: list[str] = []
     why: list[str] = []
+    absent = set() if fields.get("snowfall_depth", True) else {"snowfall_window"}
     for reason, test, products in REGIME_PRODUCTS:
         if tests[test]:
             why.append(reason)
-            added += [p for p in products if p not in added]
+            added += [p for p in products if p not in added and p not in absent]
     return tuple(added), why
 
 
@@ -395,15 +519,22 @@ def windowed_for_history(histories: list[Path], start: str) -> tuple[tuple[str, 
     return tuple(requested), withheld
 
 #: Where a mesh WITHOUT a refined region is also drawn regionally.  A view,
-#: not a case: ground extents in km, dx from the mesh cells inside it.
+#: not a case: ground extents in km, dx from the mesh cells inside it.  One
+#: close-up a continent: THE BREAKAGE THIS PREVENTS (woof hex 0.7.15, a 60 km
+#: globe): South America, Africa, Asia and Australia had no map closer than
+#: the whole globe, where North America and Europe had their own.
 DEFAULT_REGIONS = {
     "north-america": "region:40,-97,7000,4600",
     "europe": "region:50,12,5200,3800",
+    "south-america": "region:-20,-60,5600,7800",
+    "africa": "region:2,20,8000,8200",
+    "asia": "region:32,100,9000,6000",
+    "australia": "region:-30,145,6400,4400",
 }
 
 #: Points a sounding and meteogram are drawn at when none are named.  A
-#: refined mesh takes those inside its refined core; a uniform mesh takes the
-#: first ``DEFAULT_GLOBAL_POINT_COUNT``.
+#: refined mesh takes those inside its refined core; a uniform mesh takes
+#: ``GLOBAL_POINTS``.
 DEFAULT_POINTS = (
     ("Oklahoma City", 35.47, -97.52),
     ("Wichita", 37.69, -97.34),
@@ -421,7 +552,14 @@ DEFAULT_POINTS = (
     ("Nairobi", -1.29, 36.82),
     ("New Delhi", 28.61, 77.21),
 )
-DEFAULT_GLOBAL_POINT_COUNT = 6
+#: The soundings of a uniform global mesh: one or two a continent.
+#: THE BREAKAGE THIS PREVENTS (0.7.13, a 120 km globe): a globe drew Oklahoma
+#: City, Wichita and Dodge City, two grid cells apart, beside London, Tokyo
+#: and Sydney, and none in South America, Africa or India; an ensemble on a
+#: globe drew six Plains cities.
+GLOBAL_POINTS = tuple(p for name in ("Oklahoma City", "Sao Paulo", "London", "Nairobi", "New Delhi", "Tokyo",
+                                     "Sydney") for p in DEFAULT_POINTS if p[0] == name)
+DEFAULT_GLOBAL_POINT_COUNT = len(GLOBAL_POINTS)
 EARTH_RADIUS_KM = 6371.229
 
 #: Cities a LIMITED-AREA run takes its soundings at when none are named: the
@@ -569,13 +707,17 @@ def mesh_point_check(mesh, points) -> tuple[list, list, tuple[float, float]] | N
     return on_mesh, off_mesh, centre_deg
 
 
-def region_default_points(check: tuple[list, list, tuple[float, float]]) -> list:
-    """The cities of :data:`REGION_CITIES` on a limited-area mesh, nearest its
-    centre first, or the domain centre when none is on it."""
+def region_default_points(check: tuple[list, list, tuple[float, float]],
+                          requested: tuple[float, float] | None = None) -> list:
+    """A limited-area run's default points: the place it was asked for (``requested``, else the domain's centre), then
+    the cities of :data:`REGION_CITIES` on its mesh, nearest that place first."""
 
     on_mesh, _off, (clat, clon) = check
-    on_mesh = sorted(on_mesh, key=lambda p: great_circle_km(clat, clon, p[1], p[2]))
-    return on_mesh[:DEFAULT_REGION_POINT_COUNT] or [("Domain centre", round(clat, 3), round(clon, 3))]
+    name, lat, lon = "Domain centre", round(clat, 3), round(clon, 3)
+    if requested is not None:
+        name, (lat, lon) = point_products.REQUESTED_POINT, requested
+    cities = sorted(on_mesh, key=lambda p: great_circle_km(lat, lon, p[1], p[2]))
+    return point_products.centre_first(cities, name, lat, lon)[:DEFAULT_REGION_POINT_COUNT]
 
 POINTS_ENV = engines.POINTS.env_names[0]
 
@@ -605,6 +747,7 @@ def add_label_arguments(parser) -> None:
              "to the product stage. Default: composed from the run's own records "
              "(shape, finest spacing, init source and time)")
     add_view_label_argument(parser, forwarded=True)
+    point_products.add_point_arguments(parser)
 
 
 def add_view_label_argument(parser, *, forwarded: bool = False) -> None:
@@ -621,7 +764,7 @@ def add_view_label_argument(parser, *, forwarded: bool = False) -> None:
 
 
 def label_argv(args) -> list[str]:
-    """The ``woof hex products`` flags a door forwards for its labels."""
+    """The ``woof hex products`` flags a door forwards for its labels and its point pictures."""
 
     argv: list[str] = []
     if getattr(args, "model_label", None):
@@ -630,7 +773,7 @@ def label_argv(args) -> list[str]:
         argv += ["--brand", str(args.brand)]
     for item in getattr(args, "view_label", None) or ():
         argv += ["--view-label", str(item)]
-    return argv
+    return argv + point_products.point_argv(args)
 
 
 # ---------------------------------------------------------------------------
@@ -681,6 +824,75 @@ def view_title(view: str, *, moving: bool = False) -> str:
     while words and len(" ".join(words)) + 1 + SPACING_TEXT_ROOM > render_door.GRID_LABEL_MAX_CHARS:
         words.pop()
     return f"{' '.join(words)} {token}" if words else token
+
+
+def fine_centre(mesh) -> tuple[float, float] | None:
+    """(lat, lon) of a mesh's finest cells: a zoom globe's core (the largest of several apart), a limited-area mesh's
+    middle; None for a globe of one spacing (its finest cells are everywhere) or a grid that cannot be read."""
+    if mesh is None:
+        return None
+    apart = separate_regions(mesh)
+    if apart:
+        return apart[0]["lat"], apart[0]["lon"]
+    try:
+        import numpy as np
+        from netCDF4 import Dataset
+
+        from .netcdf_lock import NETCDF
+        with NETCDF, Dataset(mesh) as grid:
+            lat = np.asarray(grid["latCell"][:], dtype=np.float64)
+            lon = np.asarray(grid["lonCell"][:], dtype=np.float64)
+            area = np.asarray(grid["areaCell"][:], dtype=np.float64)
+    except (OSError, ValueError, KeyError, IndexError, TypeError, ImportError):
+        return None
+    if area.size == 0:
+        return None
+    fine = area <= 1.6 * np.percentile(area, 0.5)
+    xyz = np.stack((np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)), axis=1)[fine].mean(axis=0)
+    norm = float(np.linalg.norm(xyz))
+    if norm < 0.5:
+        return None
+    return math.degrees(math.asin(float(xyz[2]) / norm)), math.degrees(math.atan2(float(xyz[1]), float(xyz[0])))
+
+
+#: The views a regional or zoom run's maps headline by their place (place_view_title), and the words around it.
+PLACE_VIEWS = {"refined-core": "{place}", "region": "{place}", "refined-context": "Around {place}"}
+
+
+def place_view_title(view: str, place: str | None, spacing: str | None = None, *, moving: bool = False) -> str | None:
+    """A regional or zoom view's headline by its place: ``Oklahoma City 3-12 km``, ``Around Oklahoma City 3-96 km``.
+    ``spacing`` is the view's own plain spacing where the door knows it (a limited-area mesh's, finest first), else the
+    converter fills it from the cells the picture samples.  None for any other view, a run that follows a storm, or
+    a run with no place.
+
+    THE BREAKAGE THIS PREVENTS (row 854 of the 20 Dec 2026 list): a regional map's headline never said where it was,
+    only ``Region`` or ``Core zoom`` and a spacing such as ``6.8-3 km``."""
+
+    if not place or moving or view not in PLACE_VIEWS:
+        return None
+    token = render_door.GRID_LABEL_SPACING_TOKEN
+    label = fit_view_label(f"{PLACE_VIEWS[view].format(place=place)} {token}")
+    return label.replace(token, spacing) if spacing else label
+
+
+def view_place(mesh, requested: tuple[float, float] | None) -> str | None:
+    """The place a run's regional and core maps are headlined by: the one it was asked for, else its finest cells'."""
+    from . import places
+
+    centre = requested if requested is not None else fine_centre(mesh)
+    return places.short_name(*centre) if centre is not None else None
+
+
+def region_captions(fine) -> dict[str, str]:
+    """The headline of each separate fine region's view: the region's name in the spec, else the place it is over.
+
+    THE BREAKAGE THIS PREVENTS (``zoom --storms``, 23 Dec 2026): four storm areas in Florida, Europe and Africa have
+    their mean in the Atlantic, and the map of the Florida one was headlined ``44.77N 23.23W 3-17 km``."""
+    from . import places
+
+    return {"refined-core" if i == 0 else f"refined-core-{i + 1}":
+            fit_view_label(f"{r.get('name') or places.short_name(r['lat'], r['lon'])} "
+                           f"{render_door.GRID_LABEL_SPACING_TOKEN}") for i, r in enumerate(fine)}
 
 
 def caller_view_label(text: str) -> str:
@@ -944,15 +1156,36 @@ def moving_window_history(forecast_dir: Path | None, histories: list[Path], mesh
     sibling roster member, a future segment, or a failed attempt beyond the next
     segment's start. At a shared time the newer segment's carried state wins.
     """
+    return moving_window(forecast_dir, histories, mesh, init)[:2]
+
+
+def moving_window(forecast_dir: Path | None, histories: list[Path], mesh: Path, init: Path | None,
+                  ) -> tuple[list[Path], dict[str, tuple[Path, Path | None]], dict[str, tuple[Path, Path, Path | None]]]:
+    """:func:`moving_window_history`, and for each move the older mesh's frame of the same time.
+
+    The third item is ``{stamp: (frame, grid, init)}``: at that time the run went from this frame's mesh to the mesh
+    of the frame the list holds. The two frames hold the same totals on two meshes, which is what joins the rain on
+    either side of a move (:mod:`woof.hex.moving_totals`)."""
     sources = {str(p): (mesh, init) for p in histories}
+    joins: dict[str, tuple[Path, Path, Path | None]] = {}
     if forecast_dir is None or moving_controller(forecast_dir) is None:
-        return histories, sources
+        return histories, sources, joins
     segment = Path(forecast_dir).resolve().parent
     stamps = [frame_stamp(p) for p in histories]
     if not stamps or any(s is None for s in stamps):
-        return histories, sources
+        return histories, sources, joins
     first = min(stamps)
     by_time = {}
+
+    def begins(stamp, grid):
+        # Frames of an attempt past this start are not the run's. A segment made again from the same start keeps the
+        # older mesh's frame the first attempt met.
+        for late in [s for s in joins if s > stamp]:
+            del joins[late]
+        older = by_time.get(stamp)
+        if older is not None and stamp not in joins and Path(sources[str(older)][0]) != Path(grid):
+            joins[stamp] = (older, *sources[str(older)])
+
     for previous in sorted(segment.parent.glob("segment-*")):
         if previous.name >= segment.name:
             continue
@@ -970,13 +1203,16 @@ def moving_window_history(forecast_dir: Path | None, histories: list[Path], mesh
         earlier = [(stamp, p) for stamp, p in earlier if stamp is not None]
         if earlier:
             begin = min(stamp for stamp, _ in earlier)
+            begins(begin, grid)
             by_time = {stamp: p for stamp, p in by_time.items() if stamp < begin}
         for stamp, path in earlier:
-            if stamp is not None and stamp < first:
+            if stamp is not None and stamp <= first:
                 by_time[stamp] = path
                 sources[str(path)] = (grid, initial)
+    begins(first, mesh)
+    by_time = {stamp: p for stamp, p in by_time.items() if stamp < first}
     by_time.update({frame_stamp(p): p for p in histories})
-    return [by_time[stamp] for stamp in sorted(by_time)], sources
+    return [by_time[stamp] for stamp in sorted(by_time)], sources, joins
 
 
 def _mesh_row_spacing(mesh_name: str | None, mesh: Path | None,
@@ -996,16 +1232,39 @@ def _mesh_row_spacing(mesh_name: str | None, mesh: Path | None,
             fine = row.fine_dx_m or row.nominal_dx_m
             return (float(fine) / 1000.0 if fine else None,
                     float(row.background_km) if row.background_km else None)
-    if mesh_name:
+    # The registered mesh by the name the run recorded, else by the name its grid file gives itself
+    # (``x1.40962.grid.nc``). THE BREAKAGE THIS PREVENTS (0.7.13, a 120 km globe): a run that recorded no mesh name
+    # was branded from the grid's measured median edge, 121.2 km, and every sounding and meteogram read
+    # "Global 121 km" on the mesh registered and ordered as 120 km.
+    names = [mesh_name] if mesh_name else []
+    if mesh is not None:
+        from .forecast_door import grid_mesh_name
+        names.append(grid_mesh_name(Path(mesh)))
+    for name in names:
         try:
             from .forecast_door import load_registry
-            row = load_registry().get(mesh_name)
+            row = load_registry().get(name)
         except Exception:  # noqa: BLE001
             row = None
         if row is not None and row.nominal_dx_m:
             coarse = row.coarsest_dx_m or row.nominal_dx_m
             return float(row.nominal_dx_m) / 1000.0, float(coarse) / 1000.0
     return None, None
+
+
+def registered_uniform_spacing(mesh_name: str | None, mesh: Path | None) -> str | None:
+    """The spacing every view of a registered quasi-uniform mesh is headlined with (``"120 km"``), or ``None`` for a
+    variable mesh or one no registered row names, whose views keep the converter's measured spacing.
+
+    THE BREAKAGE THIS PREVENTS (0.7.15, a 120 km globe): the converter filled each view's ``{spacing}`` from the median
+    cell edge it sampled, 121.2 km, so the maps read "Europe 121 km" and "North America 121 km" on the mesh registered
+    and ordered as 120 km, beside soundings that read "Global 120 km"."""
+
+    fine, coarse = _mesh_row_spacing(mesh_name, mesh)
+    if not fine or not coarse or abs(fine - coarse) > 1e-6 * max(fine, coarse):
+        return None
+    # A registry row of a variable mesh may name only its finest spacing: the grid itself says whether it is uniform.
+    return f"{fine:g} km" if mesh_is_uniform_globe(mesh) else None
 
 
 def _mesh_file_spacing(mesh: Path | None) -> tuple[float | None, float | None]:
@@ -1140,22 +1399,46 @@ def native_output_frames(forecast_dir: Path) -> list[Path]:
     return []
 
 
-def histories_without_surface_pressure(histories: list[Path]) -> list[Path]:
-    """The source's frames when its first carries neither ``surface_pressure`` nor ``PSFC``, else ``[]``.
+#: What rw_hex_points reads at the ground of every frame, each under the names a history may carry it by: a sounding
+#: and a meteogram start from them.
+POINT_GROUND = (("surface_pressure", "PSFC"), ("t2m", "t2", "T2"), ("q2", "Q2"), ("u10", "U10"), ("v10", "V10"))
 
-    One header read by the Rust reader: every frame of a run comes from the same stream, so the first
-    answers for all of them.
+
+def maps_in_tree(out_case: Path) -> int:
+    """The maps a case's tree holds, whoever drew them (this pass, or the draws while the forecast ran); the point
+    pictures are counted apart."""
+
+    try:
+        return sum(1 for png in Path(out_case).rglob("*.png") if png.relative_to(out_case).parts[0] != "points")
+    except OSError:
+        return 0
+
+
+def histories_without_ground(histories: list[Path]) -> tuple[list[Path], list[str]]:
+    """``(frames, names)``: the source's frames and the ground fields of :data:`POINT_GROUND` they lack, when its first
+    or its last frame lacks one, else ``([], [])``.
+
+    Two header reads by the Rust reader: every frame after the first comes from the forecast's own stream, so the last
+    answers for them; the first is the start's (it may keep a 2 m temperature the stream never writes).
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.13, the `none` suite, a 1 h 3 km region, 21 Dec 2026): the frames had
+    no t2m, q2, u10 or v10 (no surface layer), rw_hex_points refused ("carries no T2, which a sounding needs"), and
+    the products ended with exit 1, every map drawn. Only surface_pressure was looked for.
     """
 
     from woof.netcdf_bridge import open_dataset
 
     if not histories:
-        return []
-    try:
-        names = set(open_dataset(Path(histories[0])).variables)
-    except Exception:
-        return []  # unreadable here: rw_hex_points names the defect itself
-    return [] if names & {"surface_pressure", "PSFC"} else [Path(p) for p in histories]
+        return [], []
+    for frame in dict.fromkeys((Path(histories[0]), Path(histories[-1]))):
+        try:
+            names = set(open_dataset(frame).variables)
+        except Exception:
+            continue  # unreadable here: rw_hex_points names the defect itself
+        absent = [ways[0] for ways in POINT_GROUND if not names & set(ways)]
+        if absent:
+            return [Path(p) for p in histories], absent
+    return [], []
 
 
 def discover_histories(source: Path) -> list[Path]:
@@ -1709,23 +1992,21 @@ def fine_union_centre(regions: list[dict]) -> tuple[float, float, float]:
 
 
 def fine_region_points(regions: list[dict]) -> list[tuple[str, float, float]]:
-    """Each fine region's default soundings: the cities of REGION_CITIES inside its box, nearest its centre first,
-    else the finest cell nearest its centre ("Core zoom centre", "Core zoom 2 centre", ...)."""
+    """Each fine region's default soundings: the finest cell nearest its centre ("Core zoom centre", "Core zoom 2
+    centre", ...), then the cities of REGION_CITIES inside its box, nearest its centre first."""
     points: list[tuple[str, float, float]] = []
     for number, region in enumerate(regions, start=1):
         reach = 0.5 * min(region["width_km"], region["height_km"])
         inside = sorted((p for p in REGION_CITIES
                          if great_circle_km(region["lat"], region["lon"], p[1], p[2]) <= reach),
                         key=lambda p: great_circle_km(region["lat"], region["lon"], p[1], p[2]))
-        if inside:
-            points += [p for p in inside[:FINE_REGION_POINT_COUNT] if p not in points]
-        else:
-            # The spec's own name for the region when it gives one (render-anywhere item 41), else the view's.
-            name = region.get("name") or view_title(
-                "refined-core" if number == 1 else f"refined-core-{number}").replace(
-                render_door.GRID_LABEL_SPACING_TOKEN, "").strip()
-            cell = region["centre_cell"]
-            points.append((f"{name} centre", cell["lat"], cell["lon"]))
+        # The spec's own name for the region when it gives one (render-anywhere item 41), else the view's.
+        name = region.get("name") or view_title(
+            "refined-core" if number == 1 else f"refined-core-{number}").replace(
+            render_door.GRID_LABEL_SPACING_TOKEN, "").strip()
+        cell = region["centre_cell"]
+        points += [p for p in point_products.centre_first(inside[:FINE_REGION_POINT_COUNT], f"{name} centre",
+                                                          cell["lat"], cell["lon"]) if p not in points]
     return points
 
 
@@ -1752,6 +2033,9 @@ def available_memory_bytes() -> int | None:
     """``MemAvailable`` from ``/proc/meminfo``; ``None`` where there is no
     such file (the door then runs one frame at a time)."""
 
+    if sys.platform == "win32":
+        from .windows_host import host_memory
+        return host_memory()[1]
     try:
         with open("/proc/meminfo", encoding="ascii", errors="replace") as stream:
             for line in stream:
@@ -1947,6 +2231,9 @@ def _merge_views(parts: list[tuple[int, dict | None, str | None]]) -> tuple[int,
             if slug and slug.strip() and slug.strip() not in drawn:
                 drawn.append(slug.strip())
         unavailable.update(m.get("products_unavailable") or {})
+    # A map one part had nothing to show on, and another part drew.
+    unavailable = {slug: why for slug, why in unavailable.items()
+                   if slug not in drawn or not str(why).startswith(render_door.NOTHING_TO_SHOW)}
     merged.update(counts=counts, products_drawn=",".join(drawn), products_unavailable=unavailable)
     # Each part wrote the store for its own frames: the hours any part could not write are the view's.
     lost = [row for m in manifests for row in ((m.get("columns") or {}).get("failed") or ())]
@@ -1959,9 +2246,9 @@ def _render_view(*, histories, mesh, init, start, out_case, scratch_root, view,
                  window, products, size, model_label, remap, exes, basemap_dir,
                  keep_scratch, frame_jobs=1, source_label=None, part="",
                  tiles="none", grid_label=None, frame_cache=None, draw_latest=False,
-                 preserve_leads=None, incremental_import=False, history_sources=None,
+                 preserve_leads=None, incremental_import=False, history_sources=None, history_joins=None,
                  output_leads=None, overlays=None, columns=True, wind_arrows=None,
-                 quiver_reference=None) -> tuple[int, dict | None, str | None]:
+                 quiver_reference=None, when_shown=()) -> tuple[int, dict | None, str | None]:
     """One view through the render door in standard-set mode (``overlays``: a renderer --overlays file)."""
 
     args = argparse.Namespace(
@@ -1971,15 +2258,16 @@ def _render_view(*, histories, mesh, init, start, out_case, scratch_root, view,
         window=window, view=view, model_label=model_label, source_label=source_label,
         grid_label=grid_label, field_set="full",
         label=None, simulation_start=start, size=size, heavy=False,
-        nc_format="cdf5", scratch=str(Path(scratch_root) / f"render-{view}{part}"),
+        nc_format="netcdf4", scratch=str(Path(scratch_root) / f"render-{view}{part}"),
         keep_scratch=keep_scratch, basemap_dir=basemap_dir,
         convert_exe=exes[0], renderer_exe=exes[1], remap=remap,
         standard_set=True, series=True, frame_jobs=frame_jobs, tiles=tiles, frame_cache=frame_cache,
         draw_latest=draw_latest, preserve_leads=preserve_leads, incremental_import=incremental_import,
-        history_sources=history_sources, output_leads=output_leads,
-        minimum_window_hours={p: spec[1] for p, spec in WINDOWED_REQUIREMENTS.items()},
+        history_sources=history_sources, history_joins=history_joins, output_leads=output_leads,
+        minimum_window_hours={**{p: spec[1] for p, spec in WINDOWED_REQUIREMENTS.items()},
+                              **{p: 1 for p in SNOWFALL_TOTALS}},
         overlays=str(overlays) if overlays else None, columns=columns, wind_arrows=wind_arrows,
-        quiver_reference=quiver_reference)
+        quiver_reference=quiver_reference, when_shown=when_shown)
     print(f"PRODUCTS view={view} window={window}", flush=True)
     try:
         rc = render_door.run_render(args)
@@ -2007,25 +2295,6 @@ def _render_view(*, histories, mesh, init, start, out_case, scratch_root, view,
     return rc, manifest, None
 
 
-def _place_points(raw: Path, out_case: Path, start: str) -> list[str]:
-    """``<case>/points/<sounding-slug|meteogram-slug>/<day>/file.png``."""
-
-    placed = []
-    init_day = start[:10]
-    for png in sorted(Path(raw).rglob("*.png")):
-        name = png.name
-        m = re.match(r"(sounding|meteogram)_(.+?)_(\d{8})_(\d{2,4})", name)
-        if not m:
-            continue
-        kind, slug, ymd = m.group(1), m.group(2), m.group(3)
-        day = f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:]}" if kind == "sounding" else init_day
-        dest = Path(out_case) / "points" / f"{kind}-{slug}" / day / name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(png), str(dest))
-        placed.append(dest.relative_to(out_case).as_posix())
-    return placed
-
-
 _LEAD_IN_NAME = re.compile(r"_(f\d{3}(?:h\d{2}m)?)\.png$")
 
 
@@ -2047,6 +2316,7 @@ nav select{width:100%;padding:6px;font:inherit;margin-bottom:8px;background:var(
 #products{max-height:70vh;overflow:auto;border:1px solid var(--line);background:var(--panel)}
 #products button{display:block;width:100%;text-align:left;padding:6px 8px;font:inherit;font-size:13px;border:0;border-bottom:1px solid var(--line);background:none;color:var(--ink);cursor:pointer;overflow-wrap:anywhere}
 #products button[aria-pressed=true]{background:var(--pick);color:var(--pickink)}
+#products .group{padding:8px 8px 3px;font-size:12px;font-weight:600;color:var(--dim);border-bottom:1px solid var(--line)}
 #stage{flex:1 1 520px;min-width:0}
 #bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px}
 #bar button{padding:5px 12px;font:inherit;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
@@ -2055,7 +2325,7 @@ nav select{width:100%;padding:6px;font:inherit;margin-bottom:8px;background:var(
 #frame{display:block;max-width:100%;height:auto;background:#fff;border:1px solid var(--line)}
 #open{font-size:13px;color:var(--dim)}
 </style></head><body>
-<header><h1>__TITLE__</h1><p>woof hex products. Run start __START__. __TOTAL__ pictures. Choose a view and a product; the slider and the arrow keys step through its frames.</p></header>
+<header><h1>__TITLE__</h1><p>woof hex maps of __CASE__, __TOTAL__ pictures. Choose a view and a map; the slider and the arrow keys step through its frames.</p></header>
 <main>
 <nav><label for="view">View</label><select id="view"></select><div id="products"></div></nav>
 <section id="stage">
@@ -2067,13 +2337,17 @@ nav select{width:100%;padding:6px;font:inherit;margin-bottom:8px;background:var(
 <script>
 const FIRST = __FIRST__;
 const DATA = __DATA__;
+const TITLES = __TITLES__;
+const GROUPS = __GROUPS__;
+const VIEWS = __VIEWS__;
+const named = n => (TITLES[n] || [n, ''])[0];
 const el = id => document.getElementById(id);
 let view = Object.keys(DATA)[0], product = null, index = 0, timer = null;
 function frames(){ return (DATA[view] || {})[product] || []; }
 function show(){
   const f = frames(); if (!f.length) return;
   index = Math.max(0, Math.min(index, f.length - 1));
-  el('frame').src = f[index][1]; el('frame').alt = product + ' ' + f[index][0];
+  el('frame').src = f[index][1]; el('frame').alt = named(product) + ' ' + f[index][0];
   el('open').href = f[index][1]; el('lead').textContent = f[index][0] + '  ' + (index + 1) + '/' + f.length;
   el('slider').max = f.length - 1; el('slider').value = index;
 }
@@ -2088,14 +2362,23 @@ function pick(name){
     const echo = frames().findIndex(x => x[0] === FIRST.reflectivity_from);
     if (echo > index) index = echo;
   }
-  for (const b of el('products').children) b.setAttribute('aria-pressed', b.dataset.name === name);
+  for (const b of el('products').querySelectorAll('button')) b.setAttribute('aria-pressed', b.dataset.name === name);
   show();
 }
 function list(){
   const box = el('products'); box.textContent = '';
-  for (const name of Object.keys(DATA[view])) {
-    const b = document.createElement('button'); b.type = 'button'; b.dataset.name = name;
-    b.textContent = name + ' (' + DATA[view][name].length + ')'; b.onclick = () => pick(name); box.appendChild(b);
+  const names = Object.keys(DATA[view]);
+  const groupOf = n => (TITLES[n] || [n, GROUPS[GROUPS.length - 1]])[1];
+  // The group of the map the page opens on comes first: groups in the order their first map is listed.
+  const order = GROUPS.map(g => [names.findIndex(n => groupOf(n) === g), g]).filter(x => x[0] >= 0)
+    .sort((a, b) => a[0] - b[0]).map(x => x[1]);
+  for (const g of order) {
+    const here = names.filter(n => groupOf(n) === g);
+    const h = document.createElement('div'); h.className = 'group'; h.textContent = g; box.appendChild(h);
+    for (const name of here) {
+      const b = document.createElement('button'); b.type = 'button'; b.dataset.name = name; b.title = name;
+      b.textContent = named(name) + ' (' + DATA[view][name].length + ')'; b.onclick = () => pick(name); box.appendChild(b);
+    }
   }
   pick(Object.keys(DATA[view]).includes(product) ? product : Object.keys(DATA[view])[0]);
 }
@@ -2108,7 +2391,7 @@ el('slider').oninput = e => { stop(); index = +e.target.value; show(); };
 document.addEventListener('keydown', e => { if (e.target.tagName === 'SELECT') return;
   if (e.key === 'ArrowLeft') { stop(); step(-1); } if (e.key === 'ArrowRight') { stop(); step(1); } });
 const sel = el('view');
-for (const name of Object.keys(DATA)) { const o = document.createElement('option'); o.value = o.textContent = name; sel.appendChild(o); }
+for (const name of Object.keys(DATA)) { const o = document.createElement('option'); o.value = name; o.textContent = VIEWS[name] || name; sel.appendChild(o); }
 sel.onchange = () => { stop(); view = sel.value; list(); };
 list();
 </script></body></html>
@@ -2237,14 +2520,66 @@ def write_columns_index(out_case: Path, views: list[dict]) -> Path | None:
     return path
 
 
-def write_index(out_case: Path, case: str, start: str, first: dict | None = None) -> Path | None:
+def start_words(start: str) -> str:
+    """``2026-12-16_12:00:00`` -> ``2026-12-16 12:00 UTC``; a start that does not parse is kept as it is."""
+    match = re.match(r"(\d{4}-\d{2}-\d{2})[_T ](\d{2}):(\d{2})", str(start or ""))
+    return f"{match.group(1)} {match.group(2)}:{match.group(3)} UTC" if match else str(start or "")
+
+
+def spacing_words(fine: float, coarse: float) -> str:
+    """``3-96 km`` finest first, ``121 km`` for a mesh whose cells are one size."""
+    def km(value: float) -> str:
+        return f"{value:.1f}".rstrip("0").rstrip(".") if value < 10.0 else f"{value:.0f}"
+    if coarse < fine * VARIABLE_RESOLUTION_SPACING_RATIO:
+        return f"{km(0.5 * (fine + coarse))} km"
+    return f"{km(fine)}-{km(coarse)} km"
+
+
+def index_title(mesh, views: list[dict], start: str, requested: tuple[float, float] | None = None,
+                out_case: Path | None = None) -> str:
+    """The products page's headline: the place, the mesh's spacing and the run's start, ``Oklahoma City, Oklahoma \u00b7
+    3-96 km \u00b7 run start 2026-12-20 12:00 UTC``.  The place is the one the run was asked for, else the centre of its
+    finest view's window; a globe with neither is the whole globe.
+
+    THE BREAKAGE THIS PREVENTS (row 750 of the 20 Dec 2026 list): the page was titled by its folder,
+    ``x1.40962-2026121612``, which names neither the place nor the spacing."""
+
+    from . import places
+
+    where = None
+    if requested is not None:
+        where = places.name_of(*requested)
+    else:
+        for record in views:
+            if record.get("view") in ("refined-core", "region", "event") and not record.get("refusal"):
+                spec = _window_spec(record, out_case) if out_case is not None else record.get("window_spec")
+                centre = window_centre({"convert": {"window_spec": spec}}) if spec else None
+                if centre is not None:
+                    where = places.name_of(centre[0], centre[1])
+                    break
+    if where is None:
+        where = "Whole globe" if any(record.get("view") == "global" for record in views) else "Forecast"
+    parts = [where[:1].upper() + where[1:]]
+    spacing = sorted(mesh_cell_spacing_km(mesh) or ())
+    if spacing:
+        parts.append(spacing_words(spacing[0], spacing[-1]) if len(spacing) < 20 else
+                     spacing_words(spacing[len(spacing) // 200], spacing[-1 - len(spacing) // 200]))
+    parts.append(f"run start {start_words(start)}")
+    return " \u00b7 ".join(parts)
+
+
+def write_index(out_case: Path, case: str, start: str, first: dict | None = None,
+                title: str | None = None) -> Path | None:
     """``<case>/index.html``: a one-file viewer over every delivered
     picture -- view, product, a frame slider and play.  Built from the tree
     as it is on disk, so it shows what was delivered and nothing else; the
     links are relative and the page loads nothing from the network, so the
     case folder can be copied anywhere and still open.  It lists and opens
     on the ``first`` maps (``first_maps``) and opens reflectivity on its
-    first frame with echoes."""
+    first frame with echoes.  The page is headed ``title`` (:func:`index_title`), each view by its name on the map
+    (:func:`view_title`) and each map by what it shows, its button in a group (woof.hex.map_titles)."""
+
+    from . import map_titles
 
     tree = index_tree(out_case)
     if not tree:
@@ -2257,14 +2592,23 @@ def write_index(out_case: Path, case: str, start: str, first: dict | None = None
     # "global" first, then the mesh's own views, points last.
     order = sorted(tree, key=lambda name: (name == "points", name != "global", name))
     data = {name: {product: tree[name][product]
-                   for product in sorted(tree[name], key=lambda p: (rank.get(p, len(rank)), p))}
+                   for product in sorted(tree[name], key=lambda p: (rank.get(p, len(rank)), map_titles.title(p), p))}
             for name in order}
     opening = {"echo_map": first.get("echo_map"), "reflectivity_from": first.get("reflectivity_from")}
     total = sum(len(rows) for products in tree.values() for rows in products.values())
+    titles = {product: [map_titles.title(product), map_titles.group(product)]
+              for products in data.values() for product in products}
+    names = {name: ("Points" if name == "points" else
+                    view_title(name).replace(render_door.GRID_LABEL_SPACING_TOKEN, "").strip() or name)
+             for name in data}
+    headline = title or f"{case} \u00b7 run start {start_words(start)}"
     page = (_INDEX_PAGE
-            .replace("__TITLE__", _html.escape(case))
-            .replace("__START__", _html.escape(start))
+            .replace("__TITLE__", _html.escape(headline))
+            .replace("__CASE__", _html.escape(case))
             .replace("__TOTAL__", str(total))
+            .replace("__TITLES__", json.dumps(titles).replace("</", "<\\/"))
+            .replace("__GROUPS__", json.dumps(map_titles.group_order()).replace("</", "<\\/"))
+            .replace("__VIEWS__", json.dumps(names).replace("</", "<\\/"))
             .replace("__FIRST__", json.dumps(opening).replace("</", "<\\/"))
             .replace("__DATA__", json.dumps(data).replace("</", "<\\/")))
     path = Path(out_case) / "index.html"
@@ -2325,10 +2669,25 @@ def windows_drawn_live(live: dict | None, name: str) -> bool:
     return name in views or (rest_view and "rest-part-views" in views)
 
 
+def view_product_lists(windowed) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(global, regional)``: every map a view of each kind draws before the view table thins it (the full set)."""
+    everywhere = tuple(p for p in windowed if p not in REGIONAL_WINDOWED_PRODUCTS)
+    return (tuple(dict.fromkeys((*BASE_GLOBAL_PRODUCTS, *everywhere, *MORE_GLOBAL_PRODUCTS))),
+            tuple(dict.fromkeys((*BASE_GLOBAL_PRODUCTS, *windowed, *REGIONAL_EXTRA_PRODUCTS, *MORE_PRODUCTS,
+                                 *MORE_REGIONAL_PRODUCTS))))
+
+
 def windowed_alone(products) -> tuple[str, ...]:
     """The windowed maps of a product list, and nothing else: an incremental series import of them reads no snowfall
     replay (rw_wrfbatch refuses an incremental import that integrates snowfall over neighbouring frames)."""
-    return tuple(p for p in products if p in WINDOWED_PRODUCTS)
+    return tuple(p for p in products if p in SERIES_PRODUCTS)
+
+
+def closes_an_hour(history: Path, start: str) -> bool:
+    """Whether a frame is at a whole forecast hour, where the windowed maps close; a frame with no time in its name
+    counts as one, so the renderer gives its own reason."""
+    stamp = frame_stamp(history)
+    return stamp is None or (_parse_stamp(stamp) - _parse_stamp(start)).total_seconds() % 3600 == 0
 
 
 class _SeriesLock:
@@ -2370,14 +2729,29 @@ def behind_the_core(name: str, environ=None) -> int | None:
 def run_products(args) -> int:
     from . import first_look
 
+    chosen = getattr(args, "map_set", None)
+    if chosen:  # the live draws and the opening pictures this pass starts read the same choice
+        os.environ[VIEW_PRODUCTS_ENV] = chosen
+    render_door.set_units(args)
     if first_look.beside_forecast():
         # A first-look draw beside the running forecast: the kernel takes it, never the forecast, if the host still runs
         # out of memory (its converters and renderers inherit this); the products pass draws it again.
         first_look.yield_to_the_forecast()
     # Every step of the pass through the host budget (host_budget_env): the live draws' measured peaks plan it.
     # A step that does nothing is stopped and named, and so is the pass when nothing in it moves (woof.hex.step_watch).
-    with host_budget_env(args), step_watch.watching("PRODUCTS"), step_watch.step(step_watch.THE_PASS):
-        return _run_products(args)
+    try:
+        with host_budget_env(args), step_watch.watching("PRODUCTS"), step_watch.step(step_watch.THE_PASS):
+            return _run_products(args)
+    except MpasPortError as error:
+        # Refused before any view was drawn: the forecast's folder says so, with the command that draws it.
+        named = getattr(args, "forecast", None) or getattr(args, "forecast_dir", None)
+        if named and Path(named).is_dir() and os.environ.get("WOOF_HEX_LIVE_DRAW") != "1":
+            from . import drawing_programs
+            drawing_programs.write(named, [drawing_programs.row("maps, soundings and meteograms",
+                                                                str(error).splitlines()[0])],
+                                   drawing_programs.command(named, getattr(args, "out", None),
+                                                            getattr(args, "case", None)))
+        raise
 
 
 def _run_products(args) -> int:
@@ -2417,6 +2791,7 @@ def _run_products(args) -> int:
             "converter places the mesh's cells on the render grid from it; "
             "pass --mesh GRID.nc.")
     mesh = Path(mesh_text)
+    uniform_spacing = registered_uniform_spacing(receipt_text(receipt, "mesh", "name"), mesh)
     mesh_source = "--mesh" if args.mesh else f"{FORECAST_RECEIPT} (mesh.grid)"
     if not mesh.is_file():
         raise ProductDoorError(
@@ -2435,10 +2810,9 @@ def _run_products(args) -> int:
             f"heights behind the pressure-level maps and the soundings, lives "
             f"there; pass --init INIT.nc.")
     start = simulation_start(args.simulation_start, forecast_dir, histories)
-    window_histories, history_sources = moving_window_history(forecast_dir, histories, mesh, init)
+    window_histories, history_sources, history_joins = moving_window(forecast_dir, histories, mesh, init)
     windowed, windows_not_requested = windowed_for_history(window_histories, start)
-    global_products = BASE_GLOBAL_PRODUCTS + tuple(p for p in windowed if p not in REGIONAL_WINDOWED_PRODUCTS)
-    regional_products = BASE_GLOBAL_PRODUCTS + windowed + REGIONAL_EXTRA_PRODUCTS
+    global_products, regional_products = view_product_lists(windowed)
     for slug, reason in windows_not_requested.items():
         print(f"PRODUCTS window not requested: {slug}: {reason}", flush=True)
     case = case_token(args.case, mesh, start,
@@ -2486,9 +2860,18 @@ def _run_products(args) -> int:
     # own name and the spacing its pictures sample (view_title).
     captions = view_labels(getattr(args, "view_label", None))
     moving = moving_controller(forecast_dir) is not None
+    # A regional or zoom view is headlined by its place; a limited-area mesh's spacing is the door's own, finest first.
+    place = view_place(mesh, point_products.requested_point(args, out_case))
+    region_spacing = None
+    if place is not None and mesh_is_limited_area(mesh):
+        spacing = sorted(mesh_cell_spacing_km(mesh) or ())
+        if spacing:
+            region_spacing = spacing_words(spacing[len(spacing) // 200], spacing[-1 - len(spacing) // 200])
 
     regimes = regime_fields(mesh, histories)
     view_products = view_products_table()
+    # An installed renderer built before the one map of precipitation type draws the four-panel sheet in its place.
+    one_type_map = render_door.engine_accepts(renderer_exe, PRECIPITATION_TYPE_MAP[4:])
 
     # Steps the host budget did not run (render_door.HostBudgetRefusal), each named with its view, part and figures: the
     # manifest's budget_refused. A whole-run or windowed part so refused draws nothing and its view stands; in a live
@@ -2520,6 +2903,12 @@ def _run_products(args) -> int:
             return 2, None, refusal
         return 0, None, None
 
+    def registered_label(label):
+        # A registered quasi-uniform mesh names its own spacing on every view (registered_uniform_spacing).
+        if label and uniform_spacing:
+            return label.replace(render_door.GRID_LABEL_SPACING_TOKEN, uniform_spacing)
+        return label
+
     def view(name, window, products, size, tiles=None, overlays=None, frames=None):
         view_started = time.monotonic()
         behind_the_core(name)
@@ -2527,24 +2916,40 @@ def _run_products(args) -> int:
         if extra:
             products = tuple(dict.fromkeys((*products, *extra)))
             print(f"PRODUCTS view={name} adds {', '.join(extra)} ({', '.join(why)})", flush=True)
-        left_out = [p for p in products if p not in view_kept(name, products, view_products)]
+        storm_scale = set(REGIONAL_EXTRA_PRODUCTS) <= set(products)
+        products = tuple(PRECIPITATION_TYPE_SHEET if p == PRECIPITATION_TYPE_MAP and not one_type_map else p
+                         for p in products)
+        wanted = view_named(name, products, view_products)
+        left_out = [p for p in products if p not in wanted]
         if left_out:
-            products = view_kept(name, products, view_products)
             print(f"PRODUCTS view={name} leaves out {', '.join(left_out)} (WOOF_HEX_VIEW_PRODUCTS)",
                   flush=True)
+        products = wanted
         if tiles is None:
             tiles = view_tiles(window, getattr(args, "tiles", "auto"))
         common = dict(mesh=mesh, init=init, start=start, out_case=out_case, scratch_root=scratch_root, view=name,
-                      grid_label=captions.get(name) or view_title(name, moving=moving),
+                      grid_label=registered_label(captions.get(name)
+                                                  or place_view_title(name, place,
+                                                                      region_spacing if name == "region" else None,
+                                                                      moving=moving)
+                                                  or view_title(name, moving=moving)),
                       window=window, size=size, model_label=args.model_label, remap=args.remap, exes=exes,
                       basemap_dir=args.basemap_dir, keep_scratch=args.keep_scratch, frame_jobs=frame_jobs,
                       source_label=getattr(args, "source_label", None), tiles=tiles,
                       frame_cache=frame_cache, overlays=overlays, wind_arrows=getattr(args, "wind_arrows", None),
-                      quiver_reference=getattr(args, "quiver_reference", None))
+                      quiver_reference=getattr(args, "quiver_reference", None),
+                      when_shown=when_shown(name, view_products))
 
         def draw(**kwargs):
             # Every part through the host budget's settlement (settled): a refused step is named, never a failed run.
-            return settled(name, kwargs.get("part", ""), _render_view(**kwargs), kwargs.get("histories"))
+            result = _render_view(**kwargs)
+            if result[0] == BUDGET_REFUSED_RC and not live_draw:
+                # A host that cannot hold the import of every map draws the standard set, never nothing.
+                fewer = standard_only(name, kwargs["products"])
+                if fewer and len(fewer) < len(kwargs["products"]):
+                    print(f"PRODUCTS view={name} draws the standard maps alone: {result[2]}", flush=True)
+                    result = _render_view(**{**kwargs, "products": fewer, "part": kwargs.get("part", "") + "-standard"})
+            return settled(name, kwargs.get("part", ""), result, kwargs.get("histories"))
 
         if frames is not None and list(frames) != list(histories):
             # A tropical cyclone named in this draw: its view draws every frame since its track began, the earlier
@@ -2558,7 +2963,7 @@ def _run_products(args) -> int:
             rc, manifest, refusal = draw(histories=histories,
                 products=view_kept(name, tuple(dict.fromkeys((*products, *(
                     p for p in WINDOWED_PRODUCTS
-                    if p not in REGIONAL_WINDOWED_PRODUCTS or set(REGIONAL_EXTRA_PRODUCTS) <= set(products))))
+                    if p not in REGIONAL_WINDOWED_PRODUCTS or storm_scale)))
                 ), view_products) + chemistry_products,
                 draw_latest=getattr(args, "draw_latest", False), preserve_leads=preserve,
                 incremental_import=True, **common)
@@ -2576,7 +2981,10 @@ def _run_products(args) -> int:
             series = live_core_series()
             windowed = tuple(p for p in view_kept(name, windowed_alone(windowed_for_history(series, start)[0]), view_products)
                              if name != "global" or p not in REGIONAL_WINDOWED_PRODUCTS)
-            if windowed:
+            windowed += tuple(p for p in products if p in SNOWFALL_TOTALS and len(series) > 1)
+            # A frame between two hours closes no window: with maps every 15 minutes this part drew nothing at three
+            # frames in four, counted them as failed, and the products pass drew those frames a second time.
+            if windowed and closes_an_hour(series[-1], start):
                 with _SeriesLock(Path(frame_cache) / name / "import-store.lock"):
                     # No column store here: the hour's draw just wrote its hour's, and the earlier hours' are kept.
                     # THE COST THIS REMOVES (rec5, 9 Dec 2026): the context's windowed part rewrote every hour's store,
@@ -2591,8 +2999,8 @@ def _run_products(args) -> int:
             # The frames drawn live keep their pictures (the same door rendered them, byte for byte); this pass draws
             # the windowed maps, which need the whole series, and every map of the frames no live draw took, side
             # by side. A view with nothing else to draw redraws the last frame, so it still names its window.
-            whole_run = tuple(p for p in products if p in WINDOWED_PRODUCTS)
-            per_frame = tuple(p for p in products if p not in WINDOWED_PRODUCTS) + chemistry_products
+            whole_run = tuple(p for p in products if p in SERIES_PRODUCTS)
+            per_frame = tuple(p for p in products if p not in SERIES_PRODUCTS) + chemistry_products
             # The frames no live draw took, and this view's frames a live draw deferred to this pass.
             deferred_here = ((live or {}).get("deferred") or {}).get(name) or set()
             rest = ([p for p in histories if p.name not in live_names or p.name in deferred_here]
@@ -2609,7 +3017,7 @@ def _run_products(args) -> int:
                 moving_options = {}
                 if window_histories != histories:
                     origin = _parse_stamp(start)
-                    moving_options = dict(history_sources=history_sources, output_leads={
+                    moving_options = dict(history_sources=history_sources, history_joins=history_joins, output_leads={
                         int((_parse_stamp(frame_stamp(p)) - origin).total_seconds()) for p in histories})
                 jobs_here.append(dict(histories=window_histories, products=whole_run, part="-series",
                                       **moving_options))
@@ -2639,6 +3047,7 @@ def _run_products(args) -> int:
                   "elapsed_seconds": round(time.monotonic() - view_started, 3)}
         from .column_store import missing_line
         record["soundings_missing"] = missing_line((manifest or {}).get("columns"))
+        record["soundings_unavailable"] = ((manifest or {}).get("columns") or {}).get("unavailable")
         if refusal is not None and "no refined region" not in refusal:
             print(f"PRODUCTS view={name} refused: {refusal}", flush=True)
         if manifest is not None:
@@ -2799,10 +3208,10 @@ def _run_products(args) -> int:
                 f"{'refined-core' if i == 0 else f'refined-core-{i + 1}'} {r['window']} ({r['cells']} cells)"
                 for i, r in enumerate(fine)), flush=True)
             # A region the spec names is headlined by its name (render-anywhere item 41), unless the caller gave one.
-            for i, r in enumerate(fine):
-                key = "refined-core" if i == 0 else f"refined-core-{i + 1}"
-                if r.get("name") and key not in captions:
-                    captions[key] = fit_view_label(f"{r['name']} {render_door.GRID_LABEL_SPACING_TOKEN}")
+            # Any other is headlined by its own place, and the context, which frames them all, by none of them.
+            captions = {**region_captions(fine), **captions}
+            if point_products.requested_point(args, out_case) is None:
+                place = None
         # A limited-area run's core at its own detail (limited_area_window); every other mesh keeps the converter's.
         core_window, core_why = render_door.limited_area_window(mesh) if limited_area else ("mesh", None)
         if core_why:
@@ -2948,8 +3357,12 @@ def _run_products(args) -> int:
                                                p for p in TC_PRODUCTS if p not in WINDOWED_PRODUCTS),
                                            args.regional_size, "none", overlay, frames))
         except Exception as error:  # noqa: BLE001 -- one missing product, named, never the run's maps
-            cyclones = {"error": f"{type(error).__name__}: {error}"}
-            print(f"PRODUCTS tropical cyclones not found: {cyclones['error']}", flush=True)
+            if type(error).__name__ == "NotTrackable":
+                cyclones = {"skipped": str(error)}
+                print(f"PRODUCTS tropical cyclones not tracked: {error}", flush=True)
+            else:
+                cyclones = {"error": f"{type(error).__name__}: {error}"}
+                print(f"PRODUCTS tropical cyclones not found: {cyclones['error']}", flush=True)
 
     def draw_points() -> dict:
         with step_watch.step("the point pictures"):
@@ -2957,41 +3370,46 @@ def _run_products(args) -> int:
 
     def draw_the_points() -> dict:
         points_started = time.monotonic()
-        lacking = histories_without_surface_pressure(histories)
+        lacking, absent = histories_without_ground(histories)
         if lacking:
             # THE BREAKAGE THIS PREVENTS (hexmx proof, 2026-10-16): an MPAS suite run's history carries no
             # surface_pressure (the suite route does not write that diag field yet; its receipt lists it under
             # missing_fields), so rw_hex_points refused and the whole products command exited 1 with every map
-            # drawn.  A sounding and a meteogram need PSFC, so the point pictures are skipped for such a source,
-            # said once, and the maps stand.
-            reason = (f"{lacking[0].name} carries no surface_pressure (PSFC), which a sounding and a meteogram "
-                      f"need; point pictures skipped for this source ({len(lacking)} frames)")
+            # drawn.  A sounding and a meteogram need the ground fields (histories_without_ground), so the point
+            # pictures are skipped for such a source, said once, and the maps stand.
+            reason = (f"the frames carry no {', '.join(absent)}, which a sounding and a meteogram start from"
+                      + (" (a run without a surface layer writes no 2 m or 10 m fields)"
+                         if set(absent) - {"surface_pressure"} else "")
+                      + f"; point pictures skipped for this source ({len(lacking)} frames)")
             print(f"POINTS skipped: {reason}", flush=True)
             return {"rc": 0, "skipped": reason, "points": [],
                     "elapsed_seconds": round(time.monotonic() - points_started, 3)}
         dropped: list[dict] = []
-        on_mesh_already = False
+        requested = point_products.requested_point(args, out_case)
         if args.points:
             points = parse_point_text(args.points)
         elif limited_area and (check := mesh_point_check(mesh, REGION_CITIES)) is not None:
-            points = region_default_points(check)
-            on_mesh_already = True
+            points = region_default_points(check, requested)
             print(f"POINTS default: {len(points)} on this limited-area mesh: "
                   + ", ".join(name for name, _, _ in points), flush=True)
         elif fine is not None:
             points = fine_region_points(fine)
+            if requested is not None:
+                points = point_products.centre_first(points, point_products.REQUESTED_POINT, *requested)
             print(f"POINTS default: {len(points)} over {len(fine)} fine regions: "
                   + ", ".join(name for name, _, _ in points), flush=True)
         elif refined_centre is not None:
             lat, lon, half = refined_centre
             radius = max(150.0, 0.9 * half)
             points = [p for p in DEFAULT_POINTS if great_circle_km(lat, lon, p[1], p[2]) <= radius]
-            if not points:
-                points = [("Refined core centre", lat, lon)]
+            points = point_products.centre_first(points, *(
+                ("Refined core centre", lat, lon) if requested is None
+                else (point_products.REQUESTED_POINT, *requested)))
         else:
-            points = list(DEFAULT_POINTS[:3]) + [p for p in DEFAULT_POINTS if p[0] in ("London", "Tokyo", "Sydney")]
-            points = points[:DEFAULT_GLOBAL_POINT_COUNT]
-        if limited_area and not on_mesh_already and (check := mesh_point_check(mesh, points)) is not None:
+            points = list(GLOBAL_POINTS)
+            if requested is not None:
+                points = point_products.centre_first(points, point_products.REQUESTED_POINT, *requested)
+        if limited_area and (check := mesh_point_check(mesh, points)) is not None:
             # A point off a limited-area mesh is dropped with a note and the
             # rest are drawn: rw_hex_points refuses the whole list over one
             # off-mesh point (graded-plateau 1 km region, 2026-10-24).
@@ -3013,10 +3431,16 @@ def _run_products(args) -> int:
         # The line the start's licence asks for follows the model's name: a sounding is a picture of the run as its maps
         # are. Not the brand, at the right: the drawer refuses one over 120 characters, and a named row reaches that.
         from .start_credit import for_maps, on_source
+        origin = _parse_stamp(start)
+        cadence = point_products.cadence_hours(
+            ((_parse_stamp(frame_stamp(p)) - origin).total_seconds() for p in histories), args.sounding_every_hours)
+        # A live draw's soundings are of its own frame; its meteogram covers every hour closed so far.
+        earlier = point_products.live_series(histories)
+        meteogram_too = not earlier or point_products.METEOGRAM_HISTORY in point_products.abi_words(points_exe)
         command = [str(points_exe), "--mesh", str(mesh), "--init", str(init),
                    "--out-dir", str(raw), "--simulation-start", start,
                    "--model-label", on_source(args.model_label, for_maps(init, histories, forecast_dir)),
-                   "--sounding-every-hours", str(args.sounding_every_hours),
+                   "--sounding-every-hours", f"{cadence:.10g}",
                    "--points", ";".join(f"{n}@{la},{lo}" for n, la, lo in points),
                    "--json", str(receipt)]
         # The top right is never a default tool name or nothing.  THE BREAKAGE
@@ -3038,6 +3462,10 @@ def _run_products(args) -> int:
         else:
             print(f"POINTS brand not drawn: {points_exe} predates --brand; "
                   "install the woof release that carries it", flush=True)
+        if not meteogram_too:
+            command.append("--soundings-only")
+        elif earlier:
+            command += ["--meteogram-history", *[str(p) for p in earlier]]
         command += ["--history", *[str(p) for p in histories]]
         print("POINTS $ " + " ".join(command), flush=True)
         try:
@@ -3059,12 +3487,11 @@ def _run_products(args) -> int:
             print(f"POINTS refused: {points_record['refusal']}", flush=True)
         else:
             try:
-                points_record["receipt"] = json.loads(receipt.read_text(encoding="utf-8"))
+                drawn = json.loads(receipt.read_text(encoding="utf-8"))
             except (OSError, ValueError):
-                points_record["receipt"] = None
-            points_record["placed"] = _place_points(raw, out_case, start)
-            (out_case / "points").mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(receipt, out_case / "points" / "points.json")
+                drawn = None
+            points_record["placed"], points_record["receipt"] = point_products.place(
+                raw, out_case, start, drawn, requested=requested, live=live_draw)
             points_record["points_exe_sha256"] = render_door.sha256_file(points_exe)
         return points_record
 
@@ -3156,7 +3583,8 @@ def _run_products(args) -> int:
         "store": store_summary,
         "elapsed_seconds": round(time.monotonic() - started, 3),
     }
-    index = write_index(out_case, case, start, opening or None)
+    index = write_index(out_case, case, start, opening or None,
+                        title=index_title(mesh, views, start, point_products.requested_point(args, out_case), out_case))
     manifest["index"] = index.name if index is not None else None
     columns_index = write_columns_index(out_case, views)
     manifest["columns_index"] = columns_index.name if columns_index is not None else None
@@ -3177,8 +3605,13 @@ def _run_products(args) -> int:
         store_state = f"INCOMPLETE({store_summary['refused']}-view-hours-not-kept)"
     else:
         store_state = "kept"
-    print(f"PRODUCTS done maps={rendered} point_pictures={soundings} "
-          f"failed_views={','.join(failed_views) or 'none'} store={store_state} manifest={path}", flush=True)
+    # The maps drawn while the forecast ran are the run's too. THE BREAKAGE THIS PREVENTS (a 1 h held_suarez run on a
+    # 3 km region, 21 Dec 2026): both frames were drawn live, 199 maps, and the line read "maps=0", which read as a run
+    # that drew none.
+    drawn_live = max(0, maps_in_tree(out_case) - rendered) if live is not None else 0
+    print(f"PRODUCTS done maps={rendered}" + (f" drawn_live={drawn_live}" if live is not None else "")
+          + f" point_pictures={soundings} failed_views={','.join(failed_views) or 'none'} store={store_state} "
+          f"manifest={path}", flush=True)
     for refused in refused_views:
         # One line a view, the converter's own reason on it: the run ends 0 with the views it could draw.
         print(f"PRODUCTS refused view={refused['view']}: {refused['reason']}", flush=True)
@@ -3197,13 +3630,21 @@ def _run_products(args) -> int:
     for v in views:
         if v.get("soundings_missing"):
             print(f"PRODUCTS view={v['view']} {v['soundings_missing']}", flush=True)
+    if forecast_dir is not None and not live_draw:
+        # What this pass could not draw, beside the forecast's frames; a pass that drew it all takes an earlier
+        # pass's record away (woof.hex.drawing_programs).
+        from . import drawing_programs
+        undrawn = drawing_programs.of_manifest(manifest)
+        drawing_programs.write(forecast_dir, undrawn, drawing_programs.command(forecast_dir, out_root, args.case))
+        for item in undrawn:
+            print(f"PRODUCTS not drawn: {item['products']}: {item['why']}", flush=True)
     if failed_views or (points_record is not None and points_record.get("rc")):
         return 1
     if store_summary.get("refusal") or store_summary.get("refused"):
         return 1
     preserved = sum((v.get("counts") or {}).get("preserved", 0) for v in views)
     # A live draw whose views were deferred to the products pass (budget_deferred) has not failed: the pass draws them.
-    return 0 if rendered + preserved + soundings > 0 or (live_draw and budget_deferred) else 1
+    return 0 if rendered + preserved + soundings + drawn_live > 0 or (live_draw and budget_deferred) else 1
 
 
 def add_products_arguments(parser) -> None:
@@ -3229,11 +3670,10 @@ def add_products_arguments(parser) -> None:
     parser.add_argument("--simulation-start", default=None, metavar="YYYY-MM-DD_HH:MM:SS")
     parser.add_argument("--region", action="append", metavar="NAME=region:CLAT,CLON,W_KM,H_KM",
                         help="an extra regional view (repeatable); dx from the mesh cells inside it")
-    parser.add_argument("--points", default=None, metavar="'Name@LAT,LON;...'",
-                        help="sounding/meteogram points (default: on a limited-area mesh the cities "
-                             "on it, else cities inside a refined core, else a world set). On a "
-                             "limited-area mesh a point off the mesh is dropped with a note")
-    parser.add_argument("--sounding-every-hours", type=float, default=6.0)
+    point_products.add_point_arguments(parser)
+    parser.add_argument("--requested-point", type=point_products.parse_requested, default=None, metavar="LAT,LON",
+                        help="the place the run was asked for: without --points its sounding and meteogram come first, "
+                             "before the cities (the doors pass it)")
     parser.add_argument("--remap", default=render_door.REMAP_AUTO, choices=render_door.REMAP_CHOICES,
                         help="see `woof hex render --help`; default: product (linear state, "
                              "conservative precipitation)")
@@ -3252,7 +3692,13 @@ def add_products_arguments(parser) -> None:
                              "characters), e.g. which ensemble member it came from; default: "
                              "WOOF-HEX-A and the version, where the renderer supports it")
     render_door.add_wind_arrow_arguments(parser)
+    render_door.add_units_argument(parser)
     add_view_label_argument(parser)
+    parser.add_argument("--map-set", default=None, choices=MAP_SETS,
+                        help="which maps every view draws: full (default), every map the run carries the fields for; "
+                             "standard, the shorter set of 0.7.13, for a quicker pass; lite, the standard set with the "
+                             "parcel, helicity and shear maps left out of a zoom globe's wider view. Neither draws "
+                             f"the ECAPE family. Default: {VIEW_PRODUCTS_ENV}, else full")
     parser.add_argument("--global-size", default="1800x1000")
     parser.add_argument("--regional-size", default="1400x1000")
     parser.add_argument("--jobs", type=int, default=3, metavar="N",

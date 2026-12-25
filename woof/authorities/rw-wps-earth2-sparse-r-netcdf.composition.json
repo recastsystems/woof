@@ -7,7 +7,7 @@
     "physical_analysis_surface": {
       "source_id": "ecmwf-era5-arco-netcdf-analysis-donor",
       "mapping_role": "physical_analysis_surface_mapping",
-      "mapping_sha256": "fc6d7a02be6610e29b8f4da8c723c3ce32a55407a4fd70543ab81bf2c7034682",
+      "mapping_sha256": "0eb33d4f59f1ecc56a0413cf32510ec9511525ab12e6055bc62de59ef07ea687",
       "data_role": "physical_analysis_surface_data",
       "provenance_role": "physical_analysis_surface_provenance",
       "fields": [
@@ -21,6 +21,7 @@
         "sea_surface_temperature",
         "sea_ice_fraction",
         "snow_water_equivalent",
+        "snow_density",
         "air_temperature",
         "eastward_wind",
         "northward_wind",
@@ -57,7 +58,8 @@
           },
           "specific_humidity": {
             "primary_field": "relative_humidity",
-            "representation": "relative_humidity_percent"
+            "representation": "relative_humidity_percent",
+            "saturation": "ifs_mixed"
           }
         }
       }

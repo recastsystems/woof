@@ -133,7 +133,10 @@ def install(compiler=None):
 
     Normalized cache options prevent loading a default compiled image. The
     program hook also covers direct NVRTC loads, preprocessing, RawKernel,
-    RawModule and CuPy-generated elementwise/reduction kernels.
+    RawModule and CuPy-generated elementwise/reduction kernels.  The text is
+    the one written, but for its searches with one way out (woof.loop_exits,
+    through woof.fp32.source_for): no value changes, and without it the
+    columns of a group can part on a card before compute capability 10.0.
     """
     if not ENABLED:
         return
@@ -143,9 +146,11 @@ def install(compiler=None):
         return
     original_cache = compiler._compile_with_cache_cuda
     original_program = compiler._NVRTCProgram.compile
+    from woof.fp32 import install as install_direct, source_for
 
     @functools.wraps(original_cache)
     def cached(source, options, *args, **kwargs):
+        source = source_for(source, options)
         options = effective_options(options)
         _record("cache_request", source, options)
         return original_cache(source, options, *args, **kwargs)
@@ -158,5 +163,6 @@ def install(compiler=None):
 
     compiler._compile_with_cache_cuda = cached
     compiler._NVRTCProgram.compile = program
+    install_direct(compiler)
     compiler._gpuwm_wrf_exact = True
     atexit.register(_write_receipt)

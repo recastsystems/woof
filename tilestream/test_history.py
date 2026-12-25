@@ -1001,6 +1001,7 @@ def dispatch_writers(cls, outdir: Path, node, writer):
     writers.title = "history-gate"
     writers._initial_condition = None
     writers._source = None
+    writers._initial_source = None
     writers._writers = {1: writer}
     writers._metadata_by_grid_id = {1: {}}
     writers._episode_by_grid_id = {1: 0}

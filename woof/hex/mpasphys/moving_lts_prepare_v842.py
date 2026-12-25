@@ -66,8 +66,8 @@ def predict(arguments, layout, payload, inputs, config=None):
         if name in mesh.arrays:
             declarations.setdefault(name, ('nCells', 'maxEdges'))
     mesh.variable_dimensions = declarations
-    named_dt = getattr(arguments, 'dt', None)
-    dt = float(layout.configs['config_dt'] if named_dt in (None, 'auto', 'row') else named_dt)
+    from .forecast_v842 import run_step
+    dt = float(run_step(arguments, layout.configs['config_dt']))
     max_rate = int(getattr(arguments, 'fullstep_lts_max_rate', None) or 8)
     rates, _ = admit_mesh_rates(
         mesh, state, saved, grid.vertical_grid, dt=dt, max_rate=max_rate,

@@ -62,7 +62,6 @@ SELECT_FIELDS = ("z500", "u850", "v850", "mslp")
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _CYCLE = re.compile(r"^(?:C(?:[+-]\d{1,3})?|\d{4}-\d{2}-\d{2}T\d{2})$")
 _EOF = re.compile(r"^eof([1-9])$")
-
 #: Physical caps on an applied anomaly, the published recentring pass's own
 #: bounds (woof.ensemble.physical_recenter.PHYSICAL_BOUNDS), shared by both
 #: engines: K, kg/kg, m/s, m, Pa.
@@ -142,7 +141,7 @@ def _start(value, where, engine):
         return
     _require(isinstance(value, dict), where, 'must be "centre" or an object')
     _keys(value, where, ("source", "initialSource", "cycle", "boundaryCycle", "outsideCycle",
-                         "member", "cycleLagHours", "analysis"), ("cycle",))
+                         "member", "cycleLagHours", "leadHours", "analysis"), ("cycle",))
     _require(("source" in value) != ("initialSource" in value), where,
              "names its analysis with exactly one of source (a model's own start) or "
              "initialSource (an analysis under another model's edges)")
@@ -164,7 +163,17 @@ def _start(value, where, engine):
         _require(bool(files) and all(isinstance(f, str) and f for f in files), f"{where}.analysis",
                  "must be a file path or a list of them")
     if "cycleLagHours" in value:
-        _number(value["cycleLagHours"], f"{where}.cycleLagHours", low=1, high=48, integer=True)
+        _number(value["cycleLagHours"], f"{where}.cycleLagHours", low=1, integer=True)
+    if "leadHours" in value:
+        # cycle names the run and leadHours the forecast hour read from it: the member starts at cycle + leadHours.
+        # How far a run reaches is the source's own (HRRR's 00, 06, 12 and 18Z runs reach f048, its others f018), so a
+        # lead it does not publish is refused where the start is planned, by the source's own ladder
+        # (initial_source, fetch).
+        _number(value["leadHours"], f"{where}.leadHours", low=0, integer=True)
+        _require("cycleLagHours" not in value, f"{where}.leadHours",
+                 "and cycleLagHours both name the start's forecast lead; give one (leadHours counts from cycle)")
+        _require("analysis" not in value, f"{where}.leadHours",
+                 "reads a run's forecast; an analysis start reads local files valid at its cycle")
 
 
 def _perturbation(value, where, engine, donors):
@@ -430,6 +439,10 @@ class Roster:
     def stamp(self, token):
         return self.time(token).strftime("%Y-%m-%dT%H")
 
+    def start_time(self, start):
+        """When a row's start table is valid: its run's cycle, plus ``leadHours`` for a start read from a forecast."""
+        return self.time(start["cycle"]) + timedelta(hours=int(start.get("leadHours") or 0))
+
     def row_hours(self, row):
         return int(row.get("hours", self.hours))
 
@@ -487,6 +500,19 @@ def specific_humidity(rh_percent, temperature_k, pressure_pa, xp=np):
     e = xp.clip(rh_percent, 0.0, 100.0) / 100.0 * es
     e = xp.minimum(e, 0.5 * pressure_pa)
     return 0.622 * e / (pressure_pa - 0.378 * e)
+
+
+def gefs_specific_humidity(rh_percent, temperature_k, pressure_pa):
+    """Specific humidity from a GEFS relative humidity, which NCEP states over ice below -20 C and over a mix up to 0 C.
+
+    It is taken to humidity over liquid first (WPS ``fix_gfs_rh``, as a GFS start's is).  THE BREAKAGE THIS PREVENTS
+    (21 Dec 2026): read as over liquid it gave the pattern members 1.17 times the GEFS member's own specific humidity
+    at 500 hPa, 1.5 at 300 hPa and 1.76 at 200 hPa (10 Jan 2026 00Z); now within 0.3 % up to 300 hPa and 1.3 % above.
+    """
+    from woof.ingest.preprocess_backend import _era5_rh_to_water_cpu
+    temperature_k = np.asarray(temperature_k, dtype=np.float64)
+    liquid = _era5_rh_to_water_cpu(np.asarray(rh_percent, dtype=np.float64), temperature_k).astype(np.float64)
+    return specific_humidity(liquid, temperature_k, pressure_pa)
 
 
 def relative_humidity(q, temperature_k, pressure_pa, xp=np):
@@ -635,7 +661,7 @@ def _assemble(planes):
             missing.append(f"RH {level} hPa")
             stack.append(None)
             continue
-        stack.append(specific_humidity(rh.astype(np.float64), t.astype(np.float64), level * 100.0).astype(np.float32))
+        stack.append(gefs_specific_humidity(rh, t, level * 100.0).astype(np.float32))
     for level in GEFS_LEVELS_HPA:
         stack.append(planes.get(("GHT", level)))
         if stack[-1] is None:
@@ -647,7 +673,7 @@ def _assemble(planes):
             missing.append(name)
     if missing:
         raise ValueError(f"GEFS donor member lacks {', '.join(missing)}")
-    q2 = specific_humidity(rh2.astype(np.float64), t2.astype(np.float64), psfc.astype(np.float64)).astype(np.float32)
+    q2 = gefs_specific_humidity(rh2, t2, psfc.astype(np.float64)).astype(np.float32)
     stack += [psfc, t2, q2, planes[("U10", None)], planes[("V10", None)], planes[("MSLP", None)]]
     return np.ascontiguousarray(np.stack(stack).astype(np.float32))
 
@@ -669,12 +695,29 @@ def _sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def donor_leads(first, last, step_hours=6):
+    """The GEFS forecast hours whose knots hold every hour from ``first`` to ``last``.
+
+    GEFS publishes each third hour to 240 and each sixth after it, so both ends move out to an hour it has; between
+    two knots the increment is interpolated.  Breakage it prevents: an ensemble of 1, 2, 4 or 5 hours asked for the
+    hour of its own end (f007), which GEFS never publishes, and its members ended with HTTP 404.
+    """
+    def published(lead, up):
+        every = 3 if lead <= 240 else 6
+        return -(-lead // every) * every if up else lead // every * every
+
+    first, last = published(int(first), False), published(int(last), True)
+    leads = {published(lead, True) for lead in range(first, last + 1, step_hours)}
+    return tuple(sorted(lead for lead in leads | {last} if lead <= last))
+
+
 def prepare_gefs_donor(roster, out_dir, *, donor="gefs", extra_hours=0, members=GEFS_MEMBERS,
                        workers=16, download_root=None, step_hours=6, log=print):
     """Fetch, decode and crop the GEFS donor the roster declares, with its mean, as a donor field store.
 
     The knots run from the donor's ``validAt`` (the roster cycle) to the end of
-    the longest perturbed row (plus ``extra_hours``), every ``step_hours``.
+    the longest perturbed row (plus ``extra_hours``), every ``step_hours``, at
+    hours GEFS publishes (:func:`donor_leads`).
     Returns the store's ``donor.json`` path.
     """
     table = roster.document["donors"][donor]
@@ -682,9 +725,7 @@ def prepare_gefs_donor(roster, out_dir, *, donor="gefs", extra_hours=0, members=
     offset = int((valid - cycle).total_seconds() // 3600)
     longest = max([roster.row_hours(row) for row in roster.rows
                    if (row.get("perturbation") or {}).get("donor") == donor] or [roster.hours])
-    leads = tuple(range(offset, offset + longest + extra_hours + 1, step_hours))
-    if leads[-1] < offset + longest:
-        leads += (offset + longest,)
+    leads = donor_leads(offset, offset + longest + extra_hours, step_hours)
     box = roster.regional_box(margin_deg=4.0)
     out_dir = Path(out_dir)
     raw_root = Path(download_root or (out_dir / "raw"))
@@ -872,7 +913,8 @@ def _build_gefs_donor(roster, out_dir, raw_root, *, donor, cycle, leads, box, me
         "levels_hpa": list(GEFS_LEVELS_HPA),
         "planes": {key: [value.start, value.stop] for key, value in plane_index().items()},
         "units": UNITS,
-        "humidity": "SPFH and Q2 from GEFS RH and temperature by WRF real's liquid saturation rule",
+        "humidity": "SPFH and Q2 from GEFS RH (over ice below -20 C, mixed to 0 C) taken to humidity over liquid "
+                    "(WPS fix_gfs_rh) and temperature by WRF real's liquid saturation rule",
         "files": files,
         "fetch": {"objects": len(records), "bytes": sum(int(r.get("bytes") or 0) for r in records),
                   "cached": sum(1 for r in records if r.get("cached"))},
@@ -1061,7 +1103,7 @@ def anomaly_identity(path):
             "scale": document["scale"], "at": document["at"]}
 
 
-__all__ = ["SCHEMA", "RosterError", "Roster", "load", "validate", "prepare_gefs_donor", "DonorStore",
+__all__ = ["SCHEMA", "RosterError", "Roster", "load", "validate", "donor_leads", "prepare_gefs_donor", "DonorStore",
            "select_members", "roster_selection", "resolve_member", "write_member_anomaly",
            "anomaly_identity", "ANOMALY_CAPS", "specific_humidity", "relative_humidity", "saturation_q"]
 

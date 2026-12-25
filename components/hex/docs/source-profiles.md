@@ -109,8 +109,9 @@ and Rayleigh tendencies execute in Rust on CPU and in CUDA on the card.
 The generic forecast options are `--dt`, `--time-integration-order`,
 `--acoustic-substeps`, `--radiation-seconds` and `--monotonic/--no-monotonic`;
 their defaults are MPAS-A v8.4.2's Registry defaults (order 2, four acoustic
-substeps, radiation every 1800 s, the limiter on, and 6 s per km of the mesh's
-nominal spacing for the timestep; `woof.hex.mpas_defaults`). The native x4
+substeps, radiation every 1800 s at 5 km and coarser and every 600 to 900 s
+below, the limiter on, and 6 s per km of the mesh's nominal spacing for the
+timestep; `woof.hex.mpas_defaults`). The native x4
 reference's RK3 / six-substep / 600 s schedule is passed explicitly by the
 hex self-reproducibility tests.
 

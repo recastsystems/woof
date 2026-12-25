@@ -82,9 +82,12 @@ def _call(request: dict, directory: Path) -> dict:
     """MPAS-Model-rrfs/src/framework/mpas_io_streams.F:38-4361. Run the real Rust stream reader/writer and propagate its error."""
     request_path = directory / 'request.json'
     request_path.write_text(json.dumps(request, allow_nan=False))
-    result = subprocess.run([_bridge(), str(request_path)], capture_output=True, text=True)
+    # A session of its own. THE BREAKAGE THIS PREVENTS (25 Dec 2026): Ctrl-C goes to every process of the terminal, so it
+    # ended this program in the middle of a history frame while the forecast went on to its step boundary and sealed its
+    # checkpoint there; the continued forecast then lacked that hour.
+    result = subprocess.run([_bridge(), str(request_path)], capture_output=True, text=True, start_new_session=True)
     if result.returncode:
-        raise RuntimeError(result.stderr.strip())
+        raise RuntimeError(result.stderr.strip() or f'rw_mpas_stream ended with status {result.returncode}')
     response = json.loads(result.stdout)
     if response.get('schema') != 'mpas-native-stream/v1':
         raise ValueError('stream bridge ABI mismatch')
@@ -251,7 +254,8 @@ def write_stream(path: str | Path, stream: Stream | str, mesh: object,
             handoff=words.place(array,stage/f'extra-{offset}.raw')
             variables.append({'name':name,'dtype':'f8' if precision=='double' else 'f4',
                               'dimensions':tuple(reversed(logical)),
-                              'attrs':_json_attrs({'units':str(units),'long_name':name}),
+                              'attrs':_json_attrs({'long_name':name,**units} if isinstance(units,Mapping)
+                                                  else {'units':str(units),'long_name':name}),
                               'filename':handoff,'shape':array.shape,'input_dimensions':dims,
                               'input_dtype':'f4','connectivity_offset':0})
         used={d for v in variables for d in v['dimensions']}

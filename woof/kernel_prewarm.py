@@ -177,6 +177,21 @@ def plan_tag(experiment) -> str:
 STATIC_TIERS = {"smag2d": (("_load_diffusion_module", (("GPUWM_SMAG_INDEX32", 1),)),)}
 
 
+def take_forecast_decision(experiment) -> None:
+    """Decide about WOOF-ArWen+ as this configuration's forecast does at its door, before anything is compiled ahead of it.
+
+    THE BREAKAGE THIS PREVENTS (Iowa at 3 km, HRRR recipe, 3.0.20, no ready-made kernels): the process ``woof go``
+    starts beside its fetch had taken no decision, so it compiled the ordinary MYNN and RUC units under a plan of
+    another name, and the forecast compiled its own texts again inside its first step.  A ValueError is the door's
+    refusal of a WOOF-ArWen+ asked for by name."""
+    if experiment is None:
+        return
+    from woof.core import arwen_plus, regional_speed
+    regional_speed.arwen_door_scope()
+    arwen_plus.activate()
+    arwen_plus.validate_experiment(experiment)
+
+
 def static_modules(experiment) -> tuple[str, ...]:
     """The kernel modules this configuration launches, read from its selectors.
 
@@ -270,24 +285,45 @@ def static_jobs(experiment, *, columns: bool = False, hydro: bool = False) -> li
                 jobs.append((f"flg_column[FLG_NV1={nv1}]",
                              kernels.load_module_unflushed.__wrapped__, (name, defines)))
             continue
-        if name in _COMPOSED_LOADERS:
+        if name == "p3_composed":
+            # THE BREAKAGE THIS PREVENTS (3.0.20): the unit was compiled ahead with its plain options, which no
+            # default run asks for, and the forecast compiled its own image inside the first step.
+            from woof.config import P3_VARIANTS
+            from woof.core.p3_device import forecast_options
+            packages = [P3_VARIANTS[mp] for mp in sorted({int(getattr(dc.run, "mp_physics", 0))
+                                                          for dc in experiment.domains}) if mp in P3_VARIANTS]
+            for selected in dict.fromkeys((forecast_options(p.n_cat, p.three_moment_ice),) for p in packages) or [()]:
+                jobs.append((name, _warm_composed, (name, *selected)))
+        elif name in _COMPOSED_LOADERS:
             jobs.append((name, _warm_composed, (name,)))
+        elif name == "scalar_pack_unit":
+            # The packed launches carry moisture, scalars and tracers; WENO is a second form of the unit.
+            from woof.config import transport_options
+            options = sorted({option for dc in getattr(experiment, "domains", ()) if hasattr(dc, "run")
+                              for setting, option in transport_options(dc.run).items()
+                              if setting in ("moist_adv_opt", "scalar_adv_opt", "tracer_adv_opt")} & {3, 4})
+            jobs.append((name, _warm_device_loader, (name,) + (((1, *options),) if options else ())))
         elif name in _DEVICE_LOADERS:
             jobs.append((name, _warm_device_loader, (name,)))
         elif name in _KF_TRIGGERS:
-            jobs.append((name, _warm_kf, (_KF_TRIGGERS[name],)))
+            # RunConfig.kf_closed_heat compiles its own text (KF_CLOSED_HEAT).
+            for closed in sorted({bool(getattr(dc.run, "kf_closed_heat", False)) for dc in experiment.domains
+                                  if int(getattr(dc.run, "cu_physics", 0)) == 1} or {False}):
+                jobs.append((name, _warm_kf, (_KF_TRIGGERS[name],) + ((True,) if closed else ())))
         elif name == "mskf":
             from woof.core.kernels.no_ftz import load_module_no_ftz
 
             # The aerosol-off runtime uses its own source and arithmetic
             # options. Warming the unspecialized aerosol column compiles an
             # unused, much larger unit and leaves the real column cold.
-            tiers = {(("GPUWM_MSKF_NO_AEROSOL", 1),)
-                     if int(getattr(dc.run, "aercu_opt", 0)) == 0 else ()
+            from woof.core.kf import KF_CLOSED_HEAT
+            tiers = {((("GPUWM_MSKF_NO_AEROSOL", 1),)
+                      if int(getattr(dc.run, "aercu_opt", 0)) == 0 else ())
+                     + ((KF_CLOSED_HEAT,) if getattr(dc.run, "kf_closed_heat", False) else ())
                      for dc in experiment.domains
                      if int(getattr(dc.run, "cu_physics", 0)) == 11}
             for defines in sorted(tiers):
-                label = name + ("[GPUWM_MSKF_NO_AEROSOL=1]" if defines else "")
+                label = name + (f"[{','.join(f'{key}={value}' for key, value in defines)}]" if defines else "")
                 jobs.append((label, load_module_no_ftz.__wrapped__, (name, defines)))
         elif name in kernels._DIFFUSION_MODULES:
             jobs.append((name, kernels._load_diffusion_module.__wrapped__, (name,)))
@@ -351,21 +387,38 @@ def _variant_jobs(experiment, modules):
             defines = ()
             if name in AEROSOL_KERNEL_MODULES and getattr(run, "thompson_version", "") == "wrf_39_noaa":
                 defines = WRF39_DEFINES
-            elif name == "mynn_pbl" and getattr(run, "bl_mynn_version", "") == "gsd_41":
-                defines = (("MYNN_GSD41", 1),)
+            elif name == "mynn_pbl" and getattr(run, "bl_mynn_version", "wrf_461") in ("wrf_461", "gsd_41"):
+                from woof.core.mynn_pbl_gpu import mynn_pbl_defines
+                defines = mynn_pbl_defines(getattr(run, "bl_mynn_version", "wrf_461"))
             elif name == "mynn_surface":
                 # mynnsfc_b66187f (WRF v4.8.0 MYNN-SFC) is its own unit,
                 # compiled at its first call; mynn_surface keeps its default.
                 defines = MYNN_SFCLAY_DEFINES.get(
                     getattr(run, "mynn_sfclay_variant", "wrf_461"), ())
             tiers = [defines] if defines else []
+            if name == "kf_old" and getattr(run, "kf_closed_heat", False):
+                from woof.core.kf import KF_CLOSED_HEAT
+                tiers.append((KF_CLOSED_HEAT,))
             if name == "advection":
                 if getattr(run, "momentum_adv_opt", 1) == 3:
                     tiers.append((("GPUWM_WENO_MOM", 1),))
+                from woof.config import transport_options
+                from woof.core.advection import WENO_SCALAR_OPTIONS, WENO_SCALAR_TIER
+                options = transport_options(run)
+                # Option 3 of any array, and theta with 3 or 4 of moisture or
+                # the scalar array (WRF module_em.F:604).
+                if 3 in options.values() or {options["moist_adv_opt"],
+                                             options["scalar_adv_opt"]} & set(WENO_SCALAR_OPTIONS):
+                    tiers.append(WENO_SCALAR_TIER)
                 horder = getattr(run, "h_mom_adv_order", 5)
                 if horder != 5:
                     tiers.append((("GPUWM_NO_HADV", 1),) if horder == 0 else
                                  (("GPUWM_HORDER", int(horder)),))
+            if name == "pd_advection":
+                from woof.config import transport_options
+                from woof.core.advection import WENO_SCALAR_TIER
+                if 4 in transport_options(run).values():
+                    tiers.append(WENO_SCALAR_TIER)
             if name in ("advection", "pd_advection"):
                 from woof.core.advection import scalar_horizontal_order
                 hsca=scalar_horizontal_order(run)
@@ -404,11 +457,8 @@ def _variant_jobs(experiment, modules):
                     # kernels with its define, under the launcher's own
                     # defines (woof/core/mynn_pbl_gpu.py mynn_pbl_kernel);
                     # two of them are shaped functions.
-                    from woof.core import regional_speed
                     from woof.core.mynn_pbl_gpu import MYNN_COLUMN_MASS_DEFINE
-                    mass = (defines
-                            + ((("MYNN_FAST_MATH", 1),) if regional_speed.fast_libm_enabled() else ())
-                            + MYNN_COLUMN_MASS_DEFINE)
+                    mass = defines + MYNN_COLUMN_MASS_DEFINE
                     tiers.extend([mass, *(mass + shape_defines(name, FUNCTIONS[name][0], shape)
                                           for shape in shapes)])
                 if (name == "mynn_pbl"
@@ -422,12 +472,10 @@ def _variant_jobs(experiment, modules):
                     # (woof/core/mynn_pbl_gpu.py mynn_pbl_kernel).  A wrf_461
                     # run with the v6.1 fixes loads it from mynn_pbl_v61,
                     # which is not pre-warmed.
-                    from woof.core import regional_speed
                     from woof.core.mynn_pbl_gpu import (MYNN_COLUMN_MASS_DEFINE,
                                                          MYNN_FILL_HEAT_ONCE_DEFINE)
                     gsd41 = getattr(run, "bl_mynn_version", "wrf_461") == "gsd_41"
                     fill = (defines
-                            + ((("MYNN_FAST_MATH", 1),) if regional_speed.fast_libm_enabled() else ())
                             + (MYNN_COLUMN_MASS_DEFINE
                                if gsd41 and getattr(run, "mynn_column_mass", False) is True else ())
                             + MYNN_FILL_HEAT_ONCE_DEFINE)
@@ -491,6 +539,9 @@ _DEVICE_LOADERS = {
     "terrain_drag_gwdo480_composed": ("terrain_drag", "_gwdo480_module"),
     "fogdes_composed": ("fog_settling", "_module"),
     "thompson_fork_unit": ("thompson_fork", "_module"),
+    # ArWen+'s packed scalar unit (woof/core/scalar_pack.py), priced by preflight as a chained unit since
+    # 181f4fa8c9d: with no row here the route inventory could not resolve it.
+    "scalar_pack_unit": ("scalar_pack", "warm_units"),
     # The two PBL ports whose production loaders compile their own
     # direct-NVRTC unit per device (woof/core/gbmpbl.py and
     # woof/core/acm2pbl.py ``_module(device)``).  preflight prices both as
@@ -502,7 +553,7 @@ _DEVICE_LOADERS = {
 }
 
 
-def _warm_composed(name):
+def _warm_composed(name, *selected):
     import importlib
 
     module_name, factory_name = _COMPOSED_LOADERS[name]
@@ -510,10 +561,10 @@ def _warm_composed(name):
     factory = getattr(module, factory_name)
     if name == "rrtmg_sw_legacy":
         return factory(module._sw_tables())
-    return factory()
+    return factory(*selected)
 
 
-def _warm_device_loader(name):
+def _warm_device_loader(name, *arguments):
     """A chained unit whose loader is keyed by device, on the current one."""
     import importlib
 
@@ -521,7 +572,7 @@ def _warm_device_loader(name):
 
     module_name, factory_name = _DEVICE_LOADERS[name]
     module = importlib.import_module("woof.core." + module_name)
-    return getattr(module, factory_name)(cp.cuda.runtime.getDevice())
+    return getattr(module, factory_name)(cp.cuda.runtime.getDevice(), *arguments)
 
 
 # These chained units share a production factory, with a selector argument.
@@ -530,12 +581,13 @@ def _warm_device_loader(name):
 _KF_TRIGGERS = {"kf": 1, "kf_trigger2": 2, "kf_trigger3": 3}
 
 
-def _warm_kf(trigger=1):
+def _warm_kf(trigger=1, closed_heat=False):
     """KF runs on its own unflushed direct-NVRTC route, not load_module."""
     import cupy as cp
     from woof.core.kf import _kf_module
 
-    return _kf_module(cp.cuda.runtime.getDevice(), trigger)
+    device = cp.cuda.runtime.getDevice()
+    return _kf_module(device, trigger, None, True) if closed_heat else _kf_module(device, trigger)
 
 
 def _inline_jobs(modules):
@@ -960,6 +1012,11 @@ def main(argv=None) -> int:
         return 0
     _report_pack()
     experiment = load_experiment(args.config)
+    try:
+        take_forecast_decision(experiment)
+    except ValueError as refusal:
+        print(f"kernel pre-warm skipped: {refusal}", flush=True)
+        return 0
     receipt = warm_static(experiment, say=lambda line: print(line, flush=True),
                           preparation=True, forecast=True, hydro=hydro_wanted())
     print(json.dumps(receipt, sort_keys=True, default=str))
@@ -1059,7 +1116,7 @@ def start_for(experiment) -> Prewarm | None:
 __all__ = ["DIFFUSION_ROUTE_MODULES", "ENV", "FORECAST_TABLE_WAIT_S", "STATIC_TIERS", "Prewarm",
            "first_step_ready", "forecast_columns", "hydro_jobs", "hydro_wanted", "main", "modules_for", "plan_tag", "warm_column_reductions", "warm_forecast_columns",
            "single_domain_experiment", "start_for", "start_plan", "static_jobs", "static_modules",
-           "submit_static", "warm_static"]
+           "submit_static", "take_forecast_decision", "warm_static"]
 
 
 if __name__ == "__main__":

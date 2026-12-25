@@ -92,6 +92,10 @@ class DycoreLookSources:
                 raise ValueError("[hex_nests] updraft helicity needs the mesh's vertices and kite areas")
             vertex, weight = helicity_weights(mesh, self.cells_host, owned_cells=self.owned_cells)
             self._helicity = (cp.asarray(vertex), cp.asarray(weight))
+            # A storm turns with its hemisphere: cyclonic vorticity is negative south of the equator (uh_layers.py).
+            # THE BREAKAGE THIS PREVENTS: uh25 read 0 at a storm of 269 m2/s2 over South Africa, so no nest was placed.
+            latitude = np.asarray(mesh.latCell)[:self.owned_cells][self.cells_host]
+            self._cyclonic = cp.asarray(np.where(latitude < 0.0, np.float32(-1.0), np.float32(1.0)))
         self._cape_module = None
         if "cape" in self.needed:
             # Compiled at arm time, so a missing compiler or header fails before step 1.
@@ -183,7 +187,7 @@ class DycoreLookSources:
         bottom = cp.maximum(above[:-1], 2000.0)
         top = cp.minimum(above[1:], 5000.0)
         mid_w = cp.maximum(0.5 * (w[:-1] + w[1:]), 0.0)
-        layer = mid_w * cp.maximum(zeta, 0.0) * cp.maximum(top - bottom, 0.0)
+        layer = mid_w * cp.maximum(zeta * self._cyclonic[None, :], 0.0) * cp.maximum(top - bottom, 0.0)
         target = self._target("updraft_helicity_max")
         target[self.cells] = layer.sum(axis=0).astype(cp.float32)
         return target

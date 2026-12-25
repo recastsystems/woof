@@ -51,14 +51,14 @@ def _plan(tmp_path, path, *, inline=False, route="experiment"):
 
 
 @pytest.mark.parametrize("inline", [False, True])
-def test_review_uses_measured_device_and_all_retained_intervals(
+def test_review_uses_the_measured_device_and_one_interval_of_a_longer_supply(
         tmp_path, monkeypatch, observed_device, inline):
     from woof.ingest import grib
 
     path = _case(tmp_path)
     plan = _plan(tmp_path, path, inline=inline)
     _, exp, _ = runplan.resolve_plan(plan, require_inputs=False)
-    # Twelve supplied hours remain in memory although only six are forecast.
+    # Twelve hours are supplied and six are forecast: the card holds one interval either way.
     times = tuple(exp.start_time + timedelta(hours=3 * index) for index in range(5))
     monkeypatch.setattr(grib, "inspect_era5_forcing_times", lambda *args: times)
     profile, calls = observed_device
@@ -75,12 +75,12 @@ def test_review_uses_measured_device_and_all_retained_intervals(
 
     assert calls == ["probe"]
     assert result["peak_envelope_bytes"] == expected.peak_envelope_bytes
-    assert expected.peak_envelope_bytes > short_window.peak_envelope_bytes
+    assert expected.peak_envelope_bytes == short_window.peak_envelope_bytes
     assert expected.peak_envelope_bytes < reference.peak_envelope_bytes
     assert result["device_profile"] == dataclasses.asdict(profile)
     assert result["device_basis"] == "measured local device"
     assert result["forcing_interval_seconds"] == 10800
-    assert result["retained_forcing_intervals"] == 4
+    assert result["retained_forcing_intervals"] == 1
     assert result["phase_scope"] == "forecast"
     assert not plan.run_dir.exists()
 
@@ -88,13 +88,13 @@ def test_review_uses_measured_device_and_all_retained_intervals(
 def test_unmeasured_device_keeps_conservative_workspace_without_cuda(
         tmp_path, monkeypatch, observed_device):
     path = _case(tmp_path)
-    # A planning config whose download has not happened has an unknown count.
+    # A planning config whose download has not happened.
     (tmp_path / "forcing/era5_a.grb").unlink()
     monkeypatch.setattr(preflight, "device_memory_probe_subprocess", lambda: None)
     result = runplan.estimate_plan(_plan(tmp_path, path))["vram"]
     assert result["device_profile"] is None
     assert result["device_basis"].startswith("conservative reference")
-    assert result["retained_forcing_intervals"] is None
+    assert result["retained_forcing_intervals"] == 1
     assert result["peak_envelope_bytes"] > 0
 
 
@@ -115,8 +115,8 @@ def test_native_plan_prices_declared_fetch_cadence(tmp_path, monkeypatch, observ
     plan = _plan(tmp_path, path, route="prepared")
     _, exp, _ = runplan.resolve_plan(plan, require_inputs=False)
     profile, _ = observed_device
-    # The chained run holds one forcing slot on the card, as `woof check`
-    # and the `woof go` gate price it (d98827dd1d); the cadence is stated.
+    # The run holds one forcing slot on the card, as `woof check` and the
+    # `woof go` gate price it (d98827dd1d); the cadence is stated.
     chained = preflight.estimate_experiment(
         exp, forcing_interval_seconds=3600, forcing_intervals=1,
         profile=profile, vram_gib=10)
@@ -124,14 +124,9 @@ def test_native_plan_prices_declared_fetch_cadence(tmp_path, monkeypatch, observ
     assert result["forcing_interval_seconds"] == 3600
     assert result["retained_forcing_intervals"] == 1
     assert result["peak_envelope_bytes"] == chained.peak_envelope_bytes
-    # Holding the whole schedule (WOOF_CHAINED_PREP=0, a sealed restore),
-    # the declared cadence is what prices the plan.
+    # A sealed restore (WOOF_CHAINED_PREP=0) holds one too.
     monkeypatch.setenv("WOOF_CHAINED_PREP", "0")
-    expected = preflight.estimate_experiment(
-        exp, forcing_interval_seconds=3600, profile=profile, vram_gib=10)
-    result = runplan.estimate_plan(plan)["vram"]
-    assert result["retained_forcing_intervals"] is None
-    assert result["peak_envelope_bytes"] == expected.peak_envelope_bytes
+    assert runplan.estimate_plan(plan)["vram"]["peak_envelope_bytes"] == chained.peak_envelope_bytes
 
 
 def test_explicit_radiation_capacity_matches_the_runtime_chunk_width(monkeypatch):

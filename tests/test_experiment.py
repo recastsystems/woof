@@ -499,17 +499,16 @@ def test_smooth_option_accepts_wrf_range_and_refuses_beyond(tmp_path):
             experiment="restart_interval_s = 0.0\nsmooth_option = 3"))
 
 
-def test_rejects_non_divisible_output_cadences(tmp_path):
+def test_non_divisible_output_cadences_run_and_say_when_they_write(tmp_path, capsys):
     # history: 50 s on the child's exact 20 s step = 2.5 steps
     text = BASE.format(experiment="restart_interval_s = 0.0", shared="",
                        d01="", d02="").replace(
         "history_interval_s = 900.0", "history_interval_s = 50.0")
-    with pytest.raises(ValueError, match="whole number"):
-        load_experiment(_write(tmp_path, text=text))
+    load_experiment(_write(tmp_path, text=text))
+    assert "history_interval_s = 50 s" in capsys.readouterr().err
     # restart: 90 s on the 60 s root step
-    with pytest.raises(ValueError, match="restart_interval_s"):
-        load_experiment(_write(tmp_path,
-                               experiment="restart_interval_s = 90.0"))
+    load_experiment(_write(tmp_path, experiment="restart_interval_s = 90.0"))
+    assert "restart_interval_s = 90 s" in capsys.readouterr().err
     # zero-cadence (every step) and exact multiples stay legal
     exp = load_experiment(_write(
         tmp_path, shared="bl_pbl_physics = 1\nsf_sfclay_physics = 91",

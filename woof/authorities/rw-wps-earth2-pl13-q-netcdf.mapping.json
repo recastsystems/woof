@@ -1213,6 +1213,26 @@
       "missing": {
         "kind": "reject"
       }
+    },
+    "snow_density": {
+      "provider": "composition_bound",
+      "units": {
+        "source": "kg m-3",
+        "target": "kg m-3"
+      },
+      "source_axes": [
+        "y",
+        "x"
+      ],
+      "target_axes": [
+        "y",
+        "x"
+      ],
+      "location": "surface",
+      "staggering": "none",
+      "missing": {
+        "kind": "reject"
+      }
     }
   },
   "derivations": [
@@ -1404,7 +1424,7 @@
       "graupel_or_hail_mixing_ratio": "explicit_zero_with_adapter_validation",
       "vertical_velocity": "explicit_zero_with_adapter_validation",
       "snow_water_equivalent": "borrowed_from_companion_analysis",
-      "snow_depth": "not_published_by_the_ai_model",
+      "snow_depth": "borrowed_from_companion_analysis",
       "sea_ice_fraction": "borrowed_from_companion_analysis"
     }
   }

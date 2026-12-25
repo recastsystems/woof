@@ -1,17 +1,18 @@
-"""Mass-preserving condensate balance for completed cold initial conditions.
+"""Condensate-loaded hydrostatic balance for completed cold initial conditions.
 
 The producer's vapor-only hydrostatic solve precedes hydrometeor completion.
-Keep its dry density and all water, integrate the MPAS loaded vertical relation,
-and invert the cold-reader EOS for theta. This is a column balance, not a
-horizontal balance or a forecast adjustment. Arrays use (cells, levels).
+Keep its lowest pressure (the source's), theta and all water, integrate the MPAS
+vertical relation upward with the full water load, and take the density from the
+cold-reader EOS. This is a column balance, not a horizontal balance or a forecast
+adjustment. Arrays use (cells, levels).
 
 Authority (BSD-3-Clause; see licenses/LICENSE-MPAS-BSD-3-Clause.txt):
 MPAS-Model v8.4.2, f34984b2c89353cf31c235b08d3b4acd96b37bb3,
 src/core_init_atmosphere/mpas_init_atm_cases.F:5316-5319 (hydrostatic stencil),
 src/core_atmosphere/dynamics/mpas_atm_time_integration.F:3238-3256,6467,6784-6786
 (total moist mass and its vertical force). The stock case-7 init reads only qv;
-we extend its stencil to the same total water the forecast uses. The fixed-mass,
-top-anchored completion and EOS inversion here are our own implementation.
+we extend its stencil to the same total water the forecast uses. The completion
+is our own implementation.
 """
 from __future__ import annotations
 
@@ -36,12 +37,18 @@ def cold_pressure(rho, theta, qv):
 
 def balance_columns(*, rho, theta, qv, condensate, zz, rho_base, theta_base,
                     fzm, fzp, rdzu, rdzw0):
-    """Return pressure, theta and surface pressure; never change mass inputs.
+    """Return pressure, dry density and surface pressure; theta and every mixing ratio are the caller's own.
 
-    Only columns containing condensate are solved. Clear columns' theta is
-    bit-identical, and the file completion does not write those columns at all.
-    Pressure at the top mass level is held at its original cold-reader value.
-    Double precision is used even for a single precision output file.
+    The lowest level's pressure is the source's, taken from its pressure field at that height, and a model's pressure
+    is the weight of everything above it, its cloud and precipitation included. So that pressure is held and the
+    column is integrated upward with the full water load, each level's density following from its theta and pressure.
+    THE FAULT THIS REPLACES (woof hex up to 0.7.14): the producer integrates upward from the same pressure with
+    vapour alone, and this completion then held the TOP pressure and the density and added the condensate's weight
+    again from above. HRRR 2024-05-21 12Z: surface pressure up to 3.6 hPa too high under storms, 1.01 times the
+    weight of the column's condensate, and the storm column up to 1.15 K too warm to carry it.
+
+    Only columns containing condensate are solved. Clear columns are bit-identical, and the file completion does not
+    write those columns at all. Double precision is used even for a single precision output file.
     """
     arrays = [np.asarray(a, dtype=np.float64) for a in
               (rho, theta, qv, condensate, zz, rho_base, theta_base)]
@@ -68,25 +75,40 @@ def balance_columns(*, rho, theta, qv, condensate, zz, rho_base, theta_base,
 
     active = np.any(condensate > 0, axis=1)
     p = cold_pressure(rho, theta, qv)
-    result_theta = theta.copy()
-    r = rho / zz
+    result_rho = rho.copy()
     qt = qv + condensate
     if np.any(active):
-        pb = cold_pressure(rho_base[active] * zz[active], theta_base[active], 0.0)
-        # rb is already metric coupled. qt includes mass species, never numbers.
-        b = -G * (r[active] - rho_base[active] + r[active] * qt[active])
-        pp = p[active] - pb
-        for k in range(rho.shape[1] - 1, 0, -1):
-            pp[:, k - 1] = pp[:, k] - (fzm[k] * b[:, k] + fzp[k] * b[:, k - 1]) / rdzu[k]
-        loaded = pp + pb
-        if not np.all(np.isfinite(loaded)) or np.any(loaded <= 0):
-            raise ValueError("loaded hydrostatic balance produced invalid pressure")
-        p[active] = loaded
-        result_theta[active] = (P0 / (RD * rho[active] * (1.0 + RV / RD * qv[active]))
-                                * (loaded / P0) ** ((CP - RD) / CP))
+        z, rb, w = zz[active], rho_base[active], 1.0 + qt[active]
+        pb = cold_pressure(rb * z, theta_base[active], 0.0)
+        # Dry density at pressure p is c * p**k (the cold reader's equation of state); rb is already metric coupled,
+        # and w includes the mass species, never numbers.
+        k = (CP - RD) / CP
+        c = P0 ** (1.0 - k) / (RD * theta[active] * (1.0 + RV / RD * qv[active]))
+        q, r = p[active], rho[active]
+        lower = -G * (r[:, 0] / z[:, 0] * w[:, 0] - rb[:, 0])
+        for level in range(1, rho.shape[1]):
+            # The producer's relation, pp(level) = pp(level-1) + (fzm*b(level) + fzp*b(level-1))/rdzu, solved by Newton.
+            fixed = q[:, level - 1] - pb[:, level - 1] + pb[:, level] + fzp[level] * lower / rdzu[level]
+            guess = q[:, level]
+            for _ in range(30):
+                density = c[:, level] * np.abs(guess) ** k
+                force = -G * (density / z[:, level] * w[:, level] - rb[:, level])
+                excess = guess - fixed - fzm[level] * force / rdzu[level]
+                step = excess / (1.0 + fzm[level] * G * w[:, level] / z[:, level] * k * density / guess / rdzu[level])
+                guess = guess - step
+                if not np.all(np.isfinite(guess)) or np.any(guess <= 0):
+                    raise ValueError("loaded hydrostatic balance produced invalid pressure")
+                if np.max(np.abs(step) / guess) < 1.0e-14:
+                    break
+            q[:, level] = guess
+            r[:, level] = c[:, level] * guess ** k
+            lower = -G * (r[:, level] / z[:, level] * w[:, level] - rb[:, level])
+        p[active] = q
+        result_rho[active] = r
+    r = result_rho / zz
     surface = p[:, 0] + 0.5 * G / rdzw0 * (1.25 * r[:, 0] * (1 + qt[:, 0])
                                          - 0.25 * r[:, 1] * (1 + qt[:, 1]))
-    return p, result_theta, surface
+    return p, result_rho, surface
 
 
 def balance_choice(requested: str | None) -> tuple[bool, str]:
@@ -106,6 +128,20 @@ def balance_choice(requested: str | None) -> tuple[bool, str]:
     if numerics.is_strict():
         return False, "strict numerics (the producer's own vapour-only balance)"
     return True, "default"
+
+
+def start_was_balanced(init) -> bool:
+    """Whether the boundary columns beside the start ``init`` carry the weight of their condensate: as the start's own
+    receipt says it was balanced, else as a start made now would be."""
+    import json
+
+    try:
+        record = json.loads(Path(f"{init}.provenance.json").read_text(encoding="utf-8")).get("condensate_balance")
+    except (OSError, ValueError, AttributeError):
+        record = None
+    if isinstance(record, dict) and isinstance(record.get("enabled"), bool):
+        return record["enabled"]
+    return balance_choice(None)[0]
 
 
 def _stored_words(path, shapes, mode="r"):
@@ -150,7 +186,7 @@ def complete_init(path: str | Path, *, enabled: bool = True, block_size: int = 1
     """Complete a newly produced init, after all mass species have been written.
 
     Both init producers call this before recording their final output digest.
-    Disabled means no file open or write. No density, water, number, wind or base
+    Disabled means no file open or write. No theta, water, number, wind or base
     field is written. Process bounded blocks; no full-state copy is necessary.
 
     The blocks are solved on host threads and written in block order.  THE COST THIS REMOVES (15 km globe,
@@ -165,8 +201,8 @@ def complete_init(path: str | Path, *, enabled: bool = True, block_size: int = 1
     18.9 s at 15 km.  ``workers=1``, a file that is not classic netCDF, or ``WOOF_HEX_HOST_COPY_THREADS=1`` keeps
     the one-thread netCDF4 loop.
     """
-    receipt = {"enabled": enabled, "method": "fixed-mass-loaded-column-v1", "columns": 0,
-               "max_delta_theta_K": 0.0, "max_delta_pressure_Pa": 0.0}
+    receipt = {"enabled": enabled, "method": "source-pressure-loaded-column-v2", "columns": 0,
+               "max_delta_density_percent": 0.0, "max_delta_pressure_Pa": 0.0}
     if not enabled:
         return receipt
     if block_size < 1:
@@ -207,7 +243,7 @@ def complete_init(path: str | Path, *, enabled: bool = True, block_size: int = 1
                 if views is not None and any(n not in views for n in (*state, *species)):
                     views = None
                 if views is not None:
-                    written = [n for n in ("theta", "pressure", "surface_pressure", "pressure_p")
+                    written = [n for n in ("rho", "pressure", "surface_pressure", "pressure_p")
                                if n in ds.variables]
                     outs = _stored_words(path, {n: (ds[n].shape, ds[n].dtype) for n in written}, mode="r+")
                     if outs is None:
@@ -233,7 +269,7 @@ def complete_init(path: str | Path, *, enabled: bool = True, block_size: int = 1
                 return np.asarray(ds[name][index(name, cells)], dtype=np.float64)
 
             def solve(lo, stencil=None):
-                """One block: None when it holds no condensate, else (cells, values, |dtheta| max, |dp| max)."""
+                """One block: None when it holds no condensate, else (cells, values, |drho| max in percent, |dp| max)."""
                 sl = slice(lo, lo + block_size)
                 masses = [read(n, sl) for n in species]
                 if any(not np.all(np.isfinite(a)) or np.any(a < 0) for a in masses):
@@ -248,19 +284,19 @@ def complete_init(path: str | Path, *, enabled: bool = True, block_size: int = 1
                     stencil = dict(**{n: np.asarray(ds[n][:], dtype=np.float64) for n in ("fzm", "fzp", "rdzu")},
                                    rdzw0=float(ds["rdzw"][0]))
                 d.update(condensate=condensate[local], **stencil)
-                p, theta, surface = balance_columns(**d)
+                p, rho, surface = balance_columns(**d)
                 oldp = cold_pressure(d["rho"], d["theta"], d["qv"])
-                values = {"theta": theta, "pressure": p, "surface_pressure": surface}
+                values = {"rho": rho, "pressure": p, "surface_pressure": surface}
                 if has_perturbation:
                     values["pressure_p"] = p - read("pressure_base", cells)
-                return (cells, values, float(np.max(abs(theta - d["theta"]))), float(np.max(abs(p - oldp))))
+                return (cells, values, float(np.max(abs(rho / d["rho"] - 1.0))) * 100.0, float(np.max(abs(p - oldp))))
 
             def write(result):
                 if result is None:
                     return
-                cells, values, delta_theta, delta_pressure = result
+                cells, values, delta_density, delta_pressure = result
                 receipt["columns"] += len(cells)
-                receipt["max_delta_theta_K"] = max(receipt["max_delta_theta_K"], delta_theta)
+                receipt["max_delta_density_percent"] = max(receipt["max_delta_density_percent"], delta_density)
                 receipt["max_delta_pressure_Pa"] = max(receipt["max_delta_pressure_Pa"], delta_pressure)
                 for name, value in values.items():
                     if name in ds.variables:
@@ -286,11 +322,11 @@ def complete_init(path: str | Path, *, enabled: bool = True, block_size: int = 1
                 result = solve(lo, weights)
                 if result is None:
                     return None
-                cells, values, delta_theta, delta_pressure = result
+                cells, values, delta_density, delta_pressure = result
                 for name, value in values.items():
                     if name in outs:
                         outs[name][index(name, cells)] = value
-                return len(cells), delta_theta, delta_pressure
+                return len(cells), delta_density, delta_pressure
 
             workers = max(1, min(int(workers), len(starts)))
             with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="hex-init-balance") as pool:
@@ -298,7 +334,7 @@ def complete_init(path: str | Path, *, enabled: bool = True, block_size: int = 1
                 for result in pool.map(threaded, starts):
                     if result is not None:
                         receipt["columns"] += result[0]
-                        receipt["max_delta_theta_K"] = max(receipt["max_delta_theta_K"], result[1])
+                        receipt["max_delta_density_percent"] = max(receipt["max_delta_density_percent"], result[1])
                         receipt["max_delta_pressure_Pa"] = max(receipt["max_delta_pressure_Pa"], result[2])
     finally:
         for held in (views, outs):

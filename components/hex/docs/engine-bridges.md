@@ -9,7 +9,7 @@ released woof carries the version this release needs:
 |---|---|---|
 | `rw_mpas_geometry` | the init door (derived geometry, RBF reconstruction, and the v8.4.2 vertical coordinate through `--protocol hex-vertical-v1`) | gpuwm 2.9.0's copy predates hex-vertical-v1, so the init door refused it ("lacks hex-vertical-v1") |
 | `rw_mpas_stream` | native MPAS stream and restart I/O (`woof.hex.restart_v842`, `woof.hex.output`) | no woof release has ever carried it |
-| `rw_mpas_static` | `mesh-plan --point --generate` (the static of a generated grid, and the terrain overlay of its vertical check) | gpuwm 2.9.0's copy reads every grid through binary32, so a generated grid's static declared binary64 coordinates it did not hold (up to 0.44 m off the grid). The door's vertical check and `rw_mpas_mesh --cull-parent` both refused it, and no regional mesh could be built. gpuwm 46c8a71513e reads a binary64 grid at binary64; every grid with a native counterpart is read exactly as before, and the i2 and i3 native static replays still pass. Since hex 0.7.8 (engine-bridges-v0.7.8) it is built by `tools/build_static_bridge.sh` with `engine-patches/rw-mpas-static-allcores.patch`: the geography passes and the sub-grid orography bands on every core, every static the same bytes |
+| `rw_mpas_static` | `mesh-plan --point --generate` (the static of a generated grid, and the terrain overlay of its vertical check) | gpuwm 2.9.0's copy reads every grid through binary32, so a generated grid's static declared binary64 coordinates it did not hold (up to 0.44 m off the grid). The door's vertical check and `rw_mpas_mesh --cull-parent` both refused it, and no regional mesh could be built. gpuwm 46c8a71513e reads a binary64 grid at binary64; every grid with a native counterpart is read exactly as before, and the i2 and i3 native static replays still pass. Since hex 0.7.8 (engine-bridges-v0.7.8) it is built by `tools/build_static_bridge.sh` with `engine-patches/rw-mpas-static-allcores.patch`: the geography passes and the sub-grid orography bands on every core, every static the same bytes. Since hex 0.8.0 it comes from gpuwm 3.1.0 with that one patch: terrain, soil, vegetation, albedo and drag statistics lie in their place, and the false water in the land use and soil data beside 180 degrees is repaired. `--native-subpixels` writes MPAS-A's form, and `rw_mpas_static albedo-place` puts the albedo and drag statistics of a static in one form into the other |
 | `rw_mpas_lbc` | `woof hex lbc` and every limited-area boundary series | the case-9 port (woof e72f3809) writes boundary files equal to native init_atmosphere v8.4.2 case 9 byte for byte. gpuwm 2.9.0's copy predates it: it refuses a regional grid with no `model_name` attribute and was never proven against native case 9, so a plain install could not build native-identical boundaries |
 | `rw_mpas_rrfs_connectivity`, `rw_mpas_rrfs_damping`, `rw_mpas_rrfs_deformation` | the RRFS fork dycore | no woof release carries them |
 | `rw_igra2` | `woof hex score`: radiosondes from IGRA2 for a case NOMADS no longer serves | gpuwm 2.9.0 has its source (public tag v2.9.0, crate rw-obs) but its wheel does not install it, so on a plain install the IGRA2 route found nothing and a past case scored no radiosondes. It is built in a cargo call of its own, so the rw-mpas bridges keep their bytes |
@@ -55,11 +55,8 @@ bridges link in `licenses/THIRD-PARTY-LICENSES-helper-binaries.txt`, which
 
 ## The renderer in WOOF
 
-WOOF takes these programs from the gpuwm-hex wheel, except the renderer and the programs built with it
-(`rw_wrfbatch`, `rw_ensbatch`, `rw_hex_points`, `rw_soundings`, `rw_wxtiles`, `rw_mpas_columns`, `rw_hexpath`).
-WOOF builds those from the same source with its own map patches, so that `woof hex render` draws height lines, labels
-and wind arrows as `woof render` does. `tools/hex_renderer/in_image.sh` is the recipe, `tools/hex_renderer/patches/` the
-patches, and `rw_wrfbatch --maps-abi` prints what a build has.
+WOOF takes these programs from the gpuwm-hex wheel, the renderer included. `woof hex render` draws height lines, labels and
+wind arrows as `woof render` does; `rw_wrfbatch --maps-abi` prints what a build has.
 
 ## Rebuilding them
 
@@ -92,6 +89,12 @@ A local wheel build takes them from a directory instead:
 WOOF_HEX_ENGINE_BRIDGES=out/ tools/build_manylinux_artifacts.sh /path/to/engine dist-out/
 ```
 
+Two recipes build the map programs from a private copy of woof's source with one patch each:
+`tools/build_s2s_diagnostics.sh` (`engine-patches/renderer.patch`) and `tools/build_chemistry_converter.sh`
+(`engine-patches/converter.patch`). The first lines of a patch name the woof commit it is cut against and what it adds
+to woof's own programs. It applies exactly or the recipe stops and names the parts that did not; then it is cut again
+against the newer woof, without what that woof carries by now.
+
 The renderer recipe (`tools/build_s2s_diagnostics.sh`) also builds `rw_mpas_columns` (the level planes' column
 companion) and `rw_hexpath` (the cells a cross section crosses) from its patched source, and the converter recipe
 (`tools/build_chemistry_converter.sh`) builds `rw_mpas_keepplan` (a store's start-up) and `rw_mpas_levels` (the
@@ -116,22 +119,13 @@ self-contained `rw_mpas_stream` and an `rw_mpas_static` built from woof
 `setup.py`'s `engine_bridges()` and the ladder's `woof/hex/libexec` rung.
 
 
-## Matched aggregate renderers
+## The two map renderers go together
 
-`tools/build_s2s_renderer.sh ENGINE_SOURCE BUILD_OUTPUT` builds a private
-renderer bundle from an engine source containing the integrated S2S window
-scales and global ensemble projection fixes. It leaves that source unchanged.
-Use a separate output directory on the data disk, with `TMPDIR`, `CARGO_HOME`
-and `CARGO_TARGET_DIR` also on that disk. `CARGO_BUILD_JOBS` bounds build workers.
+`tools/build_s2s_diagnostics.sh ENGINE_SOURCE BUILD_OUTPUT` builds `rw_wrfbatch` and `rw_ensbatch` from one source; it
+leaves that source unchanged. Use a separate output directory on the data disk, with `TMPDIR`, `CARGO_HOME` and
+`CARGO_TARGET_DIR` also on that disk. `CARGO_BUILD_JOBS` bounds build workers.
 
-Keep the emitted `rw_wrfbatch` and `rw_ensbatch` together. Aggregate rendering
-through `woof.rustwx` selects the ensemble sibling; an ordinary renderer alone
-can leave it selecting a stale installed ensemble executable. The recipe checks
-both capability reports for `s2s-window` and `global-ensemble-projection`,
-requires their reports to match, and records both executable hashes plus the
-source and recipe hashes in `provenance.json`. It builds the supplied integrated
-source directly, without applying historical patches a second time.
-
-This standalone recipe does not replace installed bridges or change wheel
-contents. Packaging a bundle still requires the ordinary bridge provenance and
-license checks described above.
+Keep the two together. Aggregate rendering through `woof.rustwx` selects the ensemble sibling; an ordinary renderer
+alone can leave it selecting an older installed ensemble program. The recipe checks both capability reports for
+`s2s-window` and `global-ensemble-projection`, requires them to match, and records both hashes with the patch's and the
+recipe's in `provenance.json`.

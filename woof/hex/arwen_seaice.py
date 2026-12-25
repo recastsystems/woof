@@ -169,6 +169,8 @@ def _surface_layer(driver, a, cfg, backend, original):
 def _energy_balance(driver, a, cfg, rain):
     import cupy as cp
     from .mpasphys import seaice_v842 as si
+    from woof.core import noah_precip_heat
+    from woof.core import noah_ice_snow
     from woof.core.noahmp_runtime import _noahmp_post_lsm_diagnostics
 
     f = driver.fields
@@ -193,7 +195,10 @@ def _energy_balance(driver, a, cfg, rain):
                       xice_threshold=float(driver.noahmp_params.xice_threshold))
     si.driver_seaice(diag, sfc, shared, options,
         lsm_scheme="sf_noahmp", microp_scheme="on", convection_scheme="off",
-        sea_temperature=flat(f[_PREFIX+"sst"]))
+        sea_temperature=flat(f[_PREFIX+"sst"]),
+        # The heat of rain and snowfall once (LB2 of the MPAS suites), and the pack keeps its density under new snow (SD2):
+        # each by the switch ArWen's own Noah surfaces have.
+        corrections=(*(("LB2",) if noah_precip_heat.applies() else ()), *(("SD2",) if noah_ice_snow.applies() else ())))
     # Noah-MP's earlier diagnostic used the pre-energy endpoint. Republish
     # ice T2/Q2/TH2 from the new blended fluxes; retain every non-ice word.
     saved = {name: f[name].copy() for name in ("t2", "th2", "q2")}

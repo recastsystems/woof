@@ -43,7 +43,7 @@ def test_rp3_exact_source_and_correct_declaration():
         '1cb5e0f931bf2b384aa3a11f87c379aecb271202dd9576e1ef5a7d7dd96a139b')
     assert port._driver_source({'unrelated'}) == port._driver_source()
     assert 'float recovered=' in port._driver_source({'RP3'})
-    assert table_declarations('surface_layer','sf_mynn',Backend.HEX_CUDA) == {'RP3'}
+    assert table_declarations('surface_layer','sf_mynn',Backend.HEX_CUDA) == {'RP3', 'RP11'}
     config = resolve_namelist("&physics config_physics_suite='convection_permitting' /",
         backends={'surface_layer':'hex-cuda'}, physics_mode='correct')
     applied, gaps = settle_corrections(config, {'RP3'})
@@ -66,7 +66,7 @@ def test_registered_native_selector_and_slot_backend():
     assert config.backends['surface_layer']==Backend.HEX_CUDA
     registry=SlotRegistry()
     port.register_backend(registry)
-    assert registry.declared('surface_layer','sf_mynn',Backend.HEX_CUDA) == {'RP3'}
+    assert registry.declared('surface_layer','sf_mynn',Backend.HEX_CUDA) == {'RP3', 'RP11'}
     registry.require(config)
 
 

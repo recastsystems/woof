@@ -37,9 +37,7 @@ The modules, by mechanism:
 :mod:`~woof.verify.obs.battery`
     the scoring pass and the score file it writes.
 :mod:`~woof.verify.obs.nowcast`
-    the nowcast registration: the same FSS engine over 15 to 60 minute
-    leads, with the radar-persistence baseline every first-hour number
-    needs beside it.
+    the MRMS composite fetched on demand into a case's own cache.
 :mod:`~woof.verify.obs.controls`
     the instrument-qualification controls.
 :mod:`~woof.verify.obs.promotion`

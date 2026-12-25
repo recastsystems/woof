@@ -72,7 +72,7 @@ fn ends_in_hash(stem: &str) -> bool {
 }
 
 #[test]
-fn all_draws_the_named_products_and_no_stored_variable() {
+fn all_draws_the_named_products_and_of_the_stored_variables_the_precipitation_type_alone() {
     let scratch = Scratch::new("rw-catalog-keywords", "all");
     let wrfout = stored_plane_fixture::write(&scratch.0);
     let output = render(&scratch.0, "all", "all", &[wrfout]);
@@ -80,12 +80,11 @@ fn all_draws_the_named_products_and_no_stored_variable() {
     assert!(output.status.success(), "{stdout}\n{stderr}");
     let drawn = rendered(&stdout);
     assert!(!drawn.is_empty(), "{stdout}");
+    let stored: Vec<&str> = drawn.iter().map(|(slug, _)| slug.as_str()).filter(|slug| slug.starts_with("var:")).collect();
+    assert_eq!(stored, ["var:wrf_precip_type_rate"], "{drawn:?}");
+    // one map in four colours, in place of the sheet of four yes/no maps and each of the four again
     assert!(
-        drawn.iter().all(|(slug, _)| !slug.starts_with("var:")),
-        "'all' drew a raw variable: {drawn:?}"
-    );
-    assert!(
-        drawn.iter().all(|(_, path)| !path.contains("_var_")),
+        drawn.iter().all(|(slug, _)| slug != "precipitation_type" && !slug.starts_with("categorical_")),
         "{drawn:?}"
     );
 }

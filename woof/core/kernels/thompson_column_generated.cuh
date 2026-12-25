@@ -31,6 +31,14 @@ __device__ __constant__ float tc_cgg[12] = {0x1.8000000000000p+2f,0x1.0000000000
 __device__ __constant__ float tc_cge[12] = {0x1.0000000000000p+2f,0x1.0000000000000p+0f,0x1.0000000000000p+2f,0x1.c000000000000p+2f,0x1.f8f5c20000000p+2f,0x1.38f5c20000000p+2f,0x1.78f5c20000000p+2f,0x1.b8f5c20000000p+2f,0x1.f1eb840000000p+1f,0x1.0000000000000p+1f,0x1.78f5c20000000p+1f,0x1.78f5c20000000p+1f};
 __device__ __constant__ float tc_ccg[75] = {0x1.0000000000000p+0f,0x1.8000000000000p+4f,0x1.3b00080000000p+12f,0x1.8000000000000p+2f,0x1.6800020000000p+9f,0x1.0000000000000p+1f,0x1.e000020000000p+6f,0x1.3afffe0000000p+15f,0x1.8000000000000p+4f,0x1.3b00080000000p+12f,0x1.8000000000000p+2f,0x1.6800020000000p+9f,0x1.625ffe0000000p+18f,0x1.e000020000000p+6f,0x1.3afffe0000000p+15f,0x1.8000000000000p+4f,0x1.3b00080000000p+12f,0x1.baf80e0000000p+21f,0x1.6800020000000p+9f,0x1.625ffe0000000p+18f,0x1.e000020000000p+6f,0x1.3afffe0000000p+15f,0x1.308a800000000p+25f,0x1.3b00080000000p+12f,0x1.baf80e0000000p+21f,0x1.6800020000000p+9f,0x1.625ffe0000000p+18f,0x1.c8cfd00000000p+28f,0x1.3afffe0000000p+15f,0x1.308a800000000p+25f,0x1.3b00080000000p+12f,0x1.baf80e0000000p+21f,0x1.7328d20000000p+32f,0x1.625ffe0000000p+18f,0x1.c8cfd00000000p+28f,0x1.3afffe0000000p+15f,0x1.308a800000000p+25f,0x1.44c3b40000000p+36f,0x1.baf80e0000000p+21f,0x1.7328d20000000p+32f,0x1.625ffe0000000p+18f,0x1.c8cfd00000000p+28f,0x1.3077700000000p+40f,0x1.308a800000000p+25f,0x1.44c3b40000000p+36f,0x1.baf80e0000000p+21f,0x1.7328d20000000p+32f,0x1.3077700000000p+44f,0x1.c8cfd00000000p+28f,0x1.3077700000000p+40f,0x1.308a800000000p+25f,0x1.44c3b40000000p+36f,0x1.437ef00000000p+48f,0x1.7328d20000000p+32f,0x1.3077700000000p+44f,0x1.c8cfd00000000p+28f,0x1.3077700000000p+40f,0x1.6beef20000000p+52f,0x1.44c3b40000000p+36f,0x1.437ef00000000p+48f,0x1.7328d20000000p+32f,0x1.3077700000000p+44f,0x1.b02bbe0000000p+56f,0x1.3077700000000p+40f,0x1.6beef20000000p+52f,0x1.44c3b40000000p+36f,0x1.437ef00000000p+48f,0x1.0e1b460000000p+61f,0x1.3077700000000p+44f,0x1.b02bbe0000000p+56f,0x1.3077700000000p+40f,0x1.6beef20000000p+52f,0x1.6283b20000000p+65f,0x1.437ef00000000p+48f,0x1.0e1b460000000p+61f};
 __device__ __constant__ float tc_cce[75] = {0x1.0000000000000p+1f,0x1.4000000000000p+2f,0x1.0000000000000p+3f,0x1.0000000000000p+2f,0x1.c000000000000p+2f,0x1.8000000000000p+1f,0x1.8000000000000p+2f,0x1.2000000000000p+3f,0x1.4000000000000p+2f,0x1.0000000000000p+3f,0x1.0000000000000p+2f,0x1.c000000000000p+2f,0x1.4000000000000p+3f,0x1.8000000000000p+2f,0x1.2000000000000p+3f,0x1.4000000000000p+2f,0x1.0000000000000p+3f,0x1.6000000000000p+3f,0x1.c000000000000p+2f,0x1.4000000000000p+3f,0x1.8000000000000p+2f,0x1.2000000000000p+3f,0x1.8000000000000p+3f,0x1.0000000000000p+3f,0x1.6000000000000p+3f,0x1.c000000000000p+2f,0x1.4000000000000p+3f,0x1.a000000000000p+3f,0x1.2000000000000p+3f,0x1.8000000000000p+3f,0x1.0000000000000p+3f,0x1.6000000000000p+3f,0x1.c000000000000p+3f,0x1.4000000000000p+3f,0x1.a000000000000p+3f,0x1.2000000000000p+3f,0x1.8000000000000p+3f,0x1.e000000000000p+3f,0x1.6000000000000p+3f,0x1.c000000000000p+3f,0x1.4000000000000p+3f,0x1.a000000000000p+3f,0x1.0000000000000p+4f,0x1.8000000000000p+3f,0x1.e000000000000p+3f,0x1.6000000000000p+3f,0x1.c000000000000p+3f,0x1.1000000000000p+4f,0x1.a000000000000p+3f,0x1.0000000000000p+4f,0x1.8000000000000p+3f,0x1.e000000000000p+3f,0x1.2000000000000p+4f,0x1.c000000000000p+3f,0x1.1000000000000p+4f,0x1.a000000000000p+3f,0x1.0000000000000p+4f,0x1.3000000000000p+4f,0x1.e000000000000p+3f,0x1.2000000000000p+4f,0x1.c000000000000p+3f,0x1.1000000000000p+4f,0x1.4000000000000p+4f,0x1.0000000000000p+4f,0x1.3000000000000p+4f,0x1.e000000000000p+3f,0x1.2000000000000p+4f,0x1.5000000000000p+4f,0x1.1000000000000p+4f,0x1.4000000000000p+4f,0x1.0000000000000p+4f,0x1.3000000000000p+4f,0x1.6000000000000p+4f,0x1.2000000000000p+4f,0x1.5000000000000p+4f};
+#ifdef THOMPSON44_CLOSED_WATER
+// The closed limiter's words (tools/thompson_generation_oracle/translate.py): what a rate takes, the share of it that is
+// there, and the share a process may use.
+static __device__ __forceinline__ double tc_taken(double rate) { return rate<0.0 ? -rate : 0.0; }
+static __device__ __forceinline__ double tc_bound(double have,double taken) { return taken>have ? have/taken : 1.0; }
+static __device__ __forceinline__ double tc_share(double rate,double bound) { return rate<0.0 ? bound : 1.0; }
+static __device__ __forceinline__ double tc_or_one(double bound) { return bound>0.0 ? bound : 1.0; }
+#endif
 struct ThompsonColumn {
 int nz;
 static constexpr float am_g = 0x1.05cca60000000p+8f;
@@ -168,7 +176,11 @@ static constexpr float org3 = 0x1.5555560000000p-3f;
 static constexpr float orv = 0x1.1c03540000000p-9f;
 static constexpr float pi = 0x1.921fb60000000p+1f;
 static constexpr double pi5 = 0x1.3204ba0000000p+8;
+#ifdef THOMPSON44_FALL_BY_DRY_AIR
+static constexpr float r = 287.0f;  // the model's own
+#else
 static constexpr float r = 0x1.1f0a3e0000000p+8f;
+#endif
 static constexpr float r1 = 0x1.1979980000000p-40f;
 static constexpr float r2 = 0x1.0c6f7a0000000p-20f;
 const float* r_c = tc_r_c;
@@ -470,13 +482,12 @@ n_local = (ta_na[0+(1-(1))*(1)]+1.0f);
 // source:4806
 }
 // source:4807
-for(n=2; n<=ntb_arc; n+=1) {
+for(bool seek=(n=2,true); n<=ntb_arc && seek;) {
 // source:4808
-if(((n_local>=ta_na[0+((n-1)-(1))*(1)])&&(n_local<ta_na[0+(n-(1))*(1)]))) { goto label_8003; }
+if(((n_local>=ta_na[0+((n-1)-(1))*(1)])&&(n_local<ta_na[0+(n-(1))*(1)]))) { seek = false; } else { n+=1; }
 // source:4809
 }
 // source:4810
-label_8003: ;
 
 // source:4811
 i = n;
@@ -495,13 +506,12 @@ w_local = (ta_ww[0+(1-(1))*(1)]+0.001f);
 // source:4819
 }
 // source:4820
-for(n=2; n<=ntb_arw; n+=1) {
+for(bool seek=(n=2,true); n<=ntb_arw && seek;) {
 // source:4821
-if(((w_local>=ta_ww[0+((n-1)-(1))*(1)])&&(w_local<ta_ww[0+(n-(1))*(1)]))) { goto label_8005; }
+if(((w_local>=ta_ww[0+((n-1)-(1))*(1)])&&(w_local<ta_ww[0+(n-(1))*(1)]))) { seek = false; } else { n+=1; }
 // source:4822
 }
 // source:4823
-label_8005: ;
 
 // source:4824
 j = n;
@@ -1272,7 +1282,11 @@ rhof2[0+(k-(kts))*(1)] = tc_sqrt(rhof[0+(k-(kts))*(1)]);
 // source:1836
 qvs[0+(k-(kts))*(1)] = rslf(pres[0+(k-(kts))*(1)],temp[0+(k-(kts))*(1)]);
 // source:1837
+#ifdef THOMPSON44_MELTS_BY_VAPOUR_DENSITY
+delqvs[0+(k-(kts))*(1)] = tc_max(0.0f,(rslf(pres[0+(k-(kts))*(1)],273.15f)-qv[0+(k-(kts))*(1)]))*rho[0+(k-(kts))*(1)];
+#else
 delqvs[0+(k-(kts))*(1)] = tc_max(0.0f,(rslf(pres[0+(k-(kts))*(1)],273.15f)-qv[0+(k-(kts))*(1)]));
+#endif
 // source:1838
 if((tempc<=0.0f)) {
 // source:1839
@@ -1464,7 +1478,9 @@ tau = tc_div(3.72f,((rc[0+(k-(kts))*(1)]*taud)));
 // source:2019
 prr_wau[0+(k-(kts))*(1)] = tc_div(zeta,tau);
 // source:2020
+#ifndef THOMPSON44_CLOSED_WATER
 prr_wau[0+(k-(kts))*(1)] = tc_min(((double)((rc[0+(k-(kts))*(1)]*odts))),prr_wau[0+(k-(kts))*(1)]);
+#endif
 // source:2021
 pnr_wau[0+(k-(kts))*(1)] = tc_div(prr_wau[0+(k-(kts))*(1)],((((((am_r*nu_c)*200.f)*d0r)*d0r)*d0r)));
 // source:2022
@@ -1484,7 +1500,9 @@ ef_rw = t_efrw[0+(idx-(1))*(1)+(((int)((mvd_c[0+(k-(kts))*(1)]*1.e6f)))-(1))*(1*
 // source:2032
 prr_rcw[0+(k-(kts))*(1)] = (((((rhof[0+(k-(kts))*(1)]*t1_qr_qc)*ef_rw)*rc[0+(k-(kts))*(1)])*n0_r[0+(k-(kts))*(1)])*(tc_pow(((lamr+fv_r)),((-cre[0+(9-(1))*(1)])))));
 // source:2034
+#ifndef THOMPSON44_CLOSED_WATER
 prr_rcw[0+(k-(kts))*(1)] = tc_min(((double)((rc[0+(k-(kts))*(1)]*odts))),prr_rcw[0+(k-(kts))*(1)]);
+#endif
 // source:2035
 pnc_rcw[0+(k-(kts))*(1)] = (((((rhof[0+(k-(kts))*(1)]*t1_qr_qc)*ef_rw)*nc[0+(k-(kts))*(1)])*n0_r[0+(k-(kts))*(1)])*(tc_pow(((lamr+fv_r)),((-cre[0+(9-(1))*(1)])))));
 // source:2037
@@ -1552,15 +1570,14 @@ if((rc[0+(k-(kts))*(1)]>r_c[0+(1-(1))*(1)])) {
 // source:2087
 nic = ((int)round(tc_log10(rc[0+(k-(kts))*(1)])));
 // source:2088
-for(nn=(nic-1); nn<=(nic+1); nn+=1) {
+for(bool seek=(nn=(nic-1),true); nn<=(nic+1) && seek; nn+=1) {
 // source:2089
 n = nn;
 // source:2090
-if((((tc_div(rc[0+(k-(kts))*(1)],tc_pow(10.f,nn)))>=1.0f)&&((tc_div(rc[0+(k-(kts))*(1)],tc_pow(10.f,nn)))<10.0f))) { goto label_141; }
+if((((tc_div(rc[0+(k-(kts))*(1)],tc_pow(10.f,nn)))>=1.0f)&&((tc_div(rc[0+(k-(kts))*(1)],tc_pow(10.f,nn)))<10.0f))) { seek = false; }
 // source:2092
 }
 // source:2093
-label_141: ;
 
 // source:2094
 idx_c = ((((int)(tc_div(rc[0+(k-(kts))*(1)],tc_pow(10.f,n))))+(10*((n-nic2))))-((n-nic2)));
@@ -1581,15 +1598,14 @@ if((ri[0+(k-(kts))*(1)]>r_i[0+(1-(1))*(1)])) {
 // source:2106
 nii = ((int)round(tc_log10(ri[0+(k-(kts))*(1)])));
 // source:2107
-for(nn=(nii-1); nn<=(nii+1); nn+=1) {
+for(bool seek=(nn=(nii-1),true); nn<=(nii+1) && seek; nn+=1) {
 // source:2108
 n = nn;
 // source:2109
-if((((tc_div(ri[0+(k-(kts))*(1)],tc_pow(10.f,nn)))>=1.0f)&&((tc_div(ri[0+(k-(kts))*(1)],tc_pow(10.f,nn)))<10.0f))) { goto label_142; }
+if((((tc_div(ri[0+(k-(kts))*(1)],tc_pow(10.f,nn)))>=1.0f)&&((tc_div(ri[0+(k-(kts))*(1)],tc_pow(10.f,nn)))<10.0f))) { seek = false; }
 // source:2111
 }
 // source:2112
-label_142: ;
 
 // source:2113
 idx_i = ((((int)(tc_div(ri[0+(k-(kts))*(1)],tc_pow(10.f,n))))+(10*((n-nii2))))-((n-nii2)));
@@ -1606,15 +1622,14 @@ if((ni[0+(k-(kts))*(1)]>nt_i[0+(1-(1))*(1)])) {
 // source:2120
 nii = ((int)round(tc_log10(ni[0+(k-(kts))*(1)])));
 // source:2121
-for(nn=(nii-1); nn<=(nii+1); nn+=1) {
+for(bool seek=(nn=(nii-1),true); nn<=(nii+1) && seek; nn+=1) {
 // source:2122
 n = nn;
 // source:2123
-if((((tc_div(ni[0+(k-(kts))*(1)],tc_pow(10.f,nn)))>=1.0f)&&((tc_div(ni[0+(k-(kts))*(1)],tc_pow(10.f,nn)))<10.0f))) { goto label_143; }
+if((((tc_div(ni[0+(k-(kts))*(1)],tc_pow(10.f,nn)))>=1.0f)&&((tc_div(ni[0+(k-(kts))*(1)],tc_pow(10.f,nn)))<10.0f))) { seek = false; }
 // source:2125
 }
 // source:2126
-label_143: ;
 
 // source:2127
 idx_i1 = ((((int)(tc_div(ni[0+(k-(kts))*(1)],tc_pow(10.f,n))))+(10*((n-nii3))))-((n-nii3)));
@@ -1631,15 +1646,14 @@ if((rr[0+(k-(kts))*(1)]>r_r[0+(1-(1))*(1)])) {
 // source:2135
 nir = ((int)round(tc_log10(rr[0+(k-(kts))*(1)])));
 // source:2136
-for(nn=(nir-1); nn<=(nir+1); nn+=1) {
+for(bool seek=(nn=(nir-1),true); nn<=(nir+1) && seek; nn+=1) {
 // source:2137
 n = nn;
 // source:2138
-if((((tc_div(rr[0+(k-(kts))*(1)],tc_pow(10.f,nn)))>=1.0f)&&((tc_div(rr[0+(k-(kts))*(1)],tc_pow(10.f,nn)))<10.0f))) { goto label_144; }
+if((((tc_div(rr[0+(k-(kts))*(1)],tc_pow(10.f,nn)))>=1.0f)&&((tc_div(rr[0+(k-(kts))*(1)],tc_pow(10.f,nn)))<10.0f))) { seek = false; }
 // source:2140
 }
 // source:2141
-label_144: ;
 
 // source:2142
 idx_r = ((((int)(tc_div(rr[0+(k-(kts))*(1)],tc_pow(10.f,n))))+(10*((n-nir2))))-((n-nir2)));
@@ -1654,15 +1668,14 @@ n0_exp = (tc_div((org1*rr[0+(k-(kts))*(1)]),am_r)*tc_pow(lam_exp,cre[0+(1-(1))*(
 // source:2148
 nir = ((int)round(tc_log10(n0_exp)));
 // source:2149
-for(nn=(nir-1); nn<=(nir+1); nn+=1) {
+for(bool seek=(nn=(nir-1),true); nn<=(nir+1) && seek; nn+=1) {
 // source:2150
 n = nn;
 // source:2151
-if((((tc_div(n0_exp,tc_pow(10.f,nn)))>=1.0f)&&((tc_div(n0_exp,tc_pow(10.f,nn)))<10.0f))) { goto label_145; }
+if((((tc_div(n0_exp,tc_pow(10.f,nn)))>=1.0f)&&((tc_div(n0_exp,tc_pow(10.f,nn)))<10.0f))) { seek = false; }
 // source:2153
 }
 // source:2154
-label_145: ;
 
 // source:2155
 idx_r1 = ((((int)(tc_div(n0_exp,tc_pow(10.f,n))))+(10*((n-nir3))))-((n-nir3)));
@@ -1681,15 +1694,14 @@ if((rs[0+(k-(kts))*(1)]>r_s[0+(1-(1))*(1)])) {
 // source:2164
 nis = ((int)round(tc_log10(rs[0+(k-(kts))*(1)])));
 // source:2165
-for(nn=(nis-1); nn<=(nis+1); nn+=1) {
+for(bool seek=(nn=(nis-1),true); nn<=(nis+1) && seek; nn+=1) {
 // source:2166
 n = nn;
 // source:2167
-if((((tc_div(rs[0+(k-(kts))*(1)],tc_pow(10.f,nn)))>=1.0f)&&((tc_div(rs[0+(k-(kts))*(1)],tc_pow(10.f,nn)))<10.0f))) { goto label_146; }
+if((((tc_div(rs[0+(k-(kts))*(1)],tc_pow(10.f,nn)))>=1.0f)&&((tc_div(rs[0+(k-(kts))*(1)],tc_pow(10.f,nn)))<10.0f))) { seek = false; }
 // source:2169
 }
 // source:2170
-label_146: ;
 
 // source:2171
 idx_s = ((((int)(tc_div(rs[0+(k-(kts))*(1)],tc_pow(10.f,n))))+(10*((n-nis2))))-((n-nis2)));
@@ -1706,15 +1718,14 @@ if((rg[0+(k-(kts))*(1)]>r_g[0+(1-(1))*(1)])) {
 // source:2179
 nig = ((int)round(tc_log10(rg[0+(k-(kts))*(1)])));
 // source:2180
-for(nn=(nig-1); nn<=(nig+1); nn+=1) {
+for(bool seek=(nn=(nig-1),true); nn<=(nig+1) && seek; nn+=1) {
 // source:2181
 n = nn;
 // source:2182
-if((((tc_div(rg[0+(k-(kts))*(1)],tc_pow(10.f,nn)))>=1.0f)&&((tc_div(rg[0+(k-(kts))*(1)],tc_pow(10.f,nn)))<10.0f))) { goto label_147; }
+if((((tc_div(rg[0+(k-(kts))*(1)],tc_pow(10.f,nn)))>=1.0f)&&((tc_div(rg[0+(k-(kts))*(1)],tc_pow(10.f,nn)))<10.0f))) { seek = false; }
 // source:2184
 }
 // source:2185
-label_147: ;
 
 // source:2186
 idx_g = ((((int)(tc_div(rg[0+(k-(kts))*(1)],tc_pow(10.f,n))))+(10*((n-nig2))))-((n-nig2)));
@@ -1729,15 +1740,14 @@ n0_exp = (tc_div((ogg1*rg[0+(k-(kts))*(1)]),am_g)*tc_pow(lam_exp,cge[0+(1-(1))*(
 // source:2192
 nig = ((int)round(tc_log10(n0_exp)));
 // source:2193
-for(nn=(nig-1); nn<=(nig+1); nn+=1) {
+for(bool seek=(nn=(nig-1),true); nn<=(nig+1) && seek; nn+=1) {
 // source:2194
 n = nn;
 // source:2195
-if((((tc_div(n0_exp,tc_pow(10.f,nn)))>=1.0f)&&((tc_div(n0_exp,tc_pow(10.f,nn)))<10.0f))) { goto label_148; }
+if((((tc_div(n0_exp,tc_pow(10.f,nn)))>=1.0f)&&((tc_div(n0_exp,tc_pow(10.f,nn)))<10.0f))) { seek = false; }
 // source:2197
 }
 // source:2198
-label_148: ;
 
 // source:2199
 idx_g1 = ((((int)(tc_div(n0_exp,tc_pow(10.f,n))))+(10*((n-nig3))))-((n-nig3)));
@@ -1784,7 +1794,9 @@ ef_sw = t_efsw[0+(idx-(1))*(1)+(((int)((mvd_c[0+(k-(kts))*(1)]*1.e6f)))-(1))*(1*
 // source:2231
 prs_scw[0+(k-(kts))*(1)] = ((((rhof[0+(k-(kts))*(1)]*t1_qs_qc)*ef_sw)*rc[0+(k-(kts))*(1)])*smoe[0+(k-(kts))*(1)]);
 // source:2232
+#ifndef THOMPSON44_CLOSED_WATER
 prs_scw[0+(k-(kts))*(1)] = tc_min(((double)((rc[0+(k-(kts))*(1)]*odts))),prs_scw[0+(k-(kts))*(1)]);
+#endif
 // source:2233
 pnc_scw[0+(k-(kts))*(1)] = ((((rhof[0+(k-(kts))*(1)]*t1_qs_qc)*ef_sw)*nc[0+(k-(kts))*(1)])*smoe[0+(k-(kts))*(1)]);
 // source:2234
@@ -1902,21 +1914,31 @@ prs_rcs[0+(k-(kts))*(1)] = (((tmr_racs2[0+(idx_s-(1))*(1)+(idx_t-(1))*(1*((37)-(
 // source:2313
 prg_rcs[0+(k-(kts))*(1)] = (((tmr_racs1[0+(idx_s-(1))*(1)+(idx_t-(1))*(1*((37)-(1)+1))+(idx_r1-(1))*(1*((37)-(1)+1)*((9)-(1)+1))+(idx_r-(1))*(1*((37)-(1)+1)*((9)-(1)+1)*((37)-(1)+1))]+tcr_sacr1[0+(idx_s-(1))*(1)+(idx_t-(1))*(1*((37)-(1)+1))+(idx_r1-(1))*(1*((37)-(1)+1)*((9)-(1)+1))+(idx_r-(1))*(1*((37)-(1)+1)*((9)-(1)+1)*((37)-(1)+1))])+tcs_racs1[0+(idx_s-(1))*(1)+(idx_t-(1))*(1*((37)-(1)+1))+(idx_r1-(1))*(1*((37)-(1)+1)*((9)-(1)+1))+(idx_r-(1))*(1*((37)-(1)+1)*((9)-(1)+1)*((37)-(1)+1))])+tms_sacr1[0+(idx_s-(1))*(1)+(idx_t-(1))*(1*((37)-(1)+1))+(idx_r1-(1))*(1*((37)-(1)+1)*((9)-(1)+1))+(idx_r-(1))*(1*((37)-(1)+1)*((9)-(1)+1)*((37)-(1)+1))]);
 // source:2317
+#ifndef THOMPSON44_CLOSED_WATER
 prr_rcs[0+(k-(kts))*(1)] = tc_max(((double)(((-rr[0+(k-(kts))*(1)])*odts))),prr_rcs[0+(k-(kts))*(1)]);
+#endif
 // source:2318
+#ifndef THOMPSON44_CLOSED_WATER
 prs_rcs[0+(k-(kts))*(1)] = tc_max(((double)(((-rs[0+(k-(kts))*(1)])*odts))),prs_rcs[0+(k-(kts))*(1)]);
+#endif
 // source:2319
+#ifndef THOMPSON44_CLOSED_WATER
 prg_rcs[0+(k-(kts))*(1)] = tc_min(((double)((((rr[0+(k-(kts))*(1)]+rs[0+(k-(kts))*(1)]))*odts))),prg_rcs[0+(k-(kts))*(1)]);
+#endif
 // source:2320
 pnr_rcs[0+(k-(kts))*(1)] = (((tnr_racs1[0+(idx_s-(1))*(1)+(idx_t-(1))*(1*((37)-(1)+1))+(idx_r1-(1))*(1*((37)-(1)+1)*((9)-(1)+1))+(idx_r-(1))*(1*((37)-(1)+1)*((9)-(1)+1)*((37)-(1)+1))]+tnr_racs2[0+(idx_s-(1))*(1)+(idx_t-(1))*(1*((37)-(1)+1))+(idx_r1-(1))*(1*((37)-(1)+1)*((9)-(1)+1))+(idx_r-(1))*(1*((37)-(1)+1)*((9)-(1)+1)*((37)-(1)+1))])+tnr_sacr1[0+(idx_s-(1))*(1)+(idx_t-(1))*(1*((37)-(1)+1))+(idx_r1-(1))*(1*((37)-(1)+1)*((9)-(1)+1))+(idx_r-(1))*(1*((37)-(1)+1)*((9)-(1)+1)*((37)-(1)+1))])+tnr_sacr2[0+(idx_s-(1))*(1)+(idx_t-(1))*(1*((37)-(1)+1))+(idx_r1-(1))*(1*((37)-(1)+1)*((9)-(1)+1))+(idx_r-(1))*(1*((37)-(1)+1)*((9)-(1)+1)*((37)-(1)+1))]);
 // source:2324
+#ifndef THOMPSON44_CLOSED_WATER
 pnr_rcs[0+(k-(kts))*(1)] = tc_min(((double)((nr[0+(k-(kts))*(1)]*odts))),pnr_rcs[0+(k-(kts))*(1)]);
+#endif
 // source:2325
 } else {
 // source:2326
 prs_rcs[0+(k-(kts))*(1)] = ((((-tcs_racs1[0+(idx_s-(1))*(1)+(idx_t-(1))*(1*((37)-(1)+1))+(idx_r1-(1))*(1*((37)-(1)+1)*((9)-(1)+1))+(idx_r-(1))*(1*((37)-(1)+1)*((9)-(1)+1)*((37)-(1)+1))])-tms_sacr1[0+(idx_s-(1))*(1)+(idx_t-(1))*(1*((37)-(1)+1))+(idx_r1-(1))*(1*((37)-(1)+1)*((9)-(1)+1))+(idx_r-(1))*(1*((37)-(1)+1)*((9)-(1)+1)*((37)-(1)+1))])+tmr_racs2[0+(idx_s-(1))*(1)+(idx_t-(1))*(1*((37)-(1)+1))+(idx_r1-(1))*(1*((37)-(1)+1)*((9)-(1)+1))+(idx_r-(1))*(1*((37)-(1)+1)*((9)-(1)+1)*((37)-(1)+1))])+tcr_sacr2[0+(idx_s-(1))*(1)+(idx_t-(1))*(1*((37)-(1)+1))+(idx_r1-(1))*(1*((37)-(1)+1)*((9)-(1)+1))+(idx_r-(1))*(1*((37)-(1)+1)*((9)-(1)+1)*((37)-(1)+1))]);
 // source:2330
+#ifndef THOMPSON44_CLOSED_WATER
 prs_rcs[0+(k-(kts))*(1)] = tc_max(((double)(((-rs[0+(k-(kts))*(1)])*odts))),prs_rcs[0+(k-(kts))*(1)]);
+#endif
 // source:2331
 prr_rcs[0+(k-(kts))*(1)] = (-prs_rcs[0+(k-(kts))*(1)]);
 // source:2332
@@ -1930,19 +1952,25 @@ if((temp[0+(k-(kts))*(1)]<t_0)) {
 // source:2340
 prg_rcg[0+(k-(kts))*(1)] = (tmr_racg[0+(idx_g1-(1))*(1)+(idx_g-(1))*(1*((37)-(1)+1))+(idx_r1-(1))*(1*((37)-(1)+1)*((37)-(1)+1))+(idx_r-(1))*(1*((37)-(1)+1)*((37)-(1)+1)*((37)-(1)+1))]+tcr_gacr[0+(idx_g1-(1))*(1)+(idx_g-(1))*(1*((37)-(1)+1))+(idx_r1-(1))*(1*((37)-(1)+1)*((37)-(1)+1))+(idx_r-(1))*(1*((37)-(1)+1)*((37)-(1)+1)*((37)-(1)+1))]);
 // source:2342
+#ifndef THOMPSON44_CLOSED_WATER
 prg_rcg[0+(k-(kts))*(1)] = tc_min(((double)((rr[0+(k-(kts))*(1)]*odts))),prg_rcg[0+(k-(kts))*(1)]);
+#endif
 // source:2343
 prr_rcg[0+(k-(kts))*(1)] = (-prg_rcg[0+(k-(kts))*(1)]);
 // source:2344
 pnr_rcg[0+(k-(kts))*(1)] = (tnr_racg[0+(idx_g1-(1))*(1)+(idx_g-(1))*(1*((37)-(1)+1))+(idx_r1-(1))*(1*((37)-(1)+1)*((37)-(1)+1))+(idx_r-(1))*(1*((37)-(1)+1)*((37)-(1)+1)*((37)-(1)+1))]+tnr_gacr[0+(idx_g1-(1))*(1)+(idx_g-(1))*(1*((37)-(1)+1))+(idx_r1-(1))*(1*((37)-(1)+1)*((37)-(1)+1))+(idx_r-(1))*(1*((37)-(1)+1)*((37)-(1)+1)*((37)-(1)+1))]);
 // source:2346
+#ifndef THOMPSON44_CLOSED_WATER
 pnr_rcg[0+(k-(kts))*(1)] = tc_min(((double)((nr[0+(k-(kts))*(1)]*odts))),pnr_rcg[0+(k-(kts))*(1)]);
+#endif
 // source:2347
 } else {
 // source:2348
 prr_rcg[0+(k-(kts))*(1)] = tcg_racg[0+(idx_g1-(1))*(1)+(idx_g-(1))*(1*((37)-(1)+1))+(idx_r1-(1))*(1*((37)-(1)+1)*((37)-(1)+1))+(idx_r-(1))*(1*((37)-(1)+1)*((37)-(1)+1)*((37)-(1)+1))];
 // source:2349
+#ifndef THOMPSON44_CLOSED_WATER
 prr_rcg[0+(k-(kts))*(1)] = tc_min(((double)((rg[0+(k-(kts))*(1)]*odts))),prr_rcg[0+(k-(kts))*(1)]);
+#endif
 // source:2350
 prg_rcg[0+(k-(kts))*(1)] = (-prr_rcg[0+(k-(kts))*(1)]);
 // source:2352
@@ -1974,15 +2002,14 @@ if((xni>nt_in[0+(1-(1))*(1)])) {
 // source:2388
 niin = ((int)round(tc_log10(xni)));
 // source:2389
-for(nn=(niin-1); nn<=(niin+1); nn+=1) {
+for(bool seek=(nn=(niin-1),true); nn<=(niin+1) && seek; nn+=1) {
 // source:2390
 n = nn;
 // source:2391
-if((((tc_div(xni,tc_pow(10.f,nn)))>=1.0f)&&((tc_div(xni,tc_pow(10.f,nn)))<10.0f))) { goto label_149; }
+if((((tc_div(xni,tc_pow(10.f,nn)))>=1.0f)&&((tc_div(xni,tc_pow(10.f,nn)))<10.0f))) { seek = false; }
 // source:2393
 }
 // source:2394
-label_149: ;
 
 // source:2395
 idx_in = ((((int)(tc_div(xni,tc_pow(10.f,n))))+(10*((n-niin2))))-((n-niin2)));
@@ -2005,7 +2032,9 @@ pni_rfz[0+(k-(kts))*(1)] = (tni_qrfz[0+(idx_r-(1))*(1)+(idx_r1-(1))*(1*((37)-(1)
 // source:2406
 pnr_rfz[0+(k-(kts))*(1)] = (tnr_qrfz[0+(idx_r-(1))*(1)+(idx_r1-(1))*(1*((37)-(1)+1))+(idx_tc-(1))*(1*((37)-(1)+1)*((37)-(1)+1))+(idx_in-(1))*(1*((37)-(1)+1)*((37)-(1)+1)*((45)-(1)+1))]*odts);
 // source:2407
+#ifndef THOMPSON44_CLOSED_WATER
 pnr_rfz[0+(k-(kts))*(1)] = tc_min(((double)((nr[0+(k-(kts))*(1)]*odts))),pnr_rfz[0+(k-(kts))*(1)]);
+#endif
 // source:2408
 } else if(((rr[0+(k-(kts))*(1)]>r1)&&(temp[0+(k-(kts))*(1)]<hgfr))) {
 // source:2409
@@ -2019,7 +2048,9 @@ if((rc[0+(k-(kts))*(1)]>r_c[0+(1-(1))*(1)])) {
 // source:2414
 pri_wfz[0+(k-(kts))*(1)] = (tpi_qcfz[0+(idx_c-(1))*(1)+(idx_n-(1))*(1*((37)-(1)+1))+(idx_tc-(1))*(1*((37)-(1)+1)*((100)-(1)+1))+(idx_in-(1))*(1*((37)-(1)+1)*((100)-(1)+1)*((45)-(1)+1))]*odts);
 // source:2415
+#ifndef THOMPSON44_CLOSED_WATER
 pri_wfz[0+(k-(kts))*(1)] = tc_min(((double)((rc[0+(k-(kts))*(1)]*odts))),pri_wfz[0+(k-(kts))*(1)]);
+#endif
 // source:2416
 pni_wfz[0+(k-(kts))*(1)] = (tni_qcfz[0+(idx_c-(1))*(1)+(idx_n-(1))*(1*((37)-(1)+1))+(idx_tc-(1))*(1*((37)-(1)+1)*((100)-(1)+1))+(idx_in-(1))*(1*((37)-(1)+1)*((100)-(1)+1)*((45)-(1)+1))]*odts);
 // source:2417
@@ -2085,11 +2116,15 @@ pri_ide[0+(k-(kts))*(1)] = ((((((((c_cube*t1_subl)*diffu[0+(k-(kts))*(1)])*ssati
 // source:2461
 if((pri_ide[0+(k-(kts))*(1)]<0.0f)) {
 // source:2462
+#ifndef THOMPSON44_CLOSED_WATER
 pri_ide[0+(k-(kts))*(1)] = tc_max(((double)(((-ri[0+(k-(kts))*(1)])*odts))),pri_ide[0+(k-(kts))*(1)],((double)(rate_max)));
+#endif
 // source:2463
 pni_ide[0+(k-(kts))*(1)] = (pri_ide[0+(k-(kts))*(1)]*oxmi);
 // source:2464
+#ifndef THOMPSON44_CLOSED_WATER
 pni_ide[0+(k-(kts))*(1)] = tc_max(((double)(((-ni[0+(k-(kts))*(1)])*odts))),pni_ide[0+(k-(kts))*(1)]);
+#endif
 // source:2465
 } else {
 // source:2466
@@ -2117,11 +2152,15 @@ pni_iau[0+(k-(kts))*(1)] = 0.f;
 // source:2480
 prs_iau[0+(k-(kts))*(1)] = (tps_iaus[0+(idx_i-(1))*(1)+(idx_i1-(1))*(1*((64)-(1)+1))]*odts);
 // source:2481
+#ifndef THOMPSON44_CLOSED_WATER
 prs_iau[0+(k-(kts))*(1)] = tc_min(((double)(((ri[0+(k-(kts))*(1)]*.99f)*odts))),prs_iau[0+(k-(kts))*(1)]);
+#endif
 // source:2482
 pni_iau[0+(k-(kts))*(1)] = (tni_iaus[0+(idx_i-(1))*(1)+(idx_i1-(1))*(1*((64)-(1)+1))]*odts);
 // source:2483
+#ifndef THOMPSON44_CLOSED_WATER
 pni_iau[0+(k-(kts))*(1)] = tc_min(((double)(((ni[0+(k-(kts))*(1)]*.95f)*odts))),pni_iau[0+(k-(kts))*(1)]);
+#endif
 // source:2484
 }
 // source:2485
@@ -2137,7 +2176,9 @@ prs_sde[0+(k-(kts))*(1)] = (((((c_snow*t1_subl)*diffu[0+(k-(kts))*(1)])*ssati[0+
 // source:2495
 if((prs_sde[0+(k-(kts))*(1)]<0.f)) {
 // source:2496
+#ifndef THOMPSON44_CLOSED_WATER
 prs_sde[0+(k-(kts))*(1)] = tc_max(((double)(((-rs[0+(k-(kts))*(1)])*odts))),prs_sde[0+(k-(kts))*(1)],((double)(rate_max)));
+#endif
 // source:2497
 } else {
 // source:2498
@@ -2153,7 +2194,9 @@ prg_gde[0+(k-(kts))*(1)] = ((((((c_cube*t1_subl)*diffu[0+(k-(kts))*(1)])*ssati[0
 // source:2506
 if((prg_gde[0+(k-(kts))*(1)]<0.f)) {
 // source:2507
+#ifndef THOMPSON44_CLOSED_WATER
 prg_gde[0+(k-(kts))*(1)] = tc_max(((double)(((-rg[0+(k-(kts))*(1)])*odts))),prg_gde[0+(k-(kts))*(1)],((double)(rate_max)));
+#endif
 // source:2508
 } else {
 // source:2509
@@ -2195,7 +2238,9 @@ pni_rci[0+(k-(kts))*(1)] = (pri_rci[0+(k-(kts))*(1)]*oxmi);
 // source:2533
 prr_rci[0+(k-(kts))*(1)] = (((((rhof[0+(k-(kts))*(1)]*t2_qr_qi)*ef_ri)*ni[0+(k-(kts))*(1)])*n0_r[0+(k-(kts))*(1)])*(tc_pow(((lamr+fv_r)),((-cre[0+(8-(1))*(1)])))));
 // source:2535
+#ifndef THOMPSON44_CLOSED_WATER
 prr_rci[0+(k-(kts))*(1)] = tc_min(((double)((rr[0+(k-(kts))*(1)]*odts))),prr_rci[0+(k-(kts))*(1)]);
+#endif
 // source:2536
 prg_rci[0+(k-(kts))*(1)] = (pri_rci[0+(k-(kts))*(1)]+prr_rci[0+(k-(kts))*(1)]);
 // source:2537
@@ -2253,7 +2298,11 @@ prr_sml[0+(k-(kts))*(1)] = (prr_sml[0+(k-(kts))*(1)]+(((4218.f*olfus)*tempc)*((p
 // source:2579
 }
 // source:2580
+#ifndef THOMPSON44_CLOSED_WATER
 prr_sml[0+(k-(kts))*(1)] = tc_min(((double)((rs[0+(k-(kts))*(1)]*odts))),tc_max(0.e0,prr_sml[0+(k-(kts))*(1)]));
+#else
+prr_sml[0+(k-(kts))*(1)] = tc_max(0.e0,prr_sml[0+(k-(kts))*(1)]);
+#endif
 // source:2581
 pnr_sml[0+(k-(kts))*(1)] = ((tc_div(smo0[0+(k-(kts))*(1)],rs[0+(k-(kts))*(1)])*prr_sml[0+(k-(kts))*(1)])*tc_pow(10.0f,(((-0.25f)*tempc))));
 // source:2582
@@ -2263,7 +2312,9 @@ if((ssati[0+(k-(kts))*(1)]<0.f)) {
 // source:2585
 prs_sde[0+(k-(kts))*(1)] = (((((c_cube*t1_subl)*diffu[0+(k-(kts))*(1)])*ssati[0+(k-(kts))*(1)])*rvs)*(((t1_qs_sd*smo1[0+(k-(kts))*(1)])+(((t2_qs_sd*rhof2[0+(k-(kts))*(1)])*vsc2[0+(k-(kts))*(1)])*smof[0+(k-(kts))*(1)]))));
 // source:2588
+#ifndef THOMPSON44_CLOSED_WATER
 prs_sde[0+(k-(kts))*(1)] = tc_max(((double)(((-rs[0+(k-(kts))*(1)])*odts))),prs_sde[0+(k-(kts))*(1)]);
+#endif
 // source:2589
 }
 // source:2590
@@ -2273,7 +2324,11 @@ if(l_qg[0+(k-(kts))*(1)]) {
 // source:2593
 prr_gml[0+(k-(kts))*(1)] = (((((tempc*tcond[0+(k-(kts))*(1)])-((lvap0*diffu[0+(k-(kts))*(1)])*delqvs[0+(k-(kts))*(1)])))*n0_g[0+(k-(kts))*(1)])*(((t1_qg_me*tc_pow(ilamg[0+(k-(kts))*(1)],cge[0+(10-(1))*(1)]))+(((t2_qg_me*rhof2[0+(k-(kts))*(1)])*vsc2[0+(k-(kts))*(1)])*tc_pow(ilamg[0+(k-(kts))*(1)],cge[0+(11-(1))*(1)])))));
 // source:2598
+#ifndef THOMPSON44_CLOSED_WATER
 prr_gml[0+(k-(kts))*(1)] = tc_min(((double)((rg[0+(k-(kts))*(1)]*odts))),tc_max(0.e0,prr_gml[0+(k-(kts))*(1)]));
+#else
+prr_gml[0+(k-(kts))*(1)] = tc_max(0.e0,prr_gml[0+(k-(kts))*(1)]);
+#endif
 // source:2599
 pnr_gml[0+(k-(kts))*(1)] = ((tc_div(((n0_g[0+(k-(kts))*(1)]*cgg[0+(2-(1))*(1)])*tc_pow(ilamg[0+(k-(kts))*(1)],cge[0+(2-(1))*(1)])),rg[0+(k-(kts))*(1)])*prr_gml[0+(k-(kts))*(1)])*tc_pow(10.0f,(((-0.5f)*tempc))));
 // source:2602
@@ -2281,7 +2336,9 @@ if((ssati[0+(k-(kts))*(1)]<0.f)) {
 // source:2603
 prg_gde[0+(k-(kts))*(1)] = ((((((c_cube*t1_subl)*diffu[0+(k-(kts))*(1)])*ssati[0+(k-(kts))*(1)])*rvs)*n0_g[0+(k-(kts))*(1)])*(((t1_qg_sd*tc_pow(ilamg[0+(k-(kts))*(1)],cge[0+(10-(1))*(1)]))+(((t2_qg_sd*vsc2[0+(k-(kts))*(1)])*rhof2[0+(k-(kts))*(1)])*tc_pow(ilamg[0+(k-(kts))*(1)],cge[0+(11-(1))*(1)])))));
 // source:2606
+#ifndef THOMPSON44_CLOSED_WATER
 prg_gde[0+(k-(kts))*(1)] = tc_max(((double)(((-rg[0+(k-(kts))*(1)])*odts))),prg_gde[0+(k-(kts))*(1)]);
+#endif
 // source:2607
 }
 // source:2608
@@ -2304,6 +2361,84 @@ prg_gcw[0+(k-(kts))*(1)] = 0.f;
 }
 // source:2628
 for(k=kts; k<=kte; k+=1) {
+#ifdef THOMPSON44_CLOSED_WATER
+{
+// repair, not WRF's: one factor for each process, so that what leaves one species is what the others get
+// vapour: neither past ice saturation nor below it
+const double vapour=pri_inu[0+(k-(kts))*(1)]+pri_iha[0+(k-(kts))*(1)]+pri_ide[0+(k-(kts))*(1)]+prs_ide[0+(k-(kts))*(1)]+prs_sde[0+(k-(kts))*(1)]+prg_gde[0+(k-(kts))*(1)];
+const double room=(qv[0+(k-(kts))*(1)]-qvsi[0+(k-(kts))*(1)])*(double)rho[0+(k-(kts))*(1)]*odts;
+const double sat=vapour==0.0 ? 1.0 : (vapour*room<=0.0 ? 0.0 : (fabs(vapour)>fabs(room) ? room/vapour : 1.0));
+pri_inu[0+(k-(kts))*(1)]*=sat; pri_iha[0+(k-(kts))*(1)]*=sat; pri_ide[0+(k-(kts))*(1)]*=sat; prs_ide[0+(k-(kts))*(1)]*=sat; prs_sde[0+(k-(kts))*(1)]*=sat; prg_gde[0+(k-(kts))*(1)]*=sat;
+pni_inu[0+(k-(kts))*(1)]*=sat; pni_iha[0+(k-(kts))*(1)]*=sat; pni_ide[0+(k-(kts))*(1)]*=sat;
+const double b_v=tc_bound(qv[0+(k-(kts))*(1)]*(double)rho[0+(k-(kts))*(1)]*(double)odts,tc_taken(-pri_inu[0+(k-(kts))*(1)])+tc_taken(-pri_iha[0+(k-(kts))*(1)])+tc_taken(-pri_ide[0+(k-(kts))*(1)])+tc_taken(-prs_ide[0+(k-(kts))*(1)])+tc_taken(-prs_sde[0+(k-(kts))*(1)])+tc_taken(-prg_gde[0+(k-(kts))*(1)]));
+const double b_c=tc_bound(rc[0+(k-(kts))*(1)]*(double)odts,tc_taken(-prr_wau[0+(k-(kts))*(1)])+tc_taken(-prr_rcw[0+(k-(kts))*(1)])+tc_taken(-pri_wfz[0+(k-(kts))*(1)])+tc_taken(-prs_scw[0+(k-(kts))*(1)])+tc_taken(-prg_scw[0+(k-(kts))*(1)])+tc_taken(-prg_gcw[0+(k-(kts))*(1)]));
+const double b_r=tc_bound(rr[0+(k-(kts))*(1)]*(double)odts,tc_taken(-pri_rfz[0+(k-(kts))*(1)])+tc_taken(-prg_rfz[0+(k-(kts))*(1)])+tc_taken(-prr_rci[0+(k-(kts))*(1)])+tc_taken(prr_rcs[0+(k-(kts))*(1)])+tc_taken(prr_rcg[0+(k-(kts))*(1)]));
+const double b_i=tc_bound(ri[0+(k-(kts))*(1)]*(double)odts,tc_taken(pri_ide[0+(k-(kts))*(1)])+tc_taken(-prs_iau[0+(k-(kts))*(1)])+tc_taken(-prs_sci[0+(k-(kts))*(1)])+tc_taken(-pri_rci[0+(k-(kts))*(1)]));
+const double b_s=tc_bound(rs[0+(k-(kts))*(1)]*(double)odts,tc_taken(prs_sde[0+(k-(kts))*(1)])+tc_taken(-prr_sml[0+(k-(kts))*(1)])+tc_taken(-prs_ihm[0+(k-(kts))*(1)])+tc_taken(prs_rcs[0+(k-(kts))*(1)]));
+const double b_g=tc_bound(rg[0+(k-(kts))*(1)]*(double)odts,tc_taken(prg_gde[0+(k-(kts))*(1)])+tc_taken(-prr_gml[0+(k-(kts))*(1)])+tc_taken(-prg_ihm[0+(k-(kts))*(1)])+tc_taken(prg_rcs[0+(k-(kts))*(1)])+tc_taken(prg_rcg[0+(k-(kts))*(1)]));
+const double f_wau=tc_share(-prr_wau[0+(k-(kts))*(1)],b_c);
+const double f_rcw=tc_share(-prr_rcw[0+(k-(kts))*(1)],b_c);
+const double f_wfz=tc_share(-pri_wfz[0+(k-(kts))*(1)],b_c);
+const double f_ssc=tc_share(-prs_scw[0+(k-(kts))*(1)],b_c);
+const double f_gsc=tc_share(-prg_scw[0+(k-(kts))*(1)],b_c);
+const double f_gcw=tc_share(-prg_gcw[0+(k-(kts))*(1)],b_c);
+const double f_rfi=tc_share(-pri_rfz[0+(k-(kts))*(1)],b_r);
+const double f_rfg=tc_share(-prg_rfz[0+(k-(kts))*(1)],b_r);
+const double f_inu=tc_share(-pri_inu[0+(k-(kts))*(1)],b_v);
+const double f_iha=tc_share(-pri_iha[0+(k-(kts))*(1)],b_v);
+const double f_ide=fmin(tc_share(-pri_ide[0+(k-(kts))*(1)],b_v),tc_share(pri_ide[0+(k-(kts))*(1)],b_i));
+const double f_isd=tc_share(-prs_ide[0+(k-(kts))*(1)],b_v);
+const double f_sde=fmin(tc_share(-prs_sde[0+(k-(kts))*(1)],b_v),tc_share(prs_sde[0+(k-(kts))*(1)],b_s));
+const double f_gde=fmin(tc_share(-prg_gde[0+(k-(kts))*(1)],b_v),tc_share(prg_gde[0+(k-(kts))*(1)],b_g));
+const double f_iau=tc_share(-prs_iau[0+(k-(kts))*(1)],b_i);
+const double f_sci=tc_share(-prs_sci[0+(k-(kts))*(1)],b_i);
+const double f_sml=tc_share(-prr_sml[0+(k-(kts))*(1)],b_s);
+const double f_gml=tc_share(-prr_gml[0+(k-(kts))*(1)],b_g);
+const double f_shm=fmin(tc_share(-prs_ihm[0+(k-(kts))*(1)],b_s),b_c);
+const double f_ghm=fmin(tc_share(-prg_ihm[0+(k-(kts))*(1)],b_g),b_c);
+const double f_rci=fmin(tc_share(-prr_rci[0+(k-(kts))*(1)],b_r),tc_share(-pri_rci[0+(k-(kts))*(1)],b_i));
+const double f_rcs=fmin(fmin(tc_share(prr_rcs[0+(k-(kts))*(1)],b_r),tc_share(prs_rcs[0+(k-(kts))*(1)],b_s)),tc_share(prg_rcs[0+(k-(kts))*(1)],b_g));
+const double f_rcg=fmin(tc_share(prr_rcg[0+(k-(kts))*(1)],b_r),tc_share(prg_rcg[0+(k-(kts))*(1)],b_g));
+// Numbers: a species whose mass runs out in the call has lost the drops or crystals its rates took, so its
+// own bound does not slow the number that leaves it, as in WRF; the number present bounds each rate once.
+const double n_r=1.0/tc_or_one(b_r), n_i=1.0/tc_or_one(b_i);
+prr_wau[0+(k-(kts))*(1)]*=f_wau;
+prr_rcw[0+(k-(kts))*(1)]*=f_rcw;
+pri_wfz[0+(k-(kts))*(1)]*=f_wfz;
+prs_scw[0+(k-(kts))*(1)]*=f_ssc;
+prg_scw[0+(k-(kts))*(1)]*=f_gsc;
+prg_gcw[0+(k-(kts))*(1)]*=f_gcw;
+pri_rfz[0+(k-(kts))*(1)]*=f_rfi;
+prg_rfz[0+(k-(kts))*(1)]*=f_rfg;
+pri_inu[0+(k-(kts))*(1)]*=f_inu;
+pri_iha[0+(k-(kts))*(1)]*=f_iha;
+pri_ide[0+(k-(kts))*(1)]*=f_ide;
+prs_ide[0+(k-(kts))*(1)]*=f_isd;
+prs_sde[0+(k-(kts))*(1)]*=f_sde;
+prg_gde[0+(k-(kts))*(1)]*=f_gde;
+prs_iau[0+(k-(kts))*(1)]*=f_iau;
+prs_sci[0+(k-(kts))*(1)]*=f_sci;
+prr_sml[0+(k-(kts))*(1)]*=f_sml;
+prr_gml[0+(k-(kts))*(1)]*=f_gml;
+prs_ihm[0+(k-(kts))*(1)]*=f_shm;
+prg_ihm[0+(k-(kts))*(1)]*=f_ghm;
+prr_rci[0+(k-(kts))*(1)]*=f_rci; pri_rci[0+(k-(kts))*(1)]*=f_rci; prg_rci[0+(k-(kts))*(1)]*=f_rci;
+prr_rcs[0+(k-(kts))*(1)]*=f_rcs; prs_rcs[0+(k-(kts))*(1)]*=f_rcs; prg_rcs[0+(k-(kts))*(1)]*=f_rcs;
+prr_rcg[0+(k-(kts))*(1)]*=f_rcg; prg_rcg[0+(k-(kts))*(1)]*=f_rcg;
+pnr_wau[0+(k-(kts))*(1)]*=f_wau; pni_inu[0+(k-(kts))*(1)]*=f_inu; pni_iha[0+(k-(kts))*(1)]*=f_iha; pnr_sml[0+(k-(kts))*(1)]*=f_sml; pnr_gml[0+(k-(kts))*(1)]*=f_gml;
+pni_rfz[0+(k-(kts))*(1)]*=f_rfi*n_r;
+pnr_rfz[0+(k-(kts))*(1)]=fmin((double)(nr[0+(k-(kts))*(1)]*odts),pnr_rfz[0+(k-(kts))*(1)]*(f_rfg*n_r));
+pni_ide[0+(k-(kts))*(1)]=fmax((double)(-ni[0+(k-(kts))*(1)]*odts),pni_ide[0+(k-(kts))*(1)]*f_ide);
+pni_iau[0+(k-(kts))*(1)]=fmin((double)((ni[0+(k-(kts))*(1)]*.95f)*odts),pni_iau[0+(k-(kts))*(1)]*(f_iau*n_i));
+pni_sci[0+(k-(kts))*(1)]*=f_sci*n_i; pni_rci[0+(k-(kts))*(1)]*=f_rci*n_i;
+pnr_rci[0+(k-(kts))*(1)]=fmin((double)(nr[0+(k-(kts))*(1)]*odts),pnr_rci[0+(k-(kts))*(1)]*(f_rci*n_r));
+pnr_rcs[0+(k-(kts))*(1)]=fmin((double)(nr[0+(k-(kts))*(1)]*odts),pnr_rcs[0+(k-(kts))*(1)]*(f_rcs*n_r));
+// positive takes drops, negative gives the drops of melting graupel
+pnr_rcg[0+(k-(kts))*(1)]=fmin((double)(nr[0+(k-(kts))*(1)]*odts),pnr_rcg[0+(k-(kts))*(1)]*(pnr_rcg[0+(k-(kts))*(1)]>0.0 ? f_rcg*n_r : f_rcg));
+pri_ihm[0+(k-(kts))*(1)]=prs_ihm[0+(k-(kts))*(1)]+prg_ihm[0+(k-(kts))*(1)];
+pni_ihm[0+(k-(kts))*(1)]=pri_ihm[0+(k-(kts))*(1)]/xm0i;
+}
+#else
 // source:2634
 sump = (((((pri_inu[0+(k-(kts))*(1)]+pri_ide[0+(k-(kts))*(1)])+prs_ide[0+(k-(kts))*(1)])+prs_sde[0+(k-(kts))*(1)])+prg_gde[0+(k-(kts))*(1)])+pri_iha[0+(k-(kts))*(1)]);
 // source:2636
@@ -2442,6 +2577,7 @@ prr_rcs[0+(k-(kts))*(1)] = (ratio*tc_sign(1.0f,tc_sngl(prr_rcs[0+(k-(kts))*(1)])
 prs_rcs[0+(k-(kts))*(1)] = (-prr_rcs[0+(k-(kts))*(1)]);
 // source:2722
 }
+#endif
 // source:2724
 }
 // source:2730
@@ -2623,6 +2759,11 @@ tten[0+(k-(kts))*(1)] = (tten[0+(k-(kts))*(1)]+((((((lsub*ocp[0+(k-(kts))*(1)])*
 // source:2890
 } else {
 // source:2891
+#ifdef THOMPSON44_CLOSED_WATER
+// repair, not WRF's: cloud water taken up by snow and graupel at or above 0 C joins the ice, and its melting
+// is charged in full, so it gives its heat of fusion
+tten[0+(k-(kts))*(1)] = (tten[0+(k-(kts))*(1)]+((((lfus*ocp[0+(k-(kts))*(1)])*((prs_scw[0+(k-(kts))*(1)]+prg_gcw[0+(k-(kts))*(1)])))*orho)*((1-ifdry))));
+#endif
 tten[0+(k-(kts))*(1)] = (tten[0+(k-(kts))*(1)]+((((((lfus*ocp[0+(k-(kts))*(1)])*(((((-prr_sml[0+(k-(kts))*(1)])-prr_gml[0+(k-(kts))*(1)])-prr_rcg[0+(k-(kts))*(1)])-prr_rcs[0+(k-(kts))*(1)])))+((lsub*ocp[0+(k-(kts))*(1)])*((prs_sde[0+(k-(kts))*(1)]+prg_gde[0+(k-(kts))*(1)])))))*orho)*((1-ifdry))));
 // source:2896
 }
@@ -2639,7 +2780,9 @@ tempc = (temp[0+(k-(kts))*(1)]-273.15f);
 // source:2907
 qv[0+(k-(kts))*(1)] = tc_max(1.e-10f,(qv1d[0+(k-(kts))*(1)]+(dt*qvten[0+(k-(kts))*(1)])));
 // source:2908
+#ifndef THOMPSON44_FALL_BY_DRY_AIR
 rho[0+(k-(kts))*(1)] = tc_div((0.622f*pres[0+(k-(kts))*(1)]),(((r*temp[0+(k-(kts))*(1)])*((qv[0+(k-(kts))*(1)]+0.622f)))));
+#endif
 // source:2909
 rhof[0+(k-(kts))*(1)] = tc_sqrt(tc_div(rho_not,rho[0+(k-(kts))*(1)]));
 // source:2910
@@ -2953,15 +3096,14 @@ if((rc[0+(k-(kts))*(1)]>r_c[0+(1-(1))*(1)])) {
 // source:3139
 nic = ((int)round(tc_log10(rc[0+(k-(kts))*(1)])));
 // source:3140
-for(nn=(nic-1); nn<=(nic+1); nn+=1) {
+for(bool seek=(nn=(nic-1),true); nn<=(nic+1) && seek; nn+=1) {
 // source:3141
 n = nn;
 // source:3142
-if((((tc_div(rc[0+(k-(kts))*(1)],tc_pow(10.f,nn)))>=1.0f)&&((tc_div(rc[0+(k-(kts))*(1)],tc_pow(10.f,nn)))<10.0f))) { goto label_159; }
+if((((tc_div(rc[0+(k-(kts))*(1)],tc_pow(10.f,nn)))>=1.0f)&&((tc_div(rc[0+(k-(kts))*(1)],tc_pow(10.f,nn)))<10.0f))) { seek = false; }
 // source:3144
 }
 // source:3145
-label_159: ;
 
 // source:3146
 idx_c = ((((int)(tc_div(rc[0+(k-(kts))*(1)],tc_pow(10.f,n))))+(10*((n-nic2))))-((n-nic2)));
@@ -3010,7 +3152,9 @@ qv[0+(k-(kts))*(1)] = tc_max(1.e-10f,(qv1d[0+(k-(kts))*(1)]+(dt*qvten[0+(k-(kts)
 // source:3176
 temp[0+(k-(kts))*(1)] = (t1d[0+(k-(kts))*(1)]+(dt*tten[0+(k-(kts))*(1)]));
 // source:3177
+#ifndef THOMPSON44_FALL_BY_DRY_AIR
 rho[0+(k-(kts))*(1)] = tc_div((0.622f*pres[0+(k-(kts))*(1)]),(((r*temp[0+(k-(kts))*(1)])*((qv[0+(k-(kts))*(1)]+0.622f)))));
+#endif
 // source:3178
 qvs[0+(k-(kts))*(1)] = rslf(pres[0+(k-(kts))*(1)],temp[0+(k-(kts))*(1)]);
 // source:3179
@@ -3114,7 +3258,9 @@ nr[0+(k-(kts))*(1)] = tc_max(r2,(((nr1d[0+(k-(kts))*(1)]+(dt*nrten[0+(k-(kts))*(
 // source:3258
 temp[0+(k-(kts))*(1)] = (t1d[0+(k-(kts))*(1)]+(dt*tten[0+(k-(kts))*(1)]));
 // source:3259
+#ifndef THOMPSON44_FALL_BY_DRY_AIR
 rho[0+(k-(kts))*(1)] = tc_div((0.622f*pres[0+(k-(kts))*(1)]),(((r*temp[0+(k-(kts))*(1)])*((qv[0+(k-(kts))*(1)]+0.622f)))));
+#endif
 // source:3260
 }
 // source:3261
@@ -3196,17 +3342,16 @@ if(tc_any(l_qc,kts,kte)) {
 // source:3333
 hgt_agl = 0.f;
 // source:3334
-for(k=kts; k<=(kte-1); k+=1) {
+for(bool low=(k=kts,true); k<=(kte-1) && low; k+=1) {
 // source:3335
 if((rc[0+(k-(kts))*(1)]>r2)) { ksed1[0+(5-(1))*(1)] = k; }
 // source:3336
 hgt_agl = (hgt_agl+dzq[0+(k-(kts))*(1)]);
 // source:3337
-if((hgt_agl>500.0f)) { goto label_151; }
+if((hgt_agl>500.0f)) { low = false; }
 // source:3338
 }
 // source:3339
-label_151: ;
 
 // source:3341
 for(k=ksed1[0+(5-(1))*(1)]; k>=kts; k+=(-1)) {
@@ -3224,10 +3369,18 @@ ilamc = tc_div(1.f,lamc);
 vtc = ((((rhof[0+(k-(kts))*(1)]*av_c)*ccg[0+(5-(1))*(1)+(nu_c-(1))*(1*((5)-(1)+1))])*ocg2[0+(nu_c-(1))*(1)])*tc_pow(ilamc,bv_c));
 // source:3348
 vtck[0+(k-(kts))*(1)] = vtc;
+#ifdef THOMPSON44_CLOUD_FALL_HELD
+// repair, not WRF's: a layer hands down no more than it holds
+vtck[0+(k-(kts))*(1)] = tc_min(vtck[0+(k-(kts))*(1)],tc_div(dzq[0+(k-(kts))*(1)],dt));
+#endif
 // source:3349
 vtc = ((((rhof[0+(k-(kts))*(1)]*av_c)*ccg[0+(4-(1))*(1)+(nu_c-(1))*(1*((5)-(1)+1))])*ocg1[0+(nu_c-(1))*(1)])*tc_pow(ilamc,bv_c));
 // source:3350
 vtnck[0+(k-(kts))*(1)] = vtc;
+#ifdef THOMPSON44_CLOUD_FALL_HELD
+// repair, not WRF's: a layer hands down no more than it holds
+vtnck[0+(k-(kts))*(1)] = tc_min(vtnck[0+(k-(kts))*(1)],tc_div(dzq[0+(k-(kts))*(1)],dt));
+#endif
 // source:3351
 }
 // source:3352
@@ -3613,39 +3766,39 @@ if((!iiwarm)) {
 // source:3605
 for(k=kts; k<=kte; k+=1) {
 // source:3606
-xri = tc_max(0.0f,(qi1d[0+(k-(kts))*(1)]+(qiten[0+(k-(kts))*(1)]*dt)));
+xri = tc_max(0.0f,(qi1d[0+(k-(kts))*(1)]+__fmul_rn(qiten[0+(k-(kts))*(1)],dt)));
 // source:3607
 if((((temp[0+(k-(kts))*(1)]>t_0))&&((xri>0.0f)))) {
 // source:3608
-qcten[0+(k-(kts))*(1)] = (qcten[0+(k-(kts))*(1)]+(xri*odt));
+qcten[0+(k-(kts))*(1)] = (qcten[0+(k-(kts))*(1)]+__fmul_rn(xri,odt));
 // source:3609
-ncten[0+(k-(kts))*(1)] = (ncten[0+(k-(kts))*(1)]+(ni1d[0+(k-(kts))*(1)]*odt));
+ncten[0+(k-(kts))*(1)] = (ncten[0+(k-(kts))*(1)]+__fmul_rn(ni1d[0+(k-(kts))*(1)],odt));
 // source:3610
-qiten[0+(k-(kts))*(1)] = (qiten[0+(k-(kts))*(1)]-(xri*odt));
+qiten[0+(k-(kts))*(1)] = (qiten[0+(k-(kts))*(1)]-__fmul_rn(xri,odt));
 // source:3611
-niten[0+(k-(kts))*(1)] = ((-ni1d[0+(k-(kts))*(1)])*odt);
+niten[0+(k-(kts))*(1)] = __fmul_rn((-ni1d[0+(k-(kts))*(1)]),odt);
 // source:3612
-tten[0+(k-(kts))*(1)] = (tten[0+(k-(kts))*(1)]-((((lfus*ocp[0+(k-(kts))*(1)])*xri)*odt)*((1-ifdry))));
+tten[0+(k-(kts))*(1)] = (tten[0+(k-(kts))*(1)]-(__fmul_rn(((lfus*ocp[0+(k-(kts))*(1)])*xri),odt)*((1-ifdry))));
 // source:3613
 }
 // source:3615
-xrc = tc_max(0.0f,(qc1d[0+(k-(kts))*(1)]+(qcten[0+(k-(kts))*(1)]*dt)));
+xrc = tc_max(0.0f,(qc1d[0+(k-(kts))*(1)]+__fmul_rn(qcten[0+(k-(kts))*(1)],dt)));
 // source:3616
 if((((temp[0+(k-(kts))*(1)]<hgfr))&&((xrc>0.0f)))) {
 // source:3617
 lfus2 = (lsub-lvap[0+(k-(kts))*(1)]);
 // source:3618
-xnc = (nc1d[0+(k-(kts))*(1)]+(ncten[0+(k-(kts))*(1)]*dt));
+xnc = (nc1d[0+(k-(kts))*(1)]+__fmul_rn(ncten[0+(k-(kts))*(1)],dt));
 // source:3619
-qiten[0+(k-(kts))*(1)] = (qiten[0+(k-(kts))*(1)]+(xrc*odt));
+qiten[0+(k-(kts))*(1)] = (qiten[0+(k-(kts))*(1)]+__fmul_rn(xrc,odt));
 // source:3620
-niten[0+(k-(kts))*(1)] = (niten[0+(k-(kts))*(1)]+(xnc*odt));
+niten[0+(k-(kts))*(1)] = (niten[0+(k-(kts))*(1)]+__fmul_rn(xnc,odt));
 // source:3621
-qcten[0+(k-(kts))*(1)] = (qcten[0+(k-(kts))*(1)]-(xrc*odt));
+qcten[0+(k-(kts))*(1)] = (qcten[0+(k-(kts))*(1)]-__fmul_rn(xrc,odt));
 // source:3622
-ncten[0+(k-(kts))*(1)] = (ncten[0+(k-(kts))*(1)]-(xnc*odt));
+ncten[0+(k-(kts))*(1)] = (ncten[0+(k-(kts))*(1)]-__fmul_rn(xnc,odt));
 // source:3623
-tten[0+(k-(kts))*(1)] = (tten[0+(k-(kts))*(1)]+((((lfus2*ocp[0+(k-(kts))*(1)])*xrc)*odt)*((1-ifdry))));
+tten[0+(k-(kts))*(1)] = (tten[0+(k-(kts))*(1)]+(__fmul_rn(((lfus2*ocp[0+(k-(kts))*(1)])*xrc),odt)*((1-ifdry))));
 // source:3624
 }
 // source:3625
@@ -3655,11 +3808,11 @@ tten[0+(k-(kts))*(1)] = (tten[0+(k-(kts))*(1)]+((((lfus2*ocp[0+(k-(kts))*(1)])*x
 // source:3631
 for(k=kts; k<=kte; k+=1) {
 // source:3632
-t1d[0+(k-(kts))*(1)] = (t1d[0+(k-(kts))*(1)]+(tten[0+(k-(kts))*(1)]*dt));
+t1d[0+(k-(kts))*(1)] = (t1d[0+(k-(kts))*(1)]+__fmul_rn(tten[0+(k-(kts))*(1)],dt));
 // source:3633
-qv1d[0+(k-(kts))*(1)] = tc_max(1.e-10f,(qv1d[0+(k-(kts))*(1)]+(qvten[0+(k-(kts))*(1)]*dt)));
+qv1d[0+(k-(kts))*(1)] = tc_max(1.e-10f,(qv1d[0+(k-(kts))*(1)]+__fmul_rn(qvten[0+(k-(kts))*(1)],dt)));
 // source:3634
-qc1d[0+(k-(kts))*(1)] = (qc1d[0+(k-(kts))*(1)]+(qcten[0+(k-(kts))*(1)]*dt));
+qc1d[0+(k-(kts))*(1)] = (qc1d[0+(k-(kts))*(1)]+__fmul_rn(qcten[0+(k-(kts))*(1)],dt));
 // source:3635
 nc1d[0+(k-(kts))*(1)] = tc_max(tc_div(2.f,rho[0+(k-(kts))*(1)]),tc_min((nc1d[0+(k-(kts))*(1)]+(ncten[0+(k-(kts))*(1)]*dt)),nt_c_max));
 // source:3636
@@ -3737,9 +3890,9 @@ nc1d[0+(k-(kts))*(1)] = tc_min((tc_div(((ccg[0+(1-(1))*(1)+(nu_c-(1))*(1*((5)-(1
 // source:3680
 }
 // source:3682
-qi1d[0+(k-(kts))*(1)] = (qi1d[0+(k-(kts))*(1)]+(qiten[0+(k-(kts))*(1)]*dt));
+qi1d[0+(k-(kts))*(1)] = (qi1d[0+(k-(kts))*(1)]+__fmul_rn(qiten[0+(k-(kts))*(1)],dt));
 // source:3683
-ni1d[0+(k-(kts))*(1)] = tc_max(tc_div(r2,rho[0+(k-(kts))*(1)]),(ni1d[0+(k-(kts))*(1)]+(niten[0+(k-(kts))*(1)]*dt)));
+ni1d[0+(k-(kts))*(1)] = tc_max(tc_div(r2,rho[0+(k-(kts))*(1)]),(ni1d[0+(k-(kts))*(1)]+__fmul_rn(niten[0+(k-(kts))*(1)],dt)));
 // source:3684
 if((qi1d[0+(k-(kts))*(1)]<=r1)) {
 // source:3685
@@ -3769,9 +3922,9 @@ ni1d[0+(k-(kts))*(1)] = tc_min((tc_div(((cig[0+(1-(1))*(1)]*oig2)*qi1d[0+(k-(kts
 // source:3698
 }
 // source:3699
-qr1d[0+(k-(kts))*(1)] = (qr1d[0+(k-(kts))*(1)]+(qrten[0+(k-(kts))*(1)]*dt));
+qr1d[0+(k-(kts))*(1)] = (qr1d[0+(k-(kts))*(1)]+__fmul_rn(qrten[0+(k-(kts))*(1)],dt));
 // source:3700
-nr1d[0+(k-(kts))*(1)] = tc_max(tc_div(r2,rho[0+(k-(kts))*(1)]),(nr1d[0+(k-(kts))*(1)]+(nrten[0+(k-(kts))*(1)]*dt)));
+nr1d[0+(k-(kts))*(1)] = tc_max(tc_div(r2,rho[0+(k-(kts))*(1)]),(nr1d[0+(k-(kts))*(1)]+__fmul_rn(nrten[0+(k-(kts))*(1)],dt)));
 // source:3701
 if((qr1d[0+(k-(kts))*(1)]<=r1)) {
 // source:3702
@@ -4184,7 +4337,7 @@ melti = false;
 // source:5483
 k_0 = kts;
 // source:5484
-for(k=(kte-1); k>=kts; k+=(-1)) {
+for(bool seek=(k=(kte-1),true); k>=kts && seek;) {
 // source:5485
 if(((((temp[0+(k-(kts))*(1)]>273.15f))&&l_qr[0+(k-(kts))*(1)])&&((l_qs[0+((k+1)-(kts))*(1)]||l_qg[0+((k+1)-(kts))*(1)])))) {
 // source:5487
@@ -4192,13 +4345,12 @@ k_0 = tc_max((k+1),k_0);
 // source:5488
 melti = true;
 // source:5489
-goto label_195;
+seek = false;
 // source:5490
-}
+} else { k+=(-1); }
 // source:5491
 }
 // source:5492
-label_195: ;
 
 // source:5495
 k_0loop = tc_min(k_0,(ke_diag+1));

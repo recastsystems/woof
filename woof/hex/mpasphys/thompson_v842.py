@@ -14,6 +14,8 @@ and whole-model acceptance are still required.
 from __future__ import annotations
 from woof.hex.device_memory_release import shared_card_memory
 from woof.hex import numerics as _hex_numerics
+from woof.hex.mpasphys import one_way_out
+from woof.hex.mpasphys.binary32_source import binary32, device_tables, drop_lines, form, replace
 
 from functools import lru_cache
 from typing import Mapping
@@ -148,7 +150,7 @@ __device__ double tc_dfloat(int a) {return (double)a;}
 // MPAS module_mp_thompson.F:1196-1200; PRESENT intrinsic lowering.
 template<class T> __device__ bool tc_present(T a) {return true;}
 // MPAS module_mp_thompson.F:3243-3278; ANY intrinsic lowering.
-__device__ bool tc_any(const bool* a,int lo,int hi) {for(int k=lo;k<=hi;k++)if(a[k-lo])return true;return false;}
+__device__ bool tc_any(const bool* a,int lo,int hi) {bool any=false;for(int k=lo;k<=hi;k++)any|=a[k-lo];return any;}
 
 // MPAS physics_mmm/mp_radar.F90:192-292,345-589; initialized strings select air/water/icewater/spheroidal.
 struct cd { double re, im; };
@@ -4885,11 +4887,108 @@ _CLOUD_WARP = _cloud_arguments(10) + (
      "if(j==0) *cloudncv=tc_add(*cloudncv,tc_mul(sc[i],dt));\n            "
      "qcten[j]=tc_add(qcten[j],tc_mul(tc_mul((tc_sub(uc,sc[i]))", 1),
 )
+#: WB9: the droplets that freeze at once below -38 C (module_mp_thompson.F:3561-3569). The number of a freezing cloud is bounded
+#: as the scheme bounds it everywhere else: not below zero, and no more droplets than the frozen water holds at a mean size
+#: of 1 micron (:2714-2717, D0c). THE BREAKAGE THIS PREVENTS: with a fixed droplet number the sources take the number of a
+#: used-up cloud (:2725) and its evaporation takes it a second time (:3429), so nc1d + ncten*dt is minus the whole droplet
+#: number, up to 300 per cm3. Where rounding leaves a trace of cloud water, freezing that trace took as many crystals from
+#: the ice of the layer.
+_FREEZING_DROPLETS = """{
+int frz_nu = tc_min(15,tc_add(((int)round(tc_div(1000.e6f,tc_max(2.f,tc_mul(xnc,rho[0+tc_sub(k,(kts))*(1)]))))),2));
+float frz_lam = tc_div(cce[0+tc_sub(2,(1))*(1)+tc_sub(frz_nu,(1))*tc_mul(1,((5)-(1)+1))],d0c);
+float frz_most = tc_mul(tc_div(tc_mul(tc_mul(ccg[0+tc_sub(1,(1))*(1)+tc_sub(frz_nu,(1))*tc_mul(1,((5)-(1)+1))],ocg2[0+tc_sub(frz_nu,(1))*(1)]),xrc),am_r),tc_mul(tc_mul(frz_lam,frz_lam),frz_lam));
+xnc = tc_max(0.f,tc_min(xnc,frz_most));
+}
+"""
+#: WB8 (closed collection): Thompson's depletion limiters scale one part of a collection and leave the parts it feeds.
+#: Below freezing the rain-snow collection is three parts that sum to zero (prr_rcs, prs_rcs, prg_rcs), and the
+#: rain-ice graupel gain is prg_rci = pri_rci + prr_rci; a cut to one part alone makes water (and its latent heat).
+#: Corrected, every part follows the cut, and a number follows it only where the OTHER species ran out: the number
+#: of the species that runs out leaves with its mass, capped at what is there.  Cloud water collected by snow or
+#: graupel at or above 0 C releases its heat of fusion, as it does below.  Statements go in at MPAS's own line marks.
+_AT = "// MPAS module_mp_thompson.F:"
+def _wb6(line: int, *statements: str) -> tuple[str, str, int]:
+    text = "".join("  " + s.replace("#", "[0+tc_sub(k,(kts))*(1)]") + "\n" for s in statements)
+    return f"{_AT}{line}\n", f"// Correct mode WB8: closed collection.\n{text}{_AT}{line}\n", 1
+def _wb6_scale(*names: str) -> tuple[str, ...]:
+    return tuple(f"{n}# = tc_mul({n}#,ratio);" for n in names)
+_WB8 = (
+    # production below freezing: one factor for the three parts in place of clipping each to its own bound
+    _wb6(2253, "float wb6_r=1.0f, wb6_s=1.0f;",
+         "if(prr_rcs#<tc_mul((-rr#),odts)) wb6_r=(float)(tc_div(tc_mul((-rr#),odts),prr_rcs#));",
+         "if(tc_mul(prs_rcs#,wb6_r)<tc_mul((-rs#),odts)) wb6_s=(float)(tc_div(tc_mul((-rs#),odts),tc_mul(prs_rcs#,wb6_r)));",
+         *(f"{n}# = tc_mul(tc_mul({n}#,wb6_r),wb6_s);" for n in ("prr_rcs", "prs_rcs", "prg_rcs"))),
+    _wb6(2260, "pnr_rcs# = tc_mul(pnr_rcs#,wb6_s);"),
+    _wb6(2617, *_wb6_scale("prr_rci", "pnr_rci"), "prg_rci# = tc_add(pri_rci#,prr_rci#);"),
+    _wb6(2630, *_wb6_scale("pri_rci", "pni_rci", "prs_rcs", "prg_rcs", "prg_rcg"),
+         "prg_rci# = tc_add(pri_rci#,prr_rci#);"),
+    _wb6(2642, *_wb6_scale("prr_rcs", "prg_rcs", "pnr_rcs")),
+    _wb6(2834, "tten# = tc_add(tten#,tc_mul(tc_mul(tc_mul(tc_mul(lfus,ocp#),(tc_add(tc_add(prs_scw#,prg_scw#),prg_gcw#))),orho),"
+               "(tc_sub(1,ifdry))));"),
+)
+#: WB11: graupel's limit comes before rain's at 0 C and warmer.  There graupel gives to rain (what rain sweeps up melts), and
+#: rain's limit counted that gain before graupel's limit cut it: rain ended below zero and the floor made water of it, in dry
+#: air just above 0 C at steps of 90 s and more.  Below 0 C rain gives to graupel and MPAS's order (rain, snow, graupel) is
+#: the right one.  With WB8 every cut takes the whole collection, so one pass leaves nothing below zero.
+_WB11 = (
+    (f"{_AT}2620\n", "".join("  " + line.replace("#", "[0+tc_sub(k,(kts))*(1)]") + "\n" for line in (
+        "// Correct mode WB11: graupel gives to rain here, so it is limited first.",
+        "if(!(temp#<t_0)) {",
+        "sump = tc_add(tc_sub(tc_sub(prg_gde#,prg_ihm#),prr_gml#),prg_rcg#);",
+        "rate_max = tc_mul((-rg#),odts);",
+        "if(((sump<rate_max)&&l_qg#)) {",
+        "ratio = tc_div(rate_max,sump);",
+        *_wb6_scale("prg_gde", "prg_ihm", "prr_gml", "pnr_gml", "prg_rcg", "prr_rcg", "pnr_rcg"),
+        "}",
+        "}")) + f"{_AT}2620\n", 1),
+    (f"{_AT}2648\nif(((sump<rate_max)&&", f"{_AT}2648\nif(((temp[0+tc_sub(k,(kts))*(1)]<t_0)&&(sump<rate_max)&&", 1),
+)
+def _cell_rates(statements: str, text: str) -> str:
+    """The statements with the rates the phase split of ``text`` keeps as cell scalars (thompson_phases_v842) by that name."""
+    import re
+    return re.sub(r"\b(\w+)\[0\+tc_sub\(k,\(kts\)\)\*\(1\)\]",
+                  lambda m: f"tc_cell_{m[1]}" if f" tc_cell_{m[1]}=0.f;" in text else m[0], statements)
+#: WB10: the step keeps the dry air it started with.  module_mp_thompson.F recomputes the density of the dry air from the new
+#: temperature at the old pressure (lines 2846, 3127, 3209) and lets rain, snow and ice fall by it, while the model holds
+#: rho_d dz of a layer fixed through the microphysics and multiplies the mixing ratios by that.  A layer that lost F dt of
+#: rain then lost F dt rho_d / rho' of it, and the layer below gained F dt rho_d / rho' with another rho'.  Rain falls out of
+#: air that condensation warms (rho' < rho_d) into air that its evaporation cools (rho' > rho_d), so water is lost on the way
+#: down in every storm: 0.1 per cent of the rain of a 3 km region, up to 3.5 per cent in a column under a strong updraft.
+_DRY_AIR = ("rho[0+tc_sub(k,(kts))*(1)] = tc_div(tc_mul(0.622f,pres[0+tc_sub(k,(kts))*(1)]),(tc_mul(tc_mul(r,"
+            "temp[0+tc_sub(k,(kts))*(1)]),(tc_add(qv[0+tc_sub(k,(kts))*(1)],0.622f)))));")
+#: The first one is worked with the model's own gas constants (287 and 461.6): Thompson's 287.04 and 0.622 weigh the same
+#: air 0.014 per cent apart, always to the same side, and every raining column lost that much of its rain.
+_WB10 = ((f"// MPAS module_mp_thompson.F:1658\n{_DRY_AIR}\n", "// MPAS module_mp_thompson.F:1658\n"
+          "rho[0+tc_sub(k,(kts))*(1)] = tc_div(pres[0+tc_sub(k,(kts))*(1)],tc_mul(tc_mul(287.0f,temp[0+tc_sub(k,(kts))*(1)]),"
+          "tc_add(1.0f,tc_mul(qv[0+tc_sub(k,(kts))*(1)],461.6f/287.0f))));\n", 1),
+         *((f"// MPAS module_mp_thompson.F:{line}\n{_DRY_AIR}\n", f"// MPAS module_mp_thompson.F:{line}\n", 1)
+           for line in (2846, 3127, 3209)))
+#: WB12: no line of the column changes; the rain-snow table it reads does.  qr_acr_qs works snow's second moment out from its
+#: mass through a fit meant for another mass law, while the column takes it straight (rs/am_s, bm_s = 2), so rain and snow
+#: collect each other 14 per cent too fast between 0 and -2.5 C, and 5 per cent at -10 C.
+OWN_SNOW_MOMENT = "WB12"
+_K = "[0+tc_sub(k,(kts))*(1)]"
+#: WB14: the drying term of the melting balance in kg of vapour per m3 of air, as the heat term beside it (K times W/m/K) needs
+#: it.  module_mp_thompson.F:1789 has it as a mixing ratio, one over the density of the air off: a third too large at 600 hPa, a fifth too small at sea level.
+#: NCAR cured the same line in TEMPO (cbd0ab4e9, #74, 24 Nov 2026; TP16 of rrfs.tempo_v303).
+_WB14 = ((f"delqvs{_K} = tc_max(0.0f,tc_sub(rslf(pres{_K},273.15f),qv{_K}));",
+          f"delqvs{_K} = tc_mul(tc_max(0.0f,tc_sub(rslf(pres{_K},273.15f),qv{_K})),rho{_K}); // Correct mode WB14: a density", 1),)
+#: WB15: cloud water falls in one pass, however long the step is.  A layer thinner than the way its drops fall in the step
+#: handed on more than it held; it now hands on what it holds, and shorter steps never notice (TP17 of rrfs.tempo_v303).
+_WB15 = tuple((f"{name}{_K} = vtc;", f"{name}{_K} = tc_min(vtc,tc_mul(dzq{_K},odt)); // Correct mode WB15: no more than it holds", 1)
+              for name in ("vtck", "vtnck"))
 CORRECT_MODE_SOURCE = {
+    OWN_SNOW_MOMENT: (),
+    "WB10": _WB10,
     "WB1": _cloud_arguments(1) + (("// MPAS module_mp_thompson.F:3456",
              "if(ksed1[4]>=kts) *cloudncv=tc_add(*cloudncv,tc_mul(sed_c[0],dt));\n"
              "// MPAS module_mp_thompson.F:3456", 1),),
     "WB3": (('float rho_a=tc_div(rho[idx],(tc_add(1.0f,qv[idx])));', 'float rho_a=rho[idx];', 1),),
+    "WB8": _WB8,
+    "WB11": _WB11,
+    "WB14": _WB14,
+    "WB15": _WB15,
+    "WB9": (("// MPAS module_mp_thompson.F:3565\n", _FREEZING_DROPLETS + "// MPAS module_mp_thompson.F:3565\n", 1),),
 }
 
 
@@ -4948,7 +5047,7 @@ __device__ __forceinline__ TcWs tc_ws_make(unsigned char* base,int local,int nd,
     w.b=(bool*)(block+plane*nd*8+plane*nf*4)+lane;
     return w;
 }
-__device__ bool tc_any(TcCol<bool> a,int lo,int hi) {for(int k=lo;k<=hi;k++)if(a[k-lo])return true;return false;}
+__device__ bool tc_any(TcCol<bool> a,int lo,int hi) {bool any=false;for(int k=lo;k<=hi;k++)any|=a[k-lo];return any;}
 '''
 
 
@@ -5060,7 +5159,7 @@ def workspace_bytes(layout: Mapping, kernel: str, nz: int, stride: int) -> int:
     """Bytes of one tile of the column workspace for ``kernel`` (``stride`` columns, whole warps)."""
     width = 128 if _hex_numerics.mode() == "fast" else 32
     lanes = -(-stride // width) * width
-    size = (nz + 1) * lanes * sum(layout[kernel][t] * size for t, _, size in _WS_TYPES)
+    size = (nz + 1) * lanes * sum(layout[kernel][t] * _word_bytes(t, size) for t, _, size in _WS_TYPES)
     if _hex_numerics.mode() == "fast":
         from .thompson_phases_v842 import CARRY_BYTES_PER_COLUMN
         size += lanes * CARRY_BYTES_PER_COLUMN
@@ -5146,8 +5245,8 @@ def resident_columns(kernel, block_threads: int = 32) -> int:
 
 
 @lru_cache(maxsize=1)
-def _fast_support() -> str:
-    """Let fast-mode arithmetic contract, without the strict payload adapters.
+def _fast64_support() -> str:
+    """The binary64 form of fast numerics (binary32_source.form): contraction without the strict payload adapters.
 
     Keep precise division/sqrt and the shared elementary maths. The strict
     source stays byte-for-byte unchanged, including its kernel-pack key.
@@ -5226,6 +5325,35 @@ def _fast_support() -> str:
     return source + _ROUNDED_PRODUCT
 
 
+#: Scalar helpers of _SUPPORT that exist in both precisions: in binary32 the ``double`` one is dropped.
+_BOTH_PRECISIONS = ("nan", "quiet", "add", "sub", "mul", "div", "abs", "sign", "sqrt", "exp", "log", "log10", "pow", "atan")
+
+
+@lru_cache(maxsize=1)
+def _fast_support() -> str:
+    """The support text of a default run: binary32 throughout, arithmetic free to contract, CUDA's own functions.
+
+    Native keeps the collection, freezing and conservation rates in DOUBLE PRECISION and strict numerics keeps them
+    so. Here every helper is the binary32 one (the binary64 overloads are dropped), the arithmetic helpers are plain
+    operators, and EXP/LOG/LOG10/**/ATAN/ATAN2/HYPOT are CUDA's binary32 functions. The strict source stays
+    byte-for-byte unchanged, including its kernel-pack key. This runs once during module construction."""
+    import re
+    source = drop_lines(_SUPPORT, r"__device__ (?:bool|double) tc_(?:" + "|".join(_BOTH_PRECISIONS)
+                        + r")\(double a(?:,double b)?\) \{", len(_BOTH_PRECISIONS), "Thompson binary64 helpers")
+    for name, expression, arguments in (("add", "a+b", "float a,float b"), ("sub", "a-b", "float a,float b"),
+                                        ("mul", "a*b", "float a,float b"), ("div", "a/b", "float a,float b"),
+                                        ("sqrt", "sqrtf(a)", "float a"), ("exp", "expf(a)", "float a"),
+                                        ("log", "logf(a)", "float a"), ("log10", "log10f(a)", "float a"),
+                                        ("pow", "powf(a,b)", "float a,float b"), ("atan", "atanf(a)", "float a")):
+        signature = f"__device__ float tc_{name}({arguments})"
+        source, count = re.subn(re.escape(signature) + r" \{[^\n]*\}",
+                                f"__device__ __forceinline__ float tc_{name}({arguments}) {{return {expression};}}", source)
+        if count != 1:
+            raise ValueError(f"Thompson fast arithmetic: expected one {signature}, found {count}")
+    return (binary32(source, words={"mpas_hypot": "hypotf", "mpas_atan2": "atan2f"})
+            + drop_lines(_ROUNDED_PRODUCT, r"__device__ __forceinline__ double tc_mul_rn\(", 1, "Thompson rounded product"))
+
+
 #: A product that is rounded on its own and never contracted into a following add (fast numerics only).
 #: See _PHASE_CLEANUP_ROUNDED.
 _ROUNDED_PRODUCT = (
@@ -5270,6 +5398,33 @@ def _fast_column() -> str:
     return "\n".join(lines)
 
 
+#: The time step and its inverses in the column text.
+_STEP_WORDS = frozenset({"dt", "odt", "odts", "dtsave"})
+
+
+def _round_step_products(text: str) -> str:
+    """Every product with the time step or its inverse, rounded on its own as native rounds it.
+
+    THE BREAKAGE THIS PREVENTS (2026-12-21): a process that uses up a species takes ``q*odt`` for a rate, and the end of the
+    column adds ``rate*dt``. With both products rounded nothing is left. Contracted into the add, ``rate*dt`` is exact, and at
+    18 s (also 10, 20 and 360 s) up to a third of the used-up points keep a last place of q, above the 1e-12 clip. In a 3 km
+    region 1,051 columns held cloud only the plain run had, against 133 the other way. The mass is nothing, but a rain trace
+    above the freezing level picks the other graupel intercept, and the 1 km echo rose by 2 dBZ in the columns that had one.
+    """
+    out, done = [], 0
+    while (start := text.find("tc_mul(", done)) >= 0:
+        depth, at, comma = 1, start + 7, None
+        while depth:
+            depth += {"(": 1, ")": -1}.get(text[at], 0)
+            if text[at] == "," and depth == 1:
+                comma = at
+            at += 1
+        step = comma is not None and _STEP_WORDS & {text[start + 7:comma].strip(), text[comma + 1:at - 1].strip()}
+        out.append(text[done:start] + ("tc_mul_rn(" if step else "tc_mul("))
+        done = start + 7
+    return "".join(out) + text[done:]
+
+
 def cuda_source(*, device_math_source: str, max_levels: int = MAX_LEVELS, corrections=(),
                 workspace: bool = False, numerics: str | None = None, driver: str | None = None) -> str:
     """Compose with the shared mathematics header; no local libm fallback.
@@ -5290,31 +5445,56 @@ def cuda_source(*, device_math_source: str, max_levels: int = MAX_LEVELS, correc
     assignments = "\n".join(f"m.{n}=input_{n};" for n in TABLE_ARGUMENTS)
     driver = (_DRIVER if driver is None else driver).replace(
         "TABLE_DECLARATIONS", declarations).replace("TABLE_ASSIGNMENTS", assignments)
-    mode = _hex_numerics.mode() if numerics is None else _hex_numerics.normalise(numerics)
-    support = _SUPPORT if mode == "strict" else _fast_support()
+    mode = form(numerics)
+    support = {"strict": lambda: _SUPPORT, "fast64": _fast64_support, "fast": _fast_support}[mode]()
     column = _COLUMN if mode == "strict" else _fast_column()
-    text = f"#define THOMPSON_COLUMN_KMAX {max_levels}\n" + device_math_source + "\n" + support + column + driver + _RADAR_DRIVER + _conversion_source() + _PRECIP
+    # The binary32 form calls CUDA's own functions, so the software libm header is not composed in.
+    maths = "// binary32: CUDA's own math functions" if mode == "fast" else device_math_source
+    text = f"#define THOMPSON_COLUMN_KMAX {max_levels}\n" + maths + "\n" + support + column + driver + _RADAR_DRIVER + _conversion_source() + _PRECIP
     if workspace:
         text = _workspace_source(text)[0]
-        if mode == "fast":
+        if mode != "strict":
             from .thompson_phases_v842 import split_source
             text = split_source(text, _body_end)
             text = _compact_workspace_source(text)
-    if not corrections:
-        return text
-    from .driver_v842 import correct_source
-    rules = CORRECT_MODE_SOURCE
-    if workspace and mode == "fast":
-        rules = {**rules, "WB1": _CLOUD_WARP}
-    return correct_source(text, rules, corrections, "thompson_v842")
+        if mode == "fast":
+            text = _workspace_binary32(text)
+    if mode == "fast":
+        # Last, so the phase split above reads the native element types it checks.
+        text = binary32(text)
+    if corrections:
+        from .driver_v842 import correct_source
+        rules = CORRECT_MODE_SOURCE
+        if workspace and mode != "strict":
+            rules = {**rules, "WB1": _CLOUD_WARP, **{name: tuple((old, _cell_rates(new, text), n) for old, new, n in rows)
+                                                     for name, rows in (("WB8", _WB8), ("WB11", _WB11))}}
+        text = correct_source(text, rules, corrections, "thompson_v842")
+    text = one_way_out.flagged(text)
+    return text if mode == "strict" else _round_step_products(text)
+
+
+def _workspace_binary32(text: str) -> str:
+    """The workspace block's byte arithmetic with 4-byte words in the ``double`` planes (:func:`_word_bytes`)."""
+    text = replace(text, "plane*((size_t)nd*8+(size_t)nf*4+(size_t)nb)", "plane*((size_t)nd*4+(size_t)nf*4+(size_t)nb)",
+                   1, "Thompson workspace block")
+    # The five carried scalars behind the planes.  THE BREAKAGE THIS LINE PREVENTS (0.7.15's candidate): their pointer
+    # kept 8-byte planes and landed in the next block, so columns read another's "no microphysics" flag and rained a
+    # tenth of what they should; the last block's pointer left the workspace and could stop the run.
+    text = replace(text, "plane*(nd*8+nf*4+nb)", "plane*(nd*4+nf*4+nb)", 1, "Thompson workspace carry")
+    return replace(text, "plane*nd*8", "plane*nd*4", 2, "Thompson workspace planes")
+
+
+def _word_bytes(kind: str, size: int) -> int:
+    """Bytes of one workspace element: the native ``double`` planes hold binary32 words in the binary32 form."""
+    return 4 if kind == "double" and form() == "fast" else size
 
 
 def workspace_layout():
     """Workspace slots for the current numerical mode, matching its module."""
-    return _workspace_layout(_hex_numerics.mode())
+    return _workspace_layout(form())
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=3)
 def _workspace_layout(mode):
     text = cuda_source(device_math_source='// layout only', workspace=True, numerics=mode)
     return _layout_from_source(text)
@@ -5400,6 +5580,24 @@ def compile_module(source: str):
     return module
 
 
+_RAIN_SNOW: dict = {}
+
+
+def with_own_snow_moment(tables: Mapping, cp) -> dict:
+    """``tables`` with the rain-snow arrays made with the snow moment the column steps with (WB12).
+
+    woof makes them on the card and holds them to its own SHA-256 (woof.table_kernels.rain_snow); there is no file, so a
+    file in a user's folder is always MPAS's.  ``tables`` itself keeps MPAS's arrays."""
+    names = TABLE_ARGUMENTS[6:18]
+    key = (cp.cuda.Device().id, tables[names[0]].dtype.char)
+    if key not in _RAIN_SNOW:
+        from woof.table_kernels import rain_snow
+        made = tuple(cp.asarray(a, dtype=tables[names[0]].dtype, order="F") for a in rain_snow(TABLE_SHAPES[names[0]][0]))
+        cp.cuda.get_current_stream().synchronize()
+        _RAIN_SNOW[key] = made
+    return {**tables, **dict(zip(names, _RAIN_SNOW[key]))}
+
+
 def launch_driver(fields: Mapping, surface: Mapping, tables: Mapping, *, dt: float,
                   device_math_source: str, has_reqc: int = 1, has_reqi: int = 1, has_reqs: int = 1,
                   corrections=()):
@@ -5426,9 +5624,15 @@ def launch_driver(fields: Mapping, surface: Mapping, tables: Mapping, *, dt: flo
         array=surface[name]
         if array.shape != (columns,) or array.dtype != cp.float32 or not array.flags.c_contiguous or array.device.id != device:
             raise ValueError(f"{name} must be contiguous float32 with one entry per column on the tile device")
+    single=form() == "fast"
+    if single:
+        device_tables(tables, TABLE_ARGUMENTS, cp)
+    if OWN_SNOW_MOMENT in corrections:
+        tables=with_own_snow_moment(tables, cp)
+        corrections=tuple(c for c in corrections if c != OWN_SNOW_MOMENT)
     for name, expected in TABLE_SHAPES.items():
         array=tables[name]
-        dtype=cp.float32 if name == "tnccn_act" else cp.float64
+        dtype=cp.float32 if single or name == "tnccn_act" else cp.float64
         if array.shape != expected or array.dtype != dtype or not array.flags.f_contiguous or array.device.id != device:
             raise ValueError(f"{name}: wrong MPAS table shape, precision, Fortran ordering or device; lookup indices would change")
     if not np.isfinite(dt) or dt <= 0:
@@ -5664,6 +5868,9 @@ def _bind_native_views(provider, call, *, writeback_levels=None):
         diagnostics["relhum"] = provider["diag"]["relhum"]
         diagnostics.update({name: provider["diag_physics"][name] for name in
                             ("refl10cm", "refl10cm_max", "refl10cm_1km", "refl10cm_1km_max")})
+    elif call.flags.reflectivity_1km:
+        diagnostics.update({name: provider["diag_physics"][name] for name in
+                            ("refl10cm", "refl10cm_1km", "refl10cm_1km_max")})
     tendencies = {name: provider["tend_physics"][name] for name in TENDENCY_ARGUMENTS}
     constants = {name: provider["constants"][name] for name in CONVERSION_CONSTANTS}
 
@@ -5768,7 +5975,7 @@ def _run_bound_slot(call):
     for _ in range(p["n_microp"]):
         compare = shadow_driver(launch_driver, fields, p, maths, corrections)
         launch_driver(fields,p["surface"],p["tables"],dt=p["dt_microp"],device_math_source=maths,
-                      **({"corrections": corrections} if "WB1" in corrections else {}),
+                      **({"corrections": corrections} if corrections else {}),
                       **{n:p[n] for n in ("has_reqc","has_reqi","has_reqs")})
         if compare is not None:
             compare()
@@ -5776,6 +5983,9 @@ def _run_bound_slot(call):
         p["cloudnc"] += p["surface"]["cloudncv"]
     if call.flags.diagnostics:
         launch_radar(fields,p["diagnostics"],device_math_source=maths)
+    elif call.flags.reflectivity_1km:
+        from .thompson_low_reflectivity import launch as launch_1km
+        launch_1km(fields,p["diagnostics"],device_math_source=maths)
     if p.get("nest_look") is not None:
         # A trigger look's reflectivity: the diagnostics' own on a diagnostics step, else into scratch only.
         p["nest_look"].form(fields,p["diagnostics"],diagnostics_formed=bool(call.flags.diagnostics),

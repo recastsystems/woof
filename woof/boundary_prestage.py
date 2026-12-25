@@ -126,7 +126,7 @@ def _device_owner(boundaries):
         owner._scratch[slot] = result
         return result
     owner.scratch = scratch
-    attach_lateral_boundaries(owner, boundaries)
+    attach_lateral_boundaries(owner, boundaries, every_interval=True)
     return owner
 
 

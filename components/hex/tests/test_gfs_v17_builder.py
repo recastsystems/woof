@@ -5,6 +5,7 @@ stand-in keeps every rule testable on a CPU.
 """
 import json
 import struct
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -79,7 +80,8 @@ def test_every_global_source_names_a_row_file_and_gfs_is_passthrough():
         assert table[sid]["gfs_v17_start"] == {"row": "gfs", "passthrough": True}
         assert B.row_for(sid, table).passthrough
     expected = {"era5": "era5", "era5-cds": "era5", "ifs": "ecmwf", "ifs-0p1": "ecmwf", "ifs-gfs-top": "ecmwf",
-                "ifs-ens": "ecmwf", "aifs": "ecmwf", "aifs-ifs-soil": "ecmwf", "aifs-ens": "ecmwf", "gefs": "gefs",
+                "ifs-ens": "ecmwf", "aifs": "ecmwf", "aifs-ifs-soil": "ecmwf", "aifs-ens": "ecmwf",
+                "aifs-ens-ifs-soil": "ecmwf", "gefs": "gefs",
                 "icon": "icon", "cfs": "cfs_gdex", "gfs-gdex": "cfs_gdex"}
     for sid, module in expected.items():
         assert table[sid]["gfs_v17_start"]["row"] == module, sid
@@ -512,3 +514,30 @@ def test_a_whole_pgrb2_on_disk_gives_the_o3mr_without_an_index(tmp_path, monkeyp
     # with neither an index nor the file, the start still stops by name
     with pytest.raises(ValueError, match="names no pgrb2 URL"):
         gfs_v17_start.fetch_o3mr({"pgrb_url": None, "pgrb_index_url": None}, tmp_path / "o3b.grib2")
+
+
+def test_the_remap_kernel_is_asked_for_with_the_packs_in_force(monkeypatch):
+    import types
+    import woof.gfs_v17_start as start
+    from woof.hex import gfs_v17_builder as builder
+    from woof.hex.cuda_backend import aot
+    order = []
+
+    class Asked(Exception):
+        pass
+
+    def kernel(precision):
+        order.append(precision)
+        raise Asked
+
+    monkeypatch.setitem(sys.modules, "cupy", types.SimpleNamespace())
+    monkeypatch.setattr(aot, "install", lambda cupy: order.append("packs"))
+    monkeypatch.setattr(start, "_module", kernel)
+    builder._packs_in_force.cache_clear()
+    try:
+        for _ in range(2):
+            with pytest.raises(Asked):
+                builder.remap_masked([0.0], [0.0], [1], [0.0], [0.0], [[1]], [[1.0]])
+    finally:
+        builder._packs_in_force.cache_clear()
+    assert order == ["packs", "double", "double"]

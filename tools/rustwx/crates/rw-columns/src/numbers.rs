@@ -139,7 +139,9 @@ pub fn numbers(prof: &sharppyrs::Profile) -> Value {
     let p_at = |h_agl: f64| inner.pres_at_height(inner.to_msl(h_agl));
     let (p1km, p6km) = (p_at(1000.0), p_at(6000.0));
     let (rstu, rstv, lstu, lstv) = prof.srwind;
-    let helicity = |top: f64| sharppyrs::extras::helicity(inner, 0.0, top, rstu, rstv).0;
+    // The storm's own mover (the left one south of the equator), positive for a cyclonic updraft: the maps' rule.
+    let (stu, stv) = prof.storm();
+    let helicity = |top: f64| prof.cyclonic() * sharppyrs::extras::helicity(inner, 0.0, top, stu, stv).0;
     let pw_in = indices::precip_water(inner, None, None).unwrap_or(f64::NAN);
     let frz_p = indices::temp_lvl(inner, 0.0, false).unwrap_or(f64::NAN);
     // The first 0 C crossing up the column, kept only in the troposphere: over the poles a column freezing from the

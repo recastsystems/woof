@@ -258,9 +258,13 @@ def test_a_card_that_cannot_hold_it_is_refused_in_plain_words(free_gib):
     text = str(refused.value)
     assert "206x204x49" in text
     assert "Resident it needs" in text and f"{free_gib:.2f} GiB free" in text
-    assert "free at least" in text
     assert "smaller box" in text and "coarser grid spacing" in text
-    assert "mode = 'off'" in text
+    # It names the free memory the run needs, never an amount to free, which
+    # can be more than the card has.  With that much free it runs whole.
+    needs, = re.findall(r"Resident it needs ([0-9.]+) GiB", text)
+    assert f"run it on a card with at least {needs} GiB free" in text
+    decision, _ = _decide(exp, float(needs) + 0.01)
+    assert not decision.stream
     assert re.search(r"(?<![\w.])-\d", text) is None, text
     assert refused.value.resource in {"vram", "geometry"}
     assert refused.value.detail["short_bytes"] > 0
@@ -401,13 +405,16 @@ def test_the_near_miss_line_quotes_a_step_that_holds_the_measured_one():
     until the case was priced as it ran, HAILCAST off: read at 20 MiB steps
     from +160 to +540 on this tree the declined tiling is 8x9 from +340 to
     +360 MiB, 3.908 to 3.928 GiB free, the 3.90-3.92 band above; 6x9 below
-    and 6x12 above.)
+    and 6x12 above.  3.0.20 moved the envelope's split between the resident
+    and tiled terms: read the same way on that tree, 8x9 is declined from
+    +240 to +260 MiB, 6x9 below and 6x12 above, so the card is priced 250
+    MiB above the envelope, a 262 MiB shortfall.)
     """
     exp = _wide()
     options = streaming.options_for_domain(exp.root, exp.tiles)
     estimate = streaming.cold_single_domain_admission(
         exp, machine=_card_5070ti(16), options=options)
-    free = (estimate.peak_envelope_bytes + 350 * 1024 ** 2) / GIB
+    free = (estimate.peak_envelope_bytes + 250 * 1024 ** 2) / GIB
     decision, _ = _decide(exp, free, _card_5070ti(free))
     assert not decision.stream, decision.explain()
     declined = decision.detail["tile_road_declined"]
@@ -569,3 +576,69 @@ def test_the_review_verdict_and_the_run_log_line_state_the_tiling(tmp_path):
     assert receipt["domains"]["1"]["ntiles"] == ntiles
     phases = preflight.estimate_phases(exp, source=None)
     assert shape in phases.verdict(8 * GIB)
+
+
+# ---------------------------------------------------------------------------
+# the cost of a spill, said before the run
+# ---------------------------------------------------------------------------
+
+
+def test_a_spilled_run_says_its_hours_and_the_grid_that_would_fit():
+    """The launch line used to name tiles and memory and never the wait."""
+    exp, envelope = _recorded_streamed_plan()
+    machine = _card(7.0)
+    note = pace.spill_note(exp, streamed=envelope, machine=machine)
+    estimate = pace.estimate_pace(exp, streamed=envelope, machine=machine)
+    assert note.startswith("this domain spills to host memory: expect ")
+    assert pace._span(estimate.wall_seconds_low,
+                      estimate.wall_seconds_high) in note
+    whole = pace.resident_step_seconds(exp.root.run)
+    assert pace._span(whole[0] * estimate.steps,
+                      whole[1] * estimate.steps) in note
+    nx, ny = map(int, re.search(r"stays on this card is (\d+) x (\d+)",
+                                note).groups())
+    root = exp.root.run
+    limit = pace.resident_column_limit(root, machine)
+    assert nx * ny <= limit < root.nx * root.ny
+    assert (nx + 2) * (ny + 2) > limit
+    assert f"against {root.nx} x {root.ny}" in note
+
+
+def test_a_whole_run_has_no_spill_note():
+    exp, _ = _recorded_streamed_plan()
+    assert pace.spill_note(exp, streamed=None, machine=_card(8.0)) is None
+
+
+def test_the_launch_gate_carries_the_spill_note(tmp_path, monkeypatch):
+    """`woof go` prints the gate's verdict before it downloads anything."""
+    import shutil
+    from pathlib import Path
+
+    from woof import go_cli
+
+    root = Path(__file__).parents[1] / "configs"
+    for path in root.glob("hrrr_prs_3km_demo.*"):
+        shutil.copy(path, tmp_path / path.name)
+    config = tmp_path / "hrrr_prs_3km_demo.toml"
+    seen = {}
+
+    def note(exp, *, streamed, machine):
+        seen.update(streamed=streamed, machine=machine)
+        return "this domain spills to host memory: expect ~3-9 h"
+
+    monkeypatch.setattr(pace, "spill_note", note)
+    monkeypatch.setattr(
+        preflight, "device_memory_probe_subprocess",
+        lambda *a, **k: {"free_bytes": int(6.5 * GIB), "total_bytes": 16 * GIB,
+                         "name": "NVIDIA GeForce RTX 5070 Ti",
+                         "multiprocessors": 70, "max_threads_per_sm": 1536,
+                         "bytes_per_thread": 1024})
+    text = config.read_text(encoding="utf-8")
+    config.write_text(text + '\n[tiles]\nmode = "on"\n', encoding="utf-8")
+    gate = go_cli.memory_gate({"config": str(config)})
+    if gate["phases"].streamed_forecast:
+        assert seen["streamed"] is not None
+        assert "spills to host memory: expect ~3-9 h" in gate["verdict"]
+    else:                                       # the planner found no tiling
+        assert "spills" not in gate["verdict"]
+        pytest.fail("the streamed road was not priced: " + gate["verdict"])

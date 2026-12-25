@@ -22,8 +22,6 @@ Round-2 (hyb8) wins over hyb7:
 
 from __future__ import annotations
 
-AOT_FIRST_USE_ONLY = "opt-in GPUWM_FWD_SPEED=1 fast dycore kernels compiled on first use for width-specialized launches"
-
 import threading
 from typing import Any
 
@@ -746,7 +744,7 @@ extern "C" __global__ void fct_finish_hvlimit_hybrid_v841(
     const int validate_cell = (check_finite && cell < owned_cells) ? 1 : 0;
     if (regional) {
         const int bmc = (cell < bdy_mask_len) ? __ldg(&bdy_mask_cell[cell]) : 7;
-        if (bmc > 2) {
+        if (bmc > regional) {
             int bad = 0;
 #pragma unroll
             for (int s = 0; s < HEX_PACK_NT; ++s) {
@@ -942,10 +940,13 @@ extern "C" __global__ void fct_vh_low_order_scale_split_hybrid_v841(
     }
 }
 
-/* Split-scale finish for multi-card Round E (separate contiguous scale_in/scale_out (NT, K, C)) */
+/* Split-scale finish for multi-card Round E (separate contiguous scale_in/scale_out (NT, K, C)); regional as in the
+   one-card finish: a cell of the outer rings keeps its stage value. */
 extern "C" __global__ void fct_finish_hvlimit_split_hybrid_v841(
     const int nlev, const int ncells, const int nedges,
     const int s_offset, const int owned_cells, const int check_finite,
+    const int regional, const int bdy_mask_len, const int * __restrict__ bdy_mask_cell,
+    const float * __restrict__ stage_skc,
     const int * __restrict__ n_edges_on_cell,
     const int * __restrict__ edges_on_cell,
     const float * __restrict__ acoustic_sign,
@@ -965,6 +966,15 @@ extern "C" __global__ void fct_finish_hvlimit_split_hybrid_v841(
     if (elem >= nlev * ncells) return;
     const int cell = elem % ncells;
     const int k = elem / ncells;
+    if (regional) {
+        const int bmc = (cell < bdy_mask_len) ? __ldg(&bdy_mask_cell[cell]) : 7;
+        if (bmc > regional) {
+#pragma unroll
+            for (int s = 0; s < HEX_PACK_NT; ++s)
+                output_full[Q3(s_offset + s, k, cell, nlev, ncells)] = stage_skc[Q3(s, k, cell, nlev, ncells)];
+            return;
+        }
+    }
     const int count = __ldg(&n_edges_on_cell[cell]);
     const bool hoisted = count <= HEX_HOIST_CELL;
     const float inv_area = __ldg(&inv_area_cell[cell]);
@@ -1213,7 +1223,9 @@ _W5_SPLITUH_KERNEL_NAMES = frozenset((
     "fct_finish_hvlimit_splituh_w5_v841",
 ))
 TRANSPORT_W5_MODULE_PREFIX = "hexcore.cuda_transport_fast_v841.hyb9_w5"
+TARGET_MODULE_KEY = "hexcore.cuda_transport_fast_v841.target.v1"
 TARGET_W5_MODULE_KEY = "hexcore.cuda_transport_fast_v841.target.w5"
+TRANSPORT_MODULE_PREFIX = "hexcore.cuda_transport_fast_v841.hyb8"
 
 
 def _wave5() -> bool:
@@ -1228,11 +1240,15 @@ _DUMMY_I32_CACHE: dict[int, Any] = {}
 _PACK_CHUNK_MAX = 16
 
 
+def transport_overlap_asked() -> bool:
+    import os
+    return os.environ.get("WOOF_HEX_FAST_TR_OVERLAP", "0").strip().lower() in ("1", "on", "true", "yes")
+
+
 def _transport_inline_overlap_admitted(halo_exchange: Any) -> bool:
     """WOOF_HEX_FAST_TR_OVERLAP=1 (experimental, off by default): overlap pass 0's FCT source/min-max with Round D #3
     and the stage-3 split-flux accumulation with Round B, on a same-host or NCCL rank transport."""
-    import os
-    if os.environ.get("WOOF_HEX_FAST_TR_OVERLAP", "0").strip().lower() not in ("1", "on", "true", "yes"):
+    if not transport_overlap_asked():
         return False
     from .partition_samehost_v841 import SameHostHaloExchanger
     from .partition_samehost_transport_v841 import SameHostTransport
@@ -1282,17 +1298,18 @@ def _get_target_unit_kernel(name: str, kernel_cache: Any | None, *, w5: bool = F
                 if w5:
                     k = cache.raw_kernel(name, _TARGET_DENSITY_SOURCE_W5, module_key=TARGET_W5_MODULE_KEY)
                 else:
-                    k = cache.raw_kernel(
-                        name,
-                        _TARGET_DENSITY_SOURCE,
-                        module_key="hexcore.cuda_transport_fast_v841.target.v1",
-                    )
+                    k = cache.raw_kernel(name, _TARGET_DENSITY_SOURCE, module_key=TARGET_MODULE_KEY)
                 _FAST_KERNELS[key] = k
     return k
 
 
 def _get_target_kernel(kernel_cache: Any | None, *, w5: bool = False) -> Any:
     return _get_target_unit_kernel("transport_target_density_fast_v841", kernel_cache, w5=w5)
+
+
+def _width_module(prefix: str, tu_tag: str, body: str, nt: int) -> tuple[str, str]:
+    """(module key, source) of one transport unit compiled for chunks of ``nt`` species."""
+    return f"{prefix}.{tu_tag}.nt{int(nt)}", f"#define HEX_PACK_NT {int(nt)}\n" + body
 
 
 def _get_kernel(
@@ -1320,9 +1337,9 @@ def _get_kernel(
         with _COMPILE_LOCK:
             k = _FAST_KERNELS.get(key)
             if k is None:
-                src = f"#define HEX_PACK_NT {int(nt)}\n" + body
-                prefix = TRANSPORT_W5_MODULE_PREFIX if w5 else "hexcore.cuda_transport_fast_v841.hyb8"
-                k = cache.raw_kernel(name, src, module_key=f"{prefix}.{tu_tag}.nt{int(nt)}")
+                prefix = TRANSPORT_W5_MODULE_PREFIX if w5 else TRANSPORT_MODULE_PREFIX
+                key_, src = _width_module(prefix, tu_tag, body, nt)
+                k = cache.raw_kernel(name, src, module_key=key_)
                 _FAST_KERNELS[key] = k
     return k
 
@@ -1405,10 +1422,12 @@ def _chunk_plan(ntracers: int, max_chunk: int = _PACK_CHUNK_MAX) -> list[tuple[i
 
 
 def _budget_chunk_plan(ntracers: int, nlev: int, ncells: int, nedges: int, max_chunk: int = _PACK_CHUNK_MAX) -> list[tuple[int, int]]:
-    """Cap per-chunk tracer count so FCT live scratch stays inside WOOF_HEX_FAST_TRANSPORT_BUDGET_MB (default 1536 MiB)."""
+    """Cap per-chunk tracer count so FCT live scratch stays inside WOOF_HEX_FAST_TRANSPORT_BUDGET_MB (default 1536 MiB,
+    512 with small work areas, woof.hex.fast_memory)."""
     import os
-    raw = os.environ.get("WOOF_HEX_FAST_TRANSPORT_BUDGET_MB", "1536").strip()
-    budget_mb = int(raw) if raw else 1536
+    from .fast_memory import small_work
+    raw = os.environ.get("WOOF_HEX_FAST_TRANSPORT_BUDGET_MB", "").strip()
+    budget_mb = int(raw) if raw else 512 if small_work() else 1536
     cap = max(1, min(_PACK_CHUNK_MAX, int(max_chunk)))
     if budget_mb > 0:
         # Live FCT stage-3 buffers per tracer: source_old(1) + minmax(2) + uh_skc(2*nedges) + mass(1) + vres(1) + scale(2)
@@ -1634,7 +1653,8 @@ def advance_scalars_rk3_fast_v841(
         # WOOF_HEX_FAST_TR_OVERLAP=1 (experimental, off by default): pass 0's source and min/max run as the
         # interior work of Round D #3.  Same kernels, same inputs, same words; only the order on the card changes.
         pass0_precomputed: tuple[Any, Any, int, Any] | None = None
-        if passes and _transport_inline_overlap_admitted(halo_exchange):
+        inline_overlap = bool(passes) and _transport_inline_overlap_admitted(halo_exchange)
+        if inline_overlap:
             d3_out: list[Any] = []
 
             def _d3_minmax_work(_first=passes[0][0], _nt=passes[0][1] - passes[0][0], _out=d3_out) -> None:
@@ -1657,7 +1677,7 @@ def advance_scalars_rk3_fast_v841(
             s_off = first
             nt = last - first
 
-            if part == 0 and pass0_precomputed is not None:
+            if pass0_precomputed is not None:
                 source_old_skc, src_arr, src_off, minmax_skc = pass0_precomputed
                 pass0_precomputed = None
             else:
@@ -1718,12 +1738,31 @@ def advance_scalars_rk3_fast_v841(
 
             if parts == 1:
                 halo_exchange.round_fct_scale(scale_in_skc, scale_out_skc)
+            elif inline_overlap and part + 1 < len(passes):
+                # The next pass's source and min/max read scalar_old alone, so they run while this pass's scales travel.
+                e_out: list[Any] = []
+
+                def _e_minmax_work(_first=passes[part + 1][0], _nt=passes[part + 1][1] - passes[part + 1][0],
+                                   _out=e_out) -> None:
+                    if _out:
+                        raise RuntimeError("round_fct_scale interior_work invoked twice (expected once)")
+                    _out.append(_pass_source_minmax(_first, _nt))
+
+                try:
+                    halo_exchange.round_fct_scale(scale_in_skc, scale_out_skc, part=part, parts=parts,
+                                                  interior_work=_e_minmax_work)
+                finally:
+                    del _e_minmax_work
+                if len(e_out) != 1:
+                    raise RuntimeError(f"round_fct_scale interior_work invoked {len(e_out)} times (expected 1)")
+                pass0_precomputed = e_out.pop()
             else:
                 halo_exchange.round_fct_scale(scale_in_skc, scale_out_skc, part=part, parts=parts)
 
             _launch(finish_name, nt, cell_threads,
                     (np.int32(nlev), np.int32(ncells), np.int32(nedges),
                      np.int32(s_off), np.int32(own_c), np.int32(check_fin),
+                     np.int32(0), np.int32(0), dummy_i32, dummy_f32,
                      counts, edges_t, signs_t, cells_on_edge, inv_area, rdzw,
                      uh_skc, vres_skc, scale_in_skc, scale_out_skc, target_rk3, mass_skc,
                      output, vflag),
@@ -1844,17 +1883,32 @@ def advance_scalars_rk3_regional_fast_v841(
     config_coef_3rd_order: float = 0.25,
     scalar_tendency: Any | None = None,
     validation_flag: Any | None = None,
+    owned_flag: Any | None = None,
+    owned_cells: int | None = None,
+    halo_exchange: Any | None = None,
     kernel_cache: Any | None = None,
 ) -> Any:
-    """Fast regional 3-stage RK3 + monotonic FCT scalar transport (reference-parity RK3)."""
+    """Fast regional 3-stage RK3 + monotonic FCT scalar transport (reference-parity RK3).
+
+    A rank of a split region (``halo_exchange``) makes the rounds of the reference path in its order: D before each
+    stage reads its neighbours, E once for each pass of species between the limiter's scale factors and its finish.
+    The D before a stage's boundary adjust is in ``regional.bdy_adjust_scalars``
+    (samehost_forecast_v841._exchange_before_scalar_boundary_adjust). The caller makes the last D.
+
+    ``validation_flag`` is the word of every local column; ``owned_flag`` and ``owned_cells`` are a rank's own word
+    and columns, for the finite test.
+    """
     cp = _base._cupy()
     from .cuda_regional_v841 import N_RELAX_ZONE
     from .cuda_dycore_fast_v841 import fast_stencil_layout, get_adv_pair_sm
+    from .limited_rings import last_ring     # LT1: the finish's `regional` is the last ring it writes
 
     _validate_transport_carriers(scalar_old, scalar_tendency)
     ntracers, nlev, ncells = map(int, scalar_old.shape)
     nedges = int(uh_avg.shape[1])
     n_cells_solve = int(regional.n_cells_solve)
+    checked_cells = n_cells_solve if owned_cells is None else min(n_cells_solve, int(owned_cells))
+    checked_flag = validation_flag if halo_exchange is None else owned_flag
     relax_zone = int(N_RELAX_ZONE)
     bdy_mask_edge = regional.bdy_mask_edge
     bdy_mask_cell = regional.bdy_mask_cell
@@ -1889,7 +1943,11 @@ def advance_scalars_rk3_regional_fast_v841(
     nchunks = (nlev + lpt - 1) // lpt
     edge_threads = nedges * nchunks
     cell_threads = nlev * ncells
-    plan = _budget_chunk_plan(ntracers, nlev, ncells, nedges)
+    if halo_exchange is None:
+        plan = _budget_chunk_plan(ntracers, nlev, ncells, nedges)
+    else:
+        # The passes every rank declared: one Round E each.
+        plan = _chunk_plan(ntracers, max_chunk=_base.limiter_species_per_pass(ntracers, halo_exchange))
     max_nt = max(nt for _, nt in plan)
 
     # Reuse fixed-size chunk scratch across chunks and RK stages (avoids CuPy pool fragmentation
@@ -1897,8 +1955,89 @@ def advance_scalars_rk3_regional_fast_v841(
     stage_pk_buf = cp.empty((nlev * ncells * max_nt,), dtype=cp.float32)
     edge_skc_buf = cp.empty((max_nt, nlev, nedges), dtype=cp.float32)
     target = cp.empty_like(rho0)
-    scalar_stage = scalar_old
+    # Round D writes the halo in place, and the old level stays as it is.
+    scalar_stage = scalar_old if halo_exchange is None else cp.array(scalar_old, copy=True)
+
+    # WOOF_HEX_FAST_TR_OVERLAP=1 (experimental, off by default): work that reads none of a round's words runs while the
+    # round travels (woof.hex.cuda_listed_columns_v841).  Same kernels, same inputs; only the order on the card changes.
+    listed, waiting = None, []
+    if (halo_exchange is not None and owned_cells is not None and _transport_inline_overlap_admitted(halo_exchange)
+            and getattr(regional.bdy_adjust_scalars, "_samehost_exchange_first", False)):
+        from . import cuda_listed_columns_v841 as columns
+        listed = columns.listed_columns(halo_exchange, mesh, regional)
+
+    def _round(send: Any, *work: Any) -> None:
+        """``send(interior_work=...)`` with what waits and ``work`` inside it, or ``work`` after it."""
+        inside = [*waiting, *work]
+        waiting.clear()
+        if listed is None or not inside:
+            send()
+            for one in inside:
+                one()
+            return
+        ran = []
+
+        def _inside() -> None:
+            ran.append(1)
+            for one in inside:
+                one()
+
+        send(interior_work=_inside)
+        if len(ran) != 1:
+            raise RuntimeError(f"the inside work of a scalar round ran {len(ran)} times (expected 1)")
+
+    def _cells(name: str, nt: int, args: tuple[Any, ...], *, last: bool, **unit: Any) -> None:
+        """A cell kernel; ahead of a round, the cells a neighbour waits for now and the others inside the round."""
+        if listed is None or not last:
+            _launch(name, nt, cell_threads, args, kernel_cache, **unit)
+            return
+        kernel = columns.transport_kernel(name, nt, kernel_cache)
+        columns.launch(kernel, nlev, listed.cells_first, args)
+        waiting.append(lambda: columns.launch(kernel, nlev, listed.cells_rest, args))
+
+    def _check_finite(block: Any) -> None:
+        if listed is None:
+            _check_scalars_finite(block, checked_cells, checked_flag, kernel_cache)
+        else:   # it reads owned cells alone, so the next round can carry it
+            waiting.append(lambda: _check_scalars_finite(block, checked_cells, checked_flag, kernel_cache))
+
+    source_old_buf = minmax_buf = None
+    split = halo_exchange is not None
+
+    def _old_level_buffers() -> None:
+        nonlocal source_old_buf, minmax_buf
+        if minmax_buf is None:
+            source_old_buf = cp.empty((max_nt, nlev, ncells), dtype=cp.float32) if has_source else None
+            minmax_buf = cp.empty((max_nt, nlev, ncells, 2), dtype=cp.float32)
+
+    def _old_level(s_off: int, nt: int) -> tuple[Any, int, Any]:
+        """The old level with its source, and the extremes among a cell's neighbours, for the limiter's pass at ``s_off``."""
+        _old_level_buffers()
+        if has_source:
+            source_old_skc = source_old_buf[:nt]
+            _launch("fct_source_old_hybrid_v841", nt, cell_threads,
+                    (np.int32(nlev), np.int32(ncells), np.int32(s_off), np.int32(garbage_cell), dt3,
+                     scalar_old, src_full, rho0, source_old_skc),
+                    kernel_cache, split_fct=split)
+            src_arr = source_old_skc
+            src_off = 0
+        else:
+            src_arr = scalar_old
+            src_off = s_off
+        minmax_skc = minmax_buf[:nt]
+        _launch("fct_minmax_from_source_hybrid_v841", nt, cell_threads,
+                (np.int32(nlev), np.int32(ncells), np.int32(src_off),
+                 counts, coc_t, src_arr, minmax_skc),
+                kernel_cache, split_fct=split)
+        return src_arr, src_off, minmax_skc
+
+    dt3 = np.float32(stages[-1].large_timestep)
+    first_pass: list[Any] = []
     for st_idx, st in enumerate(stages[:-1]):
+        if halo_exchange is not None:
+            # The limiter's first pass reads scalar_old here, which no round writes, so the step's first round carries it.
+            early = [lambda: first_pass.append(_old_level(*plan[0]))] if listed is not None and st_idx == 0 else []
+            _round(lambda **inside: halo_exchange.round_transport(scalar_stage, **inside), *early)
         rk_step = int(st.stage)
         dt_st = np.float32(st.large_timestep)
         weight = _stage12_target_weight(rk_step, config_time_integration_order)
@@ -1918,7 +2057,7 @@ def advance_scalars_rk3_regional_fast_v841(
                      np.int32(1), np.int32(relax_zone), bdy_mask_edge, dv, cells_on_edge,
                      stage_pk, uh_avg, adv_pair_sm, n_adv, adv_cells_t, edge_skc, np.int32(lpt)),
                     kernel_cache)
-            _launch("transport_standard_finish_hybrid_v841", nt, cell_threads,
+            _cells("transport_standard_finish_hybrid_v841", nt,
                     (np.int32(nlev), np.int32(ncells), np.int32(nedges),
                      np.int32(s_off), np.int32(0), np.int32(0),
                      np.int32(n_cells_solve), np.int32(0),
@@ -1927,50 +2066,42 @@ def advance_scalars_rk3_regional_fast_v841(
                      counts, edges_t, signs_t, inv_area, uh_avg, ww_avg, fzm, fzp, rdzw,
                      edge_skc, scalar_stage[s_off:s_off + nt], scalar_old, rho0, target, src_full,
                      next_full[s_off:s_off + nt], vflag, vflag),
-                    kernel_cache)
-        regional.bdy_adjust_scalars(next_full, rk_step)
-        _check_scalars_finite(next_full, n_cells_solve, validation_flag, kernel_cache)
+                    last=s_off == plan[-1][0])
+        _round(lambda **inside: regional.bdy_adjust_scalars(next_full, rk_step, **inside))
+        _check_finite(next_full)
         scalar_stage = next_full
     del edge_skc_buf, target
 
-    dt3 = np.float32(stages[-1].large_timestep)
-    target3 = _compute_rk3_target_density(
-        cp,
-        nlev=nlev, ncells=ncells, nedges=nedges, dt3=dt3,
-        counts=counts, edges_t=edges_t, signs_t=signs_t, dv=dv, inv_area=inv_area,
-        uh_avg=uh_avg, ww_avg=ww_avg, rdzw=rdzw, rho0=rho0,
-        target_flag=validation_flag,
-        garbage_cell=garbage_cell,
-        bdy_mask_cell=bdy_mask_cell,
-        bind_density_pool=regional.bind_state_rho,
-        kernel_cache=kernel_cache,
-    )
+    target3 = None
+
+    def _target_density() -> None:
+        nonlocal target3
+        target3 = _compute_rk3_target_density(
+            cp,
+            nlev=nlev, ncells=ncells, nedges=nedges, dt3=dt3,
+            counts=counts, edges_t=edges_t, signs_t=signs_t, dv=dv, inv_area=inv_area,
+            uh_avg=uh_avg, ww_avg=ww_avg, rdzw=rdzw, rho0=rho0,
+            target_flag=validation_flag,
+            garbage_cell=garbage_cell,
+            bdy_mask_cell=bdy_mask_cell,
+            bind_density_pool=regional.bind_state_rho,
+            kernel_cache=kernel_cache,
+        )
+
+    if halo_exchange is None:
+        _target_density()
+    else:
+        _round(lambda **inside: halo_exchange.round_transport(scalar_stage, **inside), _target_density)
     output = cp.empty_like(scalar_old)
-    source_old_buf = cp.empty((max_nt, nlev, ncells), dtype=cp.float32) if has_source else None
-    minmax_buf = cp.empty((max_nt, nlev, ncells, 2), dtype=cp.float32)
+    _old_level_buffers()
     uh_buf = cp.empty((max_nt, nlev, nedges, 2), dtype=cp.float32)
     mass_buf = cp.empty((max_nt, nlev, ncells), dtype=cp.float32)
     vres_buf = cp.empty((max_nt, nlev + 1, ncells), dtype=cp.float32)
-    scale_buf = cp.empty((max_nt, nlev, ncells, 2), dtype=cp.float32)
-    for s_off, nt in plan:
+    # One card keeps the two scale factors side by side; a round sends them as two arrays, so a rank keeps two.
+    scale_buf = cp.empty((2, max_nt, nlev, ncells) if split else (max_nt, nlev, ncells, 2), dtype=cp.float32)
+    for part, (s_off, nt) in enumerate(plan):
         stage_slice = scalar_stage[s_off:s_off + nt]
-        if has_source:
-            source_old_skc = source_old_buf[:nt]
-            _launch("fct_source_old_hybrid_v841", nt, cell_threads,
-                    (np.int32(nlev), np.int32(ncells), np.int32(s_off), np.int32(garbage_cell), dt3,
-                     scalar_old, src_full, rho0, source_old_skc),
-                    kernel_cache)
-            src_arr = source_old_skc
-            src_off = 0
-        else:
-            src_arr = scalar_old
-            src_off = s_off
-
-        minmax_skc = minmax_buf[:nt]
-        _launch("fct_minmax_from_source_hybrid_v841", nt, cell_threads,
-                (np.int32(nlev), np.int32(ncells), np.int32(src_off),
-                 counts, coc_t, src_arr, minmax_skc),
-                kernel_cache)
+        src_arr, src_off, minmax_skc = first_pass.pop() if first_pass else _old_level(s_off, nt)
 
         stage_pk = stage_pk_buf[:nlev * ncells * nt].reshape((nlev, ncells, nt))
         _launch_pack(nt, nlev, ncells, 0, stage_slice, stage_pk, kernel_cache)
@@ -1980,32 +2111,50 @@ def advance_scalars_rk3_regional_fast_v841(
                  dt3, vcoef, np.int32(1),
                  stage_pk, src_arr, uh_avg, dv, cells_on_edge, bdy_mask_edge,
                  adv_pair_sm, n_adv, adv_cells_t, uh_skc, np.int32(lpt)),
-                kernel_cache)
+                kernel_cache, split_fct=split)
 
         mass_skc = mass_buf[:nt]
         vres_skc = vres_buf[:nt]
-        scale_skc = scale_buf[:nt]
-        _launch("fct_vh_low_order_scale_hybrid_v841", nt, cell_threads,
+        scales = (scale_buf[0, :nt], scale_buf[1, :nt]) if split else (scale_buf[:nt],)
+        _cells("fct_vh_low_order_scale_split_hybrid_v841" if split else "fct_vh_low_order_scale_hybrid_v841",
+                nt,
                 (np.int32(nlev), np.int32(ncells), np.int32(nedges),
                  np.int32(0), np.int32(src_off), np.int32(garbage_cell), dt3, vcoef,
                  counts, edges_t, signs_t, inv_area,
                  stage_slice, src_arr, rho0, ww_avg, fzm, fzp, rdzw,
                  uh_skc, minmax_skc, target3,
-                 mass_skc, vres_skc, scale_skc),
-                kernel_cache)
+                 mass_skc, vres_skc, *scales),
+                last=True, split_fct=split)
+        if split:
+            _round(lambda **inside: halo_exchange.round_fct_scale(
+                *scales, **({} if len(plan) == 1 else {"part": part, "parts": len(plan)}), **inside))
 
-        _launch("fct_finish_hvlimit_hybrid_v841", nt, cell_threads,
+        _cells("fct_finish_hvlimit_split_hybrid_v841" if split else "fct_finish_hvlimit_hybrid_v841",
+                nt,
                 (np.int32(nlev), np.int32(ncells), np.int32(nedges),
                  np.int32(s_off), np.int32(n_cells_solve), np.int32(0),
-                 np.int32(1), np.int32(bdy_mask_len), bdy_mask_cell, stage_slice,
+                 np.int32(last_ring()), np.int32(bdy_mask_len), bdy_mask_cell, stage_slice,
                  counts, edges_t, signs_t, cells_on_edge, inv_area, rdzw,
-                 uh_skc, vres_skc, scale_skc, target3, mass_skc,
+                 uh_skc, vres_skc, *scales, target3, mass_skc,
                  output, vflag),
-                kernel_cache)
-    del stage_pk_buf, source_old_buf, minmax_buf, uh_buf, mass_buf, vres_buf, scale_buf
+                last=part == len(plan) - 1, split_fct=split)
 
-    regional.bdy_adjust_scalars(output, 3)
-    _check_scalars_finite(output, n_cells_solve, validation_flag, kernel_cache)
+    _round(lambda **inside: regional.bdy_adjust_scalars(output, 3, **inside))
+    del stage_pk_buf, source_old_buf, minmax_buf, uh_buf, mass_buf, vres_buf, scale_buf
+    _check_scalars_finite(output, checked_cells, checked_flag, kernel_cache)
     return output
 
 _FAST_TRANSPORT_FUSED_SOURCE = _FAST_TRANSPORT_FCT_SOURCE
+
+
+def pack_modules() -> list[tuple[str, str]]:
+    """(module key, source) of every module a fast run asks the kernel cache for (cuda_dycore_fast_v841.pack_modules).
+
+    The three transport units are compiled for the number of species in a chunk. A run's chunks hold 1 to
+    ``_PACK_CHUNK_MAX`` species: the scratch budget sets the width from the mesh and the last chunk takes the rest
+    (:func:`_budget_chunk_plan`), so any width can be asked for and the packs hold each one."""
+    rows = [(TARGET_MODULE_KEY, _TARGET_DENSITY_SOURCE)]
+    for tu_tag, body in (("rk12", _FAST_TRANSPORT_RK12_SOURCE), ("fct", _FAST_TRANSPORT_FCT_SOURCE),
+                         ("fct_split", _FAST_TRANSPORT_FCT_SPLIT_SOURCE)):
+        rows += [_width_module(TRANSPORT_MODULE_PREFIX, tu_tag, body, nt) for nt in range(1, _PACK_CHUNK_MAX + 1)]
+    return rows

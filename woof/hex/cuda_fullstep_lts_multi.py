@@ -55,7 +55,8 @@ from .cuda_fullstep_lts_scalars import (
     AMOUNT_NAMES, END, MID, SCALAR_PLANES, START, STAT_NAMES, _FINISH, _KERNEL_NAMES as SCALAR_KERNELS,
     _AMOUNT_SOURCE, _LOW_ORDER, _RESERVE_MARGIN, _UntappedAudit, _ordered_kernel, _scalar_kernel, tap_kernel)
 from .fullstep_lts_classes import (
-    child_flux_intervals, lts_acoustic_substeps, macro_schedule, plan_macros, plane_weights, planes_per_step, trajectory_plane)
+    child_flux_intervals, class_step_config, lts_acoustic_substeps, macro_schedule, plan_macros, plane_weights,
+    planes_per_step, trajectory_plane)
 
 _MULTI_SOURCE = CUDA_FTZ_HELPERS + _AMOUNT_SOURCE + r"""
 #define LTS_LOOP(total) \
@@ -449,6 +450,7 @@ class _BlockExchanger:
         self.rounds = {name: 0 for name in "ABCDEPHRT"}
         self._schedule = None
         self._split = self._stage = self._sub = self._transport = 0
+        self.scalar_part = (0, 1)   # the scalar pass in flight and how many this step takes
         self._direct: tuple[bool, ...] = ()
         self._reset: tuple[bool, ...] = ()
         self._event = 0
@@ -470,6 +472,7 @@ class _BlockExchanger:
     def begin(self, schedule: Any, direct: Sequence[bool], reset: Sequence[bool], event: int) -> None:
         self._schedule = schedule
         self._split = self._stage = self._sub = self._transport = 0
+        self.scalar_part = (0, 1)
         self._direct = tuple(direct)
         self._reset = tuple(reset)
         self.begin_event(event)
@@ -582,6 +585,24 @@ class _BlockExchanger:
         cached = lane.spec_cache[key] = _upload_spec(owner.cp, spec, weight)
         return cached
 
+    def scalar_pass(self, index: int, count: int) -> None:
+        """The scalar step runs in ``count`` passes and pass ``index`` begins (woof.hex.fullstep_lts_scalar_substep)."""
+        self.scalar_part = (int(index), int(count))
+        if index:
+            self._transport = 0
+
+    def _scalar_spec_at(self, time: float) -> tuple[Any, Any]:
+        """:meth:`_scalar_spec` for a transport round at ``time``, a fraction of this class's step."""
+        from .fullstep_lts_scalar_substep import pass_spec
+        owner, lane = self.owner, self.block.lane
+        key = (self.block.index, "scalar-pass", time, self._direct)
+        cached = lane.spec_cache.get(key)
+        if cached is None:
+            cached = lane.spec_cache[key] = _upload_spec(owner.cp, *pass_spec(
+                time, me=self.block.index, direct=self._direct, depth=owner.plan.level_depth,
+                truth_plane=owner.scalar_truth_plane))
+        return cached
+
     # -- the native round sites ---------------------------------------------------
     def round_step_boundary(self, state: Any, saved: Any, dynamics_tendencies: Any = None) -> None:
         """A: the mailbox fills, then the same-class peers' owner truth.
@@ -599,7 +620,7 @@ class _BlockExchanger:
             owner._fill_scalars(block, state.scalars, *self._scalar_spec("A", START))
         fields = self._state_fields(state, saved, scalars=True)
         if dynamics_tendencies is not None:
-            # rqvdynten is formed only for GF and New Tiedtke on the MPAS-physics route (runtime_v842.prepare_transport)
+            # rqvdynten is formed only for the schemes that read it on the MPAS-physics route (convection_forcing)
             fields += [(name, getattr(dynamics_tendencies, name), "cell") for name in ("rthdynten", "rqvdynten")
                        if getattr(dynamics_tendencies, name, None) is not None]
         self.peer("A", fields)
@@ -642,7 +663,11 @@ class _BlockExchanger:
         self._transport += 1
         if entry > 3:
             raise RuntimeError("the scalar interface is specified for three transport stages per step")
-        if entry > 0:
+        index, count = self.scalar_part
+        if count > 1 and entry + index > 0:
+            from .fullstep_lts_scalar_substep import round_time
+            self.owner._fill_scalars(self.block, scalar_stage, *self._scalar_spec_at(round_time(entry, index, count)))
+        elif entry > 0:
             self.owner._fill_scalars(self.block, scalar_stage, *self._scalar_spec("D", END if entry == 3 else MID))
         self.peer("D", [("scalars", scalar_stage, "cell")])
 
@@ -888,6 +913,16 @@ class FullStepLtsMulti:
             self.blocks.append(block)
         self.class_blocks = [[self.blocks[g] for g in members] for members in bplan.by_class]
         self.ranks = SameHostRanks(self.devices, self.transport_group, cp=cp)
+        self.scalar_passes: list[str] = []
+        if self.ntr:
+            # Each block takes the scalar sub-steps its class needs (woof.hex.fullstep_lts_scalar_substep).
+            from .fullstep_lts_scalar_substep import ClassCount, install as install_scalar_passes
+            shared: dict[int, Any] = {}
+            for block in self.blocks:
+                members = sum(1 for other in self.blocks if other.index == block.index)
+                if members > 1 and block.index not in shared:
+                    shared[block.index] = ClassCount(members)
+                self.scalar_passes.append(install_scalar_passes(block, shared.get(block.index)))
         self.class_tick = [0] * self.n_classes
         self.effective = [int(r) for r in plan.rates]
         self.events = {"step": 0, "sync": 0}
@@ -1407,16 +1442,19 @@ class FullStepLtsMulti:
         block.vertical = None
         c = block.index
         if c + 1 < self.n_classes and self.packets:
+            from .fullstep_lts_scalar_substep import packet_share
+
             count = int(block.packet_edge_list.size)
+            share, reflux_coef = packet_share(block.exchanger.scalar_part, lane.reg_scalar, block.reflux_coef)
             lane.run("lts_packet_apply", ntr * nlev * count, (
                 i32(ntr), i32(nlev), i32(count), i32(nedges), i32(self.nslots),
-                block.packet_edge_list, block.packet_slot, lane.reg_scalar, upwind, residual))
+                block.packet_edge_list, block.packet_slot, share, upwind, residual))
             if self.guard:
                 rows = block.n_guard_owned
                 lane.run("lts_guard_keep", ntr * rows, (
                     i32(ntr), i32(nlev), i32(rows), i32(block.reflux_width), i32(ncells),
                     i32(nedges), i32(self.nslots), i32(max_edges), dt,
-                    block.reflux_cell, block.reflux_slot, block.reflux_coef, lane.reg_scalar,
+                    block.reflux_cell, block.reflux_slot, reflux_coef, lane.reg_scalar,
                     lane.reg_mass_fine, counts, edges, signs, inverse_area, block.packet_mask,
                     source_old, rho_old, ww, rdzw, upwind, mass, vertical_residual, block.keep_guard,
                     block.stats, block.amounts))
@@ -1478,8 +1516,7 @@ class FullStepLtsMulti:
 
         entry = block.configs.get(seconds)
         if entry is None:
-            config = replace(block.driver.config, config_dt=float(seconds))
-            config.validate()
+            config = class_step_config(block.driver, seconds, self.base_dt)
             payload = cuda_configuration_payload(config)
             schedule = RKSchedule.from_mpas(
                 float(seconds), order=config.config_time_integration_order,
@@ -1802,6 +1839,8 @@ class FullStepLtsMulti:
         return result
 
     def receipt(self) -> dict[str, Any]:
+        from .fullstep_lts_scalar_substep import receipt as scalar_passes
+
         return {
             "schema": "gpuwm-hex.fullstep-lts-multi/v1",
             "scope": ("dynamics" + (", scalar transport" if self.ntr else "")
@@ -1813,6 +1852,7 @@ class FullStepLtsMulti:
             "blocks": self.bplan.receipt(),
             "events": dict(self.events),
             "class_steps": [[b.steps for b in blocks] for blocks in self.class_blocks],
+            "scalar_passes": scalar_passes(self.blocks, self.scalar_passes) if self.ntr else None,
             "rounds": [dict(b.exchanger.rounds) for b in self.blocks],
             "peer_seconds_per_block": [b.exchanger.peer_seconds for b in self.blocks],
             "registers_empty": self.registers_empty(),

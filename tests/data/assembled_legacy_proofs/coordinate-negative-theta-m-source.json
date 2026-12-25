@@ -49,7 +49,7 @@
   },
   "control_device": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
   "controlled_module_source_sha256": {
-    "smag2d": "5fa38ad56e53bab2aed620cc198c63b93d834c9944645eaaa895d2f6390178c6",
+    "smag2d": "9a4947bc91d0b9234137195ee711e6cf1bebd0a49b389093a87e7b8a5f6e7410",
     "diff_opt1": "9737655267fca7f30d0a4053008997de55a8e12f4fe552622a09f70ea994e271"
   },
   "case_count": 40,

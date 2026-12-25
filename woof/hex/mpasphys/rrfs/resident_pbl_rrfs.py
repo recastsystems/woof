@@ -28,6 +28,7 @@ from ...native_powf import CUDA_NATIVE_POWF
 from . import closures as _closures
 from . import bl_mynnedmf_c942418 as mynn
 from . import driver_rrfs as driver
+from ..pbl_budget_v842 import mynnedmf_dry_mass_rates, mynnedmf_land_heat
 from .glue_plan import CopyPlan
 # Module-level, not only inside ResidentMynnEdmfSlot: the AOT kernel inventory (cuda_backend/aot_build.inventory) evaluates
 # each raw_kernel declaration in this module namespace.  THE BREAKAGE THIS PREVENTS: with the names imported only inside
@@ -114,10 +115,14 @@ class ResidentMynnEdmfSlot:
             image = getattr(provider, '_rrfs_mynnedmf_image', None)
             # Correct mode (fork_corrections): the module compiles its corrected source itself.
             corrections = tuple(set(getattr(call, 'corrections', ()))
-                                & set(getattr(self.module, 'CORRECTIONS', ())))
+                                & {*getattr(self.module, 'CORRECTIONS', ()), *getattr(self.module, 'TRIALS', ())})
             if image is None and not corrections:
                 raise RuntimeError('MYNN native callback requires its strict precompiled CUDA resource')
-            # A version module (MYNN-EDMF v6.1.1) declares no CORRECTIONS: its own text carries MY1 and MY2.
+            from ...turbo_controls import fast_part_expected, fast_part_not_taken
+            fast_part_expected("the fused MYNN column")
+            if not self.module.__name__.endswith("bl_mynnedmf_v611"):
+                fast_part_not_taken("the fused MYNN column", f"{self.module.__name__.rsplit('.', 1)[-1]} runs its own "
+                                    "column in binary32 (MYNN-EDMF v6.1.1 has the fused one)")
             provider._rrfs_mynnedmf_backend = self.module.MynnEdmfCuda(
                 compiled_image=image, **({'corrections': corrections} if corrections else {}))
             provider._rrfs_mynnedmf_common_kernels = driver.StrictPhysicsKernelCache()
@@ -388,7 +393,9 @@ class ResidentMynnEdmfSlot:
                       (np.int32(nc), self.density, np.float32(options['config_len_disp']), self.dx))
         tile()
         arguments = self.module.native_driver_arguments(W, self.metadata, options, itimestep=call.itimestep)
+        mynnedmf_land_heat(call, arguments)
         result = self.backend.run(arguments)
+        mynnedmf_dry_mass_rates(call, arguments)
         # Read off the step path (deferred_checks_v842), as run_slot does.
         from ..deferred_checks_v842 import defer
         defer((result['errflg'] != 0).astype(cp.int32), 'MYNN-EDMF CUDA wrapper returned a native error flag')

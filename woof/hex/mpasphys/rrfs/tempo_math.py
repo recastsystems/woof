@@ -93,7 +93,7 @@ def exact_selected() -> bool:
 # CUDA hardware double math.
 # ---------------------------------------------------------------------------
 
-_MIXED_PRELUDE = r"""// Opt-in mixed-precision TEMPO guardrails (woof.hex.mpasphys.rrfs.tempo_math, -DGPUWM_TEMPO_MIXED_PRECISION=1)
+_MIXED_PRELUDE = r"""// Opt-in mixed-precision TEMPO guardrails (hexcore.mpasphys.rrfs.tempo_math, -DGPUWM_TEMPO_MIXED_PRECISION=1)
 using mp_real = float;
 using mp_acc = double;
 TEMPO_HD double tempo_exp(double x) { return exp(x); }

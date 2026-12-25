@@ -179,7 +179,7 @@ def test_safe_timestep_is_unchanged_and_recorded() -> None:
 
     The 2026-10-10 check is physical: advective U_max*dt/min(dcEdge) against
     (3/4) of the von Neumann limit of the RK stages with flux3, and acoustic
-    c_max*dtau/min(dcEdge) against 2/sqrt(6).  MPAS-A's own 15 km step (90 s,
+    c_max*dtau/min(dcEdge) against 2/sqrt(6) under the divergence damping.  MPAS-A's own 15 km step (90 s,
     order 2, three splits, four sub-steps from v8.4.2 and two before it) on a
     10 km minimum edge passes at either count.
     """
@@ -201,7 +201,8 @@ def test_safe_timestep_is_unchanged_and_recorded() -> None:
         schedule=SplitExplicitSchedule(2, 2))
     assert two.acoustic_courant == pytest.approx(
         CourantPolicy().max_sound_speed_m_s * 15.0 / 10_000.0)
-    assert result.acoustic_courant_limit == pytest.approx(2.0 / np.sqrt(6.0))
+    # no nominal spacing given: the damping's length is the shortest edge
+    assert result.acoustic_courant_limit == pytest.approx(2.0 / np.sqrt(6.0) * np.sqrt(0.7))
     assert result.maximum_admitted_dt_seconds == pytest.approx(
         0.75 * 1.5466 * 10_000.0 / 125.0, rel=1e-3)
 
@@ -222,7 +223,7 @@ def test_unsafe_timestep_refuses_with_numbers_and_no_auto_shrink() -> None:
     assert "requested dt=120" in message
     assert "advective Courant estimate U_max*dt/min(dcEdge)" not in message   # a line since 0.7.3
     assert "acoustic Courant c_max*dtau/min(dcEdge)" in message
-    assert "2/sqrt(6)" in message
+    assert "under the divergence damping (config_smdiv 0.1 over 8000 m)" in message
     assert "will not auto-shrink" in message
 
 

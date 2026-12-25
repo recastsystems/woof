@@ -21,6 +21,12 @@ def test_a_run_receipt_records_the_land_switch():
     assert "WOOF_GFS_V17_LAND_HEAT" not in turbo_controls.speed_switches_in_force({})
 
 
+def test_a_run_receipt_records_the_radiation_and_cloud_switches():
+    """The breakage: a receipt that left one out could not say why its sky was darker than the default's."""
+    off = {"WOOF_GFS_V17_RAD_LID_LAYERS": "0", "WOOF_GFS_V17_SEA_DROPLETS": "0", "WOOF_GFS_RRTMGP_W30": "0"}
+    assert turbo_controls.speed_switches_in_force(off) == off
+
+
 def test_the_guide_names_the_switch_and_the_engine_that_carries_it():
     guide = " ".join((ROOT / "docs" / "gfs-v17.md").read_text(encoding="utf-8").split())
     assert "WOOF_GFS_V17_LAND_HEAT=0" in guide

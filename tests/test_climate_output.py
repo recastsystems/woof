@@ -61,7 +61,9 @@ def test_climate_restart_history_memory_and_stream_inventory(monkeypatch, tmp_pa
 
 
 @requires_gpu
-def test_every_climate_field_against_unmodified_fortran_at_every_call():
+def test_every_climate_field_against_unmodified_fortran_at_every_call(monkeypatch):
+    # The Fortran's clock and counters; the default counts the steps taken (test_interval_extremes_gpu.py).
+    monkeypatch.setattr("woof.core.nwp_diagnostics.native_window", lambda: True)
     import cupy as cp
     from woof.core.output_diagnostics import initialize
     from woof.io.history_layout import live_state_history_fields

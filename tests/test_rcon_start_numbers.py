@@ -173,3 +173,15 @@ def test_the_preparation_prices_rcons_three_closed_numbers():
     # Three float32 number arrays over the grid on the device REAL route
     # (temperature and pressure already resident), plus the bounded chunks.
     assert terms["setup_residual"] >= 4 * 3 * cells + 112 * min(cells, 1048576)
+
+
+@pytest.mark.parametrize("strict", (False, True))
+def test_a_plain_run_counts_its_drops_and_a_strict_one_keeps_wrfs_words(monkeypatch, strict):
+    """Several processes may each take all droplets of a level; the debt went to the next cloud there, and below -38 C to
+    the crystals (rcon_generated.cuh, after WRF's lines 3032 and 4013)."""
+    from woof import numerics
+    from woof.core import kernels
+    monkeypatch.setattr(numerics, "is_strict", lambda: strict)
+    text = kernels.module_source("rcon")
+    assert text.count("#ifdef RCON_COUNTS_ITS_DROPS") == 2
+    assert ("#define RCON_COUNTS_ITS_DROPS 1" in text) is not strict

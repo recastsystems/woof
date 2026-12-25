@@ -619,3 +619,21 @@ def test_the_streaming_inventory_carries_what_restart_deliberately_does_not():
     # already carried, which is what makes the omission a classification
     # accident rather than a physics decision.
     assert restart.classify_scratch_slot("up_heli_max") == "serialize"
+
+
+def test_a_waiting_nest_the_plan_streams_is_refused_before_the_first_step():
+    from types import SimpleNamespace
+    """The run stopped when the storm formed, hours in (item 384)."""
+    from woof.prepared_domain_tree_forecast import refuse_streamed_dormant_nests
+
+    def domain(gid, spawn):
+        return SimpleNamespace(grid_id=gid, spawn=spawn,
+                               run=SimpleNamespace(nx=600, ny=600))
+
+    exp = SimpleNamespace(domains=(domain(1, None), domain(2, object())))
+    streams = {1: SimpleNamespace(stream=True), 2: SimpleNamespace(stream=True)}
+    with pytest.raises(RuntimeError, match=r"d02 \(600 x 600\).*size_km"):
+        refuse_streamed_dormant_nests(exp, streams)
+    refuse_streamed_dormant_nests(exp, streams, split_ids={2})
+    refuse_streamed_dormant_nests(exp, {1: SimpleNamespace(stream=True),
+                                        2: SimpleNamespace(stream=False)})

@@ -24,6 +24,7 @@ pub struct ContributionIn {
     pub z_linear_sum: usize,
     pub z_count: usize,
     pub z0_count: usize,
+    pub z_below_count: usize,
     pub z_sum_dbz: usize,
     pub z_sumsq_dbz: usize,
     pub z_max_dbz: usize,
@@ -84,6 +85,7 @@ struct Contribution<'a> {
     z_linear_sum: &'a [f64],
     z_count: &'a [i64],
     z0_count: &'a [i64],
+    z_below_count: &'a [i64],
     z_sum_dbz: &'a [f64],
     z_sumsq_dbz: &'a [f64],
     z_max_dbz: &'a [f64],
@@ -135,6 +137,7 @@ pub fn merge(request: &MergeRequest, arrays: &Arrays) -> Result<Value> {
             z_linear_sum: arrays.f64s(c.z_linear_sum, "z_linear_sum")?,
             z_count: arrays.i64s(c.z_count, "z_count")?,
             z0_count: arrays.i64s(c.z0_count, "z0_count")?,
+            z_below_count: arrays.i64s(c.z_below_count, "z_below_count")?,
             z_sum_dbz: arrays.f64s(c.z_sum_dbz, "z_sum_dbz")?,
             z_sumsq_dbz: arrays.f64s(c.z_sumsq_dbz, "z_sumsq_dbz")?,
             z_max_dbz: arrays.f64s(c.z_max_dbz, "z_max_dbz")?,
@@ -153,7 +156,7 @@ pub fn merge(request: &MergeRequest, arrays: &Arrays) -> Result<Value> {
             contribution.vr_sum.len(), contribution.vr_sumsq.len(),
             contribution.vr_count.len(), contribution.beam_east.len(),
             contribution.beam_north.len(), contribution.beam_up.len(),
-            contribution.vr_rejected.len(),
+            contribution.vr_rejected.len(), contribution.z_below_count.len(),
         ];
         if lens.iter().any(|&len| len != size) {
             return Err(SuperobFailure::request(format!(
@@ -221,7 +224,7 @@ pub fn merge(request: &MergeRequest, arrays: &Arrays) -> Result<Value> {
                     // The mean is over every gate this radar put in the
                     // cell, those below threshold included.
                     let echo = c.z_count[src];
-                    let share = echo as f64 / (echo + c.z0_count[src]).max(1) as f64;
+                    let share = echo as f64 / (echo + c.z_below_count[src]).max(1) as f64;
                     lin[dst] += c.z_linear_sum[src] * share;
                     count[dst] = count[dst].wrapping_add(c.z_count[src] as i32);
                     count0[dst] = count0[dst].wrapping_add(c.z0_count[src] as i32);

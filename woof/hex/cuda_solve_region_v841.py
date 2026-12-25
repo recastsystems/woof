@@ -63,18 +63,20 @@ _TABLE_CACHE_LIMIT = 256
 #: for the envelope).
 _DESCRIPTOR_WORDS = 5
 #: Partial rows per (field, block): min bits, max bits, nan, argmax index,
-#: argmax |value| bits.
-_PARTIAL_WORDS = 5
-#: Envelope results per field: min bits, max bits, nan, argmax index.
-_RESULT_WORDS = 4
+#: argmax |value| bits, first element that holds no finite number (index + 1,
+#: 0 without one), how many hold none.
+_PARTIAL_WORDS = 7
+#: Envelope results per field: min bits, max bits (both of the elements that
+#: hold a number), nan, argmax index, first bad element + 1, bad elements.
+_RESULT_WORDS = 6
 
 _VALIDATE_POSITIVE = 1
 _VALIDATE_FINITE = 0
 
 SOLVE_REGION_CUDA_SOURCE = r"""
 #define SR_DESC 5
-#define SR_PART 5
-#define SR_OUT 4
+#define SR_PART 7
+#define SR_OUT 6
 
 __device__ __forceinline__ long long sr_f2ll(float v) {
     return (long long)__float_as_int(v);
@@ -89,6 +91,8 @@ struct sr_env {
     int nan;
     float amax;
     long long aidx;
+    long long hole;
+    long long holes;
 };
 
 __device__ __forceinline__ void sr_env_init(sr_env& e) {
@@ -97,6 +101,8 @@ __device__ __forceinline__ void sr_env_init(sr_env& e) {
     e.nan = 0;
     e.amax = -1.0f;
     e.aidx = 0x7fffffffffffffffLL;
+    e.hole = 0;
+    e.holes = 0;
 }
 
 /* The merge is order-independent: min and max are exact, the NaN verdict is
@@ -110,6 +116,8 @@ __device__ __forceinline__ void sr_env_merge(sr_env& a, const sr_env& b) {
         a.amax = b.amax;
         a.aidx = b.aidx;
     }
+    if (b.hole && (!a.hole || b.hole < a.hole)) a.hole = b.hole;
+    a.holes += b.holes;
 }
 
 __device__ __forceinline__ void sr_env_take(sr_env& e, float v, long long index) {
@@ -124,6 +132,10 @@ __device__ __forceinline__ void sr_env_take(sr_env& e, float v, long long index)
         e.amax = a;
         e.aidx = index;
     }
+    if (!isfinite(v)) {
+        e.holes += 1;
+        if (!e.hole || index < e.hole) e.hole = index + 1;
+    }
 }
 
 __device__ __forceinline__ void sr_env_store(long long* row, const sr_env& e) {
@@ -132,6 +144,8 @@ __device__ __forceinline__ void sr_env_store(long long* row, const sr_env& e) {
     row[2] = (long long)e.nan;
     row[3] = e.aidx;
     row[4] = sr_f2ll(e.amax);
+    row[5] = e.hole;
+    row[6] = e.holes;
 }
 
 __device__ __forceinline__ void sr_env_load(sr_env& e, const long long* row) {
@@ -140,6 +154,8 @@ __device__ __forceinline__ void sr_env_load(sr_env& e, const long long* row) {
     e.nan = (int)row[2];
     e.aidx = row[3];
     e.amax = sr_ll2f(row[4]);
+    e.hole = row[5];
+    e.holes = row[6];
 }
 
 __device__ void sr_env_block_reduce(sr_env& mine, long long* out_row) {
@@ -148,12 +164,16 @@ __device__ void sr_env_block_reduce(sr_env& mine, long long* out_row) {
     __shared__ int s_nan[256];
     __shared__ float s_amax[256];
     __shared__ long long s_aidx[256];
+    __shared__ long long s_hole[256];
+    __shared__ long long s_holes[256];
     const int t = threadIdx.x;
     s_min[t] = mine.vmin;
     s_max[t] = mine.vmax;
     s_nan[t] = mine.nan;
     s_amax[t] = mine.amax;
     s_aidx[t] = mine.aidx;
+    s_hole[t] = mine.hole;
+    s_holes[t] = mine.holes;
     __syncthreads();
     for (int width = blockDim.x / 2; width > 0; width >>= 1) {
         if (t < width) {
@@ -163,18 +183,24 @@ __device__ void sr_env_block_reduce(sr_env& mine, long long* out_row) {
             other.nan = s_nan[t + width];
             other.amax = s_amax[t + width];
             other.aidx = s_aidx[t + width];
+            other.hole = s_hole[t + width];
+            other.holes = s_holes[t + width];
             sr_env self;
             self.vmin = s_min[t];
             self.vmax = s_max[t];
             self.nan = s_nan[t];
             self.amax = s_amax[t];
             self.aidx = s_aidx[t];
+            self.hole = s_hole[t];
+            self.holes = s_holes[t];
             sr_env_merge(self, other);
             s_min[t] = self.vmin;
             s_max[t] = self.vmax;
             s_nan[t] = self.nan;
             s_amax[t] = self.amax;
             s_aidx[t] = self.aidx;
+            s_hole[t] = self.hole;
+            s_holes[t] = self.holes;
         }
         __syncthreads();
     }
@@ -185,6 +211,8 @@ __device__ void sr_env_block_reduce(sr_env& mine, long long* out_row) {
         total.nan = s_nan[0];
         total.amax = s_amax[0];
         total.aidx = s_aidx[0];
+        total.hole = s_hole[0];
+        total.holes = s_holes[0];
         sr_env_store(out_row, total);
     }
 }
@@ -231,16 +259,12 @@ extern "C" __global__ void solve_region_envelope_finish_v841(
     if (threadIdx.x == 0) {
         sr_env total;
         sr_env_load(total, s_row);
-        if (total.nan) {
-            /* cupy.min and cupy.max propagate a NaN; so does this. */
-            out[f * SR_OUT + 0] = (long long)0x7fc00000;
-            out[f * SR_OUT + 1] = (long long)0x7fc00000;
-        } else {
-            out[f * SR_OUT + 0] = sr_f2ll(total.vmin);
-            out[f * SR_OUT + 1] = sr_f2ll(total.vmax);
-        }
+        out[f * SR_OUT + 0] = sr_f2ll(total.vmin);
+        out[f * SR_OUT + 1] = sr_f2ll(total.vmax);
         out[f * SR_OUT + 2] = (long long)total.nan;
         out[f * SR_OUT + 3] = total.aidx;
+        out[f * SR_OUT + 4] = total.hole;
+        out[f * SR_OUT + 5] = total.holes;
     }
 }
 
@@ -329,6 +353,24 @@ def describe_field(array: Any, n_solve: int | None, *, name: str = "field") -> t
     if solve < 0 or solve > stride:
         raise ValueError(f"{name}: n_solve={solve} is outside [0, {stride}]")
     return int(array.data.ptr), rows, stride, solve
+
+
+class FieldEnvelope(tuple):
+    """``(min, max, holds a NaN, first index of the largest |value|)`` of one field over its solve region.
+
+    ``strongest`` is the value of that largest magnitude with its sign, whether or not other elements hold a number;
+    ``hole`` the index of the first element that holds no finite number (-1 without one) and ``holes`` how many do.
+    Indices are C order inside the trimmed view, ``columns`` wide."""
+
+    def __new__(cls, words: Sequence[int], columns: int) -> "FieldEnvelope":
+        low, high = _from_bits(int(words[0])), _from_bits(int(words[1]))
+        has_nan, argmax = bool(words[2]), int(words[3])
+        nan = float("nan")          # cupy.min and cupy.max propagate a NaN; so does this
+        made = super().__new__(cls, (nan if has_nan else low, nan if has_nan else high, has_nan,
+                                     0 if argmax == 0x7FFFFFFFFFFFFFFF else argmax))
+        made.strongest = 0.0 if low > high else high if abs(high) >= abs(low) else low
+        made.hole, made.holes, made.columns = int(words[4]) - 1, int(words[5]), int(columns)
+        return made
 
 
 class PinnedWordBatch:
@@ -509,6 +551,19 @@ class SolveRegionKernels:
         if not fields:
             words = self.word_batch.read(flags)
             return {}, [int(word[0]) for word in words]
+        out, columns = self.launch_envelope(fields)
+        copied = self.word_batch.read([out, *flags])
+        return self.decode_envelope([name for name, _, _ in fields], columns, copied[0]), [
+            int(word[0]) for word in copied[1:]]
+
+    @staticmethod
+    def decode_envelope(names: Sequence[str], columns: Sequence[int], words: Any) -> dict[str, FieldEnvelope]:
+        """What :meth:`launch_envelope` left on the device, once its words are on the host."""
+        rows = np.asarray(words).reshape(len(names), _RESULT_WORDS)
+        return {name: FieldEnvelope(row, width) for name, width, row in zip(names, columns, rows)}
+
+    def launch_envelope(self, fields: Sequence[tuple[str, Any, int | None]]) -> tuple[Any, list[int]]:
+        """The launch pair alone: ``(int64 words on the device, columns of each field)``. Nothing is read."""
         cp = _cp()
         rows = []
         widest = 1
@@ -532,18 +587,7 @@ class SolveRegionKernels:
             (_ENVELOPE_THREADS,),
             (partials, np.int32(n_fields), np.int32(blocks), out),
         )
-        copied = self.word_batch.read([out, *flags])
-        words = copied[0].reshape(n_fields, _RESULT_WORDS)
-        result: dict[str, tuple[float, float, bool, int]] = {}
-        for index, (name, _array, _n) in enumerate(fields):
-            low = _from_bits(int(words[index, 0]))
-            high = _from_bits(int(words[index, 1]))
-            has_nan = bool(words[index, 2])
-            argmax = int(words[index, 3])
-            if argmax == 0x7FFFFFFFFFFFFFFF:
-                argmax = 0
-            result[name] = (low, high, has_nan, argmax)
-        return result, [int(word[0]) for word in copied[1:]]
+        return out, [row[3] for row in rows]
 
     # -- validation -------------------------------------------------------
 
@@ -608,13 +652,8 @@ class SolveRegionKernels:
 
         if not entries:
             return
-        from .turbo_controls import fwd_speed_enabled, inline_scrub_enabled
-        forward_speed = fwd_speed_enabled()
-        if inline_scrub_enabled() and not numerics.is_strict():
-            from .cuda_solve_region_fast_v841 import scrub_columns_inline_batch
-            if scrub_columns_inline_batch(self._cache, entries, split_batches=forward_speed):
-                return
-        elif forward_speed:
+        from .turbo_controls import fwd_speed_enabled
+        if fwd_speed_enabled():
             from .cuda_solve_region_fast_v841 import scrub_columns_inline
             scrub_columns_inline(self._cache, entries)
             return

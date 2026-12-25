@@ -289,7 +289,7 @@ def convert(histories: Sequence[Path], *, grid: Path, init: Path, window: str, s
     scratch.mkdir(parents=True, exist_ok=True)
     # The products door's own model label, so a map's header names the model, not the frame format (WRF).
     report, _ = convert_frames(_converter(), histories=list(histories), mesh=grid, scratch=scratch, window=window,
-                               field_set="full", simulation_start=start, nc_format="cdf5", init=init,
+                               field_set="full", simulation_start=start, nc_format="netcdf4", init=init,
                                model_label=DEFAULT_MODEL_LABEL, remap="product", jobs=4, explicit_jobs=True)
     frames = sorted((scratch / "frames").glob("wrfout_*"))
     if len(frames) != len(histories):

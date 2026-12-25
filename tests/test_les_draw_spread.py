@@ -103,9 +103,11 @@ def _oracle_shaped(paths, label):
 def test_reproduces_the_published_oracle_aggregate(published, sources):
     """Every statistic the oracle published, reproduced to the bit.
 
-    ``==`` on floats, not ``approx``: both routines are plain-Python
-    ``sum``/``math.sqrt`` over the same committed numbers in the same
-    order, so they agree exactly or one of them has drifted.
+    ``==`` on floats, not ``approx``: both routines are ``math.fsum``/
+    ``math.sqrt`` over the same committed numbers, so they agree exactly
+    on every Python or one of them has drifted.  (With the built-in
+    ``sum``, compensated only from Python 3.12, twelve statistics of
+    the n = 4 set came out one unit in the last place off on 3.11.)
     """
     want = json.loads((_FIXTURES / published).read_text())
     got = _oracle_shaped([_FIXTURES / s for s in sources],

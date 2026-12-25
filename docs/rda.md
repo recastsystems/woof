@@ -1,12 +1,11 @@
 # WOOF-RDA: rapid data assimilation (experimental, opt-in)
 
 WOOF-RDA brings Level II weather radar and surface station reports into a WOOF-HEX-A forecast by 4D-Var,
-then runs the forecast and draws its maps. It is experimental and off by default: it is a separate
-distribution, `recast-woof-rda`, and `recast-woof` without it has no rda door; its help and every
-other door are the same with or without it.
+then runs the forecast and draws its maps. It is experimental: nothing of it runs until `woof rda` is
+called. `pip install recast-woof` brings it, in the package `recast-woof-rda`.
 
 ```bash
-python -m pip install 'recast-woof[rda,gpu]'
+python -m pip install 'recast-woof[gpu]'
 woof-rda --help
 woof-rda doctor --engine fast --gpu 0
 ```

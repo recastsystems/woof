@@ -428,10 +428,10 @@ def register_cli(sub):
     parser = sub.add_parser("kernels", help="export or seed verified persistent CUDA images")
     commands = parser.add_subparsers(dest="kernel_action", required=True)
     export = commands.add_parser("pack", help="export images already compiled on this box")
-    export.add_argument("output")
+    export.add_argument("output", help="the pack file to write")
     export.add_argument("--arch", action="append", default=[], help="SM filter, e.g. sm_120 or sm_89; repeatable")
     restore = commands.add_parser("seed", help="verify and import a local image pack")
-    restore.add_argument("pack")
+    restore.add_argument("pack", help="the kernel pack file to verify and import")
     restore.add_argument("--sha256", help="expected SHA256; defaults to PACK.sha256")
     for command in (export, restore):
         command.add_argument("--cache", help="override WOOF_KERNEL_CACHE")

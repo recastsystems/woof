@@ -29,6 +29,19 @@ def _foreground_cap_out_of_the_way(request, monkeypatch):
         monkeypatch.setattr(visuals, "FINISH_FOREGROUND_SECONDS", 30.0)
 
 
+@pytest.fixture(autouse=True)
+def _verification_switch_from_the_test_not_the_host(monkeypatch):
+    """The CPU check runs unless a test turns it off itself.
+
+    A host may set ``WOOF_VERIFY_VISUALS=0`` for its own forecasts (the
+    rented test machines do, so no forecast there starts a verification
+    worker).  finish_run then returns None before queueing anything, and
+    eleven tests here failed on that machine alone, reading keys of a job
+    that was never queued.
+    """
+    monkeypatch.delenv("WOOF_VERIFY_VISUALS", raising=False)
+
+
 @pytest.fixture
 def hour_request(tmp_path):
     field = tmp_path / "forecast.nc"
@@ -169,6 +182,33 @@ def test_hourly_product_descriptor_survives_decode_and_geometry(tmp_path, hour_r
     for operation in ("nearest", "fetch", "decode", "grid"):
         arguments = calls[operation]
         assert arguments[arguments.index("--product") + 1] == row["product"]
+
+
+def test_reflectivity_decode_masks_cells_beyond_radar_range(tmp_path, hour_request, monkeypatch):
+    """MRMS writes no echo (-99) out to 460 km from a radar, where the lowest beam is above a shallow
+    shower; the check counted those cells as observed no-echo (HiresW Hawaii, 2026-12-01 12Z: about
+    82 % of the domain observed, FSS 0.00 to 0.15).  The composite decode asks rw_mrms to mask cells
+    beyond the 230 km radar range; precipitation rows are not reflectivity and take no range."""
+    calls = {}
+
+    def command(door, operation, arguments, schema, **kwargs):
+        calls.setdefault(operation, []).append(arguments)
+        if operation == "nearest":
+            return {"frame": {"valid_time": hour_request["valid_time"]}}
+        if operation == "fetch":
+            return {"files": [{"path": str(tmp_path / "observation.grib2")}]}
+        return {}
+
+    monkeypatch.setattr(visuals, "_door", command)
+    for key in ("composite_reflectivity", "precipitation_1h"):
+        row = next(row for row in visuals.OBSERVATION_ROWS if row["key"] == key)
+        visuals.fetch_radar(hour_request, row, [-161, 18, -154, 23], tmp_path / key, timeout=30)
+    reflectivity, precipitation = calls["decode"]
+    assert reflectivity[reflectivity.index("--radar-range-km") + 1] == "230"
+    assert "--radar-range-km" not in precipitation
+    assert all("--radar-range-km" not in arguments for arguments in calls["grid"])
+    from woof.obs.frontdoor import MRMS
+    assert MRMS.abi_marker.endswith("\tradar_range_km")
 
 
 def test_future_inputs_survive_an_exhausted_observation_budget(tmp_path, hour_request, native, monkeypatch):
@@ -812,6 +852,13 @@ def test_empty_active_job_revisits_newly_declared_coverage(tmp_path, native, mon
             return None
 
     monkeypatch.setattr(visuals.subprocess, "Popen", lambda *a, **k: Process())
+    # The worker below scores, and the scoring engine names its git commit
+    # (provenance runs git through subprocess.Popen, the stand-in above).
+    # Run alone, or first on an xdist worker, nothing had cached that name
+    # yet and the worker failed on the stand-in; it is fixed here as in the
+    # other tests that stand in for Popen.
+    monkeypatch.setattr(visuals, "_verifier_engine_identity", lambda: visuals._identity_summary(
+        {"identity_source": "git", "git_commit": "c" * 40, "git_status_short": []}, origin="scorer"))
 
     def prepare(request, **kwargs):
         compact = root / "retained.npz"

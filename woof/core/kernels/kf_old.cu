@@ -1853,6 +1853,18 @@ L265:
         DTDT(Kk) = FDIV(FSUB(TG(Kk), T0(Kk)), TIMEC);
         DQDT(Kk) = FDIV(FSUB(QG(Kk), Q0(Kk)), TIMEC);
     }
+#ifdef KF_CLOSED_HEAT
+    {
+        KfHeat heat = {0.f, 0.f};
+        KfHeat::follow([&](int k) -> float& { return QLFXIN(k); }, [&](int k) { return FXM(k); }, [&](int k) { return DDR(k); },
+                       [&](int k) { return UDR(k); }, [&](int k) { return EMSD(k); }, DTIME, NSTEP, LTOP);
+        for (int Kk = 1; Kk <= LTOP; ++Kk)
+            heat.add(EMS(Kk), CP, T0(Kk), Q0(Kk), 1.f / EXN(Kk), QLFXIN(Kk), DTDT(Kk), DQDT(Kk),
+                     qi_flag ? DQIDT(Kk) + (qs_flag ? DQSDT(Kk) : 0.f)
+                             : (!warm_rain && Kk > ML ? DQCDT(Kk) + DQRDT(Kk) : 0.f));
+        for (int Kk = 1; Kk <= LTOP; ++Kk) DTDT(Kk) -= heat.share(1.f / EXN(Kk), QLFXIN(Kk));
+    }
+#endif
     *PRATEC = FDIV(FMUL(PPTFLX, FSUB(1.f, FBFRC)), DXSQ);
     *RAINCV = FMUL(DT, *PRATEC);
 L325:

@@ -11,6 +11,7 @@ import psutil
 
 MARKER = ".hex-run-owner.json"
 SCHEMA = "gpuwm-hex.run-owner/v1"
+_CLAIMED: set[str] = set()   # the trees this image of the process has claimed
 
 
 def _process(pid):
@@ -28,6 +29,13 @@ def _alive(record):
         return _process(record["pid"]) == record["started"]
     except (psutil.AccessDenied, OSError, ValueError, TypeError, OverflowError, KeyError):
         return True  # inability to prove death is never permission to delete
+
+
+def _left_by_an_earlier_image(path, record):
+    """A forecast that goes back after an unstable step goes on in a new image of its own process, with the same number
+    and start time (woof.hex.cli.go_on). A tree it did not claim since is the ended attempt's, and nobody uses it.
+    THE BREAKAGE THIS PREVENTS: the second attempt was refused its own scratch folder as a live run's."""
+    return str(path) not in _CLAIMED and record == _record()
 
 
 def _record():
@@ -65,9 +73,10 @@ def _directory(path, *, create, reuse_current=False):
                      and owner.get("host") == platform.node()
                      and isinstance(owner.get("processes"), list)
                      and bool(owner["processes"]))
-            if known and reuse_current and owner["processes"] == [_record()]:
+            if known and reuse_current and str(path) in _CLAIMED and owner["processes"] == [_record()]:
                 return path
-            if not known or any(_alive(record) for record in owner["processes"]):
+            if not known or any(
+                    _alive(record) and not _left_by_an_earlier_image(path, record) for record in owner["processes"]):
                 raise FileExistsError(f"{path}: existing tree has a live, foreign or unknown owner; preserved")
             shutil.rmtree(path)
         if create:
@@ -78,6 +87,7 @@ def _directory(path, *, create, reuse_current=False):
             try:
                 _write(staging / MARKER, {"schema": SCHEMA, "host": platform.node(), "processes": [_record()]})
                 os.rename(staging, path)
+                _CLAIMED.add(str(path))
             finally:
                 if staging.exists():
                     shutil.rmtree(staging)

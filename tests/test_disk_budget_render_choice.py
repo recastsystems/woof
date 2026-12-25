@@ -51,7 +51,7 @@ def test_an_authored_experiment_config_draws_nothing_by_default(tmp_path):
 @pytest.mark.parametrize("route,intent", [("experiment", {}), ("prepared", None)])
 def test_the_defaults_that_draw_keep_the_picture_charge(tmp_path, route, intent):
     result = _projection(tmp_path, products=None, route=route, intent=intent)
-    assert result["picture_bytes"] == disk_budget.projected_picture_bytes(32, 32, 24 * 3600, 3600)
+    assert result["picture_bytes"] == disk_budget.projected_picture_bytes(32, 32, 24 * 3600, 3600, "standard")
 
 
 @pytest.mark.parametrize("products,route,intent,draws", [

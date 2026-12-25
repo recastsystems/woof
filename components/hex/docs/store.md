@@ -16,8 +16,12 @@ woof hex store RUN/fc --follow                               # keep each hour of
 These are `woof hex` commands; the engine's `woof` front door has no `hex` command.
 
 The forecast door keeps the store while the forecast runs: it starts `woof hex store RUN/fc --follow` beside the
-integration (CPU only, half the cores, niced; its lines in `RUN/fc/store.log`), which keeps each hour once the next
-is on disk, and the product stage at the end finds those hours kept. `woof hex forecast --no-store` keeps none,
+integration (CPU only, half the cores while the forecast runs and all of them once it has ended, niced; its lines in
+`RUN/fc/store.log`), which keeps each hour once the next is on disk, and the product stage at the end finds those hours
+kept. When hours wait, a view keeps several of them at once, one for every 4 of its cores and at most 6, and the next one is
+converted ahead where the host's free memory holds it (0.8.0); `WOOF_HEX_KEEP_HOURS_AT_ONCE=1` keeps one after the other.
+The store is the same either way: hours are written to it one at a time, and the list of products comes from the import that
+saw every hour. `woof hex forecast --no-store` keeps none,
 for a caller that keeps the store itself (the live-cycle kit).
 
 **A forecast that dies keeps every hour it finished.** When the forecast fails, is stopped (SIGTERM) or is killed,
@@ -140,7 +144,10 @@ Every hour names in its receipt (and the index in `not_kept`) what the history c
 - **The snowfall windows** (`snowfall_window`, `snow_10to1_window`, `snow_kuchera_window`, `snowfall_liquid_equivalent`,
   `snow_depth_total`, `snow_depth_change`): the renderer integrates them over a run's consecutive frames at import,
   and the store is fed one frame an hour; their inputs (the model's own snow accumulations) are kept as planes.
-  Drawing them from the store needs them moved to the renderer's windowed lane, as the QPF windows are.
+  The run's snowfall so far is drawn from the store as `snow_10to1_total` and `snow_kuchera_total`: each stored
+  interval's precipitation is split by the type at its end; what fell as snow or sleet counts at 10:1, what fell as snow
+  at the Kuchera ratio of the column at its end; an interval that ends in rain or freezing rain keeps its snow and
+  graupel as sleet; ice that lands in 2 m air of 3 C or more is hail and counts in neither.
 - **The mesh's own numbers**: a regular grid is a faithful resample, not the cells themselves; at or finer than the cell
   spacing it keeps every resolved feature but can trim a single-cell peak (interval maxima are kept at the cell's own
   value for that reason).

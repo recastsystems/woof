@@ -86,8 +86,9 @@ def numpy_as_cupy(monkeypatch):
 
 @pytest.mark.parametrize("co2", [None, {"co2": .000731}])
 @pytest.mark.parametrize("simulation_start", [None, datetime(2026, 7, 19, 21)])
+@pytest.mark.parametrize("shortwave, window_center", [(4, None), (2, None), (2, 29.7)])
 def test_prepared_initializer_passes_gas_vertical_chunk_and_parent_to_factory(
-        monkeypatch, numpy_as_cupy, co2, simulation_start):
+        monkeypatch, numpy_as_cupy, co2, simulation_start, shortwave, window_center):
     # Exercise the entire prepared initializer through its real input validation.
     # Replace only GPU execution and the already-tested radiation factory with
     # recorders; this control makes no claim about radiative transfer numbers.
@@ -117,7 +118,8 @@ def test_prepared_initializer_passes_gas_vertical_chunk_and_parent_to_factory(
                   GREENFRAC=np.full((12,*shape),.5), LAI12M=np.full((12,*shape),2.),
                   SNOALB=80*one)
     cfg = SimpleNamespace(nx=3, ny=3, sf_surface_physics=2, num_soil_layers=4,
-                          hypsometric_opt=2, rdmaxalb=True, sf_sfclay_physics=2)
+                          hypsometric_opt=2, rdmaxalb=True, sf_sfclay_physics=2,
+                          ra_sw_physics=shortwave)
     grid = SimpleNamespace(ref_lat=38., latlon_mass=lambda: (38*one,-97*one))
     attrs = dict(MMINLU="MODIFIED_IGBP_MODIS_NOAH",ISWATER=17,ISLAKE=21,ISICE=15)
     parent = object()
@@ -137,7 +139,7 @@ def test_prepared_initializer_passes_gas_vertical_chunk_and_parent_to_factory(
     when = datetime(2026,7,20)
     hrrr_physics.initialize_prepared_physics(result,cfg,met,surface,static,attrs,grid,when,
         p_top=7300., column_chunk=23, trace_gas_overrides=co2, ozone_parent=parent,
-        simulation_start_time=simulation_start)
+        simulation_start_time=simulation_start, center_lat=window_center)
     args, kwargs = factory_calls[0]
     assert args[0] is cfg and args[1] == (simulation_start or when)
     assert landuse_dates == [when]
@@ -145,7 +147,12 @@ def test_prepared_initializer_passes_gas_vertical_chunk_and_parent_to_factory(
     np.testing.assert_array_equal(args[2], 38*one)
     np.testing.assert_array_equal(args[3], -97*one)
     assert kwargs == dict(p_top=7300., column_chunk=23,
-                          trace_gas_overrides=co2, ozone_parent=parent)
+                          trace_gas_overrides=co2, ozone_parent=parent,
+                          # Goddard shortwave picks its ozone profile by the
+                          # domain's CEN_LAT: a slab of a split or streamed grid
+                          # is handed that, never the mean of its own rows.
+                          **({"center_lat": window_center or 38.}
+                             if shortwave == 2 else {}))
     assert driver_calls[0][1]["radiation"] is radiation
 
 

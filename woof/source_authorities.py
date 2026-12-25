@@ -174,8 +174,8 @@ _PACKAGED_PROFILES = MappingProxyType({
     "ecmwf-ens-open-grib2-v1": _profile(
         "rw-wps-ecmwf-ens-open-grib2",
         source_format="grib2",
-        mapping="6b78b8cbf050e69a7ff6a93767c83825b0e4b58191fda9764e96bf56ecbbcd77",
-        composition="c853bb7a36855a021cc334a345c19bc325595e2a0e5d461e2c82a6e83aa0496b",
+        mapping="1e4d03877ff59f70553149c113419a6f0ee408ad5f37ecbe30801ad47c4e12f0",
+        composition="098b2522ae6a59988cb6cfc6c70226900349b2417d6052acb85f05103e9606c7",
         provenance="e6127a3c9da1ba3834a529c135a177d3652d80bbb2c5c7ca68891e8c87d0bec3",
         data_role="ecmwf_open_data_in_band_surface",
         provenance_role="ecmwf_open_data_in_band_surface_provenance",
@@ -187,13 +187,13 @@ _PACKAGED_PROFILES = MappingProxyType({
         contributing_mappings={
             "seaice_mapping": {
                 "file": "rw-wps-earth2-gdas-donor.mapping.json",
-                "sha256": "e24542b3a9747c37614451d29eb4047b5f17f6068e3e63c299a2cc5367d8d8a1",
+                "sha256": "76e7aac0a3b7b5653faaeaac5b37cdf4d8e760cdb5d4f348cb8d0770a865f0f0",
             },
         },
         contributing_provenances={
             "seaice_provenance": {
                 "file": "rw-wps-gfs-analysis-seaice-snow.provenance.json",
-                "sha256": "e8181b3e5d076b8b43e6bec638a588a849a695393c58a832d99919bea6c08339",
+                "sha256": "6855b638fe87bccda387c961e607558671000bc3cda6e1683e7675981488d223",
             },
         },
     ),
@@ -211,13 +211,13 @@ _PACKAGED_PROFILES = MappingProxyType({
     "icon-global-grib2-v1": _profile(
         "rw-wps-icon-global-grib2",
         source_format="grib2",
-        mapping="7bf357241b1be4682df42371a2c722db1437b8df9d004d1e7851e00a61e7853f",
+        mapping="344201118eb609c6e11e47d0e7f6c471fe55640cf76ee22281913db4649cab36",
         composition="a75dc9deabf72d750eb5d3f333274ed85d2d190e69a09f5aaf08f5c44891604b",
         provenance="1770e4b1c4092d53db0ee5b18aa371465215c04325f4de2610f0d4f740eb0b09",
         data_role="icon_global_invariant_surface",
         provenance_role="icon_global_invariant_surface_provenance",
         input_normalizer="icon-gdt101-pressure-v1",
-        normalization="41ba4e0488cd3d4071adc7d17238eb3eb48bff6e5dd8f0924ead2086eb77a52e",
+        normalization="ea9d4a508f42af4389422391d4654598054ca9f39c1d4ba411818bd867a8e0ce",
     ),
     # DWD's 2.2 km ICON-D2 on its native R19B07 mesh (542,040 cells), the
     # same GDT-101 normalization with its own mesh, ladder and cadence rows.
@@ -229,18 +229,18 @@ _PACKAGED_PROFILES = MappingProxyType({
     "icon-d2-grib2-v1": _profile(
         "rw-wps-icon-d2-grib2",
         source_format="grib2",
-        mapping="26900d41048587a750f71a104d2a9d36c05c556f5871e8025a745bb0b1ff6f47",
+        mapping="7eaed618da19f5187ce2c230c41e557b9d68d85bfd2a9c5497c4ae2ebe3bf7be",
         composition="a4b05c684fee8db595ea2b16f4cb2ba8af807415af4e494b57f948061268e8a6",
         provenance="0241a993bd971863aed47e34fba254448f3c301f1f362a7ef7228701a4d58559",
         data_role="icon_d2_invariant_surface",
         provenance_role="icon_d2_invariant_surface_provenance",
         input_normalizer="icon-d2-gdt101-model-level-v1",
-        normalization="7e4d50967e93c0df585cc2f9a18f331b2d2b90217fd7891c9d6ef6a5234be150",
+        normalization="765d2a7f3da6a0a8185e9cac61eac3e7170f3a154fc92460bf08afbcd153dd5c",
     ),
     "20crv3-member-grib2-v1": _profile(
         "rw-wps-20crv3-member-grib2",
         source_format="grib2",
-        mapping="75089fd4973e5e9f246f2dc63f9862d7d625e28a02e6b7e56133c1753101e648",
+        mapping="903bb0e526edf9bc64321020a610503b4e71be6576c6da36f5339e71520197b9",
         composition="aa4f3fac03c09e8461c5e6c5e04a6bed48b5ad477babc4c75e8dd10fd92fe7b2",
         provenance="d1248e1b091f59841757a98a024cbe2868cebc25308f4eb4f9608e2c1755f3b1",
         data_role="twentycrv3_in_band_surface",
@@ -295,8 +295,8 @@ _PACKAGED_PROFILES = MappingProxyType({
     "hrrr-prs-grib2-v1": _profile(
         "rw-wps-hrrr-prs-grib2",
         source_format="grib2",
-        mapping="8e86e27af452391159881059fbaae3ef6451e86538d5caec75f8ca639e12c6eb",
-        composition="7e1739721286ed0c2bf0c44ef480bc80cf3a6c0f5fb032e46ae5c2a423544eb4",
+        mapping="d7d78b1008111be09b9e70f6c375852d6f696c608650cf66063dfab96a2e0776",
+        composition="47aab54498092cf08c4d335c85cc11f6510a5b80de7d08b86d9ae021b19eed40",
         provenance="c7f2ea4142fe09c687f2b1ac0f4d4c462cb55398bfe5149fe9008d9d03ff2cc0",
         data_role="hrrr_prs_in_band_surface",
         provenance_role="hrrr_prs_in_band_surface_provenance",
@@ -309,7 +309,7 @@ _PACKAGED_PROFILES = MappingProxyType({
         contributing_mappings={
             "vegetation_surface_mapping": {
                 "file": "rw-wps-hrrr-surface-vegetation-grib2.mapping.json",
-                "sha256": "adefc1d166ab4932616d91e206542e527b9c38e9a7e4e72ba8e04a9404049f8a",
+                "sha256": "2f650fe9c1fbc72549bd59111a48e982b2ee433365c75d464b7a7f4800cab094",
             },
         },
     ),
@@ -318,7 +318,7 @@ _PACKAGED_PROFILES = MappingProxyType({
     # soil column in one file per valid time.
     "rap-native-grib2-v1": _profile(
         "rw-wps-rap-native-grib2", source_format="grib2",
-        mapping="dac1731f40e9a2334dc48d690419880f0ea01434a6a8f15a955cb1de8b197b27",
+        mapping="1023e2571006d3f836938ed56e0c52f995e131e2e0659c4694e7448483ac3cdb",
         composition="5e1191db5f310fef5e6f27af7a8268662785b0e10a1bee844d825931be0e7cc5",
         provenance="89ba6be652b95b99da759d1ae88d09235335f45b41117f767f48fcb228ac3c1c",
         data_role="rap_native_in_band_surface",
@@ -328,8 +328,8 @@ _PACKAGED_PROFILES = MappingProxyType({
     # nine-node soil column come from the same cycle's wrfprs analysis.
     "hrrr-native-grib2-v1": _profile(
         "rw-wps-hrrr-native-grib2", source_format="grib2",
-        mapping="b8227dfb5a30165661f8268bd2b8b45d7040d9f71dd49103054df14f82320a0d",
-        composition="3197e0372f333489cdfb017246cdf4809647229ffde97c8ec928639ee52daf87",
+        mapping="a4f70043fdf428e16c45d3cb54c7f677d79501c35325e3cdd1c4490a7357571b",
+        composition="8e8725102f39b5df72ddd28396006ff83cdc52758bfb065bb4afd0341646525b",
         provenance="23f05eb17c5d3373c118df6d3ea84a97530f7e9c386bfae9ae37f34fffd44495",
         data_role="soil_surface_data",
         provenance_role="soil_surface_provenance",
@@ -342,11 +342,11 @@ _PACKAGED_PROFILES = MappingProxyType({
         contributing_mappings={
             "soil_surface_mapping": {
                 "file": "rw-wps-hrrr-prs-grib2.mapping.json",
-                "sha256": "8e86e27af452391159881059fbaae3ef6451e86538d5caec75f8ca639e12c6eb",
+                "sha256": "d7d78b1008111be09b9e70f6c375852d6f696c608650cf66063dfab96a2e0776",
             },
             "vegetation_surface_mapping": {
                 "file": "rw-wps-hrrr-surface-vegetation-grib2.mapping.json",
-                "sha256": "adefc1d166ab4932616d91e206542e527b9c38e9a7e4e72ba8e04a9404049f8a",
+                "sha256": "2f650fe9c1fbc72549bd59111a48e982b2ee433365c75d464b7a7f4800cab094",
             },
         },
     ),
@@ -379,7 +379,7 @@ _PACKAGED_PROFILES = MappingProxyType({
     # the whole North American domain.
     "rap-wrfnat-grib2-v1": _profile(
         "rw-wps-rap-wrfnat-grib2", source_format="grib2",
-        mapping="86191d238cb71075ac1b80cda25c1ed5cb3ce44e400652ef47b2d8b85d0b30c1",
+        mapping="0afcb9ba77779227ceb6bbf975fce9f6298aceec8e377fd7cbcdcd54f28e419a",
         composition="a22e253d5ae072f26d9383de5a439711b0a6005bc1147b3e5ab20e145d8382ef",
         provenance="b1732dd7d4a2bbaeaa545db11d0a2850a3f7cde10cf6a0fa503447f4f7924515",
         data_role="rap_wrfnat_in_band_surface",
@@ -398,7 +398,7 @@ _PACKAGED_PROFILES = MappingProxyType({
     "rap-awip32-grib2-v1": _profile(
         "rw-wps-rap-awip32-grib2",
         source_format="grib2",
-        mapping="5bc58e43b2cb997c2946aa28b2211ffca0a778c5543642c45dda919a94158de0",
+        mapping="016425746d256af4f422f19e94aaa56a4d5339c6fedfc507f6e4f1b548a84597",
         composition="bae76db6052e933906713d877b9029079357a45426ab52387acee0d9a11f385f",
         provenance="9d861f738b9ba72661130b9b174d969c8e134fbf11e191183fccc092a43a6abb",
         data_role="rap_awip32_in_band_surface",
@@ -410,8 +410,8 @@ _PACKAGED_PROFILES = MappingProxyType({
     "hrrr-ak-prs-grib2-v1": _profile(
         "rw-wps-hrrr-ak-prs-grib2",
         source_format="grib2",
-        mapping="881ddf6981aae3432649701d4958ed404cbe959c1b7ea857456b4f1b460ea4f1",
-        composition="d44609556f8bbaf7dca1667ba0e4d6c9d433ebbe3250592845df8b9975bbb501",
+        mapping="be0a271f55cf8e68cd50e887ff2725b4c2c459c308b5d30f7fcbc2b9d8de66fd",
+        composition="3deb3e14b6a80de82224f5f044b6f9be08247cfe805258736ca5086687f1db7c",
         provenance="42e67a2e55b9cf46b8d4717b5eba7acceb1229f46ec8ccfa65f7a933679774af",
         data_role="hrrr_ak_prs_in_band_surface",
         provenance_role="hrrr_ak_prs_in_band_surface_provenance",
@@ -424,7 +424,7 @@ _PACKAGED_PROFILES = MappingProxyType({
         contributing_mappings={
             "vegetation_surface_mapping": {
                 "file": "rw-wps-hrrr-ak-surface-vegetation-grib2.mapping.json",
-                "sha256": "37ff7d8fe571f04b0c035ad04db6051c6a7d7030c5c689ef44f0cd4afafdee7a",
+                "sha256": "8fee71d933615abb2594c44cf2b4fe39e607a216d27d91778bccf60538fc2a7d",
             },
         },
     ),
@@ -440,8 +440,8 @@ _PACKAGED_PROFILES = MappingProxyType({
     "nam218-analysis-grib2-v1": _profile(
         "rw-wps-nam218-analysis-grib2",
         source_format="grib2",
-        mapping="fa61deb8c43daf5006ff6d7e298c45f0272ddd3925c9787a5a2f589e6b759b29",
-        composition="51c21c37b8fba2925bf063eaa556b85b8a9f29c95d83f8a0015a68f24707cf0f",
+        mapping="db17e1569824e04d28b0c6c87aa27ce8283b71bf09d8237e7d86ce01c6d8421b",
+        composition="82207be7a71c503ccf298065c668c778b4a89780920edcb875dae3605a60914d",
         provenance="b4b9827b25a2fac309de68699b924b505f5f5f5eca5239287b99625ed9b4a6ec",
         data_role="nam218_in_band_surface",
         provenance_role="nam218_in_band_surface_provenance",
@@ -452,8 +452,8 @@ _PACKAGED_PROFILES = MappingProxyType({
     "nam218-forecast-grib2-v1": _profile(
         "rw-wps-nam218-forecast-grib2",
         source_format="grib2",
-        mapping="4ba41ac2ac67a84277c679b896ccba0e67394da9369f9a1e1dc6497323b926bb",
-        composition="51c21c37b8fba2925bf063eaa556b85b8a9f29c95d83f8a0015a68f24707cf0f",
+        mapping="6380ef442a7b51b85ab4f53877a076b6cc5bff57914e4820ac62b971ed0bee6a",
+        composition="82207be7a71c503ccf298065c668c778b4a89780920edcb875dae3605a60914d",
         provenance="91dd9693aac8bfe9466c5f43a5912c9cef58c1dd7990e719f71e6f76010ec64d",
         data_role="nam218_in_band_surface",
         provenance_role="nam218_in_band_surface_provenance",
@@ -466,7 +466,7 @@ _PACKAGED_PROFILES = MappingProxyType({
     "narr-221-grib1-v1": _profile(
         "rw-wps-narr-221-grib1",
         source_format="grib1",
-        mapping="29eec0b066e0f5c1206aa4d8e540537a6babaa60d52917437b6257c4f2028401",
+        mapping="1d97c607b7abebd46b6712036ac561be216ad8a9e72b913cdb5c77cb3308fe66",
         composition="70008af8d99d9c5d628386d11186d50e8579adaca81992dc67b91e44f787a6be",
         provenance="670bc662b46547b4e3cd45f29625298a57ce62fb6b6f0fded0360157d993dc9d",
         data_role="narr_fixed_data",
@@ -488,7 +488,7 @@ _PACKAGED_PROFILES = MappingProxyType({
     "gem-gdps-grib2-v1": _profile(
         "rw-wps-gem-gdps-grib2",
         source_format="grib2",
-        mapping="093f2286700f539baa33b425e0d2a2f30a8622bbff3918f588c189b2c1c3f9fa",
+        mapping="3d0ced25560b1f590c326a4e0309eb29c6fd032c65ea2e498efe0f46e1b09b01",
         composition="2f1c6e6b9690a76fab1cd26b2d79d92eb16d5b83613f41a0816bdf92963c2dbf",
         provenance="823e07b38677e3c0c83da984637a4fda83d1eb09be2401cb4e0a9e433820de22",
         data_role="gdps_analysis_invariant_surface",
@@ -504,7 +504,7 @@ _PACKAGED_PROFILES = MappingProxyType({
     "gem-hrdps-grib2-v1": _profile(
         "rw-wps-gem-hrdps-grib2",
         source_format="grib2",
-        mapping="885828516f5d8ded6ae2bc1afd6595ac504d1813213fe71e946f42d25539474a",
+        mapping="43324015f7a4a04c4f0ca1e5e8ebbc43c96dc212d597bc6d56c9c8599ae41b65",
         composition="8da5a4f42ce632e20ec0550b5ddffe4d049786f6378a2f6d1bf278168604bfea",
         provenance="d16a0f90fbc165a7aca15294599c95326d9e62d0087356a0da024e56143bf954",
         data_role="hrdps_in_band_surface",
@@ -517,7 +517,7 @@ _PACKAGED_PROFILES = MappingProxyType({
     "gem-rdps-grib2-v1": _profile(
         "rw-wps-gem-rdps-grib2",
         source_format="grib2",
-        mapping="325055fb5e2bd9bd5ccdf232aa1e7ca57751a85d8417518ba154665231b4798e",
+        mapping="fa0263ccec0d64da7f13d22cb08e670a76aa0090af4baa8be2886a883c06b711",
         composition="6dd41fe302bf29e499a7faadd012808055d001537d1d053e2c259ee1fa0dfdc1",
         provenance="00493610974d7d6f26d256aa2c7ea199f4cc043a7b6d70fbacf3d7e7b01c5420",
         data_role="rdps_analysis_invariant_surface",
@@ -542,8 +542,8 @@ _PACKAGED_PROFILES = MappingProxyType({
     "aifs-single-grib2-v1": _profile(
         "rw-wps-aifs-single-grib2",
         source_format="grib2",
-        mapping="7bcba240e1254b7fc59666364d88206a79f1f90bfd2dbd6572d538d6aa8044f7",
-        composition="418cc8c4fede5f0e26395ad8fd238b1f8ed127c8e70fa8404a38ebfefe47f662",
+        mapping="39d38e5150678e45252795475289b8f1feef2fc90a51dcb22bbd0eb7f9a41d34",
+        composition="dcbd1b9ca4fb60544f969f6c495d9bde38cb93fd60673b737b298efa906a84e5",
         provenance="26e16197183f4d2b6dffc9c732b9d18933ae26118b40d61617663a1355557f2c",
         data_role="aifs_single_in_band_surface",
         provenance_role="aifs_single_in_band_surface_provenance",
@@ -563,13 +563,13 @@ _PACKAGED_PROFILES = MappingProxyType({
             # that analysis's WEASD.
             "seaice_mapping": {
                 "file": "rw-wps-earth2-gdas-donor.mapping.json",
-                "sha256": "e24542b3a9747c37614451d29eb4047b5f17f6068e3e63c299a2cc5367d8d8a1",
+                "sha256": "76e7aac0a3b7b5653faaeaac5b37cdf4d8e760cdb5d4f348cb8d0770a865f0f0",
             },
         },
         contributing_provenances={
             "seaice_provenance": {
                 "file": "rw-wps-gfs-analysis-seaice-snow.provenance.json",
-                "sha256": "e8181b3e5d076b8b43e6bec638a588a849a695393c58a832d99919bea6c08339",
+                "sha256": "6855b638fe87bccda387c961e607558671000bc3cda6e1683e7675981488d223",
             },
         },
     ),
@@ -583,8 +583,8 @@ _PACKAGED_PROFILES = MappingProxyType({
     "ecmwf-open-data-oper-grib2-v1": _profile(
         "rw-wps-ecmwf-open-data-oper-grib2",
         source_format="grib2",
-        mapping="86dbb7cfdc63654756df03381461be288a2a81a699c254b2b46c6ae90ea6dc93",
-        composition="c27e40444043ff8d8e52f271c81b0bbad74650d206a06a253061a815d85877cc",
+        mapping="dfef15665494a7decd1663cde5c3c4884518c3cee5070ce0051d30569a500265",
+        composition="069b4f3c4afb516ad8f195c1e0c74c57c5a986c9785096c5a4f0c1e7ebd13f95",
         provenance="c574a07fb303620eab432eea89dad3e765ccd510d965f2b0734c4e278d435b8b",
         data_role="ecmwf_open_data_in_band_surface",
         provenance_role="ecmwf_open_data_in_band_surface_provenance",
@@ -598,13 +598,13 @@ _PACKAGED_PROFILES = MappingProxyType({
         contributing_mappings={
             "seaice_mapping": {
                 "file": "rw-wps-earth2-gdas-donor.mapping.json",
-                "sha256": "e24542b3a9747c37614451d29eb4047b5f17f6068e3e63c299a2cc5367d8d8a1",
+                "sha256": "76e7aac0a3b7b5653faaeaac5b37cdf4d8e760cdb5d4f348cb8d0770a865f0f0",
             },
         },
         contributing_provenances={
             "seaice_provenance": {
                 "file": "rw-wps-gfs-analysis-seaice-snow.provenance.json",
-                "sha256": "e8181b3e5d076b8b43e6bec638a588a849a695393c58a832d99919bea6c08339",
+                "sha256": "6855b638fe87bccda387c961e607558671000bc3cda6e1683e7675981488d223",
             },
         },
     ),
@@ -621,27 +621,27 @@ _PACKAGED_PROFILES = MappingProxyType({
     # converged grib-core inventory.
     "gfs-pressure-grib2-v1": _profile(
         "rw-wps-gfs-pressure-grib2", source_format="grib2",
-        mapping="1693f961d657924e1bb557b71aa17c5b16105894259fd347398cb0db9573485d",
+        mapping="8bae1d5e68f9aa7586841bff14750c2a9d279ec1a4a07ab6aa274bf4df305a8f",
         composition="821c95afc8ec03e455a89620949c3690155600d7d99824d1755c93ac420eb246",
         provenance="1f2cc7f3504befed0f1d511f209cf4c322757a109107966c6c35f7da7722459f",
         data_role="native_surface", provenance_role="native_surface_provenance",
     ),
     "hafs-pressure-grib2-v1": _profile(
         "rw-wps-hafs-pressure-grib2", source_format="grib2",
-        mapping="256c57a3ccb25c585259bce9d7f6a66aacfcc7b4ea804af2e49306c51e599438",
-        composition="6f0d7210cc83e105b97ea2a8d423f3af6b02d3f0d2838bd7cf66e483eaf1d705",
+        mapping="78d3482bacda761f430690eed668ce6bf20c0d7586f8626cb6c7c39b03efc71e",
+        composition="fe6e27a640e2b2f5f69439efbc65316d4b8b4c939743495e10a97e79e0001e72",
         provenance="04a3a2c333943fcbcd7096078d0f1949a87b7e1be0886d1a8fabfbc86b5913e6",
         data_role="native_surface", provenance_role="native_surface_provenance",
         contributing_mappings={"physical_analysis_surface_mapping": {
             "file": "rw-wps-earth2-gdas-donor.mapping.json",
-            "sha256": "e24542b3a9747c37614451d29eb4047b5f17f6068e3e63c299a2cc5367d8d8a1"}},
+            "sha256": "76e7aac0a3b7b5653faaeaac5b37cdf4d8e760cdb5d4f348cb8d0770a865f0f0"}},
         contributing_provenances={"physical_analysis_surface_provenance": {
-            "file": "rw-wps-hafs-surface-donor.provenance.json", "sha256": "51f4431a24c2e2f78baf04ff22462b793ca6bf433b61065565aee1c26761c58c"}},
+            "file": "rw-wps-hafs-surface-donor.provenance.json", "sha256": "ef8b44c684bbcd36c8ecaccdfdee18c9ec35fdf5626746e5cd758a439d9f780e"}},
     ),
     "gdas-pgrb2-0p25-grib2-v1": _profile(
         "rw-wps-gdas-pgrb2-0p25-grib2",
         source_format="grib2",
-        mapping="a9d5f56e19f11c21da3edbba2ce4ee97abafcfc8bba7a1655a657a98eb21f3c5",
+        mapping="2711d2f7815ef66607b241ca0b063d4e8efe2ec7461fb0b6bb3cc273c422cb10",
         composition="7d57188638a53ecf8771ce4779c7923015cee519b63318f6dcd0982798abf75d",
         provenance="13105c86f74d247d8795c075458ccc87bea1de5f663d53b805a1765aaa07c5a6",
         data_role="gdas_pgrb2_in_band_surface",
@@ -681,97 +681,97 @@ _PACKAGED_PROFILES = MappingProxyType({
     "earth2-stormcast-hrrr-netcdf-v1": _profile(
         "rw-wps-earth2-stormcast-hrrr-netcdf",
         source_format="netcdf",
-        mapping="bd9435782a2f7e0315419a89f2b584ef9d663ee1bd4833fa02d5a0215a3f997c",
-        composition="41c3cefb12cda90c50f19777a5e35238ae93eca19e5f32f1686d0214061b0dd3",
-        provenance="c49ac5b2da4e02631d44d61bb210f63e992f8c243388937f57f2695e314598f1",
+        mapping="2e6af9915e614fd7be957e609395f683a63911685e6ebcc13cf886eaf9c39099",
+        composition="15f1aeea7d67238d1051e7f2281902249795ceb4825812e1f4351a45285a4e17",
+        provenance="fd1bc9b8c483a1eae96a4dabcb2da2fd76b7e31a8563f07a5d8e2af1430a7a76",
         data_role="physical_analysis_surface_data",
         provenance_role="physical_analysis_surface_provenance",
         contributing_mappings={
             "physical_analysis_surface_mapping": {
                 "file": "rw-wps-earth2-hrrr-native-donor.mapping.json",
-                "sha256": "d97b028807c5ac090a95674c10e508dd0598b30b82336f971c57b781d2f12634",
+                "sha256": "ae11ad9bf901080e4f91b24c02182491f8da2bde8e12853b2e4fe25b93b0a284",
             },
         },
     ),
     "earth2-stormcast-conus-hrrr-netcdf-v1": _profile(
         "rw-wps-earth2-stormcast-conus-hrrr-netcdf",
         source_format="netcdf",
-        mapping="e54a5a39bf69a38fdefdbc14afb3c3db45811d053e97f4ff75179cebd845a89d",
-        composition="41c3cefb12cda90c50f19777a5e35238ae93eca19e5f32f1686d0214061b0dd3",
-        provenance="20e1eeb5e9ec1bac254fb77e3ba670b8e961ba6d58ba6845c9e4bfe6af3d1847",
+        mapping="5cc05dbda0c4758b501d8447838b85b162cd800a995c3979bd73239fa5aa731d",
+        composition="15f1aeea7d67238d1051e7f2281902249795ceb4825812e1f4351a45285a4e17",
+        provenance="f79502c269ee0083dd2bddde3227c6f36653ad63fac72c672714c384f8690e15",
         data_role="physical_analysis_surface_data",
         provenance_role="physical_analysis_surface_provenance",
         contributing_mappings={
             "physical_analysis_surface_mapping": {
                 "file": "rw-wps-earth2-hrrr-native-donor.mapping.json",
-                "sha256": "d97b028807c5ac090a95674c10e508dd0598b30b82336f971c57b781d2f12634",
+                "sha256": "ae11ad9bf901080e4f91b24c02182491f8da2bde8e12853b2e4fe25b93b0a284",
             },
         },
     ),
     "earth2-pl13-q-netcdf-v1": _profile(
         "rw-wps-earth2-pl13-q-netcdf",
         source_format="netcdf",
-        mapping="814639a651cb44d861489c46c583921ccccccfac51a06cd1a3c390b8ef4441b2",
-        composition="8b88da8dd45e6d2067babdd3706df8b3c11321fcc5d7ea02a479360b3564871b",
-        provenance="1024199610ba6fb1a37162907fc83ba8ff164baff8c84cb90c04709a68e54d84",
+        mapping="ad404343d04cddca3043bb5fc2f5a576271c156938b04345e997903997b2e463",
+        composition="bb20dfd16ec30d36f6fcb87f38d9b182475d30e329cfc3359cec7947ad32d974",
+        provenance="d7669b42f26025394711fff48ffdf77ed55c394f8ee49401e96700672a5e88d3",
         data_role="physical_analysis_surface_data",
         provenance_role="physical_analysis_surface_provenance",
         contributing_mappings={
             "physical_analysis_surface_mapping": {
                 "file": "rw-wps-era5-arco-netcdf-donor.mapping.json",
-                "sha256": "fc6d7a02be6610e29b8f4da8c723c3ce32a55407a4fd70543ab81bf2c7034682",
+                "sha256": "0eb33d4f59f1ecc56a0413cf32510ec9511525ab12e6055bc62de59ef07ea687",
             },
         },
     ),
     "earth2-sparse-r-netcdf-v1": _profile(
         "rw-wps-earth2-sparse-r-netcdf",
         source_format="netcdf",
-        mapping="e7207f7f3819cb6cf6b0e312f85fdf17fbc7db628762fda0ac04aec3e077cfaa",
-        composition="1b028d4da5d95189344c49b215b9fb303000767d7464a9f23af6cf1e5eb11cd6",
-        provenance="0204d362fe49f9d0d2be9b8358f8245798654771a2a13f1cabc9ea57fd163b08",
+        mapping="1292f37366f4e72e5a33a5b093a5932db1558d7ae727fc6995ff92b02b2f18f4",
+        composition="5ac10288a9bf8f6e0d924b555cc54ce36be9c877ee0d75d74a6e72b1df6865db",
+        provenance="e943126d9d1a7ba720d081cd84479cacfd21a9ddee7770c7045f4866d2ce9faa",
         data_role="physical_analysis_surface_data",
         provenance_role="physical_analysis_surface_provenance",
         contributing_mappings={
             "physical_analysis_surface_mapping": {
                 "file": "rw-wps-era5-arco-netcdf-donor.mapping.json",
-                "sha256": "fc6d7a02be6610e29b8f4da8c723c3ce32a55407a4fd70543ab81bf2c7034682",
+                "sha256": "0eb33d4f59f1ecc56a0413cf32510ec9511525ab12e6055bc62de59ef07ea687",
             },
         },
     ),
     "earth2-pl13-q-gfs-netcdf-v1": _profile(
         "rw-wps-earth2-pl13-q-gfs-netcdf",
         source_format="netcdf",
-        mapping="7ce88cdbf032252329e166ef2a7c465de93a9dbdfab076d80fafd32bbc59e9f2",
-        composition="3f5ce2527fb36a2d85db1d0f1d46a55c81e6dcca01a0ec3aff7fa2e533313b11",
-        provenance="80777b61866d834251b9ca7985f45ea828b2c2b2100167b189048f2202173ddf",
+        mapping="529d1817d577a401261ba540dcda640c57806ff240d5e65dc011a00d087ead76",
+        composition="5c488572fa57247401da6f71d3aac2c35c0f07c66954933f9d18d3dfa16c56fa",
+        provenance="2e0f1ee196bb021770fe65d3594e60c5e6327896086ec39d41a47755b74faa0f",
         data_role="physical_analysis_surface_data",
         provenance_role="physical_analysis_surface_provenance",
         contributing_mappings={
             "physical_analysis_surface_mapping": {
                 "file": "rw-wps-earth2-gdas-donor.mapping.json",
-                "sha256": "e24542b3a9747c37614451d29eb4047b5f17f6068e3e63c299a2cc5367d8d8a1",
+                "sha256": "76e7aac0a3b7b5653faaeaac5b37cdf4d8e760cdb5d4f348cb8d0770a865f0f0",
             },
         },
     ),
     "earth2-pl13-q-ifs-netcdf-v1": _profile(
         "rw-wps-earth2-pl13-q-ifs-netcdf",
         source_format="netcdf",
-        mapping="3880baab923f8ca07bbb059795a086142fd76f26a5258e9e96f2b241061ef8d6",
-        composition="a0a8a80ac1fba9b2f667e9af7f429ec94942323e86fe19e362d20f77f765d1fc",
-        provenance="9d7c77993758783d5744787c51645862bcd40f175a250503fb5a43b29a9f35b8",
+        mapping="0272c36c71f4291535c32e609c1880860bb876a981540dabd848c1cc0b62a7c0",
+        composition="04da808f42efb5639bf9320277f1393a59e79fa61b8b53f4d157edd0c5238997",
+        provenance="c36ed78faf190fa64a74c56a96a0a824fd726e603c6d450cd49f4b5e4cc80404",
         data_role="physical_analysis_surface_data",
         provenance_role="physical_analysis_surface_provenance",
         contributing_mappings={
             "physical_analysis_surface_mapping": {
                 "file": "rw-wps-earth2-ifs-donor.mapping.json",
-                "sha256": "4ab9f09a7197013518f485bc613fd8cd49a826647b91de98f2bfd1e1289fcee3",
+                "sha256": "aff5b36bdda29f11afe745a0364600cd0be429d4a9e0caea6f4243b54412442e",
             },
             # Sea ice: ECMWF open data publishes no concentration; the IFS
             # donor's fetch route takes the same cycle's GFS analysis ICEC
             # (role seaice_data), bound to the nearest 0.25-degree cell.
             "seaice_mapping": {
                 "file": "rw-wps-earth2-gdas-donor.mapping.json",
-                "sha256": "e24542b3a9747c37614451d29eb4047b5f17f6068e3e63c299a2cc5367d8d8a1",
+                "sha256": "76e7aac0a3b7b5653faaeaac5b37cdf4d8e760cdb5d4f348cb8d0770a865f0f0",
             },
         },
         contributing_provenances={
@@ -784,37 +784,37 @@ _PACKAGED_PROFILES = MappingProxyType({
     "earth2-sparse-r-gfs-netcdf-v1": _profile(
         "rw-wps-earth2-sparse-r-gfs-netcdf",
         source_format="netcdf",
-        mapping="36bbacf994db8edbea01b91d1c4532a9891837e88acf55ffdd48cd262bf5f56a",
-        composition="f8ca19754a1e5cec8f5878975df6cccba3ed1a1e175ff8c7a8560cf27e45c933",
-        provenance="2e29f28ea798f1e67e334ba0e29f43875bb3b2097391ab463485573f0a21ade1",
+        mapping="fb30f85c61195eef812d1c6c090f2f899dcff19c3d3e65459005d3c6092c8731",
+        composition="20300a1f506d9967f117f32ef0a37966fc3daf05b105dc3740ad29a9e15a32df",
+        provenance="da211e1692e0cc5fe42314750f6d4e51b4e73ed3328cf453cc8e57a6e2c87d45",
         data_role="physical_analysis_surface_data",
         provenance_role="physical_analysis_surface_provenance",
         contributing_mappings={
             "physical_analysis_surface_mapping": {
                 "file": "rw-wps-earth2-gdas-donor.mapping.json",
-                "sha256": "e24542b3a9747c37614451d29eb4047b5f17f6068e3e63c299a2cc5367d8d8a1",
+                "sha256": "76e7aac0a3b7b5653faaeaac5b37cdf4d8e760cdb5d4f348cb8d0770a865f0f0",
             },
         },
     ),
     "earth2-sparse-r-ifs-netcdf-v1": _profile(
         "rw-wps-earth2-sparse-r-ifs-netcdf",
         source_format="netcdf",
-        mapping="baf137c563208c250ee9f7aa13d9fdc1519830e668dd47afa4a65c17a8fddbfc",
-        composition="ac5a6139533525064059bbf8c933b149f93b1e42b053c0ea972b017ca0e59c5f",
-        provenance="6c9f338b2ddd3656b2ab64f9b2ca79abd335523c7a0e2ebc3e30e36c002f2d9e",
+        mapping="b59f3ae92faf017a534477410406ef3a4e07df0a640fafcb8d7d1b41bea293d7",
+        composition="a5c6c55bbb530844e50047abd414d6db553924b7f1bc93128bd5da2ed7fe03b4",
+        provenance="6db4e0cc0dfd7acf8dbcc5098c7234b856c15416d85977c09e88343ff3cfbb1d",
         data_role="physical_analysis_surface_data",
         provenance_role="physical_analysis_surface_provenance",
         contributing_mappings={
             "physical_analysis_surface_mapping": {
                 "file": "rw-wps-earth2-ifs-donor.mapping.json",
-                "sha256": "4ab9f09a7197013518f485bc613fd8cd49a826647b91de98f2bfd1e1289fcee3",
+                "sha256": "aff5b36bdda29f11afe745a0364600cd0be429d4a9e0caea6f4243b54412442e",
             },
             # Sea ice: ECMWF open data publishes no concentration; the IFS
             # donor's fetch route takes the same cycle's GFS analysis ICEC
             # (role seaice_data), bound to the nearest 0.25-degree cell.
             "seaice_mapping": {
                 "file": "rw-wps-earth2-gdas-donor.mapping.json",
-                "sha256": "e24542b3a9747c37614451d29eb4047b5f17f6068e3e63c299a2cc5367d8d8a1",
+                "sha256": "76e7aac0a3b7b5653faaeaac5b37cdf4d8e760cdb5d4f348cb8d0770a865f0f0",
             },
         },
         contributing_provenances={
@@ -827,52 +827,52 @@ _PACKAGED_PROFILES = MappingProxyType({
     "earth2-pl13-rh-netcdf-v1": _profile(
         "rw-wps-earth2-pl13-rh-netcdf",
         source_format="netcdf",
-        mapping="abceb83c784e6749fd650af10463b2b23bee32f86b1b5829d71fd60fae9c773d",
-        composition="8b88da8dd45e6d2067babdd3706df8b3c11321fcc5d7ea02a479360b3564871b",
-        provenance="e7e4ead6b5e269ebbba8682461f37815bffe9b4804607af1526b242006fe65d9",
+        mapping="2d4b7312fcdd83b7cc62b3dd5f472d3fc94a5834a65ad69d2e85619fb328d273",
+        composition="bb20dfd16ec30d36f6fcb87f38d9b182475d30e329cfc3359cec7947ad32d974",
+        provenance="18bdf0efcec53e64d545f2ab967f33032e6acfc36035bbfd6a357d4797b3c50c",
         data_role="physical_analysis_surface_data",
         provenance_role="physical_analysis_surface_provenance",
         contributing_mappings={
             "physical_analysis_surface_mapping": {
                 "file": "rw-wps-era5-arco-netcdf-donor.mapping.json",
-                "sha256": "fc6d7a02be6610e29b8f4da8c723c3ce32a55407a4fd70543ab81bf2c7034682",
+                "sha256": "0eb33d4f59f1ecc56a0413cf32510ec9511525ab12e6055bc62de59ef07ea687",
             },
         },
     ),
     "earth2-pl13-rh-gfs-netcdf-v1": _profile(
         "rw-wps-earth2-pl13-rh-gfs-netcdf",
         source_format="netcdf",
-        mapping="3113c80d149eec08dd3747a2955bd281c2746fbe394da41d584356253c458dad",
-        composition="3f5ce2527fb36a2d85db1d0f1d46a55c81e6dcca01a0ec3aff7fa2e533313b11",
-        provenance="3df59fd76ffcac01aa98d431fa77cd591b951012b9e9856f28af9bdc5db92e7e",
+        mapping="803da5b3f4a2dce4391591c6fe83aa5170cc94c003c1a5bf8bf20d41b2a0bad9",
+        composition="5c488572fa57247401da6f71d3aac2c35c0f07c66954933f9d18d3dfa16c56fa",
+        provenance="7bb015276a5419babe33c4aeb9019fdc80f53a81bdc977c6906d76965300348c",
         data_role="physical_analysis_surface_data",
         provenance_role="physical_analysis_surface_provenance",
         contributing_mappings={
             "physical_analysis_surface_mapping": {
                 "file": "rw-wps-earth2-gdas-donor.mapping.json",
-                "sha256": "e24542b3a9747c37614451d29eb4047b5f17f6068e3e63c299a2cc5367d8d8a1",
+                "sha256": "76e7aac0a3b7b5653faaeaac5b37cdf4d8e760cdb5d4f348cb8d0770a865f0f0",
             },
         },
     ),
     "earth2-pl13-rh-ifs-netcdf-v1": _profile(
         "rw-wps-earth2-pl13-rh-ifs-netcdf",
         source_format="netcdf",
-        mapping="129661c93e1ba1017ca3030db89551b8d7144b4dd4d1fbd5a4fd6eacb55c5685",
-        composition="a0a8a80ac1fba9b2f667e9af7f429ec94942323e86fe19e362d20f77f765d1fc",
-        provenance="66369e2d6ee1750f8d09b0ca9e64ec02d63952a026931088a13ac330e5024688",
+        mapping="d8805cbf80aab48dd3047a7cd9768c78e82b6315a328883c7a2e7b6840dae3b6",
+        composition="04da808f42efb5639bf9320277f1393a59e79fa61b8b53f4d157edd0c5238997",
+        provenance="a811349f4d226412b41203c0513fde35028773e4dd700d0860e33592f3159140",
         data_role="physical_analysis_surface_data",
         provenance_role="physical_analysis_surface_provenance",
         contributing_mappings={
             "physical_analysis_surface_mapping": {
                 "file": "rw-wps-earth2-ifs-donor.mapping.json",
-                "sha256": "4ab9f09a7197013518f485bc613fd8cd49a826647b91de98f2bfd1e1289fcee3",
+                "sha256": "aff5b36bdda29f11afe745a0364600cd0be429d4a9e0caea6f4243b54412442e",
             },
             # Sea ice: ECMWF open data publishes no concentration; the IFS
             # donor's fetch route takes the same cycle's GFS analysis ICEC
             # (role seaice_data), bound to the nearest 0.25-degree cell.
             "seaice_mapping": {
                 "file": "rw-wps-earth2-gdas-donor.mapping.json",
-                "sha256": "e24542b3a9747c37614451d29eb4047b5f17f6068e3e63c299a2cc5367d8d8a1",
+                "sha256": "76e7aac0a3b7b5653faaeaac5b37cdf4d8e760cdb5d4f348cb8d0770a865f0f0",
             },
         },
         contributing_provenances={
@@ -886,8 +886,9 @@ _PACKAGED_PROFILES = MappingProxyType({
     # selector still pins subcenter=0 against the S3/EAGLE imposter) made
     # RUNNABLE by borrowing the six canonicals AIGFS does not publish --
     # terrain, land mask, skin temperature, 2 m humidity, and the
-    # four-layer soil column -- from the SAME CYCLE's GDAS 0.25-degree
-    # analysis through the cross-source composition (field_sources,
+    # four-layer soil column -- from the SAME CYCLE's GFS 0.25-degree
+    # analysis (its f000 posts before the first AIGFS lead; the GDAS file
+    # of the cycle, taken until 3.0.19, posts three hours later) through the cross-source composition (field_sources,
     # source_cycle_analysis_broadcast clock).  Surface pressure, which
     # AIGFS does not publish either, is derived at every lead from its own
     # mean-sea-level pressure at the analysis terrain height, so the
@@ -901,17 +902,17 @@ _PACKAGED_PROFILES = MappingProxyType({
     "aigfs-gdas-hybrid-grib2-v1": _profile(
         "rw-wps-aigfs-gdas-hybrid-grib2",
         source_format="grib2",
-        mapping="50f2bbaccaba1cf65e7fc36d9a359e078fec5bf611ef8305fe524c97cbe79cd5",
-        composition="ebdab1be2dca0ea0f071178bdabd180a20aa12fc2410bd1583e7eb7db7f822ae",
-        provenance="2038194bd7f0b65f34cd0c9c8ef3d23c2103fd50a244aa5bcbcb3c3780c2134a",
+        mapping="a12cf1d8eb8453387d3f0c28e23c0d1626c0155d2d5938771d11f05978933c55",
+        composition="a7d1a0ed760d8eecd93ac2b888b743e8d2ec04b20534fc07847fc6da41d357dd",
+        provenance="d39f190c6a15f00a4671fc4a02b1d0fedbc2e68eab30dfa50be67748b3507113",
         data_role="physical_analysis_surface_data",
         provenance_role="physical_analysis_surface_provenance",
         contributing_mappings={
             "physical_analysis_surface_mapping": {
                 "file": "rw-wps-gdas-pgrb2-donor.mapping.json",
                 "sha256": (
-                    "588c943fa7ec42eddd823fdb82d23e6b06e44c07b9b51ef6"
-                    "300706b40b9e79dd"
+                    "a335ac3d0fb92c634344aa447c9932e0cfb39095a2ca8b56"
+                    "950d10121a334771"
                 ),
             },
         },
@@ -936,7 +937,7 @@ _PACKAGED_PROFILES = MappingProxyType({
     "gefs-v11-flat-grib2-v1": _profile(
         "rw-wps-gefs-v11-flat-grib2",
         source_format="grib2",
-        mapping="5e681abdde9e0506984cdb0717b7f4198c64b9dea019676a05ccd2cb2d00c2f4",
+        mapping="2d69d2afb27384a393c0880634c7a990e54e442d5d1b4df6f79ab1bc9536354f",
         composition="20b454f08f5a6a1995e9c3051cfd75c0f7a87948038794a7df5df9c96b554658",
         provenance="8659bf35897a1c35a01fce996f5ce5c5682701c2198944485bce3947baf03dd0",
         data_role="gefs_member_in_band_surface",
@@ -945,7 +946,7 @@ _PACKAGED_PROFILES = MappingProxyType({
     "gefs-v11-grib2-v1": _profile(
         "rw-wps-gefs-v11-grib2",
         source_format="grib2",
-        mapping="0b5a87a42485a9effc91ea22930b2030ea0f3a23797578993648c83a5f667a82",
+        mapping="d65f44aa8455771731c8aec4e5ed023e03663aad6bf4e4004c424e5aaf5ea95b",
         composition="65fa7756915f178d96ac67455f381caba3d466c2b33efe86eaeedf54d542a4fc",
         provenance="815a4bee91429d90d29a1a172f9e7e2e1479e7538cb3fa5e5c2fde0eb1b69739",
         data_role="gefs_member_in_band_surface",
@@ -954,7 +955,7 @@ _PACKAGED_PROFILES = MappingProxyType({
     "gefs-ensemble-grib2-v1": _profile(
         "rw-wps-gefs-ensemble-grib2",
         source_format="grib2",
-        mapping="e6ea614ba7c37ca3fc5dd1d9b17d6fb1055f6ac58dc1ef905752705847f66f23",
+        mapping="4464aaa05df2ac226f386f14b19cadda30eb792fff3af66060a0aedd5f5752e1",
         composition="f7db1f0399456334c86b4aad0a1591a3e1faf38fba190d7a439ce96fecebf529",
         provenance="5f7644c1cb68f06a347602d60b63443170c33973efa98e530c254a463f3fe154",
         data_role="gefs_member_in_band_surface",
@@ -970,17 +971,32 @@ _PACKAGED_PROFILES = MappingProxyType({
     # only, so the profile is normalized first by the same GDT-101 stage
     # as ICON global; the remapped intermediates carry the regular-window
     # names and the same product sections, so the mapping, composition and
-    # provenance documents (and their digests) are unchanged.
+    # provenance documents read them as before.
     "icon-eu-regular-grib2-v1": _profile(
         "rw-wps-icon-eu-regular-grib2",
         source_format="grib2",
-        mapping="ae8075c069206c4f3917830aa769a2c4ef8f39a03ae31b3d7ee8c31c63f23cea",
-        composition="6220800aa224b2ef8ae40d899760d8ed9100d0ce69a44fa06a80e039bdc74b2b",
+        mapping="bc5fb784c689a14e3e9704047781467051d9568c4c9c2c246f024350fb15a9b4",
+        composition="8b6b4bb55c3fcb5db58ba7755138c9b91958e7f025ee2bff54ef6c153119b9a8",
         provenance="79ed94eee82ef0dc90b0e5b4ea79ce437f9006aa80d873bc297542002421fa57",
         data_role="icon_eu_invariant_surface",
         provenance_role="icon_eu_invariant_surface_provenance",
         input_normalizer="icon-eu-gdt101-pressure-v1",
-        normalization="62b84fbee56cb69e6f327296fdbf7e67820bf9a09fe0cfce5720bf29e2258f1a",
+        normalization="8e2f8a3fa9214a8ed9ff3f28a96ee63be286e4e699d127ac10ef87c6bb849cda",
+        contributing_mappings={
+            # Sea ice: DWD publishes none for ICON-EU; the fetch route takes the
+            # ICEC of the newest GFS analysis at least three hours before the
+            # start (role seaice_data), bound to the nearest 0.25-degree cell.
+            "seaice_mapping": {
+                "file": "rw-wps-earth2-gdas-donor.mapping.json",
+                "sha256": "76e7aac0a3b7b5653faaeaac5b37cdf4d8e760cdb5d4f348cb8d0770a865f0f0",
+            },
+        },
+        contributing_provenances={
+            "seaice_provenance": {
+                "file": "rw-wps-gfs-earlier-analysis-seaice.provenance.json",
+                "sha256": "55ca6f280d36af50a0c89a477b50377cf0a81a30c0463f707ea098920bbef292",
+            },
+        },
     ),
     # NCEP's operational AI global ensemble member state (Project EAGLE,
     # 0.25-degree GDT-0 GRIB2, 13 pressure levels), completed by a
@@ -1003,17 +1019,17 @@ _PACKAGED_PROFILES = MappingProxyType({
     "aigefs-member-hybrid-grib2-v1": _profile(
         "rw-wps-aigefs-member-hybrid-grib2",
         source_format="grib2",
-        mapping="c41e43271ba2243d23504e5da1ac7e29bc567dfcf86b0760954595def9e345b8",
-        composition="00e66475aad21fbe9da4b2782991a1a7ed8d080735e04829d72f248b82e1b97a",
-        provenance="7a7feb7c2dcb802bc5f2b7aa787e5490d0f98b991c7f212803fa17e6b6520779",
+        mapping="5fac59fa232d3f6b13c3affb9f216565cb579eaca0b309d1511e15a443c9dd0d",
+        composition="b126517bafccde9c28ca3775162d02cf3f8bce79ffcb230c3a5b9bc7c91f1525",
+        provenance="282a9f38a16d927d31e275b315126653ca085a65916f6504478f2126d9cebe8b",
         data_role="physical_analysis_surface_data",
         provenance_role="physical_analysis_surface_provenance",
         contributing_mappings={
             "physical_analysis_surface_mapping": {
                 "file": "rw-wps-gdas-pgrb2-donor.mapping.json",
                 "sha256": (
-                    "588c943fa7ec42eddd823fdb82d23e6b06e44c07b9b51ef6"
-                    "300706b40b9e79dd"
+                    "a335ac3d0fb92c634344aa447c9932e0cfb39095a2ca8b56"
+                    "950d10121a334771"
                 ),
             },
         },
@@ -1035,7 +1051,7 @@ _PACKAGED_PROFILES = MappingProxyType({
     "rrfs-prslev-2dfld-state-grib2-v1": _profile(
         "rw-wps-rrfs-prslev-2dfld-state-grib2",
         source_format="grib2",
-        mapping="339ec07260c3c4202f72b3de2f9c3112cce59189252835af69fbb52e9511b698",
+        mapping="1c2e099b455353321a4938a7b46318e17e634cd490aeb9644ac9b1a67b2dfac6",
         composition="b57bc35aa7d210fc51011164f0e4f826e1e9f8e0f348c930ccf0037bd923a41b",
         provenance="e364f22ec917bfd991ec3bb756aa49b697d03c7cd425d40a35501dd769f279de",
         data_role="rrfs_prslev_2dfld_in_band_surface",
@@ -1044,7 +1060,7 @@ _PACKAGED_PROFILES = MappingProxyType({
     "rrfs-prslev-2dfld-grib2-v1": _profile(
         "rw-wps-rrfs-prslev-2dfld-grib2",
         source_format="grib2",
-        mapping="6b89a9d1eed5ad8868505e5560301599736837340ca2fb8d87dd4fdf872d68cb",
+        mapping="1e6acf49820a1a916fc9b87ace96e12081f855fb8e2922064c1fd1084314406d",
         composition="a632eae5203e92eeb4f6af5ee1fcfe2f24c1e03c7a5124f73a669fbb4e1ca6b1",
         provenance="e364f22ec917bfd991ec3bb756aa49b697d03c7cd425d40a35501dd769f279de",
         data_role="rrfs_prslev_2dfld_in_band_surface",
@@ -1065,8 +1081,8 @@ _PACKAGED_PROFILES = MappingProxyType({
     "rrfs-ens-member-companion-grib2-v1": _profile(
         "rw-wps-rrfs-ens-member-companion-grib2",
         source_format="grib2",
-        mapping="f58e747dd82dc80cd6d58f3c60eaa19f3bb4ec133bd4d4b769cdd9966b428e01",
-        composition="242d529a511e21bbb2a62195a49320b1547fb4f606cd03e58d0af5d4a776b7b6",
+        mapping="8f5d9a9a6e35899330b2938c2ee4897ed06973fe2b9929515de4c31e8474150e",
+        composition="8cbf09e3507850a8a0eb99b10a1376c62600fb54b6788cbeed80f88e75de5c72",
         provenance="e1c3997fb2b0e24cfcc671347d3cd6aea68af7f39523e5bc86040a87102649e9",
         data_role="rrfs_ens_member_in_band_surface",
         provenance_role="rrfs_ens_member_in_band_surface_provenance",
@@ -1079,7 +1095,7 @@ _PACKAGED_PROFILES = MappingProxyType({
         contributing_mappings={
             "rrfs_ens_companion_mapping": {
                 "file": "rw-wps-rrfs-prslev-2dfld-grib2.mapping.json",
-                "sha256": "6b89a9d1eed5ad8868505e5560301599736837340ca2fb8d87dd4fdf872d68cb",
+                "sha256": "1e6acf49820a1a916fc9b87ace96e12081f855fb8e2922064c1fd1084314406d",
             },
         },
     ),
@@ -1092,8 +1108,8 @@ _PACKAGED_PROFILES = MappingProxyType({
     "rrfs-ens-ak-member-companion-grib2-v1": _profile(
         "rw-wps-rrfs-ens-member-companion-ak-grib2",
         source_format="grib2",
-        mapping="129893c091bd3d9ded2627a342c2afa485da909c3bf58253fe987fef69712449",
-        composition="376b9e15f27f264d34a1f8c5c1bf79a524d2a77e084670116f14997699bb4045",
+        mapping="0aacfddf12b5ef41875fc478626d077e995131bbfe5e1d86a11ae920973ea5ed",
+        composition="5de254239c9c05f3cc81b7ff6ef1acc3b5743845ccf8a8f2862e5c5c8326beea",
         provenance="5f5a63f6866f91b0950bd22b7d2d9414400049b6f4b36870cce50aa6628a1c0e",
         data_role="rrfs_ens_member_in_band_surface",
         provenance_role="rrfs_ens_member_in_band_surface_provenance",
@@ -1106,15 +1122,15 @@ _PACKAGED_PROFILES = MappingProxyType({
         contributing_mappings={
             "rrfs_ens_companion_mapping": {
                 "file": "rw-wps-rrfs-prslev-2dfld-ak-grib2.mapping.json",
-                "sha256": "351d25a3a76a9b336249ea7054081e301b7fa32b18580897a4380b2f04742210",
+                "sha256": "aa3ac4a3196d30ecdabb4489056462a608efbb90969ef26def0ba840bdfcc225",
             },
         },
     ),
     "rrfs-ens-hi-member-companion-grib2-v1": _profile(
         "rw-wps-rrfs-ens-member-companion-hi-grib2",
         source_format="grib2",
-        mapping="4a02a7c77d225cea72e5262723e11ff32be5706834221369e8ae564ab23469fc",
-        composition="867ad2b9c9252b347fa57cfe405e14aff929a95b48a13cb28ed94f40e44c4127",
+        mapping="34fc29e51651c073686093284a4c04d75ef7d0b296bf7b75de39e2e7aa0097cf",
+        composition="77f974e048a5496ccbf8ebb259fd048127ec8b5f2c0f96f9683e42b4ccb1261b",
         provenance="eb449444d7512c439ec09fc43ee7394619c0a373aec428875ce0abb8edf85e20",
         data_role="rrfs_ens_member_in_band_surface",
         provenance_role="rrfs_ens_member_in_band_surface_provenance",
@@ -1127,15 +1143,15 @@ _PACKAGED_PROFILES = MappingProxyType({
         contributing_mappings={
             "rrfs_ens_companion_mapping": {
                 "file": "rw-wps-rrfs-prslev-2dfld-hi-grib2.mapping.json",
-                "sha256": "6396ce9ee7875cb00f37e679f94e7ed0ee807ec9d8b7f4957e1795d17eac130c",
+                "sha256": "3f9379de4f76fe7e9ec5828b3c838adab847632f7e25ca4425447c1dc95ccfa2",
             },
         },
     ),
     "rrfs-ens-pr-member-companion-grib2-v1": _profile(
         "rw-wps-rrfs-ens-member-companion-pr-grib2",
         source_format="grib2",
-        mapping="85d7d803eea01c31808b779a14a1e04c82aa072f630d97e0497f9762849c9213",
-        composition="80156e099472350e501799f2cc43da02813f516dd2c1314f3df65edceb0a787e",
+        mapping="a6248786cec14d4e093482ba2349a40477f59a41c98ea86f6a52a2fc8ce2d7b8",
+        composition="19cac1a34e60d0d44b90ed7a2b6cdd14ea2559e8fede04a147e2ea0fb58ba5e8",
         provenance="f308a47edb3a29ed13ccf290ea73acc469c3d9936e92e680cd9ec82243f946cd",
         data_role="rrfs_ens_member_in_band_surface",
         provenance_role="rrfs_ens_member_in_band_surface_provenance",
@@ -1148,7 +1164,7 @@ _PACKAGED_PROFILES = MappingProxyType({
         contributing_mappings={
             "rrfs_ens_companion_mapping": {
                 "file": "rw-wps-rrfs-prslev-2dfld-pr-grib2.mapping.json",
-                "sha256": "f37a3289846f6039e5e516bee361eb6930527d27b38cd1ed520a71ac6c353e5d",
+                "sha256": "bf06cb581545325c89fb27c89d36910145f858ed67802bef0879c34a92f30e01",
             },
         },
     ),
@@ -1161,8 +1177,8 @@ _PACKAGED_PROFILES = MappingProxyType({
         "rw-wps-rrfs-ens-member-companion-condensate-grib2",
         source_format="grib2",
         mapping_stem="rw-wps-rrfs-ens-member-companion-grib2",
-        mapping="f58e747dd82dc80cd6d58f3c60eaa19f3bb4ec133bd4d4b769cdd9966b428e01",
-        composition="bdda8ad0caa7cff71f65a2acea84bd2206824e51dfd6abd9c4c3d984ea12150f",
+        mapping="8f5d9a9a6e35899330b2938c2ee4897ed06973fe2b9929515de4c31e8474150e",
+        composition="0a74f44a5434ce16e4f839e5bec6644bb7cf974766ef445118d78bd9675e6b80",
         provenance="f4af7da7771441cae1d16401a253ccb718831c596a7080228e89c6f0f7826855",
         data_role="rrfs_ens_member_in_band_surface",
         provenance_role="rrfs_ens_member_in_band_surface_provenance",
@@ -1175,7 +1191,76 @@ _PACKAGED_PROFILES = MappingProxyType({
         contributing_mappings={
             "rrfs_ens_companion_mapping": {
                 "file": "rw-wps-rrfs-prslev-2dfld-state-grib2.mapping.json",
-                "sha256": "339ec07260c3c4202f72b3de2f9c3112cce59189252835af69fbb52e9511b698",
+                "sha256": "1c2e099b455353321a4938a7b46318e17e634cd490aeb9644ac9b1a67b2dfac6",
+            },
+        },
+    ),
+    # The same lent condensate on Alaska, Hawaii and Puerto Rico: each member
+    # takes the five from the deterministic RRFS of its own map (3.0.20).
+    # Derived from the CONUS documents by specs/rrfs-ens-domains.profile-spec.json.
+    "rrfs-ens-ak-member-companion-condensate-grib2-v1": _profile(
+        "rw-wps-rrfs-ens-member-companion-condensate-ak-grib2",
+        source_format="grib2",
+        mapping_stem="rw-wps-rrfs-ens-member-companion-ak-grib2",
+        mapping="0aacfddf12b5ef41875fc478626d077e995131bbfe5e1d86a11ae920973ea5ed",
+        composition="3570a7b95fb138451488213cf50fe21b4fe938ddde579dfe4a0559c65ba0b78c",
+        provenance="9681be4bf97bddb552ca2fc6a3120843d76da02f5722e64630836c06bbc79b3a",
+        data_role="rrfs_ens_member_in_band_surface",
+        provenance_role="rrfs_ens_member_in_band_surface_provenance",
+        contributing_provenances={
+            "rrfs_ens_companion_provenance": {
+                "file": "rw-wps-rrfs-prslev-2dfld-ak-state-grib2.provenance.json",
+                "sha256": "ba273649f1b8efa2b21754aa5fd41159ab4bc06d5e25c9d6a94452ad5df2e2f2",
+            },
+        },
+        contributing_mappings={
+            "rrfs_ens_companion_mapping": {
+                "file": "rw-wps-rrfs-prslev-2dfld-ak-state-grib2.mapping.json",
+                "sha256": "878742c69390c9fe532f5f28507fb5f723affb65ac21e0ad29e60638636a1c1a",
+            },
+        },
+    ),
+    "rrfs-ens-hi-member-companion-condensate-grib2-v1": _profile(
+        "rw-wps-rrfs-ens-member-companion-condensate-hi-grib2",
+        source_format="grib2",
+        mapping_stem="rw-wps-rrfs-ens-member-companion-hi-grib2",
+        mapping="34fc29e51651c073686093284a4c04d75ef7d0b296bf7b75de39e2e7aa0097cf",
+        composition="785f0fc8caca8d5de690cccafb71b2be52cdfb2da4324e4cec688bb1d8888cae",
+        provenance="536ff62c9396b233fc0b284fbc9a258a5ae8878c2f1217bad8f71d07b1c2ad47",
+        data_role="rrfs_ens_member_in_band_surface",
+        provenance_role="rrfs_ens_member_in_band_surface_provenance",
+        contributing_provenances={
+            "rrfs_ens_companion_provenance": {
+                "file": "rw-wps-rrfs-prslev-2dfld-hi-state-grib2.provenance.json",
+                "sha256": "6b9eb5f845d408eb68f731a144f40d675c077731d1c94722cd368a64b679d655",
+            },
+        },
+        contributing_mappings={
+            "rrfs_ens_companion_mapping": {
+                "file": "rw-wps-rrfs-prslev-2dfld-hi-state-grib2.mapping.json",
+                "sha256": "de5b404244ac2564d5a351beaa255b0da8999fe6cf516cf1c93ff5d295b6a723",
+            },
+        },
+    ),
+    "rrfs-ens-pr-member-companion-condensate-grib2-v1": _profile(
+        "rw-wps-rrfs-ens-member-companion-condensate-pr-grib2",
+        source_format="grib2",
+        mapping_stem="rw-wps-rrfs-ens-member-companion-pr-grib2",
+        mapping="a6248786cec14d4e093482ba2349a40477f59a41c98ea86f6a52a2fc8ce2d7b8",
+        composition="d60d217f94f20472810e9ce3253b8fd60311cb4eae742e2e3ec0b4f50bc71a32",
+        provenance="55ceb4c8695b9fab5ed180e9e6222fa9ce82eaecd4c5845ff667d89c39c99d6f",
+        data_role="rrfs_ens_member_in_band_surface",
+        provenance_role="rrfs_ens_member_in_band_surface_provenance",
+        contributing_provenances={
+            "rrfs_ens_companion_provenance": {
+                "file": "rw-wps-rrfs-prslev-2dfld-pr-state-grib2.provenance.json",
+                "sha256": "cef8a35648fdd4c08483e8022ed4e64de004a96d3849a696590728c7367ee9c0",
+            },
+        },
+        contributing_mappings={
+            "rrfs_ens_companion_mapping": {
+                "file": "rw-wps-rrfs-prslev-2dfld-pr-state-grib2.mapping.json",
+                "sha256": "933ea0a1506946b8f350c11a550592f54ffa14716bc926d1a9c9b5532c71b408",
             },
         },
     ),
@@ -1210,8 +1295,8 @@ _PACKAGED_PROFILES = MappingProxyType({
     "era5-model-level-l137-grib2-v1": _profile(
         "rw-wps-era5-model-level-l137-grib2",
         source_format="grib2",
-        mapping="65cfca7fc9fc6be102c796bd481126fe9e22491df8342fbaa1ff54b087fb09c6",
-        composition="f8018559badbe5d974f19406d2b33b1d60942b726c58ced2d08fbcb20cf3833f",
+        mapping="905b9fc86df796ca4f45ba397e780d5a310ca39a8ea7e3f760d02c15cf1886d7",
+        composition="56e212ee9724dae99406a424d6df43ee3cfedb15d76f7deff2e28a83788fa324",
         provenance="3c6477f94c1ab3428c5f3f1d6fb29c57ca9620dfecf41d600ca165df8609da7c",
         data_role="physical_analysis_surface_data",
         provenance_role="physical_analysis_surface_provenance",
@@ -1219,8 +1304,7 @@ _PACKAGED_PROFILES = MappingProxyType({
             "physical_analysis_surface_mapping": {
                 "file": "rw-wps-era5-plev-surface-donor.mapping.json",
                 "sha256": (
-                    "a16c6a9b615d5999030051aa3fb2170de7993467580c4f44"
-                    "840eebd0f1ec5e69"
+                    "3077b7aab1939a836bd216c92f2cd72aaf6fc09bc8efb01fab0ce1e647d2910e"
                 ),
             },
         },
@@ -1352,7 +1436,7 @@ def packaged_member_grammar(grammar_id: str) -> Path:
 _PACKAGED_PHYSICAL_CONTRACTS = MappingProxyType({
     "gfs-pgrb2-0p25-physical-fields-v1": MappingProxyType({
         "file": "rw-wps-gfs-pgrb2-0p25.physical-fields.json",
-        "sha256": "93732b11f63ad5446569f867b97c71d77fe4a3302dca912fd52e383b4a0431a3",
+        "sha256": "ad9622d505b598581d1cfa62f2f5735dd7914f2f7f1be23799a193b88130aeb2",
     }),
     "hrrr-f00-f12-physical-fields-v1": MappingProxyType({
         "file": "rw-wps-hrrr-f00-f12.physical-fields.json",

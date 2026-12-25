@@ -12,6 +12,10 @@ rayon.workspace = true
 serde.workspace = true
 rustwx-core = { path = "../rustwx-core" }
 metrust = { path = "../../vendor/metrust" }
+# The fixed-layer STP of the sounding window, the maps, the ensembles and the GRIB2 file.
+sharprs = { path = "../../vendor/sharprs" }
+# CAPE and CIN: the one parcel of every map, sounding and file.
+wrf-core = { git = "https://github.com/FahrenheitResearch/wrf-rust.git", rev = "93bd2ca670c13fec35bcfc27a58108e6fd71c627", package = "wrf-core", default-features = false, features = ["pure-rust-reader"] }
 
 [dev-dependencies]
 serde_json.workspace = true

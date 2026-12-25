@@ -69,11 +69,3 @@ linear segments would change the temperature law. See `edge_advection` in
 
 In a 3 km forecast, 15-minute estimates shortened a straight rain band
 at hour ten from 209 km to 166 km. The band remained visible.
-
-## Experimental vapor relaxation
-
-`woof run --wrfinput DIR --outdir OUT --qv-relaxation-mass step_start`
-pairs vapor with dry mass at the start of a step during relaxation.
-The default is `standard`. The same 3 km test with this option alone
-kept the hour-ten band at 209 km. See [vapor relaxation](../vapor-relaxation.md)
-for the mass calculation and restart rules.

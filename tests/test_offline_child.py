@@ -296,6 +296,17 @@ def test_the_cross_scheme_contract_is_the_online_ported_set():
         assert "no microphysics-transition contract" in message
 
 
+def test_a_refused_scheme_is_never_called_supported_in_the_same_message():
+    """A TEMPO downscale was told same-scheme downscaling IS supported, and the
+    next check refused exactly that (item 374)."""
+    from woof.offline_child import offline_child_refusal
+
+    tempo = offline_cross_scheme_refusal(900, 28)
+    assert "IS supported" not in tempo and "microphysics-off" not in tempo
+    assert offline_child_refusal(900) in tempo
+    assert "IS supported" in offline_cross_scheme_refusal(0, 28)
+
+
 def test_a_microphysics_off_mixed_edge_is_refused_at_both_sites(tmp_path):
     frame = tmp_path / "parent-mp0.nc"
     _history(frame, datetime(1974, 4, 3, 12), mp=0, ny=18, nx=20)
@@ -470,6 +481,34 @@ def test_parent_initial_state_builds_standalone_numpy_domain(tmp_path):
     incompatible = replace(cfg, hybrid_opt=1)
     with pytest.raises(OfflineChildContractError, match="hybrid_opt"):
         build_offline_child_domain_state(initial, incompatible, array_module=np)
+
+
+@pytest.mark.parametrize("centre", [180.0, -97.0])
+def test_a_childs_longitudes_cross_the_date_line_with_its_parents(tmp_path, centre):
+    """The child's radiation, aerosol climatology and maps read these columns.
+
+    Interpolated as plain numbers, 179.9 beside -179.9 put a band of child
+    columns hours of solar time away from their neighbours.
+    """
+    path = tmp_path / "parent.nc"
+    _history(path, datetime(1974, 4, 3, 12), ny=18, nx=20)
+    unwrapped = centre + 0.1 * (np.arange(20) - 6.5)   # the cut lies under the child
+    with netCDF4.Dataset(path, "a") as dataset:
+        dataset["XLONG"][0] = np.broadcast_to(
+            (unwrapped + 180.0) % 360.0 - 180.0, (18, 20))
+    placement = OfflineChildPlacement(
+        parent_nx=20, parent_ny=18, child_nx=12, child_ny=12,
+        parent_grid_ratio=3, i_parent_start=6, j_parent_start=6)
+    initial = interpolate_parent_initial_state(
+        path, placement, source_mp_physics=8, backend="cpu")
+    ratio = placement.parent_grid_ratio
+    at = (placement.i_parent_start - 1
+          + (np.arange(placement.child_nx) + 0.5) / ratio - 0.5)
+    want = centre + 0.1 * (at - 6.5)
+    got = np.asarray(initial.fields["XLONG"], dtype=np.float64)
+    assert np.abs(got).max() <= 180.0
+    away = (got - want[None, :] + 180.0) % 360.0 - 180.0
+    assert np.abs(away).max() < 1.0e-4
 
 
 # ---------------------------------------------------------------------------
@@ -850,6 +889,28 @@ def test_p3_streamed_lateral_intervals_include_the_rime_pair(tmp_path):
     assert {"qi", "ni", "nr", "qir", "qib"} <= set(interval.fields)
     assert np.isfinite(interval.fields["qir"].west.value).all()
     assert np.all(interval.fields["qir"].west.value != 0.0)
+
+
+@pytest.mark.gpu
+@requires_gpu
+def test_a_downscaled_morrison_child_keeps_its_thompson_parents_rain_number(tmp_path):
+    """The start state zeroed the number its own edge had just carried.
+
+    It then sized the rain by temperature again: 11 times the parent's number
+    in the median rainy cell of a real frame, so 10 dB less echo, while the
+    edge frames kept the parent's.
+    """
+    path = tmp_path / "parent.nc"
+    _history(path, datetime(1974, 4, 3, 12), mp=8, ny=18, nx=20, qnrain=700.0)
+    with netCDF4.Dataset(path, "a") as dataset:
+        dataset["QRAIN"][:] = 5.0e-4
+        dataset["QSNOW"][:] = 5.0e-4
+    child = interpolate_parent_initial_state(
+        path, _p3_placement(), source_mp_physics=8, target_mp_physics=10,
+        backend="cpu").microphysics
+    np.testing.assert_allclose(child["qr"], 5.0e-4, rtol=1e-6)
+    np.testing.assert_allclose(child["nr"], 700.0, rtol=1e-6)
+    assert np.all(child["ns"] > 0.0)            # what the parent has none of
 
 
 @pytest.mark.gpu

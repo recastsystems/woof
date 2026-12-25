@@ -58,6 +58,8 @@ def test_the_row_s_own_start_is_unchanged(tmp_path):
 @pytest.mark.parametrize("words,expected", [
     (["--physics-suite=hrrrv5"], ["--physics-suite", "hrrrv5"]),
     (["--physics-suite", "rrfs_convection_permitting"], ["--physics-suite", "rrfs_convection_permitting"]),
+    (["--physics-suite=hrrrv5", "--physics=config_lsm_scheme=sf_noah"],
+     ["--physics-suite", "hrrrv5", "--physics", "config_lsm_scheme=sf_noah"]),
     (["--physics-suite=gfs_v17"], []),
     (["--physics-suite=convection_permitting"], []),
     ([], []),

@@ -138,60 +138,22 @@ def digest(path, cache=None):
     return result
 
 
-def _cycle_words(link, target, root):
-    return (f"geography symlink cycle: {link} links to {target}, its own ancestor folder in the geography {root}, "
-            f"so the tree never ends and no static can be built from it.  Remove that link, or replace it with "
-            f"the folder it should name; nothing was built")
+_SKIPPED_LINKS: set[str] = set()
 
 
-def geography_cycle_refusal(root):
-    """The refusal words for the first directory link in `root` that names its own ancestor, else None.
-
-    THE BREAKAGE THIS PREVENTS (woof hex 0.7.6 release doors, test host, 8 Dec 2026): a WPS_GEOG holding
-    `landuse_30s/landuse_30s -> landuse_30s` stopped a plain regional run in its static step with exit 2;
-    regional.log and status.json said only "the mesh stage exited 2" and the static log was empty.  The
-    doors call this before any stage, so such a tree is refused by name.  Only folders are walked (no file is
-    read or hashed), in the same order and with the same hidden-entry rule as `geography`; an unreadable
-    or missing root is left to the stage that reads it.  Nothing in the tree is changed.
-    """
-    try:
-        root = Path(root).expanduser().resolve(strict=True)
-    except OSError:
-        return None
-    if not root.is_dir():
-        return None
-
-    def walk(folder, ancestors):
-        actual = folder.resolve(strict=True)
-        if actual in ancestors:
-            return _cycle_words(folder, actual, root)
-        for child in sorted(folder.iterdir()):
-            if not child.name.startswith('.') and child.is_dir():
-                found = walk(child, ancestors | {actual})
-                if found:
-                    return found
-        return None
-
-    try:
-        return walk(root, frozenset())
-    except OSError:
-        return None
-
-
-def door_geography_cycle_refusal(explicit=None):
-    """`geography_cycle_refusal` for the root a door's static step reads: --geog, else woof's own ladder."""
-    root = explicit
-    if root is None:
-        try:
-            from woof import rustwx_static
-        except ImportError:
-            return None
-        root = rustwx_static.default_geog_root()
-    return geography_cycle_refusal(root) if root is not None else None
+def _skip_link(link, target):
+    """One line on stderr, once a process, for a folder link that names its own ancestor."""
+    if str(link) not in _SKIPPED_LINKS:
+        _SKIPPED_LINKS.add(str(link))
+        print(f"geography: skipped {link}, a link back to the folder that holds it ({target})", file=sys.stderr, flush=True)
 
 
 def geography(root, cache):
-    """Content manifest using logical names, following dataset directory links."""
+    """Content manifest using logical names, following dataset directory links.
+
+    A link to a folder that holds it is skipped, in one line. THE BREAKAGE THIS PREVENTS (0.7.6 to 0.7.13): a geography
+    holding ``landuse_30s/landuse_30s -> landuse_30s`` stopped every run before its mesh, though no dataset is read
+    through such a link."""
     root = Path(root).resolve(strict=True)
     if not root.is_dir():
         raise ValueError(f"geography root is not a directory: {root}")
@@ -200,7 +162,8 @@ def geography(root, cache):
     def walk(folder, relative, ancestors):
         actual = folder.resolve(strict=True)
         if actual in ancestors:
-            raise ValueError(_cycle_words(folder, actual, root))
+            _skip_link(folder, actual)
+            return
         for child in sorted(folder.iterdir()):
             name = relative / child.name
             # A hidden entry is never geography: it is left out of the manifest, unread and unhashed, so a
@@ -259,7 +222,7 @@ def _options(options):
     result = list(map(str, options))
     i = 0
     while i < len(result):
-        if result[i] == '--terrain-only':
+        if result[i] in ('--terrain-only', '--native-subpixels'):
             i += 1
         elif result[i] in ('--nominal-dx-m', '--valid-time', '--supersample-30s') and i + 1 < len(result):
             i += 2

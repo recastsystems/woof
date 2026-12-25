@@ -108,7 +108,7 @@ def add_args(parser: argparse.ArgumentParser) -> None:
                         "own forward stays the released float arithmetic")
     g.add_argument("--columns", type=int, default=None, metavar="N",
                    help="with --reverse compiled: N columns evenly spaced over the region's columns (default: every "
-                        "column; the non-orographic drag's reverse takes about 6 ms a column on an RTX 4090)")
+                        "column; the non-orographic drag's reverse takes about 6 ms a column on a 24 GB card)")
 
 
 def knobs_of(args: argparse.Namespace) -> tuple[str, ...]:

@@ -121,7 +121,7 @@ def test_member_profile_declares_its_companion_as_composition_rows():
     assert set(binding["fields"]) == {
         "skin_temperature", "land_fraction", "sea_ice_fraction",
         "snow_water_equivalent", "snow_depth", "soil_temperature",
-        "volumetric_soil_moisture"}
+        "volumetric_soil_moisture", "canopy_water"}
     donor = packaged_contributing_mappings(profile)[binding["mapping_role"]]
     assert json.loads(donor.read_text())["name"] == binding["source_id"]
     mapping = json.loads(authorities["mapping"].read_text(encoding="utf-8"))

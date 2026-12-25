@@ -88,9 +88,10 @@ TAIL_WAIT_DEFAULT_SECONDS = 120.0
 
 
 def _card_free_bytes(visible):
+    from .card_order import smi_word        # ``visible`` is CUDA's word for the card
     try:
         text = subprocess.run([*__import__('woof.gpu_smi', fromlist=['command']).command(), "--query-gpu=memory.free", "--format=csv,noheader,nounits",
-                               "-i", str(visible)], capture_output=True, text=True, timeout=20).stdout
+                               "-i", smi_word(visible)], capture_output=True, text=True, timeout=20).stdout
         return float(text.strip().splitlines()[0]) * 2**20
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return None
@@ -175,7 +176,8 @@ def granted_cards(environ=None):
     if granted and visible and len(granted) != len(visible):
         raise BatchRefusal(f"CARD_QUEUE_CARDS {granted} and CUDA_VISIBLE_DEVICES {visible} name different counts")
     if not visible:
-        visible = granted or ["0"]
+        from .card_order import cuda_words  # the queue grants nvidia-smi's indices
+        visible = cuda_words(granted) or ["0"]
     if not granted:
         granted = [item if item.isdecimal() else str(index) for index, item in enumerate(visible)]
     return list(zip(granted, visible))

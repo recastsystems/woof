@@ -206,7 +206,7 @@ swint_opt = 1
 chem_sets = ""
 chem_sources = ""
 simple_dir_fdb = 0
-smoke_off_reason = "HRRR-Smoke is off by default in 2.9.4 (opt in with --smoke; it currently costs ~11x per step); history is hourly (the 15-min history subset stream is next release)"
+smoke_off_reason = "HRRR-Smoke is off by default (opt in with --smoke); with 2.9.4 a full-CONUS step on 8 RTX 5090 cards took 3.50 s with it against 0.295 s without, and it has not been timed since; history is written at the domain's history interval, hourly unless set"
 bldt = 0.0
 
 [[domain]]

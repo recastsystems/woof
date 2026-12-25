@@ -403,6 +403,35 @@ run took. Captures at c5b677748 with CuPy 14.2.0 and CUDA runtime 13.2:
   lane. Its kernel pins still name the source before b70a94a48 (the
   vert_order 5 ladder), the commit that staled it.
 
+## The WENO scalar re-pin of advection, pd_advection and pd_vertical_sl
+
+Transport options 3 and 4 (WENO) for moisture and scalars are compiled under
+`GPUWM_WENO_SCALAR` alone. The pins of both `gpu-receipt-sm120.json` moved from
+`0961d7a0`, `71cc4174` and `e527bf07` to `5646d00b`, `e09d3d43` and `f7ac5ec0`
+on PTX identity: from the text those pins named (ff20ddbb6), and from
+d056cde1c, to this one the four pinned modules compile to the same PTX, every
+entry, for compute_89, compute_90 and compute_120 under the loader's and the
+RawModule options with NVRTC 13.4
+(`tools/kernel_ptx_identity/receipts/oracle-advect-weno-scalars-nvrtc13.4.json`
+and `oracle-advect-weno-scalars-3.1-base-nvrtc13.4.json`). No RTX 5090 ran this
+text. An RTX 5070 Ti did: 2,867,200 production words of each fixture, none
+different, and the receipt of NVRTC 13.2 in the fork's fixture is that capture.
+
+The `no_fma` and `wrf_flux_no_fma` rows of the two RTX 5090 receipts were once
+taken in fast numerics, which drops `--fmad=false`, and so equalled the
+contracted controls. They were taken again on an RTX 5090 on 24 December 2026,
+and a strict capture on an RTX 5070 Ti reproduces every row of both receipts.
+Capture with `GPUWM_NUMERICS=strict`, as in the two commands below.
+
+The WENO text then divided exactly, and the pins moved on to `b123059c`,
+`1a4e5f32` and `b7cfd235`. The four pinned modules compile to the same PTX
+before and after with NVRTC 13.4 and with NVRTC 13.2
+(`tools/kernel_ptx_identity/receipts/oracle-advect-weno-exact-division-nvrtc13.4.json`
+and `.2.json`). On 24 December 2026 an RTX 5090 reproduced all 2,867,200
+production words of each fixture on this text, and an RTX 5070 Ti in strict
+numerics did so for both fixtures under NVRTC 13.4 and for the WRF 4.6.1
+fixture under NVRTC 13.2 (the `b123059c` records in the two `receipts` folders).
+
 ## Certified architectures
 
 Byte identity is certified on Blackwell and newer only: compute capability
@@ -428,8 +457,9 @@ rule (`CERTIFIED_MIN_COMPUTE_MAJOR`) for both advection fixtures:
 
 ## Moving a receipt: `recapture_receipt.py`
 
-A receipt moves only through `recapture_receipt.py`, on the card it names
-(or a card of its architecture):
+A receipt moves through `recapture_receipt.py`, on the card it names (or a
+card of its architecture), or its pins alone move on a PTX identity receipt
+(the re-pin sections above):
 
     python tools/advect_wrf471_oracle/recapture_receipt.py \
         --fixture tests/data/wrf471_advect --scratch <empty dir> --install
@@ -438,7 +468,8 @@ A receipt moves only through `recapture_receipt.py`, on the card it names
 
 It copies the fixture into the scratch folder, runs
 `validate_advect_oracle.py --gpu --controls --mutation` there with every
-`GPUWM_WRF_EXACT*` switch removed, and compares the capture with the receipt
+`GPUWM_WRF_EXACT*` switch removed and strict numerics where `GPUWM_NUMERICS`
+names no mode (the tests' own rule), and compares the capture with the receipt
 the card selects through the fixture's `gpu-receipts.json` (the same index
 the device tests read): every case's measurement and level rows (each carries
 the SHA-256 of its words) and, where the folder stores them, every float32

@@ -13,6 +13,8 @@
           "moisture_fields": "mapped",
           "file": "htessel-soil-class-ifs-9km-0p1.npz",
           "spacing_deg": 0.1,
+          "soils_between_points": true,
+          "soils_between_points_comment": "In a file coarser than this map each point is read against the mean wilting point, field capacity and saturation of the soils round it, with weights that fall to zero at the next file point. Each point's water foretold from the wetness of its neighbours, at borders of soils on all land 56S-60N, rms misfit in 0.001 m3/m3, in the order one point (before), weights to 0.2, 0.25, 0.3 and 0.4 degree, plain 0.5 degree box: ECMWF's IFS open data (28 Jul 2026 and 10 Jul 2025 06Z, all four layers) 50.4, 40.5, 41.4, 42.5, 44.6, 45.5; its two deep layers of 17 Aug 2026 00Z 52.0, 42.3, 43.5, 45.0, 47.5, 48.3; AIFS open data of that cycle (top 28 cm) 53.6, 34.1, 31.7, 30.3, 29.6, 30.3. So the IFS's water belongs to a smaller piece of ground than AIFS's; the file's own spacing serves both. A file on the map's own spacing (0.1 degree) keeps the class of its point.",
           "search_radius_deg": 0.5,
           "description": "ECMWF's soil type (parameter slt, static) of the 9 km IFS land surface at 0.1 degree: sources read through a mapping (IFS and ENS open data, AIFS). ECMWF's open data does not carry the parameter. Checked against the IFS open data of 18 Dec 2026 06Z f024: 99.5 % of land points hold no more water than the class's porosity.",
           "citation": "Soil type file of ERA5-Land (same model grid as the IFS forecast), Munoz Sabater 2019, doi:10.24381/cds.e2161bac, CC BY 4.0. Stored as class numbers; 0 is no soil."
@@ -20,10 +22,12 @@
         {
           "id": "era5",
           "moisture_fields": "native",
+          "mappings": ["ecmwf-era5-model-level-l137-grib2-native", "ecmwf-era5-arco-netcdf-analysis-donor", "earth2-pl13-q-netcdf", "earth2-pl13-rh-netcdf", "earth2-sparse-r-netcdf"],
+          "map_sources": ["ECMWF ERA5"],
           "file": "htessel-soil-class-era5-0p25.npz",
           "spacing_deg": 0.25,
           "search_radius_deg": 1.0,
-          "description": "ERA5's own soil type (parameter slt, static) at 0.25 degree: sources on ERA5's field names (the ERA5 routes). It differs from the 9 km map on 9 % of land.",
+          "description": "ERA5's own soil type (parameter slt, static) at 0.25 degree: sources on ERA5's field names (the ERA5 routes), the mappings named here, whose soil is ERA5's (the Earth2Studio ones take it from ERA5's archive), WPS files with the label in map_sources (hex's ERA5 starts), and met_em files, which do not name their source. It differs from the 9 km map on 9 % of land.",
           "citation": "ERA5 invariant soil type, Hersbach et al. 2020, doi:10.24381/cds.adbb2d47, CC BY 4.0. Stored as class numbers; 0 is no soil."
         }
       ]
@@ -37,6 +41,27 @@
       "description": "RUC LSM (HRRR, RAP, RRFS): nine nodes 0, 1, 4, 10, 30, 60, 100, 160, 300 cm.",
       "node_ladders_cm": [[0, 1, 4, 10, 30, 60, 100, 160, 300]],
       "hydraulics": "SOILPARM:STAS-RUC"
+    },
+    "terra": {
+      "description": "DWD TERRA (ICON global, ICON-EU, ICON-D2): moisture of eight layers of water mass, 0 to 21.87 m, carried on nodes. The first ladder is the mapped route's (the surface, then the layer midpoints, the first at 0.5 cm), the second the node names a WPS file gives them.",
+      "node_ladders_cm": [[0, 0, 2, 6, 18, 54, 162, 486, 1458], [1, 2, 6, 18, 54, 162, 486, 999]],
+      "hydraulics": "terra",
+      "soil_class_maps": [
+        {
+          "id": "icon-13km",
+          "moisture_fields": "mapped",
+          "file": "terra-soil-class-icon-0p125.npz",
+          "spacing_deg": 0.125,
+          "search_radius_deg": 0.5,
+          "description": "DWD's soil type (parameter SOILTYP, static) of the 13 km ICON global model, nearest cell at 0.125 degree. Ice, rock, sea and cells under 5 % land are 0.",
+          "citation": "Deutscher Wetterdienst, ICON open data, CC BY 4.0. Stored as class numbers; 0 is no soil."
+        }
+      ]
+    },
+    "isba": {
+      "description": "Environment and Climate Change Canada's ISBA and SVS land surfaces (HRDPS, RDPS, GDPS): one published layer, 0-10 cm.",
+      "layer_ladders_cm": [[[0, 10]]],
+      "hydraulics": "isba"
     }
   },
   "targets": {
@@ -51,11 +76,39 @@
       "rule": "copy the source moisture unchanged (stock WRF real.exe, gpuwm 2.9.8 and earlier)",
       "evidence": "WOOF NYC 750 m city template (YSU, MM5 surface layer, Noah), HRRR 2026-10-28 12Z, 9 h replay on gpuwm 2.9.9 against 27 ASOS stations. The index remap took Noah's top layer on natural land from 0.150 to 0.106 (RUC wilting points sit above Noah's), latent heat on natural land fell to 40 W/m2 at +4 h against HRRR's 67, and 2 m dew point f04-09 ran -1.74 F against ASOS (rural -1.85, HRRR +0.50). Copying gave 54 W/m2, dew point f04-09 -1.41 F (rural -1.05), dew point RMSE f01-09 3.63 -> 3.45 F, 2 m T RMSE 2.09 -> 2.02 F.",
       "why": "The index remap was measured only for HTESSEL into RUC. RUC into Noah has no evidence for it and scores worse against observations."
+    },
+    {
+      "source": "htessel",
+      "target": "noah",
+      "rule": "copy the source moisture unchanged (stock WRF real.exe, native MPAS-A init_atmosphere)",
+      "evidence": "gpuwm-hex 0.7.14, convection_permitting (Noah), IFS starts at 3 km, 12 h, mean absolute error of the 2 m temperature and dew point against stations, copied and then remapped: Iowa 2026-07-28 12Z (61 stations) 2.52 and 3.32 C, 1.70 and 2.19 C; Spain 2026-06-24 06Z (11) 1.21 and 1.67 C, 2.43 and 2.99 C; Arkansas 2026-08-12 12Z (58) 1.43 and 1.43 C, 1.84 and 1.89 C. The remap took the top layer's mean over land from 0.139 to 0.097 over Spain and from 0.240 to 0.214 over Arkansas.",
+      "why": "HTESSEL's wilting point lies well above Noah's (0.151 against 0.066 for a loam), so the remap dried every ECMWF start on Noah, and it was not better against stations on any of the three days. HTESSEL into RUC still remaps."
+    },
+    {
+      "source": "terra",
+      "target": "noah",
+      "rule": "copy the source moisture unchanged (stock WRF real.exe)",
+      "evidence": "20 Dec 2026 12Z, 31,857 land points of the HRRR grid over the United States, volume fraction, mean size of the difference: against the GFS Noah analysis at 0-10, 10-40, 40-100 and 100-200 cm, ICON copied 0.064, 0.049, 0.059, 0.051 and converted with DWD's own soil type 0.071, 0.057, 0.062, 0.061. Into RUC the conversion is closer to the HRRR analysis (4 cm: copied 0.057, converted 0.040; correlation 0.50 and 0.72), so that pair is converted.",
+      "why": "TERRA's wilting point lies above Noah's, as HTESSEL's does, so the index remap dries the start (0-10 cm mean 0.213 copied, 0.198 converted, 0.247 GFS)."
+    },
+    {
+      "source": "isba",
+      "target": "ruc",
+      "rule": "copy the source moisture unchanged (stock WRF real.exe)",
+      "evidence": "20 Dec 2026 12Z, 31,976 land points of the HRRR grid over the United States, volume fraction, mean size of the difference: against the HRRR analysis of 0-10 cm, RDPS copied 0.094 and converted 0.117 (17,348 points, HRDPS 0.091 and 0.119).",
+      "why": "The publisher gives no map of its soil classes. With the target grid's own texture in their place the conversion dries a start that is already drier than the analysis (mean 0.101 copied, 0.083 converted, 0.191 HRRR)."
+    },
+    {
+      "source": "isba",
+      "target": "noah",
+      "rule": "copy the source moisture unchanged (stock WRF real.exe)",
+      "evidence": "20 Dec 2026 12Z, 31,976 land points of the HRRR grid over the United States, volume fraction, mean size of the difference: against the GFS Noah analysis of 0-10 cm, RDPS copied 0.151 and converted 0.158 (17,348 points, HRDPS 0.167 and 0.182).",
+      "why": "As for RUC: no map of the source's soil classes, and the conversion is further from the analysis."
     }
   ],
   "hydraulics": {
     "htessel": {
-      "citation": "IFS Documentation Cy47r3 Part IV (Physical processes), Table 8.9: van Genuchten soil classes of HTESSEL (Balsamo et al. 2009, J. Hydrometeor. 10, 623-643). Field capacity at -0.33 bar, permanent wilting point at -15 bar.",
+      "citation": "IFS Documentation Cy47r3 Part IV (Physical processes), Table 8.9: van Genuchten soil classes of HTESSEL (Balsamo et al. 2009, J. Hydrometeor. 10, 623-643). Field capacity at -0.10 bar, permanent wilting point at -15 bar.",
       "classes": {
         "1": {"name": "coarse", "wilting_point": 0.059, "field_capacity": 0.244, "saturation": 0.403},
         "2": {"name": "medium", "wilting_point": 0.151, "field_capacity": 0.347, "saturation": 0.439},
@@ -67,12 +120,85 @@
       },
       "porosity_tolerance": 0.005,
       "class_from_stas": {
-        "comment": "Used only where the source's own class is not known (no class map at the point, or a route that passes no position), and never with a class that cannot hold the water found there. The target grid's own 16-class STAS (USDA) texture, assigned to the FAO texture class HTESSEL uses by the FAO class limits (coarse: clay < 18 % and sand > 65 %; medium: clay 18-35 % with sand > 15 %, or clay < 18 % with sand 15-65 %; medium fine: clay < 35 % and sand < 15 %; fine: clay 35-60 %; very fine: clay > 60 %) at each USDA class's centroid. The source cell's moisture index is formed with the source model's hydraulics for the soil at the point; the horizontal texture structure is the separate soil_downscale step.",
+        "comment": "Used only where the source's own class is not known (no class map within reach of the point, or a caller that passes no position), and never with a class that cannot hold the water found there. The target grid's own 16-class STAS (USDA) texture, assigned to the FAO texture class HTESSEL uses by the FAO class limits (coarse: clay < 18 % and sand > 65 %; medium: clay 18-35 % with sand > 15 %, or clay < 18 % with sand 15-65 %; medium fine: clay < 35 % and sand < 15 %; fine: clay 35-60 %; very fine: clay > 60 %) at each USDA class's centroid. The source cell's moisture index is formed with the source model's hydraulics for the soil at the point; the horizontal texture structure is the separate soil_downscale step.",
         "1": 1, "2": 1, "3": 1, "4": 2, "5": 3, "6": 2, "7": 2, "8": 3, "9": 2,
         "10": 4, "11": 4, "12": 4, "13": 6, "15": 2, "16": 2
       }
+    },
+    "terra": {
+      "citation": "ICON 2024.07 (public release, BSD-3-Clause), src/lnd_phy_schemes/sfc_terra_data.f90: pore volume, field capacity and plant wilting point by soil type (Doms et al. 2011, COSMO Part II, Table 11.1).",
+      "classes": {
+        "3": {"name": "sand", "wilting_point": 0.042, "field_capacity": 0.196, "saturation": 0.364},
+        "4": {"name": "sandy loam", "wilting_point": 0.1, "field_capacity": 0.26, "saturation": 0.445},
+        "5": {"name": "loam", "wilting_point": 0.11, "field_capacity": 0.34, "saturation": 0.455},
+        "6": {"name": "loamy clay", "wilting_point": 0.185, "field_capacity": 0.37, "saturation": 0.475},
+        "7": {"name": "clay", "wilting_point": 0.257, "field_capacity": 0.463, "saturation": 0.507},
+        "8": {"name": "peat", "wilting_point": 0.265, "field_capacity": 0.763, "saturation": 0.863}
+      },
+      "porosity_tolerance": 0.005,
+      "class_from_stas": {
+        "comment": "Used only where DWD's own soil type is not known. The target grid's 16-class STAS (USDA) texture, assigned to the TERRA type of the nearest clay and sand share.",
+        "1": 3, "2": 3, "3": 4, "4": 5, "5": 5, "6": 5, "7": 6, "8": 6, "9": 6,
+        "10": 7, "11": 7, "12": 7, "13": 8, "15": 5, "16": 5
+      }
+    },
+    "isba": {
+      "citation": "Noilhan and Mahfouf 1996, Global Planet. Change 13, 145-159, their equations for sand and clay in percent: saturation 0.494305 - 0.00108 sand, wilting point 0.0371342 clay^0.5, field capacity 0.0890467 clay^0.3496; at the sand and clay of each USDA class (Cosby et al. 1984, Water Resour. Res. 20, 682-690).",
+      "classes": {
+        "1": {"name": "sand", "wilting_point": 0.064, "field_capacity": 0.131, "saturation": 0.395},
+        "2": {"name": "loamy sand", "wilting_point": 0.091, "field_capacity": 0.167, "saturation": 0.406},
+        "3": {"name": "sandy loam", "wilting_point": 0.117, "field_capacity": 0.199, "saturation": 0.432},
+        "4": {"name": "silt loam", "wilting_point": 0.134, "field_capacity": 0.218, "saturation": 0.476},
+        "5": {"name": "silt", "wilting_point": 0.083, "field_capacity": 0.156, "saturation": 0.484},
+        "6": {"name": "loam", "wilting_point": 0.158, "field_capacity": 0.245, "saturation": 0.448},
+        "7": {"name": "sandy clay loam", "wilting_point": 0.193, "field_capacity": 0.282, "saturation": 0.432},
+        "8": {"name": "silty clay loam", "wilting_point": 0.217, "field_capacity": 0.306, "saturation": 0.484},
+        "9": {"name": "clay loam", "wilting_point": 0.217, "field_capacity": 0.306, "saturation": 0.46},
+        "10": {"name": "sandy clay", "wilting_point": 0.241, "field_capacity": 0.329, "saturation": 0.438},
+        "11": {"name": "silty clay", "wilting_point": 0.255, "field_capacity": 0.342, "saturation": 0.488},
+        "12": {"name": "clay", "wilting_point": 0.283, "field_capacity": 0.368, "saturation": 0.471}
+      },
+      "class_from_stas": {
+        "comment": "The target grid's own USDA class; organic soil, bedrock and land ice take the loam's values.",
+        "1": 1, "2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7, "8": 8, "9": 9,
+        "10": 10, "11": 11, "12": 12, "13": 6, "15": 6, "16": 6
+      }
     }
   },
+  "soil_temperature_repairs": [
+    {
+      "id": "hrrr",
+      "description": "HRRR over the contiguous United States: the native files, and the pressure files read through a mapping.",
+      "native_fields": ["SOILT", "SOILW"],
+      "mappings": ["noaa-hrrr-native-hybrid-grib2", "noaa-hrrr-conus-pressure-grib2-native"],
+      "map_sources": ["NCEP HRRR Model"],
+      "map_sources_comment": "A WPS intermediate made from RRFS carries this label too (gpuwm/authorities/wps-intermediate-fields.v1.json); its row has the same numbers.",
+      "factor": 0.2, "steepest_c_per_cm": 0.5,
+      "coverage_box": {"comment": "lat/lon box of HRRR's contiguous United States grid; beyond it (Alaska, the Arctic) ground can be frozen for good and nothing was measured", "lat": [21.0, 53.0], "lon": [-134.2, -60.8]},
+      "evidence": "45 winter days, 00 and 12 UTC, 114 USCRN stations. Where HRRR's soil is frozen and the station's is not it is 6.2, 6.1 and 5.5 C too cold at 5, 10 and 20 cm; where both are, 4.9, 4.8 and 5.2; with and without snow. On average soil above freezing is right to 0.4 C. Times 0.2, on winters and stations left out of the fit, the error falls from 6.7 to 6.9 C rms to 2.4 to 2.6 C; GFS's soil has 3.7 to 3.8. Any factor from 0 to 0.3 gives 2.6 to 2.9 C. Without snow HRRR's 0 cm is within 0.8 C of the infrared surface temperature (1,566 cases).",
+      "assumed": "steepest_c_per_cm: no level is warmer than the published surface plus 0.5 C for each cm of depth, the gradient HRRR's own files have (2.0 C over 4 cm on average without snow; 50 W/m2 at 1 W/m/K). The factor alone puts 6 C over those 4 cm; that is what the stations have, but RUC passes heat through its first centimetres as bare soil does, without the cover of grass, and the nights of three forecasts came out 1 to 2 C too warm. No station measures below 100 cm; at 50 cm -4.9 C becomes -1.2, and every deeper level takes the same factor."
+    },
+    {
+      "id": "rrfs",
+      "description": "RRFS over the contiguous United States: the deterministic files, and the ensemble members, whose soil comes from them.",
+      "mappings": ["noaa-rrfs-conus-pressure-plus-surface-grib2-native", "noaa-rrfs-conus-pressure-plus-surface-grib2-native-condensate-and-rh2-state", "noaa-rrfs-ensemble-member-pressure-subset-with-deterministic-companion-grib2"],
+      "map_sources": [],
+      "factor": 0.2, "steepest_c_per_cm": 0.5,
+      "coverage_box": {"comment": "lat/lon box of HRRR's contiguous United States grid; beyond it (Alaska, the Arctic) ground can be frozen for good and nothing was measured", "lat": [21.0, 53.0], "lon": [-134.2, -60.8]},
+      "evidence": "8 cold days against the same stations: 4.9 C too cold and 6.4 C rms at 5 cm where frozen, 1.7 C and 3.4 C rms after the factor. RRFS has no public archive before August 2026.",
+      "assumed": "as for HRRR"
+    },
+    {
+      "id": "rap",
+      "description": "RAP, inside the box measured: its files on every grid it is published on.",
+      "mappings": ["noaa-rap-awp130-hybrid-grib2", "noaa-rap-north-america-pressure-grib2-native", "noaa-rap-north-america-13km-rotated-hybrid-grib2", "noaa-rap-north-america-13km-rotated-pressure-grib2", "noaa-rap-north-america-13km-rotated-pressure-grib2-condensate-and-rh2-state"],
+      "map_sources": ["NCEP RAP Model"],
+      "factor": 0.2, "steepest_c_per_cm": 0.5,
+      "coverage_box": {"comment": "lat/lon box of HRRR's contiguous United States grid; beyond it (Alaska, the Arctic) ground can be frozen for good and nothing was measured", "lat": [21.0, 53.0], "lon": [-134.2, -60.8]},
+      "evidence": "The same 45 winter days and stations (awp130): frozen where the station is not, 5.4, 5.3 and 4.8 C too cold at 5, 10 and 20 cm; both frozen, 3.9, 3.7 and 3.5. The error where RAP is below 0 C falls from 6.0, 5.8 and 5.3 C rms to 2.6, 2.8 and 2.5; 99 of 102 stations are nearer.",
+      "assumed": "as for HRRR"
+    }
+  ],
   "donors": [
     {
       "id": "hrrr-f00-soil",
@@ -88,10 +214,16 @@
       },
       "grib2": {
         "soil_moisture": {"discipline": 2, "category": 0, "parameter": 192, "level_type": 106},
-        "earth_radius_m": 6371229.0
+        "earth_radius_m": 6370000.0
       },
       "water_value": 1.0,
-      "search_radius_cells": 3
+      "search_radius_cells": 3,
+      "soil_class": {
+        "file": "ruc-soil-class-hrrr-conus-v4.npz",
+        "valid_from": "2020-12-02T12:00:00Z",
+        "description": "HRRR v4's own dominant soil class (SCT_DOM, 16-class STAS) at each donor cell. The donor's water crosses to the target's soil as the soil-moisture index: HRRR's sand holds 0.09 where the default texture's sandy loam of the same place wilts at 0.095.",
+        "citation": "NCEP, HRRR v4 fixed file hrrr_geo_em.d01.nc (hrrr.v4.1.22/fix/conus), a work of the United States Government."
+      }
     }
   ]
 }

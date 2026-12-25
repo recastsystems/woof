@@ -486,6 +486,52 @@ def test_bounded_binary_transfer_is_atomic_and_bad_stream_never_publishes(tmp_pa
     assert not bad.exists() and not list(tmp_path.glob("*.part"))
 
 
+def test_a_frame_over_512_mib_is_retrieved_and_only_the_receiving_disk_limits_it(case, monkeypatch, tmp_path):
+    """A 3 km grid of about 368 x 368 cells writes over 512 MiB an hour, and every such file was refused."""
+    from types import SimpleNamespace
+    from woof import remote_cli
+    size = 700 * 1024 * 1024
+    with case.frame.open("wb") as stream:
+        stream.truncate(size)  # sparse: a file of the size, without writing it
+    case.events.write_bytes(encoded({**case.event, "size_bytes": size}))
+
+    def transport(_command, request, **_kwargs):
+        if request["action"] == "artifact-index":
+            return {"ok": True, "artifact_index": ra.catalog(request, case.tmp_path, metadata_only=True)}
+        value = ra.catalog(request, case.tmp_path)
+        for frame in value["frames"]:
+            frame["remote_path"] = "/node/run/" + Path(frame["remote_path"]).name
+        return {"ok": True, "artifacts": value}
+
+    def download(_command, _request, path, frame, **_kwargs):
+        ra._require_disk(path.parent, frame["size_bytes"], path.name)
+        with path.open("wb") as stream:
+            stream.truncate(frame["size_bytes"])
+
+    monkeypatch.setattr(remote_cli, "_transport", transport)
+    monkeypatch.setattr(ra, "_download", download)
+    args = SimpleNamespace(workspace="/node/work", job="job-fixture", domain=1, after_sequence=0, sequence=None,
+                           cache_root=str(tmp_path / "outputs"))
+    assert ra.sync_outputs(args, [], [])["committed_outputs"]["bytes"] == size
+    args.cache_root = str(tmp_path / "frames")
+    assert ra.sync(args, [], [])["transferred_bytes"] == size
+    # A disk with less room than the file is the one reason to refuse, said before anything is sent.
+    monkeypatch.setattr("shutil.disk_usage", lambda folder: SimpleNamespace(free=size))
+    with pytest.raises(ValueError, match="0.68 GiB and the disk that holds .* has 0.68 GiB free"):
+        ra._require_disk(tmp_path, size, "wrfout_d01")
+
+
+def test_a_slow_line_is_waited_for_while_its_bytes_arrive(tmp_path):
+    """The limit was on the whole transfer, so a large file on a slow line was cut off however well it went."""
+    raw = b"0123456789"
+    frame = {"size_bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+    path = tmp_path / "object.wrf"
+    script = ("import sys,time\nsys.stdin.buffer.read()\nfor b in b'0123456789':\n"
+              " sys.stdout.buffer.write(bytes([b]));sys.stdout.buffer.flush();time.sleep(.5)\n")
+    ra._download([sys.executable, "-c", script], {}, path, frame, timeout=4)
+    assert path.read_bytes() == raw
+
+
 def test_stream_overflow_and_timeout_leave_no_published_object(tmp_path):
     frame = {"size_bytes": 1, "sha256": hashlib.sha256(b"X").hexdigest()}
     path = tmp_path / "object.wrf"

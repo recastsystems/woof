@@ -1,20 +1,28 @@
-# WOOF-RDA (recast-woof-rda)
+# recast-woof-rda: WOOF's native programs, and WOOF-RDA
+
+This package holds two things. The first is the set of prebuilt programs
+[WOOF](https://pypi.org/project/recast-woof/) reads GRIB and NetCDF, downloads, draws maps and writes
+its output with. `pip install recast-woof` brings the matching version of this package by itself. The
+wheel for Linux x86-64 (glibc 2.28 or newer) holds the programs; on any other system pip installs a
+wheel without them, and `woof doctor` names the command that builds each one from source.
+
+The second is WOOF-RDA, described below.
+
+## WOOF-RDA
 
 Rapid data assimilation on GPUs for Recast WOOF: Level II weather radar and surface station reports
 brought into a WOOF-HEX-A forecast by 4D-Var, then a forecast with maps.
 
-**Experimental, and off by default.** `recast-woof` installed alone has no `woof rda` door, and its
-help and every other door are the same with or without this distribution. Installing it adds the
-door and nothing else; nothing runs until `woof rda` is called.
+**Experimental.** Nothing of WOOF-RDA runs until `woof rda` is called. It is in every WOOF install from 1.2.12 on.
 
-See [Regional gradient checks and their limits](ADJOINT.md) for the measured scope of each derivative.
+See [Regional gradient checks and their limits](https://github.com/recastsystems/woof/blob/main/recast-woof-rda/ADJOINT.md) for the measured scope of each derivative.
 
 ## Install
 
 ```bash
 python3 -m venv ~/woof-env                 # an environment of its own
 . ~/woof-env/bin/activate
-pip install "recast-woof[rda,gpu]"        # or: pip install "recast-woof-rda[gpu]==1.2.11"
+pip install "recast-woof[gpu]"            # brings recast-woof-rda at the same version
 woof rda --help                            # the same program as: woof-rda --help
 woof rda doctor --engine fast --gpu 0
 ```
@@ -22,16 +30,16 @@ woof rda doctor --engine fast --gpu 0
 WOOF carries its own engines and pins their kernel packages, so `gpuwm` and `gpuwm-hex` go into another environment.
 
 It runs on WOOF's own hex engine (`woof.hex`, inside `recast-woof` at the same version) and draws its
-maps with WOOF's Rust renderer (`rw_mpas_convert`, `rw_wrfbatch`), found on WOOF's own program ladder
-and fetched on first use where the release offers that (`woof fetch-bridges` stages them ahead of time).
+maps with WOOF's Rust renderer (`rw_mpas_convert`, `rw_wrfbatch`), which come with this
+package (`woof fetch-bridges` stages them where the installed wheel has none).
 
 ## Engines
 
 | Engine | Analysis | Forecast | Card |
 |---|---|---|---|
-| `fast` | Incremental 4D-Var with a simplified inner model (semi-Lagrangian dynamics with acoustic filtering, a TEMPO reflectivity operator), Level II reflectivity and radial velocity, then a surface-station step | WOOF-HEX-A `hrrrv5`, +2 h, maps every 15 min | one card with 28.6 GiB free (32 GB class) |
+| `fast` | Incremental 4D-Var with a small inner model (wind, warmth, vapour, rain, snow and graupel carried by a first-order upwind scheme, with buoyancy and the Earth's rotation, but no pressure, no heat from condensation and no clouds; a TEMPO reflectivity operator), Level II reflectivity and radial velocity, then a surface-station step | WOOF-HEX-A `hrrrv5`, +2 h, maps every 15 min | one card with 28.6 GiB free (32 GB class) |
 | `4dvar` | 4D-Var through WOOF-HEX-A's compiled adjoint of the MPAS-A dynamical core and a TEMPO microphysics twin; the inner loop's boundary layer, land and radiation are simplified linearised stand-ins, not adjoints of the `hrrrv5` schemes | WOOF-HEX-A `hrrrv5`, +3 h | one card sized from the mesh receipt; the tape goes to host memory beyond `--max-vram-gib` (measured: one 32 GB card at 125,667 cells x 59 levels, card peak 29.2 GiB at `--max-vram-gib 28.2`, 98 GiB of host memory) |
-| `global_4dvar` | Multi-rank global 4D-Var for the `gfs_v17` suite (Python modules, a plan command and the driver module `native_15km_8gpu_4dvar`, two or more ranks on any global mesh; no `woof rda` run command) | | measured in 1.2.7: the 60 km globe as two ranks on one 96 GB card, the 15 km globe as eight ranks on eight 96 GB cards at the default budget of 60 GiB a rank |
+| `global_4dvar` | Multi-rank global 4D-Var for starts of the `gfs_v17` suite; the model inside its window is WOOF-HEX-A's dynamical core with simpler physics and has none of the suite's vertical mixing, land or cumulus schemes (Python modules, a plan command and the driver module `native_15km_8gpu_4dvar`, two or more ranks on any global mesh; no `woof rda` run command) | | measured in 1.2.7: the 60 km globe as two ranks on one 96 GB card, the 15 km globe as eight ranks on eight 96 GB cards at the default budget of 60 GiB a rank |
 
 No analysis reads MRMS; every cycle receipt lists the files it opened. Card numbers (`--gpu`, `--gpus`) count
 the cards `CUDA_VISIBLE_DEVICES` leaves visible, as CUDA does.
@@ -66,7 +74,7 @@ with maps every 15 minutes to +3 h when `--bounds` gives the map window):
 |---|---|
 | `status.json` | stage, valid time, observations used by kind and count, failure reason (plain words) |
 | `cycles/<cycle>/done.json` | written when the cycle's maps are out |
-| `cycles/<cycle>/public/forecast/fNNN/{refl10cm_max,t2m,w10m}.png` | maps at +0, 15, 30, 60, 120 min, drawn by WOOF's Rust renderer |
+| `cycles/<cycle>/public/forecast/fNNN/{refl10cm_max,t2m,w10m}.png` | maps at +0, 15, 30, 60, 120 min, drawn by WOOF's Rust renderer; grey is the ground outside the forecast |
 | `cycles/<cycle>/public/manifest.json` | the maps and their valid times |
 | `cycles/<cycle>/cycle_receipt.json` | recipe and its SHA-256, files opened, stage times, card memory |
 
@@ -191,6 +199,22 @@ What it does:
   split over eight, and from the 1.2.7 wheels on one card and split over one and two. Its gradient repeats
   bit for bit from run to run, except with `WOOF_ZERO_ATOMIC_GATHER=0` (not the default). It also
   runs on smaller cards, down to the budgets listed below; a mesh too large for the card stops at the memory check (exit 5).
+- `build-obs` leaves out the radar gates that hills hide, by a table of the ground around the 144 radars worked out from
+  900 m terrain. Buildings, trees and masts are not in it, nor radars outside the table.
+- From sunset into the morning, in the months of migration, birds can look like wind. `build-obs` finds them by comparing
+  with the HRRR wind (or that of `--wind-files`) and leaves their winds out; with `--no-hrrr-bg` alone, or when the HRRR file
+  cannot be had, they stay in.
+- Radar measures wind only up to a folding speed; HRRR's wind says which fold a measurement belongs to. A run that does not start
+  from HRRR can name its own files: `build-obs --wind-files FILE...` (a hex start, analysis or history file, or the WPS file its
+  start is made from). The 4D-Var leaves out a radar wind that is a whole fold away from its first guess.
+- `build-obs --radar-winds volume` (experimental; off by default except with `--live-chunks`) unfolds each radar scan with a wind
+  found in that scan, so it needs no HRRR wind; with one, HRRR is one more first guess. On 70 scans held against the Weather Service's own unfolded winds
+  0.14% of the gates were more than 10 m/s off without HRRR and 0.11% with it, against 4.39% and 0.71% for `--radar-winds model`. It works
+  on a scan of which only the first sweeps are in. It also keeps weak echo by day and the cores of tornadoes,
+  which the default leaves out, and takes birds out by dual polarisation, HRRR or not; without HRRR some insects go with them.
+  It takes 4 to 6 seconds more a scan on one processor.
+- `build-obs --live-chunks` writes what the radars have measured inside the window asked for. A run started late does not
+  move the window, and scans begun more than three minutes after the analysis time are not read.
 - `build-obs` holds back a fixed 20% of the surface stations, chosen by a hash of the station id, to
   check the analysis against; the stations held back in this release differ from those of earlier
   unreleased runs.
@@ -257,17 +281,24 @@ What it does:
   The dumps carry no quality mark on most reports: the ingest leaves out the temperatures of an aircraft whose
   temperature hardly moves while it climbs or descends, or that mostly falls outside gross limits, and any single
   temperature outside them; their winds are kept (the manifest's `aircraft_temperature_screen` counts them).
+  A temperature or wind that NOAA refused in the prepBUFR is not taken from the dump either.
+- The global ingest takes a satellite wind only when its producer's confidence number is 80 or more (60 for the polar
+  satellites). It concerns the Meteosat winds, the only ones that stand in the file below those numbers: 93 of 100 of
+  them were left out on 31 March 2023, fewer in late 2026. A file that was cut short inside a message stops the ingest
+  with the file's name; download it again.
 - The global driver leaves out of its cost an upper-air wind more than 25 m/s from the background
   (`--upper-wind-gross-ms`, 0 turns it off).
 - `woof rda sharp-acars` (opt-in) writes aircraft ascent and descent soundings from the OU SHARP archive into an
   aux folder for the 4dvar engine; the site states no terms, so it is for research and verification on cases older
-  than 48 hours, and it refuses newer windows.
+  than 48 hours, and it refuses when any report it would ask for is newer (the default asks to an hour after the
+  analysis time). The soundings carry no places, so every level stands at the airport; only levels from the ground to
+  700 hPa are written, where half of the aircraft are still within 6 to 17 km of it.
 - No forecast skill is claimed for this release.
 
 ## Tests
 
 ```bash
-pip install "recast-woof-rda[gpu,dev]==1.2.11"
+pip install "recast-woof-rda[gpu,dev]==1.2.12"
 CUDA_VISIBLE_DEVICES= python -m pytest recast-woof-rda/tests          # CPU
 WOOF_RDA_TEST_INIT_NC=/path/to/regional/init.nc python -m pytest recast-woof-rda/tests
 ```

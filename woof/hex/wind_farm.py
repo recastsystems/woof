@@ -30,6 +30,39 @@ def require_mynn(pbl, *, interval=None):
         raise ValueError("Fitch turbines require an every-step PBL: a held momentum tendency would repeat drag without its matching TKE source")
 
 
+#: Why turbines do not run in a limited-area region (both physics routes, and the plan, read it here).
+LIMITED_AREA_REFUSAL = ("Fitch turbine mapping requires the complete Voronoi globe; a culled boundary needs explicit "
+                        "outside-domain ownership to avoid placing distant turbines on edge cells")
+
+
+#: Why turbines run on one card (the forecast refuses a run over several, and the plans read it here).
+MULTI_CARD_REFUSAL = ("Fitch turbines run on one card: the cells of a run over several cards have no turbine owner "
+                      "yet, so a turbine on a seam between two cards would be forced twice")
+
+
+def plan_refusal(arguments, pbl, *, interval=None, limited_area=False, cards=1):
+    """Why ``--wind-farms`` would stop the forecast with this boundary layer, region or card count, or None: the
+    checks the forecast makes once it is running, made before a mesh is built or a start downloaded.
+
+    THE BREAKAGE THIS PREVENTS (row 735 of the 20 Dec 2026 list): turbines on a globe over two cards stopped only once
+    the forecast started, after the downloads and the mesh."""
+    choice = getattr(arguments, "wind_farms", None)
+    if choice in (None, "", "off"):
+        return None
+    if str(choice) != "uswtdb" and not Path(choice).expanduser().is_file():
+        return f"--wind-farms {choice}: no such turbine table"
+    try:
+        require_mynn(pbl, interval=interval)
+    except ValueError as error:
+        return f"--wind-farms {choice}: {error}. --physics-suite convection_permitting and rrfs_v2_dev have MYNN"
+    if limited_area:
+        return f"--wind-farms {choice}: {LIMITED_AREA_REFUSAL}"
+    if cards is not None and int(cards) > 1:
+        return (f"--wind-farms {choice}: {MULTI_CARD_REFUSAL}; this run takes {int(cards)} cards. A globe whose core "
+                "fits one card runs turbines on one (--cards 1, a smaller --radius-km).")
+    return None
+
+
 class WindFarm:
     def __init__(self, choice, *, dt, latitude, longitude, area, interfaces, factor=.25):
         from woof.core.wind_farm import attach_voronoi_wind_farm
@@ -93,7 +126,7 @@ def attach_native(arguments, session, mesh, output, *, dt, resident, coupling, h
     if not resident or halo is not None:
         raise ValueError("Fitch turbines require resident single-rank cells; partition ownership has not been assigned and would duplicate turbine forcing")
     if session.layout.configs.get("config_apply_lbcs", False):
-        raise ValueError("Fitch turbine mapping requires the complete Voronoi globe; a culled boundary needs explicit outside-domain ownership to avoid placing distant turbines on edge cells")
+        raise ValueError(LIMITED_AREA_REFUSAL)
     p = session.device_pools
     nc = session.layout.dimensions['nCellsSolve']
     table = source_table(choice, year=int(str(session.layout.configs['config_start_time'])[:4]))
@@ -136,7 +169,7 @@ def attach_arwen(backend, host, driver, *, output_root=None):
     seam = backend._seam
     require_mynn(seam._cfg.bl_pbl_physics, interval=seam._cfg.bldt)
     if host.get('regional') is not None:
-        raise ValueError("Fitch turbine mapping requires complete Voronoi ownership; a culled boundary could assign outside-domain turbines to edge cells")
+        raise ValueError(LIMITED_AREA_REFUSAL)
     mesh = host['prepared'].mesh
     arrays = getattr(mesh, 'arrays', mesh)
     from woof.hex.cuda_physics_prep_v841 import prepare_mpas_to_phys_cuda_v841

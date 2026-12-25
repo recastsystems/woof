@@ -13,6 +13,7 @@ def test_moved_store_digest_reads_prognostic_keys_and_detects_poison():
     arrays = {"thp": np.zeros((2, 3, 4), np.float32),
               "mup": np.ones((3, 4), np.float32)}
     stream = SimpleNamespace(store={f"state/{key}": value.copy() for key, value in arrays.items()})
+    stream.read_store = lambda: stream.store
     state = SimpleNamespace(_streamed_domain=stream)
     before = StreamedChildReconstruction.state_digest(state)
     assert before == live_state_sha256(SimpleNamespace(**arrays))

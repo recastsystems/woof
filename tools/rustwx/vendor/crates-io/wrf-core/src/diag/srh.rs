@@ -14,7 +14,7 @@ const BUNKERS_STACK_FIELDS: usize = 6;
 
 fn resolved_storm_motion_method(opts: &ComputeOpts) -> StormMotionMethod {
     opts.storm_motion_method
-        .unwrap_or(StormMotionMethod::PressureWeighted)
+        .unwrap_or(StormMotionMethod::NonPressureWeighted)
 }
 
 fn bunkers_cache_key(method: StormMotionMethod) -> &'static str {
@@ -145,9 +145,9 @@ pub fn compute_srh_field(
             }
         }
 
-        if matches!(
+        if !matches!(
             storm_motion_method,
-            Some(StormMotionMethod::NonPressureWeighted)
+            Some(StormMotionMethod::PressureWeighted)
         ) {
             Ok(crate::met::composite::compute_srh_with_pressure(
                 &u_aug,
@@ -168,19 +168,40 @@ pub fn compute_srh_field(
 }
 
 /// Helper: compute bulk shear magnitude for a given layer.
+///
+/// The 10 m wind is the surface layer, as in compute_srh_field: "surface to 6 km" shear starts from the wind an
+/// anemometer sees, not from the lowest model level (SPC mesoanalysis help, "surface through 6 km").  The magnitude is
+/// the same in grid and earth-rotated components.
 fn compute_shear_field(f: &WrfFile, t: usize, bottom_m: f64, top_m: f64) -> WrfResult<Vec<f64>> {
     let u = f.u_destag(t)?;
     let v = f.v_destag(t)?;
+    let u10 = f.u10(t)?;
+    let v10 = f.v10(t)?;
     let h_agl = f.height_agl(t)?;
+    let (nz, nxy) = (f.nz, f.nx * f.ny);
 
-    let nx = f.nx;
-    let ny = f.ny;
-    let nz = f.nz;
-    let _nxy = nx * ny;
-
-    Ok(crate::met::composite::compute_shear(
-        &u, &v, &h_agl, nx, ny, nz, bottom_m, top_m,
-    ))
+    Ok((0..nxy)
+        .into_par_iter()
+        .map(|ij| {
+            let mut h_prof = Vec::with_capacity(nz + 1);
+            h_prof.push(SURFACE_LAYER_HEIGHT_M);
+            h_prof.extend((0..nz).map(|k| h_agl[k * nxy + ij]));
+            let wind = |field: &[f64], surface: f64, target_m: f64| -> f64 {
+                let at = |k: usize| if k == 0 { surface } else { field[(k - 1) * nxy + ij] };
+                match h_prof.iter().position(|h| *h >= target_m) {
+                    Some(0) => at(0),
+                    Some(k) => {
+                        let frac = (target_m - h_prof[k - 1]) / (h_prof[k] - h_prof[k - 1]);
+                        at(k - 1) + frac * (at(k) - at(k - 1))
+                    }
+                    None => at(nz),
+                }
+            };
+            let du = wind(&u, u10[ij], top_m) - wind(&u, u10[ij], bottom_m);
+            let dv = wind(&v, v10[ij], top_m) - wind(&v, v10[ij], bottom_m);
+            (du * du + dv * dv).sqrt()
+        })
+        .collect())
 }
 
 /// Helper: compute Bunkers storm motion for each column.

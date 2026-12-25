@@ -1,9 +1,8 @@
 """3.0.15's new maps ship opt-in, labelled experimental (one switch: the `experimental` products keyword).
 
 WHAT BREAKAGE THIS PREVENTS: a new capability on by default. 3.0.15 drew 170 maps under `woof render --products
-all` where 3.0.14 drew 165 (freezing rain, sleet, snow and rain since the start, NBM-ratio snowfall), every ensemble
-run drew the winter types, and 13 of the 84 event recipes, priced with the bigger catalog, wrote their histories at a
-coarser interval. With the switch off the defaults are 3.0.14's; `experimental` adds exactly the new maps.
+all` where 3.0.14 drew 165 (freezing rain, sleet, snow and rain since the start, NBM-ratio snowfall), and 13 of the 84
+event recipes, priced with the bigger catalog, wrote their histories at a coarser interval. With the switch off the single run's maps are 3.0.14's; `experimental` adds exactly the new ones.
 """
 from __future__ import annotations
 
@@ -25,6 +24,10 @@ EXPERIMENTAL_ROWS = ("snow_nbm_window", "snowfall_10to1_24h", "snowfall_kuchera_
 #: gpuwm 3.0.14's plot recipe slugs (ae1e73b498 rustwx-models/src/lib.rs): their count and the sha256 of the sorted
 #: slugs joined by newlines.
 RECIPES_3014 = (323, "16fd9021489aff168f1dfcd0ae2889d1c279d23bbde677f479e75009007d2533")
+#: Recipes renamed since 3.0.14, new name to 3.0.14's.  The old name still asks for the map
+#: (rustwx-models plot_recipe's alias), so the set drawn is 3.0.14's under a plainer name.
+#: 709e4f76a1: the grid-scale snow total ``nc`` is ``snow_accumulation_liquid``.
+RENAMED_SINCE_3014 = {"snow_accumulation_liquid": "nc"}
 #: gpuwm 3.0.14's ensemble product fields (ae1e73b498 batch_products.DEFAULT_THRESHOLDS), in order.
 ENSEMBLE_3014 = ("qpf_1h", "qpf_3h", "qpf_6h", "wind10", "gust", "refl", "temperature2", "dewpoint2", "rain_total",
                  "uh", "uh01", "uh02", "uh03", "humidity2", "visibility", "temperature2_below_freezing",
@@ -42,16 +45,17 @@ def test_renderer_all_draws_the_3014_recipes_and_experimental_adds_exactly_the_n
     assert 'pub const EXPERIMENTAL_KEYWORD: &str = "experimental";' in _rust("rustwx-products/src/plot_design.rs")
     slugs = set(re.findall(r'slug: "([a-z0-9_]+)"', _rust("rustwx-models/src/lib.rs")))
     assert set(EXPERIMENTAL_ROWS) <= slugs, "each experimental row is a recipe, drawn when named"
-    older = sorted(slugs - set(EXPERIMENTAL_ROWS))
+    models = _rust("rustwx-models/src/lib.rs")
+    for new, old in RENAMED_SINCE_3014.items():
+        assert new in slugs and old not in slugs, (new, old)
+        assert f'"{old}" => "{new}".to_string(),' in models, f"{old} still asks for {new}"
+    older = sorted(RENAMED_SINCE_3014.get(slug, slug) for slug in slugs - set(EXPERIMENTAL_ROWS))
     assert (len(older), hashlib.sha256("\n".join(older).encode()).hexdigest()) == RECIPES_3014
 
 
 def test_python_doors_know_the_switch():
     from woof import rustwx
-    from woof.ensemble.production import products_experimental
     assert rustwx.EXPERIMENTAL_KEYWORD == "experimental" and "experimental" in rustwx.GROUP_KEYWORDS
-    assert products_experimental("all,experimental") and products_experimental("Experimental")
-    assert not any(products_experimental(value) for value in (None, "", "all", "none", "total_qpf,rain_accumulation"))
 
 
 def test_render_door_keeps_experimental_beside_all():
@@ -61,24 +65,18 @@ def test_render_door_keeps_experimental_beside_all():
     assert parse_products_rust("experimental") == "experimental"
 
 
-def test_ensemble_default_set_is_3014s_and_experimental_adds_exactly_the_winter_types():
-    from woof.ensemble.batch_products import (DEFAULT_THRESHOLDS, EXPERIMENTAL_THRESHOLDS, PRODUCT_THRESHOLDS,
-                                               default_product_requests)
+def test_an_ensemble_makes_the_winter_types_unasked_and_the_old_switch_changes_nothing():
+    """3.0.20: an ensemble draws snow, sleet and the precipitation types without the keyword (an hour without them
+    draws none, tests/test_ensemble_batch_products.py); a caller that still passes ``experimental`` gets the same."""
+    from woof.ensemble.batch_products import DEFAULT_THRESHOLDS, PRODUCT_THRESHOLDS, default_product_requests
     from woof.ensemble.precip_type import DAY_WINDOWS, DEPTH_CHANGE, FIELDS
-    assert tuple(DEFAULT_THRESHOLDS) == ENSEMBLE_3014
-    assert set(EXPERIMENTAL_THRESHOLDS) == set(FIELDS) | set(DAY_WINDOWS) | {DEPTH_CHANGE}
+    assert set(ENSEMBLE_3014) | set(FIELDS) | set(DAY_WINDOWS) | {DEPTH_CHANGE} <= set(DEFAULT_THRESHOLDS)
     plain, _ = default_product_requests(PRODUCT_THRESHOLDS)
-    assert tuple(r.field for r in plain) == ENSEMBLE_3014
-    added, _ = default_product_requests(PRODUCT_THRESHOLDS, experimental=True)
-    assert [r.field for r in added] == list(ENSEMBLE_3014) + list(EXPERIMENTAL_THRESHOLDS)
-    named, _ = default_product_requests(PRODUCT_THRESHOLDS, thresholds={"snow_10to1_total": [50.8]})
-    assert [r.field for r in named] == list(ENSEMBLE_3014) + ["snow_10to1_total"]
-    # The ensemble ice accretion's typed liquids (a defect fix, on by default) stay in the default set.
-    assert {"freezing_rain_total", "ice_accretion", "ice_accretion_horizontal"} <= set(DEFAULT_THRESHOLDS)
+    assert {row.field for row in plain} == set(DEFAULT_THRESHOLDS)
+    assert default_product_requests(PRODUCT_THRESHOLDS, experimental=True)[0] == plain
 
 
-def test_collector_plans_no_winter_buffers_unless_asked():
-    import numpy as np
+def test_a_collector_plans_winter_buffers():
     from woof.ensemble.batch_product_output import HeadlineDiagnosticCollector
     from woof.ensemble.batch_products import PRODUCT_THRESHOLDS, default_product_requests
     from woof.ensemble.precip_type import memory_plan
@@ -86,11 +84,10 @@ def test_collector_plans_no_winter_buffers_unless_asked():
 
     class Probe:
         events = {}
-    for experimental in (False, True):
-        probe = Probe()
-        probe.requests = default_product_requests(PRODUCT_THRESHOLDS, experimental=experimental)[0]
-        names = {spec.name for spec in HeadlineDiagnosticCollector.memory_plan(probe, (8, 8)).arrays}
-        assert bool(winter & names) is experimental
+        _makes_severe = HeadlineDiagnosticCollector._makes_severe
+    probe = Probe()
+    probe.requests = default_product_requests(PRODUCT_THRESHOLDS)[0]
+    assert winter <= {spec.name for spec in HeadlineDiagnosticCollector.memory_plan(probe, (8, 8)).arrays}
 
 
 def test_picture_pricing_leaves_experimental_rows_out_of_all(monkeypatch):

@@ -63,6 +63,7 @@ def test_family_constant_rows_have_exact_kernel_anchors():
     keys = re.findall(r"^#define KSAS_(\w+)\s+[-+0-9.e]+f\s*$",
                       source.read_text(), re.M)
     assert len(keys) >= 20
+    keys.remove("HFUS")            # the heat of fusion, read by the closed budget (074d901c750): no tuning constant
     rows = {n: r for n, r in pp.registry().items() if n.startswith("sas.")}
     assert set(rows) == {"sas." + k.lower() for k in keys}
     for row in rows.values():

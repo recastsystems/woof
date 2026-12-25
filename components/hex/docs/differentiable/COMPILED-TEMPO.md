@@ -180,3 +180,6 @@ are project code.
   NVRTC's nvJitLink, which the `[gpu-cu13]` extra installs; with neither it refuses by name. All 24 pass.
   woof hex builds its zero-tape module by the engine's compiler rule when the installed engine has one
   (`tempo325_ad_fast.twin_compile_target`); gpuwm 3.0.13 has none, so on it the NVRTC 12 result stands.
+- **Known failures (22 December 2026, both options experimental and off by default).** The file has 27 tests: all pass on
+  its built columns, 2 miss the 1e-4 bar on one real start of a forecast hour (`arwen_mpas_column`, 28 July 2026): cloud ice
+  (`qi`) by 1.9e-4 with the generated reverse, and rain (`qr`) with `--compiled-tempo-smooth` by 1.1e-3, 2.5e-3 in another run.

@@ -115,6 +115,7 @@ def _micro_run_config():
         sf_sfclay_physics=91,
         sf_surface_physics=0,
         km_opt=4, c_s=0.25,
+        top_lid=True,                  # the pinned words were made under the rigid lid, the default before 4acdea8bad
         bldt=0.0, radt=0.0, cu_physics=0))
 
 
@@ -266,14 +267,29 @@ def test_off_path_bl1_micro_run_state_hash_is_pinned():
         # No older compiler images were loaded. The historical 5090 reading
         # above no longer describes this source; retain it in the receipt.
         # tests/data/receipts/pin-gates/nvrtc-13.4.92-reading.json.
+        # The RTX 4090 row was RENEWED 2026-12-23 (157d2126fc, two processes
+        # and two commits identical); it had stood since 2026-09-20.  The
+        # September tree still reads the old value (854866c8) through this
+        # compiler, so the code moved it, in four merges of October 2026:
+        # 59f7e280f2 (WRF's moisture pressure correction, moist_cq, on by
+        # default), 17651fd0ea (one W Smagorinsky route on every card; its
+        # commit de72a2fdb5 leaves Blackwell's words), 2871133480 (2.8.8:
+        # diffusion in WRF's operation order) and 03e328aae2 (2.9.0: YSU's
+        # capped WRF 4.8 top-down entrainment).  Every main-line commit read
+        # from there to 3.0.20 gives this value.  Over the 20 steps u moved
+        # by at most 1.5e-4 of 2.0 m/s and thp by 3.4e-4 of 0.11 K.  The
+        # 13.3.33 row above is not re-read: that compiler is not installed.
         "13.4.92": {
             "NVIDIA GeForce RTX 4090":
-                "854866c8c67f9c8ae8c058e7d4e1ba7365237466eaa76ebbbc8c2e188998e6ab",
+                "29e2942abb879ead99d71ce297ac576beae0b3ca9cf178e65599bc1fb898ab84",
             "NVIDIA GeForce RTX 5090":
                 "887cf16540a769794ff9dc94fe0bbfe27e93ca72a073419539d19d4d488490ec",
             # Read 2026-11-02 on the release box at the 3.0.0 strict-reds tip:
             # equal to the 5090 pin, so the current source has no off-path leak.
             "NVIDIA RTX PRO 6000 Blackwell Server Edition":
+                "887cf16540a769794ff9dc94fe0bbfe27e93ca72a073419539d19d4d488490ec",
+            # Read 2026-12-23, two processes identical (proof/node-reds-276/record_shinhong_pin.py), e_sgs absent.
+            "NVIDIA GeForce RTX 5070 Ti":
                 "887cf16540a769794ff9dc94fe0bbfe27e93ca72a073419539d19d4d488490ec",
         },
         # 13.2.51 (library sha256 0b7d690f...d747) is one of the four shipped

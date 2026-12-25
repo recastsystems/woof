@@ -55,9 +55,10 @@ _OPENED: list[str] = []
 _RECORDING = [False]
 
 
-def _hook(event, args):
-    if _RECORDING[0] and event == "open" and args and isinstance(args[0], (str, os.PathLike)):
-        _OPENED.append(os.fspath(args[0]))
+def _hook(event, args, recording=_RECORDING, opened=_OPENED, kinds=(str, os.PathLike), fspath=os.fspath):
+    # its names are bound here: at interpreter exit the module's own are None, and the hook wrote a TypeError after the suite's summary
+    if recording[0] and event == "open" and args and isinstance(args[0], kinds):
+        opened.append(fspath(args[0]))
 
 
 sys.addaudithook(_hook)   # audit hooks stay for the process; this one records only while a test asks it to

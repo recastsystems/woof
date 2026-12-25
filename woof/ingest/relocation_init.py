@@ -103,7 +103,7 @@ from woof.ocean.mixed_layer import STATE_FIELDS as PWP_CONTINUATION_FIELDS
 LAND_SURFACE_CONTINUATION_FIELDS = (
     "tsk", "tslb", "smois", "sh2o", "smcrel",
     "canwat", "snow", "snowh", "snowc", "snotime",
-    "xice", "qsfc", "ust",
+    "xice", "ice_thickness", "qsfc", "ust",
     "psfc", "t2", "q2", "th2", "u10", "v10",
     *PWP_CONTINUATION_FIELDS,
 )
@@ -486,10 +486,10 @@ def _build_footprint_statics(grid, catalog, child_dc):
                                     geog_selection_from_catalog)
 
     static_catalog = _static_catalog(catalog)
+    from woof.static.orographic import child_static_options
     fields = build_static_for_domain(
         grid, static_catalog, child_dc.grid_id,
-        **({"cfg": child_dc.run}
-           if getattr(child_dc.run, "sf_lake_physics", 0) else {}))
+        **child_static_options(child_dc.run))
     selection = geog_selection_from_catalog(static_catalog, child_dc.grid_id)
     landuse_attrs = selection.landuse_global_attrs()
     highres = getattr(catalog, "static_highres", None)

@@ -313,8 +313,12 @@ _PHYSICS_ALLOCATION_INVENTORY = {
     # float32 zero plane shared by mass/FRP (4 B/cell), below the existing
     # 20 B/cell bound; this adds a site without increasing the peak.
     'woof/core/chem_fire.py': {
-        "trailing_planes": 4,
+        # Mass, power, the curve's sum and the fire's age, and one zero start plane:
+        # 20 B/cell while the window is read, once per run.
+        "trailing_planes": 5,
     },
+    # Chooses the form of a chemistry kernel; allocates nothing.
+    'woof/core/chem_forms.py': {},
     'woof/core/chem_wetdep.py': {},
     # WRF's monotonic final stage.  The forecast route hands it the six
     # scratch arrays, the zero implicit flux, mub and the map factors from
@@ -1589,10 +1593,15 @@ _PHYSICS_ALLOCATION_INVENTORY['woof/core/rrtmgp.py']['_lw_rte'] += 2
 _PHYSICS_ALLOCATION_INVENTORY['woof/core/rrtmgp.py']['_sw_rte'] += 2
 # WRF's ocean mixed layer (2.9.1): initialize_ocean fills an absent (ny, nx)
 # mixed-layer field once at domain start, a persistent driver field.
-_PHYSICS_ALLOCATION_INVENTORY['woof/core/surface_ocean.py'] = {'initialize_ocean': 1}
+# 3.0.20: the slab's carried remainders (woof.ocean.mixed_layer.carry_fields), one (ny, nx) float32 each, once at
+# domain start; preflight prices them by name.
+_PHYSICS_ALLOCATION_INVENTORY['woof/core/surface_ocean.py'] = {'initialize_ocean': 2}
 # development branch (aa6bdeed308): the coupled-ocean SST and SST-change history planes,
 # two (ny, nx) float32 allocated once on first diagnostic update.
 _PHYSICS_ALLOCATION_INVENTORY['woof/core/surface_ocean.py']['update_ocean_diagnostics'] = 1
+# The slab's two round-off carries, for an ocean state put together without them.
+# A forecast has them from initialize_ocean, so its steps never allocate here.
+_PHYSICS_ALLOCATION_INVENTORY['woof/core/surface_ocean.py']['launch_ocean_step'] = 1
 # development branch (04e65faa5ff): the native SW direct/diffuse/DNI history
 # split, three (ny, nx) float32 planes at driver construction (__init__ 21 ->
 # 22, one loop site); _run_radiation's DNI site allocates only when a caller
@@ -1749,11 +1758,17 @@ _PHYSICS_ALLOCATION_INVENTORY['woof/core/mp_column_schemes.py'] = {'launch_colum
 # MRF returns domain tendency/diagnostic volumes and planes, a tile-bounded mrf_workspace_floats slab, and one validation word.
 _PHYSICS_ALLOCATION_INVENTORY['woof/core/mrf.py'] = {'launch_mrf': 6, 'validate_mrf_outputs': 1}
 
+# The sea skin's heat with the rain in it (sst_skin = 1) is one surface plane per call, dropped with it.
 # Driver held-state construction adds one row-driven persistent allocation site. Initialization adds selector-gated GSW, BMJ, TEMF, EEPS and column-cumulus surface/level fields, priced by field inventories.
-_PHYSICS_ALLOCATION_INVENTORY['woof/core/physics.py'] = {'couple_sase_w_tendency': 1, '_held_zero_tendency_views': 1, 'zero': 2, 'zeros': 1, 'materialize': 2, 'couple_column_tendencies': 1, '_physics_exner': 1, '_prepare_atmosphere': 1, '_prepare_atmosphere_fused': 5, '__init__': 23, 'zero_surface': 1, '_run_radiation': 1, '_run_cumulus': 8, '_compose_tendencies': 1, '_run_sfclay': 4, '_run_myj_pbl': 1, '_run_ysu': 2, '_scalar_pblmix_rates': 1, '_run_shinhong': 2, '_run_sase': 2, '_zero_accumulator': 1, '_attach_urban': 2, 'initialize_physics': 59, '_run_keps': 1, '_run_qnse_pbl': 1}
+_PHYSICS_ALLOCATION_INVENTORY['woof/core/physics.py'] = {'couple_sase_w_tendency': 1, '_held_zero_tendency_views': 1, 'zero': 2, 'zeros': 1, 'materialize': 2, 'couple_column_tendencies': 1, '_physics_exner': 1, '_prepare_atmosphere': 1, '_prepare_atmosphere_fused': 5, '__init__': 23, 'zero_surface': 1, '_run_radiation': 1, '_run_cumulus': 8, '_compose_tendencies': 1, '_run_sfclay': 4, '_run_myj_pbl': 1, '_run_ysu': 2, '_scalar_pblmix_rates': 1, '_run_shinhong': 2, '_run_sase': 2, '_zero_accumulator': 1, '_attach_urban': 2, 'initialize_physics': 59, '_run_keps': 1, '_run_qnse_pbl': 1, '_skin_heat_with_rain': 1}
 
 # Streaming column cumulus packs one tile geography plane in float64 per call.
 _PHYSICS_ALLOCATION_INVENTORY['woof/core/streaming.py'] = {'__init__': 3, '_twin_column_cumulus': 1}
+
+# The echo of an NSSL start frame: one slab of the driver's 16 float32 fields, _NSSL_FIRST_FRAME_CELLS (2 Mi cells, 128 MB) at the
+# most, or one level where a level is larger. Made for the frame at the start hour and dropped with it. The other two are the
+# observation operator's transient volumes, one domain mass-volume each (graupel density, Exner where the state has none).
+_PHYSICS_ALLOCATION_INVENTORY['woof/core/state_reflectivity.py'] = {'_nssl_first_frame': 1, '_thompson_graupel_number': 1, 'diagnose': 1}
 
 # Surface feedback owns one destination-window scratch array per field, matching the target prefix dimensions and nest window.
 _PHYSICS_ALLOCATION_INVENTORY['woof/core/surface_nests.py'] = {'commit_surface_feedback': 1}
@@ -2211,3 +2226,17 @@ _PHYSICS_ALLOCATION_INVENTORY["woof/core/p3_wet_ice.py"] = {}
 # 3.0.18, refusal audit row 26: the deeper Thompson fallout capacities are compiled (cp.RawModule) by their own
 # module, which allocates nothing on the card; its fallout arrays are per-thread locals sized by the capacity.
 _PHYSICS_ALLOCATION_INVENTORY["woof/core/thompson_deep.py"] = {}
+
+# 3.0.20: icloud = 0 hands the optics five zero planes (cloud fraction, qc, qi, qs, qr), each (ncol, nlay) float32,
+# released with the call; no plane at any other icloud.
+_PHYSICS_ALLOCATION_INVENTORY['woof/core/rrtmgp.py']['__call__'] += 5
+# 3.0.20: convective transport borrows the scratch arena; without one it takes WORK_VOLUMES * nz * ncol float32 for the call.
+_PHYSICS_ALLOCATION_INVENTORY['woof/core/chem_convective.py'] = {'transport': 1}
+# 3.0.20: joined launches read and write their callers' planes; no direct allocator.
+_PHYSICS_ALLOCATION_INVENTORY['woof/core/joined_planes.py'] = {}
+# 3.0.20: SA-TKE-EDMF's pointer tables are made for each launch and live with it, not held between calls.
+_PHYSICS_ALLOCATION_INVENTORY['woof/core/satmedmf.py']['run_physics_fused'] -= 1
+# 3.0.20: KIAPS SAS and GRIMS on tiles and ranks: one (ny, nx) plane made with the driver.
+_PHYSICS_ALLOCATION_INVENTORY['woof/core/physics.py']['initialize_physics'] += 1
+# 3.0.20: a nest edge between two schemes makes one float32 field of the edge strip for a drop or crystal number it closes from mass.
+_PHYSICS_ALLOCATION_INVENTORY['woof/core/microphysics_transition.py']['_close_number_field'] = 1

@@ -215,20 +215,36 @@ def stage_halo_radius(cfg) -> int:
     output at the one instant the stage's own cone has eaten the halo.  The
     fire coupling keeps its own reach (:func:`tilestream.sfire.dependency_halo`).
 
+    A LIMITED TRANSPORT READS ONE CELL MORE (``woof.config.LIMITED_TRANSPORT``,
+    the default among them).  The last stage moves the scalars with the mass
+    fluxes its ``ns`` substeps left, and the limiter scales the flux through a
+    face by the content of the cell it leaves, which hangs on that cell's far
+    faces.  Without this cell the first owned column beside a seam took
+    another scale where the limiter acts.  MEASURED on a 210x210x49 nest at
+    1 km over two ranks (Thompson, ``ns = 8``): one cell of rain number other
+    after 333 s of forecast (option 1) and one of cloud water after 529 s
+    (option 4), every carrier equal for the 90 nest steps compared with the
+    cell added.  Winds are not limited, so the updraft-helicity stencil's
+    cells cover it.  :func:`halo_radius` has two cells of measured slack.
+
     ``ns = 10`` (the acoustic ceiling of a 6 km run whose adaptive step may
-    reach 72 s) gives 13, against 25 for the whole step.
+    reach 72 s) gives 14, against 25 for the whole step.
     """
     ns = int(cfg.time_step_sound)
     if ns % 2 != 0:
         raise ValueError(f"time_step_sound must be even, got {ns}")
+    from woof.config import LIMITED_TRANSPORT, transport_options
+
     radius = 3 + ns
     if int(cfg.cu_physics) == 1 and int(getattr(cfg, "kfeta_trigger", 1)) == 2:
         radius += 2
+    beyond = int(not LIMITED_TRANSPORT.isdisjoint(transport_options(cfg).values()))
     if (int(getattr(cfg, "nwp_diagnostics", 0) or 0)
             or int(getattr(cfg, "gsd_diagnostics", 0) or 0)):
         from woof.core.uh_diag import UH_DIAGNOSTIC_HALO_CELLS
 
-        radius += UH_DIAGNOSTIC_HALO_CELLS
+        beyond = max(beyond, UH_DIAGNOSTIC_HALO_CELLS)
+    radius += beyond
     from tilestream.sfire import dependency_halo
     return max(radius, dependency_halo(cfg))
 

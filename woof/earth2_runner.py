@@ -1274,8 +1274,23 @@ def _write_frame(path, arrays, coords, variables, member, seed, attributes=None,
                 lead_hours=int(coords["lead_time"][-1] / __import__("numpy").timedelta64(1, "h")))
 
 
+def greenwich_columns(lon, west, east):
+    """The columns of a 0..360 axis from west eastward over 0 degrees to east, and their longitudes.
+
+    Two pieces of the axis, joined in the order a map reads them.  The western piece is written as
+    negative degrees, so the joined axis increases by one spacing throughout (-11.5 .. 3.5)."""
+    import numpy as np
+    lon = np.asarray(lon)
+    left, right = np.flatnonzero(lon >= west), np.flatnonzero(lon <= east)
+    if not left.size and not right.size:
+        raise ValueError(f"no model column lies between {west:g} and {east:g} degrees east")
+    return np.concatenate([left, right]), np.concatenate([lon[left] - 360., lon[right]])
+
+
 class ParallelFrames:
     """Earth2Studio IO backend, one member/lead per independent worker file."""
+    columns = None  # (indices, longitudes) of a box across Greenwich, which one slice of the model's axis cannot hold
+
     def __init__(self, output, members, seed, workers, seeds=None, attributes=None,
                  geolocation=None, member_outputs=None):
         from concurrent.futures import ProcessPoolExecutor
@@ -1302,6 +1317,11 @@ class ParallelFrames:
         from collections import OrderedDict
         names = [variables] if isinstance(variables, str) else list(variables)
         values = [arrays] if not isinstance(arrays, list) else arrays
+        if self.columns is not None:
+            indices, longitudes = self.columns
+            axis = list(coords).index("lon")
+            values = [value[(slice(None),) * axis + (indices,)] for value in values]
+            coords = OrderedDict(coords, lon=longitudes)
         # The tensors have already been cropped by Earth2Studio on the GPU.
         values = [value.detach().float().cpu().numpy() if hasattr(value, "detach") else value
                   for value in values]
@@ -1508,6 +1528,7 @@ def main(argv) -> int:
         native = model.output_coords(model.input_coords())
         grid = request.get("output_grid")
         geolocation = {}
+        columns = None
         if grid:
             # Regional grids retain the model's declared native window.
             # Cropping by a geographic rectangle would change its projection
@@ -1527,7 +1548,10 @@ def main(argv) -> int:
             south, west, north, east = (float(value) for value in area)
             lat, lon = native["lat"], native["lon"]
             output_coords["lat"] = lat[(lat >= south) & (lat <= north)]
-            output_coords["lon"] = lon[(lon >= west) & (lon <= east)]
+            if west <= east:
+                output_coords["lon"] = lon[(lon >= west) & (lon <= east)]
+            else:  # across Greenwich: the frames take the two pieces themselves
+                columns = greenwich_columns(lon, west, east)
         timings = {"inference_seconds": 0., "initial_data_seconds": 0., "initial_data_calls": 0}
         original_fetch = run.fetch_data
         def timed_fetch(*args, **kwargs):
@@ -1568,6 +1592,7 @@ def main(argv) -> int:
         io = ParallelFrames(request["output"], request["members"], seed, workers,
                             request.get("seeds"), request.get("output_attributes"),
                             geolocation, request.get("member_outputs"))
+        io.columns = columns
         run.ensemble([request["init"]], int(request["steps"]), len(request["members"]),
                      model, source, io, perturbation, batch_size=batch_size,
                      output_coords=output_coords, device=torch.device("cuda"))

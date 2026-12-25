@@ -300,13 +300,20 @@ def test_automatic_start_passes_over_a_blend_whose_inside_cycle_is_not_posted(mo
     assert row == 'hrrr-gfs', why
 
 
-def test_a_region_refuses_a_blend_over_an_ensemble_inside_before_any_work(tmp_path, capsys):
+def test_a_region_takes_a_blend_with_an_ensemble_inside(tmp_path, capsys):
+    """THE BREAKAGE THIS PREVENTS (to 0.7.13): `regional --source refs-gfs --member 3` refused."""
+    import json
+
     from woof.hex.cli import main
 
-    rc = main(['regional', '--point', '35.5,-97.5', '--radius-km', '480', '--fine-dx-m', '3000', '--background-km',
-               '96', '--source', 'refs-gfs', '--member', '3', '--cycle', '2026-12-10T06', '--hours', '6',
-               '--work-dir', str(tmp_path / 'w'), '--stage', 'plan'])
-    assert rc != 0 and "inside row rrfs-ens is an ensemble" in capsys.readouterr().err
+    words = ['regional', '--point', '35.5,-97.5', '--radius-km', '480', '--fine-dx-m', '3000', '--background-km',
+             '96', '--source', 'refs-gfs', '--cycle', '2026-12-10T06', '--hours', '6',
+             '--work-dir', str(tmp_path / 'w'), '--stage', 'plan']
+    assert main([*words, '--member', '3']) == 0
+    value = json.loads(capsys.readouterr().out)
+    assert (value["blend_source"], value["blend_member"], value["source"]["id"]) == ("refs-gfs", 3, "gfs")
+    assert value.get("member") is None
+    assert main(words) != 0 and "name its member with --member" in capsys.readouterr().err
     assert not (tmp_path / 'w' / 'mesh').exists()
 
 

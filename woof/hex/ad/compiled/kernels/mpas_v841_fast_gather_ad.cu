@@ -1591,14 +1591,19 @@ extern "C" __global__ void fast_fct_finish_cell_ad(
     for (int tr = 0; tr < ntracers; ++tr) {
         int q = q3(tr, k, cell, nlev, ncells);
         g_t val = (g_t)mass[q];
+        // clear air (every term exactly zero): the tie of max(0, value) stays live, as in fct_finish_elem_v841_tl
+        bool clear = mass[q] == 0.0f && vert_res[qi3(tr, k + 1, cell, nlev, ncells)] == 0.0f
+            && vert_res[qi3(tr, k, cell, nlev, ncells)] == 0.0f;
         for (int s = 0; s < cnt; ++s) {
             int edge = edges_on_cell_t[s * ncells + cell];
             g_t sg = -(g_t)acoustic_sign_t[s * ncells + cell];
-            val += (sg * (g_t)horiz_res[qe3(tr, k, edge, nlev, nedges)]) * inv_a;
+            const float hr = horiz_res[qe3(tr, k, edge, nlev, nedges)];
+            clear = clear && hr == 0.0f;
+            val += (sg * (g_t)hr) * inv_a;
         }
         val -= rdz * ((g_t)vert_res[qi3(tr, k + 1, cell, nlev, ncells)] - (g_t)vert_res[qi3(tr, k, cell, nlev, ncells)]);
         g_t gval = ((g_t)0.0);
-        bool active_pos = (fwd_output != nullptr) ? (fwd_output[q] > 0.0f) : (val / td > ((g_t)0.0));
+        bool active_pos = clear || ((fwd_output != nullptr) ? (fwd_output[q] > 0.0f) : (val / td > ((g_t)0.0)));
         if (active_pos) {
             g_t gy = gy_out[q];
             gval = gy * inv_td;

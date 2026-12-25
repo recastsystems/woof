@@ -15,6 +15,14 @@ const B_C: f64 = 243.5;
 const KELVIN_ZERO: f64 = 273.15;
 const EPSILON: f64 = 0.622;
 
+/// The dewpoint (K) of a temperature (K) and a relative humidity over water (percent, held at 100), by the formula above
+/// turned round. For stations that send humidity and no dewpoint.
+pub fn of_relative_humidity(t_k: f64, percent: f64) -> f64 {
+    let c = t_k - KELVIN_ZERO;
+    let x = A * c / (c + B_C) + (percent.min(100.0) / 100.0).ln();
+    KELVIN_ZERO + B_C * x / (A - x)
+}
+
 fn pressure_pa(value: f64) -> Result<(), String> {
     if !value.is_finite() || !(20_000.0..=120_000.0).contains(&value) {
         return Err(format!(
@@ -115,6 +123,15 @@ pub unsafe extern "C" fn gpuwm_obsscore_surface_dewpoint_q2(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_humidity_gives_the_dewpoint_it_was_made_of() {
+        let es = |t: f64| (A * (t - KELVIN_ZERO) / (t - KELVIN_ZERO + B_C)).exp();
+        for (t, td) in [(303.15, 296.15), (263.15, 255.0), (310.0, 270.0)] {
+            assert!((of_relative_humidity(t, 100.0 * es(td) / es(t)) - td).abs() < 1e-9);
+        }
+        assert!((of_relative_humidity(290.0, 104.0) - 290.0).abs() < 1e-9);
+    }
 
     #[test]
     fn freezing_dewpoint_matches_pinned_mixing_ratio() {

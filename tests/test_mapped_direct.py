@@ -2316,14 +2316,17 @@ def test_the_mapped_route_prints_its_ready_to_run_forecast_command(
         assert expected in captured.err, expected
 
 
-def test_a_mapping_of_your_own_says_why_no_command_can_be_printed(
+def test_a_mapping_of_your_own_prints_the_sim_command_it_runs_with(
         monkeypatch, capsys, tmp_path):
-    """`--source mapped` prepares, and no prepared runner accepts it.
+    """`--source mapped` prepares, and `woof sim` runs it as `mapped`.
 
-    Prose, never a command: the prepared-forecast runners take only the
-    packaged source ids, so printing a line with `--source mapped` in it
-    would be printing a command that exits 2 when pasted.
+    The door used to say no forecast command existed for a mapping of
+    your own; since caller-authored bundles run through the shared
+    forecast validation (docs/public/MAPPED-FORECAST.md) it prints the
+    `woof sim` line that runs it.
     """
+
+    import shlex
 
     output_root = _staged_mapped_proof(tmp_path, monkeypatch)
 
@@ -2332,10 +2335,15 @@ def test_a_mapping_of_your_own_says_why_no_command_can_be_printed(
         "--prepared-forecast-source", "mapped")) == 0
 
     captured = capsys.readouterr()
-    assert "python -m woof.prepared_single_domain_forecast \\" \
-        not in captured.err
-    assert "mapped" in captured.err
-    assert "no forecast command" in captured.err
+    assert "no forecast command" not in captured.err
+    line = next(text.strip() for text in captured.err.splitlines()
+                if text.strip().startswith("woof sim "))
+    argv = shlex.split(line)
+    assert argv[:3] == ["woof", "sim", str(output_root)]
+    assert argv[argv.index("--experiment-config") + 1] == str(
+        tmp_path / "experiment.toml")
+    assert argv[argv.index("--wps-namelist") + 1] == str(
+        tmp_path / "namelist.wps")
 
 
 def test_an_unnamed_prepared_source_still_says_the_preparation_is_done(

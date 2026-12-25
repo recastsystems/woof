@@ -88,7 +88,7 @@ cycling:
 observations:
   nexrad_only: true
   mrms_used_in_da: false
-  radar_lookback_sec: 150.0
+  radar_lookback_sec: 420.0
   radar_superob_dx_km: 3.0
   radar_superob_dz_m: 500.0
   radar_superob_dt_sec: 120
@@ -97,30 +97,23 @@ observations:
   plain_labels:
     radar_reflectivity: Radar reflectivity
     radar_radial_velocity: Radar radial velocity
-    radar_wind_profiles: Radar wind profiles
     surface_stations: Surface weather stations
-microphysics_operator:
-  scheme: TEMPO_2moment_exact
-  N0g_default_m4: 2.0e6
-  N0r_default_m4: 5.6e6
-  rho_g_default_kgm3: 440.0
-  qr_cap_gkg: 3.2
-  qg_cap_gkg: 3.2
-  qs_cap_gkg: 2.0
 solver:
   optimizer: gpu_lbfgs_armijo
   stage_a:
     n_slots: 5
-    half_slot_max_s: 150.0
+    half_slot_max_s: 225.0
     half_slot_min_s: 90.0
     sigma_vr: 1.8
     max_iters: 35
     lbfgs_m: 8
-    sigma_u: 3.0
-    sigma_v: 3.0
-    sigma_w: 1.3
-    sigma_th: 1.1
-    sigma_qv: 0.0021
+    # The spread that acts, no longer 0.07 of it: 28,000 radar winds find the first guess about 2 m/s wrong (500 m to 6 km).
+    # Winds held back: 2.0 fits them better than 1.0 on 3 of 4 days. Vapour: 0.6 g/kg is nearer the GPS receivers than 1.2 on 4 of 4.
+    sigma_u: 2.0
+    sigma_v: 2.0
+    sigma_w: 1.0
+    sigma_th: 0.7
+    sigma_qv: 0.0006
     cont_scale: 0.3
     c_lh_th: 0.0
     c_lh_w: 0.0
@@ -176,8 +169,9 @@ solver:
       - 2
     w_nexrad_z: 0.3
     w_nexrad_vr: 0.0
-    w_gridded_nexrad_z: 0.6
-    w_gridded_nexrad_comp: 5.0
+    # The end grid made snow: it asks for echo a quarter of an hour later, and snow is the cheapest way to give it.
+    w_gridded_nexrad_z: 0.0
+    w_gridded_nexrad_comp: 0.0
     w_mrms_z: 0.0
     w_mrms_comp: 0.0
     w_cloud_rh: 0.0
@@ -192,11 +186,11 @@ solver:
     sigma_vr: 1.8
     max_iters: 55
     lbfgs_m: 8
-    sigma_u: 3.2
-    sigma_v: 3.2
-    sigma_w: 1.3
-    sigma_th: 1.1
-    sigma_qv: 0.0021
+    sigma_u: 2.0
+    sigma_v: 2.0
+    sigma_w: 1.0
+    sigma_th: 0.7
+    sigma_qv: 0.0006
     cont_scale: 0.3
     c_lh_th: 0.0
     c_lh_w: 0.0
@@ -265,6 +259,12 @@ solver:
     sigma_z_clear: 1.2
     jb_weight: 0.02
     huber_z: 3.5
+  # What an analysis may put into the start file, per kg of dry air and in m/s; the forecast's own storms stay as they are.
+  write_limits:
+    w_ms: [-10.0, 10.5]
+    qr: 0.0036
+    qs: 0.0024
+    qg: 0.0036
 site_output:
   forbidden_public_words:
   - DA

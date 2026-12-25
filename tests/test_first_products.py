@@ -876,8 +876,8 @@ def test_a_missing_picture_is_not_an_original_one_either(tmp_path):
 
 def test_an_unset_product_spec_is_the_render_default_not_a_different_one(
         tmp_path):
-    """`go` asks the runner for the explicit ``all``; the finalize stage
-    leaves ``--products`` off, and ``woof render`` defaults to ``all``.
+    """`go` asks the runner for the explicit ``standard``; the finalize stage
+    leaves ``--products`` off, and ``woof render`` defaults to ``standard``.
     Comparing the two spellings literally made every `go` receipt look
     like it had been drawn for a different product set, so the skip this
     module exists for never happened on the front door people use."""
@@ -885,14 +885,14 @@ def test_an_unset_product_spec_is_the_render_default_not_a_different_one(
     from woof.first_products import (DEFAULT_RENDER_PRODUCTS,
                                       effective_products)
 
-    assert DEFAULT_RENDER_PRODUCTS == "all"
-    assert effective_products(None) == "all"
-    assert effective_products("") == "all"
-    assert effective_products("  ") == "all"
+    assert DEFAULT_RENDER_PRODUCTS == "standard"
+    assert effective_products(None) == "standard"
+    assert effective_products("") == "standard"
+    assert effective_products("  ") == "standard"
     assert effective_products("all") == "all"
     assert effective_products(" refl,t2 ") == "refl,t2"
 
-    plan, frame, _receipt = _published(tmp_path, products="all")
+    plan, frame, _receipt = _published(tmp_path, products="standard")
     plan["render_products"] = None
     remaining, already, note = published_frames([frame], plan)
     assert already == [frame], note

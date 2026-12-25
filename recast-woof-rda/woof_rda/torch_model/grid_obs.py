@@ -215,7 +215,8 @@ def _keep_upper(obs, lo: float, hi: float):
     cls = type(obs)
     if cls is UpperAirObsSet:
         return UpperAirObsSet(obs.family, obs.lat_deg[keep], obs.lon_deg[keep], obs.p_pa[keep], obs.var_name[keep],
-                              obs.obs_val[keep], obs.sigma[keep], weight=obs.weight), n_drop
+                              obs.obs_val[keep], obs.sigma[keep], weight=obs.weight,
+                              report_id=None if obs.report_id is None else obs.report_id[keep]), n_drop
     return SatWindObsSet(obs.lat_deg[keep], obs.lon_deg[keep], obs.p_pa[keep], obs.var_name[keep], obs.obs_val[keep],
                          obs.sigma[keep], weight=obs.weight), n_drop
 

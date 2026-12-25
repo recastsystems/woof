@@ -446,3 +446,95 @@ def test_a_frame_is_timed_from_its_own_hand_off(tmp_path):
                  if r["event"] == "output_written"]
     assert latencies[0] < 1.0, "frame 0 was timed from the log's creation"
     assert latencies[1] >= 0.3, "frame 1 was timed from a later step"
+
+
+def test_the_writer_reads_its_own_file_back_and_the_heartbeat_does_not(
+        monkeypatch, tmp_path):
+    """The stepping thread names a published checkpoint without opening it.
+
+    Breakage: the writer moved to a thread of its own and the read-back of
+    the same file stayed on the stepping thread, so every forecast hour still
+    stopped the card while the archive came back from disk.
+    """
+    from woof import supervisor
+    from woof.io.restart import write_tree_restart
+
+    source, start = _sealed_tree_fixture(
+        monkeypatch, forcing_count=2, run_seconds=3 * 3600.0, payload_seed=31,
+        run_overrides=_PINNED_UNDER_MEASURED_CLOCK)
+    readers = []
+    real = supervisor.validate_manifest_checkpoint
+
+    def recorded(path):
+        readers.append(threading.current_thread().name)
+        return real(path)
+
+    monkeypatch.setattr(supervisor, "validate_manifest_checkpoint", recorded)
+    pending = write_tree_restart(tmp_path, source, start, defer_publish=True)
+    from woof.prepared_single_domain_forecast import _CheckpointPublisher
+    publisher = _CheckpointPublisher()
+    publisher.submit(lambda: pending.publish(retire=False))
+    publisher.wait()
+    assert set(readers) == {"gpuwm-checkpoint-writer"}
+    count = len(readers)
+    heartbeat = supervisor.RuntimeHeartbeat(
+        tmp_path / "heartbeat.json", run_id="r", config_sha256="0" * 64,
+        started_at_utc="2026-10-27T00:00:00Z")
+    heartbeat(model_elapsed_seconds=0.0, outer_step=1, last_durable_wrfout=None,
+              last_checkpoint=source._last_checkpoint)
+    assert len(readers) == count and heartbeat._checkpoint_check is None
+    assert heartbeat.last_checkpoint == str(source._last_checkpoint.resolve())
+
+
+def test_an_offline_child_writes_its_checkpoints_beside_the_steps(
+        monkeypatch, tmp_path):
+    """``woof downscale`` keeps stepping while a set is written, and a set is
+    retired only once the next one is whole."""
+    from woof.offline_child_run import ChildCheckpoints
+
+    gate, landed = threading.Event(), []
+
+    def retire(outdir, keep):
+        gone = sets.written[:-keep]
+        for path in gone:
+            path.unlink(missing_ok=True)
+        return gone
+
+    monkeypatch.setattr("woof.resume.retire_superseded_checkpoints", retire)
+
+    def prepare(path):
+        def publish():
+            assert gate.wait(30.0)
+            path.write_bytes(b"x")
+            return path
+        return publish, True
+
+    sets = ChildCheckpoints(tmp_path, grid_id=2, keep=1, prepare=prepare,
+                            landed=lambda path, retired: landed.append(path))
+    first = datetime(2026, 10, 27, 1)
+    sets.start(first)                       # returns while the write is held
+    assert sets.last is None and landed == []
+    gate.set()
+    sets.start(first + timedelta(hours=1))  # joins the first
+    sets.wait()
+    assert [path.exists() for path in sets.written] == [False, True]
+    assert landed == sets.written
+
+
+def test_a_run_that_fails_keeps_the_checkpoint_it_was_writing():
+    """``woof run``: the loop's failure waits for the write in flight."""
+    from woof import runtime
+
+    done = []
+
+    @runtime._with_background_checkpoints
+    def integrate(*, checkpoints):
+        def write():
+            time.sleep(0.2)
+            done.append(True)
+        checkpoints.submit(write)
+        raise FloatingPointError("non-finite")
+
+    with pytest.raises(FloatingPointError):
+        integrate()
+    assert done == [True]

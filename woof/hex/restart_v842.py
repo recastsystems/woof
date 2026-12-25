@@ -66,7 +66,7 @@ _ABI_WORDS: dict[str, frozenset[str]] = {}
 def bridge_codecs(bridge: str | None = None) -> frozenset[str]:
     """The history codecs ``rw_mpas_stream`` writes, read from its own ``--abi`` line.
 
-    Every build writes ``deflate`` (zlib, the default); a build that carries another codec names it as a
+    Every build writes ``deflate`` (zlib); a build that carries another codec names it as a
     ``codec-NAME`` word (``codec-deflate-fast`` since the engine's libdeflate codec). The answer is the bridge's
     own, never a version string, so a rebuilt bridge is believed and an old one is not."""
     path = bridge or _bridge()
@@ -82,9 +82,12 @@ def _call(request: dict, directory: Path) -> dict:
     """Run the real Rust stream reader/writer and propagate its error."""
     request_path = directory / 'request.json'
     request_path.write_text(json.dumps(request, allow_nan=False))
-    result = subprocess.run([_bridge(), str(request_path)], capture_output=True, text=True)
+    # A session of its own. THE BREAKAGE THIS PREVENTS (25 Dec 2026): Ctrl-C goes to every process of the terminal, so it
+    # ended this program in the middle of a history frame while the forecast went on to its step boundary and sealed its
+    # checkpoint there; the continued forecast then lacked that hour.
+    result = subprocess.run([_bridge(), str(request_path)], capture_output=True, text=True, start_new_session=True)
     if result.returncode:
-        raise RuntimeError(result.stderr.strip())
+        raise RuntimeError(result.stderr.strip() or f'rw_mpas_stream ended with status {result.returncode}')
     response = json.loads(result.stdout)
     if response.get('schema') != 'mpas-native-stream/v1':
         raise ValueError('stream bridge ABI mismatch')
@@ -520,7 +523,7 @@ def write_stream(path: str | Path, stream: Stream | str, mesh: object,
                  omit_fields=()) -> Path:
     """MPAS src/core_atmosphere/Registry.xml:498-1349, strict stream snapshot.
 
-    ``extra_fields`` (name -> (float32 array, its axes without Time, units)) appends variables the Registry
+    ``extra_fields`` (name -> (float32 array, its axes without Time, units or all its attributes)) appends variables the Registry
     does not declare after the stream's own: the suite route's chemistry species and products
     (woof.hex.mpasphys.chemistry_v842).  None (every other caller) writes exactly the Registry stream.
 
@@ -659,7 +662,7 @@ def write_stream(path: str | Path, stream: Stream | str, mesh: object,
                 if dim not in dimension_order:
                     dimension_order.append(dim)
             handoff=words.place(array,stage/f'extra-{offset}.raw')
-            attrs={'units':str(units),'long_name':name}
+            attrs={'long_name':name,**units} if isinstance(units,Mapping) else {'units':str(units),'long_name':name}
             variables.append({'name':name,'dtype':'f8' if precision=='double' else 'f4',
                               'dimensions':tuple(reversed(logical)),'attrs':_json_attrs(attrs),
                               'filename':handoff,'shape':array.shape,'input_dimensions':dims,

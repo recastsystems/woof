@@ -354,7 +354,7 @@ def plan_prepared_component_reservation(member_inputs, *, domain_metadata=None,
                 return decline(f"domain {gid}: {name} does not name an original RUC numerical branch")
         if cfg.ruc_snow_closure:
             return decline(f"domain {gid}: the RUC snow energy closure (ruc_snow_closure) has no packed binding")
-        if getattr(cfg, "relax_theta_inflow_only", False):
+        if getattr(cfg, "relax_theta_inflow_only", False) and getattr(cfg, "lbc_outflow", "model") != "model":
             return decline(f"domain {gid}: theta relaxed on inflow cells only (relax_theta_inflow_only) has no packed binding")
         if soil_layer_count(cfg) != 6:
             return decline(f"domain {gid}: production cohort currently requires the original six-layer RUC allocation inventory")

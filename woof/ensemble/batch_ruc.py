@@ -361,7 +361,7 @@ class PackedRucDriver:
             context = (self.device, self.sf_flags.data.ptr + member * self.sf_flags.strides[0])
             ruc_gpu._SFCTMP_FLAG_CONTEXT[context] = (self.nzs, ncategory, params.dataset_identifier, {})
             try:
-                ordinary._refusal(slab[member], params, context)
+                ordinary._refuse_now(slab[member], params, context)
             except Exception as error:
                 error.member_id = member
                 raise

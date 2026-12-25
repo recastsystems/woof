@@ -751,6 +751,36 @@ def test_the_closing_note_names_a_product_a_grid_has_no_picture_of(tmp_path):
     assert live_products.unpictured_note(tmp_path / "missing", "t2") is None
 
 
+def test_a_failed_windowed_pass_makes_the_run_exit_69(tmp_path, monkeypatch, capsys):
+    """THE DEFECT (21 Dec 2026, a 12 km GFS run through woof go): the windowed
+    pass failed on eight frames, qpf_total was drawn at three hours of twelve,
+    and go exited 0.  The run is kept and its exit names the maps not drawn."""
+
+    from woof import go_cli, products_missing, render
+
+    monkeypatch.setattr(render, "drawable_engine",
+                        lambda: ("rust", "declared by the test"))
+    frames = [_frame(tmp_path, 1, h)[0] for h in range(3)]
+    monkeypatch.setattr(
+        live_products, "published_frames",
+        lambda frames, plan: ([], list(frames), "drawn while it ran"))
+    monkeypatch.setattr(live_products, "engine_windowed_slugs",
+                        lambda frame, **where: frozenset({"qpf_1h"}))
+    _picture(tmp_path, "d01-12km", "2m_temperature")
+
+    def stage(label, command, **kw):
+        if "qpf_1h" in command:
+            raise go_cli.GoStageFailed(1, "windowed accumulations need more than one stored whole-hour frame")
+
+    monkeypatch.setattr(go_cli, "_run_stage", stage)
+    plan = {**_plan(tmp_path, "t2,qpf_1h"), "wrfout_dir": tmp_path / "run" / "wrfout"}
+    drawn, row = go_cli.draw_finished_run(plan, explain=False)
+    assert drawn and row is not None
+    assert row["products"] == "maps (qpf_1h)" and "were not drawn" in row["why"]
+    assert products_missing.exit_code([row]) == products_missing.MAPS_NOT_DRAWN_EXIT
+    assert "render_undrawn" not in plan
+
+
 def test_finalize_draws_the_nest_windows_and_names_what_is_missing(
         tmp_path, monkeypatch, capsys):
     """End of run on a 12/3 km run whose every frame was drawn live."""

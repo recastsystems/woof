@@ -10,10 +10,12 @@ import json
 import os
 import re
 from pathlib import Path
+import shutil
 import tempfile
 
 import numpy as np
 
+from woof.era5_acquisition import _another_request, _clear_attempts, _request_difference
 from woof.filesystem_paths import publish_new
 
 from woof.ingest.regular_netcdf import REGULAR_FIELD_UNITS
@@ -25,14 +27,17 @@ _SCHEMA = "arwen.era5-arco-acquisition.v1"
 _PRESSURE = {
     "geopotential": "Z", "temperature": "T", "u_component_of_wind": "U",
     "v_component_of_wind": "V", "specific_humidity": "SPFH",
+    "specific_cloud_liquid_water_content": "QC", "specific_cloud_ice_water_content": "QI",
 }
+#: Fields a file fetched by an earlier release may lack, the last added first.
+_LATER = (("QC", "QI"), ("SNOW_DEN",))
 _SURFACE = {
     "10m_u_component_of_wind": "U10", "10m_v_component_of_wind": "V10",
     "2m_temperature": "T2", "2m_dewpoint_temperature": "D2",
     "land_sea_mask": "LANDSEA", "geopotential_at_surface": "SOILGEO",
     "surface_pressure": "PSFC", "mean_sea_level_pressure": "PMSL",
     "skin_temperature": "SKINTEMP", "sea_ice_cover": "SEAICE",
-    "sea_surface_temperature": "SST", "snow_depth": "SNOW_EC",
+    "sea_surface_temperature": "SST", "snow_depth": "SNOW_EC", "snow_density": "SNOW_DEN",
     "lake_mix_layer_temperature": "LAKE_WATER_TEMP",
     "lake_ice_temperature": "LAKE_ICE_TEMP",
     "lake_ice_depth": "LAKE_ICE_DEPTH",
@@ -43,6 +48,40 @@ _SURFACE = {
 }
 
 
+def _earlier_requests(request):
+    """This request as the earlier releases wrote it: every other byte of their files is the same.
+
+    Such a file is still taken; the start then says what it lacks (snow_placement.py, source_cloud.py).
+    """
+
+    native, left_out = request["native_request"], set()
+    for names in _LATER:
+        left_out.update(names)
+        yield {**request, "native_request": {**native, "fields": [
+            row for row in native["fields"] if row["output"] not in left_out]}}
+
+
+#: The finished times of a download that has not published yet, kept in the output folder.
+_KEPT = ".era5-arco-kept"
+#: The folder one attempt writes its file in; a killed attempt leaves it behind.
+_STAGE = ".era5-arco-"
+
+
+def _window(request) -> dict:
+    """What two requests must share for one's times to stand in for the other's reads."""
+    return {key: value for key, value in request.items()
+            if key not in ("cycle", "hours", "cadence_hours", "native_request")} | {
+        "native_request": {key: value for key, value in request["native_request"].items()
+                           if key != "times"}}
+
+
+def _shorter_window(prior, identity) -> bool:
+    """Whether ``prior`` is this request with some of its times and nothing else different."""
+    held, wanted = prior["native_request"]["times"], identity["native_request"]["times"]
+    return (_window(prior) in [_window(same) for same in (identity, *_earlier_requests(identity))]
+            and set(held) < set(wanted))
+
+
 def _validate(path, *, times, area):
     from woof import fetch
     from woof.ingest.horiz import global_longitude_period_columns
@@ -51,7 +90,7 @@ def _validate(path, *, times, area):
     result = decode_regular_netcdf_files((path,), valid_times=times)
     required = set(_PRESSURE.values()) | set(_SURFACE.values()) | {"PRES", "Q2"}
     for snapshot in result.snapshots:
-        if set(snapshot.fields) != required:
+        if set(snapshot.fields) | {name for names in _LATER for name in names} != required:
             raise ValueError("ARCO output does not contain its complete forcing inventory")
         if set(snapshot.levels_hpa.tolist()) != set(fetch.ERA5_PRESSURE_LEVELS_HPA):
             raise ValueError("ARCO output must contain all 37 declared pressure levels")
@@ -173,28 +212,43 @@ def retrieve_era5_arco(*, cycle: datetime | str, hours: int, area,
         for path in (target, receipt_path):
             if os.path.lexists(path) and (path.is_symlink() or not path.is_file()):
                 raise FileExistsError(f"ARCO retrieval preserves the non-regular path: {path}")
+        extends = False
         if not force and (target.exists() or receipt_path.exists()):
+            difference = ""
             try:
                 prior = json.loads(receipt_path.read_text(encoding="utf-8"))
                 artifact = prior["artifact"]
-                if (prior["schema"] == _SCHEMA and prior["request"] == identity
-                        and target.stat().st_size == artifact["bytes"]
-                        and fetch.sha256_file(target) == artifact["sha256"]):
+                verified = (prior["schema"] == _SCHEMA
+                            and target.stat().st_size == artifact["bytes"]
+                            and fetch.sha256_file(target) == artifact["sha256"])
+                if verified and prior["request"] in (identity, *_earlier_requests(identity)):
                     _validate(target, times=times, area=area)
                     if fetch.sha256_file(target) == artifact["sha256"]:
                         progress(f"fetch era5: reused verified ARCO inputs in {target}")
                         _publish_acquisition(times, done=len(times), phase="ready", reused=True)
                         return target
+                elif verified:
+                    extends = _shorter_window(prior["request"], identity)
+                    difference = _request_difference(prior["request"], identity)
             except (OSError, ValueError, KeyError, TypeError):
                 pass
-            raise FileExistsError(f"ARCO output is not a verified match for this request: {target}. "
-                "Choose another output directory or explicitly force a refetch; existing files were preserved.")
+            if not extends:
+                raise _another_request(target, difference)
+            held = prior["request"]["native_request"]["times"]
+            progress(f"fetch era5: {target.name} holds {len(held)} of the {len(times)} times; "
+                     f"reading the other {len(times) - len(held)}")
         out.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".era5-arco-", dir=out) as temporary:
+        _clear_attempts(out, stage=_STAGE, keep=_KEPT)
+        kept = out / _KEPT
+        with tempfile.TemporaryDirectory(prefix=_STAGE, dir=out) as temporary:
             stage = Path(temporary)
             combined = stage / combined_name
             progress("fetch era5: reading Google ARCO source metadata and native Zarr chunks")
-            native = extract_regular_zarr(request, request_path=stage / "request.json",
+            # Each finished time stays in the kept folder until the file is published, so
+            # a download that stops goes on from its first missing time.
+            native = extract_regular_zarr({**request, "keep_times": os.fspath(kept),
+                                           "reuse": [os.fspath(target)] if extends else []},
+                                         request_path=stage / "request.json",
                                          output=combined,
                                          progress=_acquisition_progress(progress, times, combined))
             _publish_acquisition(times, done=len(times), path=combined, phase="validating")
@@ -207,6 +261,11 @@ def retrieve_era5_arco(*, cycle: datetime | str, hours: int, area,
             staged_receipt = stage / _RECEIPT
             fetch_guard.atomic_write_text(staged_receipt,
                 json.dumps(receipt, indent=2, sort_keys=True) + "\n", tag="era5-arco")
+            if extends:
+                # The new file holds every time of the old one. The receipt goes first, so
+                # no stop here leaves a receipt that describes other bytes.
+                receipt_path.unlink()
+                target.unlink()
             if force:
                 for path in (receipt_path, target):
                     if os.path.lexists(path):
@@ -225,5 +284,6 @@ def retrieve_era5_arco(*, cycle: datetime | str, hours: int, area,
                     target.unlink()
                 raise
             fetch_guard._fsync_dir(out)
+        shutil.rmtree(kept, ignore_errors=True)
         progress(f"fetch era5: published validated ARCO inputs in {target}")
         return target

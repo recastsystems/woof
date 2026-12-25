@@ -225,6 +225,11 @@ class RegionalCompiledHrrrv5Model:
         os.environ["WOOF_SATMEDMF_FAST_FLOAT"] = "1"
         os.environ["WOOF_SATMEDMF_SCALAR_PROMOTE"] = "1"
         os.environ["WOOF_SAS_FAST_FLOAT"] = "1"
+        # THE BREAKAGE THIS PREVENTS: with fewer than 15,000 cell sides on a card the dynamics choose their older transport
+        # kernels, and fct_finish_v841 among them has no backward partner here: the analysis of a region under about 111 km
+        # radius at 3 km (83 km at 2.25 km), or of a larger one on several cards, stopped with "unexpected wengert fallback".
+        # Both forms write the same words (woof.hex.cuda_edge_hoist), so nothing else changes.
+        os.environ["WOOF_HEX_EDGE_HOIST"] = "1"
 
         t0 = time.perf_counter()
         self.grid_nc = Path(grid_nc)

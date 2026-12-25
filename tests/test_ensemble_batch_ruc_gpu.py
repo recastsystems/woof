@@ -53,6 +53,76 @@ def _ordinary(driver, atmosphere, dt, count, lineage, **options):
                 dt=dt, itimestep=count, lakemodel=1, soilprop=lineage, **options)
 
 
+_SPIN = r"""
+extern "C" __global__ void spin(long long cycles) {
+    long long start = clock64();
+    while (clock64() - start < cycles) { }
+}
+"""
+
+
+def _hold(stream, cycles=400_000_000):
+    """Keep ``stream`` busy (about 0.15 to 0.4 s of one SM's clock) so the host runs ahead of it, as in a forecast."""
+    import cupy as cp
+    cp.RawKernel(_SPIN, "spin")((1,), (1,), (np.int64(cycles),), stream=stream)
+
+
+def test_arwen_plus_land_steps_queued_behind_a_busy_card_each_commit_their_own_domain(monkeypatch):
+    """WOOF-ArWen+'s land step reuses pinned pointer tables every step and, with the health ledger taking its refusal
+    words, never waits for the card.  Two domains of one shape (one workspace) stepped while the card is still busy
+    must each be stepped once, word for word as when the card is waited for between them.  Without the wait before
+    the tables are rewritten, the first step's queued copies took the second domain's pointers: the first domain
+    was not stepped and the second was stepped twice (a forecast's land step read another step's arrays, and
+    cold-cache restarts stopped with RUC refusing conflx, qvg or qkms)."""
+    import cupy as cp
+    from woof import numerics
+    from woof.core import arwen_plus, dycore, health_ledger, regional_speed
+
+    if dycore.WRF_EXACT:
+        pytest.skip("strict numerics takes the ordinary land step")
+    monkeypatch.setenv("GPUWM_NUMERICS", "fast")
+    monkeypatch.setattr(numerics, "_mode", "fast")
+    monkeypatch.setattr(arwen_plus, "on", lambda part, cfg=None: part == "ARWEN_PLUS_LAND")
+    monkeypatch.setenv(regional_speed.RUC_DEVICE_EXNER_ENV, "1")
+    seeds = (31, 32)
+    cases = [_case(5917, 6, "mixed", seed) for seed in seeds]
+    drivers = [driver for _, driver, _, _ in cases]
+
+    def step(call, held):
+        # Each domain's surface-layer forcing for this call first, then the land steps: held, they queue one after
+        # the other behind a busy card; otherwise the card finishes each before the next is queued.
+        for seed, (fixture, driver, _, cold) in zip(seeds, cases):
+            fixture.forcing(driver, call, seed, (1, 5917), cold)
+        cp.cuda.Device().synchronize()
+        if held:
+            _hold(cp.cuda.get_current_stream())
+        for _, driver, atmosphere, _ in cases:
+            _ordinary(driver, atmosphere, 30.0, call, "wrf_45")
+            if not held:
+                cp.cuda.Device().synchronize()
+        cp.cuda.Device().synchronize()
+
+    def snapshot():
+        return [{name: value.copy() for name, value in driver.fields.items() if isinstance(value, cp.ndarray)}
+                for driver in drivers]
+
+    ledger = health_ledger.HealthLedger()
+    with health_ledger.deferring(ledger):
+        step(1, held=False)  # each domain's first land step reads its census at once
+        start = snapshot()
+        step(2, held=False)
+        expected = snapshot()
+        assert any(bool(cp.any(expected[0][name] != start[0][name])) for name in start[0]), "the step changed nothing"
+        for driver, kept in zip(drivers, start):
+            for name, value in kept.items():
+                driver.fields[name][...] = value
+        cp.cuda.Device().synchronize()
+        step(2, held=True)
+        ledger.drain()
+    for driver, want in zip(drivers, expected):
+        _equal(driver.fields, want)
+
+
 @pytest.mark.parametrize("members,width,nzs,scenario,lineage", [
     (4, 17, 6, "warm", "wrf_45"), (4, 5917, 6, "mixed", "wrf_45"),
     (8, 17, 6, "mixed", "wrf_45"), (2, 17, 9, "mixed", "wrf_461")])

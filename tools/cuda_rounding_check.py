@@ -39,6 +39,11 @@ import threading
 import shutil
 from typing import Iterable
 
+# As the test that reads the baseline runs (tests/conftest.py): a plain process is in fast numerics, whose text or options
+# differ in 59 of the 494 units (read 23 Dec 2026). P3's and GBM's rows were written so once and had to be written again.
+if __name__ == "__main__" and not os.environ.get("GPUWM_NUMERICS", "").strip():
+    os.environ["GPUWM_NUMERICS"] = "strict"
+
 from tools.literal_division_census import Unit, compile_ptx, production_units
 from tools.cuda_rounding_dataflow import ptx_dataflow_signatures, dataflow_differences
 from tools.cuda_rounding_native import compile_sass, sass_floating_signatures, sass_dataflow_signatures
@@ -429,6 +434,9 @@ def source_units(root: Path, *, captures: Path | None = None) -> tuple[list[Unit
                  # GPUWM_OPEN_PD_FCT's fragment (woof.core.open_pd_fct.unit_source appends it to
                  # pd_advection); composed_units compiles it as it runs.
                  "open_pd_fct",
+                 # Appended to rrtmg_mcica_wrf.cu (rrtmg_mcica._mcica_overlap_kernel) and to the divided
+                 # pd_advection and lbc_state units (scalar_pack.unit_source); composed_units has both.
+                 "rrtmg_mcica_overlap", "scalar_pack",
                  # The 3.0.12 nest and relaxation kernels, composed after lbc_state.cu
                  # (woof.core.lbc_nest_units) and nest.cu (woof.core.nest_interp's FORCE
                  # module); composed_units compiles them as they run.
@@ -445,6 +453,10 @@ def source_units(root: Path, *, captures: Path | None = None) -> tuple[list[Unit
     seen = {(unit.source, unit.options) for unit in stock}
     for record in source_inventory["compile_sites"]:
         if record["status"] != "resolved_literal":
+            continue
+        # A template whose constants are filled in at import is not a compile request; composed_units
+        # takes the finished text (woof.ensemble.gust).
+        if re.search(r"@[A-Z][A-Z0-9_]*@", record["source"]):
             continue
         options = tuple(record["options"])
         # The literal RawModule and RawKernel route adds FTZ at runtime.
@@ -540,6 +552,10 @@ def composed_units(root: Path) -> list[Unit]:
              (kdir / "rrtmg_mcica_wrf.cu").read_text(encoding="utf-8") + "\n"
              + (kdir / "rrtmg_mcica_cloudy.cu").read_text(encoding="utf-8"),
              ("-std=c++17", "--ftz=false")),
+        Unit("direct:rrtmg_mcica_overlap",
+             (kdir / "rrtmg_mcica_wrf.cu").read_text(encoding="utf-8") + "\n"
+             + (kdir / "rrtmg_mcica_overlap.cu").read_text(encoding="utf-8"),
+             ("-std=c++17", "--ftz=false")),
         Unit("composed:rrtmg_lw_fast", fast.lw_fast_source(lw._gpu_source()),
              ("-std=c++17", "--ftz=false")),
         Unit("composed:rrtmg_sw_fast",
@@ -552,6 +568,11 @@ def composed_units(root: Path) -> list[Unit]:
     units += [Unit(f"composed:{name}", dyfast.unit_source(name),
                    tuple(dyfast.FAST_UNIT_OPTIONS) + RAW_MODULE_ROUTE_OPTIONS[1:])
               for name in ("pd_advection_fast", "smag_deform_fast", "dycore_slow_fast", "eos_fast")]
+    # ArWen+'s packed scalars, at the limiter's three to a launch (woof.core.scalar_pack._kernel).
+    pack = module("scalar_pack")
+    units.append(Unit(f"composed:scalar_pack[{pack.LIMITER_MAX}]", pack.unit_source(),
+                      tuple(dyfast.FAST_UNIT_OPTIONS) + (f"-DPACK_N={pack.LIMITER_MAX}",)
+                      + RAW_MODULE_ROUTE_OPTIONS[1:]))
     open_fct = module("open_pd_fct")
     units.append(Unit(f"composed:{open_fct.UNIT}", open_fct.unit_source(),
                       tuple(dyfast.FAST_UNIT_OPTIONS) + RAW_MODULE_ROUTE_OPTIONS[1:]))
@@ -586,6 +607,8 @@ def composed_units(root: Path) -> list[Unit]:
     from woof.numerics import is_strict
     eta, gbm, sl = module("etanew"), module("gbmpbl"), module("mynnsfc_b66187f")
     cfe, reservoirs = package("hydro.cfe"), package("hydro.reservoirs")
+    gust = package("ensemble.gust")
+    units.append(Unit("composed:ensemble_gust", gust.SOURCE, tuple(gust.KERNEL_OPTIONS) + RAW_MODULE_ROUTE_OPTIONS))
     papers = (kdir / "snow_papers.cu").read_text(encoding="utf-8")
     # woof.hydro.cfe._compile_cfe and woof.hydro.reservoirs.compile_unit.
     strict_ieee = ("--fmad=false", "--prec-div=true", "--prec-sqrt=true") if is_strict() else ()
@@ -701,7 +724,10 @@ def elementwise_operation_unit(key, kernel, options=()) -> Unit:
             parameters.append(ctype + "* output_" + name)
             setup.append(ctype + " " + name + ";")
             stores.append("output_" + name + "[i] = " + name + ";")
-    source = ("typedef float T;\n" + kernel.preamble
+    # Every further type letter an operation names is 32-bit too, as T is.
+    letters = sorted({p.ctype for p in kernel.in_params + kernel.out_params
+                      if re.fullmatch(r"[A-Z]", p.ctype)} - {"T"})
+    source = ("typedef float T;\n" + "".join(f"typedef float {x};\n" for x in letters) + kernel.preamble
               + '\nextern "C" __global__ void operation_probe('
               + ", ".join(parameters) + ") {\n"
               + "const unsigned long long i = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;\n"

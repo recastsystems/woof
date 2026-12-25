@@ -331,8 +331,12 @@ pub fn compute_all_params(profile: &Profile) -> ComputedParams {
 
     // -- Composite parameters --
     let shr06_mag = composites::shr_sfc_to_6km(shr06.0, shr06.1);
-    let stp_fixed = shr06_mag
-        .and_then(|bwd6| composites::stp_fixed(sfcpcl.bplus, sfcpcl.lclhght, srh01.0, bwd6));
+    let stp_fixed_with = |cin: f64| {
+        shr06_mag.and_then(|bwd6| composites::stp_fixed(sfcpcl.bplus, sfcpcl.lclhght, srh01.0, bwd6, cin))
+    };
+    let stp_fixed = stp_fixed_with(sfcpcl.composite_cin()).map(|stp| stp + 0.0);
+    // SHARPpy's watch rule takes the index without a CIN term: it has CIN limits of its own.
+    let stp_fixed_uncapped = stp_fixed_with(0.0);
     let stp_cin = effective_bwd.and_then(|ebwd| {
         composites::stp_cin(
             mlpcl.bplus,
@@ -403,7 +407,7 @@ pub fn compute_all_params(profile: &Profile) -> ComputedParams {
     let shr08_mag = (shr08.0 * shr08.0 + shr08.1 * shr08.1).sqrt();
     let watch_params = watch_type::WatchParams {
         stp_eff: stp_cin.unwrap_or(0.0),
-        stp_fixed: stp_fixed.unwrap_or(0.0),
+        stp_fixed: stp_fixed_uncapped.unwrap_or(0.0),
         srw_4_6km: f64::NAN,
         esrh: srh01.0,
         srh1km: srh01.0,

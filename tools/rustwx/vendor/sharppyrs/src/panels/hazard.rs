@@ -25,22 +25,15 @@ fn classify(prof: &Profile, dv: &DerivedParams, style: &SkewTStyle) -> (&'static
 
     // lr1 = lapse_rate(0, 1000 m AGL) on virtual temperature, like the vendored params.
     let lr1 = sharprs::params::indices::lapse_rate(inner, 0.0, 1000.0, false).unwrap_or(f64::NAN);
-    let mut stp_eff = dv.stp_cin;
-    let mut stp_fixed = dv.stp_fixed;
+    let (stp_eff, stp_fixed) = (dv.stp_cin, dv.stp_fixed_uncapped);
     // right_srw_4_6km: SR wind over the 4-6 km AGL layer, right mover.
     let p4 = inner.pres_at_height(inner.to_msl(4000.0));
     let p6 = inner.pres_at_height(inner.to_msl(6000.0));
-    let srw_4_6km = sharprs::winds::sr_wind(inner, p4, p6, prof.srwind.0, prof.srwind.1, -1.0)
+    let storm = prof.storm();
+    let srw_4_6km = sharprs::winds::sr_wind(inner, p4, p6, storm.0, storm.1, -1.0)
         .map(|(u, v)| u.hypot(v))
         .unwrap_or(f64::NAN);
-    let mut esrh = prof.right_esrh;
-    let mut srh1km = dv.srh1km;
-    if prof.latitude() < 0.0 {
-        stp_eff = -stp_eff;
-        stp_fixed = -stp_fixed;
-        esrh = -esrh;
-        srh1km = -srh1km;
-    }
+    let (esrh, srh1km) = (prof.right_esrh, dv.srh1km);
     let sfc_8km_shear = if qc(dv.sfc_8km_shear.0) {
         dv.sfc_8km_shear.0.hypot(dv.sfc_8km_shear.1)
     } else {

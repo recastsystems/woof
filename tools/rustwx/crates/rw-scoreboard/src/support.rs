@@ -102,6 +102,25 @@ pub fn sample(values: &[f64], s: &Stencil) -> Option<f64> {
     }
     Some(out)
 }
+/// The value of the native cell nearest the point: the corner with the largest weight.
+pub fn nearest(values: &[f64], s: &Stencil) -> Option<f64> {
+    let mut k = 0;
+    for n in 1..4 {
+        if s.weights[n] > s.weights[k] {
+            k = n;
+        }
+    }
+    values.get(s.indices[k]).copied().filter(|v| v.is_finite())
+}
+/// Echo in dBZ at a point between four cells: the mean of their power.
+pub fn sample_echo(dbz: &[f64], s: &Stencil) -> Option<f64> {
+    let mut out = 0.0;
+    for k in 0..4 {
+        out += 10f64.powf(*dbz.get(s.indices[k])? / 10.) * s.weights[k];
+    }
+    let v = 10. * out.log10();
+    v.is_finite().then_some(v)
+}
 
 #[cfg(test)]
 mod tests {
@@ -112,6 +131,33 @@ mod tests {
         let s = l.locate(0.25, 179.5).unwrap();
         assert!((sample(&[0., 2., 4., 6.], &s).unwrap() - 1.5).abs() < 1e-10);
         assert!(l.locate(2., 179.).is_none());
+    }
+    #[test]
+    fn a_storm_cell_does_not_spread_to_its_neighbours() {
+        // One cell of 53 dBZ in clear air on a 3 x 3 grid, asked at 21 x 21 points: the power mean gives 40 dBZ or more
+        // to twice as many points as the cell itself covers.
+        let axis = [0., 1., 2.];
+        let lat = (0..9).map(|k| axis[k / 3]).collect();
+        let lon = (0..9).map(|k| axis[k % 3]).collect();
+        let l = Locator::new(3, 3, lat, lon).unwrap();
+        let mut dbz = vec![-35.; 9];
+        dbz[4] = 53.;
+        let (mut own, mut spread) = (0, 0);
+        for j in 0..20 {
+            for i in 0..20 {
+                let s = l
+                    .locate(0.05 + 0.1 * j as f64, 0.05 + 0.1 * i as f64)
+                    .unwrap();
+                own += (nearest(&dbz, &s).unwrap() >= 40.) as usize;
+                spread += (sample_echo(&dbz, &s).unwrap() >= 40.) as usize;
+            }
+        }
+        assert_eq!(own, 100);
+        assert!(spread > 200, "{spread}");
+        // The nearest cell alone decides whether the point is seen.
+        dbz[0] = f64::NAN;
+        assert_eq!(nearest(&dbz, &l.locate(0.9, 0.9).unwrap()), Some(53.));
+        assert_eq!(nearest(&dbz, &l.locate(0.1, 0.1).unwrap()), None);
     }
     #[test]
     fn missing_is_not_zero() {

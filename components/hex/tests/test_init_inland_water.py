@@ -88,5 +88,5 @@ def test_strict_numerics_init_is_untouched(tmp_path):
 
 def test_the_init_door_runs_the_pass_after_the_engine():
     source = inspect.getsource(run_init_command)
-    assert "inland_water_pass(out, met, skin)" in source
+    assert 'inland_water_pass(out, met, skin, start_time=arguments.start_time, sfc_met=input_paths.get("sfc_met"))' in source
     assert '"inland_water": inland_receipt' in source

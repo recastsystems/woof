@@ -437,17 +437,23 @@ def _kernels(device: int):
 def launch(state, cfg, theta, ru, rv, ww, *, specified: bool, vsca: int, vmom: int, h_sca: int, h_mom: int,
            weno: bool, theta_offset: bool) -> bool:
     """Add the stage's theta, u, v and w advection; False when the ordinary launches must."""
-    if not arwen_plus.on(PART):
+    if not arwen_plus.on(PART, cfg):
         return False
     # These kernels have no backward tier: a negative step (the digital
     # filter's backward pass) takes the ordinary launchers, which carry WRF's
     # sign(1,time_step) on the upwind dissipation (woof.core.advection).
+    from woof.core.regional_speed import note_slow_path
     if float(cfg.dt) < 0:
+        note_slow_path(PART, "a negative step (the digital filter's backward pass)")
         return False
     nz, ny, nx = state.p.shape
     if (weno or theta_offset or not specified or h_sca != 5 or h_mom != 5 or vsca not in (3, 5)
             or vmom not in (3, 5) or nz < 2 or min(nx, ny) < FIFTH_ORDER_STENCIL_AXIS
             or nz * (ny + 1) * (nx + 1) >= (1 << 30)):   # the kernels index with 32-bit words
+        note_slow_path(PART, f"its kernels hold specified boundaries, fifth-order horizontal and third- or "
+                             f"fifth-order vertical advection without WENO, and under 2^30 points (specified="
+                             f"{specified}, orders {h_mom}/{h_sca} and {vmom}/{vsca}, weno={weno}, "
+                             f"theta_offset={theta_offset}, {nx} x {ny} x {nz})")
         return False
     theta_w, u_v = _kernels(int(cp.cuda.Device().id))
     i32 = np.int32

@@ -1,0 +1,155 @@
+{
+  "schema": "gpuwm-hex.physics-guide/v1",
+  "about": "What each physics suite is, in plain words: `gpuwm-hex physics list` prints these rows in this order, and a suite name nobody carries is answered with the nearest one (`also`: the words people type for it). The schemes themselves are in mpas-physics-suites.v1.json.",
+  "suites": [
+    {
+      "name": "convection_permitting",
+      "for": "regions and storm-scale zoom globes",
+      "spacing": "under 10 km",
+      "model": "MPAS-A v8.4.2",
+      "default": "regional, country, forecast, mesh-plan (sources with no gfs_v17 start)",
+      "describes": "MPAS-A's own storm-scale physics: Thompson microphysics, MYNN boundary layer, Noah land, RRTMG radiation, and Grell-Freitas convection where the spacing calls for it",
+      "also": ["mpas", "mpas-a", "default", "thompson", "cp"]
+    },
+    {
+      "name": "hrrrv5",
+      "for": "regions and zoom globes with NOAA's storm-scale physics",
+      "spacing": "3 km (12 km with NOAA's cumulus)",
+      "model": "NOAA RRFS v2 (HRRR version 5)",
+      "default": null,
+      "describes": "NOAA RRFS v2, the MPAS model NOAA runs as HRRR version 5: TEMPO microphysics, MYNN-EDMF boundary layer, RUC land on nine soil levels, GSL drag, RRTMG radiation, no cumulus at 3 km",
+      "also": ["hrrr", "hrrr5", "hrrr_v5", "rrfs", "rrfsv2", "rrfs_v2", "rrfs2", "rrfs-mpas", "noaa", "tempo", "ruc", "gsl"]
+    },
+    {
+      "name": "gfs_v17",
+      "for": "whole-globe forecasts",
+      "spacing": "10 to 120 km",
+      "model": "NOAA GFS v17",
+      "default": "global, and mesh-plan --global-mesh, from a source with a gfs_v17 start (GFS, IFS, AIFS, ICON, ERA5 and others)",
+      "describes": "NOAA GFS v17's physics in GFS's call order: SA-TKE-EDMF boundary layer, SAMF deep and shallow convection, TEMPO microphysics, Noah-MP land, RRTMGP radiation, UGWP v1 and GSL drag, NSST, ozone and water-vapour chemistry",
+      "also": ["gfs", "gfsv17", "gfs17", "ufs", "fv3"]
+    },
+    {
+      "name": "mesoscale_reference",
+      "for": "coarse globes and regions, compared with native MPAS-A",
+      "spacing": "10 km and coarser",
+      "model": "MPAS-A v8.4.2",
+      "default": null,
+      "describes": "MPAS-A's own mesoscale physics: WSM6 microphysics, New Tiedtke convection, YSU boundary layer, Noah land, RRTMG radiation",
+      "also": ["mesoscale", "wsm6", "tiedtke"]
+    },
+    {
+      "name": "arwen_mpas_column",
+      "for": "choosing single schemes: P3, NSSL and ArWen's other schemes run on it",
+      "spacing": "any",
+      "model": "WRF physics (ArWen)",
+      "default": null,
+      "describes": "ArWen's WRF physics on the MPAS mesh: WSM6, YSU, revised MM5 surface layer, Noah-MP, RRTMG; the default before 0.4.6",
+      "also": ["arwen", "wrf", "woof", "p3", "nssl"]
+    },
+    {
+      "name": "arwen_thompson_column",
+      "for": "ArWen physics with aerosol-aware clouds",
+      "spacing": "any",
+      "model": "WRF physics (ArWen)",
+      "default": null,
+      "describes": "arwen_mpas_column with aerosol-aware Thompson microphysics in place of WSM6",
+      "also": []
+    },
+    {
+      "name": "tempo_edmf",
+      "for": "experiments",
+      "spacing": "any",
+      "model": "a combination of NOAA and WRF schemes, not one model's",
+      "default": null,
+      "experimental": true,
+      "describes": "TEMPO v3.2.5 microphysics with the SA-TKE-EDMF boundary layer, GFS convection, Noah-MP and RRTMGP; compared with no reference model",
+      "also": ["edmf"]
+    },
+    {
+      "name": "rrfs_v2_dev",
+      "for": "repeating runs made before hrrrv5",
+      "spacing": "3 to 12 km",
+      "model": "a stand-in, not NOAA's suite",
+      "default": null,
+      "use_instead": "hrrrv5",
+      "describes": "An ArWen-physics stand-in made before NOAA's own suite was ported: aerosol-aware Thompson with a synthetic aerosol profile where RRFS v2 runs TEMPO",
+      "also": []
+    },
+    {
+      "name": "rrfs_v2_tempo_candidate",
+      "for": "repeating runs made before hrrrv5",
+      "spacing": "3 to 12 km",
+      "model": "a stand-in, not NOAA's suite",
+      "default": null,
+      "use_instead": "hrrrv5",
+      "describes": "The same stand-in with TEMPO v3.0.3 microphysics on ArWen's columns",
+      "also": []
+    },
+    {
+      "name": "rrfs_mesoscale_reference",
+      "for": "comparisons with NOAA's fork",
+      "spacing": "10 km and coarser",
+      "model": "NOAA's RRFS v2 code",
+      "default": null,
+      "describes": "mesoscale_reference as NOAA's RRFS v2 fork of MPAS-A runs it",
+      "also": []
+    },
+    {
+      "name": "rrfs_convection_permitting",
+      "for": "comparisons with NOAA's fork",
+      "spacing": "under 10 km",
+      "model": "NOAA's RRFS v2 code",
+      "default": null,
+      "describes": "convection_permitting as NOAA's RRFS v2 fork of MPAS-A runs it",
+      "also": []
+    },
+    {
+      "name": "none",
+      "for": "dry dynamics tests",
+      "spacing": "any",
+      "model": "MPAS-A v8.4.2",
+      "default": null,
+      "describes": "No physics: the dynamical core alone",
+      "also": ["off", "dry"]
+    },
+    {
+      "name": "rrfs_none",
+      "for": "dry dynamics tests with NOAA's fork",
+      "spacing": "any",
+      "model": "NOAA's RRFS v2 code",
+      "default": null,
+      "describes": "No physics on the dynamical core of NOAA's RRFS v2 fork",
+      "also": []
+    },
+    {
+      "name": "held_suarez",
+      "for": "the Held-Suarez dry climate test",
+      "spacing": "any",
+      "model": "WRF's em_heldsuarez",
+      "default": null,
+      "describes": "Relaxation to a reference temperature and low-level friction, with no other physics",
+      "also": ["heldsuarez"]
+    }
+  ],
+  "carriers": {
+    "about": "A scheme MPAS-A v8.4.2's own suite does not have, and the suite that runs it with the same other schemes: the first row whose physics has every scheme asked for (`only`: the slots a row may be used for; `physics`: the default suite's other schemes, which that suite would otherwise replace; `with`: one of those that goes when the run picks the scheme it belongs to). Where the default set has a profile (aerosol-aware Thompson under 10 km), a carried scheme of a slot the profile sets is the profile's, when the start carries the fields it reads (hexcore.physics_default.carried_flags). A region that names no suite takes it (0.7.15); a run that names one is told these words. hexcore.scheme_routes.carrier reads it.",
+    "convection_permitting": [
+      {
+        "suite": "arwen_mpas_column",
+        "only": ["config_microp_scheme", "config_convection_scheme", "config_radt_lw_scheme", "config_radt_sw_scheme"],
+        "physics": ["config_microp_scheme=mp_thompson", "config_pbl_scheme=bl_mynn", "config_sfclayer_scheme=sf_mynn", "config_lsm_scheme=sf_noah", "config_radt_cld_scheme=cld_fraction_mynn"],
+        "with": {"config_sfclayer_scheme": "config_pbl_scheme", "config_radt_cld_scheme": "config_pbl_scheme"},
+        "words": "hex's ArWen physics with the same boundary layer and land"
+      }
+    ],
+    "hrrrv5": [
+      {
+        "suite": "rrfs_v2_tempo_candidate",
+        "only": ["config_radt_lw_scheme", "config_radt_sw_scheme"],
+        "physics": [],
+        "words": "hex's ArWen physics, whose rrfs_v2_tempo_candidate suite names the same TEMPO, MYNN-EDMF, MYNN surface layer, RUC, GSL drag and MYNN cloud"
+      }
+    ]
+  }
+}

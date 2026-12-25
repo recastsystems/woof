@@ -110,9 +110,59 @@ def test_a_cell_with_no_valid_neighbourhood_is_dropped_not_scored():
     valid[10, 10] = True
     result = fss.masked_fss(forecast, observed, valid=valid, threshold=30.0,
                             half_width=1)
-    # Only the 3x3 around the single valid cell has a populated neighborhood.
-    assert result.scored_cells == 9
+    # Its eight neighbours reach a seen cell and are not seen themselves.
+    assert result.scored_cells == 1
     assert result.fss == 1.0
+
+
+def test_cells_the_radar_does_not_see_are_not_scored():
+    # A forecast storm that reaches from a seen strip into an unseen one: the
+    # score is the one of the seen strip, whatever stands beside it.
+    observed = np.zeros((40, 40))
+    forecast = np.zeros((40, 40))
+    observed[10:16, 14:20] = 45.0
+    forecast[12:18, 14:26] = 45.0
+    valid = np.zeros((40, 40), dtype=bool)
+    valid[:, :20] = True
+    result = fss.masked_fss(forecast, observed, valid=valid, threshold=30.0,
+                            half_width=4)
+    assert result.scored_cells == int(valid.sum()) == 800
+    f, _ = fss.masked_neighborhood_fraction(forecast >= 30.0, valid, 4)
+    o, _ = fss.masked_neighborhood_fraction(observed >= 30.0, valid, 4)
+    expected = 1.0 - ((f - o)[valid] ** 2).sum() / (f ** 2 + o ** 2)[valid].sum()
+    assert result.fss == pytest.approx(expected, rel=1e-12)
+
+
+def test_two_dry_maps_have_no_score():
+    dry = np.zeros((21, 21))
+    valid = np.ones((21, 21), dtype=bool)
+    result = fss.masked_fss(dry, dry, valid=valid, threshold=30.0,
+                            half_width=1)
+    assert result.fss is None
+    assert result.reference == 0.0
+    assert result.record()["fss"] is None
+
+
+def test_a_forecast_with_less_echo_than_the_radar_has_no_matched_score():
+    # The radar holds 1600 storm cells, the forecast 900 cells of any echo:
+    # no threshold gives it 1600, and the lowest value is not a threshold.
+    observed = np.zeros((200, 200))
+    observed[50:90, 50:90] = 40.0
+    forecast = np.zeros((200, 200))
+    forecast[52:82, 55:85] = np.linspace(5.0, 45.0, 900).reshape(30, 30)
+    valid = np.ones((200, 200), dtype=bool)
+    short = fss.masked_fss(forecast, observed, valid=valid, threshold=30.0,
+                           half_width=4, frequency_matched=True)
+    assert short.fss is None
+    assert short.threshold_model is None
+    assert short.model_base_rate == 0.0
+    assert short.record()["fss"] is None
+    enough = np.zeros((200, 200))
+    enough[52:102, 55:105] = np.linspace(5.0, 45.0, 2500).reshape(50, 50)
+    matched = fss.masked_fss(enough, observed, valid=valid, threshold=30.0,
+                             half_width=4, frequency_matched=True)
+    assert matched.model_base_rate == pytest.approx(0.04, abs=1e-4)
+    assert 0.0 < matched.fss < 1.0
 
 
 def test_zero_boundary_does_not_extend_the_field_past_the_domain():
@@ -213,9 +263,26 @@ def test_the_matrix_publishes_physical_box_lengths():
     assert len(matrix) == 4
 
 
-def test_mean_fss_refuses_an_empty_series():
-    with pytest.raises(ValueError, match="at least one scored time"):
-        fss.mean_fss([])
+def test_a_series_is_summed_before_it_is_divided():
+    observed = _blobs()
+    valid = np.ones(observed.shape, dtype=bool)
+    storm = fss.masked_fss(np.roll(observed, 6, axis=1), observed, valid=valid,
+                           threshold=30.0, half_width=2)
+    dry = fss.masked_fss(np.zeros_like(observed), np.zeros_like(observed),
+                         valid=valid, threshold=30.0, half_width=2)
+    # Three dry hours used to lift this score most of the way to 1.
+    assert fss.pooled_fss([storm, dry, dry, dry]) == pytest.approx(storm.fss)
+    assert fss.pooled_fss([dry, dry]) is None
+    other = fss.masked_fss(observed * 0.8, observed, valid=valid,
+                           threshold=30.0, half_width=2)
+    assert fss.pooled_fss([storm, other]) == pytest.approx(
+        1.0 - (storm.numerator + other.numerator)
+        / (storm.reference + other.reference))
+
+
+def test_a_pooled_fss_refuses_an_empty_series():
+    with pytest.raises(ValueError):
+        fss.pooled_fss([])
 
 
 def test_masked_fss_refuses_an_unknown_boundary():

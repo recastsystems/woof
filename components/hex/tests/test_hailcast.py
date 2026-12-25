@@ -124,7 +124,10 @@ def test_hex_route_matches_fortran_on_real_storm_columns(version):
     hail.dur[...] = cp.asarray(np.asarray(fx["wdur"], np.float32))
     hail._integrate(arrays, stones=True)
     assert hail.error is None
-    window = hail.window.get()
+    # Read as the writer reads it: the stones run on a side stream, and fields() waits for it. Taken from the window
+    # itself, the words were the zeros of before the stones on a busy card (22 Dec 2026).
+    fields = hail.fields()
+    window = np.stack([fields[name][0] for name in hailcast.HAILCAST_FIELDS])
     actual = window[3:8].T                              # HAILCAST_DHAIL1..5
     want = fx[version]
     np.testing.assert_allclose(actual, want, rtol=.005, atol=.1)
@@ -284,11 +287,11 @@ def test_a_run_resumed_from_the_seal_folds_on_as_the_straight_run():
         step(first, s)
     first.window[0, :5] = cp.asarray(np.arange(5, dtype=np.float32) + 20)   # stones of the hour so far ride too
     sealed = first.carry()
-    assert {hailcast.CARRY + k for k in ("mask", "dur", "window", "runmax", "last", "psd")} == set(sealed)
+    assert {hailcast.CARRY + k for k in ("mask", "dur", "window", "runmax", "last", "psd", "psd_run")} == set(sealed)
     resumed = fresh()
     # A one-card seal's words may carry the native dummy cell after the global cells (moving_mpi_v842).
     padded = {k: np.concatenate([v, np.zeros((*v.shape[:-1], 1), v.dtype)], -1) for k, v in sealed.items()}
-    assert set(resumed.resume(padded)) == {"mask", "dur", "window", "runmax", "last", "psd"}
+    assert set(resumed.resume(padded)) == {"mask", "dur", "window", "runmax", "last", "psd", "psd_run"}
     assert resumed.last == first.last
     for s in range(steps // 2, steps):
         step(resumed, s)

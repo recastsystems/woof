@@ -128,12 +128,11 @@ _CONDENSATION = r"""
         real ht_p1 = 44307.692f * (1.0f - powf(p[nz - 2] * inv_101325, 0.190f));
         real ht_curr = 44307.692f * (1.0f - powf(p[nz - 3] * inv_101325, 0.190f));
         const real lapse_thr = 10.0f / 1500.0f;
-        for (int level = nz - 3; level >= 1; --level) {
+        for (int level = nz - 3; level >= 1 && found == 0; --level) {
             const real ht_m1 = 44307.692f * (1.0f - powf(p[level - 1] * inv_101325, 0.190f));
             if ((th[level + 1] - th[level - 1]) / (ht_p1 - ht_m1) < lapse_thr
                 && ht_m1 < 19000.0f && ht_m1 > 4000.0f) {
-                found = level;
-                break;
+                found = level;  // ends the loop
             }
             ht_p1 = ht_curr;
             ht_curr = ht_m1;
@@ -1534,7 +1533,10 @@ def enabled() -> bool:
     if not arwen_plus.on(PART):
         return False
     from woof.core import regional_speed
-    return regional_speed.fast_libm_enabled()
+    if regional_speed.fast_libm_enabled():
+        return True
+    regional_speed.note_slow_path(PART, f"{regional_speed.FAST_LIBM_ENV} is off")
+    return False
 
 
 _ANCHORS = (
@@ -1608,12 +1610,26 @@ _DEFAULTS = {"bl_mynn_version": "wrf_461", "closure": 2.6, "bl_mynn_cloudpdf": 2
 
 def applies(options, source, *, initflag: int, stochastic: bool) -> bool:
     """Whether the fused driver takes this call: a warm gsd_41 call with the HRRR recipes' options."""
-    if initflag or stochastic or not enabled():
+    if not enabled():
         return False
-    if any(options.get(name, _DEFAULTS[name]) != value for name, value in _OPTIONS.items()):
+    from woof.core.regional_speed import note_slow_path
+    if initflag:
+        note_slow_path(PART, "the first call only, which starts the turbulence fields")
         return False
-    return all(isinstance(a, cp.ndarray) and a.dtype == np.float32 and a.flags.c_contiguous
-               for a in source.values())
+    if stochastic:
+        note_slow_path(PART, "stochastic perturbations are on")
+        return False
+    other = [f"{name} = {options.get(name)!r}" for name, value in _OPTIONS.items()
+             if options.get(name, _DEFAULTS[name]) != value]
+    if other:
+        note_slow_path(PART, "its kernels hold the HRRR recipes' options, and this run has " + ", ".join(other))
+        return False
+    bad = [name for name, a in source.items()
+           if not (isinstance(a, cp.ndarray) and a.dtype == np.float32 and a.flags.c_contiguous)]
+    if bad:
+        note_slow_path(PART, "these fields are not contiguous binary32 arrays: " + ", ".join(bad))
+        return False
+    return True
 
 
 def columns(lo: int, hi: int, *, work, source, flat_columns, out_state, flat_tendencies, fields, dx, delt,
@@ -1700,7 +1716,10 @@ def _driver(read, species, surface_in, out_state, tendencies, stage, work, lo, p
     xland, ts, ps, ust, hfx, qfx, wspd, rmol_in = (
         surface_in[name] for name in ("xland", "ts", "ps", "ust", "hfx", "qfx", "wspd", "rmol"))
     dx_col = work.one(SLOT_STAGE_DX, (ncol,))
-    dx_col.fill(f32(dx))
+    if np.ndim(dx) == 0:
+        dx_col.fill(f32(dx))
+    else:
+        dx_col[...] = dx.reshape(-1)[lo:lo + dx_col.size].reshape(dx_col.shape)
     delt_column = work.one(g.SLOT_DELT, (ncol,))
     delt_column.fill(f32(delt))
     zero = work.group(g.SLOT_ZERO_LAYER, ("zero", "snow"), (ncol, nz))["zero"]

@@ -475,8 +475,9 @@ def _module(nlev: int, device_id: int, native_dx: bool = False) -> Any:
     """Compile MMM 63c806d bl_gwdo_run (one entry per card and variant; see ysu_gwdo_v842._module)."""
     import cupy as cp
     from cupy.cuda.compiler import compile_using_nvrtc
+    from .binary32_source import default_text
     with cp.cuda.Device(device_id):
-        binary, _ = compile_using_nvrtc(kernel_source(nlev, native_dx), _hex_numerics.options(COMPILE_OPTIONS),
+        binary, _ = compile_using_nvrtc(default_text(kernel_source(nlev, native_dx)), _hex_numerics.options(COMPILE_OPTIONS),
                                         filename="kim_gwdo_2026.cu", cache_in_memory=True)
         module = cp.cuda.function.Module()
         module.load(binary.encode() if isinstance(binary, str) else binary)

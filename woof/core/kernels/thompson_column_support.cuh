@@ -38,4 +38,4 @@ __device__ float tc_atan(float a) {return atanf(a);}
 __device__ float tc_sngl(double a) {return (float)a;}
 __device__ double tc_dfloat(int a) {return (double)a;}
 template<class T> __device__ bool tc_present(T a) {return true;}
-__device__ bool tc_any(const bool* a,int lo,int hi) {for(int k=lo;k<=hi;k++)if(a[k-lo])return true;return false;}
+__device__ bool tc_any(const bool* a,int lo,int hi) {bool any=false;for(int k=lo;k<=hi&&!any;k++)any=a[k-lo];return any;} // one way out: gpuwm/loop_exits.py

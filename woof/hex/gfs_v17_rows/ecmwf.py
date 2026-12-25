@@ -1,5 +1,5 @@
 """The gfs_v17 start from ECMWF open data: IFS (ifs, ifs-0p1, ifs-gfs-top, ifs-ens) and AIFS (aifs, aifs-ifs-soil,
-aifs-ens).  Contract: GFS-V17-EVERY-SOURCE CONTRACT.md (the shared builder, woof.hex.gfs_v17_builder).
+aifs-ens, aifs-ens-ifs-soil).  Contract: GFS-V17-EVERY-SOURCE CONTRACT.md (the shared builder, woof.hex.gfs_v17_builder).
 
 What each source hands the builder, read from the init's own decoded files (no new download of its own):
 
@@ -27,11 +27,12 @@ What each source hands the builder, read from the init's own decoded files (no n
 Substitutes, each named in the run's first lines: sea-surface temperature (``tref``) is the skin over open water,
 ice-surface temperature the skin over ice (ECMWF open data has neither); canopy water and roughness come from the
 GFS donor; ozone from the suite's climatology (ECMWF open data has no ozone); frozen-soil liquid from Koren et al.
-1999.  AIFS's soil ends at 28 cm: the 28 cm layer is held down to 2 m (``hold-deepest``); aifs-ifs-soil carries
+1999.  AIFS's soil ends at 28 cm: the 28 cm layer is held down to 2 m (``hold-deepest``); the -ifs-soil rows carry
 IFS's own deeper layers instead.
 """
 from __future__ import annotations
 
+from ..met_names import met_name
 import os
 import subprocess
 from pathlib import Path
@@ -233,7 +234,7 @@ def decode_extra(ctx) -> Path | None:
         decoder = engine_met_intermediate()
     vtable = Path(ctx.workdir) / "Vtable.ECMWF-gfs_v17-extra"
     vtable.write_text(EXTRA_VTABLE)
-    out = Path(ctx.workdir) / f"EXTRA:{ctx.valid:%Y-%m-%d_%H}"
+    out = Path(ctx.workdir) / met_name("EXTRA", f"{ctx.valid:%Y-%m-%d_%H}")
     run = subprocess.run([str(decoder), "--vtable", str(vtable), "--date", ctx.valid.strftime("%Y-%m-%d_%H:%M:%S"),
                           "--map-source", "ecmwf", "--out", str(out), *map(str, gribs)],
                          capture_output=True, text=True)
@@ -343,4 +344,5 @@ ROWS = {
     "aifs": _row(_AIFS, "hold-deepest", "ECMWF AIFS single open data 0.25 degree (soil to 28 cm, GFS snow)"),
     "aifs-ifs-soil": _row(_AIFS, "refuse", "ECMWF AIFS single with the same cycle's IFS soil below 28 cm, GFS snow"),
     "aifs-ens": _row(_AIFS, "hold-deepest", "one ECMWF AIFS ENS member (soil to 28 cm, GFS snow)"),
+    "aifs-ens-ifs-soil": _row(_AIFS, "refuse", "one ECMWF AIFS ENS member with the same cycle's IFS soil below 28 cm, GFS snow"),
 }

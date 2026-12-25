@@ -16,19 +16,21 @@
 //!
 //! ## The masking policy in one sentence
 //!
-//! A non-finite value -- NaN and both infinities alike -- is not data: it
-//! is excluded from every reduction at that grid point AND the denominator
-//! shrinks with it, and the denominator that was used is published
-//! ([`MissingnessReport`]) so a masked statistic cannot hide how much of it
-//! was masked.
+//! A non-finite value -- NaN and both infinities alike -- is not data: a
+//! cell where any member has none is empty in every reduction, as it is in
+//! the maps the ensemble run draws itself (`gpuwm.ensemble.batch_products`),
+//! and the number of such cells is published ([`MissingnessReport`]). THE
+//! BREAKAGE THIS PREVENTS: the members that had a value were averaged and
+//! counted alone, so a chance of 100 percent resting on one member could
+//! not be told from one resting on ten.
 
 use std::fmt;
 
 /// What to do with a non-finite member value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NanPolicy {
-    /// Masked AND counted: excluded from the reduction at that point, with
-    /// the denominator shrinking to match, and the coverage published.
+    /// A cell where any member has no value is empty, and such cells are
+    /// counted.
     #[default]
     Mask,
     /// Fail closed: any non-finite value anywhere refuses the product,
@@ -62,11 +64,13 @@ pub enum PmmTieRule {
     /// preserved value for value and tied points receive their pooled
     /// values in flat-index order.  Deterministic, and the order carries
     /// no information -- which is why [`pmm_tie_report`] exists.
-    #[default]
     FlatIndex,
     /// Every point in a tie group receives the mean of that group's pooled
-    /// values.  No artificial gradient, at the cost of the exact pooled
-    /// distribution.
+    /// values: the rule of the maps the ensemble run draws itself, and the
+    /// default.  No artificial gradient, at the cost of the exact pooled
+    /// distribution.  As there (and in NOAA's HREF code), a point gets no
+    /// more than its strongest member and no less than its weakest.
+    #[default]
     Average,
 }
 
@@ -161,6 +165,22 @@ impl MemberStack {
         })
     }
 
+    /// The members as the mean, the spread and the matched mean count them: a value under `lowest` counts as `lowest`,
+    /// a missing one stays missing.
+    ///
+    /// Echo counts from 0 dBZ, as in the maps the ensemble run draws itself (`COUNTED_FROM` in
+    /// `gpuwm.ensemble.batch_products`). THE BREAKAGE THIS PREVENTS: the cloud schemes write "no echo" as 0 (NSSL), -20,
+    /// -35 or -99 dBZ, and one NSSL member of ten made a spread of 11 dB with nothing in the sky.
+    pub fn counted_from(&self, lowest: f64) -> Self {
+        let mut counted = self.clone();
+        for value in counted.values.iter_mut().flatten() {
+            if value.is_finite() && *value < lowest {
+                *value = lowest;
+            }
+        }
+        counted
+    }
+
     pub fn ny(&self) -> usize {
         self.ny
     }
@@ -224,10 +244,6 @@ impl MemberStack {
 }
 
 /// What is missing from a member stack, and how much is left.
-///
-/// A masked reduction that does not publish its denominator is exactly the
-/// thing the propagate-NaN policy was right to refuse; publishing it is
-/// what makes masking accurate.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MissingnessReport {
     pub policy: &'static str,
@@ -237,6 +253,9 @@ pub struct MissingnessReport {
     pub members_affected: Vec<u32>,
     pub min_finite_members: usize,
     pub fully_missing_points: usize,
+    /// Cells where some members have a value and some have none: empty in
+    /// the reductions, though the ensemble has something there.
+    pub partly_missing_points: usize,
     /// Fraction of the (members x points) cells that carried data.
     pub coverage: f64,
 }
@@ -259,21 +278,15 @@ impl MissingnessReport {
         } else {
             shown
         };
-        let tail = if self.fully_missing_points == 0 {
-            String::new()
-        } else {
-            format!(
-                "; {} point(s) blank (no finite member)",
-                self.fully_missing_points
-            )
-        };
         Some(format!(
             "MASKED: {} non-finite value(s) from member(s) {shown}; coverage \
-             {:.1}% of member-points, min {} of {} members per point{tail}",
+             {:.1}% of member-points, min {} of {} members per point; {} \
+             point(s) blank (a member has no value there)",
             self.nonfinite_values,
             100.0 * self.coverage,
             self.min_finite_members,
             self.members,
+            self.fully_missing_points + self.partly_missing_points,
         ))
     }
 }
@@ -307,6 +320,7 @@ pub fn missingness_report(stack: &MemberStack, policy: NanPolicy) -> Result<Miss
         members_affected: affected,
         min_finite_members: per_point.iter().copied().min().unwrap_or(0),
         fully_missing_points: per_point.iter().filter(|count| **count == 0).count(),
+        partly_missing_points: per_point.iter().filter(|count| **count > 0 && **count < stack.len()).count(),
         coverage: if total == 0 {
             0.0
         } else {
@@ -317,12 +331,8 @@ pub fn missingness_report(stack: &MemberStack, policy: NanPolicy) -> Result<Miss
 
 /// Arithmetic mean over the member axis, under the stated NaN policy.
 ///
-/// `Mask` averages the finite members at each point and leaves points with
-/// no finite member NaN.  EVERY non-finite value is excluded, infinities
-/// included: `nansum` ignores NaN and PROPAGATES infinity, so a stack of
-/// `[1.0, 2.0, +Inf]` reported two-thirds coverage on a panel whose mean
-/// was `+Inf`.  A product that contradicts its own coverage stamp is worse
-/// than one that has none.
+/// A point where any member has no finite value is NaN (an infinity is no
+/// value).
 pub fn ensemble_mean(stack: &MemberStack, policy: NanPolicy) -> Result<Vec<f64>, EnsembleError> {
     stack.gate(policy)?;
     let mut out = vec![f64::NAN; stack.points()];
@@ -336,11 +346,9 @@ pub fn ensemble_mean(stack: &MemberStack, policy: NanPolicy) -> Result<Vec<f64>,
                 count += 1;
             }
         }
-        out[index] = if count > 0 {
-            sum / count as f64
-        } else {
-            f64::NAN
-        };
+        if count == stack.len() {
+            out[index] = sum / count as f64;
+        }
     }
     Ok(out)
 }
@@ -348,19 +356,15 @@ pub fn ensemble_mean(stack: &MemberStack, policy: NanPolicy) -> Result<Vec<f64>,
 /// Member maximum at each grid point, under the stated NaN policy.
 ///
 /// The "ensemble max" map: the strongest value any member has at each
-/// point (max composite reflectivity, max updraft helicity).  `Mask`
-/// takes the maximum over the finite members only -- an infinity is no
-/// more data here than in the mean -- and leaves a point no member has
-/// NaN, never `-inf` and never zero.
+/// point (max composite reflectivity, max updraft helicity).  A point where
+/// any member has no finite value is NaN, never `-inf` and never zero: the
+/// strongest of some members is not the strongest of the ensemble.
 pub fn ensemble_max(stack: &MemberStack, policy: NanPolicy) -> Result<Vec<f64>, EnsembleError> {
     stack.gate(policy)?;
     let mut out = vec![f64::NAN; stack.points()];
     for (index, slot) in out.iter_mut().enumerate() {
-        for grid in &stack.values {
-            let value = grid[index];
-            if value.is_finite() && (slot.is_nan() || value > *slot) {
-                *slot = value;
-            }
+        if stack.values.iter().all(|grid| grid[index].is_finite()) {
+            *slot = stack.values.iter().map(|grid| grid[index]).fold(f64::NEG_INFINITY, f64::max);
         }
     }
     Ok(out)
@@ -369,9 +373,7 @@ pub fn ensemble_max(stack: &MemberStack, policy: NanPolicy) -> Result<Vec<f64>, 
 /// Ensemble standard deviation -- the SAMPLE one (`ddof = 1`) by default.
 ///
 /// The ensemble is a sample from the forecast distribution, not the
-/// population.  Under `Mask` the `n > ddof` minimum is applied PER POINT: a
-/// point with one finite member is NaN, not zero, because reporting 0.0
-/// there would read as perfect agreement.
+/// population.  A point where any member has no finite value is NaN.
 pub fn ensemble_spread(
     stack: &MemberStack,
     ddof: usize,
@@ -398,11 +400,9 @@ pub fn ensemble_spread(
                 squares += deviation * deviation;
             }
         }
-        out[index] = if count > ddof {
-            (squares / (count - ddof) as f64).sqrt()
-        } else {
-            f64::NAN
-        };
+        if count == stack.len() {
+            out[index] = (squares / (count - ddof) as f64).sqrt();
+        }
     }
     Ok(out)
 }
@@ -537,8 +537,8 @@ pub fn neighborhood_max(
     Ok(out)
 }
 
-/// Strict below-threshold probability. Missing members mask the cell instead
-/// of silently shrinking the roster. A neighborhood is a per-member minimum.
+/// Strict below-threshold probability (visibility). A neighborhood is a
+/// per-member minimum.
 pub fn below_threshold_probability(
     stack: &MemberStack,
     threshold: f64,
@@ -550,16 +550,14 @@ pub fn below_threshold_probability(
         stack.numbers.iter().copied().zip(stack.values.iter()
             .map(|v| v.iter().map(|x| -x).collect())).collect(),
     )?;
-    let mut result = exceedance_probability(&negative, -threshold, radius_cells, policy)?;
-    for (i, v) in result.iter_mut().enumerate() {
-        if stack.values.iter().any(|grid| !grid[i].is_finite()) {
-            *v = f64::NAN;
-        }
-    }
-    Ok(result)
+    member_fraction(&negative, radius_cells, policy, |value| value > -threshold)
 }
 
-/// Fraction of members exceeding `threshold`; strictly greater.
+/// Fraction of members at or above `threshold`.
+///
+/// On the limit counts, as in the maps the ensemble run draws itself and as
+/// the site's list words it. THE BREAKAGE THIS PREVENTS: ten members that
+/// all stand on the limit had a chance of 0 percent here and 100 there.
 ///
 /// With a radius this is the neighbourhood-maximum ensemble probability
 /// (NMEP): each member is FIRST reduced to its neighbourhood maximum, and
@@ -567,16 +565,25 @@ pub fn below_threshold_probability(
 /// neighbourhood maximum of the probability field instead would let one
 /// member's hit be reported at full ensemble confidence.
 ///
-/// Under `Mask` the DENOMINATOR at a point is the number of members with a
-/// finite value AT THAT POINT -- its own value, not its neighbourhood's.
-/// Fixing the voting roster to the point rather than to the disc keeps the
-/// denominator independent of the radius, which is what makes the
-/// advertised monotonicity in the radius EXACT rather than approximate.
+/// A point where any member has no finite value OF ITS OWN is NaN at every
+/// radius; a neighbour without one is skipped. Tying the empty cells to the
+/// point rather than to the disc is what makes the advertised monotonicity
+/// in the radius EXACT rather than approximate.
 pub fn exceedance_probability(
     stack: &MemberStack,
     threshold: f64,
     radius_cells: f64,
     policy: NanPolicy,
+) -> Result<Vec<f64>, EnsembleError> {
+    member_fraction(stack, radius_cells, policy, |value| value >= threshold)
+}
+
+/// The fraction of members whose largest value within the radius passes.
+fn member_fraction(
+    stack: &MemberStack,
+    radius_cells: f64,
+    policy: NanPolicy,
+    passes: impl Fn(f64) -> bool,
 ) -> Result<Vec<f64>, EnsembleError> {
     stack.gate(policy)?;
     let points = stack.points();
@@ -589,14 +596,9 @@ pub fn exceedance_probability(
             grid.clone()
         };
         for index in 0..points {
-            if policy == NanPolicy::Refuse {
+            if grid[index].is_finite() {
                 votes[index] += 1;
-                if reduced[index] > threshold {
-                    hits[index] += 1;
-                }
-            } else if grid[index].is_finite() {
-                votes[index] += 1;
-                if reduced[index].is_finite() && reduced[index] > threshold {
+                if reduced[index].is_finite() && passes(reduced[index]) {
                     hits[index] += 1;
                 }
             }
@@ -604,7 +606,7 @@ pub fn exceedance_probability(
     }
     Ok((0..points)
         .map(|index| {
-            if votes[index] > 0 {
+            if votes[index] == stack.len() {
                 hits[index] as f64 / votes[index] as f64
             } else {
                 f64::NAN
@@ -621,8 +623,8 @@ pub fn exceedance_probability(
 ///    pooled intensity distribution -- which averaging destroys;
 /// 3. the pooled values are laid onto the grid in the mean's rank order.
 ///
-/// **Missingness stays where it is.**  A point with no finite member is NaN
-/// in the output and takes no pooled value.  Sorting NaNs into the pool
+/// **Missingness stays where it is.**  A point where a member has no finite
+/// value is NaN in the output and takes no pooled value.  Sorting NaNs into the pool
 /// instead assigned the pooled NaN to the highest finite mean point: the
 /// two-member probe `[[100, 1, NaN], [90, 2, 0]]` came back `[NaN, 90, 1]`,
 /// erasing the panel's strongest feature and filling the actually-invalid
@@ -640,11 +642,15 @@ pub fn probability_matched_mean(
     if n_assign == 0 {
         return Ok(out);
     }
+    // Only the points every member holds, the ones the ranks are made over:
+    // a whole-map member's values from outside another member's region are
+    // not dealt to the points inside it.
     let mut pool: Vec<f64> = stack
         .values
         .iter()
-        .flat_map(|grid| grid.iter().copied())
-        .filter(|value| value.is_finite())
+        .flat_map(|grid| grid.iter().zip(&mean))
+        .filter(|(_, mean)| mean.is_finite())
+        .map(|(value, _)| *value)
         .collect();
     if pool.is_empty() {
         return Ok(out);
@@ -695,6 +701,18 @@ pub fn probability_matched_mean(
     for (rank, position) in order.into_iter().enumerate() {
         out[finite_index[position]] = picked[rank];
     }
+    if tie_rule == PmmTieRule::Average {
+        // THE BREAKAGE THIS PREVENTS (22 Dec 2026): the ranks are made over
+        // the whole map at once, and one member's 58.8 mm of rain in
+        // Mississippi was drawn in Kansas, where no member had more than 40.8.
+        for &index in &finite_index {
+            let (low, high) = stack.values.iter().map(|grid| grid[index]).fold(
+                (f64::INFINITY, f64::NEG_INFINITY),
+                |(low, high), value| (low.min(value), high.max(value)),
+            );
+            out[index] = out[index].min(high).max(low);
+        }
+    }
     Ok(out)
 }
 
@@ -744,16 +762,23 @@ pub fn pmm_tie_report(stack: &MemberStack, policy: NanPolicy) -> Result<PmmTieRe
     })
 }
 
-/// Paintball member colours: 40 entries, `#rrggbb`.
+/// Paintball member colours: 40 entries, `#rrggbb`, taken by member number, so member 1 has the second and the first
+/// goes to member 40.
 ///
-/// Held as literals so member -> colour assignment is testable without any
-/// plotting library installed and cannot shift under a library release.
+/// Ordered so that the first members of any roster are the furthest apart, and every one is dark enough for a line on
+/// a light map (3 to 1 or more). Held as literals so member -> colour assignment is testable without any plotting
+/// library installed and cannot shift under a library release. `gpuwm/da/enprod.py` holds the same list.
+///
+/// THE BREAKAGE THIS CLOSES (science check, 23 Dec 2026): the colours came in pairs of a dark and a pale of one hue
+/// (matplotlib's tab20 and tab20b). The pale ones had to be darkened to show as lines and were then nearly their
+/// partner's: of 10 members the nearest two were 10.0 apart (CIEDE2000), of 16 7.4, of 40 0.6. They are 24.2, 18.9 and
+/// 12.0 apart now.
 pub const PAINTBALL_PALETTE: [&str; 40] = [
-    "#1f77b4", "#aec7e8", "#ff7f0e", "#ffbb78", "#2ca02c", "#98df8a", "#d62728", "#ff9896",
-    "#9467bd", "#c5b0d5", "#8c564b", "#c49c94", "#e377c2", "#f7b6d2", "#7f7f7f", "#c7c7c7",
-    "#bcbd22", "#dbdb8d", "#17becf", "#9edae5", "#393b79", "#5254a3", "#6b6ecf", "#9c9ede",
-    "#637939", "#8ca252", "#b5cf6b", "#cedb9c", "#8c6d31", "#bd9e39", "#e7ba52", "#e7cb94",
-    "#843c39", "#ad494a", "#d6616b", "#e7969c", "#7b4173", "#a55194", "#ce6dbd", "#de9ed6",
+    "#3a3a3a", "#1177bb", "#779900", "#ff5500", "#ff00ee", "#771133", "#664400", "#005533",
+    "#4400cc", "#449988", "#ee1155", "#8877aa", "#aa8855", "#aa2200", "#aa2299", "#556600",
+    "#224477", "#7755ff", "#553366", "#bb7788", "#008833", "#0099bb", "#aa6644", "#663322",
+    "#7788ee", "#007777", "#ff4499", "#aa4466", "#887700", "#779966", "#334411", "#cc7700",
+    "#bb66aa", "#ee0011", "#556699", "#aa2233", "#bb00ee", "#996611", "#dd6655", "#bb66ff",
 ];
 
 /// The paintball colour for a member NUMBER -- not for its position.
@@ -809,12 +834,12 @@ mod tests {
     // ---- mean --------------------------------------------------------
 
     #[test]
-    fn the_mean_excludes_infinity_as_well_as_nan() {
-        // The exact stack the docstring names: coverage said two thirds
-        // while the mean it stamped that on was +Inf.
+    fn the_mean_takes_an_infinity_for_a_missing_value_as_it_does_nan() {
+        // Coverage said two thirds while the mean it stamped that on was
+        // +Inf; and a mean of two members is not the mean of three.
         let probe = stack(1, 1, &[&[1.0], &[2.0], &[f64::INFINITY]]);
         let mean = ensemble_mean(&probe, NanPolicy::Mask).unwrap();
-        assert_eq!(mean, vec![1.5]);
+        assert!(mean[0].is_nan(), "{mean:?}");
         let report = missingness_report(&probe, NanPolicy::Mask).unwrap();
         assert_eq!(report.nonfinite_values, 1);
         assert_eq!(report.min_finite_members, 2);
@@ -830,14 +855,75 @@ mod tests {
         assert_eq!(report.fully_missing_points, 1);
         assert_eq!(report.members_affected, vec![1, 2]);
         assert!(report.caption().unwrap().contains("1 point(s) blank"));
+        // Nothing of the ensemble is lost where no member has a value.
+        assert_eq!(report.partly_missing_points, 0);
+        let probe = stack(1, 3, &[&[1.0, f64::NAN, f64::NAN], &[3.0, f64::NAN, 2.0]]);
+        let report = missingness_report(&probe, NanPolicy::Mask).unwrap();
+        assert_eq!((report.fully_missing_points, report.partly_missing_points), (1, 1));
+    }
+
+    /// THE BREAKAGE THIS PREVENTS (23 Dec 2026, the two map makers on one ensemble): where a member had no value this one
+    /// averaged and counted the others, so a chance of 100 percent could rest on one member of ten; the run's own maps
+    /// leave the cell empty. And ten members on the limit had a chance of 0 here and 100 there.
+    #[test]
+    fn every_reduction_follows_the_ensemble_runs_own_maps() {
+        // Ten members at four cells: all on the limit; 3 above, 3 on it, 4 below; 9 above and one without a value; only
+        // one member with a value.
+        let nan = f64::NAN;
+        let members: Vec<Vec<f64>> = (0..10).map(|m| vec![
+            25.4,
+            [30.0, 25.4, 1.0, 1.0][(m / 3).min(3)],
+            if m == 4 { nan } else { 40.0 },
+            if m == 0 { 40.0 } else { nan },
+        ]).collect();
+        let probe = stack(1, 4, &members.iter().map(Vec::as_slice).collect::<Vec<_>>());
+        for radius in [0.0, 0.5] {
+            let chance = exceedance_probability(&probe, 25.4, radius, NanPolicy::Mask).unwrap();
+            assert_eq!(&chance[..2], &[1.0, 0.6], "at or above");
+            assert!(chance[2].is_nan() && chance[3].is_nan(), "{chance:?}");
+        }
+        for (name, plane) in [
+            ("mean", ensemble_mean(&probe, NanPolicy::Mask).unwrap()),
+            ("max", ensemble_max(&probe, NanPolicy::Mask).unwrap()),
+            ("spread", ensemble_spread(&probe, 1, NanPolicy::Mask).unwrap()),
+            ("matched", probability_matched_mean(&probe, NanPolicy::Mask, PmmTieRule::default()).unwrap()),
+        ] {
+            assert!(plane[0].is_finite() && plane[1].is_finite(), "{name} {plane:?}");
+            assert!(plane[2].is_nan() && plane[3].is_nan(), "{name} {plane:?}");
+        }
+        assert_eq!(PmmTieRule::default(), PmmTieRule::Average);
+    }
+
+    /// THE BREAKAGE THIS PREVENTS (23 Dec 2026): the ensemble run's own maps count echo from 0 dBZ, hold the matched mean
+    /// between a point's weakest and strongest member and pool the points every member holds; this route did not.
+    #[test]
+    fn echo_and_the_matched_mean_follow_the_ensemble_runs_own_maps() {
+        // One NSSL member of four under a clear sky, then a storm three members have, then a member without a value.
+        let sky = stack(1, 3, &[&[0.0, 40.0, f64::NAN], &[-35.0, 44.0, 1.0], &[-20.0, 48.0, 1.0], &[-99.0, -35.0, 1.0]]);
+        let counted = sky.counted_from(0.0);
+        let mean = ensemble_mean(&counted, NanPolicy::Mask).unwrap();
+        assert_eq!(&mean[..2], &[0.0, 33.0]);
+        assert!(mean[2].is_nan(), "a missing value stays missing");
+        assert_eq!(ensemble_spread(&counted, 1, NanPolicy::Mask).unwrap()[0], 0.0);
+        assert_eq!(ensemble_max(&sky, NanPolicy::Mask).unwrap()[..2], [0.0, 48.0]);
+        // Member 0 has 60 in point 3 alone; the mean is largest in point 0, where the members have 20 to 30. The picks are
+        // 60, 20, 1 and 0, in the order of the means 26, 20, 2 and a third.
+        let rain = stack(1, 4, &[&[30.0, 0.0, 0.0, 60.0], &[20.0, 2.0, 0.0, 0.0], &[28.0, 4.0, 1.0, 0.0]]);
+        let held = probability_matched_mean(&rain, NanPolicy::Mask, PmmTieRule::Average).unwrap();
+        assert_eq!(held, [30.0, 1.0, 0.0, 20.0]);
+        let free = probability_matched_mean(&rain, NanPolicy::Mask, PmmTieRule::FlatIndex).unwrap();
+        assert_eq!(free, [60.0, 1.0, 0.0, 20.0], "Ebert's own algorithm, when it is named");
+        // The 60 of a point the second member does not hold is dealt to nobody.
+        let part = stack(1, 3, &[&[10.0, 1.0, 60.0], &[90.0, 50.0, f64::NAN]]);
+        assert_eq!(probability_matched_mean(&part, NanPolicy::Mask, PmmTieRule::Average).unwrap()[..2], [90.0, 10.0]);
     }
 
     // ---- max ---------------------------------------------------------
 
     #[test]
-    fn the_max_skips_a_nan_member_and_leaves_an_empty_point_nan() {
-        // Member 2 is missing at point 0 and member 3 is +Inf there; the
-        // max is the finite members' max, not NaN and not infinity.
+    fn the_max_is_empty_where_a_member_has_no_value() {
+        // Member 2 is missing at point 0 and member 3 is +Inf there: the
+        // strongest of the one member left is not the ensemble's.
         let probe = stack(
             1,
             3,
@@ -848,7 +934,7 @@ mod tests {
             ],
         );
         let max = ensemble_max(&probe, NanPolicy::Mask).unwrap();
-        assert_eq!(max[0], 10.0);
+        assert!(max[0].is_nan(), "{max:?}");
         assert_eq!(max[1], -2.0, "an all-negative point keeps its sign");
         assert!(max[2].is_nan(), "a point no member has is NaN");
         let refused = ensemble_max(&probe, NanPolicy::Refuse).unwrap_err();
@@ -880,8 +966,7 @@ mod tests {
         // (+Inf - mean)^2 is +Inf, and a nan-ignoring sum keeps it.
         let probe = stack(1, 1, &[&[1.0], &[3.0], &[f64::INFINITY]]);
         let spread = ensemble_spread(&probe, 1, NanPolicy::Mask).unwrap();
-        assert!(spread[0].is_finite(), "{spread:?}");
-        assert!((spread[0] - 2.0f64.sqrt()).abs() < 1e-12);
+        assert!(spread[0].is_nan(), "{spread:?}");
     }
 
     // ---- neighbourhood ------------------------------------------------
@@ -1000,7 +1085,7 @@ mod tests {
     /// Point 0 has three of four members above the threshold, so the
     /// answer is 0.75: an inverted comparison reads 0.25 and an equality
     /// reads 0.  Point 1 has two members sitting EXACTLY on the
-    /// threshold, so the answer is 0: `>=` reads 0.5.  The hit and vote
+    /// threshold, so the answer is 0.5: `>` reads 0.  The hit and vote
     /// accumulators are unsigned, so turning either `+=` into `-=`
     /// underflows rather than answering.
     #[test]
@@ -1017,26 +1102,23 @@ mod tests {
         );
         let out = exceedance_probability(&probe, 5.0, 0.0, NanPolicy::Refuse).unwrap();
         assert_eq!(out[0], 0.75, "three of four members exceed 5 here: {out:?}");
-        assert_eq!(
-            out[1], 0.0,
-            "a member sitting exactly on the threshold has not exceeded it: {out:?}"
-        );
+        assert_eq!(out[1], 0.5, "a member on the threshold counts: {out:?}");
         assert_eq!(out[2], 0.0, "{out:?}");
 
         // The same threshold rule under Mask, which has its own
         // comparison a few lines down and its own way of being wrong.
         let masked = exceedance_probability(&probe, 5.0, 0.0, NanPolicy::Mask).unwrap();
         assert_eq!(masked[0], 0.75, "{masked:?}");
-        assert_eq!(masked[1], 0.0, "{masked:?}");
+        assert_eq!(masked[1], 0.5, "{masked:?}");
     }
 
     #[test]
-    fn the_denominator_is_the_point_roster_not_the_disc_roster() {
+    fn a_cell_a_member_lacks_is_empty_at_every_radius_and_its_neighbours_are_not() {
         let probe = stack(1, 3, &[&[0.0, f64::NAN, 0.0], &[9.0, 9.0, 0.0]]);
         for radius in [0.0, 1.0, 2.0] {
             let out = exceedance_probability(&probe, 5.0, radius, NanPolicy::Mask).unwrap();
-            // Point 1: only member 2 votes, and it exceeds at every radius.
-            assert_eq!(out[1], 1.0, "radius {radius}");
+            assert!(out[1].is_nan(), "radius {radius}");
+            assert_eq!(out[0], 0.5, "radius {radius}");
         }
     }
 
@@ -1045,10 +1127,11 @@ mod tests {
     #[test]
     fn pmm_keeps_the_strongest_feature_where_the_mean_put_it() {
         // The exact probe the docstring names: it used to return
-        // [NaN, 90, 1].
+        // [NaN, 90, 1]. The third cell has one member of two: empty.
         let probe = stack(1, 3, &[&[100.0, 1.0, f64::NAN], &[90.0, 2.0, 0.0]]);
         let out = probability_matched_mean(&probe, NanPolicy::Mask, PmmTieRule::FlatIndex).unwrap();
-        assert_eq!(out, vec![100.0, 90.0, 1.0]);
+        assert_eq!(&out[..2], &[100.0, 2.0]);
+        assert!(out[2].is_nan());
     }
 
     #[test]
@@ -1099,6 +1182,10 @@ mod tests {
         assert_eq!(filtered[1], full[6]);
         assert_eq!(member_color(0), PAINTBALL_PALETTE[0]);
         assert_eq!(member_color(40), PAINTBALL_PALETTE[0]);
+        let mut apart: Vec<&str> = (1..=40).map(member_color).collect();
+        apart.sort_unstable();
+        apart.dedup();
+        assert_eq!(apart.len(), 40, "forty members, forty colours");
     }
 
     #[test]

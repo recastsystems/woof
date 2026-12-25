@@ -156,7 +156,7 @@ def resolve_requirement(requirement: str, *,
         proc = subprocess.run(
             [python, "-m", "pip", "install", "--dry-run", "--ignore-installed",
              "--quiet", "--disable-pip-version-check", "--report", str(report),
-             requirement],
+             *requirement.split()],
             capture_output=True, text=True, check=False)
         if proc.returncode != 0 or not report.exists():
             raise RuntimeError(

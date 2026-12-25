@@ -26,7 +26,9 @@ def test_thompson_generic_config_bytes_match_original_parent(key, tmp_path):
         wps, inp = tmp_path / "namelist.wps", tmp_path / "namelist.input"
         wps.write_text(documents["wps"], encoding="utf-8")
         inp.write_text(documents["input"], encoding="utf-8")
-        emitted, _ = import_namelists(wps, inp)
+        # The recorded parent wrote RTE+RRTMGP for radiation 4 on its own; today
+        # it is asked for (an import that says nothing keeps WRF's RRTMG).
+        emitted, _ = import_namelists(wps, inp, rrtmg_variant="rte-rrtmgp")
     else:
         recipe = matrix["recipes"]
         emitted = render_config(

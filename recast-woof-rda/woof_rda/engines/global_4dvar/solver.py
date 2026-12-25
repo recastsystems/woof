@@ -58,7 +58,7 @@ def _lbfgs_two_loop(
 
     if m > 0:
         sy = float(np.dot(s_hist[-1], y_hist[-1]))
-        yy = float(np.dot(y_hist[-1], y_hist[-1]))
+        yy = float(np.dot(y_hist[-1], y_hist[-1] if p_diag is None else p_diag * y_hist[-1]))
         gamma_k = sy / max(yy, 1e-30)
     else:
         gamma_k = 1.0
@@ -220,8 +220,8 @@ def run_global_4dvar_lbfgs(
             else:
                 grad_x0_np[k] = np.asarray(arr, dtype=np.float64)
         g_obs = xform.adjoint_from_prog_cot(grad_x0_np)
-        if comm is not None and hasattr(comm, "allreduce_sum_f64_vec"):
-            g_obs = comm.allreduce_sum_f64_vec(g_obs)
+        if comm is not None and hasattr(comm, "allreduce_sum_f64"):
+            g_obs = np.asarray(comm.allreduce_sum_f64(np.asarray(g_obs, dtype=np.float64)), dtype=np.float64)
         return v_vec + g_obs
 
     cur = _eval_forward(v, precomputed_slots=init_fwd_slots)
@@ -229,6 +229,7 @@ def run_global_4dvar_lbfgs(
     j_init = cur["J"]
     fam_init = cur["fam_summary"]
 
+    stop_reason = "all steps done"
     s_hist: List[np.ndarray] = []
     y_hist: List[np.ndarray] = []
     rho_hist: List[float] = []
@@ -315,13 +316,18 @@ def run_global_4dvar_lbfgs(
                 d_sd = d_sd * (init_step_scale / rms_sd)
             for alpha_sd in (1.0, 0.25, 0.0625):
                 v_try = np.clip(v + alpha_sd * d_sd, -float(box_clip), float(box_clip))
-                trial = _eval_forward(v_try)
+                try:
+                    trial = _eval_forward(v_try)
+                except Exception as exc:
+                    print(f"[L-BFGS {tag}] iter={it} recovery alpha={alpha_sd} rejected ({type(exc).__name__})", flush=True)
+                    continue
                 if trial["J"] < cur["J"]:
                     best_trial = (v_try, trial, alpha_sd)
                     accepted = True
                     break
 
         if not accepted or best_trial is None:
+            stop_reason = f"no shorter step lowered the cost at step {it}"
             break
 
         v_new, next_pack, alpha_used = best_trial
@@ -370,6 +376,8 @@ def run_global_4dvar_lbfgs(
         "n_steps": int(n_steps),
         "obs_steps": obs_steps,
         "iters_completed": len(history) - 1,
+        "stop_reason": stop_reason,
+        "degraded": len(history) - 1 < min(3, int(max_iters)),
         "J_init": float(j_init),
         "J_final": float(cur["J"]),
         "Jb_final": float(cur["Jb"]),

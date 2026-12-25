@@ -17,6 +17,7 @@ from __future__ import annotations
 from woof.core import gfs_state as GS
 
 from .generated.handover_gen import state_in_ad, state_in_tl, state_out_ad, state_out_tl  # noqa: F401
+from .pool import HostDraws
 
 ATM_KEYS = ("temperature", "u", "v", "pressure", "p_interface", "z_interface", "exner")
 FORWARD_IN = ("gfs_state.from_column_state",)
@@ -27,7 +28,7 @@ def column_state_from_pool(pool: dict, seed: int = 0):
     """A real column state (the route's phase-one atmosphere and dry mixing ratios) made from a harness pool: T, u,
     v, pressures and exner of the pool, heights from its geopotential over a terrain of 0-3 km, r = q / (1 - q_v)."""
     import cupy as cp
-    rng = cp.random.default_rng(seed)
+    rng = HostDraws(cp, seed)
     t = pool["physics_timestep_initial_air_temperature"]
     nlev, ncol = t.shape
     zi = pool["geopotential_at_interface"] / GS.CON_G + rng.uniform(0.0, 3000.0, ncol)[None, :]
@@ -52,7 +53,7 @@ def gates(pool: dict, sizes=(1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7), seed=0, dt=360
     atm, scal = column_state_from_pool(pool, seed)
     st = GS.from_column_state(atm, scal)
     shapes = pool_shapes(st.fields)
-    rng = cp.random.default_rng(seed + 1)
+    rng = HostDraws(cp, seed + 1)
     names = [("atm", k) for k in ATM_KEYS] + [("scal", k) for k in scal]
     out = {"state_in": [], "state_out": []}
 

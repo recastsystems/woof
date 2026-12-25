@@ -233,6 +233,26 @@ def fire_tendency(grnhfx, grnqfx, canhfx, canqfx, *, terrain, z_at_w, dz8w,
     return th, qv
 
 
+def close_fire_budget(th, qv, *, exner, vapor):
+    """Make the potential temperature and vapour the fire adds carry its whole heat and water.
+
+    module_fr_fire_atm.F:fire_tendency divides the heat flux by cp*rho*dz and
+    adds the result to potential temperature.  That quotient is a warming of
+    the air's temperature; potential temperature has to rise by it over the
+    Exner function, or cp*rho*dz*exner*dtheta is short of the flux by
+    1 - exner: 4.5 % at 850 hPa, 10 % at 700 hPa.  The vapour is per mass of
+    dry air and is divided by the moist density, short by the mixing ratio.
+    In place; strict numerics keeps WRF's words.
+    """
+    import cupy as cp
+    from woof.core.chem_forms import wrf_form
+    if wrf_form():
+        return th, qv
+    cp.divide(th, exner, out=th)
+    qv += qv * vapor
+    return th, qv
+
+
 def add_fire_tracer_emissions(tracer, burnt_area_dt, fuel_loading, *, rho,
                               dz8w, sr_x: int, sr_y: int, smoke_yield: float,
                               scheme=0, z_at_w=None, terrain=None, peak=0.0,

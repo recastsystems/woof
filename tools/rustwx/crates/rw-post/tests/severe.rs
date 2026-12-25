@@ -225,3 +225,29 @@ fn gpu_matches_cpu_reference_and_is_deterministic() {
         }
     }
 }
+
+/// A southern column is the mirror image of a northern one: the same helicity, tornado parameter and shear, the storm
+/// and the shear turned round in v. Columns north of the equator keep their bits.
+#[test]
+fn a_southern_storm_is_the_mirror_of_a_northern_one() {
+    let north = synth(16);
+    let mut both = synth(16);
+    let lat: Vec<f64> = (0..both.n).map(|c| if c % 2 == 1 { -33.0 } else { 33.0 }).collect();
+    for (i, v) in both.v.iter_mut().enumerate() {
+        if lat[i % north.n] < 0.0 { *v = -*v; }
+    }
+    for (c, v) in both.v10.iter_mut().enumerate() {
+        if lat[c] < 0.0 { *v = -*v; }
+    }
+    let want = severe::compute_cpu(&north.state()).unwrap();
+    let (got, _) = severe::compute_cyclonic(&both.state(), &lat, #[cfg(any(windows, target_os = "linux"))] None, rw_post::PostDevice::Cpu).unwrap();
+    for name in FIELDS {
+        let turned = ["storm_motion_v", "shear_v_0_1km", "shear_v_0_6km"].contains(&name);
+        for c in 0..north.n {
+            let want = want.plane(name).unwrap()[c] * if turned && lat[c] < 0.0 { -1.0 } else { 1.0 };
+            let got = got.plane(name).unwrap()[c];
+            assert!(got == want || (got.is_nan() && want.is_nan()), "{name}[{c}]: {got} against {want}");
+        }
+    }
+    assert!(got.plane("srh_0_1km").unwrap().iter().all(|srh| *srh > 0.0));
+}

@@ -92,8 +92,11 @@ def test_the_gradient_mesh_also_fits_the_host():
     need = unknown["gradient"]["host_mib"]
     assert unknown["row"] == roomy["row"] == "global-120km" and unknown["steps"] == _window_steps()
     assert 16_000 < need < 64_000 and "of free host memory" in unknown["about"]
+    coarser = step({"host_total_mib": need - 4_000})                 # less: the 240 km window that ran on a 16 GB card, and named so
+    assert coarser["row"] == "global-240km" and coarser["steps"] == 9 and "coarse-mesh gradient, direction only" in coarser["about"]
+    assert coarser["gradient"]["host_mib"] < need - 4_000
     with pytest.raises(P.PlanError, match="of host memory"):
-        step({"host_total_mib": need - 4_000})
+        step({"host_total_mib": coarser["gradient"]["host_mib"] - 1_000})
 
 
 def test_a_larger_card_takes_the_route_that_was_run():
@@ -289,6 +292,74 @@ def test_measures_on_a_synthetic_low():
     assert M.measure(f, {"kind": "ps_box", "region": box})["value"] < 1000
     across = {"box": {"south": 40, "north": 60, "west": 170, "east": -170}}   # across the date line
     assert M.in_region(f.lat, f.lon, across).sum() > 0
+
+
+def test_a_wind_question_is_measured_over_its_circle():
+    """THE BREAKAGE THIS PREVENTS (20 Dec 2026): a wind question was judged by the strongest wind in the circle, one point of the map: an edit that
+    strengthened the wind everywhere but there would have read as no change."""
+    import dataclasses
+    f = _frame()
+    region = {"circle": {"lat": 52.0, "lon": -32.0, "radius_km": 900.0}}
+    inside = M.in_region(f.lat, f.lon, region)
+    peak = np.nonzero(inside)[0][0]
+    wind = np.where(inside, 10.0, 30.0)
+    wind[peak] = 25.0
+    more = np.where(inside, wind + 1.0, wind)
+    more[peak] = 25.0
+    before, after = (dataclasses.replace(f, wind10=w) for w in (wind, more))
+    value = lambda frame, kind: M.measure(frame, {"kind": kind, "region": region})["value"]
+    assert value(before, "wind10_max") == value(after, "wind10_max") == 25.0
+    assert 10.0 < value(before, "wind10_mean") < 25.0 and 0.8 < value(after, "wind10_mean") - value(before, "wind10_mean") < 1.0
+    assert R._member_map("wind10_mean")[1] == "wind10" and M.SHORT["wind10_mean"] == "10 m wind"
+
+
+def test_a_question_about_a_high_that_names_no_place_takes_a_high(monkeypatch):
+    """THE BREAKAGE THIS PREVENTS (by reading, 20 Dec 2026): it took the low with the largest error."""
+    import dataclasses, types
+    f = _frame()
+    d = M.distance_km(f.lat, f.lon, 40.0, 60.0)
+    both = lambda strength: dataclasses.replace(f, mslp_hpa=f.mslp_hpa + strength * np.exp(-(d / 800.0) ** 2))
+    run, truth = both(30.0), dataclasses.replace(both(20.0), path=Path("analysis"))
+    assert (M.highs(run, n=1)[0]["lat"], M.highs(run, n=1)[0]["lon"]) == (40.0, 60.0) and M.lows(run, n=1)[0]["lon"] == -32.0
+    q = P.parse_question("why was the high too strong at 72 h?", {"cycle": "2026-12-15T00"})
+    assert q["measure"]["kind"] == "high_strength" and q["region"] == {"auto": "worst_low"} and "takes the high whose" in " ".join(q["assumed"])
+    monkeypatch.setattr(R, "_lead_frame", lambda *a: run)
+    monkeypatch.setattr(R.M, "read_frame", lambda path, grid=None: truth)
+    for truths, how in (({"gfs": "init.nc"}, "the high whose central pressure differs most from the gfs analysis (+10.0 hPa"),
+                        ({}, "the strongest high at the lead")):
+        ctx = types.SimpleNamespace(plan={"question": q}, results={"case_run": {"run": "run"}, "truths": truths})
+        feature = R.locate(ctx, {})
+        assert (feature["lat"], feature["lon"]) == (40.0, 60.0) and feature["how"].startswith(how), feature
+    ctx = types.SimpleNamespace(plan={"question": dict(q, measure={"kind": "low_depth"})}, results={"case_run": {"run": "run"}, "truths": {}})
+    assert R.locate(ctx, {})["lon"] == -32.0
+
+
+def test_a_report_gives_each_member_s_change_out_of_its_edit_s_reach():
+    """THE BREAKAGE THIS PREVENTS (20 Dec 2026): an edit's report showed spots of about 1 hPa on the other side of the globe with no word that
+    the edit cannot have made them."""
+    import dataclasses
+    control = _frame()
+    near, far = (int(np.argmin(M.distance_km(control.lat, control.lon, *at))) for at in ((52.0, -32.0), (-40.0, 120.0)))
+    moved = control.mslp_hpa.copy()
+    moved[near] -= 3.0
+    moved[far] += 0.8
+    out = R.change_out_of_reach(dataclasses.replace(control, mslp_hpa=moved), control, {"lat": 52.0, "lon": -32.0}, 3.0)
+    assert out == {"beyond_km": 4860, "largest_hpa": 0.8, "lat": -40.0, "lon": 120.0}
+    assert R.change_out_of_reach(control, control, {"lat": 52.0, "lon": -32.0}, 3.0)["largest_hpa"] == 0.0
+    assert R.change_out_of_reach(control, control, {"lat": 52.0, "lon": -32.0}, 24.0) == {}        # everywhere is in reach by then
+
+
+@pytest.mark.parametrize("text, measure", [
+    ("what if the sea surface near 45N 30W were 2 K warmer?", "low_depth"), ("what if the low levels near 45N 30W were 30 % drier?", "low_depth"),
+    ("what if the sea surface were 2 K warmer: how deep is the low near 45N 30W at 72 h?", "low_depth"),
+    ("what if the sea surface at 45.0, -30.0 were 2 K warmer, how much rain falls there?", "rain_box"),
+    ("how strong would the wind near 45N 30W be if the sea surface were 2 K cooler?", "wind10_mean"),
+    ("warm the sea surface near 45N 30W by 2 K; does the rain change?", "rain_box")])
+def test_a_what_if_s_edit_does_not_choose_what_is_measured(text, measure):
+    """THE BREAKAGE THIS PREVENTS (20 Dec 2026): "2 K warmer" made the question one about the 2 m temperature, and "drier" one about rain."""
+    q = P.parse_question(text, {"cycle": "2026-12-15T00"})
+    assert q["template"] == "whatif" and q["measure"]["kind"] == measure
+    assert q["edits"] and q["edits"][0]["kind"] in ("sst", "moisture")
 
 
 def test_tools_manifest():
@@ -736,11 +807,11 @@ def test_a_question_s_gradient_is_a_window_that_was_run_on_that_card_for_that_qu
         for card in ("16gb", "24gb", "32gb", "48gb", "80gb", "96gb"):
             in_hand = {"class": "16gb", "total_mib": 16_303} if card == "16gb" else P.card_for_class(card)
             hours, free = book["templates"]["cause" if door == "sensitivity" else "physics"]["defaults"]["window_h"], in_hand["total_mib"] - 700
-            row = "global-120km"
-            run = G.window_run(door, hours, cells=P.MESHES[row]["cells"], metric=metric, card_mib=free)
+            row, run = next(((r, got) for r in ("global-120km", "global-240km")
+                             if (got := G.window_run(door, hours, cells=P.MESHES[r]["cells"], metric=metric, card_mib=free))), (None, None))
             ask = lambda: P.make_plan(P.parse_question(question, {"cycle": "2026-12-15T00"}), card=in_hand)
-            if run is None:                                # no run covers it: refused while planning
-                with pytest.raises(P.PlanError, match="forecast asks for|is not run" if free < 31_600 else "is not run"):
+            if run is None or free < 20_500:               # no run covers it, or the case's own forecast does not fit: refused while planning
+                with pytest.raises(P.PlanError, match="forecast asks for|is not run" if free < 28_900 else "is not run"):
                     ask()
                 continue
             taken = [st for st in ask()["steps"] if st["kind"] in ("gradient_run", "sensitivity", "param_grad")]
@@ -754,7 +825,7 @@ def test_a_question_s_gradient_is_a_window_that_was_run_on_that_card_for_that_qu
 
 def _rain_and_wind():
     return (("why did the run miss the rain at 62N 6W at 72 h?", "rain_box", "water vapour", "rain"),
-            ("why was the wind at 62N 6W too strong at 72 h?", "wind10_max", "surface pressure", "10 m wind"))
+            ("why was the wind at 62N 6W too strong at 72 h?", "wind10_mean", "surface pressure", "10 m wind"))
 
 
 def test_a_rain_or_wind_question_s_plan_says_what_its_gradient_is_of(monkeypatch):
@@ -787,7 +858,7 @@ def test_a_rain_or_wind_question_is_judged_by_the_rain_or_the_wind():
     aim = {"delta_k": 1.0, "target": {"lat": 63.1, "lon": -6.3, "gradient_sign": -1, "layer": {"bottom_hpa": 957, "top_hpa": 431}},
            "decoy": {"lat": 48.8, "lon": 169.9}}
     pressure = {"target-plus": -0.640, "target-minus": 0.615, "decoy": -0.005}
-    own = {"rain_box": (-0.137, 0.193, 0.0), "wind10_max": (0.35, -0.48, -0.02)}
+    own = {"rain_box": (-0.137, 0.193, 0.0), "wind10_mean": (0.35, -0.48, -0.02)}
     for text, kind, of, what in _rain_and_wind():
         plan = {"question": {"measure": {"kind": kind}}, "case": {"source": "gfs", "lead_h": 72, "mesh": "global-60km"},
                 "values": {"window_start_h": 69, "window_h": 3},
@@ -871,8 +942,34 @@ def test_a_plan_names_only_rows_the_forecast_command_has_and_forecasts_the_card_
         if held:
             P.refuse_a_forecast_too_large(steps, {"total_mib": total})
         else:
-            with pytest.raises(P.PlanError, match="31,600 MiB of card memory and this card has 23,864 MiB"):
+            with pytest.raises(P.PlanError, match="28,900 MiB of card memory and this card has 23,864 MiB"):
                 P.refuse_a_forecast_too_large(steps, {"total_mib": total})
+
+
+def test_a_24_gb_card_takes_the_120_km_forecast_and_the_plan_says_so():
+    """THE BREAKAGE THIS PREVENTS (20 Dec 2026): every question on a 24 GB card was refused, because the plan always took the 60 km forecast."""
+    from woof.hex.hillclimb import investigate_report as R
+    small, large = P.card_for_class("24gb"), P.card_for_class("32gb")
+    for text in ("how deep is the low near 62.2N 5.9W at 72 h?", "would another start have caught this low at 62N 6W at 72 h?"):
+        ask = lambda card, **fields: P.make_plan(P.parse_question(text, {"cycle": "2026-12-15T00", **fields}), card=card)
+        plan = ask(small)
+        said = [a for a in plan["question"]["assumed"] if "120 km" in a]
+        assert plan["case"]["mesh"] == "global-120km" and {s["row"] for s in plan["steps"] if s.get("row")} == {"global-120km"}
+        assert said == ["the forecast is taken at 120 km: this card has 23,864 MiB for it, and the 60 km one asks for 28,900"]
+        assert "120 km gfs_v17 forecast" in plan["steps"][0]["about"] and "60 km" not in plan["why"] and R._dx(plan) == "120 km"
+        again = P.make_plan(plan["question"], card=small)                       # `--set` makes the plan again from its own question
+        assert again["question"]["assumed"] == plan["question"]["assumed"] and again["case"] == plan["case"]
+        assert ask(large)["case"]["mesh"] == "global-60km" and not [a for a in ask(large)["question"]["assumed"] if "taken at" in a]
+        with pytest.raises(P.PlanError, match="28,900 MiB of card memory"):
+            ask(small, mesh="global-60km")                                      # a mesh that was named is not changed
+        with pytest.raises(P.PlanError, match="the global-120km forecast asks for 20,500 MiB"):
+            ask({"class": "16gb", "total_mib": 16_303, "cards": 1})
+    cause = P.make_plan(P.parse_question(Q_CAUSE, {"cycle": "2026-12-15T00"}), card=small)      # its gradient: the 240 km window that ran
+    assert cause["case"]["mesh"] == "global-120km" and {s["row"] for s in cause["steps"] if s["kind"] in ("gradient_run", "sensitivity")} == {"global-240km"}
+    assert "120 km model" in cause["why"]
+    with pytest.raises(P.PlanError, match="3 h is not run") as refusal:         # rain has no window there, and none its frames can start at is offered
+        P.make_plan(P.parse_question("why did the run miss the rain at 62N 6W at 72 h?", {"cycle": "2026-12-15T00"}), card=small)
+    assert "--set window_h" not in str(refusal.value)
 
 
 def test_the_gradient_s_quote_counts_the_check_that_runs_the_window_again():
@@ -1021,7 +1118,7 @@ def test_every_question_is_offered_or_refused_by_name(tmp_path):
                        ("is the 850 hPa temperature biased cold?", "hillclimb bench"), ("what if the sea surface were 2 K warmer?", "hillclimb edit"),
                        ("zoom in on the low near 62N 6W", "mesh-plan --global-mesh"), ("why was the high near 50N 10E too strong at 72 h?", "any question about a high"),
                        ("why did the rain near 62N 6W fall too far north at 72 h?", "any question about where the rain fell"),
-                       ("would an IFS start have caught the rain near 62N 6W at 72 h?", "an analysis carries no rain"),
+                       ("would an IFS start have caught the rain near 62N 6W at 72 h?", "would another start have caught the rain"),
                        ("why was the temperature near 62N 6W too warm at 72 h?", "0.66 of what it predicts"),
                        ("why did the radar show hail at Denver?", "storm-scale"), ("how much rain near 62N 6W?", "No kind of question was recognised")):
         with pytest.raises(P.PlanError) as stop:
@@ -1052,7 +1149,8 @@ def test_the_guide_the_changelog_the_help_and_the_table_offer_the_same():
 @pytest.mark.parametrize("text, measure", [
     ("what caused the rain in the North Sea at 72 h?", "rain_box"), ("why did it rain in eastern Iceland at 72 h?", "rain_box"),
     ("why was the rain near 62.2N 5.9W 100 km too far north at 72 h?", "rain_centroid_lat"), ("what moved the rain near 62N 6W at 72 h?", "rain_centroid_lon"),
-    ("why did the rain near 62N 6W fall too far east at 72 h?", "rain_centroid_lon"), ("what caused the high wind near 62N 4E at 72 h?", "wind10_max"),
+    ("why did the rain near 62N 6W fall too far east at 72 h?", "rain_centroid_lon"), ("what caused the high wind near 62N 4E at 72 h?", "wind10_mean"),
+    ("what caused the strongest wind near 62N 4E at 72 h?", "wind10_max"), ("what caused the gusts near 62N 4E at 72 h?", "wind10_max"),
     ("why was the temperature in Germany too low at 72 h?", "t2m_box"), ("why was the low near 62N 6W too deep?", "low_depth"),
     ("why was the high near 50N 10E too strong?", "high_strength"), ("why was the pressure too low near 62N 6W?", "low_depth")])
 def test_the_words_name_the_quantity_asked_about(text, measure):
@@ -1064,7 +1162,7 @@ def test_the_words_name_the_quantity_asked_about(text, measure):
 def test_a_follow_up_keeps_the_question_s_quantity_and_is_not_asked_where_it_is_refused():
     """THE BREAKAGE THIS PREVENTS (20 Dec 2026): after a rain question the follow-up asked about the low with the largest error."""
     rule = P.playbook()["templates"]["cause"]["follow_up"]
-    for measure in ("low_depth", "wind10_max", "rain_box"):
+    for measure in ("low_depth", "wind10_max", "wind10_mean", "rain_box"):
         plan = {"follow_up": rule, "question": {"measure": {"kind": measure}}, "case": {"lead_h": 72.0, "cycle": "2026-12-15T00", "source": "gfs"},
                 "values": {"window_h": 3.0}}
         follow = I.next_question(plan, {"result": {"outcome": "confirmed"}, "feature": {"lat": 62.2, "lon": -5.9}})
@@ -1100,11 +1198,35 @@ def test_a_forecast_whose_hour_has_not_been_analysed_compares_nothing(tmp_path, 
         assert "against the analysis" not in page and "truth only" not in page
 
 
+@pytest.mark.parametrize("text", [Q_CAUSE, "would another start have caught the low near 62.2N 5.9W being too deep at 72 h?"])
+def test_a_question_judged_by_an_analysis_is_refused_while_that_hour_has_none(monkeypatch, text):
+    """THE BREAKAGE THIS PREVENTS: with a --cycle whose last hour is still ahead the plan quoted forecasts, ran them, and then failed at the
+    analysis step."""
+    from datetime import datetime, timedelta
+    monkeypatch.setattr(P, "_utc", lambda: datetime(2026, 12, 20, 9, 30))
+    ask = lambda cycle: P.make_plan(P.parse_question(text, {"cycle": cycle}), card=P.card_for_class("32gb"))
+    for cycle, said in (("2026-12-19T00", "is still ahead"), ("2026-12-17T06", "has not been posted yet")):
+        with pytest.raises(P.PlanError) as refusal:
+            ask(cycle)
+        valid = (datetime.strptime(cycle, "%Y-%m-%dT%H") + timedelta(hours=72)).strftime("%Y-%m-%dT%H")
+        assert f"{valid}Z, which {said}" in str(refusal.value) and "--cycle 2026-12-17T00 " in str(refusal.value)
+    assert [s["cycle"] for s in ask("2026-12-17T00")["steps"] if s["kind"] == "truth"][0] == "2026-12-20T00"     # the start it names is planned
+
+
+def test_a_forecast_question_is_still_planned_for_an_hour_ahead(monkeypatch):
+    from datetime import datetime
+    monkeypatch.setattr(P, "_utc", lambda: datetime(2026, 12, 20, 9, 30))
+    plan = P.make_plan(P.parse_question("how deep is the low near 62.2N 5.9W at 72 h?", {"cycle": "2026-12-20T00"}), card=P.card_for_class("32gb"))
+    assert not [s for s in plan["steps"] if s["kind"] == "truth"]
+
+
 def test_a_wind_question_s_refusal_says_that_one_ran():
     """THE BREAKAGE THIS PREVENTS (20 Dec 2026): the default reason, "no question of this kind has been run from start to finish yet", is false for wind."""
-    with pytest.raises(P.PlanError) as refusal:
-        P.refuse_a_question_not_run(P.parse_question("why was the wind near 62N 4E too strong at 72 h?", {"cycle": "2026-12-15T00"}))
-    assert "strongest wind" in str(refusal.value) and "no question of this kind" not in str(refusal.value)
+    for text, why in (("what caused the strongest wind near 62N 4E at 72 h?", "judged by the strongest wind in the circle"),
+                      ("why was the wind near 62N 4E too strong at 72 h?", "judged by the mean 10 m wind speed in the circle")):
+        with pytest.raises(P.PlanError) as refusal:
+            P.refuse_a_question_not_run(P.parse_question(text, {"cycle": "2026-12-15T00"}))
+        assert why in str(refusal.value) and "no question of this kind" not in str(refusal.value)
 
 
 def test_a_wait_for_the_card_is_not_a_step_s_own_time(tmp_path):
@@ -1134,3 +1256,35 @@ def test_a_rain_report_says_over_which_hours_its_rain_is_counted():
     assert not any("window" in row["words"] for row in M.MEASURES.values())
     head, _ = R._what_is_left_open({}, {**numbers, "members": {}}, 1.0, {})
     assert head.startswith("the mean rain over the box in the 24 hours to the hour asked about responds to a temperature change here.")
+
+
+def test_the_labels_of_two_close_lows_do_not_cover_each_other():
+    from woof.hex.hillclimb.investigate_report import _marks
+
+    near = [{"lat": 64.9, "lon": -7.1, "text": "gfs start 967"}, {"lat": 65.6, "lon": -6.1, "text": "ifs start 968"}]
+    for points in (near, near[::-1]):
+        labels = {row["text"]: row["lat"] for row in _marks(points)["labels"]}
+        assert labels["gfs start 967"] < 64.9 < 65.6 < labels["ifs start 968"]
+    apart = [{"lat": 64.9, "lon": -7.1, "text": "a"}, {"lat": 65.6, "lon": 30.0, "text": "b"}]
+    assert [row["lat"] for row in _marks(apart)["labels"]] == pytest.approx([66.1, 66.8])
+
+
+def test_a_question_about_the_deepest_low_takes_the_deepest_low(monkeypatch):
+    """THE BREAKAGE THIS PREVENTS (20 Dec 2026): "how deep is the deepest low" measured the low with the largest error, another one."""
+    import dataclasses, types
+    f = _frame()
+    d = M.distance_km(f.lat, f.lon, 40.0, 60.0)
+    second = lambda depth: dataclasses.replace(f, mslp_hpa=f.mslp_hpa - depth * np.exp(-(d / 800.0) ** 2))
+    run, truth = second(12.0), dataclasses.replace(second(4.0), path=Path("analysis"))
+    monkeypatch.setattr(R, "_lead_frame", lambda *a: run)
+    monkeypatch.setattr(R.M, "read_frame", lambda path, grid=None: truth)
+    where = {}
+    for text in ("how deep is the deepest low at 72 h?", "how deep is the low at 72 h?"):
+        q = P.parse_question(text, {"cycle": "2026-12-15T00"})
+        ctx = types.SimpleNamespace(plan={"question": q}, results={"case_run": {"run": "run"}, "truths": {"gfs": "init.nc"}})
+        where[text] = (R.locate(ctx, {})["lon"], R.locate(ctx, {})["how"], " ".join(q["assumed"]))
+    asked, plain = where.values()
+    assert asked[0] == -32.0 and asked[1] == "the deepest low at the lead" and "takes the deepest low of the forecast" in asked[2]
+    assert plain[0] == 60.0 and plain[1].startswith("the low whose central pressure differs most") and "takes the low whose depth" in plain[2]
+    strong = P.parse_question("how strong is the strongest high at 72 h?", {"cycle": "2026-12-15T00"})
+    assert strong["region"] == {"auto": "deepest"} and "takes the strongest high" in " ".join(strong["assumed"])

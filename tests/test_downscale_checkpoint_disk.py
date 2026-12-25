@@ -153,8 +153,10 @@ def test_the_retention_is_the_flag_then_the_run_plan_knob_then_one(monkeypatch):
 #: (1,807,748,376); b6ea150a040 then made the chain's 3-D tendency rows and
 #: strict-only history strict-only, and 2.9.2's default RTE+RRTMGP
 #: radiation rows (COSZEN, the 16 top/bottom fluxes and their AC* twins,
-#: 33 planes) joined: 1,549,359,360 today.
-CHAIN_HISTORY_GROWTH = 1_549_359_360 / 1_278_768_100
+#: 33 planes) joined: 1,549,359,360.  3.0.20's default history leaves twelve
+#: scheme-internal fields out (041e9e3d93): 1,576,295,880 before it and
+#: 1,397,129,160 after it, read through child_disk_projection on both sides.
+CHAIN_HISTORY_GROWTH = 1_397_129_160 / 1_278_768_100
 
 
 def _the_long_child():

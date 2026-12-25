@@ -39,22 +39,23 @@ def _clear(monkeypatch, mode=None):
         monkeypatch.setenv("GPUWM_NUMERICS", mode)
 
 
-def test_on_by_default_for_the_legacy_lane_without_freezing_the_numerics_mode(monkeypatch):
+def test_on_by_default_without_freezing_the_numerics_mode(monkeypatch):
     from woof import numerics
     _clear(monkeypatch)
     assert rrtmg_fast.enabled() is True
-    assert rrtmg_fast.enabled(rrtmgp=True) is False
+    assert rrtmg_fast.enabled(rrtmgp=True) is True
     assert numerics._mode is None
     monkeypatch.setenv(rrtmg_fast.ENV, "0")
-    assert rrtmg_fast.enabled() is False
+    assert rrtmg_fast.enabled() is False and rrtmg_fast.enabled(rrtmgp=True) is False
     monkeypatch.delenv(rrtmg_fast.ENV)
     monkeypatch.setenv("WOOF_FAST_DEFAULTS", "0")
     assert rrtmg_fast.enabled() is False and rrtmg_fast.enabled(rrtmgp=True) is False
     assert numerics._mode is None
 
 
-def test_rrtmgp_takes_its_fast_form_by_name_only(monkeypatch):
+def test_rrtmgp_takes_its_fast_form_by_name_with_the_defaults_off(monkeypatch):
     _clear(monkeypatch, mode="fast")
+    monkeypatch.setenv("WOOF_FAST_DEFAULTS", "0")
     assert rrtmg_fast.enabled(rrtmgp=True) is False
     monkeypatch.setenv(rrtmg_fast.ENV, "1")
     assert rrtmg_fast.enabled(rrtmgp=True) is True
@@ -104,8 +105,8 @@ def test_shortwave_assembly_finds_every_anchor_once_and_leaves_the_file_alone():
     code, _ = _ordinary_sw_code()
     fast = rrtmg_fast.sw_fast_source(code)
     assert "rsw_spcvmc_fused_b" in fast and "rsw_spcvmc_fused_b" not in code
-    assert "#define DV(a, b) __fdividef((a), (b))" in fast
-    assert "zem1 = __expf(-fminf(ze1, 16.0f));" in fast
+    assert "#define DV(a, b) __fdiv_rn((a), (b))" in fast
+    assert "real zem1 = rsw_etbl(exp_tbl, ze1);" in fast and "zrpp" not in fast
     assert "return logf(x);" in fast and "return expf(x);" in fast
     ieee = rrtmg_fast.sw_fast_source(code, fast_math=False)
     assert "__fdividef" not in ieee.split("rsw_wsum32")[0]

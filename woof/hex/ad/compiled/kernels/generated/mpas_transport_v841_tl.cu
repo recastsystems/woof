@@ -1873,7 +1873,20 @@ void fct_finish_elem_v841_tl(
         vertical_residual[QI3(
             tracer, k, cell, nlev, ncells)])));
     const ad_t quot = mpas_div(value, target_density[C2(k, cell, ncells)]);
-    if (_ad_fwd_output != nullptr) {
+    /* Clear air: every term of the new value is exactly zero, so the forward's max(0, value) sits on its tie. The only
+       change a mixing ratio of zero can take is upward, and upward the forward carries it, so the rule stays live.
+       THE BREAKAGE THIS PREVENTS: with the tie held at zero, cloud or rain added to clear air had no derivative at
+       all: the tangent and the reverse both lost it, so no dot test showed it. Read from the forward's own inputs,
+       never from a recomputed quotient, so the tangent and both reverses take the same side. */
+    bool clear = _ad_v_mass[index] == (ad_scalar_t)0.0
+        && _ad_v_vertical_residual[QI3(tracer, k + 1, cell, nlev, ncells)] == (ad_scalar_t)0.0
+        && _ad_v_vertical_residual[QI3(tracer, k, cell, nlev, ncells)] == (ad_scalar_t)0.0;
+    for (int slot = 0; clear && slot < n_edges_on_cell[cell]; ++slot)
+        clear = _ad_v_horizontal_residual[QE3(tracer, k, edges_on_cell[(slot * ncells + cell)], nlev, nedges)]
+            == (ad_scalar_t)0.0;
+    if (clear) {
+        output[index] = quot;
+    } else if (_ad_fwd_output != nullptr) {
         output[index] = (_ad_fwd_output[index] > 0.0f)
             ? quot
             : ad_t((ad_scalar_t)0.0, (ad_scalar_t)0.0);

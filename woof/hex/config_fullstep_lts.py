@@ -11,8 +11,8 @@ class FullStepLtsConfig:
     fullstep_lts_mode: str = 'shadow'
     # The census ladder of the shadow.  The forecast door and the active
     # executor default the top rate to 8 (drivers/fullstep_lts_forecast_v841.py
-    # names the breakage: a full-physics run at top rate 16 went non-finite at
-    # 6 to 11 h, cause not found).  The earlier reason for 8, the rate-16/8
+    # names the breakage: earlier full-physics runs at top rate 16 went non-finite
+    # at 6 to 11 h; cause not found).  The earlier reason for 8, the rate-16/8
     # interface instability of the dry dynamics, is retired: the matched
     # interface flux of cuda_fullstep_lts_active removed it (2026-10-12).
     fullstep_lts_max_rate: int = 16
@@ -26,6 +26,34 @@ class FullStepLtsConfig:
     @property
     def rates(self):
         return tuple(r for r in (1, 2, 4, 8, 16) if r <= self.fullstep_lts_max_rate)
+
+
+def take_door_mode(arguments):
+    """``--fullstep-local-timestep`` with no ``--fullstep-lts-mode`` runs local time stepping (``active``).
+
+    THE BREAKAGE IT PREVENTS (0.7.13 and earlier): the switch alone meant ``shadow``, which steps every column at the
+    fixed step and only counts what could have been saved: a run that asked for the speed option got none of it, and
+    its default step was moved onto a class clock no class used (4 s to 3.75 s on the 800 m mesh, slower than leaving
+    the switch out). ``--fullstep-lts-mode shadow`` still measures."""
+    if getattr(arguments, 'fullstep_local_timestep', False) and getattr(arguments, 'fullstep_lts_mode', None) is None:
+        arguments.fullstep_lts_mode = 'active'
+    return arguments
+
+
+def top_rate_warning(arguments):
+    """The line a run with a top rate of 16 or 32 prints before it starts, or None.
+
+    THE BREAKAGE IT PREVENTS: 16 and 32 were offered beside 8 with no word, and on the 48-3 km mesh every run with
+    physics at 16 went non-finite between hour 6 and hour 11 (docs/fullstep-local-timestep.md): a night's run lost.
+    On 0.7.15 that case ran 15 h at 16 with ArWen physics, with the classes' scalar passes and without them: the stop
+    does not reproduce there, and its cause is not found."""
+    rate = getattr(arguments, 'fullstep_lts_max_rate', None)
+    if (not getattr(arguments, 'fullstep_local_timestep', False) or not rate or int(rate) <= 8
+            or getattr(arguments, 'fullstep_lts_mode', None) == 'shadow'):
+        return None
+    return (f"WARNING --fullstep-lts-max-rate {int(rate)} is experimental: earlier runs with physics at 16 on the "
+            "48-3 km mesh went non-finite between forecast hours 6 and 11, cause not found; this release ran that "
+            "case 15 h at 16. 8, the default, ran it 24 h. Keep checkpoints (--checkpoint-hours) if you run it.")
 
 
 def validate_fullstep_lts_request(request):

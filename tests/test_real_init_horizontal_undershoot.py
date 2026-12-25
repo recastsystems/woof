@@ -74,7 +74,8 @@ from woof.ingest.real import (
 #: 3.0.10: (274, 218) for the root since the nest residue (the 3 km child
 #: holds 79% of the tree, so its nest term fell); the measured plan below
 #: still prices 13.99 GiB against its 11.69 GiB peak.
-SIZED_16GIB_LAYOUTS = [(274, 218), (544, 432)]
+#: (274, 220) / (544, 440) at the 3.0.20 tip, whose price leaves out the held arrays the forecast no longer keeps.
+SIZED_16GIB_LAYOUTS = [(274, 220), (544, 440)]
 #: The plan whose run measured MEASURED_PEAK_BYTES: the 16 GiB sizing's
 #: layouts at the plan's 1.15 margin.
 MEASURED_16GIB_LAYOUTS = [(276, 220), (552, 440)]

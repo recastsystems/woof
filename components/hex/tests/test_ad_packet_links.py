@@ -1,4 +1,4 @@
-"""Test the link protocols on the CPU. No driver, GPU or NCCL library needed."""
+"""Test the link protocols on the CPU. No driver, GPU or NCCL library needed; CuPy must be installed."""
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -9,8 +9,11 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 
-from woof.hex.ad.compiled import halo_ad
+pytest.importorskip("cupy")  # halo_ad imports it; no card is used
+
+from woof.hex.ad.compiled import halo_ad  # noqa: E402
 
 
 class Buffer(np.ndarray):

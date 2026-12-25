@@ -174,6 +174,13 @@ _WIZARD_PROFILE_RANKING = (
 #: (stratus CSI 0.71 against 0.52 with Noah and 0.55 with YSU + Noah),
 #: and a custom sub-km domain with no --physics-profile got the source
 #: default because the default keyed on the source alone.
+#:
+#: ``composition`` is what the row stands for.  Where the source's
+#: storm-scale suite already has it (the HRRR suite is Thompson, MYNN and
+#: RUC too), the row does not bind and that suite keeps the run: a 500 m
+#: nest added under a 12-3-1 km ladder moved every grid of it, the 12 km one
+#: included, onto this suite and off HRRR's snow, leaf-area and irrigation
+#: settings, which cut a 4.5 F warm bias to 3.4 F.
 SPACING_DEFAULTS: tuple[dict[str, Any], ...] = (
     {
         "finest_dx_below_m": 1000.0,
@@ -182,8 +189,22 @@ SPACING_DEFAULTS: tuple[dict[str, Any], ...] = (
             "the default below 1 km: Thompson, MYNN and RUC kept coastal "
             "fog and low stratus that YSU or Noah each lost part of, scored "
             "against stations and ceilometers on marine fog days"),
+        "composition": {"mp_physics": (8, 28), "bl_pbl_physics": (5,),
+                        "sf_surface_physics": (3,)},
+        "composition_words": "Thompson, MYNN and RUC",
     },
 )
+
+
+def _has_composition(profile: str | None, composition: Mapping[str, Any]) -> bool:
+    """Whether ``profile`` runs the schemes a spacing row stands for."""
+    from woof.domain_wizard import profile_switches
+
+    if profile is None:
+        return False
+    switches = profile_switches(profile)
+    return all(int(switches.get(key) or 0) in tuple(values)
+               for key, values in composition.items())
 
 
 #: Below this finest grid spacing a run resolves deep convection and runs no
@@ -345,16 +366,6 @@ def source_soil_blocker(switches, source) -> str | None:
         surface = int(dict(switches).get("sf_surface_physics"))
     except (TypeError, ValueError):
         return None
-    # A land surface no source's soil can start (Pleim-Xiu) answers the same
-    # from every source, in the words the run doors refuse it with.
-    from types import SimpleNamespace
-
-    from woof.config import soil_ingest_precondition
-
-    unstartable = soil_ingest_precondition(
-        SimpleNamespace(sf_surface_physics=surface))
-    if unstartable is not None:
-        return unstartable
     admission = _land_surface_soil_admissions().get(surface)
     if admission is None:
         return None
@@ -582,9 +593,14 @@ def maturity(profile: str) -> dict[str, Any]:
         VERIFICATION_EXPERIMENTAL, VERIFICATION_SUPPORTED,
         VERIFICATION_WRF_VERIFIED, _EXPERIMENTAL_MATURITY,
         _WRF_VERIFIED_MATURITY)
-    from woof.physics_registry import canonical_template_id, physics_registry
+    from woof.physics_registry import (_physics_registry_for_reading,
+                                        canonical_template_id)
 
-    template = physics_registry()["templates"].get(canonical_template_id(profile))
+    # Read, never handed out: only scalars leave this function.  A fresh
+    # copy per suite was 5,253 parses of the registry, 32 of the 53 s that
+    # `run-plan --physics-profiles` took the fit page on a loaded node.
+    template = _physics_registry_for_reading()["templates"].get(
+        canonical_template_id(profile))
     declared = (template.get("maturity")
                 if isinstance(template, Mapping) else None)
     status = VERIFICATION_SUPPORTED
@@ -656,7 +672,8 @@ def spacing_default_rows(source: str, domains: int = 1
 
     rows = []
     offered = set(shipped_profiles())
-    for row in (*SPACING_DEFAULTS, _convection_permitting_row(source)):
+    for row in (*SPACING_DEFAULTS, _convection_permitting_row(source),
+                _coarse_grid_row()):
         profile = row["profile_id"]
         why_not = (profile_route_blocker(profile, source, domains=domains)
                    if profile in offered else
@@ -664,6 +681,17 @@ def spacing_default_rows(source: str, domains: int = 1
         if why_not is None and day_only(profile):
             why_not = day_only_reason(profile)
         rows.append({**row, "admitted": why_not is None, "why_not": why_not})
+    # A finer row gives way to the storm-scale suite when that suite already
+    # runs the schemes the row stands for (SPACING_DEFAULTS).
+    storm = rows[-1]
+    for row in rows[:-1]:
+        if (row["admitted"] and storm["admitted"] and row.get("composition")
+                and storm["profile_id"] != row["profile_id"]
+                and _has_composition(storm["profile_id"], row["composition"])):
+            row.update(admitted=False, why_not=(
+                f"{storm['profile_id']}, the storm-scale suite every grid of "
+                f"this run takes, is already {row['composition_words']}, so "
+                "it keeps the run and its own land and transport settings"))
     return rows
 
 
@@ -673,6 +701,62 @@ CONVECTION_PERMITTING_BASIS = (
     "the source's convection-permitting recommendation below "
     f"{CONVECTION_PERMITTING_BELOW_M / 1000:g} km; other implemented suites "
     "remain selectable")
+
+
+#: The suite a plain run at :data:`CONVECTION_PERMITTING_BELOW_M` or coarser
+#: takes, wherever the source's route admits it: the HRRR suite with
+#: Grell-Freitas cumulus, the RAP configuration.
+COARSE_GRID_PROFILE_ID = "thompson-mp28-mynn-gsd41-mynn-ruc-grell-freitas-rrtmg-legacy-v1"
+
+#: The coarse row's upper bound: larger than any grid a door accepts, kept
+#: finite so every JSON reader of the rows parses it.
+COARSE_GRID_BELOW_M = 1.0e9
+
+COARSE_GRID_BASIS = (
+    "the default at 4 km and coarser: the HRRR suite with Grell-Freitas "
+    "cumulus (the RAP configuration), against Morrison with Kain-Fritsch on "
+    "one 12 km case (GFS 25 Nov 2026 12Z, 12 h, about 1,100 stations an "
+    "hour), gave dewpoint RMSE 2.43 against 3.64 K and wind RMSE 1.64 "
+    "against 1.82 m/s; the Morrison suite stays selectable by name")
+
+
+def _coarse_grid_row() -> dict[str, Any]:
+    """The coarse-grid line as a spacing row, after the convection-permitting one.
+
+    ``storm_scale`` is set so a door that keeps the MM5 surface layer
+    (`woof cyclone-setup`, hex-global children) keeps its own default.
+    """
+
+    return {"finest_dx_below_m": COARSE_GRID_BELOW_M,
+            "finest_dx_at_or_above_m": CONVECTION_PERMITTING_BELOW_M,
+            "profile_id": COARSE_GRID_PROFILE_ID,
+            "basis": COARSE_GRID_BASIS,
+            "storm_scale": True}
+
+
+def coarse_grid_cumulus() -> dict[str, Any]:
+    """The cumulus switches a grid at 4 km or coarser runs under a suite
+    that carries none of its own.
+
+    Read from the coarse-grid suite, so the 12 km parent of a 12-3 km tree
+    and a 12 km grid run alone convect with the same scheme.
+
+    THE BREAKAGE THIS PREVENTS (2026-12-20): a tree binds the storm-scale
+    suite of its finest grid, whose cumulus is off, and wrote that 0 on the
+    12 km parent too; ``--source hrrr`` did the same on a lone 12 km grid.
+    Deep convection was neither resolved nor parameterized there.
+    """
+
+    from woof.physics_source_defaults import suite_physics_defaults
+
+    switches = _switches(COARSE_GRID_PROFILE_ID)
+    chosen = {key: switches[key] for key in ("cu_physics", "cudt_minutes")}
+    # The suite's closure, from where every authoring door reads it: a root
+    # that took the scheme without the closure drew a hatch in tropical rain.
+    closure = suite_physics_defaults(COARSE_GRID_PROFILE_ID).get("clos_choice")
+    if closure is not None:
+        chosen["clos_choice"] = closure
+    return chosen
 
 
 def _convection_permitting_row(source: str) -> dict[str, Any]:
@@ -723,6 +807,7 @@ def spacing_default(source: str, finest_dx_m: float | None,
         if row.get("storm_scale") and not storm_scale:
             continue
         if float(finest_dx_m) < float(row["finest_dx_below_m"]) \
+                and float(finest_dx_m) >= float(row.get("finest_dx_at_or_above_m", 0.0)) \
                 and row["admitted"]:
             return row
     return None
@@ -771,6 +856,20 @@ def default_profile_for(source: str, finest_dx_m: float | None = None,
     if admissible:
         return admissible[0]
     return declared
+
+
+def default_reason_short(source: str, finest_dx_m: float | None = None,
+                         domains: int = 1) -> str:
+    """Why the default bound, in a few words for the one physics line."""
+
+    row = spacing_default(source, finest_dx_m, domains)
+    if row is None:
+        return "the source's default (--physics-profile names another)"
+    if "finest_dx_at_or_above_m" in row:
+        where = f"at {float(row['finest_dx_at_or_above_m']) / 1000:g} km and coarser"
+    else:
+        where = f"finer than {float(row['finest_dx_below_m']) / 1000:g} km"
+    return f"the default {where} (--physics-profile names another)"
 
 
 def default_basis(source: str, finest_dx_m: float | None = None,
@@ -1016,6 +1115,7 @@ def source_menu(source: str, *, display_name: str | None = None,
 
 
 __all__ = [
+    "COARSE_GRID_BASIS", "COARSE_GRID_PROFILE_ID",
     "CONVECTION_PERMITTING_BELOW_M", "SPACING_DEFAULTS",
     "WIZARD_PHYSICS_PROFILES", "convection_permitting_child_profile",
     "convection_permitting_default", "profile_route_blocker",

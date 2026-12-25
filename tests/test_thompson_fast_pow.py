@@ -133,8 +133,11 @@ def test_router_takes_the_unit_each_switch_names(monkeypatch):
     assert seen == ["thompson_fast_pow", "thompson_f32_fast_pow", "thompson_f32"]
     # Both off: the ordinary loader the router wraps.
     assert router._ordinary is not None
-    # On by default inside ArWen's doors: the rewritten unit, without the switch set.
+    # On by default inside ArWen's doors: the binary32 unit of the rewritten source, neither switch set.
     monkeypatch.setenv("WOOF_FAST_DEFAULTS", "1")
+    assert isinstance(router("thompson", "thompson_adapter_entry"), thompson_f32._Binary32Launch)
+    assert seen[-1] == "thompson_f32_fast_pow"
+    monkeypatch.setenv("WOOF_THOMPSON_F32", "0")
     assert router("thompson", "thompson_adapter_entry") == ("thompson_fast_pow", "thompson_adapter_entry")
 
 

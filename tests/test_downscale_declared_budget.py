@@ -133,14 +133,16 @@ def test_the_door_hands_the_runner_only_a_capacity_the_user_declared(
     monkeypatch.setattr(offline_child_run, "run",
                         lambda namespace: captured.append(namespace)
                         or {"result": "PASS"})
-    door = _child_door(tmp_path)[:-2]
+    # What is handed on is the capacity, so the child draws no pictures: a
+    # machine without the Rust renderer refused the door before the hand-off.
+    door = _child_door(tmp_path)[:-2] + ["--render-products", "none"]
     assert cli_main(door + ["--out", str(tmp_path / "plain")]) == 0
     assert cli_main(door + ["--out", str(tmp_path / "gib"),
                             "--vram-gib", "16"]) == 0
     assert cli_main(door + ["--out", str(tmp_path / "tier"),
                             "--card", "12gb"]) == 0
     capsys.readouterr()
-    # The 24gb sizing default is no declaration: the runner reads the card.
+    # Naming no card is no declaration: the runner reads the card.
     assert captured[0].declared_vram_gib is None
     assert captured[1].declared_vram_gib == 16.0
     assert captured[2].declared_vram_gib == float(CARD_VRAM_GIB["12gb"])

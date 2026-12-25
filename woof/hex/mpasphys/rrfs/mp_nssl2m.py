@@ -276,7 +276,21 @@ __device__ NsslText nssl_substring(NsslText value,int lo,int hi) {
 '''
 
 
-def cuda_source(*, shared_math_source: str, numerics=None):
+#: The fork corrections this scheme carries (woof.hex.mpasphys.rrfs.fork_corrections), as rows of
+#: (exact text, corrected text, count).  Exact mode passes none and compiles MODULE_SOURCE byte for byte.
+SUBSTITUTIONS = {
+    "NS1": (("nssl_fmul(nssl_fmul(dab1lh(mgs, li, lr), xdia(mgs, lh, 3)), xdia(mgs, li, 3))",
+             "nssl_fmul(nssl_fmul(dab1lh(mgs, li, lr), xdia(mgs, lr, 3)), xdia(mgs, li, 3))", 1),),
+    "NS2": (("module_mp_nssl_2mom.F:15837\n} else {\n",
+             "module_mp_nssl_2mom.F:15837\n} else if (((ipconc) < (3))) {\n", 1),),
+    "NS3": (("raindn(mgs, lh) = nssl_min((float)(nssl_max((float)(rimc3), (float)(rimdn(mgs, lh)))), (float)(rimc4));",
+             "raindn(mgs, lh) = nssl_min((float)(nssl_max((float)(rimc3), (float)(raindn(mgs, lh)))), (float)(rimc4));",
+             1),),
+}
+CORRECTIONS = tuple(SUBSTITUTIONS)
+
+
+def cuda_source(*, shared_math_source: str, numerics=None, corrections=()):
     """RRFS MPAS-Model-rrfs/src/core_atmosphere/physics/physics_wrf/module_mp_nssl_2mom.F:1111-23089; whole module.
 
     Shared maths must provide nssl_{exp,log,log10,pow,atan,sin,tanh} with
@@ -286,7 +300,11 @@ def cuda_source(*, shared_math_source: str, numerics=None):
     # contain more than nx*nz active points, so retain its chunk partition while
     # avoiding 500-element scratch arrays for every short column. Arithmetic and
     # active-point order are unchanged; full-column replay covers this lowering.
-    body = MODULE_SOURCE
+    from woof.hex.mpasphys.one_way_out import gathers
+    body = gathers(MODULE_SOURCE)
+    if corrections:
+        from woof.hex.mpasphys.driver_v842 import correct_source
+        body = correct_source(body, SUBSTITUTIONS, corrections, "NSSL")
     for capacity, occurrences in ((128, 1), (500, 2)):
         old = f"constexpr int ngs = {capacity};"
         assert body.count(old) == occurrences
@@ -324,7 +342,9 @@ def cuda_source(*, shared_math_source: str, numerics=None):
             if "cond" in chosen:
                 from woof.hex.mpasphys.rrfs import nssl_fastcond
                 body, entry = nssl_fastcond.apply(body, entry)
-        return nssl_fast.fast_source(ARRAY_SUPPORT + OPERATOR_SUPPORT + shared_math_source + body + entry, chosen)
+        source = nssl_fast.fast_source(ARRAY_SUPPORT + OPERATOR_SUPPORT + shared_math_source + body + entry, chosen)
+        from ..binary32_source import fast_text, form
+        return fast_text(source, clamp=True) if chosen and form(numerics) == "fast" else source      # one 1e300 guard
     return ARRAY_SUPPORT + OPERATOR_SUPPORT + shared_math_source + body + entry
 
 
@@ -333,11 +353,11 @@ def _fast(numerics=None):
     return chosen == "fast"
 
 
-def compile_cuda(*, shared_math_source: str, compiled=None):
+def compile_cuda(*, shared_math_source: str, compiled=None, corrections=()):
     """RRFS MPAS-Model-rrfs/src/core_atmosphere/physics/physics_wrf/module_mp_nssl_2mom.F:1995-3031; retain subnormals."""
     import cupy as cp
     from cupy.cuda import compiler
-    source = cuda_source(shared_math_source=shared_math_source)
+    source = cuda_source(shared_math_source=shared_math_source, corrections=corrections)
     arch = _compilation_target(xp=cp)
     if compiled is None:
         from woof.hex.cuda_backend.aot import raw_image
@@ -381,7 +401,7 @@ class Nssl2Moment:
     packing and unpacking, when needed, are device copies.
     """
 
-    def __init__(self, *, shared_math_source: str, overrides=None, moments="nssl2m", compiled=None):
+    def __init__(self, *, shared_math_source: str, overrides=None, moments="nssl2m", compiled=None, corrections=()):
         """RRFS MPAS-Model-rrfs/src/core_atmosphere/physics/physics_wrf/module_mp_nssl_2mom.F:1128-1990; native init."""
         import cupy as cp
         self.cp = cp
@@ -389,6 +409,7 @@ class Nssl2Moment:
         self.overrides = dict(overrides or {})
         self.moments = moments
         self.compiled = compiled
+        self.corrections = tuple(sorted(set(corrections) & set(CORRECTIONS)))
         self._module = None
         self._parameters = None
         self._storage = None
@@ -405,7 +426,7 @@ class Nssl2Moment:
         """RRFS MPAS-Model-rrfs/src/core_atmosphere/physics/physics_wrf/module_mp_nssl_2mom.F:1111-23089; lazy compile."""
         if self._module is None:
             self._module = compile_cuda(shared_math_source=self.shared_math_source,
-                                        compiled=self.compiled)
+                                        compiled=self.compiled, corrections=self.corrections)
         return self._module
 
     def initialize(self):
@@ -428,7 +449,8 @@ class Nssl2Moment:
         self._storage = cp.empty(128*1024*1024, dtype=cp.uint8)
         used = cp.zeros(1, dtype=cp.uint64)
         errors = cp.zeros(1, dtype=cp.int32)
-        values = cp.asarray(list(self.overrides.values()), dtype=cp.float64)
+        from ..binary32_source import form
+        values = cp.asarray(list(self.overrides.values()), dtype=cp.float32 if form() == "fast" else cp.float64)
         indices = cp.asarray([GLOBAL_SCALARS.index(n) for n in self.overrides], dtype=cp.int32)
         self.module.get_function("nssl_initialize")((1,), (1,),
             (self._parameters, self._storage, used, values, indices,
@@ -599,7 +621,7 @@ class Nssl2Moment:
         return errors
 
 
-def load_resources(packet, device):
+def load_resources(packet, device, corrections=()):
     """RRFS MPAS-Model-rrfs/src/core_atmosphere/physics/physics_wrf/module_mp_nssl_2mom.F:967-1095,1128-1990.
 
     Resource metadata identifies the pinned numerical source and the shared
@@ -617,7 +639,8 @@ def load_resources(packet, device):
         raise ValueError("NSSL shared device math header differs from its resource hash")
     return Nssl2Moment(shared_math_source=data.decode("utf-8"),
                        overrides=packet.get("nssl_mp_params", {}),
-                       compiled=packet.get("cuda_binary"))
+                       # A packet's image is the exact text's; a corrected run compiles (or finds) its own.
+                       compiled=None if corrections else packet.get("cuda_binary"), corrections=corrections)
 
 
 # MPAS prepared-global order, RRFS MPAS-Model-rrfs/src/core_atmosphere/physics/mpas_atmphys_driver_microphysics.F:728-770.

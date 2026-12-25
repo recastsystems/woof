@@ -67,7 +67,10 @@ fields, vertical, p = physics_batch(kernels, fg, mesh, start_time="2022-06-13_21
 `physics_batch` takes the same numerical settings as `woof hex init`
 (`extrap_airtemp` default `lapse-rate`, `use_spechumd`, `virtual_factor`,
 `deep_soil_moisture`, `theta_adv_order`, `coef_3rd_order`, `frac_seaice`,
-`tsk_seaice_threshold`). It reads the binary32 libm headers from the installed
+`tsk_seaice_threshold`), and `corrections`, the names of the start's repairs to take
+(by default those `woof hex init` takes: [repairs of the start](start-corrections.md)). The card start
+has `level_updraught` and `lake_ice_share`; for a source with few levels near the ground it says that the
+others are in `woof hex init` only. It reads the binary32 libm headers from the installed
 woof (`woof/core/kernels`, or `engine_root=`) and records their hashes in its
 receipt.
 

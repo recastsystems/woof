@@ -59,7 +59,7 @@ def test_native_bundle_launch_preserves_run_controls(tmp_path, monkeypatch):
     assert calls[1][1]["render_products"] == "none"
 
 
-@pytest.mark.parametrize("extra", [["--prepare-only"], ["other.toml"], ["--tiles", "on"],
+@pytest.mark.parametrize("extra", [["--prepare-only"], ["other.toml"], ["--tiles", "off"],
                                     ["--history-interval", "100"], ["--devices", "2"]])
 def test_native_bundle_rejects_controls_it_cannot_apply(tmp_path, extra):
     args = build_parser().parse_args(["go", "--wrfinput", str(tmp_path), *extra])
@@ -180,7 +180,7 @@ def test_native_go_uses_production_driver_and_preserves_controls(monkeypatch, tm
 
 
 @pytest.mark.parametrize("tokens", [("--cycle", "latest"), ("--prepare-only",),
-                                    ("--tiles", "on"), ("--recipe", "surface-state")])
+                                    ("--tiles", "off"), ("--recipe", "surface-state")])
 def test_native_go_refuses_unconsumed_controls(tokens):
     with pytest.raises(GoRefusal, match="do not consume"):
         launch_if_selected(slab_args("--wrfinput", "native", *tokens))

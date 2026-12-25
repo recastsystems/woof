@@ -125,6 +125,18 @@ def with_terrain_drag_statics(selection, cfg):
     return with_lake_statics(selected, cfg)
 
 
+def child_static_options(cfg) -> dict:
+    """The ``cfg`` argument of :func:`woof.static.build.build_static_for_domain`
+    for a nest whose physics reads a static no nest builds by default (lake
+    depth, sub-grid orography); empty otherwise.
+
+    The nest initializers asked for the lake alone, so a nest with terrain
+    drag had no statistics to drag with and the loader refused every one."""
+    reads = any(int(getattr(cfg, name, 0) or 0)
+                for name in ("sf_lake_physics", "topo_wind", "gwd_opt"))
+    return {"cfg": cfg} if reads else {}
+
+
 def require_prepared_terrain_drag(fields, cfg):
     """Refuse the incomplete static bundle before acquiring GPUs.
 
@@ -222,8 +234,14 @@ OROGRAPHIC_ROWS: dict[str, OrographicRow] = _rows()
 
 
 def orographic_request(names: Iterable[str]) -> tuple[str, ...]:
-    """``names`` validated against :data:`OROGRAPHIC_ROWS`, in table order."""
-    wanted = set(names)
+    """``names`` validated against :data:`OROGRAPHIC_ROWS`, in table order.
+
+    ELVMAX is left out: no dataset holds it, the 4.8.0 step makes it from the
+    terrain (:func:`build_gwdo_480_fields`).  Refused as an unknown row it
+    stopped every configuration with ``gwd_opt = 1`` under ``wrf_480``, which
+    is what an imported WRF namelist carries.
+    """
+    wanted = set(names) - set(GWDO_480_EXTRA_FIELDS)
     unknown = sorted(wanted - set(OROGRAPHIC_ROWS))
     if unknown:
         raise ValueError(

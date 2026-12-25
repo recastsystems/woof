@@ -178,6 +178,37 @@ fn prepared_projected_maps_use_composite_components_as_projection_sample() {
     )));
 }
 
+/// A cloud levels sheet of a run with no cloud fraction says "cloud water or ice: yes/no" once, in its title, and names
+/// each panel by its layer alone. THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.8 globe, Europe view, 16 Dec 2026): every
+/// panel carried the whole mark, and the middle one ran to two lines above the other two.
+#[test]
+fn a_yes_no_cloud_levels_sheet_says_yes_no_once_and_names_its_layers() {
+    let request = sample_direct_request(ModelId::Hrrr);
+    let recipe = plot_recipe("cloud_cover_levels").expect("cloud-cover panel recipe should exist");
+    let plan = plot_recipe_fetch_plan(recipe.slug, ModelId::Hrrr).expect("a direct fetch plan");
+    let latest = LatestRun {
+        model: ModelId::Hrrr,
+        cycle: rustwx_core::CycleSpec::new("20260414", 23).unwrap(),
+        source: SourceId::Nomads,
+    };
+    let sheet_for = |units: &str| {
+        let mut extracted = HashMap::new();
+        for selector in plan.selectors() {
+            extracted.insert(selector, sample_selected_field(selector, units, vec![0.0, 100.0, 100.0, 0.0]));
+        }
+        let spec = composite_panel_spec(recipe.slug).expect("a composite panel");
+        composite_sheet(recipe, spec, &request, &latest, &extracted).expect("the default canvas holds the sheet")
+    };
+    let yes_no = sheet_for(rustwx_models::CLOUD_YES_NO_UNITS);
+    assert_eq!(yes_no.labels, ["Low cloud", "Middle cloud", "High cloud"]);
+    assert!(yes_no.header().title.unwrap().contains(rustwx_models::CLOUD_YES_NO_MARK), "{:?}", yes_no.header().title);
+    assert!(yes_no.labels.iter().all(|label| !label.contains(rustwx_models::CLOUD_YES_NO_MARK)));
+    // A run with cloud fractions keeps its sheet as it was.
+    let fraction = sheet_for("%");
+    assert!(!fraction.header().title.unwrap().contains(rustwx_models::CLOUD_YES_NO_MARK));
+    assert!(fraction.header().title.unwrap().starts_with(recipe.title), "{:?}", fraction.header().title);
+}
+
 /// A sheet's map on a small named canvas loses the county mesh and the lake outlines it has no pixels for, which on a
 /// 101 x 78 map hid the field, and keeps its states; a larger one keeps them all.
 #[test]
@@ -1561,8 +1592,8 @@ fn convert_filled_field_applies_operational_unit_transforms() {
         vec![1609.344; 4],
     );
     let converted_vis = convert_filled_field(vis_recipe, &vis_field);
-    assert_eq!(converted_vis.units, "m");
-    assert_eq!(super::rendering::direct_recipe_render_controls(vis_recipe, vis_field.selector), (Some(rustwx_render::LegendMode::Thresholds), Some(200.0)));
+    assert_eq!(converted_vis.units, "m, 1600 = 1 mi, 4800 = 3 mi, 8000 = 5 mi");
+    assert_eq!(super::rendering::direct_recipe_render_controls(vis_recipe, vis_field.selector), (Some(rustwx_render::LegendMode::Thresholds), None));
     assert!((converted_vis.values[0] - 1609.344).abs() < 1.0e-4);
 
     let vort_recipe = plot_recipe("500mb_absolute_vorticity_height_winds").unwrap();
@@ -1644,7 +1675,7 @@ fn direct_synoptic_contours_use_operational_emphasis() {
         &[100000.0, 100200.0, 100400.0, 100600.0],
     )
     .expect("pressure contour layer");
-    assert_eq!(pressure.levels.first().copied(), Some(960.0));
+    assert_eq!(pressure.levels.first().copied(), Some(864.0));
     assert_eq!(pressure.width, 1);
     assert_eq!(pressure.major_every, Some(2));
     assert_eq!(pressure.major_width, Some(2));
@@ -1660,7 +1691,7 @@ fn direct_synoptic_contours_use_operational_emphasis() {
     .expect("height contour layer");
     assert_eq!(height.major_every, Some(2));
     assert_eq!((height.width, height.major_width), (2, Some(3)));
-    assert!(height.rules.is_some() && pressure.rules.is_none());
+    assert!(height.rules.is_some() && pressure.rules.is_some());
     assert!(height.labels);
     assert!(!height.show_extrema);
     assert_eq!(height.data[0], 540.0);
@@ -1810,6 +1841,43 @@ fn standalone_10m_wind_fill_is_the_stored_speed_in_knots() {
     assert!((render_field.values[3] - 48.596_11).abs() < 0.01);
 }
 
+/// Snow cutting visibility to 2 miles is not clear air, and the 1, 3, 5 and 10 mile limits are on the bar.
+#[test]
+fn the_visibility_bar_reads_every_aviation_limit() {
+    let recipe = plot_recipe("visibility").unwrap();
+    let ColorScale::Discrete(scale) = scale_for_recipe(recipe, FieldSelector::surface(CanonicalField::Visibility))
+    else { panic!("expected a discrete visibility scale") };
+    for limit in [400.0, 800.0, 1600.0, 4800.0, 8000.0, 16000.0] {
+        assert!(scale.levels.contains(&limit), "{limit} in {:?}", scale.levels);
+    }
+    assert_eq!(scale.colors.len(), scale.levels.len(), "one listed colour per band and one for clear air");
+    let band = |metres: f64| scale.levels.iter().filter(|level| **level <= metres).count() - 1;
+    let colour = |metres: f64| scale.colors[band(metres)];
+    assert_ne!(colour(3000.0), colour(30000.0));
+    assert_ne!(colour(3000.0), colour(6000.0));
+}
+
+/// A derecho core of 86 kt is not the colour of a 62 kt gust, on the gust map or the hourly maximum.
+#[test]
+fn the_gust_bar_resolves_a_hundred_knots() {
+    let recipe = plot_recipe("10m_wind_gusts").unwrap();
+    let ColorScale::Discrete(gust) = scale_for_recipe(recipe, FieldSelector::height_agl(CanonicalField::WindGust, 10))
+    else { panic!("expected a discrete gust scale") };
+    assert_eq!(gust.levels.last().copied(), Some(120.0));
+    let maximum = crate::windowed_decoder::wind10m_scale();
+    assert_eq!((&maximum.levels, &maximum.colors), (&gust.levels, &gust.colors));
+    // The fill samples the palette by value between the first and last level.
+    let shade = |kt: f64| gust.colors[((kt - 10.0) / 110.0 * (gust.colors.len() - 1) as f64).round() as usize];
+    let shades: Vec<_> = [45.0, 62.0, 72.0, 82.0, 92.0, 102.0, 112.0].iter().map(|kt| shade(*kt)).collect();
+    for (index, a) in shades.iter().enumerate() {
+        for b in &shades[index + 1..] {
+            let apart = (i32::from(a.r) - i32::from(b.r)).abs() + (i32::from(a.g) - i32::from(b.g)).abs()
+                + (i32::from(a.b) - i32::from(b.b)).abs();
+            assert!(apart > 60, "{a:?} {b:?}");
+        }
+    }
+}
+
 /// A calm morning must still draw a map.
 ///
 /// The MSLP overlay's wind ramp masks everything under 10 kt, which is
@@ -1880,7 +1948,7 @@ fn full_domain_regular_grid_inverse_matches_its_native_frame() {
 
 /// On the globe's tiles every view and hour of a run is coded on one ladder: with the frame fitting off
 /// (`plot_design::styles_fixed_for_the_run`) a warm tropical view and a cold polar view of the 300 hPa temperature
-/// fill take one ladder, the table's for the whole globe; with it on (a single PNG) the warm view moves.
+/// fill take one ladder, the table's for the whole globe; with it on (a single PNG) the warm view's is widened.
 /// Fails before: there was no way to draw without the fitting, and the variable mesh F003 coded its 300 hPa fill on
 /// four ladders across seven views (starting -65, -64, -63 and -70 C); the page read them all on the first one.
 #[test]
@@ -1899,19 +1967,19 @@ fn the_tile_path_codes_every_view_of_a_plane_on_one_ladder() {
         scale.levels
     };
     let fixed = scale_for_recipe(recipe, selector).resolved_discrete();
-    // The tiles' 300 hPa ladder is the table's (data/fitted-scales.json tile_start), the same for both views: the
-    // fixed ladder moved to -65..-24 C, same step, same bands, same colours.
-    let tile: Vec<f64> = fixed.levels.iter().map(|l| l + 5.0).collect();
+    // The tiles' 300 hPa ladder is the table's (data/fitted-scales.json tile_range), the same for both views: the
+    // fixed ladder widened to -75..-20 C, every band it had with its value and its colour.
+    let tile: Vec<f64> = (-75..=-20).map(f64::from).collect();
     assert_eq!(levels(&warm, false), tile);
     assert_eq!(levels(&cold, false), tile);
     let ColorScale::Discrete(tiled) = super::rendering::scale_for_filled_selector_fitted(
         recipe, selector, &warm, Hemisphere::Northern, false) else { panic!() };
-    assert_eq!(tiled.colors, fixed.colors);
-    // The single-PNG rule is unchanged: the warm field is moved onto a ladder of its own, the cold one is not.
+    assert_eq!(tiled.colors[5..5 + fixed.colors.len()], fixed.colors[..]);
+    // A single PNG: the ladder is widened for the warm field and kept for the cold one.
     assert_ne!(levels(&warm, true), fixed.levels);
     assert_eq!(levels(&cold, true), fixed.levels);
-    // A level the table gives no tile ladder keeps its fixed ladder on the tiles, whatever the field.
-    let r500 = plot_recipe("500mb_temperature_height_winds").unwrap();
+    // A level the table gives no tile range keeps its fixed ladder on the tiles, whatever the field.
+    let r500 = plot_recipe("700mb_temperature_height_winds").unwrap();
     let s500 = r500.filled.selector.unwrap();
     let hot: Vec<f32> = (0..400).map(|i| -5.0 + 20.0 * i as f32 / 399.0).collect();
     let ColorScale::Discrete(t500) = super::rendering::scale_for_filled_selector_fitted(
@@ -2030,6 +2098,35 @@ fn the_vorticity_row_is_cyclonic_positive_in_both_hemispheres() {
     assert!((field.values[0] + 12.0).abs() < 1e-4);
 }
 
+/// A storm of one strength takes one colour north and south of the equator on a map that holds both hemispheres.
+/// Fails before: the globe drew the stored sign on the northern scale, so -30e-5 at 45 S was a grey of the scale's
+/// anticyclonic end while +30e-5 at 45 N was purple.
+#[test]
+fn the_whole_globes_vorticity_gives_storms_of_both_hemispheres_one_colour() {
+    use super::rendering::{cyclonic_signed, draws_cyclonic_positive};
+    use crate::plot_design::{Hemisphere, operational_fill_scale_for_recipe_in};
+    let recipe = plot_recipe("500mb_absolute_vorticity_height_winds").unwrap();
+    let selector = recipe.filled.selector.unwrap();
+    let globe = (-180.0, 180.0, -90.0, 90.0);
+    assert!(draws_cyclonic_positive(recipe, selector, globe, false));
+    let mut storms = vec![30.0_f32, -30.0];
+    cyclonic_signed(&mut storms, &[45.0, -45.0]);
+    let scale = operational_fill_scale_for_recipe_in(recipe, selector, Hemisphere::Northern);
+    let cmap = rustwx_render::build_colormap(&scale, Default::default());
+    let colours: Vec<_> = storms.iter().map(|v| cmap.map(f64::from(*v))).collect();
+    assert_eq!(colours[0], colours[1]);
+    assert!(colours[0] != cmap.map(-30.0), "a storm is not drawn in the grey end");
+    // One hemisphere alone keeps the stored sign and its own scale; the tiles of one run share the globe's.
+    assert!(!draws_cyclonic_positive(recipe, selector, (110.0, 160.0, -45.0, -10.0), false));
+    assert!(!draws_cyclonic_positive(recipe, selector, (-125.0, -66.0, 24.0, 50.0), false));
+    assert!(draws_cyclonic_positive(recipe, selector, (110.0, 160.0, -45.0, -10.0), true));
+    // Other fills, and the row that is already cyclonic positive, are untouched.
+    for slug in ["500mb_cyclonic_vorticity_height_winds", "2m_temperature_10m_winds"] {
+        let other = plot_recipe(slug).unwrap();
+        assert!(!draws_cyclonic_positive(other, other.filled.selector.unwrap(), globe, false), "{slug}");
+    }
+}
+
 /// The older rows keep their fills and ladders exactly (the demo rows are new rows beside them): the MSLP and
 /// height-wind fills stay clear below 10 / 20 / 50 kt, and the vorticity row keeps its hemisphere tables.
 #[test]
@@ -2099,8 +2196,8 @@ fn the_globe_chart_rows_draw_their_own_isobars_and_the_older_rows_keep_theirs() 
     assert!((at(4, 20) - at(3, 20)).abs() > 0.0);
     // The older row: its levels and the raw field, in hPa, untouched (and through the shared cache, as before).
     let old = super::rendering::build_contour_layers(plot_recipe("mslp_10m_winds").unwrap(), &extracted, &cache);
-    assert_eq!(old[0].levels.first().copied(), Some(960.0));
-    assert_eq!(old[0].levels.last().copied(), Some(1044.0));
+    assert_eq!(old[0].levels.first().copied(), Some(864.0));
+    assert_eq!(old[0].levels.last().copied(), Some(1086.0));
     for (k, v) in old[0].data.iter().enumerate() {
         assert_eq!(*v, pa[k] * 0.01);
     }
@@ -2162,8 +2259,8 @@ fn a_difference_of_a_map_of_several_fields_is_titled_by_the_field_it_subtracts()
     use rustwx_render::difference::{CapturedPanel, DifferenceLabels, DifferenceTable, difference_request};
     // Each quantity as the recipes' titles spell it. A title may name one of them only: the fill's.
     const QUANTITIES: &[&[&str]] = &[
-        &["MSLP"], &["Height"], &["Wind Speed"], &["Winds"], &["Wind Component"], &["Direction"], &["Temperature"],
-        &["Dewpoint"], &["RH", "Relative Humidity"], &["Vorticity"], &["Reflectivity"], &["UH"], &["Theta-e"],
+        &["Sea Level Pressure"], &["Height"], &["Wind Speed"], &["Winds"], &["Wind Component"], &["Direction"], &["Temperature"],
+        &["Dewpoint"], &["Relative Humidity"], &["Vorticity"], &["Reflectivity"], &["Updraft Helicity"], &["Theta-e"],
         &["Vapor Transport", "IVT"],
     ];
     let quantity = |recipe: &rustwx_models::PlotRecipe, wind: bool| -> &'static str {
@@ -2173,12 +2270,12 @@ fn a_difference_of_a_map_of_several_fields_is_titled_by_the_field_it_subtracts()
             CanonicalField::UWind | CanonicalField::VWind => "Wind Component",
             CanonicalField::Temperature => "Temperature",
             CanonicalField::Dewpoint => "Dewpoint",
-            CanonicalField::RelativeHumidity => "RH",
+            CanonicalField::RelativeHumidity => "Relative Humidity",
             CanonicalField::AbsoluteVorticity => "Vorticity",
             CanonicalField::CompositeReflectivity | CanonicalField::RadarReflectivity => "Reflectivity",
-            CanonicalField::PressureReducedToMeanSeaLevel => "MSLP",
+            CanonicalField::PressureReducedToMeanSeaLevel => "Sea Level Pressure",
             CanonicalField::GeopotentialHeight => "Height",
-            _ => "IVT",
+            _ => "Vapor Transport",
         }
     };
     let grid = regular_geographic_grid_3x3();
@@ -2242,7 +2339,41 @@ fn a_difference_of_a_map_of_several_fields_is_titled_by_the_field_it_subtracts()
         shaded += usize::from(!a.contour_fills.is_empty());
     }
     assert!(checked >= 40 && shaded > 0, "{checked} maps of several fields, {shaded} with a shaded contour field");
-    for title in ["MSLP difference (hPa), A minus B", "500mb Height difference (si), A minus B"] {
+    for title in ["Sea Level Pressure difference (hPa), A minus B", "500 hPa Height difference (si), A minus B"] {
         assert!(of_their_own.iter().any(|drawn| drawn == title), "{title}: {of_their_own:?}");
     }
+}
+
+/// An empty map of the snow on the ground said "No snowfall accumulated in this window" until 3.0.19.
+#[test]
+fn an_empty_snow_depth_map_speaks_of_the_ground_and_not_of_snowfall() {
+    let note = |slug: &str| {
+        let recipe = rustwx_models::plot_recipe(slug).unwrap_or_else(|| panic!("no recipe {slug}"));
+        let selector = recipe.filled.selector.unwrap_or_else(|| panic!("{slug} has no selector"));
+        super::rendering::empty_note_for_recipe(recipe, selector)
+    };
+    let zero = |text: &str| Some(rustwx_render::EmptyNote::Zero(text.into()));
+    assert_eq!(note("snow_depth_total"), zero("No snow on the ground"));
+    assert_eq!(note("snowfall_liquid_equivalent"), zero("No snowfall in this period"));
+    // A spread of zero is agreement: a wet day on which every member gives the same amount read "No precipitation".
+    assert_eq!(note("gefs_spr_6h_qpf_stddev"), zero("No spread: every member has the same value"));
+    assert_eq!(note("gefs_avg_6h_qpf"), zero("No precipitation in this period"));
+    // A kind of precipitation is named: "Not diagnosed anywhere at this time" did not say what was meant.
+    assert_eq!(note("categorical_snow"), zero("No snow falling here at this time"));
+    assert_eq!(note("fog_flag"), None);
+}
+
+/// Every map writes its units as a reader does: "W/m²" and never "W/m^2" or "kg m-1 s-1" (20 Dec 2026).
+#[test]
+fn every_map_writes_its_units_with_real_symbols() {
+    let mut bad = Vec::new();
+    for recipe in rustwx_models::built_in_plot_recipes() {
+        let Some(selector) = recipe.filled.selector else { continue };
+        let units = super::rendering::direct_fill_unit_conversion(recipe, selector).1.unwrap_or(selector.native_units());
+        let drawn = rustwx_render::chrome_plan::display_units(units);
+        let code = drawn.contains('^') || drawn.as_bytes().windows(2)
+            .any(|w| w[0].is_ascii_alphabetic() && (w[1].is_ascii_digit() || w[1] == b'-'));
+        if code { bad.push(format!("{}: {drawn}", recipe.slug)); }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

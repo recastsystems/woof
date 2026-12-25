@@ -64,7 +64,8 @@
       "specific_humidity_2m",
       "snow_water_equivalent",
       "snow_depth",
-      "sea_ice_fraction"
+      "sea_ice_fraction",
+      "sea_ice_thickness"
     ],
     "SURFACE_GAP_K": {
       "provider": "composition_bound",
@@ -131,6 +132,15 @@
       "staggering": "none",
       "missing": {"kind": "landmask_zero_water"}
     },
+    "SEA_ICE_THICKNESS_GAP": {
+      "provider": "composition_bound",
+      "units": {"source": "m", "target": "m"},
+      "source_axes": ["y", "x"],
+      "target_axes": ["y", "x"],
+      "location": "surface",
+      "staggering": "none",
+      "missing": {"kind": "reject"}
+    },
     "SNOW_DEPTH_GAP": {
       "provider": "composition_bound",
       "units": {"source": "m", "target": "m"},
@@ -183,6 +193,7 @@
         {"op": "set", "path": ["fields", "snow_water_equivalent"], "value": {"$const": "SNOW_WATER_GAP"}},
         {"op": "set", "path": ["fields", "snow_depth"], "value": {"$const": "SNOW_DEPTH_GAP"}},
         {"op": "set", "path": ["fields", "sea_ice_fraction"], "value": {"$const": "SEA_ICE_GAP"}},
+        {"op": "set", "path": ["fields", "sea_ice_thickness"], "value": {"$const": "SEA_ICE_THICKNESS_GAP"}},
         {"op": "set", "path": ["target", "initialization_policies", "snow_water_equivalent"], "value": "borrowed_from_companion_analysis"},
         {"op": "set", "path": ["target", "initialization_policies", "snow_depth"], "value": "published_depth_placed_by_height"},
         {"op": "set", "path": ["target", "initialization_policies", "sea_ice_fraction"], "value": "borrowed_from_companion_analysis"},
@@ -227,6 +238,7 @@
           "value": 0
         },
         {"op": "set", "path": ["fields", "sea_ice_fraction"], "value": {"selectors": [{"format": "grib2", "discipline": 10, "category": 2, "parameter": 0, "level_type": 1, "level_value": 0, "pdt": 0}], "units": {"source": "1", "target": "1"}, "source_axes": ["y", "x"], "target_axes": ["y", "x"], "location": "surface", "staggering": "none", "missing": {"kind": "reject"}}},
+        {"op": "set", "path": ["fields", "sea_ice_thickness"], "value": {"optional": true, "selectors": [{"format": "grib2", "discipline": 10, "category": 2, "parameter": 1, "level_type": 1, "level_value": 0, "pdt": 0}], "units": {"source": "m", "target": "m"}, "source_axes": ["y", "x"], "target_axes": ["y", "x"], "location": "surface", "staggering": "none", "missing": {"kind": "reject"}}},
         {"op": "set", "path": ["fields", "snow_water_equivalent"], "value": {"selectors": [{"format": "grib2", "discipline": 0, "category": 1, "parameter": 13, "level_type": 1, "level_value": 0, "pdt": 0}], "units": {"source": "kg m-2", "target": "kg m-2"}, "source_axes": ["y", "x"], "target_axes": ["y", "x"], "location": "surface", "staggering": "none", "missing": {"kind": "landmask_zero_water"}}},
         {"op": "set", "path": ["fields", "snow_depth"], "value": {"selectors": [{"format": "grib2", "discipline": 0, "category": 1, "parameter": 11, "level_type": 1, "level_value": 0, "pdt": 0}], "units": {"source": "m", "target": "m"}, "source_axes": ["y", "x"], "target_axes": ["y", "x"], "location": "surface", "staggering": "none", "missing": {"kind": "landmask_zero_water"}}},
         {"op": "to_end", "path": ["fields", ["soil_temperature", "volumetric_soil_moisture"]]},

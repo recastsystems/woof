@@ -349,6 +349,66 @@ impl Plane {
         })
     }
 }
+/// A panel's title line: the product row's title and the data's source, in the row's order.
+fn panel_title(row: &ProductRow, source: &str) -> String {
+    if row.title_first { format!("{} | {source}", row.title) } else { format!("{source} | {}", row.title) }
+}
+
+/// What `product` is called on its own: the built-in table's row for it (its accumulation row when `accumulation`),
+/// headed by the window of `seconds`; `fallback`'s title, as it stands, when the built-in table has no such row.
+///
+/// The breakage it prevents: a caller's table titles the model panel with the run's start and lead (woof-nam:
+/// "Composite reflectivity  init 2024-05-21 00Z  valid 2024-05-21 12Z (+12h)"), and the observation panel took that
+/// row's title as its own, so the MRMS panel named the model's start and lead (woof-nam 0.3.1, 4 Dec 2026, and 0.3.3,
+/// 15 Dec 2026: "MRMS | refc | Composite reflectivity  init 2024-05-21 00Z  valid 2024-05-21 12Z (+12h)").
+fn plain_name(product: &str, accumulation: bool, seconds: Option<u32>, fallback: &ProductRow,
+              builtin: &[ProductRow]) -> String {
+    let row = builtin.iter().find(|r| r.product == product && r.accumulation == accumulation)
+        .or_else(|| builtin.iter().find(|r| r.product == product));
+    match row {
+        Some(row) => {
+            let mut row = row.clone();
+            row.label_window(seconds);
+            row.title
+        }
+        None => fallback.title.clone(),
+    }
+}
+
+/// The observation panel's title: the observation's own name and its own valid time, never the run's start or lead.
+fn observation_title(name: &str, valid: DateTime<Utc>) -> String {
+    format!("{name}  observed {}", valid.format("%Y-%m-%d %H:%MZ"))
+}
+
+/// Panels of one map frame on canvases of one size, each placed so its map stands where the others' do: the canvas is
+/// grown with the panel's own background (its top-left pixel) and no pixel the renderer drew is moved or resampled.
+/// Panels whose frames differ, or with no georeference, come back as drawn.
+///
+/// THE BREAKAGE THIS PREVENTS: a model panel titled with the caller's run line (woof-nam: "WOOF-NAM 12 km |
+/// Composite reflectivity  init 2024-05-21 00Z  valid 2024-05-21 12Z (+12h)") wraps its title onto a second row at
+/// 900 x 700, and the observation's own shorter title does not; the renderer drew the same 787 x 618 map frame on an
+/// 858 x 753 and an 854 x 691 canvas, and compose_sheet refused panels of two widths, so no comparison sheet was made.
+fn on_one_frame(panels: Vec<image::RgbaImage>, frames: &[Option<(u32, u32, u32, u32)>]) -> Vec<image::RgbaImage> {
+    let Some(frames) = frames.iter().copied().collect::<Option<Vec<_>>>() else { return panels };
+    if frames.len() != panels.len() || frames.iter().any(|f| (f.2, f.3) != (frames[0].2, frames[0].3))
+        || panels.iter().zip(&frames).any(|(p, f)| f.0 > p.width() || f.1 > p.height()) {
+        return panels;
+    }
+    let left = frames.iter().map(|f| f.0).max().unwrap_or(0);
+    let top = frames.iter().map(|f| f.1).max().unwrap_or(0);
+    let right = panels.iter().zip(&frames).map(|(p, f)| p.width() - f.0).max().unwrap_or(0);
+    let bottom = panels.iter().zip(&frames).map(|(p, f)| p.height() - f.1).max().unwrap_or(0);
+    let (width, height) = (left + right, top + bottom);
+    if panels.iter().all(|p| (p.width(), p.height()) == (width, height)) {
+        return panels;
+    }
+    panels.iter().zip(&frames).map(|(panel, f)| {
+        let mut canvas = image::RgbaImage::from_pixel(width, height, *panel.get_pixel(0, 0));
+        image::imageops::replace(&mut canvas, panel, i64::from(left - f.0), i64::from(top - f.1));
+        canvas
+    }).collect()
+}
+
 fn render(
     mut plane: Plane,
     row: &ProductRow,
@@ -384,7 +444,7 @@ fn render(
             ny: plane.ny,
             values: plane.values,
             product_slug: row.product.clone(),
-            title: if row.title_first { format!("{} | {source}", row.title) } else { format!("{source} | {}", row.title) },
+            title: panel_title(row, source),
             display_units: row.display_units.clone(),
             scale,
             cbar_tick_step,
@@ -528,26 +588,26 @@ fn run(mut args: Args) -> Result<(), String> {
     let stage = Instant::now();
     let mut outputs = vec![model.clone()];
     let mut observation_info = serde_json::Value::Null;
+    let mut titles = serde_json::json!({"model": panel_title(&row, &grid.source)});
     if let Some(file) = &args.observation {
         // One valid time and one colour ladder do not imply equal accumulation periods.
         let mut observed_row = row.clone();
-        let (obs, source) = if file.extension().is_some_and(|s| s == "nc") {
+        let builtin = product_rows(None)?;
+        let model_name = plain_name(&row.product, row.accumulation, grid.accumulation_window(&args.variable), &row,
+                                    &builtin);
+        let (obs, source, observed_name, observed_valid) = if file.extension().is_some_and(|s| s == "nc") {
             let obs = CfGrid::open(file, Some(grid.valid))?;
-            let (values, orow) = obs.field(
-                args.observation_variable
-                    .as_deref()
-                    .unwrap_or(&args.variable),
-                &rows,
-            )?;
+            let name = args.observation_variable.as_deref().unwrap_or(&args.variable);
+            let (values, orow) = obs.field(name, &rows)?;
             if orow.product != row.product || orow.display_units != row.display_units {
                 return Err("observation and diagnostic select different product ladders".into());
             }
-            if row.accumulation {
-                observed_row.title = orow.title;
-            }
+            let named = plain_name(&orow.product, orow.accumulation, obs.accumulation_window(name), &orow, &builtin);
             (
                 Plane::crop(&obs.lat, &obs.lon, &values, obs.nx, None)?,
                 obs.source,
+                named,
+                obs.valid,
             )
         } else {
             let specs = crate::comparison_observations::specifications()?;
@@ -570,20 +630,29 @@ fn run(mut args: Args) -> Result<(), String> {
             )?;
             let observed_product = spec.products.iter().find(|p| p.product == product).unwrap();
             let factor = row.factor(&observed_product.units)? as f32;
-            if row.accumulation {
+            let named = if row.accumulation {
                 // The GRIB observation has its own accumulation in the observation catalogue.
-                observed_row.title = rows.iter()
+                let caller = rows.iter()
                     .find(|r| r.accumulation && r.product == row.product)
-                    .ok_or("no CF accumulation row")?.title.clone();
-                observed_row.label_window(observed_product.accumulation_seconds);
-            }
+                    .ok_or("no CF accumulation row")?;
+                let mut fallback = caller.clone();
+                fallback.label_window(observed_product.accumulation_seconds);
+                plain_name(&row.product, true, observed_product.accumulation_seconds, &fallback, &builtin)
+            } else {
+                plain_name(&row.product, false, None, &row, &builtin)
+            };
             let values: Vec<_> = field.values.par_iter().map(|v| v * factor).collect();
             observation_info = serde_json::json!({"path":file,"sha256":field.sha256,"valid":field.valid.to_rfc3339(),"nx":field.nx,"ny":field.ny,"missing_cells":field.missing_cells});
             (
                 Plane::crop(&field.lat, &field.lon, &values, field.nx, None)?,
                 format!("{} | {}", spec.label, product),
+                named,
+                field.valid,
             )
         };
+        observed_row.title = observation_title(&observed_name, observed_valid);
+        // The observation panel draws no contours: its subtitle names its own valid time and nothing of the model's.
+        let observed_subtitle = format!("valid {}", observed_valid.format("%Y-%m-%d %H:%M UTC"));
         let path = layout_path(
             &args.out,
             "cf-grid",
@@ -592,10 +661,13 @@ fn run(mut args: Args) -> Result<(), String> {
             &format!("observed_{}_{}", row.product, stamp),
         );
         let (observed, observed_geo) =
-            render(obs, &observed_row, scale.clone(), &source, &subtitle, Vec::new(), None, &args, path)?;
+            render(obs, &observed_row, scale.clone(), &source, &observed_subtitle, Vec::new(), None, &args, path)?;
         if observation_info.is_null() {
             observation_info = serde_json::json!({"path":file});
         }
+        let frames: Vec<Option<(u32, u32, u32, u32)>> = [&model_geo, &observed_geo].iter()
+            .map(|g| g.as_ref().map(|g| (g.plot_rect_px.x, g.plot_rect_px.y, g.plot_rect_px.width, g.plot_rect_px.height)))
+            .collect();
         observation_info["georeference"] =
             serde_json::to_value(observed_geo).map_err(|e| e.to_string())?;
         let panels = [&model, &observed]
@@ -608,21 +680,22 @@ fn run(mut args: Args) -> Result<(), String> {
                     .map_err(|e| e.to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let sheet_title = if observed_row.title == row.title {
+        let panels = on_one_frame(panels, &frames);
+        // The sheet keeps the model's line; the observation's name follows it only when the two name different
+        // quantities (a 1 h model accumulation beside a 6 h observed one).
+        let sheet_title = if observed_name == model_name {
             row.title.clone()
         } else {
-            format!("{} / {}", row.title, observed_row.title)
+            format!("{} / {}", row.title, observed_name)
         };
-        let sheet = crate::compare::compose_sheet(
-            &panels,
-            &crate::compare::SheetHeader {
-                title: format!(
-                    "{} ({}) | diagnostic and observation",
-                    sheet_title, row.display_units
-                ),
-                subtitle: format!("{subtitle} | same ladder and extent; native grids"),
-            },
-        )?;
+        let header = crate::compare::SheetHeader {
+            title: format!("{} ({}) | diagnostic and observation", sheet_title, row.display_units),
+            subtitle: format!("{subtitle} | same ladder and extent; native grids"),
+        };
+        titles["observation"] = serde_json::Value::String(panel_title(&observed_row, &source));
+        titles["observation_valid"] = serde_json::Value::String(observed_valid.to_rfc3339());
+        titles["sheet"] = serde_json::Value::String(header.title.clone());
+        let sheet = crate::compare::compose_sheet(&panels, &header)?;
         let sheet_path = layout_path(
             &args.out,
             "cf-grid",
@@ -636,7 +709,7 @@ fn run(mut args: Args) -> Result<(), String> {
         println!("RENDERED comparison {}", sheet_path.display());
         outputs.extend([observed, sheet_path]);
     }
-    let receipt = serde_json::json!({"source_revision":env!("GPUWM_BRIDGE_SOURCE_REV"),"input":args.cf,"variable":args.variable,"source":grid.source,"valid":grid.valid.to_rfc3339(),"grid":[grid.ny,grid.nx],"finite":finite,"range":range,"units":row.display_units,"bounds":args.bounds,"contours":contour_details,"contour_metrics":contour_metrics,"georeference":model_geo,"station_markers":overlays.value_layers.iter().map(|l|l.points.len()).sum::<usize>(),"track_segments":overlays.lines.len(),"observation":observation_info,"outputs":outputs,"timings_seconds":{"read":read_seconds,"model_render":model_seconds,"observation_render_compose":stage.elapsed().as_secs_f64(),"total":whole.elapsed().as_secs_f64()}});
+    let receipt = serde_json::json!({"source_revision":env!("GPUWM_BRIDGE_SOURCE_REV"),"input":args.cf,"variable":args.variable,"source":grid.source,"valid":grid.valid.to_rfc3339(),"grid":[grid.ny,grid.nx],"finite":finite,"range":range,"units":row.display_units,"bounds":args.bounds,"contours":contour_details,"contour_metrics":contour_metrics,"georeference":model_geo,"station_markers":overlays.value_layers.iter().map(|l|l.points.len()).sum::<usize>(),"track_segments":overlays.lines.len(),"observation":observation_info,"titles":titles,"outputs":outputs,"timings_seconds":{"read":read_seconds,"model_render":model_seconds,"observation_render_compose":stage.elapsed().as_secs_f64(),"total":whole.elapsed().as_secs_f64()}});
     if let Some(file) = args.receipt {
         if let Some(p) = file.parent() {
             std::fs::create_dir_all(p).map_err(|e| e.to_string())?;

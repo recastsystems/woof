@@ -348,6 +348,7 @@ impl Mapping {
                 rotated: Some(rotated),
                 same_grid_pairing: None,
                 published_first_points: Vec::new(),
+                file_coordinates: None,
             });
         }
         let number = |key: &str| -> Result<f64> {
@@ -391,6 +392,7 @@ impl Mapping {
             ));
         }
         let published_first_points = published_first_points(grid, &lambert)?;
+        let file_coordinates = file_coordinates(grid, family, &lambert)?;
         let span_units = (lambert.nx as f64 * lambert.dx_m).max(lambert.ny as f64 * lambert.dy_m)
             / PROJECTED_AXIS_UNIT_M;
         if span_units >= 180.0 {
@@ -420,6 +422,11 @@ impl Mapping {
                  orientation lov = 0",
             ));
         }
+        // `GPUWM_WRF_EXACT=1` leaves the cells where the file writes them.
+        let (lambert, file_coordinates) = match file_coordinates {
+            Some(file) if crate::derive::wrf_exact() => (file, None),
+            file => (lambert, file),
+        };
         Ok(GridDeclaration {
             family: if polar {
                 GRID_FAMILY_POLAR
@@ -433,6 +440,7 @@ impl Mapping {
             rotated: None,
             same_grid_pairing,
             published_first_points,
+            file_coordinates,
         })
     }
 }
@@ -484,6 +492,43 @@ fn published_first_points(grid: &Node, lambert: &LambertParameters) -> Result<Ve
     Ok(points)
 }
 
+/// `mapping.grid.file_coordinates`: where the file's own latitudes and
+/// longitudes put the declared cells, when that is not where they are
+/// (`mapped_source._validate_file_coordinates`).
+///
+/// StormCast's cells are HRRR's, which lie on the 6,370 km sphere the model
+/// integrates on; its files carry them computed on the 6,371.229 km sphere of
+/// HRRR's GRIB header, 0.6 km off on average.  The file is checked against
+/// these numbers and its cells are placed by `parameters`.  A first point a
+/// whole cell away is another window, not another sphere, and is refused.
+fn file_coordinates(grid: &Node, family: &str, lambert: &LambertParameters) -> Result<Option<LambertParameters>> {
+    let Some(node) = grid.get("file_coordinates") else {
+        return Ok(None);
+    };
+    if family != GRID_FAMILY_LAMBERT {
+        return Err(mapping_invalid("mapping.grid.file_coordinates belongs to a declared Lambert grid"));
+    }
+    let number = |key: &str| -> Result<f64> {
+        node.get(key).and_then(Node::as_f64).filter(|value| value.is_finite())
+            .ok_or_else(|| mapping_invalid(format!("mapping.grid.file_coordinates.{key} must be a finite number")))
+    };
+    let file = LambertParameters {
+        lat1: number("lat1")?,
+        lon1: number("lon1")?,
+        earth_radius_m: number("earth_radius_m")?,
+        ..lambert.clone()
+    };
+    let cell_deg = lambert.dx_m.min(lambert.dy_m) / 111_000.0;
+    if !(6.2e6..=6.5e6).contains(&file.earth_radius_m)
+        || (file.lat1 - lambert.lat1).abs() > cell_deg || (file.lon1 - lambert.lon1).abs() > cell_deg {
+        return Err(mapping_invalid(
+            "mapping.grid.file_coordinates must name a plausible Earth radius and a first \
+             point within one cell of the declared one",
+        ));
+    }
+    Ok(Some(file))
+}
+
 /// The normalized `mapping.grid` block.
 #[derive(Debug, Clone)]
 pub struct GridDeclaration {
@@ -496,6 +541,9 @@ pub struct GridDeclaration {
     /// Other encodings of the declared first point (lat1, lon1) that a
     /// publisher writes for this same grid; admission only.
     pub published_first_points: Vec<(f64, f64)>,
+    /// The same cells as the file's own latitudes and longitudes place them,
+    /// where that differs from `parameters`; the file is checked against it.
+    pub file_coordinates: Option<LambertParameters>,
 }
 
 impl GridDeclaration {
@@ -507,7 +555,13 @@ impl GridDeclaration {
             rotated: None,
             same_grid_pairing: None,
             published_first_points: Vec::new(),
+            file_coordinates: None,
         }
+    }
+
+    /// The Lambert numbers the file's own coordinates are written with.
+    pub fn file_parameters(&self) -> Option<&LambertParameters> {
+        self.file_coordinates.as_ref().or(self.parameters.as_ref())
     }
 
     pub fn is_lambert(&self) -> bool {
@@ -673,6 +727,14 @@ impl RotatedParameters {
 }
 
 impl LambertParameters {
+    /// The radius of the sphere the source's points lie on
+    /// (`gpuwm.source_coverage.source_sphere_radius_m`): the declared one,
+    /// or under `GPUWM_WRF_EXACT=1` the header's shape of the earth 6, as
+    /// WPS reads it.
+    pub fn sphere_radius_m(&self) -> f64 {
+        if self.shape_of_earth == 6 && crate::derive::wrf_exact() { 6_371_229.0 } else { self.earth_radius_m }
+    }
+
     /// `(y_axis, x_axis)` of the declared projected grid, in 100-km units
     /// (`mapped_source._projected_axes`).
     pub fn projected_axes(&self) -> (Vec<f64>, Vec<f64>) {

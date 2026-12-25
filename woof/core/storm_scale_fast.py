@@ -17,10 +17,12 @@ Three strictly separable switches (long step first):
      with analytic solar-cosine shortwave scaling between full refreshes.
 
 Named fast profile:
-  - ``WOOF_STORM_SCALE_FAST=1``: composes all three switches cleanly
-    (``WOOF_IEVA_LONG_STEP``, ``WOOF_MULTIRATE_PHYSICS`` with ``N_pbl=2, N_mp=1``,
-    and ``WOOF_SPARSE_RADIATION``). Setting any individual switch to ``0`` keeps
-    that part off.
+  - ``WOOF_STORM_SCALE_FAST=1``: composes the long step and multi-rate physics
+    (``WOOF_IEVA_LONG_STEP`` and ``WOOF_MULTIRATE_PHYSICS`` with ``N_pbl=2, N_mp=1``).
+    Setting either to ``0`` keeps that part off. Sparse radiation is not in the
+    profile: on the two cases it was timed on it bought no wall time while it
+    recomputed 55 to 96 percent of columns per call (CHANGELOG, docs/storm-scale-fast.md);
+    ``WOOF_SPARSE_RADIATION=1`` still turns it on by itself.
 
 Refusals (by name):
   - ``--numerics strict`` and ``GPUWM_WRF_EXACT=1``.
@@ -44,6 +46,14 @@ ALL_SWITCH_ENVS = (
     IEVA_LONG_STEP_ENV,
     MULTIRATE_PHYSICS_ENV,
     SPARSE_RADIATION_ENV,
+)
+
+#: The switches ``WOOF_STORM_SCALE_FAST=1`` turns on.  Sparse radiation is not one: timed on a 3 km
+#: 200 x 160 x 49 case and a steep 3 km 300 x 240 x 49 case it saved nothing and recomputed 55 to 96
+#: percent of columns per call, so in the profile it changed values for no time.
+PROFILE_SWITCH_ENVS = (
+    IEVA_LONG_STEP_ENV,
+    MULTIRATE_PHYSICS_ENV,
 )
 
 _TRUTHY = frozenset(("1", "true", "yes", "on"))
@@ -81,12 +91,15 @@ def profile_requested() -> bool:
 
 
 def requested_by(env: str) -> str | None:
-    """Return the variable requesting ``env`` (``env`` itself or ``WOOF_STORM_SCALE_FAST``),
-    or None when off. Reads the environment only so OFF never freezes numerics mode."""
+    """Return the variable requesting ``env`` (``env`` itself, or ``WOOF_STORM_SCALE_FAST`` for a
+    switch of :data:`PROFILE_SWITCH_ENVS`), or None when off. Reads the environment only so OFF never
+    freezes numerics mode."""
     own = _parse_bool_env(env)
     if own is True:
         return env
     if own is False:
+        return None
+    if env not in PROFILE_SWITCH_ENVS:
         return None
     return PROFILE_ENV if profile_requested() else None
 

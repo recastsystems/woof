@@ -50,7 +50,9 @@ static inline float __fmul_rn(float a, float b) { return a * b; }
 static inline float __fdiv_rn(float a, float b) { return a / b; }
 static inline float __fsqrt_rn(float a) { return std::sqrt(a); }
 static inline float __fmaf_rn(float a, float b, float c) { return std::fma(a, b, c); }
-static inline float __fabsf(float a) { return std::fabs(a); }
+// a macro, not a function: glibc 2.39 (ubuntu 24.04) declares its own __fabsf in <cmath>, 2.43 does not
+static inline float udm_host_fabsf(float a) { return std::fabs(a); }
+#define __fabsf udm_host_fabsf
 static inline double __dadd_rn(double a, double b) { return a + b; }
 static inline double __dsub_rn(double a, double b) { return a - b; }
 static inline double __dmul_rn(double a, double b) { return a * b; }

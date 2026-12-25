@@ -19,7 +19,7 @@ block adds ``e_bc`` to ``bc1`` and ``e_oc`` to ``oc1`` only); aging moves them
 to the hydrophilic ones.  An entry's ``weight`` is therefore 1 in WRF's
 split, and the rows say so.
 
-Frames come from :class:`gpuwm.chem_sources.SourceFrames` already on the
+Frames come from :mod:`woof.chem_inventory_frames` already on the
 model grid; the entry's ``weight`` turns the source's units into WRF's
 ``emis_ant`` units before WRF's own expression runs (for a flux in
 kg m-2 s-1: 1e9 to ug m-2 s-1, or ``1e6 * 3600 / (M/1000)`` to
@@ -33,6 +33,8 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 import numpy as np
+
+from woof.chem_inventory_frames import frames_for_context
 
 KEY = "emission.inventory"
 LEDGER = "emitted"
@@ -134,10 +136,16 @@ def launch_inventory_add(rho_phy, alt, dz8w, fields, emis, terms, *,
 
 
 def _valid_time(ctx):
-    start = getattr(ctx.cfg, "start_time", None)
+    """The step's valid time, or ``None`` where the run names no start.
+
+    A forecast's RunConfig carries no ``start_time`` (the chem state may);
+    the annual inventory (:mod:`woof.chem_inventory_frames`) is the same at
+    every time and reads none, so its run must not stop for want of one.
+    """
+    start = (getattr(ctx.cfg, "start_time", None)
+             or getattr(getattr(ctx.state, "chem", None), "start_time", None))
     if start is None:
-        raise ValueError("emission.inventory needs cfg.start_time to pick "
-                         "an emission frame")
+        return None
     return start + timedelta(seconds=float(ctx.clock.curr_secs))
 
 
@@ -150,12 +158,12 @@ def _terms(ctx):
 
 
 def init(ctx):
-    for term in _terms(ctx):
-        if ctx.frames is None:
-            raise ValueError(
-                f"row {term.row!r} takes inventory emissions from the "
-                f"enabled source {term.source!r}, but this run has no source "
-                "frames to read them from")
+    """Read the inventory before the first step, so a missing file stops here."""
+    terms = _terms(ctx)
+    if terms:
+        frames = frames_for_context(ctx)
+        for term in terms:
+            frames.at(term.source, term.field, _valid_time(ctx))
 
 
 def step(ctx, dt, ktau):
@@ -164,7 +172,8 @@ def step(ctx, dt, ktau):
         return
     when = _valid_time(ctx)
     fields = [ctx.field(ctx.table.row(t.row)) for t in terms]
-    emis = [ctx.frames.at(t.source, t.field, when) for t in terms]
+    frames = frames_for_context(ctx)
+    emis = [frames.at(t.source, t.field, when) for t in terms]
     kemit = int(getattr(ctx.cfg, "kemit", WRF_KEMIT_DEFAULT))
     launch_inventory_add(ctx.met("rho"), ctx.met("alt"), ctx.met("dz8w"),
                          fields, emis, terms, kemit=kemit,

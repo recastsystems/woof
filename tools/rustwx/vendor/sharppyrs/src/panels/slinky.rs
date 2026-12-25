@@ -114,7 +114,7 @@ pub fn draw(painter: &Painter, rect: Rect, prof: &Profile, dv: &DerivedParams, s
     }
 
     // Storm motion vector (right mover), scaled to 3000 m in slinky space.
-    let (smu, smv) = (prof.srwind.0, prof.srwind.1);
+    let (smu, smv) = prof.storm();
     if qc(smu) && qc(smv) {
         let m = smu.hypot(smv);
         if m > 0.0 {

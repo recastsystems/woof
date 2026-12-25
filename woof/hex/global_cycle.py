@@ -90,11 +90,29 @@ def cycle_text(when: _dt.datetime) -> str:
 # ---------------------------------------------------------------------------
 def posting(row: Mapping[str, Any]) -> dict[str, Any]:
     block = row.get("posting")
+    if row.get("blend"):
+        # A blended start (HRRR inside its map, GFS outside) needs the same cycle of both halves.
+        blocks = [posting(half) for half in halves(row)]
+        hours = sorted(set.intersection(*({int(h) for h in one["cycle_hours"]} for one in blocks)))
+        return {"cycle_hours": hours, "lag_minutes": max(float(one["lag_minutes"]) for one in blocks),
+                "basis": "the cycles both halves of the blend run, at the later one's lag"}
     if not block:
         raise CycleDriverError(
             f"init source {row['id']!r} declares no posting block (cycle hours and posting lag) in "
             f"data/init-sources.v1.json, so there is no 'latest' cycle to pick; pass --cycle YYYY-MM-DDTHH")
     return dict(block)
+
+
+def halves(row: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The source rows whose files a start from ``row`` reads: a blend's inside and outside row, else the row itself."""
+
+    if not row.get("blend"):
+        return [dict(row)]
+    from .blend_start import blend_rows
+    from .init_sources import load_table
+
+    outside, inside = blend_rows(load_table(None), row)
+    return [dict(inside), dict(outside)]
 
 
 def cycles_back(block: Mapping[str, Any], now: _dt.datetime, hours: int = LOOKBACK_HOURS) -> list[_dt.datetime]:
@@ -122,8 +140,16 @@ def next_cycle(block: Mapping[str, Any], after: _dt.datetime) -> _dt.datetime:
     raise CycleDriverError(f"no cycle after {iso(after)} in cycle hours {hours_of_day}")
 
 
-def due_at(block: Mapping[str, Any], cycle: _dt.datetime) -> _dt.datetime:
-    return cycle + _dt.timedelta(minutes=float(block["lag_minutes"]))
+def due_at(block: Mapping[str, Any], cycle: _dt.datetime, lead_hours: int = 0) -> _dt.datetime:
+    """When the source has usually posted ``cycle``'s forecast hour ``lead_hours``: the step-0 lag, and the later hours'
+    own (``posting.lead_minutes``, [hour, minutes after the cycle] rows measured on the source) between them."""
+
+    minutes = float(block["lag_minutes"])
+    rows = [(0.0, minutes), *((float(h), float(m)) for h, m in block.get("lead_minutes") or ())]
+    for (h0, m0), (h1, m1) in zip(rows, rows[1:]):
+        if lead_hours > h0:
+            minutes = m0 + (m1 - m0) * min(1.0, (float(lead_hours) - h0) / (h1 - h0))
+    return cycle + _dt.timedelta(minutes=minutes)
 
 
 def head(url: str, timeout: float = 20.0) -> bool:
@@ -145,15 +171,35 @@ def head(url: str, timeout: float = 20.0) -> bool:
         return False
 
 
-def product_addresses(row: Mapping[str, Any], cycle: _dt.datetime, member: int | None) -> list[list[str]]:
-    """Every https product of the cycle, each as its URL and mirrors (any one answering is enough)."""
+def last_lead(row: Mapping[str, Any], cycle: _dt.datetime, lead_hours: int) -> int:
+    """The last forecast hour of ``cycle`` up to ``lead_hours`` that the source posts (a run past a cycle's reach takes
+    its later edges from another source: HRRR's 13 UTC cycle ends at 18 h)."""
+
+    from .init_sources import _lead_posted
+
+    forecast = row.get("forecast") or {}
+    return next((h for h in range(int(lead_hours), 0, -1) if forecast and _lead_posted(forecast, cycle.astimezone(UTC), h)),
+                0)
+
+
+def product_addresses(row: Mapping[str, Any], cycle: _dt.datetime, member: int | None,
+                      lead_hours: int = 0) -> list[list[str]]:
+    """Every https product a start reads of the cycle, each as its URL and mirrors (any one answering is enough): hour 0
+    and, with ``lead_hours``, the last hour a run of that length needs."""
 
     from .init_sources import Cycle, plan_products
 
+    leads = sorted({0, last_lead(row, cycle, lead_hours)})
+    probe = (row.get("posting") or {}).get("probe")
+    if probe:
+        # A source that woof fetches by its own table names no product address here; its posting block names one.
+        when = cycle.astimezone(UTC)
+        return [[url.format(yyyymmdd=when.strftime("%Y%m%d"), hh=when.strftime("%H"), lead=lead,
+                            member=1 if member is None else member) for url in probe] for lead in leads]
     if row.get("members") is not None and member is None:
         control = (row["members"].get("control") or {}).get("number")
         member = control if control is not None else row["members"]["perturbed"]["first"]
-    plans = plan_products(dict(row), Cycle(cycle.astimezone(UTC)), member)
+    plans = [plan for lead in leads for plan in plan_products(dict(row), Cycle(cycle.astimezone(UTC)), member, lead)]
     addresses = [[p.url, *p.url_mirrors] for p in plans if p.transport == "https" and p.url]
     if not addresses:
         raise CycleDriverError(
@@ -162,10 +208,11 @@ def product_addresses(row: Mapping[str, Any], cycle: _dt.datetime, member: int |
 
 
 def posted(row: Mapping[str, Any], cycle: _dt.datetime, member: int | None,
-           ask: Callable[[str], bool] = head) -> tuple[bool, str | None]:
-    """Whether every product of ``cycle`` answers; else the first address that does not."""
+           ask: Callable[[str], bool] = head, lead_hours: int = 0) -> tuple[bool, str | None]:
+    """Whether every product of ``cycle`` answers (of both halves of a blend); else the first address that does not."""
 
-    addresses = product_addresses(row, cycle, member)
+    addresses = [urls for half in halves(row)
+                 for urls in product_addresses(half, cycle, member if half.get("members") is not None else None, lead_hours)]
 
     def one(urls: list[str]) -> str | None:
         return None if any(ask(url) for url in urls) else urls[0]
@@ -178,13 +225,16 @@ def posted(row: Mapping[str, Any], cycle: _dt.datetime, member: int | None,
 def resolve_latest(row: Mapping[str, Any], *, member: int | None = None, max_wait_minutes: float = 120.0,
                    poll_seconds: float = 60.0, not_before: _dt.datetime | None = None,
                    clock: Callable[[], _dt.datetime] | None = None, sleep: Callable[[float], None] | None = None,
-                   ask: Callable[[str], bool] | None = None, say: Callable[[str], None] | None = None) -> dict[str, Any]:
-    """The newest cycle of ``row`` that is posted, waiting for the newest DUE one.
+                   ask: Callable[[str], bool] | None = None, say: Callable[[str], None] | None = None,
+                   lead_hours: int = 0, plan: bool = False) -> dict[str, Any]:
+    """The newest cycle of ``row`` that is posted, waiting for the newest DUE one.  A ``plan`` downloads nothing, so it
+    names the due cycle its run would wait for.
 
     Newest first: a cycle not yet due is taken only if it already answers; the
     first due cycle is the answer, waited for until it answers or
     ``max_wait_minutes`` past its due time, then refused by name.  Cycles at or
-    before ``not_before`` are not candidates (the driver's last finished cycle)."""
+    before ``not_before`` are not candidates (the driver's last finished cycle).  ``lead_hours``: the last forecast
+    hour of the source the run reads (a region's edges), which has to be posted too."""
 
     clock = clock if clock is not None else utcnow
     sleep = sleep if sleep is not None else time.sleep
@@ -195,20 +245,23 @@ def resolve_latest(row: Mapping[str, Any], *, member: int | None = None, max_wai
     for cycle in cycles_back(block, started):
         if not_before is not None and cycle <= not_before:
             break
-        due = due_at(block, cycle)
+        due = due_at(block, cycle, lead_hours)
         if clock() < due:
-            ok, missing = posted(row, cycle, member, ask)
+            ok, missing = posted(row, cycle, member, ask, lead_hours)
             checked.append({"cycle": cycle_text(cycle), "due_utc": iso(due), "posted": ok})
             if ok:
                 return _resolution(row, cycle, block, started, clock(), checked, "posted before its usual time")
             continue
         deadline = max(started, due) + _dt.timedelta(minutes=max_wait_minutes)
         while True:
-            ok, missing = posted(row, cycle, member, ask)
+            ok, missing = posted(row, cycle, member, ask, lead_hours)
             if ok:
                 checked.append({"cycle": cycle_text(cycle), "due_utc": iso(due), "posted": True})
                 return _resolution(row, cycle, block, started, clock(), checked, "the newest due cycle")
             now = clock()
+            if plan:
+                checked.append({"cycle": cycle_text(cycle), "due_utc": iso(due), "posted": False, "missing": missing})
+                return _resolution(row, cycle, block, started, now, checked, "due and not posted yet: the run waits for it")
             if now >= deadline:
                 checked.append({"cycle": cycle_text(cycle), "due_utc": iso(due), "posted": False,
                                 "missing": missing})
@@ -240,15 +293,22 @@ def source_row(name: str) -> dict[str, Any]:
 
 
 def resolve_cycle_argument(args: argparse.Namespace, say: Callable[[str], None] | None = None,
-                           wait: bool = True) -> dict[str, Any] | None:
-    """For the global door: turn ``--cycle latest`` into a cycle in place; None for an explicit cycle."""
+                           wait: bool = True, *, row: Mapping[str, Any] | None = None,
+                           lead_hours: int = 0) -> dict[str, Any] | None:
+    """Turn ``--cycle latest`` into a cycle in place; None for an explicit cycle.  ``row``: the source row, where the
+    command picked the source itself; ``lead_hours``: the last forecast hour of it the run reads."""
 
     if str(getattr(args, "cycle", "") or "").lower() != "latest":
         return None
-    resolution = resolve_latest(source_row(args.source), member=getattr(args, "member", None),
+    member = getattr(args, "member", None)
+    resolution = resolve_latest(source_row(args.source) if row is None else row,
+                                member=member if isinstance(member, int) else None, lead_hours=int(lead_hours),
                                 max_wait_minutes=float(args.max_wait_minutes) if wait else 0.0,
-                                poll_seconds=float(args.poll_seconds), say=say)
+                                poll_seconds=float(args.poll_seconds), say=say, plan=not wait)
     args.cycle = resolution["cycle"]
+    if say is not None:
+        say(f"the newest {resolution['source'].upper()} cycle is {args.cycle}"
+            + (f" ({resolution['why']})" if resolution["why"].startswith("due and not") else ""))
     return resolution
 
 
@@ -418,8 +478,9 @@ HANDED_ON = (("--waves", "waves", "off"), ("--waves-options", "waves_options", "
              ("--memory-margin", "memory_margin", None), ("--chemistry-config", "chemistry_config", None),
              ("--wind-farms", "wind_farms", None), ("--model-label", "model_label", None), ("--brand", "brand", None),
              ("--view-label", "view_label", None), ("--lagged", "lagged", None), ("--stochastic", "stochastic", None),
-             ("--stochastic-seed", "stochastic_seed", 53), ("--cards-per-member", "cards_per_member", "auto"),
-             ("--ensemble-percentiles", "ensemble_percentiles", False), ("--prepare-ahead", "prepare_ahead", False))
+             ("--stochastic-seed", "stochastic_seed", None), ("--cards-per-member", "cards_per_member", "auto"),
+             ("--ensemble-percentiles", "ensemble_percentiles", False), ("--prepare-ahead", "prepare_ahead", None),
+             ("--points", "points", None), ("--sounding-every-hours", "sounding_every_hours", None), ("--sea", "sea", None))
 #: Flags of ``global`` that cannot hold for every cycle of a store: refused by name, with what to use.
 NOT_PER_CYCLE = (("--work-dir", "work_dir", None, "each cycle's run folder is made under --store"),
                  ("--lead-hours", "lead_hours", 0, "each run here starts at its own cycle; use woof hex global"),
@@ -435,8 +496,8 @@ def handed_on(args: argparse.Namespace) -> list[str]:
         value = getattr(args, dest, default)
         if value is None or value == default:
             continue
-        if value is True:
-            argv.append(flag)
+        if value is True or value is False:
+            argv.append(flag if value else f"--no-{flag[2:]}")
         else:
             argv += [f"{flag}={item}" for item in (value if isinstance(value, (list, tuple)) else [value])]
     return argv
@@ -490,6 +551,8 @@ class Driver:
         from woof.output_formats import argument_values
         argv += argument_values(a, relative=cycle)
         argv += ["--export-field-set", a.export_field_set]
+        if getattr(a, "grib2", False):
+            argv.append("--grib2")
         argv += handed_on(a)
         for value in a.forecast_arg or []:
             argv.append(f"--forecast-arg={value}")

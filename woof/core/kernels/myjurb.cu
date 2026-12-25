@@ -265,10 +265,11 @@ mixlen_110:
     for (int m = 0; m < nzm; ++m) s1[m] = (the[m] - the[(m + 1)]);
     {
         real ct = ct_a[col];
-        for (int kf = (lmh - 2); kf >= 1; --kf) {
+        bool found = false;
+        for (int kf = (lmh - 2); kf >= 1 && !found; --kf) {
             if (s1[kf - 1] > 0.0f && s1[kf] <= 0.0f) {
                 s1[kf - 1] = (s1[(kf - 1)] + ct);
-                break;
+                found = true;
             }
         }
         ct_a[col] = 0.0f;

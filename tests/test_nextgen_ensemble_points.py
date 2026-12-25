@@ -250,9 +250,9 @@ class Device(unittest.TestCase):
             driver.reach_output = lambda: MappingProxyType(dict(reach_id=sample.reach_id,
                 discharge_m3_s=sample.discharge_m3_s, stream=stream, depth_m=sample.discharge_m3_s))
             state = SimpleNamespace(physics=SimpleNamespace(hydro=driver))
-            node = SimpleNamespace(state=state, cfg=SimpleNamespace(grid_id=1),
+            node = SimpleNamespace(state=state, cfg=SimpleNamespace(grid_id=1, run=SimpleNamespace()),
                                    clock=SimpleNamespace(tick_den=10))
-            child = SimpleNamespace(state=SimpleNamespace(), cfg=SimpleNamespace(grid_id=2),
+            child = SimpleNamespace(state=SimpleNamespace(), cfg=SimpleNamespace(grid_id=2, run=SimpleNamespace()),
                                     clock=SimpleNamespace(tick_den=10))
             capture = Capture(owner if mass else owner.submit, 3)
             points = owner.points if mass else owner.nextgen_points

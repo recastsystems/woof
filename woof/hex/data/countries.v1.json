@@ -5,6 +5,7 @@
       "id": "point-937m",
       "about": "A fine hex core at any point a limited-area source covers: the registered 937.5 m ladder moved to the point, culled at the 1.35x pad, initialised and driven at its boundary hourly from the source (docs/hex-point-hrrr.md).",
       "init_source": "hrrr",
+      "init_source_elsewhere": "gfs",
       "fine_dx_m": 937.5,
       "radius_km": 100.0,
       "vertical_spec": "countries/tc55-v1.json",

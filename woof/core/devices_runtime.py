@@ -13,7 +13,7 @@ def _map_factors(grid):
 class RuntimeRanks(ExitStack):
     """Own rank workers and their admission for the lifetime of a run."""
 
-    def __init__(self, exp, outdir, restart=None):
+    def __init__(self, exp, outdir):
         super().__init__()
         from woof.core.devices import DevicesRefused, validate_tree_devices
         from woof.experiment import dormant_domain_ids
@@ -25,19 +25,6 @@ class RuntimeRanks(ExitStack):
         # prepared tree route (woof.ingest.ranked_spawn).
         self.spawn_split_ids = frozenset(
             int(gid) for gid in set(dormant_domain_ids(exp)).intersection(self.split_ids))
-        if restart is not None and self.spawn_split_ids:
-            from pathlib import Path
-            from woof.io.restart import read_tree_lifecycle_header
-            from woof.supervisor import validate_manifest_checkpoint
-
-            lifecycle = read_tree_lifecycle_header(
-                validate_manifest_checkpoint(Path(restart)))
-            born = sorted(self.spawn_split_ids.intersection(lifecycle.domain_ids))
-            if born:
-                named = ", ".join(f"d{gid:02d}" for gid in born)
-                raise DevicesRefused(
-                    f"[devices] cannot restore an already-born split nest ({named}); "
-                    "resume before its birth or run that nest resident")
         self.spawn_preparer = None
         #: ``grid_id -> (options -> admission row)``, set by admit_tree.
         self.birth_row_at = lambda grid_id: None
@@ -152,6 +139,36 @@ class RuntimeRanks(ExitStack):
         return replace(prepared, initialization_receipt={
             **prepared.initialization_receipt, "forcing_clock": "DomainClock"})
 
+    def child_case(self, initialized, dc, *, exp, data, forcing_times, radiation_parent):
+        """A split nest's host store, from the case built for it on the processors."""
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from woof.ingest.case_store import seal_child_case
+
+        with TemporaryDirectory(prefix="initialization-", dir=self.outdir) as staging:
+            prepared = seal_child_case(
+                self.case_request(Path(staging) / f"d{dc.grid_id:02d}"), initialized, dc,
+                exp=exp, data=data, forcing_times=forcing_times,
+                radiation_parent=radiation_parent)
+            return self.restore_tree_case(prepared, exp.domain_start_time(dc.grid_id))
+
+    def release_tree_grid(self, grid_id):
+        """Close the slabs a nest waited on, and let their store go, before it is built at its own start."""
+        from woof.core.streaming import release_outgoing_store
+
+        owner = self.steppers[int(grid_id)]
+        owner.tiled_run.close()
+        release_outgoing_store(owner)
+
+    def start_tree_grid(self, node, prepared):
+        """Cut a nest's slabs from the store built at its start; the run keeps the stepper it holds for the grid."""
+        from woof.prepared_domain_tree_forecast import _ranked_tree_stream
+
+        grid_id = int(node.cfg.grid_id)
+        self.steppers[grid_id].rebind_after_reconstruction(
+            _ranked_tree_stream(node, node.clock, prepared.streamed_store, self.options,
+                                self.decisions[grid_id], self.admission), state=node.state)
+
     def attach_tree_grid(self, node, prepared):
         from woof.prepared_domain_tree_forecast import _attach_ranked_tree_stepper
         from woof.core.adaptive_clock import maximum_map_factor
@@ -163,7 +180,7 @@ class RuntimeRanks(ExitStack):
             node.cfg.run, self.options,
             max_map_factor=maximum_map_factor(geography=bundle.geography))
         self.decisions[grid_id] = decision
-        stream = _attach_ranked_tree_stepper(node, bundle, self.options, decision)
+        stream = _attach_ranked_tree_stepper(node, bundle, self.options, decision, self.admission)
         self._track(node, stream)
         return stream
 
@@ -209,11 +226,13 @@ class RuntimeRanks(ExitStack):
             return None
         bundle, decision, ready = self.spawn_preparer.ranked_births.pop(grid_id)
         bundle.scalars["elapsed_seconds"] = float(node.clock.elapsed_seconds)
+        from woof.core.devices_memory import frame_snapshot_limits
         from woof.prepared_domain_tree_forecast import _birth_devices
         options = _birth_devices(bundle, grid_id, self.options, self.admission)
         stream = streaming.ranked_domain_builder(
-            bundle, clock=node.clock, options=options, node=node,
-            ready_ranks=ready)(node.state, node.cfg.run, decision)
+            bundle, clock=node.clock, options=options, node=node, ready_ranks=ready,
+            snapshot_limits=frame_snapshot_limits(options, bundle.short_cards))(
+                node.state, node.cfg.run, decision)
         stream._state = node.state
         node.state._streamed_domain = stream
         setattr(node.state, streaming._STORE_ATTR, stream._run.raw_store)
@@ -226,7 +245,8 @@ class RuntimeRanks(ExitStack):
         from woof.prepared_single_domain_forecast import _devices_step_observer
 
         grid_id = int(node.cfg.grid_id)
-        self.callback(stepper.tiled_run.close)
+        # Whichever slabs the stepper holds at the end: a move or a late start cuts new ones.
+        self.callback(lambda: stepper.tiled_run.close())
         self.steppers[grid_id] = stepper
         self.histories[grid_id] = []
         self.peaks[grid_id] = {}

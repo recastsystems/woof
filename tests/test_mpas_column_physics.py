@@ -9,6 +9,10 @@ validator speaking.
 """
 
 import datetime
+import os
+from pathlib import Path
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -51,7 +55,8 @@ def test_the_menu_is_the_registry():
         assert set(row["options"]) == selectable, component
 
 
-@pytest.mark.parametrize('name', [
+#: Every option the registry marks implemented, by its selection name (mpas_column_physics_cases).
+REGISTRY_OPTIONS = [
     'cumulus.grell-3d',
     'cumulus.grell-freitas',
     'cumulus.new-sas',
@@ -76,7 +81,10 @@ def test_the_menu_is_the_registry():
     'pbl.uw',
     'radiation.wrf-rrtm-dudhia',
     'urban.bep',
-])
+]
+
+
+@pytest.mark.parametrize('name', REGISTRY_OPTIONS)
 def test_every_registry_option_plans(name):
     plan = suite.column_physics_plan(cases.selections()[name])
     assert plan.species[:3] == ("qv", "qc", "qr")
@@ -216,3 +224,46 @@ def test_the_slot_table_entry_is_untouched():
         radiation_scheme="rrtmg_legacy", surface_layer_scheme="mynn",
         land_surface_scheme="ruc", pbl_scheme="mynn", drag_scheme="gsl")
     assert resolved["config"]["num_soil_layers"] == 9
+
+
+def test_planning_needs_no_cupy():
+    """Planning a selection touches no card, so it must run where CuPy cannot load.
+
+    The breakage this prevents: the seam's modules imported CuPy at module level, so planning any selection on
+    a machine without CuPy (a user planning a run there, or the planning tests of the MPAS engine) failed with
+    "No module named 'cupy'" before a single scheme was judged. A fresh process blocks every CuPy import, plans
+    the default, every registry option and the RRFS slot selection, and checks CuPy was never loaded.
+    """
+    program = r"""
+import importlib.abc
+import sys
+
+class NoCupy(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split(".")[0] in {"cupy", "cupyx", "cupy_backends"}:
+            raise ModuleNotFoundError("No module named " + repr(fullname))
+        return None
+
+sys.meta_path.insert(0, NoCupy())
+from woof.core import mpas_column_suite as suite
+import mpas_column_physics_cases as cases
+
+selections = cases.selections()
+plans = [suite.column_physics_plan(suite.MPAS_DEFAULT_PHYSICS)]
+plans += [suite.column_physics_plan(selections[name]) for name in sys.argv[1:]]
+slots = suite.resolve_suite_selection(
+    radiation_scheme="rrtmg_legacy", surface_layer_scheme="mynn",
+    land_surface_scheme="ruc", pbl_scheme="mynn", drag_scheme="gsl")
+assert slots["config"]["num_soil_layers"] == 9
+assert all(plan.species[:3] == ("qv", "qc", "qr") for plan in plans)
+loaded = sorted(name for name in sys.modules if name.split(".")[0] in {"cupy", "cupyx", "cupy_backends"})
+assert not loaded, loaded
+print("planned", len(plans), "selections with CuPy blocked")
+"""
+    root = Path(__file__).resolve().parents[1]
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES="", GPUWM_NO_LOCAL_GPU="1",
+               PYTHONPATH=os.pathsep.join([str(root), str(root / "tests"), os.environ.get("PYTHONPATH", "")]))
+    result = subprocess.run([sys.executable, "-c", program, *REGISTRY_OPTIONS], cwd=root, env=env,
+                            text=True, capture_output=True, timeout=300)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"planned {len(REGISTRY_OPTIONS) + 1} selections with CuPy blocked" in result.stdout

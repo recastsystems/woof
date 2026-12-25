@@ -1,65 +1,22 @@
 {
   "schema": "gpuwm-hex.physics-default/v1",
-  "about": "Regional GFS cold starts select the validated aerosol profile through recipe_rules. Other requests retain the native MPAS suite by mesh. Explicit physics requests take precedence, including exact mode. Recipe predicates match all listed context fields; first match wins.",
+  "about": "A run that names no physics takes the first rule whose bound its finest spacing is under, whatever its source, its start (cold or cut from a parent) and the command that ordered it. Options the run names (--physics KEY=VALUE, --convection) are laid over that set. A named suite, profile or namelist, and exact mode, take nothing from the profile.",
   "route": "mpas",
   "arwen_suite": "arwen_mpas_column",
   "rules": [
     {
+      "id": "storm-under-10km",
       "finest_dx_below_m": 10000,
       "suite": "convection_permitting",
-      "why": "MPAS-A v8.4 user's guide (Physics Suites): convection_permitting is the recommended suite where convection-permitting cells (dx < 10 km) are used, including variable-resolution meshes spanning hydrostatic to nonhydrostatic scales; mesoscale_reference is not appropriate at convective scales (New Tiedtke suppresses instability before resolved cells respond). Regions, zoom globes, storm-following members and every variable-resolution mesh with a fine core land here."
+      "mode": "correct",
+      "profile": "hrrr-like-aerosol",
+      "why": "The storm physics: aerosol-aware Thompson, MYNN with its cloud in the radiation, Noah, RRTMG, and Grell-Freitas only in cells coarse enough to need it, on MPAS-A's convection_permitting suite in correct mode. On three warm-season regional cases it beat the plain suite in 27 of 27 rain-placement (FSS) comparisons, 8 of 9 CSI and 7 of 9 area errors. One rule for every source and every command, by the finest spacing alone, so the same place asked for two ways gets one forecast. MPAS-A v8.4 user's guide (Physics Suites): convection_permitting is the recommended suite where convection-permitting cells (dx < 10 km) are used, including variable-resolution meshes spanning hydrostatic to nonhydrostatic scales; mesoscale_reference is not appropriate at convective scales (New Tiedtke suppresses instability before resolved cells respond). Regions, zoom globes, storm-following members and every variable-resolution mesh with a fine core land here."
     },
     {
+      "id": "coarse",
       "finest_dx_below_m": null,
       "suite": "convection_permitting",
-      "why": "Quasi-uniform meshes of 10 km and coarser. MPAS-A's Registry default for them is mesoscale_reference (tested above 10 km), and convection_permitting is also MPAS-A practice there: the guide says it was tested from several hundred kilometres down to 3 km, its Grell-Freitas scheme being scale-aware. hex takes convection_permitting because it is the suite proven bitwise to native MPAS-A over a whole forecast (hl-3) and within 1.2x of the ArWen route on every shape, and on 2025-05-19 it showed no wet bias where the ArWen route was about 2x too wet. mesoscale_reference also runs on the GPU with no native library (24 h strict, every word equal to native MPAS-A v8.4.2) but steps at about 3.3x convection_permitting's cost; switching coarse meshes to it is this row, and waits for it to meet the 1.2x speed bar and for obs skill to favour it."
-    }
-  ],
-  "recipe_rules": [
-    {
-      "id": "regional-gfs-cold-zoom-globe",
-      "match": {
-        "geometry": "zoom-globe",
-        "source": [
-          "gfs",
-          "gfs-gdex"
-        ],
-        "start": "cold"
-      },
-      "suite": "convection_permitting",
-      "mode": "correct",
-      "profile": "hrrr-like-aerosol",
-      "why": "Three regional GFS cases: FSS improved 27/27, CSI 8/9, area error 7/9; corrected cloud merge and aerosol Thompson, native MYNN settings. No global or cycled-land promotion."
-    },
-    {
-      "id": "regional-gfs-cold-limited-area",
-      "match": {
-        "geometry": "limited-area",
-        "source": [
-          "gfs",
-          "gfs-gdex"
-        ],
-        "start": "cold"
-      },
-      "suite": "convection_permitting",
-      "mode": "correct",
-      "profile": "hrrr-like-aerosol",
-      "why": "Three regional GFS cases: FSS improved 27/27, CSI 8/9, area error 7/9; corrected cloud merge and aerosol Thompson, native MYNN settings. No global or cycled-land promotion."
-    },
-    {
-      "id": "regional-gfs-cold-storm-following",
-      "match": {
-        "geometry": "storm-following",
-        "source": [
-          "gfs",
-          "gfs-gdex"
-        ],
-        "start": "cold"
-      },
-      "suite": "convection_permitting",
-      "mode": "correct",
-      "profile": "hrrr-like-aerosol",
-      "why": "Three regional GFS cases: FSS improved 27/27, CSI 8/9, area error 7/9; corrected cloud merge and aerosol Thompson, native MYNN settings. No global or cycled-land promotion."
+      "why": "Quasi-uniform meshes of 10 km and coarser. MPAS-A's Registry default for them is mesoscale_reference (tested above 10 km), and convection_permitting is also MPAS-A practice there: the guide says it was tested from several hundred kilometres down to 3 km, its Grell-Freitas scheme being scale-aware. hex takes convection_permitting because it is the suite proven bitwise to native MPAS-A over a whole forecast (hl-3) and within 1.2x of the ArWen route on every shape, and on 2025-05-19 it showed no wet bias where the ArWen route was about 2x too wet. mesoscale_reference also runs on the GPU with no native library (24 h strict, every word equal to native MPAS-A v8.4.2), and since 0.4.10 at convection_permitting's cost: its YSU columns run in one launch, and on a 149,322-cell zoom globe on one 96 GB card it steps in 0.33 s, as convection_permitting does (1.32 s before). Switching coarse meshes to it is this row, and waits for a scored coarse case against balloons and stations to favour it; none has been scored on this route."
     }
   ]
 }

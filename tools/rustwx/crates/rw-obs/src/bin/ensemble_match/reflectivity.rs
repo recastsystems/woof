@@ -369,7 +369,7 @@ fn threshold_score(
     }
     let fss = obs_score::masked_probability_fss(p, &oevent, mask, ny, nx, 5)?;
     Ok(
-        json!({"threshold":threshold,"fss":fss,"fss_definition":"masked neighbourhood ensemble probability versus observed binary event; 11x11 zero boundary",
+        json!({"threshold":threshold,"fss":fss,"fss_definition":"masked neighbourhood ensemble probability versus observed binary event; 11x11 zero boundary; null when neither map holds an event",
         "brier_score":bs/n as f64,"samples":n,"observed_events":h+m,"forecast_events":h+f,
         "expected_forecast_events":p.iter().zip(mask).filter(|(_,m)|**m!=0).map(|(v,_)|*v).sum::<f64>(),
         "hits":h,"misses":m,"false_alarms":f,"correct_negatives":c,
@@ -776,7 +776,7 @@ mod tests {
         assert_eq!(score["brier_score"], 0.5);
         assert_eq!(score["fss"], 1.0);
         let clear = threshold_score(&[0.; 4], &[-99.; 4], &[1; 4], 2, 2, 35.).unwrap();
-        assert_eq!(clear["fss"], 1.);
+        assert_eq!(clear["fss"], Value::Null);
         assert_eq!(clear["csi"], Value::Null);
     }
     #[test]

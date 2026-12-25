@@ -601,6 +601,12 @@ class MpasColumnSuitePhysics(MpasColumnBatchPhysics):
                 f"the engine resolves {soil_layer_count(cfg)} soil layers "
                 f"for land_surface_scheme={land_surface_scheme!r}, the row "
                 f"declares {n_soil}")
+        if correct.mode != "exact" and cadences["stepra"] > 1:
+            # The sun at the ground follows its height on every step, as MPAS's own suites on a host do and HRRR runs
+            # (swint_opt = 1).  THE BREAKAGE THIS PREVENTS: with 15 minute radiation calls the ground's sunshine stood
+            # still and then jumped, up to 33 W/m2 off in clear air.
+            import dataclasses
+            cfg = dataclasses.replace(cfg, swint_opt=1)
         self._cfg = cfg
         self._correct_mode = correct
         self._cadences = cadences
@@ -1544,6 +1550,32 @@ class MpasColumnPhysics(MpasColumnBatchPhysics):
                       "radiation_latitude", "radiation_longitude",
                       "terrain_drag_static", "radiation", "cumulus"}
         given = {} if surface is None else dict(surface)
+        # The start's leaf area under rdlai2d (real.exe seeds it from LAI12M at
+        # the start date, module_initialize_real.F:1197, and RUC's SOILVEGIN
+        # never overwrites it, module_sf_ruclsm.F:7075).  A road seeds it in
+        # the driver; a column caller hands it here as surface["lai"].
+        # THE BREAKAGE THIS PREVENTS: a column caller had no way to give it,
+        # so RUC with rdlai2d (the HRRR's monthly leaf area) stopped at its
+        # first land-surface step, and suites that stand in for NOAA's RUC
+        # ran the land-use table's leaf area instead.
+        leaf_area = given.pop("lai", None)
+        if leaf_area is not None and not cfg.rdlai2d:
+            raise ValueError(
+                "surface['lai'] is the start's leaf area that rdlai2d keeps; "
+                "with rdlai2d off the land surface takes its table's and the "
+                "field would be accepted and never read")
+        if leaf_area is None and cfg.rdlai2d and int(cfg.sf_surface_physics) == 3:
+            raise ValueError(
+                "rdlai2d with RUC keeps the leaf area its caller seeds from "
+                "LAI12M at the start date: pass surface['lai'], one value per "
+                "column")
+        if leaf_area is not None:
+            leaf_area = np.asarray(leaf_area, dtype=np.float32).reshape(-1)
+            if (leaf_area.shape != (ncol,) or not np.all(np.isfinite(leaf_area))
+                    or np.any(leaf_area < 0.0)):
+                raise ValueError(
+                    "surface['lai'] must be finite and non-negative with one "
+                    f"value per column ({ncol},), got {leaf_area.shape}")
         unknown = sorted(name for name in given
                          if name not in accepted or name in seam_bound)
         if unknown:
@@ -1630,7 +1662,8 @@ class MpasColumnPhysics(MpasColumnBatchPhysics):
             **({} if active_column is None else {
                 "gf_active_column": (f"per-column: {int(active_column.sum())}"
                                      f" of {ncol} active")}),
-            surface=sorted(given), physics=dict(plan.identity["physics"]),
+            surface=sorted([*given, *(("lai",) if leaf_area is not None else ())]),
+            physics=dict(plan.identity["physics"]),
             species=list(plan.species),
             static_fields=list(plan.static_fields))
 
@@ -1664,6 +1697,9 @@ class MpasColumnPhysics(MpasColumnBatchPhysics):
             radiation_longitude=lon.reshape(1, ncol),
             terrain_drag_static=(dict(oro, HGT_M=terrain.reshape(1, ncol))
                                  if oro else None))
+        if leaf_area is not None:
+            target = self._driver.fields["lai"]
+            target[...] = cp.asarray(leaf_area).astype(target.dtype).reshape(target.shape)
         self.seaice_optics_seed = _seed_ruc_fractional_seaice_optics(
             self._driver, cfg, lat, start_time)
         self._cumulus_momentum = {"pair": None, "seen": False}
@@ -2366,6 +2402,38 @@ _GFS_SOIL_PUBLISH = (
 )
 
 
+#: Land-surface fields a history frame reads, from the GFS host's Noah-MP state: the driver's name, the pool's, the
+#: scale to the driver's unit and sign (``grdflx`` is positive into the soil, as WRF's GRDFLX; the pool's flux is
+#: upward). Land cells take the pool's, sea ice its own snow cover where the pool has one, and every other cell 0.
+#: THE BREAKAGE THIS PREVENTS (hex 0.7.13): a gfs_v17 history had no snow cover, leaf area, canopy water or ground heat
+#: flux, because the driver's arrays held their launch fill and nothing copied the host's out.
+_GFS_LAND_PUBLISH = (
+    ("snowc", "surface_snow_area_fraction", 1.0), ("lai", "leaf_area_index", 1.0),
+    ("canwat", "canopy_water_amount", 1.0), ("grdflx", "upward_heat_flux_in_soil", -1.0),
+    # Water that left the land since the start (mm): over the ground, and at the bottom of the soil, which the suite
+    # keeps as part of its total. THE BREAKAGE THIS PREVENTS (hex 0.7.14): no output of a gfs_v17 run had either, so
+    # rain could not be compared with evaporation, runoff and what the soil kept.
+    ("sfcrunoff", "surface_runoff", 1.0), ("udrunoff", "total_runoff", 1.0),
+)
+_GFS_ICE_SNOW_COVER = "surface_snow_area_fraction_over_ice"
+
+
+def _publish_gfs_land(pool, fields, mask) -> None:
+    for name, std, scale in _GFS_LAND_PUBLISH:
+        source, target = pool.get(std), fields.get(name)
+        if source is None or target is None or getattr(source, "size", None) != target.size:
+            continue
+        xp = _xp(target)
+        source = source.reshape(-1) * scale
+        if name == "udrunoff":
+            source = source - pool["surface_runoff"].reshape(-1)
+        value = xp.where(mask == 1, source, 0.0)
+        ice = pool.get(_GFS_ICE_SNOW_COVER) if name == "snowc" else None
+        if ice is not None and getattr(ice, "size", None) == target.size:
+            value = xp.where(mask == 2, ice.reshape(-1), value)
+        target[...] = value.astype(target.dtype).reshape(target.shape)
+
+
 def _publish_gfs_surface(pool, fields, ncol) -> None:
     for name, std, scale in _GFS_SURFACE_PUBLISH:
         if name in fields and std in pool and hasattr(pool[std], "shape"):
@@ -2374,6 +2442,7 @@ def _publish_gfs_surface(pool, fields, ncol) -> None:
     mask = pool.get("sea_land_ice_mask")
     if mask is None or not hasattr(mask, "shape"):
         return
+    _publish_gfs_land(pool, fields, mask.reshape(-1))
     land = mask.reshape(-1) == 1
     for name, std in _GFS_SOIL_PUBLISH:
         src = pool.get(std)
@@ -2445,6 +2514,12 @@ def _publish_gfs_olr(host, driver) -> None:
     target = getattr(driver, "olr", None)
     if olr is not None and target is not None:
         target[...] = olr.astype(target.dtype).reshape(target.shape)
+
+
+#: Surface inputs the generic entry takes beyond ``initialize_physics``'s
+#: keywords: ``lai``, the start's leaf area that rdlai2d keeps.  A caller
+#: (woof hex) reads this to know the engine can be handed it.
+COLUMN_SURFACE_EXTRAS = ("lai",)
 
 
 def run_mpas_column_physics(**kwargs) -> MpasColumnPhysics:

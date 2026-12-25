@@ -12,6 +12,8 @@ import itertools
 import json
 import tomllib
 
+from woof.explain import muted_warnings
+
 SCHEMA = "arwen.companion-physics-repairs.v1"
 AVAILABILITY_SCHEMA = "arwen.companion-physics-availability.v1"
 
@@ -147,6 +149,7 @@ def _summary(rules):
     return rules[0]["reason"] if rules else GENERIC_SUMMARY
 
 
+@muted_warnings()
 def repairs(request):
     from woof.config_authority import read_config_authority
     from woof.companion_domains import _apply, _build, _exact_keys, physics_components, REQUEST_SCHEMA
@@ -291,6 +294,7 @@ def repairs(request):
     return result
 
 
+@muted_warnings()
 def availability(request):
     """Why each installed physics option is closed to this draft, or open.
 

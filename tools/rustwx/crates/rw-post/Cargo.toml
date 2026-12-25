@@ -20,6 +20,8 @@ rust-version.workspace = true
 netcrust = { path = "../../vendor/netcrust" }
 rayon.workspace = true
 serde_json.workspace = true
+# The fixed-layer STP of the sounding window, the maps, the ensembles and the GRIB2 file.
+sharprs = { path = "../../vendor/sharprs" }
 thiserror.workspace = true
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]

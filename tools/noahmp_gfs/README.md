@@ -22,7 +22,8 @@ parenthesisation; `x**n` is gfortran's powi expansion; constant intrinsic calls 
 gfortran folds them; option words become `NMP_OPT_*` macros from the option table; module tables live in one
 device struct.  `LAND_HEAT` in the same file lists the engine's land heat correction as edits of the Fortran text
 made before it is parsed, under the option word `NMP_OPT_HEAT`: forecasts compile 1, and 0 is the source as
-written.  Regenerate (the sources by the hashes in `sources.json`):
+written.  `LAND_WATER` does the same for the water handed to the air, under `NMP_OPT_WATER`.  Regenerate (the sources
+are ccpp-physics 8b1a00854f's, `physics/SFC_Models/Land/Noahmp` and `physics/SFC_Layer/UFS/sfc_diff.f`):
 
     python f2cu_noahmp.py --lsm module_sf_noahmplsm.F90 --glacier module_sf_noahmp_glacier.F90 \
         --drv noahmpdrv.F90 --tables noahmp_tables.f90 --sfcdiff sfc_diff.f \
@@ -35,7 +36,7 @@ After a change regenerate the tangent-linear and adjoint too (`tools/ad/gfsv17/n
 
 ## Reference test (1 Dec 2026)
 
-Made on the source as written (`NMP_OPT_HEAT=0`), which is what the Fortran runs.
+Made on the source as written (`NMP_OPT_HEAT=0`, `NMP_OPT_WATER=0`), which is what the Fortran runs.
 
 Reference: the reference harness's generated `noahmpdrv` driver (gfsv17/ref/gen/metagen.py) built with the UFS GNU
 flags (`-O2 -fdefault-real-8 -fdefault-double-8 -ffp-contract=off`), with two local fixes (2-D netCDF reads;

@@ -906,7 +906,11 @@ extern "C" __global__ void qnsepbl_column(
     float* __restrict__ exch_m_a,
     // (n) outputs
     float* __restrict__ pblh_a, int* __restrict__ kpbl_a,
-    float dtturbl, int nz, int n)
+    float dtturbl, int nz, int n
+#ifdef PBL_GIVEN_FLUX
+    , const float* __restrict__ qfx_a
+#endif
+    )
 {
     int col = blockIdx.x * blockDim.x + threadIdx.x;
     if (col >= n) return;
@@ -956,10 +960,11 @@ mixlen_110:
     for (int m = 0; m < nzm; ++m) s1[m] = the[m] - the[m + 1];
     {
         float ct = ct_a[col];
-        for (int kf = lmh - 2; kf >= 1; --kf) {
+        bool found = false;
+        for (int kf = lmh - 2; kf >= 1 && !found; --kf) {
             if (s1[kf - 1] > 0.0f && s1[kf] <= 0.0f) {
                 s1[kf - 1] = s1[kf - 1] + ct;
-                break;
+                found = true;
             }
         }
         ct_a[col] = 0.0f;                            // :750
@@ -1189,6 +1194,14 @@ mixlen_110:
         const float cthf = FMUL(0.5f, 0.0f);         // CT after MIXLEN
         const int nh = lmh - 1;
         const float chklowq = chklowq_a[col];
+#ifdef PBL_GIVEN_FLUX
+        // With the flux given, a constant solves the system, so theta is mixed
+        // as its departure from the lowest layer's: a mixed layer rounds every
+        // level of 300 K alike, 2 W/m2 of a deep one at a 15 s step.
+        for (int m = 0; m < lmh; ++m)
+            the[m] = (QN_UP(th_a, nz - 1 - m) - QN_UP(th_a, 0))
+                     - cwm[m] * QN_ELOCP / QN_UP(exner_a, nz - 1 - m);
+#endif
         for (int m = 0; m < nh; ++m) {
             s1[m] = dtdif / (zh[m] - zh[m + 1]);
             s3[m] = -FMUL(s1[m], akh[m]);
@@ -1220,8 +1233,17 @@ mixlen_110:
                      + FMUL(the[lmh - 1], rho_l);
         float rsqb = -FMUL(ri[nh - 1], cf) + FMUL(qk[lmh - 1], rho_l);
         float rscb = -FMUL(s2v[nh - 1], cf) + FMUL(cwm[lmh - 1], rho_l);
+#ifdef PBL_GIVEN_FLUX
+        // GPUWM_PBL_SURFACE_FLUX (gpuwm/core/pbl_budget.py): the lowest layer
+        // takes the flux the surface scheme published, not AKHS times the
+        // difference of the skin and the layer's new value.
+        (void)cmtb; (void)cmqb;
+        the[lmh - 1] = (dtozs * (hfx_a[col] / QN_CP) + rstb) / cmcb;
+        qk[lmh - 1] = (dtozs * qfx_a[col] + rsqb) / cmcb;
+#else
         the[lmh - 1] = (FMUL(FMUL(dtozs, akhs_dens), thz0) + rstb) / cmtb;
         qk[lmh - 1] = (FMUL(FMUL(dtozs, rkqs), qz0) + rsqb) / cmqb;
+#endif
         cwm[lmh - 1] = rscb / cmcb;
         for (int m = nh - 1; m >= 0; --m) {
             float rcml = 1.0f / s4[m];
@@ -1234,7 +1256,11 @@ mixlen_110:
     for (int kup = 0; kup < nz; ++kup) {
         int m = nz - 1 - kup;
         float ape = 1.0f / QN_UP(exner_a, kup);
+#ifdef PBL_GIVEN_FLUX
+        float thold = QN_UP(th_a, kup) - QN_UP(th_a, 0);
+#else
         float thold = QN_UP(th_a, kup);
+#endif
         float thnew = the[m] + FMUL(FMUL(cwm[m], QN_ELOCP), ape);
         float dtdt = FMUL(thnew - thold, rdtturbl);
         float qvup = QN_UP(qv_a, kup);
@@ -1242,9 +1268,16 @@ mixlen_110:
         float dqdt = FMUL(qk[m] - qold, rdtturbl);
         float dcdt = FMUL(cwm[m] - QN_UP(qc_a, kup), rdtturbl);
         QN_UP(rthblten_a, kup) = dtdt + QN_UP(rthblten_a, kup);
+#ifdef PBL_DRY_RATES
+        // GPUWM_PBL_COLUMN_WATER (gpuwm/core/pbl_budget.py): the water moved
+        // per unit of moist air, on the dry air the coupling multiplies by.
+        QN_UP(rqvblten_a, kup) = (1.0f + qvup) * dqdt + QN_UP(rqvblten_a, kup);
+        QN_UP(rqcblten_a, kup) = (1.0f + qvup) * dcdt + QN_UP(rqcblten_a, kup);
+#else
         QN_UP(rqvblten_a, kup) = dqdt / FMUL(1.0f - qk[m], 1.0f - qk[m])
                                  + QN_UP(rqvblten_a, kup);
         QN_UP(rqcblten_a, kup) = dcdt + QN_UP(rqcblten_a, kup);
+#endif
     }
 
     // ================= main_integration, momentum (:608-653) =============

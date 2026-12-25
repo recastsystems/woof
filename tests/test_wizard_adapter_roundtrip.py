@@ -43,7 +43,7 @@ def test_wizard_emission_passes_its_adapter_and_launch_contracts(tmp_path, sourc
             assert "case_data" in raw
             assert declared is not None, "the [case_data] table must be consumed, not dropped"
             assert declared.geog_root is not None
-            assert declared.forcing_interval_s == 21600.0
+            assert declared.forcing_interval_s == 3600.0
         else:
             assert declared is None
         assert len(adapter_exp.domains) == 2

@@ -240,8 +240,14 @@ def test_exactly_the_ratified_templates_select_ruc_and_no_route_overrides_it():
     assert selecting == sorted([MYNN_RUC_RTE_RRTMGP_TEMPLATE_ID,
                                 MYNN_RUC_TEMPLATE_ID, RUC_TEMPLATE_ID,
                                 MYNN_GSD41_RUC_TEMPLATE_ID,
+                                # The same row with Grell-Freitas cumulus.
+                                "thompson-mp28-mynn-gsd41-mynn-ruc-grell-freitas-rrtmg-legacy-v1",
                                 "thompson-mp8-mynn-mynn-ruc-monthly-rrtmg-legacy-v1",
                                 "thompson-mp8-mynn-mynn-ruc-monthly-solar-rrtmg-legacy-v1",
+                                # NOAA's RRFS v2 schemes over the same RUC
+                                # column, offered beside the Thompson MYNN RUC
+                                # suite (3bc3e70a95).
+                                "tempo-mynn-mynn-ruc-rte-rrtmgp-v1",
                                 *THOMPSON_MYNN_RUC_TEMPLATE_IDS]), (
         f"the RUC templates are {selecting}, which is not the ratified set.  "
         "An UNLISTED RUC row is the breakage: RUC's ingest produces nine "
@@ -306,9 +312,9 @@ def test_nested_land_surface_choices_follow_shared_geometry() -> None:
 # gates that say the door is actually open, rather than that a template
 # object exists somewhere in the JSON.
 
-RUC_TEMPLATE_ID = "wsm6-ysu-mm5-ruc-no-radiation-implemented-unverified-v1"
+RUC_TEMPLATE_ID = "wsm6-ysu-mm5-ruc-no-radiation-v1"
 MYNN_RUC_TEMPLATE_ID = (
-    "wsm6-mynn-mynn-ruc-no-radiation-implemented-unverified-v1"
+    "wsm6-mynn-mynn-ruc-no-radiation-v1"
 )
 #: The third RUC-selecting row, and the only one a user can run OVERNIGHT.
 #: Registered 2026-08-09 by 63091827d as the RUC arm of the radiation-bearing
@@ -325,7 +331,7 @@ MYNN_RUC_TEMPLATE_ID = (
 #: ``tests/test_mynn_radiation_profiles.py`` pins that pair in both
 #: directions.
 MYNN_RUC_RTE_RRTMGP_TEMPLATE_ID = (
-    "wsm6-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1"
+    "wsm6-mynn-mynn-ruc-rte-rrtmgp-v1"
 )
 #: The Thompson members of the MYNN + RUC pair.  Each is its WSM6 row with
 #: the microphysics moved and nothing else, minted by
@@ -333,8 +339,8 @@ MYNN_RUC_RTE_RRTMGP_TEMPLATE_ID = (
 #: declared on -- which is the check this set exists to force, so they are
 #: ratified here beside the rows they copy.
 THOMPSON_MYNN_RUC_TEMPLATE_IDS = (
-    "thompson-mp8-mynn-mynn-ruc-dudhia-implemented-unverified-v1",
-    "thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1",
+    "thompson-mp8-mynn-mynn-ruc-dudhia-v1",
+    "thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-v1",
 )
 # 4193eb0da, development branch: explicit HRRR GSD4.1 MP28/RUC suite.
 MYNN_GSD41_RUC_TEMPLATE_ID = "thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1"

@@ -12,6 +12,41 @@ def test_missing_ishmael_is_reported_before_preparation(tmp_path, monkeypatch):
     assert 'ishmael-qi-qr.bin' in sentence and 'fetch-tables --ishmael' in sentence
     assert microphysics_lookup_table_precondition(SimpleNamespace(mp_physics=10)) is None
 
+def test_a_fresh_install_stages_ishmael_on_first_use(tmp_path, monkeypatch):
+    # The 3.0.20 first-use door: a fresh install that chose ISHMAEL compiled
+    # its kernels and stopped before its first step, asking for
+    # `woof fetch-tables --ishmael`; the set is now staged on first use.
+    from woof import table_assets
+    from woof.core import ishmael
+    monkeypatch.delenv(ishmael.TABLE_ROOT_ENV, raising=False)
+    monkeypatch.setattr(ishmael, 'user_table_root', lambda: tmp_path / 'ishmael')
+    assert microphysics_lookup_table_precondition(SimpleNamespace(mp_physics=55)) is None
+    fetched = []
+    def fetch(root, asset, url, **_):
+        fetched.append(url)
+        with open(root / asset.filename, 'wb') as stream:
+            stream.truncate(asset.bytes)
+        return root / asset.filename
+    monkeypatch.setattr(table_assets, 'fetch_asset_from_url', fetch)
+    assert ishmael.require_tables() == tmp_path / 'ishmael'
+    assert ishmael.missing_tables() == []
+    assert [url.rsplit('/', 1)[1] for url in fetched] == [a.filename for a in ishmael.ISHMAEL_TABLE_ASSETS]
+    # A fetch that fails is still the refusal, with its reason.
+    for asset in ishmael.ISHMAEL_TABLE_ASSETS:
+        (tmp_path / 'ishmael' / asset.filename).unlink()
+    def offline(root, asset, url, **_):
+        raise OSError('no route to host')
+    monkeypatch.setattr(table_assets, 'fetch_asset_from_url', offline)
+    with pytest.raises(FileNotFoundError) as refusal:
+        ishmael.require_tables()
+    assert 'fetch-tables --ishmael' in str(refusal.value) and 'no route to host' in str(refusal.value)
+    # A named root is the operator's mirror: asked, never filled.
+    monkeypatch.setenv(ishmael.TABLE_ROOT_ENV, str(tmp_path / 'mirror'))
+    fetched.clear()
+    with pytest.raises(FileNotFoundError):
+        ishmael.require_tables()
+    assert fetched == []
+
 def test_missing_rcon_stream_is_reported_before_preparation(tmp_path, monkeypatch):
     # RCON had no row here while its speed guard refused it first; with the
     # guard gone, `woof go` fetched and prepared a whole case and only the
@@ -20,9 +55,12 @@ def test_missing_rcon_stream_is_reported_before_preparation(tmp_path, monkeypatc
     from woof.table_assets import MissingTableAssets
     from woof.tables import _ensure_for_load
     monkeypatch.setenv('WOOF_RCON_TABLE_ROOT', str(tmp_path))
+    from woof import thompson_density_tables
+    gap = 'GNU Fortran (gfortran) and dpkg-deb'
+    monkeypatch.setattr(thompson_density_tables, 'linux_build_gap', lambda: gap)
     cfg = SimpleNamespace(mp_physics=29)
     sentence = microphysics_lookup_table_precondition(cfg)
-    assert sentence is not None
+    assert sentence is not None and gap in sentence
     assert str(tmp_path / TABLE_FILENAME) in sentence
     assert 'fetch-tables --schemes rcon' in sentence
     # One wording: it is the sentence the run's own table check raises.
@@ -31,6 +69,10 @@ def test_missing_rcon_stream_is_reported_before_preparation(tmp_path, monkeypatc
     assert str(refusal.value) == sentence
     with open(tmp_path / TABLE_FILENAME, 'wb') as stream:
         stream.truncate(TABLE_BYTES)
+    assert microphysics_lookup_table_precondition(cfg) is None
+    # Where the stream can be built, the run builds it and nothing is refused.
+    (tmp_path / TABLE_FILENAME).unlink()
+    monkeypatch.setattr(thompson_density_tables, 'linux_build_gap', lambda: None)
     assert microphysics_lookup_table_precondition(cfg) is None
 
 def test_hail_table_refusal_obeys_native_write_controls(tmp_path, monkeypatch):

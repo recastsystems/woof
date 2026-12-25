@@ -44,6 +44,7 @@ Snow where ERA5's land model has none of its own (measured on 27 Nov 2026 00Z ag
 """
 from __future__ import annotations
 
+from ..met_names import met_name
 import json
 import os
 from datetime import datetime, timezone
@@ -91,6 +92,7 @@ def fetch_arco_extras(valid: datetime, names, out: Path) -> Path:
     request = {"store": _arco_store(), "times": [valid.strftime("%Y-%m-%dT%H:00:00Z")], "area": [-90, 0, 90, 360],
                "expected_levels_hpa": list(fetch.ERA5_PRESSURE_LEVELS_HPA), "fields": fields}
     out.parent.mkdir(parents=True, exist_ok=True)
+    out.unlink(missing_ok=True)     # the reader refuses a file that is there, so a start made again in one folder stopped here
     extract_regular_zarr(request, request_path=out.with_suffix(".request.json"), output=out, progress=lambda _: None)
     return out
 
@@ -282,7 +284,7 @@ def provide(ctx, *, fetch_extras=fetch_arco_extras, soil_type=arco_soil_type, re
     elat, elon, data = extras["skin_reservoir_content"]
     sf.fields["cnwat"] = np.maximum(on_grid(elat, elon, data, sf.lat, sf.lon), 0.0) * 1000.0
     elat, elon, o3 = extras["ozone_mass_mixing_ratio"]
-    ozone = write_ozone(Path(ctx.workdir) / f"O3ERA5:{ctx.valid:%Y-%m-%d_%H}", ctx.valid, elat, elon, levels, o3)
+    ozone = write_ozone(Path(ctx.workdir) / met_name("O3ERA5", f"{ctx.valid:%Y-%m-%d_%H}"), ctx.valid, elat, elon, levels, o3)
     sf.ozone = Ozone("met", ozone)
     # Soil texture -> HTESSEL knots for the moisture scaling.
     slat, slon, slt = soil_type(ctx.valid)

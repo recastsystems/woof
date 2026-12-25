@@ -1,5 +1,19 @@
 # Analyzed aerosol initial and boundary fields
 
+A woof run with aerosol-aware Thompson microphysics starts from the monthly aerosol climatology unless told otherwise.
+A woof hex run from HRRR starts from HRRR's own aerosol analysis.
+
+To start woof from the source's analysis, write this in the configuration and run `woof go`:
+
+```toml
+[shared]
+mp28_aerosol_source = "analysis"
+```
+
+`woof go` fetches the two fields itself (with `woof fetch` by hand, add `--analyzed-aerosol`). They add about 59 MB to
+each HRRR forecast hour; the plan says so. The sources that publish them are `hrrr` (from 23 August 2016 14Z), `rap-native` and
+`rap-native-na`; `go`, `prep` and `fetch` stop with one line for a source or a date without them, before any download.
+
 `mp28_aerosol_source = "analysis"` requires both water-friendly and ice-friendly
 aerosol number mixing ratios on every initial and lateral boundary frame.
 Missing fields stop preparation rather than substitute a climatology.

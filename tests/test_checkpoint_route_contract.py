@@ -280,16 +280,14 @@ def test_the_three_timing_keys_are_refused_the_same_way(tmp_path):
 
     raw = _single_domain_raw(tmp_path)
     assert raw["shared"]["use_adaptive_time_step"] is True
-    refusals = {}
     for key, table in _TIMING_KEYS:
-        with pytest.raises(ValueError) as caught:
-            build_experiment(_off_grid(raw, key, table, adaptive=False),
-                             source="admission-test")
-        refusals[key] = str(caught.value)
-    assert len(refusals) == 3
-    for key, message in refusals.items():
-        assert key in message, message
-        assert "whole number" in message, message
+        mutated = _off_grid(raw, key, table, adaptive=False)
+        if key != "run_seconds":
+            # Written on the first step at or after each interval, as WRF does.
+            build_experiment(mutated, source="admission-test")
+            continue
+        with pytest.raises(ValueError, match=f"{key}.*whole number"):
+            build_experiment(mutated, source="admission-test")
 
 
 def test_an_adaptive_clock_admits_off_grid_history_and_refuses_the_rest(
@@ -393,6 +391,11 @@ def test_a_change_outside_the_contract_still_moves_the_identity(tmp_path):
     physics = _mutated(raw)
     current = int(physics["shared"]["mp_physics"])
     physics["shared"]["mp_physics"] = 6 if current != 6 else 8
+    # WSM6 and Thompson 8 carry no aerosol numbers: the aerosol-aware sunshine the Thompson suite writes
+    # (aer_opt = 3, 73203da65b) goes with the scheme, as the wizard leaves it off for such a mix.
+    for table in (physics["shared"], *physics["domain"]):
+        if int(table.get("aer_opt", 0)) == 3:
+            table["aer_opt"] = 0
     assert _identity(physics, tmp_path, "mp_physics") != base
 
     spacing = _mutated(raw)
@@ -554,6 +557,11 @@ def test_the_tree_fingerprint_survives_all_three_permitted_changes(tmp_path):
     physics = _mutated(raw)
     current = int(physics["shared"]["mp_physics"])
     physics["shared"]["mp_physics"] = 6 if current != 6 else 8
+    # WSM6 and Thompson 8 carry no aerosol numbers: the aerosol-aware sunshine the Thompson suite writes
+    # (aer_opt = 3, 73203da65b) goes with the scheme, as the wizard leaves it off for such a mix.
+    for table in (physics["shared"], *physics["domain"]):
+        if int(table.get("aer_opt", 0)) == 3:
+            table["aer_opt"] = 0
     assert _tree_fingerprint(physics, tmp_path, "physics") != base
 
     stepped = _mutated(raw)
@@ -662,13 +670,14 @@ def test_extending_a_run_does_not_move_the_prepared_cache_identity(tmp_path):
         effective_prepared_domain_config(extended))
     assert differing == []
 
-    # CONTROL: geometry and timestep still move it.
-    for key, value in (("nx", 98), ("dt", 30.0)):
+    # CONTROL: geometry still moves it.  The step does not: a start and its
+    # boundary values hold no step, and a restart may change it.
+    for key, value, named in (("nx", 98, ["run.nx"]), ("dt", 30.0, [])):
         moved = {"run": {**cached["run"], key: value}}
         _tolerated, differing = compare_prepared_domain_config(
             effective_prepared_domain_config(cached),
             effective_prepared_domain_config(moved))
-        assert differing == [f"run.{key}"], (key, differing)
+        assert differing == named, (key, differing)
 
 
 def test_radiation_aggregate_and_explicit_spellings_share_one_identity():

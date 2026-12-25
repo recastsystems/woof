@@ -140,6 +140,16 @@ def test_the_runner_command_reports_fit_and_geography_apart(
     monkeypatch.setattr(scratch, "_RESOLVED", {})
     monkeypatch.setattr("woof.go_cli.geography_refusal",
                         lambda geog_root, *, config=None: "missing x/index")
+    # Since 99637fb89c `woof go` downloads the tiles under a run's own
+    # domains, so check prints that download and passes; the refusal
+    # stands, and exit 6 with it, where those tiles cannot be worked out.
+    from woof.geog_assets import GeogFetchError
+
+    def _tiles_cannot_be_worked_out(*args, **kwargs):
+        raise GeogFetchError("no tile index on this machine")
+
+    monkeypatch.setattr("woof.geog_area.fetch_note",
+                        _tiles_cannot_be_worked_out)
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
     pf.register_cli(sub)

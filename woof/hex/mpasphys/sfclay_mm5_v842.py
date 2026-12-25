@@ -1348,7 +1348,8 @@ def _kernels(device: int, corrections=(), tofd=False):
             # RawModule's cache compiler appends -ftz=true after caller flags.
             # Compile directly, as the shared subnormal defect witness requires.
             architecture = _compilation_target(device, xp=cp)
-            module.load(direct_image(_shared_math_source() + _cuda_text(corrections, tofd),
+            from .binary32_source import default_text
+            module.load(direct_image(default_text(_shared_math_source() + _cuda_text(corrections, tofd)),
                                     _hex_numerics.options(COMPILE_OPTIONS), architecture,
                                     filename='sfclay_mm5_v842.cu'))
         table = cp.empty(6006, dtype=cp.float32)
@@ -1371,6 +1372,9 @@ def launch_columns(packed, constants, *, scheme: str, isfflx: int = 1,
     ``tofd`` is None (no form drag: the pinned kernel) or ``(varf, tofd_factor)``: the orographic standard
     deviation per cell (MPAS var2d, a float32 device vector) and the KIM factor, MMM 550b5b4 revised only.
     """
+    # Here and not where the module is built: Noah's 2 m diagnostics take that module beside every surface layer.
+    from .stable_surface import refuse
+    refuse('the MM5 surface layer')
     if not 0 <= optional_mask <= ALL_OPTIONAL:
         raise ValueError('optional_mask must contain only the eight source argument bits')
     # MPAS physics_mmm/sf_sfclayrev.F90:713-721 and
@@ -1705,11 +1709,18 @@ def run_native_diagnostics(provider, call):
         diag_physics=provider['diag_physics'], sfc_input=provider['sfc_input'],
         constants=constants, lsm_scheme=lsm,
         xice_threshold=provider['scalar_state']['xice_threshold'], **extra)
-    if mynn_q2_bound_applies(call.options, getattr(getattr(provider, 'session', None), 'config', None)):
+    config = getattr(getattr(provider, 'session', None), 'config', None)
+    if getattr(config, 'mode', None) == 'correct':
         scalars = provider['state']['scalars']
         qv = scalars[provider.session.layout.indices['state', 'index_qv'] - 1]
         diag = provider['diag_physics']
-        bound_q2_as_mynn(diag['q2'], diag['qsfc'], qv)
+        humidity_above_zero(diag['q2'], diag['qsfc'], qv, provider.field('sfc_input', 'skintemp'),
+                            provider.field('diag', 'surface_pressure'))
+        if mynn_q2_bound_applies(call.options, config):
+            surface = provider['sfc_input']
+            # Land, and ice of the fraction the sea-ice model runs on: where a land or ice model wrote QSFC.
+            written = (surface['xland'] < 1.5) | (surface['xice'] >= provider['scalar_state']['xice_threshold'])
+            bound_q2_as_mynn(diag['q2'], diag['qsfc'], qv, written)
     provider.commit()
 
 
@@ -1726,6 +1737,11 @@ def mynn_q2_bound_applies(options, config) -> bool:
     suite's surface layer bounds its own Q2 to ``[min(QSFC, qv(1)), 1.05 qv(1)]`` (sf_mynn, module_sf_mynn.F; here
     sf_mynn_v842 lines 497-498) and RUC's diagnostic bounds likewise; this applies the same bound to the post-LSM
     value. Exact mode keeps native MPAS-A's unbounded word. Only q2 changes; the model state does not.
+
+    Open water is left out (22 Dec 2026). There QSFC is saturation at the sea surface, from the surface layer itself, and
+    dry air over warm sea has far more vapour at 2 m than 1.05 times its 23 m deep lowest layer's. On the 120 km globe of
+    21 May 2024 the bound cut 2 m humidity by over a tenth in 170 sea cells an hour into the run (Persian Gulf, Red Sea,
+    Gulf of California): 6.3 g/kg for 8.0 by MPAS's diagnostic, 8.0 by similarity theory and 7.9 in GFS's analysis.
     """
     if options.get('config_sfclayer_scheme') != 'sf_mynn':
         return False
@@ -1734,11 +1750,35 @@ def mynn_q2_bound_applies(options, config) -> bool:
     return getattr(config, 'mode', None) == 'correct'
 
 
-def bound_q2_as_mynn(q2, qsfc, qv) -> None:
-    """In place: ``q2 = min(max(q2, min(qsfc, qv1)), 1.05 qv1)``, ``qv1`` the lowest model level of ``qv``."""
+def humidity_above_zero(q2, qsfc, qv, skintemp, psfc) -> None:
+    """In place, correct mode: a ``qsfc`` or ``q2`` at or below zero becomes the driest the surface air can be.
+
+    THE BREAKAGE THIS PREVENTS (120 km globe, hours 1 and 2: q2 below 0 in up to 58 of 40,962 cells, qsfc in up to
+    423): Noah and the sea-ice model write ``QSFC`` from the moisture flux over the exchange of the call before
+    (module_sf_noahdrv.F:1283), and SFCDIAGS takes ``Q2`` from it the same way. In calm air over high snow and sea ice
+    that exchange is nearly zero, so a little frost carried both below zero. Frost forms from air at saturation over
+    the ice: the value is the smaller of that saturation at the skin and the lowest level's vapour. It is also what the
+    surface layer puts for a ``qsfc`` at or below zero at its next call, to within saturation over water or ice."""
     xp = __import__('cupy').get_array_module(q2)
-    qv = xp.asarray(qv)
-    n = q2.shape[0]
-    qv1 = qv[:n, 0] if qv.ndim == 2 and qv.shape[0] >= n and qv.shape[1] != n else qv[0, :n]
+    dry_surface, dry_air = qsfc <= 0.0, q2 <= 0.0
+    skin = xp.minimum(xp.asarray(skintemp), xp.asarray(273.16, dtype=q2.dtype))
+    # Murray (1967) over ice, Pa
+    vapour = 610.78 * xp.exp(21.8745584 * (skin - 273.16) / (skin - 7.66))
+    floor = xp.minimum(0.622 * vapour / (xp.asarray(psfc) - vapour), xp.maximum(_lowest_level(qv, q2), 0.0))
+    qsfc[...] = xp.where(dry_surface, floor, qsfc).astype(qsfc.dtype, copy=False)
+    q2[...] = xp.where(dry_air, floor, q2).astype(q2.dtype, copy=False)
+
+
+def _lowest_level(qv, like):
+    """The lowest model level of ``qv``, stored cells by levels or levels by cells."""
+    n = like.shape[0]
+    return qv[:n, 0] if qv.ndim == 2 and qv.shape[0] >= n and qv.shape[1] != n else qv[0, :n]
+
+
+def bound_q2_as_mynn(q2, qsfc, qv, where=None) -> None:
+    """In place: ``q2 = min(max(q2, min(qsfc, qv1)), 1.05 qv1)``, ``qv1`` the lowest model level of ``qv``; ``where``: in
+    these cells only."""
+    xp = __import__('cupy').get_array_module(q2)
+    qv1 = _lowest_level(xp.asarray(qv), q2)
     bounded = xp.minimum(xp.maximum(q2, xp.minimum(qsfc, qv1)), xp.asarray(1.05, dtype=q2.dtype) * qv1)
-    q2[...] = bounded.astype(q2.dtype, copy=False)
+    q2[...] = (bounded if where is None else xp.where(where, bounded, q2)).astype(q2.dtype, copy=False)

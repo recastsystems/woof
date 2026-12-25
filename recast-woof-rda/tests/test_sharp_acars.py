@@ -71,3 +71,42 @@ def test_a_window_younger_than_48_hours_is_refused(tmp_path):
     with pytest.raises(RefusedInputError, match="older than 48 hours"):
         sa.fetch_window(now - timedelta(hours=47), 15.0, tmp_path, now=now)
     assert not any(tmp_path.iterdir())
+
+
+def test_levels_far_from_the_airport_are_left_out():
+    """Above 700 hPa the aircraft is 43 to 239 km (medians) from the airport the file places it at."""
+    high = SAMPLE.replace("%END%", "  700.00,   3012.00,      1.00,     -9.00,    270.00,     40.00\n"
+                                   "  699.00,   3023.00,      1.00,     -9.00,    270.00,     40.00\n"
+                                   "  250.00,  10363.00,    -50.00,    -60.00,    270.00,    120.00\n%END%")
+    pr = sa.parse_sharp(high)
+    arr, st = sa.profiles_to_arrays([pr], sa.load_airports(), pr["time"], pr["time"])
+    assert st["levels"] == 5 and st["levels_above_700_hpa_left_out"] == 2
+    assert arr["pressure_pa"].min() == pytest.approx(70000.0)
+
+
+def test_no_report_younger_than_48_hours_is_asked_for(tmp_path, monkeypatch):
+    """An analysis 48.5 hours old reads reports to an hour after it: 47.5 hours old."""
+    asked = []
+    monkeypatch.setattr(sa, "_get", lambda url, timeout=30.0: asked.append(url) or "")
+    now = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+    with pytest.raises(RefusedInputError, match="47.5 hours old"):
+        sa.fetch_window(now - timedelta(hours=48.5), 15.0, tmp_path, now=now)
+    assert not asked and not any(tmp_path.iterdir())
+    sa.fetch_window(now - timedelta(hours=48.5), 15.0, tmp_path, pad_min=20.0, now=now)
+    sa.fetch_window(now - timedelta(hours=49), 15.0, tmp_path, now=now)
+    assert asked
+
+
+def test_a_level_is_placed_by_pressure(tmp_path):
+    netCDF4 = pytest.importorskip("netCDF4")
+    pytest.importorskip("cupy")
+    from woof_rda.engines.fourdvar.all7_obs_operators_gpu import start_log_pressure
+
+    p = np.array([[95000.0, 70000.0, 30000.0]])
+    t, qv = np.array([[295.0, 280.0, 230.0]]), np.array([[0.015, 0.004, 0.0001]])
+    with netCDF4.Dataset(tmp_path / "init.nc", "w") as ds:
+        for name, n in (("Time", 1), ("nCells", 1), ("nVertLevels", 3)):
+            ds.createDimension(name, n)
+        for name, v in (("theta", t * (1e5 / p) ** (287.0 / 1004.5)), ("qv", qv), ("rho", p / (287.0 * t * (1.0 + qv * 461.6 / 287.0)))):
+            ds.createVariable(name, "f8", ("Time", "nCells", "nVertLevels"))[0] = v
+    np.testing.assert_allclose(np.exp(start_log_pressure(tmp_path / "init.nc")), p, rtol=1e-6)

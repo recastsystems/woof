@@ -50,6 +50,18 @@ def test_packet_resources_follow_cache_move_without_original(tmp_path, legacy):
     assert loaded["landuse"] == "MODIFIED_IGBP_MODIS_NOAH"
     assert Path(loaded["table_directory"]) == moved / "tables"
     assert hashlib.sha256(Path(loaded["table"]["path"]).read_bytes()).hexdigest() == digest
+    if not legacy:      # the same packet on every host: a Windows-written one ('..\\tables') was not found on Windows
+        assert json.loads((moved / "packets" / file.name).read_text())["scheme"]["table_directory"] == "../tables"
+
+
+def test_packet_written_on_windows_before_slashes_still_loads(tmp_path):
+    (tmp_path / "packets").mkdir()
+    (tmp_path / "maths").mkdir()
+    header = tmp_path / "maths" / "tempo.cuh"
+    header.write_text("// maths")
+    file = tmp_path / "packets" / "physics-resources-test.json"
+    file.write_text(json.dumps({"mp_tempo": {"maths": {"path": "..\\maths\\tempo.cuh"}}}))
+    assert Path(rb.load_packet(file)["mp_tempo"]["maths"]["path"]) == header.resolve()
 
 
 def test_device_maths_reproduce_the_certified_headers(tmp_path):

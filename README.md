@@ -10,14 +10,14 @@ command.
 | Model | What it is | Command |
 | --- | --- | --- |
 | WOOF-ArWen | The WRF engine: WRF-ARW on GPUs for user-drawn regions, with nests and storm-following runs. Fast numerics by default; an exact mode is checked against native WRF 4.8.0 on the cases its verification page names. | `woof` |
-| WOOF-HEX-A | The MPAS engine: MPAS-Atmosphere v8.4.2 and NOAA's hrrrv5 (RRFS v2) configuration on GPUs, on hexagonal meshes: whole globes, zoom globes, limited-area and storm-following regions, with an opt-in tangent-linear and adjoint of its exact-mode hrrrv5 forecast for sensitivity work. Experimental and opt-in: GFS v17 physics (`--physics-suite gfs_v17`), the UFS develop GFS v17 suite with TEMPO and RRTMGP. | `woof hex`, `woof hex global` |
+| WOOF-HEX-A | The MPAS engine: MPAS-Atmosphere v8.4.2 and NOAA's hrrrv5 (RRFS v2) configuration on GPUs, on hexagonal meshes: whole globes, zoom globes, limited-area and storm-following regions, with an opt-in tangent-linear and adjoint of its exact-mode hrrrv5 forecast for sensitivity work. Experimental: GFS v17 physics (`gfs_v17`), the UFS develop GFS v17 suite with TEMPO and RRTMGP, which `woof hex global` runs by default and every other command only when it is named. | `woof hex`, `woof hex global` |
 
 WRF and MPAS are developed at NCAR; WOOF is not affiliated with or endorsed
 by NCAR or UCAR.
 
 Each engine keeps its own version number. WOOF-ArWen is also released on its
-own as the `gpuwm` package, and WOOF-HEX-A as `gpuwm-hex`; WOOF 1.2.11
-carries gpuwm 3.0.18 and gpuwm-hex 0.7.13. In one environment install either
+own as the `gpuwm` package, and WOOF-HEX-A as `gpuwm-hex`; WOOF 1.2.12
+carries gpuwm 3.1.0 and gpuwm-hex 0.8.0. In one environment install either
 `recast-woof`, or the pair `gpuwm` and `gpuwm-hex`, never `recast-woof`
 beside either of them: they install the same top-level packages and the same
 `rw-wps` command.
@@ -51,8 +51,8 @@ the same `rw-wps` command as `recast-woof`'s.
 
 | Project | Package | Needs |
 | --- | --- | --- |
-| ArWen Global | [`gpuwm-global`](https://pypi.org/project/gpuwm-global/) 0.5.2 | Python 3.11 or newer; its `ocean` extra brings `recast-woof-ocean` |
-| woof-nam | [`recast-woof-nam`](https://pypi.org/project/recast-woof-nam/) 0.3.2 | Python 3.12 or newer and a CUDA 13 driver |
+| ArWen Global | [`gpuwm-global`](https://pypi.org/project/gpuwm-global/) 0.5.3 | Python 3.11 or newer; its `ocean` extra brings `recast-woof-ocean` |
+| woof-nam | [`recast-woof-nam`](https://pypi.org/project/recast-woof-nam/) 0.3.3 | Python 3.12 or newer and a CUDA 13 driver |
 | recast-woof-ocean | [`recast-woof-ocean`](https://pypi.org/project/recast-woof-ocean/) 0.1.2 | Python 3.11 or newer |
 
 One line each, each in a new environment (for woof-nam, `python3` must be
@@ -73,7 +73,7 @@ no Windows build of the native tools yet. The block below takes the
 setup use `all-cu13` instead (more below).
 
 Give WOOF an environment of its own, as the block does. It carries its own
-engines (gpuwm 3.0.18 and gpuwm-hex 0.7.13) and pins that version's kernel
+engines (gpuwm 3.1.0 and gpuwm-hex 0.8.0) and pins that version's kernel
 packages, so `gpuwm` and `gpuwm-hex` go into another environment.
 
 ```bash
@@ -94,21 +94,21 @@ For WOOF-HEX-A, check the install:
 woof hex doctor
 ```
 
-The first regional, country or global run fetches the geography its mesh reads
-(about 2.6 GB to download, 29 GB unpacked) and says so before it starts. To
+The first `woof hex` regional, country or global run fetches the geography its mesh
+reads (about 2.2 GB to download, 30 GB unpacked) and says so before it starts. To
 fetch it beforehand, run `woof fetch-geog --datasets mesh`.
 
 For a CUDA 13 setup use `all-cu13`. WOOF-HEX-A runs on either extra:
 `all-cu12` works on a CUDA 12 or CUDA 13 driver, `all-cu13` needs a CUDA 13
 driver, and `woof hex doctor` names the one for the installed driver. Install one
 CuPy/CUDA major per environment.
-The Linux wheel carries the native tools (GRIB and NetCDF decoding, the
-WPS-equivalent preprocessor, the renderer).
+The native tools (GRIB and NetCDF decoding, the WPS-equivalent preprocessor, the
+renderer) come with the package `recast-woof-rda`, which pip installs with WOOF.
 
-`fetch-geog --datasets wrf` downloads the global geography every forecast
-builds its terrain, land use and soil from: about 2.6 GB, about 28 GB
-unpacked, once per computer. Without it, the first `woof go` fetches the datasets
-its configuration reads and says how large they are first; `WOOF_GEOG_FETCH=off`
+`fetch-geog --datasets wrf` downloads the global geography every WOOF-ArWen forecast
+builds its terrain, land use and soil from: about 1.3 GB, about 17 GB
+unpacked, once per computer. Without it, the first `woof go` fetches the data under
+its own domains and says how large they are first; `WOOF_GEOG_FETCH=off`
 makes it stop instead. `fetch-tables` adds two Thompson microphysics tables (about 314 MiB).
 Reference tables and map assets arrive with the `recast-woof-data` package.
 `woof doctor` reports each remedy as a command or a `#` comment explaining
@@ -160,7 +160,10 @@ geography, start and kernels itself):
 woof hex global --row global-120km --cycle 2026-10-11T12 --work-dir RUN
 ```
 
-## GFS v17 physics (WOOF-HEX-A, experimental, opt-in)
+Nothing is left running when it ends. `woof hex score RUN/forecast` then compares the run with radiosondes, stations,
+radar rain and the GFS and IFS forecasts. It uses the CPU and says first what it downloads: 3.0 GB for this run.
+
+## GFS v17 physics (WOOF-HEX-A, experimental)
 
 `--physics-suite gfs_v17` runs GFS v17's physics on WOOF-HEX-A's MPAS
 dynamics: the UFS develop GFS v17 suite with TEMPO and RRTMGP, that is the
@@ -168,8 +171,10 @@ schemes and call order of ufsatm's `suite_FV3_GFS_v17_p8_ugwpv1_tempo` with
 the RRTMGP radiation group, called each step as GFS's physics group, from
 CUDA ports of ccpp-physics 8b1a00854f (the ccpp-physics of ufsatm 88bf5f91).
 It is not the operational GFS v17
-configuration, which runs Thompson microphysics and RRTMG. It is off unless
-named, and no other suite changes.
+configuration, which runs Thompson microphysics and RRTMG. `woof hex global`
+runs it by default, on the rows that `woof hex global --list` marks `gfs_v17`;
+`--physics-row mpas` runs MPAS-A's own physics there. Every other command runs
+it only when it is named.
 
 ```bash
 woof hex global --row global-60km --cycle 2026-10-11T12 --work-dir RUN-GFSV17 \
@@ -294,17 +299,17 @@ unless named, and no skill is claimed for them; the User Manual's chapter 11
 
 ## Documentation
 
-- [FAMILY.md](FAMILY.md): the two models, their packages, commands and
+- [FAMILY.md](https://github.com/recastsystems/woof/blob/v1.2.12/FAMILY.md): the two models, their packages, commands and
   versions, which installs can share an environment, and the separate
   projects.
 - `docs/public/`: the CLI manual, physics, hardware guidance and data sources.
-  The [WRF comparison](docs/public/README-EVIDENCE.md#wrf-comparison) names
+  The [WRF comparison](https://github.com/recastsystems/woof/blob/v1.2.12/docs/public/README-EVIDENCE.md#wrf-comparison) names
   the grids, physics and fields of WOOF-ArWen's exact-mode cases, and the
-  [code verification record](docs/public/VERIFICATION.md) keeps the earlier
+  [code verification record](https://github.com/recastsystems/woof/blob/v1.2.12/docs/public/VERIFICATION.md) keeps the earlier
   WRF v4.6.1 comparisons with their configuration and coverage limits.
-- [Stage contract](docs/public/PIPELINE-STAGES.md) for running preprocessing,
+- [Stage contract](https://github.com/recastsystems/woof/blob/v1.2.12/docs/public/PIPELINE-STAGES.md) for running preprocessing,
   the simulation and rendering stage by stage, outside `woof go`.
-- [Smoke, dust and air quality](docs/public/SMOKE-AND-AIR-QUALITY.md): wildfire
+- [Smoke, dust and air quality](https://github.com/recastsystems/woof/blob/v1.2.12/docs/public/SMOKE-AND-AIR-QUALITY.md): wildfire
   smoke, dust, sea salt, carbon and CAMS air-quality species are an opt-in
   product, off unless a configuration names `chem_sets`.
 - `components/hex/`: WOOF-HEX-A's manual, tests and tools;
@@ -359,4 +364,4 @@ beside the new `WOOF_*` spelling.
 ## Licence
 
 Apache License 2.0. Third-party code, tables and datasets keep their own
-terms; see [NOTICE](NOTICE) and [licenses/](licenses/).
+terms; see [NOTICE](https://github.com/recastsystems/woof/blob/v1.2.12/NOTICE) and [licenses/](https://github.com/recastsystems/woof/tree/v1.2.12/licenses/).

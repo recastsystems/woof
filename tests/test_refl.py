@@ -731,13 +731,7 @@ def test_native_reflectivity_table_is_the_consumer_minus_producer_set():
 
     producer = frozenset({1, 2, 3, 4, 6, 8, 10, 13, 14, 16, 26, 28, 38, 40, 106})
     consumer = frozenset(runtime.REFL_10CM_MICROPHYSICS)
-    # FAST_SBM (30) is recorded here without being a consumer: it writes no
-    # REFL_10CM at all (woof.core.fast_sbm_runtime.apply refuses a due
-    # frame, so the history lane never asks it), and its row is the reason
-    # the generic bulk operator must never be dispatched for it either.
-    refused = frozenset({30})
-    assert not (refused & consumer)
-    assert frozenset(SCHEME_NATIVE_REFL_10CM) == (consumer - producer) | refused
+    assert frozenset(SCHEME_NATIVE_REFL_10CM) == consumer - producer
     assert not (frozenset(SCHEME_NATIVE_REFL_10CM) & producer)
     for scheme, reason in SCHEME_NATIVE_REFL_10CM.items():
         assert len(reason) > 80, f"mp={scheme} has a reason in name only"

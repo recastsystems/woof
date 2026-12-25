@@ -12,10 +12,10 @@ use it. The default is still the best scored recipe on the locked cases
 woof hex hillclimb options --allowed            # what you may change, with ranges, costs and gradients
 woof hex hillclimb propose --out r.json         # the default first, then gradient steps and single moves
 woof hex hillclimb validate r.json              # exit 3 lists every refusal
-woof hex hillclimb run r.json --cases dev       # forecasts through the node's card pool, scored, receipt written
+woof hex hillclimb run r.json --cases dev       # 20 five-day forecasts, about 10 minutes of card each, scored
 woof hex hillclimb score                        # every scored recipe, the paired gain over the incumbent
 woof hex hillclimb grad --case c-YYYYMMDDHH     # the multipliers' gradient of a scorer bias, and the step it proposes
-woof hex hillclimb status                       # budget, incumbent, stop rule
+woof hex hillclimb status                       # card time spent, incumbent, stop rule
 woof hex hillclimb bench submit best.json --out final  # once, at the end: the test split
 ```
 
@@ -95,7 +95,7 @@ dynamics couples them. Unset, the forecast is unchanged.
 - Keep the number of options you change small. Many small wins each inside the noise add up to a recipe fitted to the
   dev cases.
 - The stop rule ends the climb after `patience` (default 3) scored recipes in a row that do not beat the incumbent
-  beyond its bootstrap range, or when the card-hour budget (default 4) is spent. `status` says which.
+  beyond its bootstrap range, or when the card-hours given with `--budget` are spent (no limit unless one is given). `status` says which.
 
 ## The final submission
 
@@ -105,7 +105,7 @@ can rerun: the receipt holds the canonical recipe, the packages, the card, every
 
 ## Files of a climb
 
-`hillclimb/climb.json` (budget, stop rule), `hillclimb/log.jsonl` (every proposal, run, score, gradient and refusal,
+`hillclimb/climb.json` (stop rule, and the budget when one was given), `hillclimb/log.jsonl` (every proposal, run, score, gradient and refusal,
 appended only), `hillclimb/recipes/`, `hillclimb/receipts/`, `hillclimb/grads/`. Forecast output is deleted once its
 receipt holds each file's SHA-256, unless `run --keep-output`.
 
@@ -125,6 +125,8 @@ and rain rows. These are signed trial minus base differences in the field's own 
 Regions overlap and RMSE and ETS are nonlinear, so these rows cannot be added.
 
 The 90% paired bootstrap here estimates the **mean of individual case changes**.
+Its range is widened by Student's t for the number of cases (x 1.08 with 20, x 1.18 with 10, x 2.17 with 3), so that
+it holds the true mean about nine times in ten with few cases too.
 The scorer pools quantities before applying nonlinear functions, so its composite
 delta can differ. The exact two-sided sign test drops ties and assumes independent
 fair signs under the null. Two wins out of two give p = 0.5. Neither test accounts
@@ -149,7 +151,7 @@ Use a recipe id if unique, otherwise the full id from list. Trials are split
 by engine trees and card class. No ranking is implied across different case
 sets. Pair requires a matching set or an explicit common subset. It bootstraps
 whole cases with the scorer's seed, rebuilding both composites on each draw.
-The interval describes **the pooled score change**. A single pair gives no
+The interval describes **the pooled score change**. It has the same widening for few cases. A single pair gives no
 interval. This local analysis has no submission path and never changes a score.
 
 ## Check a cheap screen before using it (experimental)
@@ -242,11 +244,9 @@ as in [the benchmark guide](hillclimb-bench.md). A metadata plan needs no GPU.
     woof hex hillclimb validate fit/recipe.json --json
     woof hex hillclimb bench run fit/recipe.json --cases c-2025062412 --out check
 
-Training takes one native 60 km reverse per case. On a shared host set
-WOOF_HEX_HILLCLIMB_TRAIN_POOL to the scheduler template for the reverse
-(the benchmark template is used if unset). The process starts in strict
-numerics and uses the engine's own memory and derivative coverage checks.
-Use a dedicated GPU if no scheduler is configured. Plan for a 96 GB class
+Training takes one native 60 km reverse per case, on the visible card or
+through the runner `WOOF_HEX_POOL_RUN` names. The process starts in strict
+numerics and uses the engine's own memory and derivative coverage checks. Plan for a 96 GB class
 device with ample host memory. A short reverse costs much more than a
 forward of the same duration.
 
@@ -332,8 +332,7 @@ to the GPU before fitting. A 5 or 15 minute budget starts in the worker after qu
 Imports, staging, any compilation, AdamW updates, weights export and held-out scoring count.
 A trial stops at the update limit or reserves the last 12 seconds for evaluation. An overrun
 cannot enter the leaderboard. Compare runs with the same update limit, seed and budget.
-Set `WOOF_HEX_HILLCLIMB_FAST_POOL` to a pool command ending in `--` on shared systems. The
-forecast pool is the fallback. Without either setting the worker uses the visible CUDA card.
+The worker uses the visible CUDA card, or the runner `WOOF_HEX_POOL_RUN` names on a machine with a card queue.
 Use the MCP tool `fast` with action `prepare` or `run`, then `trials` with action `list`.
 
 The training split has 25 daily windows from three 2016 Hex forecasts. The held-out score uses

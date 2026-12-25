@@ -428,33 +428,55 @@ def test_files_this_computer_cannot_save_are_a_plain_error_and_the_sender_is_rea
 def test_the_wheels_are_found_by_file_name_whichever_separator_the_folder_uses(folder):
     sep = "\\" if "\\" in folder else "/"
     listing = [f"{folder}{sep}{name}" for name in (
-        "gpuwm-2.7.9-cp312-cp312-manylinux_2_28_x86_64.whl",
-        "gpuwm-2.8.0-cp312-cp312-manylinux_2_28_x86_64.whl",
-        "gpuwm-2.8.0-cp312-cp312-win_amd64.whl",
-        "woof_data-2.8.0-py3-none-any.whl",
-        "woof_data-2.7.9-py3-none-any.whl")]
-    found = M.find_wheels(listing, "2.8.0")
+        "gpuwm-3.0.19-py3-none-manylinux_2_28_x86_64.whl",
+        "gpuwm-3.0.20-py3-none-any.whl",
+        "recast_woof_rda-3.0.20-py3-none-any.whl",
+        "recast_woof_rda-3.0.20-py3-none-manylinux_2_28_x86_64.whl",
+        "recast_woof_rda-3.0.20-py3-none-win_amd64.whl",
+        "woof_data-3.0.20-py3-none-any.whl",
+        "woof_data-3.0.19-py3-none-any.whl")]
+    found = M.find_wheels(listing, "3.0.20")
     # The full paths come back: the copy reads them.
-    assert found == [f"{folder}{sep}gpuwm-2.8.0-cp312-cp312-manylinux_2_28_x86_64.whl",
-                     f"{folder}{sep}woof_data-2.8.0-py3-none-any.whl"]
-    assert [M.wheel_name(path) for path in found] == ["gpuwm-2.8.0-cp312-cp312-manylinux_2_28_x86_64.whl",
-                                                       "woof_data-2.8.0-py3-none-any.whl"]
+    assert found == [f"{folder}{sep}gpuwm-3.0.20-py3-none-any.whl",
+                     f"{folder}{sep}recast_woof_rda-3.0.20-py3-none-manylinux_2_28_x86_64.whl",
+                     f"{folder}{sep}woof_data-3.0.20-py3-none-any.whl"]
+    assert [M.wheel_name(path) for path in found] == ["gpuwm-3.0.20-py3-none-any.whl",
+                                                       "recast_woof_rda-3.0.20-py3-none-manylinux_2_28_x86_64.whl",
+                                                       "woof_data-3.0.20-py3-none-any.whl"]
 
 
-def test_a_windows_folder_without_the_linux_wheel_is_still_refused():
-    with pytest.raises(M.MachineError, match="No woof 2.8.0 Linux wheel"):
-        M.find_wheels([r"C:\w\gpuwm-2.8.0-cp312-cp312-win_amd64.whl",
-                       r"C:\w\woof_data-2.8.0-py3-none-any.whl"], "2.8.0")
+def test_the_data_wheel_is_the_one_this_gpuwm_pins():
+    """gpuwm 3.0.20 pins recast-woof-data 3.0.19 when its tables did not change; the copy takes that pair."""
+    listing = ["/w/gpuwm-3.0.20-py3-none-any.whl", "/w/recast_woof_rda-3.0.20-py3-none-manylinux_2_28_x86_64.whl",
+               "/w/woof_data-3.0.19-py3-none-any.whl"]
+    assert M.find_wheels(listing, "3.0.20", "3.0.19") == listing
+    with pytest.raises(M.MachineError, match="No woof_data 3.0.20 wheel"):
+        M.find_wheels(listing, "3.0.20", "3.0.20")
+
+
+def test_a_folder_without_the_linux_programs_is_refused_by_name():
+    """Copied without them, the machine would install woof and stop at its first run."""
+    with pytest.raises(M.MachineError, match="No recast_woof_native 3.0.20 Linux wheel"):
+        M.find_wheels([r"C:\w\gpuwm-3.0.20-py3-none-any.whl", r"C:\w\recast_woof_rda-3.0.20-py3-none-win_amd64.whl",
+                       r"C:\w\recast_woof_rda-3.0.20-py3-none-any.whl",
+                       r"C:\w\woof_data-3.0.20-py3-none-any.whl"], "3.0.20")
+    with pytest.raises(M.MachineError, match="No woof 3.0.20 wheel"):
+        M.find_wheels([r"C:\w\gpuwm-3.0.19-py3-none-win_amd64.whl",
+                       r"C:\w\woof_data-3.0.20-py3-none-any.whl"], "3.0.20")
+
+
+WHEELS_3020 = ("gpuwm-3.0.20-py3-none-any.whl", "recast_woof_rda-3.0.20-py3-none-manylinux_2_28_x86_64.whl",
+               "woof_data-3.0.20-py3-none-any.whl")
 
 
 def test_wheels_found_in_a_real_folder_with_spaces_and_accents(tmp_path):
     folder = tmp_path / "Wheel house René"
     folder.mkdir()
-    for name in ("gpuwm-2.8.0-cp312-cp312-manylinux_2_28_x86_64.whl", "woof_data-2.8.0-py3-none-any.whl"):
+    for name in WHEELS_3020:
         (folder / name).write_bytes(b"w")
     listing = [str(path) for path in folder.glob("*.whl")]
-    found = M.find_wheels(listing, "2.8.0")
-    assert all(Path(path).is_file() for path in found)
+    found = M.find_wheels(listing, "3.0.20")
+    assert len(found) == 3 and all(Path(path).is_file() for path in found)
 
 
 class ShellMachine(PipeMachine):
@@ -479,10 +501,11 @@ class TwoMachines(M.Registry):
 @pytest.mark.skipif(shutil.which("sh") is None or os.name == "nt", reason="needs a POSIX sh")
 def test_a_wheel_folder_on_another_machine_with_a_space_in_its_name_is_found(tmp_path, monkeypatch):
     # The folder is listed over the machine's shell; splitting that listing on spaces broke the path in two.
-    monkeypatch.setattr(M, "local_version", lambda: "2.8.0")
+    monkeypatch.setattr(M, "local_version", lambda: "3.0.20")
+    monkeypatch.setattr(M, "local_data_version", lambda: "3.0.20")
     folder = tmp_path / "wheel house"
     folder.mkdir()
-    names = ("gpuwm-2.8.0-cp312-cp312-manylinux_2_28_x86_64.whl", "woof_data-2.8.0-py3-none-any.whl")
+    names = WHEELS_3020
     for name in names:
         (folder / name).write_bytes(b"w")
     registry = TwoMachines(tmp_path, {"store": _ssh(ShellMachine, "store", tmp_path),
@@ -497,7 +520,7 @@ def test_a_wheel_folder_on_another_machine_with_a_space_in_its_name_is_found(tmp
 def test_the_windows_upgrade_line_runs_the_interpreter_with_the_call_operator(monkeypatch):
     from woof import update_cli
 
-    monkeypatch.setattr(update_cli.os, "name", "nt")
+    monkeypatch.setattr(update_cli, "_is_windows", lambda: True)
     monkeypatch.setattr(update_cli.sys, "executable",
                         WINDOWS_USERS + r"\O'Neil\space venv\Scripts\python.exe")
     assert update_cli.upgrade_command("woof") == \
@@ -507,7 +530,7 @@ def test_the_windows_upgrade_line_runs_the_interpreter_with_the_call_operator(mo
 def test_the_posix_upgrade_line_is_unchanged(monkeypatch):
     from woof import update_cli
 
-    monkeypatch.setattr(update_cli.os, "name", "posix")
+    monkeypatch.setattr(update_cli, "_is_windows", lambda: False)
     monkeypatch.setattr(update_cli.sys, "executable", POSIX_HOME + "/me/space venv/bin/python")
     assert update_cli.upgrade_command("woof") == \
         "'" + POSIX_HOME + "/me/space venv/bin/python' -m pip install --upgrade recast-woof"
@@ -926,6 +949,7 @@ def test_the_row_says_an_install_is_going_or_did_not_finish(monkeypatch):
                     "install": {"state": "failed", "wheels": ["/w/gpuwm-2.8.0-cp312-cp312-linux_x86_64.whl"]}}
 
     monkeypatch.setattr(M, "local_version", lambda: "2.8.0")
+    monkeypatch.setattr(M, "local_data_version", lambda: "2.8.0")
     row = M.check(Probed({"name": "box", "kind": "ssh", "host": "box"}))
     assert row["detail"] == "idle; the install of woof 2.8.0 did not finish"
     assert row["offer"]["action"] == "install"

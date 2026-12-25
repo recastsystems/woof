@@ -250,10 +250,14 @@ def resolve_metem_run(directory, *, rrtmg_variant=None, lake_state=None, lake_st
         item = metadata[domain.grid_id]
         if (domain.run.nx, domain.run.ny) != (item.nx, item.ny):
             raise ValueError(f'd{domain.grid_id:02d}: namelist dimensions differ from met_em')
-        from woof.config import soil_ingest_precondition
-        unstartable = soil_ingest_precondition(domain.run)
-        if unstartable is not None:
-            raise ValueError(f'd{domain.grid_id:02d}: {unstartable}')
+        if domain.run.sf_surface_physics == 7:
+            # Pleim-Xiu weights its tables by these fractions: without them the
+            # run would stop at its physics start, after the preparation.
+            missing = [name for name in ('LANDUSEF', 'SOILCBOT') if name not in item.variables]
+            if missing:
+                raise ValueError(f'{item.path.name}: sf_surface_physics = 7 (Pleim-Xiu) needs {missing}, the '
+                                 'land-use and soil category fractions geogrid writes; retain them through '
+                                 'metgrid, or select another land surface')
         # At plan review, so `woof check --met-em` and `woof run --met-em`
         # give one answer: the run's land model reads LAI12M only with
         # rdlai2d (woof.metem_forecast.metgrid_soil takes VEGPARM.TBL leaf

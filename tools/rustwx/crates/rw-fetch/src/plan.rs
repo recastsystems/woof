@@ -94,7 +94,10 @@ pub fn validate_idx(text: &str, object_bytes: Option<u64>) -> Result<Vec<IdxRow>
             continue;
         }
         let line_number = rows.len() as u32 + 1;
-        let fields: Vec<&str> = line.trim_end_matches(':').split(':').collect();
+        // One trailing ':' ends an NCEP line; any before it close fields, empty ones included: HRRR version 1's
+        // "614:287479322:d=2016010100:APCP:surface::" has an empty forecast-time field, and stripping every trailing
+        // ':' cut it to five fields and refused every --mode idx-subset fetch of a cycle before 23 Aug 2016.
+        let fields: Vec<&str> = line.strip_suffix(':').unwrap_or(line).split(':').collect();
         if fields.len() < 6 {
             return Err(format!(
                 "index line {line_number} has {} colon-delimited fields, expected at least 6",
@@ -425,6 +428,20 @@ mod tests {
         let text = "1:0:d=2026072812:TMP:anl:\n2:100:d=2026072812:TMP:2 m above ground:anl:\n";
         let error = validate_idx(text, Some(400)).unwrap_err();
         assert!(error.contains("expected at least 6"), "{error}");
+    }
+
+    #[test]
+    fn strict_idx_accepts_hrrr_version_one_empty_forecast_fields() {
+        // HRRR version 1 (cycles before 23 Aug 2016) writes the 0 h accumulations with an empty forecast-time field:
+        // wrfprsf00.idx of 2016-01-01 00Z, lines 613 to 616, renumbered.
+        let text = "1:0:d=2016010100:PRATE:surface:anl:\n\
+                    2:188:d=2016010100:APCP:surface::\n\
+                    3:400:d=2016010100:WEASD:surface::\n\
+                    4:612:d=2016010100:APCP:surface:0-0 day acc fcst:\n";
+        let rows = validate_idx(text, Some(1000)).unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!((rows[1].variable.as_str(), rows[1].level.as_str()), ("APCP", "surface"));
+        assert_eq!(rows[2].raw, "3:400:d=2016010100:WEASD:surface::");
     }
 
     #[test]

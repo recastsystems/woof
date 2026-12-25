@@ -539,9 +539,14 @@ def compare(whole, candidate, mode, *, after=None, expected=(),
         raise ValueError("A diagnostic series across restart requires the experiment clock")
     diagnostics.update(compare_timeseries(whole, candidate, errors, cut, diag_print,
                                            {gid for gid, _, _ in expected}))
+    # The column store writes a frame on its cadence only (woof.live_columns: whole hours unless
+    # WOOF_COLUMNS_EVERY_MINUTES says otherwise), so a 15-minute nest frame has no .wcol of its own.
+    from woof.live_columns import every_minutes
+    minutes = every_minutes()
     for gid, clock, shape in expected:
         if prepared:
-            for product in (clock.strftime("%Y%m%dT%H%M%SZ.wcol"), "series.wser"):
+            on_cadence = minutes > 0 and clock.second == 0 and (clock.hour * 60 + clock.minute) % minutes == 0
+            for product in ((clock.strftime("%Y%m%dT%H%M%SZ.wcol"),) if on_cadence else ()) + ("series.wser",):
                 name = f"columns/d{gid:02d}/{product}"
                 if name not in columns:
                     errors.append(f"Expected column product {name}")

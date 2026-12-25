@@ -517,12 +517,13 @@ def test_apply_diff6_slopeopt_uses_state_terrain():
     assert float(cp.abs(s1.thp - s0.thp).max()) > 0.0   # taper is live
 
     host = {n: cp.asnumpy(getattr(s1, n)).astype(np.float64)
-            for n in ("thp0", "mup", "mub2d", "c1h", "c2h", "phb",
+            for n in ("thp0", "thb", "mup", "mub2d", "c1h", "c2h", "phb",
                       "msfu", "msfv")}
     mu = host["mub2d"] + host["mup"]           # mup0 == mup in this fixture
     c1h = host["c1h"][:, None, None]
     c2h = host["c2h"][:, None, None]
-    tend = np_diff6(host["thp0"], mu, host["c1h"], host["c2h"],
+    # WRF filters theta - 300 K; the base state follows the ridge.
+    tend = np_diff6(host["thp0"] + host["thb"] - 300.0, mu, host["c1h"], host["c2h"],
                     cfg.diff_6th_factor, cfg.dt, cfg.diff_6th_opt,
                     stagger="", phb=host["phb"], msfu=host["msfu"],
                     msfv=host["msfv"], slopeopt=1,

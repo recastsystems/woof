@@ -711,16 +711,16 @@
           "sha256": "50ec337be67c7f2d15bd031608622ccb72c503523cc8eeeb0040243eb31b888b"
         },
         "woof/core/nest_interp.py": {
-          "bytes": 61682,
-          "sha256": "1b42e9ec6d7a5bba6c326c563f73fb1517dee9db49a3e4871f25161174377e05"
+          "bytes": 61689,
+          "sha256": "80fbbfb09647534b0042b93d071251f086acba21f0e601a9ad91ce0e156f3a0f"
         },
         "woof/core/noahmp_libm.py": {
           "bytes": 64241,
           "sha256": "399457c0ecce1134a89f0032f4752533dbae36825cee4c26fbb713537cf2d8c3"
         },
         "woof/core/state.py": {
-          "bytes": 94360,
-          "sha256": "50319dd7e825c0092573a454745b907f3c9b31bbeff9e996cee2cd9ba831a42d"
+          "bytes": 94459,
+          "sha256": "013003299180e7aad57761790b41a9cd0bb79072290e8bcaf206fb188ab4cb5f"
         },
         "woof/core/thompson_entry.py": {
           "bytes": 35703,
@@ -735,12 +735,12 @@
           "sha256": "44a4b0db1b4ac00d83cde6e95a3a3d6466a73e89aad7fa402b1e119ef85a655f"
         },
         "woof/ingest/cpu_backend.py": {
-          "bytes": 107175,
-          "sha256": "02bc8f7f038aaa6508e92152d6942dc3f2412e2a59d729ebf61440e3b82383b0"
+          "bytes": 107200,
+          "sha256": "dc8bce6e5ef072cbb967020e9a93eaffb5e7c1e076c796f15cf68d52e91b29ed"
         },
         "woof/ingest/horiz.py": {
-          "bytes": 158249,
-          "sha256": "989c81a51d2d9d47054ced89846d2d32f4d4676c810aedb53ccf7d21a4ee83ff"
+          "bytes": 158311,
+          "sha256": "c761cf2fbeeba5e124e1c247f031d05d7f928029df568f6622f8562963226528"
         },
         "woof/ingest/host_arrays.py": {
           "bytes": 10494,
@@ -755,36 +755,36 @@
           "sha256": "62979fd8c9caef197d1a88b72ef50b4d35089b3d71423bf89652373e55a4af63"
         },
         "woof/ingest/nest_init.py": {
-          "bytes": 120607,
-          "sha256": "bf7759596a735aa5d7446a670e244c069a19bfadebedfc4a8bd36ea000f5dd31"
+          "bytes": 120679,
+          "sha256": "9df695d41ad3e1f451ef8a1ff09a5d81828773f51928b6f44d78408d30bbd2e0"
         },
         "woof/ingest/preparation_fingerprints.py": {
           "bytes": 4055,
           "sha256": "63a1727a6f0e5c6ef45b1baffd719d868b1420c8babed939554082b4a4da901a"
         },
         "woof/ingest/preprocess_backend.py": {
-          "bytes": 91654,
-          "sha256": "1c36b7d0f93ef1ca74088a680497f06bc31567af32673c6d002765400a6a844d"
+          "bytes": 91738,
+          "sha256": "f6059d391ed6afa2960ba7572bbbcaf016bf061af4a1182bae7491938934968c"
         },
         "woof/ingest/real.py": {
-          "bytes": 368706,
-          "sha256": "7b90f455358e01a8a7798b90973631ebd704e362e337bf8f0daed85e29fd29fa"
+          "bytes": 368818,
+          "sha256": "70897f8221dd9ca26ea8c3cb3807651e9bf9f1394f605b45c0f1de4b43fd4698"
         },
         "woof/ingest/soil_points.py": {
           "bytes": 2047,
           "sha256": "1cbfd65878c288d9eb03903622c83461ee5839f5852943af18c58e347b54edcf"
         },
         "woof/ingest/vert.py": {
-          "bytes": 22605,
-          "sha256": "e1c3b53ecc86788e41065bcc761ad536eed5cb7208ddeaa7d358880c6971b1c9"
+          "bytes": 22611,
+          "sha256": "607feda5f5409594adf80db1743b2f7ae52a6d718d50a0a48936e8e8af08ab3a"
         },
         "woof/ingest/water_temperature.py": {
-          "bytes": 47883,
-          "sha256": "c7c0b37d891ea86e3406a32a70e642f71dfd3f3058ed1fdb4d623e5243b05bfe"
+          "bytes": 47902,
+          "sha256": "213e1a96a5b667d7a109d3d240405ae47ba866315ac252cc22599e53e5b9ed4d"
         },
         "woof/numerics.py": {
-          "bytes": 11347,
-          "sha256": "20cc28a8c54f1d9b40a1d73e6d73030cdc0bdb6bd866d3bcf4fa33573bb9755f"
+          "bytes": 11368,
+          "sha256": "4a7a404663438ffc43dd90dfb40d1d55eeb0bd34f3f4519101a6daa081e5d4a7"
         }
       },
       "schema": "gpuwm-preprocess-source-tree-v1",
@@ -816,7 +816,7 @@
       }
     ]
   },
-  "proof_content_sha256": "ca52bc206a8feedd268c4eebf59768e74bbbbfd9061fdd9a74138eea8dd2a023",
+  "proof_content_sha256": "55a1f2d343798078bbbc4e69c5c81d517eccec318d7dfa467fd092dd75b8d0ce",
   "schema": "gpuwm-mapped-direct-wrf-proof-v1",
   "soil_texture_downscale": {
     "advisory": false,

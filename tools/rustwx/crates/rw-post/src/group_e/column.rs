@@ -97,14 +97,13 @@ pub struct Surface {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GustMethod {
     /// Surface-layer similarity gust (ECMWF IFS Part IV; Panofsky et al. 1977).
-    /// The method for histories without TKE.  RULINGS 7 (no standard exists)
-    /// was settled by the ASOS gust score: the exporter's default `auto`
-    /// runs `MixedLayerTke` wherever the history carries TKE and this one
-    /// elsewhere (`--gust similarity` forces it).
     #[default]
     Similarity,
     /// Mixing-layer momentum transfer (Brasseur 2001); needs TKE.
     MixedLayerTke,
+    /// The lower of the two: the gust of every map, file and ensemble (`super::gust` has the station scores that
+    /// settled it, RULINGS 7: no standard exists). `MixedLayerTke` where the similarity gust cannot be made.
+    Lower,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -369,6 +368,14 @@ pub fn fields(c: &Column, s: &Surface, opt: Options) -> [f32; N_OUT] {
     ]
 }
 
+/// The gust alone: the same number [`fields`] stores, without the nine other outputs.
+#[must_use]
+pub fn gust_only(c: &Column, s: &Surface, method: GustMethod) -> f32 {
+    let pbl = pbl_height(c, f64::from(s.hgt), s.ust.map(f64::from));
+    let (t_sh, th_sh, r_sh) = shelter(s);
+    out(gust(c, s, method, pbl, t_sh, th_sh, r_sh))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn gust(c: &Column, s: &Surface, method: GustMethod, pbl: f64, t_sh: f64, th_sh: f64, r_sh: f64) -> f64 {
     let nz = c.z.len();
@@ -378,6 +385,11 @@ fn gust(c: &Column, s: &Surface, method: GustMethod, pbl: f64, t_sh: f64, th_sh:
     let b = f64::from(s.v10);
     let spd = (a * a + b * b).sqrt();
     match method {
+        GustMethod::Lower => {
+            let of = |m| gust(c, s, m, pbl, t_sh, th_sh, r_sh);
+            let (mixed, similar) = (of(GustMethod::MixedLayerTke), of(GustMethod::Similarity));
+            if similar < mixed { similar } else { mixed }
+        }
         GustMethod::MixedLayerTke => {
             let Some(tke) = c.tke.as_ref() else {
                 return f64::NAN;

@@ -1440,8 +1440,10 @@ def _static_edge_authority(static_path: Path) -> EdgeLengthAuthority:
                 "length authority to admit a timestep or to fingerprint against"
             )
         dc_edge = np.asarray(raw_dc[:])
+        nominal = (None if "nominalMinDc" not in dataset.variables else
+                   float(np.asarray(dataset.variables["nominalMinDc"][:]).reshape(-1)[0]))
     try:
-        return edge_length_authority(dc_edge, source="static.dcEdge")
+        return edge_length_authority(dc_edge, source="static.dcEdge", nominal_m=nominal)
     except TimestepAdmissionError as error:
         raise MeshBindingMismatch(f"{static_path}: {error}") from error
 
@@ -1793,7 +1795,7 @@ def _inspect_static(
             f"mesh {binding.name!r}: static nSoilLevels={soil}, registry={binding.n_soil_levels}"
         )
     try:
-        edge_authority = edge_length_authority(dc_edge, source="static.dcEdge")
+        edge_authority = edge_length_authority(dc_edge, source="static.dcEdge", nominal_m=float(observed_dx))
     except TimestepAdmissionError as error:
         raise MeshBindingMismatch(f"mesh {binding.name!r}: {error}") from error
     return {
@@ -1818,7 +1820,11 @@ def _admit_vertical_dimensions(proof: Any, binding: MeshBinding) -> None:
             f"n_interfaces={binding.n_interfaces}; the lower-boundary "
             "coefficients require at least three layers and one more interface"
         )
-    if binding.n_soil_levels != proof.N_SOIL_LEVELS:
+    # A selection with no land surface binds the soil width 0 (the forecast driver then reads no tslb or smois), so a
+    # mesh whose files carry soil levels holds them unread: there are no soil depths a land surface could misread.
+    # THE BREAKAGE THIS PREVENTS: held_suarez (land off) refused every global and regional mesh, all of which carry
+    # Noah's four levels ("n_soil_levels=4, column physics requires 0").
+    if proof.N_SOIL_LEVELS != 0 and binding.n_soil_levels != proof.N_SOIL_LEVELS:
         raise MeshBindingMismatch(
             f"mesh {binding.name!r}: n_soil_levels={binding.n_soil_levels}, "
             f"column physics requires {proof.N_SOIL_LEVELS}; changing the soil "
@@ -1967,15 +1973,15 @@ def convection_bind_line(decision: Mapping[str, Any]) -> str:
 
     THE BREAKAGE IT PREVENTS (0.7.10 card proof, SHIELD Oklahoma, P3 on a 3 km region graded to 7.7 km): the line
     always named the 3 km ruling's threshold, so the run logged "finest spacing 3000.0 m vs 3000 m threshold -> off
-    (resolution)".  3,000 m is not below 3,000 m, and the rule that switched convection off, P3 and ISHMAEL on a
-    limited-area mesh whose finest cell is under 4,000 m (woof.hex.convection_admission.EXPLICIT_ICE_RULING), went
+    (resolution)".  3,000 m is not below 3,000 m, and the rule that switched convection off, a limited-area mesh whose
+    finest cell is under 4,000 m (woof.hex.convection_admission.EXPLICIT_ICE_RULING), went
     unnamed.  When that rule applies the line names it and its 4,000 m; every other decision's line is unchanged.
     """
 
     rule = decision.get("explicit_ice_rule") or {}
     if rule.get("applied"):
         threshold = (
-            f"{float(rule['threshold_m']):.0f} m threshold of the P3 and ISHMAEL "
+            f"{float(rule['threshold_m']):.0f} m threshold of the "
             f"limited-area rule"
         )
     else:
@@ -1984,6 +1990,8 @@ def convection_bind_line(decision: Mapping[str, Any]) -> str:
         f"[mesh-binding] convection: finest spacing "
         f"{decision['finest_spacing_m']:.1f} m vs {threshold} -> "
         f"{decision['scheme']} ({decision['source']})"
+        + (f", in the cells of {decision['cumulus_off_below_m']:.0f} m and coarser only"
+           if decision.get("cumulus_off_below_m") else "")
     )
 
 
@@ -2022,8 +2030,8 @@ def bind_mesh(
     estimate for every wind below 122 m/s).
 
     ``dt_seconds`` is the run's timestep.  ``None`` takes MPAS-A's rule, 6 s
-    per km of the row's nominal spacing rounded down to divide the radiation
-    interval (woof.hex.mpas_defaults.default_dt_seconds); the forecast door
+    per km of the row's nominal spacing rounded down to divide the hour
+    (woof.hex.mpas_defaults.default_dt_seconds); the forecast door
     always passes the timestep it resolved.  The row's own ``dt_seconds`` is
     the timestep it was registered with and is recorded beside it.
     """
@@ -2181,9 +2189,8 @@ def bind_mesh(
             radiation_seconds=float(radiation_seconds),
         )["dt_seconds"]
         raise MeshBindingMismatch(
-            f"mesh {mesh_name!r}: {error}.  The largest whole-second timestep "
-            f"at or below {binding.dt_seconds:g} s that divides the "
-            f"{float(radiation_seconds):g} s radiation interval is {largest:g} s"
+            f"mesh {mesh_name!r}: {error}.  The largest timestep at or "
+            f"below {binding.dt_seconds:g} s that divides the hour is {largest:g} s"
         ) from error
     observed["pbl_cadence"] = pbl_decision
     surface_pbl_seconds = float(pbl_decision["surface_pbl_seconds"])
@@ -2214,9 +2221,8 @@ def bind_mesh(
             radiation_seconds=float(radiation_seconds),
         )["dt_seconds"]
         raise MeshBindingMismatch(
-            f"mesh {mesh_name!r}: {error}.  The largest whole-second timestep "
-            f"at or below {binding.dt_seconds:g} s that divides the "
-            f"{float(radiation_seconds):g} s radiation interval is {largest:g} s"
+            f"mesh {mesh_name!r}: {error}.  The largest timestep at or "
+            f"below {binding.dt_seconds:g} s that divides the hour is {largest:g} s"
         ) from error
     from types import SimpleNamespace
     from woof.hex.step_anchors import step_anchor_record

@@ -53,6 +53,14 @@ __device__ __forceinline__ double ish_log64(double x) {
 #define ISH_PI 3.14159265f
 #define ISH_G 9.8f
 #define ISH_RD 287.15f
+// Every content is per kg of DRY air, so the density that turns it into a
+// fallout flux is the dry air's.  WRF leaves the vapour's pressure in it and
+// the column loses 0.7 % of its rain.  Fast numerics only.
+#ifdef ISH_DRY_DENSITY
+#define ISH_VAPOUR(QV) (1.0f + 1.6083624f * (QV))
+#else
+#define ISH_VAPOUR(QV) 1.0f
+#endif
 #define ISH_RV 461.5f
 #define ISH_CP 1004.0f
 #define ISH_CPW 4218.0f
@@ -1290,7 +1298,7 @@ __device__ bool ish_level(const IshTables& T, const IshCtx& C, float pres, float
 
         // Temperature and temperature-dependent variables (:847-876).
         i_temp = 1.f / temp;
-        rhoair = pres / (ISH_RD * temp);
+        rhoair = pres / (ISH_RD * temp * ISH_VAPOUR(qv));
         i_rhoair = 1.f / rhoair;
         svpi = ish_polysvp(temp, 1);
         qvi = 0.622f * svpi / (pres - svpi);
@@ -1754,6 +1762,19 @@ __device__ bool ish_level(const IshTables& T, const IshCtx& C, float pres, float
         // ------------------------------------------------------------------
         // Do not over-deplete (:1647-1848).
         // ------------------------------------------------------------------
+#ifdef ISH_AGGREGATES_GET_WHAT_IS_GIVEN
+        // Not WRF's: aggregation is the mass of the whole step, and is added as such below; WRF's limits take it for a
+        // rate, dt times too much.  And what a limit leaves with a donor does not reach the aggregates; WRF gave it to
+        // both.
+#define ISH_AGG(X) ((X) * i_dt)
+#define ISH_AGG_LESS(CC, RATIO) do { \
+            const float gain = qagg[ICE3], kept = ish_max(gain + (1.f - (RATIO)) * qagg[CC], 0.f); \
+            if (gain > 0.f && nagg[ICE3] > 0.f) nagg[ICE3] = nagg[ICE3] * (kept / gain); \
+            qagg[ICE3] = kept; } while (0)
+#else
+#define ISH_AGG(X) (X)
+#define ISH_AGG_LESS(CC, RATIO)
+#endif
         {
             float qcrimesum = 0.f;
             for (int cc = 0; cc < ISH_CAT; ++cc) qcrimesum = qcrimesum + prdr[cc] * qcrimefrac[cc];
@@ -1798,7 +1819,7 @@ __device__ bool ish_level(const IshTables& T, const IshCtx& C, float pres, float
             int nuc = (igr <= 1.f) ? ICE1 : ICE2;
             int oth = (igr <= 1.f) ? ICE2 : ICE1;
             // nucleating species
-            sink = (-qmlt[nuc] - qagg[nuc]) * dt;
+            sink = (-qmlt[nuc] - ISH_AGG(qagg[nuc])) * dt;
             source = qi[nuc] + (prdr[nuc]) * dt;
             if (prd[nuc] > 0.f) source = source + prd[nuc] * dt;
             else sink = sink + (-prd[nuc]) * dt;
@@ -1807,12 +1828,13 @@ __device__ bool ish_level(const IshTables& T, const IshCtx& C, float pres, float
             if (sink > source && qi[nuc] > ISH_QSMALL) {
                 float ratio = source / sink;
                 qmlt[nuc] = qmlt[nuc] * ratio;
+                ISH_AGG_LESS(nuc, ratio);
                 qagg[nuc] = qagg[nuc] * ratio;
                 nagg[nuc] = nagg[nuc] * ratio;
                 if (prd[nuc] < 0.f) prd[nuc] = prd[nuc] * ratio;
             }
             // the other planar/columnar species
-            sink = (dQIfzri[oth] - qmlt[oth] - qagg[oth]) * dt;
+            sink = (dQIfzri[oth] - qmlt[oth] - ISH_AGG(qagg[oth])) * dt;
             source = qi[oth] + (prdr[oth]) * dt;
             if (prd[oth] > 0.f) source = source + prd[oth] * dt;
             else sink = sink + (-prd[oth]) * dt;
@@ -1822,13 +1844,14 @@ __device__ bool ish_level(const IshTables& T, const IshCtx& C, float pres, float
                 dQRfzri[oth] = dQRfzri[oth] * ratio;
                 dNfzri[oth] = dNfzri[oth] * ratio;
                 qmlt[oth] = qmlt[oth] * ratio;
+                ISH_AGG_LESS(oth, ratio);
                 qagg[oth] = qagg[oth] * ratio;
                 nagg[oth] = nagg[oth] * ratio;
                 if (prd[oth] < 0.f) prd[oth] = prd[oth] * ratio;
             }
             // aggregates
             sink = (dQIfzri[ICE3] - qmlt[ICE3]) * dt;
-            source = qi[ICE3] + (prdr[ICE3] + qagg[ICE3]) * dt;
+            source = qi[ICE3] + (prdr[ICE3] + ISH_AGG(qagg[ICE3])) * dt;
             if (prd[ICE3] > 0.f) source = source + prd[ICE3] * dt;
             else sink = sink + (-prd[ICE3]) * dt;
             if (sink > source && qi[ICE3] > ISH_QSMALL) {
@@ -2138,11 +2161,19 @@ __device__ bool ish_level(const IshTables& T, const IshCtx& C, float pres, float
             for (int cc = 0; cc < ISH_CAT; ++cc)
                 theta = theta + theta * i_temp * (prdr[cc] + dQRfzri[cc]) * xxlf * i_cp * dt;
         }
+#ifdef ISH_COLLECTED_WATER_FREEZES_WITH_HEAT
+        // Not WRF's: above 0 C the water that ice collects becomes ice too, and melts from it at the air's expense.  WRF
+        // books the melting and not the freezing.
+        else {
+            for (int cc = 0; cc < ISH_CAT; ++cc)
+                theta = theta + theta * i_temp * (prdr[cc] + dQRfzri[cc]) * xxlf * i_cp * dt;
+        }
+#endif
         temp = theta / gfk_pow(100000.f / pres, ISH_RCP);
         i_temp = 1.f / temp;
         qvs = 0.622f * ish_polysvp(temp, 0) / (pres - ish_polysvp(temp, 0));
         xxlv = 3.1484E6f - 2370.f * temp;
-        rhoair = pres / (ISH_RD * temp);
+        rhoair = pres / (ISH_RD * temp * ISH_VAPOUR(qv));
         i_rhoair = 1.f / rhoair;
 
         // Saturation adjustment for qc (:2382-2395).
@@ -2266,6 +2297,14 @@ __device__ bool ish_level(const IshTables& T, const IshCtx& C, float pres, float
         // Ice effective radius (:2655-2667).
         float totaliwc = 0.f;
         for (int cc = 0; cc < ISH_CAT; ++cc) totaliwc = totaliwc + qi[cc];
+#ifdef ISH_SOLID_RADIUS
+        // 3V/(4A) of solid ice (917 kg/m3) with the mass and the area of the three categories together
+        // (gpuwm/core/ice_size.py); above the 5 um that marks a level without a size.
+        float shown = 0.f;
+        for (int cc = 0; cc < ISH_CAT; ++cc)
+            if (qi[cc] > 0.f && effi[cc] > 0.f && rhobar[cc] > 0.f) shown += qi[cc] * 917.f / (effi[cc] * rhobar[cc]);
+        effi1d = shown > 0.f ? ish_max(ish_min(totaliwc / shown, 999.e-6f), 5.01e-6f) : 0.f;
+#else
         if (totaliwc > 0.f) {
             float radw1 = ish_max((ish_min((qi[ICE1] / totaliwc), 1.f)), 0.f);
             float radw2 = ish_max((ish_min((qi[ICE2] / totaliwc), 1.f)), 0.f);
@@ -2275,6 +2314,7 @@ __device__ bool ish_level(const IshTables& T, const IshCtx& C, float pres, float
         } else {
             effi1d = 0.f;
         }
+#endif
 
         if (qr > ISH_QSMALL) sedi = true;
         for (int cc = 0; cc < ISH_CAT; ++cc)
@@ -2285,7 +2325,7 @@ __device__ bool ish_level(const IshTables& T, const IshCtx& C, float pres, float
         xxls = 3.15e6f - 2370.f * temp + 0.3337e6f;
         xxlv = 3.1484E6f - 2370.f * temp;
         i_temp = 1.f / temp;
-        rhoair = pres / (ISH_RD * temp);
+        rhoair = pres / (ISH_RD * temp * ISH_VAPOUR(qv));
         i_rhoair = 1.f / rhoair;
         qv = qv + qc + qr;
         theta = theta + theta * i_temp * ((qc + qr) * xxlv) * i_cp;
@@ -2375,6 +2415,12 @@ extern "C" __global__ void ishk_levels(
     float rhopo1d[ISH_CAT] = {0.f, 0.f, 0.f}, phii1d[ISH_CAT] = {0.f, 0.f, 0.f};
     float icetype1d[ISH_CAT] = {0.f, 0.f, 0.f};
     float rhoair, vtrm, vtrn, vtrmi[ISH_CAT], vtrni[ISH_CAT];
+#ifdef ISH_FALL_BY_DRY_AIR
+    // Not WRF's: the density that turns contents into fluxes and back is the one the layer has at the start of the step,
+    // from the model's own constants.  WRF takes it after the step's heating, so a layer that melts or evaporates gives
+    // the next one more or less water than it loses.
+    const float rho_of_layer = pres / (287.0f * th * gfk_pow(pres / 100000.f, 2.f / 7.f) * ISH_VAPOUR(qv));
+#endif
     bool s = ish_level(T, C, pres, th, qv, qc, qr, nr, qi, ni, ai, ci, effc1d,
                        effi1d, dbz1d, vmi1d, di1d, rhopo1d, phii1d, icetype1d,
                        qrpre1d, qipre1d, rhobar_c, rhoair, vtrm, vtrn, vtrmi,
@@ -2401,7 +2447,11 @@ extern "C" __global__ void ishk_levels(
     D[ID_EFFC][o] = ish_max((ish_min(effc1d, 50.e-6f)), 2.51e-6f);
     D[ID_EFFI][o] = ish_max((ish_min(effi1d, 999.e-6f)), 5.e-6f);
     D[ID_DBZ][o] = ish_max(dbz1d, -35.f);
+#ifdef ISH_FALL_BY_DRY_AIR
+    W[IW_RHO][o] = rho_of_layer;
+#else
     W[IW_RHO][o] = rhoair;
+#endif
     W[IW_VTRM][o] = vtrm;
     W[IW_VTRN][o] = vtrn;
 }

@@ -69,6 +69,8 @@ def _no_engine_estate(monkeypatch, tmp_path, name):
     # ran keeps writers there, and this estate has no engine (on a host, 18 Dec 2026, the absent-writer tests
     # resolved ~/.woof/bridges/v3.0.16-1f4dca839142/met_intermediate and failed).
     monkeypatch.setattr(engines, "_staging_dir", lambda: None)
+    # The folder the installed woof names for its programs (woof.bridges.packaged_bridge_dir): this estate has none.
+    monkeypatch.setattr(engines, "_gpuwm_packaged_dir", lambda: None)
     monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
     return tmp_path / "site" / "woof" / "libexec" / "bridges" / engines.executable_name(name)
 
@@ -148,10 +150,10 @@ def test_map_source_labels_are_the_writers_closed_vocabulary():
             assert row["decode"]["map_source"] in known, row["id"]
 
 
-def test_aliases_resolve_and_unknown_names_refuse_with_the_list():
+def test_aliases_resolve_and_an_unknown_name_is_sent_to_the_list():
     assert src.resolve_source(TABLE, "ECMWF")["id"] == "ifs"
     assert src.resolve_source(TABLE, "aifs_single")["id"] == "aifs"
-    with pytest.raises(src.InitSourceRefusal, match="known: gfs"):
+    with pytest.raises(src.InitSourceRefusal, match="`woof hex sources` lists them all"):
         src.resolve_source(TABLE, "nope")
 
 
@@ -166,12 +168,12 @@ def test_a_refused_row_refuses_with_its_named_breakage(tmp_path):
 
 
 def test_an_unstructured_source_is_rows_sets_and_a_remap_stage():
-    # ICON global: 2 coordinate records, 5 pressure fields x 18 levels, 13
+    # ICON global: 2 coordinate records, 5 pressure fields x 18 levels, 14
     # surface/invariant fields (SOILTYP is the gfs_v17 starts: TERRAs soil
     # type), 8 soil-temperature nodes, 8 soil-water layers.
     icon = src.resolve_source(TABLE, "icon")
     plans = src.plan_products(icon, src.Cycle.parse("2026-10-11T12"), None)
-    assert len(plans) == 2 + 90 + 13 + 8 + 8
+    assert len(plans) == 2 + 90 + 14 + 8 + 8 + 5   # the last five: cloud water, ice, rain, snow, total cover
     t850 = [p for p in plans if p.filename.endswith("_000_850_T.grib2")]
     assert len(t850) == 1 and t850[0].remap == {"selector": "0,0,0,100,85000,255,0", "method": "idw4", "lead": "0"}
     # DWD v1 tree (the old /weather/nwp/icon/grib/ tree ends after 30 Nov 2026): plain GRIB2, the level in Pa.
@@ -516,8 +518,14 @@ def test_mapped_export_preserves_previous_intermediate_until_validated(tmp_path,
     cycle = src.Cycle.parse('2023-03-31T12')
     met = tmp_path / 'MET:2023-03-31_12'
     met.write_bytes(b'previous')
+    import numpy as np
+    from woof.hex import hrrr_intermediate as hi
+    from test_init_inland_water import TARGET
+    replacement = hi.wps_record_bytes(hdate='2023-03-31_12:00:00', xfcst=0.0, map_source='ECMWF', field_name='SM000007',
+                                      units='-', description='-', level=200100.0, target=TARGET,
+                                      values=np.zeros((TARGET.ny, TARGET.nx), dtype=np.float32))
     def export(argv, **kwargs):
-        Path(argv[-1]).write_bytes(b'replacement')
+        Path(argv[-1]).write_bytes(replacement)
         return subprocess.CompletedProcess(argv, 0, json.dumps(native), '')
     monkeypatch.setattr(src.subprocess, 'run', export)
     native = {'nfglevels': 1, 'nfgsoillevels': 4}
@@ -526,8 +534,8 @@ def test_mapped_export_preserves_previous_intermediate_until_validated(tmp_path,
     assert met.read_bytes() == b'previous'
     native['nfglevels'] = 38
     receipt = src.decode(row, [str(primary)], cycle, tmp_path, writer)
-    assert met.read_bytes() == b'replacement'
-    assert receipt['met_bytes'] == len(b'replacement')
+    assert met.read_bytes() == replacement.replace(b'ECMWF     ', b'ECMWF ERA5')         # ERA5's file says it is ERA5's
+    assert receipt['met_bytes'] == len(replacement) and receipt['met_sha256'] == src._sha256_file(met)
 
 
 def test_arco_surface_series_declares_only_native_surface_fields():

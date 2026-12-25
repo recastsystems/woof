@@ -58,13 +58,8 @@ def test_probability_does_not_fall_when_the_radius_grows_over_a_nan():
 
 
 def test_monotonicity_is_exact_over_a_stack_that_is_partly_missing():
-    """The denominator is radius-independent, so the promise is exact.
-
-    Masking against a neighborhood-derived roster would let the
-    denominator grow with the radius and the probability fall anyway; the
-    voting roster is fixed by the point's own data precisely so this
-    assertion can be ``>=`` everywhere rather than ``>=`` where defined.
-    """
+    """The empty cells are the point's own at every radius, so the promise
+    is exact."""
 
     rng = np.random.default_rng(20260730)
     stack = rng.normal(30.0, 15.0, (6, 12, 15))
@@ -74,7 +69,8 @@ def test_monotonicity_is_exact_over_a_stack_that_is_partly_missing():
     previous = enprod.exceedance_probability(stack, _THRESHOLD,
                                              radius_cells=0.0)
     blank = np.isnan(previous)
-    assert blank[11, 14] and blank.sum() == 1
+    assert_array_equal(blank, ~np.isfinite(stack).all(axis=0))
+    assert blank.sum() == 12 + 15 + 1
     for radius in (0.5, 1.0, 2.0, 3.5, 6.0):
         current = enprod.exceedance_probability(stack, _THRESHOLD,
                                                 radius_cells=radius)
@@ -97,14 +93,44 @@ def test_the_refuse_policy_names_the_members_and_draws_nothing():
     assert "member 7" not in message
 
 
-def test_the_masked_denominator_is_the_finite_member_count():
-    stack = np.array([[[10.0]], [[10.0]], [[np.nan]], [[0.0]]])
-    # Three finite members, two above the threshold.
-    assert enprod.exceedance_probability(stack, 5.0)[0, 0] == \
-        pytest.approx(2.0 / 3.0)
-    # Against the roster of four it would have been 0.5, which is the
-    # understatement the NaN-as-miss policy produced.
-    assert enprod.exceedance_probability(stack, 5.0)[0, 0] != 0.5
+def test_every_plane_is_the_ensemble_runs_own_on_the_same_members():
+    """THE BREAKAGE THIS PREVENTS (23 Dec 2026, the two map makers on one
+    ensemble): where a member had no value this one averaged and counted the
+    others, so a chance of 100 percent could rest on one member of ten; ten
+    members on the limit had a chance of 0 here and 100 there; and equal
+    means took their pooled values in map order.
+    """
+    from types import SimpleNamespace
+
+    from woof.ensemble.batch_products import FieldProducts, apply_member_weights
+
+    rng = np.random.default_rng(20261223)
+    stack = rng.gamma(1.0, 9.0, (10, 24, 31)).astype(np.float32)
+    stack[:, :, 20:] = np.where(stack[:, :, 20:] > 9.0, np.float32(25.4), 0.0)
+    # No echo as the cloud schemes write it: 0 (NSSL), -35 or -99 dBZ.
+    stack[:, 14:, :8] = np.where(stack[:, 14:, :8] < 16.0, np.float32(-35.0), stack[:, 14:, :8])
+    stack[0][stack[0] < 0.0], stack[1][stack[1] < 0.0] = 0.0, -99.0
+    stack[4, 3:6, 2:9] = np.nan
+    stack[1:, 10, 10] = np.inf
+    request = FieldProducts("refl", "dBZ", thresholds=(5.0, 25.4))
+    plane = np.zeros((24, 31), np.float32)
+    run = {name: plane.copy() for name in ("refl:mean", "refl:spread", "refl:pmm")}
+    run["refl:probability"] = np.zeros((2, 24, 31), np.float32)
+    # The run's reduction in its processor form, every member weighing the same.
+    with np.errstate(invalid="ignore"):
+        apply_member_weights(SimpleNamespace(_xp=np, members=10, requests=(request,), fields={"refl": stack}, outputs=run),
+                             [1.0] * 10)
+    empty = ~np.isfinite(stack).all(axis=0)
+    counted = enprod.counted_values("refl", stack)
+    ours = {"refl:mean": enprod.ensemble_mean(counted), "refl:spread": enprod.ensemble_spread(counted),
+            "refl:pmm": enprod.probability_matched_mean(counted)}
+    for name, drawn in ours.items():
+        np.testing.assert_array_equal(np.isnan(run[name]), empty)
+        np.testing.assert_allclose(drawn, run[name], rtol=5e-6, atol=2e-6, err_msg=name)
+    assert_array_equal(np.isnan(enprod.ensemble_max(stack)), empty)
+    for at, limit in enumerate(request.thresholds):
+        np.testing.assert_allclose(enprod.exceedance_probability(stack, limit),
+                                   run["refl:probability"][at], rtol=1e-6)
 
 
 # ----------------------------------------------- NEW-01 infinity under mask
@@ -127,36 +153,6 @@ def test_the_coverage_report_counts_an_infinity_as_missing():
     assert "MASKED" in enprod.coverage_caption(report)
 
 
-def test_an_infinite_member_does_not_poison_the_mean():
-    got = enprod.ensemble_mean(_INF_STACK)
-    assert got[0, 0] == pytest.approx(1.5), (
-        "the mean of the finite members is 1.5; np.nansum let the "
-        "infinity through and returned +Inf")
-    assert np.all(np.isfinite(got))
-
-
-def test_an_infinite_member_does_not_poison_the_spread():
-    got = enprod.ensemble_spread(_INF_STACK)
-    # Sample spread of {1, 2}: ddof=1, so exactly sqrt(0.5).
-    assert got[0, 0] == pytest.approx(np.sqrt(0.5))
-    assert np.all(np.isfinite(got))
-
-
-def test_an_infinite_member_leaves_the_pmm_finite():
-    got = enprod.probability_matched_mean(_INF_STACK)
-    assert np.all(np.isfinite(got)), (
-        "two finite members exist at this point, so the PMM has an "
-        "intensity to assign; it used to be NaN")
-    assert got[0, 0] in (1.0, 2.0)
-
-
-def test_an_infinite_member_votes_as_missing_in_the_probability():
-    got = enprod.exceedance_probability(_INF_STACK, 1.5)
-    assert got[0, 0] == pytest.approx(0.5), (
-        "one of the two finite members exceeds 1.5; the infinite member "
-        "does not vote at all")
-
-
 @pytest.mark.parametrize("bad", [np.inf, -np.inf, np.nan])
 def test_every_non_finite_value_is_masked_the_same_way(bad):
     """One policy, whichever flavour of non-finite arrives.
@@ -165,13 +161,12 @@ def test_every_non_finite_value_is_masked_the_same_way(bad):
     dimension the bug lived on: NaN was excluded and infinity was not,
     from the same array, under the same stated policy.
     """
-    stack = np.array([[[1.0]], [[2.0]], [[bad]]])
-    assert enprod.ensemble_mean(stack)[0, 0] == pytest.approx(1.5)
-    assert enprod.ensemble_spread(stack)[0, 0] == pytest.approx(
-        np.sqrt(0.5))
-    assert np.isfinite(enprod.probability_matched_mean(stack)).all()
-    assert enprod.exceedance_probability(stack, 1.5)[0, 0] == \
-        pytest.approx(0.5)
+    stack = np.array([[[1.0, 1.0]], [[2.0, 2.0]], [[bad, 3.0]]])
+    for plane in (enprod.ensemble_mean(stack), enprod.ensemble_max(stack),
+                  enprod.ensemble_spread(stack),
+                  enprod.probability_matched_mean(stack),
+                  enprod.exceedance_probability(stack, 1.5)):
+        assert np.isnan(plane[0, 0]) and np.isfinite(plane[0, 1])
 
 
 def test_an_infinity_still_refuses_under_the_refuse_policy():
@@ -220,9 +215,9 @@ def test_a_panel_drawn_over_an_infinity_is_finite_and_says_so(tmp_path):
         render(stack, enprod.FIELDS["refl"], lat=lat, lon=lon, plt=plt,
                context=context, out_png=out_png, dpi=60)
         assert out_png.is_file() and out_png.stat().st_size > 0
-    assert np.all(np.isfinite(enprod.ensemble_mean(stack)))
-    assert np.all(np.isfinite(enprod.ensemble_spread(stack)))
-    assert np.all(np.isfinite(enprod.probability_matched_mean(stack)))
+    for plane in (enprod.ensemble_mean(stack), enprod.ensemble_spread(stack),
+                  enprod.probability_matched_mean(stack)):
+        assert np.isnan(plane[3, 4]) and np.isfinite(plane).sum() == 41
 
 
 # ------------------------------------------------------------- E-02 PMM NaN
@@ -242,11 +237,9 @@ def test_pmm_leaves_missingness_where_it_is():
     assert got[0, 0] == 100.0, (
         "the strongest mean point must carry the pooled maximum; it used "
         "to be handed the pooled NaN")
-    assert np.all(np.isfinite(got)), (
-        "every point here has at least one finite member, so masking "
-        "leaves nothing blank")
-    # The pooled draw is over the finite values only: 100, 90, 2, 1, 0.
-    assert sorted(got.ravel(), reverse=True) == [100.0, 90.0, 1.0]
+    assert np.isnan(got[0, 2]), "one member of two has no value there"
+    # The pooled draw is over the points both members hold: 100, 90, 2, 1.
+    assert got[0, 1] == 2.0
 
 
 def test_pmm_leaves_a_fully_missing_point_blank():
@@ -269,7 +262,7 @@ def test_pmm_is_ebert_exactly_when_nothing_is_missing():
     order = np.argsort(-stack.mean(axis=0).reshape(-1), kind="stable")
     reference = np.empty(stack[0].size)
     reference[order] = picked
-    assert_array_equal(enprod.probability_matched_mean(stack),
+    assert_array_equal(enprod.probability_matched_mean(stack, tie_rule="flat-index"),
                        reference.reshape(stack.shape[1:]))
     # A declared equal roster must keep the current product arithmetic.
     from woof.ensemble.batch_products import probability_matched_mean
@@ -278,6 +271,10 @@ def test_pmm_is_ebert_exactly_when_nothing_is_missing():
     baseline = probability_matched_mean(words, mean, np)
     equal = probability_matched_mean(words, mean, np, [1/6]*6)
     assert_array_equal(equal.view(np.uint32), baseline.view(np.uint32))
+    # The maps' form is Ebert's held between the weakest and the strongest member of each cell, NOAA's HREF rule.
+    ebert = enprod.probability_matched_mean(words, tie_rule="flat-index").astype(np.float32)
+    assert (ebert > words.max(axis=0)).any()
+    assert_array_equal(equal, np.clip(ebert, words.min(axis=0), words.max(axis=0)))
     assert_array_equal(equal, enprod.probability_matched_mean(words).astype(np.float32))
 
 
@@ -288,7 +285,7 @@ def test_pmm_pools_only_finite_values():
     finite = got[np.isfinite(got)]
     assert set(finite) <= {5.0, 4.0, 3.0, 2.0, 1.0}
     assert finite.max() == 5.0, "the pooled maximum is retained"
-    assert not np.isnan(got).any()
+    assert np.isnan(got[0, 2]) and finite.size == 2
 
 
 # ------------------------------------------------------- E-05 PMM tie rule
@@ -306,7 +303,7 @@ def test_the_flat_index_tie_rule_is_named_and_pinned():
     stack = np.array([[[3.0, 2.0], [1.0, 0.0]],
                       [[0.0, 1.0], [2.0, 3.0]]])
     assert_array_equal(stack.mean(axis=0), np.full((2, 2), 1.5))
-    got = enprod.probability_matched_mean(stack)
+    got = enprod.probability_matched_mean(stack, tie_rule="flat-index")
     assert_array_equal(got, np.array([[3.0, 2.0], [1.0, 0.0]]))
     report = enprod.pmm_tie_report(stack)
     assert report["tied_points"] == 4
@@ -319,9 +316,7 @@ def test_the_average_tie_rule_removes_the_artificial_gradient():
                       [[0.0, 1.0], [2.0, 3.0]]])
     got = enprod.probability_matched_mean(stack, tie_rule="average")
     assert_array_equal(got, np.full((2, 2), 1.5))
-    # And it is opt-in precisely because it gives up the pooled
-    # distribution the flat-index rule preserves exactly.
-    assert set(np.unique(got)) != set(np.unique(stack))
+    assert_array_equal(enprod.probability_matched_mean(stack), got)
 
 
 def test_an_unknown_tie_rule_is_refused():
@@ -807,8 +802,115 @@ def test_the_suite_stamps_coverage_and_records_it(tmp_path):
         dpi=60, provenance=provenance)
     assert written and not failures
     assert provenance["nan_policy"] == "mask"
-    assert provenance["pmm_tie_rule"] == "flat-index"
+    assert provenance["pmm_tie_rule"] == "average"
     assert provenance["roster_override"] == {"overridden": False}
     report = next(iter(provenance["missingness"].values()))["refl"]
     assert report["nonfinite_values"] == 0
     assert report["coverage"] == 1.0
+
+
+# ------------------------------------------------------ hours, limits, matched mean
+
+_HOURS = ("2026-12-22_22:00:00", "2026-12-22_23:00:00", "2026-12-23_00:00:00")
+
+
+def _three_members(root, *, lacking=()):
+    """Three members of three hours; ``lacking`` holds the (member, hour index) pairs that were not written."""
+    import netCDF4
+
+    rows = []
+    for number in range(3):
+        folder = root / f"member_{number:03d}"
+        folder.mkdir(parents=True)
+        for at, stamp in enumerate(_HOURS):
+            if (number, at) in lacking:
+                continue
+            with netCDF4.Dataset(folder / f"wrfout_d01_{stamp.replace(':', '-')}", "w") as data:
+                data.createDimension("Time", None)
+                data.createDimension("DateStrLen", 19)
+                data.createVariable("Times", "S1", ("Time", "DateStrLen"))[0] = np.array(list(stamp), "S1")
+                data.DX = data.DY = 3000.0
+        rows.append({"member": number, "dir": folder.name, "status": "DONE"})
+    (root / enprod.MANIFEST_FILENAME).write_text(json.dumps(
+        {"schema": enprod.MANIFEST_SCHEMA, "n_members": 3, "members": rows}), encoding="utf-8")
+    return root
+
+
+def _drawn(monkeypatch, root, out, *argv):
+    """``(exit code, [(file, day folder, what the engine was asked for it)])`` with a stand-in for the engine."""
+    from pathlib import Path
+
+    from woof import cli, rustwx_lanes
+
+    fields = {name: {"title": name, "units": "mm", "unit_slug": "mm", "default_threshold": limits[0],
+                     "default_thresholds": limits}
+              for name, limits in (("refl", (40.0,)), ("precip", (25.0,)), ("wspd10", (25.0,)),
+                                   ("snow_10to1_total", (25.4, 50.8, 101.6, 152.4, 203.2, 304.8)))}
+
+    def engine(engine, manifest, *, store_root, out_dir, field, products, threshold, neighborhood_km, frames,
+               members=None, **kwargs):
+        used = {}
+        for row in json.loads(Path(manifest).read_text(encoding="utf-8"))["members"]:
+            series = sorted((Path(manifest).parent / row["dir"]).glob("wrfout*"))
+            used[row["member"]] = series[frames or 0].name[11:]
+        for number, path in (members or {}).items():
+            assert frames == 0, "one time in the file"
+            used[number] = Path(path).name[11:]
+        written = []
+        for product in products.split(","):
+            panel = Path(out_dir) / f"arwen_ens_{product}_{field}_{threshold:g}_{neighborhood_km:g}.png"
+            panel.write_text(json.dumps([field, product, threshold, neighborhood_km, sorted(set(used.values()))]))
+            written.append((product, panel))
+        return [panel for _, panel in written], [], [], {"rendered": written}
+
+    monkeypatch.setattr(rustwx_lanes, "list_ensemble_fields", lambda engine: fields)
+    monkeypatch.setattr(rustwx_lanes, "find_ensemble_bin", lambda: Path("rw_ensbatch"))
+    monkeypatch.setattr(rustwx_lanes, "probe_ensemble_bin", lambda path: (True, "ok"))
+    monkeypatch.setattr(rustwx_lanes, "run_ensemble_renderer", engine)
+    code = cli.main(["enprod", str(root), "--out", str(out), "--engine", "rust", *argv])
+    return code, [(path.name, path.parent.name, json.loads(path.read_text(encoding="utf-8")))
+                  for path in sorted(render_layout.iter_rendered(out))]
+
+
+def test_every_hour_the_members_share_is_drawn_under_its_own_time(tmp_path, monkeypatch, capsys):
+    """THE BREAKAGE THIS PREVENTS (23 Dec 2026): 'all' drew the first hour and said nothing; hours sent one by one to one
+    folder overwrote each other within a day; and an hour of the 23rd was filed under the 22nd."""
+    code, maps = _drawn(monkeypatch, _three_members(tmp_path / "ens"), tmp_path / "png", "--field", "precip",
+                        "--products", "mean")
+    names = [stamp.replace(":", "-") for stamp in _HOURS]
+    assert code == 0
+    assert [(name, day, asked[4]) for name, day, asked in maps] == [
+        (f"precip-ens-mean_d01-3km_{stamp}.png", stamp[:10], [stamp]) for stamp in names]
+    for at in "012":
+        code, maps = _drawn(monkeypatch, tmp_path / "ens", tmp_path / "one", "--field", "precip", "--products", "mean",
+                            "--timeidx", at)
+        assert code == 0
+    assert [asked[4] for _, _, asked in maps] == [[stamp] for stamp in names]
+    code, _ = _drawn(monkeypatch, tmp_path / "ens", tmp_path / "none", "--field", "precip", "--products", "mean",
+                     "--timeidx", "3")
+    assert code == 2 and "share 3 valid time(s)" in capsys.readouterr().err
+
+
+def test_a_member_an_hour_short_never_mixes_two_hours(tmp_path, monkeypatch, capsys):
+    """THE BREAKAGE THIS PREVENTS (23 Dec 2026): with the second hour of member 1 missing, two members at 23Z and one at
+    00Z were averaged and nothing was said."""
+    root = _three_members(tmp_path / "ens", lacking={(1, 1)})
+    code, maps = _drawn(monkeypatch, root, tmp_path / "png", "--field", "precip", "--products", "mean")
+    assert code == 0
+    assert [asked[4] for _, _, asked in maps] == [["2026-12-22_22-00-00"], ["2026-12-23_00-00-00"]]
+    assert "2026-12-22_23:00:00, which not every member has" in " ".join(capsys.readouterr().err.split())
+
+
+def test_a_map_is_drawn_once_and_the_matched_mean_of_echo_and_rain_only(tmp_path, monkeypatch):
+    """THE BREAKAGE THIS PREVENTS (23 Dec 2026): a snow amount with six limits drew its mean, spread, largest value and
+    matched mean six times; and ten members of 12.7 to 13.5 m/s gave a "matched mean" wind of 21.8 m/s."""
+    root = _three_members(tmp_path / "ens", lacking={(m, h) for m in range(3) for h in (1, 2)})
+    code, maps = _drawn(monkeypatch, root, tmp_path / "png", "--field", "snow_10to1_total,refl,wspd10,precip",
+                        "--neighborhood-km", "0,40")
+    asked = [tuple(row[:4]) for _, _, row in maps]
+    assert code == 0 and len(asked) == len(set(asked))
+    snow = [row for row in asked if row[0] == "snow_10to1_total"]
+    assert sorted(row[1] for row in snow) == ["max", "mean"] + ["paintball"] * 6 + ["prob"] * 12 + ["spread"]
+    assert {row[0] for row in asked if row[1] == "pmm"} == {"refl", "precip"}
+    code, maps = _drawn(monkeypatch, root, tmp_path / "named", "--field", "wspd10", "--products", "pmm")
+    assert code == 0 and [row[1] for _, _, row in maps] == ["pmm"]

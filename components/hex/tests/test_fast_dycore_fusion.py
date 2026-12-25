@@ -79,6 +79,12 @@ def test_regional_scrub_skip_audited_allowlist_and_respects_flags(monkeypatch):
     # P1-3: rho_edge_fast_v841 must NOT skip regional scrub (padded edge needs 0.0 pool value)
     cache.post_launch("rho_edge_fast_v841", (), module_key="hexcore.cuda_dycore_fast_v841.v6")
     assert calls == [("rho_edge_fast_v841", "hexcore.cuda_dycore_fast_v841.v6")]
+    # The recovered theta_m: the garbage cell is 1.0/1.0, its pool value 0.0, and the edges of the two specified-zone
+    # rows read it (native theta_m(nCells+1); rthdynten of zones 6 and 7 was 2e-3 K/s off).
+    calls.clear()
+    cache.post_launch("recover_cells_fast_v841", (), module_key="hexcore.cuda_dycore_fast_v841.v6")
+    assert calls == [("recover_cells_fast_v841", "hexcore.cuda_dycore_fast_v841.v6")]
+    calls[:] = [("rho_edge_fast_v841", "hexcore.cuda_dycore_fast_v841.v6")]
     cache.post_launch("k", (), module_key="hexcore.cuda_dynamics_v841")
     assert calls == [
         ("rho_edge_fast_v841", "hexcore.cuda_dycore_fast_v841.v6"),
@@ -285,3 +291,19 @@ def test_horizontal_fast_no_missing_vertex_symbol_and_no_fp64_trig_in_dycore():
         no_comments = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
         no_comments = re.sub(r"//.*", "", no_comments)
         assert re.search(r"\bdouble\b", no_comments) is None, f"Found explicit double in {name}"
+
+
+def test_the_passes_before_a_subcycle_capture_launch_what_the_capture_will(monkeypatch):
+    """An inner acoustic graph there leaves the captured kernels to be loaded inside the capture, which refuses it."""
+    from types import SimpleNamespace as NS
+    from woof.hex import cuda_acoustic_fast_v841 as fast
+    from woof.hex.cuda_subcycle_graphs import graph_launch_scope
+    for name in ("WOOF_HEX_ACOUSTIC_GRAPH", "WOOF_HEX_CUDA_GRAPHS"):
+        monkeypatch.delenv(name, raising=False)
+    cp = NS(cuda=NS(get_current_stream=lambda: NS(is_capturing=lambda: False), alloc_pinned_memory=None,
+                    runtime=NS(streamCaptureModeThreadLocal=1)))
+    cache = NS(post_launch=None)
+    assert fast._acoustic_graph_enabled(cp, cache)
+    with graph_launch_scope():
+        assert not fast._acoustic_graph_enabled(cp, cache)
+    assert fast._acoustic_graph_enabled(cp, cache)

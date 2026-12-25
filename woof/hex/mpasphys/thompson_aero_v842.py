@@ -462,10 +462,10 @@ def cuda_source(*, device_math_source: str, max_levels: int, workspace: bool = F
 def workspace_layout():
     """Workspace slots matching this module's numerical mode."""
     core = _shared_core()
-    return _workspace_layout(core._hex_numerics.mode())
+    return _workspace_layout(core.form())
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=3)
 def _workspace_layout(mode):
     core = _shared_core()
     return core._layout_from_source(cuda_source(device_math_source='// layout only', max_levels=core.MAX_LEVELS, workspace=True,
@@ -514,9 +514,15 @@ def launch_driver(fields: Mapping[str, Any], surface: Mapping[str, Any],
     if "WB1" in corrections:
         surface_names += ("cloudncv",)
     _fields({n:surface[n] for n in surface_names},shape=(nc,))
+    single = core.form() == "fast"
+    if single:
+        core.device_tables(tables, core.TABLE_ARGUMENTS, cp)
+    if core.OWN_SNOW_MOMENT in corrections:
+        tables = core.with_own_snow_moment(tables, cp)
+        corrections = tuple(c for c in corrections if c != core.OWN_SNOW_MOMENT)
     for name,expected in core.TABLE_SHAPES.items():
         array = tables[name]
-        dtype = cp.float32 if name == "tnccn_act" else cp.float64
+        dtype = cp.float32 if single or name == "tnccn_act" else cp.float64
         if (not isinstance(array,cp.ndarray) or array.shape != expected or array.dtype != dtype
                 or not array.flags.f_contiguous or array.device.id != cp.cuda.Device().id):
             raise ValueError(f"{name} must preserve MPAS table shape {expected}, precision, Fortran order and device")
@@ -525,7 +531,7 @@ def launch_driver(fields: Mapping[str, Any], surface: Mapping[str, Any],
         raise ValueError("positive finite dt required by MPAS reciprocal timestep")
     field_names = (*core.FIELD_ARGUMENTS,*AEROSOL_FIELDS)
     workspace = core.workspace_enabled() if workspace is None else workspace
-    module = _aero_module(cp.cuda.Device().id,device_math_source,nz,workspace,_hex_numerics.mode(),tuple(corrections))
+    module = _aero_module(cp.cuda.Device().id,device_math_source,nz,workspace,core.form(),tuple(corrections))
     scalars = (np.int32(nz),np.int32(nc),dt_in,np.int32(has_reqc),np.int32(has_reqi),np.int32(has_reqs))
     table_args = tuple(tables[n] for n in core.TABLE_ARGUMENTS)
     if workspace:
@@ -700,7 +706,7 @@ def _run_bound_slot(call: Any) -> None:
         compare = shadow_driver(launch_driver, fields, p, maths, corrections)
         launch_driver(fields, p["surface"], p["tables"], dt=p["dt_microp"],
                       device_math_source=maths,
-                      **({"corrections": corrections} if "WB1" in corrections else {}),
+                      **({"corrections": corrections} if corrections else {}),
                       **{n:p[n] for n in ("has_reqc", "has_reqi", "has_reqs")})
         if compare is not None:
             compare()
@@ -708,6 +714,9 @@ def _run_bound_slot(call: Any) -> None:
         p["cloudnc"] += p["surface"]["cloudncv"]
     if call.flags.diagnostics:
         core.launch_radar(fields, p["diagnostics"], device_math_source=maths)
+    elif call.flags.reflectivity_1km:
+        from .thompson_low_reflectivity import launch as launch_1km
+        launch_1km(fields, p["diagnostics"], device_math_source=maths)
     if p.get("nest_look") is not None:
         # A trigger look's reflectivity (mpasphys/nest_look_v842): scratch only off a diagnostics step.
         p["nest_look"].form(fields, p["diagnostics"], diagnostics_formed=bool(call.flags.diagnostics),

@@ -6,6 +6,7 @@ import pytest
 
 from woof.core import preflight as pf, streaming
 from tilestream import autoplan
+import woof.core.state  # noqa: F401  (read before a test puts a stand-in cupy in its place)
 
 GIB = 1024 ** 3
 

@@ -1398,11 +1398,6 @@ fn parse_section4_coordinate_values(sec: &[u8], template: u16) -> Result<Vec<f64
                 _ => 36,
             };
             let count = read_u8(sec, base + 7)? as usize;
-            if count == 0 {
-                return Err(format!(
-                    "Section 4 template {template} has zero time ranges"
-                ));
-            }
             base + 12 + 12 * count
         }
         40 => 36,
@@ -1505,10 +1500,9 @@ fn parse_pdt_statistical_fields(
     if descriptor_end < base + 12 {
         return Err("Section 4 statistical interval header is truncated".into());
     }
+    // Zero ranges say nothing about what the values mean.  HRRR's first files (2014 to 23 Aug 2016) hold one such
+    // record, an empty accumulated WEASD at f00, beside 777 good ones: it stays listed, and unpacking it refuses.
     let n_specs = read_u8(sec, base + 7)?;
-    if n_specs == 0 {
-        return Err("Section 4 statistical interval has zero time ranges".into());
-    }
     if descriptor_end < base + 12 + usize::from(n_specs) * 12 {
         return Err("Section 4 statistical time-range specifications are truncated".into());
     }
@@ -1540,10 +1534,13 @@ fn parse_pdt_statistical_fields(
         });
     }
     // Retain the first-specification convenience fields for existing callers.
-    let first = &prod.statistical_time_ranges[0];
-    prod.statistical_process_type = Some(first.statistical_process_type);
-    prod.statistical_time_range_unit = Some(first.time_range_unit);
-    prod.time_range_length = Some(first.time_range_length);
+    if let Some(first) = prod.statistical_time_ranges.first() {
+        prod.statistical_process_type = Some(first.statistical_process_type);
+        prod.statistical_time_range_unit = Some(first.time_range_unit);
+        prod.time_range_length = Some(first.time_range_length);
+    } else {
+        prod.statistical_process_type = Some(255); // missing (Code Table 4.10): never taken for an instantaneous record
+    }
 
     Ok(())
 }
@@ -1989,6 +1986,40 @@ mod tests {
             assert!(parse_pdt_statistical_fields(&sec, &mut ProductDefinition::default(), base)
                 .unwrap_err().contains("specifications are truncated"));
         }
+    }
+
+    /// HRRR 2016-07-15 12Z, wrfnatf00, bytes 406076103 to 406076314: WEASD accumulated over no time range.
+    const EMPTY_WEASD: &str = concat!(
+        "475249420000000200000000000000d400000015010007000002010107e0070f0c00000001000000510300001d11f5000000",
+        "1e06000000000000000000000000000000000007070000042301428a500e249b0008024b76a00fa56ea0002dc6c0002dc6c0",
+        "0040024b76a0024b76a000000000000000000000003a0400000008010d0200530000000100000000010000000000ff000000",
+        "000007e0070f0c0000000000000001020100000000ff000000000000001505001d11f5000000000000000000000000000000",
+        "0606ff000000050737373737",
+    );
+
+    #[test]
+    fn a_record_without_a_time_range_stops_only_who_asks_for_it() {
+        let empty: Vec<u8> = (0..EMPTY_WEASD.len()).step_by(2)
+            .map(|i| u8::from_str_radix(&EMPTY_WEASD[i..i + 2], 16).unwrap()).collect();
+        // The same record with its one range counted: what the later files hold.
+        let mut good = empty.clone();
+        good[16 + 21 + 81 + 41] = 1;
+        let file = Grib2File::from_bytes(&[empty, good].concat()).unwrap();
+        let [empty, good] = &file.messages[..] else { panic!("both records are listed") };
+        assert_eq!((empty.product.parameter_category, empty.product.parameter_number), (1, 13));
+        assert_eq!(empty.product.number_of_time_ranges, Some(0));
+        assert!(empty.product.statistical_time_ranges.is_empty());
+        assert_eq!(empty.product.statistical_process_type, Some(255));
+        let rect = crate::grib2::StoredRect { rows: (0, 1), columns: (0, 2) };
+        for refused in [
+            crate::grib2::unpack_message(empty), crate::grib2::unpack_message_wps32(empty),
+            crate::grib2::unpack_message_scan_normalized_row_window(empty, 0, 1),
+            crate::grib2::unpack_message_stored_rect(empty, rect),
+        ] {
+            let why = refused.unwrap_err().to_string();
+            assert!(why.contains("discipline 0 category 1 number 13") && why.contains("zero time ranges"), "{why}");
+        }
+        assert_eq!(crate::grib2::unpack_message(good).unwrap(), vec![0.0; 1_905_141]);
     }
 
     #[test]

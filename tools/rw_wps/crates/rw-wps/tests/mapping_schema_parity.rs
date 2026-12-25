@@ -5,9 +5,9 @@ use rw_wps::mapping::{
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-const GFS_MAPPING_SHA256: &str = "5b0f41a7f4ddee1116ce8310dfd67827761413908d45402e1f55f32facc61d86";
+const GFS_MAPPING_SHA256: &str = "449df7217fdd67c32ba64b09ac886e3a45b86c434e046c5de5e6ef21f4235e87";
 const ERA5_MAPPING_SHA256: &str =
-    "d2c9ee08e45478a64e4d2bba689e9bad1d2e97bde713477ee2a4de26e31d7ad3";
+    "8b1f53ed5ac15e8bcbcf380e79d25840664a2bf0109b6d43a3230ee50166a50f";
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

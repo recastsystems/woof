@@ -3,8 +3,9 @@
 NCCL (BSD-3-Clause, https://github.com/NVIDIA/nccl) is loaded at run time and never shipped in the hex wheel.  It is
 found, in order, at ``WOOF_HEX_NCCL_LIBRARY``, in the ``nvidia.nccl`` pip package (its ``lib/libnccl.so.2``; the
 licence file inside that wheel is NCCL's BSD-3 text), or as ``libnccl.so.2`` on the loader path (a source build in a
-baked image).  Nothing else in hex needs it: one host without ``--samehost-transport nccl`` keeps the shared-memory
-process transport.
+baked image).  The gpu-cu12 and gpu-cu13 extras install the wheel on Linux (0.7.15), so ``--samehost-transport
+auto`` takes NCCL on a host whose cards all reach each other (:mod:`woof.hex.samehost_auto`); without it a host keeps
+the shared-memory process transport.
 
 Only the calls hex makes are bound: unique id, rank init, send/recv inside groups, allreduce/allgather, abort,
 destroy and the asynchronous error query.  ctypes releases the GIL around every foreign call, so a rank thread
@@ -95,8 +96,9 @@ def library():
         if lib is None:
             raise NcclError("NCCL/RCCL is not installed: the halo transport needs librccl.so on AMD, libnccl.so.2 on NVIDIA "
                             "(WOOF_HEX_RCCL_LIBRARY / WOOF_HEX_NCCL_LIBRARY may name an installed library). "
-                            "On NVIDIA, `pip install nvidia-nccl-cu12` in this environment, on every host of a "
-                            "--hosts run, gives it (the gpu extras do not carry it); "
+                            "On NVIDIA, `pip install nvidia-nccl-cu12` (nvidia-nccl-cu13 on CUDA 13) in this "
+                            "environment, on every host of a --hosts run, gives it; the gpu-cu12 and gpu-cu13 extras "
+                            "carry it on Linux since 0.8.0; "
                             + "; ".join(errors))
         p, v, i, s = ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t
         lib.ncclGetVersion.argtypes = [ctypes.POINTER(ctypes.c_int)]

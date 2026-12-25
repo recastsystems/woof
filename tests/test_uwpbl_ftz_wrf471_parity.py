@@ -1039,7 +1039,8 @@ def test_float32_boundary_site_counts():
     executable_sha256 = {
         # Re-pinned 2026-10-07: the calm-wind guard (tests/test_uwpbl_calm_wind.py)
         # adds one R8 comparison and assignment, no float32 boundary call.
-        'uwpbl_driver.cuh': '800d92ea72aeb6d6721d49e93794687b89167db342ffddf9c778dcd60944fb3d',
+        # Re-pinned 2026-12-22 for 0769e285121 (no one-way rounding): the counts above are unchanged.
+        'uwpbl_driver.cuh': '9a968c40855e1cf04e7ab26bd2f9f2e322e9cac9595aae3716ba539b209cb58c',
         'uwpbl.cu': '844ff2858dbee2657978f3913f43a431f673e90d1dcfc2fc0543e25750362bb5',
     }
     total = 0

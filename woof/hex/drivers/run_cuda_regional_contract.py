@@ -839,6 +839,9 @@ def _host_scalar_boundary(b: Bundle):
         dt=_DT,
         dt_rk=dt_rk,
     )
+    host_held = b.scalars_stage.copy()
+    regional_v841.bdy_adjust_scalars(b.mesh, masks=b.masks, mesh_scaling_regional_cell=b.scaling_cell, scalars_new=host_held,
+                                     scalars_driving=driving, dt=_DT, dt_rk=dt_rk, held=True)
     host_set = b.scalars_stage.copy()
     regional_v841.bdy_set_scalars(
         masks=b.masks, scalars_new=host_set, scalars_driving=driving
@@ -846,41 +849,42 @@ def _host_scalar_boundary(b: Bundle):
     host_clamped = b.scalars_stage.copy()
     regional_v841.clamp_negative_scalars(host_clamped)
 
-    return dt_rk, driving, host_adjust, host_set, host_clamped
+    return dt_rk, driving, host_adjust, host_held, host_set, host_clamped
 
 
 def deck_scalar_boundary(ctx: Context) -> dict[str, Any]:
     b = ctx.b
-    dt_rk, driving, host_adjust, host_set, host_clamped = b.reference("scalar_boundary", lambda: _host_scalar_boundary(b))
+    dt_rk, driving, host_adjust, host_held, host_set, host_clamped = b.reference("scalar_boundary", lambda: _host_scalar_boundary(b))
     ntracers = int(b.scalars_stage.shape[0])
     ten_dt = np.float32(np.float32(10.0) * np.float32(_DT))
-    d_adjust = b.dev(b.scalars_stage)
+    d_adjust, d_held = b.dev(b.scalars_stage), b.dev(b.scalars_stage)
     d_driving = b.dev(driving)
-    d_updates = ctx.cp.zeros_like(d_adjust)
-    ctx.k.launch(
-        "regional_bdy_adjust_scalars_compute_v841",
-        max(ctx.masks.n_relax_cells + ctx.masks.n_spec_cells, 1),
-        (
-            np.int32(ntracers), np.int32(b.nlev), np.int32(b.ncells),
-            np.int32(b.nedges), np.int32(b.max_edges),
-            np.int32(ctx.masks.n_relax_cells),
-            np.int32(ctx.masks.n_spec_cells), ten_dt, np.float32(dt_rk),
-            _RELAX_ZONE, ctx.masks.relax_cells, ctx.masks.spec_cells,
-            ctx.masks.bdy_mask_cell, ctx.mesh_scaling_cell,
-            ctx.n_edges_on_cell, ctx.edges_on_cell, ctx.cells_on_edge,
-            ctx.edge_sign_on_cell, ctx.dv_edge, ctx.inv_dc_edge,
-            d_adjust, d_driving, d_updates,
-        ),
-    )
-    ctx.k.launch(
-        "regional_bdy_adjust_scalars_copyback_v841",
-        max(ctx.masks.n_nudged_cells, 1),
-        (
-            np.int32(ntracers), np.int32(b.nlev), np.int32(b.ncells),
-            np.int32(ctx.masks.n_nudged_cells), ctx.masks.nudged_cells,
-            d_updates, d_adjust,
-        ),
-    )
+    for pull, target in (("regional_bdy_adjust_scalars_compute_v841", d_adjust), ("regional_bdy_adjust_scalars_held_v841", d_held)):
+        d_updates = ctx.cp.zeros_like(target)
+        ctx.k.launch(
+            pull,
+            max(ctx.masks.n_relax_cells + ctx.masks.n_spec_cells, 1),
+            (
+                np.int32(ntracers), np.int32(b.nlev), np.int32(b.ncells),
+                np.int32(b.nedges), np.int32(b.max_edges),
+                np.int32(ctx.masks.n_relax_cells),
+                np.int32(ctx.masks.n_spec_cells), ten_dt, np.float32(dt_rk),
+                _RELAX_ZONE, ctx.masks.relax_cells, ctx.masks.spec_cells,
+                ctx.masks.bdy_mask_cell, ctx.mesh_scaling_cell,
+                ctx.n_edges_on_cell, ctx.edges_on_cell, ctx.cells_on_edge,
+                ctx.edge_sign_on_cell, ctx.dv_edge, ctx.inv_dc_edge,
+                target, d_driving, d_updates,
+            ),
+        )
+        ctx.k.launch(
+            "regional_bdy_adjust_scalars_copyback_v841",
+            max(ctx.masks.n_nudged_cells, 1),
+            (
+                np.int32(ntracers), np.int32(b.nlev), np.int32(b.ncells),
+                np.int32(ctx.masks.n_nudged_cells), ctx.masks.nudged_cells,
+                d_updates, target,
+            ),
+        )
     d_set = b.dev(b.scalars_stage)
     ctx.k.launch(
         "regional_bdy_set_scalars_v841",
@@ -899,6 +903,7 @@ def deck_scalar_boundary(ctx: Context) -> dict[str, Any]:
     )
     return {
         "bdy_adjust_scalars": (host_adjust, b.host(d_adjust)),
+        "bdy_adjust_scalars_held": (host_held, b.host(d_held)),
         "bdy_set_scalars": (host_set, b.host(d_set)),
         "clamp_negative_scalars": (host_clamped, b.host(d_clamped)),
     }
@@ -1325,6 +1330,7 @@ DECKS: tuple[Deck, ...] = (
         "scalar-boundary",
         (
             "regional_bdy_adjust_scalars_compute_v841",
+            "regional_bdy_adjust_scalars_held_v841",
             "regional_bdy_adjust_scalars_copyback_v841",
             "regional_bdy_set_scalars_v841",
             "regional_clamp_negative_scalars_v841",

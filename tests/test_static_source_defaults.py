@@ -193,7 +193,7 @@ def test_a_shipped_config_on_its_own_cone_builds_from_wps_geog(path):
     "Prepare root static fields" in 2.8.6 staging (the case grid's
     projection differs) because a row they never named was applied by
     default.  The file is set aside (no field of it is taken) and the
-    carrier holds only the row's WPS_GEOG soil datasets for another cone;
+    carrier holds only the row's soil types for another cone;
     the declared form of the same row still refuses their 3 km root grid
     by name."""
     import tomllib
@@ -213,7 +213,7 @@ def test_a_shipped_config_on_its_own_cone_builds_from_wps_geog(path):
     carrier = resolve_static_highres(raw, source=str(path), base_dir=path.parent)
     held = carrier.static_source
     assert held.id == row_id and held.recipe_only and held.engine_names() == ()
-    assert record["geog_data_res"] == "bnu_soil_30s"
+    assert "geog_data_res" not in record
     exp = experiment_from_text(text, source=str(path))
     root = grids_from_projection_config(exp)[0]
     # The builder reads the grid; it sees the same record as the table.
@@ -353,7 +353,7 @@ def test_native_root_receipt_says_a_defaulted_source_was_set_aside(tmp_path, mon
     (selection,), receipt = _native_root(tmp_path / "off", monkeypatch)
     assert selection.static_source.recipe_only
     record = receipt["static_source_fallback"]["d01"]
-    assert record["geog_data_res"] == "bnu_soil_30s"
+    assert "geog_data_res" not in record
     assert record["id"] == "hrrr-conus-v4"
     assert record["reason"] == DEFAULTED_FALLBACK_REASON
     assert record["used"] == "WPS_GEOG"

@@ -72,6 +72,19 @@ def _async_d2h(src_gpu: cp.ndarray, dst_pinned: np.ndarray, stream: cp.cuda.Stre
     )
 
 
+def roughness_of_files(files: Sequence[Path | str]) -> Tuple[Optional[np.ndarray], str]:
+    """(znt of the whole mesh in m, the file it is from) of the first file that has it, or (None, "guessed ...").
+
+    The first window of a chain starts from a forecast frame, which has the roughness length; the later ones start from an
+    analysis file, which has not. The breakage this prevents: the inner model then guessed it from the greenness of the
+    plants, ground drag was 14 % too weak over land on the mean and by a third or more in one cell of ten."""
+    for path in files:
+        with nc.Dataset(str(path), "r") as ds:
+            if "znt" in ds.variables:
+                return np.asarray(ds.variables["znt"][0], dtype=np.float32), str(path)
+    return None, "guessed from the greenness of the plants: no file of the window has znt"
+
+
 def _parse_utc_epoch_from_nc(nc_path: Path) -> float:
     """Parse UTC timestamp from MPAS NetCDF xtime/Times or filename; fallback to current UTC hour."""
     m = re.search(r"(\d{4})-(\d{2})-(\d{2})_(\d{2})\.(\d{2})\.(\d{2})", nc_path.name)
@@ -124,6 +137,7 @@ class InnerPhysicsCompiledHrrrv5Model(FastCompiledHrrrv5Model):
         use_pinned_snaps: bool = True,
         hbm_snap_slots: Optional[int] = None,
         host_snap_slots: Optional[int] = None,
+        bg_end_nc: Optional[Path | str] = None,
         **kwargs,
     ) -> None:
         super().__init__(
@@ -163,7 +177,7 @@ class InnerPhysicsCompiledHrrrv5Model(FastCompiledHrrrv5Model):
             self.metrics["tempo_twin_class"] = "SmoothTempo325F32Twin"
 
         # Load real static & background surface/soil/radiation fields from init_nc + bg_nc
-        self._load_surface_and_soil_fields(Path(init_nc), Path(bg_nc))
+        self._load_surface_and_soil_fields(Path(init_nc), Path(bg_nc), bg_end_nc)
 
         # Instantiate pure-FP32 (0 .f64 PTX) inner-physics CUDA modules
         self.ptx_verification = get_ptx_verification_receipts()
@@ -298,7 +312,7 @@ class InnerPhysicsCompiledHrrrv5Model(FastCompiledHrrrv5Model):
         out[self.n_cells:] = out[0]
         return cp.asarray(out)
 
-    def _load_surface_and_soil_fields(self, init_nc: Path, bg_nc: Path) -> None:
+    def _load_surface_and_soil_fields(self, init_nc: Path, bg_nc: Path, bg_end_nc: Optional[Path | str] = None) -> None:
         nC, nCp, nz = self.n_cells, self.n_cells_pad, self.nz
         month_idx = max(0, min(11, dt.datetime.fromtimestamp(self.t0_utc_epoch, tz=dt.timezone.utc).month - 1))
         c_l2g = (
@@ -359,10 +373,12 @@ class InnerPhysicsCompiledHrrrv5Model(FastCompiledHrrrv5Model):
             tslb_h = _sel(np.asarray(ds.variables["tslb"][0], dtype=np.float32)) if "tslb" in ds.variables else init_tslb
             sm_h = _sel(np.asarray(ds.variables["smois"][0, :, 0], dtype=np.float32)) if "smois" in ds.variables else init_smois
             vf_h = _sel(np.asarray(ds.variables["vegfra"][0], dtype=np.float32)) if "vegfra" in ds.variables else init_veg
-            if "znt" in ds.variables:
-                z0_h = _sel(np.asarray(ds.variables["znt"][0], dtype=np.float32))
-            else:
-                z0_h = np.where(lm_h > 0.5, 0.08 + 0.35 * np.clip(vf_h * 0.01, 0.0, 1.0), 0.0002).astype(np.float32)
+        znt, self.roughness_from = roughness_of_files([p for p in (bg_nc, bg_end_nc) if p is not None])
+        if znt is not None:
+            z0_h = _sel(znt)
+        else:
+            z0_h = np.where(lm_h > 0.5, 0.08 + 0.35 * np.clip(vf_h * 0.01, 0.0, 1.0), 0.0002).astype(np.float32)
+            print(f"[woof-rda] the inner model's roughness length is {self.roughness_from}", flush=True)
 
         self.tskin0_host = ts_h.copy()
         self.tsoil0_host = tslb_h[:, 0].copy()
@@ -2318,12 +2334,15 @@ class InnerPhysicsCompiledHrrrv5Model(FastCompiledHrrrv5Model):
         When bg_state_pad (the v==0 background trajectory endpoint) is provided, applies the pure
         DA increment (state_pad - bg_state_pad) directly onto the NetCDF's RUC skin & soil layers,
         eliminating any 2-layer-vs-9-layer LSM climatology offset and preserving exact zero-shock at v==0!
+
+        The skin and the top soil level (at the surface in RUC) get the same change, the levels at 1, 4 and 10 cm 0.84,
+        0.48 and 0.15 of it, what HRRR's own errors show at midday. The breakage this prevents: the top level took half
+        of the skin's change and half of the inner model's soil layer, the file then held two temperatures for one
+        surface (1.34 K apart on 20 Aug 2026), and the forecast's first step pulled them together.
         """
         nC = self.n_cells
         ts_new = cp.asnumpy(state_pad["tskin"][:nC]).astype(np.float32)
-        t1_new = cp.asnumpy(state_pad["tsoil"][:nC]).astype(np.float32)
         ts_bg = cp.asnumpy(bg_state_pad["tskin"][:nC]).astype(np.float32) if bg_state_pad is not None else None
-        t1_bg = cp.asnumpy(bg_state_pad["tsoil"][:nC]).astype(np.float32) if bg_state_pad is not None else None
         lm = cp.asnumpy(self.landmask_d[:nC]) > 0.5
         keep = cp.asnumpy(self.cell_keep_d[:nC]) > 0.5
         m_upd = lm & keep
@@ -2331,26 +2350,26 @@ class InnerPhysicsCompiledHrrrv5Model(FastCompiledHrrrv5Model):
         stats: Dict[str, float] = {}
         with nc.Dataset(str(nc_path), "r+") as ds:
             dts_applied = np.zeros((nC,), dtype=np.float32)
+            # The forecast's own ground takes no floor: up to 1.2.11 all ground colder than 240 K was written as 240 K.
+            snow = None if "snowc" not in ds.variables else np.clip(np.nan_to_num(np.ma.filled(
+                ds.variables["snowc"][0], 0.0).astype(np.float32)), 0.0, 1.0)
             if "skintemp" in ds.variables:
                 ts_old = np.asarray(ds.variables["skintemp"][0], dtype=np.float32)
                 raw_dts = (ts_new - ts_bg) if ts_bg is not None else (ts_new - ts_old)
                 dts = np.where(m_upd, np.clip(raw_dts, -5.0, 5.0), 0.0).astype(np.float32)
+                if snow is not None:    # snow melts at 0 C: the change does not lift a snow surface over it
+                    dts = np.where(snow > 0.5, np.minimum(dts, np.maximum(273.15 - ts_old, 0.0)), dts).astype(np.float32)
                 dts_applied = dts
-                ds.variables["skintemp"][0, :] = np.clip(ts_old + dts, 240.0, 340.0)
+                ds.variables["skintemp"][0, :] = ts_old + dts
                 stats["skintemp_rmse_inc_K"] = float(np.sqrt(np.mean(dts[m_upd] ** 2))) if np.any(m_upd) else 0.0
                 stats["skintemp_mean_inc_K"] = float(np.mean(dts[m_upd])) if np.any(m_upd) else 0.0
                 stats["skintemp_max_abs_inc_K"] = float(np.max(np.abs(dts)))
 
             if "tslb" in ds.variables:
                 tslb = np.asarray(ds.variables["tslb"][0], dtype=np.float32)
-                raw_dt1 = (t1_new - t1_bg) if t1_bg is not None else (t1_new - tslb[:, 0])
-                # Coherent RUC top-soil thermal adjustment: combine evolved tsoil increment + skin equilibrium
-                dt1 = np.where(m_upd, np.clip(0.5 * raw_dt1 + 0.5 * dts_applied, -4.0, 4.0), 0.0).astype(np.float32)
-                tslb[:, 0] = np.clip(tslb[:, 0] + dt1, 240.0, 340.0)
-                if tslb.shape[1] > 1:
-                    tslb[:, 1] = np.clip(tslb[:, 1] + 0.65 * dt1, 240.0, 340.0)
-                if tslb.shape[1] > 2:
-                    tslb[:, 2] = np.clip(tslb[:, 2] + 0.35 * dt1, 240.0, 340.0)
+                dt1 = dts_applied if snow is None else dts_applied * (1.0 - snow)    # snow keeps a 15 minute change of its surface from the soil below
+                for level, share in enumerate((1.0, 0.84, 0.48, 0.15)[: tslb.shape[1]]):
+                    tslb[:, level] = tslb[:, level] + np.float32(share) * dt1
                 ds.variables["tslb"][0, :, :] = tslb
                 stats["tslb0_rmse_inc_K"] = float(np.sqrt(np.mean(dt1[m_upd] ** 2))) if np.any(m_upd) else 0.0
                 stats["tslb0_mean_inc_K"] = float(np.mean(dt1[m_upd])) if np.any(m_upd) else 0.0
@@ -2374,7 +2393,6 @@ class InnerPhysicsCompiledHrrrv5Model(FastCompiledHrrrv5Model):
                             dv = np.where(keep, np.clip(raw_dv, -cap_v, cap_v), 0.0).astype(np.float32)
                             new_v = old_v + dv
                             if vn == "t2m":
-                                new_v = np.clip(new_v, 220.0, 340.0)
                                 t2m_new_arr = new_v
                             elif vn == "q2":
                                 new_v = np.clip(new_v, 1.0e-7, 0.035)
@@ -2487,44 +2505,22 @@ class InnerPhysicsCompiledHrrrv5Model(FastCompiledHrrrv5Model):
         write_trajectory_endpoint_to_init_nc(self, ep_inc, tmp_t, Path(out_nc), valid_time_mpas)
         tmp_t.unlink(missing_ok=True)
 
-        # Smooth physical safety caps on storm-displacement dipoles + exact MPAS EOS consistency
-        # (guarantees zero CFL shock when outer-loop hrrrv5 launches from bg_end_nc + increment!)
+        limited: Dict[str, int] = {}
         if Path(bg_end_nc).is_file():
+            from .writer_limits import limit_change
+
             with nc.Dataset(str(bg_end_nc), "r") as dh, nc.Dataset(str(out_nc), "r+") as da:
-                for vn, cap in (("u", 12.0), ("w", 5.0), ("theta", 5.0), ("qv", 0.005)):
-                    if vn in da.variables and vn in dh.variables:
-                        c = np.asarray(dh[vn][0], dtype=np.float32)
-                        a = np.asarray(da[vn][0], dtype=np.float32)
-                        val = c + np.clip(a - c, -cap, cap)
-                        if vn == "qv":
-                            val = np.clip(val, 1.0e-7, 0.035)
-                        elif vn == "theta":
-                            val = np.clip(val, 180.0, 750.0)
-                        da[vn][0] = val
-                if "rho" in da.variables and "rho" in dh.variables:
-                    r_c = np.asarray(dh["rho"][0], dtype=np.float32)
-                    r_a = np.asarray(da["rho"][0], dtype=np.float32)
-                    r_new = np.maximum(0.02, r_c + np.clip(r_a - r_c, -0.02 * r_c, 0.02 * r_c))
-                    da["rho"][0] = r_new
-                    if "rho_zz" in da.variables and "zz" in da.variables:
-                        zz_h = np.asarray(da["zz"][:], dtype=np.float32)
-                        da["rho_zz"][0] = r_new / np.maximum(0.1, zz_h)
-                    th_h = np.asarray(da["theta"][0], dtype=np.float64)
-                    qv_h = np.asarray(da["qv"][0], dtype=np.float64)
-                    pres_h = P0 * np.power(np.maximum(1.0e-6, RD * r_new.astype(np.float64) * th_h * (1.0 + RVORD * qv_h) / P0), GAMMA)
-                    exner_h = np.power(np.maximum(100.0, pres_h) / P0, RCP)
-                    if "pressure" in da.variables:
-                        da["pressure"][0] = pres_h.astype(np.float32)
-                    if "exner" in da.variables:
-                        da["exner"][0] = exner_h.astype(np.float32)
-                    if "pressure_p" in da.variables and "pressure_base" in da.variables:
-                        da["pressure_p"][0] = (pres_h - np.asarray(da["pressure_base"][0], dtype=np.float64)).astype(np.float32)
-                for vn, hi in (("ni", 2.0e6), ("qnice", 2.0e6), ("nr", 2.0e5), ("qnrain", 2.0e5), ("qr", 0.008), ("qs", 0.006), ("qg", 0.008)):
-                    if vn in da.variables:
-                        da[vn][0] = np.clip(np.asarray(da[vn][0], dtype=np.float32), 0.0, hi)
+                limited = limit_change(
+                    dh, da,
+                    cell0=cp.asnumpy(self.coe_c0_d), cell1=cp.asnumpy(self.coe_c1_d),
+                    share0=cp.asnumpy(self.w0_e_d), share1=cp.asnumpy(self.w1_e_d),
+                    edge_free=cp.asnumpy(self.edge_keep_d[:nE]) > 0.5, dzw=np.asarray(self.vertical.dzw, dtype=np.float64),
+                    zz=np.asarray(self.vertical.zz, dtype=np.float64).T,
+                )
 
         # Apply coherent RUC skintemp + tslb[0..2] increment + incremental +0m T2m/Q2m/U10/V10 diagnostics
         stats = self.write_surface_soil_to_nc(out_nc, endpoint_opt, bg_state_pad=endpoint_bg, update_diagnostics=update_diagnostics)
+        stats["points_on_a_limit"] = limited
         return stats
 
     def close(self) -> None:

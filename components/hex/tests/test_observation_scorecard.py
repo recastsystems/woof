@@ -51,7 +51,8 @@ def test_markdown_uses_latest_lead_and_metadata_forecast_columns():
     assert "| mm / km | hex | third |" in text
 
 
-def test_forecast_hook_queues_without_scoring_or_gpu_lease_delay(tmp_path, monkeypatch):
+def test_the_background_scorer_is_queued_only_when_the_environment_asks_for_it(tmp_path, monkeypatch):
+    monkeypatch.setenv(scorecard.SCORING_ENV, "background")
     (tmp_path / "cuda-history.2026-10-10_12.00.00.nc").write_bytes(b"history inventory fixture")
     init = tmp_path / "init.nc"
     init.write_bytes(b"shared prepared inode fixture")

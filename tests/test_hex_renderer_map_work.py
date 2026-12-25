@@ -2,8 +2,8 @@
 
 THE BREAKAGE THIS PREVENTS (1.2.10, a real 3 km case): the hex forecast's maps are drawn by the renderer of the hex
 helper archive, and that program was without the map fixes the release notes listed. Every test of those fixes ran
-WOOF's other renderer and passed. tools/hex_renderer/ builds hex's renderer with WOOF's own patches, and the pins in
-woof/hex/data/engine-bridges.json name the patches and what the program says it has.
+WOOF's other renderer and passed. Since 1.2.12 the renderer is hex 0.8's own, whose source has WOOF's last patch (arrows
+with room); the pins in woof/hex/data/engine-bridges.json name what the program says it has.
 """
 import hashlib
 import json
@@ -14,7 +14,6 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-RECIPE = ROOT / "tools/hex_renderer"
 PINS = json.loads((ROOT / "woof/hex/data/engine-bridges.json").read_text(encoding="utf-8"))["source_prebuilts"]["files"]
 MAP_WORK = {"height-lines", "label-decimal", "contours-end-at-frame", "barbs-by-cells-shown", "quivers",
             "curved-quivers"}
@@ -24,13 +23,9 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_the_pinned_renderer_names_the_map_work_and_the_patches_of_this_tree():
+def test_the_pinned_renderer_names_the_map_work():
     built = PINS["rw_wrfbatch"]["provenance"]
     assert set(built["maps"][1:]) >= MAP_WORK
-    if not RECIPE.is_dir():
-        pytest.skip("the renderer's recipe is in the source tree, not in an installation")
-    assert built["woof_patches"] == {p.name: sha(p) for p in sorted((RECIPE / "patches").glob("*.patch"))}, (
-        "a patch changed after the renderer was built: run tools/hex_renderer/in_image.sh and pin what it builds")
 
 
 def test_the_renderer_and_its_companions_are_one_build():

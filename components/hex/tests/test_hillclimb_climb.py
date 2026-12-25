@@ -263,3 +263,43 @@ def test_the_gradient_s_mesh_is_one_whose_window_was_run(monkeypatch):
         assert C.grad_mesh(steps, metric) == mesh, (free, steps, metric)
     from woof.hex.global_door import load_table
     assert {row for row, _dt, _mib in C.GRAD_MESH.values()} <= {r["id"] for r in load_table()["rows"]}       # its start can be made
+
+
+def _receipt(folder, name, values):
+    path = folder / f"{name}.json"
+    composite = sum(values.values()) / len(values)
+    path.write_text(json.dumps({"scores": {"composite": composite, "per_case": {
+        case: {"composite": {"value": value}} for case, value in values.items()}}}), encoding="utf-8")
+    return {"recipe_id": name, "composite": composite, "receipt": str(path), "cases": sorted(values)}
+
+
+def test_recipes_scored_on_different_cases_are_compared_on_the_common_ones(tmp_path):
+    # Case scores of the bench default on five dev cases, and a recipe that is 0.02 worse on every case it ran.
+    default = {"c-2025090700": -0.060, "c-2025060600": -0.066, "c-2025111500": -0.081, "c-2025010600": -0.290,
+               "c-2025022400": -0.330}
+    easy = {case: default[case] - 0.02 for case in list(default)[:3]}
+    climb = C.Climb(tmp_path / "climb")
+    wide, narrow = _receipt(tmp_path, "r-default", default), _receipt(tmp_path, "r-worse", easy)
+    read = lambda event: json.loads(open(event["receipt"], encoding="utf-8").read())["scores"]
+    delta = C.paired_delta(read(narrow), read(wide), resamples=200)
+    assert narrow["composite"] > wide["composite"]        # the easy cases alone look better
+    assert delta["mean"] == pytest.approx(-0.02) and delta["mean"] == pytest.approx(delta["paired_mean"])
+    assert "3 cases both scored" in delta["scope"]
+    climb.log("score", **wide)
+    climb.log("score", **narrow)
+    assert climb.incumbent()["recipe_id"] == "r-default"
+    climb.log("score", **_receipt(tmp_path, "r-better", {case: default[case] + 0.01 for case in list(default)[3:]}))
+    assert climb.incumbent()["recipe_id"] == "r-better"   # better on both cases it shares with the default
+    other = C.paired_delta({"composite": 0.1, "per_case": {"x": 0.1}}, {"composite": 0.0, "per_case": {"y": 0.0}})
+    assert other["mean"] is None and other["ci90"] is None
+
+
+def test_a_recipe_that_won_on_few_cases_is_not_the_measure_for_the_next(tmp_path):
+    """The default ran 5 cases, X only the hard ones and a little better; Y beat X there and was worse everywhere else."""
+    default = {"c-1": -0.060, "c-2": -0.066, "c-3": -0.081, "c-4": -0.290, "c-5": -0.330}
+    climb = C.Climb(tmp_path / "climb")
+    climb.log("score", **_receipt(tmp_path, "r-default", default))
+    climb.log("score", **_receipt(tmp_path, "r-x", {c: default[c] + .005 for c in ("c-4", "c-5")}))
+    assert climb.incumbent()["recipe_id"] == "r-x"
+    climb.log("score", **_receipt(tmp_path, "r-y", {c: v + (.008 if c in ("c-4", "c-5") else -.03) for c, v in default.items()}))
+    assert climb.incumbent()["recipe_id"] == "r-x"            # Y is worse than the default on the same five cases

@@ -352,7 +352,11 @@ def grid_highres_config(config, grid):
             or config.fields != "terrain"
             or float(grid.dx) > LAND_COVER_DEFAULT_MAX_DX_M + _DX_TOLERANCE_M):
         return config
-    return replace(config, fields="auto", landcover_source="auto")
+    from .external_source import takes_soil_cells
+    # The source's soil water stays on the source's soil types here too.
+    return replace(config, fields="auto", landcover_source="auto",
+                   soil_source=("wps-geog" if takes_soil_cells(config.static_source)
+                                else config.soil_source))
 
 
 def default_highres_cache_root() -> Path:

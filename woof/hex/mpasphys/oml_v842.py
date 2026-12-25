@@ -128,6 +128,79 @@ extern "C" __global__ void oml_init(const int n, const float hml0,
 """
 
 
+#: Where the column ends and the driver and initialization kernels begin in :data:`CUDA_SOURCE`.
+_DRIVER_MARK = "// MPAS mpas_atmphys_driver_oml.F:41-148: ocean mask, level 1, SST writeback.\n"
+
+#: The column of a default run: the same equations in binary64 (some sixty operations per ocean column), and a layer
+#: temperature and depth stored as one of the two neighbouring binary32 words, the nearer one the more often.
+#: THE BREAKAGE THIS PREVENTS: a binary32 word near 300 K moves in steps of 3.05e-5 K, and 150 W m-2 change a 50 m layer
+#: by 1.3e-5 K in an 18 s step. Rounded to nearest, as in MPAS, a layer that lost 150 W m-2 for two days cooled by
+#: 0.023 K for 0.122 K, one that gained as much warmed by 0.287 K, and at a 15 km globe's 90 s step 50 W m-2 of heating
+#: counted as 71. Choosing between the two words with the odds of the exact value keeps the mean change exact, needs no
+#: field beside MPAS's own (so restarts, moves and split runs carry it as they are) and depends only on the column's
+#: own words. Strict numerics keeps MPAS's arithmetic.
+FAST_COLUMN = r"""
+#define GPUWM_OWN_WIDTHS 1
+__device__ unsigned int oml_mix(unsigned int h, const float x)
+{
+    h ^= __float_as_uint(x); h *= 0x9E3779B1u; h ^= h >> 15; h *= 0x85EBCA77u; h ^= h >> 13;
+    return h;
+}
+__device__ float oml_word(const double x, unsigned int &h)
+{
+    const float near = (float)x;
+    const double miss = x-near;
+    if (miss == 0.) return near;
+    const float next = nextafterf(near, miss > 0. ? 3.e38f : -3.e38f);
+    h = oml_mix(h, near);
+    return fabs(miss) > fabs((double)next-near)*(h*(1./4294967296.)) ? next : near;
+}
+__device__ void oml_column(float &tml, const float t0ml, float &h,
+    const float h0, float &huml, float &hvml, float &tsk,
+    const float hfx, const float lh, const float gsw, const float glw,
+    const float tmoml, const float uair, const float vair, const float ust,
+    const float f, const float emiss, const float stbolt, const float g,
+    const float dt, const float gam, const float relaxation)
+{
+    const double told = tml, hold = h, t0 = t0ml, deep = h0, slope = gam;
+    const double bv2 = fmax((told-273.15)*1.e-5, 1.e-6)*g*slope;
+    const double a1 = (told-(t0-slope*(hold-deep)))*hold-0.5*slope*hold*hold;
+    const double q = (-(double)hfx-lh+gsw+(double)glw*emiss-(double)stbolt*emiss*told*told*told*told)/4200000.;
+    const double wspd = fmax(sqrt((double)uair*uair+(double)vair*vair), 1.e-10);
+    const double stress = 0.25*ust*ust*0.001/wspd;
+    double hu = huml, hv = hvml;
+    hu += dt*(f*hv+stress*uair);
+    hv += dt*(-f*hu+stress*vair);
+    const double a2 = a1+q*dt, b2 = hu*hu+hv*hv;
+    const double square = -a2/slope+sqrt(a2*a2/(slope*slope)+2.*b2/bv2);
+    double depth = fmax(sqrt(fmax(square, 0.)), hold), t = t0;
+    if (told >= tmoml && depth != 0.)
+        t = fmax(t0-slope*(depth-deep)+0.5*slope*depth+a2/depth, (double)tmoml);
+    if (relaxation > 0.f) {
+        t -= (t-t0)*dt/relaxation;
+        depth -= (depth-deep)*dt/relaxation;
+        hu -= hu*dt/relaxation;
+        hv -= hv*dt/relaxation;
+    }
+    unsigned int h_ = 0x2545F491u;
+    h_ = oml_mix(h_,hfx); h_ = oml_mix(h_,lh); h_ = oml_mix(h_,gsw); h_ = oml_mix(h_,glw);
+    huml = (float)hu; hvml = (float)hv;
+    h_ = oml_mix(h_,huml); h_ = oml_mix(h_,hvml); h_ = oml_mix(h_,ust);
+    tml = oml_word(t,h_); h = oml_word(depth,h_);
+    tsk = tml;
+}
+"""
+
+
+def _source(header: str) -> str:
+    """The module this process compiles: MPAS's words under strict numerics, :data:`FAST_COLUMN` in a default run."""
+    from .binary32_source import default_text, form
+    if form() != "fast":
+        return default_text(header + "\n" + CUDA_SOURCE)
+    driver = CUDA_SOURCE[CUDA_SOURCE.index(_DRIVER_MARK):]
+    return FAST_COLUMN + default_text(header + "\n" + driver)
+
+
 def _kernels():
     """The OML kernels loaded on the calling card."""
     import cupy as cp
@@ -146,7 +219,7 @@ def _kernels_on(device: int):
     # NATIVE-DEFECT-POLICY.md: RawModule appends forced FTZ, losing native
     # subnormal momentum words. Direct NVRTC preserves our explicit option.
     binary, _ = compiler.compile_using_nvrtc(
-        header + "\n" + CUDA_SOURCE,
+        _source(header),
         options=_hex_numerics.options(("--std=c++17", "--fmad=false", "--ftz=false",
                  "--prec-div=true", "--prec-sqrt=true")),
         arch=_compilation_target(device, xp=cp))
@@ -205,6 +278,22 @@ def oml1d(fields: Mapping[str, Any], *, u, v, coriolis, n_cells_solve: int,
             relaxation=relaxation, omega=0.)
 
 
+def _with_melting_snow(diag_physics: Mapping[str, Any], dt: float):
+    """The heat the surface takes from the layer: ``hfx``, and in a default run what melts the snow falling into it.
+
+    THE BREAKAGE THIS PREVENTS: MPAS's slab has no snow. Five millimetres a day are 19 W m-2 that the sea never lost.
+    Strict numerics keeps MPAS's own forcing. ``dt`` is the dynamics step, whose snowfall ``rainncv`` holds."""
+    from .binary32_source import form
+    hfx, snow, share = (diag_physics.get(name) for name in ("hfx", "rainncv", "sr"))
+    if form() == "strict" or snow is None or share is None:
+        return hfx
+    import cupy as cp
+    n = min(hfx.size, snow.size, share.size)
+    out = hfx.copy()
+    out[:n] += cp.maximum(snow[:n], 0) * cp.clip(share[:n], 0, 1) * np.float32(3.3358e5 / float(dt))
+    return out
+
+
 def driver_oml1d(configs: Mapping[str, Any], mesh: Mapping[str, Any],
                  diag: Mapping[str, Any], diag_physics: Mapping[str, Any],
                  sfc_input: Mapping[str, Any], *, dt_pbl: float,
@@ -214,6 +303,7 @@ def driver_oml1d(configs: Mapping[str, Any], mesh: Mapping[str, Any],
         return
     fields = {name: diag_physics[name] for name in STATE_FIELDS if name != "skintemp"}
     fields.update({name: sfc_input[name] for name in ("skintemp", "sst", "xland")})
+    fields["hfx"] = _with_melting_snow(diag_physics, configs.get("dynamics_dt") or dt_pbl)
     winds = [diag[name] for name in ("uReconstructZonal", "uReconstructMeridional")]
     for wind in winds:
         if wind.ndim != 2 or wind.shape[0] < 1:

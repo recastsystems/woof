@@ -534,3 +534,29 @@ def test_a_download_that_stops_growing_is_refused_after_the_budget(
     assert target.read_bytes() == _trickle_payload(30)
     assert fetch_file(_LANDCOVER_URL, target,
                       urlopen=_never_downloads).cache_hit
+
+
+def test_a_large_download_says_what_it_is_and_how_far_it_has_got(
+        tmp_path, monkeypatch, capsys):
+    """The global land-cover file took nine minutes with no line at all."""
+    clock = [0.0]
+    monkeypatch.setattr(highres_fetch.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(highres_fetch, "_CHUNK", len(PAYLOAD) // 4)
+
+    class Slow(io.BytesIO):
+        status, headers = 200, {"Content-Length": str(len(PAYLOAD))}
+
+        def read(self, size=-1):
+            clock[0] += 10.0
+            return super().read(size)
+
+    def fetched(name):
+        fetch_file(f"https://zenodo.org/{name}", tmp_path / name,
+                   urlopen=lambda url, offset: Slow(PAYLOAD))
+        return capsys.readouterr().err.splitlines()
+
+    assert fetched("small.tif") == []       # small files stay quiet
+    monkeypatch.setattr(highres_fetch, "PROGRESS_FROM_BYTES", 1000)
+    lines = fetched("land.tif")
+    assert "land.tif: downloading" in lines[0] and "zenodo.org" in lines[0]
+    assert len(lines) == 3 and all("MB/s, about" in line for line in lines[1:])

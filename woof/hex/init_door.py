@@ -32,6 +32,7 @@ from typing import Any
 from .host_identity import host_record
 from .errors import MpasPortError
 from .netcdf_lock import NETCDF
+from .water_start import inland_water_pass
 
 SURFACE_LEVEL_TAG = 200100.0
 _PROFILE_FIELDS = {"TT", "RH", "SPECHUMD", "GHT", "PRES", "PRESSURE", "UU", "VV"}
@@ -208,6 +209,8 @@ class MetInventory:
     map_sources: tuple[str, ...] = ()
     #: (latitude, longitude) spacing in degrees of the soil water's own grid; None off a regular latitude-longitude one.
     soil_spacing_deg: tuple[float, float] | None = None
+    #: The source its soil water names: ERA5's is read against another map of soils than the IFS's.
+    soil_source: str | None = None
 
 
 #: The first guess's hydrometeor masses and numbers rw_mpas_init reads under
@@ -240,7 +243,7 @@ def first_guess_hydrometeors(arguments, engine, fields) -> dict[str, Any]:
     f001 under observed 40-50 dBZ cells in Kansas, while the hrrrv5 route started with HRRR's own.
 
     Default yes (the improvement reaches both routes); no under strict numerics, the proof opt-in, where the init
-    must be native case 7's.  With a first guess that carries none of them (GFS, ERA5, IFS as their rows stand)
+    must be native case 7's.  With a first guess that carries none of them by level (IFS, ICON; an old ERA5 file)
     nothing is passed, so those inits keep the argument vector and the bytes they always had.  An engine that
     predates the flag is a loud named gap, never a refusal (woof.hex.correct_mode ruling)."""
     from . import numerics
@@ -303,166 +306,6 @@ def masked_skintemp(arguments, engine) -> dict[str, Any]:
     return record
 
 
-#: The source's first two soil layers, by the WPS names the case-7 dispatch reads (GFS and GEFS 0-10 and 10-40 cm,
-#: ERA5 and IFS 0-7 and 7-28 cm). Their mean, the soil temperature about the 10 cm interface, is the lagged surface
-#: temperature a small lake follows (see inland_water_temperature).
-INLAND_WATER_SOIL_FIELDS = (("ST000010", "ST010040"), ("ST000007", "ST007028"))
-#: Liquid water: below this the source's second soil layer says the ground (and a small lake) is frozen.
-INLAND_WATER_FREEZING_K = 273.15
-
-
-def _latlon_index(projection, nx: int, lat, lon):
-    """Fractional 0-based source indices (x along longitude, y along latitude) of a regular lat-lon WPS grid."""
-    import numpy as np
-
-    dlon = float(projection.delta_longitude)
-    dlat = float(projection.delta_latitude)
-    # Longitudes east of the grid's start in [0, 360): MPAS stores lonCell in [0, 2 pi), a WPS grid may start west of 0.
-    east = np.mod(np.asarray(lon, dtype=np.float64) - float(projection.start_longitude), 360.0)
-    x = east / dlon + (float(projection.start_i) - 1.0)
-    y = (np.asarray(lat, dtype=np.float64) - float(projection.start_latitude)) / dlat + (float(projection.start_j) - 1.0)
-    return x, y
-
-
-def inland_water_temperature(landsea, soil1, soil2, skin, projection, lat_deg, lon_deg, *, radius: int = 2):
-    """Which water cells the source does not resolve, and the surface temperature each one takes.
-
-    ``landsea``, ``soil1``, ``soil2`` and ``skin`` are the source's LANDSEA (1 land, 0 water), first- and
-    second-layer soil temperature and SKINTEMP slabs, shaped ``(nx, ny)`` as :class:`WpsIntermediateReader` yields
-    them, on a regular lat-lon grid.
-    A cell is unresolved water when no LANDSEA=0 point lies in the ``2*radius`` square of source points about it
-    (radius 2 is the sixteen-point stencil: about 50 km for GFS 0.25 degree). Its temperature is the bilinear mean
-    of the first two soil layers at the four source points about it, which are land; where that is below freezing
-    the source's own skin there, capped at freezing.  Returns ``(unresolved, value)`` over the given cells.
-    """
-    import numpy as np
-
-    nx, ny = landsea.shape
-    global_x = abs(nx * float(projection.delta_longitude) - 360.0) < 1e-3
-    x, y = _latlon_index(projection, nx, lat_deg, lon_deg)
-    i0 = np.floor(x).astype(np.int64)
-    j0 = np.floor(y).astype(np.int64)
-    fx = (x - i0).astype(np.float64)
-    fy = (y - j0).astype(np.float64)
-
-    def at(field, ii, jj):
-        ii = np.mod(ii, nx) if global_x else np.clip(ii, 0, nx - 1)
-        return field[ii, np.clip(jj, 0, ny - 1)]
-
-    water_near = np.zeros(i0.shape, dtype=bool)
-    for di in range(1 - radius, radius + 1):
-        for dj in range(1 - radius, radius + 1):
-            water_near |= at(landsea, i0 + di, j0 + dj) < 0.5
-    inside = (y >= 0) & (y <= ny - 1)
-    if not global_x:
-        inside &= (x >= 0) & (x <= nx - 1)
-    unresolved = inside & ~water_near
-
-    def bilinear(field):
-        return ((1 - fx) * (1 - fy) * at(field, i0, j0) + fx * (1 - fy) * at(field, i0 + 1, j0)
-                + (1 - fx) * fy * at(field, i0, j0 + 1) + fx * fy * at(field, i0 + 1, j0 + 1))
-
-    lagged = 0.5 * (bilinear(soil1.astype(np.float64)) + bilinear(soil2.astype(np.float64)))
-    frozen = np.minimum(bilinear(skin.astype(np.float64)), INLAND_WATER_FREEZING_K)
-    value = np.where(lagged >= INLAND_WATER_FREEZING_K, lagged, frozen).astype(np.float32)
-    return unresolved, value
-
-
-def inland_water_pass(out: Path, met: Path, skin_record: dict[str, Any]) -> dict[str, Any]:
-    """Unresolved inland water takes a lake temperature, not an ocean temperature searched from far away.
-
-    THE BREAKAGE THIS FIXES (woof hex 0.7.6, convection_permitting zoom globe 96 to 3 km about 35.5N 97.5W, GFS
-    2026-12-08 06Z, 10 Dec 2026): ``--masked-skintemp yes`` (the default since 2 Nov 2026, see
-    :func:`masked_skintemp`) gives a water cell only LANDSEA=0 source points, ending in an unbounded search.  GFS 0.25
-    degree resolves none of the reservoirs of Texas, Oklahoma and Kansas, so each searched to the nearest GFS water
-    point: Possum Kingdom, Arrowhead, Kickapoo and Ray Roberts started at 292.4 K, Lake Meredith at 295.6 K, Texoma
-    and the Oklahoma lakes at 284.8-286.6 K, where the land beside them was 273-278 K; 1,087 water cells in the core
-    sat 11.2 K over their land neighbours on average. With sst_update off the value held all run: 827 of the 1,093
-    core cells whose 2 m temperature stood more than 2 K over their neighbours at 09Z were these lakes (+3.95 K
-    mean, the hot dots on the site's WOOF-against-HRRR sheet), and a 96 km Karakoram water cell at 35.6N 76.5E sat
-    at 297.0 K under 251 K air (sensible 641, latent 1,290 W/m2 at f006).
-
-    A water cell with no source water within the sixteen-point stencil takes the mean of the source's first two
-    soil layers (GFS 0-10 and 10-40 cm), the soil temperature about 10 cm: the lagged surface temperature a small lake
-    follows, in the place of WRF's daily-mean air temperature for lakes (metgrid TAVGSFC). Against the five USGS lake
-    and reservoir water-temperature gauges of the region that hour (Hubbard Creek TX 286.0 K, Cheney KS 281.6 K,
-    Maumelle and Winona AR 285.8 K, Storm Lake IA 277.3 K) it is -0.9 to +0.4 K; the 10-40 cm layer alone is +2.9 to
-    +3.1 K and the 0-10 cm layer -2.1 to -4.6 K, and the searched value stood +6.3 and +10.7 K at Hubbard Creek and
-    Cheney. Measured on one night start (06Z); the first layer carries part of the day's cycle, so a daytime start
-    sits warmer by part of it. Where it is below freezing the cell keeps the
-    source's skin there, capped at 273.15 K. Water the source resolves, ice-covered water and land are untouched.
-    Applies where masked skintemp applied; strict numerics (native case 7, unmasked) is untouched.
-    """
-    import numpy as np
-    from netCDF4 import Dataset
-
-    record: dict[str, Any] = {"applied": False}
-    if not skin_record.get("applied"):
-        record["reason"] = "masked skintemp not applied: water cells keep native case 7's unmasked skin"
-        return record
-    from .wps_intermediate import WpsIntermediateReader
-
-    wanted = {"LANDSEA", "SKINTEMP", *(name for pair in INLAND_WATER_SOIL_FIELDS for name in pair)}
-    slabs: dict[str, Any] = {}
-    with WpsIntermediateReader(met) as reader:
-        for field in reader.iter_fields(include=wanted):
-            slabs.setdefault(field.field.upper(), field)
-    soil_names = next((pair for pair in INLAND_WATER_SOIL_FIELDS if all(name in slabs for name in pair)), None)
-    missing = [name for name in ("LANDSEA", "SKINTEMP") if name not in slabs]
-    if missing or soil_names is None:
-        record["reason"] = (f"the first guess lacks {', '.join(missing) or 'its first two soil layers'} "
-                            f"({' or '.join('+'.join(pair) for pair in INLAND_WATER_SOIL_FIELDS)}); "
-                            "unresolved water keeps the searched value")
-        print(f"woof hex init: named gap: inland water pass {record['reason']}", file=sys.stderr)
-        return record
-    landsea, soil1, soil2, skin = slabs["LANDSEA"], slabs[soil_names[0]], slabs[soil_names[1]], slabs["SKINTEMP"]
-    grids = {(s.nx, s.ny, s.projection) for s in (landsea, soil1, soil2, skin)}
-    if landsea.projection.name != "latlon" or len(grids) != 1:
-        record["reason"] = ("the first guess is not one regular lat-lon grid; a projected regional source (HRRR, "
-                            "HRDPS) resolves its own lakes")
-        return record
-
-    with NETCDF, Dataset(out, "r+") as ds:
-        ds.set_auto_mask(False)
-        land = np.asarray(ds["landmask"][:]).reshape(-1)
-        n = land.size
-        flat = lambda name: np.asarray(ds[name][:]).reshape(-1)[:n]  # noqa: E731
-        ice = np.zeros(n, dtype=np.float32)
-        for name in ("xice", "seaice"):
-            if name in ds.variables:
-                ice = np.maximum(ice, flat(name))
-        water = np.flatnonzero((land == 0) & (ice <= 0))
-        lat = np.degrees(np.asarray(ds["latCell"][:], dtype=np.float64))[water]
-        lon = np.degrees(np.asarray(ds["lonCell"][:], dtype=np.float64))[water]
-        unresolved, value = inland_water_temperature(landsea.values, soil1.values, soil2.values, skin.values,
-                                                     landsea.projection, lat, lon)
-        cells = water[unresolved]
-        value = value[unresolved]
-        before = flat("sst")[cells].astype(np.float64)
-        for name in ("skintemp", "sst", "tmn", "tslb"):
-            if name not in ds.variables:
-                continue
-            var = ds[name]
-            data = np.asarray(var[:])
-            axis = var.dimensions.index("nCells")
-            index = [slice(None)] * data.ndim
-            index[axis] = cells
-            shape = [1] * data.ndim
-            shape[axis] = cells.size
-            data[tuple(index)] = value.reshape(shape)
-            var[:] = data
-    record.update(applied=True, soil_fields=list(soil_names), water_cells=int(water.size),
-                  cells_changed=int(cells.size),
-                  rule="no LANDSEA=0 source point in the sixteen-point stencil: mean of the first two soil layers, "
-                       "or below 273.15 K the source skin capped at 273.15 K",
-                  fields=["skintemp", "sst", "tmn", "tslb"])
-    if cells.size:
-        change = value.astype(np.float64) - before
-        record.update(sst_before_mean_k=round(float(before.mean()), 3), sst_after_mean_k=round(float(value.mean()), 3),
-                      change_min_k=round(float(change.min()), 3), change_max_k=round(float(change.max()), 3))
-    return record
-
-
 def soil_grid_spacing(field) -> tuple[float, float] | None:
     """(latitude, longitude) spacing in degrees of a soil water record on a regular grid; None for any other record."""
 
@@ -492,12 +335,14 @@ def scan_met_file(met: Path, *, nfglevels: int, start_time: str) -> MetInventory
     map_sources: set[str] = set()
     valid_times: set[str] = set()
     profile_levels: set[float] = set()
-    soil_spacing = None
+    soil_spacing = soil_source = None
     try:
         with WpsIntermediateReader(met) as reader:
             for field in reader.iter_fields(load_values=False):
                 names.add(field.field)
                 soil_spacing = soil_grid_spacing(field) or soil_spacing
+                if field.field.startswith("SM"):
+                    soil_source = field.map_source.strip()
                 map_sources.add(field.map_source)
                 valid_times.add(field.valid_time)
                 if field.field in _PROFILE_FIELDS:
@@ -539,6 +384,7 @@ def scan_met_file(met: Path, *, nfglevels: int, start_time: str) -> MetInventory
         surface_level_present=True,
         map_sources=tuple(sorted(map_sources)),
         soil_spacing_deg=soil_spacing,
+        soil_source=soil_source,
     )
 
 
@@ -1058,7 +904,7 @@ def add_init_parser(commands: Any) -> None:
                              "where the init is MPAS-A v8.4.2 case 7's unmasked interpolation)")
     parser.add_argument("--condensate-balance", choices=("yes", "no"), default=None,
                         help="include cloud, rain, ice, snow and graupel in the final hydrostatic balance "
-                             "at fixed column mass (default yes; no under strict numerics, where the init "
+                             "at the source's lowest pressure (default yes; no under strict numerics, where the init "
                              "is the producer's own, as MPAS-A and NOAA's RRFS fork make it)")
     parser.add_argument("--receipt", type=Path, default=None, help="provenance receipt path")
     parser.add_argument("--physics-profile", help="profile initialization row, including verified monthly aerosols")
@@ -1092,10 +938,12 @@ def add_init_parser(commands: Any) -> None:
     rrfs.add_argument("--deep-soil-temperature", choices=("era5", "islscp-i"), default=None,
                       help="deep-soil temperature of a fork static built here (default era5: soiltemp_era5_1deg, "
                            "permissive; islscp-i is NOAA's soiltemp_1deg, licence unclear, selected by name only)")
-    rrfs.add_argument("--ruc-soil-step", choices=("corrected", "1d6e370e"), default=None,
+    rrfs.add_argument("--ruc-soil-step", choices=("corrected", "top-kept", "pull-332", "1d6e370e"), default=None,
                       help="how RUC's nine soil levels are made from a source's four soil layers: corrected (default) "
-                           "scales the water by the sum over all nine levels; 1d6e370e is the start program's own "
-                           "step, for comparison with NOAA's code ($WOOF_HEX_RUC_SOIL_STEP sets it on every start door)")
+                           "holds each layer at its middle and keeps the water of its two metres; top-kept is that "
+                           "without the drying of the surface to HRRR's own share of the water below it (experimental); pull-332 holds "
+                           "a layer at its lower edge, as the start program does, with the program's two wrong lines "
+                           "put right (strict numerics' step); 1d6e370e is the start program's own step, for comparison with NOAA's code ($WOOF_HEX_RUC_SOIL_STEP sets it on every start door)")
     parser.add_argument("--soil-remap", choices=("auto", "on", "off"), default="auto",
                         help="table-selected cold soil hydraulic conversion: auto (default) applies it where its "
                              "contract holds and otherwise keeps the cold-start soil, naming why; on refuses instead; "
@@ -1134,13 +982,13 @@ def _deep_soil_remap(arguments: argparse.Namespace, out: Path, land_surface: str
 
 
 def _source_soil(arguments: argparse.Namespace, out: Path, land_surface: str, fields,
-                 spacing_deg=None) -> dict[str, Any]:
+                 spacing_deg=None, soil_source=None) -> dict[str, Any]:
     """The source's soil water moved onto this init's land model (soil_wetness), with its receipt."""
 
     from .cycle.soil_wetness import convert_source_soil
     try:
         receipt = convert_source_soil(out, fields=fields, land_surface=land_surface, spacing_deg=spacing_deg,
-                                      enabled=getattr(arguments, "soil_remap", "auto") != "off")
+                                      soil_source=soil_source, enabled=getattr(arguments, "soil_remap", "auto") != "off")
     except Exception as error:
         # The soil may be half written: the init is removed rather than forecast.
         out.unlink(missing_ok=True)
@@ -1150,6 +998,98 @@ def _source_soil(arguments: argparse.Namespace, out: Path, land_surface: str, fi
               f"at {receipt['cells_converted']:,} land cells (source soil class: {receipt['source_soil_class']})",
               file=sys.stderr)
     return receipt
+
+
+def _snow_by_height(out: Path, met: Path, source_model: str | None, density: dict[str, Any]) -> dict[str, Any]:
+    """The source's snow kept to the heights its own points have it at (snow_placement), with its receipt."""
+
+    from .snow_placement import place_snow
+    try:
+        return place_snow(out, met, source_model=source_model, density=density)
+    except Exception as error:
+        out.unlink(missing_ok=True)
+        _refuse(f"the source's snow could not be placed by height and the init was removed: {error}")
+
+
+def _frozen_soil(out: Path, met: Path) -> dict[str, Any]:
+    """Soil that the source holds frozen and too cold, repaired (frozen_soil), with its receipt."""
+
+    from .frozen_soil import repair, spoken
+    try:
+        receipt = repair(out, met)
+    except Exception as error:
+        out.unlink(missing_ok=True)
+        _refuse(f"the source's frozen soil could not be repaired and the init was removed: {error}")
+    if line := spoken(receipt):
+        print(line, file=sys.stderr)
+    return receipt
+
+
+def _ridge_temperature(out: Path, met: Path) -> dict[str, Any]:
+    """Skin and upper soil of ground above the source's own, by the fall of the source's air (ridge_temperature), with its
+    receipt."""
+
+    from .ridge_temperature import carry
+    try:
+        return carry(out, met)
+    except Exception as error:
+        out.unlink(missing_ok=True)
+        _refuse(f"the temperature of high ground could not be given to the init, which was removed: {error}")
+
+
+def _column_cloud(out: Path, met: Path, choice: str) -> dict[str, Any]:
+    """The cloud of a source that publishes it for the whole column, put into the start's levels, with its receipt."""
+
+    from .column_cloud import place_cloud
+    try:
+        return place_cloud(out, met, wanted=choice == "yes")
+    except Exception as error:
+        out.unlink(missing_ok=True)
+        _refuse(f"the source's cloud could not be placed and the init was removed: {error}")
+
+
+def _snow_depth(out: Path, met: Path, placed: dict[str, Any]) -> dict[str, Any]:
+    """The source's own snow depth in place of a fixed density (snow_depth), with its receipt."""
+
+    from .snow_depth import place_depth
+    try:
+        return place_depth(out, met, placed)
+    except Exception as error:
+        out.unlink(missing_ok=True)
+        _refuse(f"the source's snow depth could not be given to the init, which was removed: {error}")
+
+
+def _observed_snow(out: Path, start_time: str) -> dict[str, Any]:
+    """The US snow analysis at the hour of the start in place of the source's snow (snow_analysis), with its receipt."""
+
+    from .snow_analysis import observed_snow
+    try:
+        return observed_snow(out, start_time)
+    except Exception as error:
+        out.unlink(missing_ok=True)
+        _refuse(f"the snow analysis could not be given to the init, which was removed: {error}")
+
+
+def _ice_thickness(out: Path, met: Path, surface_met=None) -> dict[str, Any]:
+    """The source's own sea-ice thickness in the init (ice_thickness), with its receipt."""
+
+    from .ice_thickness import place_thickness
+    try:
+        return place_thickness(out, met, surface_met)
+    except Exception as error:
+        out.unlink(missing_ok=True)
+        _refuse(f"the source's sea-ice thickness could not be given to the init, which was removed: {error}")
+
+
+def _ice_column(out: Path, met: Path) -> dict[str, Any]:
+    """The source's own temperatures down its ice (``ice_column``), with the receipt."""
+
+    from .ice_column import place_column
+    try:
+        return place_column(out, met)
+    except Exception as error:
+        out.unlink(missing_ok=True)
+        _refuse(f"the source's ice temperatures could not be given to the init, which was removed: {error}")
 
 
 def _require_switches(arguments: argparse.Namespace) -> None:
@@ -1215,7 +1155,8 @@ def prepare_soil_remap(arguments, map_sources, fields=()):
     except ValueError as error:
         _refuse(str(error))
     if contract is None:
-        if getattr(arguments, "soil_remap", "auto") == "on" and reads_as_published(source_soil_model(fields)[0]):
+        target = "ruc" if arguments.land_surface == "ruc" else "noah"
+        if getattr(arguments, "soil_remap", "auto") == "on" and reads_as_published(source_soil_model(fields)[0], target):
             _refuse("--soil-remap on: no cold soil contract in the table covers this init's source "
                     f"({', '.join(map_sources) or 'none named'})")
         return None
@@ -1261,8 +1202,10 @@ def run_init_command(arguments: argparse.Namespace) -> int:
         deep = _deep_soil_remap(arguments, produced, land_surface)
         added = {} if deep is None else {"deep_soil_remap": deep}
         if land_surface == "noah":
-            added["source_soil"] = _source_soil(arguments, produced, land_surface,
-                                                *first_guess_soil(resolve_met_source(Path(arguments.met).expanduser())))
+            from .frozen_soil import soil_label
+            first_guess = resolve_met_source(Path(arguments.met).expanduser())
+            added["source_soil"] = _source_soil(arguments, produced, land_surface, *first_guess_soil(first_guess),
+                                                soil_source=soil_label(first_guess))
         if added:
             provenance = (Path(arguments.receipt).expanduser() if getattr(arguments, "receipt", None)
                           else produced.with_name(produced.name + ".provenance.json"))
@@ -1305,12 +1248,15 @@ def run_init_command(arguments: argparse.Namespace) -> int:
     engine = resolve_engine(arguments.engine)
     hydrometeors = first_guess_hydrometeors(arguments, engine, inventory.fields)
     skin = masked_skintemp(arguments, engine)
+    from . import start_corrections
+    asked = start_corrections.wanted()
+    repairs, repaired = start_corrections.for_program(engine, asked)
     vertical = prepare_vertical_source(arguments)
 
     argv = [
         str(engine),
         "--met", str(met),
-        "--static", str(arguments.static),
+        "--static", str(arguments.static),  # a published globe's is read through published_static, below
         "--capsule", str(vertical.capsule),
         "--reference", str(vertical.reference),
         "--out", str(out),
@@ -1344,6 +1290,7 @@ def run_init_command(arguments: argparse.Namespace) -> int:
         argv.extend(("--land-surface", arguments.land_surface))
     argv.extend(hydrometeors["argv"])
     argv.extend(skin["argv"])
+    argv.extend(repairs)
     # The inputs do not change while the engine reads them, so their digests
     # are taken on other cores while it runs instead of after it (the
     # constructed artifact alone is 24.6 GB at 15 km).
@@ -1362,10 +1309,12 @@ def run_init_command(arguments: argparse.Namespace) -> int:
                            vertical_artifact_receipt=vertical.vertical_artifact_receipt)
     else:
         input_paths.update(capsule=vertical.capsule, reference=vertical.reference)
+    from .published_static import as_read, complete_start, reading
     try:
-        with ThreadPoolExecutor(max_workers=len(input_paths), thread_name_prefix="init-digest") as pool:
+        with ThreadPoolExecutor(max_workers=len(input_paths), thread_name_prefix="init-digest") as pool, \
+                as_read(arguments.static, out.parent) as (static_read, static_record):
             described_futures = {role: pool.submit(_described, Path(path)) for role, path in input_paths.items()}
-            completed = subprocess.run(argv, capture_output=True, text=True)
+            completed = subprocess.run(reading(argv, static_read), capture_output=True, text=True)
             described = {role: future.result() for role, future in described_futures.items()}
     finally:
         if vertical.lock is not None:
@@ -1406,6 +1355,7 @@ def run_init_command(arguments: argparse.Namespace) -> int:
             f"{arguments.land_surface} needs {expected_soil}; the engine binary predates suite soil "
             "geometry. Rebuild or re-stage rw_mpas_init from gpuwm 2.9.0 or later"
         )
+    complete_start(out, static_record)  # before the soil and snow steps, which read the land mask
     soil_receipt = {"mode": getattr(arguments, "soil_remap", "auto"), "applied": False}
     if getattr(arguments, "soil_remap_reason", None):
         soil_receipt["reason"] = arguments.soil_remap_reason
@@ -1430,8 +1380,21 @@ def run_init_command(arguments: argparse.Namespace) -> int:
             soil_receipt = {**soil_receipt, "target_land_surface": arguments.land_surface, "applied": True, **result}
     deep_soil_receipt = _deep_soil_remap(arguments, out, arguments.land_surface)
     source_soil_receipt = _source_soil(arguments, out, arguments.land_surface, inventory.fields,
-                                       inventory.soil_spacing_deg)
-    inland_receipt = inland_water_pass(out, met, skin)
+                                       inventory.soil_spacing_deg, soil_source=inventory.soil_source)
+    density: dict[str, Any] = {}
+    snow_receipt = _snow_by_height(out, met, source_soil_receipt["source_soil_model"], density)
+    depth_receipt = _snow_depth(out, met, density)
+    observed_snow_receipt = _observed_snow(out, arguments.start_time)
+    ridge_receipt = _ridge_temperature(out, met)
+    frozen_receipt = _frozen_soil(out, met)  # after the snow, whose depth cuts the ground off from the air
+    thickness_receipt = _ice_thickness(out, met, input_paths.get("sfc_met"))
+    column_receipt = _ice_column(out, met)
+    cloud_receipt = _column_cloud(out, met, hydrometeors["requested"])
+    inland_receipt = inland_water_pass(out, met, skin, start_time=arguments.start_time, sfc_met=input_paths.get("sfc_met"))
+    from .sea_ice_share import place_share
+    share_receipt = place_share(out, met, arguments.start_time)
+    from .lake_analysis import observed_lakes
+    lakes_receipt = observed_lakes(out, arguments.start_time)
     aerosol_receipt = None
     if selection["scalar_names"]:
         from .init_physics import initialize_species
@@ -1454,6 +1417,8 @@ def run_init_command(arguments: argparse.Namespace) -> int:
         out.unlink(missing_ok=True)
         _refuse(f"the condensate balance refused this init and the incomplete file was removed: {error}")
     declarations = stamp_run_declarations(out, run_declarations(arguments))
+    from .start_two_metre import keep
+    two_metre_receipt = keep(out, met)
     carried_clock = declarations["already_present"].get("config_start_time")
     if carried_clock is not None and str(carried_clock) != arguments.start_time:
         sys.stderr.write(
@@ -1464,6 +1429,7 @@ def run_init_command(arguments: argparse.Namespace) -> int:
         )
 
     from . import __version__
+    from .start_again import soil_choices
 
     inputs: dict[str, Any] = {
         "met": described["met"],
@@ -1510,13 +1476,27 @@ def run_init_command(arguments: argparse.Namespace) -> int:
         },
         "engine_argv": argv,
         "engine_receipt": engine_receipt,
+        "published_static": static_record,
         "condensate_balance": balance_receipt,
         "cold_soil_remap": soil_receipt,
+        "soil_choices": soil_choices(arguments),  # a start made again for another land model takes them up
         "first_guess_hydrometeors": {key: value for key, value in hydrometeors.items() if key != "argv"},
         "masked_skintemp": {key: value for key, value in skin.items() if key != "argv"},
+        start_corrections.RECEIPT: start_corrections.record(asked, repaired),
         "deep_soil_remap": deep_soil_receipt,
         "source_soil": source_soil_receipt,
+        "snow_by_height": snow_receipt,
+        "snow_depth": depth_receipt,
+        "observed_snow": observed_snow_receipt,
+        "ridge_temperature": ridge_receipt,
+        "frozen_soil": frozen_receipt,
+        "ice_thickness": thickness_receipt,
+        "sea_ice_share": share_receipt,
+        "ice_column": column_receipt,
+        "column_cloud": cloud_receipt,
+        "start_two_metre": two_metre_receipt,
         "inland_water": inland_receipt,
+        "observed_lakes": lakes_receipt,
         "physics_initialization": (aerosol_receipt if aerosol_receipt is not None
                                    else selection.get("physics_initialization")),
         "run_declarations": declarations,
@@ -1590,7 +1570,9 @@ def run_surface_update_command(arguments: argparse.Namespace) -> int:
                 if isinstance(value, Path):
                     value = value.expanduser()
                 command.extend(["--" + flag, str(value)])
-        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        from .published_static import as_read, reading
+        with as_read(arguments.static, arguments.out.expanduser().absolute().parent) as (static_read, _):
+            result = subprocess.run(reading(command, static_read), capture_output=True, text=True, check=False)
     except OSError as error:
         _refuse(f"cannot run surface-update engine {engine}: {error}")
     if result.returncode:

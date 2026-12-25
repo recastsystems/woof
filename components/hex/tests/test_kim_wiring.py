@@ -122,10 +122,11 @@ def test_door_prepare_predicate_and_default_suite_exemption():
     assert not kim(["--physics-mode", "exact"])
     assert not kim(["--physics-suite", "hrrrv5"])
     assert not kim(["--physics-suite", "arwen_mpas_column"])
-    # The version knob alone keeps the default MPAS suite; any other --physics names the run's physics.
+    # One option is laid over the default MPAS suite; only a set, or a scheme that suite lacks, names the run's physics.
     assert not names_physics(["--physics=gwdo_version=v842"])
     assert not names_physics(["--physics", "gwdo_version=v842"])
-    assert names_physics(["--physics=config_gwdo_factor=1.0"])
+    assert not names_physics(["--physics=config_gwdo_scheme=off"])
+    assert names_physics(["--physics-suite=hrrrv5"]) and names_physics(["--physics=config_microp_scheme=mp_p3"])
 
 
 def test_aot_inventory_carries_the_kim_kernel():

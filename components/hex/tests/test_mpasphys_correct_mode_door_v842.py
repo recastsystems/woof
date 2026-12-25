@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from correction_names import suite_fixes
 from woof.hex import forecast_door as door
 from woof.hex.mpasphys import forecast_v842
 from woof.hex.mpasphys.forecast_v842 import native_route
@@ -56,6 +57,8 @@ def native_preflight(monkeypatch):
     # The MPAS memory admission (a801558f) reads the init's dimensions and probes the card,
     # like the device admission faked above; the placeholder init.nc is not NetCDF.
     monkeypatch.setattr("woof.hex.mpasphys.memory_admission.admit", lambda arguments: None)
+    # ... and the computer's own memory check (woof.hex.host_need), which reads the same dimensions.
+    monkeypatch.setattr(door, "_init_shape", lambda arguments: (2562, 55))
     layout = SimpleNamespace(configs={"config_start_time": "2023-03-31_12:00:00", "config_dt": 360.0,
                                       "config_run_duration": "0_01:00:00", "config_do_restart": False})
     monkeypatch.setattr(forecast_v842, "decode_registry_pools", lambda *a, **k: layout)
@@ -84,28 +87,42 @@ def run_door(arguments) -> dict:
     return json.loads((Path(arguments.out) / "native-physics-request.json").read_text())["physics"]
 
 
-def test_a_bare_mpas_suite_door_run_resolves_correct_and_lists_the_gaps(tmp_path, native_preflight, capsys):
+def test_a_bare_mpas_suite_door_run_resolves_correct_with_no_gap_left(tmp_path, native_preflight, capsys):
+    from woof.hex.mpasphys.driver_v842 import resolve_namelist
     physics = run_door(door_arguments(tmp_path, "--physics-suite", "convection_permitting"))
     assert physics["physics_mode"] == "correct"
     block = physics["correct_mode"]
-    # Every slot runs its GPU port by default, so the GPU MYNN (RP1, RP7) and Thompson (WB1, WB3) apply their fixes.
-    assert block["mode"] == "correct" and block["applied"] == ["RP1", "RP7", "WB1", "WB3"]
+    # Every slot runs its GPU port by default, so MYNN (RP1, RP7), Thompson (WB1, WB3, WB8), the sea ice with the surface layer
+    # (RP3), the sun's clock (RP9) and its angle every step (RP13), Noah (RP10, RP12) and the surface layer over calm, cold
+    # ground (RP11) apply their fixes, and nothing is left to warn of.
+    fixes = suite_fixes(resolve_namelist("&physics\nconfig_physics_suite='convection_permitting'\n/"))
+    assert {"RP1", "RP3", "RP7", "RP9", "RP10", "RP11", "RP12", "RP13", "WB1", "WB3"} <= fixes
+    assert block["mode"] == "correct" and block["applied"] == sorted(fixes)
+    assert block["gaps"] == []
+    err = capsys.readouterr().err
+    assert "PHYSICS MODE correct" in err and "named gaps" not in err and "NOT applied" not in err
+    assert "PHYSICS ON CPU" not in err
+
+
+def test_a_native_sea_ice_slot_is_named_as_the_gap():
+    from woof.hex.mpasphys.driver_v842 import resolve_namelist
+    run = resolve_namelist("&physics\nconfig_physics_suite='convection_permitting'\n/", physics_mode="correct",
+                           backends={"seaice": "native-cpu"}, default_backend="hex-cuda")
+    block = run.receipt()["correct_mode"]
+    assert block["applied"] == sorted(suite_fixes(run) - {"RP3", "LB2", "SD2"})
     gaps = {(g["finding"], g["slot"]): g for g in block["gaps"]}
-    # RP3 lives in the surface layer and sea ice; the GPU sea ice does not carry it, so RP3 is not applied.
-    assert set(gaps) == {("RP3", "seaice")}
+    assert set(gaps) == {("RP3", "seaice"), ("LB2", "seaice"), ("SD2", "seaice")}
     assert all({"finding", "slot", "reason", "owner"} <= set(g) for g in gaps.values())
     from woof.hex.mpasphys.driver_v842 import CORRECTIONS_V842
     assert gaps["RP3", "seaice"]["owner"] == CORRECTIONS_V842["RP3"]["owners"]["seaice"]
-    assert gaps["RP3", "seaice"]["backend"] == "hex-cuda"
+    assert gaps["RP3", "seaice"]["backend"] == "native-cpu"
     assert all(g["reason"] == "slot does not implement it" for g in gaps.values())
-    err = capsys.readouterr().err
-    assert "PHYSICS MODE correct" in err
-    assert any(line.startswith("CORRECT MODE: named gaps (1)") for line in err.splitlines())
-    warnings = [line for line in err.splitlines() if line.startswith("CORRECT MODE:")]
+    lines = run.gap_warning().splitlines()
+    assert any(line.startswith("CORRECT MODE: named gaps (3)") for line in lines)
+    warnings = [line for line in lines if line.startswith("CORRECT MODE:")]
     assert len(warnings) >= 1 + len(gaps)
     for finding, slot in gaps:
         assert any(finding in line and slot in line for line in warnings)
-    assert "PHYSICS ON CPU" not in err
 
 
 #: The ten slots the convection_permitting suite turns on (ngw and oml are off in it).
@@ -165,8 +182,11 @@ def test_a_named_correct_mode_and_skip_reach_the_route(tmp_path, native_prefligh
     physics = run_door(door_arguments(tmp_path, "--physics-suite", "mesoscale_reference",
                                       "--physics-mode", "correct", "--physics-correct-skip", "RP3",
                                       "--physics-correct-skip", "WB3,WB5"))
-    assert physics["correct_mode"] == {"mode": "correct", "applied": [], "skipped": ["RP3", "WB3", "WB5"],
-                                       "gaps": []}
+    from woof.hex.mpasphys.driver_v842 import resolve_namelist
+    fixes = suite_fixes(resolve_namelist("&physics\nconfig_physics_suite='mesoscale_reference'\n/"))
+    assert {"RP3", "WB3", "WB5"} < fixes
+    assert physics["correct_mode"] == {"mode": "correct", "applied": sorted(fixes - {"RP3", "WB3", "WB5"}),
+                                       "skipped": ["RP3", "WB3", "WB5"], "gaps": []}
     assert "CORRECT MODE: named gaps" not in capsys.readouterr().err
 
 

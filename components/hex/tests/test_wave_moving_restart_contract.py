@@ -15,7 +15,6 @@ from scipy.sparse import csr_matrix
 def fixture(monkeypatch):
     from woof.hex.waves import HexWaveService
 
-    monkeypatch.setitem(sys.modules, "cupyx.scipy.sparse", SimpleNamespace(csr_matrix=csr_matrix))
     arrays = dict(action=np.ones((2, 4, 4), np.float32),
                   depth=np.full(2, 20, np.float32), water_level=np.zeros(2, np.float32),
                   depth_previous=np.full(2, 20, np.float32),

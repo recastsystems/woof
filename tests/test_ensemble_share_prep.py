@@ -238,7 +238,7 @@ def test_every_arm_keeps_the_gsd_diagnostics_so_its_members_write_the_lightning_
     from woof.ensemble import roster_door as D
     roster = _roster()
     row = {"id": "x", "engine": "regional", "start": "centre", "physics": arm}
-    physics = D._physics(roster, row)
+    physics = D._physics(roster, row, {})
     assert "gsd_diagnostics" not in physics
 
 

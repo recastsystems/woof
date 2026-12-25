@@ -39,7 +39,8 @@ top of the fetch folder's own file system that this account can write, as
 ``/work/.gpuwm-fetch-store``).  Entries no fetch folder links to any more
 are removed once they are older than ``WOOF_FETCH_STORE_KEEP_HOURS``
 (default 24): the store holds no second copy of a live run's files, and it
-does not keep data after the runs that used it are gone.
+does not keep data after the runs that used it are gone.  That clearing runs
+beside the download (:func:`prune_behind`), never in front of it.
 """
 
 from __future__ import annotations
@@ -49,6 +50,7 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+import random
 import shutil
 import sys
 import threading
@@ -65,6 +67,10 @@ _FOLDER_FIELDS = frozenset({"relpath", "role", "lead", "reused", "adopted", "dow
                             "box_store", "companion_cache"})
 #: Seconds a fetch waits on another fetch's download of the same object before it says so.
 WAIT_NOTICE_AFTER_S = 5.0
+
+#: A store cleared this recently by any process on the machine is not walked again.
+PRUNE_EVERY_S = 3600.0
+PRUNE_STAMP = ".pruned"
 
 _pruned: set[str] = set()
 _pruned_lock = threading.Lock()
@@ -161,13 +167,18 @@ class Held:
 def hold(path: Path, *, name: str, stopped=None) -> Held:
     """Take the exclusive lock on ``path`` (polling, so a stopped fetch is not held here)."""
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle = open(path, "a+b")
+    handle = _open_lock(path)
     began = time.monotonic()
     said = False
     try:
         while True:
             if _try_lock(handle):
+                if _lock_removed(handle):
+                    # The clearing took this unused lock away between the open and the lock: a newcomer would lock
+                    # another file, so take the one that is there now.
+                    handle.close()
+                    handle = _open_lock(path)
+                    continue
                 break
             if stopped is not None:
                 stopped()
@@ -192,6 +203,22 @@ def locked(path: Path, *, name: str, stopped=None):
         yield
     finally:
         held.release()
+
+
+def _open_lock(path: Path):
+    """The lock file at ``path``, open; its folder is made again when a clearing removed it just now."""
+
+    for _attempt in range(100):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            return open(path, "a+b")
+        except FileNotFoundError:
+            continue
+    return open(path, "a+b")
+
+
+def _lock_removed(handle) -> bool:
+    return os.name != "nt" and os.fstat(handle.fileno()).st_nlink == 0
 
 
 def _try_lock(handle) -> bool:
@@ -412,11 +439,71 @@ def keep_hours() -> float:
     return value
 
 
+def prune_behind(root: Path) -> threading.Thread | None:
+    """Clear the store beside the fetch that asked for it; the thread, or None when the store was cleared lately.
+
+    THE BREAKAGE THIS PREVENTS (21 Dec 2026, a regional HRRR start on a shared machine, the store's own file times):
+    the first fetch of a process walked the whole store before it asked for a byte.  That store held 79,965 folders,
+    and 105 s passed with nothing printed before the first lock was taken; the second hour, in the same process,
+    started at once.  A process that ends first leaves the rest to the next one, which starts elsewhere in the store.
+    """
+
+    root = Path(root)
+    keep_hours()  # an age that cannot be read is said here, to the caller, not in a thread
+    with _pruned_lock:
+        if str(root) in _pruned:
+            return None
+    try:
+        if time.time() - (root / PRUNE_STAMP).stat().st_mtime < PRUNE_EVERY_S:
+            return None
+    except OSError:
+        pass
+
+    def clear() -> None:
+        with contextlib.suppress(OSError):
+            root.mkdir(parents=True, exist_ok=True)
+            with open(root / (PRUNE_STAMP + ".lock"), "a+b") as handle:
+                if not _try_lock(handle):
+                    return  # another process is clearing it now
+                try:
+                    prune(root)
+                    (root / PRUNE_STAMP).touch()
+                finally:
+                    _unlock(handle)
+
+    thread = threading.Thread(target=clear, name="fetch-store-prune", daemon=True)
+    thread.start()
+    return thread
+
+
+def _drop_unused_lock(lock: Path, *, now: float, limit: float) -> None:
+    """Remove the lock of an object the store no longer holds, and its folder when that leaves it empty.
+
+    A folder and a lock for every object ever fetched stayed for good (79,569 locks for 3,559 objects on one machine),
+    and each later clearing read them all.  :func:`hold` takes a new lock when the one it opened was removed here.
+    """
+
+    with contextlib.suppress(OSError):
+        if now - lock.stat().st_mtime < limit:
+            return
+        with open(lock, "a+b") as handle:
+            if not _try_lock(handle):
+                return
+            try:
+                slot = lock.with_name(lock.name[:-len(".lock")])
+                if not slot.exists() and not _receipt_path(slot).exists():
+                    lock.unlink(missing_ok=True)
+            finally:
+                _unlock(handle)
+        lock.parent.rmdir()
+
+
 def prune(root: Path, *, now: float | None = None, hours: float | None = None) -> int:
     """Remove stored objects no fetch folder links to that were last used over ``hours`` ago.
 
     Once per store and process.  An object another fetch holds the lock of is
-    left alone.  Returns how many objects were removed.
+    left alone.  Returns how many objects were removed.  The locks of objects
+    that are gone go too once they are as old.
     """
 
     root = Path(root)
@@ -429,7 +516,12 @@ def prune(root: Path, *, now: float | None = None, hours: float | None = None) -
     limit = (keep_hours() if hours is None else hours) * 3600.0
     now = time.time() if now is None else now
     removed = 0
-    for directory, _folders, files in os.walk(root):
+    for directory, folders, files in os.walk(root):
+        random.shuffle(folders)  # a clearing that a short process cuts off does not always reach the same part
+        if os.name != "nt" and Path(directory) != root:
+            for name in files:
+                if name.endswith(".lock") and name[:-len(".lock")] not in files:
+                    _drop_unused_lock(Path(directory, name), now=now, limit=limit)
         for name in files:
             if not name.endswith(".entry.json"):
                 continue
@@ -462,12 +554,11 @@ def prune(root: Path, *, now: float | None = None, hours: float | None = None) -
                 finally:
                     _unlock(handle)
             finally:
-                # The lock file stays: removing it would let a fetch that opened
-                # it a moment ago lock a file no newcomer can see.
+                # The lock file stays until a later clearing finds it old (_drop_unused_lock).
                 handle.close()
     return removed
 
 
 __all__ = ["DEFAULT_KEEP_HOURS", "KEEP_ENV", "SCHEMA", "STORE_ENV", "STORE_NAME", "Held", "adopt", "companion",
-           "forget", "hold", "keep_hours", "lock_path", "locked", "object_slot", "prune", "store",
+           "forget", "hold", "keep_hours", "lock_path", "locked", "object_slot", "prune", "prune_behind", "store",
            "store_root", "stored_entry", "through"]

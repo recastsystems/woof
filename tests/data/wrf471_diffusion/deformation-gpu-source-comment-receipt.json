@@ -3755,7 +3755,7 @@
   },
   "cupy": "14.2.0",
   "device": "b'NVIDIA RTX PRO 6000 Blackwell Server Edition'",
-  "kernel_source_sha256": "7dec200c373ce4a01684df3dca4d3797b511bba4c50c0c71465f979a2fb380a2",
+  "kernel_source_sha256": "bcbec696c8cad79ef66bdde7ed40ce6ee7d982dc716a0481be2f0cb043ca6be4",
   "diagnostic_no_fma": false,
   "diagnostic_reference_metrics": false,
   "diagnostic_reference_order": false

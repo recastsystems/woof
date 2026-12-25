@@ -33,11 +33,14 @@ def test_a_child_finer_than_4km_takes_the_hrrr_shape_suite_and_a_named_one_wins(
 
 
 def test_a_storm_parents_mm5_surface_layer_options_stay_with_its_surface_layer():
-    """A 1 km step-down of a storm run (MM5 surface layer, isftcflx=2) was refused on the suite's MYNN surface layer."""
+    """A 1 km step-down of a storm run (MM5 surface layer, isftcflx=2) was refused on the suite's MYNN surface layer.
+
+    MYNN reads the storm's drag law now, so it stays; the land option, which it does not read, goes.
+    """
     storm = {**_MORRISON_PARENT, "sf_sfclay_physics": 1, "isftcflx": 2, "iz0tlnd": 1}
     cfg, profile, _ = child_physics_config(storm, child_dx_m=1000.0, requested=None)
     assert profile == ROUTE_DEFAULT_PHYSICS_PROFILE and cfg["sf_sfclay_physics"] not in (1, 91)
-    assert (cfg["isftcflx"], cfg["iz0tlnd"]) == (0, 0)
+    assert (cfg["isftcflx"], cfg["iz0tlnd"]) == (2, 0)
     cfg, profile, _ = child_physics_config(storm, child_dx_m=1000.0, requested="parent")
     assert profile is None and (cfg["sf_sfclay_physics"], cfg["isftcflx"], cfg["iz0tlnd"]) == (1, 2, 1)
 
@@ -71,22 +74,21 @@ def test_every_front_end_reads_the_4km_line_as_a_spacing_row():
     from woof.physics_menu import (CONVECTION_PERMITTING_BELOW_M, default_basis,
                                     spacing_default_menu_rows)
     rows = spacing_default_menu_rows("gfs")
-    assert [row["finest_dx_below_m"] for row in rows] == [1000.0, CONVECTION_PERMITTING_BELOW_M]
-    assert rows[-1]["profile_id"] == ROUTE_DEFAULT_PHYSICS_PROFILE
-    assert rows[-1]["admitted"] and rows[-1]["admitted_nested"]
+    assert [row["finest_dx_below_m"] for row in rows[:2]] == [1000.0, CONVECTION_PERMITTING_BELOW_M]
+    assert rows[1]["profile_id"] == ROUTE_DEFAULT_PHYSICS_PROFILE
+    assert rows[1]["admitted"] and rows[1]["admitted_nested"]
     assert "convection-permitting" in default_basis("gfs", 3000.0, 1)
     assert "under 4 km binds " + ROUTE_DEFAULT_PHYSICS_PROFILE in _profile_help_default_note()
 
 
-def test_a_storm_run_keeps_the_mm5_surface_layer_its_tropical_cyclone_flux_needs():
+def test_a_storm_run_keeps_the_suite_its_12_km_parent_needs():
     """With the 4 km row, an unnamed storm run on its 3 km following nest bound
-    the HRRR suite (MYNN surface layer), and WOOF's `--isftcflx 1` storm runs were
-    refused at setup ("isftcflx/iz0tlnd are MM5 surface-layer options")."""
+    the HRRR suite, which has no cumulus scheme for the 12 km parent."""
     from woof.cyclone_setup import _default_profile
     from woof.domain_wizard import profile_switches
     for source in ("gfs", "ecmwf-open-data"):
         profile = _default_profile(source, 3.)
-        assert profile == default_profile_for(source, 12000.0, 2), source
+        assert profile == default_profile_for(source, 12000.0, 2, storm_scale=False), source
         assert int(profile_switches(profile)["sf_sfclay_physics"]) in (1, 91), source
     # The storm-scale suite is what the same grid gets everywhere else.
     assert default_profile_for("gfs", 3000.0, 2) == ROUTE_DEFAULT_PHYSICS_PROFILE
@@ -106,7 +108,8 @@ def test_a_storm_run_from_a_source_with_its_own_storm_scale_row_keeps_it():
     assert "hex-global" in admitted
     for source, row in admitted.items():
         assert _default_profile(source, 3.) == row, source
-        assert _default_profile(source, 9.) == default_profile_for(source, 12000.0, 2), source
+        assert _default_profile(source, 9.) == default_profile_for(
+            source, 12000.0, 2, storm_scale=False), source
 
 def test_a_noah_parent_soil_column_is_rebuilt_on_ruc_levels():
     assert parent_soil_onto_child_levels(4, 9)

@@ -32,6 +32,8 @@ import urllib.parse
 import urllib.request
 import zipfile
 
+from woof import own_folders
+
 ENV_ROOT = "GPUWM_HYDRO_WORLD_TILES"
 DEFAULT_ROOT = "~/.woof/hydro-world"
 WORKERS = 16
@@ -52,16 +54,12 @@ SOIL_BASE_DEG = 0.0025
 USER_AGENT = "gpuwm-hydro-acquire/1"
 
 
-def repo_root():
-    return Path(__file__).resolve().parents[2]
-
-
 def source_table_path():
-    return repo_root() / "tools/hydro_world/data/sources.v1.json"
+    return own_folders.path("tools/hydro_world/data/sources.v1.json")
 
 
 def params_table_path():
-    return repo_root() / "tools/hydro_world_params/data/params.v1.json"
+    return own_folders.path("tools/hydro_world_params/data/params.v1.json")
 
 
 def _fill_tile(pattern, lat, lon):
@@ -112,9 +110,12 @@ def _download(url, path, *, absent_ok=False, timeout=900, attempts=ATTEMPTS):
             request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
             with urllib.request.urlopen(request, timeout=timeout) as response, part.open("wb") as out:
                 shutil.copyfileobj(response, out, 8 * 1024 * 1024)
+                promised = response.headers.get("Content-Length")
             size = part.stat().st_size
             if size == 0:
                 raise OSError(f"empty response from {url}")
+            if promised is not None and size != int(promised):      # a dropped connection reads as the end of the file
+                raise OSError(f"{url} was cut short: {size} of {promised} bytes")
             os.replace(part, path)
             return "fetched", size
         except urllib.error.HTTPError as http:

@@ -79,6 +79,110 @@ def test_member_requests_cross_the_spec_with_the_lags(tmp_path):
     assert [r["boundary_source"] for r in requests] == ["gfs", "gfs", "gfs"]
 
 
+@pytest.mark.parametrize("source", ["hrrr", "rrfs", "gfs", "ifs"])
+def test_eight_members_of_a_region_are_generated_from_one_deterministic_start(tmp_path, source, monkeypatch):
+    """`--source hrrr --members 1-8` was refused with "it declares no members", though the help offers it."""
+    from woof.hex import regional_door
+
+    def plan(namespace):
+        return {"point_deg": [41.5, -75.0], "radius_km": 220.0, "fine_dx_m": 3000.0, "background_km": 96.0,
+                "drawn_shape": None, "mesh_row": None, "forecast_args": [], "hours": 6, "member": None,
+                "start_time": "2026-12-07_00:00:00", "source": {"id": namespace.source},
+                "paths": {"vertical_spec": "v", "init": str(Path(namespace.work_dir) / "init" / "init.nc")}}
+
+    monkeypatch.setattr(regional_door, "plan", plan)
+    args, _ = _args(*CASE, "--source", source, "--work-dir", str(tmp_path), "--members", "1-8")
+    planned = re_.plan_members(args)
+    members = planned["members"]
+    assert [m["key"] for m in members] == [f"mem{n:03d}" for n in range(1, 9)]
+    assert not [m for m in members if m.get("refused")]
+    # One start: the first member prepares it, the others read its folder.
+    assert "start_from" not in members[0] and {m["start_from"] for m in members[1:]} == {"mem001"}
+    assert {m["plan"]["paths"]["init"] for m in members} == {str(tmp_path / "members" / "mem001" / "init" / "init.nc")}
+    # Each member keeps its own folder and its own stochastic stream.
+    rows = [{"run_id": m["key"], "member": m["member"], "provenance": re_._provenance(m)} for m in members]
+    re_._member_stochastic(args, rows, rows)
+    assert all(row["stochastic"]["sppt"] and row["stochastic"]["skeb"] for row in rows)
+    assert len({row["stochastic"]["member"] for row in rows}) == 8
+    assert len({m["work_dir"] for m in members}) == 8
+    # With both schemes off the eight would be one forecast eight times.
+    args, _ = _args(*CASE, "--source", source, "--work-dir", str(tmp_path), "--members", "1-8", "--no-sppt",
+                    "--no-skeb")
+    with pytest.raises(re_.RegionalEnsembleRefusal, match="needs independent SPPT/SKEB members"):
+        re_.plan_members(args)
+
+
+def test_generated_members_share_one_preparation_and_are_lost_with_it(tmp_path, monkeypatch):
+    """Eight members of one start fetch, decode and interpolate it once; its loss is every reader's loss, and a rerun
+    gives all of them back."""
+    args, _ = _args(*CASE, "--source", "hrrr", "--work-dir", str(tmp_path), "--members", "1-2", "--lagged", "0,6")
+    requests = []
+    for key, number, cycle, lag, owner in (("mem001", 1, "2026-12-07T00", 0, None),
+                                           ("mem002", 2, "2026-12-07T00", 0, "mem001"),
+                                           ("mem001-l06", 1, "2026-12-06T18", 6, None),
+                                           ("mem002-l06", 2, "2026-12-06T18", 6, "mem001-l06")):
+        base = tmp_path / "members" / (owner or key)
+        requests.append({"key": key, "row": "hrrr", "member": None, "generated_member": number, "member_tag": key[:6],
+                         "source_cycle": cycle, "lead_hours": lag, "lag_hours": lag, "argv": ["regional", key],
+                         "valid_time": "2026-12-07_00:00:00", "boundary_source": None,
+                         "work_dir": str(tmp_path / "members" / key),
+                         **({"start_from": owner, "start_dir": str(base)} if owner else {}),
+                         "plan": {"start_time": "2026-12-07_00:00:00", "hours": 6, "point_deg": [41.5, -75.0],
+                                  "radius_km": 220.0, "fine_dx_m": 3000.0, "forecast_args": [],
+                                  "paths": {"init": str(base / "init" / "init.nc")}}})
+    planned = {"run": str(tmp_path), "start_row": "hrrr", "members": requests}
+    for request in requests:
+        mesh = Path(request["work_dir"]) / "mesh"
+        mesh.mkdir(parents=True)
+        (mesh / "q.point-generate.json").write_text(json.dumps({"cull": {"lbc_dir": str(mesh / "q.lbc")}}))
+    ran, broken = [], {"mem001-l06"}
+
+    def cli(argv, log, env):
+        key = argv[1]
+        ran.append(key)
+        if key in broken:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text("woof hex: the download stopped\n")
+            return 2
+        work = tmp_path / "members" / key
+        (work / "init").mkdir(exist_ok=True)
+        (work / "init" / "init.nc").write_bytes(b"x")
+        (work / "mesh" / "q.lbc").mkdir(exist_ok=True)
+        (work / "mesh" / "q.lbc" / "lbc-door-receipt.json").write_text("{}")
+        return 0
+
+    class Status:
+        def stage(self, *_, **__): pass
+        def step(self, *_, **__): pass
+        def note(self, *_, **__): pass
+
+    monkeypatch.setattr(ge, "_cli", cli)
+    record = re_.Record(tmp_path, planned, args)
+    arrived = []
+    re_._stage_prep(args, planned, record, re_.PREP_STAGES, Status(), {}, ready=lambda r: arrived.append(r["key"]))
+    assert sorted(ran) == ["mem001", "mem001-l06"]                 # one preparation for each start
+    assert arrived == ["mem001", "mem002"]
+    assert {m["init"] for m in record.alive()} == {str(tmp_path / "members" / "mem001" / "init" / "init.nc")}
+    assert {m["lbc_dir"] for m in record.alive()} == {str(tmp_path / "members" / "mem001" / "mesh" / "q.lbc")}
+    assert {m["key"]: m["reason"] for m in record.data["missing"]} == {
+        "mem001-l06": "woof hex: the download stopped", "mem002-l06": "woof hex: the download stopped"}
+    assert record.member("mem002")["start_from"] == "mem001" and record.member("mem002")["generated_member"] == 2
+    ran.clear(), broken.clear()
+    re_._stage_prep(args, planned, record, re_.PREP_STAGES, Status(), {})
+    assert ran == ["mem001-l06"] and not record.data["missing"]
+
+
+def test_generated_members_take_a_global_ensemble_s_edges_one_each(tmp_path):
+    """`--boundary-source gefs --boundary-member 1-3` gives three generated members three different edges."""
+    args, _ = _args(*CASE, "--source", "hrrr", "--work-dir", str(tmp_path), "--members", "1-3",
+                    "--boundary-source", "gefs", "--boundary-member", "4-6")
+    _start, requests = re_.member_requests(args, tmp_path)
+    assert [r["boundary_member"] for r in requests] == ["4", "5", "6"]
+    for request in requests:
+        request["plan"] = {"paths": {"init": request["key"]}}
+    assert re_.share_starts(requests) == {"mem001": ["mem001"], "mem002": ["mem002"], "mem003": ["mem003"]}
+
+
 def test_boundary_source_the_start_row_cannot_take_is_refused_not_dropped(tmp_path):
     """--boundary-source applies as for one member: a start-row member whose row refuses those edges stops the
     ensemble in one line (it was given its own edges without a word); a deterministic extra keeps its own row."""
@@ -334,6 +438,16 @@ def test_a_member_whose_source_changed_does_not_inherit_the_old_loss(tmp_path):
     assert again.data["missing"] == []
 
 
+def test_a_member_refused_by_its_plan_is_judged_by_the_next_plan(tmp_path):
+    """THE BREAKAGE THIS PREVENTS (0.7.15): a member whose cycle was not posted yet stayed missing with the old words when
+    the same order was given an hour later, though every order plans every member anew."""
+    record, _ = _record(tmp_path)
+    record.lose("m002", "plan", "rrfs-ens 2026-12-07T00 is not posted yet")
+    record.save()
+    again, _ = _record(tmp_path, json.loads((tmp_path / "RUN" / "ensemble.json").read_text()))
+    assert again.data["missing"] == []
+
+
 def test_a_lost_preparation_names_the_engine_error_not_the_version_banner(tmp_path):
     """THE BREAKAGE (real case, 2026-12-07): three companion-condensate members killed by the host mid-compose were
     recorded with the engine's version banner, the only ``woof hex:`` line in the member door's log."""
@@ -520,10 +634,11 @@ def test_ensemble_maps_older_than_a_member_forecast_are_set_aside_not_refused(tm
 
 
 def test_every_forecast_attempt_gets_its_own_group_names(tmp_path):
-    assert re_.forecast_prefix(tmp_path / "ensemble") == ""
+    from woof.hex.global_ensemble import forecast_prefix
+    assert forecast_prefix(tmp_path / "ensemble") == ""
     for name in ("g01", "t2-g01"):
         (tmp_path / "ensemble" / name).mkdir(parents=True)
-        assert re_.forecast_prefix(tmp_path / "ensemble") == {"g01": "t2-", "t2-g01": "t3-"}[name]
+        assert forecast_prefix(tmp_path / "ensemble") == {"g01": "t2-", "t2-g01": "t3-"}[name]
 
 
 def test_each_member_s_maps_name_its_own_start(tmp_path, monkeypatch):
@@ -597,7 +712,7 @@ def test_a_wrong_group_word_is_refused_before_any_mesh(tmp_path, words):
 def test_every_forecast_try_in_one_run_folder_gets_its_own_group_prefix(tmp_path):
     # Measured on the real case: the third --stage forecast in one ensemble folder
     # stopped with "invalid literal for int() with base 10: '2-'".
-    from woof.hex.regional_ensemble import forecast_prefix
+    from woof.hex.global_ensemble import forecast_prefix
     folder = tmp_path / "ensemble"
     assert forecast_prefix(folder) == ""
     for made, want in (("g01", "t2-"), ("t2-g01", "t3-"), ("t3-g01", "t4-")):
@@ -622,13 +737,14 @@ def test_stochastic_that_is_not_a_json_object_is_refused_before_any_mesh(tmp_pat
 CULL_ROW = "q3.96.30120.n41.50w75.00"
 
 
-def _live_case(tmp_path, monkeypatch, *, products=True, ahead=False, drawn=("m003",), fail_once=()):
+def _live_case(tmp_path, monkeypatch, *, products=True, ahead=False, drawn=("m003",), fail_once=(), maps_fail=()):
     """A two-member REFS region (m003, and m002 lagged 6 h with its own brand) run through the door's real stage
     loop, forecast stage, record and products pass; only the card (run_forecasts, ForecastsBeside), the first look's
     thread and the products binary are stand-ins.  The stand-in run_forecasts starts the looks as the real one does
     (global_ensemble.member_looks on the group value), so what each look would draw is what the door handed it.
     ``drawn``: members whose look rendered a frame (its receipt() names the file); ``fail_once``: members whose first
-    forecast try fails."""
+    forecast try fails; ``maps_fail``: members whose own maps fail, in a run that ends with the ensemble's maps (the
+    caller starts it)."""
     import threading
     import time
 
@@ -636,7 +752,7 @@ def _live_case(tmp_path, monkeypatch, *, products=True, ahead=False, drawn=("m00
 
     run = tmp_path / "RUN"
     args, _ = _args(*CASE, "--source", "rrfs-ens", "--work-dir", str(run), "--members", "3,2", "--lagged", "0,6",
-                    "--skip", "ensemble-products")
+                    *(() if maps_fail else ("--skip", "ensemble-products")))
     args.prepare_ahead = ahead
     args.no_products = not products
     grid = run / "mesh" / "q.grid.nc"
@@ -745,9 +861,13 @@ def _live_case(tmp_path, monkeypatch, *, products=True, ahead=False, drawn=("m00
                 *labels]
 
     def cli(argv, log, env):
-        if argv[0] == "products":
+        if "--ensemble" in argv:
+            seen["ensemble"] = json.loads((run / "ensemble.json").read_text())
+        elif argv[0] == "products":
             out = Path(argv[argv.index("--out") + 1])
             seen["products"][out.parent.name] = list(argv)
+            if out.parent.name in maps_fail:
+                return 1
             (out / argv[argv.index("--case") + 1]).mkdir(parents=True, exist_ok=True)
             (out / argv[argv.index("--case") + 1] / "products-manifest.json").write_text("{}")
         return 0
@@ -766,8 +886,33 @@ def _live_case(tmp_path, monkeypatch, *, products=True, ahead=False, drawn=("m00
     monkeypatch.setattr(forecast_door, "products_command_for_this_install", products_command)
     monkeypatch.setattr(forecast_door, "history_files", lambda forecast: [])
     monkeypatch.setattr(ge, "_cli", cli)
-    assert re_.run_regional_ensemble(args) == 0
+    if not maps_fail:
+        assert re_.run_regional_ensemble(args) == 0
     return run, args, planned, seen
+
+
+def test_a_member_whose_own_maps_failed_is_not_a_missing_member(tmp_path, monkeypatch, capsys):
+    """THE BREAKAGE THIS PREVENTS (24 Dec 2026): a region whose members' own maps all failed stopped before the
+    ensemble's maps, though every forecast was there."""
+    run, args, planned, seen = _live_case(tmp_path / "one", monkeypatch, maps_fail=("m003",))
+    assert re_.run_regional_ensemble(args) == 0
+    assert [m["outcome"] for m in seen["ensemble"]["members"]] == ["ran", "ran"]
+    said = capsys.readouterr().out
+    assert "2 of 2 members" in said and "failed at: m003 (products)" in said and "; missing" not in said
+
+    run, args, planned, seen = _live_case(tmp_path / "all", monkeypatch, maps_fail=("m003", "m002-l06"))
+    with pytest.raises(re_.RegionalEnsembleRefusal, match="every member's forecast is in"):
+        re_.run_regional_ensemble(args)
+    assert [m["outcome"] for m in seen["ensemble"]["members"]] == ["ran", "ran"]    # the ensemble's maps were drawn
+
+
+def test_a_member_whose_pool_failed_keeps_its_own_maps_and_is_pooled_again(tmp_path):
+    record, _ = _record(tmp_path)
+    key = record.data["members"][0]["key"]
+    record.member(key)["outcome"] = "ran"
+    record.lose(key, "pool", "the pool's program stopped")
+    assert key in [m["key"] for m in record.alive()] and record.member(key)["outcome"] == "ran"
+    assert record.retry(("forecast", *re_.AFTER_FORECAST)) == [key] and record.data["missing"] == []
 
 
 @pytest.mark.parametrize("ahead", [False, True])
@@ -874,3 +1019,137 @@ def test_the_global_door_s_member_looks_keep_their_words_and_a_member_may_name_i
                     threading.Semaphore(1))
     assert looks["m001"]["case"] == "q-2026120700"
     assert looks["m001"]["extra"] == ["--brand", "WOOF Hex · Region 3 km", "--region", "r"]
+
+
+# ---------------------------------------------------------------------------
+# members with physics of their own (--member-physics)
+# ---------------------------------------------------------------------------
+def test_member_physics_are_dealt_in_turn_or_named():
+    keys = ["gep01", "gep02", "gep03", "gep04"]
+    assert re_.member_physics(None, keys) == {}
+    assert re_.member_physics("hrrrv5,rrfs_v2_dev", keys) == {
+        "gep01": "hrrrv5", "gep02": "rrfs_v2_dev", "gep03": "hrrrv5", "gep04": "rrfs_v2_dev"}
+    assert re_.member_physics("gep03=mesoscale_reference,hrrrv5", keys) == {
+        "gep01": "hrrrv5", "gep02": "hrrrv5", "gep03": "mesoscale_reference", "gep04": "hrrrv5"}
+    with pytest.raises(re_.RegionalEnsembleRefusal, match="names gep09; the members are gep01"):
+        re_.member_physics("gep09=hrrrv5,hrrrv5", keys)
+    with pytest.raises(re_.RegionalEnsembleRefusal, match="no physics to gep02, gep03, gep04"):
+        re_.member_physics("gep01=hrrrv5", keys)
+    with pytest.raises(re_.RegionalEnsembleRefusal, match="is not SUITE or MEMBER=SUITE"):
+        re_.member_physics("hrrrv5,,", keys)
+
+
+def test_members_of_a_region_run_their_own_physics_on_one_mesh(tmp_path, monkeypatch):
+    """A member whose physics was not the first member's was refused ("another mesh, vertical grid, physics")."""
+    from woof.hex import mesh_rows, regional_door
+
+    def plan(namespace):
+        return {"point_deg": [41.5, -75.0], "radius_km": 220.0, "fine_dx_m": 3000.0, "background_km": 96.0,
+                "drawn_shape": None, "mesh_row": None, "forecast_args": list(namespace.forecast_arg), "hours": 6,
+                "member": None, "start_time": "2026-12-07_00:00:00", "source": {"id": namespace.source},
+                "paths": {"vertical_spec": "v", "init": str(Path(namespace.work_dir) / "init" / "init.nc")}}
+
+    monkeypatch.setattr(regional_door, "plan", plan)
+    case = [word for word in CASE if "--physics-suite" not in word]
+    words = [*case, "--source", "hrrr", "--work-dir", str(tmp_path), "--members", "1-6", "--member-physics",
+             "hrrrv5,convection_permitting,mesoscale_reference"]
+    args, _ = _args(*words)
+    members = re_.plan_members(args)["members"]
+    assert not [m["refused"] for m in members if m.get("refused")]
+    assert [m["plan"]["forecast_args"] for m in members[:3]] == [
+        ["--physics-suite=hrrrv5"], ["--physics-suite=convection_permitting"], ["--physics-suite=mesoscale_reference"]]
+    # hrrrv5 has a start of its own (RUC's nine soil levels, L60); MPAS-A's two suites read one start.
+    assert [m.get("start_from") for m in members] == [None, None, "mem002", "mem001", "mem002", "mem002"]
+    # Two physics on one start are two forecasts with no random physics at all; two of one physics are one.
+    args, _ = _args(*[w if w != "1-6" else "1-3" for w in words], "--no-sppt", "--no-skeb")
+    assert not [m for m in re_.plan_members(args)["members"] if m.get("refused")]
+    args, _ = _args(*words, "--no-sppt", "--no-skeb")
+    with pytest.raises(re_.RegionalEnsembleRefusal, match="needs independent SPPT/SKEB members"):
+        re_.plan_members(args)
+    args, _ = _args(*words, "--forecast-arg=--physics-suite=hrrrv5")
+    with pytest.raises(re_.RegionalEnsembleRefusal, match="names each member's suite"):
+        re_.plan_members(args)
+
+    # The forecast stage: a plan, runtime rows and levels for each physics, on the shared mesh.
+    monkeypatch.setattr(regional_door, "_sync_mesh_rows_to_init", lambda rows, init, **_: {})
+    monkeypatch.setattr(regional_door, "_init_levels", lambda init: 59 if "mem001" in str(init) else 55)
+    monkeypatch.setattr(mesh_rows, "_dimensions", lambda path: {"nCells": 30_120})
+    args, _ = _args(*words)
+    planned = re_.plan_members(args)
+    record = re_.Record(tmp_path, planned, args)
+    (tmp_path / "mesh").mkdir()
+    (tmp_path / "mesh" / "mesh-rows.json").write_text("[]")
+    shapes, rows = re_._GroupShapes(args, planned, record, {}), []
+    for request in planned["members"]:
+        member = record.member(request["key"])
+        member.update(init=request["plan"]["paths"]["init"], lbc_dir="lbc")
+        argv = ["forecast", "--mesh", CULL_ROW, "--grid", "q.grid.nc", "--init", member["init"], "--init-source", "HRRR",
+                "--start-time", "2026-12-07_00:00:00", "--hours", "6", *request["plan"]["forecast_args"]]
+        assert shapes.admit(member, argv)
+        rows.append(shapes.roster(member, argv, {}))
+    assert [row["forecast_value"]["vertical"]["n_vert_levels"] for row in rows[:3]] == [59, 55, 55]
+    assert [Path(row["forecast_env"]["WOOF_HEX_MESH_ROWS"].split(":")[0]).name for row in rows[:2]] == [
+        "mesh-rows.hrrrv5.json", "mesh-rows.convection_permitting.json"]
+    assert record.member("mem003")["physics_suite"] == "mesoscale_reference"
+    assert not record.data["missing"]
+
+
+@pytest.mark.parametrize("arriving", [False, True])
+def test_a_card_group_holds_members_of_one_physics(tmp_path, monkeypatch, arriving):
+    import queue
+    import threading
+
+    launched = []
+
+    def cli(argv, log, env):
+        roster = json.loads(Path(argv[argv.index("--members") + 1]).read_text())
+        launched.append((argv[argv.index("--physics-suite") + 1], [row["run_id"] for row in roster],
+                         env["WOOF_HEX_MESH_ROWS"]))
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("ok\n")
+        return 0
+
+    class Status:
+        def stage(self, *_, **__): pass
+        def step(self, *_, **__): pass
+        def note(self, *_, **__): pass
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-a")
+    monkeypatch.setattr(ge, "_cli", cli)
+    monkeypatch.setattr(ge, "cards_per_member", lambda *_, **__: 1)
+    monkeypatch.setattr(ge, "group_limit", lambda plan, *_: 2)
+    monkeypatch.setattr(ge, "member_host_bytes", lambda *_: 0)
+
+    def value(suite, levels):
+        return {"paths": {"work": str(tmp_path)}, "mesh": {"cells": 30_120, "id": "q"},
+                "vertical": {"n_vert_levels": levels},
+                "commands": {"forecast": ["forecast", "--mesh", "q", "--grid", "g", "--init", "i", "--hours", "6",
+                                          "--physics-suite", suite, "--out", "o", "--scratch", "s"]}}
+
+    plans = {"hrrrv5": value("hrrrv5", 59), "convection_permitting": value("convection_permitting", 55)}
+    members = []
+    for number in range(1, 7):
+        suite = ("hrrrv5", "convection_permitting")[(number - 1) % 2]
+        members.append({"run_id": f"mem{number:03d}", "member": number, "init": str(tmp_path / "init.nc"),
+                        "start_time": "2026-12-07_00:00:00", "hours": 6.0, "history_from_minutes": 0,
+                        "provenance": {"source": "hrrr", "source_cycle": "c", "source_member": None, "lead_hours": 0,
+                                       "lag_hours": 0},
+                        "forecast_physics": suite, "forecast_value": plans[suite],
+                        "forecast_env": {"WOOF_HEX_MESH_ROWS": f"rows.{suite}"}})
+    (tmp_path / "init.nc").write_bytes(b"x")
+    args = _args(*CASE, "--source", "hrrr", "--work-dir", str(tmp_path), "--members", "1-6")[0]
+    args.devices = "0"
+    if arriving:
+        feed, closed = queue.Queue(), threading.Event()
+        for member in members:
+            feed.put(member)
+        closed.set()
+        result = ge.run_forecasts(plans["hrrrv5"], feed, args, Status(), {}, ensemble=members, closed=closed)
+    else:
+        result = ge.run_forecasts(plans["hrrrv5"], members, args, Status(), {})
+    assert not result["failed"]
+    assert sorted(launched) == sorted([
+        ("hrrrv5", ["mem001", "mem003"], "rows.hrrrv5"), ("hrrrv5", ["mem005"], "rows.hrrrv5"),
+        ("convection_permitting", ["mem002", "mem004"], "rows.convection_permitting"),
+        ("convection_permitting", ["mem006"], "rows.convection_permitting")])
+    assert {row["physics_suite"] for row in result["groups"]} == set(plans)

@@ -498,7 +498,7 @@ def repeat(args, manifest, layouts, receipt, rep: int) -> dict:
         row["words"] = "mapped from the cache" if args.mapped else "owned"
         row["load_seconds_not_writer"] = round(time.perf_counter() - began, 3)
         blocks = None
-    proof = sys.modules["hexcore.drivers.run_cuda_v841_full_physics_x4"]
+    proof = sys.modules["woof.hex.drivers.run_cuda_v841_full_physics_x4"]
     out = work / "out" / f"{row['case']}-rep{rep}"
     out.mkdir(parents=True, exist_ok=True)
     path = out / Path(manifest["frame"].split()[-1] if manifest.get("frame_bytes") else "cuda-history.stand-in.nc").name

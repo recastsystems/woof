@@ -1687,6 +1687,11 @@ def preprocess_noah_soil(fields: Mapping[str, object], *, soil_type,
         snow = snowh * (1000.0 / 5.0)
     elif snow_present and not snowh_present:
         snowh = snow / 1000.0 * 5.0
+    from woof.ingest.open_water import beyond_wps
+    if beyond_wps(water_temperature_policy):
+        # The source's snow on ice (woof.ingest.ice_snow) goes where the
+        # cell's ice is under WRF's threshold and the cell starts as water.
+        snow, snowh = (np.where(effective_land, value, 0.0) for value in (snow, snowh))
     if inactive_soil_layers is not None:
         if inactive_soil_layers < 1:
             raise ValueError("inactive soil axis must have a positive extent")

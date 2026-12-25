@@ -32,10 +32,10 @@ REPO = Path(__file__).resolve().parents[1]
 #: label it must name.  Adding a route here without mounting the guard
 #: fails; mounting it without listing it here also fails.
 GUARDED_FRONT_DOORS = {
-    "woof/era5_direct.py": "ERA5-direct prepared-cache",
-    "woof/gfs_direct.py": "GFS-direct prepared-cache",
-    # A mapped TREE prepares dormant slots (the prepared tree route spawns
-    # them, docs/storm-nests.md); a mapped single-domain bundle still refuses.
+    # A domain TREE from any source prepares dormant slots (the prepared tree
+    # route spawns them, docs/storm-nests.md); one domain alone still refuses.
+    "woof/era5_direct.py": "ERA5-direct single-domain prepared-cache",
+    "woof/gfs_direct.py": "GFS-direct single-domain prepared-cache",
     "woof/mapped_direct.py": "mapped-adapter single-domain prepared-cache",
     "woof/prepared_single_domain_forecast.py": "prepared single-domain",
 }
@@ -68,6 +68,43 @@ def test_every_unrouted_front_door_mounts_the_refusal(relative, label):
     assert any(label in seen for seen in labels), (
         f"{relative} calls refuse_unrouted_spawn but names "
         f"{labels} rather than the expected route {label!r}")
+
+
+@pytest.mark.parametrize("module", ["era5_direct", "gfs_direct", "mapped_direct"])
+def test_a_tree_with_waiting_nests_is_prepared_from_every_source(module):
+    """Only a preparation of one domain refuses a nest that waits for a storm.
+
+    From GFS and ERA5 a domain tree was refused too, after its download, so
+    storm nests ran only where HRRR or a mapped source reaches.
+    """
+    tree = ast.parse((REPO / "woof" / f"{module}.py").read_text(encoding="utf-8"))
+    guarded = [ast.unparse(node.test) for node in ast.walk(tree) if isinstance(node, ast.If)
+               for call in ast.walk(ast.Module(body=node.body, type_ignores=[]))
+               if isinstance(call, ast.Call) and getattr(call.func, "id", None) == "refuse_unrouted_spawn"]
+    assert guarded and all("len(exp.domains) < 2" in test for test in guarded)
+
+
+def test_the_authority_step_publishes_a_tree_with_waiting_nests():
+    """Stage 1 of every `woof go` chain is the single-domain module's.
+
+    It refused a tree holding a storm nest that waits for its trigger, so a
+    storm-nest launch from GFS stopped at its first step ("the prepared
+    single-domain forecast route does not implement spawn-triggered nests").
+    """
+    import tomllib
+
+    from woof import prepared_single_domain_forecast as psdf, storm_nests
+    from woof.experiment import dormant_domain_ids
+
+    recipe = REPO / "woof" / "data" / "recipes" / "hrrr_v4_gsd41.toml"
+    raw = tomllib.loads(recipe.read_text(encoding="utf-8")
+                        + '\n[storm_nests]\nslots = 1\n')
+    doc, _receipt = storm_nests.expand(raw)
+    text = storm_nests._emit(doc)
+    rendered, exp, _validation = psdf._render_materialized_experiment(
+        text, source="gfs", profile=None, origin="storm-nests.toml")
+    assert dormant_domain_ids(exp) == (2,)
+    assert rendered == text
 
 
 def test_the_audit_list_is_the_whole_set_of_callers():

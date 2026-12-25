@@ -55,9 +55,9 @@ FIELDS = ("theta", "qv", "uzonal", "umerid", "plow")
 #: 3.5 m/s near 100 hPa; 100 Pa in lowest-level pressure. Replace with the analysis's own error estimates when known.
 SIGMA = {"theta": 1.0, "qv_frac": 0.15, "qv_floor": 1.0e-5, "wind_low": 2.0, "wind_high": 3.5, "plow": 100.0}
 
-#: HRRR's grid (NCEP's CONUS Lambert conformal, the same numbers as init-sources.v1.json's rrfs coverage window).
+#: HRRR's grid (NCEP's CONUS Lambert conformal), on WRF's 6,370 km sphere, where HRRR's cells are.
 HRRR_GRID = {"truelat": 38.5, "stand_lon": -97.5, "lat1": 21.138123, "lon1": -122.719528, "dx": 3000.0,
-             "nx": 1799, "ny": 1059, "radius": 6371229.0}
+             "nx": 1799, "ny": 1059, "radius": 6370000.0}
 
 
 def array_module(a):

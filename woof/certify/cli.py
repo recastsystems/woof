@@ -48,9 +48,11 @@ def register_cli(subparsers: argparse._SubParsersAction) -> None:
         help="compare two certification capsules field for field and name "
              "the first field they disagree on")
     dual.add_argument("--capsule-a", type=Path, required=True,
-                      metavar="CAPSULE")
+                      metavar="CAPSULE",
+                      help="the first certification capsule")
     dual.add_argument("--capsule-b", type=Path, required=True,
-                      metavar="CAPSULE")
+                      metavar="CAPSULE",
+                      help="the second certification capsule, compared field for field with the first")
     dual.add_argument("--out-report", type=Path, default=None,
                       metavar="REPORT",
                       help="write the comparison document here")

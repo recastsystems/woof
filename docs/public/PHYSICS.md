@@ -299,8 +299,8 @@ exemptions: the July Thompson run used legacy RRTMG, and the Morrison
 tuple has no published matched-run manifest or decay table. Those
 exemption labels are not matched-run evidence for the exact suites.
 The registry's `verification_scope` distinguishes historical or exempted
-labels from a current matched run; the run status requires current
-evidence before calling a suite WRF-verified. Admission and scientific
+labels from a current matched run; the run receipt calls a suite
+WRF-verified only on current evidence. Admission and scientific
 evidence remain separate.
 
 ## Can you compose your own suite? Yes, and it is measured
@@ -340,7 +340,7 @@ record, and `tests/test_physics_composition_walk.py` regenerates it on
 every release cut and compares it byte for byte. As measured:
 
 - **71183 of 582653 admission attempts are accepted**, covering **71173 distinct
-  accepted suites**, against 49 registered templates. The presets are a
+  accepted suites**, against 54 registered templates. The presets are a
   corner of the space, not the space.
 - **Every accepted run keeps every switch the file set**, checked
   against the resolved per-domain `RunConfig`. Zero rewrites. An
@@ -350,9 +350,9 @@ every release cut and compares it byte for byte. As measured:
   speed in 3.0.0 and 3.0.1; from 3.0.2 it runs as an explicit option.
   Its whole-forecast microphysics stage still measures 1.885x MP28,
   which is an open speed defect and the reason it is never a default.
-  It runs only where its initialized table stream is installed, a
-  file woof neither ships nor builds: without it the run refuses by
-  name before any step, and plan review names the same file.
+  Its first run builds its table file from WRF's own source, which
+  takes a few minutes and needs `gfortran`
+  ([RCON](misc-wrf471.md)).
   `ra_lw_physics = 1` (WRF RRTM longwave) was the last unported one;
   1.9 ports it, and it now reaches 7719 distinct accepted suites,
   including 860 paired with Dudhia shortwave.
@@ -396,7 +396,7 @@ In plain words -- and every one of these is a way IN, not a wall:
 | `template` | **a preset exists**: pick it by name and every later stage enforces it switch for switch |
 | `component-override` | **a preset exists** on the routes that declare the override, and everywhere else you **type it in your config** |
 | `expert-template` | an expert preset exists; its acknowledgement records review of the advisory |
-| `unreachable` | no preset and no route names it. Today four options are in this state: one is **not ported yet** and declares no selector at all, so it refuses by name; the three urban canopy models are ported and default-off, and a config you write selects them by their key |
+| `unreachable` | no preset and no route names it. Today three options are in this state: one is **not ported yet** and declares no selector at all, so it refuses by name; the BEP and BEP+BEM urban canopies are ported and default-off, and a config you write selects them by their key |
 
 Every one of those four states is a statement about the **named**
 routes -- what a menu, a `--physics-profile` choice list or a route
@@ -424,7 +424,6 @@ prints both:
 | registry `unreachable` option | selectors | what a config naming it actually gets |
 |---|---|---|
 | microphysics `sase` | none declared | **not ported yet**: publishes a porting target and declares no selector, so nothing can resolve to it |
-| urban `slucm` | `sf_urban_physics = 1` | **accepted** with Noah or Noah-MP: WRF v4.7.1's single-layer urban canopy model runs on the urban land-use columns; under Noah-MP the city's 2 m temperature is blended as the temperature the UCM computes, where WRF converts it a second time as if it were potential temperature and cools the city by up to 12 K on high ground (a declared divergence, below); no preset selects it yet |
 | urban `bep` | `sf_urban_physics = 2` | **accepted** with Noah or Noah-MP and YSU, MYJ, BouLac or K-epsilon (WRF's own requirement): the multi-layer BEP canopy; under YSU the rural surface drag is applied once, where WRF applies it twice (a declared divergence, below); K-epsilon reads the blended surface fluxes and ignores the distributed urban source arrays as native WRF does; no preset selects it yet |
 | urban `bep-bem` | `sf_urban_physics = 3` | **accepted** with Noah or Noah-MP and YSU, MYJ, BouLac or K-epsilon: BEP with the BEM building-energy model; the same YSU drag divergence as `bep`; no preset selects it yet |
 
@@ -519,7 +518,7 @@ transitions and RTE+RRTMGP lack qualified closures and are refused by name.
 | WSM6 | 6 | supported | runtime-supported slice; earlier WRF comparisons reported reflectivity correlation 0.977 at F2 and 0.815 at F5 on d03, but no run date, engine revision or receipt is published here. These historical numbers do not measure the current release or accuracy against observations |
 | Goddard four-ice with hail | 7 | supported, opt-in | Measured complete MP stage cost **1.221x WSM6** on the two-hour 3km convective case, same card and commit, interleaved. Native WRF 4.7.1 MP profiles cost 2.763x WSM6; [retiming recipe and scope](../microphysics-retiming.md). Fresh native471 strict replay: 0/8,635,652 words. Full active WRF 4.6.1 CUDA entry. [Retained native replay and moist-theta repair](../../tools/gsfcgce4ice_wrf461_oracle/qualification-skeptic2.json): 60,449,564 strict native output words, zero differences; two-hour stock input with WRF's default moist theta completes without the former surface overheat. [Earlier qualification](../../tools/gsfcgce4ice_wrf461_oracle/qualification.json) records the six-hour forecast, Rust maps beside native WRF, MRMS and surface observations, and byte-identical checkpoint continuation and option-off forecast. The maps show shared storm-initiation bias and confer no observation-skill claim. Same-scheme nests and independent GPU ensemble members carry hail; mixed-scheme hail folding is refused. |
 | Thompson | 8 | **wrf-matched-run** (historical evidence) | **Declared divergence:** rain collecting graupel reads the table slab WRF builds, not WRF v4.6.1's out-of-bounds subscript (as mp=28). One historical matched 6 h, 4-domain run to 500 m against WRF v4.6.1 on 2026-07-28, using legacy RRTMG and initial states that failed the t=0 digest on all four domains; [decay tables](VERIFICATION.md). The kernels changed in 2.7.4 and on 2026-09-23 and that matched run has not been repeated. Current component agreement is limited to the recorded column comparisons; this row supplies no observation score. WRF coefficient tables are packaged and SHA-256-checked at load |
-| Milbrandt-Yau 2-moment | 9 | implemented-unverified | **no oracle has been run.** Line-by-line transcription of `phys/module_mp_milbrandt2mom.F`; what is tested is a column smoke through the shipped seams (finite, bounded, water budget closing to 1.3e-4 relative or better on three seeding layouts, each resolving a named family of source/sink terms) plus a mutation control. Graupel and hail are separate prognostic categories and all twelve moments are transported. A preset selects it (with New Tiedtke and the legacy RRTMG engine) and it is also a per-domain override; the modern RTE+RRTMGP coupling is also implemented, with the radius derivation described below |
+| Milbrandt-Yau 2-moment | 9 | implemented-unverified | **column oracle: bit-identical to WRF v4.6.1's own `mp_milbrandt2mom_driver`** on every output field for 603 columns (91 named-regime and edge-case columns, 512 randomised), 5 to 10 successive calls each, under the default build and `GPUWM_WRF_EXACT=1`; **no forecast-trajectory comparison against WRF has been run.** Line-by-line transcription of `phys/module_mp_milbrandt2mom.F`; also tested is a column smoke through the shipped seams (finite, bounded, water budget closing to 1.3e-4 relative or better on three seeding layouts, each resolving a named family of source/sink terms) plus a mutation control. Graupel and hail are separate prognostic categories and all twelve moments are transported. A preset selects it (with New Tiedtke and the legacy RRTMG engine) and it is also a per-domain override; the modern RTE+RRTMGP coupling is also implemented, with the radius derivation described below |
 | Morrison 2-moment | 10 | implemented-unverified | 28-column oracle vs unmodified WRF `MP_MORR_TWO_MOMENT`: theta within 154 ULP, but hydrometeor fields cross branch points and are not bitwise; both rimed-ice identities (graupel/hail) implemented. **Declared divergence:** deposition-freezing nucleation is bounded by the vapour excess over ice saturation and the nucleated number scales with it; WRF (F:2902-2905) applies no availability test and its FUDGEF rescale (F:3009-3015) tests only matching sign pairs, so below the 159.4887 K POLYSVP crossover -- where the extrapolated liquid curve falls under the ice curve and F:1315 clamps `QVI==QVS` -- the unbounded term drove qv to -1.87e-4 kg/kg out of 5.55e-8 available, dt-independent. That state is unreachable in WRF and in any p_top-limited regional domain; the bound also engages at 189.88-199.96 K where WRF does reach, scaling the number moment by 0.197-0.898 and moving the oracle fixture's ni by up to 67% relative, qi by 1.4e-3 and qv by 1.8e-16, with no pinned per-field max_ulp moved and the fixture mismatch count 3,512 -> 3,554 of 10,948 |
 | SBU-YLin | 13 | supported | Native five-class CUDA column with persistent, unadvected RIMI. Strict replay matches all 49,680 output words from 144 real native columns, plus the 25,098-word synthetic regression. One three-hour real forecast through `woof go` was reviewed beside native WRF and ASOS temperature observations at hours 1, 2 and 3; no general skill score. Stock namelist, history, restart, ensembles and both nest feedback modes are wired; native cloud coupling uses legacy RRTMG. [Proof and timing receipt](receipts/sbu-ylin-mp13-20261101.json), [source and license](../../tools/sbu_ylin_wrf461_oracle/README.md) |
 | WDM5 double-moment warm rain | 14 | wrf-matched-run-candidate | Stock WRF 4.6.1 real native input replay: 95,658 words, zero differences under strict numerics. Synthetic diagnostic: 60,260 words, zero differences. [Conformance notes](../wdm5_oracle_known_deltas.md) |
@@ -531,9 +530,9 @@ transitions and RTE+RRTMGP lack qualified closures and are refused by name.
 | NSSL 2-moment | 18 | **wrf-matched-run-candidate** (default lane) / implemented-unverified (variants) | full CUDA port with fused-process oracles and a 500 m WRF reference comparison accepted by the project; the comparison is not described here and no receipt is linked. It supplies no observation-validation claim and is explicitly not the default. The hail-off and diagnosed-CCN variants below carry column smoke and treatment proofs only, with no oracle comparison |
 | Thompson aerosol-aware | 28 | implemented-unverified | 22 WRF column fixtures end to end, 23 quantities each: 21 clear a flat 2e-6 gate, 1 do not (`aero-cold-overlap`, by the declared rain-graupel divergence alone), 0 clears only under a named allowance (all retired; numbers below); it runs multi-step and stays bounded; the one matched WRF forecast comparison is idealized only -- a single-domain doubly periodic warm bubble, [wrf-comparison/mp28-matched-trajectory.md](wrf-comparison/mp28-matched-trajectory.md), which publishes a failed declared condition alongside a control showing that condition fails for WRF against its own recompilation -- and no real-data or nested mp=28 forecast has been compared against a matched WRF run; a preset on the prepared-domain-tree route selects it (with MYJ, the Eta surface layer and RTE+RRTMGP) and it is also a per-domain override. The fixed-template routes do not offer that preset: their cold-start contract has no arm for the aerosol-aware boundary species |
 | Thompson graupel-hail | 38 | implemented-unverified | CUDA hail-aware path with prognostic graupel number/volume and nine density table slabs. Stock namelist import includes the native table controls. Strict replay of four real native columns, including two with active graupel moments, is exact (3,752 state and 2,744 tendency words). Three-hour real forecast, two real ensemble members, live-moment checkpoint continuation and both same-scheme nest feedback modes were exercised. Whole option-off MP28 history is byte-identical to the candidate. Synthetic strict residuals and forecast precipitation bias remain declared; no skill or whole-model trajectory qualification is claimed. Mixed-scheme nest edges and offline-child conversion remain refused. [Source, licence, commands and limits](../../tools/thompson_wrf461_oracle/README-HAIL.md) |
-| FAST_SBM spectral bin | 30 | implemented-unverified | bit for bit with unmodified WRF `module_mp_fast_sbm.F` on every recorded column call (80 of 80 Fortran streams), with its declared source corrections on the default arm; 142 spectral fields and six number moments are transported, nested and written to checkpoints; a bulk analysis start (HRRR, RAP, GFS) fills the empty bins from its bulk condensate mass-exactly with declared shapes (`woof/core/fast_sbm_bulk_start.py`); writes no REFL_10CM and runs with legacy RRTMG only (RTE+RRTMGP is refused with that remedy); no preset selects it: `woof domain --physics-choices` or an imported WRF namelist does; no matched WRF forecast and no observation score |
+| FAST_SBM spectral bin | 30 | implemented-unverified | bit for bit with unmodified WRF `module_mp_fast_sbm.F` on every recorded column call (80 of 80 Fortran streams), with its declared source corrections on the default arm; 142 spectral fields and six number moments are transported, nested and written to checkpoints; a bulk analysis start (HRRR, RAP, GFS) fills the empty bins from its bulk condensate mass-exactly with declared shapes (`woof/core/fast_sbm_bulk_start.py`); writes `REFL_10CM` from its bins; runs with legacy RRTMG only (RTE+RRTMGP is refused with that remedy); no preset selects it: `woof domain --physics-choices` or an imported WRF namelist does; no matched WRF forecast and no observation score |
 | P3 one-category | 50 | implemented-unverified | **measured against WRF's own Fortran**, unmodified `phys/module_mp_p3.F` (P3 v4.5.2, byte-identical across WRF v4.6.1/v4.7.1/v4.8.0) compiled at -O0 -ffp-contract=off and driven through `mp_p3_wrapper_wrf` over twelve discriminating fixtures: 4 of 12 bit-identical, F02/F06/F08/F09/F11 within 2–7 ULP, F12 at 829 ULP (6.3e-5 relative); the two long mixed-phase cases (F07, F10) are exact for the first steps and then bifurcate, a property of the system, not the port (a one-ULP nudge to the Fortran's own input diverges it from itself by 100% within ten steps, measured); the parsed lookup table is exact (substituting the Fortran's own generated tables changes nothing); the column smoke still holds through the shipped seams (finite, non-negative, total water closing to 1e-4 against surface precipitation, rime mass ≤ ice mass, 50 ≤ rime density ≤ 900); STILL OPEN: an unexplained 1–6 ULP CUDA-specific `qib` residual on F06/F08/F11, and F09's separate, broader disagreement; no matched WRF forecast run and no comparison against observations, per-step agreement with Fortran is not evidence of forecast skill; reachable through the registered HRRR template `p3-mp50-ysu-mm5-noah-rrtmg-legacy-v1` and as a per-domain override on the tree route |
-| P3 prognostic droplet number | 51 | experimental-runtime | one ice category with transported `QNCLOUD`; strict CUDA replay of native WRF step 31 matches all 87,614 computed words; one three-hour stock-namelist real forecast completed, with hourly Rust maps beside native WRF and 13-station observations; 0.379 ms versus MP50 0.349 ms on 4,544 real-derived columns; 187 checkpoint arrays resume byte-identically; same-scheme nests carry Nc in both feedback modes. [Runtime receipt](wrf-comparison/mp51-real-runtime.md). This one case does not establish forecast skill; mixed-scheme Nc conversion remains explicitly refused |
+| P3 prognostic droplet number | 51 | experimental-runtime | one ice category with transported `QNCLOUD`; a strict CUDA replay of native WRF step 31 once matched all 87,614 computed words, but a retained WRF 4.7.1 strict recapture differs in 545 of the 87,614 words (at most 6,945 ULP), so no exact match with WRF is claimed for this option until that arithmetic is repaired; one three-hour stock-namelist real forecast completed, with hourly Rust maps beside native WRF and 13-station observations; 0.379 ms versus MP50 0.349 ms on 4,544 real-derived columns; 187 checkpoint arrays resume byte-identically; same-scheme nests carry Nc in both feedback modes. [Runtime receipt](wrf-comparison/mp51-real-runtime.md). This one case does not establish forecast skill; mixed-scheme Nc conversion remains explicitly refused |
 | P3 two-category | 52 | implemented-unverified | Full two-category CUDA port with prognostic cloud number and WRF table 2. Strict replay of 16 captures from a real native forecast: **1,456,320 words, zero differences**; table 2: 500,000 words, zero differences. One three-hour real `woof go` forecast was inspected on Rust maps beside native WRF and MRMS at three hours; both models underpredict the observed convection. Same-scheme nests with feedback 0/1, checkpoint continuation, strict native warm start and independent ensemble members execute. RTX 5090 stage time is 0.937 ms versus MP50 0.648 ms (1.448×), with measured additional second-category work. Mixed-scheme and offline-parent partition refusals remain explicit; the captured native restart needs strict mode to preserve its small negative moisture values. No observation skill or whole-model bitwise WRF agreement is claimed. See [the receipts and scope](../../tools/p3_wrf461_oracle/README.md#candidate-qualification-2026-11-01). |
 
 Goddard GCE (`mp_physics = 97`) is implemented but unverified. It carries
@@ -719,10 +718,18 @@ prognostic categories rather than one rimed-ice slot chosen by a switch.
 Twelve fields are transported (`qc qr qi qs qg qh` and
 `nc nr ni ns ng nh`).
 
-**No oracle has been run.** This is the accurate scope line and it is the
-whole reason the row says implemented-unverified. The port is a
+**Column oracle: bit-identical; no forecast trajectory compared.** WRF
+v4.6.1's own `mp_milbrandt2mom_driver` (the object WRF's GNU build links,
+gfortran 13.3, no FMA) and this port, through its shipped launcher, return
+bit-identical output on every field (qv, the six masses, the six numbers,
+theta, Zet, the eight precipitation accumulators and SR) for 603 distinct
+columns (91 named-regime and edge-case columns at dt 20 s and 60 s, 512
+randomised columns at 50 and 80 levels), 5 to 10 successive calls each,
+under the default build and under `GPUWM_WRF_EXACT=1`. No forecast run
+with it has been compared with a WRF forecast, which is why the row still
+says implemented-unverified. The port is a
 line-by-line transcription of the byte-frozen WRF v4.6.1
-`phys/module_mp_milbrandt2mom.F`, and what has been *measured* is a
+`phys/module_mp_milbrandt2mom.F`; also measured is a
 column smoke driving the shipped entry points, finiteness,
 non-negativity, a physical temperature band, moment-versus-mass
 consistency, and a column water budget that closes to the reported
@@ -739,9 +746,9 @@ source/sink lines carry no mass and cannot appear in a water budget at
 all. `tests/test_milbrandt2.py` names each term it resolves and the
 measured margin it resolves it by.
 
-There is no ULP table, no column oracle and no matched forecast
-trajectory. Running one is the declared next stage, exactly as it was for
-Shin-Hong and Grell-Freitas before their measurements landed.
+There is no matched forecast trajectory against WRF. Running one is the
+declared next stage, exactly as it was for Shin-Hong and Grell-Freitas
+before their measurements landed.
 
 **One identity, not a family.** WRF exposes no namelist for any
 Milbrandt-Yau switch: the driver hard-codes continental CCN, all six
@@ -1379,10 +1386,10 @@ convective case in
 | quantity | with the profile (what a run does today) | with it removed | change |
 |---|---|---|---|
 | initial mean `nwfa` | 6.653e+07 kg-1 | 0 | -- |
-| final interior `nwfa` | 2.174e+07 kg-1 | 4.274e+06 kg-1 | floor where the scheme runs, zero in clear columns |
-| peak `nc` over the run | 1.593e+08 kg-1 | 2.848e+07 kg-1 | **5.6x fewer droplets** |
-| domain-total `RAINNC` | 2.077 mm | 3.253 mm | **+56.6%** |
-| peak `RAINNC` | 0.847 mm | 1.056 mm | +24.7% |
+| final interior `nwfa` | 2.174e+07 kg-1 | 4.237e+06 kg-1 | floor where the scheme runs, zero in clear columns |
+| peak `nc` over the run | 1.593e+08 kg-1 | 2.844e+07 kg-1 | **5.6x fewer droplets** |
+| domain-total `RAINNC` | 2.055 mm | 3.257 mm | **+58.4%** |
+| peak `RAINNC` | 0.837 mm | 1.060 mm | +26.7% |
 
 Both forecasts are re-run and this table rebuilt by
 `tests/test_physics_md_aerosol_claims.py::test_the_published_aerosol_sensitivity_is_a_live_measurement`,
@@ -1390,14 +1397,21 @@ which compares at the precision printed here; the two runs are
 bit-identical across repeats on the measurement machine, so nothing here
 is a tolerance.
 
+The last bits of the arithmetic differ between families of cards and grow over 150 steps, so each family has its own row
+(with the profile / with it removed; compute capability first, read 2026-12-22 and 2026-12-23):
+
+| cards | initial mean `nwfa`, kg-1 | final interior `nwfa`, kg-1 | peak `nc`, kg-1 (times fewer) | domain-total `RAINNC` | peak `RAINNC` |
+|---|---|---|---|---|---|
+| 12.0: RTX 5070 Ti, RTX 5090, RTX PRO 6000 Blackwell | 6.653e+07 | 2.174e+07 / 4.237e+06 | 1.593e+08 / 2.844e+07 (5.6) | 2.055 / 3.257 mm (+58.4%) | 0.837 / 1.060 mm (+26.7%) |
+| 8.9: RTX 4090 | 6.653e+07 | 2.174e+07 / 4.264e+06 | 1.593e+08 / 2.848e+07 (5.6) | 2.083 / 3.251 mm (+56.0%) | 0.849 / 1.055 mm (+24.3%) |
+
 Read that precisely: removing the CCN loading a run starts from raises
-domain-total surface rain by **56.6%** over half an hour, and cuts the peak
+domain-total surface rain by **58.4%** over half an hour, and cuts the peak
 droplet count by a factor of 5.6. That is not a rounding difference; it is a
 different forecast. It is also the magnitude the lateral-boundary deviation
 below converges to, because after `L/U` the whole domain **is** the
 right-hand column. Both forecasts were re-run on 2026-10-05 on an RTX 5090
-(sm_120) for the 2.8.6 accumulator rework, and every number above is that
-run's. At the staging tip before the rework the same card already read
+(sm_120) for the 2.8.6 accumulator rework. At the staging tip before the rework the same card already read
 1.994 and 3.165 mm (+58.7%), so the earlier table (1.958 and 3.286 mm,
 2026-09-30) was stale; the rework then moved the run with the profile from
 1.994 to 2.066 mm and the one without it from 3.165 to 3.158 mm (rounding
@@ -1415,6 +1429,11 @@ peak rain 0.847 and 1.056 mm (+24.7%), the droplet ratio unchanged at 5.6.
 Every one-step word of the scheme is now WRF's outside the declared
 rain-graupel divergence, so what moved is the trajectory those repairs
 make over 150 steps, not the aerosol's effect.
+Re-measured 2026-12-22 for 3.1 on an RTX PRO 6000 Blackwell: 2.055 and
+3.257 mm (+58.4%), peak rain 0.837 and 1.060 mm (+26.7%), the droplet ratio
+unchanged at 5.6; these are the numbers of the table. The same tree on an RTX
+3080 gives 2.083 and 3.251 mm (+56.0%): the last bits of a card's arithmetic,
+grown over 150 steps.
 
 **Deviations from WRF you must know about before using it.** Every
 bullet in *this* list is also a registry warning, printed whenever a
@@ -1576,23 +1595,21 @@ that is correct and easy to assume is missing:
   snow into a single mass-weighted ice species rather than carrying
   WRF's separate Fu snow species.
 
-**How to select it.** mp=28 is registered with
-`reachability.state = "template"`: one registered suite selects it,
-`thompson-aerosol-mp28-myj-eta-noah-rte-rrtmgp-v1`, which pairs it with
-MYJ, the Eta similarity surface layer, Noah, cumulus off and
-RTE+RRTMGP. That suite is declared on the experiment-per-domain tree
-route and on the prepared single-domain route, and `woof domain
---physics-profile` offers it; the native HRRR benchmark keeps it off
-because no native WRF run of it exists to replay. mp=28 remains an
-explicit per-domain microphysics override everywhere the tree route
-declares one. It is still no template's default and `woof domain`
-never picks it on its own.
-That is deliberate: an unverified scheme is something you choose, not
-something a default hands you. As with every row on this page, that is a
-statement about the menus and not about the loader: a config that
-writes `mp_physics = 28` itself is accepted and runs it (measured, 14
-of the 15 combinations the walk tried). Opting in is the point; you
-just have to do it explicitly, by either door.
+**How it is selected.** mp=28 is the microphysics of the default suite
+from 1 to 4 km, and of the HRRR's default at 1 km and coarser:
+`thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1` (HRRR's aerosol-aware
+Thompson with the WRF 3.9 fork's tables, GSD 4.1 MYNN, the MYNN surface
+layer, RUC and legacy RRTMG; [the default table](#the-default-template-suite)).
+`woof domain` picks it on its own for such a run. Two more registered
+suites select it: `thompson-mp28-mynn-gsd41-mynn-ruc-grell-freitas-rrtmg-legacy-v1`
+(the RAP's, with Grell-Freitas) and
+`thompson-aerosol-mp28-myj-eta-noah-rte-rrtmgp-v1` (MYJ, the Eta
+similarity surface layer, Noah, cumulus off and RTE+RRTMGP), and
+`woof domain --physics-profile` offers them. mp=28 is also an explicit
+per-domain microphysics override everywhere the tree route declares one,
+and a config that writes `mp_physics = 28` itself is accepted and runs it
+(measured, 14 of the 15 combinations the walk tried). Its maturity label
+stays implemented-unverified; the evidence above is what it rests on.
 
 Notes with teeth:
 
@@ -1600,8 +1617,13 @@ Notes with teeth:
   `freezeH2O.dat`, `thompson_aux_tables.dat`) are byte-validated
   against pinned SHA-256 values at launch.  The two smallest ship in
   the wheel; `freezeH2O.dat` (243 MiB) and `qr_acr_qg_V4.dat` (71 MiB,
-  wheel-only exclusion -- a checkout carries it) are downloaded and
-  checked on the first Thompson run from the pinned release assets
+  wheel-only exclusion -- a checkout carries it) are read only by WRF
+  4.6.1's own Thompson (`thompson_version = "wrf_461"`). Its first run
+  in fast numerics on a computer with a card makes all four there in
+  seconds, in a folder of their own and held to their own pins: they
+  differ from WRF's files in the last bits (at most 1.7e-14 of a value),
+  because another compiler wrote WRF's. A strict run, and a computer
+  without a card, download WRF's from the pinned release assets
   (about 315 MiB together). `woof fetch-tables` stages them ahead of
   time or offline with `--from DIR`; the install scripts also stage
   them. `WOOF_THOMPSON_TABLE_ROOT` can relocate the root but never
@@ -1644,6 +1666,13 @@ Notes with teeth:
   and what closing it would take. It was the default template scheme
   until 2026-07-29 and stays fully selectable at its maturity label,
   which states the verification gap accurately.
+- CAM 5.1 (11), FAST_SBM (30), Eta Ferrier (95) and MAD-WRF (96) have no
+  radar routine of their own here, so `REFL_10CM` is the sum of the sixth
+  power of the melted diameters of their own particles (Rayleigh scattering
+  at 10 cm). Ice returns 0.224 of what water of the same melted size returns,
+  and melting ice returns as water. FAST_SBM sums its 33 bins of water, snow
+  and graupel or hail; the others use their mass, number and mean sizes. With
+  `GPUWM_WRF_EXACT=1` they keep what WRF writes.
 - Reflectivity (`REFL_10CM`) is computed on output-due microphysics
   steps with WRF's own 50-bin quadrature; the cold-start frame carries
   no reflectivity (no microphysics call precedes it), matching the
@@ -1796,25 +1825,37 @@ any microphysics scheme, any cumulus scheme, any of the four land
 surfaces, and the MYNN (5), classic MM5 (91) or revised MM5 (1) surface
 layer -- all accepted, all preserved switch for switch on the resolved
 per-domain `RunConfig`. There is no engine lock and there never was.
-Three of those compositions now have NAMES as well, so MYNN can be
+(Through 3.0.19 nine suite names ended in `-implemented-unverified-v1`, and three Noah-MP names in
+`-expert-only-v1`. They now end in `-v1`; the old spellings are still accepted.) Three of those compositions now have NAMES as well, so MYNN can be
 chosen with radiation from a menu:
-`wsm6-mynn-mynn-noah-rte-rrtmgp-implemented-unverified-v1`,
-`wsm6-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1` and
-`wsm6-mynn-mynn-noahmp-rte-rrtmgp-expert-only-v1`. The MYNN + RUC pair
+`wsm6-mynn-mynn-noah-rte-rrtmgp-v1`,
+`wsm6-mynn-mynn-ruc-rte-rrtmgp-v1` and
+`wsm6-mynn-mynn-noahmp-rte-rrtmgp-v1`. The MYNN + RUC pair
 also has Thompson members,
-`thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1` and
-`thompson-mp8-mynn-mynn-ruc-dudhia-implemented-unverified-v1`: each is
+`thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-v1` and
+`thompson-mp8-mynn-mynn-ruc-dudhia-v1`: each is
 its WSM6 row with the microphysics moved and nothing else, offered on the
 same routes and sources. The wizard and the Create page offer them, and
-the radiation-bearing one is the default below 1 km: a domain whose
+the radiation-bearing one is the spacing row below 1 km: a domain whose
 finest grid is finer than 1 km with no `--physics-profile` runs
-`thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1`
-wherever the source's route admits it. The selection record in
+`thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-v1` where the source's route admits
+it and its storm-scale suite does not already run Thompson, MYNN and RUC
+(HRRR's suite does, so on the routes in
+[The default template suite](#the-default-template-suite) that suite stays). The selection record in
 `woof/physics_menu.py` reports station and ceilometer comparisons on
 marine fog days at 750 m: stratus CSI 0.71, against 0.52 with Noah and
 0.55 with YSU and Noah. This is limited observation-based evidence;
 the number of days and a reproducible score receipt are not published
-here, so it is not a general forecast-skill result.
+here, so it is not a general forecast-skill result. A severe-weather
+afternoon was checked as well, with the suite exactly as `woof domain`
+writes it: HRRR 16 May 2025 17Z, 6 h on a 200 km domain at 500 m around
+Louisville, against the hourly reports of the 14 ASOS stations inside it,
+beside HRRR's own forecast at the same stations and hours. 2 m temperature
+RMSE 1.43 K (bias +0.96 K; HRRR 1.21 K, -0.03 K), 2 m dew point 1.03 K
+(HRRR 1.06 K), 10 m wind 1.86 m/s (HRRR 1.83 m/s). One case: the
+temperature runs about 1 K warm through the afternoon. The `maturity`
+the registry gives this suite is the other axis, agreement with WRF, which
+a station check does not move.
 A source whose published soil RUC cannot start from (GEM GDPS, one
 0-10 cm layer) keeps its own default at every spacing. A `--source
 hrrr` domain takes it with or without nests: that route's hierarchy
@@ -1868,7 +1909,7 @@ seven (`MYNN471_OPTION_VALUES`).
 
 `bl_mynn_tkeadvect` accepts false (default) and true. True allocates
 QKE_ADV as a Registry scalar and uses the existing RK transport,
-positive-definite with `scalar_adv_opt = 1`, including scalar lateral
+positive-definite with `scalar_adv_opt = 1` (WENO with 3 and 4), including scalar lateral
 boundaries. MYNN reads the transported carrier and writes its solved QKE
 back after each call. Native qke_adv input takes precedence over QKE;
 when absent the initializer copies QKE. Prepared and restart identities
@@ -1969,11 +2010,17 @@ definition and for the measured difference between the two.
 
 ## Land surface (`sf_surface_physics`)
 
-Pleim-Xiu (`sf_surface_physics = 7`) runs the native two-layer CUDA
-column from a WRF input file: `woof run --wrfinput DIR` and `woof go
---wrfinput DIR` with the stock WRF namelist. woof has no soil ingest for
-its two layers, so a forcing source or a met_em directory is refused
-before anything is fetched or prepared. WRF's PX
+Pleim-Xiu (`sf_surface_physics = 7`) runs its two layers, 1 cm and 99 cm,
+from every start: a forcing source, a met_em directory, a WRF input file, or
+the history of a Pleim-Xiu parent when the child builds its own geography. The
+soil is built as real.exe builds it: the skin temperature over the mean
+surface temperature a met_em file carries (`TAVGSFC`, from WPS `avg_tsfc`)
+or, without one, the source's soil temperature nearest 30 cm, and the source's
+soil water read at 0.5 and
+50.5 cm (`pxlsm_smois_init = 1`, the default, then takes the lower layer's
+water from the land use's moisture availability). The lower layer takes the
+same elevation lapse as the skin, which real.exe leaves out for this scheme;
+`GPUWM_WRF_EXACT=1` leaves it out too. WRF's PX
 module and embedded land-use tables are identical in the pinned 4.6.1
 and 4.7.1 sources. The source and public-domain licence pins live under
 `tools/pxlsm_wrf461_oracle`; the runtime is `woof/core/pxlsm_runtime.py`.
@@ -2078,7 +2125,7 @@ soil-stress branch is not supplied by selecting land surface option 8.
 
 RUC's `mosaic_lu` and `mosaic_soil` switches accept 0 or 1, default 0.
 `sf_lake_physics = 1` adds WRF's CLM lake column after the land surface;
-its default is also 0. Source category fractions and lake bathymetry pass
+its default is also 0. Files written for the HRRR suite set all three to 1. Source category fractions and lake bathymetry pass
 through the prepared and WRF-input doors. See
 [RUC mosaic and CLM lake](../ruc-mosaic-and-clm-lake.md) for the column
 oracles, input requirements and persistence contract.
@@ -2131,7 +2178,16 @@ defect rather than changing the Noah scheme.
   the value depends on grid traversal order) is *not* reproduced; WOOF-ArWen
   passes the defined one-layer answer and documents the divergence.
 
-Urban canopy models (`sf_urban_physics` 1-3): two declared divergences
+Urban canopy models (`sf_urban_physics` 1-3). The city suite,
+`thompson-mp8-ysu-mm5-noah-ucm-rte-rrtmgp-v1`, runs the single-layer canopy
+(`sf_urban_physics = 1`) with Thompson, YSU, Noah and RTE+RRTMGP, for grids
+finer than about 4 km: `woof domain ... --physics-profile
+thompson-mp8-ysu-mm5-noah-ucm-rte-rrtmgp-v1`. City cells of the default land
+cover are one class, high-density residential, whose canopy is 8.1 m; WRF
+stops at the first step where the first model level is inside it, so the
+wizard gives this suite a lowest layer about 22 m deep. In a file of your own
+the shipped levels clear it in air warmer than about -10 C (5 C with a
+100 hPa top). Two declared divergences
 from WRF v4.7.1, each a WRF defect, each proven against a WRF build with
 exactly the one-line change and against stock WRF, so reverting either is
 one line:
@@ -2366,10 +2422,23 @@ words. The complete receipt is
 [farms-fused-summary.json](../evidence/retime-20261102/farms-fused-summary.json).
 Source pins, replay format, compiler dependence and proof scope are in
 [`tools/cloud_aerosol_wrf471_oracle`](../../tools/cloud_aerosol_wrf471_oracle/README.md).
-Measured cost: legacy RRTMG is about 1.9x RTE+RRTMGP
-wall time on the same three-domain stack (34.8 vs 18.7 wall-s per
-simulated minute, radt 12/3/1, same card and window). Full dossier:
+**Which RRTMG.** Radiation 4 runs WRF's own RRTMG unless
+`--rrtmg-variant rte-rrtmgp` asks for RTE+RRTMGP. On 3.1's kernels,
+from the same 12 km WRF input (251 x 201 x 50, WSM6, KF, YSU, radt = 12,
+one hour, `woof run --benchmark --wrfinput`, each run alone on its card),
+a step that calls radiation costs 0.16 s more than the median step with
+RRTMG and 0.05 s more with RTE+RRTMGP (five calls a run, two RRTMG runs, one
+RRTMG call of 0.64 s left out as a pause of the card);
+the 59 steps after the first took 2.67 and 2.83 s with RRTMG and 1.76 s
+with RTE+RRTMGP. The import report and the `--help` of `woof import-namelist`,
+`run` and `go` print the same comparison. Full dossier:
 [rrtmg_legacy_integration.md](../rrtmg_legacy_integration.md).
+
+**Resolved cloud beside MYNN's.** WRF hands radiation MYNN's cloud
+fraction alone, and MYNN's is zero above its own tropopause, so the top
+of an anvil is clear air there. Since 3.1 a fast run keeps the
+fraction of the resolved cloud in every layer MYNN leaves without cloud
+(`WOOF_MYNN_RESOLVED_CLOUD`, docs/regional-fast.md).
 
 **Cloud radii of MYNN's subgrid cloud.** MYNN's subgrid cloud
 (`icloud_bl = 1`) adds cloud water and ice to radiation's view of each
@@ -2384,7 +2453,9 @@ WRF's RRTMG wrappers size a cloudy layer at the no-cloud value: 7.5 um
 liquid over land, 10.5 um over water, and the Kristjansson-Mitchell
 temperature table for ice. Every other layer keeps WRF's radius tests,
 so resolved cloud keeps the scheme's own radius, NSSL's 2.51 um floor
-included. WRF finds these layers by radius alone (at or below 2.5 and
+included. Since 3.1 a fast run turns that radius into the size each
+table is laid out in, and gives ice and snow one size by their area
+(`WOOF_ICE_SIZE`, docs/regional-fast.md). WRF finds these layers by radius alone (at or below 2.5 and
 5 um), which misses NSSL's no-cloud value and trace-sized layers, and
 radiates MYNN's water there at the trace's size. Before 2.8.0 legacy
 RRTMG did the same, and RTE+RRTMGP radiated even the 2.49 um value,
@@ -2433,31 +2504,25 @@ sections -- WRF's own MM5ATM sets those amounts to zero. Selecting
 `ra_lw_physics = 1` with any shortwave other than Dudhia is refused
 rather than resolved to something adjacent.
 
-What is NOT established, in the sentence that matters: **no oracle
-comparison against the WRF Fortran has been run.** No ULP measurement,
-no matched WRF run, no forecast trajectory. The evidence is a column
-smoke of the shipped seams (`tests/test_rrtm_longwave.py`) --
-finiteness, physical flux bounds, clear-column cooling, cloud-top
-cooling against cloud-base warming, OLR falling under cloud, and RTRN's
-flux-divergence identity closing over the whole column -- with three
-mutation controls proving those checks fail when the scheme is stubbed
-out.
+What is established: the longwave half is equal to the unmodified WRF
+v4.6.1 Fortran word for word (0 ULP) on a 79-column oracle -- deep
+convection, stable nights, snow and ice, ocean, terrain and edge cases,
+every output and every intermediate, on GPU and CPU
+(`tests/test_rrtm_lw_wrf461_parity.py`), as its row in the table above
+says. Beside it runs a column smoke of the shipped seams
+(`tests/test_rrtm_longwave.py`): finiteness, physical flux bounds,
+clear-column cooling, cloud-top cooling against cloud-base warming, OLR
+falling under cloud, and RTRN's flux-divergence identity closing over
+the whole column, with three mutation controls proving those checks fail
+when the scheme is stubbed out. RRTM's band-summed Planck table has to
+reproduce the Stefan-Boltzmann blackbody `sigma*T^4/pi` to 5e-5
+relative, and a 345 K skin temperature has to clamp to MM5ATM's
+339.99 K ceiling rather than run off the end of the table.
 
-Two of those assertions are anchored to numbers from outside the port,
-which is worth saying because the rest are self-consistency and
-self-consistency is blind to an error every column shares. RRTM's
-band-summed Planck table has to reproduce the Stefan-Boltzmann
-blackbody `sigma*T^4/pi` to 5e-5 relative, and a 345 K skin temperature
-has to clamp to MM5ATM's 339.99 K ceiling rather than run off the end
-of the table. Both were added after a review found the Planck lookup
-reading one row -- one kelvin -- too warm, biasing every longwave flux
-by 1.3 to 2.5 per cent while all seventeen tests of the day passed. A
-wrong-but-smooth absorption coefficient would still get through; that
-is what the oracle campaign is for. That is why the label is
-`implemented-unverified` and the option is
-a per-domain override a user asks for by name, never a default. The
-oracle campaign is the declared next stage, as it was for Shin-Hong and
-Grell-Freitas.
+What is not established: no matched WRF forecast run and no forecast
+trajectory. That is why the label is `implemented-unverified` and the
+option is a per-domain override a user asks for by name, never a
+default.
 
 Cost, in time and in memory: the solver is array-vectorised over column
 chunks, not a fused CUDA kernel like the two 4/4 engines, and holds
@@ -2574,15 +2639,15 @@ radiation defaults and option-off forecast bytes are unchanged.
 |---|---|---|---|
 | KIAPS SAS | 14 | supported | WRF v4.7.1 `module_cu_ksas.F`, byte-identical to the v4.6.1 module, on a GPU column path. Stock namelist import keeps fixed-step `cudt` and resets it under adaptive stepping as WRF does. Six tendencies, independently rounded RAINCV, held PRATEC and convection levels use the shared driver, restart and history paths. Normal forecasts use fast CUDA math; strict proof uses `GPUWM_NUMERICS=strict` and the native build's `GPUWM_WRF_GLIBC`. A native forecast step-21 capture replayed 45,000 columns, 13,410,000 raw words, with zero differences. The receipt pins the strict source and operands. The separate retained 768-column fixture is constructed. A three-hour 300 by 300, 49-level fast forecast completed 720 steps through `woof go`; 10, 11 and 12 UTC maps were reviewed beside native WRF and ASOS surface observations. The committed `forecast.json` records the single-case scope and stage timing. No radar/rainfall skill, full nested forecast or real ensemble claim is made. See [the oracle record](../../tools/ksas_wrf461_oracle/README.md). |
 | Kain-Fritsch | 1 | supported | outer (>=10 km) domains; packaged lookup table; cudt 5 min in the certified templates |
-| Multiscale Kain-Fritsch | 11 | experimental-runtime | Explicit component override only; never a default. CUDA MSKF with 35 retained carriers, stock namelist import, native warm starts and Rust aerosol input preparation. Strict replay of the retained original native inputs compares 170,368 words with zero differences (107,520 native words plus inactive zero extensions). Fast aerosol-off arithmetic uses CUDA float functions and FMA. The matched RTX PRO 6000 real-forecast stage costs 9.008338 ms versus CU1 2.972674 ms, 3.030382x. The older 6.6714x RTX 4090 result is a column-kernel deck. The current forecast receipt is [cu11-summary.json](../evidence/retime-20261102/cu11-summary.json). Hardware source profiling attributes 55.9% of sampled activity to the extra native binary64 momentum/pressure routine, absent from CU1; this is not a lower bound. Source-bound images and parallel prewarm fix the cold single-core compile: the installed-wheel cold forecast's first step is 19.1382 seconds, with a longest sampled zero/one active-process interval of eight seconds. Positive aerosol selectors use public NASA forcing, written from papers, not bitwise to WRF; the public aerosol measured-cost opt-in is 3.6864x/3.6830x aerosol off; the 1.2x bar remains unmet. Scientific evidence remains none. See [cumulus-mskf.md](../cumulus-mskf.md), [the kernel receipt](../evidence/mskf-20261102-speed/verification.json) and [the cold receipt](../evidence/mskf-20261102-retime/cold-start.json). |
+| Multiscale Kain-Fritsch | 11 | experimental-runtime | Explicit component override only; never a default. CUDA MSKF with 35 retained carriers, stock namelist import, native warm starts and Rust aerosol input preparation. Strict replay of the retained original native inputs compares 170,368 words with zero differences (107,520 native words plus inactive zero extensions). Fast aerosol-off arithmetic uses CUDA float functions and FMA. The matched RTX PRO 6000 real-forecast stage cost 9.008338 ms versus CU1 2.972674 ms, 3.030382x, measured on 2 Nov 2026, when a default run still compiled MSKF's binary64 words; a default run now compiles it in binary32, as it does every kernel (`woof/fp32.py`), and strict numerics keeps them. The older 6.6714x RTX 4090 result is a column-kernel deck. The current forecast receipt is [cu11-summary.json](../evidence/retime-20261102/cu11-summary.json). Hardware source profiling attributes 55.9% of sampled activity to the extra native binary64 momentum/pressure routine, absent from CU1; this is not a lower bound. Source-bound images and parallel prewarm fix the cold single-core compile: the installed-wheel cold forecast's first step is 19.1382 seconds, with a longest sampled zero/one active-process interval of eight seconds. Positive aerosol selectors use public NASA forcing, written from papers, not bitwise to WRF; the public aerosol measured-cost opt-in is 3.6864x/3.6830x aerosol off; the 1.2x bar remains unmet. Scientific evidence remains none. See [cumulus-mskf.md](../cumulus-mskf.md), [the kernel receipt](../evidence/mskf-20261102-speed/verification.json) and [the cold receipt](../evidence/mskf-20261102-retime/cold-start.json). |
 | KF-CuP | 10 | experimental-runtime | WRF v4.6.1 `module_cu_kfcup.F`, identical to v4.7.1. Full deep/shallow GPU column, perturbation PDF, native held rain/cloud clocks and radiation override. Stock namelists select it independently of CAM5 and read all six CuP controls. Carriers, history, restart, checkpoint, both nest feedback modes and ensemble execution are wired. Strict replay of 64 real native columns at 40 levels compared 52,480 words with zero differences. A six-hour 30 km non-CAM5 WSM3/YSU/Noah/RRTM/Dudhia forecast completed through `woof go`; native and GPU maps were inspected beside ASOS at hours 1, 3 and 6. Raw 2 m temperature RMSE was 2.106/2.002/2.432 K for WOOF-ArWen and 2.425/1.964/2.277 K for native WRF (208/208/187 paired stations). The older 1.122x callable number was a kernel deck. The matched RTX PRO 6000 whole-forecast CuP stage costs 3.761808 ms versus KF 2.731536 ms, **1.377177x**. It remains an explicit measured-cost opt-in, never a default. A whole-forecast clock profile attributes 22.27% of diagnostic column cycles to the native CuP-only driver, after subtracting nested KF calls: PDF selection, deep/shallow weighting and cloud bookkeeping. This is additional native work, not a binary64 runtime path; it is attribution, not a lower bound. See [the forecast receipt](../evidence/retime-20261102/cu10-fast-summary.json) and [the native work profile](../evidence/retime-20261102/cu10-native-work-private-profile.json). Runtime requires 8 through 128 mass levels. Native non-shallow LNTERMS is undefined; the port initializes it to zero. The inherited extreme-PDF overflow correction remains declared. See [source and proof](../../tools/kfcup_wrf461_oracle/PROVENANCE.md). This single case does not establish general forecast skill; `scientific_evidence` remains `none`. |
 | Betts-Miller-Janjic | 2 | implemented-unverified | WRF v4.6.1 `module_cu_bmj.F`, including BMJDRV, BMJ, TTBLEX, BMJINIT and SPLINE, on the GPU. Stock namelist import preserves each domain's `cudt` and `bmj_rad_feedback`. Carried efficiency, clouds and rain survive checkpoints, nests and ensembles. Cloud feedback reaches RRTM/Dudhia, legacy RRTMG, RTE+RRTMGP and New Goddard, including mixed or disabled streams. Strict replay of native-run input rows matches 251,244 output and table words exactly; those initial rows are nonconvecting. A separate sounding fixture exercises deep and shallow paths. See [cumulus-bmj.md](../cumulus-bmj.md) for scope and evidence. |
-| Grell-Freitas (scale-aware) | 3 | implemented-unverified | whole GFDRV at the WRF v4.6.1 boundary, CPU and CUDA; a preset selects it (with WDM6 and RTE+RRTMGP) and it is also a per-domain override -- a config writing `cu_physics = 3` is accepted directly; runs on the model step (cudt pinned 0) |
+| Grell-Freitas (scale-aware) | 3 | implemented-unverified | `cu_gf_version` picks the scheme. The default, `gfl_873b414`, is WRF v4.8.0's Grell-Freitas-Li (NOAA GSL GFL 873b414), a CUDA transcription generated from the WRF v4.8.0 strict referee's own compilation units; its module replays equal native WRF v4.8.0 word for word ([tools/gfl_873b414/README.md](../../tools/gfl_873b414/README.md)), and with gpuwm 3.0.3 case A071 (Kessler, YSU, GFL, revised MM5, Noah, RRTMG; 40 x 40 x 50 at 3 km, one hour) matched stock WRF 4.8.0 in all 654,871,971 compared values ([README-EVIDENCE.md](README-EVIDENCE.md)). Default runs close the heat of its column (`gf_closed_column`, [CONFIGURATION.md](CONFIGURATION.md)); `mode = "exact"` and strict numerics keep WRF's words. `wrf_461` selects the previous scheme, WRF v4.6.1/v4.7.1 GFDRV, byte for byte under the same two; SPP (`spp_conv`) and PR92 lightning from the cumulus top run on it. A preset selects Grell-Freitas (with WDM6 and RTE+RRTMGP) and it is also a per-domain override -- a config writing `cu_physics = 3` is accepted directly; runs on the model step (cudt pinned 0) |
 | Original Tiedtke | 6 | implemented-unverified | WRF v4.6.1 `module_cu_tiedtke.F`, the cumulus of WRF's `physics_suite = 'conus'`, transcribed into one GPU column kernel; its columns match WRF's Fortran word for word in default and strict arithmetic (864 column evaluations, glibc 2.43 referee), and `scientific_evidence` is `none`. Runs on the model step (cudt pinned 0); a config writing `cu_physics = 6` is accepted directly, and the WRF namelist importer reads it, including NCAR's benchmark namelists through `physics_suite`. See [cumulus-cu6.md](../cumulus-cu6.md) |
 | CAM Zhang-McFarlane deep convection | 7 | implemented-unverified | WRF 4.7.1 public-source CUDA port in native binary64. Real native +1 h captures compare 111,100,000 output words: zero defined differences; 89,864 inactive IDEEP/JT storage differences have a separate native initialization witness. Requires UW PBL with an admitted flux surface layer, or MYJ with Eta similarity, as WRF does. Positive CUDT holds native rates between calls. [CAM5 suite](cam5-suite.md). |
 | New Tiedtke | 16 | implemented-unverified | the WRF v4.6.1 `module_cu_ntiedtke` scheme; all 21 stages and the assembled pipeline reproduce the byte-frozen Fortran bitwise over an 18-case, 6-spacing oracle corpus, and `scientific_evidence` is `none`. Runs with or without a PBL scheme -- it reads no `KPBL`, takes its surface fluxes from the surface layer and the land-surface model, and folds zero advective-forcing lanes exactly as WRF's cumulus driver does when no PBL tendency exists (the PBL-off configuration is admitted on that field contract, not on evidence: every measured run carries a PBL scheme) -- and runs on the model step (cudt pinned 0); a preset selects it (with Milbrandt-Yau and the legacy RRTMG engine) and it is also a per-domain override -- a config writing `cu_physics = 16` is accepted directly, and the WRF namelist importer reads it back with that cadence rule applied, so the pair the configuration door writes for the analyzed-input route can be read as the configuration beside it. See [cumulus-new-tiedtke.md](../cumulus-new-tiedtke.md) |
 | Grell 3D | 5 | implemented-unverified | WRF v4.6.1 `module_cu_g3.F` (G3DRV, CUP_enss_3d and conv_grell_spread3d) transcribed into one GPU unit; its column and diagnostic fixtures match WRF's Fortran word for word in default and strict arithmetic (28 domains, 2112 columns, all 16 closure selectors, ensemble dimensions 144/136/288, periodic forcing and spreading), and `scientific_evidence` is `none`. Declared deviations: three shallow level diagnostics WRF leaves uninitialized with `ishallow = 0` are written as zero, an unset `kdet` falls back to the top level, and the averaging clock belongs to each domain. Runs on the model step (cudt pinned 0; a positive cudt is refused because held PRATEC would be added between calls); reads `clos_choice`, `ishallow`, `cugd_avedx`, the ensemble dimensions and `cu_diag`. Whole-model WRF parity and observation skill are not claimed. |
-| GFS SAS with ARW shallow convection | 94 | implemented-unverified | WRF `module_cu_sas.F`: CU_SAS, SASCNVN and OLD_ARW_SHALCV on the GPU. The pinned v4.6.1 sources are byte-identical in v4.7.1. Strict replay matches 102,400 output words from 512 real native columns at 49 levels, plus the retained synthetic fixture; fast numerics uses CUDA binary64 math. Reads `sas_pgcon` and the explicit `shalconv` extension, and holds tendencies and PRATEC between `cudt` calls. Adaptive stepping is refused; `pert_sas` is accepted and recorded as ignored, matching native ARW. See [the port record](../sas/PORT-RECORD.md). Whole-model bitwise parity and general forecast skill are not claimed. |
+| GFS SAS with ARW shallow convection | 94 | implemented-unverified | WRF `module_cu_sas.F`: CU_SAS, SASCNVN and OLD_ARW_SHALCV on the GPU. The pinned v4.6.1 sources are byte-identical in v4.7.1. Strict replay matches 102,400 output words from 512 real native columns at 49 levels, plus the retained synthetic fixture. A default (fast numerics) run compiles the scheme in binary32, as it does every kernel (`woof/fp32.py`); strict numerics keeps its binary64 words. Reads `sas_pgcon` and the explicit `shalconv` extension, and holds tendencies and PRATEC between `cudt` calls. Adaptive stepping is refused; `pert_sas` is accepted and recorded as ignored, matching native ARW. See [the port record](../sas/PORT-RECORD.md). Whole-model bitwise parity and general forecast skill are not claimed. |
 | Old GFS simplified Arakawa-Schubert (OSAS) | 95 | supported | WRF v4.6.1 public-domain `module_cu_osas.F`, including OSASCNV, SHALCV, MSTADBT3, TRIDI2T3 and device-built gfs_funcphys tables. Binary64 CUDA column physics with fast arithmetic by default; `GPUWM_WRF_EXACT=1` selects strict arithmetic, native condensate backout and injected XKT2 (REGTEST 0.1 without injection). Fast mode uses a restart-stable counter draw and restores condensate on fully evaporated columns. `cudt` rates are held between calls; adaptive steps reset the interval as in WRF. QL and RNG choices are part of restart identity. Source licenses and pins: `tools/osas_wrf461_oracle/source-pins.json`. Strict real-native replay matches 60,000 output words. One three-hour native/GPU forecast and actual ASOS comparison are recorded; this composed case does not isolate OSAS skill, so independent scientific evidence remains `none`. See [cumulus-osas.md](../cumulus-osas.md). |
 | WRF ensemble cumulus | 93 | implemented-unverified | WRF v4.7.1 `module_cu_gd.F`, byte-identical to the v4.6.1 oracle pin. The full CUDA column uses stock closure counting, honors `cudt`, and carries cloud, rain and closure diagnostics through initial history, restart and checkpoint. Strict replay of 12 real native captures at forecast hours 0, 1 and 2 matched all 1,833,984 output words. A three-hour 250 x 200 x 49 real-input forecast ran through `woof go` in default fast mode. These are engineering checks; `scientific_evidence` remains `none`, and no observation skill claim is made. |
 | New SAS (YSU) with NSCV shallow convection | 96 | implemented-unverified | WRF v4.6.1 `module_cu_nsas.F` (cu_nsas, nsas2d and its built-in nscv2d shallow convection) as one GPU unit, admitted as a table row of `woof.core.column_cumulus` rather than an adapter module; its column fixtures match WRF's Fortran word for word in default and strict arithmetic, and `scientific_evidence` is `none`. Honours `cudt` as WRF does (rates formed over dt*stepcu and held between calls) except under an adaptive step, where WRF resets it to 0 and so does the importer; reads `sas_pgcon` and `nsas_dx_factor`. Whole-model WRF parity and observation skill are not claimed. |
@@ -2596,8 +2661,9 @@ Its separate liquid/ice number rates, CUSH memory, precipitation and deep
 convection exports are carried through the model. See [CAM5 suite](cam5-suite.md)
 for the coupled forecast and the remaining qualification limits.
 
-What is certified for Grell-Freitas, and what is not. The certified
-half: the entire driver -- column preparation with its mixed-precision
+What is certified for the previous scheme, GFDRV (`cu_gf_version =
+"wrf_461"`), and what is not. The default GFL is described in the table
+row above. The certified half: the entire driver -- column preparation with its mixed-precision
 GFS constants, the deep cloud model, the shallow one, both `neg_check`
 calls and the output algebra -- reproduces the byte-frozen WRF v4.6.1
 `module_cu_gf_*.F` word for word at the GFDRV boundary on every column
@@ -2639,11 +2705,12 @@ lag the retained microphysics heating has. Because that pair is
 restart-carried state, a `cu_physics = 3` checkpoint written by an
 earlier build is refused by name on resume and the run must restart from
 its prepared state; no other configuration's checkpoints are
-affected. The uncertified half is the same sentence
-YSU, MYNN and Shin-Hong carry: no matched WOOF-versus-WRF forecast
-trajectory has been run with `cu_physics = 3`, and no receipt comparing a real case against WRF or against observations
-exists -- which is why the label is
-`implemented-unverified` and the scheme is always opt-in, never a
+affected. The uncertified half: no matched WOOF-versus-WRF forecast
+trajectory has been run with GFDRV; the one matched forecast hour with
+`cu_physics = 3` is the default GFL's A071 case above, on a 40 x 40 grid.
+No receipt comparing a real case at working size against WRF or against
+observations exists for either scheme -- which is why the label is
+`implemented-unverified` and Grell-Freitas is opt-in, never a
 default: a per-domain override on the named routes, or an explicit
 `cu_physics = 3` in a config you wrote.
 
@@ -2661,7 +2728,9 @@ and not verified against WRF. A value outside 0 to 16 is refused:
 above 16 reads past the 16-member closure array, and a negative value
 takes neither of WRF's two branches.
 
-Historical measurement before advective forcing was coupled (2026-08-17, 12 km
+Historical measurement of the previous scheme, GFDRV (now `cu_gf_version =
+"wrf_461"`), before advective forcing was coupled and before GFL became the
+default (2026-08-17, 12 km
 single-domain 6 h real-case twins against a Kain-Fritsch control that
 differs only in the cumulus selection): under strong synoptic forcing
 GF's convective rain is roughly 40 per cent of KF's; under weak forcing
@@ -2677,15 +2746,17 @@ Fortran, so this measurement cannot rule out a port or coupling cause. If a run
 with `cu_physics = 3` produces far less convective precipitation than
 the same run with Kain-Fritsch, that was the documented behaviour on 2026-08-17, when the advective
 forcing lanes were zero. It has not been re-measured since those lanes
-were connected; these numbers do not describe the expected behaviour
-of the current engine.
+were connected, and the default GFL has not been measured this way;
+these numbers do not describe the expected behaviour of the current
+engine.
 
 ## Passive tracers (`tracer_opt`)
 
 The non-Chem EM package `tracer_opt=2` carries WRF's eight dimensionless
 fields `tr17_1` through `tr17_8` through the existing CUDA scalar transport.
-`tracer_adv_opt=0` uses ordinary advection and `1` uses positive-definite
-advection. The independent `tracer_mix2_off`, `tracer_mix6_off` and
+`tracer_adv_opt=0` uses ordinary advection, `1` positive-definite, `3` WRF's
+fifth-order WENO and `4` the same with the positive-definite limiter (3 and 4
+experimental). The independent `tracer_mix2_off`, `tracer_mix6_off` and
 `tracer_pblmix` controls import per domain. Unsupported native packages and
 advection operators refuse by name. Positive-definite advection runs on
 radiative-open boundaries with WRF's own open-edge terms. No PBL is WRF's
@@ -2787,37 +2858,61 @@ than 180 degrees of longitude are refused for every projection
 
 ## The default template suite
 
-The source-dependent defaults are selected by `woof.physics_menu`.
-For example, the HRRR route at kilometre-scale spacing uses the
-microphysics slot on the scheme used in the historical 2026-07-28
-matched run against WRF: Thompson
-(mp8, packaged hash-pinned tables), MM5 surface layer (91), Noah (2),
-YSU (1), RTE+RRTMGP (4/4), Kain-Fritsch on the 12 km root only, the
-49-level eta ladder, and the certified diffusion/damping/acoustic
-settings. Morrison (mp10) remains fully selectable at its maturity
-label. The acceptance forecast (6 h in 3.6 min on a 250x200x49 domain;
-[FIRST-LIGHT.md](FIRST-LIGHT.md)) ran this template's Morrison variant,
-the default at the time of that transcript. The historical matched-run comparison used Thompson with legacy RRTMG
+`woof.physics_menu.default_profile_for` picks the suite a run with no
+`--physics-profile` takes, from the finest grid spacing of the run and
+the source's route. `tests/test_physics_default_suite_doc.py` asks it for
+every cell of this table and fails when the two differ.
+
+| Finest spacing | `hrrr` | `rrfs`, `gfs`, `era5` |
+|---|---|---|
+| below 1 km | `thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1` | `thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1` |
+| 1 km to 4 km | `thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1` | `thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1` |
+| 4 km and coarser | `thompson-mp28-mynn-gsd41-mynn-ruc-grell-freitas-rrtmg-legacy-v1` | `thompson-mp28-mynn-gsd41-mynn-ruc-grell-freitas-rrtmg-legacy-v1` |
+
+In words: from any of these sources, HRRR's own suite: aerosol-aware Thompson (`mp_physics = 28`
+with the WRF 3.9 fork's tables, `thompson_version = "wrf_39_noaa"`), GSD
+4.1 MYNN, the MYNN surface layer, RUC and legacy RRTMG. Below 4 km it
+runs no cumulus scheme; at 4 km and coarser it runs Grell-Freitas. Every
+scheme on this page stays selectable by name at its maturity label. The acceptance
+forecast (6 h in 3.6 min on a 250x200x49 domain;
+[FIRST-LIGHT.md](FIRST-LIGHT.md)) ran the Morrison suite, the default at
+the time of that transcript. The historical matched-run comparison used Thompson with legacy RRTMG
 (`ra_rrtmg_variant = "rrtmg_legacy"`) so the radiation code matches the
 CPU reference as closely as possible. It is not this default suite,
 and its two initial states differed: the t=0 full-state digest of that
 run is **FAIL** on all four domains
 ([receipt](../../woof/data/certification/t0_state_parity_digest.json)),
 so the runs are not bit-identical ([VERIFICATION.md](VERIFICATION.md)).
-Below 1 km, the current automatic
-choice is the Thompson/MYNN/RUC suite described above, where the source
-route can initialize RUC. From 1 km up to 4 km (the convection-permitting
+Below 1 km, the spacing row in `physics_menu.SPACING_DEFAULTS` asks for
+Thompson, MYNN and RUC; HRRR's suite already runs all three, so a run
+whose storm-scale suite is HRRR's keeps it on every grid, and
+`thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-v1` is bound only where the route's
+storm-scale suite runs other schemes. From 1 km up to 4 km (the convection-permitting
 line, `physics_menu.CONVECTION_PERMITTING_BELOW_M`), a domain with no
 `--physics-profile` runs the HRRR route's suite,
 `thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1` (Thompson
 aerosol-aware, MYNN, RUC, legacy RRTMG, no cumulus), on every source whose
 route admits it; a source whose route refuses it keeps its own default,
-and `woof cyclone-setup` keeps the MM5 surface layer its `--isftcflx`
-needs. The reason is the radar picture: Morrison's wet-snow reflectivity
+and `woof cyclone-setup` keeps the suite with a cumulus scheme its 12 km
+parent needs. The suite runs HRRR's own transport and filter from every
+start: fifth-order vertical advection on the outermost grid
+(`v_mom_adv_order = v_sca_adv_order = 5`) and `diff_6th_factor = 0.12`; its
+nests keep third order, and a file that states other values keeps them. `woof cyclone-setup` writes `isftcflx = 1`, WRF's tropical
+cyclone drag; `--isftcflx 0` is the standard roughness. The reason is the radar picture: Morrison's wet-snow reflectivity
 drew a 45-55 dBZ shield over stratiform rain that MRMS saw at 20-35 dBZ
-(CHANGELOG 3.0.11 has the cases and their scope). Neither automatic choice
-has a current whole-forecast matched WRF comparison established by the
-July run.
+(CHANGELOG 3.0.11 has the cases and their scope). At 4 km and coarser it runs
+the same suite with Grell-Freitas cumulus,
+`thompson-mp28-mynn-gsd41-mynn-ruc-grell-freitas-rrtmg-legacy-v1`. No
+automatic choice has a current whole-forecast matched WRF comparison
+established by the July run.
+
+Convection is chosen for each grid by its own spacing. A grid at 4 km or
+coarser runs a cumulus scheme, a finer one resolves its storms and runs none,
+in one tree: `--ladder 12-3` gives the 12 km parent Grell-Freitas and the 3 km
+nest none, and a 27-9-3 km chain runs it on both parents. The physics line
+`woof domain` prints names the scheme of every grid. A suite named with
+`--physics-profile` keeps its own answer, and the wizard says so when that
+leaves a grid coarser than 10 km with no convection.
 
 ## Selecting an experimental scheme
 
@@ -3025,11 +3120,9 @@ implements, exactly as your config writes it; there is no profile
 whitelist on those routes. `--physics-profile` is optional there:
 naming one asserts your config IS that shipped suite, and the runner
 refuses on any switch drift, which is how you keep a run pinned to a
-published product. Whether the suite you selected carries
-WRF-verification evidence is stated -- one sentence in the wizard
-output, the run receipt, and `--explain` -- and never gates: a suite
-without evidence prints "supported, not yet WRF-verified" and the run
-continues. An expert-template suite (Noah-MP) keeps its registry-owned
+published product. A suite with an experimental option prints one line
+that names it, and the run continues; the run receipt records what each
+suite was compared with. An expert-template suite (Noah-MP) keeps its registry-owned
 acknowledgement on every route: **one line**, `--ack <id>` or
 `acknowledgements = ["<id>"]` in the experiment, and it runs. `woof
 domain --explain` lists the shipped profiles and what each one actually
@@ -3057,8 +3150,8 @@ the answer is route-dependent. Current preparation behavior:
 | ERA5 config door (`[case_data]` -> `woof run`) | the registry-admitted combinations |
 | GFS single domain | WSM6, Thompson, Morrison, NSSL2, MYNN and RUC; Noah-MP with advisory acknowledgement; selected source fields and soil geometry must satisfy initialization |
 | ERA5 single domain | the same normal profiles, plus RUC |
-| HRRR single domain | the normal profiles, plus RUC and expert Noah-MP |
-| prepared domain trees (GFS, ERA5, HRRR, 20CRv3) | the normal profile family, the aerosol-aware Thompson suite, plus expert Noah-MP; cumulus, microphysics and turbulence may also be overridden per domain, and the other components may resolve to any option the route lists |
+| HRRR single domain | the normal profiles, plus RUC and Noah-MP |
+| prepared domain trees (GFS, ERA5, HRRR, 20CRv3) | the normal profile family, the aerosol-aware Thompson suite, plus Noah-MP; cumulus, microphysics and turbulence may also be overridden per domain, and the other components may resolve to any option the route lists |
 
 Every prepared route above that names any suite at all also names the
 six COMPOSITION suites: Milbrandt-Yau two-moment with New Tiedtke, WDM6
@@ -3130,13 +3223,15 @@ user-facing walkthrough -- the symptom, how to tell which version is
 actually executing, and how to correct the config -- is
 [NOCTURNAL-DEWPOINTS.md](NOCTURNAL-DEWPOINTS.md).
 
-The table below classifies all **46 shipped single-domain profiles**
+The table below classifies all **51 shipped single-domain profiles**
 (`woof.physics_compat.SINGLE_DOMAIN_PHYSICS_PROFILES`, which is the
-`--physics-profile` choice list). The registry carries one further
-template that no fixed-template route declares and so has no row here
+`--physics-profile` choice list). The registry carries three further
+templates that no fixed-template route declares and so have no row here
 -- `thompson-mp8-ysu-mm5-noah-kf-rte-rrtmgp-v1`, the declared default
-template -- and it runs RTE+RRTMGP on both components, so it is
-nocturnally valid. Being absent from this table is never a verdict: a
+template, and its two Kain-Fritsch trigger forms
+`thompson-mp8-ysu-mm5-noah-kf-trigger2-rte-rrtmgp-v1` and
+`thompson-mp8-ysu-mm5-noah-kf-trigger3-rte-rrtmgp-v1` -- and they run
+RTE+RRTMGP on both components, so they are nocturnally valid. Being absent from this table is never a verdict: a
 config that composes its own suite is classified by the same rule, at
 load, by the same guard.
 
@@ -3149,16 +3244,18 @@ load, by the same guard.
 | `thompson-mp8-ysu-mm5-noah-rte-rrtmgp-v1` | RTE+RRTMGP / RTE+RRTMGP | **yes** (the wizard's hrrr default) |
 | `thompson-mp8-ysu-mm5-noah-rrtmg-legacy-v1` | legacy RRTMG / legacy RRTMG | **yes** (the same suite on the legacy engines) |
 | `thompson-mp8-shinhong-mm5-noah-rrtmg-legacy-v1` | legacy RRTMG / legacy RRTMG | **yes** |
-| `lin-mp2-ysu-mm5-noah-rrtmg-legacy-implemented-unverified-v1` | legacy RRTMG / legacy RRTMG | **yes** |
+| `lin-mp2-ysu-mm5-noah-rrtmg-legacy-v1` | legacy RRTMG / legacy RRTMG | **yes** |
 | `p3-mp50-ysu-mm5-noah-rrtmg-legacy-v1` | legacy RRTMG / legacy RRTMG | **yes** (legacy is P3's one admissible 4/4 engine -- see the P3 section above) |
-| `wsm6-mynn-mynn-noah-rte-rrtmgp-implemented-unverified-v1` | RTE+RRTMGP / RTE+RRTMGP | **yes** |
-| `wsm6-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1` | RTE+RRTMGP / RTE+RRTMGP | **yes** |
-| `thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1` | RTE+RRTMGP / RTE+RRTMGP | **yes** (Thompson with MYNN and RUC; the catalog's coastal fog and stratus preset) |
+| `wsm6-mynn-mynn-noah-rte-rrtmgp-v1` | RTE+RRTMGP / RTE+RRTMGP | **yes** |
+| `wsm6-mynn-mynn-ruc-rte-rrtmgp-v1` | RTE+RRTMGP / RTE+RRTMGP | **yes** |
+| `thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-v1` | RTE+RRTMGP / RTE+RRTMGP | **yes** (Thompson with MYNN and RUC; the catalog's coastal fog and stratus preset) |
+| `tempo-mynn-mynn-ruc-rte-rrtmgp-v1` | RTE+RRTMGP / RTE+RRTMGP | **yes** (the schemes of NOAA's RRFS v2: TEMPO, MYNN and RUC; the catalog's RRFS v2 style preset, for 3 km grids. TEMPO's tables, about 1 GB, are downloaded on first use) |
 | `thompson-mp8-mynn-mynn-ruc-monthly-rrtmg-legacy-v1` | legacy RRTMG / legacy RRTMG | **yes** (Thompson, MYNN and RUC with prescribed monthly surface seeds) |
 | `thompson-mp8-mynn-mynn-ruc-monthly-solar-rrtmg-legacy-v1` | legacy RRTMG / legacy RRTMG | **yes** (the monthly suite with solar-angle land albedo) |
 | `thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1` | legacy RRTMG / legacy RRTMG | **yes** (aerosol-aware Thompson with the GSD MYNN v4.1 form over RUC) |
-| `wsm6-mynn-mynn-noahmp-rte-rrtmgp-expert-only-v1` | RTE+RRTMGP / RTE+RRTMGP | **yes** |
-| `20crv3-wsm6-ysu-mm5-noah-kf-rte-rrtmgp-implemented-unverified-v1` | RTE+RRTMGP / RTE+RRTMGP (declared as the aggregate `ra_physics = 4`) | **yes** |
+| `thompson-mp28-mynn-gsd41-mynn-ruc-grell-freitas-rrtmg-legacy-v1` | legacy RRTMG / legacy RRTMG | **yes** (the row above with Grell-Freitas cumulus, NOAA's RAP configuration: the suite for grids of 4 km and coarser; like RAP (`rap_wrf.nl`) it runs HRRR's `diff_6th_factor = 0.12` and fifth-order vertical advection on the outermost grid, and RAP's own `radt = 20`, `w_damping = 1` and `epssm = 0.1`; a new file says `epssm = "auto"`, which is 0.1 and is raised, with a line in the log, on a grid whose ground is steeper than 0.1 was measured stable on) |
+| `wsm6-mynn-mynn-noahmp-rte-rrtmgp-v1` | RTE+RRTMGP / RTE+RRTMGP | **yes** |
+| `20crv3-wsm6-ysu-mm5-noah-kf-rte-rrtmgp-v1` | RTE+RRTMGP / RTE+RRTMGP (declared as the aggregate `ra_physics = 4`) | **yes** |
 | `wsm6-ysu-mm5-noah-nsas-rrtmg-legacy-v1` | legacy RRTMG / legacy RRTMG | **yes** (WSM6 and YSU with New SAS cumulus and its NSCV shallow convection) |
 | `milbrandt2mom-mp9-ysu-mm5-noah-ntiedtke-rrtmg-legacy-v1` | legacy RRTMG / legacy RRTMG | **yes** |
 | `wdm6-mp16-ysu-mm5-noah-grell-freitas-rte-rrtmgp-v1` | RTE+RRTMGP / RTE+RRTMGP | **yes** |
@@ -3170,6 +3267,9 @@ load, by the same guard.
 | `thompson-graupel-hail-mp38-ysu-mm5-noah-kf-rrtmg-legacy-v1` | legacy RRTMG / legacy RRTMG | **yes** |
 | `thompson-mp8-ysu-mm5-noah-cam3-v1` | CAM / CAM | **yes** |
 | `thompson-mp8-ysu-mm5-noah-grell-devenyi-rte-rrtmgp-v1` | RTE+RRTMGP / RTE+RRTMGP | **yes** |
+| `thompson-mp8-ysu-mm5-noah-ucm-rte-rrtmgp-v1` | RTE+RRTMGP / RTE+RRTMGP | **yes** (the city suite: WRF's single-layer urban canopy on city cells, for grids finer than about 4 km) |
+| `thompson-mp8-ysu-mm5-noahmp-rte-rrtmgp-v1` | RTE+RRTMGP / RTE+RRTMGP | **yes** (the hrrr default with the Noah-MP land surface) |
+| `thompson-mp8-mynn-mynn-noahmp-rte-rrtmgp-v1` | RTE+RRTMGP / RTE+RRTMGP | **yes** (Thompson with MYNN and Noah-MP) |
 | `wdm5-mp14-ysu-mm5-noah-grell-freitas-rte-rrtmgp-v1` | RTE+RRTMGP / RTE+RRTMGP | **yes** |
 | `wdm7-mp26-ysu-mm5-noah-grell-freitas-rte-rrtmgp-v1` | RTE+RRTMGP / RTE+RRTMGP | **yes** |
 | `wsm6-ysu-mm5-noah-osas-rrtmg-legacy-v1` | legacy RRTMG / legacy RRTMG | **yes** |
@@ -3177,12 +3277,12 @@ load, by the same guard.
 | `thompson-mp8-ysu-mm5-noah-dudhia-daytime-v1` | OFF / Dudhia | **no** |
 | `wsm6-ysu-mm5-noah-no-radiation-v1` | OFF / Dudhia | **no** |
 | `kessler-mp1-ysu-mm5-noah-dudhia-v1` | OFF / Dudhia | **no** |
-| `wsm6-mynn-mynn-noah-no-radiation-implemented-unverified-v1` | OFF / Dudhia | **no** -- nocturnal sibling: `wsm6-mynn-mynn-noah-rte-rrtmgp-implemented-unverified-v1` |
-| `wsm6-ysu-mm5-ruc-no-radiation-implemented-unverified-v1` | OFF / Dudhia | **no** |
-| `wsm6-mynn-mynn-ruc-no-radiation-implemented-unverified-v1` | OFF / Dudhia | **no** -- nocturnal sibling: `wsm6-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1` |
-| `thompson-mp8-mynn-mynn-ruc-dudhia-implemented-unverified-v1` | OFF / Dudhia | **no** -- nocturnal sibling: `thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1` |
-| `wsm6-ysu-mm5-noahmp-no-radiation-expert-only-v1` | OFF / Dudhia | **no** |
-| `wsm6-mynn-mynn-noahmp-no-radiation-expert-only-v1` | OFF / Dudhia | **no** -- nocturnal sibling: `wsm6-mynn-mynn-noahmp-rte-rrtmgp-expert-only-v1` |
+| `wsm6-mynn-mynn-noah-no-radiation-v1` | OFF / Dudhia | **no** -- nocturnal sibling: `wsm6-mynn-mynn-noah-rte-rrtmgp-v1` |
+| `wsm6-ysu-mm5-ruc-no-radiation-v1` | OFF / Dudhia | **no** |
+| `wsm6-mynn-mynn-ruc-no-radiation-v1` | OFF / Dudhia | **no** -- nocturnal sibling: `wsm6-mynn-mynn-ruc-rte-rrtmgp-v1` |
+| `thompson-mp8-mynn-mynn-ruc-dudhia-v1` | OFF / Dudhia | **no** -- nocturnal sibling: `thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-v1` |
+| `wsm6-ysu-mm5-noahmp-no-radiation-v1` | OFF / Dudhia | **no** |
+| `wsm6-mynn-mynn-noahmp-no-radiation-v1` | OFF / Dudhia | **no** -- nocturnal sibling: `wsm6-mynn-mynn-noahmp-rte-rrtmgp-v1` |
 | `wsm6-sase-revised-mm5-noah-closure-supplied-v1` | OFF / Dudhia | **no** |
 | `wsm6-pbl-off-mm5-noah-tke-1-5-order-v1` | OFF / Dudhia | **no** |
 | `wsm6-pbl-off-mm5-noah-smagorinsky-3d-v1` | OFF / Dudhia | **no** |
@@ -3401,13 +3501,17 @@ before preprocessing --- and the constraint is gone rather than
 relaxed. The resolved table set is recorded in the physics receipt as
 `microphysics_table_authority`.
 
-The HRRR default is `thompson-mp8-ysu-mm5-noah-rte-rrtmgp-v1`:
-Thompson microphysics with RTE+RRTMGP longwave **and** shortwave and no
-cumulus parameterization. RTE+RRTMGP is the default radiation arm on
-**every** route (owner ruling, 2026-09-19), so which model initialised a
-forecast no longer decides which radiation solver integrates it.
+The HRRR route's default is `thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1`
+(the table in [The default template suite](#the-default-template-suite)):
+HRRR's aerosol-aware Thompson, GSD 4.1 MYNN, the MYNN surface layer, RUC and
+legacy RRTMG, with no cumulus parameterization. Legacy RRTMG is the
+radiation of this suite; RTE+RRTMGP is the radiation of the default
+suite at 4 km and coarser from other sources.
 
-Through 2.7.5 this route defaulted instead to
+The paragraphs below record how this route's default got here. From 2.7.6
+it was `thompson-mp8-ysu-mm5-noah-rte-rrtmgp-v1`, Thompson with
+RTE+RRTMGP longwave and shortwave (owner ruling, 2026-09-19). Through
+2.7.5 this route defaulted instead to
 `thompson-mp8-ysu-mm5-noah-rrtmg-legacy-v1`, the same suite on the
 legacy RRTMG engines, because that mirrored the composition the
 operational High-Resolution Rapid Refresh runs (NOAA/GSL; the CCPP
@@ -3419,28 +3523,24 @@ radiation variant, so `--physics-profile
 thompson-mp8-ysu-mm5-noah-rrtmg-legacy-v1` reproduces the old default
 exactly, on every door that offered it before.
 
-woof still diverges from operations on two components: **YSU** rather
-than MYNN-EDMF, and **Noah** rather than the RUC LSM. Both of those
-shipped profiles run longwave OFF and are refused by the route's own
-surface-layer and land-surface pins anyway; closing that gap is a
-separate item.
+That Thompson/YSU/Noah default diverged from operations on two
+components, **YSU** rather than MYNN-EDMF and **Noah** rather than the RUC
+LSM. The present default closes both: it runs GSD 4.1 MYNN and RUC, as the
+operational HRRR does.
 
-It is **not** the `gfs`/`era5` default. `morrison-mp10-...-kf-rte-rrtmgp-v1`
-selects Kain-Fritsch, and the HRRR route pins `cu_physics = 0` because
-this source's native 3 km grid already resolves convection --- so that
-suite is refused at emission, naming the switch. The refusal is physics,
-not a limitation, and it is why HRRR's default differs from the others'.
+From `gfs`, `era5` and `rrfs` the same suite is the default from 1 to 4 km;
+at 4 km and coarser those sources take
+`morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1`, with Kain-Fritsch. A run from
+the HRRR at 1 km and coarser takes HRRR's own suite when no suite is named;
+the HRRR route admits the Morrison suite when `--physics-profile` names it.
 
 Three consequences worth stating plainly:
 
-* **Layer ceiling.** The two arms differ here. The legacy longwave arm
-  bounds a column at 128 radiation layers: `RLW_MAXLAY`, a compile-time
-  constant of the longwave chain kernel
-  (`woof/core/kernels/rrtmg_lw_chain.cu`, asserted host-side as
-  `MAX_RADIATION_LAYERS` in `woof/core/rrtmg_lw.py`), declared once as
-  `MAX_LEGACY_LONGWAVE_LAYERS` in `woof/physics_vertical_contract.py`
-  and refused by number in the resolved vertical preflight
-  (`woof.physics_compat`), before anything is paid for. The default
+* **Layer ceiling.** Neither arm stops a column the solver admits. The
+  legacy longwave arm compiles its column to the run's depth since 3.1
+  (`LEGACY_LONGWAVE_LAYER_TIERS` in `woof/physics_vertical_contract.py`:
+  128 layers as shipped, then 192, 256, 384, 512, 768 and 1,280); until
+  then it stopped at 128 layers, 115 levels at `p_top = 5000` Pa. The default
   RTE+RRTMGP route has no fixed layer ceiling since 3.0.8: its solvers
   compile to the run's own layer count and derive the Planck sources in
   the solver, so its only bound is the kernels' 32-bit indices per
@@ -3453,8 +3553,7 @@ Three consequences worth stating plainly:
   allocation. A column carries more layers than the ladder has levels
   because a cap is built above the model top either way: at
   `p_top = 5000` Pa both arms add 13 longwave layers, so a 51-level
-  ladder is 64 longwave layers, and on the legacy arm 115 levels reach
-  the bound exactly and 116 are refused. Earlier revisions of this page
+  ladder is 64 longwave layers. Earlier revisions of this page
   called 64 a wrapper cap; it is not a cap at all, it is the layer count
   that ladder reaches. The legacy shortwave workspace is sized at run
   time and declares no ceiling (`woof/core/rrtmg_sw.py`).
@@ -3494,13 +3593,12 @@ deliberately, or picks a profile with both streams on.
 
 ## Namelist import substitutions
 
-`woof import-namelist` maps exactly one unimplemented WRF selection
-to its nearest implemented counterpart, and reports it in a
-structured substitution report rather than silently rewriting:
+`woof import-namelist` keeps every scheme it accepts. One selection has
+a second implementation to choose, and the import report names the one taken:
 
-| WRF namelist asks for | WOOF-ArWen substitutes | class |
+| WRF namelist asks for | WOOF-ArWen runs | class |
 |---|---|---|
-| `ra_lw/sw_physics = 4` (RRTMG) | RTE+RRTMGP (default) or legacy RRTMG (`--rrtmg-variant rrtmg_legacy`) | explicit, token-recorded |
+| `ra_lw/sw_physics = 4` (RRTMG) | WRF's own RRTMG; RTE+RRTMGP with `--rrtmg-variant rte-rrtmgp` | explicit, token-recorded |
 
 `bl_pbl_physics = 11` (Shin-Hong) was the third row of this table until
 the Shin-Hong port: it now imports natively as 11 and runs the scheme
@@ -3519,11 +3617,10 @@ closure for the three habit volume pairs. See the [qualification record](../../t
 `bl_pbl_physics = 9` (the UW moist-turbulence PBL) imports
 natively as 9 and runs the WRF v4.7.1 scheme.
 
-Every other unimplemented scheme id is a hard error. Options WRF
-accepts but WOOF-ArWen does not support -- moving nests, vertical
-refinement, adaptive time step, `use_theta_m = 1`, non-SINT nest
-interpolation -- are rejected loudly at load; the
-complete register with WRF source citations is
+Every other unimplemented scheme id is refused by name, and so are vertical
+nest refinement and non-SINT nest interpolation. The adaptive time step,
+`use_theta_m = 1` and WRF's `&domains` keys for moving nests import and run. [Which WRF namelist values import](WRF-NAMELIST-VALUES.md) is the whole
+list, written from the importer; WRF source citations are in
 [PROVENANCE.md](../../PROVENANCE.md).
 
 `mp_physics = 28` is a **translation, not a substitution**: it imports
@@ -3854,7 +3951,15 @@ Stock namelist import, registry, resident allocation, asynchronous Rust history,
 both nesting feedback modes, checkpoints, native warm start, ordinary ensembles
 and streamed domains carry the counters and clocks. Counters retain integer
 precision on disk and above 2^24. Defaults remain negative and option-off history
-is byte-identical to the existing forecast. Active energy bucketing requires the
+is byte-identical to the existing forecast. A history written with buckets names
+their sizes in the global attributes `BUCKET_MM` and `BUCKET_J`, and a selection
+that keeps RAINC or RAINNC keeps its counter. The rain that fell is
+RAINC + RAINNC + `BUCKET_MM` x (I_RAINC + I_RAINNC): maps, point tables, GRIB2,
+ensemble products, scores, run receipts and the hydrology and fire inputs all
+read that total, and refuse a file whose counters moved but which names no size.
+In default numerics a two-way child feeds back, and a moving nest carries, the
+rain that fell; strict numerics keep WRF's separate mean of the amounts and pick
+of the counter. Active energy bucketing requires the
 sixteen native radiation-energy amounts supplied by the current RRTMG producer;
 other active radiation schemes are refused with the missing carrier names.
 
@@ -3909,9 +4014,12 @@ damping, and only water vapour transported. As in WRF, every advection flux
 multiplies its upwind dissipation by the sign of the time step, so that
 dissipation damps in the direction the model integrates; without the sign
 the backward pass went to not-a-number on real 3 km starts.
-`moist_adv_dfi_opt` must be 0, WRF's default, with 2 and 3: its
-positive-definite (1) and monotonic (2) transports do not carry the sign and
-are refused with them by name. A DFL forecast starts at the midpoint of its
+`moist_adv_dfi_opt` may be 0, WRF's default, or 1 with 2 and 3: the
+positive-definite transport (1) carries the sign too, in its fifth- and
+third-order fluxes as WRF's `advect_scalar_pd` does, so its upwind dissipation
+damps backward as well. 2 (monotonic) is refused with them by name: the
+forward forecast has that transport (`moist_adv_opt = 2`) and the backward pass
+does not. A DFL forecast starts at the midpoint of its
 window and the
 history clock starts there too, so a 450 s window with hourly history writes
 frames at +3 min 45 s, +1 h 3 min 45 s and so on, and none at the requested end.
@@ -4102,6 +4210,9 @@ conformance evidence; no quantitative observation-skill score is claimed.
 A stock WRF directory can run with `woof go --wrfinput DIR`. Its adjacent
 fixed-name `tslist` enables native station output; `&domains` accepts
 `ts_buf_size`, `max_ts_locs`, `max_ts_level`, and `tslist_unstagger_winds`.
+Every station the file lists is read unless `max_ts_locs` is set (WRF stops
+after five when it is not). A station outside a domain gets no files there, and
+the run names each one it skips before its first step.
 CUDA samples every committed domain step and Rust writes buffered `.TS`,
 `.UU`, `.VV`, `.WW`, `.PH`, `.TH`, `.QV`, and `.PR` files. Each domain and
 ensemble member owns separate output; station-file prefixes are validated

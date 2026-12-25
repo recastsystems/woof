@@ -34,6 +34,8 @@ def test_every_built_in_case_is_inside_the_suite():
 @pytest.mark.parametrize("option,value", [
     ("mp_physics", 6), ("bl_pbl_physics", 2), ("sf_sfclay_physics", 2), ("sf_surface_physics", 4),
     ("cu_physics", 1), ("km_opt", 2), ("diff_6th_opt", 1), ("ra_lw_physics", 1), ("moist_adv_opt", 0),
+    # Same kernel names, another flux compiled in: the transpose is the fifth order's, so the gradient was wrong unsaid.
+    ("scalar_adv_opt", 3), ("scalar_adv_opt", 4), ("momentum_adv_opt", 3), ("h_mom_adv_order", 3), ("h_sca_adv_order", 3),
 ])
 def test_an_option_outside_the_suite_is_refused_by_name(option, value):
     cfg = dataclasses.replace(case_config(CASES["storm32"]), **{option: value})
@@ -99,18 +101,39 @@ def test_the_sensitivity_door_reads_its_measure():
         parse_measure("thp:5-40,0-1,0-1", (35, 32, 32))
 
 
-def test_a_window_that_calls_radiation_and_then_holds_it_is_refused_by_name():
-    # A1: over such a window the php gradient is off by a steady few per cent (docs/adjoint.md,
-    # "Held radiation"); one step, a window between calls and radiation every step are right
-    from woof.ad.regional.suite import held_radiation_steps, refuse_held_radiation
-    assert held_radiation_steps([True, False, False, True, False]) == [1, 2, 4]
+def test_the_held_limiter_is_refused_unless_microphysics_is_held_too():
+    # 171: held alone, the limiter leaves a tangent in cells the forward empties and Thompson's exact derivative
+    # multiplies it without bound (storm32, 60 steps: 3.7e33 in qi where the exact gradient is at most 6.5e2)
+    from woof.ad.regional import door, session, suite
+    for held in (("limiters",), ("pbl_top", "limiters"), ("limiters", "radiation")):
+        with pytest.raises(RefusedOption, match="needs microphysics='held' as well"):
+            suite.refuse_held_limiter_alone(held)
+    for held in ((), None, ("pbl_top",), ("limiters", "microphysics"), tuple(suite.HELD_SWITCHES)):
+        suite.refuse_held_limiter_alone(held)
+    # the message points to the exact limiter, never to holding microphysics: over the same 60 steps of storm32
+    # the exact gradient held to 0.98 and one with microphysics held read 0.02
+    with pytest.raises(RefusedOption) as refused:
+        suite.refuse_held_limiter_alone(("limiters",))
+    words = str(refused.value)
+    assert "Keep the limiter exact (the default)" in words and "0.98" in words
+    assert "hold microphysics too" not in words and "--held limiters,microphysics" not in words
+    with pytest.raises(RefusedOption, match="needs microphysics='held' as well"):
+        session.Adjoint(None, None, limiters="held", precision="f64")   # named: the default asks the card
+    with pytest.raises(RefusedOption, match="needs microphysics='held' as well"):   # before the case is built
+        door.sensitivity("no-such-case", 2, "thp", held=("pbl_top", "limiters"))
+
+
+def test_a_window_that_calls_radiation_and_then_holds_it_runs_like_any_other():
+    # 235: the php derivative's few per cent from the finite difference, for which such a window ran with a log
+    # line or was refused, reads the same with radiation called every step (storm32-radstep: 0.979, 0.968, 0.945
+    # over 2 steps, 0.850, 0.906, 0.923 over 6; docs/adjoint.md, "Held radiation"): the refusal is gone
+    from woof.ad.regional import session, suite
+    assert suite.held_radiation_steps([True, False, False, True, False]) == [1, 2, 4]
     for ok in ([True], [False] * 6, [True] * 6, [False, False, True], []):
-        assert held_radiation_steps(ok) == []
-        refuse_held_radiation(ok)
-    with pytest.raises(RefusedOption, match="calls radiation at its step 1 and holds that heating at its step 2"):
-        refuse_held_radiation([True, False])
-    with pytest.raises(RefusedOption, match="radt = 0"):
-        refuse_held_radiation([False, True, False])
+        assert suite.held_radiation_steps(ok) == []
+    assert not hasattr(suite, "refuse_held_radiation") and not hasattr(suite, "note_held_radiation")
+    with pytest.raises(ValueError, match="removed in 3.1"):
+        session.Adjoint(None, None, held_radiation="refuse", precision="f64")
 
 
 def test_graupel_is_not_refused_and_g3_names_the_fields_the_float32_engine_did_not_move():
@@ -265,8 +288,8 @@ def test_a_switching_column_and_its_halo_are_set_aside_on_every_grid():
 def test_a_real_case_folder_is_found_or_named(tmp_path, monkeypatch):
     from woof.ad.regional import cases
     monkeypatch.setenv(cases.REAL_CASES_ENV, str(tmp_path))
-    with pytest.raises(FileNotFoundError, match="make_real_case"):
-        cases.real_case_folder("storm48")
+    with pytest.raises(FileNotFoundError, match="woof.ad.regional.realcase storm48"):
+        cases.real_case_folder("storm48", make=False)
     (tmp_path / "storm48").mkdir()
     for f in ("wrfinput_d01", "wrfbdy_d01", "namelist.input"):
         (tmp_path / "storm48" / f).write_bytes(b"x")

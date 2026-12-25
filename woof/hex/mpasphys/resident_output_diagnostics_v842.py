@@ -78,6 +78,9 @@ class ResidentOutputDiagnostics:
     produced = PRODUCED
     #: The running maxima/accumulators of the convective module (``accumulates``).
     convective_maxima = MAXIMA
+    #: The sums of rain and snow over an output period among them (MPAS-A v8.4.2's module has none).
+    period_totals = ()
+    hold_period_totals = False
     #: Pools the diagnostic modules read.
     pool_names = ('mesh', 'state', 'diag')
 
@@ -102,13 +105,20 @@ class ResidentOutputDiagnostics:
         self._fields, self._fields_state = {}, None
         # A checkpoint continuation's running accumulators (resume_accumulators), installed at step 0.
         self._resume = None
+        # A region that moves (runtime_v842 sets this; every other run keeps no copy): the period sums as the last
+        # frame showed them (period_total_state), and a carried move's (resume_period_totals).
+        self.hold_period_totals = False
+        self._shown_totals = (None, {})
+        self._period_resume = {}
 
     def accumulator_state(self):
         """The convective running accumulators' words, for a checkpoint that a continuation resumes."""
+        from .. import wind_max
         from ..uh_layers import checkpoint_words
         state = {name: self.cp.asnumpy(self.buffers['diag', name])
                  for name in self.convective_maxima if ('diag', name) in self.buffers}
         state.update(checkpoint_words(getattr(self, 'uh_layers', None)))
+        state.update(wind_max.checkpoint_words(getattr(self, 'wind_max', None)))
         return state
 
     def resume_accumulators(self, state):
@@ -121,10 +131,45 @@ class ResidentOutputDiagnostics:
         run summed five (hrrrv5 x1.2562, 14Z diag: u10m_mean, prec_acc_nc and every updraft-helicity maximum,
         28,342 words).  The straight run already folded the checkpoint instant before it sealed.
         """
+        from .. import wind_max
         from ..uh_layers import restore_words
         restore_words(getattr(self, 'uh_layers', None), state)
+        wind_max.restore_words(getattr(self, 'wind_max', None), state)
         self._resume = {name: value for name, value in state.items()
                         if name in self.convective_maxima and ('diag', name) in self.buffers}
+
+    def period_total_state(self):
+        """name -> (this step's words of a period sum, whether this step's frame closed the period); None unless held.
+
+        A frame that closes the period empties the sum behind it, so the words are the ones that frame showed.
+        """
+        if not self.hold_period_totals:
+            return None
+        step, shown = self._shown_totals
+        shown = shown if step == self.last_step else {}
+        return {name: (self.cp.asnumpy(shown.get(name, self.buffers['diag', name])), name in shown)
+                for name in self.period_totals
+                if ('diag', name) in self.buffers and self.utils.stream_inclusion_count(name, Direction.OUTPUT)}
+
+    def resume_period_totals(self, totals):
+        """Take up a move's period sums at step 0 (``totals``: period_total_state's words on this session's own cells)."""
+        self._period_resume = {name: value for name, value in totals.items() if ('diag', name) in self.buffers}
+
+    def _install_period_totals(self, continued):
+        """A carried period sum in place of what step 0 formed.
+
+        The new mesh's frame at the move's time shows the period's sum, as the old mesh's frame did.  A period the
+        old frame closed starts at zero where this frame does not close it as well.
+        """
+        for name, (words, closed) in self._period_resume.items():
+            if name in continued:
+                continue                       # a same-mesh continuation resumed the sum itself (resume_accumulators)
+            target = self.buffers['diag', name]
+            if closed and not self.utils.window_closes(name):
+                target[...] = 0
+            else:
+                target[:len(words)] = self.cp.asarray(words, dtype=target.dtype)
+        self._period_resume = {}
 
     def buffer(self, pool, name):
         key = pool, name
@@ -183,14 +228,24 @@ class ResidentOutputDiagnostics:
         self.when = writer.current_time(step=0, dt=0)
         self.utils = DiagnosticsUtils()
         self.utils.init(self.views)
+        if (getattr(getattr(self.session, 'config', None), 'mode', None) != 'exact'
+                and callable(getattr(writer, 'window_owner', None))):
+            self.utils.windows = self.window_closes
         self.isobaric = IsobaricDiagnostics(exchange_pressure_halo=(lambda p: None) if self.halo is None
                                             else self.halo.exchange_pressure)
         self.isobaric.setup(self.pools, getattr(self.session.native, 'clock_state', None), self.utils)
         self.convective = self._new_convective()
+        # Storm rotation in the sense of the cell's own hemisphere, unless the run is exact (native's northern sense).
+        self.convective.either_hemisphere = getattr(getattr(self.session, 'config', None), 'mode', None) != 'exact'
         self.convective.setup(self._convective_pools(), getattr(self.session.native, 'clock_state', None), self.utils)
         self._bind_vertex_order()
         self.accumulates = any(self.utils.stream_inclusion_count(name, Direction.OUTPUT)
                                for name in self.convective_maxima)
+
+    def window_closes(self, name):
+        """Whether the stream that owns ``name``'s window (PhysicsStreams.window_owner) is due in this event."""
+        owner = self.writer.window_owner(name)
+        return any(view.name == owner and view.output_alarm for view in self.views())
 
     def _bind_vertex_order(self):
         """Match one card by default or the native partition for a rank comparison."""
@@ -339,6 +394,8 @@ class ResidentOutputDiagnostics:
             self._solve_primary()
         if resume is None:
             self._update_convective()
+        if step == 0 and self._period_resume:
+            self._install_period_totals(resume or ())
         self.isobaric.compute()
         self.convective.compute()
         self.updates += 1
@@ -366,6 +423,10 @@ class ResidentOutputDiagnostics:
 
     def after_snapshot(self):
         try:
+            if self.hold_period_totals:
+                self._shown_totals = self.last_step, {
+                    name: self.buffers['diag', name].copy() for name in self.period_totals
+                    if ('diag', name) in self.buffers and self.utils.window_closes(name)}
             self.convective.reset()
         finally:
             self._end_event()

@@ -1,9 +1,9 @@
 //! `mslp_terrain_check` -- how tangled a frame's map sea-level pressure is
 //! over high ground, and what the map's terrain smoothing changed.
 //!
-//! The renderer's sea-level pressure for a WRF-shaped frame is wrf-core's
-//! `slp` (DCOMPUTESEAPRS), then [`rustwx_calc::mslp_smoothing::display_mslp`]
-//! over high ground.  This example takes both planes from one frame, exactly
+//! The renderer's sea-level pressure for a WRF-shaped frame is NCEP's
+//! Shuell reduction ([`rw_mpas::mslp`]), then [`rustwx_calc::mslp_smoothing::display_mslp`]
+//! over rough ground.  This example takes both planes from one frame, exactly
 //! as `rw_wrfbatch` takes them, and prints:
 //!
 //! * `CROSSINGS band edges raw drawn`: 4 hPa isobar crossings per 1,000
@@ -12,8 +12,10 @@
 //!   500-1,500 m, `high` >= 1,500 m, `high-polar` >= 1,500 m poleward of 60
 //!   degrees).  A tangle of small closed isobars is many crossings.
 //! * `CHANGE band points changed max_abs_hpa`: where the drawn plane differs
-//!   from the reduction.  Ground at or below 500 m must read 0 changed: the
-//!   lows and highs over low ground and the sea do not move.
+//!   from the reduction.
+//! * `POCKETS`: closed 4 hPa pockets of both planes
+//!   ([`rustwx_calc::mslp_smoothing::closed_pockets`]); an analysis of the
+//!   same hour has none or a few.
 //! * `EXTREMA`: the deepest low and the highest high over ground at or below
 //!   500 m, in both planes.
 //!
@@ -26,8 +28,8 @@
 
 use std::process::ExitCode;
 
-use rustwx_calc::mslp_smoothing::display_mslp;
-use wrf_core::{ComputeOpts, WrfFile, getvar};
+use rustwx_calc::mslp_smoothing::{closed_pockets, display_mslp};
+use wrf_core::WrfFile;
 
 const BANDS: [&str; 5] = ["low", "plain", "slope", "high", "high-polar"];
 
@@ -91,19 +93,27 @@ fn extrema(values: &[f32], terrain: &[f32]) -> (f32, f32) {
 
 fn check(path: &str) -> Result<(), String> {
     let file = WrfFile::open(path).map_err(|e| format!("{path}: {e}"))?;
-    let opts = ComputeOpts { units: Some("Pa".into()), ..ComputeOpts::default() };
-    let slp = getvar(&file, "slp", Some(0), &opts).map_err(|e| format!("{path}: slp: {e}"))?;
-    let (ny, nx) = match slp.shape.as_slice() {
-        [ny, nx] | [1, ny, nx] => (*ny, *nx),
-        other => return Err(format!("{path}: slp shape {other:?}")),
-    };
-    let raw: Vec<f32> = slp.data.iter().map(|&v| if v.is_finite() { v as f32 } else { f32::NAN }).collect();
-    let terrain: Vec<f32> = file.terrain(0).map_err(|e| e.to_string())?.iter().map(|&z| z as f32).collect();
+    let (nx, ny) = (file.nx, file.ny);
+    let read = |plane: Result<Vec<f64>, String>| plane.map_err(|e| format!("{path}: {e}"));
+    let psfc = read(file.psfc(0).map(|v| v.to_vec()).map_err(|e| e.to_string()))?;
+    let ground = read(file.terrain(0).map(|v| v.to_vec()).map_err(|e| e.to_string()))?;
+    let warm = read(file.temperature(0).map(|v| v.to_vec()).map_err(|e| e.to_string()))?;
+    let vapour = read(file.qvapor(0).map(|v| v.to_vec()).map_err(|e| e.to_string()))?;
+    let height = read(file.height_msl(0).map(|v| v.to_vec()).map_err(|e| e.to_string()))?;
+    let raw: Vec<f32> = (0..nx * ny)
+        .map(|k| rw_mpas::mslp::shuell_mslp_pa(psfc[k], ground[k], warm[k], vapour[k], height[k]) as f32)
+        .collect();
+    let terrain: Vec<f32> = ground.iter().map(|&z| z as f32).collect();
     let lat: Vec<f32> = file.xlat(0).map_err(|e| e.to_string())?.iter().map(|&v| v as f32).collect();
     let lon: Vec<f32> = file.xlong(0).map_err(|e| e.to_string())?.iter().map(|&v| v as f32).collect();
     let mut drawn = raw.clone();
     let changed = display_mslp(&mut drawn, &terrain, &lat, &lon, nx, ny);
     println!("FRAME\t{path}\t{nx}x{ny}\tchanged {changed}");
+    println!(
+        "POCKETS\t4 hPa\treduced {}\tdrawn {}",
+        closed_pockets(&raw, nx, ny, 400.0, 2_000),
+        closed_pockets(&drawn, nx, ny, 400.0, 2_000)
+    );
     let (edges, raw_x) = crossings(&raw, &terrain, &lat, nx, ny);
     let (_, drawn_x) = crossings(&drawn, &terrain, &lat, nx, ny);
     for k in 0..BANDS.len() {

@@ -758,6 +758,26 @@
       "missing": {
         "kind": "landmask_zero_water"
       }
+    },
+    "snow_depth": {
+      "provider": "composition_bound",
+      "units": {
+        "source": "m",
+        "target": "m"
+      },
+      "source_axes": [
+        "y",
+        "x"
+      ],
+      "target_axes": [
+        "y",
+        "x"
+      ],
+      "location": "surface",
+      "staggering": "none",
+      "missing": {
+        "kind": "landmask_zero_water"
+      }
     }
   },
   "derivations": [
@@ -949,7 +969,7 @@
       "graupel_or_hail_mixing_ratio": "explicit_zero_with_adapter_validation",
       "vertical_velocity": "explicit_zero_with_adapter_validation",
       "snow_water_equivalent": "borrowed_from_companion_analysis",
-      "snow_depth": "not_published_by_the_ai_model",
+      "snow_depth": "borrowed_from_companion_analysis",
       "sea_ice_fraction": "borrowed_from_companion_analysis"
     }
   }

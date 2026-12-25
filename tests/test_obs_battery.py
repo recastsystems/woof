@@ -296,6 +296,16 @@ def test_an_unperformed_rehash_counts_as_a_failed_one():
                payload["reflectivity"]["leads"])
 
 
+def test_a_case_without_a_score_is_refused_by_name():
+    files = [{"arm_id": "a", "case_id": "quiet", "primary_scalar": None,
+              "guardrails": {"mean_fss:precipitation": None}}]
+    with pytest.raises(ValueError, match="case quiet arm a"):
+        battery.collect_primary(files, arm_id="a")
+    with pytest.raises(ValueError, match="case quiet arm a"):
+        battery.collect_guardrail(files, arm_id="a",
+                                  name="mean_fss:precipitation")
+
+
 def test_a_better_arm_scores_higher_on_the_primary_scalar():
     obs = _reflectivity_obs()
     scores = []

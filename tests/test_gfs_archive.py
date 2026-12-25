@@ -3,11 +3,11 @@ import pytest
 from woof import fetch, fetch_endpoints as endpoints, source_readiness as readiness
 
 def test_archive_routes_preserve_date_resolution_and_lead():
-    cycle = datetime(2017, 9, 18, 12)
+    cycle = datetime(2019, 9, 18, 12)
     expected = {
-        "gdex": "https://data.gdex.ucar.edu/d084001/2017/20170918/gfs.0p25.2017091812.f006.grib2",
-        "ncei-0p5": "https://www.ncei.noaa.gov/oa/prod-model/global-forecast-system/access/grid-004-0.5-degree/forecast/201709/20170918/gfs_4_20170918_1200_006.grb2",
-        "ncei-1p0": "https://www.ncei.noaa.gov/oa/prod-model/global-forecast-system/access/grid-003-1.0-degree/forecast/201709/20170918/gfs_3_20170918_1200_006.grb2",
+        "gdex": "https://data.gdex.ucar.edu/d084001/2019/20190918/gfs.0p25.2019091812.f006.grib2",
+        "ncei-0p5": "https://www.ncei.noaa.gov/oa/prod-model/global-forecast-system/access/historical/forecast/grid-004-0.5-degree/201909/20190918/gfs_4_20190918_1200_006.grb2",
+        "ncei-1p0": "https://www.ncei.noaa.gov/oa/prod-model/global-forecast-system/access/historical/forecast/grid-003-1.0-degree/201909/20190918/gfs_3_20190918_1200_006.grb2",
     }
     for host, url in expected.items():
         assert fetch.gfs_object_url(cycle, 6, transport=host) == url
@@ -59,16 +59,33 @@ def test_whole_window_checks_interior_boundaries():
 
 def test_go_dry_run_refuses_missing_archive_boundary_before_planning(tmp_path, monkeypatch, capsys):
     from woof import cli, go_cli
-    import json
     config = tmp_path / "archive.toml"
     config.write_text('[fetch]\nsource="gfs"\ncycle="2017-09-18T12"\n'
                       'hours=12\ncadence=3\ntransport="gdex"\n')
     monkeypatch.setattr(fetch, "_head_answer", lambda url: ".f006." not in url)
     args = cli.build_parser().parse_args(["go", str(config), "--dry-run"])
     assert go_cli.go_main(args) == readiness.REFUSED_EXIT
-    document = json.loads(capsys.readouterr().out)
-    assert document["state"] == "refused"
-    assert len(document["leads"]) == 5
+    said = capsys.readouterr()
+    assert "schema" not in said.out + said.err, "a dry run answers a person: --readiness prints the document"
+    line = next(row for row in said.err.splitlines() if row.startswith("go: this forecast cannot fetch its inputs"))
+    assert "gfs 2017-09-18T12, f000 to f012" in line and "f006" in line
+
+
+@pytest.mark.parametrize("document, words", [
+    ({"state": "ready"}, "the inputs of this forecast are posted (gfs 2024-05-21T00, f000 to f003)"),
+    ({"state": "waiting", "expected_ready_at": "2024-05-21T03:31:22Z",
+      "start_needs": [{"lead": 0, "answer": "posted"}, {"lead": 3, "answer": "not_posted"}]},
+     "not every input of this forecast is posted yet (gfs 2024-05-21T00, f000 to f003; missing f003); "
+     "expected by 2024-05-21T03:31:22Z"),
+    ({"state": "unprobeable"}, "whether the inputs of this forecast are posted (gfs 2024-05-21T00, f000 to f003) "
+                               "is not known before the download"),
+])
+def test_a_dry_run_says_the_answer_in_one_line(document, words):
+    """The README's first dry run opened with 60 lines of JSON for programs before the plan."""
+    from woof import go_cli
+
+    assert go_cli._archive_dry_line({"source": "gfs", "cycle": "2024-05-21T00",
+                                     "window": {"start_lead": 0, "final_lead": 3}, **document}) == words
 
 
 @pytest.mark.parametrize("route", ["case_data", "prepared_root", "restart", "wps_namelist"])
@@ -104,7 +121,7 @@ def test_archive_rename_preserves_verified_publication(tmp_path, monkeypatch, mu
                "grib2_messages": 7, "wall_seconds": 1.0, "source": "gdex",
                "mode": "full-file", "mode_reason": "archive"}
     if mutate:
-        landed.write_bytes(b"changed transfer test")
+        landed.write_bytes(b"a changed transfer test")  # another length: two writes can share one clock tick
     monkeypatch.setattr(rustwx_fetch, "run_fetch",
                         lambda *a, **kw: {"files": [receipt]})
     kwargs = dict(binary=tmp_path / "rw_fetch", cycle=datetime(2017, 9, 18, 12),
@@ -123,3 +140,62 @@ def test_archive_rename_preserves_verified_publication(tmp_path, monkeypatch, mu
         monkeypatch.setattr(fetch, "sha256_file", lambda p: pytest.fail("lost receipt"))
         assert fetch._fetched_digest(canonical) == receipt["sha256"]
         assert fetch._fetched_records(canonical) == 7
+
+
+# NCEI's GFS trees, listed 2026-12-18 21:35Z: the 0.5 degree forecasts sit in
+# historical/forecast/ for 2019-08-01 00Z to 2020-05-15 06Z and in the
+# forecast tree for 2022-11-11 00Z to 2023-11-26 12Z and from 2025-12-13 00Z;
+# the 1.0 degree ones for 2019-05-16 00Z to 2020-05-15 06Z (historical) and
+# 2022-11-11 00Z to 2023-11-29 18Z.  The rows said 2006 and 2005 on, so a
+# 2012 or 2024 start was sent to NCEI, answered 404 for every lead and
+# reported missing instead of refused with a door that holds it.
+NCEI = "https://www.ncei.noaa.gov/oa/prod-model/global-forecast-system/access/"
+
+
+@pytest.mark.parametrize("cycle, host, url", [
+    (datetime(2019, 8, 1, 0), "ncei-0p5",
+     NCEI + "historical/forecast/grid-004-0.5-degree/201908/20190801/gfs_4_20190801_0000_006.grb2"),
+    (datetime(2020, 5, 15, 6), "ncei-0p5",
+     NCEI + "historical/forecast/grid-004-0.5-degree/202005/20200515/gfs_4_20200515_0600_006.grb2"),
+    (datetime(2022, 11, 11, 0), "ncei-0p5",
+     NCEI + "grid-004-0.5-degree/forecast/202211/20221111/gfs_4_20221111_0000_006.grb2"),
+    (datetime(2023, 11, 26, 12), "ncei-0p5",
+     NCEI + "grid-004-0.5-degree/forecast/202311/20231126/gfs_4_20231126_1200_006.grb2"),
+    (datetime(2025, 12, 13, 0), "ncei-0p5",
+     NCEI + "grid-004-0.5-degree/forecast/202512/20251213/gfs_4_20251213_0000_006.grb2"),
+    (datetime(2019, 5, 16, 0), "ncei-1p0",
+     NCEI + "historical/forecast/grid-003-1.0-degree/201905/20190516/gfs_3_20190516_0000_006.grb2"),
+    (datetime(2023, 11, 29, 18), "ncei-1p0",
+     NCEI + "grid-003-1.0-degree/forecast/202311/20231129/gfs_3_20231129_1800_006.grb2"),
+])
+def test_ncei_rows_send_a_held_start_to_the_tree_that_holds_it(cycle, host, url):
+    assert fetch.gfs_object_url(cycle, 6, transport=host) == url
+
+
+@pytest.mark.parametrize("cycle, host", [
+    (datetime(2012, 3, 2, 12), "ncei-0p5"),
+    (datetime(2019, 7, 31, 18), "ncei-0p5"),
+    (datetime(2020, 5, 15, 12), "ncei-0p5"),
+    (datetime(2021, 6, 1, 0), "ncei-0p5"),
+    (datetime(2023, 11, 26, 18), "ncei-0p5"),
+    (datetime(2024, 6, 1, 0), "ncei-0p5"),
+    (datetime(2025, 12, 12, 18), "ncei-0p5"),
+    (datetime(2012, 3, 2, 12), "ncei-1p0"),
+    (datetime(2019, 5, 15, 18), "ncei-1p0"),
+    (datetime(2023, 11, 30, 0), "ncei-1p0"),
+    (datetime(2025, 12, 15, 0), "ncei-1p0"),
+])
+def test_ncei_rows_refuse_a_start_no_tree_holds(cycle, host):
+    with pytest.raises(ValueError, match="no declared archive layout"):
+        fetch.gfs_object_url(cycle, 6, transport=host)
+    refusal = endpoints.layout_refusal("gfs", cycle, pinned=host, now=datetime(2026, 12, 18, 22))
+    assert refusal is not None and "will not appear by waiting" in refusal
+    assert host not in [rung.name for rung in endpoints.serving_ladder("gfs", cycle=cycle)]
+
+
+def test_a_start_in_ncei_s_gap_is_not_offered_ncei_as_another_door():
+    gap = endpoints.alternatives_for("gfs", datetime(2024, 6, 1, 0))
+    assert "--source gfs --transport gdex" in gap
+    assert not any("ncei" in text for text in gap)
+    held = endpoints.alternatives_for("gfs", datetime(2019, 9, 18, 12))
+    assert "--source gfs --transport ncei-0p5" in held and "--source gfs --transport ncei-1p0" in held

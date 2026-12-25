@@ -451,7 +451,7 @@ def assemble_water_temperature(
         target_lat=None, target_lon=None,
         policy=DEFAULT_WATER_TEMPERATURE_POLICY,
         diagnostic_context=None, diagnostic_latlon=None,
-        mapped_lake_water=None, lake_ice=None, workers=None):
+        mapped_lake_water=None, lake_ice=None, ice_fraction=None, workers=None):
     """Return ``(water_temperature, water_temperature_source, receipt)``.
 
     ``water_temperature`` is finished: every water cell carries a physical
@@ -469,6 +469,11 @@ def assemble_water_temperature(
     caller, and the soil route never reads an ice cell's water
     temperature.  It only keeps those cells out of the receipt's fallback
     count, because they did not fall back to anything.
+
+    Open water starts no colder than it freezes
+    (:func:`woof.ingest.open_water.raise_to_freezing`), except under strict
+    numerics.  ``ice_fraction`` is the mapped sea ice, which only keeps ice
+    cells out of that count.
 
     The optional diagnostic context and geographic latitude/longitude pair
     are used only to explain a refusal; they never enter interpolation.
@@ -632,6 +637,11 @@ def assemble_water_temperature(
             name: int(np.count_nonzero(water & (source == key)))
             for key, name in SOURCE_NAMES.items()}
 
+    from woof.ingest.open_water import beyond_wps, raise_to_freezing
+    raised = None
+    if beyond_wps(policy):
+        values, raised = raise_to_freezing(values, water, lake, ice_fraction)
+
     receipt = {
         "policy": policy,
         "water_cells": int(water.sum()),
@@ -649,6 +659,8 @@ def assemble_water_temperature(
         receipt["lake_fallback_cell_indices"] = lake_fallback_cells
     if ice_cells is not None:
         receipt["lake_ice_cells"] = ice_cells
+    if raised is not None and raised["cells"]:
+        receipt["raised_to_freezing"] = raised
     if np.any(filled):
         receipt["water_fill"] = {
             "cells": int(filled.sum()),
@@ -784,7 +796,8 @@ def assemble_for_route(statics, *, mapped_sst, mapped_skin, source_sst=None,
                        source_lat=None, source_lon=None,
                        target_lat=None, target_lon=None,
                        diagnostic_context=None, diagnostic_latlon=None,
-                       mapped_lake_water=None, lake_ice=None, workers=None):
+                       mapped_lake_water=None, lake_ice=None,
+                       ice_fraction=None, workers=None):
     """THE assembly entry point.  Every forcing route reaches it here.
 
     Closing this route by route is what produced the quilt in the first
@@ -804,7 +817,7 @@ def assemble_for_route(statics, *, mapped_sst, mapped_skin, source_sst=None,
                             else f"{statics.route}; {diagnostic_context}"),
         diagnostic_latlon=diagnostic_latlon,
         mapped_lake_water=mapped_lake_water, lake_ice=lake_ice,
-        workers=workers)
+        ice_fraction=ice_fraction, workers=workers)
     receipt = dict(receipt)
     receipt["route"] = statics.route
     receipt["lake_class"] = (
@@ -911,6 +924,12 @@ def water_temperature_advisory(receipt):
             f"{fill.get('surrounding_skin', 0)} from the skin temperature "
             f"around them (see water_fill in the receipt): cells (j, i) "
             f"{cells}{more}.")
+    raised = receipt.get("raised_to_freezing") or {}
+    if raised:
+        caveat += (
+            f" {raised['cells']} open-water cell(s) came colder than water "
+            f"freezes, down to {raised['coldest_K']} K, and start at "
+            f"{raised['lake_K']} K (lakes) or {raised['sea_K']} K (sea).")
     return (
         f"water temperature: policy era5_class_coherent{where} over "
         f"{receipt['water_cells']} water cells in {receipt['components']} "

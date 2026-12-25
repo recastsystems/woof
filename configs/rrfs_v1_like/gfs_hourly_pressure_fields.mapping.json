@@ -646,6 +646,7 @@
     {
       "name": "humidity-from-rh",
       "operation": "specific_humidity_from_rh",
+      "saturation": "gfs_mixed",
       "relative_humidity": "relative_humidity",
       "temperature": "air_temperature",
       "pressure": "air_pressure"
@@ -653,6 +654,7 @@
     {
       "name": "humidity-2m-from-rh",
       "operation": "specific_humidity_from_rh",
+      "saturation": "gfs_mixed",
       "relative_humidity": "relative_humidity_2m",
       "temperature": "air_temperature_2m",
       "pressure": "surface_pressure"

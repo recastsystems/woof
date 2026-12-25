@@ -51,13 +51,13 @@ _ROOT = Path(__file__).resolve().parents[1]
 def test_mynn_ruc_and_noahmp_templates_follow_existing_lsm_routes():
     """Expose the pairings without broadening either LSM's source contract."""
     registry = physics_registry()
-    ruc_id = "wsm6-ysu-mm5-ruc-no-radiation-implemented-unverified-v1"
+    ruc_id = "wsm6-ysu-mm5-ruc-no-radiation-v1"
     mynn_ruc_id = (
-        "wsm6-mynn-mynn-ruc-no-radiation-implemented-unverified-v1")
+        "wsm6-mynn-mynn-ruc-no-radiation-v1")
     noahmp_id = (
-        "wsm6-ysu-mm5-noahmp-no-radiation-expert-only-v1")
+        "wsm6-ysu-mm5-noahmp-no-radiation-v1")
     mynn_noahmp_id = (
-        "wsm6-mynn-mynn-noahmp-no-radiation-expert-only-v1")
+        "wsm6-mynn-mynn-noahmp-no-radiation-v1")
 
     for template_id, lsm in (
             (mynn_ruc_id, "ruc-lsm"), (mynn_noahmp_id, "noah-mp")):
@@ -267,7 +267,7 @@ def test_every_implemented_option_is_selected_by_a_registered_suite() -> None:
            "an urban canopy is added to a suite in its run's [shared] "
            "table for a city domain; no preset recommends one before its "
            "observation verification is recorded"
-           for option_id in ("slucm", "bep", "bep-bem")},
+           for option_id in ("bep", "bep-bem")},
         # Port lanes expose these through the stock namelist and component
         # overrides. Their native replay and individual real cases do not
         # establish an observation-qualified recommended suite.
@@ -309,11 +309,6 @@ def test_every_implemented_option_is_selected_by_a_registered_suite() -> None:
             "score yet, so no preset recommends it; a config asks for it "
             "directly (bl_pbl_physics = 9, per domain too) and an imported "
             "WRF namelist carries it",
-        ("microphysics", "tempo"):
-            "TEMPO is asked for by name through the rrfs-v2-hex-tempo model "
-            "preset (woof preset run), an RRFS configuration on the hex "
-            "dycore with declared divergences, not a WRF-side template; a "
-            "config asks for it directly (mp_physics = \"tempo\")",
         ("cumulus", "tiedtke"):
             "WRF's original Tiedtke (cu_physics = 6) is checked against an "
             "independent column oracle but has no forecast or observation "

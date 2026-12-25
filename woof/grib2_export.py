@@ -6,7 +6,7 @@ else on the CPU (``--post-device``) -- and packs WMO GRIB2 in Rust.  The
 catalog is ``woof-post/v1``; ``--definitions upp`` is a one-release alias of
 ``woof``.  ``--definitions renderer`` (alias ``arwen``) takes the rows the map
 renderer draws from the renderer's own diagnostics, ``--extrema-interval-seconds``
-adds maximum and minimum rows over that window, and ``--upp-control`` chooses
+sets the window (hourly by default) of the maximum, minimum, rain and snow rows, and ``--upp-control`` chooses
 the composite reflectivity level label.
 """
 from __future__ import annotations
@@ -22,6 +22,8 @@ import tempfile
 from woof import ml_export
 
 REQUEST_SCHEMA = "grib2-export.request/v1"
+#: Rotation tracks, wind maxima, rain and snow are written hourly by default.
+WINDOW_SECONDS = 3600
 ABI_MARKER = ("rw_grib2export --request REQUEST.json schema=grib2-export.request/v1 "
               "modes=run,append,finalize progress=jsonl default_definitions=woof "
               "grid_geometry=wrf-native-locations/v1 surface_catalog=woof-post/v1 "
@@ -89,31 +91,36 @@ def probe_post_device(path: Path, *, timeout: float = 120) -> dict | None:
 def register_cli(sub) -> None:
     parser = sub.add_parser("export-grib2", help="write native surface and pressure-level GRIB2 files",
                             description="Export every domain and time in history files, a run folder, gzip files or a history ZIP. Array processing and packing run in Rust.")
-    parser.add_argument("inputs", nargs="*", metavar="INPUT")
+    parser.add_argument("inputs", nargs="*", metavar="INPUT",
+                        help="history files, a run folder, gzip files or a history ZIP to export")
     parser.add_argument("--out", type=Path, help="export directory")
     parser.add_argument("--domains", help="comma-separated d01,d02,...")
     parser.add_argument("--times", help="comma-separated UTC valid times")
     parser.add_argument("--start", help="first UTC valid time to write")
     parser.add_argument("--end", help="last UTC valid time to write")
-    parser.add_argument("--fields", choices=("standard", "surface", "pressure", "all"), default="standard")
-    parser.add_argument("--packing", choices=("complex", "simple"), default="complex")
+    parser.add_argument("--fields", choices=("standard", "surface", "pressure", "all"), default="standard",
+                        help="standard (default) and all write the surface and pressure-level files; surface or pressure writes that one only")
+    parser.add_argument("--packing", choices=("complex", "simple"), default="complex",
+                        help="GRIB2 packing: complex (default, spatial differencing, smaller files) or simple")
     parser.add_argument("--definitions", choices=("woof", "renderer", "arwen", "upp"), default="woof",
                         help="who computes the fields: woof (default, the WOOF post-processor, catalog woof-post/v1); "
                              "renderer takes the fields the product maps draw from the renderer's own diagnostics "
                              "(arwen is the same); upp is a one-release alias of woof")
     parser.add_argument("--extrema-interval-seconds", type=int, metavar="SECONDS",
-                        help="also write maximum and minimum updraft helicity and maximum 10 m wind over this "
-                             "window ending at each frame (3600 = hourly), from the running extremes the history "
-                             "frames of the window carry; pass the whole run folder")
+                        default=WINDOW_SECONDS,
+                        help="window ending at each frame for maximum and minimum updraft helicity (rotation tracks), "
+                             "maximum 10 m wind, rain, snow and snowfall (default 3600, hourly; 0 writes none); built from "
+                             "the frames inside the window, so pass the whole run folder")
     parser.add_argument("--upp-control", choices=tuple(CONTROL_COMPOSITE_LEVEL), default="srw",
                         help="composite reflectivity level label: srw (default) writes the entire-atmosphere "
                              "layer 200, rapr writes 10 as RAP and HRRR files do")
     parser.add_argument("--post-device", choices=("auto", "gpu", "cpu"), default="auto",
                         help="where products are computed: auto (default) uses a GPU with room, else the CPU")
     parser.add_argument("--gust", choices=("auto", "similarity", "tke"), default="auto",
-                        help="surface gust method: auto (default) is the mixed-layer TKE gust "
-                             "when the history carries TKE (TKE_PBL or QKE), else the "
-                             "surface-layer similarity gust (RULINGS 7, scored against ASOS)")
+                        help="surface gust method: auto (default) is the lower of the two others, scored against "
+                             "airport reports; tke is the strongest boundary-layer wind its turbulence can bring "
+                             "down, with the history's TKE (TKE_PBL or QKE) or else the surface layer's; similarity "
+                             "is the 10 m wind and 7.71 times the surface layer's turbulent wind")
     parser.add_argument("--winds", choices=("grid", "earth"), default="grid",
                         help="wind component frame, default grid-relative; 100 m components are always earth-relative")
     parser.add_argument("--bits", type=int, default=20, help="quantization bits, default 20")
@@ -141,8 +148,8 @@ def build_request(args) -> dict:
         print("export-grib2: --definitions upp is now woof (catalog woof-post/v1); "
               "the alias is accepted for this release only", file=sys.stderr)
     seconds = args.extrema_interval_seconds
-    if seconds is not None and not 1 <= seconds <= 86400:
-        raise ValueError("--extrema-interval-seconds must be 1 through 86400")
+    if not 0 <= seconds <= 86400:
+        raise ValueError("--extrema-interval-seconds must be 0 through 86400")
     def split(value):
         return [s.strip() for s in (value or "").split(",") if s.strip()]
     domains = split(args.domains)
@@ -159,7 +166,7 @@ def build_request(args) -> dict:
             "domains": domains, "times": split(args.times), "start": args.start, "end": args.end,
             "zip": bool(args.zip), "threads": args.threads,
             "post_device": args.post_device, "gust": args.gust,
-            "extrema_interval_seconds": seconds,
+            "extrema_interval_seconds": seconds or None,
             "composite_level_type": CONTROL_COMPOSITE_LEVEL[args.upp_control]}
     return request
 

@@ -29,6 +29,7 @@ pub mod polar_halo;
 pub mod scalar;
 pub mod sfire;
 pub mod soil;
+pub mod source_cells;
 pub mod wrf_history;
 pub mod wetland;
 

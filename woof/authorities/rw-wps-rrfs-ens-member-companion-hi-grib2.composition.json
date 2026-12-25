@@ -18,7 +18,7 @@
     "deterministic_companion": {
       "source_id": "noaa-rrfs-hi-pressure-plus-surface-grib2-native",
       "mapping_role": "rrfs_ens_companion_mapping",
-      "mapping_sha256": "6396ce9ee7875cb00f37e679f94e7ed0ee807ec9d8b7f4957e1795d17eac130c",
+      "mapping_sha256": "3f9379de4f76fe7e9ec5828b3c838adab847632f7e25ca4425447c1dc95ccfa2",
       "data_role": "rrfs_ens_companion_data",
       "provenance_role": "rrfs_ens_companion_provenance",
       "fields": [
@@ -27,6 +27,7 @@
         "sea_ice_fraction",
         "snow_water_equivalent",
         "snow_depth",
+        "canopy_water",
         "soil_temperature",
         "volumetric_soil_moisture"
       ],

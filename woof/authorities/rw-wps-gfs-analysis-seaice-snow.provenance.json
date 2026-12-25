@@ -1,7 +1,7 @@
 {
   "schema": "gpuwm-cross-source-provenance-v1",
-  "source": "NOAA NCEP GFS 0.25-degree analysis (gfs.tHHz.pgrb2.0p25.f000) of the same cycle: ICEC, sea-ice area fraction, and WEASD, snow water equivalent",
-  "field": "sea_ice_fraction, snow_water_equivalent",
+  "source": "NOAA NCEP GFS 0.25-degree analysis (gfs.tHHz.pgrb2.0p25.f000) of the same cycle: ICEC, sea-ice area fraction, ICETK, sea-ice thickness, and WEASD, snow water equivalent",
+  "field": "sea_ice_fraction, sea_ice_thickness, snow_water_equivalent",
   "time_policy": "the same cycle's analysis, broadcast to every valid time of the window; nearest published 0.25-degree cell",
   "why": "ECMWF open data publishes sea-ice thickness only, no concentration, at every lead (indexes checked 2026-10-28); thickness is never read as a fraction. Its IFS and ENS files carry snow water from the 2025-11-20 12Z cycle, and a start uses their own record wherever there is one; AIFS single publishes no snow on the ground (indexes checked 2026-12-20)",
   "license": "NOAA public domain",

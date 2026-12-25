@@ -432,8 +432,26 @@ def _mp28_state_and_cfg():
     return state, cfg
 
 
-def test_mp28_graph_captures_and_replays_at_changed_step_word_for_word(monkeypatch):
+def _mp28_call(state, cfg, dt, refl_due):
+    from types import SimpleNamespace
+    from woof.core import microphysics_aerosol as ma
+    if refl_due:
+        state.physics = SimpleNamespace(refl_10cm=None)
+    out = ma._apply_thompson_aerosol(state, cfg, dt, refl_10cm_due=refl_due)
+    return out, (state.physics.refl_10cm.copy() if refl_due else None)
+
+
+@pytest.mark.parametrize("version", ("wrf_461", "wrf_39_noaa"))
+@pytest.mark.parametrize("refl_due", (False, True))
+def test_mp28_graph_captures_and_replays_at_changed_step_word_for_word(monkeypatch, refl_due, version):
+    """``refl_due``: the hourly maximum reflectivity asks for the diagnostic at every call, and a call that asked for it
+    was never replayed; it is launched after the replay now and must give the eager call's words."""
     from woof.core import microphysics_aerosol as ma, thompson_f32
+    if version == "wrf_39_noaa":
+        try:
+            ma._wrf39_table_root()
+        except Exception as e:      # the fork's lookup tables are built once per machine
+            pytest.skip(f"no NOAA fork tables here: {str(e)[:120]}")
     _fast(monkeypatch, WOOF_THOMPSON_F32="1")
     ma._MP28_GRAPH.clear()
     ma._MP28_GRAPH.captures = 0
@@ -441,26 +459,30 @@ def test_mp28_graph_captures_and_replays_at_changed_step_word_for_word(monkeypat
     ma._MP28_GRAPH.last_refusal = None
     thompson_f32.release_tables()
 
-    s_graph, cfg = _mp28_state_and_cfg()
-    ma._apply_thompson_aerosol(s_graph, cfg, 18.0, refl_10cm_due=False)   # warm
-    ma._apply_thompson_aerosol(s_graph, cfg, 18.0, refl_10cm_due=False)   # capture
-    d_graph = ma._apply_thompson_aerosol(s_graph, cfg, 12.0, refl_10cm_due=False)  # replay at changed dt
-    cp.cuda.get_current_stream().synchronize()
+    def three(steps):
+        import dataclasses
+        state, cfg = _mp28_state_and_cfg()
+        cfg = dataclasses.replace(cfg, thompson_version=version)
+        for dt in steps:
+            out, refl = _mp28_call(state, cfg, dt, refl_due)
+        cp.cuda.get_current_stream().synchronize()
+        return state, out, refl
+
+    s_graph, d_graph, r_graph = three((18.0, 18.0, 12.0))       # warm, capture, replay at a changed step
     assert ma._MP28_GRAPH.captures == 1, ma._MP28_GRAPH.last_refusal
     assert ma._MP28_GRAPH.replays == 1
     assert ma._MP28_GRAPH.last_refusal is None
 
     _fast(monkeypatch, WOOF_THOMPSON_F32="1", WOOF_PHYSICS_CUDA_GRAPH="0")
-    s_eager, cfg_e = _mp28_state_and_cfg()
-    ma._apply_thompson_aerosol(s_eager, cfg_e, 18.0, refl_10cm_due=False)
-    ma._apply_thompson_aerosol(s_eager, cfg_e, 18.0, refl_10cm_due=False)
-    d_eager = ma._apply_thompson_aerosol(s_eager, cfg_e, 12.0, refl_10cm_due=False)
-    cp.cuda.get_current_stream().synchronize()
+    s_eager, d_eager, r_eager = three((18.0, 18.0, 12.0))
 
     for attr in ("thp", "qv", "qc", "qr", "qi", "qs", "qg", "nc", "nr", "ni", "nwfa", "nifa"):
         assert cp.asnumpy(getattr(s_graph, attr)).tobytes() == cp.asnumpy(getattr(s_eager, attr)).tobytes(), attr
     for attr in ("rainnc", "rainncv", "snowncv", "graupelncv"):
         assert cp.asnumpy(getattr(d_graph, attr)).tobytes() == cp.asnumpy(getattr(d_eager, attr)).tobytes(), attr
+    if refl_due:
+        assert float(r_eager.max()) > 20.0
+        assert cp.asnumpy(r_graph).tobytes() == cp.asnumpy(r_eager).tobytes()
 
 
 # --- Kernel-against-reference value tests for all fast forms (Item 4) ---------------------------
@@ -552,6 +574,51 @@ def test_fast_mynn_stays_near_ordinary_all_three_generations(monkeypatch, versio
         scale = max(float(np.abs(ordinary[name]).max()), 1e-12)
         err = float(np.abs(fast[name] - ordinary[name]).max()) / scale
         assert err < tol, (version, fixes_v61, name, err)
+
+
+@pytest.fixture
+def wrfs_plume_cloud(monkeypatch):
+    """The fused plume kernel with WRF's own words for how buoyant a plume's cloud is: the repair of that sentence
+    (woof.core.mynn_plume_heat, 3.1) moves every plume with cloud away from what native WRF 4.6.1 wrote."""
+    from woof.core import mynn_plume_heat
+
+    def forget():
+        for name in ("load_module", "load_module_int_defines", "get_kernel", "get_kernel_int_defines"):
+            getattr(kernels, name).cache_clear()
+
+    monkeypatch.setitem(mynn_plume_heat.REPAIRS, "mynn_pbl", ())
+    forget()
+    yield
+    monkeypatch.undo()
+    forget()
+
+
+def test_fast_mynn_mass_flux_is_wrfs_on_wrfs_own_columns(monkeypatch, wrfs_plume_cloud):
+    """The fused plume kernel against the columns native WRF's DMP_mf wrote.
+
+    THE BREAKAGE THIS PREVENTS (3.0.20 before its release): the fused kernel never gave a plume that stays dry its
+    negative mass flux and weighed the buoyancy functions with the cloud fraction instead of 1.5 plume areas, so a
+    default MYNN run had a deeper boundary layer and up to 8 W m-2 more sun at the ground on average after an hour."""
+    from woof.core.mynn_pbl_gpu import mynn_dmp_mf_cuda
+    from test_mynn_pbl import DMP_MF_CASES, _dmp_mf_case, _dmp_mf_expected, _dmp_mf_inputs, _dmp_mf_oracle
+
+    _fast(monkeypatch, WOOF_REGIONAL_FAST_LIBM="1")
+    rows = _dmp_mf_oracle()
+    wrong, cloudy, dry = {}, 0, 0
+    for case in DMP_MF_CASES:
+        wrf = _dmp_mf_case(rows, case)
+        actual = mynn_dmp_mf_cuda({k: cp.asarray(v) for k, v in _dmp_mf_inputs(wrf).items()})
+        wanted = _dmp_mf_expected(wrf)
+        cloudy += float(np.max(wanted["maxmf"])) > 0
+        dry += float(np.min(wanted["maxmf"])) < 0
+        for name, expected in wanted.items():
+            got = cp.asnumpy(getattr(actual, name)).reshape(np.shape(expected)).astype(np.float64)
+            scale = max(float(np.abs(expected).max()), 1e-30)
+            error = float(np.abs(got - np.asarray(expected, dtype=np.float64)).max()) / scale
+            if not error < 2e-3:
+                wrong[case, name] = error
+    assert cloudy and dry
+    assert not wrong
 
 
 def test_fast_rrtmgp_stays_near_ordinary_on_real_columns(monkeypatch):

@@ -55,14 +55,15 @@ Practicalities:
   `tools/hydro_world_params`, `tools/nextgen_reservoir_prepare`,
   `tools/hydro_world_init`, `tools/ocean_prepare`, `tools/rw-bathy`, `tools/wind-table`, `tools/nextgen_output`, `tools/rw_icechunk`, `tools/cam_tables`, `tools/waves_data`, `tools/dfi-runtime`, `tools/tslist_bridge`, `tools/aerosol_grid`, `tools/storm_merge`, `tools/tc_vitals`, `tools/tc_frames_io` and `tools/tc-verify`. `bash install.sh` (PowerShell:
   `.\install.ps1`) does all of this except the `dev` extra.
-- This repository builds **two** distributions. `pyproject.toml` at the
-  root builds `woof`; `recast-woof-data/pyproject.toml` builds `recast-woof-data`,
-  which carries the RRTMGP and Thompson table directories because the
-  single wheel had reached 103.62 MiB against PyPI's 100 MiB cap. Build
-  them with `python -m build --wheel` and `python -m build --wheel
-  recast-woof-data`, from a tree with no stale `build/` in either place. They
-  share one version string and are cut and uploaded together
-  (RELEASE_CHECKLIST.md).
+- This repository builds five distributions. `pyproject.toml` at the root
+  builds `woof`; each of the others has a directory of its own:
+  `recast-woof-data` (the RRTMGP and Thompson tables), `gpuwm-kernels` and
+  `gpuwm-kernels-startup` (the compiled kernel images) and `recast-woof-rda`
+  (the native programs). PyPI takes no file over 100 MiB, which is why they
+  are apart. Build one with `python -m build --wheel <directory>`, from a tree
+  with no stale `build/` in it. `woof` pins each of them exactly, and they are
+  cut and uploaded together (RELEASE_CHECKLIST.md). `recast-woof-data` keeps its
+  version until one of its tables changes.
   A checkout needs no `pip install -e recast-woof-data` to READ the tables:
   `woof.data_assets` falls to the sibling directory when `woof` is
   running out of the same tree. Reach those files through

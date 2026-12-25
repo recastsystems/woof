@@ -1,4 +1,4 @@
-"""Morrison's forecast calls: one launch for a small domain, chunks for a big one.
+"""Morrison's forecast calls: as many columns as 128 MiB holds, and one volume's on a big domain.
 
 THE BREAKAGE THIS PREVENTS (WOOF 1.1 final canary, the u2 user shape): a
 156 x 136 x 50 domain ran its Morrison microphysics as 21 calls of ~1,010
@@ -6,7 +6,8 @@ columns (ceil(ncol / NWORK)), three kernels each, 12.7 ms a step on the card
 against 0.37 ms for 2.8.7's single launch, and the 48 h forecast took 1.24x
 its 2.8.7 twin. The chunking exists to keep the WORK stack near one volume on
 domains where NWORK volumes would not fit; below WORK_FLOOR_BYTES it bought
-nothing.
+nothing.  And until 3.0.20 a domain just past that floor fell back to the 21
+calls: 340 x 260 x 49 at 12 km took 99 ms a step where three calls take 47.
 """
 import pytest
 
@@ -26,16 +27,22 @@ def test_a_big_domain_keeps_its_one_volume_chunks():
     assert work_chunk_columns(ncol, nz) == -(-ncol // NWORK)
 
 
+def test_a_12_km_domain_is_three_calls():
+    ncol, nz = 340 * 260, 49
+    chunk = work_chunk_columns(ncol, nz)
+    assert -(-ncol // chunk) == 3
+    assert NWORK * nz * chunk * 4 <= WORK_FLOOR_BYTES
+
+
 def test_the_floor_is_bytes_and_never_exceeds_the_domain():
     for nz in (10, 50, 55, 64, 128, 256):
         floor = WORK_FLOOR_BYTES // (NWORK * nz * 4)
         for ncol in (1, 31, floor - 1, floor, floor + 1, 3 * floor, NWORK * floor + 7):
             chunk = work_chunk_columns(ncol, nz)
             assert 1 <= chunk <= ncol
-            # One call while the whole domain's stack fits the floor; WRF's
-            # one-volume chunks past it (a mid-size domain's scratch stays
-            # one volume, not the floor).
-            assert chunk == (ncol if ncol <= floor else -(-ncol // NWORK))
+            # What the floor holds, WRF's one-volume chunks where they are
+            # wider, and never more than the domain.
+            assert chunk == min(ncol, max(floor, -(-ncol // NWORK)))
             # The WORK stack is the floor or one volume plus NWORK * nz values.
             assert NWORK * nz * chunk * 4 <= max(
                 WORK_FLOOR_BYTES, (nz * ncol + NWORK * nz) * 4)

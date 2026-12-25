@@ -152,7 +152,13 @@ def adjust_tempqv_fp32(th, qv, pp, mub_save, mub, c3h, c4h, p_top, *, use_theta_
     tc = _a(_a(_a(thloc + dth) * powf_array(_a(p_new / f32(1.e5)), _TWO7))
             - f32(273.15))
     e = _a(rh * _es(tc))
-    return th_new, _a(_a(f32(0.622) * e) / _a(p_new - e))
+    qv_new = _a(_a(f32(0.622) * e) / _a(p_new - e))
+    from woof.core.nest_interp import _strict_reference
+    if use_theta_m == 1 and not _strict_reference():
+        # The vapour this leaves, as woof.core.nest_interp.adjust_tempqv.
+        th_new = _a(_a(_a(thloc + dth) * _a(f32(1.0) + _a(_RVOVRD * qv_new)))
+                    - f32(300.0))
+    return th_new, qv_new
 
 
 def start_perturbation_pressure(base, raw, *, hypsometric_opt: int, use_theta_m=0):

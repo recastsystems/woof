@@ -80,4 +80,63 @@ def fast_dp_source(source: str) -> str:
     body = re.sub(r"\btempo_pow_with\(", "tempo_pow_with_f(", body)
     body = re.sub(r"\bdouble\b", "float", body)
     body = _LITERAL.sub(_float_literal, body)
-    return head + _POW_F + body
+    from woof.hex.mpasphys.binary32_source import cold_saturation
+    return head + _POW_F + cold_saturation(body)
+
+
+_STEP_WORD = re.compile(r"\* *(C\.global_dt|C\.global_inverse_dt|dt_|odt_)\b(?!\s*[*/])")
+_ROUND_PRODUCT = """// Fast numerics: a product rounded on its own, never contracted into the following add.
+__device__ __forceinline__ float tempo_round_product(float a, float b) { return __fmul_rn(a, b); }
+
+"""
+
+
+def _chain_start(text: str, at: int) -> int:
+    """Where the multiplicative chain that ends just before ``at`` begins (C's left-to-right products and quotients)."""
+    depth = 0
+    while at:
+        c = text[at - 1]
+        if c in ")]":
+            depth += 1
+        elif c in "([":
+            if not depth:
+                break
+            depth -= 1
+        elif not depth and (c in ",;=<>?:&|!{}" or c in "+-" and not re.search(r"\d\.?[eE]$", text[:at - 1][-6:])):
+            break
+        at -= 1
+    start = re.match(r"\s*(?:return\b\s*)?", text[at:])
+    return at + start.end()
+
+
+def rounded_step_source(source: str) -> str:
+    """Every product that ends in the time step or its inverse, rounded on its own as TEMPO rounds it, in the fast
+    column of either TEMPO version.
+
+    THE BREAKAGE THIS PREVENTS: a process that uses up a species takes ``q * inverse_dt`` for a rate, and the end of the
+    column adds ``rate * dt``. With both products rounded nothing is left of an untouched cloud that freezes whole.
+    Contracted into the add, ``rate * dt`` is exact, and at an 18 s step 11 percent of such clouds keep a last place of
+    themselves above TEMPO's own 1e-12 limit, where TEMPO keeps none. The mass is nothing (1e-8 of the cloud), but a trace
+    of a species is what the next step's branches read. The Thompson column rounds the same products
+    (thompson_v842._round_step_products). A product with more factors behind the time step is not one of these: its last
+    multiplication is another one.
+    """
+    if _ROUND_PRODUCT in source:
+        raise ValueError("TEMPO step products are rounded already")
+    source = round_step_products(source)
+    head = re.search(r"^TEMPO_HDN ", source, re.MULTILINE).start()
+    return source[:head] + _ROUND_PRODUCT + source[head:]
+
+
+def round_step_products(source: str) -> str:
+    """``rounded_step_source`` for text that stands behind the column (the phase kernels write ten such products)."""
+    code = re.sub(r"//[^\n]*", lambda m: " " * len(m.group()), source)      # same length, so places in one are places in the other
+    found = list(_STEP_WORD.finditer(code))
+    if not found:
+        raise ValueError("TEMPO step products: none found")
+    for match in reversed(found):                                            # from the end, so earlier places stand
+        start, stop = _chain_start(code, match.start()), match.end()
+        chain = source[start:match.start()].rstrip()
+        source = f"{source[:start]}tempo_round_product({chain}, {match.group(1)}){source[stop:]}"
+        code = f"{code[:start]}tempo_round_product({code[start:match.start()].rstrip()}, {match.group(1)}){code[stop:]}"
+    return source

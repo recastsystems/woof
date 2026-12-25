@@ -24,7 +24,9 @@ def run_surface_series(args):
         value = getattr(args, name)
         if value is not None:
             command += ["--" + name.replace("_", "-"), str(value)]
-    return subprocess.run(command).returncode
+    from .published_static import as_read, reading
+    with as_read(args.static, args.out.expanduser().absolute().parent) as (static_read, _):
+        return subprocess.run(reading(command, static_read)).returncode
 
 
 def add_surface_series_parser(commands):

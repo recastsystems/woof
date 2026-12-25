@@ -19,7 +19,7 @@ def test_native_amount_fields_are_package_carriers_without_an_extra_clock():
  # The owner's update uses the domain-relative atmospheric clock directly.
  import inspect
  from woof.core import noahmp_output
- assert 'domain_start_offset' in inspect.getsource(noahmp_output.update)
+ assert 'interval_seconds(state)' in inspect.getsource(noahmp_output.update)
  import json
  registry=json.loads((Path(__file__).parents[1]/'woof/physics_registry_v2.json').read_text())
  declared=registry['diagnostic_state']

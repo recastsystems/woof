@@ -133,6 +133,7 @@ def test_a_blend_never_takes_its_own_output_as_its_outside_half(tmp_path, monkey
 
 
 def test_both_halves_of_a_blend_build_their_init_for_the_same_schemes(tmp_path):
+    pytest.importorskip("cupy")      # the code under test imports it
     arguments = _arguments(tmp_path, "--physics-suite", "arwen_mpas_column", "--physics",
                            "config_microp_scheme=mp_nssl2m")
     assert blend.physics_words(arguments) == ["--physics-suite", "arwen_mpas_column", "--physics",

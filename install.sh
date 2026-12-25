@@ -21,7 +21,8 @@
 #      consent; system Rust and PATH unchanged), or stops naming it;
 #   3. creates .venv if absent on free-threaded CPython 3.14t (see
 #      "Interpreter" below), installs the checkout's recast-woof-data,
-#      gpuwm-kernels and gpuwm-kernels-startup companions, then
+#      gpuwm-kernels, gpuwm-kernels-startup and recast-woof-rda
+#      companions, then
 #      installs -e '.[gpu-cuNN,render]' into it,
 #      where NN is the CUDA major this box's driver reports (CuPy
 #      ships one wheel per major and the wrong one dies at its first
@@ -558,17 +559,18 @@ install_python_packages() {
         # shellcheck disable=SC2086
         "$VENV_PY" -m pip uninstall -y $CUPY_HAVE || return 1
     fi
-    # The engine pins its three companions (recast-woof-data, gpuwm-kernels,
-    # gpuwm-kernels-startup) to its own exact version, which PyPI does not
-    # carry before that version is published: all three come from this
+    # The engine pins its four companions (recast-woof-data, gpuwm-kernels,
+    # gpuwm-kernels-startup, recast-woof-rda) to exact versions, which PyPI does
+    # not carry before that version is published: all four come from this
     # checkout, as ci.yml installs them, or an unpublished checkout cannot
     # install at all (2.9.12 R11: the kernel companions resolved from PyPI).
+    # recast-woof-rda asks for woof of its own version in turn, so the two are named in one line.
     say "installing the matching recast-woof-data, gpuwm-kernels and gpuwm-kernels-startup companions from this checkout (editable)"
     # shellcheck disable=SC2086
     "$VENV_PY" -m pip install $PREFER_BINARY -e recast-woof-data -e gpuwm-kernels -e gpuwm-kernels-startup || return 1
-    say "installing woof with the [$GPU_EXTRA,render] extras (editable)"
+    say "installing woof with the [$GPU_EXTRA,render] extras, and recast-woof-rda (editable)"
     # shellcheck disable=SC2086
-    "$VENV_PY" -m pip install $PREFER_BINARY -e ".[$GPU_EXTRA,render]" || return 1
+    "$VENV_PY" -m pip install $PREFER_BINARY -e recast-woof-rda -e ".[$GPU_EXTRA,render]" || return 1
 }
 
 # A dependency that will not install under 3.14t (no cp314t wheel and an
@@ -682,7 +684,7 @@ if [ "$status" -eq 0 ]; then
         say "done -- doctor passes, with these gaps still to stage:"
         grep '^  MISSING' "$doctor_log" | sed 's/^  MISSING /install:   missing /' | cut -c1-160
         say "each gap's line above prints its remedy (geography: woof fetch-geog);"
-        say "a forecast is refused at its start until the geography is staged."
+        say "a forecast downloads the geography under its own domains when it starts."
     else
         say "done -- doctor is clean."
     fi

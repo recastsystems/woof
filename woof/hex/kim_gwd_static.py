@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import time
@@ -367,8 +368,8 @@ def build(mesh_file: str | Path, out: str | Path, geog: str | Path | None = None
     if not _has_recipe(exe):
         raise KimGwdStaticError(missing_builder_text(out, exe, fetch_note, ladder_note))
     out.parent.mkdir(parents=True, exist_ok=True)
-    partial = out.with_name(out.name + ".partial")
-    partial.unlink(missing_ok=True)
+    # a name of its own: two first runs on one machine build the same cached file at the same time
+    partial = out.with_name(f".{out.name}.{os.getpid()}.{secrets.token_hex(4)}.partial")
     argv = [str(exe), "--grid", str(mesh_file), "--out", str(partial), "--gwd-only", "--gwd-recipe", RECIPE,
             "--receipt", str(partial) + ".receipt.json"]
     if geog is not None:
@@ -387,7 +388,9 @@ def build(mesh_file: str | Path, out: str | Path, geog: str | Path | None = None
               "output": str(out), "output_sha256": _sha256(out), "fields": list(FIELDS),
               "builder": str(exe), "builder_sha256": _sha256(exe), "argv": argv[1:], "seconds": seconds,
               "parallelism": "rw_mpas_static rayon pool (all cores)", "builder_receipt": native}
-    out.with_name(out.name + ".json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    receipt = partial.with_name(partial.name + ".json")
+    receipt.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    os.replace(receipt, out.with_name(out.name + ".json"))
     say(f"kim2026 GWD statistics: built {out} in {seconds} s")
     return record
 

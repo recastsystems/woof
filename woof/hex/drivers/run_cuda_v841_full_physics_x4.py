@@ -274,11 +274,11 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     "src/hexcore/history_writer.py": "7a54e6691dae1c81c7f9f290122062d526a3d16c3676ca4dfcec8a4b4be50981",
     "src/hexcore/cuda_arwen_helper_scope_v2.py": "0e04c7dcf67228e72a9ad95d3f5a29f69f973a4763f080e19941fd76670049b8",
     "src/hexcore/radiation_source_sets.json": "4fdb41a8102a0c4891771ed476d2eb7cf870e89a66c1a2dd4a92b8cd42dac802",
-    "src/hexcore/data/profiles/engine-helper-sets.v1.json": "7529e7aa408409f8e9c171b5c4ea5782ac80fe01d606566721885ff5cbd88919",
+    "src/hexcore/data/profiles/engine-helper-sets.v1.json": "72f8619e6e2cea1a5f1d9312cdbd637aa74506dd621ad855381d8b003e10706f",
     # Native upper damping: Rust and CUDA match compiled source blocks.
     "src/hexcore/native/upper_damping.rs": "5483b2c1e7da45317ffe4213c5879b583070d9e28d591ec52a9c697a052e81f1",
     "src/hexcore/upper_damping_v841.py": "947f477d5f56b41d95fb5a0b92adb21d68be95b5fac19ba524181cb373710860",
-    "src/hexcore/cuda_upper_damping_v841.py": "8ef1e8a2c46cd6e876196f210a51755d764a27960888d2905c619125ee5112fa",
+    "src/hexcore/cuda_upper_damping_v841.py": "8c7e74a8d9ce7b7531ddcfe70eaa47661d4c4456367f9319e41051f0352dc9a4",
     # Re-frozen 2026-10-04 for monotonic scalar transport. The released
     # limiter-off default remains byte-identical. The added execution branch
     # has a native nonzero-tracer ruler and native regional mask contracts;
@@ -486,7 +486,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # Re-frozen 2026-12-15 (any positive dynamics split count runs; receipts name the selected schemes): this proof
     # runs the count of three, so its subcycle and its fields are unmoved. No card run of this proof.
     "src/hexcore/cuda_driver.py": (
-        "3169e94c686f72aed553e86789592bff1ea5527ec0f7c76afab075f6dbdf4aa9"
+        "42eddc9ee9376044aeb5ee05a9a2236ae1427c6f533541976b2339cd1bd0bfdf"
     ),
     # THE BREAKAGE THIS PREVENTS: cuda_driver.py now executes host
     # preparation through woof.hex.prep_cache.  Unpinned, an edit to the key
@@ -509,7 +509,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # functions of the code object and package, so every key is the same; no
     # array computation moved.  Re-ran: tests/test_prep_cache.py.
     "src/hexcore/prep_cache.py": (
-        "06712468d95bb17e0cd2d56a7f43eec4599b74bc724ba0ed8a42bdae6d7bd1f2"
+        "a8e272ecee675d7ba449718c74a06722680f4c20b87fd41f2dd74f5c2d162a9d"
     ),
     # THE BREAKAGE THIS PREVENTS: the same lane that re-froze cuda_driver.py
     # also changed ``recover_state`` -- it gained ``include_pressure`` and
@@ -645,7 +645,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # selected scheme is unchanged for every request; the x4 proof's cu_grell_freitas
     # request ("gf") keeps source "explicit" and its note.
     "src/hexcore/convection_admission.py": (
-        "fd510b90bc9e064a84e016efe243fd6d3c6ffc1eb32d5816334f1c415b7e56e9"
+        "28b0112e4317990639cd50c97701d9ce436b892ca607751e10718b36bb3002f0"
     ),
     # THE BREAKAGE THIS PREVENTS: config_v841.validate() now ADMITS the
     # model timestep from this module, so the pinned config's meaning
@@ -864,8 +864,10 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # steps and history are unmoved.
     # Re-frozen 2026-12-15 (a radiation interval the timestep does not divide runs at WRF's nearest whole step): this
     # proof's interval divides its timestep, so its steps are unmoved. No card run of this proof.
+    # Re-frozen 2026-12-24 (an NSSL run's first frame shows the start's storms): the frame-0 reflectivity of NSSL alone
+    # takes the engine's start frame; this proof runs another scheme, so its history and steps are unmoved.
     "src/hexcore/cuda_arwen_physics_v841.py": (
-        "e10e9b322aabdcb8a57223f9e59d9c4802adb75ee129e312bd64eb6835f4d96b"
+        "f5a64148c5895d4754cd096a08961f503448243c2775b9c130b596b10bddadff"
     ),
     # New pin 2026-10-05: the New Tiedtke row's seam (the frozen column-batch
     # class subclassed, driver built at cu_physics=16, raw cumulus momentum
@@ -950,7 +952,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # host wait; the hoisted FCT kernels settle on regional meshes) in one file.  Device requalification
     # of the regional routes is the release's proving runs.
     "src/hexcore/cuda_transport_v841.py": (
-        "d59485c78830d813b72b124b2214b15b2898ee423add98b40b87c098730d799d"
+        "8508ba1002d859ba15e7bd878364091129b05d5ce27c69994172457840686f84"
     ),
     # THE BREAKAGE THESE TWO PREVENT, found by the NVRTC reciprocal-rewrite
     # lane (the NVRTC reciprocal-rewrite defect): a pinned translation unit does not compile its own file.
@@ -4216,6 +4218,27 @@ def without_native_edge_pad(array: np.ndarray) -> np.ndarray:
     return array
 
 
+#: The two surface pressures a frame of the ArWen-physics route holds, each with its units, a long name and when in the
+#: step it is taken. THE BREAKAGE THIS PREVENTS (woof hex 0.7.13, the default gfs_v17 globe and every ArWen-physics
+#: frame): ``psfc`` was written with empty units and no long name beside ``surface_pressure``; in one real frame the two
+#: differed by 14.3 Pa on average and 227 Pa at most, and nothing in the file said which one is the frame's own.
+SURFACE_PRESSURE_ATTRIBUTES = {
+    "surface_pressure": (
+        "Pa", None,
+        "The frame's surface pressure, diagnosed at its valid time as MPAS-A diagnoses it for its physics: the lowest "
+        "level's pressure from the equation of state plus the hydrostatic weight of the half layer below it. Use this "
+        "one for the surface pressure at the valid time.",
+    ),
+    "psfc": (
+        "Pa", "Surface pressure as the surface physics last received it",
+        "The surface layer's and land surface's own surface pressure (PSFC) from their last call, made at the start "
+        "of the step that ends at this frame, before that step's dynamics: the hydrostatic pressure at the lowest "
+        "interface. It lags surface_pressure by that step and is integrated from the model top rather than taken "
+        "from the equation of state, so the two differ by tens of pascals. At hour 0 it is surface_pressure itself.",
+    ),
+}
+
+
 def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mapping[str, Any],
                           *, _hash_file: bool = True) -> dict[str, Any]:
     """Write one truthful native-grid CUDA history capsule for Rust rendering.
@@ -4223,7 +4246,7 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
     ``snapshot["arrays"]`` is read one field at a time, in sorted name order, through ``__getitem__`` only (a
     caller may hand a mapping whose fields arrive one by one); a field thread reads a bounded number ahead of
     the netCDF writer.  Inside :func:`woof.hex.history_deflate.frame` every chunk is compressed on every core
-    (:mod:`woof.hex.history_encode`); the file is the same bytes either way with the default codec.
+    (:mod:`woof.hex.history_encode`); the file is the same bytes either way with the ``deflate`` codec.
     """
 
     from netCDF4 import Dataset
@@ -4232,8 +4255,9 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
 
     if path.exists():
         raise FileExistsError(path)
-    if history_encode.active() is None and history_compression.history_codec() != "deflate":
-        # An opt-in codec is only written by the encoder: open it here rather than write the default.
+    if history_encode.active() is None and history_compression.named_codec() not in (None, "deflate"):
+        # A named codec is only written by the encoder: open it here rather than write another one. The default
+        # codec is the history writer processes' (this process may hold other HDF5 calls): here it stays zlib.
         from woof.hex import history_deflate
         history_deflate.prepare()
         with history_deflate.frame(write_snapshot_netcdf, (path, snapshot, static)):
@@ -4247,7 +4271,11 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
     # What rw_mpas_convert adds the cumulus scheme's rain to (woof.hex.cuda_arwen_physics_v841
     # .history_cumulus_rain_rate says why); a frame with no scheme is written as it was.
     derive_max = "cuprec" in names and "refl10cm" in names
-    order = sorted(set(names) | set(water) | ({"refl10cm_max"} if derive_max else set()))
+    # 2 m potential temperature, as MPAS-A writes it: formed here from the frame's own 2 m temperature and surface
+    # pressure. This route held none, and a GRIB2 file left it out.
+    derive_th2 = {"t2", "surface_pressure"} <= set(names) and not {"th2", "th2m"} & set(names)
+    order = sorted(set(names) | set(water) | ({"refl10cm_max"} if derive_max else set())
+                   | ({"th2m"} if derive_th2 else set()))
     valid_time = snapshot.get("valid_time")
     if valid_time is not None:
         # Public forecasts carry their schedule clock through both writer
@@ -4261,7 +4289,9 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
     if start_time is not None:
         start_time = datetime.strptime(start_time, "%Y-%m-%d_%H:%M:%S").strftime("%Y-%m-%d_%H:%M:%S")
     with NETCDF, Dataset(path, "w", format="NETCDF4_CLASSIC") as dataset:
-        dataset.createDimension("Time", 1)
+        # Unlimited, as MPAS-A writes it. THE BREAKAGE THIS PREVENTS (0.7.13, the default global run at 60 km): with a
+        # fixed Time of 1, convert_mpas read the time axis as one more dimension of each field and asked for 2.3 TB.
+        dataset.createDimension("Time", None)
         if valid_time is not None:
             dataset.createDimension("StrLen", 64)
             clock = dataset.createVariable("xtime", "S1", ("Time", "StrLen"))
@@ -4279,19 +4309,20 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
             # surface-off frame has no soil column and declares no soil axis.
             dataset.createDimension("nSoilLevels", N_SOIL_LEVELS)
         dataset.setncattr("schema", SNAPSHOT_SCHEMA)
-        dataset.setncattr("source", "MPAS-A v8.4.2 full-physics CUDA port")
-        dataset.setncattr("arwen_commit", ARWEN_COMMIT)
+        # What this run is (woof.hex.run_header): its program, versions, suite, schemes and time step, resolved once in
+        # the forecast process. THE BREAKAGE THIS PREVENTS (0.7.13, the default gfs_v17 global run): the header named
+        # a fixed engine commit and described Grell-Freitas, which that suite does not run, and no suite or version.
+        header = static.get("run_header")
+        if header is None:
+            from woof.hex.run_header import frame_header
+            header = frame_header()
+        for name, value in header.items():
+            dataset.setncattr(name, np.float32(value) if isinstance(value, float) else value)
         if start_time is not None:
             dataset.setncattr("config_start_time", start_time)
-        dataset.setncattr("gf_native_parity_claim", "false")
-        dataset.setncattr(
-            "gf_declared_divergence",
-            "scheme generation: port GF is WRF v4.6.1, native v8.4.1 is the "
-            "2013 ensemble fork; declared divergence judged by obs-skill "
-            "(see gf_declared_divergence in the run receipt and "
-            "docs/declared-divergences.md)",
-        )
-        dataset.setncattr("gf_seam_parity_closed", "task-231 forcing-lanes+shallow+per-cell-dx")
+        if "freitas" in str(header.get("config_convection_scheme", "")).lower():
+            dataset.setncattr("config_convection_scheme_note",
+                              "Grell-Freitas as WRF v4.6.1 has it; MPAS-A v8.4.2 carries the 2013 ensemble version")
         dataset.setncattr("q2_products_allowed", "true")
         dataset.setncattr(
             "q2_negative_policy",
@@ -4300,10 +4331,8 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
         )
         dataset.setncattr(
             "refl10cm_provenance",
-            "computed inside the due step's WSM6 call from post-call "
-            "temperature and unchanged prepared pressure (woof/core/refl.py "
-            "transcribing WRF mp_wsm6.F90:2275-2444 with module_mp_radar "
-            "melting); the model's field, not a renderer diagnostic",
+            "computed inside the due step's WSM6 call, with WRF's melting-layer "
+            "treatment; the model's field, not a renderer diagnostic",
         )
         for name, dtype in (("indexToCellID", "i4"), ("latCell", "f4"), ("lonCell", "f4"), ("ter", "f4")):
             variable = dataset.createVariable(name, dtype, ("nCells",))
@@ -4324,13 +4353,15 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
         if (snapshot.get("receipt") or {}).get("step") == 0:
             dataset.setncattr(
                 "refl10cm_provenance",
-                "hour 0: the active scheme's own 10 cm reflectivity of the initial hydrometeors "
-                "(backend initial_refl10cm through woof.da.obsop.simulated_reflectivity, temperature "
-                "from initial theta and pressure); native MPAS-A writes zero at the initial time, a "
-                "declared divergence. Zero only when the selection has no microphysics or the engine "
-                "cannot separate the scheme's reflectivity from its step",
+                "hour 0: the active scheme's own 10 cm reflectivity of the initial hydrometeors, where "
+                "MPAS-A writes zero. Zero only when the selection has no microphysics or the scheme's "
+                "reflectivity cannot be separated from its step",
             )
         long_names = {name: long for name, (_, long) in species_attributes(names).items()}
+        from woof.hex.column_fields import FIELDS as column_field_units
+        from woof.hex.parcel_fields import FIELDS as parcel_field_units, MPAS_NOTES
+        from woof.hex.column_fields import MISSING
+        long_names.update({name: long for name, (_, long) in parcel_field_units.items()})
         units = {
             **{name: unit for name, (unit, _) in species_attributes(names).items()},
             "tke": "m^2 s^{-2}",
@@ -4348,7 +4379,7 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
             "w": "m s^{-1}",
             "tsk": "K",
             "sst": "K",
-            "xland": "1",
+            "xland": "unitless",
             "sstsk": "K",
             "ocean_pwp_mixing_failures": "1",
             "ocean_ohc26": "kJ cm-2", "ocean_d26": "m", "ocean_ild": "m",
@@ -4362,6 +4393,19 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
             "ocean_residual": "J m^{-2}", "ocean_initial_sst": "K", "ocean_initial_ice": "1",
             "tmn": "K",
             "t2": "K",
+            "th2m": "K",
+            "ust": "m s^{-1}",
+            "znt": "m",
+            "snowc": "unitless",
+            "lai": "m^{2} m^{-2}",
+            "canwat": "kg m^{-2}",
+            "grdflx": "W m^{-2}",
+            "sfcrunoff": "mm",
+            "udrunoff": "mm",
+            "ivgtyp": "unitless",
+            "vegfra": "percent",
+            "shdmin": "percent",
+            "shdmax": "percent",
             "pblh": "m",
             "q2": "kg kg^{-1}",
             "refl10cm": "dBZ",
@@ -4393,25 +4437,36 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
             "dtauy3d": "m s^{-2}",
             "rubldiff": "m s^{-2}",
             "rvbldiff": "m s^{-2}",
-            "xice": "1",
+            "xice": "unitless",
             "snow": "kg m^{-2}",
             "snowh": "m",
+            # woof.hex.column_fields: what an MPAS suite's diag file has and this route's files did not.
+            **{name: unit for name, (unit, _) in column_field_units.items()},
+            # woof.hex.parcel_fields: the maps' surface, mixed-layer and most-unstable CAPE and cap.
+            **{name: unit for name, (unit, _) in parcel_field_units.items()},
             # woof.hex.uh_layers running maxima (written only when the run asks for them).
             "updraft_helicity_max": "m2 s-2",
             "updraft_helicity_max_01": "m2 s-2",
             "updraft_helicity_max_02": "m2 s-2",
             "updraft_helicity_max_03": "m2 s-2",
+            # woof.hex.wind_max: the strongest 10 m wind of every step.
+            "wind_speed_10m_max": "m s-1",
         }
         last_refl = {}
+        two_metre = {}
 
         def prepare(name):
             if name == "refl10cm_max" and derive_max:
                 value = np.max(np.asarray(last_refl.pop("refl10cm")), axis=0)
+            elif name == "th2m" and derive_th2:
+                value = two_metre.pop("t2") * (1.0e5 / two_metre.pop("surface_pressure")) ** _TH2_KAPPA
             elif name in water:
                 value = water[name]
             else:
                 value = arrays[name]
             array = np.asarray(value, dtype=np.float32)
+            if derive_th2 and name in ("t2", "surface_pressure"):
+                two_metre[name] = array.astype(np.float64)
             if name in HISTORY_EDGE_FIELDS:
                 array = without_native_edge_pad(array)
             if name == "sst" and name not in water and sst_land is not None and array.shape == sst_land.shape:
@@ -4441,6 +4496,7 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
             return array, dims, payload
 
         from woof.hex.chem_transport import history_units
+        from woof.hex.mpas_names import long_name as mpas_long_name
         session = history_encode.active()
         # Every netCDF definition below ends by flushing HDF5's chunk caches. By default the chunks a variable leaves
         # in that cache go through it (HDF5 places them inside its flush, so the file is HDF5's byte for byte); with
@@ -4459,9 +4515,18 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
                 if name == "tc_pi_status":
                     variable.setncattr("flag_values", np.asarray([0, 1, 2], dtype=np.float32))
                     variable.setncattr("flag_meanings", "invalid_or_land valid nonconverged")
-                variable.setncattr("units", units.get(name, history_units(name) or ""))
-                if name in long_names:
-                    variable.setncattr("long_name", long_names[name])
+                if name in parcel_field_units or name in column_field_units:
+                    variable.setncattr("missing_value", MISSING)
+                if name in MPAS_NOTES:
+                    variable.setncattr("comment", MPAS_NOTES[name])
+                surface_pressure_unit, surface_pressure_long, surface_pressure_note = SURFACE_PRESSURE_ATTRIBUTES.get(
+                    name, (None, None, None))
+                if surface_pressure_note is not None:
+                    variable.setncattr("comment", surface_pressure_note)
+                variable.setncattr("units", surface_pressure_unit or units.get(name, history_units(name) or ""))
+                described = surface_pressure_long or long_names.get(name) or mpas_long_name(name)
+                if described:
+                    variable.setncattr("long_name", described)
                 if session is not None:
                     session.note_define(name, time.perf_counter() - defined)
                 write_variable(variable, payload)
@@ -4489,6 +4554,9 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
             session.flush_points = False
     if session is not None and session.pending() is not None:
         raise RuntimeError(f"history encoder: {session.pending()}'s last chunks were never written")
+    # MPAS-A's names beside the ones this route has used (woof.hex.mpas_names): t2m for t2, on every route.
+    from woof.hex.mpas_names import add_names
+    add_names(path, order)
     record = {"path": str(path), "bytes": path.stat().st_size}
     if _hash_file:
         record["sha256"] = sha256_file(path)
@@ -4701,6 +4769,7 @@ def _construct_device_stack(
         from woof.hex.cuda_regional_forecast_v841 import (
             open_regional_forecast_v841,
         )
+        from woof.hex.lbc import hold_start_scalars, start_values_for_edges
 
         driver = open_regional_forecast_v841(
             prepared.mesh,
@@ -4716,13 +4785,16 @@ def _construct_device_stack(
             start_time=regional["start_time"],
             kernel_cache=cache,
             # The species the boundary stream drives, in the model's own
-            # order.  rw_mpas_lbc writes lbc_qv/lbc_qc/lbc_qr and the model
-            # runs six WSM6 species; the three the stream carries are
-            # nudged at the boundary and the three it does not are left to
-            # the microphysics, which is what native does with a stream that
-            # declares fewer scalars than the scheme integrates.
+            # order.  rw_mpas_lbc writes every species its source publishes;
+            # a series without cloud has lbc_qv/lbc_qc/lbc_qr alone, and the
+            # hydrometeors it does not hold are driven to zero, which is what
+            # native's zero-allocated boundary pool does with them
+            # (zero_inflow_scalar_names in the forecast driver).
             scalar_names=regional["driven_scalars"],
         )
+        if regional.get("held_start_scalars"):
+            hold_start_scalars(driver, start_values_for_edges(
+                host["surface_init_path"], regional["held_start_scalars"]))
         physics_mesh = driver.regional_v841.padded
     prep_geometry = CudaMpasToPhysGeometryV841.from_host(physics_mesh)
     physics_geometry = CudaPhysicsGeometryV841.from_host(physics_mesh)
@@ -4771,7 +4843,9 @@ def _construct_device_stack(
     from woof.hex.stochastic import StochasticConfig, StochasticPhysics
     stochastic_config = StochasticConfig.parse(host.get("stochastic"))
     if stochastic_config.enabled:
-        driver.stochastic = StochasticPhysics(prepared.mesh, prepared.vertical, stochastic_config)
+        # A rank of a member split over cards adds its sums to the other ranks' (woof.hex.stochastic.RankSums).
+        driver.stochastic = StochasticPhysics(prepared.mesh, prepared.vertical, stochastic_config,
+                                              partition=host.get("stochastic_rank_sums"))
         if stochastic_restart is not None:
             driver.stochastic.process.restore(stochastic_restart)
         elif float(driver.atmosphere.state.time_seconds) or stochastic_config.restart_required:
@@ -4964,7 +5038,7 @@ def _run_steps(
     return snapshots, previous, receipts
 
 
-def _static_output_fields(host: Mapping[str, Any]) -> dict[str, np.ndarray]:
+def _static_output_fields(host: Mapping[str, Any]) -> dict[str, Any]:
     mesh = host["prepared"].mesh
     # ``prepared.mesh`` is the SOLVE mesh on both lanes; the sealed
     # constructor is one column wider on a limited-area run, because the
@@ -4994,12 +5068,40 @@ def _static_output_fields(host: Mapping[str, Any]) -> dict[str, np.ndarray]:
         "ter": np.ascontiguousarray(terrain[:solve_cells], dtype=np.float32),
     }
     static.update(_history_water_fields(host, solve_cells))
+    from woof.hex.run_header import frame_header
+    static["run_header"] = frame_header(host, dt_seconds=float(DT_SECONDS))
     return static
 
 
 #: The water fields every forecast frame carries, as the MPAS-route history does: ``xland`` (1 land, 2 water) and
-#: ``sst`` in MPAS-A's own form, the sea-surface temperature over water and 0 K over land.
-HISTORY_WATER_FIELDS = ("xland", "sst")
+#: ``sst`` in MPAS-A's own form, the sea-surface temperature over water and 0 K over land; and the vegetation the run's
+#: land surface reads (``woof.hex.store_history.VEGETATION_FIELDS``), which a run never changes.
+HISTORY_WATER_FIELDS = ("xland", "sst", "ivgtyp", "vegfra", "shdmin", "shdmax")
+#: Rd / cp as MPAS-A forms its 2 m potential temperature with (mpas_atmphys_constants: 287 / 1004.5).
+_TH2_KAPPA = 287.0 / 1004.5
+
+
+def _vegetation_fields(init: Any, gfs_start: Path, values: Mapping[str, Any], cells: int) -> dict[str, np.ndarray]:
+    """The vegetation type (a category) and the vegetation fraction with its annual bounds (per cent) the run steps on:
+    the gfs_v17 suite's own start where there is one, else what the physics constructor took and the init's bounds.
+
+    THE BREAKAGE THIS PREVENTS (0.7.13): no frame of this route carried them, so a GRIB2 file left them out."""
+
+    from netCDF4 import Dataset
+    from woof.hex.store_history import GFS_V17_VEGETATION, VEGETATION_FIELDS
+
+    def column(value: Any, scale: float = 1.0) -> np.ndarray:
+        flat = np.ma.filled(np.ma.asarray(value), np.nan).astype(np.float64).reshape(-1)[:cells] * scale
+        return np.ascontiguousarray(flat, dtype=np.float32)
+
+    if gfs_start.is_file():
+        with NETCDF, Dataset(gfs_start, "r") as start:
+            found = {name: column(start.variables[theirs][:], scale) for name, theirs, scale in GFS_V17_VEGETATION
+                     if theirs in start.variables}
+    else:
+        found = {name: column(values[name] if name in values else init.variables[name][:])
+                 for name in VEGETATION_FIELDS if name in values or name in init.variables}
+    return {name: value for name, value in found.items() if value.shape == (cells,) and np.isfinite(value).all()}
 
 
 def _history_water_fields(host: Mapping[str, Any], solve_cells: int) -> dict[str, np.ndarray]:
@@ -5029,6 +5131,7 @@ def _history_water_fields(host: Mapping[str, Any], solve_cells: int) -> dict[str
         if "sst" in dataset.variables:
             sst = np.asarray(dataset.variables["sst"][:], dtype=np.float32).reshape(-1)[:solve_cells]
             fields["sst"] = np.ascontiguousarray(np.where(land, np.float32(0.0), sst), dtype=np.float32)
+        fields.update(_vegetation_fields(dataset, Path(str(init_path) + ".gfs_v17.nc"), values, solve_cells))
     if any(np.asarray(value).shape != (solve_cells,) for value in fields.values()):
         raise ValueError(f"init water fields do not cover the {solve_cells} cells the history frame publishes")
     return fields
@@ -5755,7 +5858,7 @@ def verify_arwen_checkout_git(
     * the INSTALLED woof this interpreter imports: its version, the SHA-256
       of pip's RECORD and its direct_url are recorded
       (:func:`installed_engine_provenance`).  This is what lets the forecast
-      run from ``pip install woof hex`` alone.  THE BREAKAGE IT CLOSES:
+      run from ``pip install recast-woof`` alone.  THE BREAKAGE IT CLOSES:
       through 0.3.1 an install was refused here with "not a git working
       tree" although all sixteen pinned files resolve from site-packages
       (they have since engine 2.5.8), so the forecast was unreachable

@@ -128,6 +128,65 @@ def wrf_default_clamps(dx: float, dy: float) -> tuple[int, int, int]:
     return (nint(4 * km), nint(8 * km), nint(3 * km))
 
 
+#: The storm-scale step: how long a grid of 4 km or finer may step under the adaptive clock when ``woof domain``
+#: writes its file (:func:`with_storm_scale_step`).  12 s per km is 36 s at 3 km, where WRF's fill-in is 24 s.
+STORM_SCALE_DX_M = 4000.0
+STORM_SCALE_S_PER_KM = 12
+#: What the longer step needs.  WRF's implicit vertical advection carries an updraft that crosses more than one layer
+#: in a step, and ``w_damping`` starts braking above that limit instead of at one layer.  The controller's Courant
+#: targets go with it: at WRF's 1.2 and 0.84 a storm holds the step near 18 s whatever the ceiling.
+STORM_SCALE_ADVECTION = {"zadvect_implicit": 1, "w_crit_cfl": 2.2}
+STORM_SCALE_CLOCK = {"target_cfl": 2.5, "target_hcfl": 1.10}
+
+
+def storm_scale_max_step(dx_m: float) -> int | None:
+    """The ``max_time_step`` (s) written for a grid of ``dx_m``, or None where WRF's fill-in stays."""
+    if float(dx_m) > STORM_SCALE_DX_M * (1.0 + 1e-9):
+        return None
+    return max(1, nint(STORM_SCALE_S_PER_KM * float(dx_m) / 1000.0))
+
+
+def carries_storm_scale_step(run) -> bool:
+    """Whether ``run`` holds the longer step as :func:`with_storm_scale_step` writes it."""
+    longest = storm_scale_max_step(run.dx)
+    return (longest is not None and bool(getattr(run, "use_adaptive_time_step", False))
+            and int(getattr(run, "zadvect_implicit", 0) or 0) == 1
+            and int(getattr(run, "max_time_step", -1)) == longest and int(getattr(run, "max_time_step_den", 0) or 0) == 0)
+
+
+def with_storm_scale_step(shared: dict, domains: list[dict], *, root_dx_m: float, ratios=()) -> str | None:
+    """Write the storm-scale step into an emitted file on the adaptive clock; its header line, or None.
+
+    A storm-scale root carries it in ``[shared]``: the loader hands each nest its parent's ceiling over the step ratio.
+    Under a coarser root each storm-scale nest carries it in its own table, and the root keeps WRF's bounds.  A
+    setting the file already states is left as it is.  Terrain that holds only a shorter step is capped at launch as
+    before (:mod:`woof.terrain_clock`), with WRF's targets where those were measured to hold a longer one, and the
+    health recovery lowers and raises these same settings.
+    """
+    if not shared.get("use_adaptive_time_step"):
+        return None
+    dx, spacings = float(root_dx_m), [float(root_dx_m)]
+    for ratio in ratios:
+        dx /= int(ratio)
+        spacings.append(dx)
+    ceilings = [storm_scale_max_step(dx) for dx in spacings]
+    if not any(ceilings):
+        return None
+    for key, value in STORM_SCALE_ADVECTION.items():
+        shared.setdefault(key, value)
+    if ceilings[0]:
+        for key, value in {**STORM_SCALE_CLOCK, "max_time_step": ceilings[0]}.items():
+            shared.setdefault(key, value)
+    else:
+        for table, ceiling in zip(domains, ceilings):
+            if ceiling:
+                for key, value in {**STORM_SCALE_CLOCK, "max_time_step": ceiling}.items():
+                    if key not in shared:
+                        table.setdefault(key, value)
+    said = ", ".join(f"{ceiling} s at {dx / 1000.0:g} km" for dx, ceiling in zip(spacings, ceilings) if ceiling)
+    return f"LONG STEP: the step may grow to {said}. zadvect_implicit = 1 advects a strong updraft implicitly so it holds."
+
+
 def wrf_num_sound_steps(dt: float, dx: float, dy: float,
                         max_msft: float = 1.0) -> int:
     """WRF's DYNAMIC acoustic substep count (``dyn_em/solve_em.F:451-463``).
@@ -1413,8 +1472,13 @@ class AdaptiveClockDriver:
                 if best is None or clock.spec.start_ticks < best:
                     best = clock.spec.start_ticks
                 continue
+            # After a digital filter the forecast, its frames, checkpoints and interval means count from the analysis
+            # (DomainClock.history_due).  THE BREAKAGE THIS PREVENTS (dfi_opt = 1, use_adaptive_time_step): the clock
+            # landed on marks counted from the filter's first step, so no history frame came due.
+            analysis = int(getattr(clock, "dfi_start_ticks", 0) or 0)
+            forecast_start = clock.spec.start_ticks + analysis
             alarms = [
-                (clock.spec.restart_ticks, 0, False),
+                (clock.spec.restart_ticks, analysis, False),
                 (clock.spec.lbc_interval_ticks, 0, False)]
             # Only a cadence-changing spec (history_interval2_ticks set) uses
             # the offset resolver. Every DomainTicks has the method, so asking
@@ -1424,13 +1488,13 @@ class AdaptiveClockDriver:
                 # Single-cadence specs retain their original alarm contract.
                 # Only cadence-changing specs need the offset resolver.
                 alarms.append((clock.spec.history_ticks,
-                               clock.spec.start_ticks + clock.spec.history_begin_ticks,
+                               forecast_start + clock.spec.history_begin_ticks,
                                True))
             else:
-                history_due = clock.spec.start_ticks + clock.spec.next_history_offset(
-                    clock.ticks - clock.spec.start_ticks)
+                history_due = forecast_start + clock.spec.next_history_offset(
+                    clock.ticks - forecast_start)
                 if (clock.spec.history_end_ticks is None
-                        or history_due - clock.spec.start_ticks <= clock.spec.history_end_ticks):
+                        or history_due - forecast_start <= clock.spec.history_end_ticks):
                     if best is None or history_due < best:
                         best = history_due
             # Positive physics cadences are deadlines too. A shortened
@@ -1441,6 +1505,8 @@ class AdaptiveClockDriver:
                 if _physics_deadline_minutes(node, label) > 0.0:
                     alarms.append((getattr(clock.spec, label + "_ticks", None),
                                    clock.spec.start_ticks, False))
+            for ticks, origin in _interval_total_ticks(node.cfg.run, clock.spec, self.tick_den, analysis):
+                alarms.append((ticks, origin, False))
             for interval, origin, phased in alarms:
                 if not interval:
                     continue
@@ -1453,7 +1519,7 @@ class AdaptiveClockDriver:
                         remaining = interval
                     due = clock.ticks + remaining
                 if (phased and clock.spec.history_end_ticks is not None
-                        and due - clock.spec.start_ticks
+                        and due - forecast_start
                         > clock.spec.history_end_ticks):
                     continue
                 if best is None or due < best:
@@ -1468,6 +1534,41 @@ class AdaptiveClockDriver:
         if best is None or now is None:
             return Fraction(0)
         return Fraction(best - now, self.tick_den)
+
+
+def _interval_total_ticks(run, spec, tick_den: int, analysis: int = 0):
+    """The marks the interval totals restart on, as (ticks, origin tick).
+
+    ``prec_acc_dt``, ``prec_acc_dt1``, ``noahmp_acc_dt`` and the fork
+    diagnostics' ``reset_interval1`` restart on MOD(seconds, interval) == 0
+    (output_diagnostics.py), which a varying step meets only where the clock
+    lands on it.  Strict numerics keeps WRF's own landing times.
+    """
+    start = getattr(spec, "interval_origin", spec.start_ticks) + analysis
+    marks = [(float(getattr(run, "prec_acc_dt", 0.0) or 0.0), start),
+             (float(getattr(run, "prec_acc_dt1", 0.0) or 0.0), start)]
+    if getattr(run, "gsd_diagnostics", 0):
+        marks.append((float(getattr(run, "reset_interval1", 0) or 0), start))
+    if int(getattr(run, "noahmp_output", 1) or 1) == 3:
+        marks.append((float(getattr(run, "noahmp_acc_dt", 0.0) or 0.0), start))
+    # The climate extremes and the RASM means (output_diagnostics.interval_marks).
+    if getattr(run, "output_diagnostics", 0):
+        stock = float(getattr(run, "auxhist3_interval", 0) or 0)
+        for minutes in ((stock,) if stock else (run.diag_int, run.wind_int)):
+            marks.append((float(minutes), start))
+    if getattr(run, "mean_diag", 0):
+        from woof.core.rasm import mean_minutes
+        marks.append((mean_minutes(run), start))
+    if getattr(run, "diurnal_diag", 0):
+        marks.append((180.0, 0))  # hours of the day, whatever the filter took
+    marks = [(minutes, origin) for minutes, origin in marks if minutes > 0.0]
+    if not marks:
+        return []
+    from woof.core.nwp_diagnostics import native_window
+    if native_window():
+        return []
+    exact = [(Fraction(str(minutes)) * 60 * tick_den, origin) for minutes, origin in marks]
+    return [(int(ticks), origin) for ticks, origin in exact if ticks.denominator == 1]
 
 
 def _physics_deadline_minutes(node, label: str) -> float:
@@ -1492,7 +1593,27 @@ def _physics_deadline_due(node, label: str) -> bool | None:
     if interval is None or _physics_deadline_minutes(node, label) <= 0.0:
         return None
     elapsed = node.clock.ticks - node.clock.spec.start_ticks
+    if label == "radt" and _radiation_ends_its_interval(node):
+        # The step that ends on the deadline (woof.radiation_phase), so a
+        # frame written there holds this call's clouds.
+        return elapsed == 0 or (elapsed > 0 and
+                                (elapsed + int(node.clock.step_ticks)) // interval > elapsed // interval)
     return elapsed >= 0 and elapsed % interval == 0
+
+
+def _radiation_ends_its_interval(node) -> bool:
+    """Whether this run's radiation belongs to the last step of each interval.
+
+    WRF's adaptive clock overrides ``ra_call_offset``
+    (``module_radiation_driver.F:1113-1130``), so an exact run ignores it,
+    and so does one in strict numerics.
+    """
+    run = node.cfg.run
+    if int(getattr(run, "ra_call_offset", 0) or 0) != -1:
+        return False
+    from woof import correct_mode
+    from woof.numerics import strict_promised
+    return not strict_promised() and correct_mode.resolution_of(run).mode != correct_mode.PHYSICS_MODE_EXACT
 
 
 def _interval(whole: int, den: int):

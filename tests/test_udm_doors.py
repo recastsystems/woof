@@ -105,3 +105,15 @@ def test_udm_acoustic_loading_uses_seven_masses_and_no_number_moments(monkeypatc
     only_mass = np_calc_cq({n: fields[n] for n in names[:7]}, 26)
     for actual, expected in zip(full, only_mass, strict=True):
         np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize("unit", ("udm", "deng"))
+@pytest.mark.parametrize("numerics_mode", ("fast", "strict"))
+def test_udm_and_deng_are_not_contracted_in_either_mode(monkeypatch, numerics_mode, unit):
+    """Contracted, a plain UDM run held rain in 478 of 153,600 test cells where strict has none, and 48 the other way;
+    Deng's shallow clouds held 2.4 % more liquid."""
+    from woof import numerics
+    from woof.core import kernels
+    monkeypatch.setattr(numerics, "mode", lambda: numerics_mode)
+    assert "--fmad=false" in numerics.effective_options(kernels.module_options(unit))
+    assert "--fmad=false" not in numerics.effective_options(("-std=c++17", "--fmad=false")) or numerics_mode == "strict"

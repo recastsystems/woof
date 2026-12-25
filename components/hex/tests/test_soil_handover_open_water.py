@@ -11,6 +11,7 @@ import pytest
 
 from woof.hex.soil_handover import RUC_DEPTHS_M, RUC_NAMES, node_bounds, prepare_soil_met, remap_column
 
+import woof.hex.hrrr_intermediate as hi
 from test_soil_handover import read_soil, write_met
 
 M = -1.0000000150474662e+30
@@ -39,6 +40,15 @@ Q = np.array([
     [[.249, .249, .249], [.241, .249, M], [.241, M, M], [.241, M, M]],
 ], dtype=np.float32)
 WATER = T[0] < -1e20
+
+
+def with_mask(path, land):
+    """The first guess of ``write_met`` with a land mask."""
+    target = hi.LatLonTarget(south=38., west=-98., dlat=.025, dlon=.025, nx=land.shape[0], ny=land.shape[1])
+    with path.open("ab") as out:
+        out.write(hi.wps_record_bytes(hdate="2022-03-05_15:00:00", xfcst=0., map_source="NCEP HRRR Model",
+                                      field_name="LANDSEA", units="1", description="soil handover fixture",
+                                      level=200100., target=target, values=land.T.astype(np.float32)))
 
 
 def test_the_real_excerpt_is_what_the_check_met():
@@ -78,6 +88,26 @@ def test_a_partly_missing_column_or_a_real_bad_value_is_still_refused():
     t[0, 0, 0] = 0.
     with pytest.raises(ValueError, match="nonpositive soil temperature"):
         remap_column(t, Q, RUC_DEPTHS_M, node_bounds(RUC_DEPTHS_M))
+
+
+def test_water_with_a_soil_temperature_and_no_soil_water_is_open_water_and_land_is_refused(tmp_path):
+    """RRFS gives nine such points of Whitefish Bay on 19 Dec 2026 06Z: 269.2 K at every node and no soil water."""
+    t = T.copy()
+    t[:, 3, 2] = 269.2
+    for name, mask, stops in (("water", np.where(WATER, 0.0, 1.0), False), ("land", np.ones(WATER.shape), True),
+                              ("none", None, True)):
+        source = tmp_path / f"{name}.met"
+        write_met(source, t, Q, legacy=False)
+        if mask is not None:
+            with_mask(source, mask)
+        if stops:
+            with pytest.raises(ValueError, match="partly missing"):
+                prepare_soil_met(source, tmp_path / f"{name}.out")
+            continue
+        met, count, receipt = prepare_soil_met(source, tmp_path / f"{name}.out")
+        assert count == 9 and receipt["missing_columns"] == 5 and receipt["water_columns_with_half_a_soil"] == 1
+        ot, oq, _ = read_soil(met)
+        assert np.array_equal(ot, T) and np.array_equal(oq, Q)
 
 
 def test_the_met_with_open_water_reaches_the_worker(tmp_path):

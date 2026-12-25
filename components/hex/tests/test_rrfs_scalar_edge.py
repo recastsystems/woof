@@ -265,9 +265,6 @@ def test_edge_boundary_and_stencil_words():
 
 
 def test_stencil_layout_cache_lifetime_and_streams():
-    if "SCALAR_AB_IMAGES" not in os.environ:
-        import pytest
-        pytest.skip("requires a GPU pool lease")
     import gc
     from types import SimpleNamespace
     import cupy as cp

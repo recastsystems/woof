@@ -161,7 +161,7 @@ def to_workspace(text: str, unit: str, cap: int) -> tuple[str, int]:
     body = body[:kernel_at] + tail
     prelude = (
         "// GPUWM_COLUMN_WORKSPACE: column arrays in a device workspace, one\n"
-        "// contiguous slot per thread of the launch (woof.core.column_workspace).\n"
+        "// contiguous slot per thread of the launch (gpuwm.core.column_workspace).\n"
         "__shared__ char* gpuwm_cws_shared;\n"
         f"#define GPUWM_CWS_STRIDE {stride}ull\n"
         "__device__ __forceinline__ char* gpuwm_cws(unsigned long long offset)\n"

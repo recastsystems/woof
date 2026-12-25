@@ -320,13 +320,14 @@ def test_the_runtime_heartbeat_publishes_and_then_clears_declared_work(
     assert record["status"] == "complete" and "work_bytes" not in record
 
 
-def test_the_step_record_after_a_checkpoint_declares_the_read_back_first(
+def test_a_new_checkpoint_is_read_back_beside_the_steps_not_between_them(
         tmp_path, monkeypatch):
-    """The heartbeat reads a new checkpoint back before its step record.
+    """The stepping thread never waits for a restart file to be read back.
 
     After a 1132x906x55 streamed forecast's stop-tick checkpoint that read
-    was 10.6 GB and 104 s, silent under the step's status.  It is a
-    ``writing:`` record sized from the file now, and the step record ends it.
+    was 10.6 GB and 104 s, taken by the step record with the card idle.  The
+    record goes out at once, still naming the last file that passed, and
+    names the new one when its read has ended.
     """
     path = tmp_path / "run-progress.json"
     checkpoint = tmp_path / "gpuwmrst_d01.npz"
@@ -334,26 +335,52 @@ def test_the_step_record_after_a_checkpoint_declares_the_read_back_first(
     progress = RuntimeHeartbeat(
         path, run_id="run-1", config_sha256="b" * 64,
         started_at_utc="2026-07-16T00:00:00Z")
-    progress(model_elapsed_seconds=60.0, outer_step=1,
-             last_durable_wrfout=None, last_checkpoint=None)
-    seen = []
+    release, readers = threading.Event(), []
 
     def validate(target):
-        seen.append(read_heartbeat(path))
+        readers.append(threading.current_thread())
+        assert release.wait(30.0)
         return Path(target).resolve()
 
     monkeypatch.setattr(supervisor, "validate_manifest_checkpoint", validate)
-    progress(model_elapsed_seconds=120.0, outer_step=2,
-             last_durable_wrfout=None, last_checkpoint=checkpoint)
-    assert [(r.status, r.work_bytes) for r in seen] == [
-        ("writing:verify-checkpoint", 4096)]
-    record = read_heartbeat(path)
-    assert (record.status, record.outer_step, record.work_bytes) == (
+    step = lambda n: progress(  # noqa: E731
+        model_elapsed_seconds=60.0 * n, outer_step=n,
+        last_durable_wrfout=None, last_checkpoint=checkpoint)
+    step(1)
+    step(2)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], read_heartbeat(path).outer_step, record["last_checkpoint"]) == (
         "integrating", 2, None)
-    # The same checkpoint is not read again, and says nothing more.
-    progress(model_elapsed_seconds=180.0, outer_step=3,
-             last_durable_wrfout=None, last_checkpoint=checkpoint)
-    assert len(seen) == 1
+    release.set()
+    progress._checkpoint_check.thread.join()
+    step(3)
+    step(4)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["last_checkpoint"] == str(checkpoint.resolve())
+    assert len(readers) == 1 and readers[0] is not threading.current_thread()
+
+
+def test_a_checkpoint_that_does_not_read_back_still_ends_the_run(
+        tmp_path, monkeypatch):
+    checkpoint = tmp_path / "gpuwmrst_d01.npz"
+    checkpoint.write_bytes(b"torn")
+    progress = RuntimeHeartbeat(
+        tmp_path / "run-progress.json", run_id="run-1", config_sha256="b" * 64,
+        started_at_utc="2026-07-16T00:00:00Z")
+    step = lambda n, name: progress(  # noqa: E731
+        model_elapsed_seconds=60.0 * n, outer_step=n,
+        last_durable_wrfout=None, last_checkpoint=name)
+    step(1, checkpoint)
+    progress._checkpoint_check.thread.join()
+    with pytest.raises(supervisor.CheckpointValidationError, match="not manifest-valid"):
+        step(2, checkpoint)
+    # One superseded and removed while it was being read says nothing.
+    gone = tmp_path / "gpuwmrst_gone.npz"
+    step(3, gone)
+    progress._checkpoint_check.thread.join()
+    monkeypatch.setattr(supervisor, "validate_manifest_checkpoint",
+                        lambda target: Path(target).resolve())
+    step(4, checkpoint)
 
 
 # --- what the worker declares ----------------------------------------------
@@ -688,8 +715,9 @@ def test_a_real_worker_hung_in_finalization_is_stopped_after_its_bound(
     wall = time.monotonic() - started
 
     message = str(caught.value)
+    capsule = tmp_path / "out" / "failure-capsule.json"
     assert ("finalization heartbeat (finalizing:hash-output-frames-1-of-1)"
-            in message)
+            in message), capsule.read_text(encoding="utf-8")[-3000:] if capsule.is_file() else message
     assert "its bound was 2.5 s for 1.0 MiB of declared work" in message
     # Stopped once the bound had passed, not an hour later.
     assert 2.5 <= wall < 60.0

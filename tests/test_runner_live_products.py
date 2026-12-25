@@ -204,7 +204,10 @@ def test_gpuwm_go_asks_a_nested_runner_to_draw_as_it_goes(tmp_path,
                          observer=SimpleNamespace(hosts_forecast=False))
 
     (command,) = seen
-    assert command[command.index("--render-products") + 1] == "all"
+    # A plan that names no products asks for the default set, the one the
+    # finalize stage draws (f592e31e34: "standard", 36 maps, not "all").
+    assert command[command.index("--render-products") + 1] == \
+        go_cli.DEFAULT_RENDER_PRODUCTS == "standard"
     assert command[command.index("--render-dir") + 1] == str(tmp_path / "case")
     # Composed without it (a host, run-plan, draws for the runner itself,
     # and --dry-run prints this form), the command is unchanged.

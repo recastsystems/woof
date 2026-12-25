@@ -6,13 +6,17 @@ import ast
 import base64
 import hashlib
 import importlib
+import itertools
 import json
 import lzma
+from contextlib import contextmanager, nullcontext
 from functools import lru_cache
+import os
 from pathlib import Path
 import re
+import threading
 
-from .aot import (ARCHITECTURES, DIRECT_ROUTE, RAW_ROUTE, compiler_identity, local_options,
+from .aot import (ARCHITECTURES, OLDER_ARCHITECTURES, DIRECT_ROUTE, RAW_ROUTE, compiler_identity, local_options,
                   portable_options, preserve_final_options, recipe, source_hash)
 
 
@@ -22,6 +26,8 @@ from .aot import (ARCHITECTURES, DIRECT_ROUTE, RAW_ROUTE, compiler_identity, loc
 #: catalogs took 10.9 MB and the wheel came to 99,998,996 B, 1,004 B under the index's 100,000,000 B cap; as xz they
 #: take about 1.9 MB.  Nothing is dropped: the rows read back byte for byte.
 CATALOG_GLOB = "compiler-recipes*.json"
+#: The fast transport's units, one per chunk width (cuda_transport_fast_v841.pack_modules).
+TRANSPORT_WIDTH_FAMILY = "transport_width"
 
 
 def catalog_path(data: Path, name: str) -> Path:
@@ -45,6 +51,65 @@ def read_catalog(path: Path):
         import lzma
         return json.loads(lzma.decompress(path.read_bytes()).decode("utf-8"))
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+_ENGINE_LOCK = threading.RLock()
+
+
+@contextmanager
+def _engine_as(numerics, words):
+    """The engine as a run of ``numerics`` has it, with the binary32 words a fast hex run sets (``words``) or without them.
+
+    For a release tool, which lists both numerics in one process. A run never comes here: it lists its own mode."""
+    from woof import numerics as engine
+    names = ("GPUWM_NUMERICS", "WOOF_BINARY32", "WOOF_FAST_DEFAULTS", "GPUWM_WRF_EXACT")
+    with _ENGINE_LOCK:
+        kept, mode = {name: os.environ.get(name) for name in names}, engine._mode
+        try:
+            os.environ.update(GPUWM_NUMERICS=numerics, WOOF_BINARY32=words, WOOF_FAST_DEFAULTS=words, GPUWM_WRF_EXACT="0")
+            engine._mode = numerics
+            yield
+        finally:
+            engine._mode = mode
+            for name, value in kept.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
+
+def _as_compiled(rows, numerics=None):
+    """``rows`` in the text the engine compiles for each: the pack and the disk stores are asked for that text.
+
+    THE BREAKAGE THIS PREVENTS (0.7.15, 22 Dec 2026): 25 declared units of a plain run stood here as hex wrote them, while a
+    run asked for them with the engine's repairs (:func:`aot.compiled_text`). Every one of them compiled on first use, and the
+    checks that read this list stayed green.
+    With ``numerics`` named, a unit the engine words of a fast run change is listed in both forms."""
+    try:
+        from woof.fp32 import source_for
+    except ImportError:              # an engine without rewrites
+        return list(rows)
+    rows = list(rows)
+    asked = [i for i, row in enumerate(rows) if row.get("compiler_route") != RAW_ROUTE]      # the raw route is not rewritten
+    texts = {i: [] for i in asked}
+    if numerics is None:
+        states = [None]
+    else:
+        chosen = _hex_numerics.normalise(numerics)
+        states = [(chosen, "0")] if chosen == "strict" else [(chosen, "1"), (chosen, "0")]
+    for state in states:
+        with (nullcontext() if state is None else _engine_as(*state)):
+            for i in asked:
+                text = source_for(rows[i]["source"], tuple(rows[i].get("options") or ()))
+                if text not in texts[i]:
+                    texts[i].append(text)
+    made = []
+    for i, row in enumerate(rows):
+        for text in texts.get(i, [row["source"]]):
+            old, new = source_hash(row["source"]), source_hash(text)
+            made.append(row if text == row["source"] else {
+                **row, "source": text, "source_sha256": new, "module_key": row["module_key"].replace(old, new)})
+    return made
 
 
 def inventory(package_root=None, numerics=None, compiler_family=None, *, compiler=None, catalogs=True):
@@ -83,6 +148,22 @@ def inventory(package_root=None, numerics=None, compiler_family=None, *, compile
         # fast transport names its pack width only at run time, the inventory stopped on it, and every wheel inventory
         # (and four G0 tests) failed with it.
         if re.search(r"(?m)^AOT_FIRST_USE_ONLY\s*=\s*['\"].+['\"]", text):
+            continue
+        # A module whose sources are completed in code (the fast transport's chunk width) lists every module it can ask
+        # for in pack_modules(). They run under fast numerics only. THE BREAKAGE THIS ENDS (hex 0.7.6 to 0.7.13): the
+        # fast dynamics, transport and acoustic modules were marked AOT_FIRST_USE_ONLY, no pack held them, and every
+        # plain gfs_v17 run on a new install compiled them before its first step; the pack check reads this same
+        # inventory, so it stayed green.
+        if re.search(r"(?m)^def pack_modules\(\)", text):
+            module_name = "woof.hex." + ".".join(path.relative_to(root).with_suffix("").parts)
+            if _hex_numerics.normalise(numerics or _hex_numerics.mode()) == "fast":
+                for key, source in importlib.import_module(module_name).pack_modules():
+                    row = {"module_key": key, "source": source, "options": [*_hex_numerics.kernel_base(numerics)],
+                           "source_sha256": source_hash(source)}
+                    if re.search(r"\.nt\d+$", key):
+                        # A run asks for one or two of the widths: with no pack the rest compile after every other row.
+                        row["physics_family"] = TRANSPORT_WIDTH_FAMILY
+                    result[hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()] = row
             continue
         tree = ast.parse(text)
         calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
@@ -136,7 +217,7 @@ def inventory(package_root=None, numerics=None, compiler_family=None, *, compile
                 "compiler_route": "direct-nvrtc"}
     digest = hashlib.sha256(json.dumps(regional, sort_keys=True).encode()).hexdigest()
     result[digest] = regional
-    for row in physics_inventory(numerics):
+    for row in _physics_rows(numerics):
         digest = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
         result[digest] = row
     for row in shape_inventory(numerics):
@@ -147,6 +228,8 @@ def inventory(package_root=None, numerics=None, compiler_family=None, *, compile
     probe = recipe({"source": CUDA_FTZ_HELPERS + arch_admission._PROBE_KERNEL,
                     "options": list(_hex_numerics.kernel_base(numerics))})
     result[probe["module_key"]] = probe
+    result = {hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest(): row
+              for row in _as_compiled(result.values(), numerics)}
     # Preserve each compiler family's exact include layout. A CUDA 13
     # recording has nvidia/cu13, while CUDA 12 requests cuda_runtime; treating
     # those options as aliases would weaken the loader's compile contract.
@@ -209,15 +292,38 @@ def shape_inventory(numerics=None):
     from woof.hex.cuda_shape import specialize
 
     census = json.loads((Path(__file__).resolve().parents[1] / "data" / SHAPE_CENSUS).read_text(encoding="utf-8"))
-    rows = []
-    for documented in census["rows"]:
-        for request in documented["requests"]:
-            generic = getattr(importlib.import_module(request["module"]), request.get("source", "_CUDA_SOURCE"))
-            dimensions = tuple((str(name), int(value)) for name, value in request["dimensions"])
-            source, suffix = specialize(generic, request["kernel"], dimensions)
-            rows.append({"module_key": request["module"] + suffix, "source": source,
-                         "options": list(_hex_numerics.kernel_base(numerics)), "source_sha256": source_hash(source)})
+    rows, held = [], set()
+    for request in [asked for documented in census["rows"] for asked in documented["requests"]] + moving_shapes(census):
+        generic = getattr(importlib.import_module(request["module"]), request.get("source", "_CUDA_SOURCE"))
+        dimensions = tuple((str(name), int(value)) for name, value in request["dimensions"])
+        source, suffix = specialize(generic, request["kernel"], dimensions)
+        if (key := request["module"] + suffix) in held:
+            continue
+        held.add(key)
+        if dict(dimensions)["nlev"] in census.get("moving", {}).get("carrier_levels", ()):
+            # A suite of NOAA's fork compiles its dynamics through the physics carrier's cache, a request of its own.
+            carrier = (*_hex_numerics.kernel_base(numerics), "--fmad=false", "--ftz=false", "--prec-div=true",
+                       "--prec-sqrt=true")
+            rows.append(recipe({"source": source, "options": _hex_numerics.options(carrier, numerics=numerics),
+                                "route": DIRECT_ROUTE, "filename": "kern.cu", "cache_in_memory": True}))
+            continue
+        rows.append({"module_key": key, "source": source,
+                     "options": list(_hex_numerics.kernel_base(numerics)), "source_sha256": source_hash(source)})
     return rows
+
+
+def moving_shapes(census):
+    """The shape requests of a run whose region moves, one for each combination of the census's values.
+
+    Its texts hold no mesh size (:func:`woof.hex.cuda_shape.resolve`), only the levels, the tracers of one transport call
+    and the slots of an edge or a cell, so one small table serves every region.  THE BREAKAGE THIS PREVENTS (0.7.15's
+    candidate): the first moving run compiled fourteen of them on the card, about 50 s in all, spread over the run."""
+    requests = []
+    for asked in census.get("moving", {}).get("requests", ()):
+        names = [name for name, _ in asked["dimensions"]]
+        for values in itertools.product(*(options for _, options in asked["dimensions"])):
+            requests.append({**asked, "dimensions": list(zip(names, values))})
+    return requests
 
 
 def selection(row):
@@ -263,7 +369,7 @@ def _recorded_unit(entry):
     return (str(filename), names) if names else None
 
 
-def numerics_gaps(entries, fast_only=()):
+def numerics_gaps(entries, fast_only=(), strict_only=()):
     """Direct-NVRTC units held under one numerics mode only.
 
     THE BREAKAGE THIS NAMES (VRFS, woof hex 0.4.9, 2026-10-28): the catalog's
@@ -278,7 +384,8 @@ def numerics_gaps(entries, fast_only=()):
     flag-free row (the engine's own units carry no hex flag in fast numerics).
     Returns ``(missing mode, file name, entry points)``, empty when complete.
     ``fast_only`` names units strict numerics never launches (:data:`FAST_ONLY_FAMILIES`); a fast unit
-    whose entry points all lie in one of them needs no strict row.
+    whose entry points all lie in one of them needs no strict row.  ``strict_only`` names units fast numerics never
+    launches; a strict unit whose entry points all lie in one of them needs no fast row.
     """
     held = {"fast": set(), "strict": set(), "neutral": set()}
     for entry in entries:
@@ -294,7 +401,8 @@ def numerics_gaps(entries, fast_only=()):
     gaps = [("strict", unit) for unit in held["fast"]
             if not paired(unit, held["strict"]) and not fast_only_unit(unit)]
     gaps += [("fast", unit) for unit in held["strict"]
-             if not paired(unit, held["fast"] | held["neutral"])]
+             if not paired(unit, held["fast"] | held["neutral"])
+             and not any(unit[0] == other[0] and unit[1] <= other[1] for other in strict_only)]
     return sorted((mode, filename, tuple(sorted(names))) for mode, (filename, names) in gaps)
 
 
@@ -302,8 +410,50 @@ def numerics_gaps(entries, fast_only=()):
 #: cannot exist and :func:`numerics_gaps` does not ask for one: TEMPO's phase module P
 #: (tempo_phase_v303.phase_source, kernels tempo_phase_a..e; rrfs/tempo-yolo 0a09dec9), because strict
 #: TEMPO is the warp-per-column module, bitwise to native RRFS-MPAS.  Module S (tempo_rrfs_tail) carries
-#: the warp fallback, so it pairs with the strict warp module and is not listed.
-FAST_ONLY_FAMILIES = frozenset({"tempo_rrfs_phase", "tempo_rrfs_phase_v325"})
+#: the warp fallback, so it pairs with the strict warp module and is not listed.  The binary32 MYNN-EDMF and
+#: orographic drag entries (:func:`_fast_column_rows`) have entry points of their own as well.
+FAST_ONLY_FAMILIES = frozenset({"tempo_rrfs_phase", "tempo_rrfs_phase_v325", "rrfs_mynnedmf_fast", "ugwp_oro_fast"})
+
+
+#: The dycore and glue kernels each numerics mode launches by itself, read from recordings of the same suites under both
+#: (woof hex 0.7.15, 21 Dec 2026: regional hrrrv5, the HRRR start, mesoscale_reference and the two RRFS suites, CUDA 12
+#: and 13, with every door's fast run).  Fast numerics takes the fused, hybrid and binary32 variants
+#: (acoustic_coefficients_fast_v841, the hybrid transport and FCT kernels, the f32 ring gather and scatter,
+#: rrfs_post_transport_copy_fast); strict takes the plain ones (acoustic_coefficients_v841, rrfs_post_transport_copy).
+#: THE BREAKAGE :func:`numerics_gaps` names cannot happen for them: the other mode never asks for the unit, so it needs no
+#: image of it.  A kernel that is added here must be one the other mode's recorded runs did not launch.
+FAST_ONLY_DYCORE_ENTRIES = frozenset({
+    "acoustic_coefficients_fast_v841", "acoustic_column_fused_indirect_v841", "acoustic_column_fused_smem_v841",
+    "acoustic_column_solve_l59_s1_avg", "acoustic_column_solve_l59_s1_noavg", "acoustic_column_solve_l59_sn_avg",
+    "acoustic_column_solve_l59_sn_noavg", "acoustic_column_solve_smem_v841", "acoustic_damp_and_ru_fast_v841",
+    "acoustic_damp_and_ru_indexed_fast_v841", "acoustic_damp_and_ru_indexed_indirect_v841",
+    "acoustic_damp_and_ru_indirect_v841", "acoustic_edge_pack_v841", "acoustic_final_damp_fast_v841",
+    "acoustic_final_damp_indirect_v841", "acoustic_rs_ts_fast_v841", "acoustic_ru_step1_fast_v841",
+    "acoustic_ru_step1_indirect_v841", "add_diabatic_and_pair_f32", "build_kite_cell_sm_v841",
+    "cell_diag_pv_massdiv_fast_v841", "check_scalars_finite_v841", "density_tendency_pair_fast_v841",
+    "fct_finish_hvlimit_hybrid_v841", "fct_minmax_from_source_hybrid_v841", "fct_mono_edge_and_residual_hybrid_v841",
+    "fct_source_old_hybrid_v841", "fct_vh_low_order_scale_hybrid_v841", "laplacian_divergence_hoist_fast_v841",
+    "laplacian_vorticity_hoist_fast_v841", "momentum_filter_lap4_fast_v841", "momentum_filter_seed_fast_v841",
+    "pack_adv_pair_sm_v841", "pack_theta_w_v841", "pack_zb_pair_sm_v841", "precompute_ref_coriolis_v841",
+    "pressure_gradient_fast_v841", "pv_edge_apvm_fast_v841", "reconstruct_winds_fast_v841_f32",
+    "recover_cells_fast_v841", "recover_edges_and_u_fast_v841", "recover_interfaces_and_w_fast_v841",
+    "regional_ring_gather_f32", "regional_ring_scatter_f32", "rho_edge_fast_v841", "rrfs_post_transport_copy_fast",
+    "smagorinsky_hoist_fast_v841", "solve_region_scrub_inline8_v841", "tangential_velocity_fast_v841",
+    "theta_finish_vflux_fast_v841", "theta_w_edge_flux_fast_v841", "theta_w_filter_lap2_hoist_fast_v841",
+    "theta_w_filter_lap4_hoist_fast_v841", "theta_w_filter_lap4_packed_hoist_fast_v841",
+    "transport_edge_values_hybrid_v841", "transport_pack_skc_to_kcs_v841", "transport_standard_finish_hybrid_v841",
+    "transport_target_density_fast_v841", "vector_momentum_fast_v841", "vertex_diagnostics_hoist_fast_v841",
+    "vorticity_only_fast_v841", "w_tend_and_omega_fast_v841"})
+STRICT_ONLY_DYCORE_ENTRIES = frozenset({
+    "acoustic_cell_fused_global_v841", "acoustic_coefficients_v841", "acoustic_cofrz_v841",
+    "acoustic_column_post_rt_v841", "acoustic_column_post_w_v841", "acoustic_column_pre_v841",
+    "acoustic_column_solve_fused_v841", "acoustic_column_solve_v841", "acoustic_column_sweep_v841",
+    "acoustic_damp_and_ru_chunk_v841", "acoustic_prepare_v841", "acoustic_rs_ts_chunk_v841",
+    "acoustic_rs_ts_elem_v841", "acoustic_rs_ts_v841", "acoustic_ru_chunk_v841", "acoustic_ru_v841",
+    "rrfs_post_transport_copy"})
+#: The GFS v17 photochemistry unit strict numerics compiles by file name. Fast numerics compiles the scheme as another unit, by
+#: CuPy's cached route, and never asks for this one (recorded first starts of gfs_v17 under both, CUDA 12 and 13, 22 Dec 2026).
+STRICT_ONLY_PHOTOCHEMISTRY = ("gfs_photochem.cu", frozenset({"NAME"}))
 
 
 def catalog_numerics_gaps(catalog_rows):
@@ -311,7 +461,9 @@ def catalog_numerics_gaps(catalog_rows):
     declared = [row for mode in ("strict", "fast") for row in physics_inventory(mode)]
     fast_only = {unit for row in declared if row.get("physics_family") in FAST_ONLY_FAMILIES
                  for unit in (_recorded_unit(row),) if unit is not None}
-    return numerics_gaps([*catalog_rows, *declared], fast_only=fast_only)
+    fast_only.add(("kern.cu", FAST_ONLY_DYCORE_ENTRIES))
+    return numerics_gaps([*catalog_rows, *declared], fast_only=fast_only,
+                         strict_only={("kern.cu", STRICT_ONLY_DYCORE_ENTRIES), STRICT_ONLY_PHOTOCHEMISTRY})
 
 
 _PIP_CUDA_INCLUDE = "-I@SITE@/nvidia/"
@@ -363,10 +515,31 @@ def catalog_recipe(entry, compiler=None):
             else:
                 bound.append(option)
         options = bound
+    if compiler is not None and entry.get("extra_source") is not None and _adds_headers_itself():
+        # Recorded under CuPy 14.2: the request the loaded CuPy makes for the same kernel.
+        from .cupy_compat import source_for_14_3
+        entry = {key: value for key, value in entry.items() if key != "extra_source"}
+        entry["source"] = source_for_14_3(entry["source"])
+        entry["use_bundled_headers"] = entry["use_toolkit_headers"] = True
+        from .cupy_compat import bare_options
+        options = portable_options(bare_options(local_options(options))[0])
     return recipe({**entry, "options": options})
 
 
+def _adds_headers_itself():
+    from .cupy_compat import adds_headers_itself
+    try:
+        return adds_headers_itself()
+    except ImportError:
+        return False
+
+
 def physics_inventory(numerics=None, *, mynn_math_source=None):
+    """:func:`_physics_rows`, each in the text the engine compiles for it (:func:`_as_compiled`)."""
+    return _as_compiled(_physics_rows(numerics, mynn_math_source=mynn_math_source), numerics)
+
+
+def _physics_rows(numerics=None, *, mynn_math_source=None):
     """Direct MYNN, MYNN-EDMF and sfclay images, in exact and corrected forms.
 
     Raw NVRTC call sites are not KernelCache declarations and were absent from
@@ -378,6 +551,8 @@ def physics_inventory(numerics=None, *, mynn_math_source=None):
     from woof.hex.mpasphys import noah_v842 as noah, rrtmg_lw_v842 as lw
     from woof.hex.mpasphys import gf_mpas_v842 as gf, thompson_v842 as thompson
     from woof.hex.mpasphys import thompson_aero_v842 as thompson_aero
+    from woof.hex.mpasphys import thompson_low_reflectivity as thompson_low
+    from woof.hex.mpasphys import thompson_start_sizes as start_sizes
     from woof.hex.mpasphys import ntiedtke_v842 as ntiedtke
     from woof.hex.mpasphys import ysu_v842 as ysu
     from woof.hex.mpasphys import ysu_gwdo_v842 as ysu_gwdo
@@ -393,12 +568,16 @@ def physics_inventory(numerics=None, *, mynn_math_source=None):
     mynn_maths = (resources.mynn_maths(resources._vendored_maths())
                   if mynn_math_source is None else mynn_math_source)
 
+    mode = _hex_numerics.mode() if numerics is None else _hex_numerics.normalise(numerics)
+    # The columns with a binary32 form keep their earlier fast text too (binary32_source.form): a run takes it under
+    # WOOF_HEX_FAST_DEFAULT=0 or WOOF_HEX_FAST_PHYSICS=0, and would compile it on first use.
+    forms = ("fast", "fast64") if mode == "fast" else (mode,)
     declarations = [
         ("ntiedtke", ntiedtke.cuda_source(), ntiedtke.CUDA_OPTIONS, "kern.cu"),
         ("ysu", ysu.cuda_source(ysu.shared_device_math_header()), ysu.COMPILER_OPTIONS, "kern.cu"),
         # MMM-physics 550b5b4 (WRF v4.8.0's YSU top-down cap, mmm_version.py): the correct-mode default.
         ("ysu", ysu.cuda_source(ysu.shared_device_math_header(), "550b5b4"), ysu.COMPILER_OPTIONS, "kern.cu"),
-        ("bl_mynn_adapter", bl.ADAPTER_CUDA_SOURCE, bl.MYNN_CUDA_OPTIONS, "kern.cu"),
+        *(("bl_mynn_adapter", bl.adapter_source(form), bl.MYNN_CUDA_OPTIONS, "kern.cu") for form in forms),
     ]
     # The limited-area boundary module (cuda_regional_v841._direct_regional_module) asks the direct bridge for
     # "nvrtc.direct.<source digest>"; the inventory held it only under its module name, which that bridge never
@@ -412,34 +591,40 @@ def physics_inventory(numerics=None, *, mynn_math_source=None):
     import importlib
     for _key, module in resources.rrfs_mynnedmf_images():
         edmf = importlib.import_module("woof.hex.mpasphys." + module)
-        declarations.append(("bl_mynnedmf", CUDA_FTZ_HELPERS + mynn_glibc_source() + edmf.ARRAY_SUPPORT
-                             + edmf.MODULE_CUDA, edmf.CUDA_OPTIONS, "rrfs_mynnedmf.cu"))
+        texts = [edmf.MODULE_CUDA]
+        if module.endswith("bl_mynnedmf_v611"):
+            # The version hrrrv5 runs, with the repairs correct mode puts in its text. THE BREAKAGE THIS PREVENTS: with only the
+            # text as it stands listed, the first strict hrrrv5 run on a machine compiled the repaired one itself, for minutes
+            # on one core and in more than 20 GB of main memory.
+            texts.append(edmf.module_cuda(edmf.CORRECTIONS))
+        declarations.extend(("bl_mynnedmf", CUDA_FTZ_HELPERS + mynn_glibc_source() + edmf.ARRAY_SUPPORT + text,
+                             edmf.CUDA_OPTIONS, "rrfs_mynnedmf.cu") for text in texts)
     # The forecast applies RP7 before selecting the fast column scheduler.
     # A recorded fast run cannot supply strict/correct's different source:
     # 0.4.9 omitted that image and its first MYNN call compiled for ~499 s.
     # Assemble every supported request with the production transformations,
     # without changing either the kernel text or the process's numerics mode.
-    from woof.hex.mpasphys.driver_v842 import correct_source
-    mode = _hex_numerics.mode() if numerics is None else _hex_numerics.normalise(numerics)
-    # Every subset of the correct-mode text corrections (RP7 always in correct mode; RP8 with mixlength 1; either
-    # can be skipped by config_physics_correct_skip), so no correct-mode run compiles MYNN at its first call.
+    # The exact text and every subset of the correct-mode text corrections (RP7 always in correct mode; RP8 with
+    # mixlength 1; either can be skipped by config_physics_correct_skip), so no correct-mode run compiles MYNN at its
+    # first call.
     from itertools import combinations
-    _ids = sorted(bl.MYNN_TEXT_CORRECTIONS)
-    for corrections in (frozenset(c) for n in range(len(_ids) + 1) for c in combinations(_ids, n)):
-        numerical = correct_source(bl.MYNN_MODULE_CUDA, bl.MYNN_TEXT_CORRECTIONS,
-                                   corrections, "bl_mynn hex-cuda")
-        if mode == "fast":
-            numerical = bl._dynamic_columns(numerical)
-        declarations.append(("bl_mynn", CUDA_FTZ_HELPERS
-                             + mynn_maths
-                             + bl.MYNN_ARRAY_SUPPORT + numerical,
-                             bl.MYNN_CUDA_OPTIONS, "kern.cu"))
+    # PB3 to PB7 come together with each of them, not as subsets of their own (a hundred and twenty-eight texts of this size): a run
+    # that skips one of the five alone compiles at its first call.
+    _together = {"PB3", "PB4", "PB5", "PB6", "PB7"}
+    _ids = sorted(set(bl.MYNN_TEXT_CORRECTIONS) - _together)
+    for corrections in (frozenset(), *(_together.union(c) for n in range(len(_ids) + 1)
+                                       for c in combinations(_ids, n))):
+        declarations.extend(("bl_mynn", bl.module_source(mynn_maths, corrections, numerics=form),
+                             bl.MYNN_CUDA_OPTIONS, "kern.cu") for form in forms)
     for corrections in ((), ("RP3",)):
+        # sf_mynn: the exact text, and correct mode's, which has the limit on z/L in stable air too (RP11).
         declarations.extend([
-            ("sf_mynn", sf._cuda_source(frozenset(corrections)), sf.CUDA_OPTIONS, "kern.cu"),
+            ("sf_mynn", sf._cuda_source(frozenset(corrections), stable="gfs" if corrections else "mynn"), sf.CUDA_OPTIONS, "kern.cu"),
             ("sfclay_mm5", mm5._shared_math_source() + mm5._cuda_text(corrections),
              mm5.COMPILE_OPTIONS, "sfclay_mm5_v842.cu"),
         ])
+    # A plain rrfs_convection_permitting run: that limit, with part ice in a kernel of its own (rrfs/part_ice_skin).
+    declarations.append(("sf_mynn", sf._cuda_source(frozenset(), stable="gfs"), sf.CUDA_OPTIONS, "kern.cu"))
     declarations.append(("rrfs_sfclay_mm5", rrfs_mm5.cuda_source(),
                          mm5.COMPILE_OPTIONS, "rrfs_mm5.cu"))
     # Both supported MYNN-SFC pins call NVRTC directly, outside the AST inventory.
@@ -448,22 +633,21 @@ def physics_inventory(numerics=None, *, mynn_math_source=None):
     from woof.hex.mpasphys.rrfs import sf_mynnsfc_v600, sf_mynnsfc_v610
     for surface in (sf_mynnsfc_v600, sf_mynnsfc_v610):
         for waves in (False, True):
-            declarations.append(("rrfs_sf_mynnsfc", surface.cuda_source(waves=waves),
+            declarations.append(("rrfs_sf_mynnsfc", surface.cuda_source(waves=waves, stable="mynn"),
                                  ("--std=c++17", "--fmad=false", "--ftz=false",
                                   "--prec-div=true", "--prec-sqrt=true"), "kern.cu"))
-    noah_source = (noah._device_math_source() + noah._CORE_CUDA + noah._ENTRY_CUDA
-                   + noah._LANDUSE_CUDA + noah._MPAS_IO_CUDA + noah._STATE_CUDA)
-    noah_source = noah._shared_tables_source(noah_source)
-    lw_source = (lw._solver_source() + "\n" + lw._RANDOM_SOURCE + "\n"
-                 + lw._DRIVER_SOURCE + "\n" + lw._INIT_SOURCE)
-    lw_source = lw_source.replace('#define RLW_MAXLAY 128',
-                                  f'#define RLW_MAXLAY {lw.MAX_RADIATION_LAYERS}')
-    declarations.append(("rrtmg_lw", lw_source,
-                         ("-std=c++17", "--ftz=false", "--fmad=false",
-                          "--prec-div=true", "--prec-sqrt=true"), "mpas_rrtmg_lw_v842.cu"))
+    # Noah: the exact text, and correct mode's with every correction of its own (noah_ground), which a plain run loads; a plain
+    # run on NOAA's RRFS suites has the one the fork table names.
+    from woof.hex.mpasphys.noah_ground import CORRECT_MODE_SOURCE as noah_corrections
+    noah_sources = [noah._shared_tables_source(noah.cuda_source(tuple(chosen), numerics))
+                    for chosen in ((), sorted(noah_corrections))]
     from woof.hex.mpasphys import rrtmg_sw_v842 as sw
-    declarations.append(("rrtmg_sw", shortwave_source(), sw.COMPILE_OPTIONS,
-                         "mpas_rrtmg_sw_v842.cu"))
+    for form in forms:
+        declarations.append(("rrtmg_lw", lw.module_source(0, form),
+                             ("-std=c++17", "--ftz=false", "--fmad=false",
+                              "--prec-div=true", "--prec-sqrt=true"), "mpas_rrtmg_lw_v842.cu"))
+        declarations.append(("rrtmg_sw", shortwave_source(form), sw.COMPILE_OPTIONS,
+                             "mpas_rrtmg_sw_v842.cu"))
     rows = [{**recipe({"source": source,
                        "options": list(_hex_numerics.options(options, numerics=numerics)),
                        **({"cache_in_memory": True} if family in {"ysu", "rrfs_sf_mynnsfc"} else {}),
@@ -472,31 +656,41 @@ def physics_inventory(numerics=None, *, mynn_math_source=None):
     # One image per ported SMOKE pin: 9652bbf (1d6e370e row) and 5d2c71e2 (the shipping 44c0849 row).
     from woof.hex.mpasphys.rrfs import smoke_5d2c71e2
     for pinned in (smoke, smoke_5d2c71e2):
-        rows.append({**recipe({"source": pinned.cuda_source(smoke_resident.math_source(pinned), columns=True),
+        rows.append({**recipe({"source": pinned.cuda_source(smoke_resident.math_source(pinned), columns=True,
+                                                    numerics=numerics),
                                "options": list(_hex_numerics.options(pinned.cuda_options(columns=True),
                                                                      numerics=numerics)),
                                "route": "raw-nvrtc", "filename": "rrfs_smoke.cu"}),
                      "physics_family": "rrfs_smoke"})
-    rows.append({**recipe({"source": noah_source,
-                           "options": list(_hex_numerics.options(noah.CUDA_OPTIONS,
-                                           keep_ftz=True, numerics=numerics)),
-                           "route": "direct-nvrtc", "filename": "kern.cu"}),
-                 "physics_family": "noah_shared_tables"})
-    rows.append({**recipe({"source": gf.cuda_source(),
-                           "options": list(_hex_numerics.options(gf.COMPILER_OPTIONS, numerics=numerics)),
-                           "route": "raw-nvrtc", "filename": "gf_mpas_v842.cu"}),
-                 "physics_family": "gf_mpas"})
+    for noah_source in noah_sources:
+        rows.append({**recipe({"source": noah_source,
+                               "options": list(_hex_numerics.options(noah.CUDA_OPTIONS,
+                                               keep_ftz=True, numerics=numerics)),
+                               "route": "direct-nvrtc", "filename": "kern.cu"}),
+                     "physics_family": "noah_shared_tables"})
+    for gf_corrections in ((), ("WB6", "WB7", "CU2")):
+        rows.append({**recipe({"source": gf.cuda_source(gf_corrections),
+                               "options": list(_hex_numerics.options(gf.COMPILER_OPTIONS, numerics=numerics)),
+                               "route": "raw-nvrtc", "filename": "gf_mpas_v842.cu"}),
+                     "physics_family": "gf_mpas"})
     # RRFS GF-Li ("hrrrv5 + storm scheme" on the zoom globe). THE BREAKAGE THIS ENDS: absent here, a fresh box compiled
     # it at its first convection call, about 2 min on one core while the card waited (cold canary, 2026-10-31).
     from woof.hex.mpasphys.rrfs import cu_gfl_bf6a4b0 as gfl
-    rows.append({**recipe({"source": gfl.cuda_source(),
-                           "options": list(_hex_numerics.options(gfl.COMPILER_OPTIONS, numerics=numerics)),
-                           "route": "raw-nvrtc", "filename": "cu_gfl_bf6a4b0.cu"}),
-                 "physics_family": "rrfs_cu_gfl_bf6a4b0"})
+    for gfl_corrections in ((), ("GL2", "WB6")):
+        rows.append({**recipe({"source": gfl.cuda_source(gfl_corrections),
+                               "options": list(_hex_numerics.options(gfl.COMPILER_OPTIONS, numerics=numerics)),
+                               "route": "raw-nvrtc", "filename": "cu_gfl_bf6a4b0.cu"}),
+                     "physics_family": "rrfs_cu_gfl_bf6a4b0"})
     from woof.hex.mpasphys import seaice_v842 as seaice
-    from woof.hex.mpasphys.rrfs import noah_seaice as rrfs_seaice
+    from woof.hex.mpasphys.rrfs import noah_seaice as rrfs_seaice, part_ice_skin
+    rows.append({**recipe({"source": part_ice_skin.CUDA_SOURCE,
+                           "options": list(_hex_numerics.options(part_ice_skin.CUDA_OPTIONS, numerics=numerics)),
+                           "route": "direct-nvrtc", "filename": part_ice_skin.FILENAME}),
+                 "physics_family": "rrfs_part_ice_skin"})
     for family, source, filename in (
             ("noah_seaice", seaice.cuda_source(4), "kern.cu"),
+            ("noah_seaice", seaice.cuda_source(4, ("LB2", "SD2")), "kern.cu"),
+            ("noah_seaice", seaice.cuda_source(4, ("LB2", "RP3", "SD2")), "kern.cu"),
             ("rrfs_noah_seaice", rrfs_seaice.cuda_source(4), "rrfs_noah_seaice.cu")):
         rows.append({**recipe({"source": source,
                                "options": list(_hex_numerics.options(("--std=c++11", "--fmad=false",
@@ -507,14 +701,23 @@ def physics_inventory(numerics=None, *, mynn_math_source=None):
     # RUC land surface (ruc_lsm_8c9f1a8._module: the hrrrv5 land model and its sea-ice entry context), compiled
     # in memory at every run.  THE BREAKAGE THIS ENDS (hex 0.5.0 gate, 2026-11-09): absent here, every hrrrv5 run
     # compiled it on one core beside its set-up, 7.3 s of a 1 h forecast's 61 s on a fresh install.
-    from woof.hex.mpasphys.rrfs import ruc_lsm_8c9f1a8 as ruc
+    from woof.hex.mpasphys.rrfs import (ruc_ground_cover, ruc_ground_step, ruc_lsm_8c9f1a8 as ruc, ruc_heat, ruc_snow_hrrr,
+                                         ruc_transpiration, ruc_water)
+    land = ruc.forecast_source(numerics, ruc_snow_hrrr.form("ruclsm" if numerics == "strict" else "hrrr"),
+                               ruc_transpiration.form("ruclsm" if numerics == "strict" else "leaf"),
+                               ruc_water.form("ruclsm" if numerics == "strict" else "whole"),
+                               ruc_heat.form("ruclsm"),
+                               ruc_ground_cover.form("ruclsm" if numerics == "strict" else "plants"),
+                               ruc_ground_step.form("ruclsm" if numerics == "strict" else "corrected"))
     for context in ((), ("-DRUC_ICE_ENTRY_CONTEXT",)):
-        rows.append({**recipe({"source": ruc.shared_math_source() + ruc.forecast_source(numerics),
+        rows.append({**recipe({"source": ruc.shared_math_source() + land,
                                "options": [*_hex_numerics.options(ruc.CUDA_OPTIONS, keep_ftz=True, numerics=numerics),
                                            *context],
                                "cache_in_memory": True,
                                "route": "direct-nvrtc", "filename": "kern.cu"}),
                      "physics_family": "rrfs_ruc_lsm"})
+    if mode == "fast":
+        rows.extend(_fast_column_rows())
     # MPAS and RRFS standard vertical grids, with production workspace storage.
     for levels in (55, 59):
         for native_dx in (False, True):
@@ -529,34 +732,57 @@ def physics_inventory(numerics=None, *, mynn_math_source=None):
                                    "cache_in_memory": True,
                                    "route": "direct-nvrtc", "filename": "kim_gwdo_2026.cu"}),
                          "physics_family": "kim_gwdo"})
-        for corrections in ((), ("WB3",), ("WB1", "WB3")):
+        for form in forms:
+            for corrections in ((), ("WB3", "WB8", "WB9", "WB10", "WB11", "WB14", "WB15"), ("WB1", "WB3", "WB8", "WB9", "WB10", "WB11", "WB14", "WB15")):
+                source = thompson.cuda_source(device_math_source=resources.thompson_maths(resources._vendored_maths()),
+                                              max_levels=levels, corrections=corrections, workspace=True, numerics=form)
+                rows.append({**recipe({"source": source,
+                                       "options": list(_hex_numerics.options(thompson.COMPILE_OPTIONS, numerics=mode)),
+                                       "route": "direct-nvrtc", "filename": "kern.cu"}),
+                             "physics_family": "thompson_workspace"})
+            # The same column module without the per-column workspace (thompson_v842._module workspace=False, exact
+            # text). THE BREAKAGE THIS ENDS: absent here, a cold convection_permitting run compiled it on one core at
+            # its first radar/history output, 12.3-13.5 s after step 1 (eight-card system, 64 -> 2 km zoom globe, 2026-10-29).
             source = thompson.cuda_source(device_math_source=resources.thompson_maths(resources._vendored_maths()),
-                                          max_levels=levels, corrections=corrections, workspace=True, numerics=numerics)
+                                          max_levels=levels, corrections=(), workspace=False, numerics=form)
             rows.append({**recipe({"source": source,
-                                   "options": list(_hex_numerics.options(thompson.COMPILE_OPTIONS, numerics=numerics)),
+                                   "options": list(_hex_numerics.options(thompson.COMPILE_OPTIONS, numerics=mode)),
                                    "route": "direct-nvrtc", "filename": "kern.cu"}),
-                         "physics_family": "thompson_workspace"})
-        # The same column module without the per-column workspace (thompson_v842._module workspace=False, exact
-        # text). THE BREAKAGE THIS ENDS: absent here, a cold convection_permitting run compiled it on one core at
-        # its first radar/history output, 12.3-13.5 s after step 1 (eight-card system, 64 -> 2 km zoom globe, 2026-10-29).
-        source = thompson.cuda_source(device_math_source=resources.thompson_maths(resources._vendored_maths()),
-                                      max_levels=levels, corrections=(), workspace=False, numerics=numerics)
+                         "physics_family": "thompson"})
+            # Thompson-aerosol (mp_thompson_aerosols: the hrrr-like-aerosol profile, the regional GFS cold-start
+            # default since 0.4.10) on the same shared driver build, as launch_driver compiles it.
+            # THE BREAKAGE THIS ENDS: absent here, every pack missed the default's microphysics
+            # (direct lookup module_missing at 55 and 59 levels, both numerics, every arch, while mp_thompson
+            # hit), so a fresh box compiled the whole Thompson column on one core at the first microphysics step.
+            for corrections in ((), ("WB1", "WB3", "WB8", "WB9", "WB10", "WB11", "WB14", "WB15")):
+                source = thompson_aero.cuda_source(device_math_source=resources.thompson_maths(resources._vendored_maths()),
+                                                   max_levels=levels, corrections=corrections, workspace=True, numerics=form)
+                rows.append({**recipe({"source": source,
+                                       "options": list(_hex_numerics.options(thompson.COMPILE_OPTIONS, numerics=mode)),
+                                       "route": "direct-nvrtc", "filename": "kern.cu"}),
+                             "physics_family": "thompson_aero_workspace"})
+            # The start state's particle sizes (RP16), launched once before the first radiation call of both schemes.
+            # THE BREAKAGE THIS ENDS: absent here, every start compiled this text on one core.
+            for aerosol in (False, True):
+                source = start_sizes.cuda_source(resources.thompson_maths(resources._vendored_maths()), levels,
+                                                 aerosol=aerosol, numerics=form)
+                rows.append({**recipe({"source": source,
+                                       "options": list(_hex_numerics.options(thompson.COMPILE_OPTIONS, numerics=mode)),
+                                       "route": "direct-nvrtc", "filename": "kern.cu"}),
+                             "physics_family": "thompson_start_sizes"})
+    # The sizes correct mode hands RRTMG (RP17, SW4, LW2): one text for every suite and level count.
+    from woof.hex.mpasphys import ice_size_v842 as ice_size
+    rows.append({**recipe({"source": ice_size.SOURCE,
+                           "options": list(_hex_numerics.options(ice_size.OPTIONS, numerics=mode)),
+                           "route": "direct-nvrtc", "filename": ice_size.FILENAME}),
+                 "physics_family": "rrtmg_cloud_sizes"})
+    # The 1 km reflectivity both Thompson schemes sample on every step (one text for every level count).
+    for form in forms:
+        source = thompson_low.cuda_source(resources.thompson_maths(resources._vendored_maths()), numerics=form)
         rows.append({**recipe({"source": source,
-                               "options": list(_hex_numerics.options(thompson.COMPILE_OPTIONS, numerics=numerics)),
+                               "options": list(_hex_numerics.options(thompson.COMPILE_OPTIONS, numerics=mode)),
                                "route": "direct-nvrtc", "filename": "kern.cu"}),
-                     "physics_family": "thompson"})
-        # Thompson-aerosol (mp_thompson_aerosols: the hrrr-like-aerosol profile, the regional GFS cold-start
-        # default since 0.4.10) on the same shared driver build, as launch_driver compiles it.
-        # THE BREAKAGE THIS ENDS: absent here, every pack missed the default's microphysics
-        # (direct lookup module_missing at 55 and 59 levels, both numerics, every arch, while mp_thompson
-        # hit), so a fresh box compiled the whole Thompson column on one core at the first microphysics step.
-        for corrections in ((), ("WB1", "WB3")):
-            source = thompson_aero.cuda_source(device_math_source=resources.thompson_maths(resources._vendored_maths()),
-                                               max_levels=levels, corrections=corrections, workspace=True, numerics=numerics)
-            rows.append({**recipe({"source": source,
-                                   "options": list(_hex_numerics.options(thompson.COMPILE_OPTIONS, numerics=numerics)),
-                                   "route": "direct-nvrtc", "filename": "kern.cu"}),
-                         "physics_family": "thompson_aero_workspace"})
+                     "physics_family": "thompson_low_reflectivity"})
     from woof.hex.mpasphys import wsm6_v842 as wsm6
     from woof.hex.mpasphys.rrfs import wsm6 as rrfs_wsm6
     from woof.hex.rkind_libm import wsm6_device_math_header
@@ -565,8 +791,16 @@ def physics_inventory(numerics=None, *, mynn_math_source=None):
                            "options": list(wsm6.compiler_options(numerics)),
                            "route": "direct-nvrtc", "filename": "kern.cu"}),
                  "physics_family": "rrfs_wsm6_relhum"})
+    # The 1 km reflectivity WSM6 samples on every step (one text for every level count).
+    from woof.hex.mpasphys import wsm6_low_reflectivity as wsm6_low
+    from woof.hex.mpasphys.binary32_source import default_text
+    for form in forms:
+        rows.append({**recipe({"source": default_text(wsm6_low.cuda_source(header, numerics=mode), form),
+                               "options": list(wsm6.compiler_options(mode)),
+                               "route": "direct-nvrtc", "filename": "kern.cu"}),
+                     "physics_family": "wsm6_low_reflectivity"})
     for levels in (55, 59):
-        # Correct mode (the MPAS-suite door default) compiles WSM6 with its applied findings (WB3, WB5) beside
+        # Correct mode (the MPAS-suite door default) compiles WSM6 with its applied findings (WB3, WB5, WB13) beside
         # the exact text. THE BREAKAGE THIS ENDS: absent here, every default-mode mesoscale_reference run
         # NVRTC-compiled the corrected WSM6 unit on one core before its first microphysics step.
         # cuda_entry passes slot_corrections(call, CORRECT_MODE_SOURCE): every finding WSM6 has text for, sorted.
@@ -612,6 +846,26 @@ def physics_inventory(numerics=None, *, mynn_math_source=None):
                            "options": list(_hex_numerics.options(tempo_v325.COMPILE_OPTIONS, numerics=numerics)),
                            "route": "direct-nvrtc", "filename": "kern.cu"}),
                  "physics_family": "tempo_rrfs_v325"})
+    # TEMPO's particle sizes of the start state, once before the first radiation call of a correct-mode run (RC3).
+    from woof.hex.mpasphys.rrfs import tempo_start_sizes
+    rows.append({**recipe({"source": tempo_start_sizes.cuda_source(resources.tempo_maths(resources._vendored_maths()),
+                                                                   version="v3.2.5", numerics=numerics,
+                                                                   corrections=tempo_v325.CORRECTIONS),
+                           "options": list(_hex_numerics.options(tempo_v325.COMPILE_OPTIONS, numerics=numerics)),
+                           "route": "direct-nvrtc", "filename": "kern.cu"}),
+                 "physics_family": "tempo_rrfs_start_sizes"})
+    # MYNN's cloud cover of the air a run begins with, once before its first radiation call (RC4).
+    from woof.hex.mpasphys.rrfs import mynn_start_cover
+    rows.append({**recipe({"source": mynn_start_cover.cuda_source(numerics),
+                           "options": list(mynn_start_cover.compile_options(numerics)),
+                           "route": "direct-nvrtc", "filename": "kern.cu"}),
+                 "physics_family": "mynn_rrfs_start_cover"})
+    # NSSL's, of the same call; Thompson's are the MPAS suites' own rows (thompson_start_sizes).
+    from woof.hex.mpasphys.rrfs import nssl_start_sizes
+    rows.append({**recipe({"source": nssl_start_sizes.cuda_source(),
+                           "options": list(_hex_numerics.options(nssl_start_sizes.OPTIONS, numerics=numerics)),
+                           "route": "direct-nvrtc", "filename": nssl_start_sizes.FILENAME}),
+                 "physics_family": "nssl_rrfs_start_sizes"})
     # TEMPO's reflectivity of a given state (tempo_refl_v303: the f000 frame of a correct-mode TEMPO forecast
     # and the state analysis posterior observers). It asks for the same text and strict options under both
     # numerics, but the engine drops --fmad=false from every compile of a fast process (woof.numerics
@@ -674,10 +928,70 @@ def physics_inventory(numerics=None, *, mynn_math_source=None):
                                    "route": "direct-nvrtc", "filename": "kern.cu"}),
                          "physics_family": family})
     from woof.hex.mpasphys.rrfs import mp_nssl2m as nssl, nssl_math
-    rows.append({**recipe({"source": nssl.cuda_source(shared_math_source=nssl_math.source(), numerics=numerics),
-                           "options": list(_hex_numerics.options(nssl.CUDA_OPTIONS, numerics=numerics)),
-                           "route": "raw-nvrtc", "filename": "nssl.cu"}),
-                 "physics_family": "nssl_rrfs"})
+    # As exact mode compiles it, and with the fork corrections correct mode (the default) applies.
+    for fixes in ((), nssl.CORRECTIONS):
+        rows.append({**recipe({"source": nssl.cuda_source(shared_math_source=nssl_math.source(), numerics=numerics,
+                                                          corrections=fixes),
+                               "options": list(_hex_numerics.options(nssl.CUDA_OPTIONS, numerics=numerics)),
+                               "route": "raw-nvrtc", "filename": "nssl.cu"}),
+                     "physics_family": "nssl_rrfs"})
+    if mode == "fast":
+        rows.extend(_binary32_rows(rows))
+    return rows
+
+
+#: Families whose text above is already the form a default run compiles (tests/test_default_is_binary32.py OWN_FORM), or
+#: that a run hands to the compiler as it is.  Every other column scheme passes ``binary32_source.default_text`` first.
+OWN_FORM_FAMILIES = frozenset({
+    "bl_mynn", "bl_mynn_adapter", "regional_lbc", "gf_mpas", "rrtmg_lw", "rrtmg_sw", "thompson", "thompson_workspace",
+    "thompson_aero_workspace", "thompson_low_reflectivity", "tempo_rrfs", "tempo_rrfs_v325", "tempo_rrfs_phase",
+    "tempo_rrfs_tail", "tempo_rrfs_phase_v325", "tempo_rrfs_tail_v325", "nssl_rrfs", "rrfs_mynnedmf_fast",
+    "wsm6_low_reflectivity"})
+
+
+def _binary32_rows(rows):
+    """The text a default run compiles for each scheme of ``rows`` that composes it at the compile call.
+
+    The rows as they stand serve a run with the binary32 part off (``WOOF_HEX_FAST_PHYSICS=0``).  THE BREAKAGE THIS
+    PREVENTS: with those alone, every column scheme of a default run compiles on first use."""
+    from woof.hex.mpasphys.binary32_source import default_text
+    made = []
+    for row in rows:
+        text = row["source"] if row.get("physics_family") in OWN_FORM_FAMILIES else default_text(row["source"], "fast")
+        if text != row["source"]:
+            made.append({**row, "source": text, "source_sha256": source_hash(text),
+                         "module_key": row["module_key"].replace(row["source_sha256"], source_hash(text))})
+    return made
+
+
+def _fast_column_rows():
+    """The binary32 column images of the hrrrv5 suite, each with the options and program name its own call gives.
+
+    THE BREAKAGE THIS ENDS: these four schemes compiled on first use under GPUWM_FWD_SPEED=1, each into a cache folder of
+    its own, and no pack held them."""
+    from woof.hex.mpasphys import ugwp_oro_v842 as oro
+    from woof.hex.mpasphys.rrfs import mynn_fast_v611 as mynn, ruc_ground_cover, ruc_ground_step, ruc_lsm_8c9f1a8 as ruc, ruc_heat, ruc_snow_hrrr, ruc_transpiration, ruc_water, sf_mynnsfc_v610 as surface
+
+    def direct(family, source, options, filename="kern.cu", **request):
+        return {**recipe({"source": source, "options": list(options), "route": "direct-nvrtc", "filename": filename,
+                          **request}), "physics_family": family}
+
+    land = ruc.fast_cuda_source("fast", ruc_snow_hrrr.form("hrrr"), ruc_transpiration.form("leaf"), ruc_water.form("whole"),
+                                ruc_heat.form("ruclsm"), ruc_ground_cover.form("plants"),
+                                ruc_ground_step.form("corrected"))
+    rows = [direct("rrfs_ruc_lsm_fast", land, (*ruc.FAST_CUDA_OPTIONS, *context), cache_in_memory=True)
+            for context in ((), ("-DRUC_ICE_ENTRY_CONTEXT",))]
+    rows += [direct("rrfs_sf_mynnsfc_fast", surface.fast_cuda_source(waves=waves, stable="mynn"),
+                    surface.FAST_CUDA_OPTIONS, cache_in_memory=True) for waves in (False, True)]
+    # The default run's text (correct mode, UG1) and exact mode's.
+    rows += [direct("ugwp_oro_fast", oro.fast_cuda_source(TEMPO_RRFS_LEVELS, corrections=repairs),
+                    oro.FAST_COMPILE_OPTIONS, oro.FAST_PROGRAM_NAME) for repairs in ((oro.SMALL_SCALE_SECONDS,), ())]
+    from woof.hex.mpasphys.rrfs.bl_mynnedmf_v611 import CORRECTIONS as mynn_repairs
+    for repairs in (mynn_repairs, ()):          # the default run's text (correct mode) and exact mode's
+        for hrrrv5_only in (True, False):
+            source, options, filename = mynn.image_request(hrrrv5_only, repairs)
+            rows.append({**recipe({"source": source, "options": list(options), "route": "raw-nvrtc", "filename": filename}),
+                         "physics_family": "rrfs_mynnedmf_fast"})
     return rows
 
 
@@ -700,7 +1014,7 @@ def _shortwave_table_defines():
     raise ValueError("the MPAS shortwave catalog has no certified raw-table layout")
 
 
-def shortwave_source():
+def shortwave_source(numerics=None):
     """Assemble today's SW implementation, exactly as MPASShortwave does.
 
     The old recorded recipe missed the three aerosol passes added to the
@@ -712,8 +1026,7 @@ def shortwave_source():
     from woof.hex.mpasphys import rrtmg_sw_v842 as sw
 
     kernels = Path(legacy.__file__).parent / "kernels"
-    return (_shortwave_table_defines() + (kernels / "glibc_flt32.cuh").read_text()
-            + (kernels / "glibc_trig_flt32.cuh").read_text() + sw.CUDA_SOURCE)
+    return sw.module_source(_shortwave_table_defines(), kernels, numerics)
 
 
 #: Layers of the RRFS init door's L60 vertical grid (the hrrrv5 deck's nVertLevels).
@@ -743,6 +1056,9 @@ def cached_program_filename(row, options, target):
     """
     from woof.hex.kernel_plan import _cupy_entry, _cupy_extra_sources
     metadata = row.get("compile_request") or {}
+    if _adds_headers_itself():
+        return _cupy_entry(dict(source=row["source"], options=options,
+                                name_expressions=metadata.get("name_expressions")), target) + ".cu"
     expected = metadata.get("extra_source")
     extra = None
     if expected is not None:
@@ -773,6 +1089,11 @@ def compile_entry(row, arch):
         options += ("-ftz=true",)
     if not raw and compiler._get_bool_env_variable("CUPY_CUDA_COMPILE_WITH_DEBUG", False):
         options += ("--device-debug", "--generate-line-info")
+    request = row.get("compile_request") or {}
+    if request and row.get("compiler_route") not in ("direct-nvrtc", "raw-nvrtc") and _adds_headers_itself():
+        from .cupy_compat import final_options
+        options = final_options(options, bundled=request.get("use_bundled_headers") or None,
+                                toolkit=request.get("use_toolkit_headers") or None)
     # CuPy's target selector is decorated with per-device memoization. The
     # decorator queries a GPU even for an explicit target. Supply the explicit
     # admitted target during this CPU-only build, keeping the actual compiler
@@ -1135,11 +1456,17 @@ def build(output, *, entries=None, architectures=ARCHITECTURES, base_pack=None, 
     """
     from .aot import Pack
     from woof.hex.kernel_pack import write
-    if tuple(architectures) != ARCHITECTURES:
-        raise ValueError(f"the shipped pack covers exactly {', '.join(ARCHITECTURES)}")
+    architectures = tuple(architectures)
+    if architectures != ARCHITECTURES and not (len(architectures) == 1 and architectures[0] in OLDER_ARCHITECTURES):
+        raise ValueError(f"the shipped pack covers exactly {', '.join(ARCHITECTURES)}, and a file for older cards one "
+                         f"of {', '.join(OLDER_ARCHITECTURES)}")
     if workers is not None and workers < 1:
         raise ValueError("workers must be positive")
     identity = compiler_identity()
+    if entries is None and architectures != ARCHITECTURES:
+        # A file for older cards holds what a default (fast) run asks for. The proof mode's few largest units take over
+        # 40 GB and half an hour each for these families; a strict run there compiles, as it does without a file.
+        entries = inventory(numerics="fast", compiler_family=identity["nvrtc"][0], compiler=identity)
     rows = list(pack_inventory(compiler_family=identity["nvrtc"][0], compiler=identity) if entries is None else entries)
     retained = []
     selected = None

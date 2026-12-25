@@ -28,7 +28,7 @@ def test_validate_refuses_misspellings():
         with pytest.raises(correct_mode.CorrectModeRefusal, match="physics mode"):
             correct_mode.validate(bad)
     with pytest.raises(correct_mode.CorrectModeRefusal, match="cannot switch"):
-        correct_mode.validate("correct", ["WB9"])
+        correct_mode.validate("correct", ["WB99"])
     with pytest.raises(correct_mode.CorrectModeRefusal, match="twice"):
         correct_mode.validate("correct", ["WB5", "WB5"])
     with pytest.raises(correct_mode.CorrectModeRefusal, match="exact"):
@@ -297,6 +297,20 @@ def test_generic_suite_entry_exact_mode_seals_the_identity_of_before(monkeypatch
     assert explicit.physics_mode == "exact"
     assert "physics_mode" not in explicit.receipt()
     assert suite.suite_correct_mode_receipt(explicit) == (None, True)
+
+
+def test_an_exact_run_on_the_engines_tempo_keeps_tempos_own_limits(monkeypatch):
+    """THE BREAKAGE: gfs_v17 and tempo_edmf in exact mode ran the engine's default limits, which are not TEMPO's words."""
+    from woof.hex import cuda_suite_physics_v841 as suite
+
+    _fake_engine(monkeypatch)
+    tempo = {"mp_physics": 900, "tempo_version": "v3.2.5", "tempo_profile": "gfs_v17"}
+    word = lambda **k: dict(suite.seal_constructor(_generic_values(microphysics_scheme="tempo", **k)).physics).get(
+        "tempo_rain_snow_limiter")
+    assert word(physics=tempo, physics_mode="exact") == "upstream"
+    assert word(physics={**tempo, "tempo_rain_snow_limiter": "closed"}, physics_mode="exact") == "closed"      # a named choice stands
+    assert word(physics=tempo, physics_mode="correct") is None                                                 # the engine's default
+    assert word(physics={"mp_physics": 6}, physics_mode="exact") is None
 
 
 def test_generic_suite_entry_correct_mode_receipt_lists_the_findings(monkeypatch):

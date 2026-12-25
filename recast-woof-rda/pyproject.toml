@@ -1,15 +1,21 @@
-# The WOOF-RDA distribution.  One repository, three distributions: this directory is built on
-# its own (`python -m build recast-woof-rda`), as recast-woof-data/ is, and the root
-# pyproject.toml builds `woof`.  All three are cut from the same commit at the same version.
+# One repository, three distributions: this directory is built on its own, as recast-woof-data/ is,
+# and the root pyproject.toml builds `woof`.  All three are cut from the same commit at the same version.
 #
-# Why a distribution of its own, and not a part of `recast-woof`: WOOF-RDA is experimental and
-# off by default.  `recast-woof` installed alone has no `woof rda` door and its help and every
-# other door are byte-identical with or without this distribution present; installing this one
-# (`pip install "recast-woof[rda]"`) adds the door and nothing else.  Its code, licences and
-# scans stay in this folder.
+# This one holds two packages:
+#   woof_rda            WOOF-RDA, experimental: nothing of it runs until `woof rda` is called.
+#   recast_woof_native  WOOF's native programs: the GRIB and NetCDF readers, the download backbone, the
+#                       renderer, the writers and the libraries the physics calls, built from the Rust
+#                       workspaces under tools/.  Through 1.2.11 they were in the recast-woof platform wheel.
 #
-# It depends on `recast-woof` at the same version and on nothing of gpuwm-hex: inside WOOF the
-# hex engine is `woof.hex`, and one family carries one engine copy.
+# `recast-woof` asks for this distribution `==`, and this one for `recast-woof` `==`.
+#
+#     python -m build recast-woof-rda                          the source archive and the wheel for every other
+#                                                              system (py3-none-any), which holds no program
+#     python tools/stage_wheel_bridges.py --platform linux-x86_64
+#     python -m build --wheel recast-woof-rda                  the wheel with that platform's programs
+#
+# It depends on nothing of gpuwm-hex: inside WOOF the hex engine is `woof.hex`, and one family carries
+# one engine copy.
 
 [build-system]
 requires = ["setuptools>=77"]
@@ -17,16 +23,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "recast-woof-rda"
-description = "WOOF-RDA for Recast WOOF: rapid data assimilation on GPUs (Level II radar and surface stations into WOOF-HEX-A forecasts by 4D-Var); experimental, opt-in"
+description = "WOOF's prebuilt native programs, and WOOF-RDA: rapid data assimilation on GPUs (Level II radar and surface stations into WOOF-HEX-A forecasts by 4D-Var; experimental, opt-in)"
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE", "NOTICE"]
+# licenses/ is copied from the repository root by setup.py at build time: the notices of the code in the programs.
+license-files = ["LICENSE", "NOTICE", "licenses/**/*"]
 requires-python = ">=3.11"
 # Read from woof_rda/VERSION, which must equal recast-woof's version to the character
 # (tests/test_distribution.py holds the two together, and the pin below with them).
 dynamic = ["version"]
 dependencies = [
-    "recast-woof==1.2.11",
+    "recast-woof==1.2.12",
     "numpy>=2.0",
     "scipy>=1.11",
     "netCDF4>=1.6",
@@ -67,12 +74,13 @@ Repository = "https://github.com/recastsystems/woof"
 version = { file = ["woof_rda/VERSION"] }
 
 [tool.setuptools.packages.find]
-include = ["woof_rda", "woof_rda.*"]
+include = ["woof_rda", "woof_rda.*", "recast_woof_native"]
 
 [tool.setuptools.package-data]
 woof_rda = ["VERSION"]
+recast_woof_native = ["VERSION", "bridges/*"]
 "woof_rda.configs" = ["*.yaml", "*.json"]
-"woof_rda.obs" = ["*.json"]
+"woof_rda.obs" = ["*.json", "*.npz"]
 "woof_rda.engines.fourdvar" = ["*.cu"]
 "woof_rda.torch_model" = ["*.json"]
 

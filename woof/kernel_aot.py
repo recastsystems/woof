@@ -34,6 +34,12 @@ DEFAULT_PACK = _default_pack_path()
 #: Ada (sm_89: RTX 4090, L40S), Hopper (sm_90: H100, H200), Blackwell
 #: datacenter (sm_100: B200) and Blackwell RTX (sm_120: RTX 5090, RTX PRO 6000).
 ARCHITECTURES = ("sm_89", "sm_90", "sm_100", "sm_120")
+#: Turing (sm_75), Ampere datacenter (sm_80) and Ampere (sm_86).  The
+#: kernels of the default first runs have a release file of their own for each of these cards and each compiler
+#: (woof.kernel_images.card_bundle_path); no wheel and no other card's file holds them.  THE BREAKAGE THIS ENDS (3.0.19):
+#: the packs held nothing for these cards, so a first forecast on one compiled every kernel after downloading the whole
+#: pack made for the other cards.
+OLDER_ARCHITECTURES = ("sm_75", "sm_80", "sm_86")
 _BRIDGE_LOCK = threading.RLock()
 _SITE_TOKEN = "@SITE@"
 _PACKS: dict = {}
@@ -191,8 +197,9 @@ def portable_options(options, roots=None):
     for option in options:
         option = str(option)
         for root in roots:
-            if option.startswith("-I" + root + "/"):
-                option = "-I" + _SITE_TOKEN + option[2 + len(root):]
+            if option.startswith(("-I" + root + "/", "-I" + root + os.sep)):
+                # The packs spell folders with "/"; Windows writes them with a backslash.
+                option = "-I" + _SITE_TOKEN + option[2 + len(root):].replace(os.sep, "/")
                 break
         result.append(option)
     return result
@@ -203,6 +210,39 @@ def local_options(options, roots=None):
     if not roots:
         return [str(option) for option in options]
     return [str(option).replace("-I" + _SITE_TOKEN, "-I" + roots[0], 1) for option in options]
+
+
+def _is_cuda_headers(option) -> bool:
+    """Whether an include option names the CUDA toolkit's own headers: NVIDIA's wheels, or the toolkit CuPy found."""
+    folder = str(option)[2:].replace(os.sep, "/") if str(option).startswith("-I") else ""
+    if not folder:
+        return False
+    if folder.startswith(_SITE_TOKEN + "/nvidia/") or "/site-packages/nvidia/" in folder:
+        return True
+    from cupy import _environment
+    toolkit = str(getattr(_environment, "get_cuda_path", lambda: None)() or "").replace(os.sep, "/").rstrip("/")
+    if not toolkit or not folder.startswith(toolkit + "/"):
+        return False
+    # The toolkit may be /usr, which holds other folders: only where CUDA keeps its headers.
+    inside = folder[len(toolkit) + 1:].rstrip("/")
+    return inside == "include" or (inside.startswith("targets/") and inside.endswith("/include"))
+
+
+def without_cuda_headers(options):
+    """``options`` without the CUDA toolkit's header folder."""
+    return [option for option in options if not _is_cuda_headers(option)]
+
+
+def _without_cuda_folder(row):
+    """A pack row as :func:`without_cuda_headers` leaves a request: that folder and its digest left out."""
+    folders = [str(option) for option in row.get("options", ()) if str(option).startswith("-I")]
+    changed = {**row, "options": without_cuda_headers(row.get("options", ()))}
+    trees = row.get("include_trees")
+    if trees is not None and len(trees) == len(folders):
+        changed["include_trees"] = [tree for folder, tree in zip(folders, trees) if not _is_cuda_headers(folder)]
+    return changed
+
+
 _FIELDS = ("source", "options", "arch", "extra_source", "backend",
            "enable_cooperative_groups", "name_expressions", "log_stream",
            "cache_in_memory", "jitify", "to_ltoir")
@@ -447,6 +487,10 @@ def capture_requests():
 
 
 class Pack:
+    #: The install's NVRTC is another build than the images' (woof.kernel_pack.serving): its CUDA header folder,
+    #: which goes with its NVRTC, is left out of the match; CuPy's headers and every other folder stay in it.
+    other_build = False
+
     def __init__(self, path=None, identity=None):
         self.rows = []
         self.compiler = None
@@ -465,17 +509,22 @@ class Pack:
             return
         requested = path or os.environ.get("WOOF_AOT_PACK")
         path = Path(requested or DEFAULT_PACK)
-        from woof.kernel_pack import compiler_of, read
+        from woof.kernel_pack import compiler_of, read, serving
         try:
-            measured = compiler_identity() if identity is None else identity
+            measured = serving(compiler_identity()) if identity is None else identity
         except Exception as error:
             self.reason = "compiler_identity_unavailable"
             self.detail = type(error).__name__
             _warn_once(("identity",), "the CUDA compiler identity could not be measured "
                        f"({self.detail}); the prebuilt kernel pack is not used and modules compile on first use")
             return
+        if isinstance(measured, dict) and measured.get("served_install"):
+            self.other_build = True
         extension = None
-        if not requested:
+        main = True
+        if not requested and identity is None:
+            main, extension = self._card_packs(measured)
+        if not requested and main:
             for family in UNIT_PACK_FAMILIES:
                 extra_path = unit_pack_path(family, measured)
                 if family == "firstrun" and identity is None:
@@ -494,6 +543,13 @@ class Pack:
                 else:
                     extension.rows = [*extension.rows, *extra.rows]
                     extension._index()
+        if not main:
+            # Every card here is an older one: the other packs hold nothing for it.
+            if extension is None:
+                self.reason = "architecture_mismatch"
+            else:
+                self.__dict__.update(extension.__dict__)
+            return
         profile = compiler_pack_path(measured)
         if not requested and profile.is_file():
             path = profile
@@ -562,6 +618,28 @@ class Pack:
             return
         self._index()
 
+    @staticmethod
+    def _card_packs(measured):
+        """(whether the packs of :data:`ARCHITECTURES` apply here, the joined files of the older cards or None).
+
+        With no card readable the main packs apply, as they do for a card neither list names."""
+        from woof.cards import installed_architectures
+        from woof.kernel_images import card_bundle_path
+        cards = installed_architectures()
+        older = [sm for sm in cards if sm in OLDER_ARCHITECTURES]
+        joined = None
+        for sm in older:
+            path = card_bundle_path(measured, sm)
+            held = None if path is None else Pack(path, identity=measured)
+            if held is None or held.reason:
+                continue                     # said once where the file was looked for; that card's kernels compile
+            if joined is None:
+                joined = held
+            else:
+                joined.rows = [*joined.rows, *held.rows]
+                joined._index()
+        return len(older) < len(cards) or not cards, joined
+
     def _index(self):
         from woof.kernel_pack import holds_image
         self._by_key, self._architectures, self._by_image = {}, set(), {}
@@ -574,7 +652,7 @@ class Pack:
     def select(self, module_key, source, options, sm, *, metadata=None):
         if self.reason:
             return None, self.reason
-        if sm not in ARCHITECTURES or sm not in self._architectures:
+        if sm not in self._architectures:
             held = ", ".join(sorted(self._architectures)) or "no architecture"
             _warn_once(("arch", sm), f"the prebuilt kernel pack holds {held}, not this "
                        f"card's {sm}; matching retained images and CuPy's disk cache remain available; "
@@ -593,6 +671,9 @@ class Pack:
         if not sources:
             return None, "source_hash_mismatch"
         portable = portable_options(options)
+        if self.other_build:
+            options, portable = without_cuda_headers(options), without_cuda_headers(portable)
+            sources = [_without_cuda_folder(row) for row in sources]
         compatible_options = [row for row in sources if row.get("options") == portable]
         if not compatible_options:
             return None, "options_mismatch"
@@ -600,6 +681,7 @@ class Pack:
             if row.get("compile_request") == metadata:
                 from woof.kernel_dependencies import (
                     forced_include, header_dependencies, include_tree_dependencies)
+                from woof.kernel_pack import same_headers
                 try:
                     if "include_trees" in row:
                         # The retained-image cache already uses this full-tree
@@ -613,14 +695,16 @@ class Pack:
                             # Images built where the toolkit folder held only
                             # compiler headers stay valid beside CUDA library
                             # headers this source never names (cupy[ctk]).
-                            if actual != row["include_trees"]:
+                            if not same_headers(actual, row["include_trees"]):
                                 actual = include_tree_dependencies(
                                     options, self._header_snapshots, source=source)
-                        if actual != row["include_trees"]:
+                        if not same_headers(actual, row["include_trees"]):
                             return None, "header_tree_mismatch"
                     else:
-                        # Legacy rows lack external-header bindings.
-                        dependencies = header_dependencies(source, options)
+                        # These rows bind no header: one this machine holds is refused.  One no folder holds was
+                        # skipped by the compile that made the image (the Grell-Freitas unit's host-only <cstdlib>
+                        # refused its image in every 3.0.18 pack).
+                        dependencies = header_dependencies(source, options, skipped=set())
                         if dependencies:
                             return None, "external_header_dependency"
                 except (OSError, ValueError) as error:
@@ -782,6 +866,7 @@ def _bridge(cp, pack):
     _install_compile_counter(compiler)
     original = compiler._compile_with_cache_cuda
     header_route = cupy_header_route(original)
+    from woof.fp32 import source_for
     def loading(*args, **kwargs):
         bound = cached_route_arguments(original, args, kwargs)
         source = bound.get("source")
@@ -790,6 +875,10 @@ def _bridge(cp, pack):
         if header_route:
             # CuPy 14.3 adds its header folders after this point; its final request (raw-nvrtc, below) is served.
             return original(*args, **kwargs)
+        # The binary32 form is chosen before the pack is asked: a pack holding the binary64 image of the same
+        # source would otherwise serve it to a default run (woof.fp32).
+        source = bound["source"] = source_for(source, bound.get("options"))
+        args, kwargs = (), bound
         # This bridge sits outside woof's cached-compiler wrapper. Apply
         # the same numerical boundary before selecting a prebuilt image;
         # otherwise fast runs can load a no-contraction recipe that the
@@ -835,6 +924,8 @@ def _bridge(cp, pack):
                 or bound.get("jitify") or bound.get("method") is not None
                 or os.environ.get("WOOF_AOT", "").lower() in ("off", "0", "false", "no")):
             return original_direct(*args, **kwargs)
+        source = bound["source"] = source_for(source, bound.get("options"))
+        args, kwargs = (), bound
         key = "nvrtc.direct." + source_hash(source)
         arch = bound.get("arch") or compiler._get_arch()
         sm = str(arch) if str(arch).startswith("sm_") else "sm_" + str(arch)
@@ -912,6 +1003,31 @@ def _raw_bridge(cp, pack):
 
 
 _RECORDED: dict = {}
+_JOURNAL_LOCK = threading.RLock()
+
+
+def _keep(entry):
+    """Hold one recorded request, and write it to the journal ``<catalog>l`` now.
+
+    The catalog itself is written at a normal exit.  A process that is stopped never gets there: the pre-warm is
+    stopped when the forecast begins, its requests were lost, and packs built from the catalogs lacked them.
+    """
+    key = hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
+    with _JOURNAL_LOCK:
+        new = key not in _RECORDED
+        _RECORDED[key] = entry
+        target = os.environ.get("WOOF_AOT_RECORD")
+        if not new or not target:
+            return
+        journal = target.replace("{pid}", str(os.getpid())) + "l"
+        lines = []
+        if not os.path.exists(journal):
+            try:
+                lines = [{"compiler": compiler_identity()}]
+            except Exception:  # as the catalog: requests are kept, no pack is built from an unnamed compiler
+                lines = [{"compiler": {}}]
+        with open(journal, "a", encoding="utf-8") as stream:
+            stream.write("".join(json.dumps(line, sort_keys=True) + "\n" for line in (*lines, entry)))
 
 
 def raw_entry(bound):
@@ -933,7 +1049,7 @@ def record_raw(bound):
         return
     entry = raw_entry(bound)
     if entry is not None:
-        _RECORDED[hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()] = entry
+        _keep(entry)
 
 
 def _install_recorder():
@@ -955,16 +1071,13 @@ def _install_recorder():
     cached, direct = compiler._compile_with_cache_cuda, compiler.compile_using_nvrtc
     raw = compiler._compile_using_nvrtc_no_warning
 
-    def keep(entry):
-        _RECORDED[hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()] = entry
-
     header_route = cupy_header_route(cached)
 
     def recording_cached(*args, **kwargs):
         bound = cached_route_arguments(cached, args, kwargs)
         # CuPy 14.3: recorded at the final NVRTC request (recording_raw, the plan's funnel), where it is complete.
         if isinstance(bound.get("source"), str) and not header_route:
-            keep({"source": bound["source"], "options": list(effective_options(bound.get("options") or ())),
+            _keep({"source": bound["source"], "options": list(effective_options(bound.get("options") or ())),
                   **request_metadata(bound)})
         return cached(*args, **kwargs)
 
@@ -972,7 +1085,7 @@ def _install_recorder():
         bound = dict(zip(_DIRECT_FIELDS, args))
         bound.update(kwargs)
         if isinstance(bound.get("source"), str) and not bound.get("name_expressions"):
-            keep({"source": bound["source"], "options": list(effective_options(bound.get("options") or ())),
+            _keep({"source": bound["source"], "options": list(effective_options(bound.get("options") or ())),
                   **direct_metadata(bound.get("filename"))})
         return direct(*args, **kwargs)
 
@@ -997,6 +1110,7 @@ def _install_recorder():
         except Exception:
             identity = {}
         write(target, identity, list(_RECORDED.values()))
+        Path(target + "l").unlink(missing_ok=True)  # the catalog holds every line of the journal
     import atexit
     atexit.register(save)
 
@@ -1091,7 +1205,7 @@ def pack_status(identity=None) -> dict:
     binds its images otherwise) or ``unknown`` (the compiler identity cannot be measured).  Reads files only:
     no CUDA context, no compile.
     """
-    from woof.kernel_pack import binding, binding_digest, compiler_of
+    from woof.kernel_pack import binding, binding_digest, compiler_of, serving
 
     if os.environ.get("WOOF_AOT", "").lower() in ("off", "0", "false", "no"):
         return {"status": "disabled", "reason": "WOOF_AOT is off"}
@@ -1099,13 +1213,15 @@ def pack_status(identity=None) -> dict:
         from woof.hip_backend import active
         if active():
             return {"status": "hip", "reason": "the ROCm backend binds its own images"}
-        measured = compiler_identity() if identity is None else identity
+        measured = serving(compiler_identity()) if identity is None else identity
     except Exception as error:  # noqa: BLE001 - a status, never a failure
         return {"status": "unknown", "reason": f"compiler identity unavailable ({type(error).__name__}: {error})"}
     # Packs are bound to the NVRTC build (woof.kernel_pack.binding), not the CuPy release; identity_sha256 names
     # that binding, as the pack files and the release assets are named.
     out = {"compiler": {key: measured.get(key) for key in ("cupy_package", "nvrtc_package", "nvrtc", "cupy")},
            "identity_sha256": binding_digest(measured), "served_by": []}
+    if measured.get("served_install"):
+        out["served_install"] = measured["served_install"]
     profile = compiler_pack_path(measured)
     if profile.is_file():
         out["served_by"].append({"pack": "compiler", "path": str(profile)})

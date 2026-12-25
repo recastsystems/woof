@@ -169,8 +169,10 @@ def _pinned_engine_range():
 
     from packaging.specifiers import SpecifierSet
 
-    text = (pathlib.Path(__file__).resolve().parents[1]
-            / "pyproject.toml").read_text(encoding="utf-8")
+    own = pathlib.Path(__file__).resolve().parents[1] / "pyproject.toml"
+    if not own.is_file():                      # (WOOF) the engine ships in the same package
+        return SpecifierSet("")
+    text = own.read_text(encoding="utf-8")
     match = re.search(r'"woof(>=[0-9.]+,<[0-9.]+)"', text)
     assert match, "the packaging no longer pins woof with a >=,< range"
     return SpecifierSet(match.group(1))

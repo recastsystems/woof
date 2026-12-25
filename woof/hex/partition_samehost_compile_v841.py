@@ -67,7 +67,8 @@ def _observations(entry: Mapping[str, Any], where: str) -> tuple[tuple[str, ...]
         label = f"{where} observation {index}"
         if not isinstance(observation, Mapping):
             raise SameHostCompileMismatch(f"{label}: observation is not a mapping")
-        if observation.get("source_sha256") != entry["source_sha256"]:
+        # the compiler sees the text woof makes of the declared one; an entry without a second digest is compiled as it is
+        if observation.get("source_sha256") != entry.get("compiled_source_sha256", entry["source_sha256"]):
             raise SameHostCompileMismatch(f"{label}: observed source contradicts the declared source")
         observed_flags = _strings(observation.get("effective_flags"), f"{label} flags")
         if flags is not None and flags != observed_flags:
@@ -118,6 +119,7 @@ def _validate_manifest(rank: int, manifest: Any) -> dict[str, Any]:
         if not isinstance(entry, Mapping):
             raise SameHostCompileMismatch(f"{label}: module entry is not a mapping")
         source = _digest(entry.get("source_sha256"), f"{label} source")
+        compiled = _digest(entry.get("compiled_source_sha256", source), f"{label} compiled source")
         options = _strings(entry.get("requested_options"), f"{label} requested options")
         kernels = _strings(entry.get("resolved_kernels"), f"{label} kernel inventory")
         if not kernels or len(set(kernels)) != len(kernels):
@@ -154,7 +156,8 @@ def _validate_manifest(rank: int, manifest: Any) -> dict[str, Any]:
             continue
         normalized[key] = {
             "identity": {"source_sha256": source, "requested_options": list(options),
-                "compile_platform_fingerprint_sha256": digest, "resolved_kernels": sorted(kernels)},
+                "compile_platform_fingerprint_sha256": digest, "resolved_kernels": sorted(kernels),
+                **({"compiled_source_sha256": compiled} if compiled != source else {})},
             "flags": flags, "images": images,
             "module_cache_key": entry.get("module_cache_key"),
         }

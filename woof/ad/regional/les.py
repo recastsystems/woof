@@ -62,6 +62,8 @@ LES_SUITE = {
     "nested": ((False,), "a domain with no parent"),
     "moist": ((True,), "moist run"),
     "moist_adv_opt": ((1,), "positive-definite moist advection"),
+    "scalar_adv_opt": ((0, 1), "ordinary or positive-definite advection of the number scalars"),
+    "momentum_adv_opt": ((1,), "standard momentum advection"),
     "rk_ord": ((3,), "third-order Runge-Kutta"),
 }
 
@@ -73,8 +75,9 @@ def is_les(cfg) -> bool:
 
 def check_les_config(cfg) -> None:
     """Raise ``RefusedOption`` naming the first option outside :data:`LES_SUITE`."""
-    from woof.ad.regional.suite import RefusedOption, refuse_gfs_v17_words
+    from woof.ad.regional.suite import RefusedOption, refuse_gfs_v17_words, refuse_horizontal_orders
     refuse_gfs_v17_words(cfg, "the regional adjoint's large-eddy configuration")
+    refuse_horizontal_orders(cfg, "the regional adjoint's large-eddy configuration")
     for option, (allowed, what) in LES_SUITE.items():
         value = getattr(cfg, option, None)
         if option in ("ra_lw_physics", "ra_sw_physics"):

@@ -15,7 +15,10 @@ def test_frame_weights_and_weighted_pmm():
     assert roster_weights((7, 3), [{'member_id': 3, 'weight': .75}, {'member_id': 7, 'weight': .25}]) == (.25, .75)
     row = weight_receipt((7, 3), (.25, .75), [3])
     assert row['member_weights'] == [dict(member_id=3, weight=.75, normalized_weight=1.)]
-    for weights in ([1], [0, 1], [True, 1], [float('nan'), 1]):
+    # A family without mass (ai=1, physics=0) counts for nothing; a roster without any mass is refused.
+    assert validate_weights([0, 1], 2) == (0., 1.)
+    assert weight_receipt((7, 3), (0., 1.), [7])['member_weights'][0]['normalized_weight'] == 0.
+    for weights in ([1], [0, 0], [-1, 1], [True, 1], [float('nan'), 1]):
         with pytest.raises(ValueError):
             validate_weights(weights, 2)
     values = np.array([[[8, 0]], [[4, 2]]], dtype=np.float32)
@@ -50,7 +53,7 @@ def test_production_admission_prices_weighted_replay():
     from woof.ensemble.batch_product_output import HeadlineDiagnosticCollector
     from woof.ensemble.production_memory import ordinary_output_memory_components
     collector = SimpleNamespace(members=2, tile_rows=32, events={},
-        requests=(FieldProducts('wind10', 'm s-1', (10,)),))
+        requests=(FieldProducts('wind10', 'm s-1', (10,)),), _makes_severe=lambda: False)
     collector.memory_plan = lambda shape, **kw: HeadlineDiagnosticCollector.memory_plan(collector, shape, **kw)
     experiment = SimpleNamespace(domains=(SimpleNamespace(run=SimpleNamespace(nx=3, ny=2, nz=4)),))
     equal = ordinary_output_memory_components(experiment, collector)[-1].inventory(1)['required_bytes']

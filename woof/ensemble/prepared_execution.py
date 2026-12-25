@@ -25,7 +25,7 @@ from woof.ensemble.admission import AllocatorMargin, MemoryComponent
 from woof.ensemble.packing import CardBudget, pack_members
 from woof.ensemble.prepared_batch import native_prepared_eligibility, native_memory_model_from_node
 from woof.ensemble.request import EnsembleRequest
-from woof.ensemble.seeds import member_seed
+from woof.ensemble.seeds import variant_seed
 from woof.ensemble.batch_state import BatchStateUnsupported
 
 CONTRACT = "gpuwm-ensemble-prepared-execution.v1"
@@ -187,7 +187,7 @@ class InitializedCardBootstrap:
 
 def _source_selection(request, roster):
     if roster is None:
-        return tuple(range(request.members)), tuple(member_seed(request.base_seed, member)
+        return tuple(range(request.members)), tuple(variant_seed(request.base_seed, member, request.member_variants)
                                                     for member in range(request.members)), None
     from woof.ensemble.member_preparation import PreparedMemberRoster
     if not isinstance(roster, PreparedMemberRoster):
@@ -789,7 +789,7 @@ def make_automatic_prepared_executor(runner, *, request, collector, output_direc
                 # Single-domain prepared inputs carry their static fields
                 # directly; the tree road reads them off its domain bundle.
                 from woof.runtime import _metadata_frame
-                output_metadata = _metadata_frame(node.grid, inputs.static)
+                output_metadata = _metadata_frame(node.grid, inputs.static, node.cfg.run)
             def declined(reasons):
                 nonlocal admission
                 admission = {"contract": CONTRACT, "native_admitted": False,

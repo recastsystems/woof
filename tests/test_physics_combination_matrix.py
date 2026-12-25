@@ -972,6 +972,14 @@ def test_plan_review_names_the_rcon_table_stream_the_run_refuses_without(
     from woof.tables import _ensure_for_load
 
     monkeypatch.setenv("WOOF_RCON_TABLE_ROOT", str(tmp_path))
+    # Plan review also searches the staged root, ~/.woof/tables/rcon, and
+    # a machine where any RCON run has built the stream there resolves it
+    # and the note this test reads never appears (the four-card machine's
+    # lane homes, 21 Dec 2026).  An empty home makes the absence real.
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     choice = dict(anchor_components(), microphysics="rcon-mp29")
 
     def unresolved(report: dict) -> list[dict]:

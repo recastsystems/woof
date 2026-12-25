@@ -6,6 +6,12 @@ prepare stages build the file only for runs whose physics reads it.
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
 from woof.hex import ugwp_oro
 
 
@@ -37,3 +43,19 @@ def test_file_layout_is_rrfs_order():
     assert ugwp_oro.VARIABLES["oa3ss"] == (
         "unitless", "asymmetry of subgrid-scale orography for south-westerly flow (small-scale GWD)")
     assert ugwp_oro.default_path("/w/mesh.grid.nc", "region-ab").name == "region-ab.ugwp_oro_data.nc"
+
+
+def test_a_builder_of_another_method_is_refused(tmp_path, monkeypatch):
+    """Its file would carry this version's name: the box of a method 2 program lies half a pixel off on half the cells."""
+    program = tmp_path / "rw_hex_ugwp_oro"
+    monkeypatch.setattr(ugwp_oro, "cell_boxes", lambda grid: (*np.ones((3, 2)), "test"))
+    monkeypatch.setattr(ugwp_oro, "topo_dir", lambda geog: tmp_path)
+    monkeypatch.setattr(ugwp_oro, "binary", lambda: program)
+    for made_as in (None, "hex-ugwp-oro/2"):
+        said = {"variables": list(ugwp_oro.FIELDS), **({"made_as": made_as} if made_as else {})}
+        program.write_text(f"#!/bin/sh\necho '{json.dumps(said)}'\n")
+        program.chmod(0o755)
+        with pytest.raises(ugwp_oro.UgwpOroError, match="another version"):
+            ugwp_oro.build(tmp_path / "grid.nc", tmp_path / "out.nc", tmp_path)
+    source = Path(__file__).resolve().parents[1] / "rust/ugwp-oro/src/main.rs"
+    assert f'const MADE_AS: &str = "{ugwp_oro.METHOD}";' in source.read_text(encoding="utf-8")

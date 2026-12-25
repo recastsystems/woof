@@ -82,7 +82,7 @@ def test_forecast_arguments_parse_identically():
 def test_importing_the_cli_imports_no_door():
     code = ("import sys, json, woof.hex.cli; "
             "print(json.dumps(sorted(m for m in sys.modules if m.startswith('hexcore.'))))")
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [str(Path(cli.__file__).parents[1]),
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [str(Path(cli.__file__).parents[2]),
                                                                        os.environ.get("PYTHONPATH")])))
     loaded = json.loads(subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True,
                                        check=True, timeout=120).stdout.strip().splitlines()[-1])

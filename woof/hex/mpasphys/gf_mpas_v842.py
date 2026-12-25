@@ -24447,6 +24447,7 @@ from pathlib import Path
 SCHEME = "cu_grell_freitas"
 BACKEND = "hex-cuda"
 ORACLE_SCHEME = "gf_mpas"
+CORRECTIONS = ("WB6", "WB7", "CU2")    # convection_water, gf_plume_budget (WB7, CU2)
 SOURCE_SHA256 = "b63086afc7f7213d1ec04de13a2b4a77dde718167c22304a030741da05fb5baf"
 LEVEL_INPUTS = ("u", "v", "w", "t", "q", "p", "pi", "rho", "dz8w", "p8w",
                 "rthften", "rqvften", "rthraten", "rthblten", "rqvblten")
@@ -24459,17 +24460,23 @@ COMPILER_OPTIONS = ("--std=c++17", "--fmad=false", "--ftz=false", "--prec-div=tr
 MPAS_DRIVER_CONSTANTS = (2500000., 1004.5, 9.80616, 461.6)
 
 
-@lru_cache(maxsize=1)
-def _lowered_source():
+@lru_cache(maxsize=None)
+def _lowered_source(corrections=()):
     from .gf_lanes import lower
-    return lower(_SUPPORT, _SCHEME_SOURCE, _ENTRY)
+    from .convection_water import FINDING as WATER, plume_supply_per_moist_air
+    from .gf_plume_budget import FINDING, ICE_FINDING, corrected, with_heat_of_fusion
+    text = corrected(_SCHEME_SOURCE) if FINDING in corrections else _SCHEME_SOURCE
+    text = plume_supply_per_moist_air(text, "gf_mpas_v842") if WATER in corrections else text
+    text = with_heat_of_fusion(text) if ICE_FINDING in corrections else text
+    return lower(_SUPPORT, text, _ENTRY)
 
 
-def cuda_source():
-    """Assemble the MPAS source with the engine's shared glibc device math."""
+def cuda_source(corrections=()):
+    """Assemble the MPAS source with the engine's shared glibc device math; ``corrections`` names WB6
+    (convection_water), WB7 and CU2 (gf_plume_budget)."""
     from woof.core import kernels
     header = Path(kernels.__file__).with_name("glibc_flt32.cuh").read_text(encoding="utf-8")
-    return header + "\n" + _lowered_source()
+    return header + "\n" + _lowered_source(tuple(corrections))
 
 
 def _compile_module(source, device):
@@ -24532,8 +24539,8 @@ def _compile_module(source, device):
 
 
 @lru_cache(maxsize=None)
-def _module(device):
-    return _compile_module(cuda_source(), device)
+def _module(device, corrections=()):
+    return _compile_module(cuda_source(corrections), device)
 
 
 def _scratch_bytes(nz):
@@ -24597,14 +24604,15 @@ def _blocks_per_processor(function, properties):
     return max(1, min(by_registers, by_threads))
 
 
-def launch_columns(levels, surface, kpbl, *, control, constants, lanes=False, order=None):
+def launch_columns(levels, surface, kpbl, *, control, constants, lanes=False, order=None, count=None, corrections=()):
     """MPAS module_cu_gf.mpas.F:54-453, raw driver boundary on CUDA.
 
     Layouts: levels[ncol,15,nz] (or, lanes=True, the kernel's own
     lane-interleaved [ceil(ncol/128),15,nz,128] from X_from_MPAS(lanes=True)),
     surface[ncol,8], kpbl[ncol]. order (lane layout only): the int32
     position -> column permutation the levels were packed with; outputs come
-    back in column order.
+    back in column order. count (with order) runs the first count positions
+    only: the columns after them get zero in every output.
     control=(itimestep,deep_closure,shallow_closure,ishallow), and
     constants=(xlv,cp,g,r_v), supplied by the MPAS driver. Returned arrays
     retain source ordering and binary32 precision. Column arrays are
@@ -24658,6 +24666,13 @@ def launch_columns(levels, surface, kpbl, *, control, constants, lanes=False, or
     scratch_bytes = _scratch_bytes(nz)
     slabs = (ncol + LANES - 1) // LANES
     padded = slabs * LANES
+    if count is None:
+        count = ncol
+    elif order is None or not 0 < count <= ncol:
+        raise ValueError("a GF column count needs the order it counts in, and at least one column")
+    else:
+        outputs["diagnostics"].fill(0)
+        outputs["scratch_highwater"].fill(0)
     # Level payloads are lane-interleaved, [slab][field][level][lane]: the
     # forecast path packs them that way; other callers get one relayout.
     # Outputs come back with one transposing copy; untouched words keep
@@ -24672,14 +24687,15 @@ def launch_columns(levels, surface, kpbl, *, control, constants, lanes=False, or
     outputs["surface"].fill(0)
     outputs["integer"].fill(0)
     properties = _device_properties(cp.cuda.runtime.getDevice())
-    free_bytes, _ = cp.cuda.runtime.memGetInfo()
-    kernel = _module(cp.cuda.runtime.getDevice()).get_function("gf_mpas_columns")
+    from ..device_memory_release import process_release
+    free_bytes, _ = process_release().card_free(cp)
+    kernel = _module(cp.cuda.runtime.getDevice(), tuple(corrections)).get_function("gf_mpas_columns")
     slot_bytes = scratch_bytes + CHARACTER_BYTES
-    tile = _tile_columns(ncol, slot_bytes, properties['multiProcessorCount'],
+    tile = _tile_columns(count, slot_bytes, properties['multiProcessorCount'],
                          _blocks_per_processor(kernel, properties), free_bytes)
     scratch = cp.empty(tile * slot_bytes, dtype=cp.uint8)
     kernel((tile // LANES,), (LANES,),
-           (np.int32(ncol), np.int32(nz), lanes_in, surface, kpbl,
+           (np.int32(count), np.int32(nz), lanes_in, surface, kpbl,
             lanes_out, outputs["surface"], outputs["integer"],
             order if order is not None else np.uint64(0),
             *(np.int32(x) for x in c), *(np.float32(x) for x in k),
@@ -24901,12 +24917,13 @@ def _couple_outputs(result, tend, diag, nz, n):
         ((n*nz+127)//128,), (128,), tuple(arguments))
 
 
-def run_mpas(fields, *, config, constants, len_disp, dt, itimestep, ishallow, order=None):
+def run_mpas(fields, *, config, constants, len_disp, dt, itimestep, ishallow, order=None, count=None, corrections=()):
     """MPAS mpas_atmphys_driver_convection.F:482-516, complete GF dispatch.
 
     order: optional device int32 permutation (position -> column) used only to
     place columns of like activity in the same warps; every column's words are
-    the same in any order (columns are independent).
+    the same in any order (columns are independent). count: see launch_columns.
+    corrections: ("WB7",) closes the plumes' budgets (gf_plume_budget); () is MPAS's text.
     """
     if config["config_convection_scheme"] != SCHEME:
         raise ValueError("GF MPAS backend requires config_convection_scheme=cu_grell_freitas")
@@ -24914,10 +24931,42 @@ def run_mpas(fields, *, config, constants, len_disp, dt, itimestep, ishallow, or
                config["config_gfconv_closure_shallow"], ishallow)
     levels, surface, kpbl = X_from_MPAS(fields, len_disp=len_disp, dt=dt, lanes=True, order=order)
     return X_to_MPAS(launch_columns(levels, surface, kpbl, control=control, constants=constants,
-                                    lanes=True, order=order))
+                                    lanes=True, order=order, count=count, corrections=corrections))
 
 
-def activity_order(diag, n):
+#: The run option that keeps the scheme out of fine cells, in metres (profiles_v842: 4,000 in the default storm set,
+#: from six radar cases at 3 km, docs/declared-divergences.md).
+OFF_BELOW = "config_hex_convection_off_below_m"
+
+
+def coarse_cells(provider, call):
+    """(mask, count) of the cells the scheme runs in, or None when it runs in every one.
+
+    A cell counts by the length the scheme itself is given, len_disp / meshDensity**0.25. A mesh whose stated spacing is
+    the limit keeps its scheme: the limit is held to one part in ten thousand, more than the float32 word's rounding.
+    Read once per session (a moved region is a new session), so no later step waits on the card for it.
+
+    THE BREAKAGE THIS PREVENTS (0.7.14): a plain 800 m or 937 m region ran Grell-Freitas in every cell and on every
+    4 to 5 s step, where the storms are resolved and the help said the scheme was off.
+    """
+    below = call.options.get(OFF_BELOW)
+    if not below:
+        return None
+    session = provider.session
+    if not hasattr(session, "convection_cells"):
+        import cupy as cp
+        n = int(session.layout.dimensions["nCellsSolve"])
+        density = provider["mesh"]["meshDensity"][:n]
+        spacing = cp.float32(float(provider["configs"]["config_len_disp"])) / cp.sqrt(cp.sqrt(density))
+        mask = spacing >= cp.float32(float(below) * (1.0 - 1.0e-4))
+        count = int(mask.sum())
+        session.convection_cells = None if count == n else (mask, count)
+        print(f"woof hex: Grell-Freitas convection runs in {count:,} of {n:,} cells; the {n - count:,} finer than "
+              f"{float(below) / 1000.0:g} km resolve their own storms", flush=True)
+    return session.convection_cells
+
+
+def activity_order(diag, n, cells=None):
     """Columns sorted by last call's GF activity: deep, then shallow, then none.
 
     A warp runs at the pace of its busiest column, so grouping like columns
@@ -24925,21 +24974,28 @@ def activity_order(diag, n):
     card, identical words). Read from the MPAS pools GF itself wrote
     (raincv, k22_shallow); zero pools give the natural order. Positions come
     from three device prefix sums (stable, the same order for the same pools)
-    rather than a sort, so nothing waits on the host.
+    rather than a sort, so nothing waits on the host.  With ``cells`` (a mask) the
+    masked-out columns come last, after every column the scheme runs in.
     """
     import cupy as cp
-    if n < 1024:
+    if n < 1024 and cells is None:
         return None
     try:
         rain, shallow = diag["raincv"][:n], diag["k22_shallow"][:n]
     except (KeyError, LookupError):
-        return None
+        if cells is None:
+            return None
+        rain, shallow = cp.zeros(n, cp.float32), cp.zeros(n, cp.int32)
     deep = rain > 0
     shallow = (shallow != 0) & ~deep
     quiet = ~(deep | shallow)
+    if cells is not None:
+        deep, shallow, quiet = deep & cells, shallow & cells, quiet & cells
     first, second, third = (cp.cumsum(x, dtype=cp.int32) for x in (deep, shallow, quiet))
-    position = cp.where(deep, first - 1, cp.where(shallow, first[-1] + second - 1,
-                                                   first[-1] + second[-1] + third - 1)).astype(cp.int32)
+    last = first[-1] + second[-1] + third - 1
+    if cells is not None:
+        last = cp.where(quiet, last, first[-1] + second[-1] + third[-1] + cp.cumsum(~cells, dtype=cp.int32) - 1)
+    position = cp.where(deep, first - 1, cp.where(shallow, first[-1] + second - 1, last)).astype(cp.int32)
     order = cp.empty(n, dtype=cp.int32)
     order[position] = cp.arange(n, dtype=cp.int32)
     return order
@@ -24985,6 +25041,7 @@ def bind_native_pools(provider, call):
         # outside f4's physics-only SlotCall.options.
         "len_disp": provider["configs"]["config_len_disp"],
         "cu_act_flag": provider["prepared"]["cu_act_flag"],
+        "coarse_cells": coarse_cells(provider, call),
         "gf_constants": tuple(constants[name] for name in ("xlv", "cp", "gravity", "R_v")),
     }
 
@@ -25000,6 +25057,8 @@ def run_slot(call):
     the adapter uses a different compiled constant set. No state is retained
     outside the MPAS pools. Only owned cells are written back.
     """
+    from .convection_water import FINDING as WATER, per_dry_air
+    from .gf_plume_budget import FINDING, ICE_FINDING, on_model_layers
     pools = call.pools
     n = int(pools["nCellsSolve"])
     prepared, mesh = pools["prepared"], pools["mesh"]
@@ -25014,13 +25073,26 @@ def run_slot(call):
     fields.update({name: mesh[name][:n] for name in ("meshDensity", "areaCell")})
     fields["zgrid"] = mesh["zgrid"][:, :n]
     fields["xland"] = surface["xland"][:n]
+    limited = pools.get("coarse_cells")
+    cells, count = limited if limited is not None else (None, None)
+    if count == 0:  # every cell resolves its own storms: the scheme's outputs are zero
+        for name in _SCATTER_LEVEL_NAMES:
+            (tend if name in LEVEL_OUTPUTS[:4] else diag)[name][:nz, :n].fill(0)
+        for name in _SCATTER_SURFACE_NAMES + INTEGER_OUTPUTS:
+            diag[name][:n].fill(0)
+        pools["cu_act_flag"][:n].fill(False)
+        _discard_native_profile_inputs(prepared)
+        return {}
     # MPAS mpas_atmphys_vars.F:340 fixes ishallow=1.
     result = run_mpas(fields, config=call.options,
                       constants=pools.get("gf_constants", MPAS_DRIVER_CONSTANTS),
                       len_disp=(pools["len_disp"] if "len_disp" in pools
                                 else call.options["config_len_disp"]), dt=pools["dt_dyn"],
-                      itimestep=call.itimestep, ishallow=1, order=activity_order(diag, n))
+                      itimestep=call.itimestep, ishallow=1, order=activity_order(diag, n, cells), count=count,
+                      corrections=tuple(c for c in (WATER, FINDING, ICE_FINDING) if c in (getattr(call, "corrections", ()) or ())))
     _couple_outputs(result, tend, diag, nz, n)
+    on_model_layers(call, tend, fields["p"], prepared["pres2_hyd_p"], n, nz, fields["pi"])    # WB7, correct mode
+    per_dry_air(call, tend, fields["q"], n, nz)    # WB6, correct mode
     pools["cu_act_flag"][:n].fill(False)
     _discard_native_profile_inputs(prepared)
     return result

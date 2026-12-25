@@ -100,8 +100,36 @@ def test_experiment_table_and_restart_identity(exp):
     catalog = SimpleNamespace(run_provenance={})
     assert experiment_fingerprint(exp, catalog) == experiment_fingerprint(split, catalog)
     from woof.core.streaming import StreamingOptions
-    with pytest.raises(DevicesRefused, match="two stores and two planners"):
-        replace(split, tiles=StreamingOptions(mode="auto"))
+    with pytest.raises(DevicesRefused, match=r"count = 2 beside \[tiles\] mode"):
+        replace(split, tiles=StreamingOptions(mode="on"))
+
+
+def test_auto_tiles_beside_a_split_streams_nothing_and_says_so(exp, capsys):
+    """8 of 8 launch lines that named both were refused at load.
+
+    Auto streams only what its card cannot hold; the cards of a split hold a
+    part each, so auto resolves to off with one line, wherever it is written.
+    """
+    from woof.core import devices
+    from woof.core.streaming import StreamingOptions
+
+    devices._SAID_ONCE.clear()
+    split = replace(exp, devices=DeviceOptions(count=2),
+                    tiles=StreamingOptions(mode="auto"))
+    assert split.devices.enabled and not split.tiles.enabled
+    per_domain = replace(
+        exp, devices=DeviceOptions(count=2),
+        domains=(replace(exp.root, tiles=StreamingOptions(mode="auto")),))
+    assert not per_domain.root.tiles.enabled
+    said = capsys.readouterr().err
+    assert said.count("so nothing streams") == 1
+    assert "[tiles] auto beside [devices] count = 2" in said
+    # The order the tables arrive in does not matter: --devices over a file
+    # that already says auto is the same run.
+    assert not replace(replace(exp, tiles=StreamingOptions(mode="auto")),
+                       devices=DeviceOptions(count=2)).tiles.enabled
+    # One card keeps its auto table.
+    assert replace(exp, tiles=StreamingOptions(mode="auto")).tiles.mode == "auto"
 
 
 def test_les_prices_each_inactive_tendency_stack_once(exp):
@@ -117,7 +145,11 @@ def test_les_prices_each_inactive_tendency_stack_once(exp):
 
     active = physics_array_shapes(replace(les, bl_pbl_physics=1))
     assert "pbl_tendencies/rtheta" in active
-    assert "cumulus_tendencies/rtheta" in active
+    # No convection scheme: the cumulus stack stays one backing (3.0.20).
+    assert {key for key in active if key.startswith("cumulus_tendencies/")} == {
+        "cumulus_tendencies/rv"}
+    convective = physics_array_shapes(replace(les, bl_pbl_physics=1, cu_physics=1))
+    assert "cumulus_tendencies/rtheta" in convective
 
 
 def test_ranked_les_pool_bound_is_not_applied_on_one_card(exp):
@@ -346,7 +378,8 @@ def test_run_enters_ranked_runtime_only_on_opt_in(exp, tree, count, tmp_path, mo
     exp = replace(_tree() if tree else exp, devices=DeviceOptions(count=count))
     activated = []
     monkeypatch.setitem(sys.modules, "cupy", SimpleNamespace(cuda=SimpleNamespace(
-        runtime=SimpleNamespace(getDeviceCount=lambda: 2),
+        # No free memory: a tree this small would choose one card if it fitted there.
+        runtime=SimpleNamespace(getDeviceCount=lambda: 2, memGetInfo=lambda: activated.clear() or (0, 0)),
         Device=lambda card: activated.append(card) or nullcontext())))
 
     def run(actual, data, outdir, **kwargs):
@@ -548,14 +581,23 @@ def test_default_authority_and_fingerprint_base_golden(name, authority, fingerpr
     # the golden was recorded under WRF 4.6.1's equation of time, YSU
     # entrainment, Noah-MP daylight-only snow aging and SLUCM rain floors.
     # Each declared move binds the live identity on its own.
-    assert all(domain.run.solar_generation == "wrf_480" for domain in exp.domains)
+    from woof import correct_mode, numerics
+    assert all(domain.run.solar_generation == (
+        "almanac" if correct_mode.CORRECT_KEYS_DEFAULT and not numerics.strict_promised() else "wrf_480")
+        for domain in exp.domains)
     old_sun = replace(exp, domains=tuple(replace(
         domain, run=replace(domain.run, solar_generation="wrf_461",
                             ysu_version="wrf_461", noahmp_snow_age="wrf_461",
                             urban_water_balance="wrf_471",
                             # 2.9.7: correct-mode HN1 (F22), read under the
                             # default Thompson; the golden predates it.
-                            hydrometeor_handover_numbers=False))
+                            hydrometeor_handover_numbers=False,
+                            # 3.0.20: the cumulus schemes' water books.
+                            cumulus_dry_mass_coupling=False, cumulus_rain_ends_with_hold=False,
+                            gf_closed_column=False, tiedtke_closed_budget=False,
+                            kf_closed_heat=False, sas_closed_budget=False,
+                            nscv_closed_budget=False, shallow_dry_mass_coupling=False,
+                            uwshcu_surface_rain=False))
         for domain in exp.domains))
     historical = replace(old_sun, domains=tuple(replace(
         domain, run=replace(domain.run, terrain_clock="measured"))
@@ -610,7 +652,10 @@ def test_frame_snapshots_price_halos_and_repeated_cards(exp, rank_api):
     gate = devices_gate(price, budgets={r["card"]: r["total_bytes"]
                                        for r in price["cards"]})
     assert not gate["refuse"] and "frame snapshots" in gate["verdict"]
-    assert devices_gate(price, budgets={r["card"]: r["total_bytes"] - 1
+    # One byte under the full price runs on blocks the pool gives back; one under the least does not.
+    assert not devices_gate(price, budgets={r["card"]: r["total_bytes"] - 1
+                                           for r in price["cards"]})["refuse"]
+    assert devices_gate(price, budgets={r["card"]: r["minimum_bytes"] - 1
                                        for r in price["cards"]})["refuse"]
 
 
@@ -644,7 +689,7 @@ def test_snapshot_allowance_uses_only_room_after_required_storage(exp, rank_api,
     exact = estimate_devices(split, budgets=required)
     assert all(row["frame_snapshot_bytes"] == 0 for row in exact["rank_shapes"])
     assert not devices_gate(exact, budgets=required)["refuse"]
-    short = {dev: size - 1 for dev, size in required.items()}
+    short = {row["card"]: row["minimum_bytes"] - 1 for row in exact["cards"]}
     refused = estimate_devices(split, budgets=short)
     assert devices_gate(refused, budgets=short)["refuse"]
     assert all(row["frame_snapshot_bytes"] == 0 for row in refused["rank_shapes"])
@@ -855,18 +900,37 @@ def test_tree_split_refusals_name_their_breakage():
         validate_tree_devices(parent_only)
     with pytest.raises(DevicesRefused, match="names grid"):
         replace(tree, devices=DeviceOptions(count=2, domains=(7,)))
-    moving = SimpleNamespace(devices=split.devices, domains=split.domains,
-                             relocation=SimpleNamespace(enabled=True),
-                             start_time=split.start_time,
-                             domain_start_time=lambda gid: split.start_time)
-    with pytest.raises(DevicesRefused, match="moving nest"):
-        validate_tree_devices(moving)
+
+
+def test_a_split_nest_may_move_or_start_later():
+    """Both were refused by name: nothing cut a split grid's slabs again at a new placement or a later start."""
+    from woof.core.devices import validate_tree_devices
+    from woof.experiment import RelocationConfig, ScheduledRelocationMove
+    split = replace(_tree(), devices=DeviceOptions(count=2, ids=(0, 0)))
+    moving = replace(split, relocation=RelocationConfig(
+        enabled=True, grid_id=2, moves=(ScheduledRelocationMove(3600.0, di_parent_cells=1),)))
+    assert validate_tree_devices(moving) == (1, 2)
     late = SimpleNamespace(devices=split.devices, domains=split.domains,
                            relocation=split.relocation, start_time=split.start_time,
                            domain_start_time=lambda gid: (split.start_time if gid == 1
                                                           else datetime(2030, 1, 1)))
-    with pytest.raises(DevicesRefused, match="start after the run does"):
-        validate_tree_devices(late)
+    assert validate_tree_devices(late) == (1, 2)
+
+
+def test_a_moving_split_nest_is_priced_with_the_arena_it_is_rebuilt_in(rank_api):
+    from woof.core.devices_memory import estimate_devices_tree
+    from woof.experiment import RelocationConfig, ScheduledRelocationMove
+    split = replace(_tree(), devices=DeviceOptions(count=2, ids=(0, 1)))
+    moving = replace(split, relocation=RelocationConfig(
+        enabled=True, grid_id=2, moves=(ScheduledRelocationMove(3600.0, di_parent_cells=1),)))
+    still, moves = (estimate_devices_tree(exp, forcing_intervals=1) for exp in (split, moving))
+    rows = [{row["grid_id"]: row for row in estimate["grids"]} for estimate in (still, moves)]
+    arena = rows[1][2]["move_arena_bytes"]
+    assert arena > 0 and "move_arena_bytes" not in rows[1][1] and "move_arena_bytes" not in rows[0][2]
+    grown = [{card["card"]: moved[name] - card[name] for card, moved in zip(still["cards"], moves["cards"])}
+             for name in ("total_bytes", "minimum_bytes", "template_bytes")]
+    assert grown == [{0: arena, 1: 0}] * 3
+    assert moves["host_store_bytes"] > still["host_store_bytes"]
 
 
 def test_tree_runner_reads_the_split_beside_the_bound_config():
@@ -960,6 +1024,47 @@ def test_resident_nest_under_a_split_parent_sizes_its_arena_from_the_tree():
     with pytest.raises(KeyError, match="names parent"):
         pf.shared_scratch_arena_aliases((nest,))
     assert callable(build_shared_scratch_arena)
+
+
+def _sized(exp, sizes, **table):
+    grids = [replace(dc, run=replace(dc.run, nx=nx, ny=ny, nz=49)) for dc, (nx, ny) in zip(exp.domains, sizes)]
+    return replace(exp, domains=tuple(grids), devices=DeviceOptions(**table))
+
+
+@pytest.mark.parametrize("sizes, count, cards", [
+    (((252, 202), (378, 300)), 2, 1), (((500, 450), (900, 840)), 2, 2),
+    (((120, 120),), 4, 1), (((300, 300),), 2, 2), (((300, 300),), 4, 2), (((1000, 900),), 4, 4)])
+def test_a_run_given_only_a_count_takes_the_fastest_number_of_cards(sizes, count, cards):
+    """The host's share of a split step does not shrink with the grid, so a small run is slower on many cards."""
+    from woof.core.devices import choose_cards, step_estimates
+    tree = _tree()
+    exp = _sized(tree if len(sizes) == 2 else replace(tree, domains=tree.domains[:1]), sizes, count=count)
+    times = step_estimates(exp)
+    assert sorted(times) == list(range(1, count + 1)) and min(times, key=times.get) == cards
+    lines, asked = [], []
+    chosen = choose_cards(exp, fits=lambda fewer: asked.append(fewer.devices.count) or True, log=lines.append)
+    assert chosen.devices.count == cards and chosen.devices.enabled == (cards > 1) and len(lines) == 1
+    assert all(f"{ms:.0f}" in lines[0] for ms in times.values())
+    if cards == count:
+        assert chosen is exp and not asked and "the fastest at its size" in lines[0]
+    else:
+        assert asked == [cards] and f"ids = {list(range(count))}" in lines[0]
+
+
+def test_cards_too_small_for_the_run_are_passed_over_and_named_cards_are_used():
+    from woof.core.devices import choose_cards
+    one = replace(_tree(), domains=_tree().domains[:1])
+    lines, bare = [], _sized(one, ((300, 300),), count=4)
+    chosen = choose_cards(bare, fits=lambda fewer: fewer.devices.count > 2, log=lines.append)
+    assert chosen.devices.count == 3 and "does not fit on 2)" in lines[-1]
+    assert choose_cards(bare, fits=lambda fewer: False, log=lines.append) is bare
+    assert "takes all 4 cards" in lines[-1] and "does not fit on 1 or 2 or 3" in lines[-1]
+    for table in ({"ids": (0, 1, 2, 3)}, {"grid": (1, 4)}):
+        named = _sized(one, ((300, 300),), count=4, **table)
+        assert choose_cards(named, fits=lambda fewer: True, log=lines.append) is named
+        assert "2 cards would be faster" in lines[-1] and "as [devices] names them" in lines[-1]
+    shared = _sized(one, ((300, 300),), count=2, ids=(0, 0))
+    assert choose_cards(shared, fits=lambda fewer: True, log=lines.append) is shared and len(lines) == 4
 
 
 def test_a_split_tree_is_priced_per_card_by_one_function(rank_api):
@@ -1275,7 +1380,7 @@ def test_split_accepts_noah_mosaic(exp, rank_api, door):
         streaming.ranked_decision(cfg, requested.devices)
 
 
-@pytest.mark.parametrize("selector,reason", [("slope_rad", "shadow")])
+@pytest.mark.parametrize("selector,reason", [("cloud_shadow_3d", "sun")])
 @pytest.mark.parametrize("door", ["source", "tree", "price", "ranked"])
 def test_split_refuses_physics_without_its_domain_setup(exp, rank_api, selector, reason, door):
     """Every split door must refuse before building a partial physics state."""
@@ -1352,7 +1457,30 @@ def test_split_check_without_a_card_budget_fails_closed(rank_api, monkeypatch, c
     assert "--free-gib" in captured.err or "--budget-gib" in captured.err
 
 
-@pytest.mark.parametrize("selector", ["slope_rad"])
+def test_a_split_grid_runs_slope_radiation_with_a_halo_that_holds_the_shadow(exp):
+    """slope_rad = 1 was refused on every split door.  A slab now carries a
+    halo as wide as the shadow scan reaches, so each column it owns sees the
+    terrain a whole-domain run shows it; the slope alone needs one cell."""
+    from woof.core import streaming
+    from woof.core.devices import validate_ranked_physics
+    from woof.core.topo_radiation import shadow_reach
+
+    radiating = replace(exp.root.run, dx=1000.0, dy=1000.0, ra_lw_physics=4,
+                        ra_sw_physics=4, sf_surface_physics=2)
+    shading = replace(radiating, slope_rad=1, topo_shading=1)
+    validate_ranked_physics(shading)
+    # int(25000 / 1000 + 1) cells toward the sun, one for the interpolation
+    # and the nest's two forced edge rows, one spare.
+    assert shadow_reach(shading) == 30
+    assert streaming.ranked_halo(shading) == 30 > streaming.ranked_halo(radiating)
+    slope_only = replace(radiating, slope_rad=1)
+    assert shadow_reach(slope_only) == 1
+    assert streaming.ranked_halo(slope_only) == streaming.ranked_halo(radiating)
+    # No land surface to hand the flux to: WRF's no-op, and no wider halo.
+    assert shadow_reach(replace(shading, sf_surface_physics=0)) == 0
+
+
+@pytest.mark.parametrize("selector", ["cloud_shadow_3d"])
 def test_ranked_constructor_refuses_unbuilt_physics_before_cuda_import(exp, monkeypatch, selector):
     import sys
     from tilestream.ranks import RankedRun
@@ -1404,3 +1532,15 @@ def test_a_split_tree_that_does_not_fit_is_refused_by_name(rank_api, monkeypatch
     assert "largest term: d" in str(caught.value)
     assert "needs 2 cards" in str(caught.value)
     assert "split on cards [0, 1]" in capsys.readouterr().out
+
+
+def test_a_nest_starts_where_the_case_says_as_its_parent_does():
+    # --preprocess-backend cpu moved the outer grid's start to the processors and left every nest's on the card.
+    from types import SimpleNamespace
+    from woof.core.model import _nest_start_backends as backends
+
+    assert backends(SimpleNamespace(preprocess_backend=None), split=False) == {}
+    assert backends(SimpleNamespace(preprocess_backend="cpu"), split=False) == {"preprocess_backend": "cpu"}
+    assert backends(SimpleNamespace(preprocess_backend=None), split=True) == {
+        "state_backend": "cpu", "preprocess_backend": "cpu"}
+    assert backends(SimpleNamespace(preprocess_backend="cuda"), split=True)["preprocess_backend"] == "cuda"

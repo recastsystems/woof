@@ -45,7 +45,8 @@ def test_explicit_vram_budget_is_unchanged():
 
 def test_plan_memory_line_names_its_budget_basis():
     entry = {"levels": 59, "fewest_cards_that_fit": None,
-             "cards": {"1": {"peak_mib_per_card": 15_000, "fits": False, "cells_that_fit": 48_000}},
+             "cards": {"1": {"peak_mib_per_card": 15_000, "required_free_mib": 16_500, "fits": False,
+                             "cells_that_fit": 48_000}},
              "budget_mib": 15_610.5, "budget_basis": "the free memory the forecast door read on an idle card"}
     lines = price_lines({"dt_seconds": 18.0, "courant_limit_seconds": 20.0, "basis": "b"}, {}, {"rtx-5070-ti/hrrrv5": entry})
     assert any("each card priced against 15,610.5 MiB (the free memory the forecast door read on an idle card)" in line

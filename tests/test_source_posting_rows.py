@@ -79,7 +79,7 @@ def test_every_waited_row_has_measured_timing():
     ("icon-eu", 60, 60), ("icon-d2", 60, 60), ("gem-gdps", 60, 70),
     ("ecmwf-open-data", 60, 60), ("aifs", 60, 60),
     ("rrfs", 90, 90), ("gdas", 90, 115), ("aigfs", 90, 110),
-    ("aigefs", 90, 105),
+    ("aigefs", 90, 105), ("hafs-a", 60, 75), ("hafs-b", 60, 60),
 ])
 def test_late_budgets_outlast_the_row_s_own_late_spread(source, floor, minutes):
     """A budget is the row's measured late spread plus the margin, never
@@ -124,12 +124,15 @@ def test_the_shapes_are_the_design_s():
     # times, nine runs); data.ecmwf.int's per-lead Last-Modified, which
     # read as a rolling posting, is its dissemination schedule.
     assert shapes["ecmwf-open-data"] == shapes["gdas"] == shapes["aifs"] == "whole_cycle"
-    assert shapes["aigfs"] == shapes["aigefs"] == "donor_gated"
+    # AIGFS, AIGEFS and HAFS waited for the cycle's GDAS file, three hours
+    # after their own leads; their land surface comes from GFS f000 now.
+    assert "donor_gated" not in shapes.values()
     assert shapes["era5"] == "brokered"
     assert fetch_routes.posting_for("era5", provider="arco").shape == "archive"
     assert {source for source, shape in shapes.items() if shape == "rolling"} == {
         "hrrr", "hrrr-prs", "gfs", "gefs", "rap", "rrfs", "icon-global",
         "icon-eu", "icon-d2", "gem-gdps", "ecmwf-ens", "rrfs-ens",
+        "aigfs", "aigefs", "hafs-a", "hafs-b",
         # ECCC's regional and continental GEM rows (b9c9c669cc) post lead
         # by lead on dd.weather.gc.ca like GDPS.
         "gem-rdps", "gem-hrdps",
@@ -208,8 +211,9 @@ def test_check_2_a_whole_cycle_with_a_per_lead_slope_is_refused(monkeypatch):
 
 def test_check_3_a_donor_gate_without_a_same_cycle_donor_is_refused(monkeypatch):
     document = _document()
+    document["routes"]["aigfs"]["posting"]["shape"] = "donor_gated"
     for donor in document["routes"]["aigfs"]["donors"]:
-        donor["cycle"] = "previous"
+        donor["cycle"] = "earlier_analysis"
     with pytest.raises(ValueError, match="claim a gate the start probe never asks"):
         _rebuild(monkeypatch, document)
     document = _document()
@@ -487,7 +491,7 @@ def test_the_listing_shows_each_source_s_posting_shape(capsys):
     assert sources_main(argparse.Namespace(source=None, json=False)) == 0
     text = capsys.readouterr().out
     assert "posting" in text.splitlines()[1]
-    assert "whole_cycle" in text and "donor_gated" in text
+    assert "whole_cycle" in text and "rolling" in text
 
 
 # --------------------------------------------------------------------------

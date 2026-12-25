@@ -126,20 +126,34 @@ def test_executor_default_is_processes_and_threads_stay_selectable(monkeypatch):
     assert samehost.rank_host_parallelism("threads") == ("serialised (GIL)" if gil else "rank threads (free-threaded Python)")
 
 
-def test_peer_halo_transport_is_not_dropped_by_the_process_executor(monkeypatch):
-    """--samehost-transport peer was accepted and ignored on the default process executor (host-staged halos)."""
+def test_peer_halo_transport_keeps_one_process_per_card(monkeypatch, capsys):
+    """--samehost-transport peer moved the run to rank threads, slower than one card; on the default route's process
+    ranks it was ignored. Rank processes copy card to card through NCCL where the cards reach each other."""
     from types import SimpleNamespace
-    import pytest
+    from woof.hex import samehost_auto
     from woof.hex.mpasphys import samehost_v842 as samehost
 
     monkeypatch.delenv("WOOF_HEX_SAMEHOST_RANKS", raising=False)
     choice = samehost.executor_choice
-    assert choice(SimpleNamespace(samehost_ranks=None, samehost_transport="peer"))[0] == "threads"
+    peer = SimpleNamespace(samehost_ranks=None, samehost_transport="peer")
+    assert choice(peer)[0] == "processes"
     assert choice(SimpleNamespace(samehost_ranks="threads", samehost_transport="peer"))[0] == "threads"
-    with pytest.raises(ValueError, match="peer needs --samehost-ranks threads"):
-        choice(SimpleNamespace(samehost_ranks="processes", samehost_transport="peer"))
+    assert choice(SimpleNamespace(samehost_ranks="processes", samehost_transport="peer"))[0] == "processes"
+    reach = {"nccl": lambda: (True, "NCCL 2.27.3"),
+             "probe": lambda cards: {"access": {(a, b): True for a in cards for b in cards}}}
+    resolve = samehost_auto.resolve_process_transport
+    monkeypatch.setattr(samehost_auto, "resolve_process_transport", lambda cards, **words: resolve(cards, **reach))
+    monkeypatch.setattr(samehost, "_hip", lambda: False)
+    assert samehost.halo_choice(peer, None, "processes", devices=(0, 1)) == "nccl"
+    assert samehost_auto.process_transport_word("peer", (0, 1), hip=False) == "nccl"
+    reach["probe"] = lambda cards: {"access": {}}
+    assert samehost.halo_choice(peer, None, "processes", devices=(0, 1)) == "process"
+    assert "host-staged halos" in capsys.readouterr().err
     assert choice(SimpleNamespace(samehost_ranks=None, samehost_transport="staged"))[0] == "processes"
     assert choice(SimpleNamespace(samehost_ranks=None, samehost_transport="auto"))[0] == "processes"
+    monkeypatch.setattr("woof.hex.rank_processes.supported", lambda: (False, "no memfd here"))
+    assert choice(peer)[0] == "threads"
+    assert "slower than one card" in capsys.readouterr().err
 
 
 def test_rank_threads_on_a_gil_python_say_so_once(monkeypatch, capsys):

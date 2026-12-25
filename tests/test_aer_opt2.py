@@ -61,11 +61,6 @@ def test_aerosol_cannot_be_discarded_by_another_shortwave_solver():
         validate_radiation_driver_options(RunConfig(nx=8,ny=8,nz=8,dx=1000,dy=1000,ztop=10000,dt=6,run_seconds=60,aer_opt=2,ra_physics=4))
 
 
-def test_namelist_selects_legacy_for_user_aerosol():
-    from woof.namelist_import import _default_rrtmg_variant_for_namelist
-    assert _default_rrtmg_variant_for_namelist({'physics':{'aer_opt':[2]}})=='rrtmg_legacy'
-
-
 def test_auxinput15_uses_the_rust_reader_and_updates_the_time_record():
     from datetime import datetime
     from pathlib import Path

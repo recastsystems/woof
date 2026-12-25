@@ -36,7 +36,7 @@
    "default_stack_limit_bytes": 1024,
    "resident_thread_capacity": 261120,
    "bare_cuda_context_bytes": 530579456,
-   "bare_cuda_context_note": "measured in a minutes-long slot under the node's gpu-mutex; card otherwise idle"
+   "bare_cuda_context_note": "measured in a minutes-long exclusive slot on the card; card otherwise idle"
   }
  ],
  "reservation_law": {

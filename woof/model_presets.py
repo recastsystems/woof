@@ -29,7 +29,7 @@ DIVERGENCE_KEYS = ("id", "component", "pinned", "runs", "reason", "follow_up")
 #: audit): with no woof hex installed, ``preset list`` and ``preset check``
 #: said the preset was launchable with 0 blockers, then ``preset prepare``
 #: stopped with "runner 'woof.hex.preset_prepare' is not installed"; and
-#: woof hex 0.3.3, the newest release a bare ``pip install woof hex``
+#: woof hex 0.3.3, the newest release a bare ``pip install recast-woof``
 #: could reach, ships neither runner.
 PAIRED_KEYS = ("distribution", "minimum", "below")
 
@@ -335,33 +335,55 @@ def register_cli(subparsers) -> None:
             "show": "show settings, sources and requirements",
             "check": "report unmet runtime requirements without allocating a GPU",
             "verify-sources": "verify the pinned public metadata source hashes"}[action])
-        verb.add_argument("name")
+        verb.add_argument("name", help="the preset, as woof preset list names it")
         verb.set_defaults(func=main)
     export = verbs.add_parser("export", help="emit native namelist without substitutions")
-    export.add_argument("name")
+    export.add_argument("name", help="the preset, as woof preset list names it")
     export.add_argument("--start", required=True, help="UTC YYYY-MM-DD_HH:MM:SS")
-    export.add_argument("--seconds", required=True, type=int)
-    export.add_argument("--out", type=Path)
+    export.add_argument("--seconds", required=True, type=int,
+                        help="run length in seconds written into the namelist")
+    export.add_argument("--out", type=Path,
+                        help="write the namelist to this new file (an existing file is never overwritten); default prints it")
     export.set_defaults(func=main)
     prepare = verbs.add_parser("prepare", help="prepare public inputs through the paired hex package")
-    prepare.add_argument("name")
+    prepare.add_argument("name", help="the preset to prepare, as woof preset list names it")
     prepare.add_argument("--cycle", required=True, help="UTC YYYYMMDDHH")
-    prepare.add_argument("--mesh", required=True)
-    prepare.add_argument("--hours", type=int, default=6)
-    prepare.add_argument("--out", type=Path, required=True)
+    prepare.add_argument("--mesh", required=True,
+                         help="the mesh name; one with no measured row in the preset is prepared as given")
+    prepare.add_argument("--hours", type=int, default=6, help="forecast hours the inputs cover (default 6)")
+    prepare.add_argument("--out", type=Path, required=True, help="folder the prepared inputs are written to")
     prepare.set_defaults(func=main)
     run = verbs.add_parser("run", help="run a table-defined configuration through the hex forecast door")
-    run.add_argument("name")
+    run.add_argument("name", help="the preset to run, as woof preset list names it")
     run.add_argument("--experimental", action="store_true",
                      help="run despite unmet requirements; a preset with none launches without it")
-    run.add_argument("--mesh", required=True)
-    for name in ("grid", "static", "init", "lbc-dir", "invariant", "out"):
-        run.add_argument("--" + name, type=Path, required=True)
-    run.add_argument("--start-time", required=True)
-    run.add_argument("--init-source", required=True)
-    run.add_argument("--hours", type=float, required=True)
-    run.add_argument("--history-every-minutes", type=int, default=60)
-    run.add_argument("--card", required=True)
+    run.add_argument("--mesh", required=True,
+                     help="the mesh name; a mesh with a row in the preset takes that row's step and "
+                          "options, any other needs --dt")
+    run_files = {
+        "grid": "the mesh's grid netCDF",
+        "static": "the static netCDF generated with that grid",
+        "init": "initial conditions from woof hex init",
+        "lbc-dir": "the folder of lateral-boundary files (lbc.*.nc) for the limited-area grid",
+        "invariant": "the native invariant stream the vertical grid is read from",
+        "out": "the forecast output folder; the measurement receipt and scratch folder are "
+               "written beside it as OUT.measurement.json and OUT-scratch",
+    }
+    for name, text in run_files.items():
+        run.add_argument("--" + name, type=Path, required=True,
+                         help=text + "; passed to the woof hex forecast door")
+    run.add_argument("--start-time", required=True,
+                     help="UTC YYYY-MM-DD_HH:MM:SS, checked against the init's own start time")
+    run.add_argument("--init-source", required=True,
+                     help="provenance sentence for the init, recorded in the receipt "
+                          "(for example \"GFS 2026-08-24 00Z\")")
+    run.add_argument("--hours", type=float, required=True,
+                     help="forecast length in hours; must hold a whole number of model steps")
+    run.add_argument("--history-every-minutes", type=int, default=60,
+                     help="history cadence in minutes (default 60); also the full-field hash cadence "
+                          "unless --fingerprint-every is given")
+    run.add_argument("--card", required=True,
+                     help="the card name recorded in the measurement receipt")
     run.add_argument("--dt", type=float, default=None,
                      help="model step in seconds; required for a mesh with no row in "
                           "the preset, and overrides the row's step otherwise")

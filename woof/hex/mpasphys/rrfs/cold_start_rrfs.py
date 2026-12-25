@@ -35,6 +35,7 @@ import time
 from importlib import resources
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+from ... import start_corrections
 from ...netcdf_lock import NETCDF
 
 PRODUCERS_PATH = "data/profiles/init-producers.v1.json"
@@ -56,8 +57,12 @@ def load_producers() -> Mapping[str, Any]:
     return table
 
 
-def producer_for_suite(suite: str | None, *, pin_set: str | None = None) -> tuple[str, Mapping[str, Any]] | None:
-    """The producer row that initializes ``suite``, or None when the door's own init serves it."""
+def producer_for_suite(suite: str | None, *, pin_set: str | None = None,
+                       land_scheme: str | None = None) -> tuple[str, Mapping[str, Any]] | None:
+    """The producer row that initializes ``suite``, or None when the door's own init serves it.
+
+    ``land_scheme``: the run's own ``config_lsm_scheme``; the row then carries that scheme's soil column (Noah's four
+    layers in place of RUC's nine levels) where the producer has one."""
 
     if not suite:
         return None
@@ -72,7 +77,7 @@ def producer_for_suite(suite: str | None, *, pin_set: str | None = None) -> tupl
             key = route["init_producer"]
             if key not in producers:
                 raise RrfsInitError(f"route names missing init producer {key!r}")
-            return key, _land_recipe(producers[key], route, suite)
+            return key, _land_recipe(producers[key], route, suite, land_scheme)
     for key, row in producers.items():
         route = load_table().get(row["physics_table_key"], {})
         if pin_set is not None and route.get("pin_set") != pin_set:
@@ -80,16 +85,35 @@ def producer_for_suite(suite: str | None, *, pin_set: str | None = None) -> tupl
         if pin_set is None and not route_default_for(route, suite):
             continue
         if suite in row["suite_routes"]:
-            return key, _land_recipe(row, route, suite)
+            return key, _land_recipe(row, route, suite, land_scheme)
     if pin_set is not None:
         raise RrfsInitError(f"no init producer for suite {suite!r} and pin set {pin_set!r}")
     return None
 
 
-def _land_recipe(producer, route, suite):
+def _land_recipe(producer, route, suite, land_scheme=None):
+    recipes = producer.get('soil_by_scheme', {})
     selected = route['suites'][route['suite_routes'][suite]]['config_lsm_scheme']
-    soil = producer.get('soil_by_scheme', {}).get(selected)
+    soil = recipes.get(land_scheme if land_scheme in recipes else selected)
     return producer if soil is None else {**producer, 'soil': soil}
+
+
+def producer_of_start(producer: tuple[str, Mapping[str, Any]], init: Path) -> tuple[str, Mapping[str, Any]]:
+    """The producer row with the soil column ``init`` was written with (RUC's nine levels or Noah's four layers).
+
+    The boundaries are made on the start's own file, and the producer refused a file whose soil is not its row's
+    ("template dimension nSoilLevels does not match the constructed contract")."""
+    from netCDF4 import Dataset
+    from ...netcdf_lock import NETCDF
+    key, row = producer
+    try:
+        with NETCDF, Dataset(str(init)) as data:
+            levels = len(data.dimensions["nSoilLevels"]) if "nSoilLevels" in data.dimensions else None
+    except OSError:
+        return producer  # the producer's own reader says what is wrong with the file
+    soil = next((soil for soil in (row["soil"], *row.get("soil_by_scheme", {}).values())
+                 if soil["n_soil_layers"] == levels), row["soil"])
+    return producer if soil is row["soil"] else (key, {**row, "soil": soil})
 
 
 def producer_suites() -> set[str]:
@@ -105,6 +129,10 @@ def producer_pin_arguments(forecast_args: Sequence[str]) -> list[str]:
         if flag == "--physics-pin-set":
             selected = value if equals else next(items, None)
     return [] if selected is None else ["--physics-pin-set", selected]
+
+
+START_NUMBERS_ENV = "WOOF_HEX_START_NUMBERS"
+START_NUMBERS = {"mass": "from-mass", "zero": "zero"}
 
 
 def add_boundary_recipe_argument(parser: Any) -> None:
@@ -362,7 +390,11 @@ def static_job(row: Mapping[str, Any], *, grid: Path, geog: Path, out: Path, val
     # The 250 m regional mesh needs four samples per side to give every cell a
     # land-use fraction. Keep the producer's factor on meshes that need no more.
     supersample_landuse = max(int(recipe["supersample_landuse"]), (supersample_30s + 1) // 2)
+    # A start in the fork's own text (exact mode, strict numerics) reads the fork's own static too: its pixels where MPAS-A
+    # lays them, and the satellite's blank pixels counted as bare ground.
+    form = {} if start_corrections.wanted(producer=True) else {"native_subpixels": True}
     return {"stage": "static", "config": {
+        **form,
         "nvegopt": recipe["nvegopt"], "gwd_topo_shift": recipe["gwd_topo_shift"],
         "gwd_cell_scaling": recipe["gwd_cell_scaling"], "grid_path": str(grid), "out_path": str(out),
         "geog": {key: str(geog / name) for key, name in datasets.items()},
@@ -418,6 +450,8 @@ def fork_static_request(job: Mapping[str, Any], worker: Path, producer_key: str,
     material = {"schema": KEY_SCHEMA, "kind": FORK_STATIC_KIND,
                 "worker": engine_identity(worker, registry)["class"], "abi": row["worker"]["abi"],
                 "producer": producer_key, "source_pin": row["source_pin"], "stage": job["stage"],
+                # A static stored before the blank satellite pixels were left out has bare towns; the fork's own keeps its key.
+                **({} if config.get("native_subpixels") else {"blank_plants": "left out"}),
                 "config": config, "grid_sha256": _sha256(Path(job["config"]["grid_path"])),
                 "geog": {name: _dataset_fingerprint(Path(path)) for name, path in sorted(job["config"]["geog"].items())}}
     return key_of(material), material
@@ -607,13 +641,37 @@ def case7_jobs(row: Mapping[str, Any], *, static: Path, met: Path, start_time: s
     if "seaice_cleanup" in c:
         case7["config"]["seaice_cleanup"] = c["seaice_cleanup"]
     if "absent_numbers" in c:
-        case7["config"]["absent_numbers"] = c["absent_numbers"]
+        case7["config"]["absent_numbers"] = start_numbers(c["absent_numbers"])
+    if repairs := start_corrections.wanted(producer=True):
+        case7["config"]["corrections"] = dict.fromkeys(repairs, True)
     return [prepare, case7]
 
 
+def start_numbers(rule: str) -> str:
+    """What a start does with a species whose first guess has mass and no number: the row's rule, or the environment's
+    (``mass`` makes the number from the mass, ``zero`` is NOAA's start program's)."""
+    import os
+
+    word = os.environ.get(START_NUMBERS_ENV, "").strip()
+    if not word:
+        return rule
+    if word not in START_NUMBERS:
+        raise RrfsInitError(f"{START_NUMBERS_ENV}={word!r} is not one of {', '.join(START_NUMBERS)}")
+    return START_NUMBERS[word]
+
+
 def case9_jobs(row: Mapping[str, Any], *, init: Path, start_time: str, intervals: Sequence[tuple[str, Path]],
-               nfglevels: int, out_dir: Path, carrier: Path, aerosols: Path) -> list[dict[str, Any]]:
-    """The grid carrier (from the case-7 init) and one ``case9`` job over every boundary time."""
+               nfglevels: int, out_dir: Path, carrier: Path, aerosols: Path,
+               hydrometeors: str | None = None, condensate_load: bool | None = None,
+               start_repairs: Sequence[str] | None = None) -> list[dict[str, Any]]:
+    """The grid carrier (from the case-7 init) and one ``case9`` job over every boundary time.
+
+    A first guess with cloud for the whole column only (ECMWF's open data) has it put on the layers at every boundary
+    time, as ``_column_cloud`` does in the start; ``hydrometeors`` is the start's ``--first-guess-hydrometeors``.
+    ``condensate_load``: the columns carry the weight of their cloud and rain, as the start does after its condensate
+    balance (None: what the receipt beside ``init`` says). Graupel that arrives without a number gets TEMPO's own and
+    its volume. ``start_repairs``: the repairs of the air column the start took (``start_corrections``; None: what the
+    receipt beside ``init`` says). NOAA's own recipe and strict numerics take none of these: they are the fork's case 9."""
 
     decl = declarations(row, start_time, "artifact")
     artifact = {"stage": "artifact", "config": {
@@ -635,7 +693,70 @@ def case9_jobs(row: Mapping[str, Any], *, init: Path, start_time: str, intervals
     # Omission is the worker's established true default; only an explicit recipe overrides it.
     if "aerosol_climatology" in lbc:
         case9["config"]["aerosol_climatology"] = lbc["aerosol_climatology"]
+    from ... import numerics
+    from ...column_cloud import column_only, switched_off
+    # Named only where it does something: a worker from before the switch refuses a key it does not know.
+    if hydrometeors != "no" and not numerics.is_strict() and not switched_off() and column_only(intervals[0][1]):
+        case9["config"]["column_cloud"] = True
+    if lbc["absent_numbers"] == "from-mass" and lbc["hydrometeors_rrfs"] and not numerics.is_strict():
+        from ...init_balance import start_was_balanced
+        case9["config"]["tempo_graupel"] = True
+        if start_was_balanced(init) if condensate_load is None else condensate_load:
+            case9["config"]["condensate_load"] = True
+        repairs = (start_corrections.wanted_at_the_edges(init) if start_repairs is None else
+                   [name for name in start_repairs if start_corrections.CORRECTIONS[name].edges])
+        if repairs:
+            case9["config"]["corrections"] = dict.fromkeys(repairs, True)
     return [artifact, case9]
+
+
+#: Case-9 switches a worker from before them refuses, and what its ``--capabilities`` calls each.
+BOUNDARY_SWITCHES = {"condensate_load": ("lbc_condensate_load", "the pressure above a storm on the edge is too high by "
+                                         "the weight of its cloud and rain"),
+                     "tempo_graupel": ("lbc_tempo_graupel", "graupel coming over the edge has no volume and TEMPO reads "
+                                       "it as its densest class")}
+
+
+def _capabilities(worker: Path) -> dict[str, Any]:
+    """What ``worker`` says of itself; nothing for one from before the question."""
+    probe = subprocess.run([str(worker), "--capabilities"], capture_output=True, text=True)
+    try:
+        known = json.loads(probe.stdout) if probe.returncode == 0 else {}
+    except ValueError:
+        known = {}
+    return known if isinstance(known, dict) else {}
+
+
+def switches_worker_takes(worker: Path, jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``jobs`` without the switches and the start's repairs (``start_corrections``) that ``worker`` does not know, each
+    named on stderr with what it leaves."""
+    import sys
+
+    asked = [name for name in BOUNDARY_SWITCHES if any(name in job["config"] for job in jobs)]
+    repairs = [name for name in start_corrections.CORRECTIONS
+               if any(name in job["config"].get("corrections", ()) for job in jobs)]
+    if not asked and not repairs:
+        return jobs
+    known = _capabilities(worker)
+    missing = [name for name in asked if known.get(BOUNDARY_SWITCHES[name][0]) is not True]
+    for name in missing:
+        print(f"WARNING {worker} does not take {name}: {BOUNDARY_SWITCHES[name][1]}. Stage the rw_mpas_init_v831 of "
+              "this release (woof fetch-bridges)", file=sys.stderr, flush=True)
+    listed = known.get("corrections")
+    held = start_corrections.taken(worker, repairs, listed if isinstance(listed, list) else ())
+    kept = []
+    for job in jobs:
+        config = {k: v for k, v in job["config"].items() if k not in missing and k != "corrections"}
+        if names := [name for name in job["config"].get("corrections", ()) if name in held]:
+            config["corrections"] = dict.fromkeys(names, True)
+        kept.append({**job, "config": config})
+    return kept
+
+
+def _start_repairs(asked: Sequence[Mapping[str, Any]], run: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The start receipt's line on the repairs ``asked`` for and those the worker took."""
+    names = lambda jobs: [name for job in jobs for name in job["config"].get("corrections", ())]  # noqa: E731
+    return start_corrections.record(names(asked), names(run))
 
 
 def _four_layer_soil(row: Mapping[str, Any], met: Path, case7_met: Path, levels: int, work: Path, *,
@@ -644,7 +765,8 @@ def _four_layer_soil(row: Mapping[str, Any], met: Path, case7_met: Path, levels:
 
     Four layers take the step in ``ruc_soil`` unless the start program's own arithmetic is named; nine levels and
     every other land model's layers pass as they are. The last item returns the receipt of what ran."""
-    from ...cycle.soil_wetness import source_soil_model
+    from ...cycle.soil_wetness import source_soil_model, warn_of_unknown_soil
+    from ...frozen_soil import soil_label
     from ...init_door import first_guess_soil
     from ...ruc_soil import build_levels, carry_layers, step_choice
 
@@ -654,7 +776,9 @@ def _four_layer_soil(row: Mapping[str, Any], met: Path, case7_met: Path, levels:
     if levels != 4:
         return case7_met, levels, lambda init: {**record, "moisture": "as published: the source's nine levels are RUC's"}
     fields, spacing = first_guess_soil(met)
+    label = soil_label(met)
     model, published = source_soil_model(fields)
+    warn_of_unknown_soil(model, published)
     record.update(source_soil_model=model, source_layers_cm=[list(v) for v in published])
     try:
         step, chosen_by = step_choice(row, named)
@@ -668,9 +792,138 @@ def _four_layer_soil(row: Mapping[str, Any], met: Path, case7_met: Path, levels:
     def build(init: Path) -> dict[str, Any]:
         (work / "ruc-layers.met").unlink()
         return {**record, "ruc_soil_step": step, "chosen_by": chosen_by,
-                **build_levels(init, layers, source_model=model, spacing_deg=spacing, convert=remap != "off")}
+                **build_levels(init, layers, source_model=model, spacing_deg=spacing, convert=remap != "off", step=step,
+                               soil_source=label)}
 
     return work / "ruc-layers.met", 9, build
+
+
+def _snow_by_height(out: Path, met: Path, ruc_step: str | None, density: dict[str, Any]) -> dict[str, Any]:
+    """The source's snow kept to the heights its own points have it at (``snow_placement``); its receipt."""
+    from ...cycle.soil_wetness import source_soil_model
+    from ...init_door import first_guess_soil
+    from ...snow_placement import place_snow
+    try:
+        return place_snow(out, met, source_model=source_soil_model(first_guess_soil(Path(met))[0])[0],
+                          ruc_step=ruc_step, density=density)
+    except Exception as error:
+        out.unlink(missing_ok=True)
+        raise RrfsInitError(f"the source's snow could not be placed by height and the init was removed: {error}") from error
+
+
+def _ice_thickness(out: Path, met: Path, surface_met=None) -> dict[str, Any]:
+    """The source's own sea-ice thickness in the init (ice_thickness), with its receipt."""
+    from ...ice_thickness import place_thickness
+    try:
+        return place_thickness(out, met, surface_met)
+    except Exception as error:
+        out.unlink(missing_ok=True)
+        raise RrfsInitError(f"the source's sea-ice thickness could not be given to the init, which was removed: {error}") from error
+
+
+def _ice_column(out: Path, met: Path) -> dict[str, Any]:
+    """The source's own temperatures down its ice (``ice_column``); its receipt."""
+    from ...ice_column import place_column
+    try:
+        return place_column(out, met)
+    except Exception as error:
+        out.unlink(missing_ok=True)
+        raise RrfsInitError(f"the source's ice temperatures could not be given to the init, which was removed: {error}") from error
+
+
+def _snow_depth(out: Path, met: Path, placed: dict[str, Any]) -> dict[str, Any]:
+    """The source's own snow depth in place of a fixed density (``snow_depth``); its receipt."""
+    from ...snow_depth import place_depth
+    try:
+        return place_depth(out, met, placed)
+    except Exception as error:
+        out.unlink(missing_ok=True)
+        raise RrfsInitError(f"the source's snow depth could not be given to the init, which was removed: {error}") from error
+
+
+def _observed_snow(out: Path, start_time: str) -> dict[str, Any]:
+    """The US snow analysis at the hour of the start in place of the source's snow (``snow_analysis``); its receipt."""
+    from ...snow_analysis import observed_snow
+    try:
+        return observed_snow(out, start_time)
+    except Exception as error:
+        out.unlink(missing_ok=True)
+        raise RrfsInitError(f"the snow analysis could not be given to the init, which was removed: {error}") from error
+
+
+def _frozen_soil(out: Path, met: Path) -> dict[str, Any]:
+    """Soil that the source holds frozen and too cold, repaired after the snow is laid (``frozen_soil``); its receipt."""
+    import sys
+
+    from ...frozen_soil import repair, spoken
+    try:
+        receipt = repair(out, met)
+    except Exception as error:
+        out.unlink(missing_ok=True)
+        raise RrfsInitError(f"the source's frozen soil could not be repaired and the init was removed: {error}") from error
+    if line := spoken(receipt):
+        print(line, file=sys.stderr, flush=True)
+    return receipt
+
+
+def _ridge_temperature(out: Path, met: Path) -> dict[str, Any]:
+    """Skin and upper soil of ground above the source's own, by the fall of the source's air (``ridge_temperature``); its
+    receipt."""
+    from ...ridge_temperature import carry
+    try:
+        return carry(out, met)
+    except BaseException as error:
+        out.unlink(missing_ok=True)
+        raise RrfsInitError(f"the temperature of high ground could not be given to the init, which was removed: {error}") from error
+
+
+def _column_cloud(out: Path, met: Path, wanted: bool = True) -> dict[str, Any]:
+    """The cloud of a source that publishes it for the whole column, put into the start's levels (``column_cloud``)."""
+    from ... import numerics
+    from ...column_cloud import place_cloud
+    try:
+        return place_cloud(out, met, wanted=wanted and not numerics.is_strict())
+    except Exception as error:
+        out.unlink(missing_ok=True)
+        raise RrfsInitError(f"the source's cloud could not be placed and the init was removed: {error}") from error
+
+
+def _open_water(out: Path, met: Path, start_time: str, sfc_met: Path | None = None) -> dict[str, Any]:
+    """Open water takes the source's own water temperature, and a small lake that of the soil round it and the ice of
+    the day's map (``water_start``); its receipt. ``sfc_met``: the surface file whose sea the worker read, which stays.
+    The worker interpolates the skin over land and water alike. Strict numerics keeps
+    the worker's bytes."""
+    from ... import numerics
+    from ...water_start import inland_water_pass
+
+    if numerics.is_strict():
+        return {"applied": False, "reason": "strict numerics: the producer's own skin temperature"}
+    try:
+        return inland_water_pass(out, met, {}, mask=True, start_time=start_time, sfc_met=sfc_met)
+    except BaseException as error:
+        out.unlink(missing_ok=True)
+        raise RrfsInitError(f"the source's water temperature could not be given to the init, which was removed: "
+                            f"{error}") from error
+
+
+def _sea_ice_share(out: Path, met: Path, start_time: str) -> dict[str, Any]:
+    """The open water between the floes where the source gives ice as yes or no (``sea_ice_share``); its receipt."""
+    from ...sea_ice_share import place_share
+    try:
+        return place_share(out, met, start_time)
+    except BaseException as error:
+        out.unlink(missing_ok=True)
+        raise RrfsInitError(f"the share of sea ice could not be given to the init, which was removed: {error}") from error
+
+
+def _observed_lakes(out: Path, start_time: str) -> dict[str, Any]:
+    """The Great Lakes' ice and water temperature from the day's lake analysis (``lake_analysis``); its receipt."""
+    from ...lake_analysis import observed_lakes
+    try:
+        return observed_lakes(out, start_time)
+    except BaseException as error:
+        out.unlink(missing_ok=True)
+        raise RrfsInitError(f"the lake analysis could not be written and the init was removed: {error}") from error
 
 
 def init_on_template(*, suite: str, template: Path, met: Path, out: Path, start_time: str,
@@ -708,10 +961,24 @@ def init_on_template(*, suite: str, template: Path, met: Path, out: Path, start_
                      nfglevels=nfglevels, nfgsoillevels=soil_levels, artifact=template,
                      out=out, levels_file=out.parent / "unused-levels.txt", aerosols=aerosols,
                      regional=True)[1:]
+    asked, jobs = jobs, switches_worker_takes(worker, jobs)
+    repairs = _start_repairs(asked, jobs)
     stages = run_jobs(worker, jobs, out.parent / "template-init-logs")
     shutil.rmtree(out.parent / "template-init-soil", ignore_errors=True)
     _refuse_cold_land_soil(out, row, soil_levels)
     source_soil = build_soil(out) if build_soil else None
+    water = _open_water(out, Path(met), start_time)
+    share = _sea_ice_share(out, Path(met), start_time)
+    lakes = _observed_lakes(out, start_time)
+    density: dict[str, Any] = {}
+    snow = _snow_by_height(out, met, (source_soil or {}).get("ruc_soil_step"), density)
+    depth = _snow_depth(out, met, density)
+    seen_snow = _observed_snow(out, start_time)
+    ridges = _ridge_temperature(out, Path(met))
+    frozen = _frozen_soil(out, Path(met))
+    thickness = _ice_thickness(out, met)
+    ice_column = _ice_column(out, met)
+    cloud = _column_cloud(out, met)
     shutil.rmtree(out.parent / "template-init-ruc-soil", ignore_errors=True)
     balance_enabled, balance_by = balance_choice(
         None if condensate_balance is None else ("yes" if condensate_balance else "no"))
@@ -720,11 +987,17 @@ def init_on_template(*, suite: str, template: Path, met: Path, out: Path, start_
     except ValueError as error:
         out.unlink(missing_ok=True)
         raise RrfsInitError(f"the condensate balance refused this init and the incomplete file was removed: {error}") from error
+    from ...start_two_metre import keep
+    two_metre = keep(out, met)
     if Path(soil_met) != Path(met):
         Path(soil_met).unlink()
     result = {"producer": key, "vertical_template": str(template), "stages": stages,
               "first_guess": {"nfglevels": nfglevels, "nfgsoillevels": soil_levels},
-              "soil_handover": soil_handover, "condensate_balance": balance_receipt}
+              "soil_handover": soil_handover, "condensate_balance": balance_receipt, "snow_by_height": snow,
+              "snow_depth": depth, "observed_snow": seen_snow, "ridge_temperature": ridges, "frozen_soil": frozen,
+              "ice_thickness": thickness,
+              "ice_column": ice_column, "column_cloud": cloud, "start_two_metre": two_metre, "open_water": water,
+              "sea_ice_share": share, "observed_lakes": lakes, start_corrections.RECEIPT: repairs}
     if soil_note:
         result["first_guess_soil"] = soil_note
     if source_soil:
@@ -792,8 +1065,13 @@ def publish_prepared(target: str | None, artifact: Path):
 
 def run_jobs(worker: Path, jobs: Sequence[Mapping[str, Any]], logs: Path, after=None) -> list[dict[str, Any]]:
     """Run each job through the worker (its stdin is the job); every stage is Rust on all cores.  ``after(job)`` runs
-    once each job has ended well (publish_prepared)."""
+    once each job has ended well (publish_prepared).
 
+    A worker from before the repairs of the start lays the static's pixels as the fork does and refuses the word for it, and
+    an exact start beside it would stop there; it gets the job without the word."""
+    if any("native_subpixels" in job.get("config", ()) for job in jobs) and "corrections" not in _capabilities(worker):
+        jobs = [{**job, "config": {k: v for k, v in job.get("config", {}).items() if k != "native_subpixels"}}
+                for job in jobs]
     receipts = []
     logs.mkdir(parents=True, exist_ok=True)
     for index, job in enumerate(jobs):
@@ -830,6 +1108,7 @@ def run_boundary_jobs(worker:Path,jobs:list[dict[str,Any]],logs:Path,*,wait_for_
     import sys
     from ...lbc_stream import READY, atomic_json, file_name
 
+    jobs=switches_worker_takes(worker,jobs)
     probe=subprocess.run([str(worker),"--capabilities"],capture_output=True,text=True)
     try:
         streaming=probe.returncode==0 and json.loads(probe.stdout).get("lbc_ready_markers") is True
@@ -1111,6 +1390,8 @@ def run_rrfs_init(arguments: Any, producer: tuple[str, Mapping[str, Any]]) -> in
                        artifact=work / "artifact.nc", out=out, levels_file=levels, aerosols=aerosols,
                        regional=regional, sfc_met=getattr(arguments, "sfc_met", None),
                        seaice_met=getattr(arguments, "seaice_met", None), version=__version__)
+    asked, jobs = jobs, switches_worker_takes(worker, jobs)
+    repairs = _start_repairs(asked, jobs)
     import os
     receipts = run_jobs(worker, jobs, work / "logs",
                         after=publish_prepared(os.environ.get(PREPARED_TEMPLATE_ENV), work / "artifact.nc"))
@@ -1122,6 +1403,18 @@ def run_rrfs_init(arguments: Any, producer: tuple[str, Mapping[str, Any]]) -> in
     shutil.rmtree(work / "first-guess-soil", ignore_errors=True)
     _refuse_cold_land_soil(out, row, soil_levels)
     source_soil = build_soil(out) if build_soil else None
+    water = _open_water(out, Path(met), arguments.start_time, getattr(arguments, "sfc_met", None))
+    share = _sea_ice_share(out, Path(met), arguments.start_time)
+    lakes = _observed_lakes(out, arguments.start_time)
+    density: dict[str, Any] = {}
+    snow = _snow_by_height(out, met, (source_soil or {}).get("ruc_soil_step"), density)
+    depth = _snow_depth(out, met, density)
+    seen_snow = _observed_snow(out, arguments.start_time)
+    ridges = _ridge_temperature(out, Path(met))
+    frozen = _frozen_soil(out, Path(met))
+    thickness = _ice_thickness(out, met, getattr(arguments, "sfc_met", None))
+    ice_column = _ice_column(out, met)
+    cloud = _column_cloud(out, met, getattr(arguments, "first_guess_hydrometeors", None) != "no")
     from ...init_balance import balance_choice, complete_init
     balance_enabled, balance_by = balance_choice(getattr(arguments, "condensate_balance", None))
     try:
@@ -1130,6 +1423,8 @@ def run_rrfs_init(arguments: Any, producer: tuple[str, Mapping[str, Any]]) -> in
         # The balance writes block by block: a refusal part way leaves a half-balanced file.
         out.unlink(missing_ok=True)
         raise RrfsInitError(f"the condensate balance refused this init and the incomplete file was removed: {error}") from error
+    from ...start_two_metre import keep
+    two_metre = keep(out, met)
     lbc_files: list[str] = []
     lbc_met = list(getattr(arguments, "lbc_met", None) or [])
     _, boundary_record = boundary_recipe(row, getattr(arguments, "boundary_recipe", None), [])
@@ -1146,8 +1441,11 @@ def run_rrfs_init(arguments: Any, producer: tuple[str, Mapping[str, Any]]) -> in
         lbc_dir.mkdir(parents=True, exist_ok=True)
         receipts += run_boundary_jobs(worker, case9_jobs(row, init=out, start_time=arguments.start_time,
                                                 intervals=intervals, nfglevels=arguments.nfglevels,
-                                                out_dir=lbc_dir, carrier=work / "carrier.nc",
-                                                aerosols=aerosols), work / "logs-lbc",
+                                                out_dir=lbc_dir, carrier=work / "carrier.nc", aerosols=aerosols,
+                                                hydrometeors=getattr(arguments, "first_guess_hydrometeors", None),
+                                                condensate_load=balance_enabled,
+                                                start_repairs=repairs["applied"]),
+                                                work / "logs-lbc",
                                                 wait_for_all=getattr(arguments,"wait_for_all_boundaries",False))
         lbc_files = sorted(str(p) for p in lbc_dir.glob("lbc.*.nc") if p.with_name(p.name+".ready.json").exists()) \
             if any(r.get("result",{}).get("background_pid") for r in receipts) else sorted(str(p) for p in lbc_dir.glob("lbc.*.nc"))
@@ -1169,7 +1467,19 @@ def run_rrfs_init(arguments: Any, producer: tuple[str, Mapping[str, Any]]) -> in
         "soil_handover": soil_handover,
         **({"first_guess_soil": soil_note} if soil_note else {}),
         **({"source_soil": source_soil} if source_soil else {}),
+        "snow_by_height": snow,
+        "snow_depth": depth, "observed_snow": seen_snow,
+        "ridge_temperature": ridges,
+        "frozen_soil": frozen,
+        "ice_thickness": thickness,
+        "ice_column": ice_column,
+        "column_cloud": cloud,
+        "open_water": water,
+        "sea_ice_share": share,
+        "observed_lakes": lakes,
+        "start_two_metre": two_metre,
         "stages": receipts,
+        start_corrections.RECEIPT: repairs,
         "condensate_balance": balance_receipt,
         "output": {"path": str(out), "bytes": out.stat().st_size, "sha256": _sha256(out)},
         "lbc": lbc_files,
@@ -1385,7 +1695,7 @@ def fork_soil_first_guess(row: Mapping[str, Any], met: Path, nfgsoillevels: int,
 def run_rrfs_lbc(producer: tuple[str, Mapping[str, Any]], *, init: Path, intervals: Sequence[tuple[str, Path]],
                  nfglevels: int, out_dir: Path, worker: str | Path | None = None,
                  wif_climatology: Path | None = None, recipe: str | None = None,
-                 wait_for_all: bool = False) -> dict[str, Any]:
+                 wait_for_all: bool = False, hydrometeors: str | None = None) -> dict[str, Any]:
     """The producer's case-9 boundaries alone, on a carrier made from its own case-7 init.
 
     ``intervals`` are ``(YYYY-MM-DD_HH:MM:SS, WPS intermediate)`` from the start time through the stop
@@ -1419,7 +1729,8 @@ def run_rrfs_lbc(producer: tuple[str, Mapping[str, Any]], *, init: Path, interva
     aerosols = resolve_aerosol_table(wif_climatology)
     receipts = run_boundary_jobs(resolved, case9_jobs(row, init=Path(init), start_time=intervals[0][0],
                                              intervals=list(intervals), nfglevels=int(nfglevels),
-                                             out_dir=out_dir, carrier=work / "carrier.nc", aerosols=aerosols),
+                                             out_dir=out_dir, carrier=work / "carrier.nc", aerosols=aerosols,
+                                             hydrometeors=hydrometeors),
                         work / "logs",wait_for_all=wait_for_all)
     (work / "carrier.nc").unlink(missing_ok=True)
     background=any(r.get("result",{}).get("background_pid") for r in receipts)

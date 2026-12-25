@@ -92,6 +92,8 @@ def test_closed_limiter_is_the_door_default_of_fast_numerics_only(monkeypatch, n
     assert MARKERS[name] not in module_source(name)
     monkeypatch.delenv(thompson_closed.ENV)
     monkeypatch.setenv("WOOF_FAST_DEFAULTS", "1")
+    from woof import numerics
+    monkeypatch.setattr(numerics, "_mode", None)         # a strict run is its own process
     monkeypatch.setenv("GPUWM_NUMERICS", "strict")
     assert thompson_closed.enabled() is False            # strict keeps WRF word for word
     monkeypatch.setenv(thompson_closed.ENV, "1")
@@ -172,6 +174,23 @@ def test_tempo_headers_are_patched_only_in_a_copy(monkeypatch, tmp_path):
     assert wanted == set(micro_w30.SHARED_HEADERS)
     for name in wanted:
         assert (patched.parent / name).read_bytes() == (KERNELS / name).read_bytes()
+
+
+@pytest.mark.parametrize("moments", ["upstream", "mass"])
+@pytest.mark.parametrize("column", ["tempo_fast", "tempo_mixed"])
+def test_tempo_in_binary32_and_mixed_is_composed_from_the_copy(monkeypatch, tmp_path, column, moments):
+    """THE BREAKAGE THIS PREVENTS (21 Dec 2026): the rule for a cloud frozen whole (tempo_fast.taken_whole) looked for two
+    lines this switch rewrites, and TEMPO refused to start in 32 bits and in the mixed column with WOOF_MICRO_W30=1."""
+    import importlib
+    import re
+    from woof.core import tempo_runtime
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    _fast(monkeypatch, "1")
+    compose = importlib.import_module(f"woof.core.{column}").kernel_source
+    with micro_w30.tempo_headers("v3.2.5"):
+        text = compose(tempo_runtime.kernel_dir("v3.2.5"), moments)
+    assert text.count("qi1d[k]+=xrc; qc1d[k]=0.0") == 1, "the copy's own form of the frozen cloud is not in the kernel"
+    assert not re.search(r"q[ci]ten\[k\] *(\+=|-=|= *-?q[ci])", text), "a tendency of cloud or ice is left to round"
 
 
 def test_the_tempo_runtime_is_built_from_the_copy_only_inside_the_context(monkeypatch, tmp_path):

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from woof.core.health import HealthCheckError
+from conftest import requires_cupy
 from woof.io import restart
 from woof.stability_recovery import NestedHealthRecovery
 from test_stability_recovery import _checkpoint, _health_error
@@ -17,6 +18,10 @@ def _events(capsys):
             if line.startswith(prefix)]
 
 
+# NEEDS CUPY INSTALLED, and opens no device: the recovery restores a real checkpoint, and the restore imports
+# woof.core.microphysics (its spec-zone ring guard), which imports CuPy at module scope.  On an install without
+# CuPy, as the public CPU job is, the restore raised ModuleNotFoundError and no recovery was tested.
+@requires_cupy
 def test_retry_attempt_is_durable_and_visible_before_restore(
         monkeypatch, tmp_path, capsys):
     model, exp, checkpoint = _checkpoint(monkeypatch, tmp_path)
@@ -101,6 +106,7 @@ def test_failed_restore_preserves_visible_retry_and_cause(
     assert failed["stability_recovery_receipt"] == str(recovery.receipt_path.resolve())
 
 
+@requires_cupy
 def test_two_retries_have_distinct_ids_and_visible_phases(
         monkeypatch, tmp_path, capsys):
     model, exp, _ = _checkpoint(monkeypatch, tmp_path)

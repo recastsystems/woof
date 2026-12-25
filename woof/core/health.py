@@ -1669,6 +1669,7 @@ class StoreHealthValidator:
         self._device_validator = (StateHealthValidator(
             bundle.template, field_provider=self._device_fields)
             if self.device else None)
+        self._slabs = None
 
     @property
     def host_scan_bytes(self) -> int:
@@ -1686,11 +1687,40 @@ class StoreHealthValidator:
             p_top=getattr(self.bundle.base, 'p_top', None), device=True)
         return fields
 
+    def _slabs_healthy(self, phase):
+        """Whether every card's slab passes the rules, each scanned where it lives; its report, else None.
+
+        The slabs cover the domain, so a pass is the domain's pass and nothing comes to the host.  A slab that fails
+        (a halo one exchange old can) sends the domain to the whole-store scan below, which decides and names the cell.
+        That scan downloads the store: 1.4 s of every fourth root step for 500 x 450 and 900 x 840 cells on two cards.
+        """
+        import cupy as cp
+        run = getattr(self.bundle, "_ranked", None)
+        if run is None or run.closed or run.hosts:
+            return None
+        started = time.perf_counter()
+        if self._slabs is None or self._slabs[0] is not run:
+            self._slabs = (run, [None] * len(run.tiles))
+        status = 0
+        for rank, (dev, stream, tile) in enumerate(zip(run.devices, run.compute_streams, run.tiles)):
+            with cp.cuda.Device(dev), stream:
+                if self._slabs[1][rank] is None:
+                    self._slabs[1][rank] = StateHealthValidator(tile)
+                report = self._slabs[1][rank].validate(phase=phase)
+            if not report.ok:
+                return None
+            status |= report.status_bits
+        self.coverage = {"road": "each card scanned its own slab", "seconds": time.perf_counter() - started}
+        return ValidationReport(True, status, phase=phase)
+
     def validate(self, *, phase=None):
         if self._device_validator is not None:
             started = time.perf_counter()
             report = self._device_validator.validate(phase=phase)
             self.coverage['seconds'] = time.perf_counter() - started
+            return report
+        report = self._slabs_healthy(phase)
+        if report is not None:
             return report
         report, self.coverage = validate_store_fields(
             self.bundle.template, self.carriers, self.bundle.store,

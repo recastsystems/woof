@@ -86,7 +86,7 @@ def test_a_complete_shared_archive_is_read_and_not_fetched(two_roots,
 
     _, shared = two_roots
     monkeypatch.setattr(geog_assets, "validate_dataset_dir",
-                        lambda root, name: (True, "verified"))
+                        lambda root, name, **_: (True, "verified"))
 
     def no_network(*_a, **_k):
         raise AssertionError("a complete archive must not download")
@@ -111,7 +111,7 @@ def test_a_shared_archive_this_account_cannot_write_is_refused_with_the_remedy(
         two_roots, monkeypatch, capsys):
     _, shared = two_roots
     monkeypatch.setattr(geog_assets, "validate_dataset_dir",
-                        lambda root, name: (False, "missing"))
+                        lambda root, name, **_: (False, "missing"))
 
     def no_network(*_a, **_k):
         raise AssertionError("refused before any download")
@@ -139,7 +139,7 @@ def test_a_download_folder_another_account_made_is_refused_with_the_remedy(
 
     _, shared = two_roots
     monkeypatch.setattr(geog_assets, "validate_dataset_dir",
-                        lambda root, name: (False, "missing"))
+                        lambda root, name, **_: (False, "missing"))
 
     def no_network(*_a, **_k):
         raise AssertionError("refused before any download")

@@ -419,12 +419,10 @@ def _fill_outputs(iscloudy, ciwp, clwp, cswp, rei, rel, res, band_index, bands):
 # Section 11 takes mcica arrays as (NGPTLW, ncol, nlay)), so no
 # alternate layout or transpose helper is needed.
 #
-# Only icld=2 is implemented on the device; every other icld raises
-# NotImplementedError HOST-SIDE before any upload or launch, and the
-# NumPy port above keeps serving icld 1/3/4/5.  hgt, idcor, juldat and
-# lat are accepted and shape-checked for signature parity, but cannot
-# influence icld=2 output (the decorrelation length only feeds the
-# icld=4/5 exponential overlaps), so hgt is never uploaded.
+# icld 1, 3, 4 and 5 run kernels/rrtmg_mcica_overlap.cu, column layout
+# only; icld=2 keeps its own kernels.  hgt, idcor, juldat and lat are
+# shape-checked for every icld and read by 4 and 5 alone (the
+# decorrelation length of the exponential overlaps).
 #
 # Chunking: columns are processed in ncol_chunk-wide chunks whose only
 # transient is the raw CDF slab (mcica_device_vram_bytes); each
@@ -568,6 +566,66 @@ def _mcica_cloudy_kernel(name):
     if key not in _MCICA_CLOUDY_KERNELS:
         _MCICA_CLOUDY_KERNELS[key] = _mcica_cloudy_module().get_function(name)
     return _MCICA_CLOUDY_KERNELS[key]
+
+
+#: Kernels of WRF's other overlaps (kernels/rrtmg_mcica_overlap.cu).
+MCICA_OVERLAP_KERNEL_NAMES = ("rmco_states", "rmco_walk_fill_column")
+_MCICA_OVERLAP_KERNELS = {}
+
+
+def _mcica_overlap_kernel(name):
+    """rrtmg_mcica_wrf.cu followed by rrtmg_mcica_overlap.cu, one NVRTC unit
+    with the stock module's options, compiled on the first use."""
+    import cupy as cp
+    device = int(cp.cuda.Device().id)
+    if (device, name) not in _MCICA_OVERLAP_KERNELS:
+        import os
+        from woof import nvrtc_ptx_cache as _cc
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "kernels", "rrtmg_mcica_overlap.cu")
+        with open(path, encoding="utf-8") as fh:
+            source = _mcica_wrf_source() + "\n" + fh.read()
+        options = ("-std=c++17", "--ftz=false")
+        ptx, _mapping = _cc.compile_using_nvrtc(
+            source, options, None, "rrtmg_mcica_overlap.cu")
+        mod = cp.cuda.function.Module()
+        mod.load(ptx.encode() if isinstance(ptx, str) else ptx)
+        from woof.certify.kernel_manifest import record_module
+        record_module("woof.core.rrtmg_mcica:wrf_overlap", source=source,
+                      options=options, module=None)
+        for each in MCICA_OVERLAP_KERNEL_NAMES:
+            _MCICA_OVERLAP_KERNELS[device, each] = mod.get_function(each)
+    return _MCICA_OVERLAP_KERNELS[device, name]
+
+
+def _device_alpha(cp, overlap, idcor, juldat, lat, hgt_d, cldf_d):
+    """alpha(col, lay) of the exponential overlaps: the statements of
+    _decorr_len and _generate_stochastic_clouds, one binary32 rounding each,
+    with the C library's expf (woof.core.noahmp_slab_libm)."""
+    from woof.core.noahmp_slab_libm import slab_expf
+    ncol, nlay = hgt_d.shape
+    if int(idcor) == 1:
+        # am3 is the sun's latitude of the season; one length per column.
+        sign, day = (-4.0, 272) if int(juldat) > 181 else (4.0, 91)
+        am3 = np.float32(np.float32(np.float32(np.float32(sign) * _AMR)
+                                    / np.float32(365.0))
+                         * np.float32(int(juldat) - day))
+        lat_d = cp.broadcast_to(cp.asarray(lat, dtype=cp.float32).reshape(-1),
+                                (ncol,))
+        diff = lat_d - am3
+        arg = -((diff * diff) / np.float32(_AM4 * _AM4))
+        length = (_AM1 + _AM2 * slab_expf(arg)) * np.float32(1.0e3)
+    else:
+        length = cp.full(ncol, _ZO_DEFAULT, dtype=cp.float32)
+    zo_inv = _F32_ONE / length
+    alpha = cp.zeros((ncol, nlay), dtype=cp.float32)
+    thick = hgt_d[:, 1:] - hgt_d[:, :-1]
+    alpha[:, 1:] = slab_expf(cp.ascontiguousarray(-(thick * zo_inv[:, None])))
+    if overlap == 5:
+        # A clear layer between two cloudy ones decorrelates them.
+        cloud = cldf_d >= _CLDMIN
+        alpha[:, 1:][~cloud[:, 1:] & cloud[:, :-1]] = _F32_ZERO
+    return alpha
 
 
 def mcica_gpu_preflight(force=False):
@@ -760,7 +818,8 @@ def _gpu_generate_subcolumns(ncol, nlay, ngpt, icld, permuteseed, irng,
                              play, cldfrac, hgt, percol_srcs, band_srcs,
                              nbnd, band_offsets, out_specs, passthrough,
                              ncol_chunk, stage_probe=None, layout="gpoint",
-                             fused=None, states=None):
+                             fused=None, states=None, idcor=0, juldat=0,
+                             lat=0.0):
     """Shared device driver for both generator sides (see wrappers).
 
     ``fused`` selects the kernel route of the column layout: the fused
@@ -776,11 +835,14 @@ def _gpu_generate_subcolumns(ncol, nlay, ngpt, icld, permuteseed, irng,
     column's states depend only on its own play and the permute seed, so a
     row slice of a whole-batch states array is that window's states."""
     # Fail closed BEFORE any cupy import, upload or launch.
-    if int(icld) != MCICA_DEVICE_ICLD:
+    overlap = int(icld)
+    _check_icld(overlap)
+    stock = overlap == MCICA_DEVICE_ICLD
+    if not stock and (layout != "column" or fused is False):
         raise NotImplementedError(
-            f"the device McICA subcolumn path implements only icld=2 "
-            f"(maximum-random overlap); got icld={int(icld)}.  Other "
-            f"overlap settings stay on the NumPy generators")
+            f"icld={overlap} runs on the device in the column layout, "
+            "through its fused kernels; the g-point layout and the staged "
+            "kernels are maximum-random (icld=2) only")
     if int(irng) != 0:
         raise NotImplementedError(
             "irng != 0 selects the Mersenne-Twister generator, which "
@@ -792,8 +854,9 @@ def _gpu_generate_subcolumns(ncol, nlay, ngpt, icld, permuteseed, irng,
         fused = layout == "column"
     if fused and layout != "column":
         raise ValueError("the fused McICA kernels write the column layout only")
-    if states is not None and not fused:
-        raise ValueError("precomputed stream states feed the fused route only")
+    if states is not None and not (fused and stock):
+        raise ValueError("precomputed stream states feed the fused icld=2 "
+                         "route only")
     ncol = int(ncol)
     nlay = int(nlay)
     if nlay < 4:
@@ -807,7 +870,7 @@ def _gpu_generate_subcolumns(ncol, nlay, ngpt, icld, permuteseed, irng,
     mcica_gpu_preflight()
     play_d = _mcica_dev_f32(cp, play, (ncol, nlay), "play")
     cldf_d = _mcica_dev_f32(cp, cldfrac, (ncol, nlay), "cldfrac")
-    # hgt cannot influence icld=2 output; validate the shape only.
+    # Only the exponential overlaps read hgt; validate the shape for all.
     hgt_shape = tuple(hgt.shape if hasattr(hgt, "shape")
                       else np.shape(hgt))
     if hgt_shape != (ncol, nlay):
@@ -852,8 +915,18 @@ def _gpu_generate_subcolumns(ncol, nlay, ngpt, icld, permuteseed, irng,
         cp, optrs, sptrs, kinds, clears, band_offsets)
 
     tb = _MCICA_GPU_THREADS
-    cloudy = fused and mcica_cloudy_route()
-    if cloudy:
+    cloudy = fused and (not stock or mcica_cloudy_route())
+    alpha_d = None
+    if not stock:
+        for name, _kind, _src, clear in out_specs:
+            outs[name].fill(np.float32(clear))
+        states_k = _mcica_overlap_kernel("rmco_states")
+        walk_fill = _mcica_overlap_kernel("rmco_walk_fill_column")
+        if overlap in (4, 5):
+            alpha_d = _device_alpha(
+                cp, overlap, idcor, juldat, lat,
+                _mcica_dev_f32(cp, hgt, (ncol, nlay), "hgt"), cldf_d)
+    elif cloudy:
         # Every output holds its clear value before the walk; the cloudy
         # kernels then skip clear columns and store cloudy cells only (same
         # bits as the stock pair: kernels/rrtmg_mcica_cloudy.cu says why).
@@ -883,12 +956,18 @@ def _gpu_generate_subcolumns(ncol, nlay, ngpt, icld, permuteseed, irng,
                 states_d = cp.empty(nc * ngpt * 4, dtype=cp.uint32)
                 states_k(((nc + tb - 1) // tb,), (tb,),
                          (np.int32(col0), np.int32(nc), np.int32(nlay),
-                          np.int32(ngpt), np.int32(int(permuteseed)), play_d,
-                          *((cldf_d,) if cloudy else ()), states_d))
+                          np.int32(ngpt), np.int32(int(permuteseed)),
+                          *(() if stock else (np.int32(
+                              {1: nlay, 3: 1}.get(overlap, 2 * nlay)),)),
+                          play_d, *((cldf_d,) if cloudy else ()), states_d))
             pairs = ngpt * nc
             walk_fill(((pairs + tb - 1) // tb,), (tb,),
                       (np.int32(ncol), np.int32(col0), np.int32(nc),
-                       np.int32(nlay), np.int32(ngpt), states_d, cldf_d,
+                       np.int32(nlay), np.int32(ngpt),
+                       *(() if stock else (np.int32(overlap),)),
+                       states_d, cldf_d,
+                       *(() if stock else (
+                           cldf_d if alpha_d is None else alpha_d,)),
                        np.int32(nout), outptrs_d, srcptrs_d, kinds_d,
                        *(() if cloudy else (clears_d,)), bandoff_d))
             if stage_probe is not None:
@@ -935,18 +1014,19 @@ def gpu_generate_lw_subcolumns(iplon, ncol, nlay, icld, permuteseed,
                                rei, rel, res, tauc, hgt, idcor, juldat,
                                lat, ncol_chunk=None, _stage_probe=None, *,
                                layout="gpoint", fused=None, states=None):
-    """Device twin of :func:`generate_lw_subcolumns` (icld=2 only).
+    """Device twin of :func:`generate_lw_subcolumns`.
 
     Same logical arguments (numpy or cupy float32; ``iplon`` unused like
     the Fortran dummy) plus ``ncol_chunk`` to bound the internal chunk
     transient (:func:`mcica_device_vram_bytes`; chunking is bitwise
-    invisible).  Returns cupy arrays in the frozen shapes.  ``idcor``,
-    ``juldat`` and ``lat`` are accepted for signature parity; they
-    cannot influence icld=2 output. ``layout="column"`` returns the five
+    invisible).  Returns cupy arrays in the frozen shapes.  ``icld`` 1, 3,
+    4 and 5 need ``layout="column"``; ``idcor``, ``juldat`` and ``lat``
+    (one value or one per column) reach icld 4 and 5 alone.
+    ``layout="column"`` returns the five
     g-point slabs as (ncol, nlay, NGPTLW) through the fused kernel pair
     (``fused=False`` selects the staged trio, same bits); the default
     stays unchanged."""
-    del iplon, idcor, juldat, lat
+    del iplon
     out_specs = (
         ("cldfmcl", _MCICA_SRC_CONST1, None, np.float32(0.0)),
         ("ciwpmcl", _MCICA_SRC_PERCOL, "ciwp", np.float32(0.0)),
@@ -959,7 +1039,7 @@ def gpu_generate_lw_subcolumns(iplon, ncol, nlay, icld, permuteseed,
         {"ciwp": ciwp, "clwp": clwp, "cswp": cswp}, {"tauc": tauc},
         NBNDLW, _LW_NGB - 1, out_specs,
         {"reicmcl": rei, "relqmcl": rel, "resnmcl": res},
-        ncol_chunk, _stage_probe, layout, fused, states)
+        ncol_chunk, _stage_probe, layout, fused, states, idcor, juldat, lat)
 
 
 def gpu_generate_sw_subcolumns(iplon, ncol, nlay, icld, permuteseed,
@@ -968,14 +1048,14 @@ def gpu_generate_sw_subcolumns(iplon, ncol, nlay, icld, permuteseed,
                                hgt, idcor, juldat, lat, ncol_chunk=None,
                                _stage_probe=None, layout="gpoint", fused=None,
                                states=None):
-    """Device twin of :func:`generate_sw_subcolumns` (icld=2 only).
+    """Device twin of :func:`generate_sw_subcolumns`.
 
     See :func:`gpu_generate_lw_subcolumns`; the SW roster adds the
     ``ssac``/``asmc``/``fsfc`` band inputs, with ``ssacmcl``'s clear-sky
     value 1.0 exactly like the NumPy entry. ``layout="column"`` returns
     the eight slabs as (ncol, nlay, NGPTSW) through the fused kernel pair
     (``fused=False`` selects the staged trio, same bits)."""
-    del iplon, idcor, juldat, lat
+    del iplon
     out_specs = (
         ("cldfmcl", _MCICA_SRC_CONST1, None, np.float32(0.0)),
         ("ciwpmcl", _MCICA_SRC_PERCOL, "ciwp", np.float32(0.0)),
@@ -993,7 +1073,7 @@ def gpu_generate_sw_subcolumns(iplon, ncol, nlay, icld, permuteseed,
         {"tauc": tauc, "ssac": ssac, "asmc": asmc, "fsfc": fsfc},
         NBNDSW, _SW_NGB - _SW_NGB[0], out_specs,
         {"reicmcl": rei, "relqmcl": rel, "resnmcl": res},
-        ncol_chunk, _stage_probe, layout, fused, states)
+        ncol_chunk, _stage_probe, layout, fused, states, idcor, juldat, lat)
 
 
 def gpu_subcolumn_states(ncol, nlay, ngpt, permuteseed, play, cldfrac=None):

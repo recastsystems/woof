@@ -151,3 +151,54 @@ def test_the_products_stage_finds_open_sea_and_adds_the_sst_map(runner, tmp_path
     assert fields is not None and "water" in fields
     added, why = products_door.regime_products(fields, "global", mesh)
     assert "var:wrf_sst" in added and "open sea" in why
+
+
+VEGETATION = {"ivgtyp": np.array([12, 17, 17, 1, 17, 17], np.int32), "shdmin": np.linspace(1, 6, N, dtype=np.float32),
+              "shdmax": np.linspace(60, 90, N, dtype=np.float32)}
+
+
+def _vegetated_init(tmp_path):
+    init = _init(tmp_path / "init.nc")
+    with netCDF4.Dataset(init, "a") as dataset:
+        for name, value in VEGETATION.items():
+            dataset.createVariable(name, value.dtype.str[1:], ("nCells",))[:] = value
+    return init
+
+
+def test_every_frame_carries_the_vegetation_a_grib2_file_reads(runner, tmp_path):
+    """No frame of this route had the vegetation type or the bounds of its fraction, so a GRIB2 file left them out."""
+    host = _host(_vegetated_init(tmp_path))
+    # what the physics runs with, not what the init holds: a lake folded to open water keeps the model's category
+    host["constructor_values"].update(ivgtyp=np.array([12, 17, 17, 2, 17, 17], np.int32),
+                                      vegfra=np.linspace(10, 60, N, dtype=np.float32))
+    static = runner._static_output_fields(host)
+    path = _write(runner, tmp_path, static, _arrays(runner))
+    with netCDF4.Dataset(path) as dataset:
+        np.testing.assert_array_equal(dataset["ivgtyp"][0], [12, 17, 17, 2, 17, 17])
+        np.testing.assert_allclose(dataset["vegfra"][0], np.linspace(10, 60, N))
+        np.testing.assert_allclose(dataset["shdmin"][0], VEGETATION["shdmin"])
+        np.testing.assert_allclose(dataset["shdmax"][0], VEGETATION["shdmax"])
+        assert {dataset[name].units for name in ("vegfra", "shdmin", "shdmax")} == {"percent"}
+
+
+def test_a_gfs_v17_frame_carries_the_suites_own_vegetation(runner, tmp_path):
+    init = _vegetated_init(tmp_path)
+    with netCDF4.Dataset(str(init) + ".gfs_v17.nc", "w") as start:
+        start.createDimension("nCells", N)
+        for name, value in (("gfs_vtype", 7.0), ("gfs_vfrac", 0.4), ("gfs_shdmin", 0.1), ("gfs_shdmax", 0.8)):
+            start.createVariable(name, "f8", ("nCells",))[:] = value
+    static = runner._static_output_fields(_host(init))
+    for name, value in (("ivgtyp", 7.0), ("vegfra", 40.0), ("shdmin", 10.0), ("shdmax", 80.0)):
+        np.testing.assert_allclose(static[name], value, rtol=1e-6)
+
+
+def test_the_frame_has_mpas_two_metre_potential_temperature_and_units_for_the_surface_layer(runner, tmp_path):
+    static = runner._static_output_fields(_host(_init(tmp_path / "init.nc")))
+    surface = np.linspace(7.0e4, 1.02e5, N, dtype=np.float32)
+    t2 = np.linspace(260.0, 300.0, N, dtype=np.float32)
+    path = _write(runner, tmp_path, static, _arrays(runner, t2=t2, surface_pressure=surface,
+                                                    ust=np.full(N, 0.3, np.float32), znt=np.full(N, 0.1, np.float32)))
+    with netCDF4.Dataset(path) as dataset:
+        np.testing.assert_allclose(dataset["th2m"][0], t2 * (1.0e5 / surface) ** (287.0 / 1004.5), rtol=1e-6)
+        assert (dataset["th2m"].units, dataset["ust"].units, dataset["znt"].units) == ("K", "m s^{-1}", "m")
+        assert dataset["ust"].long_name == "U* in similarity theory"

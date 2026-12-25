@@ -78,11 +78,13 @@ from woof.physics_compat import (
     WRF_RRTMG_TO_RTE_RRTMGP,
     WRF_RRTMG_TO_RTE_RRTMGP_V1,
 )
+from woof.core import ice_size
 from woof.core.mynn_radiation import (
     merge_mynn_bl_clouds,
     mynn_bl_cloud_active,
     mynn_bl_cloud_supplied,
     preserve_resolved_cloud,
+    resolved_cloud_kept,
     wrf_itimestep,
     phase_elapsed,
 )
@@ -2318,7 +2320,7 @@ def hydrometeor_paths(plev, qc, qr=None, qi=None, qs=None, *,
                       effs=None, cldfra=None,
                       snow_treatment=SNOW_TREATMENT_FULL_MASS,
                       radii_written=None, exact_fraction=False,
-                      validate=True) -> HydrometeorPaths:
+                      validate=True, sizes=None) -> HydrometeorPaths:
     """Convert hydrometeor mixing ratios to cloud-optics inputs on device.
 
     Mixing ratios and Morrison number concentrations are per kg dry air.
@@ -2384,6 +2386,17 @@ def hydrometeor_paths(plev, qc, qr=None, qi=None, qs=None, *,
     caller passing them would radiate a constant.  ``play``/``tlay`` are
     accepted for interface parity with Morrison and not needed (air
     density cancels between a per-kg mass and a per-kg number).
+
+    ``sizes`` is the scheme's row of :mod:`woof.core.ice_size`, or ``None``
+    for the coupling described above.  With it every size is r, the radius
+    of solid ice (or water) with the same mass and the same projected area:
+    ice and snow join by the area each shows, the ice diameter is 2 r, and a
+    size past the last entry of either table is looked up there with its
+    mass reduced in proportion.  ``effc``, ``effi`` and ``effs`` of the
+    schemes that hand radiation their own radii come in as r already
+    (:func:`cloudy_background_radii`, :func:`woof.core.ice_size.solid_snow`);
+    the radii of Morrison, Milbrandt-Yau and CAM are turned here by the row.
+    ``snow_treatment`` then selects nothing.
     """
     import cupy as cp
 
@@ -2424,6 +2437,17 @@ def hydrometeor_paths(plev, qc, qr=None, qi=None, qs=None, *,
     clwp = cp.ascontiguousarray(clwp)
     ciwp = cp.ascontiguousarray(ciwp)
     scheme = str(microphysics).lower()
+
+    def by_area(liquid, ice, snow):
+        """The paths from r of the droplets, the ice and the snow (um): each mass keeps the area it shows."""
+        diameter, share = ice_size.ice_and_snow(cp, qi, qs, ice, snow)
+        liquid = cp.maximum(DTYPE(2.5), liquid)
+        return HydrometeorPaths(
+            cp.ascontiguousarray(clwp * cp.minimum(DTYPE(1.0), DTYPE(21.5) / liquid)),
+            cp.ascontiguousarray(ciwp * share),
+            cp.ascontiguousarray(cp.minimum(liquid, DTYPE(21.5))),
+            cp.ascontiguousarray(diameter))
+
     if scheme == "cam-mg":
         # CAM's LRADIUS/IRADIUS are already microns. WRF's option-4
         # wrappers retain both ice and snow, then override Fu's radius:
@@ -2433,6 +2457,13 @@ def hydrometeor_paths(plev, qc, qr=None, qi=None, qs=None, *,
         re_c, re_i = field(effc, "lradius"), field(effi, "iradius")
         if validate:
             _require_finite_nonnegative(lradius=re_c, iradius=re_i)
+        if sizes is not None:
+            # Zero is a layer CAM has not sized yet: WRF's temperature table and 10 um droplets.
+            if tlay is None:
+                raise ValueError("CAM radiation with particle sizes by area requires tlay")
+            table = DTYPE(ice_size.TABLE_RADIUS) * _tabulated_ice_radius(_device_profile(tlay, qc.shape, "tlay"))
+            re_i = cp.where(re_i > DTYPE(0.0), ice_size.solid(cp, re_i, sizes.ice), table)
+            return by_area(cp.where(re_c > DTYPE(0.0), DTYPE(sizes.droplet) * re_c, DTYPE(10.0)), re_i, re_i)
         reliq = cp.clip(cp.where(qc > DTYPE(1.e-20), re_c, DTYPE(10.)),
                        DTYPE(2.5), DTYPE(60.))
         reice = cp.clip(cp.where((qi > DTYPE(1.e-20)) | (qs > DTYPE(1.e-20)),
@@ -2451,6 +2482,9 @@ def hydrometeor_paths(plev, qc, qr=None, qi=None, qs=None, *,
         # These radii come from the radiation wrapper, never state.eff*.
         if effc is None or effi is None:
             raise ValueError("one-moment NSSL requires radiation-derived liquid/ice radii")
+        if sizes is not None:
+            table = DTYPE(ice_size.TABLE_RADIUS) * field(effi, "effi")
+            return by_area(field(effc, "effc"), table, table)
         return HydrometeorPaths(
             clwp, ciwp,
             cp.ascontiguousarray(cp.clip(field(effc,"effc"),DTYPE(2.5),DTYPE(21.5))),
@@ -2465,6 +2499,8 @@ def hydrometeor_paths(plev, qc, qr=None, qi=None, qs=None, *,
         if validate:
             _require_finite_nonnegative(effc=re_c, effi=re_i, effs=re_s)
             _require_plausible_radii_um(effc=re_c, effi=re_i, effs=re_s)
+        if sizes is not None:
+            return by_area(re_c, re_i, re_s)
         tiny = DTYPE(1.0e-20)
         if snow_treatment == SNOW_TREATMENT_WRF_DISCOUNT:
             # WRF v4.6.1 option-4 explicit-snow-radius coupling, FP32 in
@@ -2546,6 +2582,8 @@ def hydrometeor_paths(plev, qc, qr=None, qi=None, qs=None, *,
                     "mp_physics=50 declares moist:qv,qc,qr,qi "
                     "(Registry.EM_COMMON:3043) and allocates no qs, so a "
                     "nonzero one means the caller mixed schemes")
+        if sizes is not None:
+            return by_area(re_c, re_i, re_i)
         tiny = DTYPE(1.0e-20)
         # resnow1D = MAX(10., re_ice) -- the state contract is microns, so
         # WRF's *1.E6 has already happened.
@@ -2637,6 +2675,10 @@ def hydrometeor_paths(plev, qc, qr=None, qi=None, qs=None, *,
         re_c = DTYPE(MILBRANDT2_CLOUD_RADIUS_PER_ILAMBDA) * ilam_c * to_um
         re_i = DTYPE(MILBRANDT2_ICE_RADIUS_PER_ILAMBDA) * ilam_i * to_um
         re_s = DTYPE(MILBRANDT2_SNOW_RADIUS_PER_ILAMBDA) * ilam_s * to_um
+        if sizes is not None:
+            return by_area(cp.where(active_c, DTYPE(sizes.droplet) * re_c, DTYPE(10.0)),
+                           cp.where(active_i, ice_size.solid(cp, re_i, sizes.ice), DTYPE(25.0)),
+                           cp.where(active_s, ice_size.solid(cp, re_s, sizes.snow), DTYPE(25.0)))
         wi = cp.where(active_i, nip, DTYPE(0.0))
         ws = cp.where(active_s, nsp, DTYPE(0.0))
         reliq = cp.where(active_c, re_c, DTYPE(10.0))
@@ -2715,6 +2757,10 @@ def hydrometeor_paths(plev, qc, qr=None, qi=None, qs=None, *,
     wc = cp.where((qc > 0) & (ncp > 0), ncp, DTYPE(0.0))
     wi = cp.where((qi > 0) & (nip > 0), nip, DTYPE(0.0))
     ws = cp.where((qs > 0) & (nsp > 0), nsp, DTYPE(0.0))
+    if sizes is not None:
+        return by_area(cp.where(wc > 0, DTYPE(sizes.droplet) * re_c, DTYPE(10.0)),
+                       cp.where(wi > 0, ice_size.solid(cp, re_i, sizes.ice), DTYPE(25.0)),
+                       cp.where(ws > 0, ice_size.solid(cp, re_s, sizes.snow), DTYPE(25.0)))
     reliq = cp.where(wc > 0, re_c, DTYPE(10.0))
     reice = cp.where(wi + ws > 0, (wi * re_i + ws * re_s)
                      / cp.maximum(wi + ws, tiny), DTYPE(25.0))
@@ -2965,12 +3011,13 @@ def _cloud_ice_radius_table():
 #: clamps leave on a cell whose species is absent.
 THOMPSON_BACKGROUND_RADII_UM = {"effc": 2.49, "effi": 4.99, "effs": 9.99}
 
-#: Named schemes of the Thompson radii family whose own effective-radius
-#: routine returns ZERO for a species that is absent from a cell (TEMPO:
-#: woof/core/tempo.py writes its float64 result to state as it is).
+#: Schemes whose own effective-radius routine returns ZERO for a species
+#: that is absent from a cell: the named schemes of the Thompson radii family
+#: (TEMPO: woof/core/tempo.py writes its float64 result to state as it is),
+#: and Goddard's 4ICE (mp_physics = 7, module_mp_gsfcgce_4ice_nuwrf.F's last loop).
 _ABSENT_RADIUS_IS_ZERO = frozenset(
     _s.mp_id for _s in _NAMED_MP_SCHEMES.values()
-    if _s.cloud_optics_family == "thompson")
+    if _s.cloud_optics_family == "thompson") | {7}
 
 
 def absent_radii_at_background(mp_physics, radii):
@@ -2986,13 +3033,15 @@ def absent_radii_at_background(mp_physics, radii):
     RTE+RRTMGP on a hex zoom globe: the run stopped at 1800 s, its first
     radiation call after a microphysics step).  An exact zero becomes the
     background the Thompson family's own driver leaves on such a cell, so
-    TEMPO's absent species radiate exactly as Thompson's do.  The legacy
+    TEMPO's absent species radiate exactly as Thompson's do.  Goddard's 4ICE
+    (mp_physics = 7) does the same and stopped the same way with RTE+RRTMGP,
+    at the second radiation call of every run (3.0.19).  The legacy
     RRTMG path needs no such step: WRF's wrapper floors (``max(2.5, 0)``,
     ``max(5, 0)``, the 10 um snow floor; woof.core.rrtmg_legacy) already
     size a zero.  A present value, a negative and a non-finite are returned
     untouched, so the gates still see them.  Every other scheme gets
     ``radii`` back as given, and the state itself is not written: the
-    legacy RRTMG path and every output keep TEMPO's own numbers.
+    legacy RRTMG path and every output keep the scheme's own numbers.
     """
     if int(mp_physics) not in _ABSENT_RADIUS_IS_ZERO:
         return radii
@@ -3008,9 +3057,19 @@ def absent_radii_at_background(mp_physics, radii):
     return out
 
 
+def _tabulated_ice_radius(tlay):
+    """WRF's ice radius by temperature (um), as the RRTMG wrappers interpolate it."""
+    import cupy as cp
+    whole = cp.trunc(tlay)
+    index = cp.clip(cp.trunc(tlay - DTYPE(179.0)).astype(cp.int32), 1, 75)
+    corr = tlay - whole
+    table = _cloud_ice_radius_table()
+    return table[index - 1] * (DTYPE(1.0) - corr) + table[index] * corr
+
+
 @_ad_seam('rrtmgp.cloudy_background_radii')
 def cloudy_background_radii(effc, effi, cldfra, tlay, xland, *, scheme,
-                            supplied_liquid=None, supplied_ice=None):
+                            supplied_liquid=None, supplied_ice=None, sizes=None):
     """The radii WRF's RRTMG coupling hands its optics for a cloudy layer.
 
     A layer can be cloudy where the microphysics has no cloud of its own:
@@ -3055,6 +3114,10 @@ def cloudy_background_radii(effc, effi, cldfra, tlay, xland, *, scheme,
     any shape of ``ncol`` values; exactly 1.5 is neither, as in WRF.
     ``supplied_*`` are ``(ncol, nlay)`` booleans or ``None``.  Returns new
     ``(effc, effi)`` arrays; ``effi`` is returned as given for P3.
+
+    With ``sizes``, the scheme's row of :mod:`woof.core.ice_size`, both
+    come back as r of water and of solid ice: the scheme's radii by its row,
+    the temperature table's by :data:`woof.core.ice_size.TABLE_RADIUS`.
     """
     import cupy as cp
 
@@ -3081,22 +3144,23 @@ def cloudy_background_radii(effc, effi, cldfra, tlay, xland, *, scheme,
             supplied_liquid, effc.shape, "supplied_liquid")
     water = (xland > DTYPE(1.5))[:, None]
     land = (xland < DTYPE(1.5))[:, None]
+    if sizes is not None:
+        effc = DTYPE(sizes.droplet) * effc
     effc = cp.where(background & water, DTYPE(CLOUDY_LIQUID_RADIUS_OCEAN_UM),
                     cp.where(background & land,
                              DTYPE(CLOUDY_LIQUID_RADIUS_LAND_UM), effc))
     if scheme == "p3":
+        if sizes is not None:
+            effi = cp.ascontiguousarray(ice_size.solid(cp, effi, sizes.ice))
         return cp.ascontiguousarray(effc), effi
     redo = cloudy & (effi <= DTYPE(_CLOUDY_BACKGROUND_ICE_MAX_UM))
     if supplied_ice is not None:
         redo |= cloudy & _supplied_mask(
             supplied_ice, effc.shape, "supplied_ice")
-    whole = cp.trunc(tlay)
-    index = cp.clip(cp.trunc(tlay - DTYPE(179.0)).astype(cp.int32), 1, 75)
-    corr = tlay - whole
-    table = _cloud_ice_radius_table()
-    tabulated = (table[index - 1] * (DTYPE(1.0) - corr)
-                 + table[index] * corr)
-    effi = cp.where(redo, cp.maximum(tabulated, DTYPE(5.0)), effi)
+    tabulated = cp.maximum(_tabulated_ice_radius(tlay), DTYPE(5.0))
+    if sizes is not None:
+        effi, tabulated = ice_size.solid(cp, effi, sizes.ice), DTYPE(ice_size.TABLE_RADIUS) * tabulated
+    effi = cp.where(redo, tabulated, effi)
     return cp.ascontiguousarray(effc), cp.ascontiguousarray(effi)
 
 
@@ -4292,8 +4356,8 @@ class RRTMGPRadiation:
         return xp.ascontiguousarray(vmr)
 
     @staticmethod
-    def _solar_constant_device(valid_time):
-        """The wrf_480 SOLCON as a float32 0-d device array, capture-safe.
+    def _solar_constant_device(valid_time, generation="wrf_480"):
+        """The wrf_480 or almanac SOLCON as a float32 0-d device array, capture-safe.
 
         The same rls_radconst launch :meth:`_solar_constant` reads back, with
         device-resident empty coordinates so nothing crosses the bus.
@@ -4301,7 +4365,7 @@ class RRTMGPRadiation:
         import cupy as cp
         from woof.core.solar import geometry_at
         empty = cp.empty((0,), cp.float32)
-        return geometry_at(valid_time, empty, empty, generation="wrf_480")[0][1]
+        return geometry_at(valid_time, empty, empty, generation=generation)[0][1]
 
     @staticmethod
     def _solar_constant(valid_time, *, generation="wrf_480") -> float:
@@ -4317,6 +4381,9 @@ class RRTMGPRadiation:
                 + valid_time.second / 3600.0
                 + valid_time.microsecond / 3.6e9)
         julian = (valid_time.timetuple().tm_yday - 1) + hour / 24.0
+        if generation == 'almanac':
+            from woof.core.solar import almanac_solcon, radiation_calendar
+            return float(almanac_solcon(radiation_calendar(valid_time, 0.0)[0], valid_time.year))
         if generation == 'wrf_480':
             # WRF's REAL(4) radconst word, on the host: the same float32
             # operation order as the device kernel's rls_radconst (word for
@@ -4353,7 +4420,7 @@ class RRTMGPRadiation:
                 + valid_time.microsecond / 3.6e9)
         from woof.core.solar import solar_generation, geometry_at
         solar_generation(generation)
-        if generation == "wrf_480":
+        if generation != "wrf_461":
             start = getattr(self, 'start_time', valid_time)
             return geometry_at(valid_time, self.latitude_deg, self.longitude_deg,
                 hour_offset_seconds=hour_offset_seconds, generation=generation,
@@ -4487,9 +4554,17 @@ class RRTMGPRadiation:
             str(getattr(cfg, "wrf_rrtmg_compatibility", "none")))}
         numbers = {}
         effective_fields = {}
+        # What the radii of this scheme are, one row per scheme, or None for WRF's words.  Kessler, Ferrier and
+        # Goddard's three-class ice have no radii: hydrometeor_paths gives their cloud one size.
+        sizes = (ice_size.active_row(cfg, mp_physics)
+                 if scheme not in ("kessler", "ferrier", "gsfcgce") else None)
+        if sizes is not None:
+            kwargs["sizes"] = sizes
         if scheme == "cam-mg":
             kwargs.update(effc=self._columns(state.lradius),
                           effi=self._columns(state.iradius))
+            if sizes is not None:
+                kwargs["tlay"] = tlay
             effective_fields = {name: kwargs[name] for name in ("effc", "effi")}
         elif scheme == "morrison":
             for category, names in {
@@ -4684,6 +4759,7 @@ class RRTMGPRadiation:
                        if active_bl else 1),
             bl_mynn_version=getattr(cfg, "bl_mynn_version", "wrf_461"),
             temperature=tlay if active_bl else None,
+            keep_resolved=active_bl and resolved_cloud_kept(cfg),
         )
         if pres:
             extra_c, extra_i = qc_cols-resolved_c, qi_cols-resolved_i
@@ -4714,6 +4790,14 @@ class RRTMGPRadiation:
             if cfg.aercu_opt>0:
                 kwargs.update(blended)
                 effective_fields.update(blended)
+        if icloud == 0:
+            # WRF's icloud = 0, no cloud effect on radiation: the driver computes no CLDFRA and RRTMG's
+            # preparation hands its optics no cloud fraction and no hydrometeor
+            # (woof.core.rrtmg_legacy_prep, the transcribed icloud = 0 arms).  The same here, after every
+            # merge, so no cumulus, boundary-layer or microphysics cloud reaches the optics either.
+            cldfra = cp.zeros_like(cldfra)
+            qc_cols, qi_cols = cp.zeros_like(qc_cols), cp.zeros_like(qi_cols)
+            qs_cols, qr_cols = cp.zeros_like(qs_cols), cp.zeros_like(qr_cols)
         if scheme in SCHEME_RADII_COUPLINGS:
             # After the MYNN merge, so its subgrid cloud and fraction are
             # the cloud being sized: see cloudy_background_radii.
@@ -4728,10 +4812,10 @@ class RRTMGPRadiation:
             effc_cols, effi_cols = cloudy_background_radii(
                 kwargs["effc"], kwargs["effi"], cldfra, tlay,
                 fields["xland"], scheme=scheme,
-                supplied_liquid=supplied_liquid, supplied_ice=supplied_ice)
+                supplied_liquid=supplied_liquid, supplied_ice=supplied_ice, sizes=sizes)
             if pres:
                 rc, ri = cloudy_background_radii(kwargs["effc"], kwargs["effi"],
-                    cldfra, tlay, fields["xland"], scheme=scheme)
+                    cldfra, tlay, fields["xland"], scheme=scheme, sizes=sizes)
                 def area_radius(r, b, m, dm):
                     # Preserve sum of projected areas at fixed phase density.
                     den = m*b + dm*r
@@ -4742,9 +4826,13 @@ class RRTMGPRadiation:
                     effi_cols = area_radius(ri, effi_cols, resolved_i, extra_i)
             kwargs["effc"] = effc_cols
             kwargs["effi"] = effi_cols
-            effective_fields["effc"] = effc_cols
-            if scheme != "p3":
-                effective_fields["effi"] = effi_cols
+            if sizes is None:
+                effective_fields["effc"] = effc_cols
+                if scheme != "p3":
+                    effective_fields["effi"] = effi_cols
+            elif scheme != "p3":
+                # The scan below judges the radii the scheme handed over; the optics take r.
+                kwargs["effs"] = ice_size.solid_snow(cp, kwargs["effs"], sizes.snow)
         ncol = play.shape[0]
         # ONE reduction per firing buys the whole above-model fast path.
         # WRF's mass coordinate fills the top interface from a scalar
@@ -5087,7 +5175,7 @@ class RRTMGPRadiation:
         source_total = float(np.sum(np.asarray(self.sw_tables.solar_source,
                                                dtype=np.float64)))
         generation = getattr(cfg, 'solar_generation', 'wrf_480')
-        if generation == 'wrf_480':
+        if generation != 'wrf_461':
             # The WRF 4.8 SOLCON is the device sun's REAL(4) radconst value.
             # It stays on the card: reading it back (or staging host inputs
             # for it) is refused inside a CUDA graph capture, which made
@@ -5095,9 +5183,8 @@ class RRTMGPRadiation:
             # 2.9.0 round 2).  float32 -> float64 division -> float32 is the
             # host expression below, evaluated on the device, so the scale
             # carries the same bits.
-            solcon = self._solar_constant_device(valid_time)
-            solar = solar * (solcon.astype(cp.float64)
-                             / source_total).astype(DTYPE)
+            solcon = self._solar_constant_device(valid_time, generation)
+            solar = solar * (solcon.astype(cp.float64) / source_total).astype(DTYPE)
         else:
             solar = solar * DTYPE(
                 self._solar_constant(valid_time, generation=generation)

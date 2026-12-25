@@ -32,7 +32,7 @@ gpuwm-global ocean build-init --grid grid.npz --valid 2026112000 --start rtofs -
 gpuwm-hex forecast ... --physics-suite tempo_edmf --dt 150 \
     --ocean-mode coupled --coupled-ocean-grid grid.npz --coupled-ocean-init init.npz \
     [--coupled-ocean-device 1] [--out RUN]
-# through the global door: --forecast-arg=--ocean-mode=coupled --forecast-arg=--coupled-ocean-grid=grid.npz ...
+# through the global door: --ocean-mode coupled --coupled-ocean-grid grid.npz ...
 ```
 
 In Python:
@@ -55,7 +55,7 @@ window on the SST from the end of the last one.
 | net shortwave | `swdown (1 - albedo)`; leads under ice: albedo 0.08 |
 | net non-solar heat | `emiss (glw - sigma tsk^4) - hfx - lh`; leads: the water tile's own fluxes at the SST |
 | wind stress | `rho u*^2` along the 10 m wind, rotated onto the tripolar grid |
-| fresh water | the step's precipitation minus evaporation, and land runoff routed to the nearest owned coastal sea |
+| fresh water | the step's precipitation minus evaporation, and land runoff, over the ground and through the soil, routed to the nearest owned coastal sea |
 | ice cover | hex's sea-ice fraction (held ice); with mEVP the ocean's ice goes the other way |
 
 The exchange is gpuwm-global's `arwen_global.ocean_dyn.exchange` (hex is its `mpas_voronoi` row): conservative
@@ -112,6 +112,9 @@ that file: `python -c "from woof.hex.coupled_ocean_products import write_geometr
 - **Frazil:** where leads under hex's held ice freeze, the ocean keeps its top level at freezing and books the heat
   (on day 1 of the 60 km run below, 1.8e19 J against 2.3e20 J of net cooling handed over); the ice it implies is not
   passed to hex's ice.
+- **Card memory:** the check before the run counts the ocean on its card, from its grid: about 2.1 GB for the 1 degree
+  ocean of 75 levels and 33 GB for the 1/4 degree one, margin included (from the 120 km runs of 0.7.6). A card named
+  with `--coupled-ocean-device` is checked too.
 - **Cards:** the atmosphere on one card or split over several cards of one machine (the surface fluxes gather to the
   ocean's rank and the ocean's surface goes back to each); the ocean on the atmosphere's card or on card K
   (`--coupled-ocean-device K`).
@@ -122,8 +125,8 @@ that file: `python -c "from woof.hex.coupled_ocean_products import write_geometr
   and the radiation interval, and says so in its first timestep line: 450 s at 120 km (the row's 720 s does not
   divide 900 s), 300 s at 60 km (360 s), and the 30, 15 and 10 km rows' own steps (180, 90, 60 s). A `--dt` (or a
   namelist `config_dt`) that does not divide the window is refused before anything is built, naming the steps
-  nearest it that do (`--forecast-arg=--dt=450` at 120 km).
-- **The ocean's version:** the coupler calls gpuwm-global 0.5.2's exchange (sea ice, vector rotation, runoff, gross
+  nearest it that do (`--dt 450` at 120 km).
+- **The ocean's version:** the coupler calls woof global 0.5.2's exchange (sea ice, vector rotation, runoff, gross
   books); with an older one the door refuses before the start and names the release.
 - **Restart:** hex's window sums ride the surface service's words; the ocean state rides the restart payload. A step
   rolled back after it ran a coupling stops the run by name (the ocean is not in the per-step snapshot).

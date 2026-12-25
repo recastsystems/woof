@@ -78,16 +78,18 @@ def gil_enabled() -> bool:
 
 #: The sentence every multi-card door prints on an interpreter whose lock is
 #: on (:func:`multi_card_lock_reason`), and the remedy the doctor row prints.
-#: What it reports, measured 2026-10-08: on CPython 3.12 two cards ran at
-#: 0.78x the speed of one, because every rank thread waits its turn on the
-#: interpreter lock; on free-threaded 3.14t 1/2/4 cards ran 33/20/17 s per
-#: forecast hour (2026-10-06).  It is speed only: histories are byte-identical
-#: with and without the lock, so the split runs and this line says why it is
-#: slower than it could be.
+#: What it reports: every rank thread waits its turn on the interpreter lock,
+#: so the cards step one after another; on free-threaded 3.14t 1/2/4 cards ran
+#: 33/20/17 s per forecast hour (2026-10-06).  It quotes no GIL figure: the
+#: 0.78x of 2026-10-08 was taken on 2.8.7, while every step also copied the
+#: whole state to the host and back (fixed in 2.8.8, CHANGELOG), so it measured
+#: that copy as much as the lock.  It is speed only: histories are
+#: byte-identical with and without the lock, so the split runs and this line
+#: says why it is slower than it could be.
 MULTI_CARD_GIL_REFUSAL = (
-    "multi-card stepping is serialised by the GIL: measured 2 cards 0.78x of "
-    "1 card; install with install.sh (python3.14t, PYTHON_GIL=0) or run under "
-    "python3.14t with PYTHON_GIL=0")
+    "multi-card stepping is serialised by the GIL: the cards take turns on "
+    "one interpreter lock; install with install.sh (python3.14t, "
+    "PYTHON_GIL=0) or run under python3.14t with PYTHON_GIL=0")
 MULTI_CARD_GIL_WARNING = MULTI_CARD_GIL_REFUSAL
 
 

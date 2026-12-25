@@ -405,7 +405,11 @@ TEMPO_HDN inline void graupel_init(const TempoParams& P, int nz, const double* r
 }
 
 // 1245-1292
-TEMPO_HDN inline void thermo_vars(const TempoParams& P, int nz, const double* qv,
+// gpuwm closed (TempoCtx rain_snow_closed_flag): the vapour term of the melting balance is a density, kg/m3, as the
+// heat term beside it is written for.  Upstream takes the mixing ratio, too large by one over the density of air (13
+// percent at 700 hPa, a third at 600), so ice in dry air aloft melts too slowly, and near the ground a little too
+// fast; NCAR/TEMPO has the density since 24 November 2026.
+TEMPO_HDN inline void thermo_vars(const TempoParams& P, const TempoCtx& C, int nz, const double* qv,
     const double* temp, const double* pres, const double* rho, double* rhof, double* rhof2,
     double* qvs, double* delqvs, double* qvsi, double* satw, double* sati, double* ssatw,
     double* ssati, double* diffu, double* visco, double* vsc2, double* ocp, double* lvap,
@@ -418,7 +422,7 @@ TEMPO_HDN inline void thermo_vars(const TempoParams& P, int nz, const double* qv
     rhof[k] = sqrt(PS(rho_not) / rho[k]);
     rhof2[k] = sqrt(rhof[k]);
     qvs[k] = calc_rslf(pres[k], temp[k]);
-    delqvs[k] = tmax(0.0, calc_rslf(pres[k], t0) - qv[k]);
+    delqvs[k] = tmax(0.0, calc_rslf(pres[k], t0) - qv[k]) * (C.rain_snow_closed_flag ? rho[k] : 1.0);
     if (tempc <= 0.0) {
       qvsi[k] = calc_rsif(pres[k], temp[k]);
     } else {
@@ -445,22 +449,36 @@ TEMPO_HDN inline void thermo_vars(const TempoParams& P, int nz, const double* qv
   }
 }
 
-// gpuwm closed collection (TempoCtx rain_snow_closed_flag, the default; 0 is
-// upstream TEMPO).  Upstream's depletion limiters scale the part of a
-// collection that drains the limited species but not the parts it feeds:
-// below freezing the rain-snow collection is three parts (prr_rcs, prs_rcs,
-// prg_rcs) that sum to zero, and the rain limiter scales only prr_rcs, the
-// snow limiter only prs_rcs, so the graupel and snow parts stay whole and the
-// call creates water (36.8 kg m-2 in one column of a T127 call, 26 Nov 2026).
-// Rain-ice collection feeds graupel prg_rci = pri_rci + prr_rci, and the ice
-// and rain limiters scale one addend each.  Closed, a limiter scales the
-// whole collection (every mass part and the number and volume rates tied to
-// it) by its ratio, so the parts still sum to zero and the freezing heat,
-// booked on the rain part, matches the ice gained.  Each ratio is in (0, 1),
-// so scaling a whole process only ever shrinks the losses of the others.
-// Rain-graupel and rain-hail are re-closed after the limiters (below) and
-// the cloud-water, ice-vapour and hail limiters scale single-variable
-// transfers, so those close as upstream wrote them.
+// gpuwm closed limiters (TempoCtx rain_snow_closed_flag, the default; 0 is
+// upstream TEMPO).  A limiter cuts what drains a species down to what the
+// species holds.  Upstream's limiters make water in two ways, and closed ends
+// both:
+// 1. They cut one part of a collection and leave the parts it feeds.  Below
+//    freezing the rain-snow collection is three parts (prr_rcs, prs_rcs,
+//    prg_rcs) that sum to zero, and rain-ice collection feeds graupel
+//    prg_rci = pri_rci + prr_rci (36.8 kg m-2 of water made in one column of a
+//    T127 call, 26 Nov 2026).  Closed, a cut takes the whole process, every
+//    mass part of it.
+// 2. A limit counts a gain that a later limit then takes back.  Above freezing
+//    rain counted the graupel it sweeps up and melts; graupel, subliming in
+//    dry air, was cut afterwards, and the rain ended below zero and was set to
+//    zero: 0.8 g/kg of water made in one level by one 300 s call, 0.07 g/kg by
+//    a 60 s call.  Below freezing graupel counted rain that the rain limit had
+//    already cut.
+//    Closed, the giver is limited before the taker:
+//      below t0        rain, snow, graupel  (rain gives to snow and graupel)
+//      t0 and warmer   graupel, rain, snow  (graupel gives to rain, rain to
+//                      snow; where snow gives to rain, rain loses nothing)
+//    Vapour, cloud water and cloud ice come before them and hail gives them
+//    only melt water, which no limit counts.  So every gain a limit counts is
+//    final, every later limit only shrinks what the earlier species lose, and
+//    one pass leaves no species below zero, whatever the mix.
+// Particles and volume go with the mass: the numbers and the graupel volume of
+// a process are cut by the factor of its mass, and rime that is cut makes
+// fewer splinters.  Three counts of cloud ice stay whole: crystals that form
+// on nuclei, droplets that freeze, and the crystals leaving ice that sublimes
+// or turns to snow.  Cutting those moved the answer away from that of many
+// short steps; cutting the others moved it closer.
 TEMPO_HD void tempo_scale_rain_snow(TempoTend& T, int k, double ratio) {
   T.prg_rcs[k] = T.prg_rcs[k] * ratio;
   T.pbg_rcs[k] = T.pbg_rcs[k] * ratio;
@@ -474,6 +492,32 @@ TEMPO_HD void tempo_scale_rain_ice(TempoTend& T, int k, double ratio) {
   T.pnr_rci[k] = T.pnr_rci[k] * ratio;
   T.png_rci[k] = T.png_rci[k] * ratio;
 }
+// losses of graupel: sublimation, splinters, melting and, at t0 and warmer, what
+// rain sweeps up
+TEMPO_HD void tempo_limit_graupel(const TempoParams& P, const TempoCtx& C, int k, bool closed,
+    const bool* l_qg, const double* rg, TempoTend& T) {
+  double sump = T.prg_gde[k] - T.prg_ihm[k] - T.prr_gml[k] + T.prg_rcg[k];
+  double rate_max = -rg[k] * C.global_inverse_dt;
+  if (l_qg[k]) {
+    if (sump < rate_max) {
+      double ratio = rate_max / sump;
+      T.prg_gde[k] = T.prg_gde[k] * ratio;
+      T.prg_ihm[k] = T.prg_ihm[k] * ratio;
+      T.prr_gml[k] = T.prr_gml[k] * ratio;
+      T.prg_rcg[k] = T.prg_rcg[k] * ratio;
+      T.pbg_rcg[k] = T.pbg_rcg[k] * ratio;
+      if (closed) {
+        T.prr_rcg[k] = T.prr_rcg[k] * ratio;
+        T.pnr_rcg[k] = T.pnr_rcg[k] * ratio;
+        T.png_rcg[k] = T.png_rcg[k] * ratio;
+        T.png_gde[k] = T.png_gde[k] * ratio;
+        T.pnr_gml[k] = T.pnr_gml[k] * ratio;
+        T.pbg_gml[k] = T.pbg_gml[k] * ratio;
+        T.pni_ihm[k] = (T.prs_ihm[k] + T.prg_ihm[k]) / PS(xm0i);
+      }
+    }
+  }
+}
 
 // 1295-1419
 TEMPO_HDN inline void check_over_depletion(const TempoParams& P, const TempoCtx& C, int nz,
@@ -485,6 +529,7 @@ TEMPO_HDN inline void check_over_depletion(const TempoParams& P, const TempoCtx&
   const double eps = PS(eps);
   const bool closed = C.rain_snow_closed_flag != 0;
   for (int k = 1; k <= nz; ++k) {
+    const bool graupel_first = closed && !(temp[k] < PS(t0));
     sump = T.pri_inu[k] + T.pri_ide[k] + T.prs_ide[k] + T.prs_sde[k] + T.prg_gde[k] + T.pri_iha[k];
     rate_max = (qv[k] - qvsi[k]) * rho[k] * C.global_inverse_dt * 0.999;
     if ((sump > eps && sump > rate_max) || (sump < -eps && sump < rate_max)) {
@@ -496,6 +541,7 @@ TEMPO_HDN inline void check_over_depletion(const TempoParams& P, const TempoCtx&
       T.prs_sde[k] = T.prs_sde[k] * ratio;
       T.prg_gde[k] = T.prg_gde[k] * ratio;
       T.pri_iha[k] = T.pri_iha[k] * ratio;
+      if (closed) T.png_gde[k] = T.png_gde[k] * ratio;
     }
 
     sump = -T.prr_wau[k] - T.pri_wfz[k] - T.prr_rcw[k] - T.prs_scw[k] - T.prg_scw[k] - T.prg_gcw[k]
@@ -511,6 +557,15 @@ TEMPO_HDN inline void check_over_depletion(const TempoParams& P, const TempoCtx&
         T.prg_scw[k] = T.prg_scw[k] * ratio;
         T.prg_gcw[k] = T.prg_gcw[k] * ratio;
         T.prh_hcw[k] = T.prh_hcw[k] * ratio;
+        if (closed) {
+          T.pnr_wau[k] = T.pnr_wau[k] * ratio;
+          T.png_scw[k] = T.png_scw[k] * ratio;
+          T.pbg_scw[k] = T.pbg_scw[k] * ratio;
+          T.pbg_gcw[k] = T.pbg_gcw[k] * ratio;
+          T.prs_ihm[k] = T.prs_ihm[k] * ratio;
+          T.prg_ihm[k] = T.prg_ihm[k] * ratio;
+          T.pni_ihm[k] = T.pni_ihm[k] * ratio;
+        }
       }
     }
 
@@ -530,6 +585,7 @@ TEMPO_HDN inline void check_over_depletion(const TempoParams& P, const TempoCtx&
       }
     }
 
+    if (graupel_first) tempo_limit_graupel(P, C, k, closed, l_qg, rg, T);
     sump = -T.prg_rfz[k] - T.pri_rfz[k] - T.prr_rci[k] + T.prr_rcs[k] + T.prr_rcg[k] + T.prr_rch[k];
     rate_max = -rr[k] * C.global_inverse_dt;
     if (l_qr[k]) {
@@ -545,10 +601,17 @@ TEMPO_HDN inline void check_over_depletion(const TempoParams& P, const TempoCtx&
         if (closed) {
           T.pri_rci[k] = T.pri_rci[k] * ratio;
           tempo_scale_rain_ice(T, k, ratio);
-          if (temp[k] < PS(t0)) {
-            T.prs_rcs[k] = T.prs_rcs[k] * ratio;
-            tempo_scale_rain_snow(T, k, ratio);
-          }
+          T.prs_rcs[k] = T.prs_rcs[k] * ratio;
+          tempo_scale_rain_snow(T, k, ratio);
+          T.prg_rcg[k] = T.prg_rcg[k] * ratio;
+          T.pbg_rcg[k] = T.pbg_rcg[k] * ratio;
+          T.pnr_rcg[k] = T.pnr_rcg[k] * ratio;
+          T.png_rcg[k] = T.png_rcg[k] * ratio;
+          T.pnr_rfz[k] = T.pnr_rfz[k] * ratio;
+          T.png_rfz[k] = T.png_rfz[k] * ratio;
+          T.pni_rfz[k] = T.pni_rfz[k] * ratio;
+          T.prh_rch[k] = T.prh_rch[k] * ratio;
+          T.pnr_rch[k] = T.pnr_rch[k] * ratio;
         }
       }
     }
@@ -562,25 +625,16 @@ TEMPO_HDN inline void check_over_depletion(const TempoParams& P, const TempoCtx&
         T.prs_ihm[k] = T.prs_ihm[k] * ratio;
         T.prr_sml[k] = T.prr_sml[k] * ratio;
         T.prs_rcs[k] = T.prs_rcs[k] * ratio;
-        if (closed && temp[k] < PS(t0)) {
+        if (closed) {
           T.prr_rcs[k] = T.prr_rcs[k] * ratio;
           tempo_scale_rain_snow(T, k, ratio);
+          T.pnr_sml[k] = T.pnr_sml[k] * ratio;
+          T.pni_ihm[k] = (T.prs_ihm[k] + T.prg_ihm[k]) / PS(xm0i);
         }
       }
     }
 
-    sump = T.prg_gde[k] - T.prg_ihm[k] - T.prr_gml[k] + T.prg_rcg[k];
-    rate_max = -rg[k] * C.global_inverse_dt;
-    if (l_qg[k]) {
-      if (sump < rate_max) {
-        ratio = rate_max / sump;
-        T.prg_gde[k] = T.prg_gde[k] * ratio;
-        T.prg_ihm[k] = T.prg_ihm[k] * ratio;
-        T.prr_gml[k] = T.prr_gml[k] * ratio;
-        T.prg_rcg[k] = T.prg_rcg[k] * ratio;
-        T.pbg_rcg[k] = T.pbg_rcg[k] * ratio;
-      }
-    }
+    if (!graupel_first) tempo_limit_graupel(P, C, k, closed, l_qg, rg, T);
 
     sump = T.prh_hde[k] - T.prr_hml[k];
     rate_max = -rh[k] * C.global_inverse_dt;
@@ -589,10 +643,12 @@ TEMPO_HDN inline void check_over_depletion(const TempoParams& P, const TempoCtx&
         ratio = rate_max / sump;
         T.prr_hml[k] = T.prr_hml[k] * ratio;
         T.prh_hde[k] = T.prh_hde[k] * ratio;
+        if (closed) T.pnr_hml[k] = T.pnr_hml[k] * ratio;
       }
     }
 
     T.pri_ihm[k] = T.prs_ihm[k] + T.prg_ihm[k];
+    if (closed) continue;  // both parts of every pair were cut together: nothing is left to close
     ratio = tmin(fabs(T.prr_rcg[k]), fabs(T.prg_rcg[k]));
     T.prr_rcg[k] = ratio * tsign(1.0, T.prr_rcg[k]);
     T.prg_rcg[k] = -T.prr_rcg[k];
@@ -605,80 +661,25 @@ TEMPO_HDN inline void check_over_depletion(const TempoParams& P, const TempoCtx&
     ratio = tmin(fabs(T.prr_rch[k]), fabs(T.prh_rch[k]));
     T.prr_rch[k] = ratio * tsign(1.0, T.prr_rch[k]);
     T.prh_rch[k] = ratio * tsign(1.0, T.prh_rch[k]);
-    if (C.rain_snow_closed_flag == 2) {
-      // gpuwm closed-reclosure, opt-in (rain_snow_closed_flag 2; outside drop
-      // TEMPO-WATER-AND-CLOUD-RAD-FIX-2026-11-26, change 1): shrinking a paired
-      // positive source (e.g. graupel shedding prr_rcg > 0 when
-      // graupel is limited) can leave negative losses exceeding the species budget,
-      // causing *_check_and_update to clamp upward and create water. Scale only
-      // negative losses together with their paired/3-way counterparts so every
-      // species stays non-negative and mass/energy remain identically closed.
-      if (l_qr[k]) {
-        double r_gain = T.prr_wau[k] + T.prr_rcw[k] + T.prr_sml[k] + T.prr_gml[k] + T.prr_hml[k]
-                      + tmax(0.0, T.prr_rcs[k]) + tmax(0.0, T.prr_rcg[k]) + tmax(0.0, T.prr_rch[k]);
-        double r_loss = -T.prg_rfz[k] - T.pri_rfz[k] - T.prr_rci[k]
-                      + tmin(0.0, T.prr_rcs[k]) + tmin(0.0, T.prr_rcg[k]) + tmin(0.0, T.prr_rch[k]);
-        double r_cap = -rr[k] * C.global_inverse_dt - r_gain;
-        if (r_loss < r_cap && r_loss < -eps) {
-          ratio = tmax(0.0, r_cap / r_loss);
-          T.prg_rfz[k] *= ratio; T.pbg_rfz[k] *= ratio; T.pri_rfz[k] *= ratio;
-          T.prr_rci[k] *= ratio; T.pri_rci[k] *= ratio; tempo_scale_rain_ice(T, k, ratio);
-          if (T.prr_rcs[k] < 0.0) {
-            T.prr_rcs[k] *= ratio; T.prs_rcs[k] *= ratio;
-            if (temp[k] < PS(t0)) tempo_scale_rain_snow(T, k, ratio);
-          }
-          if (T.prr_rcg[k] < 0.0) {
-            T.prr_rcg[k] *= ratio; T.prg_rcg[k] *= ratio; T.pbg_rcg[k] *= ratio;
-          }
-          if (T.prr_rch[k] < 0.0) {
-            T.prr_rch[k] *= ratio; T.prh_rch[k] *= ratio;
-          }
-        }
-      }
-      if (l_qs[k]) {
-        double s_gain = T.prs_iau[k] + T.prs_sci[k] + T.prs_scw[k] + T.prs_ide[k]
-                      + tmax(0.0, T.prs_sde[k]) + tmax(0.0, T.prs_rcs[k]);
-        double s_loss = tmin(0.0, T.prs_sde[k]) - T.prs_ihm[k] - T.prr_sml[k]
-                      + tmin(0.0, T.prs_rcs[k]);
-        double s_cap = -rs[k] * C.global_inverse_dt - s_gain;
-        if (s_loss < s_cap && s_loss < -eps) {
-          ratio = tmax(0.0, s_cap / s_loss);
-          if (T.prs_sde[k] < 0.0) T.prs_sde[k] *= ratio;
-          T.prs_ihm[k] *= ratio; T.prr_sml[k] *= ratio;
-          if (T.prs_rcs[k] < 0.0) {
-            T.prs_rcs[k] *= ratio; T.prr_rcs[k] *= ratio;
-            if (temp[k] < PS(t0)) tempo_scale_rain_snow(T, k, ratio);
-          }
-          T.pri_ihm[k] = T.prs_ihm[k] + T.prg_ihm[k];
-        }
-      }
-      if (l_qg[k]) {
-        double g_gain = T.prg_scw[k] + T.prg_rfz[k] + T.prg_gcw[k] + T.prg_rci[k] + T.prg_rcs[k]
-                      + tmax(0.0, T.prg_gde[k]) + tmax(0.0, T.prg_rcg[k]);
-        double g_loss = tmin(0.0, T.prg_gde[k]) - T.prg_ihm[k] - T.prr_gml[k]
-                      + tmin(0.0, T.prg_rcg[k]);
-        double g_cap = -rg[k] * C.global_inverse_dt - g_gain;
-        if (g_loss < g_cap && g_loss < -eps) {
-          ratio = tmax(0.0, g_cap / g_loss);
-          if (T.prg_gde[k] < 0.0) T.prg_gde[k] *= ratio;
-          T.prg_ihm[k] *= ratio; T.prr_gml[k] *= ratio;
-          if (T.prg_rcg[k] < 0.0) {
-            T.prg_rcg[k] *= ratio; T.prr_rcg[k] *= ratio; T.pbg_rcg[k] *= ratio;
-          }
-          T.pri_ihm[k] = T.prs_ihm[k] + T.prg_ihm[k];
-        }
-      }
-    }
   }
 }
 
 // 1422-1494
-TEMPO_HDN inline void sum_tendencies(const TempoParams& P, int nz, const double* rho,
+// gpuwm closed (TempoCtx rain_snow_closed_flag), two volumes of graupel upstream books wrongly:
+// * graupel that sublimes, or splinters off as ice, takes the volume its own density class gives that mass.
+//   Upstream takes the volume of the lightest class (50 kg/m3), 8 times too much for graupel of 400, so what is
+//   left grows denser every step: 400 kg/m3 at -10 C in dry air reached the limit of 800 within 90 s.
+// * where frozen drops lead the growth, the wanted density (kg/m3) is weighed against mass / volume in kg per
+//   litre.  Upstream leaves the 1000 out, so the volume of that growth is cut to a thousandth; the factor is
+//   0.78 to 1.
+TEMPO_HDN inline void sum_tendencies(const TempoParams& P, const TempoCtx& C, int nz, const double* rho,
     const double* temp, const int* idx, const double* lvap, const double* ocp,
     const TempoTend& T, double* tten, double* qvten, double* qcten, double* ncten,
     double* qiten, double* niten, double* qsten, double* qrten, double* nrten, double* qgten,
     double* ngten, double* qbten, double* qhten) {
   double massg_sources, volg_sources, dens_weight, final_weight, frozen_terms, riming_terms;
+  const bool closed = C.rain_snow_closed_flag != 0;
+  const double per_m3 = closed ? PS(meters3_to_liters) : 1.0;  // kg per litre to kg/m3
   for (int k = 1; k <= nz; ++k) {
     double orho = 1. / rho[k];
     double lfus2 = PS(lsub) - lvap[k];
@@ -706,7 +707,7 @@ TEMPO_HDN inline void sum_tendencies(const TempoParams& P, int nz, const double*
         + T.png_rcs[k] + T.png_gde[k] - T.pnr_gml[k]) * orho;
     qbten[k] = qbten[k] + (T.pbg_scw[k] + T.pbg_rfz[k] + T.pbg_gcw[k] + T.pbg_rci[k]
         + T.pbg_rcs[k] + T.pbg_rcg[k] + T.pbg_sml[k] - T.pbg_gml[k]
-        + PS(meters3_to_liters) * (T.prg_gde[k] - T.prg_ihm[k]) / PA1(rho_g, 1)) * orho;
+        + PS(meters3_to_liters) * (T.prg_gde[k] - T.prg_ihm[k]) / PA1(rho_g, closed ? idx[k] : 1)) * orho;
     // v3.2.4 #53: raise the volume tendency density when frozen drops
     // dominate graupel growth.
     if (temp[k] < PS(t0)) {
@@ -721,11 +722,11 @@ TEMPO_HDN inline void sum_tendencies(const TempoParams& P, int nz, const double*
         final_weight = 1.0;
         dens_weight = PA1(rho_g, PI(nrhg)) * frozen_terms / massg_sources;
         if (T.pbg_scw[k] > PS(eps))
-          dens_weight = dens_weight + T.prg_scw[k] / T.pbg_scw[k] * (T.prg_scw[k] / massg_sources);
+          dens_weight = dens_weight + per_m3 * T.prg_scw[k] / T.pbg_scw[k] * (T.prg_scw[k] / massg_sources);
         if (T.pbg_gcw[k] > PS(eps))
-          dens_weight = dens_weight + T.prg_gcw[k] / T.pbg_gcw[k] * (T.prg_gcw[k] / massg_sources);
+          dens_weight = dens_weight + per_m3 * T.prg_gcw[k] / T.pbg_gcw[k] * (T.prg_gcw[k] / massg_sources);
         if (dens_weight > PS(r1) && volg_sources > PS(r1)) {
-          final_weight = (1.0 / dens_weight) * (massg_sources / volg_sources);
+          final_weight = (1.0 / dens_weight) * (per_m3 * massg_sources / volg_sources);
         }
         if (final_weight <= 1.0) qbten[k] = qbten[k] * final_weight;
       }
@@ -745,6 +746,19 @@ TEMPO_HDN inline void sum_tendencies(const TempoParams& P, int nz, const double*
           + (PS(lfus) * ocp[k] * (-T.prr_sml[k] - T.prr_gml[k] - T.prr_hml[k] - T.prr_rcg[k]
              - T.prr_rcs[k])
              + PS(lsub) * ocp[k] * (T.prs_sde[k] + T.prg_gde[k] + T.prh_hde[k])) * orho;
+    }
+  }
+}
+
+// gpuwm closed (TempoCtx rain_snow_closed_flag): cloud water collected by snow, graupel or hail joins the ice at
+// or above 0 C as below it, so it releases its heat of fusion there too.  Upstream books that heat only
+// below freezing: 2.0 g/kg of cloud water collected by snow at 3 C left the layer 0.7 K too cold in one
+// call (the melting of the same ice, prr_sml and the rest, is charged in full).
+TEMPO_HDN inline void collected_cloud_fusion_heat(const TempoParams& P, int nz, const double* rho,
+    const double* temp, const double* ocp, const TempoTend& T, double* tten) {
+  for (int k = 1; k <= nz; ++k) {
+    if (temp[k] >= PS(t0)) {
+      tten[k] = tten[k] + PS(lfus) * ocp[k] * (T.prs_scw[k] + T.prg_scw[k] + T.prg_gcw[k] + T.prh_hcw[k]) / rho[k];
     }
   }
 }
@@ -779,7 +793,8 @@ TEMPO_HDN inline void sedimentation(const TempoParams& P, const TempoCtx& C, int
   if (precip != nullptr) {
     // gpuwm closed: the flux out of the lowest level leaves the column whatever that level
     // holds; upstream books it only above low_limit_mass_for_precip and the rest is lost.
-    if (C.rain_snow_closed_flag || xr[1] > PS(low_limit_mass_for_precip)) {
+    // GFS v17 (flag 2) keeps upstream's rule: a booked trace would set its precipitation type.
+    if (C.rain_snow_closed_flag == 1 || xr[1] > PS(low_limit_mass_for_precip)) {
       *precip = *precip + sed_r[1] * C.global_dt * (1.0 / (double)steps);
     }
   }
@@ -1126,6 +1141,55 @@ TEMPO_HD void tempo_fill(double* dst, double v, int n) {
   for (int k = 1; k <= n; ++k) dst[k] = v;
 }
 
+// gpuwm closed (TempoCtx rain_snow_closed_flag): the fall is worked at the density of the state handed in.
+// The phase changes before the fall change the air's density.  A layer keeps its depth here and its dry mass, rho * dz
+// of the state handed in, in the model, so on the new density the ground got more or less water than the model's layers
+// lost: 0.13 mm of 2.6 mm in one storm column and one 300 s call, 0.01 mm of 0.5 mm in one 18 s call.  What a layer
+// holds is its mixing ratio times that density.  Rain keeps TEMPO's content, formed before its evaporation: it is the
+// smaller one, and what a level holds over it stays there.  An absent species stays at its floor, by which the fall
+// speeds know it.
+TEMPO_HDN inline void fall_on_host_mass(const TempoParams& P, const TempoCtx& C, int nz, TempoWork& W,
+    const double* t1d, const double* qv1d, const double* qc1d, const double* qi1d, const double* qs1d,
+    const double* qg1d) {
+  if (!C.rain_snow_closed_flag) return;
+  for (int k = 1; k <= nz; ++k) {
+    // the model's gas constants, not TEMPO's (287.04 and 0.622), which weigh the same air 0.014 per cent apart; a GFS v17
+    // run (flag 2) hands TEMPO its own
+    const double gas = C.rain_snow_closed_flag == 2 ? PS(rdry) : 287.0;
+    const double ratio = C.rain_snow_closed_flag == 2 ? PS(roverrv) : 287.0 / 461.6;
+    const double rho_host = ratio * W.pres[k] / (gas * t1d[k] * (tmax(PS(min_qv), qv1d[k]) + ratio));
+    if (W.l_qr[k]) {
+      const double same_mass = rho_host / W.rho[k];
+      W.rr[k] = W.rr[k] * same_mass;
+      W.nr[k] = W.nr[k] * same_mass;
+    }
+    if (W.l_qc[k]) {
+      const double held = (qc1d[k] + W.qcten[k] * C.global_dt) * rho_host;
+      W.nc[k] = W.nc[k] * (held / W.rc[k]);
+      W.rc[k] = held;
+    }
+    if (W.l_qi[k]) {
+      const double held = (qi1d[k] + W.qiten[k] * C.global_dt) * rho_host;
+      W.ni[k] = W.ni[k] * (held / W.ri[k]);
+      W.ri[k] = held;
+    }
+    if (W.l_qs[k]) W.rs[k] = (qs1d[k] + W.qsten[k] * C.global_dt) * rho_host;
+    if (W.l_qg[k]) {
+      const double held = (qg1d[k] + W.qgten[k] * C.global_dt) * rho_host;
+      W.ng[k] = W.ng[k] * (held / W.rg[k]);
+      W.rb[k] = W.rb[k] * (held / W.rg[k]);
+      W.rg[k] = held;
+    }
+    if (W.l_qh[k]) {
+      const double held = (W.qh1d[k] + W.qhten[k] * C.global_dt) * rho_host;
+      W.nh[k] = W.nh[k] * (held / W.rh[k]);
+      W.rh[k] = held;
+    }
+    W.rho[k] = rho_host;
+    W.rhof[k] = sqrt(PS(rho_not) / rho_host);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // tempo_main, v3.2.5 main.F90 lines 75-977.  Optional Fortran arguments are
 // nullable pointers (nc1d, nwfa1d, nifa1d, ng1d, qb1d).  The land1d, ML
@@ -1242,7 +1306,7 @@ TEMPO_HDN inline void tempo_main_column(const TempoParams& P, const TempoCtx& C,
                            W.qgten, W.ngten, W.qbten, W.ilamg, W.mvd_g);
 
 #define TEMPO_THERMO()                                                                      \
-  thermo_vars(P, nz, W.qv, W.temp, W.pres, W.rho, W.rhof, W.rhof2, W.qvs, W.delqvs, W.qvsi, \
+  thermo_vars(P, C, nz, W.qv, W.temp, W.pres, W.rho, W.rhof, W.rhof2, W.qvs, W.delqvs, W.qvsi, \
               W.satw, W.sati, W.ssatw, W.ssati, W.diffu, W.visco, W.vsc2, W.ocp, W.lvap,    \
               W.tcond, W.lvt2, &supersaturated)
   TEMPO_THERMO();
@@ -1313,9 +1377,10 @@ TEMPO_HDN inline void tempo_main_column(const TempoParams& P, const TempoCtx& C,
 
   check_over_depletion(P, C, nz, W.rho, W.temp, W.qvsi, W.qv, W.l_qc, W.rc, W.l_qi, W.ri, W.l_qr,
                        W.rr, W.l_qs, W.rs, W.l_qg, W.rg, W.l_qh, W.rh, T);
-  sum_tendencies(P, nz, W.rho, W.temp, W.idx_bg, W.lvap, W.ocp, T, W.tten, W.qvten, W.qcten,
+  sum_tendencies(P, C, nz, W.rho, W.temp, W.idx_bg, W.lvap, W.ocp, T, W.tten, W.qvten, W.qcten,
                  W.ncten, W.qiten, W.niten, W.qsten, W.qrten, W.nrten, W.qgten, W.ngten, W.qbten,
                  W.qhten);
+  if (C.rain_snow_closed_flag) collected_cloud_fusion_heat(P, nz, W.rho, W.temp, W.ocp, T, W.tten);
 
   for (int k = 1; k <= nz; ++k) {
     W.temp[k] = t1d[k] + W.tten[k] * C.global_dt;
@@ -1424,6 +1489,8 @@ TEMPO_HDN inline void tempo_main_column(const TempoParams& P, const TempoCtx& C,
     }
     TEMPO_THERMO();
   }
+
+  fall_on_host_mass(P, C, nz, W, t1d, qv1d, qc1d, qi1d, qs1d, qg1d);
 
   // sedimentation: rain.  v3.0.5 #29: the sub-stepped (not semi-Lagrangian)
   // path no longer recomputes the fall speeds inside the sub-steps.
@@ -1657,7 +1724,10 @@ TEMPO_HDN inline void tempo_main_column(const TempoParams& P, const TempoCtx& C,
   for (int k = 1; k <= nz; ++k) {
     if (W.l_qh[k]) {
       qg1d[k] = qg1d[k] + W.qh1d[k];
-      if (W.ngten[k] >= 0.0) ng1d[k] = ng1d[k] + W.nh[k] / W.rho[k];
+      // gpuwm closed (rain_snow_closed_flag): the hail's particles always come back with its mass.
+      // Upstream returns them only when the graupel number did not fall in this call, so a rounding-size
+      // loss drops them and leaves the hail's mass on the few graupel particles that remain.
+      if (C.rain_snow_closed_flag || W.ngten[k] >= 0.0) ng1d[k] = ng1d[k] + W.nh[k] / W.rho[k];
       qb1d[k] = qb1d[k] + W.qh1d[k] * PS(meters3_to_liters) / PA1(rho_g, nrhg);
     }
   }

@@ -1,7 +1,10 @@
 # Upper-ocean diagnostics
 
-Set `WOOF_TC_OCEAN_DIAGNOSTICS=1` for a run with the PWP ocean enabled.
-The normal history writer emits these fields at its existing output cadence:
+Every run with the 3-D (PWP) ocean writes these six fields at its history
+cadence; nothing needs to be set. `history_drop` in `[output]` takes them out
+(`history_drop = ["OCEAN_OHC26", "OCEAN_D26", "OCEAN_D26_CENSORED",
+"OCEAN_ILD", "OCEAN_MLD", "OCEAN_BARRIER_LAYER"]`). A run under
+`GPUWM_WRF_EXACT=1` writes the file wrf.exe writes, without them.
 
 | Field | Units | Meaning |
 |---|---|---|
@@ -21,8 +24,8 @@ The CUDA calculation reconstructs values linearly at the layer centres, with
 constant values between the end centres and the surface/bottom. It uses the
 model's live density, not a separate seawater equation of state. OHC uses
 1025 kg m-3 and 3985 J kg-1 K-1. The disk planner includes the same six fields.
-No diagnostic work runs at atmospheric timestep cadence. With the environment
-variable absent, this feature creates no arrays and changes no model state.
+No diagnostic work runs at atmospheric timestep cadence, and the fields change
+no model state. A run without the 3-D ocean creates none of them.
 
 The public `woof.ocean.tc_diagnostics.diagnose` API also accepts arbitrary
 CUDA column arrays in (..., level) order. If no density profile is supplied,

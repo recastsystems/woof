@@ -662,6 +662,12 @@
         "kind": "preserve_mask"
       }
     },
+    "snow_density": {
+      "provider": "composition_bound",
+      "units": {"source": "kg m-3", "target": "kg m-3"},
+      "source_axes": ["y", "x"], "target_axes": ["y", "x"],
+      "location": "surface", "staggering": "none", "missing": {"kind": "reject"}
+    },
     "snow_water_equivalent": {
       "provider": "composition_bound",
       "units": {

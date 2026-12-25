@@ -40,7 +40,7 @@ def _ctx_lines(fn) -> list[str]:
 
 def test_ctx_is_filled_as_the_published_step_fills_it():
     published = _ctx_lines(tr.TempoRuntime.step)
-    ours = [line.replace("_tr._CLOSED_FLAG", "_CLOSED_FLAG") for line in _ctx_lines(dry.RegionalDryTempoRuntime.step)]
+    ours = [line.replace("_tr.closed_flag", "closed_flag") for line in _ctx_lines(dry.RegionalDryTempoRuntime.step)]
     assert published and ours == published
 
 

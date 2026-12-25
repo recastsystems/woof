@@ -1,5 +1,6 @@
-"""``vinterp_ground_floor`` (experimental, opt-in): below-ground isobaric
-levels stay out of an above-ground target's quadratic stencil.
+"""``vinterp_ground_floor`` (the default): below-ground isobaric levels stay out
+of an above-ground target's quadratic stencil, and the ground value never makes
+it overshoot.
 
 The column is the specified row of a 3 km domain's west edge, 16 Dec 2026
 06Z, from IFS open data (15 Dec 12Z +18 h): ground at 892 hPa, the source's
@@ -56,18 +57,30 @@ def _upper_parabola(pt):
             + ys[2] * (xt - x0) * (xt - x1) / ((x2 - x0) * (x2 - x1)))
 
 
-def test_key_is_off_by_default_and_typed():
-    assert _cfg().vinterp_ground_floor is False
+def test_key_is_on_by_default_and_typed():
+    assert _cfg().vinterp_ground_floor is True
     for bad in (1, "true", None):
         with pytest.raises(ConfigurationRefused, match="vinterp_ground_floor"):
             validate_run_config(_cfg(vinterp_ground_floor=bad))
 
 
-def test_strict_numerics_refuses_it(monkeypatch):
+@pytest.fixture
+def fast(monkeypatch):
     import woof.numerics as numerics
+    monkeypatch.setattr(numerics, "mode", lambda: "fast")
+
+
+def _isobaric():
+    return np.stack([np.full((2, 3), p, np.float32) for p in SOURCE_P])
+
+
+def test_strict_numerics_and_exact_mode_keep_real_exes_placement(monkeypatch):
+    import woof.numerics as numerics
+    from woof.ingest.real import WRF_COLUMN_ASSEMBLY, column_assembly_options, source_column_assembly
     monkeypatch.setattr(numerics, "mode", lambda: "strict")
-    with pytest.raises(ConfigurationRefused, match="strict numerics"):
-        validate_run_config(_cfg(vinterp_ground_floor=True))
+    validate_run_config(_cfg())
+    strict = source_column_assembly(_isobaric(), _cfg())
+    assert "ground_floor" not in strict and column_assembly_options(strict) == WRF_COLUMN_ASSEMBLY
 
 
 def test_real_exe_column_sags_and_the_floor_lifts_it():
@@ -80,24 +93,72 @@ def test_real_exe_column_sags_and_the_floor_lifts_it():
     line = GROUND_T + (SOURCE_T[2] - GROUND_T) * (
         math.log(GROUND_P / TARGET_P[4]) / math.log(GROUND_P / 85000.0))
     assert wrf[4] < line - 0.5
-    # With the floor every quadratic level is the upper parabola alone.
+    # With the floor every quadratic level is the upper parabola alone,
+    # between the ground value and the level above it.
     for k in range(4, len(TARGET_P)):
-        assert floor[k] == pytest.approx(_upper_parabola(TARGET_P[k]), abs=1e-9)
+        held = min(max(_upper_parabola(TARGET_P[k]), GROUND_T), SOURCE_T[2])
+        assert floor[k] == pytest.approx(held, abs=1e-9)
     assert floor[4] - wrf[4] > 1.0
 
 
-def test_targets_below_the_ground_keep_real_exe():
-    below = np.array([93000.0, 91000.0, 90000.0, 89500.0])
-    kwargs = dict(extrap="temperature", vboundb=0)
-    args = (SOURCE_T[:, None, None], np.array([[GROUND_T]]),
-            SOURCE_P[:, None, None], np.array([[GROUND_P]]),
+#: The coldest column of the 3 km Hokkaido start from IFS open data, 20 Dec
+#: 2026 12Z, in shape: the ground 6 hPa under 850 hPa, 2 m air 12 K colder.
+COLD_P = np.array([100000.0, 92500.0, 85000.0, 70000.0, 60000.0, 50000.0])
+COLD_T = np.array([-2.0, -4.0, -12.0, -20.0, -28.0, -38.0]) + K
+COLD_GROUND_P, COLD_GROUND_T = 85650.0, -24.0 + K
+COLD_TARGET = np.array([85600.0, 85500.0, 85300.0, 85100.0, 84500.0, 83000.0, 80400.0, 77000.0, 73000.0, 69000.0, 64000.0])
+
+
+def _cold(ground_floor):
+    return np_wrf_real_vert_interp(
+        COLD_T[:, None, None], np.array([[COLD_GROUND_T]]), COLD_P[:, None, None], np.array([[COLD_GROUND_P]]),
+        COLD_TARGET[:, None, None], extrap="temperature", ground_floor=ground_floor)[:, 0, 0]
+
+
+def test_no_level_is_colder_than_the_source_values_around_it():
+    """The breakage this prevents: false cold air just above mountains, tens of kelvins under anything the source has."""
+    wrf, floor = _cold(False), _cold(True)
+    log = np.log
+    line = np.interp(-log(COLD_TARGET), -log(COLD_P), COLD_T)
+    aloft = COLD_TARGET < 84900.0
+    assert np.abs(wrf - line)[aloft].max() > 20.0
+    assert np.abs(floor - line)[aloft].max() < 4.0
+    assert floor.min() >= COLD_T.min() and (floor[:4] == wrf[:4]).all()
+
+
+#: A valley of the same start, 1 km inland of the Hokkaido range: the model's ground lies 261 m under ECMWF's, whose 2 m
+#: air is 8 K colder than the level 6 hPa above it.  Potential temperature, K; the targets are the model's own levels.
+VALLEY_P = np.array([100000.0, 92500.0, 85000.0, 70000.0, 60000.0, 50000.0])
+VALLEY_TH = np.array([263.9, 265.3, 268.6, 280.3, 287.5, 293.5])
+VALLEY_GROUND_P, VALLEY_GROUND_TH = 93063.6, 256.7
+VALLEY_TARGET = np.array([96300.0, 96100.0, 95800.0, 95500.0, 95200.0, 94800.0, 94300.0, 93700.0, 93000.0, 92200.0])
+
+
+def test_a_valley_under_the_sources_ground_takes_no_colder_air_than_the_source_has():
+    """The breakage this prevents: a layer 95 m above a valley floor 18 K colder than anything ECMWF has there."""
+    def column(floor):
+        return np_wrf_real_vert_interp(
+            VALLEY_TH[:, None, None], np.array([[VALLEY_GROUND_TH]]), VALLEY_P[:, None, None],
+            np.array([[VALLEY_GROUND_P]]), VALLEY_TARGET[:, None, None], ground_floor=floor)[:, 0, 0]
+    wrf, floor = column(False), column(True)
+    assert wrf.min() < VALLEY_GROUND_TH - 15.0
+    assert floor.min() >= VALLEY_GROUND_TH and floor[4:8].max() <= VALLEY_TH[0]
+    np.testing.assert_array_equal(floor[:4], wrf[:4])
+
+
+def test_a_target_whose_parabola_holds_no_ground_value_keeps_real_exe():
+    deep_p = np.array([100000.0, 97500.0, 95000.0, 92500.0, 90000.0, 85000.0, 70000.0])
+    deep_t = np.array([15.0, 14.0, 9.0, 11.0, 6.9, 6.96, 1.53]) + K
+    ground, below = 89200.0, np.array([99000.0, 98000.0, 96000.0, 93600.0])
+    args = (deep_t[:, None, None], np.array([[GROUND_T]]), deep_p[:, None, None], np.array([[ground]]),
             below[:, None, None])
+    kwargs = dict(extrap="temperature", vboundb=0)
     np.testing.assert_array_equal(
         np_wrf_real_vert_interp(*args, ground_floor=True, **kwargs),
         np_wrf_real_vert_interp(*args, **kwargs))
 
 
-def test_assembly_receipt_carries_it_on_isobaric_sources_only():
+def test_assembly_receipt_carries_it_on_isobaric_sources_only(fast):
     from woof.ingest.real import (WRF_COLUMN_ASSEMBLY, _assembled_plan,
                                    source_column_assembly)
     iso = np.stack([np.full((2, 3), p, np.float32) for p in SOURCE_P])
@@ -108,7 +169,7 @@ def test_assembly_receipt_carries_it_on_isobaric_sources_only():
             return options
 
     on = source_column_assembly(iso, _cfg(vinterp_ground_floor=True))
-    off = source_column_assembly(iso, _cfg())
+    off = source_column_assembly(iso, _cfg(vinterp_ground_floor=False))
     assert on["ground_floor"] is True and "ground_floor" not in off
     assert _assembled_plan(Plan(), on).apply(None, None) == {
         **WRF_COLUMN_ASSEMBLY, "ground_floor": True}
@@ -118,19 +179,37 @@ def test_assembly_receipt_carries_it_on_isobaric_sources_only():
         model, _cfg(vinterp_ground_floor=True))
 
 
-def test_cpu_route_refuses_by_name():
-    from woof.ingest.preprocess_backend import _CpuVerticalPlan
-    plan = _CpuVerticalPlan(None, SOURCE_P[:, None, None].astype(np.float32),
-                            np.array([[GROUND_P]], np.float32),
-                            TARGET_P[:, None, None].astype(np.float32))
-    with pytest.raises(ValueError, match="vinterp_ground_floor"):
-        plan.apply(SOURCE_T[:, None, None].astype(np.float32),
-                   np.array([[GROUND_T]], np.float32), ground_floor=True)
+@pytest.mark.parametrize("road", ["columns", "plan"])
+def test_the_cpu_bridge_has_the_same_rule(road):
+    from woof.ingest.cpu_backend import CpuPreprocessBackend
+    try:
+        native = CpuPreprocessBackend()
+    except FileNotFoundError as exc:
+        pytest.skip(str(exc))
+    rng = np.random.default_rng(23)
+    ny, nx = 6, 40
+    source = np.broadcast_to(COLD_P[:, None, None], (len(COLD_P), ny, nx)).astype(np.float32).copy()
+    values = (COLD_T[:, None, None] + rng.normal(0.0, 3.0, source.shape)).astype(np.float32)
+    ground = rng.uniform(72000.0, 103000.0, (ny, nx)).astype(np.float32)
+    ground_t = (COLD_GROUND_T + rng.normal(0.0, 5.0, (ny, nx))).astype(np.float32)
+    target = (ground[None] * np.linspace(1.002, 0.7, 24)[:, None, None]).astype(np.float32)
+    for floor in (False, True):
+        options = dict(extrap="temperature", ground_floor=floor)
+        want = np_wrf_real_vert_interp(values, ground_t, source, ground, target, **options)
+        if road == "columns":
+            got = native.wrf_vertical_interpolate(values, ground_t, source, ground, target, **options)
+        else:
+            plan = native.prepare_vertical_geometry(source, ground, target, interp_in_logp=True, force_sfc_in_vinterp=1,
+                                                    zap_close_levels=500.0, workers=2)
+            if plan is None:
+                pytest.skip("this bridge holds no vertical plan")
+            got = plan.apply(values, ground_t, source, ground, target, vboundb=4, workers=2, **options)
+        np.testing.assert_allclose(got, want, rtol=0, atol=2e-2)
 
 
 def test_default_drops_out_of_identity_tables():
     from woof.checkpoint_identity import CAMPAIGN_IMPLICIT_RUN_KEYS
-    assert CAMPAIGN_IMPLICIT_RUN_KEYS["vinterp_ground_floor"] is False
+    assert CAMPAIGN_IMPLICIT_RUN_KEYS["vinterp_ground_floor"] is True
 
 
 @requires_gpu
@@ -169,9 +248,8 @@ def test_cuda_operator_matches_the_mirror_both_ways():
     assert np.abs(plain - floored).max() > 0.1
 
 
-#: vert_interp.cu as published in 3.0.17 (the file pin of
-#: tests/test_mp8_frozen.py).  The opt-in must not move it.
-VERT_INTERP_CU_SHA256 = "dadb7dff57ab3f7440bcec9700d28a7c1621dbddf35922ce27476c34986a6bf9"
+#: vert_interp.cu's file pin (as tests/test_mp8_frozen.py has it).  The rule must not move it.
+VERT_INTERP_CU_SHA256 = "09e1d9b24c736440dbb9c9c29191e84eaecbd46825479c44d7294fdee1020a8b"
 
 
 def test_default_kernel_text_does_not_move():
@@ -193,7 +271,7 @@ def test_default_kernel_text_does_not_move():
             "vert_interp", ((_WRF_VI_DEFINE, tier), (floor_define, 1)))
         assert "isfc" not in plain
         # The tier is the default tier's source, its own define and the
-        # three edits, and nothing else.
+        # edits, and nothing else.
         undone = floor
         for old, new, count in kernels.VINTERP_GROUND_FLOOR_EDITS:
             assert undone.count(new) == count

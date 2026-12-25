@@ -456,8 +456,9 @@ def test_nested_davies_callers_force_zero_spec_exp(monkeypatch):
             south=side((nz, width, nx)), north=side((nz, width, nx)))
         fields[name] = boundary
     state.lateral_boundaries = object()
+    # outflow_key: the served outflow tables' key every resident carries (lateral_bc's resident, f027342571).
     state._lateral_boundary_device = SimpleNamespace(
-        rolling=True, valid=True, clock=child.clock,
+        rolling=True, valid=True, clock=child.clock, outflow_key=None,
         intervals=(SimpleNamespace(fields=fields),))
     for name, target in (("ru_t", state.u), ("rv_t", state.v),
                          ("rw_t", state.w), ("rth_t", state.thp),
@@ -479,6 +480,9 @@ def test_nested_davies_callers_force_zero_spec_exp(monkeypatch):
 
     monkeypatch.setattr(lbc, "_resident_weights", fake_weights)
     monkeypatch.setattr(lbc, "apply_specified_relaxation", fake_apply)
+    # the heat of the relaxed mass (tests/test_relaxed_mass_heat*.py) is not this test's subject
+    state.rdnw = np.ones(state.thp.shape[0], np.float32)
+    monkeypatch.setattr(lbc, "carry_relaxed_mass_heat", lambda *_args: None)
     lbc.apply_state_lateral_boundaries(state, cfg, rk_stage=0)
     lbc.apply_state_scalar_lateral_boundary(
         state, cfg, "qv", np.zeros_like(state.qv))

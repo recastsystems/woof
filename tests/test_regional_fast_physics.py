@@ -52,13 +52,13 @@ _ENVS = (rs.MASTER_ENV, *rs.ALL_SUBSWITCH_ENVS, rs.ALL_FAST_ENV, rs.LES_FAST_LIB
          "GPUWM_DYCORE_FAST_DEFORMATION", "GPUWM_WRF_EXACT")
 
 
-def _clear(monkeypatch, mode="fast"):
+def _clear(monkeypatch, mode="fast", defaults="1"):
     from woof import numerics
     monkeypatch.setattr(numerics, "_mode", None)
     for var in _ENVS:
         monkeypatch.delenv(var, raising=False)
     # Inside one of ArWen's own doors (regional_speed.arwen_door_scope), where the defaults apply.
-    monkeypatch.setenv(rs.FAST_DEFAULTS_ENV, "1")
+    monkeypatch.setenv(rs.FAST_DEFAULTS_ENV, defaults)
     if mode is None:
         monkeypatch.delenv("GPUWM_NUMERICS", raising=False)
     else:
@@ -114,8 +114,9 @@ def test_no_ordinary_file_on_disk_is_a_fast_form():
 
 
 @pytest.mark.parametrize("strict", [False, True])
-def test_default_and_strict_sources_hold_no_fast_form(monkeypatch, strict):
-    _clear(monkeypatch, mode="strict" if strict else None)
+def test_the_ordinary_and_strict_sources_hold_no_fast_form(monkeypatch, strict):
+    # strict: the defaults are on in the environment and strict numerics keeps the ordinary text all the same
+    _clear(monkeypatch, mode="strict" if strict else None, defaults="1" if strict else "0")
     monkeypatch.setattr(exact, "ENABLED", strict)
     for unit, marker in FAST_MARKERS.items():
         source = kernels.module_source(unit)
@@ -162,7 +163,7 @@ def test_fast_libm_composes_every_fast_form(monkeypatch):
 
 
 def test_the_ordinary_v61_unit_holds_no_fast_marker(monkeypatch):
-    _clear(monkeypatch)
+    _clear(monkeypatch, defaults="0")
     assert "MYNN_V61_FIXES" not in kernels.module_source("mynn_pbl_v61")
 
 
@@ -194,20 +195,18 @@ def test_only_the_fast_wsm6_build_contracts(monkeypatch):
 # --- switches ----------------------------------------------------------------------------------
 
 
-def test_umbrella_unset_reads_only_the_fast_defaults(monkeypatch):
+def test_with_nothing_set_every_part_is_on_and_fast_defaults_0_turns_them_off(monkeypatch):
     from woof import numerics
     from woof.core import dycore_fast, rrtmg_fast, thompson_f32, thompson_fast_pow
     _clear(monkeypatch, mode=None)
-    assert rs.requested_by("WOOF_THOMPSON_F32") is None
-    # 3.0.13: inside ArWen's doors, unset, the five fast numerics defaults are on and nothing else.
-    assert thompson_fast_pow.enabled() and rrtmg_fast.enabled() and dycore_fast.acoustic_enabled()
-    assert not (thompson_f32.enabled() or rrtmg_fast.enabled(rrtmgp=True) or dycore_fast.slow_enabled()
-                or rs.fast_libm_enabled() or rs.les_fast_libm_enabled())
+    def parts():
+        return [thompson_f32.enabled(), thompson_fast_pow.enabled(), rrtmg_fast.enabled(), rrtmg_fast.enabled(rrtmgp=True),
+                dycore_fast.acoustic_enabled(), dycore_fast.slow_enabled(), rs.fast_libm_enabled(), rs.les_fast_libm_enabled()]
+    assert rs.requested_by("WOOF_THOMPSON_F32") == rs.BY_DEFAULT
+    assert all(parts())
     assert numerics._mode is None
     monkeypatch.setenv(rs.FAST_DEFAULTS_ENV, "0")
-    assert not (thompson_f32.enabled() or thompson_fast_pow.enabled() or rrtmg_fast.enabled()
-                or dycore_fast.acoustic_enabled() or rs.fast_libm_enabled()
-                or rs.les_fast_libm_enabled())
+    assert not any(parts())
     assert numerics._mode is None
 
 
@@ -237,7 +236,7 @@ def test_zero_keeps_a_part_off_under_the_umbrella(monkeypatch):
 
 def test_fwd_speed_alone_does_not_turn_on_binary32_thompson(monkeypatch):
     from woof.core import thompson_f32
-    _clear(monkeypatch)
+    _clear(monkeypatch, defaults="0")
     monkeypatch.setenv(rs.MASTER_ENV, "1")
     assert rs.fast_libm_enabled()
     assert not thompson_f32.enabled()

@@ -642,7 +642,8 @@ def corridor_cost(child_dc, parent_run, frame_kwargs=None,
     cells = int(geometry["corridor_nx"]) * int(geometry["corridor_ny"])
     lake_depth = (int(getattr(child_dc.run, "sf_lake_physics", 0)) == 1
                   and int(getattr(child_dc.run, "use_lakedepth", 1)) == 1)
-    planes = CORRIDOR_PLANES_PER_CELL + int(lake_depth)
+    planes = (CORRIDOR_PLANES_PER_CELL + int(lake_depth)
+              + _terrain_drag_planes(child_dc.run))
     if _has_dust_statics(child_dc.run):
         planes += sum(NATIVE_CHEM_STATIC_PLANES.values())
     bytes_per_cell = planes * int(np.dtype(np.float64).itemsize)
@@ -788,13 +789,36 @@ def grid_probe_drift(recorded, grid) -> dict[str, dict[str, object]]:
 # geometry fields regenerate from the footprint grid, as everywhere else)
 # ---------------------------------------------------------------------------
 
+def _terrain_drag_names() -> tuple[str, ...]:
+    """Every sub-grid orography statistic a nest's drag can read.
+
+    A corridor carries those its child's options ask for
+    (:func:`woof.static.orographic.with_terrain_drag_statics`), so a nest
+    that moves or is born mid-run drags on the statistics of its new ground.
+    """
+    from woof.static.orographic import (GSL_LS_FIELDS, GSL_SS_FIELDS,
+                                         GWDO_480_EXTRA_FIELDS, GWDO_FIELDS,
+                                         SURFACE_FORM_DRAG_FIELDS,
+                                         TOPO_WIND_FIELDS)
+    names = [name for fields in TOPO_WIND_FIELDS.values() for name in fields]
+    names += [*GWDO_FIELDS, *GSL_LS_FIELDS, *GSL_SS_FIELDS,
+              *GWDO_480_EXTRA_FIELDS, *SURFACE_FORM_DRAG_FIELDS]
+    return tuple(dict.fromkeys(names))
+
+
+def _terrain_drag_planes(run) -> int:
+    """The corridor planes a child's drag options add."""
+    from woof.static.orographic import required_static_fields_for
+    return len(set(required_static_fields_for(run)))
+
+
 def _validate_corridor_fields(fields: Mapping[str, np.ndarray],
                               geometry: Mapping[str, object]) -> None:
     ny = int(geometry["corridor_ny"])
     nx = int(geometry["corridor_nx"])
     names = set(fields)
     chem_names = set(NATIVE_CHEM_STATIC_PLANES)
-    optional = {"LAKE_DEPTH", "LAKEMASK"} | chem_names
+    optional = {"LAKE_DEPTH", "LAKEMASK"} | chem_names | set(_terrain_drag_names())
     present_chem = names & chem_names
     if present_chem and present_chem != chem_names:
         raise CorridorRefusal(
@@ -866,8 +890,8 @@ def build_child_statics_corridor(*, child_dc, parent_run, reference_grid,
     grid = corridor_grid(reference_grid, geometry)
     selection = geog_selection_from_catalog(
         static_catalog, int(child_dc.grid_id))
-    from .lake import with_lake_statics
-    selection = with_lake_statics(selection, child_dc.run)
+    from .orographic import with_terrain_drag_statics
+    selection = with_terrain_drag_statics(selection, child_dc.run)
     coverage: dict[str, object] = {}
     fields = build_static(grid, selection.root, selection=selection,
                           source_coverage_report=coverage)

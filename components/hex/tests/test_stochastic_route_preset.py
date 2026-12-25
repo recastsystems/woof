@@ -13,9 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from woof.hex.stochastic import (RRFS_V2_ENSEMBLE, StochasticConfig, member_options, resolve_options)
+from woof.hex.stochastic import (RRFS_V2_ENSEMBLE, StochasticConfig, member_options, noaa_length, resolve_options)
 
-PRESET_SCALES = [[0.8, 450000.0, 21600.0, 53]]
+PRESET_SCALES = [[0.8, noaa_length(450000.0), 21600.0, 53]]
 
 
 def _forecast_arguments(*argv):
@@ -242,7 +242,7 @@ def test_the_run_seed_moves_the_preset_scale_and_the_default_seed_keeps_it():
     assert [list(s) for s in config.sppt_scales] == PRESET_SCALES        # the published preset, unchanged
     assert len({tuple(scale_streams(seed)[0]) for seed in (53, 71, 9999)}) == 3
     moved = route_options(json.dumps({"sppt": True, "seed": 71}), table_key=row)
-    assert [list(s) for s in moved.sppt_scales] == [[0.8, 450000.0, 21600.0, 71]]
+    assert [list(s) for s in moved.sppt_scales] == [[*PRESET_SCALES[0][:3], 71]]
     assert route_options(moved.json(), table_key=row) == moved          # still resolved once
     explicit = route_options(json.dumps({"sppt": True, "seed": 71, "sppt_scales": [[0.8, 450000.0, 21600.0, 5]]}),
                              table_key=row)

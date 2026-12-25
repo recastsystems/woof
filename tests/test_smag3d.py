@@ -722,3 +722,216 @@ def test_vertical_diffusion_w_is_launched_with_kmv(monkeypatch):
         kmv=None, khv=None, scalar_rows=None)
     assert seen["wrf_smag_vd_u"] == km.data.ptr
     assert seen["wrf_smag_vd_w"] == km.data.ptr
+
+
+# ---------------------------------------------------------------------------
+# The explicit step on sloping coordinate surfaces (3 km terrain)
+# ---------------------------------------------------------------------------
+
+def _hills(slope_cells=4, height=1000.0, wind_amp=25.0, tke=400.0, **kw):
+    """3 km cells over hills whose rise per cell is several layer depths, in
+    winds (km_opt=3) or TKE (km_opt=2) strong enough to hold xkmh and xkhh at
+    their cap there."""
+    import cupy as cp
+    from woof.core.diagnostics import update_diagnostics
+    from woof.core.state import init_at_rest
+    kw.setdefault("mix_isotropic", 0)
+    kw.setdefault("km_opt", 3)
+    kw.setdefault("diff_opt", 2)
+    cfg = RunConfig(nx=16, ny=16, nz=40, dx=3000.0, dy=3000.0, ztop=8000.0,
+                    dt=15.0, run_seconds=0.0, terrain_opt=1, hybrid_opt=2,
+                    bl_pbl_physics=0, c_s=0.25, **kw)
+    vc = make_vertical_coord(cfg.nz, hybrid_opt=cfg.hybrid_opt, etac=cfg.etac)
+    x = 2.0 * np.pi * np.arange(16) / slope_cells
+    hgt = height * (1.0 + 0.5 * (np.sin(x)[None, :] + np.cos(x)[:, None]))
+    b = make_base_state(vc, lambda z: 300.0 + 0.003 * np.asarray(z, float),
+                        p_surf=cfg.p_surf, ztop=cfg.ztop, terrain_z=hgt)
+    s = init_at_rest(cfg, vc, b, terrain_z=hgt)
+    rng = np.random.default_rng(11)
+    u = wind_amp * rng.standard_normal((cfg.nz, cfg.ny, cfg.nx + 1))
+    v = wind_amp * rng.standard_normal((cfg.nz, cfg.ny + 1, cfg.nx))
+    u[:, :, -1], v[:, -1] = u[:, :, 0], v[:, 0]
+    s.u[...], s.v[...] = cp.asarray(u, cp.float32), cp.asarray(v, cp.float32)
+    update_diagnostics(s, cfg.hypsometric_opt)
+    for name in ("u", "v", "w", "thp", "php", "mup"):
+        getattr(s, name + "0")[...] = getattr(s, name)
+    if cfg.km_opt == 2:
+        s.tke[...] = s.tke0[...] = tke
+    return cfg, s
+
+
+def _slope_number(cfg, s):
+    """1 + s^2 / 4, s the terrain's rise over one cell in layer depths, at
+    the steepest of each cell's own faces (periodic)."""
+    import cupy as cp
+    z = cp.asnumpy(s.phb).astype(np.float64) / 9.81
+    full = cp.asnumpy(s.phb + s.php).astype(np.float64) / 9.81
+    dz = full[1:] - full[:-1]
+
+    def steepest(axis):
+        rise = np.abs(z - np.roll(z, 1, axis))
+        rise = np.maximum(rise, np.roll(rise, -1, axis))
+        return np.maximum(rise[1:], rise[:-1]) / dz
+    return 1.0 + 0.25 * (steepest(2) ** 2 + steepest(1) ** 2)
+
+
+def _closure(s, cfg, *, strict):
+    """(kmh, khh, kmv, khv) under the named numerics; the test process
+    itself may run under either."""
+    from woof.core import dycore
+    launch = {2: dycore.launch_wrf_tke_km, 3: dycore.launch_wrf_smag3d_km}
+    km, kh = (s.scratch(s.p.shape, n) for n in ("smag_km", "smag_kh"))
+    with pytest.MonkeyPatch.context() as numerics:
+        # raising=False: a tree without the switch fails on the numbers
+        numerics.setattr(dycore, "is_strict", lambda: strict, raising=False)
+        launch[cfg.km_opt](s, cfg, km, kh, time_t=False)
+    return [a.get() for a in (km, kh, s.scratch(s.p.shape, "smag_kmv"),
+                              s.scratch(s.p.shape, "smag_khv"))]
+
+
+@requires_gpu
+@pytest.mark.parametrize("km_opt", [2, 3])
+@pytest.mark.parametrize("isotropic", [0, 1])
+def test_the_horizontal_cap_holds_on_a_slope(isotropic, km_opt):
+    """From a 3 km GFS start the ready-made 3-D Smagorinsky set-up stopped
+    non-finite over Oklahoma at step 31 and the TKE one over Colorado at step
+    16: the horizontal coefficients kept WRF's level-surface cap where a model
+    level rises several layer depths per cell."""
+    cfg, s = _hills(mix_isotropic=isotropic, km_opt=km_opt)
+    km, kh, kmv, _khv = _closure(s, cfg, strict=False)
+    share = _slope_number(cfg, s)
+    assert share.max() > 9.0                      # the slopes are there
+    cell = cfg.dt / (cfg.dx * cfg.dy)
+    for name, k in (("xkmh", km), ("xkhh", kh)):
+        number = k * cell * share
+        assert number.max() <= cfg.mix_upper_bound * (1.0 + 1e-3), name
+        # it binds (the isotropic TKE length is the layer's: far under it)
+        assert (number.max() >= cfg.mix_upper_bound * 0.99
+                or (km_opt, isotropic) == (2, 1)), name
+    # xkmv keeps WRF's own value: the slope cuts the horizontal pair only.
+    km_wrf, _, kmv_wrf, _ = _closure(s, cfg, strict=True)
+    np.testing.assert_array_equal(kmv, kmv_wrf)
+    assert (km <= km_wrf).all()
+    if (km_opt, isotropic) != (2, 1):
+        assert (km_wrf * cell * share).max() > 1.5 * cfg.mix_upper_bound
+        assert (km < km_wrf).any()
+
+
+@requires_gpu
+def test_mixing_along_the_surfaces_keeps_wrfs_cap():
+    """diff_opt=1 has no slope terms, so nothing to hold on a slope."""
+    cfg, s = _hills(km_opt=2, diff_opt=1)
+    for ours, wrf in zip(_closure(s, cfg, strict=False),
+                         _closure(s, cfg, strict=True)):
+        np.testing.assert_array_equal(ours, wrf)
+
+
+@requires_gpu
+def test_the_explicit_mixing_step_decays_on_a_slope(monkeypatch):
+    """Forty steps of the momentum and theta mixing alone at the held
+    coefficients: WRF's cap multiplies the noise without limit on these
+    hills, the default cap damps it."""
+    import cupy as cp
+    from woof.core import dycore
+
+    def growth(strict):
+        monkeypatch.setattr(dycore, "is_strict", lambda: strict,
+                            raising=False)
+        cfg, s = _hills()
+        shape = s.p.shape
+        km = s.scratch(shape, "smag_km")
+        kh = s.scratch(shape, "smag_kh")
+        dycore.launch_wrf_smag3d_km(s, cfg, km, kh, time_t=True)
+        km, kh = km.copy(), kh.copy()
+        nz, ny, nx = shape
+        dims = [np.int32(n) for n in (nz, ny, nx, s.phb.ndim == 3, 0, 0)]
+        mu = s.mub2d + s.mup0
+        c = [a.reshape(-1, 1, 1) for a in (s.c1h, s.c2h)]
+        mass = c[0] * mu[None] + c[1]
+        mass_u = 0.5 * (mass + cp.roll(mass, 1, 2))
+        mass_u = cp.concatenate([mass_u, mass_u[:, :, :1]], 2)
+        mass_v = 0.5 * (mass + cp.roll(mass, 1, 1))
+        mass_v = cp.concatenate([mass_v, mass_v[:, :1]], 1)
+        s.w0[...] = 0
+        rng = np.random.default_rng(3)
+        s.thp0[...] = cp.asarray(rng.standard_normal(shape), cp.float32)
+        for f in (s.u0, s.v0):
+            f /= cp.abs(f).max()
+        d = [cp.zeros(shape, cp.float32) for _ in range(3)]
+        first = [float(cp.linalg.norm(f.ravel()))
+                 for f in (s.u0, s.v0, s.thp0)]
+        for _ in range(40):
+            common = dycore._wrf_smag_grid_args(s, cfg, time_t=True)
+            dycore.launch_wrf_smag_deform(common, *d, dims)
+            steps = []
+            for f, xk, m, stag in ((s.u0, km, mass_u, "x"),
+                                   (s.v0, km, mass_v, "y"),
+                                   (s.thp0, kh, mass, "")):
+                tend = cp.zeros_like(f)
+                dycore.launch_wrf_smag2d_hd(
+                    s, cfg, f, xk, tend, stagger=stag, time_t=True,
+                    **({"deformation": tuple(d)} if stag else {}))
+                steps.append((f, cfg.dt * tend / m))
+            for f, step in steps:
+                f += step
+        return [float(cp.linalg.norm(f.ravel())) / n
+                for f, n in zip((s.u0, s.v0, s.thp0), first)]
+
+    assert max(growth(False)) < 1.0
+    # WRF's own cap, which strict numerics keep, is the control: the case
+    # is one where it diverges.
+    wrf = growth(True)
+    assert not np.isfinite(wrf).all() or max(wrf) > 1.0e3
+
+
+@requires_gpu
+@pytest.mark.parametrize("km_opt", [2, 3])
+@pytest.mark.parametrize("isotropic", [0, 1])
+def test_the_slope_cap_is_wrfs_cap_over_level_ground(isotropic, km_opt):
+    cfg = _cfg(mix_isotropic=isotropic, km_opt=km_opt)
+    s = _dry_state(cfg, lambda z: 300.0 + 0.004 * np.asarray(z, float),
+                   seed=1, wind_amp=80.0)
+    if km_opt == 2:
+        # sqrt(TKE) under 0.22 dx/dt (22 m/s here): past it default numerics
+        # hold the anisotropic xkhh, which WRF leaves uncapped at 3 xkmh.
+        s.tke[...] = s.tke0[...] = 1.0
+    for ours, wrf in zip(_closure(s, cfg, strict=False),
+                         _closure(s, cfg, strict=True)):
+        np.testing.assert_array_equal(ours, wrf)
+
+
+@requires_gpu
+@pytest.mark.parametrize("strict", [False, True])
+def test_strict_gives_the_vertical_w_stress_wrfs_coefficient(
+        monkeypatch, strict):
+    """vertical_diffusion_2 hands vertical_diffusion_w_2 xkmh
+    (module_diffusion_em.F:4145-4155).  Strict numerics promise what WRF
+    computes under the namelist, so the driver passes xkmh there; default
+    numerics keep xkmv."""
+    from woof.core import dycore
+    monkeypatch.setattr(dycore, "is_strict", lambda: strict, raising=False)
+    cfg, s = _hills()
+    took = []
+    real_get = dycore.get_kernel
+
+    def spy(module, name):
+        kernel = real_get(module, name)
+        if name != "wrf_smag_vd_w":
+            return kernel
+
+        def launch(grid, block, args):
+            took.append([a for a in args if getattr(a, "ndim", 0) == 3][-2]
+                        .data.ptr)
+            return kernel(grid, block, args)
+        return launch
+
+    monkeypatch.setattr(dycore, "get_kernel", spy)
+    km = s.scratch(s.p.shape, "smag_km")
+    kh = s.scratch(s.p.shape, "smag_kh")
+    specs = [(s.u0, None, km, None, None, "smag_ru", "x"),
+             (s.v0, None, km, None, None, "smag_rv", "y"),
+             (s.w0, None, km, None, None, "smag_rw", "z"),
+             (s.thp0, None, kh, None, None, "smag_rth", "")]
+    dycore._compute_wrf_smag_tendencies(s, cfg, km, kh, specs, time_t=True)
+    kmv = s.scratch(s.p.shape, "smag_kmv")
+    assert took == [(km if strict else kmv).data.ptr]

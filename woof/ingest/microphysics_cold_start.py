@@ -131,6 +131,18 @@ def source_absent_microphysics(cfg):
                      "ng": "QNGRAUPEL", "ns": "QNSNOW", "volg": "QVGRAUPEL"}
         names = tuple(n for n in named.moment_species if n in wrf_names)
         return (tuple(wrf_names[n] for n in names), dict.fromkeys(names, 0.0))
+    from woof.config import MP_PHYSICS_ACCEPTED
+    if mp in MP_PHYSICS_ACCEPTED:
+        # Every other admitted scheme: whatever its wrfinput package holds
+        # beyond the analysed masses starts at the exact zero WRF's allocator
+        # and real.exe leave it at.  Read off the scheme's own inventory, so
+        # an admitted scheme cannot be without a row here.
+        from woof.ingest.wrfinput import (
+            BASE_MOISTURE_WRFINPUT, ICE_MASS_WRFINPUT, active_moisture_map)
+        absent = {wrf: state for wrf, state in active_moisture_map(
+            SimpleNamespace(moist=True, mp_physics=mp)).items()
+            if wrf not in BASE_MOISTURE_WRFINPUT + ICE_MASS_WRFINPUT}
+        return tuple(absent), dict.fromkeys(absent.values(), 0.0)
     raise ValueError(f"no native prognostic-species initialization for mp_physics={mp}")
 
 
@@ -159,17 +171,18 @@ def cold_start_seeded_numbers(cfg):
     if mp in (8, 28, 29):
         seeded["nr"] = ("qr", "rain_number_seed")
         seeded["ni"] = ("qi", "ice_number_seed")
-    if mp == 10:
+    from woof.ingest.handover_numbers import (
+        MORRISON_FAMILY_NUMBERS, closure_active)
+    if mp in MORRISON_FAMILY_NUMBERS and closure_active(cfg):
         # Morrison: no real.exe seed; the handover closure
-        # (woof.ingest.handover_numbers) seeds all four from their masses
+        # (woof.ingest.handover_numbers) seeds each number from its mass
         # where correct-mode key hydrometeor_handover_numbers is on (off in
         # exact mode and in a strict WRF process), under the same receipt keys.
-        from woof.ingest.handover_numbers import closure_active
-        if closure_active(cfg):
-            seeded["nr"] = ("qr", "rain_number_seed")
-            seeded["ni"] = ("qi", "ice_number_seed")
-            seeded["ns"] = ("qs", "snow_number_seed")
-            seeded["ng"] = ("qg", "graupel_number_seed")
+        keys = {"nc": "cloud_number_seed", "nr": "rain_number_seed",
+                "ni": "ice_number_seed", "ns": "snow_number_seed",
+                "ng": "graupel_number_seed"}
+        for mass, number in MORRISON_FAMILY_NUMBERS[mp]:
+            seeded[number] = (mass, keys[number])
     from woof.boundary_fields import (
         HANDOVER_SEEDED_NUMBERS, cold_start_number_pairs,
         handover_graupel_moments)

@@ -117,6 +117,12 @@ def _die_with_launcher() -> None:
 
 _die_with_launcher()
 
+# An installed woof keeps its tools, tilestream, configs and bridge folders
+# in woof/_own; this makes `import tools.X` find them (woof.own_folders).
+from woof.own_folders import put_first as _own_folders_first  # noqa: E402
+
+_own_folders_first()
+
 from importlib import metadata as _metadata  # noqa: E402
 from pathlib import Path as _Path  # noqa: E402
 
@@ -322,8 +328,8 @@ _cupy_windows_warning.quiet_false_cuda_path_warning()
 # install() returns unless they select it, so the default branch imports no
 # compiler and preserves every existing compile route.  A process carrying
 # none of those variables, which is every default run, does not import the
-# module here at all, so a bare ``import woof`` still runs only this file
-# and cupy_windows_warning.py: the closure tests/test_provenance_gate.py and
+# module here at all, so a bare ``import woof`` still runs only this file,
+# own_folders.py and cupy_windows_warning.py: the closure tests/test_provenance_gate.py and
 # tests/test_provenance.py copy into a stranger checkout.
 import os as _os  # noqa: E402
 

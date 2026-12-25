@@ -1,5 +1,5 @@
 """A run kept as a store writes the cloud fractions the globe's cloud layers read, on both physics routes; a run kept
-as no store writes its history as before (woof.hex.store_history rows).
+as no store writes the accumulated snow and graupel beside MPAS-A's own list, and nothing more (woof.hex.store_history).
 
 THE BREAKAGE THESE PIN (25 Nov 2026, the 18Z 6 h card run for the globe): its history held no cldfrac and no
 cldfrac_bl (MPAS-A's default output lists neither), so the globe's low, middle and high cloud came out 0 or 100 %.
@@ -40,11 +40,21 @@ def test_a_store_run_on_the_mpas_route_writes_both_cloud_fractions(tmp_path, mon
     # MPAS-A's default output carries neither; a run kept as a store writes both (MYNN allocates cldfrac_bl here).
     assert "cldfrac" not in plain["output"].fields and "cldfrac_bl" not in plain["output"].fields
     assert {"cldfrac", "cldfrac_bl"} <= set(kept["output"].fields)
-    assert set(kept["output"].fields) - set(plain["output"].fields) <= {"cldfrac", "cldfrac_bl", "swdnb", "snownc"}
-    # Only the history stream changes; a run kept as no store writes the very same streams file as before.
+    assert set(kept["output"].fields) - set(plain["output"].fields) <= {"cldfrac", "cldfrac_bl", "swdnb"}
+    # Only the history stream changes, and the setting's absence says the same as "0".
     assert {k: v.fields for k, v in kept.items() if k != "output"} == \
         {k: v.fields for k, v in plain.items() if k != "output"}
     assert off_bytes == plain_bytes
+
+
+@pytest.mark.parametrize("suite", ["convection_permitting", "mesoscale_reference"])
+@pytest.mark.parametrize("kept", ["0", "1"])
+def test_every_run_on_the_mpas_route_stores_what_its_snowfall_maps_read(tmp_path, monkeypatch, suite, kept):
+    """THE BREAKAGE THIS GUARDS (woof hex 0.7.13): MPAS-A's default output lists the accumulated rain and neither the
+    snow nor the graupel, so no snowfall map could be drawn from a winter run, then or afterwards."""
+    monkeypatch.setenv(ENV, kept)
+    _bytes, streams = _streams(_layout(suite), tmp_path / "streams.atmosphere")
+    assert {"snownc", "graupelnc", "rainnc"} <= set(streams["output"].fields)
 
 
 def test_a_store_run_without_mynn_writes_the_radiation_cloud_fraction_only(tmp_path, monkeypatch):
@@ -124,3 +134,37 @@ def test_a_store_run_on_the_arwen_route_writes_the_native_cloud_fraction(monkeyp
         assert arrays["cldfrac_bl"].shape == (2, 3) and float(arrays["cldfrac_bl"][0, 0]) == 0.25
     # A run kept as no store: the very same groups as before.
     assert set(before) == {"surface", "soil", "precipitation", "gwdo", "metadata", "receipt"}
+
+
+@pytest.mark.parametrize("suite", ["convection_permitting", "mesoscale_reference"])
+def test_every_run_on_the_mpas_route_stores_what_a_grib2_file_reads_of_the_surface(tmp_path, monkeypatch, suite):
+    """With no friction velocity in the frames a GRIB2 file had no gust and no boundary layer height either."""
+    monkeypatch.setenv(ENV, "0")
+    streams = _streams(_layout(suite), tmp_path / "streams.atmosphere")[1]
+    members = list(streams["output"].fields)
+    assert {"swdnb", "ust", "ivgtyp", "shdmin", "shdmax", "vegfra", "hpbl"} <= set(members)
+    assert len(members) == len(set(members))
+    assert len(members) == len(set(members))
+
+
+def test_the_arwen_route_writes_the_land_fields_a_run_holds_and_no_launch_fill(monkeypatch):
+    from woof.hex import cuda_arwen_physics_v841 as arwen
+    land = {"snowc", "lai", "canwat", "grdflx", "sfcrunoff", "udrunoff"}
+    assert {"ust", "znt", *land} <= set(arwen._OPTIONAL_ARWEN_EXPORT_FIELDS)
+    plain, gfs = SimpleNamespace(), SimpleNamespace(gfs_physics_group=True)
+    assert arwen.unheld_land_fields(plain, 4) == frozenset() and arwen.unheld_land_fields(plain, 0) == land
+    engine = SimpleNamespace(_GFS_LAND_PUBLISH=(("snowc", "x", 1.0), ("lai", "y", 1.0)))
+    monkeypatch.setitem(sys.modules, "woof.core.mpas_column_suite", engine)
+    assert arwen.unheld_land_fields(gfs, 4) == {"canwat", "grdflx", "sfcrunoff", "udrunoff"}
+    del engine._GFS_LAND_PUBLISH            # an engine that publishes none of them
+    assert arwen.unheld_land_fields(gfs, 4) == land
+
+
+def test_the_leaf_area_of_land_ice_is_zero_and_not_the_undefined_value():
+    """A 120 km tempo_edmf globe held -1e36 in the leaf area of its 1,337 ice cells, with no fill value on the file."""
+    from woof.hex import cuda_arwen_physics_v841 as arwen
+    leaf = np.array([[2.5, -1.0e36, 0.0, 4.7]], np.float32)
+    held = arwen.without_undefined("lai", leaf, np)
+    np.testing.assert_array_equal(held, np.array([[2.5, 0.0, 0.0, 4.7]], np.float32))
+    assert held.dtype == np.float32
+    assert arwen.without_undefined("grdflx", leaf, np) is leaf    # one field: any other value that large is a fault to see

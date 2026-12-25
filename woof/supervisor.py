@@ -27,6 +27,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import uuid
@@ -2042,6 +2043,29 @@ def _is_lock_contention(exc: OSError) -> bool:
     return exc.errno in {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK}
 
 
+#: Restart files this process has read back whole, by resolved path, with the
+#: size and modification time they had: :func:`checkpoint_checked`.
+_CHECKED_CHECKPOINTS: dict[str, tuple[int, int]] = {}
+
+
+def _checkpoint_stamp(path: str | Path) -> tuple[int, int] | None:
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return int(found.st_size), int(found.st_mtime_ns)
+
+
+def checkpoint_checked(path: str | Path) -> bool:
+    """Whether :func:`validate_manifest_checkpoint` passed this file, as it is now, in this process.
+
+    A restart writer thread reads its own file back before it hands the name
+    over, so the stepping thread's heartbeat has nothing left to read.
+    """
+    stamp = _checkpoint_stamp(path)
+    return stamp is not None and _CHECKED_CHECKPOINTS.get(str(Path(path).resolve())) == stamp
+
+
 def validate_manifest_checkpoint(path: str | Path) -> Path:
     """Read every NPZ member and prove agreement with the restart manifest."""
     from woof.io.restart import read_restart_header
@@ -2077,7 +2101,27 @@ def validate_manifest_checkpoint(path: str | Path) -> Path:
         raise CheckpointValidationError(
             f"checkpoint {path} is not manifest-valid: {exc}") from exc
     fsync_file(path)
+    stamp = _checkpoint_stamp(path)
+    if stamp is not None:
+        _CHECKED_CHECKPOINTS[str(path.resolve())] = stamp
     return path.resolve()
+
+
+class _CheckpointReadBack:
+    """One restart file read back whole beside the stepping thread."""
+
+    def __init__(self, path: str):
+        self.path = path
+        self.error: BaseException | None = None
+        self.thread = threading.Thread(
+            target=self._run, name="gpuwm-checkpoint-check", daemon=True)
+        self.thread.start()
+
+    def _run(self) -> None:
+        try:
+            validate_manifest_checkpoint(self.path)
+        except BaseException as exc:  # noqa: BLE001 - raised on the stepping thread
+            self.error = exc
 
 
 def is_cuda_fatal(value: BaseException | str) -> bool:
@@ -2203,6 +2247,8 @@ class RuntimeHeartbeat:
         self.last_phase = "preparing:worker-start"
         self.last_step = 0
         self.model_elapsed_seconds = 0.0
+        #: The restart file being read back beside the stepping thread.
+        self._checkpoint_check: _CheckpointReadBack | None = None
         #: The status the latest record published, and the one a
         #: :meth:`writing` record hands back to in :meth:`written`.
         self.last_status: str | None = None
@@ -2258,22 +2304,46 @@ class RuntimeHeartbeat:
                 fsync_file(wrfout)
                 self.last_wrfout = resolved_wrfout
         if last_checkpoint is not None:
-            resolved_checkpoint = str(Path(last_checkpoint).resolve())
-            if resolved_checkpoint != self.last_checkpoint:
-                # Every member is read back before this step's record, and a
-                # checkpoint is the whole state: 10.6 GB of a 1132x906x55
-                # streamed domain took 104 s after the stop-tick checkpoint
-                # was written, silent, against a 120 s step bound.  The read
-                # is its own record, sized from the file; the step record
-                # below ends it.
-                self.writing("verify-checkpoint",
-                             work_bytes=_file_bytes(last_checkpoint))
-                self.last_checkpoint = str(validate_manifest_checkpoint(
-                    last_checkpoint))
+            self._take_checkpoint(str(Path(last_checkpoint).resolve()))
         self.model_elapsed_seconds = float(model_elapsed_seconds)
         self.last_step = int(outer_step)
         self.last_phase = phase
         self._write("integrating")
+
+    def _take_checkpoint(self, resolved: str) -> None:
+        """Name a new restart file in the record once it has been read back whole.
+
+        THE BREAKAGE THIS PREVENTS: the read ran here, on the stepping
+        thread, so the model stopped once a forecast hour with the card idle
+        while every member came back from disk: 104 s for the 10.6 GB file of
+        a 1132x906x55 streamed domain.  A file its writer thread already read
+        back is named at once; any other is read on a thread of its own, and
+        the record keeps the last file that passed until this one has.  A file
+        that does not read back ends the run on the next record, as before; a
+        file retired while it was being read was superseded, and says nothing.
+        """
+        check = self._checkpoint_check
+        if check is not None:
+            if check.thread.is_alive():
+                return
+            self._end_checkpoint_check(newest=resolved)
+        if resolved == self.last_checkpoint:
+            return
+        if checkpoint_checked(resolved):
+            self.last_checkpoint = resolved
+            return
+        self._checkpoint_check = _CheckpointReadBack(resolved)
+
+    def _end_checkpoint_check(self, *, newest: str | None = None) -> None:
+        """Join the read in flight and take its answer."""
+        check, self._checkpoint_check = self._checkpoint_check, None
+        if check is None:
+            return
+        check.thread.join()
+        if check.error is None:
+            self.last_checkpoint = check.path
+        elif check.path == newest or os.path.exists(check.path):
+            raise check.error
 
     def preparing(self, phase: str) -> None:
         """Publish an immediate/named preparation-stage heartbeat."""
@@ -2378,12 +2448,18 @@ class RuntimeHeartbeat:
                                "reason": str(reason)}
         self.last_wrfout = None
         self.last_checkpoint = None
+        self._checkpoint_check = None
         self.last_step = 0
         self.model_elapsed_seconds = 0.0
         self.last_phase = RESTART_STATUS
         self._write(RESTART_STATUS)
 
     def complete(self, model_elapsed_seconds: float) -> None:
+        try:
+            self._end_checkpoint_check()
+        except Exception as error:  # noqa: BLE001 - the forecast itself is whole
+            print(f"warning: the last restart file does not read back ({error}); "
+                  "a resume starts from the one before it", file=sys.stderr, flush=True)
         self.model_elapsed_seconds = float(model_elapsed_seconds)
         self.last_phase = "complete"
         self._write("complete")
@@ -2622,7 +2698,8 @@ def _worker_command(
         config_path: Path, config_payload: Path, outdir: Path, *,
         restart: Path | None, health_debug: bool,
         preprocess_backend: str | None = None, members: int | None = None,
-        keep_member_files: bool | None = None) -> list[str]:
+        keep_member_files: bool | None = None,
+        restart_roster: Path | None = None) -> list[str]:
     command = [sys.executable, "-m", "woof.supervisor", "worker",
                "--config", str(config_path),
                "--config-payload", str(config_payload),
@@ -2637,6 +2714,8 @@ def _worker_command(
         command.extend(("--members", str(members)))
     if keep_member_files:
         command.append("--keep-member-files")
+    if restart_roster is not None:
+        command.extend(("--restart-roster", str(restart_roster)))
     return command
 
 
@@ -2866,7 +2945,8 @@ def supervise_experiment(
         directory_hash: str | None = None,
         on_progress: Callable[[Heartbeat], None] | None = None,
         preprocess_backend: str | None = None, members: int | None = None,
-        keep_member_files: bool | None = None) -> SupervisorResult:
+        keep_member_files: bool | None = None,
+        restart_roster: str | Path | None = None) -> SupervisorResult:
     """Run an experiment under exclusive-GPU fresh-process supervision.
 
     ``preprocess_backend`` (``woof run --preprocess-backend``) reaches
@@ -2894,7 +2974,7 @@ def supervise_experiment(
     ensemble_request = request_for_payload(config_bytes, members=members,
                                           keep_member_files=keep_member_files)
     import tomllib
-    from woof.core.devices import DeviceOptions, DevicesRefused
+    from woof.core.devices import DeviceOptions
     device_options = DeviceOptions.from_mapping(
         tomllib.loads(config_bytes.decode()).get("devices"), source=str(config_path))
     digest = hashlib.sha256(config_bytes).hexdigest()
@@ -2910,8 +2990,8 @@ def supervise_experiment(
             snapshot_root=authority_root)
     config_payload = _capture_config_payload(outdir, run_id, config_bytes)
     if device_options.enabled:
-        if ensemble_request is not None:
-            raise DevicesRefused("woof run with an ensemble does not support [devices] count > 1")
+        # An ensemble's members share one split and run one after another over
+        # its cards (member_device_ids_for_request), so it leases those cards.
         locked_gpus, cuda_mask = _ranked_device_lease(
             device_options, query_gpus(), requested_uuid=gpu_uuid,
             visibility=os.environ.get("CUDA_VISIBLE_DEVICES"))
@@ -2927,6 +3007,9 @@ def supervise_experiment(
         gpu = locked_gpus[0]
     checkpoint = (None if restart is None
                   else validate_manifest_checkpoint(restart))
+    # An ensemble continues from its sealed roster, every member from its own checkpoint, never from one checkpoint
+    # (which the session refuses): the roster asked for, and after a stop the one the attempt sealed.
+    roster = None if restart_roster is None else Path(restart_roster).resolve()
     heartbeat_path = outdir / HEARTBEAT_NAME
     capsule_path = outdir / FAILURE_CAPSULE_NAME
     stdout_logs: list[Path] = []
@@ -3002,7 +3085,7 @@ def supervise_experiment(
                 config_path, config_payload, outdir, restart=checkpoint,
                 health_debug=health_debug,
                 preprocess_backend=preprocess_backend, members=members,
-                keep_member_files=keep_member_files)
+                keep_member_files=keep_member_files, restart_roster=roster)
             # The worker dies with this supervisor (woof.parent_death):
             # a `woof run` killed by pid must not leave its worker on the
             # card as an orphan, as a killed `woof go` left its forecast
@@ -3011,6 +3094,9 @@ def supervise_experiment(
             from woof.parent_death import child_environment
 
             env.update(child_environment())
+            from woof.killed_stage import oom_kills
+
+            oom_kills_before = oom_kills()
             with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
                 process = subprocess.Popen(
                     command, cwd=Path(__file__).resolve().parents[1], env=env,
@@ -3278,6 +3364,12 @@ def supervise_experiment(
             headline = _capsule_headline(worker_capsule)
             if headline:
                 message = f"{message}: {headline}"
+            elif monitor_failure is None:
+                from woof.killed_stage import killed_words
+
+                killed = killed_words("the forecast", return_code, before=oom_kills_before)
+                if killed is not None:
+                    message = f"{message}. {killed.rstrip('.')}"
             if monitor_failure_kind in {
                     "prep-timeout", "heartbeat-identity",
                     "heartbeat-regression"}:
@@ -3308,6 +3400,8 @@ def supervise_experiment(
                     "and keeping this attempt's evidence (failure capsule: "
                     f"{capsule_path})")
             checkpoint = validate_manifest_checkpoint(proposed)
+            if ensemble_request is not None and (outdir / "ensemble-restart.json").is_file():
+                roster, checkpoint = outdir / "ensemble-restart.json", None
             if attempts > max_restarts:
                 raise SupervisorError(
                     f"{message}; exhausted {max_restarts} fresh-process "
@@ -3436,10 +3530,14 @@ def _worker_main(args: argparse.Namespace) -> int:
         request = request_for_payload(config_bytes,
             members=getattr(args, "members", None),
             keep_member_files=getattr(args, "keep_member_files", None))
-        with production_run_scope(request, output_directory=outdir):
+        with production_run_scope(request, output_directory=outdir,
+                                  **({"restart_roster": args.restart_roster}
+                                     if getattr(args, "restart_roster", None) is not None else {})):
+            from woof.core.preflight import payload_forcing_source
             summary = runtime.run_experiment(
                 exp, data, outdir, restart=args.restart,
-                progress_callback=progress, health_debug=args.health_debug)
+                progress_callback=progress, health_debug=args.health_debug,
+                source=payload_forcing_source(config_bytes))
         # The durable success receipt DETERMINISM.md section 7 records as
         # missing: the failure path has carried the input hashes and the GPU
         # identity all along, and a run that succeeded left only a heartbeat.
@@ -3523,6 +3621,8 @@ def register_cli(subparsers: argparse._SubParsersAction,
     run.add_argument("--gpu-uuid", default=None, metavar="GPU-UUID",
                      help="physical GPU UUID to lock for a one-card run. With "
                           "[devices] count > 1 use ids in CUDA_VISIBLE_DEVICES order")
+    from woof.checkpoint_retention import add_retention_argument
+    add_retention_argument(run)
     run.add_argument("--supervisor-max-restarts", type=nonnegative_int, default=3,
                      metavar="N", help="fresh-process recovery attempts (default 3)")
     run.add_argument(
@@ -3586,7 +3686,9 @@ def supervise_from_cli(args: argparse.Namespace) -> int:
             on_progress=progress,
             preprocess_backend=getattr(args, "preprocess_backend", None),
             members=getattr(args, "members", None),
-            keep_member_files=getattr(args, "keep_member_files", None))
+            keep_member_files=getattr(args, "keep_member_files", None),
+            **({"restart_roster": args.restart_roster}
+               if getattr(args, "restart_roster", None) is not None else {}))
     transition_receipt, _ = _current_transition_receipt(
         args.outdir, result.run_id, result.heartbeat.config_digest)
     heartbeat = result.heartbeat

@@ -23,18 +23,48 @@ def column_inputs():
                 fzm=np.full(4,.5),fzp=np.full(4,.5),rdzu=np.r_[0.,1./np.diff(z)],rdzw0=.01)
 
 
-def test_exact_column_force_and_fixed_mass():
-    d=column_inputs();p,t,s=balance_columns(**d)
-    qt=d['qv']+d['condensate'];r=d['rho']/d['zz'];rb=d['rho_base']
+def test_exact_column_force_and_the_source_pressure_kept():
+    d=column_inputs();p,rho,s=balance_columns(**d)
+    qt=d['qv']+d['condensate'];r=rho/d['zz'];rb=d['rho_base']
     pb=cold_pressure(rb*d['zz'],d['theta_base'],0.)
     b=-G*(rb*qt+(r-rb)*(1+qt))
     force=np.diff((p-pb)[:2],axis=1)*d['rdzu'][1:]
     force-=d['fzm'][1:]*b[:2,1:]+d['fzp'][1:]*b[:2,:-1]
     assert np.max(abs(force))<1.e-10
-    np.testing.assert_allclose(cold_pressure(d['rho'],t,d['qv']),p,rtol=2.e-15)
-    assert np.array_equal(t[2],d['theta'][2])
-    assert np.array_equal(p[:,-1],cold_pressure(d['rho'],d['theta'],d['qv'])[:,-1])
-    assert np.all(t[:2,:-1]>=d['theta'][:2,:-1]-1.e-12)
+    np.testing.assert_allclose(cold_pressure(rho,d['theta'],d['qv']),p,rtol=5.e-15)
+    source=cold_pressure(d['rho'],d['theta'],d['qv'])
+    assert np.array_equal(rho[2],d['rho'][2])
+    assert np.array_equal(p[:,0],source[:,0])
+    assert np.all(p[:2,-1]<source[:2,-1])
+
+
+def test_a_loaded_source_column_comes_back_as_it_was():
+    """The round trip that decides it: a source column in balance WITH its condensate, handed over as the producer
+    hands it (the lowest pressure, theta and vapour kept, its density integrated from vapour alone), must come back
+    with the source's own pressure and density at every level.  The completion up to 0.7.14 returned the condensate's
+    weight twice: here 83 Pa too much at the ground and theta up to 0.15 K too warm."""
+    d=column_inputs();n=4
+    d['qv']=np.full((3,n),.008)
+    load=np.zeros((3,n));load[0]=[.002,.004,.006,.001];load[1]=[0.,.001,.003,.002]
+    def balanced(weight):
+        """The column whose dry density carries ``weight``, from the same lowest pressure (plain fixed point)."""
+        pb=cold_pressure(d['rho_base'],d['theta_base'],0.)
+        p=pb.copy();p[:,0]=[9.9e4,1.0e5,1.01e5]
+        tm=d['theta']*(1+RV/RD*d['qv']);rho=np.empty_like(p)
+        density=lambda q,k:1.e5/(RD*tm[:,k])*(q/1.e5)**((CP-RD)/CP)
+        rho[:,0]=density(p[:,0],0)
+        for k in range(1,n):
+            for _ in range(200):
+                rho[:,k]=density(p[:,k],k)
+                b=[-G*(rho[:,j]*(1+d['qv'][:,j]+weight[:,j])-d['rho_base'][:,j]) for j in (k-1,k)]
+                p[:,k]=p[:,k-1]-pb[:,k-1]+pb[:,k]+(d['fzm'][k]*b[1]+d['fzp'][k]*b[0])/d['rdzu'][k]
+            rho[:,k]=density(p[:,k],k)
+        return p,rho
+    source_p,source_rho=balanced(load)
+    d['rho']=balanced(np.zeros_like(load))[1];d['condensate']=load
+    p,rho,_=balance_columns(**d)
+    np.testing.assert_allclose(p,source_p,rtol=1.e-12)
+    np.testing.assert_allclose(rho,source_rho,rtol=1.e-12)
 
 
 def make_file(path,species,dtype='f8'):
@@ -67,10 +97,10 @@ def test_writer_carries_each_mass_species_but_not_numbers(tmp_path,species):
     assert hashlib.sha256(path.read_bytes()).hexdigest()==before
     receipt=complete_init(path,block_size=1)
     assert receipt['columns']==2
-    p,t,s=balance_columns(**d)
+    p,rho,s=balance_columns(**d)
     with Dataset(path) as ds:
-        np.testing.assert_array_equal(ds['theta'][0],t)
-        np.testing.assert_array_equal(ds['rho'][0],d['rho'])
+        np.testing.assert_array_equal(ds['theta'][0],d['theta'])
+        np.testing.assert_array_equal(ds['rho'][0],rho)
         np.testing.assert_array_equal(ds[species][0],d['condensate'])
         np.testing.assert_array_equal(ds['pressure'][0,:2],p[:2])
         np.testing.assert_array_equal(ds['surface_pressure'][0,:2],s[:2])
@@ -104,10 +134,10 @@ def test_invalid_mass_cannot_enter_balance():
 def test_repeated_completion_is_stable(tmp_path):
     path=tmp_path/'loaded.nc';make_file(path,'qg')
     complete_init(path)
-    with Dataset(path) as ds: first=np.asarray(ds['theta'][0])
+    with Dataset(path) as ds: first=np.asarray(ds['rho'][0])
     complete_init(path)
-    with Dataset(path) as ds: second=np.asarray(ds['theta'][0])
-    np.testing.assert_allclose(second,first,atol=3.e-13,rtol=0)
+    with Dataset(path) as ds: second=np.asarray(ds['rho'][0])
+    np.testing.assert_allclose(second,first,atol=3.e-15,rtol=0)
 
 
 @pytest.mark.parametrize('enabled',(True,False))
@@ -118,6 +148,7 @@ def test_standard_init_door_uses_balance_after_producer(tmp_path,monkeypatch,ena
     from woof.hex import init_door, init_physics, hrrr_intermediate, numerics
     # The battery runs strict (conftest); the default yes is the fast-numerics door's.
     monkeypatch.setattr(numerics,'is_strict',lambda:False)
+    monkeypatch.setenv('WOOF_HEX_LAKE_ANALYSIS','off')   # a stand-in start has no lakes, and a test fetches nothing
     from test_init_door import COMPLETE_SWITCHES
 
     parser=argparse.ArgumentParser();add_init_parser(parser.add_subparsers())
@@ -133,9 +164,9 @@ def test_standard_init_door_uses_balance_after_producer(tmp_path,monkeypatch,ena
     monkeypatch.setattr(hrrr_intermediate,'uncovered_cells_refusal',lambda *a:None)
     monkeypatch.setattr(init_door,'resolve_met_source',lambda p:p)
     monkeypatch.setattr(init_door,'scan_met_file',lambda *a,**kw:
-                        SimpleNamespace(fields=[],map_sources=[],valid_times=[],upper_air_levels=4,soil_spacing_deg=None))
+                        SimpleNamespace(fields=[],map_sources=[],valid_times=[],upper_air_levels=4,soil_spacing_deg=None,soil_source=None))
     monkeypatch.setattr(init_door,'resolve_engine',lambda p:p)
-    monkeypatch.setattr(init_door,'first_guess_hydrometeors',lambda *a:{'argv':[]})
+    monkeypatch.setattr(init_door,'first_guess_hydrometeors',lambda *a:{'argv':[],'requested':'no'})
     monkeypatch.setattr(init_door,'prepare_vertical_source',lambda a:
                         SimpleNamespace(mode='compatibility',lock=None,summary={},
                                         capsule=paths['capsule'],reference=paths['reference']))
@@ -154,8 +185,10 @@ def test_standard_init_door_uses_balance_after_producer(tmp_path,monkeypatch,ena
     assert receipt['condensate_balance']['enabled'] is enabled
     assert receipt['output']['sha256']==hashlib.sha256(out.read_bytes()).hexdigest()
     d=column_inputs()
-    expected=balance_columns(**d)[1] if enabled else d['theta']
-    with Dataset(out) as ds:np.testing.assert_array_equal(ds['theta'][0],expected)
+    expected=balance_columns(**d)[1] if enabled else d['rho']
+    with Dataset(out) as ds:
+        np.testing.assert_array_equal(ds['rho'][0],expected)
+        np.testing.assert_array_equal(ds['theta'][0],d['theta'])
 
 
 def test_balance_defaults_yes_fast_and_no_strict(monkeypatch):
@@ -175,9 +208,9 @@ def test_balance_defaults_yes_fast_and_no_strict(monkeypatch):
 def test_producer_negative_vapour_is_balanced_not_refused():
     """GFS 2024-05-21 12Z: the producer left qv down to -6.9e-6; the balance takes it as the forecast will."""
     d=column_inputs();d['qv'][0,2]=-6.9e-6
-    p,t,s=balance_columns(**d)
-    assert np.all(np.isfinite(p)) and np.all(np.isfinite(t))
-    assert np.array_equal(t[2],d['theta'][2])
+    p,rho,s=balance_columns(**d)
+    assert np.all(np.isfinite(p)) and np.all(np.isfinite(rho))
+    assert np.array_equal(rho[2],d['rho'][2])
 
 
 def test_vapour_breaking_the_equation_of_state_is_refused():
@@ -202,6 +235,7 @@ def test_refused_balance_removes_the_half_written_init(tmp_path,monkeypatch):
     monkeypatch.setattr(cs,'case7_jobs',lambda *a,**k:[None])
     monkeypatch.setattr(cs,'run_jobs',lambda *a:[])
     monkeypatch.setattr(cs,'_refuse_cold_land_soil',lambda *a:None)
+    monkeypatch.setattr(cs,'_snow_by_height',lambda *a:{})
     import woof.hex.soil_handover as sh
     monkeypatch.setattr(sh,'handover_or_fork',lambda met,dest,**k:(met,4,{'applied':False}))
     if not hasattr(cs,'init_on_template'):

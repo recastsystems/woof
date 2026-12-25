@@ -1,0 +1,171 @@
+{
+ "schema": "gpuwm.engine-referee/v1",
+ "about": "The engine's oracle and reference tests that skip in a gate for want of their inputs, one row per family: how build.sh makes the inputs from pinned public sources, the variables run.sh sets, and the test files they unlock. Placeholders: {out} the build folder, {tools} this tree's tools/, {tree} the tree, {src:NAME} the unpacked source NAME below.",
+ "sources": {
+  "wrf-4.6.1": {
+   "url": "https://codeload.github.com/wrf-model/WRF/tar.gz/d66e442fccc04111067e29274c9f9eaccc3cef28",
+   "sha256": "6e45ce9d30954b5d3a7bec2d5af535d9cf4ff4bf132c885b9ce980717ea72805",
+   "top": "WRF-d66e442fccc04111067e29274c9f9eaccc3cef28",
+   "licence": "WRF public domain (LICENSE.txt in the archive); the archive carries no Noah-MP submodule (phys/noahmp is empty)"
+  }
+ },
+ "rows": [
+  {
+   "id": "uwshcu",
+   "family": "UW shallow cumulus, WRF v4.6.1 (shcu_physics=2)",
+   "status": "wired",
+   "build": [
+    "python3 {tools}/uwshcu_wrf461_oracle/make_cases.py {out}/uwshcu/cases",
+    "bash {tools}/uwshcu_wrf461_oracle/build.sh {src:wrf-4.6.1} {out}/uwshcu/build {out}/uwshcu/cases"
+   ],
+   "env": {
+    "UWSHCU_ORACLE_DIR": "{out}/uwshcu/build/fixtures"
+   },
+   "tests": [
+    "tests/test_uwshcu_wrf461_parity.py"
+   ]
+  },
+  {
+   "id": "uwpbl",
+   "family": "UW PBL, WRF v4.7.1 (bl_pbl_physics=9)",
+   "status": "wired",
+   "build": [
+    "bash {tools}/uwpbl_wrf471_oracle/fetch_sources.sh {out}/uwpbl/src",
+    "python3 {tools}/uwpbl_wrf471_oracle/make_cases.py {out}/uwpbl/cases",
+    "bash {tools}/uwpbl_wrf471_oracle/build.sh {out}/uwpbl/src {out}/uwpbl/build {out}/uwpbl/cases"
+   ],
+   "env": {
+    "UWPBL_ORACLE_DIR": "{out}/uwpbl/build/fixtures"
+   },
+   "tests": [
+    "tests/test_uwpbl_caleddy_wrf471_parity.py",
+    "tests/test_uwpbl_eddy_wrf471_parity.py",
+    "tests/test_uwpbl_ftz_wrf471_parity.py",
+    "tests/test_uwpbl_vdiff_wrf471_parity.py",
+    "tests/test_uwpbl_wrf471_parity.py",
+    "tests/test_uwpbl_wvsat_wrf471_parity.py"
+   ]
+  },
+  {
+   "id": "mynn-tkeadvect",
+   "family": "MYNN TKE advection: stock WRF v4.6.1 MYNN, the HRRR v4.1.21 fork (pinned file), WRF's advection",
+   "status": "wired",
+   "build": [
+    "mkdir -p {out}/mynn-tkeadvect/receipts",
+    "env L={out}/mynn-tkeadvect T={tree} WRF_SOURCE_ROOT={src:wrf-4.6.1} bash {tools}/mynn_tkeadvect_oracles.sh"
+   ],
+   "env": {
+    "MYNN_TKEADVECT_ORACLES": "{out}/mynn-tkeadvect"
+   },
+   "tests": [
+    "tests/test_mynn_tke_advection.py"
+   ]
+  },
+  {
+   "id": "rrtmg-lw",
+   "family": "RRTMG LW per-routine fixtures, WRF v4.6.1",
+   "status": "needs a native WRF v4.6.1 reference run",
+   "needs": "tools/rrtmg_wrf461_oracle/lw_make_inputs.py reads the CPU-reference wrfout files of a native WRF v4.6.1 run (WRFOUT_DIR); lw_build.sh then writes the fixtures. The reference run is the missing input.",
+   "env": {
+    "GPUWM_RRTMG_LW_FIXTURES": "{out}/rrtmg-lw/fixtures"
+   },
+   "tests": [
+    "tests/test_rrtmg_legacy_prep.py",
+    "tests/test_rrtmg_legacy_wiring.py",
+    "tests/test_rrtmg_lw_cuda.py",
+    "tests/test_rrtmg_lw_numpy.py"
+   ]
+  },
+  {
+   "id": "lw-speed",
+   "family": "RRTMG LW speed identity",
+   "status": "needs a native WRF v4.6.1 reference run",
+   "needs": "LW_SPEED_INPUTS and LW_SPEED_ORACLE from tools/rrtmg_lw_speed_gate.py, which reads the same reference run's columns.",
+   "env": {
+    "LW_SPEED_INPUTS": "{out}/lw-speed/inputs",
+    "LW_SPEED_ORACLE": "{out}/lw-speed/oracle"
+   },
+   "tests": [
+    "tests/test_rrtmg_lw_batched_layout.py",
+    "tests/test_rrtmg_lw_speed_identity.py"
+   ]
+  },
+  {
+   "id": "wrf74-bundle",
+   "family": "the 3 April 1974 case bundle (ERA5 GRIB, met_em, namelists, native WRF output)",
+   "status": "needs the 1974 case bundle",
+   "needs": "GPUWM_TEST_WRF74_BUNDLE names a folder with era5_grib/, met_em/ (d01 to d04), namelists/ and the native WRF run of the case; ERA5 comes from the Copernicus store with a key, which never goes on a gate host.",
+   "env": {
+    "GPUWM_TEST_WRF74_BUNDLE": "{out}/wrf74-bundle"
+   },
+   "tests": [
+    "tests/test_horiz.py",
+    "tests/test_moist.py",
+    "tests/test_noah.py",
+    "tests/test_real74_d01.py",
+    "tests/test_real_init.py",
+    "tests/test_wrfout.py"
+   ]
+  },
+  {
+   "id": "cammgmp",
+   "family": "CAM MG microphysics (mp_physics=11), WRF v4.6.1",
+   "status": "needs a scalar WRF v4.6.1 build",
+   "needs": "tools/cammgmp_wrf461_oracle/build.sh WRF_SOURCE_ROOT BUILD_DIR WRF_BUILD_ROOT links the scalar WRF build's own libwrflib.a (-O2 -fno-fast-math -ffp-contract=off -fno-tree-vectorize).",
+   "env": {
+    "CAMMGMP_ORACLE_DIR": "{out}/cammgmp/build"
+   },
+   "tests": [
+    "tests/test_cammgmp_wrf461_fixtures.py",
+    "tests/test_cammgmp_wrf461_parity.py"
+   ]
+  },
+  {
+   "id": "tempo",
+   "family": "TEMPO column oracle (TEMPO 9adf9ef)",
+   "status": "not wired yet",
+   "needs": "tools/tempo_ref/oracle/build_reference.sh WORK_DIR TABLE_DIR with TEMPO's four tables (gpuwm.tempo_assets pins them).",
+   "env": {
+    "TEMPO_ORACLE_DIR": "{out}/tempo",
+    "TEMPO_TABLE_DIR": "{out}/tempo-tables"
+   },
+   "tests": [
+    "tests/test_tempo_column_oracle_gpu.py"
+   ]
+  },
+  {
+   "id": "noahmp-btran",
+   "family": "Noah-MP btran options against a WRF v4 land model",
+   "status": "needs a licence reading",
+   "needs": "GPUWM_NOAHMP_NATIVE_LSM names 'the pinned public WRF v4 source'. WRF v4.6.1's phys/noahmp is the separately licensed Noah-MP v5 submodule, which licences.md keeps out; which WRF v4 land model the row may build is to be read from licences.md before it is wired.",
+   "env": {
+    "GPUWM_NOAHMP_NATIVE_LSM": ""
+   },
+   "tests": [
+    "tests/test_noahmp_btran_options.py"
+   ]
+  },
+  {
+   "id": "ccpp",
+   "family": "ccpp-physics references (GFS v17 suite columns)",
+   "status": "not wired yet",
+   "needs": "the pinned ccpp-physics checkout the GFS tests name (tools/ccpp_column_oracle, tools/samf_ccpp_reference, tools/satmedmf_ccpp_oracle).",
+   "env": {},
+   "tests": [
+    "tests/test_samf_ccpp.py",
+    "tests/test_satmedmf_gfsv17.py",
+    "tests/test_gfs_radiation.py"
+   ]
+  },
+  {
+   "id": "gfs-v17-pool",
+   "family": "GFS v17 reference pool",
+   "status": "not wired yet",
+   "needs": "the GFS v17 reference pool tests/test_ad_gfsv17_surface.py reads.",
+   "env": {},
+   "tests": [
+    "tests/test_ad_gfsv17_surface.py"
+   ]
+  }
+ ]
+}

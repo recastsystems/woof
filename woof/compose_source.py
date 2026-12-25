@@ -14,8 +14,10 @@ import sys
 def register_cli(sub):
     parser = sub.add_parser(
         "compose-source", help="compose moving-segment exports for prep")
-    parser.add_argument("--manifest", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--manifest", type=Path, required=True,
+                        help="the moving-segment manifest that names the exports to compose")
+    parser.add_argument("--out", type=Path, required=True,
+                        help="folder for the composed inputs, inputs.txt and composition.json")
     parser.add_argument("--jobs", type=int, default=0,
                         help="parallel frame readers (0: available cores)")
     parser.add_argument("--prepare", nargs=argparse.REMAINDER,

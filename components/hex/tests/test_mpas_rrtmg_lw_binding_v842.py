@@ -43,9 +43,13 @@ def test_actual_native_radius_flags_are_forwarded_independently():
     assert (result.has_reqc,result.has_reqi,result.has_reqs) == (0,1,0)
 
 
-def test_unknown_overlap_preserves_native_zero_initialization():
-    # MPAS: mpas_atmphys_driver_radiation_lw.F:845-863. Native SELECT CASE
-    # leaves cldovrlp=0 for unknown input; p21's two-host full forecasts agree.
-    result = _radiation_lw_options(options(config_radt_cld_overlap='unrecognized_overlap',
-                                         config_radt_cld_dcorrlen='latitude_varying'))
-    assert (result.cldovrlp, result.idcor) == (0, 0)
+@pytest.mark.parametrize('suite', ['convection_permitting', 'mesoscale_reference', 'hrrrv5'])
+@pytest.mark.parametrize('key,typo,meant', [('config_radt_cld_overlap', 'max_random', 'maximum_random'),
+                                            ('config_radt_cld_dcorrlen', 'latitude_varing', 'latitude_varying')])
+def test_a_misspelt_cloud_word_is_refused_before_anything_is_built(suite, key, typo, meant):
+    # 0.7.13 took the typo as code 0 and ran the whole forecast with no cloud in its radiation.
+    from woof.hex.mpasphys.forecast_v842 import forecast_args_slot_refusal
+    said = forecast_args_slot_refusal([f'--physics-suite={suite}', f'--physics={key}={typo}'], limited_area=True)
+    assert said is not None and typo in said and f'Did you mean {meant}?' in said
+    assert forecast_args_slot_refusal([f'--physics-suite={suite}', f'--physics={key}={meant}'],
+                                      limited_area=True) is None

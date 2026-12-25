@@ -721,10 +721,15 @@ def alternatives_for(source: str, cycle: datetime, *,
     except (KeyError, ValueError):
         own = None
     own_id = own.source_id if own is not None else source
+    # A transport with dated layout rows was decided by its rows above: its
+    # calendar window starts at its oldest row, and a cycle in a gap between
+    # rows (NCEI's 0.5 degree tree holds nothing from 2023-11-26 18Z to
+    # 2025-12-12) is not held by it.
+    dated = {str(row["transport"]) for row in archive_rows(source)}
     if own is not None:
         for window in own.archive_windows:
-            if held(window) and window.transport not in gone and not any(
-                    f"--transport {window.transport}" in text for text in found):
+            if (held(window) and window.transport not in gone and window.transport not in dated
+                    and not any(f"--transport {window.transport}" in text for text in found)):
                 add(f"--source {own_id} --transport {window.transport}")
     # Keyless reanalyses first (they reach furthest back), then the rest
     # in registry order.

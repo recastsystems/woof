@@ -594,7 +594,7 @@ def try_decl(text: str, scope: dict, modname: str | None):
 
 
 def read_source(path: str, fixed: bool = False):
-    text = land_heat(open(path, encoding="latin-1").read())
+    text = land_water(land_heat(open(path, encoding="latin-1").read()))
     lines = preprocess(text)
     if fixed:
         lines = fixed_to_free(lines)
@@ -615,6 +615,18 @@ def read_source(path: str, fixed: bool = False):
 # thermalz0 stays as NOAA wrote it.  It leaves out the vegetation damping (1 - fraction)**2 that sfc_diff.f applies to
 # the same formula; with the damping the skin runs cooler but the 2 m temperature is further from the stations (60 km,
 # GFS 8 Dec 2026 12Z, docs/gfs-v17.md).
+#   the wind   that carries the heat away is held at 1 m/s in calm air, so under a high sun the surface runs 20 K above
+#              the air (GFS 8 Dec 2026 12Z, 60 km: 45 C at 2 m in north-east Brazil under 36 C at the lowest level).
+#              Rising air brings its own wind.  The same module's other surface layer (sfcdif2) already adds it, 1.2
+#              times the free-convection velocity of a 1,000 m boundary layer (its wwst, hpbl and beta); opt_sfc 3,
+#              which GFS v17 runs, leaves it out.  It is added here from the heat flux h of the pass before, and only
+#              where that flux is upward.
+#: each pass of either loop: the wind speed with the free-convection wind in it (h > 0.1 W/m2 keeps the derivative finite)
+FREE_CONVECTION_WIND = (
+    "      ugst = ur\n"
+    "      if (opt_heat == 1 .and. h > 0.1) then\n"
+    "        ugst = sqrt(ur*ur + 1.2*1.2*(grav/270.0*1000.0*h/(rhoair*cpair))**(2./3.))\n"
+    "      end if\n")
 #: name, the Fortran lines of module_sf_noahmplsm.F90 as written, the same lines with the correction
 LAND_HEAT = (
     ("the option word",
@@ -638,7 +650,76 @@ LAND_HEAT = (
      "                       rssun ,psnsun,iloc  ,jloc   )          !out\n"
      "\n"
      "         call  canres (parameters,ep_2, epsm1,parsha,tcrs  ,btran ,eah    ,sfcprs, & !in\n"),
+    ("calm air over the canopy: the wind's declaration",
+     "  real (kind=kind_phys) :: wstar        !friction velocity n vertical direction (m/s) (only for sfcdif2)\n",
+     "  real (kind=kind_phys) :: wstar        !friction velocity n vertical direction (m/s) (only for sfcdif2)\n"
+     "  real (kind=kind_phys) :: ugst         !wind speed with the free-convection wind (m/s)\n"
+     "  real (kind=kind_phys) :: ucgst        !canopy wind speed with the free-convection wind (m/s)\n"),
+    ("calm air over the canopy: each pass of the loop",
+     "      loop1: do iter = 1, niterc    !  begin stability iteration\n",
+     "      loop1: do iter = 1, niterc    !  begin stability iteration\n"
+     + FREE_CONVECTION_WIND +
+     "      ucgst = uc*(ugst/ur)\n"),
+    ("calm air over the canopy: the surface layer",
+     "         call sfcdif3(parameters,iloc    ,jloc    ,iter    ,sfctmp  ,qair    ,ur      , & !in \n"
+     "                        zlvl    ,tah     ,thsfc_loc,prslkix,prsik1x ,prslk1x ,z0m     , & !in \n",
+     "         call sfcdif3(parameters,iloc    ,jloc    ,iter    ,sfctmp  ,qair    ,ugst    , & !in \n"
+     "                        zlvl    ,tah     ,thsfc_loc,prslkix,prsik1x ,prslk1x ,z0m     , & !in \n"),
+    ("calm air over the canopy: the resistances",
+     "         ramc = max(1.,1./(cm*ur))\n         rahc = max(1.,1./(ch*ur))\n",
+     "         ramc = max(1.,1./(cm*ugst))\n         rahc = max(1.,1./(ch*ugst))\n"),
+    ("calm air over the canopy: the leaf boundary layer",
+     "       call ragrb(parameters,iter   ,vaie   ,rhoair ,hg     ,tah    , & !in\n"
+     "                  zpd    ,z0mg   ,z0hg   ,hcan   ,uc     , & !in\n",
+     "       call ragrb(parameters,iter   ,vaie   ,rhoair ,hg     ,tah    , & !in\n"
+     "                  zpd    ,z0mg   ,z0hg   ,hcan   ,ucgst  , & !in\n"),
+    ("calm air over bare ground: the wind's declaration",
+     "  real (kind=kind_phys) :: wstar      !friction velocity n vertical direction (m/s) (only for sfcdif2)\n",
+     "  real (kind=kind_phys) :: wstar      !friction velocity n vertical direction (m/s) (only for sfcdif2)\n"
+     "  real (kind=kind_phys) :: ugst       !wind speed with the free-convection wind (m/s)\n"),
+    ("calm air over bare ground: each pass of the loop",
+     "      loop3: do iter = 1, niterb  ! begin stability iteration\n",
+     "      loop3: do iter = 1, niterb  ! begin stability iteration\n" + FREE_CONVECTION_WIND),
+    ("calm air over bare ground: the surface layer",
+     "          call sfcdif3(parameters,iloc    ,jloc    ,iter    ,sfctmp  ,qair    ,ur      , & !in \n",
+     "          call sfcdif3(parameters,iloc    ,jloc    ,iter    ,sfctmp  ,qair    ,ugst    , & !in \n"),
+    ("calm air over bare ground: the resistances",
+     "          ramb = max(1.,1./(cm*ur))\n          rahb = max(1.,1./(ch*ur))\n",
+     "          ramb = max(1.,1./(cm*ugst))\n          rahb = max(1.,1./(ch*ugst))\n"),
 )
+
+
+# ------------------------------------------------------------------------------------------------
+# the engine's land water correction, option word iopt_water (NMP_OPT_WATER)
+# ------------------------------------------------------------------------------------------------
+# THE DEFECT: noahmpdrv.F90 line 1526 turns the land's total latent heat into water with one heat, con_hvap (2.5e6).  The
+# land model made that heat with its own: 2.844e6 where the ground or the canopy is frozen, 2.5104e6 elsewhere.  So the air
+# was handed 1.1376 times the water that snow and frozen soil lost, and 1.0042 times it elsewhere; NOAA's own compiled
+# source does so on every column of tests/fixtures/noahmp_gfs.  The water the land model took out of its canopy, plants and
+# ground is in the same routine (ecan, etran, edir); that is what the air is handed.
+#: name, the Fortran lines of noahmpdrv.F90 as written, the same lines with the correction
+LAND_WATER = (
+    ("the option word",
+     "  real (kind=kind_phys)                            :: evaporation_canopy    !   out | canopy evaporation [mm/s]\n",
+     "  real (kind=kind_phys)                            :: evaporation_canopy    !   out | canopy evaporation [mm/s]\n"
+     "  integer :: iopt_water  ! land water correction (1 on, 0 the source as written)\n"),
+    ("the water handed to the air",
+     "      evap(i) = evap(i) / density / con_hvap\n",
+     "      evap(i) = evap(i) / density / con_hvap\n"
+     "      if (iopt_water == 1) evap(i) = (evaporation_canopy + transpiration + evaporation_soil) / density\n"),
+)
+
+
+def land_water(text: str) -> str:
+    """noahmpdrv.F90 with :data:`LAND_WATER`; any other source as it is.  Every edit must match once."""
+    if "subroutine noahmpdrv_run" not in text.lower():
+        return text
+    for what, old, new in LAND_WATER:
+        if text.count(old) != 1:
+            raise SystemExit(f"f2cu_noahmp: land water correction '{what}': its Fortran stands {text.count(old)} "
+                             "times in this source, 1 expected")
+        text = text.replace(old, new)
+    return text
 
 
 def land_heat(text: str) -> str:
@@ -2196,7 +2277,7 @@ def build(args):
                "iopt_snf": "NMP_OPT_SNF", "iopt_tbot": "NMP_OPT_TBOT", "iopt_stc": "NMP_OPT_STC",
                "iopt_trs": "NMP_OPT_TRS", "iopt_diag": "NMP_OPT_DIAG", "iopt_rsf": "NMP_OPT_RSF",
                "iopt_soil": "NMP_OPT_SOIL", "iopt_pedo": "NMP_OPT_PEDO", "iopt_crop": "NMP_OPT_CROP",
-               "iopt_gla": "NMP_OPT_GLA", "iopt_z0m": "NMP_OPT_Z0M"}
+               "iopt_gla": "NMP_OPT_GLA", "iopt_z0m": "NMP_OPT_Z0M", "iopt_water": "NMP_OPT_WATER"}
     prog.drv_opt = drv_opt
     # emission worklist
     entry = [("noahmpdrv", "noahmpdrv_run")]

@@ -52,7 +52,9 @@ static inline float __fmul_rn(float a, float b) { return a * b; }
 static inline float __fdiv_rn(float a, float b) { return a / b; }
 static inline float __fsqrt_rn(float a) { return std::sqrt(a); }
 static inline float __fmaf_rn(float a, float b, float c) { return std::fma(a, b, c); }
-static inline float __fabsf(float a) { return std::fabs(a); }
+// a macro, not a function: glibc 2.39 (ubuntu 24.04) declares its own __fabsf in <cmath>, 2.43 does not
+static inline float udm_host_fabsf(float a) { return std::fabs(a); }
+#define __fabsf udm_host_fabsf
 static inline double __dadd_rn(double a, double b) { return a + b; }
 static inline double __dsub_rn(double a, double b) { return a - b; }
 static inline double __dmul_rn(double a, double b) { return a * b; }
@@ -134,8 +136,9 @@ def test_the_captured_columns_have_a_finite_reflectivity(build, captured, versio
     assert np.isnan(wrf).any(axis=1).all() and numberless[np.isnan(wrf)].all()
     dbz = build(version)(columns)
     assert np.isfinite(dbz).all()
-    # Every other cell keeps WRF's word to the last bit.
-    assert _same(dbz, wrf)[~numberless].all()
+    # Every cell without rain keeps WRF's word to the last bit; numbered rain is the scheme's own drops (below).
+    dry = columns[:, 3] <= 1.0e-9
+    assert dry.any() and _same(dbz, wrf)[dry].all()
     assert dbz[numberless].max() < 80.0
 
 
@@ -152,6 +155,13 @@ def _warm_column(nr: float, qh: float = 0.0) -> np.ndarray:
     column[0, 0], column[0, 1], column[0, 2] = (290.0, 286.0, 282.0), (95000.0, 90000.0, 85000.0), 0.008
     column[0, 3], column[0, 6], column[0, 7] = 5.0e-4, qh, (800.0, nr, 800.0)
     return column
+
+
+def _own_drops(columns: np.ndarray) -> np.ndarray:
+    """dB between the echo of the scheme's drops and WRF's, whose routine multiplies a number per cubic metre by the
+    air density again and takes a narrower spectrum (xmu_r = 2 for 1)."""
+    t, p, qv = (columns[:, i].astype(float) for i in range(3))
+    return 10.0 * np.log10(0.622 * p / (287.0 * t * (qv + 0.622)) / 0.64)
 
 
 def test_hail_is_not_the_condition_and_its_echo_survives(build):
@@ -172,7 +182,16 @@ def test_a_number_at_or_below_the_schemes_floor_counts_as_none(build):
         assert wrf(_warm_column(nr))[0, 1] > 100.0
         assert _same(shipped(_warm_column(nr)), none).all()
     above = _warm_column(float(np.nextafter(_NRMIN, np.float32(1.0))))
-    assert _same(shipped(above), wrf(above)).all()
+    assert shipped(above) == pytest.approx(wrf(above) + _own_drops(above), abs=1.0e-3)
+
+
+def test_the_echo_of_numbered_rain_is_that_of_the_schemes_own_drops(build):
+    column = _warm_column(800.0)
+    assert build()(column) == pytest.approx(build(strict=True)(column) + _own_drops(column), abs=1.0e-3)
+    t, p, qv, qr, nr = (column[0, i].astype(float) for i in (0, 1, 2, 3, 7))
+    rho = 0.622 * p / (287.0 * t * (qv + 0.622))
+    lam = (4.0e3 * np.pi * nr / (rho * qr)) ** (1.0 / 3.0)            # pidnr: the slope the rain falls with
+    assert build()(column)[0] == pytest.approx(10.0 * np.log10(5040.0 * nr / lam ** 6 * 1.0e18), abs=0.01)
 
 
 def test_the_generator_still_adds_the_repair():
@@ -187,3 +206,22 @@ def test_the_generator_still_adds_the_repair():
         header.replace(repaired, generator.REFL_RAIN_NUMBER)) == header
     with pytest.raises(ValueError, match="moved"):
         generator.repair_reflectivity_rain_number("// no reflectivity here\n")
+    assert header.count(generator.DRY_DENSITY_REPAIR) == 1
+    assert generator.repair_dry_density(header.replace(generator.DRY_DENSITY_REPAIR, generator.DRY_DENSITY)) == header
+
+
+@pytest.mark.parametrize("repair, plain, repaired", [
+    ("repair_ice_rate_sign", "ICE_RATE_SIGN", "ICE_RATE_SIGN_REPAIR"),
+    ("repair_clear_level_heat", "", "CLEAR_LEVEL_REPAIR"),
+])
+def test_the_generator_still_adds_the_other_repairs(repair, plain, repaired):
+    spec = importlib.util.spec_from_file_location("udm_translation_under_test", _GENERATOR)
+    generator = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = generator
+    spec.loader.exec_module(generator)
+    header = _HEADER.read_text(encoding="utf-8")
+    plain, repaired = getattr(generator, plain) if plain else "", getattr(generator, repaired)
+    assert header.count(repaired) == 1
+    assert getattr(generator, repair)(header.replace(repaired, plain)) == header
+    with pytest.raises(ValueError, match="moved"):
+        getattr(generator, repair)("// nothing here\n")

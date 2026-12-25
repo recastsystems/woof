@@ -2414,6 +2414,10 @@ extern "C" __global__ void thompson_aa_ncten_balance(
     // tendency.  This is not cosmetic -- it is the difference between "the
     // droplet cap is inactive" and "the cap emits a tendency".
     float tendency = ncten[idx];
+#ifdef THOMPSON_AA_COUNTS_ITS_DROPS
+    // repair, not WRF's: a level loses no more droplets than it has
+    tendency = fmaxf(tendency, thompson_aa_mul(-nc1d, odts));
+#endif
     const float xrc = fmaxf(
         THOMPSON_AA_R1, thompson_aa_mul(qc_after[idx], rho));
     float xnc = fmaxf(

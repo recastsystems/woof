@@ -20,6 +20,13 @@ from woof.ensemble.packing import CardBudget
 MAP_KINDS = ("mean", "spread", "min", "max", "prob", "paintball", "postage", "pmm", "spaghetti")
 
 
+@pytest.fixture(autouse=True)
+def _members_share_a_packed_launch(monkeypatch):
+    """The stand-in experiments here carry none of the physics that check reads."""
+    from woof.ensemble.production import PreparedEnsembleSession
+    monkeypatch.setattr(PreparedEnsembleSession, "_packed_step_may_run", lambda self, inputs: True)
+
+
 class _Collector:
     """Stands in for HeadlineDiagnosticCollector and keeps the options the session built it with."""
     seen = []
@@ -73,6 +80,18 @@ def test_without_the_switch_the_collector_keeps_its_map_kinds(tmp_path, monkeypa
     assert tuple(default) == MAP_KINDS
 
 
+@pytest.mark.parametrize("maps,percentiles", [("none", "10,50,90"), ("none", None), (None, None), (None, "10,50,90")])
+def test_no_switch_takes_the_members_gust_away(tmp_path, monkeypatch, maps, percentiles):
+    """A pooled roster's process (WOOF_ENSEMBLE_MAPS=none) keeps its members' gust for the pooled maps, and a run that
+    draws its own maps has it too: no option turns the collector's default off."""
+    for name, value in (("WOOF_ENSEMBLE_MAPS", maps), ("WOOF_ENSEMBLE_PERCENTILES", percentiles)):
+        monkeypatch.delenv(name, raising=False)
+        if value is not None:
+            monkeypatch.setenv(name, value)
+    options = _session_collector_options(tmp_path, monkeypatch)
+    assert "gust" not in options and ("percentile" in options) is (maps is None and percentiles == "10,50,90")
+
+
 class _Consumer:
     """The collector's product consumer, running the isolated worker in this process."""
 
@@ -113,7 +132,8 @@ def test_an_hour_without_render_products_writes_its_frame_and_never_calls_the_re
         lambda self, frame, requests, outputs, **kw: neighbourhood.append([r.field for r in requests]))
     renderer = tmp_path / "rw_wrfbatch"
     renderer.write_bytes(b"native renderer stand-in")
-    request = FieldProducts("refl", "dBZ", (35.0,), paintball=True, postage_stamp=True, nmep_km=(25.0,), grid_spacing_m=3000.0)
+    request = FieldProducts("refl", "dBZ", (35.0,), paintball=True, postage_stamp=True, nmep_km=(25.0,), lpmm_km=60.0,
+                            grid_spacing_m=3000.0)
     collector = bpo.HeadlineDiagnosticCollector(tmp_path, members=2, renderer=renderer,
         start_time=datetime(2026, 12, 1), requests=(request,), array_module=np,
         **({} if maps else {"render_products": ()}))
@@ -161,7 +181,7 @@ def test_the_switch_does_not_reach_the_separate_pooled_map_command(tmp_path, mon
     monkeypatch.setattr(rustwx, "run_ensemble_product_renderer", render)
     monkeypatch.setenv("WOOF_ENSEMBLE_MAPS", "none")
     valid = datetime(2026, 12, 1, 3, tzinfo=timezone.utc)
-    coords = np.zeros((3, 5), np.float32)
+    coords = np.mgrid[40:40.09:0.03, -98:-97.8:0.04][:, :3, :5].astype(np.float32)      # latitude and longitude, 3 km apart
 
     class Member:
         def __init__(self, index):
@@ -175,10 +195,10 @@ def test_the_switch_does_not_reach_the_separate_pooled_map_command(tmp_path, mon
             self.value = 30.0 + 10 * index
 
         def coordinates(self):
-            return coords, coords
+            return coords[0], coords[1]
 
         def run_start(self, origin):
-            return None
+            return origin        # as a member without a stated start and without a lag
 
         def read(self, moment, names):
             return {name: np.full((3, 5), self.value, np.float32) for name in names}
@@ -336,7 +356,7 @@ def test_run_plan_products_none_reaches_the_ensemble_session_on_the_experiment_r
 
     monkeypatch.setattr(production, "PreparedEnsembleSession", Session)
 
-    def run_experiment(exp, data, outdir, *, restart=None, progress_callback=None, health_debug=False):
+    def run_experiment(exp, data, outdir, *, restart=None, progress_callback=None, health_debug=False, source=None):
         session = current_session()
         seen.append(None if session is None else production.ensemble_maps_off(session.render_products))
         Path(outdir).mkdir(parents=True, exist_ok=True)

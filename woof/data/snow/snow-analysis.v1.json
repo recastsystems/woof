@@ -17,6 +17,21 @@
         "url": "https://noaadata.apps.nsidc.org/NOAA/G02158/masked/{date:%Y}/{date:%m}_{date:%b}/SNODAS_{date:%Y%m%d}.tar",
         "file": "SNODAS_{date:%Y%m%d}.tar"
       },
+      "carry": {
+        "id": "hrrr-hourly",
+        "why": "The analysis is one hour of a day. On 22 December 2026 the 06Z snow of lower Michigan had melted by a 21Z start, and laid down unchanged it held six stations 13.8 F too cold two hours later. HRRR's hourly analyses give what happened since: its 2 m temperature and dew point above freezing melt the pack, and the snow it gained is added. Its own snow does not replace the analysis.",
+        "valid_from": "2014-09-30T00:00:00Z",
+        "hosts": ["https://noaa-hrrr-bdp-pds.s3.amazonaws.com", "https://storage.googleapis.com/high-resolution-rapid-refresh"],
+        "path": "hrrr.{time:%Y%m%d}/conus/hrrr.t{time:%H}z.wrfsfcf00.grib2",
+        "step_hours": 3,
+        "melt_mm_per_degree_day": {"air": 4.0, "dew": 2.0},
+        "density_kg_m3": [50.0, 600.0],
+        "edge_km": 200.0,
+        "edge_most": 5.0,
+        "earth_radius_m": 6371229.0,
+        "search_radius_cells": 3,
+        "evidence": "Snow depth reported within an hour of 32 starts, April 2023 to December 2026, 104,046 reports, 6 to 36 h after the analysis; mean absolute error of the analysis as it was, carried, and HRRR's own snow. All: 108, 103 and 225 mm. Mountains above 1,800 m with 100 mm of water or more: 312, 307 and 823 mm (seen 1114 mm, HRRR 341). Steady cold cover: 64, 64 and 150 mm. HRRR gained 25 mm or more: 231, 199 and 344 mm, and sites with 50 mm or more where the start has none 21.9, 0 and 0 %. Thaw (48 degree hours or more) on thin snow: 104, 84 and 94 mm, and bare sites that get snow 77, 10 and 3 %. The rates 2 to 8 mm per degree and day were tried; 3 to 5 score alike. Beyond the edge: HRRR's snow at sites below 1,000 m corrected by the difference found 10, 25, 50 and 100 km away, whole beside it, none 200 km away and at most five times the source's snow, has an error of 48, 49, 49 and 51 mm against 60 mm uncorrected."
+      },
       "format": "nohrsc-raster-v1",
       "members": {
         "snow_water": "us_ssmv11034tS__T0001TTNATS{date:%Y%m%d}05HP001",

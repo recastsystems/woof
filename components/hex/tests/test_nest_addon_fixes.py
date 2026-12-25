@@ -67,6 +67,30 @@ def test_the_refusal_names_the_real_flags(tmp_path):
     assert "--forecast " not in text and "--hours" not in text
 
 
+def test_a_misspelt_run_folder_is_refused_at_once_with_the_near_names(tmp_path, monkeypatch):
+    monkeypatch.setattr(door, "RUN_FOLDER_GRACE_SECONDS", 0.0)
+    monkeypatch.setattr(door.require_run_folder, "__kwdefaults__", {"grace_seconds": 0.0})
+    (tmp_path / "plains-run").mkdir()
+    parser = door.argparse.ArgumentParser()
+    door.add_add_nest_parser(parser.add_subparsers())
+    args = parser.parse_args(["add-nest", str(tmp_path / "plians-run"), "--lat", "35", "--lon", "-97"])
+    started = time.monotonic()
+    with pytest.raises(door.AddNestRefusal, match="there is no run folder") as refused:
+        door.add_nest(args)                             # 0.7.13: 30 minutes of silence, then a list of flags
+    assert str(tmp_path / "plains-run") in str(refused.value)
+    assert time.monotonic() - started < 5.0
+
+
+def test_the_wait_says_what_it_waits_for(tmp_path, capsys):
+    forecast = tmp_path / "forecast"
+    forecast.mkdir()
+    with pytest.raises(door.AddNestRefusal):
+        door.choose_start([], "now", wait_seconds=0.5, forecast_dir=forecast)
+    said = capsys.readouterr().out
+    assert "add-nest: waiting for the parent to close its frame" in said and str(forecast) in said
+    assert said.count("waiting for") == 1               # one line now, then one a minute
+
+
 def test_a_nest_given_at_launch_waits_for_the_forecast_to_start(tmp_path, monkeypatch):
     """Shape 1: the nest is given with the hex run, before mesh, static and init have built the forecast."""
     import threading

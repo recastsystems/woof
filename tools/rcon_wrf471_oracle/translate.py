@@ -26,6 +26,7 @@ t.TABLE_SHAPES.pop("tmg_gacr")
 for name in ("tcg_racg", "tmr_racg", "tcr_gacr", "tnr_racg", "tnr_gacr"):
     t.TABLE_SHAPES[name] = [37, 37, 1, 37, 37]
 t.TABLE_SHAPES["tnr_rev"] = [100, 37, 37]
+t.LAST_LINES = (3999, 4030)
 _statements = t.statements
 def statements(path):
     for n, line in _statements(path):
@@ -200,8 +201,113 @@ def fuse_process_loops(s):
     return prefix + before + fused + after + suffix
 
 
+#: RCON's limiter as WRF wrote it bounds each rate on its own and then scales only the members it lists for each
+#: species, so a collection puts more graupel into a level than rain, ice and snow lost there.
+#: THE BREAKAGE THIS PREVENTS: 5.4 % more rain than the water that was there, on storm columns.  The closed form gives
+#: each process one factor (Thompson's, woof/core/thompson_closed.py), so what leaves one species is what the others
+#: get.  woof.core.kernels defines RCON_CLOSED_WATER outside strict numerics.
+CLOSED = "RCON_CLOSED_WATER"
+#: The bounds WRF puts on single rates, by source line: the closed limiter bounds all of them together.
+SINGLE_BOUNDS = {
+    2228: "prr_wau", 2243: "prr_rcw", 2448: "prs_scw", 2540: "prr_rcs", 2541: "prs_rcs", 2542: "prg_rcs",
+    2547: "pnr_rcs", 2556: "prs_rcs", 2568: "prg_rcg", 2572: "pnr_rcg", 2577: "prr_rcg", 2581: "png_rcg",
+    2639: "pnr_rfz", 2648: "pri_wfz", 2695: "pri_ide", 2697: "pni_ide", 2714: "prs_iau", 2716: "pni_iau",
+    2729: "prs_sde", 2741: "prg_gde", 2767: "pnr_rci", 2771: "prr_rci", 2837: "prs_sde", 2870: "prg_gde"}
+#: Melting is held positive in both forms; only its upper bound is the closed limiter's.
+MELTING = {2829: "prr_sml", 2855: "prr_gml"}
+_K = t._K
+_statement = t._statement
+
+
+def close_water(s):
+    """Offer the closed limiter beside WRF's; an anchor that moved fails the generation."""
+    def guard(line, rate, closed=""):
+        nonlocal s
+        start, stop = _statement(s, line)
+        text = s[start:stop]
+        if not text.startswith(rate):
+            raise ValueError(f"RCON source line {line} no longer bounds {rate}")
+        other = f"#else\n{closed}" if closed else ""
+        s = s[:start] + f"#ifndef {CLOSED}\n{text}{other}#endif\n" + s[stop:]
+    for line, rate in SINGLE_BOUNDS.items():
+        guard(line, rate)
+    for line, rate in MELTING.items():
+        guard(line, rate, f"{rate}{_K} = tc_max(0.e0,{rate}{_K});\n")
+    first, last = s.index("// source:2901\n"), s.index("// source:2998\n")
+    s = s[:first] + f"#ifdef {CLOSED}\n{t.closed_limiter()}#else\n{s[first:last]}#endif\n" + s[last:]
+    start, _ = _statement(s, 3224)
+    s = (s[:start] + f"#ifdef {CLOSED}\n"
+         "// repair, not WRF's: cloud water taken up by snow and graupel at or above 0 C joins the ice, and its melting\n"
+         "// is charged in full, so it gives its heat of fusion\n"
+         f"tten{_K} = (tten{_K}+((((lfus*ocp{_K})*((prs_scw+prg_gcw)))*orho)*((1-ifdry))));\n#endif\n" + s[start:])
+    at = s.index("struct RconColumn")
+    return s[:at] + t.closed_words(CLOSED, "rcon", "tools/rcon_wrf471_oracle/translate.py") + s[at:]
+
+
+#: THE BREAKAGE THIS PREVENTS: WRF works the density out again each time the scheme has warmed or cooled a level, and lets
+#: rain fall through that air, but the level still holds the air it held: what the column loses is then not what reaches
+#: the ground (5 % of a severe column's rain in a 60 s step).  The density of the call's start is kept instead.
+DRY_AIR = "RCON_FALL_BY_DRY_AIR"
+DENSITY_AGAIN = (3241, 3538, 3620)
+#: THE BREAKAGE THIS PREVENTS: Berry and Reinhardt's autoconversion is the product of two factors, each of which must be
+#: positive for the cloud to rain at all (Thompson takes the positive part of each).  RCON tests their product alone, so a
+#: cloud whose drops are too small for both (mean volume diameter under 13 um) rains as readily as one of 20 um drops.
+SMALL_DROPS = "RCON_SMALL_DROPS_WAIT"
+
+#: THE BREAKAGE THIS PREVENTS: each process may take every droplet of a level, and two together take more than there are.
+#: WRF clears that debt where no cloud is left, but a rounding remainder of the cloud (1e-10 kg/kg) is cloud to it: the
+#: cloud that condenses there next begins with the debt, and below -38 C the negative number is frozen, which takes the
+#: crystals that are there (20 per gram left of 800).  Whether a remainder is left is the last bit of one subtraction.
+COUNTED = "RCON_COUNTS_ITS_DROPS"
+#: Thompson's melting unit and one-pass cloud fall (melt_and_cloud_fall of its generator says what each prevents).
+MELT, HELD = "RCON_MELTS_BY_VAPOUR_DENSITY", "RCON_CLOUD_FALL_HELD"
+
+
+def melt_and_cloud_fall(s):
+    """Thompson's two repairs, and the ground gets the cloud water of a lowest layer that empties: WRF books what falls out
+    of it only where cloud is left in it."""
+    s = t.melt_and_cloud_fall(s, 2021, {3709: "vtck", 3711: "vtnck"}, (MELT, HELD))
+    start, stop = _statement(s, 3887)
+    if not s[start:stop].startswith("if((rc[0+(kts-(kts))*(1)]>(r1*1000.f))) {"):
+        raise ValueError("RCON source line 3887 no longer tests the lowest layer's cloud")
+    return s[:start] + f"#ifdef {HELD}\n{{\n#else\n{s[start:stop]}#endif\n" + s[stop:]
+
+
+def count_the_drops(s):
+    """Offer, beside WRF's statements, a level that loses no more droplets than it has."""
+    for line, begins, words in (
+            (3032, f"ncten{_K} = (ncten{_K}+", "// repair, not WRF's: a level loses no more droplets than it has\n"
+             f"ncten{_K} = tc_max(ncten{_K},((-nc1d{_K})*odts));\n"),
+            (4013, f"xnc = (nc1d{_K}+", "// repair, not WRF's: what freezes is the droplets of the water that is there, none under 1 micron\n"
+             "xnc = tc_max(0.f,tc_min(xnc,tc_div(xrc,(((am_r*d0c)*d0c)*d0c))));\n")):
+        start, stop = _statement(s, line)
+        if not s[start:stop].startswith(begins):
+            raise ValueError(f"RCON source line {line} no longer sets the droplet number")
+        s = s[:stop] + f"#ifdef {COUNTED}\n{words}#endif\n" + s[stop:]
+    return s
+
+
+def keep_air_and_small_drops(s):
+    """Offer the kept density and the two-sided autoconversion test beside WRF's statements."""
+    for line in DENSITY_AGAIN:
+        start, stop = _statement(s, line)
+        if not s[start:stop].startswith("rho" + _K):
+            raise ValueError(f"RCON source line {line} no longer sets the density")
+        s = s[:start] + f"#ifndef {DRY_AIR}\n{s[start:stop]}#endif\n" + s[stop:]
+    gas = "static constexpr float r = 0x1.1f0a3e0000000p+8f;\n"      # 287.04, read by the density alone
+    if s.count(gas) != 1:
+        raise ValueError("RCON's gas constant moved")
+    s = s.replace(gas, f"#ifdef {DRY_AIR}\nstatic constexpr float r = 287.0f;  // the model's own\n#else\n{gas}#endif\n")
+    start, stop = _statement(s, 2227)
+    if not s[start:stop].startswith("prr_wau = tc_max(0.e0,"):
+        raise ValueError("RCON source line 2227 is no longer the autoconversion rate")
+    return (s[:start] + f"#ifdef {SMALL_DROPS}\n// repair, not WRF's: both factors have to be positive for the cloud to rain\n"
+            "prr_wau = (ln_tmp1>0.f&&ln_tmp2>0.f) ? (((double)(ln_tmp1))*((double)(ln_tmp2))) : 0.e0;\n"
+            f"#else\n{s[start:stop]}#endif\n" + s[stop:])
+
+
 def generate(source, directory, output):
-    t.generate(source, directory, output)
+    t.generate(source, directory, output, corrected=False)
     s = output.read_text().replace("ThompsonColumn", "RconColumn")
     s = s.replace("THOMPSON_COLUMN_KMAX", "RCON_COLUMN_KMAX")
     s = s.replace("Generated Thompson numerical generation", "Generated WRF 4.7.1 RCON numerical generation")
@@ -215,7 +321,7 @@ def generate(source, directory, output):
         s = re.sub(r"static constexpr (float|double) " + name + r"\b",
                    r"\1 " + name, s)
     s = "#ifndef RCON_COLUMN_KMAX\n#define RCON_COLUMN_KMAX 64\n#endif\n" + s
-    s = fuse_process_loops(s)
+    s = melt_and_cloud_fall(count_the_drops(keep_air_and_small_drops(close_water(fuse_process_loops(s)))))
     output.write_text(s)
 
 

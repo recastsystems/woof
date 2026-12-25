@@ -94,6 +94,17 @@ def gathered_numbers(species, mass, number, alt, temperature, aerosol, xland):
         (m, n, a, t, w, x, cp.asarray(te.ICE_RETAB),
          cp.asarray(te.DROPLET_G_RATIO), cp.asarray(_constants()),
          out, volume, np.int32(m.size), np.int32({"rain": 0, "ice": 1, "cloud": 2}[species])))
+    if species == "rain":
+        # THE BREAKAGE THIS PREVENTS (an ICON-D2 start, 24 Dec 2026): real.exe's rain number is DOUBLE inside, and a default
+        # run compiles the kernel in binary32.  For a trace of cold rain (6e-27 kg/kg at 247 K, an interpolation's
+        # remainder) N0 * am_r * 6 / qr passes 3.4e38 there, the number was infinite and the start was refused.  Such a
+        # cell takes its number from the reference; it lies under R1, so the entry block below it never ran.
+        lost = ~cp.isfinite(volume) & (m <= cp.float32(te.R1)) & cp.isfinite(a) & cp.isfinite(t) & (a > 0)
+        if bool(lost.any()):
+            rho = (np.float32(1.0) / a[lost].get()).astype(np.float32)
+            per_volume = te.make_rain_number((m[lost].get() * rho).astype(np.float32), t[lost].get())
+            volume[lost] = cp.asarray(per_volume, dtype=cp.float32)
+            out[lost] = cp.asarray((per_volume / rho).astype(np.float32))
     if species == "cloud":
         # glibc DOUBLE pow has no qualified device twin. Only offenders cross.
         active = m > cp.float32(te.R1)

@@ -43,6 +43,8 @@ def supplied_options(tokens):
     _add_go_arguments(parser)
     from woof.explain import add_explain_flag
     add_explain_flag(parser)
+    from woof.cli_help import accept_other_names
+    accept_other_names(parser)
     tokens = [str(token) for token in tokens]
     for action in parser._actions:
         action.default = argparse.SUPPRESS

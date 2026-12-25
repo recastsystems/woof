@@ -554,6 +554,27 @@ def build_class_plan(
                      "min_rings": int(min_zone_rings), "base_dt": float(base_dt)})
 
 
+def class_step_config(driver: Any, seconds: float, base_dt: float) -> Any:
+    """The dynamics configuration of a class step of ``seconds``: its step, and the divergence damping of that step.
+
+    MPAS damps the divergence by ``2 smdiv len_disp / dts`` times the pressure change of one acoustic sub-step
+    (mpas_atm_time_integration.F:4154-4183). That change grows with the sub-step, so each sub-step damps the same
+    share whatever its length, and ``len_disp`` is the finest spacing of the mesh. A class that takes ``r`` times
+    fewer sub-steps with the same coefficient damps ``r`` times less a second than the fixed step does on the same
+    cells, and than a uniform mesh of that spacing does at that step (there ``len_disp`` is the spacing itself). Its
+    coefficient is therefore ``r`` times larger. It stays inside the bound of the fixed step at the finest cells: a
+    class of rate ``r`` holds only edges of at least ``r`` times the finest (fullstep_lts.geometric_rates).
+    """
+    from dataclasses import replace
+
+    if not hasattr(driver, "lts_base_smdiv"):
+        driver.lts_base_smdiv = float(driver.config.config_smdiv)
+    config = replace(driver.config, config_dt=float(seconds),
+                     config_smdiv=driver.lts_base_smdiv * (float(seconds) / float(base_dt)))
+    config.validate()
+    return config
+
+
 def macro_schedule(rates: Sequence[int], macro_rate: int) -> tuple[tuple[str, int, int, int], ...]:
     """The recursive event order of one macro of ``macro_rate`` base steps: FINE FIRST.
 

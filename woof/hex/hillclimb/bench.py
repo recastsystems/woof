@@ -19,7 +19,7 @@ Words::
 RECIPE is a recipe file (``gpuwm-hex-hillclimb-recipe/1``) or the word ``default`` (the engine default for the
 benchmark: gfs_v17, the case's own GFS start, nothing changed). The bench root holds the frozen cases, truth and
 references: ``--root``, else ``$WOOF_HEX_HILLCLIMB_ROOT``, else ``$XDG_CACHE_HOME/gpuwm-hex/hillclimb``. Forecasts
-take a card through ``$WOOF_HEX_HILLCLIMB_POOL`` when it is set (a command template with ``{name}``, ``{est}``,
+take a card through ``$WOOF_HEX_POOL_RUN`` when it is set (a command template with ``{name}``, ``{est}``,
 ``{vram}`` and ``{host}``), else they run on the visible card.
 
 Exit codes: 0 done (verify: every check passed), 1 verify found a difference outside its rule, 2 refused (the
@@ -38,6 +38,7 @@ import shutil
 import sys
 from typing import Any
 
+from . import pool as card_pool
 from .bench_common import (BenchError, Ledger, MANIFEST_FILE, all_cases, bench_root, canonical_json,
                            case_by_id, cases_table_sha256, load_cases, load_scorer, select_cases, sha256_text,
                            utc_now, write_json)
@@ -244,8 +245,7 @@ def run_cases(recipe, case_ids, out_dir, devices=None, root=None, *, allow_test:
     if workers < 1:
         raise BenchError("workers must be positive")
     if workers > 1:
-        if devices is not None or not os.environ.get("WOOF_HEX_HILLCLIMB_POOL", "").strip() or (
-                os.environ.get("WOOF_HEX_HILLCLIMB_IN_LEASE") == "1"):
+        if devices is not None or not card_pool.in_use():
             raise BenchError("parallel cases require a forecast pool outside any existing card lease")
         if getattr(recipe, "start", None):
             raise BenchError("start preparation may share a cycling history. Run start recipes with one worker")

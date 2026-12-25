@@ -78,14 +78,12 @@ def test_imports_adaptive_radiation_periods_off_the_nominal_step_grid(tmp_path):
     assert [dc.run.radt for dc in exp.domains] == [0.13, 0.17]
 
 
-def test_the_same_fixed_step_history_interval_still_names_its_misalignment(tmp_path):
+def test_a_fixed_step_longer_than_the_history_interval_is_refused(tmp_path):
     inp = INPUT_TEXT.replace(" history_interval = 60, 15,",
                              " history_interval = 0, 0,\n"
                              " history_interval_s = 17, 25,")
-    with pytest.raises(ValueError, match="history_interval_s.*whole number"):
+    with pytest.raises(ValueError, match="history_interval_s = 17 s.*shorter than one"):
         import_namelists(*_pair(tmp_path, inp=inp))
-    with pytest.raises(ValueError, match="history_interval_s.*whole number"):
-        resolve_clock(_experiment(adaptive=False))
 
 
 @pytest.mark.parametrize("ratios", [(1,), (1, 3), (1, 3, 3)])

@@ -622,6 +622,9 @@ def test_gate_without_tmpdir_keeps_plain_fixture_outside_git(tmp_path, monkeypat
     subprocess.run(["git", "init", "-q", str(checkout)], check=True)
     monkeypatch.setattr(verifier, "__file__", str(module))
     monkeypatch.delenv("TMPDIR", raising=False)
+    # Git looks for a repository no higher than this test's own folder: the battery's temporary folder may itself lie
+    # in a checkout, and the question here is whether the scratch lies in the gate's.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
     seen = []
     def check_plain_fixture(args, scratch):
         plain = scratch / "not-a-repository"

@@ -139,6 +139,16 @@ static __device__ __forceinline__ void flux_row(
     b = (double)mass_new + (R > 0.0 ? R : 0.0) - (L < 0.0 ? L : 0.0);
 }
 
+// Default arithmetic: does the column carry any implicit flux?  Without one the flux rows return the
+// explicit tendency they were given, and most columns of a storm-scale step have none.
+static __device__ __forceinline__ bool implicit_flux(
+    const float* __restrict__ rom, size_t st, size_t c, int nz)
+{
+    for (int k = 1; k < nz; ++k)
+        if (rom[(size_t)k * st + c] != 0.0f) return true;
+    return false;
+}
+
 // The upwind flux rom*x through one face of a row, chosen exactly as that
 // row's coefficients choose it: the level below when rom*rd > 0.
 static __device__ __forceinline__ double face_flux(
@@ -362,6 +372,8 @@ static __device__ __forceinline__ float face_mass(
 // mass and mut_new the one the implicit coefficients divide by.  Theta
 // passes WRF's t0 as ``shift``, so the solve reads WRF's t_1 = theta - t0
 // and never the 300 K constant (see gpuwm/core/ieva.py).
+// ``update`` (default arithmetic only): ``tend`` is the scalar itself after its explicit update, the solve
+// moves it by the implicit share in place, floored at zero, and leaves the ``ring`` outer rows alone.
 extern "C" __global__
 void ieva_solve_s(float* __restrict__ tend,
                   const float* __restrict__ pert,
@@ -374,7 +386,7 @@ void ieva_solve_s(float* __restrict__ tend,
                   const float* __restrict__ rdnw,
                   float dt, float one, float zero,
                   const float* __restrict__ msft, int has_msf, int flux,
-                  int nz, int ny, int nx)
+                  int nz, int ny, int nx, int update, int ring)
 {
     size_t c = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     size_t st = (size_t)ny * nx;
@@ -383,21 +395,27 @@ void ieva_solve_s(float* __restrict__ tend,
     double bet = 0.0, ct_prev = 0.0;
     const float mo = mut_old[c], mn = mut_new[c];
     if (flux) {
+        if (!implicit_flux(rom, st, c, nz)) return;
+        if (update) {
+            const int j = (int)(c / nx), i = (int)(c - (size_t)j * nx);
+            if (i < ring || j < ring || i >= nx - ring || j >= ny - ring) return;
+        }
         // Default arithmetic: the new value with the update's map factor
         // (rk_update_scalar and the acoustic theta step multiply the
         // tendency by msft), then the flux-divergence tendency.
         const float msf = has_msf ? msft[c] : one;
         for (int k = 0; k < nz; ++k) {
             const size_t p = (size_t)k * st + c;
-            float x = pert[p];
+            float x = update ? tend[p] : pert[p];
             if (base_mode == 1) x = f_add(f_sub(base[k], shift), x);
             else if (base_mode == 2) x = f_add(f_sub(base[p], shift), x);
             const float mass_new = f_add(f_mul(c1h[k], mn), c2h[k]);
             const float mass_old = f_add(f_mul(c1h[k], mo), c2h[k]);
             double at, bt, ct;
             flux_row(rom[p], rom[p + st], rdnw[k], msf, dt, mass_new, at, bt, ct);
-            const double rt = (double)mass_old * (double)x
-                            + (double)dt * (double)msf * (double)tend[p];
+            const double rt = update ? (double)mass_new * (double)x
+                                     : (double)mass_old * (double)x
+                                       + (double)dt * (double)msf * (double)tend[p];
             thomas_forward(k, 0, at, bt, ct_prev, rt, bet, gam, bb);
             ct_prev = ct;
         }
@@ -406,6 +424,13 @@ void ieva_solve_s(float* __restrict__ tend,
             const size_t p = (size_t)k * st + c;
             const double fb = face_flux(rom[p], rdnw[k], k > 0 ? bb[k - 1] : bb[k], bb[k]);
             const double ft = face_flux(rom[p + st], rdnw[k], bb[k], k + 1 < nz ? bb[k + 1] : bb[k]);
+            if (update) {
+                const float mass_new = f_add(f_mul(c1h[k], mn), c2h[k]);
+                const float x = __double2float_rn((double)tend[p]
+                    - (double)dt * (double)msf * (double)rdnw[k] * (ft - fb) / (double)mass_new);
+                tend[p] = x < 0.0f ? 0.0f : x;
+                continue;
+            }
             tend[p] = __double2float_rn((double)tend[p] - (double)rdnw[k] * (ft - fb));
         }
         return;
@@ -483,6 +508,7 @@ void ieva_solve_u(float* __restrict__ tend,
     double gam[IEVA_KMAX], bb[IEVA_KMAX];
     double bet = 0.0, ct_prev = 0.0;
     if (flux) {
+        if (!implicit_flux(rom, st, row + ib, nz) && !implicit_flux(rom, st, row + ia, nz)) return;
         for (int k = 0; k < nz; ++k) {
             const size_t p = (size_t)k * stu + fc;
             const float rl = f_mul(half, f_add(rom[(size_t)k * st + row + ib],
@@ -584,6 +610,7 @@ void ieva_solve_v(float* __restrict__ tend,
     double gam[IEVA_KMAX], bb[IEVA_KMAX];
     double bet = 0.0, ct_prev = 0.0;
     if (flux) {
+        if (!implicit_flux(rom, st, (size_t)jb * nx + i, nz) && !implicit_flux(rom, st, (size_t)ja * nx + i, nz)) return;
         for (int k = 0; k < nz; ++k) {
             const size_t p = (size_t)k * stv + fc;
             const float rl = f_mul(half, f_add(rom[(size_t)k * st + (size_t)jb * nx + i],
@@ -667,11 +694,12 @@ void ieva_solve_ph(float* __restrict__ tend,
                    const float* __restrict__ rdnw,
                    const float* __restrict__ msft,
                    float dt, float one, float zero, float half,
-                   int has_msf, int nz, int ny, int nx)
+                   int has_msf, int nz, int ny, int nx, int flux)
 {
     size_t c = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     size_t st = (size_t)ny * nx;
     if (c >= st || nz < 2) return;
+    if (flux && !implicit_flux(rom, st, c, nz)) return;
     const float mt = mut[c];
     const float msf = has_msf ? msft[c] : one;
     double gam[IEVA_KMAX], bb[IEVA_KMAX];
@@ -794,6 +822,7 @@ void ieva_solve_w(float* __restrict__ tend,
     size_t c = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     size_t st = (size_t)ny * nx;
     if (c >= st || nz < 2) return;
+    if (flux && !implicit_flux(rom, st, c, nz)) return;
     int j = (int)(c / nx), i = (int)(c - (size_t)j * nx);
     const float mt = mut[c], mo = mut_old[c], mn = mut_new[c];
     const float msf = has_msf ? msft[c] : one;

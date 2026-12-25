@@ -1,4 +1,4 @@
-use crate::support::{Locator, sample};
+use crate::support::{Locator, nearest, sample, sample_echo};
 use crate::*;
 use rustwx_core::{CanonicalField as F, FieldSelector as S, ModelId};
 use std::io::Read;
@@ -160,7 +160,17 @@ fn wrf(path: &str, request: &Value) -> Result<Native> {
         fields.get("mixing_ratio_2m"),
         fields.get("pressure_surface_raw"),
     ) {
-        let td = q.iter().zip(p).map(|(q, p)| dewpoint(*q, *p)).collect();
+        // Scored as it is drawn: never above the 2 m temperature.
+        let t = fields.get("temperature_2m_raw").filter(|t| t.len() == q.len());
+        let td = q
+            .iter()
+            .zip(p)
+            .enumerate()
+            .map(|(k, (q, p))| match (dewpoint(*q, *p), t.map(|t| t[k])) {
+                (td, Some(t)) if td > t => t,
+                (td, _) => td,
+            })
+            .collect();
         fields.insert("dewpoint_2m".into(), td);
     }
     if f.variable("RAINNC").is_some() {
@@ -175,10 +185,13 @@ fn wrf(path: &str, request: &Value) -> Result<Native> {
             .attribute("BUCKET_MM")
             .and_then(|a| a.as_f64())
             .unwrap_or(0.);
-        if bucket > 0. {
-            for name in ["I_RAINNC", "I_RAINC"] {
-                if f.variable(name).is_some() {
-                    let (_, _, r) = plane(&f, name)?;
+        for name in ["I_RAINNC", "I_RAINC"] {
+            if f.variable(name).is_some() {
+                let (_, _, r) = plane(&f, name)?;
+                if !(bucket > 0.) && r.iter().any(|n| *n != 0.) {
+                    return Err(fail("the run emptied its precipitation buckets and the file has no positive BUCKET_MM, so the total cannot be rebuilt"));
+                }
+                if bucket > 0. {
                     for (k, v) in rain.iter_mut().enumerate() {
                         *v += r[k] * bucket;
                     }
@@ -420,11 +433,6 @@ pub fn run(request: &Value) -> Result<Value> {
         artifact.lead_seconds = seconds as u64;
         artifact.diagnostics = json!({"init_time_source":data.init_source,"native_init_time":init,"native_lead_minutes":artifact.lead_minutes});
     }
-    if let Some(values) = data.fields.get_mut("reflectivity") {
-        for v in values {
-            *v = 10f64.powf(*v / 10.);
-        }
-    }
     let mut previous_data = None;
     if let Some(previous) = request["previous_input"].as_str() {
         let window = request["window_minutes"]
@@ -457,7 +465,6 @@ pub fn run(request: &Value) -> Result<Value> {
             data.fields.insert("precipitation".into(), r);
         }
     }
-    let max_elevation = 500.0;
     for station in &artifact.stations {
         let Some(s) = data.locator.locate(station.lat, station.lon) else {
             artifact
@@ -477,16 +484,12 @@ pub fn run(request: &Value) -> Result<Value> {
                 {
                     None
                 } else {
-                    sample(v, &s)
-                        .and_then(|v| {
-                            if name == "reflectivity" {
-                                let v = 10. * v.log10();
-                                v.is_finite().then_some(v)
-                            } else {
-                                Some(v)
-                            }
-                        })
-                        .map(|v| (name.clone(), v))
+                    let value = if name == "reflectivity" {
+                        sample_echo(v, &s)
+                    } else {
+                        sample(v, &s)
+                    };
+                    value.map(|v| (name.clone(), v))
                 }
             })
             .collect();
@@ -497,17 +500,7 @@ pub fn run(request: &Value) -> Result<Value> {
         }
         if let Some(terrain) = terrain {
             let dz = station.elevation_m - terrain;
-            if dz.abs() <= max_elevation {
-                if let Some(t) = values.get("temperature_2m_raw").copied() {
-                    values.insert("temperature_2m".into(), t - 0.0065 * dz);
-                    if let Some(p) = values.get("pressure_surface_raw").copied() {
-                        values.insert(
-                            "pressure_surface".into(),
-                            p * (-9.80665 * dz / (287.05 * (t - 0.00325 * dz))).exp(),
-                        );
-                    }
-                }
-            } else {
+            if !to_station_height(&mut values, dz) {
                 artifact.drops.push(json!({"station_id":station.station_id,"reason":"terrain_mismatch_adjusted_only","elevation_difference_m":dz}));
             }
         } else {
@@ -560,6 +553,7 @@ pub fn run(request: &Value) -> Result<Value> {
                             spec: spec.clone(),
                             variable: name.into(),
                             window_minutes: request["window_minutes"].as_u64().unwrap_or(0) as u32,
+                            placement: None,
                             values,
                         });
                     }
@@ -580,17 +574,16 @@ pub fn run(request: &Value) -> Result<Value> {
                     } else {
                         0
                     },
+                    placement: placement_of(name),
                     values: stencils
                         .iter()
                         .map(|s| {
-                            s.as_ref().and_then(|s| sample(values, s)).and_then(|v| {
-                                if name == "reflectivity" {
-                                    let v = 10. * v.log10();
-                                    v.is_finite().then_some(v)
-                                } else {
-                                    Some(v)
-                                }
-                            })
+                            let s = s.as_ref()?;
+                            if name == "reflectivity" {
+                                nearest(values, s)
+                            } else {
+                                sample(values, s)
+                            }
                         })
                         .collect(),
                 });
@@ -600,9 +593,49 @@ pub fn run(request: &Value) -> Result<Value> {
     let _ = data.valid_time;
     write_artifact(&artifact, get_str(request, "output")?)
 }
+/// Move the 2 m temperature, the 2 m dew point and the surface pressure from the model's ground to the station's, `dz`
+/// metres higher, by 0.0065 K a metre for temperature (WMO-No. 485) and 0.0012 for dew point (our choice). Beyond 500 m
+/// the adjusted temperature and pressure are left out and the answer is false; the dew point, whose rate is small, is moved at any difference.
+fn to_station_height(values: &mut BTreeMap<String, f64>, dz: f64) -> bool {
+    let t = values.get("temperature_2m_raw").map(|t| t - 0.0065 * dz);
+    if let Some(td) = values.get_mut("dewpoint_2m") {
+        // Never above the temperature moved to the same height.
+        *td = (*td - 0.0012 * dz).min(t.unwrap_or(f64::INFINITY));
+    }
+    if dz.abs() > 500.0 {
+        return false;
+    }
+    if let Some(t) = values.get("temperature_2m_raw").copied() {
+        values.insert("temperature_2m".into(), t - 0.0065 * dz);
+        if let Some(p) = values.get("pressure_surface_raw").copied() {
+            values.insert(
+                "pressure_surface".into(),
+                p * (-9.80665 * dz / (287.05 * (t - 0.00325 * dz))).exp(),
+            );
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn screen_values_are_scored_at_the_station_height() {
+        let model = || BTreeMap::from([("temperature_2m_raw".to_string(), 280.0), ("dewpoint_2m".to_string(), 274.0), ("pressure_surface_raw".to_string(), 95_000.0)]);
+        // A valley station 300 m below the model's ground is warmer, moister and under more air than the model cell.
+        let mut values = model();
+        assert!(to_station_height(&mut values, -300.0));
+        assert!((values["temperature_2m"] - 281.95).abs() < 1e-9 && (values["dewpoint_2m"] - 274.36).abs() < 1e-9);
+        assert!(values["pressure_surface"] > 98_000.0 && values["temperature_2m_raw"] == 280.0);
+        let mut values = model();
+        assert!(!to_station_height(&mut values, 600.0));
+        assert!((values["dewpoint_2m"] - 273.28).abs() < 1e-9 && !values.contains_key("temperature_2m"));
+        let mut values = model();
+        to_station_height(&mut values, 1500.0);
+        assert!((values["dewpoint_2m"] - 270.25).abs() < 1e-9); // the ridge's air is colder than the moved dew point
+    }
+
     #[test]
     fn moving_rain_uses_physical_locations() {
         let make = |longitude: Vec<f64>, rain: Vec<f64>| Native {

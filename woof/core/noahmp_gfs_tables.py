@@ -128,6 +128,32 @@ def build_tables(tbl: str | Path, layout: dict, table_map: dict) -> dict[str, np
     return tabs
 
 
+#: The land heat correction's table rows (option word HEAT; woof.core.noahmp_gfs, LAND HEAT): the values NOAA's
+#: operational Noah holds for the same IGBP types (ccpp-physics 8b1a00854f set_soilveg.f: RSMTBL, RGLTBL, LAI_DATA),
+#: 0-based type -> value.  noahmptable.tbl gives woody savanna shrubland's 300 s/m, and both savannas the leaf-area
+#: cycle of a mid-latitude deciduous forest, 0.2 at its lowest: under GFS's own forcing (1 Oct 2025, warm day land)
+#: woody savanna then evaporated 126 W/m2 where GFS has 246, and 236 with these rows.
+SAVANNA_RS = {7: 70.0}
+SAVANNA_RGL = {7: 65.0}
+SAVANNA_LAI_MIN = {7: 3.0, 8: 3.0}
+
+
+def land_tables(tabs: dict[str, np.ndarray], options: dict) -> dict[str, np.ndarray]:
+    """``tabs`` for the option set a build of the land model runs: the savanna rows above with HEAT 1, NOAA's table
+    as written with HEAT 0.  Every build, the derivative's included, packs its tables through here."""
+    if int(options.get("HEAT", 0)) != 1:
+        return tabs
+    out = dict(tabs)
+    for name, rows in (("rs_table", SAVANNA_RS), ("rgl_table", SAVANNA_RGL)):
+        out[name] = tabs[name].copy()
+        for veg, value in rows.items():
+            out[name][veg] = value
+    out["laim_table"] = tabs["laim_table"].copy()
+    for veg, value in SAVANNA_LAI_MIN.items():
+        out["laim_table"][veg] = np.maximum(tabs["laim_table"][veg], value)
+    return out
+
+
 def pack_tables(tabs: dict[str, np.ndarray], layout: dict, fp32: bool = False) -> np.ndarray:
     fields = []
     for t in layout["tables"]:

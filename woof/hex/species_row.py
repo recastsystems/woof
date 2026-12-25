@@ -64,6 +64,7 @@ differently is a new scheme row, not an extra.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Mapping, Sequence
@@ -947,6 +948,22 @@ def engine_species_row(
     )
 
 
+@contextmanager
+def engine_rows_of_one_run():
+    """The engine rows registered inside belong to one suite's resolution and leave with it.
+
+    THE BREAKAGE THIS PREVENTS (0.7.15, `woof hex physics list`): the listing resolves every suite in one process, two
+    TEMPO suites derive ``mp_tempo@900`` with and without cloud droplet number, and the second, gfs_v17, was listed as
+    one that does not run here.  A run resolves one suite."""
+    held = dict(_ENGINE_ROWS)
+    _ENGINE_ROWS.clear()
+    try:
+        yield
+    finally:
+        _ENGINE_ROWS.clear()
+        _ENGINE_ROWS.update(held)
+
+
 def register_engine_row(row: MicrophysicsSpeciesRow) -> MicrophysicsSpeciesRow:
     """Register a row derived from the engine's plan under its scheme name."""
 
@@ -1017,7 +1034,8 @@ def register_extended_row(
             f"row {row.scheme_name!r} declares no extras; the scheme rows "
             "themselves are registered by scheme name, not here"
         )
-    base = _ROWS.get(row.scheme_name)
+    # A row derived from the engine's plan (gfs_v17's mp_tempo@900) can carry a lane's extras as a scheme row can.
+    base = _ROWS.get(row.scheme_name) or _ENGINE_ROWS.get(row.scheme_name)
     if base is None:
         raise ConfigurationRefusal(
             "config_microp_scheme",

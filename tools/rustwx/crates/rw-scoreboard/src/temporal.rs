@@ -118,10 +118,15 @@ pub fn interpolate(r: &Value) -> Result<Value> {
         if g.spec != h.spec || g.values.len() != h.values.len() {
             return Err(fail("temporal endpoint verification grids differ"));
         }
+        if g.placement != h.placement {
+            out.drops.push(json!({"variable":g.variable,"reason":"echo_placed_by_two_rules"}));
+            continue;
+        }
         out.grids.push(Grid {
             spec: g.spec.clone(),
             variable: g.variable.clone(),
             window_minutes: g.window_minutes,
+            placement: g.placement.clone(),
             values: g
                 .values
                 .iter()
@@ -178,6 +183,7 @@ pub fn accumulate(r: &Value) -> Result<Value> {
             spec: c.spec.clone(),
             variable: "precipitation".into(),
             window_minutes: window as u32,
+            placement: None,
             values: c
                 .values
                 .iter()

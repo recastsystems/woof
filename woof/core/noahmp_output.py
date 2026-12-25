@@ -244,12 +244,16 @@ def shapes(option,shape):
     existing=set(NOAHMP_STATE_2D+NOAHMP_DIAGNOSTICS_2D+("isnowxy","albedo","emiss","glw"))
     return dict.fromkeys(tuple(n for n in dict.fromkeys(CARRIERS[n] for n in (*ACCUMULATORS,*INPUTS)) if n not in existing),tuple(shape))
 
-def advance(fields,*,dt,minutes,elapsed_seconds,opt_run=3,itimestep=1,stepwtd=1):
+def advance(fields,*,dt,minutes,elapsed_seconds,opt_run=3,itimestep=1,stepwtd=1,step=0.):
     validate(minutes)
     if minutes<=0:return
     from woof.core.kernels import load_module
     period=np.float32(np.float32(60.0)*np.float32(minutes))
     reset=np.fmod(np.float32(elapsed_seconds),period)==np.float32(0.0)
+    if step:
+        # A fixed step that does not divide the interval (output_diagnostics.interval_step).
+        from woof.core.output_diagnostics import boundary_due
+        reset=boundary_due(float(elapsed_seconds),float(period),step)
     arrays=tuple(fields[CARRIERS[n]] for n in (*ACCUMULATORS,*INPUTS))
     n=arrays[0].size
     load_module("noahmp_output").get_function("noahmp_output_calc")(
@@ -259,7 +263,9 @@ def update(state,cfg):
     if int(cfg.sf_surface_physics)!=4 or int(cfg.noahmp_output)!=3:return
     driver=state.physics
     if driver is None:return
-    advance(driver.fields,dt=cfg.dt,minutes=cfg.noahmp_acc_dt,
-            elapsed_seconds=float(state.elapsed_seconds)-float(getattr(state,"domain_start_offset",0.0)),opt_run=__import__("woof.core.noahmp_runoff_split",fromlist=["carrier_of"]).carrier_of(cfg),
-            itimestep=int(np.floor((float(state.elapsed_seconds)-float(getattr(state,"domain_start_offset",0.0)))/float(cfg.dt)+0.5))+1,
+    from woof.core.domain_step import domain_itimestep,interval_seconds
+    from woof.core.output_diagnostics import interval_step
+    advance(driver.fields,dt=cfg.dt,minutes=cfg.noahmp_acc_dt,step=interval_step(cfg),
+            elapsed_seconds=interval_seconds(state),opt_run=__import__("woof.core.noahmp_runoff_split",fromlist=["carrier_of"]).carrier_of(cfg),
+            itimestep=domain_itimestep(state,cfg.dt),
             stepwtd=getattr(driver,"stepwtd",1))

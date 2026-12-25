@@ -63,7 +63,7 @@ harness is CPU only and takes about five minutes (milestone 1 alone took one).
 
 Node etiquette: CPU only, niced, in the private scratch directory, removed at
 the end with its size reported. The harness never touches the GPU or the
-`gpu-mutex` directory, and it does not need either. A harness file changed
+card-lock directory, and it does not need either. A harness file changed
 without rebuilding makes the test fail: the manifest records the SHA-256 of
 every harness file that produced the fixtures.
 

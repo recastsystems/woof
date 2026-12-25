@@ -397,14 +397,16 @@ def reduce_nssl2_precipitation(
         workspace: NSSL2DriverWorkspace,
         rainnc, rainncv, snownc, snowncv,
         graupelnc, graupelncv, hailnc, hailncv, sr,
-        *, air_density, dt_s: float,
+        *, air_density, dt_s: float, shapes=DEFAULT_SHAPES,
         ) -> None:
     """Apply WRF's four-category surface precipitation reducer and SR.
 
     WRF sums the categories' surface ``xfall`` before multiplying by
     ``dtp*dn1`` (``module_mp_nssl_2mom.F:3008-3061``); the workspace rows
     carry that ``xfall``, so the reducer needs the step and the cell density
-    (only the lowest level is read).
+    (only the lowest level is read).  The default unit's fallout exports mm
+    already; ``shapes`` names the unit that ran the fallout, and the reducer
+    is taken from the same one.
     """
     if not isinstance(workspace, NSSL2DriverWorkspace):
         raise TypeError("workspace must be NSSL2DriverWorkspace")
@@ -428,12 +430,17 @@ def reduce_nssl2_precipitation(
     ncol = ny * nx
     blocks = (ncol + _COLUMN_TPB - 1) // _COLUMN_TPB
     from woof.wrf_exact import ENABLED
-    density_args = (air_density,) if ENABLED else ()
-    step_args = (step,) if ENABLED else ()
-    get_kernel(
-        "nssl2_driver_support", "nssl2_driver_reduce_precipitation",
+    # The units for other graupel and hail shapes are the exact form in every numerics mode.
+    other_shapes = tuple(shapes) != DEFAULT_SHAPES
+    exports_xfall = ENABLED or other_shapes
+    # WRF books neither the cloud drops nor the cloud ice that settle on the ground; a default run books both.
+    cloud_args = (workspace.cloud_surface_export,) if other_shapes or not ENABLED else ()
+    density_args = (air_density,) if exports_xfall else ()
+    step_args = (step,) if exports_xfall else ()
+    shape_kernel(
+        "nssl2_driver_support", "nssl2_driver_reduce_precipitation", shapes,
     )((blocks,), (_COLUMN_TPB,),
-      (workspace.category_surface_export, *density_args,
+      (workspace.category_surface_export, *cloud_args, *density_args,
        rainnc, rainncv, snownc, snowncv,
        graupelnc, graupelncv, hailnc, hailncv, sr, *step_args, np.int32(ncol)))
 

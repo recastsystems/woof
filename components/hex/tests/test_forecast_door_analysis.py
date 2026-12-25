@@ -158,7 +158,7 @@ def test_a_da_cycling_restart_takes_the_analysis_as_its_da_analysis(tmp_path):
     receipt = analysis_door.resolve_analysis(args, registry=_registry())
     assert Path(args.da_analysis) == bundle.analysis and Path(args.init) == init
     assert receipt["checks"]["vertical_sources_checked"] == [str(init)]
-    assert receipt["start"].startswith("DA-cycling restart")
+    assert receipt["start"].startswith("DA-cycling restart") and "skin, soil and snow" in receipt["start"]
 
 
 def test_raw_increment_runs_the_native_route_and_hex_needs_an_analysis(tmp_path):
@@ -177,7 +177,7 @@ def test_raw_increment_runs_the_native_route_and_hex_needs_an_analysis(tmp_path)
         door.resolve_request(args, registry=_registry())
 
 
-def test_restart_with_iau_admits_the_bundle_increment_on_the_native_route(tmp_path):
+def test_restart_with_iau_admits_the_bundle_increment_on_the_native_route(tmp_path, capsys):
     # Retired refusal (named gap W1-G1): checkpoints carry their IAU window, so a DA-cycling restart with
     # --iau on starts from the checkpoint (the background) and admits increment.nc over a new window.
     bundle, grid, static = _bundle(tmp_path)
@@ -188,6 +188,9 @@ def test_restart_with_iau_admits_the_bundle_increment_on_the_native_route(tmp_pa
     receipt = analysis_door.resolve_analysis(args, registry=_registry())
     assert Path(args.iau_increment) == Path(bundle.increment) and args.iau_route == "native"
     assert getattr(args, "da_analysis", None) is None and receipt["run_iau"]["route"] == "native"
+    # An increment has no ground in it: the run and its receipt say where the ground comes from (0.8.0).
+    assert "skin, soil and snow go on from the checkpoint" in capsys.readouterr().err
+    assert "the ground goes on from the checkpoint" in receipt["start"]
 
 
 def test_iau_runs_on_the_fixed_step_executor_now(tmp_path):
@@ -360,3 +363,18 @@ def test_one_row_file_named_twice_is_read_once(tmp_path, monkeypatch):
                                                                str(other), str(rows)]))
     assert row_files() == [rows, other]
 
+
+
+def test_the_refusal_of_an_existing_folder_says_what_is_in_it(tmp_path):
+    """A folder made beforehand, holding at most the run's own time line, was said to hold another forecast."""
+    from test_forecast_door import _namespace
+
+    args = _namespace(tmp_path)
+    out = Path(args.out)
+    out.mkdir()
+    (out / "timeline.jsonl").write_text("{}\n")
+    with pytest.raises(door.ForecastDoorRefusal, match="with no forecast in it"):
+        door.resolve_request(args, registry=_registry())
+    (out / "history.2022-06-14_00.00.00.nc").write_bytes(b"x")
+    with pytest.raises(door.ForecastDoorRefusal, match="holds another forecast"):
+        door.resolve_request(args, registry=_registry())

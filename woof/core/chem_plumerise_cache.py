@@ -82,12 +82,25 @@ class PlumeParameters:
             raise ValueError('plume parameters need finite ordered FRP thresholds, positive entrainment, valid wind option and the pinned landuse gate; invalid parameters suppress real fires or divide by zero in plume heating')
 
 
+#: Slack on the plume clock (s).  A step such as 20/9 s adds up to the hour
+#: with a rounding error of 1e-9 s or so; without the slack the call moves to
+#: the step after.  No model step is as short as this.
+CLOCK_SLACK_S = 1.0e-3
+
+
 def plume_call_due(arm, curr_secs, ktau, frequency_minutes, *, enabled=True,
-                   adaptive=False, dt=0., stepfirepl=None):
+                   adaptive=False, dt=0., stepfirepl=None, step_start=None):
     """Cadence only, before biomass-option admission by the integrating lane.
 
     GSL rrfs_smoke_wrapper.F90:326-327; WRF emissions_driver.F:686-698.
     WRF's fixed-step branch receives the driver's stepfirepl unchanged.
+
+    ``step_start`` (the domain's elapsed seconds at the start of this step)
+    makes the FRP call due on the step that ends on or passes a multiple of
+    the interval.  With a step that divides the interval those are GSL's
+    steps.  GSL asks instead whether ``ktau*dt`` is a whole multiple: a 14 s
+    step meets a whole hour every 7 h, 54 s every 3 h, and an adaptive step
+    almost never, so the plumes kept the heights of the run's second step.
     """
     if arm not in ('frp', 'landuse'):
         raise ValueError("plume arm must be frp or landuse; another value "
@@ -97,6 +110,13 @@ def plume_call_due(arm, curr_secs, ktau, frequency_minutes, *, enabled=True,
     if arm == 'frp':
         if int(frequency_minutes)!=frequency_minutes:
             raise ValueError('FRP plume cadence requires integer minutes; fractional intervals schedule calls that the GSL integer namelist cannot represent')
+        if step_start is not None:
+            if frequency_minutes <= 0:
+                return False
+            period = max(1, 60*int(frequency_minutes))
+            begin = float(step_start) + CLOCK_SLACK_S
+            return (ktau == 2
+                    or math.floor((begin+float(dt))/period) > math.floor(begin/period))
         return frequency_minutes > 0 and (
             int(np.float32(curr_secs)) % max(1, 60*frequency_minutes) == 0 or ktau == 2)
     if ktau == 1:

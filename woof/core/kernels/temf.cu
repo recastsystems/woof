@@ -258,6 +258,36 @@ __device__ void temf_solve_implicit(TfCol khlf, TfCol psi, float srf_flux,
     for (int k = kbot; k <= ktop; ++k) psi[k] = usol[k];
 }
 
+#ifdef TEMF_AIR_MASS
+// GPUWM_PBL_AIR_DENSITY (gpuwm/core/pbl_budget.py): layer k of the column
+// (k = 1 .. ktop) holds mass[k] kg/m2 and exchanges rho*K/dz of its lower face
+// with the layer below, so sum(mass*psi) changes by the surface flux alone.
+// Solved for the change of psi, then psi is updated.
+__device__ void temf_solve_mass(TfCol khlf, TfCol psi, float srf_flux,
+                                TfCol face, TfCol mass, int ktop, float dt,
+                                TfCol gam, TfCol usol)
+{
+    float bet = 1.0f, lo = 0.0f, f_lo = srf_flux;
+    for (int k = 1; k <= ktop; ++k) {
+        const float hi = k < ktop ? khlf[k + 1] * face[k + 1] : 0.0f;
+        const float f_hi = k < ktop ? -hi * (psi[k + 1] - psi[k]) : 0.0f;
+        const float b = mass[k] / dt + lo + hi;
+        if (k == 1) {
+            bet = b;
+            usol[k] = (f_lo - f_hi) / bet;
+        } else {
+            gam[k] = -lo / bet;
+            bet = b + lo * gam[k];
+            usol[k] = (f_lo - f_hi + lo * usol[k - 1]) / bet;
+        }
+        lo = hi;
+        f_lo = f_hi;
+    }
+    for (int k = ktop - 1; k >= 1; --k) usol[k] = usol[k] - gam[k + 1] * usol[k + 1];
+    for (int k = 1; k <= ktop; ++k) psi[k] = psi[k] + usol[k];
+}
+#endif
+
 // ------------------------------------------------------------------------
 // temfsfclay1d (module_sf_temfsfclay.F:154-384).
 // ------------------------------------------------------------------------
@@ -530,7 +560,12 @@ void temf_pbl_column(
     TfCol s_gam = TF_SLOT(wsb, 47, wskp);
     TfCol s_usol = TF_SLOT(wsb, 48, wskp);
 
-    const float zsrf_i = zsrf[col], znt_i = znt[col], hfx_i = hfx[col];
+    const float zsrf_i = zsrf[col], hfx_i = hfx[col];
+#ifdef TEMF_AIR_MASS
+    const float znt_i = fminf(znt[col], 0.5f * (TG(z2d, 1) - zsrf_i));  // as temf_sfclay.cu
+#else
+    const float znt_i = znt[col];
+#endif
     const float rho1 = TG(rho, 1), fcor_i = fcor[col];
 
     // ---- :467-476  the surface (TEMF level 1) ----
@@ -811,10 +846,11 @@ void temf_pbl_column(
         hpbl[col] = hd;
         // :778-785  LCL
         int lclidx = kte;
-        for (int k = kts; k <= kte; ++k) {
+        bool lcl_found = false;
+        for (int k = kts; k <= kte && !lcl_found; ++k) {
             if (k < hmax_idx && rUPD[k] > rstUPD[k]) {
                 lclidx = k;
-                break;
+                lcl_found = true;
             }
         }
         lcl = zm[lclidx];
@@ -899,6 +935,19 @@ void temf_pbl_column(
                 TG(mf, kt) = TG(mf, kt) * red_fact;
             }
         }
+#ifdef TEMF_AIR_MASS
+        // The updraft is taken explicitly: in one step it may replace the air of a layer once.
+        {
+            float share = 1.0f;
+            for (int kt = 1; kt <= kte - 1; ++kt) {
+                const float air = dt * TG(mf, kt) * (kt == 1 ? rho1 : 0.5f * (TG(rho, kt - 1) + TG(rho, kt)));
+                const float held = fminf((TG(p2di, kt) - TG(p2di, kt + 1)) / g,
+                                         kt == 1 ? 1e30f : (TG(p2di, kt - 1) - TG(p2di, kt)) / g);
+                if (air * share > held) share = held / air;
+            }
+            if (share < 1.0f) for (int kt = 1; kt <= kte; ++kt) TG(mf, kt) = TG(mf, kt) * share;
+        }
+#endif
         // :874-905  mass-flux contributions
         {
             // m*(a1-b1 + (a2-b2 - (a1-b1)) * log(zt1/z0)/log(zm2/z0))
@@ -1007,6 +1056,15 @@ void temf_pbl_column(
         float ang = temf_atan2(v_temf[2], u_temf[2]);
         TG(uw, 1) = -temf_cos(ang) * (ust_i * ust_i);
         TG(vw, 1) = -temf_sin(ang) * (ust_i * ust_i);
+#ifdef TEMF_AIR_MASS
+        // The ground may bring the lowest layer to rest in one step, not turn it round.
+        const float most = (TG(p2di, 1) - TG(p2di, 2)) / g / (rho1 * dt)
+                           * sqrtf(u_temf[2] * u_temf[2] + v_temf[2] * v_temf[2]);
+        if (ust_i * ust_i > most) {
+            TG(uw, 1) = -temf_cos(ang) * most;
+            TG(vw, 1) = -temf_sin(ang) * most;
+        }
+#endif
     }
 
     // ---- :1010-1013 ----
@@ -1049,6 +1107,44 @@ void temf_pbl_column(
         u_new[k] = u_temf[k];
         v_new[k] = v_temf[k];
     }
+#ifdef TEMF_AIR_MASS
+    // GPUWM_PBL_AIR_DENSITY (gpuwm/core/pbl_budget.py): WRF takes the layer
+    // below's thickness and no density, so the column changed by more or less
+    // than its surface flux.  Water mixes on the dry air, the rest on the moist.
+    {
+        TfCol face = s_au, moist = s_bu, dry = s_cu;
+        for (int k = 1; k <= kte - 1; ++k) {
+            moist[k] = (TG(p2di, k) - TG(p2di, k + 1)) / g;
+            dry[k] = moist[k] / (1.0f + TG(qvx, k) + TG(qcx, k));
+            face[k] = k == 1 ? 0.0f : 0.5f * (TG(rho, k - 1) + TG(rho, k))
+                                      / (TG(z2d, k) - TG(z2d, k - 1));
+        }
+        for (int k = 2; k <= kte; ++k) {
+            thetal[k] = thetal[k] - 300.0f;     // exact, and the sums below round 30 times finer
+            VUPD[k] = thetal[k];                // read by nothing after the mass-flux block
+        }
+        temf_solve_mass(km, u_new.shift(1), rho1 * TG(uw, 1), face, moist,
+                        kte - 1, dt, s_gam, s_usol);
+        temf_solve_mass(km, v_new.shift(1), rho1 * TG(vw, 1), face, moist,
+                        kte - 1, dt, s_gam, s_usol);
+        temf_solve_mass(kh, thetal.shift(1), rho1 * Fz[1], face, moist,
+                        kte - 1, dt, s_gam, s_usol);
+        temf_solve_mass(kh, qt.shift(1), rho1 * QFK[1], face, dry,
+                        kte - 1, dt, s_gam, s_usol);
+        // The explicit mass flux through the same faces, closed at the top.
+        float r_lo = rho1;
+        for (int k = 2; k <= kte; ++k) {
+            const float r_hi = k < kte ? 0.5f * (TG(rho, k - 1) + TG(rho, k)) : 0.0f;
+            const float per = dt / moist[k - 1];
+            u_new[k] = u_new[k] - per * (r_hi * MFCu[k] - r_lo * MFCu[k - 1]);
+            v_new[k] = v_new[k] - per * (r_hi * MFCv[k] - r_lo * MFCv[k - 1]);
+            thetal[k] = thetal[k] - per * (r_hi * MFCth[k] - r_lo * MFCth[k - 1]);
+            qt[k] = qt[k] - dt / dry[k - 1] * (r_hi * MFCq[k] - r_lo * MFCq[k - 1]);
+            r_lo = r_hi;
+            VUPD[k] = thetal[k] - VUPD[k];      // the change of thetal
+        }
+    }
+#else
     temf_solve_implicit(km, u_new.shift(1), TG(uw, 1), dzm, dzt, kte - 1, dt,
                         s_au, s_bu, s_cu, s_yu, s_gam, s_usol);
     for (int k = 2; k <= kte - 1; ++k) {
@@ -1069,6 +1165,7 @@ void temf_pbl_column(
     for (int k = 2; k <= kte - 1; ++k) {
         qt[k] = qt[k] + (dt * (-(MFCq[k] - MFCq[k - 1]))) / dzm[k];
     }
+#endif
 
     // ---- :1079-1114  total energy ----
     {
@@ -1120,15 +1217,39 @@ void temf_pbl_column(
     // ---- :1127-1145  back to theta, qv, qc and the tendencies ----
     float thx_new1 = 0.0f;
     for (int k = kts; k <= kte - 1; ++k) {
+        TG(rubl, k) = (u_new[k + 1] - u_temf[k + 1]) / dt;
+        TG(rvbl, k) = (v_new[k + 1] - v_temf[k + 1]) / dt;
+#ifdef TEMF_AIR_MASS
+        // WRF comes back from thetal with another latent heat than it went in
+        // with (module_bl_temf.F:487-490 and :1181-1218), and qv + qc is not
+        // qt, so a cloudy layer that nothing mixed warmed or cooled.  Here the
+        // change of thetal and qt is shared between vapour and cloud water at
+        // saturation, and what condensed heats its layer once (per kg of dry
+        // air, as the rates are coupled).
+        const float exner = TG(pi2d, k), qt0 = TG(qvx, k) + TG(qcx, k);
+        const float warm = xlv / cp / (1.0f + qt0), qtn = qt[k + 1];
+        const float t_old = TG(thx, k) * exner + exner * VUPD[k + 1];
+        float tair = t_old, made = 0.0f;
+        for (int iterate = 1; iterate <= 20; ++iterate) {
+            const float rc = temf_max(qtn / (1.0f - qtn) - temf_rsat(TG(p2d, k), tair, ep2), 0.0f);
+            made = (1.0f - qtn) * rc - TG(qcx, k);
+            const float next = TC_K0P7 * tair + TC_K0P3 * (t_old + warm * made);
+            if (fabsf(next - tair) < TC_K0P001) break;
+            tair = next;
+        }
+        TG(rthbl, k) = (VUPD[k + 1] + warm * made / exner) / dt;
+        TG(rqvbl, k) = (qtn - qt0 - made) / dt;
+        TG(rqcbl, k) = made / dt;
+        if (k == 1) thx_new1 = TG(thx, k) + dt * TG(rthbl, k);
+#else
         float thn, qvn, qcn;
         temf_thlqt2thqvqc(thetal[k + 1], qt[k + 1], TG(p2d, k), TG(pi2d, k),
                           ep2, xlv, cp, &thn, &qvn, &qcn);
         if (k == 1) thx_new1 = thn;
-        TG(rubl, k) = (u_new[k + 1] - u_temf[k + 1]) / dt;
-        TG(rvbl, k) = (v_new[k + 1] - v_temf[k + 1]) / dt;
         TG(rthbl, k) = (thn - TG(thx, k)) / dt;
         TG(rqvbl, k) = (qvn - TG(qvx, k)) / dt;
         TG(rqcbl, k) = (qcn - TG(qcx, k)) / dt;
+#endif
     }
     TG(rubl, kte) = 0.0f;
     TG(rvbl, kte) = 0.0f;

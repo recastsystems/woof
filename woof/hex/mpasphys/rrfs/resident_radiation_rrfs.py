@@ -166,6 +166,7 @@ class ResidentRadiationSlot:
 
     def shortwave(self, call):
         from . import radiation_rrfs as rad
+        from .. import ice_size_v842
         from ..rrtmg_sw_v842 import FIELD_NAMES, SCALAR_OUTPUTS, PROFILE_OUTPUTS
         p, nc, nz = self.provider, self.nc, self.nz
         engine, config = p.rrtmg_sw_rrfs_resources, call.options
@@ -175,7 +176,7 @@ class ResidentRadiationSlot:
         # Keep it before the boundary work, as in the original binder, so
         # that read does not also wait for the aerosol kernels queued here.
         calendar = {n: p.native.get_table('mpas_atmphys_manager.' + n)[0][()]
-                    for n in ('curr_julday', 'gmt', 'julday')}
+                    for n in ('curr_julday', 'gmt', 'julday', 'year')}
         controls = engine.driver_controls(config, xtime_s=call.time_seconds,
             dt_radtsw=flags['dt_radtsw'], curr_julday=calendar['curr_julday'],
             degrad=constants['degrad'], dpd=constants['dpd'])
@@ -216,8 +217,10 @@ class ResidentRadiationSlot:
                 fields['dz8w'], aerosols['nwfa'], aerosols['nifa'], surface['xland'], mesh['zgrid'][0, :nc])
         controls.update(gmt=calendar['gmt'], julday=calendar['julday'], icloud=1,
                         pin=pin, o3clim=ozone, aer_opt=3 if aware else 0, aerosol=aer)
+        controls.update(engine.almanac_controls(calendar, getattr(call, 'corrections', ())))
         controls.update({n: flags[n] for n in ('has_reqc', 'has_reqi', 'has_reqs')})
-        controls.update(mcica_seed=self.held_seed(config, call))
+        controls.update(mcica_seed=self.held_seed(config, call),
+                        cloud_sizes=ice_size_v842.active(call, ice_size_v842.FORK_SHORTWAVE))
         out = engine.rrtmg_swrad(fields, surface, p8w, t8w, **controls)
         copies = [(diag[n][:nc], out[n]) for n in SCALAR_OUTPUTS]
         copies.append((p['tend_physics']['rthratensw'][:, :nc], out['rthratensw'].T))
@@ -238,7 +241,7 @@ class ResidentRadiationSlot:
 
     def longwave(self, call):
         from . import radiation_rrfs as rad
-        from .. import rrtmg_lw_v842 as lw
+        from .. import gases_for_date, ice_size_v842, rrtmg_lw_v842 as lw
         from ..radshared_v842 import OVERLAP
         p, nc, nz = self.provider, self.nc, self.nz
         diag, sfc, config = p['diag_physics'], p['sfc_input'], call.options
@@ -285,7 +288,10 @@ class ResidentRadiationSlot:
             cldovrlp=overlap, idcor=idcor,
             has_reqc=int(flags['has_reqc']), has_reqi=int(flags['has_reqi']), has_reqs=int(flags['has_reqs']),
             o3input=o3input, pin=pin, ozone=ozone, retain_profiles=False,
-            mcica_seed=self.held_seed(config, call))
+            mcica_seed=self.held_seed(config, call),
+            co2=gases_for_date.co2(int(p.native.get_table('mpas_atmphys_manager.year')[0][()]),
+                                   getattr(call, 'corrections', ()), 'LW1'),
+            cloud_sizes=ice_size_v842.active(call, ice_size_v842.FORK_LONGWAVE))
         copies = [(diag['olrtoa' if n == 'olr' else n][:nc], result[n]) for n in lw.FLUX_FIELDS]
         copies.append((p['tend_physics']['rthratenlw'][:, :nc], result['rthratenlw'].T))
         if o3vmr is not None:

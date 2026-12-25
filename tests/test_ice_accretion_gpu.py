@@ -65,3 +65,23 @@ def test_native_ice_and_cold_probabilities_use_strict_float32_boundaries():
     for name in fields:
         np.testing.assert_array_equal(output[name+":probability"][0].get(), np.full((240,300), np.float32(1/3)))
     assert cp.all(output["ice_accretion:probability"][1:] == 0)
+
+
+def test_rain_on_melting_snow_is_rain():
+    """The land surfaces hold melting snow at 273.15 K, which binary32 stores as 273.1499939.  Compared with the binary64
+    273.15 it counted as frozen ground, and maps drew freezing rain and ice over thawing snow in air above freezing."""
+    import cupy as cp
+    from woof.ensemble.ice_accretion import SavedFrameIce
+    from woof.ensemble.precip_type import SavedFramePrecipType
+    shape = (240, 300)
+    def full(value):
+        return cp.full(shape, value, cp.float32)
+    fields = dict(T2=full(275.0), Q2=full(3.5e-3), PSFC=full(100000), U10=full(5), V10=full(0), QRAIN=full(.001),
+                  QSNOW=full(0), SNOWNC=full(0), TSK=full(273.15))
+    fields["TSK"][:, 0] = np.nextafter(np.float32(273.15), np.float32(0))
+    ice, kind, key = SavedFrameIce(cp), SavedFramePrecipType(cp), (1, 0, 0, "grid")
+    ice.submit(key, 0, fields, full(0))
+    total = ice.submit(key, 3600000000, fields, full(5))["freezing_rain_total"].get()
+    flags = kind.submit(key, 0, fields, full(0))["ptype_freezing_rain"].get()
+    assert (total[:, 0] == 5).all() and (total[:, 1:] == 0).all()
+    assert (flags[:, 0] == 1).all() and (flags[:, 1:] == 0).all()

@@ -7,11 +7,11 @@ import pytest
 from conftest import requires_gpu
 
 
-@pytest.mark.parametrize('strict', [False, True])
-def test_cam_inactive_radar_stays_zero_without_a_standalone_operator(monkeypatch, strict):
+def test_strict_cam_inactive_radar_stays_zero_as_in_wrf(monkeypatch):
+    """WRF's CAMMGMP has no reflectivity.  Fast numerics forms it from the scheme's own particle sizes."""
     from woof import wrf_exact
     from woof.core import refl
-    monkeypatch.setattr(wrf_exact, 'ENABLED', strict)
+    monkeypatch.setattr(wrf_exact, 'ENABLED', True)
     shape = (3, 2, 2)
     field = np.full(shape, 17., np.float32)
     state = SimpleNamespace(qv=np.zeros(shape, np.float32),

@@ -1,5 +1,6 @@
 use rayon::prelude::*;
 use rustwx_core::GridShape;
+use sharprs::params::composites::stp_fixed;
 
 use crate::ecape::{
     EcapeVolumeInputs, SurfaceInputs, VolumeShape, validate_len, validate_len_or_absent,
@@ -20,6 +21,7 @@ pub struct WindGridInputs<'a> {
 pub struct FixedStpInputs<'a> {
     pub grid: GridShape,
     pub sbcape_jkg: &'a [f64],
+    pub sbcin_jkg: &'a [f64],
     pub lcl_m: &'a [f64],
     pub srh_1km_m2s2: &'a [f64],
     pub shear_6km_ms: &'a [f64],
@@ -181,24 +183,7 @@ pub fn compute_cape_cin(
     top_m: Option<f64>,
 ) -> Result<CapeCinOutputs, CalcError> {
     validate_cape_cin_inputs(grid, volume, surface)?;
-    let (cape, cin, lcl, lfc) = if pressure_is_levels(volume) {
-        compute_cape_cin_with_pressure_levels(grid, volume, surface, parcel_type, top_m)
-    } else {
-        metrust::calc::severe::grid::compute_cape_cin(
-            volume.pressure_pa,
-            volume.temperature_c,
-            volume.qvapor_kgkg,
-            volume.height_agl_m,
-            surface.psfc_pa,
-            surface.t2_k,
-            surface.q2_kgkg,
-            grid.nx,
-            grid.ny,
-            volume.nz,
-            parcel_type,
-            top_m,
-        )
-    };
+    let (cape, cin, lcl, lfc) = compute_cape_cin_columns(grid, volume, surface, parcel_type, top_m);
     Ok(CapeCinOutputs {
         cape_jkg: cape,
         cin_jkg: cin,
@@ -228,26 +213,15 @@ pub fn compute_cape_cin_triplet(
     top_m: Option<f64>,
 ) -> Result<CapeCinTriplet, CalcError> {
     validate_cape_cin_inputs(grid, volume, surface)?;
-    if !pressure_is_levels(volume) {
-        // Full 3D pressure: no shared per-column prep to reuse here; defer
-        // to the per-parcel grid kernels (identical results, one pass each).
-        return Ok(CapeCinTriplet {
-            sb: compute_cape_cin(grid, volume, surface, "sb", top_m)?,
-            ml: compute_cape_cin(grid, volume, surface, "ml", top_m)?,
-            mu: compute_cape_cin(grid, volume, surface, "mu", top_m)?,
-        });
-    }
-
     let n2d = grid.len();
-    let (pressure_levels_hpa, pressure_needs_reverse) = pressure_levels_prep(volume);
+    let levels_hpa = pressure_levels_prep(volume);
     let results = (0..n2d)
         .into_par_iter()
         .map(|ij| {
             let column = PreparedLevelsColumn::build(
                 volume,
                 surface,
-                &pressure_levels_hpa,
-                pressure_needs_reverse,
+                levels_hpa.as_deref(),
                 n2d,
                 ij,
             );
@@ -271,6 +245,12 @@ pub fn compute_cape_cin_triplet(
 
 pub fn compute_srh(wind: WindGridInputs<'_>, top_m: f64) -> Result<Vec<f64>, CalcError> {
     validate_wind_inputs(wind)?;
+    let nz = wind.shape.nz;
+    if let Some(mut out) = by_blocks_without_missing_levels(wind, None, |u, v, h, _, nx, ny| {
+        vec![metrust::calc::severe::grid::compute_srh(u, v, h, nx, ny, nz, top_m)]
+    }) {
+        return Ok(out.remove(0));
+    }
     Ok(metrust::calc::severe::grid::compute_srh(
         wind.u_3d_ms,
         wind.v_3d_ms,
@@ -289,6 +269,13 @@ pub fn compute_srh_hemispheric(
 ) -> Result<Vec<f64>, CalcError> {
     validate_wind_inputs(wind)?;
     validate_len("lat_deg", lat_deg.len(), wind.shape.grid.len())?;
+    let nz = wind.shape.nz;
+    if let Some(mut out) = by_blocks_without_missing_levels(wind, Some(lat_deg), |u, v, h, lat, nx, ny| {
+        let lat = lat.expect("the block's latitudes");
+        vec![metrust::calc::severe::grid::compute_srh_hemispheric(u, v, h, lat, nx, ny, nz, top_m)]
+    }) {
+        return Ok(out.remove(0));
+    }
     Ok(metrust::calc::severe::grid::compute_srh_hemispheric(
         wind.u_3d_ms,
         wind.v_3d_ms,
@@ -307,6 +294,12 @@ pub fn compute_shear(
     top_m: f64,
 ) -> Result<Vec<f64>, CalcError> {
     validate_wind_inputs(wind)?;
+    let nz = wind.shape.nz;
+    if let Some(mut out) = by_blocks_without_missing_levels(wind, None, |u, v, h, _, nx, ny| {
+        vec![metrust::calc::severe::grid::compute_shear(u, v, h, nx, ny, nz, bottom_m, top_m)]
+    }) {
+        return Ok(out.remove(0));
+    }
     Ok(metrust::calc::severe::grid::compute_shear(
         wind.u_3d_ms,
         wind.v_3d_ms,
@@ -323,6 +316,16 @@ pub fn compute_wind_diagnostics_bundle(
     wind: WindGridInputs<'_>,
 ) -> Result<WindDiagnosticsBundle, CalcError> {
     validate_wind_inputs(wind)?;
+    let nz = wind.shape.nz;
+    if let Some(mut out) = by_blocks_without_missing_levels(wind, None, |u, v, h, _, nx, ny| {
+        let block = metrust::calc::severe::grid::compute_wind_diagnostics_bundle(u, v, h, nx, ny, nz);
+        vec![block.srh_01km_m2s2, block.srh_03km_m2s2, block.shear_06km_ms]
+    }) {
+        let shear_06km_ms = out.pop().expect("shear");
+        let srh_03km_m2s2 = out.pop().expect("0-3 km SRH");
+        let srh_01km_m2s2 = out.pop().expect("0-1 km SRH");
+        return Ok(WindDiagnosticsBundle { srh_01km_m2s2, srh_03km_m2s2, shear_06km_ms });
+    }
     let diagnostics = metrust::calc::severe::grid::compute_wind_diagnostics_bundle(
         wind.u_3d_ms,
         wind.v_3d_ms,
@@ -395,22 +398,24 @@ pub fn compute_effective_layer_diagnostics(
     })
 }
 
-/// Compute fixed-layer STP from precomputed surface-based CAPE, LCL, 0-1 km SRH,
-/// and 0-6 km bulk shear grids.
-///
-/// This follows the operational Thompson-style gates used in the local
-/// `wrf-rust-plots` implementation: LCL is capped at 1.0 for values at or below
-/// 1000 m, shear is zeroed below 12.5 m/s, and the shear term is capped at 1.5
-/// once 0-6 km shear reaches 30 m/s.
+/// Compute fixed-layer STP from precomputed surface-based CAPE, CIN, LCL, 0-1 km SRH
+/// and 0-6 km bulk shear grids: the project's one fixed-layer index,
+/// [`sharprs::params::composites::stp_fixed`], cell by cell. NaN where an input other
+/// than the CIN is missing.
 pub fn compute_stp_fixed(inputs: FixedStpInputs<'_>) -> Result<Vec<f64>, CalcError> {
     validate_fixed_stp_inputs(inputs)?;
-    Ok(inputs
-        .sbcape_jkg
-        .iter()
-        .zip(inputs.lcl_m.iter())
-        .zip(inputs.srh_1km_m2s2.iter())
-        .zip(inputs.shear_6km_ms.iter())
-        .map(|(((cape, lcl), srh), shear)| fixed_stp_value(*cape, *lcl, *srh, *shear))
+    Ok((0..inputs.sbcape_jkg.len())
+        .map(|ij| {
+            stp_fixed(
+                inputs.sbcape_jkg[ij],
+                inputs.lcl_m[ij],
+                inputs.srh_1km_m2s2[ij],
+                inputs.shear_6km_ms[ij],
+                inputs.sbcin_jkg[ij],
+            )
+            // `+ 0.0`: a product with a negative helicity and a zero term is 0, not -0.
+            .map_or(f64::NAN, |stp| stp + 0.0)
+        })
         .collect())
 }
 
@@ -418,6 +423,7 @@ pub fn compute_stp_fixed(inputs: FixedStpInputs<'_>) -> Result<Vec<f64>, CalcErr
 pub fn compute_stp(
     grid: GridShape,
     sbcape_jkg: &[f64],
+    sbcin_jkg: &[f64],
     lcl_m: &[f64],
     srh_1km_m2s2: &[f64],
     shear_6km_ms: &[f64],
@@ -425,6 +431,7 @@ pub fn compute_stp(
     compute_stp_fixed(FixedStpInputs {
         grid,
         sbcape_jkg,
+        sbcin_jkg,
         lcl_m,
         srh_1km_m2s2,
         shear_6km_ms,
@@ -734,6 +741,7 @@ fn compute_supported_severe_fields_impl(
     let stp_fixed = compute_stp_fixed(FixedStpInputs {
         grid,
         sbcape_jkg: &sb.cape_jkg,
+        sbcin_jkg: &sb.cin_jkg,
         lcl_m: &sb.lcl_m,
         srh_1km_m2s2: &wind_diagnostics.srh_01km_m2s2,
         shear_6km_ms: &wind_diagnostics.shear_06km_ms,
@@ -876,12 +884,14 @@ impl PreparedLevelsColumn {
     fn build(
         volume: EcapeVolumeInputs<'_>,
         surface: SurfaceInputs<'_>,
-        pressure_levels_hpa: &[f64],
-        pressure_needs_reverse: bool,
+        levels_hpa: Option<&[f64]>,
         n2d: usize,
         ij: usize,
     ) -> Self {
-        let mut pressure_hpa = pressure_levels_hpa.to_vec();
+        let mut pressure_hpa = match levels_hpa {
+            Some(levels) => levels.to_vec(),
+            None => (0..volume.nz).map(|k| volume.pressure_pa[k * n2d + ij] / 100.0).collect(),
+        };
         let mut temperature_c = extract_column(volume.temperature_c, volume.nz, n2d, ij);
         let mut height_agl_m = extract_column(volume.height_agl_m, volume.nz, n2d, ij);
         let qvapor_kgkg = extract_column(volume.qvapor_kgkg, volume.nz, n2d, ij);
@@ -891,7 +901,7 @@ impl PreparedLevelsColumn {
             .map(|(level, &pressure_hpa)| dewpoint_from_q(qvapor_kgkg[level], pressure_hpa))
             .collect::<Vec<_>>();
 
-        if pressure_needs_reverse {
+        if pressure_hpa.first() < pressure_hpa.last() {
             pressure_hpa.reverse();
             temperature_c.reverse();
             dewpoint_c.reverse();
@@ -911,7 +921,7 @@ impl PreparedLevelsColumn {
     }
 
     fn cape_cin(&self, parcel_type: &str, top_m: Option<f64>) -> (f64, f64, f64, f64) {
-        metrust::calc::thermo::cape_cin_core(
+        wrf_core::met::thermo::cape_cin_core(
             &self.pressure_hpa,
             &self.temperature_c,
             &self.dewpoint_c,
@@ -927,15 +937,9 @@ impl PreparedLevelsColumn {
     }
 }
 
-fn pressure_levels_prep(volume: EcapeVolumeInputs<'_>) -> (Vec<f64>, bool) {
-    let pressure_levels_hpa = volume
-        .pressure_pa
-        .iter()
-        .map(|value| *value / 100.0)
-        .collect::<Vec<_>>();
-    let pressure_needs_reverse = pressure_levels_hpa.len() > 1
-        && pressure_levels_hpa[0] < pressure_levels_hpa[pressure_levels_hpa.len() - 1];
-    (pressure_levels_hpa, pressure_needs_reverse)
+/// The pressure of every column, hPa, when the volume is on pressure levels; `None` when each cell has its own.
+fn pressure_levels_prep(volume: EcapeVolumeInputs<'_>) -> Option<Vec<f64>> {
+    pressure_is_levels(volume).then(|| volume.pressure_pa.iter().map(|value| *value / 100.0).collect())
 }
 
 /// Unzip per-column `(cape, cin, lcl, lfc)` tuples into the output bundle,
@@ -949,7 +953,7 @@ fn cape_cin_outputs_from_tuples(results: &[(f64, f64, f64, f64)]) -> CapeCinOutp
     }
 }
 
-fn compute_cape_cin_with_pressure_levels(
+fn compute_cape_cin_columns(
     grid: GridShape,
     volume: EcapeVolumeInputs<'_>,
     surface: SurfaceInputs<'_>,
@@ -957,15 +961,14 @@ fn compute_cape_cin_with_pressure_levels(
     top_m: Option<f64>,
 ) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
     let n2d = grid.len();
-    let (pressure_levels_hpa, pressure_needs_reverse) = pressure_levels_prep(volume);
+    let levels_hpa = pressure_levels_prep(volume);
     let results = (0..n2d)
         .into_par_iter()
         .map(|ij| {
             PreparedLevelsColumn::build(
                 volume,
                 surface,
-                &pressure_levels_hpa,
-                pressure_needs_reverse,
+                levels_hpa.as_deref(),
                 n2d,
                 ij,
             )
@@ -1114,9 +1117,10 @@ fn effective_layer_for_column(
         return missing;
     }
 
+    // Both heights are finite: a level whose height is not lifts no parcel (`parcel_cape_cin_from_level`).
     let bottom_m = column.height_agl_m[bottom_idx];
     let top_m = column.height_agl_m[top_idx];
-    if !bottom_m.is_finite() || !top_m.is_finite() || top_m <= bottom_m {
+    if top_m <= bottom_m {
         return missing;
     }
 
@@ -1191,7 +1195,7 @@ fn parcel_cape_cin_from_level(
         return None;
     }
 
-    let (cape, cin, _, _) = metrust::calc::thermo::cape_cin_core(
+    let (cape, cin, _, _) = wrf_core::met::thermo::cape_cin_core(
         &pressure_hpa,
         &temperature_c,
         &dewpoint_c,
@@ -1406,27 +1410,6 @@ fn interp_at_pressure(pressures_hpa: &[f64], values: &[f64], target_hpa: f64) ->
     None
 }
 
-fn fixed_stp_value(sbcape_jkg: f64, lcl_m: f64, srh_1km_m2s2: f64, shear_6km_ms: f64) -> f64 {
-    let cape_term = (sbcape_jkg / 1500.0).max(0.0);
-    let lcl_term = if lcl_m >= 2000.0 {
-        0.0
-    } else if lcl_m <= 1000.0 {
-        1.0
-    } else {
-        (2000.0 - lcl_m) / 1000.0
-    };
-    let srh_term = (srh_1km_m2s2 / 150.0).max(0.0);
-    let shear_term = if shear_6km_ms < 12.5 {
-        0.0
-    } else if shear_6km_ms >= 30.0 {
-        1.5
-    } else {
-        shear_6km_ms / 20.0
-    };
-
-    cape_term * lcl_term * srh_term * shear_term
-}
-
 fn effective_stp_value(
     mlcape_jkg: f64,
     mlcin_jkg: f64,
@@ -1628,6 +1611,74 @@ fn bri_value(cape_jkg: f64, brn_shear_ms: f64) -> f64 {
     }
 }
 
+/// Rows of columns copied at a time when a wind volume has missing levels, so the copy stays a block, not a volume.
+const WIND_BLOCK_ROWS: usize = 64;
+
+/// The wind integrals (0-6 km mean wind, shear, helicity) run level by level up a column, so one missing (NaN) level
+/// made the whole column missing. An isobaric volume interpolated from model levels, as the wrfout import builds it,
+/// leaves every level below the ground and above the model top missing, so every column whose ground stands above the
+/// lowest isobaric level came out missing: the 0-3 km EHI and SCP maps of a wrfout frame were blank. Here each column's
+/// present levels move to the bottom, in their order, and the slots above repeat its last present level: a repeated
+/// level has no depth, so it adds nothing to a mean wind, a shear or a helicity sum. A column with fewer than two
+/// present levels stays missing. A volume with no missing value returns None and is used as it is.
+fn by_blocks_without_missing_levels(
+    wind: WindGridInputs<'_>,
+    lat_deg: Option<&[f64]>,
+    run: impl Fn(&[f64], &[f64], &[f64], Option<&[f64]>, usize, usize) -> Vec<Vec<f64>>,
+) -> Option<Vec<Vec<f64>>> {
+    let missing = |values: &[f64]| values.par_iter().any(|value| !value.is_finite());
+    if !missing(wind.u_3d_ms) && !missing(wind.v_3d_ms) && !missing(wind.height_agl_3d_m) {
+        return None;
+    }
+    let (nx, ny, nz) = (wind.shape.grid.nx, wind.shape.grid.ny, wind.shape.nz);
+    let n2d = nx * ny;
+    let mut outputs: Vec<Vec<f64>> = Vec::new();
+    let mut j0 = 0;
+    while j0 < ny {
+        let rows = WIND_BLOCK_ROWS.min(ny - j0);
+        let cells = rows * nx;
+        let mut u = vec![f64::NAN; nz * cells];
+        let mut v = vec![f64::NAN; nz * cells];
+        let mut h = vec![f64::NAN; nz * cells];
+        for c in 0..cells {
+            let ij = j0 * nx + c;
+            let mut present = 0;
+            for k in 0..nz {
+                let src = k * n2d + ij;
+                let (uk, vk, hk) = (wind.u_3d_ms[src], wind.v_3d_ms[src], wind.height_agl_3d_m[src]);
+                if uk.is_finite() && vk.is_finite() && hk.is_finite() {
+                    let dst = present * cells + c;
+                    (u[dst], v[dst], h[dst]) = (uk, vk, hk);
+                    present += 1;
+                }
+            }
+            if present >= 2 {
+                let last = (present - 1) * cells + c;
+                let (ul, vl, hl) = (u[last], v[last], h[last]);
+                for k in present..nz {
+                    let dst = k * cells + c;
+                    (u[dst], v[dst], h[dst]) = (ul, vl, hl);
+                }
+            } else {
+                for k in 0..present {
+                    let dst = k * cells + c;
+                    (u[dst], v[dst], h[dst]) = (f64::NAN, f64::NAN, f64::NAN);
+                }
+            }
+        }
+        let lat_block = lat_deg.map(|lat| &lat[j0 * nx..j0 * nx + cells]);
+        let block = run(&u, &v, &h, lat_block, nx, rows);
+        if outputs.is_empty() {
+            outputs = block.iter().map(|_| Vec::with_capacity(n2d)).collect();
+        }
+        for (out, part) in outputs.iter_mut().zip(block) {
+            out.extend(part);
+        }
+        j0 += rows;
+    }
+    Some(outputs)
+}
+
 fn validate_wind_inputs(wind: WindGridInputs<'_>) -> Result<(), CalcError> {
     let n3d = wind.shape.len3d();
     validate_len("u_3d_ms", wind.u_3d_ms.len(), n3d)?;
@@ -1652,6 +1703,7 @@ fn validate_fixed_stp_inputs(inputs: FixedStpInputs<'_>) -> Result<(), CalcError
         inputs.grid,
         &[
             ("sbcape_jkg", inputs.sbcape_jkg),
+            ("sbcin_jkg", inputs.sbcin_jkg),
             ("lcl_m", inputs.lcl_m),
             ("srh_1km_m2s2", inputs.srh_1km_m2s2),
             ("shear_6km_ms", inputs.shear_6km_ms),

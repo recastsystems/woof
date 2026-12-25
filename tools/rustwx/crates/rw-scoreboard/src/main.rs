@@ -66,7 +66,17 @@ pub struct Grid {
     pub spec: GridSpec,
     pub variable: String,
     pub window_minutes: u32,
+    /// How echo was put on this lattice: `ECHO_PLACEMENT`, or absent for echo averaged over four points (artifacts made
+    /// before the nearest cell was taken) and for every other variable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<String>,
     pub values: Vec<Option<f64>>,
+}
+/// Echo on the lattice is the echo of the nearest cell. A power mean of four cells makes storms larger, and 3 km forecast
+/// storms more than the 1 km radar's: at 40 dBZ the radar's area grew by 1 percent, HRRR's by 11, our 4D-Var runs' by 18 to 30.
+pub const ECHO_PLACEMENT: &str = "nearest_cell";
+pub fn placement_of(variable: &str) -> Option<String> {
+    (variable == "reflectivity").then(|| ECHO_PLACEMENT.into())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

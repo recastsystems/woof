@@ -1,13 +1,13 @@
-# Experimental HRRR-like MPAS physics
+# HRRR-like MPAS physics
 
-These profiles are opt-in. They do not claim to reproduce operational HRRR or to improve observation skill. The default remains the unchanged MPAS convection-permitting suite.
+`hrrr-like-aerosol` is the default wherever the finest spacing is under 10 km ([regional-gfs-physics-default.md](regional-gfs-physics-default.md)). `hrrr-like` is an experimental option. Neither reproduces operational HRRR.
 
 ```
 woof hex forecast ... --physics-mode correct --physics-profile hrrr-like-aerosol
 woof hex forecast ... --physics-mode correct --physics-profile hrrr-like
 ```
 
-Both use MPAS-A v8.4.2 aerosol-aware Thompson and MYNN cloud coupling. `hrrr-like` additionally selects `config_mynn_mixlength=1`, `config_mynn_closure=2.6`, and `config_mynn_edmf_mom=1`. The rows live in `woof/hex/data/profiles/mpas-physics-suites.v1.json`, under `experimental_profiles`. Adding another supported combination means adding a row. Native `--physics KEY=VALUE` and explicit namelist values override the row defaults; unsupported selector combinations are rejected. Exact mode, conflicting suites, unknown names and CPU backends are rejected for these experimental rows. Bare forecasts and native suite receipts do not gain profile options.
+Both use MPAS-A v8.4.2 aerosol-aware Thompson and MYNN cloud coupling, and RRTMG reads the cloud droplet, ice and snow sizes the microphysics computes (`config_microp_re=true`), as HRRRv5 and WOOF-ArWen do. MPAS-A's registry leaves that off, so a plain suite and exact mode keep the stock sizes; `--physics config_microp_re=false` brings them back on these rows. `hrrr-like` additionally selects `config_mynn_mixlength=1`, `config_mynn_closure=2.6`, and `config_mynn_edmf_mom=1`. The rows live in `woof/hex/data/profiles/mpas-physics-suites.v1.json`, under `experimental_profiles`. Adding another supported combination means adding a row. Native `--physics KEY=VALUE` and explicit namelist values override the row defaults; unsupported selector combinations are rejected. Exact mode, conflicting suites, unknown names and CPU backends are rejected for these experimental rows. Bare forecasts and native suite receipts do not gain profile options.
 
 The prepared init must carry `nc`, `nifa`, and `nwfa`. Use the existing `initialize_species` preparation with the aerosol species row and an verified WIF monthly climatology. No synthetic aerosol fallback is added. The whole forecast receipt records `hex_physics_profile` and `config_hex_icloud_bl`, as well as all resolved native options. A full cold-start run initializes surface aerosol emissions with the native MPAS formula; restarts preserve their carried emissions.
 

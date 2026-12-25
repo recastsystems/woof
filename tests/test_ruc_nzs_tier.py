@@ -545,12 +545,16 @@ __device__ __forceinline__
 
 
 def _reconstruct_pre_guards(text: str) -> str:
-    """Keep the off arm of the two 3.0.16 guards, as a compiler without the
-    define does: GPUWM_RUC_SNOW_CLOSURE (``ruc_snow_closure``, opt-in) and
-    GPUWM_RUC_CANOPY_DRIP (the closed canopy drip of a fast run).  Every
+    """Keep the off arm of the guards, as a compiler without the define does:
+    GPUWM_RUC_SNOW_CLOSURE (``ruc_snow_closure``, opt-in) and, in a fast run,
+    GPUWM_RUC_CANOPY_DRIP, GPUWM_RUC_GROUND_COVER, GPUWM_RUC_DRAINAGE, GPUWM_RUC_LEAF_TRANSPIRATION,
+    GPUWM_RUC_GROUND_VAPOUR, GPUWM_RUC_LEVEL_HEAT and the GPUWM_RUC_*_BOOKS.  Every
     ``#else`` and ``#endif`` of theirs names its guard, so no other
     conditional is read and an unnamed arm stays and breaks the digest."""
-    for guard in ("GPUWM_RUC_CANOPY_DRIP", "GPUWM_RUC_SNOW_CLOSURE"):
+    for guard in ("GPUWM_RUC_CANOPY_DRIP", "GPUWM_RUC_GROUND_COVER", "GPUWM_RUC_SNOW_BOOKS",
+                  "GPUWM_RUC_SOIL_BOOKS", "GPUWM_RUC_HEAT_BOOKS", "GPUWM_RUC_DRAINAGE", "GPUWM_RUC_LEAF_TRANSPIRATION",
+                  "GPUWM_RUC_GROUND_VAPOUR", "GPUWM_RUC_LEVEL_HEAT",
+                  "GPUWM_RUC_SNOW_CLOSURE"):
         kept, keep = [], None
         for line in text.splitlines(keepends=True):
             word = line.strip()
@@ -1015,10 +1019,12 @@ def _ptx(source: str, tmp_path: Path, name: str,
 
 def _assembled(cu_text: str) -> str:
     """``module_source``'s preamble in front of an arbitrary ruc.cu body."""
+    from woof.core.kernels import _unit_text
     assembled = module_source("ruc")
-    shipped = _shipped()
-    assert assembled.endswith(shipped)
-    return assembled[:len(assembled) - len(shipped)] + cu_text
+    # The loader leaves out the text of switches that are off, so the unit is taken as the loader gives it.
+    unit = _unit_text("ruc")
+    assert unit and assembled.endswith(unit)
+    return assembled[:len(assembled) - len(unit)] + cu_text
 
 
 @pytest.mark.gpu

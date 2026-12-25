@@ -106,16 +106,17 @@ def spread_band(nx: int, ny: int) -> tuple[int, int, int, int]:
     return 4, nx - 5, 4, ny - 5
 
 
-def _module(module=None, dimensions=(1, 3, 3, 16, 144)):
+def _module(module=None, dimensions=(1, 3, 3, 16, 144), closed_column=False):
     if module is not None:
         return module
-    from woof.core.kernels import load_module
+    from woof.core.kernels import load_module, load_module_int_defines
 
+    # RunConfig.gf_closed_column; without it the text is WRF's.
+    closed = (("G3_CLOSED_BUDGET", 1),) if closed_column else ()
     if dimensions == (1, 3, 3, 16, 144):
-        return load_module("g3")
-    from woof.core.kernels import load_module_int_defines
+        return load_module_int_defines("g3", closed) if closed else load_module("g3")
     return load_module_int_defines("g3", tuple(zip(
-        ("G3_MAXENS", "G3_MAXENS2", "G3_MAXENS3", "G3_ENSDIM"), dimensions[1:])))
+        ("G3_MAXENS", "G3_MAXENS2", "G3_MAXENS3", "G3_ENSDIM"), dimensions[1:])) + closed)
 
 
 _SLOT_COUNT: dict[int, int] = {}
@@ -175,7 +176,8 @@ class G3Step:
 def run_g3(*, lev_in, w, sfc_in, kpbl, apr, dt, dx, ishallow, avedx,
            ichoice, fqi, periodic_x=False, periodic_y=False, xf_ens=None,
            pr_ens=None, module=None, workspace_bytes=G3_WORKSPACE_BYTES,
-           ws=None, maxiens=1, maxens=3, maxens2=3, maxens3=16, ensdim=144) -> G3Step:
+           ws=None, maxiens=1, maxens=3, maxens2=3, maxens3=16, ensdim=144,
+           closed_column=False) -> G3Step:
     """One cumulus call over a whole domain.
 
     ``lev_in`` is (len(LEV_IN), nz, ny, nx) float32 with ``rthften`` the
@@ -190,7 +192,7 @@ def run_g3(*, lev_in, w, sfc_in, kpbl, apr, dt, dx, ishallow, avedx,
     from woof.config import validate_g3_dimensions
     validate_g3_dimensions(maxiens, maxens, maxens2, maxens3, ensdim, avedx)
     dimensions = (maxiens, maxens, maxens2, maxens3, ensdim)
-    mod = _module(module, dimensions)
+    mod = _module(module, dimensions, closed_column)
     _, nz, ny, nx = lev_in.shape
     if lev_in.shape[0] != len(LEV_IN) or lev_in.dtype != DTYPE:
         raise ValueError("lev_in must be float32 (11, nz, ny, nx)")
@@ -242,6 +244,11 @@ def run_g3(*, lev_in, w, sfc_in, kpbl, apr, dt, dx, ishallow, avedx,
         fn = mod.get_function("g3_spread")
         pi = lev_in[LEV_IN.index("pi")]
         qv = lev_in[LEV_IN.index("q")]
+        # The closed column cuts the rain where its heating is cut, after every
+        # cell of the band has set its own limit; outside the band no cell heats.
+        pressure = lev_in[LEV_IN.index("p")]
+        cut = cp.zeros((ny, nx), dtype=DTYPE) if closed_column else None
+        closed = (pressure, cut) if closed_column else ()
         for col0 in range(0, nsp, tile):
             nt = min(tile, nsp - col0)
             fn(((nt + G3_BLOCK - 1) // G3_BLOCK,), (G3_BLOCK,),
@@ -249,7 +256,13 @@ def run_g3(*, lev_in, w, sfc_in, kpbl, apr, dt, dx, ishallow, avedx,
                 pratec, ws, np.int32(nt), np.int32(col0), np.int32(nx),
                 np.int32(ny), np.int32(nz), np.int32(sib), np.int32(sie),
                 np.int32(sjb), np.int32(sje), np.int32(avedx), np.int32(fqi),
-                DTYPE(dt)))
+                DTYPE(dt), *closed))
+        if closed_column:
+            mod.get_function("g3_rain_share")(
+                ((nx * ny + G3_BLOCK - 1) // G3_BLOCK,), (G3_BLOCK,),
+                (lev, pressure, sfc_in[SFC_IN.index("psfc")], cut, rqccuten,
+                 rqicuten, raincv, pratec, np.int32(nx), np.int32(ny),
+                 np.int32(nz), np.int32(avedx), np.int32(fqi)))
     return G3Step(lev=lev, sfc=sfc, isfc=isfc, xf_ens=xf_ens, pr_ens=pr_ens,
                   apr=apr, rthcuten=rthcuten, rqvcuten=rqvcuten,
                   rqccuten=rqccuten, rqicuten=rqicuten, raincv=raincv,
@@ -356,8 +369,10 @@ class Grell3D:
         fqi = int(getattr(state, "qi", None) is not None)
         dimensions = dict(zip(("maxiens","maxens","maxens2","maxens3","ensdim"),
                           (cfg.maxiens,cfg.maxens,cfg.maxens2,cfg.maxens3,cfg.ensdim)))
+        from woof.core.gf_closed_column import closes_column, ice_heat, onto_model_layers
+        closed = closes_column(cfg)
         step = run_g3(
-            lev_in=lev_in, w=state.w[:nz], sfc_in=sfc_in,
+            closed_column=closed, lev_in=lev_in, w=state.w[:nz], sfc_in=sfc_in,
             kpbl=cp.asarray(kpbl, dtype=cp.int32), apr=diag["apr"],
             dt=float(_model_clock_dt(cfg)), dx=float(cfg.dx),
             ishallow=int(cfg.ishallow), avedx=int(cfg.cugd_avedx),
@@ -390,10 +405,14 @@ class Grell3D:
                 module=_module(dimensions=tuple(dimensions.values())))
             diag.update(averages)
         rqi = step.rqicuten if fqi else None
-        rqc = step.rqccuten
+        rates = step.rthcuten, step.rqvcuten, step.rqccuten, rqi
+        if closed:
+            if rqi is not None:
+                rates = (ice_heat(rates[0], rqi, exner),) + rates[1:]
+            rates = onto_model_layers(rates, atmosphere["pressure"], atmosphere["p_interface"], half_first_layer=True)
         return CumulusResult(
-            rthcuten=step.rthcuten, rqvcuten=step.rqvcuten, rqccuten=rqc,
-            rqicuten=rqi, rainc=step.raincv,
+            rthcuten=rates[0], rqvcuten=rates[1], rqccuten=rates[2],
+            rqicuten=rates[3], rainc=step.raincv,
             # G3DRV's native bounds include its .001 level marker.
             cloud_base=(step.sfc[SFC_OUT.index('hbot')]
                         if 99 in (cfg.ra_lw_physics, cfg.ra_sw_physics) else None),

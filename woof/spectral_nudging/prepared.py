@@ -63,14 +63,13 @@ class AnalysisWriter:
         controls = selected(exp, domain.grid_id)
         if controls is None:
             raise ValueError('analysis writer requires an enabled domain')
-        if cfg.use_adaptive_time_step:
-            raise ValueError('NUDGING_ADAPTIVE_CLOCK: captured nudging needs the actual step clock; use a fixed time step')
         offsets = [(t - times[0]).total_seconds() for t in times]
         if times[0] != exp.start_time:
             raise ValueError('NUDGING_ANALYSIS_ORIGIN: the first analysis must match the experiment start time')
         if len(offsets) < 2 or offsets[0] != 0 or any(b <= a for a,b in zip(offsets,offsets[1:])):
             raise ValueError('nudging analyses must have ordered, distinct bracketing times')
-        if any(abs(t/cfg.dt-round(t/cfg.dt)) > 1.e-8 for t in offsets):
+        # The adaptive clock ends a step on every boundary time by itself (adaptive_clock._to_next_alarm_anywhere).
+        if not cfg.use_adaptive_time_step and any(abs(t/cfg.dt-round(t/cfg.dt)) > 1.e-8 for t in offsets):
             raise ValueError('NUDGING_FORCING_CLOCK: analysis boundaries must coincide with model steps')
         indices = list(range(len(offsets)))
         if controls.gfdda_interval_m is not None:
@@ -129,7 +128,7 @@ def allocate_held_tendencies(state,cfg,controls):
     if controls is not None and controls.grid_sfdda:
         from .surface_forecast import allocate
         allocate(state,controls.grid_sfdda==2)
-    if controls is None or controls.cadence_steps(cfg.dt) == 1:
+    if controls is None or not controls.holds(cfg):
         return
     import cupy as cp
     for name,target in (('u',state.u),('v',state.v),('temperature',state.thp),('geopotential',state.php),('qv',state.qv)):

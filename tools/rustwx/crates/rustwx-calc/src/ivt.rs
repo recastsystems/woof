@@ -5,7 +5,10 @@
 //! extend only to the supplied surface and model-top interfaces. Winds must be
 //! earth relative. WRF mixing ratio r becomes specific humidity q=r/(1+r).
 //! IWV and verification vectors span surface to model top; operational IVT
-//! spans min(surface,1000 hPa) to 300 hPa. A finite model lid is explicitly
+//! spans min(surface,1000 hPa) to 300 hPa. Where the lowest level's pressure is
+//! above the surface pressure the sums start at that level: under a storm the
+//! nonhydrostatic pressure there stands up to several hPa over the hydrostatic
+//! surface pressure, and the column is still whole. A finite model lid is explicitly
 //! distinct from ERA5's total-atmosphere flux.
 use rayon::prelude::*;
 use crate::CalcError;
@@ -36,7 +39,7 @@ pub struct IvtFields {
 }
 
 /// Invalid columns return NaN, never a partial sum masquerading as dry air.
-/// Pressure decreases strictly upward; surface and model lid bracket it.
+/// Pressure decreases strictly upward from the lowest level to the model lid.
 pub fn compute_ivt(input: IvtInputs<'_>) -> Result<IvtFields, CalcError> {
     let invalid = |reason| CalcError::InvalidConfig { field: "ivt", reason };
     if input.levels < 2 || input.cells == 0 {
@@ -67,10 +70,11 @@ pub fn compute_ivt(input: IvtInputs<'_>) -> Result<IvtFields, CalcError> {
         };
         let first=input.pressure_pa[cell];
         let last=input.pressure_pa[(input.levels-1)*input.cells+cell];
-        if first>surface || last<input.model_top_pa { return missing; }
+        if !first.is_finite() || last<input.model_top_pa { return missing; }
+        let base=surface.max(first);
         let mut full=[0.0;3];
         let mut bounded=[0.0;3];
-        let mut p0=surface;
+        let mut p0=base;
         let mut f0=sample(0);
         for k in 0..=input.levels {
             let (p1,f1)=if k<input.levels {
@@ -82,7 +86,7 @@ pub fn compute_ivt(input: IvtInputs<'_>) -> Result<IvtFields, CalcError> {
             if !p1.is_finite() || p1<0.0 || p1>p0 || (k>0 && k<input.levels && p1==p0)
                 || f0.iter().chain(f1.iter()).any(|v|!v.is_finite()) { return missing; }
             if p0>p1 {
-                let hi=p0.min(surface.min(100000.0));
+                let hi=p0.min(base.min(100000.0));
                 let lo=p1.max(30000.0);
                 for j in 0..3 {
                     full[j]+=0.5*(f0[j]+f1[j])*(p0-p1)/IVT_GRAVITY;
@@ -134,6 +138,19 @@ mod tests {
             assert!(run(&p,&r,&[10.;3],&[0.;3],100000.).magnitude[0].is_nan());
         }
         assert!(run(&[90000.,50000.,10000.],&[0.01;3],&[f64::NAN,10.,10.],&[0.;3],100000.).iwv[0].is_nan());
+    }
+    /// A 3 km run under a storm: the lowest level reads 9.4 hPa above the hydrostatic surface pressure
+    /// (derecho of 15 July 2024, 3 km). The column has a value, the one its own levels bound.
+    #[test] fn ivt_lowest_level_above_the_surface_pressure_keeps_the_column() {
+        let p=[96640.,90000.,50000.,15000.];
+        let out=run(&p,&[0.01;4],&[10.;4],&[0.;4],96100.);
+        let q=0.01/1.01;
+        close(out.iwv[0],q*86640./IVT_GRAVITY);
+        close(out.eastward[0],q*66640.*10./IVT_GRAVITY);
+        close(out.full_magnitude[0],q*86640.*10./IVT_GRAVITY);
+        // Against the same column whose surface pressure is the lowest level's: no step at the crossing.
+        let at=run(&p,&[0.01;4],&[10.;4],&[0.;4],96640.);
+        close(out.iwv[0],at.iwv[0] as f64);
     }
     #[test] fn ivt_threshold_is_in_flux_units() {
         let speed=250.*IVT_GRAVITY/(70000.*0.01/1.01);

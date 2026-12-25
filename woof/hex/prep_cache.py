@@ -46,9 +46,9 @@ Two layers:
   its copy, because both copies are the same bytes.
 
 ``WOOF_HEX_PREP_CACHE=off`` disables both layers.
-By default the disk layer leaves 10% of the cache filesystem free, at least
-10 GiB and at most 100 GiB (:func:`filesystem_reserve`), and evicts the least
-recently used entries before storing a new one. An explicit ``WOOF_HEX_PREP_CACHE_MAX_GB``
+By default the disk layer leaves 10 GiB of the cache filesystem free
+(:func:`filesystem_reserve`), and evicts the least recently used entries
+before storing a new one. An explicit ``WOOF_HEX_PREP_CACHE_MAX_GB``
 sets the disk policy instead.
 
 WHAT IS IN THE KEY BESIDES THE ARGUMENTS.
@@ -142,15 +142,17 @@ SCHEMA = "gpuwm-hex.prep-cache/v2"
 ENVIRONMENT = "WOOF_HEX_PREP_CACHE"
 CAP_ENVIRONMENT = "WOOF_HEX_PREP_CACHE_MAX_GB"
 DEFAULT_CAP_GB = 48.0
-#: The free space a default store leaves on the cache filesystem: 10 % of it, between these bounds
-#: (:func:`filesystem_reserve`).  The floor keeps a small disk from being filled (a test host's work disk filled on
-#: 2026-10-05).  THE BREAKAGE THE CEILING PREVENTS (woof hex 0.7.11 on a 7.3 TB data disk, 18 Dec 2026):
-#: 10 % of that filesystem was 793,730,249,933 bytes with 759,603,286,016 free, so every store was refused ("prep
-#: cache skipped ... needed to keep the filesystem reserve") and every run recomputed its preparation.  100 GiB is
-#: 10 % of a 1000 GiB disk and more than twice the default cap, so the cache alone never takes a large disk to its
-#: last 100 GiB, and a store that would is still refused.
-RESERVE_FLOOR_BYTES = 10 << 30
-RESERVE_CEILING_BYTES = 100 << 30
+#: The free space a default store leaves on the cache filesystem: a fixed 10 GiB on a disk of any size
+#: (:func:`filesystem_reserve`).  It keeps the cache from filling a disk (a test host's work disk filled on
+#: 2026-10-05); everything above it may hold entries, up to the cap.
+#: THE BREAKAGE A FIXED RESERVE PREVENTS: a reserve that grows with the disk refused every store on large disks that
+#: still had plenty of room.  At 10 % of a 7.3 TB data disk (woof hex 0.7.11, 18 Dec 2026) it asked for
+#: 793,730,249,933 bytes with 759,603,286,016 free; capped at 100 GiB (0.7.13) it still refused every store on a disk
+#: of 1 TB or more with under 100 GiB free, and each run printed up to eight lines of byte counts and prepared its
+#: mesh again.
+RESERVE_BYTES = 10 << 30
+#: Cache folders whose "not kept" line this process has printed: one line per folder, not one per entry.
+_ROOM_NOTED: set[str] = set()
 #: Libraries whose own functions a cached function may call by a module-level
 #: name (``from numpy import sqrt``): their code is not in the producer
 #: digest, but their versions are, and a binding is accepted only while it is
@@ -850,7 +852,7 @@ def _staging_entry(root: Path, key: str, arrays: list[np.ndarray], manifest: str
             try:
                 yield staging
                 if guarded:
-                    _require_free_space(shutil.disk_usage(root).free, reserve)
+                    _require_free_space(shutil.disk_usage(root).free, 0, reserve)
                 try:
                     os.rename(staging, final)
                 except OSError:
@@ -861,8 +863,25 @@ def _staging_entry(root: Path, key: str, arrays: list[np.ndarray], manifest: str
                     shutil.rmtree(staging, ignore_errors=True)
     except OSError as error:
         if guarded and error.errno == errno.ENOSPC:
-            print(f"woof hex: prep cache skipped {cache_label}: {error.strerror}", file=sys.stderr, flush=True)
+            _note_no_room(root, error.strerror)
         raise
+
+
+def _note_no_room(root: Path, reason: str | None) -> None:
+    """Say once per cache folder, in plain words, that preparation is not being kept and what gives it room."""
+
+    where = str(root)
+    with _lock:
+        if where in _ROOM_NOTED:
+            return
+        _ROOM_NOTED.add(where)
+    print(f"woof hex: prep cache: this run's preparation is not kept in {where} ({reason}). The run goes on; "
+          f"the next one prepares again until there is room, or until {ENVIRONMENT} names a folder on a disk with "
+          "room.", file=sys.stderr, flush=True)
+
+
+def _gb(size: int) -> str:
+    return f"{max(size, 0) / 1e9:.1f} GB"
 
 
 def _store(root: Path, key: str, label: str, structure: Any, arrays: list[np.ndarray], digests: list[str],
@@ -979,15 +998,17 @@ def _staged_bytes(root: Path, arrays: list[np.ndarray], manifest: str) -> int:
     return sum((size + block - 1) // block * block for size in sizes) + 2 * block
 
 
-def _require_free_space(free: int, needed: int) -> None:
-    if free < needed:
-        raise OSError(errno.ENOSPC, f"{free} bytes free, {needed} needed to keep the filesystem reserve")
+def _require_free_space(free: int, needed: int, reserve: int) -> None:
+    if free < needed + reserve:
+        raise OSError(errno.ENOSPC, f"{_gb(free)} free, the cache leaves {_gb(reserve)} free; "
+                                    f"free {_gb(needed + reserve - free)} more there to keep it")
 
 
 def filesystem_reserve(total: int) -> int:
-    """Bytes a default store leaves free on a filesystem of ``total`` bytes: 10 %, within the floor and ceiling."""
+    """Bytes a default store leaves free on a filesystem of ``total`` bytes: a fixed 10 GiB, whatever its size."""
 
-    return max(RESERVE_FLOOR_BYTES, min(RESERVE_CEILING_BYTES, (int(total) + 9) // 10))
+    del total
+    return RESERVE_BYTES
 
 
 def _make_store_room(root: Path, needed: int) -> int:
@@ -995,9 +1016,12 @@ def _make_store_room(root: Path, needed: int) -> int:
     free = disk.free
     reserve = filesystem_reserve(disk.total)
     cap = int(DEFAULT_CAP_GB * (1 << 30))
-    _require_free_space(disk.total, needed + reserve)
+    if disk.total < needed + reserve:
+        raise OSError(errno.ENOSPC, f"the disk holds {_gb(disk.total)}, under the {_gb(needed)} this preparation "
+                                    f"needs and the {_gb(reserve)} the cache leaves free")
     if needed > cap:
-        raise OSError(errno.ENOSPC, f"the entry needs {needed} bytes, above the {cap}-byte cache cap")
+        raise OSError(errno.ENOSPC, f"this preparation needs {_gb(needed)}, above the cache's {_gb(cap)} size; "
+                                    f"{CAP_ENVIRONMENT} sets a larger one")
     rows = _entries(root)
     used = sum(size for _, size, _ in rows)
     with _lock:
@@ -1015,9 +1039,10 @@ def _make_store_room(root: Path, needed: int) -> int:
             free = shutil.disk_usage(root).free
     if removed:
         _note({"event": "evicted", "entries": removed, "remaining_bytes": used, "cap_bytes": cap})
-    _require_free_space(free, needed + reserve)
+    _require_free_space(free, needed, reserve)
     if used + needed > cap:
-        raise OSError(errno.ENOSPC, f"{used + needed} bytes including active entries, above the {cap}-byte cache cap")
+        raise OSError(errno.ENOSPC, f"this run's own entries come to {_gb(used + needed)}, above the cache's "
+                                    f"{_gb(cap)} size; {CAP_ENVIRONMENT} sets a larger one")
     return reserve
 
 

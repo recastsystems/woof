@@ -92,8 +92,12 @@ def _interpreter_library_dirs() -> frozenset[str]:
 #: interpreter's own library directory -- rather than a source checkout.
 _ROOT_IS_LIBRARY = str(_REPO_ROOT) in _interpreter_library_dirs()
 
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.append(str(_REPO_ROOT))
+# First on the path, so the bridge imported is the one beside this file.  An
+# installed woof keeps the bridge in woof/_own (woof.own_folders), and an
+# appended root came after site-packages, where another distribution's
+# top-level mpas_cycle_bridge would have been found first.
+if not _ROOT_IS_LIBRARY or str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 from mpas_cycle_bridge import BRIDGE_SCHEMA  # noqa: E402
 from mpas_cycle_bridge import anchor_codec as codec  # noqa: E402

@@ -301,14 +301,14 @@ def resolve_obsregrid_bridge() -> Path:
     # rule every remedy reads, and is read here rather than from os.name
     # so a test can force each shell's spelling: Windows PowerShell 5.1
     # rejects `&&` with a parser error.
-    from woof import bridges
+    from woof import bridges, native_package
 
     separator = ";" if bridges.WINDOWS_SHELL else " &&"
     raise FileNotFoundError(
         "the Rust observation-remap library was not found; searched:\n  "
         + rendered
-        + "\n  # stage it with the rest of the bundle:\n"
-        "  woof fetch-bridges\n"
+        + "\n  # stage it with the other native programs:\n"
+        f"  {native_package.stage_command('obs_regrid')}\n"
         "  # or build it from a checkout:\n"
         f"  cd tools/rustwx{separator} cargo build --release "
         f"-p obs-regrid --offline{separator} cd ../..")

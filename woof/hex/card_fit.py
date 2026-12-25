@@ -15,7 +15,7 @@ import resource
 import signal
 import subprocess
 import time
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from .errors import MpasPortError
 from . import host_fit
@@ -141,17 +141,34 @@ CURVE_STATUSES = ("complete", "out_of_memory")
 #: sixth of the rate it has been quoted at, and its cold startup would be taken off another suite's whole run.
 RUNTIME_STATUSES = ("complete", "runtime")
 
-#: THE BREAKAGE IT PREVENTS (hex 0.4.10 review, 2026-10-29): 0.4.10's regional GFS cold-start default is
-#: convection_permitting with the hrrr-like-aerosol profile (physics-default.v1.json recipe_rules: aerosol Thompson,
-#: three more transported scalars nc/nifa/nwfa, the aerosol workspace), but the plan priced plain
+#: THE BREAKAGE IT PREVENTS (hex 0.4.10 review, 2026-10-29): the default under 10 km is convection_permitting with the
+#: hrrr-like-aerosol profile (physics-default.v1.json: aerosol Thompson, three more transported scalars nc/nifa/nwfa, the aerosol workspace), but the plan priced plain
 #: convection_permitting, so on the r700 zoom globe it printed "convection_permitting ... 28,715 MiB per card" for a
 #: forecast that ran the aerosol profile.  A profile is priced from its own whole runs (rows carry ``profile``), and
 #: never below its plain suite's price (a profile only adds fields).  Rows with no ``profile`` are the plain suite.
 
 
+def _shipped_document() -> dict[str, Any]:
+    return json.loads((Path(__file__).with_name("data") / "card-fit-observations.v1.json").read_text(encoding="utf-8"))
+
+
 def shipped_observations() -> list[dict[str, Any]]:
-    return list(json.loads((Path(__file__).with_name("data") /
-                            "card-fit-observations.v1.json").read_text())["observations"])
+    return list(_shipped_document()["observations"])
+
+
+def card_speed(card: str) -> float | None:
+    """How fast a card runs a forecast, for a ratio between two cards (``card_speed`` of the observations file); None for
+    a card with no row."""
+    row = _shipped_document()["card_speed"]["cards"].get(str(card))
+    return None if row is None else math.sqrt(float(row["memory_gb_s"]) * float(row["multiprocessors"]))
+
+
+def release_factor(row: Mapping[str, Any]) -> float:
+    """What later releases took off this run's hourly rate (``release_speed`` of the observations file), 1.0 for none."""
+    for item in _shipped_document()["release_speed"]["routes"]:
+        if (item["route"] == row.get("route") and str(row.get("door_version") or "").startswith(item["door_version"])):
+            return float(item["factor"])
+    return 1.0
 
 
 #: THE BREAKAGE CARD CAPACITY PREVENTS (hex 0.4.10 review, eight-card system 2026-10-29): a run's peak is the memory its
@@ -207,17 +224,16 @@ def _by_capacity(points: Sequence[dict[str, Any]], capacity_mib: float) -> tuple
 
 
 def run_physics(suite: str | None = None, route: str | None = None, *, profile: str | None = None,
-                context: Mapping[str, Any] | None = None) -> tuple[str, str, str | None]:
-    """The (route, suite, profile) a plan prices: as named, else the hex default the forecast will take
-    (MPAS physics, its suite by mesh; with a door's recipe ``context`` the first matching recipe_rules row, so a
-    regional GFS cold start is priced on its suite and profile, physics_default.ensure)."""
+                finest_dx_m: float | None = None) -> tuple[str, str, str | None]:
+    """The (route, suite, profile) a plan prices: as named, else the hex default the forecast will take on a mesh of
+    this finest spacing (physics_default: the storm physics and its profile under 10 km)."""
     from . import physics_default
     from .physics_suites import mpas_suite_names
 
     if suite is None:
         if route not in (None, "mpas"):
             return str(route), physics_default.arwen_suite(), None
-        rule = physics_default.default_rule(None, context=context)
+        rule = physics_default.default_rule(finest_dx_m)
         return "mpas", str(rule["suite"]), (profile if profile is not None else rule.get("profile"))
     if route is None:
         route = "mpas" if suite in mpas_suite_names() else "arwen"
@@ -398,8 +414,18 @@ def profile_excess(observations: Sequence[Mapping[str, Any]], *, route: str, sui
 #: rows of global-runs' measured_seconds_per_forecast_hour, all ArWen-route x1 globes at the YSU arms' 300 s step, for
 #: every route and card count.  The r700 96 -> 3 km zoom globe on 2 RTX PRO 6000s (MPAS route, the 0.4.10 default) was
 #: priced 626.66 s for 1 h against 173.4 s measured (+261 %), and 2 and 4 cards both printed 7,517 s for 12 h.  A rate
-#: now comes only from a whole run of the same route on the same card at the same card count (that suite and profile's
-#: own runs first); with none, the plan says so instead of borrowing another route's or card's rate.
+#: now comes only from a whole run of the same route at the same card count (that suite and profile's own runs first),
+#: never another route's.
+#: THE BREAKAGE SCALING PREVENTS (hex 0.7.15 plan, 20 December 2026): a 24 h run of a 163,272-cell 96 -> 3 km zoom
+#: globe on one RTX 5090 was quoted 6,276.7 s, where a 149,322-cell one at the same 18 s step took 2,112 s: the one run
+#: on that card was one forecast hour with its start-up in it, times 24.  And on a 24 GB card the plan printed "no
+#: measured rate".  A run too short to tell its start-up from its hours now gives way to a run that does, and a card with
+#: no run takes the same suite's run on another card by the two cards' speed (card_speed), said in the basis.
+RUNTIME_SHORT_HOURS = 3.0
+
+
+def _tells_startup_apart(row: Mapping[str, Any]) -> bool:
+    return bool(row["startup_separated"]) or row["hours"] is None or float(row["hours"]) > 4 * RUNTIME_SHORT_HOURS
 
 
 def runtime_rows(observations: Sequence[Mapping[str, Any]], table: Mapping[str, Any], *, card: str,
@@ -423,6 +449,10 @@ def runtime_rows(observations: Sequence[Mapping[str, Any]], table: Mapping[str, 
             wall, hours = float(measured["whole_run_seconds"]), float(measured["hours"])
             steady = measured.get("seconds_per_forecast_hour")
             evidence = measured.get("evidence", row.get("evidence"))
+            if steady is not None and release_factor(row) != 1.0:
+                # The start-up stays as measured; the hours are the ones the release being installed runs.
+                startup, steady = wall - hours * float(steady), float(steady) * release_factor(row)
+                wall = startup + hours * steady
         elif row.get("forecast_wall_seconds") is not None:
             wall, hours, steady = float(row["forecast_wall_seconds"]), float(row["hours"]), None
             evidence = row.get("evidence")
@@ -454,13 +484,21 @@ def runtime_rows(observations: Sequence[Mapping[str, Any]], table: Mapping[str, 
     return rows
 
 
+def _step_seconds(route: str) -> float:
+    """The part of a step that does not depend on the mesh, as measured for the route (fullstep-lts-step-cost)."""
+    rows = json.loads((Path(__file__).with_name("data") / "fullstep-lts-step-cost.v1.json").read_text())["routes"]
+    return float(rows["mpas-suite" if route == "mpas" else "arwen"]["seconds_per_step"])
+
+
 def runtime_estimate(rows: Sequence[Mapping[str, Any]], *, cells: float, levels: int, dt_seconds: float,
                      hours: float, route: str, suite: str, profile: str | None, card: str,
                      cards: int) -> dict[str, Any]:
-    """The forecast stage's wall for ``hours``, from the nearest-sized measured run of this route on this card at this
-    card count: this suite and profile's runs, else the suite's runs with another profile, else the route's other
-    suites (named in the basis).  Startup plus that run's hourly rate scaled by cell-steps per card (cells, levels,
-    steps).  None, saying so, when no run of this route on this card at this count was measured.
+    """The forecast stage's wall for ``hours``, from the nearest measured run (size and step) of this route on this card
+    at this card count: this suite and profile's runs, else the suite's runs with another profile, else the route's
+    other suites (named in the basis).  Startup plus that run's hourly rate scaled by cell-steps per card (cells,
+    levels, steps).  With no run on this card that tells its startup apart, the suite's run on another card, scaled by
+    the two cards' speed; at a count nobody timed, the next smaller count's (at least half as many).  None, saying so,
+    when there is none of these.
 
     Startup is the run's own when it was measured apart from the steady hour.  A run measured only as one whole
     stage (a 1 h run is mostly startup) takes the startup of this route's nearest card count that measured it apart:
@@ -468,8 +506,32 @@ def runtime_estimate(rows: Sequence[Mapping[str, Any]], *, cells: float, levels:
     alike on VRFS.  Without one its whole stage is spread over its hours, which prices a longer run high."""
     cards = int(cards)
     rows = [row for row in rows if row["suite"] == suite or not row.get("own_suite_only")]
-    here = [row for row in rows if row["route"] == route and row["card"] == card and row["cards"] == cards]
     named = f"{route} route ({suite}{' + ' + profile if profile else ''}) on {cards} x {card}"
+    speed = card_speed(card)
+
+    def at(count: int) -> tuple[list[Mapping[str, Any]], bool]:
+        """The runs a plan at this card count stands on, and whether they are another card's."""
+        here = [row for row in rows if row["route"] == route and row["card"] == card and row["cards"] == count]
+        own = [row for row in here if row["suite"] == suite]
+        if any(_tells_startup_apart(row) for row in own or here):
+            return [row for row in own or here if _tells_startup_apart(row)] + (
+                [] if not own else [row for row in here if row["suite"] != suite]), False
+        elsewhere = [] if speed is None else [
+            row for row in rows if row["route"] == route and row["cards"] == count and row["card"] != card
+            and row["suite"] == suite and _tells_startup_apart(row) and card_speed(row["card"]) is not None]
+        return (elsewhere, True) if elsewhere else (here, False)
+
+    counted = cards
+    here, scaled = at(cards)
+    if not here:
+        # 3 cards were never timed where 2 were: the time of the next smaller count, at least half this many cards, is
+        # one the run beats.
+        for fewer in range(cards - 1, (cards - 1) // 2, -1):
+            here, scaled = at(fewer)
+            if any(row["suite"] == suite for row in here):
+                counted = fewer
+                break
+            here = []
     if not here:
         return {"seconds": None, "basis": f"no measured rate for this route/card: no whole run of the {named}"}
     tiers = (([row for row in here if row["suite"] == suite and row["profile"] == profile], None),
@@ -478,10 +540,21 @@ def runtime_estimate(rows: Sequence[Mapping[str, Any]], *, cells: float, levels:
              (here, f"no run of {suite} here: the {route} route's other suites"))
     chosen, note = next(tier for tier in tiers if tier[0])
     work = float(cells) * int(levels)
-    reference = dict(min(chosen, key=lambda row: abs(math.log(work / (row["cells"] * row["levels"])))))
-    basis = (f"EXTRAPOLATED cell-steps per card from a measured whole run of the {named} ({reference['id']}); "
+    # Radiation runs by the clock, so a step of 360 s carries far more of it than one of 18 s: the nearest run is the
+    # nearest in size and in step.
+    reference = dict(min(chosen, key=lambda row: abs(math.log(work / (row["cells"] * row["levels"])))
+                         + abs(math.log(float(dt_seconds) / row["dt_seconds"]))))
+    ratio = card_speed(reference["card"]) / speed if scaled else 1.0
+    basis = (f"EXTRAPOLATED cell-steps per card from a measured whole run of the "
+             f"{route} route ({reference['suite'] if scaled else suite + (' + ' + profile if profile else '')}) on "
+             f"{counted} x {reference['card'] if scaled else card} ({reference['id']}); "
              "the forecast stage only (excludes mesh, static, init and products); geometry, physics cadence, cache "
              "and contention can change runtime")
+    if scaled:
+        basis += (f"; SCALED to {card} by the cards' speed, {ratio:.2f} times that run's hours (memory bandwidth and "
+                  "multiprocessors; within 15 % on the three pairs of cards timed on one forecast)")
+    if counted != cards:
+        basis += f"; no run on {cards} cards: the time of {counted}, so {cards} should take less"
     startup, startup_from = reference["startup_seconds"], None
     if reference["startup_separated"]:
         basis += f"; startup {startup:.1f} s measured apart from the steady hourly rate"
@@ -494,6 +567,7 @@ def runtime_estimate(rows: Sequence[Mapping[str, Any]], *, cells: float, levels:
             donor = min(measured, key=lambda row: (abs(row["cards"] - cards), row["suite"] != suite,
                                                    row["card"] != card))
             startup, startup_from = donor["startup_seconds"], donor["id"]
+            reference["startup_seconds"] = startup
             reference["seconds_per_forecast_hour"] = (reference["wall_seconds"] - startup) / reference["hours"]
             basis += (f"; that run's {reference['hours']:g} h stage less a {startup:.1f} s startup measured apart on "
                       f"{donor['cards']} x {donor['card']} ({donor['id']})")
@@ -504,11 +578,32 @@ def runtime_estimate(rows: Sequence[Mapping[str, Any]], *, cells: float, levels:
         basis += "; the rate is all-in per forecast hour"
     if note:
         basis += "; " + note
-    factor = (float(cells) / reference["cells"]) * (int(levels) / reference["levels"]) * (
-        reference["dt_seconds"] / float(dt_seconds))
-    stepping = reference["seconds_per_forecast_hour"] * float(hours) * factor
+    steps = reference["dt_seconds"] / float(dt_seconds)
+    per_hour = 3600.0 / float(dt_seconds)
+    size = (float(cells) / reference["cells"]) * (int(levels) / reference["levels"])
+    # A step has a part no smaller mesh or faster card shortens, the computer's own work between kernels.
+    fixed = min(_step_seconds(route), 0.5 * reference["seconds_per_forecast_hour"] * reference["dt_seconds"] / 3600.0)
+    fixed_an_hour = fixed * 3600.0 / reference["dt_seconds"]
+    hour = (fixed_an_hour + (reference["seconds_per_forecast_hour"] - fixed_an_hour) * size * ratio) * steps
+    # Radiation is called by the clock and the rest by the step.  A second run of the suite on that card with another
+    # step tells the two apart; one run cannot, and its hour is scaled whole.
+    others = [row for row in chosen if row["card"] == reference["card"] and row["suite"] == reference["suite"]
+              and _tells_startup_apart(row) and abs(math.log(row["dt_seconds"] / reference["dt_seconds"])) > math.log(2.0)]
+    if others:
+        second = min(others, key=lambda row: abs(math.log(work / (row["cells"] * row["levels"]))))
+        def by_cell(row: Mapping[str, Any]) -> tuple[float, float]:
+            count = 3600.0 / row["dt_seconds"]
+            return count, (row["seconds_per_forecast_hour"] - fixed * count) / (row["cells"] * row["levels"])
+        (n_first, first), (n_second, last) = by_cell(reference), by_cell(second)
+        by_step = (first - last) / (n_first - n_second)
+        by_clock = first - by_step * n_first
+        if by_step > 0 and by_clock >= 0:
+            hour = fixed * per_hour + (by_clock + by_step * per_hour) * work * ratio
+            basis += f"; steps and radiation told apart with {second['id']}"
+    factor, stepping = size * steps, hour * float(hours)
     return {"seconds": round(startup + stepping, 3), "basis": basis, "reference": reference,
-            "cell_step_factor": factor, "startup_seconds": round(startup, 3), "startup_from": startup_from,
+            "cell_step_factor": factor, **({"card_ratio": round(ratio, 4)} if scaled else {}),
+            **({"measured_cards": counted} if counted != cards else {}), "startup_seconds": round(startup, 3), "startup_from": startup_from,
             "stepping_seconds": round(stepping, 3)}
 
 
@@ -516,7 +611,7 @@ def _ledger_predict(count: int, *, card: Mapping[str, Any], card_profile: Any, l
                     hours: float, budget: float, table: Mapping[str, Any] | None,
                     capacity: float | None = None, budget_basis: str | None = None,
                     observations: Sequence[Mapping[str, Any]], suite: str, profile: str | None,
-                    cards: int, regional: bool = False) -> dict[str, Any]:
+                    cards: int, regional: bool = False, numerics: str | None = None) -> dict[str, Any]:
     """:func:`predict` for a member split one rank per card on the MPAS route: the largest rank priced by the rank
     ledger the forecast door admits it with (:mod:`woof.hex.mpasphys.rank_ledger`), at the largest rank's owned and
     local columns estimated from the cell count (:func:`~woof.hex.mpasphys.rank_ledger.largest_rank`; the plan has no
@@ -603,6 +698,9 @@ def _ledger_predict(count: int, *, card: Mapping[str, Any], card_profile: Any, l
         # and refused on 2 x RTX 5090 (31,642.6 MiB free each), where the door's own ledger asks 26,393 MiB.  The plan
         # still never asks less than the door's ledger with its margin, nor less than a measured peak and its 10 %.
         required = max(required, float(curve["floor_mib"]))
+    comfortable, required, fast_memory = _with_fast_memory(
+        comfortable, required, suite, "limited-area" if regional else "global", numerics=numerics, card=card_profile,
+        budget_mib=budget)[:3]
     table = load_table() if table is None else table
     runtime = runtime_estimate(
         runtime_rows(observations, table, card=str(card["admission_card"]), card_name=card_profile.name),
@@ -623,6 +721,7 @@ def _ledger_predict(count: int, *, card: Mapping[str, Any], card_profile: Any, l
         "scope": ("per card, the forecast door's rank ledger for the largest rank estimated from the cell count; "
                   "launch prices the real partition against actual free memory"),
         "host_memory": host_fit.plan_host_memory(count, route="mpas", suite=suite, profile=profile, cards=cards),
+        **({} if fast_memory is None else {"fast_memory": fast_memory}),
     }
 
 
@@ -1030,6 +1129,21 @@ def door_run_floor_mib(cells: int, *, route: str, suite: str | None, levels: int
     return found
 
 
+#: What a suite's one-card run holds under active local time stepping, as a share of its fixed step's.  gfs_v17: each
+#: step class keeps a GFS host of its own; the 192 to 3 km globe (40,418 cells, four classes, 6 h, RTX 5090, 21 Dec
+#: 2026) held 23,740 MiB where its fixed step held 14,304.
+ACTIVE_LTS_SHARE: dict[str, float] = {"gfs_v17": 23740.0 / 14304.0}
+
+
+def active_lts_share(suite: str | None, fullstep_lts: str | None) -> float:
+    """The factor a plan and the forecast door put on the fixed step's ask for a run of ``suite`` in this full-step
+    local time stepping mode (1.0: no measured difference).
+
+    THE BREAKAGE IT PREVENTS (0.7.15): the pair was priced as its fixed step (14,276 MiB for that globe), so a 16 GB
+    card was admitted to a run that holds 23.7 GB."""
+    return ACTIVE_LTS_SHARE.get(str(suite), 1.0) if fullstep_lts == "active" else 1.0
+
+
 def _measured_floor(runs: Sequence[Mapping[str, Any]], cells: int, *, route: str, suite: str | None,
                     profile: str | None, levels: int, capacity_mib: float, plain_takes_profiles: bool,
                     label: str, own_class_first: bool = False) -> dict[str, Any] | None:
@@ -1098,9 +1212,10 @@ def _measured_floor(runs: Sequence[Mapping[str, Any]], cells: int, *, route: str
 
 
 def regional_single_card(cells, card_profile, *, levels, suite, physics=(), budget_mib,
-                         total_mib=None, run_margin=None):
+                         total_mib=None, run_margin=None, numerics=None, profile="*"):
     """The two forecast-entry gates' price for a single regional MPAS context."""
     from . import device_admission as admission
+    from . import fast_memory
     from .mpasphys.memory_admission import single_context_model
 
     columns = math.ceil(cells)
@@ -1112,27 +1227,42 @@ def regional_single_card(cells, card_profile, *, levels, suite, physics=(), budg
     local = admission.model_for_card(card_profile, configuration, levels)
     rank = admission.model_for_card(card_profile, "global", levels)
 
-    def price(columns, margin, models):
-        return max(admission.route_required_free_bytes(columns, model, route="mpas", suite=suite,
+    fast_factor, fast_row = admission.planned_fast_memory(suite, configuration, numerics=planned_numerics(numerics),
+                                                          profile=profile)
+    fast_row = None if fast_row is None else fast_row.for_card(card_profile)
+
+    def price(columns, margin, models, fast_row=fast_row):
+        base = max(admission.route_required_free_bytes(columns, model, route="mpas", suite=suite,
                                                        run_margin=margin) for model in models)
+        return admission.apply_fwd_speed_memory(base, fast_factor, fast_row, run_margin=margin, cells=columns,
+                                                levels=levels)
 
     models = (compact,) if compact else (local, rank)
     required = price(columns, run_margin, models)
-    peak = math.ceil(compact.predict_bytes(columns)) if compact else price(columns, 0.0, models)
+    # The forecast door keeps small work areas where only their memory is too much (fast_memory.give_back).
+    small_row = None if fast_row is None or not fast_memory.automatic() else fast_row.small()
+    for form in fast_memory.forms(fast_row)[1:]:
+        if required > free:
+            fast_row = form
+            required = price(columns, run_margin, models, form)
+    small = small_row is not None and fast_row.work_areas == "small"
+    peak = (admission.apply_fwd_speed_memory(math.ceil(compact.predict_bytes(columns)), fast_factor, fast_row,
+                                             run_margin=0.0, cells=columns, levels=levels) if compact else price(columns, 0.0, models, fast_row))
     upper = compact.peak_knots[-1][0] if compact else max(columns, local.max_cells(free), rank.max_cells(free))
     lower = compact.peak_knots[0][0] if compact else 1
 
     def price_for_fit(columns):
-        return price(columns, run_margin, models)
+        return price(columns, run_margin, models, small_row or fast_row)
 
     def price_below_row(columns):
-        return price(columns, run_margin, (local, rank))
+        return price(columns, run_margin, (local, rank), small_row or fast_row)
 
     return {
         "predicted_mib": round(peak / admission.MIB, 1),
         "margin_mib": round((required - peak) / admission.MIB, 1),
         "required_free_mib": round(required / admission.MIB, 1),
         "fits": required <= free,
+        **({"work_areas": "small"} if small and required <= free else {}),
         "cells_that_fit": admission.max_fitting_cells(price_for_fit, free, upper,
                                                      lower=lower, below_price=price_below_row),
         **admission.pool_pressure_verdict(price_for_fit, required, free, total, upper,
@@ -1173,12 +1303,11 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
             table: Mapping[str, Any] | None = None,
             observations: Sequence[Mapping[str, Any]] | None = None,
             suite: str | None = None, route: str | None = None, cards: int = 1,
-            profile: str | None = None, context: Mapping[str, Any] | None = None,
+            profile: str | None = None, finest_dx_m: float | None = None,
             fullstep_lts: str | None = None, regional: bool = False,
             numerics: str | None = None) -> dict[str, Any]:
     """One card's peak and verdict for a globe of ``cells`` run on ``cards`` same-host cards of this kind, on the
-    physics named (``suite``/``route``/``profile``; none named is the hex default, MPAS physics, with the
-    recipe_rules row a door's ``context`` matches).  ``fullstep_lts``: the full-step LTS mode the forecast runs
+    physics named (``suite``/``route``/``profile``; none named is the hex default for a mesh of ``finest_dx_m``).  ``fullstep_lts``: the full-step LTS mode the forecast runs
     (``shadow`` is priced from its own measured runs where they apply, :func:`fullstep_lts_floor`).  ``numerics``:
     the mode the forecast will run (None: this process's); a WOOF-ArWen suite whose state a switch changes is priced in
     the state the run will hold (``device_admission.planned_state_words``: gfs_v17 in binary32 by default, binary64
@@ -1195,7 +1324,7 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
     if int(cards) != cards or int(cards) < 1:
         raise MpasPortError(f"card-fit prices one or more cards, got {cards!r}")
     cards = int(cards)
-    route, suite, profile = run_physics(suite, route, profile=profile, context=context)
+    route, suite, profile = run_physics(suite, route, profile=profile, finest_dx_m=finest_dx_m)
     run_numerics = planned_numerics(numerics)
     # The key the door prices this suite's measured runs under, in the state the run will hold (gfs_v17's binary32
     # default, its binary64 state under strict numerics or with the default held off): never the plain key for a
@@ -1215,7 +1344,8 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
         return _ledger_predict(count, card=card, card_profile=card_profile, levels=int(levels), dt_seconds=dt_seconds,
                                hours=hours, budget=budget, capacity=capacity, budget_basis=budget_basis, table=table,
                                observations=observations, suite=suite,
-                               profile=profile, cards=cards, regional=regional and not fullstep_lts)
+                               profile=profile, cards=cards, regional=regional and not fullstep_lts,
+                               numerics=run_numerics)
     model = admission.model_for_run(card_profile, configuration="global", levels=int(levels),
                                     route=route, suite=suite, cells=columns) if cards == 1 and profile is None else admission.model_for_card(
                                         card_profile, configuration="global", levels=int(levels))
@@ -1370,6 +1500,22 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
         if lts_floor is not None:
             fixed_step = held_to(lts_floor, "shadow",
                                  0.0 if step_floor is None else float(step_floor["floor_mib"]))
+    share = active_lts_share(suite, fullstep_lts)
+    if share > 1.0:
+        predicted_peak, required = predicted_peak * share, required * share
+        admitted = None if admitted is None else admitted * share
+    fast_memory = None
+    if route == "mpas":
+        # the state the measured runs were made in: the fixed step, or rate classes with runs of their own
+        rate_classes = fullstep_lts == "active" and profile in (None, admission.RATE_CLASSES)
+        plain = cards == 1 and (fullstep_lts is None or rate_classes)
+        predicted_peak, required, fast_memory, fast_price = _with_fast_memory(
+            predicted_peak, required, suite, "limited-area" if regional else "global", numerics=run_numerics,
+            card=card_profile,
+            budget_mib=budget, cells=count if plain else None, levels=int(levels),
+            profile=(admission.RATE_CLASSES if rate_classes else admission.ANY_PROFILE if regional and profile is None
+                     else profile))
+        admitted, door = (None if value is None else fast_price(value) for value in (admitted, door))
     table = load_table() if table is None else table
     runtime = runtime_estimate(
         runtime_rows(observations, table, card=str(card["admission_card"]), card_name=card_profile.name),
@@ -1388,6 +1534,7 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
         "scope": ("per card, at the card count given, from the whole runs of the physics named; memory terms "
                   "outside the measured levels and sizes are derived; launch rechecks actual free memory"),
         **({} if state is None else {"physics_state": state}),
+        **({} if fast_memory is None else {"fast_memory": fast_memory}),
         **_step_one_copy(count, int(levels), priced if route == "arwen" else None,
                          None if cards == 1 else [_largest_rank_columns(count, cards)]),
         "host_memory": host_fit.plan_host_memory(count, route=route, suite=priced, profile=profile, cards=cards),
@@ -1469,6 +1616,32 @@ def forecast_numerics(flags: Sequence[str]) -> str | None:
     return None if named is None else str(named).strip().lower()
 
 
+def _with_fast_memory(peak: float, required: float, suite: str | None, configuration: str, *,
+                      budget_mib: float, numerics: str | None = None, card: Any = None, cells: int | None = None,
+                      levels: int | None = None, profile: str | None = "*",
+                      ) -> tuple[float, float, dict[str, Any] | None, Callable[[float], float]]:
+    """A plan's peak and required MiB in the state the run will take: the measured row of the binary32 default where
+    the shape has one, unchanged without a row, under strict numerics or with the default held off. ``cells`` and
+    ``levels``: one run alone on its card. With small work areas where ``budget_mib`` does not hold the full ones, as the
+    forecast door takes them. Last, the function that prices any other required MiB the same way."""
+    from . import device_admission as admission, fast_memory
+
+    factor, row = admission.planned_fast_memory(suite, configuration, numerics=numerics, profile=profile)
+    if row is None:
+        return peak, required, None, float
+    row = row.for_card(card)
+
+    def price(value: float, run_margin: float | None = None) -> float:
+        return admission.apply_fwd_speed_memory(math.ceil(value * admission.MIB), factor, row, run_margin=run_margin,
+                                                cells=cells, levels=levels) / admission.MIB
+
+    for form in fast_memory.forms(row)[1:]:
+        if price(required) > budget_mib:
+            row = form                                                          # ``price`` reads the name
+    fast = {**row.record(cells, levels), "configuration": configuration, "receipt": row.receipt}
+    return price(peak, 0.0), price(required), fast, price
+
+
 def admission_required_mib(card_profile: Any, columns: int, levels: int, suite: str | None,
                            qualified: bool = True) -> float | None:
     """What the forecast door's MPAS device admission asks of one card for one member of ``columns`` cells, in MiB
@@ -1484,7 +1657,8 @@ def admission_required_mib(card_profile: Any, columns: int, levels: int, suite: 
         from .mpasphys.memory_admission import rank_requirements
 
         need = rank_requirements([int(columns)], [0], {0: card_profile}, int(levels), single_context=True,
-                                 configuration="global", suite=suite, qualified=bool(qualified))
+                                 configuration="global", suite=suite, qualified=bool(qualified),
+                                 environ={})  # the plan adds the fast price itself, in the state the run will take
         return float(need[0]) / admission.MIB
     except Exception:  # noqa: BLE001 - the plan then keeps its curve and margin
         return None
@@ -1692,7 +1866,8 @@ def run_stage(argv: Sequence[str], *, name: str, directory: Path,
         process = subprocess.Popen(list(argv), stdout=output, stderr=subprocess.STDOUT,
                                    env=None if env is None else dict(env), start_new_session=True)
         def interrupted(signum, _frame):
-            raise InterruptedError(f"stage {name} interrupted by signal {signum}")
+            from .run_stop import RunStopped
+            raise RunStopped(signum)
 
         previous = {sig: signal.signal(sig, interrupted) for sig in (signal.SIGTERM, signal.SIGINT)}
         try:

@@ -5,7 +5,8 @@ globe``) is drawn from what its history frames hold, and only from that. The pro
 model fields that a forecast's default history does not carry. Each such field is a row here: the MPAS-physics
 route's Registry name, the ArWen-physics route's own name for it (or none, with the reason), and what reads it.
 The forecast door sets ``WOOF_HEX_STORE_HISTORY`` from ``--store`` and both routes read the rows from here; a run
-kept as no store (``--no-store``) writes its history exactly as before.
+kept as no store (``--no-store``) writes only the rows every run's own maps read (``always``: accumulated snow and
+graupel).
 
 THE BREAKAGE THIS PREVENTS (25 Nov 2026, the 18Z 6 h card run for the globe): its history held no ``cldfrac`` and
 no ``cldfrac_bl``. MPAS-A's default output stream lists neither (``cldfrac_bl`` is in its restart stream,
@@ -37,6 +38,8 @@ class StoreHistoryRow:
     #: Why the ArWen-physics route writes none, when ``arwen`` is None.
     arwen_none: str | None
     reads: str
+    #: Written by every run, kept as a store or not: the run's own maps read it.
+    always: bool = False
 
 
 STORE_HISTORY_ROWS: tuple[StoreHistoryRow, ...] = (
@@ -56,11 +59,34 @@ STORE_HISTORY_ROWS: tuple[StoreHistoryRow, ...] = (
         "swdnb", "swdown", None,
         "all-sky downward surface shortwave: the solar-irradiance products. Already in both routes' default "
         "history; the row keeps it there for a kept store"),
+    # THE BREAKAGE THE TWO SNOW ROWS PREVENT (woof hex 0.7.13, a December run over snow on the default suite):
+    # MPAS-A's default output stream lists the accumulated rain and neither the accumulated snow nor the accumulated
+    # graupel, so a run kept as no store could draw no snowfall map, one kept as a store counted no graupel in it, and
+    # neither could be made afterwards.
     StoreHistoryRow(
         "snownc", "snownc", None,
-        "accumulated grid-scale snow: the snowfall products. Already in both routes' default history (the "
-        "MPAS-physics route's deck, the WOOF-ArWen-physics route's surface accumulators); the row keeps it there"),
+        "accumulated grid-scale snow and ice (mm of water): the snowfall maps. The WOOF-ArWen-physics route's surface "
+        "accumulators hold it already", always=True),
+    StoreHistoryRow(
+        "graupelnc", "graupelnc", None,
+        "accumulated grid-scale graupel (mm of water): with the snow, the frozen water of a rain-snow mix in the 10:1 "
+        "and Kuchera maps, and the sleet of an interval that ends in rain or freezing rain on the 10:1 map. The "
+        "WOOF-ArWen-physics route's surface accumulators hold it already. A microphysics without graupel allocates none, "
+        "and writes none", always=True),
 )
+
+
+#: What a GRIB2 file (``--grib2``) reads of the surface and no MPAS-A default output lists, on every run of either route.
+#: THE BREAKAGE THIS PREVENTS (0.7.13): neither route's history held the friction velocity, the vegetation type or the
+#: annual bounds of the vegetation fraction, so a GRIB2 file left those four out and, with no friction velocity to
+#: derive them from, the gust and the boundary layer height as well. The MPAS suites wrote the downward shortwave for a
+#: run kept as a store and for no other.
+SURFACE_HISTORY_FIELDS = ("swdnb", "ust", "ivgtyp", "shdmin", "shdmax")
+#: Of these, what a run never changes: the ArWen-physics route writes them, and ``vegfra``, from the start file.
+VEGETATION_FIELDS = ("ivgtyp", "vegfra", "shdmin", "shdmax")
+#: The gfs_v17 suite's own land state, in its start file beside the init: our name, its name, scale to our unit.
+GFS_V17_VEGETATION = (("ivgtyp", "gfs_vtype", 1.0), ("vegfra", "gfs_vfrac", 100.0),
+                      ("shdmin", "gfs_shdmin", 100.0), ("shdmax", "gfs_shdmax", 100.0))
 
 
 #: Set by the forecast door from ``--history-field`` on the ArWen-physics route: the names, comma separated.
@@ -173,10 +199,12 @@ def requested() -> bool:
 
 
 def mpas_fields() -> tuple[str, ...]:
-    """The MPAS Registry names the default output stream adds for a kept store (none otherwise). A name the
-    run's Registry does not allocate (``cldfrac_bl`` without MYNN) is left out by the stream writer."""
+    """The MPAS Registry names the default output stream adds: every row for a kept store, else the rows every
+    run writes (``always``), and the surface fields a GRIB2 file reads. A name the run's Registry does not allocate
+    (``cldfrac_bl`` without MYNN) is left out by the stream writer."""
 
-    return tuple(row.field for row in STORE_HISTORY_ROWS) if requested() else ()
+    rows = (row.field for row in STORE_HISTORY_ROWS if row.always or requested())
+    return tuple(dict.fromkeys((*rows, *SURFACE_HISTORY_FIELDS)))
 
 
 def arwen_cloud_fields() -> tuple[str, ...]:

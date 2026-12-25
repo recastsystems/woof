@@ -155,7 +155,7 @@ def test_staging_on_first_use_is_a_progress_line_not_a_warning(local_bundle, tmp
         bridges._ON_DEMAND_ATTEMPTS.pop("rw_soundings", None)
     err = capsys.readouterr().err
     assert "warning:" not in err
-    assert (f"note: staging rw_soundings on first use: the platform wheel does not carry it, "
+    assert (f"note: staging rw_soundings on first use: recast-woof-rda does not carry it, "
             f"so its pinned copy is fetched from this release's bundle into {tmp_path / 'bridges'}"
             in err)
     assert (tmp_path / "bridges" / "rw_soundings").read_bytes() == _PAYLOADS["rw_soundings"]

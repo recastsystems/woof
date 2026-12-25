@@ -354,3 +354,34 @@ def test_the_receipt_reports_the_conservation_it_achieved():
     assert receipt.min_target_layer_mass_pa > 0.0
     assert receipt.minimum_value >= 0.0
     assert "qvapor" in receipt.summary()
+
+
+def test_a_limited_profile_conserves_and_makes_no_new_extremum():
+    """``linear=True`` keeps what the one-value rebinning guarantees."""
+    rng = np.random.default_rng(5)
+    for _ in range(100):
+        source, target = (np.r_[0.0, np.cumsum(rng.random(n) + 0.01)]
+                          for n in rng.integers(3, 40, 2))
+        source, target = ((e[-1] - e) / e[-1] * 8.0e4 for e in (source, target))
+        values = np.exp(3.0 * rng.normal(size=source.size - 1))
+        out = remap_layer_means(source, values, target, linear=True)
+        before, after = column_integral(source, values), column_integral(target, out)
+        assert abs(after - before) < 1e-12 * before
+        assert values.min() * (1 - 1e-12) <= out.min()
+        assert out.max() <= values.max() * (1 + 1e-12)
+        np.testing.assert_array_equal(
+            remap_layer_means(source, values, source, linear=True), values)
+
+
+def test_a_limited_profile_reproduces_a_gradient_the_stair_flattens():
+    source, target = np.linspace(8.0e4, 0.0, 41), np.linspace(8.0e4, 0.0, 121)
+
+    def layer_mean(edges):
+        return 300.0 - 0.5 * (edges[1:] + edges[:-1]) * 1.0e-3
+
+    truth = layer_mean(target)
+    stair = remap_layer_means(source, layer_mean(source), target)
+    profile = remap_layer_means(source, layer_mean(source), target, linear=True)
+    inside = slice(3, -3)
+    assert np.abs(stair - truth)[inside].max() > 0.6
+    assert np.abs(profile - truth)[inside].max() < 1e-10

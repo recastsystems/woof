@@ -551,7 +551,7 @@ def test_the_retired_courant_policy_function_is_gone():
     assert timestep_admission.largest_schedulable_dt(102.4, 1800.0) == 100.0
     assert timestep_admission.largest_schedulable_dt(95.84, 600.0) == 75.0
     assert timestep_admission.largest_schedulable_dt(102.44, None) == 102.4
-    assert timestep_admission.largest_schedulable_dt(0.4, 1800.0) == 0.0
+    assert timestep_admission.largest_schedulable_dt(0.4, 1800.0) == 0.390625
 
 
 def test_the_courant_floor_for_the_proven_timestep_is_the_measured_19km_window():

@@ -1,4 +1,45 @@
-# Install and verify RW-WPS
+# Install WOOF-ArWen (woof)
+
+WOOF-ArWen is published on PyPI as `woof`, under the Apache-2.0 licence
+([LICENSE](../LICENSE)). Third-party components keep their own terms
+([NOTICE](../NOTICE)).
+
+## Install from PyPI
+
+WOOF-ArWen needs an NVIDIA card with 8 GB of memory or more, Python 3.11 to 3.14, and x86-64 Linux or
+Windows. On Linux:
+
+```bash
+python3 -m venv .venv   # on Debian and Ubuntu, first: sudo apt install python3-venv
+. .venv/bin/activate
+python -m pip install 'recast-woof[all-cu13]'
+woof doctor
+```
+
+On Windows, in PowerShell:
+
+```powershell
+py -m venv .venv
+Set-ExecutionPolicy -Scope Process RemoteSigned -Force   # Windows runs no scripts until told; this window only
+.\.venv\Scripts\Activate.ps1
+python -m pip install 'recast-woof[all-cu13]'
+woof doctor
+```
+
+`all-cu13` needs NVIDIA driver 580 or newer. With an older driver, from 525 on, the extra is `all-cu12`.
+Pip installs four matching companions: `recast-woof-data` (physics tables), `gpuwm-kernels` and
+`gpuwm-kernels-startup` (prebuilt kernels) and `recast-woof-rda` (the native programs, and WOOF-RDA), with CuPy and
+NVIDIA's CUDA libraries, which are the largest part of the download.
+
+Measured on 24 Dec 2026 for WOOF 1.2.12 with Python 3.12 on Linux: `recast-woof[all-cu13]`
+downloads 1.55 GB in 53 files and takes 3.0 GB installed (the whole environment);
+`recast-woof[all-cu12]` downloads 2.0 GB and takes 3.7 GB. The land data under a forecast's domains and
+the physics tables it reads come on top.
+
+`woof doctor` opens with `READY` or with the one command that is still missing. The
+[README](../README.md) runs a first forecast, which downloads the land data under its own domains
+(73 MB for that forecast). `woof fetch-tables forecast.toml` stages the physics tables and aerosol
+data a forecast reads ahead of time, for a computer that goes offline.
 
 ## Without an NVIDIA GPU
 
@@ -31,10 +72,11 @@ unavailable device. CLI forecast commands print the message and exit 2.
 The [CPU walkthrough](public/WITHOUT-A-GPU.md) covers preparing inputs for
 a forecast run on another machine.
 
-RW-WPS does not yet publish a community package. There are two useful
-installation modes: a developer checkout for inspection/tests and a sealed
-Linux or Windows x86-64 runtime archive for real preprocessing. Neither mode
-changes the scientific support matrix.
+RW-WPS ships inside the woof package: `pip install recast-woof` installs the
+`rw-wps` command and the preparation library it runs. A developer checkout
+(below) is for reading the code, building the native programs and running the
+tests. RW-WPS is also built as sealed Linux and Windows x86-64 archives, for
+preprocessing on its own: [RW-WPS sealed archives](dev/rw-wps-sealed-archives.md).
 
 ## Developer checkout
 
@@ -71,10 +113,10 @@ preparation (`tools/ocean_prepare`, `tools/rw-bathy`), the wind-turbine table de
 workspaces (fetching their locked dependencies first), and finish with `woof doctor`, whose exit status the script propagates.
 
 A pip install on Windows x86-64 or Linux x86-64 needs no toolchain for
-either half: the platform wheels for those two carry all of the prebuilt
-native tools, the GRIB bridges and the render engine among them. A
-pure-Python wheel or an sdist install on those two platforms carries none,
-and `woof fetch-bridges` (or `woof setup`, which runs it first) stages
+either half: `recast-woof-rda`, which `pip install recast-woof` brings with it, holds
+the prebuilt native tools for those two, the GRIB bridges and the render
+engine among them. Without it (`--no-deps`, or a system pip takes another wheel
+for), `woof fetch-bridges` (or `woof setup`, which runs it first) stages
 this release's prebuilt bundle under the SHA-256 pins the package
 carries. Other platforms have no published bundle and build the native
 tools from a source clone, as described below. The renderer's Natural
@@ -147,6 +189,7 @@ Windows (PowerShell):
 ```powershell
 git clone https://github.com/recastsystems/arwen woof; cd woof
 python -m venv .venv
+Set-ExecutionPolicy -Scope Process RemoteSigned -Force   # Windows runs no scripts until told; this window only
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 python -m pip install -e recast-woof-data
@@ -173,8 +216,8 @@ no Rust costs seconds:
 ./install.sh          # Windows (PowerShell): .\install.ps1
 ```
 
-They build nine cargo workspaces, one for every compiled artifact a
-bundle carries, and the gate below judges each one it finds built:
+They build the 26 cargo workspaces in this table, one for every compiled
+artifact a bundle carries, and the gate below judges each one it finds built:
 
 | Workspace | What it builds |
 |---|---|
@@ -245,10 +288,10 @@ the one that matches:
 
 | Your box | Extra | Wheel |
 |---|---|---|
-| CUDA 12.x | `[gpu-cu12]`, or `[all-cu12]` with the renderer | `cupy-cuda12x[ctk]` |
-| CUDA 13, no 12.x runtime libraries | `[gpu-cu13]`, or `[all-cu13]` | `cupy-cuda13x[ctk]` |
+| CUDA 12.x | `[gpu-cu12]`, or `[all-cu12]` with the renderer | `cupy-cuda12x` |
+| CUDA 13, no 12.x runtime libraries | `[gpu-cu13]`, or `[all-cu13]` | `cupy-cuda13x` |
 
-**Why `[ctk]`, and how to skip it.** A CuPy wheel carries NVRTC -- the
+**What comes with it.** A CuPy wheel carries NVRTC -- the
 compiler -- and no CUDA headers, while CuPy's own kernels include the
 CUDA runtime headers. On a box that has a driver and no toolkit (stock
 Ubuntu with the archive's NVIDIA driver; almost every fresh rental) the
@@ -261,25 +304,27 @@ CUDA 13 node, 2026-08-17:
 | `pip install cupy-cuda13x` | 274 MiB | all three fail on missing headers |
 | `pip install 'cupy-cuda13x[ctk]'` | 1867 MiB | all three ok |
 
-So the GPU extras ask for `[ctk]`, which is CuPy's own extra for a
-matching toolkit delivered as wheels (runtime + headers, NVRTC, cuBLAS,
-cuFFT, cuRAND, cuSOLVER, cuSPARSE): about 1.6 GiB, and it is the
-difference between a GPU box that runs and one that cannot execute a
-kernel. The floor moved to CuPy 14.0 with it, because `[ctk]` is a
-CuPy 14 extra and pip only *warns* when a resolved version does not
-provide a requested extra. They stay below CuPy 14.3 until the `woof hex`
-kernel packs serve it: on 14.3 a hex run loads no pack and compiles every
-kernel before its first step.
+So the GPU extras bring the parts of NVIDIA's `cuda-toolkit` package that
+woof uses: the runtime and its headers, NVRTC, nvJitLink, cuBLAS and
+cuFFT. cuSPARSE, cuSOLVER and cuRAND (773 MB to download on CUDA 12) are
+left out, because nothing in woof needs them. Your own CuPy code may: a
+sparse product, `cupy.linalg.solve`, `cupy.random`. Add them with
+
+```bash
+pip install "cuda-toolkit[cusparse,cusolver,curand]"
+```
+
+which takes the build that matches the toolkit already installed.
 
 If this box already has a matching CUDA toolkit, install the two pieces
-separately and skip the 1.6 GiB:
+separately and skip NVIDIA's packages:
 
 ```bash
 pip install recast-woof && pip install 'cupy-cuda13x<14.3'    # or 'cupy-cuda12x<14.3'
 ```
 
 That is the smaller install, not the safer one: CuPy resolves the wheels
-ahead of a system toolkit, so the `[ctk]` set is also the self-consistent
+ahead of a system toolkit, so the packaged set is also the self-consistent
 one. `woof doctor` judges whichever you chose by compiling a kernel
 from a cold cache and loading cuBLAS, and when the headers are the gap it
 prints `pip install 'cupy-cuda13x[ctk]'` -- the command that closes it --
@@ -335,18 +380,21 @@ python -m pytest -q \
   tests/test_native_wrf_distribution.py
 ```
 
-**Tables stage on first use; some installs need the native bundle.** A
-platform wheel (Windows x86-64, Linux x86-64) already contains all of
-the compiled Rust tools and needs no `woof fetch-bridges`. A
-pure-Python wheel or an sdist install contains none, so until
-`woof fetch-bridges` stages them, `woof check`/`run` (ERA5 route) and
-the `rw-wps` GFS/HRRR front doors have nothing to decode GRIB with.
+**Tables stage on first use; the native programs come with pip.** On
+x86-64 Windows and Linux, `pip install recast-woof` installs `recast-woof-rda` of the
+same version, which holds the compiled Rust tools, and needs no
+`woof fetch-bridges`. woof reads the programs of its own version only: when
+`recast-woof-rda` is missing or of another version, every command that needs a
+program stops, says so and prints the pip command that installs the right one,
+and `woof doctor` shows it in its first native row. Until then `woof
+check`/`run` (ERA5 route) and the `rw-wps` GFS/HRRR front doors have nothing to
+decode GRIB with. `woof fetch-bridges` is the other way to get the programs.
 The first Thompson forecast stages its missing tables automatically, and
 `woof doctor` says which assets are still missing:
 
 ```bash
 pip install 'recast-woof[all-cu12]'   # or 'recast-woof[all-cu13]' on a CUDA-13-only box
-woof fetch-bridges   # pure-Python wheel or sdist only
+woof fetch-bridges   # only without recast-woof-rda
 woof fetch-tables   # optional: stage Thompson tables ahead of the first run
 woof doctor
 ```
@@ -364,13 +412,12 @@ directory with identical verification, for air-gapped installs.
 `--dest DIR` stages elsewhere; `WOOF_BRIDGE_ASSET_URL_BASE` points it
 at a mirror.
 
-A platform wheel leaves a few tools out and stages each the first time a
+`recast-woof-rda` leaves a few tools out, and woof stages each the first time a
 run needs it (`rw_soundings`, the column and sounding renderer, is one),
 reading only that file from this release's bundle on GitHub. A site that
 cannot reach the release, because it is offline or the release's assets
 are not published yet, copies the bundle zip
-(`gpuwm-bridges-v<version>-<platform>.zip`, beside the wheel in the release
-packet) into a folder and sets `WOOF_BRIDGE_ASSET_URL_BASE` to that folder.
+(`gpuwm-bridges-v<version>-<platform>.zip`, an asset of the GitHub release) into a folder and sets `WOOF_BRIDGE_ASSET_URL_BASE` to that folder.
 Every run then reads the tool from there under the same pins, and so does
 `woof fetch-bridges [--partial --artifact NAME]`; `--from FOLDER` does the
 same for one command. Two setups aimed at one folder (two terminals, or a run's
@@ -506,8 +553,8 @@ observation battery and the demo gallery's basemaps.
 
 | Extra | Adds | Needed for |
 |---|---|---|
-| `recast-woof[gpu-cu12]` | `cupy-cuda12x[ctk]` | running the model on a CUDA 12.x box. The `[ctk]` half is a matching CUDA toolkit as wheels, ~1.6 GiB; without it a driver-only box cannot compile a kernel or load cuBLAS |
-| `recast-woof[gpu-cu13]` | `cupy-cuda13x[ctk]` | running the model on a CUDA-13-only box |
+| `recast-woof[gpu-cu12]` | `cupy-cuda12x`, `cuda-toolkit` 12 | running the model on a CUDA 12.x box. The toolkit packages (runtime headers, NVRTC, nvJitLink, cuBLAS, cuFFT) let a box that has only a driver compile a kernel and load cuBLAS |
+| `recast-woof[gpu-cu13]` | `cupy-cuda13x`, `cuda-toolkit` 13 | running the model on a CUDA-13-only box |
 | `recast-woof[gpu]` | alias of `gpu-cu12` | kept so existing install lines keep working |
 | `recast-woof[render]` | `wrf-rust>=0.2.39` | `woof render`'s matplotlib engine, `woof enprod`, and derived quantities. The default rust engine needs none of it. The floor is 0.2.39 because that is the oldest release with wheels for every supported interpreter (cp310-cp314); no environment marker, nothing skipped |
 | `recast-woof[dev]` | `pytest`, `pyyaml`, `setuptools` | running the test battery (setuptools because the wheel-gate tests run `setup.py` with the battery's interpreter) |
@@ -530,148 +577,3 @@ CuPy is an extra and not a dependency for one reason: it ships one wheel
 per CUDA major and pip cannot tell which major a box serves, so the choice
 has to be named rather than guessed. `woof doctor` reads the major off
 the driver and prints the extra that matches.
-
-## Sealed Linux archive
-
-From a clean Linux x86-64 checkout, build the complete artifact with one
-command. The Python wheel build and vendored Rust build do not access the
-network; the Rust workspace is locked and built from its vendored sources.
-
-```bash
-python tools/build_rw_wps_release.py \
-  --output-dir /tmp/rw-wps-0.1.1-linux-x86_64 \
-  --archive /tmp/rw-wps-0.1.1-linux-x86_64.tar.gz
-```
-
-The underlying release builder accepts and independently probes one
-source-matched wheel, every Rust bridge executable the bundle declares, and
-the Rust CPU library.
-It refuses a dirty Git tree, wheel/source drift, missing bridge ABI markers,
-CRLF shell payloads, and developer-specific absolute paths in installed text
-files. It emits a deterministic gzip archive, `manifest.json`, and
-`SHA256SUMS`.
-
-Exercise the resulting archive from a temporary directory and a new virtual
-environment with no CuPy, CUDA, or Matplotlib installation:
-
-```bash
-python tools/smoke_rw_wps_cpu_install.py \
-  --archive /tmp/rw-wps-0.1.1-linux-x86_64.tar.gz \
-  --receipt /tmp/rw-wps-clean-cpu-install.json
-```
-
-The smoke command installs only NumPy, netCDF4 and threadpoolctl, extracts with traversal and
-non-regular-entry checks, invokes `install.sh --skip-gpu`, runs the public CLI
-from outside the checkout, and retains a receipt. Supply `--wheelhouse DIR`
-for an offline dependency install.
-
-After extracting an archive into a new directory:
-
-```bash
-python -m venv /opt/rw-wps-venv
-/opt/rw-wps-venv/bin/python -m pip install 'numpy>=1.26' 'netCDF4>=1.6' 'threadpoolctl>=3.1'
-
-WOOF_PYTHON=/opt/rw-wps-venv/bin/python ./install.sh --skip-gpu
-./bin/rw-wps --version
-./bin/rw-wps --show-support-matrix
-./bin/rw-wps --namelist-support-report \
-  --wps-namelist /case/namelist.wps \
-  --namelist-input /case/namelist.input
-```
-
-`--skip-gpu` skips only CuPy/device verification. All wheel RECORD hashes,
-archive hashes, decoder identities, GRIB2 tabular ABIs, CPU-library ABI,
-helper inventories, an actual serial-versus-parallel FP32 interpolation
-through the native CPU library, and the library's masked surface chain (soil,
-snow, skin temperature and sea ice, which every backend maps through it) and
-the native HRRR route's soil stencil and the lake search and water blends at
-one and three workers remain checked. ERA5, GFS, and mapped runs with
-explicit `--preprocess-backend cpu` can retain setup/export state in NumPy and
-do not import CuPy. `--preprocess-backend auto` selects CUDA only when a device
-and a certified CUDA runtime major (12.x with CuPy 13 or newer, 13.x with CuPy
-14 or newer) are available; otherwise it uses the Rust/NumPy path, prints one
-line saying why, and records the same reason in the preparation receipt's
-`selection` block. HRRR's public driver does not yet expose the common
-backend selector.
-
-Auto also reads live card load through the fit probe. It selects CPU when
-GPU utilization is at least 50%, or free device memory is at most 25% of
-total memory. The receipt records the measurements, thresholds, and reason.
-A card CUDA cannot open in the probe (too full for a context, or held by
-another program in exclusive-process mode) also selects CPU; the receipt
-names the CUDA error and the NVML reading taken before it. In a GFS domain
-tree, each child prepared on the root's backend carries the root selection.
-An idle card keeps the CUDA choice. Unavailable load readings keep the prior
-runtime-based choice.
-CUDA preparation receipts include the measured runtime and CuPy versions.
-
-For the CUDA path, prepare the environment with the CuPy wheel matching
-the box's CUDA major -- `cupy-cuda12x[ctk]>=14.0,<14.3` on CUDA 12.x,
-`cupy-cuda13x[ctk]>=14.0,<14.3` on a CUDA-13-only box -- omit
-`--skip-gpu`, and verify the runtime receipt generated at install. The
-launcher repeats archive, wheel, bridge, dependency, and selected-backend
-checks rather than trusting an old receipt.
-
-## Sealed Windows x86-64 CPU archive
-
-From a clean Windows x86-64 checkout, build the dedicated wheel, every PE Rust
-bridge the bundle declares in `BUNDLED_BRIDGES`
-(`woof/native_wrf_distribution.py`, one row per bridge naming the cargo
-workspace it builds in), and the Rust CPU DLL without network access to Cargo:
-
-```powershell
-python tools/build_rw_wps_windows_release.py `
-  --output-dir C:\release\rw-wps-0.1.1-windows-x86_64 `
-  --archive C:\release\rw-wps-0.1.1-windows-x86_64.zip
-```
-
-The ZIP writer fixes timestamps, modes, ordering, compression, and its single
-top-level root. Rust uses the locked vendored workspace and remaps the source
-checkout path. The distribution builder executes every PE bridge identity
-probe, loads the CPU DLL, checks its ABI, and runs byte-identical one- and
-three-worker FP32 interpolation before publishing the archive.
-
-Exercise the archive in a new venv outside the checkout:
-
-```powershell
-python tools/smoke_rw_wps_cpu_install.py `
-  --archive C:\release\rw-wps-0.1.1-windows-x86_64.zip `
-  --receipt C:\release\rw-wps-windows-clean-cpu-install.json
-```
-
-The smoke extracts only regular ZIP entries beneath one root, rejects path
-traversal and case-insensitive duplicate paths, installs only NumPy,
-netCDF4 and threadpoolctl, and proves CuPy and Matplotlib are absent. Manual installation is:
-
-```powershell
-$env:WOOF_PYTHON = "C:\absolute\venv\Scripts\python.exe"
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -SkipGpu
-.\bin\rw-wps.cmd --version
-.\bin\rw-wps.cmd --show-support-matrix
-```
-
-The PowerShell installer and launcher re-hash every declared payload, reject
-rooted/traversing/duplicate checksum paths, reject reparse points, refuse
-existing install targets, bind the exact Python interpreter, and reject the
-CUDA backend. The portable Windows envelope is the public CLI, descriptor and
-namelist authoring, and pure Python/Rust CPU routes selected with
-`--preprocess-backend cpu` or `auto`. The Bash-based named HRRR driver, a
-Windows CUDA release, and real-source/stock-WRF Windows certification remain
-open gates.
-
-## What a successful install does not prove
-
-Installation proves artifact integrity and runtime availability. It does not
-prove that a new source mapping is meteorologically complete, that an
-arbitrary namelist is supported, or that emitted files advance unchanged WRF.
-Preserve the run's proof JSON, input manifest, static receipts, export
-manifest, output hashes, exact WRF executable hash, and WRF smoke log as one
-evidence set.
-
-Before a public release, second clean Linux and Windows machines must
-reproduce the platform archives and representative CPU/CUDA cases, and the
-project owner must select a repository license. The dedicated wheel retains the
-existing internal `woof.*` module namespace for source compatibility, but its
-distribution identity is `rw-wps` and its sealed payload excludes the model
-driver, supervisor, dycore/physics executors, verification suite, and
-forecast-only data tables.

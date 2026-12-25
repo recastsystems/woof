@@ -729,14 +729,25 @@ def register_cli(subparsers):
                 '`woof setup --with-earth2` builds the managed environment ahead of time; otherwise '
                 'the first run that needs it builds it (WOOF_EARTH2_FETCH=0 refuses instead). '
                 'Location: WOOF_EARTH2_ENV, default ~/.local/share/woof/earth2-env.'))
-    group=p.add_mutually_exclusive_group(required=True);group.add_argument('--manifest');group.add_argument('--input')
-    p.add_argument('--out',required=True);p.add_argument('--backend',choices=('wuduan','vitart','tempestextremes'),default='wuduan')
-    p.add_argument('--render',action='store_true',help='Draw the plume with rw_wrfbatch');p.add_argument('--best-track');p.add_argument('--storm-id');p.add_argument('--workers',type=int,default=min(4,os.cpu_count() or 1))
+    group = p.add_mutually_exclusive_group(required=True)
+    group.add_argument('--manifest', help="a member manifest JSON naming each member's frames")
+    group.add_argument('--input', help="one completed output: a history, an Earth2 export or a folder of zarr stores")
+    p.add_argument('--out', required=True, help="folder for tracks.json, tracks.csv and the receipt")
+    p.add_argument('--backend', choices=('wuduan', 'vitart', 'tempestextremes'), default='wuduan',
+                   help="the tracker: wuduan (default), vitart or tempestextremes")
+    p.add_argument('--render', action='store_true', help='Draw the plume with rw_wrfbatch')
+    p.add_argument('--best-track',
+                   help="an observed best-track file to score against, or auto to fetch it (needs --storm-id)")
+    p.add_argument('--storm-id', help="the storm's id, such as AL092024")
+    p.add_argument('--workers', type=int, default=min(4, os.cpu_count() or 1),
+                   help="frames converted and tracked at once (default: 4, or fewer cores)")
     p.add_argument('--mesh', type=Path, help='mesh/static file for native MPAS hex --input history')
     p.add_argument('--hex-init', type=Path, help='MPAS initialization supplying static fields absent from history')
     p.add_argument('--hex-window', default='global', help='rw_mpas_convert window, default global 0.25 degree')
-    p.add_argument('--track-source', choices=('auto','nhc','hurdat2','ibtracs','jtwc'), default='auto')
-    p.add_argument('--track-cache', type=Path)
+    p.add_argument('--track-source', choices=('auto','nhc','hurdat2','ibtracs','jtwc'), default='auto',
+                   help="where --best-track auto fetches from: auto (default), nhc, hurdat2, ibtracs or jtwc")
+    p.add_argument('--track-cache', type=Path,
+                   help="folder for fetched best tracks (default ~/.cache/woof/cyclone-best-tracks)")
     p.set_defaults(func=main)
 
 

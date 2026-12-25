@@ -2096,11 +2096,11 @@ TEMPO_HDN inline int find_melting_level(const TempoParams& P, int nz, const floa
   if (found > 0) k_melt = imax(found + 1, k_melt);
   TEMPO_SYNC();
 #else
-  for (int k = nz - 1; k >= 1; --k) {
-    if ((temp[k] > PS(t0)) && l_qr[k] && (l_qs[k + 1] || l_qg[k + 1])) {
-      k_melt = imax(k + 1, k_melt);
-      break;
-    }
+  bool found = false;   // one way out: a break here parts the columns of a group (hexcore/mpasphys/one_way_out.py)
+  for (int k = nz - 1; k >= 1 && !found; --k) {
+    found = (temp[k] > PS(t0)) && l_qr[k] &&
+            (l_qs[k + 1] || l_qg[k + 1]);
+    if (found) k_melt = imax(k + 1, k_melt);
   }
 #endif
   return k_melt;
@@ -4595,7 +4595,8 @@ def _column_source(numerics: str | None = None, corrections=()) -> str:
         return column
     from woof.hex.mpasphys.rrfs.tempo_fast_v325 import fast_column
     from woof.hex.mpasphys.rrfs import tempo_math as _tempo_math
-    fast_col = fast_column(column)
+    from woof.hex.mpasphys.rrfs.tempo_fastdp_v303 import rounded_step_source
+    fast_col = rounded_step_source(fast_column(column))
     if _tempo_math.mixed_selected():
         fast_col = _tempo_math.apply_mixed_guardrails(fast_col)
     return fast_col
@@ -4799,7 +4800,7 @@ def _launch_warp(module,resident,sizes,device,nz,cells,f,pbl,s,profiles,p,flags,
 # later than the tag.  Exact mode and every caller that passes no id get _COLUMN itself.
 # ---------------------------------------------------------------------------------------------------
 #: The fork correction ids this column applies as a text pair.
-CORRECTIONS = ("TP4", "TP5", "TP6", "TP7", "TP8", "TP9")
+CORRECTIONS = ("TP4", "TP5", "TP6", "TP7", "TP8", "TP9", "TP10", "TP11", "TP12", "TP13", "TP14", "TP15", "TP16", "TP17", "TP18")
 #: TP4 (NCAR/TEMPO 71588d1, #62, check_over_depletion): the riming graupel volume terms follow their mass
 #: terms through the cloud-water limiter, in upstream's order (after prg_gcw, before prh_hcw).
 _TP4_OLD = """        T.prg_gcw[k] = T.prg_gcw[k] * ratio;
@@ -4814,7 +4815,7 @@ _TP4_NEW = """        T.prg_gcw[k] = T.prg_gcw[k] * ratio;
 #: TP5 (NCAR/TEMPO ace0eae, #59): snow_moments' two branches the right way round.  With bm_s = 2 (TEMPO's value) the
 #: mass moment smob IS the second moment; the temperature fit turns another bm_s moment into the second.  The pinned
 #: text ran the fit for bm_s = 2 and took smob otherwise.  The rain-snow collection table was built with the same
-#: flip and is NOT rebuilt here (fork_corrections TP5 says so).
+#: flip, so the corrected moments run with the table built for them (tempo_v303.corrected_snow_table), or not at all.
 _TP5_HEAD = ("""  if (bm_s > 2.0f - 1.e-3f && bm_s < 2.0f + 1.e-3f) {
     loga_ = SA(1) + SA(2) * tc + SA(3) * bm_s + SA(4) * tc * bm_s + SA(5) * tc * tc
 """, """  if (bm_s > 2.0f - 1.e-3f && bm_s < 2.0f + 1.e-3f) {
@@ -4855,7 +4856,157 @@ _TP7_PAIRS = (
 
 def _corrections_key(corrections) -> tuple:
     """The ids of ``corrections`` this column applies, in a fixed order (the module cache key)."""
-    return tuple(sorted(set(corrections or ()) & set(CORRECTIONS)))
+    return tuple(sorted(set(corrections or ()) & {*CORRECTIONS, *TRIALS}))
+
+
+#: TP10 (fork_corrections TP10): at or above 0 C the heat of fusion of the cloud water snow, graupel and hail collect.
+_TP10 = (
+'          + (PS(lfus) * ocp[k] * (-T.prr_sml[k] - T.prr_gml[k] - T.prr_hml[k] - T.prr_rcg[k] - T.prr_rcs[k])\n',
+'          + (PS(lfus) * ocp[k] * (-T.prr_sml[k] - T.prr_gml[k] - T.prr_hml[k] - T.prr_rcg[k] - T.prr_rcs[k]\n             // Correct mode TP10: cloud water collected at or above 0 C freezes onto the ice that took it.\n             + T.prs_scw[k] + T.prg_scw[k] + T.prg_gcw[k] + T.prh_hcw[k])\n',
+    "TP10 fusion heat of collected cloud water")
+#: TP11 (fork_corrections TP11): the hail's particles return to graupel with its mass, whatever the sign of ngten.
+_TP11 = ("if (ng1d != nullptr && W.ngten[k] >= 0.0f) ng1d[k] = ng1d[k] + W.nh[k] / W.rho[k];",
+         "if (ng1d != nullptr) ng1d[k] = ng1d[k] + W.nh[k] / W.rho[k];  // Correct mode TP11",
+         "TP11 hail particles")
+
+
+#: TP14 (NCAR/TEMPO 71588d1, #62 and #64): the density weighting of frozen drops in one unit.  The graupel volume is in
+#: litres per kg, so mass over volume is a thousandth of a density; next to rho_g the weight came out a thousand times too
+#: small and took the whole volume of the step away.
+_TP14 = (
+    ("dens_weight + T.prg_scw[k] / T.pbg_scw[k] * (", "dens_weight + PS(meters3_to_liters) * T.prg_scw[k] / T.pbg_scw[k] * (",
+     "TP14 rime density of snow riming"),
+    ("dens_weight + T.prg_gcw[k] / T.pbg_gcw[k] * (", "dens_weight + PS(meters3_to_liters) * T.prg_gcw[k] / T.pbg_gcw[k] * (",
+     "TP14 rime density of graupel riming"),
+    ("(1.0f / dens_weight) * (massg_sources / volg_sources);",
+     "(1.0f / dens_weight) * (PS(meters3_to_liters) * massg_sources / volg_sources);  // Correct mode TP14: litres",
+     "TP14 weight"),
+)
+#: TP15 (fork_corrections TP15; v3.0.3 has it right): the volume that leaves with sublimed and splintered graupel is the
+#: volume that mass had, at the graupel's own density class.
+_TP15 = ("+ PS(meters3_to_liters) * (T.prg_gde[k] - T.prg_ihm[k]) / PA1(rho_g, 1)) * orho;",
+         "+ PS(meters3_to_liters) * (T.prg_gde[k] - T.prg_ihm[k]) / PA1(rho_g, idx[k])) * orho;  // Correct mode TP15",
+         "TP15 volume of sublimed graupel")
+
+
+# ---------------------------------------------------------------------------------------------------
+# Named experiments (woof.hex.mpasphys.rrfs.trials): off unless the run asks for one, and never part of CORRECTIONS.
+# ---------------------------------------------------------------------------------------------------
+TRIALS = ("TX1", "TX2")
+#: TX1 (config_tempo_drops): the drops under the melting level.  Every graupel that melts away leaves a drop, where the text
+#: kept a share of the number that falls with warmth, and big drops break up as fast as Verlinde and Cotton (1993) fitted,
+#: where the text held the break-up at a tenth of the rate of two drops becoming one.
+_TX1 = (
+    ("T.pnr_gml[k] = T.prr_gml[k] * ng[k] / rg[k] * tmax(tmin(melt_constant_2, 1.0f), 0.0f);",
+     "T.pnr_gml[k] = T.prr_gml[k] * ng[k] / rg[k];  // TX1", "TX1 drops of melted graupel"),
+    ("ef_rr = tmax(-0.1f, 1.0f - tempo_exp(2300.0f * (mvd_r[k] - 1950.0e-6f)));",
+     "ef_rr = 1.0f - tempo_exp(2300.0f * (mvd_r[k] - 1950.0e-6f));  // TX1", "TX1 break-up of drops"),
+)
+
+
+def _snow_tail() -> str:
+    """Share of the riming by snow that is left when the fall speed is a D^b exp(-f D), as the fall-out has it, and not
+    a D^b: the two integrals over the size distribution of Field et al. (2005), with u = f x third over second moment."""
+    from math import gamma
+    b, mu, k0, k1, l0, l1 = 0.55, 0.6357, 490.6, 17.46, 20.78, 3.29
+    p, q = b + 3.0, b + 3.0 + mu
+    a0, a1 = k0 * gamma(p), k1 * gamma(q)
+    whole = a0 * l0 ** -p + a1 * l1 ** -q
+    return ("TEMPO_HD float tempo_snow_tail(float u) {\n"
+            f"  return {a0 / whole:.8g}f * tempo_pow({l0:.8g}f + u, {-p:.8g}f) + {a1 / whole:.8g}f * tempo_pow({l1:.8g}f + u, {-q:.8g}f);\n}}\n")
+
+
+#: TX2 (config_tempo_growth): melting, evaporation and collection without four shortcuts.
+#: 1. Rain beside melting graupel evaporates as rain does anywhere (the text cut it to 1 to 99 per cent).
+#: 2. Vapour that condenses on melting ice gives it its heat (the text kept the drying side alone).
+#: 3. Rain with graupel, hail and snow: a level lies between the nodes of the tables, and dense graupel past their end.
+#:    A table entry is the intercept of each distribution times a function of its slope, so the level takes the nodes with
+#:    its own slope, a decade of mass down where the intercept is off the table, and is scaled to its own mass.
+#: 4. Snow rimes with the fall speed it falls with.
+_TX2_NODES = r"""struct TempoNodes { int mass, low; float wa, wb; };
+#define TEMPO_NODES(NAME, RTAB, NTAB, NMASS, NNUM, FIRST) \
+TEMPO_HD TempoNodes NAME(const TempoParams& P, float mass, float n0, int m) { \
+  TempoNodes q; \
+  const int top = PI(NNUM), heavy = PI(NMASS); \
+  const float first = PA1(NTAB, 1), last = PA1(NTAB, top); \
+  float want = n0 * (float)PA1(RTAB, m) / mass; \
+  for (int d = 0; d < 5; ++d) { \
+    if (want > last && m > 9) { m -= 9; want *= 0.1f; } \
+    if (want < first && m + 9 <= heavy) { m += 9; want *= 10.0f; } \
+  } \
+  want = tmax(first, tmin(want, last)); \
+  const int n = tempo_decade(want, tnint(tempo_log10(want))); \
+  const int j = imax(1, imin((int)(want / tpowi(10.0f, n)) + 9 * (n - PI(FIRST)), top - 1)); \
+  const float lo = PA1(NTAB, j), hi = PA1(NTAB, j + 1); \
+  const float w = tmax(0.0f, tmin((want - lo) / (hi - lo), 1.0f)), s = mass / (float)PA1(RTAB, m); \
+  q.mass = m; q.low = j; q.wa = (1.0f - w) * s; q.wb = w * s; \
+  return q; \
+}
+TEMPO_NODES(tempo_rain_nodes, r_r, n0r_exp, ntb_r, ntb_r1, nir3)
+TEMPO_NODES(tempo_ice_nodes, r_g, n0g_exp, ntb_g, ntb_g1, nig3)
+#undef TEMPO_NODES
+TEMPO_HD float tempo_rain_intercept(const TempoParams& P, float rr, float ilamr) {
+  const float lam = 1.0f / ilamr * tpowi((float)(PA1(crg, 3) * PS(org2) * PS(org1)), 3);
+  return PS(org1) * rr / PS(am_r) * tempo_pow(lam, (float)PA1(cre, 1));
+}
+TEMPO_HD float tempo_ice_intercept(const TempoParams& P, float rg, float ilamg, int idx) {
+  const float lam = 1.0f / ilamg * tpowi((float)(PA2(cgg, 3, 1) * PS(ogg2) * PS(ogg1)), 3);
+  return PS(ogg1) * rg / PA1(am_g, idx) * tempo_pow(lam, (float)PA2(cge, 1, 1));
+}
+"""
+_TX2_AT = "TEMPO_HDN inline void rain_snow_rain_graupel(const TempoParams& P, const TempoCtx& C, int nz,\n"
+_TX2 = (
+    ("""          if (T.prr_gml[k] > 0.0f) {
+            eva_factor = tmin(1.0f, 0.01f + (0.99f - 0.01f) * (tempc / hex_divisor_41a00000));
+            T.prv_rev[k] = T.prv_rev[k] * eva_factor;
+          }
+""", "", "TX2 rain evaporation beside graupel"),
+    ("T.prs_scw[k] = rhof[k] * PS(t1_qs_qc) * ef_sw * rc[k] * smoe[k];",
+     "const float tail = tempo_snow_tail((float)(PS(fv_s) * xds));  // TX2\n"
+     "        T.prs_scw[k] = rhof[k] * PS(t1_qs_qc) * ef_sw * rc[k] * smoe[k] * tail;", "TX2 snow riming"),
+    ("T.pnc_scw[k] = rhof[k] * PS(t1_qs_qc) * ef_sw * nc[k] * smoe[k];",
+     "T.pnc_scw[k] = rhof[k] * PS(t1_qs_qc) * ef_sw * nc[k] * smoe[k] * tail;", "TX2 droplets rimed by snow"),
+    ("#define TQS(tab) PA4(tab, idx_s, idx_t, idx_r1, idx_r)\n",
+     """        const TempoNodes rn = tempo_rain_nodes(P, rr[k], tempo_rain_intercept(P, rr[k], (float)ilamr[k]), idx_r);
+        const int js = imin(idx_s, PI(ntb_s) - 1);
+        const float s1 = PA1(r_s, js), s2 = PA1(r_s, js + 1), us = tmax(0.0f, tmin((rs[k] - s1) / (s2 - s1), 1.0f));
+#define TQS1(tab, s) (rn.wa * PA4(tab, s, idx_t, rn.low, rn.mass) + rn.wb * PA4(tab, s, idx_t, rn.low + 1, rn.mass))
+#define TQS(tab) ((1.0f - us) * TQS1(tab, js) + us * TQS1(tab, js + 1))
+""", "TX2 rain and snow"),
+    ("#undef TQS\n", "#undef TQS\n#undef TQS1\n", "TX2 rain and snow, end"),
+    ("#define TQG(tab) PA5(tab, idx_g1, idx_g, idx[k], idx_r1, idx_r)\n",
+     """        const TempoNodes rn = tempo_rain_nodes(P, rr[k], tempo_rain_intercept(P, rr[k], (float)ilamr[k]), idx_r);
+        const TempoNodes gn = tempo_ice_nodes(P, rg[k], tempo_ice_intercept(P, rg[k], (float)ilamg[k], idx[k]), idx_g);
+#define TQI1(tab, b, g) (rn.wa * PA5(tab, g, gn.mass, b, rn.low, rn.mass) + rn.wb * PA5(tab, g, gn.mass, b, rn.low + 1, rn.mass))
+#define TQG(tab) (gn.wa * TQI1(tab, idx[k], gn.low) + gn.wb * TQI1(tab, idx[k], gn.low + 1))
+""", "TX2 rain and graupel"),
+    ("#define TQH(tab) PA5(tab, idx_h1, idx_h, PI(nrhg), idx_r1, idx_r)\n",
+     """          const TempoNodes rn = tempo_rain_nodes(P, rr[k], tempo_rain_intercept(P, rr[k], (float)ilamr[k]), idx_r);
+          const TempoNodes gn = tempo_ice_nodes(P, rh[k], tempo_ice_intercept(P, rh[k], (float)ilamh[k], PI(nrhg)), idx_h);
+#define TQH(tab) (gn.wa * TQI1(tab, PI(nrhg), gn.low) + gn.wb * TQI1(tab, PI(nrhg), gn.low + 1))
+""", "TX2 rain and hail"),
+)
+
+
+def _trial_column(column: str, wanted: tuple) -> str:
+    if "TX1" in wanted:
+        for old, new, what in _TX1:
+            column = _base._once(column, old, new, what)
+    if "TX2" in wanted:
+        # With the unit cure (TP16) or, where a run leaves that out, without it.
+        wet, both = "tmax(0.0f, calc_rslf(pres[k], t0) - qv[k])", "(calc_rslf(pres[k], t0) - qv[k])"
+        column = _base._once(column, "delqvs[k] = " + wet, "delqvs[k] = " + both, "TX2 heat of condensing vapour")
+        for old, new, what in _TX2:
+            column = _base._once(column, old, new, what)
+        riming = "TEMPO_HDN inline void riming(const TempoParams& P, const TempoCtx& C, int nz,\n"
+        column = _base._once(column, riming, _snow_tail() + riming, "TX2 riming")
+        column = _base._once(column, _TX2_AT, _TX2_NODES + _TX2_AT, "TX2 collection")
+    return column
+
+
+def tp11_phases(phases: str, corrections) -> str:
+    """The phase kernels' own recombination of graupel and hail with TP11, as the column's."""
+    return _base._once(phases, *_TP11) if "TP11" in _corrections_key(corrections) else phases
 
 
 def corrected_column(corrections=()) -> str:
@@ -4881,7 +5032,27 @@ def corrected_column(corrections=()) -> str:
             if column.count(old) != 1:
                 raise ValueError(f"TEMPO v3.2.5 correct mode: {what} anchor found {column.count(old)} times")
             column = column.replace(old, new)
-    return column
+    if "TP12" in _corrections_key(corrections):
+        column = _base.tp12_limits(column, hail=True)
+    if "TP13" in _corrections_key(corrections):
+        column = _base.keep_dry_air(column)
+    if "TP10" in _corrections_key(corrections):
+        column = _base._once(column, *_TP10)
+    if "TP11" in _corrections_key(corrections):
+        column = _base._once(column, *_TP11)
+    if "TP14" in _corrections_key(corrections):
+        for old, new, what in _TP14:
+            column = _base._once(column, old, new, what)
+    if "TP15" in _corrections_key(corrections):
+        column = _base._once(column, *_TP15)
+    if "TP16" in _corrections_key(corrections):
+        column = _base._once(column, *_base._TP16)
+    if "TP18" in _corrections_key(corrections):
+        for old, new, what in _base._TP18:
+            column = _base._once(column, old, new, what)
+    if "TP17" in _corrections_key(corrections):
+        column = _base.tp17_cloud_fall(column)
+    return _trial_column(column, _corrections_key(corrections))
 
 
 #: TP6: the context's land word (0 = not given), after v3.2.5's last flag.

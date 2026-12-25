@@ -924,10 +924,8 @@ def test_domain_tiling_keys_are_a_note_and_import(tmp_path):
         assert dropped[key].reason
 
 
-def test_a_moving_nest_still_fails_beside_the_tiling_note(tmp_path):
-    """Splitting tiling off the moving-nest set does not relax the moving
-    nest: a namelist carrying both gets the note AND the refusal, and the
-    refusal is what decides the verdict."""
+def test_moving_nest_keys_beside_the_tiling_note_pass(tmp_path):
+    """num_moves without a move_id moves nothing in WRF either."""
     wps, inp = _write_pair(tmp_path, max_dom=2, mp=6)
     inp.write_text(
         inp.read_text(encoding="utf-8").replace(
@@ -936,44 +934,32 @@ def test_a_moving_nest_still_fails_beside_the_tiling_note(tmp_path):
         encoding="utf-8")
 
     report = analyze_namelists(wps, inp, source_top_pressure_pa=5000.0)
-    assert report["verdict"] == "FAIL"
-    tiling = next(item for item in report["issues"]
-                  if item["code"] == "DOMAIN_TILING_IGNORED")
-    assert tiling["severity"] == SEVERITY_ADVISORY
-    moving = next(item for item in report["issues"]
-                  if item["code"] == "MOVING_NEST_UNSUPPORTED")
-    assert moving["severity"] == SEVERITY_BLOCKING
-    assert "num_moves" in moving["message"]
-    with pytest.raises(ValueError):
-        import_namelists(wps, inp, name="moving-plus-tiling")
+    assert report["verdict"] == "PASS"
+    codes = {item["code"]: item["severity"] for item in report["issues"]}
+    assert codes["DOMAIN_TILING_IGNORED"] == SEVERITY_ADVISORY
+    assert codes["MOVING_NEST_KEYS_UNUSED"] == SEVERITY_ADVISORY
+    text, _ = import_namelists(wps, inp, name="moving-plus-tiling")
+    assert "[relocation]" not in text
 
 
-def test_an_over_long_input_stream_column_says_how_to_shorten_it(tmp_path):
-    """The way out has to answer the breakage the sentence names.
+def test_an_over_long_input_stream_column_is_read_as_wrf_reads_it(tmp_path):
+    """wrf.exe reads the first max_dom entries, and so do both doors.
 
-    Too many values for max_dom is a length problem, and the refusal
-    used to end with "Set fine_input_stream to 0 or 2 on every domain",
-    which is the answer to a different question: a reader who does that
-    is refused again for the same reason.  Both doors still refuse the
-    column, so the verdicts agree; only the way out changed.
+    WRF's own ndown example carries fine_input_stream = 0, 2, 2 beside
+    max_dom = 2, and was refused over the third column.
     """
     wps, inp = _write_pair(tmp_path, max_dom=2, mp=6)
-    inp.write_text(
-        inp.read_text(encoding="utf-8").replace(
+    plain = inp.read_text(encoding="utf-8")
+    translated = []
+    for column in ("0, 0,", "0, 0, 7,"):
+        inp.write_text(plain.replace(
             " run_hours = 12,",
-            " run_hours = 12,\n fine_input_stream = 0, 0, 0,"),
-        encoding="utf-8")
-
-    report = analyze_namelists(wps, inp, source_top_pressure_pa=5000.0)
-    assert report["verdict"] == "FAIL"
-
-    with pytest.raises(ValueError) as raised:
-        import_namelists(wps, inp, name="over-long")
-    message = str(raised.value)
-    assert "declares 3 values but max_dom = 2" in message
-    assert "Declare at most 2 values" in message
-    # The way out that belongs to a different breakage is gone.
-    assert "0 or 2 on every domain" not in message
+            f" run_hours = 12,\n fine_input_stream = {column}"),
+            encoding="utf-8")
+        report = analyze_namelists(wps, inp, source_top_pressure_pa=5000.0)
+        assert report["verdict"] == "PASS"
+        translated.append(import_namelists(wps, inp, name="over-long")[0])
+    assert translated[0] == translated[1]
 
 
 def test_the_two_doors_agree_about_an_undefined_input_stream_index(tmp_path):
@@ -1264,9 +1250,8 @@ def test_feedback_two_still_fails_naming_the_engine_validator(tmp_path):
 
 
 def test_specified_moves_name_the_relocation_itinerary(tmp_path):
-    """WRF's specified-move keys are refused in the engine's own words and
-    answered with the [relocation] rows that reproduce the itinerary --
-    and they are classified, so they raise no unclassified-setting noise."""
+    """The report shows the [relocation] table the importer writes, and
+    classifies the keys, so they raise no unclassified-setting noise."""
     wps, inp = _write_pair(tmp_path, max_dom=2, mp=6)
     inp.write_text(
         inp.read_text(encoding="utf-8").replace(
@@ -1278,23 +1263,16 @@ def test_specified_moves_name_the_relocation_itinerary(tmp_path):
     report = analyze_namelists(wps, inp)
     assert not [item for item in report["issues"]
                 if item["code"] == "UNCLASSIFIED_NAMELIST_SETTING"]
-    moving = [item for item in report["issues"]
-              if item["code"] == "MOVING_NEST_UNSUPPORTED"]
-    assert len(moving) == 1
-    assert "SINT donor" in moving[0]["message"]
-    action = moving[0]["action"]
-    assert "[[relocation.move]]" in action
-    assert "grid_id = 2" in action
-    assert "at_seconds = 3600" in action
-    assert "di_parent_cells = 1" in action
-    assert "dj_parent_cells = -1" in action
-    assert "at_seconds = 7200" in action
-    assert "cycle boundaries" in action
+    moving, = [item for item in report["issues"]
+               if item["code"] == "MOVING_NEST_TRANSLATED"]
+    assert moving["severity"] == SEVERITY_ADVISORY
+    for said in ("[[relocation.move]]", "grid_id = 2", "at_seconds = 3600.0",
+                 "di_parent_cells = 1", "dj_parent_cells = -1",
+                 "at_seconds = 7200.0"):
+        assert said in moving["action"]
 
 
-def test_vortex_following_keys_have_no_counterpart(tmp_path):
-    """The vortex controls are the half with no equivalent at all, and
-    they say so -- without five unclassified-setting shrugs beside it."""
+def test_vortex_following_keys_become_the_storm_tracker(tmp_path):
     wps, inp = _write_pair(tmp_path, max_dom=2, mp=6)
     inp.write_text(
         inp.read_text(encoding="utf-8").replace(
@@ -1305,11 +1283,10 @@ def test_vortex_following_keys_have_no_counterpart(tmp_path):
     report = analyze_namelists(wps, inp)
     assert not [item for item in report["issues"]
                 if item["code"] == "UNCLASSIFIED_NAMELIST_SETTING"]
-    moving = [item for item in report["issues"]
-              if item["code"] == "MOVING_NEST_UNSUPPORTED"]
-    assert len(moving) == 1
-    assert "no counterpart" in moving[0]["action"]
-    assert "[relocation.follow]" in moving[0]["action"]
+    moving, = [item for item in report["issues"]
+               if item["code"] == "MOVING_NEST_TRANSLATED"]
+    assert "[relocation.follow]" in moving["action"]
+    assert "level_hpa = 500.0" in moving["action"]
 
 
 def test_the_projection_gate_reads_the_static_projection_table(

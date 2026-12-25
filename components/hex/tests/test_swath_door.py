@@ -1,4 +1,4 @@
-"""The front door: what a ``pip install woof hex`` user actually reaches.
+"""The front door: what a ``pip install recast-woof`` user actually reaches.
 
 Engine-proven is not shipped.  These tests drive ``woof hex swath``
 through ``woof.hex.cli.main`` -- the same entry point the console script

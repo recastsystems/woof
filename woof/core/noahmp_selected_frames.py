@@ -47,7 +47,8 @@ READINGS = (
      # 3.0.0 fix batch 4 (wetland tail): read 272 on sm_120 with NVRTC 13.4.92
      # (fast and strict); the 352 read on NVRTC 12.9.86 for the previous source
      # stays the price until this source is read on the table's platform.
-     '01d3d469f9b12b85500acb3f25f12ef3950955e41956042aa0a2bbb7483948b5', 352),
+     # 22 Dec 2026: compiled by NVRTC 12.9.86 for sm_120 it states 352 B, as the text before it.
+     'a5347a9f16e0c6a61a9bdd1f42b6ffcdefe995261321c8f5db32fcf88404dee5', 352),
     ('noahmp_thermal', 'noahmp_thermal_composed',
      # Unchanged source: NVRTC 13.4.92 reads 368, the table platform read 416.
      '5d0d3fc9d1602f3786558f17a5a554d39449861308d417a922bde6c656036b91', 416),

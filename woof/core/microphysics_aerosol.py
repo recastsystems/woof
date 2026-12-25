@@ -185,6 +185,7 @@ import numpy as np
 
 from woof.config import RunConfig, THOMPSON_AEROSOL_FAMILY
 from woof.core import constants as c
+from woof.core.domain_step import domain_itimestep
 from woof.core.microphysics import (
     MicrophysicsDiagnostics,
     moist_physics_finish,
@@ -356,7 +357,6 @@ def _apply_thompson_fork_call(
     theta saved for ``h_diabatic``, the reflectivity stashed for output and
     moist_physics_finish's clamped theta increment.
     """
-    from woof.core.mynn_radiation import wrf_itimestep
     from woof.core.refl import refl_melting_for, stash_refl_10cm
     from woof.core.thompson_aerosol_runtime import load_aerosol_device_tables
     from woof.core.thompson_fork import launch_thompson_fork_column
@@ -401,8 +401,7 @@ def _apply_thompson_fork_call(
     # melting term off (woof.core.refl.refl_melting_for).
     elapsed = getattr(state, "elapsed_seconds", None)
     first_step = (elapsed is not None
-                  and wrf_itimestep(float(elapsed) - float(getattr(
-                      state, "_dfi_physics_epoch", 0.0) or 0.0), float(dt)) == 1)
+                  and domain_itimestep(state, dt) == 1)
     launch_thompson_fork_column(
         th, pii, state.p, state.w, dz, state.qv, state.qc, state.qr,
         state.qi, state.qs, state.qg, state.ni, state.nr, state.nc,
@@ -461,8 +460,10 @@ def _apply_thompson_aerosol_call(
     # keeps the import graph acyclic and lets a call-recording test
     # monkeypatch the owning module's attribute.
     from woof.core.thompson import (
+        launch_fall_air,
         launch_graupel_fallout_column_mask,
         launch_hydrometeor_column_mask,
+        launch_layer_air,
     )
     from woof.core.thompson_aerosol_cold import (
         launch_aa_cold_network_from_owner,
@@ -688,20 +689,52 @@ def _apply_thompson_aerosol_call(
     # three), so a carried-over value from the previous step is a live
     # physics input, not a harmless stale buffer.
     # WOOF_THOMPSON_F32 (3.0.12): the binary32 aerosol units (thompson_f32.rewrite_aerosol_source)
-    # and, on steps without a reflectivity diagnostic and without moist potential temperature,
-    # the call below replayed as one CUDA graph (woof.core.physics_graph).  Its kernels read
+    # and, without moist potential temperature, the call below replayed as one CUDA graph
+    # (woof.core.physics_graph), its reflectivity launched after the replay.  Its kernels read
     # the step from device memory: the units' module word, and _mp28_dt_dev_box for the working
-    # values (one fused multiply-add each) and the cloud booking.
+    # values and the cloud booking.
     from woof.core import thompson_f32 as _tf32_mp28
     _mp28_dt_dev_box = [None]
     _use_mp28_graph = (
         _tf32_mp28.enabled()
-        and (not refl_10cm_due)
         and (not bool(getattr(state, "use_theta_m", 0)))
+        and nz <= 256       # a deeper column's fallout is a unit of its own, without the graph's step words
     )
     micro_columns = state.scratch((ny, nx), "mp_thompson_micro_columns")
+    if hail:
+        # Bound here and not only in the body: a replayed call does not run the body's Python.
+        graupel_number_shadow = state.ng
+
+    def reflectivity():
+        from woof.core.refl import compute_and_stash_refl_10cm
+        # calc_refl10cm (:5710) takes no nc argument and never re-reads rc
+        # after :5764, so cloud water and droplet number contribute exactly
+        # zero: this is the mp=8 path with the mp=8 arguments.
+        if wrf39:
+            # The fork's calc_refl10cm diagnoses its own graupel intercept
+            # from the final state (fork :5486-5510); handed over as the
+            # graupel number of that distribution, the shared column forms
+            # the fork's graupel echo (thompson_aerosol_state.cu, mode 2).
+            launch_wrf39_graupel_intercept(
+                state.qg, state.qr, state.nr, temperature, state.p,
+                state.qv, graupel_number_shadow,
+                mode=WRF39_INTERCEPT_REFLECTIVITY)
+        compute_and_stash_refl_10cm(
+            state, cfg, temperature, state.p,
+            thompson_graupel_number=graupel_number_shadow)
+
+    # A replayed call has the same launches at every step, and the hourly maximum reflectivity asks for this diagnostic
+    # at every one, so a graph leaves it out and it follows the replay.  Nothing after it in the call writes what it
+    # reads but the vapour fill, which lifts values below 1.E-10 to it: no bit of the air's density.
+    reflectivity_in_call = bool(refl_10cm_due) and not _use_mp28_graph
+
+    from woof.core import thompson_closed
+    closed_fall = thompson_closed.enabled()
+
     def _run_mp28_body():
         nonlocal graupel_number_shadow
+        if closed_fall:
+            launch_layer_air(temperature, state.p, state.qv, z8w)
         zero_aerosol_accumulators(ncten, nwfaten, nifaten)
         # :1670, and the same reasoning: the cloud-water accumulator (property
         # 1b) is persistent scratch read by every stage after the networks.
@@ -1030,6 +1063,11 @@ def _apply_thompson_aerosol_call(
                 working_cloud(condensation_rate), snowncv)
         else:
             launch_hydrometeor_column_mask(cloud_presence, snowncv)
+        # Closed: what falls works on the layers' own mass (launch_fall_air in
+        # woof/core/thompson.py), so the ground gets exactly what they lose.
+        fall_pressure = state.p if not closed_fall else launch_fall_air(
+            temperature, state.qv, z8w, frozen_reference_density,
+            rain_reference_density)
         # Correct mode, finding WB1 (RunConfig.thompson_cloud_surface_booking,
         # woof/core/thompson_cloud_booking.py): the cloud water this fallout
         # takes out of the lowest level is booked in CLOUDNC instead of
@@ -1042,21 +1080,21 @@ def _apply_thompson_aerosol_call(
             from woof.core.thompson_cloud_booking import (
                 book_settled_cloud_tendency, cloud_column_water)
             cloud_before = cloud_column_water(
-                qcten, temperature, state.p, state.qv, dz,
+                qcten, temperature, fall_pressure, state.qv, dz,
                 out=(state.scratch(surface_shape, "mp_cloud_before_fast") if _mp28_dt_dev_box[0] is not None else None))
         launch_aa_cloud_sedimentation(
-            state.qc, state.nc, ncten, temperature, state.p, state.qv,
+            state.qc, state.nc, ncten, temperature, fall_pressure, state.qv,
             state.w[:-1], dz, dt,
             reference_density=frozen_reference_density,
             rain_active_columns=rainncv, cloud_active_columns=snowncv,
             qcten=qcten)
         if book_cloud:
             book_settled_cloud_tendency(state, cfg, cloud_before, qcten, dt,
-                                        temperature, state.p, state.qv, dz,
+                                        temperature, fall_pressure, state.qv, dz,
                                         dt_dev=_mp28_dt_dev_box[0])
         if wrf39:
             launch_wrf39_ice_sedimentation(
-                state.qi, state.ni, temperature, state.p, state.qv, dz,
+                state.qi, state.ni, temperature, fall_pressure, state.qv, dz,
                 rainnc, rainncv, snownc, snowncv, dt,
                 reference_density=frozen_reference_density)
         else:
@@ -1070,7 +1108,7 @@ def _apply_thompson_aerosol_call(
             # graupelncv and pptrain in sr (the graupel column mask's last
             # reader is the graupel pass).
             launch_aa_ice_sedimentation_accumulate(
-                state.qi, state.ni, qiten, niten, temperature, state.p,
+                state.qi, state.ni, qiten, niten, temperature, fall_pressure,
                 state.qv, dz, rainnc, rainncv, snownc, snowncv, dt,
                 reference_density=frozen_reference_density,
                 rain_active_columns=rainncv, export_surface=True)
@@ -1082,7 +1120,7 @@ def _apply_thompson_aerosol_call(
         # and :3568 rewrite in it, below.
         if wrf39:
             launch_wrf39_snow_sedimentation(
-                state.qs, temperature, state.p, state.qv, dz,
+                state.qs, temperature, fall_pressure, state.qv, dz,
                 rainnc, rainncv, snownc, snowncv, dt,
                 reference_density=frozen_reference_density,
                 reference_temperature=frozen_reference_temperature,
@@ -1097,7 +1135,7 @@ def _apply_thompson_aerosol_call(
             # entry rain, its tendency so far and the evaporation's density
             # export, as the rain fallout below does.
             launch_aa_snow_sedimentation(
-                state.qs, temperature, state.p, state.qv, dz, rainncv, dt,
+                state.qs, temperature, fall_pressure, state.qv, dz, rainncv, dt,
                 reference_density=frozen_reference_density,
                 reference_temperature=frozen_reference_temperature,
                 snow_melt_marker=snow_melt_marker,
@@ -1113,7 +1151,7 @@ def _apply_thompson_aerosol_call(
             # falls this call: the column mask is the post-source graupel's.
             launch_hydrometeor_column_mask(state.qg, sr)
             launch_wrf39_graupel_sedimentation(
-                state.qg, graupel_number_shadow, temperature, state.p,
+                state.qg, graupel_number_shadow, temperature, fall_pressure,
                 state.qv, dz, rainnc, rainncv, graupelnc, graupelncv, dt,
                 reference_density=frozen_reference_density,
                 melt_rain_qr=state.qr, melt_rain_nr=state.nr,
@@ -1125,7 +1163,7 @@ def _apply_thompson_aerosol_call(
             # speed, and the divergence of all three into qgten/ngten/qbten.
             launch_aa_hail_graupel_sedimentation(
                 state.qg, state.ng, state.qvolg, qgten, ngten, qbten,
-                temperature, state.p, state.qv, dz,
+                temperature, fall_pressure, state.qv, dz,
                 rainnc, rainncv, graupelnc, graupelncv, dt,
                 reference_density=frozen_reference_density,
                 rain_active_columns=rain_columns,
@@ -1135,7 +1173,7 @@ def _apply_thompson_aerosol_call(
             # the slope from the number WRF diagnoses from rg(k), the private
             # ng1d evolved by the number fallout alongside.
             launch_aa_graupel_sedimentation(
-                state.qg, graupel_number_shadow, temperature, state.p, state.qv,
+                state.qg, graupel_number_shadow, temperature, fall_pressure, state.qv,
                 dz, graupelncv, dt,
                 reference_density=frozen_reference_density,
                 active_columns=sr, rain_density=rain_reference_density,
@@ -1156,13 +1194,13 @@ def _apply_thompson_aerosol_call(
             # v4.6.1 counts it above R1*1000 (:3817); every other statement is
             # thompson.cu's in-place rain-presence pass.
             launch_wrf39_rain_sedimentation(
-                state.qr, state.nr, temperature, state.p, state.qv, dz,
+                state.qr, state.nr, temperature, fall_pressure, state.qv, dz,
                 rainnc, rainncv, dt, reference_density=rain_reference_density)
         else:
             # :3611-3640 and :3790-3812 in WRF's tendency form; the size bounds
             # wait for the terminal apply, like the ice above.
             launch_aa_rain_sedimentation_accumulate(
-                state.qr, state.nr, qrten, nrten, temperature, state.p,
+                state.qr, state.nr, qrten, nrten, temperature, fall_pressure,
                 state.qv, dz, rainnc, sr, dt,
                 reference_density=rain_reference_density,
                 export_surface=True)
@@ -1218,23 +1256,8 @@ def _apply_thompson_aerosol_call(
             qv=state.qv, micro_columns=micro_columns)
 
         # ---- 14. reflectivity, if due ----------------------------------------
-        if refl_10cm_due:
-            from woof.core.refl import compute_and_stash_refl_10cm
-            # calc_refl10cm (:5710) takes no nc argument and never re-reads rc
-            # after :5764, so cloud water and droplet number contribute exactly
-            # zero: this is the mp=8 path with the mp=8 arguments.
-            if wrf39:
-                # The fork's calc_refl10cm diagnoses its own graupel intercept
-                # from the final state (fork :5486-5510); handed over as the
-                # graupel number of that distribution, the shared column forms
-                # the fork's graupel echo (thompson_aerosol_state.cu, mode 2).
-                launch_wrf39_graupel_intercept(
-                    state.qg, state.qr, state.nr, temperature, state.p,
-                    state.qv, graupel_number_shadow,
-                    mode=WRF39_INTERCEPT_REFLECTIVITY)
-            compute_and_stash_refl_10cm(
-                state, cfg, temperature, state.p,
-                thompson_graupel_number=graupel_number_shadow)
+        if reflectivity_in_call:
+            reflectivity()
 
         # ---- 15. effective radii, with the PROGNOSTIC droplet number ----------
         # The kernel applies WRF's mp_gt_driver:1476-1478 clamps and then the
@@ -1279,29 +1302,28 @@ def _apply_thompson_aerosol_call(
             "thompson_aerosol_sed_f32",
             "thompson_aerosol_state_f32",
         )
-        _mp28_dt_dev_box[0] = _tf32_mp28.sync_graph_dt(dt, _mp28_units)
-        if getattr(cfg, "thompson_cloud_surface_booking", False) is True:
-            # The booking's slots exist before a capture (a capture may not allocate them).
-            state.scratch(surface_shape, "mp_cloudnc")
-            state.scratch(surface_shape, "mp_cloudncv")
-            state.scratch(surface_shape, "mp_cloud_before_fast")
-        _MP28_GRAPH.run(
-            (nz, ny, nx, _mp28_units,
-             bool(getattr(cfg, "thompson_cloud_surface_booking", False) is True),
-             bool(effective_radii_due), bool(hail), bool(wrf39),
-             # The hail and WRF 3.9 kernels are not binary32 units and take the step as
-             # a scalar: their graphs are keyed by it.
-             (float(dt) if (wrf39 or hail) else None),
-             tuple(int(a.data.ptr) for a in (
-                 state.p, state.thb, state.thp, state.phb, state.php, state.qv,
-                 state.qc, state.qi, state.ni, state.qr, state.nr, state.qs,
-                 state.qg, state.nc, state.nwfa, state.nifa, state.w,
-                 state.h_diabatic, state.effc, state.effi, state.effs, th, pii,
-                 rainnc)),
-             id(state), _physics_graph.closure_key(_run_mp28_body)),
-            _run_mp28_body,
-            prologue=lambda: _tf32_mp28.set_graph_dt_active(_mp28_units, 1),
-            epilogue=lambda: _tf32_mp28.set_graph_dt_active(_mp28_units, 0))
+        with _tf32_mp28.graph_step(dt, _mp28_units) as _mp28_dt_dev_box[0]:
+            if getattr(cfg, "thompson_cloud_surface_booking", False) is True:
+                # The booking's slots exist before a capture (a capture may not allocate them).
+                state.scratch(surface_shape, "mp_cloudnc")
+                state.scratch(surface_shape, "mp_cloudncv")
+                state.scratch(surface_shape, "mp_cloud_before_fast")
+            _MP28_GRAPH.run(
+                (nz, ny, nx, _mp28_units,
+                 bool(getattr(cfg, "thompson_cloud_surface_booking", False) is True),
+                 bool(effective_radii_due), bool(hail), bool(wrf39),
+                 tuple(int(a.data.ptr) for a in (
+                     state.p, state.thb, state.thp, state.phb, state.php, state.qv,
+                     state.qc, state.qi, state.ni, state.qr, state.nr, state.qs,
+                     state.qg, state.nc, state.nwfa, state.nifa, state.w,
+                     state.h_diabatic, state.effc, state.effi, state.effs, th, pii,
+                     rainnc)),
+                 id(state), _physics_graph.closure_key(_run_mp28_body)),
+                _run_mp28_body,
+                prologue=lambda: _tf32_mp28.set_graph_dt_active(_mp28_units, 1),
+                epilogue=lambda: _tf32_mp28.set_graph_dt_active(_mp28_units, 0))
+        if refl_10cm_due:
+            reflectivity()
     else:
         _run_mp28_body()
     moist_physics_finish(state, cfg, th, dt)
@@ -1568,14 +1590,15 @@ extern "C" __global__ void thompson_aa_working_axpy(
 {
     const int idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= n) return;
-    out[idx] = fmaf(tendency[idx], dt_ptr[0], entry[idx]);
+    // WRF's two roundings.  Fused, cloud a step had wholly frozen or evaporated was left in twice as many cells.
+    out[idx] = __fadd_rn(entry[idx], __fmul_rn(tendency[idx], dt_ptr[0]));
 }
 """
 
 
 def _mp28_axpy_kernel():
-    """``out = entry + tendency * dt`` with the step read from device memory (one fused
-    multiply-add): the working values of the binary32 call."""
+    """``out = entry + tendency * dt`` with the step read from device memory, the product
+    rounded on its own as WRF rounds it: the working values of the binary32 call."""
     dev = int(cp.cuda.Device().id)
     k = _MP28_AXPY_MOD.get(dev)
     if k is None:

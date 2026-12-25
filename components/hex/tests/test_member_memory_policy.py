@@ -106,12 +106,14 @@ def test_spawned_suite_member_sets_policy_before_forecast(mode, monkeypatch):
     assert exc.value.code == 0 and seen == [mode]
 
 
-@pytest.mark.parametrize('count,expected', [(1, 'compact'), (2, 'shared-card')])
-def test_roster_selects_memory_policy_without_changing_parent(count, expected, monkeypatch, tmp_path):
+@pytest.mark.parametrize('count,parent,expected', [(1, 'single', 'compact'), (2, 'single', 'shared-card'),
+                                                 (1, 'shared-card', 'shared-card')])
+def test_roster_selects_memory_policy_without_changing_parent(count, parent, expected, monkeypatch, tmp_path):
+    # (1, shared-card): a member the ensemble door started alone on a card it shares keeps the shared-card layout
     import multiprocessing, os
     from woof.hex import multi_member, card_handoff
     members=[(f'm{i}', SimpleNamespace(out=tmp_path/f'm{i}')) for i in range(count)]
-    monkeypatch.setenv('WOOF_HEX_MEMBER_MEMORY', 'single')
+    monkeypatch.setenv('WOOF_HEX_MEMBER_MEMORY', parent)
     monkeypatch.setattr(card_handoff.CardGate, 'from_environ', lambda: None)
     monkeypatch.setattr(multi_member, 'roster_members', lambda args, door: members)
     monkeypatch.setattr(multi_member, 'admit_suite_group', lambda members, gate: {})
@@ -126,4 +128,4 @@ def test_roster_selects_memory_policy_without_changing_parent(count, expected, m
     monkeypatch.setattr(multiprocessing, 'get_context', lambda kind: SimpleNamespace(Process=Process))
     assert multi_member.run_suite_members(object(), object(), tmp_path, tmp_path) == 0
     assert seen == [expected]*count
-    assert os.environ['WOOF_HEX_MEMBER_MEMORY'] == 'single'
+    assert os.environ['WOOF_HEX_MEMBER_MEMORY'] == parent

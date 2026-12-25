@@ -112,12 +112,13 @@ SURFACE_EXTRA_FIELDS = {
 #: subset), and a series mixing the two byte modes was refused 80-146 s
 #: into the preparation.  Selected only where the index lists them, so a
 #: cycle that publishes none of them takes exactly the records it always
-#: did; four records, about 4.7 MB per hour.
+#: did; five records, about 4.9 MB per hour.
 OPTIONAL_SURFACE_FIELDS = (
     ("HPBL", "surface"),
     ("LCDC", "low cloud layer"),
     ("MCDC", "middle cloud layer"),
     ("HCDC", "high cloud layer"),
+    ("CNWAT", "surface"),
 )
 
 

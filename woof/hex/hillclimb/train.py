@@ -8,12 +8,11 @@ import json
 import math
 import os
 from pathlib import Path
-import shlex
 import subprocess
 import sys
 import time
 
-from . import ml
+from . import ml, pool
 from .bench_common import (bench_root, cases_table_sha256, cycle_datetime, nc_content_digest, select_cases,
                            sha256_file, valid_time, write_json)
 
@@ -227,14 +226,14 @@ def train(cases, out, *, root=None, steps=1, learning_rate=.001, seed=20261120, 
     center = out / "initial.npz"
     save_weights(center, ColumnPhysicsCorrector(seed=seed))
     folders = {}
-    template = os.environ.get("WOOF_HEX_HILLCLIMB_TRAIN_POOL") or os.environ.get("WOOF_HEX_HILLCLIMB_POOL", "")
     for cid, paths in inputs.items():
         folder = out / "work" / cid
         folders[cid] = folder
         spec = {**paths, "case": cid, "center": str(center), "work": str(folder), "steps": steps,
                 "duration_steps": duration_steps, "caps": m["caps"]}
         write_json(folder / "window.json", spec)
-        prefix = shlex.split(template.format(name="train-" + cid, vram=96000, host=90000, est=2700 * steps))
+        prefix = pool.prefix("train-" + cid, est_s=2700 * steps, vram_mib=96000, host_mib=90000,
+                             first=("GPUWM_HEX_HILLCLIMB_TRAIN_POOL",))
         env = dict(os.environ, GPUWM_NUMERICS="strict", WOOF_HEX_NUMERICS="strict")
         command = prefix + [sys.executable, "-m", "woof.hex.hillclimb.train", str(folder / "window.json")]
         with (folder / "window.log").open("w") as log:

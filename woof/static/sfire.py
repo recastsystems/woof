@@ -435,8 +435,8 @@ def _arguments(parser):
     parser.add_argument("config",type=Path,help="static REQUEST.json or resolved EXPERIMENT.toml")
     parser.add_argument("--domain",type=int,help="experiment domain grid_id; defaults to its only SFIRE domain")
     parser.add_argument("--request",type=Path,help="source routes, bound rasters and optional captured observed_perimeter JSON")
-    parser.add_argument("--output",type=Path,required=True)
-    parser.add_argument("--receipt",type=Path)
+    parser.add_argument("--output",type=Path,required=True, help="folder for the fire static files")
+    parser.add_argument("--receipt",type=Path, help="also write the preparation receipt to this file")
 
 
 def _run(args):

@@ -2019,6 +2019,10 @@ for _key, (_external, _units) in _SEAICE_OUTPUT.items():
 # The lake columns' 2-D history (woof.core.lake.LAKE_HISTORY), written only
 # under sf_lake_physics = 1.
 from woof.core.lake import LAKE_HISTORY as _LAKE_HISTORY
+from woof.core.lake import LAKE_MISSING as _LAKE_MISSING
+#: History fields that carry a declared ``missing_value`` attribute, and
+#: the value: their cells with no value hold it (finite) instead of NaN.
+HISTORY_MISSING_VALUES = dict(_LAKE_MISSING)
 #: The four that ARE WRF Registry state (package simple_lake); the other
 #: three say "no WRF Registry counterpart" in their descriptions.
 _LAKE_REGISTRY = {"LAKEDEPTH2D": "WRF v4.6.1 Registry/registry.lake:4",

@@ -182,7 +182,6 @@ def test_gpuwm_parent_without_tiles_or_with_fewer_is_refused(tmp_path):
 
 def test_child_of_a_gpuwm_mosaic_parent_runs_its_donor_cells_tiles(tmp_path):
     """Rebuilt by the shared door, each child cell gets its donor cell's tiles."""
-    from woof.core.nest_interp import mask_donor_index
     from woof.core.noah_mosaic_door import attach_noah_mosaic_to_driver
 
     parent = _wrf_file(tmp_path / "wrfout_d01", ny=PNY, nx=PNX)
@@ -194,8 +193,8 @@ def test_child_of_a_gpuwm_mosaic_parent_runs_its_donor_cells_tiles(tmp_path):
                                parent_restart=ckpt, placement=placement)
     assert got["processed"] is True and "checkpoint" in got["source"]
     assert got["landusef"].shape == (NCAT, NY, NX)
-    ci, _ = mask_donor_index(NX, 3, 4)
-    cj, _ = mask_donor_index(NY, 3, 4)
+    # Child cells 0, 1, 2 lie in 1-based parent cell 4, the next three in 5.
+    ci, cj = (3 + np.arange(n) // 3 for n in (NX, NY))
     child = _Driver(landmask[np.ix_(cj, ci)], ivgtyp[np.ix_(cj, ci)])
     attach_noah_mosaic_to_driver(
         child, _cfg(), landusef=got["landusef"], processed=True,
@@ -262,8 +261,6 @@ def test_surface_file_takes_the_files_landusef_as_real_exe_left_it(tmp_path):
 
 
 def test_parent_history_landusef_is_copied_from_the_donor_cell(tmp_path):
-    from woof.core.nest_interp import mask_donor_index
-
     parent_luf = _fractions(PNY, PNX, seed=3)
     parent = _wrf_file(tmp_path / "wrfout_d01", ny=PNY, nx=PNX,
                        landusef=parent_luf)
@@ -272,8 +269,8 @@ def test_parent_history_landusef_is_copied_from_the_donor_cell(tmp_path):
         parent_grid_ratio=3, i_parent_start=4, j_parent_start=4)
     got = child_mosaic_landuse(_cfg(), surface=_surface(),
                                parent_frame=parent, placement=placement)
-    ci, _ = mask_donor_index(NX, 3, 4)
-    cj, _ = mask_donor_index(NY, 3, 4)
+    # Child cells 0, 1, 2 lie in 1-based parent cell 4, the next three in 5.
+    ci, cj = (3 + np.arange(n) // 3 for n in (NX, NY))
     assert got["processed"] is True
     for j in range(NY):
         for i in range(NX):

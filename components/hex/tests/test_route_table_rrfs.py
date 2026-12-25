@@ -229,3 +229,261 @@ def test_rrfs_row_writes_its_streams_with_the_fork_contract():
     assert route_table.stream_contract(None).registry is v842.registry
     assert load_table()['mpasphys_rrfs']['streams_parser'] == 'woof.hex.mpasphys.rrfs.stream_xml_rrfs:stream_tree'
     assert route_table.output_diagnostics_type(hrrrv5).__name__ == 'ForkOutputDiagnostics'
+
+
+@pytest.mark.parametrize("changes", [
+    ("config_gwdo_scheme=off",),
+    ("config_microp_scheme=mp_nssl2m", "config_convection_scheme=cu_ntiedtke"),
+    ("config_microp_scheme=mp_nssl2m", "config_convection_scheme=cu_grell_freitas_li"),
+    ("config_microp_scheme=mp_nssl2m", "config_convection_scheme=cu_grell_freitas"),
+    ("config_microp_scheme=mp_thompson",),
+    ("config_microp_scheme=mp_thompson", "config_convection_scheme=cu_grell_freitas"),
+    ("config_microp_scheme=mp_wsm6",), ("config_lsm_scheme=sf_noah",),
+    ("config_convection_scheme=cu_kain_fritsch",), ("config_convection_scheme=cu_tiedtke",),
+    ("config_microp_scheme=mp_kessler",),
+    ("config_microp_scheme=mp_thompson_aerosols", "config_convection_scheme=cu_kain_fritsch"),
+    ("config_pbl_scheme=bl_ysu",), ("config_pbl_scheme=bl_myj",),
+    ("config_pbl_scheme=bl_ysu", "config_microp_scheme=mp_thompson", "config_convection_scheme=cu_kain_fritsch"),
+    ("config_gwdo_scheme=bl_ysu_gwdo",), ("config_pbl_scheme=bl_ysu", "config_gwdo_scheme=bl_ysu_gwdo"),
+    ("config_pbl_scheme=bl_mynn",), ("config_pbl_scheme=bl_ysu", "config_sfclayer_scheme=sf_monin_obukhov"),
+    ("config_gwdo_scheme=bl_kim_gwdo",), ("config_pbl_scheme=bl_ysu", "config_gwdo_scheme=bl_kim_gwdo"),
+    ("config_pbl_scheme=bl_mynn", "config_microp_scheme=mp_thompson", "config_convection_scheme=cu_grell_freitas")])
+def test_hrrrv5_takes_one_scheme_at_a_time(changes):
+    # Until 0.7.16 the row admitted whole selections only, so each of these was sent to a native MPAS library.
+    from woof.hex.mpasphys.forecast_v842 import forecast_args_slot_refusal
+    assert forecast_args_slot_refusal(["--physics-suite=hrrrv5", *(f"--physics={item}" for item in changes)],
+                                      nominal_dx_m=3000.0) is None
+
+
+@pytest.mark.parametrize("change", ["config_lsm_scheme=sf_noahmp"])
+def test_hrrrv5_still_refuses_what_is_not_connected_by_name(change, monkeypatch):
+    from woof.hex.mpasphys.forecast_v842 import forecast_args_slot_refusal
+    monkeypatch.delenv("MPAS_NATIVE_LIBRARY", raising=False)     # a named native library takes the slot on the processor
+    said = forecast_args_slot_refusal(["--physics-suite=hrrrv5", f"--physics={change}"], nominal_dx_m=3000.0)
+    assert change.partition("=")[2] in said and "--physics config_" in said
+
+
+def test_a_target_that_lists_schemes_admits_each_with_each(monkeypatch):
+    monkeypatch.setattr(route_table, "resident_row", lambda config: {"targets": [
+        {"microphysics": "a", "gwdo": "off"}, {"microphysics": ["a", "b"], "gwdo": ["off", "on"]}]})
+    assert route_table.resident_targets(None) == (
+        {"microphysics": "a", "gwdo": "off"}, {"microphysics": "a", "gwdo": "on"},
+        {"microphysics": "b", "gwdo": "off"}, {"microphysics": "b", "gwdo": "on"})
+
+
+@pytest.mark.parametrize("table_key", ["mpasphys_rrfs", "mpasphys_rrfs_44c0849"])
+def test_another_boundary_layer_on_hrrrv5_takes_the_cloud_and_surface_layer_it_runs_with(table_key):
+    # hrrrv5's cloud fraction and surface layer are MYNN's.  With YSU or MYJ the fork stops on them unless the namelist
+    # names others, so --physics config_pbl_scheme=bl_ysu stopped on "fork cld_fraction_mynn requires a MYNN PBL".
+    ysu = resolve_namelist(deck('hrrrv5', config_pbl_scheme="'bl_ysu'"), default_backend='hex-cuda', table_key=table_key)
+    assert (ysu.selectors['cloudiness'], ysu.selectors['surface_layer']) == ('cld_fraction', 'sf_monin_obukhov_rev')
+    myj = resolve_namelist(deck('hrrrv5', config_pbl_scheme="'bl_myj'"), default_backend='hex-cuda', table_key=table_key)
+    assert (myj.selectors['cloudiness'], myj.selectors['surface_layer']) == ('cld_fraction', 'sf_myj')
+    named = resolve_namelist(deck('hrrrv5', config_pbl_scheme="'bl_ysu'", config_radt_cld_scheme="'cld_incidence'",
+                                  config_sfclayer_scheme="'sf_monin_obukhov'"), table_key=table_key)
+    assert (named.selectors['cloudiness'], named.selectors['surface_layer']) == ('cld_incidence', 'sf_monin_obukhov')
+    with pytest.raises(ValueError, match="name another cloud fraction"):
+        resolve_namelist(deck('hrrrv5', config_pbl_scheme="'bl_ysu'", config_radt_cld_scheme="'cld_fraction_mynn'"),
+                         table_key=table_key)
+    with pytest.raises(ValueError, match="name config_sfclayer_scheme=sf_monin_obukhov_rev"):
+        resolve_namelist(deck('hrrrv5', config_pbl_scheme="'bl_ysu'", config_sfclayer_scheme="'sf_mynnsfclay'"),
+                         table_key=table_key)
+
+
+def test_the_wind_maxima_under_an_echo_run_with_a_microphysics_that_makes_no_echo(monkeypatch):
+    # Kessler has no radar reflectivity: hrrrv5 with mp_kessler stopped at its first diagnostics update.
+    import sys
+    from types import SimpleNamespace
+    from woof.hex.mpasdiag import convective_rrfs as cr
+    monkeypatch.setitem(sys.modules, "cupy", np)
+    module = object.__new__(cr.ConvectiveDiagnosticsModule)
+    m, d, p = {"zgrid": np.zeros((4, 3))}, {"uReconstructZonal": np.ones((3, 2)), "uReconstructMeridional": np.ones((3, 2)),
+                                            "pressure_p": np.zeros((3, 2), np.float32)}, {}
+    module.mesh, module.diag, module.physics = m, d, p
+    module.pools = {"mesh": m, "diag": d, "diag_physics": p, "state": {}}
+    module.driver = SimpleNamespace(update_mask=1 << cr.FIELDS.index("wind02_max"), n_solve=2)
+    arrays = module._arrays()
+    assert arrays["refl10cm"].shape == (3, 2) and (arrays["refl10cm"] == -35.0).all()
+    assert arrays["uReconstructZonal"] is d["uReconstructZonal"]
+
+
+def test_kain_fritsch_on_hrrrv5_ends_its_clouds_as_the_fork_does():
+    # The fork's update_convection_step1 is MPAS-A's word for word.  The RRFS glue had no operation for it, so
+    # Kain-Fritsch was refused on hrrrv5 (a column would have kept its tendencies and rain after its cloud ended).
+    from types import SimpleNamespace
+    from woof.hex.mpasphys.rrfs.resident_rrfs import ResidentPhysicsGlue
+    words = {}
+
+    class Pools(dict):
+        def field(self, pool, name):
+            return words.setdefault((pool, name), np.zeros(3, np.float32))
+
+        def commit(self):
+            words["committed"] = True
+
+    glue = object.__new__(ResidentPhysicsGlue)
+    glue.provider, glue.nlev, glue.ncells = Pools(scalar_state={"dt_dyn": 18.0}), 2, 3
+    launched = []
+    glue._launch = lambda name, source, args: launched.append((name, args))
+    glue.convection_step1(SimpleNamespace(options={"config_convection_scheme": "cu_kain_fritsch"}))
+    assert [name for name, _ in launched] == ["resident_kf_step1"] and words["committed"]
+    assert launched[0][1][:3] == (2, 3, np.float32(18.0))
+    assert launched[0][1][3] is words["tend_physics", "rthcuten"] and launched[0][1][-1] is words["diag_physics", "cutop"]
+    launched.clear()
+    glue.convection_step1(SimpleNamespace(options={"config_convection_scheme": "cu_ntiedtke"}))
+    assert launched == []
+
+
+@pytest.mark.parametrize("scheme", ["mp_thompson_aerosols", "mp_kessler"])
+def test_hrrrv5_starts_kessler_and_aerosol_aware_thompson_as_the_fork_does(scheme):
+    # Fork init_microphysics: Thompson's droplet numbers and, for the aerosol-aware form, its aerosol profiles;
+    # nothing for Kessler.  Both reached the route's gap before.
+    from types import SimpleNamespace
+    from woof.hex.mpasphys.rrfs.framework_init_rrfs import FrameworkInitializationRRFS
+    calls, written = [], {}
+    target = SimpleNamespace(
+        configs={"config_microp_scheme": scheme, "config_do_restart": False},
+        session=SimpleNamespace(config=SimpleNamespace(table_key="mpasphys_rrfs_44c0849"), device_pools=None),
+        dimensions={"nCellsSolve": 2},
+        field=lambda pool, name: np.array([1, 0]) if name == "landmask" else np.zeros(2, np.float32),
+        write=lambda pool, name, value, count: written.setdefault(name, value),
+        initialize_thompson_aerosols=lambda: calls.append("aerosols"),
+        _gap=calls.append)
+    FrameworkInitializationRRFS.initialize_microphysics(target)
+    if scheme == "mp_kessler":
+        assert calls == [] and written == {}
+    else:
+        assert calls == ["aerosols"] and written["nt_c"].tolist() == [300e6, 100e6]
+
+
+def test_myj_on_hrrrv5_starts_its_lowest_layer_as_the_fork_does():
+    # MYJSFCINIT writes lowlyr = 1; the route left the Registry's 0, and hrrrv5 with bl_myj went unstable at step 1.
+    from types import SimpleNamespace
+    from woof.hex.mpasphys.rrfs.framework_init_rrfs import FrameworkInitializationRRFS
+    for scheme, expected in (("sf_myj", {"lowlyr": (1, 5)}), ("sf_monin_obukhov_rev", {}), ("sf_mynnsfclay", {})):
+        written = {}
+        target = SimpleNamespace(configs={"config_sfclayer_scheme": scheme}, dimensions={"nCells": 5},
+                                 write=lambda pool, name, value, count: written.setdefault(name, (int(value), count)))
+        FrameworkInitializationRRFS.initialize_surface_layer(target)
+        assert written == expected, scheme
+
+
+def test_tempo_on_hrrrv5_reads_no_boundary_layer_cloud_under_ysu_or_myj():
+    # qc_bl and cldfrac_bl are MYNN's alone; hrrrv5 with bl_ysu stopped at its first TEMPO call (KeyError).
+    from types import SimpleNamespace
+    from woof.hex.mpasphys.rrfs.tempo_v303 import _pbl_carriers
+
+    class Pool(dict):
+        def __getitem__(self, name):
+            if name not in self:
+                raise KeyError(f"diag_physics.{name}")
+            return dict.__getitem__(self, name)
+
+    mynn = Pool(qc_bl=np.full((2, 3), 1e-4, np.float32), cldfrac_bl=np.full((2, 3), 0.5, np.float32))
+    stacked = _pbl_carriers(_Provider(np, mynn), {}, (2, 3))
+    assert stacked.shape == (2, 2, 3) and stacked[0, 0, 0] == np.float32(1e-4) and stacked[1, 0, 0] == 0.5
+    resource = {}
+    none = _pbl_carriers(_Provider(np, Pool()), resource, (2, 3))
+    assert none.shape == (2, 2, 3) and none.dtype == np.float32 and not none.any()
+    assert _pbl_carriers(_Provider(np, Pool()), resource, (2, 3)) is none
+
+
+class _Provider(dict):
+    def __init__(self, cp, diag_physics):
+        super().__init__(diag_physics=diag_physics)
+        self.cp = cp
+
+
+def test_kessler_on_hrrrv5_reads_graupel_as_the_fork_does(monkeypatch):
+    # qg has index -1 under mp_kessler with MYNN; the fork reads it anyway, and the preparation stopped on it.
+    from types import SimpleNamespace
+    import woof.hex.cuda_physics_prep_v841 as prep
+    from woof.hex.mpasphys.rrfs import glue_plan
+    from woof.hex.mpasphys.rrfs.driver_rrfs import ResidentDriverPreparation
+    from woof.hex.mpasphys.resident_v842 import _ABSENT_SPECIES
+
+    class Plan:
+        def __init__(self, name):
+            self.copies = []
+        def copy(self, dst, src):
+            self.copies.append((dst, src))
+        def fill(self, dst, value):
+            pass
+        def build(self):
+            pass
+        def __call__(self):
+            for dst, src in self.copies:
+                dst[...] = src
+
+    monkeypatch.setattr(glue_plan, "CopyPlan", Plan)
+    monkeypatch.setattr(prep, "_device_pointer_table", lambda cp, arrays: None)
+    names = ("qv", "qc", "qr", "qi", "qs", "qnr")
+    nz, nc = 2, 3
+    scalars = np.arange(len(names) * nz * nc, dtype=np.float32).reshape(len(names), nz, nc)
+    arrays = {}
+
+    class Pools(dict):
+        level = 0
+        def field(self, pool, name):
+            return scalars if name == "scalars" else arrays.setdefault((pool, name), np.zeros((nz + 1, nc), np.float32))
+        def prepared(self, name):
+            return arrays.setdefault(("prepared", name), np.zeros((nz + 1, nc), np.float32))
+        def commit(self):
+            pass
+
+    glue = SimpleNamespace(provider=Pools(scalar_state={f"f_{n}": 0 for n in ("nc", "ni", "nifa", "nwfa")}),
+                           cp=np, nlev=nz, ncells=nc, names=names,
+                           cache=SimpleNamespace(raw_kernel=lambda *a, **k: None))
+    launched = []
+    glue._launch = lambda name, source, args: launched.append((name, source, args))
+    call = SimpleNamespace(options={"config_microp_scheme": "mp_kessler", "config_pbl_scheme": "bl_mynnedmf"})
+    prepared = ResidentDriverPreparation(glue, call)
+    assert prepared.absent == [(5, "qg")]
+    prepared.kernels, prepared.plan = [], lambda: None
+    prepared._run_eager()
+    assert [(name, source) for name, source, _ in launched] == [("resident_absent_species", _ABSENT_SPECIES)]
+    args = launched[0][2]
+    assert args[:3] == (nz, nc, len(names)) and args[3] is scalars
+    mass = prepared.mass_args[6]
+    assert np.shares_memory(args[4], mass[5]) and args[4].shape == (nz, nc) and (mass[:3] == scalars[:3]).all() and (mass[3:5] == scalars[3:5]).all()
+
+
+def test_the_v842_thompson_and_wsm6_slots_run_the_forks_own_files():
+    slot = load_table()["mpasphys_rrfs_44c0849"]["slots"]["microphysics"]
+    assert slot["cuda_entries"]["mp_thompson"]["module"] == "thompson_v842"
+    assert slot["cuda_entries"]["mp_wsm6"]["module"] == "wsm6_v842"
+    assert slot["cuda_entries"]["mp_thompson_aerosols"]["module"] == "thompson_aero_v842"
+    assert "byte-identical" in slot["source_identity"] and "mp_kessler runs MPAS-Model v8.4.2's" in slot["source_identity"]
+    convection = load_table()["mpasphys_rrfs_44c0849"]["slots"]["convection"]
+    assert {convection["cuda_entries"][name]["module"] for name in ("cu_kain_fritsch", "cu_tiedtke")} == {
+        "kain_fritsch_v842", "tiedtke_v842"}
+
+
+def test_every_scheme_of_the_row_declares_only_corrections_its_driver_takes():
+    # The driver refuses the others when it registers the slot, which is after the start has been read.
+    from woof.hex.mpasphys.rrfs.driver_rrfs import FORK_CORRECTIONS
+    for name, slot in load_table()["mpasphys_rrfs_44c0849"]["slots"].items():
+        for scheme, entry in (slot.get("cuda_entries") or {}).items():
+            assert set(entry.get("corrections", ())) <= set(FORK_CORRECTIONS), (name, scheme)
+
+
+def test_the_start_of_noah_on_hrrrv5_has_noahs_four_layers():
+    from woof.hex.init_physics import init_selection
+    ruc = init_selection("hrrrv5", None)
+    noah = init_selection("hrrrv5", None, overrides=["config_lsm_scheme=sf_noah"])
+    assert (ruc["land_surface"], ruc["producer"][1]["soil"]["n_soil_layers"]) == ("ruc", 9)
+    assert (noah["land_surface"], noah["producer"][1]["soil"]["n_soil_layers"]) == ("noah", 4)
+    assert init_selection("hrrrv5", "noah")["producer"][1]["soil"] == noah["producer"][1]["soil"]
+    assert noah["producer"][1]["vertical"] == ruc["producer"][1]["vertical"]
+
+
+@pytest.mark.parametrize("levels, land", [(9, "ruc"), (4, "noah"), (None, "ruc")])
+def test_the_boundaries_read_the_soil_their_start_was_written_with(tmp_path, levels, land):
+    import netCDF4
+    from woof.hex.mpasphys.rrfs.cold_start_rrfs import producer_for_suite, producer_of_start
+    path = tmp_path / "init.nc"
+    with netCDF4.Dataset(path, "w") as data:
+        data.createDimension("nCells", 2)
+        if levels:
+            data.createDimension("nSoilLevels", levels)
+    assert producer_of_start(producer_for_suite("hrrrv5"), path)[1]["soil"]["land_surface"] == land

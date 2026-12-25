@@ -5,7 +5,58 @@ This entry runs between steps and never advances the prognostic state.
 """
 from woof.core import constants as c
 
-def _nssl_reflectivity(state, temperature, pressure, cfg=None):
+#: Cells of the first frame's NSSL numbers held at once (16 float32 fields: 128 MB).
+_NSSL_FIRST_FRAME_CELLS = 2 * 1024 * 1024
+
+
+def _nssl_first_frame(state, cfg, mode, rho, t, refl, shapes):
+    """The start frame's echo, with the numbers the scheme's first step gives the start's masses.
+
+    THE BREAKAGE THIS PREVENTS (22 Dec 2026, a ten-member 3 km ensemble over Oklahoma): an analysis holds rain, snow and
+    graupel masses and none of NSSL's numbers, and radardd02 draws no species without one. The NSSL member's first map
+    was 0 dBZ everywhere where the member beside it, from the same start, had 6,224 cells over 20 dBZ, and the ensemble's
+    chances and lowest value at the start hour were wrong with it. The scheme numbers these masses itself at its first
+    step (calcnfromq); here that same kernel does it for the frame alone, a few levels at a time. The state is not
+    written, so the forecast is what it was. A species that has its number keeps it.
+    """
+    import cupy as cp
+    import numpy as np
+
+    from woof.core import nssl2_driver_support as driver
+    from woof.core.nssl2_contract import nssl2_background_ccn_per_kg, nssl2_cccn_concentration
+    from woof.core.nssl2_diagnostics import launch_radardd02
+    from woof.core.nssl2_shape import shape_kernel
+
+    nz, ny, nx = refl.shape
+    levels = max(1, min(nz, _NSSL_FIRST_FRAME_CELLS // (ny * nx)))
+    cccn = getattr(cfg, "nssl_cccn", 0.5e9)
+    own_cccn = nssl2_cccn_concentration(cccn) != np.float32(0.5e9)
+    kernel = shape_kernel("nssl2_driver_support", "nssl2_driver_gather_initialize", shapes,
+                          (("NSSL2_VARIABLE_CCCN", 1),) if own_cccn else ())
+    background = (nssl2_background_ccn_per_kg(cccn),) if own_cccn else ()
+    # A frame staged from a host domain does not bring the drop and nucleus numbers, and no echo reads them.
+    fields = [getattr(state, name) if name not in ("qndrop", "qnn") else getattr(state, name, None)
+              for name in driver.NSSL2_DRIVER_FIELDS]
+    fields = [state.qc if value is None else value for value in fields]
+    slab = cp.empty((driver._FIELD_COUNT, levels, ny, nx), dtype=cp.float32)
+    for first in range(0, nz, levels):
+        part = slice(first, min(first + levels, nz))
+        size = (part.stop - part.start) * ny * nx
+        held = slab[:, :part.stop - part.start]
+        if held.shape != slab.shape:
+            held = slab.ravel()[:driver._FIELD_COUNT * size].reshape(held.shape)
+        kernel(((size + driver._ELEMENT_TPB - 1) // driver._ELEMENT_TPB,), (driver._ELEMENT_TPB,),
+               (rho[part], *(value[part] for value in fields), *(state.qv[part],) * 4, held, np.float32(1.0),
+                np.int32(1), np.int32(0), np.int32(size), np.int32(mode.predicted_ccn), *background))
+        launch_radardd02(
+            rho[part], t[part], *(held[at] for at in (
+                driver._QR, driver._QI, driver._QS, driver._QG, driver._QH, driver._NR, driver._NI, driver._NS,
+                driver._NG, driver._NH, driver._VG, driver._VH)),
+            refl[part], output_due=True, concentration_space=True, shapes=shapes)
+    return refl
+
+
+def _nssl_reflectivity(state, temperature, pressure, cfg=None, *, frame=None):
     """``mp_physics=18`` through the product's own NSSL diagnostic.
 
     Not a fourth Z formula and not a mapping onto Morrison: the same
@@ -21,10 +72,15 @@ def _nssl_reflectivity(state, temperature, pressure, cfg=None):
     per unit mass of dry air (``concentration_space=False``), which is what
     a ``DomainState`` carries; the coordinator passes ``True`` because it
     hands over the scheme's internal per-volume slab.
+
+    ``frame`` is :func:`diagnose`'s: the start frame's masses have no numbers
+    yet and take the scheme's own (:func:`_nssl_first_frame`).
     """
+    mode = None
     if cfg is not None:
         from woof.core.nssl2_contract import resolve_nssl2_mode_for_config
-        if not resolve_nssl2_mode_for_config(cfg).two_moment:
+        mode = resolve_nssl2_mode_for_config(cfg)
+        if not mode.two_moment:
             from woof.core.nssl1 import reflectivity
             return reflectivity(state,cfg,temperature,pressure)
     import cupy as cp
@@ -48,10 +104,12 @@ def _nssl_reflectivity(state, temperature, pressure, cfg=None):
     else:
         t = temperature
     refl = state.scratch(shape, "refl_10cm")
+    shapes = (getattr(cfg, "nssl_alphah", 0.0), getattr(cfg, "nssl_alphahl", 1.0))
+    from woof.core.refl import START_FRAME          # noqa: PLC0415
+    if frame == START_FRAME and mode is not None:
+        return _nssl_first_frame(state, cfg, mode, rho, t, refl, shapes)
     diagnose_radardd02_if_due(state, rho, t, refl, output_due=True,
-                              concentration_space=False,
-                              shapes=(getattr(cfg, "nssl_alphah", 0.0),
-                                      getattr(cfg, "nssl_alphahl", 1.0)))
+                              concentration_space=False, shapes=shapes)
     return refl
 
 
@@ -121,6 +179,8 @@ def _thompson_graupel_number(state, temperature, pressure, *,
         launch_classic_graupel_number_finalize,
         launch_classic_graupel_number_init,
     )
+    from woof.core.thompson_f32 import route_launches  # noqa: PLC0415
+    route_launches()
 
     shape = tuple(state.p.shape)
     if temperature is None:
@@ -203,9 +263,16 @@ def thompson_generation(cfg) -> str:
 
 
 
-def diagnose(state, cfg):
-    """Run the scheme's own diagnostic over a resident GPU state."""
+def diagnose(state, cfg, *, frame=None):
+    """Run the scheme's own diagnostic over a resident GPU state.
+
+    ``frame`` is :func:`woof.core.refl.compute_refl_10cm`'s: which history
+    frame this is, or ``None`` for an operator's call.
+    """
     import cupy as cp
+    from woof.core import moment_refl
+    if int(cfg.mp_physics) in moment_refl.SCHEMES:
+        return moment_refl.reflectivity(state, cfg)
     if int(cfg.mp_physics) == 97:
         from woof.core.mp_column_schemes import reflectivity
         return reflectivity(state, cfg)
@@ -228,7 +295,7 @@ def diagnose(state, cfg):
         from woof.core.milbrandt2 import reflectivity
         return reflectivity(state)
     if int(cfg.mp_physics) == 18:
-        return _nssl_reflectivity(state, None, None, cfg)
+        return _nssl_reflectivity(state, None, None, cfg, frame=frame)
     from woof.core.wsm_family import family_selectors, row, launch_refl10cm
     if int(cfg.mp_physics) in family_selectors():
         mp = int(cfg.mp_physics)
@@ -257,4 +324,4 @@ def diagnose(state, cfg):
             aerosol=int(cfg.mp_physics) == 28)
     from woof.core.refl import compute_refl_10cm
     return compute_refl_10cm(state, cfg, temperature=temperature, pressure=pressure,
-                             thompson_graupel_number=shadow)
+                             thompson_graupel_number=shadow, frame=frame)

@@ -107,6 +107,91 @@ fn extraction_refuses_to_clobber_an_existing_output() {
     assert_eq!(fs::read(output).unwrap(), b"existing user data");
 }
 
+/// A stopped download starts again from the first time it lacks, and a longer window reads only the
+/// times the shorter file does not hold. The stop is a chunk of the second time that is not there yet.
+#[test]
+fn a_stopped_extraction_and_a_longer_window_read_only_the_missing_times() {
+    let whole = Fixture::new();
+    assert!(whole.extract().status.success());
+    // Every value and mask of both times, by their bits.
+    let contents = |path: PathBuf| -> Vec<u64> {
+        let file = netcrust::File::open(path).unwrap();
+        let mut words: Vec<u64> = file.read_f64("time").unwrap().iter().map(|value| value.to_bits()).collect();
+        for time in 0..2 {
+            for name in ["T", "missing__T"] {
+                let record = file.read_array_f64_record_or_all(name, time).unwrap();
+                words.extend(record.values().iter().map(|value| value.to_bits()));
+            }
+        }
+        words
+    };
+    let wanted = contents(whole.0.join("forcing.nc"));
+
+    // One chunk a time, the second withheld: the first time is kept and the run stops.
+    let split = |fixture: &Fixture| {
+        let field = fixture.0.join("store/temperature");
+        let bytes = fs::read(field.join("0.0.0.0")).unwrap();
+        let (first, second) = bytes.split_at(bytes.len() / 2);
+        let mut meta: Value = serde_json::from_slice(&fs::read(field.join(".zarray")).unwrap()).unwrap();
+        meta["chunks"] = json!([1, 2, 2, 4]);
+        write_json(&field.join(".zarray"), meta);
+        fs::write(field.join("0.0.0.0"), first).unwrap();
+        fs::write(field.join("1.0.0.0"), &second[..second.len() - 8]).unwrap();
+        second.to_vec()
+    };
+    let request = |fixture: &Fixture, times: usize, extra: Value| {
+        let mut request: Value = serde_json::from_slice(&fs::read(fixture.0.join("request.json")).unwrap()).unwrap();
+        request["times"] = json!(&request["times"].as_array().unwrap()[..times]);
+        for (key, value) in extra.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        write_json(&fixture.0.join("run.json"), request);
+        fixture.0.join("run.json")
+    };
+    let run = |fixture: &Fixture, request: &Path, name: &str| {
+        Command::new(env!("CARGO_BIN_EXE_rw_zarr")).arg("extract").arg(request)
+            .arg(fixture.0.join(name)).output().unwrap()
+    };
+    let same = |fixture: &Fixture, name: &str| contents(fixture.0.join(name)) == wanted;
+
+    let stopped = Fixture::new();
+    let second = split(&stopped);
+    let keep = json!({"keep_times": stopped.0.join("kept")});
+    let path = request(&stopped, 2, keep);
+    assert!(!run(&stopped, &path, "stopped.nc").status.success());
+    assert_eq!(fs::read_dir(stopped.0.join("kept")).unwrap().count(), 1);
+    fs::write(stopped.0.join("store/temperature/1.0.0.0"), &second).unwrap();
+    fs::remove_file(stopped.0.join("store/temperature/0.0.0.0")).unwrap();
+    let again = run(&stopped, &path, "again.nc");
+    assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
+    let report: Value = serde_json::from_slice(&again.stdout).unwrap();
+    assert_eq!(report["reused_times"], json!(["2020-01-01 00:00:00"]));
+    assert!(same(&stopped, "again.nc"));
+
+    // A kept time whose bytes changed is not used: its chunk is gone, so the run says the field.
+    let kept = fs::read_dir(stopped.0.join("kept")).unwrap()
+        .map(|entry| entry.unwrap().path()).min().unwrap();
+    let mut bytes = fs::read(&kept).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&kept, bytes).unwrap();
+    fs::remove_file(stopped.0.join("store/temperature/1.0.0.0")).unwrap();
+    let damaged = run(&stopped, &path, "damaged.nc");
+    let report = String::from_utf8_lossy(&damaged.stderr).into_owned();
+    assert!(!report.contains("00:00:00 1/2 kept"), "{report}");
+
+    let longer = Fixture::new();
+    let second = split(&longer);
+    assert!(run(&longer, &request(&longer, 1, json!({})), "short.nc").status.success());
+    fs::write(longer.0.join("store/temperature/1.0.0.0"), &second).unwrap();
+    fs::remove_file(longer.0.join("store/temperature/0.0.0.0")).unwrap();
+    let path = request(&longer, 2, json!({"reuse": [longer.0.join("short.nc")]}));
+    let result = run(&longer, &path, "long.nc");
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["reused_times"], json!(["2020-01-01 00:00:00"]));
+    assert!(same(&longer, "long.nc"));
+}
+
 impl Fixture {
     fn set_attr(&self, array: &str, name: &str, value: Value) {
         let path = self.0.join(format!("store/{array}/.zattrs"));

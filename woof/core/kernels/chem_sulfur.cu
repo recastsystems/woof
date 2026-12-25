@@ -25,6 +25,11 @@ __device__ float chem_cossza(int doy, float hour, float lon, float lat) {
     if (c < 0.f) c = 0.f;
     return c;
 }
+#ifdef CHEM_REAL_STEP
+#define CHEM_STEP_SECONDS dt
+#else
+#define CHEM_STEP_SECONDS (float)((int)dt)
+#endif
 extern "C" __global__ void chem_sulfur_solar_init(
     const float* lat, const float* lon, float* tcosz, float* ttday,
     int nc, float dt, float gmt, int julday) {
@@ -32,7 +37,13 @@ extern "C" __global__ void chem_sulfur_solar_init(
     if (col >= nc) return;
     float rlat = FDIV(FMUL(lat[col],3.1415926535590f),180.f);
     float sum = 0.f, day = 0.f;
+    // WRF counts a day's steps with the whole seconds of the step: at 2.5 s it
+    // sums 43200 steps, 30 hours. CHEM_REAL_STEP counts 24 hours.
+#ifdef CHEM_REAL_STEP
+    int ndystep = (int)(86400.f / dt + .5f);
+#else
     int ndystep = 86400 / (int)dt;
+#endif
     for (int n=1; n<=ndystep; ++n) {
         float xtime = FDIV(FMUL((float)n,dt),60.f);
         int ixhour = (int)FADD(gmt,.01f) + (int)FDIV(xtime,60.f);
@@ -135,9 +146,9 @@ extern "C" __global__ void chem_sulfur_gocart(
                                  FSUB(1.f,FDIV(ttday[col],86400.f)));
         double pso2,pmsa;
         chem_dms(tc,(double)temp[idx],(double)rho[idx],oh,no3,cosz,
-                 (float)((int)dt),&pso2,&pmsa);
+                 CHEM_STEP_SECONDS,&pso2,&pmsa);
         double pso4=chem_so2(tc,(double)temp[idx],(double)rho[idx],oh,
-                           (double)backg_h2o2[idx],cloud,(float)((int)dt),pso2);
+                           (double)backg_h2o2[idx],cloud,CHEM_STEP_SECONDS,pso2);
         // chem_so4:608-679 and chem_msa:683-752.
         tc[2]=fmax(DADD(tc[2],pso4),1.e-32);
         tc[3]=fmax(DADD(tc[3],pmsa),1.e-32);

@@ -114,6 +114,22 @@ pub struct LbcConfig {
     /// [`scalars::AbsentNumbers`].
     #[serde(default="absent_numbers_default",deserialize_with="absent_numbers")]
     pub absent_numbers: scalars::AbsentNumbers,
+    /// Put the cloud and rain a first guess has for the whole column on the layers, where it has none by level
+    /// ([`crate::column_cloud`]).  False is the fork, which has no such step.
+    #[serde(default)]
+    pub column_cloud: bool,
+    /// Balance each column with the weight of the hydrometeors the file carries, as the start's condensate balance
+    /// does ([`crate::lbc::condensate`]).  False is the fork, which balances on vapour alone.
+    #[serde(default)]
+    pub condensate_load: bool,
+    /// Give graupel that arrives without a number TEMPO's own number and its volume ([`scalars::tempo_graupel`]).
+    /// False is the fork, which writes a number and no volume.
+    #[serde(default)]
+    pub tempo_graupel: bool,
+    /// The steps the start beside these files took on the air of a source with few levels ([`crate::source_air`]);
+    /// none of them is the fork. The rows that only a start has are passed over.
+    #[serde(default)]
+    pub corrections: crate::corrections::Corrections,
 }
 fn climatology_default() -> bool { true }
 fn absent_numbers_default()->scalars::AbsentNumbers {scalars::AbsentNumbers::FromMass}
@@ -151,8 +167,14 @@ pub struct IntervalReceipt {
     /// were diagnosed from mass at this time (`[nr, nc, ni]`).
     pub absent_numbers: String,
     pub numbers_from_mass: [u64; 3],
+    /// Points given a graupel volume (`tempo_graupel`).
+    pub graupel_volumes: u64,
     /// First-guess RH values below zero read as zero (`hinterp::zero_negative_relhum`).
     pub relhum_negative_zeroed: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column_cloud: Option<crate::column_cloud::Receipt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_air: Option<crate::source_air::Receipt>,
 }
 
 /// The whole run's receipt.
@@ -177,6 +199,8 @@ pub struct LbcReceipt {
 /// First-guess arrays for one boundary time, `[point][level]`.
 struct FgLbc {
     scalars: Vec<Vec<Vec<f32>>>,
+    /// Cloud and rain of the whole column, and its covers, by record name (`crate::column_cloud::FIELDS`).
+    columns: std::collections::BTreeMap<&'static str, Vec<f32>>,
     vert_level: Vec<f32>,
     t: Vec<Vec<f32>>,
     rh: Vec<Vec<f32>>,
@@ -186,6 +210,8 @@ struct FgLbc {
     u: Vec<Vec<f32>>,
     v: Vec<Vec<f32>>,
     soilz: Vec<f32>,
+    /// The ground's pressure, read only for [`crate::source_air`]; native case 9 has none.
+    psfc: Vec<f32>,
 }
 
 /// Seconds between two `YYYY-MM-DD_HH:MM:SS` stamps on the proleptic
@@ -583,7 +609,7 @@ fn build_one_time(
         .count();
     receipt.one_cell_edges = one_cell_edges;
 
-    let u_edge: Vec<Vec<f32>> = (0..n_edges)
+    let mut u_edge: Vec<Vec<f32>> = (0..n_edges)
         .into_par_iter()
         .map(|e| {
             let [c1, c2] = mesh.cells_on_edge[e];
@@ -615,7 +641,23 @@ fn build_one_time(
     // Water vapour: the spechum path only when it was asked for AND delivered.
     let sh_all_zero = sh_col.par_iter().all(|col| col.iter().all(|&v| v == 0.0));
     let use_sh = cfg.use_spechumd && !sh_all_zero;
-    let qv: Vec<Vec<f32>> = (0..n_cells)
+    if cfg.corrections.column() {
+        // fg.u is the wind across the edge by now, and fg.p holds the levels' pressure on every route here.
+        let fields = slabs.iter().map(|(slab, _)| slab.field.as_str());
+        let source = crate::source_air::Source { levels: &fg.vert_level,
+            isobaric: !fields.clone().any(|field| matches!(field, "PRES" | "PRESSURE")), z: &fg.z, t: &fg.t, sh: &fg.sh,
+            rh: &fg.rh, p: &fg.p, ground_height: &fg.soilz, ground_pressure: &fg.psfc,
+            ground: crate::source_air::has_ground(fields) };
+        receipt.source_air = Some(crate::source_air::repair_cells(&cfg.corrections, &source, use_sh, extrap_t, zgrid,
+            &mut t_col, &mut rh_col, &mut sh_col, &mut p_col));
+        let ten = fg.vert_level.iter().position(|&level| level == SURFACE_LEVEL_TAG);
+        if let (true, Some(ten)) = (cfg.corrections.ground_air
+            && crate::source_air::has_ten_metre_wind(slabs.iter().map(|(slab, _)| (slab.field.as_str(), slab.xlvl))), ten)
+        {
+            crate::source_air::lay_winds(&source, |e, k| fg.u[e][k], |e| fg.u[e][ten], &mesh.cells_on_edge, zgrid, &mut u_edge);
+        }
+    }
+    let mut qv: Vec<Vec<f32>> = (0..n_cells)
         .into_par_iter()
         .map(|c| {
             (0..nz)
@@ -631,6 +673,18 @@ fn build_one_time(
         })
         .collect();
 
+    // Scalars 0 to 3 are qc, qr, qi and qs.  A source with cloud by level has records in slot 0 or 2.
+    if !fg.columns.is_empty() && fg.scalars[0].is_empty() && fg.scalars[2].is_empty() {
+        if let Some(placed)=crate::column_cloud::place(&fg.columns,zgrid,&t_col,&p_col,&mut qv) {
+            for (slot,name) in ["qc","qr","qi","qs"].into_iter().enumerate() {
+                if let Some(values)=placed.masses.get(name).filter(|_|fg.scalars[slot].is_empty()) {
+                    scalar_state[slot].copy_from_slice(values);
+                }
+            }
+            receipt.column_cloud=Some(placed.receipt);
+        }
+    }
+
     // Fork cases.F:8820-8850 diagnoses number from the pre-hydrostatic density.
     let mut initial_density=vec![0.0f32;n_cells*nz];
     initial_density.par_chunks_mut(nz.max(1)).enumerate().for_each(|(c,column)| {for k in 0..nz {
@@ -638,7 +692,17 @@ fn build_one_time(
         let theta=t_col[c][k]*(P0/p).powf(RGAS/CP);
         column[k]=(p/RGAS/(exner*theta))/(1.+qv[c][k]);
     }});
+    let volume=if cfg.tempo_graupel && cfg.hydrometeors_rrfs {
+        let (volume,made)=scalars::initialize_tempo_graupel(&mut scalar_state,&initial_density);
+        receipt.graupel_volumes=made;
+        Some(volume)
+    } else {None};
+    let ice=if cfg.corrections.ice_number && cfg.absent_numbers==scalars::AbsentNumbers::FromMass {
+        let nzc=nz.max(1);
+        scalars::initialize_ice_numbers(&mut scalar_state,|i|t_col[i/nzc][i%nzc])
+    } else {0};
     receipt.numbers_from_mass=scalars::initialize_lbc_numbers(&mut scalar_state,&initial_density,cfg.absent_numbers);
+    receipt.numbers_from_mass[2]+=ice;
     receipt.absent_numbers=cfg.absent_numbers.label().to_string();
     clock.mark("edge winds, moisture, numbers");
 
@@ -649,6 +713,8 @@ fn build_one_time(
         rho_zz: Vec<f32>,
         iterations: Vec<u32>,
     }
+    let load=(cfg.condensate_load && (cfg.hydrometeors_rrfs || cfg.hydrometeors_gfs))
+        .then(||crate::lbc::condensate(scalar_state[..5].iter().map(Vec::as_slice))).flatten();
     let states: Vec<CellState> = (0..n_cells)
         .into_par_iter()
         .map(|c| {
@@ -690,6 +756,12 @@ fn build_one_time(
                 rr[k] = rho_zz[k] - rb[k];
             }
 
+            // Vapour, and under `condensate_load` every water the file carries by mass.
+            let water = |k: usize| match &load {
+                Some(load) => qv[c][k] + load[c * nz + k],
+                None => qv[c][k],
+            };
+
             // Hydrostatic rebalance: level 1 seeded, then the 30-pass 1e-4 Pa
             // fixed point, all with the literal 1.61.
             let mut iterations = vec![0u32; nz];
@@ -706,8 +778,8 @@ fn build_one_time(
                         - (metrics.fzm[k] * rr[k] + metrics.fzp[k] * rr[k - 1])
                             * GRAVITY
                             * metrics.dzu[k]
-                        - (metrics.fzm[k] * rho_zz[k] * qv[c][k]
-                            + metrics.fzp[k] * rho_zz[k - 1] * qv[c][k - 1])
+                        - (metrics.fzm[k] * rho_zz[k] * water(k)
+                            + metrics.fzp[k] * rho_zz[k - 1] * water(k - 1))
                             * GRAVITY
                             * metrics.dzu[k];
                     pressure[k] = pp[k] + ppb[k];
@@ -890,6 +962,7 @@ fn build_one_time(
     if cfg.hydrometeors_rrfs {
         for i in 5..10 {extra.insert(format!("lbc_{}",scalars::OUTPUT[i]),scalar_state[i].as_slice());}
         for name in ["qh","nh","nccn","volg","volh"] {extra.insert(format!("lbc_{name}"),zeros.as_slice());}
+        if let Some(volume)=&volume {extra.insert("lbc_volg".into(),volume.as_slice());}
     }
     if cfg.hydrometeors_rrfs || cfg.aerosolaware {
         extra.insert("lbc_nwfa".into(),scalar_state[10].as_slice());extra.insert("lbc_nifa".into(),scalar_state[11].as_slice());
@@ -944,6 +1017,7 @@ fn horizontal_pass(
 
     let mut fg = previous.unwrap_or_else(|| FgLbc {
         scalars:(0..scalars::COUNT).map(|_| Vec::new()).collect(),
+        columns: std::collections::BTreeMap::new(),
         vert_level: Vec::new(),
         t: zero_columns(n_cells, nfg_cap),
         rh: zero_columns(n_cells, nfg_cap),
@@ -953,8 +1027,10 @@ fn horizontal_pass(
         u: zero_columns(n_edges, nfg_cap),
         v: zero_columns(n_edges, nfg_cap),
         soilz: vec![0.0; n_cells],
+        psfc: Vec::new(),
     });
     fg.vert_level.clear();
+    fg.columns.clear();
 
     let cell_lat: Vec<f32> = mesh.lat_cell.iter().map(|v| v * DEG_PER_RAD).collect();
     let cell_lon: Vec<f32> = mesh.lon_cell.iter().map(|v| v * DEG_PER_RAD).collect();
@@ -969,10 +1045,14 @@ fn horizontal_pass(
 
     let underflow_hits = std::sync::atomic::AtomicU64::new(0);
     let methods: [Method; 2] = [Method::SixteenPoint, Method::Search];
+    let methods_of_columns: [Method; 2] = [Method::FourPoint, Method::Search];
 
     for (s, _iproj) in slabs {
         receipt.met_records_read += 1;
-        if !LBC_MET_FIELDS.contains(&s.field.as_str()) && scalars::input_index(&s.field).is_none() {
+        let ground_pressure = s.field == "PSFC" && cfg.corrections.column();
+        let column = cfg.column_cloud
+            .then(|| crate::column_cloud::FIELDS.into_iter().find(|name| *name == s.field)).flatten();
+        if column.is_none() && !ground_pressure && !LBC_MET_FIELDS.contains(&s.field.as_str()) && scalars::input_index(&s.field).is_none() {
             if !receipt.met_records_ignored.contains(&s.field) {
                 receipt.met_records_ignored.push(s.field.clone());
             }
@@ -980,7 +1060,7 @@ fn horizontal_pass(
         }
         receipt.met_records_used += 1;
 
-        let level_index = if s.field != "SOILHGT" {
+        let level_index = if s.field != "SOILHGT" && !ground_pressure && column.is_none() {
             distinct_levels.insert(s.xlvl.to_bits());
             if distinct_levels.len() > nfg_cap {
                 too_many = true;
@@ -1011,7 +1091,9 @@ fn horizontal_pass(
         };
         let sample = |i: usize, lat: &[f32], lon: &[f32], ctx: &InterpContext| -> f32 {
             let (x,y)=proj.locate(lat[i],lon[i]);
-            interp_sequence(x, y, ctx, &methods, 0)
+            // A column amount is taken between the source's points: the sixteen-point curve goes below zero at an edge.
+            let methods = if column.is_some() { &methods_of_columns } else { &methods };
+            interp_sequence(x, y, ctx, methods, 0)
         };
 
         let on_edges = s.field == "UU" || s.field == "VV";
@@ -1027,6 +1109,10 @@ fn horizontal_pass(
         }
 
         let values = sample_points(n_cells, &ctx, |c, ctx| sample(c, &cell_lat, &cell_lon, ctx));
+        if let Some(name) = column {
+            fg.columns.insert(name, values);
+            continue;
+        }
         match s.field.as_str() {
             "TT" => {
                 scatter_level(&mut fg.t, level_index, &values);
@@ -1044,6 +1130,7 @@ fn horizontal_pass(
                 scatter_level(&mut fg.p, level_index, &values);
             }
             "SOILHGT" => fg.soilz.copy_from_slice(&values),
+            "PSFC" => fg.psfc = values,
             other => {let i=scalars::input_index(other).expect("scalar passed field filter");
                 if fg.scalars[i].is_empty() {fg.scalars[i]=zero_columns(n_cells,nfg_cap);}
                 scatter_level(&mut fg.scalars[i], level_index, &values);},

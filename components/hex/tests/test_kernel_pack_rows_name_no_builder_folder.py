@@ -12,6 +12,7 @@ from woof.hex import assets
 from woof.hex.cuda_backend.aot_build import without_include_paths
 
 import pytest
+from site_support import absent_or_skip
 
 
 def test_reused_row_loses_include_folders_and_counts_them():
@@ -27,13 +28,12 @@ def test_reused_row_loses_include_folders_and_counts_them():
     assert without_include_paths(cleaned) == cleaned
 
 
-@pytest.mark.parametrize("name", ["kernel-pack-cuda12.json", "kernel-pack-cuda13.0.json", "kernel-pack-cuda13.2.json",
-                                  "kernel-pack-cuda13.4.59.json", "kernel-pack-cuda13.4.json", "kernel-pack-cuda13.json"])
+@pytest.mark.parametrize("name", ["kernel-pack-cuda12.json", "kernel-pack-cuda13.4.json"])
 def test_shipped_pack_rows_name_no_home_folder(name):
     pin = assets.load_pins()["assets"][name]
     path = assets.checkout_asset(name) or assets.asset_path(name, pin)
     if not path.is_file():
-        pytest.skip("optional release-asset check needs staged or private checkout packs")
+        absent_or_skip(name, f"woof hex fetch-assets --only {name}")
     assets.verify(path, pin)
     document = json.loads(path.read_text())
     for entry in document["entries"]:

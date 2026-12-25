@@ -21,6 +21,15 @@ takes the already loaded module on the same CUDA context, or finds the cubin
 on disk when the context differs. A replayed module is the bytes the forecast would
 have produced itself: same function, same arguments, same compiler.
 
+THE TEXT THE ENGINE COMPILES IS PART OF THE RECORD (2026-12-22).  The request holds the text as it was asked for;
+woof hands the compiler another one on a default run (:mod:`woof.fp32`: every kernel in binary32 but for the units
+that say otherwise).  Each row therefore carries its ``form``: the SHA-256 of the text the compiler was given, its
+width, and the numerics mode.  The form is part of the row's key, the replay compiles a row only while the engine
+would still give it that form, and a manifest of 0.7.14 or older, which has none, is not read.
+THE BREAKAGE THIS PREVENTS (gfs_v17 on the 120 km globe, before 0.7.15's cut): the engine held TEMPO's radii kernel in
+binary64 by a flag that only its own thread saw.  The replay turned the same request into binary32, and the forecast
+took that module: every run but the first of a command had 50 micron droplets and 12.6 W m-2 too much sun.
+
 A manifest travels with the kernel cache, so a box that is handed
 a prebuilt cache directory compiles its kernels in the background instead of
 on the critical path.
@@ -59,10 +68,12 @@ from __future__ import annotations
 
 import atexit
 import concurrent.futures
+import contextlib
 import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import time
@@ -71,7 +82,8 @@ from typing import Any
 
 from . import kernel_plan, kernel_warm, prep_cache
 
-SCHEMA = "gpuwm-hex.kernel-prewarm/v1"
+#: v2: each row carries the form the compiler was given (:func:`_form`); a v1 manifest has another name and is not read.
+SCHEMA = "gpuwm-hex.kernel-prewarm/v2"
 PACK_SCHEMA = "gpuwm.kernel-pack/v1"
 ENVIRONMENT = "WOOF_HEX_KERNEL_PREWARM"
 MAX_ENTRIES = 4000
@@ -91,6 +103,8 @@ _pool: concurrent.futures.ThreadPoolExecutor | None = None
 #: module a second time beside the pool's copy -- measured on conus12km at
 #: 54.9 s of main-thread compiles in a run whose pool compiled all 200.
 _inflight: dict[str, concurrent.futures.Future] = {}
+#: What the replay answers for a row the engine would now give the compiler in another form: the forecast compiles it.
+_OTHER_FORM = object()
 
 
 def enabled() -> bool:
@@ -131,6 +145,22 @@ def _compiler_identity() -> dict[str, Any]:
             "cache_key": cupy_compat.cache_key(compiler)}
 
 
+def _form(source: str, options: Any) -> dict[str, Any]:
+    """What the compiler is given for this request if it is made now, in whichever thread asks.
+
+    ``woof.fp32.source_for`` is the engine's own rule, the one its cached route calls; the numerics mode decides the
+    arithmetic options it adds or drops.  Without woof in the process the text goes to the compiler as it is asked for.
+    """
+    fp32, text = sys.modules.get("woof.fp32"), source
+    if fp32 is not None:
+        text = fp32.source_for(source, tuple(options or ()))
+    speed = None if fp32 is None else sys.modules.get("woof.core.regional_speed")
+    rewrite = sys.modules.get("woof.fp32_source")
+    narrow = text != source or (rewrite is not None and rewrite.MARKER in text)
+    return {"text": hashlib.sha256(text.encode("utf-8")).hexdigest(), "width": "binary32" if narrow else "as written",
+            "numerics": None if speed is None else speed._mode_now()}
+
+
 def _entry(args: tuple, kwargs: dict, function: Any = None) -> dict[str, Any] | None:
     from .cuda_backend import cupy_compat
 
@@ -159,6 +189,7 @@ def _entry(args: tuple, kwargs: dict, function: Any = None) -> dict[str, Any] | 
     }
     if not all(isinstance(entry[key], (str, type(None))) for key in ("arch", "extra_source", "backend")):
         return None
+    entry["form"] = _form(source, entry["options"])
     return entry
 
 
@@ -173,9 +204,13 @@ def _plan_directory() -> Path | None:
 def install_recorder() -> None:
     """Record every compile-and-cache call this process makes; saved at exit."""
 
-    from .cuda_backend.compile_contract import hash_nvrtc_library_once
+    from .cuda_backend.compile_contract import accept_repeated_flags, hash_nvrtc_library_once
 
     hash_nvrtc_library_once()  # before the first compiler identity below
+    try:
+        accept_repeated_flags()  # a pool thread compiles outside any capture, which installs it too
+    except ImportError:
+        pass  # no CuPy here: nothing compiles
     if os.environ.get(ENVIRONMENT, "").strip().lower() not in ("off", "0", "no", "false"):
         try:
             kernel_plan.install(plan_dir=_plan_directory())
@@ -217,7 +252,7 @@ def install_recorder() -> None:
                     loaded = None
                 if waiting:
                     _count(record, "waited_for")
-                if loaded is not None:
+                if loaded is not None and loaded is not _OTHER_FORM:
                     module, context = loaded
                     if context is not None and context == _context_token():
                         _count(record, "served_replay")
@@ -248,7 +283,8 @@ def _load_manifest(path: Path) -> list[dict[str, Any]]:
             entries = []
             for row in records:
                 entry = row.get("arguments") if isinstance(row, dict) else None
-                if not isinstance(entry, dict) or not isinstance(entry.get("source"), str):
+                if (not isinstance(entry, dict) or not isinstance(entry.get("source"), str)
+                        or not isinstance(entry.get("form"), dict)):
                     return []
                 if row.get("sha256") != _digest(entry):
                     return []
@@ -256,19 +292,7 @@ def _load_manifest(path: Path) -> list[dict[str, Any]]:
             return entries
         except (OSError, ValueError, TypeError):
             return []
-    # Existing image caches remain readable; new writes use the shared pack.
-    path = path.with_suffix(".jsonl")
-    entries = []
-    try:
-        with path.open(encoding="utf-8") as stream:
-            for line in stream:
-                if line.strip():
-                    entry = json.loads(line)
-                    if isinstance(entry, dict) and isinstance(entry.get("source"), str):
-                        entries.append(entry)
-    except (OSError, ValueError):
-        return []
-    return entries[:MAX_ENTRIES]
+    return []
 
 
 def save_manifest() -> None:
@@ -401,6 +425,28 @@ def _start_replay(device_id: int | None = None) -> dict[str, Any] | None:
             kernel_plan.close(keep_compiler_pool=True)
 
 
+@contextlib.contextmanager
+def _keeping_subnormals(source: str):
+    """Compile a unit marked to keep subnormals (woof.cuda_subnormals: the urban schemes) as the engine does.
+
+    The engine puts its hook on the compiler when it first loads such a unit, which is after the replay.  THE BREAKAGE
+    THIS PREVENTS: without the hook CuPy's own ``-ftz=true`` comes last and wins, so the module the forecast is handed
+    (and the image left on disk under its name) flushes what its first run kept.
+    """
+    policy = None
+    try:
+        from woof import cuda_subnormals as policy
+    except ImportError:
+        pass   # no woof here: nothing carries its mark
+    if policy is None or policy.MARKER not in source:
+        yield
+        return
+    with _lock:
+        policy.install(_compiler())
+    with policy.retained(source):
+        yield
+
+
 def _start_manifest_replay(device_id: int | None, plan_pool: bool) -> dict[str, Any] | None:
     global _pool
     if not enabled() or _state["replay"] is not None:
@@ -428,8 +474,13 @@ def _start_manifest_replay(device_id: int | None, plan_pool: bool) -> dict[str, 
     def replay(entry: dict[str, Any]):
         try:
             _use_device(device)
+            if _form(entry["source"], entry["options"]) != entry["form"]:
+                return _OTHER_FORM
             args, flags = cupy_compat.cached_compile_call(entry, fields_of, _compiler())
-            module = compile_entry(*args, **flags)
+            with _keeping_subnormals(entry["source"]):
+                module = compile_entry(*args, **flags)
+            if _form(entry["source"], entry["options"]) != entry["form"]:
+                return _OTHER_FORM   # the engine changed its mind during the compile: which form this is, is not known
             return module, _context_token()
         except Exception:
             return None
@@ -438,11 +489,15 @@ def _start_manifest_replay(device_id: int | None, plan_pool: bool) -> dict[str, 
         if future.cancelled():
             return
         with _lock:
-            if future.result() is not None:
+            loaded = future.result()
+            if loaded is _OTHER_FORM:
+                record["other_form"] = record.get("other_form", 0) + 1
+            elif loaded is not None:
                 record["compiled_or_found"] += 1
             else:
                 record["failed"] += 1
-            if record["compiled_or_found"] + record["failed"] + record.get("taken_back", 0) >= record["entries"]:
+            if (record["compiled_or_found"] + record["failed"] + record.get("other_form", 0)
+                    + record.get("taken_back", 0) >= record["entries"]):
                 record["seconds"] = round(time.monotonic() - record["started_monotonic"], 3)
 
     own_pool = not plan_pool

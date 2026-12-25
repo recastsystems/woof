@@ -31,6 +31,34 @@ _STAMP = re.compile(r"(\d{4}-\d{2}-\d{2})_(\d{2})[_:](\d{2})[_:](\d{2})")
 
 #: What ``rw_soundings --columns`` reads from a converted frame (the module notes), the ground among them.
 COLUMN_FIELDS = ("HGT", "T", "P", "PB", "QVAPOR", "PH", "PHB", "U", "V", "W")
+#: The ground-level fields ``rw_soundings --columns`` reads beside the columns: a sounding starts from them. A run
+#: without a surface layer (the ``none`` suite) writes no 2 m or 10 m fields, so its frames carry none of the last four.
+SURFACE_FIELDS = ("PSFC", "T2", "Q2", "U10", "V10")
+
+
+def absent_fields(frame: Path) -> list[str]:
+    """The fields of :data:`COLUMN_FIELDS` and :data:`SURFACE_FIELDS` a converted frame lacks, from its header; ``[]``
+    when it cannot be read here (the writer then names the defect itself)."""
+    try:
+        from netCDF4 import Dataset
+
+        from .netcdf_lock import NETCDF
+        with NETCDF, Dataset(str(frame)) as dataset:
+            names = set(dataset.variables)
+    except Exception:  # noqa: BLE001
+        return []
+    return [name for name in (*COLUMN_FIELDS, *SURFACE_FIELDS) if name not in names]
+
+
+def left_out_reason(absent) -> str:
+    """Why frames lacking ``absent`` have no sounding: said once, never a failure of the door."""
+    heights = [name for name in COLUMN_FIELDS if name in absent]
+    ground = [name for name in SURFACE_FIELDS if name in absent]
+    if heights:
+        return (f"the frames carry no column heights ({', '.join(heights)}): the column store is written when "
+                "--init is given")
+    return (f"the frames carry no {', '.join(ground)}, which a sounding starts from (a run without a surface layer "
+            "writes no 2 m or 10 m fields); the maps are drawn")
 
 
 def engine_writer() -> str | None:
@@ -143,8 +171,9 @@ def write_series(out: Path, *, say=print) -> dict:
     if not Path(out).is_dir():
         return {"files": 0, "skipped": "no column store"}
     try:
-        from woof.soundings import write_series as engine_series
-    except ImportError as error:
+        from .netcdf_lock import engine_soundings
+        engine_series = engine_soundings().write_series
+    except (ImportError, AttributeError) as error:
         return {"files": 0, "skipped": f"the engine has no series writer ({error})"}
     engine_writer()
     try:
@@ -182,17 +211,35 @@ def write(frames: list[Path], out: Path, *, field_set: str = "full", say=print) 
         return {"files": 0, "skipped": "no frames"}
     kept = [f for f in picked if stored(f, out) is not None]
     todo = [f for f in picked if f not in kept]
+    # A frame without the fields a sounding is formed from has none, and the maps it has fields for stand: it is left
+    # out and said once, not tried twice and failed. THE BREAKAGE THIS PREVENTS (woof hex 0.7.13, the `none` suite,
+    # a 1 h 3 km region and a 1 h 120 km globe, 21 Dec 2026): the frames had no T2, Q2, U10 or V10, every hour's
+    # write failed ("variable not found in WRF file: T2"), and the products ended with exit 1, every map drawn.
+    absent = {frame: absent_fields(frame) for frame in todo}
+    left = [{"frame": str(f), "hour": frame_hour(f), "absent": absent[f]} for f in todo if absent[f]]
+    todo = [f for f in todo if not absent[f]]
+    reason = left_out_reason({name for row in left for name in row["absent"]}) if left else None
+    if reason:
+        say(f"COLUMNS left out {len(left)} hour(s): {reason}", flush=True)
     if not todo:
-        say(f"COLUMNS files=0 kept={len(kept)} out={out} seconds={round(time.monotonic() - started, 3)}", flush=True)
+        if not left:
+            say(f"COLUMNS files=0 kept={len(kept)} out={out} seconds={round(time.monotonic() - started, 3)}",
+                flush=True)
         return {"files": 0, "kept": len(kept), "bytes": 0, "out": str(out),
-                "seconds": round(time.monotonic() - started, 3), "failed": []}
+                "seconds": round(time.monotonic() - started, 3), "failed": [],
+                **({"left_out": left, "skipped": reason} if left else {})}
     try:
-        from woof.soundings import write_columns
-    except ImportError as error:
+        from .netcdf_lock import engine_soundings
+        write_columns = engine_soundings().write_columns
+    except (ImportError, AttributeError) as error:
         return {"files": 0, "kept": len(kept), "skipped": f"the engine has no column store writer ({error})"}
     writer = engine_writer()
+    from .engines import does_not_load
+    unavailable = does_not_load(writer)
     rows, failed, retried = [], [], []
     for frame in todo:
+        if unavailable is not None:
+            break
         # THE BREAKAGE THIS PREVENTS (a live cycle, 2026-11-23: 12 whole-globe stores at once on a 384-core box;
         # 17 of 164 writes aborted "has overflowed its stack" and every one worked when run again): an hour that
         # failed once was given up on, and the door ended successfully without its soundings.
@@ -200,6 +247,10 @@ def write(frames: list[Path], out: Path, *, field_set: str = "full", say=print) 
             rows += write_columns(frame, out)
             continue
         except Exception as error:
+            if type(error).__name__ == "RendererUnavailable":
+                # No sounding program on this install, or one that does not load: no hour of the run can have a store.
+                unavailable = str(error).split("[[explain]]")[0].strip()
+                break
             first = f"{type(error).__name__}: {error}"[:300]
         say(f"COLUMNS retry {frame_hour(frame)}: {first}", flush=True)
         try:
@@ -210,7 +261,11 @@ def write(frames: list[Path], out: Path, *, field_set: str = "full", say=print) 
                            "error": f"{type(error).__name__}: {error}"[:300], "first_error": first})
     receipt = {"files": len(rows), "kept": len(kept), "bytes": int(sum(r.get("bytes", 0) for r in rows)),
                "out": str(out), "field_set": field_set, "seconds": round(time.monotonic() - started, 3),
-               "failed": failed, "retried": retried, "writer": writer}
+               "failed": failed, "retried": retried, "writer": writer, **({"left_out": left} if left else {})}
+    if unavailable is not None:
+        receipt["unavailable"] = (unavailable if "rw_soundings" in unavailable
+                                  else f"the sounding program (rw_soundings) {unavailable}")
+        say(f"COLUMNS none: {receipt['unavailable']}", flush=True)
     receipt["missing"] = missing_line(receipt)
     say(f"COLUMNS files={receipt['files']} kept={len(kept)} bytes={receipt['bytes']} out={out} "
         f"seconds={receipt['seconds']}" + (f" retried={len(retried)}" if retried else "")

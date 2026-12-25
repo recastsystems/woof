@@ -314,7 +314,7 @@ extern "C" __global__ void nest_adjust_tempqv(
     const float* __restrict__ pp,        // (nz, ny, nx) perturbation p
     float* __restrict__ qv,              // (nz, ny, nx)
     double rvord,                        // R_v/R_d (module_model_constants)
-    int use_theta_m,
+    int use_theta_m,                     // 1: WRF's, 2: theta_m from the new qv
     int nz, int ny, int nx)
 {
     size_t tid = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
@@ -330,7 +330,7 @@ extern "C" __global__ void nest_adjust_tempqv(
     // Pass 1: pre-blend pressure and conserved RH (:848-862).
     double p_old = (double)c4[k] + (double)c3[k] * mu_old + p_top + ppd;
     double tc;
-    if (use_theta_m == 1) {
+    if (use_theta_m != 0) {
         tc = (thp + 300.0) * pow(p_old / 1.0e5, 2.0 / 7.0)
              / (1.0 + rvord * qvd) - 273.15;                   // :853
     } else {
@@ -341,20 +341,25 @@ extern "C" __global__ void nest_adjust_tempqv(
     double rh = e / es;                                        // :859
     // Pass 2: post-blend pressure, theta correction, RH -> qv (:864-887).
     double p_new = (double)c4[k] + (double)c3[k] * mu_new + p_top + ppd;
-    double thloc = (use_theta_m == 1) ? (thp + 300.0) / (1.0 + rvord * qvd)
+    double thloc = (use_theta_m != 0) ? (thp + 300.0) / (1.0 + rvord * qvd)
                                       : (thp + 300.0);         // :870/:872
     double dth1 = -191.86e-3 * thloc / (p_new + p_old)
                   * (p_new - p_old);                           // :874
     double dth = -191.86e-3 * (thloc + 0.5 * dth1) / (p_new + p_old)
                  * (p_new - p_old);                            // :875
-    double th_new = (use_theta_m == 1)
+    double th_new = (use_theta_m != 0)
                     ? (thloc + dth) * (1.0 + rvord * qvd) - 300.0   // :877
                     : (thloc + dth) - 300.0;                   // :879
     tc = (thloc + dth) * pow(p_new / 1.0e5, 2.0 / 7.0) - 273.15;    // :881
     es = 610.78 * exp(17.0809 * tc / (234.175 + tc));          // :882
     e = rh * es;                                               // :883
+    double qv_new = 0.622 * e / (p_new - e);                   // :884
+    if (use_theta_m == 2)
+        // WRF keeps the old vapour in theta_m and then changes the vapour, so
+        // the nest holds another temperature than the one worked out above.
+        th_new = (thloc + dth) * (1.0 + rvord * qv_new) - 300.0;
     th[tid] = (float)th_new;
-    qv[tid] = (float)(0.622 * e / (p_new - e));                // :884
+    qv[tid] = (float)qv_new;
 }
 
 // ---------------------------------------------------------------------------

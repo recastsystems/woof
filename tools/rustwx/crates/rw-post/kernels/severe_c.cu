@@ -7,10 +7,9 @@
 // - Saturation vapour pressure: J. Appl. Meteor. 35 (1996) 601-609 (AERK).
 // - LCL temperature (eq. 21), theta-e (eq. 43): Mon. Wea. Rev. 108 (1980)
 //   1046-1053.
-// - Pseudoadiabat by Newton iteration: Mon. Wea. Rev. 136 (2008) 2764-2785.
 // - Virtual temperature buoyancy: Wea. Forecasting 9 (1994) 625-629.
-// - CAPE/CIN: AMS Glossary of Meteorology; parcels: SPC Mesoanalysis help,
-//   Wea. Forecasting 17 (2002) 885-890.
+// - The parcel's ascent, CAPE and CIN: SHARPpy's (BSD-3-Clause), the maps' and
+//   the soundings' (src/severe/sharppy.rs).
 // - Storm motion: Wea. Forecasting 15 (2000) 61-79.  SRH: 16th Conf. on
 //   Severe Local Storms (1990) 588-592.  STP: Wea. Forecasting 18 (2003)
 //   1243-1261 and 27 (2012) 1136-1154.  EHI: SHARP user guide (1991).
@@ -19,8 +18,8 @@
 // src/severe/{thermo,parcel,wind}.rs statement for statement, in double
 // precision.  One thread owns one column (and one parcel type in the
 // parcel kernel); there are no atomics, no shared-memory reductions and the
-// Newton iteration count is fixed, so the result of a launch does not depend
-// on scheduling.  Built with --fmad=false and precise division/sqrt.
+// iterations depend only on the column, so the result of a launch does not
+// depend on scheduling.  Built with --fmad=false and precise division/sqrt.
 // Elementary functions come from the shared maths library woof_math.cuh
 // (wm_ln, wm_exp, wm_pow, wm_sqrt), the twin of src/math.rs, never from
 // libdevice, so the CPU and GPU paths return the same bits.
@@ -36,7 +35,6 @@
 #define EPS_ (287.0 / 461.6)
 #define KAPPA_ (287.0 / (3.5 * 287.0))
 #define R_FLOOR_ 1.0e-10
-#define NEWTON_ITERS_ 10
 #define Z10_ 10.0
 #define BUNKERS_D_ 7.5
 // Method switches, RULED 2026-10-05 (RULINGS.md items 3 and 4); twins of the
@@ -76,31 +74,6 @@ __device__ __forceinline__ double theta_e_parcel(double t, double p, double r) {
     r = fmin_(fmax_(r, R_FLOOR_), rsat(t, p));
     return theta_e(t, p, r, lcl_temperature(t, r, p));
 }
-__device__ double pseudoadiabat_t(double ln_te, double p, double t) {
-    double lpr = wm_ln(P0_ / p);
-    for (int i = 0; i < NEWTON_ITERS_; ++i) {
-        double tc = t - 273.15;
-        double es = 610.94 * wm_exp(17.625 * tc / (tc + 243.04));
-        double dlnes = 17.625 * 243.04 / ((tc + 243.04) * (tc + 243.04));
-        double denom = fmax_(p - es, 1.0e-3 * p);
-        double r = EPS_ * es / denom;
-        double dr = r * (p / denom) * dlnes;
-        double rg = 1000.0 * r;
-        double drg = 1000.0 * dr;
-        double kap = 0.2854 * (1.0 - 0.28e-3 * rg);
-        double dkap = -0.2854 * 0.28e-3 * drg;
-        double a = 3.376 / t - 0.00254;
-        double da = -3.376 / (t * t);
-        double b = rg * (1.0 + 0.81e-3 * rg);
-        double db = drg * (1.0 + 1.62e-3 * rg);
-        double f = wm_ln(t) + kap * lpr + a * b - ln_te;
-        double df = 1.0 / t + dkap * lpr + da * b + a * db;
-        t -= f / df;
-        t = fmin_(fmax_(t, 100.0), 400.0);
-    }
-    return t;
-}
-
 // ---- column accessors (level-major [k][cell]) ----
 struct Col {
     int nz, n, c;
@@ -111,25 +84,7 @@ struct Col {
     __device__ double R(int k) const { return (double)r[(long long)k * n + c]; }
     __device__ double PI(int k) const { return (double)p_int[(long long)k * n + c]; }
     __device__ double ZI(int k) const { return (double)z_int[(long long)k * n + c]; }
-    __device__ double tv_env(int k) const { return tv_(T(k), fmax_(R(k), 0.0)); }
 };
-
-__device__ double tv_env_at(const Col& col, double px) {
-    double tv2 = tv_(col.t2, fmax_(col.q2, 0.0));
-    if (px >= col.p2) return tv2;
-    double pa = col.p2, ta = tv2;
-    for (int k = 0; k < col.nz; ++k) {
-        double pb = col.P(k);
-        double tb = col.tv_env(k);
-        if (px >= pb) {
-            double w = wm_ln(pa / px) / wm_ln(pa / pb);
-            return ta + (tb - ta) * w;
-        }
-        pa = pb;
-        ta = tb;
-    }
-    return __longlong_as_double(0x7ff8000000000000LL);
-}
 
 __device__ void layer_mean(const Col& col, double p_top, double p_bot, double* th_out, double* r_out) {
     double w = 0.0, sth = 0.0, sr = 0.0;
@@ -152,82 +107,321 @@ __device__ void layer_mean(const Col& col, double p_top, double p_bot, double* t
     }
 }
 
-struct Acc {
-    double neg_total, run_pos;
-    bool in_layer;
-    double cur_cape, cur_cin;
-    bool have_best;
-    double best_cape, best_cin;
+// ---- the parcel of the maps and the soundings: twin of src/severe/sharppy.rs, statement for statement ----
+#define SP_ZEROCNK 273.15
+#define SP_ROCP 0.28571426
+#define SP_G 9.80665
+#define SP_EPSILON 0.62197
+#define SP_LN10 2.302585092994046
+#define SP_LOG10E 0.4342944819032518
+enum { SP_H = 0, SP_T = 1, SP_TD = 2, SP_TV = 3 };
+
+__device__ __forceinline__ double sp_nan() { return __longlong_as_double(0x7ff8000000000000LL); }
+__device__ __forceinline__ double sp_sq(double x) { return x * x; }
+__device__ double sp_theta(double p, double t, double p2) { return (t + SP_ZEROCNK) * wm_pow(p2 / p, SP_ROCP) - SP_ZEROCNK; }
+__device__ double sp_vappres(double t) {
+    double pol = t * (1.1112018e-17 + t * (-3.0994571e-20));
+    pol = t * (2.1874425e-13 + t * (-1.789232e-15 + pol));
+    pol = t * (4.3884180e-09 + t * (-2.988388e-11 + pol));
+    pol = t * (7.8736169e-05 + t * (-6.111796e-07 + pol));
+    pol = 0.99999683 + t * (-9.082695e-03 + pol);
+    return 6.1078 / sp_sq(sp_sq(sp_sq(pol)));
+}
+__device__ double sp_mixratio(double p, double t) {
+    double x = 0.02 * (t - 12.5 + 7500.0 / p);
+    double wfw = 1.0 + 0.0000045 * p + 0.0014 * x * x;
+    double fwesw = wfw * sp_vappres(t);
+    return 621.97 * (fwesw / (p - fwesw));
+}
+__device__ double sp_temp_at_mixrat(double w, double p) {
+    double x = SP_LOG10E * wm_ln(w * p / (622.0 + w));
+    return (wm_exp(SP_LN10 * (0.0498646455 * x + 2.4082965)) - 7.07475 + 38.9114 * sp_sq(wm_exp(SP_LN10 * (0.0915 * x)) - 1.2035)) - SP_ZEROCNK;
+}
+__device__ double sp_virtemp(double p, double t, double td) {
+    double tk = t + SP_ZEROCNK;
+    double w = 0.001 * sp_mixratio(p, td);
+    if (!(w >= 0.0)) return t;
+    return (tk * (1.0 + w / SP_EPSILON) / (1.0 + w)) - SP_ZEROCNK;
+}
+__device__ double sp_wobf(double t) {
+    t = t - 20.0;
+    if (t <= 0.0) {
+        double npol = 1.0
+            + t * (-8.841660499999999e-3
+                + t * (1.4714143e-4 + t * (-9.671989000000001e-7 + t * (-3.2607217e-8 + t * (-3.8598073e-10)))));
+        return 15.13 / sp_sq(sp_sq(npol));
+    }
+    double ppol = t
+        * (4.9618922e-07
+            + t * (-6.1059365e-09 + t * (3.9401551e-11 + t * (-1.2588129e-13 + t * 1.6688280e-16))));
+    ppol = 1.0 + t * (3.6182989e-03 + t * (-1.3603273e-05 + ppol));
+    return 29.93 / sp_sq(sp_sq(ppol)) + 0.96 * t - 14.8;
+}
+__device__ __noinline__ double sp_satlift(double p, double thetam) {
+    double off = p - 1000.0;
+    if (off <= 0.001 && off >= -0.001) return thetam;
+    double pwrp = wm_pow(p / 1000.0, SP_ROCP);
+    double t1 = (thetam + SP_ZEROCNK) * pwrp - SP_ZEROCNK;
+    double e1 = sp_wobf(t1) - sp_wobf(thetam);
+    double rate = 1.0;
+    double eor = 999.0;
+    int iters = 0;
+    while ((eor > 0.1 || eor < -0.1) && iters < 100) {
+        double t2 = t1 - e1 * rate;
+        double e2_base = (t2 + SP_ZEROCNK) / pwrp - SP_ZEROCNK;
+        double e2 = e2_base + sp_wobf(t2) - sp_wobf(e2_base) - thetam;
+        eor = e2 * rate;
+        rate = (t2 - t1) / (e2 - e1);
+        if (!(rate - rate == 0.0)) break;
+        t1 = t2;
+        e1 = e2;
+        iters += 1;
+    }
+    return t1 - eor;
+}
+__device__ double sp_wetlift(double p, double t, double p2) {
+    double thta = sp_theta(p, t, 1000.0);
+    return sp_satlift(p2, thta - sp_wobf(thta) + sp_wobf(t));
+}
+__device__ void sp_drylift(double p, double t, double td, double* p2, double* t2) {
+    double s = t - td;
+    double dlt = s * (1.2185 + 0.001278 * t + s * (-0.00219 + 1.173e-5 * s - 0.0000052 * t));
+    *t2 = t - dlt;
+    double ratio = (sp_theta(p, t, 1000.0) + SP_ZEROCNK) / (*t2 + SP_ZEROCNK);
+    *p2 = 1000.0 / wm_pow(ratio, 1.0 / SP_ROCP);
+}
+__device__ double sp_dewpoint(double r, double p) {
+    double q = r > 1e-10 ? r : 1e-10;
+    double u = q * p / (0.622 + q) / 6.112;
+    double l = wm_ln(u > 1e-10 ? u : 1e-10);
+    return 243.5 * l / (17.67 - l);
+}
+__device__ double sp_parcel_dewpoint(double r, double p, double t) {
+    double td = sp_dewpoint(r, p);
+    return td < t ? td : t;
+}
+
+struct SpPoint { double p, lnp, h, t, td, tv; };
+struct SpWalk { int i; SpPoint a, b; };
+struct SpParcel { double p, t, td; };
+
+struct Sounding {
+    const Col* col;
+    int first, n;
+    double pg, ptop;
+
+    __device__ void init(const Col& c) {
+        col = &c;
+        pg = c.psfc / 100.0;
+        first = 0;
+        while (first < c.nz && (c.P(first) / 100.0 >= pg - 0.1 || 0.5 * (c.ZI(first) + c.ZI(first + 1)) - c.zsfc <= 1.0)) first += 1;
+        ptop = c.nz > first ? c.P(c.nz - 1) / 100.0 : pg;
+        n = c.nz - first + 1;
+    }
+    __device__ __noinline__ SpPoint point(int i) const {
+        double p, t, r, h;
+        if (i == 0) {
+            p = pg; t = col->t2 - 273.15; r = col->q2; h = 0.0;
+        } else {
+            int k = first + i - 1;
+            p = col->P(k) / 100.0; t = col->T(k) - 273.15; r = col->R(k); h = 0.5 * (col->ZI(k) + col->ZI(k + 1)) - col->zsfc;
+        }
+        double td = sp_parcel_dewpoint(r, p, t);
+        SpPoint q;
+        q.p = p; q.lnp = wm_ln(p); q.h = h; q.t = t; q.td = td; q.tv = sp_virtemp(p, t, td);
+        return q;
+    }
+    __device__ void walk(SpWalk& w) const { w.i = 0; w.a = point(0); w.b = point(1); }
+
+    __device__ __noinline__ double at(SpWalk& w, double p, int field) const {
+        if (!(p <= pg && p >= ptop)) return sp_nan();
+        if (w.a.p < p) walk(w);
+        while (w.i + 2 < n && w.b.p > p) {
+            w.i += 1;
+            w.a = w.b;
+            w.b = point(w.i + 1);
+        }
+        double f0, f1;
+        if (field == SP_H) { f0 = w.a.h; f1 = w.b.h; }
+        else if (field == SP_T) { f0 = w.a.t; f1 = w.b.t; }
+        else if (field == SP_TD) { f0 = w.a.td; f1 = w.b.td; }
+        else { f0 = w.a.tv; f1 = w.b.tv; }
+        return f0 + (f1 - f0) * ((wm_ln(p) - w.a.lnp) / (w.b.lnp - w.a.lnp));
+    }
+
+    __device__ SpParcel ground() const {
+        SpPoint a = point(0);
+        SpParcel out;
+        out.p = a.p; out.t = a.t; out.td = a.td;
+        return out;
+    }
+
+    __device__ SpParcel mixed_layer() const {
+        double depth = 100.0;
+        double top_p = pg - depth;
+        SpWalk w;
+        walk(w);
+        double p0 = w.a.p, th0 = sp_theta(w.a.p, w.a.t, 1000.0), w0 = sp_mixratio(w.a.p, w.a.td);
+        double sth = 0.0, sw = 0.0;
+        int i = 1;
+        while (true) {
+            SpPoint q = i < n ? point(i) : w.a;
+            bool top = i >= n || q.p <= top_p;
+            double p1 = q.p, t1 = q.t, td1 = q.td;
+            if (top) { p1 = top_p; t1 = at(w, top_p, SP_T); td1 = at(w, top_p, SP_TD); }
+            double th1 = sp_theta(p1, t1, 1000.0);
+            double w1 = sp_mixratio(p1, td1);
+            sth += 0.5 * (th0 + th1) * (p0 - p1);
+            sw += 0.5 * (w0 + w1) * (p0 - p1);
+            if (top) break;
+            p0 = p1; th0 = th1; w0 = w1;
+            i += 1;
+        }
+        SpParcel out;
+        out.p = pg;
+        out.t = (sth / depth + SP_ZEROCNK) * wm_pow(pg / 1000.0, SP_ROCP) - SP_ZEROCNK;
+        out.td = sp_temp_at_mixrat(sw / depth, pg);
+        return out;
+    }
+
+    __device__ SpParcel most_unstable() const {
+        SpWalk w;
+        walk(w);
+        SpParcel best;
+        best.p = pg; best.t = w.a.t; best.td = w.a.td;
+        double best_val = -1.0e30;
+        double end = pg - 300.0;
+        double p = pg;
+        while (p >= end) {
+            double t = at(w, p, SP_T);
+            double td = at(w, p, SP_TD);
+            double p2, t2;
+            sp_drylift(p, t, td, &p2, &t2);
+            double mt = sp_wetlift(p2, t2, 1000.0);
+            if (mt > best_val) {
+                best_val = mt;
+                best.p = p; best.t = t; best.td = td;
+            }
+            p -= 1.0;
+        }
+        return best;
+    }
+
+    __device__ __noinline__ void lift(SpParcel s, double* cape_out, double* cin_out) const {
+        *cape_out = 0.0;
+        *cin_out = sp_nan();
+        double pres = s.p, tmpc = s.t, dwpc = s.td;
+        if (n < 2 || !(pres - pres == 0.0 && tmpc - tmpc == 0.0 && dwpc - dwpc == 0.0)) return;
+        dwpc = dwpc < tmpc ? dwpc : tmpc;
+        double lcl_p, lcl_t;
+        sp_drylift(pres, tmpc, dwpc, &lcl_p, &lcl_t);
+        if (!(lcl_p - lcl_p == 0.0)) return;
+        SpWalk w;
+        walk(w);
+        double totp = 0.0, neg = 0.0;
+
+        // Below the LCL: the negative area every hPa.
+        double theta_parcel = sp_theta(lcl_p, lcl_t, 1000.0);
+        double blmr = sp_mixratio(pres, dwpc);
+        double p = pg > pres ? pres : pg;
+        double prev_d = sp_nan(), prev_h = sp_nan();
+        while (p >= lcl_p - 1.0) {
+            double h = at(w, p, SP_H);
+            double env_theta = sp_theta(p, at(w, p, SP_T), 1000.0);
+            double tv_env = sp_virtemp(p, env_theta, at(w, p, SP_TD));
+            double d = (sp_virtemp(p, theta_parcel, sp_temp_at_mixrat(blmr, p)) - tv_env) / (tv_env + SP_ZEROCNK);
+            double area = SP_G * (prev_d + d) / 2.0 * (h - prev_h);
+            if (area < 0.0) neg += area;
+            prev_d = d;
+            prev_h = h;
+            p -= 1.0;
+        }
+
+        // Above it: from the LCL to the next level, then level to level.
+        double pbot = pg > pres ? pres : pg;
+        if (pbot > lcl_p) pbot = lcl_p;
+        if (pbot < ptop) return;
+        double lclpres = lcl_p < pg ? lcl_p : pg;
+        double pe1 = pbot;
+        double h1 = at(w, pe1, SP_H);
+        double te1 = at(w, pe1, SP_TV);
+        double tp1 = sp_wetlift(lcl_p, lcl_t, pe1);
+        double area = 0.0;
+        bool open = false;
+        double open_lfc = 0.0, open_totp = 0.0, open_neg = 0.0;
+        double lfcpres = sp_nan();
+        bool have = false;
+        double cape = 0.0, cin = sp_nan();
+        for (int i = 1; i < n; ++i) {
+            SpPoint q = point(i);
+            if (q.p >= pbot) continue;
+            double tp2 = sp_wetlift(pe1, tp1, q.p);
+            double d1 = (sp_virtemp(pe1, tp1, tp1) - te1) / (te1 + SP_ZEROCNK);
+            double d2 = (sp_virtemp(q.p, tp2, tp2) - q.tv) / (q.tv + SP_ZEROCNK);
+            double last = area;
+            area = SP_G * (d1 + d2) / 2.0 * (q.h - h1);
+            if (area > 0.0) totp += area;
+            if (area < 0.0) neg += area;
+            double pelast = pe1;
+            pe1 = q.p;
+            te1 = q.tv;
+            tp1 = tp2;
+            h1 = q.h;
+
+            // A layer opens: its LFC, in 5 hPa steps from the last level.
+            if (area >= 0.0 && last <= 0.0) {
+                bool found = false;
+                double pe3 = pelast;
+                while (pe3 > 0.0) {
+                    double wl = sp_wetlift(pe1, tp1, pe3);
+                    if (at(w, pe3, SP_TV) < sp_virtemp(pe3, wl, wl)) {
+                        lfcpres = pe3;
+                        found = true;
+                        break;
+                    }
+                    pe3 -= 5.0;
+                }
+                if (lfcpres >= lclpres) lfcpres = lclpres;
+                if (found && !open) {
+                    open = true;
+                    open_lfc = lfcpres;
+                    open_totp = totp - (area > 0.0 ? area : 0.0);
+                    open_neg = neg - (area < 0.0 ? area : 0.0);
+                }
+            }
+
+            // A layer ends: its EL, the same way.
+            if (area <= 0.0 && last >= 0.0) {
+                double pe3 = pelast;
+                while (true) {
+                    double wl = sp_wetlift(pe1, tp1, pe3);
+                    if (at(w, pe3, SP_TV) >= sp_virtemp(pe3, wl, wl)) break;
+                    pe3 -= 5.0;
+                    if (pe3 <= 0.0) break;
+                }
+                if (open) {
+                    open = false;
+                    double held = totp - open_totp;
+                    if (pe3 < open_lfc && held > 0.0 && (!have || held > cape)) {
+                        have = true;
+                        cape = held;
+                        cin = open_neg;
+                    }
+                }
+            }
+        }
+        // Still buoyant at the top: the layer ends there.
+        if (open) {
+            double held = totp - open_totp;
+            if (ptop < open_lfc && held > 0.0 && (!have || held > cape)) {
+                cape = held;
+                cin = open_neg;
+            }
+        }
+        *cape_out = cape;
+        *cin_out = cin;
+    }
 };
-
-__device__ void acc_open(Acc& a, double cin, double cape) {
-    a.in_layer = true;
-    a.cur_cin = cin;
-    a.cur_cape = cape;
-}
-
-__device__ void acc_close(Acc& a) {
-    if (a.in_layer) {
-        if (!a.have_best || a.cur_cape > a.best_cape) {
-            a.have_best = true;
-            a.best_cape = a.cur_cape;
-            a.best_cin = a.cur_cin;
-        }
-        a.in_layer = false;
-    }
-}
-
-__device__ void acc_add(Acc& a, double xa, double ba, double xb, double bb, bool above) {
-    double dx = xa - xb;
-    double pos, neg;
-    if (ba > 0.0 && bb > 0.0) {
-        pos = 0.5 * (ba + bb) * dx;
-        neg = 0.0;
-    } else if (ba <= 0.0 && bb <= 0.0) {
-        pos = 0.0;
-        neg = 0.5 * (ba + bb) * dx;
-    } else if (ba > 0.0) {
-        double t = ba / (ba - bb);
-        pos = 0.5 * ba * t * dx;
-        neg = 0.5 * bb * (1.0 - t) * dx;
-    } else {
-        double t = ba / (ba - bb);
-        pos = 0.5 * bb * (1.0 - t) * dx;
-        neg = 0.5 * ba * t * dx;
-    }
-    bool pa = ba > 0.0, pb = bb > 0.0;
-    if (pa && pb) {
-        if (a.in_layer) {
-            a.cur_cape += pos;
-        } else if (above) {
-            acc_open(a, a.neg_total, a.run_pos + pos);
-        } else {
-            a.run_pos += pos;
-        }
-    } else if (!pa && !pb) {
-        acc_close(a);
-        a.neg_total += neg;
-        a.run_pos = 0.0;
-    } else if (pa) {
-        if (a.in_layer) {
-            a.cur_cape += pos;
-            acc_close(a);
-        } else if (above) {
-            acc_open(a, a.neg_total, a.run_pos + pos);
-            acc_close(a);
-        }
-        a.run_pos = 0.0;
-        a.neg_total += neg;
-    } else {
-        acc_close(a);
-        a.neg_total += neg;
-        if (above) {
-            acc_open(a, a.neg_total, pos);
-        } else {
-            a.run_pos = pos;
-        }
-    }
-}
 
 __device__ void lcl_tp(double p_o, double t_o, double r_o, double* t_l, double* p_l) {
     double tl = lcl_temperature(t_o, r_o, p_o);
@@ -237,56 +431,6 @@ __device__ void lcl_tp(double p_o, double t_o, double r_o, double* t_l, double* 
     } else {
         *t_l = tl;
         *p_l = p_o * wm_pow(tl / t_o, 1.0 / KAPPA_);
-    }
-}
-
-__device__ void lift(const Col& col, double p_o, double t_o, double r_o, double tv_env_o, double* cape, double* cin) {
-    r_o = fmin_(fmax_(r_o, R_FLOOR_), rsat(t_o, p_o));
-    double t_l, p_lcl;
-    lcl_tp(p_o, t_o, r_o, &t_l, &p_lcl);
-    double th_o = theta_(t_o, p_o);
-    double ln_te = wm_ln(theta_e(t_o, p_o, r_o, t_l));
-    Acc acc = {0.0, 0.0, false, 0.0, 0.0, false, 0.0, 0.0};
-    double p_prev = p_o;
-    double x_prev = wm_ln(p_o);
-    double b_prev = tv_(t_o, r_o) - tv_env_o;
-    double tve_prev = tv_env_o;
-    double t_moist = t_l;
-    for (int k = 0; k < col.nz; ++k) {
-        double pk = col.P(k);
-        if (pk >= p_prev) continue;
-        double xk = wm_ln(pk);
-        double tve_k = col.tv_env(k);
-        if (p_lcl < p_prev && p_lcl > pk) {
-            double xl = wm_ln(p_lcl);
-            double tve_l = tve_prev + (tve_k - tve_prev) * (x_prev - xl) / (x_prev - xk);
-            double b_l = tv_(t_l, r_o) - tve_l;
-            acc_add(acc, x_prev, b_prev, xl, b_l, p_prev <= p_lcl);
-            p_prev = p_lcl;
-            x_prev = xl;
-            b_prev = b_l;
-        }
-        double tvp;
-        if (pk >= p_lcl) {
-            tvp = tv_(t_from_theta(th_o, pk), r_o);
-        } else {
-            t_moist = pseudoadiabat_t(ln_te, pk, t_moist);
-            tvp = tv_(t_moist, rsat(t_moist, pk));
-        }
-        double b_k = tvp - tve_k;
-        acc_add(acc, x_prev, b_prev, xk, b_k, p_prev <= p_lcl);
-        p_prev = pk;
-        x_prev = xk;
-        b_prev = b_k;
-        tve_prev = tve_k;
-    }
-    acc_close(acc);
-    if (acc.have_best) {
-        *cape = RD_ * acc.best_cape;
-        *cin = RD_ * acc.best_cin;
-    } else {
-        *cape = 0.0;
-        *cin = __longlong_as_double(0x7ff8000000000000LL);
     }
 }
 
@@ -345,10 +489,10 @@ extern "C" __global__ void woof_severe_parcels_v1(
         return;
     }
     double cape = nan_, cin = nan_;
+    Sounding snd;
+    snd.init(col);
     if (kind == 0) {
-        double r2 = fmax_(col.q2, R_FLOOR_);
-        double tv2 = tv_(col.t2, r2);
-        lift(col, col.p2, col.t2, r2, tv2, &cape, &cin);
+        if (snd.n >= 2) snd.lift(snd.ground(), &cape, &cin);
         double sblcl = lcl_height_agl(col, col.p2, col.t2, col.q2);
         out[0 * N + c] = (float)cape;
         out[1 * N + c] = (float)cin;
@@ -357,26 +501,19 @@ extern "C" __global__ void woof_severe_parcels_v1(
         keep[1 * N + c] = cin;
         keep[2 * N + c] = sblcl;
     } else if (kind == 1) {
-        double pg = col.PI(0);
-        double th_ml, r_ml;
-        layer_mean(col, pg - 9000.0, pg, &th_ml, &r_ml);
-        double t_ml = t_from_theta(th_ml, col.psfc);
-        lift(col, col.psfc, t_ml, r_ml, tv_env_at(col, col.psfc), &cape, &cin);
+        if (snd.n >= 2) snd.lift(snd.mixed_layer(), &cape, &cin);
         out[2 * N + c] = (float)cape;
         out[3 * N + c] = (float)cin;
     } else if (kind == 2) {
-        int best_k = -1;
-        double best_te = -1.0 / 0.0;
-        for (int k = 0; k < nz; ++k) {
-            if (col.P(k) < col.psfc - 30000.0) break;
-            double te = theta_e_parcel(col.T(k), col.P(k), fmax_(col.R(k), R_FLOOR_));
-            if (te > best_te) {
-                best_te = te;
-                best_k = k;
+        // The most unstable parcel stands only when its CAPE is above the surface parcel's (severe/parcel.rs).
+        if (snd.n >= 2) {
+            SpParcel start = snd.ground();
+            for (int parcel = 0; parcel < 2; ++parcel) {
+                double c_one, n_one;
+                snd.lift(start, &c_one, &n_one);
+                if (parcel == 0 || c_one > cape) { cape = c_one; cin = n_one; }
+                if (parcel == 0) start = snd.most_unstable();
             }
-        }
-        if (best_k >= 0) {
-            lift(col, col.P(best_k), col.T(best_k), col.R(best_k), col.tv_env(best_k), &cape, &cin);
         }
         out[4 * N + c] = (float)cape;
         out[5 * N + c] = (float)cin;
@@ -397,7 +534,11 @@ extern "C" __global__ void woof_severe_parcels_v1(
             }
         }
         if (isfinite(b_te)) {
-            lift(col, b_p, b_t, b_r, tv_env_at(col, b_p), &cape, &cin);
+            SpParcel start;
+            start.p = b_p / 100.0;
+            start.t = b_t - 273.15;
+            start.td = sp_parcel_dewpoint(b_r, start.p, start.t);
+            if (snd.n >= 2) snd.lift(start, &cape, &cin);
         }
         out[6 * N + c] = (float)cape;
         out[7 * N + c] = (float)cin;

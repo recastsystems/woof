@@ -72,6 +72,19 @@
         "second_level_value": 0.0
       }
     },
+    "h_ice": {
+      "kind": "time-invariant",
+      "mode": "nearest",
+      "selector": {
+        "category": 2,
+        "discipline": 10,
+        "level_type": 1,
+        "level_value": 0.0,
+        "parameter": 1,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
     "fr_land": {
       "kind": "time-invariant",
       "mode": "nearest",

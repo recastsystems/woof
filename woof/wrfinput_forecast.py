@@ -131,6 +131,36 @@ def wrf_initial_result(restored, state):
     return WrfInitialState(state, coord, base)
 
 
+def restored_rows(restored, first: int, rows: int):
+    """``restored`` reduced to ``rows`` of its rows, from ``first``.
+
+    A field is windowed by the file's own shape: its second-to-last extent
+    is the domain's rows, or one more on the y faces.  Coordinates, profiles
+    and constants pass whole.
+    """
+    ny, nx = np.asarray(restored.raw["MU"]).shape
+    raw = {}
+    for name, value in restored.raw.items():
+        shape = np.shape(value)
+        if len(shape) >= 2 and shape[-1] in (nx, nx + 1) and shape[-2] in (ny, ny + 1):
+            stop = int(first) + int(rows) + (shape[-2] - ny)
+            value = value[..., int(first):stop, :]
+        raw[name] = value
+    return replace(restored, raw=MappingProxyType(raw))
+
+
+def landuse_rows(landuse, first: int, rows: int, ny: int):
+    """A land-use start reduced to ``rows`` of its rows, from ``first``."""
+    if landuse is None:
+        return None
+    from dataclasses import fields
+    return replace(landuse, **{
+        item.name: getattr(landuse, item.name)[..., int(first):int(first) + int(rows), :]
+        for item in fields(landuse)
+        if item.init and np.ndim(getattr(landuse, item.name)) >= 2
+        and np.shape(getattr(landuse, item.name))[-2] == int(ny)})
+
+
 class WrfInitialization:
     def __init__(self, inputs: WrfTreeInputs):
         self.inputs = inputs
@@ -148,7 +178,7 @@ class WrfInitialization:
 
     def restore_domain(self, domain, grid, bundle, *, start_time,
                        scratch_arena, dycore_state_workspace):
-        from woof.ingest.wrfinput import restore_domain_state, initialize_wrfinput_physics
+        from woof.ingest.wrfinput import restore_domain_state
         from woof.ingest.lateral_bc import attach_lateral_boundaries
 
         state = restore_domain_state(bundle.restored, domain.run,
@@ -158,33 +188,108 @@ class WrfInitialization:
             state._dfi_remember_physics = True
         if domain.parent_id == 0:
             attach_lateral_boundaries(state, self.inputs.boundaries)
-        from woof.runtime import declared_constant_glw
         def initialize():
-            cfg = domain.run
-            if cfg.sst_update and self.inputs.surface_analyses:
-                cfg = replace(cfg, surface_analysis=str(self.inputs.surface_analyses[domain.grid_id]))
-            from woof.core.cam_ozone import cam_ozone_setup, ozone_parent_for
-            cam = cam_ozone_setup(exp=self.inputs.experiment, dc=domain, grid=grid)
-            from woof.core.radiation_composition import make_radiation
-            radiation = make_radiation(
-                domain.run, start_time, bundle.restored.raw["XLAT"],
-                bundle.restored.raw["XLONG"], p_top=self.inputs.experiment.vertical.p_top,
-                column_chunk=self.inputs.experiment.column_chunk,
-                trace_gas_overrides=self.trace_gas_overrides,
-                ozone_parent=ozone_parent_for(cam),
-                center_lat=bundle.restored.global_attributes.get("CEN_LAT"))
-            driver = initialize_wrfinput_physics(
-                state, bundle.restored, cfg, radiation=radiation,
-                radiation_start_time=start_time,
-                radiation_latitude=bundle.restored.raw['XLAT'],
-                radiation_longitude=bundle.restored.raw['XLONG'],
-                landuse=bundle.landuse,
-                constant_glw_wm2=declared_constant_glw(self.inputs.experiment),
-                fractional_seaice=bundle.fractional_seaice,
-                hydro_parent_geometry=grid,
-                **({"cam_ozone": cam} if cam is not None else {}))
-            return driver
+            return self._initialize_physics(state, domain, grid, bundle, bundle.restored,
+                                            bundle.landuse, start_time)
         return DomainInitialization(wrf_initial_result(bundle.restored, state), initialize)
+
+    def _initialize_physics(self, state, domain, grid, bundle, restored, landuse, start_time):
+        """The start-up physics of ``state`` from ``restored``: a domain, or some of its rows."""
+        from woof.ingest.wrfinput import initialize_wrfinput_physics
+        from woof.runtime import declared_constant_glw
+        cfg = domain.run
+        if cfg.sst_update and self.inputs.surface_analyses:
+            cfg = replace(cfg, surface_analysis=str(self.inputs.surface_analyses[domain.grid_id]))
+        from woof.core.cam_ozone import cam_ozone_setup, ozone_parent_for
+        cam = cam_ozone_setup(exp=self.inputs.experiment, dc=domain, grid=grid)
+        from woof.core.radiation_composition import make_radiation
+        radiation = make_radiation(
+            domain.run, start_time, restored.raw["XLAT"],
+            restored.raw["XLONG"], p_top=self.inputs.experiment.vertical.p_top,
+            column_chunk=self.inputs.experiment.column_chunk,
+            trace_gas_overrides=self.trace_gas_overrides,
+            ozone_parent=ozone_parent_for(cam),
+            center_lat=restored.global_attributes.get("CEN_LAT"))
+        return initialize_wrfinput_physics(
+            state, restored, cfg, radiation=radiation,
+            radiation_start_time=start_time,
+            radiation_latitude=restored.raw['XLAT'],
+            radiation_longitude=restored.raw['XLONG'],
+            landuse=landuse,
+            constant_glw_wm2=declared_constant_glw(self.inputs.experiment),
+            fractional_seaice=bundle.fractional_seaice,
+            hydro_parent_geometry=grid,
+            **({"cam_ozone": cam} if cam is not None else {}))
+
+    @staticmethod
+    def loads_store_direct(exp) -> bool:
+        """Whether a streamed run of ``exp`` loads its file straight to host memory.
+
+        The file is then read onto the card a few rows at a time, and no
+        state of the domain's own size is ever built there.  What starts
+        from the whole domain, or changes it before the first step, keeps
+        the restore on the card: a nest's start and its first feedback, a
+        digital filter pass, a refreshed sea surface, trajectories, an
+        initial perturbation, a fire, wind farms, a monthly cumulus aerosol,
+        nudging and strict numerics.
+        """
+        from woof.core.trajectory_contract import active as trajectory_active
+        from woof.wrf_exact import DIAGNOSTICS_ENABLED, ENABLED
+        from woof.hydro.runtime import current_settings
+        run = exp.root.run
+        if (current_settings() or {}).get("enabled"):
+            # Runoff is exchanged with the resident parent's own fields.
+            return False
+        return not (
+            len(exp.domains) != 1 or ENABLED or DIAGNOSTICS_ENABLED
+            or run.dfi_opt or run.sst_update or run.aercu_opt
+            or run.madwrf_opt or run.madwrf_cldinit
+            or int(run.ifire) or run.wind_farm_scheme != "off"
+            or trajectory_active(run)
+            or getattr(exp, "perturbation", None) is not None
+            or getattr(exp, "nudging", None) is not None)
+
+    #: Rows built on either side of a slab's own and thrown away.  WRF's
+    #: start-up vertical velocity reads the wind and the terrain one row
+    #: either side, and the terrain slopes one row.
+    STORE_HALO_ROWS = 2
+
+    def store_domain(self, domain, grid, bundle, *, start_time, rows_per_slab,
+                     budget_bytes, finish_slab):
+        """This domain in host memory, read off its file a few rows at a time.
+
+        ``finish_slab(state, driver, cfg, grid)`` is the tree runner's part
+        of a restore, applied to each slab.
+        """
+        from woof.ingest.prepared_store import store_from_slab_states
+        from woof.ingest.wrfinput import (restore_domain_state, wrf_coordinate_and_base,
+                                           wrf_start_base_state)
+        from tilestream.realdata import window_grid
+
+        cfg = domain.run
+        hypsometric = int(getattr(cfg, 'hypsometric_opt', 2))
+        coord, base = wrf_coordinate_and_base(
+            bundle.restored, hypsometric,
+            cold_start=wrf_start_base_state(bundle.restored.raw, hypsometric))
+
+        def slab_state(first, rows):
+            restored = restored_rows(bundle.restored, first, rows)
+            slab = replace(domain, run=replace(cfg, ny=int(rows)))
+            slab_grid = window_grid(grid, 0, first, int(cfg.nx), int(rows))
+            state = restore_domain_state(restored, slab.run)
+            driver = self._initialize_physics(
+                state, slab, slab_grid, bundle, restored,
+                landuse_rows(bundle.landuse, first, rows, int(cfg.ny)), start_time)
+            finish_slab(state, driver, slab, slab_grid)
+            return state
+
+        return store_from_slab_states(
+            cfg, coord=coord, base=base,
+            boundaries=self.inputs.boundaries if domain.parent_id == 0 else None,
+            slab_state=slab_state, halo_rows=self.STORE_HALO_ROWS,
+            rows_per_slab=rows_per_slab, budget_bytes=budget_bytes,
+            column_chunk=self.inputs.experiment.column_chunk,
+            source=str(bundle.restored.path))
 
     def finish_nest_start(self, node, bundle):
         """The rest of med_nest_initial once the tree holds this nest.
@@ -328,6 +433,11 @@ class WrfRestartInitialization(WrfInitialization):
             for bundle in inputs.domains})
         self.overlay_reports: dict[int, object] = {}
 
+    @staticmethod
+    def loads_store_direct(exp) -> bool:
+        """A restart's carriers are laid over the whole domain's physics."""
+        return False
+
     def restore_domain(self, domain, grid, bundle, *, start_time,
                        scratch_arena, dycore_state_workspace):
         from woof.ingest.wrfrst import apply_warm_start_physics
@@ -429,7 +539,10 @@ def admit_wrf_forecast(run, exp):
             state: wrf for wrf, state in active_moisture_map(exp.root.run).items()})
         species = tuple(name for name in BOUNDARY_HYDROMETEOR_MASSES if name in carried)
     admit_tiles_before_preparing(
-        exp, door='wrfinput', initialization_type=WrfInitialization,
+        exp, door='wrfinput',
+        initialization_type=(WrfRestartInitialization
+                             if getattr(run, 'restart_paths', None) is not None
+                             else WrfInitialization),
         boundary_interval_seconds=run.coverage.forcing_interval_seconds,
         forcing_intervals=len(run.coverage.times), boundary_species=species,
         urban_columns=wrfinput_urban_columns(run))
@@ -749,6 +862,8 @@ def prepare_wrf_run(run, directory: Path, *, run_seconds: float | None = None,
             'restart_instant': clock.valid_time.strftime('%Y-%m-%d_%H:%M:%S'),
             'simulation_start': clock.simulation_start.strftime('%Y-%m-%d_%H:%M:%S'),
             'itimestep': clock.itimestep, 'dt_seconds': clock.dt_seconds,
+            **({} if clock.last_step is None else
+               {'adaptive_last_step_seconds': float(clock.last_step)}),
             'elapsed_seconds': clock.elapsed_seconds,
             'dtbc_seconds': clock.dtbc_seconds,
             'declared_changes': list(run.restart_notes),
@@ -807,6 +922,27 @@ def lake_plan_lines(run, *, restart=None):
                                 lake_mask_record='LAKEMASK', restart=restart)
 
 
+def refuse_incomplete_wrfinput(run):
+    """Refuse the start files the forecast would refuse, from their variable names alone (the dry run's check).
+
+    THE BREAKAGE THIS PREVENTS: a dry run printed its plan for a wrfinput without QNCCN under WDM6, and the forecast
+    stopped on that file once it held a card."""
+    from woof import netcdf_bridge
+    from woof.config import ConfigurationRefused
+    from woof.ingest.wrfinput import missing_required_wrfinput
+    paths = getattr(run, 'wrfinput_paths', None)
+    if not paths or getattr(run, 'restart_paths', None):
+        return
+    for domain in run.experiment.domains:
+        path = paths[domain.grid_id]
+        with netcdf_bridge.open_dataset(path) as dataset:
+            missing = missing_required_wrfinput(
+                dict.fromkeys(dataset.variables), domain.run,
+                attrs={name: getattr(dataset, name) for name in dataset.ncattrs()})
+        if missing:
+            raise ConfigurationRefused(f"{path} is missing mapped WRF variable(s): {missing}")
+
+
 def announce_wrf_substitutions(run, receipt_path):
     """Show the actual scheme changes; retain the full translator record.
 
@@ -835,8 +971,10 @@ def announce_warm_start(run, experiment=None):
     experiment = run.experiment if experiment is None else experiment
     end = experiment.start_time + timedelta(seconds=float(experiment.run_seconds))
     print(f'WRF warm start: {clock.path} at '
-          f'{clock.valid_time:%Y-%m-%d_%H:%M:%S}, step {clock.itimestep} of '
-          f'{clock.dt_seconds:g} s from {clock.simulation_start:%Y-%m-%d_%H:%M:%S}; '
+          f'{clock.valid_time:%Y-%m-%d_%H:%M:%S}, step {clock.itimestep} '
+          + (f'of {clock.dt_seconds:g} s' if clock.last_step is None else
+             f'(adaptive, the last one {float(clock.last_step):g} s)')
+          + f' from {clock.simulation_start:%Y-%m-%d_%H:%M:%S}; '
           f'the run ends {end:%Y-%m-%d_%H:%M:%S}',
           flush=True)
     for note in run.restart_notes:
@@ -845,8 +983,9 @@ def announce_warm_start(run, experiment=None):
 
 def worker_exit_status(code):
     """Preserve a worker failure and name a terminating signal to the caller."""
-    if code == 0:
-        return 0
+    from woof.products_missing import MAPS_NOT_DRAWN_EXIT
+    if code in (0, MAPS_NOT_DRAWN_EXIT):  # a finished forecast; the worker said what it did not draw
+        return code
     import sys
     from woof.runplan import StageExitError
     print(str(StageExitError('WRF forecast worker', code)), file=sys.stderr)
@@ -1017,6 +1156,39 @@ def draw_door_products(plan: dict, *, first_products=None, door: str) -> bool:
     return drawn
 
 
+def door_products_exit(plan: dict, *, drawn: bool, door: str) -> int:
+    """0, or :data:`woof.products_missing.MAPS_NOT_DRAWN_EXIT` when this run asked for maps and drew none.
+
+    The same answer `woof go` gives (:func:`woof.go_cli.draw_finished_run`): the forecast is kept, the run's
+    ``products-missing.json`` names the maps, the reason and the `woof render` line that draws them, and the run
+    says so in its last lines. THE BREAKAGE THIS PREVENTS: `woof run --wrfinput` said "this run will draw no
+    pictures" at its start and exited 0 at its end (four-card machine, job 4151, 21 Dec 2026).
+    """
+
+    import sys
+
+    from woof import go_cli, products_missing
+
+    products = str(plan.get('render_products') or '').strip()
+    row = go_cli.windowed_undrawn_row(plan)
+    if row is None:
+        if drawn or products.lower() == 'none':
+            return 0
+        why = go_cli.render_extra_missing() or 'the renderer drew no picture'
+        try:
+            draw = go_cli._drawing_line(plan)
+        except Exception:  # noqa: BLE001 - the row still names the maps and why
+            draw = None
+        row = products_missing.missing_row(f'maps ({products})' if products else 'maps', why, draw)
+    rows = [*[r for r in products_missing.read(plan['run'])
+              if str(r.get('products') or '').split(' ')[0] != 'maps'], row]
+    products_missing.write(plan['run'], rows)
+    code = products_missing.exit_code(rows)
+    print(f'{door}: warning: {products_missing.sentence([row])}', file=sys.stderr, flush=True)
+    print(products_missing.exit_sentence(door, code), file=sys.stderr, flush=True)
+    return code
+
+
 def parse_scheme_selectors(items):
     """``--scheme KEY=VALUE`` items as a dict (None when absent)."""
     if not items:
@@ -1043,7 +1215,8 @@ def build_parser(*, prog=None):
     from woof.wrfinput_door import add_edge_advection_argument, add_edge_hold_argument
     add_edge_hold_argument(parser)
     add_edge_advection_argument(parser)
-    parser.add_argument('--thompson-version', choices=('wrf_461','wrf_44'), default=None)
+    parser.add_argument('--thompson-version', choices=('wrf_461','wrf_44'), default=None,
+                        help="classic Thompson generation; default: the one the files' producer TITLE names")
     parser.add_argument('--cu-gf-version', choices=('gfl_873b414','wrf_461'), default=None,
                         help="cu_physics=3: the previous pin GFDRV (default) or WRF v4.8.0 Grell-Freitas-Li")
     parser.add_argument('--scheme', action='append', default=None, metavar='KEY=VALUE',
@@ -1079,6 +1252,13 @@ def build_parser(*, prog=None):
     add_progress_arguments(parser)
     parser.add_argument('--allow-shared-gpu', action='store_true',
                         help='proceed when another CUDA compute process holds the selected GPU. The requested configuration is retained')
+    from woof.metem_door import METEM_TILES_MODES
+    parser.add_argument('--tiles', choices=METEM_TILES_MODES, default=None,
+                        help="write [tiles] mode into the run's configuration: 'on' always streams each "
+                             "domain through host memory a tile at a time, 'auto' streams a domain only "
+                             'when the card cannot hold it. Absent: no [tiles] table')
+    parser.add_argument('--tiles-vram-gib', type=float, default=None, metavar='GIB',
+                        help='with --tiles: the card memory the tile planner may use; absent, all of its free memory')
     # THE BREAKAGE IT PREVENTS: this module is a door of its own (a leg
     # executor leg's argv, `python -m woof.wrfinput_forecast`), and without
     # the flag a leg could not skip the priced envelope that `woof run
@@ -1121,7 +1301,7 @@ def run_wrf_forecast(directory, outdir, *, run_seconds=None, restart=None,
                      output_owner=None, soil_source=None, ensemble_request=None,
                      restart_from=None, benchmark=False, analysis=None,
                      checkpoint_at=None, lake_state=None, lake_state_path=None, edge_hold=None,
-                     edge_advect_minutes=None):
+                     edge_advect_minutes=None, tiles=None, tiles_vram_gib=None):
     import os
     import subprocess
     import sys
@@ -1199,7 +1379,12 @@ def run_wrf_forecast(directory, outdir, *, run_seconds=None, restart=None,
                                **({} if edge_advect_minutes is None else
                                   {"edge_advect_minutes": edge_advect_minutes}),
                                **({} if edge_hold is None else {"edge_hold": edge_hold}),
+                               **({} if tiles is None else {"tiles": tiles}),
+                               **({} if tiles_vram_gib is None else {"tiles_vram_gib": tiles_vram_gib}),
                                **({} if thompson_version is None else {"thompson_version":thompson_version}))
+    if not relaunched:
+        from woof.namelist_import import announce_import_warnings
+        announce_import_warnings(getattr(run, 'substitution_report', None), DOOR)
     lake_state_note = getattr(run, 'lake_state_note', None)
     if lake_state_note is not None and not relaunched:
         print(f'{DOOR}: {lake_state_note}.', flush=True)
@@ -1252,6 +1437,10 @@ def run_wrf_forecast(directory, outdir, *, run_seconds=None, restart=None,
                 command += ['--edge-hold', str(edge_hold)]
             if edge_advect_minutes is not None:
                 command += ['--edge-advect-minutes', str(edge_advect_minutes)]
+            if tiles is not None:
+                command += ['--tiles', tiles]
+            if tiles_vram_gib is not None:
+                command += ['--tiles-vram-gib', repr(float(tiles_vram_gib))]
             if lake_state is not None:
                 command += ['--lake-state', lake_state]
             if lake_state_path is not None:
@@ -1346,6 +1535,7 @@ def run_wrf_forecast(directory, outdir, *, run_seconds=None, restart=None,
         # The configuration's whole kernel set compiles on every core while
         # the input is read (woof.kernel_plan), not one module at a time
         # inside step 1.
+        kernel_prewarm.take_forecast_decision(getattr(run, 'experiment', None))
         kernel_prewarm.start_plan(getattr(run, 'experiment', None))
         prewarm = kernel_prewarm.start_for(getattr(run, 'experiment', None))
         plan_document = None
@@ -1397,12 +1587,13 @@ def run_wrf_forecast(directory, outdir, *, run_seconds=None, restart=None,
                         worker_output, process_start=benchmark_timing.process_start_unix())
                 return 0
             try:
-                draw_door_products(plan, first_products=first_products, door=DOOR)
+                drawn = draw_door_products(plan, first_products=first_products, door=DOOR)
             except GoStageFailed as failure:
                 # The forecast is on disk and finished; the pictures are not.
                 print(f'{DOOR}: the forecast finished and its output is in {outdir}; '
                       f'the render stage exited {failure.code}.', file=sys.stderr)
                 return failure.code
+            return door_products_exit(plan, drawn=drawn, door=DOOR)
         return 0
     finally:
         output_claim.close()
@@ -1463,6 +1654,9 @@ def _run_from_args(args, request, *, in_process):
                            lake_state=args.lake_state, lake_state_path=args.lake_state_path,
                            edge_hold=args.edge_hold,
                            edge_advect_minutes=args.edge_advect_minutes,
+                           **({} if args.tiles is None else {"tiles": args.tiles}),
+                           **({} if args.tiles_vram_gib is None else
+                              {"tiles_vram_gib": args.tiles_vram_gib}),
                            **({} if request is None else {"ensemble_request": request.receipt()}))
 
 

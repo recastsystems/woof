@@ -2,6 +2,7 @@
 //! zarrs owns codecs/array decoding; the project's NetCDF writer owns serialization and
 //! mapped-engine owns the existing WRF humidity derivations.
 mod block_ranges;
+mod held;
 mod http_store;
 mod reach_archive;
 mod soiltemp;
@@ -16,7 +17,7 @@ use std::{
     fs,
     io::{BufWriter, Write},
     ops::Range,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{atomic::{AtomicUsize, Ordering}, Arc, Mutex},
 };
 use zarrs::{
@@ -64,6 +65,12 @@ struct Request {
     derived: Vec<Derived>,
     #[serde(default)]
     specific_humidity_authority: bool,
+    /// A folder that keeps each finished time, so a run that stops is continued from it.
+    #[serde(default)]
+    keep_times: Option<PathBuf>,
+    /// Earlier outputs whose times stand in for a read when their grid and fields are the request's.
+    #[serde(default)]
+    reuse: Vec<PathBuf>,
 }
 #[derive(Deserialize)]
 struct Field {
@@ -720,6 +727,23 @@ fn extract(request: Request, output: &Path) -> Result<Value> {
     writer.write_var(coordinates[1], VarData::F64(&out_levels))?;
     writer.write_var(coordinates[2], VarData::F64(&out_lat))?;
     writer.write_var(coordinates[3], VarData::F64(&out_lon))?;
+    let frame = held::Frame {
+        store: &request.store,
+        levels: &out_levels,
+        latitude: &out_lat,
+        longitude: &out_lon,
+        fields: &request.fields,
+    };
+    let earlier: Vec<held::Earlier> = request
+        .reuse
+        .iter()
+        .filter_map(|path| {
+            held::Earlier::open(path, &frame)
+                .map_err(|reason| eprintln!("Zarr: {} is not reused: {reason}", path.display()))
+                .ok()
+        })
+        .collect();
+    let mut reused_times = Vec::new();
     for (record, ti) in time_indices.iter().enumerate() {
         writer.write_record(
             record as u64,
@@ -785,11 +809,26 @@ fn extract(request: Request, output: &Path) -> Result<Value> {
         // The record's fields are read concurrently (DEFAULT_READ_WORKERS)
         // and written below in the request's order.
         type FieldRead = std::result::Result<Vec<f64>, String>;
-        let slots: Vec<Mutex<Option<FieldRead>>> =
-            (0..request.fields.len()).map(|_| Mutex::new(None)).collect();
-        let next = AtomicUsize::new(0);
+        let name = times[record].to_string();
+        let provisional = coverage.is_preliminary(&times[record]);
+        let seconds = times[record].and_utc().timestamp() as f64;
+        let already = request
+            .keep_times
+            .as_deref()
+            .and_then(|folder| held::kept(folder, &frame, &name, provisional))
+            .or_else(|| earlier.iter().find_map(|file| file.read(&frame, seconds, &name, provisional)));
+        let reused = already.is_some();
+        if reused {
+            eprintln!("Zarr: {name} {}/{} kept", record + 1, times.len());
+            reused_times.push(name.clone());
+        }
+        let slots: Vec<Mutex<Option<FieldRead>>> = match already {
+            Some(fields) => fields.into_iter().map(|values| Mutex::new(Some(Ok(values)))).collect(),
+            None => (0..request.fields.len()).map(|_| Mutex::new(None)).collect(),
+        };
+        let next = AtomicUsize::new(if reused { request.fields.len() } else { 0 });
         std::thread::scope(|scope| {
-            for _ in 0..read_workers(request.fields.len()) {
+            for _ in 0..if reused { 0 } else { read_workers(request.fields.len()) } {
                 scope.spawn(|| loop {
                     let index = next.fetch_add(1, Ordering::SeqCst);
                     if index >= request.fields.len() {
@@ -801,12 +840,22 @@ fn extract(request: Request, output: &Path) -> Result<Value> {
                 });
             }
         });
-        for (field, slot) in request.fields.iter().zip(slots) {
-            let values = slot
-                .into_inner()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .ok_or_else(|| format!("{} was not read", field.source))?
-                .map_err(|message| format!("{}: {message}", field.source))?;
+        let read: Vec<Vec<f64>> = request
+            .fields
+            .iter()
+            .zip(slots)
+            .map(|(field, slot)| {
+                slot.into_inner()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .ok_or_else(|| format!("{} was not read", field.source))?
+                    .map_err(|message| format!("{}: {message}", field.source))
+            })
+            .collect::<std::result::Result<_, String>>()?;
+        // A time an earlier output holds is read from there again; only one from the store is kept.
+        if let Some(folder) = request.keep_times.as_deref().filter(|_| !reused) {
+            held::keep(folder, &frame, &name, provisional, &read)?;
+        }
+        for (field, values) in request.fields.iter().zip(read) {
             write_field(
                 &mut writer,
                 record as u64,
@@ -867,7 +916,7 @@ fn extract(request: Request, output: &Path) -> Result<Value> {
                "windows_by_block_ranges": windowed, "windows_read_whole": read_whole})
     });
     Ok(
-        json!({"schema": SCHEMA, "transfer": transfer, "times": request.times, "levels_hpa":out_levels,
+        json!({"schema": SCHEMA, "transfer": transfer, "times": request.times, "reused_times": reused_times, "levels_hpa":out_levels,
         "latitude_bounds":[out_lat.iter().copied().fold(f64::INFINITY,f64::min),out_lat.iter().copied().fold(f64::NEG_INFINITY,f64::max)],
         "longitude_bounds":[out_lon[0],out_lon[nx-1]], "shape":[times.len(),levels.len(),ny,nx],
         "fields":field_ids.keys().collect::<Vec<_>>(), "provisional_times":provisional_times, "source_metadata":group.attributes()}),

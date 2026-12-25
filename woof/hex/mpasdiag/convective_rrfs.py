@@ -53,6 +53,15 @@ Outputs include allocated halos, while compute/update only change solve cells.
 The native module never assigns lcl or lfc. Their incoming words are retained.
 All field arithmetic runs on the device; the adapter reads stream intervals. MPAS's compile-time source=2 and adiabat=1 are retained;
 the inactive source/adiabat branches are eliminated just as in the GNU build.
+
+Three groups of NOAA's fields are not the quantity their Registry entry names (the pinned source has every one of
+them, and so has the fork's develop branch). ``native=True`` (exact mode) keeps NOAA's words; every other mode writes
+the named quantity:
+* ``wind02_integral_max`` squared the zonal integral twice and never read the meridional wind, and handed mid-level
+  heights to an integral over layer interfaces, which left out the lowest half layer;
+* ``wind02_max`` ("between 0 and 2km") searched for the last level at or above 2 km, which is the model top, so it was
+  the strongest wind of the whole column;
+* the four means divided each sample by the diagnostics interval's step count, whatever interval the sum ran over.
 """
 from __future__ import annotations
 
@@ -83,6 +92,10 @@ FIELDS = FIELDS + UH_FIELDS + ('w_velocity_max', 'w_velocity_min', 'w_velocity_m
     'wind_speed_10m_mean', 'u10m_mean', 'v10m_mean', 'prec_acc_c', 'prec_acc_nc', 'snow_acc_nc')
 ACCUMULATORS = FIELDS[14:]
 MAXIMA = ACCUMULATORS  # compatibility with the whole-module oracle
+#: Fields averaged over their window: a sum of samples, each divided by a count.
+MEANS = ('w_velocity_mean', 'wind_speed_10m_mean', 'u10m_mean', 'v10m_mean')
+#: Mask bit that selects the quantity the Registry names over NOAA's words (never a field: FIELDS holds 41).
+NAMED_QUANTITY = 1 << 62
 HAIL_FIELDS = ('max_hail_diameter_sfc_acc', 'max_hail_diameter_column_acc')
 
 
@@ -500,6 +513,13 @@ template<class X,class Z> __device__ R col_depth_max(X values,Z z,R bot,R top,in
     for(int k=kb;k<=kt;k++) result=rmax(values[k],result);
     return result;
 }
+// Outside exact mode: the maximum over the levels at or below top (at least the lowest). col_depth_max above keeps
+// NOAA's search, whose upper end is the last level at or above top, the model top.
+template<class X,class Z> __device__ R max_up_to(X values,Z z,R top,int n) {
+    R result=values[0];
+    for(int k=1;k<n&&R(z[k])<=top;k++) result=rmax(values[k],result);
+    return result;
+}
 // RRFSx/MPAS-Model@1d6e370e MPAS-Model-rrfs/src/core_atmosphere/diagnostics/mpas_convective_diagnostics.F:1213-1233
 template<class X,class P> __device__ R mean_pressure(X values,P p,R bot,R top,int n) {
     R result=0.0f;int count=0;
@@ -526,6 +546,8 @@ extern "C" __global__ void update_diag_pool(int ns,int nl,unsigned long long mas
     zg[nl]=tail?tail[c]:0.0f;
     #define NEED(j) (mask&(1ull<<(j)))
     #define OUT(j) outs[j][c]
+    // Set outside exact mode (NAMED_QUANTITY); steps is then the count of samples in the window, this one included.
+    const bool named=NEED(62)!=0;
     if(NEED(28)) {R wm=wc[0];for(int k=1;k<nl;k++) wm=rmax(wc[k],wm);OUT(28)=rmax(wm,OUT(28)).v;}
     if(NEED(29)) {R wm=wc[0];for(int k=1;k<nl;k++) wm=rmin(wc[k],wm);OUT(29)=rmin(wm,OUT(29)).v;}
     if(NEED(30)) {
@@ -534,7 +556,8 @@ extern "C" __global__ void update_diag_pool(int ns,int nl,unsigned long long mas
         R mean=mean_pressure(wc,pres,R(0.8f)*span,R(0.5f)*span,nl);
         // Preserve GNU's quiet NaN word through multiplication/addition;
         // CUDA otherwise canonicalizes it on each arithmetic instruction.
-        if(OUT(30)!=OUT(30)) {} // GNU propagates the existing accumulator.
+        if(named) {if(mean.v==mean.v) OUT(30)=(R(OUT(30))+(mean-R(OUT(30)))/R(steps)).v;}
+        else if(OUT(30)!=OUT(30)) {} // GNU propagates the existing accumulator.
         else if(mean.v!=mean.v) OUT(30)=mean.v;
         else OUT(30)=(R(OUT(30))+(R(1.0f)/R(steps))*mean).v;
     }
@@ -545,9 +568,13 @@ extern "C" __global__ void update_diag_pool(int ns,int nl,unsigned long long mas
         if(column_height_value(rc,zg,1000.0f,nl)>R(20.0f)) {
             if(NEED(32)) {
                 for(int k=0;k<nl;k++) {R a=uc[k],b=vc[k];speed[k]=rsqrt(a*a+b*b).v;}
-                OUT(32)=rmax(col_depth_max(speed,zg,0.0f,2000.0f,nl),OUT(32)).v;
+                OUT(32)=rmax(named?max_up_to(speed,zg,2000.0f,nl):col_depth_max(speed,zg,0.0f,2000.0f,nl),OUT(32)).v;
             }
-            if(NEED(33)) {
+            if(NEED(33)&&named) {
+                for(int k=0;k<=nl;k++) zg[k]=(R(zc[k])-R(zc[0])).v;
+                R a=integral_zstaggered(uc,zg,0.0f,2000.0f,nl),b=integral_zstaggered(vc,zg,0.0f,2000.0f,nl);
+                OUT(33)=rmax(rsqrt(a*a+b*b),OUT(33)).v;
+            } else if(NEED(33)) {
                 R a=integral_zstaggered(uc,zg,0.0f,2000.0f,nl);
                 OUT(33)=rmax(rsqrt(a*a+a*a),OUT(33)).v;
             }
@@ -555,10 +582,13 @@ extern "C" __global__ void update_diag_pool(int ns,int nl,unsigned long long mas
     }
     if(NEED(34)||NEED(35)) {R a=u10[c],b=v10[c],speed10=rsqrt(a*a+b*b);
         if(NEED(34)) OUT(34)=rmax(speed10,OUT(34)).v;
-        if(NEED(35)) OUT(35)=(R(OUT(35))+speed10*(R(1.0f)/R(steps))).v;
+        if(NEED(35)) OUT(35)=(named?R(OUT(35))+(speed10-R(OUT(35)))/R(steps)
+                                   :R(OUT(35))+speed10*(R(1.0f)/R(steps))).v;
     }
-    if(NEED(36)) OUT(36)=(R(OUT(36))+R(u10[c])*(R(1.0f)/R(steps))).v;
-    if(NEED(37)) OUT(37)=(R(OUT(37))+R(v10[c])*(R(1.0f)/R(steps))).v;
+    if(NEED(36)) OUT(36)=(named?R(OUT(36))+(R(u10[c])-R(OUT(36)))/R(steps)
+                               :R(OUT(36))+R(u10[c])*(R(1.0f)/R(steps))).v;
+    if(NEED(37)) OUT(37)=(named?R(OUT(37))+(R(v10[c])-R(OUT(37)))/R(steps)
+                               :R(OUT(37))+R(v10[c])*(R(1.0f)/R(steps))).v;
     if(NEED(38)&&convection) OUT(38)=rmax(R(OUT(38))+R(rainc[c]),0.0f).v;
     if(NEED(39)) OUT(39)=rmax(R(OUT(39))+R(rainnc[c]),0.0f).v;
     if(NEED(40)) {
@@ -623,8 +653,9 @@ def _module(device_id):
     # RawModule's cache compiler appends -ftz=true. Direct NVRTC preserves
     # native subnormal interval maxima; test_subnormal_cuda guards this.
     with cp.cuda.Device(device_id):
+        from ..mpasphys.binary32_source import default_text
         binary, _ = compiler.compile_using_nvrtc(
-            device_source(), options=_hex_numerics.options(('--std=c++17', '--fmad=false', '--ftz=false',
+            default_text(device_source()), options=_hex_numerics.options(('--std=c++17', '--fmad=false', '--ftz=false',
                                      '--prec-div=true', '--prec-sqrt=true')),
             arch=_compilation_target(device_id, xp=cp))
         module = cp.cuda.function.Module()
@@ -643,7 +674,7 @@ def _update_array_names(mask: int, convection: bool) -> set[str]:
         'w_velocity_mean': ('w','pressure_base','pressure_p'),
         'wind_speed_level1_max': ('uReconstructZonal','uReconstructMeridional'),
         'wind02_max': ('zgrid','refl10cm','uReconstructZonal','uReconstructMeridional'),
-        'wind02_integral_max': ('zgrid','refl10cm','uReconstructZonal'),
+        'wind02_integral_max': ('zgrid','refl10cm','uReconstructZonal','uReconstructMeridional'),
         'wind_speed_10m_max': ('u10','v10'), 'wind_speed_10m_mean': ('u10','v10'),
         'u10m_mean': ('u10',), 'v10m_mean': ('v10',),
         'prec_acc_nc': ('rainncv',), 'snow_acc_nc': ('snowncv','t2m'),
@@ -673,7 +704,7 @@ class ConvectiveDiagnostics:
     COMPUTE_WORK_BYTES = 512 << 20
 
     def __init__(self, outputs, n_cells_solve: int, n_levels: int,
-                 output_stream_fields: Iterable[str]):
+                 output_stream_fields: Iterable[str], *, native: bool = True):
         """RRFSx/MPAS-Model@1d6e370e MPAS-Model-rrfs/src/core_atmosphere/diagnostics/mpas_convective_diagnostics.F:79-283 (setup).
 
         ``outputs`` is either one writable resident C float32 array (41, allocatedCells) or a sequence of 41
@@ -701,6 +732,10 @@ class ConvectiveDiagnostics:
             raise ValueError('require 0 <= nCellsSolve <= nCells and nLevels >= 3')
         self.bind_outputs(rows)
         self.update_mask = _mask(output_stream_fields) & _mask(MAXIMA)
+        # True keeps NOAA's words (exact mode, and the native witnesses); False writes the named quantities.
+        self.native = bool(native)
+        # Samples each mean holds since its last reset; a checkpoint carries them with the sums.
+        self.samples = dict.fromkeys(MEANS, 0)
         self._helicity_plan = None
         self._helicity = None
         self._work = None
@@ -789,7 +824,8 @@ class ConvectiveDiagnostics:
                n_mesh_cells: int | None = None):
         """RRFSx/MPAS-Model@1d6e370e MPAS-Model-rrfs/src/core_atmosphere/diagnostics/mpas_convective_diagnostics.F:297-681.
 
-        nsteps is the native integer quotient of diagnostics interval by dt. Column inputs are native
+        nsteps is the native integer quotient of diagnostics interval by dt, the count exact mode divides a mean's
+        samples by; every other mode divides by the samples the window holds. Column inputs are native
         (level, cell) arrays; cellsOnVertex/kiteAreasOnVertex are (vertex, degree) and edgesOnCell/cellsOnCell
         (cell, maxEdges); vorticity is native (level, vertex). Topology indices are one-based, including the
         nCells+1 sentinel.
@@ -852,12 +888,30 @@ class ConvectiveDiagnostics:
         for name in ('zgrid', 'w', 'uReconstructZonal', 'uReconstructMeridional',
                      'pressure_base', 'pressure_p', 'refl10cm'):
             column_args += columns.get(name, (dummy, np.int64(0)))
-        self._launch('update_diag_pool', self.n_solve,
-            (np.int32(self.n_solve), np.int32(nl), np.uint64(self.update_mask), np.float32(nsteps),
-             np.int32(convection), *column_args,
-             *(arrays.get(name, dummy) for name in ('u10', 'v10', 't2m', 'raincv', 'rainncv', 'snowncv')),
-             uh, neg, np.uint64(0) if tail is None else tail, self._table, self._work))
+        for mask, count in self._sample_groups(nsteps):
+            self._launch('update_diag_pool', self.n_solve,
+                (np.int32(self.n_solve), np.int32(nl), np.uint64(mask), np.float32(count),
+                 np.int32(convection), *column_args,
+                 *(arrays.get(name, dummy) for name in ('u10', 'v10', 't2m', 'raincv', 'rainncv', 'snowncv')),
+                 uh, neg, np.uint64(0) if tail is None else tail, self._table, self._work))
         return self.outputs
+
+    def _sample_groups(self, nsteps):
+        """The launches of one update: (mask, samples in the window, this one included).
+
+        One launch, unless means of different streams hold different counts: then one more per further count.
+        """
+        if self.native:
+            return [(self.update_mask, nsteps)]
+        means = [name for name in MEANS if self.update_mask & _mask((name,))]
+        counts = {}
+        for name in means:
+            self.samples[name] += 1
+            counts.setdefault(self.samples[name], []).append(name)
+        rest = self.update_mask & ~_mask(MEANS)
+        groups = [[_mask(names), count] for count, names in counts.items()] or [[0, 1]]
+        groups[0][0] |= rest
+        return [(mask | NAMED_QUANTITY, count) for mask, count in groups]
 
     def reset(self, fields_will_be_written: Iterable[str]):
         """RRFSx/MPAS-Model@1d6e370e MPAS-Model-rrfs/src/core_atmosphere/diagnostics/mpas_convective_diagnostics.F:984-1124; reset after output consumption.
@@ -866,6 +920,9 @@ class ConvectiveDiagnostics:
         setup inclusion flags, and reset all allocated cells including halos.
         """
         mask = _mask(fields_will_be_written) & _mask(MAXIMA)
+        for name in MEANS:
+            if mask & _mask((name,)):
+                self.samples[name] = 0
         if mask:
             self._launch('reset_diag_pool', self.n_cells, (np.int32(self.n_cells), np.uint64(mask), self._table))
         return self.outputs
@@ -878,6 +935,13 @@ class ConvectiveDiagnosticsModule:
     in place and update the produced output allocations in place. Any other pool provider keeps the copy-in and
     copy-out of one stacked output array around each call.
     """
+    #: NOAA's words (exact mode); the route's output diagnostics clears it in every other mode.
+    native = True
+
+    #: Storm motion in the sense of the cell's own hemisphere (convective_v842.ConvectiveDiagnosticsModule says why);
+    #: exact keeps native's right mover everywhere.  The fork's helicity minima carry a southern storm's rotation, and
+    #: the map tools read them there.
+    either_hemisphere = False
 
     def setup(self, pools, clock, utils):
         """RRFSx/MPAS-Model@1d6e370e MPAS-Model-rrfs/src/core_atmosphere/diagnostics/mpas_convective_diagnostics.F:79-283."""
@@ -891,7 +955,8 @@ class ConvectiveDiagnosticsModule:
         self.in_place = callable(getattr(self.diag, 'view', None))
         rows = [self.diag[name] for name in FIELDS]
         self.driver = ConvectiveDiagnostics(rows if self.in_place else cp.stack(rows),
-                                            self.mesh['nCellsSolve'],self.mesh['nVertLevels'],included)
+                                            self.mesh['nCellsSolve'],self.mesh['nVertLevels'],included,
+                                            native=self.native)
         self._mesh = None
 
     @staticmethod
@@ -918,7 +983,18 @@ class ConvectiveDiagnosticsModule:
                         'theta_m','exner','pressure_base','pressure_p','refl10cm'}
         for name in names & column_names:
             pool = m if name=='zgrid' else s if name in ('w','theta_m') else p if name=='refl10cm' else d
-            arrays[name] = self._view(pool, name)
+            try:
+                arrays[name] = self._view(pool, name)
+            except KeyError:
+                if name != 'refl10cm':
+                    raise
+                # A microphysics with no radar reflectivity (Kessler): no column holds 20 dBZ at 1 km, so the
+                # wind maxima under an echo stay at their start.  THE BREAKAGE THIS PREVENTS: hrrrv5 with
+                # mp_kessler stopped at its first diagnostics update (KeyError diag_physics.refl10cm); native
+                # reads an unassociated array there.
+                if getattr(self, '_no_echo', None) is None:
+                    self._no_echo = cp.full_like(self._view(d, 'pressure_p'), -35.0)
+                arrays[name] = self._no_echo
         if compute:
             arrays['qv'] = self._view(s, 'scalars')[int(s['index_qv'])-1]
             return arrays
@@ -966,7 +1042,17 @@ class ConvectiveDiagnosticsModule:
         names = [name for name in FIELDS[:14] if self.utils.field_will_be_written(name)]
         if not names: return
         self._check_outputs()
-        self._sync();self.driver.compute(self._arrays(compute=True),names)
+        self._sync()
+        arrays = self._arrays(compute=True)
+        helicity = [name for name in names if name.startswith('srh_')] if self.either_hemisphere else []
+        if helicity:
+            # Reflected wind south of the equator, then the rest from the wind itself (convective_v842).
+            import cupy as cp
+            wind, n = arrays['uReconstructMeridional'], self.driver.n_solve
+            turned = cp.array(wind)
+            turned[:, :n] = cp.where(self.mesh['latCell'][:n] < 0, -wind[:, :n], wind[:, :n])
+            self.driver.compute({**arrays, 'uReconstructMeridional': turned}, helicity)
+        self.driver.compute(arrays, [name for name in names if name not in helicity] or ['umeridional_surface'])
         changed = {'uzonal_surface','umeridional_surface','temperature_surface','dewpoint_surface'}
         changed.update(set(names)-{'lcl','lfc','cape','cin'})
         if set(names)&{'cape','cin'}: changed.update(('cape','cin'))
@@ -974,7 +1060,7 @@ class ConvectiveDiagnosticsModule:
 
     def reset(self):
         """RRFSx/MPAS-Model@1d6e370e MPAS-Model-rrfs/src/core_atmosphere/diagnostics/mpas_convective_diagnostics.F:984-1124."""
-        names = [name for name in ACCUMULATORS if self.utils.field_will_be_written(name)]
+        names = [name for name in ACCUMULATORS if self.utils.window_closes(name)]
         self._check_outputs()
         self.driver.reset(names);self._publish(names,all_cells=True)
 

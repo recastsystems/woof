@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::slice;
 
 mod rain_gate;
-mod surface_dewpoint;
+pub mod surface_dewpoint;
 
 thread_local! { static ERROR: RefCell<String> = const { RefCell::new(String::new()) }; }
 
@@ -230,7 +230,7 @@ fn threshold(values: &[f64], target: f64) -> Result<f64, String> {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn gpuwm_obsscore_abi_version() -> u32 {
-    1
+    2
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gpuwm_obsscore_last_error(dst: *mut u8, capacity: usize) -> usize {
@@ -317,9 +317,10 @@ pub unsafe extern "C" fn gpuwm_obsscore_threshold(
 
 /// Probability extension of the registered masked FSS. Deterministic 0/1
 /// inputs reduce to masked_fss exactly: zero boundary, event sum divided by
-/// valid count, sums over the same common scored mask, empty echo gives one.
+/// valid count, sums over the same common scored mask. Two maps with no event
+/// at all have no storm to place, so they get no score.
 pub fn masked_probability_fss(model: &[f64], observed: &[f64], valid: &[u8],
-    ny: usize, nx: usize, radius: usize) -> Result<f64, String> {
+    ny: usize, nx: usize, radius: usize) -> Result<Option<f64>, String> {
     let n = size(ny, nx)?;
     if model.len()!=n || observed.len()!=n || valid.len()!=n || !valid.contains(&1) {
         return Err("probability FSS requires a common nonempty 2-D mask".into());
@@ -344,9 +345,23 @@ pub fn masked_probability_fss(model: &[f64], observed: &[f64], valid: &[u8],
         }
     }
     let denominator=sum(&reference,8192);
-    Ok(if denominator==0.0 {1.0} else {(1.0-sum(&numerator,8192)/denominator).clamp(0.0,1.0)})
+    Ok((denominator>0.0).then(|| (1.0-sum(&numerator,8192)/denominator).clamp(0.0,1.0)))
 }
 
+/// The model cutoff that gives the observed coverage, or NaN when there is
+/// none: with less model echo than observed echo the quantile falls on the
+/// field's lowest value, and every cell would then count as storm.
+fn matched_cutoff(values: &[f64], target: f64) -> Result<f64, String> {
+    let cutoff = threshold(values, target)?;
+    let lowest = values.iter().copied().fold(f64::INFINITY, f64::min);
+    Ok(if target < 1.0 && cutoff <= lowest { f64::NAN } else { cutoff })
+}
+
+/// Eight results: score, model cutoff, observed cutoff, observed rate, model
+/// rate, useful line, and the two sums (numerator, reference) the score is
+/// made of, so that a series can be summed before the division. The sums run
+/// over the scored cells that were observed. The score is NaN when neither
+/// map holds an event, or when no matched cutoff exists.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gpuwm_obsscore_masked_fss(
     model: *const f64,
@@ -392,7 +407,7 @@ pub unsafe extern "C" fn gpuwm_obsscore_masked_fss(
             .count() as f64
             / denominator as f64;
         let cutoff_model = if frequency_match != 0 {
-            threshold(
+            matched_cutoff(
                 &model
                     .iter()
                     .zip(valid)
@@ -431,7 +446,7 @@ pub unsafe extern "C" fn gpuwm_obsscore_masked_fss(
         let mut numerator = Vec::new();
         let mut reference = Vec::new();
         for i in 0..n {
-            if scored[i] != 0 && counts[i] > 0.0 {
+            if scored[i] != 0 && valid[i] != 0 && counts[i] > 0.0 {
                 let d = mf[i] - of[i];
                 numerator.push(d * d);
                 reference.push(mf[i] * mf[i] + of[i] * of[i]);
@@ -440,25 +455,29 @@ pub unsafe extern "C" fn gpuwm_obsscore_masked_fss(
         if numerator.is_empty() {
             return Err("no scored cell has a populated neighborhood".into());
         }
+        let cells_scored = numerator.len();
         let reference = sum(&reference, reduction_buffer);
-        let fss = if reference == 0.0 {
-            1.0
-        } else {
-            1.0 - sum(&numerator, reduction_buffer) / reference
-        };
-        if !fss.is_finite() {
+        let numerator = sum(&numerator, reduction_buffer);
+        if !reference.is_finite() || !numerator.is_finite() {
             return Err("FSS is non-finite".into());
         }
+        let fss = if reference == 0.0 || cutoff_model.is_nan() {
+            f64::NAN
+        } else {
+            (1.0 - numerator / reference).clamp(0.0, 1.0)
+        };
         unsafe {
-            output(result, 6)?.copy_from_slice(&[
-                fss.clamp(0.0, 1.0),
+            output(result, 8)?.copy_from_slice(&[
+                fss,
                 cutoff_model,
                 cutoff,
                 observed_rate,
                 model_rate,
                 0.5 + observed_rate / 2.0,
+                numerator,
+                reference,
             ]);
-            output(cells, 1)?[0] = numerator.len() as u64;
+            output(cells, 1)?[0] = cells_scored as u64;
         }
         Ok(())
     })
@@ -760,10 +779,30 @@ mod tests {
         let model=[1.,0.,1.,0.,f64::NAN,1.,0.,0.,1.];
         let obs=[0.,0.,1.,1.,f64::NAN,1.,0.,1.,0.];
         let valid=[1,1,1,1,0,1,1,1,1];
-        let expected=masked_probability_fss(&model,&obs,&valid,3,3,1).unwrap();
-        let mut result=[0.;6];let mut cells=0;
+        let expected=masked_probability_fss(&model,&obs,&valid,3,3,1).unwrap().unwrap();
+        let mut result=[0.;8];let mut cells=0;
         let code=unsafe {gpuwm_obsscore_masked_fss(model.as_ptr(),obs.as_ptr(),valid.as_ptr(),valid.as_ptr(),3,3,0.5,1,0,0,8192,result.as_mut_ptr(),&mut cells)};
         assert_eq!(code,0);assert_eq!(cells,8);assert!((result[0]-expected).abs()<1e-14);
+    }
+    #[test]
+    fn the_screen_keeps_a_cold_wave_and_drops_the_impossible() {
+        // -46 C with a dewpoint of -49 C (Alberta, 13 January 2024), then 150 K and a wind of 120 m/s
+        let (v, p, mut r) = ([227.0, 224.0, 1.0, 150.0, 149.0, 120.0], [1u8; 6], [9u8; 6]);
+        assert_eq!(unsafe { gpuwm_obsscore_screen_reports(v.as_ptr(), p.as_ptr(), 2, r.as_mut_ptr()) }, 0);
+        assert_eq!(r, [0, 0, 0, 1, 1, 1]);
+    }
+    #[test]
+    fn two_maps_without_an_event_have_no_score() {
+        assert_eq!(masked_probability_fss(&[0.;9],&[0.;9],&[1;9],3,3,1).unwrap(),None);
+        assert_eq!(masked_probability_fss(&[1.;9],&[0.;9],&[1;9],3,3,1).unwrap(),Some(0.0));
+    }
+    #[test]
+    fn a_matched_cutoff_on_the_lowest_value_is_no_cutoff() {
+        let field=[0.,0.,0.,0.,0.,0.,0.,0.,40.,45.];
+        assert!(matched_cutoff(&field,0.4).unwrap().is_nan());
+        assert!(matched_cutoff(&field,0.1).unwrap()>40.0);
+        assert_eq!(matched_cutoff(&field,1.0).unwrap(),0.0);
+        assert!(matched_cutoff(&field,0.0).unwrap()>45.0);
     }
     #[test]
     fn cancellation_keeps_pairwise_order() {

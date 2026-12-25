@@ -18,7 +18,7 @@ def test_lin_radar_module_has_a_recorded_price():
 def test_lin_generic_offer_retains_its_unverified_scope():
     from woof.prepared_single_domain_forecast import runner_capabilities
     from tools.hrrr_single_domain_benchmark import NATIVE_BENCHMARK_PHYSICS_PROFILES
-    profile = 'lin-mp2-ysu-mm5-noah-rrtmg-legacy-implemented-unverified-v1'
+    profile = 'lin-mp2-ysu-mm5-noah-rrtmg-legacy-v1'
     sources = runner_capabilities()['source_profiles']
     for source in sources.values():
         if source['physics_profile_ids']:

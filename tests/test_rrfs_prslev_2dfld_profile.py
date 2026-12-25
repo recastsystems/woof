@@ -33,7 +33,7 @@ from woof.source_authorities import (packaged_authorities,
                                       packaged_profile)
 
 
-PROFILE_ID = "rrfs-prslev-2dfld-grib2-v1"
+PROFILE_ID = "rrfs-prslev-2dfld-state-grib2-v1"
 
 #: The 45-level pressure ladder observed in the real prslev bytes:
 #: 2, 5, 7, 10, 20, 30, 50, 70, 100 hPa, then 125..1000 by 25.  NOT the
@@ -71,7 +71,10 @@ def test_the_rrfs_grid_is_bit_for_bit_the_hrrr_grid():
     # winds are grid-relative and must be rotated, exactly as HRRR's.
     assert grid["wind_basis"] == "grid_relative_with_rotation"
     hrrr = load_mapping(packaged_authorities("hrrr-prs-grib2-v1")["mapping"])
-    assert grid["parameters"] == hrrr["grid"]["parameters"]
+    # The headers are the same; the cells are not.  HRRR's lie on the
+    # 6,370 km sphere WRF ran it on, RRFS's post interpolates to the header's.
+    assert {**grid["parameters"], "earth_radius_m": 6370000.0} == hrrr["grid"]["parameters"]
+    assert grid["parameters"]["earth_radius_m"] == 6371229.0
     # And the observed octets themselves, so this test cannot drift with
     # the HRRR document.
     parameters = grid["parameters"]

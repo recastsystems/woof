@@ -1303,7 +1303,7 @@ def test_the_posting_watch_starts_after_the_start_needs_and_stops_on_close(
 
 def _donor_gated_fetch(tmp_path, monkeypatch, start_after_expected,
                        reveal_after=timedelta(minutes=3)):
-    """aigfs 2026-09-29T00 whose own leads are all out; its GDAS donor posts
+    """aigfs 2026-09-29T00 whose own leads are all out; its GFS donor posts
     ``reveal_after`` its scheduled time (None: never).  Returns (rc or the
     refusal, clock, the transfers asked for, the donor's posting time)."""
 
@@ -1319,7 +1319,7 @@ def _donor_gated_fetch(tmp_path, monkeypatch, start_after_expected,
         return reveal is not None and clock.now() >= reveal
 
     def probe(url):
-        if f"{donor.source}." in url.rsplit("/", 1)[-1]:
+        if url.rsplit("/", 1)[-1].startswith(f"{donor.source}."):
             return out_now()
         return True
 
@@ -1381,7 +1381,7 @@ def test_a_donor_past_its_late_time_is_still_refused_in_words(
     result, clock, calls, reveal = _donor_gated_fetch(
         tmp_path, monkeypatch, past, reveal_after=None)
     assert isinstance(result, RuntimeError), result
-    assert "takes part of its start from the GDAS analysis" in str(result)
+    assert "takes part of its start from the GFS analysis" in str(result)
     assert not calls
 
 

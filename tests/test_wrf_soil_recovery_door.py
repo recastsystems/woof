@@ -156,7 +156,7 @@ def test_supervised_worker_keeps_original_source_directory(tmp_path, monkeypatch
     source = tmp_path / 'original WPS inputs'
     assert wrfinput_forecast.run_wrf_forecast(tmp_path / 'wrf', tmp_path / 'out',
                                              soil_source=source) == 0
-    command = commands[0]
+    command = next(line for line in commands if '--_worker' in line)    # a card's own warm-up may come first
     assert Path(command[command.index('--soil-source') + 1]) == canonical_path(source)
     assert '--_worker' in command and '--_output-owner' in command
 

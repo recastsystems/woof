@@ -63,6 +63,9 @@ extern "C" __global__ void temf_sfclay_column(
     real* __restrict__ v10_a, real* __restrict__ th2_a,
     real* __restrict__ t2_a, real* __restrict__ q2_a,
     real* __restrict__ exch_a,
+#ifdef TEMF_LAYER_KEEPS_UP
+    const real dt,
+#endif
     const int n)
 {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -87,7 +90,13 @@ extern "C" __global__ void temf_sfclay_column(
 
     const real u1 = u1_a[i], v1 = v1_a[i], th1 = th1_a[i], qv1 = qv1_a[i];
     const real p1 = p1_a[i], pi1 = pi1_a[i], rho = rho1_a[i], z = z1_a[i];
-    const real zsrf = ht_a[i], psfc = psfc_a[i], znt = znt_a[i];
+    const real zsrf = ht_a[i], psfc = psfc_a[i];
+#ifdef TEMF_LAYER_KEEPS_UP
+    // The log law holds above the roughness height only: where the lowest level is under it, half the level's height.
+    const real znt = fminf(znt_a[i], 0.5f * (z - zsrf));
+#else
+    const real znt = znt_a[i];
+#endif
     const real mavail = mavail_a[i], tsk = tsk_a[i], fcor = fcor_a[i];
     const real hd = hd_a[i];
     real te = te1_a[i];
@@ -167,6 +176,15 @@ extern "C" __global__ void temf_sfclay_column(
     // :333-340
     real wm = FDIV(FADD(ust, wm_prev), 2.0f);
     const real wm_out = (wm > 1e-2f) ? wm : 1e-2f;
+#ifdef TEMF_LAYER_KEEPS_UP
+    {
+        // One step may bring the lowest layer to the ground's temperature, not past it.  WRF sets no limit: over rough
+        // ground a layer of 4 m was overshot 17 times in 60 s, the flux changed sign and grew without end.
+        const real most = 2.0f * zm / dt;                   // m/s
+        const real speed = fth / fth0 * wm * leps / PrT0 / gfk_log(zm / z0t) / zt;
+        if (speed > most) wm *= most / speed;
+    }
+#endif
 
     // :349-352 exchange coefficients
     const real logt = gfk_log(FDIV(zm, z0t));

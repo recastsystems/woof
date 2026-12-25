@@ -1,29 +1,28 @@
-"""TEMPO's existence test for precipitating species at a tiny mass instead of R1, for fast numerics only.
+"""TEMPO's existence test for precipitating species at a tiny mass instead of R1: an opt-in of fast numerics.
 
 TEMPO keeps a species on a level when its mixing ratio exceeds R1 = 1e-12 kg/kg (the ``*_check_and_update``
-routines set ``l_q*`` and, below R1, zero the mass and its numbers). At 3 km, transport leaves graupel and snow
-traces above 1e-12 on every column: on the captured mv3km hrrrv5 inputs (206,726 columns, 2023-03-31 12Z + 40 min),
-qg > 1e-12 in 100 % of columns and on 53 % of all level points, but qg > 1e-8 in only 10 % of columns. Every
-column therefore runs graupel fall speeds and the hail-aware graupel sedimentation substeps (19-24 % of the TEMPO
-slot) for traces that carry no rain and no visible echo. In fast mode the test for the named species uses
-``QMIN`` (1e-9 kg/kg): below it the species is treated exactly as TEMPO treats sub-R1 amounts (zeroed with its
-number and volume, no process, no sedimentation). Nothing else changes; R1 keeps every other role.
+routines set ``l_q*`` and, below R1, zero the mass and its numbers). ``WOOF_HEX_TEMPO_TINY_MASS=graupel`` tests graupel
+against ``QMIN`` (1e-9 kg/kg) instead, ``precip`` rain, snow and graupel; below it the species is treated as TEMPO treats
+sub-R1 amounts (zeroed with its number and volume, no process, no sedimentation).
 
-The source owner applies :func:`tiny_mass_source` to the fast column only; strict stays ``_COLUMN`` byte for
-byte (TEMPO module replay 0 words; x1.2562 6 h strict 0 of 29,644,818 against native). Fast words change by
-design; the fast referee is the forecast (maps, domain rain and echo area).
+It was the default of every fast TEMPO run before 0.7.15, and it is not TEMPO's science. Where graupel melts, TEMPO slows
+the evaporation of rain (eva_factor: a hundredth at 0 C, the full rate near 20 C), and a trace of graupel is enough. On a
+real hrrrv5 step (step 2, 10,739 columns at 3 km, Iowa, 21 May 2024 12Z) 2.4 % of points held such a trace after
+transport. Dropped, rain evaporated 55 % too fast at the warm ones that held rain, and those points carry all of the
+difference in vapour and heating: the domain's heating by microphysics moved by -0.28 % and its rain tendency by -0.34 %
+of their root mean square, and echo differed by up to 32 dBZ at single points. With TEMPO's own test the fast column is
+the ordinary one to rounding. The threshold no longer saves time: 3.94 ms a call with it, 3.93 ms without (medians of 36
+calls, a 24 GB card, 59 levels).
 
-THE BREAKAGE THIS ENDS: TEMPO at 3 km cost 143 ms per call on one RTX PRO 6000 (Thompson 22 ms), a fifth of it
-spent sedimenting graupel traces below 1e-9 kg/kg on every column.
-
-Knob: ``WOOF_HEX_TEMPO_TINY_MASS`` = ``graupel`` (default) | ``precip`` (rain, snow and graupel) | ``off``.
+Knob: ``WOOF_HEX_TEMPO_TINY_MASS`` = ``off`` (default) | ``graupel`` | ``precip``. Strict numerics never reads it.
 """
 from __future__ import annotations
 
 import os
 
-#: kg/kg. Below this a named species is absent in fast numerics (TEMPO's R1 is 1e-12).
+#: kg/kg. Below this a named species is absent (TEMPO's R1 is 1e-12).
 QMIN = "1.0e-9f"
+DEFAULT = "off"
 
 _TESTS = {
     "graupel": "if (qg1d[k] + qgten[k] * C.global_dt > PS(r1)) {",
@@ -33,9 +32,14 @@ _TESTS = {
 SETS = {"graupel": ("graupel",), "precip": ("rain", "snow", "graupel"), "off": ()}
 
 
+def named() -> str:
+    """The word of this process."""
+    return os.environ.get("WOOF_HEX_TEMPO_TINY_MASS", DEFAULT).strip().lower()
+
+
 def species(setting: str | None = None) -> tuple[str, ...]:
-    """The species whose existence test uses QMIN (WOOF_HEX_TEMPO_TINY_MASS, default graupel)."""
-    value = (setting if setting is not None else os.environ.get("WOOF_HEX_TEMPO_TINY_MASS", "graupel")).strip().lower()
+    """The species whose existence test uses QMIN (WOOF_HEX_TEMPO_TINY_MASS, default none)."""
+    value = named() if setting is None else setting.strip().lower()
     if value not in SETS:
         raise ValueError(f"WOOF_HEX_TEMPO_TINY_MASS must be one of {sorted(SETS)}, not {value!r}")
     return SETS[value]

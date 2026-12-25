@@ -2,6 +2,8 @@
 exact mode composes the pinned sources byte for byte.  Processors only; the forecast proofs are run records."""
 import pytest
 
+from correction_names import fork_fixes
+
 from woof.hex.mpasphys.rrfs import fork_corrections as fc
 from woof.hex.mpasphys.rrfs import tempo_v303 as tempo
 from woof.hex.mpasphys.rrfs import tempo_phase_v303 as phase
@@ -82,7 +84,7 @@ def test_mynn_reworks_are_upstreams():
             assert old in mod.MODULE_CUDA and old not in source and source.count(new) == 1
             assert "r6_sub(1.f, sqv(k))" in new
         assert mod.module_cuda(("MY1", "MY2", "MY3", "MY4")).count(mod._MY1[1]) == 1
-        assert mod.module_cuda(("SF1", "TP4")) is mod.MODULE_CUDA
+        assert mod.module_cuda(("SF1", "SW1", "TP4")) is mod.MODULE_CUDA
         five = mod.module_cuda(("MY5",))
         for old, new in mod._MY5:
             assert old not in five and five.count(new) == 1
@@ -105,41 +107,42 @@ def test_exact_mode_applies_nothing_and_correct_mode_applies_every_fix_the_runni
     assert str(correct.backends["microphysics"]) == "hex-cuda" and str(correct.backends["pbl"]) == "hex-cuda"
     assert correct.selectors["microphysics"] == "mp_tempo" and correct.selectors["pbl"] == "bl_mynnedmf"
     assert correct.options["config_tempo_version"] == "v3.2.5"
-    assert correct.corrections == frozenset({"MY1", "MY2", "MY3", "MY4", "MY5", "RC1", "SF1", "TP4", "TP5", "TP6", "TP7", "TP8", "TP9"})
+    applied = fork_fixes(correct) - {"TP1", "TP2", "TP3"}          # TEMPO v3.2.5 has these three in its text
+    assert correct.corrections == applied > {"MY1", "RC1", "SF1", "TP4"}
     record = correct.receipt()["correct_mode"]
-    assert record["applied"] == ["MY1", "MY2", "MY3", "MY4", "MY5", "RC1", "SF1", "TP4", "TP5", "TP6", "TP7", "TP8", "TP9"]
+    assert record["applied"] == sorted(applied)
     assert record["in_scheme_versions"] == {k: v for k, v in SIX.items() if k.startswith("TP")}
     assert record["gaps"][0]["finding"] == specification(correct)["correct_mode_inventory"]["finding"]
     warning = correct.gap_warning()
-    assert "applied fork corrections: MY1, MY2, MY3, MY4, MY5, RC1, SF1, TP4, TP5, TP6, TP7, TP8, TP9" in warning
+    assert "applied fork corrections: " + ", ".join(sorted(applied)) in warning
     assert "already in the running scheme versions: TP1 (rrfs.tempo_v325), TP2 (rrfs.tempo_v325)" in warning
     # A correct-mode run that names the TEMPO pin gets the pin with all four TEMPO fixes.
     pinned = route_namelist(deck() + PINS, physics_mode="correct")
     assert pinned.options["config_tempo_version"] == "v3.0.3"
-    assert pinned.corrections == frozenset({"MY1", "MY2", "MY3", "MY4", "MY5", "RC1", "SF1", "TP1", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7", "TP8", "TP9"})
+    assert pinned.corrections == fork_fixes(pinned) > {"TP1", "TP2", "TP3"}
     assert not pinned.fork_carried()
 
 
-def test_noaa_pin_set_default_carries_six_in_its_scheme_versions_and_applies_tp4_to_tp7():
+def test_noaa_pin_set_default_carries_six_in_its_scheme_versions_and_applies_my6_and_tp4_to_tp9():
     # Breakage prevented: a receipt naming MY1 applied while MYNN-EDMF v6.1.1 (whose own text has the fix, and
     # which declares no correction) runs the slot: SlotRegistry.require would refuse every default run.
     correct = route_namelist(deck(), physics_mode="correct", table_key=K44)
     assert correct.mynn_version == "mynn-v6.1" and correct.options["config_tempo_version"] == "v3.2.5"
-    assert correct.corrections == frozenset({"RC1", "TP4", "TP5", "TP6", "TP7", "TP8", "TP9"})
+    assert correct.corrections == fork_fixes(correct) - set(SIX)
     assert dict(correct.fork_carried()) == SIX
     assert correct.receipt()["correct_mode"]["in_scheme_versions"] == SIX
     # The surface-layer half alone: MYNN-EDMF stays the pin, so MY1 to MY5 are applied there.
     half = route_namelist(deck() + "\n&hex_mpasphys config_mynn_version='mynn-sfc-v6.1.0' /",
                           physics_mode="correct", table_key=K44)
-    assert half.corrections == frozenset({"MY1", "MY2", "MY3", "MY4", "MY5", "RC1", "TP4", "TP5", "TP6", "TP7", "TP8", "TP9"})
+    assert half.corrections == fork_fixes(half) - {"SF1", "TP1", "TP2", "TP3"}
     # Naming every pin in correct mode: every row is applied as a text pair.
     pins = route_namelist(deck() + PINS + "\n&hex_mpasphys config_mynn_version='pinned' /",
                           physics_mode="correct", table_key=K44)
-    assert pins.corrections == frozenset(fc.FORK_CORRECTIONS) - {"GL1"} and not pins.fork_carried()
+    assert pins.corrections == fork_fixes(pins) and "GL1" not in pins.corrections and not pins.fork_carried()
     # GL1 is GF-Li's row: it is applied where GF-Li runs (hrrrv5 runs no deep scheme unless asked).
     gfli = route_namelist(deck(config_convection_scheme="cu_grell_freitas_li") + PINS
                           + "\n&hex_mpasphys config_mynn_version='pinned' /", physics_mode="correct", table_key=K44)
-    assert gfli.corrections == frozenset(fc.FORK_CORRECTIONS) and not gfli.fork_carried()
+    assert gfli.corrections == fork_fixes(gfli) > {"GL1"} and not gfli.fork_carried()
     exact = route_namelist(deck(), physics_mode="exact", table_key=K44)
     assert not exact.corrections and exact.mynn_version == "pinned" and exact.options["config_tempo_version"] == "v3.0.3"
 
@@ -159,7 +162,7 @@ def test_carried_by_names_modules_whose_text_has_the_fix():
     assert "T.pbg_rci[k] = PS(meters3_to_liters) * T.prg_rci[k]" in t325._COLUMN
     assert "first && c==0" not in t325._DRIVER and "first && sub==0 && c==0" not in t325._WARP
     for finding, row in fc.FORK_CORRECTIONS.items():
-        assert set(row["carried_by"]) <= {"rrfs.bl_mynnedmf_v611", "rrfs.sf_mynnsfc_v610", "rrfs.tempo_v325"}
+        assert set(row["carried_by"]) <= {"rrfs.bl_mynnedmf_v611", "rrfs.sf_mynnsfc_v610", "rrfs.tempo_v325", "rrfs.tempo_v303"}
     assert fc.FORK_CORRECTIONS["TP4"]["carried_by"] == () == fc.FORK_CORRECTIONS["TP5"]["carried_by"]
 
 
@@ -224,13 +227,13 @@ def test_tp5_snow_moments_takes_the_mass_moment_at_bm_s_2_in_both_tempo_generati
 def test_skip_list_names_fork_ids_and_native_cpu_slot_is_a_named_gap():
     skipped = route_namelist(deck() + PINS + "\n&nhyd_model config_physics_correct_skip='TP2,MY1' /",
                              physics_mode="correct")
-    assert skipped.corrections == frozenset({"MY2", "MY3", "MY4", "MY5", "RC1", "SF1", "TP1", "TP3", "TP4", "TP5", "TP6", "TP7", "TP8", "TP9"}) and skipped.correct_skip >= {"TP2", "MY1"}
+    assert skipped.corrections == fork_fixes(skipped) - {"TP2", "MY1"} and skipped.correct_skip >= {"TP2", "MY1"}
     with pytest.raises(ValueError, match="only with config_physics_mode='correct'"):
         route_namelist(deck(), physics_mode="exact", correct_skip=("TP1",))
     with pytest.raises(ValueError, match="unknown"):
         route_namelist(deck(), physics_mode="correct", correct_skip=("TP99",))
     cpu = route_namelist(deck() + "\n&hex_mpasphys config_microp_backend='native-cpu' /", physics_mode="correct")
-    assert cpu.corrections == frozenset({"MY1", "MY2", "MY3", "MY4", "MY5", "RC1", "SF1"})
+    assert cpu.corrections == fork_fixes(cpu) - fork_fixes(cpu, slot="microphysics")
     gaps = {g["finding"]: g for g in cpu.receipt()["correct_mode"]["gaps"]}
     assert set(gaps) >= {"TP1", "TP2", "TP3", "TP4"} and gaps["TP2"]["backend"] == "native-cpu"
 
@@ -240,7 +243,7 @@ def test_registry_takes_fork_declarations_and_require_catches_a_missing_one():
     registry = SlotRegistry()
     for slot, scheme in config.selectors.items():
         if config.active(slot) and not config.native_embedded(slot):
-            declared = {"microphysics": ALL5 + ("TP6", "TP7", "TP8", "TP9"), "pbl": ("MY1", "MY2", "MY3", "MY4", "MY5"), "surface_layer": ("SF1",), "cloudiness": ("RC1",)}.get(slot, ())
+            declared = tuple(sorted(fork_fixes(config, slot=slot)))
             registry.register(slot, scheme, config.backends[slot], lambda call: None, corrections=declared)
     registry.require(config)
     bare = SlotRegistry()
@@ -254,18 +257,20 @@ def test_registry_takes_fork_declarations_and_require_catches_a_missing_one():
 
 
 def test_table_declarations_match_the_scheme_modules():
+    from woof.hex.mpasphys import gf_mpas_v842 as gf
     from woof.hex.physics_suites import load_table
     for key, mynn in (("mpasphys_rrfs", mynn9), ("mpasphys_rrfs_44c0849", mynn6)):
         slots = load_table()[key]["slots"]
         assert tuple(slots["microphysics"]["cuda_entries"]["mp_tempo"]["corrections"]) == tempo.CORRECTIONS
-        assert tuple(slots["pbl"]["cuda_entries"]["bl_mynnedmf"]["corrections"]) == mynn.CORRECTIONS
+        assert tuple(slots["pbl"]["cuda_entries"]["bl_mynnedmf"]["corrections"]) == (
+            *mynn.CORRECTIONS, "MY6", "PB1")                   # these two are no text pairs: pbl_budget_v842 applies them
         assert tuple(slots["surface_layer"]["cuda_entries"]["sf_mynnsfclay"]["corrections"]) == sfc.CORRECTIONS
         assert tuple(slots["cloudiness"]["cuda_entries"]["cld_fraction_mynn"]["corrections"]) == rad.CORRECTIONS
-        assert not any(entry.get("corrections") for scheme, entry in slots["cloudiness"]["cuda_entries"].items()
-                       if scheme != "cld_fraction_mynn")
-    assert (set(tempo.CORRECTIONS) | set(mynn6.CORRECTIONS) | set(sfc.CORRECTIONS) | set(gfl.CORRECTIONS)
-            | set(rad.CORRECTIONS)
-            == set(fc.FORK_CORRECTIONS))
+        assert tuple(slots["radiation_sw"]["cuda_entries"]["rrtmg_sw"]["corrections"]) == rad.SHORTWAVE_CORRECTIONS
+        assert tuple(slots["radiation_lw"]["cuda_entries"]["rrtmg_lw"]["corrections"]) == rad.LONGWAVE_CORRECTIONS
+        assert all(tuple(entry["corrections"]) == ("RC3",) for scheme, entry in slots["cloudiness"]["cuda_entries"].items()
+                   if scheme != "cld_fraction_mynn")               # RC3: TEMPO's sizes, whatever makes the cloud fraction
+        assert tuple(slots["convection"]["cuda_entries"]["cu_grell_freitas"]["corrections"]) == gf.CORRECTIONS
 
 
 def test_surface_layer_cold_start_condition_is_upstreams():
@@ -279,7 +284,7 @@ def test_state_reflectivity_takes_the_snow_moments_correction():
     routine, on both TEMPO generations; without TP5 or TP9 the text is the pinned one."""
     from woof.hex.mpasphys.rrfs import tempo_refl_v303 as refl
     mark = "smo2_ = *smob;\n  } else {\n    loga_ = SA(1)"
-    assert refl.REFL_CORRECTIONS == ("TP5", "TP9")
+    assert refl.REFL_CORRECTIONS == ("TP5", "TP9", "TP16")
     for version in ("v3.0.3", "v3.2.5"):
         plain = refl.module_source(59, version)
         assert mark not in plain, version
@@ -370,7 +375,7 @@ def test_rc1_first_call_of_a_fresh_start_takes_the_forks_first_call_branch():
     assert rad.cloud_step(call(scheme="cld_fraction_thompson"), fresh) == 1
     assert rad.cloud_step(call(), dict(itimestep=1)) == 1
     # The word 0 selects the fork's own first-call branch of the unchanged kernel text (driver_cloudiness.F:205-227).
-    assert "if(step>0) {if(bl[i]>.001f)frac=bl[i];}" in rad.CUDA_SOURCE
+    assert "if(bl[i]>.001f)frac=bl[i];" in rad.CUDA_SOURCE
     assert "else if(c[i]>1.e-6f||ice[i]>1.e-9f||snow[i]>1.e-8f)frac=1.f;" in rad.CUDA_SOURCE
     # Correct mode applies RC1 on both pin sets; exact mode never, and the skip list takes its id.
     for kw in ({}, {"table_key": K44}):
@@ -380,4 +385,19 @@ def test_rc1_first_call_of_a_fresh_start_takes_the_forks_first_call_branch():
                                  physics_mode="correct", **kw)
         assert "RC1" not in skipped.corrections and "RC1" in skipped.correct_skip
     row = fc.FORK_CORRECTIONS["RC1"]
+    assert row["slot"] == "cloudiness" and row["schemes"] == ("cld_fraction_mynn",) and row["carried_by"] == ()
+
+
+def test_rc2_is_a_correct_mode_row_and_the_skip_list_takes_it():
+    # Breakage prevented: cld_fraction_mynn passes MYNN's cloud fraction to RRTMG as the only one, and MYNN clears it
+    # from its tropopause up, so the resolved ice of a storm anvil there was clear air to both radiation schemes.
+    for kw in ({}, {"table_key": K44}):
+        assert {"RC1", "RC2"} <= route_namelist(deck(), physics_mode="correct", **kw).corrections
+        assert not route_namelist(deck(), physics_mode="exact", **kw).corrections
+        skipped = route_namelist(deck() + "\n&nhyd_model config_physics_correct_skip='RC2' /",
+                                 physics_mode="correct", **kw)
+        assert "RC2" not in skipped.corrections and "RC1" in skipped.corrections
+    # Only the correct-mode word (mynn == 2) reaches the new arm; native's word is 1.
+    assert "else if(mynn==2&&(c[i]>1.e-6f||ice[i]>1.e-9f||snow[i]>1.e-8f))frac=1.f;" in rad.CUDA_SOURCE
+    row = fc.FORK_CORRECTIONS["RC2"]
     assert row["slot"] == "cloudiness" and row["schemes"] == ("cld_fraction_mynn",) and row["carried_by"] == ()

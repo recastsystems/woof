@@ -200,14 +200,14 @@ pub fn severe_panel_fields_from_supported(fields: SupportedSevereFields) -> Vec<
             fields.scp_mu_03km_06km_proxy,
         )
         .with_artifact_slug("scp_mu_0_3km_0_6km_proxy")
-        .with_title_override("SCP (MU / 0-3 KM / 0-6 KM PROXY)"),
+        .with_title_override("Supercell Composite (0-3 km Helicity, 0-6 km Shear)"),
         WeatherPanelField::new(
             WeatherProduct::Ehi,
             "dimensionless",
             fields.ehi_sb_01km_proxy,
         )
         .with_artifact_slug("ehi_0_1km")
-        .with_title_override("EHI 0-1 KM"),
+        .with_title_override("0-1 km Energy-Helicity Index"),
         WeatherPanelField::new(WeatherProduct::Tehi, "dimensionless", fields.tehi),
         WeatherPanelField::new(WeatherProduct::Tts, "dimensionless", fields.tts),
         WeatherPanelField::new(WeatherProduct::VtpMod, "dimensionless", fields.vtp_mod),

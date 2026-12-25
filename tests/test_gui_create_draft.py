@@ -420,7 +420,7 @@ def test_an_untouched_customise_shows_every_grid_and_plans_what_the_events_butto
     tab.step("Review")
     review = panel.locator("table.review").inner_text()
     assert "The event's best run: 12 km, 3 km, 1 km" in review, review
-    assert "every 30 minutes on the nests" in review and "The standard set" in review, review
+    assert f"every {_best_run_nests_s() // 60} minutes on the nests" in review and "The standard set" in review, review
     form = tab.form()
     reply, custom = request(server, "POST", "/api/create/start", body={**form, "name": "joplin-same", "dry_run": True})
     assert reply.status == 200, custom
@@ -428,6 +428,16 @@ def test_an_untouched_customise_shows_every_grid_and_plans_what_the_events_butto
                             body={"event": JOPLIN, "card_gb": 16, "name": "joplin-same", "dry_run": True})
     assert reply.status == 200, button
     assert custom["plan"] == button["plan"]
+
+
+def _best_run_nests_s(card_gb: int = 16) -> int:
+    """How often the event's best run writes its nests on this card, from its seed recipe: the interval its disk budget
+    was priced at, which the recipe tool sets again whenever prices are regenerated (1800 s on a 16 GB card until
+    0237fc6096, 1200 s since)."""
+    from woof.gui import wiki
+
+    seed = json.loads((Path(wiki.__file__).parent / "seed" / "recipes" / f"{JOPLIN}.json").read_text(encoding="utf-8"))
+    return int(wiki.recipe_row(seed["recipes"][0], card_gb)["intent"]["nest_history_interval_s"])
 
 
 def test_customise_takes_another_listed_source_and_length(tab, served):
@@ -448,7 +458,7 @@ def test_customise_takes_another_listed_source_and_length(tab, served):
     intent = body["plan"]["config"]["intent"]
     assert (intent["source"], intent["cycle"], intent["hours"]) == ("gfs", form["cycle"], 24)
     # The event's grids and the rest of its best run stay; the ERA5 copy the event read from does not.
-    assert intent["chain"] == recipe["chain"] and intent["nest_history_interval_s"] == 1800
+    assert intent["chain"] == recipe["chain"] and intent["nest_history_interval_s"] == _best_run_nests_s()
     assert "era5_provider" not in intent
 
 
@@ -530,11 +540,11 @@ def test_another_start_data_keeps_the_intervals_and_drops_the_best_runs_physics_
     tab.next()
     tab.step("Review")
     review = panel.locator("table.review").inner_text()
-    assert "every 30 minutes on the nests" in review, review
+    assert f"every {_best_run_nests_s() // 60} minutes on the nests" in review, review
     reply, body = request(server, "POST", "/api/create/start",
                           body={**tab.form(), "name": "joplin-gfs-review", "dry_run": True})
     assert reply.status == 200, body
-    assert body["plan"]["config"]["intent"]["nest_history_interval_s"] == 1800
+    assert body["plan"]["config"]["intent"]["nest_history_interval_s"] == _best_run_nests_s()
 
 
 def test_a_following_draft_is_priced_by_the_cyclone_setup_and_starts_through_it(served):

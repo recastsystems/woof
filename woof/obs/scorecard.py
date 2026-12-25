@@ -110,9 +110,10 @@ def find_binary() -> Path | None:
 def binary() -> Path:
     found = find_binary()
     if found is None:
+        from woof import native_package
         raise RuntimeError("the Rust observation scorecard is missing; build tools/rustwx "
                            "with cargo build --release -p rw-wrfbatch --bin rw_scorecard "
-                           "--bin rw_verify, or stage it with woof fetch-bridges")
+                           f"--bin rw_verify, or stage it with {native_package.stage_command('rw_scorecard')}")
     found = bridges.accept_resolved(found.resolve())
     ok, evidence = bridges.bridge_abi_matches("rw_scorecard", found)
     if not ok:

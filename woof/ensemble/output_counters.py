@@ -19,6 +19,22 @@ _STORE_KEYS = {"RAINNC": "scratch/mp_rainnc", "RAINC": "scratch/cu_rainc"}
 _COUNTERS = ("RAINNC", "RAINC", "RAINSH")
 
 
+def _bucket_keys(selected, store, cfg):
+    """The store keys of what the run emptied from the selected amounts (none unless bucket_mm is set)."""
+    if not getattr(cfg, "bucket_mm", -1.0) > 0:
+        return {}
+    keys = {name: "scratch/i_" + name.lower() for name in selected}
+    return {name: key for name, key in keys.items() if key in store}
+
+
+def _store_totals(store, selected, cfg):
+    """The selected amounts of a store as run totals: the emptied buckets are added back (bucket_totals.whole)."""
+    from woof.core.bucket_totals import whole
+    emptied = _bucket_keys(selected, store, cfg)
+    return {name: whole(store[key], store[emptied[name]], cfg.bucket_mm) if name in emptied else store[key]
+            for name, key in selected.items()}
+
+
 @dataclass
 class _CounterProgress:
     last_observed: int | None = None
@@ -82,9 +98,7 @@ class CounterDeadlineCalendar:
         start, stop, denominator = int(spec.start_ticks), int(clock.run_ticks), int(clock.tick_den)
         if denominator < 1 or spec.history_ticks < 1:
             raise ValueError("counter calendar requires the original positive tick and history intervals")
-        first = start + int(spec.history_begin_ticks)
-        last = stop if spec.history_end_ticks is None else min(stop, start + int(spec.history_end_ticks))
-        history = tuple(range(first, last + 1, int(spec.history_ticks))) if first <= last else ()
+        history = tuple(start + offset for offset in spec.history_offsets(stop - start))
         required = {start}
         for valid in history:
             required.add(valid)
@@ -181,6 +195,7 @@ def _surface_fields(values, cfg):
 
 
 def _resident_counters(state, cfg):
+    from woof.core.bucket_totals import whole_of
     physics = getattr(state, "physics", None)
     zero = {"RAINSH"}  # Original physics_history_fields declares no shallow producer.
     fields = {}
@@ -190,8 +205,8 @@ def _resident_counters(state, cfg):
         value = getattr(getattr(physics, "microphysics", None), "rainnc", None)
         if value is None:
             return None, zero, "the active microphysics has no original precipitation accumulator"
-        fields["RAINNC"] = value
-    rainc = getattr(physics, "rainc", None)
+        fields["RAINNC"] = whole_of(state, "rainnc", value)
+    rainc = whole_of(state, "rainc", getattr(physics, "rainc", None))
     if rainc is not None:
         fields["RAINC"] = rainc
     elif not cfg.cu_physics:
@@ -201,16 +216,29 @@ def _resident_counters(state, cfg):
     return _surface_fields(fields, cfg), zero, None
 
 
+def _store_selection(cfg):
+    """The host-store keys of the active counters, and the counters that stay zero."""
+    active = {"RAINNC": cfg.mp_physics, "RAINC": cfg.cu_physics}
+    selected = {name: key for name, key in _STORE_KEYS.items() if active[name]}
+    return selected, {"RAINSH", *(name for name in _STORE_KEYS if name not in selected)}
+
+
+def _started_store_counters(store, cfg):
+    """The counters of a domain started in a host store whose stream is not attached yet.
+
+    BREAKAGE THIS PREVENTS: an ensemble member that did not fit beside the others streams, and at the start its state
+    is one tile's template.  The counters were read from it and the ensemble stopped before the first step: "RAINNC
+    must be the original float32 two-dimensional surface counter".
+    """
+    selected, zero = _store_selection(cfg)
+    if any(key not in store for key in selected.values()):
+        return None, zero, "the started store lacks an active precipitation counter"
+    return _surface_fields(_store_totals(store, selected, cfg), cfg), zero, None
+
+
 def _streamed_counters(streamed, cfg):
     run = getattr(streamed, "_run", None)
-    zero = {"RAINSH"}
-    selected = {}
-    for name, key in _STORE_KEYS.items():
-        active = cfg.mp_physics if name == "RAINNC" else cfg.cu_physics
-        if active:
-            selected[name] = key
-        else:
-            zero.add(name)
+    selected, zero = _store_selection(cfg)
     if not selected:
         return {}, zero, None
     ranked = bool(getattr(run, "ranked", False) or getattr(streamed, "ranked", False))
@@ -226,11 +254,12 @@ def _streamed_counters(streamed, cfg):
         # Only metadata is read before named downloads land.
         _surface_fields({name: store[key] for name, key in selected.items()}, cfg)
         if selected:
-            run.download(tuple(selected.values()))
+            keys = (*selected.values(), *_bucket_keys(selected, store, cfg).values())
+            run.download(keys)
             pending = tuple(run.pending_downloads())
             if any(not isinstance(item, Mapping) or "names" not in item for item in pending):
                 return None, zero, "ranked selected downloads have no named completion receipts"
-            named = tuple(item for item in pending if set(item["names"]) & set(selected.values()))
+            named = tuple(item for item in pending if set(item["names"]) & set(keys))
             run.wait_downloads(named)
     else:
         drain = getattr(run, "drain", None)
@@ -241,11 +270,11 @@ def _streamed_counters(streamed, cfg):
             return None, zero, "streaming has no authoritative two-dimensional counter store"
         if any(key not in store for key in selected.values()):
             return None, zero, "the streamed store lacks an active precipitation counter"
-    return _surface_fields({name: store[key] for name, key in selected.items()}, cfg), zero, None
+    return _surface_fields(_store_totals(store, selected, cfg), cfg), zero, None
 
 
 def capture_due_counter(node, collector, member_id, *, calendar, start_time, metadata,
-                        streamed=None, episode=0, counter_fields=None):
+                        streamed=None, episode=0, counter_fields=None, started_store=None):
     """Observe one initialized/advanced original clock without writing output.
 
     Hooks belong after initialization and after the original clock advances,
@@ -273,6 +302,8 @@ def capture_due_counter(node, collector, member_id, *, calendar, start_time, met
                   else "the explicit counter view lacks an active precipitation accumulator")
     elif streamed is not None:
         fields, zeros, reason = _streamed_counters(streamed, cfg)
+    elif started_store is not None:
+        fields, zeros, reason = _started_store_counters(started_store, cfg)
     else:
         fields, zeros, reason = _resident_counters(node.state, cfg)
     capture = getattr(collector, "capture_rain_counters", None)

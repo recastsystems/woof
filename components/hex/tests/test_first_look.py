@@ -130,7 +130,7 @@ def test_every_later_frame_is_drawn_while_the_forecast_runs(tmp_path):
     assert first[first.index("--history") + 1] == str(frames[0]) and "--no-points" not in first   # f000, soundings
     drawn = [argv[argv.index("--history") + 1:] for argv in later]
     assert drawn == [[str(f)] for f in frames[1:]]                                   # each later frame once, alone
-    assert all("--no-points" in argv for argv in later)
+    assert not any("--no-points" in argv for argv in later)                          # each hour with its soundings
     scratches = [argv[argv.index("--scratch") + 1] for argv in draws.argvs]
     assert len(set(scratches)) == len(scratches)                                     # no two draws share a scratch
     assert result["live"]["frames"] == 4 and result["live"]["drawn"] == 4
@@ -210,3 +210,24 @@ def test_live_frames_off_draws_the_first_frame_only(tmp_path, monkeypatch):
     argv, env = popen.call_args.args[0], popen.call_args.kwargs["env"]
     assert argv[argv.index("--history") + 1].endswith("12.00.00.nc") and env[first_look.BESIDE_FORECAST_ENV] == "1"
     assert not (tmp_path / first_look.LIVE_RECEIPT).exists()
+
+
+def test_a_resumed_run_draws_its_hour_windows_over_the_frames_put_back_before_it(tmp_path):
+    """A run resumed on another machine: hours 0 to 4 put back whole (one still arriving under .fetching), its
+    history-ready list naming hour 5 alone. The core series of hour 5 holds hours 0 to 5; hour 6, not closed yet, stays
+    out, and the frame still arriving is not counted."""
+    from woof.hex import first_look
+
+    forecast = tmp_path / "forecast"
+    forecast.mkdir()
+    names = [f"history.2026-12-21_{h:02d}.00.00.nc" for h in range(7)]
+    for name in names[:5] + names[6:]:
+        (forecast / name).write_bytes(b"x")
+    (forecast / (names[2] + ".fetching")).write_bytes(b"x")
+    (forecast / names[2]).unlink()
+    (forecast / names[5]).write_bytes(b"x")
+    (forecast / first_look.READY).write_text(json.dumps({"path": str(forecast / names[5])}) + "\n")
+    look = object.__new__(first_look.FirstLook)
+    look.forecast = forecast
+    series = look._core_prefix(forecast / names[5])
+    assert [p.name for p in series] == [names[h] for h in (0, 1, 3, 4, 5)]

@@ -35,7 +35,7 @@ def add_strip_arguments(parser):
     from woof.cli_numbers import positive_int
 
     parser.add_argument("--child-strip", action="append", metavar="I,J,NX,NY,RATIO[,WIDTH]",
-                        help="save a perimeter strip for an offline child. Fixed-step --met-em "
+                        help="save a perimeter strip for an offline child. --met-em "
                         "writes for active direct nests by default. Use off to disable. "
                         "Use one-based parent starts and child mass-cell counts, 'namelist' "
                         "for direct children of d01, or a separate namelist.input path. "
@@ -44,7 +44,8 @@ def add_strip_arguments(parser):
                         help="save a strip centred like downscale --point with a fixed --child-size")
     parser.add_argument("--strip-steps", type=positive_int,
                         help="write every N parent steps (default fits the remaining "
-                        "forecast in intervals up to 60 s, minimum one step)")
+                        "forecast in intervals up to 60 s, minimum one step; on a variable "
+                        "clock N counts the configured step)")
     parser.add_argument("--strip-child-dt", metavar="SECONDS",
                         help="align the strip to an independent child step "
                         "(decimal or fraction, e.g. 4/3)")
@@ -71,8 +72,6 @@ def _namelist_boxes(path, *, active_only=False):
 
     parents = domains.get("parent_id", ())
     if active_only:
-        if domains.get("use_adaptive_time_step", [False])[0]:
-            return
         # A single-domain template often retains unused columns for d02.
         parents = parents[:int(domains.get("max_dom", [1])[0])]
     for i, parent in enumerate(parents):
@@ -199,13 +198,12 @@ def _coordinates(placement, width):
     if width < 1 or width > min(placement.child_nx, placement.child_ny):
         raise ValueError("invalid child strip width")
     for stagger, mask in masks.items():
-        for wrapper in ("interp", "bdy"):
-            reg = placement.registration(stagger, wrapper=wrapper)
-            for axis in (0, 1):
-                for end in (slice(width), slice(-width, None)):
-                    i = reg.ci[end] if axis == 0 else reg.ci
-                    j = reg.cj[end] if axis == 1 else reg.cj
-                    mask[j.min()-2:j.max()+3, i.min()-2:i.max()+3] = True
+        reg = placement.registration(stagger, wrapper="interp")
+        for axis in (0, 1):
+            for end in (slice(width), slice(-width, None)):
+                i = reg.ci[end] if axis == 0 else reg.ci
+                j = reg.cj[end] if axis == 1 else reg.cj
+                mask[j.min()-2:j.max()+3, i.min()-2:i.max()+3] = True
     masks[""] |= (masks["x"][:, :-1] | masks["x"][:, 1:] |
                   masks["y"][:-1, :] | masks["y"][1:, :])
     return {s: np.flatnonzero(mask).astype(np.int32) for s, mask in masks.items()}
@@ -419,8 +417,8 @@ class _Writer:
     """One bounded readback queue. Each complete record is independently readable."""
 
     def __init__(self, directory, cfg, placement, width, start, delay, stride, *,
-                 resume_step=None, child_dt=None):
-        dt = _fraction(cfg.dt)
+                 resume_step=None, child_dt=None, variable_dt=None):
+        dt = _fraction(cfg.dt) if variable_dt is None else variable_dt
         if delay < 0 or delay / dt % 1:
             raise ValueError("strip start must fall on a nonnegative parent step")
         self.first = int(delay / dt)
@@ -431,6 +429,10 @@ class _Writer:
                            mp=int(cfg.mp_physics), moist=int(cfg.use_theta_m),
                            origin=start.isoformat(), delay=delay, interval=str(dt * stride),
                            step_num=dt.numerator, step_den=dt.denominator, stride=stride)
+        if variable_dt is not None:
+            # Uniform records off a varying step: the clock counted here is
+            # the archive's own, not the parent's (see StripOutput.end_step).
+            self.header["clock"] = "variable"
         if child_dt is not None and child_dt != dt / placement.parent_grid_ratio:
             self.header["child_step"] = str(child_dt)
         admitted = (None if resume_step is None else
@@ -446,14 +448,35 @@ class _Writer:
         self.claim = None
         self.pool = None
         self.pending = []
+        self.held = None
         if _CLEANUP.get() is not None:
             _CLEANUP.get().callback(self.close, False)
 
     def due(self, step):
         return step >= self.first and (step - self.first) % self.stride == 0
 
-    def capture(self, fields, step):
+    def gather(self, fields):
+        """This box's donor columns, packed where the fields are."""
         if isinstance(fields["T"], np.ndarray):
+            xp = np
+        else:
+            import cupy as xp
+
+        if xp is not np and self.device_indices is None:
+            self.device_indices = {s: xp.asarray(indices) for s, indices in self.coords.items()}
+        indices = self.coords if xp is np else self.device_indices
+        record = xp.empty(self.layout[-1][-1].stop, xp.float32)
+        for name, stagger, levels, span in self.layout:
+            field = fields[name].reshape(levels, -1)
+            xp.take(field, indices[stagger], axis=1,
+                    out=record[span].reshape(levels, -1))
+        return record
+
+    def capture(self, fields, step):
+        self.submit(self.gather(fields), step)
+
+    def submit(self, record, step):
+        if isinstance(record, np.ndarray):
             xp = np
         else:
             import cupy as xp
@@ -463,16 +486,8 @@ class _Writer:
         if self.stream is None:
             self._open()
         self.next_step += self.stride
-        if xp is not np and self.device_indices is None:
-            self.device_indices = {s: xp.asarray(indices) for s, indices in self.coords.items()}
-        indices = self.coords if xp is np else self.device_indices
         if len(self.pending) >= 2:
             self.pending.pop(0).result()
-        record = xp.empty(self.layout[-1][-1].stop, xp.float32)
-        for name, stagger, levels, span in self.layout:
-            field = fields[name].reshape(levels, -1)
-            xp.take(field, indices[stagger], axis=1,
-                    out=record[span].reshape(levels, -1))
         host, ready = record, None
         if xp is not np:
             host = np.frombuffer(xp.cuda.alloc_pinned_memory(record.nbytes), "<f4",
@@ -557,8 +572,26 @@ class _Writer:
               f"every {self.header['interval']} s, {self.path.stat().st_size} bytes.", flush=True)
 
 
+def _variable_interval(cfg, delay, steps):
+    """Record spacing on a variable clock, in seconds.
+
+    ``--strip-steps`` counts the configured step. The default is the largest
+    part of a minute that meets every history time and the end of the run, so
+    a child can start at any history and run to the end.
+    """
+    if steps is not None:
+        return steps * _fraction(cfg.dt)
+    span = _fraction(cfg.run_seconds) - delay
+    marks = [_fraction(value) for value in (getattr(cfg, "output_interval_s", 0) or 0, delay)]
+    for seconds in (60, 30, 20, 15, 12, 10):
+        if seconds < span and not any(value % seconds for value in (span, *marks)):
+            return Fraction(seconds)
+    return Fraction(60) if span > 60 else span
+
+
 class StripOutput:
-    def __init__(self, request, directory, cfg, start, latlon, *, resume_step=None, review=False):
+    def __init__(self, request, directory, cfg, start, latlon, *, resume_step=None, review=False,
+                 variable=False, resume_seconds=None):
         from woof.offline_child import OfflineChildPlacement
         from woof.downscale import _centered_placement, _fractional_parent_index
 
@@ -570,13 +603,23 @@ class StripOutput:
                                     child_nx=nx, child_ny=ny, ratio=ratio)
             declarations.append(((p.i_parent_start, p.j_parent_start, nx, ny, ratio), 0))
         self.writers = {}
+        self.step_start = None
         for box, delay in declarations:
             i, j, nx, ny, ratio, *width = box
             p = OfflineChildPlacement(cfg.nx, cfg.ny, nx, ny, ratio, i, j)
             if request["delay"] is not None:
                 delay = request["delay"]
             dt = _fraction(cfg.dt)
-            child_dt = Fraction(request["child_dt"]) if request.get("child_dt") else dt / ratio
+            every = None
+            if variable:
+                if delay < 0 or delay >= cfg.run_seconds:
+                    raise ValueError("strip start is outside the parent forecast")
+                every = _variable_interval(cfg, delay, request["steps"])
+                # The archive's own lattice: a record every ``every`` seconds.
+                dt = Fraction(1, every.denominator)
+                resume_step = None if resume_seconds is None else resume_seconds // dt
+            child_dt = (Fraction(request["child_dt"]) if request.get("child_dt")
+                        else dt if variable else dt / ratio)
             # The denominator is the smallest parent-step count that
             # lands exactly on this child clock.
             multiple = (dt / child_dt).denominator
@@ -585,7 +628,7 @@ class StripOutput:
             steps = round((_fraction(cfg.run_seconds) - delay) / dt)
             if steps <= 0:
                 raise ValueError("strip start is outside the parent forecast")
-            stride = request["steps"]
+            stride = every.numerator if variable else request["steps"]
             if stride is None:
                 # The archive is uniform and must include the last step.
                 limit = min(steps, max(1, 60 // dt))
@@ -600,7 +643,10 @@ class StripOutput:
             if p in self.writers:
                 raise ValueError(f"duplicate parent strip for {_basename(p)}")
             writer = _Writer(directory, cfg, p, width[0] if width else max(5, 2 * ratio + 1),
-                             start, delay, stride, resume_step=resume_step, child_dt=child_dt)
+                             start, delay, stride, resume_step=resume_step,
+                             variable_dt=dt if variable else None,
+                             child_dt=(child_dt if not variable or request.get("child_dt")
+                                       else None))
             self.writers[p] = writer
             saved = request.get("checkpoint")
             if saved is not None:
@@ -610,7 +656,10 @@ class StripOutput:
                 if writer.checkpoint() != record:
                     raise ValueError(f"parent strip {writer.path}: cadence, width, start or last "
                                      "record checksum differs from restart")
-            if not review:
+            if not review and variable:
+                print(f"Parent strip {_basename(p)} every {every} s starting at +{delay} s, "
+                      "read between the two parent steps around each time.", flush=True)
+            elif not review:
                 print(f"Parent strip {_basename(p)} every {stride} parent steps "
                       f"({dt * stride} s) starting at +{delay} s.", flush=True)
         if not review:
@@ -624,19 +673,63 @@ class StripOutput:
         due = [writer for writer in self.writers.values()
                if writer.due(step) and step >= writer.next_step]
         if due:
-            from woof.core.streamed_state import CanonicalStoreState
-            from woof.core.streaming import refresh_streamed_state
-            from woof.io.wrfout import _device_state_frame
-
-            if isinstance(state, CanonicalStoreState):
-                # The device snapshot has been released. Gather the store's
-                # host views synchronously before the next sweep changes them.
-                fields = stepper.history_fields()
-            else:
-                refresh_streamed_state(stepper, state)
-                fields = _device_state_frame(state)
+            fields = self._fields(state, stepper)
             for writer in due:
                 writer.capture(fields, step)
+
+    @staticmethod
+    def _fields(state, stepper):
+        from woof.core.streamed_state import CanonicalStoreState
+        from woof.core.streaming import refresh_streamed_state
+        from woof.io.wrfout import _device_state_frame
+
+        if isinstance(state, CanonicalStoreState):
+            # The device snapshot has been released. Gather the store's
+            # host views synchronously before the next sweep changes them.
+            return stepper.history_fields()
+        refresh_streamed_state(stepper, state)
+        return _device_state_frame(state)
+
+    def begin_step(self, clock, state, stepper):
+        """Hold the donor columns a record inside this parent step needs."""
+        start = self.step_start = Fraction(clock.ticks, clock.tick_den)
+        end = Fraction(clock.ticks + clock.step_ticks, clock.tick_den)
+        due = [writer for writer in self.writers.values()
+               if start < writer.next_step * _step(writer.header) < end]
+        if due:
+            fields = self._fields(state, stepper)
+            for writer in due:
+                writer.held = (start, writer.gather(fields))
+
+    def end_step(self, clock, state, stepper):
+        """Write every record time this parent step reached.
+
+        A live nest is forced along the straight line between two parent
+        steps, so the record at a time between them is that line's value. A
+        time the parent landed on takes the parent's own words, which is how
+        a child still starts from a history frame exactly.
+        """
+        start, end = self.step_start, Fraction(clock.ticks, clock.tick_den)
+        due = [writer for writer in self.writers.values()
+               if writer.next_step * _step(writer.header) <= end]
+        if not due:
+            return
+        fields = self._fields(state, stepper)
+        for writer in due:
+            record = writer.gather(fields)
+            step = _step(writer.header)
+            while writer.next_step * step <= end:
+                at = writer.next_step * step
+                if at == end:
+                    writer.submit(record, writer.next_step)
+                    continue
+                if writer.held is None or writer.held[0] != start:
+                    raise ValueError(f"parent strip {writer.path} has no parent state "
+                                     f"before {float(at):g} s")
+                weight = np.float32(float((at - start) / (end - start)))
+                writer.submit(writer.held[1] * (np.float32(1) - weight) + record * weight,
+                              writer.next_step)
+            writer.held = None
 
     def checkpoint(self):
         return {writer.path.name: writer.checkpoint() for writer in self.writers.values()}
@@ -652,7 +745,7 @@ class StripOutput:
 
 
 def strip_output(directory, cfg, start, latlon, *, resume_step=None, review=False,
-                 restart_path=None):
+                 restart_path=None, variable=False, resume_seconds=None):
     if _ENV not in os.environ:
         return None
     request = json.loads(os.environ[_ENV])
@@ -670,20 +763,25 @@ def strip_output(directory, cfg, start, latlon, *, resume_step=None, review=Fals
         if not request["boxes"]:
             return None
     return StripOutput(request, request.get("directory", directory), cfg, start, latlon,
-                       resume_step=resume_step, review=review)
+                       resume_step=resume_step, review=review,
+                       variable=variable, resume_seconds=resume_seconds)
 
 
 def tree_strips(model, directory, adaptive):
     if _ENV not in os.environ:
         return None
-    if adaptive is not None:
-        raise ValueError("variable parent steps cannot drive a uniform strip cadence")
     root = model.root
     # The physics step in run.dt is rounded to FP32. Only the schedule
     # knows that, for example, step 30 is exactly 144 seconds after start.
     clock = model.schedule.clock
     cfg = replace(root.cfg.run, dt=clock.dt_exact(root.cfg.grid_id))
-    resume = root.clock.step_count if getattr(model, "_resumed", False) else None
+    resumed = getattr(model, "_resumed", False)
+    if adaptive is not None:
+        return strip_output(
+            Path(directory) / "wrfout", cfg, clock.start_time, root.grid.latlon_mass,
+            variable=True, resume_seconds=(Fraction(root.clock.ticks, root.clock.tick_den)
+                                           if resumed else None))
+    resume = root.clock.step_count if resumed else None
     return strip_output(Path(directory) / "wrfout", cfg, clock.start_time,
                         root.grid.latlon_mass, resume_step=resume)
 
@@ -800,11 +898,12 @@ def review_strip_restart(experiment, directory, restart, run_seconds):
     checkpoint = read_restart_header(Path(restart))
     request["checkpoint"] = checkpoint.get("parent_strips")
     os.environ[_ENV] = json.dumps(request)
-    if "step_num" in checkpoint and _step(checkpoint) != dt:
+    variable = bool(root.run.use_adaptive_time_step)
+    if not variable and "step_num" in checkpoint and _step(checkpoint) != dt:
         raise ValueError(f"parent strip exact parent step mismatch: "
                          f"restart {_step(checkpoint)} s vs {dt} s")
     elapsed = Fraction(checkpoint["elapsed_ticks"], checkpoint["tick_den"])
-    if elapsed % dt:
+    if not variable and elapsed % dt:
         raise ValueError(f"parent strip restart at {elapsed} s is off the {dt} s clock")
     cfg = replace(root.run, dt=dt, run_seconds=run_seconds or experiment.run_seconds,
                   nz=checkpoint["config"]["nz"])
@@ -818,7 +917,8 @@ def review_strip_restart(experiment, directory, restart, run_seconds):
         return grid["xlat"], grid["xlong"]
 
     strip_output(Path(request["directory"]), cfg, experiment.start_time, latlon,
-                 resume_step=int(elapsed / dt), review=True)
+                 resume_step=None if variable else int(elapsed / dt), review=True,
+                 variable=variable, resume_seconds=elapsed if variable else None)
 
 
 def strip_candidate(choice, contract, placement):
@@ -976,15 +1076,18 @@ def point_child_step(path, parent_step, ratio):
         differences = _step_differences(header, parent_step)
         if differences:
             raise ValueError("; ".join(differences))
-        return (Fraction(header["child_step"]) if "child_step" in header
-                else _step(header) / ratio)
+        if "child_step" in header:
+            return Fraction(header["child_step"])
+        # A variable-clock parent has no one step to divide: the child takes
+        # its own spacing's step, a whole part of the record interval.
+        return None if header.get("clock") == "variable" else _step(header) / ratio
     except (KeyError, OSError, TypeError, ValueError, ArithmeticError) as error:
         raise OfflineChildContractError(f"invalid parent strip {path}: {error}") from error
 
 
 def _step_differences(header, parent_step):
     """The parent step the strip was written on against the parent restart's, both named."""
-    if parent_step is None or parent_step == _step(header):
+    if parent_step is None or header.get("clock") == "variable" or parent_step == _step(header):
         return []
     return [f"parent step differs: strip {_step(header)} s, parent restart {parent_step} s"]
 

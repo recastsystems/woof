@@ -32,7 +32,8 @@ def write_variable(variable, payload):
     if chunks == "contiguous" or len(chunks) != 3 or chunks[0] != 1 or payload.shape[0] != 1:
         variable[:] = np.ascontiguousarray(payload)
         return
-    selections = iter((slice(None), slice(c, min(c + chunks[1], payload.shape[1])),
+    # The first record by name: an unlimited Time holds none before the first chunk is written.
+    selections = iter((slice(0, 1), slice(c, min(c + chunks[1], payload.shape[1])),
                        slice(l, min(l + chunks[2], payload.shape[2])))
                       for c in range(0, payload.shape[1], chunks[1])
                       for l in range(0, payload.shape[2], chunks[2]))

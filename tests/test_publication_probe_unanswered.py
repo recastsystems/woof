@@ -76,9 +76,10 @@ def _gdps_urls(cycle=CYCLE):
     return fetch.cycle_probe_urls("gem-gdps", cycle, 6, transport="msc")
 
 
-def test_three_timeouts_among_174_heads_do_not_refuse_a_published_start(wire):
+def test_three_timeouts_among_176_heads_do_not_refuse_a_published_start(wire):
     urls = _gdps_urls()
-    assert len(urls) == 174
+    # 175 until aa58d16cef added GDPS's soil ice record (SoilVolumetricIceContent).
+    assert len(urls) == 176
     flaky = (urls[5], urls[80], urls[170])
     network = wire(_Network({url: ["timeout", 200] for url in flaky}))
 
@@ -87,7 +88,7 @@ def test_three_timeouts_among_174_heads_do_not_refuse_a_published_start(wire):
     assert refusal is None
     # Each flaky object was asked again, and nothing else was.
     assert all(network.asked.count(url) == 2 for url in flaky)
-    assert len(network.asked) == 174 + 3
+    assert len(network.asked) == len(urls) + 3
 
     network = wire(_Network({url: ["timeout", 200] for url in flaky}))
     assert fetch.cycle_publication_check("gem-gdps", CYCLE, 6, now=NOW).state == "published"

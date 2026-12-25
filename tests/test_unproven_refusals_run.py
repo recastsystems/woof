@@ -34,29 +34,24 @@ def test_go_still_refuses_a_measured_compile_failure(monkeypatch):
         go_cli._require_forecast_device()
 
 
-def test_held_radiation_windows_run_by_default_with_one_line(capsys):
-    import inspect
-    from woof.ad.regional import session, suite
-    assert inspect.signature(session.Adjoint).parameters["held_radiation"].default == "allow"
-    suite._HELD_NOTED.clear()
-    suite.note_held_radiation([True, False, False])
-    suite.note_held_radiation([True, False])
-    err = capsys.readouterr().err
-    assert err.count("holds that heating") == 1 and "Held radiation" in err
-    suite.note_held_radiation([True])          # nothing held: nothing said
-    assert capsys.readouterr().err == ""
-
-
-def test_the_sensitivity_command_takes_held_radiation():
+def test_held_radiation_windows_are_judged_and_run_like_any_other():
+    # 235: the gates scoped a held-radiation window's finite differences out by name and the command took
+    # --held-radiation refuse, for a php miss that radiation every step shows as well (docs/adjoint.md,
+    # "Held radiation")
     import argparse
+    import inspect
+    from types import SimpleNamespace
     from woof.ad.cli import register_cli
+    from woof.ad.regional import gates
+    assert "held_radiation" not in inspect.signature(gates._scoped_out).parameters
+    assert not hasattr(gates, "HELD_RADIATION_SCOPE")
+    assert gates._scoped_out(6, "smooth", SimpleNamespace(diff_6th_opt=2)) is None
     p = argparse.ArgumentParser()
     register_cli(p.add_subparsers())
     args = p.parse_args(["sensitivity", "storm32", "--steps", "2", "--measure", "thp"])
-    assert args.held_radiation == "allow"
-    args = p.parse_args(["sensitivity", "storm32", "--steps", "2", "--measure", "thp",
-                         "--held-radiation", "refuse"])
-    assert args.held_radiation == "refuse"
+    assert not hasattr(args, "held_radiation")
+    with pytest.raises(SystemExit):
+        p.parse_args(["sensitivity", "storm32", "--steps", "2", "--measure", "thp", "--held-radiation", "refuse"])
 
 
 def _nested_folder(monkeypatch, tmp_path, feedback):

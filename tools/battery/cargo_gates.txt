@@ -175,7 +175,7 @@ cpu  tools/rustwx  rustwx-core  26
 # strongest feature.  A silent change here is a wrong forecast product.
 # Raised from 21 to 22 when the fail-closed arm of
 # `exceedance_probability` got its first test at all.
-cpu  tools/rustwx  rustwx-ensemble  22
+cpu  tools/rustwx  rustwx-ensemble  23
 
 # Field IO and the store-facing readers.
 cpu  tools/rustwx  rustwx-io  59

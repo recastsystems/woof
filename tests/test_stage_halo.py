@@ -25,7 +25,11 @@ from tilestream import harness, multigpu, stage_exchange
 
 
 def _cfg(**overrides):
-    return replace(multigpu.forced_config(128, 96), **overrides)
+    return replace(multigpu.forced_config(128, 96), **{**UNLIMITED, **overrides})
+
+
+#: The ordinary transport: the bare cone of one stage.
+UNLIMITED = dict(moist_adv_opt=0, scalar_adv_opt=0)
 
 
 @pytest.mark.parametrize("ns, stage, step", [(2, 5, 13), (4, 7, 16), (6, 9, 19),
@@ -34,6 +38,25 @@ def test_stage_radius_is_the_last_stage_cone(ns, stage, step):
     cfg = _cfg(time_step_sound=ns)
     assert harness.stage_halo_radius(cfg) == stage == 3 + ns
     assert harness.halo_radius(cfg) == step
+
+
+@pytest.mark.parametrize("moist, scalar, beyond", [
+    (0, 0, 0), (3, 3, 0), (1, 1, 1), (2, 2, 1), (4, 4, 1), (3, 4, 1), (4, 3, 1)])
+def test_a_limited_transport_reads_one_cell_beyond_the_last_stage(moist, scalar, beyond):
+    """The limiter scales a face's flux by the content of the cell it leaves, so the first owned
+    column beside a seam hangs on that cell's far face too."""
+    cfg = _cfg(time_step_sound=8, moist_adv_opt=moist, scalar_adv_opt=scalar)
+    assert harness.stage_halo_radius(cfg) == 3 + 8 + beyond
+    assert harness.halo_radius(cfg) == 22
+    # The updraft-helicity stencil reads winds, which no limiter touches: the wider of the two.
+    from woof.core.uh_diag import UH_DIAGNOSTIC_HALO_CELLS
+    assert harness.stage_halo_radius(replace(cfg, nwp_diagnostics=1)) == 3 + 8 + UH_DIAGNOSTIC_HALO_CELLS
+
+
+def test_the_default_transport_is_a_limited_one():
+    from woof.config import LIMITED_TRANSPORT, RunConfig
+    fields = RunConfig.__dataclass_fields__
+    assert {fields[name].default for name in ("moist_adv_opt", "scalar_adv_opt")} <= LIMITED_TRANSPORT
 
 
 def test_stage_radius_pays_the_same_widening_consumers_as_the_step():

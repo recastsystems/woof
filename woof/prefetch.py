@@ -29,6 +29,7 @@ calls, so what is fetched is exactly what the run will find in its cache.
 
 from __future__ import annotations
 
+import os
 import shlex
 import subprocess
 import sys
@@ -63,17 +64,86 @@ class Done:
                 f"{self.seconds:.1f} s{rate}" + (f"; {self.detail}" if self.detail else ""))
 
 
-def _command_job(label: str, argv: list[str]) -> Job:
-    """A door that exists as its own command, run as its own process."""
+def _file_sizes(root: Path, skip=()) -> dict[str, int]:
+    """Every file under ``root`` and its size, leaving out the folders in ``skip``."""
+
+    sizes: dict[str, int] = {}
+    skipped = {os.path.normpath(str(path)) for path in skip}
+    for folder, folders, files in os.walk(root):
+        folders[:] = [name for name in folders
+                      if os.path.normpath(os.path.join(folder, name)) not in skipped]
+        for name in files:
+            path = os.path.join(folder, name)
+            try:
+                sizes[path] = os.lstat(path).st_size
+            except OSError:
+                continue
+    return sizes
+
+
+def _command_job(label: str, argv: list[str], roots=(), skip=()) -> Job:
+    """A door that exists as its own command, run as its own process.
+
+    ``roots`` are the folders the door stages into.  What it downloaded is
+    counted as what it put there: the bytes of every file it added or
+    grew.  Counted as nothing, the geography, the tables and the aerosol
+    climatology were reported as 0.0 MB and the whole prefetch as 0.00 GB
+    after about 1.7 GB had landed.  ``skip`` holds folders inside a root
+    that another job stages into at the same time.
+    """
+
+    folders = [Path(root) for root in roots]
 
     def run():
+        before = {}
+        for root in folders:
+            before.update(_file_sizes(root, skip))
         result = subprocess.run(argv, capture_output=True, text=True)
         if result.returncode != 0:
             tail = " ".join((result.stderr or result.stdout).split())[-600:]
             raise RuntimeError(f"`{shlex.join(argv[2:])}` exited "
                                f"{result.returncode}: {tail}")
-        return 0, f"`{shlex.join(argv[2:])}` finished"
+        after = {}
+        for root in folders:
+            after.update(_file_sizes(root, skip))
+        grown = {path: size - before.get(path, 0) for path, size in after.items()
+                 if size > before.get(path, 0)}
+        where = ", ".join(str(root) for root in folders) or "no folder named"
+        return sum(grown.values()), (f"`{shlex.join(argv[2:])}` finished; "
+                                     f"{len(grown)} file(s) new or grown in {where}")
     return Job(label, run)
+
+
+def _geography_root(config_path: Path) -> Path | None:
+    from woof.geog_assets import config_geog_root
+
+    try:
+        return config_geog_root(config_path)
+    except (OSError, ValueError):
+        return None   # the job itself names what is wrong with the config
+
+
+def _table_roots() -> list[Path]:
+    """The folders ``woof fetch-tables`` stages into: the user's table
+    cache and every folder a table family's variable moves it to."""
+
+    names = ("WOOF_TABLE_ROOT", "WOOF_THOMPSON_TABLE_ROOT", "WOOF_TEMPO_TABLE_ROOT",
+             "WOOF_CAM_TABLE_ROOT")
+    try:
+        from woof.physics_compat import THOMPSON_TABLE_ROOT_ENV
+        names = tuple(dict.fromkeys((*names, THOMPSON_TABLE_ROOT_ENV)))
+    except ImportError:
+        pass
+    roots = [Path.home() / ".woof" / "tables"]
+    roots += [Path(value).expanduser() for value in
+              (os.environ.get(name, "").strip() for name in names) if value]
+    return list(dict.fromkeys(roots))
+
+
+def _wif_root() -> Path:
+    from woof.ingest.wif_dataset import resolve_wif_data_root
+
+    return resolve_wif_data_root()
 
 
 def _highres_jobs(config_path: Path) -> list[Job]:
@@ -182,15 +252,23 @@ def _wif_jobs(config_path: Path, exe: list[str]) -> list[Job]:
     if fetch.get("wif") is False or not wif_cache_domains(experiment):
         return []
     return [_command_job("aerosol climatology (fetch-tables --wif --wif-only)",
-                         [*exe, "fetch-tables", "--wif", "--wif-only"])]
+                         [*exe, "fetch-tables", "--wif", "--wif-only"], roots=[_wif_root()])]
 
 
 def plan(config_path: Path, *, gpuwm_argv0: list[str] | None = None) -> list[Job]:
     exe = gpuwm_argv0 or [sys.executable, "-m", "woof"]
+    geography = _geography_root(config_path)
+    tables = _table_roots()
+    # Each job counts its own folders; one that lies inside another job's
+    # is left to that job, since both run at once.
+    others = [root for root in (geography, _wif_root()) if root is not None]
     jobs = [
         _command_job("geography (fetch-geog --config)",
-                     [*exe, "fetch-geog", "--config", str(config_path)]),
-        _command_job("lookup tables (fetch-tables)", [*exe, "fetch-tables"]),
+                     [*exe, "fetch-geog", "--config", str(config_path)],
+                     roots=[geography] if geography is not None else [],
+                     skip=[*tables, _wif_root()]),
+        _command_job("lookup tables (fetch-tables)", [*exe, "fetch-tables"],
+                     roots=tables, skip=others),
     ]
     return jobs + _wif_jobs(config_path, exe) + _highres_jobs(config_path)
 

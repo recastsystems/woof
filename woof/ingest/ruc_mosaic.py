@@ -19,7 +19,13 @@ def ruc_mosaic_physics_inputs(cfg, static, *, landuse_attrs=None,
     not, so merge inland-water fractions and match the sea-ice categories
     used by the engine's land-use initializer. As in that initializer, the
     cold-water TSK-only sea-ice trigger is not synthesized here.
+
+    Pleim-Xiu always reads its category fractions
+    (:func:`px_fraction_inputs`), so every start that calls this hands them.
     """
+    if int(getattr(cfg, "sf_surface_physics", 0)) == 7:
+        return px_fraction_inputs(static, landuse_attrs=landuse_attrs,
+                                  processed=processed)
     if int(getattr(cfg, "sf_surface_physics", 0)) != 3:
         return {}
     selected = [("mosaic_lu", "LANDUSEF", "landusef"),
@@ -69,6 +75,38 @@ def ruc_mosaic_physics_inputs(cfg, static, *, landuse_attrs=None,
                 fractions[15, seaice] = np.float32(1)
             result[keyword] = fractions
     return result
+
+
+def px_fraction_inputs(static, *, landuse_attrs=None, processed=False):
+    """The category fractions the Pleim-Xiu land surface weights its tables by.
+
+    A geogrid build's own LANDUSEF, SOILCTOP and SOILCBOT, with the one edit
+    real.exe makes on this scheme's route: the lake fraction is merged into
+    the water (module_initialize_real.F:2863-2869). Its sea-ice edits have no
+    PXLSMSCHEME arm (module_soil_pre.F adjust_for_seaice_post), and the
+    scheme turns an ice cell into ice itself. IMPERV and CANFRA are zero where
+    the build has none, as real.exe leaves them.
+    """
+    missing = [name for name in ("LANDUSEF", "SOILCBOT") if static.get(name) is None]
+    if missing:
+        raise ValueError(
+            f"sf_surface_physics = 7 (Pleim-Xiu) needs {' and '.join(missing)}: "
+            "it weights its vegetation and soil tables by the category fractions "
+            "in each cell, and this start carries none. Build the statics from "
+            "geography (they always carry both), or select another land surface")
+    landusef = static["LANDUSEF"]
+    if not processed:
+        from woof.core.noah_mosaic import real_exe_landusef
+        landmask = np.asarray(static["LANDMASK"], dtype=np.float32)
+        landusef = real_exe_landusef(
+            landusef, landmask=landmask, xice=np.zeros_like(landmask),
+            iswater=int(landuse_attrs["ISWATER"]),
+            islake=int(landuse_attrs["ISLAKE"]),
+            isice=int(landuse_attrs["ISICE"]), fractional_seaice=False)
+    return {"landusef": landusef, "soilctop": static.get("SOILCTOP"),
+            "soilcbot": static["SOILCBOT"],
+            **{key: static[name] for key, name in (("imperv", "IMPERV"), ("canfra", "CANFRA"))
+               if static.get(name) is not None}}
 
 
 def wrfinput_ruc_mosaic_inputs(restored, cfg):

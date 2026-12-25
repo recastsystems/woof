@@ -1,4 +1,5 @@
 """Science and resource invariants of the hourly ensemble door (CPU only)."""
+import inspect
 import json
 from pathlib import Path
 import threading
@@ -83,7 +84,7 @@ def test_native_export_accepts_equivalent_longitude_branches(tmp_path):
 def test_recenter_preserves_anomalies_and_mean(tmp_path):
     a, b = state(tmp_path / "a.nc"), state(tmp_path / "b.nc", 2)
     base = state(tmp_path / "base.nc", 4)
-    result = recenter([a,b], base, tmp_path / "recenter")
+    result = recenter([a,b], base, tmp_path / "recenter", humidity="specific")
     with Dataset(result[0]) as x, Dataset(result[1]) as y, Dataset(base) as z:
         for name in ("theta", "rho", "qv", "qi", "qs", "qg", "u", "w"):
             assert np.allclose((x[name][:]+y[name][:])/2, z[name][:])
@@ -97,7 +98,7 @@ def test_recenter_relative_humidity_stays_positive_where_additive_refuses(tmp_pa
     with Dataset(a, "r+") as x, Dataset(b, "r+") as y, Dataset(base, "r+") as z:
         x["qv"][:] = 0.010; y["qv"][:] = 0.002; z["qv"][:] = 0.001   # a dry analysis under a moist, wide spread
     with pytest.raises(EnsembleRefusal, match="recenter-humidity relative"):
-        recenter([a, b], base, tmp_path / "additive")
+        recenter([a, b], base, tmp_path / "additive", humidity="additive")
     result = recenter([a, b], base, tmp_path / "relative", humidity="relative")
     with Dataset(result[0]) as x, Dataset(result[1]) as y, Dataset(base) as z:
         assert np.all(x["qv"][:] > 0) and np.all(y["qv"][:] > 0)
@@ -108,10 +109,11 @@ def test_recenter_relative_humidity_stays_positive_where_additive_refuses(tmp_pa
         with Dataset(path, "r+") as ds:                                       # the analysis little: additive refuses,
             ds.createVariable("snow", "f4", ("Time", "nCells"))[:] = value     # a ratio holds
     with pytest.raises(EnsembleRefusal, match="nonphysical"):
-        recenter([a, b], base, tmp_path / "snow-additive")
+        recenter([a, b], base, tmp_path / "snow-additive", humidity="specific")
     result = recenter([a, b], base, tmp_path / "snow", humidity="relative")
     with Dataset(result[0]) as x, Dataset(result[1]) as y:
-        assert np.allclose(x["snow"][:], 1.6) and np.allclose(y["snow"][:], 0.4)
+        # analysis * (member + analysis) / (mean + analysis) = (8 + 1) / 6 and (2 + 1) / 6
+        assert np.allclose(x["snow"][:], 1.5) and np.allclose(y["snow"][:], 0.5)
     with Dataset(a, "r+") as x, Dataset(base, "r+") as z:
         x["qv"][:] = -0.001; z["qv"][:] = -0.0002                            # negative vapour as an init can write it
     result = recenter([a, b], base, tmp_path / "negative", humidity="relative")
@@ -145,12 +147,15 @@ def test_recenter_keeps_a_limited_area_members_own_specified_rows(tmp_path):
             assert np.array_equal(x[name][0, 2], member[name][0, 2])        # specified row: the member's own
 
 
-def test_recenter_humidity_door_is_off_by_default_and_needs_an_analysis(tmp_path):
+def test_recenter_humidity_has_the_other_doors_words_and_default_and_needs_an_analysis(tmp_path):
     from woof.hex.cli import build_parser
     from woof.hex.ensemble import run_ensemble
     common = ["ensemble", "--manifest", str(tmp_path / "case.json"), "--out", str(tmp_path / "out"),
               "--members", "2", "--resolution-km", "3"]
-    assert build_parser().parse_args(common).recenter_humidity == "additive"
+    # Unset is relative, as on `recentre` and `regional` (run_ensemble passes it); `additive` is read as `specific`.
+    assert build_parser().parse_args(common).recenter_humidity is None
+    assert inspect.signature(recenter).parameters["humidity"].default == "relative"
+    assert build_parser().parse_args(common + ["--recenter-humidity", "additive"]).recenter_humidity == "specific"
     with pytest.raises(SystemExit):
         build_parser().parse_args(common + ["--recenter-humidity", "log"])
     args = build_parser().parse_args(common + ["--recenter-humidity", "relative"])

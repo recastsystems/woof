@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib
 import json
 from pathlib import Path
@@ -349,6 +350,8 @@ _DOORS: tuple[tuple[tuple[str, ...], Callable[[argparse._SubParsersAction], None
     (("doctor",), _door(".doctor", "add_doctor_parser")),
     (("bench",), _door(".bench_report", "add_bench_parser")),
     (("mesh-plan",), _door(".mesh_plan_door", "add_mesh_plan_parser")),
+    (("zoom",), _door(".mesh_plan_door", "add_zoom_parser")),
+    (("noaa-mesh",), _door(".preset_prepare", "add_noaa_mesh_parser")),
     (("mesh-check",), _add_mesh_check_parser),
     (("mesh-rotate",), _door(".mesh_rotate_door", "add_mesh_rotate_parser")),
     (("oracle-gate",), _add_oracle_gate_parser),
@@ -361,6 +364,7 @@ _DOORS: tuple[tuple[tuple[str, ...], Callable[[argparse._SubParsersAction], None
     (("lbc",), _door(".hrrr_intermediate", "add_lbc_parser")),
     (("lbc-wait",), _door(".lbc_stream", "add_lbc_wait_parser")),
     (("forecast",), _door(".forecast_door", "add_forecast_parser")),
+    (("resume",), _door(".forecast_resume", "add_resume_parser")),
     (("moving",), _door(".moving_door", "add_moving_parser")),
     (("score",), _door(".observation_scorecard", "add_score_parser")),
     (("moving-ensemble", "ensemble"), _door(".ensemble", "add_ensemble_parser")),
@@ -375,6 +379,7 @@ _DOORS: tuple[tuple[tuple[str, ...], Callable[[argparse._SubParsersAction], None
     (("render",), _add_render_parser),
     (("products",), _door(".products_door", "add_products_parser")),
     (("redraw", "tiles", "globe", "globe-check", "store"), _door(".store_record", "add_store_parsers")),
+    (("sounding", "soundings"), _door(".sounding_door", "add_sounding_parser")),
     (("levels",), _door(".store_levels", "add_levels_parser")),
     (("globe-store",), _door(".globe_store", "add_globe_store_parser")),
     (("export",), _door(".export_door", "add_export_parser")),
@@ -406,6 +411,27 @@ def _engine_missing_text() -> str:
 
 
 ENGINE_MISSING = _engine_missing_text()
+
+
+#: Commands that answer beside any woof: what is installed, and the files a first run reads.
+BESIDE_ANY_ENGINE = frozenset({"doctor", "fetch-assets", "physics-resources", "sources", "examples"})
+
+
+def _engine_too_old(argv: Sequence[str]) -> str | None:
+    """What a command says beside a woof older than this release's minimum, or None.
+
+    THE BREAKAGE THIS PREVENTS (0.7.15): pip brings the minimum with woof hex, but a later ``pip install recast-woof``
+    puts an older engine back and only warns. The default globe then runs partly in binary64 and without the engine halves
+    of this release's fixes, and nothing on the screen says so."""
+    word = _command_word(argv)
+    if word is None or word in BESIDE_ANY_ENGINE or {"--help", "-h", "--help-all"} & set(argv):
+        return None
+    from woof.hex.engine_pin import gpuwm_floor, older_than_minimum, update_command
+    installed = older_than_minimum()
+    if installed is None:
+        return None
+    return (f"this release needs woof {gpuwm_floor()} or later, and woof {installed} is installed. {word} was not started. "
+            f"To update it: {update_command()}")
 
 
 def _engine_missing(error: BaseException) -> bool:
@@ -458,7 +484,89 @@ def build_parser(command: str | None = None) -> argparse.ArgumentParser:
     if rows is not _DOORS and command not in commands.choices:
         return build_parser()
     _add_numerics_option(commands)
+    _whole_option_names(commands)
+    from .option_help import fill
+    fill(parser)        # words for the options whose door gave none
+    if rows is _DOORS:
+        _leave_out_of_the_list(parser, commands)
     return parser
+
+
+def _unlisted() -> dict[str, str]:
+    """The commands ``--help`` names in one line at its end instead of its list, each with why. They run as before.
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.13): the list offered ``oracle-gate``, which stops without a source
+    checkout, and ``ask``, which plans three kinds of question and turns the others down, beside the commands that do
+    their work in every install."""
+
+    out = {"ask": "experimental: three kinds of question so far"}
+    if __getattr__("DEFAULT_ORACLE") is None:
+        out["oracle-gate"] = "needs a source checkout"
+    return out
+
+
+def _leave_out_of_the_list(parser: argparse.ArgumentParser, commands: argparse._SubParsersAction) -> None:
+    hidden = {name: why for name, why in _unlisted().items() if name in commands.choices}
+    if not hidden:
+        return
+    commands._choices_actions = [row for row in commands._choices_actions if row.dest not in hidden]
+    commands.metavar = "{" + ",".join(name for name in commands.choices if name not in hidden) + "}"
+    parser.epilog = "Not in the list: " + "; ".join(f"{name} ({why})" for name, why in hidden.items()) + "."
+
+
+def _whole_option_names(commands: argparse._SubParsersAction) -> None:
+    """No command takes a shortened option name.  THE BREAKAGE THIS PREVENTS (0.7.13): ``--physics-suit=hrrrv5`` was
+    read as ``--physics-suite`` by one parser and as nothing by the code that fills in the default suite, so one letter
+    short of the name ran the default suite's forecast."""
+    for sub in commands.choices.values():
+        sub.allow_abbrev = False
+        for action in sub._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                _whole_option_names(action)
+
+
+def _parse(parser: argparse.ArgumentParser, argv: Sequence[str]) -> argparse.Namespace:
+    """``parse_args`` that names the closest option for a word the command does not have."""
+    arguments, unknown = parser.parse_known_args(argv)
+    if unknown:
+        from difflib import get_close_matches
+        commands = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
+        known = commands.choices[arguments.command]._option_string_actions
+        near = [match for word in unknown if word.startswith("--")
+                for match in get_close_matches(word.split("=", 1)[0], known, n=1, cutoff=0.75)]
+        parser.error(f"unrecognized arguments: {' '.join(unknown)}"
+                     + (f". Did you mean {', '.join(near)}?" if near else ""))
+    return arguments
+
+
+def _print_help(argv: Sequence[str]) -> list[str]:
+    """Print the page ``argv`` asks for and stop, or name the command meant by a misspelt one; else ``argv`` for argparse
+    (``--help-all`` as its ``--help``, which prints every option)."""
+    from . import help_pages
+    word = _command_word(argv)
+    if not argv or argv[0] in ("--help", "-h"):
+        from importlib.util import find_spec
+        note = None if find_spec("woof") is not None else f"Most commands need the woof engine. woof hex {ENGINE_MISSING}."
+        print(help_pages.front_page(_unlisted(), note), end="")
+        raise SystemExit(0 if argv else 2)
+    names = [name for row in _DOORS for name in row[0]]
+    if word is not None and word not in names:
+        from difflib import get_close_matches
+        near = get_close_matches(word, names, n=1, cutoff=0.6)
+        print(f"woof hex: there is no command {word!r}." + (f" Did you mean {near[0]}?" if near else "")
+              + " woof hex --help lists the commands.", file=sys.stderr)
+        raise SystemExit(2)
+    if word in help_pages.EVERYDAY_OPTIONS and {"--help", "-h"} & set(argv):
+        try:
+            parser = build_parser(word)
+        except ModuleNotFoundError as error:
+            if not _engine_missing(error):
+                raise
+            return list(argv)
+        commands = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
+        print(help_pages.command_page(word, commands.choices[word]), end="")
+        raise SystemExit(0)
+    return ["--help" if token == "--help-all" else token for token in argv]
 
 
 def _command_word(argv: Sequence[str]) -> str | None:
@@ -468,7 +576,7 @@ def _command_word(argv: Sequence[str]) -> str | None:
 
 
 #: Flags whose value is a signed coordinate list (LAT,LON[,...] or a S,N,W,E box).
-COORDINATE_FLAGS = frozenset({"--point", "--ellipse", "--blend-core", "--at", "--box"})
+COORDINATE_FLAGS = frozenset({"--point", "--requested-point", "--ellipse", "--blend-core", "--at", "--box"})
 
 
 def join_negative_coordinates(argv: Sequence[str]) -> list[str]:
@@ -520,6 +628,14 @@ def _add_numerics_option(commands: argparse._SubParsersAction) -> None:
         if any("--numerics" in action.option_strings for action in sub._actions):
             continue
         sub.add_argument("--numerics", choices=("fast", "strict"), default=None, help=NUMERICS_HELP)
+    from .switches import FAST_COMMANDS, add_fast_option
+    for name in FAST_COMMANDS:
+        if name in commands.choices:
+            add_fast_option(commands.choices[name])
+    from . import noaa_settings
+    for name in noaa_settings.COMMANDS:
+        if name in commands.choices:
+            noaa_settings.add_option(commands.choices[name])
 
 
 def _select_numerics(arguments: argparse.Namespace) -> None:
@@ -600,10 +716,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         # usage line and exit 2.
         print(version_line())
         return 0
+    too_old = _engine_too_old(argv)
+    if too_old:
+        print(f"woof hex: {too_old}", file=sys.stderr)
+        return 2
     # GPUWM_FWD_SPEED=1 is the one switch for the fastest supported configuration: the engine's binary32 GFS v17
     # column words it covers are set here, before any door reads them, so every process the run starts has them
     # (woof.hex.turbo_controls.FWD_SPEED_ENGINE_WORDS; a word the user set is kept).
+    from .switches import apply_fast_option, say_unread
     from .turbo_controls import apply_fwd_speed_engine_words
+    if apply_fast_option(argv) == "on" and any(
+            word.endswith("--numerics=strict") or (word.endswith("--numerics") and following.endswith("strict"))
+            for word, following in zip(argv, [*argv[1:], ""])):
+        print("woof hex: --fast on and --numerics strict ask for two configurations; strict takes no fast part. "
+              "Leave one of them out.", file=sys.stderr)
+        return 2
+    from . import noaa_settings
+    try:
+        argv = noaa_settings.apply(_command_word(argv), argv)
+    except noaa_settings.NoaaSettingsRefusal as error:
+        print(f"woof hex: {error}", file=sys.stderr)
+        return 2
+    say_unread()
     apply_fwd_speed_engine_words(argv=argv)
     try:
         from woof.backend import consume_backend_option
@@ -640,8 +774,33 @@ def main(argv: Sequence[str] | None = None) -> int:
     return rc
 
 
+@contextlib.contextmanager
+def _named_geography(arguments: argparse.Namespace):
+    """``--geog DIR`` holds for every step of the command: each step that finds the geography itself (a forecast's drag
+    statistics, a moved mesh's) reads woof's GPUWM_WPS_GEOG first.
+
+    THE BREAKAGE THIS PREVENTS (0.7.13 and earlier): only the steps handed the folder read it. A zoom globe on gfs_v17
+    ordered with --geog on a machine without woof's own copy built its mesh, static and start, then stopped at the forecast
+    on "no geography root"."""
+    import os
+    from pathlib import Path
+    geog = getattr(arguments, "geog", None)
+    if not geog:
+        yield
+        return
+    before = os.environ.get("GPUWM_WPS_GEOG")
+    os.environ["GPUWM_WPS_GEOG"] = str(Path(geog).expanduser().absolute())
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop("GPUWM_WPS_GEOG", None)
+        else:
+            os.environ["GPUWM_WPS_GEOG"] = before
+
+
 def _main_once(argv: Sequence[str]) -> int:
-    argv = join_negative_coordinates(argv)
+    argv = _print_help(join_negative_coordinates(argv))
     try:
         parser = build_parser(_command_word(argv))
     except ModuleNotFoundError as error:
@@ -649,7 +808,13 @@ def _main_once(argv: Sequence[str]) -> int:
             raise
         print(f"woof hex: the {_command_word(argv)} door {ENGINE_MISSING} ({error})", file=sys.stderr)
         return 2
-    arguments = parser.parse_args(argv)
+    # Another command's word for the folder, the place, the spacing or the analysis is this command's too.
+    from .option_spellings import own_words
+    argv = own_words(parser, argv)
+    arguments = _parse(parser, argv)
+    arguments._argv = [str(item) for item in argv]
+    from .forecast_resume import record_door
+    record_door(argv, arguments)
     try:
         if hasattr(arguments, "output_format"):
             from woof.output_formats import options, require_binary
@@ -659,17 +824,23 @@ def _main_once(argv: Sequence[str]) -> int:
         _fold_stochastic_switches(arguments)
         _select_numerics(arguments)
         _credit_start_source(arguments)
-        if arguments.command in {"init", "lbc"}:
-            from .time_ledger import stage
+        with _named_geography(arguments):
+            if arguments.command in {"init", "lbc"}:
+                from .time_ledger import stage
 
-            with stage(f"prep.{arguments.command}"):
-                return int(arguments.handler(arguments))
-        return int(arguments.handler(arguments))
+                with stage(f"prep.{arguments.command}"):
+                    return int(arguments.handler(arguments))
+            return int(arguments.handler(arguments))
     except (MpasPortError, OSError, ValueError) as error:
+        from .forecast_resume import goes_on
+        if goes_on():
+            return 1        # the forecast has said that it goes back and on; this attempt's own end is not the run's
         print(f"woof hex: {error}", file=sys.stderr)
-        if isinstance(error, MpasPortError):
+        # A forecast that went unstable has failed; every other error here refused the request (forecast_stop).
+        code = int(getattr(error, "exit_code", 2))
+        if code == 2 and isinstance(error, MpasPortError):
             _write_refusal(error)
-        return 2
+        return code
 
 
 #: A composing door (global) names a file here for each stage it runs; a stage that refuses by name
@@ -703,9 +874,13 @@ def run_stage(argv: Sequence[str], env: dict[str, str] | None = None) -> int:
     argv = [str(item) for item in argv]
     if argv and argv[0] in DEVICE_COMMANDS:
         import os
-        import subprocess
-        child = {**os.environ, **(env or {})}
-        return subprocess.run([sys.executable, "-m", "woof.hex.cli", *argv], env=child).returncode
+        from woof.parent_death import child_environment
+        from .run_stop import run_child
+        # The stage ends with this command, however this command ends. THE BREAKAGE THIS PREVENTS (24 Dec 2026): a
+        # plain `kill` of `woof hex global` ended the door alone; its forecast went on without it and held the card.
+        # SIGTERM reaches the forecast's own stop (stop_signal), so its history is closed at a step boundary.
+        child = {**os.environ, **(env or {}), **child_environment()}
+        return run_child([sys.executable, "-m", "woof.hex.cli", *argv], env=child)
     return int(main(argv))
 
 
@@ -755,10 +930,42 @@ def device_process_exit(code: int) -> None:
 def entry() -> int:
     """The console door: :func:`main`, with a device command's process ended by :func:`device_process_exit`."""
     argv = sys.argv[1:]
-    code = main(argv)
+    if sys.platform == "win32":
+        from .windows_host import utf8_entry
+
+        code = utf8_entry(argv)
+        if code is not None:
+            return code
+    try:
+        code = main(argv)
+    except SystemExit as error:
+        if not argv or argv[0] != "forecast" or not isinstance(error.code, int):
+            raise
+        code = error.code
+    except KeyboardInterrupt:
+        print(f"\nwoof hex: {_command_word(argv) or 'the command'} stopped by Ctrl-C", file=sys.stderr, flush=True)
+        code = 130
     if argv and argv[0] in DEVICE_COMMANDS:
+        go_on()
         device_process_exit(code)
     return code
+
+
+def go_on() -> None:
+    """A forecast that goes back to a checkpoint after an unstable step, or back to its own step past it, goes on in a
+    new image of this process (woof.hex.forecast_resume): the card is free of the run before it, and the process that
+    holds the card, its number and its place in a queue stay the same."""
+    import os
+    from .forecast_resume import next_command
+    command = next_command()
+    if command is None:
+        return
+    try:
+        run_exit_handlers()
+    finally:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.execv(sys.executable, [sys.executable, "-m", "woof.hex.cli", *command])
 
 
 if __name__ == "__main__":

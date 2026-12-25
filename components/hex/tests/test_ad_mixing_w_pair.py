@@ -25,6 +25,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+pytestmark = pytest.mark.gpu   # the case it borrows from test_ad_mixing_rules.py is built on a card
 _RULES = Path(__file__).resolve().with_name("test_ad_mixing_rules.py")
 LAP2 = "w_filter_lap2_v841_f32"
 LAP4 = "w_filter_lap4_v841_f32"

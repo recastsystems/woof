@@ -67,6 +67,7 @@ __all__ = [
     "PreparedStoreError",
     "default_slab_rows",
     "store_from_prepared_cache",
+    "store_from_slab_states",
 ]
 
 
@@ -737,6 +738,148 @@ def _domain_lake_receipt(receipts):
     return result
 
 
+def _own_rows(host: np.ndarray, south: int, rows: int, height: int):
+    """The rows a slab owns, off an array built ``south`` rows further south.
+
+    ``height`` is the slab state's own ny.  A slab built at exactly its own
+    rows hands its array over whole.
+    """
+    if not south and int(height) == int(rows):
+        return host
+    staggered = int(host.shape[-2]) - int(height)
+    return host[..., int(south):int(south) + int(rows) + staggered, :]
+
+
+class _StoreFill:
+    """Pinned full-domain host arrays, filled from slab-height states."""
+
+    def __init__(self, nz, ny, nx, *, inventory_fn, budget_bytes, log):
+        self.shape = (int(nz), int(ny), int(nx))
+        self.inventory_fn = inventory_fn
+        self.budget_bytes = budget_bytes
+        self.log = log
+        self.store: dict = {}
+        self.geography: dict = {}
+        self.scalars: dict = {}
+        self.seen: set = set()
+        self.seams: dict = {}
+        self.allocated = False
+
+    def take(self, state, index: int, j0: int, rows: int, *, south: int = 0,
+             height: int | None = None) -> None:
+        """Keep rows ``[j0, j0 + rows)`` of the domain, off slab ``index``.
+
+        ``state`` is ``height`` rows tall (default: exactly ``rows``) and
+        its row ``south`` is the domain's row ``j0``: the rows around a
+        slab's own only gave its stencils their neighbours.
+        """
+        from tilestream import driver as tdriver
+        from tilestream import hoststore
+        from tilestream import physics_inventory as physinv
+
+        nz, ny, nx = self.shape
+        rows = int(rows)
+        height = rows if height is None else int(height)
+        store, geo_store = self.store, self.geography
+        seen, seams = self.seen, self.seams
+        # The RUN's inventory rule, not the plain carrier one: the store and
+        # the tile buffers have to be built by the same rule or TiledRun
+        # refuses the pair, and REFL_10CM is the key the two disagreed on.
+        # ``names=None`` because a slab reveals the manifest rather than
+        # being asked for a known one -- streaming_inventory takes the
+        # argument, carrier_inventory defaults it, and the call has to be
+        # right for whichever rule a caller passes.
+        inv = self.inventory_fn(state, None)
+        ginv = tdriver.geography_inventory(state)
+        # Sea ice is switched on by the DOMAIN's ocean ice (woof.ocean.seaice
+        # .initialize), but each slab initializes only its own rows: a slab
+        # whose activation differs from slab 0's restarts the build with the
+        # domain's answer (store_from_prepared_cache), so every slab carries
+        # the carriers and values a whole-domain build gives every column.
+        from woof.ocean.seaice import DOMAIN_OCEAN_ICE
+        slab_ice = "fields/ice_volume" in inv
+        if index == 0:
+            self.first_slab_ice = slab_ice
+        elif slab_ice != self.first_slab_ice and not DOMAIN_OCEAN_ICE.get():
+            raise _SlabIceDisagreement(
+                f"slab {index} {'holds' if slab_ice else 'lacks'} ocean ice that slab 0 "
+                f"{'lacks' if slab_ice else 'holds'}")
+        if not self.allocated:
+            self.allocated = True
+            manifest = hoststore.manifest_from_arrays(
+                inv, nz, height, nx, square_slab=True)
+            geo_shapes = {
+                name: (tuple(arr.shape[:-2])
+                       + (ny + (int(arr.shape[-2]) - height),
+                          int(arr.shape[-1])))
+                for name, arr in ginv.items()}
+            # THE WHOLE REQUEST, BEFORE THE FIRST BYTE OF IT IS TAKEN.
+            planned = sum(spec.nbytes(nz, ny, nx) for spec in manifest)
+            planned += sum(int(np.prod(shape))
+                           * np.dtype(ginv[name].dtype).itemsize
+                           for name, shape in geo_shapes.items())
+            hoststore.check_allocatable(planned, budget_bytes=self.budget_bytes)
+            self.log(f"    store: {planned / hoststore.GIB:.2f} GiB pinned "
+                f"({len(manifest)} carriers + {len(geo_shapes)} geography), "
+                "budget checked")
+            for spec in manifest:
+                store[spec.name] = hoststore.alloc_pinned_array(
+                    spec.shape(nz, ny, nx), spec.dtype)
+            self.domain_carriers = {spec.name for spec in manifest
+                                    if spec.fixed_shape is not None}
+            for name, shape in geo_shapes.items():
+                geo_store[name] = hoststore.alloc_pinned_array(
+                    shape, np.dtype(ginv[name].dtype))
+            self.scalars = physinv.carrier_scalars(state)
+
+        for name, arr in inv.items():
+            if name not in store:
+                raise PreparedStoreError(
+                    f"slab {index} produced carrier {name!r} that slab 0 did "
+                    "not; the manifest is not slab-invariant")
+            host = _as_host(arr)
+            if name in self.domain_carriers:
+                _hold_domain_carrier(store[name], host, name, index)
+                seen.add(name)
+                continue
+            host = _own_rows(host, south, rows, height)
+            disagreed = _seam_disagreement(store[name], host, j0, rows)
+            if disagreed:
+                seams[name] = seams.get(name, 0) + disagreed
+            _scatter_rows(store[name], host, j0)
+            seen.add(name)
+        for name, arr in ginv.items():
+            host = _own_rows(_as_host(arr), south, rows, height)
+            disagreed = _seam_disagreement(geo_store[name], host, j0, rows)
+            if disagreed:
+                seams[name] = seams.get(name, 0) + disagreed
+            _scatter_rows(geo_store[name], host, j0)
+
+    def require_agreeing_seams(self) -> None:
+        seams = self.seams
+        if seams:
+            # Not a warning.  A carrier whose shared face disagrees between the
+            # two slabs that own it is wrong in nslabs - 1 rows by construction,
+            # and it is wrong by an amount that looks like weather rather than
+            # like a bug -- which is precisely why it must stop the load rather
+            # than annotate it.  The fix is a y-halo on the offending carrier,
+            # not a smaller tolerance.
+            detail = ", ".join(f"{name} ({count} values)"
+                               for name, count in sorted(seams.items()))
+            raise PreparedStoreError(
+                "these y-staggered carriers disagree with themselves on the "
+                f"faces two slabs share: {detail}.  A y-staggered field's first "
+                "row is the previous slab's last row, so a carrier the physics "
+                "COMPUTES rather than copies is written there twice -- once as "
+                "one slab's top edge and once as the next slab's bottom edge, "
+                "and neither is the interior value the whole domain would have "
+                "produced.  Slabbing this cache needs a y-halo for those "
+                "carriers before its store can be trusted.")
+
+    def missing(self) -> tuple:
+        return tuple(sorted(set(self.store) - self.seen))
+
+
 def _store_from_prepared_cache_once(path, *, expected_identity, cfg, static,
                               landuse_attrs, grid, valid_time,
                               rows_per_slab: int | None = None,
@@ -811,9 +954,6 @@ def _store_from_prepared_cache_once(path, *, expected_identity, cfg, static,
     from woof.ingest.hrrr_physics import initialize_prepared_physics
     from woof.ingest.prepared_cache import (CachedInitialResult,
                                              PreparedCacheReader)
-    from tilestream import driver as tdriver
-    from tilestream import hoststore
-    from tilestream import physics_inventory as physinv
     from tilestream import realdata as _realdata
 
     nz, ny, nx = int(cfg.nz), int(cfg.ny), int(cfg.nx)
@@ -890,13 +1030,8 @@ def _store_from_prepared_cache_once(path, *, expected_identity, cfg, static,
     cen_lat = (float(getattr(grid, "cen_lat", grid.ref_lat))
                if center_lat is None else float(center_lat))
 
-    store: dict = {}
-    geo_store: dict = {}
-    scalars: dict = {}
-    seen: set = set()
-    seams: dict = {}
-    allocated = False
-    manifest = None
+    fill = _StoreFill(nz, ny, nx, inventory_fn=inventory_fn,
+                      budget_bytes=budget_bytes, log=log)
     template = None
     lake_receipts = []
 
@@ -932,6 +1067,9 @@ def _store_from_prepared_cache_once(path, *, expected_identity, cfg, static,
                 cached["result/surface_pressure"], j0, rows, ny),
             surface_qv=_row_window(
                 cached["result/surface_qv"], j0, rows, ny),
+            surface_temperature=(
+                _row_window(cached["result/surface_temperature"], j0, rows, ny)
+                if "result/surface_temperature" in reader.arrays else None),
             hydrometeor_initialization=hydrometeors)
         # center_lat is the DOMAIN's, passed rather than re-derived:
         # initialize_landuse reads it for the LANDUSE.TBL season, and a slab
@@ -963,77 +1101,7 @@ def _store_from_prepared_cache_once(path, *, expected_identity, cfg, static,
         # the full-domain store carries the slot the buffers carry.
         prime_lazy_carriers(state, cfg_slab)
 
-        # The RUN's inventory rule, not the plain carrier one: the store and
-        # the tile buffers have to be built by the same rule or TiledRun
-        # refuses the pair, and REFL_10CM is the key the two disagreed on.
-        # ``names=None`` because a slab reveals the manifest rather than
-        # being asked for a known one -- streaming_inventory takes the
-        # argument, carrier_inventory defaults it, and the call has to be
-        # right for whichever rule a caller passes.
-        inv = inventory_fn(state, None)
-        ginv = tdriver.geography_inventory(state)
-        # Sea ice is switched on by the DOMAIN's ocean ice (woof.ocean.seaice
-        # .initialize), but each slab initializes only its own rows: a slab
-        # whose activation differs from slab 0's restarts the build with the
-        # domain's answer (store_from_prepared_cache), so every slab carries
-        # the carriers and values a whole-domain build gives every column.
-        from woof.ocean.seaice import DOMAIN_OCEAN_ICE
-        slab_ice = "fields/ice_volume" in inv
-        if index == 0:
-            first_slab_ice = slab_ice
-        elif slab_ice != first_slab_ice and not DOMAIN_OCEAN_ICE.get():
-            raise _SlabIceDisagreement(
-                f"slab {index} {'holds' if slab_ice else 'lacks'} ocean ice that slab 0 "
-                f"{'lacks' if slab_ice else 'holds'}")
-        if not allocated:
-            allocated = True
-            manifest = hoststore.manifest_from_arrays(
-                inv, nz, int(rows), nx, square_slab=True)
-            geo_shapes = {
-                name: (tuple(arr.shape[:-2])
-                       + (ny + (int(arr.shape[-2]) - int(rows)),
-                          int(arr.shape[-1])))
-                for name, arr in ginv.items()}
-            # THE WHOLE REQUEST, BEFORE THE FIRST BYTE OF IT IS TAKEN.
-            planned = sum(spec.nbytes(nz, ny, nx) for spec in manifest)
-            planned += sum(int(np.prod(shape))
-                           * np.dtype(ginv[name].dtype).itemsize
-                           for name, shape in geo_shapes.items())
-            hoststore.check_allocatable(planned, budget_bytes=budget_bytes)
-            log(f"    store: {planned / hoststore.GIB:.2f} GiB pinned "
-                f"({len(manifest)} carriers + {len(geo_shapes)} geography), "
-                "budget checked")
-            for spec in manifest:
-                store[spec.name] = hoststore.alloc_pinned_array(
-                    spec.shape(nz, ny, nx), spec.dtype)
-            domain_carriers = {spec.name for spec in manifest
-                               if spec.fixed_shape is not None}
-            for name, shape in geo_shapes.items():
-                geo_store[name] = hoststore.alloc_pinned_array(
-                    shape, np.dtype(ginv[name].dtype))
-            scalars = physinv.carrier_scalars(state)
-
-        for name, arr in inv.items():
-            if name not in store:
-                raise PreparedStoreError(
-                    f"slab {index} produced carrier {name!r} that slab 0 did "
-                    "not; the manifest is not slab-invariant")
-            host = _as_host(arr)
-            if name in domain_carriers:
-                _hold_domain_carrier(store[name], host, name, index)
-                seen.add(name)
-                continue
-            disagreed = _seam_disagreement(store[name], host, j0, rows)
-            if disagreed:
-                seams[name] = seams.get(name, 0) + disagreed
-            _scatter_rows(store[name], host, j0)
-            seen.add(name)
-        for name, arr in ginv.items():
-            host = _as_host(arr)
-            disagreed = _seam_disagreement(geo_store[name], host, j0, rows)
-            if disagreed:
-                seams[name] = seams.get(name, 0) + disagreed
-            _scatter_rows(geo_store[name], host, j0)
+        fill.take(state, index, j0, rows)
 
         if index == len(slabs) - 1:
             # Kept, not rebuilt: the last slab already carries the scheme
@@ -1043,7 +1111,7 @@ def _store_from_prepared_cache_once(path, *, expected_identity, cfg, static,
             template = state
         else:
             del state
-        del inv, ginv, result
+        del result
         gc.collect()
         cp.get_default_memory_pool().free_all_blocks()
         log(f"    slab {index + 1}/{len(slabs)} rows {j0}..{j0 + rows} "
@@ -1052,26 +1120,10 @@ def _store_from_prepared_cache_once(path, *, expected_identity, cfg, static,
     if lake_receipts:
         template.physics.lake_initialization_receipt = _domain_lake_receipt(lake_receipts)
     cached.close()
-    if seams:
-        # Not a warning.  A carrier whose shared face disagrees between the
-        # two slabs that own it is wrong in nslabs - 1 rows by construction,
-        # and it is wrong by an amount that looks like weather rather than
-        # like a bug -- which is precisely why it must stop the load rather
-        # than annotate it.  The fix is a y-halo on the offending carrier,
-        # not a smaller tolerance.
-        detail = ", ".join(f"{name} ({count} values)"
-                           for name, count in sorted(seams.items()))
-        raise PreparedStoreError(
-            "these y-staggered carriers disagree with themselves on the "
-            f"faces two slabs share: {detail}.  A y-staggered field's first "
-            "row is the previous slab's last row, so a carrier the physics "
-            "COMPUTES rather than copies is written there twice -- once as "
-            "one slab's top edge and once as the next slab's bottom edge, "
-            "and neither is the interior value the whole domain would have "
-            "produced.  Slabbing this cache needs a y-halo for those "
-            "carriers before its store can be trusted.")
+    fill.require_agreeing_seams()
     boundaries = _store_boundaries(reader, metadata, boundary_source)
-    missing = tuple(sorted(set(store) - seen))
+    store, geo_store, scalars = fill.store, fill.geography, fill.scalars
+    missing = fill.missing()
     receipt = MappingProxyType({
         "schema": "gpuwm-prepared-store-v1",
         "status": "LOADED",
@@ -1100,6 +1152,109 @@ def _store_from_prepared_cache_once(path, *, expected_identity, cfg, static,
 
 class _SlabIceDisagreement(PreparedStoreError):
     """Row slabs disagree on whether the sea ice model is on (see the loop)."""
+
+
+def store_from_slab_states(cfg, *, coord, base, boundaries, slab_state,
+                           halo_rows: int = 0, rows_per_slab: int | None = None,
+                           budget_bytes: int | None = None, column_chunk=None,
+                           inventory_fn=None, source: str = "",
+                           log=print) -> PreparedStore:
+    """A pinned host store filled from slabs any input builds for itself.
+
+    The road :func:`store_from_prepared_cache` takes, for an input that is
+    not a prepared cache (a WRF input file).  ``slab_state(j0, rows)``
+    returns a state of ``rows`` rows starting at the domain's row ``j0``
+    with its physics attached; nothing of the domain's size is put on the
+    card.  ``halo_rows`` builds each slab that many rows further on either
+    side, where the domain has them, and keeps only its own; ``rows_per_slab``
+    counts them.  A start that
+    reads its neighbours (WRF's start-up vertical velocity) then gives every
+    row the word a whole-domain build gives it.
+    """
+    from woof.ocean.seaice import DOMAIN_OCEAN_ICE
+
+    def build():
+        return _store_from_slab_states_once(
+            cfg, coord=coord, base=base, boundaries=boundaries,
+            slab_state=slab_state, halo_rows=int(halo_rows),
+            rows_per_slab=rows_per_slab, budget_bytes=budget_bytes,
+            column_chunk=column_chunk, inventory_fn=inventory_fn,
+            source=source, log=log)
+
+    try:
+        return build()
+    except _SlabIceDisagreement:
+        # As store_from_prepared_cache: sea ice is the domain's to switch on.
+        token = DOMAIN_OCEAN_ICE.set(True)
+        try:
+            return build()
+        finally:
+            DOMAIN_OCEAN_ICE.reset(token)
+
+
+def _store_from_slab_states_once(cfg, *, coord, base, boundaries, slab_state,
+                                 halo_rows, rows_per_slab, budget_bytes,
+                                 column_chunk, inventory_fn, source, log):
+    import cupy as cp
+
+    from woof.core.resident_admission import admitted_slab_rows
+    from woof.core.streaming import (prime_lazy_carriers,
+                                      streamed_store_inventory)
+
+    nz, ny, nx = int(cfg.nz), int(cfg.ny), int(cfg.nx)
+    asked = default_slab_rows(nx, ny) if rows_per_slab is None else int(rows_per_slab)
+    # The card holds the slab with the rows around it, so the height asked
+    # for and priced is that one; what is kept is the rest.
+    admitted = admitted_slab_rows(
+        cfg, min(ny, max(asked, 1 + 2 * halo_rows)), p_top=float(base.p_top),
+        log=log, column_chunk=column_chunk)
+    slabs = _plan_loader_slabs(ny, max(1, admitted - 2 * halo_rows), 1)
+    log(f"    {len(slabs)} row slabs of <= {max(rows for _, rows in slabs)} "
+        f"rows{' from ' + source if source else ''}")
+    fill = _StoreFill(
+        nz, ny, nx, budget_bytes=budget_bytes, log=log,
+        inventory_fn=(streamed_store_inventory() if inventory_fn is None
+                      else inventory_fn))
+    template = None
+    lake_receipts = []
+    for index, (j0, rows) in enumerate(slabs):
+        t0 = time.perf_counter()
+        first = max(0, j0 - halo_rows)
+        height = min(ny, j0 + rows + halo_rows) - first
+        state = slab_state(first, height)
+        prime_lazy_carriers(state, replace(cfg, ny=height))
+        lake = getattr(getattr(state, "physics", None),
+                       "lake_initialization_receipt", None)
+        if lake is not None:
+            lake_receipts.append(lake)
+        fill.take(state, index, j0, rows, south=j0 - first, height=height)
+        if index == len(slabs) - 1:
+            template = state
+        del state
+        gc.collect()
+        cp.get_default_memory_pool().free_all_blocks()
+        log(f"    slab {index + 1}/{len(slabs)} rows {j0}..{j0 + rows} "
+            f"in {time.perf_counter() - t0:.1f}s")
+    if lake_receipts:
+        template.physics.lake_initialization_receipt = _domain_lake_receipt(
+            lake_receipts)
+    fill.require_agreeing_seams()
+    return PreparedStore(
+        store=fill.store, geography=fill.geography, scalars=fill.scalars,
+        template=template, coord=coord, base=base, boundaries=boundaries,
+        missing=fill.missing(), receipt=MappingProxyType({
+            "schema": "gpuwm-prepared-store-v1",
+            "status": "LOADED",
+            "path": source,
+            "slabs": len(slabs),
+            "halo_rows": halo_rows,
+            "carriers": len(fill.store),
+            "geography": len(fill.geography),
+            "store_bytes": int(sum(a.nbytes for a in fill.store.values())),
+            "geography_bytes": int(sum(
+                a.nbytes for a in fill.geography.values())),
+            "missing": fill.missing(),
+        }))
 
 
 def _domain_ocean_ice_likely(path, kwargs) -> bool:

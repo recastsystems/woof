@@ -63,8 +63,9 @@ def test_the_hrrr_like_profile_applies_rp8():
 
 
 def test_the_kernel_pack_recipe_declares_every_mynn_text_set():
-    # tests/test_hex_aot.py counts the declared bl_mynn images: one per subset of the text corrections.
+    # tests/test_hex_aot.py counts the declared bl_mynn images: the exact text, and one per subset of RP7 and RP8 with
+    # PB3, PB4 (surface flux), PB5 (heat of filled cloud), PB6 (rounding and friction heat) and PB7 (weight of a cloudy plume).
     import inspect
     from woof.hex.cuda_backend import aot_build
     assert "combinations(_ids, n)" in inspect.getsource(aot_build)
-    assert set(m.MYNN_TEXT_CORRECTIONS) == {"RP7", "RP8"}
+    assert set(m.MYNN_TEXT_CORRECTIONS) == {"PB3", "PB4", "PB5", "PB6", "PB7", "RP7", "RP8"}

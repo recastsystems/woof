@@ -8,11 +8,30 @@ cycle, and the `woof stream PLAN.toml` controller. This page is the `[tiles]` ta
 one domain out of core on one card. The two share no configuration and no
 code path, and either can be used without the other.
 
-A domain's cost on the GPU is roughly a fixed 2.0–3.2 GiB per process plus
-541–612 bytes per cell at full physics (measured; see
-`tilestream/autoplan.py`).  A 32 GB card therefore holds about 924² × 49 of
-`full+MYNN+Noah-MP` resident, and a 12 GB card about 483².  Beyond that,
-WOOF-ArWen used to have nothing to say.
+How large a domain one card holds resident is what `woof domain` prices for
+that card. For the default 3 km suite
+(`thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1`, 49 levels), started from
+the HRRR at 41.5 N 94 W for 6 hours with nothing else set
+(`woof domain --point 41.5,-94 --source hrrr --cycle 2024-05-21T18 --hours 6 --root-dx 3 --card 32gb`),
+it writes:
+
+| Card | Grid cells | Area | Set aside |
+|---|---:|---:|---:|
+| 12 GB | 378 x 302 | 1134 x 906 km | 2.36 GiB |
+| 16 GB | 476 x 380 | 1428 x 1140 km | 2.48 GiB |
+| 24 GB | 592 x 472 | 1776 x 1416 km | 2.71 GiB |
+| 32 GB | 732 x 584 | 2196 x 1752 km | 2.95 GiB |
+| 48 GB | 954 x 762 | 2862 x 2286 km | 3.58 GiB |
+| 96 GB | 1038 x 830 | 3114 x 2490 km | 3.79 GiB |
+
+"Set aside" is the card memory the wizard reserves before it prices the domain.
+The 96 GB row is bounded by the HRRR's own grid, not by the card: the domain
+search stops at the edge of the source. Started from GFS, a 96 GB card holds a
+larger grid; `woof domain --source gfs --card 96gb` prices it. Other physics, more
+levels or nests change every row; `woof domain --card N` (or `--vram-gib N`)
+prices the configuration at hand, and `tests/test_readme_card_table.py` checks
+these rows against the wizard. A domain larger than its card is what `[tiles]`
+is for.
 
 `[tiles]` turns on the out-of-core mode: **the whole domain lives in
 pinned host RAM and one tile of it at a time is cycled through the GPU**.
@@ -132,7 +151,7 @@ That combination is a refusal naming the key. To pin a tiling, say
 ## What was compared
 
 Each row is one real start run twice, whole and with `--tiles on`, on one card, and every variable of every history frame compared
-byte for byte.  All are 3 km with 49 levels.  Nothing differed in any of them.  The runs were made with gpuwm's copy of this code.
+byte for byte.  All are 3 km with 49 levels, but for the last, 12 km.  Nothing differed in any of them.
 
 | door | start | suite | length |
 |------|-------|-------|--------|
@@ -144,6 +163,7 @@ byte for byte.  All are 3 km with 49 levels.  Nothing differed in any of them.  
 | `woof run --met-em` | the 15Z start | Thompson aerosol (28), MYNN, RUC, legacy RRTMG | 2 min |
 | `woof run --met-em` | the Great Lakes start | CAMMGMP (11), GBM (12), Noah, UW shallow convection, RTE-RRTMGP | 2 min |
 | `woof run CONFIG` | the Great Lakes start | Thompson, MYNN, RUC, RTE-RRTMGP, whole against two slabs of `[devices]` on one card | 2 min |
+| `woof run --wrfinput` | US Midwest at 12 km, 21 May 2024 12Z, GFS, 250 x 200 | Thompson, YSU, Noah, Kain-Fritsch, legacy RRTMG, adaptive time step; four tiles | 1 h, 2 frames |
 
 The two-minute runs take eight steps with radiation on every fourth and the
 land surface on every one.  A suite not in the table rests on the engine gates
@@ -321,11 +341,12 @@ distinguishable from a run that never asked.
 | `woof-prepared-tree-forecast` (`python -m woof.prepared_domain_tree_forecast`) | the hash-bound experiment's own `[tiles]` table. | streams (`builders_for_tree`). |
 | `woof run-plan PLAN.json` | the plan's `config`, inline or by path. | relays whichever of the above the chain dispatches to; the `experiment` chain resolves as `tiles_delivery: tree`. |
 | `woof run --met-em DIR --tiles {on,auto}` | the door translates `namelist.input` itself, so a table cannot be written beside it: `--tiles MODE` appends `[tiles] mode = "MODE"` to the translated configuration (`woof.metem_door.with_tiles_table`, the one writer `woof import-namelist --tiles` uses too).  Absent, no table is written and the run is unchanged.  `--tiles-vram-gib GIB` adds the table's `vram_budget_bytes` (a card shared with other work).  `woof check --met-em DIR --tiles MODE` prices the same table. | streams through the prepared tree runner, which restores a streamed met_em domain straight into the pinned host store as it restores a native one.  Without `--tiles`, a met_em forecast the card cannot hold resident still streams on its own (`_external_door_streams`), with its restored state kept on the card beside the tiles (a tree with a nest that starts late goes to the host store instead).  A nest that starts late is born from a streamed parent, or into its own store, as it is resident. |
+| `woof run --wrfinput DIR --tiles {on,auto}`, `woof go --wrfinput DIR --tiles {on,auto}` | as for `--met-em`: `--tiles MODE` appends the table to the configuration translated from `namelist.input`, and `woof run` takes `--tiles-vram-gib GIB`. | streams through the prepared tree runner.  A single domain is read off `wrfinput_d01` straight into the pinned host store, a few rows at a time, and the tiles have all of the card's free memory; without `--tiles`, a domain the card cannot hold takes the same road by itself.  Nests, a digital filter, an analysis, a WRF restart, nudging and strict numerics keep the restored state on the card beside the tiles. |
 
 The `woof downscale` wizard authors the child TOML for you, so a `[tiles]`
 table you wrote by hand would be overwritten.  `--tiles {on,auto}` (with
 `--child-size`) is how you ask that door for a streamed child; see
-[CLI-OPTIONS.md](CLI-OPTIONS.md#gpuwm-downscale).
+[CLI-OPTIONS.md](CLI-OPTIONS.md#woof-downscale).
 
 `woof run` is also a door for **two-way feedback with `[tiles]`**.  Neither
 half is refused by a route any more.  The prepared-hierarchy route used to

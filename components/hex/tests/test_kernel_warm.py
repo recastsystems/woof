@@ -375,6 +375,32 @@ def test_unbound_macro_include_notes_and_retains_compilation(tmp_path, caplog, o
     store.pool.shutdown()
 
 
+def test_an_include_named_by_a_macro_of_one_parameter_is_bound(tmp_path):
+    """CuPy 14.3's Thrust headers name includes so; no kernel compiled with them had a key, and none was kept."""
+    include = tmp_path / "include"
+    (include / "system" / "cuda").mkdir(parents=True)
+    (include / "system" / "cpp").mkdir()
+    for system in ("cuda", "cpp"):
+        (include / "system" / system / "fill.h").write_text("#define VALUE 1\n")
+    (include / "config.h").write_text("#if ONE\n#define NAME cuda\n#else\n#define NAME cpp\n#endif\n"
+                                      "#define ROOT system/NAME\n#define HEADER_OF(filename) <ROOT/filename>\n")
+    (include / "fill.inl").write_text("#include <config.h>\n#include HEADER_OF(fill.h)\n")
+    args = dict(source="#include <fill.inl>\n", options=["-I" + str(include)], arch="120")
+    identity = dict(nvrtc=[12, 9])
+    first = Store(tmp_path / "store", identity, "run")
+    assert first.call("nvrtc", args, lambda: (b"image", None)) == (b"image", None)
+    first.flush()
+    second = Store(tmp_path / "store", identity, "next region")
+    assert second.call("nvrtc", args, lambda: pytest.fail("compiled again")) == (b"image", None)
+    (include / "system" / "cpp" / "fill.h").write_text("#define VALUE 2\n")            # every alternative is in the key
+    third = Store(tmp_path / "store", identity, "run")
+    assert third.call("nvrtc", args, lambda: (b"other", None)) == (b"other", None)
+    (include / "fill.inl").write_text('#include <config.h>\n#define OUT(name) <../../name>\n#include OUT(secret.h)\n')
+    (tmp_path.parent / "secret.h").write_text("")
+    with pytest.raises(ValueError, match="escapes"):                                 # and it cannot leave the trees
+        Store(tmp_path / "store", identity, "run").request("nvrtc", args)
+
+
 def test_header_directives_preserve_lines_strings_and_comment_boundaries():
     from woof.hex.kernel_warm import _include_metadata, _expanded_headers
     source = '''/* a comment
@@ -383,13 +409,15 @@ def test_header_directives_preserve_lines_strings_and_comment_boundaries():
 #define HEADER /* retained token boundary */ "real.h"
 #define UNUSED "literal/*string*/.h"
 # /* before directive */ include HEADER // trailing comment
-#define FUNCTION(x) x
+#define FUNCTION(x, y) x
+#define CALL(x) x
 '''
     definitions, includes = _include_metadata(source)
     assert includes == ['HEADER']
     assert _expanded_headers(includes[0], definitions) == ['real.h']
     assert definitions['UNUSED'] == {'"literal/*string*/.h"'}
     assert definitions['FUNCTION'] == {None}
+    assert _expanded_headers('CALL("real.h")', definitions) == ['real.h']
     assert _include_metadata('#\ninclude "not-a-directive.h"\n')[1] == []
 
 

@@ -60,6 +60,9 @@ def test_printed_member_prep_then_go_keeps_both_manifests(
 
     monkeypatch.setattr(runplan, "_run_prep", prepare)
     monkeypatch.setattr(runplan, "_run_fetch", lambda *a, **k: {})
+    # The chain stages the domains' own land tiles before preparing (99637fb89c); this fetch-only config has no
+    # domains, and the tiles are not what this test asks about.
+    monkeypatch.setattr(runplan, "_stage_geography", lambda config_path, geog_root: Path(geog_root))
     monkeypatch.setattr(stage_cli, "resolve_bundle", lambda *a: {"layout": "single", "source": source})
     monkeypatch.setattr(stage_cli, "sim_command", lambda *a, **k: ["python", "-m", "fixture"])
     monkeypatch.setattr(runplan, "_chain_render_plan", lambda *a, **k: {})

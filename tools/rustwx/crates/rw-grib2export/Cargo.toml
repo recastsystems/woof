@@ -36,6 +36,7 @@ rw-mlexport = { path = "../rw-mlexport" }
 rw-post = { path = "../rw-post" }
 # `definitions = renderer`: the product renderer's own diagnostics, through
 # the renderer's own call (src/renderer.rs).
+rustwx-models = { path = "../rustwx-models" }
 rw-wrfbatch = { path = "../rw-wrfbatch" }
 serde.workspace = true
 serde_json.workspace = true

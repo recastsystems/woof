@@ -29,6 +29,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from _release_export import export_skip_reason
+
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "tests" / "data" / "oracles" / "p3"
 LEGACY = ROOT / "evidence" / "p3-fortran-oracle-20260828"
@@ -42,23 +44,21 @@ OUT3D = ["th", "qv", "qc", "qr", "nr", "qi", "ni", "qir", "qib",
 OUT2D = ["rainnc", "rainncv", "sr", "snownc", "snowncv"]
 
 
-def _cases():
-    rows = []
-    for case in json.loads((DATA / "index.json").read_text())["cases"]:
-        rows.append((case, DATA / f"{case['name']}.bin",
-                     DATA / f"{case['name']}.ref"))
-    for case in json.loads((LEGACY / "fixtures" / "index.json")
-                           .read_text())["cases"]:
-        rows.append((case, LEGACY / "fixtures" / f"{case['name']}.bin",
-                     LEGACY / "dumps" / "A" / f"{case['name']}.ref"))
-    for case in json.loads((F13 / "fixtures2" / "index.json")
-                           .read_text())["cases"]:
-        rows.append((case, F13 / "fixtures2" / f"{case['name']}.bin",
-                     F13 / "dumps" / f"{case['name']}.ref"))
-    return rows
+def _slice(folder, fixtures, references):
+    """The cases of one slice; where the public tree leaves it out, one skipped case that names the folder.
+
+    Breakage: two of the slices are private, their index was read while the file was being collected, and in a public
+    copy the whole file stopped with FileNotFoundError, the committed slice included.
+    """
+    if absent := export_skip_reason(folder.relative_to(ROOT).as_posix()):
+        return [pytest.param(None, None, None, marks=pytest.mark.skip(reason=absent), id=folder.name)]
+    return [pytest.param(case, fixtures / f"{case['name']}.bin", references / f"{case['name']}.ref", id=case["name"])
+            for case in json.loads((fixtures / "index.json").read_text())["cases"]]
 
 
-CASES = _cases()
+CASES = [*_slice(DATA, DATA, DATA),
+         *_slice(LEGACY, LEGACY / "fixtures", LEGACY / "dumps" / "A"),
+         *_slice(F13, F13 / "fixtures2", F13 / "dumps")]
 
 
 def _run(case, fixture, arm):
@@ -106,8 +106,7 @@ def _run(case, fixture, arm):
 
 
 @pytest.mark.parametrize("arm", ["sedlevels", "unfused"])
-@pytest.mark.parametrize("case,fixture,reference", CASES,
-                         ids=[row[0]["name"] for row in CASES])
+@pytest.mark.parametrize("case,fixture,reference", CASES)
 def test_every_word_of_every_frame_is_wrfs(case, fixture, reference, arm):
     got = _run(case, fixture, arm)
     want = np.fromfile(reference, dtype="<f4")

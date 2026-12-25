@@ -111,6 +111,7 @@ fn sample_canvas_request(product: &str, title: &str, colorbar: bool) -> MapRende
         subtitle_right: None,
         legend_crop_step: None,
         cbar_tick_step: Some(500.0),
+        cbar_names: Vec::new(),
         render_density: RenderDensity::default(),
         legend: LegendControls::default(),
         chrome_scale: ChromeScale::default(),
@@ -139,6 +140,7 @@ fn sample_canvas_request(product: &str, title: &str, colorbar: bool) -> MapRende
         member_plan: None,
         fill_title: None,
         difference_field: None,
+        units: None,
     }
 }
 
@@ -275,8 +277,8 @@ fn for_weather_product_sets_expected_titles_for_experimental_fields() {
         WeatherProduct::EcapeScpExperimental,
     );
 
-    assert_eq!(request.title.as_deref(), Some("ECAPE SCP (EXP)"));
-    assert_eq!(request.cbar_tick_step, Some(5.0));
+    assert_eq!(request.title.as_deref(), Some("Supercell Composite, Entraining CAPE (Experimental)"));
+    assert_eq!(request.cbar_tick_step, Some(1.0));
     assert!(matches!(
         request.scale,
         ColorScale::Weather(WeatherPreset::Scp)
@@ -331,6 +333,73 @@ fn global_robinson_mesh() -> (Vec<f32>, Vec<f32>, ProjectedMapBuildOptions) {
         })
         .without_basemap();
     (lat, lon, options)
+}
+
+/// A whole-globe Robinson panel of a regular latitude-longitude grid drawn by inverse projection, the way the
+/// global ensemble maps are drawn, with `value` at every point and the given colour scale; written and read back.
+fn global_inverse_panel(
+    value: &dyn Fn(f32, f32) -> f32,
+    mask_below: Option<f64>,
+) -> (image::RgbaImage, RenderPngTiming) {
+    let (lat, lon, options) = global_robinson_mesh();
+    let projected = build_projected_map_with_options(&lat, &lon, &options).unwrap();
+    let resolved = resolved_projection_for_options(&lat, &lon, &options.domain).unwrap();
+    let shape = GridShape::new(36, 18).unwrap();
+    let values: Vec<f32> = lat.iter().zip(&lon).map(|(la, lo)| value(*la, *lo)).collect();
+    let grid = LatLonGrid::new(shape, lat, lon).unwrap();
+    let field = Field2D::new(ProductKey::named("rain"), "mm", grid, values).unwrap();
+    let scale = ColorScale::Discrete(DiscreteColorScale {
+        levels: vec![0.1, 1.0, 10.0],
+        colors: vec![Color::rgba(0, 160, 0, 255), Color::rgba(0, 0, 200, 255)],
+        extend: ExtendMode::Neither,
+        mask_below,
+    });
+    let mut request = MapRenderRequest::new(field, scale);
+    request.width = 800;
+    request.height = 500;
+    request.colorbar = false;
+    request.projected_domain = Some(projected.domain());
+    request.resolved_projection = Some(resolved);
+    request.geographic_bounds = Some((-180.0, 180.0, -90.0, 90.0));
+    request.inverse_raster_projection = Some(InverseRasterProjection {
+        projection: ProjectionSpec::Robinson { central_meridian_deg: 0.0 },
+        reference_latitude_deg: None,
+        reference_longitude_deg: None,
+        clip_bounds: None,
+    });
+    let path = std::env::temp_dir().join(format!(
+        "rustwx-globe-edge-{}-{}.png",
+        std::process::id(),
+        mask_below.is_some()
+    ));
+    let timing = save_png_profile(&request, &path).unwrap();
+    let image = image::open(&path).unwrap().to_rgba8();
+    let _ = std::fs::remove_file(&path);
+    (image, timing.png_timing)
+}
+
+/// A field that leaves its low values blank (rain) on a whole-globe panel is cut to the globe and outlined like a
+/// field with every point coloured: no pixel the full field leaves as canvas is drawn on (the rectangle the rain
+/// maps had), and the rain still shows. THE BREAKAGE THIS PREVENTS: the global ensemble rain maps of 15 Dec 2026
+/// (global-120km-rain-3h-p90) had a rectangle round the canvas and no globe outline; the wind map had the globe.
+#[test]
+fn a_field_with_blank_low_values_gets_the_globe_edge() {
+    let (full, full_timing) = global_inverse_panel(&|_, _| 5.0, None);
+    let (rain, rain_timing) =
+        global_inverse_panel(&|lat, lon| if lat.abs() < 20.0 && lon.abs() < 30.0 { 5.0 } else { 0.0 }, Some(0.1));
+    assert!(full_timing.image_timing.projection_clip_mask_present, "the full field lost its globe edge");
+    assert!(rain_timing.image_timing.projection_clip_mask_present, "the rain field has no globe edge");
+    assert_eq!(full.dimensions(), rain.dimensions());
+    let canvas = *full.get_pixel(0, 0);
+    let drawn_on_canvas = full
+        .pixels()
+        .zip(rain.pixels())
+        .filter(|(f, r)| **f == canvas && **r != canvas)
+        .count();
+    assert_eq!(drawn_on_canvas, 0, "the rain panel drew {drawn_on_canvas} pixels where the full panel left canvas");
+    let (dry, _) = global_inverse_panel(&|_, _| 0.0, Some(0.1));
+    let rain_pixels = rain.pixels().zip(dry.pixels()).filter(|(r, d)| r != d).count();
+    assert!(rain_pixels > 500, "the rain itself is gone ({rain_pixels} pixels differ from a dry panel)");
 }
 
 fn global_request_with_projected_domain() -> (MapRenderRequest, ProjectedMapBuildOptions) {
@@ -1062,4 +1131,230 @@ fn cropped_legend_preserves_the_standard_map() {
     assert_eq!(b.levels, fixed.levels);
     assert_eq!((a.legend_levels[0], *a.legend_levels.last().unwrap()), (40., 70.));
     assert_eq!((b.legend_levels[0], *b.legend_levels.last().unwrap()), (20., 90.));
+}
+
+// ---- winds on the map's own north -------------------------------------------------------------------------------
+
+/// One wind at the middle point of a grid, drawn by `draw(request, Some(middle))` over the same picture without it
+/// (`draw(request, None)`); returns the ink's angle on the picture, degrees counterclockwise from the picture's
+/// right, looking from the middle point.
+fn drawn_wind_angle(
+    lat: Vec<f32>,
+    lon: Vec<f32>,
+    nx: usize,
+    ny: usize,
+    projection: ProjectionSpec,
+    draw: &dyn Fn(&mut MapRenderRequest, Option<usize>),
+) -> f64 {
+    let bounds = (
+        lon.iter().copied().fold(f32::INFINITY, f32::min) as f64,
+        lon.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64,
+        lat.iter().copied().fold(f32::INFINITY, f32::min) as f64,
+        lat.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64,
+    );
+    let mut options = ProjectedMapBuildOptions::full_domain(1.0).with_projection(projection).without_basemap();
+    options.domain.reference_latitude_deg = Some(lat[lat.len() / 2] as f64);
+    let projected = build_projected_map_with_options(&lat, &lon, &options).unwrap();
+    let resolved = resolved_projection_for_options(&lat, &lon, &options.domain).unwrap();
+    let middle = (ny / 2) * nx + nx / 2;
+    let (mlat, mlon) = (lat[middle] as f64, lon[middle] as f64);
+    let shape = GridShape::new(nx, ny).unwrap();
+    let grid = LatLonGrid { shape, lat_deg: lat.into(), lon_deg: lon.into() };
+    let field = Field2D::new(ProductKey::named("winds"), "K", grid, vec![0.0; nx * ny]).unwrap();
+    let mut request = MapRenderRequest::contour_only(field);
+    request.width = 900;
+    request.height = 900;
+    request.projected_domain = Some(projected.domain());
+    request.resolved_projection = Some(resolved);
+    request.geographic_bounds = Some(bounds);
+    let paint = |request: &MapRenderRequest| {
+        let path = std::env::temp_dir().join(format!(
+            "rustwx-wind-angle-{}-{:?}.png", std::process::id(), std::thread::current().id()));
+        let timing = save_png_profile(request, &path).unwrap();
+        let image = image::open(&path).unwrap().to_rgba8();
+        let _ = std::fs::remove_file(&path);
+        (image, timing)
+    };
+    draw(&mut request, None);
+    let (bare, timing) = paint(&request);
+    draw(&mut request, Some(middle));
+    let (inked, _) = paint(&request);
+    assert_eq!(bare.dimensions(), inked.dimensions());
+    // a flat plane publishes no georeference: the glyph's own middle, away from an arrow key in the corner
+    let (x0, y0) = match timing.georeference.as_ref().and_then(|g| g.lonlat_to_pixel(mlat, mlon)) {
+        Some(at) => at,
+        None => {
+            let ink: Vec<(f64, f64)> = bare.enumerate_pixels()
+                .filter(|(x, y, p)| inked.get_pixel(*x, *y) != *p).map(|(x, y, _)| (x as f64, y as f64))
+                .filter(|(x, y)| [(x, bare.width()), (y, bare.height())].iter().all(|(at, n)| (0.3..0.7).contains(&(*at / *n as f64))))
+                .collect();
+            assert!(!ink.is_empty(), "nothing drawn");
+            let n = ink.len() as f64;
+            (ink.iter().map(|p| p.0).sum::<f64>() / n, ink.iter().map(|p| p.1).sum::<f64>() / n)
+        }
+    };
+    // the axis of the ink between 5 and 26 px from the point (a barb's bare shaft, inside its feathers), pointed away
+    // from the point; the axis does not depend on where exactly in its pixel the point falls
+    let mut pixels = Vec::new();
+    for (x, y, before) in bare.enumerate_pixels() {
+        let (dx, dy) = (x as f64 - x0, y0 - y as f64);
+        if (5.0..26.0).contains(&dx.hypot(dy)) {
+            let after = inked.get_pixel(x, y);
+            let change: f64 = (0..3).map(|k| (before.0[k] as f64 - after.0[k] as f64).abs()).sum();
+            if change > 0.0 {
+                pixels.push((dx, dy, change));
+            }
+        }
+    }
+    let weight: f64 = pixels.iter().map(|p| p.2).sum();
+    assert!(weight > 0.0, "no ink from the point");
+    let (cx, cy) = (pixels.iter().map(|p| p.0 * p.2).sum::<f64>() / weight, pixels.iter().map(|p| p.1 * p.2).sum::<f64>() / weight);
+    let moment = |f: &dyn Fn(f64, f64) -> f64| pixels.iter().map(|p| p.2 * f(p.0 - cx, p.1 - cy)).sum::<f64>() / weight;
+    let (xx, yy, xy) = (moment(&|x, _| x * x), moment(&|_, y| y * y), moment(&|x, y| x * y));
+    let axis = 0.5 * (2.0 * xy).atan2(xx - yy);
+    let axis = if axis.cos() * cx + axis.sin() * cy < 0.0 { axis + std::f64::consts::PI } else { axis };
+    axis.to_degrees().rem_euclid(360.0)
+}
+
+fn one_barb(u: f32, v: f32) -> impl Fn(&mut MapRenderRequest, Option<usize>) {
+    move |request, at| {
+        let n = request.field.values.len();
+        // calm, not NaN, around it: a barb is drawn only inside its layer's own data
+        let (mut us, mut vs) = (vec![0.0f32; n], vec![0.0f32; n]);
+        if let Some(at) = at {
+            us[at] = u;
+            vs[at] = v;
+        }
+        request.wind_barbs = vec![WindBarbLayer {
+            direction_arrows: false, u: us, v: vs, stride_x: 1, stride_y: 1, spacing_px: 0.0,
+            color: Color::BLACK, halo_color: Color::TRANSPARENT, halo_width: 0, width: 1, length_px: 44.0, quiver: None,
+        }];
+    }
+}
+
+/// A grid laid square on the projection's own plane, as a WRF grid is, centred on (lat, lon).
+fn plane_grid(projection: ProjectionSpec, lat: f64, lon: f64, nx: usize, ny: usize, dx: f64) -> (Vec<f32>, Vec<f32>) {
+    let mut domain = ProjectedMapBuildOptions::full_domain(1.0).with_projection(projection).domain;
+    domain.reference_latitude_deg = Some(lat);
+    let resolved = resolved_projection_for_options(&[lat as f32], &[lon as f32], &domain).unwrap();
+    let (x0, y0) = resolved.project(lat, lon);
+    let (mut lats, mut lons) = (Vec::new(), Vec::new());
+    for j in 0..ny {
+        for i in 0..nx {
+            let x = x0 + (i as f64 - (nx / 2) as f64) * dx;
+            let y = y0 + (j as f64 - (ny / 2) as f64) * dx;
+            let (la, lo) = resolved.unproject(x, y).unwrap();
+            lats.push(la as f32);
+            lons.push(((lo + 540.0).rem_euclid(360.0) - 180.0) as f32);
+        }
+    }
+    (lats, lons)
+}
+
+fn turn(a: f64, b: f64) -> f64 {
+    (a - b + 540.0).rem_euclid(360.0) - 180.0
+}
+
+/// THE BREAKAGE THIS PREVENTS (21 Dec 2026, a 12 km WRF run over North America, 26 Nov 2019): barbs carry earth
+/// winds (u east, v north) and were drawn as if north were the top of the picture everywhere. On a Lambert map a
+/// point's north leans by n (lon - central meridian), n the cone constant, so a barb over the Maritimes or the
+/// Gulf of Alaska pointed 20 to 24 degrees off its wind: west winds crossed the height lines they run along. On a polar map
+/// the lean is the whole longitude difference.
+#[test]
+fn a_barb_points_along_its_wind_on_the_maps_own_north() {
+    let lambert = |a: f64, b: f64, c: f64| ProjectionSpec::LambertConformal {
+        standard_parallel_1_deg: a, standard_parallel_2_deg: b, central_meridian_deg: c };
+    // the cone constant of a two-parallel Lambert map (Snyder 1987, eq. 15-3)
+    let cone = |a: f64, b: f64| {
+        let t = |p: f64| (std::f64::consts::FRAC_PI_4 + p.to_radians() / 2.0).tan();
+        (a.to_radians().cos() / b.to_radians().cos()).ln() / (t(b) / t(a)).ln()
+    };
+    for (truelat, central, lat, lon) in
+        [((30.0, 60.0), -98.0, 45.0, -62.0), ((30.0, 60.0), -98.0, 48.0, -130.0), ((-30.0, -60.0), 135.0, -40.0, 165.0)]
+    {
+        let spec = lambert(truelat.0, truelat.1, central);
+        let lean = cone(truelat.0, truelat.1) * (lon - central);
+        let (lats, lons) = plane_grid(spec.clone(), lat, lon, 21, 21, 12_000.0);
+        // the shaft runs from the point toward where the wind comes from
+        for (u, v, from) in [(4.0f32, 0.0f32, 180.0), (0.0, 4.0, 270.0), (-2.4, -3.2, 53.13)] {
+            let drawn = drawn_wind_angle(lats.clone(), lons.clone(), 21, 21, spec.clone(), &one_barb(u, v));
+            let off = turn(drawn, from + lean);
+            assert!(off.abs() < 1.5, "({lat}, {lon}) wind ({u}, {v}): shaft at {drawn:.1}, due {:.1}", from + lean);
+        }
+    }
+    // a polar map: north leans by the whole longitude difference
+    let polar = ProjectionSpec::PolarStereographic {
+        true_latitude_deg: 60.0, central_meridian_deg: -100.0, south_pole_on_projection_plane: false };
+    let (mut lats, mut lons) = (Vec::new(), Vec::new());
+    for j in 0..21 { for i in 0..21 { lats.push(69.0 + 0.1 * j as f32); lons.push(-21.0 + 0.2 * i as f32); } }
+    let drawn = drawn_wind_angle(lats, lons, 21, 21, polar, &one_barb(4.0, 0.0));
+    assert!(turn(drawn, 180.0 + 81.0).abs() < 1.5, "polar: shaft at {drawn:.1}, due 261.0");
+    // a latitude-longitude map: north is up, and stays so
+    let (mut lats, mut lons) = (Vec::new(), Vec::new());
+    for j in 0..21 { for i in 0..21 { lats.push(59.0 + 0.1 * j as f32); lons.push(9.0 + 0.1 * i as f32); } }
+    let flat = ProjectionSpec::Geographic;
+    let drawn = drawn_wind_angle(lats, lons, 21, 21, flat, &one_barb(3.0, 3.0));
+    assert!(turn(drawn, 225.0).abs() < 1.5, "plate carree: shaft at {drawn:.1}, due 225");
+}
+
+fn one_streamline(u: f32, v: f32) -> impl Fn(&mut MapRenderRequest, Option<usize>) {
+    move |request, at| {
+        if at.is_none() {
+            return;
+        }
+        let shape = request.field.grid.shape;
+        let n = shape.len();
+        request.wind_streamlines = vec![crate::request::WindStreamlineLayer {
+            u: vec![u; n], v: vec![v; n], stride_x: shape.nx, stride_y: shape.ny, color: Color::BLACK, width: 1,
+            max_steps: 60, step_cells: 0.1, min_speed: 0.1,
+        }];
+    }
+}
+
+/// THE BREAKAGE THIS PREVENTS (21 Dec 2026): `--streamlines` stepped its lines u cells along the grid's rows and v along
+/// its columns, as if the rows ran east and every cell were square. On a Lambert grid the rows run east only on the
+/// central meridian, so the lines left the wind by the same 20 to 24 degrees at the sides of a North American map;
+/// on a latitude-longitude grid at 60 N, where a degree east is half a degree north on the ground, a south-west wind
+/// ran at 45 degrees where the air crosses the map at 27.
+#[test]
+fn a_streamline_follows_its_wind_across_the_grid() {
+    let spec = ProjectionSpec::LambertConformal {
+        standard_parallel_1_deg: 30.0, standard_parallel_2_deg: 60.0, central_meridian_deg: -98.0 };
+    let (lats, lons) = plane_grid(spec.clone(), 45.0, -62.0, 21, 21, 12_000.0);
+    // cone constant 0.715567 (Snyder 1987, eq. 15-3) times 36 degrees of longitude
+    let drawn = drawn_wind_angle(lats, lons, 21, 21, spec, &one_streamline(10.0, 0.0));
+    assert!((turn(drawn, 25.76).abs() % 180.0).min(180.0 - turn(drawn, 25.76).abs() % 180.0) < 1.5,
+        "Lambert: line at {drawn:.1}, due 25.8");
+    let (mut lats, mut lons) = (Vec::new(), Vec::new());
+    for j in 0..21 { for i in 0..21 { lats.push(59.0 + 0.1 * j as f32); lons.push(9.0 + 0.1 * i as f32); } }
+    let drawn = drawn_wind_angle(lats, lons, 21, 21, ProjectionSpec::Geographic, &one_streamline(10.0, 10.0));
+    let due = 60.0f64.to_radians().cos().atan().to_degrees();
+    let off = turn(drawn, due).abs() % 180.0;
+    assert!(off.min(180.0 - off) < 1.5, "plate carree: line at {drawn:.1}, due {due:.1}");
+}
+
+/// THE BREAKAGE THIS PREVENTS (21 Dec 2026): a flat model plane's coordinates are kilometres north and east, and
+/// `--quivers` read them as degrees: no arrow was drawn past 89.9 km north, and below it the east wind was divided by
+/// the cosine of the kilometres, so at 60 km a south-west wind's arrow lay at 27 degrees and not at 45.
+#[test]
+fn an_arrow_on_a_flat_model_plane_reads_its_coordinates_as_kilometres() {
+    for north_km in [2.0f32, 60.0, 120.0] {
+        let (mut lats, mut lons) = (Vec::new(), Vec::new());
+        for j in 0..21 { for i in 0..21 { lats.push(north_km + 0.5 * (j as f32 - 10.0)); lons.push(0.5 * i as f32); } }
+        for direction_arrows in [false, true] {
+            let drawn = drawn_wind_angle(lats.clone(), lons.clone(), 21, 21, ProjectionSpec::Cartesian { dx_m: 500.0, dy_m: 500.0 },
+                &|request: &mut MapRenderRequest, at| {
+                    let n = request.field.values.len();
+                    let (mut u, mut v) = (vec![0.0f32; n], vec![0.0f32; n]);
+                    if let Some(at) = at { u[at] = 20.0; v[at] = 20.0; }
+                    let quiver = (!direction_arrows).then(|| crate::request::QuiverStyle {
+                        curved: false, reference_speed: Some(20.0), units: "kt".into(), calm_speed: 2.5 });
+                    request.wind_barbs = vec![WindBarbLayer { direction_arrows, u, v, stride_x: 1, stride_y: 1,
+                        spacing_px: 60.0, color: Color::BLACK, halo_color: Color::TRANSPARENT, halo_width: 0, width: 1,
+                        length_px: 60.0, quiver }];
+                });
+            let off = turn(drawn, 45.0).abs() % 180.0;
+            assert!(off.min(180.0 - off) < 2.0, "{north_km} km north, direction arrows {direction_arrows}: at {drawn:.1}, due 45");
+        }
+    }
 }

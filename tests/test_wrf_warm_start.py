@@ -425,11 +425,82 @@ def test_reader_refuses_a_file_wrf_did_not_stamp_as_a_restart(fake_bridge):
         wrfrst.read_wrfrst("wrfout", expected_dimensions=_expected(), cfg=_cfg())
 
 
-def test_reader_refuses_an_adaptive_step_clock(fake_bridge):
-    fake_bridge["ds"] = _restart_dataset(
-        ITIMESTEP=_Variable("ITIMESTEP", (), np.asarray(549)))
-    with pytest.raises(ValueError, match="adaptive time step"):
-        wrfrst.read_wrfrst("wrfrst", expected_dimensions=_expected(), cfg=_cfg())
+def _adaptive_restart(**scalars):
+    """660 minutes in, after 411 steps of lengths WRF chose; the last was 81.25 s."""
+    values = {"ITIMESTEP": 411, "LAST_DT_SEC": 81, "LAST_DT_SEC_NUM": 25,
+              "LAST_DT_SEC_DEN": 100, "RADTACTTIME": 39650.0, "CUDTACTTIME": 39700.0,
+              **scalars}
+    return _restart_dataset(**{name: _Variable(name, (), np.asarray(value))
+                               for name, value in values.items()})
+
+
+def test_the_adaptive_clock_of_a_restart_is_read(fake_bridge):
+    fake_bridge["ds"] = _adaptive_restart()
+    clock = wrfrst.read_wrfrst_clock("wrfrst")
+    assert (clock.itimestep, float(clock.last_step)) == (411, 81.25)
+    assert clock.last_call(clock.radiation_next_seconds, 12.0) == 39650.0 - 720.0
+    fake_bridge["ds"] = _restart_dataset()
+    assert wrfrst.read_wrfrst_clock("wrfrst").last_step is None
+    fake_bridge["ds"] = _adaptive_restart(LAST_DT_SEC=0, LAST_DT_SEC_NUM=0)
+    with pytest.raises(ValueError, match="no last step of WRF's adaptive"):
+        wrfrst.read_wrfrst_clock("wrfrst")
+
+
+def _one_domain(*, adaptive):
+    """A 12 hour run of 72 s steps on ticks of a hundredth of a second."""
+    from woof.core.clock import DomainClock, DomainTicks
+    spec = DomainTicks(1, 0, 1, 7200, np.float32(72), 360000, None, None, None,
+                       None, None, None, None)
+    run_ticks = 12 * 360000
+    run = SimpleNamespace(use_adaptive_time_step=adaptive, cudt_minutes=5.0)
+    node = SimpleNamespace(clock=DomainClock(spec, 100, run_ticks), cfg=SimpleNamespace(run=run),
+                           state=SimpleNamespace(physics=None), _started=False)
+    model = SimpleNamespace(
+        root=node, schedule=SimpleNamespace(
+            clock=SimpleNamespace(tick_den=100, run_ticks=run_ticks), period_ticks=7200))
+    return model, node
+
+
+def test_an_adaptive_restart_opens_the_clock_where_wrf_left_it(fake_bridge):
+    """It was refused, and the user was told to rerun WRF on a fixed step."""
+    fake_bridge["ds"] = _adaptive_restart()
+    clock_in = wrfrst.read_wrfrst_clock("wrfrst")
+    model, node = _one_domain(adaptive=True)
+    info = wrfrst.apply_warm_start_clock(model, {1: node}, {1: clock_in})
+    clock = node.clock
+    assert (clock.step_count, clock.elapsed_seconds) == (411, 39600.0)
+    state = clock.adaptive_state
+    assert state["last_dt_num"] / state["last_dt_den"] == 81.25
+    assert state["cumulus_fired"] == 39700.0 - 300.0
+    assert not info.already_complete
+    model, node = _one_domain(adaptive=False)
+    with pytest.raises(ValueError, match="WRF took 411 steps"):
+        wrfrst.apply_warm_start_clock(model, {1: node}, {1: clock_in})
+
+
+@pytest.mark.parametrize("next_call,renewed,made_at", [
+    (39650.0, True, 38930.0),    # called before the last whole 12 minutes
+    (40320.0, False, 39600.0),   # called at the restart's own time
+    (0.0, True, 39600.0)])       # the file does not say
+def test_radiation_older_than_the_last_call_time_is_renewed(monkeypatch, next_call, renewed, made_at):
+    from woof.core import radiation_carriers
+    monkeypatch.setattr(radiation_carriers, "consumer_carriers", lambda _sf: ("glw",))
+    declared = {}
+    driver = SimpleNamespace(
+        radt_minutes=12.0, radiation_active=True, fields={"glw": 0}, microphysics_updates=0,
+        carriers=SimpleNamespace(declare=lambda name, *, source, model_time: declared.update({name: model_time})),
+        carriers_need_producer_refresh=False, o3rad=None)
+    cfg = SimpleNamespace(dt=72.0, cu_physics=1, cudt_minutes=5.0, bldt=0.0, bl_pbl_physics=2,
+                          sf_surface_physics=2, ra_call_offset=0, use_adaptive_time_step=True)
+    clock = wrfrst.WrfRestartClock(
+        Path("wrfrst"), 1, datetime(2019, 11, 26, 23), datetime(2019, 11, 26, 12), 411, 72.0, 0.0,
+        wrfrst.Fraction(81), next_call)
+    raw = {"STEPRA": np.array([9]), "STEPCU": np.array([4]), "STEPBL": np.array([1])}
+    report = SimpleNamespace(checks={}, filled={})
+    wrfrst._warm_start_driver_counters(
+        driver, SimpleNamespace(raw=raw, warm_start=SimpleNamespace(clock=clock)), cfg, report)
+    assert declared == {"glw": made_at}
+    assert driver.carriers_need_producer_refresh is renewed
 
 
 def test_reader_refuses_nonzero_unclassified_state(fake_bridge):

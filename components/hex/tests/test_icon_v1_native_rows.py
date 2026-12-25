@@ -140,15 +140,16 @@ def test_init_source_takes_the_coverage_the_regional_door_passes():
 def test_single_stream_objects_go_several_at_once(monkeypatch, tmp_path):
     """v1 objects carry no codec; declared streams 1, they still go SINGLE_STREAM_OBJECTS_AT_ONCE at a time."""
     import threading
-    import time
 
-    live, peak, lock = [0], [0], threading.Lock()
+    live, peak, lock, full = [0], [0], threading.Lock(), threading.Event()
 
     def fake_whole(plan, target, jobs=1):
         with lock:
             live[0] += 1
             peak[0] = max(peak[0], live[0])
-        time.sleep(0.05)
+            if live[0] == src.SINGLE_STREAM_OBJECTS_AT_ONCE:
+                full.set()
+        full.wait(20)  # every transfer stays open until the whole set is, however busy the machine is
         target.write_bytes(b"GRIB" + b"0" * 60)
         with lock:
             live[0] -= 1

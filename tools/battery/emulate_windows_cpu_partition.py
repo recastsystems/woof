@@ -72,7 +72,7 @@ CLEARED_NAMES = ("PYTHONPATH", "PYTHONHOME", "CARGO_TARGET_DIR", "VIRTUAL_ENV")
 #: Directories in a tree where a built or staged native can be found by a
 #: resolution ladder (woof.bridges.artifact_candidates and its siblings).
 NATIVE_DIRECTORY_GLOBS = ("tools/*/target", "tools/*/*/target", "libexec/bridges",
-                          "woof/libexec/bridges")
+                          "recast-woof-rda/recast_woof_native/bridges")
 
 #: The cpu job's pytest arguments after the worker count (ci.yml).
 CPU_JOB_MARKERS = "not gpu and not slow and not network and not static_platform_qualification"
@@ -211,7 +211,7 @@ def clone_checkout(root: pathlib.Path, destination: pathlib.Path) -> list[str]:
 
 #: The cpu job's editable installs, in ci.yml's order. gpuwm-kernels-startup was missing here, so the
 #: emulated leg ran without a package the hosted leg installs.
-EDITABLE_PACKAGES = ("./recast-woof-data", "./gpuwm-kernels", "./gpuwm-kernels-startup", ".[dev]")
+EDITABLE_PACKAGES = ("./recast-woof-data", "./gpuwm-kernels", "./gpuwm-kernels-startup", "./recast-woof-rda", ".[dev]")
 
 
 def make_environment(clone: pathlib.Path, venv: pathlib.Path, python: str,

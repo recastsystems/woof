@@ -124,7 +124,11 @@ extern "C" __global__ void gfs_pbl_columns(
     const float r_wrf, const float rovg, const float ep1, const float karman,
     const float dtf,
     const int flqi, const int km, const int ncol, const int col0,
-    const int nchunk)
+    const int nchunk
+#ifdef GFS_AIR_MASS
+    , const float* __restrict__ rho3d
+#endif
+    )
 {
     const int t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= nchunk) return;
@@ -139,8 +143,14 @@ extern "C" __global__ void gfs_pbl_columns(
     const int ntrac = flqi ? 3 : 2;
     const float qv1 = IN(qv3d, 1);
     const float t1f = IN(t3d, 1);
+#ifdef GFS_AIR_MASS
+    // GPUWM_PBL_COLUMN_WATER (gpuwm/core/pbl_budget.py): the surface fluxes enter the first layer's own mass, DEL is each
+    // layer's mass (WRF leaves the vapour out of the density, :383) and the water comes back on the dry air.
+    const double rrhox = 1.0 / (double)rho3d[i];
+#else
     const double rrhox = (double)fD(fM(fM(r_wrf, t1f), fA(1.0f, fM(ep1, qv1))),
                                     psfc[i]);
+#endif
     const double cpm = (double)fM(cp_wrf, fA(1.0f, fM(0.8f, qv1)));
     const float fmtmp_f = fS(gz1oz0[i], psim[i]);
     const double fmtmp = (double)fmtmp_f;
@@ -169,11 +179,19 @@ extern "C" __global__ void gfs_pbl_columns(
     // DEL, PRSI (:380-395); PHII/PHIL are recomputed where read (below).
     for (int k = 2; k <= km; ++k) {
         const int m = k - 1;
+#ifdef GFS_AIR_MASS
+        WS(S_DEL, m) = 0.001 * (double)g_wrf * (double)IN(rho3d, m) * (double)IN(dz8w, m);
+#else
         WS(S_DEL, m) = gD(gM(gD(PRSL(m), (double)rovg), (double)IN(dz8w, m)),
                           T1(m));
+#endif
         WS(S_PRSI, k) = gS(WS(S_PRSI, m), WS(S_DEL, m));
     }
+#ifdef GFS_AIR_MASS
+    WS(S_DEL, km) = 0.001 * (double)g_wrf * (double)IN(rho3d, km) * (double)IN(dz8w, km);
+#else
     WS(S_DEL, km) = WS(S_DEL, km - 1);
+#endif
     WS(S_PRSI, km + 1) = gS(WS(S_PRSI, km), WS(S_DEL, km - 1));
 
     // ---- MONINP: module_bl_gfs.F:729-1298 --------------------------------
@@ -221,7 +239,11 @@ extern "C" __global__ void gfs_pbl_columns(
     bool sfcflg = true;
     if (rbsoil > 0.0) sfcflg = false;
     const double rdzt1 = gD(gM(GFS_GOR, PRSL(1)), WS(S_DEL, 1));
+#ifdef GFS_AIR_MASS
+    const double beta = dt2 / (double)IN(dz8w, 1);
+#else
     const double beta = gD(gM(dt2, rdzt1), T1(1));
+#endif
     const double ustar = __dsqrt_rn(stress);
     const double the1 = WS(S_THETA, 1);
     const double the1v = gM(the1, gA(1.0, gM(GFS_FV, GFS_MAX(Q1V(1), GFS_QMIN))));
@@ -478,16 +500,29 @@ extern "C" __global__ void gfs_pbl_columns(
         const double rtg = gA(0.0, qtend);
         IN(rthblten, k) = g2f(gD(tau, (double)IN(pi3d, k)));
         const double om = gS(1.0, q1);
+#ifdef GFS_AIR_MASS
+        const double dry = 1.0 + (double)IN(qv3d, k);    // moist air over dry
+        IN(rqvblten, k) = g2f(rtg * dry);
+#else
         IN(rqvblten, k) = g2f(gD(rtg, gM(om, om)));
+#endif
         const double qc1 = Q1C(k);
         const double rtc = gA(0.0, gM(gS(prev_c, qc1), rdt));
         const double oc = gS(1.0, qc1);
+#ifdef GFS_AIR_MASS
+        IN(rqcblten, k) = g2f(rtc * dry);
+#else
         IN(rqcblten, k) = g2f(gD(rtc, gM(oc, oc)));
+#endif
         if (ntrac == 3) {
             const double qi1 = Q1I(k);
             const double rti = gA(0.0, gM(gS(prev_i, qi1), rdt));
             const double oi = gS(1.0, qi1);
+#ifdef GFS_AIR_MASS
+            IN(rqiblten, k) = g2f(rti * dry);
+#else
             IN(rqiblten, k) = g2f(gD(rti, gM(oi, oi)));
+#endif
         }
     }
 

@@ -5,3 +5,5 @@
 # tools/battery/run_stage1.py removes them from the parallel passes and runs them with no -n and no --dist.
 tests/test_health_field_census.py # census subprocess pool, about 2.7 GB a worker (ArrayMemoryError 496 MiB)
 tests/test_composition_pricing.py # pricing fixture pool of min(8, cores) processes (BrokenProcessPool)
+tests/test_cuda_rounding_check.py # starts tools.cuda_rounding_check, a pool of up to 16 NVRTC compiling processes (20 min beside 31 workers, 21 Dec 2026)
+tests/test_binary32_every_kernel.py # starts tools.binary32_check, a pool of NVRTC compiling processes over every unit

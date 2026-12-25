@@ -35,14 +35,16 @@ MEASURES: dict[str, dict[str, str]] = {
     "rain_centroid_lat": {"words": "latitude of the rain's centre of mass in the box", "units": "deg"},
     "t2m_box": {"words": "mean 2 m temperature over the box", "units": "K"},
     "wind10_max": {"words": "strongest 10 m wind in the box", "units": "m/s"},
+    "wind10_mean": {"words": "mean 10 m wind speed over the box", "units": "m/s"},
 }
 
 #: The measures, by their short names, whose question's gradient is of another quantity than it asks about (the playbook's adjoint_metric).
 #: For the others, a low's or a high's depth, an edit's effect on the mean surface pressure answers the question.
 SHORT = {"rain_box": "rain", "rain_centroid_lon": "place of the rain", "rain_centroid_lat": "place of the rain",
-         "t2m_box": "2 m temperature", "wind10_max": "10 m wind"}
+         "t2m_box": "2 m temperature", "wind10_max": "strongest 10 m wind", "wind10_mean": "10 m wind"}
 #: The smallest change of a measure that counts as one, in its own units.
-SMALLEST = {"rain_box": 0.005, "rain_centroid_lon": 0.005, "rain_centroid_lat": 0.005, "t2m_box": 0.005, "wind10_max": 0.02}
+SMALLEST = {"rain_box": 0.005, "rain_centroid_lon": 0.005, "rain_centroid_lat": 0.005, "t2m_box": 0.005, "wind10_max": 0.02,
+            "wind10_mean": 0.005}
 
 
 def measure_words(numbers: Mapping[str, Any]) -> str:
@@ -277,7 +279,11 @@ def lows(frame: Frame, region: Mapping[str, Any] | None = None, *, max_hpa: floa
     mask = in_region(frame.lat, frame.lon, region) if region else None
     cells = local_minima(frame, frame.mslp_hpa, mask)
     cells = cells[frame.mslp_hpa[cells] <= max_hpa]
-    cells = cells[np.argsort(frame.mslp_hpa[cells])]
+    return _apart(frame, cells[np.argsort(frame.mslp_hpa[cells])], min_sep_km, n)
+
+
+def _apart(frame: Frame, cells: np.ndarray, min_sep_km: float, n: int) -> list[dict]:
+    """The first ``n`` of these cells, in their order, that lie at least min_sep_km from every one taken before."""
     out: list[dict] = []
     for c in cells:
         if all(distance_km(np.array([frame.lat[c]]), np.array([frame.lon[c]]), o["lat"], o["lon"])[0] >= min_sep_km
@@ -287,6 +293,15 @@ def lows(frame: Frame, region: Mapping[str, Any] | None = None, *, max_hpa: floa
         if len(out) >= n:
             break
     return out
+
+
+def highs(frame: Frame, region: Mapping[str, Any] | None = None, *, min_hpa: float = 1016.0,
+          min_sep_km: float = 800.0, n: int = 12) -> list[dict]:
+    """The strongest closed highs (local MSLP maxima) in a region, at least min_sep_km apart, strongest first."""
+    mask = in_region(frame.lat, frame.lon, region) if region else None
+    cells = local_minima(frame, -frame.mslp_hpa, mask)
+    cells = cells[frame.mslp_hpa[cells] >= min_hpa]
+    return _apart(frame, cells[np.argsort(-frame.mslp_hpa[cells])], min_sep_km, n)
 
 
 def centre_near(frame: Frame, lat: float, lon: float, search_km: float, *, high: bool = False) -> dict:
@@ -344,9 +359,11 @@ def measure(frame: Frame, spec: Mapping[str, Any], *, earlier: Frame | None = No
         if frame.t2m_k is None:
             raise MeasureError(f"{frame.path}: no t2m")
         return {"value": round(area_mean(frame.t2m_k, frame.area, mask), 3), "units": "K", "cells": int(mask.sum())}
-    if kind == "wind10_max":
+    if kind in ("wind10_max", "wind10_mean"):
         if frame.wind10 is None:
             raise MeasureError(f"{frame.path}: no u10/v10")
+        if kind == "wind10_mean":
+            return {"value": round(area_mean(frame.wind10, frame.area, mask), 3), "units": "m/s", "cells": int(mask.sum())}
         c = int(np.nonzero(mask)[0][np.argmax(frame.wind10[mask])])
         return {"value": round(float(frame.wind10[c]), 2), "units": "m/s",
                 "at": {"lat": round(float(frame.lat[c]), 2), "lon": round(float(frame.lon[c]), 2)}}
@@ -354,9 +371,12 @@ def measure(frame: Frame, spec: Mapping[str, Any], *, earlier: Frame | None = No
         if frame.rain_mm is None:
             raise MeasureError(f"{frame.path}: no accumulated rain (an analysis carries none)")
         rain = frame.rain_mm - (earlier.rain_mm if earlier is not None and earlier.rain_mm is not None else 0.0)
-        mean = area_mean(rain, frame.area, mask)
+        known = mask & np.isfinite(rain)              # the rain that fell is blank in a cell the radars do not cover
+        if mask.any() and not known.any():
+            raise MeasureError(f"{frame.path}: no rain is known in the region")
+        mean = area_mean(rain, frame.area, known)
         if kind == "rain_box":
-            return {"value": round(mean, 3), "units": "mm", "cells": int(mask.sum())}
+            return {"value": round(mean, 3), "units": "mm", "cells": int(known.sum())}
         wet = mask & (rain >= float(spec.get("wet_mm", 1.0)))
         if not wet.any():
             raise MeasureError("no cell in the box had rain above the wet threshold")
@@ -375,12 +395,13 @@ def lead_valid(cycle: str, lead_h: float) -> datetime:
 
 
 def worst_low_errors(forecast: Frame, truth: Frame, region: Mapping[str, Any] | None = None, *,
-                     match_km: float = 800.0, n: int = 8) -> list[dict]:
-    """The forecast's lows matched to the truth's nearest low (within match_km), ordered by |depth error|.
-    Used to pick "this low" when a question does not place it."""
+                     match_km: float = 800.0, n: int = 8, high: bool = False) -> list[dict]:
+    """The forecast's lows (or, with ``high``, its highs) matched to the truth's nearest one (within match_km), ordered by
+    |depth error|.  Used to pick "this low" when a question does not place it.  THE BREAKAGE ``high`` PREVENTS (by reading, 20 Dec
+    2026): a question about a high that named no place was planned on the low with the largest error."""
     out = []
-    truth_lows = lows(truth, region, max_hpa=1020.0, n=40)
-    for low in lows(forecast, region, max_hpa=1012.0, n=24):
+    truth_lows = highs(truth, region, min_hpa=1008.0, n=40) if high else lows(truth, region, max_hpa=1020.0, n=40)
+    for low in (highs(forecast, region, n=24) if high else lows(forecast, region, max_hpa=1012.0, n=24)):
         best = None
         for t in truth_lows:
             d = float(distance_km(np.array([low["lat"]]), np.array([low["lon"]]), t["lat"], t["lon"])[0])

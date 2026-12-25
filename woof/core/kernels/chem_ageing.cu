@@ -10,7 +10,11 @@ extern "C" __global__ void chem_ageing_gocart(
     double* value = work + span;
     double* production = work + 2 * span;
     const float mwdry = 28.966f;
+#ifdef CHEM_REAL_STEP
+    float seconds = dt;
+#else
     float seconds = (float)((int)dt);
+#endif
     for (int k = 0; k < nz - 1; ++k) {
         int idx = k * nc + col;
         for (int r = 0; r < nr; ++r) {

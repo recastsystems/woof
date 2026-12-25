@@ -97,7 +97,7 @@ usage: rw_nexrad <list|fetch|live-list|live-fetch|decode|verify|sites|grid-ref|g
   fetch       download those volumes and print a fetch record
   live-list   report what the real-time chunk feed holds for a site right now
   live-fetch  assemble the newest real-time chunks into an Archive-II volume
-  decode      validate one volume and write a `gpuwm-obs.radar-sweeps.v1` pack
+  decode      validate one volume and write a `gpuwm-obs.radar-sweeps.v2` pack
   verify      re-read a pack and re-prove its header, schema and payload digest
   sites       print the vendored NEXRAD site table (id, name, lat, lon, alt)
   grid-ref    decode volumes and grid their reflectivity onto a model grid in
@@ -163,17 +163,17 @@ decode options
   --max-elevation-deg DEG drop sweeps above this elevation (default 20)
   --site-latlon LAT,LON,ALT_M
                           place a site the vendored table does not know
-  --censor-flags          emit a |u1 censor plane beside every moment plane
-                          and declare the pack gpuwm-obs.radar-sweeps.v2. The
+  --censor-flags          the default: a |u1 censor plane beside every moment
+                          plane, in a gpuwm-obs.radar-sweeps.v2 pack. The
                           plane says WHY each NaN gate is not a number: 0
                           measured, 1 below threshold (the radar looked and
                           detected nothing -- a clear-air observation), 2
                           range folded (second-trip ambiguity, never usable
                           as clear air), 3 not collected (a radial that
-                          carried no such moment). Without it the pack is
-                          byte-identical to what this tool has always
-                          written, which is why it is a flag and not the
-                          default.
+                          carried no such moment)
+  --no-censor-flags       leave that plane out and write the pack as
+                          gpuwm-obs.radar-sweeps.v1. A cell mean made from it
+                          cannot count the empty gates and reads high
 
 verify options
   --volume FILE           the pack to re-prove (--out is accepted too)
@@ -255,7 +255,7 @@ struct Options {
     volume_id: Option<u32>,
     allow_partial: bool,
     min_chunks: Option<usize>,
-    censor_flags: bool,
+    no_censor_flags: bool,
 }
 
 impl Options {
@@ -283,7 +283,8 @@ impl Options {
                 }
                 "--cache" => options.cache = Some(PathBuf::from(value()?)),
                 "--no-cache" => options.no_cache = true,
-                "--censor-flags" => options.censor_flags = true,
+                "--censor-flags" => options.no_censor_flags = false,
+                "--no-censor-flags" => options.no_censor_flags = true,
                 "--out" => options.out = Some(PathBuf::from(value()?)),
                 "--volume" => options.volume = Some(PathBuf::from(value()?)),
                 "--moments" => options.moments = Some(value()?),
@@ -931,7 +932,7 @@ fn cmd_decode(options: &Options) -> Result<String, Box<dyn Error>> {
         max_range_km: options.max_range_km.unwrap_or(300.0),
         max_elevation_deg: options.max_elevation_deg.unwrap_or(20.0),
         site_override: options.site_latlon,
-        censor_flags: options.censor_flags,
+        censor_flags: !options.no_censor_flags,
     };
     let (meta, payload) = decode::build_pack(&request)?;
     let pack_bytes = write_pack(out, &meta, &payload)?;

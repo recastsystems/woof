@@ -22,6 +22,7 @@ the first-guess level counts the receipt here is checked against.
 """
 from __future__ import annotations
 
+from .met_names import met_glob
 import hashlib
 import json
 from pathlib import Path
@@ -35,9 +36,23 @@ from typing import Any, Callable
 PACKAGED_SCHEMA = "gpuwm-hex.packaged-intermediate/v1"
 
 
-def handles(name: str) -> bool:
-    """Whether ``name`` is a packaged source with a table fetch route."""
+def _names_the_mapped_road(name: str) -> bool:
+    try:
+        return (source_table_row(name).get("intermediate") or {}).get("backend") == "mapped-composition"
+    except Exception:  # a name that is no row of the table names no road
+        return False
 
+
+def handles(name: str) -> bool:
+    """Whether ``name`` is a packaged source with a table fetch route, and its row names no other road.
+
+    THE BREAKAGE THIS PREVENTS (20 Dec 2026): woof has a table route for HAFS too, so this road took every HAFS region
+    from the mapped one that its row names, without the storm it was asked for, and each stopped at its download with
+    "--source-parameters requires STORM=VALUE".
+    """
+
+    if _names_the_mapped_road(name):
+        return False
     try:
         from woof import fetch_routes
         from woof.source_adapters import get_source_adapter
@@ -161,9 +176,9 @@ def _fetch_complete(grib_dir: Path, source: str, cycle, hours: tuple[int, ...], 
             and _member_matches(request, member))
 
 
-#: --start-condensate words: ``source`` (as published) or ``companion`` (the row's declared companion lends its
-#: cloud and precipitation to the start).
-CONDENSATE_CHOICES = ("source", "companion")
+#: --start-condensate words: ``auto`` (the default: the row's declared companion lends its cloud and precipitation when
+#: the row has one, else the source as published), ``source`` (as published) or ``companion`` (refused without one).
+CONDENSATE_CHOICES = ("auto", "source", "companion")
 #: The engine's name for the member compose that rrfs-ens needs (woof.source_intermediate.MEMBER_COMPOSE).
 MEMBER_COMPOSE = "gpuwm-member-compose-v1"
 
@@ -209,11 +224,59 @@ def engine_minimum_refusal(row: dict[str, Any]) -> str | None:
             f"this install has woof {version}")
 
 
-def condensate_profile(row: dict[str, Any], condensate: str = "source") -> str | None:
+def _engine_has_profile(name: str) -> bool:
+    """Whether this install's woof packages the profile.  The three maps beside CONUS came later than the member rows
+    themselves (gpuwm 3.1.0): on an earlier one those members start dry and :func:`dry_start_line` says which woof
+    lends the clouds."""
+    try:
+        from woof.source_authorities import packaged_profile_ids
+        return name in packaged_profile_ids()
+    except Exception:  # noqa: BLE001 - no woof here (a plan on another machine): the row's word stands
+        return True
+
+
+def lends_condensate(row: dict[str, Any]) -> bool:
+    """Whether the row declares a companion that carries cloud and precipitation (a REFS member) and this install's
+    woof can read it."""
+    companion = (((row or {}).get("intermediate") or {}).get("condensate") or {}).get("companion")
+    return bool(companion) and _engine_has_profile(str(companion))
+
+
+def resolved_condensate(row: dict[str, Any], condensate: str | None = None) -> str:
+    """``source`` or ``companion``: what ``--start-condensate`` means for this row (unset is ``auto``).
+
+    THE BREAKAGE THIS PREVENTS: a REFS member publishes no cloud and no precipitation, so a member started as published
+    spent its first hours building the storms already on the map; the companion was there and off by default."""
+    if condensate not in (None, "auto"):
+        return condensate
+    return "companion" if lends_condensate(row) else "source"
+
+
+def lending_rows() -> frozenset[str]:
+    """The ids of the rows whose companion lends cloud and precipitation."""
+    from .init_sources import load_table
+    return frozenset(row["id"] for row in load_table()["sources"] if lends_condensate(row))
+
+
+def dry_start_line(row: dict[str, Any], condensate: str | None = None) -> str | None:
+    """One line for a start that carries no cloud and no precipitation because this install's woof cannot read its
+    companion's (REFS on the Alaska, Hawaii and Puerto Rico maps before gpuwm 3.1.0), else None."""
+    block = ((row or {}).get("intermediate") or {}).get("condensate")
+    if not isinstance(block, dict) or lends_condensate(row) or condensate not in (None, "auto"):
+        return None
+    if not block.get("companion"):
+        return (f"START {row['id']} carries no cloud or precipitation: its files publish none and no companion lends any "
+                "on this map, so the first hours build them")
+    return (f"START {row['id']} carries no cloud or precipitation: woof 3.1.0 or later takes them from the RRFS of the "
+            "same map (python -m pip install --upgrade 'recast-woof,<4'), so the first hours build them")
+
+
+def condensate_profile(row: dict[str, Any], condensate: str | None = None) -> str | None:
     """The record and composition profile a start takes for ``--start-condensate``; refuses a row with no companion."""
-    if condensate not in CONDENSATE_CHOICES:
+    if condensate is not None and condensate not in CONDENSATE_CHOICES:
         raise ValueError(f"--start-condensate {condensate!r} is not one of {CONDENSATE_CHOICES}")
     spec = row.get("intermediate") or {}
+    condensate = resolved_condensate(row, condensate)
     if condensate == "source":
         return spec.get("profile")
     companion = (spec.get("condensate") or {}).get("companion")
@@ -221,6 +284,10 @@ def condensate_profile(row: dict[str, Any], condensate: str = "source") -> str |
         from .hrrr_intermediate import IntermediateRefusal
         raise IntermediateRefusal(f"--start-condensate companion: {row['id']} has no companion that carries "
                                   "cloud and precipitation")
+    if not _engine_has_profile(str(companion)):
+        from .hrrr_intermediate import IntermediateRefusal
+        raise IntermediateRefusal(f"--start-condensate companion: {row['id']} takes its cloud and precipitation with "
+                                  "woof 3.1.0 or later (python -m pip install --upgrade 'recast-woof,<4')")
     return companion
 
 
@@ -234,6 +301,22 @@ def _route_prep(engine_source: str) -> dict[str, Any]:
     from collections.abc import Mapping
     prep = getattr(route, "prep", None)
     return dict(prep) if isinstance(prep, Mapping) else {}
+
+
+def own_step(row: dict[str, Any], hours: tuple[int, ...]) -> tuple[int, ...]:
+    """The hours a packaged row has a file for: every ``intermediate.cadence_hours`` from the first (NAM: 3).
+
+    A region names its source's hours as one run, first to last, and this road took them hourly. For a source whose
+    route steps by three hours the export stopped on the first hour with no file ("wps requires one matching
+    valid-time/member, found 0")."""
+    step = int((row.get("intermediate") or {}).get("cadence_hours") or 1)
+    if step == 1 or len(hours) < 2:
+        return hours
+    if (hours[-1] - hours[0]) % step:
+        from .hrrr_intermediate import IntermediateRefusal
+        after = hours[-1] + step - (hours[-1] - hours[0]) % step
+        raise IntermediateRefusal(f"{row['id']} has a file every {step} h from f{hours[0]:03d}: end --hours on {after}")
+    return tuple(range(hours[0], hours[-1] + 1, step))
 
 
 def fetch_argv(row: dict[str, Any], cycle, hours: tuple[int, ...], grib_dir: Path, *, member=None,
@@ -269,7 +352,8 @@ def _engine_sentence(log_text: str, command: str) -> str | None:
     THE BREAKAGE THIS PREVENTS (2026-12-07): with no network the fetch wrote no
     ``woof fetch:`` refusal, only its retries, and the door's whole answer was the engine's version banner
     ("gpuwm 3.0.12 -- editable source at ..."), which every install prints; the banner is skipped, so the door
-    names the failed fetch and its log."""
+    names the failed fetch and its log. The compose's own refusal is read the same way (24 Dec 2026: a NAM start that
+    could not reach GFS for the air above 50 hPa gave that banner as its reason)."""
     marker = f"woof {command}: "
     return next((line.strip()[len(marker):] for line in reversed(log_text.splitlines())
                  if line.strip().startswith(marker) and not _ENGINE_BANNER.match(line.strip()[len(marker):])), None)
@@ -292,12 +376,79 @@ def _target_support(target_basis, box: str, out_dir: Path) -> tuple[Path, str] |
     return path, _sha256(path)
 
 
+def _admit_hours(hours: tuple[int, ...], lead_hours: int) -> int:
+    """The start lead as a number; refuses a series that does not start at it or has a gap."""
+
+    # One hour alone is a start (a blend's inside half at a lead, e.g. a time-lagged member from the cycle 6 h
+    # earlier) and leaves no boundary interval to miss. THE BREAKAGE (30 Nov 2026): `init-source --source rrfs-gfs
+    # --cycle 2026-11-27T00 --lead-hours 6` asked this door for hour 6 alone and was refused here, after the whole GFS
+    # half had run, so no lagged RRFS-GFS start could be built. A series still starts at 0 and stays contiguous.
+    from .hrrr_intermediate import IntermediateRefusal
+    lead_hours = int(lead_hours or 0)
+    if lead_hours < 0:
+        raise IntermediateRefusal(f"--lead-hours {lead_hours} is negative; choose a posted start lead")
+    single_start = len(hours) == 1 and hours[0] >= lead_hours
+    if not hours or (not single_start and (hours != tuple(range(hours[0], hours[-1] + 1))
+                                           or hours[0] != lead_hours)):
+        raise IntermediateRefusal(("a packaged source writes the cycle's hours from 0, contiguous; " if not lead_hours
+                                   else f"a packaged source writes the cycle's hours from the start lead {lead_hours}, "
+                                        "contiguous; ")
+                                  + f"{list(hours)} would leave a boundary interval with no file")
+    return lead_hours
+
+
 def build_packaged_intermediates(
     *, source: str, grib_dir: Path, cycle, hours: tuple[int, ...], target, out_dir: Path,
     workers: int, prefix: str = "MET", target_basis: dict[str, Any] | None = None,
     log: Callable[[str], None] = print, physics_suite: str | None = None,
     soil_set: str | None = None, member: int | None = None, lead_hours: int = 0,
-    condensate: str = "source", source_cache: Path | None = None,
+    condensate: str | None = None, source_cache: Path | None = None,
+) -> dict[str, Any]:
+    """Fetch and compose a packaged row's hours onto the box (:func:`_build`), clouds included when the row's companion
+    has them.
+
+    Under ``auto`` (unset) a companion that cannot be fetched or composed does not cost the run its start: the member
+    is built as published and one line says so, with the engine's own reason; the receipt's ``condensate`` is what was
+    built and ``condensate_fallback`` why. ``--start-condensate companion`` keeps the refusal."""
+    from .hrrr_intermediate import CompanionRefusal
+
+    words = dict(source=source, cycle=cycle, hours=hours, target=target, out_dir=out_dir, workers=workers, prefix=prefix,
+                 target_basis=target_basis, log=log, physics_suite=physics_suite, soil_set=soil_set, member=member,
+                 lead_hours=lead_hours, source_cache=source_cache)
+    if condensate not in (None, "auto"):
+        return _build(grib_dir=grib_dir, condensate=condensate, **words)
+    _admit_hours(hours, lead_hours)
+    row = source_table_row(source)
+    asked = resolved_condensate(row)
+    said = dry_start_line(row)
+    if said:
+        log(said)
+    if asked == "source":
+        return _build(grib_dir=grib_dir, condensate=asked, **words)
+    try:
+        return _build(grib_dir=grib_dir, condensate=asked, **words)
+    except CompanionRefusal as error:
+        reason = str(error)
+    log(f"START {row['id']} is built as published, with no cloud or precipitation (the companion's could not be used: "
+        f"{reason})")
+    # The companion's records are another record profile: the published ones are fetched into a folder of their own.
+    for path in Path(out_dir).glob(met_glob(prefix)):
+        path.unlink()
+    shutil.rmtree(Path(out_dir) / "work", ignore_errors=True)
+    return _build(grib_dir=Path(grib_dir) / "as-published", condensate="source", fallback=reason, **words)
+
+
+def _companion_failure(condensate: str):
+    """The refusal class a failed fetch or compose raises: with the companion's records it is one ``auto`` can answer."""
+    from .hrrr_intermediate import CompanionRefusal, IntermediateRefusal
+    return CompanionRefusal if condensate == "companion" else IntermediateRefusal
+
+
+def _build(
+    *, source: str, grib_dir: Path, cycle, hours: tuple[int, ...], target, out_dir: Path,
+    workers: int, prefix: str, target_basis: dict[str, Any] | None, log: Callable[[str], None],
+    physics_suite: str | None, soil_set: str | None, member: int | None, lead_hours: int,
+    condensate: str, source_cache: Path | None, fallback: str | None = None,
 ) -> dict[str, Any]:
     """Fetch and compose a packaged row's hours onto the box.
 
@@ -311,26 +462,14 @@ def build_packaged_intermediates(
     out_dir = Path(out_dir).expanduser().absolute()
     grib_dir = Path(grib_dir).expanduser().absolute()
     out_dir.mkdir(parents=True, exist_ok=True)
-    if any(out_dir.glob(f"{prefix}:*")):
+    if any(out_dir.glob(met_glob(prefix))):
         raise IntermediateRefusal(f"{out_dir} holds intermediate hours; pass a fresh --out-dir so the receipt "
                                   "cannot describe an earlier run")
-    # One hour alone is a start (a blend's inside half at a lead, e.g. a time-lagged member from the cycle 6 h
-    # earlier) and leaves no boundary interval to miss. THE BREAKAGE (30 Nov 2026): `init-source --source rrfs-gfs
-    # --cycle 2026-11-27T00 --lead-hours 6` asked this door for hour 6 alone and was refused here, after the whole GFS
-    # half had run, so no lagged RRFS-GFS start could be built. A series still starts at 0 and stays contiguous.
-    lead_hours = int(lead_hours or 0)
-    if lead_hours < 0:
-        raise IntermediateRefusal(f"--lead-hours {lead_hours} is negative; choose a posted start lead")
-    single_start = len(hours) == 1 and hours[0] >= lead_hours
-    if not hours or (not single_start and (hours != tuple(range(hours[0], hours[-1] + 1))
-                                           or hours[0] != lead_hours)):
-        raise IntermediateRefusal(("a packaged source writes the cycle's hours from 0, contiguous; " if not lead_hours
-                                   else f"a packaged source writes the cycle's hours from the start lead {lead_hours}, "
-                                        "contiguous; ")
-                                  + f"{list(hours)} would leave a boundary interval with no file")
+    lead_hours = _admit_hours(hours, lead_hours)
     from .init_sources import Cycle, admit_cycle, template_context
     from .hrrr_intermediate import soil_set_for_suite
     row = source_table_row(source)
+    hours = own_step(row, tuple(hours))
     source = row["engine_source_id"]
     refusal = engine_minimum_refusal(row)
     if refusal:
@@ -352,14 +491,17 @@ def build_packaged_intermediates(
         argv = fetch_argv(row, cycle, hours, grib_dir, member=member, lead_hours=lead_hours, profile=profile,
                           source_cache=source_cache)
         log(f"FETCH {' '.join(argv[3:])}")
-        with (out_dir / "fetch.log").open("w", encoding="utf-8") as handle:
+        from .fetch_words import listening
+        with listening(f"fetch {source}", log, log_file=out_dir / "fetch.log"), \
+                (out_dir / "fetch.log").open("w", encoding="utf-8") as handle:
             if subprocess.run(argv, stdout=handle, stderr=subprocess.STDOUT).returncode:
                 said = _engine_sentence((out_dir / "fetch.log").read_text(encoding="utf-8", errors="replace"), "fetch")
-                raise IntermediateRefusal(said or f"woof fetch --source {source} failed; see {out_dir / 'fetch.log'}")
+                raise _companion_failure(condensate)(
+                    said or f"woof fetch --source {source} failed; see {out_dir / 'fetch.log'}")
     stages["fetch_s"] = time.perf_counter() - started
     box = f"{target.south!r},{target.west!r},{target.dlat!r},{target.dlon!r},{target.nx},{target.ny}"
     work = out_dir / "work"
-    argv = [sys.executable, "-m", "woof.cli", "source-intermediate", "--source", source,
+    argv = [sys.executable, "-m", "woof.hex.packaged_export", "--source", source,
             "--fetch-dir", str(grib_dir), "--target-latlon", box, "--out-dir", str(out_dir),
             "--prefix", prefix, "--work-dir", str(work), "--workers", str(max(1, int(workers)))]
     support = _target_support(target_basis, box, out_dir)
@@ -382,10 +524,9 @@ def build_packaged_intermediates(
     completed = subprocess.run(argv, capture_output=True, text=True)
     (out_dir / "source-intermediate.log").write_text(completed.stderr + completed.stdout, encoding="utf-8")
     if completed.returncode:
-        prefix_text = "woof source-intermediate: "
-        plain = next((line[len(prefix_text):] for line in reversed(completed.stderr.splitlines())
-                      if line.startswith(prefix_text)), None)
-        raise IntermediateRefusal(plain or f"Could not prepare {source}; see {out_dir / 'source-intermediate.log'}")
+        plain = _engine_sentence(completed.stderr, "source-intermediate")
+        raise _companion_failure(condensate)(
+            plain or f"Could not prepare {source}; see {out_dir / 'source-intermediate.log'}")
     stages["compose_export_s"] = time.perf_counter() - middle
     written = json.loads(completed.stdout.splitlines()[-1])["written"]
     if support is not None:
@@ -421,7 +562,8 @@ def build_packaged_intermediates(
         "physics_suite": physics_suite, "soil_set": soil_set, "profile": profile,
         "member": None if member is None else int(member),
         "member_tag": None if member is None else template_context_tag(row, int(member)),
-        "lead_hours": lead_hours, "condensate": condensate, "engine_version": _engine_version(),
+        "lead_hours": lead_hours, "condensate": condensate,
+        **({"condensate_fallback": fallback} if fallback else {}), "engine_version": _engine_version(),
         "target": target.as_dict(),
         "target_basis": dict(target_basis or {}),
         "stages": {**stages, "parallelism": f"mapped engine, {max(1, int(workers))} workers"},

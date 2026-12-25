@@ -72,7 +72,7 @@
 #define FADD(a,b) ((a)+(b))
 #define FSUB(a,b) ((a)-(b))
 #define FMUL(a,b) ((a)*(b))
-#define FDIV(a,b) __fdividef((a),(b))
+#define FDIV(a,b) __fdiv_rn((a),(b))
 #define FSQRT(a) sqrtf(a)
 __device__ __forceinline__ float ke_fast_pow(float x, float power) {
     if (power == 0.5f) return sqrtf(x);
@@ -130,6 +130,11 @@ __device__ void ke_diff_batch(const KeCol &col, int nz, int iz1, float dt,
     #define KE_BATCH_CD(k) (cd_sigma ? FDIV(W(cdslot, (k)), KE_SIGEPS) : W(cdslot, (k)))
     float next_cd = FDIV(FMUL(FMUL(2.0f, W(KS_RHOZ, nz)), KE_BATCH_CD(nz)),
                             FADD(W(KS_DZ, nz), W(KS_DZ, nz - 1)));
+#ifdef KEPS_CG_CLOSED
+    // The top level is held, so what crossed the face under it left the
+    // column: 74 W/m2 on a stable column at a 300 s step.
+    if (iz1 == 1) next_cd = 0.0f;
+#endif
     float next_a1 = 0.0f;
     float next_c[N];
     #pragma unroll
@@ -587,6 +592,17 @@ __device__ void ke_keps1d(const KeCol &col, int nz, int c, int ncol, float dt,
     for (int iz = 1; iz <= nz; ++iz)
         W(KS_AUX, iz) = FDIV(FMUL(FMUL(FMUL(gth0, W(KS_TE, iz)), W(KS_TPE, iz)), KE_CTHETA),
                              W(KS_D, iz));
+#ifdef KEPS_CG_CLOSED
+    // GPUWM_KEPS_COLUMN_HEAT (gpuwm/core/pbl_budget.py): the flux leaves the
+    // lowest layer as it enters the second, and carries the air density.
+    float phi_lo = 0.0f;
+    for (int iz = 1; iz <= nz - 1; ++iz) {
+        const float phi_up = iz < nz - 1
+            ? W(KS_RHOZ, iz + 1) * 0.5f * (W(KS_AUX, iz) + W(KS_AUX, iz + 1)) : 0.0f;
+        W(KS_BT, iz) -= (phi_up - phi_lo) / (W(KS_RHO, iz) * W(KS_DZ, iz));
+        phi_lo = phi_up;
+    }
+#else
     W(KS_BT, 1) = FSUB(W(KS_BT, 1), 0.0f);        // dphidz(kts) = 0
     for (int iz = 2; iz <= nz - 1; ++iz) {
         const float p1 = FDIV(FMUL(2.0f, FSUB(W(KS_AUX, iz), W(KS_AUX, iz - 1))),
@@ -596,6 +612,7 @@ __device__ void ke_keps1d(const KeCol &col, int nz, int c, int ncol, float dt,
         W(KS_BT, iz) = FSUB(W(KS_BT, iz), FMUL(0.5f, FADD(p1, p2)));
     }
     W(KS_BT, nz) = FSUB(W(KS_BT, nz), 0.0f);      // dphidz(kte) = 0
+#endif
     // ---- remaining solves, in keps1D's order --------------------------------
     ke_diff(col, nz, 1, dt, KS_TPE, KS_EXCH, false, KS_ATPE, 0.0f, KS_BTPE, 0.0f);
 #ifdef GPUWM_WRF_EXACT
@@ -610,6 +627,15 @@ __device__ void ke_keps1d(const KeCol &col, int nz, int c, int ncol, float dt,
     const float wind_surface[] = {0.0f, 0.0f};
     ke_diff_batch(col, nz, 1, dt, KS_EXCH, false, -1, a_u1,
                   wind_slots, wind_sources, wind_surface);
+#ifdef KEPS_CG_CLOSED
+    // Theta and vapour are mixed as departures from the first layer's (the
+    // driver takes the same from its input): round-off of 300 K, the same in
+    // every layer of a well-mixed column, was up to 2 W/m2 of it.
+    for (int iz = nz; iz >= 1; --iz) {
+        W(KS_TH, iz) -= W(KS_TH, 1);
+        W(KS_Q, iz) -= W(KS_Q, 1);
+    }
+#endif
     const int scalar_slots[] = {KS_TH, KS_Q, KS_QC};
     const int scalar_sources[] = {KS_BT, -1, -1};
     const float scalar_surface[] = {0.0f, b_q1, 0.0f};
@@ -745,7 +771,12 @@ extern "C" __global__ void keps_columns(
     const float uu = FMUL(ust, ust);
     for (int iz = 1; iz <= nz; ++iz) {
         const float th = W(KS_TH, iz), u = W(KS_U, iz), v = W(KS_V, iz);
-        const float dth = FSUB(th, G(th_in, iz));
+#ifdef KEPS_CG_CLOSED
+        const float dth = th - (G(th_in, iz) - (active ? G(th_in, 1) : 0.0f));
+        const float dqv = W(KS_Q, iz) - (G(qv_in, iz) - (active ? G(qv_in, 1) : 0.0f));
+#else
+        const float dth = FSUB(th, G(th_in, iz)), dqv = FSUB(W(KS_Q, iz), G(qv_in, iz));
+#endif
         const float du = FSUB(u, G(u_in, iz)), dv = FSUB(v, G(v_in, iz));
         const float r = W(KS_RHO, iz), dz = W(KS_DZ, iz);
         G(tke_pbl, iz) = W(KS_TE, iz);
@@ -756,7 +787,7 @@ extern "C" __global__ void keps_columns(
         G(exch_h, iz) = FDIV(ex, W(KS_PRA, iz));
         G(exch_m, iz) = ex;
         G(rthblten, iz) = FADD(0.0f, FDIV(dth, dt));
-        G(rqvblten, iz) = FADD(0.0f, FDIV(FSUB(W(KS_Q, iz), G(qv_in, iz)), dt));
+        G(rqvblten, iz) = FADD(0.0f, FDIV(dqv, dt));
         G(rqcblten, iz) = FADD(0.0f, FDIV(FSUB(W(KS_QC, iz), G(qc_in, iz)), dt));
         G(rublten, iz) = FADD(0.0f, FDIV(du, dt));
         G(rvblten, iz) = FADD(0.0f, FDIV(dv, dt));

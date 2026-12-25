@@ -232,3 +232,46 @@ def test_a_row_that_repeats_another_member_is_refused_and_one_that_differs_by_se
     document["rows"].append(spelled)
     with pytest.raises(R.RosterError):
         R.validate(document)
+
+
+#: (hPa, K, RH %, SPFH kg/kg) of GEFS p01, 10 Jan 2026 00Z hour 12, and its 2 m row (surface Pa, K, RH %, SPFH).
+GEFS_POINTS = ((850, 279.17, 94.5, 0.00646),
+               (700, 276.81, 97.8, 0.00693),
+               (600, 269.48, 98.9, 0.00474),
+               (500, 244.0, 100.0, 0.0005143),
+               (400, 250.29, 100.0, 0.001217),
+               (300, 234.28, 100.0, 0.000301),
+               (250, 226.31, 100.0, 0.0001424),
+               (200, 214.7, 94.4, 3.86e-05))
+GEFS_2M = (71148, 252.38, 85.4, 0.00072)
+
+
+def test_the_donors_humidity_is_the_gefs_members_own_below_freezing():
+    """THE BREAKAGE THIS PREVENTS (21 Dec 2026): GEFS states relative humidity over ice below -20 C and the donor read
+    it as over liquid, so the pattern members' moisture above 500 hPa was up to 1.8 times the GEFS member's own.
+
+    The numbers are GEFS's: member p01 of 10 Jan 2026 00Z, hour 12, its RH, TMP and SPFH records at one point a level."""
+    points = GEFS_POINTS
+    planes = {(key, level): np.full((2, 2), value, np.float32) for level in R.GEFS_LEVELS_HPA
+              for key, value in (("TT", 280.0), ("UU", 1.0), ("VV", 1.0), ("RH", 50.0), ("GHT", 100.0))}
+    planes.update({(key, None): np.full((2, 2), value, np.float32) for key, value in (
+        ("PSFC", GEFS_2M[0]), ("T2", GEFS_2M[1]), ("RH2", GEFS_2M[2]), ("U10", 1.0), ("V10", 1.0), ("MSLP", 1.0e5))})
+    for level, temperature, rh, _ in points:
+        planes[("TT", level)][:], planes[("RH", level)][:] = temperature, rh
+    stack, at = R._assemble(planes), R.plane_index()
+    for level, temperature, rh, own in points:
+        got = float(stack[at["SPFH"]][R.GEFS_LEVELS_HPA.index(level), 0, 0])
+        assert got == pytest.approx(own, rel=0.02), (level, temperature - 273.15, got / own)
+    assert float(stack[at["Q2"]][0, 0, 0]) == pytest.approx(GEFS_2M[3], rel=0.02)
+
+
+@pytest.mark.parametrize("first, last, leads", [
+    (6, 9, (6, 9)), (6, 12, (6, 12)), (6, 54, (6, 12, 18, 24, 30, 36, 42, 48, 54)),   # as before
+    (6, 7, (6, 9)), (6, 8, (6, 9)), (6, 10, (6, 12)), (6, 13, (6, 12, 15)),           # an end GEFS has no hour for
+    (7, 9, (6, 9)), (0, 0, (0,)), (236, 243, (234, 240, 246)),
+])
+def test_the_donor_asks_gefs_only_for_hours_it_publishes(first, last, leads):
+    """A 1 hour ensemble asked for f007 and its members ended with HTTP 404."""
+    assert R.donor_leads(first, last) == leads
+    assert leads[0] <= first and leads[-1] >= last
+    assert all(lead % (3 if lead <= 240 else 6) == 0 for lead in leads)

@@ -286,6 +286,7 @@ def test_an_install_that_cannot_draw_claims_no_run_folder(tmp_path, monkeypatch)
     """
 
     from woof import go_cli
+    from woof.products_missing import MAPS_NOT_DRAWN_EXIT
     from woof.wrfinput_forecast import run_wrf_forecast
 
     recorded = _worker_door(monkeypatch, tmp_path)
@@ -293,7 +294,7 @@ def test_an_install_that_cannot_draw_claims_no_run_folder(tmp_path, monkeypatch)
                         lambda: 'the rust render engine is not available')
     outdir = tmp_path / 'out'
     assert run_wrf_forecast(tmp_path / 'wrf', outdir, exclusive_gpu=False,
-                            render_products='refl') == 0
+                            render_products='refl') == MAPS_NOT_DRAWN_EXIT
     assert recorded['kwargs']['first_products'] is not None
     assert not (outdir / 'png').exists()
     assert _FakePopen.calls == []

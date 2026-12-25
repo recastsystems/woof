@@ -63,7 +63,7 @@
       "first_line": 10197,
       "last_line": 10550,
       "window_sha256": "ae832a7e2e6b2424d9aae727f22a5119efcee0c43ba459fdccd39bab1b7c7925",
-      "occurrences": 1
+      "occurrences": 2
     },
     {
       "citation": "module_ra_rrtmg_sw.F:10562-10572",
@@ -191,7 +191,7 @@
       "first_line": 2541,
       "last_line": 2821,
       "window_sha256": "a0924b8b20e592f6e833e9ca238227e0564931c24ad31727942ba0978b88ae01",
-      "occurrences": 5
+      "occurrences": 6
     },
     {
       "citation": "module_ra_rrtmg_sw.F:2693-2702",
@@ -488,6 +488,14 @@
       "last_line": 583,
       "window_sha256": "1c5d3be69bdb2f878148e76e5f1f2746f1aa9a4ddb0a34324c3f63df65c1657f",
       "occurrences": 2
+    },
+    {
+      "citation": "mpas_atmphys_driver_radiation_sw.F:541-545",
+      "source_path": "src/core_atmosphere/physics/mpas_atmphys_driver_radiation_sw.F",
+      "first_line": 541,
+      "last_line": 545,
+      "window_sha256": "8df9ae895ccb92d472099253c89a0930695e6e022df7710330976756cd5af2af",
+      "occurrences": 1
     },
     {
       "citation": "mpas_atmphys_driver_radiation_sw.F:714-794",

@@ -65,3 +65,37 @@ def test_cold_wake_heat_salt_and_halos_survive_mesh_change():
         receipt['source_global_sensible_heat_above_273_15_j'],rel=1e-14)
     assert receipt['target_owned_salt_mass_kg']==pytest.approx(receipt['source_global_salt_mass_kg'],rel=1e-14)
     assert receipt['newly_initialized_owned_pwp_cells']==0
+
+
+@pytest.mark.gpu
+def test_a_deep_cold_layer_keeps_its_column_heat_and_the_ice_its_snow():
+    """The breakage: temperature and depth were averaged apart, and each move took heat from a wake."""
+    cp = pytest.importorskip('cupy')
+    from scipy.sparse import csr_matrix
+    lapse, depth, start = .14, np.array([90., 50., 60.]), 302.
+    # cooled by mixing alone: the heat of the starting profile over the new depth
+    temperature = start - .5*lapse*(depth - 50.)**2/depth
+    arrays = dict(ocean_mask=np.ones(3, np.float32), ocean_temperature=temperature, ocean_depth=depth,
+                  ocean_reference_temp=np.array([start, start + .5, start]), ocean_reference_depth=np.full(3, 50.),
+                  ocean_area=np.array([.2, .8, 0.]), ocean_snow_water=np.array([.3, .05, 0.]),
+                  sst=temperature.astype(np.float32), landmask=np.zeros(3, np.float32))
+    arrays['ocean_temperature'][1] += .5
+    state = dict(arrays=arrays, ocean=dict(options=dict(stratification_k_m=lapse), steps=4),
+                 identity=dict(cells=3, start='2021-01-01', times=[]), alarms={}, february=28, counts={}, last_record=0)
+    layout = SimpleNamespace(cell_l2g=np.arange(3), n_owned_cells=3)
+    mesh = SimpleNamespace(arrays=dict(latCell=np.zeros(3), lonCell=np.zeros(3)))
+    payload = dict(backends=[dict(surface_updates=deepcopy(state))], layouts=[layout], mesh=mesh)
+    share = np.array([[.6, .4, 0.], [.4, .3, .3], [0., .3, .7]])
+    weights = SimpleNamespace(overlap=csr_matrix(share), source_area=np.ones(3), target_area=np.ones(3))
+    fresh = dict(surface_updates=deepcopy(state))
+    remap_surface(payload, fresh, weights, layout, mesh, np.arange(3), {})
+    new = {k: cp.asnumpy(v) for k, v in fresh['surface_updates']['arrays'].items()}
+    def heat(a):                       # above 0, to 200 m, over density and heat capacity
+        T, H, base = a['ocean_temperature'], a['ocean_depth'], a['ocean_reference_temp'] + lapse*a['ocean_reference_depth']
+        return T*H + base*(200 - H) - .5*lapse*(200**2 - H*H)
+    np.testing.assert_allclose(heat(new), share @ heat(arrays), rtol=1e-12)
+    np.testing.assert_allclose(new['ocean_snow_water']*new['ocean_area'],
+                               share @ (arrays['ocean_snow_water']*arrays['ocean_area']), rtol=1e-12)
+    for row, value in zip(share, new['ocean_temperature']):     # no colder or warmer than the cells it is made of
+        parts = arrays['ocean_temperature'][row > 0]
+        assert parts.min() <= value <= parts.max()

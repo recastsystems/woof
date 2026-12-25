@@ -5,8 +5,10 @@
 the time step (fixed; tests/test_dfi_backward_advection.py).  Every
 configuration door loads through config.validate_run_config, and the WRF
 namelist importer reads &dfi_control; both now carry 2 and 3.  What stays
-refused, by name: moist_adv_dfi_opt 1 or 2 with a backward filter, whose
-positive-definite and monotonic transports do not carry that sign.  The
+refused, by name: moist_adv_dfi_opt 2 with a backward filter, the monotonic
+transport, which this port runs forward in time only (moist_adv_opt = 2
+since 3.0.20).  1, the
+positive-definite transport, carries the sign since 3.0.19.  The
 commands are driven as a user types them, past a stand-in for the card check,
 with --dry-run.  No card, no network, no source data.
 """
@@ -30,7 +32,7 @@ def _says_the_vapour_transport_is_refused(text, selector, moist):
     text = " ".join(str(text).split())
     assert (f"moist_adv_dfi_opt = {moist} with dfi_opt = {selector} ({NAMES[selector]}) "
             "is not supported") in text
-    assert "does not carry the sign of the time step" in text
+    assert "which this port runs forward in time only" in text
     assert "Set moist_adv_dfi_opt = 0" in text
 
 
@@ -58,14 +60,22 @@ def test_the_configuration_door_accepts_every_wrf_filter(tmp_path, selector):
     assert (run.dfi_opt, run.moist_adv_dfi_opt) == (selector, 0)
 
 
-@pytest.mark.parametrize("moist", [1, 2])
 @pytest.mark.parametrize("selector", [2, 3])
-def test_a_backward_filter_refuses_the_vapour_transports_without_the_sign(tmp_path, selector, moist):
+def test_a_backward_filter_refuses_the_monotonic_vapour_transport(tmp_path, selector):
     from woof.experiment import load_experiment
 
     with pytest.raises(ValueError) as refused:
-        load_experiment(_config(tmp_path, selector, moist))
-    _says_the_vapour_transport_is_refused(refused.value, selector, moist)
+        load_experiment(_config(tmp_path, selector, 2))
+    _says_the_vapour_transport_is_refused(refused.value, selector, 2)
+
+
+@pytest.mark.parametrize("selector", [2, 3])
+def test_a_backward_filter_takes_the_positive_definite_vapour_transport(tmp_path, selector):
+    """moist_adv_dfi_opt = 1: pd_advection's backward tier carries WRF's sign of the time step."""
+    from woof.experiment import load_experiment
+
+    run = load_experiment(_config(tmp_path, selector, 1)).root.run
+    assert (run.dfi_opt, run.moist_adv_dfi_opt) == (selector, 1)
 
 
 @pytest.mark.parametrize("moist", [1, 2])
@@ -111,12 +121,15 @@ def test_each_command_accepts_a_backward_filter(tmp_path, monkeypatch, capsys, c
 @pytest.mark.parametrize("command", [["go", "--dry-run"], ["run"], ["check"]], ids=lambda c: " ".join(c))
 def test_each_command_refuses_the_vapour_transports_before_it_fetches_or_writes(
         tmp_path, monkeypatch, capsys, command, selector):
-    from woof import cli, forecast_gpu
+    from woof import capabilities, cli, forecast_gpu
 
     monkeypatch.setattr(forecast_gpu, "forecast_gpu_gap", lambda *a, **k: None)
+    # `run` asks for CuPy at its front door (capabilities.COMMAND_REQUIREMENTS) before it reads the namelist, so on an
+    # install without CuPy (the public CPU job) that door answered instead of this one.
+    monkeypatch.setattr(capabilities, "require_for_command", lambda command: None)
     monkeypatch.setenv("WOOF_FETCH_STORE", "off")
     monkeypatch.chdir(tmp_path)
-    config, out, data = _config(tmp_path, selector, 1), tmp_path / "out", tmp_path / "data"
+    config, out, data = _config(tmp_path, selector, 2), tmp_path / "out", tmp_path / "data"
     argv = [command[0], str(config), *command[1:]]
     if command[0] != "check":
         argv += ["--outdir", str(out)]
@@ -128,7 +141,7 @@ def test_each_command_refuses_the_vapour_transports_before_it_fetches_or_writes(
         code = stop.code
     said = capsys.readouterr()
     assert code not in (0, None), said.out + said.err
-    _says_the_vapour_transport_is_refused(said.out + said.err, selector, 1)
+    _says_the_vapour_transport_is_refused(said.out + said.err, selector, 2)
     assert not out.exists() and not data.exists()
 
 
@@ -141,9 +154,11 @@ def test_the_hrrr_route_configuration_accepts_a_backward_filter(selector):
     raw["shared"].update(dfi_opt=selector, dfi_bckstop_seconds=-600, dfi_fwdstop_seconds=600)
     assert build_experiment(copy.deepcopy(raw), source="HRRR route control").root.run.dfi_opt == selector
     raw["shared"].update(moist_adv_dfi_opt=1)
+    assert build_experiment(copy.deepcopy(raw), source="HRRR route control").root.run.moist_adv_dfi_opt == 1
+    raw["shared"].update(moist_adv_dfi_opt=2)
     with pytest.raises(ValueError) as refused:
         build_experiment(copy.deepcopy(raw), source="HRRR route control")
-    _says_the_vapour_transport_is_refused(refused.value, selector, 1)
+    _says_the_vapour_transport_is_refused(refused.value, selector, 2)
 
 
 WINDOW_NAMELIST = ("dfi_bckstop_year=1999, dfi_bckstop_month=5, dfi_bckstop_day=3, "
@@ -168,12 +183,12 @@ def test_the_namelist_door_refuses_the_vapour_transports_and_names_the_line(tmp_
     from test_namelist_door_rule import INPUT_TEXT, _import
 
     text = INPUT_TEXT + f"&dfi_control\n dfi_opt = {selector},\n {WINDOW_NAMELIST}\n/\n"
-    text, found = re.subn(r"(?mi)^&dynamics\s*$", "&dynamics\n moist_adv_dfi_opt = 1,", text, count=1)
+    text, found = re.subn(r"(?mi)^&dynamics\s*$", "&dynamics\n moist_adv_dfi_opt = 2,", text, count=1)
     assert found == 1
     with pytest.raises(NamelistRefusal) as refused:
         _import(tmp_path, text)
     assert "&dynamics moist_adv_dfi_opt" in str(refused.value)
-    _says_the_vapour_transport_is_refused(refused.value, selector, 1)
+    _says_the_vapour_transport_is_refused(refused.value, selector, 2)
 
 
 def test_a_namelist_restart_does_not_ask_for_the_filter_again():
@@ -192,7 +207,7 @@ def test_the_registry_lists_wrfs_four_and_keeps_preparations_usable():
     document = copy.deepcopy(dict(registry.physics_registry()))
     row = document["parameters"]["dfi_opt"]
     assert row["enum"] == [0, 1, 2, 3]
-    assert "moist_adv_dfi_opt must be 0, and its 1 and 2 are refused by name" in row["warnings"][0]
+    assert "moist_adv_dfi_opt must be 0 or 1, and its 2 is refused by name" in row["warnings"][0]
     assert "refused by name before the run starts" not in row["warnings"][0]
     now = registry.registry_physics_parts(document)
     del row["warnings"]

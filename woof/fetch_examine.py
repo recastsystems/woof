@@ -328,6 +328,10 @@ def gfs_names(source, cycle, hours, *, whole: bool) -> dict[int, str]:
             + ("" if whole else ".subset.grib2") for hour in hours}
 
 
+def _outgrown(names) -> str:
+    return f"an earlier woof fetched it without {', '.join(names)}, which this version reads"
+
+
 def examine_gfs(folder, *, source, cycle, area, hours, mode_of, levels_of=None,
                 hosts=()) -> Found:
     """The GFS or GDAS files of ``folder`` that match this request.
@@ -379,6 +383,7 @@ def examine_gfs(folder, *, source, cycle, area, hours, mode_of, levels_of=None,
     levels = None
     if claims and levels_of is not None and mode == "nomads-cgi-subset":
         levels = levels_of(receipt)
+    lacking = fetch.lacking_variables(receipt, source) if claims and mode == fetch.GFS_RECORDS_MODE else []
     index = _Hosts(hosts, lambda key, host: fetch.fetch_endpoints.endpoint_named(
         source, host).url(fetch.gfs_object_key(cycle, key, source)))
     counts = {entry.get("grib2_messages") for entry in claims.values()}
@@ -408,6 +413,8 @@ def examine_gfs(folder, *, source, cycle, area, hours, mode_of, levels_of=None,
             if (path.stat().st_size != entry.get("bytes")
                     or fetch.existing_file_digest(path) != entry.get("sha256")):
                 return None, CHANGED
+            if lacking:
+                return None, _outgrown(lacking)
             return entry, None
         observed = message_lengths(path)
         rows, host = index.rows(hour)
@@ -483,9 +490,12 @@ def examine_route(folder, plan, *, opener=None) -> Found:
         path = folder / obj.relpath
         if not path.exists():
             return None
-        known = fetch_routes._reusable_entry(folder, plan, obj, prior)
+        outgrown: dict[str, list[str]] = {}
+        known = fetch_routes._reusable_entry(folder, plan, obj, prior, outgrown)
         if known is not None:
             return obj, dict(known), None
+        if outgrown:
+            return obj, None, _outgrown(outgrown[obj.relpath])
         if prior.get(obj.relpath) or fetch_routes._recovery_entry(folder, plan, obj):
             return obj, None, CHANGED
         said: list[str] = []

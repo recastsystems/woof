@@ -45,7 +45,8 @@ def test_hrrr_recipe_expands_to_one_km_dormant_slots_that_load():
     for slot in slots:
         assert slot["follow"]["field"] == "uh"
         assert slot["retire"]["merge_overlap"] == 0.5
-        assert slot["sf_lake_physics"] == 0 and slot["gwd_opt"] == 0
+        # The lake model it runs without; the suite's terrain drag it keeps.
+        assert slot["sf_lake_physics"] == 0 and "gwd_opt" not in slot
     # The follower's echo fallback needs the parent's history at its cadence.
     history = float(doc["domain"][0]["history_interval_s"])
     assert 900.0 % history == 0.0
@@ -82,8 +83,65 @@ def test_fixed_nests_survive_and_slots_beside_them_are_refused():
     doc, receipt = storm_nests.expand(raw, slots_override=0)
     assert [d["grid_id"] for d in doc["domain"]] == [root["grid_id"], 2]
     assert receipt["slot_grid_ids"] == []
-    with pytest.raises(storm_nests.StormNestsRefusal, match=r"fixed nest\(s\) \(grid 2\)"):
+    # Slots go inside the finest fixed nest, and 1 km slots cannot go inside a 1 km grid.
+    with pytest.raises(storm_nests.StormNestsRefusal, match=r"grid 2's 1 km"):
         storm_nests.expand(raw, slots_override=2)
+
+
+def _nine_three(*, nests=1):
+    """A 9 km root with fixed 3 km nests, the recipe's physics."""
+    raw = _recipe()
+    root = raw["domain"][0] if isinstance(raw["domain"], list) else raw["domain"]
+    root.update(dx=9000.0, dy=9000.0, nx=600, ny=360, time_step=60)
+    keep = {k: v for k, v in root.items()
+            if k not in ("grid_id", "parent_id", "nx", "ny", "dx", "dy", "time_step",
+                         "i_parent_start", "j_parent_start", "parent_grid_ratio",
+                         "parent_time_step_ratio")}
+    raw["domain"] = [root] + [
+        {**keep, "grid_id": 2 + n, "parent_id": 1, "parent_grid_ratio": 3,
+         "parent_time_step_ratio": 3, "i_parent_start": 60 + 280 * n,
+         "j_parent_start": 60, "nx": 600, "ny": 480}
+        for n in range(nests)]
+    return raw
+
+
+def test_storm_nests_hang_off_a_fixed_nest():
+    """12-3 km with 1 km storm chasers was refused outright (item 156)."""
+    raw = _nine_three()
+    chain = storm_nests._chain(raw)
+    assert [d["grid_id"] for d in chain] == [1, 2]
+    lat, lon = (float(v) for v in storm_nests._host_grid(raw, chain).ij_to_latlon(300.0, 240.0))
+    doc, receipt = storm_nests.expand(
+        {**raw, "storm_nests": {"size_km": 120.0}}, slots_override=2,
+        points_override=[{"lat": lat, "lon": lon, "at_s": 3600.0}])
+    assert [(d["grid_id"], d["parent_id"]) for d in doc["domain"]] == [
+        (1, 0), (2, 1), (3, 2), (4, 2), (5, 2)]
+    assert receipt["slot_grid_ids"] == [3, 4, 5]
+    point = doc["domain"][2]
+    assert (point["parent_grid_ratio"], point["nx"]) == (3, 120)
+    # The point's slot is centred where it was asked, on the 3 km grid.
+    assert abs(point["i_parent_start"] + 20 - 300) <= 1
+    assert abs(point["j_parent_start"] + 20 - 240) <= 1
+    # The 3 km grid is the one the nests look at, so it writes history at their cadence.
+    assert 900.0 % float(doc["domain"][1]["history_interval_s"]) == 0.0
+
+    from woof.domain_wizard import _render_table, experiment_from_text
+    from woof.experiment import dormant_domain_ids
+    exp = experiment_from_text(storm_nests._emit(doc, _render_table),
+                               source="storm-nests-under-a-nest.toml")
+    assert dormant_domain_ids(exp) == (3, 4, 5)
+    assert {int(exp.domain(g).parent_id) for g in (3, 4, 5)} == {2}
+
+
+def test_a_branching_tree_names_the_grid_the_storm_nests_hang_off():
+    raw = _nine_three(nests=2)
+    with pytest.raises(storm_nests.StormNestsRefusal, match=r"parent = <grid_id>"):
+        storm_nests.expand(raw, slots_override=1)
+    doc, _ = storm_nests.expand({**raw, "storm_nests": {"parent": 3, "size_km": 120.0}},
+                                slots_override=1)
+    assert [(d["grid_id"], d["parent_id"]) for d in doc["domain"]][-1] == (4, 3)
+    with pytest.raises(storm_nests.StormNestsRefusal, match=r"parent = 9 names no"):
+        storm_nests.expand({**raw, "storm_nests": {"parent": 9}}, slots_override=1)
 
 
 def test_point_lands_on_its_parent_cell():
@@ -181,6 +239,37 @@ def test_go_front_door_re_states_the_config(tmp_path):
     untouched = SimpleNamespace(config=config, storm_nests=None, nest_at=None, outdir=None)
     _at_flag_storm_nests(untouched)
     assert untouched.config == config
+
+
+def test_the_nest_copy_finds_the_files_the_config_names_beside_itself(tmp_path):
+    """A configuration made from ERA5 names its inputs relative to itself.
+
+    The copy with the storm nests lies in the run folder, so each is written
+    in full; left relative, the launch looked for its WPS namelist and its
+    forcing under ``run/storm-nests`` and ended in a traceback.  The forcing
+    is not there yet: ``woof go`` downloads it after the copy is made.
+    """
+    raw = _recipe()
+    raw["fetch"] = {"source": "era5", "cycle": "2024042718", "out": "data/2024042718"}
+    raw["case_data"] = {
+        "forcing": ["data/2024042718/combined.nc"], "vtable": "Vtable.ERA5_CDO",
+        "wps_namelist": "era5.namelist.wps", "geog_root": "WPS_GEOG",
+        "sfcp_to_sfcp": True, "output_title": "a case"}
+    raw["static"] = {"highres": {"enabled": False, "cache_root": "tiles"}}
+    (tmp_path / "tiles").mkdir()
+    config = tmp_path / "era5.toml"
+    config.write_text(storm_nests._emit(raw), encoding="utf-8")
+    out, _receipt = storm_nests.expand_config_file(
+        config, tmp_path / "run" / "storm-nests" / "era5.toml", slots_override=1)
+    copy = tomllib.loads(out.read_text(encoding="utf-8"))
+    here = tmp_path.resolve()
+    case = copy["case_data"]
+    assert Path(case["wps_namelist"]) == here / "era5.namelist.wps"
+    assert Path(case["vtable"]) == here / "Vtable.ERA5_CDO"
+    assert [Path(p) for p in case["forcing"]] == [here / "data/2024042718/combined.nc"]
+    assert Path(copy["fetch"]["out"]) == here / "data" / "2024042718"
+    assert Path(copy["static"]["highres"]["cache_root"]) == here / "tiles"
+    assert case["output_title"] == "a case"
 
 
 def test_inland_daily_mean_takes_each_time_on_its_own_grid():

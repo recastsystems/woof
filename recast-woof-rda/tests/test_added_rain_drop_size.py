@@ -10,6 +10,7 @@ pytest.importorskip("cupy")
 
 from woof_rda.engines.fast.tempo_refl_gpu import N0R_DEFAULT  # noqa: E402
 from woof_rda.engines.fourdvar import obs_and_b_gpu as O  # noqa: E402
+from woof_rda.engines.fourdvar.storm_rules import StormRules  # noqa: E402
 
 NZ, NC, NE = 6, 40, 60
 
@@ -29,6 +30,10 @@ def number(q, d_mm, rho):
 
 @pytest.fixture()
 def written(tmp_path, monkeypatch):
+    return write(tmp_path, monkeypatch, StormRules(added_rain_has_forecast_drops=True))
+
+
+def write(tmp_path, monkeypatch, rules):
     """The file the writer makes of a state whose inner model has lost most drops of the rain it carries."""
     monkeypatch.setattr(O, "cp", SimpleNamespace(asnumpy=np.asarray, asarray=np.asarray, zeros=np.zeros, float32=np.float32))
     monkeypatch.setattr(O, "file_vertical_wind", lambda model, rho, ru, rw: rw * 0.0)
@@ -43,7 +48,7 @@ def written(tmp_path, monkeypatch):
         ds.createDimension("Time", 1); ds.createDimension("nCells", NC); ds.createDimension("nVertLevels", NZ)
         for name, a in dict(qr=qr_old, nr=nr_old, qg=qr * 0, ng=qr * 0, volg=qr * 0, rho=rho).items():
             ds.createVariable(name, "f8", ("Time", "nCells", "nVertLevels"))[0] = a.T
-    model = SimpleNamespace(
+    model = SimpleNamespace(storm_rules=rules,
         n_cells=NC, n_edges=NE, n_edges_pad=NE, nz=NZ, vertical=SimpleNamespace(zz=np.ones((NZ, NC))),
         coe_c0_d=np.zeros(NE, int), coe_c1_d=np.ones(NE, int), w0_e_d=np.full(NE, 0.5), w1_e_d=np.full(NE, 0.5),
         edge_to_cell_uv=lambda u: (np.zeros((NZ, NC)), np.zeros((NZ, NC))))
@@ -70,3 +75,9 @@ def test_the_forecasts_rain_keeps_its_drops(written):
 
 def test_dry_air_gets_no_drops(written):
     assert np.all(written.got["nr"][:, 30:] == 0.0) and np.all(written.got["qr"][:, 30:] == 0.0)
+
+
+def test_a_recipe_can_keep_the_inner_models_drops(tmp_path, monkeypatch):
+    w = write(tmp_path, monkeypatch, StormRules(added_rain_has_forecast_drops=False))
+    np.testing.assert_allclose(drop_mm(w.got["qr"], w.got["nr"], w.rho)[:, 10:30], 2.4, rtol=1e-3)     # changed rain: as the window left it
+    np.testing.assert_allclose(w.got["nr"][:, :10], w.nr_old[:, :10], rtol=1e-6)

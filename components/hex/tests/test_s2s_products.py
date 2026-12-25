@@ -142,3 +142,24 @@ def test_era5_window_uses_end_accumulations_and_trapezoidal_states():
     # Initial six-hour rain belongs to the preceding interval and must be excluded.
     rain = [np.array([999.])] + [np.array([.75])] * 28
     np.testing.assert_allclose(reduce_window(np, rain, precipitation=True, days=7), 3)
+
+
+def test_a_wind_over_the_pole_is_on_each_grid_points_own_axes():
+    """One straight 10 m/s wind over the poles, given on each cell's own axes, comes back on the grid points' axes."""
+    import numpy as np
+    from woof.hex.s2s_products import product_grid, wind_turn
+
+    n = 40_000                                                     # evenly spread cells, about 110 km apart
+    k = np.arange(n) + 0.5
+    lat, lon = np.arcsin(1 - 2 * k / n), (np.pi * (1 + 5 ** 0.5) * k) % (2 * np.pi)
+
+    def components(la, lo):                                        # of the vector (10, 0, 0) along x
+        return -10 * np.sin(lo), -10 * np.sin(la) * np.cos(lo)
+    yy, xx, index = product_grid(np, lat, lon, 2)
+    u, v = (c[index] for c in components(lat, lon))
+    tu, tv = wind_turn(np, lat, lon, yy, xx, index)(u, v)
+    eu, ev = components(np.deg2rad(yy.ravel()), np.deg2rad(xx.ravel()))
+    polar = np.abs(yy.ravel()) >= 86
+    assert np.hypot(u - eu, v - ev)[polar].max() > 10              # unturned: what the maps showed
+    assert np.hypot(tu - eu, tv - ev)[polar].max() < 0.2
+    assert np.allclose(np.hypot(tu, tv), np.hypot(u, v), rtol=1e-5)

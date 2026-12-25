@@ -30,6 +30,8 @@ def fast_numerics(monkeypatch):
     monkeypatch.setattr(numerics, "_mode", "fast")
     monkeypatch.setenv(numerics.ENV, "fast")
     monkeypatch.setenv("GPUWM_NUMERICS", "fast")
+    # ... of 0.7.13 and before, which 0.7.15 keeps under this word; what fast mode adds has its own rows and tests.
+    monkeypatch.setenv("WOOF_HEX_FAST_DEFAULT", "0")
 
 
 def price(cells, card="rtx-5090", lts="shadow", **physics):
@@ -121,7 +123,7 @@ def test_the_global_plan_prices_the_shadow_it_will_run(tmp_path, monkeypatch):
     request = build_parser().parse_args([
         "mesh-plan", "--global-mesh", "--card", "rtx-5090", "--point", "41.5,-93.0", "--background-km", "240",
         "--fine-dx-m", "60000", "--radius-km", "800", "--forecast-arg=--fullstep-local-timestep",
-        "--out", str(out)])
+        "--forecast-arg=--fullstep-lts-mode=shadow", "--out", str(out)])
     assert mesh_plan_door.run_global_mesh(request) == 0
     import json
     fit = json.loads(out.read_text())["prediction_before_generation"]

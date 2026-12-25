@@ -42,8 +42,10 @@ import re
 import threading
 import time
 from pathlib import Path
+from types import MappingProxyType
 from typing import Callable, Mapping, Sequence
 
+from woof import earlier_cycle
 from woof import fetch_endpoints
 from woof import fetch_pool
 from woof import source_posting as rows
@@ -199,6 +201,13 @@ class PostingLoop:
     host, the others wait for its answer.
     """
 
+    #: A loop made without ``__init__`` (``PostingLoop.__new__``, as the
+    #: posting tests build one) stops on a late lead, as every loop did
+    #: before ``--when-late``, and holds no earlier cycle's lead.
+    when_late = earlier_cycle.STOP
+    earlier_plan = None
+    earlier: Mapping[int, earlier_cycle.Earlier] = MappingProxyType({})
+
     def __init__(self, window: readiness.Window, out: Path, *,
                  late_after_minutes: float | None = None,
                  wait_timeout_minutes: float | None = None,
@@ -206,8 +215,16 @@ class PostingLoop:
                  probe=None, now: Callable[[], datetime] | None = None,
                  sleep: Callable[[float], None] | None = None,
                  native_extras: Sequence[str] = (),
+                 when_late: str = earlier_cycle.STOP,
+                 earlier_plan: Callable | None = None,
                  progress=print) -> None:
         self.window = window
+        #: ``previous-cycle``: a late lead is taken from the cycle before
+        #: (:mod:`woof.earlier_cycle`) instead of stopping the fetch.
+        self.when_late = when_late
+        self.earlier_plan = earlier_plan
+        self.earlier: dict[int, earlier_cycle.Earlier] = {}
+        self._earlier_refused: dict[int, set] = {}
         self.out = Path(out)
         self.folder = self.out / POSTING_DIRNAME
         #: ``{name: sha256}`` of the files already here that match this
@@ -425,8 +442,12 @@ class PostingLoop:
         else:
             said += ("\n  what to do: launch the same command again once "
                      f"{'it' if lead_value is None else f'f{lead_value:03d}'} "
-                     "posts (it resumes from the fetched prefix), or raise "
-                     "[fetch] late_after_minutes for this source.")
+                     "posts (it resumes from the fetched prefix)")
+            if (lead_value is not None and lead_value != self.window.start_lead
+                    and self.when_late == earlier_cycle.STOP):
+                said += (", or add --when-late previous-cycle to finish now "
+                         "on the cycle before, which holds the same hours")
+            said += (", or raise [fetch] late_after_minutes for this source.")
         record = {
             # The code stays source_behind: every reader of failed.json
             # keys on it.  WHY the lead is not in is the cause.
@@ -456,6 +477,72 @@ class PostingLoop:
         if lead_value is not None:
             self._mark(lead_value, state="late")
         raise SourceBehind(said, record)
+
+    def _take_earlier(self, lead: int | None,
+                      need: readiness.Need | None = None) -> dict | None:
+        """The cycle before's answer for a lead that would stop the fetch.
+
+        ``None`` leaves the stop: the fetch was not asked for this, the lead
+        is the run's start, or no earlier cycle holds the hour.  Asked again
+        for a lead whose earlier file did not arrive, it goes one further back.
+        """
+
+        if (self.when_late != earlier_cycle.PREVIOUS_CYCLE or lead is None
+                or int(lead) == self.window.start_lead
+                or (need is not None and not (
+                    self._own(lead, need) and need.role == "first_boundary"))):
+            return None
+        lead = int(lead)
+        with self._lock:
+            refused = self._earlier_refused.setdefault(lead, set())
+            failed = self.earlier.pop(lead, None)
+            if failed is not None:
+                refused.add((failed.cycle, failed.lead))
+        found = earlier_cycle.find(self.window, lead, plan=self.earlier_plan,
+                                   probe=self.probe, now=self.now(),
+                                   refused=refused)
+        if found is None:
+            return None
+        with self._lock:
+            self.earlier[lead] = found
+        self.progress(f"{self.label}: f{lead:03d} is late; its hour is taken from "
+                      f"{found.cycle:%Y-%m-%dT%H}Z f{found.lead:03d}, which is posted")
+        return {"answer": readiness.POSTED, "endpoint": found.endpoint,
+                "url": None}
+
+    @property
+    def takes_earlier(self) -> bool:
+        return self.when_late == earlier_cycle.PREVIOUS_CYCLE
+
+    def from_earlier(self, lead: int) -> bool:
+        """Whether ``lead``'s files are, or will be, an earlier cycle's."""
+
+        return int(lead) in self.earlier or self._standing(lead)
+
+    def bring_earlier(self, lead: int, transfer) -> None:
+        """Put a late lead's files here from the cycle before (a legacy transport's).
+
+        ``transfer(leads, force, cycle=, out=, host=, settled=)`` is the
+        transport's own call; the lead is fetched beside this folder and its
+        files are dated for this run's cycle.
+        """
+
+        earlier = self.earlier.get(int(lead))
+        if earlier is None:
+            return
+        earlier_cycle.take_lead(
+            self.out, source=self.window.source, cycle=self.window.cycle,
+            lead=int(lead), earlier=earlier,
+            transfer=lambda folder: transfer(
+                (earlier.lead,), False, cycle=earlier.cycle, out=folder,
+                host=self.window.transport or earlier.endpoint, settled=None))
+
+    def _standing(self, lead: int) -> bool:
+        """Whether ``lead`` is here from an earlier cycle since a run before."""
+
+        return (self.when_late == earlier_cycle.PREVIOUS_CYCLE
+                and int(lead) != self.window.start_lead
+                and earlier_cycle.origin(self.out, lead) is not None)
 
     def check_stop(self) -> None:
         """Raise :class:`FetchStopped` once the run fetched for has ended."""
@@ -519,6 +606,9 @@ class PostingLoop:
         while True:
             now = self.now()
             if self.deadline is not None and now >= self.deadline:
+                taken = self._take_earlier(lead, need)
+                if taken is not None:
+                    return taken
                 self._stop(lead, last, cap=True, need=need)
             # An AWS mirror can finish before its planning allowance.  Its
             # positive answer, rather than the predicted time, opens the gate.
@@ -547,6 +637,9 @@ class PostingLoop:
                 return answer
             last = answer["answer"]
             if late is not None and now >= late:
+                taken = self._take_earlier(lead, need)
+                if taken is not None:
+                    return taken
                 self._stop(lead, last, need=need, url=answer.get("url"))
             if not announced:
                 self._announce(lead, expected, late, need)
@@ -651,6 +744,9 @@ class PostingLoop:
                            or need.role.startswith("supplement:"))
             if (covered and need.source == self.window.source
                     and int(lead) in self._seen):
+                continue
+            if self._own(lead, need) and self._standing(lead):
+                self._posted(int(lead), {"endpoint": None})
                 continue
 
             def ask(need=need):
@@ -796,10 +892,13 @@ class PostingLoop:
             if lead in self._seen:
                 return
             self._seen[lead] = answer.get("endpoint")
+            earlier = self.earlier.get(lead)
             self._mark(lead, state="posted",
                        first_seen_at=rows.instant(self.now()),
                        posted_when_first_asked=lead not in self._absent,
-                       endpoint=answer.get("endpoint"))
+                       endpoint=answer.get("endpoint"),
+                       **({} if earlier is None else
+                          {earlier_cycle.ENTRY_KEY: earlier.named()}))
 
     def __call__(self, lead: int) -> str | None:
         lead = int(lead)
@@ -817,6 +916,9 @@ class PostingLoop:
                     return self._seen[lead]
                 if lead in self._tried:
                     return None
+            if self._standing(lead):
+                self._posted(lead, {"endpoint": None})
+                return None
             row = self._rows[lead]
             answer = self._await(
                 lead, lambda: readiness.lead_answer(
@@ -841,6 +943,9 @@ class PostingLoop:
         row = self._rows[int(lead)]
         expected = readiness.parse_instant(row.get("expected_at"))
         if int(lead) in self._seen:
+            return True
+        if self._standing(lead):
+            self._posted(int(lead), {"endpoint": None})
             return True
         if (not fetch_endpoints.policy_uses_aws(self.window.source)
                 and expected is not None
@@ -898,10 +1003,14 @@ class PostingLoop:
         with self._lock:
             asked = self._unheard_url.get(named)
         if self.deadline is not None and now >= self.deadline:
+            if self._go_earlier(named):
+                return
             self._stop(named, answer, cap=True, error=error, url=asked)
         lates = [readiness.parse_instant(self._rows[lead].get("late_at"))
                  for lead in ([named] if absent else leads)]
         if all(late is not None and now >= late for late in lates):
+            if self._go_earlier(named):
+                return
             if (unheard is None and not absent
                     and isinstance(error, fetch_endpoints.TransferRefusal)):
                 # The host said the lead is posted and every endpoint then
@@ -926,6 +1035,18 @@ class PostingLoop:
             for lead in leads:
                 self._seen.pop(lead, None)
                 self._tried.pop(lead, None)
+
+    def _go_earlier(self, lead: int) -> bool:
+        """Whether a lead whose transfer failed goes on from the cycle before."""
+
+        taken = self._take_earlier(lead)
+        if taken is None:
+            return False
+        with self._lock:
+            self._seen.pop(int(lead), None)
+            self._tried.pop(int(lead), None)
+        self._posted(int(lead), taken)
+        return True
 
     # ------------------------------------------------------------------
     # markers
@@ -973,6 +1094,12 @@ class PostingLoop:
         }
         if composed:
             marker["composed"] = [dict(item) for item in composed]
+        # Only a loop that takes late leads from the cycle before has any:
+        # under "stop" every lead is the run's own cycle's.
+        origin = (earlier_cycle.origin(self.out, lead) if self.takes_earlier
+                  else None)
+        if origin is not None:
+            marker[earlier_cycle.ENTRY_KEY] = origin
         from woof.ingest.stream_resume import preserve_posted_marker
         marker = preserve_posted_marker(marker)
         path = self.folder / marker_name(lead)
@@ -983,9 +1110,11 @@ class PostingLoop:
                    endpoint=endpoint)
         size = sum(int(item.get("bytes") or 0) for item in objects)
         self.progress(f"{self.label}: f{lead:03d} "
-                      + posting_note(row.get("expected_at"),
-                                     row.get("first_seen_at"),
-                                     bool(row.get("posted_when_first_asked")))
+                      + (f"is {origin['cycle']} f{int(origin['lead']):03d}, the same hour"
+                         if origin is not None else
+                         posting_note(row.get("expected_at"),
+                                      row.get("first_seen_at"),
+                                      bool(row.get("posted_when_first_asked"))))
                       + f"; {size / 1e6:.0f} MB verified")
         return path
 

@@ -229,10 +229,11 @@ impl<'a> Flow<'a> {
     /// With no latitudes and longitudes for the grid, east is right and north
     /// is up, the direction arrows' rule for an unprojected map.
     fn earth_to_pixels(&self, idx: usize, u: f64, v: f64) -> Option<(f64, f64)> {
-        let Some(lat_lon) = self
-            .overlay
-            .direction_projection
-            .as_deref()
+        let projection = self.overlay.direction_projection.as_deref();
+        // A flat model plane's "degrees" are kilometres: every point has an
+        // east, and a kilometre east is a kilometre.
+        let flat = projection.is_some_and(|projection| projection.projection.is_cartesian());
+        let Some(lat_lon) = projection
             .map(|projection| projection.lat_lon.as_slice())
             .filter(|lat_lon| lat_lon.len() > idx)
         else {
@@ -240,13 +241,13 @@ impl<'a> Flow<'a> {
         };
         let (lat, _) = lat_lon[idx];
         let lat = lat as f64;
-        if !lat.is_finite() || lat.abs() > 89.9 {
+        if !lat.is_finite() || (!flat && lat.abs() > 89.9) {
             return None;
         }
         let (pi, li) = self.axis_rates(idx, lat_lon, true)?;
         let (pj, lj) = self.axis_rates(idx, lat_lon, false)?;
         // (lon, lat) rates of the wind, degrees per unit time up to 180 / (pi R)
-        let (dlon, dlat) = (u / lat.to_radians().cos(), v);
+        let (dlon, dlat) = (if flat { u } else { u / lat.to_radians().cos() }, v);
         // grid-coordinate rates g with [li lj] g = (dlon, dlat)
         let det = li.0 * lj.1 - lj.0 * li.1;
         if !(det.abs() > 1.0e-12) {

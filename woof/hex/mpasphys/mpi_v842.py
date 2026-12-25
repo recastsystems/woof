@@ -6,6 +6,8 @@ module moves owner words; the native/CUDA routines retain all field maths.
 """
 from __future__ import annotations
 
+from ..graph_launches import launches as _graph_launches
+
 from copy import copy
 from dataclasses import fields, is_dataclass
 from datetime import datetime, timezone
@@ -136,7 +138,7 @@ def round_sequence(
     """
     law = _ROUND_LAWS.get(getattr(config, 'dycore_variant', None))
     if law is not None:
-        return law(config, species, regional=regional)
+        return law(config, species, regional=regional, width=width)
     from ..integration import RKSchedule
     from ..cuda_transport_v841 import limiter_species_per_pass
     schedule = RKSchedule.from_mpas(float(config.config_dt),
@@ -160,12 +162,22 @@ def round_sequence(
     return sequence[:-1] + ('P', sequence[-1])
 
 
-def _fork_round_sequence(config, species, *, regional=False):
+def fork_limiter_width(dycore, tables):
+    """The fork limiter's species a pass, one number for every rank (cuda_monotonic_rrfs.rank_species_per_pass); None
+    on MPAS-A v8.4.2's dynamics, whose width the door chooses."""
+    if getattr(dycore.config, 'dycore_variant', None) not in _ROUND_LAWS:
+        return None
+    from ..cuda_monotonic_rrfs import rank_species_per_pass
+    species, levels = map(int, dycore.atmosphere.state.scalars.shape[:2])
+    return rank_species_per_pass(species, levels, [(int(t.n_local_cells), int(t.n_local_edges)) for t in tables])
+
+
+def _fork_round_sequence(config, species, *, regional=False, width=None):
     """The RRFS fork dycore's rounds, in the order cuda_driver_rrfs issues them (MPAS-Model-rrfs atm_srk3 at 1d6e370e).
 
     Two differences from v8.4.2's law. (1) The fork's limited stage-3 transport (atm_advance_scalars_mono_work,
     mpas_atm_time_integration.F:4180-4902; cuda_monotonic_rrfs) exchanges scalars_old once (D) and then the two
-    scale factors once per species (E) inside its species loop, where v8.4.2 batches the limiter in fct_parts.
+    scale factors inside its species loop (E), once for each ``width`` species (fork_limiter_width; None: native's one).
     (2) Without split transport each dynamics RK stage transports its scalars right after its stage-entry B
     (atm_srk3:1403-1433, one D per stage) and there is no scalar-stage loop or publish D.
 
@@ -186,7 +198,7 @@ def _fork_round_sequence(config, species, *, regional=False):
             dynamics_splits=splits)
     splits = int(config.config_dynamics_split_steps) if split else 1
     advect = bool(config.config_scalar_advection)
-    limiter = (['D'] + ['E'] * int(species)
+    limiter = (['D'] + ['E'] * -(-int(species) // max(1, int(width or 1)))
                if advect and bool(config.config_monotonic or config.config_positive_definite) else [])
     sequence = []
     for _ in range(splits):
@@ -274,7 +286,8 @@ class RankExecution:
         self.transport = MpiHaloTransport(self.comm, self.tables, xp=dycore.cp,
                                          field_indices=self.field_indices)
         sequence = round_sequence(dycore.config, dycore.atmosphere.state.scalars.shape[0],
-                                  regional=dycore.regional_v841 is not None)
+                                  regional=dycore.regional_v841 is not None,
+                                  width=fork_limiter_width(dycore, self.tables))
         self.exchanger = SameHostHaloExchanger(self.tables[self.rank], self.transport,
                                                expected_sequence=sequence)
         mask = interior_edges(self.inputs[0].arrays['cellsOnEdge'],
@@ -287,8 +300,13 @@ class RankExecution:
         finish = coupling.post_transport
 
         def post_transport(**values):
+            from ..cuda_transport_fast_v841 import _transport_inline_overlap_admitted
+            inside = {}
+            if hasattr(coupling, 'form_source_baseline') and _transport_inline_overlap_admitted(self.exchanger):
+                # WOOF_HEX_FAST_TR_OVERLAP: it reads the step's start level alone, so it runs while P travels.
+                inside['interior_work'] = lambda: coupling.form_source_baseline(values['outer_state'])
             self.exchanger.round_physics_candidate(SimpleNamespace(
-                state=values['state'], saved=values['saved']))
+                state=values['state'], saved=values['saved']), **inside)
             return finish(**values)
 
         post_transport._issues_round_p_first = True
@@ -326,7 +344,7 @@ class RankExecution:
 
     def receipt(self):
         return dict(schema='mpas-native-mpi-v1', rank=self.rank, ranks=len(self.partitions),
-            transport='MPI host bytes', graphs=False,
+            transport='MPI host bytes', graphs=_graph_launches(), cpu_affinity=getattr(self, 'cpu_affinity', None),
             parallelism=f'{len(self.partitions)} MPI processes, one GPU per process',
             owned_cells=self.partition.n_owned_cells,
             step_wall_seconds=self.step_times,

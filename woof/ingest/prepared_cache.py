@@ -29,6 +29,7 @@ import errno
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 from types import MappingProxyType, SimpleNamespace
@@ -38,6 +39,7 @@ import uuid
 import numpy as np
 
 from woof.checkpoint_identity import CONFIG_DIAGNOSTIC_FIELDS
+from woof.ingest.leaf_water import FIELDS as _LEAF_WATER
 from woof.vertical_contract import (
     validate_coordinate_shapes,
     validate_explicit_eta_grid,
@@ -60,6 +62,7 @@ _MET_REQUIRED = frozenset({
     "LANDSEA", "SKINTEMP", "T2", "U10", "V10",
 })
 _LEGACY_HRRR_SOIL = frozenset({"SOILT", "SOILW"})
+_ICE_COLUMN = frozenset({"ICE_SOILT"})
 _MET_OPTIONAL = frozenset({
     "SST", "XICE", "SEAICE", "SNOW", "SNOW_EC", "SNOWH",
     "VEGFRA",
@@ -69,6 +72,12 @@ _MET_OPTIONAL = frozenset({
     # The source's low/middle/high cloud cover (HRRR wrfnat LCDC/MCDC/HCDC,
     # percent): the initial CLDFRA's cover.
     "LCDC", "MCDC", "HCDC",
+    # The source's own sea-ice thickness (m, 0 where it has none): the
+    # sea-ice model starts from it.
+    "ICETK",
+    # The water on the source's leaves (kg m-2): the land model starts with
+    # it (woof.ingest.leaf_water).
+    *_LEAF_WATER,
 })
 _CANONICAL_SURFACE_REQUIRED = frozenset({
     "TSK", "TSLB", "SMOIS", "SH2O", "TMN", "SEAICE", "XLAND",
@@ -293,11 +302,6 @@ DEFAULT_TOLERANT_IDENTITY_FIELDS = frozenset({
     "run.windfarm_overlap_method",  # pre-port path at 4
     "run.windfarm_induction",  # pre-port path at 0 (-1 resolves to it under wrf_471)
     "run.windfarm_deg",  # pre-port path at 0.0
-    "run.tslist",  # pre-port path at ''
-    "run.ts_buf_size",  # pre-port path at 200
-    "run.max_ts_locs",  # pre-port path at 5
-    "run.max_ts_level",  # pre-port path at 15
-    "run.tslist_unstagger_winds",  # pre-port path at False
     "run.windturbines_spec",  # pre-port path at 'none'
     "run.td_turbgridid",  # pre-port path at -1
     "run.td_hubheight",  # pre-port path at 100.0
@@ -629,8 +633,9 @@ DEFAULT_TOLERANT_IDENTITY_FIELDS = frozenset({
     # opt_runsrf/opt_runsub split (absent = 0 = the stock opt_run pair):
     "run.opt_runsrf", "run.opt_runsub",
     "run.soiltstep", "run.noahmp_output", "run.noahmp_acc_dt",
-    # RUC (6153ea505); flag_sm_adj is documented as not applied by
-    # ingest/ruc_soil.py. Disabled stochastic consumers preserve old inputs:
+    # RUC (6153ea505); flag_sm_adj is read by the soil start
+    # (ingest/ruc_soil.py), and its default 0 is the start every header
+    # without the field has. Disabled stochastic consumers preserve old inputs:
     "run.flag_sm_adj", "run.mosaic_lu", "run.mosaic_soil", "run.spp_lsm",
     "run.spp_conv", "run.spp_pbl",
     # Radiation (61903f124, 986db3bf2, 33694a95b, 8c0211eb0); rdmaxalb
@@ -723,11 +728,9 @@ DEFAULT_TOLERANT_IDENTITY_FIELDS = frozenset({
     # header and is compared strictly: its prepared state carries chem_<row>
     # fields and chem boundary tables a chem-off cache does not.
     "run.chem_sets", "run.chem_sources",
-    # The isobaric ground floor (experimental, opt-in), on argument (b):
-    # false (the default) is real.exe's stencil, exactly what every prepared
-    # state before the field was built with.  A tree prepared with it on
-    # holds true in its header and is compared strictly: its start and every
-    # boundary table on an isobaric source differ above the lowest levels.
+    # The isobaric ground floor: the default since 3.0.20.  A tree prepared
+    # before that was built with real.exe's stencil and still serves; one
+    # that names a value in its header is compared strictly.
     "run.vinterp_ground_floor",
     # The downscaled child's relaxation time scale and w treatment, on
     # argument (c): both choose how the FORECAST applies the boundary
@@ -1054,6 +1057,13 @@ PREPARATION_INERT_RUN_FIELDS = SFIRE_PREPARATION_INERT_RUN_FIELDS | frozenset({
     # Theta relaxed on inflow cells only: read when the forecast relaxes the
     # zone (lateral_bc.outflow_free_bit), never while tables are prepared.
     "run.relax_theta_inflow_only",
+    # Station time series sample the running forecast and write text files:
+    # preparation reads none of these, and a tree prepared through 3.0.19
+    # states WRF's max_ts_locs = 5 where the default is now every station.
+    "run.tslist", "run.ts_buf_size", "run.max_ts_locs", "run.max_ts_level",
+    "run.tslist_unstagger_winds",
+    # The outflow edge: read when the forecast steps, never by preparation.
+    "run.lbc_outflow",
     # The slab snow switch is read by forecast physics only; preparation
     # writes the same initial snow fields under either value. It remains
     # part of the slab checkpoint identity.
@@ -1138,6 +1148,12 @@ PREPARATION_INERT_RUN_FIELDS = SFIRE_PREPARATION_INERT_RUN_FIELDS | frozenset({
     # stay in the restart and trajectory identity.
     "run.mynn_boulac_down_sign", "run.mynn_fixes_v61", "run.pbl_boulac_down_sign",
     "run.ntiedtke_dry_mass_coupling",
+    "run.cumulus_dry_mass_coupling",
+    "run.cumulus_rain_ends_with_hold",
+    "run.gf_closed_column",
+    "run.tiedtke_closed_budget", "run.kf_closed_heat",
+    "run.sas_closed_budget", "run.nscv_closed_budget",
+    "run.shallow_dry_mass_coupling", "run.uwshcu_surface_rain",
     "run.wsm3_conservative_surface", "run.wsm5_conservative_surface",
     "run.wsm6_conservative_surface", "run.wsm7_conservative_surface",
     "run.wdm6_conservative_surface", "run.noahmp_melt_reset_esat",
@@ -1268,6 +1284,14 @@ PREPARATION_INERT_RUN_FIELDS = SFIRE_PREPARATION_INERT_RUN_FIELDS | frozenset({
     "run.starting_time_step", "run.starting_time_step_den",
     "run.max_time_step", "run.max_time_step_den",
     "run.min_time_step", "run.min_time_step_den",
+    # The model step and its acoustic count, in both spellings the domain
+    # document carries: preparation writes a start and boundary values at
+    # their own times, in seconds, and reads neither.  Breakage this closes:
+    # a forecast its step made unstable could not go on from its checkpoint
+    # at a shorter one, because the prepared bundle it reads named the old.
+    # The step stays in the restart and trajectory identity.
+    "run.dt", "run.time_step_sound",
+    "time_step", "time_step_fract_num", "time_step_fract_den",
     # The adaptive clock's substep floor, on the same argument: only the
     # clock reads it, once per root step of the forecast, and the forecast
     # doors set it after the cache is read.
@@ -1298,6 +1322,7 @@ PREPARATION_INERT_RUN_FIELDS = SFIRE_PREPARATION_INERT_RUN_FIELDS | frozenset({
     "run.chemdt", "run.kemit", "run.biomass_burn_opt",
     "run.plumerisefire_frq", "run.dust_opt", "run.seas_opt",
     "run.dmsemis_opt", "run.wetscav_onoff", "run.chem_conv_tr",
+    "run.conv_tr_wetscav",
     "run.vertmix_onoff", "run.aer_ra_feedback", "run.aer_op_opt",
     "run.dust_alpha", "run.dust_gamma", "run.dust_smtune", "run.dust_ustune",
     "run.mynn_chem_vertmx", "run.fire_emission_mode",
@@ -1362,6 +1387,7 @@ PREPARATION_INERT_RUN_FIELDS = SFIRE_PREPARATION_INERT_RUN_FIELDS | frozenset({
     # the prepared initial state and boundary tables are the same under
     # every value.  They stay in the experiment fingerprint and the
     # restart identity when moved.
+    "run.cldovrlp", "run.idcor",
     "run.swint_opt", "run.aer_opt", "run.couple_farms", "run.cu_rad_feedback", "run.rrtmg_aer3_source",
     # The aer_opt = 2 user-aerosol controls (woof/config.py
     # AER_OPT2_RUN_KEYS), on the same argument: only the legacy RRTMG
@@ -1589,6 +1615,30 @@ def cache_writer_version(header) -> str:
     return version if isinstance(version, str) and version else UNSTAMPED_WRITER
 
 
+def refuse_old_southern_winds(header, projection, config="CONFIG.toml") -> None:
+    """Refuse a southern Lambert or polar cache that 3.0.19 or older wrote.
+
+    THE BREAKAGE THIS PREVENTS: those versions turned the start's and the
+    edges' winds with geogrid's SINALPHA, which has the northern sign there: up
+    to 21.8 degrees off at Buenos Aires.  The fast default refuses the tree by
+    its stored SINALPHA; strict numerics store geogrid's word, so the version
+    is all that tells the two apart.
+    """
+
+    if (projection is None or str(projection.map_proj).lower() not in ("lambert", "polar")
+            or float(projection.truelat1) >= 0.0):
+        return
+    writer = cache_writer_version(header)
+    parts = re.match(r"(\d+)\.(\d+)\.(\d+)", writer)
+    if writer != UNSTAMPED_WRITER and (parts is None or tuple(map(int, parts.groups())) >= (3, 0, 20)):
+        return
+    raise PreparedCacheMismatchError(
+        f"this southern grid was prepared by {writer}, which turned its winds the wrong way "
+        "(corrected in 3.1.0). Prepare it again with this command, which makes a new run folder:\n"
+        f"  woof go {config} --prepare-only\n"
+        "Leave --prepare-only out to run the forecast at once.")
+
+
 def compare_prepared_domain_config(cached, live, *, not_in_use=None
                                    ) -> tuple[list[str], list[str]]:
     """``(tolerated, differing)`` field paths between two domain identities.
@@ -1770,7 +1820,10 @@ def _prepared_met_names(met, *, surface=None) -> tuple[str, ...]:
         raise TypeError("prepared met input must expose a fields mapping") from exc
     met_required = _MET_REQUIRED | (
         _LEGACY_HRRR_SOIL if surface is None else frozenset())
-    met_names = tuple(sorted((met_required | _MET_OPTIONAL) & available))
+    # The source's ice temperatures belong to the soil it gives: without them
+    # a surface solved later would start its ice on WRF's line.
+    optional = _MET_OPTIONAL | (_ICE_COLUMN if surface is None else frozenset())
+    met_names = tuple(sorted((met_required | optional) & available))
     missing_met = sorted(met_required - set(met_names))
     if missing_met:
         raise KeyError(
@@ -2290,6 +2343,7 @@ class CachedInitialResult:
     surface_pressure: np.ndarray
     surface_qv: np.ndarray
     hydrometeor_initialization: Mapping[str, object]
+    surface_temperature: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -2579,6 +2633,8 @@ class PreparedCacheStream:
                     base_arrays.append(field.name)
             writer.add("result/surface_pressure", initial_result.surface_pressure)
             writer.add("result/surface_qv", initial_result.surface_qv)
+            if getattr(initial_result, "surface_temperature", None) is not None:
+                writer.add("result/surface_temperature", initial_result.surface_temperature)
 
             met_names = _prepared_met_names(met, surface=surface)
             for name in met_names:
@@ -2722,6 +2778,10 @@ class PreparedCacheStream:
                     f"the head names user metadata {key!r} for its seal to "
                     "complete, and holds no mapping under it to extend")
         self._seal_completes = tuple(completes)
+        # A continuation prepares a stored start again: the folders and
+        # versions it records are the first machine's (stream_resume).
+        from woof.ingest.stream_resume import held_cache_facts
+        self.identity, cache_metadata = held_cache_facts(self.identity, cache_metadata)
         self._metadata = cache_metadata
         head = {
             "identity": _json_copy(self.identity),
@@ -3754,6 +3814,8 @@ def restore_prepared_cache(path, *, expected_identity, cfg, static,
         state=state, coord=coord, base=base,
         surface_pressure=reader.read_array("result/surface_pressure"),
         surface_qv=reader.read_array("result/surface_qv"),
+        surface_temperature=(reader.read_array("result/surface_temperature")
+                             if "result/surface_temperature" in reader.arrays else None),
         hydrometeor_initialization=MappingProxyType(
             metadata.get("hydrometeor_initialization", {})))
     receipt = {

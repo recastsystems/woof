@@ -94,6 +94,7 @@ import re
 import threading
 import uuid
 import zipfile
+import zlib
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
@@ -101,8 +102,9 @@ from pathlib import Path
 import numpy as np
 
 from woof import perf_timing
-from woof.io.parallel_npz import write_npz
+from woof.io import parallel_npz
 from woof.mp_generations import microphysics_algorithm_identity
+from woof.io import restart_continuation
 from woof.checkpoint_identity import (
     CONFIG_DIAGNOSTIC_FIELDS,
     CUMULUS_ALGORITHM_IDENTITIES,
@@ -173,6 +175,7 @@ from woof.state_serialization_contract import (
     CHECKPOINT_ONLY_STATE,
     FEEDBACK_BASE_ATTRS,
     FEEDBACK_GEOGRAPHY_ATTRS,
+    FEEDBACK_TERRAIN_ATTRS,
     CHEM_DIAG_PREFIX,
     CHEM_STATE_PREFIX,
     CHEM_TIME_PREFIX,
@@ -500,6 +503,7 @@ STATE_REBUILT_ATTRS = frozenset({
     "_misc_print_window", "_misc_print_origin", "_misc_print_records",
     "_native_nwp_prepared",  # set before every NWP sample; no cross-step authority
     "_nwp_itimestep",  # imposed from the restored DomainClock before stepping
+    "_history_window",  # the same clock's history alarm, imposed before stepping
     "qke_adv0",
     "tr_qc0", "tr_qi0", "tr_qs0",
     "tr17_10", "tr17_20", "tr17_30", "tr17_40",
@@ -571,6 +575,9 @@ STATE_INFRA_ATTRS = frozenset({
     # A primed strict transport inventory may precede its first acoustic
     # producer. Persisted by the optional wrf_mass_carriers_cold header.
     "_wrf_mass_carriers_cold",
+    # The configuration's bucket_mm beside the counters it belongs to
+    # (DomainState sets it on every build).
+    "_bucket_mm",
     # What a two-way child's moves replaced in this parent's precipitation
     # totals (woof.core.nest_rain_relocation): a record the products read,
     # not model state. Persisted by the optional rain_relocation_moves header.
@@ -684,6 +691,7 @@ STATE_INFRA_ATTRS = frozenset({
     # clock spec already carries -- and a second copy is a second thing
     # that can disagree.
     "domain_start_offset",
+    "_interval_origin",  # from the same clock spec, by the same refresh
     # mp_physics=50 (P3).  WRF's itimestep, which the adapter maintains
     # lazily on the state (woof/core/p3.py, the ``it`` block).  It is a
     # plain int, not an array, and it is CLOCK-DERIVED rather than dropped:
@@ -874,6 +882,12 @@ _DIAGNOSTIC_GATED_DRIVER_FIELDS = {
 }
 
 
+#: The ocean's round-off carries (woof.ocean.mixed_layer.carry_fields): each is below half a unit in the last place
+#: of the field it belongs to.  A checkpoint of an older build, or one that crosses numerics modes, lacks them or holds
+#: them unasked; zero is then that checkpoint's own state, so the resume starts them there instead of refusing.
+_ROUND_OFF_CARRIES = ("_pwp_tlo", "_pwp_slo", "_oml_tlo", "_oml_hlo")
+
+
 def _diagnostic_gated_field_changes(stored_fields, header, driver) -> dict:
     """``{name: "dropped" | "initialised"}`` for the gated planes a resume's
     diagnostic switch moved.
@@ -891,10 +905,17 @@ def _diagnostic_gated_field_changes(stored_fields, header, driver) -> dict:
         if stored_has != allocated_by(config):
             continue
         changes[name] = "dropped" if stored_has else "initialised"
+    for name in _ROUND_OFF_CARRIES:
+        if (name in stored_fields) != (name in driver.fields):
+            changes[name] = "dropped" if name in stored_fields else "initialised"
     return changes
 
 
 def _diagnostic_gated_note(name, change, header) -> str:
+    if name in _ROUND_OFF_CARRIES:
+        return (f"note: the checkpoint has no fields/{name} (the ocean's digits below one binary32 word); started at zero"
+                if change == "initialised" else
+                f"note: fields/{name} in the checkpoint is not used by this numerics mode; dropped")
     switch = _DIAGNOSTIC_GATED_DRIVER_FIELDS[name][0]
     written = (header.get("config") or {}).get(switch, 0)
     if change == "dropped":
@@ -1102,7 +1123,7 @@ REBUILT_SCRATCH_SLOTS = frozenset({
     # before every launch (PhysicsDriver._run_gfs_pbl). They are work,
     # and have no state to carry across a checkpoint.
     "gfs_pbl_z",
-    "ntu_theta", "ntu_pii", "ntu_dz", "ntu_z8w", "ntu_workspace",
+    "ntu_theta", "ntu_pii", "ntu_dz", "ntu_z8w", "ntu_rho_dry", "ntu_workspace",
     "diff1_theta_work",
     "mp_theta_m_qv_before",  # rebuilt before each moist-thermal MP call
     "mp_theta_m_base",  # batch column packing rebuilds this from immutable thb
@@ -1117,6 +1138,7 @@ REBUILT_SCRATCH_SLOTS = frozenset({
     # before every call, and the radiation radii's theta/Exner work, filled before every radiation call.
     "mp_tempo_absent_nc", "mp_tempo_absent_nwfa", "mp_tempo_absent_nifa", "mp_tempo_absent_ng",
     "mp_tempo_absent_volg", "gfs_rad_theta", "gfs_rad_exner", "gfs_rad_zero",
+    "mp_tempo_land",  # the land mask TEMPO's droplet number reads, written before every call
     "mp_thompson_temperature",
     "mp_thompson_frozen_reference_density",
     "mp_thompson_frozen_reference_temperature",
@@ -1274,6 +1296,9 @@ REBUILT_SCRATCH_SLOTS = frozenset({
     # in the serialized fields.
     "boulac_rho", "boulac_moist", "boulac_rublten", "boulac_rvblten",
     "boulac_rthblten", "boulac_rqvblten", "boulac_rqcblten",
+    # The surface heat a PBL, the mixing of a run without one, or an ocean on high water reads (woof.core.pbl_budget): written
+    # from HFX before every read.
+    "pbl_land_heat_flux",
 })
 
 def _registered_column_rebuilt_slots():
@@ -1815,9 +1840,8 @@ RADIATION_CALLABLE_CONTAINERS = frozenset({
     # Legacy-RRTMG adapter containers, all rebuild-on-load: _C (the LW
     # coefficient dict) and _sw_tables/_cuda_sw/_ozone_climo are
     # digest-checked deterministic loads of packaged assets performed at
-    # construction (never mutated per call); _night_outputs is a
-    # per-radiation-call product fully rebuilt before every consumption.
-    "_C", "_sw_tables", "_cuda_sw", "_ozone_climo", "_night_outputs",
+    # construction (never mutated per call).
+    "_C", "_sw_tables", "_cuda_sw", "_ozone_climo",
     # _ozone is the woof.ingest.wrf_ozone MODULE reference (its globals
     # include cached climatology arrays); modules are code, not state.
     "_ozone",
@@ -3270,6 +3294,8 @@ def _drop_default_radiation_port_keys(values: dict) -> None:
     """
     from woof.config import drop_inactive_radiation_port_keys
     drop_inactive_radiation_port_keys(values)
+    if values.get("ra_call_offset", 0) == 0:
+        values.pop("ra_call_offset", None)
     # WRF v4.8.0 dynamic lightning controls, read by nothing while it is off.
     from woof.core.dyn_lightning import drop_default_dyn_lightning
     drop_default_dyn_lightning(values)
@@ -3658,9 +3684,12 @@ def _drop_inert_chem_block(values: dict) -> None:
         values.pop(key, None)
 
 
-#: The smoke fork's chem keys at the value every earlier chem run held.
+#: The smoke fork's chem keys at the value every earlier chem run held, and
+#: conv_tr_wetscav, which is read only where chem_conv_tr is above 0; that key
+#: is always echoed.
 CHEM_FORK_RUN_DEFAULTS = {"simple_dir_fdb": 0, "enh_vermix": False,
-                          "flam_part": -1.0, "aer_drydep_opt": 0}
+                          "flam_part": -1.0, "aer_drydep_opt": 0,
+                          "conv_tr_wetscav": 1}
 
 
 def _drop_inert_fire_block(values: dict) -> None:
@@ -3717,8 +3746,14 @@ _URBAN_DIGEST_FIELDS = ("sf_urban_physics", "use_wudapt_lcz", "num_urban_hi",
                         "urban_ucm_generation", "urban_treeoption", "urban_ttscheme", "urban_fvg", "urban_table_dir")
 
 
-def _configuration_fingerprint(cfg) -> str:
+def _configuration_fingerprint(cfg, *, fixed_step: bool = True) -> str:
+    """The run settings' digest; ``fixed_step=False`` leaves the step out,
+    for the comparison of two fixed-step runs (a restart may change it)."""
     values = _configuration_digest_values(dataclasses.asdict(cfg))
+    if not fixed_step:
+        from woof.core.model import RESTART_STEP_RUN_FIELDS
+        for name in RESTART_STEP_RUN_FIELDS:
+            values.pop(name, None)
     if values.get("use_adaptive_time_step"):
         # A LIVE dt is not part of what the run IS -- it is where the
         # controller happened to be at the instant the checkpoint was
@@ -3767,20 +3802,21 @@ def _thompson_table_identity(path) -> dict:
     construct the header.
     """
     from woof.core.thompson_contract import (
-        CLASSIC_TABLE_ASSETS,
-        TABLE_SET_ID,
         WRF_REFERENCE_COMMIT,
         WRF_REFERENCE_VERSION,
+        classic_identity,
         validate_table_assets,
     )
 
     assets = validate_table_assets(path)
-    if assets != CLASSIC_TABLE_ASSETS:
+    # WRF's set, or the one this machine's card made (thompson_contract.CARD_TABLE_ASSETS).
+    held, table_set = classic_identity(path)
+    if assets != held:
         raise RestartManifestError(
             "validated Thompson table assets are not the canonical set")
     return {
         "schema": 1,
-        "table_set": TABLE_SET_ID,
+        "table_set": table_set,
         "wrf_version": WRF_REFERENCE_VERSION,
         "wrf_commit": WRF_REFERENCE_COMMIT,
         "assets": [
@@ -4316,8 +4352,7 @@ def physics_setup_identity(state, cfg) -> dict:
         # asked for -- stay bound in both cases, which is the part that
         # says "radiation every 12 minutes" and must not change across a
         # resume.
-        derived = ("radt_seconds", "stepra", "cudt_seconds", "stepcu",
-                   "bldt_seconds", "stepbl")
+        derived = CADENCE_FROM_THE_STEP
         adaptive = bool(getattr(cfg, "use_adaptive_time_step", False))
         for name in ("bldt_seconds", "stepbl", "radt_minutes",
                      "radt_seconds", "stepra", "cudt_minutes",
@@ -4586,7 +4621,7 @@ def _feedback_manifest(state):
         from woof.core.nest_operands import NestWindowSource
         source = NestWindowSource(state)
         manifest.update({f"feedback_base/{name}": source.array(name)
-                         for name in FEEDBACK_BASE_ATTRS})
+                         for name in state._setup_feedback_base})
     if getattr(state, "_setup_feedback_geography", None) is not None:
         from woof.core.nest_operands import NestWindowSource
         source = NestWindowSource(state)
@@ -5433,6 +5468,27 @@ def _restart_payload(path, state, cfg, *, run_trackers=None,
     return path, payload
 
 
+def compresses_checkpoints() -> bool:
+    """Whether a checkpoint is written compressed: yes, on every core.
+
+    The arrays read back bit for bit either way.  An exact run keeps the
+    uncompressed archive, whose bytes are compared; an external
+    ``WOOF_RESTART_ZIP_TOOL`` is handed one; ``WOOF_RESTART_COMPRESS=0``
+    asks for one.
+    """
+
+    from woof import correct_mode
+    return not (correct_mode.STRICT or os.environ.get("WOOF_RESTART_ZIP_TOOL")
+                or os.environ.get("WOOF_RESTART_COMPRESS", "").strip() == "0")
+
+
+def write_npz(path, payload: dict) -> int:
+    """Write one checkpoint's arrays, compressed where :func:`compresses_checkpoints` says."""
+
+    writer = parallel_npz.write_compressed_npz if compresses_checkpoints() else parallel_npz.write_npz
+    return writer(path, payload)
+
+
 def _publish_restart_payload(path: Path, payload: dict) -> Path:
     """Write one prepared restart archive and make it durable."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -5444,7 +5500,8 @@ def _publish_restart_payload(path: Path, payload: dict) -> Path:
     try:
         # np.savez's archive, byte for byte, CRC'd on every core instead of
         # one (woof.io.parallel_npz: the 3 km DA legs' np.savez ran on one
-        # core, 16-68 s a member when six legs ended together).
+        # core, 16-68 s a member when six legs ended together), or the same
+        # arrays compressed on every core.
         write_npz(temp, payload)
         compressor = os.environ.get("WOOF_RESTART_ZIP_TOOL")
         if compressor:
@@ -5499,7 +5556,7 @@ def _load_restart(path, *, with_arrays: bool):
         raise
     except FileNotFoundError:
         raise
-    except (zipfile.BadZipFile, OSError, EOFError, ValueError) as exc:
+    except (zipfile.BadZipFile, zlib.error, OSError, EOFError, ValueError) as exc:
         raise RestartMismatchError(
             f"woof restart file {path} is unreadable (truncated or "
             "corrupt archive â€” likely an interrupted copy or a crash "
@@ -5644,35 +5701,49 @@ def resume_hailcast_version(header: Mapping, cfg, path) -> str:
     return stored
 
 
-#: Why a checkpoint pins the time step, and what to do instead.  Printed
-#: when a resume changes ``dt`` (3 Dec 2026: a 200 m run could not move
-#: from a 1 s to a 1.25 s step at an hourly checkpoint, and nothing said
-#: why or what to do).
-DT_RESTART_NOTICE = (
-    "Why the time step is pinned: on a fixed step, the resumed run counts "
-    "the steps already taken as (time since start) / (step).  That count "
-    "is what the physics schedule runs on (radiation, cumulus and the "
-    "other every-N-steps calls), so with a different step it would be a "
-    "number of steps that were never taken.  The checkpoint's state was "
-    "also made by the old step's acoustic substeps and boundary timing.  "
-    "No continued run with a changed step has been checked for stability "
-    "and correctness, so it is refused.  What to do instead: (1) keep the "
-    "checkpoint's step and change only what a restart may change (run "
-    "length, history and checkpoint cadence, history fields, history "
-    "windows, output-only diagnostics); (2) start a new run from the "
-    "beginning with the new step; (3) for a nest, run it alone from its "
-    "parent's saved history or checkpoint with the step you want "
-    "(woof downscale, docs/public/DOWNSCALE.md); (4) if a run should be "
-    "free to change its step, choose the adaptive clock "
-    "(use_adaptive_time_step = true) when the run starts: its checkpoints "
-    "store the real step count and resume at whatever step they reached "
-    "(docs/public/RESTARTS.md).")
+def _correct_mode_strict() -> bool:
+    from woof import correct_mode
+    return correct_mode.STRICT
+
+
+def _one_spelling_of_a_choice(values: dict) -> None:
+    """``values`` with each choice in one spelling: radiation as its longwave/shortwave pair, and a cumulus interval
+    no cumulus call reads (``cu_physics = 0``) as 0.
+
+    THE BREAKAGE THIS PREVENTS (site, 3.0.18, a 3-1 km HRRR ladder): a nested run's checkpoint holds the run's
+    resolved configuration, and the prepared tree compared it with the configuration file before that resolution, so
+    the run's own restart in a fresh folder was refused ("cudt_minutes: restart=0.0 run=5.0; ra_lw_physics:
+    restart=4 run=-1 ..."). Both are one model (woof.physics_compat.selection_values_one_spelling). A contradiction
+    is left as written, and the comparison below names it."""
+
+    from woof.physics_compat import selection_values_one_spelling
+
+    names = [name for name in ("ra_physics", "ra_lw_physics", "ra_sw_physics", "cudt_minutes") if name in values]
+    if not names:
+        return
+    try:
+        values.update(selection_values_one_spelling(values, names))
+    except ValueError:
+        return
+
+
+def _in_one_spelling(cfg):
+    """``cfg`` (a RunConfig) with each choice in one spelling (:func:`_one_spelling_of_a_choice`)."""
+
+    names = ("ra_physics", "ra_lw_physics", "ra_sw_physics", "cu_physics", "cudt_minutes")
+    values = {name: getattr(cfg, name) for name in names if hasattr(cfg, name)}
+    resolved = dict(values)
+    _one_spelling_of_a_choice(resolved)
+    moved = {name: value for name, value in resolved.items() if values[name] != value}
+    return dataclasses.replace(cfg, **moved) if moved else cfg
 
 
 def _require_config_match(stored_config: dict, cfg, path) -> None:
     CHEM_RUN_FIELDS = _chem_run_fields()
     stored_config = _mosaic_checkpoint_config(stored_config)
     live_config = _mosaic_checkpoint_config(dataclasses.asdict(cfg))
+    _one_spelling_of_a_choice(stored_config)
+    _one_spelling_of_a_choice(live_config)
     _drop_default_surface_port_keys(stored_config)
     _drop_default_surface_port_keys(live_config)
     # Match the writer's scheme scope while preserving active GCE switches.
@@ -5743,6 +5814,14 @@ def _require_config_match(stored_config: dict, cfg, path) -> None:
     absent = object()
     differences = []
     policy_changes: list[str] = []
+    # A fixed step may change at a restart: the schedules this engine counts
+    # in steps are counted from model time, so they keep their instants.
+    # Breakage this closes: a fixed-step run that went unstable at hour 20
+    # had to be run again from its start to get a shorter step.
+    from woof.core.model import RESTART_STEP_RUN_FIELDS
+    step_changes: list[str] = []
+    fixed_both = not (stored_config.get("use_adaptive_time_step")
+                      or live_config.get("use_adaptive_time_step"))
     ocean_started_at_restart = []
     # THE LIVE dt LEGITIMATELY DIFFERS FROM THE CONFIGURED ONE, and only
     # under an adaptive clock.  The checkpoint's `dt` is what the model
@@ -5780,6 +5859,12 @@ def _require_config_match(stored_config: dict, cfg, path) -> None:
             # why listing them here by hand made adaptive checkpoints
             # unrestartable.
             continue
+        if key in RESTART_STEP_RUN_FIELDS and fixed_both:
+            stored_v = stored_config.get(key, absent)
+            live_v = live_config.get(key, absent)
+            if stored_v is not absent and live_v is not absent and stored_v != live_v:
+                step_changes.append(f"{key} {stored_v!r} -> {live_v!r}")
+                continue
         if key in ADAPTIVE_POLICY_RUN_FIELDS and adaptive_both:
             # CONTROLLER POLICY, not model state.  Changing a target or a
             # clamp does mean the resumed leg integrates on a different
@@ -5808,6 +5893,15 @@ def _require_config_match(stored_config: dict, cfg, path) -> None:
                        if stored_v is absent else repr(stored_v))
                 now = ("absent from this build"
                        if live_v is absent else repr(live_v))
+                policy_changes.append(f"{key}: {was} -> {now}")
+            continue
+        if key == "ra_call_offset" and not _correct_mode_strict():
+            # Which step of each interval computes radiation
+            # (woof.radiation_phase).  The carried fields are the last
+            # call's either way, and a checkpoint of a version that computed
+            # them on the first step resumes on the last one.
+            was, now = stored_config.get(key, 0), live_config.get(key, 0)
+            if was != now:
                 policy_changes.append(f"{key}: {was} -> {now}")
             continue
         if key == "cycling":
@@ -6093,6 +6187,12 @@ def _require_config_match(stored_config: dict, cfg, path) -> None:
             f"restart file {path} ran no coupled ocean; the ocean starts at "
             f"this restart from the live configuration: "
             + "; ".join(ocean_started_at_restart))
+    if step_changes:
+        from woof.explain import warn as _explain_warn
+        _explain_warn(
+            f"restart file {path} was written at another time step; the run "
+            f"goes on from it at this one: {'; '.join(step_changes)}.  "
+            "Radiation, cumulus and output keep their times")
     if policy_changes:
         # Reported, not refused.  Retuning the controller on a resume is
         # a legitimate and often the ONLY useful recovery action, but the
@@ -6157,8 +6257,6 @@ def _require_config_match(stored_config: dict, cfg, path) -> None:
         # key is the exact arithmetic every earlier checkpoint ran.
         if _correct_mode_run_flip(stored_config, live_config):
             message += "\n" + CORRECT_MODE_RESTART_BREAK_NOTICE
-        if any(item.startswith("dt:") for item in differences):
-            message += "\n" + DT_RESTART_NOTICE
         raise RestartMismatchError(message)
 
 
@@ -6362,12 +6460,69 @@ def _require_current_algorithm_identities(header, cfg, path) -> None:
     if dict(stored) == current or dict(stored) == live:
         return
     moves = _algorithm_moves(stored, current, rebuilt)
+    if restart_continuation.other_release(header):
+        # Same selectors, another release's code: the forecast goes on and
+        # the restore says which schemes moved.
+        for move in moves:
+            restart_continuation.note(header, move)
+        return
     raise RestartMismatchError(
         f"restart file {path} was integrated by scheme implementations this "
         f"build does not run: {'; '.join(moves)}.  Continuing it here would "
         "splice two implementations into one forecast, so no configuration "
         "change resumes it.  Start the run again from its initial time "
         "under this build, or resume it with the build that wrote it")
+
+
+#: The physics driver's cadence counted in steps, and the seconds those steps
+#: make.  They follow from the time step and the minutes the namelist asks for.
+CADENCE_FROM_THE_STEP = ("radt_seconds", "stepra", "cudt_seconds", "stepcu",
+                         "bldt_seconds", "stepbl")
+
+
+def _driver_at_the_live_step(stored, live):
+    """A stored driver identity with the step counts this run's step gives.
+
+    Breakage: 15 s to 10 s was allowed by every check of the configuration and
+    refused here as "these components differ: driver", since radiation every
+    15 minutes is 60 steps of one and 90 of the other.  The minutes still bind.
+    """
+    if not (isinstance(stored, Mapping) and isinstance(live, Mapping)
+            and isinstance(stored.get("cadence"), Mapping)
+            and isinstance(live.get("cadence"), Mapping)):
+        return stored
+    counts = {name: live["cadence"][name] for name in CADENCE_FROM_THE_STEP
+              if name in stored["cadence"] and name in live["cadence"]}
+    return {**stored, "cadence": {**stored["cadence"], **counts}}
+
+
+def _with_current_column_solver(stored):
+    """``stored`` with an earlier RUC column-solver spelling read as today's.
+
+    RUC's parameter identity said ``"host-fp32"`` while its columns ran on
+    the card; the label now says where they run
+    (:data:`woof.core.ruc_runtime.RUC_COLUMN_SOLVER`).  A checkpoint that
+    carries the earlier spelling ran the same solver, so it resumes instead
+    of being refused as a changed land surface.  Only that one word moves:
+    every table byte and pinned choice in the identity still binds.
+    """
+    try:
+        land = stored["land_surface"]
+        parameters = land["parameters"]
+        declared = parameters["declared_identity"]
+    except (KeyError, TypeError):
+        return stored
+    from woof.core.ruc_runtime import (RUC_COLUMN_SOLVER,
+                                        RUC_COLUMN_SOLVER_EARLIER)
+    if (not isinstance(declared, Mapping)
+            or declared.get("column_solver") not in RUC_COLUMN_SOLVER_EARLIER):
+        return stored
+    payload = {key: value for key, value in parameters.items()
+               if key != "sha256"}
+    payload["declared_identity"] = {**declared,
+                                    "column_solver": RUC_COLUMN_SOLVER}
+    payload["sha256"] = _json_sha256(payload)
+    return {**stored, "land_surface": {**land, "parameters": payload}}
 
 
 def _require_physics_setup_match(header: dict, state, cfg, path) -> None:
@@ -6429,6 +6584,25 @@ def _require_physics_setup_match(header: dict, state, cfg, path) -> None:
         stored_cmp = dict(stored)
         stored_cmp["configuration_sha256"] = _configuration_fingerprint(
             rebuilt)
+        if (stored_cmp["configuration_sha256"] != live.get("configuration_sha256")
+                and dataclasses.is_dataclass(cfg)
+                and _configuration_fingerprint(_in_one_spelling(rebuilt))
+                == _configuration_fingerprint(_in_one_spelling(cfg))):
+            # One model in two spellings, as the walk above allowed
+            # (_one_spelling_of_a_choice).
+            stored_cmp["configuration_sha256"] = live.get("configuration_sha256")
+        if (stored_cmp["configuration_sha256"] != live.get("configuration_sha256")
+                and dataclasses.is_dataclass(cfg)
+                and not rebuilt.use_adaptive_time_step
+                and not cfg.use_adaptive_time_step
+                and _configuration_fingerprint(_in_one_spelling(rebuilt), fixed_step=False)
+                == _configuration_fingerprint(_in_one_spelling(cfg), fixed_step=False)):
+            # Only the step of a fixed-step run moved, which the walk above
+            # allowed and reported.
+            stored_cmp["configuration_sha256"] = live.get("configuration_sha256")
+            stored_cmp["driver"] = _driver_at_the_live_step(
+                stored_cmp.get("driver"), live.get("driver"))
+    stored_cmp = _with_current_column_solver(stored_cmp)
     if stored_cmp != live and stored == live:
         # The live identity equals what the WRITING build stored, every
         # component and the configuration hash under that build's own
@@ -6475,6 +6649,12 @@ def _require_physics_setup_match(header: dict, state, cfg, path) -> None:
                 and isinstance(live.get("algorithms"), Mapping)):
             detail = " (" + "; ".join(_algorithm_moves(
                 stored_cmp["algorithms"], live["algorithms"], cfg)) + ")"
+        if ("configuration_sha256" not in moved
+                and restart_continuation.other_release(header)):
+            named = [key.replace("_", " ") for key in moved if key != "algorithms"]
+            if named:
+                restart_continuation.note(header, "the setup of " + ", ".join(named))
+            return
         raise RestartMismatchError(
             f"restart file {path} was written under a different physics "
             f"setup; these components differ: {', '.join(moved)}{detail}.  "
@@ -6591,9 +6771,6 @@ def _validate_feedback_base(header, stored, state, path):
     metadata = header.get("strict_feedback_base")
     if metadata is None and not keys:
         return
-    from woof.wrf_exact import ENABLED as wrf_exact
-    if not wrf_exact:
-        raise RestartMismatchError(f"restart file {path} carries strict two-way base feedback; enable strict numerics")
     if (not isinstance(metadata, dict) or set(metadata) != {"schema", "children"}
             or metadata["schema"] != 1 or not isinstance(metadata["children"], dict)
             or not metadata["children"]):
@@ -6603,9 +6780,10 @@ def _validate_feedback_base(header, stored, state, path):
                 or not isinstance(position, list) or len(position) != 2
                 or any(type(value) is not int or value < 1 for value in position)):
             raise RestartMismatchError(f"restart file {path} has malformed strict feedback child position")
-    if keys != {f"feedback_base/{name}" for name in FEEDBACK_BASE_ATTRS}:
+    if keys - {f"feedback_base/{name}" for name in FEEDBACK_TERRAIN_ATTRS} != {
+            f"feedback_base/{name}" for name in FEEDBACK_BASE_ATTRS}:
         raise RestartMismatchError(f"restart file {path} lacks the complete strict feedback base")
-    for name in FEEDBACK_BASE_ATTRS:
+    for name in sorted(key.split("/", 1)[1] for key in keys):
         from woof.core.nest_operands import NestWindowSource
         _check_array(stored[f"feedback_base/{name}"], NestWindowSource(state).array(name), f"feedback_base/{name}")
 
@@ -6875,6 +7053,7 @@ def require_tree_checkpoint_legal(model, *,
     (``PerDomainWrfoutWriters.durability_barrier``), which is what this
     count protects -- a checkpoint on disk ahead of a frame that is not.
     """
+    from woof.core.clock import on_period_boundary
     from woof.core.model import PERIOD_BEGIN
 
     status = getattr(model, "_runtime_status", None)
@@ -6920,7 +7099,9 @@ def require_tree_checkpoint_legal(model, *,
             raise RestartMismatchError(
                 f"tree checkpoint elapsed tick mismatch on "
                 f"d{node.cfg.grid_id:02d}: {node.clock.ticks} != {ticks}")
-    if ticks % model.schedule.period_ticks != 0:
+    if not on_period_boundary(
+            ticks, model.schedule.period_ticks,
+            adaptive=bool(nodes[0].cfg.run.use_adaptive_time_step)):
         raise RestartMismatchError(
             f"tree checkpoint tick {ticks} is not a PERIOD_BEGIN boundary")
     return ticks, tick_den
@@ -7039,6 +7220,53 @@ def _terrain_clock_default_flip(stored, live, *, to="local_face") -> bool:
     return False
 
 
+def _drop_plan_steps(plan) -> None:
+    """Remove the time step, and what follows from it, from a stored plan."""
+    if isinstance(plan, dict):
+        plan.pop("dt_s", None)
+        plan.pop("physics_cadences", None)
+        for value in plan.values():
+            _drop_plan_steps(value)
+    elif isinstance(plan, list):
+        for value in plan:
+            _drop_plan_steps(value)
+
+
+def _on_live_ticks(header, tick_den: int, gid: int):
+    """``header`` with its exact times counted in the live clock's ticks.
+
+    A changed step can change the tick (15 s counts in seconds, 7.5 s in
+    halves).  The same header comes back when the ticks already agree or it
+    is an adaptive run's, whose step is stored in its own ticks.
+    """
+    den = header.get("tick_den")
+    if (isinstance(den, bool) or not isinstance(den, int) or den <= 0
+            or den == tick_den or header.get("adaptive_clock")):
+        return header
+    out = dict(header)
+    for name in ("elapsed_ticks", "domain_start_ticks"):
+        value = header.get(name)
+        if isinstance(value, bool) or not isinstance(value, int):
+            continue
+        scaled = value * int(tick_den)
+        if scaled % den:
+            raise RestartMismatchError(
+                f"tree restart d{gid:02d} stands at {value / den:g} s, which this "
+                f"run's clock (1/{tick_den} s) cannot hold; use a time step "
+                "that divides it")
+        out[name] = scaled // den
+    out["tick_den"] = int(tick_den)
+    return out
+
+
+def _dividing_steps(seconds: float, step: float) -> str:
+    """The nearest whole-second steps that ``seconds`` is a multiple of."""
+    whole = int(round(seconds))
+    good = [n for n in range(1, 61) if whole and whole % n == 0]
+    near = ([n for n in good if n < step][-2:] + [n for n in good if n > step][:1])
+    return ", ".join(f"{n} s" for n in near)
+
+
 def _identity_matches_under_current_rules(header, model) -> bool:
     """Do stored and live identity agree once BOTH are normalised?
 
@@ -7084,6 +7312,11 @@ def _identity_matches_under_current_rules(header, model) -> bool:
                 if run.get("use_adaptive_time_step") in (True, "True"):
                     for name in ADAPTIVE_POLICY_RUN_FIELDS:
                         run.pop(name, None)
+            from woof.core.model import without_fixed_step
+            out["experiment_identity"] = without_fixed_step(identity)
+            # The tree's execution plan repeats each domain's step and the
+            # physics minutes it makes; the experiment above decides them.
+            _drop_plan_steps(out.get("execution_plan"))
         return out
 
     return normalise(stored) == normalise(live)
@@ -7161,6 +7394,105 @@ def _install_bound_writer(header) -> str | None:
             else None)
 
 
+#: How many differences of one kind a refusal names before "and N more".
+_NAMED_DIFFERENCE_LIMIT = 6
+_NO_VALUE = object()
+
+
+def _short(value) -> str:
+    if value is _NO_VALUE:
+        return "absent"
+    text = json.dumps(value, sort_keys=True, default=str)
+    return text if len(text) <= 40 else text[:37] + "..."
+
+
+def _leaf_differences(before, after, path=""):
+    """``(path, before, after)`` for each leaf two identity payloads differ in."""
+
+    if isinstance(before, Mapping) and isinstance(after, Mapping):
+        for key in sorted(set(before) | set(after), key=str):
+            yield from _leaf_differences(
+                before.get(key, _NO_VALUE), after.get(key, _NO_VALUE),
+                f"{path}.{key}" if path else str(key))
+    elif (isinstance(before, list) and isinstance(after, list)
+            and len(before) == len(after)):
+        for index, (one, two) in enumerate(zip(before, after)):
+            grid_id = one.get("grid_id") if isinstance(one, Mapping) else None
+            label = (f"d{grid_id:02d}" if isinstance(grid_id, int)
+                     else str(index))
+            yield from _leaf_differences(one, two, f"{path}[{label}]")
+    elif before != after:
+        yield path, before, after
+
+
+def _catalog_differences(before, after) -> list[str]:
+    """The input-catalog entries that differ, each file by its catalog name."""
+
+    def files(catalog):
+        entries = catalog.get("files") if isinstance(catalog, Mapping) else None
+        return {(str(entry.get("role")), str(entry.get("path"))): entry
+                for entry in (entries or ()) if isinstance(entry, Mapping)}
+
+    words = []
+    old, new = files(before), files(after)
+    for role, path in sorted(set(old) | set(new)):
+        one, two = old.get((role, path)), new.get((role, path))
+        if one is None:
+            words.append(f"{path} ({role}) is new")
+        elif two is None:
+            words.append(f"{path} ({role}) is gone")
+        elif one.get("sha256") != two.get("sha256"):
+            words.append(f"{path} ({role}) sha256 {str(one.get('sha256'))[:12]} "
+                         f"-> {str(two.get('sha256'))[:12]}")
+        elif one != two:
+            words.append(f"{path} ({role}) record "
+                         + ", ".join(sorted(key for key in set(one) | set(two)
+                                            if one.get(key) != two.get(key))))
+    for key in sorted((set(before) | set(after)) - {"files", "input_catalog_sha256"}):
+        if before.get(key, _NO_VALUE) != after.get(key, _NO_VALUE):
+            words.append(f"{key} {_short(before.get(key, _NO_VALUE))} -> "
+                         f"{_short(after.get(key, _NO_VALUE))}")
+    return words
+
+
+def _named_list(what: str, words: list[str]) -> str:
+    if not words:
+        return ""
+    shown = "; ".join(words[:_NAMED_DIFFERENCE_LIMIT])
+    more = len(words) - _NAMED_DIFFERENCE_LIMIT
+    return (f"  {what}: {shown}"
+            + (f"; and {more} more" if more > 0 else "") + ".")
+
+
+def _named_component_detail(stored, live, differing) -> str:
+    """WHAT moved inside the named components, for the refusal's first lines.
+
+    The component names say which part of a run's identity moved; this says
+    which setting or which input file.  Breakage it prevents: a resume
+    refused as "input_catalog differs" over a run that reads hundreds of
+    files, with nothing to say whether a forcing file, a packaged table or
+    a GEOG index was rewritten (the 4 Dec 2026 two-card ERA5 tree, whose
+    shared static cache was rewritten between its write and its resume).
+    """
+
+    try:
+        detail = ""
+        if "experiment_identity" in differing:
+            detail += _named_list("Settings that differ", [
+                f"{path} {_short(one)} -> {_short(two)}"
+                for path, one, two in _leaf_differences(
+                    stored.get("experiment_identity"),
+                    live.get("experiment_identity"))])
+        if ("input_catalog" in differing
+                and isinstance(stored.get("input_catalog"), Mapping)
+                and isinstance(live.get("input_catalog"), Mapping)):
+            detail += _named_list("Inputs that differ", _catalog_differences(
+                stored["input_catalog"], live["input_catalog"]))
+        return detail
+    except (AttributeError, TypeError, ValueError):
+        return ""  # this message runs inside a refusal: never a second failure
+
+
 def tree_fingerprint_mismatch_reason(gid: int, header, model) -> str:
     """Name what actually differs, and what a restart is allowed to change.
 
@@ -7197,6 +7529,7 @@ def tree_fingerprint_mismatch_reason(gid: int, header, model) -> str:
                 if stored.get(name, _moved_absent)
                 != live.get(name, _moved_absent))
             detail = (f"  These components differ: {', '.join(changed)}."
+                      + _named_component_detail(stored, live, changed)
                       if changed else
                       "  Every named component matches, so the digest "
                       "itself moved: the checkpoint predates this "
@@ -7227,13 +7560,15 @@ def tree_fingerprint_mismatch_reason(gid: int, header, model) -> str:
                 "matches; the checkpoint predates this restart-identity "
                 "format and must be rerun from the start)")
     named = ", ".join(differing)
+    detail = _named_component_detail(stored, live, differing)
     reason = (
-        f"{prefix}: {named} differ(s) from the checkpoint.  A restart "
+        f"{prefix}: {named} differ(s) from the checkpoint.{detail}  A restart "
         "may change the forecast length, the output/restart cadence, "
         "each domain's history window (history_begin_s, history_end_s) "
+        "the time step of a fixed-step run "
         "and the output-only diagnostic switches "
         f"({', '.join(sorted(CONFIG_DIAGNOSTIC_FIELDS))}); "
-        "everything else -- geometry, timestep, physics, nesting, "
+        "everything else -- geometry, physics, nesting, "
         "prepared inputs -- must be the run that wrote the checkpoint")
     # Same restart accuracy as the single-domain door: when the moved
     # piece is the mixing length going 0 -> 1, the changed DEFAULT (the
@@ -7844,12 +8179,14 @@ class PendingTreeCheckpoint:
     members on any failure, then records the root on the model and retires
     superseded sets, exactly as the synchronous writer does.
 
-    A publish on a background writer thread passes ``retire=False`` and the
-    stepping thread calls :meth:`retire_superseded` once it has joined the
+    A publish on a background writer thread passes ``retire=False``: it reads
+    every member back whole there (``validate_manifest_checkpoint``) before it
+    hands the name over, so the stepping thread never stops for that read, and
+    the stepping thread calls :meth:`retire_superseded` once it has joined the
     writer (``_CheckpointPublisher.wait``).  The stepping thread is the one
     that hands ``model._last_checkpoint`` to the run's progress callback,
-    and the supervisor heartbeat reads that set back in full
-    (``validate_manifest_checkpoint``) on that thread.  Retiring from the
+    and until the read moved here the supervisor heartbeat did it on that
+    thread.  Retiring from the
     writer thread removed the set the heartbeat was still reading: with
     hourly checkpoints and ``--keep-checkpoints 1`` the 08Z publish deleted
     the 07Z set mid-read and the run died with FileNotFoundError on its own
@@ -7883,6 +8220,10 @@ class PendingTreeCheckpoint:
             for gid, member in self._members:
                 paths[gid] = Path(member())
                 published.append(paths[gid])
+            if not retire:
+                from woof.supervisor import validate_manifest_checkpoint
+                for path in published:
+                    validate_manifest_checkpoint(path)
         except BaseException:
             for path in published:
                 try:
@@ -8239,7 +8580,11 @@ def write_tree_restart(directory, model, valid_time: datetime, *,
                 tree_header["hydrometeor_ring"] = hydrometeor_ring
             if nest_lifecycle is not None and node.parent is None:
                 tree_header[NEST_LIFECYCLE_HEADER_KEY] = nest_lifecycle
-            base = Path(restart_filename(valid_time, f"d{gid:02d}"))
+            # The set id keeps every generation apart, and the header holds
+            # the exact ticks: an adaptive step that ends between two whole
+            # seconds is named by the second it lies in.
+            base = Path(restart_filename(
+                valid_time.replace(microsecond=0), f"d{gid:02d}"))
             member = base.with_name(
                 f"{base.stem}__{generation}{base.suffix}")
             path = directory / member
@@ -8431,7 +8776,8 @@ def restore_tree_restart(path, model, *,
                     paths[gid], node.cfg.run, **options)
             else:
                 validated[gid] = _validate_restart(paths[gid], node.state, node.cfg.run)
-    headers = {gid: member.header for gid, member in validated.items()}
+    headers = {gid: _on_live_ticks(member.header, model.schedule.clock.tick_den, gid)
+               for gid, member in validated.items()}
     # All geometry refusals precede the first mutation of any domain.
     for gid, header in headers.items():
         for child_id, position in (header.get("strict_feedback_base") or {}).get("children", {}).items():
@@ -8493,7 +8839,8 @@ def restore_tree_restart(path, model, *,
                 != model.experiment_fingerprint
                 and header.get("experiment_fingerprint")
                 not in install_bound_fingerprints(model.experiment_fingerprint)
-                and not _identity_matches_under_current_rules(header, model)):
+                and not _identity_matches_under_current_rules(header, model)
+                and not restart_continuation.accepts(header, model)):
             raise RestartMismatchError(
                 tree_fingerprint_mismatch_reason(gid, header, model))
         checkpoint_set_id = header.get("checkpoint_set_id")
@@ -8587,9 +8934,17 @@ def restore_tree_restart(path, model, *,
     if tick_den != model.schedule.clock.tick_den:
         raise RestartMismatchError(
             f"tree restart tick_den {tick_den} != live {model.schedule.clock.tick_den}")
-    if ticks % model.schedule.period_ticks != 0:
+    from woof.core.clock import on_period_boundary
+    if not on_period_boundary(
+            ticks, model.schedule.period_ticks,
+            adaptive=bool(model.root.cfg.run.use_adaptive_time_step)
+            and all(headers[gid].get("adaptive_clock") for gid in headers)):
+        step = model.schedule.period_ticks / tick_den
+        near = _dividing_steps(ticks / tick_den, step)
         raise RestartMismatchError(
-            f"tree restart tick {ticks} is not PERIOD_BEGIN")
+            f"tree restart tick {ticks} is not PERIOD_BEGIN: the checkpoint is "
+            f"at {ticks / tick_den:g} s, which is not a whole number of {step:g} s "
+            "steps" + (f"; {near} fit" if near else ""))
     run_ticks = model.schedule.clock.run_ticks
     # A restore point BEYOND the stop is a real mismatch: the checkpoint
     # comes from a longer run than the one being resumed, and there is no
@@ -8654,12 +9009,13 @@ def restore_tree_restart(path, model, *,
             node.coupler.invalidate()
             position = getattr(node.parent.state, "_feedback_base_children", {}).get(str(gid))
             if position is not None:
-                node.coupler._wrf_base_fed_back = tuple(position)
+                node.coupler._wrf_base_fed_back = list(position)
             reset_observation = getattr(
                 node.coupler, "reset_restart_observation", None)
             if reset_observation is not None:
                 reset_observation()
 
+    restart_continuation.announce(headers, model)
     model._runtime_status = ModelRuntimeStatus()
     model._resumed = True
     model._resume_committed_history_grid_ids = frozenset(
@@ -9361,6 +9717,79 @@ def validate_strict_mass_cold(header) -> bool:
     return value
 
 
+def _require_setup_match(header, state, cfg, *, path, elapsed,
+                         sealed_forcing_extension: bool,
+                         preserved_forcing_prefix: bool) -> None:
+    """Refuse a live base state, coordinate or boundary series that is not the checkpoint's."""
+    stream_header = header.get(BOUNDARY_STREAM_HEADER_KEY)
+    if isinstance(stream_header, dict) and not sealed_forcing_extension:
+        # A checkpoint written before its preparation sealed is validated
+        # under the preserved-prefix contract: every interval it recorded
+        # must be byte-identical in the live set.  A run streaming from
+        # another head is refused by name before that comparison.
+        live = getattr(getattr(getattr(state, "lateral_boundaries", None),
+                               "intervals", None), "head_sha256", None)
+        if (live is not None and live != stream_header.get("head_sha256")
+                and not restart_continuation.longer(header, cfg)):
+            raise RestartMismatchError(
+                f"restart file {path} was written against the prepared head "
+                f"{stream_header.get('head_sha256')}, and this run streams "
+                f"from the prepared head {live}")
+        preserved_forcing_prefix = True
+
+    def live_setup_fingerprint():
+        # Only the exact and the nested-extension checks compare the whole
+        # setup fingerprint.  It covers every forcing interval, so on a
+        # series still being prepared it waits for the seal, which the
+        # preserved-prefix check below does not need.
+        return setup_fingerprint(state)
+
+    if preserved_forcing_prefix:
+        if sealed_forcing_extension:
+            raise ValueError('A restore cannot declare two forcing continuation modes')
+        _require_preserved_forcing_prefix(
+            header, _stored_prefix_view(header, state, path=path), cfg,
+            path=path, elapsed=elapsed)
+    elif sealed_forcing_extension:
+        if header.get("forcing_extension_mode") != \
+                SEALED_FORCING_EXTENSION_MODE:
+            raise RestartMismatchError(
+                f"restart file {path} was not intentionally sealed for "
+                "forcing extension")
+        stored_prefix = header.get("lateral_boundary_prefix")
+        if getattr(cfg, "specified", False):
+            if stored_prefix is None:
+                raise RestartMismatchError(
+                    f"restart file {path} specified root has no sealed "
+                    "forcing inventory")
+            _require_sealed_forcing_extension(
+                header, state, path=path, elapsed=elapsed)
+        elif getattr(cfg, "nested", False):
+            if stored_prefix is not None:
+                raise RestartMismatchError(
+                    f"restart file {path} nested child unexpectedly carries "
+                    "a sealed external forcing inventory")
+            if (header.get("setup_core_fingerprint")
+                    != setup_core_fingerprint(state)
+                    or header["setup_fingerprint"]
+                    != live_setup_fingerprint()):
+                raise RestartMismatchError(
+                    f"restart file {path} changed immutable child/nest setup "
+                    "while extending root forcing")
+        else:
+            raise RestartMismatchError(
+                f"restart file {path} cannot use sealed forcing extension: "
+                "the live domain is neither a specified root nor a nested "
+                "child")
+    elif not (restart_continuation.longer(header, cfg)
+              and restart_continuation.same_start_and_forcing(header, state, elapsed)) \
+            and header["setup_fingerprint"] != live_setup_fingerprint():
+        raise RestartMismatchError(
+            f"restart file {path} was written on a different model setup "
+            "(base state / coordinates / map factors fingerprint "
+            "mismatch); rebuild the identical preparation before restoring")
+
+
 def _validate_restart(path, state, cfg, *,
                       sealed_forcing_extension: bool = False,
                       preserved_forcing_prefix: bool = False
@@ -9429,70 +9858,18 @@ def _validate_restart(path, state, cfg, *,
     except (TypeError, ValueError, KeyError, RestartManifestError) as exc:
         raise RestartMismatchError(
             f"restart file {path} has an invalid elapsed_seconds") from exc
-    stream_header = header.get(BOUNDARY_STREAM_HEADER_KEY)
-    if isinstance(stream_header, dict) and not sealed_forcing_extension:
-        # A checkpoint written before its preparation sealed is validated
-        # under the preserved-prefix contract: every interval it recorded
-        # must be byte-identical in the live set.  A run streaming from
-        # another head is refused by name before that comparison.
-        live = getattr(getattr(getattr(state, "lateral_boundaries", None),
-                               "intervals", None), "head_sha256", None)
-        if live is not None and live != stream_header.get("head_sha256"):
-            raise RestartMismatchError(
-                f"restart file {path} was written against the prepared head "
-                f"{stream_header.get('head_sha256')}, and this run streams "
-                f"from the prepared head {live}")
-        preserved_forcing_prefix = True
-
-    def live_setup_fingerprint():
-        # Only the exact and the nested-extension checks compare the whole
-        # setup fingerprint.  It covers every forcing interval, so on a
-        # series still being prepared it waits for the seal, which the
-        # preserved-prefix check below does not need.
-        return setup_fingerprint(state)
-
-    if preserved_forcing_prefix:
-        if sealed_forcing_extension:
-            raise ValueError('A restore cannot declare two forcing continuation modes')
-        _require_preserved_forcing_prefix(
-            header, _stored_prefix_view(header, state, path=path), cfg,
-            path=path, elapsed=elapsed)
-    elif sealed_forcing_extension:
-        if header.get("forcing_extension_mode") != \
-                SEALED_FORCING_EXTENSION_MODE:
-            raise RestartMismatchError(
-                f"restart file {path} was not intentionally sealed for "
-                "forcing extension")
-        stored_prefix = header.get("lateral_boundary_prefix")
-        if getattr(cfg, "specified", False):
-            if stored_prefix is None:
-                raise RestartMismatchError(
-                    f"restart file {path} specified root has no sealed "
-                    "forcing inventory")
-            _require_sealed_forcing_extension(
-                header, state, path=path, elapsed=elapsed)
-        elif getattr(cfg, "nested", False):
-            if stored_prefix is not None:
-                raise RestartMismatchError(
-                    f"restart file {path} nested child unexpectedly carries "
-                    "a sealed external forcing inventory")
-            if (header.get("setup_core_fingerprint")
-                    != setup_core_fingerprint(state)
-                    or header["setup_fingerprint"]
-                    != live_setup_fingerprint()):
-                raise RestartMismatchError(
-                    f"restart file {path} changed immutable child/nest setup "
-                    "while extending root forcing")
-        else:
-            raise RestartMismatchError(
-                f"restart file {path} cannot use sealed forcing extension: "
-                "the live domain is neither a specified root nor a nested "
-                "child")
-    elif header["setup_fingerprint"] != live_setup_fingerprint():
-        raise RestartMismatchError(
-            f"restart file {path} was written on a different model setup "
-            "(base state / coordinates / map factors fingerprint "
-            "mismatch); rebuild the identical preparation before restoring")
+    try:
+        _require_setup_match(
+            header, state, cfg, path=path, elapsed=elapsed,
+            sealed_forcing_extension=sealed_forcing_extension,
+            preserved_forcing_prefix=preserved_forcing_prefix)
+    except RestartMismatchError:
+        # Another release prepares the same start and boundaries with
+        # round-off differences; its forecast goes on when it stands on
+        # the same base state, and the restore says the data is new.
+        if sealed_forcing_extension or not restart_continuation.prepared_again(
+                header, stored, state):
+            raise
     manifest = header["array_manifest"]
     if not isinstance(manifest, dict):
         raise RestartMismatchError(
@@ -9676,8 +10053,10 @@ def _restore_feedback_setup(header, stored, state):
         state.rotational = geography["rotational"]
     metadata = header.get("strict_feedback_base")
     if metadata is not None:
-        retain_feedback_setup(state, {name: source.array(name) for name in FEEDBACK_BASE_ATTRS})
-        for name in FEEDBACK_BASE_ATTRS:
+        names = [name for name in FEEDBACK_BASE_ATTRS + FEEDBACK_TERRAIN_ATTRS
+                 if f"feedback_base/{name}" in stored]
+        retain_feedback_setup(state, {name: source.array(name) for name in names})
+        for name in names:
             target = source.array(name)
             value = stored[f"feedback_base/{name}"]
             target[...] = value if isinstance(target, np.ndarray) else asarray(value)
@@ -9689,6 +10068,8 @@ def _restore_feedback_setup(header, stored, state):
             refresh_canonical_base(source)
     if source.owner is not None:
         source.owner._statics_setup = None
+        if geography is not None or metadata is not None:
+            source.setup_written()
 
 
 def _apply_validated_restart(validated: _ValidatedRestart,
@@ -9810,6 +10191,8 @@ def _apply_validated_restart(validated: _ValidatedRestart,
     if driver is not None:
         _restore_driver(stored, header, state, driver, elapsed, asarray,
                         format_version)
+        from woof.radiation_phase import call_on_the_first_step
+        call_on_the_first_step(driver, cfg, (header.get("config") or {}).get("ra_call_offset", 0))
     stochastic_header = header.get("ensemble_stochastic")
     if stochastic_header is not None:
         from woof.ensemble.stochastic_execution import restore_checkpoint_payload
@@ -10103,6 +10486,8 @@ def _restore_driver(stored, header, state, driver, elapsed, asarray,
         carrier = getattr(driver, "o3rad", None)
         if carrier is not None:
             carrier.set(np.ascontiguousarray(restored_o33d))
+            from woof.core.cam_ozone import forget_ozone_transfer
+            forget_ozone_transfer(state)
         elif radiation is not None:
             radiation._o33d_grid = np.ascontiguousarray(restored_o33d)
 

@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import glob
 import json
 import os
 import shutil
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from concurrent.futures import Future, ThreadPoolExecutor
 from threading import Lock
 from pathlib import Path
@@ -25,6 +26,29 @@ INPUTS = "ensemble-inputs.json"
 #: killed or stopped ensemble could never resume (2.9.1 audit, one card,
 #: "ensemble resume file is missing or hash-mismatched: d01/ensemble-manifest.json").
 GENERATIONS = ".ensemble-resume/generations"
+#: Locked by the one process that works in an ensemble's folder. The system
+#: frees it when that process ends, however it ends; the file itself stays.
+RUNNING = ".ensemble-running.lock"
+
+
+@contextmanager
+def working_in(root):
+    """One process at a time works in an ensemble's folder.
+
+    THE BREAKAGE THIS PREVENTS (24 Dec 2026): ``woof resume`` given while the
+    ensemble was still running put its folder back to the last checkpoint under
+    it: the run lost a member, and the resume ended with "product worker input
+    or artifact is not an owned file"."""
+    from woof.output_claim import _lock, _open_lock
+    with _open_lock(Path(root) / RUNNING) as stream:
+        try:
+            free = _lock(stream, exclusive=True)
+        except OSError:  # a file system without locks: as before
+            free = True
+        if not free:
+            raise ValueError(f"the ensemble in {root} is still running: wait until it has ended, or stop it, "
+                             "and then give this command again")
+        yield
 
 
 class CheckpointProgress:
@@ -307,7 +331,11 @@ def restore_roster(record, *, root):
       seal must not name an hour the restored collector has not seen);
     - diagnostic packs, render sources and archive files in the collector's
       private trees (their writers refuse to replace an unowned file:
-      "diagnostic scratch path already exists", 2.9.1 audit).
+      "diagnostic scratch path already exists", 2.9.1 audit);
+    - the manifest of a place a moving nest first reached after the seal. THE
+      BREAKAGE THIS PREVENTS (24 Dec 2026): the member that made that move
+      again ended the run with "ensemble manifest already exists". The place's
+      maps and combined files stay until they are written again.
     """
     root = Path(root).resolve()
     named, restored, removed = set(), [], []
@@ -328,6 +356,10 @@ def restore_roster(record, *, root):
                 if (path.is_file() or path.is_symlink()) and path.resolve() not in named:
                     path.unlink(missing_ok=True)
                     removed.append(relative_file(root, path))
+        for path in sorted(root.glob("d*/ensemble-manifest.json")):
+            if path.resolve() not in named:
+                path.unlink(missing_ok=True)
+                removed.append(relative_file(root, path))
     for row in record.get("members", ()):
         if row.get("status") == "completed":
             continue
@@ -408,7 +440,9 @@ def resume_recipe_request(request, identities):
     supplied_weights = declared.pop("family_weights", None)
     canonical = lambda value: json.dumps(value, sort_keys=True, default=str)
     if (canonical(declared) != canonical(stored)
-            or (supplied_provenance and canonical(supplied_provenance) != canonical(_declared_provenance(provenance)))
+            # `woof resume` hands over the sealed request, its rows as resolved; --restart-roster the configuration's.
+            or (supplied_provenance and canonical(_declared_provenance(supplied_provenance))
+                != canonical(_declared_provenance(provenance)))
             or (supplied_weights is not None and canonical(supplied_weights) != canonical(weights))):
         raise ValueError("ensemble restart roster has a different declared recipe request")
     return replace(request, provenance=tuple(provenance), family_weights=weights)
@@ -424,6 +458,21 @@ def _configured_tiles(args, bundle):
     if config is None or not Path(config).is_file():
         return None
     return member_tiles(load_experiment(Path(config)), bundle)
+
+
+def first_run_products(root):
+    """What the run's own ``--products`` said of the ensemble's maps, read from the output state its members resume.
+
+    THE BREAKAGE THIS PREVENTS (an order stopped on 21 Dec 2026): an ensemble started with ``--products all,percentile``
+    keeps the percentile maps in that state, and a resume that did not pass them on was refused as "different members,
+    seeds, products or accumulation start"."""
+    state = Path(root) / ".ensemble-resume" / "collector.json"
+    if not state.is_file():
+        return None
+    kinds = json.loads(state.read_text(encoding="utf-8")).get("replay", {}).get("render_products")
+    if kinds is None:
+        return None
+    return "none" if not kinds else "all,percentile" if "percentile" in kinds else None
 
 
 def resume_prepared_roster(args, request, *, observer=None):
@@ -471,8 +520,98 @@ def resume_prepared_roster(args, request, *, observer=None):
         from woof import prepared_domain_tree_forecast as runner
     else:
         from woof import prepared_single_domain_forecast as runner
-    with production_run_scope(request, output_directory=root, input_provider=provider, restart_roster=roster):
-        return runner.main(sim[3:], observer=observer)
+    products = getattr(args, "render_products", None)
+    with production_run_scope(request, output_directory=root, input_provider=provider, restart_roster=roster,
+                              render_products=first_run_products(root) if products is None else products):
+        code = runner.main(sim[3:], observer=observer)
+    if not code:
+        _renew_recipe_receipt(root)
+    return code
+
+
+def _renew_recipe_receipt(root):
+    """What a finished continuation changed, in the receipt (ensemble-recipe.json) of the command that began the run.
+
+    THE BREAKAGE THIS PREVENTS (24 Dec 2026): a stopped ensemble finished by ``woof resume`` stayed "forecasting" there,
+    and a member that had been lost and then run again would have stayed "not completed"."""
+    record = root / "ensemble-run.json"
+    run = json.loads(record.read_text(encoding="utf-8")) if record.is_file() else {}
+    receipt = next((folder / "ensemble-recipe.json" for folder in (root, root.parent)
+                    if (folder / "ensemble-recipe.json").is_file()), None)
+    if receipt is None or run.get("status") != "PASS":
+        return
+    said = ("members_not_completed", "failed_members", "note")
+    kept = {key: value for key, value in json.loads(receipt.read_text(encoding="utf-8")).items()
+            if key not in (*said, "failure")}
+    atomic_json(receipt, {**kept, "status": "complete", **{key: run[key] for key in said if key in run}})
+
+
+#: Where a restart roster lies in a run's output: the run folder itself, the recipe door's forecast folder in it, or a
+#: case folder (``CONFIG-go``) holding one timestamped folder for each launch.
+_ROSTER_PLACES = (ROSTER, f"run/{ROSTER}", f"*/{ROSTER}", f"*/run/{ROSTER}")
+
+
+def unfinished_members(roster) -> tuple[list[int], int]:
+    """``(members not complete, members)`` of a sealed roster."""
+    rows = json.loads(Path(roster).read_text(encoding="utf-8"))["members"]
+    return [int(row["member_id"]) for row in rows if row.get("status") != "completed"], len(rows)
+
+
+def find_rosters(outdir, *, config=None) -> list[Path]:
+    """The restart rosters under a run's output, newest first; with ``config``, under its own ``CONFIG*-go`` folders too."""
+    folders = [Path(outdir)]
+    if config is not None and Path(config).is_file():
+        config = Path(config)
+        folders += sorted(path for path in config.parent.glob(f"{glob.escape(config.stem)}*-go") if path.is_dir())
+    found = {path.resolve() for folder in folders if folder.is_dir()
+             for place in _ROSTER_PLACES for path in folder.glob(place) if path.is_file()}
+    return sorted(found, key=lambda path: path.stat().st_mtime, reverse=True)
+
+
+def resume_run(args, rosters, *, say=print):
+    """``woof resume`` on an ensemble: every unfinished member continues from the sealed restart of its own run.
+
+    THE BREAKAGE THIS PREVENTS (20 Dec 2026 list): ``woof resume`` told the owner of a stopped ensemble to start a new
+    one, with the restart files of all its members on disk.  The request is the sealed one, so a run asked for with
+    flags (``--members 8``) needs none of them again, and each member's identity is checked as ``go --restart-roster``
+    checks it.  Returns the exit code, or None when the run's members are prepared by ``woof run`` itself: the caller
+    continues there with ``args.restart_roster`` set."""
+    from woof.ensemble.request import EnsembleRequest
+    if getattr(args, "from_checkpoint", "latest") != "latest":
+        raise ValueError("--from names one forecast's checkpoint, and this run is an ensemble: leave it out, and every "
+                         "member continues from its own newest checkpoint")
+    open_runs = [(path, *unfinished_members(path)) for path in rosters]
+    open_runs = [row for row in open_runs if row[1]]
+    if not open_runs:
+        say(f"resume: every member of the ensemble in {rosters[0].parent} is complete; nothing is left to run")
+        return 0
+    roster, left, total = open_runs[0]
+    for other, waiting, of in open_runs[1:]:
+        say(f"resume: also unfinished: {other.parent} ({len(waiting)} of {of} members); continue it with "
+            f"woof resume CONFIG --outdir {other.parent}")
+    say(f"resume: continuing {len(left)} of {total} members in {roster.parent} from {roster.name}")
+    root = roster.parent
+    receipts = [folder / "ensemble-recipe.json" for folder in (root, root.parent)]
+    for receipt in receipts:
+        # The configuration the run was launched with, as the run recorded it (a recipe writes its own).
+        launched = json.loads(receipt.read_text(encoding="utf-8")).get("config") if receipt.is_file() else None
+        if launched and Path(launched).is_file():
+            args.config = Path(launched)
+            break
+    args.restart_roster, args.restart = roster, None
+    prepared = json.loads((root / INPUTS).read_text(encoding="utf-8"))["members"]
+    if not all(row.get("prepared_root") for row in prepared):
+        args.outdir = root
+        if getattr(args, "members", None) is None:
+            args.members = total
+        return None
+    args.outdir = None
+    request = EnsembleRequest.from_mapping(json.loads((root / IDENTITIES).read_text(encoding="utf-8"))["request"])
+    code = resume_prepared_roster(args, request)
+    if not code:
+        from woof.ensemble import roster_door
+        roster_door.file_resumed(args)
+    return code
 
 
 #: Whole seal passes tried when a file vanishes mid-pass. Another member's

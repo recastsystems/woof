@@ -139,6 +139,29 @@ def test_step_records_carry_the_four_required_fields(tmp_path):
     assert record["fraction"] == pytest.approx(0.025)
 
 
+def test_the_step_times_of_a_run_add_up_to_the_run(tmp_path, monkeypatch):
+    """Each step carried the time to issue it, so an 878 s forecast's steps added up to 310 s."""
+    import types
+    from woof import progress_log
+    clock = [100.0]
+    monkeypatch.setattr(progress_log, "time", types.SimpleNamespace(
+        **{name: getattr(progress_log.time, name) for name in dir(progress_log.time) if not name.startswith("_")}
+        | {"perf_counter": lambda: clock[0]}))
+    log, text = make_log(tmp_path)
+    # A parent step, its nest's three, and a second parent step behind a
+    # slow output: (domain, step, seconds since the last step, issue time).
+    for domain, step, passed, issue in ((1, 1, 2.0, 2.0), (2, 1, 1.0, 0.3), (2, 2, 1.0, 0.3), (2, 3, 1.5, 0.3),
+                                        (1, 2, 7.5, 0.4)):
+        clock[0] += passed
+        log.domain_step(grid_id=domain, step_count=step, model_seconds=20.0 * step, step_wall_seconds=issue)
+    log.close(status="SUCCESS")
+    steps = [record for record in read_step_log(tmp_path / STEP_LOG_FILENAME) if record["event"] == "step"]
+    assert [record["step_wall_seconds"] for record in steps] == pytest.approx([2.0, 1.0, 1.0, 1.5, 7.5])
+    assert sum(record["step_wall_seconds"] for record in steps) == pytest.approx(clock[0] - 100.0)
+    assert [record["launch_seconds"] for record in steps] == pytest.approx([2.0, 0.3, 0.3, 0.3, 0.4])
+    assert "7.50000 elapsed seconds  step 2" in text.getvalue()
+
+
 # ---------------------------------------------------------------------------
 # Explicit events, not "the frame count changed"
 # ---------------------------------------------------------------------------
@@ -1414,6 +1437,7 @@ def test_a_run_with_no_nests_emits_exactly_what_it_emitted_before(tmp_path):
     own.  Anything else -- a new record, a new field on an old record, a
     changed value -- fails here, and that is the intent: a run that grew
     a byte because a feature it does not use exists is a regression.
+    (3.0.20 gave every step record ``launch_seconds``, nests or none.)
     """
 
     assert NEST_FREE_GOLDEN.is_file(), (

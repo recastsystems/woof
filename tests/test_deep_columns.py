@@ -261,7 +261,46 @@ def test_the_widened_option_is_the_old_option_with_only_its_ceiling_raised(optio
     assert bounds["maximum"] == 1024
     prior = {**option, "consumers": {**option["consumers"],
                                      "vertical_level_bounds": {**bounds, "maximum": 256}}}
+    if option_id == "rcon-mp29":
+        # 8a077fd095 (3.0.20): the first run builds RCON's table from WRF's source, where 3.0.15 had the operator
+        # supply it; the same size and SHA-256 either way (physics_compat.only_a_table_became_buildable).
+        assert [row["regenerable"] for row in option["asset_requirements"]] == [True]
+        prior["asset_requirements"] = [{**row, "regenerable": False} for row in option["asset_requirements"]]
     before = registry.recorded_registry_physics_parts({"registry_sha256": DOCUMENT_129})
     name = f"components.microphysics.options.{option_id}"
     assert before[name] == registry.canonical_sha256(registry.strip_registry_documentation(prior))
     assert before[name] != registry.registry_physics_parts()[name]
+
+
+@pytest.mark.parametrize("prepared_by", ["3.0.15", "3.0.18"])
+def test_an_rcon_preparation_an_earlier_release_made_still_resolves(prepared_by):
+    """3.0.15 prepared RCON under the 256-level ceiling and a supplied table, 3.0.18 under 1,024 and a supplied
+    table; 3.0.20 builds the same table itself.  Neither preparation is refused, and another change to the
+    option still is."""
+    from copy import deepcopy
+
+    from woof import physics_registry as registry
+    from woof.config import RunConfig
+    from woof.physics_compat import physics_selection_differences, single_domain_physics_selection
+
+    name = "components.microphysics.options.rcon-mp29"
+    config = RunConfig(nx=1, ny=1, nz=50, dx=1.0, dy=1.0, ztop=1.0, dt=1.0, run_seconds=1.0,
+                       moist=True, mp_physics=29)
+    expected = single_domain_physics_selection(config)
+    assert name in expected["registry_physics"]["parts"]
+    option = registry.physics_registry()["components"]["microphysics"]["options"]["rcon-mp29"]
+    supplied = {**option, "asset_requirements": [{**row, "regenerable": False}
+                                                 for row in option["asset_requirements"]]}
+    recorded = deepcopy(dict(expected))
+    recorded["registry_physics"]["parts"][name] = (
+        registry.recorded_registry_physics_parts({"registry_sha256": DOCUMENT_129})[name]
+        if prepared_by == "3.0.15" else
+        registry.canonical_sha256(registry.strip_registry_documentation(supplied)))
+    assert recorded["registry_physics"]["parts"][name] != expected["registry_physics"]["parts"][name]
+    assert physics_selection_differences(recorded, expected, settings=config) == []
+
+    other = {**supplied, "asset_requirements": [{**row, "sha256": "0" * 64} for row in supplied["asset_requirements"]]}
+    recorded["registry_physics"]["parts"][name] = registry.canonical_sha256(
+        registry.strip_registry_documentation(other))
+    assert physics_selection_differences(recorded, expected, settings=config) == [
+        f"registry physics of {name} (changed)"]

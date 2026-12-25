@@ -32,7 +32,8 @@ def test_a_run_with_no_pictures_still_says_launch_to_done():
     assert after == ["go: launch to done 2m 05s; per-stage timings in e.jsonl"]
 
 
-def test_a_nam218_go_prints_them(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("where", ["www", "chain/www"])  # the HRRR chain keeps its page in chain/
+def test_a_nam218_go_prints_them(tmp_path, monkeypatch, capsys, where):
     """The NAM 218 route, end to end through `woof go`, with the plan executor standing in."""
 
     config = tmp_path / "nam.toml"
@@ -50,6 +51,9 @@ def test_a_nam218_go_prints_them(tmp_path, monkeypatch, capsys):
 
     def execute(plan, *, events):
         events.emit("first_products_ready", domain=1)
+        page = events.path.parent / where / "index.html"
+        page.parent.mkdir(parents=True)
+        page.write_text("maps", encoding="utf-8")
         events.emit("completed", dry_run=False, summary={"status": "PASS"})
         return 0
 
@@ -61,7 +65,10 @@ def test_a_nam218_go_prints_them(tmp_path, monkeypatch, capsys):
     assert rc == 0, out
     lines = [line for line in out.splitlines() if line.startswith("go: ")]
     assert "go: nam218, 1 domain(s); fetch -> prepare -> forecast -> render" in lines
-    tail = lines[-4:]
+    # The page that shows the maps is named last.
+    assert lines[-1].startswith("go: open this page in a browser to see the maps: ")
+    assert lines[-1].endswith("index.html")
+    tail = lines[-5:-1]
     assert tail[0] == "go: forecast validity PASS"
     assert tail[1].startswith("go: complete. Output: ")
     assert tail[2].startswith("go: time to first plot ") and tail[2].endswith("(first-products event)")

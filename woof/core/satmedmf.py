@@ -67,7 +67,8 @@ def build_table():
     import cupy as cp
     manifest=_table_manifest()
     table=cp.empty(manifest["elements"],dtype=cp.float64)
-    get_kernel("satmedmf","satmedmf_fpvs_table")((30,),(256,),(table,))
+    from woof.fp32 import table_builder
+    table_builder("satmedmf").get_function("satmedmf_fpvs_table")((30,),(256,),(table,))
     digest=hashlib.sha256(table.get().tobytes()).hexdigest()
     if digest!=manifest["sha256"]:
         raise ValueError(f"SATMEDMF fpvs table hash mismatch: {digest}, expected {manifest['sha256']}; wrong saturation pressures would change cloud buoyancy and tendencies")
@@ -118,8 +119,23 @@ def _validated(inputs,dt):
     return n,k,nt
 
 _WORKSPACE_CACHE: dict[int, object] = {}
-_QIN_PTR_CACHE: dict[tuple[int, tuple[int, ...]], object] = {}
-_DQOUT_PINNED_CACHE: dict[tuple[int, int], tuple[object, object, object]] = {}
+#: Device tables of field addresses, by (card, stream, the addresses themselves): never rewritten, so a launch
+#: still queued always reads the addresses it was given.  THE BREAKAGE THIS PREVENTS (MEASURED 21 Dec 2026): the
+#: output table was one pinned slot rewritten by every call and copied by the card when it got there, so a call
+#: queued behind other work wrote its moisture tendencies to the next call's arrays.
+_PTR_TABLES: dict[tuple, object] = {}
+
+
+def _pointer_table(arrays):
+    import cupy as cp
+    key = (int(cp.cuda.Device().id), int(cp.cuda.get_current_stream().ptr),
+           tuple(0 if a is None else int(a.data.ptr) for a in arrays))
+    table = _PTR_TABLES.get(key)
+    if table is None:
+        if len(_PTR_TABLES) >= 64:
+            _PTR_TABLES.clear()
+        table = _PTR_TABLES[key] = cp.asarray(np.array(key[2], dtype=np.uint64))
+    return table
 
 
 def _cached_workspace_bytes() -> int:
@@ -288,31 +304,13 @@ def run_physics_fused(atmosphere,fields,state,cfg,*,shortwave,longwave,dt,scalar
         src=atmosphere["qv"] if name=="qv" else getattr(state,name,None)
         q_srcs.append(None if src is None else _f32c(src))
     q_srcs.append(_f32c(state.tke_edmf))
-    _dev_id = int(cp.cuda.Device().id)
-    _qin_key = (_dev_id, tuple(0 if a is None else int(a.data.ptr) for a in q_srcs))
-    q_in_ptrs = _QIN_PTR_CACHE.get(_qin_key)
-    if q_in_ptrs is None:
-        if len(_QIN_PTR_CACHE) >= 32:
-            _QIN_PTR_CACHE.clear()
-        q_in_ptrs = cp.asarray(np.array(_qin_key[1], dtype=np.uint64))
-        _QIN_PTR_CACHE[_qin_key] = q_in_ptrs
+    q_in_ptrs=_pointer_table(q_srcs)
     du_out=cp.empty(shape,dtype=cp.float32)
     dv_out=cp.empty(shape,dtype=cp.float32)
     dtheta_out=cp.empty(shape,dtype=cp.float32)
     dtke_out=cp.empty(shape,dtype=cp.float32)
     dq_outs=[cp.empty(shape,dtype=cp.float32) for _ in range(nt-1)]
-    _pk = (_dev_id, nt - 1)
-    _slot = _DQOUT_PINNED_CACHE.get(_pk)
-    if _slot is None:
-        _pmem = cp.cuda.alloc_pinned_memory((nt - 1) * 8)
-        _host = np.frombuffer(_pmem, dtype=np.uint64, count=nt - 1)
-        _dev = cp.empty(nt - 1, dtype=cp.uint64)
-        _slot = (_pmem, _host, _dev)
-        _DQOUT_PINNED_CACHE[_pk] = _slot
-    _, _dq_host, dq_out_ptrs = _slot
-    for _j, _a in enumerate(dq_outs):
-        _dq_host[_j] = _a.data.ptr
-    dq_out_ptrs.set(_dq_host)
+    dq_out_ptrs=_pointer_table(dq_outs)
     pblh_out=fields["pblh"] if fields["pblh"].dtype==cp.float32 and fields["pblh"].flags.c_contiguous else cp.empty((ny,nx),dtype=cp.float32)
     kpbl_out=fields["kpbl"] if fields["kpbl"].dtype==cp.int32 and fields["kpbl"].flags.c_contiguous else cp.empty((ny,nx),dtype=cp.int32)
     exch_h_out=fields["exch_h"] if fields["exch_h"].dtype==cp.float32 and fields["exch_h"].flags.c_contiguous else cp.empty(shape,dtype=cp.float32)

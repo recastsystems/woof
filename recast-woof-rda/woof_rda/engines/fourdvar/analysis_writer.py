@@ -15,6 +15,7 @@ import netCDF4 as nc
 import numpy as np
 
 from ..surface_pressure import write_surface_pressure
+from ..two_metre_record import write_two_metre_record
 from .compiled_hrrrv5_model import (
     TEMPO_SCALARS,
     RegionalCompiledHrrrv5Model,
@@ -46,6 +47,7 @@ def write_analysis(
         )
         with nc.Dataset(str(out_nc), "r+") as da:
             write_surface_pressure(da)
+        write_two_metre_record(out_nc)
         return stats
     tmp_t = out_nc.with_name(f"._tmp_dir_{out_nc.name}")
     shutil.copy2(init_nc, tmp_t)
@@ -66,6 +68,7 @@ def write_analysis(
         )
     with nc.Dataset(str(out_nc), "r+") as da:
         write_surface_pressure(da)
+    write_two_metre_record(out_nc)
     return stats
 
 

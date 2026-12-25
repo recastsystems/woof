@@ -33,6 +33,8 @@ MISSING_WORD = 0xFFFF_FFFF
 
 FIXTURE = (Path(__file__).with_name("fixtures")
            / "icon-eu-v1-2026112512-headers.json")
+# The column cloud, rain and snow and the three cloud covers, from a later cycle: DWD keeps a run for a day.
+CLOUD_FIXTURE = FIXTURE.with_name("icon-eu-v1-2026122012-cloud-headers.json")
 GRID_62_UUID = "832c1507fbc73eb384139890094d2c60"
 
 
@@ -78,10 +80,12 @@ def observed(row) -> dict[str, object]:
 
 @pytest.fixture(scope="module")
 def fixture():
-    document = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    assert document["schema"] == "gpuwm-source-real-byte-headers-v1"
-    assert document["licence"] == "CC BY 4.0"
-    return document
+    documents = [json.loads(path.read_text(encoding="utf-8")) for path in (FIXTURE, CLOUD_FIXTURE)]
+    for document in documents:
+        assert document["schema"] == "gpuwm-source-real-byte-headers-v1"
+        assert document["licence"] == "CC BY 4.0"
+    return {"objects": [{**row, "cycle": datetime.strptime(document["cycle"], "%Y%m%d%H")}
+                        for document in documents for row in document["objects"]]}
 
 
 @pytest.fixture(scope="module")
@@ -96,7 +100,7 @@ def test_the_fixture_covers_every_field_the_document_declares(fixture, spec):
     assert "FR_ICE" not in spec.fields      # ICON-EU publishes no sea-ice fraction
 
 
-@pytest.mark.parametrize("index", range(22))
+@pytest.mark.parametrize("index", range(29))
 def test_every_real_v1_object_carries_the_declared_identity(fixture, spec, index):
     row = fixture["objects"][index]
     obj = norm.parse_object(spec, Path("/not-downloaded") / row["object"])
@@ -110,7 +114,7 @@ def test_every_real_v1_object_carries_the_declared_identity(fixture, spec, index
     assert int.from_bytes(s3[15:18], "big") == 62
     assert s3[19:35].hex() == GRID_62_UUID
     assert seen["product_template"] == 0
-    assert seen["reference_time"] == (2026, 11, 25, 12, 0, 0)
+    assert seen["reference_time"] == tuple(row["cycle"].timetuple()[:6])
     declared = obj.selector
     assert (seen["discipline"], seen["category"], seen["parameter"]) == declared[:3]
     assert seen["level_type"] == declared[3]
@@ -126,13 +130,16 @@ def test_the_planner_writes_each_real_key_under_the_name_the_document_parses(fix
         "icon-eu", cycle=datetime(2026, 11, 25, 12), hours=3)
     base = "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/"
     by_url = {obj.url: obj.relpath for obj in plan.objects}
+    cloud = fetch_routes.resolve_request(
+        "icon-eu", cycle=datetime(2026, 12, 20, 12), hours=3)
+    names = {**by_url, **{obj.url: obj.relpath for obj in cloud.objects}}
     for row in fixture["objects"]:
-        assert by_url[base + row["key"]] == row["object"]
+        assert names[base + row["key"]] == row["object"]
     # Every planned object, invariants and coordinates included, parses as
     # one complete normalization inventory: nothing is left unnamed.
     objects = norm.validate_inventory(
         spec, [Path("/not-downloaded") / name for name in by_url.values()])
-    assert len(objects) == len(plan.objects) == 125 * 4 + 4
+    assert len(objects) == len(plan.objects) == 132 * 4 + 4
     assert {o.field for o in objects if o.kind == "time-invariant"} == {
         "CLAT", "CLON", "FR_LAND", "HSURF"}
     # The remapped intermediates carry the retired regular product's names.

@@ -16,6 +16,11 @@ from woof import capabilities, fetch_routes, go_cli, runplan, source_adapters
 from woof.cli import build_parser, main
 
 
+# Seconds a command started here may take. It only ends a hang: alone the command takes about 10 s, and the 60 s that
+# stood here ran out on a machine with a load of 549.
+LIMIT = 300
+
+
 def emit(tmp_path, source="icon-eu", ladder="12", *, subprocess_door=False):
     config = tmp_path / "weather area.toml"
     args = ["domain", "--point=50.1,8.7" if source != "hrrr" else
@@ -24,7 +29,7 @@ def emit(tmp_path, source="icon-eu", ladder="12", *, subprocess_door=False):
             "--out", str(config)]
     if subprocess_door:
         result = subprocess.run([sys.executable, "-m", "woof.cli", *args],
-                                capture_output=True, text=True, timeout=60)
+                                capture_output=True, text=True, timeout=LIMIT)
         assert result.returncode == 0, result.stdout + result.stderr
         return config, result.stdout
     assert main(args) == 0
@@ -51,7 +56,7 @@ def test_native_config_has_a_runnable_human_next_command(
     env = staged_case_data_env(tmp_path / "case-data")
     result = subprocess.run(
         [sys.executable, "-m", "woof.cli", *tokens[1:], "--dry-run"],
-        capture_output=True, text=True, timeout=60, env=env)
+        capture_output=True, text=True, timeout=LIMIT, env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"go: {source}, {2 if '-' in ladder else 1} domain(s)" in result.stdout
     assert "sha256" not in result.stdout
@@ -63,7 +68,7 @@ def test_native_config_has_a_runnable_human_next_command(
     # A second real process consumes the EXACT printed argv, adding only dry-run.
     again = subprocess.run(
         [sys.executable, "-m", "woof.cli", *rerun[1:], "--dry-run"],
-        capture_output=True, text=True, timeout=60, env=env)
+        capture_output=True, text=True, timeout=LIMIT, env=env)
     assert again.returncode == 0, again.stdout + again.stderr
     assert not (tmp_path / "weather area-go").exists()
 
@@ -357,11 +362,10 @@ def test_go_executes_the_existing_staged_chain_and_carries_the_manifest(
     assert "declared fallback" in terminal.err
     assert "internal digest" in (out / "launch.log").read_text()
     if with_initial == "recipe":
-        # It runs on its own thread beside the source's fetch, so either of the two may be recorded first; both come
-        # before the preparation.
-        beside = [item for item in observed[:2] if item[0] == "initial-fetch"]
-        assert len(beside) == 1
-        observed.remove(beside[0])
+        # The separate analysis is fetched beside the forcing, so either fetch can be seen first; preparation waits for both.
+        names = [item[0] for item in observed]
+        assert names.count("initial-fetch") == 1 and names.index("initial-fetch") < names.index("prepare")
+        observed.pop(names.index("initial-fetch"))
         initial = out / "chain" / "initial-inputs.json"
         assert json.loads(initial.read_text())["source"] == "hrrr-native"
     assert [item[0] for item in observed] == ["fetch", "prepare", "binding",
@@ -432,7 +436,18 @@ def test_native_launch_checks_resources_before_fetch(tmp_path, monkeypatch, caps
         monkeypatch.setattr(go_cli, "memory_gate", lambda *a, **k: {
             "verdict": "forecast needs 40 GiB", "refuse": True, "warn": False})
     elif missing == "geography":
+        # A run whose tree lacks tiles fetches them itself
+        # (go_cli.geography_or_refuse) and is refused when that fails.  The
+        # fetch is made to fail here, so what this machine's tree or network
+        # holds decides nothing.
+        from woof import geog_area
+        from woof.geog_assets import GeogFetchError
+
+        def unreachable(*a, **k):
+            raise GeogFetchError("the tile server did not answer")
+
         monkeypatch.setattr(go_cli, "geography_refusal", lambda *a, **_: "Missing geography. Next: woof fetch-geog")
+        monkeypatch.setattr(geog_area, "stage_for_run", unreachable)
     else:
         monkeypatch.setattr(go_cli, "render_extra_missing", lambda: "ABI mismatch")
     monkeypatch.setattr(runplan, "execute_plan", lambda *a, **k: pytest.fail("must refuse before executing"))
@@ -486,17 +501,23 @@ def test_real_adapter_output_is_logged_and_failure_remedy_is_visible(
     assert events[-1]["exit_code"] == 78
 
 
-def test_requested_render_failure_cannot_be_reported_complete(tmp_path, monkeypatch):
+def test_a_chain_whose_pictures_were_not_drawn_completes_and_names_them(tmp_path, monkeypatch):
     class Observer:
+        products_missing = []
+
         def enter_stage(self, *a, **k):
             pass
+    observer = Observer()
     monkeypatch.setattr(go_cli, "_render_stage", lambda *a, **k: False)
+    monkeypatch.setattr(go_cli, "render_extra_missing", lambda: None)
     monkeypatch.setattr(runplan, "_chain_render_plan", lambda *a, **k: {
-        "render_products": "t2", "run": tmp_path, "png": tmp_path / "png"})
-    monkeypatch.setattr(go_cli, "render_command", lambda *a: ["woof", "render", "saved-forecast"])
-    monkeypatch.setattr(runplan, "_chain_summary", lambda *a, **k: pytest.fail("must not report complete"))
-    with pytest.raises(runplan.PlanError, match="requested pictures were not produced"):
-        runplan._chain_render(None, forecast_dir=tmp_path, run_dir=tmp_path, observer=Observer())
+        "render_products": "t2", "run": tmp_path, "png": tmp_path / "png", "render": tmp_path / "png",
+        "wrfout_dir": tmp_path})
+    monkeypatch.setattr(runplan, "_chain_summary", lambda *a, **k: {"status": "PASS"})
+    assert runplan._chain_render(None, forecast_dir=tmp_path, run_dir=tmp_path,
+                                 observer=observer) == {"status": "PASS"}
+    row, = observer.products_missing
+    assert row["products"] == "maps (t2)" and row["draw"].startswith("woof render ")
 
 
 @pytest.mark.parametrize("source", ["gfs", "icon-eu"])

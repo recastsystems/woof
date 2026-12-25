@@ -173,3 +173,129 @@ def test_a_constant_field_fills_the_donor_levels_without_a_record(tmp_path, monk
     assert cloud[10000.0] == pytest.approx(2.0e-6)   # below the blend: the source's own
     assert cloud[5000.0] == cloud[100.0] == 0.0      # its top and above: the constant
     assert len(cloud) == 12
+
+
+@pytest.mark.parametrize("name", ["rw-wps-hrrr-ak-prs-grib2", "rw-wps-nam218-analysis-grib2", "rw-wps-nam218-forecast-grib2"])
+def test_the_alaska_hrrr_and_the_nam_get_gfs_above_their_50_hpa_top(name):
+    """Breakage it prevents: hrrrv5 (woof hex) could not start from either, because their columns end at 50 hPa."""
+
+    from woof.ingest.upper_air_donor import plan_levels
+
+    donor = _donor(name)
+    levels = json.loads((ROOT / "woof" / "authorities" / f"{name}.mapping.json").read_text(encoding="utf-8"))
+    levels = levels["coordinates"]["vertical"]["levels"]
+    plan = plan_levels(levels, donor)
+    assert plan["append_pa"] == [4000, 3000, 2000, 1500, 1000, 700, 500, 300, 200, 100]
+    # GFS publishes no 75 hPa level: the source keeps its own there and meets GFS at 50 hPa.
+    assert 7500 in levels and plan["blend"] == [(5000.0, 1.0)]
+    # Both publish cloud and precipitation up to their top; the air above has none.
+    assert all(donor["fields"][field] == {"constant": 0.0} for field in ("QCLOUD", "QRAIN", "QICE", "QSNOW", "QGRAUP"))
+
+
+def test_a_start_older_than_the_donors_archive_keeps_its_own_column(tmp_path, monkeypatch):
+    """Breakage it prevents: the Alaska HRRR's archive begins in July 2018 and GFS's on this road in March 2021; the
+    starts in between, which need no air above 50 hPa, would have been refused with the donor."""
+
+    from woof.ingest import upper_air_donor
+    from woof.ingest.upper_air_donor import append_upper_air_to_wps, validate_upper_air_donor
+
+    path = tmp_path / "MET_2020-07-11_21"
+    path.write_bytes(b"".join(_group("TT", level, np.full((2, 3), 215.0), nx=3, ny=2) for level in (7500, 5000)))
+    before = path.read_bytes()
+    monkeypatch.setattr(upper_air_donor, "_fetch", lambda *a, **k: pytest.fail("a donor before its archive was asked for"))
+    alaska = _donor("rw-wps-hrrr-ak-prs-grib2")
+    receipt = append_upper_air_to_wps(path, alaska, valid_time=datetime(2020, 7, 11, 21), primary_cycle=datetime(2020, 7, 11, 18))
+    assert receipt["appended_levels"] == 0 and "begins 2021-03-22" in receipt["note"]
+    assert path.read_bytes() == before
+    # A source that does not ask for this is refused there, as before.
+    with pytest.raises(ValueError, match="predates its archive"):
+        append_upper_air_to_wps(path, _donor(), valid_time=datetime(2020, 7, 11, 21))
+    with pytest.raises(ValueError, match="before_archive"):
+        validate_upper_air_donor({**alaska, "before_archive": "refuse"})
+
+
+def test_a_gfs_that_cannot_be_read_is_one_sentence_and_leaves_the_file(tmp_path, monkeypatch):
+    """Breakage it prevents: both cycles out of reach ended the export in a RuntimeError traceback, and woof hex, which
+    shows the command's own sentence, showed woof's version line as the reason. A ValueError is printed as a sentence."""
+    from woof.ingest import upper_air_donor
+    from woof.ingest.upper_air_donor import append_upper_air_to_wps
+
+    path = tmp_path / "MET_2026-04-01_12"
+    path.write_bytes(b"".join(_group("TT", level, np.full((2, 3), 215.0), nx=3, ny=2) for level in (7500, 5000)))
+    before = path.read_bytes()
+
+    def refused(donor, cycle, lead, *rest):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(upper_air_donor, "_fetch", refused)
+    with pytest.raises(ValueError) as said:
+        append_upper_air_to_wps(path, _donor("rw-wps-nam218-analysis-grib2"), valid_time=datetime(2026, 4, 1, 12),
+                                primary_cycle=datetime(2026, 4, 1, 12))
+    words = str(said.value)
+    assert "ends at 50 hPa" in words and "GFS's air above it could not be read for 2026-04-01 12Z" in words
+    assert "2026-04-01 12Z f000" in words and "2026-04-01 06Z f006" in words and "start from gfs" in words
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("height_name", ["GHT", "HGT", "GEOPT"])
+@pytest.mark.parametrize("name", ["rw-wps-gem-hrdps-grib2", "rw-wps-hrrr-ak-prs-grib2", "rw-wps-nam218-analysis-grib2",
+                                  "rw-wps-nam218-forecast-grib2"])
+def test_the_heights_go_on_from_the_sources_own_top(tmp_path, monkeypatch, name, height_name):
+    """Breakage it prevents: the Alaska HRRR's 50 hPa surface lies 37 m under GFS's (20 December 2026, 12 UTC). With
+    GFS's own heights from 50 hPa on, the layer from 75 to 50 hPa was 36 m thicker than its air is warm: the start
+    program read the pressure off those heights, so the air above began 0.4 K colder than either model has it. HRDPS and
+    woof hex's ICON, IFS and WeatherNext 2 rows (HGT, or GEOPT with a scale) had the same step."""
+
+    from woof.ingest import upper_air_donor
+    from woof.ingest.upper_air_donor import _groups, append_upper_air_to_wps
+
+    rd_g, nx, ny = 287.0 / 9.80665, 3, 2
+    donor, scale = _donor(name), 9.80665 if height_name == "GEOPT" else 1.0
+    donor = {**donor, "fields": {**donor["fields"], height_name: {**donor["fields"]["GHT"], **(
+        {"scale": scale} if height_name == "GEOPT" else {})}}}
+    levels = [10000, 7500, 5000]
+    air = {10000: 221.0, 7500: 223.0, 5000: 224.0}
+    height = {10000: 15500.0}
+    for low, high in zip(levels, levels[1:]):
+        height[high] = height[low] + rd_g * 0.5 * (air[low] + air[high]) * np.log(low / high)
+    path = tmp_path / "MET_2026-12-20_12"
+    outside = np.zeros((ny, nx), bool)
+    outside[0, 0] = True   # a point of the box beyond the source's map: no value there
+    path.write_bytes(b"".join(
+        _group(field, level, np.where(outside, -1.0e30, factor * table[level]), nx=nx, ny=ny)
+        for level in levels for field, table, factor in (("TT", air, 1.0), (height_name, height, scale))))
+
+    def donor_air(level):
+        return 226.0 + 2.0 * np.log(5000.0 / level)
+
+    def donor_height(level):   # GFS's own column: 37 m higher at 50 hPa, in balance with its own air
+        steps = np.linspace(np.log(5000.0), np.log(level), 200)
+        air_ = 226.0 + 2.0 * (np.log(5000.0) - steps)
+        return height[5000] + 37.0 - rd_g * float(np.sum(0.5 * (air_[1:] + air_[:-1]) * np.diff(steps)))
+
+    def fake_decode(donor_, grib, wanted):
+        table = {"TT": donor_air, height_name: donor_height}
+        return ({field: {level: np.full((181, 360), table[field](level)) for level in at} for field, at in wanted.items()},
+                np.linspace(90.0, -90.0, 181), np.arange(0.0, 360.0, 1.0))
+
+    (tmp_path / "donor.grib2").write_bytes(b"GRIB7777")
+    monkeypatch.setattr(upper_air_donor, "_fetch", lambda *a, **k: (tmp_path / "donor.grib2", {"url": "test"}))
+    monkeypatch.setattr(upper_air_donor, "_decode", fake_decode)
+    receipt = append_upper_air_to_wps(path, donor, valid_time=datetime(2026, 12, 20, 12))
+    held = {(field, level): np.frombuffer(body[4], ">f4").reshape(ny, nx) / (1.0 if field == "TT" else scale)
+            for field, level, body in _groups(path.read_bytes())}
+    column = sorted((level for field, level in held if field == height_name), reverse=True)
+    assert column == [10000, 7500, 5000, 4000, 3000, 2000, 1500, 1000, 700, 500, 300, 200, 100]
+    for low, high in zip(column, column[1:]):
+        thick = held[(height_name, high)][1, 1] - held[(height_name, low)][1, 1]
+        warm = rd_g * 0.5 * (held[("TT", low)][1, 1] + held[("TT", high)][1, 1]) * np.log(low / high)
+        assert thick == pytest.approx(warm, abs=1.0), (low, high)   # a metre is 0.1 K of the layer
+    if donor["blend"]["bottom_pa"] <= 7500:   # under the blend the source's height is its own to the last figure
+        assert held[(height_name, 7500.0)][1, 1] == pytest.approx(height[7500], abs=0.01)
+        assert receipt["height_step_m"]["mean"] == pytest.approx(37.0 - rd_g * 0.5 * 2.0 * np.log(1.5), abs=0.05)
+    # Above the seam each layer is as thick as GFS's; a point off the source's map takes GFS's height as it is.
+    assert held[(height_name, 100.0)][1, 1] - held[(height_name, 5000.0)][1, 1] == pytest.approx(
+        donor_height(100.0) - donor_height(5000.0), abs=0.02)
+    assert held[(height_name, 5000.0)][0, 0] == pytest.approx(donor_height(5000.0), abs=0.01)
+    assert receipt["height_step_m"]["mean"] == pytest.approx(
+        donor_height(5000.0) - held[(height_name, 5000.0)][1, 1], abs=0.05)

@@ -107,7 +107,7 @@ def test_the_12km_cut_replays_the_same_library_files_as_the_other_examples():
 def test_the_readme_12km_command_without_the_ad_extra_is_refused_before_any_download(user, tmp_path, capsys):
     with pytest.raises(d.AdDoorError, match=r"row hrrrv5-q12\.96\.2890\.n40\.60w91\.30: its example plan replays "
                                             r"nvidia/cu13/lib/libcublas\.so\.13 .*is not in this install.*"
-                                            r"Python 3\.14 environment.*recast-woof\[ad\].*Nothing was downloaded"):
+                                            r"Python 3\.14 environment.*recast-woof\[ad-example\].*Nothing was downloaded"):
         d.Context(_parse(README_12 + ["--out", str(tmp_path / "o")]), "adjoint-test")
     assert user == [] and "STARTED FRESH" not in capsys.readouterr().out
 
@@ -273,7 +273,7 @@ def busy(monkeypatch):
 
 def test_on_a_busy_machine_a_missing_extra_is_said_before_the_memory(user, busy, tmp_path, capsys):
     busy()
-    with pytest.raises(d.AdDoorError, match=r"is not in this install.*recast-woof\[ad\].*Nothing was downloaded") as e:
+    with pytest.raises(d.AdDoorError, match=r"is not in this install.*recast-woof\[ad-example\].*Nothing was downloaded") as e:
         d.Context(_parse(README_12 + ["--out", str(tmp_path / "o")]), "adjoint-test")
     assert not isinstance(e.value, d.HostMemoryError) and "MiB free" not in str(e.value)
     assert user == [] and "STARTED FRESH" not in capsys.readouterr().out

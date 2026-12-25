@@ -13,6 +13,7 @@ from __future__ import annotations
 from woof.backend import compilation_target as _compilation_target
 import re
 from woof.hex import numerics as _hex_numerics
+from woof.hex.mpasphys import one_way_out
 
 from functools import lru_cache
 from typing import Mapping, Callable, Any
@@ -3473,8 +3474,22 @@ extern "C" __global__ void wsm6_to_mpas(int nz,int nc,int ns,int top,float dt_dy
 #: mpas_atmphys_driver_microphysics.F:614-617 divides the dry rho_p by (1+qv) a second time.  WB5: the
 #: rain-out of the straddling sedimentation cell (mp_wsm6.F90:1984, :2254) books the below-ground part at
 #: the flat cell mean although the remap moved it with the piecewise-linear profile; correct mode books it
-#: with that profile, as the native correct-mode build's wsm6_plm_surface switch does.
+#: with that profile, as the native correct-mode build's wsm6_plm_surface switch does.  WB13: the search for the
+#: fallen layer that holds a model layer's top (mp_wsm6.F90:1932-1940, :2202-2210) ends below the lid, so the one or
+#: two layers under the lid of the model find none and are left empty; correct mode looks at the lid too, and a top
+#: above it lies in the empty layer the fall left there (dza(km+1), qa(km+1)=0), which the text already carries.
+def _finds_the_lid(line: int) -> tuple[tuple[str, str, int], ...]:
+    """The three statements of one search of WB13; ``line`` is its loop's line in mp_wsm6.F90."""
+    said = f"// mp_wsm6.F90:{line}"
+    return ((f"  for (kk=kt; kk<=km; kk+=1) {{ {said}",
+             f"  int ktf = (km + 2); for (kk=kt; kk<=(km + 1); kk+=1) {{ {said} (WB13 correct mode)", 1),
+            (f"  kt = kk; // mp_wsm6.F90:{line + 2}", f"  ktf = kk; // mp_wsm6.F90:{line + 2} (WB13 correct mode)", 1),
+            (f"  kt = (kt - 1); // mp_wsm6.F90:{line + 8}",
+             f"  kt = mp_max((ktf - 1), kb); // mp_wsm6.F90:{line + 8} (WB13 correct mode)", 1))
+
+
 CORRECT_MODE_SOURCE = {
+    "WB13": (*_finds_the_lid(1932), *_finds_the_lid(2202)),
     "WB5": (('  precip[((i)-(1))*(1)] = add(precip[((i)-(1))*(1)], mul(qa[((k)-(1))*(1)], sub(0.0f, za[((k)-(1))*(1)]))); // mp_wsm6.F90:1984',
              '  th = div(sub(0.0f, za[((k)-(1))*(1)]), dza[((k)-(1))*(1)]); precip[((i)-(1))*(1)] = add(precip[((i)-(1))*(1)], mul(dza[((k)-(1))*(1)], add(mul(qmi[((k)-(1))*(1)], th), mul(mul(mul(0.5f, sub(qpi[((k)-(1))*(1)], qmi[((k)-(1))*(1)])), th), th)))); // mp_wsm6.F90:1984 (WB5 correct mode)', 1),
             ('  precip[((i)-(1))*(1)] = add(precip[((i)-(1))*(1)], mul(qa[((k)-(1))*(1)], sub(0.0f, za[((k)-(1))*(1)]))); // mp_wsm6.F90:2254',
@@ -3532,6 +3547,61 @@ def _fast_maths(header: str) -> str:
     return header
 
 
+_ICE_RATE = "pidep[((i)-(its))*(1)+((k)-(kts))*((1)*((ite)-(its)+1))]"
+_ICE_HUMIDITY = "rh[((i)-(its))*(1)+((k)-(kts))*((1)*((ite)-(its)+1))+((2)-(1))*(((1)*((ite)-(its)+1))*((kte)-(kts)+1))]"
+_ICE_SUBLIMES = f"  if (({_ICE_RATE} < 0.f)) {{ // mp_wsm6.F90:1096\n"
+
+
+_GAMMA_HEAD = "__device__ float rgmma(Wsm6State &S, float x) {\n"
+_EXACT_OPERATORS = """// Fast numerics: the gamma product keeps WSM6's own rounding (one correctly rounded operation each).
+__device__ __forceinline__ float w6_add(float a, float b) { return __fadd_rn(a, b); }
+__device__ __forceinline__ float w6_mul(float a, float b) { return __fmul_rn(a, b); }
+__device__ __forceinline__ float w6_div(float a, float b) { return __fdiv_rn(a, b); }
+// exp for |z| < 80 with the last addition rounded once: the C library's word for 98 arguments in 100, no lean in the rest.
+__device__ __forceinline__ float w6_exp(float z) {
+  float k = rintf(__fmul_rn(z, 1.44269504f)), h = __fmaf_rn(k, -0.693145752f, z), t = __fmul_rn(k, -1.42860677e-06f);
+  float r = __fadd_rn(h, t), q = __fmaf_rn(r, 1.98412698e-04f, 1.38888889e-03f);
+  t = __fsub_rn(t, __fsub_rn(r, h));
+  q = __fmaf_rn(r, q, 8.33333333e-03f); q = __fmaf_rn(r, q, 4.16666667e-02f); q = __fmaf_rn(r, q, 1.66666667e-01f);
+  q = __fmaf_rn(__fmul_rn(r, r), __fmaf_rn(r, q, 0.5f), t);
+  float s = __fadd_rn(1.0f, r);
+  return ldexpf(__fadd_rn(s, __fadd_rn(__fsub_rn(r, __fsub_rn(s, 1.0f)), q)), (int)k);
+}
+"""
+
+
+def _fast_gamma(modules: str) -> str:
+    """The gamma function behind WSM6's fall speeds and collection rates, in WSM6's own arithmetic.
+
+    THE BREAKAGE THIS PREVENTS: mp_wsm6.F90:1483-1492 multiplies 10,000 binary32 factors, so every rounding rule gives its
+    own answer. Contracted, with approximate division and another exp, the thirteen constants came out 1.1 to 1.5 parts in
+    ten thousand below the ones WSM6 runs with: 5,794 of 5,798 raining columns of a 3 km region had less
+    rain at the ground in a step than exact numerics gives, 0.02 percent on average. It runs once per card.
+    """
+    start = modules.index(_GAMMA_HEAD)
+    if modules.count(_GAMMA_HEAD) != 1:
+        raise ValueError("WSM6 fast gamma: expected mp_wsm6.F90:1483 once")
+    end = modules.index("\n}\n", start)
+    body = re.sub(r"\b(add|mul|div)\(", r"w6_\1(", modules[start:end])
+    body, count = re.subn(r"\bmp_exp\(", "w6_exp(", body)        # binary32_source would turn the shared one into the card's
+    if count != 2:
+        raise ValueError(f"WSM6 fast gamma: expected two exponentials, found {count}")
+    return modules[:start] + _EXACT_OPERATORS + body + modules[end:]
+
+
+def _fast_ice_branch(modules: str) -> str:
+    """Whether cloud ice grows or sublimes, read from the humidity over ice instead of the rate it gives.
+
+    THE BREAKAGE THIS PREVENTS: the rate is a positive factor times (humidity - 1), so its sign is the humidity's. Fast
+    numerics flushes the mass of one crystal to zero where only a trace of ice is left (below about 1e-35 kg/kg), and the
+    rate with it. The test on the rate then took the growth branch in dry air, which gave the trace the whole saturation
+    deficit; the ice had nothing to give, and snow and graupel did not sublime at that point for that step.
+    """
+    if modules.count(_ICE_SUBLIMES) != 1:
+        raise ValueError("WSM6 fast ice branch: expected mp_wsm6.F90:1096 once")
+    return modules.replace(_ICE_SUBLIMES, f"  if (({_ICE_HUMIDITY} < 1.f)) {{ // mp_wsm6.F90:1096, by the humidity\n")
+
+
 def cuda_source(device_math_header: str, *, max_levels=MAX_LEVELS, corrections=(), numerics=None) -> str:
     """Assemble the audited source with the campaign's shared math definitions.
 
@@ -3557,14 +3627,16 @@ def cuda_source(device_math_header: str, *, max_levels=MAX_LEVELS, corrections=(
     if mode == "fast":
         arithmetic = _fast_arithmetic(arithmetic)
         device_math_header = _fast_maths(device_math_header)
-    modules, driver = CUDA_MODULES, CUDA_DRIVER
+    modules, driver = one_way_out.flagged(CUDA_MODULES), CUDA_DRIVER
+    if mode == "fast":
+        modules = _fast_gamma(_fast_ice_branch(modules))
     if corrections:
         # The cooperative source clones the sedimentation routines. Apply
-        # WB5 to their one original before cloning, retaining the count-one
+        # WB5 and WB13 to their one original before cloning, retaining the count-one
         # guards. Applying it after cloning refused every fast/correct run
         # with "WB5 occurs 2 times, not 1" before the first physics step.
         from .driver_v842 import correct_source
-        modules = correct_source(modules, {"WB5": CORRECT_MODE_SOURCE["WB5"]},
+        modules = correct_source(modules, {name: CORRECT_MODE_SOURCE[name] for name in ("WB5", "WB13")},
                                  corrections, "wsm6_v842")
         driver = correct_source(driver, {"WB3": CORRECT_MODE_SOURCE["WB3"]},
                                 corrections, "wsm6_v842")
@@ -4130,7 +4202,8 @@ def _compile_cuda(source: str, names, modules=None):
     """
     import cupy as cp
     from ..cuda_backend.aot import direct_image
-    image = direct_image(source, compiler_options(), _compilation_target(xp=cp))
+    from .binary32_source import default_text
+    image = direct_image(default_text(source), compiler_options(), _compilation_target(xp=cp))
     module = cp.cuda.function.Module()
     module.load(image)
     if modules is not None:
@@ -4331,7 +4404,7 @@ def step(fields: Mapping[str, Any], constants, *, dt_microp, dt_dyn,
          hail_opt, mp_top_level, solve_cells, rvord, rcv, p0,
          bucket_rainnc, l_acrain, l_diags, has_reqc, has_reqi, has_reqs,
          device_math_header, corrections=(), host_constants=None, radar_kernel=None,
-         relhum_kernel=None, relhum=None):
+         relhum_kernel=None, relhum=None, radar_1km=False):
     """Full MPAS WSM6 driver boundary, in-place on explicit field bindings.
 
     Field names equal MPAS pool names except qv/qc/qi/qr/qs/qg, which bind
@@ -4393,6 +4466,10 @@ def step(fields: Mapping[str, Any], constants, *, dt_microp, dt_dyn,
             relhum[:, ns:] = 0
             _relhum_module(_card()).get_function("wsm6_relhum")(((nz*ns+63)//64,), (64,), (
                 v[0], pi, v[1], v[8], relhum, np.int32(nz), np.int32(nc), np.int32(ns)))
+    elif radar_1km:
+        from .wsm6_low_reflectivity import launch as launch_1km
+        launch_1km(v, pi, fields, constants, solve_cells=ns, hail_opt=hail_opt, host_constants=c,
+                   device_math_header=device_math_header)
     to_mpas(grid,block,(np.int32(nz),np.int32(nc),np.int32(ns),np.int32(mp_top_level),
         np.float32(dt_dyn),np.float32(c[3]),ratio,np.float32(rvord),np.float32(rcv),
         np.float32(p0),np.float32(c[0]),np.float32(bucket_rainnc),np.int32(l_acrain),
@@ -4502,6 +4579,11 @@ def bind_native(provider, call, *, writeback_levels=None):
     return {"fields": fields, "constants": packed, "options": options}
 
 
+def samples_1km(call) -> bool:
+    """Whether this step samples the 1 km reflectivity for a running maximum (StepFlags.reflectivity_1km)."""
+    return bool(getattr(getattr(call, "flags", None), "reflectivity_1km", False))
+
+
 def cuda_entry(call):
     """Table-selected callback; mpas_atmphys_driver_microphysics.F:437-461.
 
@@ -4524,7 +4606,7 @@ def cuda_entry(call):
     from .driver_v842 import slot_corrections
     corrections = slot_corrections(call, CORRECT_MODE_SOURCE)
     return step(binding["fields"], binding["constants"],
-                device_math_header=header, **binding["options"],
+                device_math_header=header, radar_1km=samples_1km(call), **binding["options"],
                 **({"corrections": corrections} if corrections else {}))
 
 
@@ -4571,7 +4653,8 @@ def _relhum_module(device: int):
     from woof.nvrtc_ptx_cache import compile_using_nvrtc
     options = _hex_numerics.options(("--std=c++17", "--fmad=false", "--ftz=false",
                                      "--prec-div=true", "--prec-sqrt=true"))
-    image, _ = compile_using_nvrtc(WSM6_RELHUM_SOURCE, options, None, "wsm6_relhum_v842.cu")
+    from .binary32_source import default_text
+    image, _ = compile_using_nvrtc(default_text(WSM6_RELHUM_SOURCE), options, None, "wsm6_relhum_v842.cu")
     with cp.cuda.Device(device):
         module = cp.cuda.function.Module()
         module.load(image.encode() if isinstance(image, str) else image)

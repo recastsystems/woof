@@ -70,7 +70,7 @@ def solar_geometry(start_time: datetime, elapsed_seconds: float,
     julian = valid.timetuple().tm_yday - 1.0 + hour / 24.0
     from woof.core.solar import solar_generation, geometry_at
     solar_generation(generation)
-    if generation == "wrf_480":
+    if generation != "wrf_461":
         import cupy as cp
         ds, cz, ha = geometry_at(valid, latitude_deg, longitude_deg,
             hour_offset_seconds=0.5 * radt_seconds, generation=generation,

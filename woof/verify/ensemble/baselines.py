@@ -17,8 +17,13 @@ HRRR and RRFS share the 3 km Lambert grid below (RRFS's CONUS grid is HRRR's, oc
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import numpy as np
 
@@ -27,6 +32,8 @@ from . import grib
 LAMBERT_3KM = "lambert:1799:1059:21.138123:-122.719528:-97.5:38.5:38.5:3000:3000"
 CONE = np.sin(np.radians(38.5))
 LOV = -97.5
+#: Bumped when what one kept baseline hour holds changes (part of each hour's cache key).
+HOUR_CODE = "baseline-hour-v1"
 
 
 def _url(source, cycle: datetime, lead: int, member=None):
@@ -74,8 +81,56 @@ def expand(row, init: datetime):
     raise ValueError(f"baseline kind {kind}")
 
 
-def fetch_member(lattice, source, cycle, member, valids, stations_upper, threads=8, want_psfc=False):
-    """Surface cubes {var: [nlead, ny, nx]} and upper values {(var, lead_index, station): value} on the lattice."""
+def save_npz(path: Path, **arrays):
+    """Write an .npz whole or not at all: runs that share a cache directory never read a half-written file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(f".{path.stem}.{os.getpid()}.{threading.get_ident()}.npz")
+    np.savez(partial, **arrays)
+    os.replace(partial, path)
+
+
+def _upper_name(name: str) -> bool:
+    return name[0] in "tuvw" and name[-3:].isdigit() and name not in ("t2", "td2")
+
+
+def hour_path(cache_dir: Path, lattice_key: str, source, cycle: datetime, member, valid: datetime, names) -> Path:
+    """Where one baseline hour is kept on the lattice: by source, cycle, member, valid hour, lattice and the fields read.
+
+    THE BREAKAGE THIS PREVENTS (roster-run defect 6, 11 Dec 2026): the cache was keyed by the whole window (start and
+    hour count), so a rerun over other hours fetched every hour of every baseline member again.
+    """
+    key = hashlib.sha256(json.dumps([HOUR_CODE, source, f"{cycle:%Y%m%d%H}", member, f"{valid:%Y%m%d%H}", lattice_key,
+                                     sorted(names)]).encode()).hexdigest()[:24]
+    return cache_dir / f"{source}-{cycle:%Y%m%d%H}-{member or 0}-v{valid:%Y%m%d%H}-{key}.npz"
+
+
+def fetch_terrain(lattice, source, cycle, member, valids, cache_dir: Path, lattice_key: str):
+    """The source model's own ground (m) on the lattice [ny * nx], or None where it posts none. Read once and kept."""
+    kept = hour_path(Path(cache_dir), lattice_key, source, cycle, member, cycle, ["hgt"])
+    if kept.exists():
+        with np.load(kept, allow_pickle=False) as z:
+            return z["hgt"]
+    for valid in valids:
+        lead = int(round((valid - cycle).total_seconds() / 3600.0))
+        msgs = grib.fetch(_url(source, cycle, lead, member), {"hgt": ":HGT:surface:"}) if lead >= 0 else {}
+        if msgs:
+            (v, meta), = grib.decode_many([msgs["hgt"]])
+            if (int(meta["nx"]), int(meta["ny"])) != (1799, 1059):
+                raise RuntimeError(f"{source} terrain: grid {meta['nx']}x{meta['ny']} is not the 3 km CONUS grid")
+            idx = lattice.index_map("lambert3km", LAMBERT_3KM)
+            ground = np.where(idx >= 0, v[np.clip(idx, 0, None)], np.nan).astype(np.float32)
+            save_npz(kept, hgt=ground)
+            return ground
+    return None
+
+
+def fetch_member(lattice, source, cycle, member, valids, stations_upper, threads=8, want_psfc=False,
+                 cache_dir: Path | None = None, lattice_key: str | None = None):
+    """Surface cubes {var: [nlead, ny, nx]} and upper values {(var, lead_index, station): value} on the lattice.
+
+    With ``cache_dir`` each valid hour is kept on the lattice (``hour_path``) and read from there by any later run that
+    needs that hour, whatever its window. An hour with nothing posted is not kept: it is asked for again next time.
+    """
     idx = lattice.index_map("lambert3km", LAMBERT_3KM)
     ok = idx >= 0
     safe = np.clip(idx, 0, None)
@@ -86,6 +141,19 @@ def fetch_member(lattice, source, cycle, member, valids, stations_upper, threads
     upper = {}
     found = [0] * nl
 
+    def derive(vals):
+        # Grid-relative winds to earth-relative, and speeds; then surface planes in the cubes' float32 (soundings keep
+        # float64), so a kept hour holds exactly what the cubes and the sounding values take from a fresh one.
+        if "u10" in vals and "v10" in vals:
+            vals["ws10"] = np.hypot(vals["u10"], vals["v10"])
+            vals["u10"], vals["v10"] = ca * vals["u10"] + sa * vals["v10"], -sa * vals["u10"] + ca * vals["v10"]
+        for hpa in (850, 500, 250, 200):
+            u, v = vals.get(f"u{hpa}"), vals.get(f"v{hpa}")
+            if u is not None and v is not None:
+                vals[f"ws{hpa}"] = np.hypot(u, v)
+                vals[f"u{hpa}"], vals[f"v{hpa}"] = ca * u + sa * v, -sa * u + ca * v
+        return {name: (v if _upper_name(name) else v.astype(np.float32)) for name, v in vals.items()}
+
     def one(n):
         lead = int(round((valids[n] - cycle).total_seconds() / 3600.0))
         if lead < 0:
@@ -95,6 +163,12 @@ def fetch_member(lattice, source, cycle, member, valids, stations_upper, threads
         pats = patterns(lead, upper)
         if not want_psfc:
             pats.pop("psfc", None)
+        kept = None
+        if cache_dir is not None:
+            kept = hour_path(Path(cache_dir), lattice_key, source, cycle, member, valids[n], pats)
+            if kept.exists():
+                with np.load(kept, allow_pickle=False) as z:
+                    return n, {k: z[k] for k in z.files}
         msgs = grib.fetch(_url(source, cycle, lead, member), pats)
         vals = {}
         names = list(msgs)
@@ -104,22 +178,17 @@ def fetch_member(lattice, source, cycle, member, valids, stations_upper, threads
             v = np.where(ok, v[safe], np.nan)
             v[np.abs(v) > 1e19] = np.nan
             vals[name] = v
+        vals = derive(vals)
+        if kept is not None and vals:
+            save_npz(kept, **vals)
         return n, vals
 
     with ThreadPoolExecutor(threads) as pool:
         for n, vals in pool.map(one, range(nl)):
             if vals:
                 found[n] = 1
-            if "u10" in vals and "v10" in vals:
-                vals["ws10"] = np.hypot(vals["u10"], vals["v10"])
-                vals["u10"], vals["v10"] = ca * vals["u10"] + sa * vals["v10"], -sa * vals["u10"] + ca * vals["v10"]
-            for hpa in (850, 500, 250, 200):
-                u, v = vals.get(f"u{hpa}"), vals.get(f"v{hpa}")
-                if u is not None and v is not None:
-                    vals[f"ws{hpa}"] = np.hypot(u, v)
-                    vals[f"u{hpa}"], vals[f"v{hpa}"] = ca * u + sa * v, -sa * u + ca * v
             for name, v in vals.items():
-                if name[0] in "tuvw" and name[-3:].isdigit() and name not in ("t2", "td2"):
+                if _upper_name(name):
                     for sid, (j, i) in stations_upper.items():
                         upper[(name, n, sid)] = float(v[j * lattice.nx + i])
                     continue

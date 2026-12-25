@@ -625,7 +625,12 @@ __device__ void wsm5_column_impl(
                     const float diameter = V5_DICON * sqrtf(xmi);
                     pidep = (((4.0f * diameter) * xnik) * (rh2 - 1.0f)) / work1_2;
                     const float supice = satdt - prevp;
+#ifdef WSM_TRACE_ICE_SUBLIMES
+                    // see wsm6.cu: a trace of ice has no size, so its rate has no sign
+                    if (rh2 < 1.0f) {
+#else
                     if (pidep < 0.0f) {
+#endif
                         pidep = w5max(w5max(pidep, satdt * 0.5f), supice);
                         pidep = w5max(pidep, -(qik * rdtcld));
                     } else {

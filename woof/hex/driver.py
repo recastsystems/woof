@@ -1302,6 +1302,36 @@ def _logical_netcdf_field(
     return transposed_copy(value, (level_axis, entity_axis))
 
 
+# A start and edges from one run hold the same density up to the last figures (2.2e-7 of it at most in a Florida and an
+# Iowa start of 3 km); a gap above this is another run's air, and 0.001 hPa over a whole column is the most it leaves.
+_ONE_RUN_S_DENSITY = 1e-6
+
+
+def _outer_rows_of_another_run(rho: FloatArray, outer_rows: dict[str, Any] | None) -> dict[str, Any] | None:
+    """``outer_rows``, or None where the start already has the edge run's density there: such a start stays as it is.
+    ``outer_rows["taken"]`` says which, for a caller that holds the vapour in a block of its own."""
+
+    if outer_rows is None:
+        return None
+    words = outer_rows["rho"]
+    if words.shape != (rho.shape[0], len(outer_rows["cells"])):
+        raise ValueError(f"outer rows: {words.shape}, the start has {rho.shape[0]} levels")
+    outer_rows["taken"] = not np.all(np.abs(rho[:, outer_rows["cells"]] - words) <= _ONE_RUN_S_DENSITY * words)
+    return outer_rows if outer_rows["taken"] else None
+
+
+def _with_outer_rows(field: FloatArray, outer_rows: Mapping[str, np.ndarray] | None, name: str) -> FloatArray:
+    """``field`` with the edge files' words in the cells of ``outer_rows``."""
+
+    if outer_rows is None:
+        return field
+    cells, words = outer_rows["cells"], np.asarray(outer_rows[name], dtype=field.dtype)
+    if not field.flags.writeable:
+        field = field.copy()
+    field[:, cells] = words
+    return field
+
+
 class _InvariantOverlay:
     """``variables`` of an init file with the native invariant stream on top.
 
@@ -1602,6 +1632,7 @@ def load_mpas_initial_state(
     return_saved_diagnostics: bool = False,
     cold_start: bool = False,
     normal_velocity_name: str = "u",
+    outer_rows: dict[str, Any] | None = None,
 ) -> (
     tuple[PrognosticState, DryReferenceState]
     | tuple[PrognosticState, DryReferenceState, DrySavedDiagnostics]
@@ -1630,6 +1661,10 @@ def load_mpas_initial_state(
     consumed directly; otherwise public ``u``/``w`` are converted with frozen
     density/terrain staggering.  Base Exner and pressure are derived from
     ``rho_base/theta_base/zz`` when not materialized in the stream.
+
+    ``outer_rows`` (``lbc.outer_rows_at_start``; a limited-area cold start only): the edge files' density, temperature and
+    vapour for the two outermost rows, taken before anything is derived from them. A start from the same run as its edges
+    is left as it is.
     """
 
     state_path = Path(path).expanduser().resolve(strict=True)
@@ -1641,6 +1676,7 @@ def load_mpas_initial_state(
             opened.variables, scalar_names=scalar_names, normal_velocity_name=normal_velocity_name,
             cold_start=cold_start)) as dataset:
         if "rho_zz" in dataset.variables and not (cold_start and "rho" in dataset.variables):
+            outer_rows = None       # the model's own coupled words: density, temperature and vapour stay together
             rho = _logical_netcdf_field(
                 dataset.variables["rho_zz"],
                 level_dimension="nVertLevels",
@@ -1654,6 +1690,8 @@ def load_mpas_initial_state(
                 entity_dimension="nCells",
                 time_index=time_index,
             )
+            outer_rows = _outer_rows_of_another_run(physical_rho, outer_rows)
+            physical_rho = _with_outer_rows(physical_rho, outer_rows, "rho")
             zz_rho = np.asarray(vertical_grid.zz, dtype=physical_rho.dtype)
             rho = _columns(lambda b: physical_rho[:, b] / zz_rho[:, b], physical_rho.shape[1])
         else:
@@ -1680,6 +1718,8 @@ def load_mpas_initial_state(
                 entity_dimension="nCells",
                 time_index=time_index,
             ).astype(rho.dtype, copy=False)
+            theta_dry = _with_outer_rows(theta_dry, outer_rows, "theta")
+            qv = _with_outer_rows(qv, outer_rows, "qv")
             # ``rvord = rv/rgas`` is a compile-time REAL(RKIND) division of
             # the float32 constants (mpas_constants.F); rounding the float64
             # quotient instead lands one ulp high and was measured breaking
@@ -1865,14 +1905,14 @@ def load_mpas_initial_state(
         for name in scalar_names:
             if name not in dataset.variables:
                 _refuse(name, None, "requested scalar is absent from the input stream", f"an input stream containing {name}")
-            scalar_fields.append(
-                _logical_netcdf_field(
-                    dataset.variables[name],
-                    level_dimension="nVertLevels",
-                    entity_dimension="nCells",
-                    time_index=time_index,
-                ).astype(rho.dtype, copy=False)
-            )
+            scalar = _logical_netcdf_field(
+                dataset.variables[name],
+                level_dimension="nVertLevels",
+                entity_dimension="nCells",
+                time_index=time_index,
+            ).astype(rho.dtype, copy=False)
+            # The vapour the forecast carries is the one the rows' theta_m was made with (outer_rows).
+            scalar_fields.append(_with_outer_rows(scalar, outer_rows, "qv") if name == "qv" else scalar)
         scalars = (
             np.stack(scalar_fields, axis=0)
             if scalar_fields

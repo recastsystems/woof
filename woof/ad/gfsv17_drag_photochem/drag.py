@@ -27,6 +27,10 @@ Nothing here runs unless called: the forward forecast never imports it.
 """
 from __future__ import annotations
 
+import copy
+import functools
+from dataclasses import replace
+
 import numpy as np
 
 from woof.ad.gfsv17_drag_photochem import _launch as L_
@@ -57,6 +61,54 @@ _PSL_IN = {"u1": "u", "v1": "v", "t1": "t", "q1": "q", "prsl": "prsl", "prslk": 
            "prsi": "prsi", "br1": "br1", "hpbl": "hpbl"}
 _NGW_IN = {"um": "u", "vm": "v", "tm": "t", "qm": "q", "prsl": "prsl", "prslk": "prslk", "zmet": "zmet",
            "prsi": "prsi", "zmeti": "zmeti", "rain": "rain"}
+
+
+def one_row(drag, tauamp: float, dx_factor: float):
+    """``drag`` with one row of GFS's resolution ladder for every column (what the generated kernels take)."""
+    import cupy as cp
+    from woof.core.ugwpv1_gsldrag import NGW_CONST_NAMES
+    view = copy.copy(drag)
+    view.rows = None
+    view.settings = replace(drag.settings, knob_ugwp_tauamp=float(tauamp), psl_gwd_dx_factor=float(dx_factor))
+    constants = drag._dev["constants"].copy()
+    constants[NGW_CONST_NAMES.index("tamp_mpa")] = float(tauamp)
+    view._dev = {**drag._dev, "constants": cp.ascontiguousarray(constants)}
+    return view
+
+
+def by_rows(method):
+    """A twin's ``tl`` or ``ad`` on a variable mesh, where the forward reads the ladder cell by cell (``drag.rows``):
+    the columns of each row together, through the generated kernels with that row's two numbers."""
+    @functools.wraps(method)
+    def run(self, columns, statics, dtp, vector, **kw):
+        import cupy as cp
+        drag, rows = self.drag, getattr(self.drag, "rows", None)
+        if rows is None:
+            return method(self, columns, statics, dtp, vector, **kw)
+        nc = int(rows.index.size)
+        pairs, which = np.unique(np.stack([rows.tauamp, rows.dx_factor], axis=1), axis=0, return_inverse=True)
+        which = np.asarray(which).reshape(-1)
+
+        def take(group, idx):
+            return {k: (cp.asarray(v)[..., idx] if getattr(v, "shape", ()) and v.shape[-1] == nc else v)
+                    for k, v in (group or {}).items() if v is not None}
+        whole, tables = None, getattr(self, "_dev_f32", None)
+        try:
+            for r, (tauamp, dx_factor) in enumerate(pairs):
+                idx = cp.asarray(np.flatnonzero(which == r))
+                self.drag, self._dev_f32 = one_row(drag, tauamp, dx_factor), None
+                part = method(self, take(columns, idx), take(statics, idx), dtp, take(vector, idx), **kw)
+                parts = part if isinstance(part, tuple) else (part,)
+                if whole is None:
+                    whole = tuple({k: cp.zeros(v.shape[:-1] + (nc,), dtype=v.dtype) for k, v in p.items()}
+                                  for p in parts)
+                for full, piece in zip(whole, parts):
+                    for k, v in piece.items():
+                        full[k][..., idx] = v
+        finally:
+            self.drag, self._dev_f32 = drag, tables
+        return whole if len(whole) > 1 else whole[0]
+    return run
 
 
 class GfsV17DragTwin:
@@ -195,6 +247,7 @@ class GfsV17DragTwin:
             null, null, scr))
 
     # -- tangent-linear --------------------------------------------------------------------------------------------
+    @by_rows
     def tl(self, columns, statics, dtp, dcolumns, *, held_orographic: bool | None = None):
         """(outputs, output tangents) for input tangents ``dcolumns`` (missing names are zero)."""
         import cupy as cp
@@ -255,6 +308,7 @@ class GfsV17DragTwin:
         return val, tan
 
     # -- adjoint ---------------------------------------------------------------------------------------------------
+    @by_rows
     def ad(self, columns, statics, dtp, cot, *, held_orographic: bool | None = None):
         """Input gradients for output cotangents ``cot`` (missing names are zero)."""
         import cupy as cp

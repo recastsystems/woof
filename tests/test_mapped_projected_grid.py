@@ -112,7 +112,7 @@ def test_declared_lambert_grid_matches_the_native_hrrr_source_grid():
 
     from woof.ingest.hrrr import hrrr_source_grid
 
-    declared = ms.declared_lambert_source_grid(HRRR_PARAMETERS)
+    declared = ms.declared_lambert_source_grid({**HRRR_PARAMETERS, "earth_radius_m": 6370000.0})
     native = hrrr_source_grid()
     assert declared.stand_lon == native.stand_lon
     assert declared.truelat1 == native.truelat1
@@ -135,7 +135,7 @@ def test_declared_rotation_matches_the_native_window_rotation():
         nx = HRRR_PARAMETERS["nx"]
         ny = HRRR_PARAMETERS["ny"]
 
-    sina, cosa = ms._declared_grid_rotation(HRRR_PARAMETERS)
+    sina, cosa = ms._declared_grid_rotation({**HRRR_PARAMETERS, "earth_radius_m": 6370000.0})
     native_sina, native_cosa = native._source_window_rotation(_Window())
     np.testing.assert_allclose(sina, native_sina, rtol=0.0, atol=1e-12)
     np.testing.assert_allclose(cosa, native_cosa, rtol=0.0, atol=1e-12)
@@ -664,7 +664,9 @@ def test_unmarked_shared_geometry_keeps_previous_coverage_refusal():
             map_proj="lambert", ref_lat=38.5, ref_lon=-97.5,
             truelat1=38.5, truelat2=38.5, stand_lon=-97.5),
         root=SimpleNamespace(run=SimpleNamespace(nx=1799, ny=1059, dx=3000.0)))
-    assert get_source_adapter("rrfs").coverage_window is get_source_adapter("hrrr-prs").coverage_window
+    from dataclasses import replace
+    assert replace(get_source_adapter("rrfs").coverage_window, earth_radius_m=6370000.0) == \
+        get_source_adapter("hrrr-prs").coverage_window
     assert get_source_adapter("rrfs").same_grid_pairing is None
     assert config_source_coverage_refusal(experiment, "hrrr-prs") is None
     refusal = config_source_coverage_refusal(experiment, "rrfs")
@@ -734,11 +736,17 @@ def test_unmarked_source_metadata_bytes_match_the_staged_baseline():
         # gefs: its horizon is the 00Z cycle's f840 (the 06, 12 and 18Z cycles keep f384 by their own ladder).
         # rap and rap-native: their notes name the 13 km rows of RAP's own grid (3.0.16).
         # gem-hrdps and gem-rdps: the coverage window of their rotated grids (3.0.16).
-        # ecmwf-open-data and aifs: their notes say where snow on the ground and sea ice come from (3.0.19).
-        # gdas, 20crv3 and 20crv3-cf: their notes say where snow on the ground and sea ice come from (3.0.19).
-        rewritten = {"nam", "rrfs-public", "hrrr-ak", "gfs-pressure", "gefs",
+        # ecmwf-open-data, aifs, gdas, 20crv3 and 20crv3-cf: their notes say where snow on the ground and sea ice come
+        # from, and 20crv3-cf reads accumsSI (3.0.19).
+        # gfs and era5: their edges carry the cloud and rain they publish (3.0.20).
+        # icon-eu: its notes say its sea ice is the newest GFS analysis at least 3 h older (23f820416a, 3.0.20).
+        # aigfs, aigefs, hafs-a and hafs-b: their land surface is the same cycle's GFS f000, not GDAS
+        # (fed2400edb, 3.0.20).  rap13 and rrfs: their profiles read the cloud and rain their edges carry
+        # (rap-wrfprs-state-grib2-v1, rrfs-prslev-2dfld-state-grib2-v1; e312679eb2, 3.0.20).
+        rewritten = {"gfs", "era5", "nam", "rrfs-public", "hrrr-ak", "gfs-pressure", "gefs",
                      "rap", "rap-native", "gem-hrdps", "gem-rdps", "ecmwf-open-data", "aifs",
-                     "gdas", "20crv3", "20crv3-cf"}
+                     "gdas", "20crv3", "20crv3-cf", "icon-eu", "aigfs", "aigefs", "hafs-a",
+                     "hafs-b", "rap13", "rrfs"}
         for adapter in source_adapters():
             if adapter.source_id in rewritten:
                 continue

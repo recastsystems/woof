@@ -174,12 +174,11 @@ STALE_REFL_ADMISSION = frozenset({1, 6, 8, 10, 18})
 #: own 10 cm reflectivity (``native_reflectivity``), so the carrier is due on
 #: the same cadence.
 from woof.microphysics_schemes import NAMED_MP_IDS  # noqa: E402
-# CAM MG (11) has a cited absent reflectivity rail; NTU (56) has
-# a native-distribution diagnostic. TEMPO (900) retains its rail. UDM (27)
+# NTU (56) has a native-distribution diagnostic. TEMPO (900) retains its rail. UDM (27)
 # and RCON (29) stash the field their own column computes (refl.py
-# SCHEME_NATIVE_REFL_10CM); Eta Ferrier (95) and MAD-WRF (96) write none
-# (SCHEME_ABSENT_REFL_10CM).
-REFL_ADMISSION = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 13, 14, 15, 16, 18, 24, 26, 27, 28, 29, 38, 40, 50, 51, 52, 53, 55, 56, 97, 106, 900})
+# SCHEME_NATIVE_REFL_10CM); woof.core.moment_refl fills it for CAM MG (11),
+# FAST_SBM (30), Eta Ferrier (95) and MAD-WRF (96).
+REFL_ADMISSION = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 18, 24, 26, 27, 28, 29, 30, 38, 40, 50, 51, 52, 53, 55, 56, 95, 96, 97, 106, 900})
 
 #: The deliberate exceptions -- NONE remain.  This ledger is the census of
 #: sites that are stale ON PURPOSE, so it is the last place that may itself
@@ -675,14 +674,16 @@ def test_the_run_plan_door_refuses_before_it_fetches(tmp_path, monkeypatch,
     assert not [event for event in events
                 if event.get("stage") == "fetch"], events
     # Nothing under the run root but the front door's own records: the
-    # event stream, the manifest that names it, and the time ledger the
-    # run observer keeps beside the events.  No fetch directory, no
-    # prepared root, no forecast output.
-    assert sorted(path.name for path in run_root.rglob("*")
-                  if path.is_file()) == sorted(
-                      [runplan.EVENTS_FILENAME, runplan.MANIFEST_FILENAME,
-                       "timeline.jsonl"]), (
-                          sorted(str(path) for path in run_root.rglob("*")))
+    # event stream, the manifest that names it, the copy of the
+    # configuration a run keeps for its restarts (62d810fd4d), and the
+    # time ledger the run observer keeps beside the events once it has
+    # timed something (the refusals measured on 21 Dec 2026 left none).
+    # No fetch directory, no prepared root, no forecast output.
+    written = {path.name for path in run_root.rglob("*") if path.is_file()}
+    required = {runplan.EVENTS_FILENAME, runplan.MANIFEST_FILENAME,
+                runplan.RUN_CONFIG_FILENAME}
+    assert required <= written <= required | {"timeline.jsonl"}, (
+        sorted(str(path) for path in run_root.rglob("*")))
     failed = [event for event in events if event.get("event") == "failed"]
     assert len(failed) == 1, events
     _says_the_precondition(failed[0]["message"])
@@ -928,7 +929,7 @@ def test_every_refl_10cm_admission_constant_admits_28():
     # The named schemes stash their own native reflectivity (TEMPO's,
     # ``native_reflectivity``), so they sit on 18's side as well.
     from woof.microphysics_schemes import SCHEMES_BY_ID
-    assert REFL_ADMISSION - producer == {5, 7, 9, 15, 18, 24, 27, 29, 50, 51, 52, 53, 55, 56, 97} | {
+    assert REFL_ADMISSION - producer == {5, 7, 9, 11, 15, 18, 24, 27, 29, 30, 50, 51, 52, 53, 55, 56, 95, 96, 97} | {
         mp for mp, scheme in SCHEMES_BY_ID.items() if scheme.native_reflectivity}
     assert "elif cfg.mp_physics in (8, 28, 38):" in refl_source, (
         "mp=28 no longer shares mp=8's calc_refl10cm branch; WRF has ONE "

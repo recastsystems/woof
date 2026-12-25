@@ -175,13 +175,16 @@ def execute(args):
 
 def register_cli(sub):
     p=sub.add_parser('storm-detect',help='GPU medicane and polar-low detection from completed model fields')
-    p.add_argument('--manifest',required=True,type=Path)
-    p.add_argument('--out',required=True,type=Path)
+    p.add_argument('--manifest',required=True,type=Path,
+                   help="the member manifest JSON that names each member's completed fields")
+    p.add_argument('--out',required=True,type=Path, help="folder for tracks.json, tracks.csv and the receipt")
     p.add_argument('--basin',required=True,help='basin id in the threshold table')
-    p.add_argument('--rows',type=Path,default=TABLE)
-    p.add_argument('--workers',type=int,default=8)
-    p.add_argument('--render',action='store_true')
-    p.add_argument('--reference',type=Path)
+    p.add_argument('--rows',type=Path,default=TABLE,
+                   help="the basin threshold table (default: the bundled one)")
+    p.add_argument('--workers',type=int,default=8, help="frames processed at once (default 8)")
+    p.add_argument('--render',action='store_true', help="also draw the candidate tracks")
+    p.add_argument('--reference',type=Path,
+                   help="a published track file to verify the candidates against; needs --reference-license")
     p.add_argument('--reference-license',help='explicit research opt-in for the reference data licence')
     p.set_defaults(func=main)
 

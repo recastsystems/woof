@@ -7,7 +7,7 @@ use crate::verification::{
 };
 use crate::verification_io::{ArmData, GridData, RadarData};
 use rustwx_core::{CanonicalField, FieldSelector, ModelId};
-use rustwx_render::{Color, PngWriteOptions, RgbaImage};
+use rustwx_render::{Color, ContourLayer, ContourLinePattern, PngWriteOptions, RgbaImage};
 use std::path::Path;
 
 fn save(image: &RgbaImage, path: &Path) -> Result<(), String> {
@@ -257,6 +257,9 @@ pub fn map_sheets(
     let Some(grid) = arms.first().and_then(|a| a.grid.as_ref()) else {
         return Ok(Vec::new());
     };
+    // Units by place, as the forecast's own maps of this grid are drawn.
+    let _units = rustwx_products::plot_design::enter_unit_system(
+        rustwx_products::plot_design::UnitSystem::for_points(&grid.lat, &grid.lon));
     let day = &request.valid_time[..10];
     let stamp = request.valid_time.replace(['-', ':', 'T', 'Z'], "");
     let domain = crate::panel::safe_component(&request.domain, "native_grid");
@@ -273,6 +276,9 @@ pub fn map_sheets(
         {
             continue;
         }
+        rustwx_products::plot_design::name_unit_pair(
+            &format!("verify_{}", crate::panel::safe_component(title, "field")),
+            rustwx_products::plot_design::unit_pair_drawn(|| style(quantity).ok().map(|style| style.display_units)));
         let style = style(quantity)?;
         let folder = root
             .join(&domain)
@@ -291,7 +297,14 @@ pub fn map_sheets(
                 request.valid_time.trim_end_matches('Z').to_string(),
             ));
         }
+        let mut coverage = None;
         if let Some(r) = radars.iter().find(|r| r.quantity == quantity) {
+            let observed = r
+                .valid
+                .iter()
+                .map(|&ok| if ok { 1.0 } else { 0.0 })
+                .collect::<Vec<_>>();
+            coverage = coverage_edge(&mapped_fields(grid, &r.grid, &observed)?);
             let masked = r
                 .values
                 .iter()
@@ -360,6 +373,7 @@ pub fn map_sheets(
                 Some(&overlays),
                 &path,
                 &valid_label,
+                coverage.as_ref(),
             )?;
             let decoded = image::open(&path).map_err(|e| e.to_string())?.to_rgba8();
             images.push(decoded);
@@ -412,7 +426,7 @@ pub fn map_sheets(
                     .ok_or("precipitation reference has no legend position")?,
             );
             let rgba = |color: rustwx_render::Rgba| [color.r, color.g, color.b, color.a];
-            let metadata = serde_json::json!({"schema":"gpuwm.verify-visuals.units.v1","quantity":quantity,"canonical_units":"mm","display_units":style.display_units,"conversion":"mm / 25.4","palette_levels":cmap.legend_levels_for_display(),"reference":{"canonical_value":25.4,"display_value":physical_reference,"map_rgba":rgba(map_color),"legend_rgba":rgba(legend_color)},"panels":unit_rows,"image_sha256":image_artifact.sha256});
+            let metadata = serde_json::json!({"schema":"gpuwm.verify-visuals.units.v1","quantity":quantity,"canonical_units":"mm","display_units":style.display_units,"conversion":if style.display_units == "in" { "mm / 25.4" } else { "none" },"palette_levels":cmap.legend_levels_for_display(),"reference":{"canonical_value":25.4,"display_value":physical_reference,"map_rgba":rgba(map_color),"legend_rgba":rgba(legend_color)},"panels":unit_rows,"image_sha256":image_artifact.sha256});
             let metadata_path = folder.join(format!("verification_{stamp}.units.json"));
             std::fs::write(
                 &metadata_path,
@@ -429,6 +443,38 @@ pub fn map_sheets(
     Ok(artifacts)
 }
 
+/// The edge of the observed area and the share of the domain inside it, or
+/// nothing when every cell is observed (the map is then drawn as before).
+///
+/// THE BREAKAGE THIS PREVENTS: a cell no radar can judge and a cell with no
+/// echo are both drawn without colour. On a Hawaii forecast 56 % of the
+/// domain lies beyond the radars' reach, and its showers there looked like
+/// false alarms beside an empty observed map, though none of them is scored.
+fn coverage_edge(observed: &[f64]) -> Option<(ContourLayer, f64)> {
+    let data = observed
+        .iter()
+        .map(|&v| if v > 0.5 { 1.0_f32 } else { 0.0 })
+        .collect::<Vec<_>>();
+    let inside = data.iter().filter(|&&v| v > 0.5).count();
+    if inside == data.len() {
+        return None;
+    }
+    let share = 100.0 * inside as f64 / data.len() as f64;
+    let layer = ContourLayer {
+        data,
+        levels: vec![0.5],
+        color: Color::BLACK,
+        width: 2,
+        labels: false,
+        show_extrema: false,
+        pattern: ContourLinePattern::Dashed,
+        major_every: None,
+        major_width: None,
+        rules: None,
+    };
+    Some((layer, share))
+}
+
 fn finite_range(values: impl Iterator<Item = f64>) -> Option<[f64; 2]> {
     let mut range: Option<[f64; 2]> = None;
     for value in values.filter(|value| value.is_finite()) {
@@ -443,6 +489,17 @@ fn finite_range(values: impl Iterator<Item = f64>) -> Option<[f64; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_edge_of_the_observed_area_is_drawn_only_where_cells_are_unobserved() {
+        assert!(coverage_edge(&[1.0; 4]).is_none());
+        // A cell outside the observation's own grid arrives as not-a-number.
+        let (layer, share) = coverage_edge(&[1.0, 0.0, f64::NAN, 1.0]).unwrap();
+        assert_eq!(layer.data, vec![1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(layer.levels, vec![0.5]);
+        assert_eq!(share, 50.0);
+    }
+
     #[test]
     fn hourly_precipitation_keeps_physical_inches_in_fill_and_legend() {
         let native = style("precipitation_1h").unwrap();
@@ -489,6 +546,7 @@ fn render_one(
     overlays: Option<&crate::annotate::MapOverlays>,
     path: &Path,
     valid_label: &str,
+    coverage: Option<&(ContourLayer, f64)>,
 ) -> Result<(), String> {
     crate::panel::render_panel(crate::panel::PanelRequest {
         lat_deg: &grid.lat,
@@ -508,11 +566,11 @@ fn render_one(
         legend: style.colormap_options.legend,
         render_density: style.colormap_options.render_density,
         subtitle_left: valid_label.into(),
-        subtitle_center: None,
+        subtitle_center: coverage.map(|(_, share)| format!("Dashed: observed area, {share:.0}%")),
         subtitle_right: request.domain.clone(),
         width: crate::panel::PLANNED,
         height: crate::panel::PLANNED,
-        contours: Vec::new(),
+        contours: coverage.map(|(layer, _)| layer.clone()).into_iter().collect(),
         colorbar: true,
         overlays,
         annotations: None,

@@ -41,6 +41,12 @@ more):
 - `assets/basemap/`: Natural Earth 10m/110m (public domain) and US
   Census counties (public domain); `upstream-lock.json` is the source
   workspace's own provenance record
+- `crates/rustwx-products/data/world-places.txt`: Natural Earth 10m
+  populated places (public domain), the city names of a map outside the
+  US: country, latitude, longitude, population and name of the 7,332
+  places with a population, from
+  `geojson/ne_10m_populated_places_simple.geojson` of
+  https://github.com/nvkelso/natural-earth-vector
 - Fonts: Source Sans 3 (OFL), embedded by rustwx-render
   (`crates/rustwx-render/assets/fonts/`, license alongside)
 
@@ -1040,6 +1046,22 @@ of this registry. Preserve every copied licence and notice file.
 Existing locally corrected sources are retained, including their updated
 Cargo per-file checksums:
 
+- `wrf-core` and `wx-math` as a whole (2026-12-22): the workspace manifest
+  patches them to the local crates `vendor/crates-io/wrf-core` and
+  `vendor/crates-io/wx-math`, so Cargo follows their files and an ordinary
+  build after an update compiles the changes listed here. As registry
+  crates they were held immutable; the `cargo clean` notes below are for
+  trees older than this entry. `wx-math` is `0.3.6+arwen`, because the
+  workspace also has `vendor/wx-math` 0.3.6 and a lock cannot hold two
+  local crates of one version; its `wx-field` is named by the git revision.
+  A further crate changed here is patched the same way
+  (tests/test_vendored_cargo_registry.py).
+- `wx-math/src/thermo.rs` (2026-12): the one parcel of CAPE and CIN, and
+  DCAPE's downdraft from the wet bulb.
+- `wrf-core/src/hdf5_reader.rs` (2026-12-22): a null message of no length
+  inside a netCDF-4 object header is stepped over, not taken for its end;
+  WRF's compressed integer fields carry one before their layout message.
+  Test: crates/rustwx-calc/tests/buckets_netcdf4.rs.
 - `wrf-core/src/diag/vorticity.rs` (2026-10-21): `avo` is wrf-python's
   DCOMPUTEABSVORT (staggered winds over their map factors, centred
   differences clamped at the edge, times the mass map factor squared, plus
@@ -1061,6 +1083,16 @@ Cargo per-file checksums:
   polygon, 2 m dewpoint f000/f001, while T2 and MSLP left it blank).
   Finite inputs give the same bits.  Test:
   crates/rw-wrfbatch/tests/dp2m_missing.rs.  Same `cargo clean --release
+  -p wrf-core` note as above.
+- `wrf-core/src/diag/moisture.rs` (2026-12-20): `dp2m` is never above the
+  2 m temperature of the same frame, through the new `at_most_temperature`,
+  which the store import, the soundings and the surface diagnostics follow.
+  Over snow on a calm night a model's T2 falls with the snow while Q2 stays
+  the air's, and the dewpoint map lay above the temperature map (3 km
+  regional run: 12,576 of 51,638 cells, 3.4 C on average).  Cells whose
+  dewpoint is not above T2 keep the same bits, a missing value stays
+  missing, and Q2 is read as written.  Test:
+  crates/rw-wrfbatch/tests/dp2m_at_most_t2.rs.  Same `cargo clean --release
   -p wrf-core` note as above.
 - `wrf-core/src/file.rs` (2026-12-04): `sinalpha`/`cosalpha` of a
   `MAP_PROJ = 0` grid that carries no SINALPHA/COSALPHA are WRF's own
@@ -1088,6 +1120,66 @@ Cargo per-file checksums:
   about 2.3 s with the same rows.  Test:
   crates/rw-wrfbatch/tests/list_sample.rs.  Same `cargo clean --release
   -p wrf-core` note as above.
+- `wrf-core/src/{file,pure_reader,classic_netcdf_reader,hdf5_reader}.rs` and
+  `wrf-core/src/diag/radar.rs` (2026-12-22): a band of rows of a frame.
+  `WrfFile::open_band(rows)` opens the same frame and answers for those rows
+  alone (`ny`/`ny_stag`, `var_shape_no_time`, `read_var`); its reads take the
+  rows straight from the file (`read_f64_rows`: a classic file's byte ranges,
+  or an HDF5 dataset's chunks that hold them) and never hold the record.
+  `frame_holds_nonzero` asks the whole frame, shared by its bands: the snow
+  switch of the computed reflectivity (`sn0`) is one for the domain, not one a
+  band.  A chunk is copied run by run instead of element by element.  Without
+  a band every read returns what it did.  `rw_wrfbatch` imports a frame over
+  4 GiB of 3-D fields this way (crates/rw-wrfbatch/src/row_bands.rs).  Tests:
+  crates/rw-wrfbatch/tests/row_bands.rs and the chunk test in
+  `hdf5_reader.rs`.  Same `cargo clean --release -p wrf-core` note as above.
+- `wrf-core/src/diag/{srh,severe}.rs` (2026-12-21): bulk shear (0-1, 0-6 km and
+  `bulk_shear`) starts from the 10 m wind, as helicity and the Bunkers motion
+  already did, and the fixed-layer STP and the hail parameter take that same
+  shear.  The upstream body started from the lowest model level (7 to 27 m
+  up), so 0-6 km shear was 1.4 m/s low on average over a 3 km winter storm
+  frame (largest 3.1) and up to 2.4 m/s of 2.7 off in 0-1 km shear, and
+  differed from the ensemble maps, the soundings and the GRIB2 file of the
+  same run.  Test: crates/rw-wrfbatch/tests/severe_definitions.rs.
+- `wrf-core/src/met/wind.rs`, `diag/{srh,severe}.rs` (2026-12-21): the Bunkers
+  storm motion is the published one (Bunkers et al. 2000): layer means by
+  height, the integral over the layer, and it is the default; the
+  pressure-weighted form stays behind `StormMotionMethod::PressureWeighted`.
+  The upstream default weighted by pressure, and its "non-pressure-weighted"
+  form averaged the model's levels one by one, most of which lie in the
+  boundary layer.  The ensemble maps, the GRIB2 file and the ruling of
+  2026-10-05 weigh by height, as NCEP's post-processor does (CALHEL2): one
+  run's 0-1 km helicity differed by 25 m2/s2 rms (largest 78, mean 228) between
+  its maps and its ensemble maps.  Test:
+  crates/rw-wrfbatch/tests/severe_definitions.rs.
+- `wrf-core/src/diag/severe.rs` (2026-12-21): the fixed-layer STP carries the
+  surface parcel's CIN term, (200 + sbCIN)/150 between 1 and 0, as the Storm
+  Prediction Center defines it and as the ensemble maps and the GRIB2 file
+  have it.  Without it every capped place read too high: on the 21 May 2024
+  Iowa frame, 1.91 on average where 1.41 is right (largest excess 2.8).
+  Test: crates/rw-wrfbatch/tests/severe_definitions.rs.
+- `wrf-core/src/diag/severe.rs`, `met/thermo.rs` (2026-12-21): `ship` is the
+  Storm Prediction Center's significant hail parameter: the most unstable
+  parcel's mixing ratio (`most_unstable_mixing_ratio`, new), its limits on
+  moisture, shear and 500 hPa temperature and its three reductions.  The
+  upstream body took the mixing ratio AT 500 hPa, about 1 g/kg, and no limit,
+  so the map read about a tenth of the parameter.  Test:
+  crates/rw-wrfbatch/tests/severe_definitions.rs.
+- `wrf-core/src/met/thermo.rs`, `wx-math/src/thermo.rs` and the project's own
+  `vendor/wx-math/src/thermo.rs` (2026-12-21): `satlift` solves for air above
+  1000 hPa too.  It returned the temperature at 1000 hPa for every higher
+  pressure, so the 2 m wet bulb of most lowland and the whole sea was that
+  of 1000 hPa: 0.5 C too cold on average over a San Francisco frame at
+  1009 to 1018 hPa, 1.2 C at 1030 hPa.  At or below 1000 hPa the bits are the
+  same.  Test: crates/rw-wrfbatch/tests/severe_definitions.rs.
+- `wrf-core/src/diag/thermo.rs`, `diag/extra.rs` (2026-12-21): `theta_e` and `theta_w` added 273.15 to a value already in
+  kelvin (603 K at the lowest level of a summer frame). Both are the value as it is made.
+- `wrf-core/src/diag/helicity.rs` (2026-12-21): `uhel` divided the wind's gradient by the map factor (as wrf-python's
+  DCALCUH does); a grid step of dx is dx / MAPFAC long on the earth, so the gradient is multiplied by it.
+- `wrf-core/src/diag/extra.rs` (2026-12-21): `hdw` was the 10 m wind times the 2 m vapour pressure deficit. It is Srock et
+  al. (2018) now: the strongest wind times the largest surface-adjusted deficit of the lowest 500 m.
+- `wrf-core/src/met/wind.rs` (2026-12-21): `critical_angle` is the angle at the surface wind between the storm motion and
+  the 500 m wind (Esterheld and Giuliano 2008; SHARPpy); it was 180 degrees less that angle.
 - `wrf-core/src/diag/srh.rs` (2026-12-17): `mean_wind` of a column with a
   missing height is missing (NaN).  `met::wind::mean_wind` interpolates to
   the layer's edges and unwraps the result, which a NaN height leaves
@@ -1969,7 +2061,9 @@ A 65,540-distinct-label hydro test spans multiple global heap collections.
 ## Optional physical colour boundaries (TC evidence, 2026-10-23)
 
 Original addition in `crates/rustwx-render/src/theme.rs`: `colormaps.levels`
-accepts finite, strictly increasing per-product boundaries in displayed units.
+accepts finite, strictly increasing per-product boundaries, in the units
+`colormaps.units` names (`us`, the default, or `metric`; 2026-12-22,
+`rustwx-render/src/map_units.rs`): a map in the other unit draws them converted.
 This lets a hurricane wind sequence use one uncapped legend instead of the
 stock 60 kt endpoint. Unnamed products and themes without this key retain the
 existing rendering path. No third-party source was introduced.
@@ -2042,3 +2136,12 @@ MIT licence; no third-party source was added.
 `vendor/sharppyrs/src/panels/hodo.rs`: `TRACE_COLORS` is `pub const` (one word). The globe's native
 sounding draws its hodograph in the sounding renderer's own height-band colours; `rw-columns` reads them from
 here into `columns/sounding-style.json` instead of copying the numbers. Nothing else in the crate changes.
+
+## One fixed-layer tornado parameter (sounding window, 2026-12-21)
+
+`vendor/sharprs/src/params/composites.rs`: `stp_fixed` takes the surface parcel's CIN and carries the Storm Prediction
+Center's term (200 + SBCIN) / 150, held between 0 and 1, and is never below 0. SHARPpy's function has no such term, so
+the window read a capped place higher than the map under it. `rustwx-calc`, `rw-wrfbatch` and `rw-post` (ensemble
+products, GRIB2 file) call this one function instead of copies of their own; `src/python.rs` too. SHARPpy's watch rule
+(`src/watch_type.rs`, `vendor/sharppyrs/src/panels/hazard.rs`) has CIN limits of its own and still gets the index
+without the term (`vendor/sharppyrs/src/derived.rs`, `stp_fixed_uncapped`). No third-party source was added.

@@ -112,7 +112,7 @@ class NvidiaSmiPeakMonitor:
         ]
         while not self._stop.is_set():
             try:
-                out = subprocess.check_output(cmd, text=True, timeout=2.0).strip()
+                out = subprocess.check_output(cmd, text=True, timeout=30.0).strip()
                 mib = float(out.splitlines()[0].strip())
                 with self._lock:
                     self.n_samples += 1
@@ -317,6 +317,30 @@ def resolve_restart_origin_start_and_hours(
     return str(start_time_mpas), lead_h, checkpoint_hours, 0.0
 
 
+def program_of_this_run() -> Dict[str, Any]:
+    """The versions of the program and one hash over its files, for the receipt.
+
+    Every .py, .cu and .cuh file of woof_rda and of woof.hex counts, with its name. The breakage this prevents: two runs
+    with one recipe and two sources (reports from 25 and from 35 dBZ, 15 June 2025) left the same receipt."""
+    import hashlib
+
+    import woof.hex
+    import woof_rda
+
+    def files_hash(folder: Path) -> str:
+        h = hashlib.sha256()
+        for path in sorted(p for p in folder.rglob("*") if p.suffix in (".py", ".cu", ".cuh")):
+            h.update(path.relative_to(folder).as_posix().encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+        return h.hexdigest()
+
+    return {
+        "woof_version": str(getattr(sys.modules["woof"], "__version__", "unknown")),
+        "woof_rda_version": str(woof_rda.__version__),
+        "woof_rda_files_sha256": files_hash(Path(woof_rda.__file__).resolve().parent),
+        "woof_hex_files_sha256": files_hash(Path(woof.hex.__file__).resolve().parent),
+    }
+
+
 def build_gpuwm_hex_forecast_cmd(
     *,
     mesh_row: str,
@@ -337,6 +361,7 @@ def build_gpuwm_hex_forecast_cmd(
     da_analysis: Optional[Path] = None,
     checkpoint_hours: Optional[float] = None,
     python_exe: Optional[str] = None,
+    n_acoustic_sub_steps: Optional[int] = None,
 ) -> List[str]:
     """Construct standalone WOOF-HEX-A forecast CLI command with --restart-from + --da-analysis warm-chain support."""
     eff_start_time, eff_hours, eff_ckpt_hours, _ = resolve_restart_origin_start_and_hours(
@@ -390,6 +415,10 @@ def build_gpuwm_hex_forecast_cmd(
         "--out",
         str(out_dir),
     ]
+    if n_acoustic_sub_steps is not None:
+        # The breakage this prevents: with none named the hrrrv5 suite's table for the mesh gave 2, and the forecast ran with
+        # half of the sound steps of the analysis window it starts from.
+        cmd.extend(["--acoustic-substeps", str(int(n_acoustic_sub_steps))])
     if eff_ckpt_hours is not None:
         cmd.extend(["--checkpoint-hours", repr(float(eff_ckpt_hours))])
     if restart_from is not None:
@@ -419,6 +448,7 @@ def run_gpuwm_hex_forecast(
     restart_from: Optional[Path] = None,
     da_analysis: Optional[Path] = None,
     checkpoint_hours: Optional[float] = None,
+    n_acoustic_sub_steps: Optional[int] = None,
 ) -> float:
     """Launch unmodified standalone WOOF-HEX-A forecast on a clean GPU."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -442,6 +472,7 @@ def run_gpuwm_hex_forecast(
         restart_from=restart_from,
         da_analysis=da_analysis,
         checkpoint_hours=checkpoint_hours,
+        n_acoustic_sub_steps=n_acoustic_sub_steps,
     )
     env = fp32_forecast_env(gpu_id, mesh_rows_json=mesh_rows_json)
     t0 = time.perf_counter()
@@ -482,6 +513,43 @@ def check_fourdvar_vram_upfront(
         print(f"[woof-rda] GPU {gpu_id}: budget {budget:.1f} GiB (mesh keeps {need:.1f} GiB on the card) is below the "
               f"recipe's {float(floor):.0f} GiB in-card tape profile: the tape spills to pinned host memory", flush=True)
     return budget
+
+
+def window_host_bytes(n_cells: int, n_levels: int, n_steps: int, m_cfg: Mapping[str, Any], n_edges: Optional[int] = None) -> int:
+    """Main memory in which the window keeps its steps for the backward run: about 9.5 kB a cell and step.
+
+    Counted from the arrays of FastCompiledHrrrv5Model._ensure_pinned_ring and InnerPhysicsCompiledHrrrv5Model.
+    _ensure_phys_pinned_ring: two states a step, the heating, and what the boundary layer, the ground and the radiation read.
+    What a small card's tape sends to main memory comes on top and is watched while it goes there (hostmem.host_room_problem)."""
+    c, e, nz = int(n_cells) + 1, (int(n_edges) if n_edges is not None else 3 * int(n_cells)) + 1, int(n_levels)
+    low = min(nz, 28)
+    state = nz * c * 2 + nz * e + (nz + 1) * c + 8 * nz * c
+    step = 2 * state + nz * c
+    if any(bool(m_cfg.get(k, True)) for k in ("enable_pbl", "enable_lsm", "enable_rad")):
+        step += 3 * low * c + low * e + 4 * c
+    if bool(m_cfg.get("enable_rad", True)):
+        step += 7 * nz * c + low * e + 4 * c
+    return 4 * step * int(n_steps)
+
+
+def check_window_host_memory(n_cells: int, n_levels: int, step_s: float, m_cfg: Mapping[str, Any], n_edges: Optional[int] = None) -> int:
+    """Refuse before the start when main memory cannot hold the window's steps; returns the need in bytes.
+
+    The breakage this prevents: a 480 km area needs 48 GiB at 3 km and 108 GiB at 2.25 km (202,121 cells, 60 steps), more
+    than a machine with 128 GB has free beside the system. Only the card was looked at, and the run was ended by the system
+    minutes later, without a word of the reason."""
+    from woof_rda.errors import InsufficientHostMemoryError
+    from woof_rda.hostmem import HOST_FLOOR_BYTES, host_bytes_left
+
+    n_steps = int(round(float(m_cfg["window_minutes"]) * 60.0 / float(step_s)))
+    need, left = window_host_bytes(n_cells, n_levels, n_steps, m_cfg, n_edges), host_bytes_left()
+    if left is not None and need + HOST_FLOOR_BYTES > left:
+        g = float(1 << 30)
+        raise InsufficientHostMemoryError(
+            f"MAIN MEMORY: the analysis window of {n_steps} steps on {int(n_cells):,} cells keeps {need / g:.0f} GiB in main memory, "
+            f"and this machine has {left / g:.0f} GiB free ({HOST_FLOOR_BYTES / g:.0f} GiB stay unused); take a smaller area, a "
+            f"coarser mesh, or a machine with more memory")
+    return need
 
 
 def resolve_init_routing(
@@ -539,13 +607,18 @@ def resolve_init_routing(
     if restart_from is not None and not restart_from.is_file():
         raise MissingDataError(f"Missing --restart-from checkpoint: {restart_from}")
 
-    # Strict xtime checks on bg_beg_nc and bg_end_nc when distinct from cold init template
+    # The two states of the window must be of the window's own times, the start file too when it stands in for one.
+    # THE BREAKAGE THIS PREVENTS: with no control run named, a start file of any age was taken for the forecast and the
+    # analysis stamped with the asked time (20 Aug 2026, 16:00 for 17:15: vapour off by 1.6 g/kg, 11 heavy columns of 73).
     for role, p_chk, exp_dt in (("bg_beg_nc", bg_beg_nc, t_beg_dt), ("bg_end_nc", bg_end_nc, t0_dt)):
         if "xtime" in _nc_var_names(p_chk):
             xt = _read_xtime_utc(p_chk)
-            if xt is not None and p_chk != init_nc and abs((xt - exp_dt).total_seconds()) > 60.0:
+            if xt is not None and abs((xt - exp_dt).total_seconds()) > 60.0:
+                stands_in = "" if p_chk != init_nc else (
+                    "; this is the start file of the mesh receipt, used because no control forecast was named: name the folder of "
+                    "the control forecast's history files with --ctrl-dir (or the two states with --bg-beg and --bg-end)")
                 raise RefusedInputError(
-                    f"XTIME MISMATCH on {role} ({p_chk.name}): file xtime={xt.isoformat()} != expected {exp_dt.isoformat()}"
+                    f"XTIME MISMATCH on {role} ({p_chk.name}): file xtime={xt.isoformat()} != expected {exp_dt.isoformat()}{stands_in}"
                 )
 
     return {
@@ -564,6 +637,27 @@ def resolve_init_routing(
         "t0_dt": t0_dt,
         "label_prefix": f"woof_rda_4dvar_{src}",
     }
+
+
+def refuse_without_reports(
+    z_slots: Sequence[Any], vr_slots: Sequence[Any], aux: Mapping[str, Any], o_cfg: Mapping[str, Any],
+    aux_obs_root: Optional[Path], obs_dir: Path, t_beg_dt: dt.datetime, t0_dt: dt.datetime,
+) -> None:
+    """Stop when no report of any kind falls into the window.
+
+    THE BREAKAGE THIS PREVENTS: with the wrong time or the wrong folder asked, nothing matched, the search had nothing to
+    fit, and the unchanged forecast was written and stamped as an analysis."""
+    slots = [*z_slots, *vr_slots]
+    for name in ("sfc_slots", "upper_s1", "upper_s2") + (("glm_slots",) if bool(o_cfg.get("goes_glm_lightning", True)) else ()):
+        slots.extend(aux.get(name) or [])
+    if any(s is not None for s in slots):
+        return
+    if bool(o_cfg.get("goes_abi_clear_wv", True)) and _goes_abi_closest(aux_obs_root, t0_dt) is not None:
+        return
+    where = f"{obs_dir}" + (f" and {aux_obs_root}" if aux_obs_root is not None else "")
+    raise MissingDataError(
+        f"NO REPORTS for {t_beg_dt:%Y-%m-%d %H:%M} to {t0_dt:%Y-%m-%d %H:%M} UTC in {where}: check --start (UTC) and "
+        f"--obs-dir, or gather them with `woof rda build-obs`")
 
 
 def _nc_var_names(nc_path: Path) -> set[str]:
@@ -1076,10 +1170,15 @@ def _goes_abi_closest(aux_obs_root: Optional[Path], t0_dt: dt.datetime) -> Optio
 
 
 def nearest_slot(epoch: np.ndarray, slot_eps: Sequence[float], reach_s: float) -> np.ndarray:
-    """The slot nearest each report's own time, or -1 where that is more than ``reach_s`` away or the time is missing."""
-    away = np.abs(np.asarray(epoch, dtype=np.float64)[:, None] - np.asarray(slot_eps, dtype=np.float64)[None, :])
+    """The slot nearest each report's own time, or -1 where that is more than ``reach_s`` away, the time is missing or the
+    report is later than the analysis (the last slot).
+
+    The breakage the last one prevents: two analyses of one hour in one --out-dir share their station file, and the one for
+    18:15 used 305 reports from after 18:15 among its 610 (Iowa, 21 May 2024)."""
+    epoch, slot_eps = np.asarray(epoch, dtype=np.float64), np.asarray(slot_eps, dtype=np.float64)
+    away = np.abs(epoch[:, None] - slot_eps[None, :])
     k = np.argmin(away, axis=1)
-    return np.where(away[np.arange(len(k)), k] <= reach_s, k, -1)
+    return np.where((away[np.arange(len(k)), k] <= reach_s) & (epoch <= slot_eps.max()), k, -1)
 
 
 def share_between_reports(stations: Sequence[Sequence[Any]], valid: Sequence[np.ndarray]) -> List[np.ndarray]:
@@ -1095,6 +1194,13 @@ def share_between_reports(stations: Sequence[Sequence[Any]], valid: Sequence[np.
     n = np.bincount(back[ok], minlength=int(back.max()) + 1 if back.size else 1)
     w = np.where(ok, 1.0 / np.maximum(1, n[back]), 0.0).astype(np.float32) if back.size else np.zeros(0, dtype=np.float32)
     return np.split(w, np.cumsum([len(v) for v in valid])[:-1]) if len(valid) else []
+
+
+#: A level of a radar's own wind profile farther than this from the first guess is left out. Echoes that stand still (the ground seen
+#: beside the beam, -8 to -18 dBZ, within 30 km) make a level of no wind with the smallest stated error of all. 326 levels of 22 volumes:
+#: the 9 false ones (24 to 59 m/s off an hourly forecast) go, none of the 293 right ones. At 15 m/s 13 right ones went too: over the storm
+#: at London, Kentucky, 17 May 2025, the first guess was 19 m/s too strong at 9 km and the profile was right.
+PROFILE_CHECK_MS = 20.0
 
 
 def _load_optional_aux_obs(
@@ -1115,7 +1221,7 @@ def _load_optional_aux_obs(
     Surface stations come from surface_dense_*.npz in the aux folder; with none there, from the training file
     `woof rda build-obs` wrote in the first of station_dirs that has one (the held-out file is never read)."""
     import cupy as cp
-    from woof_rda.engines.fast.multi_radar_obs_gpu import build_obs_interp3d, station_on_model_ground
+    from woof_rda.engines.fast.multi_radar_obs_gpu import build_obs_interp3d, station_cells, station_on_model_ground
     from woof_rda.engines.fourdvar.all7_obs_operators_gpu import (
         DenseSurfaceObs,
         GoesGlmSlotObs,
@@ -1140,6 +1246,15 @@ def _load_optional_aux_obs(
         qc = d["qc_flag"].astype(np.int32)
         qc_good = int(o_cfg.get("vad_qc_flag_good", 0))
         m = (qc == qc_good) & (ep >= t_beg_ep - 900.0) & (ep <= t0_ep + 120.0) & np.isfinite(d["u"]) & np.isfinite(d["v"])
+        guess = None
+        if start_nc is not None and m.any():
+            from woof_rda.engines.fast.multi_radar_obs_gpu import first_guess_wind
+            guess = first_guess_wind(start_nc, geom, tree_deg, *(d[k][m].astype(np.float64) for k in ("lat", "lon", "z_msl")))
+        if guess is not None:
+            far = np.hypot(d["u"][m] - guess[0], d["v"][m] - guess[1]) > PROFILE_CHECK_MS
+            if far.any():
+                print(f"radar wind profiles: {int(far.sum())} of {far.size} levels are over {PROFILE_CHECK_MS:.0f} m/s from the first guess and are left out", flush=True)
+                m[np.flatnonzero(m)[far]] = False
         for i, (lo, hi) in enumerate(spans):
             mi = m & (ep >= lo) & (ep < hi)
             if not np.any(mi):
@@ -1177,10 +1292,11 @@ def _load_optional_aux_obs(
     ac_files = whole(sorted(Path(aux_obs_root).glob("acars_*.npz"))) if (
         ac_info["enabled"] and aux_obs_root is not None and Path(aux_obs_root).is_dir()) else []
     if ac_files:
-        from woof_rda.engines.fourdvar.all7_obs_operators_gpu import load_upper_air_3d_obs
+        from woof_rda.engines.fourdvar.all7_obs_operators_gpu import load_upper_air_3d_obs, start_log_pressure
 
+        logp = start_log_pressure(start_nc) if start_nc is not None else None      # an aircraft's height is a pressure height
         ac_up = [load_upper_air_3d_obs(
-            Path(aux_obs_root), geom, tree_deg, t_beg_ep, t0_ep, logp_model_cnz=None, include_raob=False,
+            Path(aux_obs_root), geom, tree_deg, t_beg_ep, t0_ep, logp_model_cnz=logp, include_raob=False,
             include_acars=True, include_vad=False, w_acars=float(o_cfg.get("w_aircraft_profiles", 1.0)), acars_between=span,
         ) for span in spans]
         ac_info["files"] = [str(ac_files[0])]
@@ -1221,9 +1337,7 @@ def _load_optional_aux_obs(
         if not np.any(m):
             sfc_slots.append(None)
             continue
-        dists, idx = tree_deg.query(
-            np.column_stack([sfc_d["lat"][m].astype(np.float64), sfc_d["lon"][m].astype(np.float64) * cos_ref]), k=1
-        )
+        dists, idx = station_cells(geom, tree_deg, sfc_d["lat"][m], sfc_d["lon"][m], cos_ref, sfc_d["source_net"][m] if "source_net" in sfc_d else None)
         ok = (dists < 0.08) & (bdy[idx] > 0.15)
         if "elev" in sfc_d:
             level = station_on_model_ground(sfc_d["elev"][m], geom, idx)
@@ -1392,13 +1506,15 @@ def run_phase_da(
     from woof_rda.engines.fourdvar.obs_and_b_gpu import ControlConfig, build_nexrad_cloud_rh_slot, lifting_level_agl
     from woof_rda.engines.fourdvar.obs_norm import compute_obs_count_norm_factors
     from woof_rda.engines.fourdvar.inner_loop_model import InnerLoopModel
-    from woof_rda.engines.fourdvar.lbfgs_solver import run_preconditioned_lbfgs_window
+    from woof_rda.engines.fourdvar.storm_rules import storm_rules
+    from woof_rda.engines.fourdvar.lbfgs_solver import first_pass_control, run_preconditioned_lbfgs_window, start_vector
 
     t_da_wall0 = time.perf_counter()
     run_dir.mkdir(parents=True, exist_ok=True)
 
     m_cfg = cfg["model"]
     o_cfg = cfg["observations"]
+    rules = storm_rules(o_cfg)
     g_cfg = cfg["guardrails"]
     s1_cfg = cfg["stage1_synoptic"]
     s2_cfg = cfg["stage2_storm"]
@@ -1439,12 +1555,14 @@ def run_phase_da(
         sigma_z_clear=float(o_cfg["sigma_z_clear"]),
         sigma_vr=float(o_cfg["sigma_vr"]),
         start_nc=routing["init_nc"],
+        echo_weight_from_reports_read=rules.echo_weight_from_reports_read,
+        radial_wind_over_beam=rules.radial_wind_over_beam_without_fall,
     )
     if not bool(o_cfg.get("nexrad_3d_z", True)):
         z_slots = [None] * len(slot_mins)
     if not bool(o_cfg.get("nexrad_3d_vr", True)):
         vr_slots = [None] * len(slot_mins)
-    cloud_base = lifting_level_agl(routing["init_nc"])
+    cloud_base = lifting_level_agl(routing["init_nc"]) if rules.moist_air_above_cloud_base_only else None
     rh_slots = [
         build_nexrad_cloud_rh_slot(z_slots[i], geom, z_thresh_dbz=25.0, cloud_base_agl=cloud_base) if (bool(o_cfg.get("nexrad_incloud_rh", True)) and z_slots[i] is not None) else None
         for i in range(len(slot_mins))
@@ -1472,7 +1590,10 @@ def run_phase_da(
         station_dirs=[d for d in (aux_obs_root, Path(obs_win_dir), Path(obs_win_dir).parent) if d is not None],
         start_nc=routing["init_nc"],
     )
+    refuse_without_reports(z_slots, vr_slots, aux, o_cfg, aux_obs_root, Path(obs_win_dir), t_beg_dt, t0_dt)
     aux["sfc_info"]["operator"] = attach_forecast_station_values(aux["sfc_slots"], h_beg, h_end, slot_mins, win_min)
+    from woof_rda.engines.fourdvar.station_check import check_station_reports
+    aux["sfc_info"]["check"] = check_station_reports(aux["sfc_slots"], geom)      # before the networks: a broken airport would shift them all
     from woof_rda.engines.fourdvar.station_networks import station_network_settings, treat_station_networks
     aux["sfc_info"]["networks"] = treat_station_networks(
         aux["sfc_slots"], geom, station_network_settings(o_cfg), t0_epoch=t0_dt.timestamp(),
@@ -1497,13 +1618,26 @@ def run_phase_da(
         t0_utc_epoch=t_beg_ep,
         max_vram_gib=float(max_vram_gib) if max_vram_gib is not None else 88.0,
         bdy_target_ncs=[(0.0, h_beg), (float(m_cfg["window_minutes"]) * 60.0, h_end)],
+        bg_end_nc=h_end,
         use_pinned_snaps=True,
     )
-    from woof_rda.engines.fast.tempo_refl_gpu import graupel_closure_of_file
+    from woof_rda.engines.fast.tempo_refl_gpu import graupel_closure_of_file, particle_kinds_of_files
 
     model.graupel_closure = graupel_closure_of_file(h_beg)
-    print("[obs] graupel over 0.5 g/kg in the reflectivity operator: intercept %.2g m^-4, density %.0f kg/m3, %.0f %% of it hail"
-          % (model.graupel_closure.n0, model.graupel_closure.density, 100.0 * model.graupel_closure.hail), flush=True)
+    model.storm_rules = rules
+    model.echo_kinds = particle_kinds_of_files(h_beg, h_end)
+    print("[obs] graupel in the reflectivity operator: %sthe forecast's middle one over 0.5 g/kg has intercept %.2g m^-4, density %.0f kg/m3, %.0f %% of it hail"
+          % ("each cell its own, from both ends of the window; " if model.echo_kinds else "",
+             model.graupel_closure.n0, model.graupel_closure.density, 100.0 * model.graupel_closure.hail), flush=True)
+    from woof_rda.engines.fourdvar.obs_and_b_gpu import read_reports_as_the_operator_does
+
+    echo_reports = read_reports_as_the_operator_does(z_slots, slot_mins, win_min, (h_beg, h_end), model.echo_kinds)
+    if bool(o_cfg.get("leave_out_bright_band", False)):       # experimental, off by default
+        from woof_rda.engines.fourdvar.obs_and_b_gpu import mark_bright_band
+
+        echo_reports["bright_band"] = mark_bright_band(z_slots, slot_mins, win_min, (h_beg, h_end), geom)
+    print("[obs] echo reports that agree with the forecast and are held to the operator's own reading of it: %d of %d, moved by %.1f dB on average"
+          % (echo_reports["reports_moved"], echo_reports["reports_of_echo"], echo_reports["mean_move_db"]), flush=True)
     stage_times["model_build_s"] = round(time.perf_counter() - t_b0, 2)
 
     def _bg_thermo(bg_pad: Mapping[str, cp.ndarray]) -> Tuple[cp.ndarray, cp.ndarray, cp.ndarray]:
@@ -1526,6 +1660,7 @@ def run_phase_da(
     from woof_rda.engines.fourdvar.true_spread import true_spread_pair
 
     parts1, parts2 = true_spread_pair(s1_cfg, s2_cfg)
+    v_kept: Optional[List[np.ndarray]] = None
     run_s1 = bool(s1_cfg.get("enabled", True)) and (not warm_start)
     if run_s1:
         ts1 = time.perf_counter()
@@ -1602,9 +1737,9 @@ def run_phase_da(
             obs_norm=norm_s1,
             min_iters_required=int(g_cfg["min_iters_required"]),
             min_cost_drop_pct=float(g_cfg["min_cost_drop_pct"]),
+            gradient_guard=g_cfg.get("gradient_guard"),
             tag=f"{routing['label_prefix']}_s1_syn",
         )
-        x0_syn_pad, _ = xform1.forward(v_s1)
         atm1 = xform1.atm_xform
         vs_syn = [v_s1[atm1.n_base + j * atm1.syn_field_size : atm1.n_base + (j + 1) * atm1.syn_field_size] for j in range(4)]
         du_syn_g = atm1.large_increment(vs_syn[0], 0)
@@ -1618,15 +1753,20 @@ def run_phase_da(
         du_syn_edge_np = cp.asnumpy(
             model.cell_uv_to_edge(cp.ascontiguousarray(du_syn_g), cp.ascontiguousarray(dv_syn_g))[:, : model.n_edges]
         )
-        nC, nE = model.n_cells, model.n_edges
-        model.state0_host["rho"] = cp.asnumpy(x0_syn_pad["rho"][:, :nC]).astype(np.float32)
-        model.state0_host["rho_theta"] = cp.asnumpy(x0_syn_pad["rho_theta"][:, :nC]).astype(np.float32)
-        model.state0_host["rho_u"] = cp.asnumpy(x0_syn_pad["rho_u"][:, :nE]).astype(np.float32)
-        model.state0_host["rho_w"] = cp.asnumpy(x0_syn_pad["rho_w"][:, :nC]).astype(np.float32)
-        model.state0_host["scalars"] = cp.asnumpy(x0_syn_pad["scalars"][:, :, :nC]).astype(np.float32)
-        model.tskin0_d = x0_syn_pad["tskin"].copy()
-        model.tsoil0_d = x0_syn_pad["tsoil"].copy()
-        del xform1, v_s1, x0_syn_pad
+        # the second pass goes on from here with the forecast still as its background (first_pass_control)
+        v_kept = first_pass_control(v_s1, xform1, s1_cfg, s2_cfg)
+        if v_kept is None:
+            x0_syn_pad, _ = xform1.forward(v_s1)
+            nC, nE = model.n_cells, model.n_edges
+            model.state0_host["rho"] = cp.asnumpy(x0_syn_pad["rho"][:, :nC]).astype(np.float32)
+            model.state0_host["rho_theta"] = cp.asnumpy(x0_syn_pad["rho_theta"][:, :nC]).astype(np.float32)
+            model.state0_host["rho_u"] = cp.asnumpy(x0_syn_pad["rho_u"][:, :nE]).astype(np.float32)
+            model.state0_host["rho_w"] = cp.asnumpy(x0_syn_pad["rho_w"][:, :nC]).astype(np.float32)
+            model.state0_host["scalars"] = cp.asnumpy(x0_syn_pad["scalars"][:, :, :nC]).astype(np.float32)
+            model.tskin0_d = x0_syn_pad["tskin"].copy()
+            model.tsoil0_d = x0_syn_pad["tsoil"].copy()
+            del x0_syn_pad
+        del xform1, v_s1
         stage_times["stage1_synoptic_s"] = round(time.perf_counter() - ts1, 2)
     else:
         abi_obs = None
@@ -1711,7 +1851,9 @@ def run_phase_da(
         max_clear_to_z_ratio=float(g_cfg["max_clear_to_z_ratio"]),
         min_iters_required=int(g_cfg["min_iters_required"]),
         min_cost_drop_pct=float(g_cfg["min_cost_drop_pct"]),
+        gradient_guard=g_cfg.get("gradient_guard"),
         relinearize_at_iter=int(s2_cfg.get("relinearize_at_iter", 0)),
+        v_start=start_vector(v_kept, xform2),
         tag=f"{routing['label_prefix']}_s2_storm",
     )
     if endpoint_bg is None:
@@ -1746,6 +1888,7 @@ def run_phase_da(
     ptx_verif = dict(model.ptx_verification)
     model_metrics = dict(model.metrics)
     model.close()
+    roughness_from = model.roughness_from          # the receipt is written after the model is gone
     del model, xform2, endpoint_opt, endpoint_bg, v_s2
     cp.get_default_memory_pool().free_all_blocks()
     stage_times["stage2_storm_s"] = round(time.perf_counter() - ts2, 2)
@@ -1776,6 +1919,7 @@ def run_phase_da(
             if bool(m_cfg["smooth_switches"])
             else "Unmodified TEMPO v3.2.5 microphysics used in inner 4D-Var loop; scored +3h forecast runs unmodified hrrrv5 TEMPO with --radiation-seconds 180"
         ),
+        "roughness_length_from": roughness_from,
         "ptx_verification": ptx_verif,
         "wengert_hits": int(model_metrics.get("wengert_hits", 0)),
         "host_snap_spills": int(model_metrics.get("host_snap_spills", 0)),
@@ -1787,6 +1931,7 @@ def run_phase_da(
         "mrms_files_opened": _mrms_tracker.mrms_files_analysis(),
         "surface_stations": surface_stations,
         "notes": notes,
+        "echo_reports": echo_reports,
         "aircraft_profiles": aircraft_profiles,
         "true_spread": {"stage1_synoptic": parts1, "stage2_storm": parts2},
         "out_an_nc": str(out_an),
@@ -1900,6 +2045,7 @@ def _run_full_cycle_locked(
     if step_plan.steps[0] < step_plan.wanted_s:
         print(f"[woof-rda] the analysis window runs at a {step_plan.steps[0]:g} s step: the mesh admits "
               f"{step_plan.limit_s:.1f} s and the recipe asks {step_plan.wanted_s:g} s", flush=True)
+    program = program_of_this_run()                       # before the run: the files may be changed while it works
     out_dir.mkdir(parents=True, exist_ok=True)
     resolved_yaml_path = out_dir / "resolved_recipe.yaml"
 
@@ -1953,7 +2099,10 @@ def _run_full_cycle_locked(
     if warm_start:
         cmd_da.append("--warm-start")
 
+    mesh_cells, mesh_levels = vram_need.mesh_size(mesh_receipt_path)
+
     def _analyse(step_s: float) -> subprocess.CompletedProcess:
+        check_window_host_memory(mesh_cells, mesh_levels, step_s, m_cfg)
         resolved_yaml_path.write_text(yaml.safe_dump(at_step(cfg, step_s), sort_keys=False), encoding="utf-8")
         r = subprocess.run(cmd_da, env={**os.environ, "PYTHONUNBUFFERED": "1"})
         if r.returncode == EXIT_WINDOW_UNSTABLE:
@@ -2013,6 +2162,7 @@ def _run_full_cycle_locked(
             restart_from=routing["restart_from"],
             da_analysis=Path(da_rec["out_an_nc"]) if use_warm_chain else None,
             checkpoint_hours=fc_checkpoint_hours,
+            n_acoustic_sub_steps=int(m_cfg["n_acoustic_sub_steps"]),
         )
         fc_vram = smi_fc.stop()
 
@@ -2027,6 +2177,7 @@ def _run_full_cycle_locked(
     receipt = {
         "system_name": cfg["system_name"],
         "recipe_version": cfg["recipe_version"],
+        "program": program,
         "recipe_path": str(resolved_cfg_path),
         "recipe_sha256": cfg_sha,
         "resolved_recipe_sha256": sha256_file(resolved_yaml_path),
@@ -2057,6 +2208,7 @@ def _run_full_cycle_locked(
         "degraded": degraded,
         "wengert_hits": da_rec["wengert_hits"],
         "host_snap_spills": da_rec["host_snap_spills"],
+        "roughness_length_from": da_rec.get("roughness_length_from"),
         "ptx_verification": da_rec["ptx_verification"],
         "gpu_id": int(gpu_id),
         "da_process_exited_before_forecast": True,
@@ -2086,7 +2238,8 @@ def _run_full_cycle_locked(
 
 def _parse_iso_utc(s: str) -> dt.datetime:
     try:
-        return dt.datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(dt.timezone.utc)
+        t = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return (t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)).astimezone(dt.timezone.utc)   # without a zone it is UTC
     except Exception as exc:
         raise RefusedInputError(f"INVALID UTC TIME '{s}': {exc}") from exc
 

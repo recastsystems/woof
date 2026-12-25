@@ -100,7 +100,7 @@ def ancestry(parents, count):
 def branch_members(parents, count, *, amplitude=0.5, seed=0, surface=False):
     """Use the WoFS door's ONE provenance label; placement takes any list."""
     from woof.ensemble.wofs_recipe import LadderMember, RUNG_FILL, provenance_label, surface_draw
-    from woof.ensemble.seeds import member_seed
+    from woof.ensemble.seeds import member_seed, seed_root
     if type(count) is not int or count < 1:
         raise ValueError('--members must be a positive integer')
     if not math.isfinite(amplitude) or amplitude < 0:
@@ -115,9 +115,10 @@ def branch_members(parents, count, *, amplitude=0.5, seed=0, surface=False):
     for member, parent_index in enumerate(order):
         parent = parents[parent_index]
         provenance = parent['provenance']
-        selected_seed = member_seed(seed, member)
+        cycle = datetime.fromisoformat(provenance['cycle'].replace('Z', '+00:00'))
+        selected_seed = member_seed(seed_root(seed, cycle), member)
         label = LadderMember(index=member, rung=RUNG_FILL,
-            source=provenance['source'], cycle=datetime.fromisoformat(provenance['cycle'].replace('Z', '+00:00')),
+            source=provenance['source'], cycle=cycle,
             source_member=provenance.get('source_member'), lag_hours=provenance.get('lag_hours', 0),
             physics_arm=provenance.get('physics_arm', 'base'), physics=dict(provenance.get('physics', {})), seed=selected_seed, surface=surface_draw(selected_seed) if surface else None,
             wind_amplitude=amplitude).provenance()
@@ -146,6 +147,18 @@ def branch_members(parents, count, *, amplitude=0.5, seed=0, surface=False):
                      'parent_index': parent_index, 'parent_id': parent['parent_id'],
                      'weight': label['ancestry']['child_weight'],
                      'checkpoint': parent['checkpoint'], 'provenance': label})
+    # A family's mass in this set is its members' own: the parent's record keeps the mass it had in its own run, 1 for an
+    # ordinary forecast. THE BREAKAGE THIS PREVENTS (23 Dec 2026): copied from there, AI and physics counted one half each
+    # whatever the parents: one AIFS and nine GFS parents gave AIFS 0.50 of every mean and chance, not 0.10.
+    masses = {}
+    for row in rows:
+        masses.setdefault(row['provenance']['parent_family'], []).append(row['weight'])
+    masses = {family: math.fsum(weights) for family, weights in masses.items()}
+    total = math.fsum(masses.values())
+    for row in rows:
+        label = row['provenance']
+        label['family_weight'] = masses[label['parent_family']] / total
+        label['label'] = provenance_label(label)
     return rows
 
 
@@ -228,11 +241,11 @@ class BranchInitialization:
                 # Native resume suppresses the parent's already committed
                 # history instant. This new branch owns a new analysis frame.
                 from woof.io.history_layout import metadata_history_fields
-                from woof.core.refl import compute_refl_10cm
+                from woof.core.refl import FORECAST_FRAME, compute_refl_10cm
                 case = model._prepared_by_grid_id[node.cfg.grid_id]
                 self.capture(state=node.state, streamed=None,
                     metadata=metadata_history_fields(node.grid, case.static_fields),
-                    refl_field=compute_refl_10cm(node.state, node.cfg.run),
+                    refl_field=compute_refl_10cm(node.state, node.cfg.run, frame=FORECAST_FRAME),
                     valid_time=kwargs['start_time']+timedelta(seconds=float(node.state.elapsed_seconds)),
                     grid_id=node.cfg.grid_id, episode=0, member_id=self.member['member_id'])
 
@@ -268,14 +281,16 @@ class ThinCapture:
 
     @staticmethod
     def rain(state):
-        rain = state.physics.microphysics.rainnc.copy()
-        for extra in (getattr(state.physics, "rainc", None), state.physics.fields.get("rainsh")):
+        from woof.core.bucket_totals import whole_of
+        rain = whole_of(state, "rainnc", state.physics.microphysics.rainnc).copy()
+        for extra in (whole_of(state, "rainc", getattr(state.physics, "rainc", None)),
+                      state.physics.fields.get("rainsh")):
             if extra is not None:
                 rain += extra
         return rain
 
     def __call__(self, *, state, streamed, metadata, refl_field, valid_time,
-                 grid_id, episode, member_id):
+                 grid_id, episode, member_id, maxima_clock=None):
         if self.cyclone_request is not None:
             if grid_id != self.cyclone_request.get('grid_id', 2):
                 return
@@ -314,7 +329,7 @@ class ThinCapture:
             self.frames.append(row)
             return
         self._column_frame(state=state, metadata=metadata, valid_time=valid_time, grid_id=grid_id,
-                           member_id=member_id)
+                           member_id=member_id, refl=refl)
         rain = self.rain(state)
         key = grid_id
         if key not in self.initial_rain:
@@ -337,6 +352,14 @@ class ThinCapture:
                   (('latitude', 'XLAT'), ('longitude', 'XLONG'))}
         row = {'grid_id': grid_id, 'episode': episode, 'valid_time': valid_time.isoformat(),
                'path': str(path), 'track': None, 'totals_since': self.rain_since[key].isoformat()}
+        # When the running maxima began: the member's frame before this one, or the branch.
+        from woof.ensemble.maxima_periods import windows
+        previous = max((datetime.fromisoformat(frame['valid_time']) for frame in self.frames
+                        if frame['grid_id'] == grid_id), default=self.rain_since[key])
+        maxima = windows(arrays, valid_time, previous=previous, clock=maxima_clock,
+            start_time=valid_time - timedelta(seconds=float(getattr(state, 'elapsed_seconds', 0.))))
+        if maxima:
+            row['maxima_since'] = {name: since.isoformat() for name, since in maxima.items()}
         def write():
             from woof.core.storm_tracking import locate_signal
             shape = arrays['refl'].shape
@@ -350,15 +373,17 @@ class ThinCapture:
         self.pending = [self.pool.submit(write)]
         self.frames.append(row)
 
-    def _column_frame(self, *, state, metadata, valid_time, grid_id, member_id):
-        """Queue this frame for the member's column store when it is due (whole hours). Never raises."""
+    def _column_frame(self, *, state, metadata, valid_time, grid_id, member_id, refl=None):
+        """Queue this frame, with the map's own composite echo ``refl``, for the member's column store when it is due
+        (whole hours). Never raises."""
         try:
             if self.columns is None:
                 from woof.live_columns import MemberColumns, columns_enabled
                 self.columns = MemberColumns(self.root) if columns_enabled() else False
             if self.columns:
                 self.columns.submit(member=f"member-{int(member_id):04d}", domain=f"d{int(grid_id):02d}",
-                                    valid_time=valid_time, state=state, metadata=metadata)
+                                    valid_time=valid_time, state=state, metadata=metadata,
+                                    extra=None if refl is None else {"REFC": refl})
         except Exception as error:  # noqa: BLE001 - a store never stops a member
             print(f"member columns: frame not queued: {type(error).__name__}: {error}", flush=True)
 
@@ -777,9 +802,10 @@ def run(args):
             leases.callback(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, _terminate))
         try:
             for card in sorted(cards, key=lambda card: card.uuid):
-                leases.enter_context(supervisor.GPUFileLock(card.uuid, run_id=str(root)))
+                card_bytes = None if reservation_bytes is None else reservation_bytes*slots
+                held = leases.enter_context(supervisor.card_lock(card.uuid, run_id=str(root), reservation_bytes=card_bytes))
                 supervisor.preflight_exclusive_gpu(card.uuid, approved_pids={os.getpid()}, allow_shared_gpu=False,
-                    reservation_bytes=None if reservation_bytes is None else reservation_bytes*slots)
+                    reservation_bytes=supervisor.lock_admission_reservation(held, card_bytes))
             if slots > 1:
                 sharing = leases.enter_context(member_sharing(sharing_mode, root, cards))
                 if sharing['mode'] == 'contexts' and per_card_spec == 'auto' and sharing_mode == 'auto':

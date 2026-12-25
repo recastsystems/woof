@@ -131,7 +131,7 @@ def _interpreter(monkeypatch, *, free_threaded, locked):
 @pytest.mark.parametrize("free_threaded, locked", [(False, True), (True, True)])
 def test_multi_card_split_runs_with_one_line_while_the_lock_is_on(real_lock_gate, monkeypatch,
                                                                   capsys, free_threaded, locked):
-    # Speed only (2 cards measured 0.78x of 1, byte-identical histories): the
+    # Speed only (byte-identical histories): the
     # split runs and says why it is slower than it could be, once.
     _interpreter(monkeypatch, free_threaded=free_threaded, locked=locked)
     ft._WARNED.clear()
@@ -203,7 +203,10 @@ def test_doctor_names_a_locked_interpreter_without_blocking(real_lock_gate, monk
     assert check.status == "info" and check.blocking is False
     assert sys.executable in check.detail and "GIL build" in check.detail
     assert "--devices N>1" in check.detail and "slower" in check.detail
-    assert "0.78x" in check.detail
+    # No 0.78x: that figure was taken on 2.8.7, while every step also copied
+    # the state to the host and back, and the changelog gives it to that copy.
+    assert "0.78" not in check.detail and "0.78" not in ft.MULTI_CARD_GIL_REFUSAL
+    assert "take turns" in check.detail
     lines = [line.strip() for line in check.remedy.splitlines() if line.strip()]
     assert all(line.startswith("#") for line in lines), lines
     assert any(line.lstrip("# ") == rebuild for line in lines), lines

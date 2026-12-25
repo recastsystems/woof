@@ -18,10 +18,11 @@ const MS_TO_KT: f64 = 1.943_844_492_440_604_7;
 const PRESSURE_EPSILON_HPA: f64 = 0.1;
 const HEIGHT_EPSILON_M: f64 = 1.0;
 
-/// Storm-motion choice. `Brm` keeps sharppyrs' default (parcel-based
-/// Bunkers right, non-parcel fallback).
+/// Storm-motion choice. The two Bunkers movers are the maps' ([`map_movers`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum StormMotion {
+    /// The cyclonic supercell's: the right mover, and the left mover south of the equator.
+    Cyclonic,
     Brm,
     Blm,
     Mean06,
@@ -35,7 +36,8 @@ pub enum StormMotion {
 impl StormMotion {
     pub fn parse(s: &str, dir: Option<f64>, spd: Option<f64>) -> Res<Self> {
         Ok(match s {
-            "" | "brm" | "bunkers_right" | "bunkers_rm" => StormMotion::Brm,
+            "" => StormMotion::Cyclonic,
+            "brm" | "bunkers_right" | "bunkers_rm" => StormMotion::Brm,
             "blm" | "bunkers_left" | "bunkers_lm" => StormMotion::Blm,
             "mean06" | "mean_0_6km" | "mean_wind" => StormMotion::Mean06,
             "mean06npw" | "mean_0_6km_npw" | "mean_wind_npw" => StormMotion::Mean06Npw,
@@ -51,7 +53,7 @@ impl StormMotion {
     }
     pub fn label(&self) -> String {
         match self {
-            StormMotion::Brm => "Bunkers Right".into(),
+            StormMotion::Cyclonic | StormMotion::Brm => "Bunkers Right".into(),
             StormMotion::Blm => "Bunkers Left".into(),
             StormMotion::Mean06 => "0-6 km Mean".into(),
             StormMotion::Mean06Npw => "0-6 km Mean (npw)".into(),
@@ -79,7 +81,7 @@ impl Default for AnalysisOpts {
             ml_depth_hpa: 100.0,
             mu_depth_hpa: 300.0,
             user_parcel: None,
-            storm_motion: StormMotion::Brm,
+            storm_motion: StormMotion::Cyclonic,
         }
     }
 }
@@ -193,6 +195,25 @@ fn lift(prof: &sharppyrs::Profile, t: SP) -> ParcelResult {
     sharppyrs::extras::parcelx_sharppy(&cp, &define_parcel(&cp, t), None, None)
 }
 
+/// The two Bunkers movers (right u, v, left u, v; kt) as every map and point sounding of the run takes them: the
+/// 0-6 km mean wind by height (Bunkers et al. 2000), 7.5 m/s either side of the 0-0.5 to 5.5-6 km shear, from the
+/// 10 m wind at the ground up (wrf-core `bunkers_storm_motion`). `None` for a column that stops under 6 km, which
+/// keeps SHARPpy's.
+///
+/// THE DEFECT THIS FIXES (3.0.19): the sounding took SHARPpy's parcel-based motion, whose layer follows the most
+/// unstable parcel, and the maps this one, so a sounding's helicity was not the map's at its point (0-3 km, one column
+/// of a global run: +33 m2/s2 by the maps' motion, -37 by the sounding's).
+fn map_movers(column: &SoundingColumn) -> Option<(f64, f64, f64, f64)> {
+    let ground = *column.height_m_msl.first()?;
+    let agl: Vec<f64> = column.height_m_msl.iter().map(|z| z - ground).collect();
+    if agl.len() < 3 || *agl.last()? < 6000.0 {
+        return None;
+    }
+    let (right, left, _) = wrf_core::met::wind::bunkers_storm_motion(&column.u_ms, &column.v_ms, &agl);
+    let kt = [right.0, right.1, left.0, left.1].map(|x| x * MS_TO_KT);
+    kt.iter().all(|x| x.is_finite()).then_some((kt[0], kt[1], kt[2], kt[3]))
+}
+
 /// Run sharppyrs on the column with the requested analysis options.
 pub fn analyze(column: SoundingColumn, opts: &AnalysisOpts) -> Res<Analysis> {
     let wspd: Vec<f64> = column
@@ -220,6 +241,13 @@ pub fn analyze(column: SoundingColumn, opts: &AnalysisOpts) -> Res<Analysis> {
         missing: None,
     })
     .ok_or("sharppyrs rejected the sounding profile")?;
+    if let Some(movers) = map_movers(&column) {
+        prof.srwind = movers;
+        if prof.ebotm.is_finite() && prof.etopm.is_finite() {
+            let (u, v) = prof.storm();
+            prof.right_esrh = prof.cyclonic() * sharppyrs::extras::helicity(&prof.inner, prof.ebotm, prof.etopm, u, v).0;
+        }
+    }
     let mut notes = vec![];
     if (opts.ml_depth_hpa - 100.0).abs() > 1e-9 {
         prof.mlpcl = lift(
@@ -264,7 +292,14 @@ pub fn analyze(column: SoundingColumn, opts: &AnalysisOpts) -> Res<Analysis> {
         ));
     }
     let mut sm_label = None;
-    if opts.storm_motion != StormMotion::Brm {
+    if opts.storm_motion == StormMotion::Brm && prof.storm_left {
+        prof.storm_left = false;
+        if prof.ebotm.is_finite() && prof.etopm.is_finite() {
+            let (u, v) = prof.storm();
+            prof.right_esrh = prof.cyclonic() * sharppyrs::extras::helicity(&prof.inner, prof.ebotm, prof.etopm, u, v).0;
+        }
+        notes.push("storm motion Bunkers Right, as asked; south of the equator the cyclonic supercell is the left mover".into());
+    } else if !matches!(opts.storm_motion, StormMotion::Cyclonic | StormMotion::Brm) {
         let inner = &prof.inner;
         let sfc_p = inner.sfc_pressure();
         let p6 = inner.pres_at_height(inner.to_msl(6000.0));
@@ -288,14 +323,15 @@ pub fn analyze(column: SoundingColumn, opts: &AnalysisOpts) -> Res<Analysis> {
                 let r = dir_deg.to_radians();
                 Some((-spd_kt * r.sin(), -spd_kt * r.cos()))
             }
-            StormMotion::Brm => None,
+            StormMotion::Cyclonic | StormMotion::Brm => None,
         };
         let (u, v) = uv.ok_or("storm motion could not be computed for this profile")?;
         prof.srwind.0 = u;
         prof.srwind.1 = v;
+        prof.storm_left = false;
         if prof.ebotm.is_finite() && prof.etopm.is_finite() {
-            prof.right_esrh =
-                sharppyrs::extras::helicity(&prof.inner, prof.ebotm, prof.etopm, u, v).0;
+            prof.right_esrh = prof.cyclonic()
+                * sharppyrs::extras::helicity(&prof.inner, prof.ebotm, prof.etopm, u, v).0;
         }
         sm_label = Some(opts.storm_motion.label());
         notes.push(format!(
@@ -390,7 +426,7 @@ pub fn analysis_json(a: &Analysis) -> Value {
         },
         "effective_inflow": {"bottom_hpa": f(p.ebottom), "top_hpa": f(p.etop), "bottom_m_agl": f(p.ebotm), "top_m_agl": f(p.etopm), "esrh_m2s2": f(p.right_esrh)},
         "storm_motion": {
-            "label": a.sm_label.clone().unwrap_or_else(|| "Bunkers Right".into()),
+            "label": a.sm_label.clone().unwrap_or_else(|| if p.storm_left { "Bunkers Left" } else { "Bunkers Right" }.into()),
             "right": comp((p.srwind.0, p.srwind.1)),
             "left": comp((p.srwind.2, p.srwind.3)),
             "corfidi_up": comp(d.corfidi_up), "corfidi_down": comp(d.corfidi_dn),
@@ -416,12 +452,12 @@ pub fn analysis_json(a: &Analysis) -> Value {
             "mean_wind_0_6km": vect(d.mean_6km), "mean_wind_0_8km": vect(d.mean_8km), "mean_wind_effective": comp(d.mean_eff),
             "mean_wind_ebw": comp(d.mean_ebw), "mean_wind_lcl_el": vect(d.mean_lcl_el),
             "srw_0_500m": comp(d.srw_sfc_500m), "srw_0_1km": vect(d.srw_1km), "srw_0_3km": vect(d.srw_3km), "srw_0_6km": vect(d.srw_6km),
-            "srw_0_8km": vect(d.srw_8km), "srw_4_6km": vect(d.srw_4_5km), "srw_effective": comp(d.srw_eff), "srw_ebw": comp(d.srw_ebw),
+            "srw_0_8km": vect(d.srw_8km), "srw_4_6km": vect(d.srw_4_6km), "srw_effective": comp(d.srw_eff), "srw_ebw": comp(d.srw_ebw),
             "srw_lcl_el": vect(d.srw_lcl_el), "wind_1km": vect(d.wind1km), "wind_6km": vect(d.wind6km),
             "critical_angle_deg": f(d.right_critical_angle), "brn_shear": f(d.brnshear),
         },
         "severe": {
-            "stp_cin": f(d.stp_cin), "stp_fixed": f(d.stp_fixed), "scp_right": f(d.right_scp), "scp_left": f(d.left_scp),
+            "stp_cin": f(d.stp_cin), "stp_fixed": f(d.stp_fixed), "scp_right": f(if p.storm_left { d.left_scp } else { d.right_scp }), "scp_left": f(if p.storm_left { d.right_scp } else { d.left_scp }),
             "ship": f(d.ship), "sig_severe": f(d.sig_severe), "ehi_0_1km": f(d.ehi_0_1km), "ehi_0_3km": f(d.ehi_0_3km),
             "vgp": f(d.vgp), "peskov": f(d.peskov), "mcs_index": f(d.mcs_index), "lrghail": f(d.lrghail), "lscp": f(d.lscp),
             "nstp": f(d.nstp), "moshe": f(d.modified_sherbe),
@@ -443,10 +479,75 @@ pub fn summary_json(a: &Analysis) -> Value {
     })
 }
 
+/// The indices whose spread across the members stands beside an ensemble's tables: [`summary_json`]'s key, the words,
+/// the unit and the decimals drawn.
+pub const MEMBER_INDICES: [(&str, &str, &str, usize); 5] = [
+    ("mlcape", "ML CAPE", "J/kg", 0),
+    ("srh01", "SRH 0-1 km", "m2/s2", 0),
+    ("shear06_kt", "Shear 0-6 km", "kt", 0),
+    ("scp", "Supercell Comp", "", 1),
+    ("stp_cin", "STP (cin)", "", 1),
+];
+
+/// One index across the members: the 10th, 50th and 90th percentile, the mean and the members that have a value.
+#[derive(Clone, Debug)]
+pub struct MemberSpread {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub unit: &'static str,
+    pub decimals: usize,
+    pub p10: f64,
+    pub p50: f64,
+    pub p90: f64,
+    pub mean: f64,
+    pub members: usize,
+}
+
+/// Each of [`MEMBER_INDICES`] across the members' own soundings.
+///
+/// THE BREAKAGE THIS CLOSES: an ensemble's tables hold the indices of the averaged profile. With members split between
+/// storm air and cold outflow that profile has almost no CAPE: 35.7N 98.1W, 23 Dec 2026 01Z, 126 J/kg in the table where
+/// the members' own values average 488 and five of the ten have 730 or more. Nothing on the picture said so.
+pub fn member_spread(members: &[Value]) -> Vec<MemberSpread> {
+    MEMBER_INDICES
+        .iter()
+        .map(|&(key, label, unit, decimals)| {
+            let mut v: Vec<f64> = members.iter().filter_map(|m| m[key].as_f64()).filter(|x| x.is_finite()).collect();
+            let mut at = |q: f64| crate::store::percentile(&mut v, q);
+            let (p10, p50, p90) = (at(10.0), at(50.0), at(90.0));
+            let mean = if v.is_empty() { f64::NAN } else { v.iter().sum::<f64>() / v.len() as f64 };
+            MemberSpread { key, label, unit, decimals, p10, p50, p90, mean, members: v.len() }
+        })
+        .collect()
+}
+
+/// [`member_spread`] for the picture's JSON, by the index's key.
+pub fn member_spread_json(rows: &[MemberSpread]) -> Value {
+    Value::Object(rows.iter().map(|r| (r.key.to_string(),
+        json!({"p10": f(r.p10), "p50": f(r.p50), "p90": f(r.p90), "mean": f(r.mean), "members": r.members}))).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::store::Sfc;
+    /// 35.70N 98.11W, 23 Dec 2026 01Z: the ten members' own mixed-layer CAPE. The table's 144 J/kg (science check) is the averaged
+    /// profile's; a member without a value is left out of the count, not taken as 0.
+    #[test]
+    fn the_members_own_indices_are_spread_beside_the_mean_profiles() {
+        let cape = [0.0, 308.0, 1064.0, 864.0, 0.0, 15.0, 0.0, 732.0, 962.0, 1025.0];
+        let mut members: Vec<Value> = cape.iter().map(|c| json!({"mlcape": c, "scp": 1.0})).collect();
+        members.push(json!({"mlcape": null, "scp": 3.0}));
+        let rows = member_spread(&members);
+        assert_eq!(rows.iter().map(|r| r.key).collect::<Vec<_>>(), ["mlcape", "srh01", "shear06_kt", "scp", "stp_cin"]);
+        assert_eq!((rows[0].members, rows[3].members, rows[4].members), (10, 11, 0));
+        assert!((rows[0].mean - 497.0).abs() < 1e-9 && (rows[0].p50 - 520.0).abs() < 1e-9, "{:?}", rows[0]);
+        assert!(rows[0].p10 == 0.0 && (rows[0].p90 - 1028.9).abs() < 1e-9, "{:?}", rows[0]);
+        let j = member_spread_json(&rows);
+        assert_eq!(j["mlcape"]["members"], 10);
+        assert!(j["stp_cin"]["p50"].is_null());
+    }
+
 
     /// A native column (the 20 km globe's, whose lowest model level is its own surface anchor): 40 levels of a warm,
     /// moist, conditionally unstable column with omega on every level.
@@ -461,6 +562,41 @@ mod tests {
         let omega: Vec<f64> = (0..n).map(|k| -0.19 + k as f64 * 0.01).collect();
         let sfc = Sfc { psfc_hpa: p[0], orog_m: z[0], t2_c: t[0], td2_c: td[0], u10: u[0], v10: v[0] };
         RawColumn { p, z, t, td, u, v, omega, sfc }
+    }
+
+    /// A column and its mirror image across the equator (the same place's latitude and the meridional wind negated)
+    /// are the same storm, so every number is the same: the left mover carries the southern one.
+    #[test]
+    fn a_southern_storm_is_the_northern_one_mirrored() {
+        let mut north = native_column();
+        for k in 0..north.p.len() {
+            let turn = (k as f64 / 12.0).min(1.0) * std::f64::consts::FRAC_PI_2;
+            (north.u[k], north.v[k]) = (4.0 + 14.0 * (1.0 - turn.cos()) + 0.5 * k as f64, -6.0 + 14.0 * turn.sin());
+        }
+        (north.sfc.u10, north.sfc.v10) = (north.u[0], north.v[0]);
+        let mut south = native_column();
+        south.u = north.u.clone();
+        south.v = north.v.iter().map(|v| -v).collect();
+        (south.sfc.u10, south.sfc.v10) = (south.u[0], south.v[0]);
+        let run = |raw: &RawColumn, lat: f64, opts: &AnalysisOpts| {
+            let meta = SoundingMetadata { latitude_deg: Some(lat), longitude_deg: Some(-60.0), ..Default::default() };
+            analyze(to_column(raw, meta).unwrap(), opts).unwrap()
+        };
+        let usual = AnalysisOpts::default();
+        let (n, s) = (run(&north, 35.0, &usual), run(&south, -35.0, &usual));
+        assert_eq!((n.prof.storm_left, s.prof.storm_left), (false, true));
+        let numbers = |a: &Analysis| {
+            let d = &a.derived;
+            [d.srh1km, d.srh3km, d.right_esrh, d.right_scp, d.stp_cin, d.stp_fixed, d.ehi_0_1km, d.ehi_0_3km, d.lrghail]
+        };
+        assert!(n.derived.srh3km > 100.0, "{:?}", numbers(&n));
+        for (a, b) in numbers(&n).into_iter().zip(numbers(&s)) {
+            assert!((a - b).abs() < 1e-6 * a.abs().max(1.0) || (a.is_nan() && b.is_nan()), "{:?} {:?}", numbers(&n), numbers(&s));
+        }
+        assert_eq!(analysis_json(&s)["storm_motion"]["label"], "Bunkers Left");
+        // The right mover is still there for whoever asks for it by name.
+        let right = run(&south, -35.0, &AnalysisOpts { storm_motion: StormMotion::Brm, ..Default::default() });
+        assert!(right.derived.srh3km < n.derived.srh3km - 50.0);
     }
 
     /// The surface row of a column whose lowest level is its anchor keeps that level's own omega (it was written 0).
@@ -499,5 +635,66 @@ mod tests {
         let full = sharppyrs::DerivedParams::compute(&a.prof);
         assert!(sharppyrs::derived::ECAPE_EVALUATIONS.load(Ordering::SeqCst) > before);
         let _ = full;
+    }
+
+    /// A column with its storm motion and helicity worked out apart from this code.
+    fn shared_column(lat: f64) -> (SoundingColumn, serde_json::Value) {
+        let v: serde_json::Value = serde_json::from_str(include_str!("../testdata/storm_motion_column.json")).unwrap();
+        let list = |k: &str| v[k].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect::<Vec<f64>>();
+        let one = |k: &str| v["sfc"][k].as_f64().unwrap();
+        let raw = RawColumn {
+            p: list("p"), z: list("z"), t: list("t"), td: list("td"), u: list("u"), v: list("v"), omega: vec![],
+            sfc: Sfc { psfc_hpa: one("psfc_hpa"), orog_m: one("orog_m"), t2_c: one("t2_c"), td2_c: one("td2_c"),
+                       u10: one("u10"), v10: one("v10") },
+        };
+        let meta = SoundingMetadata { latitude_deg: Some(lat), longitude_deg: Some(-97.0), ..Default::default() };
+        (to_column(&raw, meta).unwrap(), v)
+    }
+
+    /// 3.0.19: a sounding's storm motion and helicity were not the map's at its point.
+    #[test]
+    fn a_click_reads_the_maps_storm_motion_and_helicity() {
+        let (column, want) = shared_column(35.0);
+        let (z0, n) = (column.height_m_msl[0], column.len());
+        let agl: Vec<f64> = column.height_m_msl.iter().map(|z| z - z0).collect();
+        let map = |top: f64| wrf_core::met::composite::compute_srh(&column.u_ms, &column.v_ms, &agl, 1, 1, n, top)[0];
+        let (srh1, srh3) = (map(1000.0), map(3000.0));
+        assert!((srh1 - want["srh_0_1km_m2_s2"].as_f64().unwrap()).abs() < 0.01, "{srh1}");
+        assert!((srh3 - want["srh_0_3km_m2_s2"].as_f64().unwrap()).abs() < 0.01, "{srh3}");
+        let a = analyze(column, &AnalysisOpts::default()).unwrap();
+        assert!((a.derived.srh1km - srh1).abs() < 0.5, "0-1 km: click {} map {srh1}", a.derived.srh1km);
+        assert!((a.derived.srh3km - srh3).abs() < 0.5, "0-3 km: click {} map {srh3}", a.derived.srh3km);
+        for (got, key, i) in [(a.prof.srwind.0, "right_u_v_m_s", 0), (a.prof.srwind.1, "right_u_v_m_s", 1),
+                              (a.prof.srwind.2, "left_u_v_m_s", 0), (a.prof.srwind.3, "left_u_v_m_s", 1)] {
+            assert!((got / MS_TO_KT - want[key][i].as_f64().unwrap()).abs() < 1e-3, "{key}[{i}] {got}");
+        }
+    }
+
+    /// The board's "4-6km SR Wind" is the storm-relative mean wind over 4 to 6 km AGL; it showed the 4 to 5 km layer
+    /// under the 4-6 km label.  And no panel carries the NSTP box, which a sounding (no surface vorticity) never filled.
+    #[test]
+    fn the_4_6_km_storm_relative_wind_is_that_layer_and_no_nstp_box() {
+        let mut raw = native_column();
+        // Veering and strengthening with height, so the 4-5 and 4-6 km layers differ by several knots.
+        for k in 0..raw.p.len() {
+            (raw.u[k], raw.v[k]) = (2.0 + 1.6 * k as f64, 6.0 - 0.9 * k as f64);
+        }
+        (raw.sfc.u10, raw.sfc.v10) = (raw.u[0], raw.v[0]);
+        let a = analyze(to_column(&raw, SoundingMetadata::default()).unwrap(), &AnalysisOpts::default()).unwrap();
+        let inner = &a.prof.inner;
+        let (p4, p6) = (inner.pres_at_height(inner.to_msl(4000.0)), inner.pres_at_height(inner.to_msl(6000.0)));
+        let storm = a.prof.storm();
+        // The independent value: sharprs's own storm-relative mean over the named layer (the hazard panel's call).
+        let (u, v) = sharprs::winds::sr_wind(inner, p4, p6, storm.0, storm.1, -1.0).unwrap();
+        let want = u.hypot(v);
+        let d = &a.derived;
+        assert!((d.srw_4_6km.1 - want).abs() < 0.5, "4-6 km SR wind {:?} against {want}", d.srw_4_6km);
+        assert!((d.srw_4_5km.1 - want).abs() > 1.0, "the column does not tell the layers apart: {:?}", d.srw_4_5km);
+        let json = analysis_json(&a);
+        let spd = json["kinematics"]["srw_4_6km"]["spd_kt"].as_f64().unwrap();
+        assert!((spd - d.srw_4_6km.1).abs() < 0.05, "{}", json["kinematics"]);
+        let severe = sharppyrs::diagnostic_table::native_diagnostic_slot_ids(
+            sharppyrs::diagnostic_table::DiagnosticTablePanelKind::Severe);
+        assert!(!severe.contains(&"severe.nstp"), "{severe:?}");
     }
 }

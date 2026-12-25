@@ -101,18 +101,24 @@ def test_forecast_flags_reach_the_door_and_a_named_suite_keeps_the_row_step(tmp_
     sent = []
     monkeypatch.setattr(door, "_cli", lambda argv, status: sent.append(argv) or 0)
     monkeypatch.setattr(forecast_door, "resolve_repo", lambda repo: None)
+    monkeypatch.setattr(door, "region_cards", lambda args, value, cells: None)   # one card: no card words
+    monkeypatch.setattr("woof.hex.mesh_rows._dimensions", lambda path: {"nCells": 25_000})
     monkeypatch.setattr(forecast_door, "load_registry",
                         lambda repo: {"cull": SimpleNamespace(nominal_dx_m=937.5, dt_seconds=contract_dt)})
+    monkeypatch.setattr("woof.hex.mesh_rows._dimensions", lambda grid: {"nCells": 1000})   # g.nc is a name here, not a file
+    monkeypatch.setattr(door, "region_cards", lambda args, value, cells: None)
     from woof.hex.mpasphys.forecast_v842 import namelist_option
 
     for extra in (["--forecast-arg=--physics=config_microp_scheme=mp_thompson"],
                   ["--forecast-arg=--physics-suite=convection_permitting"]):
         args = arguments(tmp_path, folder, *extra)
         value = door.plan(args)
-        door._stage_forecast(args, value, None)
+        door._stage_forecast(args, value, SimpleNamespace(note=print))
         argv = sent[-1]
         assert argv[argv.index("--dt") + 1] == "row"
-        assert argv[-1] == extra[0].split("=", 1)[1]
+        assert extra[0].split("=", 1)[1] in argv
+        # One option is laid over the default set of the spacing; a named suite is the whole choice.
+        assert ("--physics-profile=hrrr-like-aerosol" in argv) is ("--physics-suite=" not in extra[0])
         assert "--lbc-dir" in argv and argv[argv.index("--start-time") + 1] == "2025-05-19_19:00:00"
         # The suite route's own step selection, on the argv the region door sent.
         text = forecast_door.bind_native_step(
@@ -122,13 +128,14 @@ def test_forecast_flags_reach_the_door_and_a_named_suite_keeps_the_row_step(tmp_
 
     # 0.7.3: a physics namelist whose config_dt names another step runs, with one line (bind measures that step).
     namelist = tmp_path / "namelist.atmosphere"
-    namelist.write_text("&nhyd_model\n    config_dt = 5.0\n/\n", encoding="utf-8")
+    physics = "&physics\n    config_microp_re = .true.\n/\n"     # the engine always hands radiation the effective radii
+    namelist.write_text("&nhyd_model\n    config_dt = 5.0\n/\n" + physics, encoding="utf-8")
     args = arguments(tmp_path, folder, f"--forecast-arg=--physics-namelist={namelist}")
     notes = []
     door._stage_forecast(args, door.plan(args), SimpleNamespace(note=notes.append))
     assert any("config_dt = 5 s" in line for line in notes)
-    namelist.write_text("&nhyd_model\n    config_dt = 4.0\n/\n", encoding="utf-8")
-    door._stage_forecast(args, door.plan(args), None)
+    namelist.write_text("&nhyd_model\n    config_dt = 4.0\n/\n" + physics, encoding="utf-8")
+    door._stage_forecast(args, door.plan(args), SimpleNamespace(note=print))
     assert sent[-1][sent[-1].index("--dt") + 1] == "row"
 
 
@@ -190,3 +197,13 @@ def test_a_parent_history_without_the_edge_wind_is_refused_in_one_plain_sentence
         data.createVariable("normal_u", "f4", ("nCells",))[:] = 0.0
     nest_boundary.require_edge_wind(frame)
     assert door.plan(arguments(tmp_path, folder))["parent"]["start"] == "2025-05-19T19:00"
+
+
+def test_a_region_of_part_hours_reads_the_parent_frame_past_its_end(tmp_path):
+    # 0.7.13 refused a region that was not a whole number of hours. A region that ends between two of the parent's
+    # frames reads the next one, so the forecast interpolates its edges to the end (frames every 3 h here).
+    folder = parent(tmp_path, every=180)
+    value = door.plan(arguments(tmp_path, folder, start="2025-05-19T18", hours="1.5"))
+    assert value["stop_time"] == "2025-05-19_19:30:00" and value["hours"] == 1.5
+    assert [h[-22:-3] for h in value["parent"]["history"]] == ["2025-05-19_21.00.00"]
+    assert value["history_every_minutes"] == 30

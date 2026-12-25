@@ -177,8 +177,12 @@ class MemberAnomaly:
                 + planes[:, i0, j0 + 1] * (1 - wy) * wx + planes[:, i0 + 1, j0 + 1] * wy * wx)
 
     # -- application ---------------------------------------------------------
-    def apply(self, met, latitude, longitude, *, start_time):
-        """``met`` with the increment added (or ``met`` itself when this time takes none)."""
+    def apply(self, met, latitude, longitude, *, start_time, rotation=None):
+        """``met`` with the increment added (or ``met`` itself when this time takes none).
+
+        ``rotation`` is the grid's ``(SINALPHA, COSALPHA)`` at mass points: the donor's winds are eastward and
+        northward and ``met``'s are along the grid.  None is a grid whose rows run east.
+        """
         valid_time = _utc(met.valid_time)
         row = {"valid_time": valid_time.isoformat(), "applied": False}
         if not self.applies(valid_time, start_time) or self.scale == 0.0:
@@ -189,6 +193,16 @@ class MemberAnomaly:
         xp = _module(reference)
         increment = self.on_grid(self.donor_increment(valid_time), latitude, longitude)
         planes = {key: increment[value] for key, value in self.store.planes.items()}
+        if rotation is not None:
+            # THE BREAKAGE THIS PREVENTS (21 Dec 2026): the increment's winds were added unturned, so away from the
+            # grid's central meridian a member's wind pattern pointed off by the turning of the grid there: 6 degrees
+            # at the corners of a 1500 km domain (0.95 m/s at worst at 850 hPa on a case), 23 degrees over the lower 48.
+            sina, cosa = (xp.asarray(value, dtype=xp.float64) for value in rotation)
+            for east, north in (("UU", "VV"), ("U10", "V10")):
+                # The donor's planes lie in host memory, the grid's turning where the start is made: on the card every
+                # pattern member of a turned grid stopped here with a TypeError (25 Dec 2026).
+                u, v = (xp.asarray(planes[key], dtype=xp.float64) for key in (east, north))
+                planes[east], planes[north] = u * cosa + v * sina, v * cosa - u * sina
         levels_pa = self.store.levels_pa
         psfc = xp.asarray(fields["PSFC"], dtype=xp.float64)
         source_levels = getattr(met, "source_levels", None)

@@ -35,7 +35,7 @@ env = dict(os.environ, PATH=f"{mpich / 'bin'}{os.pathsep}{os.environ.get('PATH',
 env["LD_LIBRARY_PATH"] = f"{mpich / 'lib'}{os.pathsep}{os.environ.get('LD_LIBRARY_PATH', '')}"
 command = [sys.executable, str(backend / "build.py"), "--source", str(tree), "--work", str(work),
            "--pnetcdf", str(pnetcdf), "--source-manifest", str(manifest), "--jobs", str(jobs),
-           *nlb.PIN_SETS["v8.4.2"].get("build_arguments", []), "--tap-transport", str(dump),
+           *nlb.PIN_SETS["v8.4.2"].get("build_arguments", []), "--probe", "--tap-transport", str(dump),
            *[part for stub in stubs for part in ("--licence-stub", stub)]]
 log("tap build: " + " ".join(command))
 subprocess.run(command, cwd=work, env=env, check=True)

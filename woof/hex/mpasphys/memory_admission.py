@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 from dataclasses import dataclass
 
-from ..device_admission import (MIB, ROUTE_RUN_MARGIN, full_speed_limit_words, max_fitting_cells,
+from ..device_admission import (ANY_PROFILE, MIB, RATE_CLASSES, ROUTE_RUN_MARGIN, full_speed_limit_words, max_fitting_cells,
                                 model_for_card, mpas_rank_card_bytes, pool_pressure_budget,
                                 pool_pressure_verdict, route_required_free_bytes)
 from .rank_ledger import cards_needed, margin_fraction, override_fraction, rank_ledger, with_margin, words as ledger_words
@@ -106,13 +106,31 @@ def qualified_defaults(arguments) -> bool:
                 or any(getattr(arguments, key, None) for key in FOOTPRINT_OPTION_KEYS))
 
 
+def run_profile(arguments) -> str | None:
+    """What this run lays over its suite, for its measured memory: a profile's name, None for the suite as it stands,
+    :data:`RATE_CLASSES` for the suite as it stands in rate classes, "other" for choices no measured row carries.
+
+    THE BREAKAGE THIS PREVENTS (0.7.15's candidate): a moving hrrrv5 region was priced off the fixed step, 55,718 MiB for
+    290,562 cells that held 65,524 and ran out of card memory in their second step with the arrays held to 56 GB."""
+    from argparse import Namespace
+
+    name = getattr(arguments, 'physics_profile', None)
+    if name or qualified_defaults(arguments):
+        return str(name) if name else None
+    rest = Namespace(**{key: getattr(arguments, key, None) for key in ('physics', *FOOTPRINT_OPTION_KEYS)
+                        if key != 'fullstep_local_timestep'})
+    active = (getattr(arguments, 'fullstep_local_timestep', None)
+              and getattr(arguments, 'fullstep_lts_mode', None) == 'active')
+    return RATE_CLASSES if active and qualified_defaults(rest) else "other"
+
+
 def compact_physics_options(arguments):
     """The exact allocation-affecting overrides a measured row can qualify."""
     from ..device_admission import physics_overrides_move_footprint
 
     if (any(getattr(arguments, key, None) for key in FOOTPRINT_OPTION_KEYS)
             or any(getattr(arguments, key, None) for key in (
-                'physics_pin_set', 'physics_correct_skip', 'chemistry_config', 'wind_farms',
+                'physics_pin_set', 'physics_correct_skip', 'chemistry_config', 'source_table', 'wind_farms',
                 'samehost_devices', 'hosts', 'restart_from', 'ocean_mode', 'iau_window_seconds',
                 'stream_list_directory', 'stream_input', 'native_pool_reader', 'native_physics_library',
                 'nest_triggers', 'wave_input', 'stochastic', 'sppt', 'skeb', 'history_field',
@@ -155,7 +173,8 @@ def single_context_model(profile, levels, cells, *, configuration="global", suit
 
 def rank_requirements(local_cells, devices, profiles, levels, *, basis=None, single_context=False,
                       configuration="global", suite=None, qualified=True, rollback_armed=False, owned_cells=None,
-                      run_margin=None, regional_processes=False, solo_model=None, solo_headroom=None):
+                      run_margin=None, regional_processes=False, solo_model=None, solo_headroom=None,
+                      environ=None, profile=ANY_PROFILE):
     """What every card needs for the ranks assigned to it, halos included.
 
     One member alone on one card is one member (route_required_free_bytes).  One rank per card of a member split
@@ -174,6 +193,8 @@ def rank_requirements(local_cells, devices, profiles, levels, *, basis=None, sin
     bytes" after the first gate had admitted it.  Rank layouts keep their measured rank rows: the compact rows were
     measured one process per card.
 
+    ``environ``: the environment whose fast-mode switches price the run (None: this process's).
+
     ``suite`` also selects the measured whole runs behind every legacy price (device_admission.route_peak_rows):
     the 30 km hrrrv5 globe was priced from the convection_permitting curve, 72.6 GB for a run that peaks 86.8 GB
     (hex 0.5.0, 2026-11-09).
@@ -189,7 +210,7 @@ def rank_requirements(local_cells, devices, profiles, levels, *, basis=None, sin
     required = {}
     # Fast mode holds more than default numerics on a measured shape: every card's price is scaled by that row.
     from ..device_admission import apply_fwd_speed_memory, fwd_speed_memory_factor
-    fast_factor, fast_row = fwd_speed_memory_factor("mpas", suite, configuration)
+    fast_factor, fast_row = fwd_speed_memory_factor("mpas", suite, configuration, environ, profile)
     for device, cells in by_card.items():
         model = model_for_card(profiles[device], "global", levels=int(levels))
         if len(cells) == 1 and len(by_card) == 1:
@@ -217,10 +238,13 @@ def rank_requirements(local_cells, devices, profiles, levels, *, basis=None, sin
             required[device] = card_basis["required_bytes"]
         else:
             required[device], card_basis = cotenant_card_bytes(cells, levels, model, suite, run_margin)
-        if fast_row is not None and (fast_factor != 1.0 or fast_row.fixed_mib > 0.0):
-            required[device] = apply_fwd_speed_memory(required[device], fast_factor, fast_row, run_margin=run_margin)
-            card_basis = dict(card_basis, fwd_speed_memory_factor=fast_factor,
-                              fwd_speed_memory_fixed_mib=fast_row.fixed_mib, fwd_speed_memory_row=fast_row.receipt)
+        if fast_row is not None and (fast_factor != 1.0 or fast_row.fixed_mib != 0.0):
+            on_card = fast_row.for_card(profiles[device])
+            alone = cells[0] if len(cells) == 1 and len(by_card) == 1 else None
+            required[device] = apply_fwd_speed_memory(required[device], fast_factor, on_card, run_margin=run_margin,
+                                                      cells=alone, levels=int(levels))
+            card_basis = dict(card_basis, fwd_speed_memory=on_card.record(alone, int(levels)),
+                              fwd_speed_memory_row=on_card.receipt)
         if basis is not None:
             basis[device] = card_basis
     return required
@@ -318,7 +342,7 @@ def _regional_processes(arguments) -> bool:
     from .samehost_v842 import executor_choice, requested_transport
 
     return (not getattr(arguments, "restart_from", None) and not _several_hosts(arguments)
-            and requested_transport(arguments) in ("auto", "nccl")
+            and requested_transport(arguments) in ("auto", "nccl", "peer")
             and executor_choice(arguments)[0] == "processes")
 
 
@@ -328,7 +352,7 @@ def admit(arguments):
     from ..mesh_rows import _dimensions
     from ..drivers.samehost_forecast_v841 import device_list, request_options
     from ..forecast_door import measure_device_memory, memory_margin, print_pool_pressure, read_card_profile
-    from ..samehost_admission import cuda_card_memory, split_fit_words
+    from ..samehost_admission import cuda_card_memory, split_fit_words, within_pool_limits
 
     shape = _dimensions(Path(arguments.init))
     cells, levels = shape["nCells"], shape["nVertLevels"]
@@ -353,7 +377,7 @@ def admit(arguments):
     cards = sorted(set(devices))
     context_free = named and not physical_amd
     if context_free:
-        memory = cuda_card_memory(cp, cards)
+        memory = within_pool_limits(cuda_card_memory(cp, cards), devices)
         profiles = {device: read_card_profile(device) for device in cards}
     else:
         profiles, memory = {}, {}
@@ -364,7 +388,7 @@ def admit(arguments):
     payload = input_payload_bytes(arguments.init) if physical_amd else None
     configuration = 'limited-area' if getattr(arguments, 'lbc_dir', None) else 'global'
     suite = getattr(arguments, 'native_admission_suite', None) or getattr(arguments, 'physics_suite', None)
-    armed = bool(getattr(arguments, 'stop_on_refusal', False))
+    armed = False   # the MPAS suites keep no rollback copy; --stop-on-refusal ends the run at the refused step
     solo = None if named else getattr(arguments, '_native_solo_model', None)
     solo_headroom = None if named else getattr(arguments, '_native_solo_headroom', None)
     if not named and not physical_amd and not hasattr(arguments, '_native_solo_model'):
@@ -378,17 +402,37 @@ def admit(arguments):
     rollback = armed
     regional_processes = (context_free and regional and suite == 'hrrrv5' and len(devices) == len(cards) == 2
                           and qualified and not rollback and _regional_processes(arguments))
+    def price():
+        return rank_requirements(
+            local_cells, devices, profiles, levels, basis=pricing, single_context=not named,
+            configuration=configuration, suite=suite,
+            qualified=qualified,
+            rollback_armed=armed,
+            owned_cells=owned_cells,
+            run_margin=explicit,
+            regional_processes=regional_processes,
+            solo_model=solo, solo_headroom=solo_headroom, profile=run_profile(arguments))
+
+    def asked(needs):
+        """The largest of the cards' prices with the margin a rank keeps, and whether every card has it free."""
+        needs = {device: with_margin(need, explicit) if pricing.get(device, {}).get("method") == "rank ledger" else need
+                 for device, need in needs.items()}
+        return max(needs.values()), all(need <= memory[device][0] for device, need in needs.items())
+
     required = (amd_capacity_trial(local_cells, devices, global_cells=cells,
                                   input_payload_bytes=payload)
-                if physical_amd else rank_requirements(
-                    local_cells, devices, profiles, levels, basis=pricing, single_context=not named,
-                    configuration=configuration, suite=suite,
-                    qualified=qualified,
-                    rollback_armed=armed,
-                    owned_cells=owned_cells,
-                    run_margin=explicit,
-                    regional_processes=regional_processes,
-                    solo_model=solo, solo_headroom=solo_headroom))
+                if physical_amd else price())
+    if not physical_amd and not asked(required)[1]:
+        from .. import fast_memory
+        fast = asked(required)[0]
+        if fast_memory.give_back():
+            required = price()
+            if asked(required)[1]:
+                fast_memory.say(fast_memory.small_words(fast, asked(required)[0],
+                                                        min(memory[device][0] for device in required)))
+    if not physical_amd and any("fwd_speed_memory" in how for how in pricing.values()) and asked(required)[1]:
+        from .. import fast_memory
+        fast_memory.say(fast_memory.full_words(asked(required)[0], min(memory[device][0] for device in required)))
     stochastic_bytes = 0
     if not named and not physical_amd and getattr(arguments, "stochastic", None):
         # One context's stochastic arrays (SPPT/SKEB patterns, the RRFS preset's second process), priced as the
@@ -401,7 +445,12 @@ def admit(arguments):
         if StochasticConfig.parse(arguments.stochastic).enabled:
             stochastic_bytes = stochastic_array_bytes(cells, arguments.stochastic, levels=levels)
             required = {device: need + stochastic_bytes for device, need in required.items()}
+    from ..ocean_memory import on_card
+    ocean = {device: on_card(device, first=devices[0]) for device in required} if not physical_amd else {}
+    if any(ocean.values()):
+        required = {device: need + ocean.get(device, 0) for device, need in required.items()}
     record = {"route": "mpas", "levels": levels, "local_cells": local_cells, "owned_cells": owned_cells,
+              **({"coupled_ocean_bytes": ocean} if any(ocean.values()) else {}),
               "devices": list(devices), "required_bytes": required,
               "free_bytes": {device: value[0] for device, value in memory.items()},
               "card_pricing": pricing}

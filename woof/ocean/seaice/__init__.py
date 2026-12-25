@@ -44,7 +44,8 @@ def _module():
     import cupy as cp
     from woof.certify.kernel_manifest import record_module
     source = Path(__file__).with_name("thermodynamics.cu").read_text(encoding="utf-8")
-    options = ("-std=c++17",)
+    from woof.core.landuse import WATER_ALBEDO
+    options = ("-std=c++17", f"-DWATER_ALBEDO={WATER_ALBEDO}f")
     mod = cp.RawModule(code=source, options=options)
     record_module("seaice_thermodynamics", source=source, options=options, module=mod)
     return mod
@@ -53,7 +54,7 @@ def validate(cfg):
     from woof.config import validate_seaice_parameters
     validate_seaice_parameters(cfg)
 
-def _launch(name, fields, names, scalars=()):
+def _launch(name, fields, names, scalars=(), integers=()):
     shape = fields["tsk"].shape
     arrays = []
     for key in names:
@@ -63,10 +64,59 @@ def _launch(name, fields, names, scalars=()):
         arrays.append(a)
     n = fields["tsk"].size
     _module().get_function(name)(((n+127)//128,), (128,),
-        (*arrays, *(np.float32(x) for x in scalars), np.int32(n)))
+        (*arrays, *(np.float32(x) for x in scalars), *(np.int32(x) for x in integers), np.int32(n)))
 
-def initialize(fields, cfg):
+_SAID = set()
+
+
+def activation_line(columns: int, cfg, *, thickness_given: bool, mean=None, without: int = 0) -> str:
+    """The one line a forecast prints when the sea-ice model switches itself on.
+
+    ``mean`` is the mean of the source's own thickness, ``without`` the columns where the source has none.
+    """
+    if mean is not None:
+        start = f"at the source's own thickness, {mean:.2f} m on average"
+        if without:
+            start += f" ({without:,} columns without one at {cfg.seaice_initial_thickness:g} m)"
+    else:
+        start = ("their thickness from the start" if thickness_given else
+                 f"{cfg.seaice_initial_thickness:g} m thick everywhere "
+                 "(seaice_initial_thickness; the start holds no thickness)")
+    return (f"sea ice: {columns:,} ocean-ice columns grow and melt in woof's "
+            f"sea-ice model, which WRF does not have, starting {start}; "
+            "seaice_prognostic = false keeps the ice as the start gives it, "
+            "as WRF does (an imported WRF setup has it off)")
+
+
+#: m.  A source's thickness starts the ice between these, the bounds GFS's own ice model keeps its ice in (himin and
+#: himax of woof/core/kernels/gfs_sice_ocean.cu).  At the edge of the pack a file on a latitude-longitude grid holds
+#: means of ice and open water down to 1 cm, which is not the thickness of the ice there.
+THICKNESS_BOUNDS_M = (0.1, 8.0)
+#: The start thickness a run that names none has, and the only one that gives way to the source's own.
+DEFAULT_THICKNESS_M = 1.0
+
+
+def start_thickness(source, shape, cfg):
+    """``(thickness, has)`` on the device: the source's own where it has one, ``seaice_initial_thickness`` elsewhere.
+
+    None with nothing to take: no source thickness, or a run that sets ``seaice_initial_thickness`` itself.
+    """
+    import cupy as cp
+    if source is None or float(cfg.seaice_initial_thickness) != DEFAULT_THICKNESS_M:
+        return None
+    source = cp.broadcast_to(cp.asarray(source, dtype=cp.float32), shape)
+    has = cp.isfinite(source) & (source > 0)
+    low, high = (cp.float32(bound) for bound in THICKNESS_BOUNDS_M)
+    return cp.ascontiguousarray(cp.where(has, cp.clip(source, low, high),
+                                         cp.float32(cfg.seaice_initial_thickness))), has
+
+
+def initialize(fields, cfg, source_thickness=None):
     """Activate by default only on a domain containing ocean ice.
+
+    ``source_thickness`` (m, 0 where there is none) is the start's own sea-ice thickness (:func:`start_thickness`).
+    THE BREAKAGE THIS PREVENTS: every run started its ice 1 m thick, so the new ice of Hudson Bay (0.27 m in GFS on 22
+    December 2025) had a surface 1.5 K colder than in GFS's own forecast over 12 h; from GFS's thickness, 0.3 K.
 
     All state is in the existing restart field dictionary. A checkpoint restore
     overwrites this cold seed before any integration. Thickness is a declared
@@ -87,8 +137,22 @@ def initialize(fields, cfg):
         seen.append(True)
     if not has_ocean_ice and not DOMAIN_OCEAN_ICE.get():
         return
+    taken = (None if "ice_thickness" in fields else
+             start_thickness(source_thickness, fields["tsk"].shape, cfg))
+    if has_ocean_ice and seen is None:
+        key = (fields["tsk"].shape, float(cfg.seaice_initial_thickness))
+        if key not in _SAID:
+            _SAID.add(key)
+            columns, mean, without = int(cp.count_nonzero(mask)), None, 0
+            if taken is not None and bool(cp.any(mask & taken[1])):
+                without = columns - int(cp.count_nonzero(mask & taken[1]))
+                mean = float(taken[0][mask & taken[1]].mean())
+            print(activation_line(columns, cfg, thickness_given="ice_thickness" in fields,
+                                  mean=mean, without=without), flush=True)
     for key in STATE:
         fields[key] = cp.zeros_like(fields["tsk"])
+    if taken is not None:
+        fields["ice_thickness"] = taken[0]
     for key, prior in (("ice_thickness", cfg.seaice_initial_thickness),
                        ("ice_snow_depth", 0)):
         if key not in fields:
@@ -274,6 +338,11 @@ def _xice_before(driver, xice):
     return held
 
 
+#: The sign of GRDFLX over ice, as each land surface writes it over land: Noah and RUC (the default here) count heat
+#: that comes up to the surface as positive, Noah-MP (4), Pleim-Xiu (7) and SSiB (8) heat that goes down into the ground.
+GROUND_FLUX_SIGN = {4: -1.0, 7: -1.0, 8: -1.0}
+
+
 def step(driver, atmosphere, cfg):
     """After the LSM and before its energy ledger and PBL consume fluxes."""
     f = driver.fields
@@ -281,17 +350,23 @@ def step(driver, atmosphere, cfg):
         return
     identity = class_identity(driver, cfg)
     before = _xice_before(driver, f["xice"]) if identity is not None else None
-    forcing = dict(f, ice_air=atmosphere["temperature"][0],
-                   ice_qair=atmosphere["qv"][0])
+    # The surface meets the lowest level's air as it arrives there, g/cp warmer for each metre it comes down: the
+    # surface layer's CHS is for that difference (Noah's TH2 = SFCTMP + 0.0098*ZLVL).  Without it a neutral layer drew
+    # 0.4 to 1.3 W/m2 out of the ice and held the skin 0.06 to 0.13 K too cold.
+    air = atmosphere["temperature"][0]
+    if "dz" in atmosphere:
+        air = air + np.float32(0.5 * 9.81 / 1004.5) * atmosphere["dz"][0]
+    forcing = dict(f, ice_air=air, ice_qair=atmosphere["qv"][0])
     _launch("ice_step", forcing,
         ("xice", "ice_volume", "ice_snow_mass", "ice_skin", "ice_ocean_mask",
          "ice_rain", "ice_snowfall", "ice_growth", "ice_melt", "ice_energy",
          "ice_energy_error", "ice_ocean_exchange", "ice_ocean_heat", "ice_ocean_coupled",
          "ice_thickness_change", "ice_concentration_change", "ice_thickness", "ice_snow_depth",
          "tsk", "sst", "ice_air", "ice_qair", "psfc", "chs", "swdown", "glw",
-         "hfx", "lh", "qfx", "qsfc", "albedo", "emiss", "snow", "snowh", "znt"),
+         "hfx", "lh", "qfx", "qsfc", "albedo", "emiss", "snow", "snowh", "znt",
+         "grdflx"),
         (driver.bldt_seconds, cfg.seaice_ocean_heat_flux,
-         cfg.seaice_new_ice_thickness))
+         cfg.seaice_new_ice_thickness, GROUND_FLUX_SIGN.get(int(cfg.sf_surface_physics), 1.0)))
     if identity is not None:
         convert_melt_crossings(driver, identity, before)
 
@@ -299,9 +374,14 @@ def history(fields):
     return {external: fields[key] for key, (external, _) in OUTPUT.items()
             if key in fields}
 
-def blend_after_ocean(fields):
+def blend_after_ocean(fields, cfg):
+    """TSK after the ocean step, which with sea ice on works on SST: the blend under ice, SST on open water.
+
+    Lakes are the slab ocean's own (as in WRF) where no lake model runs.
+    """
     if "ice_volume" in fields:
-        _launch("ice_blend_ocean", fields, ("ice_ocean_mask", "xice", "ice_skin", "sst", "tsk"))
+        lakes = cfg.sf_ocean_physics == 1 and not cfg.sf_lake_physics
+        _launch("ice_blend_ocean", fields, ("ice_ocean_mask", "xice", "ice_skin", "sst", "xland", "tsk"), (), (lakes,))
 
 
 _FREEZE_COLUMN = ("ice_ocean_mask", "xice", "ice_volume", "ice_skin",
@@ -390,4 +470,4 @@ def reconcile_ocean(fields, cfg, *, dt=None):
         else:
             _launch("ice_ocean_freeze", fields, (*_FREEZE_COLUMN, "tml", "hml"),
                     (cfg.seaice_new_ice_thickness, capacity))
-        blend_after_ocean(fields)
+        blend_after_ocean(fields, cfg)

@@ -30,6 +30,16 @@
   },
   "meshes": [
     {
+      "mesh_name": "x1.10242",
+      "nominal_km": 240,
+      "n_cells": 10242,
+      "mesh_sha256": "2d2d78ec308054cd5315f86a1ff9b7ebe7b2286ab9f27f0a67ffdbc54f00137a",
+      "grid_sha256": "729a77fddd829ad5206661a9478d8473454552e3b3c5a1af768f4128e188295c",
+      "filename": "mesh-2d2d78ec308054cd5315f86a.gwd-kim2026.nc",
+      "bytes": 451412,
+      "output_sha256": "4665b1ce17fbbe4026e643a0922ce0fc943e39e4e7e4136beb3b847222d6a795"
+    },
+    {
       "mesh_name": "x1.40962",
       "nominal_km": 120,
       "n_cells": 40962,

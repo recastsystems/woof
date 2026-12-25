@@ -70,13 +70,16 @@ class Selection:
 
 def resolve(items, *, start_time: datetime, run_ticks: int,
             restart_ticks: int | None, tick_den: int,
-            restart_origin_ticks: int = 0) -> Selection:
+            restart_origin_ticks: int = 0,
+            restart_round_ticks: int = 1) -> Selection:
     """Ticks for ``items`` in a run, refusing an instant never written.
 
     ``start_time`` is the simulation start the checkpoint clock counts
     from, ``run_ticks`` the run's length from that start, ``restart_ticks``
     the restart interval (``None`` when the run writes no checkpoint), all
-    in ticks of ``1 / tick_den`` s.
+    in ticks of ``1 / tick_den`` s.  ``restart_round_ticks`` is the step a
+    checkpoint is rounded up onto when the interval is not a whole number
+    of steps; an instant named on the interval is that checkpoint.
     """
     if restart_ticks is None:
         raise ValueError(
@@ -102,8 +105,11 @@ def resolve(items, *, start_time: datetime, run_ticks: int,
                 f"{float(Fraction(int(run_ticks), int(tick_den))):g} s after "
                 f"{start:%Y-%m-%d_%H:%M:%S}; that checkpoint would never be "
                 "written")
-        if ((at-int(restart_origin_ticks)) % int(restart_ticks) != 0
-                and not (item == END and restart_origin_ticks)):
+        since, unit = at - int(restart_origin_ticks), int(restart_round_ticks)
+        if since % int(restart_ticks) == 0:
+            at += -since % unit
+        elif not ((unit > 1 and since % unit == 0 and since % int(restart_ticks) < unit)
+                  or (item == END and restart_origin_ticks)):
             raise ValueError(
                 f"--checkpoint-at {item}: not a restart_interval "
                 f"({float(Fraction(int(restart_ticks), int(tick_den))):g} s) "

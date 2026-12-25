@@ -66,6 +66,7 @@ _FIELD_BOUNDS: Mapping[str, tuple[float, float]] = MappingProxyType({
     "SEAICE": (0.0, 1.0),
     "LANDSEA": (0.0, 1.0),
     "SNOW_EC": (0.0, 100.0),
+    "SNOW_DEN": (10.0, 1000.0),
     "SOILGEO": (-2.0e4, 6.0e4),
     "ST000007": (150.0, 350.0),
     "ST007028": (150.0, 350.0),
@@ -226,6 +227,9 @@ class InputCatalog:
     #: its parent did not would seam at the nest boundary in every field
     #: soil moisture drives.
     soil_texture_downscale: bool = True
+    #: The observed lake ice of the start (woof.ingest.lake_ice), for the
+    #: root and every nest; ``None`` keeps the forcing's ice.
+    lake_ice_provider: object | None = None
     #: Keep supplemental lake statics in the declared root even when the
     #: baseline dataset indices resolve through links to a shared donor tree.
     geog_root: Path | None = None
@@ -834,7 +838,9 @@ def _build_input_catalog(case_data) -> tuple[InputCatalog,
               if admitted_levels is not None else decoded_levels)
     inventory = (tuple(sorted(snapshots[0].fields)) if snapshots else ())
     from woof.ingest.lake_temperature import LAKE_FIELD_UNITS
-    units = {**units, **{name: unit for name, unit in LAKE_FIELD_UNITS.items()
+    from woof.ingest.source_cloud import ERA5_CLOUD
+    units = {**units, **{name: unit for name, unit in {
+        **LAKE_FIELD_UNITS, "SNOW_DEN": "kg m-3", **dict.fromkeys(ERA5_CLOUD, "kg kg-1")}.items()
                          if name in inventory}}
     coverage = None
     masks: dict[tuple[datetime, str], CatalogMask] = {}
@@ -950,6 +956,17 @@ def build_input_catalog(case_data) -> InputCatalog:
             "containing both. `woof check` reports the full input estate."))
     if issues:
         raise CatalogBuildError(issues)
+    # The served snapshots carry ERA5's snow depth as the root's do: a nest
+    # reads its source snapshot from here.
+    from woof.ingest.snow_placement import era5_snow_depth, snow_depth_choice
+    snow_choice = snow_depth_choice(case_data)
+    catalog = replace(catalog, snapshots=tuple(
+        era5_snow_depth(value, snow_choice) for value in catalog.snapshots))
+    from woof.case_data import cloud_fields_choice
+    from woof.ingest.source_cloud import era5_cloud
+    cloud_choice = cloud_fields_choice(case_data)
+    catalog = replace(catalog, snapshots=tuple(
+        era5_cloud(value, cloud_choice) for value in catalog.snapshots))
     # Optional hi-res water-temperature overlay (task #71): the catalog's
     # SERVED snapshots carry it, because nested-child initialization reads
     # its source snapshot from here.  The raw-decode integrity scans above
@@ -979,8 +996,23 @@ def build_input_catalog(case_data) -> InputCatalog:
     catalog = replace(
         catalog,
         water_temperature_policy=resolve_water_temperature_policy(case_data),
-        soil_texture_downscale=declared_soil_texture_downscale(case_data))
+        soil_texture_downscale=declared_soil_texture_downscale(case_data),
+        lake_ice_provider=_lake_ice_provider(case_data, catalog))
     return catalog
+
+
+def _lake_ice_provider(case_data, catalog):
+    """The observed lake ice this case's domains start from; nothing is fetched here."""
+
+    from woof.case_data import lake_ice_choice
+    from woof.ingest.lake_ice import resolve_lake_ice_provider, start_choice
+
+    if not catalog.snapshots:
+        return None
+    first = catalog.snapshots[0]
+    return resolve_lake_ice_provider(
+        start_choice(lake_ice_choice(case_data), own="LAKE_ICE_DEPTH" in first.fields),
+        first.valid_time, where=f"the ERA5 start {first.valid_time:%Y-%m-%d %H} UTC")
 
 
 def _first_index(mask: np.ndarray) -> tuple[int, ...]:
@@ -1269,17 +1301,18 @@ def _check_temporal(exp, case_data, catalog: InputCatalog
         # Divisibility is judged on the EXACT rational dt (T1 schema
         # authority), never the chained-FP32 kernel value: 900 / (5/3 s)
         # is exactly 540 while 900 / float32(5/3) aliases to 540.0000129.
+        # A longer interval that is not a whole number of steps is written
+        # on the first step at or after it (woof.core.clock).
         dt_exact = exp.dt_exact(dc.grid_id)
         cadence_exact = Fraction(dc.history_interval_s).limit_denominator(
             10**9)
         ratio_exact = cadence_exact / dt_exact
         cadence = float(dc.history_interval_s)
-        if ratio_exact.denominator != 1 or ratio_exact < 1:
+        if ratio_exact < 1:
             issues.append(PreflightIssue(
                 "output-cadence",
                 f"domain d{dc.grid_id:02d} history_interval_s={cadence:g} "
-                f"is not a whole number of exact dt="
-                f"{dt_exact} s steps (exact ratio={ratio_exact})",
+                f"is shorter than one step of {dt_exact} s",
             ))
         domain_start = exp.domain_start_time(dc.grid_id)
         sample = colon_free_output_filename(dc.grid_id, domain_start)
@@ -1299,20 +1332,17 @@ def output_records(exp, domain_id: int) -> tuple[tuple[int, datetime, str], ...]
     dc = exp.domain(domain_id)
     start = exp.domain_start_time(domain_id)
     offset = float(exp.domain_start_offset_exact(domain_id))
-    cadence_steps = round(float(dc.history_interval_s) / float(dc.run.dt))
-    total = int(math.floor(
-        (float(exp.run_seconds) - offset) / dc.history_interval_s))
-    return tuple(
-        (
-            index * cadence_steps,
-            start + timedelta(seconds=index * dc.history_interval_s),
-            colon_free_output_filename(
-                domain_id,
-                start + timedelta(seconds=index * dc.history_interval_s),
-            ),
-        )
-        for index in range(total + 1)
-    )
+    from woof.core.clock import resolve_clock
+
+    clock = resolve_clock(exp)
+    spec = next(spec for spec in clock.domains if spec.grid_id == int(domain_id))
+    records = []
+    for ticks in spec.history_offsets(
+            int((Fraction(exp.run_seconds) - Fraction(offset)) * clock.tick_den)):
+        valid = start + timedelta(seconds=float(Fraction(ticks, clock.tick_den)))
+        records.append((ticks // spec.step_ticks, valid,
+                        colon_free_output_filename(domain_id, valid)))
+    return tuple(records)
 
 
 def _grid_for(exp, case_data):

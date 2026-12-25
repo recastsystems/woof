@@ -3139,6 +3139,8 @@ def _compile_module(source, reserve_stack=True):
     import os
     import cupy as cp
     from cupy.cuda import compiler, nvrtc
+    from .binary32_source import default_text
+    source = default_text(source)
     # The complete solver's out-of-line CUDA call chain exceeds the 1 KiB
     # runtime default on sm_89. The unchanged cubin faults at 1 KiB and matches
     # every synthetic word at 8 KiB (stack-limit witness in lane receipts).
@@ -3150,15 +3152,17 @@ def _compile_module(source, reserve_stack=True):
     if reserve_stack and _runtime_limit(limit) < 8192:
         _runtime_limit(limit, 8192)
     arch = _compilation_target(xp=cp)
-    from ..cuda_backend.aot import compiler_identity
-    identity = repr((_hex_numerics.options(CUDA_OPTIONS, keep_ftz=True), arch, compiler_identity())) + source
+    from ..cuda_backend.aot import compiled_text, compiler_identity
+    options = _hex_numerics.options(CUDA_OPTIONS, keep_ftz=True)
+    # the text woof compiles, so a repair it makes on the way to the compiler is not hidden by an older image
+    identity = repr((options, arch, compiler_identity())) + compiled_text(source, options)
     key = hashlib.sha256(identity.encode()).hexdigest()
     directory = Path(os.environ.get('CUPY_CACHE_DIR', Path.home() / '.cupy/kernel_cache')) / 'hex-noah'
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / (key + '.cubin')
     if not path.exists():
         from ..cuda_backend.aot import direct_image
-        binary = direct_image(source, _hex_numerics.options(CUDA_OPTIONS, keep_ftz=True), arch)
+        binary = direct_image(source, options, arch)
         # Process AND thread in the name.  THE BREAKAGE A PID ALONE CAUSED (2026-10-25, MPAS-suite LTS, 3 rate
         # classes on a cold cache): the class threads of one process compiled this module at once, wrote the same
         # .<pid>.tmp, one renamed it away and the next rename failed (FileNotFoundError), and another thread loaded
@@ -3296,27 +3300,83 @@ def _urban_thermal_source(source: str) -> str:
     return source
 
 
+#: Rain on ground at or below freezing. Noah freezes all of it in the step, whatever the rate, and gives its latent heat to
+#: the surface (FLX2). THE BREAKAGE THIS PREVENTS (Tyrol, IFS 20 Dec 2026 12Z, 3 km): 10 mm an hour on a patchy snow
+#: cover is 900 W/m2, and with little snow cover the ground took nearly all of it: spots of the map 10 to 20 K over their
+#: surroundings in the rain, on ground that began below freezing. Freezing rain warms a surface to 0 C and no further. So
+#: no more freezes than brings the surface to 0 C, and the rest of the rain runs through the snow as water. The potential
+#: evaporation (noah_penman) reads the same limit. Ground that stays below freezing with all of it frozen is unchanged,
+#: and so is the glacier routine, which holds its surface at 0 C already. Not in strict numerics.
+_RAIN_FREEZING = (
+    ("""FNET = SU(FNET,FLX2); // module_sf_noahlsm.F:2295
+if (UA_PHYS) { FNETN = SU(FNETN,FLX2); } // module_sf_noahlsm.F:2296
+""", """{ float NEED = SU(MU(RCH,SU(AD(MU(AD(RR,DELTA),SU(0x1.1126660000000p+8f,SFCTMP)),MU(ELCP1,SU(Q2SAT,Q2))),SU(TH2,SFCTMP))),FNET);
+float HELD = -noah_min(-FLX2,noah_max(NEED,0x0.0p+0f));
+FNET = SU(FNET,HELD);
+if (UA_PHYS) { FNETN = SU(FNETN,HELD); } }
+"""),
+    ("""T12 = DV(AD(AD(SFCTMP,T12A),T12B),DENOM); // module_sf_noahlsm.F:3253
+""", """T12 = DV(AD(AD(SFCTMP,T12A),T12B),DENOM); // module_sf_noahlsm.F:3253
+if (((!SNOWNG) && (PRCP > 0x0.0p+0f)) && (PRCPF == 0x0.0p+0f)) {
+if ((T12 > TFREEZ)) {
+float PER_K = MU(MU(RR,RCH),DENOM);
+float OVER = MU(PER_K,SU(T12,TFREEZ));
+if ((OVER < (-FLX2))) { FLX2 = AD(FLX2,OVER); T12 = TFREEZ; }
+else { T12 = AD(T12,DV(FLX2,PER_K)); FLX2 = 0x0.0p+0f; }
+}
+float WATER = AD(PRCP,DV(FLX2,LSUBF));
+if ((WATER > 0x0.0p+0f)) {
+float SNOW0 = ESD;
+ESD = noah_max(0x0.0p+0f,SU(ESD,MU(MU(WATER,DT),0x1.0624de0000000p-10f)));
+SNOWH = (SNOW0 > 0x0.0p+0f) ? DV(MU(SNOWH,ESD),SNOW0) : 0x0.0p+0f;
+PRCP1 = AD(PRCP1,MU(WATER,0x1.0624de0000000p-10f));
+}
+}
+"""),
+)
+
+
+def _rain_freezing_source(source: str, numerics: str | None = None) -> str:
+    """No more rain freezes than brings the ground to 0 C (:data:`_RAIN_FREEZING`); identity in strict numerics."""
+    if _hex_numerics.normalise(numerics) == "strict" if numerics else _hex_numerics.is_strict():
+        return source
+    for old, new in _RAIN_FREEZING:
+        if source.count(old) != 1:
+            raise ValueError(f"Noah freezing-rain text found {source.count(old)} times, expected 1: {old.splitlines()[0]}")
+        source = source.replace(old, new)
+    return source
+
+
+def cuda_source(corrections=(), numerics: str | None = None):
+    """The Noah device text under ``numerics`` (None: this process's mode): MPAS-A's Noah, with the named corrections of
+    correct mode (noah_ground) and, outside strict numerics, the limit on freezing rain."""
+    from .driver_v842 import correct_source
+    from .noah_ground import CORRECT_MODE_SOURCE
+    return _urban_thermal_source(_rain_freezing_source(correct_source(
+        _device_math_source() + _CORE_CUDA + _ENTRY_CUDA + _LANDUSE_CUDA + _MPAS_IO_CUDA + _STATE_CUDA,
+        CORRECT_MODE_SOURCE, corrections, "Noah hex-cuda"), numerics))
+
+
 @lru_cache(maxsize=None)
-def _module_for(device: int, shared: bool):
+def _module_for(device: int, shared: bool, corrections=()):
     """One module per card: the stack limit is a per-device setting, so a
     process-wide cache reserved 8 KiB only on the first card and the second
     card faulted at the 1 KiB default with shared tables off."""
     import cupy as cp
-    source = _urban_thermal_source(
-        _device_math_source() + _CORE_CUDA + _ENTRY_CUDA + _LANDUSE_CUDA + _MPAS_IO_CUDA + _STATE_CUDA)
+    source = cuda_source(corrections)
     with cp.cuda.Device(device):
         if shared:
             return _compile_module(_shared_tables_source(source), reserve_stack=False)
         return _compile_module(source)
 
 
-def _module():
+def _module(corrections=()):
     import cupy as cp
-    return _module_for(int(cp.cuda.Device().id), shared_tables_enabled())
+    return _module_for(int(cp.cuda.Device().id), shared_tables_enabled(), tuple(sorted(corrections)))
 
 
 def replay_columns(scheme, floats, integers, tables, *, stream=None,
-                   locations=None, module_locations=None):
+                   locations=None, module_locations=None, corrections=()):
     """Run complete SFLX or SFLX_GLACIAL in place; return device error lines.
 
     Inputs are contiguous device arrays (columns, packed arguments), float32
@@ -3357,9 +3417,9 @@ def replay_columns(scheme, floats, integers, tables, *, stream=None,
         args = (floats, integers, tables, status, np.int32(n))
         if stateful:
             args += (locations, calls)
-        _module().get_function(name)(((n + 63) // 64,), (64,), args, stream=stream)
+        _module(corrections).get_function(name)(((n + 63) // 64,), (64,), args, stream=stream)
         if stateful:
-            _module().get_function('finish_module_locations')(
+            _module(corrections).get_function('finish_module_locations')(
                 (1,), (1,), (locations, calls, module_locations, np.int32(n)), stream=stream)
     return status
 
@@ -3586,7 +3646,7 @@ noahres[c]=x[74];
 def run_mpas_surface(fields, tables, *, dt_pbl, itimestep, isurban, isice,
                      config_sfc_albedo, xice_threshold, microphysics_enabled,
                      convection_enabled, start=0, count=None, stream=None,
-                     level_first=False, module_locations=None):
+                     level_first=False, module_locations=None, corrections=()):
     """Run the MPAS Noah slot and its exact from/to-MPAS conversions.
 
     ``fields`` contains device arrays named after MPAS pools. Atmospheric
@@ -3615,7 +3675,7 @@ def run_mpas_surface(fields, tables, *, dt_pbl, itimestep, isurban, isice,
                 isurban=isurban, isice=isice, config_sfc_albedo=config_sfc_albedo,
                 xice_threshold=xice_threshold, microphysics_enabled=microphysics_enabled,
                 convection_enabled=convection_enabled, start=start, count=count, stream=stream,
-                module_locations=module_locations)
+                module_locations=module_locations, corrections=corrections)
             for key in _MPAS_OUTPUT_FIELDS:
                 if _MPAS_INPUT_FIELDS[key] == 'soil':
                     cp.copyto(fields[key], converted[key].T)
@@ -3645,7 +3705,7 @@ def run_mpas_surface(fields, tables, *, dt_pbl, itimestep, isurban, isice,
     if not count:
         return cp.empty(0,dtype=cp.int32)
     grid = ((count+63)//64,)
-    _module().get_function('noah_from_mpas')(grid,(64,),
+    _module(corrections).get_function('noah_from_mpas')(grid,(64,),
         (x,ix,*args,np.int32(nv),np.int32(npres),np.int32(start),np.int32(count),
          np.float32(dt_pbl),np.float32(xice_threshold),np.int32(microphysics_enabled),
          np.int32(convection_enabled),np.int32(isurban),np.int32(isice),
@@ -3657,8 +3717,8 @@ def run_mpas_surface(fields, tables, *, dt_pbl, itimestep, isurban, isice,
             locations[:,0] = cp.arange(start+1,start+count+1,dtype=cp.int32)
             locations[:,1] = 1
     status = replay_columns('driver',x,ix,tables,stream=stream,
-                            locations=locations,module_locations=module_locations)
-    _module().get_function('noah_to_mpas')(grid,(64,),
+                            locations=locations,module_locations=module_locations,corrections=corrections)
+    _module(corrections).get_function('noah_to_mpas')(grid,(64,),
         (x,status,*(fields[k] for k in _MPAS_OUTPUT_FIELDS),np.int32(start),np.int32(count)),stream=stream)
     return status
 
@@ -3678,7 +3738,9 @@ def register_hex_cuda(registry, arguments):
                       config_sfc_albedo=call.options['config_sfc_albedo'],
                       microphysics_enabled=call.options['config_microp_scheme'] != 'off',
                       convection_enabled=call.options['config_convection_scheme'] != 'off')
-        status = run_mpas_surface(**kwargs)
+        from .driver_v842 import slot_corrections
+        from .noah_ground import CORRECT_MODE_SOURCE
+        status = run_mpas_surface(**kwargs, corrections=slot_corrections(call, CORRECT_MODE_SOURCE))
         # Native fatal conditions abort before the next slot. Prevent continuing
         # a forecast after the CUDA equivalent has refused a column.
         if status.size:
@@ -3808,7 +3870,9 @@ def run_slot(call):
                      config_sfc_albedo=call.options['config_sfc_albedo'],
                      microphysics_enabled=call.options['config_microp_scheme'] != 'off',
                      convection_enabled=call.options['config_convection_scheme'] != 'off')
-    status = run_mpas_surface(**arguments)
+    from .driver_v842 import slot_corrections
+    from .noah_ground import CORRECT_MODE_SOURCE
+    status = run_mpas_surface(**arguments, corrections=slot_corrections(call, CORRECT_MODE_SOURCE))
     if status.size:
         import cupy as cp
         from .deferred_checks_v842 import defer

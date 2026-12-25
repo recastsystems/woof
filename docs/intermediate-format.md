@@ -293,7 +293,7 @@ Computed fields, declared not inferred:
 |---|---|
 | `copy` | `source` |
 | `wind_speed` | `u`, `v` |
-| `specific_humidity_from_rh` | `relative_humidity`, `temperature`, `pressure` |
+| `specific_humidity_from_rh` | `relative_humidity`, `temperature`, `pressure`, optional `saturation`: the curve the file's relative humidity is a fraction of, `water` (default), `gfs_mixed` (NCEP's global post, ice at and below -20 C) or `ifs_mixed` (ECMWF's `r`, IFS and ERA5) |
 | `specific_humidity_from_dewpoint` | `dewpoint`, `temperature`, `pressure` |
 | `relative_humidity_from_dewpoint` | `dewpoint`, `temperature` |
 | `geopotential_height` | `geopotential`, optional `gravity_m_s2` |

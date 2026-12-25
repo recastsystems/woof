@@ -48,8 +48,12 @@ def test_cfs_row_field_map_and_archive_templates():
         assert re.search(rf"\|\s*{name}\s*\|", fields), name
     assert re.search(r"SNOWH\s*\|.*\|\s*0\s*\|\s*1\s*\|\s*11\s*\|\s*1\s*\|", fields)
     forecasts = src.plan_products(row, cycle, None, 12)
-    assert forecasts[0].url.endswith("2023033100/pgbf2023033112.01.2023033100.grb2")
-    assert forecasts[1].url.endswith("2023033100/flxf2023033112.01.2023033100.grb2")
+    # the forecast hours the same: the bucket holds the cycles of 2025 and 2026, for which NCEI answers 404
+    bucket = "https://noaa-cfs-pds.s3.amazonaws.com/cfs.20230331/00/6hrly_grib_01/"
+    for plan, kind in zip(forecasts, ("pgbf", "flxf")):
+        assert plan.url == f"{bucket}{kind}2023033112.01.2023033100.grb2" and plan.index_url == plan.url + ".idx"
+        assert plan.url_mirrors[0].endswith(f"2023033100/{kind}2023033112.01.2023033100.grb2")
+        assert plan.index_mirrors[0].endswith(f"2023033100/{kind}2023033112.01.2023033100.inv")
 
 
 def test_total_twenty_members_balances_native_members_across_lags():

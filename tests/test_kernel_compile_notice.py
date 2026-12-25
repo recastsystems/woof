@@ -99,20 +99,10 @@ def _real_head(name: str) -> bytes:
     return prefix + bytes.fromhex(header)
 
 
-@pytest.fixture(autouse=True)
-def no_prebuilt_pack_on_this_machine(monkeypatch):
-    """THE BREAKAGE THIS PREVENTS (1.2.10): the notice reads the machine's own pack of prebuilt images, so the tests
-    below passed or failed by what an earlier run had left in the home folder."""
-    monkeypatch.setattr(notice_module, "_whole_first_run_pack", lambda: None)
-
-
-def test_a_cold_cache_with_the_whole_first_run_pack_promises_no_compile(tmp_path, monkeypatch):
-    monkeypatch.setattr(notice_module, "_whole_first_run_pack", lambda: "gpuwm-kernel-images-test.zip")
-    notice = kernel_compile_notice(tmp_path / "never-created")
-    assert notice is None or "compiling GPU kernels" not in notice
-
-
-def test_missing_cache_directory_is_cold_and_speaks(tmp_path):
+def test_missing_cache_directory_is_cold_and_speaks(tmp_path, monkeypatch):
+    # No prebuilt images: with the whole first-run pack on the machine the line says that the kernels load from it
+    # (tests/test_kernel_images.py), so this answer must not hang on what the machine has fetched.
+    monkeypatch.setattr("woof.kernel_compile_notice._whole_first_run_pack", lambda card=None: None)
     absent = tmp_path / "never-created"
     assert kernel_cache_is_cold(absent)
     notice = kernel_compile_notice(absent)

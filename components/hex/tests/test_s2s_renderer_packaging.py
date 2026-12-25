@@ -3,7 +3,6 @@ import ast
 import hashlib
 import json
 from pathlib import Path
-import re
 import shutil
 import subprocess
 
@@ -23,8 +22,8 @@ def test_prebuilt_requires_matching_ensemble_sibling(monkeypatch, tmp_path):
     expected = b'matching ensemble renderer'
     sha = lambda data: hashlib.sha256(data).hexdigest()
     record = {'bridges': {'rw_wrfbatch': {
-        'patches': {p.name: sha(p.read_bytes()) for p in (root/'docs/s2s/engine-patches').glob('*.patch')},
-            'recipe_sha256': sha((root/'tools/build_s2s_diagnostics.sh').read_bytes()),
+        'patches': {'renderer.patch': sha((root/'engine-patches/renderer.patch').read_bytes())},
+        'recipe_sha256': sha((root/'tools/build_s2s_diagnostics.sh').read_bytes()),
         'sha256': sha(binary.read_bytes()), 'ensemble_renderer': {'sha256': sha(expected)}}}}
     (tmp_path/'provenance.json').write_text(json.dumps(record))
     monkeypatch.setenv('WOOF_HEX_ENGINE_BRIDGES', str(tmp_path))
@@ -87,21 +86,8 @@ def recipe():
     return (Path(__file__).parents[1]/'tools/build_s2s_diagnostics.sh').read_text(encoding='utf-8')
 
 
-def test_the_recipe_applies_every_renderer_patch_from_0042_by_name():
-    """The receipt lists every patch file of the folder, so a file the recipe does not apply would be recorded as built
-    in. 0027 to 0041 are applied by one loop over the folder; each later one has its own step."""
-    folder = Path(__file__).parents[1]/'docs/s2s/engine-patches'
-    commands = '\n'.join(line for line in recipe().splitlines() if not line.lstrip().startswith('#'))
-    later = [p.name for p in sorted(folder.glob('*.patch')) if int(p.name[:4]) >= 42]
-    assert later and [name for name in later if name not in commands] == []
-    for name in later:
-        variable = re.search(r'^(p\d+)="\$root/docs/s2s/engine-patches/' + re.escape(name) + '"$', commands, re.M)
-        assert variable, name
-        assert re.search(r'(patch -p1|git apply)[^\n]*"\$' + variable[1] + '"', commands), name
-
-
 WORDS = ['height-lines', 'label-decimal', 'contours-end-at-frame', 'barbs-by-cells-shown', 'mesh-difference-range',
-         'quivers', 'curved-quivers']
+         'quivers', 'curved-quivers', 'arrows-with-room', 'cloud-sheet-layers']
 
 
 @pytest.mark.parametrize('lacking', [None, 'the flag itself', *WORDS])

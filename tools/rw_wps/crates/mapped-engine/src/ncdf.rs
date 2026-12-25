@@ -706,7 +706,7 @@ fn horizontal_coordinates(
         return Ok((latitude, longitude, coordinate_dimension(lat, "latitude")?, coordinate_dimension(lon, "longitude")?));
     }
     validate_cf_lambert(variables, &declaration)?;
-    let parameters = declaration.parameters.as_ref().unwrap();
+    let parameters = declaration.file_parameters().unwrap();
     if parameters.nx <= 0 || parameters.ny <= 0 {
         return Err(mapping_invalid("Lambert NetCDF dimensions must be positive"));
     }
@@ -780,7 +780,7 @@ fn validate_cf_lambert(variables: &[NcVariable], declaration: &GridDeclaration) 
     if names.keys().any(|name| name != "lambert_conformal_conic") {
         return Err(frame_invalid("declared Lambert NetCDF grid conflicts with file grid_mapping"));
     }
-    let p = declaration.parameters.as_ref().unwrap();
+    let p = declaration.file_parameters().unwrap();
     for crs in variables.iter().filter(|variable|
         attribute_string(variable, "grid_mapping_name").as_deref() == Some("lambert_conformal_conic")) {
         let parallels = match &crs.source {
@@ -2261,6 +2261,37 @@ mod tests {
         mapping.doc = Node::parse(&serde_json::to_vec(&doc).unwrap()).unwrap();
         let error = decode_netcdf(&mapping, &[fixtures.join("projected-cf.nc").display().to_string()]).unwrap_err();
         assert!(error.message.contains("central meridian differs"));
+    }
+
+    /// StormCast's files carry HRRR's cells on the sphere of HRRR's GRIB header.  The file is checked against those
+    /// coordinates and its cells are placed where HRRR has them, 0.6 km from there on average.
+    #[test]
+    fn stormcast_cells_are_checked_on_the_files_sphere_and_placed_on_hrrrs() {
+        let authorities = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../woof/authorities");
+        let hrrr = |radius: f64| {
+            let dx = 3000.0 * crate::lambert::EARTH_RADIUS_M / radius;
+            crate::lambert::LambertGrid::new(21.138123, -122.719528, 38.5, 38.5, -97.5, dx, 1.0, 1.0)
+        };
+        for (name, i0, j0) in [("stormcast", 579, 273), ("stormcast-conus", 3, 17)] {
+            let path = authorities.join(format!("rw-wps-earth2-{name}-hrrr-netcdf.mapping.json"));
+            let declaration = Mapping::load(path.to_str().unwrap()).unwrap().grid_declaration().unwrap();
+            let cells = declaration.parameters.as_ref().unwrap();
+            let on = |radius: f64| -> (Vec<f64>, Vec<f64>) {
+                let grid = hrrr(radius);
+                (0..cells.nx * cells.ny).map(|k| grid.ij_to_latlon(
+                    (i0 + k % cells.nx + 1) as f64, (j0 + k / cells.nx + 1) as f64)).unzip()
+            };
+            let (lat, lon) = on(6_371_229.0);
+            validate_lambert_points(declaration.file_parameters().unwrap(), &lat, &lon).unwrap();
+            assert!(validate_lambert_points(cells, &lat, &lon).is_err(), "{name}: the two spheres are told apart");
+            let (lat, lon) = on(crate::lambert::EARTH_RADIUS_M);
+            let placed = crate::lambert::LambertGrid::from_declaration(cells);
+            for k in [0, cells.nx - 1, cells.nx * (cells.ny - 1), cells.nx * cells.ny - 1] {
+                let (a, b) = placed.ij_to_latlon((k % cells.nx + 1) as f64, (k / cells.nx + 1) as f64);
+                assert!((a - lat[k as usize]).abs() < 1e-6 && crate::lambert::wrap180(b - lon[k as usize]).abs() < 1e-6,
+                        "{name} cell {k}: {a}, {b}");
+            }
+        }
     }
 
     /// A mapping's `landmask_water` policy is honoured on NetCDF input as it

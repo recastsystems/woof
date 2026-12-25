@@ -1,7 +1,10 @@
 # Stateful fire-danger diagnostics
 
-`python -m woof.fire_danger_state run REQUEST.json [--render]` launches
-`rw_fire_indices`. Rust owns all weather/NetCDF/CSV/bzip2 I/O, scientific
+`woof fire-danger RUN` (docs/public/FIRE-DANGER.md) is the command for a finished
+forecast: `rw_fire_indices forcing REQUEST.json` turns its wrfout frames into the
+hourly forcing below, on a regular grid, and the indices run on that. For forcing
+prepared elsewhere, `python -m woof.fire_danger_state run REQUEST.json [--render]`
+launches `rw_fire_indices`. Rust owns all weather/NetCDF/CSV/bzip2 I/O, scientific
 calculations and state. CUDA accelerates Nelson radial diffusion by default
 when available; the receipt identifies the actual backend. Python orchestrates.
 
@@ -18,7 +21,9 @@ A run request supplies ordered `inputs`, `member`, `utc_offset_hours` (fixed
 standard time), `annual_rain_source`, exactly one of `annual_rain_mm` or
 `annual_rain_grid`, and distinct `output`, `state_out`, `receipt` paths. A new
 state requires explicit `initial_kbdi` (0..800 hundredths of an inch).
-`initial_fwi` defaults to FFMC 85, DMC 6, DC 15. Nelson initializes each radial
+`initial_fwi` defaults to FFMC 85, DMC 6, DC 15. `normal_rain_history` (default false)
+starts the growing season index's 28-day rain at the yearly rain spread evenly, in place
+of none, so a new record in the growing season does not start with dormant live fuels. Nelson initializes each radial
 node to 20 percent dry-mass moisture. Spin up over preceding weeks before using
 forecast-day output. Use `state_in` to continue. Explicit ensemble forks name
 the old member in `fork_member` and a new `member`; parent hashes are retained.

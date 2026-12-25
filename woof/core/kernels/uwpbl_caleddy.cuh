@@ -232,7 +232,8 @@ __device__ void uw_caleddy(int pver, V sl, V qt, V ql, V slv, V u, V v, V pi, V 
     }
     ncv = 1; // F:1921 ncv  = 1
     ncvf = ncvfin; // F:1922 ncvf = ncvfin(i)
-    for (k = nbot_turb; k >= 2; k += -1) { // F:1926 do k = nbot_turb, ntop_turb + 1, -1
+    bool stopped = false; // a WRF stop ends the loops below by this flag
+    for (k = nbot_turb; k >= 2 && !stopped; k += -1) { // F:1926 do k = nbot_turb, ntop_turb + 1, -1
         if (((((ql(k) > R8(0x1.4f8b588e368f1p-17)) && (ql((k - 1)) < R8(0x1.4f8b588e368f1p-17))) && (qrlw(k) < R8(0x0.0p+0))) && (ri(k) >= R8(0x1.851eb851eb852p-3)))) { // F:1928 if( ql(i,k) .gt. qmin .and. ql(i,k-1) .lt. qmin .and. qrlw(i,k) .lt. 0._r8 .and. ri(i,k) .ge. ricrit ) then
             if ((true && belongcv((k + 1)))) { // F:1938 if( choice_srcl .eq. 'nonamb' .and. belongcv(i,k+1) ) then
                 continue; // F:1939 go to 220
@@ -242,12 +243,13 @@ __device__ void uw_caleddy(int pver, V sl, V qt, V ql, V slv, V u, V v, V pi, V 
             n2htsrcl = ((ch * slslope(k)) + (cm * qtslope(k))); // F:1945 n2htsrcl = ch * slslope(i,k) + cm * qtslope(i,k)
             if ((n2htsrcl <= R8(0x0.0p+0))) { // F:1947 if( n2htsrcl .le. 0._r8 ) then
                 in_CL = false; // F:1955 in_CL = .false.
-                while ((ncv <= ncvf)) { // F:1957 do while ( ncv .le. ncvf )
+                bool seeking = true;
+                while (seeking && (ncv <= ncvf)) { // F:1957 do while ( ncv .le. ncvf )
                     if ((ktop(ncv) <= k)) { // F:1958 if( ktop(i,ncv) .le. k ) then
                         if ((kbase(ncv) > k)) { // F:1959 if( kbase(i,ncv) .gt. k ) then
                             in_CL = true; // F:1960 in_CL = .true.
                         }
-                        break; // F:1962 exit
+                        seeking = false; // F:1962 exit
                     } else {
                         ncv = (ncv + 1); // F:1964 ncv = ncv + 1
                     }
@@ -275,7 +277,7 @@ __device__ void uw_caleddy(int pver, V sl, V qt, V ql, V slv, V u, V v, V pi, V 
                             for (ks = 1; ks <= ncvmax; ks += 1) { // F:2030 do ks = 1, ncvmax
                                 ;
                             }
-                            *ws.err = 2036; return; // F:2036 stop
+                            *ws.err = 2036; stopped = true; continue; // F:2036 stop
                         } else {
                             ebrk(ncvnew) = R8(0x0.0p+0); // F:2040 ebrk(i,ncvnew) = 0._r8
                             lbrk(ncvnew) = R8(0x0.0p+0); // F:2041 lbrk(i,ncvnew) = 0._r8
@@ -298,6 +300,7 @@ __device__ void uw_caleddy(int pver, V sl, V qt, V ql, V slv, V u, V v, V pi, V 
             }
         }
     }
+    if (stopped) return;
     for (k = 1; k <= ncvmax; k += 1) { // F:2108 do k = 1, ncvmax
         kbase_f(k) = uw_widen((float)(kbase(k))); // F:2109 kbase_f(i,k) = real(kbase(i,k))
         ktop_f(k) = uw_widen((float)(ktop(k))); // F:2110 ktop_f(i,k)  = real(ktop(i,k))
@@ -564,7 +567,7 @@ __device__ void uw_caleddy(int pver, V sl, V qt, V ql, V slv, V u, V v, V pi, V 
         ipbl = R8(0x0.0p+0); // F:2838 ipbl(i)  = 0._r8
         kpblh = ktopbl; // F:2839 kpblh(i) = ktopbl(i)
     }
-    for (k = 2; k <= pver; k += 1) { // F:2850 do k = 2, pver
+    for (k = 2; k <= pver && !stopped; k += 1) { // F:2850 do k = 2, pver
         if (belongst(k)) { // F:2852 if( belongst(i,k) ) then
             turbtype(k) = 1; // F:2854 turbtype(i,k) = 1
             trma = (((R8(-0x1.15694467381d8p+5) * alph4exs) * ri(k)) + (R8(0x1.7333333333333p+3) * (R8(-0x1.174bc6a7ef9dbp+2) - ((alph4exs * R8(0x1.65aee631f8a09p-1)) * ri(k))))); // F:2855 trma = alph3*alph4exs*ri(i,k) + 2._r8*b1*(alph2-alph4exs*alph5*ri(i,k))
@@ -572,7 +575,7 @@ __device__ void uw_caleddy(int pver, V sl, V qt, V ql, V slv, V u, V v, V pi, V 
             trmc = ri(k); // F:2857 trmc = ri(i,k)
             det = uw_max(((trmb * trmb) - ((R8(0x1.0000000000000p+2) * trma) * trmc)), R8(0x0.0p+0)); // F:2858 det = max(trmb*trmb-4._r8*trma*trmc,0._r8)
             if ((det < R8(0x0.0p+0))) { // F:2860 if( det .lt. 0._r8 ) then
-                *ws.err = 2865; return; // F:2865 stop
+                *ws.err = 2865; stopped = true; continue; // F:2865 stop
             }
             gh = (((-trmb) + uw_sqrt(det)) / (R8(0x1.0000000000000p+1) * trma)); // F:2867 gh = (-trmb + sqrt(det))/(2._r8*trma)
             gh = uw_min(uw_max(gh, ghmin), R8(0x1.7dbf487fcb924p-6)); // F:2870 gh = min(max(gh,ghmin),0.0233_r8)
@@ -588,6 +591,7 @@ __device__ void uw_caleddy(int pver, V sl, V qt, V ql, V slv, V u, V v, V pi, V 
             sm_aw(k) = (sm / R8(0x1.1cc63f141205cp-1)); // F:2882 sm_aw(i,k) = sm/alph1
         }
     }
+    if (stopped) return;
     for (k = 2; k <= pver; k += 1) { // F:2904 do k = 2, pver
         if ((((turbtype(k) == 3) || (turbtype(k) == 4)) || (turbtype(k) == 5))) { // F:2906 if( ( turbtype(i,k) .eq. 3 ) .or. ( turbtype(i,k) .eq. 4 ) .or. ( turbtype(i,k) .eq. 5 ) ) then
             trma = (((R8(-0x1.15694467381d8p+5) * alph4exs) * ri(k)) + (R8(0x1.7333333333333p+3) * (R8(-0x1.174bc6a7ef9dbp+2) - ((alph4exs * R8(0x1.65aee631f8a09p-1)) * ri(k))))); // F:2909 trma = alph3*alph4exs*ri(i,k) + 2._r8*b1*(alph2-alph4exs*alph5*ri(i,k))

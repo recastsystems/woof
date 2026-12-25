@@ -14,21 +14,28 @@ which has no NetCDF-4 reader. A stream whose file holds several output times is 
 its later records append to the file, and a compressed file is written whole.
 
 The knobs are WOOF-ArWen's: ``GPUWM_HISTORY_COMPRESSION`` ``deflate`` (default) or ``none`` (the stream's own
-``io_type`` container, as before), ``GPUWM_HISTORY_COMPRESSION_LEVEL`` (zlib 1-9, default 4) and
-``GPUWM_HISTORY_COMPRESSION_THREADS`` (0 = every core). A native-identity proof (woof.hex.verify_mpas)
+``io_type`` container, as before), ``GPUWM_HISTORY_COMPRESSION_LEVEL`` (zlib 1-9; naming a level asks for zlib)
+and ``GPUWM_HISTORY_COMPRESSION_THREADS`` (0 = every core). A native-identity proof (woof.hex.verify_mpas)
 writes ``none``: it compares each file's container with native MPAS's.
 
 THE HISTORY CODEC (both hex routes, 26 Nov 2026): ``WOOF_HEX_HISTORY_CODEC`` (the door's
 ``--history-codec``) picks how history chunks are deflated.
 
-- ``deflate`` (default): zlib, the stream HDF5's own filter writes. The engine-column route's files are the
+- ``deflate-fast`` (the default): libdeflate (MIT) at level 1 with the zlib wrapper. The same shuffle, the same
+  HDF5 filter (id 1, deflate), the same chunks, dimensions, attributes and NETCDF4_CLASSIC format, and the same
+  values word for word; the compressed bytes differ, so the file's SHA-256 differs. Every netCDF-4 reader opens
+  it unchanged (it is ordinary deflate). On the MPAS route it asks ``rw_mpas_stream`` for libdeflate at level 1.
+- ``deflate`` (the default of strict numerics and of ``--physics-mode exact``): zlib, the stream HDF5's own filter
+  writes, at level 4 on the MPAS route and level 1 on the engine-column route, whose files are then the
   single-thread file byte for byte.
-- ``deflate-fast`` (opt-in, experimental): libdeflate (MIT) at level 1 with the zlib wrapper. The same shuffle,
-  the same HDF5 filter (id 1, deflate), the same chunks, dimensions, attributes and NETCDF4_CLASSIC format, and
-  the same values word for word; the compressed bytes differ, so the file's SHA-256 differs. Every netCDF-4
-  reader opens it unchanged (it is ordinary deflate). On the MPAS route it asks ``rw_mpas_stream`` for
-  libdeflate at level 1; an engine that does not know the codec refuses the request by name.
 - ``zstd`` is not built: asking for it is refused by name.
+
+THE COST THE DEFAULT REMOVES (20 Dec 2026): the MPAS route wrote zlib level 4, about 2.6 times the processor work
+of ``deflate-fast`` for a file 0.5 percent smaller, 23 to 42 s on every core for each 3 km US-size history file.
+
+A default is never a refusal: where the writer at hand cannot write ``deflate-fast`` (an older ``rw_mpas_stream``,
+or a computer where the encoder library does not load) a run that named no codec writes ``deflate``. A codec named
+by the user is written or refused by name.
 """
 from __future__ import annotations
 
@@ -39,21 +46,60 @@ ENVIRONMENT = "GPUWM_HISTORY_COMPRESSION"
 LEVEL_ENVIRONMENT = "GPUWM_HISTORY_COMPRESSION_LEVEL"
 THREADS_ENVIRONMENT = "GPUWM_HISTORY_COMPRESSION_THREADS"
 CODEC_ENVIRONMENT = "WOOF_HEX_HISTORY_CODEC"
-#: The codecs this build writes; the first is the default.
+#: The codecs this build writes; :func:`default_codec` says which one a run that names none takes.
 CODECS = ("deflate", "deflate-fast")
 #: The streams whose files nothing reads through PnetCDF.
 COMPRESSED_STREAMS = frozenset({"output", "diagnostics"})
 
 
-def history_codec() -> str:
-    """``deflate`` (default) or ``deflate-fast``, from WOOF_HEX_HISTORY_CODEC; anything else is refused."""
-    chosen = (os.environ.get(CODEC_ENVIRONMENT, "") or "deflate").strip().lower() or "deflate"
+#: True while the run at hand is ``--physics-mode exact`` (:func:`note_physics_mode`).
+_exact_run = False
+
+
+def note_physics_mode(mode_name: str | None) -> None:
+    """The stream writer says which physics mode its run is in: an exact run keeps zlib, whatever its numerics."""
+    global _exact_run
+    _exact_run = mode_name == "exact"
+
+
+def default_codec() -> str:
+    """The codec of a run that names none: ``deflate-fast``; ``deflate`` in strict numerics, in an exact run, and
+    where a zlib level was asked for (GPUWM_HISTORY_COMPRESSION_LEVEL is zlib's)."""
+    from . import numerics
+    if _exact_run or numerics.is_strict() or (os.environ.get(LEVEL_ENVIRONMENT, "") or "").strip():
+        return "deflate"
+    return "deflate-fast"
+
+
+def named_codec() -> str | None:
+    """The codec the user named (``--history-codec``, WOOF_HEX_HISTORY_CODEC), or None; an unknown one is refused."""
+    chosen = (os.environ.get(CODEC_ENVIRONMENT, "") or "").strip().lower()
+    if not chosen:
+        return None
     if chosen not in CODECS:
         built = ", ".join(repr(c) for c in CODECS)
         why = (" (zstd history is not built in this release: its readers would need the HDF5 zstd plugin)"
                if chosen == "zstd" else "")
         raise ValueError(f"unknown history codec {chosen!r} ({CODEC_ENVIRONMENT}): expected one of {built}{why}")
     return chosen
+
+
+def history_codec() -> str:
+    """The codec this run asks for: the one the user named, else :func:`default_codec`."""
+    return named_codec() or default_codec()
+
+
+def _stream_codec() -> str:
+    """The codec to ask of ``rw_mpas_stream``: a named one as named (a bridge without it refuses by name), the
+    default only where the bridge's own ``--abi`` line lists it."""
+    named = named_codec()
+    if named is not None:
+        return named
+    chosen = default_codec()
+    if chosen == "deflate":
+        return chosen
+    from . import restart_v842
+    return chosen if chosen in restart_v842.bridge_codecs() else "deflate"
 
 
 def mode() -> str:
@@ -92,7 +138,7 @@ def for_stream(name: str, options: Mapping[str, Any], *, append: bool, record_in
     if mode() == "none":
         return None
     threads = int(os.environ.get(THREADS_ENVIRONMENT, "0") or 0)
-    if history_codec() == "deflate-fast":
+    if _stream_codec() == "deflate-fast":
         # libdeflate level 1: the same filters and values, other compressed bytes (kind V).
         return {"level": 1, "threads": max(0, threads), "codec": "deflate-fast"}
     level = int(os.environ.get(LEVEL_ENVIRONMENT, "4") or 4)

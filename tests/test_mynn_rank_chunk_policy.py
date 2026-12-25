@@ -98,7 +98,10 @@ def test_minimum_fits_without_snapshots_and_a_real_shortfall_still_refuses(
     assert all(rank["mynn_column_chunk"] == 8192 for rank in fitted["rank_shapes"])
     assert all(rank["frame_snapshot_bytes"] == 0 for rank in fitted["rank_shapes"])
     assert not devices_gate(fitted, budgets=budgets)["refuse"]
-    budgets[0] -= 1
+    # Below the full price the card still runs; below the least it holds, it does not.
+    least = next(row["minimum_bytes"] for row in fitted["cards"] if row["card"] == 0)
+    assert least < budgets[0]
+    budgets[0] = least - 1
     refused = estimate_devices(split, budgets=budgets, vram_gib=96)
     assert devices_gate(refused, budgets=budgets)["refuse"]
 

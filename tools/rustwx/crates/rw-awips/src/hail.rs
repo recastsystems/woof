@@ -20,7 +20,7 @@ pub const HAIL_MIN_RIME: f32 = 0.5;
 /// HAIL_MAXK1 and HAIL_MAX2D for: the rows of gpuwm/core/hail.py PSD_ROWS, the
 /// further schemes of WRF's diagnostic package (gpuwm/core/nwp_diagnostics.py)
 /// and TEMPO's own (900).
-pub const PSD_SCHEMES: &[i32] = &[2, 6, 8, 9, 10, 16, 18, 24, 28, 38, 40, 97, 106, 900];
+pub const PSD_SCHEMES: &[i32] = &[2, 6, 7, 8, 9, 10, 16, 18, 24, 26, 27, 28, 38, 40, 56, 97, 106, 900];
 
 const MAX_BINS: usize = 256;
 

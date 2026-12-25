@@ -1,7 +1,11 @@
 # The source distribution carries the package, its records and its own tests (small, no data
 # files); compiled caches never.
+# The programs of recast_woof_native never: their sources are the Rust workspaces in recast-woof's archive.
 include README.md LICENSE NOTICE PROVENANCE.md THIRD-PARTY-LICENSES.md
 recursive-include tests *.py
-recursive-include woof_rda *.cu VERSION *.yaml *.json
+recursive-include licenses *
+include recast_woof_native/VERSION
+recursive-include woof_rda *.cu VERSION *.yaml *.json *.npz
 global-exclude *.py[cod]
 prune **/__pycache__
+prune recast_woof_native/bridges

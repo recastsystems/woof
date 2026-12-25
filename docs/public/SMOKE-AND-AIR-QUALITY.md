@@ -17,7 +17,7 @@ that feed them.
 
 ### Wildfire smoke (HRRR-Smoke style)
 
-HRRR-Smoke is off by default in 2.9.4 (opt in with --smoke; it currently costs ~11x per step); history is hourly (the 15-min history subset stream is next release). The packaged `hrrr_v4_gsd41` recipe ships smoke off; `--smoke` on `woof go`, `woof domain --recipe`, `woof standby` and `woof race` turns on its full HRRR-Smoke set (measured on full CONUS, 8x RTX 5090). A card that cannot hold the smoke still drops it for that run and says so.
+HRRR-Smoke is off by default (opt in with --smoke). With 2.9.4 a full-CONUS step on 8 RTX 5090 cards took 3.50 s with it against 0.295 s without; it has not been timed since. History is written at the domain's history interval, hourly unless `--history-interval` sets another. The packaged `hrrr_v4_gsd41` recipe ships smoke off; `--smoke` on `woof go`, `woof domain --recipe`, `woof standby` and `woof race` turns on its full HRRR-Smoke set (measured on full CONUS, 8x RTX 5090). A card that cannot hold the smoke still drops it for that run and says so.
 
 ```toml
 [shared]
@@ -36,7 +36,7 @@ Fire timing, `fire_emission_mode`:
 
 | value | what it uses | when |
 |---|---|---|
-| `"trailing_24h_dcycle"` | each fire's mean emission over the hours it burned in the 24 hours before the start (the newest posted hour included, so a fire a few hours old already emits), on a diurnal cycle peaking in the late afternoon | the default; HRRR-Smoke's method, what a real-time forecast has |
+| `"trailing_24h_dcycle"` | what each fire gave off in the 24 hours before the start (the newest posted hour included, so a fire a few hours old already emits), spread over the day on a diurnal cycle peaking in the late afternoon | the default; HRRR-Smoke's method, what a real-time forecast has |
 | `"observed_hourly"` | the hour itself | hindcasts only; refused past the newest posted file |
 | `"daily_mean_dcycle"` | NOAA RRFS's daily mean scaled by fire-weather potential | needs the previous day's model fire-weather fields, so it is refused at a cold start |
 
@@ -84,6 +84,34 @@ WRF-Chem's simple GOCART chemistry). They need background OH, H2O2 and NO3
 from the CAMS forecast (`chem_sources = "cams-oxidants"`, which needs the
 Atmosphere Data Store key below); without them the configuration is
 refused.
+
+### City and industry emissions (EDGAR)
+
+```toml
+[shared]
+chem_sets = "gocart_primary"
+chem_sources = "edgar-v81"
+```
+
+`edgar-v81` adds the European Commission's EDGAR v8.1 inventory for 2022
+(CC BY 4.0) to the lowest level: black and organic carbon, and SO2 where the
+sulfur rows are on. `woof go` downloads the three files (48 MB, no key)
+once and keeps them. Each model cell takes the inventory's mean over the
+cell, so the emitted mass is the inventory's at any grid spacing. Combine it
+with other sources by name: `chem_sources = "rave-3km,edgar-v81"`.
+
+### Lifting by storms
+
+With a cumulus scheme on (`cu_physics`, grids coarser than about 4 km) its
+storms carry every species: updrafts take smoke, dust and gases out of the
+lowest kilometres and leave them aloft, and the rain washes out the part
+that dissolves. This is WRF-Chem's convective transport
+(`chem_conv_tr = 1`, WRF's default), driven by the half-hour mean of the
+scheme's own rain. It covers deep storms; shallow, rainless cumulus moves
+nothing. Any scheme's rain drives it, where WRF-Chem leaves Grell-Freitas
+to that scheme's own tracer code. `chem_conv_tr = 0` turns it off, and
+`conv_tr_wetscav = 0` keeps the lifting without the washout. Where the grid
+resolves its storms, no cumulus scheme runs and the winds do the lifting.
 
 ### Air quality from the CAMS global forecast
 
@@ -170,12 +198,9 @@ woof render --products smoke_near_surface,pm25_near_surface,aod_550 OUT/wrfout_d
   mass to option 4 RRTMG or RRTMGP radiation, including clear-sky fluxes.
   See [chemistry radiation feedback](../chem-radiation-feedback.md) for
   spectral assumptions, bulk-smoke composition and event qualification.
-- With a cumulus scheme on (grids coarser than about 4 km), set
-  `chem_conv_tr = 0`: convective transport of the species is not
-  transcribed, and leaving it at WRF's default 1 is refused.
-- Anthropogenic emission inventories are not read: the EDGAR rows exist,
-  but enabling `edgar-v81` is refused because no download or remap brings
-  its files onto the grid yet.
+- City emissions are an annual mean: no weekday, hour or season is in
+  them, and EDGAR's fields here are SO2, black carbon and organic carbon
+  only.
 - MYNN's own chem mixing (`mynn_chem_vertmx`) is refused; species mix
   through WRF-Chem's `vertmx` with any boundary-layer scheme.
 - Tile streaming is refused for chem runs.

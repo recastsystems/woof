@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from woof.hex import multi_member as mm, time_ledger
-from woof.hex.device_admission import admit_co_tenancy
+from woof.hex.device_admission import admit_co_tenancy, co_tenancy_table
 
 
 def test_admission_sums_solo_floors_and_names_midrun_breakage():
@@ -24,7 +24,9 @@ def test_admission_sums_solo_floors_and_names_midrun_breakage():
     assert admit_co_tenancy(members=4, **{**args, "mesh_kind": "global"})["maximum_members"] == 4
     # 0.7.3: past the table's rows the priced memory decides (two full solo floors fit here), with one line
     assert admit_co_tenancy(members=2, **{**args, "mesh_kind": "global", "cells": 2_621_442})["members"] == 2
-    assert admit_co_tenancy(members=2, **{**args, "levels": 59})["table_maximum_members"] == 1
+    # 0.7.15: 59 levels were measured, so a size between two rows takes its card's count; more levels stay at one
+    assert admit_co_tenancy(members=2, **{**args, "levels": 59})["table_maximum_members"] == 4
+    assert co_tenancy_table(mesh_kind="point-cull", cells=41145, levels=60, card_bytes=96 * 1024**3) == 1
 
 
 def test_resident_admission_preserves_heterogeneous_stochastic_arrays_on_readmit():
@@ -210,6 +212,48 @@ def test_device_table_families_share_only_equal_input_bytes_and_restore():
             assert left.buffer is not different.buffer
             assert counters[cls.__name__] == {"constructed": 2, "reused": 1}
     assert [cls.__dict__["from_host"] for cls in classes] == originals
+
+
+@pytest.mark.parametrize("pad", [True, False])
+def test_a_member_lends_its_pad_column_without_changing_another_members(pad):
+    """The physics preparation writes a real column over the pad column of zz, zgrid and pressure_base and puts the
+    zeros back. Fails before: the resident members of a region held one copy, so a member read the zeros another had
+    just put back, and its preparation refused the pad column (0 Pa, 0 m)."""
+    class Host:
+        def __init__(self):
+            level = np.arange(1, 13, dtype=np.float32).reshape(3, 4)
+            if pad:
+                level[:, -1] = 0
+            self.zgrid = self.pressure_base = level
+            self.zz = np.ones((3, 4), np.float32)
+        def __getattr__(self, name):
+            if name == "dimensions":
+                raise AttributeError(name)
+            return np.arange(3, dtype=np.float32)
+    class Device:
+        fields = ("zgrid", "zz", "pressure_base", "exner_base", "fzm")
+        @classmethod
+        def from_host(cls, host, **kwargs):
+            return SimpleNamespace(**{name: np.array(getattr(host, name)) for name in cls.fields})
+    names = ("DeviceMesh", "DeviceVerticalGrid", "DeviceReferenceState", "DeviceTerrainMetrics")
+    containers = SimpleNamespace(**{name: type(name, (Device,), {}) for name in names},
+                                 _mesh_value=lambda host, field: getattr(host, field))
+    for cls in vars(containers).values():
+        if isinstance(cls, type):
+            cls.from_host = classmethod(Device.from_host.__func__)
+    lent = {"DeviceVerticalGrid": ("zz", "zgrid"), "DeviceReferenceState": ("pressure_base",)}
+    with mm.shared_device_tables(containers=containers):
+        for name, fields in lent.items():
+            left, right = (getattr(containers, name).from_host(Host()) for _ in range(2))
+            assert left.exner_base is right.exner_base and left.fzm is right.fzm        # still one copy
+            for field in fields:
+                mine, theirs = getattr(left, field), getattr(right, field)
+                assert (mine is theirs) is (not pad)
+                assert np.array_equal(mine, theirs)
+                if pad:
+                    mine[..., -1] = mine[..., -2]
+                    assert np.array_equal(theirs, getattr(Host(), field))
+            assert getattr(containers, name).from_host(Host()).fzm is left.fzm
 
 
 def test_member_ledger_ids_remain_distinct_on_one_card(tmp_path, monkeypatch):

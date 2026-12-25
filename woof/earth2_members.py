@@ -205,8 +205,8 @@ def completed_members(completed, *, key, row, cycle, hours, crop, seeds, profile
     if produced != cycle.replace(tzinfo=None):
         refuse(f"it holds cycle {saved['cycle']}")
     available = saved.get("area")
-    if available is not None and not (available[0] <= crop[0] <= crop[2] <= available[2]
-                                      and available[1] <= crop[1] <= crop[3] <= available[3]):
+    from woof.earth2_fetch_cache import covers_area
+    if not covers_area(available, crop):
         refuse(f"its area {available} does not cover {crop}")
     step = int(row["step_hours"])
     files, sources = [], []
@@ -264,11 +264,10 @@ def acquire_batch(*, model, cycle, hours, area, out, members, batch_size=None,
             raise ValueError("Earth-2 batch size must be positive")
     if len(area) != 4:
         raise ValueError("Earth-2 area needs south, west, north, east")
-    south, west, north, east = map(float, area)
-    crop = [max(-90., south - .5), (west - .5) % 360,
-            min(90., north + .5), (east + .5) % 360]
-    if not south < north or crop[1] > crop[3]:
-        raise ValueError("Earth-2 area must be ordered and fit one longitude interval")
+    if not float(area[0]) < float(area[2]):
+        raise ValueError("Earth-2 area must be ordered south, west, north, east")
+    from woof.earth2_run import crop_box
+    crop = crop_box(area)
     out = Path(out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     selected_donor = resolve_donor_policy(row, cycle)

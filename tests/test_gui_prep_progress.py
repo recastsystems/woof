@@ -336,7 +336,7 @@ def _builder_to_the_first_nest(monkeypatch):
     d01, d02, d03 = _grid(1, 0), _grid(2, 1), _grid(3, 1)
     exp = SimpleNamespace(name="dormant-ahead", root=d01, domains=(d01, d02, d03), perturbation=None, feedback=0,
                           vertical=None)
-    data = SimpleNamespace(source_orography=None, sfcp_to_sfcp=None)
+    data = SimpleNamespace(source_orography=None, sfcp_to_sfcp=None, preprocess_backend=None)
     active = SimpleNamespace(domains=(d01, d03))
     clocks = {gid: SimpleNamespace(spec=SimpleNamespace(grid_id=gid, start_ticks=0)) for gid in (1, 3)}
     empty = SimpleNamespace(nbytes=0)

@@ -1,51 +1,32 @@
-# woof with woof hex
+# WOOF-ArWen with woof hex
 
-woof hex is the global model of this family: a GPU port of the
-MPAS-Atmosphere v8.4.2 dynamical core on unstructured, variable-resolution
-meshes. It owns no physics of its own. Every physics column runs through
-woof, and its initial conditions, product maps, soundings and scores are
-drawn by woof's Rust tools. So a woof hex release is always paired with a
-woof release.
+WOOF-HEX-A (`woof hex`) is the mesh model of this family: a GPU port of the MPAS-Atmosphere v8.4.2 dynamical core on
+unstructured, variable-resolution meshes, global and regional. WOOF-ArWen (`woof`) runs forecasts on a WRF grid. Both come
+with `recast-woof` and share one Python environment.
 
-The woof hex release on PyPI is 0.3.3. Its wheel declares `gpuwm>=2.8.0,<2.8.1`, so
-`pip install woof hex` in this environment replaces this woof with 2.8.0 and it ships no
-runner for `woof preset`. Keep woof hex 0.3.3 in its own environment.
+## Installing both
 
-`woof preset list` and `woof preset check` count the installed woof hex: a runner that will
-not import, or a release outside the preset's declared range, is a blocker with the install
-command beside it, and `woof preset prepare` and `woof preset run` refuse with the same words
-before any card is touched.
+One install brings both models. On x86-64 Linux:
 
-## What woof provides to woof hex
+```sh
+python -m pip install 'recast-woof[all-cu13]'
+woof hex doctor
+```
 
-- **Physics seam.** `woof.core.mpas_column_suite.run_mpas_column_physics`
-  runs any registered scheme selection on MPAS columns.
-- **Variable-resolution convection.** New Tiedtke uses each cell's own grid
-  spacing, so it can run across a mesh whose cells range from 60 to 3 km.
-- **Physics fixes hex relied on.** Kain-Fritsch accumulated convective rain no
-  longer steps backwards; RRTMGP keeps positive layers above the model top
-  (hex meshes produced non-finite longwave heating there).
-- **Initial conditions.** `met_intermediate` reads DWD ICON global through its
-  table row, and is in the bridge bundle (`woof fetch-bridges` installs it).
-  `rw_mpas_init` computes its momentum columns in parallel, with unchanged
-  bytes.
-- **Products.** `rw_mpas_convert --remap product` (interpolated state,
-  area-conservative accumulated precipitation, nearest categories, with a
-  precipitation budget line per frame) and `--jobs N`, and the `global-mesh` and `region:NAME` render
-  windows with the `GPUWM_GRID_LABEL` source label that hex's product views
-  ask for.
-- **Soundings and meteograms.** `rw_hex_points` draws them at named points.
-  It ships in the platform wheels and the bridge bundle (`woof fetch-bridges`
-  installs it), and `woof doctor` checks it. To use another build, point the
-  hex door at it with `$WOOF_HEX_RW_HEX_POINTS`.
+`all-cu12` in place of `all-cu13` works on a CUDA 12 or CUDA 13 driver. Install one of the two in an environment, not both.
 
-## What does not work together yet
+`woof preset list` says which model presets the installed woof hex can run, and `woof preset check` names what is missing.
 
-- **WOOF point runs on hex** (a regional point forecast handing off to a hex
-  fine core) are refused by name: the projected-intermediate producer they need
-  is not qualified.
-- A suite (`woof suite`) row that runs hex plans and validates; running it
-  unattended needs the same `--bindings` document as any other row.
+## What each one brings
+
+woof hex carries MPAS's own physics suites (`convection_permitting`, `mesoscale_reference`) and NOAA's `hrrrv5`. WOOF-ArWen
+supplies the rest:
+
+- **Physics on MPAS columns.** `gfs_v17`, the default of a global run, and every scheme selection of WOOF-ArWen's registry run
+  through `woof.core.mpas_column_suite.run_mpas_column_physics`.
+- **Starts and boundaries.** The analyses woof hex starts from are fetched and decoded by woof's Rust readers.
+- **Maps, soundings and meteograms.** `rw_mpas_convert`, `rw_wrfbatch` and `rw_hex_points` draw them; they ship in
+  `recast-woof-rda`. `$WOOF_HEX_RW_HEX_POINTS` names another build of the last one.
 
 ## Global composed sources through rw-wps
 

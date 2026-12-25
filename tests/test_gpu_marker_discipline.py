@@ -1160,7 +1160,11 @@ def test_the_two_measured_files_are_the_ones_the_closure_names():
     """The named regression, pinned by file and by test name.
 
     tests/test_physics_md_aerosol_claims.py is the half a source scan CAN
-    reach: two tests, each importing a device module in its own body.
+    reach: a test importing a device module in its own body.  There were
+    two; the one that reached cupy through woof/core/microphysics.py no
+    longer does, since that module takes ``cp`` from woof.core.state
+    (planning a physics selection imports it and needs no CuPy), and the
+    closure must not name it.
     tests/test_experiment.py is the half it cannot -- its five reach cupy
     through the command line at RUN time, which is a call-graph question,
     so the closure correctly says nothing and the runtime skip below is
@@ -1174,10 +1178,13 @@ def test_the_two_measured_files_are_the_ones_the_closure_names():
         assert whole is None, (
             "the aerosol-claims module imports no device module at module"
             f" scope; dropping it whole loses its other coverage: {whole}")
-        assert len(functions) >= 2, (
-            "the two tests that reached cupy through"
-            " woof/core/mynn_pbl_runtime.py and woof/core/microphysics.py"
-            f" are no longer named: {sorted(functions)}")
+        named = {row.split(":", 1)[0] for row in functions}
+        assert "test_the_page_does_not_assert_a_mynn_snow_deviation_the_tree_closed" in named, (
+            "the test that reaches cupy through woof/core/mynn_pbl_runtime.py"
+            f" is no longer named: {sorted(functions)}")
+        assert not any("woof.core.microphysics" in row for row in functions), (
+            "woof/core/microphysics.py imports without cupy; a closure that"
+            f" still names a test for it skips a test that runs: {sorted(functions)}")
     experiment = _TESTS / "test_experiment.py"
     if experiment.exists():
         whole, _functions = _cupy_install_scope(str(experiment))

@@ -164,11 +164,47 @@ def test_a_config_of_another_length_or_with_an_ensemble_is_refused(tmp_path, con
         D.plan(_roster(), config, donor=_donor(tmp_path / "d"), log=lambda *_: None)
 
 
-def test_a_donor_short_of_the_run_and_a_dry_run_without_a_donor_are_refused(tmp_path, config):
+def test_a_dry_run_prints_the_plan_without_the_gefs_donor(tmp_path, config, monkeypatch):
+    """THE BREAKAGE THIS PREVENTS (20 Dec 2026 list): ``woof go domain.toml --roster storm-scale-8 --dry-run`` stopped
+    and asked for an internal Python command to build the donor."""
+    monkeypatch.setattr(D.R, "prepare_gefs_donor", lambda *a, **k: pytest.fail("a dry run fetched the donor"))
+    said = []
+    target, plan = D.plan(_roster(), config, dry_run=True, log=said.append)
+    from woof.ensemble.door import request_for_config
+    request = request_for_config(target)          # the plus and minus rows stay two members
+    assert request.members == len(plan["members"]) and plan["donor"] is None and plan["selection"] is None
+    assert any("the run fetches GEFS 2026-09-18T06Z" in line for line in said)
+    with pytest.raises(D.RosterRefusal, match="names a file that is not there"):
+        D.plan(_roster(), config, dry_run=True, donor=tmp_path / "absent.json", log=said.append)
+
+
+def test_card_flags_place_an_ordinary_ensembles_members():
+    """THE BREAKAGE THIS PREVENTS (20 Dec 2026 list): ``--cards 0 --members-per-card 4`` was read by checkpoint branches
+    and rosters only, and an ordinary ensemble's members landed on every visible card without a word."""
+    from types import SimpleNamespace
+    from woof.ensemble.request import EnsembleRequest
+    request = EnsembleRequest.from_mapping({"members": 8})
+    place = lambda visible=("0", "1", "2", "3"), **flags: D.place_ordinary_members(  # noqa: E731
+        SimpleNamespace(**flags), request, visible=lambda: visible)
+    assert place(cards="all", members_per_card="auto") is request
+    assert place(cards="0").member_device_ids == (0,) and place(cards="0").max_ordinary_members_per_device is None
+    four = place(cards="0", members_per_card="4")
+    assert (four.member_device_ids, four.max_ordinary_members_per_device) == ((0,), 4)
+    spread = place(members_per_card="4")
+    assert (spread.member_device_ids, spread.max_ordinary_members_per_device) == ((0, 1, 2, 3), 2)
+    assert place(visible=None, members_per_card="3").max_ordinary_members_per_device == 3
+    with pytest.raises(D.RosterRefusal, match="cannot see"):
+        place(cards="7")
+    with pytest.raises(D.RosterRefusal, match="--branch-hours and --branch-surface belong to checkpoint branches"):
+        place(branch_hours=2., branch_surface=True)
+    with pytest.raises(D.RosterRefusal, match="CUDA_VISIBLE_DEVICES"):
+        D.place_ordinary_members(SimpleNamespace(cards="0"), None, visible=lambda: ("0",))
+    assert D.place_ordinary_members(SimpleNamespace(cards="all"), None) is None
+
+
+def test_a_donor_short_of_the_run_is_refused(tmp_path, config):
     with pytest.raises(D.RosterRefusal, match="this run needs GEFS"):
         D.plan(_roster(), config, donor=_donor(tmp_path / "d", leads=(6, 12, 18)), log=lambda *_: None)
-    with pytest.raises(D.RosterRefusal, match="a dry run fetches nothing"):
-        D.plan(_roster(), config, dry_run=True, log=lambda *_: None)
     with pytest.raises(D.RosterRefusal, match="not regional rows"):
         D.plan(_roster(), config, rows="m1", donor=_donor(tmp_path / "d"), log=lambda *_: None)
 
@@ -225,3 +261,46 @@ def test_the_rosters_grid_spacing_does_not_refuse_a_finer_config(tmp_path, confi
     fine = SimpleNamespace(**{**vars(coarse), "domains": [SimpleNamespace(
         run=SimpleNamespace(nx=1554, ny=1140, dx=1000.0, dy=1000.0))]})
     D._same_domain(_roster(), fine, config)
+
+
+def test_a_failed_member_is_filed_as_failed_and_its_fields_stay_for_a_resume(tmp_path):
+    """THE BREAKAGE THIS PREVENTS (24 Dec 2026): a run that goes on without a member ends as finished, and the failed member's
+    half forecast was filed as a whole one."""
+    from woof.ensemble import pool as P
+    lat = np.linspace(25.0, 33.0, 4)[:, None] * np.ones((1, 5))
+    lon = np.linspace(-85.0, -75.0, 5)[None, :] * np.ones((4, 1))
+    requests = (SimpleNamespace(field="temperature2", units="K"),)
+    run = tmp_path / "run-x"
+
+    def write(members, hour):
+        P.write_member_frames(run / "run" / "member-pool" / "d01",
+                              {"temperature2": np.full((len(members), 4, 5), 290.0, np.float32)}, member_ids=members,
+                              valid_time=f"2026-09-18_{hour}:00:00", requests=requests, latitude=lat, longitude=lon)
+
+    write((0, 1, 2), 12)
+    write((0, 2), 13)
+    record = run / "run" / "ensemble-run.json"
+    record.write_text(json.dumps({"status": "PASS", "members_completed": [0, 2], "members_not_completed": [1],
+                                  "failed_members": [{"member_ids": [1], "error": "member 1: not finite"}]}))
+    document = {"roster": "storm-scale-3", "roster_sha256": "0" * 64, "cycle": "2026-09-18T12", "members": [
+        {"member_index": i, "row": row, "label": None, "start": {}, "boundary": {}, "fetch": {}, "hours": 48,
+         "keepForLag": False} for i, row in enumerate(("m5", "m6", "m7"))]}
+    out = D.file_members(run, document, log=lambda *_: None)
+    filed = json.loads((out / "m6" / "roster-member.json").read_text())
+    assert (filed["outcome"], filed["error"], filed["pool"]) == ("failed", "member 1: not finite", None)
+    assert not (out / "m6" / "pool").exists()
+    member = P.load_members(_listing(tmp_path, [str(out / "m5"), str(out / "m6")]))[1]
+    assert member.finished is False and member.words == "m6" and len(member.frames) == 1
+    # `woof resume` runs the member to its end in the same folder; it is filed as the others are, whole.
+    write((1,), 13)
+    record.write_text(json.dumps({"status": "PASS", "members_completed": [0, 1, 2]}))
+    D.file_members(run, document, log=lambda *_: None)
+    member = P.MemberPool(out / "m6")
+    assert member.finished and member.record["outcome"] == "succeeded" and "held" not in member.record
+    assert len(member.frames) == 2 and len(P.MemberPool(out / "m5").frames) == 2
+
+
+def _listing(tmp_path, members):
+    path = tmp_path / "list.json"
+    path.write_text(json.dumps(members), encoding="utf-8")
+    return path

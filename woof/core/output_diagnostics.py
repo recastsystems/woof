@@ -76,9 +76,51 @@ def initialize(state, cfg):
         for slot in ("wspd10", "wspd80"):
             state.existing_scratch(slot)[...] = -99.
 
-def boundary_due(seconds, interval_seconds):
+def interval_step(cfg):
+    """The step that finds an interval's first step; 0 asks WRF's MOD(seconds, interval) == 0.
+
+    An adaptive clock lands on every interval mark (AdaptiveClockDriver), so it
+    asks for the mark itself; strict numerics keeps the native test.
+    """
+    from woof.core.nwp_diagnostics import native_window
+    return 0. if getattr(cfg, "use_adaptive_time_step", False) or native_window() else float(cfg.dt)
+
+def boundary_due(seconds, interval_seconds, step=0.):
     # The fork uses MOD(curr_secs2, interval)==0, at the beginning of a step.
-    return seconds == 0 or math.isclose(seconds % interval_seconds, 0., abs_tol=1.e-6)
+    if seconds == 0 or math.isclose(seconds % interval_seconds, 0., abs_tol=1.e-6):
+        return True
+    since = seconds - math.floor((seconds + .01*step)/interval_seconds)*interval_seconds
+    return since < .99*step
+
+def interval_marks(cfg, seconds, minutes, *, first=False, clock=None):
+    """Bit 0, this step begins an interval; bit 1, it ends one; -1 keeps the native test.
+
+    The climate extremes and the RASM means count steps, NINT(seconds/dt)
+    against NINT(interval/dt).  A step that varies misses the end of the
+    second and later intervals (NINT(2x) is not 2 NINT(x)) and the mean stays
+    a sum.  An adaptive clock lands on these marks (AdaptiveClockDriver); a
+    fixed step begins an interval with the first step at or after the mark.
+    ``first``: the domain's first step, which opens its first interval wherever
+    the marks lie.  ``clock``: the model second ``seconds`` was taken from.
+    """
+    from woof.core.nwp_diagnostics import native_window
+    if native_window():
+        return -1
+    period, dt = 60. * float(minutes), float(cfg.dt)
+    # The clock hands over REAL(4) seconds: past day 6 they are off by more than
+    # a hundredth of a 2.2 s step, and the closing step was missed.
+    early = .01*dt + float(np.spacing(np.float32(abs(seconds if clock is None else clock) + dt)))
+    width = 2.*early if getattr(cfg, "use_adaptive_time_step", False) else dt
+    def begins(at):
+        return (at + early) % period < width
+    return int(first or begins(float(seconds))) | int(begins(float(seconds) + dt)) << 1
+
+def domain_marks(state, cfg, minutes):
+    """:func:`interval_marks` of the step being taken, on the domain's own intervals."""
+    from woof.core.domain_step import domain_elapsed, interval_seconds
+    return interval_marks(cfg, interval_seconds(state), minutes,
+                          first=domain_elapsed(state) < .5*float(cfg.dt),
+                          clock=state.elapsed_seconds)
 
 def update_precipitation(state, cfg):
     update_tendencies(state, cfg)
@@ -95,6 +137,8 @@ def update_precipitation(state, cfg):
         value = getattr(micro, name, None)
         return zero if value is None or cfg.mp_physics == 0 else value
     temperature = getattr(physics, "fields", {}).get("t2", zero)
+    from woof.core.domain_step import interval_seconds
+    seconds = interval_seconds(state)
     count = cfg.nx * cfg.ny
     for suffix, minutes in (("", cfg.prec_acc_dt), ("1", cfg.prec_acc_dt1)):
         if minutes <= 0:
@@ -105,12 +149,12 @@ def update_precipitation(state, cfg):
                ("prec_acc_c", "prec_acc_nc", "snow_acc_nc", "graup_acc_nc")))
         if suffix:
             get_kernel("output_diagnostics", "precipitation_buckets")(((count+255)//256,), (256,),
-                (*inputs, np.int32(count), np.int32(boundary_due(state.elapsed_seconds, minutes*60.))))
+                (*inputs, np.int32(count), np.int32(boundary_due(seconds, minutes*60., interval_step(cfg)))))
         else:
-            epoch = float(getattr(state, 'domain_start_offset', 0.) or 0.)
             get_kernel("output_diagnostics", "native_precipitation_buckets")(((count+255)//256,), (256,),
                 (*inputs, state.existing_scratch('prec_acc_epoch'), np.int32(count),
-                 np.float64(state.elapsed_seconds-epoch), np.float32(minutes)))
+                 np.float64(seconds), np.float32(minutes),
+                 np.float32(interval_step(cfg))))
 
 
 def registry_rows(registry):

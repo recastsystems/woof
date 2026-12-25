@@ -18,8 +18,9 @@
 //! proven render paths see. Windowed reads stay a later optimization for
 //! when a render lane learns to consume pre-windowed grids.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use rustwx_core::{Field2D, FieldSelector, ProductKey, SelectedField2D};
@@ -73,12 +74,18 @@ fn canonical_contained_path(
 pub struct StoreFieldSource {
     hour_path: PathBuf,
     reader: HourReader,
-    /// The grid this source serves: the run grid, or a moving nest's frame
-    /// cut from it ([`Self::following_the_nest`]).
+    /// The grid this source serves: the run grid without the rows its
+    /// lateral boundary holds ([`set_boundary_rows`]), or a moving nest's
+    /// frame cut from it ([`Self::following_the_nest`]).
     grid: GridFile,
-    /// A moving nest's frame: the run grid its planes are stored on, and
-    /// the window of it the frame covered.
-    nest: Option<(GridFile, NestWindow)>,
+    /// Set when the served grid is a window of the stored one: the run grid
+    /// the planes are stored on, and that window.
+    cut: Option<(GridFile, NestWindow)>,
+    /// The window is one frame's place of a moving nest, so it differs from
+    /// frame to frame.
+    moving: bool,
+    /// The outer rows of this run its lateral boundary holds.
+    boundary_rows: usize,
     /// `FieldSelector` -> stored 2D variable name. First write wins on
     /// selector collisions, mirroring GRIB file-order semantics: the sfc
     /// file's two APCP accumulations share the plain TotalPrecipitation
@@ -177,16 +184,42 @@ impl StoreFieldSource {
             }
         }
 
-        Ok(Self {
+        let mut source = Self {
             hour_path,
             reader,
             grid,
-            nest: None,
+            cut: None,
+            moving: false,
+            boundary_rows: boundary_rows(run_slug),
             selector_vars,
             derived_slugs,
             surface_variables,
             exact_time,
-        })
+        };
+        // A moving nest's outer rows sit at another place in every frame:
+        // they are cut with its footprint (`following_the_nest`).
+        if source.surface_variable(NEST_FOOTPRINT_VARIABLE).is_none() {
+            let whole = NestWindow::whole(source.grid.nx, source.grid.ny);
+            source.cut_to(whole.inside(source.boundary_rows));
+        }
+        Ok(source)
+    }
+
+    /// Serve only `window` of the stored grid; the whole grid is not cut.
+    fn cut_to(&mut self, window: NestWindow) {
+        if window == NestWindow::whole(self.grid.nx, self.grid.ny) {
+            return;
+        }
+        let view = GridFile {
+            nx: window.nx(),
+            ny: window.ny(),
+            lat: window.cut(&self.grid.lat, self.grid.nx),
+            lon: window.cut(&self.grid.lon, self.grid.nx),
+            projection: self.grid.projection.clone(),
+            hash: self.grid.hash.clone(),
+        };
+        let stored = std::mem::replace(&mut self.grid, view);
+        self.cut = Some((stored, window));
     }
 
     pub fn hour_path(&self) -> &Path {
@@ -200,39 +233,31 @@ impl StoreFieldSource {
     /// places it visited (rw-wrfbatch `nest_move`); drawn on that union,
     /// every frame after a move showed blank strips on ground the nest had
     /// left, and the map's frame jumped (a 1 km nest moved four times,
-    /// 3.0.15 E2).  A store with no footprint (every fixed grid), or a
-    /// frame that covers all of it or none of it, is returned unchanged.
+    /// 3.0.15 E2).  The rows the nest's own boundary holds are left out of
+    /// the window.  A store with no footprint (every fixed grid) is returned
+    /// as it was opened.
     pub fn following_the_nest(mut self) -> Result<Self, String> {
-        if self.nest.is_some() || self.surface_variable(NEST_FOOTPRINT_VARIABLE).is_none() {
+        if self.cut.is_some() || self.surface_variable(NEST_FOOTPRINT_VARIABLE).is_none() {
             return Ok(self);
         }
         let footprint = read_grid_2d(&self.reader, &self.grid, NEST_FOOTPRINT_VARIABLE)
             .map_err(|err| format!("read the moving nest's footprint: {err}"))?;
         let covered: Vec<bool> = footprint.values.iter().map(|value| *value > 0.5).collect();
-        let Some(window) = NestWindow::covering(&covered, self.grid.nx, self.grid.ny) else {
-            return Ok(self);
-        };
-        let view = GridFile {
-            nx: window.nx(),
-            ny: window.ny(),
-            lat: window.cut(&self.grid.lat, self.grid.nx),
-            lon: window.cut(&self.grid.lon, self.grid.nx),
-            projection: self.grid.projection.clone(),
-            hash: self.grid.hash.clone(),
-        };
-        let stored = std::mem::replace(&mut self.grid, view);
-        self.nest = Some((stored, window));
+        let window = NestWindow::covering(&covered, self.grid.nx, self.grid.ny);
+        self.moving = window.is_some();
+        let window = window.unwrap_or_else(|| NestWindow::whole(self.grid.nx, self.grid.ny));
+        self.cut_to(window.inside(self.boundary_rows));
         Ok(self)
     }
 
     /// Whether this source serves one frame of a moving nest cut from the
     /// run grid ([`Self::following_the_nest`]).
     pub fn follows_moving_nest(&self) -> bool {
-        self.nest.is_some()
+        self.moving
     }
 
     fn stored_grid_file(&self) -> &GridFile {
-        self.nest.as_ref().map_or(&self.grid, |(stored, _)| stored)
+        self.cut.as_ref().map_or(&self.grid, |(stored, _)| stored)
     }
 
     fn view_grid(&self) -> rustwx_core::LatLonGrid {
@@ -241,8 +266,8 @@ impl StoreFieldSource {
                 nx: self.grid.nx,
                 ny: self.grid.ny,
             },
-            lat_deg: self.grid.lat.clone(),
-            lon_deg: self.grid.lon.clone(),
+            lat_deg: self.grid.lat.clone().into(),
+            lon_deg: self.grid.lon.clone().into(),
         }
     }
 
@@ -266,7 +291,7 @@ impl StoreFieldSource {
             .resolve(selector)
             .ok_or_else(|| format!("no stored variable carries selector {}", selector.key()))?;
         let mut field = read_field_2d(&self.reader, self.stored_grid_file(), name)?;
-        if let Some((stored, window)) = &self.nest {
+        if let Some((stored, window)) = &self.cut {
             field.values = window.cut(&field.values, stored.nx);
             field.grid = self.view_grid();
         }
@@ -292,24 +317,39 @@ impl StoreFieldSource {
     /// operational recipe.
     pub fn generic_grid(&self, name: &str) -> Result<StoredField2D, RwStoreError> {
         let mut field = read_grid_2d(&self.reader, self.stored_grid_file(), name)?;
-        if let Some((stored, window)) = &self.nest {
+        if let Some((stored, window)) = &self.cut {
             field.values = window.cut(&field.values, stored.nx);
             field.grid = self.view_grid();
         }
         Ok(field)
     }
 
-    /// The run grid every plane of this hour is stored on, whole: for a
-    /// moving nest's frame, the union of the places the nest visited.
-    pub fn stored_grid(&self) -> rustwx_core::LatLonGrid {
+    /// The grid a windowed map is drawn on: for a moving nest's frame the
+    /// whole run grid, the union of the places the nest visited; for every
+    /// other run the grid its other maps are drawn on.
+    pub fn windowed_grid(&self) -> rustwx_core::LatLonGrid {
+        if !self.moving {
+            return self.full_grid();
+        }
         let grid = self.stored_grid_file();
         rustwx_core::LatLonGrid {
             shape: rustwx_core::GridShape {
                 nx: grid.nx,
                 ny: grid.ny,
             },
-            lat_deg: grid.lat.clone(),
-            lon_deg: grid.lon.clone(),
+            lat_deg: grid.lat.clone().into(),
+            lon_deg: grid.lon.clone().into(),
+        }
+    }
+
+    /// A windowed plane, computed on the whole stored grid, on
+    /// [`Self::windowed_grid`].
+    pub fn on_the_windowed_grid<T: Copy>(&self, values: Vec<T>) -> Vec<T> {
+        match &self.cut {
+            Some((stored, window)) if !self.moving && values.len() == stored.nx * stored.ny => {
+                window.cut(&values, stored.nx)
+            }
+            _ => values,
         }
     }
 
@@ -320,8 +360,8 @@ impl StoreFieldSource {
                 nx: self.grid.nx,
                 ny: self.grid.ny,
             },
-            lat_deg: self.grid.lat.clone(),
-            lon_deg: self.grid.lon.clone(),
+            lat_deg: self.grid.lat.clone().into(),
+            lon_deg: self.grid.lon.clone().into(),
         }
     }
 
@@ -351,6 +391,44 @@ impl StoreFieldSource {
 /// cells the frame covered, 0 elsewhere.
 pub const NEST_FOOTPRINT_VARIABLE: &str = "nest_sample_coverage";
 
+/// The outer rows the lateral boundary holds, by run slug.
+static BOUNDARY_ROWS: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+
+/// State how many outer rows of a run its lateral boundary holds: the rows a
+/// limited-area run blends toward the model that drives it.  Every map of the
+/// run is drawn without them.
+///
+/// THE BREAKAGE THIS PREVENTS (ArWen, 3 km Iowa run, 28 Jul 2026 20Z F014):
+/// the west edge of the surface-based CAPE map read 3522 J/kg (median) where
+/// the cells 12 in from it read 1632, so the map carried a red and purple
+/// frame that reads as severe weather along the domain edge; dew point,
+/// vorticity, omega and wind maps were framed the same way.  The rows were
+/// also searched for the highs, lows and largest values a map marks.
+pub fn set_boundary_rows(run_slug: &str, rows: usize) {
+    let mut known = BOUNDARY_ROWS.lock().unwrap_or_else(|poison| poison.into_inner());
+    if rows == 0 {
+        known.remove(run_slug);
+    } else {
+        known.insert(run_slug.to_string(), rows);
+    }
+}
+
+/// The outer rows [`set_boundary_rows`] stated for a run; 0 when none were.
+pub fn boundary_rows(run_slug: &str) -> usize {
+    let known = BOUNDARY_ROWS.lock().unwrap_or_else(|poison| poison.into_inner());
+    known.get(run_slug).copied().unwrap_or(0)
+}
+
+/// Runs that are laid cell on cell (panels of one sheet, an ensemble's
+/// members) are cut alike: each takes the largest width stated for any of
+/// them, so a run whose files state none still shares the others' grid.
+pub fn share_boundary_rows(run_slugs: &[&str]) {
+    let rows = run_slugs.iter().map(|run| boundary_rows(run)).max().unwrap_or(0);
+    for run in run_slugs {
+        set_boundary_rows(run, rows);
+    }
+}
+
 /// The half-open index window `[i0, i1) x [j0, j1)` a moving nest's frame
 /// covers on its run grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -362,6 +440,28 @@ pub struct NestWindow {
 }
 
 impl NestWindow {
+    /// The whole of an `nx` by `ny` grid.
+    pub fn whole(nx: usize, ny: usize) -> Self {
+        Self { i0: 0, i1: nx, j0: 0, j1: ny }
+    }
+
+    /// The window without its `rows` outer rows on each side.  A window too
+    /// small to spare them (less than half of it would be left either way)
+    /// is returned as it is.
+    pub fn inside(self, rows: usize) -> Self {
+        if self.nx().min(self.ny()) <= 4 * rows {
+            return self;
+        }
+        Self { i0: self.i0 + rows, i1: self.i1 - rows, j0: self.j0 + rows, j1: self.j1 - rows }
+    }
+
+    /// Which cells of an `nx` by `ny` grid the window holds, row by row.
+    pub fn cells(&self, nx: usize, ny: usize) -> Vec<bool> {
+        (0..nx * ny)
+            .map(|cell| (self.i0..self.i1).contains(&(cell % nx)) && (self.j0..self.j1).contains(&(cell / nx)))
+            .collect()
+    }
+
     /// The window of the covered cells of an `nx` by `ny` grid; `None`
     /// when no cell, or every cell, is covered.
     pub fn covering(covered: &[bool], nx: usize, ny: usize) -> Option<Self> {
@@ -416,6 +516,34 @@ mod nest_window_tests {
         assert_eq!(window.cut(&values, 4), vec![5, 6, 9, 10]);
         assert_eq!(NestWindow::covering(&[true; 12], 4, 3), None, "the whole grid is not cut");
         assert_eq!(NestWindow::covering(&[false; 12], 4, 3), None, "an empty footprint is not cut");
+    }
+
+    #[test]
+    fn the_boundary_rows_come_off_every_side_and_a_tiny_grid_keeps_its_own() {
+        let window = NestWindow::whole(30, 24).inside(5);
+        assert_eq!((window.i0, window.i1, window.j0, window.j1), (5, 25, 5, 19));
+        let cells = window.cells(30, 24);
+        assert_eq!(cells.iter().filter(|held| **held).count(), 20 * 14);
+        assert!(cells[5 * 30 + 5] && !cells[5 * 30 + 4] && !cells[19 * 30 + 5]);
+        // A moving nest's frame on the union of its places: its own rows come off, wherever it sits.
+        let mut covered = vec![false; 60 * 50];
+        for cell in 0..60 * 50 {
+            covered[cell] = (20..50).contains(&(cell % 60)) && (10..34).contains(&(cell / 60));
+        }
+        let frame = NestWindow::covering(&covered, 60, 50).unwrap().inside(5);
+        assert_eq!((frame.i0, frame.i1, frame.j0, frame.j1), (25, 45, 15, 29));
+        let whole = NestWindow::whole(30, 20);
+        assert_eq!(whole.inside(5), whole, "half of the rows would go");
+        assert_eq!(whole.inside(0), whole);
+    }
+
+    #[test]
+    fn runs_laid_cell_on_cell_are_cut_alike() {
+        use super::{boundary_rows, set_boundary_rows, share_boundary_rows};
+        set_boundary_rows("share_a", 5);
+        assert_eq!((boundary_rows("share_a"), boundary_rows("share_b")), (5, 0));
+        share_boundary_rows(&["share_a", "share_b"]);
+        assert_eq!((boundary_rows("share_a"), boundary_rows("share_b")), (5, 5));
     }
 }
 
@@ -573,6 +701,11 @@ pub fn render_generic_store_variable(
             });
         }
     }
+    // Units by place (render-anywhere items 11, 36, 45): a stored plane drawn on a map wears the map's unit system,
+    // as every product map does (rustwx_products::plot_design::UnitSystem::for_bounds).
+    let _units = rustwx_products::plot_design::enter_unit_system(
+        rustwx_products::plot_design::UnitSystem::for_bounds(config.domain.bounds),
+    );
     // Style resolution ladder: the variable's own production style, then
     // the curated same-quantity mapping, then the generic full-range ramp.
     let style =
@@ -596,6 +729,7 @@ pub fn render_generic_store_variable(
                 ));
                 generic_style_for_store_variable(variable, &meta.units, finite_range)
             });
+    let bar_names = rustwx_products::viewer::curated_bar_names(variable, &style);
     if !style.convert.is_none() {
         for value in &mut stored.values {
             if value.is_finite() {
@@ -637,6 +771,11 @@ pub fn render_generic_store_variable(
     )?;
     let presentation = super::hour_presentation(config, storage_slot, source.exact_time())?;
     let (subtitle_left, subtitle_right) = generic_subtitle_row(config, &presentation);
+    // The two units of this plane, for a theme's colour steps.
+    rustwx_products::plot_design::name_unit_pair(
+        &generic_variable_output_slug(variable),
+        rustwx_products::viewer::store_variable_unit_pair(variable, &meta.selector, &meta.units, config.model),
+    );
     let mut request = MapRenderRequest::from_core_field(field, style.scale);
     StaticPlotDesign::new(config.domain.bounds, ProductVisualMode::FilledMeteorology)
         .apply_to_request(&mut request);
@@ -646,6 +785,7 @@ pub fn render_generic_store_variable(
     request.cbar_tick_step = style.cbar_tick_step;
     request.render_density = style.colormap_options.render_density;
     request.legend = style.colormap_options.legend;
+    request.cbar_names = bar_names;
     request.empty_note = style.empty_note;
     request.subtitle_left = Some(subtitle_left);
     request.subtitle_right = Some(subtitle_right);

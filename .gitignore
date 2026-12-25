@@ -9,7 +9,10 @@ out/
 # stages them between `cargo build` and `python -m build`, and a
 # committed copy would be a binary in the tree that nothing rebuilds and
 # that setup.py would silently platform-tag every local wheel from.
+recast-woof-rda/recast_woof_native/bridges/
 woof/libexec/
+# Copied from the repository root by recast-woof-rda/setup.py at build time.
+recast-woof-rda/licenses/
 *.nc
 # Declared config artifacts are tracked: the repo-wide *.nc rule silently
 # dropped the committed source-orography assets from a plain `git add`

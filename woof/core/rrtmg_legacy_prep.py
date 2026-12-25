@@ -1156,12 +1156,62 @@ def _moist_prep_b(xp, icloud, warm_rain, f_qc, f_qr, f_qi, f_qs, f_qg,
     return qv1d, qc1d, qr1d, qi1d, qs1d, qg1d, cldfra1d
 
 
+def table_sizes(sizes):
+    """A scheme's row (:mod:`woof.core.ice_size`) as the numbers ``rp_prep`` takes: the droplet factor, Fu's size of
+    a handed ice radius, factor, power and cap of Fu's size of a handed snow radius, and that of unsized snow."""
+    from woof.core.ice_size import DGE_PER_RADIUS, FLAKES
+    return tuple(np.float32(x) for x in (
+        sizes.droplet, DGE_PER_RADIUS * sizes.ice.factor, DGE_PER_RADIUS * sizes.snow.factor, sizes.snow.power,
+        DGE_PER_RADIUS * sizes.snow.cap, DGE_PER_RADIUS * FLAKES.factor))
+
+
+def _table_radii_b(xp, sizes, flags, t3d, radii, wrapper):
+    """Twin of ``rp_prep``'s ``RP_ICE_SIZE`` arm: ``(rec, ice size, snow size, ice share, snow share)`` with the
+    tables' own lengths in place of the wrapper's ``(recloud1d, reice1d, resnow1d)``."""
+    f32 = np.float32
+    has_reqc, has_reqi, has_reqs = flags
+    um = [None if r is None else (r * F("1.e6")).astype(f32) for r in radii]
+    xl, xi, xs, ps, xc, xf = table_sizes(sizes)
+    rec, ice, snow = wrapper
+    if has_reqc:
+        rec = xp.where(um[0] > F("2.5"), xp.maximum(F("2.5000002"), (xl * um[0]).astype(f32)), rec).astype(f32)
+    if has_reqi:
+        retab = _tables(xp)["retab"]
+        idx = xp.minimum(xp.maximum(_trunc_int_b(xp, (t3d - F("179.0")).astype(f32)), 1), 75)
+        corr = (t3d - _trunc_int_b(xp, t3d).astype(f32)).astype(f32)
+        table = ((retab[idx - 1] * (_ONE - corr).astype(f32)).astype(f32)
+                 + (retab[idx] * corr).astype(f32)).astype(f32)
+        size = xp.where(um[1] > F("5.0"), (xi * um[1]).astype(f32), (table * F("1.0315")).astype(f32)).astype(f32)
+        if has_reqc and not has_reqs:
+            snow = size
+        else:
+            ice = size
+    if has_reqs:
+        if ps == 0:
+            size = xp.full_like(um[2], xs)
+        elif ps == 1:
+            size = (xs * um[2]).astype(f32)
+        else:
+            size = (xs * xp.power(um[2], ps)).astype(f32)
+            if xc > 0:
+                size = xp.minimum(size, (xc * um[2]).astype(f32))
+        snow = xp.where(um[2] > F("10.1"), size, xf).astype(f32)
+
+    def end(size):
+        share = xp.where(size > F("140.0"), (F("140.0") / size).astype(f32), _ONE).astype(f32)
+        return xp.maximum(F("5.0"), xp.minimum(F("140.0"), size)).astype(f32), share
+    (ice, ice_share), (snow, snow_share) = end(ice), end(snow)
+    return rec, ice, snow, ice_share, snow_share
+
+
 def _effective_radii_b(xp, icloud, has_reqc, has_reqi, has_reqs,
                        t3d, cldfra3d, xland, re_cloud, re_ice, re_snow,
-                       qi3d_raw, qs1d, qi1d, sw_cloud_fallback=False):
+                       qi3d_raw, qs1d, qi1d, sw_cloud_fallback=False, sizes=None):
     """Batch twin of :func:`_effective_radii`; xland is (ncol,), and the
     scalar ocean/land if-ladder becomes two mutually exclusive masked
-    selections with the identical F32 comparison against 1.5."""
+    selections with the identical F32 comparison against 1.5.  With
+    ``sizes`` (a row of :mod:`woof.core.ice_size`) ice and snow come back
+    as the tables' own size and their mass as the part looked up there."""
     f32 = np.float32
     shape = qs1d.shape
     inflg = 2
@@ -1225,6 +1275,12 @@ def _effective_radii_b(xp, icloud, has_reqc, has_reqi, has_reqs,
         qi1d = xp.zeros(shape, f32)
         reice1d = xp.full(shape, F("10.0"), f32)
 
+    if sizes is not None:
+        recloud1d, reice1d, resnow1d, ice_share, snow_share = _table_radii_b(
+            xp, sizes, (has_reqc, has_reqi, has_reqs), t3d, (re_cloud, re_ice, re_snow),
+            (recloud1d, reice1d, resnow1d))
+        qi1d = (qi1d * ice_share).astype(f32) if iceflg >= 4 else qi1d
+        qs1d = (qs1d * snow_share).astype(f32) if iceflg == 5 else qs1d
     return inflg, iceflg, recloud1d, reice1d, resnow1d, qs1d, qi1d
 
 
@@ -1264,9 +1320,10 @@ def _reicalc_b(xp, t):
 
 def _cloud_properties_b(xp, iceflg, inflg, qc1d, qi1d, qs1d, cldfra1d,
                         pdel, tlay_model, g, xland, xice, snow,
-                        recloud1d, reice1d, resnow1d, cloud_form="wrf_461"):
+                        recloud1d, reice1d, resnow1d, cloud_form="wrf_461", sizes=None):
     """Batch twin of :func:`_cloud_properties` on (ncol, kte) arrays with
-    (ncol,) surface scalars."""
+    (ncol,) surface scalars.  With ``sizes`` the mass and the size of the
+    snow are already the table's (:func:`_effective_radii_b`)."""
     f32 = np.float32
     shape = qc1d.shape
     gravmks = F(g)
@@ -1295,8 +1352,8 @@ def _cloud_properties_b(xp, iceflg, inflg, qc1d, qi1d, qs1d, cldfra1d,
     csnowp = xp.zeros(shape, f32)
     resnow1d = resnow1d.copy()
     if iceflg == 5:
-        smf = xp.full(shape, F("1.0" if cloud_form_is_fork(cloud_form) else "0.99"), f32)
-        big = resnow1d > F("130.0")
+        smf = xp.full(shape, F("1.0" if sizes is not None or cloud_form_is_fork(cloud_form) else "0.99"), f32)
+        big = resnow1d > F("130.0" if sizes is None else "140.0")
         q = (F("130.0") / resnow1d).astype(f32)
         smf = xp.where(big, xp.minimum(smf, (q * q).astype(f32)),
                        smf).astype(f32)
@@ -1532,7 +1589,7 @@ def lwrad_prep_batch(*, p3d, p8w, t3d, t8w, dz8w,
                      f_qc=True, f_qr=True, f_qi=True, f_qs=True, f_qg=True,
                      yr, julian, nlayers, mp_physics=0, g=9.81,
                      subcolumn_generator=None, trace_gas_overrides=None,
-                     rrtmg_cloud_optics_form="wrf_461"):
+                     rrtmg_cloud_optics_form="wrf_461", cloud_sizes=None):
     """Column-vectorized twin of :func:`lwrad_prep` (bitwise per column).
 
     Profiles are (ncol, kte) / (ncol, kte+1), surface fields (ncol,)
@@ -1626,7 +1683,7 @@ def lwrad_prep_batch(*, p3d, p8w, t3d, t8w, dz8w,
     inflglw, iceflglw, recloud1d, reice1d, resnow1d, qs1d, qi1d = \
         _effective_radii_b(np, icloud, has_reqc, has_reqi, has_reqs,
                            hb(t3d), cldfra_h, xland_h, hb(re_cloud),
-                           hb(re_ice), hb(re_snow), hb(qi3d), qs1d, qi1d)
+                           hb(re_ice), hb(re_snow), hb(qi3d), qs1d, qi1d, sizes=cloud_sizes)
 
     # ---- level/layer assembly with Cavallo buffer layers ----
     plev = xp.zeros((ncol, nlayers + 1), f32)
@@ -1742,7 +1799,7 @@ def lwrad_prep_batch(*, p3d, p8w, t3d, t8w, dz8w,
             np, iceflglw, inflglw, qc1d, qi1d, qs1d, cldfra1d, hb(pdel),
             hb(tlay[:, :kte]), g, xland_h, xice_h, snow_h,
             recloud1d, reice1d, resnow1d,
-            cloud_form=rrtmg_cloud_optics_form)
+            cloud_form=rrtmg_cloud_optics_form, sizes=cloud_sizes)
     cldfrac = xp.asarray(cldfrac_h)    # the only cloud array returned
     taucld_h = np.zeros((NBNDLW, ncol, nlayers), f32)
 
@@ -1840,7 +1897,7 @@ def swrad_prep_batch(*, p3d, p8w, t3d, t8w, dz8w,
                      f_qc=True, f_qr=True, f_qi=True, f_qs=True, f_qg=True,
                      yr, julian, mp_physics=0, g=9.81,
                      sf_surface_physics=2, spectral_albedo=None, subcolumn_generator=None, trace_gas_overrides=None,
-                     rrtmg_cloud_optics_form="wrf_461"):
+                     rrtmg_cloud_optics_form="wrf_461", cloud_sizes=None):
     """Column-vectorized twin of :func:`swrad_prep` (bitwise per column).
 
     Day contract: takes PRE-GATHERED day columns and raises ValueError
@@ -1938,7 +1995,8 @@ def swrad_prep_batch(*, p3d, p8w, t3d, t8w, dz8w,
     inflgsw, iceflgsw, recloud1d, reice1d, resnow1d, qs1d, qi1d = \
         _effective_radii_b(np, icloud, has_reqc, has_reqi, has_reqs,
                            hb(t3d), cldfra_h, xland_h, hb(re_cloud),
-                           hb(re_ice), hb(re_snow), hb(qi3d), qs1d, qi1d, sw_cloud_fallback=fork_cloud)
+                           hb(re_ice), hb(re_snow), hb(qi3d), qs1d, qi1d, sw_cloud_fallback=fork_cloud,
+                           sizes=cloud_sizes)
 
     coszen = coszrs
     scon = (solcon * (_ONE - obscur).astype(f32)).astype(f32)
@@ -2019,7 +2077,7 @@ def swrad_prep_batch(*, p3d, p8w, t3d, t8w, dz8w,
             np, iceflgsw, inflgsw, qc1d, qi1d, qs1d, cldfra1d, hb(pdel),
             hb(tlay[:, :kte]), g, xland_h, xice_h, snow_h,
             recloud1d, reice1d, resnow1d,
-            cloud_form=rrtmg_cloud_optics_form)
+            cloud_form=rrtmg_cloud_optics_form, sizes=cloud_sizes)
     taucld_h = np.zeros((NBNDSW, ncol, nlay), f32)
     ssacld_h = np.ones((NBNDSW, ncol, nlay), f32)
     asmcld_h = np.zeros((NBNDSW, ncol, nlay), f32)

@@ -80,8 +80,11 @@ def test_the_documented_switch_reaches_history_through_fit_and_the_experiment_do
     assert shapes["SMOKE_SFC"] == (run.ny, run.nx)
 
 
-def test_the_cumulus_requirement_named_in_the_example_is_real(tmp_path):
-    block = dict(documented_block())
-    block.pop("chem_conv_tr")
-    with pytest.raises(Exception, match="chem_conv_tr"):
-        load_experiment(_fitted(tmp_path, block))
+def test_the_example_runs_under_the_starters_cumulus_scheme(tmp_path):
+    """Its storms carry the species (WRF's ``chem_conv_tr`` default); 0 turns that off."""
+    (tmp_path / "on").mkdir()
+    (tmp_path / "off").mkdir()
+    run = load_experiment(_fitted(tmp_path / "on", documented_block())).root.run
+    assert (run.cu_physics, run.chem_conv_tr, run.conv_tr_wetscav) == (1, 1, 1)
+    off = load_experiment(_fitted(tmp_path / "off", {**documented_block(), "chem_conv_tr": 0})).root.run
+    assert off.chem_conv_tr == 0

@@ -27,7 +27,10 @@ from types import MappingProxyType, SimpleNamespace
 
 import numpy as np
 
-REPO = Path(__file__).resolve().parents[1]
+TOOLS = Path(__file__).resolve().parent
+REPO = TOOLS.parent
+if REPO.name == "_own":  # an install keeps this folder in woof/_own (woof.own_folders)
+    REPO = REPO.parent.parent
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
@@ -875,7 +878,7 @@ def _source_identity() -> dict[str, object]:
         REPO / "woof/ingest/lateral_bc.py",
         REPO / "woof/ingest/prepared_cache.py",
         REPO / "woof/state_serialization_contract.py",
-        REPO / "tools/hrrr_single_domain_benchmark.py",
+        Path(__file__).resolve(),
     )
     missing = [str(path) for path in paths if not path.is_file()]
     if missing:
@@ -888,8 +891,10 @@ def _source_identity() -> dict[str, object]:
     # emits backslashes on Windows, which sealed caches keyed
     # ``woof\hrrr_forecast.py`` and made the reader refuse all ten.
     source_sha256 = {
-        path.relative_to(REPO).as_posix(): _sha256(path) for path in paths
+        path.relative_to(REPO).as_posix(): _sha256(path) for path in paths[:-1]
     }
+    # Named as in the source tree wherever this install keeps it.
+    source_sha256["tools/hrrr_single_domain_benchmark.py"] = _sha256(paths[-1])
     # Three real installs, three identities -- resolved in one shared
     # place (woof.runtime_manifest.provenance).  This used to be a
     # sealed-manifest branch and an unguarded `git rev-parse` with the
@@ -1241,7 +1246,7 @@ _NATIVE_HRRR_NAMELIST_CONTRACTS = MappingProxyType({
         "dynamics": MappingProxyType({
             "km_opt": 4.0,
             "diff_6th_opt": 2.0,
-            "diff_6th_factor": 0.08,
+            "diff_6th_factor": 0.12,  # hrrr_wrf.nl &dynamics, as the suite runs it
             "diff_6th_slopeopt": 1.0,
         }),
     }),
@@ -1468,7 +1473,8 @@ _NATIVE_HRRR_RUNTIME_SWITCHES = MappingProxyType({
 })
 
 from woof.ingest.microphysics_cold_start import (
-    cold_start_seeded_numbers, source_absent_microphysics,
+    cold_start_ndcnst_numbers, cold_start_seeded_numbers,
+    source_absent_microphysics,
 )
 
 # Compatibility views for old receipt callers. The species/default authority is
@@ -2330,9 +2336,16 @@ def _experiment_tables(
                 raise ValueError(f"{name} override must be boolean")
             raw["shared"][name] = value
     from woof.physics_source_defaults import (
-        MP_SCOPED_RECIPE_SETTINGS, recipe_physics_defaults,
-        recipe_root_defaults, with_recipe_root_defaults)
-    defaults = recipe_physics_defaults("hrrr")
+        LAND_SCOPED_RECIPE_SETTINGS, MP_SCOPED_RECIPE_SETTINGS,
+        recipe_physics_defaults, recipe_root_defaults,
+        with_recipe_root_defaults)
+    # HRRR's RUC land settings follow the suite's land scheme, as in every
+    # other door (physics_source_defaults.land_scoped_defaults).
+    defaults = {
+        name: value for name, value in recipe_physics_defaults("hrrr").items()
+        if name not in LAND_SCOPED_RECIPE_SETTINGS
+        or name in ("usemonalb", "rdlai2d")
+        or int(switches["sf_surface_physics"]) in LAND_SCOPED_RECIPE_SETTINGS[name]}
     for name, value in defaults.items():
         if name in ("usemonalb", "rdlai2d"):
             # 3e5245839, development branch: prescribed monthly fields have
@@ -2739,8 +2752,8 @@ def _initial_hrrr_microphysics_receipt(
     seeded_numbers = cold_start_seeded_numbers(cfg)
     closure = (initialization.get("cold_start_moment_closure")
                if seeded_numbers else None)
-    from woof.ingest.handover_numbers import closure_active as _hn1_active
-    morrison_hn1 = int(cfg.mp_physics) == 10 and _hn1_active(cfg)
+    from woof.ingest.handover_numbers import MORRISON_FAMILY_NUMBERS
+    ndcnst_numbers = cold_start_ndcnst_numbers(cfg)
     # Numbers the source itself published (HRRR's own NCONCD, NCCICE and
     # SPNCR, woof.preparation_assets.HRRR_START_EXTRAS) are installed by
     # initialize_real from the analysis; they are not source-absent.
@@ -2763,7 +2776,7 @@ def _initial_hrrr_microphysics_receipt(
                                   "all_finite_at_or_above_zero": True}
             numbers[name] = {"carried_from_source": carried_numbers[name]}
             continue
-        if morrison_hn1 and name == "nc":
+        if name in ndcnst_numbers:
             # Correct-mode HN1 (woof.ingest.handover_numbers): Morrison's
             # droplet number starts at the scheme's own NDCNST diagnostic
             # everywhere (morrison.cu nc3d = NDCNST*1e6/rho), not zero.
@@ -2779,7 +2792,7 @@ def _initial_hrrr_microphysics_receipt(
             continue
         if name in seeded_numbers:
             mass_name, seed_key = seeded_numbers[name]
-            label = (f"native HRRR selection {selection_label!r} Thompson "
+            label = (f"native HRRR selection {selection_label!r} "
                      f"number moment {name}")
             mass = getattr(state, mass_name, None)
             if (value is None or dtype != np.dtype(np.float32)
@@ -2797,7 +2810,7 @@ def _initial_hrrr_microphysics_receipt(
                     (~has_mass | ((value > 0) & (value < np.inf))).all())):
                 raise ValueError(
                     f"{label} must be finite and above zero where "
-                    f"{mass_name} is above zero, as real.exe seeds it")
+                    f"{mass_name} is above zero, as its start seeds it")
             seeded_cells = int(scalar(has_mass.sum()))
             seed = (closure.get(seed_key)
                     if isinstance(closure, Mapping) else None)
@@ -2852,11 +2865,19 @@ def _initial_hrrr_microphysics_receipt(
                     "all_exact_expected": True,
                 }
             )
-    if morrison_hn1:
+    if ndcnst_numbers:
         number_policy = (
             "correct-mode HN1 Morrison: nc at the NDCNST droplet number; "
             "QNRAIN/QNICE/QNSNOW/QNGRAUPEL exact zero where the paired mass "
             "is zero and closed from it where it is above zero")
+    elif seeded_numbers and int(cfg.mp_physics) in MORRISON_FAMILY_NUMBERS:
+        # mp=11 and 40: every number, the transported droplet number with
+        # them, is Morrison's own closure, not a real.exe maker.
+        number_policy = (
+            "correct-mode HN1 Morrison: "
+            + "/".join(sorted(seeded_numbers))
+            + " exact zero where the paired mass is zero and closed from it "
+            "where it is above zero")
     elif seeded_numbers:
         makers = {"nc": "make_DropletNumber", "nr": "make_RainNumber",
                   "ni": "make_IceNumber",
@@ -3046,7 +3067,8 @@ def _crop_horizontal_snapshot(snapshot, *, y0, y1, x0, x1,
         valid_time=snapshot.valid_time,
         levels_hpa=np.array(snapshot.levels_hpa, copy=True),
         fields=cropped,
-        withheld_fields=dict(getattr(snapshot, "withheld_fields", None) or {}))
+        withheld_fields=dict(getattr(snapshot, "withheld_fields", None) or {}),
+        condensate_in_pressure=bool(getattr(snapshot, "condensate_in_pressure", False)))
 
 
 def _crop_boundary_static(static, *, y0, y1, x0, x1, full_shape):
@@ -3136,7 +3158,9 @@ def _detach_mapped_snapshot(met):
         fields=fields,
         # A boundary strip that asks for a withheld field is refused with
         # the decoder's reason, as the start state is.
-        withheld_fields=dict(getattr(met, "withheld_fields", None) or {}))
+        withheld_fields=dict(getattr(met, "withheld_fields", None) or {}),
+        # A strip's dry air is weighed as the start state's is.
+        condensate_in_pressure=bool(getattr(met, "condensate_in_pressure", False)))
 
 
 def _map_boundary_snapshot(
@@ -3507,6 +3531,11 @@ def _initialize_state(
             workers=host_step_workers(preprocess_backend))
     if physical_output is not None:
         physical_output.write(met)
+    if water_temperature_statics is not None:
+        from woof.ingest import ice_share
+        met = ice_share.given(
+            met, grid, dc.run, source=ice_share.HRRR_NATIVE, lake=water_temperature_statics.lake,
+            land=water_temperature_statics.land, policy=water_temperature_statics.policy, receipt=mapping_report)
     started = time.perf_counter()
     coord = make_vertical_coord(
         dc.run.nz, hybrid_opt=dc.run.hybrid_opt, etac=dc.run.etac,
@@ -3737,7 +3766,8 @@ def _write_chained_head(
     from woof.hrrr_prepared_bundle import (
         HrrrBundleError, publish_hrrr_bundle_head)
     from woof.ingest.boundary_stream import PreparedTreeWriter
-    from woof.ingest.hrrr_physics import resolve_prepared_noah_surface
+    from woof.ingest.hrrr_physics import (
+        resolve_prepared_noah_surface, start_land_state)
     from woof.ingest.preprocess_backend import preprocess_reports_identity
     from woof.ingest.soil import soil_temperature_repair_proof
 
@@ -3769,7 +3799,8 @@ def _write_chained_head(
     # The same surface call the one-shot writer makes, on the same start
     # state; it reads no boundary hour.
     root_surface = resolve_prepared_noah_surface(
-        root_met, dc.run, static, soil_mesh=soil_mesh)
+        root_met, dc.run, static, soil_mesh=soil_mesh,
+        land_state=start_land_state(grid, initial_snapshot.valid_time))
     soil_temperature_repair = soil_temperature_repair_proof(root_surface, grid)
     start_key = f"f{source_forecast_hours[0]:02d}"
     metadata = {
@@ -4103,7 +4134,8 @@ def _write_posted_head(
     from woof.ingest.boundary_stream import (
         PreparedTreeWriter, as_posted_placeholder,
         input_plan_sha256)
-    from woof.ingest.hrrr_physics import resolve_prepared_noah_surface
+    from woof.ingest.hrrr_physics import (
+        resolve_prepared_noah_surface, start_land_state)
     from woof.ingest.preprocess_backend import preprocess_reports_identity
     from woof.ingest.soil import soil_temperature_repair_proof
 
@@ -4116,7 +4148,8 @@ def _write_posted_head(
     timing["posted_head_start_leads_wait"] = time.perf_counter() - started
 
     root_surface = resolve_prepared_noah_surface(
-        root_met, dc.run, static, soil_mesh=soil_mesh, surface=reused_surface)
+        root_met, dc.run, static, soil_mesh=soil_mesh, surface=reused_surface,
+        land_state=start_land_state(grid, initial_snapshot.valid_time))
     soil_temperature_repair = soil_temperature_repair_proof(root_surface, grid)
     start_key = f"f{source_forecast_hours[0]:02d}"
     metadata = {
@@ -4311,7 +4344,8 @@ def _start_seal(args, producer_report, source_hash_receipt, source_window):
     })
     receipt = args.pipeline_signals / "seal.json"
     process = subprocess.Popen([
-        sys.executable, str(REPO / "tools" / "seal_hrrr_native_bridge.py"),
+        # Beside this file: in an install REPO is site-packages, which has no tools folder of woof's.
+        sys.executable, str(TOOLS / "seal_hrrr_native_bridge.py"),
         "--root", str(args.bridge), "--receipt", str(receipt),
         "--source-manifest-sha256", args.source_manifest_sha256,
         "--decoder", str(args.pipeline_decoder),
@@ -4613,6 +4647,15 @@ def run(args):
         base_dir=Path(companion_source).parent)
     from woof.ingest.native_supplements import native_pressure_policy, require_native_pressure_field
     case_policy = native_pressure_policy(args.namelist_input, declared_case)
+    # HRRR's own lake ice, and the day's analysis for the lakes it holds
+    # frozen without a word of ice (woof.ingest.lake_ice).
+    from woof.case_data import gfs_preparation_policy
+    from woof.ingest.lake_ice import resolve_lake_ice_provider, start_choice
+    lake_ice = resolve_lake_ice_provider(
+        start_choice(gfs_preparation_policy(
+            declared_case, experiment_tables.get("ingest"),
+            source=str(companion_source))["lake_ice"], source_id="noaa-hrrr-native"),
+        model_start_time, where=f"the start {model_start_time:%Y-%m-%d %H} UTC")
     if args.prepared_cache is None or not args.prepared_cache.exists():
         if args.pipeline_series is not None:
             from tools.hrrr_pipeline import _parse_series
@@ -4711,6 +4754,7 @@ def run(args):
         "trace_gas_overrides": trace_gas_overrides,
         "preparation_case_policy": case_policy,
         "water_temperature_overlay": water_overlay_binding,
+        "lake_ice": lake_ice.choice,
         # Present only for a tree configuration carrying [perturbation];
         # absent, the identity is byte-for-byte what it always was.
         **({"initial_perturbation": initial_perturbation}
@@ -5230,6 +5274,11 @@ def run(args):
                     state_backend=(
                         "preprocess" if args.prepare_only else "cuda"),
                     physical_input=initial_physical, physical_output=physical_output)
+                if lake_ice.wants_analysis:
+                    from woof.ingest.lake_ice import freeze_start
+                    met, mapping["lake_ice"] = freeze_start(
+                        met, lake_ice, grid=grid, lake=water_statics.lake,
+                        dx_m=float(dc.run.dx), where="domain 1")
             f00_job_finished = time.perf_counter()
             if not preprocess_is_cuda:
                 preprocess_worker_budget.record(
@@ -5793,14 +5842,16 @@ def run(args):
                 seal_process = None
 
             from woof.ingest.prepared_cache import write_prepared_cache
-            from woof.ingest.hrrr_physics import resolve_prepared_noah_surface
+            from woof.ingest.hrrr_physics import (
+                resolve_prepared_noah_surface, start_land_state)
             from woof.ingest.preprocess_backend import (
                 preprocess_reports_identity)
 
             # The cache and fresh forecast consume the very same solved
             # surface, including the declared sub-source-cell soil treatment.
             root_surface = resolve_prepared_noah_surface(
-                root_met, dc.run, static, soil_mesh=soil_mesh)
+                root_met, dc.run, static, soil_mesh=soil_mesh,
+                land_state=start_land_state(grid, initial_snapshot.valid_time))
             canonical_surface = root_surface.fields
             # real.exe's TSLB reasonableness rebuild and the snow-covered
             # rebuild beside it, recorded only when one touched a land column, so a healthy cycle's cache and proof

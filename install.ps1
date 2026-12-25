@@ -20,7 +20,8 @@
 #      an older rustc without rustup stops with the version it needs;
 #   3. creates .venv if absent on free-threaded CPython 3.14t (see
 #      "Interpreter" below), installs the checkout's recast-woof-data,
-#      gpuwm-kernels and gpuwm-kernels-startup companions, then
+#      gpuwm-kernels, gpuwm-kernels-startup and recast-woof-rda
+#      companions, then
 #      installs -e ".[gpu-cuNN,render]" into it,
 #      where NN is the CUDA major this box's driver reports (CuPy
 #      ships one wheel per major and the wrong one dies at its first
@@ -632,18 +633,19 @@ function Install-PythonPackages {
             & $venvPython -m pip uninstall -y @cupyHave
         }
     }
-    # The engine pins its three companions (recast-woof-data, gpuwm-kernels,
-    # gpuwm-kernels-startup) to its own exact version, which PyPI does not
-    # carry before that version is published: all three come from this
+    # The engine pins its four companions (recast-woof-data, gpuwm-kernels,
+    # gpuwm-kernels-startup, recast-woof-rda) to exact versions, which PyPI does
+    # not carry before that version is published: all four come from this
     # checkout, as ci.yml installs them, or an unpublished checkout cannot
     # install at all (2.9.12 R11: the kernel companions resolved from PyPI).
+    # recast-woof-rda asks for woof of its own version in turn, so the two are named in one line.
     Say 'installing the matching recast-woof-data, gpuwm-kernels and gpuwm-kernels-startup companions from this checkout (editable)'
     Invoke-Step 'pip install recast-woof-data gpuwm-kernels gpuwm-kernels-startup' {
         & $venvPython -m pip install @preferBinary -e recast-woof-data -e gpuwm-kernels -e gpuwm-kernels-startup
     }
-    Say "installing woof with the [$gpuExtra,render] extras (editable)"
+    Say "installing woof with the [$gpuExtra,render] extras, and recast-woof-rda (editable)"
     Invoke-Step 'pip install' {
-        & $venvPython -m pip install @preferBinary -e ".[$gpuExtra,render]"
+        & $venvPython -m pip install @preferBinary -e recast-woof-rda -e ".[$gpuExtra,render]"
     }
 }
 

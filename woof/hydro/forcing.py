@@ -127,6 +127,9 @@ class PreparedCatchmentForcing:
                            np.int32(humidity=="mixing_ratio"), output, status)
         self._grid = ((n+127)//128,)
 
+    #: Brings the run totals up to date before each interval (:func:`_run_totals`).
+    _refresh_rain = None
+
     @staticmethod
     def _numerics():
         from woof import numerics
@@ -135,6 +138,8 @@ class PreparedCatchmentForcing:
     def advance(self, dt_seconds, *, stream=None):
         if dt_seconds <= 0:
             raise ValueError("forcing interval must be positive")
+        if self._refresh_rain is not None:
+            self._refresh_rain()
         self._kernel(self._grid, (128,), self._arguments+(float(dt_seconds),), stream=stream)
 
 
@@ -196,6 +201,27 @@ def _parent_field(path, *, state, physics, components):
     return value
 
 
+def _run_totals(state,physics,accumulators):
+    """The accumulators of a parent that empties its buckets (bucket_mm), as run totals beside them.
+
+    An emptied bucket would reach the catchments as an interval of negative rain. Returns the accumulators and
+    None where the parent empties nothing, else totals of the forcing's own and the call that updates them.
+    """
+    from woof.core.bucket_totals import size_of,whole_of
+    if size_of(state) is None:
+        return accumulators,None
+    micro=getattr(physics,"microphysics",None)
+    live={"rainc":getattr(physics,"rainc",None),"rainnc":getattr(micro,"rainnc",None)}
+    names=tuple(next((name for name,array in live.items() if array is a),None) for a in accumulators)
+    totals=tuple(a if name is None else a.copy() for name,a in zip(names,accumulators))
+    def refresh():
+        for name,total,a in zip(names,totals,accumulators):
+            if name is not None:
+                total[...]=whole_of(state,name,a)
+    refresh()
+    return totals,refresh
+
+
 def prepare_parent(*, settings, options, state, physics, device_id, mode, components):
     """Optional meteorological aggregation of explicitly named parent fields.
 
@@ -219,18 +245,21 @@ def prepare_parent(*, settings, options, state, physics, device_id, mode, compon
     def field(path):
         return _parent_field(path,state=state,physics=physics,components=components)
     parent={key:field(path) for key,path in options["parent_fields"].items()}
-    accumulators=baseline=None
+    accumulators=baseline=refresh=None
     if options.get("rain_accumulators"):
         if options.get("rain_baseline")!="at_prepare":
             raise ValueError("parent cumulative rain requires explicit rain_baseline='at_prepare'")
         accumulators=tuple(field(path) for path in options["rain_accumulators"])
         if len(accumulators) not in (1,2):
             raise ValueError("parent rain requires one or two cumulative-mm fields")
+        accumulators,refresh=_run_totals(state,physics,accumulators)
         baseline=tuple(a.copy() for a in accumulators)
-    return PreparedCatchmentForcing(parent,fabric.arrays["weights_offsets"],
+    prepared=PreparedCatchmentForcing(parent,fabric.arrays["weights_offsets"],
         fabric.arrays["weights_indices"],fabric.arrays["weights"],
         identity={"fabric":fabric.restart_identity,"catchment_ids":list(fabric.catchment_ids),
                   "parent_fields":options["parent_fields"],
                   "rain_accumulators":options.get("rain_accumulators")},
         time_origin=options["time_origin"],rain_accumulators=accumulators,
         rain_baseline=baseline,humidity=options.get("humidity","specific_humidity"))
+    prepared._refresh_rain=refresh
+    return prepared

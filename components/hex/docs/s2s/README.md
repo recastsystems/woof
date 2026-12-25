@@ -16,6 +16,13 @@ policy: on for every ensemble with more than one output member
 ensembles enable both. Their amplitudes, scales and taper use the shared stochastic defaults.
 Each card holds up to four
 members in separate CUDA streams, within the existing co-tenancy admission.
+The physics is MPAS-A's `convection_permitting` suite with New Tiedtke
+convection in place of its Grell-Freitas, which warms the suite's upper tropics
+by about 2 K at 200-400 hPa over the first two weeks; New Tiedtke holds them
+within 1 K over that time and cools the upper troposphere by about 2 K by
+days 25 to 30 ([measured](../declared-divergences.md)).
+`--physics-suite convection_permitting` runs the suite as MPAS-A
+has it, `--physics-row arwen` WOOF-ArWen's physics.
 Every visible card gets a queue. `--devices 0` restricts the queue to card 0.
 
 ```sh
@@ -118,15 +125,11 @@ all weather maps. Wheel builds include the S2S renderer in `woof/hex/libexec`.
 bridges, applies the current renderer extension in a private source copy, and records
 their hashes and the binary hash. The engine source stays read-only. A source
 wheel build can also use `GPUWM_HEX_ENGINE_SOURCE=PATH`; no runtime renderer
-environment override is needed for the resulting wheel. The accompanying
-[renderer patch](engine-patches/0001-rw-wrfbatch-s2s-window-scales.patch) adds
-S2S mean/anomaly scales and an `s2s-window` ABI token. The door refuses an older
-renderer that would paint Z500 or MSLP on its generic 0 to 100 scale.
-Apply the [global projection patch](engine-patches/0002-rw-wrfbatch-global-ensemble-projection.patch)
-after the scale patch. It pairs a global Robinson extent with its matching
-inverse raster transform. Without it, a degree extent is sampled as metres
-and the map becomes a nearly constant equatorial fill. The door also requires
-its `global-ensemble-projection` ABI token.
+environment override is needed for the resulting wheel. The door refuses a
+renderer without the `s2s-window` ABI token, which would paint Z500 or MSLP on
+its generic 0 to 100 scale, and one without `global-ensemble-projection`, which
+samples a global degree extent as metres and draws a nearly constant
+equatorial fill.
 
 Products include every complete seven-day window and complete weeks 1–2,
 3–4 and 5–6 windows. A 30-day run does not contain weeks 5–6. Window means

@@ -45,6 +45,27 @@ def test_workers_are_bounded_by_host_memory():
     assert companion_compose_workers(None, available_bytes=4096 * GiB, cpus=24) == 24
 
 
+def test_a_valid_time_is_priced_over_the_domain_it_is_read_over():
+    """The engine reads the companion over the domain: 3 km 200 x 160 held 1.6 GB, the whole US 11.3 GB."""
+    from types import SimpleNamespace
+
+    from woof.mapped_direct import companion_time_bytes, grids_ground_km2
+
+    grid = SimpleNamespace(e_we=201, e_sn=161, dx=3000.0, dy=3000.0)
+    small = grids_ground_km2((grid, SimpleNamespace(e_we=101, e_sn=101, dx=1000.0, dy=1000.0)))
+    assert small == pytest.approx(291249.0)
+    # What was measured fits in the price, and the whole-US price is its ceiling.
+    for ground, held in ((0.09e6, 1.56e9), (0.47e6, 1.59e9), (2.2e6, 2.59e9), (6.5e6, 5.61e9), (12.1e6, 10.31e9)):
+        assert held < companion_time_bytes(ground) <= COMPANION_TIME_BASE_BYTES
+    assert companion_time_bytes(None) == companion_time_bytes(30e6) == COMPANION_TIME_BASE_BYTES
+    # Files read without a domain are read whole.
+    assert grids_ground_km2(None) is None and grids_ground_km2((object(),)) is None
+    # A 30 GB host composes several valid times of that domain at once, where it held one.
+    host = dict(available_bytes=25 * GiB, cpus=24)
+    assert companion_compose_plan(8, **host)[0] == 1
+    assert companion_compose_plan(8, ground_km2=small, **host)[0] >= 4
+
+
 def test_the_go_door_reads_the_host_headroom(monkeypatch):
     from woof.ingest import preparation_workers
 
@@ -132,7 +153,7 @@ def test_the_preparation_takes_the_lead_batched_decode():
     stage = stage[:stage.index("decode_seconds = time.perf_counter() - decode_started")]
     assert "_companion_lead_batches(" in stage
     assert "companion_compose_plan(" in stage
-    assert "len(lead_batches), preprocess_workers)" in stage
+    assert "len(lead_batches), preprocess_workers, ground_km2=grids_ground_km2(grids))" in stage
 
 
 def test_valid_times_run_side_by_side_only_as_memory_holds():
@@ -200,7 +221,7 @@ def _posted_companion(tmp_path, leads=(0, 1, 2)):
     posted = object.__new__(_PostedMappedSource)
     posted.__dict__.update(
         fetch_root=root, leads=tuple(leads), markers={}, lead_of={}, expected={}, role_of={}, parts_of={},
-        carried_any=False, source_format="grib2", primary=tuple(member),
+        carried_any=False, grids=None, source_format="grib2", primary=tuple(member),
         supplements={"in_band_surface": tuple(surface), "companion": tuple(companion)},
         companion_roles=mapped_direct._companion_roles(composition))
     posted._read_plan()
@@ -234,7 +255,7 @@ def test_an_as_posted_companion_batch_composes_one_lead_per_engine(tmp_path, mon
     posted.workers, posted.decode_memory_budget_bytes, posted.batches = None, None, []
     posted.decode_seconds = 0.0
     calls, kept = [], []
-    monkeypatch.setattr(mapped_direct, "companion_compose_plan", lambda leads, requested=None: (2, 3))
+    monkeypatch.setattr(mapped_direct, "companion_compose_plan", lambda leads, requested=None, **_: (2, 3))
     posted._decode_leads = lambda start, end, ordinal, workers: calls.append((start, end, ordinal, workers)) or (
         start, end)
     posted._keep_batch = kept.append

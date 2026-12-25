@@ -347,7 +347,7 @@ def test_da_recoupling_preserves_native_les_carriers(monkeypatch, tmp_path):
     def recouple(path, **options):
         calls.append(options)
         return SimpleNamespace(scalars=np.full((3, 2, 4), 17, np.float32)), saved, {}
-    pytest.importorskip('netCDF4').Dataset(str(args.da_analysis), 'w').close()
+    pytest.importorskip('netCDF4').Dataset(str(args.da_analysis), 'w').close()   # the restart opens the file
     monkeypatch.setattr(cycling.contract, 'recouple_da_cycling', recouple)
     result, receipt = recouple_analysis(args, layout, inputs, work_dir=tmp_path)
     np.testing.assert_array_equal(result[3].scalars[:3], 17)

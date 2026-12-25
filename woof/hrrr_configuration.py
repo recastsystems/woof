@@ -88,6 +88,10 @@ def resolve_root_experiment(*, target, vertical, namelist_input, start_time,
         # while `woof sim` ran the fork pair (lane review, 2026-10-06).
         from woof.physics_source_defaults import fill_omitted_generation_selectors
         fill_omitted_generation_selectors(raw, raw.get("fetch"))
+        if raw.get("fetch") is not None:
+            from woof.written_settings import fill_omitted_physics
+            fill_omitted_physics(raw, source=raw["fetch"].get("source"),
+                                 where=authority)
         # Prepared meteorological identity is independent of execution capacity
         # and fetch hints. The caller keeps these in its unchanged launch config.
         raw.pop("fetch", None)

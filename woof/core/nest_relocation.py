@@ -1023,10 +1023,20 @@ def donor_alignment_check(*, source_state, target_state,
     instrument stays armed there: a wrong shift still breaks the
     interior bitwise equality.  Zero keeps the exact historical
     whole-overlap comparison.
+
+    A child that has a nest of its own under two-way feedback carries that
+    nest's base (pb, alb, phb, mub) under the nest's footprint.  The
+    placement invariant is a statement about the base the child was prepared
+    with, which it keeps on the host from its first base feedback on
+    (:func:`woof.state_serialization_contract.retain_feedback_setup`), so
+    that is what is compared for those fields.
     """
+    own_base = getattr(source_state, "_setup_feedback_base", None) or {}
     fields: dict[str, object] = {}
     for name in _DONOR_ALIGNMENT_FIELDS:
-        source = getattr(source_state, name, None)
+        source = own_base.get(name)
+        if source is None:
+            source = getattr(source_state, name, None)
         target = getattr(target_state, name, None)
         if source is None or target is None:
             continue
@@ -1089,9 +1099,12 @@ class HostStateSnapshot:
     the tests assert rather than assume.
     """
 
-    def __init__(self, arrays, *, pinned: bool):
+    def __init__(self, arrays, *, pinned: bool, prepared_base=None):
         self._arrays = dict(arrays)
         self._pinned = bool(pinned)
+        #: The state's own host copies of the base it was prepared with, when
+        #: a nest inside it has fed another one back (donor_alignment_check).
+        self._setup_feedback_base = dict(prepared_base) if prepared_base else None
 
     def __getattr__(self, name):
         arrays = object.__getattribute__(self, "_arrays")
@@ -1151,7 +1164,9 @@ def snapshot_state_to_host(state, attrs, *, pin: bool = True
             arrays[name] = host
         else:
             arrays[name] = np.array(value, copy=True)
-    return HostStateSnapshot(arrays, pinned=pinned)
+    return HostStateSnapshot(
+        arrays, pinned=pinned,
+        prepared_base=getattr(state, "_setup_feedback_base", None))
 
 
 def release_state_arrays(state) -> dict[str, object]:
@@ -1233,6 +1248,54 @@ def release_state_arrays(state) -> dict[str, object]:
         "host_arrays": int(host_arrays),
         "cumulus_workspace_bytes": int(cumulus_workspace_bytes),
     }
+
+
+def _owned_device_bytes(obj) -> int:
+    """Device bytes ``obj``'s own attributes hold outright (views cost nothing)."""
+    total = 0
+    for value in vars(obj).values():
+        if (hasattr(value, "__cuda_array_interface__")
+                and getattr(value, "base", None) is None):
+            total += int(value.nbytes)
+    return total
+
+
+#: What a second copy of the child is allowed beyond its own arrays: the
+#: physics driver's workspaces and the transplant's temporaries are not all
+#: attributes of the state, so the copy is priced at 1.5 times what the state
+#: and its driver hold, plus 256 MiB.
+SECOND_COPY_FACTOR = 1.5
+SECOND_COPY_HEADROOM_BYTES = 256 * 2**20
+
+
+def choose_staging(state, *, free_bytes: int | None = None) -> tuple[str, dict]:
+    """``"device"`` when the card holds a second copy of the child, else ``"host"``.
+
+    Host staging copies the child's state to host memory and back at every
+    move, so a card that fits the tree could move a nest; a card with room
+    for both copies paid that round trip for nothing.  The second copy is
+    priced from the arrays the outgoing child holds (state, chemistry and
+    physics driver), against the card's free bytes plus what the memory pool
+    already holds free.
+    """
+    own = _owned_device_bytes(state)
+    for part in ("chem", "physics"):
+        holder = getattr(state, part, None)
+        if holder is not None and hasattr(holder, "__dict__"):
+            own += _owned_device_bytes(holder)
+    need = int(own * SECOND_COPY_FACTOR) + SECOND_COPY_HEADROOM_BYTES
+    if free_bytes is None:
+        try:
+            import cupy as cp
+
+            free, _total = cp.cuda.runtime.memGetInfo()
+            free_bytes = int(free) + int(cp.get_default_memory_pool().free_bytes())
+        except Exception as error:  # no card to ask: the road that needs none
+            return "host", {"chosen": "host", "second_copy_bytes": need,
+                            "why": f"free memory not readable ({type(error).__name__})"}
+    mode = "device" if need <= int(free_bytes) else "host"
+    return mode, {"chosen": mode, "second_copy_bytes": need,
+                  "free_bytes": int(free_bytes)}
 
 
 def _device_used_bytes():
@@ -1523,9 +1586,16 @@ def relocate_child(child_node, *, i_parent_start: int, j_parent_start: int,
         state_digest = (live_state_sha256 if reconstruction is None
                         else reconstruction.state_digest)
 
-    if staging not in ("device", "host"):
+    if staging not in ("device", "host", "auto"):
         raise RelocationRefusal(
-            f"staging must be 'device' or 'host', got {staging!r}")
+            f"staging must be 'device', 'host' or 'auto', got {staging!r}")
+    auto_price = None
+    if staging == "auto":
+        if reconstruction is not None:
+            staging, auto_price = "host", {
+                "chosen": "host", "why": "bounded streamed reconstruction"}
+        else:
+            staging, auto_price = choose_staging(child_node.state)
     if reconstruction is not None and staging != "host":
         raise RelocationRefusal("bounded streamed reconstruction requires host staging")
     parent_node = child_node.parent
@@ -1725,6 +1795,7 @@ def relocate_child(child_node, *, i_parent_start: int, j_parent_start: int,
     used_after_rebuild = _device_used_bytes()
     staging_receipt: dict[str, object] = {
         "mode": staging,
+        **({} if auto_price is None else {"auto": auto_price}),
         "device_pool_used_bytes": {
             "steady_state_before": used_steady,
             "after_release": used_after_release,
@@ -1745,12 +1816,16 @@ def relocate_child(child_node, *, i_parent_start: int, j_parent_start: int,
             "snapshot_pinned": bool(source_state.pinned),
             "released": released,
         })
+    elif auto_price is not None:
+        staging_receipt["note"] = (
+            "in-device transplant: the card held a second copy of the "
+            "child, so the state was not copied to the host and back")
     else:
         staging_receipt["note"] = (
             "in-device transplant: the incoming child is allocated while "
             "the outgoing one is resident, so peak child residency is "
-            "transiently doubled; staging='host' is the production path "
-            "and the default")
+            "transiently doubled; staging='auto' takes this road only when the "
+            "card holds both")
     # WRF's start_domain seeds the RK time-t copies from the interpolated
     # state; after the stamp the current fields have changed, so the seeds
     # must be taken again or the first substep would read the cold-start
@@ -1895,6 +1970,12 @@ def relocate_child(child_node, *, i_parent_start: int, j_parent_start: int,
         donor_alignment=alignment)
     segment = (base_segment(old_dc) if segment is None else segment)
     segment = segment.append(record)
+    if auto_price is not None and staging == "device" and source_state is not None:
+        # The outgoing child is no longer the node's.  Its arrays and its
+        # driver are released as the host road releases them: the driver and
+        # a cumulus adapter can hold each other, and only an explicit release
+        # gives that workspace back.
+        staging_receipt["released_after_move"] = release_state_arrays(source_state)
     return {
         "contract": RELOCATION_CONTRACT,
         "plan": plan.to_json(),

@@ -606,7 +606,7 @@ def prepare_acoustic_substep_launch(state: DomainState, cfg: RunConfig,
         mu_name = "advance_mu_th"
         mu_map_args = ()
     from woof.core import arwen_plus_acoustic as _arwen_plus
-    if mu_name == "advance_mu_th_msf" and _arwen_plus.enabled():
+    if mu_name == "advance_mu_th_msf" and _arwen_plus.enabled(cfg):
         mu_kernel = _arwen_plus.get_acoustic_kernel(mu_name)
     else:
         mu_kernel = get_kernel("acoustic", mu_name, (nz, ny, nx))
@@ -731,7 +731,7 @@ def prepare_acoustic_substep_launch(state: DomainState, cfg: RunConfig,
         head, tail = mu_args[:28], mu_args[28:]
         fast_grid = ((ny * nx + _FAST_COLUMN_THREADS - 1) // _FAST_COLUMN_THREADS,)
         fast_block = (_FAST_COLUMN_THREADS,)
-        fast_kernel = (_arwen_plus.get_acoustic_kernel if _arwen_plus.enabled()
+        fast_kernel = (_arwen_plus.get_acoustic_kernel if _arwen_plus.enabled(cfg)
                        else lambda name: get_kernel("acoustic", name))
         fast_mu = (fast_kernel("advance_mu_th_msf_fast"),
                    head + (rf_cache, np.int32(1)) + tail,

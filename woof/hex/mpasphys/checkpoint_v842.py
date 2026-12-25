@@ -13,10 +13,16 @@ import time
 
 import numpy as np
 
+from .. import checkpoint_io
 from .moving_v842 import DYCORE_POOLS, MovingRoute, TIME_FORMAT, _write_sealed, load_carrier, out_of_band_on
 
 #: Physics manager words a run sets once from its own start (manager.F physics_run_init): the start hour.
 CLOCK_START_WORDS = ('mpas_atmphys_manager.gmt',)
+
+#: Words of the history that hold their last value until the next radiation call.  No scheme reads them back and the
+#: Registry's restart stream leaves them out.  THE BREAKAGE THIS PREVENTS: a run continued between two radiation calls
+#: wrote a cloud fraction of zero everywhere until the next one (convection_permitting at 3 km, 2026-12-21).
+HELD_OUTPUT_WORDS = (('diag_physics', 'cldfrac'),)
 
 
 def persistent_names(config):
@@ -32,6 +38,7 @@ def persistent_names(config):
     from ..physics_suites import load_table
     slots = load_table().get(getattr(config, 'table_key', 'mpasphys_v842'), {}).get('slots', {})
     names = {('tend_physics', name) for name in getattr(config, 'held_mynn_rates', ())}
+    names.update(HELD_OUTPUT_WORDS)
     for slot, scheme in (getattr(config, 'selectors', None) or {}).items():
         if not config.active(slot):
             continue
@@ -70,6 +77,13 @@ def rank_continuation(session):
                 clock_start=clock,
                 iau_window=None if window is None else window.checkpoint_state())
 
+def start_hour(valid_time, seconds):
+    """The hour of day a physics clock that has run ``seconds`` at ``valid_time`` began at (manager.F:457-463)."""
+    begun = datetime.strptime(str(valid_time).strip(), TIME_FORMAT) - timedelta(seconds=float(seconds))
+    f = np.float32
+    return f(f(f(begun.hour) + f(f(begun.minute)/f(60))) + f(f(begun.second)/f(3600)))
+
+
 def _seconds(hours):
     values = [Fraction(value.strip()) * 3600 for value in str(hours).split(',')]
     result = tuple(sorted({Fraction(round(value)) for value in values}))
@@ -77,6 +91,22 @@ def _seconds(hours):
             or any(abs(value-round(value)) > Fraction(1, 10**9) for value in values)):
         raise ValueError('--checkpoint-hours needs positive integral-second boundaries')
     return result
+
+
+def _changed_entries(held, now, limit=6):
+    """The entries that differ between two JSON documents, by path, with both values: what a refusal must name."""
+    found = []
+
+    def walk(old, new, where):
+        if isinstance(old, dict) and isinstance(new, dict):
+            for key in sorted(set(old) | set(new)):
+                if old.get(key) != new.get(key):
+                    walk(old.get(key), new.get(key), f'{where}/{key}')
+        else:
+            found.append(f'{where or "/"}: checkpoint {str(old)[:80]!r}, now {str(new)[:80]!r}')
+
+    walk(held, now, '')
+    return '; '.join(found[:limit]) + (f'; and {len(found) - limit} more' if len(found) > limit else '')
 
 
 def _identity(inputs):
@@ -129,6 +159,9 @@ class CheckpointRoute(MovingRoute):
     checkpoint_seconds: tuple = ()
     cli_restart: bool = False
     da_analysis: bool = False
+    #: That analysis, for its ground (``restore_physics``), and what was read of it.
+    analysis_file: str | None = None
+    ground_receipt: dict | None = None
     checkpoint_dt: str | None = None
     checkpoint_identity: dict | None = None
     checkpoint_physics: dict | None = None
@@ -158,6 +191,13 @@ class CheckpointRoute(MovingRoute):
     #: The restart stream's output alarm (seconds, filename template), when this correct-mode run writes native
     #: restart files: each one gets its continuation sealed beside it (``restart_instants``).
     restart_output: tuple | None = None
+    #: The run keeps rolling checkpoints (woof.hex.rolling_checkpoint): no --checkpoint-hours named a schedule.
+    rolling: bool = False
+    #: This route exists for its rolling checkpoints alone: the run is a plain one and takes the plain run's paths.
+    rolling_only: bool = False
+    _rolling_seconds: frozenset = field(default=frozenset(), init=False, repr=False)
+    _rolling_files: object = field(default=None, init=False, repr=False)
+    _identity_pending: Future | None = field(default=None, init=False, repr=False)
     _checkpoint_writer: ThreadPoolExecutor | None = field(default=None, init=False, repr=False)
     _checkpoint_pending: Future | None = field(default=None, init=False, repr=False)
 
@@ -166,6 +206,17 @@ class CheckpointRoute(MovingRoute):
         super().mark_restart(layout)
         if self.da_analysis:
             layout.configs['config_do_DAcycling'] = True
+
+    def restore_physics(self, session, layout, weights, mesh):
+        """The carried physics, then an analysis's own skin, soil and snow (cycle/analysed_ground)."""
+        receipt = super().restore_physics(session, layout, weights, mesh)
+        if self.da_analysis:
+            from ..cycle.analysed_ground import lay_native_ground
+            vapour = None
+            if weights is None and getattr(getattr(session, 'config', None), 'mode', 'exact') == 'correct':
+                vapour = np.asarray(self.carrier['state']['scalars'])[list(self.carrier['scalar_names']).index('qv'), 0]
+            self.ground_receipt = lay_native_ground(session.native, layout, self.analysis_file, vapour)
+        return receipt
 
     def resume_namelist(self, text):
         """A native restart's namelist already starts at the restart's valid time (MPAS restart semantics)."""
@@ -187,6 +238,11 @@ class CheckpointRoute(MovingRoute):
     def resolve_schedule(self, duration, dt, streams):
         """CLI --hours is the original end, not another duration after resume."""
         dt, duration = Fraction(str(dt)), Fraction(str(duration))
+        if self.rolling_only:
+            # A plain run: its own duration and streams, and the instants its rolling checkpoints take.
+            self.checkpoint_dt, self.restart_seals = str(dt), {}
+            self._roll(0, duration, dt)
+            return duration
         if dt > 0 and abs(duration/dt-round(duration/dt)) <= Fraction(1, 10**9):
             duration = round(duration/dt) * dt
         if not self.frame_from_cli:
@@ -221,6 +277,7 @@ class CheckpointRoute(MovingRoute):
                 raise ValueError('--checkpoint-hours must name outer-step boundaries within the forecast')
             if not self.fixed_mesh and boundary % Fraction(str(self.frame_seconds)):
                 raise ValueError('--checkpoint-hours must name outer-step history frames before the forecast end')
+        self._roll(offset, end, dt)
         self.restart_seals = {}
         if self.restart_output is not None:
             # MPAS rings the restart stream's alarm every interval from this run's start (a restart's start
@@ -232,6 +289,21 @@ class CheckpointRoute(MovingRoute):
                     self.restart_seals[instant] = template
                 instant += interval
         return duration
+
+    def _roll(self, start, end, dt):
+        if self.rolling:
+            from ..rolling_checkpoint import instants
+            self._rolling_seconds = frozenset(instants(start, end, dt))
+            self.checkpoint_seconds = tuple(sorted({*self.checkpoint_seconds, *self._rolling_seconds}))
+
+    def bind_plain(self, inputs, config):
+        """A plain run's identity for its rolling checkpoints, hashed beside the start (the arrays never change)."""
+        from .. import numerics
+        self.checkpoint_physics = json.loads(json.dumps(dict(config=config.receipt(), numerics=numerics.mode())))
+        self.persistent = persistent_names(config)
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='hex-checkpoint-identity')
+        self._identity_pending = pool.submit(_identity, inputs)
+        pool.shutdown(wait=False)
 
     def bind_inputs(self, inputs, config):
         began = time.perf_counter()
@@ -252,7 +324,8 @@ class CheckpointRoute(MovingRoute):
                 return value
             carried = self.restart_metadata.get('physics')
             if _scheme_identity(physics) != _scheme_identity(carried):
-                raise ValueError('native checkpoint physics configuration or numerics differ')
+                raise ValueError('native checkpoint physics configuration or numerics differ: '
+                                 + _changed_entries(_scheme_identity(carried or {}), _scheme_identity(physics)))
             before = (carried or {}).get('config', {}).get('corrections', [])
             after = physics['config'].get('corrections', [])
             self.restart_corrections_change = dict(checkpoint=list(before), resumed=list(after))
@@ -339,13 +412,19 @@ class CheckpointRoute(MovingRoute):
         steps, seconds = self.physics_clock_offset(dt)
         receipt = dict(physics_step_offset=steps, physics_seconds_offset=seconds, scheme_flags={},
                        output_accumulators=[], clock_start={})
+        # The clock runs on from ``seconds``, so its start hour must be the straight run's. A seal without one (written
+        # by a moving run on local time steps before 0.7.15, or before continuations were carried) has it worked out.
+        clock = dict((carried or {}).get('clock_start') or {})
+        if seconds and not clock and self.origin_time is not None:
+            valid = datetime.strptime(self.origin_time, TIME_FORMAT) + timedelta(seconds=float(self.offset_seconds))
+            clock = {CLOCK_START_WORDS[0]: start_hour(valid.strftime(TIME_FORMAT), seconds)}
+        for name, value in clock.items():
+            table = session.native.get_table(name)[0]
+            table[...] = value
+            receipt['clock_start'][name] = value.tolist()
         if carried is None:
             receipt['note'] = 'checkpoint sealed before continuation state was carried: scheme flags and accumulators start again'
         else:
-            for name, value in (carried.get('clock_start') or {}).items():
-                table = session.native.get_table(name)[0]
-                table[...] = value
-                receipt['clock_start'][name] = value.tolist()
             scheme_state = getattr(session.native, 'scheme_state', None) or {}
             for scheme, flags in carried['scheme_flags'].items():
                 state = scheme_state.get(scheme)
@@ -385,6 +464,8 @@ class CheckpointRoute(MovingRoute):
 
     def checkpoint_metadata(self, background=None):
         """The receipt's ``checkpoint`` block, which --restart-from checks (resolve_route, bind_inputs)."""
+        if self._identity_pending is not None:
+            self.checkpoint_identity, self._identity_pending = self._identity_pending.result(), None
         if self.checkpoint_identity is None or self.checkpoint_dt is None:
             raise ValueError('native checkpoint identity/schedule must bind before export')
         metadata = dict(schema='mpas-native-checkpoint/v1', dt=self.checkpoint_dt,
@@ -398,8 +479,17 @@ class CheckpointRoute(MovingRoute):
         stop = super().after_step(step, **values)
         if self._checkpoint_pending is not None and self._checkpoint_pending.done():
             self._collect_checkpoint()
-        if self.checkpoint_due(step, values['dt']):
+        due = self.checkpoint_due(step, values['dt'])
+        rolls = due and self.rolls_at(step, values['dt'])
+        if rolls:
+            self._collect_checkpoint()
+            due = self.rolling_files(values['out']).admit()
+        if due:
             target = self.checkpoint_target(step, values['dt'], values['out'])
+            if rolls:
+                if target.exists():
+                    return stop     # a file an earlier part of this forecast sealed at this instant
+                self._rolling_files.begin(target)
             # The step's publication ran before its output event; the event's resets (refl10cm_1km_max, the hail
             # maxima: mpas_atm_core.F:877-890,968-990) changed the device words since.  Seal what the next step
             # reads.  THE BREAKAGE THIS FIXES: a resume carried the last frame's 1 km reflectivity maximum into the
@@ -416,8 +506,15 @@ class CheckpointRoute(MovingRoute):
             try:
                 if background_write:
                     self._queue_checkpoint(target, step, capture_started, export)
+                    self._pending_rolls = rolls
                 else:
                     self.checkpoints.append(self.export(target, step=step, **export))
+                    if not rolls:
+                        checkpoint_io.keep_newest(target, self.checkpoints)
+            except (OSError, MemoryError) as error:
+                if not rolls:
+                    raise
+                self._rolling_files.failed(error)
             finally:
                 self._background = None
             # The carrier's host copies are freed now; give their heap pages back (checkpoint_shards_v842).
@@ -425,6 +522,17 @@ class CheckpointRoute(MovingRoute):
             release_freed_memory()
             release_seal_device_blocks()
         return stop
+
+    def rolling_files(self, out):
+        if self._rolling_files is None:
+            from ..rolling_checkpoint import Rolling
+            self._rolling_files = Rolling(out)
+        return self._rolling_files
+
+    def rolls_at(self, step, dt):
+        """Whether the checkpoint due after ``step`` is a rolling one (never one the caller's schedule names)."""
+        return bool(self._rolling_seconds) and (
+            Fraction(str(self.offset_seconds)) + step * Fraction(str(dt))) in self._rolling_seconds
 
     def _background_write_enabled(self, session, dycore):
         return self._checkpoint_writer is not None and all(value is None for value in (
@@ -438,7 +546,10 @@ class CheckpointRoute(MovingRoute):
                 and self.checkpoint_due(step, dt))
 
     def open_checkpoint_writer(self):
-        if self.fixed_mesh and os.environ.get('WOOF_HEX_ASYNC_CHECKPOINT') == '1':
+        # THE BREAKAGE THIS PREVENTS: the seal pickled, hashed and synced the whole carrier between two steps with the
+        # card idle. The words are copied at the step boundary; the file is written beside the next steps.
+        # WOOF_HEX_ASYNC_CHECKPOINT=0 writes it on the forecast thread again.
+        if self.fixed_mesh and os.environ.get('WOOF_HEX_ASYNC_CHECKPOINT', '1').strip() != '0':
             self._checkpoint_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix='hex-checkpoint')
 
     def _collect_checkpoint(self):
@@ -447,7 +558,15 @@ class CheckpointRoute(MovingRoute):
             return
         self._checkpoint_pending = None
         began = time.perf_counter()
-        self.checkpoints.append(future.result())
+        try:
+            self.checkpoints.append(future.result())
+        except (OSError, MemoryError) as error:
+            if not getattr(self, '_pending_rolls', False):
+                raise
+            self._rolling_files.failed(error)
+            return
+        if not getattr(self, '_pending_rolls', False):
+            checkpoint_io.keep_newest(self.checkpoints[-1]['path'], self.checkpoints)
         from .. import time_ledger
         time_ledger.emit('forecast.output.checkpoint.wait', attrs={
             'wall_seconds': time.perf_counter() - began,
@@ -600,6 +719,16 @@ def native_restart_continuation(arguments, config, initial_stream, initial_file)
     return None
 
 
+def rolling_route(arguments):
+    """Whether this fixed-mesh run keeps rolling checkpoints: every one whose checkpoint route can seal it."""
+    from ..rolling_checkpoint import enabled
+    return (enabled() and not getattr(arguments, 'preflight', False)
+            # The appended species rows are sealed on one card without an execution extension only, and a run of
+            # several cards that starts from prepared rank shards opens no route (samehost_v842).
+            and getattr(arguments, 'chemistry_config', None) is None
+            and not getattr(arguments, 'jedi_background', False))
+
+
 def resolve_route(arguments, text, config=None):
     """Resolve moving environment plus CLI restart before native pool decoding.
 
@@ -631,14 +760,18 @@ def resolve_route(arguments, text, config=None):
                      and restart is None)
     correct = getattr(config, 'mode', 'exact') == 'correct'
     writes_restarts = restart_output(getattr(arguments, 'streams', None)) if correct and moving is None else None
+    rolling = hours is None and moving is None and not analysis and rolling_route(arguments)
     if (restart is None and hours is None and not analysis and not moving_resume
             and writes_restarts is None):
         if moving is not None:
             text = moving.resume_namelist(text)
+        elif rolling:
+            return CheckpointRoute(fixed_mesh=True, rolling=True, rolling_only=True), text
         return moving, text
     route = CheckpointRoute(**({item.name: getattr(moving, item.name)
                                for item in fields(MovingRoute)} if moving is not None else {}))
     route.fixed_mesh = moving is None
+    route.rolling = rolling
     route.moving_resume = moving_resume
     route.restart_output = writes_restarts
     # forecast_v842 turned a correct-mode native restart with a continuation into --restart-from that continuation
@@ -682,6 +815,7 @@ def resolve_route(arguments, text, config=None):
         if route.operator:
             raise ValueError('native --restart-from uses the same mesh; moving remaps use the moving carrier input')
     route.da_analysis = analysis
+    route.analysis_file = str(arguments.da_analysis) if analysis else None
     text = route.resume_namelist(text)
     # Native init pools supply static fields. The carrier supplies restart
     # fields after decoding, avoiding init/restart Registry shape collisions.

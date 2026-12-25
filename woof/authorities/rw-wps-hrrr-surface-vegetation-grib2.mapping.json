@@ -16,7 +16,7 @@
    "dy_m": 3000.0,
    "nx": 1799,
    "ny": 1059,
-   "earth_radius_m": 6371229.0,
+   "earth_radius_m": 6370000.0,
    "shape_of_earth": 6
   }
  },

@@ -335,7 +335,7 @@ fn is_ldm_framed(raw: &[u8]) -> bool {
 /// short of the end or steps past it, and either way the remainder is not
 /// zero. The step is the one `wx_radar`'s strict `read_message` takes --
 /// the declared size for a Message-31, a 2432-byte legacy record for
-/// anything else -- so the framing check and the decoder walk the same
+/// anything else, the legacy Message-1 radial included -- so the framing check and the decoder walk the same
 /// bytes in the same strides rather than two plausible ways.
 fn validate_uncompressed_messages(
     raw: &[u8],
@@ -358,10 +358,15 @@ fn validate_uncompressed_messages(
         }
         let declared = u16::from_be_bytes([raw[pos + 12], raw[pos + 13]]) as usize;
         let message_type = raw[pos + 15];
+        // Message 1 is the legacy radial (every volume before 2008): one
+        // fixed record each, and a radial all the same.
         let step = if message_type == 31 {
             radial_count += 1;
             declared * 2 + 12
         } else {
+            if message_type == 1 {
+                radial_count += 1;
+            }
             LEGACY_RECORD_BYTES
         };
         if step == 0 {
@@ -382,7 +387,8 @@ fn validate_uncompressed_messages(
     if radial_count == 0 {
         return Err(boxed_error(format!(
             "corrupt Level-II volume: {message_count} messages tile the file and none is a \
-             Message-31 radial; there is no moment data here to observe"
+             Message-31 radial or a legacy Message-1 radial; there is no moment data here to \
+             observe"
         )));
     }
     Ok(Framing {

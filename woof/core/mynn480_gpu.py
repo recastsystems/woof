@@ -22,6 +22,9 @@ arithmetic. :func:`post_run` is that post-conversion.
 Known upstream defect carried as-is (it is what 4.8.0 ships): the theta
 tendency is still formed from the pre-mixing condensate (fixed upstream in
 MYNN v6.1.0, e447691). The separate ``v61fix`` option owns that fix.
+
+Two defects a plain run does not carry (:data:`REPAIRS`; woof.correct_mode MY7, MY8): the plumes' temperature,
+and the sea's limit on the aerosol. Strict numerics runs WRF's words, and :func:`source` always holds them.
 """
 from __future__ import annotations
 
@@ -100,6 +103,26 @@ def source(nz):
             +(DATA/'model.cu').read_text()+POST_SOURCE)
 
 
+#: (WRF's words, the repair's words, how many times the text has them).  T = exner * theta and theta = thl + xlvcp / exner * qc,
+#: so T = exner * thl + xlvcp * qc: WRF divides the last term by exner a second time and makes the cloud in a plume 1 K too
+#: warm at 700 hPa with 4 g/kg (NCAR/MYNN-EDMF 552f748, 19 Nov 2026).  Over the sea it cuts the water-friendly aerosol to 6e8 per
+#: kg, whatever the wind brought, where the land keeps its own upper bound (NCAR/MYNN-EDMF b7d8490, 20 Nov 2026).
+REPAIRS = (
+    ('t = exn * *thl + xlvcp / exn * *qc;', 't = exn * *thl + xlvcp * *qc;', 2),
+    ('t = exn * *thl + xlvcp / exn * *qc + xlscp / exn * *qi;', 't = exn * *thl + xlvcp * *qc + xlscp * *qi;', 2),
+    ('wfa_max2__ = (one - wt) * rc0012 + wt * wfa_max__;', 'wfa_max2__ = wfa_max__;', 1),
+)
+
+
+def repaired(text):
+    """``text`` with :data:`REPAIRS`; a model.cu made again whose words moved is refused, not run half repaired."""
+    for old, new, count in REPAIRS:
+        if text.count(old) != count:
+            raise RuntimeError(f'MYNN 4.8.0: {text.count(old)} of {old!r} in the column text, {count} expected')
+        text = text.replace(old, new)
+    return text
+
+
 FAST_MATH = r'''
 #if !GPUWM_WRF_EXACT
 #define mynn_glibc_powf powf
@@ -132,7 +155,10 @@ def _nvrtc_image(text,device,exact):
 @lru_cache(maxsize=32)
 def image(nz,device,exact):
     import cupy as cp
-    text=source(nz)
+    from woof.fp32 import cold_fits
+    from woof.numerics import is_strict
+    text=cold_fits(source(nz))         # before the digest: a shipped image must hold the words this run takes
+    if not is_strict(): text=repaired(text)
     from woof.hip_backend import active
     if active():
         return _nvrtc_image(text,device,exact)

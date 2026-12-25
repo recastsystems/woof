@@ -1,5 +1,5 @@
 //! Member frames: one GRIB2 file of keyed messages per member and valid
-//! hour (written by tools/fetch_members.py from the members' own files),
+//! hour (written by gpuwm/ncep_suite/href_members.py from the members' own files),
 //! decoded across all cores, regridded and derived on the card.
 
 use std::collections::{HashMap, HashSet};

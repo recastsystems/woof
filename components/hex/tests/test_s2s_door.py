@@ -378,7 +378,8 @@ def test_latest_cycle_stays_pinned_when_resuming_after_a_new_cycle_posts(tmp_pat
     def resolve(*args, **kwargs):
         cycle = "2026-10-16T00" if not resolutions else "2026-10-16T06"
         resolutions.append(cycle)
-        return {"cycle": cycle}
+        # resolve_latest answers the source and why as well, and the door prints them.
+        return {"cycle": cycle, "source": "gfs", "why": "posted"}
 
     calls = []
 
@@ -486,6 +487,26 @@ def test_mpas_route_members_get_the_door_ocean(tmp_path):
     value = s2s_door.plan(arguments(tmp_path / "arwen", "--members", "1", "--days", "7", "--physics-row", "arwen",
                                     "--ocean-mode", "prescribed", "--surface-series", str(series)))
     assert "--stream-input" not in value["commands"]["forecast"] and "forecast_route" not in value["surface"]
+
+
+def test_a_multi_week_globe_runs_new_tiedtke_unless_its_physics_is_named(tmp_path):
+    from woof.hex.mpasphys.forecast_v842 import native_route
+
+    def resolved(*extra):
+        value = s2s_door.plan(arguments(tmp_path / "work", "--members", "1", "--days", "7", *extra))
+        config, _ = native_route(build_parser().parse_args(value["commands"]["forecast"]), default_mode="correct")
+        return value, config.options["config_convection_scheme"]
+
+    value, scheme = resolved()
+    assert scheme == value["physics"]["selectors"]["config_convection_scheme"] == "cu_ntiedtke"
+    assert "New Tiedtke" in value["physics"]["about"] and value["physics"]["suite"] == "convection_permitting"
+    # What the caller names stays as named.
+    assert resolved("--forecast-arg=--physics-suite=convection_permitting")[1] == "cu_grell_freitas"
+    value = s2s_door.plan(arguments(tmp_path / "arwen", "--members", "1", "--days", "7", "--physics-row", "arwen"))
+    assert not [word for word in value["commands"]["forecast"] if "config_convection_scheme" in word]
+    # Its place in the plan's identity: a work directory begun with the other scheme is not continued with this one.
+    assert "config_convection_scheme=cu_ntiedtke" in " ".join(s2s_door.plan(
+        arguments(tmp_path / "work", "--members", "1", "--days", "7"))["commands"]["forecast"])
 
 
 def test_default_streams_read_a_bound_surface_series_at_its_interval(tmp_path):

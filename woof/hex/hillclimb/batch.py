@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import bench, bench_receipt, trials
+from . import bench, bench_receipt, pool as card_pool, trials
 from .bench_common import dir_lock, select_cases, write_json
 
 
@@ -46,7 +46,7 @@ def _recipes(base, candidates):
 
 
 def _slots(workers, devices):
-    pool = os.environ.get("WOOF_HEX_HILLCLIMB_POOL", "").strip()
+    pool = card_pool.configured()
     if os.environ.get("WOOF_HEX_HILLCLIMB_IN_LEASE") == "1":
         raise ValueError("run batch outside a lease so each forecast can request its own card")
     if pool and devices is not None:
@@ -54,7 +54,7 @@ def _slots(workers, devices):
     if pool:
         return [None] * workers
     if not devices:
-        raise ValueError("configure WOOF_HEX_HILLCLIMB_POOL or name dedicated devices with --devices")
+        raise ValueError("configure a card queue in WOOF_HEX_POOL_RUN, or name dedicated devices with --devices")
     ids = devices.split(",")
     if not all(x.isdecimal() for x in ids) or len(set(map(int, ids))) != len(ids):
         raise ValueError("dedicated devices must be distinct nonnegative card ordinals")

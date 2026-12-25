@@ -64,6 +64,7 @@ is left exactly where it is.
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 import shutil
@@ -191,8 +192,10 @@ def fetch_asset_from_sources(root: Path, asset: TableAsset, *,
                 except (ImportError, AttributeError) as error:
                     raise TableAssetError(f"{asset.filename}: {package} cannot locate its pinned data: {error}") from error
                 url = Path(source).resolve().as_uri()
+            encoded_pin = ((row["encoded_bytes"], row["encoded_sha256"])
+                           if "encoded_sha256" in row else None)
             return _fetch_asset_from_url(root, asset, url, compression=row.get("compression"),
-                                         offline_command=offline_command)
+                                         offline_command=offline_command, encoded_pin=encoded_pin)
         except TableAssetError as error:
             # Corruption is a refusal, never a reason to silently select another mirror.
             if "pin refused" in str(error) or "pinned object refused" in str(error):
@@ -323,6 +326,38 @@ def classify_assets(
     return valid, invalid, absent
 
 
+def _cut_short(root: Path, asset: TableAsset) -> bool:
+    """Whether the user's own table folder holds ``asset`` with fewer bytes than its pin: what a full disk, a power cut
+    or a program that opened the file for writing leaves.  There is nothing in it to keep.  False in any other folder."""
+
+    try:
+        path, own = Path(root) / asset.filename, (Path.home() / ".woof" / "tables").resolve()
+        return (own in (Path(root).resolve(), *Path(root).resolve().parents)
+                and path.is_file() and path.stat().st_size < asset.bytes)
+    except (OSError, RuntimeError):
+        return False
+
+
+def classify_for_staging(root: Path, assets) -> tuple[list[TableAsset], list[str], list[TableAsset]]:
+    """:func:`classify_assets`, with a table cut short in the user's own table folder counted as absent.
+
+    THE BREAKAGE THIS PREVENTS (21 Dec 2026): four TEMPO tables of 0 bytes stood in ``~/.woof/tables``, and every run
+    was refused ("holds different bytes; refusing without overwrite") until somebody deleted them by hand.  The
+    folder is this program's own, so it fetches them again; the short file stays until verified bytes replace it.
+    A folder an operator named, and a file of the full size with other bytes, are still refused.
+    """
+
+    root = Path(root)
+    short = [asset for asset in assets if _cut_short(root, asset)]
+    if not short:
+        return classify_assets(root, assets)
+    for asset in short:
+        print(f"woof: {root / asset.filename} is cut short ({(root / asset.filename).stat().st_size:,} of "
+              f"{asset.bytes:,} bytes): fetching it again", file=sys.stderr, flush=True)
+    valid, invalid, absent = classify_assets(root, tuple(asset for asset in assets if asset not in short))
+    return valid, invalid, [asset for asset in assets if asset in short or asset in absent]
+
+
 def missing_externalized_assets(
         root: Path,
         assets: tuple[TableAsset, ...] = CLASSIC_TABLE_ASSETS,
@@ -357,7 +392,9 @@ def unstaged_table_assets(
     gaps: list[TableAsset] = []
     for asset in assets:
         try:
-            present = (root / asset.filename).is_file()
+            path = root / asset.filename
+            # An empty file is no table: a run stages it like an absent one (classify_for_staging).
+            present = path.is_file() and path.stat().st_size > 0
         except OSError:
             present = False
         if not present:
@@ -416,8 +453,65 @@ def auto_stage_applies(
             and set(assets) <= _first_use_staged_assets())
 
 
+def make_classic_tables_on_card(gaps) -> str | None:
+    """Make the classic set on this machine's card, in its own folder; None, or why not.
+
+    In seconds, where a fresh install downloaded 315 MiB (freezeH2O.dat and
+    qr_acr_qg_V4.dat).  The card's files are not WRF's to the last bit (another
+    compiler wrote WRF's), so they carry their own pins
+    (:data:`woof.core.thompson_contract.CARD_TABLE_ASSETS`), go to
+    :func:`woof.physics_compat.card_thompson_table_root`, and only a run in fast
+    numerics reads them: a strict run downloads WRF's.  ``gaps`` may also hold the
+    mp=28 activation table, which is copied from the package or downloaded beside them.
+    """
+
+    from woof import numerics
+    from woof.core.thompson_aerosol_contract import AEROSOL_TABLE_ASSETS
+    from woof.core.thompson_contract import CARD_TABLE_ASSETS, CARD_TABLE_MARKER, CARD_TABLE_SET_ID
+    from woof.physics_compat import card_thompson_table_root, packaged_thompson_table_root
+    from woof.table_kernels import build_in_child
+    from woof.thompson_fork_assets import install_from_card
+
+    if numerics.peek() == "strict":
+        return "a strict run reads WRF's own files"
+    classic = {asset.filename for asset in CLASSIC_TABLE_ASSETS}
+    if not any(asset.filename in classic for asset in gaps):
+        return "no classic table is missing"
+    others = [asset for asset in gaps if asset.filename not in classic]
+    if any(asset not in AEROSOL_TABLE_ASSETS for asset in others):
+        return "the run also needs tables the card does not make"
+    root = card_thompson_table_root()
+    absent = [asset for asset in CARD_TABLE_ASSETS if not (root / asset.filename).is_file()]
+    if absent:
+        failure = install_from_card("wrf_461", root, absent, CARD_TABLE_ASSETS, build_in_child)
+        if failure is not None:
+            return failure
+    try:
+        validate_table_assets(root, CARD_TABLE_ASSETS)
+        for asset in others:
+            if (root / asset.filename).is_file():
+                continue
+            try:
+                packaged = packaged_thompson_table_root()
+            except (ImportError, OSError):
+                packaged = None
+            if packaged is not None and _packaged_copy_is_valid(packaged, asset):
+                fetch_asset_from_dir(root, asset, packaged)
+            else:
+                fetch_asset_from_sources(root, asset)
+        fetch_guard.atomic_write_text(root / CARD_TABLE_MARKER, _json.dumps({
+            "schema": 1, "table_set": CARD_TABLE_SET_ID,
+            "made_by": "woof.table_kernels on this machine's card",
+            "assets": [{"filename": asset.filename, "bytes": asset.bytes, "sha256": asset.sha256}
+                       for asset in CARD_TABLE_ASSETS]}, indent=2) + "\n")
+    except (OSError, ValueError, TableAssetError) as error:
+        return str(error)
+    return None
+
+
 def _stage_on_first_use(gaps: list[TableAsset],
-                        scheme: str = "mp_physics=8 (Thompson)") -> str | None:
+                        scheme: str = "mp_physics=8 (Thompson)",
+                        assets: tuple[TableAsset, ...] = ()) -> str | None:
     """Run the ``woof fetch-tables`` classic leg; None, or why it failed.
 
     The defect this closes (2.9.2): a clean ``pip install recast-woof`` could
@@ -438,6 +532,22 @@ def _stage_on_first_use(gaps: list[TableAsset],
     import argparse
     import contextlib
 
+    # ``gaps`` were counted in the root that answered before: a packaged root holds
+    # CCN_ACTIVATE.BIN and lacks the classic set.  The card's set is a root of its own, so
+    # every activation table the run reads goes beside it too, not only the missing ones:
+    # without it the card's root answered next, short of the activation table, and the
+    # first mp=28 forecast of a fresh home was refused at prepare (3.0.20).
+    from woof.core.thompson_aerosol_contract import AEROSOL_TABLE_ASSETS
+
+    card_gaps = [*gaps, *(asset for asset in assets if asset in AEROSOL_TABLE_ASSETS and asset not in gaps)]
+    # Its progress goes to stderr too, so a door's stdout stays its own.
+    with contextlib.redirect_stdout(sys.stderr):
+        made = make_classic_tables_on_card(card_gaps)
+    if made is None:
+        return None
+    if {asset.filename for asset in gaps} & {asset.filename for asset in CLASSIC_TABLE_ASSETS}:
+        print(f"woof: the classic Thompson tables were not made on the card ({made})",
+              file=sys.stderr, flush=True)
     mib = sum(asset.bytes for asset in gaps) / (1024 * 1024)
     print(f"woof: {scheme} first use on this machine: "
           f"staging {', '.join(asset.filename for asset in gaps)} "
@@ -496,7 +606,7 @@ def require_thompson_tables(
     failure = None
     automatic_staging = resolved_here and auto_stage_applies(assets)
     if stage and automatic_staging:
-        failure = _stage_on_first_use(gaps, scheme)
+        failure = _stage_on_first_use(gaps, scheme, tuple(assets))
         if failure is None:
             from woof.physics_compat import thompson_table_root
 
@@ -513,7 +623,8 @@ def require_thompson_tables(
                   "the missing table" if len(gaps) == 1 else
                   f"the {len(gaps)} missing tables")
         raise TablesStagedByFirstRun(
-            f"{missing} -- the first `woof go` run downloads and checks "
+            f"{missing} -- the first `woof go` run makes them on the card in "
+            f"seconds, or downloads and checks "
             f"{tables} (about {mib:.0f} MiB) from the pinned release assets; "
             f"`woof fetch-tables` stages them ahead of time or offline "
             f"with `--from DIR`")
@@ -608,6 +719,49 @@ def _staging_path(root: Path, asset: TableAsset) -> Path:
                    f"{os.getpid()}-{uuid.uuid4().hex}")
 
 
+def _transfer_path(root: Path, asset: TableAsset) -> Path:
+    """The download's staging name: one per pinned object, so a stopped download goes on where it stopped.
+
+    ``rw_fetch asset`` keeps the chunks it has in ``<name>.rwpart``.  Under a name only one call owned
+    (:func:`_staging_path`) nothing ever found them again: a first 3 km run whose kernel pre-warm was
+    stopped inside freezeH2O.dat (243 MiB) began that download again from byte 0 (3.0.19).  Two writers
+    cannot meet here: every download runs under the root's fetch lock, the Rust side locks the partial
+    file as well, and the bytes are hashed against the pin before they are installed.
+    """
+
+    return root / f".{asset.filename}.fetch-partial-{asset.sha256[:16]}"
+
+
+def transfer_moving(within_s: float = 20.0) -> str | None:
+    """The table some process on this machine is downloading now, or None.
+
+    Read from the partial files in the user's table folders: one written to within ``within_s`` belongs
+    to a transfer that is moving.  A door that waits for a child asks this before it stops the child.
+    """
+
+    import time
+
+    from woof.ingest.wif_dataset import resolve_wif_data_root
+
+    newest = None
+    folders = [Path.home() / ".woof" / "tables"]
+    with contextlib.suppress(Exception):
+        folders.append(Path(resolve_wif_data_root()))
+    with contextlib.suppress(Exception):
+        folders.append(staging_root())
+    with contextlib.suppress(Exception):
+        from woof.physics_compat import thompson_fork_table_root
+        folders.append(Path(thompson_fork_table_root()))
+    for folder in folders:
+        with contextlib.suppress(OSError):
+            for path in folder.rglob(".*.fetch-partial-*"):
+                with contextlib.suppress(OSError):
+                    stamp = path.stat().st_mtime
+                    if time.time() - stamp <= within_s and (newest is None or stamp > newest[0]):
+                        newest = (stamp, path.name[1:].split(".fetch-partial-", 1)[0])
+    return newest and newest[1]
+
+
 def _cleanup_interrupted(root: Path, asset: TableAsset) -> None:
     """Remove this asset's unpublished fragments only after their writers died.
 
@@ -663,6 +817,16 @@ def _stage(temp: Path, final: Path, asset: TableAsset) -> None:
         raise TableAssetError(
             f"{asset.filename}: staged SHA-256 {actual_sha256}, expected "
             f"{asset.sha256}; refused and deleted")
+    install_table(temp, final)
+
+
+def install_table(temp: Path, final: Path) -> None:
+    """Give checked bytes their final name once they are on the disk: a power cut leaves the whole table or none.
+
+    The name is replaced, never the bytes behind it: another name of the same file (a hard link) keeps its own."""
+
+    with open(temp, "r+b") as stream:
+        os.fsync(stream.fileno())
     os.replace(temp, final)
 
 
@@ -673,20 +837,45 @@ def fetch_asset_from_url(root: Path, asset: TableAsset, url: str, *, compression
     return _fetch_asset_from_url(root, asset, url, compression=compression)
 
 
+@contextlib.contextmanager
+def hold_tables(root: Path):
+    """One writer per table folder.  The second waits as long as the first one's bytes keep coming: a flat 600 s wait
+    stopped the second of two first starts on a line that needs longer for freezeH2O.dat (243 MiB) or TEMPO's set (973 MB)."""
+    lock = fetch_guard.hold("fetch-tables", root, holder_progress=fetch_guard.DirectoryProgress(root))
+    try:
+        lock.acquire()
+    except fetch_guard.FetchLockBusy as error:
+        raise TableAssetError(str(error)) from error
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 def _fetch_asset_from_url(root: Path, asset: TableAsset, url: str, *, compression=None,
-                          offline_command="woof fetch-tables --from DIR") -> Path:
-    """Ranged Rust fetch and pin before the final atomic install."""
+                          offline_command="woof fetch-tables --from DIR", encoded_pin=None) -> Path:
+    """Ranged Rust fetch and pin before the final atomic install.
+
+    ``encoded_pin`` is the (bytes, SHA-256) of the compressed object, when its source row states it:
+    that download then resumes as an uncompressed one does.
+    """
     if compression not in (None, "bz2", "zstd"):
         raise TableAssetError(f"{asset.filename}: unsupported compression {compression!r}; the raw table pin cannot be checked")
     root.mkdir(parents=True, exist_ok=True)
     final = root / asset.filename
-    with fetch_guard.hold("fetch-tables", root):
+    with hold_tables(root):
         _cleanup_interrupted(root, asset)
-        if final.is_file():
+        if final.is_file() and not _cut_short(root, asset):
             _verify_in_place(final, asset)
             return final
-        temp = _staging_path(root, asset)
+        temp = _transfer_path(root, asset)
+        if temp.is_file():
+            # The last download ended between its last byte and its install.
+            with contextlib.suppress(TableAssetError):
+                _stage(temp, final, asset)
+                return final
         encoded = temp.with_name(temp.name + ".encoded") if compression else temp
+        encoded.unlink(missing_ok=True)
         attrs = {"bytes": 0, "datasets": [asset.filename]}
         counter = ByteCounter(f"woof fetch-tables: {asset.filename}", asset.bytes)
         received_before = 0
@@ -704,10 +893,9 @@ def _fetch_asset_from_url(root: Path, asset: TableAsset, url: str, *, compressio
                                        on_progress=progress)
                     progress(record["bytes"], record["bytes"])
                     attrs["bytes"] = record["bytes"]
-                    os.replace(temp, final)
+                    install_table(temp, final)
                 else:
-                    record = _rw_asset("encoded-asset", url=url, output=encoded,
-                                       on_progress=progress)
+                    record = _fetch_encoded(url, encoded, encoded_pin, progress)
                     progress(record["bytes"], record["bytes"])
                     attrs["bytes"] = record["bytes"]
                     # rw_fetch decodes in process: the host bzip2 and pzstd
@@ -716,6 +904,10 @@ def _fetch_asset_from_url(root: Path, asset: TableAsset, url: str, *, compressio
                     _rw_asset("decode", input=encoded, output=temp, codec=compression)
                     _stage(temp, final, asset)
             except (GeogFetchError, OSError) as error:
+                # A process with another temporary folder has a lock of its own and may have installed the file meanwhile.
+                with contextlib.suppress(TableAssetError, GeogFetchError, OSError):
+                    _verify_in_place(final, asset)
+                    return final
                 raise TableAssetError(
                     f"{asset.filename}: could not fetch {url}: {error}; "
                     f"offline, stage the pinned files with `{offline_command}`") from error
@@ -723,12 +915,34 @@ def _fetch_asset_from_url(root: Path, asset: TableAsset, url: str, *, compressio
                 counter.close()
                 temp.unlink(missing_ok=True)
                 encoded.unlink(missing_ok=True)
-                # This staging name is never used again, so the chunks a
-                # failed Rust transfer kept for a resume are dropped here.
-                for name in (temp.name + ".rwpart", temp.name + ".rwpart.json"):
-                    temp.with_name(name).unlink(missing_ok=True)
+                # The chunks a stopped or failed transfer kept (.rwpart) stay: the next try goes on
+                # from them.  Bytes that do not match the pin are dropped by rw_fetch itself.
+                # A partial without one finished chunk has nothing to go on from.
+                for name in (temp.name, encoded.name):
+                    if not temp.with_name(name + ".rwpart.json").is_file():
+                        temp.with_name(name + ".rwpart").unlink(missing_ok=True)
         _cleanup_interrupted(root, asset)
+        for name in ((temp.name, encoded.name) if final.is_file() else ()):
+            for suffix in (".rwpart", ".rwpart.json"):
+                temp.with_name(name + suffix).unlink(missing_ok=True)
     return final
+
+
+def _fetch_encoded(url: str, encoded: Path, pin, progress) -> dict:
+    """The compressed object: resumable when its own size and hash are known, else one plain stream.
+
+    The decoded table is held to its pin either way, so a host that compressed the same table again
+    (other bytes, same content) is asked once more without the compressed pin instead of refused.
+    """
+    if pin is not None:
+        try:
+            return _rw_asset("asset", url=url, output=encoded, bytes=pin[0], sha256=pin[1],
+                             on_progress=progress)
+        except GeogFetchError as error:
+            if "pin refused" not in str(error) and "pinned object refused" not in str(error):
+                raise
+            encoded.unlink(missing_ok=True)
+    return _rw_asset("encoded-asset", url=url, output=encoded, on_progress=progress)
 
 
 def fetch_asset_from_dir(root: Path, asset: TableAsset,
@@ -740,13 +954,13 @@ def fetch_asset_from_dir(root: Path, asset: TableAsset,
         raise TableAssetError(
             f"{asset.filename}: not found in --from directory {source_dir}")
     final = root / asset.filename
-    with fetch_guard.hold("fetch-tables", root):
+    with hold_tables(root):
         _cleanup_interrupted(root, asset)
         if final.is_file():
             try:
                 _verify_in_place(final, asset)
             except TableAssetError:
-                if not replace_damaged:
+                if not replace_damaged and not _cut_short(root, asset):
                     raise
             else:
                 return final
@@ -834,6 +1048,8 @@ def stage_classic_tables(args) -> int:
                 continue
             repaired.append(asset)
             continue
+        if self_chosen and _cut_short(root, asset):
+            continue        # fetched again below, like an absent one
         refusals.append(damage)
     for line in refusals:
         print(f"woof fetch-tables: REFUSED: {line} -- an existing file "
@@ -841,7 +1057,8 @@ def stage_classic_tables(args) -> int:
     if refusals:
         return 2
 
-    valid, invalid, absent = classify_assets(root)
+    valid, invalid, absent = (classify_for_staging(root, CLASSIC_TABLE_ASSETS) if self_chosen
+                              else classify_assets(root))
 
     # A staged root has to hold the WHOLE set: resolution asks whether a
     # root is complete, so downloading the two externalized assets into
@@ -1051,13 +1268,22 @@ def fetch_tables_main(args) -> int:
         wif_code = stage_wif_dataset(getattr(args, "from_dir", None),
                                      getattr(args, "wif_root", None))
 
+    # A named forecast replaces the classic leg with exactly what that
+    # forecast reads (stage_tables_for_config says why).
+    config = getattr(args, "config", None)
+    config_code: int | None = None
+    if config:
+        config_code = stage_tables_for_config(config, getattr(args, "from_dir", None))
+
     # --wif-only is the one flag that legitimately skips the mandatory
     # leg, because it is the operator saying so in as many words.
     classic_code: int | None = None
-    if not wif_only and not fork_only and not ocean_only:
+    if not wif_only and not fork_only and not ocean_only and not config:
         classic_code = stage_classic_tables(args)
 
     legs = []
+    if config_code is not None:
+        legs.append((f"tables and aerosol data {config} reads", config_code))
     if classic_code is not None:
         legs.append(("classic coefficient tables", classic_code))
     if wif_code is not None:
@@ -1251,8 +1477,82 @@ def register_cli(subparsers) -> None:
                         help="stage the three pinned WRF adaptive-habit ice tables")
     parser.add_argument("--ishmael-root", metavar="DIR", default=None,
                         help="ISHMAEL staging root, otherwise the selected table cache")
+    parser.add_argument(
+        "config", nargs="?", default=None, metavar="CONFIG.toml",
+        help="stage exactly the physics tables and the monthly aerosol "
+             "dataset this forecast reads, as `woof go CONFIG.toml` would "
+             "before its forecast, and nothing else (with --from DIR, "
+             "from that folder). Without it the classic Thompson set is "
+             "staged, which the default suite below 1 km and strict runs read")
     parser.set_defaults(func=fetch_tables_main)
     return parser
+
+
+def stage_tables_for_config(config, source_dir=None) -> int:
+    """`woof fetch-tables CONFIG.toml`: stage what that forecast reads, nothing else.
+
+    The same list the run asks (:func:`woof.tables.not_yet_here` over the
+    loaded experiment) and the same aerosol answer `woof go` composes
+    (:func:`woof.preparation_assets.run_acquired_wif_domains`), so what this
+    stages is what the forecast would otherwise make or fetch at its start.
+
+    THE BREAKAGE IT CLOSES (item 25 of 20 Dec 2026): the README told a user to
+    stage tables ahead with `woof fetch-tables --wif`, which downloads the
+    classic Thompson set (315 MiB); the default 3 km suite reads the HRRR
+    fork's set instead, so the advance download bought nothing and a machine
+    staged that way could not run the default suite without a network.
+    """
+
+    from woof import tables
+    from woof.preparation_assets import (TABLE_SCHEME_NAMES, stage_tables_for_run,
+                                          stage_wif_for_run)
+
+    label = f"woof fetch-tables {config}"
+    try:
+        from woof.core.preflight import _load_experiment_any, _run_acquired_wif_domains
+    except ModuleNotFoundError as error:
+        # The preparation-only package (RW-WPS) ships no forecast to read a configuration for.
+        print(f"{label}: REFUSED: this installation has no forecast package ({error.name} is not "
+              "installed), so it cannot read what a forecast needs; stage a table family by its "
+              "flag instead (woof fetch-tables --help)", file=sys.stderr)
+        return 2
+    try:
+        experiment = _load_experiment_any(Path(config))
+    except (OSError, ValueError) as error:
+        print(f"{label}: REFUSED: cannot read the configuration: {error}", file=sys.stderr)
+        return 2
+    missing = tables.not_yet_here(experiment)
+    families = tuple(dict.fromkeys(item.scheme for item in missing))
+    domains = _run_acquired_wif_domains(experiment, config)
+    code = 0
+    if not families:
+        print(f"{label}: the physics tables this forecast reads are in place")
+    elif source_dir:
+        try:
+            tables.stage_schemes(families, source_dir=source_dir)
+        except (TableAssetError, OSError, ValueError) as error:
+            print(f"{label}: REFUSED: {error}", file=sys.stderr)
+            code = 2
+        else:
+            print(f"{label}: staged {', '.join(item.path.name for item in missing)} "
+                  f"for the {', '.join(TABLE_SCHEME_NAMES.get(name, name) for name in families)} "
+                  f"scheme from {source_dir}")
+    else:
+        refusal = stage_tables_for_run(experiment, say=lambda line: print(f"{label}: {line}"))
+        if refusal is not None:
+            print(f"{label}: REFUSED: {refusal}", file=sys.stderr)
+            code = 2
+    if domains:
+        if source_dir:
+            code = max(code, stage_wif_dataset(source_dir, None))
+        else:
+            refusal = stage_wif_for_run(domains, say=lambda line: print(f"{label}: {line}"))
+            if refusal is not None:
+                print(f"{label}: REFUSED: {refusal}", file=sys.stderr)
+                code = 2
+    if code == 0:
+        print(f"{label}: everything this forecast reads is staged")
+    return code
 
 
 __all__ = [

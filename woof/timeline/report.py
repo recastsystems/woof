@@ -510,7 +510,8 @@ def register_cli(sub):
         description="Union overlapping reference-work removals, apply depends_on marginal measurements, and report measured and projected FF side by side. References name measured durations and predecessor edges.")
     project_parser.add_argument("--reference", type=Path, action="append", required=True, help="gpuwm.timeline.reference.v1 JSON; repeat per product")
     project_parser.add_argument("--deltas", type=Path, action="append", default=[], help="measured lane delta JSON; repeatable, omitted for baseline")
-    project_parser.add_argument("--output", type=Path, default=Path("timeline-project.json"))
+    project_parser.add_argument("--output", type=Path, default=Path("timeline-project.json"),
+                                help="the projection JSON to write (default timeline-project.json)")
     project_parser.add_argument("--png", type=Path, help="projected waterfall, for one product")
     from .project import run as project_run
     project_parser.set_defaults(func=project_run)

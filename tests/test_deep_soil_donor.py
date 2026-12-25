@@ -162,3 +162,102 @@ def test_donor_water_gaps_never_reach_a_land_point(monkeypatch, tmp_path):
     assert deep.found.all()
     assert np.isfinite(deep.temperature).all() and np.isfinite(deep.moisture).all()
     np.testing.assert_allclose(deep.temperature[:, 0, 0], 283.0)
+
+
+def _aifs_contract():
+    from woof.physics_menu import _source_soil_contract
+
+    return _source_soil_contract("aifs")
+
+
+def test_aifs_borrows_the_two_ecmwf_layers_below_its_own():
+    """The defect: moisture under 28 cm was the 7-28 cm value, repeated to 2 m."""
+
+    from woof.ingest.deep_soil_donor import effective_soil_layer_contract
+    from woof.ingest.land_state import identify_source_soil
+    from woof.ingest.soil_contract import (MAPPED_SOIL_MOISTURE, soil_layer_bounds,
+                                            validate_soil_layer_contract)
+
+    effective = validate_soil_layer_contract(effective_soil_layer_contract(_aifs_contract()))
+    assert soil_layer_bounds(effective, "source_layers") == (
+        (0.0, 0.07), (0.07, 0.28), (0.28, 1.0), (1.0, 2.89))
+    # One land model throughout, so all four layers convert together.
+    assert "deep_donor_layers" not in effective
+    assert identify_source_soil({MAPPED_SOIL_MOISTURE: np.zeros((4, 1, 1))}, effective)[0] == "htessel"
+
+
+def test_ecmwf_index_rows_are_read_in_file_order():
+    import json
+
+    from woof.ingest.deep_soil_donor import _ecmwf_index
+
+    lines = [{"param": "lsm", "levtype": "sfc", "_offset": 30, "_length": 10},
+             {"param": "sot", "levtype": "sol", "levelist": "3", "_offset": 0, "_length": 20},
+             {"param": "vsw", "levtype": "sol", "levelist": "3", "_offset": 20, "_length": 10}]
+    rows = _ecmwf_index("\n".join(json.dumps(line) for line in lines).encode(), 40)
+    assert [(row.offset, row.variable, row.level) for row in rows] == [
+        (0, "sot", "3"), (20, "vsw", "3"), (30, "lsm", "sfc")]
+    with pytest.raises(ValueError, match="exceeds"):
+        _ecmwf_index(json.dumps(lines[0]).encode(), 39)
+
+
+def test_the_second_archive_answers_when_the_first_does_not(tmp_path, monkeypatch):
+    from woof.ingest import deep_soil_donor
+
+    asked = []
+
+    def fetch(donor, url, cycle, lead, root, *, filename):
+        asked.append(url)
+        if "storage.googleapis" not in url:
+            raise OSError("503 Slow Down")
+        return tmp_path / "x", {"url": url}
+
+    monkeypatch.setattr(deep_soil_donor, "_fetch_from", fetch)
+    _path, receipt = deep_soil_donor._fetch(
+        _aifs_contract()["deep_donor"], datetime(2026, 12, 20, 0), 6, tmp_path)
+    assert len(asked) == 2 and receipt["url"] == (
+        "https://storage.googleapis.com/ecmwf-open-data/20261220/00z/ifs/0p25/oper/20261220000000-6h-oper-fc.grib2")
+
+
+def test_a_start_later_than_now_asks_for_no_cycle_that_has_not_run(monkeypatch, tmp_path):
+    from datetime import timedelta, timezone
+
+    from woof.ingest import deep_soil_donor
+
+    asked = []
+
+    def fetch(donor, cycle, lead, root, **_):
+        asked.append(cycle)
+        raise OSError("not posted")
+
+    monkeypatch.setattr(deep_soil_donor, "_fetch", fetch)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    start = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=48)
+    with pytest.raises(RuntimeError, match="unavailable"):
+        deep_soil_donor.sample_deep_soil(
+            _aifs_contract(), latitude=np.array([[45.0]]), longitude=np.array([[-95.0]]),
+            valid_time=start, cache_dir=tmp_path)
+    assert asked and max(asked) <= now
+
+
+@pytest.mark.parametrize("source, refused", (("aifs", False), ("gem-gdps", True)))
+def test_a_ruc_start_without_the_lender_keeps_two_published_layers(monkeypatch, source, refused):
+    """AIFS ran on its own two layers before it had a lender; one slab never could."""
+
+    from woof.ingest import deep_soil_donor, ruc_soil
+    from woof.ingest.soil_contract import MAPPED_SOIL_MOISTURE, MAPPED_SOIL_TEMPERATURE
+    from woof.physics_menu import _source_soil_contract
+
+    def unavailable(*_args, **_kwargs):
+        raise RuntimeError("no network")
+
+    monkeypatch.setattr(deep_soil_donor, "extend_mapped_soil_fields", unavailable)
+    fields = {MAPPED_SOIL_TEMPERATURE: np.zeros((2, 1, 1)), MAPPED_SOIL_MOISTURE: np.zeros((2, 1, 1))}
+    call = lambda: ruc_soil._apply_deep_soil_donor(
+        fields, _source_soil_contract(source), scheme=3, context=None, landmask=None)
+    if refused:
+        with pytest.raises(RuntimeError, match="no network"):
+            call()
+    else:
+        out, contract, receipt = call()
+        assert out is fields and "deep_donor" not in contract and "no network" in receipt["fallback"]

@@ -23,6 +23,7 @@ pub(super) const PRODUCTS: &[(&str, CanonicalField)] = &[
 ];
 pub(super) const SURFACE: &[&str] = &[
     "heat_index_2m",
+    "wind_chill_2m",
     "apparent_temperature_2m",
     "wetbulb_2m",
     "fire_weather_composite",
@@ -109,6 +110,11 @@ fn push(
         });
     }
 }
+/// The plane of the Price and Rind (1992) flash rate, a rate of the whole domain.
+pub(super) const PR92: &str = "pr92_flash_rate";
+
+/// The derived heat, fire and lightning planes of `f`'s columns. A band of rows holds the PR92 plane's place only and
+/// hands back what its columns give that rate, for the caller to join over the frame's bands.
 pub(super) fn compute(
     out: &mut WrfHourFields,
     f: &WrfFile,
@@ -116,9 +122,9 @@ pub(super) fn compute(
     g: &LatLonGrid,
     proj: Option<GridProjection>,
     o: &WrfProcessOptions,
-) {
+) -> Option<lightning_threat::Pr92Columns> {
     if planned_fields(o).is_empty() {
-        return;
+        return None;
     }
     // The groups below read the file and nothing another group wrote, so they
     // run at once, each into its own part, and the parts join in the order the
@@ -137,16 +143,18 @@ pub(super) fn compute(
         notes: Vec::new(),
     };
     let mut parts: [WrfHourFields; 4] = std::array::from_fn(|_| part());
+    let mut band_columns = None;
     let columns = PRODUCTS[1..].iter().any(|r| selected(o, r.0));
     {
         let [surface, wbgt, column, pr92] = &mut parts;
         let proj = &proj;
+        let band_columns = &mut band_columns;
         rayon::scope(|scope| {
             scope.spawn(move |_| surface_group(surface, f, ti, g, proj.clone(), o));
             scope.spawn(move |_| wbgt_group(wbgt, f, ti, g, proj.clone(), o));
             if columns {
                 scope.spawn(move |_| column_group(column, f, ti, g, proj.clone(), o));
-                scope.spawn(move |_| pr92_group(pr92, f, ti, g, proj.clone(), o));
+                scope.spawn(move |_| *band_columns = pr92_group(pr92, f, ti, g, proj.clone(), o));
             }
         });
     }
@@ -155,6 +163,7 @@ pub(super) fn compute(
         out.derived.extend(part.derived);
         out.notes.extend(part.notes);
     }
+    band_columns
 }
 
 /// Heat index, apparent temperature, wet bulb, fire-weather composite and VPD.
@@ -188,6 +197,7 @@ fn surface_group(
             .map_err(|e| e.to_string())?;
             Ok(vec![
                 ("heat_index_2m", "degC", s.heat_index_2m_c),
+                ("wind_chill_2m", "degC", s.wind_chill_2m_c),
                 (
                     "apparent_temperature_2m",
                     "degC",
@@ -276,6 +286,8 @@ fn wbgt_group(
             let q = read(f, ti, "Q2", &plane, None)?;
             let u = read(f, ti, "U10", &plane, None)?;
             let v = read(f, ti, "V10", &plane, None)?;
+            let flux = read(f, ti, "HFX", &plane, None).ok();
+            let depth = read(f, ti, "PBLH", &plane, None).ok();
             let sw = match read(f, ti, "SWDOWN", &plane, None) {
                 Ok(sw) => sw,
                 Err(missing) => {
@@ -324,8 +336,10 @@ fn wbgt_group(
                         g.lat_deg[i] as f64,
                         g.lon_deg[i] as f64,
                     );
-                    let wind =
-                        derived_heat::sensor_wind_2m(u[i].hypot(v[i]), sw[i], cza, t10 - t[i]);
+                    let mean = u[i].hypot(v[i]);
+                    let gusty = derived_heat::gusty_wind_10m(
+                        mean, flux.as_ref().map(|h| h[i]), depth.as_ref().map(|z| z[i]), t[i], ps[i]);
+                    let wind = derived_heat::sensor_wind_2m(gusty, sw[i], cza, t10 - t[i]);
                     let rh =
                         derived_heat::vapor_hpa(ps[i], q[i]) / derived_heat::saturation_hpa(t[i]);
                     if !rh.is_finite() || rh < 0.0 {
@@ -476,29 +490,29 @@ fn pr92_group(
     g: &LatLonGrid,
     proj: Option<GridProjection>,
     o: &WrfProcessOptions,
-) {
+) -> Option<lightning_threat::Pr92Columns> {
     let cells = f.nx * f.ny;
     let volume = [f.nz, f.ny, f.nx];
-    if selected(o, "pr92_flash_rate") {
-        let rate = (|| {
-            let (w, r) = rayon::join(
-                || read(f, ti, "wa", &volume, Some("m s-1")),
-                || read(f, ti, "dbz", &volume, Some("dBZ")),
-            );
-            let (w, r) = (w?, r?);
-            lightning_threat::pr92(&w, &r, f.nz, cells, 20.0)
-        })();
-        match rate {
-            Ok(v) => push(
-                out,
-                g,
-                proj,
-                o,
-                "pr92_flash_rate",
-                "flashes s^-1 cell^-1",
-                v,
-            ),
-            Err(e) => out.notes.push(format!("pr92_flash_rate unavailable: {e}")),
+    if !selected(o, PR92) {
+        return None;
+    }
+    let columns = (|| {
+        let (w, r) = rayon::join(
+            || read(f, ti, "wa", &volume, Some("m s-1")),
+            || read(f, ti, "dbz", &volume, Some("dBZ")),
+        );
+        let (w, r) = (w?, r?);
+        lightning_threat::Pr92Columns::of(&w, &r, f.nz, cells, 20.0)
+    })();
+    match columns {
+        Ok(columns) => {
+            let rates = if f.is_band() { vec![0.0; cells] } else { columns.rates() };
+            push(out, g, proj, o, PR92, "flashes s^-1 cell^-1", rates);
+            f.is_band().then_some(columns)
+        }
+        Err(e) => {
+            out.notes.push(format!("{PR92} unavailable: {e}"));
+            None
         }
     }
 }

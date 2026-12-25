@@ -284,7 +284,7 @@ def _column_entry(active: str, mapped: bool, frame: bool, sumflux: bool):
     if sumflux:
         _merge(parameters, declarations, _SUMFLUX_PARAMS, {})
         phases.append(_SUMFLUX_PHASE)
-    text = ('\n\n// Joined acoustic column substep (woof/core/acoustic_fusion.py).\n'
+    text = ('\n\n// Joined acoustic column substep (gpuwm/core/acoustic_fusion.py).\n'
             'extern "C" __global__\n' + (launch_bounds + "\n" if launch_bounds else "")
             + "void " + COLUMN_ENTRY + "("
             + ",\n        ".join(declarations[name] for name in parameters) + ")\n{"
@@ -306,7 +306,7 @@ def _uv_entry(active: str):
         phases.append(_phase(name, body, renames))
     bounds = {part[1][0] for part in parts}
     launch_bounds = bounds.pop() if len(bounds) == 1 else None
-    text = ('\n\n// Joined acoustic u/v substep (woof/core/acoustic_fusion.py).\n'
+    text = ('\n\n// Joined acoustic u/v substep (gpuwm/core/acoustic_fusion.py).\n'
             'extern "C" __global__\n' + (launch_bounds + "\n" if launch_bounds else "")
             + "void " + UV_ENTRY + "("
             + ",\n        ".join(declarations[name] for name in parameters) + ")\n{"

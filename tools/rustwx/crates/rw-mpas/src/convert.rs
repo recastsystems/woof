@@ -23,7 +23,7 @@ pub use render_netcdf4::{render_frame_compression, RenderCompression};
 
 use crate::composite::{COMPOSITE_SCHEMA, CompositePlan, SeamStat};
 use crate::error::{MpasError, MpasResult};
-use crate::fieldmap::{FIELD_MAP, FieldSource, Rank, field_set_allows, field_set_is_known, remap_class};
+use crate::fieldmap::{FIELD_MAP, FieldSource, Rank, field_set_allows, field_set_is_known, remap_class_in};
 use crate::remap::{PRODUCT_REMAP_METHOD, ProductRemap};
 use crate::history::{MpasFrame, Timestamp, expected_levels};
 use crate::weights::NearestCellWeights;
@@ -629,6 +629,32 @@ impl CompositeGather<'_> {
         }
         Ok((out, fell_back))
     }
+
+    /// Winds near a pole, read on each point's own east and north ([`crate::earth_winds`]): every point with the cells
+    /// of the layer [`Self::gather`] took it from.
+    fn turn_earth_winds(&self, wrf_name: &str, levels: usize, target: (&[f64], &[f64]), values: &mut [f32]) {
+        let Some((partner, east)) = crate::earth_winds::partner(wrf_name) else { return };
+        let held = |layer: &CompositeLayer<'_>| matches!(layer.frame.fields.get(wrf_name), Some((_, l)) if *l == levels);
+        for (which, layer) in self.layers.iter().enumerate() {
+            let (Some((own, _)), Some((other, _))) = (layer.frame.fields.get(wrf_name), layer.frame.fields.get(&partner))
+            else {
+                continue;
+            };
+            if !held(layer) {
+                continue;
+            }
+            crate::earth_winds::turn_to_points(
+                values, own, other, east, levels, target,
+                (&layer.frame.latitude_degrees, &layer.frame.longitude_degrees),
+                |p| {
+                    let owner = self.plan.source_index[p] as usize;
+                    let source = if self.layers.get(owner).is_some_and(held) { owner } else { 0 };
+                    let cell = u32::try_from(layer.weights.cell_index[p]).ok()?;
+                    (source == which).then_some(([cell; 3], [1.0, 0.0, 0.0]))
+                },
+            );
+        }
+    }
 }
 
 pub fn convert_frame(
@@ -693,7 +719,7 @@ fn convert_frame_inner(
     let started = std::time::Instant::now();
     if !field_set_is_known(&options.field_set) {
         return Err(MpasError::Refusal(format!(
-            "unknown field set '{}' (known: full, surface, mpassit, record)",
+            "unknown field set '{}' (known: full, surface, mpassit, record, grib2, grib2-surface)",
             options.field_set
         )));
     }
@@ -981,6 +1007,7 @@ fn convert_frame_inner(
             });
         }
     }
+    let remap_class = |name: &str| remap_class_in(&options.field_set, name);
     // How each planned field is remapped: a record plane by its own class, every other by its name; under
     // `--remap cells` every field (record planes too) keeps its cell's own value but for the model-level winds
     // (ProductRemap::class_of).
@@ -1193,6 +1220,27 @@ fn convert_frame_inner(
             }
         }
 
+        // One mesh's winds near a pole, read on each point's own east and north (crate::earth_winds).
+        let earth_wind = |name: &str, values: &mut [f32], class: Option<crate::fieldmap::RemapClass>| {
+            let Some((partner, east)) = crate::earth_winds::partner(name) else { return };
+            let (Some((own, levels)), Some((other, _))) = (frame.fields.get(name), frame.fields.get(&partner)) else { return };
+            crate::earth_winds::turn_to_points(
+                values, own, other, east, *levels,
+                (&weights.target_latitude, &weights.target_longitude),
+                (&frame.latitude_degrees, &frame.longitude_degrees),
+                |p| {
+                    if weights.off_mesh.get(p).copied().unwrap_or(false) {
+                        return None;
+                    }
+                    match (class, remap) {
+                        (Some(crate::fieldmap::RemapClass::Linear), Some(r)) => Some((r.linear.cells[p], r.linear.weights[p])),
+                        (Some(crate::fieldmap::RemapClass::Conservative), _) => None,
+                        _ => u32::try_from(weights.cell_index[p]).ok().map(|cell| ([cell; 3], [1.0, 0.0, 0.0])),
+                    }
+                },
+            );
+        };
+
         // Bound temporary remapped slabs while letting independent fields
         // share the same Rayon pool (including single-level fields).
         for batch in plan.chunks(8) {
@@ -1210,10 +1258,11 @@ fn convert_frame_inner(
                         planned.name
                     )));
                 }
-                let values = match remap {
+                let mut values = match remap {
                     Some(r) => r.gather(class_of(planned.name), source, 1)?,
                     None => weights.gather(source, 1)?,
                 };
+                earth_wind(planned.name, &mut values, remap.map(|_| class_of(planned.name)));
                 return Ok((values, 1, composite_fallbacks));
             }
             let mapping = &FIELD_MAP[planned.mapping.expect("every planned entry maps")];
@@ -1256,12 +1305,18 @@ fn convert_frame_inner(
                             values
                         }
                         None => match remap {
-                            Some(r) => r.gather(r.class_of(mapping.wrf_name), source, levels)?,
+                            Some(r) => r.gather(class_of(mapping.wrf_name), source, levels)?,
                             None => weights.gather(source, levels)?,
                         },
                     }
                 }
             };
+            match composite {
+                Some(gather) => gather.turn_earth_winds(
+                    mapping.wrf_name, levels, (&weights.target_latitude, &weights.target_longitude), &mut values,
+                ),
+                None => earth_wind(mapping.wrf_name, &mut values, remap.map(|_| class_of(mapping.wrf_name))),
+            }
             match mapping.wrf_name {
                 "T" => values.iter_mut().for_each(|v| *v -= WRF_THETA_REFERENCE_K),
                 "PHB" => values.iter_mut().for_each(|v| *v *= WRF_GRAVITY),
@@ -1279,7 +1334,7 @@ fn convert_frame_inner(
                     // hPa following the mountains, 1000 hPa heights of -1462 m).
                     let ground: Vec<f32> = zgrid.chunks(*zl).map(|c| c[0]).collect();
                     values = match remap {
-                        Some(r) => r.gather(r.class_of("HGT"), &ground, 1)?,
+                        Some(r) => r.gather(class_of("HGT"), &ground, 1)?,
                         None => weights.gather(&ground, 1)?,
                     };
                 },
@@ -1350,6 +1405,8 @@ fn convert_frame_inner(
                             for (slot, out) in base_plane.iter_mut().enumerate() {
                                 *out = values[base_layer.weights.cell_index[slot] as usize];
                             }
+                            // The frame's own values are turned near a pole; so is what they are held against.
+                            earth_wind(mapping.wrf_name, &mut base_plane, None);
                             match mapping.wrf_name {
                                 "T" => base_plane
                                     .iter_mut()
@@ -1433,7 +1490,7 @@ fn convert_frame_inner(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1499,6 +1556,92 @@ mod tests {
         assert_eq!(refc_note(&frame), Some("incl. parameterised convection"));
         frame.fields.remove("REFC");
         assert_eq!(refc_note(&frame), None);
+    }
+
+    /// Six cells on 87 N, `first` degrees east and every 60 degrees after, holding one wind: 10 m/s along the x axis of
+    /// the sphere, straight over the pole. Each cell has it on its own east and north.
+    pub(crate) fn wind_over_the_pole(first: f64) -> (MpasFrame, crate::weights::MeshCoordinates) {
+        let latitude = vec![87.0f64; 6];
+        let longitude: Vec<f64> = (0..6).map(|k| first + 60.0 * k as f64 - 180.0).collect();
+        let mut frame = MpasFrame {
+            history_path: "unused".into(), history_sha256: String::new(), init_path: None, init_sha256: None,
+            valid_time: crate::history::Timestamp::parse("2026-12-21_12:00:00").unwrap(),
+            n_cells: 6, n_levels: 1, n_soil_levels: 0, fields: Default::default(),
+            latitude_degrees: latitude.clone(), longitude_degrees: longitude.clone(), absent: vec![],
+            science_attributes: vec![], split: None, companion_diag: None, passthrough: vec![], not_kept: vec![],
+        };
+        let (u, v): (Vec<f32>, Vec<f32>) = latitude.iter().zip(&longitude).map(|(&la, &lo)| over_the_pole(la, lo)).unzip();
+        for (east, north) in [("U", "V"), ("U10", "V10"), ("MPAS_UZONAL_850HPA", "MPAS_UMERIDIONAL_850HPA")] {
+            frame.fields.insert(east.into(), (u.clone(), 1));
+            frame.fields.insert(north.into(), (v.clone(), 1));
+        }
+        let mesh = crate::weights::MeshCoordinates {
+            latitude_degrees: latitude, longitude_degrees: longitude, source_path: "unused".into(),
+            source_sha256: String::new(), angle_units: crate::weights::AngleUnits::Declared,
+        };
+        (frame, mesh)
+    }
+
+    /// The east and north parts at a point of 10 m/s along the sphere's x axis.
+    pub(crate) fn over_the_pole(lat: f64, lon: f64) -> (f32, f32) {
+        let (la, lo) = (lat.to_radians(), lon.to_radians());
+        ((-10.0 * lo.sin()) as f32, (-10.0 * la.sin() * lo.cos()) as f32)
+    }
+
+    pub(crate) fn polar_weights(mesh: &crate::weights::MeshCoordinates) -> NearestCellWeights {
+        let spec = "latlon:84,90,-180,150,6";
+        let centres = (0..6).map(|c| crate::weights::unit_vector(mesh.latitude_degrees[c], mesh.longitude_degrees[c])).collect();
+        crate::weights::build_weights_on(
+            mesh, &crate::weights::KdTree::build(centres), spec, &crate::window::Window::named(spec).unwrap(),
+        ).unwrap()
+    }
+
+    /// A composed frame took each point's cell from its own layer and wrote that cell's u and v as they were: 10 m/s over
+    /// the pole came out as up to 10 m/s off, where the single-run frame has been right since the pole turn.
+    #[test]
+    fn a_composed_frame_reads_the_winds_near_a_pole_on_each_points_own_north() {
+        let ((base, base_mesh), (fine, fine_mesh)) = (wind_over_the_pole(0.0), wind_over_the_pole(30.0));
+        let (base_weights, fine_weights) = (polar_weights(&base_mesh), polar_weights(&fine_mesh));
+        let (ny, nx) = base_weights.shape();
+        let dir = std::env::temp_dir().join(format!("rw-mpas-composed-pole-{}", std::process::id()));
+        let options = ConvertOptions { clobber: true, ..ConvertOptions::default() };
+        let plan = |owner: &dyn Fn(usize) -> u16| CompositePlan {
+            source_index: (0..ny * nx).map(owner).collect(),
+            shown_spacing_metres: vec![1000.0; ny * nx],
+            counts: vec![0, 0],
+            labels: vec!["base".into(), "fine".into()],
+            ny,
+            nx,
+        };
+        let composed = |name: &str, plan: &CompositePlan, second: (&MpasFrame, &NearestCellWeights)| {
+            let layers = [
+                CompositeLayer { label: "base", frame: &base, weights: &base_weights },
+                CompositeLayer { label: "fine", frame: second.0, weights: second.1 },
+            ];
+            let gather = CompositeGather { plan, layers: &layers };
+            let path = dir.join(name);
+            convert_frame_composite(&base, &base_weights, Some(&gather), &path, &options).unwrap();
+            netcrust::File::open(&path).unwrap()
+        };
+        let read = |file: &netcrust::File, name: &str| file.read_f32_stored(name).unwrap().unwrap();
+
+        // Two meshes side by side: every point has the wind itself on its own axes.
+        let two = composed("two.nc", &plan(&|p| (p % 2) as u16), (&fine, &fine_weights));
+        let (u10, v10) = (read(&two, "U10"), read(&two, "V10"));
+        for p in 0..ny * nx {
+            let (u, v) = over_the_pole(base_weights.target_latitude[p], base_weights.target_longitude[p]);
+            assert!((u10[p] - u).abs() < 0.2 && (v10[p] - v).abs() < 0.2,
+                    "point {p}: ({}, {}) for ({u}, {v})", u10[p], v10[p]);
+        }
+        // One run composed with itself is that run's own frame, word for word.
+        let same = composed("same.nc", &plan(&|p| (p % 2) as u16), (&base, &base_weights));
+        let single = dir.join("single.nc");
+        convert_frame(&base, &base_weights, &single, &options).unwrap();
+        let single = netcrust::File::open(&single).unwrap();
+        for name in ["U", "V", "U10", "V10"] {
+            assert_eq!(read(&same, name), read(&single, name), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -16,8 +16,18 @@ v8.4.2 BSD-3-Clause code and data. The asset release carries
 
 ```sh
 woof hex physics-resources fetch
+woof hex physics-resources fetch --cycle 2026-11-30T12
 woof hex physics-resources fetch --from /path/to/offline-mirror
 ```
+
+The first form fetches what the MPAS suites and `hrrrv5` read, about 1.3 GB (0.7.13 left the `hrrrv5` tables to the first
+forecast, which downloaded them while it held the card). `--cycle` adds the tables a `gfs_v17` forecast from that date
+reads, about 2 GB, the aerosol climatology of two months. A forecast fetches what is missing by itself, before it takes
+its card. Downloads run side by side and say every few seconds how far they are; what arrived before a dropped
+connection is kept. `--pin-set` fetches one set only.
+
+The four TEMPO tables (973 MB) that `gfs_v17` and `hrrrv5` both read are stored once: a table woof already holds under
+`~/.woof/tables` is linked into this cache, and the other way round, after its SHA-256 is checked.
 
 An offline mirror holds the six ZIPs and the 16 upstream files by their
 manifest basenames. Set `WOOF_HEX_PHYSICS_RESOURCES_FROM=DIR` for first use.

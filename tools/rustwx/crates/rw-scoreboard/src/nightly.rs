@@ -33,7 +33,7 @@ fn num(v: &Value) -> Value {
     v.as_f64().map_or(Value::Null, |f| json!(f))
 }
 fn key(pair: &Value) -> Result<String> {
-    Ok(serde_json::to_string(&json!([pair["variable"],pair["windowMinutes"],pair["metric"],pair["units"],num(&pair["threshold"]),num(&pair["scaleKm"]),num(&pair["windowHeightKm"]),num(&pair["windowWidthMinKm"]),num(&pair["windowWidthMaxKm"])]))?)
+    Ok(serde_json::to_string(&json!([pair["variable"],pair["windowMinutes"],pair["metric"],pair["units"],num(&pair["threshold"]),num(&pair["scaleKm"]),num(&pair["windowHeightKm"]),num(&pair["windowWidthMinKm"]),num(&pair["windowWidthMaxKm"]),pair["placement"]]))?)
 }
 fn wanted(pair:&Value) -> bool {
     let variable=pair["variable"].as_str().unwrap_or("");
@@ -64,7 +64,10 @@ fn headline(rules: &Value, pair: &Value) -> bool {
 }
 /// One pooled table row's description, from the first pair that opened it.
 fn describe(pair: &Value) -> Value {
-    json!({"variable":pair["variable"],"metric":pair["metric"],"units":pair["units"],"threshold":pair["threshold"],"scale_km":pair["scaleKm"],"window_minutes":pair["windowMinutes"],"neighborhood_height_km":pair["windowHeightKm"],"neighborhood_width_min_km":pair["windowWidthMinKm"],"neighborhood_width_max_km":pair["windowWidthMaxKm"]})
+    let mut row = json!({"variable":pair["variable"],"metric":pair["metric"],"units":pair["units"],"threshold":pair["threshold"],"scale_km":pair["scaleKm"],"window_minutes":pair["windowMinutes"],"neighborhood_height_km":pair["windowHeightKm"],"neighborhood_width_min_km":pair["windowWidthMinKm"],"neighborhood_width_max_km":pair["windowWidthMaxKm"]});
+    // Echo scores of the two placement rules stand in rows of their own; the older ones carry no mark.
+    if !pair["placement"].is_null() { row["placement"]=pair["placement"].clone(); }
+    row
 }
 #[derive(Default)]
 struct Pool { pair: Value, woof: Stats, comparator: Stats, runs: BTreeSet<String>, leads: BTreeSet<u64> }

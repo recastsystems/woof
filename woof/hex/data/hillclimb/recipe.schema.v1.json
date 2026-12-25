@@ -156,6 +156,13 @@
       "1"
      ]
     },
+    "env.GPUWM_HEX_FAST_B_OVERLAP": {
+     "description": "`GPUWM_HEX_FAST_B_OVERLAP=1` works inside each card's part while its rim is exchanged.",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
     "env.GPUWM_RRTMGP_FAST_FLOAT": {
      "description": "read by woof/core/gfs_radiation_fast.py",
      "enum": [
@@ -164,7 +171,7 @@
      ]
     },
     "env.WOOF_FAST_ARENA_CAP_MIB": {
-     "description": "read by woof/core/gfs_v17_pool_f32.py",
+     "description": "`WOOF_FAST_ARENA_CAP_MIB` sets the block by hand, and the run is then asked the old figure.",
      "enum": [
       "0",
       "1"
@@ -177,8 +184,15 @@
       "1"
      ]
     },
+    "env.WOOF_FAST_DEFAULTS": {
+     "description": "`WOOF_FAST_DEFAULTS` | woof | the engine's own fast defaults: one-kernel RRTMG solvers and binary32 Thompson powers |",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
     "env.WOOF_GFS_RRTMGP_W30": {
-     "description": "read by woof/core/gfs_radiation_w30.py",
+     "description": "`WOOF_GFS_RRTMGP_W30=1` (WOOF 1.2.12 and later) radiates each layer at its own fraction: each g-point keeps its rank",
      "enum": [
       "0",
       "1"
@@ -226,6 +240,13 @@
       "1"
      ]
     },
+    "env.WOOF_GFS_V17_LAND_WATER": {
+     "description": "read by woof/core/noahmp_gfs.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
     "env.WOOF_GFS_V17_MEVP_SUBCYCLES": {
      "description": "read by woof/core/gfs_v17_ocean_coupler.py",
      "enum": [
@@ -234,7 +255,21 @@
      ]
     },
     "env.WOOF_GFS_V17_RAD_LID_LAYERS": {
-     "description": "read by woof/core/gfs_v17_lid.py",
+     "description": "`WOOF_GFS_V17_RAD_LID_LAYERS` sets another number of layers.",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_GFS_V17_SAMF_WATER": {
+     "description": "read by woof/hex/turbo_controls.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_GFS_V17_SEA_DROPLETS": {
+     "description": "read by woof/hex/turbo_controls.py",
      "enum": [
       "0",
       "1"
@@ -248,7 +283,7 @@
      ]
     },
     "env.WOOF_HEX_FAST_AC_FUSED_COL": {
-     "description": "`WOOF_HEX_FAST_AC_FUSED_COL=1` asks for the fused kernel, `=0` for the unfused pair, on any route.",
+     "description": "`WOOF_HEX_FAST_AC_FUSED_COL=1` asks for the fused kernel, `=0`",
      "enum": [
       "0",
       "1"
@@ -256,6 +291,13 @@
     },
     "env.WOOF_HEX_FAST_AC_OVERLAP": {
      "description": "read by woof/hex/cuda_acoustic_fast_v841.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_HEX_FAST_DEFAULT": {
+     "description": "`WOOF_HEX_FAST_DEFAULT=0` in the environment says the",
      "enum": [
       "0",
       "1"
@@ -269,7 +311,7 @@
      ]
     },
     "env.WOOF_HEX_FAST_GFS_FOLD": {
-     "description": "experimental parts that move values (`WOOF_HEX_FAST_NATIVE_MATH`, `WOOF_HEX_FAST_GFS_FOLD`,",
+     "description": "`WOOF_HEX_FAST_GFS_FOLD` and `WOOF_HEX_MOVING_BUDGET_GPU` off; since 0.8.0 they are on with the rest, and `=0` on",
      "enum": [
       "0",
       "1"
@@ -283,14 +325,28 @@
      ]
     },
     "env.WOOF_HEX_FAST_NATIVE_MATH": {
-     "description": "experimental parts that move values (`WOOF_HEX_FAST_NATIVE_MATH`, `WOOF_HEX_FAST_GFS_FOLD`,",
+     "description": "From 0.7.6 to 0.7.13 it kept `WOOF_HEX_FAST_NATIVE_MATH`,",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_HEX_FAST_PHYSICS": {
+     "description": "`WOOF_HEX_FAST_PHYSICS` | woof hex | every column scheme and carrier in binary32; `0` takes 0.7.13's text |",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_HEX_FAST_SMALL_WORK": {
+     "description": "`WOOF_HEX_FAST_SMALL_WORK=1` takes the small areas on any card, `=0` never takes them.",
      "enum": [
       "0",
       "1"
      ]
     },
     "env.WOOF_HEX_FAST_TR_OVERLAP": {
-     "description": "read by woof/hex/cuda_transport_fast_v841.py",
+     "description": "`WOOF_HEX_FAST_TR_OVERLAP=1` does so when a region's water is moved.",
      "enum": [
       "0",
       "1"
@@ -325,14 +381,14 @@
      ]
     },
     "env.WOOF_HEX_GFS_V17_FAST_DEFAULT": {
-     "description": "It records `WOOF_HEX_GFS_V17_FAST_DEFAULT=1` in the run's",
+     "description": "WOOF_HEX_GFS_V17_FAST_DEFAULT=0 woof hex global --row global-60km --source gfs --cycle 2024-05-21T00 --hours 48 \\",
      "enum": [
       "0",
       "1"
      ]
     },
     "env.WOOF_HEX_NUMERICS": {
-     "description": "read by woof/hex/ad/gfs_v17_door.py",
+     "description": "`WOOF_HEX_NUMERICS=strict` keeps WPS's file as it is in all three.",
      "enum": [
       "0",
       "1"
@@ -346,7 +402,7 @@
      ]
     },
     "env.WOOF_HEX_RADIATION_WIDE": {
-     "description": "read by woof/hex/mpasphys/rrtmg_lw_v842.py",
+     "description": "read by woof/hex/compact_memory.py",
      "enum": [
       "0",
       "1"
@@ -395,7 +451,7 @@
      ]
     },
     "env.WOOF_SATMEDMF_FAST_FLOAT": {
-     "description": "columns (`WOOF_SATMEDMF_FAST_FLOAT`, `WOOF_SATMEDMF_SCALAR_PROMOTE`, `WOOF_SAS_FAST_FLOAT`) and keeps the",
+     "description": "`WOOF_SATMEDMF_FAST_FLOAT` | woof | SA-TKE-EDMF boundary layer column in binary32 |",
      "enum": [
       "0",
       "1"
@@ -416,7 +472,7 @@
      ]
     },
     "env.WOOF_SATMEDMF_SCALAR_PROMOTE": {
-     "description": "columns (`WOOF_SATMEDMF_FAST_FLOAT`, `WOOF_SATMEDMF_SCALAR_PROMOTE`, `WOOF_SAS_FAST_FLOAT`) and keeps the",
+     "description": "`WOOF_SATMEDMF_SCALAR_PROMOTE` | woof | binary32 boundary layer column scalars kept in registers |",
      "enum": [
       "0",
       "1"
@@ -436,25 +492,25 @@
      "type": "integer"
     },
     "forecast.cam_coefficient": {
-     "description": "",
+     "description": "extra horizontal viscosity in the top levels (MPAS's config_mpas_cam_coef); 0 turns it off. Default: the suite's own, 2.0 on hrrrv5 (NOAA's deck) and 0 elsewhere",
      "maximum": 0.25,
      "minimum": 0.0,
      "type": "number"
     },
     "forecast.cam_damping_levels": {
-     "description": "",
+     "description": "how many top levels --cam-coefficient acts on (default: 8 on hrrrv5, else 4)",
      "maximum": 12,
      "minimum": 0,
      "type": "integer"
     },
     "forecast.damping_start_m": {
-     "description": "",
+     "description": "height where the damping of vertical wind under the model top begins (MPAS's config_zd; default: 16000 on hrrrv5, else 22000). --dynamics config_xnutr=0 turns that damping off",
      "maximum": 30000.0,
      "minimum": 12000.0,
      "type": "number"
     },
     "forecast.dt": {
-     "description": "model timestep. 'auto' (the default) is MPAS-A's rule, 6 s per km of the mesh's nominalMinDc rounded down to divide the radiation interval (15 km -> 90 s, 30 km -> 180 s, 60 km -> 360 s); 'row' is the timestep the mesh row was registered with; a number is used as given. The bind measures it against ",
+     "description": "model timestep. 'auto' (the default) is MPAS-A's rule, 6 s per km of the mesh's nominalMinDc rounded down to divide the hour and the history interval (15 km -> 90 s, 3.75 km -> 22.5 s, 250 m -> 1.5 s); 'row' is the timestep the mesh row was registered with, moved down only where a history time would",
      "enum": [
       60,
       72,
@@ -535,7 +591,7 @@
      ]
     },
     "forecast.radiation_seconds": {
-     "description": "radiation cadence in seconds (default 1800, MPAS-A's config_radtlw/sw_interval 00:30:00, or the --physics-namelist's radiation interval)",
+     "description": "radiation cadence in seconds (default 1800, MPAS-A's config_radtlw/sw_interval 00:30:00 at 5 km and coarser, 10 to 15 min on finer meshes; 3600 on gfs_v17, GFS's own; or the --physics-namelist's radiation interval)",
      "enum": [
       600,
       720,
@@ -546,7 +602,7 @@
      ]
     },
     "forecast.rayleigh_u": {
-     "description": "",
+     "description": "damp the horizontal wind in the top six levels (MPAS's config_rayleigh_damp_u); --no-rayleigh-u turns it off (default: on for hrrrv5, else off)",
      "type": "boolean"
     },
     "forecast.skeb": {
@@ -573,7 +629,7 @@
      ]
     },
     "forecast.uh_layers": {
-     "description": "running-max updraft helicity (m2 s-2, reset each history frame). Default: on for a limited-area run (--lbc-dir), else the 2-5 km maximum (updraft_helicity_max) on both physics routes (MPAS's own on the MPAS route). on: also 0-1, 0-2 and 0-3 km AGL (updraft_helicity_max_01/_02/_03; or WOOF_HEX_UH_LAY",
+     "description": "running-max updraft helicity (m2 s-2, reset each history frame). Default: on for a limited-area run (--lbc-dir) and for a mesh with cells of 4 km or finer, else the 2-5 km maximum (updraft_helicity_max) on both physics routes (MPAS's own on the MPAS route). on: also 0-1, 0-2 and 0-3 km AGL (updraft_",
      "enum": [
       "on",
       "off"

@@ -140,9 +140,13 @@ def test_tree_counter_context_forwards_live_streamed_marker(monkeypatch):
         @property
         def physics(self):
             raise AssertionError("tree counter observation read stale resident physics")
-    clock = SimpleNamespace(ticks=0, tick_den=1, run_ticks=24, elapsed_seconds=0.,
-        spec=SimpleNamespace(grid_id=1, start_ticks=0, history_ticks=12,
-                             history_begin_ticks=12, history_end_ticks=None))
+    from woof.core.clock import DomainTicks
+    # The domain's real tick spec: the counter calendar reads its history alarms from it (history_offsets).
+    spec = DomainTicks(grid_id=1, parent_id=0, parent_time_step_ratio=1, step_ticks=1, dt_fp32=np.float32(1.),
+                       history_ticks=12, restart_ticks=None, radt_ticks=None, stepra=None, cudt_ticks=None,
+                       stepcu=None, bldt_ticks=None, stepbl=None, start_ticks=0, history_begin_ticks=12,
+                       history_end_ticks=None)
+    clock = SimpleNamespace(ticks=0, tick_den=1, run_ticks=24, elapsed_seconds=0., spec=spec)
     node = SimpleNamespace(cfg=SimpleNamespace(grid_id=1, run=prepared.cfg), clock=clock,
                            state=StaleState(), grid=prepared.grid, _started=True)
     model = SimpleNamespace(walk_parent_first=lambda: (node,), _prepared_by_grid_id={1: prepared})

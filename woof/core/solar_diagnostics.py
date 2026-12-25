@@ -84,7 +84,7 @@ def prepare(state,cfg,atmosphere):
     if cfg.icloud==1 and mynn_bl_cloud_active(cfg.bl_pbl_physics,cfg.icloud_bl):
         from woof.core.rrtmg_legacy import _adapter_kernel
         f=state.physics.fields
-        from woof.core.mynn_radiation import preserve_resolved_cloud
+        from woof.core.mynn_radiation import preserve_resolved_cloud, resolved_cloud_kept
         if preserve_resolved_cloud():
             # EXPERIMENTAL, opt-in (GPUWM_MYNN_RADIATION_CLOUD=preserve): the
             # solar products see the cloud radiation sees.
@@ -96,7 +96,7 @@ def prepare(state,cfg,atmosphere):
         else:
             _adapter_kernel('rla_mynn')(((cfg.nz*n+127)//128,),(128,),
             (np.int64(cfg.nz*n),s('solar_input_qc_tot'),s('solar_input_qi_tot'),
-             f['qc_bl'],f['qi_bl'],f['cldfra_bl'],cl,np.int32(state.elapsed_seconds>float(getattr(state,'domain_start_offset',0.) or 0.)),
+             f['qc_bl'],f['qi_bl'],f['cldfra_bl'],cl,np.int32((2 if resolved_cloud_kept(cfg) else 1)*(state.elapsed_seconds>float(getattr(state,'domain_start_offset',0.) or 0.))),
              np.uint64(0),np.uint64(0),np.int32(0),np.float32(1.e-6),np.float32(1.e-8),np.float32(.001)))
     # Solar_step runs this clock on every solve, also between radiation
     # calls. Launch its scalar metadata and column kernels without readback.
@@ -108,11 +108,23 @@ def prepare(state,cfg,atmosphere):
     epoch=state.physics.native_diagnostic_epoch
     gmt=np.float32(epoch.hour+epoch.minute/60+epoch.second/3600+epoch.microsecond/3.6e9)
     xtime=np.float32(np.float32(state.elapsed_seconds/60)+np.float32(cfg.radt if cfg.radt>0 else cfg.radt_minutes)*np.float32(.5))
-    mod=load_module('rrtmg_legacy_solar')
-    mod.get_function('rls_radconst')((1,),(1,),(julian,_DEGRAD,_DPD,s('solar_geometry_pair')))
-    mod.get_function('rls_calc_coszen')(((n+127)//128,),(128,),
-        (np.int64(n),state.physics.native_diagnostic_lat,state.physics.native_diagnostic_lon,
-         julian,xtime,gmt,_DEGRAD,np.int32(0),s('solar_geometry_pair'),s('solar_coszen'),s('solar_hrang')))
+    generation=getattr(cfg,'solar_generation','wrf_480')
+    if generation!='wrf_461':
+        # The sun every other consumer takes.  COSZEN below is the model's own
+        # field, which the land surface reads.
+        from woof.core.solar import radiation_calendar,solar_geometry_device
+        julian,clock,gmt=radiation_calendar(epoch,state.elapsed_seconds)
+        clock=np.float32(clock+np.float32(cfg.radt if cfg.radt>0 else cfg.radt_minutes)*np.float32(.5))
+        for name,value in zip(('solar_geometry_pair','solar_coszen','solar_hrang'),
+                solar_geometry_device(julian,clock,gmt,state.physics.native_diagnostic_lat,
+                                      state.physics.native_diagnostic_lon,generation=generation,year=now.year)):
+            s(name)[...]=value.reshape(s(name).shape)
+    else:
+        mod=load_module('rrtmg_legacy_solar')
+        mod.get_function('rls_radconst')((1,),(1,),(julian,_DEGRAD,_DPD,s('solar_geometry_pair')))
+        mod.get_function('rls_calc_coszen')(((n+127)//128,),(128,),
+            (np.int64(n),state.physics.native_diagnostic_lat,state.physics.native_diagnostic_lon,
+             julian,xtime,gmt,_DEGRAD,np.int32(0),s('solar_geometry_pair'),s('solar_coszen'),s('solar_hrang')))
     if 'coszen' in state.physics.fields:state.physics.fields['coszen'][...]=s('solar_coszen')
 
 def update(state,cfg):

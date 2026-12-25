@@ -20,6 +20,7 @@ what the adapter actually allocates.
 from __future__ import annotations
 
 import dataclasses
+from datetime import datetime
 import re
 from pathlib import Path
 
@@ -348,10 +349,32 @@ def test_the_p3_translation_unit_is_priced_not_refused():
     assert "p3" in pf.UNMEASURED_KERNEL_MODULES
     row = pf.CHAINED_TRANSLATION_UNIT_FRAMES["p3_composed"]
     assert row.covers == frozenset({"p3"})
-    # e7d3e91b566: 72 B read on sm_120 with the multi-category kernels.
-    assert row.max_local_size_bytes == 72
+    assert row.max_local_size_bytes == max(row.by_capability.values())
     assert "p3_composed" in pf._MICROPHYSICS_KERNEL_MODULES[50]
     assert "p3" not in pf._MICROPHYSICS_KERNEL_MODULES[50]
+
+
+def test_a_p3_run_is_priced_with_its_own_cards_reading():
+    """THE BREAKAGE THIS PREVENTS (3.0.20): one number for every card, the reading of whichever card was read last. It
+    was 72 B until an RTX 4090 read 96 B, and no H100 (sm_90, the widest by far) had been read at all."""
+    from woof.config import RunConfig
+    from woof.core import preflight as pf
+    from woof.core.device_inventory import DeviceLocalMemoryProfile
+    from woof.experiment import experiment_from_run_config
+
+    row = pf.CHAINED_TRANSLATION_UNIT_FRAMES["p3_composed"]
+    assert set(row.by_capability) == {"75", "80", "86", "89", "90", "100", "120"}
+    exp = experiment_from_run_config(RunConfig(
+        nx=40, ny=40, nz=40, dx=3000.0, dy=3000.0, ztop=20000.0, dt=15.0, run_seconds=3600.0, moist=True,
+        mp_physics=52), datetime(1974, 4, 3, 12))
+
+    def priced(platform):
+        card = DeviceLocalMemoryProfile("a card", 128, 1536, compile_platform=platform)
+        return pf.kernel_local_frame_bytes(exp, profile=card)["p3_composed"]
+    for capability, frame in row.by_capability.items():
+        assert priced((capability, "13.4.92")) == frame
+    # A card that is not read, or of a family nobody has read, is priced at the widest.
+    assert priced(None) == priced(("130", "13.4.92")) == row.max_local_size_bytes
 
 
 def test_the_scratch_registry_prices_every_p3_companion():

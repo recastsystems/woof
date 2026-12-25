@@ -58,21 +58,43 @@ _THREADS = 256
 #: - ``bdy``: bdy_interp1, interp_fcn.F:2504-2510 --
 #:   ``ioff = MAX((nri-1)/2, 1)`` when x-staggered, else 0.
 #:
-#: The two agree for every ratio >= 3; they differ at nri in {1, 2}, where
-#: bdy_interp1's MAX(...,1) shifts the staggered donor lookup by one child
-#: index.  Transliterated faithfully, anomaly included (pinned in tests;
-#: flagged for the N2 ratio-1 identity-nest fixtures, which exercise
-#: exactly this corner).
+#: The two agree for every ratio >= 3.  At nri in {1, 2} bdy_interp1's
+#: MAX(...,1) reads the staggered wind one child cell away from where the
+#: child's face is: half a parent cell at ratio 2, a whole one at ratio 1
+#: (u toward the east, v toward the north).  The initial state of the same
+#: nest (interp_fcn_sint) is not displaced, so the nest was driven at its
+#: edges by a wind field that did not belong to its own faces.  That is
+#: WRF's arithmetic and strict numerics keeps it; the default takes the
+#: face's own position for both wrappers.
 WRAPPERS = ("interp", "bdy")
 
 
+def wrf_boundary_offset() -> bool:
+    """Whether bdy_interp1's MAX((nri-1)/2, 1) is kept: strict numerics only."""
+    return _strict_reference()
+
+
+def _strict_reference() -> bool:
+    """Whether this process keeps WRF's own slips (strict numerics).
+
+    Read without fixing the process's mode (:func:`woof.numerics.peek`): a
+    placement is registered before the first kernel compile.
+    """
+    from woof import numerics
+    from woof.core.regional_speed import wrf_exact_requested
+    return wrf_exact_requested() or numerics.peek() == "strict"
+
+
 def _wrapper_offset(wrapper: str, staggered: bool, ratio: int) -> int:
-    if wrapper == "interp":
-        return (ratio - 1) // 2 if staggered else 0    # interp_fcn.F:922-925
-    if wrapper == "bdy":
-        return max((ratio - 1) // 2, 1) if staggered else 0    # :2505-2507
-    raise ValueError(f"unknown wrapper {wrapper!r}; expected one of "
-                     f"{WRAPPERS}")
+    if wrapper not in WRAPPERS:
+        raise ValueError(f"unknown wrapper {wrapper!r}; expected one of "
+                         f"{WRAPPERS}")
+    if not staggered:
+        return 0
+    offset = (ratio - 1) // 2                          # interp_fcn.F:922-925
+    if wrapper == "bdy" and offset < 1 and wrf_boundary_offset():
+        return 1                                       # :2505-2507
+    return offset
 
 
 def sint_offsets(ratio: int, staggered: bool) -> np.ndarray:
@@ -259,10 +281,12 @@ def fast_interp_enabled() -> bool:
     raw = os.environ.get(FAST_INTERP_ENV, "").strip().lower()
     if raw not in ("", "0", "false", "no", "off", "1", "true", "yes", "on"):
         raise ValueError(f"{FAST_INTERP_ENV}={raw!r}: use 1 to turn it on or 0 to leave it off")
-    from woof.core.regional_speed import _resolve_mode, requested_by
+    from woof.core.regional_speed import BY_DEFAULT, _resolve_mode, fast_default_holds, requested_by
     by = requested_by(FAST_INTERP_ENV)
     if by is None:
         return False
+    if by == BY_DEFAULT:
+        return fast_default_holds(FAST_INTERP_ENV)
     if _resolve_mode() == "strict":
         raise ValueError(
             f"{by}=1 is refused under strict numerics "
@@ -582,7 +606,7 @@ def bdy_interp1(cfld, nfld, reg: NestRegistration, *,
     API therefore carries ``parent_dt_fp32``/``parent_interval_ticks``
     explicitly; the child's own dt has no business here (it governs only
     the Davies application).  ``reg`` must be built with
-    ``wrapper="bdy"`` (the MAX((nri-1)/2,1) stagger offset, :2504-2510).
+    ``wrapper="bdy"`` (the stagger offset of :2504-2510, see :data:`WRAPPERS`).
 
     Returns ``{"west"|"east"|"south"|"north": (value, tendency)}`` FP32
     device tables in the Phase-4 lateral_bc.py orientation: west/east
@@ -801,7 +825,16 @@ def adjust_tempqv(mub, save_mub, c3, c4, p_top, th, pp, qv, *,
     (state ``c3h``/``c4h``); ``R_v/R_d`` is passed from the constants
     module.  Evaluated in FP64, stored FP32 (documented deviation -- see
     the kernel header).
+
+    With moist theta WRF writes ``theta_m`` with the OLD vapour (:877) and
+    changes the vapour afterwards (:884), so the nest's temperature is not the
+    one the correction worked out and its relative humidity is not conserved.
+    Strict numerics keep that; the fast default writes ``theta_m`` with the
+    vapour it leaves.
     """
+    use_theta_m = int(use_theta_m)
+    if use_theta_m == 1 and not _strict_reference():
+        use_theta_m = 2
     if isinstance(th, np.ndarray):
         if not all(isinstance(value, np.ndarray)
                    for value in (mub, save_mub, c3, c4, pp, qv)):
@@ -815,7 +848,7 @@ def adjust_tempqv(mub, save_mub, c3, c4, p_top, th, pp, qv, *,
         qv64 = np.asarray(qv, dtype=np.float64)
         rvord = c.RVOVRD
         p_old = c4_64 + c3_64 * saved64[None] + float(p_top) + pp64
-        if use_theta_m == 1:
+        if use_theta_m:
             tc = ((th64 + 300.0) * pm.power(p_old / 1.0e5, 2.0 / 7.0)
                   / (1.0 + rvord * qv64) - 273.15)
         else:
@@ -824,7 +857,7 @@ def adjust_tempqv(mub, save_mub, c3, c4, p_top, th, pp, qv, *,
         es = 610.78 * pm.exp(17.0809 * tc / (234.175 + tc))
         rh = (qv64 * p_old / (0.622 + qv64)) / es
         p_new = c4_64 + c3_64 * mub64[None] + float(p_top) + pp64
-        if use_theta_m == 1:
+        if use_theta_m:
             thloc = (th64 + 300.0) / (1.0 + rvord * qv64)
         else:
             thloc = th64 + 300.0
@@ -842,6 +875,8 @@ def adjust_tempqv(mub, save_mub, c3, c4, p_top, th, pp, qv, *,
         es = 610.78 * pm.exp(17.0809 * tc / (234.175 + tc))
         vapor_pressure = rh * es
         adjusted_qv = 0.622 * vapor_pressure / (p_new - vapor_pressure)
+        if use_theta_m == 2:
+            adjusted_th = (thloc + dth) * (1.0 + rvord * adjusted_qv) - 300.0
         th[...] = np.asarray(adjusted_th, dtype=np.float32)
         qv[...] = np.asarray(adjusted_qv, dtype=np.float32)
         return th, qv
@@ -1191,6 +1226,21 @@ def mask_donor_index(n_child: int, ratio: int, pos: int):
         donor = (n + half) // ratio + int(pos) - 1
         frac = np.mod(n + half, ratio) / ratio
     return (donor - 1).astype(np.int64), frac.astype(np.float64)
+
+
+def containing_donor_index(n_child: int, ratio: int, pos: int):
+    """The parent cell each child column lies in, 0-based.
+
+    ``interp_fcnm`` / ``interp_fcni`` (``ci = ipos + (ni-1)/nri``), what WRF
+    copies LU_INDEX, IVGTYP and the other categories of a nest without its
+    own input from.  :func:`mask_donor_index` is another cell for the child
+    columns west (south) of their parent cell's centre: the bilinear cell's
+    south-west corner, to be used only with its fraction.
+    """
+    ratio = int(ratio)
+    if ratio < 1:
+        raise ValueError("parent_grid_ratio must be >= 1")
+    return np.arange(int(n_child), dtype=np.int64) // ratio + int(pos) - 1
 
 
 def interp_mask_field(cfld, *, nri, nrj, i_parent_start, j_parent_start,

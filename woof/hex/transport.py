@@ -1851,6 +1851,7 @@ def advance_scalars_monotonic(
     config_apply_lbcs: bool = False,
     bdy_mask_cell: ArrayLike | None = None,
     bdy_mask_edge: ArrayLike | None = None,
+    last_limited_ring: int = _N_SPEC_ZONE,
     advance_density: bool = False,
     n_halos: int = 3,
     inv_area_cell: ArrayLike | None = None,
@@ -1873,7 +1874,9 @@ def advance_scalars_monotonic(
       ``.or.`` -- so the mask-4 half fires regardless of config_apply_lbcs;
     * the copy-back at F:5771 admits only ``bdyMaskCell <= nSpecZone``
       (rings 0-2), EXCLUDING relaxation rings 3-5, which therefore keep
-      their pre-transport values until atm_bdy_adjust_scalars nudges them;
+      their pre-transport values until atm_bdy_adjust_scalars nudges them
+      (``last_limited_ring=5`` is the corrected form a forecast runs by
+      default, woof.hex.limited_rings);
     * garbage-index gathers on ring-7 rows read the explicitly zeroed
       garbage column of the scratch arrays (advance_scalars wrapper,
       atm_srk3:2985-3007), reproduced here by a zero-padded column.
@@ -2162,13 +2165,14 @@ def advance_scalars_monotonic(
                 )
     if masks is not None:
         assert mask_cell_array is not None
-        # F:5771 REPLICATED, not fixed: the copy-back admits only
+        # F:5771 REPLICATED unless the caller names another ring
+        # (woof.hex.limited_rings): the copy-back admits only
         # bdyMaskCell <= nSpecZone (rings 0-2).  Relaxation rings 3-5 and
         # the specified zone keep their pre-transport values here; rings
         # 2-5 are nudged by atm_bdy_adjust_scalars and rings 6-7 are
         # overwritten by atm_bdy_set_scalars afterward.
         output = output[:, :, :n_cells]
-        kept = np.flatnonzero(np.asarray(mask_cell_array) > _N_SPEC_ZONE)
+        kept = np.flatnonzero(np.asarray(mask_cell_array) > last_limited_ring)
         output[:, :, kept] = unpadded_stage[:, :, kept]
         target_density = target_density[:, :n_cells]
     return ScalarTransportResult(_restore_tracers(output, squeezed), target_density.copy())

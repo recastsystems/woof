@@ -130,9 +130,12 @@ def run_cli(args):
 
 def register_cli(subparsers):
     parser = subparsers.add_parser("fire-ignition", help="Admit public incident/perimeter/FIRMS inputs through Rust")
-    parser.add_argument("request", type=Path)
-    parser.add_argument("--experiment", type=Path)
-    parser.add_argument("--domain", type=int)
+    parser.add_argument("request", type=Path,
+                        help="the fire ignition request JSON (schema gpuwm-fire-ignition-v1)")
+    parser.add_argument("--experiment", type=Path,
+                        help="take the fire grid and refinement from this experiment configuration")
+    parser.add_argument("--domain", type=int,
+                        help="the domain number of that experiment that carries the fire grid")
     parser.set_defaults(func=run_cli)
 
 

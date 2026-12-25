@@ -754,7 +754,9 @@ class BackgroundWriter:
             self._child = subprocess.Popen(
                 [sys.executable, "-m", "woof.hex.history_writer"],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                env=environment, close_fds=True,
+                # A session of its own: Ctrl-C goes to every process of the terminal, and the forecast stops at its step
+                # boundary with this frame finished. The writer ends with the pipe it reads.
+                env=environment, close_fds=True, start_new_session=True,
             )
         except OSError as error:
             self._child = None

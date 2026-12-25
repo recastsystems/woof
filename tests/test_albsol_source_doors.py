@@ -52,7 +52,7 @@ def test_unnamed_omission_and_explicit_albedo_off_keep_identical_bytes(tmp_path)
     assert absent == off
     assert "alb_sol" not in tomllib.loads(off)["shared"]
     run = build_experiment(tomllib.loads(off), source="ordinary source").root.run
-    assert run.alb_sol == 0 and run.ra_rrtmg_variant == "rte-rrtmgp"
+    assert run.alb_sol == 0 and run.ra_rrtmg_variant == "rrtmg_legacy"
 
 
 @pytest.mark.parametrize("source", ["hrrr", "hrrr-prs", "hrrr-native"])
@@ -139,13 +139,12 @@ def test_coupled_factor_preserves_explicit_legacy_upper_limiter_on_round_trip(tm
     assert restored.root.run.diff_6th_factor2 == 0.04
 
 
-def test_omitted_variant_with_explicit_aerosol_three_selects_legacy_before_validation(tmp_path):
+def test_omitted_variant_with_explicit_aerosol_three_runs_wrfs_own_rrtmg(tmp_path):
     text, report = import_namelists(*_input(tmp_path, mp=28, settings=" aer_opt = 3,\n"))
     exp = build_experiment(tomllib.loads(text), source="requested aerosol optics")
     assert all(domain.run.aer_opt == 3 and domain.run.ra_rrtmg_variant == "rrtmg_legacy"
                for domain in exp.domains)
-    assert any(row.key == "ra_rrtmg_variant" and row.value == "rrtmg_legacy"
-               for row in report.defaults_applied)
+    assert any("rte-rrtmgp" in notice for notice in report.notices)
 
 
 def test_explicit_modern_variant_with_aerosol_three_is_refused(tmp_path):
@@ -154,10 +153,10 @@ def test_explicit_modern_variant_with_aerosol_three_is_refused(tmp_path):
                          rrtmg_variant="rte-rrtmgp")
 
 
-def test_generic_omitted_variant_keeps_the_explicit_modern_bytes(tmp_path):
+def test_generic_omitted_variant_is_wrfs_own_rrtmg(tmp_path):
     absent, _ = import_namelists(*_input(tmp_path))
-    modern, _ = import_namelists(*_input(tmp_path), rrtmg_variant="rte-rrtmgp")
-    assert absent == modern
+    legacy, _ = import_namelists(*_input(tmp_path), rrtmg_variant=None)
+    assert absent == legacy
 
 
 @pytest.mark.parametrize("value", ["3.0", ".true.", "'3'"])

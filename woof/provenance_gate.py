@@ -68,6 +68,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from woof import own_folders
 from woof.explain import layered
 from woof.provenance import UNKNOWN_VERSION, Provenance, resolve
 
@@ -271,9 +272,12 @@ def _companion_root(name: str) -> Path | None:
     if not origin or origin in ("namespace", "built-in", "frozen"):
         return None
     try:
-        return Path(origin).resolve().parent.parent
+        root = Path(origin).resolve().parent.parent
     except OSError:
         return None
+    # An install keeps its companions in woof/_own (woof.own_folders); the
+    # root they belong to is the one that holds that woof.
+    return root.parent.parent if root.name == own_folders.FOLDER else root
 
 
 def _release_at(root: Path, package: str) -> str | None:
@@ -281,7 +285,8 @@ def _release_at(root: Path, package: str) -> str | None:
 
     A source tree: the ``[project].version`` of its ``pyproject.toml`` when
     that names woof.  An installed root (``site-packages``): the
-    ``recast_woof-*.dist-info`` whose RECORD lists ``<package>/__init__.py``.
+    ``recast_woof-*.dist-info`` whose RECORD lists ``<package>/__init__.py``,
+    there or in ``woof/_own``.
     Anything else cannot be answered, and an unanswerable question is
     silent here like every gate in this module.
     """
@@ -300,7 +305,7 @@ def _release_at(root: Path, package: str) -> str | None:
         if name and name.group(1).strip().lower() == "recast-woof" and version:
             return version.group(1).strip()
         return None
-    wanted = f"{package}/__init__.py"
+    wanted = {f"{package}/__init__.py", f"woof/{own_folders.FOLDER}/{package}/__init__.py"}
     try:
         records = sorted(root.glob("recast_woof-*.dist-info"))
     except OSError:
@@ -311,7 +316,7 @@ def _release_at(root: Path, package: str) -> str | None:
                                                  errors="replace")
         except OSError:
             continue
-        if any(line.split(",", 1)[0] == wanted
+        if any(line.split(",", 1)[0] in wanted
                for line in record.splitlines()):
             return info.name[len("recast_woof-"):-len(".dist-info")]
     return None
@@ -570,9 +575,9 @@ def bridge_tree_match(bridge, *, env_var: str,
        both are, and no bytes need reading to establish it.  An
        installed wheel has no source root: the directory it imports
        from is ``site-packages``, which every other installed package
-       shares.  Its own package directory is where the wheel ships the
-       renderer (``woof/libexec/bridges``), so a binary there is
-       ``in-package`` and is said to be inside the installed wheel.
+       shares.  The renderer came with it, in the ``recast-woof-rda`` this
+       ``woof`` pins (:func:`woof.bridges.packaged_bridge_dir`), so a
+       binary there is ``in-package`` and that package is named.
     3. ``env_var`` names this exact file.  Explicit configuration is a
        declaration; the project already treats this variable that way
        (``rustwx.find_renderer`` makes an override naming a MISSING file
@@ -607,15 +612,18 @@ def bridge_tree_match(bridge, *, env_var: str,
             # was installed into, not a tree.  The in-tree wording read
             # "inside the executing source root .../site-packages" on
             # every pip install, which names a checkout that does not
-            # exist.  The wheel's own package directory is what actually
-            # holds the binary, so that is the directory named.
-            package_root = Path(prov.package_path)
+            # exist.  The directory that holds the binary is the one
+            # named: the installed recast-woof-rda's, at the version woof
+            # pins.
+            from woof.bridges import packaged_bridge_dir
+
+            package_root = packaged_bridge_dir()
             if bridge_path.is_relative_to(package_root):
                 return BridgeMatch(
                     str(bridge_path), "in-package", True, engine_commit,
                     None,
-                    f"the renderer is inside the installed woof wheel's "
-                    f"package directory {package_root}")
+                    f"the renderer is inside the recast-woof-rda package this "
+                    f"woof installed, {package_root}")
         else:
             source_root = Path(prov.source_root)
             if bridge_path == source_root or bridge_path.is_relative_to(

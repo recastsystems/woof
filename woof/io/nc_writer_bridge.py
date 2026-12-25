@@ -295,6 +295,8 @@ def _load_locked() -> ctypes.CDLL:
         library.gpuwm_ncwrite_last_scan.argtypes = [u8p, size]
         library.gpuwm_ncwrite_last_scan.restype = size
     except AttributeError:
+        from woof import native_package
+
         raise NcWriteError(
             f"{path} exports no gpuwm_ncwrite_scan_nonfinite, so it predates "
             f"this release's netcdf-writer contract (see ABI_MARKER): it can "
@@ -302,7 +304,8 @@ def _load_locked() -> ctypes.CDLL:
             f"wrfinput/wrfbdy export verifies every float variable before it "
             f"publishes.  Rebuild tools/rustwx (cargo build --release "
             f"--locked --offline -p netcdf-writer), or run "
-            f"`woof fetch-bridges` on an installed wheel") from None
+            f"`{native_package.stage_command('netcdf_writer')}` on an "
+            "installed wheel") from None
 
     _bind_netcdf4(library)
     _LIBRARY = library
@@ -467,12 +470,15 @@ def netcdf4_unavailable_reason() -> str | None:
             why = f"{type(error).__name__}: {error}"
         if why is None:
             return None
+        from woof import native_package
+
         return (f"{stale} exports no "
                 "gpuwm_ncwrite_create_netcdf4, so it predates compressed "
                 f"history frames, and it was not rebuilt here ({why}); "
                 "rebuild tools/rustwx (cargo build --release "
-                "--locked --offline -p netcdf-writer), run `woof "
-                "fetch-bridges`, or write uncompressed frames with "
+                "--locked --offline -p netcdf-writer), run "
+                f"`{native_package.stage_command('netcdf_writer')}`, or write "
+                "uncompressed frames with "
                 "GPUWM_HISTORY_COMPRESSION=none")
     return None
 
@@ -891,13 +897,16 @@ def _bind_patch(library: ctypes.CDLL) -> None:
         library.gpuwm_ncwrite_patch_abort.argtypes = [void]
         library.gpuwm_ncwrite_patch_abort.restype = None
     except AttributeError:
+        from woof import native_package
+
         raise NcWriteError(
             "the loaded netcdf-writer library exports no "
             "gpuwm_ncwrite_patch_open, so it predates the in-place patch "
             "of an existing classic file: it can write a new file but "
             "cannot hand an analysis file back with its layout intact.  "
             "Rebuild tools/rustwx (cargo build --release --locked "
-            "--offline -p netcdf-writer), or run `woof fetch-bridges` on "
+            "--offline -p netcdf-writer), or run "
+            f"`{native_package.stage_command('netcdf_writer')}` on "
             "an installed wheel") from None
     _PATCH_BOUND = True
 

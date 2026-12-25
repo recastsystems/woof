@@ -70,15 +70,16 @@ def test_fifty_new_directed_edges_resolve():
         assert "mapped" in actions
 
 
-def test_wsm6r_graupel_maps_to_graupel_and_wsm5_drops_it_on_a_receipt():
+def test_wsm6r_graupel_maps_to_graupel_and_enters_wsm5_as_snow():
     into_106 = resolve_microphysics_transition(_run(8), _run(106, nested=True))
     assert into_106.mass_source("qg") == "qg"
     out_of_106 = resolve_microphysics_transition(_run(106), _run(6, nested=True))
     assert out_of_106.mass_source("qg") == "qg"
     into_4 = resolve_microphysics_transition(_run(106), _run(4, nested=True))
     rows = into_4.species_actions()
-    assert {"action": "dropped", "source_field": "qg", "target_field": None,
-            "reason": "target_species_absent_or_rimed_category_mismatch"} in [
+    # WSM5 has no rimed category: the graupel was dropped here until 3.0.20, now it joins the snow.
+    assert {"action": "mapped", "source_field": "qg", "target_field": "qs",
+            "reason": "rimed_mass_joins_the_targets_nearest_category"} in [
                 dict(r) for r in rows]
     out_of_4 = resolve_microphysics_transition(_run(4), _run(106, nested=True))
     assert out_of_4.mass_source("qg") is None
@@ -130,7 +131,8 @@ def test_hrrr_route_and_offline_children_admit_the_new_schemes():
 @pytest.mark.gpu
 @pytest.mark.parametrize(("source_mp", "target_mp"), sorted(set(_new_edges())))
 def test_new_edges_move_mass_exactly_on_the_card(source_mp, target_mp):
-    """Every target field is the parent's mapped mass, bit for bit, or zero.
+    """Every target field is the parent's mapped mass, bit for bit, or zero,
+    and rimed mass the target has no category for is in its nearest one.
 
     Mass-only targets (4, 106, and their mass-only partners) go through the
     kernel's plain arm; diagnosed moments of two-moment partners must come
@@ -179,6 +181,13 @@ def test_new_edges_move_mass_exactly_on_the_card(source_mp, target_mp):
             src = contract.mass_source(field)
             want = (np.zeros(shape, np.float32) if src is None
                     else cp.asnumpy(masses[src]))
+            merged = contract.merged_rimed_masses()
+            if merged is not None and merged[1] == field:
+                # The sum of the categories that join; one float32 addition each.
+                parts = dict.fromkeys((*(("qs",) if field == "qs" else ()), *merged[0]))
+                want = sum(cp.asnumpy(masses[name]).astype(np.float64) for name in parts)
+                np.testing.assert_allclose(host, want, rtol=2.5e-7, atol=0, err_msg=field)
+                continue
             np.testing.assert_array_equal(host, want, err_msg=field)
         else:
             assert (host >= 0.0).all(), field

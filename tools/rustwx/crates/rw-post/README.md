@@ -72,10 +72,10 @@ launch flag or argument, so there is no kernel twin to change.
 | Switch | Default | Ruling |
 | --- | --- | --- |
 | `severe::wind::SHEAR06_LAYER_MEANS` / `SHEAR06_LAYER_MEANS` | false: 10 m to 6 km endpoints | RULINGS.md 3 |
-| `severe::wind::STP_FLOOR_ZERO` / `STP_FLOOR_ZERO` | true: floored at 0 | RULINGS.md 4 |
+| none (`sharprs` `stp_fixed` floors) / `STP_FLOOR_ZERO` | true: floored at 0 | RULINGS.md 4 |
 | storm motion | Bunkers 2000, height-weighted 0-6 km mean, 7.5 m/s | RULINGS.md 2 |
 | `group_e::column::TROP_P_MAX/MIN` / `W_TROP_P_MAX/MIN` | 500 to 50 hPa | RULINGS.md 8 |
-| `group_e::GustMethod` | exporter `auto`: `MixedLayerTke` where the history carries TKE, else `Similarity` (`--gust similarity` or `--gust tke` force one) | RULINGS.md 7, settled by the ASOS gust score (2.8.7 merge-and-accept) |
+| `group_e::GustMethod` | `Lower`: the lower of `MixedLayerTke` (the history's TKE, else the surface layer's) and `Similarity` (`woof export-grib2 --gust similarity` or `--gust tke` force one) | RULINGS.md 7, settled by the ASOS gust scores in `group_e/gust.rs` |
 | `group_d::CLOUD_FRACTION_SOURCE` | `ModelThenDiagnosed`: CLDFRA when present, else diagnosed (`ModelOnly` drops the six cloud fields without CLDFRA) | RULINGS.md 1 |
 | `group_d::DIAGNOSED_CLOUD` | `XuRandall1996` (`CondensatePresence` the alternative) | PROVISIONAL: RULINGS.md 1 names no method and SPEC 7.2 cites none |
 | `group_d::REFL_INTERP` | `LinearZ` (`LinearDbz` the alternative) | RULINGS.md 5, MRMS check pending |

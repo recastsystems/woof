@@ -13,6 +13,7 @@ path here, like the launcher template.
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 import shutil
 
@@ -31,13 +32,18 @@ def _load():
 
 def _copy_tree(tmp_path: Path) -> Path:
     module = _load()
-    for relative in {r for r, _, _ in module.DECLARATIONS} | {module.CHANGELOG}:
+    for relative in {r for r, _, _ in (*module.DECLARATIONS, *module.DATA_DECLARATIONS)} | {
+            module.CHANGELOG, module.DATA_RECORD, "recast-woof-data/pyproject.toml", "recast-woof-data/README.md"}:
         source = REPO_ROOT / relative
         if not source.is_file():
             pytest.skip(f"the bump test needs the source tree ({relative})")
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
+    # The copy holds none of the tables, so its data record describes what the copy does hold.
+    record = tmp_path / module.DATA_RECORD
+    record.write_text(json.dumps({**module.data_record(tmp_path), "content_sha256": module.data_content(tmp_path)}),
+                      encoding="utf-8")
     return tmp_path
 
 
@@ -62,14 +68,56 @@ def test_bumping_moves_every_declaration_and_opens_the_changelog(tmp_path):
     assert changelog.startswith("# Changelog")
     assert changelog.splitlines()[2] == f"## {to} (unreleased)"
     assert f"## {before}" in changelog  # the previous section stays
-    # The pin the engine places on its data package moved with it.
-    assert f'"recast-woof-data=={to}"' in (root / "pyproject.toml").read_text(encoding="utf-8")
+    # The tables did not change, so the data package keeps the version that is published, and so does its pin.
+    data = module.data_record(REPO_ROOT)["version"]
+    assert module.data_versions(root) == [(r, data) for r, _, _ in module.DATA_DECLARATIONS]
+    assert f'"recast-woof-data=={data}"' in (root / "pyproject.toml").read_text(encoding="utf-8")
     assert f'"gpuwm-kernels=={to}"' in (root / "pyproject.toml").read_text(encoding="utf-8")
+    assert f'"recast-woof-rda=={to}"' in (root / "pyproject.toml").read_text(encoding="utf-8")
     assert f'"gpuwm-kernels-startup=={to}"' in (root / "pyproject.toml").read_text(encoding="utf-8")
     # The terminal's lockfile entry moved, and only that entry.
     lock = (root / "tools/arwen-tui/Cargo.lock").read_text(encoding="utf-8")
     assert f'name = "arwen-tui"\nversion = "{to}"' in lock
     assert lock.count(to) == 1
+
+
+def test_changed_data_gets_the_new_version_and_unchanged_data_keeps_its_own(tmp_path):
+    """One release of the data is 0.18 GiB of the 10 GiB PyPI gives a project, and 3.0.18's and 3.0.19's differ in
+    nothing but the number; 0.155 GiB was left. And a changed table under a version that is published is two different
+    files with one name: PyPI refuses the upload after the release is out."""
+    module = _load()
+    root = _copy_tree(tmp_path)
+    kept = module.data_record(root)["version"]
+    table = root / "recast-woof-data/woof_data/data/rrtmgp/table.nc"
+    table.parent.mkdir(parents=True)
+    table.write_bytes(b"new table")
+    lead = module.declared(root)[0][1]
+    assert module.disagreements(root) == [
+        f"recast-woof-data holds other files than recast-woof-data {kept} was recorded with; "
+        f"bump_version.py --to {lead} gives the changed data a version of its own"]
+    touched = module.bump(root, "99.1.0")
+    assert module.DATA_RECORD in touched and "recast-woof-data/woof_data/VERSION" in touched
+    assert module.disagreements(root) == []
+    assert {version for _, version in module.data_versions(root)} == {"99.1.0"}
+    assert '"recast-woof-data==99.1.0"' in (root / "pyproject.toml").read_text(encoding="utf-8")
+    # The next release leaves that data alone, and build output beside it is not data.
+    (root / "recast-woof-data/woof_data.egg-info").mkdir()
+    (root / "recast-woof-data/woof_data.egg-info/PKG-INFO").write_text("x")
+    (root / "recast-woof-data/woof_data/data/thompson/tables").mkdir(parents=True)
+    (root / "recast-woof-data/woof_data/data/thompson/tables/freezeH2O.dat").write_bytes(b"staged by hand")
+    touched = module.bump(root, "99.1.1")
+    assert module.DATA_RECORD not in touched
+    assert {version for _, version in module.data_versions(root)} == {"99.1.0"}
+    assert module.disagreements(root) == []
+
+
+def test_the_data_version_the_pin_and_the_record_must_agree(tmp_path):
+    module = _load()
+    root = _copy_tree(tmp_path)
+    kept = module.data_record(root)["version"]
+    (root / "recast-woof-data/woof_data/VERSION").write_text("1.2.3\n", encoding="utf-8")
+    assert module.disagreements(root) == [
+        f"recast-woof-data/woof_data/VERSION says recast-woof-data 1.2.3, {module.DATA_RECORD} says {kept}"]
 
 
 def test_bumping_repins_the_vendor_manifest_digest_of_the_terminal_lock(tmp_path):

@@ -395,7 +395,7 @@ def test_a_delivered_map_writes_its_cycle_hour_in_two_digits(tmp_path):
     engine.write_bytes(b"\x89PNG")
     placed = _place_engine_output(engine, nested, "d01-3km", render_layout.NESTED)
     assert placed == (nested / "d01-3km" / "2m_temperature" / "2026-11-28"
-                      / "arwen_wrf_20261128_00z_f001.png")
+                      / "arwen_wrf_20261128_00z_f001_2m_temperature.png")
     assert render_layout.engine_name(placed.name, domain="d01-3km",
                                      product="2m_temperature") == (
         "arwen_wrf_20261128_00z_f001_d01-3km_2m_temperature.png")
@@ -528,16 +528,15 @@ def test_the_rust_engine_output_is_relocated_into_the_layout(monkeypatch,
         [wrfout], products="all", timeidx=None, outdir=out,
         size=(800, 600), source_label="WOOF-ArWen test")
     assert failures == [] and skipped == []
-    # The delivered name carries the frame's identity only: the domain
-    # and product tokens are the two folders directly above it, and a
-    # frame repeating them ran real deliveries past the Windows ceiling.
+    # The delivered name says which map it is and when; the domain, which
+    # every picture beside it shares, is the folder's (delivered_name).
     assert sorted(p.relative_to(out).as_posix() for p in written) == sorted((
         "d02-3km/composite_reflectivity/1974-04-03/"
-        "arwen_wrf_19740403_18z_f000.png",
+        "arwen_wrf_19740403_18z_f000_composite_reflectivity.png",
         "d02-3km/composite_reflectivity/1974-04-03/"
-        "arwen_wrf_19740403_18z_f001.png",
+        "arwen_wrf_19740403_18z_f001_composite_reflectivity.png",
         "d02-3km/2m_temperature/1974-04-03/"
-        "arwen_wrf_19740403_18z_f000.png"))
+        "arwen_wrf_19740403_18z_f000_2m_temperature.png"))
     for path in written:
         assert path.is_file(), path
     assert [p.name for p in out.glob("*.png")] == []
@@ -575,11 +574,11 @@ def test_a_06z_case_is_filed_nested_not_silently_left_flat(monkeypatch,
     # digits (render_layout.padded_cycle_hour) since 3.0.8.
     assert sorted(p.relative_to(out).as_posix() for p in written) == sorted((
         "d02-3km/composite_reflectivity/2026-04-16/"
-        "arwen_wrf_20260416_06z_f000.png",
+        "arwen_wrf_20260416_06z_f000_composite_reflectivity.png",
         "d02-3km/composite_reflectivity/2026-04-16/"
-        "arwen_wrf_20260416_06z_f001.png",
+        "arwen_wrf_20260416_06z_f001_composite_reflectivity.png",
         "d02-3km/2m_temperature/2026-04-16/"
-        "arwen_wrf_20260416_06z_f000.png"))
+        "arwen_wrf_20260416_06z_f000_2m_temperature.png"))
     # Nothing loose in the case root: the 06Z defect was ALL of these
     # staying exactly here.
     assert [p.name for p in out.glob("*.png")] == []
@@ -618,7 +617,7 @@ def test_an_engine_output_that_defeats_the_parse_lands_flat_but_loudly(
     # as every engine output is) and is still in the returned list.
     assert sorted(p.relative_to(out).as_posix() for p in written) == sorted((
         "d02-3km/composite_reflectivity/2026-04-16/"
-        "arwen_wrf_20260416_06z_f000.png",
+        "arwen_wrf_20260416_06z_f000_composite_reflectivity.png",
         "arwen_scratch_note.png"))
     assert (out / "arwen_scratch_note.png").is_file()
 
@@ -714,9 +713,9 @@ def test_the_placement_seam_files_a_frame_the_ceiling_would_have_dropped(
     name = ("rustwx_wrf_19740403_18z_f000_d01-1km_"
             "composite_reflectivity.png")
     # The DELIVERED leaf, which is what the depth has to be measured
-    # against: the shortening buys about fifty characters, and a case
+    # against: the shortening buys about thirty characters, and a case
     # root deeper than that still spends them.
-    filed = "arwen_wrf_19740403_18z_f000.png"
+    filed = "arwen_wrf_19740403_18z_f000_composite_reflectivity.png"
     padding = "b" * max(1, 268 - len(str(
         tmp_path / "d01-1km" / "composite_reflectivity" / "1974-04-03"
         / filed)))
@@ -1010,24 +1009,32 @@ def test_an_episodic_delivery_still_fits_the_ceiling(tmp_path, capsys):
 
 
 def test_the_shortening_takes_only_what_the_folders_already_spell():
-    """The two repeated tokens, and nothing else.
+    """The domain, and a product too long to say twice.
 
     What is dropped is exactly what the reader can see by looking up one
-    and two folders.  What stays is the frame's own identity and the
-    engine's exact-time suffix, which no folder carries -- take that off
-    and two sub-hourly frames of one product on one day become one file.
+    and two folders.  What stays is which map it is, the frame's own
+    identity and the engine's exact-time suffix, which no folder carries --
+    take that off and two sub-hourly frames of one product on one day
+    become one file.
     """
 
     assert render_layout.delivered_name(
         "arwen_wrf_19740403_18z_f000_d02-3km_composite_reflectivity.png",
         domain="d02-3km", product="composite_reflectivity",
-    ) == "arwen_wrf_19740403_18z_f000.png"
+    ) == "arwen_wrf_19740403_18z_f000_composite_reflectivity.png"
 
     assert render_layout.delivered_name(
         "arwen_wrf_19740403_18z_f000_d02-3km_composite_reflectivity"
         "_valid_19740403_183000z_lead_000h30m00s.png",
         domain="d02-3km", product="composite_reflectivity",
-    ) == "arwen_wrf_19740403_18z_f000_valid_19740403_183000z_lead_000h30m00s.png"
+    ) == ("arwen_wrf_19740403_18z_f000_composite_reflectivity"
+          "_valid_19740403_183000z_lead_000h30m00s.png")
+
+    # A stored variable's product is long and is left to its folder.
+    assert render_layout.delivered_name(
+        f"arwen_wrf_19740403_18z_f000_d02-3km_{_DEEP_PRODUCT}.png",
+        domain="d02-3km", product=_DEEP_PRODUCT,
+    ) == "arwen_wrf_19740403_18z_f000.png"
 
     # A one-digit cycle hour is what the engine writes for ten of the
     # twenty-four cycles, and it must not be the thing that opts a whole
@@ -1035,7 +1042,7 @@ def test_the_shortening_takes_only_what_the_folders_already_spell():
     assert render_layout.delivered_name(
         "arwen_wrf_20260416_6z_f001_d05-111m_total_qpf.png",
         domain="d05-111m", product="total_qpf",
-    ) == "arwen_wrf_20260416_6z_f001.png"
+    ) == "arwen_wrf_20260416_6z_f001_total_qpf.png"
 
     # Folders that do not spell what the name carries, and a name the
     # grammar cannot read at all: unchanged, never cut on a guess.
@@ -1092,6 +1099,31 @@ def test_a_delivered_name_still_names_exactly_one_frame():
             for name in delivered] == delivered
     assert [render_layout.engine_name(name, **folder)
             for name in engine] == engine
+
+
+def test_a_folder_drawn_before_names_carried_the_product_still_reads(tmp_path):
+    """An older run's pictures keep their meaning, and a redraw replaces them."""
+
+    folder = {"domain": "d02-3km", "product": "composite_reflectivity"}
+    old = "arwen_wrf_19740403_18z_f001_valid_19740403_191000z_lead_001h10m00s.png"
+    engine = ("arwen_wrf_19740403_18z_f001_d02-3km_composite_reflectivity"
+              "_valid_19740403_191000z_lead_001h10m00s.png")
+    assert render_layout.engine_name(old, **folder) == engine
+    assert render_layout.engine_output_time(old) == render_layout.engine_output_time(
+        render_layout.delivered_name(engine, **folder))
+
+    from woof.render import _place_engine_output
+
+    flat = tmp_path / engine
+    flat.write_bytes(b"new")
+    day = tmp_path / "d02-3km" / "composite_reflectivity" / "1974-04-03"
+    day.mkdir(parents=True)
+    (day / old).write_bytes(b"old")
+    (day / old.replace(".png", ".thumb.jpg")).write_bytes(b"old")
+    placed = _place_engine_output(flat, tmp_path, "d02-3km", render_layout.NESTED)
+    assert placed.name == render_layout.delivered_name(engine, **folder)
+    assert "composite_reflectivity" in placed.name and "d02" not in placed.name
+    assert [path.name for path in day.iterdir()] == [placed.name]
 
 
 def test_pair_matching_survives_the_shortening(tmp_path):
@@ -1333,9 +1365,9 @@ def test_two_episodes_of_one_domain_no_longer_share_a_delivered_name(
     assert failures == [] and skipped == []
     assert sorted(p.relative_to(out).as_posix() for p in written) == [
         "d05-500m/episode-001/composite_reflectivity/1974-04-03/"
-        "arwen_wrf_19740403_18z_f001.png",
+        "arwen_wrf_19740403_18z_f001_composite_reflectivity.png",
         "d05-500m/episode-002/composite_reflectivity/1974-04-03/"
-        "arwen_wrf_19740403_18z_f001.png"]
+        "arwen_wrf_19740403_18z_f001_composite_reflectivity.png"]
     assert len(set(written)) == 2
     assert {path.read_bytes() for path in written} == {b"PNG-0", b"PNG-1"}
     assert len(list(out.rglob("*.png"))) == 2
@@ -1364,7 +1396,7 @@ def test_a_lifecycle_free_render_is_byte_identical_through_the_seam(
         size=(800, 600), source_label="WOOF-ArWen test")
     assert [p.relative_to(out).as_posix() for p in written] == [
         "d02-3km/composite_reflectivity/1974-04-03/"
-        "arwen_wrf_19740403_18z_f000.png"]
+        "arwen_wrf_19740403_18z_f000_composite_reflectivity.png"]
 
 
 def test_the_matplotlib_fallback_files_episodes_the_same_way(tmp_path):

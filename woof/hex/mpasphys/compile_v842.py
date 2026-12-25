@@ -21,7 +21,8 @@ class MpasPhysicsKernelCache(KernelCache):
         # Same arguments, same numerics mode: the kernel the first resolution produced. Breakage it
         # prevents: U-MPASPHYS-1, each per-step launch re-read three maths headers, rewrote and twice
         # hashed its whole translation unit on the forecast's single host thread before launching.
-        memo_key = (name, module_key, source, tuple(options), _hex_numerics.is_strict())
+        from .binary32_source import form
+        memo_key = (name, module_key, source, tuple(options), form())
         hit = self._resolved.get(memo_key)
         if hit is not None:
             return hit[1] if hit[0] is None else self._observe(hit[0], hit[1], name, hit[2])
@@ -33,6 +34,8 @@ class MpasPhysicsKernelCache(KernelCache):
         if module_key in ('hexcore.cuda_physics_prep_v841', 'hexcore.cuda_winds_cell_v841'):
             from .math_v842 import bind_common_carrier_math
             source = bind_common_carrier_math(source)
+        from .binary32_source import default_text
+        source = default_text(source)
         # The additive shared API is an integrator reconciliation. Until it
         # arrives, the same direct compiler is owned entirely by this seam.
         if _hex_numerics.is_strict() and 'mpas_strict' in inspect.signature(KernelCache.raw_kernel).parameters:

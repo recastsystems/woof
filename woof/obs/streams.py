@@ -1347,7 +1347,8 @@ def add_stream_commands(sub) -> None:
     own ``main`` and ``woof obs streams`` share them, so the product door
     and the module entry point cannot drift."""
     fetch = sub.add_parser("fetch", help="fetch and decode one stream for a window through its Rust door")
-    fetch.add_argument("--stream", required=True, choices=sorted(STREAMS))
+    fetch.add_argument("--stream", required=True, choices=sorted(STREAMS),
+                       help="the observation stream to fetch")
     fetch.add_argument("--start", required=True, help="window start, ISO-8601 UTC")
     fetch.add_argument("--end", required=True, help="window end, ISO-8601 UTC")
     fetch.add_argument("--out", required=True, help="directory; the stream lands under <out>/<stream>/")

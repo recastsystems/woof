@@ -27,6 +27,9 @@ Cards are never held exclusively (release tests never block a card). Each GPU st
     the site GPU queue, never with ``--proof``.
 otherwise the command runs directly.
 
+``--check RECEIPT`` runs nothing: it exits 0 only when RECEIPT is a full run (every leg, both routes) of the source in
+this tree that passed. ``tools/battery/g0.sh`` calls it, so a release gate without a passing run of this leg is red.
+
 Writes ``<work>/both-routes.json`` (machine receipt) and ``<work>/both-routes.md`` (the matrix), and exits 0 only
 when every leg passes on every route asked for. Run data stays under ``--work``; delete it after reading the
 receipt (``--clean`` removes everything except the receipts and logs).
@@ -38,6 +41,7 @@ import argparse
 import concurrent.futures
 import fnmatch
 import glob
+import hashlib
 import json
 import os
 import re
@@ -283,6 +287,60 @@ def count_rows(path: Path) -> int:
         return 0
 
 
+_ADMISSION = re.compile(r"^ADMISSION mesh=\S+ cells=([\d,]+) .*?predicted=([\d,.]+) MiB margin=([\d,.]+) MiB "
+                        r"free=.*-> admitted\s*$", re.MULTILINE)
+
+
+_NATIVE_ADMISSION = re.compile(r'^\{"native_memory_admission": .*$', re.MULTILINE)
+
+
+def door_admissions(log: Path) -> list[dict[str, float]]:
+    """What the forecast door admitted each one-card run at, from the door's own lines in the run's log.
+
+    Two doors print it: ``ADMISSION ... -> admitted`` (predicted peak plus margin), and the native route's
+    ``{"native_memory_admission": ...}`` record (``required_bytes`` per card).  A card offered exactly the requirement
+    free is admitted, so the run must not need more (``memory_problems``).  Several-card admissions are left out: the
+    sampled peak is the process tree's, not one card's."""
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    found = []
+    for cells, predicted, margin in _ADMISSION.findall(text):
+        predicted_mib, margin_mib = float(predicted.replace(",", "")), float(margin.replace(",", ""))
+        found.append({"cells": int(cells.replace(",", "")), "predicted_mib": predicted_mib,
+                      "required_mib": round(predicted_mib + margin_mib, 1)})
+    for line in _NATIVE_ADMISSION.findall(text):
+        try:
+            admission = json.loads(line)["native_memory_admission"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        if not isinstance(admission, dict):
+            continue
+        required, cells = admission.get("required_bytes") or {}, admission.get("local_cells") or []
+        if len(admission.get("devices") or []) == 1 and len(required) == 1 and len(cells) == 1:
+            found.append({"cells": int(cells[0]), "required_mib": round(next(iter(required.values())) / 2**20, 1)})
+    return found
+
+
+def memory_problems(record: dict) -> list[str]:
+    """A step that peaked above what its door admitted it at, in words; [] when every admitted step fit.
+
+    THE BREAKAGE THIS PREVENTS (21 Dec 2026, item 870 of the wave-2 hunt): the checks of the card-memory tables
+    against their measurements read receipts that the public tree leaves out, so they skipped at every release gate
+    and today's tables were checked against nothing.  This leg runs every family on a card anyway; the door's own
+    requirement beside the run's own sampled peak checks today's tables on the gate's card, at no extra cost.  The peak
+    is sampled every 2 s, so a red is never a sampling artefact: a missed transient only lowers it."""
+    problems = []
+    for step in record.get("steps", []):
+        peak, admitted = step.get("peak_vram_mib_sampled"), step.get("admissions") or []
+        if peak and len(admitted) == 1 and peak > admitted[0]["required_mib"]:
+            problems.append(
+                f"{step['name']}: the door admitted {admitted[0]['cells']:,} cells at {admitted[0]['required_mib']:,.1f} "
+                f"MiB and the run peaked at {peak:,} MiB; a card with exactly the admitted memory free runs out of it")
+    return problems
+
+
 def published_frames(work: Path, patterns: list[str]) -> int:
     """Frames published so far: rows of a history-ready list, or durable sidecars (each route writes one or both)."""
     best = 0
@@ -336,6 +394,8 @@ def run_step(ctx: Context, leg: dict, step: dict, work: Path, record: dict) -> i
     if step.get("gpu"):
         entry["peak_vram_mib_sampled"] = peak or None
         record["peak_vram_mib"] = max(record.get("peak_vram_mib") or 0, peak) or None
+        # One admission line is one card's run; a step with several (ranks, members) is not priced here.
+        entry["admissions"] = door_admissions(log)
     if watch is not None:
         # Rows seen while the process was still running: frames published live, not in one batch at the end.
         record["live_rows"] = live_rows
@@ -571,7 +631,9 @@ def run_leg(ctx: Context, leg: dict) -> dict:
         record["error_tail"] = f"{type(error).__name__}: {error}"
     record["wall_seconds"] = round(time.time() - started, 1)
     record["step_seconds_median"] = step_seconds(work)
-    record["ok"] = "failed_step" not in record and all(c["ok"] for c in record.get("checks", []))
+    record["memory_problems"] = memory_problems(record)
+    record["ok"] = ("failed_step" not in record and all(c["ok"] for c in record.get("checks", []))
+                    and not record["memory_problems"])
     (work / "leg-receipt.json").write_text(json.dumps(record, indent=1), encoding="utf-8")
     return record
 
@@ -601,6 +663,43 @@ def matrix_markdown(spec: dict, routes: list[str], records: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def source_identity(tree: Path = TREE) -> str:
+    """One hash of the package's own files (path and bytes): two trees with the same hash run the same code. The
+    Rust programs an install adds (``libexec``) and byte code are not the tree's."""
+    digest = hashlib.sha256()
+    root = tree / "src" / "hexcore"
+    for path in sorted(root.rglob("*"), key=lambda item: item.relative_to(root).as_posix()):
+        name = path.relative_to(root)
+        if {"libexec", "__pycache__"} & set(name.parts) or not path.is_file():
+            continue
+        digest.update(name.as_posix().encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def check_receipt(path: Path, tree: Path = TREE) -> list[str]:
+    """Why RECEIPT does not stand for this tree's gate; [] when it does.
+
+    THE BREAKAGE THIS PREVENTS: nothing in the tree ran this leg, so releases went out from 7 Nov to 20 Dec 2026 with
+    no run of it on record, and a time step mode that sped nothing up stayed in its own local-time-stepping leg."""
+    try:
+        receipt = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return [f"no both-routes receipt at {path} ({type(error).__name__}): run tools/both_routes_gate.py on a card"]
+    problems = []
+    if receipt.get("source_identity") != source_identity(tree):
+        problems.append(f"{path} is a run of other source than this tree's src/hexcore: run it again")
+    seen = {(r.get("leg"), r.get("route")): bool(r.get("ok")) for r in receipt.get("records", [])}
+    for leg in load_legs()["legs"]:
+        for route in ("arwen", "mpas"):
+            if (leg["id"], route) not in seen:
+                problems.append(f"{leg['id']} on {route}: not run")
+            elif not seen[leg["id"], route]:
+                problems.append(f"{leg['id']} on {route}: failed")
+    for record in receipt.get("records", []):
+        problems += [f"{record.get('leg')} on {record.get('route')}: {words}" for words in memory_problems(record)]
+    return problems
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="both_routes_gate", description=__doc__.split("\n\n")[0])
     parser.add_argument("--work", type=Path, help="run folder (all run data lands here)")
@@ -615,8 +714,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--storm-staged", type=Path, default=None, help="staged source for the storm cycle")
     parser.add_argument("--jobs", type=int, default=3, help="legs in flight at once (the pool admits by VRAM)")
     parser.add_argument("--plan", action="store_true", help="print every leg's commands and run nothing")
+    parser.add_argument("--check", type=Path, metavar="RECEIPT",
+                        help="run nothing: exit 0 only when this both-routes.json is a full passing run of this tree")
     parser.add_argument("--clean", action="store_true", help="after the run keep only receipts and logs")
     options = parser.parse_args(argv)
+    if options.check is not None:
+        problems = check_receipt(options.check)
+        print("\n".join(problems) or f"both routes: every leg passed on this source ({options.check})")
+        return 1 if problems else 0
+    identity = source_identity()  # the source this run starts from, read before the first leg
     spec = load_legs()
     routes = [r for r in options.routes.split(",") if r]
     wanted = set(options.legs.split(",")) if options.legs else None
@@ -675,7 +781,7 @@ def main(argv: list[str] | None = None) -> int:
     order = {leg["id"]: i for i, leg in enumerate(spec["legs"])}
     records.sort(key=lambda r: (order.get(r["leg"], 99), r["route"]))
     receipt = {"schema": "gpuwm-hex.both-routes-receipt/v1", "written_utc": utc(), "routes": routes,
-               "legs_file": str(LEGS_FILE), "records": records,
+               "legs_file": str(LEGS_FILE), "source_identity": identity, "records": records,
                "ok": all(r["ok"] for r in records) and bool(records)}
     work_root.mkdir(parents=True, exist_ok=True)
     (work_root / "both-routes.json").write_text(json.dumps(receipt, indent=1), encoding="utf-8")

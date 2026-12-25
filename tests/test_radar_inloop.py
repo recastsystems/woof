@@ -241,7 +241,8 @@ class InloopTest(unittest.TestCase):
     def test_submit_classifies_quicklook_from_the_actual_history_clock(self):
         source = (Path(__file__).resolve().parents[1] / "woof/io/wrfout.py").read_text()
         tree = ast.parse(source)
-        selector = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "quicklook_selection")
+        selectors = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+                     and n.name in ("quicklook_selection", "quicklook_window_skips")]
         owner = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "PerDomainWrfoutWriters")
         submit = next(n for n in owner.body if isinstance(n, ast.FunctionDef) and n.name == "_submit")
         prefix = []
@@ -251,7 +252,7 @@ class InloopTest(unittest.TestCase):
                 break
         submit.body = prefix
         scope = {"Fraction": Fraction, "timedelta": timedelta}
-        exec(compile(ast.Module(body=[selector, submit], type_ignores=[]), "history-clock", "exec"), scope)
+        exec(compile(ast.Module(body=[*selectors, submit], type_ignores=[]), "history-clock", "exec"), scope)
         # _submit opens the native auxiliary streams (CLWRF/RASM) on the
         # initial frame before it captures radar; the double carries that
         # hook so the clock under test is the only thing exercised here.

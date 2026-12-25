@@ -241,6 +241,86 @@ def test_a_kernel_whose_second_process_dies_too_is_left_to_the_run(tmp_path):
         kernel_plan._drop_all_at_exit(p, None, p._result_queue)
 
 
+def test_the_pool_of_a_compile_that_died_is_let_go_on_the_spawner_thread(tmp_path):
+    """THE BREAKAGE (25 Dec 2026): the pool was let go on its own manager thread, which holds the pool's lock while it
+    fails the requests; Python 3.12.3 takes that lock again there and the run waited for ever.  The thread that lets go is
+    looked at, so this fails on every Python, not only on one that hangs."""
+    import weakref
+    p, let_go = kernel_plan.compiler_pool(1), []
+    try:
+        dead = p.submit(_compile, "dead", 0.5, (tmp_path, 99), compile_mib=3_000)
+        deadline, watched = time.monotonic() + 120, []
+        while not dead.done() and time.monotonic() < deadline:
+            for own, _, _ in list(p.compile_apart.values()):
+                if not any(one() is own for one in watched):
+                    watched.append(weakref.ref(own, lambda _: let_go.append(threading.current_thread().name)))
+            own = None
+            time.sleep(0.01)
+        assert isinstance(dead.exception(timeout=0), concurrent.futures.BrokenExecutor)
+        p.shutdown(wait=True)
+        assert p.compile_apart == {} and len(watched) == 2 and let_go == ["kernel-compile-spawner"] * 2
+    finally:
+        kernel_plan._drop_all_at_exit(p, None, p._result_queue)
+
+
+def test_a_compile_whose_process_died_is_not_started_again_once_the_pool_is_closed_for_good():
+    calls, jobs = [], []
+
+    class Pool:
+        _processes, _result_queue = {}, None
+
+        def submit(self, *call):
+            calls.append(concurrent.futures.Future())
+            return calls[-1]
+
+        def shutdown(self, wait=True, **_):
+            pass
+
+    p = cm.gate_pool(Pool(), 1, jobs.append, lambda width: Pool())
+    died = p.submit(len, "", compile_mib=3_000)
+    jobs.pop(0)()
+    calls[0].set_exception(concurrent.futures.BrokenExecutor("killed"))   # what the pool's manager thread does
+    p.shutdown(wait=False, cancel_futures=True)
+    while jobs:
+        jobs.pop(0)()
+    assert isinstance(died.exception(timeout=0), concurrent.futures.BrokenExecutor) and len(calls) == 1
+
+
+def test_a_compile_that_dies_takes_no_lock_of_ours_on_the_manager_thread():
+    """The manager thread holds its pool's lock while it fails the requests; a thread of ours that holds the guard may be
+    waiting for just that lock (closing the pool), so the callback goes through while the guard is held."""
+    calls, jobs, inside, go_on = [], [], threading.Event(), threading.Event()
+
+    class Pool:
+        _processes, _result_queue = {}, None
+
+        def submit(self, *call):
+            calls.append(concurrent.futures.Future())
+            return calls[-1]
+
+        def shutdown(self, wait=True, **_):
+            pass
+
+    p = cm.gate_pool(Pool(), 1, jobs.append, lambda width: Pool())
+    first, second = p.submit(len, "", compile_mib=3_000), p.submit(len, "a", compile_mib=3_000)
+    jobs.pop(0)()
+    second.cancelled = lambda: inside.set() or go_on.wait(60) or False   # pump asks this with the guard held
+    holder = threading.Thread(target=jobs.pop(0), daemon=True)
+    holder.start()
+    assert inside.wait(20)
+    dies = threading.Thread(target=calls[0].set_exception, args=(concurrent.futures.BrokenExecutor("killed"),), daemon=True)
+    dies.start()
+    dies.join(20)
+    stuck = dies.is_alive()
+    go_on.set()
+    holder.join(20)
+    assert not stuck and not holder.is_alive()
+    while jobs:
+        jobs.pop(0)()
+    calls[1].set_result(0)
+    assert first.result(timeout=5) == 0
+
+
 def test_at_exit_a_large_compile_still_running_is_stopped_and_not_started_again():
     p = kernel_plan.compiler_pool(1)
     slow, held = p.submit(time.sleep, 600, compile_mib=5_000), []

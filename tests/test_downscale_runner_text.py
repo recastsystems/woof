@@ -244,7 +244,7 @@ def _advice(shape):
 
 def test_a_uv_install_is_told_to_upgrade_with_uv(tmp_path, monkeypatch):
     """uv writes "uv" into INSTALLER; its environment has no pip module."""
-    monkeypatch.setattr(update_cli.os, "name", "posix")
+    monkeypatch.setattr(update_cli, "_is_windows", lambda: False)
     monkeypatch.setattr(update_cli.sys, "executable", "/srv/my env/bin/python3")
     shape, _ = _wheel_shape(tmp_path, "uv\n")
     assert shape["installer"] == "uv"
@@ -254,7 +254,7 @@ def test_a_uv_install_is_told_to_upgrade_with_uv(tmp_path, monkeypatch):
 
 
 def test_a_pip_install_with_pip_present_keeps_the_pip_line(tmp_path, monkeypatch):
-    monkeypatch.setattr(update_cli.os, "name", "posix")
+    monkeypatch.setattr(update_cli, "_is_windows", lambda: False)
     monkeypatch.setattr(update_cli.sys, "executable", "/srv/venv/bin/python3")
     monkeypatch.setattr(update_cli, "_interpreter_has_pip", lambda: True)
     shape, _ = _wheel_shape(tmp_path, "pip\n")
@@ -266,7 +266,7 @@ def test_a_pip_install_with_pip_present_keeps_the_pip_line(tmp_path, monkeypatch
                                                ("conda", True)])
 def test_an_install_that_does_not_say_who_made_it_gets_both_lines(tmp_path, monkeypatch,
                                                                     installer, has_pip):
-    monkeypatch.setattr(update_cli.os, "name", "posix")
+    monkeypatch.setattr(update_cli, "_is_windows", lambda: False)
     monkeypatch.setattr(update_cli.sys, "executable", "/srv/venv/bin/python3")
     monkeypatch.setattr(update_cli, "_interpreter_has_pip", lambda: has_pip)
     shape, _ = _wheel_shape(tmp_path, installer)
@@ -276,7 +276,7 @@ def test_an_install_that_does_not_say_who_made_it_gets_both_lines(tmp_path, monk
 
 
 def test_the_uv_line_on_windows_quotes_the_interpreter_for_powershell(monkeypatch):
-    monkeypatch.setattr(update_cli.os, "name", "nt")
+    monkeypatch.setattr(update_cli, "_is_windows", lambda: True)
     monkeypatch.setattr(update_cli.sys, "executable", r"D:\envs\O'Neil\my env\Scripts\python.exe")
     assert update_cli.upgrade_command("recast-woof", "uv") == (
         r"uv pip install --python 'D:\envs\O''Neil\my env\Scripts\python.exe' --upgrade recast-woof")
@@ -285,7 +285,7 @@ def test_the_uv_line_on_windows_quotes_the_interpreter_for_powershell(monkeypatc
 
 
 def test_update_names_uv_for_a_uv_install(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(update_cli.os, "name", "posix")
+    monkeypatch.setattr(update_cli, "_is_windows", lambda: False)
     monkeypatch.setattr(update_cli.sys, "executable", "/srv/venv/bin/python3")
     _, distribution = _wheel_shape(tmp_path, "uv")
     monkeypatch.setattr("woof.runtime_manifest.installed_distribution",

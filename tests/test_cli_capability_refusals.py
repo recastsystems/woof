@@ -34,8 +34,25 @@ from woof import capabilities
 
 
 def _declared_extras() -> dict[str, list[str]]:
-    """extra -> the requirement lines it installs, from THIS install."""
+    """extra -> the requirement lines it installs, from THIS install.
 
+    A source checkout run from its folder has no installed metadata; it
+    reads the same table from the pyproject.toml it would be built from.
+    """
+
+    from importlib.metadata import PackageNotFoundError
+
+    try:
+        metadata("recast-woof")
+    except PackageNotFoundError:
+        import tomllib
+
+        import woof
+
+        project = Path(woof.__file__).resolve().parent.parent / "pyproject.toml"
+        table = tomllib.loads(project.read_text(encoding="utf-8"))
+        return {name: [line.split(";")[0].strip() for line in lines]
+                for name, lines in table["project"]["optional-dependencies"].items()}
     found: dict[str, list[str]] = {
         name: [] for name in
         (metadata("recast-woof").get_all("Provides-Extra") or [])}
@@ -232,6 +249,7 @@ class _Check:
         self.status = status
         self.blocking = blocking
         self.detail = ""
+        self.severity = None
 
 
 def test_probe_is_not_ready_when_the_run_front_door_would_refuse(monkeypatch):

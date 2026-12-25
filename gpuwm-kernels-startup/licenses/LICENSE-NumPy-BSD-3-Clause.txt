@@ -14,8 +14,8 @@ travelling with the copy.  What WOOF carries, and where:
     fused-multiply-add sequence, deliberately: the port's contract is byte
     parity with NumPy, and its module documentation says so.  That library
     is compiled and SHIPPED -- it is the `static_fields` entry in
-    woof.bridge_assets.BUNDLED_ARTIFACTS, staged into platform wheels at
-    woof/libexec/bridges/ and packed into the GitHub release bridge
+    woof.bridge_assets.BUNDLED_ARTIFACTS, staged into the recast-woof-rda
+    wheels at recast_woof_native/bridges/ and packed into the GitHub release bridge
     bundles -- so clause 2 attaches, and this text is reproduced in the
     binary-form notice at
     licenses/THIRD-PARTY-LICENSES-bridge-binaries.txt as well.

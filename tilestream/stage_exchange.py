@@ -14,7 +14,8 @@ but the last, every rank's stage-advanced fields (the dry prognostics, every
 transported scalar and the few stage-carried work arrays, :func:`stage_arrays`)
 are exchanged across the seams, so the next stage starts from a halo that is
 exact again and the halo only has to cover ONE stage's cone:
-:func:`tilestream.harness.stage_halo_radius`, ``3 + ns``, 13 at ``ns = 10``.
+:func:`tilestream.harness.stage_halo_radius`, ``3 + ns`` and one cell for a
+limited transport, 14 at ``ns = 10``.
 The whole-step exchange after the last stage is unchanged and still moves
 every seam carrier, so the next step starts exactly as before.
 

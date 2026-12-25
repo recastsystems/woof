@@ -30,6 +30,23 @@ That produces `out/myrun-wider/` holding
 
 and then it integrates, exactly as `woof run` would.
 
+A branch of a `woof go` run is made the same way. Name the run folder `go`
+wrote (or the folder of stamped runs above it, which takes the newest):
+
+```
+woof branch myrun.toml --from-run myrun-go/run-20261212-170000Z_i202405070000Z --outdir myrun-wider --set domain.1.history_interval_s=1800
+```
+
+Such a run read a prepared bundle, bound by digest to the configuration it
+was prepared from. The branch reads the same bundle, bound to the same
+configuration, and takes only the changeable settings from
+`branch-config.toml`; nothing is fetched or prepared again. It runs as
+`woof go --restart` does and writes into `<outdir>/forecast/`. The bundle's
+boundaries end where the run's fetch ended, so a longer `run_seconds` than
+that is refused before anything is written. `woof go` keeps only the newest
+checkpoint: to branch from an earlier hour, launch the run with
+`--keep-checkpoints N` (0 keeps every one).
+
 ## What a branch may change, and why the rest is refused
 
 A checkpoint is a state that was computed under a configuration. Most of
@@ -90,7 +107,7 @@ receipts, then stops without integrating:
 woof branch myrun.toml --from-run out/myrun --outdir out/myrun-wider --set output.preset=minimal --prepare-only
 ```
 
-Every refusal a branch can raise has already been raised at that point,
+Every refusal a branch can raise is raised before anything is written,
 and `branch_receipt.json` says exactly what would run, which is what a
 what-if dialog shows before it commits a card to the answer.
 

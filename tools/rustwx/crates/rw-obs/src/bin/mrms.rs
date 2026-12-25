@@ -304,7 +304,7 @@ const FRAME_TOLERANCE_SECONDS: i64 = 120;
 /// time three receipts later.
 const ABI_MARKER: &str = "gpuwm-obs.mrms-fetch.v1\tproduct\twindow\tbucket\tfiles\tbytes\t\
 sha256\tgpuwm-obs.obs-grid.v1\tcomposite_reflectivity\tdBZ\t\
-precipitation_accumulation\tmm\taccumulation_seconds";
+precipitation_accumulation\tmm\taccumulation_seconds\tradar_range_km";
 
 const USAGE: &str = "\
 usage: rw_mrms <list|nearest|fetch|decode|decode-batch|grid|verify|frames> [OPTIONS]
@@ -341,6 +341,11 @@ decode options
   --bbox W,S,E,N          keep only cells inside this lon/lat box. Strongly
                           advised: the full CONUS grid is 7000x3500, which is
                           196 MB of float64 values per frame
+  --radar-range-km KM     composite reflectivity only: a cell farther than KM
+                          from every operational WSR-88D (the rw_simradar site
+                          catalog) is unobserved. MRMS writes -99 (no echo) to
+                          460 km, where the lowest beam is far above a shallow
+                          shower. Default: off
   --no-echo-dbz VALUE     what a `-99` no-echo cell is worth. Default -35
 
 verify options
@@ -453,6 +458,7 @@ struct Options {
     pack: Option<PathBuf>,
     bbox: Option<BoundingBox>,
     no_echo_dbz: Option<f64>,
+    radar_range_km: Option<f64>,
     issue: Option<String>,
     step_minutes: Option<i64>,
     files: Option<PathBuf>,
@@ -528,6 +534,16 @@ impl Options {
                     options.step_minutes = Some(minutes);
                 }
                 "--bbox" => options.bbox = Some(BoundingBox::parse(&value()?)?),
+                "--radar-range-km" => {
+                    let raw = value()?;
+                    let km: f64 = raw
+                        .parse()
+                        .map_err(|_| err(format!("--radar-range-km expects kilometres, got {raw:?}")))?;
+                    if !km.is_finite() || km <= 0.0 {
+                        return Err(err(format!("--radar-range-km {raw:?} must be a positive distance")));
+                    }
+                    options.radar_range_km = Some(km);
+                }
                 "--no-echo-dbz" => {
                     let raw = value()?;
                     let dbz: f64 = raw
@@ -877,6 +893,13 @@ struct SentinelReport {
     echo_cells: usize,
     masked_cells: usize,
     observed_fraction: f64,
+    /// Cells that read observed but lie past `--radar-range-km` from every
+    /// operational WSR-88D; they are counted in `masked_cells`. Absent
+    /// without the option, so every other record keeps its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    beyond_radar_range_cells: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    radar_range_km: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -926,8 +949,80 @@ fn load_field(
     bbox: Option<BoundingBox>,
     no_echo_dbz: f64,
     spec: &ProductDecodeSpec,
+    radar_range: Option<&RadarRange>,
 ) -> Result<Field, Box<dyn Error>> {
-    canonical_field(decode_raw(raw, spec)?, bbox, no_echo_dbz, spec)
+    canonical_field(decode_raw(raw, spec)?, bbox, no_echo_dbz, spec, radar_range)
+}
+
+/// The radar catalog `rw_simradar` reads, the same table and not a copy:
+/// every WSR-88D and TDWR by id, latitude, longitude and band.
+const RADAR_SITES_JSON: &str = include_str!("../../../rw-simradar/data/sites.json");
+
+/// Where the MRMS composite is an observation: within `range_km` of an
+/// operational WSR-88D.
+///
+/// THE BREAKAGE THIS PREVENTS. MRMS writes `-99` (no echo) out to 460 km
+/// from each radar and `-999` (no coverage) only past that. Measured on the
+/// HAWAII mosaic (2026-12-02 12Z, 2600 x 2200 cells): every cell to 260 km
+/// of the four Hawaii radars and 67 % of those at 400-460 km read `-99`,
+/// and no echo was seen past 200 km, where the lowest beam is about 4 km
+/// up and above the trade-wind showers. The HiresW Hawaii 48 h check (cycle
+/// 2026-12-01 12Z) counted about 82 % of its domain as observed, so every
+/// open-ocean shower the model made beyond the radars was scored as a false
+/// alarm against an observation of nothing (FSS 0.00 to 0.15, f24 bias +10
+/// dBZ).
+struct RadarRange {
+    range_km: f64,
+    /// (latitude, longitude) in degrees.
+    sites: Vec<(f64, f64)>,
+}
+
+impl RadarRange {
+    fn wsr88d(range_km: f64) -> Result<Self, Box<dyn Error>> {
+        #[derive(Deserialize)]
+        struct CatalogSite {
+            lat: f64,
+            lon: f64,
+            #[serde(default)]
+            band: Option<String>,
+            #[serde(default)]
+            historical: Option<bool>,
+            #[serde(default)]
+            alias_of: Option<String>,
+        }
+        let catalog: Vec<CatalogSite> = serde_json::from_str(RADAR_SITES_JSON)
+            .map_err(|e| err(format!("the radar site catalog will not parse: {e}")))?;
+        let sites: Vec<(f64, f64)> = catalog
+            .into_iter()
+            .filter(|site| {
+                site.band.as_deref() == Some("S")
+                    && site.historical != Some(true)
+                    && site.alias_of.is_none()
+            })
+            .map(|site| (site.lat, wrap_longitude(site.lon)))
+            .collect();
+        if sites.is_empty() {
+            return Err(err("the radar site catalog names no operational WSR-88D"));
+        }
+        Ok(Self { range_km, sites })
+    }
+
+    /// Is (`lat`, `lon`) within the range of any site? Great-circle distance.
+    fn covers(&self, lat: f64, lon: f64) -> bool {
+        const EARTH_RADIUS_KM: f64 = 6371.0;
+        const KM_PER_DEGREE: f64 = EARTH_RADIUS_KM * std::f64::consts::PI / 180.0;
+        let (phi, lam) = (lat.to_radians(), lon.to_radians());
+        self.sites.iter().any(|&(site_lat, site_lon)| {
+            // The latitude gap alone rules most sites out.
+            if (lat - site_lat).abs() * KM_PER_DEGREE > self.range_km {
+                return false;
+            }
+            let (phi0, lam0) = (site_lat.to_radians(), site_lon.to_radians());
+            let a = ((phi - phi0) * 0.5).sin().powi(2)
+                + phi.cos() * phi0.cos() * ((lam - lam0) * 0.5).sin().powi(2);
+            2.0 * EARTH_RADIUS_KM * a.sqrt().min(1.0).asin() <= self.range_km
+        })
+    }
 }
 
 /// The archive object decoded, values still in the archive's own
@@ -1004,7 +1099,15 @@ fn canonical_field(
     bbox: Option<BoundingBox>,
     no_echo_dbz: f64,
     spec: &ProductDecodeSpec,
+    radar_range: Option<&RadarRange>,
 ) -> Result<Field, Box<dyn Error>> {
+    if radar_range.is_some() && spec.quantity != QUANTITY_COMPOSITE_REFLECTIVITY {
+        return Err(err(format!(
+            "--radar-range-km is for the composite reflectivity; {} ({}) is not a radar-only \
+             field, so the range of a radar does not say where it was observed",
+            spec.product, spec.quantity
+        )));
+    }
     let field = field.into();
     let (_, unit_multiplier) = spec.accepted_units.iter()
         .find(|(units, _)| *units == field.units)
@@ -1077,6 +1180,7 @@ fn canonical_field(
     let mut values = Vec::with_capacity(nx * ny);
     let mut valid = Vec::with_capacity(nx * ny);
     let mut no_coverage_cells = 0usize;
+    let mut beyond_range_cells = 0usize;
     let mut no_echo_cells = 0usize;
     let mut echo_cells = 0usize;
     let mut value_min = f64::INFINITY;
@@ -1085,8 +1189,9 @@ fn canonical_field(
     for j in j_start..j_end {
         for i in i_start..i_end {
             let index = j * source_nx + i;
-            latitude.push(latitude_at(index));
-            longitude.push(wrap_longitude(longitude_at(index)));
+            let (lat, lon) = (latitude_at(index), wrap_longitude(longitude_at(index)));
+            latitude.push(lat);
+            longitude.push(lon);
             let raw_value = f64::from(field.values[index]);
             let (value, is_valid, no_echo) = spec.normalize(raw_value, no_echo_dbz);
             let value = if is_valid && !no_echo { value * unit_multiplier } else { value };
@@ -1095,6 +1200,11 @@ fn canonical_field(
                 // product states no radar coverage. Both are unobserved.
                 no_coverage_cells += 1;
                 values.push(value);
+                valid.push(false);
+            } else if radar_range.is_some_and(|range| !range.covers(lat, lon)) {
+                // Read as observed, but beyond every radar: unobserved.
+                beyond_range_cells += 1;
+                values.push(spec.fill);
                 valid.push(false);
             } else if no_echo {
                 no_echo_cells += 1;
@@ -1159,8 +1269,10 @@ fn canonical_field(
             no_coverage_cells,
             no_echo_cells,
             echo_cells,
-            masked_cells: no_coverage_cells,
+            masked_cells: no_coverage_cells + beyond_range_cells,
             observed_fraction: observed as f64 / (nx * ny) as f64,
+            beyond_radar_range_cells: radar_range.map(|_| beyond_range_cells),
+            radar_range_km: radar_range.map(|range| range.range_km),
         },
         value_min,
         value_max,
@@ -1408,7 +1520,8 @@ fn cmd_decode(options: &Options) -> Result<String, Box<dyn Error>> {
     })?;
 
     let spec = decode_spec(options.product()?)?;
-    let field = load_field(&raw, options.bbox, options.no_echo_dbz(), &spec)?;
+    let radar_range = options.radar_range_km.map(RadarRange::wsr88d).transpose()?;
+    let field = load_field(&raw, options.bbox, options.no_echo_dbz(), &spec, radar_range.as_ref())?;
     let shape = vec![field.grid.ny, field.grid.nx];
     let mut builder = PayloadBuilder::new();
     builder.push_f64("values", &field.values, shape.clone());
@@ -1485,7 +1598,7 @@ fn cmd_grid(options: &Options) -> Result<String, Box<dyn Error>> {
     let (_path, raw, _sha) = source_bytes(options.file.as_deref())?;
     let out = out_pack_path(options.out.as_deref())?;
     let spec = decode_spec(options.product()?)?;
-    let field = load_field(&raw, options.bbox, options.no_echo_dbz(), &spec)?;
+    let field = load_field(&raw, options.bbox, options.no_echo_dbz(), &spec, None)?;
     rw_obs::pack::write_geometry(
         &out,
         &field.grid,
@@ -1803,15 +1916,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn radar_range_masks_a_no_echo_cell_beyond_every_wsr88d_and_keeps_one_inside() {
+        use rustwx_core::{GridShape, LatLonGrid};
+        let spec = decode_spec(DEFAULT_PRODUCT).unwrap();
+        // PHKI (South Kauai, 21.8939 N 159.5525 W), the westernmost radar.
+        // Along its latitude 1, 2 and 3 degrees west are about 103, 206 and
+        // 310 km from it, and every other radar is farther.
+        let lats = vec![21.8939; 4];
+        let lons = vec![-160.5525, -161.5525, -162.5525, -162.5525];
+        let field = || SelectedField2D::new(
+            spec.selector.unwrap(), "dBZ",
+            LatLonGrid {shape: GridShape {nx: 4, ny: 1}, lat_deg: lats.clone().into(),
+                        lon_deg: lons.clone().into()},
+            vec![-99.0, -99.0, -99.0, -999.0],
+        ).unwrap();
+        let range = RadarRange::wsr88d(230.0).unwrap();
+        assert!(range.sites.len() >= 150, "the catalog's WSR-88Ds");
+        let masked = canonical_field(field(), None, DEFAULT_NO_ECHO_DBZ, &spec, Some(&range)).unwrap();
+        assert_eq!(masked.valid, vec![true, true, false, false]);
+        assert_eq!(masked.sentinels.no_echo_cells, 2);
+        assert_eq!(masked.sentinels.no_coverage_cells, 1);
+        assert_eq!(masked.sentinels.beyond_radar_range_cells, Some(1));
+        assert_eq!(masked.sentinels.masked_cells, 2);
+        assert_eq!(masked.sentinels.radar_range_km, Some(230.0));
+        assert_eq!(masked.values[2], MASKED_FILL_DBZ);
+        // Without the option the cell 334 km out is an observed no echo,
+        // and the record carries neither new key.
+        let plain = canonical_field(field(), None, DEFAULT_NO_ECHO_DBZ, &spec, None).unwrap();
+        assert_eq!(plain.valid, vec![true, true, true, false]);
+        assert_eq!(plain.sentinels.beyond_radar_range_cells, None);
+        let record = serde_json::to_value(&plain.sentinels).unwrap();
+        assert!(record.get("beyond_radar_range_cells").is_none());
+        assert!(record.get("radar_range_km").is_none());
+        // A QPE product is not a radar-only field: refused by name.
+        let qpe = decode_spec("MultiSensor_QPE_01H_Pass2_00.00").unwrap();
+        let rain = SelectedField2D::new(
+            qpe.selector.unwrap(), "mm",
+            LatLonGrid {shape: GridShape {nx: 1, ny: 1}, lat_deg: vec![20.0].into(), lon_deg: vec![-157.0].into()},
+            vec![0.0],
+        ).unwrap();
+        let refused = canonical_field(rain, None, DEFAULT_NO_ECHO_DBZ, &qpe, Some(&range));
+        assert!(refused.err().unwrap().to_string().contains("--radar-range-km"));
+    }
+
+    #[test]
     fn liquid_mass_accumulations_become_canonical_depth_without_changing_values() {
         use rustwx_core::{GridShape, LatLonGrid};
         let spec = decode_spec("MultiSensor_QPE_01H_Pass2_00.00").unwrap();
         let field = |units| SelectedField2D::new(
             spec.selector.unwrap(), units,
-            LatLonGrid {shape: GridShape {nx: 2, ny: 1}, lat_deg: vec![35.0; 2], lon_deg: vec![-100.0,-99.0]},
+            LatLonGrid {shape: GridShape {nx: 2, ny: 1}, lat_deg: vec![35.0; 2].into(), lon_deg: vec![-100.0,-99.0].into()},
             vec![0.0, 5.0],
         ).unwrap();
-        let decoded = canonical_field(field("kg/m^2"), None, DEFAULT_NO_ECHO_DBZ, &spec).unwrap();
+        let decoded = canonical_field(field("kg/m^2"), None, DEFAULT_NO_ECHO_DBZ, &spec, None).unwrap();
         assert_eq!(spec.quantity, QUANTITY_PRECIPITATION_ACCUMULATION);
         assert_eq!(decoded.units, "mm");
         assert_eq!(decoded.source_units, "kg/m^2");
@@ -1820,7 +1977,7 @@ mod tests {
         assert_eq!(decoded.valid, vec![true,true]);
         assert_eq!(decoded.value_min, 0.0);
         assert_eq!(decoded.value_max, 5.0);
-        assert!(canonical_field(field("m/s"), None, DEFAULT_NO_ECHO_DBZ, &spec).is_err());
+        assert!(canonical_field(field("m/s"), None, DEFAULT_NO_ECHO_DBZ, &spec, None).is_err());
     }
 
     #[test]
@@ -1869,11 +2026,11 @@ mod tests {
         let spec = decode_spec("PrecipRate_00.00").unwrap();
         let field = DecodedField {
             units: "mm/hr".to_string(),
-            grid: LatLonGrid {shape: GridShape {nx: 3, ny: 1}, lat_deg: vec![35.0; 3], lon_deg: vec![-100.0, -99.0, -98.0]},
+            grid: LatLonGrid {shape: GridShape {nx: 3, ny: 1}, lat_deg: vec![35.0; 3].into(), lon_deg: vec![-100.0, -99.0, -98.0].into()},
             values: vec![0.0, 12.0, -3.0],
             native_coordinates: None,
         };
-        let result = canonical_field(field, None, DEFAULT_NO_ECHO_DBZ, &spec).unwrap();
+        let result = canonical_field(field, None, DEFAULT_NO_ECHO_DBZ, &spec, None).unwrap();
         assert_eq!(result.units, "mm/hr");
         assert_eq!(result.values, vec![0.0, 12.0, 0.0]);
         assert_eq!(result.valid, vec![true, true, false]);

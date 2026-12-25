@@ -115,7 +115,7 @@ def test_a_composition_start_builds_its_init_with_the_sources_own_soil(tmp_path,
     monkeypatch.setattr(door, "_cli", lambda argv, status: seen.append([str(w) for w in argv]) or 0)
     assert door._stage_init_state(args, value, argparse.Namespace(note=lambda text: None))["returncode"] == 0
     (argv,) = seen
-    assert argv[0] == "init" and argv[argv.index("--soil-remap") + 1] == "off"
+    assert argv[0] == "init" and "--soil-remap" not in argv and "--soil-donor" not in argv
 
 
 def test_a_storm_merge_without_its_merge_program_is_refused_at_the_plan_naming_the_fetch(tmp_path, monkeypatch):

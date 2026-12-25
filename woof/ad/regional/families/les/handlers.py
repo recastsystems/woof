@@ -322,6 +322,17 @@ def _color_ranges(n: int, stride: int):
     return passes
 
 
+def _thread_limits(specs, pre_args, dims) -> tuple[int, int, int]:
+    """(nk, nj, ni) that the colour passes of a launch cover: the kernel's own nz, ny, nx and one more for a
+    staggered face, inside the launch's ``dims``.
+
+    The three are found by name.  Counted from the end of the list they were wrong for a kernel with an argument
+    after ``boundary_y``: the slope cap's switch made the reverse of both closures cover two columns in x.
+    """
+    named = {sp["name"]: pa for sp, pa in zip(specs, pre_args) if sp["type"] == "int"}
+    return tuple(min(int(dim), int(named[n]) + 1) for n, dim in zip(("nz", "ny", "nx"), dims))
+
+
 def make_jvp(stem: str, kname: str, real: str = "double") -> Callable:
     """The tangent-linear handler (``real="float"``: the single-precision build, for the dot test only)."""
     specs = _meta(stem)[kname]
@@ -608,13 +619,7 @@ def make_bwd(stem: str, kname: str, *, colored: bool, strides=(1, 1, 1), max_nod
             bx = block[0]
             by = block[1] if len(block) > 1 else 1
             bz = block[2] if len(block) > 2 else 1
-            # the kernel's own nz, ny, nx (the six trailing grid integers), + 1 for the staggered dimension
-            nx_lim = int(pre_args[-4]) if isinstance(pre_args[-4], (int, np.integer)) else gx_dim
-            ny_lim = int(pre_args[-5]) if isinstance(pre_args[-5], (int, np.integer)) else gy_dim
-            nz_lim = int(pre_args[-6]) if isinstance(pre_args[-6], (int, np.integer)) else gz_dim
-            nx_lim = min(gx_dim, nx_lim + 1)
-            ny_lim = min(gy_dim, ny_lim + 1)
-            nz_lim = min(gz_dim, nz_lim + 1)
+            nz_lim, ny_lim, nx_lim = _thread_limits(specs, pre_args, (gz_dim, gy_dim, gx_dim))
             xp = _color_ranges(nx_lim, si)
             yp = _color_ranges(ny_lim, sj) if len(grid) > 1 else [(0, 1, 1)]
             zp = _color_ranges(nz_lim, nz_lim if sk < 0 else sk) if len(grid) > 2 else [(0, 1, 1)]

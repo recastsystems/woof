@@ -312,6 +312,22 @@ def _on_the_measured_ladder(monkeypatch):
 
     monkeypatch.setattr(preflight, "source_analysis_levels", as_measured)
 
+    # Every row was also measured before 748ded8f62, when a GFS start and its
+    # edges carried water vapour alone.  They now carry the five masses GFS
+    # publishes (qc, qr, qi, qs, qg), whose boundary tables, series and frames
+    # are priced on top of what was measured; no preparation at these sizes
+    # has been measured with them yet.
+    from woof import boundary_fields
+
+    carried = boundary_fields.source_boundary_species
+
+    def vapour_only(source):
+        if isinstance(source, str) and source.strip().lower() == "gfs":
+            return ()
+        return carried(source)
+
+    monkeypatch.setattr(boundary_fields, "source_boundary_species", vapour_only)
+
 
 #: Real GFS preparations on the CPU road through the ``woof go`` stages,
 #: each a ``[tiles]`` config rendered as below, on the default install

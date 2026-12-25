@@ -56,24 +56,32 @@ CONTRACT = {
     "precipitation_type": ("lowest-level microphysics fall flux (rain x5, snow x1, graupel x3) at the frame, rate "
                            ">= 0.1 mm/h; frozen share >= 0.7: ice pellets when graupel outweighs snow, T2 <= 273.15 K "
                            "and a layer above 273.15 K lies within 3 km of the ground, else snow; frozen share <= 0.3: "
-                           "freezing rain when T2 <= 273.15 K or TSK < 273.15 K, else rain; between: rain and snow "
+                           "freezing rain when T2 <= 273.15 K or TSK < 273.15 K, else rain; between: snow and, by T2, "
+                           "freezing rain (<= 273.15 K) or rain; at T2 >= 276.15 K whatever falls is rain: ice that lands "
+                           "there is hail or melting graupel "
                            "(rw_wrfbatch push_precip_type, with saved_frame_ice's freezing-rain gate); temperature and "
                            "height above ground as wrf-core makes them, so a member's map is its single run's "
                            "(rw_wrfbatch ptype_series)"),
     "ptype_flags": "1 where the member's type at the valid time is that type, else 0; the ensemble mean is the chance",
-    "snow_liquid_total": "interval change of SNOWNC (snow and ice, liquid), mm",
-    "snow_10to1_total": "10 x interval change of SNOWNC + GRAUPELNC, mm of snow (the single run's snow_10to1_window)",
-    "snow_kuchera_total": ("interval change of SNOWNC + GRAUPELNC x Kuchera ratio of the interval-end column Tmax "
+    "amounts": ("each interval's precipitation (RAINNC + RAINC + RAINSH) goes by the type at the interval's end, so the four "
+                "amounts add up to it. Frozen water is the interval change of SNOWNC + GRAUPELNC; none is counted where T2 "
+                ">= 276.15 K at the end. Snow or ice pellets take the whole interval, rain that fell before the change "
+                "included; freezing rain and rain take the liquid and leave the frozen water to ice pellets; a mix, or no "
+                "type, gives the frozen water to snow and the liquid to freezing rain at T2 <= 273.15 K, else to rain"),
+    "snow_liquid_total": "the liquid of the intervals' snow (amounts), mm",
+    "snow_10to1_total": "10 x the liquid of the intervals' snow and ice pellets, mm of snow (the single run's snow_10to1_window)",
+    "snow_kuchera_total": ("the liquid of the intervals' snow x Kuchera ratio of the interval-end column Tmax "
                            "through 500 hPa, mm of snow (the single run's snow_kuchera_window)"),
-    "snow_nbm_total": ("interval change of SNOWNC x the NBM snow-to-liquid ratio valid at the interval end, mm of "
-                       "snow; graupel is left out (it is sleet); missing where NBM gives no ratio"),
-    "snow_model_total": "interval change of the land model's SNOWFALLAC (RUC), mm of snow at its own density",
+    "snow_nbm_total": ("the liquid of the intervals' snow x the NBM snow-to-liquid ratio valid at the interval end, mm of "
+                       "snow; missing where NBM gives no ratio"),
+    "snow_model_total": ("interval change of the land model's SNOWFALLAC (RUC) in the share of the frozen water that is snow, "
+                         "mm of snow at its own density"),
     "snow_depth": "standing snow depth SNOWH at the valid time, mm",
     "day_windows": ("snow_10to1_24h, snow_kuchera_24h, snow_nbm_24h, snow_model_24h: the member's total since the start "
                     "less its total 24 h before, every 6 h from hour 24; snow_depth_change: snow_depth less the start's"),
-    "ice_pellets_total": "interval precipitation (RAINNC + RAINC + RAINSH) where the type at its end is ice pellets, mm",
-    "rain_liquid_total": ("interval precipitation where the type at its end is rain (its liquid share when rain and "
-                          "snow), mm; freezing rain is freezing_rain_total"),
+    "ice_pellets_total": ("the intervals that end as ice pellets, and the frozen water of those that end as freezing rain or "
+                          "rain, mm"),
+    "rain_liquid_total": "the liquid of the intervals that end as rain (amounts), mm; freezing rain is freezing_rain_total",
     "missing": "no zero fill across missing inputs, counter resets or an unobserved start",
 }
 

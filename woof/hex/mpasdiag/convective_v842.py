@@ -431,7 +431,8 @@ def _module(device_id, artifact=None):
         options = _hex_numerics.options(('--std=c++17', '--fmad=false', '--ftz=false',
                    '--prec-div=true', '--prec-sqrt=true'))
         arch = _compilation_target(device_id, xp=cp)
-        source = device_source()
+        from ..mpasphys.binary32_source import default_text
+        source = default_text(device_source())
         if artifact:
             # A CPU-only NVRTC image built through the build queue avoids
             # holding a card while queued for a compiler. Authenticate every input so a
@@ -629,6 +630,19 @@ class ConvectiveDiagnosticsModule:
     identity, so stream writers and restart services can keep their views.
     """
 
+    #: Take a storm's rotation in the sense of its own hemisphere (fast default; exact keeps native's).
+    #: Native keeps updrafts that turn counterclockwise, max(vorticity, 0), and a storm motion 7.5 m/s to the RIGHT of
+    #: the shear, everywhere.  Reflect the atmosphere in the equator: the equations hold with f, the meridional wind and
+    #: the vorticity negated, so south of it a supercell turns clockwise and leaves the mean wind to the LEFT.  THE
+    #: BREAKAGE THIS PREVENTS: a southern supercell wrote 0 in updraft_helicity_max (the 2-5 km map) and a fraction of
+    #: its storm-relative helicity.  South of the equator both are now the reflected storm's; a northern cell's words
+    #: are native's.
+    either_hemisphere = False
+
+    def _latitude(self):
+        import cupy as cp
+        return cp.ascontiguousarray(self.mesh['latCell'][:self.n_alloc])
+
     def setup(self, pools, clock, utils):
         """mpas_convective_diagnostics.F:53-85; bind pools and stream queries."""
         import cupy as cp
@@ -676,6 +690,9 @@ class ConvectiveDiagnosticsModule:
                 arrays[name]=self._column(s[name],name,nl)
             elif name=='areaCell':
                 arrays[name]=cp.ascontiguousarray(m[name][:self.n_alloc])
+                if self.either_hemisphere:
+                    # update_diag reads the area only to divide the cell's circulation by it.
+                    arrays[name]=cp.copysign(arrays[name], self._latitude())
             elif name in ('cellsOnVertex','kiteAreasOnVertex'):
                 value=m[name]
                 shape=(int(m['vertexDegree']),int(m['nVertices']))
@@ -725,7 +742,16 @@ class ConvectiveDiagnosticsModule:
             return
         arrays=self._arrays(('zgrid','uReconstructZonal','uReconstructMeridional',
                              'theta_m','qv','exner','pressure_base','pressure_p'))
-        self.driver.compute(arrays,names)
+        helicity=[name for name in names if name.startswith('srh_')] if self.either_hemisphere else []
+        if helicity:
+            # The storm-relative helicity of the reflected wind first; the second pass then writes the surface wind,
+            # which every pass writes, from the wind itself.
+            import cupy as cp
+            wind=arrays['uReconstructMeridional']
+            turned=cp.where(self._latitude()[:,None]<0, -wind, wind)
+            self.driver.compute({**arrays,'uReconstructMeridional':turned},helicity)
+        rest=[name for name in names if name not in helicity]
+        self.driver.compute(arrays,rest or ['umeridional_surface'])
         changed={'uzonal_surface','umeridional_surface','temperature_surface','dewpoint_surface'}
         changed.update(set(names)&{'uzonal_1km','uzonal_6km','umeridional_1km','umeridional_6km',
                                   'srh_0_1km','srh_0_3km'})
@@ -736,7 +762,7 @@ class ConvectiveDiagnosticsModule:
 
     def reset(self):
         """mpas_convective_diagnostics.F:501-525; reset before alarm reset."""
-        names=[name for name in MAXIMA if self.utils.field_will_be_written(name)]
+        names=[name for name in MAXIMA if self.utils.window_closes(name)]
         self.driver.reset(names)
         self._publish(names, all_cells=True)
 
@@ -791,6 +817,8 @@ class NativeConvectiveDiagnostics(ConvectiveDiagnosticsModule):
                    and name in stream.fields
                    and self.session.native.alarm_ringing(stream.name+':out')
                    for stream in self.streams)
+
+    window_closes = field_will_be_written
 
     def _publish(self, names, *, all_cells=False):
         """mpas_convective_diagnostics.F:99-198,227-487,501-525; copy output words."""

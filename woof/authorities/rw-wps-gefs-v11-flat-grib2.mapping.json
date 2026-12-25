@@ -712,6 +712,37 @@
       "missing": {
         "kind": "preserve_mask"
       }
+    },
+    "cloud_water_mixing_ratio": {
+      "selectors": [
+        {
+          "format": "grib2",
+          "discipline": 0,
+          "category": 1,
+          "parameter": 22,
+          "level_type": 100,
+          "pdt": 1
+        }
+      ],
+      "units": {
+        "source": "kg kg-1",
+        "target": "kg kg-1"
+      },
+      "source_axes": [
+        "vertical",
+        "y",
+        "x"
+      ],
+      "target_axes": [
+        "vertical",
+        "y",
+        "x"
+      ],
+      "location": "mass",
+      "staggering": "none",
+      "missing": {
+        "kind": "reject"
+      }
     }
   },
   "derivations": [
@@ -896,7 +927,6 @@
       "sea_ice_fraction"
     ],
     "initialization_policies": {
-      "cloud_water_mixing_ratio": "explicit_zero_with_adapter_validation",
       "rain_water_mixing_ratio": "explicit_zero_with_adapter_validation",
       "cloud_ice_mixing_ratio": "explicit_zero_with_adapter_validation",
       "snow_mixing_ratio": "explicit_zero_with_adapter_validation",

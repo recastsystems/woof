@@ -493,7 +493,7 @@ def test_resume_and_branch_refuse_a_recipe_instead_of_dropping_it(tmp_path, monk
         message = capsys.readouterr().err
         assert (f"woof {argv[0]} continues one prepared trajectory from its checkpoint, and "
                 "case.toml selects an ensemble recipe") in message
-        assert "Next: woof ensemble CONFIG --recipe time-lagged" in message
+        assert "woof ensemble CONFIG" in message
         assert "copies of one forecast" not in message
         with pytest.raises(SystemExit) as unknown:
             cli.main(argv + ["--recipe", "time-lagged"])
@@ -788,7 +788,7 @@ def _gpuwm(*argv, cwd):
                        PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8",
                        PYTHONPATH=os.pathsep.join([str(REPO), os.environ.get("PYTHONPATH", "")]))
     return subprocess.run([sys.executable, "-c", _NO_NETWORK, *argv], cwd=cwd, env=environment,
-                          capture_output=True, text=True, encoding="utf-8", timeout=300)
+                          capture_output=True, text=True, encoding="utf-8", timeout=900)
 
 
 def _config_source(config):
@@ -798,17 +798,19 @@ def _config_source(config):
 
 @pytest.mark.parametrize("command", ["ensemble", "go"])
 @pytest.mark.parametrize("which", ["WITH_ENSEMBLE", "WITHOUT_ENSEMBLE"])
-def test_real_entry_point_plans_the_ladder_for_a_plain_member_count(command, which, tmp_path):
+def test_real_entry_point_plans_the_ladder_for_a_member_count(command, which, tmp_path):
     """The real command line, on a shipped config: the ladder's member plan, nothing fetched.
 
     The ladder plans from the config's own source whether or not its row
     declares an operational ensemble: the source's own trajectory, then its
-    earlier cycles.  A source with no ensemble used to be refused here
+    earlier cycles.  (On a 3 km domain over the lower 48 the ladder is asked for by name;
+    the next test has the plain count there.)  A source with no ensemble used to be refused here
     ("declares none"); that refusal named no breakage and is retired.
     """
     config = globals()[which]
     source = _config_source(config)
-    result = _gpuwm(command, str(config), "--members", "2", "--dry-run",
+    named = ["--recipe", "wofs"] if which == "WITHOUT_ENSEMBLE" else []
+    result = _gpuwm(command, str(config), "--members", "2", "--dry-run", *named,
                     "--outdir", str(tmp_path / "out"), cwd=tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "GUARD_EVENTS=[]" in result.stdout, result.stdout + result.stderr
@@ -821,6 +823,31 @@ def test_real_entry_point_plans_the_ladder_for_a_plain_member_count(command, whi
     assert "dry run: nothing was fetched, prepared or run" in result.stdout
     assert "copies of one forecast" not in result.stderr and "declares none" not in result.stderr
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("command", ["ensemble", "go"])
+def test_real_entry_point_builds_a_plain_count_over_the_lower_48_as_the_storm_scale_set(command, tmp_path):
+    """The shipped 3 km HRRR config with a plain count: storm-scale members, each run planned, nothing left behind.
+
+    Its runs take GFS and ECMWF edges, whose own cadence replaces the HRRR config's hourly one and its crop box (the
+    launch stopped on ``area in [fetch] ... does not apply to source = 'gfs-pressure'``)."""
+    folder = WITHOUT_ENSEMBLE.parent
+    before = sorted(path.name for path in folder.iterdir())
+    result = _gpuwm(command, str(WITHOUT_ENSEMBLE), "--members", "5", "--dry-run", "--products", "refl",
+                    "--outdir", str(tmp_path / "out"), cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "ensemble: 5 members built as the storm-scale set" in result.stdout
+    assert "ensemble: m2: RRFS start" in result.stdout and "does not apply to source" not in result.stderr
+    assert sorted(path.name for path in folder.iterdir()) == before, result.stderr
+    # --readiness answers for those members in one document on stdout, whichever launch each belongs to.
+    asked = _gpuwm(command, str(WITHOUT_ENSEMBLE), "--members", "5", "--readiness", "--no-probe",
+                   "--outdir", str(tmp_path / "out"), cwd=tmp_path)
+    document = json.loads(asked.stdout.split("GUARD_EVENTS=")[0])
+    recipe = document["recipe"]
+    assert recipe["kind"] == "storm-scale" and recipe["members"] == 5 == len(recipe["member_windows"])
+    assert {window["source"] for window in recipe["member_windows"]} == {"gfs-pressure"}, "the edges' own run"
+    assert "readiness ready for 5 recipe members" in asked.stderr and asked.returncode == 0, asked.stderr
+    assert sorted(path.name for path in folder.iterdir()) == before
 
 
 def test_real_entry_point_answers_readiness_for_the_members_that_will_run(tmp_path):
@@ -930,7 +957,7 @@ def test_a_dry_run_and_a_refused_run_leave_nothing_beside_the_config(command, tm
     assert "dry run: nothing was fetched, prepared or run" in result.stdout
     assert sorted(path.name for path in folder.iterdir()) == before, result.stderr
     note = [line for line in result.stderr.splitlines()
-            if line.startswith("wofs ladder: dry run: a real run writes ")]
+            if line.startswith("ensemble: dry run: a real run writes ")]
     assert len(note) == 1 and ".wofs-" in note[0] and ".ladder.json" in note[0], result.stderr
     assert str(folder) in note[0]
     refused = _gpuwm(command, str(WITH_ENSEMBLE), "--members", "2", "--dry-run",

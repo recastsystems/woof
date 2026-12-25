@@ -18,12 +18,39 @@ history_drop = ["QNRAIN", "QNSNOW", "QNGRAUPEL"]
 That is the whole configuration. Everything else the run produces still
 lands in the file, in the same order, with the same header.
 
-## The default writes everything
+## From a WRF namelist
 
-`[output]` absent (or `preset = "full"` with no drop list) writes
-exactly what every WOOF-ArWen release before this one wrote: same inventory,
-same variable order, same global attributes, byte for byte. Trimming is
-something you ask for; it is never something a default does to you.
+`woof import-namelist`, `woof run --met-em` and `woof run --wrfinput` read
+the file `iofields_filename` names, beside the namelist:
+
+| in the WRF namelist and its field file | in WOOF-ArWen |
+|---|---|
+| `-:h:0:QSNOW,QGRAUP` | `output = { history_drop = ["QSNOW", "QGRAUP"] }` on the domain |
+| `+:h:7:T2,U10,V10` with `auxhist7_interval` shorter than the history interval and dividing it | `quicklook = { every_s = ..., history_vars = ["T2", "U10", "V10"] }`: these variables between the full frames, in `quicklook/wrfout_dNN_<time>` |
+| the same with an interval of whole history intervals | nothing to add: the wrfout files hold those variables at those times |
+| an interval that neither divides the history interval nor is a whole number of them, such as 40 minutes on hourly history | the same quick-look stream at the largest step that reaches both, here every 20 minutes: every time asked for is written, and the ones between as well (a warning says so). A step under five minutes, or over six frames written for each one asked for, is not taken: the stream's fields are then in the wrfout files at the history times |
+| two or more such streams | one quick-look stream with all their variables, at the largest step that reaches every one of their times |
+| `auxhist7_begin` / `auxhist7_end` (minutes, or the `_d`, `_h`, `_m`, `_s` forms) on such a stream | `begin_s` / `end_s` in the same `quicklook` table: quick-look frames only from the begin to the end, both included, in seconds from the domain's start; the full frames are not touched. Two or more streams share the span from the earliest begin to the latest end. A begin that is not a whole number of the stream's intervals starts at the first quick-look time after it (a warning says so) |
+| `frames_per_outfile` above 1 | one file per time; `ncrcat wrfout_d01_* wrfout_d01_all.nc` joins them |
+
+Anything asked for that will not be written, a variable WOOF-ArWen has not or a
+stream whose interval does not fit, is a `WARNING` line at the end of the
+import and before the run starts.
+
+## What the default writes
+
+`[output]` absent writes everything the run produces except eleven 3-D
+fields a physics scheme carries for itself, which WRF also keeps out of its
+history files: `EXCH_H`, `EXCH_M`, `TSQ`, `QSQ`, `COV`, `SH3D`, `SM3D`,
+`QI_BL` from the boundary-layer scheme and the heating rates
+`RTHRATEN`, `RTHRATLW` and `RTHRATSW`. They were 31 percent of a file's raw
+data and 43 percent of its size on disk, and no map, sounding or export
+reads them. `QC_BL` stays: the simulated infrared map draws the boundary-layer
+scheme's own cloud from it and `CLDFRA_BL`. Checkpoints still carry them all.
+
+`preset = "full"` writes them too: the whole inventory, in the same order.
+A strict WRF process (`GPUWM_WRF_EXACT=1`) writes the full
+inventory unless its `[output]` table names a preset.
 
 ## Three ways to say it
 
@@ -36,7 +63,8 @@ preset = "minimal"
 
 | preset | what the tape carries |
 |---|---|
-| `"full"` | **the default.** Every variable the run produces. |
+| `"standard"` | **the default.** Every variable the run produces except the eleven scheme internals above. |
+| `"full"` | Every variable the run produces. |
 | `"minimal"` | the 2-D surface state and the accumulators: `T2`, `Q2`, `TH2`, `PSFC`, `U10`/`V10`, `TSK`, the surface energy budget (`HFX`, `LH`, `QFX`, `GRDFLX`, `SWDOWN`, `GLW`, `OLR`), `PBLH`, the precipitation and snow accumulators, `UP_HELI_MAX`, the grid metadata and the land identity, plus the two structural volumes below. |
 | `"severe"` | `minimal` plus the storm-scale volumes: `U`, `V`, `W`, `PH`, `P`, `PB`, the hydrometeor mixing ratios and number concentrations, and `REFL_10CM`. It sheds the restart-only scheme carriers no render product reads. |
 

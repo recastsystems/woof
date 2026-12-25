@@ -49,7 +49,7 @@
 #define FADD(a,b) ((a) + (b))
 #define FSUB(a,b) ((a) - (b))
 #define FMUL(a,b) ((a) * (b))
-#define FDIV(a,b) __fdividef((a), (b))
+#define FDIV(a,b) __fdiv_rn((a), (b))
 #define FSQRT(a) sqrtf(a)
 #define gfk_pow(a,b) powf((a), (b))
 #endif
@@ -325,6 +325,9 @@ extern "C" __global__ void boulac_column(
         cddz[m] = FDIV(FMUL(FMUL(FMUL(2.0f, sfm), rhoz[m]), exch[m]),
                        FADD(dz[m], dz[m - 1]));
     }
+#if defined(BOULAC_CG_CLOSED)
+    cddz[nz - 1] = 0.0f;    // the top level is held: nothing leaves through it
+#endif
     for (int m = 0; m <= nz - 2; ++m) {
         const real vlm = flag_bep ? BL_AT(vl_bep, m) : 1.0f;
         const real dzv = FMUL(vlm, dz[m]);
@@ -429,6 +432,9 @@ extern "C" __global__ void boulac_column(
                 ten_a = rqvblten_a; flux_a = wq_a; break;
         default: x_a = qc_a; ten_a = rqcblten_a; break;
         }
+#if defined(BOULAC_CG_CLOSED)
+        const real x_off = var == 2 ? 300.0f : 0.0f;
+#endif
         for (int m = 0; m <= nz - 2; ++m) {
             real aa = 0.0f, bb = 0.0f;
             if (var < 4) {
@@ -441,23 +447,49 @@ extern "C" __global__ void boulac_column(
                 }
             }
             // :404-408, the counter-gradient flux divergence joins b_t
+#if defined(BOULAC_CG_CLOSED)
+            // GPUWM_BOULAC_COLUMN_HEAT (gpuwm/core/pbl_budget.py): the flux
+            // rhoz*K*gamma leaves the lowest layer too and is weighted with
+            // the air density, as the diffusive flux in cddz is.
+            if (var == 2 && z[m] <= FMUL(1.0f, pblh) && wts > 0.0f) {
+                const real f_up = (m + 1 < nz)
+                    ? FMUL(FMUL(rhoz[m + 1], exch[m + 1]), gam[m + 1]) : 0.0f;
+                bb = FSUB(bb, FDIV(FDIV(
+                    FSUB(f_up, FMUL(FMUL(rhoz[m], exch[m]), gam[m])), rho[m]), dz[m]));
+            }
+#else
             if (var == 2 && m >= 1 && z[m] <= FMUL(1.0f, pblh) && wts > 0.0f) {
                 const real exch_up = (m + 1 < nz) ? exch[m + 1] : BL_EXCH_MIN;
                 const real gam_up = (m + 1 < nz) ? gam[m + 1] : 0.0f;
                 bb = FSUB(bb, FDIV(FSUB(FMUL(exch_up, gam_up),
                                         FMUL(exch[m], gam[m])), dz[m]));
             }
+#endif
+#if defined(BOULAC_CG_CLOSED)
+            // theta is mixed as its departure from 300 K: round-off of 300 K
+            // was up to a watt per square metre of the column.
+            const real xm = BL_AT(x_a, m) - x_off;
+#else
             const real xm = BL_AT(x_a, m);
+#endif
             co[m] = xm;
             a2[m] = FSUB(a2b[m], FMUL(aa, dt));
             cc[m] = FADD(xm, FMUL(bb, dt));
         }
+#if defined(BOULAC_CG_CLOSED)
+        co[nz - 1] = BL_AT(x_a, nz - 1) - x_off;
+#else
         co[nz - 1] = BL_AT(x_a, nz - 1);
+#endif
         a2[nz - 1] = 1.0f;
         cc[nz - 1] = co[nz - 1];
         bl_invert(nz, a1, a2, a3, cc, co);
         for (int m = 0; m < nz; ++m)
+#if defined(BOULAC_CG_CLOSED)
+            BL_AT(ten_a, m) = FDIV(FSUB(co[m], BL_AT(x_a, m) - x_off), dt);
+#else
             BL_AT(ten_a, m) = FDIV(FSUB(co[m], BL_AT(x_a, m)), dt);
+#endif
         if (flux_a) {
             BL_AT(flux_a, 0) = 0.0f;
             for (int m = 1; m < nz; ++m)

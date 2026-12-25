@@ -542,8 +542,9 @@ def run_forward(f, *, ctx, radii, capture=False, sampling=None, factored_sw_beam
                     })
                     return o
                 rad.run = run
-            from woof.core import gfs_v17_lid
+            from woof.core import gfs_v17_lid, ice_size
             gfs_v17_lid.refuse_in_derivative("GFS_radiation twin")
+            ice_size.refuse_in_gfs_v17_derivative("GFS_radiation twin")
             GfsV17Host._radiation(host, seam, ctx["valid"])
         finally:
             rad.mod = saved_mod

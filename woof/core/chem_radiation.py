@@ -102,7 +102,8 @@ def prepare(state, cfg):
     now = float(state.elapsed_seconds)
     cached = getattr(chem, "radiation_aerosols", None)
     if cached is None or getattr(chem, "radiation_aerosols_time", None) != now:
-        ktau = int(round(now / float(cfg.dt))) + 1
+        from woof.core.domain_step import domain_itimestep
+        ktau = domain_itimestep(state, cfg.dt)
         ctx = _context(state, cfg, ktau)
         ctx.prep.refresh(state)
         from woof.physics_compat import rrtmg_variant, RRTMG_VARIANT_LEGACY

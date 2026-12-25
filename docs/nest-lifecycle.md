@@ -210,12 +210,15 @@ the same wrfout frames and the same final state as the unbroken run, for any
 number of segments. Receipts (`spawn_receipts.jsonl`, relocation receipts) are
 outside it -- each segment owns its own ledger.
 
-A prepared tree (`woof go`, then `woof sim --restart`) resumes from a
-checkpoint taken before a nest is born or on the instant of its birth. A
-checkpoint written after a birth holds a domain the prepared tree does not start
-with, and the resume refuses it by name (`tree restart refuses a
-partial/mismatched domain set`); resume such a run from a checkpoint taken at or
-before the birth.
+A prepared tree (`woof go`, then `woof sim --restart`) resumes from any of
+its checkpoints, before, on or after a nest's birth. A checkpoint written after
+a birth holds a domain the prepared tree does not start with; the resume
+rebuilds it from the checkpoint's lifecycle block (the same seam the case-data
+route and a leg boundary use) before restoring into it, so the nest resumes at
+its fired placement and keeps writing its episode folder. Through 3.0.18 such a
+resume refused (`tree restart refuses a partial/mismatched domain set`). A born
+split nest (`[devices]` with the nest on its own cards) resumes the same way: its
+slabs are built on their cards again and filled from the checkpoint.
 
 ## Cost over a long forecast
 

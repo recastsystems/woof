@@ -27,6 +27,8 @@ SCHEMA = 'gpuwm-hex.physics-resource-assets/v1'
 MANIFEST = Path(__file__).resolve().parents[1] / 'data/physics-resource-assets.json'
 FROM_ENV = 'WOOF_HEX_PHYSICS_RESOURCES_FROM'
 URL_ENV = 'WOOF_HEX_PHYSICS_RESOURCES_URL'
+#: The pin set an hrrrv5 forecast's run-time physics tables come from (its receipt's ``pin_set``).
+HRRRV5_PIN_SET = 'rrfs-44c0849'
 
 
 def load_manifest():
@@ -371,7 +373,11 @@ def command(arguments):
     # first use. THE BREAKAGE THIS PREVENTS (a runner on the published woof hex 0.7.6, 9 Dec 2026): `fetch --pin-set
     # rrfs-44c0849` refused in 0.2 s ("the packaged physics manifest has no assets for these pin sets"), so the first
     # hrrrv5 forecast on a machine downloaded about 1 GB of tables while it held the card.
-    requested = tuple(dict.fromkeys(arguments.pin_set or ('v8.4.2',)))
+    # The plain command fetches what a forecast of either MPAS route reads. THE BREAKAGE THIS ENDS (woof hex 0.7.13):
+    # the README's install steps ran it, and the first hrrrv5 forecast still downloaded 999 MB. An offline folder
+    # holds the release files only, so a fetch from one keeps to them unless a pin set is named.
+    offline = arguments.from_directory is not None or bool(os.environ.get(FROM_ENV))
+    requested = tuple(dict.fromkeys(arguments.pin_set or (('v8.4.2',) if offline else ('v8.4.2', HRRRV5_PIN_SET))))
     pins, _ = load_manifest()
     with_assets = {name for row in pins['assets'] for name in row['pin_sets']}
     rrfs = [name for name in requested if name in rb.RRFS_PIN_SETS and name not in with_assets]
@@ -383,6 +389,12 @@ def command(arguments):
         result['rrfs_sources'] = {name: rb.assemble_rrfs_source(cache, pin_set=name, jobs=arguments.jobs)
                                   for name in rrfs}
         result['pin_sets'] = list(requested)
+    if getattr(arguments, 'cycle', None):
+        # The default globe's tables: woof's folders, the start's two aerosol months among them.
+        from ..gfs_v17_start import stage_gfs_v17_fix_files
+        from ..table_store import ensure_tempo_tables
+        result['gfs_v17'] = {'cycle': arguments.cycle, 'tempo_tables': str(ensure_tempo_tables()),
+                             'files': [str(path) for path in stage_gfs_v17_fix_files(arguments.cycle)]}
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 
@@ -392,6 +404,11 @@ def add_parser(verbs):
     parser.add_argument('--cache', type=Path, default=None)
     parser.add_argument('--from', dest='from_directory', type=Path, default=None,
                         help='offline directory containing release ZIPs and the pinned upstream table files')
-    parser.add_argument('--pin-set', action='append', choices=rb.PIN_SETS, default=None)
+    parser.add_argument('--pin-set', action='append', choices=rb.PIN_SETS, default=None,
+                        help=f'fetch only this set of tables (repeatable; default: v8.4.2 and {HRRRV5_PIN_SET}, the '
+                             'tables of the MPAS suites and of hrrrv5, about 1.3 GB)')
+    parser.add_argument('--cycle', metavar='YYYY-MM-DDTHH', default=None,
+                        help='also fetch the gfs_v17 tables of a start at this time (the default globe): about 2 GB more, '
+                             'the aerosol climatology of its two months')
     parser.add_argument('--jobs', type=int, default=None, help='parallel download/extraction workers (default: up to 8)')
     parser.set_defaults(handler=command)

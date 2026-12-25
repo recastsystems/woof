@@ -1854,9 +1854,12 @@ pub fn render_sections(
         );
         // The crate's header spells "Init: A   +HHH:MM   Valid: B" from
         // these three attributes.
-        let init_label = format!("{om:02}/{od:02} {oh:02}Z");
+        let init_label = rustwx_products::shared_context::header_valid_unix(origin_unix)
+            .unwrap_or_else(|| format!("{om:02}/{od:02} {oh:02}Z"));
         let lead_label = format!("+{:03}:{:02}", lead / 3_600, (lead % 3_600) / 60);
-        let valid_label = format!("{vm:02}/{vd:02} {vh:02}:{vmin:02}Z");
+        let valid_label = chrono::DateTime::from_timestamp(frame.valid_unix, 0)
+            .map(|time| rustwx_products::shared_context::header_valid_time(time.naive_utc(), true))
+            .unwrap_or_else(|| format!("{vm:02}/{vd:02} {vh:02}:{vmin:02}Z"));
         let mut lines: Vec<(SectionLine, &'static str)> = vec![(config.line.clone(), "")];
         let mut across_pending = config.across_km;
         let mut line_index = 0usize;

@@ -1,7 +1,7 @@
 """Storm-following nests on command or automatically: the ``[storm_nests]`` key.
 
-One table on any single-root configuration (the HRRR v4 recipe is the
-headline) asks for fine nests that spawn on storms, follow them and stop on
+One table on any configuration (the HRRR v4 recipe is the headline; on a
+tree with fixed nests they hang off the finest one) asks for fine nests that spawn on storms, follow them and stop on
 their own.  It is authoring, not a new engine path: the table expands into
 dormant ``[[domain]]`` slots that the existing lifecycle machinery runs
 (``spawn`` / ``follow`` / ``retire`` / ``rearm``, docs/nest-lifecycle.md),
@@ -43,7 +43,7 @@ KEYS = frozenset({
     "retire_threshold", "retire_sustained_s", "min_lifetime_s",
     "merge_overlap", "earliest_s", "latest_s", "cadence_s",
     "follow_cadence_s", "history_interval_s", "radt", "points",
-    "max_firings", "rearm_cooldown_s", "vram_gib",
+    "max_firings", "rearm_cooldown_s", "vram_gib", "parent",
 })
 POINT_KEYS = frozenset({"lat", "lon", "at", "at_s", "name"})
 
@@ -153,6 +153,58 @@ def _root(raw: dict) -> dict:
     return roots[0]
 
 
+def _domains(raw: dict) -> list[dict]:
+    domains = raw.get("domain")
+    return [domains] if isinstance(domains, dict) else list(domains or [])
+
+
+def _grid_id(domain: dict) -> int:
+    return int(domain.get("grid_id", 1))
+
+
+def _chain(raw: dict, options: dict | None = None) -> list[dict]:
+    """The domains from the root down to the one the slots hang off.
+
+    ``parent`` names it; by default it is the finest domain of the
+    configuration's chain of fixed nests (the root when there are none), so
+    a 12-3 km configuration gets its storm nests inside the 3 km grid.  A
+    tree that branches needs ``parent``: the slots would otherwise land in
+    one branch by accident.
+    """
+    root = _root(raw)
+    domains = _domains(raw)
+    by_id = {_grid_id(d): d for d in domains}
+
+    def children(domain):
+        return [d for d in domains if d is not domain
+                and int(d.get("parent_id", 0)) == _grid_id(domain)]
+
+    want = (options or {}).get("parent")
+    if want is not None:
+        if isinstance(want, bool) or not isinstance(want, int) or want not in by_id:
+            raise StormNestsRefusal(
+                f"[{TABLE}] parent = {want!r} names no [[domain]] of this "
+                f"configuration (grids {sorted(by_id)})")
+        chain = [by_id[want]]
+        while chain[0] is not root:
+            parent_id = int(chain[0].get("parent_id", 0))
+            if parent_id not in by_id:
+                raise StormNestsRefusal(
+                    f"[{TABLE}] grid {_grid_id(chain[0])} names parent "
+                    f"{parent_id}, which is not a [[domain]] of this configuration")
+            chain.insert(0, by_id[parent_id])
+        return chain
+    chain = [root]
+    while len(children(chain[-1])) == 1:
+        chain.append(children(chain[-1])[0])
+    if children(chain[-1]):
+        raise StormNestsRefusal(
+            f"[{TABLE}] grid {_grid_id(chain[-1])} has "
+            f"{len(children(chain[-1]))} fixed nests; name the grid the storm "
+            "nests hang off with [storm_nests] parent = <grid_id>")
+    return chain
+
+
 def _start_time(raw: dict) -> datetime:
     value = raw.get("experiment", {}).get("start_time")
     if isinstance(value, datetime):
@@ -160,6 +212,23 @@ def _start_time(raw: dict) -> datetime:
     if isinstance(value, str):
         return datetime.fromisoformat(value.replace("Z", "")).replace(tzinfo=None)
     raise StormNestsRefusal(f"[{TABLE}] needs [experiment] start_time to place timed points")
+
+
+def _host_grid(raw: dict, chain: list[dict]):
+    """The grid of the last domain of ``chain``, nested down from the root's."""
+    grid = _root_grid(raw, chain[0])
+    for domain in chain[1:]:
+        grid = grid.nest(int(domain["i_parent_start"]), int(domain["j_parent_start"]),
+                         int(domain["parent_grid_ratio"]),
+                         int(domain["nx"]) + 1, int(domain["ny"]) + 1)
+    return grid
+
+
+def _host_dx_m(chain: list[dict]) -> float:
+    dx = float(chain[0]["dx"])
+    for domain in chain[1:]:
+        dx /= int(domain["parent_grid_ratio"])
+    return dx
 
 
 def _root_grid(raw: dict, root: dict):
@@ -179,27 +248,33 @@ def _root_grid(raw: dict, root: dict):
 
 
 def slot_shape(raw: dict, options: dict) -> dict:
-    """Ratio, child size and the admissible placement band on the root."""
-    root = _root(raw)
-    root_dx_km = float(root["dx"]) / 1000.0
+    """Ratio, child size and the admissible placement band on the parent.
+
+    The parent is the domain the slots hang off (:func:`_chain`); the keys
+    keep their ``root_`` names, which the receipt has always carried.
+    """
+    chain = _chain(raw, options)
+    root, host = chain[0], chain[-1]
+    root_dx_km = _host_dx_m(chain) / 1000.0
     ratio = int(round(root_dx_km / float(options["dx_km"])))
     if ratio < 2 or abs(root_dx_km / ratio - float(options["dx_km"])) > 1e-6 * root_dx_km:
         raise StormNestsRefusal(
             f"[{TABLE}] dx_km = {options['dx_km']:g} is not a whole fraction "
-            f"(>= 2) of the root's {root_dx_km:g} km")
+            f"(>= 2) of grid {_grid_id(host)}'s {root_dx_km:g} km")
     parent_cells = max(2, int(round(float(options["size_km"]) / root_dx_km)))
     child_n = parent_cells * ratio
     experiment = raw.get("experiment", {})
     clear = int(experiment.get("spec_bdy_width", 5)) + int(experiment.get("blend_width", 5)) + 1
-    nx, ny = int(root["nx"]), int(root["ny"])
+    nx, ny = int(host["nx"]), int(host["ny"])
     if parent_cells + 2 * clear >= min(nx, ny):
         raise StormNestsRefusal(
             f"[{TABLE}] a {options['size_km']:g} km nest does not fit inside "
-            f"the {nx}x{ny} root with its {clear}-cell boundary clearance")
+            f"the {nx}x{ny} grid {_grid_id(host)} with its {clear}-cell "
+            "boundary clearance")
     return {"ratio": ratio, "parent_cells": parent_cells, "child_n": child_n,
             "clear": clear, "root_nx": nx, "root_ny": ny,
             "root_dt": float(root.get("time_step", 0) or 0),
-            "root_dx_km": root_dx_km}
+            "root_dx_km": root_dx_km, "parent_id": _grid_id(host)}
 
 
 def _placement(shape: dict, i_center: float, j_center: float) -> tuple[int, int]:
@@ -251,7 +326,7 @@ def _on_lattice(seconds: float, step: float) -> float:
 def _slot_domain(grid_id: int, shape: dict, placement, options: dict, *, spawn: dict,
                  rearm: dict | None) -> dict:
     domain = {
-        "grid_id": int(grid_id), "parent_id": 1,
+        "grid_id": int(grid_id), "parent_id": int(shape.get("parent_id", 1)),
         "i_parent_start": int(placement[0]), "j_parent_start": int(placement[1]),
         "parent_grid_ratio": shape["ratio"], "parent_time_step_ratio": shape["ratio"],
         "nx": shape["child_n"], "ny": shape["child_n"],
@@ -268,10 +343,9 @@ def _slot_domain(grid_id: int, shape: dict, placement, options: dict, *, spawn: 
         # woof.experiment._refuse_rebuilt_nest_lake refuses; storm nests run
         # without the lake model and say so in the receipt.
         "sf_lake_physics": 0,
-        # A child's statics carry no sub-grid orographic statistics, which
-        # the GSL drag suite reads (woof.experiment._refuse_child_terrain_drag);
-        # at 1 km the resolved terrain carries the drag.
-        "gwd_opt": 0,
+        # The terrain drag the suite runs it keeps, as a fixed nest does: each
+        # birth and move builds the sub-grid orographic statistics of the new
+        # ground (woof.experiment.REBUILT_NEST_RUNS_WITHOUT).
         "spawn": spawn, "follow": _follow(options, shape), "retire": _retire(options),
     }
     if rearm is not None:
@@ -288,9 +362,10 @@ def author_slots(raw: dict, options: dict, *, slots: int | None = None) -> list[
     count = int(options["slots"] if slots is None else slots)
     count = min(count, int(options["max_slots"]))
     domains: list[dict] = []
-    grid_id = 2
+    # Slots are numbered after the configuration's own grids.
+    grid_id = max(_grid_id(d) for d in _domains(raw)) + 1
     if options["points"]:
-        grid = _root_grid(raw, _root(raw))
+        grid = _host_grid(raw, _chain(raw, options))
         start = _start_time(raw)
     for point in options["points"]:
         x, y = grid.latlon_to_ij(float(point["lat"]), float(point["lon"]))
@@ -348,9 +423,8 @@ def slot_bytes(raw: dict, options: dict) -> int:
     def priced(n):
         doc = copy.deepcopy(raw)
         doc.pop(TABLE, None)
-        root = _root(doc)
-        _align_parent_history(root, options)
-        doc["domain"] = [root] + author_slots(doc, {**options, "points": []}, slots=n)
+        _align_parent_history(_chain(doc, options)[-1], options)
+        doc["domain"] = _domains(doc) + author_slots(doc, {**options, "points": []}, slots=n)
         text = _emit(doc, _render_table)
         return estimate_experiment(experiment_from_text(text, source="storm-nests"))
 
@@ -415,7 +489,7 @@ def expand(raw: dict, *, slots_override=None, points_override=None,
         from woof.core.preflight import estimate_experiment
         from woof.domain_wizard import _render_table, experiment_from_text
         bare = copy.deepcopy(doc)
-        bare["domain"] = [copy.deepcopy(root)]
+        bare["domain"] = copy.deepcopy(_domains(doc))
         base = estimate_experiment(experiment_from_text(_emit(bare, _render_table),
                                                         source="storm-nests"))
         base_bytes = int(base.alloc_estimate_bytes)
@@ -430,31 +504,20 @@ def expand(raw: dict, *, slots_override=None, points_override=None,
                    "slot_bytes": per, "slots": count,
                    "basis": ("parent streams: slots priced against a quarter of the card"
                              if streams else "card budget minus the resident parent")}
-    slots = author_slots(doc, options, slots=int(count))
-    # THE BREAKAGE THIS CLOSES: this line was `[root] + slots`, so a
-    # configuration with its own fixed nests lost them silently whenever the
-    # expansion ran (`woof go CONFIG --storm-nests off / N / --nest-at`, or a
-    # [storm_nests] table): a 3-domain tree was re-stated as 1 domain.  The
-    # fixed nests are kept; slots beside them are refused by name, because
-    # slots are numbered from grid 2 and lifecycle slots under a fixed tree
-    # are not a shape this door authors.
-    domains = doc.get("domain")
-    domains = [domains] if isinstance(domains, dict) else list(domains or [])
-    fixed = [d for d in domains if d is not root]
-    if slots and fixed:
-        raise StormNestsRefusal(
-            f"[{TABLE}] would add {len(slots)} storm-nest slot(s) beside this "
-            "configuration's own fixed nest(s) (grid "
-            + ", ".join(str(int(d.get("grid_id", 0))) for d in fixed)
-            + "); slots are numbered from grid 2 and are authored only under "
-            "a single root domain. Run with --storm-nests off to keep the "
-            "fixed nests, or drop them to use storm nests")
+    slots = (author_slots(doc, options, slots=int(count))
+             if int(count) or options["points"] else [])
+    # A configuration's own fixed nests are kept (this line was `[root] +
+    # slots`, and a 3-domain tree was re-stated as 1 domain), and the slots
+    # hang off the finest of them, or the grid ``parent`` names: a 12-3 km
+    # configuration gets 1 km storm nests inside its 3 km grid.
+    fixed = [d for d in _domains(doc) if d is not root]
+    host = _chain(doc, options)[-1] if slots else root
     doc["domain"] = [root] + fixed + slots
     # The follower's echo fallback reads the parent's composite reflectivity,
     # which the microphysics stashes at the parent's HISTORY cadence
     # (woof.experiment._refuse_unservable_follow_cadence), so the parent
     # writes history at least as often as a nest looks.
-    history_changed = _align_parent_history(root, options) if slots else None
+    history_changed = _align_parent_history(host, options) if slots else None
     # A dormant slot can fire anywhere, so its statics corridor spans the
     # whole parent, and the 30 m terrain overlay over that span is a
     # continental 1-arc-second mosaic (~80 GB, most of an hour on one core
@@ -471,7 +534,7 @@ def expand(raw: dict, *, slots_override=None, points_override=None,
     receipt = {"schema": SCHEMA, "options": {k: v for k, v in options.items() if k != "points"},
                "points": options["points"], "automatic_slots": int(count),
                "slot_grid_ids": [int(d["grid_id"]) for d in slots],
-               "shape": slot_shape(raw, options), "pricing": pricing,
+               "shape": slot_shape(raw, options) if slots else None, "pricing": pricing,
                "parent_history_interval": history_changed,
                "nest_terrain": terrain}
     return doc, receipt
@@ -501,9 +564,11 @@ def expand_config_file(config: Path, out: Path, *, slots_override=None,
     import json
     import tomllib
 
+    from woof.case_data import inputs_named_in_full
     from woof.toml_document import emit_experiment_toml
 
     raw = tomllib.loads(Path(config).read_text(encoding="utf-8-sig"))
+    raw = inputs_named_in_full(raw, config)
     doc, receipt = expand(raw, slots_override=slots_override,
                           points_override=points_override, free_bytes=free_bytes)
     out = Path(out)

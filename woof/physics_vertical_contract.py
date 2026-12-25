@@ -293,7 +293,25 @@ WRF_LW_UPPER_DELTA_P_PA = 400.0
 #: refuses a chunk past it.  Bound to the solver's constants by
 #: ``tests/test_physics_vertical_preflight.py::test_the_rrtmgp_receipt_bound_is_the_solvers_index_bound``.
 RRTMGP_DEFAULT_CHUNK_INDEX_BOUND_LAYERS = 2683
-MAX_LEGACY_LONGWAVE_LAYERS = 128
+#: Layer counts the legacy longwave march is compiled at, ascending.  Its four
+#: per-thread columns take 16 B a layer.  128 is the literal in
+#: rrtmg_lw_chain.cu, so a run of 128 layers or fewer compiles the text it
+#: always did; a deeper one compiles the smallest of these that holds it.
+#: 1,280 holds the acoustic solver's 1,024 levels under any top below
+#: 1000 hPa (at most 250 layers above the model).
+LEGACY_LONGWAVE_LAYER_TIERS = (128, 192, 256, 384, 512, 768, 1280)
+MAX_LEGACY_LONGWAVE_LAYERS = LEGACY_LONGWAVE_LAYER_TIERS[-1]
+
+
+def legacy_longwave_layer_tier(layers: int) -> int:
+    """The layer count the legacy longwave march compiles at for ``layers`` model plus cap layers."""
+
+    for tier in LEGACY_LONGWAVE_LAYER_TIERS:
+        if int(layers) <= tier:
+            return tier
+    raise ValueError(f"legacy RRTMG longwave holds {MAX_LEGACY_LONGWAVE_LAYERS} layers, got {layers}")
+
+
 MAX_LEGACY_SHORTWAVE_LAYERS = None  # runtime-sized workspace; no fixed SW layer ceiling
 
 

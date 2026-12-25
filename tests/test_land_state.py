@@ -49,7 +49,8 @@ def test_hrrr_ruc_moisture_reaching_noah_is_copied_not_remapped():
     remap moved HRRR's RUC moisture onto Noah's lower wilting points (natural
     top layer 0.150 -> 0.106), latent heat fell to 40 W/m2 against HRRR's 67
     and the 2 m dew point ran dry against ASOS.  RUC into Noah copies, as
-    stock WRF does; HTESSEL into Noah or RUC still remaps."""
+    stock WRF does, and so does HTESSEL into Noah (IFS starts on Noah were
+    worse against stations remapped); HTESSEL into RUC still remaps."""
     soil_type = np.array([[4, 6, 8], [3, 12, 9]])
     ruc = {"SOILW": np.full((9, 2, 3), 0.17, dtype=np.float32),
            "SOILT": np.full((9, 2, 3), 285.0, dtype=np.float32)}
@@ -58,8 +59,12 @@ def test_hrrr_ruc_moisture_reaching_noah_is_copied_not_remapped():
             ruc, sf_surface_physics=scheme, soil_type=soil_type)
         assert receipt["source_soil_model"] == "ruc" and receipt["target_soil_model"] == "noah"
         assert out is ruc and receipt["moisture"].startswith("copied: the table's copy pair")
+    for scheme in (2, 4):
+        era5 = _era5(0.36)
+        out, receipt = land_state.convert_source_soil_moisture(era5, sf_surface_physics=scheme, soil_type=soil_type)
+        assert out is era5 and receipt["moisture"] == "copied: the table's copy pair htessel -> noah"
     out, receipt = land_state.convert_source_soil_moisture(
-        _era5(0.36), sf_surface_physics=2, soil_type=soil_type)
+        _era5(0.36), sf_surface_physics=3, soil_type=soil_type)
     assert receipt["moisture"] == "soil-moisture index remap"
 
 
@@ -71,3 +76,18 @@ def test_donor_sampling_takes_land_only_and_searches_the_nearest_land():
     out, found = land_state._sample_land(values, land, x, y, radius=3)
     assert found.tolist() == [True, True, False]
     assert np.allclose(out[0, :2], 0.2)                    # never mixed with the water 1.0
+
+
+def test_gfs_moisture_reaching_ruc_keeps_its_place_between_wilting_and_field():
+    """GFS's soil water is Noah's; RUC's wilting point is higher (0.170
+    against 0.120 in silty clay loam).  Copied, a drying summer column holds
+    almost nothing RUC's plants can reach."""
+    soil = np.array([[8, 6, 3]])
+    theta = np.full((4, 1, 3), 0.173)
+    moved = land_state.soil_moisture_index_remap(theta, soil, source_model="noah", target_model="ruc")
+    moved = np.asarray(moved[0] if isinstance(moved, tuple) else moved)[0, 0]
+    noah, ruc = ((0.120, 0.387), (0.066, 0.329), (0.047, 0.312)), ((0.170, 0.357), (0.137, 0.314), (0.095, 0.249))
+    expected = [rw + (0.173 - nw) / (nf - nw) * (rf - rw) for (nw, nf), (rw, rf) in zip(noah, ruc)]
+    np.testing.assert_allclose(moved, expected, atol=2e-3)
+    # usable water above RUC's wilting point in a silty clay loam: 3 -> 37 mm per metre
+    assert 1000 * (0.173 - 0.170) < 4 and 1000 * (moved[0] - 0.170) > 35

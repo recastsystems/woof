@@ -840,6 +840,28 @@ def _remove_nest(raw, grid_id, include_children):
         raw.pop("relocation", None)
 
 
+def _turn_off_unread_suite_settings(raw, asked):
+    """Settings the file's suite wrote that the chosen schemes do not read go back to their defaults.
+
+    THE BREAKAGE THIS PREVENTS: the HRRR suite writes ``aer_opt = 3`` since 3.0.20, so choosing a microphysics without
+    aerosol numbers for one domain was refused for a setting nobody asked for.  A shared setting is one value for every
+    domain and goes off where any domain does not read it.  ``changes`` in the result names each one, and a value the
+    edit itself states is kept.  woof.physics_catalog has the same rule for a mix put on a file.
+    """
+    from woof.config import RunConfig
+    from woof.physics_source_defaults import suite_setting_is_read, suite_settings_with_readers
+
+    shared = raw.setdefault("shared", {})
+    for key in suite_settings_with_readers():
+        default = RunConfig.__dataclass_fields__[key].default
+        unread = [row for row in raw["domain"] if not suite_setting_is_read(key, {**shared, **row})]
+        if key in asked or not unread:
+            continue
+        for table in (shared, *unread):
+            if table.get(key, default) != default:
+                table[key] = default
+
+
 def _apply(raw, action, output):
     _exact_keys(action, {"kind", "parent_id", "nx", "ny", "parent_grid_ratio", "parent_time_step_ratio",
         "history_interval_s", "placement", "grid_id", "mode", "time", "settings", "points",
@@ -921,6 +943,7 @@ def _apply(raw, action, output):
         raw.setdefault("shared", {}).update(copy.deepcopy(shared_settings))
         for row in rows:
             row.update(copy.deepcopy(domain_settings))
+        _turn_off_unread_suite_settings(raw, action["settings"])
     elif kind == "remove_nest":
         _exact_keys(action, {"kind", "grid_id", "include_children"}, {"kind", "grid_id", "include_children"}, where=kind)
         _remove_nest(raw, _integer(action["grid_id"], "grid_id"), action["include_children"])
@@ -1228,10 +1251,14 @@ def configuration_wps_namelist(config_path, exp, *, raw, into=None):
     fetch = raw.get("fetch") if isinstance(raw.get("fetch"), dict) else {}
     if ((raw.get("case_data") or {}).get("forcing_interval_s") is None
             and fetch.get("cadence") is None and fetch.get("source")):
-        from woof.source_adapters import source_forcing_interval_seconds
+        from woof.source_adapters import default_edge_interval_seconds
 
         try:
-            interval = source_forcing_interval_seconds(str(fetch["source"]))
+            # The spacing this table's own fetch takes when it names none.
+            interval = default_edge_interval_seconds(
+                str(fetch["source"]), start_hour=fetch.get("forecast_start_hour") or 0,
+                hours=fetch.get("hours"), product=fetch.get("era5_product"),
+                cycle=fetch.get("cycle"), transport=fetch.get("transport"))
         except (KeyError, ValueError):
             interval = None
         if interval is not None and float(interval) % 3600 == 0:

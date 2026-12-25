@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from woof.hex import render_door, store_record
-from woof.hex.render_door import GLOBE_STANDARD_SCALES, SCALE_HOLD_ENV, SCALE_HOLD_FOLDER, SCALES_ENV, scale_environment
+from woof.hex.render_door import SCALE_HOLD_ENV, SCALE_HOLD_FOLDER, SCALES_ENV, scale_environment
 
 
 @pytest.fixture(autouse=True)
@@ -24,25 +24,17 @@ def _plain(monkeypatch):
 
 
 def test_every_hour_of_a_run_is_given_one_folder_and_another_run_another(tmp_path):
-    first = scale_environment(tmp_path, "2024-05-21_12:00:00", globe=False)
+    first = scale_environment(tmp_path, "2024-05-21_12:00:00")
     assert first == {SCALE_HOLD_ENV: str(tmp_path / SCALE_HOLD_FOLDER / "20240521120000")}
-    assert scale_environment(tmp_path, "2024-05-21_12:00:00", globe=False) == first
-    assert scale_environment(tmp_path, "2024-05-22_12:00:00", globe=False) != first
-    assert scale_environment(tmp_path, None, globe=False)[SCALE_HOLD_ENV].endswith("run")
-
-
-def test_a_whole_globe_keeps_the_fixed_2_m_temperature_colours(tmp_path):
-    words = scale_environment(tmp_path, "x", globe=True)[SCALES_ENV]
-    assert words.split(";") == [f"{p}=standard" for p in GLOBE_STANDARD_SCALES]
+    assert scale_environment(tmp_path, "2024-05-21_12:00:00") == first
+    assert scale_environment(tmp_path, "2024-05-22_12:00:00") != first
+    assert scale_environment(tmp_path, None)[SCALE_HOLD_ENV].endswith("run")
 
 
 def test_what_the_caller_set_is_kept(tmp_path, monkeypatch):
     monkeypatch.setenv(SCALE_HOLD_ENV, "/elsewhere")
     monkeypatch.setenv(SCALES_ENV, "2m_temperature_10m_winds=0:50; qpf_1h=0:2;")
-    assert scale_environment(tmp_path, "x", globe=True) == {
-        SCALES_ENV: "2m_temperature_10m_winds=0:50;qpf_1h=0:2;2m_temperature=standard"}
-    monkeypatch.setenv(SCALES_ENV, "all=standard")
-    assert scale_environment(tmp_path, "x", globe=True) == {}
+    assert scale_environment(tmp_path, "x") == {}
 
 
 def test_the_render_door_hands_the_folder_to_the_renderer(tmp_path, monkeypatch):
@@ -94,7 +86,9 @@ def test_the_render_door_hands_the_folder_to_the_renderer(tmp_path, monkeypatch)
         assert render_door.run_render(args) == 0
     folder = str(tmp_path / "png" / SCALE_HOLD_FOLDER / "20261010000000")
     assert [env[SCALE_HOLD_ENV] for env in seen] == [folder, folder]
-    assert "2m_temperature_10m_winds=standard" in seen[0][SCALES_ENV] and SCALES_ENV not in seen[1]
+    # A globe's 2 m temperature keeps the bands the renderer adds below -60 F: named "standard" here, all of Antarctica
+    # below that was one colour.
+    assert not any(SCALES_ENV in env for env in seen)
 
 
 def test_a_redraw_reads_the_scales_its_run_holds():

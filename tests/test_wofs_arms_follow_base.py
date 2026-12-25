@@ -43,7 +43,8 @@ def _write(tmp_path, raw):
 def _morrison_recipe(tmp_path):
     """Everything the recipe writes for the Morrison quickstart at 10 members; old-API only (the golden writer)."""
     from woof.ensemble.wofs_recipe import PHYSICS_ARMS, WofsOptions, expand_config
-    target, ladder = expand_config(_write(tmp_path, _raw()), WofsOptions(members=10))
+    # The golden file holds the 24 h lag window and has no stochastic physics; the arms are what it pins.
+    target, ladder = expand_config(_write(tmp_path, _raw()), WofsOptions(members=10, max_lag_hours=24, stochastic=False))
     table = tomllib.loads(target.read_text(encoding="utf-8"))["ensemble"]
     return {"physics_arms": json.loads(json.dumps(PHYSICS_ARMS)),
             "ladder_json": target.with_name(target.stem + ".ladder.json").read_text(encoding="utf-8"),
@@ -51,7 +52,10 @@ def _morrison_recipe(tmp_path):
             "trajectories": table["trajectories"]}
 
 
-def test_morrison_base_keeps_the_old_recipe_byte_for_byte(tmp_path):
+def test_morrison_base_keeps_the_old_recipe_byte_for_byte(tmp_path, monkeypatch):
+    # The golden file holds seeds drawn from the base seed alone. They follow the start time too since 3.1
+    # (woof.ensemble.seeds.seed_root); everything else of the recipe is the file's.
+    monkeypatch.setattr("woof.ensemble.seeds.seed_root", lambda base_seed, start: base_seed)
     assert _raw()["shared"]["mp_physics"] == 10
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
     now = _morrison_recipe(tmp_path)
@@ -68,8 +72,8 @@ def test_thompson_family_base_takes_the_order_that_keeps_morrison(mp_physics):
     assert [name for name, _ in ladder.options.arms] == NEW_ORDER
     assert dict(ladder.options.arms)["morrison-ysu"] == {
         "mp_physics": 10, "bl_pbl_physics": 1, "sf_sfclay_physics": 91, **_NO_SCALAR_MIX}
-    assert [m.physics_arm for m in ladder.members] == ["base"] * 5 + NEW_ORDER[1:6]
-    assert [m.rung for m in ladder.members].count("perturbation") == 5
+    assert [m.physics_arm for m in ladder.members] == ["base"] * 3 + NEW_ORDER[1:8]
+    assert [m.rung for m in ladder.members].count("perturbation") == 7
     microphysics = {m.physics.get("mp_physics", mp_physics) for m in ladder.members}
     assert {mp_physics, 18, 10} <= microphysics
     described = ladder.describe()
@@ -99,7 +103,7 @@ def test_families_road_takes_the_base_order_and_adapter_arms_still_win(monkeypat
     from woof.ensemble import wofs_recipe
     from woof.ensemble.wofs_recipe import WofsOptions, ladder_for_payload
     ladder = ladder_for_payload(_raw(28, sources=[{"source": "gfs", "members": 10}]), WofsOptions(members=10))
-    assert [m.physics_arm for m in ladder.members] == ["base"] * 5 + NEW_ORDER[1:6]
+    assert [m.physics_arm for m in ladder.members] == ["base"] * 3 + NEW_ORDER[1:8]
     own = (("base", {}), ("wsm6-ysu", {"mp_physics": 6}))
     import woof.source_adapters as registry
     real = registry.get_source_adapter
@@ -128,9 +132,9 @@ def test_source_init_center_road_reads_the_created_domain_suite(tmp_path, monkey
     prepare_launch(args)
     ladder = json.loads(Path(args.config).with_suffix(".ladder.json").read_text(encoding="utf-8"))
     assert [row["name"] for row in ladder["physics_arm_set"]] == NEW_ORDER
-    assert [row["physics_arm"] for row in ladder["members"]] == ["base"] * 5 + NEW_ORDER[1:6]
+    assert [row["physics_arm"] for row in ladder["members"]] == ["base"] * 3 + NEW_ORDER[1:8]
     variants = tomllib.loads(Path(args.config).read_text(encoding="utf-8"))["ensemble"]["member_variants"]
-    assert {v["physics"].get("mp_physics") for v in variants} == {None, 18, 8, 10}
+    assert {v["physics"].get("mp_physics") for v in variants} == {None, 18, 8, 10, 6}
 
 
 def test_an_authored_wofs_table_expands_and_a_refusal_leaves_no_copy(tmp_path, monkeypatch):
@@ -144,8 +148,8 @@ def test_an_authored_wofs_table_expands_and_a_refusal_leaves_no_copy(tmp_path, m
     target, ladder = expand_config(path, WofsOptions(members=10))
     table = tomllib.loads(target.read_text(encoding="utf-8"))["ensemble"]
     assert table["max_ordinary_members_per_device"] == 1
-    assert [v["name"] for v in table["member_variants"]][5:] == [
-        f"m{n:04d}-{arm}" for n, arm in zip(range(5, 10), NEW_ORDER[1:6])]
+    assert [v["name"] for v in table["member_variants"]][3:] == [
+        f"m{n:04d}-{arm}" for n, arm in zip(range(3, 10), NEW_ORDER[1:8])]
     for written in tmp_path.glob("experiment.wofs10*"):
         written.unlink()
     import woof.source_coverage as coverage

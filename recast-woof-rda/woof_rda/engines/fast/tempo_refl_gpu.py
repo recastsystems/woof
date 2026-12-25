@@ -203,7 +203,8 @@ extern "C" __global__ void tempo_refl_fwd_grad_s_f32(
     float C_s, gamma_s;
     float dlogC, dgamma;
     tempo_snow_params(tk, C_s, gamma_s, dJ_dtemp ? &dlogC : nullptr, &dgamma);
-    // Smooth warm-layer melting enhancement (brightband proxy matching TEMPO melting snow gently without discontinuities)
+    // Dry snow at every temperature, as in the forecast (config_tempo_refl10cm_from_melting = false): the bright band a
+    // radar sees in melting snow is not in here (mark_bright_band leaves such reports out, off by default)
     float ze_s = C_s * powf(fmaxf(1.0e-15f, rs), gamma_s);
     float dzes_dss = (2.0f * gamma_s) * ze_s / ss_v;
 
@@ -470,8 +471,8 @@ class GraupelClosure(NamedTuple):
 def graupel_closure(qg, ng, litres, rho, qr, qc, qv, temp, pressure) -> GraupelClosure:
     """The medians of the forecast's own graupel over 0.5 g/kg; with fewer than 50 such points the standing values.
 
-    Storms leave their cells within the window, so a value per cell is wrong after 15 minutes (6 dB low in heavy graupel on
-    20 Aug 2026). With the medians the mean difference there was 0.3 dB, and at most 2.3 dB on seven storm days."""
+    This is the kind of graupel in a cell where neither end of the window holds any; a cell with graupel has its own
+    (ParticleKinds)."""
     fields = [np.asarray(a, dtype=np.float64) for a in (qg, ng, litres, rho, qr, qc, qv, temp, pressure)]
     on = fields[0] > HAIL_FROM
     splits = forecast_splits_hail()
@@ -487,20 +488,95 @@ def graupel_closure(qg, ng, litres, rho, qr, qc, qv, temp, pressure) -> GraupelC
     return GraupelClosure(n0, float(np.median(density)), float(np.median(share)))
 
 
-def graupel_closure_of_file(ds) -> GraupelClosure:
-    """graupel_closure() of a model file (an open Dataset or a path); the standing values where it holds no graupel moments."""
-    if not hasattr(ds, "variables"):
-        import netCDF4
-
-        with netCDF4.Dataset(str(ds)) as opened:
-            return graupel_closure_of_file(opened)
+def graupel_fields_of_file(ds):
+    """The nine fields graupel_closure() takes, (cells, levels), of an open model file; None where it holds no graupel moments."""
     first = lambda *names: next((np.asarray(ds[n][0], dtype=np.float64) for n in names if n in ds.variables), None)
     qg, ng, volume, rho, theta, qv = first("qg"), first("ng", "qngraupel"), first("volg", "qvolg", "qbg"), first("rho"), first("theta"), first("qv")
     if any(a is None for a in (qg, ng, volume, rho, theta, qv)):
-        return GraupelClosure(hail=HAIL_SHARE_DEFAULT if forecast_splits_hail() else 0.0)
+        return None
     qr, qc = (a if a is not None else np.zeros_like(qg) for a in (first("qr", "qrain"), first("qc", "qcloud")))
     pressure = 1.0e5 * np.power(np.maximum(1.0e-6, 287.0 * rho * theta * (1.0 + 461.6 / 287.0 * qv) / 1.0e5), 1004.5 / 717.5)
-    return graupel_closure(qg, ng, volume * file_volume_litres(), rho, qr, qc, qv, theta * (pressure / 1.0e5) ** (287.0 / 1004.5), pressure)
+    return qg, ng, volume * file_volume_litres(), rho, qr, qc, qv, theta * (pressure / 1.0e5) ** (287.0 / 1004.5), pressure
+
+
+def _opened(ds):
+    """An open Dataset as it is, a path opened."""
+    import contextlib
+    import netCDF4
+
+    return contextlib.nullcontext(ds) if hasattr(ds, "variables") else netCDF4.Dataset(str(ds))
+
+
+def graupel_closure_of_file(ds) -> GraupelClosure:
+    """graupel_closure() of a model file (an open Dataset or a path); the standing values where it holds no graupel moments."""
+    with _opened(ds) as opened:
+        fields = graupel_fields_of_file(opened)
+    return graupel_closure(*fields) if fields is not None else GraupelClosure(hail=HAIL_SHARE_DEFAULT if forecast_splits_hail() else 0.0)
+
+
+class ParticleKinds(NamedTuple):
+    """What the rain and graupel of each cell are like, (cells, levels) float32: the rain's intercept, and the graupel's
+    intercept and density beside the hail and the hail's share."""
+
+    n0r: np.ndarray
+    n0g: np.ndarray
+    density: np.ndarray
+    hail: np.ndarray
+
+    def of_cells(self, cells) -> "ParticleKinds":
+        return ParticleKinds(*(a[cells] for a in self))
+
+
+#: The mass (kg/kg) at which the hail share of a cell with less graupel than TEMPO splits is read, its particles as they are.
+_SHARE_READ_AT = 1.0e-3
+
+
+def _own_graupel(fields):
+    """Each cell's own intercept, density and hail share, and how far they count (0 where it holds no graupel, 1 from
+    0.06 g/kg on)."""
+    qg, ng, litres, rho = fields[:4]
+    count = np.clip((qg - 1.0e-5) / 5.0e-5, 0.0, 1.0) * (ng * rho > 1.0e-3)
+    share = forecast_hail_share(*fields)
+    q, n, volume = graupel_beside_hail(qg, ng, litres, rho, share)
+    rg = np.maximum(q * rho, 1.0e-15)
+    density = _graupel_class(rg, volume * rho)
+    lam = np.clip(np.cbrt(PI * density * np.maximum(n * rho, 1.0e-6) / rg), LAMG_MIN, LAMG_MAX)
+    n0 = np.clip(rg * lam ** 4 / (PI * density), 1.0e5, 3.0e7)
+    if forecast_splits_hail():
+        # under 0.5 g/kg nothing is split yet; what the search adds there is split as this cell's graupel would be
+        more = np.maximum(1.0, _SHARE_READ_AT / np.maximum(qg, 1.0e-12))
+        would = forecast_hail_share(qg * more, ng * more, litres * more, *fields[3:])
+        share = np.where(qg > HAIL_FROM, share, would)
+    return n0, density, np.asarray(share, dtype=np.float64), count
+
+
+def particle_kinds_of_files(*files) -> list[ParticleKinds] | None:
+    """The kinds of rain and graupel in each cell at the time of each file, given in the order of time. None where a file
+    holds no graupel moments.
+
+    A cell's own graupel comes first. A cell without any takes that of the same cell in the other file, and where
+    neither has any, the medians of graupel_closure(). Breakage prevented: with the medians for the whole region, hail-free
+    snow pellets decided for the hail cores as well. On 21 May 2024 in Iowa cores of 40 dBZ and more read 11 to 12 dB too
+    weak from 13:00 to 16:00Z, and the search made up for it with four to six times the graupel."""
+    masses, own, standing = [], [], []
+    for f in files:
+        with _opened(f) as ds:
+            fields = graupel_fields_of_file(ds)
+            if fields is None:
+                return None
+            nr = next((np.asarray(ds[n][0], dtype=np.float64) for n in ("nr", "qnrain") if n in ds.variables), None)
+        masses.append((fields[4], nr, fields[0], fields[3]))
+        own.append(_own_graupel(fields))
+        standing.append(graupel_closure(*fields))
+    out = []
+    for i, ((qr, nr, qg, rho), medians) in enumerate(zip(masses, standing)):
+        n0r = extract_bg_n0_rhog(qr, nr, qg, None, None, rho)[0]
+        kind = [np.full(qg.shape, v, dtype=np.float64) for v in medians]
+        for j in [k for k in range(len(files)) if k != i] + [i]:           # the file's own last, so that it decides
+            *values, count = own[j]
+            kind = [k + count * (v - k) for k, v in zip(kind, values)]
+        out.append(ParticleKinds(n0r, *(k.astype(np.float32) for k in kind)))
+    return out
 
 
 def _get_mod(snow_mass_moment: bool | None = None):

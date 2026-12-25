@@ -1,11 +1,13 @@
-Recast WOOF companion distribution "recast-woof-rda" (Python package "woof_rda"):
-WOOF-RDA, rapid data assimilation on GPUs. Experimental; off by default.
+Recast WOOF companion distribution "recast-woof-rda": the Python package "woof_rda"
+(WOOF-RDA, rapid data assimilation on GPUs; experimental) and the package
+"recast_woof_native" (WOOF's prebuilt native programs).
 Copyright 2026 Recast WOOF contributors
 
 Licensed under the Apache License, Version 2.0 (LICENSE beside this file).
 
-This distribution ships no third-party code. Its dependencies are installed by pip under
-their own licences (THIRD-PARTY-LICENSES.md). Where each file comes from is recorded in
+The native programs hold third-party code; its notices and licence texts are in licenses/,
+with WOOF's own notice as licenses/NOTICE. The package woof_rda holds no third-party code. The
+dependencies are installed by pip under their own licences (THIRD-PARTY-LICENSES.md). Where each file comes from is recorded in
 PROVENANCE.md.
 
 Published methods and constants are used with the paper named beside them in the code:

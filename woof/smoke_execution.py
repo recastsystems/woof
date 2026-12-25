@@ -28,8 +28,8 @@ HRRR_SMOKE_SETTINGS = {
 
 SMOKE_FLAG_HELP = (
     "turn on HRRR-Smoke (transported smoke, its radiative feedback, RAVE "
-    "fires); in 2.9.4 it costs about 11x per step on full CONUS (measured on "
-    "8x RTX 5090)")
+    "fires); with 2.9.4 a full-CONUS step on 8 RTX 5090 cards took 3.50 s "
+    "with it against 0.295 s without (not timed since)")
 
 
 def apply_smoke_settings(document: dict) -> dict:

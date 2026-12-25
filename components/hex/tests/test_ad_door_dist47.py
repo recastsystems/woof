@@ -38,6 +38,13 @@ NLEV, NCOL = 9, 48
 NAMES = ("theta_m", "qv", "rho_zz", "rho_p", "rtheta_p", "rho_theta", "exner", "pressure_p")
 
 
+@pytest.fixture(autouse=True)
+def _the_named_route(monkeypatch):
+    """These are tests of the route a command names: a leased card smaller than the default example moves none of them
+    to the 120 km window (tests/test_ad_small_card.py), whose start is a download."""
+    monkeypatch.setattr("woof.hex.ad_doors.small_card_window", lambda args, door: False)
+
+
 class _Map:
     """Each field in its own allocation with a second copy that is padded by one column and starts two words in."""
     window_steps = 3

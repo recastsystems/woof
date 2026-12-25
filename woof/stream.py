@@ -1052,7 +1052,7 @@ class ProductionBackend:
     def gpu_allocation(self, plan: StreamPlan):
         """Use the supervisor's UUID lock namespace and explicit CUDA mask."""
         from woof.supervisor import (
-            GPUFileLock, default_lock_path, preflight_exclusive_gpu,
+            card_lock, default_lock_path, lock_admission_reservation, preflight_exclusive_gpu,
             priced_reservation_bytes, select_gpu,
         )
 
@@ -1069,12 +1069,13 @@ class ProductionBackend:
         # hydrometeors ride the root's boundary.
         reservation_bytes = priced_reservation_bytes(plan.experiment,
                                                      source=_STREAM_SOURCE)
-        with GPUFileLock(gpu.uuid, path=lock_path, run_id=run_id):
+        with card_lock(gpu.uuid, path=lock_path, run_id=run_id,
+                       reservation_bytes=reservation_bytes) as held:
             # Decided ONCE, here, before the first stage command exists.
             preflight_exclusive_gpu(
                 gpu.uuid, approved_pids={os.getpid()},
                 allow_shared_gpu=plan.allow_shared_gpu,
-                reservation_bytes=reservation_bytes)
+                reservation_bytes=lock_admission_reservation(held, reservation_bytes))
             env = os.environ.copy()
             env.update({
                 "CUDA_VISIBLE_DEVICES": gpu.uuid,
@@ -1258,7 +1259,7 @@ class ProductionBackend:
         engine, engine_bin = self._ensure_fetch_engine()
         check_prior_request(
             source_root, source="hrrr", cycle=cycle, area=plan.area)
-        from woof.preparation_assets import HRRR_START_EXTRAS
+        from woof.preparation_assets import hrrr_start_extras
         return fetch_hrrr(
             cycle=cycle, hours=tuple(range(lead + 1)), area=plan.area,
             out=source_root, progress=self.progress,
@@ -1268,7 +1269,7 @@ class ProductionBackend:
             engine=engine, engine_bin=engine_bin, mode=HRRR_DEFAULT_MODE,
             cache_dir=plan.cache_dir,
             runtime_surface=_declared_runtime_surface(plan),
-            extras=HRRR_START_EXTRAS)
+            extras=hrrr_start_extras(cycle))
 
     def bind_plan_authorities(self, plan: StreamPlan) -> None:
         """Route every child import through the pinned registry bytes."""

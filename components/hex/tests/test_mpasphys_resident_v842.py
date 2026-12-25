@@ -71,7 +71,9 @@ def test_resident_admission_requires_every_active_slot_and_owned_global_mesh(mon
 
 def test_preparation_keeps_native_surface_sum_and_interpolation_writes(monkeypatch):
     monkeypatch.setattr('woof.hex.mpasphys.math_v842.bind_common_carrier_math', lambda source: source)
-    source = preparation_source()
+    # Past the cache: a text made with the stand-in above stayed there for the rest of the process, and a later test that
+    # compares the kernel packs with the kernels a run asks for found one unit the packs lack.
+    source = preparation_source.__wrapped__()
     production = source.split('extern "C" __global__ void prep_interfaces_v841_f32(', 1)[1]
     production = production.split('extern "C" __global__ void validate_prep_v841_f32(', 1)[0]
     assert 'mpas_add(mpas_add(hydro, pressure_perturbation[cell]), pressure_base[cell])' in production

@@ -1,15 +1,74 @@
 # Colour scales of a run's maps
 
+## Units
+
+A run in the United States or one of its territories is drawn in US units: temperature and dewpoint in F, rain and
+liquid water in inches, snow in inches. A run anywhere else is drawn in metric units: C, mm of water, cm of snow. That
+goes for every map, sounding, ensemble map and side-by-side comparison of the run, and all of a run's grids share
+one system: the outermost grid's centre decides. A map of the whole globe is in US units. Wind is in knots everywhere.
+
+`--units us` or `--units metric` sets it (`woof render`, `run`, `go`, `ensemble` and `downscale`); `--units auto` is the
+default. `RUSTWX_UNITS` is the environment spelling. The numbers on this page are the US ones; a metric map has the
+same colours for the same weather on a bar of its own round numbers: 2 m temperature from -50 to 50 C, 24 h rain
+from 0.25 to 750 mm.
+
+Before 3.1 every map was in US units.
+
+An ensemble's chance, paintball and spaghetti maps name their limit in the units of the field's own maps: "2 m
+temperature >= 86 °F" here and ">= 30 °C" elsewhere, "wind gust >= 48.6 kt (25 m/s)", "1 h precipitation >= 0.98 in
+(25 mm)". A limit that is a round number in the units it was set in, and not in the map's, has the round one behind it.
+Spread maps are in those units too: a spread of 1 K is 1.8 °F. Before 3.1 limits and spreads were in K, m/s and mm.
+
+## Ensemble maps
+
+- **Mean, minimum, maximum, matched mean, percentiles and members' stamps** have the colours and the colour bar the
+  single run's map of the field has. Where every value is under the first class the map says so ("Under 0.01 in/h
+  everywhere on this map").
+- **Chances** have one flat colour for each 10 %: 30 % up to 40 % is one colour, on the map and on the bar, and 90 to
+  100 % the last. Only 0 % is left clear, and each grid cell has its own chance, so a storm that one member of 16 has
+  shows as 6 %. A chance map with nothing on it says that no member reaches the limit.
+- **Spreads** have one flat colour a class, on classes that are the field's own on every hour and run. A spread of rain,
+  snow or lightning has the classes of the amount.
+- **Paintball maps** fill the area where each member reaches the limit, thinly, so that two members' areas show through
+  each other, and outline it in the member's colour; where lines meet, the member lowest in the list beside the
+  map is on top.
+  **Spaghetti maps** draw each member's own line at the limit. The key beside the map has a piece of each member's line
+  before its name. A map with no line says whether no member reaches the limit, every
+  member does everywhere, or how many do.
+- **Members that do not cover the map alike:** a value is drawn where all members have one, the line under the title
+  says so, and a thin grey line marks the edge of that area.
+- **Largest values over a time** (rotation, hail, lightning) name the time: "1 h max 2-5 km updraft helicity". Maps made
+  from history files alone (`woof enprod`) say "since the last output".
+
+## The colour bar
+
+The bar beside a map shows the colours the map is drawn in. Where a map runs through many shades in one class (dewpoint,
+humidity, CAPE), so does its bar, with a thin line at each class edge. Before 3.1 the bar of such a map showed each class in the
+colour of its lower edge, and nearly half of the map looked one class too high.
+
 ## One scale for the whole run (the default)
 
 Most maps are drawn on a fixed colour scale: the same colours mean the same
-values on every map, frame, view and run. A few follow their field, because on
-the fixed scale they would draw one flat colour or saturate:
+values on every map, frame, view and run. On a few the bar is cropped to the
+field, or widened past it:
 
-| product | when its scale follows the field |
+| product | when its bar follows the field |
 | --- | --- |
 | `2m_temperature` and every map filled with 2 m temperature | a grid of 250 km or less (a nest, a moving grid, a downscaled grid), or a larger grid whose field spans less than 12 F |
+| `2m_temperature`, the heat, wet bulb and wind chill maps, `2m_dewpoint` | a field outside the standard scale (a whole globe, Antarctica, 125 F in Kuwait) |
 | isobaric temperature fills (200 to 925 hPa) | a field outside the level's fixed ladder (tropical 300 hPa air) |
+
+A cropped 2 m temperature bar shows fewer degrees, in finer bands where the
+field is flat, and every temperature keeps the colour it has on the standard
+-60 to 120 F scale: 70 F is the same colour on a 60 km nest, on a 3 km regional
+map and on the globe. Before 3.1 the whole palette was squeezed into the
+cropped range, so 70 F was icy white on one run and dark red on the next.
+
+A bar that does not reach its field is widened, as far as -100 to 130 F for
+2 m temperature and -100 F for dewpoint: the bands it has keep their values and
+colours, and new colours are added beyond them. Before 3.1 the bar was moved
+over the field with its colours: on one whole-globe map white was -14 F, where
+a region has it at 10 F, and everything above 95 F was one purple.
 
 The 10 m wind (`10m_wind_speed_and_direction`, the wind fill of
 `mslp_10m_winds` and `gefs_avg_mslp_10m_winds`, the ensemble's 10 m wind maps
@@ -43,9 +102,8 @@ frame it draws, and draws every later frame of the run on the same scale:
 
 - 2 m temperature on the small grids: the first frame's 2nd and 98th
   percentiles, 30 F beyond each, rounded out to whole 5 F (a first frame
-  spanning 47 to 55 F gives 15 to 85 F, in 1 F bands: about 2.4 times the
-  colour per degree of the standard scale). The 30 F is room for the run to
-  cool or warm, since nothing later is known when the first frame is drawn: a
+  spanning 47 to 55 F gives 15 to 85 F, in 1 F bands). The 30 F is room for the run to
+  cool or warm (17 C on a metric map), since nothing later is known when the first frame is drawn: a
   1 km nest of the 1 Feb 2026 Florida freeze started at 53 to 61 F and reached
   21 to 43 F by dawn, inside its 20 to 95 F scale. Every grid of 250 km or less
   in the run shares that one scale, so the nests' loops compare colour for
@@ -54,7 +112,7 @@ frame it draws, and draws every later frame of the run on the same scale:
 - When you know the range you want (a narrow-range nest, a loop you will
   compare with another run), set it: `--scale 2m_temperature=20:45:1` gives
   far more colour per degree than any range chosen before the run is over.
-- Isobaric temperature: the fixed ladder, moved once onto the first frame's
+- Isobaric temperature: the fixed ladder, widened once past the first frame's
   field if that lies outside it.
 
 A later frame whose field leaves the held range takes the end colours, under
@@ -85,7 +143,8 @@ frame to frame.
 ## Setting a scale yourself
 
 `--scale PRODUCT=MIN:MAX[:STEP]` draws a product on a fixed range, in the units
-its colour bar shows (2 m temperature in F, winds in kt). The product's own
+its colour bar shows (2 m temperature in F in the United States and in C
+elsewhere, winds in kt). The product's own
 colours are spread over the range, cold end to warm end, with arrows at both
 ends. Without a step the range is cut in about 20 bands on a 1, 2 or 5 step.
 
@@ -132,8 +191,7 @@ written, failures, skipped = render_wrfouts_rust(
 
 ## Not held
 
-These keep a range chosen from each frame. Ensemble spread maps (each frame's
-99th percentile) and generic `var:NAME` planes take `--scale` like any other
-product (`--scale var:T2=270:300`). The fill of a vertical cross section (its
+These keep a range chosen from each frame. Generic `var:NAME` planes take
+`--scale` like any other product (`--scale var:T2=270:300`). The fill of a vertical cross section (its
 range is named in the render receipt) and difference maps under
 `--diff-table auto` have their own controls and do not read `--scale`.

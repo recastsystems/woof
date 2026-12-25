@@ -49,7 +49,9 @@ Exact mode (correct-mode key hydrometeor_handover_numbers off) and a strict
 WRF process keep real.exe's flow-dependent rings for all of them.  A
 scheme whose cold start seeds no number (WSM6, WDM6, NSSL, Milbrandt-Yau)
 keeps its numbers flow-dependent, which is the zero the start state
-gives them too.
+gives them too.  NSSL numbers its start's masses at its first step, and the
+start frame's echo takes those numbers without writing them
+(:func:`woof.core.state_reflectivity._nssl_first_frame`).
 """
 from __future__ import annotations
 
@@ -200,6 +202,36 @@ def scalar_array_boundary_fields(cfg):
 #: time-t copy and the time-t mass, which is the same number, and holds no
 #: full-domain array per species.
 HELD_BOUNDARY_FIELDS = ("qv", *AEROSOL_BOUNDARY_FIELDS)
+
+
+def vapour_only_ring(cfg) -> bool:
+    """Whether a specified root's edges hold water vapour alone, as wrf.exe's do by default.
+
+    Strict numerics computes what wrf.exe computes for the same namelist,
+    fed this run's wrfinput and wrfbdy.  No namelist this port reads sets
+    ``have_bcs_moist`` or ``have_bcs_scalar``, so both are WRF's default
+    .false. (Registry.EM_COMMON:2997): wrf.exe relaxes and specifies water
+    vapour alone (dyn_em/solve_em.F:2312-2331), and every other moist
+    species and scalar takes flow_dep_bdy on the outer row (solve_em.F:
+    2498-2500, :3077-3093; share/module_bc.F:2388: zero where the wind
+    comes in, the first interior row where it leaves), whatever hydrometeor
+    arrays the wrfbdy file carries (woof.wrf_direct writes them).  Those
+    species then take the path of a source that publishes none.  The fast
+    numerics keep the analysed hydrometeors on the ring (module docstring).
+    """
+    from woof import numerics
+    return bool(getattr(cfg, "specified", False) and not getattr(cfg, "nested", False)
+                and numerics.peek() == "strict")
+
+
+def ring_scalar_names(cfg, names) -> tuple[str, ...]:
+    """``names``, the supplied boundary scalars a specified root's step relaxes
+    and specifies, less the hydrometeors and their moments where
+    :func:`vapour_only_ring` holds."""
+    names = tuple(names)
+    if not vapour_only_ring(cfg):
+        return names
+    return tuple(name for name in names if name in HELD_BOUNDARY_FIELDS)
 
 
 def _carried_masses(cfg, species) -> tuple[str, ...]:
@@ -370,9 +402,13 @@ def mapping_boundary_species(mapping: Mapping[str, object]) -> tuple[str, ...]:
     """
     from woof.mapped_source import HYDROMETEOR_LEGACY_NAMES
 
+    from woof.ingest.source_cloud import column_masses
+
     declared = mapping.get("fields") or {}
     names = {legacy.lower() for canonical, legacy
              in HYDROMETEOR_LEGACY_NAMES.items() if canonical in declared}
+    # Published for the whole column, and placed by level on every frame.
+    names.update(name.lower() for name in column_masses(declared))
     return tuple(name for name in BOUNDARY_HYDROMETEOR_MASSES
                  if name in names)
 

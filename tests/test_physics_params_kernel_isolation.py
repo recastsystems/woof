@@ -163,6 +163,8 @@ def test_default_and_default_valued_sets_preserve_both_loader_source_routes():
             from woof.core.mynn_surface import zolri_solve_enabled
             if zolri_solve_enabled():
                 raw = "#define MYNN_ZOLRI_SOLVE 1\n" + raw
+        if module in kernels._FAST_FIX_DEFINES and not is_strict():
+            raw = "".join(f"#define {macro} 1\n" for macro in kernels._FAST_FIX_DEFINES[module]) + raw
         expected = kernels._preamble() + kernels._extra_header_text(module) + raw
         # kernels.module_source's own prefixes, ahead of the preamble.
         if module == "pxsfclay":

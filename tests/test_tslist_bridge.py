@@ -78,6 +78,34 @@ class RustAbiTest(unittest.TestCase):
         self.assertEqual(row[:3], ["1", "36", "31"])
         self.assertEqual(place_stations(plan, np.array([74.]), np.array([30.]), 73, 60), "")
 
+    def test_every_listed_station_is_read_and_the_skipped_ones_are_named(self):
+        """Twenty stations listed: all are read with no limit set, and each one without files is named."""
+        from types import SimpleNamespace
+        from woof.config import RunConfig
+        from woof.core.tslist import skipped_stations
+        path = self.directory("twenty") / "tslist"
+        head = "#" + "-" * 47 + "#\n# 24 characters for name | pfx |   I   |   J   |\n#" + "-" * 47 + "#\n"
+        path.write_text(head + "".join(
+            f"{'Station ' + str(n):<25} {'s' + str(n):<5} {10 * n:>7} {30:>8}\n" for n in range(1, 21)))
+        default = RunConfig.__dataclass_fields__["max_ts_locs"].default
+        geographic, plan = read_stations(path, default)
+        self.assertFalse(geographic)
+        self.assertEqual(len(plan.splitlines()), 20)
+        x = np.array([10. * n for n in range(1, 21)])
+        placed = place_stations(plan, x, np.full(20, 30.), 185, 60)
+        cfg = SimpleNamespace(tslist=str(path), max_ts_locs=default, map_proj=1, grid_id=1)
+        said = skipped_stations(cfg, plan, placed)
+        self.assertIn("18 of 20 listed station(s) get files", said)
+        self.assertIn("off this domain: s19 (Station 19), s20 (Station 20)", said)
+        self.assertIsNone(skipped_stations(cfg, plan, place_stations(plan, x, np.full(20, 30.), 200, 60)))
+        cfg.max_ts_locs = 5
+        _, five = read_stations(path, 5)
+        self.assertEqual(len(five.splitlines()), 5)
+        said = skipped_stations(cfg, five, place_stations(five, x[:5], np.full(5, 30.), 200, 60))
+        self.assertIn("5 of 20 listed station(s) get files", said)
+        self.assertIn("past max_ts_locs = 5: s6 (Station 6), s7 (Station 7)", said)
+        self.assertIn("and 3 more", said)
+
     def test_read_only_prefix_validation(self):
         path = self.directory("validation")
         writer = self.open(path)

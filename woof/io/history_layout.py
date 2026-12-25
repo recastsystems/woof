@@ -120,6 +120,14 @@ def p3_history_diagnostics(state):
     return ()
 
 
+#: The vertical grid's own numbers as the state holds them; each is written
+#: under its upper-case WRF name, resident or streamed.
+VERTICAL_GRID_ARRAYS = (
+    "znu", "znw", "fnm", "fnp", "rdnw", "rdn", "dnw", "dn",
+    "c1h", "c2h", "c3h", "c4h", "c1f", "c2f", "c3f", "c4f")
+VERTICAL_GRID_SCALARS = ("cf1", "cf2", "cf3", "cfn", "cfn1")
+
+
 def live_state_history_fields(state) -> dict[str, object]:
     """Map live model arrays to their WRF Registry history names.
 
@@ -289,10 +297,6 @@ def live_state_history_fields(state) -> dict[str, object]:
             fields[name] = array
             CHEM_VAR_META[name] = (description, units)
 
-    # Native multi-category water paths use the exact hybrid layer mass.
-    if getattr(state, "_registered_mass_slots", ()):
-        fields["C1H"] = state.c1h
-        fields["C2H"] = state.c2h
     from woof.core.passive_tracer_contract import TRACER_NAMES
     coordinates = getattr(state, "traj_coordinates", None)
     if coordinates is not None:
@@ -313,10 +317,17 @@ def live_state_history_fields(state) -> dict[str, object]:
     p_top = getattr(state, "p_top", None)
     if p_top is not None:
         fields["P_TOP"] = np.asarray(p_top, dtype=np.float32)
-    for output_name, state_name in (("ZNU", "znu"), ("ZNW", "znw")):
-        value = getattr(state, state_name, None)
+    # The vertical grid's own numbers, as WRF writes them to every frame: the
+    # stretching weights, the layer thicknesses, the hybrid coefficients and
+    # the surface and top extrapolation weights the dynamics run on.
+    for name in VERTICAL_GRID_ARRAYS:
+        value = getattr(state, name, None)
         if value is not None:
-            fields[output_name] = value
+            fields[name.upper()] = value
+    for name in VERTICAL_GRID_SCALARS:
+        value = getattr(state, name, None)
+        if value is not None:
+            fields[name.upper()] = np.asarray(value, dtype=np.float32)
 
     from woof.lightning_contract import FLASH_FIELDS
     for symbol in (*FLASH_FIELDS, "lpi"):
@@ -389,14 +400,22 @@ def live_state_history_fields(state) -> dict[str, object]:
             if key in live_surface:
                 fields[schema.netcdf_name] = live_surface[key]
     from woof.wrf_exact import ENABLED as strict_history
-    if strict_history and dispatch is not None:
+    if dispatch is not None:
         from woof.core.physics_inventory import PHYSICS_SLOT_DISPATCH
         if dispatch.get("bl_pbl_physics") == PHYSICS_SLOT_DISPATCH["bl_pbl_physics"][2]:
-            # MYJ carries mass levels. The writer pads WRF's unused top
-            # interface with its Registry cold zero, as it does for EL_PBL.
+            # MYJ carries one value a layer, at the layer's lower interface.
+            # The writer pads WRF's unused top interface with its Registry
+            # cold zero, as it does for EL_PBL.  The energy is in every run's
+            # file: without it the gust of an MYJ run or member was made by
+            # the simpler surface-layer formula beside MYNN's.
             for runtime, output in (("tke_myj", "tke_pbl"), ("el_myj", "el_pbl")):
-                if runtime in live_surface:
+                if runtime in live_surface and (strict_history or output == "tke_pbl"):
                     fields[SCHEME_OUTPUT_FIELDS[output].netcdf_name] = live_surface[runtime]
+        if (not strict_history and "tke_pbl" in live_surface
+                and dispatch.get("bl_pbl_physics") == PHYSICS_SLOT_DISPATCH["bl_pbl_physics"][9]):
+            # The UW scheme's energy, on the full levels, for the same reason.
+            fields[SCHEME_OUTPUT_FIELDS["tke_pbl"].netcdf_name] = live_surface["tke_pbl"]
+    if strict_history and dispatch is not None:
         if dispatch.get("sf_sfclay_physics") == PHYSICS_SLOT_DISPATCH["sf_sfclay_physics"][2]:
             for runtime in ("u10e", "v10e"):
                 if runtime in live_surface:
@@ -430,8 +449,12 @@ def live_state_history_fields(state) -> dict[str, object]:
                     from woof.core.surface_ocean import ocean_history_diagnostic
                     value = ocean_history_diagnostic(value, live_surface)
                 fields[metadata.netcdf_name] = value
-        import os
-        if os.environ.get('WOOF_TC_OCEAN_DIAGNOSTICS') == '1' and 'om_tmp' in live_surface:
+        # The upper-ocean heat content, 26 C depth and layer depths, on
+        # every run with the 3-D ocean (docs/tc-ocean-diagnostics.md):
+        # they cost work only here, at output time, and [output]
+        # history_drop takes them out.  The WRF-exact history is the
+        # file wrf.exe writes, so it carries none.
+        if not strict_history and 'om_tmp' in live_surface:
             if hasattr(live_surface['om_tmp'], '__cuda_array_interface__'):
                 from woof.ocean.tc_diagnostics import arwen_fields
                 fields.update(arwen_fields(live_surface))
@@ -677,14 +700,41 @@ def live_state_history_fields(state) -> dict[str, object]:
             ("TMN", "tmn"), ("VEGFRA", "vegfra"), ("SEAICE", "xice")):
         if field_name in live_surface:
             fields[output_name] = live_surface[field_name]
-    # The slab scheme publishes its soil geometry, as WRF writes ZS/DZS for
-    # it: TSLB's five layers mean nothing without their depths, and they
-    # are not Noah's.  The gate is the driver's own bundle, which exists
-    # only under sf_surface_physics=1.
-    slab_params = getattr(physics, "slab_params", None)
-    if slab_params is not None:
-        fields["ZS"], fields["DZS"] = slab_params.device_geometry()
+    # The soil layers' depths and thicknesses (ZS, DZS) are written with the
+    # grid's other fixed words, from the land scheme's own layers
+    # (:func:`run_static_history_fields`), the slab scheme's among them.
     return fields
+
+
+#: The driver's own names of a scheme's turbulence energy (QKE or TKE_PBL in a file).
+_TURBULENCE_CARRIERS = ("qke", "tke_pbl", "tke_myj", "keps_tke")
+
+
+def turbulence_history_fields(physics) -> dict[str, object]:
+    """The QKE and TKE_PBL rows of this driver's history frame: the arrays :func:`live_state_history_fields` publishes.
+
+    For a reader that holds the driver and not the frame (the ensemble's gust, :mod:`woof.ensemble.gust`). It is that
+    function asked about the turbulence alone, so a scheme's row cannot be in the file and missing here.
+    """
+    dispatch = getattr(physics, "scheme_dispatch", None)
+    live = getattr(physics, "fields", None) or {}
+    carried = {name: live[name] for name in _TURBULENCE_CARRIERS if name in live}
+    if not carried or not dispatch:
+        return {}
+    routes = {slot: dispatch.get(slot) for slot in ("bl_pbl_physics", "sf_sfclay_physics")}
+    frame = live_state_history_fields(SimpleNamespace(physics=SimpleNamespace(
+        fields=carried, scheme_dispatch=routes)))
+    return {name: frame[name] for name in ("QKE", "TKE_PBL") if name in frame}
+
+
+def _solar_split_pending(physics) -> bool:
+    """No radiation call has run yet, and the first one will hand over the split."""
+    counts = getattr(physics, "call_counts", None)
+    cfg = getattr(physics, "refl_config", None)
+    if counts is None or cfg is None or counts.get("radiation", 0):
+        return False
+    from woof.core.physics_inventory import solar_split_history_expected
+    return solar_split_history_expected(cfg)
 
 
 def physics_history_fields(physics) -> dict[str, object]:
@@ -861,7 +911,12 @@ def physics_history_fields(physics) -> dict[str, object]:
         output.update(SWDOWN=physics.fields["swdown"],
                       GLW=physics.fields["glw"])
         # Publish only real producer output, held/interpolated like SWDOWN.
-        if getattr(physics, "_swdd_from_scheme", False):
+        # Before the first radiation call the rows are the zeros they were
+        # allocated with, as SWDOWN's are, wherever that call will fill them:
+        # a run whose first file lacked them could not be joined
+        # (ncrcat and xarray need the same variables in every file).
+        if (getattr(physics, "_swdd_from_scheme", False)
+                or _solar_split_pending(physics)):
             for key in ("swddir", "swddif", "swddni"):
                 if key in physics.fields:
                     output[key.upper()] = physics.fields[key]
@@ -1041,20 +1096,75 @@ def wrf_file_grid_history_fields(bundle, cfg=None) -> dict[str, np.ndarray]:
     return out
 
 
-def metadata_history_fields(grid, static: dict) -> dict[str, object]:
+def soil_layer_geometry(run) -> tuple[np.ndarray, np.ndarray] | None:
+    """``(ZS, DZS)`` of the run's land scheme, from the function a WRF export
+    of the same run uses; None with no land scheme, or one whose layers no
+    table in the package states."""
+    from woof.config import soil_layer_count
+    from woof.wrf_direct import _direct_export_soil_geometry
+
+    scheme = int(run.sf_surface_physics)
+    if scheme == 0:
+        return None
+    try:
+        depths, thicknesses = _direct_export_soil_geometry(scheme, soil_layer_count(run))
+    except ValueError:
+        return None
+    return (np.asarray(depths, np.float32), np.asarray(thicknesses, np.float32))
+
+
+def run_static_history_fields(run) -> dict[str, np.ndarray]:
+    """The words of a frame WRF fixes at the start of a run and this model
+    takes from its configuration: the soil layers, the inverse grid lengths,
+    the acoustic time weight and, on a real-data domain, the constants of
+    the analytic base state (:func:`woof.ingest.real._make_real_base_serial`).
+
+    Through 3.0.19 only a run started from a WRF file wrote them (and the
+    vertical and directional map-factor rows beside them), so a program that
+    reads wrfout, NCEP's post-processor among them, could not read an
+    ordinary run's files.  ``ZETATOP`` and ``PCB``, which no part of this
+    model holds, still come from a WRF file alone.
+    """
+    word = lambda value: np.asarray(value, dtype=np.float32)
+    fields = {"RDX": word(1.0 / float(run.dx)), "RDY": word(1.0 / float(run.dy)),
+              "RESM": word((1.0 - float(run.epssm)) / (1.0 + float(run.epssm)))}
+    if int(run.map_proj):
+        fields.update(T00=word(run.base_temp), P00=word(1.0e5), TLP=word(50.0),
+                      TISO=word(200.0), TLP_STRAT=word(-11.0), P_STRAT=word(0.0))
+    soil = soil_layer_geometry(run)
+    if soil is not None:
+        fields["ZS"], fields["DZS"] = soil
+    return fields
+
+
+def metadata_history_fields(grid, static: dict, run=None) -> dict[str, object]:
+    """The fixed words of a domain's frames; with ``run``, its RunConfig,
+    also the ones the configuration holds."""
     lat, lon = grid.latlon_mass()
     lat_u, lon_u = grid.latlon_u()
     lat_v, lon_v = grid.latlon_v()
     f, e = grid.coriolis_m()
     sina, cosa = grid.rotation_m()
-    return {
+    mass, west_east, south_north = grid.mapfac_m(), grid.mapfac_u(), grid.mapfac_v()
+    # The projections are conformal, so the two directions share one factor
+    # (geogrid writes the same words) and WRF's CLAT is the latitude.
+    fields = {
         "XLAT": lat, "XLONG": lon, "XLAT_U": lat_u, "XLONG_U": lon_u,
         "XLAT_V": lat_v, "XLONG_V": lon_v,
-        "MAPFAC_M": grid.mapfac_m(), "MAPFAC_U": grid.mapfac_u(),
-        "MAPFAC_V": grid.mapfac_v(), "F": f, "E": e,
+        "MAPFAC_M": mass, "MAPFAC_U": west_east,
+        "MAPFAC_V": south_north, "F": f, "E": e,
+        "MAPFAC_MX": mass, "MAPFAC_MY": mass,
+        "MAPFAC_UX": west_east, "MAPFAC_UY": west_east,
+        "MAPFAC_VX": south_north, "MAPFAC_VY": south_north,
+        "MF_VX_INV": (south_north if isinstance(south_north, _HistoryShape)
+                      else np.float32(1.0) / np.asarray(south_north, np.float32)),
+        "CLAT": lat,
         "SINALPHA": sina, "COSALPHA": cosa, "HGT": static["HGT_M"],
         "LANDMASK": static["LANDMASK"], "LU_INDEX": static["LU_INDEX"],
     }
+    if run is not None:
+        fields.update(run_static_history_fields(run))
+    return fields
 
 
 @dataclass(frozen=True)
@@ -1119,6 +1229,7 @@ def produced_history_shapes(cfg, *, include_reflectivity: bool = True
     state._scratch.update({slot: carrier(shape) for slot, shape in
                           (output_shapes(cfg) | hail_shapes(cfg) | avgflx_shapes(cfg)).items()})
     state.p_top = 0.0
+    state.cf1 = state.cf2 = state.cf3 = state.cfn = state.cfn1 = 0.0
     state.physics = None
     uh = carrier(surface) if int(cfg.nwp_diagnostics) == 1 or cfg.gsd_diagnostics else None
     state.existing_scratch = lambda name: uh if name == "up_heli_max" else state._scratch.get(name)
@@ -1214,7 +1325,7 @@ def produced_history_shapes(cfg, *, include_reflectivity: bool = True
         mapfac_u=lambda: u2, mapfac_v=lambda: v2,
     )
     frame.update(metadata_history_fields(
-        grid, {"HGT_M": mass2, "LANDMASK": mass2, "LU_INDEX": mass2}))
+        grid, {"HGT_M": mass2, "LANDMASK": mass2, "LU_INDEX": mass2}, cfg))
     # Normal forecast preparation accepts precisely these microphysics
     # selectors. All produce the output-due radar field when moisture is on.
     if (include_reflectivity and cfg.moist

@@ -17,7 +17,8 @@ def source_recipe_table(row_id):
 
     The file itself is not taken, but the source's soil state was made on
     the file's soil texture, so the statics build from WPS_GEOG with the
-    datasets the row names for another cone (``off_cone_geog_data_res``).
+    file's soil types on them (``soil_cells``) and any datasets the row
+    names for another cone (``off_cone_geog_data_res``).
     The breakage this prevents: every domain on a cone of its own (each
     ``woof domain --point`` or ``--polygon`` with an HRRR source) ran
     HRRR's analysed soil moisture on SoilGrids texture, whose category
@@ -26,7 +27,8 @@ def source_recipe_table(row_id):
     the sampling of one 30 arc-second map onto two grids.
     """
     from .external_source import RECIPE_GROUP, static_source_row
-    if not static_source_row(row_id).off_cone_geog_data_res:
+    row = static_source_row(row_id)
+    if not row.off_cone_geog_data_res and row.soil_cells is None:
         return None
     return {"source": row_id, "source_fields": [RECIPE_GROUP]}
 

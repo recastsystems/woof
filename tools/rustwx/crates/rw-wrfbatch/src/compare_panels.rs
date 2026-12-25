@@ -555,6 +555,7 @@ fn read_row(
                     let grid = source.full_grid();
                     let (ny, nx) = (grid.shape.ny, grid.shape.nx);
                     drop(grid);
+                    units_of_the_sheet(&lat, &lon);
                     geometry = Some((lat, lon, source.projection().cloned(), ny, nx));
                     model_id = Some(member.summary.model.parse().map_err(|error| {
                         format!("store model slug {:?}: {error}", member.summary.model)
@@ -677,6 +678,7 @@ fn read_row(
             let grid = source.full_grid();
             let (ny, nx) = (grid.shape.ny, grid.shape.nx);
             drop(grid);
+            units_of_the_sheet(&lat, &lon);
             geometry = Some((lat, lon, source.projection().cloned(), ny, nx));
             model_id = Some(member.summary.model.parse().map_err(|error| {
                 format!("store model slug {:?}: {error}", member.summary.model)
@@ -784,6 +786,12 @@ fn read_row(
     )))
 }
 
+/// Every panel of the sheet in one unit system, by the place its first grid is at (US units in the United States,
+/// metric elsewhere) unless the run said one.
+fn units_of_the_sheet(lat: &[f32], lon: &[f32]) {
+    rustwx_products::plot_design::draw_every_map_in(rustwx_products::plot_design::UnitSystem::for_points(lat, lon));
+}
+
 /// Draw every N-panel sheet the invocation asks for.
 pub(super) fn run(
     args: &Args,
@@ -854,6 +862,9 @@ pub(super) fn run(
     for member in imported {
         members.push(member?);
     }
+    // The panels of a sheet are laid cell on cell, so they are cut alike.
+    let runs: Vec<&str> = members.iter().map(|member| member.summary.run.as_str()).collect();
+    rusty_weather::render_all::share_boundary_rows(&runs);
     println!("IMPORTED\t{} member file(s)", members.len());
     let member_of = |file: &Path| -> usize {
         members

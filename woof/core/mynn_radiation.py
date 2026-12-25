@@ -10,6 +10,9 @@ Radiation runs before PBL in WRF and woof, so the fields presented here are
 the previous interval's carried MYNN state.  This module does not advance or
 re-diagnose them.
 
+A plain run keeps the resolved cloud where MYNN has none
+(``WOOF_MYNN_RESOLVED_CLOUD``, :func:`resolved_cloud_kept`).
+
 EXPERIMENTAL, opt-in (3.0.16): ``GPUWM_MYNN_RADIATION_CLOUD=preserve`` keeps
 the resolved cloud in radiation's view (:func:`preserve_resolved_cloud`).
 """
@@ -19,6 +22,8 @@ from __future__ import annotations
 import os
 
 import numpy as np
+
+from woof.core.domain_step import domain_elapsed
 
 
 MYNN_PBL_PHYSICS = 5
@@ -32,6 +37,27 @@ MERGE_CLDFRA_BL_ABOVE = 0.001
 
 #: EXPERIMENTAL, opt-in switch for :func:`preserve_resolved_cloud`.
 RADIATION_CLOUD_ENV = "GPUWM_MYNN_RADIATION_CLOUD"
+
+
+#: The fix a plain run has on, by the variable that turns it off with ``0``.
+RESOLVED_CLOUD_ENV = "WOOF_MYNN_RESOLVED_CLOUD"
+
+
+def resolved_cloud_kept(cfg) -> bool:
+    """``WOOF_MYNN_RESOLVED_CLOUD``: a layer MYNN gives no cloud keeps the fraction of the cloud the grid resolves.
+
+    THE BREAKAGE it repairs: MYNN sets its cloud fraction to zero from its own tropopause up, and below it wherever its
+    distribution of total water stays under saturation, falling snow and the rim of an anvil included.  WRF and NOAA's
+    3.9 then hand radiation that zero whatever ice, snow or droplets the layer holds, so the layer is clear air to both
+    beams.  In four 12 h forecasts at 3 km, 10 to 24 percent of the layers with more than 1e-6 kg/kg of cloud were clear
+    to the radiation, and above 200 hPa most of them on three of the four days.
+
+    The rule is the one GSD's merge has on the first step: CLDFRA_BL counts where it exceeds 0.001
+    (:data:`MERGE_CLDFRA_BL_ABOVE`), and elsewhere the fraction diagnosed from the resolved cloud stays (cal_cldfra1,
+    what the same run without MYNN would use).  MYNN's own fraction and its water are as before.  On in a plain run;
+    strict numerics, ``GPUWM_WRF_EXACT=1``, ``physics.mode = "exact"``, the adjoint and ``0`` keep WRF's merge."""
+    from woof.core.pbl_budget import _on
+    return _on(RESOLVED_CLOUD_ENV, cfg)
 
 
 def preserve_resolved_cloud() -> bool:
@@ -102,9 +128,10 @@ def wrf_itimestep(elapsed_seconds: float, dt: float) -> int:
 
 
 def phase_elapsed(state) -> float:
-    """Seconds since the start of the run's current integration phase.
+    """Seconds since this domain's own start in the current integration phase.
 
-    WRF's ITIMESTEP restarts at every digital-filter phase and at the
+    WRF's ITIMESTEP is 1 on a domain's first step, a late nest's included,
+    and restarts at every digital-filter phase and at the
     forecast after the filter (dfi_initialization._dfi_physics_epoch, which a
     resume restores), as the physics driver counts it (physics.py).  Counted
     from the analysis instead, a TDFI or DDFI forward pass that begins before
@@ -113,7 +140,7 @@ def phase_elapsed(state) -> float:
     elapsed time unchanged.
     """
 
-    return float(state.elapsed_seconds) - float(getattr(state, "_dfi_physics_epoch", 0.0) or 0.0)
+    return domain_elapsed(state)
 
 
 def merge_mynn_bl_clouds(
@@ -129,8 +156,12 @@ def merge_mynn_bl_clouds(
     itimestep: int,
     bl_mynn_version: str = "wrf_461",
     temperature=None,
+    keep_resolved: bool = False,
 ):
     """Apply ``module_radiation_driver.F:1403-1429`` in place.
+
+    ``keep_resolved`` (:func:`resolved_cloud_kept`): after the first step ``cldfra`` takes CLDFRA_BL only where that
+    exceeds 0.001 and stays as it was handed over elsewhere, in both generations.
 
     ``bl_mynn_version = "gsd_41"`` applies that generation's merge instead
     (:func:`_merge_gsd41`, which needs the layer ``temperature``), so every
@@ -170,12 +201,12 @@ def merge_mynn_bl_clouds(
                                bl_mynn_version=bl_mynn_version, temperature=temperature, xp=xp)
     if bl_mynn_version == "gsd_41":
         return _merge_gsd41(qc, qi, cldfra, qc_bl=qc_bl, cldfra_bl=cldfra_bl,
-                            temperature=temperature, itimestep=itimestep, xp=xp)
+                            temperature=temperature, itimestep=1 if keep_resolved else itimestep, xp=xp)
     # WRF applies the mass merge on timestep one too.  Only the fraction
     # replacement is delayed until the carried field has a previous interval.
     cloudy_bl = cldfra_bl > real(MERGE_CLDFRA_BL_ABOVE)
     if cldfra is not None and itimestep != 1:
-        cldfra[...] = cldfra_bl
+        cldfra[...] = xp.where(cloudy_bl, cldfra_bl, cldfra) if keep_resolved else cldfra_bl
     qc[...] = xp.where(
         (qc < real(MERGE_QC_BELOW)) & cloudy_bl, qc + qc_bl, qc)
     qi[...] = xp.where(
@@ -297,10 +328,12 @@ __all__ = [
     "MERGE_QI_BELOW",
     "MYNN_PBL_PHYSICS",
     "RADIATION_CLOUD_ENV",
+    "RESOLVED_CLOUD_ENV",
     "merge_mynn_bl_clouds",
     "mynn_bl_cloud_active",
     "mynn_bl_cloud_supplied",
     "preserve_resolved_cloud",
+    "resolved_cloud_kept",
     "wrf_itimestep",
     "phase_elapsed",
 ]

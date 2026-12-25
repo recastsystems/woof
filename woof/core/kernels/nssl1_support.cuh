@@ -37,7 +37,7 @@ __device__ __forceinline__ float lake_div(float a,float b){
 #ifdef GPUWM_WRF_EXACT
 return __fdiv_rn(a,b);
 #else
-return __fdividef(a,b);
+return __fdiv_rn(a,b);
 #endif
 }
 __device__ __forceinline__ double lake_div(double a,double b){return __ddiv_rn(a,b);}

@@ -157,6 +157,10 @@ def stage_case(case_path: Path, casedir: Path, *, source: str | None = None, sta
     table = init_sources.load_table()
     source_id = source or case.get("init_source") or "gfs"
     row = init_sources.resolve_source(table, source_id)
+    if (row.get("first_guess") or {}).get("nfgsoillevels", 4) < 4:
+        from .moving_case import resolve_physics
+        from .physics_default import start_physics
+        row = init_sources.ruc_soil_row(table, row, **start_physics(resolve_physics(case)))
     cycle = init_sources.Cycle.parse(cycle_of(case))
     # A case started from the source's forecast at a lead (moving case --lead-hours / --from-last-hour): the
     # products are the source cycle's at that lead, the init clock is the case start (cycle + lead).
@@ -257,6 +261,26 @@ def _case_path(case: dict[str, Any], value: str | None) -> Path | None:
     return path if path.is_absolute() else (Path(case["_path"]).parent / path).resolve()
 
 
+def fetch_ibtracs(folder: Path, subset: str = "last3years", log: Callable[[str], None] = print) -> Path:
+    """The IBTrACS v04 CSV of ``subset`` in ``folder``, fetched once (``moving stage --best-track`` and
+    ``moving follow --storm SID`` read it)."""
+
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    url = IBTRACS_URL.format(subset=subset)
+    local = folder / Path(url).name
+    if not local.is_file() or local.stat().st_size == 0:
+        log(f"stage: fetching {url}")
+        partial = local.with_name(local.name + ".part")
+        request = urllib.request.Request(url, headers={"User-Agent": "woof hex"})
+        # Fetched again on a transient failure or a body cut short (woof.hex.net_retry): a short file was kept
+        # as the best track's source.
+        from .net_retry import copy_url
+        copy_url(request, partial, timeout=300, block=1 << 22)
+        partial.replace(local)
+    return local
+
+
 def _best_track(case, casedir: Path, subset: str, local: Path | None, log) -> dict[str, Any]:
     sid = case["storm"].get("ibtracs_sid")
     if not sid:
@@ -264,17 +288,7 @@ def _best_track(case, casedir: Path, subset: str, local: Path | None, log) -> di
     obs = casedir / "obs"
     obs.mkdir(parents=True, exist_ok=True)
     if local is None:
-        url = IBTRACS_URL.format(subset=subset)
-        local = obs / Path(url).name
-        if not local.is_file() or local.stat().st_size == 0:
-            log(f"stage: fetching {url}")
-            partial = local.with_name(local.name + ".part")
-            request = urllib.request.Request(url, headers={"User-Agent": "woof hex"})
-            # Fetched again on a transient failure or a body cut short (woof.hex.net_retry): a short file was kept
-            # as the best track's source.
-            from .net_retry import copy_url
-            copy_url(request, partial, timeout=300, block=1 << 22)
-            partial.replace(local)
+        local = fetch_ibtracs(obs, subset, log)
     track = best_track_from_ibtracs(Path(local), sid)
     out = obs / "best-track.json"
     out.write_text(json.dumps(track, indent=1) + "\n")
@@ -331,7 +345,9 @@ def build_stitched_mesh(case: dict[str, Any], name: str, lat: float, lon: float,
                 inner_radius_km=radii["inner_radius_km"],
                 outer_radius_km=radii["outer_radius_km"] + extra * radii["fixed_spacing_km"],
                 fixed_spacing_km=radii["fixed_spacing_km"],
-                progress=lambda row: print(json.dumps(row), flush=True))
+                progress=lambda row: print(json.dumps(row), flush=True),
+                # the field the frame and template were generated with: geometry 2's ramp when the block names it
+                generator=(case.get("mesh") or {}).get("generator"))
             break
         except ValueError as error:
             if "outside the fixed corridor" in str(error):
@@ -435,12 +451,9 @@ def mesh_words(case: dict[str, Any]) -> list[str]:
         asked = mesh_ask.generator_request({"generator": dict(generator)})
     except mesh_ask.MeshAskRefusal as error:
         raise MovingCaseError(str(error)) from error
-    if asked["geometry"] == 2 and (case.get("mesh") or {}).get("corridor"):
-        raise MovingCaseError(
-            "geometry 2 is not built for a corridor case: a corridor's members are stitched from cell centres "
-            "around fixed rings, and geometry 2 lays no rings.  Use geometry 1 for a corridor, or a whole-globe "
-            "moving case for geometry 2")
-    # Each region of the block is one someone asked for; none is a halving ring to replace.
+    # Each region of the block is one someone asked for; none is a halving ring to replace.  A corridor's fixed
+    # rings are regions too: the frame and template lay them at the spacing asked, and the stitch reads geometry 2's
+    # ramp (moving_case.stitch, moving_zone.build_insert_member).
     return [*asked["words"], "--rings", "keep"] if asked["geometry"] == 2 else []
 
 
@@ -580,6 +593,9 @@ def prepare_member(case_path: Path, folder: Path, name: str, lat: float, lon: fl
             supersample = thirty_second_supersample(folder / f"{name}.grid.nc")
             if supersample > 1:
                 argv += ["--supersample-30s", str(supersample)]
+            from .albedo_place import builder_words
+            from .moving_case import resolve_physics
+            argv += builder_words(resolve_physics(case))
             seconds = _run_logged(argv, logs / f"{name}-static.log", env=env)
             _stamp(folder, name, f"static {seconds:.0f}s ({_cores(env)})")
             if preserve_lakes and 'tc_lakemask' not in json.loads(static_receipt.read_text()).get('generated_fields', []):
@@ -588,7 +604,15 @@ def prepare_member(case_path: Path, folder: Path, name: str, lat: float, lon: fl
         init = folder / f"{name}.init.nc"
         from .init_physics import profile_init_matches
         from .moving_case import resolve_physics
-        init_physics_flags = resolve_physics(case, source=stage["source"])
+        init_physics_flags = resolve_physics(case)
+        # The drag's orographic statistics are made here, beside the init.  THE BREAKAGE THIS PREVENTS (hrrrv5 region,
+        # 21 May 2024 12Z): the forecast process made them after the move, 237 s with the card waiting.
+        from concurrent.futures import ThreadPoolExecutor
+        from .ugwp_oro import prepare_for_forecast
+        workers = ThreadPoolExecutor(1)
+        statistics = workers.submit(prepare_for_forecast, [*init_physics_flags, "--mesh", name],
+                                    folder / f"{name}.grid.nc", geog, log=lambda text: _stamp(folder, name, text))
+        workers.shutdown(wait=False)
         if (static_rebuilt or not init_receipt.is_file() or not init.is_file()
                 or not profile_init_matches(init, init_physics_flags)):
             init.unlink(missing_ok=True)
@@ -619,6 +643,7 @@ def prepare_member(case_path: Path, folder: Path, name: str, lat: float, lon: fl
                 check_mesh_vortex(diagnosis)
             init_receipt.write_text(json.dumps(record, indent=2) + "\n")
             _stamp(folder, name, f"init {seconds:.0f}s ({_cores(env)})")
+        statistics.result()
         write_member_sources(init, stage, folder / f"{name}.grid.nc")
         member = register_member(case, name, float(lat), float(lon), folder)
         _stamp(folder, name, "rows-done")
@@ -908,18 +933,46 @@ def roster_physics_rows(default, suite: str | None):
     return rows or [dict(id=f"{suite}-default", forecast_flags=[])]
 
 
-def moving_roster(case_path, casedir, *, manifest=None, count=8, seed=53):
-    """Resolve weighted metadata rows to independent moving forecasts."""
+def packaged_physics_rows(default, case):
+    """The packaged roster's physics rows for a case, each with the default physics the case itself resolves to when it
+    names none.
+
+    THE BREAKAGE THIS PREVENTS (20 Dec 2026, a 6 km storm-following case from GEFS members with no physics named): the
+    rows were chosen for the default suite (convection_permitting) and only set an option of it. A ``--physics`` option
+    counts as a physics choice, so the default suite was no longer added, the segment took the WOOF-ArWen suite and every
+    member of the default ensemble was refused before its first step."""
+    from .physics_default import names_physics
+    rows = roster_physics_rows(default, case_physics_suite(case))
+    requested = list(case.get("_requested_physics_args", case.get("physics_args") or []))
+    if names_physics(requested):
+        return rows
+    recipe = list(case.get("physics_args") or [])[len(requested):]
+    return [dict(row, forecast_flags=[*recipe, *row["forecast_flags"]]) for row in rows]
+
+
+def begun_seed(receipt):
+    """The seed an ensemble folder was begun with, from its receipt (None when it names none): a member's checkpoint
+    refuses another seed, so ``--resume`` goes on with this one."""
+    for row in json.loads(Path(receipt).read_text()).get("members") or ():
+        if (row.get("stochastic") or {}).get("seed") is not None:
+            return int(row["stochastic"]["seed"])
+    return None
+
+
+def moving_roster(case_path, casedir, *, manifest=None, count=8, seed=None):
+    """Resolve weighted metadata rows to independent moving forecasts.  ``seed`` None: made from the case's start time
+    (:func:`woof.hex.stochastic.start_seed`)."""
     import math
     import re
-    from .stochastic import member_number, member_options
+    from .stochastic import member_number, member_options, start_seed
     from .init_sources import Cycle
     if type(count) is not int or count < 2:
         raise MovingCaseError("moving ensemble needs at least two members to estimate spread")
     case = load_case(case_path)
+    seed = start_seed(case["start_time"]) if seed is None else seed
     default = json.loads((Path(__file__).with_name("data") / "moving-ensemble.v1.json").read_text())
     if manifest is None:
-        physics_rows = roster_physics_rows(default, case_physics_suite(case))
+        physics_rows = packaged_physics_rows(default, case)
         body = dict(schema=ROSTER_SCHEMA, source_members=1, members=[
             dict(id=f"member-{i+1:03d}", weight=1.0,
                  physics=physics_rows[i % len(physics_rows)]["id"],
@@ -1006,6 +1059,7 @@ def moving_roster(case_path, casedir, *, manifest=None, count=8, seed=53):
         resolved.append(dict(row, id=name, weight=float(weight), casedir=str(source_dir),
             start_member=start, forecast_flags=flags, stochastic=stochastic,
             provenance=dict(source=source["source"], cycle=source["cycle"],
+                source_cycle=source.get("source_cycle"), lead_hours=source.get("lead_hours"),
                 source_member=source.get("source_member"),
                 stage_sha256=_sha256(source_dir / STAGE_FILE), init_sha256=hashes[init],
                 prepared_member=member,
@@ -1044,13 +1098,19 @@ def moving_ensemble_products(rows, output):
             leads.setdefault(record["seconds"], []).append(record)
     summaries = []
     def quantile(records, key, fraction):
+        # The value where the running weight reaches the share; where it meets the share exactly, halfway to the next
+        # one, so the middle of eight is between the fourth and the fifth.  Compared with a little room: without it
+        # rounding took the highest of ten for P90 and the seventh of twelve for P50.
         ordered = sorted((r[key], r["weight"]) for r in records)
-        total, cumulative = sum(w for _, w in ordered), 0.0
-        for value, weight in ordered:
+        total, cumulative = math.fsum(w for _, w in ordered), 0.0
+        for i, (value, weight) in enumerate(ordered):
             cumulative += weight
-            if cumulative >= fraction * total:
+            over = cumulative - fraction * total
+            if abs(over) <= 1e-9 * total and i + 1 < len(ordered):
+                return 0.5 * (value + ordered[i + 1][0])
+            if over > 0:
                 return value
-        return None
+        return ordered[-1][0] if ordered else None
     for seconds, records in sorted(leads.items()):
         good = [r for r in records if r["ok"] and r["lat"] is not None and r["lon"] is not None]
         summary = dict(seconds=seconds, fixes=len(good), members_expected=len(rows),
@@ -1065,8 +1125,12 @@ def moving_ensemble_products(rows, output):
                 lat = math.degrees(math.asin(max(-1, min(1, centre[2]/norm))))
                 lon = math.degrees(math.atan2(centre[1], centre[0]))
                 distances = [great_circle_km((lat, lon), (r["lat"], r["lon"])) for r in good]
-                summary.update(lat=lat, lon=lon, track_rms_km=math.sqrt(
-                    sum(r["weight"]*d*d for r, d in zip(good, distances))/summary["included_weight"]))
+                summary.update(lat=lat, lon=lon)
+                # One member left has no spread. THE BREAKAGE THIS PREVENTS: a spread of 0 km where the others had
+                # stopped, which the chart showed as if the members agreed.
+                if len(good) > 1:
+                    summary["track_rms_km"] = math.sqrt(
+                        sum(r["weight"]*d*d for r, d in zip(good, distances))/summary["included_weight"])
         for key in ("mslp_min_hpa", "vmax10_ms"):
             available = [r for r in good if r[key] is not None and math.isfinite(r[key])]
             summary[key] = dict(count=len(available), included_weight=sum(r["weight"] for r in available),
@@ -1136,12 +1200,14 @@ def plot_moving_ensemble(product, output):
     colours = plt.get_cmap("tab20")
     positioned = [r for r in product["tracks"] if r["ok"] and r["lat"] is not None and r["lon"] is not None]
     origin = min(positioned, key=lambda r: (r["seconds"], r["id"])) if positioned else None
+    knots = 3600.0 / 1852.0   # the tracker's wind is in m/s; the maps beside this chart are in knots
+    drawn = {"mslp_min_hpa": 1.0, "vmax10_ms": knots}
     for i, member in enumerate(product["members"]):
         track = sorted((r for r in product["tracks"] if r["id"] == member["id"] and r["ok"]),
                        key=lambda r: r["seconds"])
         for key, ax in (("mslp_min_hpa", axes[1, 0]), ("vmax10_ms", axes[1, 1])):
             values = [r for r in track if r[key] is not None]
-            ax.plot([r["seconds"]/3600 for r in values], [r[key] for r in values],
+            ax.plot([r["seconds"]/3600 for r in values], [r[key]*drawn[key] for r in values],
                     label=member["id"], color=colours(i % 20), lw=1)
         points = [r for r in track if r["lat"] is not None and r["lon"] is not None]
         if points:
@@ -1154,8 +1220,10 @@ def plot_moving_ensemble(product, output):
                     [r["track_rms_km"] for r in leads if "track_rms_km" in r])
     for key, ax in (("mslp_min_hpa", axes[1, 0]), ("vmax10_ms", axes[1, 1])):
         valid = [r for r in leads if r[key]["count"]]
-        ax.fill_between([r["seconds"]/3600 for r in valid], [r[key]["p10"] for r in valid],
-                        [r[key]["p90"] for r in valid], color="grey", alpha=.2, label="weighted P10-P90")
+        ax.fill_between([r["seconds"]/3600 for r in valid], [r[key]["p10"]*drawn[key] for r in valid],
+                        [r[key]["p90"]*drawn[key] for r in valid], color="grey", alpha=.2,
+                        # fewer than ten equal members: a tenth of the weight is less than one member
+                        label="lowest to highest member" if all(m["weight"] > .1 for m in product["members"]) else "weighted P10-P90")
         ax.set_xlabel("Forecast hour")
         ax.legend(fontsize=6)
     axes[0, 0].set(xlabel="East displacement from common first fix (km)",
@@ -1163,7 +1231,8 @@ def plot_moving_ensemble(product, output):
     axes[0, 0].legend(fontsize=7)
     axes[0, 1].set(xlabel="Forecast hour", ylabel="Weighted RMS spread (km)", title="Track spread")
     axes[1, 0].set(ylabel="Central MSLP (hPa)", title="Intensity plume")
-    axes[1, 1].set(ylabel="Maximum 10 m wind (m/s)", title="Intensity plume")
+    axes[1, 1].set(ylabel="Maximum 10 m wind (kt)", title="Intensity plume")
+    axes[0, 1].set_xlim(axes[1, 0].get_xlim())   # the whole forecast, also where the spread ends before it
     for ax in axes.flat:
         ax.grid(alpha=.2)
     fig.suptitle("Moving-region ensemble | model tracker | research spread, uncalibrated")
@@ -1249,7 +1318,22 @@ def run_moving_ensemble(args):
     if args.prep_threads < 1:
         raise MovingCaseError("--prep-threads must be positive")
     output = Path(args.out).expanduser().resolve()
+    from . import moving_ensemble
+    if getattr(args, "source", None) and not getattr(args, "members", None):
+        raise MovingCaseError("--source names the source --members reads its members from; give --members too")
+    # --resume: the same command again over its own folder, on this machine or on another one the folder was put back on.
+    # Members that passed are kept; a member whose controller left its state goes on from it (moving run --resume); any
+    # other member runs from its start. THE BREAKAGE THIS PREVENTS (21 Dec 2026): the door refused its own folder, so a
+    # storm-following ensemble that lost its machine ran every member again from hour 0.
+    resume = bool(getattr(args, "resume", False)) and (output / "ensemble-receipt.json").is_file()
+    if getattr(args, "members", None):
+        if output.exists() and not resume:
+            raise MovingCaseError(f"{output} exists; give --out a new folder")
+        args.manifest, args.count = moving_ensemble.starts(args)
+    if resume and args.seed is None:  # the seed the folder was begun with, whatever this version's default is
+        args.seed = begun_seed(output / "ensemble-receipt.json")
     rows = moving_roster(args.case, args.casedir, manifest=args.manifest, count=args.count, seed=args.seed)
+    draws_maps = moving_ensemble.draws_maps(args, rows)
     from .drivers.fullstep_lts_forecast_v841 import require_stochastic_support
     for row in rows:
         try:
@@ -1259,15 +1343,20 @@ def run_moving_ensemble(args):
     case = load_case(args.case)
     case["vertical_spec"] = str(resolve_vertical_spec(case))
     case.pop("_path", None)
-    output.mkdir(parents=True, exist_ok=False)
+    earlier = {}
+    if resume:
+        before = json.loads((output / "ensemble-receipt.json").read_text())
+        earlier = {str(row.get("id")): row for row in before.get("members") or ()}
+    output.mkdir(parents=True, exist_ok=resume)
     receipt = dict(schema=ENSEMBLE_SCHEMA, status="running", started_utc=_now(),
                    command=sys.argv, cards=cards, members=rows,
-                   cuda_graphs=False,
                    parallelism=dict(controllers=len(cards), members_per_card=1,
                                     preparation_threads=args.prep_threads),
                    peak_vram_mib=None, stages=[],
                    case_sha256=_sha256(Path(args.case)),
                    manifest_sha256=_sha256(Path(args.manifest)) if args.manifest else None)
+    if resume:
+        receipt["resumed"] = dict(utc=_now(), kept=sorted(k for k, row in earlier.items() if _kept(row)))
     write_json(output / "ensemble-receipt.json", receipt)
     began, stop = time.monotonic(), threading.Event()
     def descendants(pid):
@@ -1312,7 +1401,8 @@ def run_moving_ensemble(args):
                 receipt["vram_scope"] = "whole granted cards, includes other pool owners; not allocator peak"
             except (ValueError, OSError, subprocess.TimeoutExpired):
                 pass
-            if getattr(args, "retire_member_raw", False):
+            # the ensemble's maps read every member's frames, so the frames stay until the maps are drawn
+            if getattr(args, "retire_member_raw", False) and not draws_maps:
                 try:
                     retire_settled()
                 except (OSError, ValueError, KeyError):
@@ -1336,13 +1426,20 @@ def run_moving_ensemble(args):
             if stop.is_set():
                 row["status"] = "cancelled"
                 continue
+            if _kept(earlier.get(row["id"])):
+                with receipt_lock:
+                    row.update(earlier[row["id"]], kept_from_earlier_attempt=True)
+                checkpoint()
+                continue
             shared = row
             row = dict(row)
             root = output / row["id"]
-            root.mkdir()
+            root.mkdir(exist_ok=resume)
             local = dict(case)
             local["init_source"] = row["provenance"]["source"]
             local.pop("init_member", None)
+            if row["provenance"].get("lead_hours"):
+                local["init_lead_hours"] = row["provenance"]["lead_hours"]
             if row["provenance"]["source_member"] is not None:
                 local["init_member"] = row["provenance"]["source_member"]
             local.pop("_requested_physics_args", None)
@@ -1361,12 +1458,18 @@ def run_moving_ensemble(args):
                 command += ["--engine", str(args.engine)]
             if args.geog:
                 command += ["--geog", str(args.geog)]
+            run_dir = Path(row["out"])
+            if resume and (run_dir / "controller.json").is_file():
+                command.append("--resume")
+                row["resumed"] = True
+            elif run_dir.exists():
+                # An attempt that began this member and left no controller state: its folder moves aside whole.
+                run_dir.rename(run_dir.with_name(f"run.unstarted-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"))
             row.update(command=command, device=device, log=str(root / "controller-launch.log"))
             start = time.monotonic()
             with Path(row["log"]).open("w") as stream:
                 proc = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT,
-                                        env=dict(os.environ, CUDA_VISIBLE_DEVICES=device, WOOF_HEX_CUDA_GRAPHS="0",
-                                                 WOOF_HEX_CUDA_GRAPHS_REQUIRE_REPLAY="0"),
+                                        env=dict(os.environ, CUDA_VISIBLE_DEVICES=device),
                                         start_new_session=True)
                 row["pid"] = proc.pid
                 with receipt_lock:
@@ -1427,6 +1530,16 @@ def run_moving_ensemble(args):
                 receipt["products_error"] = str(error)
             receipt["stages"].append(dict(name="receipt-analysis-products", wall_seconds=time.monotonic()-started,
                                            parallelism="native Rust track map; CPU scalar receipt analysis chart"))
+            checkpoint()
+        if draws_maps and not stop.is_set():
+            receipt["ensemble_maps"] = moving_ensemble.draw_maps(args, output, rows, cards[0])
+            if getattr(args, "retire_member_raw", False) and receipt["ensemble_maps"]["status"] != "failed":
+                deadline = time.monotonic() + 600
+                while any(r.get("status") == "passed" and r.get("raw_retired") is None for r in rows):
+                    retire_settled()        # returns at once for a member whose last pictures are still being drawn
+                    if stop.is_set() or time.monotonic() > deadline:
+                        break
+                    stop.wait(5)
         if failures and receipt.get("error") is None:
             receipt["error"] = "; ".join(f"{name}: {why}" for name, why in failures.items())
         return 0 if receipt["status"] == "passed" else 1
@@ -1440,6 +1553,11 @@ def run_moving_ensemble(args):
             signal.signal(signum, handler)
         receipt["wall_seconds"] = time.monotonic()-began
         write_json(output / "ensemble-receipt.json", receipt)
+
+
+def _kept(row) -> bool:
+    """A member an earlier attempt finished: passed, with its controller's state still in its folder."""
+    return bool(row) and row.get("status") == "passed" and (Path(str(row.get("out") or "")) / "controller.json").is_file()
 
 
 def member_failure(row) -> str:
@@ -1461,16 +1579,33 @@ def add_moving_ensemble_arguments(parser):
     from woof.output_formats import add_arguments
     add_arguments(parser)
     parser.add_argument("--case", type=Path, required=True)
-    parser.add_argument("--casedir", type=Path, required=True, help="shared staged/prepared moving case")
+    parser.add_argument("--casedir", type=Path, required=True, help="shared staged/prepared moving case; with --members, the folder "
+                        "the members' starts are staged and prepared in")
+    parser.add_argument("--members", default=None, metavar="SPEC",
+                        help="the source's members to start from (1-8, all, m003, or a deterministic source's name; on a "
+                             "source with one forecast 1-8 is eight members from it): each is staged and prepared in "
+                             "--casedir/members and the roster is written")
+    parser.add_argument("--source", default=None, metavar="ID",
+                        help="with --members: the init-sources row they come from (default: the case's init_source, "
+                             "else gfs)")
     parser.add_argument("--manifest", type=Path, help=f"weighted roster ({ROSTER_SCHEMA})")
     parser.add_argument("--count", type=int, default=8)
-    parser.add_argument("--seed", type=int, default=53)
+    parser.add_argument("--skip", action="append", choices=["ensemble-products"], default=None,
+                        help="leave out the ensemble's own maps (mean, spread, chance, stamps) at the end")
+    parser.add_argument("--seed", type=int, default=None,
+                        help="seed of the members' random physics (default: made from the case's start time, so another "
+                             "day draws other patterns and the same order repeats)")
     parser.add_argument("--hours", type=float, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--devices", help="visible card indices or UUIDs; default inherited visible cards")
     parser.add_argument("--engine", type=Path)
     parser.add_argument("--geog", type=Path)
-    parser.add_argument("--prep-threads", type=int, default=max(1, (os.cpu_count() or 1)//4))
+    from .option_help import QuarterOfCores
+    parser.add_argument("--prep-threads", type=int, default=QuarterOfCores(max(1, (os.cpu_count() or 1) // 4)))
+    parser.add_argument("--resume", action="store_true",
+                        help="go on with this --out folder: keep the members that passed, continue each member whose "
+                             "controller left its state (moving run --resume), and run the others from their start")
     parser.add_argument("--retire-member-raw", action="store_true",
-                        help="delete each passed member's raw netCDF once its product stages finish")
+                        help="delete each passed member's raw netCDF once its product stages and the ensemble's maps "
+                             "are done (with --skip ensemble-products, as each member finishes)")
     parser.set_defaults(handler=run_moving_ensemble)

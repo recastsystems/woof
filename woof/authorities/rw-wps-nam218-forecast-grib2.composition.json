@@ -172,5 +172,86 @@
    "time_alignment": "valid_time_exact",
    "require_invariant_across_time": true
   }
+ },
+ "upper_air_donor": {
+  "about": "The source's isobaric column stops at 50 hPa, below the top of the RRFS v2 L60 grid hrrrv5 initialises on (25.9 km, about 22 hPa), and the RRFS producer's lapse-rate case 7 refuses to extrapolate above the first-guess top (the fork's own fatal). The column above comes from NCEP GFS 0.25 deg at the same valid time: its 40-1 hPa levels are appended, and the source's own value at 75 hPa, a level GFS does not publish, meets GFS's at 50 hPa, so the column has no seam (gpuwm/ingest/upper_air_donor.py). Defect it fixes: no hrrrv5 start or boundary could be made from the 12 km NAM.",
+  "source_id": "gfs",
+  "licence": "NCEP GFS, US government work, public domain",
+  "transport": {
+   "url": "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{cycle:%Y%m%d}/{cycle:%H}/atmos/gfs.t{cycle:%H}z.pgrb2.0p25.f{lead:03d}",
+   "index_suffix": ".idx",
+   "valid_from": "2021-03-22T12:00:00Z"
+  },
+  "cycle_hours": 6,
+  "max_lead_hours": 120,
+  "levels_pa": [
+   4000,
+   3000,
+   2000,
+   1500,
+   1000,
+   700,
+   500,
+   300,
+   200,
+   100
+  ],
+  "fields": {
+   "TT": {
+    "index": "TMP",
+    "discipline": 0,
+    "category": 0,
+    "parameter": 0
+   },
+   "UU": {
+    "index": "UGRD",
+    "discipline": 0,
+    "category": 2,
+    "parameter": 2
+   },
+   "VV": {
+    "index": "VGRD",
+    "discipline": 0,
+    "category": 2,
+    "parameter": 3
+   },
+   "SPECHUMD": {
+    "index": "SPFH",
+    "discipline": 0,
+    "category": 1,
+    "parameter": 0
+   },
+   "GHT": {
+    "index": "HGT",
+    "discipline": 0,
+    "category": 3,
+    "parameter": 5
+   },
+   "PRES": {
+    "level_pressure": true
+   },
+   "QCLOUD": {
+    "constant": 0.0
+   },
+   "QRAIN": {
+    "constant": 0.0
+   },
+   "QICE": {
+    "constant": 0.0
+   },
+   "QSNOW": {
+    "constant": 0.0
+   },
+   "QGRAUP": {
+    "constant": 0.0
+   }
+  },
+  "blend": {
+   "kind": "log_pressure_linear",
+   "bottom_pa": 7500
+  },
+  "horizontal": {
+   "kind": "bilinear"
+  }
  }
 }

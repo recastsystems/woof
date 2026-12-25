@@ -23,8 +23,10 @@ SCHEMA = "gpuwm.remote-artifacts.v1"
 OUTPUT_SET_SCHEMA = "arwen.committed-output-set.v1"
 INDEX_SCHEMA = "gpuwm.remote-artifact-index.v1"
 MAX_INDEX_PAGE = 256
-MAX_FRAME = 512 * 1024 * 1024
+#: The frame cache's target size.  One frame larger than a quarter of it raises it to four of that frame.
 MAX_CACHE = 2 * 1024 * 1024 * 1024
+#: Room left on the receiving disk beside the file a transfer writes.
+DISK_MARGIN = 256 * 1024 * 1024
 MAX_EVENTS = 64 * 1024 * 1024
 MAX_LINE = 128 * 1024
 MAX_RECORDS = 100_000
@@ -738,8 +740,8 @@ def catalog(request, workspace, *, sequence=None, metadata_only=False):
     _timestamp(selected.get("valid_time"))
     path = _inside(selected.get("path"), root)
     before = _stamp(path)
-    if not 0 < before[2] <= MAX_FRAME:
-        raise ValueError(f"Committed frame '{path.name}' is {before[2]} bytes; preview transfer allows at most 512 MiB")
+    if before[2] <= 0:
+        raise ValueError(f"Committed frame '{path.name}' is empty")
     if selected.get("size_bytes") is not None and selected["size_bytes"] != before[2]:
         raise ValueError("Committed remote WRF byte length changed after publication")
     digest = _file_sha(path)
@@ -1117,22 +1119,44 @@ def stream_main():
         return 2
 
 
+def _require_disk(folder, size, name):
+    """Refuse a transfer the receiving disk cannot hold, before a byte is sent.
+
+    It would stop part way with the disk full.  A file's size is no other reason to refuse it: a 3 km grid of
+    368 x 368 cells already writes 512 MiB an hour.
+    """
+    import shutil
+    free = shutil.disk_usage(folder).free
+    if free < size + DISK_MARGIN:
+        raise ValueError(f"{name} is {size / 2**30:.2f} GiB and the disk that holds {folder} has "
+                         f"{free / 2**30:.2f} GiB free. Free some space there, or name a folder on another disk "
+                         "with --cache-root")
+
+
 def _download(command, request, path, frame, *, timeout=180):
-    """One bounded SSH stream to a private temporary file; commit after SHA/exit."""
+    """One SSH stream to a private temporary file; commit after SHA/exit.
+
+    ``timeout`` is how long the stream may stand still, not how long it may take: a large file on a slow line
+    arrives for as long as its bytes do.
+    """
+    _require_disk(path.parent, frame["size_bytes"], PurePosixPath(str(frame.get("remote_path") or path.name)).name)
     temporary = path.with_name("." + path.name + "." + secrets.token_hex(8) + ".part")
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     errors, failure, finished = bytearray(), [], threading.Event()
+    arrived = [time.monotonic()]
 
     def copy():
         try:
             digest, copied = hashlib.sha256(), 0
             with temporary.open("xb") as destination:
-                while block := process.stdout.read(1024 * 1024):
+                # read1: what has arrived, so a slow line counts as moving before a whole block is in
+                while block := process.stdout.read1(1024 * 1024):
                     copied += len(block)
                     if copied > frame["size_bytes"]:
                         raise ValueError("SSH artifact stream exceeds its committed byte length")
                     digest.update(block)
                     destination.write(block)
+                    arrived[0] = time.monotonic()
                 destination.flush()
                 os.fsync(destination.fileno())
             if copied != frame["size_bytes"] or digest.hexdigest() != frame["sha256"]:
@@ -1162,11 +1186,10 @@ def _download(command, request, path, frame, *, timeout=180):
                 process.stdin.close()
             except (OSError, ValueError):
                 pass  # the same early exit, met again when the buffered request flushes on close
-        deadline = time.monotonic() + timeout
         while process.poll() is None or not finished.is_set():
             if failure:
                 raise ValueError(str(failure[0]))
-            if time.monotonic() >= deadline:
+            if time.monotonic() >= arrived[0] + timeout:
                 raise ValueError("Committed frame transfer timed out; refresh to retry")
             time.sleep(.02)
         for reader in readers:
@@ -1209,14 +1232,15 @@ def sync(args, command, stream_command):
         raise ValueError("Node artifact response must name one selected-domain frame")
     frame = frames[0]
     if (frame.get("domain") != domain or type(frame.get("size_bytes")) is not int
-            or not 0 < frame["size_bytes"] <= MAX_FRAME or not HEX.fullmatch(str(frame.get("sha256", "")))):
+            or frame["size_bytes"] <= 0 or not HEX.fullmatch(str(frame.get("sha256", "")))):
         raise ValueError("Node artifact size, domain or SHA binding is invalid")
     from woof.remote_artifact_cache import Cache, CacheRecovery
     stream_request = {**request, "action": "stream-artifact", "sequence": frame["commit"]["sequence"],
                       "expected_frame_sha256": frame["sha256"], "expected_commit_sha256": frame["commit"]["sha256"],
                       "expected_manifest_sha256": value["run_manifest"]["sha256"]}
     try:
-        with Cache(args.cache_root, target_bytes=MAX_CACHE, max_frame_bytes=MAX_FRAME,
+        size = frame["size_bytes"]
+        with Cache(args.cache_root, target_bytes=max(MAX_CACHE, 4 * size), max_frame_bytes=max(MAX_CACHE // 4, size),
                    reader_leases=getattr(args, "reader_leases", False)) as cache:
             path, transferred, cache_status = cache.obtain(frame, lambda path: _download(stream_command, stream_request, path, frame))
     except CacheRecovery as recovery:
@@ -1282,7 +1306,7 @@ def sync_outputs(args, command, stream_command):
             raise ValueError("Node committed output response must name one selected-domain frame")
         frame = frames[0]
         if (frame.get("domain") != domain or type(frame.get("size_bytes")) is not int
-                or not 0 < frame["size_bytes"] <= MAX_FRAME
+                or frame["size_bytes"] <= 0
                 or not HEX.fullmatch(str(frame.get("sha256", "")))):
             raise ValueError("Node committed output size, domain or SHA binding is invalid")
         name = PurePosixPath(str(frame.get("remote_path", ""))).name

@@ -79,10 +79,11 @@ def test_boundary_scratch_per_thread_default_stream_is_per_thread():
     owner = SimpleNamespace()
     template = np.zeros((1, 2, 3), np.float32)
     got = {}
-    # Both threads live until both have a buffer: a thread that has ended gives its identity to the next one.
+    # both threads live at once: a thread that has ended gives its id to the next one, which then takes its buffer (seen on 4 processors)
     both = threading.Barrier(2, timeout=60)
 
     def worker(name):
+        both.wait()
         got[name] = reg_fast._reuse_buffer(owner, "_fast_scalar_updates", cp, template)
         both.wait()
 

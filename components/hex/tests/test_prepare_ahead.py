@@ -1,4 +1,4 @@
-"""``--prepare-ahead`` (experimental, off by default): a member's forecast starts once its own start (and a region's
+"""``--prepare-ahead`` (the default): a member's forecast starts once its own start (and a region's
 boundaries) is written, while the other members are still being prepared.
 
 CPU only: the door commands are answered by stand-ins.  Each test fails on the published 0.7.6 code, where
@@ -57,17 +57,23 @@ def _no_card(monkeypatch):
 # ---------------------------------------------------------------------------
 # the words
 # ---------------------------------------------------------------------------
-def test_both_ensemble_doors_take_prepare_ahead_and_it_is_off_by_default(tmp_path):
+def test_both_ensemble_doors_prepare_ahead_by_default(tmp_path):
+    """Fails on 0.7.15's tip, where a plain ensemble waited for its last member's start."""
     _, args = _global_plan(tmp_path, source="gefs", members="1-2")
-    assert args.prepare_ahead is False
+    assert ge.prepares_ahead(args)
+    _, args = _global_plan(tmp_path, source="gefs", members="1-2", no_prepare_ahead=True)
+    assert not ge.prepares_ahead(args)
     _, args = _global_plan(tmp_path, source="gefs", members="1-2", prepare_ahead=True)
     assert args.prepare_ahead is True
     parser = re_.regional_parser()
-    assert any("--prepare-ahead" in a.option_strings and a.help.startswith("EXPERIMENTAL, off by default")
-               for a in parser._actions)
     words = ("--point=41.5,-75.0", "--radius-km", "220", "--fine-dx-m", "3000", "--cycle", "2026-12-07T00",
              "--source", "gefs", "--work-dir", str(tmp_path))
-    assert parser.parse_args(list(words)).prepare_ahead is False
+    plain = parser.parse_args(list(words))
+    assert not re_.ensemble_requested(plain)      # one member's run is no ensemble
+    every = ["mesh", "intermediate", "init", "lbc", "forecast"]
+    assert re_.prepare_ahead(parser.parse_args([*words, "--members", "1-2"]), every)
+    assert not re_.prepare_ahead(parser.parse_args([*words, "--members", "1-2", "--no-prepare-ahead"]), every)
+    assert not re_.prepare_ahead(parser.parse_args([*words, "--members", "1-2", "--recenter-on", "a.nc"]), every)
     on = parser.parse_args([*words, "--members", "1-2", "--prepare-ahead"])
     assert re_.ensemble_requested(on)
     # Never handed to a member's own door (it would make each member an ensemble of one).
@@ -91,6 +97,7 @@ def test_prepare_ahead_runs_only_where_preparation_and_forecast_are_both_asked()
     assert not re_.prepare_ahead(on, ["forecast", "products"])
     assert not re_.prepare_ahead(on, ["intermediate", "init", "lbc"])
     assert not re_.prepare_ahead(argparse.Namespace(prepare_ahead=False), ["init", "lbc", "forecast"])
+    assert re_.prepare_ahead(argparse.Namespace(), ["init", "lbc", "forecast"])
 
 
 # ---------------------------------------------------------------------------
@@ -161,6 +168,54 @@ def test_a_busy_card_fills_its_next_group_and_an_idle_card_takes_what_has_arrive
     assert out["result"]["failed"] == []
 
 
+def test_every_group_on_a_member_queue_takes_the_shared_card_layout(tmp_path, monkeypatch):
+    """A member that starts alone on a member queue shares its card with the groups that follow, so it takes the
+    layout full groups take (8 GEFS members at 60 km, 21 Dec 2026: the first member, alone, ran in the compact layout
+    whose kernels no first-run pack held, and compiled for 498 s while the next group waited 483 s for the card)."""
+    value, args = _global_plan(tmp_path, source="gefs", members="1-4", members_per_card=2, devices="0")
+    members = value["members"]
+    release, running, layouts = threading.Event(), threading.Event(), {}
+
+    def fake(argv, log, env):
+        roster = _roster(argv)
+        layouts[tuple(roster)] = env["WOOF_HEX_MEMBER_MEMORY"]
+        Path(env[TICKET_ENV]).write_text("{}")
+        if roster == ["mem001"]:
+            running.set()
+            assert release.wait(WAIT)
+        log.write_text("ok")
+        return 0
+
+    monkeypatch.setattr(ge, "_cli", fake)
+    feed, closed, out = queue.Queue(), threading.Event(), {}
+    thread = threading.Thread(target=lambda: out.update(result=ge.run_forecasts(
+        value, feed, args, _Status(), {}, ensemble=members, closed=closed)))
+    thread.start()
+    feed.put(dict(members[0]))
+    assert running.wait(WAIT)
+    for member in members[1:]:
+        feed.put(dict(member))
+    closed.set()
+    release.set()
+    thread.join(WAIT)
+    assert not thread.is_alive()
+    assert layouts == {("mem001",): "shared-card", ("mem002", "mem003"): "shared-card", ("mem004",): "shared-card"}
+
+
+def test_a_member_list_keeps_compact_for_a_member_alone(tmp_path, monkeypatch):
+    value, args = _global_plan(tmp_path, source="gefs", members="1-3", members_per_card=2, devices="0")
+    layouts = {}
+
+    def fake(argv, log, env):
+        layouts[tuple(_roster(argv))] = env["WOOF_HEX_MEMBER_MEMORY"]
+        log.write_text("ok")
+        return 0
+
+    monkeypatch.setattr(ge, "_cli", fake)
+    ge.run_forecasts(value, value["members"], args, _Status(), {})
+    assert layouts == {("mem001", "mem002"): "shared-card", ("mem003",): "compact"}
+
+
 def test_a_member_list_keeps_the_published_groups_and_records(tmp_path, monkeypatch):
     value, args = _global_plan(tmp_path, source="gefs", members="1-3", members_per_card=2, devices="0")
     launched = []
@@ -218,7 +273,8 @@ def test_global_prepare_ahead_runs_a_forecast_while_a_later_init_runs(tmp_path, 
 
 
 def test_global_without_prepare_ahead_builds_every_init_first(tmp_path, monkeypatch):
-    value, args = _global_plan(tmp_path, source="gefs", members="1-2", members_per_card=1, devices="0", init_jobs=1)
+    value, args = _global_plan(tmp_path, source="gefs", members="1-2", members_per_card=1, devices="0", init_jobs=1,
+                              no_prepare_ahead=True)
     order = []
 
     def fake(argv, log, env):
@@ -289,7 +345,7 @@ def _stand_ins(monkeypatch, tmp_path, prep):
     monkeypatch.setattr(re_, "_member_forecast_argv", lambda args, record, request, member, wanted, recentred: [
         "forecast", "--init", member["init"], "--init-source", f"GEFS {member['key']}",
         "--start-time", "2026-12-07_00:00:00", "--hours", "6", "--physics-suite", "hrrrv5"])
-    monkeypatch.setattr(re_, "_group_value", lambda args, planned, record, first, init: (
+    monkeypatch.setattr(re_, "_group_value", lambda args, planned, record, first, init, kind="": (
         value, tmp_path / "mesh-rows.json", 60))
     monkeypatch.setattr(re_, "_same_levels", lambda record, member, levels: True)
     return launched

@@ -7,6 +7,8 @@ state is carried onto the new member through the conservative, balanced
 remap.  The dycore is the MPAS-exact port; the physics is whatever the case's
 ``physics_args`` select through the forecast door.
 
+  woof hex moving follow --storm SID | --point LAT,LON --cycle UTC --hours H --out DIR
+                        case, stage, prepare, run and products in one command (the same command resumes)
   woof hex moving case --tracks T --cycle UTC --out C   author from an analysis track fix
                         [--static-zones Z]       fixed drawn areas held in every member (experimental)
   woof hex moving plan --case C [--at LAT,LON]  plan-only cell count of a member
@@ -53,6 +55,16 @@ def _numbers(text: str, count: int, label: str) -> list[float]:
     return values
 
 
+def _positive(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f'{text!r} is not a whole number') from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f'{value} is not a positive number')
+    return value
+
+
 def _latlon(text: str) -> list[float]:
     return _numbers(text, 2, 'LAT,LON')
 
@@ -79,19 +91,6 @@ def _check(arguments: argparse.Namespace) -> int:
 
 def _author(arguments: argparse.Namespace) -> int:
     from .moving_author import author_case
-
-    physics = [str(item) for item in (arguments.physics_arg or ())]
-    if os.environ.get("WOOF_HEX_GFS_V17_MOVING") != "1" and any(
-            item.endswith("gfs_v17") and ("--physics-suite" in item or index and physics[index - 1] == "--physics-suite")
-            for index, item in enumerate(physics)):
-        # THE BREAKAGE THIS PREVENTS: a moving region remaps its carrier between moves, and that remap does not
-        # carry gfs_v17's own state (sea-surface, land-surface, ozone and TKE fields), so the run would not be
-        # GFS v17 physics after its first move.
-        # The move's carrier for that state is woof.hex.moving_gfs_v17 (one whole run on a card so far: 3 h, 5 moves);
-        # WOOF_HEX_GFS_V17_MOVING=1 runs it (experimental), as the moving case reader and segment door allow.
-        raise SystemExit("woof hex moving: gfs_v17 does not run in a moving region by default: the move's carrier of "
-                         "its own state has one whole run so far (3 h, 5 moves). Name another suite in "
-                         "--physics-arg, or set WOOF_HEX_GFS_V17_MOVING=1 to run it (experimental).")
 
     case = author_case(arguments.out, track=arguments.tracks or arguments.best_track,
         cycle=arguments.cycle, storm=arguments.storm, best_track=arguments.best_track is not None,
@@ -235,8 +234,9 @@ def _fixed(arguments: argparse.Namespace) -> int:
     cmd = segment_command(case, member, out, arguments.hours, arguments.history_every_minutes, arguments.engine,
                           init_source=f"{stage['source']} analysis; fixed-region control on member {member['name']}",
                           extra=[*arguments.forecast_arg, *label_argv(arguments), *argument_values(arguments),
-                                 *wave_arguments(arguments)], cards=arguments.cards,
-                          source_id=stage["source"])
+                                 *wave_arguments(arguments)], cards=arguments.cards)
+    from .physics_default import say
+    say("moving fixed", cmd, 1000.0 * float(case["mesh"]["fine_km"]))
     env = {k: v for k, v in os.environ.items() if k not in RUN_STATE_VARIABLES}
     # The shock series is recorded so a moving run can be compared against the same times.
     env.update(WOOF_HEX_MOVING_SHOCK="1", GPUWM_WRF_EXACT="0", WOOF_HEX_MESH_ROWS=member["mesh_rows"])
@@ -259,6 +259,112 @@ def _fixed(arguments: argparse.Namespace) -> int:
         if refusal is not None:
             print(f"woof hex: {refusal}", file=sys.stderr)
     return rc
+
+
+def physics_words(flags) -> list[str]:
+    """The words of a ``--forecast-arg`` list that choose the physics: ``--physics...`` and ``--convection``, each with
+    its value when that is a word of its own."""
+    words, taken = [str(flag) for flag in flags or ()], []
+    for index, word in enumerate(words):
+        name = word.split("=", 1)[0]
+        if name.startswith("--physics") or name == "--convection":
+            taken.append(word)
+            if "=" not in word and index + 1 < len(words) and not words[index + 1].startswith("--"):
+                taken.append(words[index + 1])
+    return taken
+
+
+def _follow(arguments: argparse.Namespace) -> int:
+    """``moving follow``: the case, its stage, the start member, the run and its products, one after another.
+
+    THE BREAKAGE THIS FIXES: following a storm took four commands and a case file written first (``moving case``,
+    ``stage``, ``prepare``, ``run``), where a region or a zoom globe runs from one command.  Each step is the same
+    command a user would type, with its own defaults; a step whose output is already in ``--out`` is passed over
+    (the stage and the start member are reused by their own commands, a run folder is continued with ``--resume``),
+    so the same ``follow`` command picks up a run that stopped."""
+
+    from .cli import main as hexcore_main
+
+    out = Path(arguments.out).expanduser().absolute()
+    out.mkdir(parents=True, exist_ok=True)
+    case, casedir, run = out / "case.json", out / "case", out / "run"
+    places = [name for name in ("tracks", "best_track", "point", "segment", "path")
+              if getattr(arguments, name) is not None]
+    if len(places) > 1:
+        raise MpasPortError(f"moving follow takes one place: --{places[0].replace('_', '-')} or "
+                            f"--{places[1].replace('_', '-')}, not both")
+    if not places and not arguments.storm and not case.is_file():
+        raise MpasPortError("moving follow needs what to follow: --storm SID (an IBTrACS storm), --point LAT,LON, "
+                            "--segment, --path, --tracks or --best-track")
+
+    def step(name: str, words: list) -> int:
+        words = [str(word) for word in words]
+        _print(f"moving follow: {name}: woof hex {' '.join(words)}")
+        rc = hexcore_main(words)
+        if rc:
+            _print(f"moving follow: {name} stopped with exit code {rc}; the same follow command continues from here")
+        return rc
+
+    # THE BREAKAGE THIS FIXES (0.7.15's candidate, `moving follow --physics-suite hrrrv5`): the suite went to the run alone. The start
+    # was prepared for the default suite, with 4 soil levels, and the run stopped at its first segment because hrrrv5
+    # has 9. The physics belongs to the case, which the start, every member and every segment read.
+    flags = [str(flag) for flag in arguments.forecast_arg or ()]
+    physics = physics_words(flags)
+    ibtracs = None
+    if not case.is_file():
+        words = ["moving", "case", "--cycle", arguments.cycle, "--out", case, "--hours", arguments.hours,
+                 "--target", arguments.target, "--source", arguments.source, "--fine-km", arguments.fine_km,
+                 "--fine-radius-km", arguments.fine_radius_km]
+        if arguments.background_km is not None:
+            words += ["--background-km", arguments.background_km]
+        if arguments.check_minutes is not None:
+            words += ["--check-minutes", arguments.check_minutes]
+        if not places:
+            from .moving_members import fetch_ibtracs
+            ibtracs = fetch_ibtracs(out / "obs", arguments.ibtracs_subset, _print)
+            words += ["--best-track", ibtracs]
+        else:
+            value = getattr(arguments, places[0])
+            words += [f"--{places[0].replace('_', '-')}",
+                      ",".join(f"{v:g}" for v in value) if isinstance(value, list) else value]
+        if arguments.storm:
+            words += ["--storm", arguments.storm]
+        words += [f"--physics-arg={value}" for value in [*(arguments.physics_arg or ()), *physics]]
+        rc = step("case", words)
+        if rc:
+            return rc
+    staged = ["moving", "stage", "--case", case, "--casedir", casedir]
+    for folder in arguments.staged or ():
+        staged += ["--staged", folder]
+    if (json.loads(case.read_text()).get("storm") or {}).get("ibtracs_sid"):
+        staged.append("--best-track")
+        held = ibtracs or next(iter(sorted((out / "obs").glob("ibtracs*.csv"))), None)
+        if held is not None:
+            staged += ["--ibtracs-file", held]
+    rc = step("stage", staged)
+    if rc:
+        return rc
+    geog = ["--geog", arguments.geog] if arguments.geog else []
+    rc = step("prepare", ["moving", "prepare", "--case", case, "--casedir", casedir, *geog])
+    if rc:
+        return rc
+    words = ["moving", "run", "--case", case, "--casedir", casedir, "--out", run, "--hours", arguments.hours,
+             "--cards", arguments.cards, *geog]
+    if arguments.device is not None:
+        words += ["--device", arguments.device]
+    held = [str(value) for value in json.loads(case.read_text()).get("physics_args") or ()]
+    if physics and held[-len(physics):] == physics:  # an older case file does not hold them: they go to the run
+        for word in physics:
+            flags.remove(word)
+    words += [f"--forecast-arg={value}" for value in flags]
+    words += list(arguments.run_arg or ())
+    if run.is_dir() and any(run.iterdir()):
+        words.append("--resume")
+    rc = step("run", words)
+    if rc:
+        return rc
+    best = casedir / "obs" / "best-track.json"
+    return step("products", ["moving", "products", run, *(["--best-track", best] if best.is_file() else [])])
 
 
 def _summarize(arguments: argparse.Namespace) -> int:
@@ -291,8 +397,8 @@ def _run_arguments(r: argparse.ArgumentParser) -> None:
     r.add_argument('--engine', default=None, metavar='DIR',
                    help='woof tree whose seam files run (default: the installed engine)')
     r.add_argument('--geog', default=None, metavar='DIR', help='WPS_GEOG root for member statics')
-    r.add_argument('--forecast-arg', action='append', default=[], metavar='ARG',
-                   help='one extra forecast-door argument for every segment (repeatable)')
+    from .forecast_flags import add_forecast_arg
+    add_forecast_arg(r)
     from .products_door import add_label_arguments
 
     add_label_arguments(r)
@@ -300,8 +406,9 @@ def _run_arguments(r: argparse.ArgumentParser) -> None:
     r.add_argument('--tracker-config', help='JSON TrackerConfig overrides (mode, tc, motion, placement)')
     r.add_argument('--scripted-track', help='[[model seconds, lat, lon], ...]: replaces fixes, never the policy')
     r.add_argument('--seal-every-hours', type=float, default=12.0)
-    r.add_argument('--max-preparing', type=int, choices=(1, 2), default=2,
-                   help='concurrent member preparations (default 2; at most 2)')
+    r.add_argument('--max-preparing', type=_positive, default=None,
+                   help='concurrent member preparations (default: one for each 12 free cores, as many as the '
+                        'available memory holds, and 2 wherever it holds two)')
     r.add_argument('--max-speculative-members', type=int, choices=(0, 1, 2, 3), default=0,
                    help='bound preparing plus ready future members (0 keeps unlimited admission); '
                         'a decided move may still prepare its required target')
@@ -358,9 +465,10 @@ def _case_arguments(parser: argparse.ArgumentParser) -> None:
 
 def _prep_cores() -> int:
     """All CPUs available to this process, including container/affinity limits."""
+    from .option_help import FromCores
     if hasattr(os, 'sched_getaffinity'):
-        return max(1, len(os.sched_getaffinity(0)))
-    return max(1, os.cpu_count() or 1)
+        return FromCores(max(1, len(os.sched_getaffinity(0))))
+    return FromCores(max(1, os.cpu_count() or 1))
 
 
 def _prep_arguments(parser: argparse.ArgumentParser) -> None:
@@ -374,7 +482,7 @@ def _prep_arguments(parser: argparse.ArgumentParser) -> None:
 
 def add_moving_parser(commands) -> None:
     moving = commands.add_parser(
-        "moving", help="a moving fine region that follows a storm (check, stage, prepare, run, fixed)",
+        "moving", help="a moving fine region that follows a storm (follow; or check, stage, prepare, run, fixed)",
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = moving.add_subparsers(dest="moving_command", required=True)
 
@@ -427,6 +535,49 @@ def add_moving_parser(commands) -> None:
                              'while the fine region follows; geometry 2 only. The run builds its members in the frozen '
                              'far field, so the static zones keep their cells across moves')
     author.set_defaults(handler=_author)
+
+    follow = sub.add_parser(
+        "follow", help="follow a storm or a place in one command: case, stage, prepare, run and products",
+        description="Author the case, stage its start, prepare the start member, run the moving region and write its "
+                    "track, intensity and maps, one step after another, into OUT (OUT/case.json, OUT/case, OUT/run). "
+                    "Each step is the command of the same name with its own defaults. Run the same command again to "
+                    "continue a run that stopped.")
+    place = follow.add_mutually_exclusive_group()
+    place.add_argument("--point", type=_latlon, help="LAT,LON: where the region starts (with --target)")
+    place.add_argument("--segment", type=_latlon4, help="LAT,LON,LAT,LON: a dryline or front (--target boundary)")
+    place.add_argument("--path", type=Path, help='timed points {"rows":[{"time","lat","lon"}...]} (--target path)')
+    place.add_argument("--tracks", type=Path, help="tc-tracks tracks.json (with --storm TRACK_ID)")
+    place.add_argument("--best-track", type=Path, help="best-track JSON, or an IBTrACS CSV with --storm SID")
+    follow.add_argument("--storm", help="IBTrACS SID (alone: fetched from IBTrACS, with its best track for "
+                                        "verification), or a track identifier of --tracks")
+    follow.add_argument("--ibtracs-subset", default="last3years", help="IBTrACS list for --storm (last3years, ALL)")
+    follow.add_argument("--cycle", required=True, help="UTC start cycle")
+    follow.add_argument("--hours", type=float, required=True, help="forecast length in hours")
+    follow.add_argument("--out", type=Path, required=True, help="folder for the case, its start and the run")
+    follow.add_argument("--target", default="tc", choices=("tc", "low", "cape-shear", "boundary", "path", "object"),
+                        help="what the region follows (default tc; a place without a storm: low, cape-shear, ...)")
+    follow.add_argument("--source", default="gfs", help="init-source row (default gfs)")
+    follow.add_argument("--staged", type=Path, action="append", default=[],
+                        help="directory already holding the source's files (repeatable)")
+    follow.add_argument("--fine-km", type=float, default=3.0, help="spacing of the moving region (default 3 km)")
+    follow.add_argument("--background-km", type=float, default=None,
+                        help="spacing of the globe around it (default: as `moving case` picks it)")
+    follow.add_argument("--fine-radius-km", type=float, default=200.0, help="radius of the fine region (default 200)")
+    follow.add_argument("--check-minutes", type=float, default=None,
+                        help="how often the target is fixed and the region may move (default: the case's)")
+    follow.add_argument("--physics-arg", action="append", default=None, help="forecast physics argument (repeatable)")
+    follow.add_argument("--geog", type=Path, default=None, help="WPS_GEOG root for the statics")
+    follow.add_argument("--device", default=None, metavar="N_OR_UUID",
+                        help="visible card index or UUID for the run (default: as inherited)")
+    follow.add_argument("--cards", type=int, default=1, metavar="K",
+                        help="split the region across the first K visible cards of this host (default 1)")
+    from .forecast_flags import add_forecast_arg as _add_forecast_arg
+    _add_forecast_arg(follow)
+    follow.add_argument("--run-arg", action="append", default=None,
+                        help="one more word for `moving run` (repeatable, e.g. --run-arg=--no-resident)")
+    follow.add_argument("--resume", action="store_true", help="go on with a stopped run in --out (the same command "
+                        "does so without this word too)")
+    follow.set_defaults(handler=_follow)
 
     plan = sub.add_parser("plan", help="plan-only count of a member of a case (the start, or --at LAT,LON)")
     plan.add_argument("--case", required=True, type=Path)
@@ -519,7 +670,8 @@ def add_moving_parser(commands) -> None:
     fixed.add_argument("--cards", type=int, default=1, metavar="K",
                        help="split the region across the first K visible cards of this host (default 1)")
     fixed.add_argument("--engine", default=None, metavar="DIR")
-    fixed.add_argument("--forecast-arg", action="append", default=[], metavar="ARG")
+    from .forecast_flags import add_forecast_arg
+    add_forecast_arg(fixed)
     from .products_door import add_label_arguments
 
     add_label_arguments(fixed)

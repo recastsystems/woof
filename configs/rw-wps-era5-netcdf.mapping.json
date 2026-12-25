@@ -92,6 +92,7 @@
     {
       "name": "humidity-from-rh",
       "operation": "specific_humidity_from_rh",
+      "saturation": "ifs_mixed",
       "pressure": "air_pressure",
       "relative_humidity": "relative_humidity",
       "temperature": "air_temperature"

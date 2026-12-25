@@ -1,6 +1,7 @@
 """Prepare real/synthetic LW inputs or save an unchanged-engine oracle."""
 import argparse
 import inspect
+import os
 from pathlib import Path
 import numpy as np
 
@@ -10,6 +11,9 @@ ap.add_argument("source", type=Path)
 ap.add_argument("output", type=Path)
 ap.add_argument("--expected-import", required=True)
 args = ap.parse_args()
+# As the test that reads this runs (tests/conftest.py): a plain process is in fast numerics.
+if not os.environ.get("GPUWM_NUMERICS", "").strip():
+    os.environ["GPUWM_NUMERICS"] = "strict"
 import woof
 assert args.expected_import in woof.__file__, woof.__file__
 print("woof", woof.__file__, flush=True)
@@ -43,7 +47,6 @@ elif args.mode == "frames":
         assert changed <= original, (name, original, changed)
 elif args.mode in ("compare", "device"):
     import runpy
-    import os
     os.environ["LW_SPEED_INPUTS"] = str(args.source)
     os.environ["LW_SPEED_ORACLE"] = str(args.output)
     tests = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tests" / "test_rrtmg_lw_speed_identity.py"))

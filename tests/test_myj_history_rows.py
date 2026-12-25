@@ -22,6 +22,20 @@ def test_strict_myj_native_history_fields(monkeypatch):
         np.testing.assert_array_equal(result[3],np.zeros((2,2),np.float32))
 
 
+def test_a_plain_run_writes_myj_turbulence_energy_and_no_other_strict_row():
+    """Breakage it prevents: the file of an ordinary MYJ run held no TKE_PBL, so its gust (map, GRIB2 file, ensemble
+    member) came from the surface-layer formula where every other scheme with turbulence energy uses that."""
+    from woof import wrf_exact
+    from woof.io.history_layout import live_state_history_fields
+    from woof.core.physics_inventory import PHYSICS_SLOT_DISPATCH as route
+    assert not wrf_exact.ENABLED
+    plane=np.ones((2,2),np.float32);tke=np.full((3,2,2),np.float32(.1))
+    driver=NS(fields=dict(tke_myj=tke,el_myj=tke+1,u10e=plane,v10e=plane),
+        scheme_dispatch={slot:route[slot][2] for slot in ('bl_pbl_physics','sf_sfclay_physics')})
+    fields=live_state_history_fields(NS(physics=driver))
+    assert fields['TKE_PBL'] is tke and not {'EL_PBL','U10E','V10E'} & set(fields)
+
+
 def test_eta_family_cold_start_seeds_10m_winds():
     """module_physics_init.F:1318-1327: U10E/V10E start as U10/V10 for MYJ and QNSE.
 

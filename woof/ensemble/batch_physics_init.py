@@ -147,8 +147,10 @@ def prepare_legacy_member_radiation(original, *, members, available_bytes,
         return source_bank[np.asarray(selected) % cells]
 
     def repeat_indices(source_indices):
-        source_indices = np.asarray(source_indices, dtype=np.int64)
-        return (source_indices[:, None] + np.arange(members, dtype=np.int64)[None] * cells).reshape(-1)
+        # The scalar adapter builds its day and night lists on the card.
+        xp = array_module if isinstance(source_indices, array_module.ndarray) else np
+        source_indices = xp.asarray(source_indices, dtype=xp.int64)
+        return (source_indices[:, None] + xp.arange(members, dtype=xp.int64)[None] * cells).reshape(-1)
 
     def member_selection(start, end):
         logical = array_module.arange(start, end, dtype=array_module.int64)
@@ -481,6 +483,11 @@ def _bootstrap_allocation_declarations(cfg, state_specs, entries):
             nz=cfg.nz, ny=cfg.ny, nx=cfg.nx, reflectivity=True,
             cloud_booking=getattr(cfg, "thompson_cloud_surface_booking", False) is True,
             use_theta_m=getattr(cfg, "use_theta_m", 0))
+    # THE BREAKAGE THIS PREVENTS (23 Dec 2026): the land heat YSU is handed (woof.core.pbl_budget) had no plane here, so
+    # every packed launch with it stopped before its first step and the members ran one after another.
+    from woof.core import pbl_budget
+    if pbl_budget.land_heat_applies(cfg):
+        scratch_fields = (*scratch_fields, ColumnField(pbl_budget.LAND_HEAT_SLOT, (cfg.ny, cfg.nx)))
     model_names = tuple(name for name in (
         "p", "alt", "thp", "php", "u", "v", "w", "mup", "qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr",
         "h_diabatic", "effc", "effi", "effs", "effr", "rthften", "rqvften",

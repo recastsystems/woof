@@ -32,28 +32,33 @@ GIB = 1024 ** 3
 #: full compose of a real two-time fetch (gpuwm_mapped_engine built from
 #: this tree, no atmospheric window, 2026-09-28).  GEM GDPS is the
 #: figure the scratch-disk refusal measured on a 48 hour window: 210 layers
-#: on 2400 x 1201 points.  The regional sources' figures are their whole
+#: on 2400 x 1201 points, plus the source's own snow depth and soil ice since.  The regional sources' figures are their whole
 #: grids, the stream a window that cannot crop leaves.  hrrr-prs is the
 #: one figure that is not the engine's own any more: it measured
 #: 6,980,436,624 (458 layers) and 6a69b356f then added one surface plane,
 #: vegetation_fraction, so it is that measurement plus one plane of the
 #: grid, 1,905,141 x 8 bytes, until the compose is run again.
 ENGINE_BYTES_PER_VALID_TIME = {
-    "gem-gdps": 4_842_432_000,
+    "gem-gdps": 4_842_432_000 + 2 * 2_882_400 * 8,
     # 2026-09-28 stream plus the sea-ice layer bound from the GFS analysis since fix/ifs-open-data-sea-ice, and the
-    # files' own snow water and snow density since 3.0.19.
-    "ecmwf-open-data": 838_897_920 + 3 * 1_038_240 * 8,
+    # files' own snow water and snow density since 3.0.19, and the analysis' snow depth for files without a density;
+    # then the column's cloud water, cloud ice, rain, water and vapour and the four cloud covers; then the thickness of that sea ice.
+    "ecmwf-open-data": 838_897_920 + (4 + 9 + 1) * 1_038_240 * 8,
     # 2026-09-28 stream plus the sea-ice layer bound from the GFS analysis since fix/ecmwf-seaice-aifs-ens, and the
-    # snow water of the same analysis since 3.0.19.
-    "aifs": 755_838_720 + 2 * 1_038_240 * 8,
-    # 2026-09-28 streams plus snow water, snow depth and sea ice from the GDAS analysis since 3.0.19.
-    "aigfs": 789_062_400 + 3 * 1_038_240 * 8,
-    "aigefs": 789_062_400 + 3 * 1_038_240 * 8,
-    # 2026-09-28 stream plus snow water and snow depth since 3.0.19.
-    "gefs": 422_110_080 + 2 * 259_920 * 8,
-    "hrrr-prs": 6_980_436_624 + 1_905_141 * 8,
-    "rrfs": 4_557_097_272,
-    "rap": 233_561_968,
+    # snow water of the same analysis since 3.0.19, its snow depth and its ice thickness.
+    "aifs": 755_838_720 + 4 * 1_038_240 * 8,
+    # 2026-09-28 streams plus snow water, snow depth and sea ice from the GDAS analysis since 3.0.19, and its ice thickness.
+    "aigfs": 789_062_400 + 4 * 1_038_240 * 8,
+    "aigefs": 789_062_400 + 4 * 1_038_240 * 8,
+    # 2026-09-28 stream plus snow water and snow depth since 3.0.19, and cloud water on the 31 levels and
+    # the sea-ice thickness and the water on the leaves since 3.0.20.
+    "gefs": 422_110_080 + (2 + 31 + 1 + 1) * 259_920 * 8,
+    # The water on the leaves is the second plane, since 3.0.20 (rrfs below has it too).
+    "hrrr-prs": 6_980_436_624 + 2 * 1_905_141 * 8,
+    # 2026-09-28 streams plus cloud water, cloud ice, rain, snow and graupel on every level since 3.0.20 (45 levels
+    # and the relative humidity at 2 m; 39 levels).
+    "rrfs": 4_557_097_272 + (5 * 45 + 1 + 1) * 1_905_141 * 8,
+    "rap": 233_561_968 + 5 * 39 * 96_673 * 8,
     # icon-eu's 1,483,689,960-byte stream was the retired regular 1377 x 657
     # product's; since 9aa9e87b51 (DWD's v1 tree, native grid 62 only) it is
     # composed on the window its normalization sizes, as icon-d2 is.
@@ -139,13 +144,13 @@ def test_the_rows_give_the_engines_own_figure_on_the_routes_it_was_run_on():
         None, chain="prepared:staged", source="gem-gdps", forcing_times=17)
     # The 48 hour window the refusal was measured on: 17 three-hourly times.
     # With no target to place, the whole stream is the estimate.  Only its
-    # 12 surface and soil layers are certain whatever the target: since
+    # 14 surface and soil layers are certain whatever the target: since
     # A135 the atmospheric window crops a global source too, wherever the
     # target is clear of the ring's stored cut (this pin was bytes ==
     # min_bytes while a global source's window never cropped).
-    assert estimate["bytes"] == estimate["max_bytes"] == 17 * 4_842_432_000
-    assert estimate["min_bytes"] == 17 * 2_882_400 * 12 * 8
-    assert round(estimate["bytes"] / 1e9) == 82
+    assert estimate["bytes"] == estimate["max_bytes"] == 17 * (4_842_432_000 + 2 * 2_882_400 * 8)
+    assert estimate["min_bytes"] == 17 * 2_882_400 * 14 * 8
+    assert round(estimate["bytes"] / 1e9) == 83
 
 
 def test_a_regional_row_prices_the_grid_its_coverage_window_declares():
@@ -340,7 +345,7 @@ def test_the_review_prices_the_frame_stream_the_preparation_stages(tmp_path, cap
     assert 0 < windowed < 9 * row["windowed_layers"] * 8 * 60 * 60
     # On the antimeridian the ring is kept whole: the stream the
     # scratch-disk refusal measured.
-    assert disks[True]["compose_scratch_bytes"] == 9 * 4_842_432_000
+    assert disks[True]["compose_scratch_bytes"] == 9 * (4_842_432_000 + 2 * 2_882_400 * 8)
 
 
 def _execute(plan_path: Path, monkeypatch, free) -> tuple[list, list]:
@@ -381,7 +386,7 @@ def test_go_refuses_before_the_download_a_stream_its_disk_cannot_hold(tmp_path, 
     assert failed["event"] == "failed" and fetched == []
     message = failed["message"]
     assert "Refused before the download" in message
-    assert "decoded frame stream, 40.6 GiB (9 valid times of 4.5 GiB)" in message
+    assert "decoded frame stream, 41.0 GiB (9 valid times of 4.6 GiB)" in message
     assert str((tmp_path / "run" / "chain").resolve()) in message
     assert "WOOF_COMPOSE_SCRATCH" in message
 

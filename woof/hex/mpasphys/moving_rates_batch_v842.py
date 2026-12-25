@@ -10,6 +10,7 @@ from functools import lru_cache
 from functools import wraps
 import threading
 import numpy as np
+from ..moving_cuda_work import BINARY64_OPTIONS
 
 _PINNED_LOCK=threading.RLock()
 _PINNED_MEMORY=None
@@ -67,7 +68,7 @@ def _pack_kernel(itemsize):
         out[(k*width+channel)*ns+c]=x;
     }
     '''.replace('TYPE',scalar)
-    return cp.RawKernel(source,'pack_rate',options=('--fmad=false',))
+    return cp.RawKernel(source,'pack_rate',options=BINARY64_OPTIONS)
 
 
 def _pack_rate(cp, target, channel, u, v=None, east=None, north=None, axis=0):

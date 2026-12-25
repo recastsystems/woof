@@ -38,8 +38,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-GENERATED = ROOT / "src" / "hexcore" / "ad" / "compiled" / "kernels" / "generated"
-FORWARD = ROOT / "src" / "hexcore" / "cuda_horizontal_v841.py"
+GENERATED = ROOT.parents[1] / "woof" / "hex" / "ad" / "compiled" / "kernels" / "generated"
+FORWARD = ROOT.parents[1] / "woof" / "hex" / "cuda_horizontal_v841.py"
 STEM = "mpas_mixing_v841"
 KERNELS = (
     "smagorinsky_v841_f32",

@@ -428,6 +428,7 @@ fn prepare_non_ecape_hour(
         subtitle_left_override: None,
         subtitle_right_override: None,
         title_provenance: TitleProvenance::default(),
+        geographic_overlays: None,
     });
 
     let mut shared_load_decode_ms = 0u128;
@@ -907,6 +908,7 @@ fn run_prepared_non_ecape_domain(
                 subtitle_left_override: None,
                 subtitle_right_override: None,
                 title_provenance: TitleProvenance::default(),
+                geographic_overlays: None,
             },
             prepared.derived_recipes.clone(),
         )

@@ -417,7 +417,8 @@ def test_the_route_door_and_the_preparation_door_agree_about_mp28():
     assert not [name for name in expected if name.endswith("fa")]
 
 
-@pytest.mark.parametrize("mp", [1, 6, 8, 9, 10, 16, 18, 28, 50])
+@pytest.mark.parametrize("mp", [1, 6, 8, 9, 10, 13, 16, 18, 28, 40, 50, 51,
+                                55, 56, 95, 96, 97])
 def test_cold_start_contract_matches_actual_host_state_allocation(mp):
     from woof.config import RunConfig
     from woof.core.state import DomainState
@@ -581,6 +582,8 @@ def test_the_route_namelists_carry_mynn_tke_advection(tmp_path):
     # 12 (Milbrandt-Yau three-moment) and 32 (full Khain-Lynn bin) are
     # WRF selectors with no woof package (config._MP_UNPORTED_SCHEMES).
     ({"mp_physics": 12}, "not ported"),
+    # WRF itself has the package commented out and ships no source.
+    ({"mp_physics": 12}, "WRF 4.6.1 and 4.7.1 do not build it either"),
     ({"mp_physics": 32}, "not ported"),
     # THERE IS NO mp=28 ROW HERE, and the absence is the measurement.
     # This route used to subtract 28 on its own feet, naming aerosol
@@ -886,3 +889,22 @@ def test_root_preparation_projects_split_domains(tmp_path, domains, kept):
     else:
         assert tables["devices"] == (dict(devices, domains=kept) if kept else devices)
         assert actual.devices.enabled
+
+
+def test_every_scheme_with_a_scalar_array_names_its_first_scalar():
+    """THE BREAKAGE: the HRRR route sets mp_zero_out_all = 1, and schemes 11, 40 and 56 stopped before their first step
+    because no row named the species that takes vapour's rule. The rows are WRF's: v4.6.1 Registry.EM_COMMON packages,
+    and inc/scalar_indices.inc of a v4.8.0 build."""
+    from woof.config import MP_PHYSICS_ACCEPTED, RunConfig
+    from woof.core.microphysics import WRF_FIRST_SCALAR_SPECIES
+    from woof.core.moist import WRF_MOIST_ARRAY_SPECIES
+    from woof.ingest.wrfinput import active_moisture_map
+    for mp in sorted(MP_PHYSICS_ACCEPTED):
+        extra = {"wdm6_ccn_conc": 1.0e8} if mp in (14, 16, 26) else {}
+        cfg = RunConfig(nx=16, ny=16, nz=20, dx=3000.0, dy=3000.0, ztop=15000.0, dt=15.0, run_seconds=0.0, moist=True,
+                        mp_physics=mp, **extra)
+        # rimi is SBU's state field, not a member of the scalar array (:3029)
+        scalars = set(active_moisture_map(cfg).values()) - set(WRF_MOIST_ARRAY_SPECIES) - {"rimi"}
+        assert not scalars or WRF_FIRST_SCALAR_SPECIES.get(mp) in scalars, mp
+    assert {mp: WRF_FIRST_SCALAR_SPECIES[mp] for mp in (5, 11, 40, 52, 56)} == {
+        5: "qt", 11: "nc", 40: "nc", 52: "nc", 56: "nc"}

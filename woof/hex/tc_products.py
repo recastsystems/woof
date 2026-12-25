@@ -319,8 +319,13 @@ def frame_terrain(history: Path, names, vertical: Path | None = None) -> np.ndar
         return np.asarray(grid.variables["ter"][:], dtype=np.float64).reshape(-1)
 
 
+class NotTrackable(ValueError):
+    """A frame without the ground fields a cyclone is found by: no track is looked for, and nothing has failed."""
+
+
 def read_frame(history: Path, mesh_xyz=None, vertical: Path | None = None) -> dict[str, np.ndarray]:
-    """The cell arrays one history frame gives the finder."""
+    """The cell arrays one history frame gives the finder; :class:`NotTrackable` when the frame has no 10 m wind or
+    surface pressure (a run without a surface layer, the `none` suite: it said "not found: KeyError: 'u10'")."""
     from netCDF4 import Dataset
 
     from .netcdf_lock import NETCDF
@@ -328,6 +333,10 @@ def read_frame(history: Path, mesh_xyz=None, vertical: Path | None = None) -> di
 
     with NETCDF, Dataset(history) as data:
         names = data.variables
+        absent = [name for name in ("surface_pressure", "u10", "v10") if name not in names]
+        if absent:
+            raise NotTrackable(f"the frames carry no {', '.join(absent)}, which a cyclone is found by (a run without a "
+                               "surface layer writes no 10 m wind)")
 
         def first(name):
             value = np.asarray(names[name][:], dtype=np.float64)

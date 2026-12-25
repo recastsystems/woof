@@ -4,12 +4,14 @@ A forecast's history on any mesh in, the standard product set out, through
 the Rust renderer. It is also the forecast door's last stage: a bare
 `woof hex forecast ...` ends by drawing `<out>/products/`
 (`--no-products` stops at the history frames and prints this command). By
-default the product stage runs as its own CPU-only process, log
-`<out>/products.log`, and the forecast returns as soon as its receipt is
-written, so its cards are released while the maps draw: on four same-host
+default the product stage runs as its own CPU-only process, started with the
+forecast: it draws each hour's maps as the hour is written (log
+`<out>/first-look.log`) and the whole-run maps once the forecast process has
+ended (log `<out>/products.log`), and the forecast returns as soon as its
+receipt is written, so its cards are released while the maps draw: on four same-host
 cards an in-command product stage held about 66 GB per card for 30 minutes
 after the forecast ended (rented box, 2026-10-13). `--no-products-detached` runs
-the stage inside the forecast command instead; before it starts, the door
+the stage inside the forecast command after its last step instead; before it starts, the door
 empties its device memory pools and prints how much it released and how much
 is still in use.
 
@@ -38,22 +40,64 @@ receipt's, with the flag that replaces it.
 | `global` | always | whole sphere at the mesh's own median spacing; on a variable-resolution mesh (a zoom globe), at its picture's pixels (0.2 degrees across 1800) when the median is finer |
 | `refined-core` | the mesh has a refined region | the cells within 2x the finest spacing, at their spacing |
 | `refined-context` | the mesh has a refined region | the core and its transition rings, 8x the core's half-width; one picture (never tiles under `--tiles auto`) |
-| `north-america`, `europe` | the mesh is uniform | ground extents; dx from the cells inside |
+| `north-america`, `europe`, `south-america`, `africa`, `asia`, `australia` | the mesh is uniform | one close-up a continent (Asia: east and south Asia; Australia with New Zealand); ground extents; dx from the cells inside |
 | `--region NAME=region:CLAT,CLON,W_KM,H_KM` | asked for | the same rule |
-| `points` | always (unless `--no-points`) | skew-T log-p soundings every 6 h and one meteogram per point |
+| `points` | always (unless `--no-points`) | a skew-T log-p sounding for every stored hour (`--sounding-every-hours H`: every H hours) and one meteogram per point |
 
-Maps: 2 m temperature with 10 m wind, 10 m wind, MSLP, 500 hPa height and
-absolute vorticity, 250 hPa height and wind (jet), precipitation since init,
-precipitable water, simulated infrared brightness temperature, SBCAPE,
-composite reflectivity and precipitation type everywhere; regional views add
-2 m dewpoint, 500 hPa height and wind, 850 hPa temperature, MUCAPE and cloud
-cover by level. Precipitation type is the model's own: where rain, snow and
-graupel reach the lowest level (0.01 g/kg together), the frozen mass fraction
-and that level's temperature choose rain, freezing rain, ice pellets or snow
-(`rw-wrfbatch` `explicit_precipitation_type`).
+Every view draws every map the run carries the fields for (`--map-set full`,
+the default): the surface maps (temperature, dewpoint, humidity, wind, gusts,
+pressure, visibility and fog, heat index and apparent temperature, wet-bulb,
+the fire-weather maps), height, wind, temperature, humidity and vorticity from
+850 to 200 hPa, cloud by layer (a full-size map each for total, low, middle and
+high cloud), precipitation, moisture transport, the freezing levels, simulated
+satellite and radar, the CAPE and CIN of each parcel, helicity and shear.
+Regional views add the storm-scale maps: updraft helicity and its tracks, 1 km
+reflectivity, lightning, vertical motion and, with cells finer than 4 km, the
+hour's and the run's largest hail. Left out, and drawn by name with
+`woof hex render --products`: the ECAPE family (it doubles a view's time), the
+single wind components, and maps that repeat another's shading.
 
-Interval maps (`WINDOWED_PRODUCTS`): 1 h, 6 h and 24 h precipitation, the
-run-maximum 10 m wind and the 0-24 h maximum and minimum 2 m temperature.
+The heat and cold maps are drawn where they show something: the wet-bulb globe
+temperature from the first frame on which one cell in a hundred of the map
+reaches 50 F (10 C), where its colours begin, the heat index once as many reach
+80 F (27 C), and wind chill once as many have air at 50 F or colder. Fewer is a
+speck on a map of one colour. A view without one names it once, with the reason,
+as `UNAVAILABLE` in its output and under `products_unavailable` in its
+manifest; it counts as neither skipped nor failed. A view's own list in
+`WOOF_HEX_VIEW_PRODUCTS`, or `woof hex render --products wbgt_2m`, draws the
+map whatever it shows.
+
+`--map-set standard` (or `WOOF_HEX_VIEW_PRODUCTS=standard`) draws the shorter
+set of 0.7.13. What the full set costs, for one hour of a 120 km globe
+(16 December 2026 12Z + 1 h, 32 processor threads on a busy host): the global
+view at 1800 x 1000, 86 maps against 15, took 222 s of processor time against
+66, held 22.3 GB against 16.4 and wrote 129 MB against 22; the Europe view, 96
+maps against 41, 5.2 s against 2.8, 80 MB against 30. Where the host's memory
+cannot hold the full set's import, the view draws the standard set and says so.
+
+Precipitation type is one map: rain green, freezing rain pink, ice pellets
+orange, a mix purple and snow blue, each in three depths by rate (under 1, 1 to
+4 and over 4 mm an hour). It is the model's own: where rain, snow
+and graupel reach the lowest level at 0.1 mm an hour or more, the frozen mass
+fraction and the 2 m temperature choose the type. The four yes/no maps
+(`categorical_rain` and its companions, or `precipitation_type`, all four on
+one sheet) and the cloud sheet (`cloud_cover_levels`) are drawn when named. A
+`WOOF_HEX_VIEW_PRODUCTS` list that names one still draws it.
+
+Units: every map of a view, the rain and the temperature extremes over a window
+of hours included, is in one system. `--units auto` (the default) takes US units
+inside the United States and metric elsewhere, by the place the run was made
+for; `--units us` and `--units metric` say which.
+
+A limited-area run's maps shade the ground outside the forecast grey and draw
+the forecast's edge; the line under the title says "outside the line: no forecast".
+The outer seven rows of cells, which follow the driving model, are not drawn and
+lie in the grey.
+
+Interval maps (`WINDOWED_PRODUCTS`): 1 h, 6 h, 12 h and 24 h precipitation, the
+strongest 10 m wind of the hour, the run and each day, and the maximum, minimum
+and range of 2 m temperature, dewpoint, relative humidity and vapour pressure
+deficit over hours 0-24, 24-48 and 0-48.
 Each is the difference or the extreme of several stored frames, so each view
 imports its whole series into ONE renderer store (`woof hex render
 --series`) and the renderer closes each window from the frames it holds:
@@ -71,12 +115,27 @@ day, and `--history-every-minutes 60` adds the hourly windows. A frame before
 the first window closes carries a skip in its view's manifest. The same store
 also means one renderer start per view instead of two per frame.
 
-The set is the renderer's own slugs (`products_door.py`
-`GLOBAL_PRODUCTS` / `REGIONAL_PRODUCTS`). A member a history cannot draw is
-not dropped silently: the manifest's `products_unavailable` names it with
-the renderer catalog's own reason (for example `precipitation_type` on a
-renderer built before the explicit-type planes:
-`missing-fields: not stored: categorical_rain_surface, ...`).
+The strongest-wind maps read the largest 10 m wind of every model step, not the
+wind at the hour: the history holds it as `wind_speed_10m_max` (m s-1), restarted
+after each frame at a whole hour of lead, on both physics routes. A history
+written before this field existed draws the largest of its hourly winds, and the
+map says so. Across a move of a storm-following run the older mesh's frame of the move gives the hour that ended there,
+for the strongest wind and for the updraft helicity tracks.
+
+Snowfall: a view with snow in it (1 cm on the ground, or snow fallen since the start) also draws the run's snowfall so
+far at every stored hour, at ten to one (`snow_10to1_total`) and by the Kuchera ratio (`snow_kuchera_total`), from the
+accumulated precipitation, snow and graupel (`rainnc`, `rainc`, `snownc`, `graupelnc`) every run stores. Each stored
+interval counts by the precipitation type at its end: snow and sleet at ten to one, snow alone by the Kuchera ratio; a
+rain-snow mix counts its snow and graupel as snow; under rain or freezing rain only the interval's snow and graupel
+count, as sleet (ice that fell before the change, or pellets in the freezing rain). Ten to one gives sleet more depth
+than it has on the ground (about two to three to one), so that map reads high where sleet falls. Ice that lands where the 2 m air is 3
+C or warmer is hail or melting graupel, and neither map counts it. A run on the RUC land
+model draws that model's own snowfall depth as well (`snowfall_window`).
+
+The set is the renderer's own slugs (`products_door.view_product_lists`). A
+member a history cannot draw is not dropped silently: the manifest's
+`products_unavailable` names it with the renderer catalog's own reason (for
+example `hail_max_hailcast` on a run without the hail model).
 
 Views draw side by side (`--jobs`, default 3): each is its own converter
 and renderer pass over the frames, with its own scratch folder. Inside a
@@ -111,6 +170,9 @@ each view's converted frame is kept for the run in
 frame twice: it draws the whole-run maps (windowed precipitation, the run's
 maximum wind, the 0-24 h temperature extremes) from those frames, the
 soundings, and anything a live draw missed, then removes the cache.
+Each hour's soundings are drawn with that hour's maps, into the run's own
+`points/` folder and `points.json`, and the meteogram is drawn again over the
+hours written so far; the pass after the forecast draws both whole.
 The point pictures draw beside the views, and what they need
 (`rw_hex_points`, `--init`) is checked before any view starts.
 
@@ -119,18 +181,47 @@ layer, Bunkers right and left movers marked) and, beside the surface-parcel
 numbers, mixed-layer and most-unstable CAPE, 0-1 km shear and 0-1 km and
 0-3 km storm-relative helicity. Helicity is taken about the cyclonic Bunkers
 motion: the right mover north of the equator, the left mover south of it,
-and the chart says which.
+and the chart says which. The temperature and dewpoint lines start at the
+ground, with the 2 m values at the surface pressure, and the lowest wind barb
+is the 10 m wind. A cap reads `--`, and is `null` in `points.json`, where the
+parcel never rises freely: nothing there can form for it to hold down, and
+the map beside it is blank.
 
-Points: `--points 'Name@LAT,LON;...'`, or by default the cities from
-`DEFAULT_POINTS` inside a refined core (within 0.9 of its half-width of the
-core centre), else a six-city world set. A point off a limited-area mesh is
-refused by name.
+Points: `--points 'Name@LAT,LON;...'`, on every command that runs a forecast
+and on `products`. By default a region draws the place it was asked for
+(`--point LAT,LON`) first, then the listed cities on its mesh, nearest first,
+up to eight points; a region given as a shape, and each fine region of a zoom
+globe, draws its own centre first. A point within 3 km of a listed city
+carries the city's name. A uniform global mesh draws seven cities, one or two
+a continent: Oklahoma City, Sao Paulo, London, Nairobi, New Delhi, Tokyo and
+Sydney. A
+point off a limited-area mesh is refused by name. When frames are stored more
+often than hourly the soundings are on the whole hours (a run shorter than an
+hour: every frame).
+
+## A sounding anywhere
+
+Every run stores the whole column of every grid it draws, for every whole hour, so a sounding at a place nobody named
+needs no history file and no new forecast:
+
+```
+woof hex sounding RUN --point 36.4,-99.1
+woof hex sounding RUN --point Home@36.4,-99.1 --point -33.9,151.2 --every-hours 3 --out soundings/
+```
+
+`RUN` is the folder the forecast was run into, finished or still running. Each place is drawn from the finest grid that
+covers it: a zoom globe's fine region, else the continent, else the globe (`--grid NAME` picks one). The pictures are
+the full sounding window (skew-T, hodograph, parcels, indices), each with its levels and numbers beside it as `.json`,
+under `RUN/soundings/<grid>/soundings/<valid-day>/`. A run with no stored columns (`--no-products`,
+`WOOF_COLUMNS=off`) is refused with the command that writes them.
 
 ## Layout (the render folder law)
 
 ```
 <out>/<case>/<domain>/<product>/<valid-day>/<grid>_<domain>_<product>_f<lead>.png
 <out>/<case>/points/sounding-<point>/<valid-day>/sounding_<point>_<YYYYMMDD_HHMM>_f<lead>.png
+<out>/<case>/points/sounding-<point>/<valid-day>/sounding_<point>_<YYYYMMDD_HHMM>_f<lead>.json
+<out>/<case>/points/sounding-<point>/<valid-day>/sounding_<point>_<YYYYMMDD_HHMM>_f<lead>.txt
 <out>/<case>/points/meteogram-<point>/<init-day>/meteogram_<point>_<YYYYMMDD_HH>.png
 <out>/<case>/products-manifest.json
 <out>/<case>/index.html
@@ -144,7 +235,11 @@ opened in a browser.
 the run start (`--case` names it). Each view keeps its render manifest
 (engine digests, remap digest, per-frame precipitation budget) in its own
 folder; `points/points.json` holds every number a sounding or meteogram
-shows.
+shows, with each picture's own path from the folder `points.json` is in.
+Beside each sounding are its levels, the ground first: the `.json` has
+pressure (hPa), height above sea level (m), temperature and dewpoint (C) and
+wind (m/s, and direction and speed in knots); the `.txt` is the text form
+SHARPpy opens. `points.json` gives their paths as `profile` and `sharppy`.
 
 ## How mesh fields reach the render grid
 
@@ -185,10 +280,12 @@ by point and has no single mesh to interpolate across.
 
 Soundings and meteograms (`rw_hex_points`) use the same linear interpolant
 as the maps, so a sounding agrees with the map under it. Sea-level pressure
-on a meteogram is the hypsometric reduction of the surface pressure through
-a 6.5 K/km column from the 2 m virtual temperature, and is labelled so.
-SBCAPE/CIN on a sounding are wx-math's `cape_cin_core` for the surface
-parcel from the 2 m state.
+on a meteogram is the maps' Shuell reduction, as the GFS post computes it,
+from the lowest model level through a 6.5 K/km column. CAPE and the cap on a
+sounding are the maps' own parcel (wrf-core's `cape_cin_core`): the surface
+parcel from the 2 m state, the mean of the lowest 100 hPa, and the most
+unstable level of the lowest 300 hPa. Storm motion and helicity are the
+maps' too, on these soundings and on the ones `woof hex sounding` draws.
 
 ## A step that makes no progress
 

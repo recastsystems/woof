@@ -76,8 +76,9 @@ def test_60km_binary32_state_is_admitted_on_an_idle_32gb_card_and_refused_beside
     """Two 24 h runs of 0.7.8 completed there (ARWEN_CARD_FITS); 0.7.5 to 0.7.7 refused every 32 GB card."""
     monkeypatch.setenv(POOL, "1")
     verdict = _verdict(C60, 55, FREE32, TOTAL32)
-    assert verdict.admitted and abs(verdict.required_bytes - int(31_600.0 * MIB)) <= MIB
-    beside = _verdict(C60, 55, int(30_600 * MIB), TOTAL32)               # 1 GB held by something else
+    assert verdict.admitted and abs(verdict.required_bytes - int(28_877.0 * MIB)) <= MIB
+    assert _verdict(C60, 55, int(29_500 * MIB), TOTAL32).admitted        # a display and a browser beside it (0.7.15)
+    beside = _verdict(C60, 55, int(28_600 * MIB), TOTAL32)               # 3 GB held by something else
     assert not beside.admitted and beside.suite_runs["suite"] == "gfs_v17:binary32"
     with pytest.raises(fd.ForecastDoorRefusal) as refused:
         fd.require_admitted(beside)
@@ -102,11 +103,12 @@ def test_60km_binary32_state_fits_what_an_idle_32gb_card_reads(monkeypatch):
     assert fit is not None and fit.cells == C60 and fit.free_mib == 31_600.0
     for free_mib in (31_642.5, 31_642.6, 32_149.8):
         assert _verdict(C60, 55, int(free_mib * MIB), TOTAL32).admitted, free_mib
-    # One column more asks one column's rise more (no step at the completed shape, 0.7.12); a mesh a few hundred
-    # columns larger asks more than an idle card has.
+    # One column more asks one column's rise more (no step at the completed shape, 0.7.12). The 60 km globe with a 30 km
+    # box (184,939 cells) fits too with the compact scratch; a mesh a little larger asks more than an idle card has.
     assert _verdict(163_843, 55, int(31_642.6 * MIB), TOTAL32).admitted
-    assert da.arwen_suite_floor_bytes(163_843, 55, "gfs_v17:binary32", numerics="fast") < int(31_601.0 * MIB)
-    assert not _verdict(165_000, 55, int(31_642.6 * MIB), TOTAL32).admitted
+    assert da.arwen_suite_floor_bytes(163_843, 55, "gfs_v17:binary32", numerics="fast") < int(28_878.0 * MIB)
+    assert _verdict(184_939, 55, int(31_642.6 * MIB), TOTAL32).admitted
+    assert not _verdict(190_000, 55, int(31_642.6 * MIB), TOTAL32).admitted
 
 
 def test_a_card_fit_only_caps_its_own_shape():

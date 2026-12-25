@@ -1,0 +1,19 @@
+{
+  "schema": "gpuwm-hydro-demos-v2",
+  "description": "River demos: a place and a forecast cycle each. The river network is built on the user's machine by `woof go --hydro on` from the provider rows of fabric-providers.v1.json, whose data licences are verified there.",
+  "examples": [
+    {
+      "id": "lower-colorado-tx",
+      "title": "Lower Colorado River, Texas: a 3 km HRRR-driven forecast with its rivers routed",
+      "source": "hrrr",
+      "cycle": "2024-05-05T00",
+      "hours": 12,
+      "center": [
+        30.05,
+        -97.3
+      ],
+      "extent_km": 450,
+      "spacing_km": 3
+    }
+  ]
+}

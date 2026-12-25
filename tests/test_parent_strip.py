@@ -349,11 +349,15 @@ def test_fixed_metem_parent_discovers_only_active_children(tmp_path, monkeypatch
     with pytest.raises(ValueError, match="off"):
         with ps.strip_scope(parser.parse_args(["--child-strip", "off", "--strip-steps", "1"])):
             pass
-    for inactive in (text.replace("max_dom = 2", "max_dom = 1"),
-                     text.replace("max_dom = 2,", "max_dom = 2, use_adaptive_time_step = .true.,")):
-        path.write_text(inactive)
-        with ps.strip_scope(parser.parse_args([])):
-            assert ps.strip_output(tmp_path, cfg, start, None) is None
+    path.write_text(text.replace("max_dom = 2", "max_dom = 1"))
+    with ps.strip_scope(parser.parse_args([])):
+        assert ps.strip_output(tmp_path, cfg, start, None) is None
+    # A variable clock writes the same boxes.
+    path.write_text(text.replace("max_dom = 2,", "max_dom = 2, use_adaptive_time_step = .true.,"))
+    with ps.strip_scope(parser.parse_args([])):
+        output = ps.strip_output(tmp_path, cfg, start, None, variable=True)
+        writer, = output.writers.values()
+        assert writer.first == 7200 and writer.stride == 60
     assert ps._ENV not in os.environ
 
 
@@ -434,6 +438,129 @@ def test_tree_uses_exact_clock_for_delayed_strip(tmp_path, numerator, denominato
         assert Fraction(writer.header["interval"]) == 12 * step
         assert writer.due(duration / step)
         assert root.cfg.run.dt != float(step)
+
+
+class _Clock:
+    """The root clock of a variable-step run, in hundredths of a second."""
+
+    tick_den = 100
+
+    def __init__(self, ticks=0):
+        self.ticks, self.step_ticks = ticks, 0
+
+
+def _variable_run(output, box, frames, steps, *, clock, stop=None):
+    """Drive the writer as the run loop does, over a state linear in time."""
+    def state(ticks):
+        t = np.float32(ticks / 100 / 300)
+        low, high = frames
+        return {n: low[n] * (1 - t) + high[n] * t for n in low}
+
+    output._fields = lambda ticks, stepper: state(ticks)
+    output.end_step(clock, clock.ticks, None)
+    for step in steps:
+        if stop is not None and clock.ticks >= stop:
+            break
+        clock.step_ticks = step
+        output.begin_step(clock, clock.ticks, None)
+        clock.ticks += step
+        output.end_step(clock, clock.ticks, None)
+
+
+#: 300 s in steps that land on no whole minute between the ends.
+_STEPS = (1733, 1820, 1911, 2006, 2106, 1777, 1865, 1958, 2055, 2157, 2264, 2377, 2495, 3476)
+
+
+def test_a_variable_clock_writes_even_records_between_its_steps(tmp_path, monkeypatch):
+    """The default clock's own runs could not write the edge file at all."""
+    from fractions import Fraction
+    from types import SimpleNamespace
+
+    assert sum(_STEPS) == 30000
+    monkeypatch.delenv(ps._ENV, raising=False)
+    start = datetime(2023, 3, 31, 21)
+    cfg = replace(_mp28_child_config(mp=8), nx=28, ny=26, dt=20., run_seconds=300.,
+                  output_interval_s=300.)
+    paths = [tmp_path / f"parent-{i}.nc" for i in range(2)]
+    frames = []
+    root = SimpleNamespace(cfg=SimpleNamespace(run=cfg, grid_id=1), clock=_Clock(),
+                           grid=SimpleNamespace(latlon_mass=None))
+    model = SimpleNamespace(root=root, schedule=SimpleNamespace(clock=SimpleNamespace(
+        dt_exact=lambda grid_id: Fraction(20), start_time=start)))
+    with ps.strip_scope(argparse.Namespace(child_strip=["6,5,36,30,3,5"])):
+        output = ps.tree_strips(model, tmp_path, object())
+        writer, = output.writers.values()
+        assert writer.header["interval"] == "60" and writer.stride == 60
+        for i, path in enumerate(paths):
+            _history(path, start + timedelta(seconds=300 * i), ny=26, nx=28,
+                     signal=float(i), qnrain=1e6 + 100 * i)
+            with oc._ParentHistory(path) as data:
+                frames.append({n: oc._read_record(data, n) for n, *_ in writer.layout})
+        _variable_run(output, None, frames, _STEPS, clock=root.clock)
+        output.close()
+        assert [row[0] for row in writer.index] == [0, 60, 120, 180, 240, 300]
+        path = writer.path
+        archive = ps._header(path)
+        strip = ps.ParentStrip(path, archive, 0, 5, Fraction(60))
+        for i in range(6):
+            got = strip.record(i, writer.layout[-1][-1].stop)
+            t = i / 5
+            for name, stagger, levels, span in writer.layout:
+                at = writer.coords[stagger]
+                low, high = (f[name].reshape(levels, -1)[:, at] for f in frames)
+                want = low * (1 - t) + high * t
+                values = got[span].reshape(levels, -1)
+                if i in (0, 5):
+                    np.testing.assert_array_equal(values, want)
+                else:
+                    np.testing.assert_allclose(values, want, rtol=3e-6, atol=2e-4)
+    # The child takes a step of its own spacing, whole in the interval.
+    assert ps.point_child_step(path, None, 3) is None
+    assert ps.point_boundary_clocks(path, 60., 300.) == (60., 60.)
+    contract = oc.validate_parent_history(
+        paths, max_boundary_interval_seconds=300., physics_binding=_physics_binding(tmp_path))
+    placement = oc.OfflineChildPlacement(28, 26, 36, 30, 3, 6, 5)
+    child = replace(cfg, nx=36, ny=30, dt=4., run_seconds=300.)
+    chosen = ps.select_strip(str(path), contract, placement, child)
+    assert (chosen.first, chosen.count, chosen.interval) == (0, 5, 60)
+    ps.strip_boundaries(chosen, contract, placement, child_cfg=child, geography=None,
+                        backend="cpu")
+
+
+def test_a_variable_clock_resumes_its_edge_file_byte_for_byte(tmp_path, monkeypatch):
+    from fractions import Fraction
+
+    monkeypatch.delenv(ps._ENV, raising=False)
+    start = datetime(2023, 3, 31, 21)
+    cfg = replace(_mp28_child_config(mp=8), nx=28, ny=26, dt=20., run_seconds=300.,
+                  output_interval_s=300.)
+    frames = []
+    for i in range(2):
+        path = tmp_path / f"parent-{i}.nc"
+        _history(path, start, ny=26, nx=28, signal=float(i), qnrain=1e6 + 100 * i)
+        with oc._ParentHistory(path) as data:
+            frames.append({n: oc._read_record(data, n) for n, *_ in ps._layout(
+                ps._inventory(8, cfg.use_theta_m), {s: [0] for s in ("", "x", "y")}, cfg.nz)})
+    written = []
+    with ps.strip_scope(argparse.Namespace(child_strip=["6,5,36,30,3,5"])):
+        for name, stop in (("whole", None), ("cut", 13218)):
+            folder = tmp_path / name
+            clock = _Clock()
+            output = ps.strip_output(folder, cfg, start, None, variable=True)
+            _variable_run(output, None, frames, _STEPS, clock=clock, stop=stop)
+            if stop is not None:
+                assert clock.ticks == stop
+                kept = output.checkpoint()
+                # The run goes on past its checkpoint before it dies.
+                _variable_run(output, None, frames, _STEPS[7:9], clock=clock)
+                output.close(False)
+                output = ps.strip_output(folder, cfg, start, None, variable=True,
+                                         resume_seconds=Fraction(stop, 100))
+                assert output.checkpoint() == kept
+                _variable_run(output, None, frames, _STEPS[7:], clock=_Clock(stop))
+            output.close()
+            written.append(next(iter(output.writers.values())).path.read_bytes())
+    assert written[0] == written[1]
 
 
 def test_run_help_names_the_child_step_flag():

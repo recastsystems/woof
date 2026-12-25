@@ -17,8 +17,10 @@
   4. SmoothTempo325F32Twin    - mass-conserving C^inf quartic rational trace-hydrometeor
                                 gate and a smooth tanh moist_physics_finish limiter around the
                                 compiled FP32 Tempo325AnalyticalF32Twin; removes the
-                                R1=1e-12 power-law step in the derivative with less than
-                                0.01 dBZ effect on forward reflectivity.
+                                R1=1e-12 power-law step in the derivative. Its price in the
+                                forward reflectivity after 15 minutes: about 2 dB rms at 5 to
+                                20 dBZ, 1 dB at 20 to 35 dBZ, 0.3 to 0.6 dB above; the storm
+                                area stays within 3 percent.
 
 Modules 1-3 are simplified linearised boundary-layer, land and radiation physics for the
 inner loop only; they are not adjoints of the hrrrv5 boundary-layer, land-surface or radiation
@@ -29,6 +31,7 @@ All custom CUDA RawKernels are FP32 (checked: 0 .f64 PTX instructions).
 from __future__ import annotations
 
 import math
+import os
 from typing import Any, Dict, Mapping, Optional, Tuple
 
 import cupy as cp
@@ -109,6 +112,13 @@ __device__ __forceinline__ float dsp_f32(float x, float beta) {
     return 1.0f / (1.0f + expf(-z));
 }
 
+// Water seen by the radiation: sp_f32 of width 1e-6 kg/kg less its value at none (1e-6 ln 2); the slope is dsp_f32's.
+// THE BREAKAGE THIS PREVENTS: that value, 6.9e-7 kg/kg of each of four kinds in every layer, was a cloud of optical depth 1.6
+// in every cloudless column: 743 W/m2 of sun at the ground at midday where the forecast has 948.
+__device__ __forceinline__ float cloud_f32(float q) {
+    return sp_f32(q, 1.0e-6f) - 6.9314718e-7f;
+}
+
 extern "C" __global__ void rad_swlw_fwd_f32(
     const int nz, const int nCells, const float dt,
     const float* __restrict__ theta_in,
@@ -170,10 +180,10 @@ extern "C" __global__ void rad_swlw_fwd_f32(
         const float dz_k = fmaxf(1.0f, dz[idx]);
         const float rdz = r * dz_k;
         const float qv_k = sp_f32(qv[idx], 1.0e-6f);
-        const float qc_k = sp_f32(qc[idx], 1.0e-6f);
-        const float qi_k = sp_f32(qi[idx], 1.0e-6f);
-        const float qs_k = sp_f32(qs[idx], 1.0e-6f);
-        const float qg_k = sp_f32(qg[idx], 1.0e-6f);
+        const float qc_k = cloud_f32(qc[idx]);
+        const float qi_k = cloud_f32(qi[idx]);
+        const float qs_k = cloud_f32(qs[idx]);
+        const float qg_k = cloud_f32(qg[idx]);
 
         const float tk = K_LIQ * rdz * qc_k + K_ICE * rdz * (qi_k + 0.35f * qs_k + 0.15f * qg_k);
         tau[k] = tk;
@@ -301,10 +311,10 @@ extern "C" __global__ void rad_swlw_ad_f32(
         const float dz_k = fmaxf(1.0f, dz[idx]);
         const float rdz = r * dz_k;
         const float qv_k = sp_f32(qv[idx], 1.0e-6f);
-        const float qc_k = sp_f32(qc[idx], 1.0e-6f);
-        const float qi_k = sp_f32(qi[idx], 1.0e-6f);
-        const float qs_k = sp_f32(qs[idx], 1.0e-6f);
-        const float qg_k = sp_f32(qg[idx], 1.0e-6f);
+        const float qc_k = cloud_f32(qc[idx]);
+        const float qi_k = cloud_f32(qi[idx]);
+        const float qs_k = cloud_f32(qs[idx]);
+        const float qg_k = cloud_f32(qg[idx]);
 
         const float tk = K_LIQ * rdz * qc_k + K_ICE * rdz * (qi_k + 0.35f * qs_k + 0.15f * qg_k);
         tau[k] = tk;
@@ -456,6 +466,11 @@ extern "C" __global__ void rad_swlw_ad_f32(
 
 _PBL_CUDA_SRC = r"""
 #define KPBL 28
+// Louis (1979), unstable air: F = 1 - b Ri / (1 + C* b a^2 sqrt(z/z0 |Ri|)), b = 9.4, C* = 7.4 for wind and 5.3 for heat.
+// Breakage prevented: without b below the line the ground held 2 to 10 m/s of wind 1.3 to 2 times too hard over ground 5 to
+// 10 K warmer than the air, and gave the air 1.2 to 2 times the heat.
+#define LOUIS_CM (9.4f * 7.4f)
+#define LOUIS_CH (9.4f * 5.3f)
 
 __device__ __forceinline__ float sp_f32(float x, float beta) {
     float z = x / beta;
@@ -566,8 +581,8 @@ __device__ __forceinline__ SfcMOState eval_sfc_mo_f32(
 
     const float zrat = sqrtf(fmaxf(1.0f, z1 / z0));
     const float sq_rm = sqrtf(s.rm + 1.0e-4f);
-    s.fm_u = 1.0f + (9.4f * s.rm) / (1.0f + 7.4f * s.cdn * zrat * sq_rm);
-    s.fh_u = 1.0f + (9.4f * s.rm) / (1.0f + 5.3f * s.chn * zrat * sq_rm);
+    s.fm_u = 1.0f + (9.4f * s.rm) / (1.0f + LOUIS_CM * s.cdn * zrat * sq_rm);
+    s.fh_u = 1.0f + (9.4f * s.rm) / (1.0f + LOUIS_CH * s.chn * zrat * sq_rm);
 
     const float denom_s = 1.0f + 4.7f * s.rp;
     s.fm_s = 1.0f / (denom_s * denom_s);
@@ -644,10 +659,10 @@ __device__ __forceinline__ float adj_sfc_mo_f32(
     const float zrat = sqrtf(fmaxf(1.0f, s.z1 / s.z0));
     const float sq_rm = sqrtf(s.rm + 1.0e-4f);
     const float dsq_drm = 0.5f / sq_rm;
-    const float dm = 1.0f + 7.4f * s.cdn * zrat * sq_rm;
-    const float dh = 1.0f + 5.3f * s.chn * zrat * sq_rm;
-    const float dfmu_drm = (9.4f * dm - 9.4f * s.rm * 7.4f * s.cdn * zrat * dsq_drm) / (dm * dm);
-    const float dfhu_drm = (9.4f * dh - 9.4f * s.rm * 5.3f * s.chn * zrat * dsq_drm) / (dh * dh);
+    const float dm = 1.0f + LOUIS_CM * s.cdn * zrat * sq_rm;
+    const float dh = 1.0f + LOUIS_CH * s.chn * zrat * sq_rm;
+    const float dfmu_drm = (9.4f * dm - 9.4f * s.rm * LOUIS_CM * s.cdn * zrat * dsq_drm) / (dm * dm);
+    const float dfhu_drm = (9.4f * dh - 9.4f * s.rm * LOUIS_CH * s.chn * zrat * dsq_drm) / (dh * dh);
     float a_rm = a_fm_u * dfmu_drm + a_fh_u * dfhu_drm;
 
     a_ri_eff += a_wu * s.wu * (1.0f - s.wu) * (-1.0f / 0.08f);
@@ -1910,6 +1925,9 @@ extern "C" __global__ void rain_number_floor_ad_f32(
 #: diameter 2.5 mm), so the floor lies below every number the scheme itself would leave.
 RAIN_FLOOR_DROP_MASS = 10.0 * 3.141592653589793 * 1000.0 / (3.672 / 2.5e-3) ** 3
 
+#: 1: the gated share of rain takes its share of the drops along, as cloud ice does (SmoothTempo325F32Twin). Off by default.
+RAIN_NUMBER_SHARE = os.environ.get("WOOF_RDA_RAIN_NUMBER_SHARE", "0").strip() not in ("", "0")
+
 
 # =============================================================================
 # Python wrapper classes
@@ -2407,7 +2425,7 @@ class SmoothTempo325F32Twin:
     otherwise creates 1e4-5e6 single-cell spikes at q ~ 1e-12..1e-8) and replaces
     moist_physics_finish's hard +/-lim clamp with a C^inf tanh soft-clamp:
       - Exact mass conservation: q_in = q_eff + q_pass, q_out = tempo(q_eff) + q_pass
-      - Quartic rational gate: q_eff = q * q^3 / (q^3 + qs^3), qs = 2.0e-6 kg/kg
+      - Quartic rational gate: q_eff = q * q^3 / (q^3 + qs^3), qs = 5.0e-6 kg/kg (cloud ice 1.0e-5)
       - Exact analytical reverse-mode adjoint matching the regularized forward.
       - Rain number floor: at least q / RAIN_FLOOR_DROP_MASS drops per kg. THE BREAKAGE THIS PREVENTS: fall speed depends
         on rain per drop, so the reverse grows as 1 / nr. At trace rain with 2.3e-6 drops per kg (a real analysis) one
@@ -2466,6 +2484,22 @@ class SmoothTempo325F32Twin:
         self._k_share_fwd(grid, (256,), (np.int32(n_tot), qs, q, ni, q_eff["ni"], q_pass["ni"]))
         return qs, q, ni
 
+    def _share_rain_number(self, species, q_eff: Dict[str, cp.ndarray], q_pass: Dict[str, cp.ndarray], grid, n_tot: int):
+        """Split nr as the gate split qr (WOOF_RDA_RAIN_NUMBER_SHARE=1; unset: all drops go with the gated share, as before).
+
+        THE BREAKAGE THIS PREVENTS: 1 % of a trace of rain with all of its drops looks like drops 100 times too light.
+        TEMPO's limit on drop size then makes the number anew, 2.7e11 drops per kg of rain, and that is the slope: at
+        1e-6 kg/kg and -29 C one reverse step grew 900 times (3 km, 26 August 2026). It changes the forecast of the 4D-Var
+        in traces of rain (under about 1e-5 kg/kg), so it is a choice."""
+        if not RAIN_NUMBER_SHARE or "qr" not in q_pass or "nr" not in species:
+            return None
+        qs = np.float32(self.q_scale_by_species["qr"])
+        q = cp.ascontiguousarray(species["qr"], dtype=cp.float32)
+        nr = cp.ascontiguousarray(species["nr"], dtype=cp.float32)
+        q_eff["nr"], q_pass["nr"] = cp.empty_like(nr), cp.empty_like(nr)
+        self._k_share_fwd(grid, (256,), (np.int32(n_tot), qs, q, nr, q_eff["nr"], q_pass["nr"]))
+        return qs, q, nr
+
     def _floor_rain_number(self, species: Mapping[str, cp.ndarray], grid, n_tot: int):
         """The species with the floored rain number, and what the reverse needs of it (None without rain fields)."""
         if "qr" not in species or "nr" not in species:
@@ -2504,6 +2538,7 @@ class SmoothTempo325F32Twin:
             else:
                 q_eff[k] = arr
         ice = self._share_ice_number(species, q_eff, q_pass, grid, n_tot)
+        rain = self._share_rain_number(species, q_eff, q_pass, grid, n_tot)
 
         rec = self.phase2.forward(theta, pressure, z_interface, w_interface, q_eff)
 
@@ -2525,6 +2560,7 @@ class SmoothTempo325F32Twin:
             "q_in_saved": q_in_saved,
             "nr_floor": nr_floor,
             "ice_number": ice,
+            "rain_number": rain,
             "lim": lim,
             "theta": th_out,
             "species": sp_out,
@@ -2576,6 +2612,14 @@ class SmoothTempo325F32Twin:
                 np.int32(n_tot), qs, q, ni, cp.ascontiguousarray(sp_back["ni"], dtype=cp.float32),
                 cp.ascontiguousarray(a_species["ni"], dtype=cp.float32), a_ni, a_q))
             sp_back["ni"], sp_back["qi"] = a_ni, a_q
+        if srec.get("rain_number") is not None:
+            qs, q, nr = srec["rain_number"]
+            a_nr = cp.empty_like(nr)
+            a_q = cp.array(sp_back["qr"], dtype=cp.float32, order="C")
+            self._k_share_ad(grid, (256,), (
+                np.int32(n_tot), qs, q, nr, cp.ascontiguousarray(sp_back["nr"], dtype=cp.float32),
+                cp.ascontiguousarray(a_species["nr"], dtype=cp.float32), a_nr, a_q))
+            sp_back["nr"], sp_back["qr"] = a_nr, a_q
         if srec.get("nr_floor") is not None:
             q, nr, nr_out = srec["nr_floor"]
             a_nr = cp.empty_like(nr)

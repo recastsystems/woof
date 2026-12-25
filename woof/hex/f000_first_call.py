@@ -18,11 +18,17 @@ run, read those fields once, and complete the frame:
 
 * 10 m wind: the start file's own value where it carries one; the first call's
   diagnosis in every cell where it does not (non-finite, or a missing-value magnitude);
-* 2 m temperature and humidity: the first call's own diagnosis in every cell it gives one
-  (:func:`two_metre_from_first_call`, render-anywhere item 7), since the start file's are
-  the source's surface; a cell without one keeps the start's, held within 2 K of the
-  lowest model level;
-* fluxes and PBL depth: the first call's, replacing the pre-first-call exact zero.
+* 2 m temperature: the start's own, moved from the source's ground to the model's
+  (:func:`two_metre_of_the_start`). A start without one takes the first call's;
+* 2 m humidity: the first call's own diagnosis in every cell it gives one
+  (:func:`two_metre_from_first_call`, render-anywhere item 7), at most saturation at the 2 m
+  temperature; a cell without one keeps the start's, held within 2 K of the lowest model level;
+* fluxes, friction velocity, PBL depth and the land surface's own fields: the first call's, replacing the value the
+  field was allocated with.
+* radiation and cloud fraction: the first call's. Radiation runs in the first physics call, before any dynamics, so its
+  cloud cover, outgoing longwave and surface sunshine are the start state's own. THE BREAKAGE THIS FIXES (Dec 2026,
+  0.7.15): f000 showed outgoing longwave as 0 W m-2 in every cell and every cloud cover map as "No values to plot" over a
+  tornado outbreak under solid overcast, where an hour later the same maps read 168 W m-2 and a full deck.
 
 The model state is untouched; only the f000 history frame changes.  A run with no
 step (``--hours 0``), a refused first step or a resumed start keeps the old frame and
@@ -58,6 +64,24 @@ def _exact_zero(value: Any) -> bool:
     return bool(np.all(array == 0))
 
 
+#: Fields allocated with values that are not zero, one a surface: a leaf area of 2 on land and 0 on water, a roughness of
+#: 0.1 m on land and 0.0001 m on water. So few values over a whole mesh are the allocation's; no scheme leaves them.
+_FILLED = frozenset(("ust", "znt", "lai", "glw"))
+_FILLED_VALUES = 3    # land, water, ice
+
+
+def _placeholder(name: str, value: Any) -> bool:
+    """Whether the field still holds what it was allocated with, before any physics call."""
+    array = np.asarray(value)
+    if _exact_zero(array):
+        return True
+    if name not in _FILLED:
+        return False
+    flat = array.reshape(-1)
+    # A sample settles a computed field without sorting a mesh of millions of cells.
+    return all(np.unique(cells).size <= _FILLED_VALUES for cells in (flat[::max(1, flat.size // 4096)], flat))
+
+
 def complete_start_frame(
     arrays: dict[str, Any],
     first_call: Mapping[str, Any] | None,
@@ -70,7 +94,8 @@ def complete_start_frame(
     """Complete one f000 frame in place from the first call's fields; return the record.
 
     ``analysis``: replaced cell by cell where the frame carries no value.
-    ``placeholders``: replaced when the frame holds the exact-zero placeholder.
+    ``placeholders``: replaced when the frame holds the value the field was allocated with (:func:`_placeholder`),
+    and added when the frame has no such field and the first call wrote it.
     ``humidity``: replaced when ``humidity_carried`` is False (None: when the frame's
     field is exact zero everywhere).
     """
@@ -87,8 +112,8 @@ def complete_start_frame(
     }
 
     def take(name: str, how: str, mask: np.ndarray | None) -> None:
-        start = np.asarray(arrays[name])
         value = np.asarray(first_call[name])
+        start = np.asarray(arrays.get(name, value))
         if value.shape != start.shape:
             raise ValueError(f"f000 {name}: first call {value.shape} != frame {start.shape}")
         value = value.astype(start.dtype, copy=False)
@@ -133,8 +158,12 @@ def complete_start_frame(
             if mask.any():
                 take(humidity, "the start file carries no 2 m humidity in these cells", mask)
     for name in placeholders:
-        if name in arrays and name in first_call and _exact_zero(arrays[name]):
-            take(name, "pre-first-call placeholder (exact zero)", None)
+        if name not in first_call:
+            continue
+        if name not in arrays:
+            take(name, "the start frame has no such field", None)
+        elif _placeholder(name, arrays[name]):
+            take(name, "pre-first-call placeholder", None)
     record["unchanged"] = sorted(
         name for name in (*analysis, *placeholders, *((humidity,) if humidity else ()))
         if name in arrays and name not in record["fields"])
@@ -174,7 +203,9 @@ class FirstCallHandoff:
 #: Seam diagnostics the first call computes from the start state.
 ARWEN_ANALYSIS = ("u10", "v10", "t2")
 ARWEN_HUMIDITY = "q2"
-ARWEN_PLACEHOLDERS = ("hfx", "qfx", "lh", "pblh")
+#: The first radiation call's fields, zero in the frame until it has run (at night the sunshine stays zero).
+ARWEN_RADIATION = ("swdown", "glw", "olr", "cldfrac", "cldfrac_bl")
+ARWEN_PLACEHOLDERS = ("hfx", "qfx", "lh", "pblh", "ust", "znt", "snowc", "lai", "canwat", "grdflx", *ARWEN_RADIATION)
 ARWEN_FIELDS = (*ARWEN_ANALYSIS, ARWEN_HUMIDITY, *ARWEN_PLACEHOLDERS)
 
 
@@ -191,7 +222,7 @@ def read_arwen_first_call(backend: Any, cp: Any, *, solve_cells: int | None = No
     snapshot = snapshot_of()
     if not isinstance(snapshot, Mapping):
         snapshot = {group: getattr(snapshot, group) for group in
-                    ("surface", "soil", "precipitation", "gwdo", "metadata", "receipt")
+                    ("surface", "soil", "precipitation", "gwdo", "cloud", "metadata", "receipt")
                     if hasattr(snapshot, group)}
     wanted = set(names)
     found: dict[str, Any] = {}
@@ -231,7 +262,13 @@ def complete_arwen_start_frame(arrays: dict[str, Any], first_call: Mapping[str, 
 # ---------------------------------------------------------------------------
 MPAS_ANALYSIS = ("u10", "v10", "t2m")
 MPAS_HUMIDITY = "q2"
-MPAS_PLACEHOLDERS = ("hfx", "qfx", "lh", "hpbl", "ust", "ustm", "th2m")
+#: The first radiation call's fluxes and cloud fraction, and the boundary layer's clouds of the same call.
+MPAS_RADIATION = (
+    "cldfrac", "cldfrac_bl", "qc_bl", "qi_bl", "gsw", "glw", "olrtoa",
+    "swdnb", "swdnbc", "swupb", "swupbc", "swdnt", "swdntc", "swupt", "swuptc",
+    "lwdnb", "lwdnbc", "lwupb", "lwupbc", "lwdnt", "lwdntc", "lwupt", "lwuptc", "lwcf", "swcf",
+)
+MPAS_PLACEHOLDERS = ("hfx", "qfx", "lh", "hpbl", "ust", "ustm", "th2m", "lai", "grdflx", *MPAS_RADIATION)
 MPAS_FIELDS = (*MPAS_ANALYSIS, MPAS_HUMIDITY, *MPAS_PLACEHOLDERS)
 
 
@@ -443,3 +480,65 @@ def two_metre_from_first_call(arrays: dict[str, Any], first_call: Mapping[str, A
             arrays[humidity] = np.ascontiguousarray(np.where(q_ok, q_value, q_held).astype(q_held.dtype))
             record["humidity_cells_from_first_call"] = int(np.count_nonzero(q_ok))
     return record
+
+
+def _saturation_at_most(temperature: np.ndarray, pressure: np.ndarray) -> np.ndarray:
+    """The smaller of the two saturation curves in use: the start programs' (Tetens) and the products' (Bolton)."""
+    vapour = np.minimum(611.2 * np.exp(17.67 * (temperature - 273.15) / (temperature - 29.65)), 0.99 * pressure)
+    return np.minimum(_saturation_mixing_ratio(temperature, pressure), 0.622 * vapour / (pressure - vapour))
+
+
+def two_metre_of_the_start(arrays: dict[str, Any], init: Any, frame_t2: Any, *, temperature: str, humidity: str | None,
+                           theta: Any, surface_pressure: Any, potential: str | None = None) -> dict[str, Any]:
+    """f000's 2 m temperature is the start's own at the model's ground (``start_two_metre``); after
+    :func:`two_metre_from_first_call`, whose values stand where the start has none. In place; returns the record.
+
+    The 2 m humidity stays the first call's, which is nearer the stations' dew point, and is held at saturation at the
+    2 m temperature: the two now come from different places, and a dew point above the temperature is no weather.
+    ``frame_t2``: the frame's 2 m temperature as the start file gave it. ``potential``: the frame's 2 m potential
+    temperature, kept in step with the temperature.
+    """
+    from .start_two_metre import own
+
+    now = np.asarray(arrays[temperature])
+    pressure = np.asarray(surface_pressure, dtype=np.float64).reshape(-1)
+    value, why = (None, "the forecast names no start file") if init is None else own(
+        init, frame_t2, _lowest_level(theta, now.size))
+    record: dict[str, Any] = {"applied": value is not None, "scope": "f000 history frame only; the model state is unchanged"}
+    if value is None:
+        record["reason"] = why
+        record["temperature"] = f"the forecast's first physics call: {why}"
+    else:
+        known = np.isfinite(value)
+        out = np.where(known, value, now.reshape(-1)).astype(now.dtype).reshape(now.shape)
+        change = (out.astype(np.float64) - now)[known.reshape(now.shape)]
+        record.update(cells=int(known.sum()), cells_without=int((~known).sum()),
+                      against_the_first_call_c={"mean": round(float(change.mean()), 2) if change.size else None,
+                                                "mean_size": round(float(np.abs(change).mean()), 2) if change.size else None},
+                      temperature="the start's own, moved from the source's ground height to the model's")
+        arrays[temperature] = np.ascontiguousarray(out)
+        if potential is not None and potential in arrays:
+            before = np.asarray(arrays[potential])
+            warm = (out.reshape(-1) * (1.0e5 / pressure) ** _KAPPA).reshape(before.shape)
+            arrays[potential] = np.ascontiguousarray(np.where(known.reshape(before.shape), warm, before), dtype=before.dtype)
+    if humidity is not None and humidity in arrays:
+        q = np.asarray(arrays[humidity])
+        # One unit in the last place down, so that the value written is not rounded up past saturation.
+        most = np.nextafter(_saturation_at_most(np.asarray(arrays[temperature], dtype=np.float64).reshape(-1),
+                                                pressure).astype(q.dtype), q.dtype.type(0)).reshape(q.shape)
+        with np.errstate(invalid="ignore"):
+            above = q > most
+        arrays[humidity] = np.ascontiguousarray(np.where(above, most, q), dtype=q.dtype)
+        record["dew_point_held_to_the_temperature_cells"] = int(np.count_nonzero(above))
+        record["humidity"] = "the forecast's first physics call, at most saturation at the 2 m temperature"
+    return record
+
+
+def hour_0_line(record: Mapping[str, Any], cells: int) -> str:
+    """What a forecast's log says of its hour 0."""
+    held = record.get("dew_point_held_to_the_temperature_cells")
+    left = record.get("cells_without")
+    return (f"HOUR 0 2 m temperature: {record['temperature']}"
+            + (f" ({left:,} cells outside the source take the first physics call's)" if left else "")
+            + ("" if held is None else f"; dew point: the first physics call's, held to the temperature in {held:,} of "
+                                       f"{cells:,} cells"))

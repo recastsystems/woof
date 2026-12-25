@@ -151,6 +151,27 @@ def test_resident_synchronization_reuses_pools_and_scratch(monkeypatch, les):
     assert all(all(a is b for a, b in zip(args[15:], h.launches[0][15:])) for args in h.launches)
 
 
+def test_the_first_winds_of_a_run_come_from_the_kernel_of_every_later_step(monkeypatch):
+    # In binary32 the checking kernel and the fast one round apart.  Keeping the first one's words made the first step
+    # of a run continued from a checkpoint differ from the same step of the straight run (3 km region, 2026-12-21).
+    import woof.hex.cuda_dycore_fast_v841 as fast
+    import woof.hex.turbo_controls as turbo
+    h = setup_coupling(monkeypatch)
+    for ptr, name in enumerate(('edges_on_cell', 'coeffs_reconstruct', 'lat_cell', 'lon_cell')):
+        setattr(h.geom, '_'+name, NS(data=NS(ptr=ptr)))
+    monkeypatch.setattr(turbo, 'fwd_speed_enabled', lambda: True)
+    order = []
+    def fast_winds(cache, nlev, ncells, nedges, maxedges, velocity, *args, **kwargs):
+        order.append(len(h.launches))
+        args[-3][...], args[-2][...] = 7.0, -7.0
+    monkeypatch.setattr(fast, 'launch_reconstruct_winds_fast', fast_winds)
+    first = [np.array(value) for value in (lambda c: (c.u_p, c.v_p))(h.coupling.synchronize(h.atmosphere))]
+    later = h.coupling.synchronize(h.atmosphere)
+    assert np.array_equal(first[0], later.u_p) and np.array_equal(first[1], later.v_p)
+    assert np.all(first[0] == 7.0) and np.all(first[1] == -7.0)
+    assert len(h.launches) == 1 and order == [1, 1]      # the geometry is checked once, before the winds are written
+
+
 def test_nonresident_synchronization_keeps_aggregate_validation(monkeypatch):
     h = setup_coupling(monkeypatch, resident=False)
     columns = NS(u_p=np.ones((2, 3), np.float32), v_p=np.zeros((2, 3), np.float32))

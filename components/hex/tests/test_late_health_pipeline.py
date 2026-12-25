@@ -343,10 +343,12 @@ def test_run_without_stop_on_refusal_retains_no_boundary(monkeypatch, tmp_path, 
     monkeypatch.setattr(cuda_seam_snapshot_v841, "TwoDeepForecastSnapshotV841",
                         refuse_construction)
     if refuse_step:
-        # A late health refusal ends the run with the refusal itself; no
+        # A late health refusal ends the run with the sentence that names its step (woof.hex.forecast_stop); no
         # rollback is attempted and no successor is restored.
-        with pytest.raises(FloatingPointError, match=f"refusal at step {refuse_step}"):
+        from woof.hex.forecast_stop import ForecastStopped
+        with pytest.raises(ForecastStopped, match=rf"went unstable at forecast hour .*\(step {refuse_step}\)") as said:
             _drive_forecast_loop(monkeypatch, tmp_path, refuse_step, stop_on_refusal=False)
+        assert f"refusal at step {refuse_step}" in str(said.value.__cause__)
         return
     out = _drive_forecast_loop(monkeypatch, tmp_path, refuse_step, stop_on_refusal=False)
     assert [row["step"] for row in out.written["step-receipts.json"]["receipts"]] == [1, 2, 3, 4]

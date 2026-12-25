@@ -58,8 +58,8 @@ NO_DERIVATIVE_SUITES = {
 #: an explicit longer step is refused by name, and the engine's inner step and semi-Lagrangian sedimentation are
 #: opt-in (tests/test_tempo_substep_door.py holds the sentence to the door).
 COLUMN_SUITE_REASON = ("a WOOF-ArWen-route column suite, whose whole step has no tangent-linear or adjoint: its TEMPO is "
-                       "the engine's (one call a step; an inner step and semi-Lagrangian sedimentation only when "
-                       "asked for), and no derivative image is of that TEMPO (the taped TEMPO here "
+                       "the engine's (one explicit call a step to 150 s, its semi-Lagrangian sedimentation above), "
+                       "and no derivative image is of that TEMPO (the taped TEMPO here "
                        "is hex's MPAS-route TEMPO of hrrrv5); SA-TKE-EDMF's kernels alone are checked by "
                        "--ad-backend livetape on tempo_edmf")
 
@@ -356,7 +356,8 @@ def default_dt(nominal_dc_m: float | None, radiation_s: float) -> float:
     if not nominal_dc_m:
         raise AdRowError("the mesh names no nominalMinDc or dcEdge; pass --dt")
     from ..mpas_defaults import default_dt_seconds
-    return float(default_dt_seconds(nominal_dc_m, radiation_seconds=radiation_s)["dt_seconds"])
+    # The window starts on a radiation call, so its step divides that interval too.
+    return float(default_dt_seconds(nominal_dc_m, radiation_seconds=radiation_s, whole_radiation=True)["dt_seconds"])
 
 
 def need_mib(suite: dict, cells: int, levels: int) -> int:

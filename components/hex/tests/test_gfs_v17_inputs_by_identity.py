@@ -35,10 +35,10 @@ def _grid(path: Path, shift: float) -> Path:
     return path
 
 
-def _statistics(path: Path, *, mesh: str | None, value: float, cells: int = CELLS) -> Path:
+def _statistics(path: Path, *, mesh: str | None, value: float, cells: int = CELLS, names=ugwp_oro.FIELDS) -> Path:
     """A statistics file recording ``mesh``; with ``mesh=None`` one that records no identity (built before
     identities were recorded, or published by RRFS)."""
-    fields = np.full((len(ugwp_oro.ORDER), cells), value, dtype=np.float32)
+    fields = np.full((len(names), cells), value, dtype=np.float32)
     if mesh is not None:
         ugwp_oro.write(path, fields, provenance={"schema": ugwp_oro.SCHEMA, "method": ugwp_oro.METHOD,
                                                  "grid": "case.grid.nc", "mesh_sha256": mesh})
@@ -60,9 +60,9 @@ def folder(tmp_path):
 
 
 def _start_choice(grid: Path) -> Path:
-    with patch("woof.hex.kim_gwd_static.ensure", return_value=grid.with_name("kim.nc")), \
+    with patch("woof.hex.ugwp_oro.cell_maximum_for", side_effect=lambda g, oro: oro), \
             patch("woof.hex.ugwp_oro.ensure", side_effect=AssertionError("built though a file records this mesh")):
-        return gfs_v17_start.orography_files(grid)[1]
+        return gfs_v17_start.orography_files(grid)[0]
 
 
 def test_identities_differ_and_are_recorded_by_the_builder(folder):
@@ -124,9 +124,9 @@ def test_a_file_with_no_recorded_identity_counts_only_at_the_meshs_own_name(fold
     assert _start_choice(grid) == legacy
     legacy.unlink()
     built = []
-    with patch("woof.hex.kim_gwd_static.ensure", return_value=grid.with_name("kim.nc")), \
+    with patch("woof.hex.ugwp_oro.cell_maximum_for", side_effect=lambda g, oro: oro), \
             patch("woof.hex.ugwp_oro.ensure", side_effect=lambda g, out, *a, **k: built.append(Path(out))):
-        assert gfs_v17_start.orography_files(grid)[1] == ugwp_oro.default_path(grid, "case")
+        assert gfs_v17_start.orography_files(grid)[0] == ugwp_oro.default_path(grid, "case")
     assert built == [ugwp_oro.default_path(grid, "case")]
 
 
@@ -190,10 +190,70 @@ def test_the_start_reads_the_file_its_forecast_reads(folder, monkeypatch):
     grid, _mine, _other = folder
     door = _statistics(grid.with_name("hex-case-native-v0123456789ab.ugwp_oro_data.nc"), mesh=None, value=10.0)
     _statistics(grid.with_name("hex-case-native.ugwp_oro_data.nc"), mesh=None, value=11.0)
-    with patch("woof.hex.kim_gwd_static.ensure", return_value=grid.with_name("kim.nc")):
-        assert gfs_v17_start.orography_files(grid, "hex-case-native-v0123456789ab")[1] == door
+    with patch("woof.hex.ugwp_oro.cell_maximum_for", side_effect=lambda g, oro: oro):
+        assert gfs_v17_start.orography_files(grid, "hex-case-native-v0123456789ab")[0] == door
     from woof.hex import init_physics
     seen = {}
     monkeypatch.setattr(gfs_v17_start, "prepare_gfs_v17_init", lambda *a, **k: seen.update(k) or (a[1], {}))
     init_physics.prepare_forecast_init(grid, grid.with_name("x.nc"), {"suite": "gfs_v17"}, None, "hex-case-native")
     assert seen.get("mesh") == "hex-case-native"
+
+
+def _older_method(path: Path, mesh: str) -> Path:
+    """A file method 1 made: large-scale statistics with every mountain wider than 20 km taken out."""
+    ugwp_oro.write(path, np.full((len(ugwp_oro.ORDER), CELLS), 42.0, dtype=np.float32),
+                   provenance={"schema": ugwp_oro.SCHEMA, "method": "hex-ugwp-oro/1", "grid": "case.grid.nc",
+                               "mesh_sha256": mesh})
+    return path
+
+
+def test_statistics_an_older_method_made_are_made_anew(folder):
+    """THE BREAKAGE THIS PREVENTS (2026-12-21): a mesh folder kept from an earlier release held method 1 statistics,
+    a third of the mountains on a 120 km globe, and the corrected release would have gone on reading them."""
+    grid, mine, _other = folder
+    old = _older_method(grid.with_name("case.ugwp_oro_data.nc"), mine)
+    assert ugwp_oro.superseded(old) and ugwp_oro.statistics_for(grid, ("case",)) is None
+
+    def made(grid_, out, *, builder, receipt=None):
+        assert not Path(out).exists()
+        _statistics(Path(out), mesh=mine, value=135.0)
+        return {"source": "built"}
+
+    with patch("woof.hex.prep_store.ugwp_oro", side_effect=lambda g, geog, out, **k: made(g, out, **k)):
+        assert ugwp_oro.ensure(grid, old, grid.parent)["source"] == "built"
+    assert not ugwp_oro.superseded(old) and ugwp_oro.statistics_for(grid, ("case",)) == old
+    assert ugwp_oro.ensure(grid, old)["source"] == "present"
+    assert sorted(p.name for p in grid.parent.glob("*ugwp*")) == [old.name]
+
+
+def test_an_older_file_stays_when_a_new_one_cannot_be_made(folder):
+    grid, mine, _other = folder
+    old = _older_method(grid.with_name("case.ugwp_oro_data.nc"), mine)
+    held = old.read_bytes()
+    with patch("woof.hex.prep_store.ugwp_oro", side_effect=ugwp_oro.UgwpOroError("no terrain")):
+        with pytest.raises(ugwp_oro.UgwpOroError, match="no terrain"):
+            ugwp_oro.ensure(grid, old, grid.parent)
+    assert old.read_bytes() == held
+
+
+def test_the_blocking_height_is_the_cells_own_terrain(folder):
+    """THE BREAKAGE THIS PREVENTS (2026-12-21): the drag's elvmax came from the KIM drag's statistics, whose box is
+    twice the cell each way: over the mountains of a 120 km globe 1902 m above the surface for 1454 m."""
+    grid, mine, _other = folder
+    own = _statistics(grid.with_name("case.ugwp_oro_data.nc"), mesh=mine, value=1.0)
+    with patch("woof.hex.kim_gwd_static.ensure", side_effect=AssertionError("the KIM drag's box is not this drag's")):
+        assert gfs_v17_start.orography_files(grid) == [own]
+        _oro, elvmax, where = arwen_gfs_drag._mesh_statistics(grid)
+        assert np.all(elvmax == 1.0) and where["elvmax"] == str(own)
+
+
+def test_a_published_file_gets_the_meshs_own_cell_maximum_beside_it(folder):
+    grid, mine, _other = folder
+    published = _statistics(grid.with_name("case.ugwp_oro_data.nc"), mesh=None, value=1.0)
+    beside = grid.with_name("case.cell_terrain.nc")
+
+    def build(g, out, *a, **k):
+        _statistics(Path(out), mesh=mine, value=9.0)
+
+    with patch("woof.hex.ugwp_oro.ensure", side_effect=build):
+        assert gfs_v17_start.orography_files(grid) == [published, beside]

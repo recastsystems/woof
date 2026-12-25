@@ -94,31 +94,49 @@ def register_cli(sub):
     parser=sub.add_parser("tc",help="opt-in tropical-cyclone configurations and landfall diagnostics")
     commands=parser.add_subparsers(dest="tc_command",required=True)
     init=commands.add_parser("init",help="write and validate a following-nest experiment")
-    init.add_argument("--start",type=datetime.fromisoformat,required=True)
-    init.add_argument("--latitude",type=float,required=True)
-    init.add_argument("--longitude",type=float,required=True)
-    init.add_argument("--hours",type=float,default=72.)
-    init.add_argument("--arm",choices=ARMS,default="green-zhang")
-    init.add_argument("--les",action="store_true")
-    init.add_argument("--horizontal-length-m",type=float,default=0.)
-    init.add_argument("--wave-roughness",action="store_true")
-    init.add_argument("--fetch-m",type=float,default=100000.)
-    init.add_argument("--parent-dx-m",type=float,choices=(9000.,12000.),default=9000.)
-    init.add_argument("--out",type=Path,required=True)
+    init.add_argument("--start",type=datetime.fromisoformat,required=True,
+        help="start time, ISO form (2026-09-01T00); the GEFS control cycle the inputs come from")
+    init.add_argument("--latitude",type=float,required=True,
+        help="storm centre latitude; the projection and the nests are centred on it")
+    init.add_argument("--longitude",type=float,required=True,help="storm centre longitude")
+    init.add_argument("--hours",type=float,default=72.,help="forecast hours (default 72)")
+    init.add_argument("--arm",choices=ARMS,default="green-zhang",
+        help="surface exchange arm (default green-zhang): stock isftcflx=2, the option-2 neutral curve, "
+             "the Bell et al. (2012) CBLAST curve (cblast), or that option-2 curve with the 2000 (bao) or 2023 (barr) spray "
+             "parameterization; woof tc curves prints them")
+    init.add_argument("--les",action="store_true",
+        help="add two following 200 m and 40 m grids inside the 1 km nest")
+    init.add_argument("--horizontal-length-m",type=float,default=0.,
+        help="fixed horizontal turbulence length in metres (default 0: stock)")
+    init.add_argument("--wave-roughness",action="store_true",
+        help="wave-dependent momentum roughness from the fetch spectrum")
+    init.add_argument("--fetch-m",type=float,default=100000.,
+        help="fetch in metres for the parametric wave spectrum (default 100000)")
+    init.add_argument("--parent-dx-m",type=float,choices=(9000.,12000.),default=9000.,
+        help="outer grid spacing in metres, 9000 or 12000 (default 9000), over the 3 and 1 km nests")
+    init.add_argument("--out",type=Path,required=True,
+        help="the experiment TOML to write; an existing file is never overwritten")
     init.set_defaults(func=initialize)
     curves=commands.add_parser("curves",help="show the equation rows, observations and extensions")
     curves.set_defaults(func=lambda args: print_curves())
     decay=commands.add_parser("decay",help="inland wind ratios from an ordered track CSV")
-    decay.add_argument("--input",type=Path,required=True)
-    decay.add_argument("--out",type=Path,required=True)
+    decay.add_argument("--input",type=Path,required=True, help="the ordered track CSV")
+    decay.add_argument("--out",type=Path,required=True,
+                       help="the JSON file of inland wind ratios to write; an existing file is never overwritten")
     decay.set_defaults(func=decay_main)
     vortices=commands.add_parser("vortices",help="GPU threshold candidates from Rust storm-diagnostics output")
-    vortices.add_argument("--input",type=Path,required=True)
-    vortices.add_argument("--height",type=float,default=500.)
-    vortices.add_argument("--dx",type=float,required=True)
-    vortices.add_argument("--dy",type=float,required=True)
-    vortices.add_argument("--latitude",type=float,required=True)
-    vortices.add_argument("--out",type=Path,required=True)
+    vortices.add_argument("--input",type=Path,required=True,
+                          help="the storm-diagnostics NetCDF output to search")
+    vortices.add_argument("--height",type=float,default=500.,
+                          help="the height above ground in metres of the w and vorticity planes, 0 to 3000 (default 500)")
+    vortices.add_argument("--dx",type=float,required=True,
+                          help="grid spacing west to east in metres, 100 at most")
+    vortices.add_argument("--dy",type=float,required=True,
+                          help="grid spacing south to north in metres, 100 at most")
+    vortices.add_argument("--latitude",type=float,required=True,
+                          help="the storm's latitude in degrees, nonzero; its sign sets which rotation is cyclonic")
+    vortices.add_argument("--out",type=Path,required=True,
+                          help="the JSON file of candidates to write; an existing file is never overwritten")
     vortices.set_defaults(func=vortices_main)
 
 

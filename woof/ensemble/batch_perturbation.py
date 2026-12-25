@@ -64,6 +64,14 @@ def initialize_member_winds(*, state, cfg, member_indices, seeds, phase,
         if array.dtype != np.dtype("float32") or not array.flags.c_contiguous:
             raise ValueError(f"{axis} must be contiguous float32 C-grid storage")
         cells = int(np.prod(expected))
+        if isinstance(array, np.ndarray):
+            # A member that steps in tiles keeps its winds in main memory. The increment is one number a member and
+            # axis: the kernel makes it, and the sum has the same bits here as on the card.
+            one = xp.zeros(1, dtype=np.float32)
+            kernel((1,), (256,), (one, seed_device, np.uint64(1), np.int32(1), np.uint64(key), amplitude))
+            array += np.float32(one.get()[0])
+            launches.append({"field": axis, "cells_per_member": cells, "axis_key": key})
+            continue
         kernel(((cells * members + 255) // 256,), (256,),
                (array, seed_device, np.uint64(cells), np.int32(members), np.uint64(key), amplitude))
         launches.append({"field": axis, "cells_per_member": cells, "axis_key": key})

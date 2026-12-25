@@ -389,7 +389,8 @@ def test_the_rrfs_route_never_fetches_a_registry_file_it_never_reads(tmp_path, m
     def fake_fetch(name, origin, path, sha256, target, **_):
         asked.append({"name": name, "origin": origin})
         Path(target).parent.mkdir(parents=True, exist_ok=True)
-        Path(target).write_bytes(b"")
+        with Path(target).open("xb"):
+            pass
         return Path(target)
 
     def fake_fetch_pinned(rows, **_):
@@ -398,6 +399,9 @@ def test_the_rrfs_route_never_fetches_a_registry_file_it_never_reads(tmp_path, m
     monkeypatch.setattr(rb, "fetch", fake_fetch)
     if hasattr(rb, "fetch_pinned"):
         monkeypatch.setattr(rb, "fetch_pinned", fake_fetch_pinned)
+    # THE BREAKAGE (22 Dec 2026): the assembly takes the machine's own TEMPO tables as hard links, and the empty stand-in
+    # written over a link emptied the user's tables in ~/.woof/tables. This test takes none and writes only its own names.
+    monkeypatch.setattr("woof.hex.table_store.engine_table_paths", lambda name: [])
     rb.assemble_rrfs_source(tmp_path, pin_set="rrfs-44c0849", log=lambda _: None)
     names = {row["name"] for row in asked}
     assert not {row["origin"] for row in asked} & {"stochastic_physics"}

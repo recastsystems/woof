@@ -196,14 +196,14 @@ bytes are outside the numerical oracle.
   `-ftz=true` to whatever the caller passed, at
   `cupy.cuda.compiler` line 667 (`options += ('-ftz=true',)`), after the
   caller's options, and NVRTC honours the last occurrence.
-  The inventory records 21 distinct caller-supplied option tuples, and 252
-  sites whose options are computed at run time, across the 425 compile sites
+  The inventory records 21 distinct caller-supplied option tuples, and 272
+  sites whose options are computed at run time, across the 457 compile sites
   in the shipped package, each listed here with a site that supplies it:
   - options computed at run time, not a literal tuple --
     `woof/ad/gfs_v17/analytical/rrtmgp_ad_fast.py::RrtmgpAnalyticalF32Twin.__init__#0`
-    (cp.RawModule), and 251 other site(s)
+    (cp.RawModule), and 271 other site(s)
   - no caller options -- `woof/core/attribute_tracking.py::_float64_layer#0`
-    (xp.ElementwiseKernel), and 85 other site(s)
+    (xp.ElementwiseKernel), and 99 other site(s)
   - `--std=c++17` --
     `woof/ensemble/batch_perturbation.py::initialize_member_winds#0`
     (xp.RawModule), and 21 other site(s)
@@ -217,9 +217,6 @@ bytes are outside the numerical oracle.
     (cp.RawKernel), and 5 other site(s)
   - `-fmad=false` -- `woof/core/dycore.py::_couple_momentum_faces_kernel#0`
     (cp.ElementwiseKernel), and 4 other site(s)
-  - `--fmad=false` --
-    `woof/ad/regional/reference.py::LimiterFlips._observe#0` (cp.RawModule),
-    and 2 other site(s)
   - `-std=c++17` `--fmad=true` --
     `woof/ad/gfsv17_drag_photochem/photochem.py::_fast_f32_mod#0`
     (cp.RawModule), and 2 other site(s)
@@ -234,6 +231,8 @@ bytes are outside the numerical oracle.
   - `-std=c++17` `--fmad=false` --
     `woof/core/kernels/__init__.py::_load_module_int_defines_without_fmad#0`
     (cp.RawModule), and 1 other site(s)
+  - `--fmad=false` --
+    `woof/ad/regional/reference.py::LimiterFlips._observe#0` (cp.RawModule)
   - `--std=c++17` `--fmad=false` `--prec-div=true` `--prec-sqrt=true` --
     `woof/hex/ad/compiled/halo_ad.py::_halo_fn#0` (cp.RawModule)
   - `--std=c++17` a target flag built from the device architecture at run
@@ -589,9 +588,10 @@ the 2.8.7 release carries the file; later releases point at it there.
 
 #### D3c. Physics substitutions and comparison scope
 
-- The importer maps ra_lw/ra_sw 4 (RRTMG) to RTE+RRTMGP, emitting a
-  structured `SubstitutionReport`; every other unimplemented scheme id is a
-  hard error.  That is a **model-form change with no error bound**.  mp 55
+- The importer keeps ra_lw/ra_sw 4 as WRF's RRTMG; on request
+  (`--rrtmg-variant rte-rrtmgp`, and until 2026-12-21 by default) it maps it
+  to RTE+RRTMGP, emitting a structured `SubstitutionReport`; every other
+  unimplemented scheme id is a hard error.  That is a **model-form change with no error bound**.  mp 55
   (ISHMAEL) was mapped to Morrison 2-moment the same way until 2026-10-12;
   it is now refused by name, and a configuration that runs Morrison in its
   place asks for mp 10.  bl_pbl 11 (Shin-Hong) was a third
@@ -880,7 +880,9 @@ the 2.8.7 release carries the file; later releases point at it there.
 - **The one call that breaks it.** tau33 = 2 K dw/dz is the
   vertical-vertical stress; `vertical_diffusion_w_2`, the divergence of
   it, is handed `xkmh` (`:4145-4155`).
-- **Registered runtime deviation**: WOOF-ArWen hands that operator `xkmv`.
+- **Registered runtime deviation**: WOOF-ArWen hands that operator `xkmv`
+  under default numerics. Strict numerics hand it `xkmh`: they promise
+  what WRF computes under the namelist, its failures included.
 - **Why, in one inequality.**  The operator is explicit, so it needs
   `2*K*dt/dz^2 <= 1/2`.  `smag_km` caps the two coefficients on different
   length scales (`:1890-1908`): `xkmv <= mix_upper_bound*mlen_v^2/dt` with
@@ -1514,7 +1516,7 @@ oversight, and each says what would close it.
   guard), and direct coupling through woof's SINT path reproduces
   every WRF theta table bit-for-bit.
 - **Vanishes when**: the N1.5 instrument gains a lossless
-  representation bridge (e.g. WRF-side dumps of gpuwm-native
+  representation bridge (e.g. WRF-side dumps of recast-woof-rda
   `thb/thp`), or N1.5 is superseded by a stronger oracle.
 
 ### D12. Configured initial-state theta bubbles (`[perturbation]`, WOOF-over-WRF extension)

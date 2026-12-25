@@ -65,17 +65,23 @@ def _internal() -> dict:
     return json.loads(INTERNAL_RECEIPT.read_text(encoding="utf-8"))
 
 
-def _outside_readme(occurrences):
-    """Recast WOOF ships its own README.md (the receipt measured the engine's);
-    every docs/public occurrence is still compared."""
-    return [row for row in occurrences if row["path"] != "README.md"]
+def _placed(occurrences):
+    """An occurrence without its line number: what it says and where.
+
+    The README grows above its scale sentence with nearly every release
+    (line 221 at 997d680260, then 154, 155 and 172 on 21 Dec 2026), and a
+    moved line is not a changed claim; the path, the sentence and its
+    negation are.
+    """
+    return [{key: value for key, value in row.items() if key != "line"}
+            for row in occurrences if row["path"] != "README.md"]    # (WOOF) its README is its own; the receipt measured the engine's
 
 
 def test_public_receipt_negation_verdict_still_describes_the_tree():
     recorded = _public()["negation_invariant"]["post_edit"]
     live = check(REPO_ROOT)
     assert recorded["verdict"] == live["verdict"]
-    assert _outside_readme(recorded["occurrences"]) == _outside_readme(live["occurrences"])
+    assert _placed(recorded["occurrences"]) == _placed(live["occurrences"])
 
 
 def test_public_receipt_records_the_three_mutants_as_discriminating():

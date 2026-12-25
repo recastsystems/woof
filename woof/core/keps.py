@@ -76,7 +76,7 @@ def keps_source() -> str:
 
 
 def load_keps_module(source: str | None = None, *, nz: int | None = None,
-                     down_sign: bool = False):
+                     down_sign: bool = False, column_heat: bool = False):
     """Use the shared loader for normal calls and the planted control.
 
     ``down_sign`` is correct-mode ML1 (RunConfig.pbl_boulac_down_sign): the
@@ -90,7 +90,8 @@ def load_keps_module(source: str | None = None, *, nz: int | None = None,
     # original generic image and options for word-exact native replay.
     specialize = nz is not None and not ENABLED
     defines = (((("KEPS_NZ", int(nz)),) if specialize else ())
-               + (BOULAC_DOWN_SIGN_DEFINE if down_sign else ()))
+               + (BOULAC_DOWN_SIGN_DEFINE if down_sign else ())
+               + ((("KEPS_CG_CLOSED", 1),) if column_heat else ()))
     if source is None:
         if defines:
             return load_module_int_defines("keps", defines)
@@ -123,11 +124,13 @@ def _check(name, array, shape):
 
 def keps_step(inputs, state, *, dt: float, itimestep: int,
               cp_air: float = KEPS_CP, g: float = KEPS_G,
-              source: str | None = None, down_sign: bool = False) -> dict:
+              source: str | None = None, down_sign: bool = False, column_heat: bool = False) -> dict:
     """Run one ``keps`` call over every column.
 
     ``down_sign`` is correct-mode ML1 (RunConfig.pbl_boulac_down_sign), the
     BouLac downward length's constant-theta sign; off is WRF's arithmetic.
+    ``column_heat`` (woof.core.pbl_budget, GPUWM_KEPS_COLUMN_HEAT) closes
+    the counter-gradient heat flux at the ground and every flux at the top.
 
     ``inputs`` holds :data:`KEPS_MASS_INPUTS` ``(nz, ny, nx)``, ``p8w``
     ``(nz+1, ny, nx)`` and :data:`KEPS_SURFACE_INPUTS` ``(ny, nx)``, float32,
@@ -168,7 +171,7 @@ def keps_step(inputs, state, *, dt: float, itimestep: int,
     sms = int(device.attributes["MultiProcessorCount"])
     tile = keps_tile_threads(columns, sms)
     ws = cp.empty(keps_workspace_floats(nz, tile), dtype=cp.float32)
-    kernel = load_keps_module(source, nz=nz, down_sign=down_sign).get_function("keps_columns")
+    kernel = load_keps_module(source, nz=nz, down_sign=down_sign, column_heat=column_heat).get_function("keps_columns")
     kernel((tile // KEPS_BLOCK,), (KEPS_BLOCK,), (
         *(inputs[name] for name in KEPS_MASS_INPUTS), inputs["p8w"],
         *(inputs[name] for name in KEPS_SURFACE_INPUTS),

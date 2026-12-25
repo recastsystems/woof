@@ -1,0 +1,29 @@
+# Card tests that may skip in card_gate.py, one a line: a pattern of the skip's own words | what it waits for.
+# A skip that no line covers turns the card gate red. Take a line out when what it waits for is there.
+two (assigned |CUDA )?(cards|devices)|HEX_TWO_CARD_GPU | two cards in one host
+exclusive eight-card | eight cards in one host
+No module named 'arwen_global' | the ArWen Global engine beside woof
+HEX_ICECHUNK_FORECAST_ARGS | a prepared forecast to write through the Icechunk door
+No module named 'torch' | PyTorch beside woof hex
+WOOF_HEX_AB_ARWEN_ROOT | an engine checkout for the P3 column comparison
+HEX_L127_TOP_PLAN | a 127-level global plan on the card
+x1\.2562 mesh pair | a second cell order of the 480 km mesh
+WOOF_HEX_(COMPILED|REGIONAL)_ | a prepared start, named for the compiled derivative
+WOOF_HEX_PLAIN_RUN_CASES | prepared starts of a region and a globe, named for the plain run
+WOOF_HEX_MOVED_RUN_CASES | prepared starts of a winter region and of the place it moves to
+WOOF_HEX_UH_MOVING_CASE | a prepared moving region
+WOOF_HEX_CKPT_INIT | the 480 km start file
+taped reverse does not fit this card | a card with 60 GB free
+published native initialization columns required | captured columns of the native radiation start
+WOOF_HEX_IAU_NATIVE_CORRECT must name | the native increment-analysis library
+real IAU capture manifest | captured columns of the native increment analysis
+real published-column manifest | captured columns of the native regional physics
+selected f1 native tap|authenticated f1 selection|published f1 driver sample | the tapped native driver's first-step sample
+Rust-produced replay bridges|Rust raw decoder output|Rust record bridge | captured native convection columns and their decoder
+published native callee sample|published native surface/restart|published input and Rust reader|native capture provenance | captured native surface columns
+MPAS_OML_CAPTURES|MPAS_OML_CAPTURE_TRANSPORT | captured ocean columns
+Rust real-column capture|real patch and Rust bridge | captured native cloud and vorticity columns
+Rust sounding bridge required | the sounding program of the native-file route
+real GPU replay receipts | the receipts of two forecasts replayed call by call
+precompiled real baseline | an earlier build of the scalar transport to compare with
+native timestep fixture matrix|paired f3 artifact | captured native convection columns and their decoder

@@ -21,10 +21,9 @@ def module(source: str, name: str) -> Any:
         if _fwd_rrfs_cache():
             import os as _os
             from pathlib import Path as _Path
-            _cc = str(cp.cuda.Device().compute_capability)
-            _opts_str = "|".join(str(x) for x in key[3])
-            _ckey = hashlib.sha256(f"sm{_cc}|{key[2]}|{_opts_str}".encode()).hexdigest()[:32]
             from woof.hex.assets import user_cache_home as _uch
+            from woof.hex.cuda_backend.aot import stored_image_name
+            _ckey = stored_image_name(source, key[3], cp.cuda.Device().compute_capability)[:32]
             _cdir = _uch() / "rrfs-nvrtc-cache"
             _cfile = _cdir / f"{_ckey}.cubin"
             if _cfile.exists():
@@ -78,7 +77,8 @@ class RRFSKernelCache(KernelCache):
                 from pathlib import Path as _Path
                 from woof.hex.assets import user_cache_home as _uch
                 _cdir=_uch() / "rrfs-nvrtc-cache"
-                _cfile=_cdir / f"{key}.cubin"
+                from .cuda_backend.aot import stored_image_name
+                _cfile=_cdir / f"{stored_image_name(source,requested,self.capability.sm)}.cubin"
                 if _cfile.exists():
                     try:
                         blob=_cfile.read_bytes()
@@ -87,7 +87,9 @@ class RRFSKernelCache(KernelCache):
             if blob is None:
                 with NvrtcCompileCapture() as capture:
                     blob,_=compiler.compile_using_nvrtc(source,options=requested,cache_in_memory=True)
-                self._compile_manifest.record_effective_compile(stable,capture.evidence(hashlib.sha256(source.encode()).hexdigest()))
+                from .cuda_backend.aot import compiled_text
+                self._compile_manifest.record_effective_compile(stable,capture.evidence(
+                    hashlib.sha256(compiled_text(source,requested).encode()).hexdigest()))
                 if _cfile is not None:
                     try:
                         _cfile.parent.mkdir(parents=True, exist_ok=True)

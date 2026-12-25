@@ -196,6 +196,8 @@ def _forecast_config(**overrides):
         dt=FORECAST_DT, run_seconds=FORECAST_STEPS * FORECAST_DT,
         moist=True, mp_physics=28, moist_adv_opt=1,
         specified=True, spec_zone=1, relax_zone=4, spec_bdy_width=5,
+        # The published run (mp28-column-evidence.md section 6.1) had the lid that was the default until 3.0.20.
+        top_lid=True,
     )
     values.update(overrides)
     return validate_run_config(RunConfig(**values))
@@ -1298,14 +1300,11 @@ def test_the_runtime_history_lane_admits_28_for_refl_10cm():
     # shipped through the hand-typed set that used to sit here.
     from woof.config import MP_PHYSICS_ACCEPTED
 
-    # FAST_SBM (30) is the one moist scheme out: its polar-scattering
-    # diagnostic is not ported, and woof.core.fast_sbm_runtime.apply
-    # refuses a due frame, so the history lane never asks it for one.
-    # CAM MG (11) never writes REFL_10CM in WRF; its retained zero field is
-    # not a diagnostic (woof.da.obsop's cited absence), so it is out too,
-    # as are old Eta Ferrier (95) and MADWRF (96), which write none either.
+    # WRF fills none for CAM MG (11), Eta Ferrier (95) and MADWRF (96), and
+    # FAST_SBM (30) has its own radar code there; woof.core.moment_refl
+    # sums the sizes these four carry.
     assert (set(runtime.REFL_10CM_MICROPHYSICS)
-            == {mp for mp in MP_PHYSICS_ACCEPTED if mp} - {30, 11, 95, 96})
+            == {mp for mp in MP_PHYSICS_ACCEPTED if mp})
     # ... and the set is cross-checked against the estimator's own
     # admission set rather than left as one hand-typed tuple, which is how
     # this pin went stale.  The two sets are no longer EQUAL, and the
@@ -1327,15 +1326,13 @@ def test_the_runtime_history_lane_admits_28_for_refl_10cm():
 
     assert (set(pf._REFLECTIVITY_MICROPHYSICS)
             <= set(runtime.REFL_10CM_MICROPHYSICS))
-    # FAST_SBM's row in that table records the third answer: it neither
-    # loads refl.cu nor fills the slot, and the history lane leaves it out.
     assert (set(runtime.REFL_10CM_MICROPHYSICS)
             - set(pf._REFLECTIVITY_MICROPHYSICS)
-            == set(pf._SELF_REFLECTIVITY_MICROPHYSICS) - {30}
+            == set(pf._SELF_REFLECTIVITY_MICROPHYSICS)
             # 7, 15, 51-53, 55 and 56 landed with their own radar kernels,
             # each with its reason row in _SELF_REFLECTIVITY_MICROPHYSICS;
             # UDM (27) and RCON (29) joined with theirs in 3.0.
-            == {4, 5, 7, 9, 15, 18, 24, 27, 29, 50, 51, 52, 53, 55, 56, 97, 900})
+            == {4, 5, 7, 9, 11, 15, 18, 24, 27, 29, 30, 50, 51, 52, 53, 55, 56, 95, 96, 97, 900})
 
     runtime_source = (pathlib.Path(__file__).resolve().parent.parent
                       / "woof" / "runtime.py").read_text(encoding="utf-8")

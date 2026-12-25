@@ -72,12 +72,13 @@ def test_store_writer_preserves_tree_header_and_protects_base_keys(tmp_path, mon
     assert not (tmp_path/'collision.npz').exists()
 
 
-def test_streamed_feedback_checkpoint_preserves_original_identity_and_evolved_setup(tmp_path, monkeypatch):
+@pytest.mark.parametrize('strict', [False, True])
+def test_streamed_feedback_checkpoint_preserves_original_identity_and_evolved_setup(tmp_path, monkeypatch, strict):
     from woof import wrf_exact
     from woof.state_serialization_contract import (
         FEEDBACK_BASE_ATTRS, FEEDBACK_GEOGRAPHY_ATTRS,
         retain_feedback_setup, retain_feedback_geography)
-    monkeypatch.setattr(wrf_exact, 'ENABLED', True)
+    monkeypatch.setattr(wrf_exact, 'ENABLED', strict)
     cfg = _cfg(moist=True, terrain_opt=1)
     state, _ = _shim_driver_state(cfg, monkeypatch)
     _fill_setup(state)

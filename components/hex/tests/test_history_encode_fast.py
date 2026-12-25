@@ -52,7 +52,7 @@ def _cached_writer(path: Path, arrays: Mapping[str, np.ndarray], caches: Mapping
     from netCDF4 import Dataset
     first = next(iter(arrays.values()))
     with Dataset(path, "w", format="NETCDF4_CLASSIC") as ds:
-        ds.createDimension("Time", 1)
+        ds.createDimension("Time", None)   # every writer the encoder serves has an unlimited time axis
         ds.createDimension("nCells", first.shape[1])
         ds.createDimension("nVertLevels", first.shape[0])
         for name in sorted(arrays):
@@ -86,11 +86,12 @@ def test_direct_chunk_rule_regimes_keep_the_single_thread_bytes(tmp_path, librar
 
 
 def test_cache_order_matches_hdf5_partial_edge_chunks(library):
-    """HDF5's preemption skips partly written edge chunks (seen on 26 Nov: chunks 0, 1, 3, 4 leave before 2)."""
+    """The order is HDF5's own, not the order of writing: with an unlimited time axis the partly written chunk 2 of
+    this shape leaves the cache before chunk 0 (with a fixed axis it left after chunk 4)."""
     with history_deflate.encoder():
         evicted, remaining, flushed = history_encode.cache_order(history_deflate._State.library, (127, 300_002),
                                                         [1, 100_001, 43], (67_108_864, 1000, 0.75))
-    assert evicted[:5] == (0, 1, 3, 4, 2), evicted
+    assert evicted[:5] == (2, 0, 1, 3, 4), evicted
     assert sorted(evicted + remaining) == list(range(9)) and sorted(flushed) == sorted(remaining)
 
 

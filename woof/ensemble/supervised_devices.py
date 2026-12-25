@@ -67,12 +67,16 @@ def input_device_lease(request, *, gpu_uuid, reservation_bytes, allow_shared_gpu
             requested_uuid=gpu_uuid, visibility=os.environ.get("CUDA_VISIBLE_DEVICES"))
         selected, mask = lease.locked, lease.cuda_mask
     with ExitStack() as locks:
+        held = {}
         if not allow_shared_gpu:
             for gpu in sorted(selected, key=lambda item: item.uuid):
-                locks.enter_context(supervisor.GPUFileLock(gpu.uuid, run_id=run_id))
+                # WOOF_GPU_SLOTS shares a card at this door as at `woof run CONFIG`'s.
+                held[gpu.uuid] = locks.enter_context(supervisor.card_lock(
+                    gpu.uuid, run_id=run_id, reservation_bytes=reservation_bytes))
         for gpu in selected:
             supervisor.preflight_exclusive_gpu(gpu.uuid, approved_pids={os.getpid()},
-                allow_shared_gpu=allow_shared_gpu, reservation_bytes=reservation_bytes)
+                allow_shared_gpu=allow_shared_gpu,
+                reservation_bytes=supervisor.lock_admission_reservation(held.get(gpu.uuid), reservation_bytes))
         yield mask
 
 

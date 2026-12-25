@@ -71,3 +71,17 @@ def test_a_resumed_roster_run_files_its_members_from_the_plan_beside_its_config(
     roster_door.file_resumed(Namespace(config=str(config), outdir=None), log=lambda s: None)
     record = json.loads((run / "members" / "m15" / "roster-member.json").read_text())
     assert (record["row"], record["outcome"]) == ("m15", "succeeded")
+
+
+def test_gpuwm_resume_goes_on_with_members_that_carry_stochastic_physics(monkeypatch):
+    """`woof resume` hands over the sealed request itself, its resolved settings included, and was refused with "a
+    different declared recipe request" (seen on a card, 24 Dec 2026: the command a storm-scale set prints after a member
+    failed). Every storm-scale set has such members."""
+    import dataclasses
+    stored = [_sealed(_row(0)), _sealed(_row(1))]
+    identities = {"request": {"members": 2, "keep_member_files": True, "provenance": stored}}
+    monkeypatch.setattr(dataclasses, "replace", lambda request, **kw: SimpleNamespace(**kw))
+    assert list(restart_roster.resume_recipe_request(_Request(stored), identities).provenance) == stored
+    other = [stored[0], _sealed({**_row(1), "cycle": "2026-11-18T06"})]
+    with pytest.raises(ValueError, match="different declared recipe request"):
+        restart_roster.resume_recipe_request(_Request(other), identities)

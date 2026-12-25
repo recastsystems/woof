@@ -59,6 +59,37 @@ def digest(arguments) -> str:
 #: pairs one with the other's NVRTC is still told no pack serves it (woof.kernel_aot.pack_status; the storm-scale box
 #: of 10 Dec 2026).
 BINDING_KEYS = ("nvrtc", "nvrtc_package", "nvrtc_library_sha256", "use_ptx", "use_pch", "debug")
+#: The Windows library of an NVRTC release -> the Linux library of the same release, which made the packs' images.
+#: THE BREAKAGE THIS ENDS (3.0.19): no pack ever served a Windows install, because its NVRTC is another file; every first
+#: run there compiled every kernel.  Compared for a default forecast on 20 Dec 2026 (tools/compare_windows_compiler.py,
+#: sm_89): of 282 requests under 13.4.92 and 283 under 12.9.86, 253 give the pack's image byte for byte, 28 the same
+#: instructions and constants under other symbol names, and the Kain-Fritsch unit (kf.cu) other instructions; there a
+#: Windows install now runs the pack's image, as Linux does.  Add a row only after that comparison.
+SAME_COMPILER = {
+    # nvidia-cuda-nvrtc==13.4.92
+    "c92027e5eae58b6f272cafb438bf59b55deb02bd326b183956e84e0a180dbd14":
+        "d8f82e7019fe990bcd9efe4c5c444c036ddf2d5df95090d3965ae62be2009a2c",
+    # nvidia-cuda-nvrtc-cu12==12.9.86
+    "0cc63349fedffeec1660b30955e8028b6e4e4c26cf1e41c56dc4569fd5eca82c":
+        "7c67c6b51ea0e0279634cebd676ff7efda1674806444520c84430ad5c35fe625",
+}
+#: The Windows wheel's CUDA header folder -> the Linux wheel's of the same release (their digests in a row's
+#: ``include_trees``).  The two hold the same headers with other line ends, beside Direct3D headers on Windows and EGL
+#: and VDPAU ones on Linux that no kernel names.
+SAME_HEADERS = {
+    # nvidia-cuda-runtime==13.4.92
+    "4bf36d82b55e60b826a49d4b3e7f05ea6e2d434af8d7028c04856498f79f78ad":
+        "ed9895439bb2ac53363e59651e45f774d1e8cce29b6371c556e70f1d4b06f76f",
+    # nvidia-cuda-runtime-cu12==12.9.79
+    "fbe065b3f7d7830d33d1e1c20c010c9e0b11f5192950fa0b4ef7c98d35c6ab39":
+        "92aea19439acc0640a395abc37d94a535e1fcc838f34949087f54cb531ff6149",
+}
+
+
+def same_headers(asked, built) -> bool:
+    """Whether the header folders of a request are the ones a row was built with, or their Windows edition."""
+    named = [{**tree, "tree_sha256": SAME_HEADERS.get(tree.get("tree_sha256"), tree.get("tree_sha256"))} for tree in asked]
+    return asked == built or named == built
 #: A row holding no image of its own, only its digest (``cubin_sha256``): another row of the same compiler's loaded
 #: packs holds those bytes.
 SHARED_IMAGE = "cubin_shared"
@@ -73,6 +104,7 @@ def binding(identity):
     if not isinstance(identity, dict) or not identity.get("nvrtc_library_sha256"):
         return identity
     bound = {key: identity[key] for key in BINDING_KEYS if key in identity}
+    bound["nvrtc_library_sha256"] = SAME_COMPILER.get(bound["nvrtc_library_sha256"], bound["nvrtc_library_sha256"])
     wheel = identity.get("cupy_wheel") or str(identity.get("cupy_package") or "").partition("==")[0]
     if wheel:
         bound["cupy_wheel"] = wheel
@@ -82,6 +114,45 @@ def binding(identity):
 def binding_digest(identity) -> str:
     """The digest pack files and release assets are named by: of :func:`binding`."""
     return digest(binding(identity))
+
+
+#: The NVRTC build of each CUDA major whose images serve every other build of that major (:func:`serving`): the ones the
+#: ``gpu-cu12`` and ``gpu-cu13`` extras install.
+STANDARD_BUILDS = {
+    12: {"nvrtc": [12, 9], "nvrtc_package": "nvidia-cuda-nvrtc-cu12==12.9.86", "cupy_wheel": "cupy-cuda12x",
+         "nvrtc_library_sha256": "7c67c6b51ea0e0279634cebd676ff7efda1674806444520c84430ad5c35fe625"},
+    13: {"nvrtc": [13, 4], "nvrtc_package": "nvidia-cuda-nvrtc==13.4.92", "cupy_wheel": "cupy-cuda13x",
+         "nvrtc_library_sha256": "d8f82e7019fe990bcd9efe4c5c444c036ddf2d5df95090d3965ae62be2009a2c"},
+}
+#: The builds with packs of their own: the two above and the ones PyTorch pins (13.2.86 and 12.8.93).
+BUILT_LIBRARIES = frozenset({row["nvrtc_library_sha256"] for row in STANDARD_BUILDS.values()} | {
+    "3d646504d4595919a17884c4beaa9949a8ff12085387d8b4de2baa504d7fc023",
+    "43731e24cd89e3749826304f304e8aa11fbecf1188715271b1f5018d6212b5e6"})
+
+
+def serving(identity):
+    """The compiler whose packs serve an install with compiler ``identity``: its own where packs were built with it,
+    else the :data:`STANDARD_BUILDS` one of its CUDA major (of the newest major for a newer one), with
+    ``served_install`` naming what the install has.
+
+    An image is finished machine code, so the NVRTC an install holds does not decide whether it runs; the card's
+    architecture, the kernel's text and options, CuPy's switches and CuPy's own headers do, and each is still matched.
+    THE BREAKAGE (3.0.19): ``pip install recast-woof "cupy-cuda13x[ctk]"`` took NVRTC 13.5.79 (PyPI, 7 Dec 2026), no pack is
+    built for it, and every kernel compiled at first use.  A CuPy wheel of the other CUDA major keeps its own identity:
+    that pair is a broken install, and woof.kernel_aot.pack_status names the repair."""
+    if not isinstance(identity, dict) or not identity.get("nvrtc_library_sha256"):
+        return identity
+    if binding(identity)["nvrtc_library_sha256"] in BUILT_LIBRARIES:
+        return identity
+    version = identity.get("nvrtc")
+    major = int(version[0]) if isinstance(version, (list, tuple)) and version else 0
+    wheel = str(identity.get("cupy_wheel") or identity.get("cupy_package") or "").partition("==")[0]
+    standard = STANDARD_BUILDS.get(min(major, max(STANDARD_BUILDS)))
+    if standard is None or wheel not in ("cupy", f"cupy-cuda{major}x"):
+        return identity
+    served = {key: value for key, value in identity.items() if key not in ("cupy_package", "cupy", "cache_key")}
+    return {**served, **standard, "served_install": {key: identity.get(key) for key in (
+        "cupy_package", "nvrtc_package", "nvrtc", "nvrtc_library_sha256")}}
 
 
 def holds_image(row) -> bool:
@@ -143,8 +214,18 @@ def _drop_decoded(path: Path) -> bool:
         return False
 
 
+def _journal(path: Path):
+    """A recorder's journal (``<catalog>.jsonl``: the compiler, then one request a line) as a catalog document."""
+    lines = path.read_text(encoding="utf-8").split("\n")
+    rows = [json.loads(line) for line in lines[:-1]]  # the text after the last newline is a line cut off by a stop
+    return {"schema": SCHEMA, "compiler": rows[0]["compiler"],
+            "entries": [{"arguments": row, "sha256": digest(row)} for row in rows[1:]]}
+
+
 def _load(path: Path):
     path = Path(path)
+    if path.suffix == ".jsonl":
+        return _journal(path)
     if not str(path).endswith(".xz"):
         return json.loads(path.read_bytes().decode("utf-8"))
     st = path.stat()

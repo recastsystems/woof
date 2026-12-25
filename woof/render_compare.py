@@ -35,7 +35,7 @@ import sys
 import threading
 from pathlib import Path
 
-from woof.render import default_source_label
+from woof.render import default_source_label, source_label_for
 
 #: The brand a comparison sheet puts over the run's panel.
 RUN_LABEL = "WOOF"
@@ -277,6 +277,17 @@ def selected_references(text: str, catalog: dict[str, dict]) -> list[str]:
     return selected
 
 
+def _reference_products(products) -> str:
+    """The ``rw_compare`` product list for one ``--products`` value.
+
+    The comparison has its own short table of the fields a reference model
+    carries, so the default set asks it for that whole table.
+    """
+
+    text = str(products or "").strip()
+    return "all" if text in ("", "standard") else text
+
+
 def engine_command(engine: Path, args: argparse.Namespace, *, store: Path,
                    frames, context,
                    size: tuple[int, int] | None) -> list[str]:
@@ -289,10 +300,10 @@ def engine_command(engine: Path, args: argparse.Namespace, *, store: Path,
     command = [
         str(engine), "--store-root", str(store), "--out-dir", str(args.out),
         "--reference", str(args.compare),
-        "--products", str(args.products or "all"),
+        "--products", _reference_products(args.products),
         "--difference", str(args.compare_difference),
         "--layout", str(args.layout),
-        "--source-label", args.source_label or default_source_label(),
+        "--source-label", args.source_label or source_label_for(frames[0] if frames else None),
         "--run-label", args.compare_label or RUN_LABEL,
         "--reference-cache",
         str(args.compare_cache or default_reference_cache()),
@@ -364,10 +375,23 @@ def _relay(line: str, tally: dict) -> None:
         print(f"render: {line.rstrip()}", file=sys.stderr)
 
 
+def nothing_was_due(line: str) -> bool:
+    """True for the closing line of an engine that skipped every frame it was given and failed at none.
+
+    The frames of a run are dealt out to several engines, and a reference has whole hours only: with quarter-hour output
+    an engine can be given nothing but frames between two hours.  It ends with an error, because it drew nothing, and
+    that is no failure of the run's sheets while another engine draws them.
+    """
+
+    words = line.split()
+    return (words[:2] == ["FINISHED", "rendered=0"] and words[-1] == "failed=0"
+            and "skipped=0" not in words)
+
+
 def compare_main(args: argparse.Namespace) -> int:
     """The ``--compare`` route of ``woof render``."""
 
-    from woof import explain, render, rustwx, rustwx_lanes
+    from woof import explain, map_units, render, rustwx, rustwx_lanes
 
     try:
         engine = rustwx_lanes.require_compare_bin()
@@ -417,7 +441,8 @@ def compare_main(args: argparse.Namespace) -> int:
               + ", ".join(str(frame) for frame in missing), file=sys.stderr)
         return 2
 
-    environment, device = rustwx.raster_device_env(rustwx.renderer_env())
+    environment, device = rustwx.raster_device_env(
+        map_units.environment(rustwx.renderer_env(), frames))
     print(f"render: {device}")
     render._claim_run_dir(args, frames)
     tally = {"rendered": [], "skipped": 0, "failed": 0}
@@ -425,6 +450,7 @@ def compare_main(args: argparse.Namespace) -> int:
     engine_env = _engine_environment(environment, len(dealt), available_cores())
     relay_lock = threading.Lock()
     statuses: list[int] = []
+    idled: list[int] = []
 
     def work(worker_frames) -> None:
         # One worker's frames, a nest at a time, as one engine per nest.
@@ -438,11 +464,15 @@ def compare_main(args: argparse.Namespace) -> int:
                         command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                         text=True, errors="replace", env=engine_env)
                     assert process.stdout is not None
+                    idle = False
                     for line in process.stdout:
+                        idle = idle or nothing_was_due(line)
+                        if idle and line.startswith("comparison incomplete"):
+                            continue
                         with relay_lock:
                             _relay(line, tally)
                     if process.wait() != 0:
-                        statuses.append(1)
+                        (idled if idle else statuses).append(1)
         except OSError as error:
             with relay_lock:
                 print(f"render: an engine could not run: {error}", file=sys.stderr)
@@ -457,7 +487,7 @@ def compare_main(args: argparse.Namespace) -> int:
             thread.join()
     finally:
         render._publish_run_dir(args)
-    status = 1 if statuses else 0
+    status = 1 if statuses or (idled and not tally["rendered"]) else 0
     made = "strip(s)" if getattr(args, "strip", None) else "comparison sheet(s)"
     print(f"render: {len(tally['rendered'])} {made} -> "
           f"{args.out}"

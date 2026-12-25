@@ -1,9 +1,11 @@
 """Ordered CUDA Newton/Schur algebra for the moving-column balance.
 
 Pressure powers use the shared NumPy-compatible glibc algorithm on the card;
-column-budget dot products retain installed NumPy by default (exact uint64
-bitwise match with the CPU reference; set ``WOOF_HEX_MOVING_BUDGET_GPU=1``
-for fully device-resident budget dots without intermediate D2H transfers).
+column-budget dot products run on the card in a plain run (device-resident,
+without intermediate D2H transfers): ``WOOF_HEX_MOVING_BUDGET_GPU`` follows the
+fast default the forecast door sets (turbo_controls.apply_fast_default).  Strict
+numerics, or ``WOOF_HEX_MOVING_BUDGET_GPU=0``, keeps them in installed NumPy
+(an exact uint64 bitwise match with the CPU reference).
 All force/Jacobian, tridiagonal elimination, Schur reductions and state
 corrections run on the card with explicit rounded double operations, including
 under the forecast's fast-numerics compiler wrapper.
@@ -13,9 +15,9 @@ import os
 import threading
 
 import numpy as np
-from .moving_cuda_work import independent_stream
+from .moving_cuda_work import BINARY64_OPTIONS, independent_stream
 
-NEWTON_OPTIONS = ('--fmad=false',)
+NEWTON_OPTIONS = BINARY64_OPTIONS
 _TILE_COLS = 4096
 _SCRATCH_TLS = threading.local()
 

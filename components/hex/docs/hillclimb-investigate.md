@@ -48,9 +48,10 @@ Refused:
 <!-- not run: begin -->
 | question | why | what works instead |
 |---|---|---|
-| would another start have caught the rain | an analysis carries no rain to judge the starts by | none |
+| would another start have caught the rain | no question of this kind has been run from start to finish yet | What caused the rain there can be asked: its amount is measured (`--measure rain_box`) |
 | what caused the temperature | the 3 h gradient it needs missed its check (the model answered 0.66 of what it predicts, and 0.7 to 1.3 is needed) | none |
-| what caused the wind | the one that was run (20 Dec 2026) was judged by the strongest wind in the circle, which is one point of the map, and its answer did not say what the edits did to the wind around it | About a low it can be asked |
+| what caused the strongest wind | the one that was run (20 Dec 2026) was judged by the strongest wind in the circle, which is one point of the map, and its answer did not say what the edits did to the wind around it | About a low it can be asked |
+| what caused the wind | it is judged by the mean 10 m wind speed in the circle, and no such question has been run from start to finish yet | About a low it can be asked |
 | would another start have caught the wind | no question of this kind has been run from start to finish yet | About a low it can be asked |
 | would another start have caught the temperature | no question of this kind has been run from start to finish yet | About a low it can be asked |
 | any question about a high | no question of this kind has been run from start to finish yet | `woof hex sensitivity --suite gfs_v17` takes the gradient of the surface pressure in a named circle |
@@ -79,6 +80,14 @@ The playbook is data: `woof/hex/data/hillclimb/investigate-playbook.v1.json`. It
 No language model is involved. What the planner read from the question's words is in the plan's `question.parsed`, and what it
 assumed is in `question.assumed`. Correct either with a flag (`--at LAT,LON`, `--lead-h H`, `--measure M`, `--kind K`)
 before approving.
+
+A place in the question is looked up in a table of states, provinces, countries, seas and larger cities; the smallest one
+named wins, a city before its state. A place that is not in the table is not guessed: nothing is planned, and the command asks
+for `--at LAT,LON`. A question about a storm's track, a front or the timing of something is refused too, since no measure
+describes those yet.
+
+A question about a low or a high that names no place takes the one whose pressure at the lead differs most from the
+analysis. With "deepest low" or "strongest high" it takes the deepest or strongest one of the forecast.
 
 | kind | template | experiment | the test stated before it runs |
 |---|---|---|---|
@@ -136,6 +145,7 @@ quantity, in no more card memory than this card has. Any other is refused before
 | `param-grad` | 120 km | `theta_m` | 24 minutes | 30,000 MiB | 2 steps at 120 km on a 32 GB card, 20 Dec 2026 |
 | `param-grad` | 120 km | `theta` | 24 minutes | 30,000 MiB | 2 steps at 120 km on a 32 GB card, 20 Dec 2026 |
 | `param-grad` | 120 km | `qv` | 24 minutes | 30,000 MiB | 2 steps at 120 km on a 32 GB card, 20 Dec 2026 |
+| `sensitivity` | 240 km | `ps` | 3 h | 15,000 MiB | 9 steps at 240 km on a 16 GB card, 20 Dec 2026 |
 <!-- gradient windows: end -->
 
 A question takes its gradient on the 120 km mesh. One about a low asks the gradient of `ps`, one about
@@ -258,11 +268,20 @@ refused.
 
 ## Truth
 
+A question judged by an analysis is refused while planning when the hour it ends at has none yet; the refusal names the
+newest `--cycle` that can be judged. A forecast question runs for an hour ahead, and compares nothing.
+
 The truth for a low's depth is the GFS analysis, and for a start comparison also the IFS analysis, both valid at the
 lead. Each is built on the same 60 km mesh through the same init stage. Its mean sea-level pressure is diagnosed
 exactly as a forecast frame's (woof.hex.storm_tracker's reduction), so forecast and truth are compared alike.
 
 A GFS analysis is closer to a GFS start than to another centre's, and the report says so.
+
+An analysis carries no rain. The truth for a question about rain and other starts is the rain that fell: NOAA's MRMS
+hourly radar and gauge rain at 0.01 degree, over the contiguous United States. Its hours are summed and averaged over
+the mesh's cells, so a forecast's rain and the rain that fell are means over the same cells. Where no radar sees, MRMS
+fills in from gauges and from a short model forecast; those pixels are left out. A place of which radars saw less than
+95 % in every hour is refused before any forecast runs.
 
 ## Agent tools
 
@@ -280,6 +299,8 @@ bash examples/investigate/quickstart.sh DIR
 The script makes a virtual environment, runs `pip install "recast-woof[gpu]"`, `woof hex doctor`,
 `woof fetch-geog`, and one `woof hex ask`. It writes each stage's seconds to `DIR/quickstart-times.log`.
 
-One 32 GB card runs every question that can be asked. The 60 km forecast asks for 31,600 MiB of it, so a plan for a smaller card is refused.
+One 32 GB card runs every question that can be asked. The 60 km forecast asks for 28,900 MiB of it. A smaller card with 20,500 MiB free takes the
+120 km forecast, and the plan says so; a smaller one still is refused. "What caused this" about a low takes its gradient on the
+240 km mesh there, for direction only; about rain it is refused, because the rain's window has run in 30,000 MiB and no less.
 A 30 km case needs two cards. The measured times are in the record of the
 release that ships this.

@@ -43,18 +43,22 @@ def test_receipt_records_stage_outcomes_and_restores_environment(tmp_path, monke
         return run
 
     monkeypatch.setattr(door, "_RUNNERS", {name: runner(name) for name in door.STAGES})
-    if failure in ("refusal", "exception"):
-        with pytest.raises((MpasPortError, RuntimeError)):
+    # The forecast is whole: a program that only draws, failing or refused, leaves the run a success that names what is
+    # missing (woof.hex.drawing_programs). A fault of the door itself is still raised.
+    undrawn = failure in ("returncode", "refusal")
+    if failure == "exception":
+        with pytest.raises(RuntimeError):
             door.run_regional(args)
     else:
-        assert door.run_regional(args) == (1 if failure else 0)
+        assert door.run_regional(args) == 0
     receipt = json.loads((args.work_dir / "regional-receipt.json").read_text())
     assert receipt["mesh"] == mesh
-    assert receipt["outcome"] == ("refused" if failure == "refusal" else "failed" if failure else "done")
+    assert receipt["outcome"] == ("failed" if failure == "exception" else "done")
+    assert bool(receipt.get("products_missing")) == undrawn
     assert receipt["seconds"] >= 0 and receipt["finished_utc"] >= receipt["started_utc"]
     assert seen == list(door.STAGES)
     for name, stage in receipt["stages"].items():
-        assert stage["outcome"] == ("failed" if failure and name == "products" else "done")
+        assert stage["outcome"] == ("failed" if failure and name == "products" else "done"), name
         assert stage["seconds"] >= 0 and stage["finished_utc"] >= stage["started_utc"]
     if failure not in ("refusal", "exception"):
         assert receipt["products"]["counts"]["rendered"] == 4
@@ -244,6 +248,11 @@ def test_a_producer_suite_takes_its_producers_boundaries_and_the_measured_levels
     argv = seen[0]
     assert argv[argv.index("--nfglevels") + 1] == "39"
     assert argv[argv.index("--physics-suite") + 1] == "hrrrv5"
+    # Noah in place of RUC is the start's word alone: the boundaries carry no soil and take no --physics.
+    value["forecast_args"] = [*value["forecast_args"], "--forecast-arg=--physics=config_lsm_scheme=sf_noah"]
+    assert door._init_suite_argv(value) == ["--physics-suite", "hrrrv5", "--physics", "config_lsm_scheme=sf_noah"]
+    door._stage_lbc(args, value, status=None)
+    assert "--physics" not in seen[1] and seen[1][seen[1].index("--physics-suite") + 1] == "hrrrv5"
 
 
 def test_an_mpas_a_suite_keeps_the_v842_boundaries(tmp_path, monkeypatch):
@@ -441,3 +450,51 @@ def test_namelist_step_other_than_the_row_step_runs_with_one_line(tmp_path):
     line = door.namelist_step_note(str(namelist), 18.0)
     assert line and "runs at 15 s" in line
     assert door.namelist_step_note(str(namelist), 15.0) is None
+
+
+def test_the_plan_shows_what_runs_and_not_the_template(tmp_path, capsys):
+    """0.7.13 opened the plan of a 3 km, 150 km, 1 h region with point-937m, 937.5 m, 100 km and 3 h."""
+    from woof.hex.cli import main
+
+    assert main(["regional", "--point", "32.5,-90", "--fine-dx-m", "3000", "--radius-km", "150", "--source", "hrrr",
+                 "--cycle", "2026-11-30T18", "--hours", "1", "--stage", "plan", "--work-dir", str(tmp_path / "run")]) == 0
+    said = capsys.readouterr()
+    row = json.loads(said.out[said.out.index("{"):])["row"]
+    assert (row["id"], row["fine_dx_m"], row["radius_km"], row["hours"]) == ("point-3000m", 3000.0, 150.0, 1)
+    assert row["template"] == "point-937m"
+    line = next(text for text in said.err.splitlines() if text.startswith("woof hex regional: 3 km cells"))
+    assert "to 150 km from 32.50N 90.00W" in line and "1 h from hrrr 2026-11-30T18" in line
+
+
+def test_a_region_runs_any_length_and_reads_the_next_posted_hour_past_its_end(tmp_path):
+    """0.7.13 refused every region that was not a whole number of hours ("--hours 6.5 is not a whole number of hours of
+    at least 1 ..."), so no 30 or 90 minute nowcast, though a run that ends between two posted hours already reads the
+    next one (boundary_span) and the forecast interpolates its edges to its end."""
+    value = _gfs_region(tmp_path, "2026-10-07T18", 0, 6.5)
+    assert value["hours"] == 6.5 and value["stop_time"] == "2026-10-08_00:30:00"
+    assert (value["boundary_interval_hours"], value["boundary_hours"]) == (1, 7)
+    assert value["boundary_stop_time"] == "2026-10-08_01:00:00"
+    # The row's hourly frames do not divide 6.5 h: every 30 minutes, so the last frame is the run's end.
+    assert value["history_every_minutes"] == 30
+    assert door._series_hours(value) == (0, 7)
+    half = _gfs_region(tmp_path, "2026-10-07T18", 3, 0.5)
+    assert (half["hours"], half["boundary_hours"], half["history_every_minutes"]) == (0.5, 1, 30)
+    assert (half["start_time"], half["stop_time"]) == ("2026-10-07_21:00:00", "2026-10-07_21:30:00")
+    assert door._series_hours(half) == (3, 4)
+    # A whole number of hours plans as before; a caller's own cadence is the caller's.
+    whole = _gfs_region(tmp_path, "2026-10-07T18", 0, 6)
+    assert type(whole["hours"]) is int and whole["hours"] == 6 and whole["history_every_minutes"] == 60
+    assert _gfs_region(tmp_path, "2026-10-07T18", 0, 1.5, "--history-every-minutes", "45")[
+        "history_every_minutes"] == 45
+    for bad in ("0", "-1"):
+        with pytest.raises(door.RegionalRefusal, match="not a positive length"):
+            door.plan(build_parser().parse_args([
+                "regional", "--point=-5.5,18.5", "--cycle", "2026-10-07T18", "--source", "gfs", f"--hours={bad}",
+                "--work-dir", str(tmp_path / "run")]))
+
+
+def test_history_cadence_divides_the_run_when_the_caller_names_none():
+    assert door.history_cadence(1.5, None, 60) == 30
+    assert door.history_cadence(0.75, None, 60) == 15
+    assert door.history_cadence(6, None, 60) == 60
+    assert door.history_cadence(1.5, 20, 60) == 20

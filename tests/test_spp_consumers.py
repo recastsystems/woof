@@ -219,7 +219,12 @@ def test_spp_specializations_leave_default_compiler_sources_frozen():
             # (glibc tgammaf, as gfortran runs WRF 4.6.1) and rewords the header
             # comment; the default #else arm is the retained code (default A071
             # history byte-identical before and after). Previously 70411140.
-            "gf": "c3ef8af833e67ae643be5ac9673ef92b0f90395beb46eb44973ca8735929ec65",
+            # RE-PINNED for 3.0.20: the GF_CLOSED_BUDGET arms (correct-mode GF1), off in the
+            # default string.  Was c3ef8af8.
+            # RE-PINNED for 3.0.20: its level searches end by their own condition, the same answer
+            # (tools/kernel_lane_exits.py), and a GF_CLOSED_BUDGET arm, off here.  Was ad511c28.
+            # RE-PINNED for 3.1: the closure's vapour as the layer gets it, under GF_CLOSED_BUDGET, off here.  Was cde194bc.
+            "gf": "c71e3129ad45ba0682e6d159d311a00200a22305366e3aed58a0a5cdb32e8468",
             # Accepted staging adds source-selected GSD41 entry points.
             # This pins the actual default compiler string and checks that
             # constructing an SPP specialization leaves that string intact.
@@ -254,7 +259,9 @@ def test_spp_specializations_leave_default_compiler_sources_frozen():
             # default string (the PTX receipt is named in test_mp8_frozen).  Was 1c66fd27.
             # RE-PINNED for 3.0.18: correct-mode MY3 is under MYNN_FILL_HEAT_ONCE only, off in the
             # default string (the PTX receipt is named in test_mp8_frozen).  Was fcd2342f.
-            "mynn_pbl": 'be6497c7a130b11789f9e13edcf089cc13d40eff485dd52241598011ab3f8337',
+            # RE-PINNED for 3.0.20: its level searches end by their own condition, the same answer
+            # (tools/kernel_lane_exits.py).  Was be6497c7.
+            "mynn_pbl": '15b496fb49eedb453df28e0cb0b178a5d08b6acc1c03fbf36c6d8317bc02bd14',
             # Match test_mp8_frozen's accepted staging source: selectable
             # GSL WRF 3.9 stability solver plus explicitly rounded ordinary
             # mynn_table interpolation. The SPP construction remains inert
@@ -269,7 +276,9 @@ def test_spp_specializations_leave_default_compiler_sources_frozen():
             # defined (a fast ArWen door); synchronized with
             # test_mp8_frozen.FROZEN_MODULE_DIGESTS.  Previously a9abd502.
             # With pbl3d_opt's anisotropic branch, compiled in only under MYNN_SFCLAY_ANISO.
-            "mynn_surface": "4675ce1b40e497753318f966af9780b944ef2047f281e4a7471f30c5b73bf38e"}
+            # RE-PINNED, default compiled program unchanged: MYNN_SFCLAY_DX2D (off
+            # by default) reads one spacing per column. Previously 4675ce1b.
+            "mynn_surface": "a8828c3da94a4b3a8fe579a1708b9bf0ff56a7306642a9896f4aa394393b1c6e"}
     for name, pin in pins.items():
         baseline = module_source(name)
         assert hashlib.sha256(baseline.encode()).hexdigest() == pin

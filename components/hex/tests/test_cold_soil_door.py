@@ -155,7 +155,8 @@ def test_init_source_keeps_cold_soil_when_the_donor_cannot_serve(tmp_path, monke
         return
     assert src.run_init_source_command(args) == 0
     init_argv = captured[0]
-    assert init_argv[init_argv.index('--soil-remap') + 1] == 'off'
+    # the door is given no donor and keeps the source's soil on Noah itself; "off" is only ever the caller's word
+    assert init_argv[init_argv.index('--soil-remap') + 1] == 'auto'
     assert '--soil-donor' not in init_argv
     receipt = json.loads((tmp_path / 'init-source-receipt.json').read_text())
     assert receipt['cold_soil_remap_off']

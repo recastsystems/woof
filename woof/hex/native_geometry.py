@@ -181,6 +181,16 @@ def scientific_identity(request, manifest, request_path, original_request=None):
     return {'request': walk(request), 'manifest': walk(manifest)}
 
 
+def _labels(label, elapsed):
+    """Whether a frame's label, written in whole seconds, is that of ``elapsed`` seconds: the same whole second, or either
+    neighbour of a time between two.
+
+    THE BREAKAGE THIS PREVENTS (24 Dec 2026): a step of 22.5 s, the one the door names for a 3 km mesh and the one a run
+    that lost stability goes on with, writes its 10 minute map at 607.5 s; labelled 12:10:07 it was compared with the half
+    second and the forecast ended there."""
+    return label == elapsed if elapsed.denominator == 1 else abs(label - elapsed) < 1
+
+
 def seal(arrays, request_path, valid, step, *, original_request=None, bind_settings=True):
     """Qualify captured fixed mesh against original hashed Rust transport words.
 
@@ -193,7 +203,7 @@ def seal(arrays, request_path, valid, step, *, original_request=None, bind_setti
     start = datetime.strptime(request['start'], CLOCK)
     when = datetime.strptime(valid, CLOCK)
     if (not isinstance(step, int) or not 0 <= step <= request['steps'] or
-            Fraction(str((when-start).total_seconds())) != step * Fraction(request['dt']) or
+            not _labels(Fraction(str((when-start).total_seconds())), step * Fraction(request['dt'])) or
             when > datetime.strptime(request['stop'], CLOCK)):
         raise ValueError('native identity clock differs from the exact native request step')
     manifest_path = Path(request['pool_manifest'])

@@ -204,8 +204,8 @@ fn clean(v: &[f64]) -> Vec<f64> {
 }
 
 const ROUTE: [&str; 4] = ["NAM_CRAIN", "NAM_CFRZR", "NAM_CICEP", "NAM_CSNOW"];
-const TWO: [&str; 13] = ["SNOWNC", "GRAUPELNC", "RAINNC", "RAINC", "RAINSH", "T2", "PSFC", "TSK", "HGT",
-                         "NAM_CRAIN", "NAM_CFRZR", "NAM_CICEP", "NAM_CSNOW"];
+const TWO: [&str; 15] = ["SNOWNC", "GRAUPELNC", "RAINNC", "RAINC", "RAINSH", "T2", "PSFC", "TSK", "HGT",
+                         "NAM_CRAIN", "NAM_CFRZR", "NAM_CICEP", "NAM_CSNOW", "I_RAINNC", "I_RAINC"];
 const THREE: [&str; 8] = ["QRAIN", "QSNOW", "QGRAUP", "T", "P", "PB", "PH", "PHB"];
 /// wrf-core's constants (file.rs): its temperature and height above ground are made with them, bit for bit here.
 const P0: f64 = 100_000.0;
@@ -222,7 +222,9 @@ struct Inputs {
 
 impl Inputs {
     fn read(f: &WrfFile, path: &Path, ti: usize, n: usize) -> Result<Self, String> {
-        let two = crate::input::read_whole(f, path, ti, &TWO)?;
+        let mut two = crate::input::read_whole(f, path, ti, &TWO)?;
+        // Rain the run emptied into its bucket counters is part of its totals.
+        crate::input::refill_buckets(f, &mut two)?;
         let three = crate::input::read_whole(f, path, ti, &THREE)?;
         Ok(Self { two, three, n })
     }
@@ -365,7 +367,11 @@ pub fn typed_split(dp: f64, frozen: f64, flags: [f32; 4], cold: bool) -> [f64; 4
     }
     let [ra, zr, ip, sn] = flags.map(|f| f >= 0.5);
     let fz = || if frozen.is_finite() { frozen.clamp(0.0, dp) } else { f64::NAN };
-    if zr {
+    // Freezing rain with snow is the mix of freezing air: its frozen water is snow.
+    if zr && sn && frozen.is_finite() {
+        let f = fz();
+        [0.0, dp - f, 0.0, f]
+    } else if zr {
         [0.0, dp, 0.0, 0.0]
     } else if ip {
         [0.0, 0.0, dp, 0.0]
@@ -380,6 +386,30 @@ pub fn typed_split(dp: f64, frozen: f64, flags: [f32; 4], cold: bool) -> [f64; 4
         let f = fz();
         if cold { [0.0, dp - f, 0.0, f] } else { [dp - f, 0.0, 0.0, f] }
     }
+}
+
+/// [`typed_split`] for a run typed from its hydrometeors whose frozen water is the microphysics' own counters
+/// (SNOWNC + GRAUPELNC at the lowest level): an interval that ends in freezing rain or rain gives that frozen water,
+/// held to 0..dp, to sleet and the rest to the end's type. A run with its own type (the NAM route, whose SNOWNC holds
+/// frozen water that melts on the way down) and a history without the snow counter keep [`typed_split`].
+/// THE BREAKAGE THIS PREVENTS (21 Dec 2026): an interval that ended in freezing rain gave it all its water, so on frames
+/// hours apart the sleet before the change left the 10:1 map (gpuwm-hex's 60 km run of 5 Jan 2025 at Louisville, the
+/// same rule: 1.85 in of ice fell 00-03Z under a 03Z of freezing rain, and the 10:1 total read 14.9 in on 3-hourly
+/// frames against 33.3 on hourly ones). The ice is sleet: on the 10:1 map, never on Kuchera.
+pub fn typed_split_keeping_ice(dp: f64, frozen: f64, flags: [f32; 4], cold: bool) -> [f64; 4] {
+    let [ra, zr, ip, sn] = flags.map(|f| f >= 0.5);
+    let valid = dp.is_finite() && dp > 0.0 && !flags.iter().any(|f| f.is_nan()) && frozen.is_finite();
+    if valid && !sn && (zr || (ra && !ip)) {
+        let f = frozen.clamp(0.0, dp);
+        return if zr { [0.0, dp - f, f, 0.0] } else { [dp - f, 0.0, f, 0.0] };
+    }
+    typed_split(dp, frozen, flags, cold)
+}
+
+/// rw-wrfbatch `ptype_series::frozen_that_lands`, the same rule: no frozen water where the 2 m air is 3 C or more at the
+/// interval's end (hail and melting graupel are rain); an unknown counter stays unknown.
+pub fn frozen_that_lands(frozen: f64, t2_k: f64) -> f64 {
+    if frozen.is_finite() && t2_k >= rustwx_calc::ptype::NO_ICE_AT_K { 0.0 } else { frozen }
 }
 
 /// rw-wrfbatch `ptype_series::flux_frozen_fraction`, the same rule: the frozen share of the lowest level's fall flux,
@@ -441,8 +471,12 @@ fn stamp(path: &Path) -> Option<String> {
         if modified.elapsed().map(|e| e < std::time::Duration::from_millis(200)).unwrap_or(true) {
             return None;
         }
-        Some(format!("{}\u{0}{}\u{0}{}.{}\u{0}{}.{}\u{0}{}\u{0}{}", canonical.display(), m.len(), m.mtime(), m.mtime_nsec(),
-                     m.ctime(), m.ctime_nsec(), m.dev(), m.ino()))
+        // Not the change time: a hard link made to a frame moves it and leaves the frame as it is. THE BREAKAGE THIS
+        // PREVENTS (gpuwm-hex 0.7.15): the products pass links each frame into its cache while the columns are written,
+        // so every frame added the run up from its start again, 47 s in place of 32 for 13 frames, growing with the
+        // square of the run's length.
+        Some(format!("{}\u{0}{}\u{0}{}.{}\u{0}{}\u{0}{}", canonical.display(), m.len(), m.mtime(), m.mtime_nsec(),
+                     m.dev(), m.ino()))
     }
     #[cfg(not(unix))]
     {
@@ -480,7 +514,7 @@ fn memo_path(records: &[(i64, PathBuf, usize)], reference: Option<i64>) -> Optio
     let first = records.first()?.1.clone();
     let name = first.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let prefix = name.get(..11).unwrap_or(name);
-    let key = format!("typed-totals-v4-typed\u{0}{}\u{0}{prefix}\u{0}{reference:?}", first.parent().map(|p| p.display().to_string()).unwrap_or_default());
+    let key = format!("typed-totals-v6-typed\u{0}{}\u{0}{prefix}\u{0}{reference:?}", first.parent().map(|p| p.display().to_string()).unwrap_or_default());
     let digest: String = Sha256::digest(key.as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect();
     Some(memo_root()?.join(format!("{digest}.memo")))
 }
@@ -601,6 +635,8 @@ fn added_up(frame: &Path, ti: usize, n: usize) -> Result<(Vec<Vec<f32>>, Source,
                 let qg = if inp.has("QGRAUP") { Some(inp.lowest("QGRAUP")?) } else { None };
                 Some(flux_frozen_fraction(inp.lowest("QRAIN")?, inp.lowest("QSNOW")?, qg, &t2))
             };
+            // The microphysics' own counters and a type from the hydrometeors: ice under freezing rain is sleet.
+            let keep_ice = flux_share.is_none() && !ROUTE.iter().all(|v| inp.has(v));
             let before = acc[0].clone();
             for i in 0..n {
                 // COUNTER WOBBLE: a float32 step down of a counter is no change, not a reset.
@@ -610,8 +646,10 @@ fn added_up(frame: &Path, ti: usize, n: usize) -> Result<(Vec<Vec<f32>>, Source,
                     Some(q) => if dp >= 0.0 { dp * q[i] as f64 } else { f64::NAN },
                     None => if dfz >= 0.0 { dfz } else { f64::NAN },
                 };
+                let fz = frozen_that_lands(fz, t2[i]);
                 let cold = t2[i].is_finite() && t2[i] <= 273.15;
-                let [ra, zr, ip, sn] = typed_split(dp, fz, [flags[0][i], flags[1][i], flags[2][i], flags[3][i]], cold);
+                let types = [flags[0][i], flags[1][i], flags[2][i], flags[3][i]];
+                let [ra, zr, ip, sn] = if keep_ice { typed_split_keeping_ice(dp, fz, types, cold) } else { typed_split(dp, fz, types, cold) };
                 for (k, add) in [sn, ip, zr, ra].into_iter().enumerate() {
                     acc[k][i] = (acc[k][i] as f64 + add) as f32;
                 }
@@ -679,6 +717,38 @@ mod tests {
         assert!(typed_split(-1.0, 3.0, [0.0, 0.0, 0.0, 1.0], false)[3].is_nan(), "a reset is no zero");
     }
 
+    /// rw-wrfbatch tests/winter_single.rs hail_under_a_warm_storm_is_rain, for the point forecast's copy.
+    #[test]
+    fn ice_that_lands_at_3_c_is_rain() {
+        assert_eq!(typed_split_keeping_ice(4.0, frozen_that_lands(3.0, f64::from(276.15f32)), [0.0; 4], false), [4.0, 0.0, 0.0, 0.0]);
+        assert_eq!(typed_split_keeping_ice(4.0, frozen_that_lands(3.0, 276.0), [0.0; 4], false), [1.0, 0.0, 0.0, 3.0]);
+        assert!(frozen_that_lands(f64::NAN, 290.0).is_nan() && frozen_that_lands(3.0, f64::NAN) == 3.0);
+    }
+
+    #[test]
+    fn typed_split_keeping_ice_is_the_renderers() {
+        for (dp, frozen, flags, cold) in [(48.5, 47.0, [0.0f32, 1.0, 0.0, 0.0], true), (48.5, 47.0, [1.0, 0.0, 0.0, 0.0], false),
+                                          (4.0, 9.0, [0.0, 1.0, 0.0, 0.0], true), (4.0, f64::NAN, [0.0, 1.0, 0.0, 0.0], true),
+                                          (4.0, 3.0, [1.0, 0.0, 0.0, 1.0], true), (4.0, 3.0, [0.0, 0.0, 0.0, 1.0], false)] {
+            let (a, b) = (typed_split_keeping_ice(dp, frozen, flags, cold),
+                          rw_wrfbatch_rule(dp, frozen, flags, cold));
+            assert_eq!(a, b, "{dp} {frozen} {flags:?} {cold}");
+        }
+        assert_eq!(typed_split_keeping_ice(48.5, 47.0, [0.0, 1.0, 0.0, 0.0], true), [0.0, 1.5, 47.0, 0.0]);
+    }
+
+    /// rw-wrfbatch's rule as its own test states it (rw-wrfbatch tests/winter_single.rs
+    /// an_interval_ending_in_freezing_rain_keeps_the_sleet_before_it).
+    fn rw_wrfbatch_rule(dp: f64, frozen: f64, flags: [f32; 4], cold: bool) -> [f64; 4] {
+        let [ra, zr, ip, sn] = flags.map(|f| f >= 0.5);
+        if frozen.is_finite() && (zr || (ra && !ip && !sn)) {
+            let f = frozen.clamp(0.0, dp);
+            if zr { [0.0, dp - f, f, 0.0] } else { [dp - f, 0.0, f, 0.0] }
+        } else {
+            typed_split(dp, frozen, flags, cold)
+        }
+    }
+
     #[test]
     fn counter_step_is_the_renderers() {
         // NAM-route grid 218 cell (41, 579), hours 27 and 28 of GFS 24 Nov 2026 00Z +60 h: RAINNC and RAINC as stored.
@@ -714,6 +784,24 @@ mod tests {
         assert!(named_after(p, until));
         assert!(!named_after(Path::new("/x/wrfout_d01_2025-01-05_13:00:00"), until));
         assert!(!named_after(Path::new("/x/wrfout_d01_2025-01-05_12_45_00"), until));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_made_to_a_frame_keeps_the_running_total_and_a_rewrite_does_not() {
+        let dir = std::env::temp_dir().join(format!("typed-stamp-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let frame = dir.join("wrfout_d01_2024-01-09_12_00_00");
+        let settle = || std::thread::sleep(std::time::Duration::from_millis(250));
+        std::fs::write(&frame, b"first").unwrap();
+        settle();
+        let first = stamp(&frame).unwrap();
+        std::fs::hard_link(&frame, dir.join("linked")).unwrap();
+        assert_eq!(stamp(&frame).unwrap(), first);
+        std::fs::write(&frame, b"other").unwrap();
+        settle();
+        assert_ne!(stamp(&frame).unwrap(), first);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

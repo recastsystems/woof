@@ -154,47 +154,60 @@ def register_cli(subparsers) -> argparse.ArgumentParser:
 
     register = commands.add_parser(
         "register", help="pin bands, fields and gates before opening output")
-    register.add_argument("spec", type=Path, metavar="SPEC.toml")
+    register.add_argument("spec", type=Path, metavar="SPEC.toml",
+                          help="the comparison spec: bands, fields, files and gates")
     register.add_argument("--output", type=Path, required=True,
-                          metavar="REGISTRATION.json")
+                          metavar="REGISTRATION.json",
+                          help="where the self-hashed registration is written")
     register.set_defaults(func=_register)
 
     score = commands.add_parser(
         "score", help="score a pre-registration and emit a self-hashed receipt")
-    score.add_argument("registration", type=Path, metavar="REGISTRATION.json")
+    score.add_argument("registration", type=Path, metavar="REGISTRATION.json",
+                       help="a registration from woof spectral register")
     score.add_argument("--output", type=Path, required=True,
-                       metavar="RECEIPT.json")
-    score.add_argument("--plot-dir", type=Path, default=None, metavar="DIR")
+                       metavar="RECEIPT.json",
+                       help="where the self-hashed receipt with the verdict is written")
+    score.add_argument("--plot-dir", type=Path, default=None, metavar="DIR",
+                       help="also draw the receipt's spectra into DIR, with a manifest.json")
     score.set_defaults(func=_score)
 
     run = commands.add_parser(
         "run", help="register first, then score, in one ordered invocation")
-    run.add_argument("spec", type=Path, metavar="SPEC.toml")
+    run.add_argument("spec", type=Path, metavar="SPEC.toml",
+                     help="the comparison spec: bands, fields, files and gates")
     run.add_argument("--registration", type=Path, required=True,
-                     metavar="REGISTRATION.json")
+                     metavar="REGISTRATION.json",
+                     help="where the registration is written, before any model output is opened")
     run.add_argument("--receipt", type=Path, required=True,
-                     metavar="RECEIPT.json")
-    run.add_argument("--plot-dir", type=Path, default=None, metavar="DIR")
+                     metavar="RECEIPT.json",
+                     help="where the self-hashed receipt with the verdict is written")
+    run.add_argument("--plot-dir", type=Path, default=None, metavar="DIR",
+                     help="also draw the receipt's spectra into DIR, with a manifest.json")
     run.set_defaults(func=_run)
 
     check = commands.add_parser(
         "check", help="validate receipt identity and optionally rehash inputs")
-    check.add_argument("receipt", type=Path, metavar="RECEIPT.json")
-    check.add_argument("--rehash-inputs", action="store_true")
+    check.add_argument("receipt", type=Path, metavar="RECEIPT.json", help="the spectral receipt to validate")
+    check.add_argument("--rehash-inputs", action="store_true",
+                       help="also rehash the input files the receipt names")
     check.set_defaults(func=_check)
 
     plot = commands.add_parser(
         "plot", help="render receipt-bound evidence without reopening output")
-    plot.add_argument("receipt", type=Path, metavar="RECEIPT.json")
-    plot.add_argument("--output-dir", type=Path, required=True, metavar="DIR")
+    plot.add_argument("receipt", type=Path, metavar="RECEIPT.json", help="the spectral receipt to draw")
+    plot.add_argument("--output-dir", type=Path, required=True, metavar="DIR",
+                      help="folder for the plots and their manifest.json")
     plot.set_defaults(func=_plot)
 
     cross_box = commands.add_parser(
         "cross-box",
         help="compare two boxes' receipts by value under the declared "
              "tolerance, not by hash")
-    cross_box.add_argument("receipt", type=Path, metavar="RECEIPT.json")
-    cross_box.add_argument("other", type=Path, metavar="OTHER-RECEIPT.json")
+    cross_box.add_argument("receipt", type=Path, metavar="RECEIPT.json",
+                           help="the first box's spectral receipt")
+    cross_box.add_argument("other", type=Path, metavar="OTHER-RECEIPT.json",
+                           help="the second box's spectral receipt")
     cross_box.add_argument(
         "--tolerance", type=nonnegative_float, default=None,
         help="override the declared tolerance "

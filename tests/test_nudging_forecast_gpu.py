@@ -1,10 +1,11 @@
 """Independent checks of WRF masks and persistent cadence on the GPU."""
-import os
 from types import SimpleNamespace
 import numpy as np
 import pytest
 
-pytestmark = pytest.mark.skipif(os.environ.get('WOOF_DOWNSCALE_GPU_TEST') != '1', reason='explicit GPU pool lease required')
+from conftest import requires_gpu
+
+pytestmark = [pytest.mark.gpu, requires_gpu]
 
 
 @pytest.mark.parametrize('mode,expected', [('grid',[0.,0.,.1,1.]), ('spectral',[0.,0.,1.,1.])])

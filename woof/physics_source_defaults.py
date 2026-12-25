@@ -1,6 +1,8 @@
 """Explicit scheme-generation defaults at named configuration doors."""
 from __future__ import annotations
 
+import copy
+import functools
 import json
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -12,7 +14,7 @@ REQUEST_DEFAULTS = Path(__file__).with_name("data") / "physics_sources" / "reque
 # Only runtime selectors with no stock-WRF namelist spelling belong
 # here. A comment carries their explicit values without adding a WRF key.
 PHYSICS_SELECTOR_VALUES = {
-    "solar_generation": ("wrf_480", "wrf_461"),
+    "solar_generation": ("almanac", "wrf_480", "wrf_461"),
     "ysu_version": ("wrf_480", "wrf_461"),
     "shinhong_version": ("wrf_480", "wrf_461"),
     "tempo_version": ("v3.2.5", "v3.0.3"),
@@ -24,7 +26,7 @@ PHYSICS_SELECTOR_VALUES = {
     "thompson_fork_snow_fall": ("blend", "wrf_39_noaa"),
     "mynn_sfclay_variant": ("wrf_461", "gsl_wrf39"),
     "terrain_clock": ("measured", "pinned", "local_face"),
-    "diff_6th_form": ("wrf_461", "noaa_wrf39"),
+    "diff_6th_form": ("wrf_461", "noaa_wrf39", "wrf_461_whole_step"),
     "upper_wind_limiter_form": ("wrf_461", "noaa_wrf39"),
     "rrtmg_cloud_optics_form": ("wrf_461", "noaa_wrf39"),
     "bl_mynn_version": ("wrf_461", "wrf_471", "wrf_480", "gsd_41"),
@@ -42,6 +44,12 @@ PHYSICS_SELECTOR_VALUES = {
     # WRF 4.6.1's.  No WRF key spells it; a stock namelist imports the
     # stock form and a fork namelist the fork's (woof.namelist_import).
     "rrtmg_aer3_source": ("operational_fork", "wrf_461"),
+}
+#: Settings the comment also carries, only where WRF's own keys read back as another value.
+#: THE BREAKAGE THIS PREVENTS: mp28_aerosol_source = "analysis" alone (without use_rap_aero_icbc, which adds WRF's
+#: monthly surface emission) has no WRF spelling, so the HRRR route refused to write its files and advised "auto".
+CARRIED_SETTING_VALUES = {
+    "mp28_aerosol_source": ("auto", "climatology", "synthetic", "analysis"),
 }
 _SELECTOR_MARKER = "! gpuwm-physics-selectors-v1:"
 
@@ -73,9 +81,10 @@ def _validate_physics_selectors(settings: dict) -> dict:
                     f"invalid physics selector comment value for {key}: "
                     f"{value!r} (a correct-mode key takes true or false)")
             continue
-        if key not in PHYSICS_SELECTOR_VALUES:
+        allowed = PHYSICS_SELECTOR_VALUES.get(key) or CARRIED_SETTING_VALUES.get(key)
+        if allowed is None:
             raise ValueError(f"unknown physics selector comment key {key!r}")
-        if type(value) is not str or value not in PHYSICS_SELECTOR_VALUES[key]:
+        if type(value) is not str or value not in allowed:
             raise ValueError(f"invalid physics selector comment value for {key}: {value!r}")
     return settings
 
@@ -124,10 +133,23 @@ def with_physics_selector_comment(text: str, settings: dict) -> str:
             + "\n" + text)
 
 
+@functools.lru_cache(maxsize=4)
+def _request_document(path: str, mtime_ns: int, size: int) -> dict:
+    """The request-default table, parsed once per version of the file.
+
+    A plan review asked it about 15,000 times (every suite against every
+    source for the help notes and the route blockers), and the parse was
+    15 of the 34 s the fit page waited for one HRRR draft.  Keyed on the
+    file's modification time and size, so an edited table is read again.
+    """
+    return tomllib.loads(Path(path).read_text(encoding="utf-8"))
+
+
 def _request_defaults(selector: str, value: str | None, *, scope="defaults") -> dict:
     if value is None:
         return {}
-    document = tomllib.loads(REQUEST_DEFAULTS.read_text(encoding="utf-8"))
+    stat = REQUEST_DEFAULTS.stat()
+    document = _request_document(str(REQUEST_DEFAULTS), stat.st_mtime_ns, stat.st_size)
     if document.get("schema") != "gpuwm-physics-request-defaults-v1":
         raise ValueError("unknown physics request-default schema")
     selected = {}
@@ -139,7 +161,8 @@ def _request_defaults(selector: str, value: str | None, *, scope="defaults") -> 
             if key in selected and selected[key] != setting:
                 raise ValueError(f"conflicting physics request default for {key}")
             selected[key] = setting
-    return selected
+    # A copy: the parsed table is shared by every later call.
+    return copy.deepcopy(selected)
 
 
 def namelist_physics_defaults(path) -> dict:
@@ -178,6 +201,63 @@ def suite_physics_defaults(profile: str | None) -> dict:
     return _request_defaults("physics_profiles", str(canonical_template_id(profile)))
 
 
+def _suite_setting_readers() -> dict:
+    """Which schemes read each suite setting the loader refuses under others,
+    asked of a run's resolved schemes (``validate_radiation_driver_options``
+    and its neighbours give the same answers as refusals)."""
+    from woof.config import (KEPS_PBL_SCHEME, RRTMG_VARIANT_LEGACY,
+                              carries_aerosol_numbers, radiation_scheme_ids)
+
+    def rrtmg_shortwave(run):
+        return int(radiation_scheme_ids(run)[1]) == 4
+
+    def pbl_top_level(run):
+        return int(run.bl_pbl_physics) not in (0, KEPS_PBL_SCHEME)
+
+    def thompson_aerosol_optics(run):
+        # Chemistry's own aerosol feedback and a prescribed smoke file replace it.
+        return (rrtmg_shortwave(run) and run.ra_rrtmg_variant == RRTMG_VARIANT_LEGACY
+                and carries_aerosol_numbers(run.mp_physics)
+                and not run.aer_ra_feedback and not run.rrtmg_smoke_manifest)
+
+    def legacy_rrtmg(run):
+        # The fork's cloud wrapper exists only on the legacy RRTMG path.
+        return (4 in tuple(int(x) for x in radiation_scheme_ids(run))
+                and run.ra_rrtmg_variant == RRTMG_VARIANT_LEGACY)
+
+    return {"swint_opt": rrtmg_shortwave, "gwd_opt": pbl_top_level,
+            "alb_sol": lambda run: int(radiation_scheme_ids(run)[1]) != 0,
+            "rrtmg_cloud_optics_form": legacy_rrtmg,
+            "aer_opt": thompson_aerosol_optics,
+            "sf_lake_physics": lambda run: int(run.sf_surface_physics) in (1, 2, 3, 4),
+            "fractional_seaice": lambda run: int(run.sf_surface_physics) == 3,
+            "seaice_threshold": lambda run: int(run.sf_surface_physics) == 3,
+            "mosaic_lu": lambda run: int(run.sf_surface_physics) == 3,
+            "mosaic_soil": lambda run: int(run.sf_surface_physics) == 3,
+            # Judged on Grell-Freitas; Grell 3D, which reads it too, keeps its mean.
+            "clos_choice": lambda run: int(run.cu_physics) == 3}
+
+
+def suite_setting_is_read(key: str, settings: dict) -> bool:
+    """Whether the schemes ``settings`` resolves to read the suite setting
+    ``key``.  A suite default follows the schemes: the HRRR suite with another
+    shortwave named on it kept ``swint_opt = 1``, which only RRTMG's direct
+    beam can feed, and the loader refused the mix."""
+    reader = _suite_setting_readers().get(key)
+    if reader is None:
+        return True
+    from types import SimpleNamespace
+    from woof.config import RunConfig
+    values = {name: field.default for name, field in RunConfig.__dataclass_fields__.items()}
+    values.update({name: value for name, value in settings.items() if value is not None})
+    return bool(reader(SimpleNamespace(**values)))
+
+
+def suite_settings_with_readers() -> tuple[str, ...]:
+    """The suite settings a mix can put out of use."""
+    return tuple(_suite_setting_readers())
+
+
 def suite_snow_note(profile: str | None, source: str | None, *, ruc_snow,
                     sf_surface_physics) -> str:
     """What ``woof domain`` says where the suite, not the source's recipe,
@@ -188,8 +268,8 @@ def suite_snow_note(profile: str | None, source: str | None, *, ruc_snow,
     if (chosen is None or ruc_snow != chosen or int(sf_surface_physics or 0) != 3
             or recipe_physics_defaults(source).get("ruc_snow") == chosen):
         return ""
-    return (f'snow on land runs HRRR\'s scheme (ruc_snow = "{chosen}"), this '
-            "suite's default from every start since WOOF 1.2.10; "
+    return (f'snow on land runs HRRR\'s scheme (ruc_snow = "{chosen}"), every '
+            "RUC suite's default from every start; "
             'ruc_snow = "wrf_461" in the file brings back WRF 4.6.1\'s')
 
 
@@ -198,7 +278,14 @@ def suite_snow_note(profile: str | None, source: str | None, *, ruc_snow,
 #: and woof.config refuses it under any other scheme, so filling it
 #: there made every Noah-MP suite on an hrrr recipe refuse its own
 #: emission ("usemonalb/rdlai2d are implemented by the Noah LSM ...").
-LAND_SCOPED_RECIPE_SETTINGS = {"rdlai2d": (2, 3), "usemonalb": (2, 3)}
+#: The RUC land settings a source states (HRRR's snow, irrigation, soil and
+#: 2 m diagnostic, the air cold start) are read by RUC (3) alone
+#: (woof.written_settings' readers), so a Noah, Noah-MP or slab suite on an
+#: hrrr start was handed them and told they were not used.
+RUC_LAND_SETTINGS = ("ruc_2m_diagnostic", "ruc_irrigation", "ruc_qvg_cold_start",
+                     "ruc_snow", "ruc_snow_closure", "ruc_soilprop")
+LAND_SCOPED_RECIPE_SETTINGS = {"rdlai2d": (2, 3), "usemonalb": (2, 3),
+                               **dict.fromkeys(RUC_LAND_SETTINGS, (3,))}
 
 #: Recipe settings only some microphysics schemes read, with those schemes.
 #: The operational fork's Thompson generation exists for the aerosol-aware
@@ -457,6 +544,16 @@ def recipe_root_defaults(source: str | None) -> dict:
         return {}
     from woof.source_adapters import get_source_adapter
     return _request_defaults("recipe_sources", get_source_adapter(source).source_id,
+                             scope="root_defaults")
+
+
+def suite_root_defaults(profile: str | None) -> dict:
+    """The root settings an authoring door writes for a named suite from any
+    source (its row's ``[request.root_defaults]``), else nothing."""
+    if profile is None:
+        return {}
+    from woof.physics_registry import canonical_template_id
+    return _request_defaults("physics_profiles", str(canonical_template_id(profile)),
                              scope="root_defaults")
 
 

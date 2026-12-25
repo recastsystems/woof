@@ -33,9 +33,9 @@ from woof.explain import layered
 #: exact inventory its fail-closed bridge selects; see
 #: ``tools/grib1_bridge/src/bin/{gfs,hrrr}_grib2_bridge.rs``.
 CERTIFIED_RECORD_BARS = {
-    #: 21 pressure levels x {HGT, TMP, RH, UGRD, VGRD} + 11
-    #: surface/near-surface + 8 soil-layer records.
-    "gfs": 124,
+    #: 21 pressure levels x {HGT, TMP, RH, UGRD, VGRD} and the five
+    #: condensate masses + 13 surface/near-surface + 8 soil-layer records.
+    "gfs": 231,
     #: 11 hybrid fields on all 50 levels + 11 surface/near-surface.
     "hrrr-atmosphere": 561,
     #: The same selection with the analyzed aerosol number pair
@@ -120,7 +120,7 @@ def resolve_bar(kind: str, derived: int | None, *,
     a known function of the request itself rather than a fixed number.
     The GFS selection is the case: it takes five records per isobaric
     level, so a run that asks for a model top above 100 hPa fetches a
-    longer ladder and legitimately expects more than 124 records.  The
+    longer ladder and legitimately expects more than 231 records.  The
     tripwire still fires -- it is simply aimed at the count this
     request's ladder implies, not at the count the default ladder
     implies, which would otherwise refuse every deeper top as an

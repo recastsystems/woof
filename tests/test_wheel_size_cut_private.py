@@ -26,3 +26,16 @@ def test_early_cut_hook_returns_before_expensive_gates(monkeypatch, code):
     assert (result is None) == (code == 0)
     if code:
         assert "oversize.whl is 100000001 bytes" in result["red"][0]
+
+
+@private_input("tools/release/cut/wheel_size_gate.py")
+def test_the_battery_is_red_on_a_kernel_distribution_that_is_too_large(monkeypatch):
+    from types import SimpleNamespace
+    from tools.release.cut import wheel_size_gate
+    answers = [SimpleNamespace(returncode=2, stdout=b"", stderr=b"gpuwm_kernels-1.whl is 104857601 bytes"),
+               SimpleNamespace(returncode=0, stdout=b'note\n[{"path": "/x/dist/gpuwm_kernels-1.whl", "bytes": 7}]\n', stderr=b"")]
+    monkeypatch.setattr(wheel_size_gate.remote, "ssh", lambda host, command, **keywords: answers.pop(0))
+    sizes, red = wheel_size_gate.companions("host", "python", "/owned/source", "/owned/size")
+    assert sizes == [] and "104857601 bytes" in red[0]
+    assert wheel_size_gate.companions("host", "python", "/owned/source", "/owned/size") == (
+        [{"file": "gpuwm_kernels-1.whl", "bytes": 7}], [])

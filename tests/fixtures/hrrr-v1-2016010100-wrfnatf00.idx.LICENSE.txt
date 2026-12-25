@@ -1,0 +1,3 @@
+Index (.idx) of a NOAA NCEP HRRR version 1 native-level file, public domain (US government work).
+Source: https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20160101/conus/hrrr.t00z.wrfnatf00.grib2.idx
+Archive: NOAA Open Data Dissemination (NODD) on AWS, as published; gzip-compressed, bytes otherwise unchanged.

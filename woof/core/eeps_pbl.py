@@ -79,24 +79,29 @@ EEPS_MINPEK = np.float32(1.0e-4)
 EEPS_MINPEP = np.float32(1.0e-7)
 
 
-def module_source(nz: int) -> str:
+def _defines(nz: int, air_density: bool) -> tuple:
+    """``air_density`` (woof.core.pbl_budget, GPUWM_PBL_AIR_DENSITY) mixes with the mass of each layer."""
+    return (("EEPS_NZ", int(nz)),) + ((("EEPS_AIR_MASS", 1),) if air_density else ())
+
+
+def module_source(nz: int, air_density: bool = False) -> str:
     """The same shared source assembly used by the runtime loader."""
     from woof.core.kernels import module_source_int_defines
-    return module_source_int_defines("eeps", (("EEPS_NZ", int(nz)),))
+    return module_source_int_defines("eeps", _defines(nz, air_density))
 
 
-def _module(device: int, nz: int):
+def _module(device: int, nz: int, air_density: bool = False):
     """Use the shared device-bound integer-tier loader and numerics policy."""
     import cupy as cp
     from woof.core.kernels import load_module_int_defines
     with cp.cuda.Device(device):
-        return load_module_int_defines("eeps", (("EEPS_NZ", int(nz)),))
+        return load_module_int_defines("eeps", _defines(nz, air_density))
 
 
-def _kernel(nz: int):
+def _kernel(nz: int, air_density: bool = False):
     import cupy as cp
 
-    return _module(cp.cuda.Device().id, int(nz)).get_function("eeps_column")
+    return _module(cp.cuda.Device().id, int(nz), bool(air_density)).get_function("eeps_column")
 
 
 def tile_columns(fn, columns: int) -> int:
@@ -134,7 +139,7 @@ def refuse_column_depth(nz: int) -> None:
 
 
 def eeps_step(columns, surface, carried, *, dt: float, first_step: bool,
-              kernel=None):
+              kernel=None, air_density: bool = False):
     """Run one EEPS call over every column; return the output dict.
 
     ``columns`` maps :data:`COLUMN_INPUTS` to bottom-up float32
@@ -175,7 +180,7 @@ def eeps_step(columns, surface, carried, *, dt: float, first_step: bool,
     out["pblh"] = cp.empty(shape, dtype=f32)
     out["kpbl"] = cp.empty(shape, dtype=cp.int32)
     status = cp.zeros(1, dtype=cp.uint32)
-    fn = kernel if kernel is not None else _kernel(nz)
+    fn = kernel if kernel is not None else _kernel(nz, air_density)
     tile = tile_columns(fn, n)
     workspace = cp.empty(eeps_workspace_floats(nz, tile), dtype=f32)
     args = (tuple(columns[name] for name in COLUMN_INPUTS)

@@ -57,8 +57,12 @@ _TRUE_STRINGS = ("yes", "true", ".true.", "1")
 
 def _raw_index(path) -> dict[str, str]:
     """Read an index file into a {lowercased key: unquoted value} dict."""
+    return _index_keys(Path(path).read_text())
+
+
+def _index_keys(text: str) -> dict[str, str]:
     out: dict[str, str] = {}
-    for raw in Path(path).read_text().splitlines():
+    for raw in text.splitlines():
         line = raw.split("#", 1)[0].strip()
         if not line or "=" not in line:
             continue
@@ -119,7 +123,12 @@ class GeogIndex:
 
 def parse_index(path) -> GeogIndex:
     """Parse a WPS_GEOG index file into a :class:`GeogIndex`."""
-    kv = _raw_index(path)
+    return parse_index_text(Path(path).read_text())
+
+
+def parse_index_text(text: str) -> GeogIndex:
+    """The same from the index's text."""
+    kv = _index_keys(text)
 
     def _f(key, default=None):
         return float(kv[key]) if key in kv else default
@@ -854,7 +863,8 @@ def seam_repaired_dataset(path, *, cache_root=None) -> Path:
         try:
             receipt = json.loads(
                 (home / "seam-repair.json").read_text(encoding="utf-8"))
-            if receipt.get("changed_pixels") and (target / "index").is_file():
+            if receipt.get("changed_pixels") and _whole_seam_copy(
+                    target, receipt.get("tiles_rewritten", ())):
                 _SEAM_REPAIRED[key] = target
                 _seam_note(f"{path.name}: {receipt['changed_pixels']} "
                            "pixel(s) of water, lake or ice on land in the "
@@ -946,6 +956,18 @@ def seam_repaired_dataset(path, *, cache_root=None) -> Path:
         "strip along 180 included)")
 
 
+def _whole_seam_copy(target: Path, rewritten) -> bool:
+    """Whether the copy at ``target`` still has its index and every rewritten
+    tile.
+
+    THE BREAKAGE THIS PREVENTS: a cleaner that clears files from the cache or
+    from the system temp folder takes the rewritten tiles and can leave the
+    index; the copy was then read as it lay, and a domain that reaches 180
+    degrees stopped with "has unexplained fill at source index" on every run.
+    """
+    return all((target / name).is_file() for name in ("index", *rewritten))
+
+
 def _write_seam_copy(path: Path, home: Path, target: Path, names, rewritten,
                      idx) -> None:
     """Write the repaired copy of ``path`` at ``target`` (atomically, by a
@@ -970,11 +992,13 @@ def _write_seam_copy(path: Path, home: Path, target: Path, names, rewritten,
             os.symlink(source.resolve(), partial / name)
         except OSError:
             os.link(source.resolve(), partial / name)
+    if target.exists() and not _whole_seam_copy(target, rewritten):
+        shutil.rmtree(target)
     try:
         os.rename(partial, target)
     except OSError:
         shutil.rmtree(partial, ignore_errors=True)
-        if not (target / "index").is_file():
+        if not _whole_seam_copy(target, rewritten):
             raise
 
 
@@ -1161,7 +1185,8 @@ def soil_void_repaired_dataset(path, *, cache_root=None) -> Path:
         try:
             receipt = json.loads(
                 (home / "seam-repair.json").read_text(encoding="utf-8"))
-            if receipt.get("changed_pixels") and (target / "index").is_file():
+            if receipt.get("changed_pixels") and _whole_seam_copy(
+                    target, receipt.get("tiles_rewritten", ())):
                 _SEAM_REPAIRED[key] = target
                 say(receipt["void"], target)
                 return target

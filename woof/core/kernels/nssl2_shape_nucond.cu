@@ -580,9 +580,15 @@ extern "C" __global__ void nssl2_nucond_default(
                         qvs = pqs * tabqvs(ltemq);
                         cn = 0.0f;
                         const float cnuctmp = cnuc;
+#ifdef NSSL2_STILL_AIR_MAKES_DROPS
+                        const float updraft = nssl2_max(wvel, 0.0f);
+                        if (dcloud > QXMIN_C) {
+#else
+                        const float updraft = wvel;
                         if (dcloud > QXMIN_C && wvel > 0.0f) {
+#endif
                             cn = ccne0() * gfk_pow(cnuctmp, __fdiv_rn(2.0f, 2.0f + CCK))
-                                * gfk_pow(wvel, cnexp());
+                                * gfk_pow(updraft, cnexp());
                             // iccwflg = 1
 #ifdef NSSL2_VARIABLE_CCCN
                             cn = nssl2_min(__fdiv_rn(nssl_cccn * rho0, RHO00),

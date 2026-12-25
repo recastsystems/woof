@@ -304,23 +304,31 @@ def execute(args):
 
 def register_cli(subparsers):
     p = subparsers.add_parser('tc-strata', help='Select weighted source members across cyclone track outcomes')
-    p.add_argument('--tracks', required=True)
+    p.add_argument('--tracks', required=True,
+                   help="the tracked members, a gpuwm.tc-tracks.v1 JSON from tc-tracks")
     association = p.add_mutually_exclusive_group(required=True)
     association.add_argument('--target', help='LAT,LON,UTC initial fix; exact common valid time, no extrapolation')
-    association.add_argument('--storm', choices=('auto',))
-    p.add_argument('--select', type=int, required=True)
-    p.add_argument('--seed', type=int, required=True)
-    p.add_argument('--rules', default=str(TABLE))
+    association.add_argument('--storm', choices=('auto',),
+                             help="auto: follow in each member the system setup would pick")
+    p.add_argument('--select', type=int, required=True, help="the number of members to select")
+    p.add_argument('--seed', type=int, required=True,
+                   help="the random seed of the selection, so it can be repeated")
+    p.add_argument('--rules', default=str(TABLE),
+                   help="the track stratum rule table (default: the bundled one)")
     p.add_argument('--member-map', help='JSON mapping tracking member IDs to explicit source member tokens')
-    p.add_argument('--max-strata', type=int)
-    p.add_argument('--start')
-    p.add_argument('--hours', type=int)
-    p.add_argument('--workers', type=int, default=4)
-    p.add_argument('--out', required=True)
-    p.add_argument('--render', action='store_true')
+    p.add_argument('--max-strata', type=int,
+                   help="the most strata to split the tracks into (default: the rule table's)")
+    p.add_argument('--start', help="the window start, UTC (default: the first member's start)")
+    p.add_argument('--hours', type=int,
+                   help="the window length in hours (default: the rule table's nest hours)")
+    p.add_argument('--workers', type=int, default=4, help="threads for the landfall crossings (default 4)")
+    p.add_argument('--out', required=True,
+                   help="folder for selection.json, selected-tracks.json and the receipt")
+    p.add_argument('--render', action='store_true',
+                   help="also draw the weighted plume of the selected tracks")
     p.add_argument('--author-nests', action='store_true', help='Author each selected member through cyclone-setup placement and pricing')
-    p.add_argument('--best-track')
-    p.add_argument('--storm-id')
+    p.add_argument('--best-track', help="an observed best-track file to draw beside the plume")
+    p.add_argument('--storm-id', help="the storm's id in that best-track file")
     p.set_defaults(func=main)
 
 

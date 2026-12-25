@@ -27,6 +27,9 @@ class PreparedPET:
     PARAMETER_NAMES order. It is mutated in place exactly as native run_pet.
     ``forcing`` accepts canonical float32 fields, or native float64 BMI fields
     for replay without narrowing the referee inputs. All fields share dtype.
+    Fast numerics leaves two native slips out: the native module takes the wind
+    measured at 10 m as the 2 m wind from its second step on, and gives air at
+    or over saturation 65 % humidity. Strict numerics repeats both.
     An identity must identify catchment order, parameters and forcing origin.
     Sticky status bits: 1 means invalid forcing; 2 a nonfinite numerical result.
     A later healthy update cannot erase a fault before publication checks.
@@ -98,7 +101,8 @@ class PreparedPET:
         })
         self.status_arrays = MappingProxyType({"status": status})
         self.restart_identity = {
-            "algorithm": "noaa-owp-pet-cuda-v2", "source_pin": PET_PIN,
+            "algorithm": "noaa-owp-pet-cuda-v2" if numerics.is_strict() else "noaa-owp-pet-cuda-v3",
+            "source_pin": PET_PIN,
             "wind_norm": "Borges-2019-4.2-balanced-unfused-separated-fused-v1",
             "method": method_identity, "arithmetic": "float64", "numerics": numerics.mode(),
             "libm": "WOOF-ArWen MIT Arm glibc-word adaptation" if numerics.is_strict() else "MIT Arm exp; CUDA libdevice log/pow",

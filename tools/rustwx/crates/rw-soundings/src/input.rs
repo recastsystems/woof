@@ -27,7 +27,8 @@ pub struct Frame {
     pub domain: String,
     pub member: String,
     pub valid: i64,
-    pub columns: Vec<RawColumn>,
+    /// One per requested point; `None` for a point off this grid.
+    pub columns: Vec<Option<RawColumn>>,
     /// What the run says about itself (its start, model, shape, init source), for the sounding's top-right label.
     pub run: RunInfo,
 }
@@ -106,18 +107,16 @@ fn timestamp(s: &str) -> Res<i64> {
         .map(|t| t.and_utc().timestamp())
         .map_err(err)
 }
-fn locate(g: &GridFile, point: &Point) -> Res<(f64, f64)> {
-    GridLocator::build(g)
-        .locate(point.lat, point.lon)
-        .filter(|(x, y)| {
-            *x >= 0.0 && *y >= 0.0 && *x <= (g.nx - 1) as f64 && *y <= (g.ny - 1) as f64
-        })
-        .ok_or_else(|| {
-            format!(
-                "{} ({},{}) is outside the model grid",
-                point.label, point.lat, point.lon
-            )
-        })
+/// The point's place on the grid, or `None` off it: a point no grid of the run holds is noted by the caller and
+/// the others are drawn.
+fn locate(g: &GridFile, point: &Point) -> Option<(f64, f64)> {
+    GridLocator::build(g).locate(point.lat, point.lon).filter(|(x, y)| {
+        *x >= 0.0 && *y >= 0.0 && *x <= (g.nx - 1) as f64 && *y <= (g.ny - 1) as f64
+    })
+}
+/// The 2 m dewpoint (C), never above the 2 m temperature (K in), by the maps' own rule.
+pub(crate) fn screen_dewpoint(t2_k: f64, p_pa: f64, q: f64) -> f64 {
+    wrf_core::diag::moisture::at_most_temperature(dewpoint(p_pa, q), t2_k - 273.15)
 }
 /// Bolton vapour-pressure inversion: q is water-vapour mixing ratio (kg/kg).
 pub(crate) fn dewpoint(p_pa: f64, q: f64) -> f64 {
@@ -142,10 +141,7 @@ pub fn read(source: &Source, points: &[Point]) -> Res<Vec<Frame>> {
         let grid = GridFile::open(&source.path.parent().unwrap().join("grid.rwg")).map_err(err)?;
         let columns = points
             .iter()
-            .map(|p| {
-                let (x, y) = locate(&grid, p)?;
-                Store::point_column(&r, x, y)
-            })
+            .map(|p| locate(&grid, p).map(|(x, y)| Store::point_column(&r, x, y)).transpose())
             .collect::<Res<_>>()?;
         return Ok(vec![Frame {
             domain: source.domain.clone(),
@@ -186,15 +182,12 @@ pub fn read(source: &Source, points: &[Point]) -> Res<Vec<Frame>> {
             hash: String::new(),
         };
         f.clear_cache();
-        let xy = points
-            .iter()
-            .map(|p| locate(&g, p))
-            .collect::<Res<Vec<_>>>()?;
+        let xy: Vec<_> = points.iter().map(|p| locate(&g, p)).collect();
         let columns = match (&classic, &nc4) {
             (Some(nc), _) => {
                 let read = |name: &str, levels, rows, cols| hyperslab(nc, name, ti, levels, rows, cols);
                 xy.par_iter()
-                    .map(|&(x, y)| column(&f, &Stencil::new(&f, x, y), &read))
+                    .map(|at| at.map(|(x, y)| column(&f, &Stencil::new(&f, x, y), &read)).transpose())
                     .collect::<Res<Vec<_>>>()?
             }
             (None, nc4) => {
@@ -202,7 +195,7 @@ pub fn read(source: &Source, points: &[Point]) -> Res<Vec<Frame>> {
                 let whole = WholeSlices::read(&f, nc4, ti)?;
                 let read = |name: &str, _, _, _| whole.get(name);
                 xy.par_iter()
-                    .map(|&(x, y)| column(&f, &Stencil::new(&f, x, y), &read))
+                    .map(|at| at.map(|(x, y)| column(&f, &Stencil::new(&f, x, y), &read)).transpose())
                     .collect::<Res<Vec<_>>>()?
             }
         };
@@ -381,7 +374,7 @@ fn column(f: &WrfFile, s: &Stencil, read: &Reader) -> Res<RawColumn> {
             psfc_hpa: sfc("PSFC") / 100.0,
             orog_m: sfc("HGT"),
             t2_c: sfc("T2") - 273.15,
-            td2_c: dewpoint(sfc("PSFC"), sfc("Q2")),
+            td2_c: screen_dewpoint(sfc("T2"), sfc("PSFC"), sfc("Q2")),
             u10: s.sample(|i, j| earth_u(v("U10", 0, j, i), v("V10", 0, j, i), j, i)),
             v10: s.sample(|i, j| earth_v(v("U10", 0, j, i), v("V10", 0, j, i), j, i)),
         },
@@ -572,6 +565,17 @@ impl Raw {
             }
         }
     }
+}
+
+/// Add the rain a run emptied into its bucket counters (I_RAINC, I_RAINNC) back to the amounts `planes` holds, and drop
+/// the counters: every total made from `planes` is then the rain that fell (`rustwx_calc::buckets`).
+pub(crate) fn refill_buckets(f: &WrfFile, planes: &mut std::collections::HashMap<&'static str, Vec<f64>>) -> Res<()> {
+    for (amount, counter) in rustwx_calc::buckets::COUNTERS {
+        if let (Some(counts), Some(values)) = (planes.remove(counter), planes.get_mut(amount)) {
+            rustwx_calc::buckets::refill(amount, values, &counts, f.global_attr_f64("BUCKET_MM").ok())?;
+        }
+    }
+    Ok(())
 }
 
 /// Whole time slices of the named variables the frame has (2-D or 3-D, any staggering), read side by side on the
@@ -828,7 +832,7 @@ impl WrfGrid {
     }
     /// 2 m dewpoint (C) at one grid point.
     pub fn td2(&self, i: usize) -> f64 {
-        dewpoint(self.ps[i], self.q2[i])
+        screen_dewpoint(self.t2[i], self.ps[i], self.q2[i])
     }
     /// The bilinear column at fractional grid position (x, y).
     pub fn column(&self, x: f64, y: f64) -> RawColumn {
@@ -849,7 +853,7 @@ impl WrfGrid {
                 psfc_hpa: sample(&self.ps, 0) / 100.0,
                 orog_m: sample(&self.terrain, 0),
                 t2_c: sample(&self.t2, 0) - 273.15,
-                td2_c: dewpoint(sample(&self.ps, 0), sample(&self.q2, 0)),
+                td2_c: screen_dewpoint(sample(&self.t2, 0), sample(&self.ps, 0), sample(&self.q2, 0)),
                 u10: sample(&self.u10, 0),
                 v10: sample(&self.v10, 0),
             },
@@ -902,7 +906,10 @@ fn read_column_store(source: &Source, points: &[Point]) -> Res<Vec<Frame>> {
     let surface = [f2("psfc_hpa")?, f2("orog_m")?, f2("t2_c")?, f2("td2_c")?, f2("u10_ms")?, f2("v10_ms")?];
     let mut columns = Vec::with_capacity(points.len());
     for p in points {
-        let (x, y) = locate(&grid, p)?;
+        let Some((x, y)) = locate(&grid, p) else {
+            columns.push(None);
+            continue;
+        };
         let tile = f.tile_at(x, y).map_err(|e| at(e.to_string()))?;
         let prof = |i: usize| tile.profile3(i, x, y, h.nx, h.ny).into_iter().map(f64::from).collect::<Vec<_>>();
         let (x0, y0) = (x.floor() as usize, y.floor() as usize);
@@ -914,7 +921,7 @@ fn read_column_store(source: &Source, points: &[Point]) -> Res<Vec<Frame>> {
         };
         let s: Vec<f64> = surface.iter().map(|i| point(*i)).collect();
         let p3 = prof(ip);
-        columns.push(RawColumn {
+        columns.push(Some(RawColumn {
             omega: iw.map(prof).unwrap_or_else(|| vec![f64::NAN; p3.len()]),
             p: p3,
             z: prof(iz),
@@ -923,7 +930,7 @@ fn read_column_store(source: &Source, points: &[Point]) -> Res<Vec<Frame>> {
             u: prof(iu),
             v: prof(iv),
             sfc: Sfc { psfc_hpa: s[0], orog_m: s[1], t2_c: s[2], td2_c: s[3], u10: s[4], v10: s[5] },
-        });
+        }));
     }
     // The writer's record of its run (`meta.run`: init, model, shape, source), for the label.
     let run = h.meta.get("run").and_then(|v| serde_json::from_value::<RunInfo>(v.clone()).ok()).unwrap_or_default();
@@ -957,7 +964,7 @@ fn read_json_frame(source: &Source, points: &[Point]) -> Res<Vec<Frame>> {
         domain: source.domain.clone(),
         member: source.member.clone(),
         valid: timestamp(&frame.valid)?,
-        columns: frame.columns,
+        columns: frame.columns.into_iter().map(Some).collect(),
         run: frame.run,
     }])
 }
@@ -1032,5 +1039,9 @@ mod tests {
         let a = crate::analysis::analyze(column, &Default::default()).unwrap();
         assert!(!a.prof.inner.u.is_empty());
         assert!(dewpoint(100000., 0.014) > 18.);
+        // The 2 m dewpoint of a sounding is at most its 2 m temperature, over cold snow too.
+        assert!(dewpoint(97000., 0.00125) > -17.);
+        assert_eq!(screen_dewpoint(253.15, 97000., 0.00125), 253.15 - 273.15);
+        assert_eq!(screen_dewpoint(303.15, 97000., 0.010), dewpoint(97000., 0.010));
     }
 }

@@ -49,6 +49,9 @@ def bind_to_parent(parent: int) -> None:
     try:
         import signal
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        # A console's Ctrl-C reaches every process of the command; the parent ends its workers, and each one's own
+        # KeyboardInterrupt only added a traceback to the parent's one line.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         if hasattr(signal, "pthread_sigmask"):
             signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
     except (ImportError, AttributeError, OSError, ValueError):

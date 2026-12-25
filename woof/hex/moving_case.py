@@ -29,12 +29,15 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 from pathlib import Path
 from typing import Any
 
 from .errors import MpasPortError
 
 EARTH_RADIUS_KM = 6371.229
+#: The notes this process has printed about a case file.
+_SAID: set[str] = set()
 CASE_KEYS = ("start_time", "dt_seconds", "n_levels", "vertical_spec", "storm", "mesh")
 
 
@@ -76,22 +79,21 @@ def load_case(path: str | Path) -> dict[str, Any]:
     # roster, the move hooks and every segment's forecast door decide the same route.
     case["_requested_physics_args"] = list(case.get("physics_args") or [])
     case["physics_args"] = resolve_physics(case)
-    from .gfs_v17_lts import moving_refusal
-    refusal = moving_refusal(case["physics_args"])
-    if refusal is not None:
-        raise MovingCaseError(f"case file {path}: {refusal}")
+    from .gfs_v17_lts import moving_note
+    note = moving_note(case["physics_args"])
+    if note is not None and note not in _SAID:  # every step of a moving run reads the case: say it once
+        _SAID.add(note)
+        print(note, file=sys.stderr, flush=True)
     case["_path"] = str(path)
     return case
 
 
-def resolve_physics(case, extra=(), *, source=None):
-    """Resolve once from caller flags, so later explicit overrides also supersede defaults."""
+def resolve_physics(case, extra=()):
+    """Resolve once from caller flags, so later explicit options are laid over the default set too."""
     from .physics_default import ensure
     requested = case.get("_requested_physics_args", case.get("physics_args", ()))
     fine = case.get("mesh", {}).get("fine_km")
-    return ensure([*requested, *extra], None if fine is None else 1000.0 * float(fine),
-                  context={"geometry": "storm-following",
-                           "source": source or case.get("init_source") or "gfs", "start": "cold"})
+    return ensure([*requested, *extra], None if fine is None else 1000.0 * float(fine))
 
 
 def cycle_of(case: dict[str, Any]) -> str:
@@ -169,7 +171,13 @@ def corridor_path(case: dict[str, Any]) -> list[tuple[list[float], float]]:
 
 
 def stitch(case: dict[str, Any]) -> dict[str, float]:
-    """Radii of a stitched member, from the mesh block."""
+    """Radii of a stitched member, from the mesh block.
+
+    Under geometry 1 the moving rings end at their radius plus their tanh transition.  Under geometry 2
+    (``mesh.generator``) there is no such end: the spacing grows from each moving region's line by one rate per
+    cell, so the inner radius is where that ramp has reached the fixed ring's spacing all round the centre, read
+    from the generator's own field (:func:`ramp_inner_radius_km`), and the seam lies past it in the fixed ring's
+    uniform spacing as it does under geometry 1."""
 
     mesh = case["mesh"]
     fine = float(mesh["fine_radius_km"])
@@ -177,11 +185,49 @@ def stitch(case: dict[str, Any]) -> dict[str, float]:
     fixed = [r for r in mesh["rings"] if r.get("fixed")]
     if not fixed:
         raise MovingCaseError("a corridor mesh needs at least one fixed ring")
-    inner = fine + max([float(r["extra_radius_km"]) + float(r["transition_km"]) for r in moving]
-                       or [2.0 * float(mesh["fine_transition_km"])])
     spacing = min(float(r["spacing_km"]) for r in fixed)
+    generator = mesh.get("generator") or {}
+    if int(generator.get("geometry", 1)) == 2:
+        inner = ramp_inner_radius_km(case, spacing)
+    else:
+        inner = fine + max([float(r["extra_radius_km"]) + float(r["transition_km"]) for r in moving]
+                           or [2.0 * float(mesh["fine_transition_km"])])
     outer = inner + float(mesh["corridor"].get("seam_rows", 6)) * spacing
     return {"inner_radius_km": inner, "outer_radius_km": outer, "fixed_spacing_km": spacing}
+
+
+def ramp_inner_radius_km(case: dict[str, Any], fixed_spacing_km: float, *, samples: int = 72,
+                         tolerance: float = 0.01) -> float:
+    """Under geometry 2: one fixed-ring cell past the radius at which the member's field, about its centre, has
+    grown to the fixed ring's spacing in every direction (the generator's own ramp, through
+    :func:`woof.hex.moving_zone.spec_spacing_m`)."""
+
+    import numpy as np
+
+    from .moving_zone import EARTH_RADIUS_M, spec_anchor, spec_spacing_m
+
+    mesh = case["mesh"]
+    lat, lon = (float(v) for v in case["storm"]["initial_center_deg"])
+    body = spec(case, "stitch", lat, lon)
+    centre = np.asarray(spec_anchor(body), dtype=np.float64)
+    helper = np.array([0.0, 0.0, 1.0]) if abs(centre[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+    e1 = np.cross(helper, centre)
+    e1 /= np.linalg.norm(e1)
+    e2 = np.cross(centre, e1)
+    theta = np.linspace(0.0, 2.0 * np.pi, int(samples), endpoint=False)
+    direction = np.cos(theta)[:, None] * e1[None, :] + np.sin(theta)[:, None] * e2[None, :]
+    fine = float(mesh["fine_radius_km"])
+    step = 0.5 * float(fixed_spacing_km)
+    radius = fine
+    reach = fine + 0.25 * math.pi * EARTH_RADIUS_M / 1000.0
+    while radius < reach:
+        angle = radius * 1000.0 / EARTH_RADIUS_M
+        ring = np.cos(angle) * centre[None, :] + np.sin(angle) * direction
+        if float(spec_spacing_m(body, ring, mesh["generator"]).min()) >= 1000.0 * fixed_spacing_km * (1.0 - tolerance):
+            return radius + float(fixed_spacing_km)
+        radius += step
+    raise MovingCaseError(f"the moving region's ramp never reaches the fixed ring's {fixed_spacing_km:g} km "
+                          "spacing about its centre: no seam can be laid")
 
 
 def frame_spec(case: dict[str, Any], name: str = "frame") -> dict[str, Any]:

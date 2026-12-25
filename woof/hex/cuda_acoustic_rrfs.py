@@ -577,8 +577,9 @@ _CELL_STENCILS: dict[tuple[int, ...], tuple[Any, Any]] = {}
 def _cell_stencil_layout(edges, signs, ncells):
     """Cache slot-major geometry, including the native dummy cell row."""
     cp = _cupy()
+    from .cuda_subcycle_graphs import table_stream
     arrays = (edges, signs)
-    key = (int(cp.cuda.Device().id), int(cp.cuda.get_current_stream().ptr),
+    key = (int(cp.cuda.Device().id), table_stream(cp),
            int(ncells), *(id(a) for a in arrays))
     cached = _CELL_STENCILS.get(key)
     if cached is not None and all(ref() is a for ref, a in zip(cached[0], arrays)):

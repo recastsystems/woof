@@ -3,9 +3,9 @@
 
 What each test prevents:
 * a run without WOOF_GFS_V17_OCEAN_GRID importing or running any of the coupler (the default must not move);
-* a coupled request that cannot be honoured (no gpuwm-global, no grid file, an unknown hand-over mode, a run split
-  over several cards, a resume of or into a coupled run) going on as something else instead of stopping by name;
-* the coupled gate stopping a run that only writes its state (the forecast exports it for every history frame);
+* a coupled request that cannot be honoured (no woof global, no grid file, an unknown hand-over mode, a run split
+  over several cards, a resume of an uncoupled checkpoint) going on as something else instead of stopping by name;
+* a coupled run resumed from its checkpoint going on with another ocean than the one it had;
 * the remap losing flux between the MPAS columns and the tripolar ocean, or its transposes not being transposes;
 * either host (binary64 and the opt-in binary32 pool) forgetting to hand the step to the coupler.
 """
@@ -27,7 +27,7 @@ def test_default_off_imports_nothing_and_attaches_nothing(monkeypatch):
     code = ("import sys, types\n"
             "from woof.core import gfs_v17_host as h\n"
             "assert h._ocean_attach(types.SimpleNamespace(ncol=4, nmesh=4)) is None\n"
-            "h._ocean_refuse_resume({})\n"
+            "assert h._ocean_of_checkpoint({}) is None\n"
             "assert h._ocean_mark(types.SimpleNamespace(ocean=None), {'a': 1}) == {'a': 1}\n"
             "assert 'woof.core.gfs_v17_ocean_coupler' not in sys.modules, 'coupler imported with the word off'\n"
             "assert not any(m.startswith('arwen_global') for m in sys.modules)\n")
@@ -36,16 +36,14 @@ def test_default_off_imports_nothing_and_attaches_nothing(monkeypatch):
     assert run.returncode == 0, run.stderr
 
 
-def test_a_coupled_run_writes_its_state_but_is_not_resumed(monkeypatch):
-    import types
+def test_resumes_that_would_be_another_forecast_stop_by_name(monkeypatch):
     monkeypatch.delenv(WORD, raising=False)
-    assert host_mod._ocean_mark(types.SimpleNamespace(ocean=object()), {"a": 1}) == {"a": 1, "ocean_coupled": True}
-    host_mod._ocean_refuse_resume({"a": 1})                       # an uncoupled checkpoint, uncoupled run: goes on
-    with pytest.raises(ValueError, match="from a coupled-ocean checkpoint"):
-        host_mod._ocean_refuse_resume({"ocean_coupled": True})
+    assert host_mod._ocean_of_checkpoint({"a": 1}) is None        # an uncoupled checkpoint, uncoupled run: goes on
+    with pytest.raises(ValueError, match="holds no ocean state"):
+        host_mod._ocean_of_checkpoint({"ocean_coupled": True})    # written before the ocean kept its state
     monkeypatch.setenv(WORD, "/nonexistent/grid.npz")
-    with pytest.raises(ValueError, match="resume with WOOF_GFS_V17_OCEAN_GRID set"):
-        host_mod._ocean_refuse_resume({"a": 1})
+    with pytest.raises(ValueError, match="without the coupled ocean"):
+        host_mod._ocean_of_checkpoint({"a": 1})
 
 
 def test_rank_slice_refused(monkeypatch):
@@ -90,9 +88,9 @@ def test_binary32_host_hands_the_step_to_the_coupler():
     assert "_host.GfsV17Host.after_microphysics(" in after
     assert "self.ocean = _host._ocean_attach(self)" in inspect.getsource(GfsV17HostF32.__init__)
     assert "return _host._ocean_mark(self, {" in inspect.getsource(GfsV17HostF32.export_state)
-    assert "_host._ocean_refuse_resume(payload)" in inspect.getsource(GfsV17HostF32.restore_state)
+    assert "_host._ocean_resume(self, ocean_state)" in inspect.getsource(GfsV17HostF32.restore_state)
     assert "return _ocean_mark(self, {" in inspect.getsource(host_mod.GfsV17Host.export_state)
-    assert "_ocean_refuse_resume(payload)" in inspect.getsource(host_mod.GfsV17Host.restore_state)
+    assert "_ocean_resume(self, ocean_state)" in inspect.getsource(host_mod.GfsV17Host.restore_state)
 
 
 def test_binary64_host_hands_the_step_to_the_coupler_once():
@@ -229,6 +227,55 @@ def test_ice_brine_reaches_the_ocean_once(tmp_path, monkeypatch):
                 + (p.s_ref - p.s_ice) * (p.rho_ice / rho0) * np.asarray(fc.get("ice_growth_m", 0.0)) / dt)
     want = -p.s_ref * fw_ice / rho0 - p.s_ice * (p.rho_ice / rho0) * dv / dt
     np.testing.assert_allclose(from_ice, want, rtol=1e-12, atol=1e-20)
+
+
+@pytest.mark.parametrize("word_set", [True, False])
+def test_a_resumed_coupled_run_ends_word_for_word_like_the_uninterrupted_one(tmp_path, monkeypatch, word_set):
+    """Five atmosphere steps of 240 s, a checkpoint between two couplings, a new process's coupler, seven more."""
+    import pickle
+    import types
+    import woof.core.gfs_v17_ocean_coupler as oc
+    whole, pool = _small_coupler(tmp_path, monkeypatch)
+    lat, lon, area = whole.remap.lat_a.copy(), whole.remap.lon_a.copy(), whole.remap.area_a.copy()
+    monkeypatch.setenv(WORD, "x") if word_set else monkeypatch.delenv(WORD, raising=False)
+    for kdt in range(1, 6):
+        whole.after_step(pool, dt=240.0, kdt=kdt)
+    assert whole.couplings == 1 and 0.0 < whole._acc_time_s < whole.dt_ocean
+    payload = host_mod._ocean_mark(types.SimpleNamespace(ocean=whole), {"arrays": {k: np.array(v) for k, v in pool.items()}})
+    payload = pickle.loads(pickle.dumps(payload, protocol=5))
+    for kdt in range(6, 13):
+        whole.after_step(pool, dt=240.0, kdt=kdt)
+
+    f = {k: v.copy() for k, v in payload["arrays"].items()}
+    f["min_sea_ice_area_fraction"] = 0.15
+    started = {**f, "sea_surface_temperature": f["sea_surface_temperature"] + 3.0}     # a start of its own
+    host = types.SimpleNamespace(f=started, cp=np, ocean=None, _lat_rad_host=None, _lon_rad_host=None)
+    f.update(latitude=np.radians(lat), longitude=np.radians(lon), cell_area=area)
+    started.update(latitude=np.radians(lat), longitude=np.radians(lon), cell_area=area)
+    monkeypatch.setattr(oc.GfsV17OceanCoupler, "from_host", classmethod(lambda cls, h, cfg: cls(
+        config=cfg, atm_lat_deg=lat, atm_lon_deg=lon, atm_area_m2=area, pool=h.f, xp=np)))
+    if word_set:
+        host.ocean = oc.GfsV17OceanCoupler.from_host(host, whole.cfg)
+    host_mod._ocean_resume(host, host_mod._ocean_of_checkpoint(payload))
+    host.f = f
+    for kdt in range(6, 13):
+        host.ocean.after_step(f, dt=240.0, kdt=kdt)
+    assert host.ocean.couplings == whole.couplings == 4
+    for name in whole.ocean_state:
+        np.testing.assert_array_equal(host.ocean.ocean_state[name], whole.ocean_state[name], err_msg=name)
+    for name in whole.ice_state:
+        np.testing.assert_array_equal(host.ocean.ice_state[name], whole.ice_state[name], err_msg=name)
+    for name, value in pool.items():
+        np.testing.assert_array_equal(f[name], value, err_msg=name)
+
+
+def test_a_resume_with_another_ocean_step_or_grid_stops_by_name(tmp_path, monkeypatch):
+    c, pool = _small_coupler(tmp_path, monkeypatch)
+    state = c.export_state()
+    with pytest.raises(ValueError, match="dt_ocean_s = 360.0"):
+        c.restore_state({**state, "settings": {**state["settings"], "dt_ocean_s": 360.0}})
+    with pytest.raises(ValueError, match="ocean grid is not the checkpoint's"):
+        c.restore_state({**state, "identity": {**state["identity"], "ocean_grid": "other"}})
 
 
 def test_ice_density_must_be_the_sea_ice_own(tmp_path, monkeypatch):

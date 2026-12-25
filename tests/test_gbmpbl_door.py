@@ -188,7 +188,7 @@ def test_gbm_owned_loader_retains_the_same_source_and_options():
     # Re-pinned after the comment-only export-hygiene scrub of the composed
     # glibc_flt32.cuh (51bb93111e); tests/test_gbmpbl_loader_identity.py.
     assert hashlib.sha256(gbmpbl.module_source().encode()).hexdigest() == (
-        "8e3237593699c8cf4e7903f6229654c43cdb3d645cf8987d657547518b42fda3")
+        "ca969e819817d803382e2fb68f848745207e29b07b4f5206c8a7bd1be49656a3")
     assert gbmpbl.MODULE_OPTIONS == ("-std=c++17", "-fmad=false", "--ftz=false")
 
 

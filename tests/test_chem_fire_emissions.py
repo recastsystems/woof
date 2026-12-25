@@ -128,7 +128,7 @@ def test_the_retired_timing_is_refused_at_the_door_and_the_default_is_hrrr_style
         validate_chem_config(_smoke_cfg(fire_emission_mode="persistence_hourly"))
 
 
-def test_trailing_planes_average_the_hours_a_cell_burned(monkeypatch):
+def test_trailing_planes_carry_an_old_and_a_young_fire(monkeypatch):
     cp=pytest.importorskip("cupy")
     try:
         cp.zeros(1)
@@ -153,8 +153,56 @@ def test_trailing_planes_average_the_hours_a_cell_burned(monkeypatch):
     factor=float(chem_fire.diurnal_factor(np,np.array([-118.5]),datetime(2025,1,8,22,30,tzinfo=timezone.utc))[0])
     mass=cp.asnumpy(mass)[0]; frp=cp.asnumpy(frp)[0]
     assert hour==datetime(2025,1,8,22,tzinfo=timezone.utc)
-    assert np.allclose(mass,[2.0*factor,6.0*factor,0.0],rtol=1e-5)
-    assert np.allclose(frp,[20.0*factor,60.0*factor,0.0],rtol=1e-5)
+    # 24 hourly midpoints of the curve add up to 24.004.
+    assert np.allclose(mass,[2.0*factor,6.0*factor,0.0],rtol=3e-4)
+    assert np.allclose(frp,[20.0*factor,60.0*factor,0.0],rtol=3e-4)
+
+
+@pytest.mark.parametrize("burning,first,mass_h",[
+    (range(24),0,2.0),             # seen all day
+    ((9,10,11,12),9,6.0),          # one afternoon, quiet since
+    ((21,22,23),21,6.0),           # appeared three hours before the newest file
+    ((10,23),10,3.0)])
+def test_a_day_of_emission_is_the_mass_seen_since_the_fire_appeared(burning,first,mass_h):
+    """The run's own hours, summed, against the source's hours, summed.
+
+    Before: the mean over burning hours only, so the afternoon fire gave off
+    6 kg an hour through a whole day, 144 kg for the 24 kg RAVE saw.
+    """
+    cp=pytest.importorskip("cupy")
+    try:
+        cp.zeros(1)
+    except Exception as error:
+        pytest.skip(f"no device: {error}")
+    from types import SimpleNamespace
+    from woof.core import chem_fire
+    start=datetime(2025,7,30,12,tzinfo=timezone.utc)
+    window=[datetime(2025,7,29,10,tzinfo=timezone.utc)+timedelta(hours=h) for h in range(24)]
+    lon=-118.5
+    def at(source,field,hour):
+        on=window.index(hour) in set(burning)
+        return np.array([[mass_h*on*(1.0 if field=="PM25" else 10.0)]],np.float32)
+    frames=SimpleNamespace(reference_time=start,available_hours=lambda s,f:frozenset(window),at=at)
+    ctx=SimpleNamespace(state=SimpleNamespace(chem=SimpleNamespace()),
+                        met=lambda name:cp.asarray([[lon]],cp.float32))
+    source=SimpleNamespace(name="rave-3km",time={"latency_s":7348.0})
+    def emitted(hours):
+        planes=[chem_fire.trailing_planes(ctx,frames,source,"PM25","FRP_MEAN",h+timedelta(minutes=10)) for h in hours]
+        return sum(float(m[0,0]) for m,_f,_h in planes),sum(float(f[0,0]) for _m,f,_h in planes)
+    seen=mass_h*len(tuple(burning))
+    since=window[first:]
+    share=[float(chem_fire.diurnal_factor(np,np.array([lon]),h+timedelta(minutes=30))[0]) for h in since]
+    back,power=emitted(since)
+    # Played back over the hours since it appeared: never more than was seen,
+    # and all of it unless those hours are the curve's low ones.
+    assert back<=seen*(1+1e-5)
+    assert np.isclose(back,seen*min(1.0,sum(share)/len(since)),rtol=1e-4)
+    assert np.isclose(power,10*back,rtol=1e-5)
+    # A whole day of the run: the mass seen, spread over the hours since.
+    day,_=emitted([start+timedelta(hours=h) for h in range(24)])
+    assert np.isclose(day,24.0*seen/max(sum(share),len(since)),rtol=0.01)
+    if first==0:
+        assert np.isclose(day,seen,rtol=0.01)
 
 
 def test_rule_edges():

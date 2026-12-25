@@ -98,32 +98,34 @@ derivative-only options), on a real 3 km start (`--wrfinput`, exact and held)
 and on the LES case, `woof run` on a real 3 km start (default suite and
 SA-TKE-EDMF with GFS SAS), and `woof go` on 3 km domains with the
 `woof domain` default suite, TEMPO and the HRRR suite. It
-rides the unit-family route above, with the same checks. The 13.4.92 file and compiler pack, and the MSKF packs, are
-in this folder; the other three files and the GFDL packs are in gpuwm-kernels-startup (the loader looks for each
-compiler-bound file in both companions), so each wheel stays under PyPI's 100,000,000 byte file limit. Since 3.0.18 each file is bound to its NVRTC build, not the CuPy release, and
+rides the unit-family route above, with the same checks. The 13.4.92 and 12.9.86 files, the 13.4.92 compiler pack and
+the GFDL and MSKF packs are in this folder; the 13.2.86 and 12.8.93 files are in gpuwm-kernels-startup (the loader looks
+for each compiler-bound file in both companions), so each wheel stays under PyPI's 100,000,000 byte file limit. Since 3.0.18 each file is bound to its NVRTC build, not the CuPy release, and
 holds the requests of a CuPy 14.2 and a CuPy 14.3 install of it: 14.3 adds its header folders after its cached route, so
 its requests are rows of their own at the final NVRTC request, and an image both releases compile alike is stored once
 (or, where a shipped pack loaded beside it holds it, named by digest). These files, the whole packs and the 13.4.92
 compiler pack hold their images in groups (`gpuwm.kernel-pack/v2`, docs/kernel_packs.md), about half the bytes of images
-compressed one by one. A wheel file holds a share of its whole pack: every request of the default doors first (`--first`
-and `--door-requests`, their recordings in each CuPy release's environment; `tools/firstrun_doors.json` lists them and
+compressed one by one. A wheel file holds a share of its whole pack: every request of the default doors first (`--first`, their recordings
+under the CuPy release a fresh install resolves, 14.3; what CuPy 14.2 asks for is in the whole packs, the release files; `tools/firstrun_doors.json` lists them and
 `tests/test_kernel_pack_fresh_resolve.py` checks the shipped packs hold them alone), then the PyTorch check's requests
-by build compile seconds per byte, up to `--max-file-bytes`; the whole pack, which a first run fetches from the
+by build compile seconds per byte, up to `--max-bytes`; the whole pack, which a first run fetches from the
 release's assets, holds them all:
 
 | NVRTC | bytes | default doors held whole |
 |---|---|---|
-| 13.4.92 | 23,389,924 | `woof go` from HRRR, `woof go` from GFS, `woof run --wrfinput` and `woof go` on the 518 x 380 x 49 HRRR case |
-| 13.2.86 | 28,772,600 | `woof go` from HRRR, `woof go` from GFS, `woof run --wrfinput` and `woof go` on the 518 x 380 x 49 HRRR case |
-| 12.9.86 | 26,146,088 | `woof go` from HRRR, `woof go` from GFS, `woof run --wrfinput` and `woof go` on the 518 x 380 x 49 HRRR case |
-| 12.8.93 | 27,469,072 | `woof go` from HRRR, `woof go` from GFS, `woof run --wrfinput` and `woof go` on the 518 x 380 x 49 HRRR case |
+| 13.4.92 | 33,889,860 | woof go: 12 and 9 km from GFS, 4, 3 and 1 km from HRRR, a 3-1 km nest, a restart, the README quickstart |
+| 13.2.86 | 45,189,376 | woof go: 12 km from GFS, 3 km from HRRR |
+| 12.9.86 | 34,820,540 | woof go: 12 and 9 km from GFS, 4, 3 and 1 km from HRRR, a 3-1 km nest, a restart, the README quickstart |
+| 12.8.93 | 46,995,728 | woof go: 12 km from GFS, 3 km from HRRR |
 
-`woof go` is one command on a 3 km domain of the `woof domain` default suite; from HRRR it starts with HRRR's own
-vertical motion and particle numbers. `woof run --wrfinput` is a real 3 km case. The recordings were made in fresh
-installs on cards of 32 GB and 24 GB (and 16 GB for `woof go` from HRRR and `woof run --wrfinput`), with CuPy 14.2.0
-and 14.3.0. The MYNN boundary layer, the acoustic step, the advection and the boundary relaxation are compiled for the
+`woof go` runs what `woof domain` writes for that spacing and source, nothing else set; from HRRR it starts with
+HRRR's own vertical motion and particle numbers. `woof run --wrfinput` is a real 3 km case. The woof recordings were
+made in fresh installs on a card of 96 GB, with CuPy 14.2.0 and 14.3.0, and include what the pre-warm process and the
+helper processes ask for. `tools/release/cut/first_use_doors.json` names the first runs a release replays on its own
+wheels, and `tools/release/cut/door_compiles.py` refuses the release when one of them compiles a kernel that file does
+not allow. The MYNN boundary layer, the acoustic step, the advection and the boundary relaxation are compiled for the
 number of columns a card takes at once, so a domain of another size still compiles those few kernels at its first run.
-Rows whose source only an earlier tree's kernel unit made leave every pack at each rebuild.
+Rows whose source nothing in the tree composes any more leave every pack: `tools/kernel_pack_sources.py --prune`, below.
 The manifest names the kernel unit of each
 request whose source is a unit's plain source, and the same test fails when the tree's source of a door unit no
 longer makes the listed request: re-record the doors and rebuild every pack that holds the unit (in 3.0.8 the
@@ -158,6 +160,17 @@ the measured identities):
 | `gpu-cu12` | 12.9.86 | `kernel-pack-cuda12.json`, GFDL, MSKF |
 | `gpu-cu12,torch-cu12` (torch 2.10.0+cu128) | 12.8.93 | none |
 
+A row holds the digest of its source, not the source. `tools/kernel_pack_sources.json` names, for each digest the
+shipped packs hold, the call in this tree that composes that source, and `tests/test_kernel_pack_sources.py` runs the
+calls and fails on a row none of them makes, and on a row whose image no pack loaded beside it holds. After a kernel
+source edit, drop the rows it left behind; after a rebuild, name the new sources' calls. Name
+a release's whole packs too (`--pack`): they lose the same sources and take over any image only a dropped row held:
+
+```
+python tools/kernel_pack_sources.py --prune [--pack WHOLE_PACK...]
+python tools/kernel_pack_sources.py --write [--recordings rec-*.json]
+```
+
 Requests whose headers the loader cannot bind, or routes the pack does not
 serve, compile at first use as before. Rebuild in each environment after a
 kernel source edit, from the repository root:
@@ -170,13 +183,13 @@ python tools/build_firstrun_pack.py --recordings rec-*.json --workers 8
 
 # MSKF prebuilt kernels
 
-`mskf-<compiler digest>.json.xz` holds the unchanged production MSKF cumulus
-unit (`cu_physics = 11`, woof/core/mskf.py) in both define tiers the forecast
-requests: with aerosol, and `GPUWM_MSKF_NO_AEROSOL` for `aercu_opt = 0`. Each
-tier is held for fast and strict numerics on sm_89, sm_90, sm_100 and sm_120:
-16 verified images per compiler, for NVRTC 12.9.86 and
-13.4.92 with CuPy 14.2.0. Without it the aerosol tier compiled on one core
-inside the first forecast step (about 230-275 s per image).
+`mskf-<compiler digest>.json.xz` holds the production MSKF cumulus unit
+(`cu_physics = 11`, woof/core/mskf.py) as the forecast requests it: with
+aerosol and without (`GPUWM_MSKF_NO_AEROSOL` for `aercu_opt = 0`), each in fast
+numerics with and without the closed heat budget, and in strict numerics, on
+sm_89, sm_90, sm_100 and sm_120. That is 24 images per compiler, for NVRTC
+12.9.86 and 13.4.92; the requests are direct ones, the same for CuPy 14.2 and
+14.3. Without it the unit compiled on one core inside the first forecast step.
 
 Rebuild in each pinned CuPy/NVRTC environment from the repository root:
 

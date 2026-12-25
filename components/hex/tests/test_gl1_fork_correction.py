@@ -26,14 +26,14 @@ def deck(**options):
 def test_the_row_is_in_the_table_and_the_slot_declares_it():
     row = fc.FORK_CORRECTIONS["GL1"]
     assert row["slot"] == "convection" and row["schemes"] == ("cu_grell_freitas_li",) and row["carried_by"] == ()
-    assert gfl.CORRECTIONS == ("GL1",)
+    assert gfl.CORRECTIONS == ("CF1", "GL1", "GL2", "WB6")
     seen = {}
 
     class Registry:
         def register(self, slot, scheme, backend, callback, *, corrections=()):
             seen[(slot, scheme, backend)] = tuple(corrections)
     gfl.register(Registry())
-    assert seen == {("convection", "cu_grell_freitas_li", "hex-cuda"): ("GL1",)}
+    assert seen == {("convection", "cu_grell_freitas_li", "hex-cuda"): ("CF1", "GL1", "GL2", "WB6")}
 
 
 def test_correct_mode_applies_gl1_exact_mode_and_the_skip_list_do_not():

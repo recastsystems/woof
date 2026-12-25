@@ -19,6 +19,7 @@ use rustwx_products::derived::{
     store_derived_recipe_slugs, store_heavy_recipe_slugs,
 };
 use rustwx_products::direct::{DirectBatchRequest, store_direct_recipe_slugs_for_all};
+use rustwx_products::standard_maps::{STANDARD_KEYWORD, STANDARD_WINDOWS_KEYWORD, is_standard_map};
 use rustwx_products::places::PlaceLabelOverlay;
 use rustwx_products::shared_context::{DomainSpec, TitleProvenance};
 use rustwx_products::source::ProductSourceMode;
@@ -34,7 +35,10 @@ pub mod store_render;
 #[path = "windowed_store.rs"]
 pub mod windowed_store;
 
-pub use store_render::{NEST_FOOTPRINT_VARIABLE, NestWindow, StoreFieldSource, StoreRenderSkip};
+pub use store_render::{
+    NEST_FOOTPRINT_VARIABLE, NestWindow, StoreFieldSource, StoreRenderSkip, boundary_rows,
+    set_boundary_rows, share_boundary_rows,
+};
 
 /// Which products were asked for, and whether unresolvable ones fail the
 /// run (only explicit slug lists are strict; the catalog keywords render
@@ -143,6 +147,18 @@ pub fn partition_products(spec: &str) -> Result<ProductRequest, Box<dyn std::err
             windowed_auto: true,
             strict: false,
         }),
+        // What a render draws when nobody names a product (rustwx_products::standard_maps).
+        keyword @ (STANDARD_KEYWORD | STANDARD_WINDOWS_KEYWORD) => {
+            let maps = keyword == STANDARD_KEYWORD;
+            Ok(ProductRequest {
+                direct: store_direct_recipe_slugs_for_all().into_iter().filter(|s| maps && is_standard_map(s)).collect(),
+                derived: derived_catalog().into_iter().filter(|s| maps && is_standard_map(s)).collect(),
+                generic: Vec::new(),
+                windowed: windowed_catalog().into_iter().filter(|s| is_standard_map(s)).collect(),
+                windowed_auto: maps,
+                strict: false,
+            })
+        }
         "direct" => Ok(ProductRequest {
             direct: store_direct_recipe_slugs_for_all(),
             derived: Vec::new(),
@@ -180,7 +196,25 @@ pub fn partition_products(spec: &str) -> Result<ProductRequest, Box<dyn std::err
             let mut derived = Vec::new();
             let mut generic = Vec::new();
             let mut windowed = Vec::new();
+            let mut windowed_auto = false;
             for slug in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                // `all,NAME`: every map, and one `all` leaves out of a frame with nothing to show on it, drawn by name.
+                if slug == "all" {
+                    let all = partition_products(slug)?;
+                    direct.extend(all.direct);
+                    derived.extend(all.derived);
+                    windowed.extend(all.windowed);
+                    windowed_auto = true;
+                    continue;
+                }
+                // `standard,NAME`: the standard maps and one more.
+                if slug == STANDARD_KEYWORD {
+                    let standard = partition_products(slug)?;
+                    direct.extend(standard.direct);
+                    derived.extend(standard.derived);
+                    windowed.extend(standard.windowed);
+                    continue;
+                }
                 if let Some(name) = slug.strip_prefix("var:") {
                     validate_generic_variable_name(name)?;
                     generic.push(name.to_string());
@@ -193,8 +227,9 @@ pub fn partition_products(spec: &str) -> Result<ProductRequest, Box<dyn std::err
                     windowed.push(slug.to_string());
                 } else if is_derived {
                     derived.push(slug.to_string());
-                } else if plot_recipe(slug).is_some() {
-                    direct.push(slug.to_string());
+                } else if let Some(recipe) = plot_recipe(slug) {
+                    // By its own slug: an old name and the new one ask for one map.
+                    direct.push(recipe.slug.to_string());
                 } else {
                     // Name the problem AND the choices.  The bare "neither a
                     // direct plot recipe, ..." told a user what the token was
@@ -202,7 +237,7 @@ pub fn partition_products(spec: &str) -> Result<ProductRequest, Box<dyn std::err
                     // hundred slugs long; the group keywords are the choices
                     // at this level and --list-products prints the rest.
                     return Err(format!(
-                        "unknown product '{slug}'; choose from 'all', 'direct', \
+                        "unknown product '{slug}'; choose from 'standard', 'all', 'direct', \
                          'derived', 'heavy', 'windowed', 'variables' (every \
                          stored 2-D variable; these keywords stand alone), \
                          'var:<stored 2-D variable>', or a comma-separated \
@@ -217,13 +252,19 @@ pub fn partition_products(spec: &str) -> Result<ProductRequest, Box<dyn std::err
             {
                 return Err("pass at least one product slug via --products".into());
             }
+            // A product named twice, by itself, by an old name or inside `standard`, is drawn once: two renders of one map
+            // write one file, and the second leaves a receipt for a file that is no longer there.
+            for slugs in [&mut direct, &mut derived, &mut generic, &mut windowed] {
+                let mut seen = std::collections::HashSet::new();
+                slugs.retain(|slug| seen.insert(slug.clone()));
+            }
             Ok(ProductRequest {
                 direct,
                 derived,
                 generic,
                 windowed,
-                windowed_auto: false,
-                strict: true,
+                windowed_auto,
+                strict: !windowed_auto,
             })
         }
     }
@@ -367,15 +408,8 @@ fn hour_presentation(
     let lead_hours = exact.lead_seconds / 3_600;
     let lead_minutes = (exact.lead_seconds % 3_600) / 60;
     let lead_seconds = exact.lead_seconds % 60;
-    let init = if config.date_yyyymmdd.len() == 8 {
-        format!(
-            "{}/{}",
-            &config.date_yyyymmdd[4..6],
-            &config.date_yyyymmdd[6..8]
-        )
-    } else {
-        config.date_yyyymmdd.clone()
-    };
+    let init = rustwx_products::shared_context::init_date_label(&config.date_yyyymmdd)
+        .unwrap_or_else(|| config.date_yyyymmdd.clone());
     // Sub-minute leads are rare; keep the subtitle compact enough to
     // survive the renderer's width limit by dropping zero seconds.
     let lead_tail = if lead_seconds == 0 {
@@ -392,6 +426,9 @@ fn hour_presentation(
         Some(spacing) => format!(" | {spacing}"),
         None => String::new(),
     };
+    // "Fri 10 Jul 2026", as header_valid_time writes the whole-hour lane's day.
+    let valid_day = rustwx_products::shared_context::header_valid_day(exact.valid_unix)
+        .unwrap_or_else(|| format!("{:04}-{:02}-{:02}", valid.0, valid.1, valid.2));
     // The init clock is the frame's own (valid - lead), not the run's cycle
     // HOUR: a forecast from a 10:15Z analysis is "Init 07/10 10:15Z | F003:00 |
     // Valid 07/10 13:15Z", never "Init 07/10 10Z | F003:00 | Valid ... 13:15Z".
@@ -418,9 +455,7 @@ fn hour_presentation(
             valid.0, valid.1, valid.2, valid.3, valid.4, valid.5
         )),
         subtitle_left: Some(format!(
-            "Init {init} {init_clock}{disclosure} | F{lead_hours:03}:{lead_minutes:02}{lead_tail} | Valid {:02}/{:02} {:02}:{:02}{valid_tail}Z | {}{spacing_tail}",
-            valid.1,
-            valid.2,
+            "Init {init} {init_clock}{disclosure} | F{lead_hours:03}:{lead_minutes:02}{lead_tail} | Valid {valid_day} {:02}:{:02}{valid_tail}Z | {}{spacing_tail}",
             valid.3,
             valid.4,
             // A theme may name the model (`text.model_label`).
@@ -593,6 +628,7 @@ pub fn render_hour_products(
             subtitle_left_override: annotated_subtitle_left(config, presentation.subtitle_left.clone()),
             subtitle_right_override: annotated_subtitle_right(config),
             title_provenance: config.title_provenance.clone(),
+            geographic_overlays: config.geographic_overlays.clone(),
         };
         let outcome = store_render::render_derived_recipes_from_store(
             store,
@@ -715,7 +751,7 @@ pub fn render_windowed_products(
             slug: grid.slug,
             title: grid.title,
             units: grid.units,
-            values: grid.values,
+            values: store.on_the_windowed_grid(grid.values),
             hours_used: grid.hours_used,
             window_hours: grid.window_hours,
             strategy: grid.strategy,
@@ -724,7 +760,7 @@ pub fn render_windowed_products(
     let rendered = render_windowed_products_from_store_grids(
         &windowed_request,
         config.cycle_utc,
-        &store.stored_grid(),
+        &store.windowed_grid(),
         store.projection(),
         &grids,
     )?;
@@ -787,7 +823,7 @@ mod tests {
         name_the_nest_area(&mut frame, NEST_FRAME_AREA);
         assert_eq!(
             hour_presentation(&frame, 3, None).unwrap().subtitle_left,
-            Some("Init 04/03 18Z | F003 | Valid 04/03 21Z | WRF | \u{0394}x 1 km | nest at frame position".to_string())
+            Some("Init 3 Apr 18Z | F003 | Valid Wed 3 Apr 1974 21Z | WRF | \u{0394}x 1 km | nest at frame position".to_string())
         );
         // A run-total swath: the union of the track, and what blank means.
         let mut track = presentation_config(Some("\u{0394}x 1 km"), None);
@@ -816,7 +852,7 @@ mod tests {
         let spaced = presentation_config(Some("\u{0394}x 1 km"), None);
         assert_eq!(
             hour_presentation(&spaced, 3, None).unwrap().subtitle_left,
-            Some("Init 04/03 18Z | F003 | Valid 04/03 21Z | WRF | \u{0394}x 1 km".to_string())
+            Some("Init 3 Apr 18Z | F003 | Valid Wed 3 Apr 1974 21Z | WRF | \u{0394}x 1 km".to_string())
         );
     }
 
@@ -832,7 +868,7 @@ mod tests {
             "spacing must ride at the end of the exact-time line: {subtitle}"
         );
         assert!(
-            subtitle.starts_with("Init 04/03 18Z | F000:30 | Valid "),
+            subtitle.starts_with("Init 3 Apr 18Z | F000:30 | Valid Wed 3 Apr 1974 "),
             "{subtitle}"
         );
         // The exact-time suffix is untouched by the spacing segment.
@@ -862,7 +898,7 @@ mod tests {
             )
         );
         assert_eq!(subtitle, clocked);
-        assert!(subtitle.starts_with("Init 04/03 18Z | F003:00 | Valid 04/03 21:00Z |"), "{subtitle}");
+        assert!(subtitle.starts_with("Init 3 Apr 18Z | F003:00 | Valid Wed 3 Apr 1974 21:00Z |"), "{subtitle}");
     }
 
     #[test]
@@ -873,7 +909,7 @@ mod tests {
         // 2023-07-10 13:15:00Z, 3 h after a 10:15Z analysis.
         let exact = RwsExactTime::new(10_800, 1_688_994_900);
         let subtitle = hour_presentation(&config, 1, Some(exact)).unwrap().subtitle_left.unwrap();
-        assert!(subtitle.starts_with("Init 07/10 10:15Z | F003:00 | Valid 07/10 13:15Z |"), "{subtitle}");
+        assert!(subtitle.starts_with("Init 10 Jul 10:15Z | F003:00 | Valid Mon 10 Jul 2023 13:15Z |"), "{subtitle}");
     }
 
     #[test]
@@ -888,7 +924,7 @@ mod tests {
             Some("valid_20210628_210000z_lead_365925h00m00s"));
         let subtitle = presentation.subtitle_left.unwrap();
         assert!(subtitle.contains("F365925:00"), "{subtitle}");
-        assert!(subtitle.contains("Valid 06/28 21:00Z"), "{subtitle}");
+        assert!(subtitle.contains("Valid Mon 28 Jun 2021 21:00Z"), "{subtitle}");
         // Keep the existing whole-hour token when it is representable.
         let boundary = hour_presentation(&config, 7,
             Some(RwsExactTime::new(u64::from(u16::MAX) * 3_600, exact.valid_unix))).unwrap();
@@ -915,10 +951,10 @@ mod tests {
              (and therefore squeeze) the right half"
         );
         assert!(
-            left.contains("Valid 04/03 22:50Z"),
+            left.contains("Valid Wed 3 Apr 1974 22:50Z"),
             "the full valid time must survive: {left}"
         );
-        assert!(left.starts_with("Init 04/03 18Z | F004:50 |"), "{left}");
+        assert!(left.starts_with("Init 3 Apr 18Z | F004:50 |"), "{left}");
         assert!(left.ends_with("| \u{0394}x 100 m"), "{left}");
 
         // Whole-hour frame without overrides: the shared model time
@@ -949,6 +985,8 @@ mod tests {
 
     #[test]
     fn products_keywords_pull_the_catalogs() {
+        let named = partition_products("all,wbgt_2m").unwrap();
+        assert!(named.windowed_auto && !named.strict && named.direct.iter().chain(&named.derived).any(|slug| slug == "wbgt_2m"));
         let all = partition_products("all").unwrap();
         assert!(!all.strict);
         assert_eq!(all.direct, store_direct_recipe_slugs_for_all());
@@ -989,6 +1027,33 @@ mod tests {
             "explicit 'windowed' keyword must render even single-hour stores"
         );
         assert!(!windowed.strict);
+    }
+
+    #[test]
+    fn standard_is_the_table_and_a_named_product_can_stand_beside_it() {
+        use rustwx_products::standard_maps::STANDARD_MAPS;
+        let request = partition_products("standard").unwrap();
+        assert!(!request.strict && request.windowed_auto && request.generic.is_empty());
+        let drawn = request.direct.len() + request.derived.len() + request.windowed.len();
+        assert_eq!(drawn, STANDARD_MAPS.len(), "every row is in one lane");
+        let windows = partition_products("standard_windows").unwrap();
+        assert!(windows.direct.is_empty() && windows.derived.is_empty() && !windows.strict);
+        assert_eq!(windows.windowed, request.windowed);
+        assert!(windows.windowed.contains(&"qpf_1h".to_string()));
+        let more = partition_products("standard,sbcape,hail_max_column").unwrap();
+        assert!(more.strict && more.direct.contains(&"hail_max_column".to_string()));
+    }
+
+    /// An old name beside the new one, a name written twice, and a name `standard` already has: one map each. Fails
+    /// before: two renders of one map, and the render ended "names no regular PNG inside its output directory".
+    #[test]
+    fn a_product_named_twice_is_drawn_once() {
+        let picked = partition_products("snow_accumulation_liquid,nc,sbcape,sbcape,qpf_6h,qpf_6h,var:A,var:A").unwrap();
+        assert_eq!(picked.direct, ["snow_accumulation_liquid"]);
+        assert_eq!((picked.derived, picked.windowed, picked.generic),
+                   (vec!["sbcape".to_string()], vec!["qpf_6h".to_string()], vec!["A".to_string()]));
+        let (alone, more) = (partition_products("standard").unwrap(), partition_products("standard,2m_temperature,sbcape").unwrap());
+        assert_eq!((alone.direct, alone.derived), (more.direct, more.derived));
     }
 
     #[test]

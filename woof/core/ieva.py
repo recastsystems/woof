@@ -350,7 +350,7 @@ def solve_theta(state, cfg, ctx: DynamicsSplit) -> None:
          THETA_OFFSET, ctx.wwI, state.c1h, state.c2h, ctx.mut_old,
          ctx.mut_new, state.rdnw, ctx.dt, DTYPE(1.0), DTYPE(0.0),
          state.msft, np.int32(state.has_msf), np.int32(flux_form()),
-         np.int32(nz), np.int32(ny), np.int32(nx)))
+         np.int32(nz), np.int32(ny), np.int32(nx), np.int32(0), np.int32(0)))
 
 
 def solve_u(state, cfg, ctx: DynamicsSplit) -> None:
@@ -397,7 +397,7 @@ def solve_ph(state, cfg, ctx: DynamicsSplit) -> None:
         (state.rph_t, state.php0, state.phb, np.int32(state.phb.ndim == 3),
          ctx.wwI, state.c1f, state.c2f, ctx.mut, state.rdnw, state.msft,
          ctx.dt, DTYPE(1.0), DTYPE(0.0), DTYPE(0.5),
-         np.int32(state.has_msf), np.int32(nz), np.int32(ny), np.int32(nx)))
+         np.int32(state.has_msf), np.int32(nz), np.int32(ny), np.int32(nx), np.int32(flux_form())))
 
 
 def solve_w(state, cfg, ctx: DynamicsSplit) -> None:
@@ -462,4 +462,25 @@ def solve_scalar(state, tend, q_old, wwI, mu_old, mu_new, dt: float,
          cp.ascontiguousarray(mu_new, dtype=DTYPE),
          state.rdnw, DTYPE(dt), DTYPE(1.0), DTYPE(0.0),
          state.msft, np.int32(state.has_msf), np.int32(flux_form()),
-         np.int32(nz), np.int32(ny), np.int32(nx)))
+         np.int32(nz), np.int32(ny), np.int32(nx), np.int32(0), np.int32(0)))
+
+
+def solves_updated(split) -> bool:
+    """Whether :func:`solve_updated` is this split's column solve: the default arithmetic's rows with the modern
+    operator.  The earlier one takes the new mass on both sides, which an updated scalar no longer shows."""
+    return flux_form() and getattr(split, "variant", "wrf_471") == "wrf_471"
+
+
+def solve_updated(state, q, wwI, mu_new, dt: float, *, ring: int) -> None:
+    """The implicit share of a scalar already updated with its explicit share, in place.
+
+    The same rows as :func:`solve_scalar`: their right-hand side ``mass_old*q_old + dt*msf*tend`` is the new mass
+    times the explicit update, so the fused limiter's result is all the solve needs.  Floored at zero as that update
+    is; the ``ring`` outer rows, which take no advection, are left as they are."""
+    nz, ny, nx = state.p.shape
+    mu_new = cp.ascontiguousarray(mu_new, dtype=DTYPE)
+    _kernel(nz, "ieva_solve_s")(
+        _blocks(ny * nx), (_TPB,),
+        (q, q, q, np.int32(0), DTYPE(0.0), wwI, state.c1h, state.c2h, mu_new, mu_new,
+         state.rdnw, DTYPE(dt), DTYPE(1.0), DTYPE(0.0), state.msft, np.int32(state.has_msf), np.int32(1),
+         np.int32(nz), np.int32(ny), np.int32(nx), np.int32(1), np.int32(ring)))

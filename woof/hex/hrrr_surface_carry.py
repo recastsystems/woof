@@ -11,7 +11,8 @@ water (``hrrr_intermediate.py``).  It did NOT carry three land fields, and the s
   from the start for the whole run (transpiration scales with vegfra/100, bare-soil evaporation with 1 - vegfra/100)
   and nothing re-derives it while ``config_gvf_update = false`` (the hrrrv5 namelist sets it so).
 * ``canwat`` (canopy water, kg m-2): zero in every start.  HRRR's: CNWAT.
-* ``snowh`` (snow depth, m): made from the snow water at a fixed density (200 kg m-3).  HRRR's: SNOD, carried with
+* ``snowh`` (snow depth, m): the snow water over HRRR's density at the four points round the cell (``snow_depth``; before it,
+  at a fixed 200 kg m-3).  HRRR's: SNOD, carried with
   HRRR's snow water (WEASD) from the same point as one pair, the depth held inside RUC's density range (SNOW AS ONE PAIR).
 
 THE WINTER BREAKAGE (land-start, 21 Nov 2026): on 16 January 2024 12Z (gdaq, 3 km over snow-covered Iowa, no RRFS land)
@@ -38,7 +39,7 @@ bounded to their physical ranges (cover 0-100 %, canopy water >= 0, depth >= 0; 
 snow water).  A receipt (``<init>.surface-carry.json``) records the means before and after, by land class, and how many
 cells end below ``shdmin``.
 
-One word goes back: ``--hrrr-surface table`` (the monthly table, zero canopy water, the made-up depth).
+One word goes back: ``--hrrr-surface table`` (the monthly table, zero canopy water, the depth the start has).
 """
 from __future__ import annotations
 
@@ -52,7 +53,9 @@ import urllib.request
 from pathlib import Path
 
 import numpy as np
+from .errors import MpasPortError
 from .netcdf_lock import NETCDF
+from .snow_depth import ENV as DEPTH_ENV, choice, mpas_depth
 
 RECORDS = {  # name in the .idx -> (discipline, category, parameter), the start's variable, bounds
     "VEG": ((2, 0, 4), "vegfra", (0.0, 100.0)),
@@ -73,6 +76,10 @@ LAND = (2, 0, 0)
 BUCKET = "https://noaa-hrrr-bdp-pds.s3.amazonaws.com"
 CLIENT = "woof hex surface-carry (public data client)"
 R_EARTH = 6371229.0
+#: The sphere each source's cells were laid out on. HRRR's GRIB2 header says 6,371,229 m, but HRRR is WRF, whose map
+#: projections use 6,370,000 m: on that sphere cell (899, 529) falls on the domain's centre, 38.5 N 97.5 W, and on the
+#: header's it falls 0.6 km away (1.2 km at the north-east corner). RRFS is laid out on its header's sphere.
+SPHERE_M = {"hrrr": 6370000.0, "rrfs": R_EARTH}
 
 # THE LAND FROM RRFS (``--source rrfs``; word ``--hrrr-surface rrfs`` on the start doors).  NOAA's RRFS runs the same RUC
 # land model our hrrrv5 suite runs (RUC 8c9f1a8, RRFS's soil hydraulics), so its soil was cycled under our physics.
@@ -128,7 +135,7 @@ def rrfs_held(at: str, latency_h: int = RRFS_LATENCY_H) -> tuple[str, int]:
     return run.strftime("%Y%m%d%H"), int((when - run).total_seconds() // 3600)
 
 
-class CarryRefusal(RuntimeError):
+class CarryRefusal(MpasPortError):
     """The carry cannot be made as asked; the start is left untouched."""
 
 
@@ -137,17 +144,17 @@ def bridge(name: str) -> Path:
     roots = []
     if os.environ.get("WOOF_BRIDGE_DIR"):
         roots.append(Path(os.environ["WOOF_BRIDGE_DIR"]))
-    try:
-        import woof  # noqa: PLC0415
-        package = Path(woof.__file__).resolve().parent
-        roots += [package / "libexec" / "bridges", package.parent / "libexec" / "bridges"]
-    except Exception:  # pragma: no cover - woof absent
-        pass
-    roots.append(Path.home() / ".woof" / "bridges")
     for root in roots:
         candidate = root / name
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate
+    from . import engines  # noqa: PLC0415
+    found = engines.gpuwm_program(name)
+    if found is not None:
+        return found
+    roots += [*engines.gpuwm_program_dirs(), Path.home() / ".woof" / "bridges"]
+    if os.access(roots[-1] / name, os.X_OK):
+        return roots[-1] / name
     raise CarryRefusal(f"the engine's {name} is not found (looked in {', '.join(str(r) for r in roots)}); "
                        "it is shipped with woof's bridges")
 
@@ -226,8 +233,8 @@ def decode(grib: Path, work: Path) -> tuple[dict, dict]:
     return fields, grid
 
 
-def lambert_ij(lat, lon, grid):
-    """Fractional (i, j) of points on a GRIB2 template-30 grid (scan 0x40: i east, j north), spherical earth."""
+def lambert_ij(lat, lon, grid, sphere_m: float = R_EARTH):
+    """Fractional (i, j) of points on a GRIB2 template-30 grid (scan 0x40: i east, j north) on a sphere of ``sphere_m``."""
     la1, lo1 = math.radians(float(grid["lat1"])), math.radians(float(grid["lon1"]))
     t1, t2 = math.radians(float(grid["latin1"])), math.radians(float(grid["latin2"]))
     lov = math.radians(float(grid["lov"]))
@@ -238,7 +245,7 @@ def lambert_ij(lat, lon, grid):
         n = math.log(math.cos(t1) / math.cos(t2)) / math.log(math.tan(math.pi / 4 + t2 / 2) / math.tan(math.pi / 4 + t1 / 2))
     F = math.cos(t1) * math.tan(math.pi / 4 + t1 / 2) ** n / n
     def xy(phi, lam):
-        rho = R_EARTH * F / np.tan(np.pi / 4 + phi / 2) ** n
+        rho = sphere_m * F / np.tan(np.pi / 4 + phi / 2) ** n
         ang = n * (((lam - lov + np.pi) % (2 * np.pi)) - np.pi)
         return rho * np.sin(ang), -rho * np.cos(ang)
     x0, y0 = xy(la1, lo1)
@@ -246,7 +253,8 @@ def lambert_ij(lat, lon, grid):
     return (x - x0) / dx, (y - y0) / dy
 
 
-def carry(init: Path, grib: Path, *, max_km: float = 6.0, work: Path | None = None, source: str = "hrrr") -> dict:
+def carry(init: Path, grib: Path, *, max_km: float = 6.0, work: Path | None = None, source: str = "hrrr",
+          own_depth: bool = True) -> dict:
     """Write ``source``'s land fields into the start ``init`` (in place). Returns the receipt.
 
     hrrr: HRRR's cover, canopy water and snow depth.  rrfs: RRFS's whole land state (soil moisture and temperature at the
@@ -279,7 +287,7 @@ def carry(init: Path, grib: Path, *, max_km: float = 6.0, work: Path | None = No
                                         "max_difference_m": float(np.abs(zs - depths).max())}
         lat = np.degrees(np.asarray(d["latCell"][:], "f8"))
         lon = np.degrees(np.asarray(d["lonCell"][:], "f8"))
-        fi, fj = lambert_ij(lat, lon, grid)
+        fi, fj = lambert_ij(lat, lon, grid, SPHERE_M[source])
         i, j = np.rint(fi).astype(np.int64), np.rint(fj).astype(np.int64)
         inside = (i >= 0) & (i < nx) & (j >= 0) & (j < ny)
         ii, jj = np.where(inside, i, 0), np.where(inside, j, 0)
@@ -345,6 +353,8 @@ def carry(init: Path, grib: Path, *, max_km: float = 6.0, work: Path | None = No
 
         what = SOURCES[source]["what"]
         snow_good = None
+        if not own_depth:  # WOOF_HEX_SNOW_DEPTH=mpas: the carried water is laid at 200 kg/m3 below
+            specs = [spec for spec in specs if spec[3] != "snowh"]
         for key, _level, code, name, k, (lo, hi) in specs:
             label = name if k is None else f"{name}[{k}]"
             if code not in fields or name not in d.variables:
@@ -375,6 +385,9 @@ def carry(init: Path, grib: Path, *, max_km: float = 6.0, work: Path | None = No
                                         "mean_before": round(float(old[good].mean()), 4) if good.any() else None,
                                         "mean_after": round(float(new[good].mean()), 4) if good.any() else None,
                                         **({"by_land_class": by} if k is None else {})}
+        if not own_depth and snow_good is not None and "snowh" in d.variables:
+            write(d["snowh"], None, np.where(snow_good, mpas_depth(read(d["snow"], None)), read(d["snowh"], None)))
+            receipt["fields"]["snowh"] = "not carried: MPAS's depth is asked for, the snow water at 200 kg/m3"
         if source in SNOW_PAIR_BOUNDED and snow_good is not None and "snowh" in d.variables:
             water, depth = read(d["snow"], None), read(d["snowh"], None)
             lo, hi = SNOW_DENSITY_KG_M3
@@ -385,6 +398,9 @@ def carry(init: Path, grib: Path, *, max_km: float = 6.0, work: Path | None = No
             write(d["snowh"], None, new)
             receipt["snow_density_bounded"] = {"cells": int(moved.sum()), "range_kg_m3": list(SNOW_DENSITY_KG_M3),
                                                "rule": "depth held inside RUC's density range; no water, no depth"}
+        if source == "rrfs":  # its soil is laid over a start whose own soil was repaired, so it is repaired here
+            from .frozen_soil import repair_carried  # noqa: PLC0415
+            receipt["frozen_soil"] = repair_carried(d, source, take)
         # The snow flag follows the carried snow water by the init's own rule (init_gpu/physics.cu: 1 where snow water
         # >= 10 kg m-2, else 0).  RUC re-derives its snow cover from the depth every step; the flag seeds step one.
         if snow_good is not None and "snowc" in d.variables:
@@ -423,6 +439,42 @@ def carry(init: Path, grib: Path, *, max_km: float = 6.0, work: Path | None = No
     return receipt
 
 
+def _snow(init: Path):
+    """The start's snow water and depth, one row a cell; None where it holds none."""
+    import netCDF4  # noqa: PLC0415
+    if not init.is_file():  # the carry itself says that a start is missing
+        return None
+    with NETCDF, netCDF4.Dataset(init) as d:
+        d.set_auto_maskandscale(False)
+        if "snow" not in d.variables or "snowh" not in d.variables:
+            return None
+        return np.stack([np.asarray(d[name][...]).reshape(-1) for name in ("snow", "snowh")])
+
+
+def _analysis_again(init: Path, before, cycle: str, lead: int) -> dict | None:
+    """The observed snow over the US laid again on the cells whose snow the carry wrote; its receipt, or None.
+
+    THE BREAKAGE THIS ENDS: the init took the US snow analysis, then the carry wrote HRRR's own snow over it (Colorado,
+    22 Dec 2026 21Z: 85 mm of depth fell to 30), and the start's record still named the analysis. An error stops the
+    start, as it does in the init door: a start does not go out on half of its snow."""
+    from datetime import datetime, timedelta  # noqa: PLC0415
+    from .snow_analysis import observed_snow  # noqa: PLC0415
+
+    after = _snow(init)
+    if before is None or after is None or not (wrote := (after != before).any(axis=0)).any():
+        return None
+    valid = datetime.strptime(cycle, "%Y%m%d%H") + timedelta(hours=int(lead))
+    try:
+        return observed_snow(init, valid.strftime("%Y-%m-%d_%H:%M:%S"), cells=wrote)
+    except Exception as error:
+        raise CarryRefusal(f"the snow analysis could not be laid over the carried snow: {error}") from error
+
+
+def _snow_words(seen: dict | None) -> str:
+    return (f"; snow on the ground then from the US analysis of {seen.get('analysis_time')}, carried to the start"
+            if seen and seen.get("applied") else "")
+
+
 #: Rows whose start is HRRR's own state inside HRRR's grid (a blend names its inside row).
 HRRR_ROWS = ("hrrr",)
 
@@ -452,19 +504,22 @@ def door_carry(init: Path, *, row_id: str, suite, cycle: str, lead: int, word: s
         at = (datetime.strptime(cycle, "%Y%m%d%H") + timedelta(hours=int(lead))).strftime("%Y%m%d%H")
         rcycle, rlead = rrfs_held(at)
         grib = fetch_records(rcycle, rlead, Path(init).with_name(f"rrfs-land-{rcycle}-f{rlead:03d}.grib2"), source="rrfs")
+        before = _snow(Path(init))
         r = carry(Path(init), grib, source="rrfs")
+        seen = _analysis_again(Path(init), before, cycle, lead)
         print(f"rrfs land carried into {init} from RRFS {rcycle} +{rlead} h: {r['carried_cells']} land cells, "
               f"{r['land_cells_outside_hrrr']} land cells outside RRFS's grid keep the start's", file=sys.stderr)
-        source = f"RRFS {rcycle} +{rlead} h on {r['carried_cells']} land cells"
+        source = f"RRFS {rcycle} +{rlead} h on {r['carried_cells']} land cells{_snow_words(seen)}"
         print(f"LAND SOURCE: {source}", file=sys.stderr)
         return {"word": "rrfs", "carried": True, "grib": str(grib), "rrfs_cycle": rcycle, "rrfs_lead": rlead,
-                "land_source": source,
+                "land_source": source, **({"observed_snow": seen} if seen else {}),
                 "carried_cells": r["carried_cells"], "land_cells_outside": r["land_cells_outside_hrrr"],
                 "receipt": str(Path(init).with_name(Path(init).name + ".surface-carry.json"))}
+    before = _snow(Path(init))
     try:
         if grib is None or not Path(grib).is_file():
             grib = fetch_records(cycle, lead, Path(init).with_name(f"hrrr-surface-{cycle}-f{lead:02d}.grib2"))
-        r = carry(Path(init), grib)
+        r = carry(Path(init), grib, own_depth=choice() != ("mpas", DEPTH_ENV))
     except Exception as error:  # noqa: BLE001 - reported, never silent
         source = ("FALLBACK: the init's own land (HRRR soil, skin and snow water through the intermediate; monthly "
                   "green cover, zero canopy water, snow depth made from snow water at 200 kg m-3)")
@@ -472,6 +527,7 @@ def door_carry(init: Path, *, row_id: str, suite, cycle: str, lead: int, word: s
               "green cover, zero canopy water and the snow depth made from snow water", file=sys.stderr)
         print(f"LAND SOURCE: {source}", file=sys.stderr)
         return {"word": "carry", "carried": False, "failed": f"{type(error).__name__}: {error}", "land_source": source}
+    seen = _analysis_again(Path(init), before, cycle, lead)
     summary = {name: (v if isinstance(v, str) else {k: v[k] for k in ("cells", "mean_before", "mean_after")})
                for name, v in r["fields"].items()}
     print(f"hrrr surface carried into {init}: " + "; ".join(
@@ -480,15 +536,50 @@ def door_carry(init: Path, *, row_id: str, suite, cycle: str, lead: int, word: s
     # One line that names the land state, so a start without RRFS's land is never silent (land-start, 21 Nov 2026).
     source = (f"HRRR {cycle} +{int(lead)} h (soil, skin and snow water through the intermediate; cover, canopy water and "
               f"snow water with depth carried from wrfsfc) on {r['carried_cells']} land cells; "
-              f"{r['land_cells_outside_hrrr']} land cells outside HRRR's grid keep the outside row's")
+              f"{r['land_cells_outside_hrrr']} land cells outside HRRR's grid keep the outside row's{_snow_words(seen)}")
     print(f"LAND SOURCE: {source}", file=sys.stderr)
     return {"word": "carry", "carried": True, "grib": str(grib), "fields": summary, "land_source": source,
+            **({"observed_snow": seen} if seen else {}),
             "receipt": str(Path(init).with_name(Path(init).name + ".surface-carry.json"))}
+
+
+#: What an HRRR start's land may come from (WOOF_HEX_HRRR_SURFACE): HRRR's live fields, the start's own, RRFS's land.
+WORDS = ("carry", "table", "rrfs")
+
+
+def start_carry(init: Path, *, row_id: str, suite, cycle: str, lead: int) -> dict | None:
+    """The region doors' call once their init is written: :func:`door_carry` for a start from HRRR on RUC, with the word
+    WOOF_HEX_HRRR_SURFACE names (``carry`` when unset, as the blend rows do; ``table`` keeps the monthly table), recorded
+    in the init's provenance with the file's new digest; None where it does not apply.  ``cycle``: YYYY-MM-DDTHH.
+
+    THE BREAKAGE THIS ENDS: a region or country start from HRRR on hrrrv5 or an RRFS suite kept the monthly table's green
+    cover (72 % over Iowa on 28 July 2026, where HRRR's live cover had 95 %) and a dry canopy unless the word was set,
+    while a blend start from the same HRRR carried HRRR's own.  The numbers are on docs/init-sources.md."""
+    from datetime import datetime  # noqa: PLC0415
+
+    word = os.environ.get("WOOF_HEX_HRRR_SURFACE") or "carry"
+    if row_id not in HRRR_ROWS or not _ruc_suite(suite):
+        return None
+    if word not in WORDS:
+        raise CarryRefusal(f"WOOF_HEX_HRRR_SURFACE={word!r} is not one of {', '.join(WORDS)}")
+    at = datetime.strptime(str(cycle)[:13].replace("_", "T"), "%Y-%m-%dT%H").strftime("%Y%m%d%H")
+    carried = door_carry(Path(init), row_id=row_id, suite=suite, cycle=at, lead=int(lead), word=word)
+    provenance = Path(init).with_name(Path(init).name + ".provenance.json")
+    if carried is not None and provenance.is_file():
+        from .init_door import _described  # noqa: PLC0415
+        record = json.loads(provenance.read_text(encoding="utf-8"))
+        record["hrrr_surface"] = carried
+        if carried.get("observed_snow"):  # the snow the start now holds, not the pass the carry wrote over
+            record["observed_snow"] = carried["observed_snow"]
+        if carried["carried"] and "output" in record:
+            record["output"] = _described(Path(init))
+        provenance.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    return carried
 
 
 def main(argv=None) -> int:
     import argparse  # noqa: PLC0415
-    p = argparse.ArgumentParser(prog="woof hex surface-carry",
+    p = argparse.ArgumentParser(prog="python -m woof.hex.hrrr_surface_carry",
                                 description="HRRR's live cover, canopy water and snow depth onto an hrrrv5 start (in place); "
                                             "with --source rrfs, RRFS's whole land state (nine-level soil, skin, snow, "
                                             "canopy water, cover).")

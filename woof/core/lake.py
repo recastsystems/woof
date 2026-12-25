@@ -11,6 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from woof.numerics import strict_promised
+from woof.wrf_exact import ENABLED as WRF_EXACT
 from woof.core.lake_schema import (
     LAKE_DEFAULT_DEPTH,
     LAKE_DEFAULT_USE_DEPTH,
@@ -22,6 +24,9 @@ from woof.core.lake_schema import (
     LAKE_STATIC_LAYOUT,
     LAKE_STATIC_WORDS,
 )
+
+#: Snow layers a lake column can hold, the first of the 15 levels of its snow and soil arrays (WRF nlevsnow).
+LAKE_SNOW_LAYERS = 5
 
 LAKE_RESTART_FIELDS = ("lake_columns", "lake_static", "lake_latitude")
 
@@ -40,9 +45,10 @@ def _layout_offsets(layout):
 #: WRF's 3-D T_LAKE3D and LAKE_ICEFRAC3D a map can show, with no WRF
 #: Registry counterpart.  Without them a frozen lake reads as open water in
 #: the history: lakeini hands every lake cell from SEAICE to the lake
-#: column (xice = 0), so SEAICE never shows lake ice.  Outside LAKEMASK the
-#: two temperatures are NaN (missing; 0 K stretched every map's scale from 0
-#: to 280 K) and the other fields are 0.
+#: column (xice = 0), so SEAICE never shows lake ice.  Outside LAKEMASK
+#: every field is finite: T_GRND2D, LAKEDEPTH2D, H2OSNO2D and SNOWDP2D hold
+#: WRF's own value there, T_LAKE_SFC its declared missing value
+#: (:data:`LAKE_MISSING`), and the ice reductions 0.
 LAKE_HISTORY = {
     "LAKE_ICEFRAC": ("lake ice fraction of the top lake layer (WRF LAKE_ICEFRAC3D level 1); "
                      "no WRF Registry counterpart", "1"),
@@ -55,7 +61,16 @@ LAKE_HISTORY = {
     "H2OSNO2D": ("snow water on the lake (WRF H2OSNO2D)", "kg m-2"),
     "SNOWDP2D": ("snow depth on the lake (WRF SNOWDP2D)", "m"),
 }
-LAKE_TEMPERATURES = ("T_LAKE_SFC", "T_GRND2D")
+#: The value T_LAKE_SFC carries outside the lakes, declared on the history
+#: variable as its ``missing_value`` (NetCDF's default float fill,
+#: NC_FILL_FLOAT), so a reader masks it and a map's scale is the lakes' own.
+#: The breakage it prevents: these cells were NaN up to 3.0.18 (60,414 of
+#: 67,160 cells of a 292 x 230 HRRR-route Ohio frame, every frame), which
+#: tripped every finite-value check on the history; 0 K before that
+#: stretched every map's scale from 0 to 280 K.
+LAKE_MISSING_VALUE = 9.969209968386869e36
+#: History fields with a declared missing value, and the value.
+LAKE_MISSING = {"T_LAKE_SFC": LAKE_MISSING_VALUE}
 
 
 def layer_sum(xp, terms):
@@ -125,10 +140,14 @@ def lake_history_fields(fields, xp=None) -> dict:
         "H2OSNO2D": word(columns, state, "h2osno2d"),
         "SNOWDP2D": word(columns, state, "snowdp2d"),
     }
-    # A temperature outside a lake is not 0 K: it is missing (NaN), so a map's
-    # scale is the lakes' own.  Ice, depth and snow are 0 there.
-    missing = xp.float32(xp.nan)
-    return {name: xp.where(lake, value, missing if name in LAKE_TEMPERATURES else zero).astype(xp.float32)
+    # Outside a lake: T_GRND2D, depth and snow are WRF's own arrays, which
+    # lakeini and the lake step write only at lake cells (module_sf_lake.F
+    # lakeini:5083-5270, lake:397), so elsewhere they keep the value WRF
+    # allocates them with and real.exe writes to wrfinput, 0
+    # (tools/gen_allocs.c initial_data_value).  T_LAKE_SFC has no WRF
+    # counterpart: its declared missing value.  The ice reductions are 0.
+    outside = {name: xp.float32(LAKE_MISSING.get(name, 0.0)) for name in values}
+    return {name: xp.where(lake, value, outside[name]).astype(xp.float32)
             for name, value in values.items()}
 
 #: 8-byte arena slots one lake column thread holds at most; must equal
@@ -303,6 +322,23 @@ class LakeModel:
                     "its state and fluxes were not committed")
 
 
+def runs_as_ice(fields, indices, share, threshold):
+    """The lake cells the land model would run as ice, which the lake columns take over.
+
+    lakeini reads the ice share alone.  NOAA's start (``seaice_threshold =
+    271.4``) also gives the ice class to a lake whose input skin is colder than
+    that and whose share is 0: 50 of 577 lake cells of a 3 km New York start
+    from HRRR (3 February 2026) and 31 of 6,113 from GFS, most of them the
+    Finger Lakes and Lake Champlain.  Their lake columns held open water while
+    the surface layer had ice under it and the lake took the sun by the ice's
+    albedo.  ``GPUWM_WRF_EXACT=1`` keeps lakeini's own test.
+    """
+    frozen = share > share.dtype.type(threshold)
+    if WRF_EXACT or "xland" not in fields:
+        return frozen
+    return frozen | (fields["xland"].reshape(-1)[indices] < 1.5)
+
+
 def hand_frozen_lakes_to_water(fields, indices, frozen, iswater) -> None:
     """lakeini:5040-5046: a frozen lake cell leaves the sea-ice branch for the lake columns."""
     import cupy as cp
@@ -311,6 +347,27 @@ def hand_frozen_lakes_to_water(fields, indices, frozen, iswater) -> None:
         if name in fields:
             target = fields[name].reshape(-1)
             target[indices] = cp.where(frozen, value, target[indices])
+
+
+def snow_from_the_start(columns, tsk, xp) -> None:
+    """Give the snow on a lake the start's own temperature, in place.
+
+    lakeini (WRF:5354) starts every snow layer on a lake at 250 K. HRRR does not meet that: its lakes carry on from
+    hour to hour. A cold start does: on 22 December 2026 the lakes of southern Alaska began at 269 to 271 K, and Iliamna
+    Lake's 2 m air was 6 K colder after one hour and 7.7 K colder than the land beside it after three. The layers take
+    the straight line from the source's skin to the top of the lake's ice, neither above freezing. Strict numerics and
+    ``GPUWM_WRF_EXACT=1`` keep the 250 K.
+    """
+    at = _layout_offsets(LAKE_STATE_LAYOUT)
+    first, dz = at["t_soisno3d"][0], at["dz3d"][0]
+    held = xp.arange(LAKE_SNOW_LAYERS)[:, None] >= LAKE_SNOW_LAYERS + columns[at["snl2d"][0]][None]
+    thick = xp.where(held, columns[dz:dz + LAKE_SNOW_LAYERS], 0.0)
+    below = xp.cumsum(thick, axis=0)
+    share = (below - 0.5 * thick) / xp.maximum(below[-1:], 1e-6)
+    freezing = 273.15
+    top, base = xp.minimum(tsk, freezing), xp.minimum(columns[at["t_lake3d"][0]], freezing)
+    snow = columns[first:first + LAKE_SNOW_LAYERS]
+    columns[first:first + LAKE_SNOW_LAYERS] = xp.where(held, top + (base - top) * share, snow).astype(columns.dtype)
 
 
 def initialize_lake(
@@ -443,6 +500,8 @@ def initialize_lake(
                 raise ValueError("lake source equivalent ice thickness exceeds model bathymetry; binding would discard ice volume")
             get_kernel("lake", "lake_bind_source_columns")(
                 ((n+127)//128,), (128,), (n, supplied, owner.columns, owner.static))
+        if not strict_promised():
+            snow_from_the_start(owner.columns, seed[2], cp)
         fields["lake_columns"].reshape(LAKE_STATE_WORDS, -1)[:, indices] = owner.columns
         fields["lake_static"].reshape(LAKE_STATIC_WORDS, -1)[:, indices] = owner.static
         # WRF lakeini:5040-5046 converts frozen masked lake points from the
@@ -451,5 +510,5 @@ def initialize_lake(
         # makes the same handover at :1452-1461, ``xice > xice_threshold``),
         # so under fractional_seaice = 1 a lake cell above 0.02 leaves the
         # sea-ice seam exactly as the lake kernel above saw it leave.
-        hand_frozen_lakes_to_water(fields, indices, seed[4] > cp.float32(threshold), iswater)
+        hand_frozen_lakes_to_water(fields, indices, runs_as_ice(fields, indices, seed[4], threshold), iswater)
     return owner

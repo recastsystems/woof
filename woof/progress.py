@@ -219,6 +219,18 @@ def write_phase_words(phase: str) -> str:
     return "writing " + phase.replace("-", " ").replace("_", " ")
 
 
+#: The closing phases a person can see the work of.  Every other one seals, checks or counts what is already written.
+_CLOSING_PHASE_WORDS = (("finish-first-products", "drawing the remaining maps"),
+                        ("drain-history-writers", "writing the last output files"),
+                        ("hash-output-frames", "checking the output files"))
+
+
+def closing_phase_words(phase: str) -> str:
+    """What one ``finalizing:<phase>`` heartbeat is doing, as a progress line says it."""
+
+    return next((words for start, words in _CLOSING_PHASE_WORDS if phase.startswith(start)), "finishing its files")
+
+
 class ForecastProgress:
     """Show validated supervisor heartbeats without replaying worker logs.
 
@@ -261,7 +273,7 @@ class ForecastProgress:
             message = "Finishing forecast"
         elif heartbeat.status.startswith("finalizing:"):
             stage = heartbeat.status.removeprefix("finalizing:")
-            message = "Finishing: " + stage.replace("-", " ").replace("_", " ")
+            message = "Forecast done; " + closing_phase_words(stage)
         elif heartbeat.status.startswith("writing:"):
             stage = heartbeat.status.removeprefix("writing:")
             message = (f"Forecast: {format_elapsed(heartbeat.model_elapsed_seconds)} "

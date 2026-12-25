@@ -40,6 +40,8 @@ from woof.core import portable_math as pm
 from woof.explain import warn
 from woof.ingest.grib import Era5Snapshot, build_rust_bridge, inspect_grib1_envelopes
 from woof.ingest.quantization import admit_bounded
+from woof.ingest.snow_placement import MappedSnow
+from woof.ingest.source_cloud import column_field_items, left_out
 from woof.ingest.source_coverage import (
     ForcingSeriesRefusal, ScratchDiskRefusal, scratch_disk_refusal)
 from woof.ingest.soil_contract import (
@@ -116,14 +118,29 @@ _POLICY_FIELDS = {
     "snow_depth",
     "sea_ice_fraction",
 }
+#: What 100 % relative humidity means in the file, by producer.  Below
+#: freezing the three differ by up to a factor 1.8 in vapour (-60 C), so a
+#: mapping whose source is not over water says which it is:
+#:
+#: * ``water``: over liquid water at every temperature (the WMO's 2 m
+#:   convention; DWD's ICON on every level, NCEP's NAM and RAP).
+#: * ``gfs_mixed``: NCEP's global post, ice at and below 253.15 K, water at
+#:   and above 273.15 K, linear between (WPS ``rrpr.F:fix_gfs_rh``).
+#: * ``ifs_mixed``: ECMWF's ``r`` (IFS and ERA5, and models trained on it):
+#:   ice below 250.16 K, water above 273.16 K, quadratic between (IFS
+#:   documentation, part IV, the mixed-phase saturation of Tetens' formula).
+RELATIVE_HUMIDITY_SATURATIONS = ("water", "gfs_mixed", "ifs_mixed")
+
 _DERIVATION_ARGUMENTS = {
     "copy": ({"source"}, set()),
     "height_from_interfaces": ({"source"}, set()),
     "mass_from_interfaces": ({"source"}, set()),
     "mass_fraction_rebase": ({"source"}, {"exclude"}),
     "wind_speed": ({"u", "v"}, set()),
+    # ``saturation`` names the saturation curve the PRODUCER's relative
+    # humidity is a fraction of (:data:`RELATIVE_HUMIDITY_SATURATIONS`).
     "specific_humidity_from_rh": (
-        {"relative_humidity", "temperature", "pressure"}, set()
+        {"relative_humidity", "temperature", "pressure"}, {"saturation"}
     ),
     "relative_humidity_from_dewpoint": ({"dewpoint", "temperature"}, set()),
     "geopotential_height": ({"geopotential"}, {"gravity_m_s2"}),
@@ -194,7 +211,7 @@ _DERIVATION_ARGUMENTS = {
 #: leaves missing never reaches the initial state.  The pressure-level
 #: route decodes the same records with the same masks.
 MASKED_WATER_STATE_FIELDS = frozenset({
-    "sea_surface_temperature", "sea_ice_fraction",
+    "sea_surface_temperature", "sea_ice_fraction", "sea_ice_thickness",
     "lake_water_temperature", "lake_ice_temperature", "lake_ice_depth",
 })
 
@@ -1734,8 +1751,8 @@ def load_mapping(
         derived = isinstance(field.get("derivation"), str) and bool(field["derivation"])
         if not isinstance(field.get("optional", False), bool):
             raise ValueError(f"fields.{name}.optional must be true or false")
-        if field.get("optional") and (source_format not in {"netcdf", "grib2"} or not direct):
-            raise ValueError(f"fields.{name}.optional requires a directly selected NetCDF or GRIB2 field")
+        if field.get("optional") and not direct:
+            raise ValueError(f"fields.{name}.optional requires a directly selected field")
         provider = field.get("provider")
         if provider is not None:
             # The third provider shape: the field's canonical contract is
@@ -2021,7 +2038,7 @@ def load_mapping(
                 "specific_humidity", "surface_geopotential_height", "exclude",
                 "sea_level_pressure", "level_height", "surface_height",
                 "potential_temperature", "reference_pressure_pa", "kappa",
-                "mixing_ratio",
+                "mixing_ratio", "saturation",
             },
             required={"name", "operation"},
         )
@@ -2087,6 +2104,10 @@ def load_mapping(
                 "half-level ladder, which requires a hybrid_sigma_pressure "
                 "vertical coordinate"
             )
+        if derivation.get("saturation", "water") not in RELATIVE_HUMIDITY_SATURATIONS:
+            raise ValueError(
+                f"derivations[{index}].saturation must be one of "
+                f"{', '.join(RELATIVE_HUMIDITY_SATURATIONS)}")
         if operation == "air_temperature_from_potential_temperature":
             for key, default, upper in (
                 ("reference_pressure_pa", 100000.0, None),
@@ -4138,7 +4159,7 @@ def _validate_grid_declaration(
         raw,
         "mapping.grid",
         allowed={"family", "parameters", "wind_basis", "same_grid_pairing",
-                 "published_first_points"},
+                 "published_first_points", "file_coordinates"},
         required={"family"},
     )
     family = grid["family"]
@@ -4148,6 +4169,12 @@ def _validate_grid_declaration(
         raise ValueError(
             "mapping.grid.same_grid_pairing must be 'identity' on a "
             "declared Lambert grid; other sources retain projected pairing")
+    if grid.get("file_coordinates") is not None and (
+            family != GRID_FAMILY_LAMBERT or source_format != "netcdf"):
+        raise ValueError(
+            "mapping.grid.file_coordinates belongs to a NetCDF source on a "
+            "declared Lambert grid: no other file carries its own latitudes "
+            "and longitudes beside the declaration")
     if family == GRID_FAMILY_REGULAR:
         if grid.get("published_first_points") is not None:
             raise ValueError(
@@ -4258,6 +4285,8 @@ def _validate_grid_declaration(
             "orientation lov = 0")
     published = _validate_published_first_points(
         grid.get("published_first_points"), parameters)
+    parameters, file_coordinates = _validate_file_coordinates(
+        grid.get("file_coordinates"), parameters)
     return {
         "family": family,
         "wind_basis": wind_basis,
@@ -4265,6 +4294,7 @@ def _validate_grid_declaration(
         **({"same_grid_pairing": same_grid_pairing}
            if same_grid_pairing is not None else {}),
         **({"published_first_points": published} if published else {}),
+        **({"file_coordinates": file_coordinates} if file_coordinates else {}),
     }
 
 
@@ -4400,12 +4430,14 @@ def declared_polar_source_grid(parameters: Mapping[str, object]):
     The Rust engine's ``polar.rs`` is the same transcription.
     """
 
+    from woof.source_coverage import source_sphere_radius_m
     from woof.static.lambert import EARTH_RADIUS_M
     from woof.static.projection import PolarStereoGrid
 
     nx = int(parameters["nx"])
     ny = int(parameters["ny"])
-    scale = EARTH_RADIUS_M / float(parameters["earth_radius_m"])
+    scale = EARTH_RADIUS_M / source_sphere_radius_m(
+        parameters["earth_radius_m"], parameters["shape_of_earth"])
     return PolarStereoGrid(
         ref_lat=float(parameters["lat1"]),
         ref_lon=_wrap180(float(parameters["lon1"])),
@@ -4465,6 +4497,43 @@ def _validate_published_first_points(
     return points
 
 
+def _validate_file_coordinates(
+    raw: object, parameters: dict[str, object],
+) -> tuple[dict[str, object], dict[str, float] | None]:
+    """``mapping.grid.file_coordinates``: where the file's own latitudes and
+    longitudes put the declared cells, when that is not where they are.
+
+    StormCast's cells are HRRR's, which lie on the 6,370 km sphere the model
+    integrates on; its files carry them computed on the 6,371.229 km sphere
+    of HRRR's GRIB header, 0.6 km off on average.  The Rust engine
+    (``model::file_coordinates`` is the twin) checks the file against these
+    numbers and the cells are placed by ``parameters``.  A first point a
+    whole cell away is another window, not another sphere, and is refused.
+
+    ``GPUWM_WRF_EXACT=1`` leaves the cells where the file writes them: the
+    parameters returned are then the file's.
+    """
+
+    if raw is None:
+        return parameters, None
+    where = "mapping.grid.file_coordinates"
+    keys = {"lat1", "lon1", "earth_radius_m"}
+    entry = _object(raw, where, allowed=keys, required=keys)
+    entry = {key: _number(entry[key], f"{where}.{key}") for key in sorted(keys)}
+    cell_deg = min(float(parameters["dx_m"]), float(parameters["dy_m"])) / 111_000.0
+    if (not 6.2e6 <= entry["earth_radius_m"] <= 6.5e6
+            or abs(entry["lat1"] - float(parameters["lat1"])) > cell_deg
+            or abs(entry["lon1"] - float(parameters["lon1"])) > cell_deg):
+        raise ValueError(
+            f"{where} must name a plausible Earth radius and a first point "
+            "within one cell of the declared one")
+    from woof.wrf_exact import ENABLED as wrf_exact
+
+    if wrf_exact:
+        return {**parameters, **entry}, None
+    return parameters, entry
+
+
 def _mapping_grid_declaration(
     mapping: Mapping[str, object],
 ) -> dict[str, object]:
@@ -4491,11 +4560,13 @@ def declared_lambert_source_grid(parameters: Mapping[str, object]):
     here for every declared Lambert source.
     """
 
+    from woof.source_coverage import source_sphere_radius_m
     from woof.static.lambert import EARTH_RADIUS_M, LambertGrid
 
     nx = int(parameters["nx"])
     ny = int(parameters["ny"])
-    scale = EARTH_RADIUS_M / float(parameters["earth_radius_m"])
+    scale = EARTH_RADIUS_M / source_sphere_radius_m(
+        parameters["earth_radius_m"], parameters["shape_of_earth"])
     return LambertGrid(
         ref_lat=float(parameters["lat1"]),
         ref_lon=_wrap180(float(parameters["lon1"])),
@@ -5985,6 +6056,38 @@ def _derivation_table(mapping: Mapping[str, object]) -> dict[str, Mapping[str, o
     return {str(item["name"]): item for item in mapping.get("derivations", [])}
 
 
+def _relative_humidity_over_water(
+    relative_humidity: np.ndarray, temperature: np.ndarray, saturation: str,
+) -> np.ndarray:
+    """A declared relative humidity as a percentage of WRF's (Bolton) water saturation.
+
+    The vapour pressure is ``rh * e_sat`` on the producer's own curve
+    (:data:`RELATIVE_HUMIDITY_SATURATIONS`); the initialization's curve is
+    Bolton's over water.  ``water`` returns the values unchanged.
+    ``mapped-engine``'s ``derive::relative_humidity_over_water``.
+    """
+    if saturation == "water":
+        return relative_humidity
+    from woof.core import constants as c
+    from woof.core import portable_math as pm
+
+    t = np.asarray(temperature, dtype=np.float64)
+    water = 1000.0 * c.SVP1 * pm.exp(c.SVP2 * (t - c.SVPT0) / (t - c.SVP3))
+    if saturation == "gfs_mixed":
+        ice = pm.exp(9.550426 - 5723.265 / t + 3.53068 * pm.log(t) - 0.00728332 * t)
+        liquid = np.clip((t - 253.15) / 20.0, 0.0, 1.0)
+        ratio = np.where(t < 273.15, liquid + (1.0 - liquid) * (ice / water), 1.0)
+    elif saturation == "ifs_mixed":
+        over_water = 611.21 * pm.exp(17.502 * (t - 273.16) / (t - 32.19))
+        over_ice = 611.21 * pm.exp(22.587 * (t - 273.16) / (t + 0.7))
+        liquid = np.clip((t - 250.16) / 23.0, 0.0, 1.0)
+        liquid = liquid * liquid
+        ratio = (liquid * over_water + (1.0 - liquid) * over_ice) / water
+    else:
+        raise ValueError(f"unknown relative humidity saturation {saturation!r}")
+    return relative_humidity * ratio
+
+
 def _specific_humidity_from_rh(
     relative_humidity: np.ndarray,
     temperature: np.ndarray,
@@ -6605,7 +6708,10 @@ def _evaluate_derivation(
         pressure = dependency("pressure")
         if kind == "specific_humidity_from_rh":
             humidity = dependency("relative_humidity")
-            relative_humidity = humidity.values
+            relative_humidity = _relative_humidity_over_water(
+                humidity.values, temperature.values,
+                str(operation.get("saturation", "water")),
+            ) if humidity.values.shape == temperature.values.shape else humidity.values
             references = (
                 *humidity.source_references, *temperature.source_references,
                 *pressure.source_references,
@@ -8180,7 +8286,13 @@ REGULAR_SNAPSHOT_LEGACY_NAMES = {
     # ``preprocess_noah_soil`` consumes unscaled.
     "snow_water_equivalent": "SNOW",
     "snow_depth": "SNOWH",
+    # kg m-2 on the plants' leaves (woof/ingest/leaf_water.py): ``_wps``
+    # where WPS's own table reads the record as CANWAT too (NAM, NARR).
+    "canopy_water": "CNWAT",
+    "canopy_water_wps": "CANWAT",
     "sea_ice_fraction": "SEAICE",
+    # m, 0 or missing where there is no ice (woof/ingest/ice_snow.py).
+    "sea_ice_thickness": "ICETK",
     # The water state the horizontal mapping assembles the water
     # temperature from (woof/ingest/water_temperature.py): the
     # analysis over the sea, and the lake model's own water and ice
@@ -8319,9 +8431,10 @@ def _admit_frame_land_fraction(frame, source_land):
         ) from None
 
 
-def _regular_snapshot_field_items(frame, pressure, *, snow_water_factor=1.0, soil_land_repair,
-                                  initialize_absent_hydrometeors):
+def _regular_snapshot_field_items(frame, pressure, *, snow=MappedSnow(), soil_land_repair,
+                                  initialize_absent_hydrometeors, cloud="source"):
     """Yield unchanged join arithmetic while retaining only its active inputs."""
+    no_cloud = left_out(getattr(frame.header, "source_id", None), cloud)
     canonical = frame.fields
     # A land/sea/ice code mask is read as what it is before anything packs
     # LANDSEA or SEAICE from it (read_land_sea_ice_codes).
@@ -8347,7 +8460,15 @@ def _regular_snapshot_field_items(frame, pressure, *, snow_water_factor=1.0, soi
         del land_values
     pressure_shape = pressure.shape
     legacy_names = REGULAR_SNAPSHOT_LEGACY_NAMES
+    snow_fields = snow.fields(canonical)
     for name, legacy in legacy_names.items():
+        if legacy in ("SNOW", "SNOWH"):
+            # The water and the depth are one answer (MappedSnow.fields); a
+            # source with neither depth nor density is left to real.exe's
+            # 200 kg m-3 (woof/ingest/soil.py).
+            if legacy in snow_fields:
+                yield legacy, snow_fields.pop(legacy)
+            continue
         if name not in canonical:
             continue
         values = (pressure if name == "air_pressure" else
@@ -8355,20 +8476,8 @@ def _regular_snapshot_field_items(frame, pressure, *, snow_water_factor=1.0, soi
                   np.asarray(canonical[name].values, dtype=np.float64))
         if name == "air_pressure":
             pressure = None
-        elif name == "snow_water_equivalent" and snow_water_factor != 1.0:
-            values = values * snow_water_factor
         yield legacy, values
         del values
-    if ("snow_density" in canonical and "snow_depth" not in canonical
-            and "snow_water_equivalent" in canonical):
-        # ECMWF publishes snow water and snow density; their quotient is its
-        # own depth.  A source with neither depth nor density is left to
-        # real.exe's 200 kg m-3 (woof/ingest/soil.py).
-        from woof.ingest.snow_placement import snow_depth_from_density
-        if canonical["snow_density"].units != "kg m-3":
-            raise ValueError("snow_density must carry kg m-3")
-        yield "SNOWH", snow_depth_from_density(
-            canonical["snow_water_equivalent"].values, canonical["snow_density"].values)
     from woof.ingest.analyzed_numbers import CANONICAL_NUMBER_FIELDS
     for name, legacy in CANONICAL_NUMBER_FIELDS.items():
         if name in canonical:
@@ -8393,6 +8502,15 @@ def _regular_snapshot_field_items(frame, pressure, *, snow_water_factor=1.0, soi
         raise ValueError(
             "mapped soil temperature/moisture must share soil/y/x shape"
         )
+    ice = canonical.get("volumetric_soil_ice")
+    if ice is not None and cloud != "wrf":
+        # Canada's soil water is the liquid part; its ice is a record of its own.  Every land model here starts from
+        # the two together.  Frozen ground began at half its water, over a donor's layers that held all of theirs.
+        # A run that asks for WRF's own start (cloud_fields = "wrf": strict numerics, wrf_compat) reads the water alone.
+        if ice.units != "m3 m-3" or np.shape(ice.values) != soil_m.shape[1:]:
+            raise ValueError("volumetric_soil_ice must carry m3 m-3 on the soil grid")
+        soil_m = soil_m.copy()
+        soil_m[0] += np.asarray(ice.values, dtype=np.float64)
     source_land = np.asarray(
         decoded_surface.get("land_fraction", canonical["land_fraction"].values),
         dtype=np.float64,
@@ -8432,7 +8550,7 @@ def _regular_snapshot_field_items(frame, pressure, *, snow_water_factor=1.0, soi
     # zero.  A mixed inventory therefore composes (three real planes, two
     # zero-filled) instead of being refused for carrying what it has.
     for canonical_name, output in HYDROMETEOR_LEGACY_NAMES.items():
-        if canonical_name in canonical:
+        if canonical_name in canonical and not no_cloud:
             yield output, np.asarray(
                 canonical[canonical_name].values, dtype=np.float64)
             continue
@@ -8446,6 +8564,10 @@ def _regular_snapshot_field_items(frame, pressure, *, snow_water_factor=1.0, soi
             )
         # Era5Snapshot takes its own contiguous, immutable copy.
         yield output, np.broadcast_to(np.float64(0.0), pressure_shape)
+    # What the source publishes for the whole column alone, for the start and
+    # each edge frame to place by level in its own moist layers.
+    if not no_cloud:
+        yield from column_field_items(canonical, frame.header.source_id)
 
 
 def mapped_frames_to_regular_snapshots(
@@ -8455,7 +8577,8 @@ def mapped_frames_to_regular_snapshots(
     initialize_absent_hydrometeors: bool = False,
     atmospheric_window=None,
     full_snapshot_factory=None,
-    snow_water_factor: float = 1.0,
+    snow: MappedSnow = MappedSnow(),
+    cloud: str = "source",
 ) -> tuple[Era5Snapshot, ...]:
     """Translate canonical frames to the existing regular-source join ABI.
 
@@ -8485,9 +8608,9 @@ def mapped_frames_to_regular_snapshots(
     the start state's W.  A frame carrying neither leaves W to the
     initializer's zero policy.
 
-    ``snow_water_factor`` multiplies the snow water, and nothing else: 2 for
-    NCEP's global field (woof.ingest.snow_placement.gfs_snow_factor).  A
-    depth the source publishes beside it stays as published.
+    ``snow`` says what the source's snow records become: NCEP's global water
+    is doubled, and the depth is the source's own, from its depth or its
+    density (woof.ingest.snow_placement.MappedSnow).
 
     A canonical field the regular join has no consumer for
     (REGULAR_JOIN_DROPPED_FIELDS, empty today) is not refused.  It is
@@ -8530,7 +8653,7 @@ def mapped_frames_to_regular_snapshots(
         else:
             levels_hpa = np.median(pressure, axis=(1, 2)) / 100.0
         field_items = _regular_snapshot_field_items(
-            frame, pressure, snow_water_factor=snow_water_factor,
+            frame, pressure, snow=snow, cloud=cloud,
             soil_land_repair=soil_land_repair,
             initialize_absent_hydrometeors=initialize_absent_hydrometeors)
         del pressure
@@ -8544,9 +8667,19 @@ def mapped_frames_to_regular_snapshots(
         snapshot_class = Era5Snapshot
         snapshot_options = {}
         from woof.ingest.snow_placement import placed_by_height
-        if ("snow_water_equivalent" in canonical
+        if (not {"snow_water_equivalent", "snow_depth"}.isdisjoint(canonical)
                 and placed_by_height(frame.header.initialization_policies)):
             snapshot_options["snow_placement"] = str(frame.header.source_id)
+        from woof.ingest.source_cloud import CONDENSATE_IN_PRESSURE
+        if frame.header.source_id in CONDENSATE_IN_PRESSURE:
+            snapshot_options["condensate_in_pressure"] = True
+        from woof.ingest.frozen_soil import repair_row
+        from woof.ingest.ice_share import row_for as ice_share_row
+        from woof.ingest.land_state import names_class_map
+        if (repair_row(str(frame.header.source_id)) is not None
+                or ice_share_row(str(frame.header.source_id)) is not None
+                or names_class_map(str(frame.header.source_id))):
+            snapshot_options["soil_source"] = str(frame.header.source_id)
         if atmospheric_window is not None:
             from woof.ingest.atmospheric_window import (
                 ATMOSPHERIC_FIELDS, WindowedAtmosphericSnapshot,
@@ -8727,15 +8860,21 @@ def build_parser() -> argparse.ArgumentParser:
             "write WRF initialization files."
         ),
     )
-    parser.add_argument("--mapping", type=Path, required=True)
+    parser.add_argument("--mapping", type=Path, required=True,
+                        help="the rw-wps.mapping.v1 source mapping to decode with")
     parser.add_argument(
-        "--input", dest="inputs", type=Path, action="append", required=True
+        "--input", dest="inputs", type=Path, action="append", required=True,
+        help="a source file to decode; repeat for each file"
     )
-    parser.add_argument("--input-manifest", type=Path)
-    parser.add_argument("--input-manifest-sha256")
-    parser.add_argument("--grib1-bridge", type=Path)
-    parser.add_argument("--grib2-inventory", type=Path)
-    parser.add_argument("--grib2-dump", type=Path)
+    parser.add_argument("--input-manifest", type=Path,
+                        help="a manifest that binds the input files by hash; give it with --input-manifest-sha256")
+    parser.add_argument("--input-manifest-sha256", help="the expected SHA-256 of the input manifest")
+    parser.add_argument("--grib1-bridge", type=Path,
+                        help="decode GRIB1 with this bridge executable (selects the Python engine)")
+    parser.add_argument("--grib2-inventory", type=Path,
+                        help="list GRIB2 records with this grib2_inventory executable (selects the Python engine)")
+    parser.add_argument("--grib2-dump", type=Path,
+                        help="decode GRIB2 records with this grib2_dump executable (selects the Python engine)")
     return parser
 
 

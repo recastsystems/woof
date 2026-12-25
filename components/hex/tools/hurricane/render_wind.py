@@ -50,7 +50,7 @@ def draw(frame_dir, member, case, window, output, keep_cf=False):
     report, command = render_door.convert_frames(render_door.resolve_convert_exe(),
         histories=[native], mesh=Path(member['static']), scratch=scratch,
         window=window, field_set='surface', simulation_start=case['start_time'],
-        nc_format='cdf2', model_label='hex retained surface', remap='product')
+        nc_format='netcdf4', model_label='hex retained surface', remap='product')
     converted = Path(report['frames'][0]['output'])
     cf = output / 'surface.cf.nc'
     with Dataset(converted) as source, Dataset(cf, 'w', format='NETCDF3_64BIT_OFFSET') as dest:

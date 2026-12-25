@@ -530,6 +530,27 @@
         "value": 0.0
       }
     },
+    "canopy_water": {
+      "provider": "composition_bound",
+      "units": {
+        "source": "kg m-2",
+        "target": "kg m-2"
+      },
+      "source_axes": [
+        "y",
+        "x"
+      ],
+      "target_axes": [
+        "y",
+        "x"
+      ],
+      "location": "surface",
+      "staggering": "none",
+      "missing": {
+        "kind": "value",
+        "value": 0.0
+      }
+    },
     "snow_depth": {
       "provider": "composition_bound",
       "units": {

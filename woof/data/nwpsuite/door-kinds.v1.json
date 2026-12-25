@@ -5,7 +5,7 @@
     "events": "events.jsonl",
     "heartbeat": "run-progress.json",
     "receipt_schema": null,
-    "exit_classes": {"0": "completed", "1": "failed", "2": "refused", "75": "source_behind", "130": "interrupted"}
+    "exit_classes": {"0": "completed", "1": "failed", "2": "refused", "69": "products_not_drawn", "75": "source_behind", "130": "interrupted"}
   },
   "hex": {
     "event_schema": null,
@@ -20,6 +20,6 @@
   },
   "command": {
     "receipt_schema": null,
-    "exit_classes": {"0": "completed", "1": "failed", "2": "refused", "75": "source_behind", "130": "interrupted"}
+    "exit_classes": {"0": "completed", "1": "failed", "2": "refused", "69": "products_not_drawn", "75": "source_behind", "130": "interrupted"}
   }
 }

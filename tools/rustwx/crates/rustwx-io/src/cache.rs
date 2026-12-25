@@ -460,8 +460,8 @@ pub fn store_cached_selected_field(
         }
         let grid_payload = CachedGridPayload {
             shape: field.grid.shape,
-            lat_deg: field.grid.lat_deg.clone(),
-            lon_deg: field.grid.lon_deg.clone(),
+            lat_deg: field.grid.lat_deg.to_vec(),
+            lon_deg: field.grid.lon_deg.to_vec(),
             projection: field.projection.clone(),
         };
         let grid_bytes = serialize_binary_payload(GRID_PAYLOAD_SCHEMA_VERSION, &grid_payload)?;
@@ -716,10 +716,10 @@ fn grid_cache_key(grid: &LatLonGrid) -> String {
     let mut hash = 0xcbf29ce484222325u64;
     hash = fnv1a_mix(hash, grid.shape.nx as u64);
     hash = fnv1a_mix(hash, grid.shape.ny as u64);
-    for value in &grid.lat_deg {
+    for value in grid.lat_deg.iter() {
         hash = fnv1a_mix(hash, value.to_bits() as u64);
     }
-    for value in &grid.lon_deg {
+    for value in grid.lon_deg.iter() {
         hash = fnv1a_mix(hash, value.to_bits() as u64);
     }
     format!("{hash:016x}")
@@ -1236,7 +1236,7 @@ mod tests {
         let cache_root = temp_cache_root();
         let fetch = sample_fetch_request();
         let mut field = sample_field();
-        field.grid.lon_deg = vec![260.0, 261.0, 260.0, 261.0];
+        field.grid.lon_deg = vec![260.0, 261.0, 260.0, 261.0].into();
         let path = field_cache_path(&cache_root, &fetch, field.selector);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, bincode::serialize(&field).unwrap()).unwrap();

@@ -1119,7 +1119,7 @@ extern "C" __global__ void fast_acoustic_coefficients_ad(
     g_t* g_cqw, g_t* g_exner, g_t* g_theta, g_t* g_rtheta_p, g_t* g_qtot)
 {
     int cell = blockIdx.x * blockDim.x + threadIdx.x;
-    if (cell >= ncells || nlev > 64) return;
+    if (cell >= ncells || nlev > MAX_FAST_NLEV) return;
     g_t grav = (g_t)grav_f;
     g_t rcv  = (g_t)rgas_f / ((g_t)cp_f - (g_t)rgas_f);
     g_t cs2  = (g_t)cp_f * rcv;
@@ -1394,7 +1394,7 @@ extern "C" __global__ void fast_fct_vertical_low_order_ad(
     g_t* g_src_old, g_t* g_rho_old, g_t* g_vvel, g_t* g_high_vert)
 {
     int cell = blockIdx.x * blockDim.x + threadIdx.x;
-    if (cell >= ncells || nlev > 64) return;
+    if (cell >= ncells || nlev > MAX_FAST_NLEV) return;
     g_t dt = (g_t)dt_f;
     g_t grho_col[MAX_FAST_NLEV], gvvel_col[MAX_FAST_NLEV + 1];
     for (int k = 0; k < nlev; ++k) grho_col[k] = ((g_t)0.0);
@@ -1721,7 +1721,7 @@ extern "C" __global__ void fast_moist_cell_coeffs_ad(
     const g_t* gy_qtot, const g_t* gy_cqw, g_t* g_scalars)
 {
     int cell = blockIdx.x * blockDim.x + threadIdx.x;
-    if (cell >= ncells || nlev > 64) return;
+    if (cell >= ncells || nlev > MAX_FAST_NLEV) return;
     g_t l_qt[MAX_FAST_NLEV], g_qt[MAX_FAST_NLEV];
     for (int k = 0; k < nlev; ++k) {
         g_t tot = ((g_t)0.0);

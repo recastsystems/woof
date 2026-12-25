@@ -605,6 +605,15 @@ def _grell_family_scalars(domains) -> tuple[int, int] | None:
         "configuration itself")
 
 
+def _aerosol_source_wrf_keys_spell(run) -> str:
+    """The ``mp28_aerosol_source`` the importer reads from the aerosol keys this route writes for ``run``."""
+
+    pair = (int(run.aer_init_opt), int(run.wif_input_opt))
+    if run.use_rap_aero_icbc:
+        return "auto" if pair == (1, 1) else "analysis"
+    return "synthetic" if pair == (0, 1) else "auto"
+
+
 def _adaptive_clock_rows(runs) -> list[str]:
     """The adaptive clock's &domains rows, from the resolved config.
 
@@ -713,7 +722,7 @@ def _land_lake_and_drag_rows(runs) -> list[str]:
 
     defaults = RunConfig.__dataclass_fields__
     rows: list[str] = []
-    for key in ("mosaic_lu", "mosaic_soil"):
+    for key in ("mosaic_lu", "mosaic_soil", "flag_sm_adj"):
         value = int(_run_wide(runs, key))
         if value != defaults[key].default:
             rows.append(f" {key:<35} = {value},")
@@ -881,6 +890,9 @@ def render_namelist_input(exp, *, stock: bool = False,
     count = len(domains)
     root = domains[0]
     runs = [domain.run for domain in domains]
+    chosen_by_model = set(getattr(exp, "auto_epssm", ()) or ())
+    stated_epssm = max((index for index, domain in enumerate(domains, start=1)
+                        if domain.grid_id not in chosen_by_model), default=0)
     factor2 = [run.diff_6th_factor2 for run in runs]
     # The importer's recipe fill for the standard WRF keys written below
     # (the fork inferences touch only the RUC and Thompson generations,
@@ -960,7 +972,12 @@ def render_namelist_input(exp, *, stock: bool = False,
     # One scalar for the tree, as in WRF
     # (woof/experiment.py refuses a nest that differs from its parent).
     theta_m = int(root.run.use_theta_m)
-    ghg = " ghg_input                           = 0,\n" if stock else ""
+    # A run that asks for WRF's time-varying gases says so in both halves: the
+    # native half has no word for them but the key itself.  Breakage this
+    # prevents: a suite with the CAM radiation (ghg_input = 1) was refused at
+    # every HRRR door, "d01 ghg_input: config 1 vs namelist 0".
+    gases = int(_run_wide(runs, "ghg_input"))
+    ghg = f" ghg_input                           = {gases},\n" if stock or gases else ""
     # STOCK-ONLY, and mandatory there: the mirrored arm has to PRODUCE
     # what the registration scores.  woof evaluates REFL_10CM at output
     # time unconditionally -- it is an output product, not a
@@ -1002,7 +1019,7 @@ def render_namelist_input(exp, *, stock: bool = False,
     # WRF's MYNN first call runs the same cycled start and every uncycled
     # emission keeps its bytes.
     cycling = bool(_run_wide(runs, "cycling"))
-    stock_deltas = _STOCK_DELTAS
+    stock_deltas = _STOCK_DELTAS.replace("stock-only ghg_input=0, ", "") if gases else _STOCK_DELTAS
     if stock:
         stock_deltas += ", native-only prec_acc_dt1"
         if factor2[0] is not None:
@@ -1235,7 +1252,12 @@ def render_namelist_input(exp, *, stock: bool = False,
           if float(getattr(root.run, "seaice_threshold", 100.0)) != 100.0
           else []),
         f" num_land_cat                        = {int(num_land_cat)},",
-        f" sf_urban_physics                    = {_repeated(0, count)}",
+        # The urban canopy, with WRF's innermost domain's rule for a tree
+        # (share/module_check_a_mundo.F): one value for every domain.  Always
+        # 0 here before 3.0.20, so the city suite was refused on this route.
+        f" sf_urban_physics                    = {_repeated(int(runs[-1].sf_urban_physics), count)}",
+        *([f" use_wudapt_lcz                      = {int(runs[-1].use_wudapt_lcz)},"]
+          if int(runs[-1].use_wudapt_lcz) != 0 else []),
         " sst_update                          = 0,",
     ])
     if root.run.mp_physics == 16:
@@ -1284,7 +1306,8 @@ def render_namelist_input(exp, *, stock: bool = False,
     # The route runs from these files, so a configured 1 or 3 left
     # unwritten would run at 0 unnoticed; omitted at 0, so every default
     # emission keeps its bytes.
-    for key in ("swint_opt", "aer_opt", "alb_sol"):
+    # isftcflx (drag over water, a storm setup's 1) is single-valued as well.
+    for key in ("swint_opt", "aer_opt", "alb_sol", "isftcflx"):
         values = {int(getattr(r, key, 0) or 0) for r in runs}
         if len(values) > 1:
             raise ValueError(
@@ -1299,6 +1322,12 @@ def render_namelist_input(exp, *, stock: bool = False,
         if ((value or recipe_fills_otherwise(key, value))
                 and not (stock and key == "alb_sol")):
             lines.append(f" {key:<36s}= {value},")
+    # WRF's default is 1.  MAD-WRF's cloud scheme runs at 0, and left out
+    # that was read back as 1: every HRRR start with it was refused.
+    if any(int(r.use_mp_re) == 0 for r in runs):
+        if any(int(r.use_mp_re) for r in runs):
+            raise ValueError("use_mp_re is one value for the whole run in WRF; the domains carry 0 and 1")
+        lines.append(f" {'use_mp_re':<36s}= 0,")
     lines.extend(_terrain_radiation_and_mosaic_rows(runs))
     lines.extend(_land_lake_and_drag_rows(runs))
     lines.extend([
@@ -1326,8 +1355,12 @@ def render_namelist_input(exp, *, stock: bool = False,
         # only and leaves every nest on WRF's Registry default of 0.1 --
         # which is how a nested run over steep terrain came to lose its
         # vertical-acoustic off-centering exactly where it needed it.
-        f" epssm                               = "
-        f"{_column(_f(r.epssm) for r in runs)}",
+        # A tail whose value the model chooses (epssm = "auto") is left out:
+        # WRF's default there is the same 0.1, and listed it would read back
+        # as the user's choice, which steep ground refuses.
+        *([" epssm                               = "
+           f"{_column(_f(r.epssm) for r in runs[:stated_epssm])}"]
+          if stated_epssm else []),
         # Per domain, from each domain's own run config: a hard-coded 2 and
         # .true. made a diff_opt = 1 (or mix_full_fields = false) run fail
         # its config-versus-namelist round trip with a misleading mismatch.
@@ -1399,8 +1432,17 @@ def render_namelist_input(exp, *, stock: bool = False,
         f"{_column(_f(r.kvdif) for r in runs)}",
         f" non_hydrostatic                     = "
         f"{_repeated('.true.', count)}",
-        f" moist_adv_opt                       = {_repeated(1, count)}",
-        f" scalar_adv_opt                      = {_repeated(1, count)}",
+        # The transport choices.  Written as 1 whatever the TOML said, another one was refused on this route alone.
+        f" moist_adv_opt                       = "
+        f"{_column(r.moist_adv_opt for r in runs)}",
+        f" scalar_adv_opt                      = "
+        f"{_column(r.scalar_adv_opt for r in runs)}",
+        *(f" {key:<35} = {_column(getattr(r, key) for r in runs)}"
+          for key, usual in (("momentum_adv_opt", 1), ("h_mom_adv_order", 5),
+                             # Preparation reads no tke_adv_opt, so a value
+                             # left unwritten would run as 1 unnoticed.
+                             ("tke_adv_opt", 1))
+          if any(getattr(r, key) != usual for r in runs)),
         f" time_step_sound                     = "
         f"{_column(r.time_step_sound for r in runs)}",
         f" smdiv                               = "
@@ -1528,6 +1570,14 @@ def render_namelist_input(exp, *, stock: bool = False,
         if (values[0] != default or explicit_legacy_limiter or inferred
                 or importer_fills_otherwise(key, values[0])):
             selectors[key] = values[0]
+    from woof.config import THOMPSON_AEROSOL_FAMILY
+
+    aerosol = {str(run.mp28_aerosol_source) for run in runs if run.mp_physics in THOMPSON_AEROSOL_FAMILY}
+    if len(aerosol) > 1:
+        raise HrrrRouteInputError(
+            "mp28_aerosol_source differs between domains; the namelist comment carries one value for the entire tree")
+    if aerosol and aerosol != {_aerosol_source_wrf_keys_spell(root.run)}:
+        selectors["mp28_aerosol_source"], = aerosol
     text = with_physics_selector_comment(text, selectors)
     verify_axis_authored_keys(exp, text, stock=stock)
     return text
@@ -1728,6 +1778,8 @@ ROUTE_FORECAST_TOML_FIELDS: Mapping[str, str] = MappingProxyType({
     # forecast relaxes the zone, from the bound TOML; WRF has no key for it.
     "relax_theta_inflow_only": (
         "woof/ingest/lateral_bc.py outflow_free_bit, the theta relaxation rows"),
+    # The outflow edge: read when the forecast steps, from the bound TOML.
+    "lbc_outflow": "woof/ingest/lateral_outflow.py, the forced rows where the wind leaves",
     # The wind-farm turbine table and its resolution limit: loaded with the
     # forecast's wind-farm scheme from the bound TOML; the pair spells no
     # turbine table.
@@ -1773,6 +1825,35 @@ ROUTE_FORECAST_TOML_FIELDS: Mapping[str, str] = MappingProxyType({
         "woof/core/mynn_pbl_gpu.py, the wrf_461 MYNN column solver"),
     "pbl_boulac_down_sign": (
         "woof/core/physics.py, the BouLac and k-epsilon length kernels"),
+    "cumulus_dry_mass_coupling": (
+        "woof/core/physics.py, the water tendencies of Kain-Fritsch, "
+        "Grell-Freitas, Betts-Miller-Janjic and CAM's Zhang-McFarlane, and "
+        "woof/core/tiedtke.py, "
+        "the original Tiedtke's; woof/core/cumulus_ice.py, detrained ice "
+        "beside a cloud scheme without ice"),
+    "cumulus_rain_ends_with_hold": (
+        "woof/core/physics.py, the rain rate of a Kain-Fritsch event whose "
+        "hold has run out"),
+    "tiedtke_closed_budget": (
+        "woof/core/tiedtke_budget.py, the original Tiedtke's rain, snow and "
+        "heat of freezing"),
+    "kf_closed_heat": (
+        "woof/core/kernels/kf_closed_heat.cuh, the heat of a Kain-Fritsch "
+        "column (kf.cu, kfcup.cu, mskf.cu, kf_old.cu)"),
+    "sas_closed_budget": (
+        "woof/core/sas.py (its books: sas_budget.py), the water and heat of an Arakawa-Schubert "
+        "column (sas.cu, gfs_sas.cu, cu_osas.cu, nsas.cu)"),
+    "nscv_closed_budget": (
+        "woof/core/shallow_runtime.py (its books: sas_budget.py), the water and heat of NCEP shallow "
+        "convection's column (shcu_nscv.cu)"),
+    "shallow_dry_mass_coupling": (
+        "woof/core/shallow_runtime.py and woof/core/cam5_runtime.py, the "
+        "water tendencies of UW, GRIMS and NCEP shallow convection"),
+    "uwshcu_surface_rain": (
+        "woof/core/cam5_runtime.py, UW shallow convection's rain at the "
+        "ground"),
+    "gf_closed_column": (
+        "woof/core/gfl.py and gf.py, the Grell schemes' heat and rain"),
     "ntiedtke_dry_mass_coupling": (
         "woof/core/ntiedtke.py, the New Tiedtke water tendencies"),
     "wsm3_conservative_surface": "woof/core/wsm3.py, WSM3 sedimentation",
@@ -1844,15 +1925,16 @@ ROUTE_FORECAST_TOML_FIELDS: Mapping[str, str] = MappingProxyType({
     # on a chem run was refused at emission for a value the forecast does
     # read.  The three whose only reader is the chem door's validation
     # (woof/config.py validate_chem_config) are read there: it refuses
-    # dmsemis_opt != 0 and chem_conv_tr != 0 under a cumulus scheme, and
-    # type-checks biomass_burn_opt, which the smoke set's own
+    # dmsemis_opt != 0 and type-checks biomass_burn_opt, which the smoke set's own
     # fire_emission_mode and plume rise supersede.
     "aerosol_mp_coupling": (
         "woof/core/chem_mp_coupling.py, aerosol to aerosol-aware Thompson"),
     "biomass_burn_opt": (
         "woof/config.py validate_chem_config, the chem door"),
     "chem_conv_tr": (
-        "woof/config.py validate_chem_config, the chem door"),
+        "woof/core/chem_convective.py, transport by convective clouds"),
+    "conv_tr_wetscav": (
+        "woof/core/chem_convective.py, rain-out in convective clouds"),
     "chem_mix2_off": (
         "woof/core/chem_transport.py, the chem array's horizontal mixing"),
     "chemdt": "woof/core/chem_driver.py, the chem step cadence",
@@ -2246,7 +2328,7 @@ def beside_root_disagreement(config_path, exp) -> tuple[str, ...]:
                 target, exp,
                 wps_text=beside["wps_namelist"].read_text(encoding="utf-8"),
                 writer=lambda path, content: path.write_text(
-                    content, encoding="utf-8"))
+                    content, encoding="utf-8", newline="\n"))
         except ValueError:
             return ()
         rendered = route_input_paths(target)
@@ -2338,7 +2420,7 @@ def run_route_inputs(config_path, exp, *, raw, into=None, report=None):
             write_hrrr_route_inputs(
                 target, exp, wps_text=wps_text,
                 writer=lambda path, content: path.write_text(
-                    content, encoding="utf-8"))
+                    content, encoding="utf-8", newline="\n"))
         except ValueError as error:
             siblings = configuration_reading_sources(
                 (raw.get("fetch") or {}).get("source"))
@@ -2417,7 +2499,7 @@ def candidate_companions(config_path, exp, *, wps_text: str, source):
         written = write_hrrr_route_inputs(
             staged, exp, wps_text=wps_text,
             writer=lambda path, content: path.write_text(
-                content, encoding="utf-8"))
+                content, encoding="utf-8", newline="\n"))
         return [(config_path.parent / path.name,
                  path.read_text(encoding="utf-8")) for path in written]
 

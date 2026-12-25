@@ -7,6 +7,14 @@ p=argparse.ArgumentParser();p.add_argument('--root',type=Path,required=True);p.a
 root=a.root.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False)
 def stamp(path):
  return {'path':str(path),'sha256':hashlib.sha256(path.read_bytes()).hexdigest(),'bytes':path.stat().st_size}
+# THE BREAKAGE (22 Dec 2026): the KISS generator seeds from pmid of four layers (module_ra_rrtmg_lw.F:2432-2440), so with one
+# or two layers it reads past the array, and what lies there changes from run to run: 38 of the 288 cases did not repeat
+# themselves, and three stopped or went on by chance. With zeros after every array's end, which is what this port reads for a layer
+# that is not there, all 288 run to the end and repeat to the last bit.
+pad=out/'zeros_after_the_end.so'
+source=out/'zeros_after_the_end.c'
+source.write_text('#include <stddef.h>\nvoid *calloc(size_t, size_t);\nvoid *malloc(size_t n) { return calloc(1, n + 256); }\n')
+subprocess.run(['gcc','-O1','-fno-builtin','-shared','-fPIC','-o',str(pad),str(source)],check=True)
 rows=[]
 variants=[('bounds',1)] if a.bounds else [('two-process',2)] if a.two_process_only else [('repeat1',1),('repeat2',1),('two-process',2)]
 start=time.time()
@@ -15,7 +23,7 @@ for variant,np in variants:
   for nc in (1,3):
    for scenario in range(36):
     dest=out/variant/f'nl{nl}-nc{nc}-case{scenario:02}';dest.mkdir(parents=True)
-    cmd=[str(root/'short_mcica'),str(dest),str(nl),str(nc),str(scenario)]
+    cmd=['env',f'LD_PRELOAD={pad}',str(root/'short_mcica'),str(dest),str(nl),str(nc),str(scenario)]
     if np==2:cmd=['mpirun','--bind-to','none','-n','2',*cmd]
     with (dest/'run.log').open('wb') as log:
      try:rc=subprocess.run(cmd,cwd=root,stdout=log,stderr=subprocess.STDOUT,timeout=30).returncode

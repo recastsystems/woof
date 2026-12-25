@@ -16,6 +16,17 @@ def absorption_due(elapsed,dt,period,frequency,*,first,adaptive=False,ra_call_of
     steps=max(1,int(np.floor(interval/float(dt)+.5)))
     return steps==1 or (int(np.floor(elapsed/float(dt)+.5)) % steps)==ra_call_offset % steps
 
+def _absorption_clock(state,cfg):
+    """The domain's own seconds, on which its radiation calls fall (ITIMESTEP); strict adaptive steps keep CURR_SECS.
+
+    Counted from the run instead, a nest born off the radiation interval never met a due call after its first.
+    """
+    from woof.core.domain_step import domain_elapsed
+    from woof.core.nwp_diagnostics import native_window
+    if getattr(cfg,'use_adaptive_time_step',False) and native_window():
+        return float(state.elapsed_seconds)
+    return domain_elapsed(state)
+
 class Cam3Radiation:
     # Workers come from cam3_memory.worker_count at DEFAULT_WORKERS, the
     # count preflight prices; callers do not impose the RRTMGP chunk.
@@ -36,9 +47,22 @@ class Cam3Radiation:
             if stage_cam3_tables(root=root): raise RuntimeError("CAM table acquisition failed before radiation initialization")
         self.tables=cached_tables(str(root.resolve()))
         metadata=json.loads((Path(__file__).parent/'kernels/cam3_emissivity.json').read_text())['camrad'];self._metadata=metadata['parameters']
+        self._ozone=cp.empty((self.latitude_deg.size,59*13),cp.float32);self._ozone_latitude=None
+        self._ozone_of_these_columns()
+    def _ozone_of_these_columns(self):
+        """The monthly ozone at the latitudes held now.
+
+        A tile buffer or a rank is built on neutral geography, one latitude
+        everywhere, and its own is gathered into latitude_deg afterwards, a
+        tile buffer's again for every tile it holds.
+        """
+        import cupy as cp
         from woof.core.kernels import get_kernel
-        source=cp.asarray(self.tables.ozone_columns(cp.asnumpy(self.latitude_deg)).reshape(-1,59,12));self._ozone=cp.empty((self.latitude_deg.size,59*13),cp.float32)
-        get_kernel('cam3_prepare','cam_monthly_ozone')(((self.latitude_deg.size+63)//64,),(64,),(np.int64(self.latitude_deg.size),source,self._ozone))
+        latitude=cp.asnumpy(self.latitude_deg);words=latitude.tobytes()
+        if words==self._ozone_latitude:return
+        source=cp.asarray(self.tables.ozone_columns(latitude).reshape(-1,59,12))
+        get_kernel('cam3_prepare','cam_monthly_ozone')(((latitude.size+63)//64,),(64,),(np.int64(latitude.size),source,self._ozone))
+        self._ozone_latitude=words
     @staticmethod
     def _columns(array):
         import cupy as cp
@@ -52,10 +76,11 @@ class Cam3Radiation:
         from woof.core.rrtmg_legacy import legacy_cloud_fraction_flags
         t=atmosphere['temperature'];nz,ny,nx=t.shape;ncol=ny*nx
         if self.latitude_deg.shape!=(ny,nx):raise ValueError('CAM geography must match the model grid')
+        self._ozone_of_these_columns()
         julian,xtime,gmt=calendar_scalars(self.start_time,state.elapsed_seconds,generation=getattr(cfg,'solar_generation','wrf_480'));minutes=np.float32(cfg.radt if cfg.radt>0 else cfg.radt_minutes);period=_physics_period_seconds(minutes,cfg)
         valid=self.start_time+timedelta(seconds=float(state.elapsed_seconds));degrad=np.float32(np.float32(3.141592653589793)/np.float32(180.))
         from woof.core.solar import solar_geometry_device
-        pair,cosine,_hrang=solar_geometry_device(julian,np.float32(xtime+np.float32(minutes*0.5)),gmt,self.latitude_deg,self.longitude_deg,generation=getattr(cfg,'solar_generation','wrf_480'))
+        pair,cosine,_hrang=solar_geometry_device(julian,np.float32(xtime+np.float32(minutes*0.5)),gmt,self.latitude_deg,self.longitude_deg,generation=getattr(cfg,'solar_generation','wrf_480'),year=valid.year)
         cosine=cosine.reshape(-1);solar=cp.broadcast_to(pair[1:2],(ncol,)).copy();grid=((ncol+63)//64,);block=(64,)
         if self._state is None:
             mxaer=cp.empty(1,cp.int32);get_kernel('cam3_prepare','cam_background_levels')((1,),(1,),(np.int32(nz),state.znu,np.float32(np.float32(state.p_top)/np.float32(1000.)),mxaer))
@@ -70,10 +95,10 @@ class Cam3Radiation:
             cloud=cal_cldfra2(self._columns(species['qc']),self._columns(species['qi']),f_qc=int(cfg.mp_physics)!=0,f_qi=f_qi)
         else:
             cloud=cal_cldfra1(self._columns(atmosphere['qv']),self._columns(species['qc']),self._columns(species['qi']),self._columns(species['qs']),self._columns(t),self._columns(atmosphere['pressure']),f_qc=True,f_qi=f_qi,f_qs=f_qs,mp_physics=int(cfg.mp_physics),f_ice_phy=self._columns(state.f_ice_phy) if int(cfg.mp_physics)==95 else None)
-        from woof.core.mynn_radiation import merge_mynn_bl_clouds, mynn_bl_cloud_active, wrf_itimestep, phase_elapsed
+        from woof.core.mynn_radiation import merge_mynn_bl_clouds, mynn_bl_cloud_active, resolved_cloud_kept, wrf_itimestep, phase_elapsed
         if self.icloud == 1 and mynn_bl_cloud_active(cfg.bl_pbl_physics,cfg.icloud_bl):
             liquid=self._columns(species['qc']).copy();ice=self._columns(species['qi']).copy()
-            liquid,ice,cloud=merge_mynn_bl_clouds(liquid,ice,cloud,qc_bl=self._columns(fields['qc_bl']),qi_bl=self._columns(fields['qi_bl']),cldfra_bl=self._columns(fields['cldfra_bl']),bl_pbl_physics=cfg.bl_pbl_physics,icloud_bl=cfg.icloud_bl,itimestep=wrf_itimestep(phase_elapsed(state),cfg.dt),bl_mynn_version=getattr(cfg,'bl_mynn_version','wrf_461'),temperature=self._columns(t))
+            liquid,ice,cloud=merge_mynn_bl_clouds(liquid,ice,cloud,qc_bl=self._columns(fields['qc_bl']),qi_bl=self._columns(fields['qi_bl']),cldfra_bl=self._columns(fields['cldfra_bl']),bl_pbl_physics=cfg.bl_pbl_physics,icloud_bl=cfg.icloud_bl,itimestep=wrf_itimestep(phase_elapsed(state),cfg.dt),bl_mynn_version=getattr(cfg,'bl_mynn_version','wrf_461'),temperature=self._columns(t), keep_resolved=resolved_cloud_kept(cfg))
             species['qc']=liquid.reshape(ny,nx,nz).transpose(2,0,1);species['qi']=ice.reshape(ny,nx,nz).transpose(2,0,1)
         if self.icloud==0:cloud.fill(0);species={name:zero for name in species}
         # Native module_radiation_driver merges Deng after resolved clouds,
@@ -96,7 +121,7 @@ class Cam3Radiation:
         inputs.update(self._input_constants)
         inputs.update({'xlat':self.latitude_deg.reshape(ncol,1),'xlong':self.longitude_deg.reshape(ncol,1),'coszen':cosine[:,None],'solcon':solar[:,None],'ozmixm':self._ozone})
         for name in ('alswvisdir','alswvisdif','alswnirdir','alswnirdif'):inputs[name]=inputs['albedo']
-        freq=float(getattr(cfg,'cam_abs_freq_s',21600.));recompute=absorption_due(float(state.elapsed_seconds),float(cfg.dt),period,freq,first=self._abs_time is None,adaptive=bool(getattr(cfg,'use_adaptive_time_step',False)),ra_call_offset=cfg.ra_call_offset)
+        freq=float(getattr(cfg,'cam_abs_freq_s',21600.));recompute=absorption_due(_absorption_clock(state,cfg),float(cfg.dt),period,freq,first=self._abs_time is None,adaptive=bool(getattr(cfg,'use_adaptive_time_step',False)),ra_call_offset=cfg.ra_call_offset)
         params={'ids':1,'ide':2,'jds':1,'jde':2,'kds':1,'kde':nz+1,'ims':1,'ime':1,'jms':1,'jme':1,'kms':1,'kme':nz+1,'its':1,'ite':1,'jts':1,'jte':1,'kts':1,'kte':nz,'levsiz':59,'num_months':13,'paerlev':29,'naer_c':13,'cam_abs_dim1':4,'cam_abs_dim2':nz+1,'n_cldadv':3,'dolw':int(self.longwave),'dosw':int(self.shortwave),'doabsems':int(recompute),'ghg_input':int(getattr(cfg,'ghg_input',1)),'sf_surface_physics':int(cfg.sf_surface_physics),'f_qv':1,'f_qc':1,'f_qr':int(getattr(state,'qr',None) is not None),'f_qi':int(f_qi),'f_qs':int(f_qs),'f_qg':int(getattr(state,'qg',None) is not None),'gmt':gmt,'julday':valid.timetuple().tm_yday,'julian':julian,'yr':valid.year,'dt':np.float32(cfg.dt),'xtime':xtime,'radt':minutes,'degrad':degrad}
         gas=cp.asarray(self.tables.gases(valid.year,julian));inputs['gases']=cp.broadcast_to(gas,(ncol,5)).copy()
         # One parameter launch and one zeroed output arena replace a separate

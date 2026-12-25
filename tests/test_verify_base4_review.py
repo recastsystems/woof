@@ -23,7 +23,9 @@ def _host_staged_diagnostic(monkeypatch):
         empty=np.empty, float32=np.float32, asnumpy=np.asarray))
     slabs = []
 
-    def diagnose(slab, cfg):
+    def diagnose(slab, cfg, *, frame=None):
+        # ``frame`` names the history frame (a5b2afb221: the start frame
+        # leaves out the melting-snow term); the stand-in ignores it.
         slabs.append(slab.qv.shape)
         return slab.qv * np.float32(2.0)
     monkeypatch.setattr("woof.core.state_reflectivity.diagnose", diagnose)
@@ -171,7 +173,7 @@ def test_analysis_slab_keeps_morrison_melting_policy(monkeypatch, mp, mode, over
     cfg = SimpleNamespace(mp_physics=mp, **correct_mode.resolve(mode).settings)
     assert morrison_refl_melting_for(state, cfg) is expected
 
-    def diagnose(slab, cfg):
+    def diagnose(slab, cfg, *, frame=None):
         return np.full_like(slab.qv, morrison_refl_melting_for(slab, cfg))
 
     monkeypatch.setattr("woof.core.state_reflectivity.diagnose", diagnose)

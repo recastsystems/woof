@@ -222,7 +222,9 @@ def probe(key: str, value) -> dict:
             probe_keys = (key, other)
     physics.update(PARTNERS.get((key, value), {}))
     first = None
-    for options in ({}, {"rrtmg_variant": "rrtmg_legacy"}):
+    # WRF's RRTMG 4/4 imports as RRTMG; a scheme only RTE+RRTMGP is coupled
+    # to (NTU, FAST_SBM) says so, and is asked for again on that door.
+    for options in ({}, {"rrtmg_variant": "rte-rrtmgp"}):
         with tempfile.TemporaryDirectory() as tmp:
             try:
                 text, report = import_namelists(*_pair(Path(tmp), physics), **options)
@@ -232,18 +234,15 @@ def probe(key: str, value) -> dict:
                           "reason": _reason(message, probe_keys),
                           "physics": physics, "options": options}
                 first = first or result
-                # WRF's RRTMG 4/4 imports as RTE+RRTMGP by default; a
-                # scheme that has no RRTMGP cloud-optics coupling is
-                # refused there and imports with WRF's own RRTMG
-                # (--rrtmg-variant rrtmg_legacy).  Ask that door too.
-                if "rrtmg_legacy" in message and not options:
+                if "rte-rrtmgp" in message and not options:
                     continue
                 return first if first["reason"] else result
-        # A probed option the importer turns into a different scheme (WRF's
-        # RRTMG 4/4 runs as RTE+RRTMGP by default) says so on its row.
+        # A probed option the importer turns into a different scheme says so
+        # on its row; RRTMG kept as RRTMG is not one.
         swapped = [f"{sub.wrf_name} -> {sub.gpuwm_name}"
                    for sub in getattr(report, "substitutions", ())
-                   if set(str(sub.key).split("/")) & set(probe_keys)]
+                   if set(str(sub.key).split("/")) & set(probe_keys)
+                   and sub.gpuwm_name != "WRF legacy RRTMG"]
         resolved = tomllib.loads(text)
         differences = []
         if key == "mp_physics" and value in NATIVE_NSSL_CCN:
@@ -330,15 +329,14 @@ def build(records: list | None = None) -> tuple[str, list[str]]:
                     records.append({"key": key, "value": value, "label": label,
                                     **result})
                 if result["imports"]:
-                    status = ("imports with `--rrtmg-variant rrtmg_legacy` "
-                              "(WRF's own RRTMG)" if result["options"]
-                              else "imports")
+                    status = ("imports with `--rrtmg-variant rte-rrtmgp`"
+                              if result["options"] else "imports")
                     if result.get("substituted"):
                         status += (" as " + "; ".join(result["substituted"])
                                    .replace("|", "/"))
-                        if key in _RADIATION and not result["options"]:
-                            status += ("; `--rrtmg-variant rrtmg_legacy` "
-                                       "runs WRF's own RRTMG")
+                    if key in _RADIATION and value == 4:
+                        status += (" as WRF's own RRTMG; `--rrtmg-variant "
+                                   "rte-rrtmgp` runs RTE+RRTMGP in its place")
                     if key == "mp_physics" and value in (17, 19, 21, 22):
                         status += "; legacy NSSL spelling, rewritten to 18 plus variant flags"
                     for difference in result["native_differences"]:

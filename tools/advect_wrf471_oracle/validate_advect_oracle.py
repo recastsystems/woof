@@ -9,10 +9,15 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 
 import numpy as np
+
+# As the tests that read the receipts run (tests/conftest.py): a plain process is in fast numerics.
+if not os.environ.get("GPUWM_NUMERICS", "").strip():
+    os.environ["GPUWM_NUMERICS"] = "strict"
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from woof.verify.advect_oracle import (

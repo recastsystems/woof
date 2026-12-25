@@ -14,7 +14,17 @@ import numpy as np
 UA = {"User-Agent": "gpuwm-verify-ensemble/1"}
 
 
-def get(url, headers=None, tries=4, timeout=120):
+#: Tries of one request, and the wait before each new try (seconds, doubling): about two minutes in all.
+#: THE BREAKAGE THIS PREVENTS (Cape roster case 1 at its real size, 18 Dec 2026): on a loaded line S3 and IEM reset
+#: connections several times in a row; four tries 2, 4 and 6 s apart (12 s in all) gave up, and one byte range of one
+#: RRFS member ended a 65-minute scoring run (another run ended at IEM's station list after 77 s).
+TRIES = 7
+FIRST_WAIT_S = 2.0
+
+
+def get(url, headers=None, tries=TRIES, timeout=120):
+    """The body of ``url`` (None for HTTP 404). Any other failure (HTTP 429 or 5xx, a reset or dropped connection, a
+    timeout) is tried again on a new connection, 2, 4, 8, 16, 32 and 64 s apart, and raised after the last try."""
     for k in range(tries):
         try:
             req = urllib.request.Request(url, headers={**UA, **(headers or {})})
@@ -28,7 +38,7 @@ def get(url, headers=None, tries=4, timeout=120):
         except Exception:  # noqa: BLE001
             if k == tries - 1:
                 raise
-        time.sleep(2 * (k + 1))
+        time.sleep(FIRST_WAIT_S * 2 ** k)
     return None
 
 

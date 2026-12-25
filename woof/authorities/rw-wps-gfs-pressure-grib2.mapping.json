@@ -914,6 +914,35 @@
         "kind": "preserve_mask"
       }
     },
+    "sea_ice_thickness": {
+      "optional": true,
+      "selectors": [
+        {
+          "format": "grib2",
+          "discipline": 10,
+          "category": 2,
+          "parameter": 1,
+          "level_type": 1
+        }
+      ],
+      "units": {
+        "source": "m",
+        "target": "m"
+      },
+      "source_axes": [
+        "y",
+        "x"
+      ],
+      "target_axes": [
+        "y",
+        "x"
+      ],
+      "location": "surface",
+      "staggering": "none",
+      "missing": {
+        "kind": "preserve_mask"
+      }
+    },
     "snow_water_equivalent": {
       "selectors": [
         {
@@ -927,6 +956,42 @@
       "units": {
         "source": "kg m-2",
         "target": "kg m-2"
+      },
+      "source_axes": [
+        "y",
+        "x"
+      ],
+      "target_axes": [
+        "y",
+        "x"
+      ],
+      "location": "surface",
+      "staggering": "none",
+      "missing": {
+        "kind": "landmask_zero_water"
+      }
+    },
+    "canopy_water": {
+      "optional": true,
+      "selectors": [{"format": "grib2", "discipline": 2, "category": 0, "parameter": 196, "center": 7, "subcenter": 0, "master_table_version": 2, "local_table_version": 1, "level_type": 1}],
+      "units": {"source": "kg m-2", "target": "kg m-2"},
+      "source_axes": ["y", "x"], "target_axes": ["y", "x"],
+      "location": "surface", "staggering": "none", "missing": {"kind": "value", "value": 0.0}
+    },
+    "snow_depth": {
+      "optional": true,
+      "selectors": [
+        {
+          "format": "grib2",
+          "discipline": 0,
+          "category": 1,
+          "parameter": 11,
+          "level_type": 1
+        }
+      ],
+      "units": {
+        "source": "m",
+        "target": "m"
       },
       "source_axes": [
         "y",

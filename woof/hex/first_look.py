@@ -26,7 +26,8 @@ every hour after f000 for the whole forecast. After f000 the thread follows the 
 forecast closes the moment it is closed, one frame per draw and several draws at once (as many as the host's memory
 and cores carry, ``live_slots``), so the drawing keeps level with a forecast on many cards; when the forecast ends
 (``finish``) the frames it closed last are drawn the same way before the full pass begins. These draws run at low CPU
-priority, carry no point soundings, and draw no windowed map (those need the whole series): the full pass draws those.
+priority, carry the hour's soundings and the meteogram so far (0.7.13 drew them after the whole forecast), and draw no
+windowed map (those need the whole series): the full pass draws those.
 Each draw has its own scratch, so draws never share one; the files several draws share in the tree (a view's
 georeference and receipts, the case's manifest and index) are written whole and merged under a lock (render_door).
 The thread records what it rendered in ``live-frames.json`` beside the forecast folder, which also tells a host (the WOOF
@@ -37,7 +38,7 @@ PREVENTS (hex global 60 km 24 h, 2026-10-24): with every hour drawn live, the fu
 frames' maps after the forecast (81 s), so the run's "done" came no sooner. The receipt names each frame drawn with
 exit 0 (its size and mtime, so a frame the forecast rewrote is drawn again), the tree and case it went into, and the
 products the draws made; the full pass then draws only the whole-run maps (windowed products), the frames no live
-draw took, and the point soundings.
+draw took, and the point pictures.
 
 An ensemble runs one first look per member (``global_ensemble``). THE BREAKAGE THIS PREVENTS (a hex
 global-120km ensemble, 2 members, GFS 2026-10-24 00Z, 6 h): the ensemble door ran no first look, so
@@ -59,6 +60,7 @@ from pathlib import Path
 from typing import Sequence
 
 from .card_lease import CPU_ONLY
+from .point_products import LIVE_POINT_SERIES_ENV
 
 READY = "history-ready.jsonl"
 DURABLE = "*history.*.nc.durable.json"
@@ -169,7 +171,7 @@ DEFERRED_FILE = "deferred.jsonl"
 
 #: WHAT ONE FRAME'S IMPORT HOLDS (rw_wrfbatch --list-products --save-import, the CATALOG step), per 3-D grid point of its
 #: converted frame, at IMPORT_REFERENCE_THREADS threads or more, before an import of its kind has been measured in this
-#: run: the step is priced from its frame's shape, not at GATE_DEFAULT_PEAK. MEASURED (a development machine, 18 Dec 2026, woof hex
+#: run: the step is priced from its frame's shape, not at GATE_DEFAULT_PEAK. MEASURED (18 Dec 2026, woof hex
 #: 0.7.12's pinned renderer 6ae2402b, a 55-level frame converted onto the WN2 zoom's view grids, the live draws' product
 #: lists): the global view, 1800 x 901 x 55 points, 20,283 MiB at 8 threads (238 bytes a point; 23.5 GB on the hrrrv5 box
 #: frame); the context view, 1400 x 981 x 55, 16,152 MiB (224); 900 x 451 x 55, 4,950-5,235 MiB, 16 threads 5,088;
@@ -182,6 +184,23 @@ IMPORT_REFERENCE_THREADS = 8
 #: view at 1800 x 901 x 55, 20,283 / 15,642 / 14,503 MiB at 8 / 4 / 2 threads in 23.9 / 25.6 / 37.7 s; at 900 x 451 x 55,
 #: 5,235 / 3,859 / 3,669 / 3,626 MiB at 8 / 4 / 2 / 1. A count between two listed takes the larger share.
 IMPORT_THREAD_SHARE = ((1, 0.70), (2, 0.72), (4, 0.78), (IMPORT_REFERENCE_THREADS, 1.0))
+#: A LARGE FRAME (over IMPORT_WHOLE_BYTES at IMPORT_FIELD_BYTES a point) is imported in bands of rows, one frame at a time,
+#: by the renderer of gpuwm 3.0.20 (rw-wrfbatch's row_bands, the same two figures): it holds one band's 3-D fields and the
+#: finished planes of the hour, so it is priced by its columns. MEASURED (22 Dec 2026, a whole-globe view of
+#: 1600 x 801 x 55 points, 225 fields): 6.0 GiB for one hour and 6.3 for two, where the import that held a frame took
+#: 18.3 to 19.2.
+#: THE BREAKAGE THIS PREVENTS (3 km moving region of 38,802 cells, 22 Dec 2026): the whole-globe view's import of two hours
+#: was priced at 37.7 GB, started all the same because no other step was held, and the host ran out of memory.
+IMPORT_FIELD_BYTES = 352
+IMPORT_WHOLE_BYTES = 4 * 1024 ** 3
+IMPORT_BAND_BYTES = 2 * 1024 ** 3
+IMPORT_HOUR_BYTES_PER_COLUMN = 3600
+#: Such an import is a kind of its own (import_kind), priced, kept and planned at one figure whatever its threads, and
+#: never run on fewer to fit: the band's size bounds it, not the products computed side by side. MEASURED (22 Dec 2026):
+#: 5.6 GiB on 2 and on 4 threads and 6.0 on 12 at 1600 x 801 x 55; 3.13, 3.14 and 3.22 GB on 1, 2 and 4 at 1152 x 576 x 40.
+#: THE BREAKAGE THIS PREVENTS: with IMPORT_THREAD_SHARE a first import on 4 threads that held 5.6 GiB was kept as 7.2,
+#: and every later one of the view was refused on a host that had 6.1 for it.
+IN_BANDS = "-IN-BANDS"
 #: The fewer import threads a live import tries, in order, before it is deferred (two take half again as long as four).
 IMPORT_FEWER_THREADS = (4, 2)
 #: The 3-D dimensions of a converted (wrfout-shaped) frame.
@@ -303,7 +322,10 @@ def _live_draw_threads(slots) -> dict:
 
 
 def _host_meminfo() -> tuple[int | None, int | None]:
-    """(MemTotal, MemAvailable) in bytes from /proc/meminfo; None for each it does not give."""
+    """(MemTotal, MemAvailable) in bytes from /proc/meminfo (Windows: what it answers); None for each it does not give."""
+    if sys.platform == "win32":
+        from .windows_host import host_memory
+        return host_memory()
     total = available = None
     try:
         with open("/proc/meminfo", encoding="ascii", errors="replace") as stream:
@@ -406,12 +428,12 @@ _STEP_FOLDER = None
 
 
 def _step_folder(command):
-    """(view, part) of the render-<view>[-series|-windowed|-rest] folder a command works in, or None."""
+    """(view, part) of the render-<view>[-series|-windowed|-rest][-standard] folder a command works in, or None."""
     import re
 
     global _STEP_FOLDER
     if _STEP_FOLDER is None:
-        _STEP_FOLDER = re.compile(r"/render-([a-z0-9-]+?)(-series|-windowed|-rest)?/")
+        _STEP_FOLDER = re.compile(r"[/\\]render-([a-z0-9-]+?)((?:-series|-windowed|-rest)?(?:-standard)?)[/\\]")
     found = _STEP_FOLDER.search(" ".join(str(part) for part in command))
     return None if found is None else (found.group(1), found.group(2) or "")
 
@@ -448,8 +470,10 @@ def step_kind(command, log_prefix: str) -> tuple[str, int, int] | None:
     if found is None:
         return None
     view, part = found
-    series = "/series" if part in ("-series", "-windowed") else ""
-    return f"{view}{series}:{log_prefix}", (0 if core_view(view) else 1), step_frames(command)
+    series = "/series" if part.startswith(("-series", "-windowed")) else ""
+    # The standard set a view falls back to on a host that cannot hold the full one is its own kind of step.
+    standard = "/standard" if part.endswith("-standard") else ""
+    return f"{view}{series}{standard}:{log_prefix}", (0 if core_view(view) else 1), step_frames(command)
 
 
 def _gib(value) -> str:
@@ -570,11 +594,37 @@ def threaded_kind(key: str) -> bool:
     return key.endswith(":CATALOG")
 
 
+def import_kind(key: str, command) -> str:
+    """The step kind of an import ``command``: ``key``, or its own kind (IN_BANDS) where the renderer takes its frames in
+    bands of rows."""
+    if not threaded_kind(key):
+        return key
+    points = [columns * levels for columns, levels in import_sizes(command)]
+    return key + IN_BANDS if points and in_bands(max(points)) else key
+
+
+def in_bands(points: int) -> bool:
+    """Whether the renderer imports a frame of ``points`` 3-D points in bands of rows (IMPORT_WHOLE_BYTES)."""
+    return points * IMPORT_FIELD_BYTES > IMPORT_WHOLE_BYTES
+
+
+def import_sizes(command) -> list[tuple[int, int]]:
+    """(columns, levels) of each converted frame an import ``command`` reads, those that can be read."""
+    frames = [part for part in map(str, command[1:]) if Path(part).name.startswith("wrfout")]
+    return [size for size in map(frame_size, frames) if size and size[0] * size[1] > 0]
+
+
 _FRAME_POINTS: dict = {}
 
 
 def frame_points(path) -> int | None:
-    """The 3-D grid points of a converted frame (FRAME_DIMENSIONS, read from its header), None where it cannot be read."""
+    """The 3-D grid points of a converted frame, None where it cannot be read."""
+    size = frame_size(path)
+    return None if size is None else size[0] * size[1]
+
+
+def frame_size(path) -> tuple[int, int] | None:
+    """(columns, levels) of a converted frame (FRAME_DIMENSIONS, read from its header), None where it cannot be read."""
     path = Path(path)
     try:
         st = path.stat()
@@ -590,7 +640,7 @@ def frame_points(path) -> int | None:
 
             with NETCDF, netCDF4.Dataset(str(path)) as dataset:
                 sizes = [len(dataset.dimensions[name]) for name in FRAME_DIMENSIONS]
-            points = sizes[0] * sizes[1] * sizes[2]
+            points = (sizes[0] * sizes[1], sizes[2])
         except Exception:  # noqa: BLE001 - an unreadable header prices nothing; the default stands
             points = None
         _FRAME_POINTS[key] = points
@@ -600,11 +650,19 @@ def frame_points(path) -> int | None:
 def priced_import(command) -> tuple[int | None, str]:
     """What a per-frame import (a CATALOG over converted frames) is priced at from its frames' shape at
     IMPORT_REFERENCE_THREADS threads: IMPORT_BASE_BYTES and IMPORT_BYTES_PER_POINT a 3-D point of its largest frame, for
-    each frame it computes at once (one a thread, as the renderer's lanes). (None, why) where no frame can be read."""
+    each frame it computes at once (one a thread, as the renderer's lanes); a frame imported in bands of rows at a band
+    and its columns (IMPORT_WHOLE_BYTES), one frame at a time, at any thread count. (None, why) where no frame can be
+    read."""
     frames = [part for part in map(str, command[1:]) if Path(part).name.startswith("wrfout")]
-    points = [p for p in (frame_points(f) for f in frames) if p]
-    if not points:
+    sizes = import_sizes(command)
+    if not sizes:
         return None, "no frame shape read"
+    points = [columns * levels for columns, levels in sizes]
+    if in_bands(max(points)):
+        columns = max(columns for columns, _ in sizes)
+        return (IMPORT_BASE_BYTES + IMPORT_BAND_BYTES + columns * IMPORT_HOUR_BYTES_PER_COLUMN,
+                f"priced from its frame{'s' if len(sizes) > 1 else ''}: {max(points):,} 3-D points in bands of rows, "
+                f"{columns:,} columns at {IMPORT_HOUR_BYTES_PER_COLUMN} bytes")
     lanes = max(1, min(len(frames), IMPORT_REFERENCE_THREADS))
     need = IMPORT_BASE_BYTES + lanes * max(points) * IMPORT_BYTES_PER_POINT
     return need, (f"priced from its frame{'s' if lanes > 1 else ''}: {max(points):,} 3-D points at "
@@ -1084,13 +1142,28 @@ class ImportGate:
                                 # Never measured nor priced (a converter's or render's first): at once when nothing
                                 # else is held and the target line has room, the stop line behind it (run_gated).
                                 count, fits = asked, not holders and room > 0
-                    else:
+                    elif measured:
                         over_since = None
-                        if not known_need or not measured:
-                            fits = not holders or (room is not None and room >= need)
+                        fits = (room is not None and room >= need) or (not holders and (alone is None or alone >= need))
+                    elif not known_need:
+                        over_since = None
+                        fits = not holders or (room is not None and room >= need)
+                    else:
+                        # Priced from its frames, never measured here: its price is held against what the host has, as a
+                        # measured need is, at its own threads or fewer, and running steps end first. A price is an
+                        # estimate, so it refuses nothing: with no other step held and room for none of them after
+                        # BUDGET_REFUSE_AFTER_S, the step runs at the fewest threads (before, at once, whatever the host
+                        # had: 22 Dec 2026, IMPORT_FIELD_BYTES).
+                        found = next((t for t in [asked, *fewer]
+                                      if (room is not None and room >= need_at(t))
+                                      or (not holders and (alone is None or alone >= need_at(t)))), None)
+                        if found is not None or holders:
+                            over_since = None
                         else:
-                            fits = (room is not None and room >= need) or (not holders and (alone is None
-                                                                                            or alone >= need))
+                            over_since = clock() if over_since is None else over_since
+                            if clock() - over_since >= BUDGET_REFUSE_AFTER_S:
+                                found = min([asked, *fewer])
+                        count, fits = found or asked, found is not None
                     if not ahead and fits:
                         slot = self._take()
                         if slot is not None:
@@ -1171,6 +1244,7 @@ def run_gated(command, *, gate_dir, log_prefix: str, env=None) -> subprocess.Com
     live = beside_forecast(env)
     threads = step_threads(env)
     priced = priced_import(command) if threaded_kind(key) else None
+    key = import_kind(key, command)
     limit = step_watch.stall_seconds()
     with step_watch.waiting():
         slot = gate.admit(key, frames=frames, rank=rank, low=low, say=lambda text: print(text, flush=True),
@@ -1502,8 +1576,16 @@ class FirstLook(threading.Thread):
     def _core_prefix(self, frame: Path) -> list[Path]:
         """Every frame the forecast has closed up to and including ``frame``, in time order: the series a core part
         draws its hour's windowed maps over."""
-        closed = sorted(set(closed_frames(self.forecast)) | {Path(frame)}, key=lambda p: p.name)
-        return [p for p in closed if p.name <= Path(frame).name]
+        frame = Path(frame)
+        # The whole frames already in the folder count too: a run resumed on another machine gets its earlier hours put
+        # back whole (each written under a .fetching name and renamed in), and its history-ready list names only the
+        # hours after the restart. THE BREAKAGE IT PREVENTS (a 36 h region resumed on another box at hour 4, 0.7.8 to
+        # 0.7.13): the hourly-window maps (1 h and 6 h rain, updraft helicity and run wind maxima) of every hour after
+        # the restart waited for the end pass, because the series lacked hours 0 to 4. A frame that is not back yet holds
+        # back only its own hour's windows, as before; the restored frames are not drawn again.
+        restored = frame.parent.glob(frame.name.split(".", 1)[0] + ".*.nc")
+        closed = sorted(set(closed_frames(self.forecast)) | set(restored) | {frame}, key=lambda p: p.name)
+        return [p for p in closed if p.name <= frame.name]
 
     def _launch(self, frames: list[Path], first: bool, part: str | None = None) -> bool:
         """Start one live draw of ``frames`` (``part``: "core" or "rest" of a core-lane frame, else the whole frame);
@@ -1528,8 +1610,10 @@ class FirstLook(threading.Thread):
                     "--scratch", str(scratch), "--keep-frame-cache"]
             log = self.log
         else:
-            argv = [sys.executable, "-m", "woof.hex.cli", self.argv[0], *self.argv[1:], "--no-points",
-                    "--keep-frame-cache", "--scratch", str(scratch), "--history", *map(str, frames)]
+            # Each hour's soundings and the meteogram so far come with its maps (point_products). The other part of a
+            # core-lane frame draws them.
+            argv = [sys.executable, "-m", "woof.hex.cli", self.argv[0], *self.argv[1:],
+                    *(["--no-points"] if part == "rest" else []), "--keep-frame-cache", "--scratch", str(scratch), "--history", *map(str, frames)]
             nice = shutil.which("nice") if LIVE_NICE > 0 else None
             if nice:  # the nice(1) wrapper, not preexec_fn: the door process runs threads
                 argv = [nice, "-n", str(LIVE_NICE), *argv]
@@ -1551,6 +1635,9 @@ class FirstLook(threading.Thread):
                                          "OPENBLAS_NUM_THREADS": os.environ.get("OPENBLAS_NUM_THREADS", "1"),
                                          **({"WOOF_HEX_LIVE_PART": part} if part else {}),
                                          **({LIVE_SERIES_ENV: os.pathsep.join(map(str, series))} if series else {}),
+                                         **({LIVE_POINT_SERIES_ENV: os.pathsep.join(
+                                             str(p) for frame in frames for p in self._core_prefix(frame))}
+                                            if part != "rest" and not first else {}),
                                          **({} if first else self._draw_threads()),
                                          **({} if not LIVE_IMPORT_GATE else
                                             {LIVE_IMPORT_GATE_ENV: str(self._gate_dir())})})

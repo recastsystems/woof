@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import count
 from numbers import Integral
+from weakref import ref
 
 import numpy as np
 
@@ -139,12 +141,19 @@ class CamOzoneState:
         self._ozone_climo = None
 
     def evaluate(self, pressure, elapsed_seconds):
-        """The existing WRF CAM chain, in Pa and FP32, on model layers."""
+        """The existing WRF CAM chain, in Pa and FP32, on model layers.
+
+        A CuPy pressure field is answered on the card, as a CuPy array: the latitude and date
+        interpolation (``wrf_ozone.ozn_latitude_time_int_device``) and the pressure interpolation
+        the legacy RRTMG root already runs (``rla_ozn_p_int``), byte for byte the host chain.
+        THE BREAKAGE: a nest on the older radiation under a root on the newer one copied the whole
+        3-D pressure to the host at every radiation call, worked ozone out there in blocks and
+        copied it back, holding the root while it did.  A NumPy pressure keeps the host chain.
+        """
         if self.mode != ROUTING_ROOT_CLIMATOLOGY:
             raise ValueError("only the root CAM producer may evaluate climatology")
         from woof.ingest import wrf_ozone
-        p = np.asarray(_host(pressure), dtype=np.float32)
-        if p.ndim != 3 or p.shape[1:] != self.latitude_deg.shape:
+        if tuple(getattr(pressure, "shape", ())[1:]) != self.latitude_deg.shape or len(pressure.shape) != 3:
             raise ValueError("CAM ozone pressure must be (nz, ny, nx) on its geography")
         if self._ozone_climo is None:
             self._ozone_climo = wrf_ozone.load_ozone_climatology()
@@ -153,6 +162,11 @@ class CamOzoneState:
         hour = (valid_time.hour + valid_time.minute / 60.0
                 + valid_time.second / 3600.0 + valid_time.microsecond / 3.6e9)
         julian = np.float32((julday - 1) + hour / 24.0)
+        if type(pressure).__module__.split(".")[0] == "cupy":
+            on_card = self._evaluate_on_card(pressure, julian)
+            if on_card is not None:
+                return on_card
+        p = np.asarray(_host(pressure), dtype=np.float32)
         nz, ny, nx = p.shape
         columns = np.ascontiguousarray(p.transpose(1, 2, 0).reshape(-1, nz))
         latitude = self.latitude_deg.reshape(-1)
@@ -169,6 +183,30 @@ class CamOzoneState:
             ozone[left:right] = wrf_ozone.ozn_p_int(
                 columns[left:right], self._ozone_climo.plev, timed)
         return np.ascontiguousarray(ozone.reshape(ny, nx, nz).transpose(2, 0, 1))
+
+    def _evaluate_on_card(self, pressure, julian):
+        """(nz, ny, nx) ozone on the card, or ``None`` where the device route declines."""
+        import cupy as cp
+        from woof.core import rrtmg_legacy
+        from woof.ingest import wrf_ozone
+        climo = self._ozone_climo
+        pin = np.asarray(climo.plev)
+        if pin.dtype != np.float32 or pin.ndim != 1 or not np.all(np.diff(pin) > 0):
+            return None                      # the host chain raises WRF's own error
+        ozmixt = wrf_ozone.ozn_latitude_time_int_device(
+            julian, cp.asarray(self.latitude_deg.reshape(-1)), climo)
+        if ozmixt is None:
+            return None
+        nz, ny, nx = (int(n) for n in pressure.shape)
+        ncol = ny * nx
+        p = cp.ascontiguousarray(cp.asarray(pressure, dtype=cp.float32).reshape(nz, ncol))
+        out = cp.empty((nz, ncol), dtype=cp.float32)
+        rrtmg_legacy.adapter_gpu_preflight()
+        rrtmg_legacy._adapter_kernel("rla_ozn_p_int")(
+            ((ncol + 127) // 128,), (128,),
+            (np.int32(ncol), np.int32(nz), np.int32(pin.size), p, np.int64(ncol), np.int64(1),
+             cp.asarray(pin), ozmixt, out, np.int64(ncol), np.int64(1)))
+        return out.reshape(nz, ny, nx)
 
     @property
     def restart_identity(self):
@@ -241,8 +279,40 @@ def configure_cam_ozone(state, cfg, *, exp, dc, grid):
             attach_cam_ozone(state, cfg, owner))
 
 
+_TRANSFERS = count(1)
+
+
+def _stepper_ref(state):
+    """The running stepper a split or streamed domain's field lives in; a rebuilt one holds no transfer yet."""
+    run = getattr(getattr(state, "_streamed_domain", None), "_run", None)
+    return None if run is None else ref(run)
+
+
+def forget_ozone_transfer(state):
+    """A restore wrote the retained field: the next FORCE takes the parent's again."""
+    owner = getattr(getattr(state, "physics", None), "cam_ozone", None)
+    if owner is not None:
+        owner._transferred = None
+
+
+def _parent_ozone_version(parent):
+    """What the parent's retained field holds: its producer's call count on a root, its own transfer on a nest."""
+    owner = getattr(getattr(parent, "physics", None), "cam_ozone", None)
+    if getattr(owner, "mode", None) == ROUTING_PARENT_INTERPOLATED:
+        held = getattr(owner, "_transferred", None)
+        return None if held is None else ("transferred", held[-1])
+    from woof.core.streaming import domain_call_counts
+    return ("produced", domain_call_counts(getattr(parent, "_streamed_domain", None), parent).get("cam_ozone", 0))
+
+
 def transfer_parent_ozone(node, registration):
-    """SINT the parent's held CAM field through the common FORCE/store seam."""
+    """SINT the parent's held CAM field through the common FORCE/store seam.
+
+    The parent's field changes only when its radiation runs and FORCE comes every parent step, so an unchanged source
+    over unchanged geometry only counts the call.  With a split or streamed domain on either side each transfer opens
+    both host stores for writing, which brings the whole of both states to the host and back: a 3-1 km nest of
+    500 x 450 and 900 x 840 cells ran 1.8 times slower on two cards than on one.
+    """
     from woof.core.nest import parent_footprint_window
     from woof.core.nest_interp import sint
     from woof.core.streaming import (refresh_from_store, commit_to_store, domain_store,
@@ -256,7 +326,19 @@ def transfer_parent_ozone(node, registration):
     source = getattr(parent_driver, "o3rad", None)
     streamed_child = getattr(node.state, "_streamed_domain", None)
     streamed_parent = getattr(parent, "_streamed_domain", None)
-    if streamed_child is not None or streamed_parent is not None:
+    streamed = streamed_child is not None or streamed_parent is not None
+    # A published store without a stepper has no owner to say when its arrays change, so it transfers each time.
+    known = streamed or (domain_store(parent) is None and domain_store(node.state) is None)
+    version = _parent_ozone_version(parent) if known else None
+    held = getattr(owner, "_transferred", None)
+    if (held is not None and version is not None and held[0] == version and held[1] is registration
+            and held[2] == _stepper_ref(node.state)):
+        calls = domain_call_counts(streamed_child, node.state).get("cam_ozone", 0) + 1
+        driver.call_counts["cam_ozone"] = calls
+        if streamed_child is not None:
+            streamed_child.scalars["call_counts"]["cam_ozone"] = calls
+        return 0
+    if streamed:
         from woof.core.nest_operands import NestWindowSource, streamed_chunk_shape
         from woof.core.nest_interp import window_registration
 
@@ -283,10 +365,11 @@ def transfer_parent_ozone(node, registration):
                     fine.write(CARRIER_KEY, window, result)
                 else:
                     target[(...,) + window] = result
-        count = domain_call_counts(streamed_child, node.state).get("cam_ozone", 0) + 1
-        driver.call_counts["cam_ozone"] = count
+        owner._transferred = (version, registration, _stepper_ref(node.state), next(_TRANSFERS))
+        calls = domain_call_counts(streamed_child, node.state).get("cam_ozone", 0) + 1
+        driver.call_counts["cam_ozone"] = calls
         if streamed_child is not None:
-            streamed_child.scalars["call_counts"]["cam_ozone"] = count
+            streamed_child.scalars["call_counts"]["cam_ozone"] = calls
         return coarse.host_to_device_bytes + fine.device_to_host_bytes
     for state in (parent, node.state):
         store = domain_store(state)
@@ -299,11 +382,8 @@ def transfer_parent_ozone(node, registration):
         raise RuntimeError("child CAM ozone FORCE preceded its parent's first "
                            "ozone producer; local climatology cannot replace it")
     sint(source, registration, out=driver.o3rad)
-    streamed = getattr(node.state, "_streamed_domain", None)
-    count = domain_call_counts(streamed, node.state).get("cam_ozone", 0) + 1
-    driver.call_counts["cam_ozone"] = count
-    if streamed is not None:
-        streamed.scalars["call_counts"]["cam_ozone"] = count
+    owner._transferred = (version, registration, None, next(_TRANSFERS))
+    driver.call_counts["cam_ozone"] = domain_call_counts(None, node.state).get("cam_ozone", 0) + 1
     moved += commit_to_store(node.state, (CARRIER_KEY,))
     return moved
 

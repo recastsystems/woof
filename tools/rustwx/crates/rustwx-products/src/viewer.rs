@@ -78,6 +78,10 @@ pub enum UnitConvert {
     /// `1e-3 <units>` label.  Chosen from the data's own range, never from
     /// a variable's name.
     ScaleByDecade(i32),
+    /// A fraction drawn in per cent: `x * 100` (sea-ice concentration).
+    FractionToPercent,
+    /// Feet drawn in metres: `ft * 0.3048` (the snow level outside the United States).
+    FeetToMetres,
 }
 
 impl UnitConvert {
@@ -105,6 +109,8 @@ impl UnitConvert {
             Self::ScaleByDecade(exponent) => {
                 (f64::from(value) * 10f64.powi(-exponent)) as f32
             }
+            Self::FractionToPercent => value * 100.0,
+            Self::FeetToMetres => value * 0.3048,
         }
     }
 
@@ -140,10 +146,9 @@ pub struct StoreVariableStyle {
     /// Stepped vs smooth-ramp colorbar painting (also carried inside
     /// `colormap_options.legend.mode`).
     pub legend_mode: LegendMode,
-    /// The product's note for a map with nothing to draw
-    /// (`MapRenderRequest::empty_note`); `None` keeps the renderer's
-    /// generic note.
-    pub empty_note: Option<String>,
+    /// The product's reason for a map with nothing to draw
+    /// (`MapRenderRequest::empty_note`).
+    pub empty_note: Option<rustwx_render::EmptyNote>,
 }
 
 /// One operational color-table template a UI can clone into a user-editable
@@ -372,11 +377,33 @@ fn generic_ramp_colors(bands: usize) -> Vec<Color> {
 /// The headline a generic or category row carries: the variable's name, its
 /// units riding along when it has any.
 fn generic_title(var_name: &str, display_units: &str) -> String {
+    let tracer = tracer_headline(var_name.strip_prefix("wrf_").unwrap_or(var_name));
+    let var_name = tracer.as_deref().unwrap_or(var_name);
     if display_units.trim().is_empty() {
         var_name.to_string()
     } else {
         format!("{var_name} [{display_units}]")
     }
+}
+
+/// The headline of a mesh run's tracer planes, named `<species>_<what>` by gpuwm-hex: "Dust near the surface", not
+/// "wrf_dust_surface_concentration". Another product is a row here.
+fn tracer_headline(name: &str) -> Option<String> {
+    const PLANES: [(&str, &str); 5] = [
+        ("_surface_concentration", "near the surface"),
+        ("_column_mass", "in the column"),
+        ("_dry_deposition", "deposited on the ground"),
+        ("_settled_mass", "settled on the ground"),
+        ("_aod550", "optical depth at 550 nm"),
+    ];
+    if name == "aod550" {
+        return Some("Aerosol optical depth at 550 nm".to_string());
+    }
+    PLANES.iter().find_map(|(suffix, words)| {
+        let species = name.strip_suffix(suffix)?.replace('_', " ");
+        let first = species.chars().next()?;
+        Some(format!("{}{} {words}", first.to_ascii_uppercase(), &species[first.len_utf8()..]))
+    })
 }
 
 /// Stored planes whose values are category codes: a class number (land use,
@@ -544,6 +571,19 @@ fn curated_headline(name: &str) -> Option<&'static str> {
         "snownc" => Some("Snow since start, liquid equivalent"),
         "graupelnc" => Some("Graupel since start, liquid equivalent"),
         "hailnc" => Some("Hail since start, liquid equivalent"),
+        "sst" => Some(SEA_SURFACE_TITLE),
+        "seaice" => Some(SEA_ICE_TITLE),
+        "snow_level_ft" => Some(SNOW_LEVEL_TITLE),
+        "precip_type_rate" => Some(PRECIPITATION_TYPE_TITLE),
+        "effective_srh" => Some("Effective Storm-Relative Helicity"),
+        "lapse_rate_700_500" => Some("700-500 hPa Lapse Rate"),
+        "lapse_rate_0_3km" => Some("0-3 km Lapse Rate"),
+        "ship" => Some("Significant Hail Parameter"),
+        "hdw" => Some("Hot-Dry-Windy Index"),
+        "pblh" => Some("Boundary Layer Depth"),
+        // gpuwm-hex's smoke planes, under the titles of gpuwm's own smoke maps.
+        "smoke_surface_concentration" => Some("Near-Surface Smoke"),
+        "smoke_column_mass" => Some("Column-Integrated Smoke"),
         _ => None,
     }
 }
@@ -619,6 +659,30 @@ pub fn curated_style_for_store_variable(
                 style
             }),
         ("lapse_rate", "degC/km") => derived_style("lapse_rate_0_3km", units),
+        // The severe planes of the wrfout import's own core, on the scales a forecaster reads them on. THE BREAKAGE
+        // THIS PREVENTS (a 3 km Iowa frame, 20 Dec 2026): they were titled "wrf_ship [dimensionless]", "wrf_hdw
+        // [dimensionless]" and "wrf_pblh (m)" on a ramp stretched over each hour's own range.
+        ("lapse_rate_700_500" | "lapse_rate_0_3km", "degC/km") => weather_product_style("lapse_rate", units),
+        // Both start at zero: a quiet day draws its low values pale, not "No values to plot".
+        ("ship", _) => Some(threshold_style(
+            &[0.0, 0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0],
+            &[(0xf7, 0xfb, 0xff), (0xc6, 0xdb, 0xef), (0x6b, 0xae, 0xd6), (0x31, 0xa3, 0x54), (0xff, 0xd9, 0x2f), (0xfc, 0x8d, 0x59),
+              (0xd7, 0x30, 0x1f), (0x7f, 0x00, 0x00), (0x54, 0x27, 0x8f)],
+            "",
+        )),
+        ("hdw", _) => Some(threshold_style(
+            &[0.0, 10.0, 25.0, 50.0, 75.0, 100.0, 150.0, 200.0, 300.0, 400.0, 500.0, 750.0],
+            &[(0xf7, 0xf7, 0xf0), (0xff, 0xff, 0xcc), (0xff, 0xed, 0xa0), (0xfe, 0xd9, 0x76), (0xfe, 0xb2, 0x4c),
+              (0xfd, 0x8d, 0x3c), (0xfc, 0x4e, 0x2a), (0xe3, 0x1a, 0x1c), (0xbd, 0x00, 0x26), (0x80, 0x00, 0x26),
+              (0x67, 0x00, 0x0d), (0x3f, 0x00, 0x7d)],
+            "",
+        )),
+        ("pblh", "m") => Some(threshold_style(
+            &[250.0, 500.0, 750.0, 1000.0, 1500.0, 2000.0, 2500.0, 3000.0, 3500.0, 4000.0],
+            &[(0x08, 0x45, 0x94), (0x21, 0x71, 0xb5), (0x42, 0x92, 0xc6), (0x6b, 0xae, 0xd6), (0x9e, 0xca, 0xe1),
+              (0xfe, 0xe0, 0x90), (0xfd, 0xae, 0x61), (0xf4, 0x6d, 0x43), (0xd7, 0x30, 0x27), (0xa5, 0x00, 0x26)],
+            "m",
+        )),
         ("t2" | "tsk" | "tv2m", "K") => {
             canonical(FieldSelector::height_agl(CanonicalField::Temperature, 2))
         }
@@ -633,7 +697,12 @@ pub fn curated_style_for_store_variable(
         }
         ("dp2m", "degC") => canonical(FieldSelector::height_agl(CanonicalField::Dewpoint, 2))
             .map(|mut style| {
-                style.convert = UnitConvert::CelsiusToFahrenheit;
+                // Stored in degrees C: as it is on a metric map, in degrees F on a US one.
+                style.convert = if style.convert == UnitConvert::KelvinToCelsius {
+                    UnitConvert::None
+                } else {
+                    UnitConvert::CelsiusToFahrenheit
+                };
                 style
             }),
         ("rh2m", "%") => canonical(FieldSelector::height_agl(CanonicalField::RelativeHumidity, 2)),
@@ -657,6 +726,19 @@ pub fn curated_style_for_store_variable(
             canonical(FieldSelector::surface(CanonicalField::TotalPrecipitation))
         }
         ("snow_level_ft", "ft") => Some(snow_level_style()),
+        // gpuwm-hex writes its smoke in the units the smoke map is drawn in (gpuwm's own plane is in kg m-3).
+        ("smoke_surface_concentration", "ug m-3") => {
+            canonical(FieldSelector::height_agl(CanonicalField::SmokeMassDensity, 8)).map(|mut style| {
+                style.convert = UnitConvert::None;
+                style
+            })
+        }
+        ("smoke_column_mass", "kg m-2") => {
+            canonical(FieldSelector::entire_atmosphere(CanonicalField::ColumnIntegratedSmoke))
+        }
+        ("sst", "K") => Some(sea_surface_temperature_style()),
+        ("seaice", _) => Some(sea_ice_concentration_style()),
+        ("precip_type_rate", _) => Some(precipitation_type_style()),
         ("terrain", "m") => canonical(FieldSelector::surface(CanonicalField::GeopotentialHeight)),
         ("wspd10", "m/s") => {
             canonical(FieldSelector::height_agl(CanonicalField::WindSpeed, 10))
@@ -763,6 +845,21 @@ pub fn operational_style_for_store_variable(
         cbar_tick_step,
         legend_mode: legend.mode,
         empty_note: None,
+    })
+}
+
+/// The two units a stored variable's map is drawn in, by its production or curated style; `None` for one unit
+/// everywhere. For a theme's colour steps ([`crate::plot_design::name_unit_pair`]).
+pub fn store_variable_unit_pair(
+    var_name: &str,
+    stored_selector: &serde_json::Value,
+    stored_units: &str,
+    model: ModelId,
+) -> Option<rustwx_render::map_units::UnitPair> {
+    crate::plot_design::unit_pair_drawn(|| {
+        operational_style_for_store_variable(var_name, stored_selector, stored_units, model)
+            .or_else(|| curated_style_for_store_variable(var_name, stored_selector, stored_units, model))
+            .map(|style| style.display_units)
     })
 }
 
@@ -991,16 +1088,20 @@ fn windowed_wind10m_style() -> StoreVariableStyle {
 
 /// `apcp_1h`: the trailing 1 h QPF window â€” the windowed `qpf_1h` product
 /// (its legacy `1h_qpf` recipe slug deliberately aliases to the windowed
-/// lane). Stored kg/m^2 == mm; displayed in inches like all QPF products.
+/// lane). Stored kg/m^2 == mm; displayed in the map's unit like all QPF products.
 fn windowed_qpf_1h_style() -> StoreVariableStyle {
-    let scale = crate::windowed_decoder::windowed_product_scale(HrrrWindowedProduct::Qpf1h);
+    let (convert, display_units) = windowed_product_units(HrrrWindowedProduct::Qpf1h);
+    let scale = crate::windowed::scale_in_the_maps_units(
+        HrrrWindowedProduct::Qpf1h,
+        &crate::windowed_decoder::windowed_product_scale(HrrrWindowedProduct::Qpf1h),
+    );
     let mut request = MapRenderRequest::from_core_field(probe_core_field(), scale);
     apply_probe_static_design(&mut request);
     request.legend.mode = crate::qpf::qpf_legend_mode();
     StoreVariableStyle {
         title: HrrrWindowedProduct::Qpf1h.title().to_string(),
-        display_units: "in".to_string(),
-        convert: UnitConvert::MmToInches,
+        display_units: display_units.to_string(),
+        convert,
         scale: request.scale,
         colormap_options: filtered_options(request.render_density, request.legend),
         cbar_tick_step: request.cbar_tick_step,
@@ -1014,7 +1115,10 @@ fn windowed_qpf_1h_style() -> StoreVariableStyle {
 /// except `apcp_run_total`, whose store name pins the run-total window
 /// identity for the shared plain TotalPrecipitation selector.
 fn windowed_product_style(product: HrrrWindowedProduct) -> Option<StoreVariableStyle> {
-    let scale = crate::windowed_decoder::windowed_product_scale(product);
+    let scale = crate::windowed::scale_in_the_maps_units(
+        product,
+        &crate::windowed_decoder::windowed_product_scale(product),
+    );
     let mut request = MapRenderRequest::from_core_field(probe_core_field(), scale);
     apply_probe_static_design(&mut request);
     if product.is_qpf() {
@@ -1035,10 +1139,15 @@ fn windowed_product_style(product: HrrrWindowedProduct) -> Option<StoreVariableS
 
 fn windowed_product_units(product: HrrrWindowedProduct) -> (UnitConvert, &'static str) {
     let slug = product.slug();
-    if slug.starts_with("qpf_") {
+    let metric = crate::plot_design::active_unit_system() == crate::plot_design::UnitSystem::Metric;
+    if slug.starts_with("qpf_") && metric {
+        (UnitConvert::None, "mm")
+    } else if slug.starts_with("qpf_") {
         (UnitConvert::MmToInches, "in")
     } else if slug.starts_with("10m_wind_") {
         (UnitConvert::MsToKnots, "kt")
+    } else if (slug.starts_with("2m_temp_") || slug.starts_with("2m_dewpoint_")) && metric {
+        (UnitConvert::KelvinToCelsius, "degC")
     } else if slug.starts_with("2m_temp_") || slug.starts_with("2m_dewpoint_") {
         (UnitConvert::KelvinToFahrenheit, "degF")
     } else if slug.starts_with("2m_rh_") {
@@ -1306,6 +1415,84 @@ mod tests {
         assert!((UnitConvert::CelsiusToFahrenheit.apply(20.0) - 68.0).abs() < 1.0e-4);
     }
 
+    /// The sea's own ladder: 60 F and 85 F water are far apart in colour, and a surface colder than sea water can be is
+    /// one grey. Fails before: the plane had no palette, so each map stretched an automatic ramp over its own values.
+    #[test]
+    fn the_sea_has_its_own_ladder_and_ice_is_one_grey() {
+        let derived = derived_marker("anything");
+        for (name, first, last) in [("degF", 28.0, 96.0)] {
+            let style = curated_style_for_store_variable("wrf_sst", &derived, "K", ModelId::WrfGdex).unwrap();
+            assert_eq!(style.display_units, name);
+            let cmap = build_colormap(&style.scale, style.colormap_options);
+            let at = |kelvin: f32| cmap.map(f64::from(style.convert.apply(kelvin)));
+            let grey: rustwx_render::Rgba = SEA_ICE_SURFACE_COLOR.into();
+            for ice in [235.0, 250.0, 265.0, 270.5] {
+                assert_eq!(at(ice), grey, "{ice} K is ice");
+            }
+            assert_ne!(at(271.4), grey, "sea water at its freezing point is water");
+            let far = |a: rustwx_render::Rgba, b: rustwx_render::Rgba| {
+                (i32::from(a.r) - i32::from(b.r)).abs() + (i32::from(a.g) - i32::from(b.g)).abs()
+                    + (i32::from(a.b) - i32::from(b.b)).abs()
+            };
+            assert!(far(at(288.7), at(302.6)) > 200, "60 F and 85 F water");
+            assert!(far(at(297.0), at(302.0)) > 60, "the tropics hold more than one colour");
+            let levels = style.scale.resolved_discrete().levels;
+            assert_eq!((levels[1], *levels.last().unwrap()), (first, last));
+            let names = curated_bar_names("wrf_sst", &style);
+            assert_eq!(names[0].1, "ice");
+            assert!(names[0].0 < first && names[1].0 == first);
+        }
+    }
+
+    /// One map holds every kind of precipitation: five words on the bar, each in its own colour, darker where it falls
+    /// harder, and dry ground left clear. Fails before: no such plane or style, four yes/no maps in one red.
+    #[test]
+    fn precipitation_type_is_one_map_with_a_colour_for_each_kind() {
+        use PrecipitationKind::*;
+        let style =
+            curated_style_for_store_variable("wrf_precip_type_rate", &derived_marker("x"), "code", ModelId::WrfGdex).unwrap();
+        let cmap = build_colormap(&style.scale, style.colormap_options);
+        assert_eq!(cmap.map(f64::from(PRECIPITATION_NONE)).a, 0, "dry ground is clear");
+        let mut seen = std::collections::HashSet::new();
+        for kind in [Rain, FreezingRain, IcePellets, RainAndSnow, Snow] {
+            let shades: Vec<_> = [0.3, 2.0, 9.0]
+                .iter()
+                .map(|&rate| cmap.map(f64::from(precipitation_type_code(kind, rate))))
+                .collect();
+            let light = |c: rustwx_render::Rgba| u32::from(c.r) + u32::from(c.g) + u32::from(c.b);
+            assert!(light(shades[0]) > light(shades[1]) && light(shades[1]) > light(shades[2]), "{kind:?}");
+            assert!(shades.iter().all(|c| seen.insert((c.r, c.g, c.b))), "{kind:?} has its own colours");
+        }
+        let words: Vec<String> = curated_bar_names("wrf_precip_type_rate", &style).into_iter().map(|(_, w)| w).collect();
+        assert_eq!(words, ["rain", "frz", "sleet", "mix", "snow"]);
+    }
+
+    /// render-anywhere items 36, 39 and 45 (22 Nov 2026): sea ice rendered as a generic `[1]` map, the sea surface not at
+    /// all, and the snow level only in feet.
+    #[test]
+    fn sea_ice_sea_surface_and_snow_level_have_their_own_maps_and_units() {
+        let derived = derived_marker("anything");
+        let ice = curated_style_for_store_variable("wrf_seaice", &derived, "1", ModelId::WrfGdex).unwrap();
+        assert_eq!(ice.display_units, "%");
+        assert_eq!(ice.convert, UnitConvert::FractionToPercent);
+        assert!((ice.convert.apply(0.15) - 15.0).abs() < 1e-4);
+        assert!(ice.title.starts_with("Sea-ice concentration"));
+        let sst = curated_style_for_store_variable("wrf_sst", &derived, "K", ModelId::WrfGdex).unwrap();
+        assert_eq!(sst.title, "Sea-surface temperature, grey where ice");
+        let feet = curated_style_for_store_variable("wrf_snow_level_ft", &derived, "ft", ModelId::WrfGdex).unwrap();
+        assert_eq!(feet.display_units, "ft MSL");
+        let metres = {
+            let _metric = crate::plot_design::enter_unit_system(crate::plot_design::UnitSystem::Metric);
+            curated_style_for_store_variable("wrf_snow_level_ft", &derived, "ft", ModelId::WrfGdex).unwrap()
+        };
+        assert_eq!(metres.display_units, "m MSL");
+        // the metric ladder reaches the highest snow lines on Earth
+        if let ColorScale::Discrete(scale) = &metres.scale {
+            assert_eq!(scale.levels.last().copied(), Some(6000.0));
+        }
+        assert!((metres.convert.apply(10_000.0) - 3048.0).abs() < 0.01);
+    }
+
     /// The WOOF city snow map (`var:wrf_snownc`) headlined
     /// "wrf_snownc (Total QPF palette)": it reads as the product page
     /// names it, on the same QPF palette and mm -> in conversion.
@@ -1323,6 +1510,28 @@ mod tests {
             assert_eq!(style.convert, UnitConvert::MmToInches, "{name} conversion");
             assert_eq!(style.display_units, "in", "{name} display units");
         }
+    }
+
+    /// Fails before: "wrf_smoke_surface_concentration [ug m-3]" on a ramp stretched over each hour's own range.
+    #[test]
+    fn a_mesh_runs_smoke_is_drawn_as_gpuwms_own_smoke_maps() {
+        let raw = serde_json::json!({"derived": "wrf_raw"});
+        for (name, units, field, selector, factor) in [
+            ("wrf_smoke_surface_concentration", "ug m-3", "smoke_near_surface",
+             FieldSelector::height_agl(CanonicalField::SmokeMassDensity, 8), 1.0),
+            ("wrf_smoke_column_mass", "kg m-2", "smoke_column",
+             FieldSelector::entire_atmosphere(CanonicalField::ColumnIntegratedSmoke), 1.0e6),
+        ] {
+            let ours = curated_style_for_store_variable(name, &raw, units, ModelId::WrfGdex).expect(name);
+            let own = operational_style_for_store_variable(field, &serde_json::to_value(selector).unwrap(),
+                selector.native_units(), ModelId::WrfGdex).expect(field);
+            assert_eq!((&ours.title, &ours.display_units, &ours.scale), (&own.title, &own.display_units, &own.scale));
+            assert_eq!(ours.convert.apply(2.0), 2.0 * factor);
+        }
+        assert_eq!(generic_title("wrf_dust_surface_concentration", "ug m-3"), "Dust near the surface [ug m-3]");
+        assert_eq!(generic_title("wrf_sea_salt_column_mass", "kg m-2"), "Sea salt in the column [kg m-2]");
+        assert_eq!(generic_title("wrf_aod550", "1"), "Aerosol optical depth at 550 nm [1]");
+        assert_eq!(generic_title("wrf_hfx", "W m-2"), "wrf_hfx [W m-2]");
     }
 
     #[test]
@@ -1758,7 +1967,7 @@ mod tests {
             ModelId::Hrrr,
         )
         .expect("legacy wrf_sbcape resolves");
-        assert_eq!(sbcape.title, "SBCAPE");
+        assert_eq!(sbcape.title, "Surface-Based CAPE");
         assert_eq!(
             sbcape.scale.resolved_discrete().mask_below,
             Some(250.0),
@@ -1772,7 +1981,7 @@ mod tests {
             ModelId::Hrrr,
         )
         .expect("legacy wrf_srh1 resolves");
-        assert_eq!(srh.title, "0-1 km SRH");
+        assert_eq!(srh.title, "0-1 km Storm-Relative Helicity");
         assert_eq!(srh.cbar_tick_step, Some(50.0));
 
         let shear = operational_style_for_store_variable(
@@ -1791,7 +2000,7 @@ mod tests {
             ModelId::Hrrr,
         )
         .expect("legacy wrf_stp resolves via WeatherProduct");
-        assert_eq!(stp.title, "STP");
+        assert_eq!(stp.title, "Significant Tornado Parameter");
         assert!(matches!(stp.scale, ColorScale::Weather(_)));
     }
 
@@ -1957,7 +2166,7 @@ mod tests {
         assert_eq!(wind.display_units, "kt");
         let scale = wind.scale.resolved_discrete();
         assert_eq!(scale.levels.first().copied(), Some(10.0));
-        assert_eq!(scale.levels.last().copied(), Some(70.0));
+        assert_eq!(scale.levels.last().copied(), Some(120.0));
     }
 
     #[test]
@@ -1979,8 +2188,8 @@ mod tests {
             crate::qpf::qpf_window_inches_scale(1),
             "the 1-h window draws on its window's one scale"
         );
-        assert_eq!(total.title, "Total QPF");
-        assert_eq!(hourly.title, "1-h QPF", "titles pin the window identity");
+        assert_eq!(total.title, "Total Precipitation");
+        assert_eq!(hourly.title, "1 h Precipitation", "titles pin the window identity");
         // The viewer draws rain as the static maps do: one listed colour per
         // band (`crate::qpf::qpf_inches_scale` names the breakage).
         for style in [&total, &hourly] {
@@ -2218,6 +2427,40 @@ mod category_plane_regression {
         }
     }
 
+    /// The bar of every map of a single run shows, at each value, the colour the map has there.
+    #[test]
+    fn every_bar_shows_its_maps_own_colour_at_every_value() {
+        let mut wrong = Vec::new();
+        let mut looked_at = 0;
+        for template in operational_style_templates(ModelId::Hrrr) {
+            let cmap = rendered_colormap(&template.style);
+            let levels = template.style.scale.resolved_discrete().levels;
+            let (mut places, mut higher, mut worst) = (0u32, 0u32, (0u32, 0.0));
+            for class in levels.windows(3) {
+                for part in [0.1, 0.3, 0.5, 0.7, 0.9] {
+                    let value = class[0] + part * (class[1] - class[0]);
+                    let map = cmap.map(value);
+                    if map.a == 0 { continue; }
+                    let bar = |value: f64| legend_color_at_rel(&cmap, template.style.legend_mode,
+                        legend_tick_rel(&cmap, value).expect("a value on the bar"));
+                    let apart = |b: rustwx_render::Rgba| [(map.r, b.r), (map.g, b.g), (map.b, b.b)].iter()
+                        .map(|&(a, b)| u32::from(a.abs_diff(b))).max().unwrap();
+                    let (own, next) = (apart(bar(value)), apart(bar(class[1] + part * (class[2] - class[1]))));
+                    places += 1;
+                    if next < own { higher += 1; }
+                    if own > worst.0 { worst = (own, value); }
+                }
+            }
+            looked_at += 1;
+            if worst.0 > 24 {
+                wrong.push(format!("{} ({:?}): {higher} of {places} places nearer to the class above, {} off at {}",
+                    template.slug, template.style.legend_mode, worst.0, worst.1));
+            }
+        }
+        assert!(looked_at > 50, "{looked_at} maps");
+        assert!(wrong.is_empty(), "{} of {looked_at} maps:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
     #[test]
     fn category_legends_label_codes_in_their_own_map_colours() {
         for (name, range) in [
@@ -2261,11 +2504,222 @@ mod category_plane_regression {
     }
 }
 
+/// The sea-surface temperature map's headline.
+pub const SEA_SURFACE_TITLE: &str = "Sea-surface temperature, grey where ice";
+
+/// The colour of a sea surface colder than sea water can be: the top of the ice, not water.
+const SEA_ICE_SURFACE_COLOR: Color = Color::rgba(0xb4, 0xbd, 0xc6, 255);
+
+/// The ocean's colours by temperature in degrees C: indigo at sea water's freezing point, through blue, cyan and
+/// green, to yellow, orange and dark red in the warmest seas.
+const SEA_SURFACE_ANCHORS: &[(f64, [u8; 3])] = &[
+    (-2.0, [0x2a, 0x1a, 0x6e]),
+    (3.0, [0x24, 0x4f, 0xb5]),
+    (8.0, [0x2b, 0x8f, 0xd6]),
+    (13.0, [0x3f, 0xc1, 0xc9]),
+    (18.0, [0x5f, 0xcf, 0x7d]),
+    (22.0, [0xc3, 0xdf, 0x52]),
+    (25.0, [0xf6, 0xd2, 0x3c]),
+    (28.0, [0xf2, 0x8a, 0x26]),
+    (30.5, [0xd9, 0x3c, 0x2a]),
+    (33.0, [0x9e, 0x15, 0x3a]),
+    (35.5, [0x5a, 0x0a, 0x36]),
+];
+
+fn sea_surface_color(celsius: f64) -> Color {
+    let (first, last) = (SEA_SURFACE_ANCHORS[0], SEA_SURFACE_ANCHORS[SEA_SURFACE_ANCHORS.len() - 1]);
+    let (lo, hi) = SEA_SURFACE_ANCHORS
+        .windows(2)
+        .find(|pair| celsius <= pair[1].0)
+        .map_or((last, last), |pair| if celsius < first.0 { (first, first) } else { (pair[0], pair[1]) });
+    let t = if hi.0 > lo.0 { ((celsius - lo.0) / (hi.0 - lo.0)).clamp(0.0, 1.0) } else { 0.0 };
+    let mix = |i: usize| (f64::from(lo.1[i]) + t * (f64::from(hi.1[i]) - f64::from(lo.1[i]))).round() as u8;
+    Color::rgba(mix(0), mix(1), mix(2), 255)
+}
+
+/// Sea-surface temperature on the ocean's own ladder: 28 to 96 F in 2 F bands (-2 to 36 C in 1 C bands on a metric
+/// map, each in the colour of its temperature), one fixed ladder on every map. A surface colder than sea water can be (its freezing point is -1.8 C, 28.8 F) is the top of
+/// sea ice and is drawn one grey, named on the colour bar and in the headline.
+///
+/// THE BREAKAGE THIS PREVENTS: the plane had no palette of its own, so the map took an automatic ramp fitted to each
+/// frame: one temperature had another colour on every map, and pack ice was drawn as very cold water.
+fn sea_surface_temperature_style() -> StoreVariableStyle {
+    let metric = crate::plot_design::active_unit_system() == crate::plot_design::UnitSystem::Metric;
+    let water: Vec<f64> = if metric {
+        (-2..=36).map(f64::from).collect()
+    } else {
+        (0..=34).map(|i| 28.0 + 2.0 * f64::from(i)).collect()
+    };
+    let step = water[1] - water[0];
+    let celsius = |drawn: f64| if metric { drawn } else { (drawn - 32.0) / 1.8 };
+    let mut colors = vec![SEA_ICE_SURFACE_COLOR];
+    colors.extend(water.windows(2).map(|band| sea_surface_color(celsius(0.5 * (band[0] + band[1])))));
+    let mut levels = vec![water[0] - step];
+    levels.extend(water);
+    let scale = DiscreteColorScale { levels, colors, extend: ExtendMode::Both, mask_below: None };
+    let mut request = MapRenderRequest::from_core_field(probe_core_field(), ColorScale::Discrete(scale));
+    apply_probe_static_design(&mut request);
+    request.legend.mode = LegendMode::Thresholds;
+    StoreVariableStyle {
+        title: SEA_SURFACE_TITLE.to_string(),
+        display_units: if metric { "degC" } else { "degF" }.to_string(),
+        convert: if metric { UnitConvert::KelvinToCelsius } else { UnitConvert::KelvinToFahrenheit },
+        scale: request.scale,
+        colormap_options: filtered_options(request.render_density, request.legend),
+        cbar_tick_step: request.cbar_tick_step,
+        legend_mode: request.legend.mode,
+        empty_note: None,
+    }
+}
+
+/// The precipitation-type map's headline: the kinds are the colour bar's own words.
+pub const PRECIPITATION_TYPE_TITLE: &str = "Precipitation type and rate";
+
+/// The kinds of precipitation the map draws, warm to cold: the word on the colour bar and the light, moderate and
+/// heavy shade of its colour (under 1, 1 to 4 and over 4 mm of water an hour). A plane value is `3 * kind + shade`
+/// ([`precipitation_type_code`]); [`PRECIPITATION_NONE`] is dry.
+const PRECIPITATION_KINDS: [(&str, [[u8; 3]; 3]); 5] = [
+    ("rain", [[0xa9, 0xdd, 0x9b], [0x3f, 0xa8, 0x4c], [0x0d, 0x5c, 0x2a]]),
+    ("frz", [[0xf7, 0xa8, 0xc0], [0xe0, 0x3f, 0x7c], [0x92, 0x0b, 0x45]]),
+    ("sleet", [[0xfb, 0xc9, 0x86], [0xee, 0x86, 0x1f], [0xa3, 0x4a, 0x05]]),
+    ("mix", [[0xcf, 0xb6, 0xe6], [0x93, 0x5f, 0xc4], [0x55, 0x22, 0x8a]]),
+    ("snow", [[0xa6, 0xcf, 0xf2], [0x3b, 0x86, 0xd6], [0x0f, 0x3d, 0x94]]),
+];
+
+/// A cell with no precipitation reaching the ground.
+pub const PRECIPITATION_NONE: f32 = -1.0;
+
+/// The kinds a cell's precipitation can be, in the order [`PRECIPITATION_KINDS`] draws them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrecipitationKind {
+    Rain = 0,
+    FreezingRain = 1,
+    IcePellets = 2,
+    RainAndSnow = 3,
+    Snow = 4,
+}
+
+/// The plane value of `kind` falling at `rate_mm_h` millimetres of water an hour.
+pub fn precipitation_type_code(kind: PrecipitationKind, rate_mm_h: f32) -> f32 {
+    let shade = if rate_mm_h < 1.0 { 0 } else if rate_mm_h <= 4.0 { 1 } else { 2 };
+    (3 * kind as i32 + shade) as f32
+}
+
+/// Precipitation type and rate on one map: a colour for each kind, darker where it falls harder.
+///
+/// THE BREAKAGE THIS PREVENTS: rain, freezing rain, ice pellets and snow were four small yes/no maps in one red, so no
+/// picture held the line between rain and snow.
+fn precipitation_type_style() -> StoreVariableStyle {
+    let colors: Vec<Color> = PRECIPITATION_KINDS
+        .iter()
+        .flat_map(|(_, shades)| shades.iter().map(|&[r, g, b]| Color::rgba(r, g, b, 255)))
+        .collect();
+    let levels = (0..=colors.len()).map(|edge| edge as f64 - 0.5).collect();
+    let scale = DiscreteColorScale { levels, colors, extend: ExtendMode::Neither, mask_below: Some(-0.5) };
+    let mut request = MapRenderRequest::from_core_field(probe_core_field(), ColorScale::Discrete(scale));
+    apply_probe_static_design(&mut request);
+    request.legend.mode = LegendMode::Categories;
+    StoreVariableStyle {
+        title: PRECIPITATION_TYPE_TITLE.to_string(),
+        display_units: String::new(),
+        convert: UnitConvert::None,
+        scale: request.scale,
+        colormap_options: filtered_options(request.render_density, request.legend),
+        cbar_tick_step: None,
+        legend_mode: request.legend.mode,
+        empty_note: Some(rustwx_render::EmptyNote::Zero("No precipitation reaching the ground at this time".to_string())),
+    }
+}
+
+/// The words a stored plane's colour bar carries in place of numbers (`MapRenderRequest::cbar_names`): the ice band of
+/// the sea-surface temperature beside its degrees, and the kinds of precipitation. Empty for every other plane.
+pub fn curated_bar_names(variable: &str, style: &StoreVariableStyle) -> Vec<(f64, String)> {
+    let name = variable.strip_prefix("wrf_").unwrap_or(variable).to_ascii_lowercase();
+    match name.as_str() {
+        "sst" => {
+            let levels = style.scale.resolved_discrete().levels;
+            let mut names = vec![(0.5 * (levels[0] + levels[1]), "ice".to_string())];
+            let water = &levels[1..];
+            let labels = rustwx_render::format_tick_labels(water);
+            names.extend(water.iter().copied().zip(labels));
+            names
+        }
+        "precip_type_rate" => PRECIPITATION_KINDS
+            .iter()
+            .enumerate()
+            .map(|(kind, (word, _))| (3.0 * kind as f64 + 1.0, word.to_string()))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The sea-ice map's headline.
+const SEA_ICE_TITLE: &str = "Sea-ice concentration (edge at 15 per cent)";
+
+/// The snow level map's headline.
+const SNOW_LEVEL_TITLE: &str = "Snow level guide: wet-bulb 0 C height";
+
+/// Sea-ice concentration, per cent, from the ice edge (15 per cent, where open water ends by the usual convention)
+/// to 100; below 15 per cent is open water and draws nothing. Deep blue at the edge to white for solid pack.
+fn sea_ice_concentration_style() -> StoreVariableStyle {
+    let levels = vec![15.0, 30.0, 45.0, 60.0, 75.0, 90.0, 100.0];
+    let colors: Vec<Color> = [(0x2c, 0x5d, 0x9e), (0x4f, 0x86, 0xc0), (0x7d, 0xac, 0xd8), (0xa9, 0xcc, 0xe8),
+        (0xd2, 0xe5, 0xf4), (0xf7, 0xfb, 0xff)]
+        .iter()
+        .map(|&(r, g, b)| Color::rgba(r, g, b, 255))
+        .collect();
+    let scale = DiscreteColorScale { levels, colors, extend: ExtendMode::Neither, mask_below: Some(15.0) };
+    let mut request = MapRenderRequest::from_core_field(probe_core_field(), ColorScale::Discrete(scale));
+    apply_probe_static_design(&mut request);
+    request.legend.mode = LegendMode::Thresholds;
+    StoreVariableStyle {
+        title: SEA_ICE_TITLE.to_string(),
+        display_units: "%".to_string(),
+        convert: UnitConvert::FractionToPercent,
+        scale: request.scale,
+        colormap_options: filtered_options(request.render_density, request.legend),
+        cbar_tick_step: request.cbar_tick_step,
+        legend_mode: request.legend.mode,
+        empty_note: Some(rustwx_render::EmptyNote::Zero("No sea ice in this view".to_string())),
+    }
+}
+
+/// A fixed ladder of thresholds, one colour a band from the first and the top band open: the scale of a stored plane
+/// a forecaster reads against set values (the hail parameter, the Hot-Dry-Windy Index, the boundary layer depth).
+/// The title is the caller's ([`curated_headline`]).
+fn threshold_style(levels: &[f64], colors: &[(u8, u8, u8)], units: &str) -> StoreVariableStyle {
+    let colors: Vec<Color> = colors.iter().map(|&(r, g, b)| Color::rgba(r, g, b, 255)).collect();
+    let scale =
+        DiscreteColorScale { levels: levels.to_vec(), colors, extend: ExtendMode::Max, mask_below: Some(levels[0]) };
+    let mut request = MapRenderRequest::from_core_field(probe_core_field(), ColorScale::Discrete(scale));
+    apply_probe_static_design(&mut request);
+    request.legend.mode = LegendMode::Thresholds;
+    StoreVariableStyle {
+        title: String::new(),
+        display_units: units.to_string(),
+        convert: UnitConvert::None,
+        scale: request.scale,
+        colormap_options: filtered_options(request.render_density, request.legend),
+        cbar_tick_step: request.cbar_tick_step,
+        legend_mode: request.legend.mode,
+        empty_note: None,
+    }
+}
+
 /// Snow level (wet-bulb 0 C height, ft MSL): 500 ft bins from 2,000 to
 /// 10,000 ft, purple-blue where snow reaches the plains, through green and
 /// yellow to red where only the high peaks are cold enough.
 fn snow_level_style() -> StoreVariableStyle {
-    let levels: Vec<f64> = (0..=16).map(|i| 2000.0 + 500.0 * i as f64).collect();
+    // Outside the United States the snow level is drawn in metres (render-anywhere item 36), on the same colours to
+    // 6,000 m, where the world's highest snow lines stand (the Himalaya and the Andes): every 300 m to 3,000 m, then
+    // every 400 to 500 m. The feet ladder (every 500 ft from 2,000 ft) is unchanged.
+    let metric = crate::plot_design::active_unit_system() == crate::plot_design::UnitSystem::Metric;
+    let levels: Vec<f64> = if metric {
+        vec![300.0, 600.0, 900.0, 1200.0, 1500.0, 1800.0, 2100.0, 2400.0, 2700.0, 3000.0, 3400.0, 3800.0, 4200.0,
+             4600.0, 5000.0, 5500.0, 6000.0]
+    } else {
+        (0..=16).map(|i| 2000.0 + 500.0 * i as f64).collect()
+    };
     let colors: Vec<Color> = [
         (0x54, 0x27, 0x88), (0x6A, 0x51, 0xA3), (0x3F, 0x4F, 0xBF), (0x21, 0x66, 0xAC),
         (0x43, 0x93, 0xC3), (0x92, 0xC5, 0xDE), (0x1B, 0x78, 0x37), (0x5A, 0xAE, 0x61),
@@ -2282,8 +2736,8 @@ fn snow_level_style() -> StoreVariableStyle {
     request.legend.mode = LegendMode::Thresholds;
     StoreVariableStyle {
         title: "Snow level guide: wet-bulb 0 C height".to_string(),
-        display_units: "ft MSL".to_string(),
-        convert: UnitConvert::None,
+        display_units: if metric { "m MSL" } else { "ft MSL" }.to_string(),
+        convert: if metric { UnitConvert::FeetToMetres } else { UnitConvert::None },
         scale: request.scale,
         colormap_options: filtered_options(request.render_density, request.legend),
         cbar_tick_step: request.cbar_tick_step,

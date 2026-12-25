@@ -336,13 +336,13 @@ def test_gpu_twin_preflight():
 @gpu_gate
 @pytest.mark.parametrize("path", FIXTURES, ids=lambda p: p.stem)
 def test_gpu_twin_matches_numpy_on_fixture_cases(path):
-    """Gate 1: device == NumPy bitwise on every committed WRF fixture
-    whose overlap the device path carries (icld=2); every other fixture
-    must fail closed host-side."""
+    """Gate 1: device == NumPy bitwise on every committed WRF fixture of
+    maximum-random overlap; the other overlaps have no g-point layout and
+    are gated in the column layout below."""
     data = _load(path)
     side, kwargs = _fixture_kwargs(data)
     if int(data["icld"]) != 2:
-        with pytest.raises(NotImplementedError, match="icld=2"):
+        with pytest.raises(NotImplementedError, match="column layout"):
             _gpu_call(side, kwargs)
         return
     _, want = _run(data)
@@ -428,13 +428,13 @@ def test_gpu_twin_chunk_invariance(side):
     cp.get_default_memory_pool().free_all_blocks()
 
 
-@pytest.mark.parametrize("icld", [0, 1, 3, 4, 5, -1, 6])
-def test_gpu_device_path_fails_closed_on_other_icld(icld):
-    """Gate 4: any icld other than 2 raises host-side BEFORE any cupy
+@pytest.mark.parametrize("icld", [0, -1, 6])
+def test_gpu_device_path_fails_closed_on_an_undefined_icld(icld):
+    """Gate 4: an icld WRF does not define raises host-side BEFORE any cupy
     import, upload or launch (so this runs GPU-less too)."""
     kwargs = _minimal_lw_kwargs()
     kwargs["icld"] = icld
-    with pytest.raises(NotImplementedError, match="icld=2"):
+    with pytest.raises(ValueError, match="ICLD|icld=0"):
         M.gpu_generate_lw_subcolumns(**kwargs)
 
 
@@ -550,16 +550,16 @@ def _column_view(out):
 def test_gpu_fused_column_matches_wrf_fixtures(path):
     data = _load(path)
     side, kwargs = _fixture_kwargs(data)
-    if int(data["icld"]) != 2:
-        pytest.skip("the device path carries icld=2 only")
     want = _column_view(_run(data)[1])
     names = SW_OUTPUTS if side == "sw" else LW_OUTPUTS
     for run in range(DUAL_RUNS):
-        fused = _to_host(_gpu_call(side, dict(kwargs, layout="column")))
-        staged = _to_host(_gpu_call(side, dict(kwargs, layout="column",
-                                               fused=False)))
+        fused = _to_host(_gpu_call(side, dict(kwargs, layout="column",
+                                              ncol_chunk=(None, 3)[run % 2])))
         _assert_bitwise(fused, want, f"{path.stem}/fused/run{run}")
-        _assert_bitwise(staged, want, f"{path.stem}/staged/run{run}")
+        if int(data["icld"]) == 2:     # the staged kernels are that one's
+            staged = _to_host(_gpu_call(side, dict(kwargs, layout="column",
+                                                   fused=False)))
+            _assert_bitwise(staged, want, f"{path.stem}/staged/run{run}")
         for name in names:
             ref = data[f"out_{name}"]
             if ref.ndim == 3:
@@ -693,6 +693,6 @@ def test_gpu_span_states_windows_equal_the_numpy_port(side):
 
 def test_states_refuse_the_staged_route():
     kwargs = _minimal_lw_kwargs()
-    with pytest.raises(ValueError, match="fused route only"):
+    with pytest.raises(ValueError, match="fused icld=2 route only"):
         M.gpu_generate_lw_subcolumns(**kwargs, layout="column", fused=False,
                                      states=object())

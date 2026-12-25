@@ -318,6 +318,17 @@ def _concat_interp3d(interps: List[GpuObsInterp3D], nv: int) -> GpuObsInterp3D:
     )
 
 
+def start_log_pressure(start_nc: Path) -> np.ndarray:
+    """Natural logarithm of the pressure (Pa) of a start file, cells first: the ``logp_model_cnz`` of
+    ``load_upper_air_3d_obs``. An aircraft's height is a pressure height, 239 m (700-500 hPa) to 600 m (300-180 hPa) lower
+    than the true height on a summer day, so its place is told by pressure."""
+    import netCDF4
+
+    with netCDF4.Dataset(str(start_nc), "r") as ds:
+        th, qv, rho = (np.asarray(ds[k][0], dtype=np.float64) for k in ("theta", "qv", "rho"))
+    return math.log(1.0e5) + (1004.5 / 717.5) * np.log(287.0 * rho * th * (1.0 + qv * 461.6 / 287.0) / 1.0e5)
+
+
 def load_upper_air_3d_obs(
     all_obs_root: Path,
     geom: MpasGpuGeometry,
@@ -537,10 +548,16 @@ def load_dense_surface_train_obs(
     )
 
 
-# GOES clear-sky water vapour channels at 6.2, 6.9 and 7.3 um: absorption by vapour (m2/kg at 500 hPa, in proportion to
-# pressure) and central wavenumber (1/cm). One coefficient a channel, fitted to 4,426 clear GOES-19 pixels of 19 Dec 2026
-# 19Z and 21 Dec 2026 08Z over the southeast: observed minus background -0.9 to +0.8 K, spread 0.9 to 1.8 K.
-WV_CHANNELS = {"c08": (13.262, 1612.0), "c09": (4.008, 1439.0), "c10": (1.446, 1362.0)}
+# GOES clear-sky water vapour channels at 6.2, 6.9 and 7.3 um. Each channel is a sum of three absorption strengths: strengths
+# (m2/kg at 500 hPa and 250 K), their shares, the powers of pressure and temperature they follow, the well-mixed gases (methane)
+# written as so much vapour (kg/kg), central wavenumber (1/cm). Fitted to a line-by-line calculation (HITRAN lines, GOES-19
+# response, four standard atmospheres and HRRR columns); all strengths then scaled by one factor a channel so that clear GOES-19
+# pixels of seven days (15 Jun 2025 to 20 Aug 2026) agree with HRRR one-hour forecasts in the mean.
+WV_CHANNELS = {
+    "c08": ((0.9468, 8.5588, 109.0361), (0.1576, 0.5054, 0.337), 0.839, -0.134, 1.387e-06, 1612.0),
+    "c09": ((0.7421, 4.132, 60.9861), (0.3466, 0.4211, 0.2323), 0.868, 1.589, 1.601e-06, 1439.0),
+    "c10": ((0.1823, 0.9031, 8.5935), (0.361, 0.3729, 0.2661), 0.882, 2.773, 5.823e-05, 1362.0),
+}
 
 
 def goes_longitude(name: str, mean_lon: float) -> float:
@@ -568,18 +585,21 @@ def wv_brightness(channel: str, temp: Any, qv: Any, rho_dry: Any, pres: Any, pat
     """Clear-sky brightness temperature (K) of columns (levels first), and its transpose: a function that takes the
     sensitivity to the brightness temperature and returns those to temp, qv, rho_dry and pres.
 
-    Each layer sends Planck's radiance at its own temperature through the vapour above it; the ground stands at the
-    lowest air's temperature. With the layers' vapour depth u and A the sum of u from the top down to a layer's base,
-    R = B_top + sum over k >= 1 of exp(-A_k) (B_(k-1) - B_k)."""
+    Each layer sends Planck's radiance at its own temperature through the absorbers above it; the ground stands at the
+    lowest air's temperature. With A the absorber path from the top down to a layer's base and the channel's
+    transmission t(A) = sum of share * exp(-strength * A), R = B_top + sum over k >= 1 of t(A_k) (B_(k-1) - B_k)."""
     xp = cp.get_array_module(temp)
-    kappa, nu = WV_CHANNELS[channel]
+    strengths, shares, p_power, t_power, mixed, nu = WV_CHANNELS[channel]
     c1, c2 = 1.19104e-5 * nu ** 3, 1.438777 * nu
     t, q, r, p, s = (xp.asarray(x, dtype=xp.float64) for x in (temp, qv, rho_dry, pres, path))
-    s = s * (kappa / 5.0e4)
-    tau = xp.exp(-xp.cumsum((s * q * r * p)[::-1], axis=0)[::-1])
+    s = s * (p / 5.0e4) ** p_power * (t / 250.0) ** t_power
+    q = q + mixed
+    above = xp.cumsum((s * q * r)[::-1], axis=0)[::-1]
     ex = xp.exp(c2 / t)
     planck = c1 / (ex - 1.0)
     step = planck[:-1] - planck[1:]
+    taus = [w * xp.exp(-k * above) for k, w in zip(strengths, shares)]
+    tau = sum(taus)
     rad = planck[-1] + xp.sum(tau[1:] * step, axis=0)
     tb = c2 / xp.log1p(c1 / rad)
 
@@ -588,9 +608,10 @@ def wv_brightness(channel: str, temp: Any, qv: Any, rho_dry: Any, pres: Any, pat
         seen = xp.concatenate([tau[1:], xp.ones_like(tau[:1])]) - tau
         seen[0] = tau[1]
         depth = xp.zeros_like(tau)
-        depth[1:] = -g * tau[1:] * step
-        gu = xp.cumsum(depth, axis=0) * s
-        return g * seen * planck * planck * ex * c2 / (c1 * t * t), gu * r * p, gu * q * p, gu * q * r
+        depth[1:] = -g * sum(k * x[1:] for k, x in zip(strengths, taus)) * step
+        gu = xp.cumsum(depth, axis=0) * s                     # sensitivity to q * rho_dry
+        return (g * seen * planck * planck * ex * c2 / (c1 * t * t) + gu * q * r * t_power / t,
+                gu * r, gu * q, gu * q * r * p_power / p)
 
     return tb, back
 
@@ -599,9 +620,9 @@ def wv_brightness(channel: str, temp: Any, qv: Any, rho_dry: Any, pres: Any, pat
 class GoesAbiClearWvObs:
     """GOES-East (GOES-19) / GOES-West (GOES-18) ABI C08/C09/C10 clear-sky water vapor superobs mapped to MPAS cells."""
     cell_idx: cp.ndarray       # (nObs,) int32
-    tb_c08: cp.ndarray         # 6.2 um, sees air centred on 380 to 420 hPa
-    tb_c09: cp.ndarray         # 6.9 um, 460 to 500 hPa
-    tb_c10: cp.ndarray         # 7.3 um, 520 to 600 hPa
+    tb_c08: cp.ndarray         # 6.2 um, weighting function highest near 340 hPa (US standard air)
+    tb_c09: cp.ndarray         # 6.9 um, 440 hPa
+    tb_c10: cp.ndarray         # 7.3 um, 620 hPa
     path: cp.ndarray           # (nz, nObs) m, wv_path
     bias_c08: float
     bias_c09: float

@@ -218,6 +218,7 @@ def _interface_heights(ds, phi: np.ndarray, pressure_pa: np.ndarray):
 def _wrf_diagnostics(path: Path) -> dict[str, object]:
     """Read comparison and map fields without a wrf-python dependency."""
     from woof import netcdf_bridge
+    from woof.core.bucket_totals import refill_dataset
 
     with netcdf_bridge.open_dataset(path) as ds:
         pressure_pa = (_read_wrf_field(ds, "P")
@@ -264,8 +265,8 @@ def _wrf_diagnostics(path: Path) -> dict[str, object]:
             "lat": _read_wrf_field(ds, "XLAT"),
             "lon": _read_wrf_field(ds, "XLONG"),
             "t2": _read_wrf_field(ds, "T2"),
-            "rainnc": _read_wrf_field(ds, "RAINNC"),
-            "rainc": (_read_wrf_field(ds, "RAINC")
+            "rainnc": refill_dataset(ds, "RAINNC", _read_wrf_field(ds, "RAINNC")),
+            "rainc": (refill_dataset(ds, "RAINC", _read_wrf_field(ds, "RAINC"))
                       if "RAINC" in ds.variables
                       else np.zeros_like(_read_wrf_field(ds, "RAINNC"))),
         }

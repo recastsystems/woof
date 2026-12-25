@@ -41,6 +41,18 @@ def _own_holders(monkeypatch, tmp_path):
         monkeypatch.setattr(first_look, name, share, raising=False)
 
 
+def _frame(folder: Path, columns: int, rows: int, levels: int, hour: int) -> str:
+    """A converted frame's header in a view's folder: what the budget prices an import from."""
+    netCDF4 = pytest.importorskip("netCDF4")
+    frames = folder / "r" / "render-global" / "frames"
+    frames.mkdir(parents=True, exist_ok=True)
+    frame = frames / f"wrfout_d01_2026-12-18_{hour:02d}_00_00"
+    with netCDF4.Dataset(str(frame), "w") as dataset:
+        for name, size in (("west_east", columns), ("south_north", rows), ("bottom_top", levels)):
+            dataset.createDimension(name, size)
+    return str(frame)
+
+
 def _never_sleep(_seconds):
     raise AssertionError("the step waited where it should have been admitted or deferred at once")
 
@@ -103,32 +115,97 @@ def test_a_live_import_that_cannot_fit_beside_the_forecast_is_deferred_by_name_n
 def test_an_import_never_measured_is_priced_from_its_frames_shape_and_its_child_runs_on_the_threads_admitted(
         monkeypatch, tmp_path, capsys):
     """rc/0.7.12 planned the box's first global import at the 12 GiB default (it holds 20-23.5 GB) and ran it on 8
-    threads. Priced from its converted frame (1800 x 901 x 55) it needs 23 GiB at 8 threads, so beside the forecast it
-    runs on 4, and the child is told so."""
-    netCDF4 = pytest.importorskip("netCDF4")
-    frames = tmp_path / "r" / "render-global" / "frames"
-    frames.mkdir(parents=True)
-    frame = frames / "wrfout_d01_2026-12-18_22_00_00"
-    with netCDF4.Dataset(str(frame), "w") as dataset:
-        for name, size in (("west_east", 1800), ("south_north", 901), ("bottom_top", 55)):
-            dataset.createDimension(name, size)
-    need, why = first_look.priced_import(["rw_wrfbatch", "--list-products", str(frame)])
-    assert need == first_look.IMPORT_BASE_BYTES + 1800 * 901 * 55 * first_look.IMPORT_BYTES_PER_POINT
-    assert IMPORT < need < 1.1 * IMPORT and "89,199,000 3-D points" in why
+    threads. Priced from its converted frames (eight of 900 x 225 x 55, one a thread) it needs 23 GiB at 8 threads, so
+    beside the forecast it runs on 4, and the child is told so."""
+    frames = [_frame(tmp_path, 900, 225, 55, hour) for hour in range(8)]
+    need, why = first_look.priced_import(["rw_wrfbatch", "--list-products", *frames])
+    assert need == first_look.IMPORT_BASE_BYTES + 8 * 900 * 225 * 55 * first_look.IMPORT_BYTES_PER_POINT
+    assert IMPORT < need < 1.1 * IMPORT and "11,137,500 3-D points" in why
     monkeypatch.setattr(first_look, "_meminfo", lambda: (HOST, AVAILABLE))
     gate_dir = tmp_path / "gate"
     _forecast(first_look.ImportGate(gate_dir).holders, FORECAST)
     told = tmp_path / "threads.txt"
     command = [sys.executable, "-c", "import os, sys; open(sys.argv[1], 'w').write(os.environ['RAYON_NUM_THREADS'])",
-               str(told), "--list-products", str(frame)]
+               str(told), "--list-products", *frames]
     env = {**os.environ, "RAYON_NUM_THREADS": "8", BESIDE: "1"}
     result = first_look.run_gated(command, gate_dir=gate_dir, log_prefix="CATALOG", env=env)
     assert result.returncode == 0 and told.read_text() == "4"
     admitted = [line for line in capsys.readouterr().out.splitlines() if line.startswith("HOST-BUDGET admit")][0]
     assert "priced from its frame" in admitted and "fewer-threads=4" in admitted
     # its peak is kept as at 8 threads, so the next admission prices it at the threads it will run on
-    kept = first_look.ImportGate(gate_dir).points("global:CATALOG")[1]
+    kept = first_look.ImportGate(gate_dir).points("global:CATALOG")[8]
     assert kept > 0
+
+
+def test_a_large_frame_is_priced_by_a_band_of_its_rows_and_its_columns(tmp_path):
+    """22 Dec 2026: the whole-globe view of a moving 3 km region (1582 x 792 x 59, two hours) was priced at 37.7 GB. The
+    renderer takes such a frame in bands of rows, one frame at a time: 6.3 GiB measured for two of 1600 x 801 x 55."""
+    frames = [_frame(tmp_path, 1600, 801, 55, hour) for hour in range(2)]
+    need, why = first_look.priced_import(["rw_wrfbatch", "--list-products", *frames])
+    assert 1.05 * 6.3 * GiB < need < 1.25 * 6.3 * GiB and "in bands of rows" in why
+    assert need == first_look.priced_import(["rw_wrfbatch", "--list-products", frames[0]])[0]
+
+
+def test_an_import_in_bands_needs_the_same_at_every_thread_count(monkeypatch, tmp_path, capsys):
+    """22 Dec 2026: a banded import was planned and kept by the thread share of one that holds its frame. After a first
+    one on 4 threads that held 5.6 GiB, the next was planned at 7.2 and refused on a host with 6.1 GiB for it."""
+    command = [sys.executable, "-c", "import time; time.sleep(1.2)", "--list-products", _frame(tmp_path, 1600, 801, 55, 0)]
+    host, held = 32 * GiB, int(5.6 * GiB)
+    monkeypatch.setattr(first_look, "_meminfo",
+                        lambda: (host, int(6.1 * GiB + (1.0 - first_look.BUDGET_HARD) * host)))
+    monkeypatch.setattr(first_look, "_hwm", lambda pid: held)
+    monkeypatch.setattr(first_look, "BUDGET_REFUSE_AFTER_S", 0.0)
+    monkeypatch.delenv(BESIDE, raising=False)
+    gate_dir = tmp_path / "gate"
+    for threads in (4, 8):
+        env = {**os.environ, "RAYON_NUM_THREADS": str(threads)}
+        assert first_look.run_gated(command, gate_dir=gate_dir, log_prefix="CATALOG", env=env).returncode == 0
+    admitted = [line for line in capsys.readouterr().out.splitlines() if line.startswith("HOST-BUDGET admit")]
+    price = first_look.priced_import(command)[0]
+    assert f"need={price / GiB:.1f}G" in admitted[0] and "need=5.6G" in admitted[1]
+    assert not any("fewer-threads" in line for line in admitted)
+    gate = first_look.ImportGate(gate_dir)
+    (kind, row), = gate._steps().items()
+    assert row == {"1": held}
+    for threads in (1, 2, 4, 8, 16):
+        slot = gate.admit(kind, say=lambda text: None, meminfo=lambda: (HOST, HOST), sleep=_never_sleep, threads=threads)
+        first_look.ImportGate.release(slot)
+        assert slot[2:] == (held, threads)
+
+
+def test_a_priced_step_waits_for_running_steps_and_memory_and_is_never_refused(tmp_path):
+    """22 Dec 2026: a priced step started at once whenever no other step was held, whatever the host had left."""
+    gate = first_look.ImportGate(tmp_path / "gate")
+    priced = (20 * GiB, "priced from its frame")
+    said: list = []
+    clock = iter(float(t) for t in range(0, 500, 5))
+    slept: list = []
+
+    def admit(available, sleep):
+        return gate.admit("global:CATALOG", say=said.append, meminfo=lambda: (HOST, int(available[0])), priced=priced,
+                          sleep=sleep, clock=lambda: next(clock))
+
+    # Another step ends while it waits and gives its memory back: it starts on its own threads.
+    held = gate.admit("context:RENDER", say=said.append, meminfo=lambda: (HOST, HOST), sleep=_never_sleep)
+    host = [16 * GiB]
+
+    def ends(_seconds):
+        slept.append(1)
+        first_look.ImportGate.release(held)
+        host[0] = 50 * GiB
+
+    slot = admit(host, ends)
+    assert slept == [1] and slot[3] == first_look.IMPORT_REFERENCE_THREADS and slot[2] == 20 * GiB
+    first_look.ImportGate.release(slot)
+    # Room for it on fewer threads alone: those, at once.
+    slot = admit([22 * GiB], _never_sleep)
+    assert slot[3] == 4
+    first_look.ImportGate.release(slot)
+    # No room at any count and nothing else running: it waits BUDGET_REFUSE_AFTER_S, then runs on the fewest threads.
+    slept.clear()
+    slot = admit([12 * GiB], lambda _seconds: slept.append(1))
+    assert slept and slot[3] == 2 and "alone-over-target" in said[-1]
+    first_look.ImportGate.release(slot)
 
 
 def test_the_first_looks_own_draw_goes_through_the_budget_beside_the_forecast(monkeypatch, tmp_path):

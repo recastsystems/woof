@@ -2185,8 +2185,9 @@ loadScenario('active');useTool('pan');resize();document.fonts.ready.then(invalid
   }
   $('export').onclick=()=>{
     const geometry=state.profile==='ladder'?1:2;
-    const forecastCommand='woof hex mesh-plan --spec custom.json --generate'+(geometry===1?' --geometry 1':'');
-    const nativeCommand=geometry===1?'rw_mpas_mesh --spec custom.json --out grid.nc':'rw_mpas_mesh --geometry 2 --rings keep --spec custom.json --out grid.nc';
+    const geometryWords=geometry===1?' --geometry 1':'';
+    const forecastCommand='woof hex mesh-plan --spec custom.json --generate --out-dir my-mesh'+geometryWords;
+    const runCommand='woof hex zoom --spec custom.json --work-dir my-run'+geometryWords;
     const active=Mesh.spec(shownRegions,state.bg,'custom_'+state.scenario+'_'+state.lead+'h_g'+geometry+'_'+state.compare);
     const json=JSON.stringify(active,null,2);
     const n=active.regions.length,v=active.regions.reduce((sum,r)=>sum+r.shape.vertices_deg.length,0);
@@ -2195,12 +2196,13 @@ loadScenario('active');useTool('pan');resize();document.fonts.ready.then(invalid
       '<label class="micro" for="specPreview">CUSTOM.JSON</label><textarea id="specPreview" class="codefield" readonly spellcheck="false"></textarea>'+
       '<div class="dialogactions"><button id="downloadJson" class="primary">'+icon('export')+'Download custom.json</button><button id="copyJson">'+icon('copy')+'Copy JSON</button></div>'+
       '<span class="dlglabel">GPUWM-HEX command</span><div class="cmdline"><code>'+forecastCommand+'</code><button id="copyCli" aria-label="Copy GPUWM-HEX command">'+icon('copy')+'Copy</button></div>'+
-      '<p class="footnote">Without <code>--generate</code>, <code>woof hex mesh-plan</code> prints the generator’s own cell count for this spec and every gate the build applies; add <code>--card CARD</code> for the device footprint. The native command below builds the grid alone. '+(geometry===2?'Geometry 2 is the generator’s default since woof hex 0.6.2.':'Geometry 1 is the halving ladder; name it with <code>--geometry 1</code>.')+'</p>'+
-      '<div class="cmdline" style="margin-top:8px"><code>'+nativeCommand+'</code><button id="copyNative" aria-label="Copy native generator command">'+icon('copy')+'Copy</button></div>');
+      '<p class="footnote">It builds this mesh with its land and terrain into <code>my-mesh</code>. The next one also runs a one-day forecast on it from the newest start and draws the maps.</p>'+
+      '<div class="cmdline"><code>'+runCommand+'</code><button id="copyRun" aria-label="Copy forecast command">'+icon('copy')+'Copy</button></div>'+
+      '<p class="footnote">Without <code>--generate</code>, <code>woof hex mesh-plan</code> prints the generator’s own cell count for this spec and every gate the build applies; add <code>--card CARD</code> for the device footprint. '+(geometry===2?'Geometry 2 is the generator’s default since woof hex 0.6.2.':'Geometry 1 is the halving ladder; name it with <code>--geometry 1</code>.')+'</p>');
     $('specPreview').value=json;
     $('copyJson').onclick=e=>copy(json,e.currentTarget,$('specPreview'));
     $('copyCli').onclick=e=>copy(forecastCommand,e.currentTarget);
-    $('copyNative').onclick=e=>copy(nativeCommand,e.currentTarget);
+    $('copyRun').onclick=e=>copy(runCommand,e.currentTarget);
     $('downloadJson').onclick=()=>{
       const url=URL.createObjectURL(new Blob([json+'\n'],{type:'application/json'}));
       const a=document.createElement('a');a.href=url;a.download='custom.json';body.appendChild(a);a.click();a.remove();

@@ -76,6 +76,20 @@ def test_distinct_native_cd_recurrences(g, h, hail):
 
 
 @pytest.fixture(autouse=True)
+def _captures_glibc(monkeypatch):
+    """These captures ran on glibc 2.43 (SOURCE.json), whose LOG10 rounds once; strict mode's default referee is 2.39.
+
+    With 2.39's LOG10 the radar of the mixed-phase columns is a word or two
+    off in 1 to 4 of 240 cells and every other field matches.
+    """
+    from woof.core.nssl2_diagnostics import _radar_kernel
+    monkeypatch.setenv('GPUWM_WRF_GLIBC', '2.43')
+    _radar_kernel.cache_clear()
+    yield
+    _radar_kernel.cache_clear()
+
+
+@pytest.fixture(autouse=True)
 def _own_oracle_cases():
     """This file's oracle imports read tools/nssl2_wrf461_variant_oracle/cases.py, whatever ran before (tests/_oracle_cases.py)."""
     from pathlib import Path as _Path

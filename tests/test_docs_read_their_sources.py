@@ -41,8 +41,9 @@ def _wrf_bill() -> tuple[float, float]:
 
 def test_the_geography_size_is_one_number_in_both_pages() -> None:
     download, unpacked = _default_bill()
-    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    setup = (REPO_ROOT / "docs/public/SETUP.md").read_text(encoding="utf-8")
+    # A page's lines are re-wrapped as it is edited: the sentence is read with its line breaks as spaces.
+    readme = " ".join((REPO_ROOT / "README.md").read_text(encoding="utf-8").split())
+    setup = " ".join((REPO_ROOT / "docs/public/SETUP.md").read_text(encoding="utf-8").split())
     said = []
     # Recast WOOF's README states the regional set, `fetch-geog --datasets wrf`, not the default set: it is read
     # against that set's rows of the same pinned table.

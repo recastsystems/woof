@@ -120,7 +120,7 @@ def test_phase_reuses_bounded_work_across_tiles(monkeypatch):
         def fill(self, value):
             assert value == 0
 
-    def areas(device, nz, tiles, words):
+    def areas(device, nz, tiles, words, lease=None):
         buffers.append((device, nz, tiles, words))
         return tuple(Buffer() for _ in range(6))
 
@@ -198,3 +198,21 @@ def test_streams_record_a_non_pin_tempo_and_rediagnose_reads_it(tmp_path):
             for k, v in attrs.items():
                 d.setncattr(k, v)
         assert file_tempo(tmp_path / name)[:2] == want
+
+
+def test_a_rewritten_reflectivity_has_the_runs_own_corrections(tmp_path, monkeypatch):
+    """THE BREAKAGE: the refl10cm of an analysis from a default run was rewritten with the pinned operator, whose snow
+    moments TP5 corrects."""
+    netCDF4 = pytest.importorskip("netCDF4")
+    import numpy as np
+    from woof.hex.mpasphys.rrfs import tempo_refl_v303 as refl
+    seen = []
+    monkeypatch.setattr(refl, "read_state", lambda path, fallback: ({}, None, None, []))
+    monkeypatch.setattr(refl, "refl10cm", lambda state, **kw: seen.append(tuple(kw["corrections"])) or np.zeros((2, 3), "f4"))
+    cards = type("Cards", (), {"asnumpy": staticmethod(np.asarray)})
+    for name, attrs, want in (("default.nc", {"physics_corrections": "RC1 TP4 TP5 TP6 TP7 TP8 TP9"}, ("TP5", "TP9")),
+                              ("exact.nc", {"physics_corrections": "none"}, ()), ("native.nc", {}, ())):
+        with netCDF4.Dataset(tmp_path / name, "w") as d:
+            d.setncatts(attrs)
+        record = refl.rediagnose_file(tmp_path / name, write=False, cp=cards)
+        assert seen.pop() == want and record["corrections"] == list(want)

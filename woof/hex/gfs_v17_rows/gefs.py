@@ -30,6 +30,7 @@ at the nearest GFS land point; the builder moves them to the type of each GFS po
 """
 from __future__ import annotations
 
+from ..met_names import met_name
 import os
 import re
 import subprocess
@@ -334,7 +335,7 @@ def provide(ctx) -> SourceFields:
     sf = met_fields(ctx, {"weasd": None, "snod": None})
     date = ctx.valid.strftime("%Y-%m-%d_%H:%M:%S")
     grib = fetch_raw(ctx.receipt, ctx.workdir / "member-raw.grib2")
-    raw_met = decode_raw(grib, ctx.workdir / f"GEFSRAW:{ctx.valid:%Y-%m-%d_%H}", date)
+    raw_met = decode_raw(grib, ctx.workdir / met_name("GEFSRAW", f"{ctx.valid:%Y-%m-%d_%H}"), date)
     surface = _read_surface(raw_met)
     for contract, wps in RAW_FIELDS.items():
         if wps not in surface:
@@ -361,7 +362,7 @@ def provide(ctx) -> SourceFields:
     sf.soil_knots = statsgo_knots(sf.lat, sf.lon, Path(donor), table)
     # ozone: the member's own levels, GFS's analysis outside them
     gfs_met, gfs_url = gfs_o3mr_met(ctx.valid, ctx.workdir, date)
-    ozone_path, info = merge_ozone(raw_met, gfs_met, ctx.workdir / f"O3MR-GEFS:{ctx.valid:%Y-%m-%d_%H}", date)
+    ozone_path, info = merge_ozone(raw_met, gfs_met, ctx.workdir / met_name("O3MR-GEFS", f"{ctx.valid:%Y-%m-%d_%H}"), date)
     sf.ozone = Ozone("met", ozone_path)
     tag = f"member {member}" if member is not None else "the member"
     sf.notes.append(f"{tag}'s own snow water and depth, ice thickness, canopy water, 2 m temperature and "

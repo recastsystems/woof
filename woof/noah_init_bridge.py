@@ -23,10 +23,11 @@ def _load(path):
     try:
         probe = library.gpuwm_preprocess_cpu_abi_version
     except AttributeError as error:
+        from woof import native_package
         raise NoahInitUnavailable(
             "the selected Rust preparation library lacks gpuwm_preprocess_cpu_abi_version, "
-            "so its Noah cold-init ABI cannot be checked; stage current bridges with "
-            "woof fetch-bridges or rebuild tools/grib1_bridge with "
+            "so its Noah cold-init ABI cannot be checked; stage the current one with "
+            f"{native_package.stage_command('gpuwm_preprocess_cpu')} or rebuild tools/grib1_bridge with "
             "cargo build --release --lib --offline") from error
     probe.argtypes = []
     probe.restype = ctypes.c_uint32
@@ -40,10 +41,11 @@ def _load(path):
         scalar = getattr(library, NOAH_FRH2O_ENTRY)
         extended_scan = getattr(library, NOAH_CATEGORY_SCAN_ENTRY)
     except AttributeError as error:
+        from woof import native_package
         raise NoahInitUnavailable(
             f"the selected Rust preparation library lacks {NOAH_SH2O_ENTRY} "
             f"or {NOAH_FRH2O_ENTRY} or {NOAH_CATEGORY_SCAN_ENTRY}, so Noah frozen-soil liquid water cannot "
-            "be initialized; stage current bridges with woof fetch-bridges "
+            f"be initialized; stage the current one with {native_package.stage_command('gpuwm_preprocess_cpu')} "
             "or rebuild tools/grib1_bridge with cargo build --release --lib --offline") from error
     f64 = ctypes.POINTER(ctypes.c_double)
     size = ctypes.c_size_t

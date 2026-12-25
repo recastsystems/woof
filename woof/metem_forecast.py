@@ -384,6 +384,7 @@ from woof.metem_door import metgrid_run_reads_lai12m  # noqa: E402  (the door ow
 def metgrid_soil(case, cfg, *, fractional_seaice):
     """Bind the actual WPS soil coordinates to the existing soil remapper."""
     from woof.config import soil_layer_count
+    from woof.ingest.land_state import SoilClassPosition
     from woof.ingest.ruc_soil import preprocess_land_surface_soil
     from woof.ingest.soil_contract import MAPPED_SOIL_TEMPERATURE, MAPPED_SOIL_MOISTURE
     from woof.native_wrf_contract import canonical_noah_surface
@@ -428,16 +429,24 @@ def metgrid_soil(case, cfg, *, fractional_seaice):
     adjust = case.attributes.get('FLAG_SOILHGT') == 1 and case.source_orography is not None
     contract, temperature, moisture = metgrid_soil_columns(case)
     fields = dict(case.snapshot.fields)
-    fields.update({name:static[name] for name in ('LANDSEA','SKINTEMP','SST','SEAICE','XICE','SNOW','SNOWH') if name in static})
+    fields.update({name:static[name] for name in ('LANDSEA','SKINTEMP','SST','SEAICE','XICE','SNOW','SNOWH','CANWAT') if name in static})
     fields[MAPPED_SOIL_TEMPERATURE] = temperature
     fields[MAPPED_SOIL_MOISTURE] = moisture
+    # ECMWF's water is read against ECMWF's own soil class where the cells are.
+    # met_em files do not say which ECMWF product it came from: ERA5's map.
+    position = None
+    if 'XLAT_M' in static and 'XLONG_M' in static:
+        position = SoilClassPosition(np.asarray(static['XLAT_M'], dtype=np.float64),
+                                     np.asarray(static['XLONG_M'], dtype=np.float64), 'native')
     prepared = preprocess_land_surface_soil(fields, sf_surface_physics=cfg.sf_surface_physics,
         num_soil_layers=soil_layer_count(cfg), soil_type=static['SCT_DOM'],
+        flag_sm_adj=int(getattr(cfg, 'flag_sm_adj', 0)),
         deep_soil_temperature=static['TMN'], soil_layer_contract=contract,
         landmask=static['LANDMASK'], terrain=static['HGT_M'] if adjust else None,
         source_orography=case.source_orography if adjust else None,
         water_temperature_policy='wrf_compat', fractional_seaice=fractional_seaice,
-        seaice_threshold=float(getattr(cfg, 'seaice_threshold', 100.0)))
+        seaice_threshold=float(getattr(cfg, 'seaice_threshold', 100.0)),
+        soil_class_position=position)
     return static, replace(case.snapshot, fields=fields), canonical_noah_surface(prepared), contract
 
 
@@ -1149,6 +1158,8 @@ def run_metem_forecast(directory, outdir, *, run_seconds=None, restart=None,
     if lake_state_note is not None and not relaunched:
         print(f'{DOOR}: {lake_state_note}.', flush=True)
     if not relaunched:
+        from woof.namelist_import import announce_import_warnings
+        announce_import_warnings(getattr(run, 'substitution_report', None), DOOR)
         for nest in getattr(run, 'delayed_nests', ()):
             print(f'{DOOR}: {nest.sentence(run.experiment.start_time)}.', flush=True)
         if tiles is not None:
@@ -1274,11 +1285,13 @@ def run_metem_forecast(directory, outdir, *, run_seconds=None, restart=None,
             finally:
                 write_nest_birth_receipts(worker_output, initialization)
             try:
-                draw_door_products(plan, first_products=first_products, door=DOOR)
+                drawn = draw_door_products(plan, first_products=first_products, door=DOOR)
             except GoStageFailed as failure:
                 print(f'{DOOR}: the forecast finished and its output is in {outdir}; '
                       f'the render stage exited {failure.code}.', file=sys.stderr)
                 return failure.code
+            from woof.wrfinput_forecast import door_products_exit
+            return door_products_exit(plan, drawn=drawn, door=DOOR)
         return 0
     finally:
         output_claim.close()

@@ -177,8 +177,8 @@ def test_the_flushed_route_is_what_the_unflushed_compile_prevents(
     # _kf_function takes the trigger since c35dbafafb and the column count
     # since 8c642a1923; the flushed control is the default trigger-1 module
     # at the default level ceiling only.
-    def flushed_function(name, trigger=1, nz=None):
-        assert trigger == 1, trigger
+    def flushed_function(name, trigger=1, nz=None, closed_heat=False):
+        assert trigger == 1 and not closed_heat, (trigger, closed_heat)
         assert nz is None or int(nz) <= kf._KMAX, nz
         return flushed.get_function(name)
     monkeypatch.setattr(kf, "_kf_function", flushed_function)

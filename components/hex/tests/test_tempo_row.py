@@ -19,7 +19,8 @@ def test_tempo_numbers_and_volume_never_enter_moisture_loading():
     assert row.declaration("volg").units == "m^3 kg^{-1}"
 
 
-def test_candidate_selection_keeps_tempo_instead_of_substituting_another_scheme():
+def test_candidate_selection_keeps_tempo_instead_of_substituting_another_scheme(monkeypatch):
+    monkeypatch.setenv("WOOF_HEX_RUC_SNOW", "ruclsm")
     result = resolve_physics("rrfs_v2_tempo_candidate", mesh="conus12km")
     assert result.selectors["config_microp_scheme"] == "mp_tempo"
     assert result.seam == "column_suite"

@@ -48,7 +48,7 @@ F32_UNIT = "thompson_f32_fast_pow"
 #: The helpers the rewritten calls use, prepended to the unit (binary64 here; the binary32
 #: unit's rewrite turns them into binary32 with the rest of the unit).
 HELPERS = (
-    "// WOOF_THOMPSON_FAST_POW=1: constant-exponent powers as products\n"
+    "// GPUWM_THOMPSON_FAST_POW=1: constant-exponent powers as products\n"
     "__device__ __forceinline__ double _th_pow3(double x) { return x * x * x; }\n"
     "__device__ __forceinline__ double _th_pow4(double x) { double x2 = x * x; return x2 * x2; }\n"
     "__device__ __forceinline__ double _th_pow_m5(double x) { double x2 = x * x; return 1.0 / (x2 * x2 * x); }\n"

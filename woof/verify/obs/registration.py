@@ -37,7 +37,10 @@ from woof.verify.chaos_envelope import canonical_hash, sha256_file, write_json
 from woof.verify.obs import fss
 from woof.verify.obs.contracts import SCORED_SURFACE_VARIABLES
 
-REGISTRATION_SCHEMA = "gpuwm.obs-battery-registration/v1"
+#: v2: a dry hour has no score, a series is summed before it is divided, and
+#: the sums run over observed cells only.  A v1 registration was scored under
+#: other rules and is refused, so the two can never be compared by mistake.
+REGISTRATION_SCHEMA = "gpuwm.obs-battery-registration/v2"
 
 RATIFIED = "ratified"
 UNRATIFIED = "proposed-unratified"
@@ -60,8 +63,8 @@ RULE_STATUSES = (RATIFIED, RATIFIED_UNDER_DELEGATION, UNRATIFIED)
 DEFAULT_REFLECTIVITY_THRESHOLDS_DBZ = (20.0, 30.0, 40.0, 50.0)
 DEFAULT_NEIGHBORHOOD_HALF_WIDTHS = (1, 4, 8, 16)
 
-#: The primary scalar: mean over the scored leads of FSS at 30 dBZ and the
-#: 27 km box.  One number per case per arm, and the promotion rule's input.
+#: The primary scalar: FSS at 30 dBZ and the 27 km box, summed over the scored
+#: leads before the division.  One number per case per arm, and the promotion rule's input.
 DEFAULT_PRIMARY_THRESHOLD_DBZ = 30.0
 DEFAULT_PRIMARY_HALF_WIDTH = 4
 
@@ -166,8 +169,10 @@ def reflectivity_parameters(
         "primary_threshold_dbz": float(primary_threshold_dbz),
         "primary_half_width_cells": int(primary_half_width),
         "primary_scalar": (
-            "mean over the scored leads of FSS at the primary threshold and "
-            "primary neighborhood"),
+            "FSS at the primary threshold and primary neighborhood over the "
+            "scored leads: the squared differences and the reference are "
+            "summed over the leads, then divided; none when no lead holds an "
+            "event in either field"),
         "regrid_method": str(regrid_method),
         "regrid_max_distance_m": float(regrid_max_distance_m),
         "obs_match_tolerance_seconds": int(obs_match_tolerance_seconds),
@@ -183,13 +188,15 @@ def reflectivity_parameters(
         "frequency_matched_reported": bool(frequency_matched),
         "fss_definition": (
             "Roberts & Lean 2008 with a shared validity mask: neighborhood "
-            "fraction = boxcar(event AND valid)/boxcar(valid); cells with an "
-            "empty neighborhood are dropped; FSS = 1 when both fraction "
-            "fields are identically zero over the scored region"),
+            "fraction = boxcar(event AND valid)/boxcar(valid); the sums run "
+            "over the shared-valid cells of the scored region; no score when "
+            "both fraction fields are identically zero over them"),
         "frequency_matched_definition": (
             "the model threshold is the linear-interpolated quantile of the "
             "model field over the shared-valid scored cells at 1 - f_obs, so "
-            "model and observed exceedance coverage agree"),
+            "model and observed exceedance coverage agree; no score when that "
+            "quantile is the field's lowest value, because the model then has "
+            "less echo than was observed"),
         "fss_useful_definition": "0.5 + f_obs/2",
         "missing_policy": (
             "observed missing or flagged cells are excluded from both fields; "
@@ -273,8 +280,8 @@ def precipitation_parameters(
         "guardrail_half_width_cells": int(guardrail_half_width),
         "guardrail_window_hours": int(guardrail_window_hours),
         "guardrail_statistic": (
-            "case mean over accumulation windows of FSS at the guardrail "
-            "threshold and neighborhood"),
+            "FSS at the guardrail threshold and neighborhood, summed over the "
+            "case's accumulation windows before the division"),
         "contingency_scores": (
             "equitable threat score and frequency bias at the same thresholds"),
     }
@@ -438,7 +445,10 @@ def validate_registration(registration: Mapping[str, object]
     if missing:
         raise ValueError(f"battery registration is missing {sorted(missing)}")
     if reg["schema"] != REGISTRATION_SCHEMA:
-        raise ValueError("battery registration schema mismatch")
+        raise ValueError(
+            f"battery registration is {reg['schema']!r}, this scorer follows "
+            f"{REGISTRATION_SCHEMA!r}: the score is defined differently, so "
+            f"register again")
     parameters = reg["parameters"]
     if not isinstance(parameters, dict):
         raise ValueError("battery registration parameters must be an object")

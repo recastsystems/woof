@@ -30,7 +30,7 @@ charts.
 - Kinds: `wrfout` (a folder of `wrfout_d01_*`), `pool` (one NetCDF per valid time on the roster lattice: XLAT/XLONG
   and fields under the collector's names `temperature2`, `dewpoint2`, `wind10`, `u10`, `v10`, `gust`, `refl`,
   `rain_total` or `qpf_1h`, `ltg3`, `psfc`, `t850`/`u850`/`v850`..., or the wrfout names), `npz-extract`
-  (one .npz of arrays `lat`, `lon`, `land`, `times`, `t2`, `td2`, `ws10`, `refc`, `rain`).
+  (one .npz of arrays `lat`, `lon`, `land`, `hgt`, `times`, `t2`, `td2`, `ws10`, `refc`, `rain`).
 - `expand` also takes a `woof go --roster` run: `{"kind": "roster-run", "path": RUN, "roster": ROSTER.json,
   "previous": RUN_C-6}`
   reads each row's `members/<row id>/pool` (else `wrfout`); a reuse row (`engine: reuse`, `from.row`) reads that row
@@ -75,7 +75,7 @@ charts.
 {"asos": {"csv": ["asos-may.csv"]},                         // or {"fetch": {"networks": ["OK_ASOS", "KS_ASOS"]}}
  "raob": {"csv": ["raob-may-KOUN.csv"]},                     // or {"fetch": {"stations": ["KOUN", "KDDC"]}}
  "ndbc": {"files": ["42019-2026.txt.gz"], "table": "station_table.txt"},
- "mrms": {"fetch": true}, "glm": {"fetch": true, "satellite": "goes19"},
+ "mrms": {"fetch": true}, "glm": {"fetch": true},
  "surfaceRule": "nearest-land", "matchMinutes": 15, "edgeCells": 10, "stationMaxKm": 3.0,
  "commonSample": false, "obsError": {"t2": 1.0},
  "events": [...], "pointEvents": [...]}
@@ -86,20 +86,37 @@ charts.
 - Soundings: IEM RAOB CSV, mandatory levels 850, 500, 250 and 200 hPa: T, u, v and speed. Member columns are read at
   the site's cell and interpolated in log p (Rust). A site's place comes from IEM's RAOB network table, or from
   `"raob": {"sites": {"ID": [lat, lon]}}`; a sounding from a site in neither is refused by name.
-- Buoys: NDBC stdmet (wind against the model's 10 m wind; pressure against surface pressure on the water cell).
+- Buoys: NDBC stdmet. The wind is brought from the height of the buoy's anemometer (3 to 5 m) to 10 m with the neutral
+  wind law and scored against the model's 10 m wind; pressure against surface pressure on the water cell. The heights are
+  those of NDBC's station pages (read 24 Dec 2026, `ndbc_anemometers.py` in the package); a refitted buoy may
+  have stood higher or lower on an older date. `"ndbc": {"heights": {"41009": 3.8}}`, or the path of such a file, adds
+  to them. A buoy with no known height is named in the log and in `scores.json`
+  `observations.buoys_without_anemometer_height`, and its wind is left out.
 - MRMS: MergedReflectivityQCComposite nearest each hour (within 5 min) and MultiSensor QPE 01H Pass2, fetched for the
   window only; cells with no coverage are left out.
-- GLM: GOES L2 LCFA flash centroids in the hour ending at each valid time, binned to the lattice (Rust).
+- GLM: GOES L2 LCFA flash centroids in the hour ending at each valid time, binned to the lattice (Rust). The satellite is
+  the eastern one of each hour: GOES-16 up to 7 April 2025 00Z, GOES-19 after it; `"satellite": "goes18"` names another.
+  A full hour has 180 files; an hour with fewer than 170 is missing, is not scored, and is named in the log and under
+  `observations.gridded.glm_flashes.hours_missing`.
+- Station height: 2 m temperature and dew point are moved from each member's and baseline's own ground to the station's,
+  as `woof verify` does: temperature by 0.0065 K a metre and left out beyond 500 m, dew point by 0.0012 K a metre and
+  never above the temperature. The ground is `HGT` (wrfout, pool frames or the pool's `coordinates.nc`), `hgt` in an
+  extract, and the baseline's own surface height. A member or station with no height is scored as published;
+  `scores.json` `observations.station_height` names them. `"stationHeight": false` scores all as published.
 - Surface rule `nearest-land`: a land station whose nearest cell is water is moved to the nearest land cell within
   1.5 spacings, else dropped (a buoy on a land cell the same way to water); `nearest` keeps the nearest cell.
-- `commonSample`: every group scored on the same station-hours and cells (all members of all groups present).
+- `commonSample`: every group scored on the same station-hours and cells (all members of all groups present). A member
+  that carries no value of a variable at all takes no part in that variable's sample; it and the groups that hold it are
+  named under `points_skipped`, as `events_skipped` does for events.
 - Observation errors (standard deviations) default to t2 0.8 K, td2 0.8 K, ws10 1.0 m/s, gust 2.0 m/s, buoy wind
   1.0 m/s, buoy pressure 100 Pa, sounding T 0.8 K, u and v 2.0 m/s. Override per variable with `obsError`.
 
 - MRMS reflectivity: -999 (no coverage) is left out; -99 (covered, no echo) is a real no-event, kept as -30 dBZ.
   QPE below 0 (-3, no coverage) is left out.
-- Fetched baselines and gridded observations are kept on the lattice in `DIR/baseline-cache/` (keyed by source,
-  cycle, window and lattice), so a rerun of the scores reads them instead of the network.
+- Fetched baselines and gridded observations are kept on the lattice in `DIR/baseline-cache/`, one file per valid
+  hour (baselines by source, cycle, member, valid hour and lattice; MRMS and GLM by product, valid hour and lattice),
+  so a rerun over other hours or from another start reads the hours it already has and fetches only the rest. An
+  hour with nothing posted is not kept: the next run asks for it again.
 
 ## The scores
 

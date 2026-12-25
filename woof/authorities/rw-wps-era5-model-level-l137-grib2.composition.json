@@ -7,7 +7,7 @@
     "physical_analysis_surface": {
       "source_id": "ecmwf-era5-pressure-level-surface-donor-grib1-native",
       "mapping_role": "physical_analysis_surface_mapping",
-      "mapping_sha256": "a16c6a9b615d5999030051aa3fb2170de7993467580c4f44840eebd0f1ec5e69",
+      "mapping_sha256": "3077b7aab1939a836bd216c92f2cd72aaf6fc09bc8efb01fab0ce1e647d2910e",
       "data_role": "physical_analysis_surface_data",
       "provenance_role": "physical_analysis_surface_provenance",
       "fields": [
@@ -26,7 +26,8 @@
         "lake_water_temperature",
         "lake_ice_temperature",
         "lake_ice_depth",
-        "snow_water_equivalent"
+        "snow_water_equivalent",
+        "snow_density"
       ],
       "grid_alignment": "exact_coordinate_subset_or_bilinear_mask_aware_nearest",
       "time_alignment": "valid_time_exact"

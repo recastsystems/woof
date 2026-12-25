@@ -39,7 +39,10 @@ pub struct DerivedParams {
     pub right_scp: f64,
     pub left_scp: f64,
     pub stp_cin: f64,
+    /// The Storm Prediction Center's fixed-layer STP, CIN term included: the maps' and the GRIB2 file's.
     pub stp_fixed: f64,
+    /// The same without the CIN term, for SHARPpy's watch rule, which has CIN limits of its own.
+    pub stp_fixed_uncapped: f64,
     pub sweat: f64,
     pub sig_severe: f64,
     pub dcape: f64,
@@ -85,6 +88,9 @@ pub struct DerivedParams {
     pub srw_6km: Vect,
     pub srw_8km: Vect,
     pub srw_4_5km: Vect,
+    /// Storm-relative mean wind over 4-6 km AGL, the layer the board's
+    /// "4-6km SR Wind" names (it showed the 4-5 km layer before).
+    pub srw_4_6km: Vect,
     pub srw_eff: Comp,
     pub srw_ebw: Comp,
     pub srw_lcl_el: Vect,
@@ -143,6 +149,7 @@ impl DerivedParams {
             left_scp: f64::NAN,
             stp_cin: f64::NAN,
             stp_fixed: f64::NAN,
+            stp_fixed_uncapped: f64::NAN,
             sweat: f64::NAN,
             sig_severe: f64::NAN,
             dcape: f64::NAN,
@@ -186,6 +193,7 @@ impl DerivedParams {
             srw_6km: (f64::NAN, f64::NAN),
             srw_8km: (f64::NAN, f64::NAN),
             srw_4_5km: (f64::NAN, f64::NAN),
+            srw_4_6km: (f64::NAN, f64::NAN),
             srw_eff: (f64::NAN, f64::NAN),
             srw_ebw: (f64::NAN, f64::NAN),
             srw_lcl_el: (f64::NAN, f64::NAN),
@@ -250,7 +258,10 @@ impl DerivedParams {
         let mupcl = &prof.mupcl;
         let sfcpcl = &prof.sfcpcl;
         let mlpcl = &prof.mlpcl;
-        let (rstu, rstv, lstu, lstv) = prof.srwind;
+        // The storm's own motion and the other mover (left and right south of the equator); every helicity below is
+        // positive for a cyclonic updraft.
+        let ((rstu, rstv), (lstu, lstv)) = (prof.storm(), prof.other_mover());
+        let turn = prof.cyclonic();
         let sfc_pres = inner.sfc_pressure();
 
         // Pressures of the fixed AGL levels used throughout (log-p interp by
@@ -313,6 +324,7 @@ impl DerivedParams {
         d.srw_6km = vect(mean_wind(inner, sfc_pres, p6km, rstu, rstv));
         d.srw_8km = vect(mean_wind(inner, sfc_pres, p8km, rstu, rstv));
         d.srw_4_5km = vect(mean_wind(inner, p4km, p5km, rstu, rstv));
+        d.srw_4_6km = vect(mean_wind(inner, p4km, p6km, rstu, rstv));
         d.srw_lcl_el = vect(mean_wind(inner, mupcl.lclpres, mupcl.elpres, rstu, rstv));
         d.wind1km = inner.interp_vec(p1km);
         d.wind6km = inner.interp_vec(p6km);
@@ -322,12 +334,12 @@ impl DerivedParams {
         d.srw_sfc_500m = mean_wind(inner, sfc_pres, p500m, rstu, rstv);
 
         // --- helicity ------------------------------------------------------
-        d.srh500 = helicity(inner, 0.0, 500.0, rstu, rstv);
-        d.srh1km = helicity(inner, 0.0, 1000.0, rstu, rstv);
-        d.srh3km = helicity(inner, 0.0, 3000.0, rstu, rstv);
+        d.srh500 = turn * helicity(inner, 0.0, 500.0, rstu, rstv);
+        d.srh1km = turn * helicity(inner, 0.0, 1000.0, rstu, rstv);
+        d.srh3km = turn * helicity(inner, 0.0, 3000.0, rstu, rstv);
         d.right_esrh = prof.right_esrh;
         let left_esrh = if qc(prof.ebotm) && qc(prof.etopm) {
-            helicity(inner, prof.ebotm, prof.etopm, lstu, lstv)
+            turn * helicity(inner, prof.ebotm, prof.etopm, lstu, lstv)
         } else {
             f64::NAN
         };
@@ -482,29 +494,19 @@ impl DerivedParams {
             let ebwd_ms = kts2ms(ebwspd);
             d.right_scp = composites::scp(mupcl.bplus, d.right_esrh, ebwd_ms).unwrap_or(f64::NAN);
             d.left_scp = composites::scp(mupcl.bplus, left_esrh, ebwd_ms).unwrap_or(f64::NAN);
-            let stp_esrh = if prof.latitude() < 0.0 {
-                -left_esrh
-            } else {
-                d.right_esrh
-            };
             d.stp_cin =
-                composites::stp_cin(mlpcl.bplus, stp_esrh, ebwd_ms, mlpcl.lclhght, mlpcl.composite_cin())
+                composites::stp_cin(mlpcl.bplus, d.right_esrh, ebwd_ms, mlpcl.lclhght, mlpcl.composite_cin())
                     .unwrap_or(f64::NAN);
-            if prof.latitude() < 0.0 {
-                d.stp_cin = -d.stp_cin;
-            }
         } else {
             d.right_scp = 0.0;
             d.left_scp = 0.0;
             d.stp_cin = 0.0;
         }
-        let fixed_srh = if prof.latitude() < 0.0 {
-            helicity(inner, 0.0, 1000.0, lstu, lstv)
-        } else {
-            d.srh1km
+        // `+ 0.0`: a product with a negative helicity and a zero term prints as 0, not -0.
+        let stp_fixed = |cin: f64| {
+            composites::stp_fixed(sfcpcl.bplus, sfcpcl.lclhght, d.srh1km, shr06_ms, cin).map_or(f64::NAN, |stp| stp + 0.0)
         };
-        d.stp_fixed = composites::stp_fixed(sfcpcl.bplus, sfcpcl.lclhght, fixed_srh, shr06_ms)
-            .unwrap_or(f64::NAN);
+        (d.stp_fixed, d.stp_fixed_uncapped) = (stp_fixed(sfcpcl.composite_cin()), stp_fixed(0.0));
         // With a constant wind column, Bunkers' deviation vector is
         // undefined (0/0). NumPy's legacy helicity path sums the resulting
         // empty positive/negative layer selections to zero, which makes all
@@ -514,8 +516,9 @@ impl DerivedParams {
         if constant_wind {
             d.right_scp = 0.0;
             d.left_scp = 0.0;
-            d.stp_cin = if prof.latitude() < 0.0 { -0.0 } else { 0.0 };
+            d.stp_cin = 0.0;
             d.stp_fixed = 0.0;
+            d.stp_fixed_uncapped = 0.0;
         }
         d.sweat = {
             let td850 = inner.interp_dwpc(850.0);
@@ -578,9 +581,9 @@ impl DerivedParams {
         ));
         // EHI (sharpmod `derived.ehi`): SBCAPE x SRH with the active cached
         // Bunkers right mover.
-        d.ehi_0_1km = composites::ehi(sfcpcl.bplus, helicity(inner, 0.0, 1000.0, rstu, rstv))
+        d.ehi_0_1km = composites::ehi(sfcpcl.bplus, d.srh1km)
             .unwrap_or(f64::NAN);
-        d.ehi_0_3km = composites::ehi(sfcpcl.bplus, helicity(inner, 0.0, 3000.0, rstu, rstv))
+        d.ehi_0_3km = composites::ehi(sfcpcl.bplus, d.srh3km)
             .unwrap_or(f64::NAN);
         // VGP (sharpmod): sqrt(SBCAPE) * (0-4 km shear [m/s] / 4000 m).
         d.vgp = {
@@ -620,16 +623,22 @@ impl DerivedParams {
             let shear_el = kts2ms(mag_c(shear(inner, sfc_pres, mupcl.elpres)));
             let grw_el_dir = inner.interp_vec(mupcl.elpres).0;
             let grw_36_dir = vect(mean_wind(inner, p3km, p6km, 0.0, 0.0)).0;
-            let srw_01_dir = vect(mean_wind(inner, sfc_pres, p1km, npb.0, npb.1)).0;
-            let srw_36_dir = vect(mean_wind(inner, p3km, p6km, npb.0, npb.1)).0;
+            let mover = if prof.storm_left { (npb.2, npb.3) } else { (npb.0, npb.1) };
+            let srw_01_dir = vect(mean_wind(inner, sfc_pres, p1km, mover.0, mover.1)).0;
+            let srw_36_dir = vect(mean_wind(inner, p3km, p6km, mover.0, mover.1)).0;
+            // The turning of the wind with height, clockwise in the north and anticlockwise in the south, where the
+            // difference is taken the short way round (190 to 170 degrees is 20, not -340).
+            let veer = |upper: f64, lower: f64| {
+                if prof.latitude() < 0.0 { (lower - upper + 180.0).rem_euclid(360.0) - 180.0 } else { upper - lower }
+            };
             indices::lhp(
                 mupcl.bplus,
                 shr06_ms,
                 d.lapserate_700_500,
                 thk_hgz,
                 shear_el,
-                grw_el_dir - grw_36_dir,
-                srw_36_dir - srw_01_dir,
+                veer(grw_el_dir, grw_36_dir),
+                veer(srw_36_dir, srw_01_dir),
             )
         };
         // LSCP (sharpmod `derived.left_supercell_composite`).
@@ -660,8 +669,8 @@ impl DerivedParams {
             (mupcl.bplus / 1000.0) * (left_esrh / 50.0) * (ebwd_ms / 20.0) * mucin_term
         };
         // NSTP requires an ambient surface vorticity supplied by the data
-        // source; a bare sounding has none, so it stays NaN (matches the
-        // reference stack, which reports it missing for this input).
+        // source; a bare sounding has none, so it stays NaN and the board and
+        // tables carry no NSTP box (one that could never fill).
         d.nstp = f64::NAN;
         // Layer CAPE integrals (sharpmod `params.layer_cape_*`): a surface
         // parcel's positive buoyancy accumulated over the bounded layer.

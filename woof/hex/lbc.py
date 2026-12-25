@@ -101,7 +101,107 @@ LBC_FORK_SCALAR_VARIABLES: Dict[str, Tuple[str, ...]] = {
                  "lbc_smoke_fine", "lbc_dust_fine", "lbc_dust_coarse", "lbc_unspc_fine")
 }
 
+#: Boundary scalars an edge holds at the start's own values when the series does not carry them.  The aerosol pair
+#: of aerosol-aware Thompson and TEMPO: native init_atmosphere writes lbc_nwfa and lbc_nifa from the same monthly
+#: climatology as the start (mpas_init_atm_thompson_aerosols.F), and ``rw_mpas_lbc`` writes neither.  THE BREAKAGE THIS
+#: FIXES: an absent stream variable keeps the pool's zero (mpas_io.F:858-878), so with the pair left undriven the air
+#: that came in over an edge carried no aerosol.  Aerosol-aware Thompson then made cloud of a few large droplets that
+#: rained at once: north-south bands of 20 to 40 dBZ drawn out from the southern edge over the Gulf on the Louisiana
+#: case of 28 Dec 2024 18Z (3 km, HRRR), where radar and HRRR had none.  The water-friendly aerosol in the outer
+#: 100 km fell from 2.2e9 to 1.8e7 per kg in two hours.  Held at the start's values, the edge carries what native's
+#: climatology gives it, less the climatology's drift over the run (one month's step spread over the month).
+HELD_START_SCALARS: Tuple[str, ...] = ("lbc_nwfa", "lbc_nifa")
+
 _XTIME_FORMAT = "%Y-%m-%d_%H:%M:%S"
+
+
+def hold_start_scalars(driver, held_scalars: Mapping[str, np.ndarray]) -> None:
+    """Drive these scalars at the start's own values where the boundary series has none (:meth:`LbcPool.hold`).
+
+    ``driver``: an opened regional forecast (``open_regional_forecast_v841`` or a fork's regional constructor), before
+    its first step.  A partitioned run wraps the pool (PartitionLbcPoolV841); the values go to the pool that reads.
+    Kept out of cuda_regional_forecast_v841.py, whose bytes are part of the regional kernel set's digest."""
+
+    pool = driver.regional_v841.driving._pool
+    getattr(pool, "pool", pool).hold(held_scalars)
+
+
+def start_values_for_edges(init_path: str | Path, names: Sequence[str]) -> Dict[str, np.ndarray]:
+    """``lbc_<name> -> (nCells, nVertLevels)`` float32: the start's own values of each named scalar, read from the
+    initial-conditions file through the engine's Rust NetCDF reader, for :meth:`LbcPool.hold`."""
+
+    path = Path(init_path)
+    dataset = _open_lbc(path)
+    dataset.set_auto_maskandscale(False)
+    held: Dict[str, np.ndarray] = {}
+    for name in names:
+        field = name[4:] if name.startswith("lbc_") else name
+        if field not in dataset.variables:
+            raise LbcFileError(
+                f"{path} carries no {field}; the edge was to hold the start's {field} where the boundary series "
+                "has none, and without it the air coming in would carry none")
+        variable = dataset.variables[field]
+        if tuple(variable.dimensions) != ("Time", "nCells", "nVertLevels"):
+            raise LbcFileError(f"{path}: {field} is on {tuple(variable.dimensions)}, not (Time, nCells, nVertLevels)")
+        value = np.ascontiguousarray(np.asarray(variable[0], dtype=np.float32))
+        if not np.isfinite(value).all() or bool((value < 0).any()):
+            raise LbcFileError(f"{path}: {field} holds non-finite or negative values; it cannot drive an edge")
+        value.setflags(write=False)
+        held[f"lbc_{field}"] = value
+    return held
+
+
+#: The outermost rows of a limited-area mesh (bdyMaskCell), whose cells the model sets from the edge files every step.
+SPECIFIED_ROWS: Tuple[int, ...] = (6, 7)
+_OUTER_ROW_FIELDS: Tuple[str, ...] = ("rho", "theta", "qv")
+
+
+def outer_rows_at_start(paths: Sequence[str | Path], start_time: datetime, bdy_mask_cell) -> Dict[str, np.ndarray]:
+    """The edge files' own air in the two outermost rows at the start: ``cells`` (indexes) and ``rho``, ``theta``, ``qv``
+    as ``(nVertLevels, cells)`` float32, for ``driver.load_mpas_initial_state(outer_rows=...)``.
+
+    THE BREAKAGE THIS PREVENTS (0.7.15, start and edges of different runs): every step sets temperature, wind and vapour of
+    these rows from the edge files, but moves density by the edge files' RATE alone (mpas_atm_boundaries.F,
+    atm_bdy_adjust_dynamics_speczone_tend), because in MPAS-A the start is made from the same run and stands on the same
+    density. With a start of HRRR 12 UTC and edges of HRRR 06 UTC the rows kept the weight of the start run's air for the
+    whole forecast: 0.65 hPa off along the rim, 1.6 at worst, with warm and cold spots of about 1 K where the edge run's
+    temperature met the other run's density. Taking the rows whole from the edge files at the first instant leaves them on
+    the edge run from then on; where start and edges are one run the words are the same and nothing changes.
+    """
+
+    mask = np.asarray(bdy_mask_cell)
+    cells = np.flatnonzero(np.isin(mask, SPECIFIED_ROWS))
+    inventory = LbcInventory(list(paths))
+    before = inventory.latest_before(start_time)
+    first = _outer_row_words(before, cells, mask.size)
+    begins = read_lbc_valid_time(before)
+    if begins != start_time:        # between two edge times, on the line the run's own edge values follow
+        after = inventory.earliest_strictly_after(start_time)
+        share = np.float32((start_time - begins) / (read_lbc_valid_time(after) - begins))
+        second = _outer_row_words(after, cells, mask.size)
+        first = {name: first[name] + share * (second[name] - first[name]) for name in first}
+    return {"cells": cells, **first}
+
+
+def _outer_row_words(path: str | Path, cells: np.ndarray, count: int) -> Dict[str, np.ndarray]:
+    p = Path(path)
+    dataset = _open_lbc(p)
+    dataset.set_auto_maskandscale(False)
+    names = {f"lbc_{name}": LBC_REQUIRED_VARIABLES[f"lbc_{name}"] for name in _OUTER_ROW_FIELDS}
+    missing = [name for name in names if name not in dataset.variables]
+    if missing:
+        raise LbcFileError(f"{p} carries no {', '.join(missing)}, so it is not a complete boundary file")
+    stored = _classic_float32_words(p, dataset, names, lambda name: (cells, count))
+    values: Dict[str, np.ndarray] = {}
+    for name in names:
+        data = stored.get(name)
+        if data is None:
+            whole = np.asarray(dataset.variables[name][0], dtype=np.float32)
+            if whole.shape[0] != count:
+                raise LbcFileError(f"{p}: {name} has {whole.shape[0]} cells, the mesh {count}")
+            data = whole[cells]
+        values[name[4:]] = np.ascontiguousarray(np.asarray(data, dtype=np.float32).T)
+    return values
 
 
 class LbcFileError(MpasPortError):
@@ -388,6 +488,28 @@ def read_lbc_file_shared(path: str | Path, *, extra_scalars: Sequence[str] = ())
         return admitted
 
 
+def refuse_missing_hours(times: Sequence[datetime]) -> None:
+    """Refuse a series of boundary files with one lost inside it.
+
+    THE BREAKAGE THIS PREVENTS (0.7.15): with one hourly file gone from its folder the run laid a straight line over the two
+    hours and said nothing; at the lost hour the edge was off by about 1 m/s and 0.3 C. MPAS-A stops there.
+
+    An interval is a gap when files after it lie closer together. Series that get coarser with lead time (1 h, then 3 h) pass, and so
+    do a short first interval (a start between two hours) and a short last one (a run that ends between two hours). Files lost
+    before a coarser part, or at either end, cannot be told from such a series here."""
+
+    steps = [b - a for a, b in zip(times, times[1:])]
+    for i, step in enumerate(steps):
+        closer = [s for s in steps[i + 1:-1] if s < step]
+        if not closer and i + 1 < len(steps) and steps[-1] < step and min(steps[:i], default=step) < step and steps.count(step) == 1:
+            closer = [steps[-1]]
+        if closer:
+            raise LbcAdmissionError(
+                f"boundary files are missing between {times[i].strftime(_XTIME_FORMAT)} and "
+                f"{times[i + 1].strftime(_XTIME_FORMAT)}: the files after them are {min(closer)} apart. The run was not started, "
+                "because its edge would follow a straight line over the lost time. Make the boundary files again")
+
+
 class LbcInventory:
     """The boundary files available to a run, indexed by their own xtime.
 
@@ -421,6 +543,8 @@ class LbcInventory:
                     f"admission rules cannot order them and picking one "
                     f"silently would make the run depend on directory order"
                 )
+        if self._series is None:        # a live series carries its own list of times
+            refuse_missing_hours([t for t, _ in stamped])
         self._entries: Tuple[Tuple[datetime, Path], ...] = tuple(stamped)
 
     @property
@@ -540,6 +664,11 @@ class LbcPool:
         # rank installs partition_regional_v841's shared reader, which returns the rank's own rows of a file read once
         # per process and reads the next file ahead.  Either way the values are the file's own words.
         self.reader = reader
+        # hold(): lbc_<name> -> whole-mesh (nCells, nVertLevels) values for a scalar the series lacks; a partitioned
+        # pool (PartitionLbcPoolV841) sets the layout whose rows its reads return.
+        self._held: Dict[str, np.ndarray] = {}
+        self._held_layout = None
+        self._held_rows: Dict[str, np.ndarray] = {}
         self._state: LbcFile | None = None
         self._tendencies: Dict[str, np.ndarray] | None = None
         self._interval_start: datetime | None = None
@@ -552,10 +681,52 @@ class LbcPool:
     def scalar_names(self) -> Tuple[str, ...]:
         return self._scalar_names
 
+    def hold(self, fields: Mapping[str, np.ndarray]) -> None:
+        """Drive each named scalar at these values on every boundary time whose file lacks it (HELD_START_SCALARS).
+
+        ``fields``: ``lbc_<name> -> (nCells, nVertLevels)`` over the whole mesh, as :func:`start_values_for_edges`
+        reads them.  A file that carries the variable is read as before."""
+
+        held: Dict[str, np.ndarray] = {}
+        for name, value in fields.items():
+            if name not in self._scalar_names:
+                raise LbcFileError(f"{name} is held at the edge, and this run's boundary does not drive it")
+            array = np.ascontiguousarray(np.asarray(value, dtype=np.float32))
+            if array.ndim != 2:
+                raise LbcFileError(f"the held {name} has shape {array.shape}, not (nCells, nVertLevels)")
+            array.setflags(write=False)
+            held[name] = array
+        self._held = held
+        self._held_rows = {}
+
+    def _held_value(self, name: str) -> np.ndarray:
+        value = self._held_rows.get(name)
+        if value is None:
+            value = self._held[name]
+            if self._held_layout is not None:
+                value = np.ascontiguousarray(value[np.asarray(self._held_layout.cell_l2g, dtype=np.int64)])
+                value.setflags(write=False)
+            self._held_rows[name] = value
+        return value
+
     def _read(self, path: Path) -> LbcFile:
         if self.reader is None:
-            return read_lbc_file_shared(path, extra_scalars=self._scalar_names)
-        return self.reader(path, extra_scalars=self._scalar_names)
+            admitted = read_lbc_file_shared(path, extra_scalars=self._scalar_names)
+        else:
+            admitted = self.reader(path, extra_scalars=self._scalar_names)
+        missing = [name for name in self._held if name not in admitted.fields]
+        if not missing:
+            return admitted
+        fields = dict(admitted.fields)
+        shape = tuple(np.shape(fields["lbc_qv"]))
+        for name in missing:
+            value = self._held_value(name)
+            if tuple(value.shape) != shape:
+                raise LbcFileError(
+                    f"{admitted.path}: the held {name} has shape {tuple(value.shape)} and the file's lbc_qv {shape}; "
+                    "the start's values would land on other cells or levels")
+            fields[name] = value
+        return LbcFile(admitted.path, admitted.valid_time, fields)
 
     # -- admission ---------------------------------------------------------
 

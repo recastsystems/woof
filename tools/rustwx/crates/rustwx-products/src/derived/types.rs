@@ -82,6 +82,10 @@ pub struct DerivedBatchRequest {
     /// Where these frames came from, for the headline parenthetical.
     #[serde(default)]
     pub title_provenance: TitleProvenance,
+    /// gpuwm addition: the same `--overlays` payload every other map of the view draws (where the forecast ends, towns,
+    /// the graticule, a cyclone's track).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geographic_overlays: Option<crate::geographic_overlays::MapOverlays>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

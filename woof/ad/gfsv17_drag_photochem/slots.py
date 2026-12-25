@@ -195,7 +195,8 @@ def _binary64(drag):
     import cupy as cp
     d = copy.copy(drag)
     d.precision, d.dtype, d._scratch, d.calls = "double", np.float64, None, 0
-    d._dev = {name: cp.asarray(np.asarray(getattr(drag.tables, name), dtype=np.float64)) for name in drag._dev}
+    d._dev = {name: cp.asarray(np.asarray(getattr(drag.tables, name), dtype=np.float64)) for name in drag._dev
+              if hasattr(drag.tables, name)}      # the per-cell rows stay on the copy as ``rows`` (drag.by_rows)
     return d
 
 
@@ -235,7 +236,14 @@ class Ugwpv1Gsldrag(SlotTwin):
     switches = ("blocking level and dividing streamline, kpbl, NGW wave-saturation/breaking tests, "
                 "min/max limiters and table bins held along the trajectory")
 
-    def __init__(self):
+    def __init__(self, *, stabilize_policy=None):
+        if stabilize_policy is None:
+            from woof.ad.gfs_v17.stabilize import AdStabilizationPolicy
+            stabilize_policy = AdStabilizationPolicy.from_env()
+        self.stabilize_policy = stabilize_policy
+        # opt-in (WOOF_AD_STAB_DRAG_HELD_ORO=1 under WOOF_AD_STABILIZE=1): the orographic tangent held at zero
+        self.held_orographic = bool(getattr(stabilize_policy, "enabled", False)
+                                    and getattr(stabilize_policy, "drag_held_orographic", False))
         self._twin = None
         self._src = None
 
@@ -287,7 +295,8 @@ class Ugwpv1Gsldrag(SlotTwin):
         cache = getattr(self, "_twin_cache", None)
         if cache is None:
             cache = self._twin_cache = {}
-        key = (dev_id, use_fast, id(drag))
+        hold = bool(getattr(self, "held_orographic", False))
+        key = (dev_id, use_fast, id(drag), hold)
         entry = cache.get(key)
         if entry is not None and entry[0] is drag:
             tw = entry[1]
@@ -295,9 +304,9 @@ class Ugwpv1Gsldrag(SlotTwin):
             d64 = _binary64(drag)
             if use_fast:
                 from .drag_fast import UgwpAdFastTwin
-                tw = UgwpAdFastTwin(d64, held_orographic=False)
+                tw = UgwpAdFastTwin(d64, held_orographic=hold)
             else:
-                tw = GfsV17DragTwin(d64)
+                tw = GfsV17DragTwin(d64, held_orographic=hold)
             if len(cache) >= 4:
                 cache.clear()
             cache[key] = (drag, tw)

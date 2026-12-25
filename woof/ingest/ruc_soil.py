@@ -203,6 +203,7 @@ def remap_soil_to_ruc_levels(
     num_soil_layers: int = 9,
     moisture_adjustment: bool = False,
     source_depth_scale: int = 100,
+    ground_temperature=None,
 ) -> RucSoilColumns:
     """Build RUC ``TSLB``/``SMOIS`` the way ``real.exe`` does.
 
@@ -249,6 +250,11 @@ def remap_soil_to_ruc_levels(
     divided by 0.9, then floors each at 0.02, then -- if moisture rises
     with depth across the top three levels -- multiplies levels 1-5 by
     :data:`_MOISTURE_DAYTIME_FACTORS`.  The deepest level is never adjusted.
+
+    ``ground_temperature`` is the temperature of the ground's surface where
+    it is not the skin: under snow (:func:`ground_surface_temperature`).  It
+    takes TSK's place as a layer source's 0 m sample.  ``None``, the
+    default, is real.exe's rule, TSK everywhere.
     """
 
     if source_geometry not in {_LAYER_SOURCE, _LEVEL_SOURCE}:
@@ -322,8 +328,14 @@ def remap_soil_to_ruc_levels(
         # :1990 and :2033 spell the deep anchor as 300./100., not as 3, so
         # it is formed at the declared scale rather than written as 3.0.
         depths[nlev + 1] = np.float32(3.0 * scale_value) / hundred
+        ground = tsk if ground_temperature is None else np.asarray(
+            ground_temperature, dtype=np.float32)
+        if ground.shape != field_shape or not np.isfinite(ground).all():
+            raise ValueError(
+                "ground_temperature must be finite on the source field shape "
+                f"{field_shape}, got {ground.shape}")
         temperature_samples = np.concatenate(
-            (tsk[None, ...], temperature, tmn[None, ...]), axis=0)
+            (ground[None, ...], temperature, tmn[None, ...]), axis=0)
         # :1938-1943.  Note it divides by the difference of the TEMPERATURE
         # level depths; WRF reads st_levels_input here even though the array
         # being extrapolated is moisture.  They coincide for every metgrid
@@ -414,6 +426,96 @@ def remap_soil_to_ruc_levels(
         level_depths=zs,
         level_thicknesses=dzs,
     )
+
+
+#: The snow depth, in metres, at which snow covers a whole cell.  ECMWF's
+#: land surface has it (IFS Documentation Part IV, section 8.3: the snow
+#: tile's fraction is the smaller of 1 and the depth over 0.1 m), and its
+#: skin temperature is the mean of the snow and the bare tile by that share.
+FULL_SNOW_COVER_DEPTH_M = 0.1
+
+
+def ground_surface_temperature(*, skin, top_soil, snow_water, snow_depth, land):
+    """The temperature at 0 m of the soil: ``(temperature, receipt)``.
+
+    A snow-covered cell's skin is the top of the snow, not the ground.  A
+    source on soil layers (ECMWF, ERA5, GFS) has no sample at 0 m, and
+    real.exe puts TSK there whatever lies on the ground, so RUC's two top
+    levels started at the snow's surface temperature and spent the first hour
+    warming the snow from below: over Hokkaido on 20 Dec 2026 the ground
+    began about 18 C under ECMWF's own top layer and rose 11 C in an hour.
+    Under snow the 0 m sample is the source's top layer instead, by the share
+    of the cell the snow covers.  Snow-free cells keep TSK, bit for bit.
+    """
+
+    skin = np.asarray(skin, dtype=np.float64)
+    top = np.asarray(top_soil, dtype=np.float64)
+    water = np.nan_to_num(np.asarray(snow_water, dtype=np.float64), nan=0.0)
+    depth = np.nan_to_num(np.asarray(snow_depth, dtype=np.float64), nan=0.0)
+    cover = np.clip(depth / FULL_SNOW_COVER_DEPTH_M, 0.0, 1.0)
+    cells = (np.asarray(land, dtype=bool) & (water > 0.0) & (cover > 0.0)
+             & np.isfinite(top) & np.isfinite(skin))
+    if not cells.any():
+        return skin, {}
+    ground = np.where(cells, skin + cover * (top - skin), skin)
+    change = ground[cells] - skin[cells]
+    return ground, {
+        "rule": ("under snow the soil's surface starts at the source's top "
+                 "soil layer, by the share of the cell the snow covers "
+                 f"(depth over {FULL_SNOW_COVER_DEPTH_M:g} m, at most 1)"),
+        "land_cells_under_snow": int(np.count_nonzero(cells)),
+        "mean_change_k": round(float(change.mean()), 3),
+        "largest_change_k": round(float(change[np.abs(change).argmax()]), 3),
+        "wrf_reference": ("module_soil_pre.F:init_soil_3_real:1988 puts TSK at "
+                          "0 m under snow too; GPUWM_WRF_EXACT=1 restores it"),
+    }
+
+
+def surface_moisture(soil_moisture, *, soil_type, land):
+    """RUC's water with its surface level as dry as HRRR's own: ``(soil_moisture, receipt)``.
+
+    A source on soil layers (GFS, ECMWF, ERA5) has no sample at 0 m, and
+    real.exe draws the line through its top two layers on to the surface.
+    RUC's surface level is half a centimetre of soil, and bare ground
+    evaporates from it.  HRRR's own nine levels averaged to GFS's four layers
+    and put back that way came out 90 and 140 % too wet at 0 m over dry ground
+    (High Plains, July 2024; Arizona, August 2026) and 6 to 29 % on four other
+    days, with 0 to 5 % at 1 cm; 28 % over the 236,000 columns together, 6 %
+    now.  A dry loam in the sun then evaporated 94 W/m2 after an hour where
+    HRRR's own column gives 17, and its skin was 3 C too cold; now 29 and 0.3.
+    The surface takes HRRR's own share of
+    the water 1 cm down: half where the soil there holds 0.3 or less of the
+    way from its least water (air dry) to field capacity, all of it from 0.9
+    on, a straight line between.  Fitted to 360,000 columns of six hours of
+    May 2024 to August 2026; woof hex starts with the same rule
+    (``woof.hex.ruc_soil.surface_share``).  A class without soil keeps its
+    water.  Nine levels alone: the six-level table has nothing at 1 cm.
+    """
+
+    if np.shape(soil_moisture)[0] != 9 or soil_type is None:
+        return soil_moisture, {}
+    from woof.ingest.land_state import _hydraulics, load_rules
+    water = np.asarray(soil_moisture)
+    below = water[1].astype(np.float64)
+    _, field_capacity, least, _ = _hydraulics(
+        load_rules(), "ruc", np.asarray(soil_type).astype(np.int64))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        short = np.clip((0.9 - (below - least) / (field_capacity - least)) / 0.6, 0.0, 1.0)
+        share = np.maximum(1.0 - 0.5 * short, np.minimum(1.0, least / below))
+    cells = np.asarray(land, dtype=bool) & np.isfinite(share)
+    if not cells.any():
+        return soil_moisture, {}
+    water = np.array(water, copy=True)
+    before = water[0][cells]
+    water[0][cells] = (share * below)[cells].astype(water.dtype)
+    return water, {
+        "rule": "the surface level holds HRRR's own share of the water 1 cm down",
+        "land_cells": int(np.count_nonzero(cells)),
+        "mean_before": round(float(before.mean(dtype=np.float64)), 4),
+        "mean_after": round(float(water[0][cells].mean(dtype=np.float64)), 4),
+        "wrf_reference": ("module_soil_pre.F:init_soil_3_real:1938-1943 extrapolates "
+                          "the top two layers to 0 m; GPUWM_WRF_EXACT=1 restores it"),
+    }
 
 
 def _apply_moisture_adjustment(
@@ -553,6 +655,11 @@ class RucSoilState:
     #: :mod:`woof.ingest.land_state`'s receipt (soil-moisture index remap
     #: and same-model donor), spelled as NoahSoilState's.
     land_state: Mapping[str, object] = field(default_factory=dict)
+    #: :func:`ground_surface_temperature`'s receipt; EMPTY without snow, and
+    #: for a source on soil levels, which has its own sample at 0 m.
+    ground_under_snow: Mapping[str, object] = field(default_factory=dict)
+    #: :func:`surface_moisture`'s receipt; EMPTY for a source on soil levels.
+    surface_moisture: Mapping[str, object] = field(default_factory=dict)
 
 
 def _midpoint_cm(name: str, prefix: str) -> int:
@@ -688,6 +795,7 @@ def preprocess_ruc_soil(
     route=None,
     fractional_seaice: bool = False,
     seaice_threshold: float = 100.0,
+    moisture_adjustment: bool = False,
 ) -> RucSoilState:
     """Build a RUC initial soil state, in ``preprocess_noah_soil``'s signature.
 
@@ -704,13 +812,13 @@ def preprocess_ruc_soil(
     DISCARDED, and the soil column is rebuilt from the source profiles by
     :func:`remap_soil_to_ruc_levels`, which is ``init_soil_3_real``.
 
-    Two divergences from stock ``real.exe``, each with a reason, and the
-    sea-ice column, which follows it:
+    ``moisture_adjustment`` is WRF's ``flag_sm_adj = 1`` (default 0), applied
+    by :func:`remap_soil_to_ruc_levels`.  real.exe guards it with
+    ``flag_soil_levels /= 1``, so a source on nodes (HRRR, RAP, RRFS) is
+    never adjusted whatever the setting says.
 
-    ``flag_sm_adj``
-        Not applied.  ``woof.config.RUC_OPTION_IDENTITY_EVIDENCE`` admits
-        only ``flag_sm_adj = 0``, so ``moisture_adjustment`` is False here and
-        the two must not drift apart.
+    The divergences from stock ``real.exe``, with their reasons, and the
+    sea-ice column, which follows it:
 
     the open-water fill
         ``init_soil_3_real:2131-2144`` writes SST into TSK on every water
@@ -754,6 +862,13 @@ def preprocess_ruc_soil(
     samples (layer or level form alike) before the float32 remap.
     Moisture and the 3 m deep anchor are not adjusted, exactly as on the
     Noah path.
+
+    Under snow the 0 m sample of a layer source is the source's own top soil
+    layer and not TSK, which there is the top of the snow
+    (:func:`ground_surface_temperature`).  ``GPUWM_WRF_EXACT=1`` restores
+    real.exe's TSK.  The surface level's water is HRRR's own share of the
+    water 1 cm down (:func:`surface_moisture`); real.exe's extrapolation
+    stays under ``GPUWM_WRF_EXACT=1`` and ``flag_sm_adj = 1``.
 
     ``num_soil_layers`` reaches :func:`ruc_soil_depths`, which refuses
     anything but 6 or 9.  woof's CUDA leaves index a nine-element
@@ -874,6 +989,24 @@ def preprocess_ruc_soil(
         temperature = np.array(temperature, copy=True)
         temperature[:, rebuilt_columns] = _host(surface.tsk)[rebuilt_columns]
 
+    from woof.wrf_exact import ENABLED as WRF_EXACT
+
+    ground, ground_receipt = None, {}
+    if geometry == _LAYER_SOURCE and not WRF_EXACT:
+        ground, ground_receipt = ground_surface_temperature(
+            skin=_host(surface.tsk), top_soil=temperature[0],
+            snow_water=_host(surface.snow_water),
+            snow_depth=_host(surface.snow_depth), land=repair_land)
+        if ground_receipt:
+            print("note: soil temperature: the ground's surface under snow "
+                  "starts at the source's top soil layer on "
+                  f"{ground_receipt['land_cells_under_snow']} land cell(s), "
+                  f"{ground_receipt['mean_change_k']:+.1f} K on average from "
+                  "the snow's own surface temperature", file=sys.stderr,
+                  flush=True)
+        else:
+            ground = None
+
     columns = remap_soil_to_ruc_levels(
         source_temperature=temperature,
         source_moisture=moisture,
@@ -884,8 +1017,10 @@ def preprocess_ruc_soil(
         landmask=surface.landmask,
         sea_surface_temperature=None,
         num_soil_layers=num_soil_layers,
-        moisture_adjustment=False,
+        moisture_adjustment=(bool(moisture_adjustment)
+                             and geometry == _LAYER_SOURCE),
         source_depth_scale=depth_scale,
+        ground_temperature=ground,
     )
 
     soil_temperature = columns.soil_temperature
@@ -898,6 +1033,10 @@ def preprocess_ruc_soil(
 
     soil_moisture, moisture_floor = account_for_zero_ruc_soil_moisture(
         columns.soil_moisture, geometry)
+    surface_receipt: Mapping[str, object] = {}
+    if geometry == _LAYER_SOURCE and not WRF_EXACT and not moisture_adjustment:
+        soil_moisture, surface_receipt = surface_moisture(
+            soil_moisture, soil_type=_host(soil_type), land=repair_land)
     liquid_moisture = np.array(soil_moisture, copy=True)
     tsk = surface.tsk
     # adjust_for_seaice_post's RUC arm at both settings (see "sea ice"
@@ -939,6 +1078,8 @@ def preprocess_ruc_soil(
         soil_temperature_repair=temperature_repair,
         soil_moisture_floor=moisture_floor,
         sea_ice_cells=surface.sea_ice_cells,
+        ground_under_snow=ground_receipt,
+        surface_moisture=surface_receipt,
     )
 
 
@@ -1080,14 +1221,19 @@ def fractional_sea_ice_post(*, xice, tsk, sst, deep_soil_temperature,
 
 #: WRF's SLABSCHEME selector value.
 SLABSCHEME = 1
+#: WRF's PXLSMSCHEME selector value.
+PXLSMSCHEME = 7
 
+#: ``init_soil_depth_7`` (share/module_soil_pre.F): dzs = 0.01, 0.99 m, and
+#: zs at their centres.
+PX_SOIL_GEOMETRY = {
+    "depths_m": (0.005, 0.505),
+    "thickness_m": (0.01, 0.99),
+    # A 1 cm skin of soil and the metre below it are not Noah's four slabs.
+    "texture_downscale": False,
+    "wrf_source": "share/module_soil_pre.F init_soil_7_real",
+}
 
-def has_soil_ingest(scheme) -> bool:
-    """Whether :func:`preprocess_land_surface_soil` can start ``scheme``."""
-    if int(scheme) in (0, SLABSCHEME, RUCLSMSCHEME, *_NOAH_GEOMETRY_SCHEMES):
-        return True
-    from woof.physics_registry import column_surface_contract
-    return (column_surface_contract(scheme) or {}).get("soil_ingest") is not None
 
 #: process_soil_real's fix_bottom_level_for_temp, SLABSCHEME arm
 #: (share/module_soil_pre.F:639-686): the slab's TMN is the source soil
@@ -1197,6 +1343,105 @@ def preprocess_slab_soil(
         deep_soil_temperature=tmn.astype(np.float32).astype(np.float64))
 
 
+def preprocess_px_soil(
+    fields,
+    *,
+    soil_type,
+    soil_layer_contract=None,
+    landmask=None,
+    lake_mask=None,
+    terrain=None,
+    source_orography=None,
+    **surface_options,
+):
+    """The Pleim-Xiu scheme's initial soil state, as real.exe builds it.
+
+    The surface bookkeeping, the water, the ice and the snow are
+    :func:`preprocess_noah_soil`'s, as for every other scheme.  What is
+    Pleim-Xiu's own, from WRF v4.6.1 and v4.7.1 (the same text):
+
+    * **Two layers**, 1 cm and 99 cm (``init_soil_depth_7``).
+    * **SMOIS** is ``init_soil_7_real``'s: the source's moisture, linear in
+      depth between its own levels, its shallowest value held up to the
+      ground and its deepest down to 3 m, read at 0.005 and 0.505 m.
+      ``pxlsm_smois_init = 1`` (the default) then replaces the lower layer
+      in the scheme's first call, from the land use's moisture availability.
+    * **TMN** is the mean surface temperature a met_em file carries
+      (``TAVGSFC``, WPS avg_tsfc, written when ``FLAG_TAVGSFC = 1``), and
+      otherwise the source soil temperature at the level closest to 30 cm
+      (``process_soil_real``'s fix_bottom_level_for_temp, PXLSMSCHEME arm),
+      not the 3 m annual mean Noah reads.  A value outside 170 to 400 K
+      takes the skin's, as the 30 cm level's does.
+    * **TSLB** is TSK in the upper layer and TMN in the lower one:
+      ``init_soil_7_real`` interpolates both and then writes these over them.
+    * **SH2O** is split from SMOIS at that temperature.  The scheme's own
+      cold start on the card repeats the split.
+
+    DECLARED DIVERGENCE (default on): TMN takes the elevation lapse the skin
+    and every other soil level take.  ``adjust_soil_temp_new`` shifts TMN by
+    the terrain only for the slab, so over terrain real.exe starts the lower
+    layer at the source model's elevation under a skin at the target's:
+    6.5 K too warm on a ridge 1000 m above the source's ground.  And a
+    sea-ice column's lower layer starts at 271.4 K, the bottom of the ice,
+    where real.exe leaves the water's.  ``GPUWM_WRF_EXACT=1`` restores both.
+    """
+    from woof.core.noah import load_tables, pack_params, sh2o_init
+    from woof.ingest.soil import (_host, _soil_temperature_elevation_delta,
+                                   preprocess_noah_soil)
+    from woof.slab_init_bridge import initialize
+    from woof.wrf_exact import ENABLED as WRF_EXACT
+
+    decision = landmask if landmask is not None else fields.get("LANDSEA")
+    if decision is None:
+        raise KeyError("the Pleim-Xiu soil ingest needs LANDMASK or LANDSEA")
+    terrestrial = _host(decision) >= 0.5
+    if lake_mask is not None:
+        terrestrial = terrestrial & ~_host(lake_mask).astype(bool)
+    temperature, _moisture, levels, _geometry, scale = \
+        _source_soil_profiles(fields, soil_layer_contract, land=terrestrial)
+    surface = preprocess_noah_soil(
+        fields, soil_type=soil_type, soil_layer_contract=soil_layer_contract,
+        landmask=landmask, lake_mask=lake_mask, terrain=terrain,
+        source_orography=source_orography, target_geometry=PX_SOIL_GEOMETRY,
+        **surface_options)
+
+    tsk = np.asarray(surface.tsk, np.float64)
+    delta = np.zeros_like(tsk)
+    lapse = terrain is not None and not WRF_EXACT
+    if lapse:
+        delta = _soil_temperature_elevation_delta(terrain, source_orography, terrestrial)
+    water = _host(fields["SST"]) if "SST" in fields else tsk
+    # The slab's lower boundary is this same source level: one search for both.
+    tmn, _slab_layers = initialize(
+        temperature, levels, scale, terrestrial, surface.landmask, tsk, water,
+        delta, delta, lapse, WRF_EXACT)
+    mean = fields.get("TAVGSFC")
+    if mean is not None:
+        # fix_bottom_level_for_temp: IF ( flag_tavgsfc .EQ. 1 ) tmn = tavgsfc.
+        # Water keeps the skin the initializer gave it (real.exe resets TMN
+        # to TSK off land), and the lapse is the one the 30 cm level takes.
+        mean = np.asarray(_host(mean), np.float64)
+        if mean.shape != tsk.shape:
+            raise ValueError(f"TAVGSFC has shape {mean.shape}, the domain {tsk.shape}")
+        mean = mean + (delta if lapse else 0.0)
+        valid = np.isfinite(mean) & (mean >= 170.0) & (mean <= 400.0)
+        land = (np.asarray(surface.landmask) >= 0.5) & terrestrial
+        tmn = np.where(land, np.where(valid, mean, tsk), tmn)
+        tmn = tmn.astype(np.float32).astype(np.float64)
+    upper = tsk
+    if WRF_EXACT:
+        ice = (np.asarray(surface.landmask) >= 0.5) & ~terrestrial
+        upper, tmn = np.where(ice, water, tsk), np.where(ice, water, tmn)
+    soil_t = np.stack((upper, tmn)).astype(np.float32).astype(np.float64)
+    liquid = sh2o_init(surface.soil_moisture, soil_t, _host(soil_type),
+                       pack_params(load_tables()))
+    if surface.sea_ice_cells is not None:
+        liquid[:, np.asarray(surface.sea_ice_cells, bool)] = 0.0
+    return dataclasses.replace(
+        surface, soil_temperature=soil_t, liquid_moisture=liquid,
+        deep_soil_temperature=tmn.astype(np.float32).astype(np.float64))
+
+
 def preprocess_land_surface_soil(
     fields,
     *,
@@ -1218,6 +1463,9 @@ def preprocess_land_surface_soil(
     soil_no_source_land=None,
     seaice_threshold: float = 100.0,
     land_state=None,
+    flag_sm_adj: int = 0,
+    soil_class_position=None,
+    soil_source=None,
 ):
     """Route a soil source to the selected land surface's own geometry.
 
@@ -1251,6 +1499,27 @@ def preprocess_land_surface_soil(
     Named breakage: an ERA5 start put HTESSEL soil moisture into RUC as is,
     0.36 against HRRR's 0.21, and T2 ran 1-2 C cold with no storms
     (2026-10-26 cold-start study).
+
+    ``flag_sm_adj`` (WRF ``&physics``, default 0) is real.exe's own way from
+    a Noah-type soil to RUC's: at 1 a layer source's moisture is taken as
+    published and scaled to the source's own bucket, with the drier top
+    levels of a column that is wetter with depth
+    (:func:`_apply_moisture_adjustment`).  It replaces the index remap, which
+    answers the same question; running both would convert the water twice.  A
+    source on nodes (HRRR, RAP, RRFS) is never adjusted, and land a
+    same-model analysis covers takes that analysis as before.
+
+    ``soil_class_position`` (:class:`woof.ingest.land_state.SoilClassPosition`)
+    gives a door without that context the source's own soil class at each cell.
+    It asks for no donor and no snow analysis.
+
+    ``soil_source`` is the mapping's name (:attr:`woof.ingest.horiz.
+    HorizontalSnapshot.soil_source`).  A source a soil class map of the table
+    names is read against that map.  A source the table has a
+    ``soil_temperature_repairs`` row for has its frozen soil repaired first
+    under ``WOOF_FROZEN_SOIL=repaired`` (off by default,
+    :mod:`woof.ingest.frozen_soil`), so the vertical remap and the split
+    into liquid and ice below read the repaired temperature.
     """
 
     if not isinstance(fractional_seaice, bool):
@@ -1269,6 +1538,11 @@ def preprocess_land_surface_soil(
         announce_bare_ground()
     fields, snow_receipt = apply_snow_analysis(
         fields, context=land_state, landmask=landmask, lake_mask=lake_mask)
+    # Opt-in (WOOF_FROZEN_SOIL=repaired).
+    from woof.ingest.frozen_soil import repair_source_frozen_soil
+    fields, frozen_receipt = repair_source_frozen_soil(
+        fields, soil_source=soil_source, soil_layer_contract=soil_layer_contract,
+        soil_type=soil_type, landmask=landmask, lake_mask=lake_mask, context=land_state)
     deep_receipt = None
     from woof.ingest.deep_soil_donor import has_deep_donor
     if has_deep_donor(soil_layer_contract):
@@ -1278,11 +1552,30 @@ def preprocess_land_surface_soil(
     from woof.ingest.land_state import (apply_land_state_donor,
                                          convert_source_soil_moisture)
 
-    fields, land_receipt = convert_source_soil_moisture(
-        fields, sf_surface_physics=scheme, soil_type=soil_type,
-        landmask=landmask, lake_mask=lake_mask,
-        soil_layer_contract=soil_layer_contract, context=land_state,
-        source_spacing_deg=getattr(soil_mesh, "source_axis_spacing_deg", None))
+    adjust = ruc_moisture_adjustment_applies(
+        fields, soil_layer_contract, sf_surface_physics=scheme,
+        flag_sm_adj=flag_sm_adj)
+    if adjust:
+        land_receipt = {"schema": "gpuwm-land-state-receipt-v1",
+                        "moisture": "flag_sm_adj = 1: the source's moisture, "
+                                    "scaled to its own bucket on RUC's levels "
+                                    "(module_soil_pre.F:2063-2124)"}
+    else:
+        fields, land_receipt = convert_source_soil_moisture(
+            fields, sf_surface_physics=scheme, soil_type=soil_type,
+            landmask=landmask, lake_mask=lake_mask,
+            soil_layer_contract=soil_layer_contract,
+            context=land_state if land_state is not None else soil_class_position,
+            source_spacing_deg=getattr(soil_mesh, "source_axis_spacing_deg", None),
+            soil_source=soil_source,
+            # The texture step below runs on this plan; the conversion leaves
+            # the texture to it (woof.ingest.land_state).
+            source_footprint_cells=(soil_mesh.footprint_cells
+                                    if soil_mesh is not None and soil_mesh.enabled
+                                    and not soil_mesh.moisture_on_target_texture else None))
+        if int(flag_sm_adj):
+            land_receipt = {**land_receipt, "flag_sm_adj":
+                            "not applied: the source is on soil levels"}
     if land_receipt.get("target_texture") and soil_mesh is not None:
         # The converted moisture already carries each cell's own texture from
         # a wetness on the source's scale.  The texture step below would apply
@@ -1310,14 +1603,53 @@ def preprocess_land_surface_soil(
         water_temperature_policy=water_temperature_policy,
         soil_mesh=soil_mesh, route=route,
         fractional_seaice=fractional_seaice,
-        seaice_threshold=seaice_threshold)
+        seaice_threshold=seaice_threshold,
+        **({"moisture_adjustment": True} if adjust else {}))
+    from woof.ingest.ice_snow import with_column
+    state = with_column(state, fields, scheme, soil_layer_contract)
     state, land_receipt = apply_land_state_donor(
         state, sf_surface_physics=scheme, context=land_state,
-        receipt=land_receipt, landmask=landmask, lake_mask=lake_mask)
+        receipt=land_receipt, landmask=landmask, lake_mask=lake_mask, soil_type=soil_type)
     if deep_receipt is not None:
         land_receipt = {**land_receipt, "deep_soil": deep_receipt}
     land_receipt = {**land_receipt, "snow": snow_receipt}
+    if frozen_receipt is not None:
+        land_receipt["frozen_soil"] = frozen_receipt
+    if getattr(state, "ground_under_snow", None):
+        land_receipt["ground_under_snow"] = dict(state.ground_under_snow)
+    if getattr(state, "surface_moisture", None):
+        land_receipt["surface_moisture"] = dict(state.surface_moisture)
     return dataclasses.replace(state, land_state=land_receipt)
+
+
+def ruc_moisture_adjustment_applies(fields, soil_layer_contract, *,
+                                    sf_surface_physics, flag_sm_adj) -> bool:
+    """Whether ``flag_sm_adj`` acts on this source, as real.exe decides it.
+
+    ``init_soil_3_real:2067`` guards the whole adjustment with
+    ``flag_soil_levels /= 1``: a source on soil layers (GFS, ECMWF, ERA5) is
+    adjusted, one on soil nodes (HRRR, RAP, RRFS) is not.
+    """
+
+    value = int(flag_sm_adj)
+    if value not in (0, 1):
+        raise ValueError(f"flag_sm_adj={flag_sm_adj!r} must be 0 or 1")
+    if not value:
+        return False
+    if int(sf_surface_physics) != RUCLSMSCHEME:
+        raise ValueError(
+            "flag_sm_adj=1 requires sf_surface_physics=3: only RUC's soil "
+            "start (init_soil_3_real) reads it")
+    if soil_layer_contract is not None:
+        nodes = "source_nodes" in soil_layer_contract
+    else:
+        nodes = "SOILT" in fields and "SOILW" in fields
+    print("note: soil moisture: flag_sm_adj = 1 "
+          + ("is not applied: the source is on soil levels already" if nodes
+             else "scales the source's moisture to its own bucket on RUC's "
+                  "levels, as real.exe does, in place of the index remap"),
+          file=sys.stderr, flush=True)
+    return not nodes
 
 
 def _apply_deep_soil_donor(fields, contract, *, scheme, context, landmask):
@@ -1327,11 +1659,11 @@ def _apply_deep_soil_donor(fields, contract, *, scheme, context, landmask):
     (woof/ingest/deep_soil_donor.py; ECCC's GEM rows, which publish one
     0-10 cm slab) gets the donor's layers stacked below its own, and the
     stacked contract goes on to the Noah or RUC arm.  When the donor cannot
-    be read: RUC refuses, naming why (it cannot start from the one slab:
-    init_soil_3_real's 0 m moisture anchor needs two layers); Noah and
-    Noah-MP fall back to the source's own layer for this run, loudly, since
-    their remap has always carried one layer down to the deep-soil
-    temperature.
+    be read: RUC refuses a source with one layer, naming why (it cannot start
+    from the one slab: init_soil_3_real's 0 m moisture anchor needs two
+    layers); every other start falls back to the source's own layers for this
+    run, loudly, since the remap has always carried the deepest one down to
+    the deep-soil temperature.
     """
 
     from woof.ingest.deep_soil_donor import (extend_mapped_soil_fields,
@@ -1345,14 +1677,14 @@ def _apply_deep_soil_donor(fields, contract, *, scheme, context, landmask):
         return extend_mapped_soil_fields(fields, contract, context=context,
                                          landmask=landmask)
     except Exception as error:
-        if scheme == RUCLSMSCHEME:
+        if scheme == RUCLSMSCHEME and len(contract["source_layers"]) < 2:
             raise RuntimeError(
                 "the RUC land surface needs the soil column below this "
                 "source's one published layer, from its declared deep-soil "
                 f"donor, and the donor could not be read: {error}") from error
         print("warning: deep soil: the declared donor could not be read "
               f"({type(error).__name__}: {error}); this run carries the "
-              "source's own top layer down instead", file=sys.stderr,
+              "source's own deepest layer down instead", file=sys.stderr,
               flush=True)
         return (fields, primary_soil_layer_contract(contract),
                 {"fallback": f"{type(error).__name__}: {error}"})
@@ -1363,6 +1695,7 @@ def _route_land_surface_soil(
     lake_skin_temperature, soil_layer_contract, num_soil_layers, landmask,
     terrain, source_orography, water_temperature, water_temperature_policy,
     soil_mesh, route, fractional_seaice, seaice_threshold,
+    moisture_adjustment=False,
 ):
     """The dispatch on the land-surface selector (see the caller)."""
     if scheme == 0:
@@ -1404,6 +1737,7 @@ def _route_land_surface_soil(
             water_temperature_policy=water_temperature_policy,
             soil_mesh=soil_mesh,
             route=route,
+            **({"moisture_adjustment": True} if moisture_adjustment else {}),
             **({} if num_soil_layers is None
                else {"num_soil_layers": int(num_soil_layers)}))
     if scheme == SLABSCHEME:
@@ -1445,6 +1779,23 @@ def _route_land_surface_soil(
             water_temperature_policy=water_temperature_policy,
             soil_mesh=soil_mesh,
             route=route)
+    if scheme == PXLSMSCHEME:
+        if num_soil_layers is not None and int(num_soil_layers) != 2:
+            raise ValueError(
+                "the Pleim-Xiu land surface has two soil layers "
+                f"(num_soil_layers = 2), not {int(num_soil_layers)}")
+        # No seaice_threshold: adjust_for_seaice_post has no PXLSMSCHEME arm.
+        # The scheme itself turns water at or below 270 K into ice.
+        return preprocess_px_soil(
+            fields, soil_type=soil_type,
+            deep_soil_temperature=deep_soil_temperature,
+            lake_mask=lake_mask, lake_skin_temperature=lake_skin_temperature,
+            soil_layer_contract=soil_layer_contract, landmask=landmask,
+            terrain=terrain, source_orography=source_orography,
+            water_temperature=water_temperature,
+            water_temperature_policy=water_temperature_policy,
+            soil_mesh=soil_mesh, route=route,
+            fractional_seaice=fractional_seaice)
     from woof.physics_registry import column_surface_contract
     contract = column_surface_contract(scheme)
     ingest = (contract or {}).get("soil_ingest")
@@ -1468,9 +1819,10 @@ def _route_land_surface_soil(
         f"the slab geometry for {SLABSCHEME} "
         "(module_soil_pre.F:init_soil_1_real), "
         f"the Noah geometry for {_NOAH_GEOMETRY_SCHEMES} "
-        "(module_soil_pre.F:init_soil_2_real) and the RUC level geometry for "
-        f"{RUCLSMSCHEME} (init_soil_3_real); routing anything else through "
-        "either would initialise a forecast on a soil discretization the "
+        "(module_soil_pre.F:init_soil_2_real), the RUC level geometry for "
+        f"{RUCLSMSCHEME} (init_soil_3_real) and the two Pleim-Xiu layers for "
+        f"{PXLSMSCHEME} (init_soil_7_real); routing anything else through "
+        "one of them would initialise a forecast on a soil discretization the "
         "scheme does not use"
     )
 
@@ -1480,6 +1832,9 @@ __all__ = [
     "SLABSCHEME",
     "SLAB_TMN_SOURCE_DEPTH_CM",
     "preprocess_slab_soil",
+    "PXLSMSCHEME",
+    "PX_SOIL_GEOMETRY",
+    "preprocess_px_soil",
     "RUC_LEVEL_DEPTHS_M",
     "RucSoilColumns",
     "RucSoilState",
@@ -1487,4 +1842,5 @@ __all__ = [
     "preprocess_ruc_soil",
     "remap_soil_to_ruc_levels",
     "ruc_soil_depths",
+    "surface_moisture",
 ]

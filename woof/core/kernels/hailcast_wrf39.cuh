@@ -300,13 +300,14 @@ itype = 1.f;
 // WRF:777
 cloudon = 1;
 // WRF:780
-while((sec<tau)) {
+{ bool aloft = true;
+while((sec<tau) && aloft) {
 // WRF:781
 sec = (sec+secdel);
 // WRF:787
 interp(vuu_pert,vumax,p,ifout,pa,nz);
 // WRF:791
-if((ifout==1)) { goto hail_label_100; }
+if((ifout==1)) { aloft = false; } else {
 // WRF:794
 if(((sec>0.0f)&&(sec<rtime))) {
 // WRF:795
@@ -370,23 +371,18 @@ breakup(dense,d,gm,fw,crit);
 // WRF:854
 }
 // WRF:858
-if((z<=zbas)) { goto hail_label_200; }
+if((z<=zbas)) { aloft = false; } else {
 // WRF:861
 d_ice = lake_pow((lake_div((((6*gm)*((1.f-fw)))),((3.141592654f*dense)))),0.33333333f);
 // WRF:864
-if((((d_ice<1.e-8f))&&((tc>273.155f)))) { goto hail_label_300; }
+if((((d_ice<1.e-8f))&&((tc>273.155f)))) { aloft = false; } else {
 // WRF:867
 tsm1 = ts;
 // WRF:868
 tsm2 = tsm1;
 // WRF:870
-}
-// WRF:872
-hail_label_100:;
-// WRF:873
-hail_label_200:;
-// WRF:874
-hail_label_300:;
+} } }
+} }
 // WRF:879
 if((p<pa(nz))) {
 // WRF:880
@@ -454,7 +450,7 @@ float fract = 0;
 // WRF:957
 ifout = 1;
 // WRF:959
-for(i=1; i<=(itel-1); i+=1) {
+for(i=1; i<=(itel-1) && ifout==1; i+=1) {
 // WRF:960
 if(((((tval<ta(i))&&(tval>=ta((i+1)))))||(((tval>ta(i))&&(tval<=ta((i+1))))))) {
 // WRF:963
@@ -463,8 +459,6 @@ fract = lake_div(((ta(i)-tval)),((ta(i)-ta((i+1)))));
 pval = (((((1.0f-fract))*pa(i)))+((fract*pa((i+1)))));
 // WRF:968
 ifout = 0;
-// WRF:969
-break;
 // WRF:970
 }
 // WRF:971
@@ -480,7 +474,7 @@ float adiff = 0;
 // WRF:1000
 ifout = 1;
 // WRF:1002
-for(i=1; i<=(itel-1); i+=1) {
+for(i=1; i<=(itel-1) && ifout==1; i+=1) {
 // WRF:1003
 if(((p<=pa(i))&&(p>pa((i+1))))) {
 // WRF:1005
@@ -495,8 +489,6 @@ rdiff = (aa((i+1))-aa(i));
 a = (aa(i)+(rdiff*verh));
 // WRF:1016
 ifout = 0;
-// WRF:1017
-break;
 // WRF:1018
 }
 // WRF:1019
@@ -1042,7 +1034,8 @@ wetbulb = lake_div(((((gamma*tclayer))+((delta*tdclayer)))),((gamma+delta)));
 // WRF:1549
 wcnt = 0;
 // WRF:1550
-while((wcnt<11)) {
+bool more = true;
+while((wcnt<11) && more) {
 // WRF:1551
 ewet = (6.108f*(lake_exp(lake_div(((17.27f*wetbulb)),((237.3f+wetbulb))))));
 // WRF:1552
@@ -1058,7 +1051,7 @@ wcnt = (wcnt+1);
 // WRF:1558
 if(((lake_div(lake_abs((wetbulb-wetold)),wetbulb)>0.0001f))) {
 // WRF:1559
-break;
+more = false;
 // WRF:1560
 }
 // WRF:1561

@@ -884,13 +884,11 @@ def test_native_hrrr_experiment_threads_admitted_explicit_vertical_grid(nz):
     # the four-level geometry control remains independent of the MYNN
     # route default's five-level minimum. At p_top = 12_345 Pa each 4/4 arm builds
     # 31 cap layers above the model top, so the deepest case is
-    # 80 + 31 = 111 radiation layers, inside the legacy longwave arm's 128
-    # (MAX_LEGACY_LONGWAVE_LAYERS, woof/physics_vertical_contract.py);
-    # the RTE+RRTMGP arm has no fixed ceiling.  The deep case used to swap
+    # 80 + 31 = 111 radiation layers.  The deep case used to swap
     # to a shallower-bounded suite to dodge a 64-layer shortwave cap
     # that no engine holds: 64 is the layer count a 51-level ladder
-    # reaches at p_top = 5000 Pa, not a cap.  The bound that does exist
-    # is asserted in both directions, on both arms, by the test below.
+    # reaches at p_top = 5000 Pa, not a cap.  Deeper columns are the test
+    # below.
     profile = THOMPSON_RTE_RRTMGP_PROFILE_ID
     target = dataclasses.replace(HrrrTargetDomain.legacy_500x500(), nz=nz)
     vertical = VerticalConfig(
@@ -921,42 +919,24 @@ def _deep_column_experiment(nz, profile):
         physics_profile=profile)
 
 
-def test_the_legacy_radiation_arm_bounds_a_longwave_column_and_the_modern_arm_does_not():
-    """The one real limit these two suites carry, on the arm that has it.
+def test_both_radiation_arms_build_a_column_deeper_than_128_layers():
+    """The two suites differ in the radiation engine and nothing else.
 
-    They differ in the radiation engine and nothing else, and since 3.0.8
-    the engine is what the limit depends on.  The legacy longwave engine
-    bounds a column at 128 radiation layers (WRF's RLW_MAXLAY) and the
-    resolved vertical preflight refuses it by number, before a preparation
-    has been paid for.  The default RTE+RRTMGP route compiles its solvers
-    to the run's layer count and derives the Planck sources in the solver,
-    so the same column builds on it: until 3.0.8 the preflight refused it
-    at the stand-alone Planck kernel's pfrac[128], a kernel this route
-    never launches.  A column is deeper than the ladder because a cap is
-    built above the model top, 31 layers at this p_top on both arms.  Both
-    arms are named rather than bound to the route default, so the test
-    keeps covering the one the route does not currently name.
+    A column is deeper than the ladder because a cap is built above the
+    model top, 31 layers at this p_top on both arms.  The modern arm
+    refused the 129th layer until 3.0.8 (the stand-alone Planck kernel's
+    pfrac[128], which it never launches) and the legacy longwave arm until
+    3.0.20 (WRF's RLW_MAXLAY, now compiled to the run's depth).  Both arms
+    are named rather than bound to the route default, so the test keeps
+    covering the one the route does not currently name.
     """
-    from woof.physics_compat import PhysicsVerticalPreflightError
-
     for profile in (THOMPSON_LEGACY_RRTMG_PROFILE_ID,
                     THOMPSON_RTE_RRTMGP_PROFILE_ID):
         # HRRR's own native depth builds, and so does a hand-authored
-        # deeper one: the shortwave workspaces are sized to the run on
-        # both arms; 97 + 31 = 128 reaches the legacy bound exactly.
-        for nz in (49, 80, 97):
+        # deeper one: 97 + 31 = 128, then the 129-layer column and the
+        # 145-layer one woof hex's tempo_edmf fold runs.
+        for nz in (49, 80, 97, 98, 114):
             assert _deep_column_experiment(nz, profile).root.run.nz == nz
-    # 98 + 31 = 129 is over the legacy bound, and the refusal says so in
-    # numbers.
-    with pytest.raises(PhysicsVerticalPreflightError) as caught:
-        _deep_column_experiment(98, THOMPSON_LEGACY_RRTMG_PROFILE_ID)
-    assert ("legacy RRTMG longwave requires model plus cap layers <= 128, "
-            "got 98+31=129") in str(caught.value)
-    # The modern arm builds the same 129-layer column and a 145-layer one
-    # (114 + 31), the depth woof hex's tempo_edmf fold runs.
-    for nz in (98, 114):
-        assert _deep_column_experiment(
-            nz, THOMPSON_RTE_RRTMGP_PROFILE_ID).root.run.nz == nz
 
 
 def test_the_route_default_activates_the_explicit_fork_composition():
@@ -1376,7 +1356,8 @@ def test_native_hrrr_thompson_profile_is_guarded_and_table_bound(
     table_root.mkdir()
     from woof.core.thompson_contract import CLASSIC_TABLE_ASSETS
     for pinned in CLASSIC_TABLE_ASSETS:
-        (table_root / pinned.filename).write_bytes(b"")
+        with open(table_root / pinned.filename, "wb") as table:      # its full length: a table cut short is not staged
+            table.truncate(pinned.bytes)
     asset = SimpleNamespace(
         filename="freezeH2O.dat", bytes=123, sha256="a" * 64)
     monkeypatch.setattr(
@@ -2602,8 +2583,13 @@ def test_every_shipped_profile_resolves_every_per_profile_table(profile):
     for section, entries in contract.items():
         for key, expected in entries.items():
             name = {"cudt": "cudt_minutes"}.get(key, key)
-            assert name in switches, (profile, section, key)
-            observed = switches[name]
+            # A setting the authoring doors write for a suite is the file's,
+            # not part of its runtime product (single_domain_runtime_switches);
+            # the suite's template states it.
+            from woof.physics_registry import canonical_template_id, physics_registry
+            template = physics_registry()["templates"][canonical_template_id(profile)]["parameters"]
+            assert name in switches or name in template, (profile, section, key)
+            observed = switches[name] if name in switches else template[name]
             if isinstance(expected, bool):
                 assert observed is expected, (profile, section, key)
             else:

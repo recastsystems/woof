@@ -59,6 +59,11 @@ def setUpModule():
         unittest.addModuleCleanup(patch.stop)
 
 
+def tearDownModule():
+    """pytest does not run unittest's module clean-ups: the stand-in decoder stayed for every test file after this one."""
+    unittest.doModuleCleanups()
+
+
 class DecodeStage(unittest.TestCase):
     def test_the_inside_prefetch_starts_beside_the_outside_decode(self):
         log = []

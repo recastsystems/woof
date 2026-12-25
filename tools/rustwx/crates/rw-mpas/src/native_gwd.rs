@@ -60,6 +60,8 @@ pub struct NativeGwdConfig {
     pub topo_shift: i64,
     pub cell_scaling: f32,
     pub recipe: GwdRecipe,
+    /// Lay each box around its cell ([`box_origin`]). False is native's own place for it.
+    pub centred: bool,
     pub host_memory_limit_bytes: Option<u64>,
     pub tile_workers: Option<usize>,
     /// Other static stages resident concurrently with the native GWD pass.
@@ -82,6 +84,7 @@ impl NativeGwdConfig {
             topo_shift: *topo_shift,
             cell_scaling,
             recipe: GwdRecipe::V842,
+            centred: false,
             host_memory_limit_bytes: None,
             tile_workers: None,
             extra_resident_bytes: 0,
@@ -112,6 +115,26 @@ pub fn centre(lat: f32, lon: f32) -> (i64, i64) {
         ic -= NX;
     }
     (ic, jc)
+}
+
+/// The pixel (`ic`, `jc`) a box of `nx` by `ny` pixels is counted from; the
+/// box is the pixels `ic - nx/2 + i`, `i` from 1 to `nx`.
+///
+/// THE BREAKAGE THIS PREVENTS: native counts from [`centre`], the pixel after
+/// the nearest pixel EDGE, so its box lies one pixel (even counts) or one and a
+/// half (odd) north and east of the cell: 0.9 to 1.4 km each way. In 3 km cells
+/// the box is 4 pixels a side, so the terrain's standard deviation came out 26
+/// to 31 per cent wrong and its asymmetry had little to do with the cell's own.
+/// `centred` lays the same box around the cell, to half a pixel.
+pub fn box_origin(lat: f32, lon: f32, nx: i64, ny: i64, centred: bool) -> (i64, i64) {
+    if !centred {
+        return centre(lat, lon);
+    }
+    let from = |degrees: f64, n: i64| {
+        (degrees * f64::from(PPD) - n as f64 / 2.0).round() as i64 + n / 2
+    };
+    let ic = from(f64::from(lon).to_degrees() + 180.0, nx);
+    ((ic - 1).rem_euclid(NX) + 1, from(f64::from(lat).to_degrees() + 90.0, ny))
 }
 
 /// Source: mpas_init_atm_gwd.F:767-785. Return canonical USGS indices.
@@ -580,9 +603,9 @@ impl NativeMesh {
         (0..self.lat.len()).filter(|&c| box_size(self.lat[c], dcs[c].0).1 < 4).collect()
     }
     pub fn minimum_band_rows(&self) -> MpasResult<i64> {
-        self.minimum_band_rows_for(GwdRecipe::V842)
+        self.minimum_band_rows_for(GwdRecipe::V842, false)
     }
-    pub fn minimum_band_rows_for(&self, recipe: GwdRecipe) -> MpasResult<i64> {
+    pub fn minimum_band_rows_for(&self, recipe: GwdRecipe, centred: bool) -> MpasResult<i64> {
         let dcs = self.box_diameters(recipe);
         let mut most = 1;
         for c in 0..self.lat.len() {
@@ -593,7 +616,7 @@ impl NativeMesh {
                         .into(),
                 ));
             }
-            let (_, jc) = centre(self.lat[c], self.lon[c]);
+            let (_, jc) = box_origin(self.lat[c], self.lon[c], nx, ny, centred);
             let (lo, hi) = reflected_rows(jc, ny);
             most = most.max(hi - lo + 1);
         }
@@ -645,11 +668,12 @@ pub fn compute(
     progress: &dyn Fn(&str),
 ) -> MpasResult<GwdFields> {
     let topo = GeogDataset::open(&cfg.topo)?;
-    let lu = GeogDataset::open(&cfg.landuse)?;
+    // native's boxes read native's land use: `centred` is off for native's form.
+    let lu = GeogDataset::open(&cfg.landuse)?.native_reading(!cfg.centred);
     validate_dataset(&topo, true)?;
     validate_dataset(&lu, false)?;
     let dcs = mesh.box_diameters(cfg.recipe);
-    let needed = mesh.minimum_band_rows_for(cfg.recipe)?;
+    let needed = mesh.minimum_band_rows_for(cfg.recipe, cfg.centred)?;
     if band_rows < needed {
         return Err(MpasError::Refusal(format!(
             "native GWD granted {band_rows} rows but complete reflected boxes require {needed}; shorter bands would substitute zero terrain"
@@ -692,7 +716,7 @@ pub fn compute(
     let geometry: Vec<_> = (0..n)
         .map(|c| {
             let (nx, ny) = box_size(mesh.lat[c], dcs[c].0);
-            let (ic, jc) = centre(mesh.lat[c], mesh.lon[c]);
+            let (ic, jc) = box_origin(mesh.lat[c], mesh.lon[c], nx, ny, cfg.centred);
             (ic, jc, nx, ny)
         })
         .collect();
@@ -826,7 +850,7 @@ pub fn write_overlay(
     // mesh's ~1,000-row boxes leave ~10 cells per band, so the overlay re-read the 30" globe ~30 times
     // (x1.2562, PR #1408 scaling 2.0: 15 GB read, >8 min against native's 2 min single-thread). A
     // 4096-row floor (1.4 GB of band) keeps each source row read a few times at most.
-    let rows = mesh.minimum_band_rows_for(cfg.recipe)?.max(4096).min(NY);
+    let rows = mesh.minimum_band_rows_for(cfg.recipe, cfg.centred)?.max(4096).min(NY);
     let fields = compute(cfg, &mesh, rows, progress)?;
     let mut names = vec![
         "var2d", "con", "oa1", "oa2", "oa3", "oa4", "ol1", "ol2", "ol3", "ol4",
@@ -906,4 +930,37 @@ pub fn write_overlay(
             .then_some("PROPOSED FOR OWNER SIGN-OFF: case-specific sign-off required"),
         native_undefined_ol1_cells: undefined_ol1,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// THE BREAKAGE THIS PREVENTS: native's box lies 1 to 1.5 pixels north-east
+    /// of its cell, so a 3 km cell's drag was made from its neighbours' terrain.
+    /// Centred, the middle of the box is within half a pixel of the cell for
+    /// every count, at the date line and beside a pole too; native's own place
+    /// is still there word for word.
+    #[test]
+    fn a_centred_box_lies_around_its_cell_and_natives_does_not() {
+        let ppd = f64::from(PPD);
+        for (lat, lon) in [(46.503_f64, 8.013_f64), (-33.27, 289.44), (0.0, 0.0), (71.2, 179.9999), (12.0, 180.004), (89.99, 40.0), (-89.99, 200.0)] {
+            let (la, lo) = (lat.to_radians() as f32, lon.to_radians() as f32);
+            for n in 3..9_i64 {
+                // The middle of the box, in pixels from the first pixel's outer edge.
+                let middle = |origin: i64| (origin - n / 2) as f64 + n as f64 / 2.0;
+                let off = |centred: bool| {
+                    let (ic, jc) = box_origin(la, lo, n, n, centred);
+                    let x = middle(ic) - (f64::from(lo).to_degrees() + 180.0) * ppd;
+                    ((x + NX as f64 / 2.0).rem_euclid(NX as f64) - NX as f64 / 2.0, middle(jc) - (f64::from(la).to_degrees() + 90.0) * ppd)
+                };
+                let (east, north) = off(true);
+                assert!(east.abs() <= 0.5 + 1e-6 && north.abs() <= 0.5 + 1e-6, "{lat} {lon} {n}: {east} {north}");
+                let (east, north) = off(false);
+                let lean = if n % 2 == 0 { 1.0 } else { 1.5 };
+                assert!((east - lean).abs() <= 0.51 && (north - lean).abs() <= 0.51, "{lat} {lon} {n}: {east} {north}");
+                assert_eq!(box_origin(la, lo, n, n, false), centre(la, lo));
+            }
+        }
+    }
 }

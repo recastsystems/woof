@@ -32,7 +32,7 @@ import threading
 import time
 from typing import Any
 
-from woof import __version__
+from woof import __version__, own_folders
 from woof.bridges import BRIDGE_ABI_MARKERS as _SHARED_BRIDGE_ABI_MARKERS
 from woof.bridges import BRIDGE_ENV as _SHARED_BRIDGE_ENV
 from woof.bridges import CRATE_RELATIVE as _DECODER_WORKSPACE
@@ -421,8 +421,8 @@ def distribution_contract(
                     "packaged in the wheel and runtime archive"
                 ),
                 "domain": (
-                    "one-way Lambert hierarchy through the packaged mapping's "
-                    "declared max_dom=4; unchanged-stock-WRF gate pending"
+                    "one-way Lambert hierarchy, up to 21 domains; "
+                    "unchanged-stock-WRF gate pending"
                 ),
                 "preprocessing": (
                     "CUDA default; deterministic parallel CPU or automatic "
@@ -1130,7 +1130,7 @@ def verify_runtime(
     cpu_backend = cpu_backend_identity(
         bridge_dir / cpu_backend_library_name(system))
 
-    tools_root = Path(__file__).resolve().parent.parent / "tools"
+    tools_root = own_folders.path("tools")
     helpers: dict[str, str] = {}
     for name in HRRR_HELPERS:
         path = tools_root / name
@@ -1194,10 +1194,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(prog="woof-wrf-runtime-check",
                                      description=__doc__)
-    parser.add_argument("--bridge-dir", type=Path)
-    parser.add_argument("--receipt", type=Path)
-    parser.add_argument("--contract", action="store_true")
-    parser.add_argument("--skip-gpu", action="store_true")
+    parser.add_argument("--bridge-dir", type=Path,
+                        help="the folder of the runtime bundle's Rust bridges to verify")
+    parser.add_argument("--receipt", type=Path, help="also write the verification result to this JSON file")
+    parser.add_argument("--contract", action="store_true",
+                        help="print the distribution contract and verify nothing")
+    parser.add_argument("--skip-gpu", action="store_true",
+                        help="verify without a CUDA card (the Windows runtime is CPU-only)")
     return parser
 
 

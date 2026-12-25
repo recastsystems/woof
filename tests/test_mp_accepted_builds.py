@@ -223,14 +223,9 @@ def test_each_moist_scheme_has_a_reflectivity_consumer_or_named_exclusion():
     from woof.verify.cases import nest_ideal_common
 
     from woof.core.refl import SCHEME_ABSENT_REFL_10CM
-    # Old Eta Ferrier (95) and MADWRF (96) write no REFL_10CM in WRF either.
-    assert set(SCHEME_ABSENT_REFL_10CM) == {0, 11, 95, 96}
-    assert "never writes REFL_10CM" in SCHEME_ABSENT_REFL_10CM[11]
-    assert "writes no REFL_10CM" in SCHEME_ABSENT_REFL_10CM[95]
-    assert "never writes REFL_10CM" in SCHEME_ABSENT_REFL_10CM[96]
-    moist = tuple(mp for mp in MP_PHYSICS_ACCEPTED if mp not in (0, 11, 30, 95, 96))
-    from woof.core.refl import SCHEME_NATIVE_REFL_10CM
-    assert "polar-scattering" in SCHEME_NATIVE_REFL_10CM[30]
+    assert set(SCHEME_ABSENT_REFL_10CM) == {0}
+    # woof.core.moment_refl fills it for 11, 30, 95 and 96, which WRF leaves empty.
+    moist = tuple(mp for mp in MP_PHYSICS_ACCEPTED if mp)
     assert runtime.REFL_10CM_MICROPHYSICS == moist
     assert prepared_single_domain_forecast.REFL_10CM_MICROPHYSICS == moist
     assert nest_ideal_common.REFL_10CM_MICROPHYSICS == moist

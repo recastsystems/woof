@@ -25,9 +25,8 @@ from test_soil_node_contract import _node_contract
 START = datetime(2014, 2, 15, tzinfo=timezone.utc)
 NAN = np.nan
 SHAPE = (2, 7)
-#: Every land model a source prepares soil for.  Pleim-Xiu (7) has no soil ingest:
-#: it starts from a WRF input file, whose own land use and ice are run.
-LAYERS = {1: 5, 2: 4, 3: 9, 4: 4, 8: 3}
+#: Every land model a source prepares soil for.
+LAYERS = {1: 5, 2: 4, 3: 9, 4: 4, 7: 2, 8: 3}
 ATTRS = dict(mminlu="MODIFIED_IGBP_MODIS_NOAH", iswater=17, islake=21, isice=15)
 
 
@@ -54,7 +53,7 @@ def config(**settings):
     return SimpleNamespace(**values)
 
 
-def prepare(scheme, fractional, xice, *, sst=SST, snow=0.0):
+def prepare(scheme, fractional, xice, *, sst=SST, snow=0.0, seaice_threshold=100.0):
     """The soil state and land use a preparation gives these cells under ``xice``."""
     from woof.core.landuse import initialize_landuse
     from woof.ingest.ruc_soil import preprocess_land_surface_soil
@@ -67,7 +66,8 @@ def prepare(scheme, fractional, xice, *, sst=SST, snow=0.0):
     soil = preprocess_land_surface_soil(
         fields, sf_surface_physics=scheme, num_soil_layers=LAYERS[scheme], soil_type=SOIL,
         deep_soil_temperature=np.full(SHAPE, 280.0), soil_layer_contract=_node_contract(),
-        landmask=LAND, water_temperature_policy="wrf_compat", fractional_seaice=bool(fractional))
+        landmask=LAND, water_temperature_policy="wrf_compat", fractional_seaice=bool(fractional),
+        seaice_threshold=seaice_threshold)
     landuse = initialize_landuse(
         LU, soil_type=SOIL, landmask=LAND, snow=soil.snow_water, xice=soil.xice, valid_time=START,
         cen_lat=45.0, fractional_seaice=bool(fractional), soil_temperature=soil.soil_temperature,
@@ -299,6 +299,22 @@ def test_with_the_lake_model_on_the_ice_is_handed_over_once():
     assert "ice_run_cells" not in receipt
 
 
+def test_a_cold_skin_with_no_ice_share_is_the_lake_columns_water(monkeypatch):
+    """NOAA's threshold gives such a lake the ice class; lakeini reads the share alone and left it there."""
+    from woof.core import lake
+    soil, use = prepare(3, 1, np.zeros(SHAPE), seaice_threshold=271.4)
+    fields = placed(soil, use)
+    cold = LAKE & (SKIN < 271.4)
+    np.testing.assert_array_equal(LAKE & (fields["xland"] < 1.5), cold)
+    assert cold.any() and (fields["xice"][cold] == 0).all()
+    cells = np.flatnonzero(LAKE)
+    share = fields["xice"].reshape(-1)[cells]
+    monkeypatch.setattr(lake, "WRF_EXACT", False)
+    np.testing.assert_array_equal(lake.runs_as_ice(fields, cells, share, 0.02), cold.reshape(-1)[cells])
+    monkeypatch.setattr(lake, "WRF_EXACT", True)
+    assert not lake.runs_as_ice(fields, cells, share, 0.02).any()
+
+
 def test_category_fractions_follow_the_cell():
     cfg = config()
     soil, use = prepare(3, 0, np.where(LAKE, 1.0, 0.0) * (FRACTION == 0.0))
@@ -388,6 +404,7 @@ SUITES = {1: dict(sf_sfclay_physics=1, bl_pbl_physics=1, num_soil_layers=5),
           2: dict(sf_sfclay_physics=1, bl_pbl_physics=1),
           3: dict(sf_sfclay_physics=5, bl_pbl_physics=5, num_soil_layers=9),
           4: dict(sf_sfclay_physics=1, bl_pbl_physics=1),
+          7: dict(sf_sfclay_physics=7, bl_pbl_physics=7, num_soil_layers=2),
           8: dict(sf_sfclay_physics=1, bl_pbl_physics=1, num_soil_layers=3,
                   ra_lw_physics=1, ra_sw_physics=1)}
 
@@ -427,9 +444,11 @@ def build(scheme, fractional, xice, *, monkeypatch, tmp_path, analysis=None, dat
         cells = {name: np.asarray(value)[LAKE] for name, value in analysis.items()}
         return cells, dict(schema="gpuwm.lake-init.v1", status="bound", source="glsea", requested=source)
     monkeypatch.setattr(lake_state, "load_state", load)
-    soil, use = prepare(scheme, fractional, xice)
-    if scheme == 3:
+    soil, use = prepare(scheme, fractional, xice, seaice_threshold=cfg.seaice_threshold)
+    if scheme in (3, 7):
         more = {**fractions(), **more}
+    if scheme == 7:
+        more.setdefault("soilcbot", more["soilctop"])
     mean = np.full(SHAPE, 45.0)
     if "lake_input_skin" in inspect.signature(initialize_physics).parameters:
         more["lake_input_skin"] = SKIN
@@ -506,6 +525,20 @@ def test_the_lake_model_holds_the_ice_and_the_land_model_none(monkeypatch, tmp_p
     # alone has no thickness, so the column's own ice is lakeini's.
     top = cp.asnumpy(driver.lake.columns)[15].reshape(2, -1)
     np.testing.assert_array_equal(top > 0, [[False, False, True, True, True]] * 2)
+
+
+@pytest.mark.gpu
+@requires_gpu
+def test_a_lake_under_a_cold_skin_runs_as_water(monkeypatch, tmp_path):
+    """The plain 3 km suite's start: skin under 271.4 K, no ice share, lake model on."""
+    import cupy as cp
+    from woof.wrf_exact import ENABLED
+    _, _, driver = build(3, 1, np.zeros(SHAPE), monkeypatch=monkeypatch, tmp_path=tmp_path,
+                         settings=dict(sf_lake_physics=1, use_lakedepth=0, seaice_threshold=271.4),
+                         lakemask=LAKE.astype(np.float32))
+    cold = LAKE & (SKIN < 271.4)
+    for name, water in (("xland", 2), ("ivgtyp", 17)):
+        assert (cp.asnumpy(driver.fields[name])[cold] == water).all() != ENABLED, name
 
 
 @pytest.mark.gpu

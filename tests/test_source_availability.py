@@ -53,7 +53,7 @@ def test_current_transport_layout_bound_is_not_the_scientific_record_start():
     # bound is the oldest declared layout, still a layout bound and not the
     # model's scientific record start.
     oldest = min(row["record_start"] for row in fetch_endpoints.archive_rows("gfs"))
-    assert oldest == "2005-02-15T00"
+    assert oldest == "2015-01-15T00"
     for source, earliest, era in (("gfs", oldest, "pre-atmos"),
                                   ("gfs-0p25", oldest, "pre-atmos"),
                                   ("gdas", "2021-03-22T12", "/atmos/")):

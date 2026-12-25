@@ -186,6 +186,22 @@ def _frame(path, *names):
 P3_ROW = ("qv", "qc", "qr", "qi", "ni", "nr", "qir", "qib")
 
 
+def test_a_picked_scheme_without_cupy_stops_by_name(monkeypatch):
+    """THE BREAKAGE: a P3 region prepared without CuPy was taken for its suite's WSM6, and nothing said so."""
+    import importlib.util
+    from woof.hex import physics_suites
+    found = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "cupy" else found(name, *a))
+
+    def refuses(suite, overrides, **kw):
+        raise physics_suites.PhysicsSelectionRefusal([], context=suite)
+
+    monkeypatch.setattr(physics_suites, "resolve_physics", refuses)
+    with pytest.raises(RuntimeError, match="config_microp_scheme=mp_p3 cannot be read on a machine without CuPy"):
+        hn.region_row_names(["--physics=config_microp_scheme=mp_p3"], nominal_dx_m=3000.0)
+    assert hn._row_mp(hn.region_row_names(["--physics-suite=arwen_mpas_column"])) == 6      # no choice of its own
+
+
 @pytest.mark.parametrize("args, mp", [
     (["--physics-suite=arwen_mpas_column", "--physics=config_microp_scheme=mp_p3"], 50),
     (["--physics-suite", "arwen_mpas_column", "--physics", "config_microp_scheme=mp_p3"], 50),
@@ -195,6 +211,8 @@ P3_ROW = ("qv", "qc", "qr", "qi", "ni", "nr", "qir", "qib")
     (["--physics-suite=arwen_mpas_column", "--physics=config_microp_scheme=no_such_scheme"], 6)])
 def test_a_scheme_picked_by_itself_is_the_regions_row(args, mp):
     """THE BREAKAGE: --physics picks were not read, so a P3 region was taken for its suite's WSM6."""
+    if any("config_microp_scheme" in a for a in args):
+        pytest.importorskip("cupy")       # the engine's column seam imports it; no card is used
     names = hn.region_row_names(args, nominal_dx_m=3000.0)
     assert hn._row_mp(names) == mp
     assert (names == P3_ROW) is (mp == 50)

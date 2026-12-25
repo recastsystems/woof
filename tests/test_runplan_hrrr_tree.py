@@ -160,7 +160,7 @@ def test_a_nested_hrrr_plan_is_no_longer_refused(chain_cases):
     assert [name for name, _ in staged] == ["fetch", "prepare", "hierarchy"]
     assert captured["argv"]
 
-    assert _stage(staged, "prepare")[2] == "tools.prepare_hrrr_wrf"
+    assert _stage(staged, "prepare")[2:4] == ["woof.own_program", "tools.prepare_hrrr_wrf"]
     assert _stage(staged, "hierarchy")[2] == "woof.hrrr_hierarchy_direct"
     # rw-wps is not on this path at all.
     assert not any("source_cli" in " ".join(cmd) for _, cmd in staged)

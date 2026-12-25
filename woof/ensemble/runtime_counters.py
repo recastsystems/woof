@@ -32,7 +32,7 @@ class FixedRuntimeCounterObserver:
 
     def _metadata(self):
         from woof.runtime import _metadata_frame
-        return _metadata_frame(self.prepared.grid, self.prepared.static_fields)
+        return _metadata_frame(self.prepared.grid, self.prepared.static_fields, self.prepared.cfg)
 
     def observe(self):
         from woof.core.streaming import is_streaming

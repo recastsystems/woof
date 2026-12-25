@@ -1,4 +1,4 @@
-"""The user's RRFS regional command reaches its GFS boundary download through the front door, on every suite.
+"""An RRFS region with GFS edges reaches its GFS boundary download through the front door, on every suite.
 
 THE BREAKAGE THIS PREVENTS (gpuwm 3.0.7 user confirmation, an RTX 4090 host, 26 Nov 2026, public woof hex 0.6.2):
 `woof hex regional --point 46.25,-93.65 --source rrfs --cycle 2026-11-25T18 --hours 3` exited 2 at its default GFS
@@ -24,7 +24,9 @@ from woof.hex.cli import build_parser
 # 44.5-47.975 N, 96.124-91.174 W (an RTX 5090 host, 26 Nov, `target_area` in the boundary receipt).
 CULL_LAT = np.array([44.5, 47.975, 46.25, 46.2, 46.3])
 CULL_LON = np.array([-93.65, -93.6, -96.123955, -91.173955, -93.65])
-USER = ["regional", "--point", "46.25,-93.65", "--source", "rrfs", "--cycle", "2026-11-25T18", "--hours", "3"]
+# From 0.7.15 an RRFS start takes RRFS's own edges where it posts them; GFS edges are named here.
+USER = ["regional", "--point", "46.25,-93.65", "--source", "rrfs", "--boundary-source", "gfs", "--cycle", "2026-11-25T18",
+        "--hours", "3"]
 
 
 class Fetched(Exception):

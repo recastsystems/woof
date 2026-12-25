@@ -58,6 +58,29 @@ RATIO = 4
 FOLLOWER_GRID_ID = 2
 
 
+#: The drag over water a storm setup writes when none is asked for: WRF's
+#: tropical cyclone option, whose drag levels off in strong wind.  Left at 0
+#: the drag keeps growing with the wind, and the strongest winds of a
+#: hurricane are held down by it.
+STORM_ISFTCFLX = 1
+
+
+def _storm_surface_flux(shared: dict, isftcflx: int | None) -> int | None:
+    """The ``isftcflx`` this setup writes: the asked one, else the storm's.
+
+    A suite whose surface layer reads no ``isftcflx`` keeps its own drag.
+    """
+
+    if isftcflx is not None:
+        return isftcflx
+    from woof.config import surface_water_flux_options
+
+    admitted = surface_water_flux_options(
+        shared.get("sf_sfclay_physics") or 0,
+        shared.get("mynn_sfclay_variant") or "wrf_461")
+    return STORM_ISFTCFLX if STORM_ISFTCFLX in admitted else None
+
+
 def _default_profile(forcing_source: str, nest_km: float = 3.) -> str | None:
     """The suite this setup binds with none named, at its finest grid.
 
@@ -68,13 +91,9 @@ def _default_profile(forcing_source: str, nest_km: float = 3.) -> str | None:
     other door does.
 
     It leaves out the convection-permitting row (the HRRR route's suite
-    below 4 km). THE BREAKAGE THIS PREVENTS: that suite's surface layer is
-    MYNN, and a storm run that asks for the tropical-cyclone surface flux
-    (`--isftcflx 1`, as WOOF's storm runs do) is refused by the config
-    loader ("isftcflx/iz0tlnd are MM5 surface-layer options and require
-    sf_sfclay_physics=1 or 91"), so every unnamed storm run on a 3 km
-    following nest would stop at setup. The door keeps the suite it bound
-    before that row; a suite named with `--physics-profile` is unchanged.
+    below 4 km): that suite has no cumulus scheme, and this door's 12 km
+    parent needs one. A suite named with `--physics-profile` is unchanged.
+    Either suite takes the hurricane drag (:data:`STORM_ISFTCFLX`).
     """
 
     from woof.physics_menu import default_profile_for
@@ -411,7 +430,8 @@ def configuration_text(*, cycle: str, point: tuple[float, float], hours: int = 6
             "# Following uses the MSLP minimum, with 850 hPa circulation as fallback.\n"
             + limit
             + render_tables(raw))
-    text = dw.with_surface_flux_option(text, isftcflx)
+    text = dw.with_surface_flux_option(
+        text, _storm_surface_flux(raw.get("shared") or {}, isftcflx))
     # The quick-look stream on the finest domain (woof domain --quicklook-interval's own writer).
     text = dw.with_quicklook(text, quicklook_interval_s)
     experiment = dw.experiment_from_text(text, source=source)
@@ -431,9 +451,11 @@ def _forcing_interval(forcing_source: str, *, cycle=None, start_hour=0,
 
     With the window (``cycle``, ``start_hour``, ``hours``) it is the
     spacing the fetch table takes (:func:`woof.cyclone_sources.
-    window_cadence_hours`) where the cycle's ladder coarsens inside the
-    window: a 240 h IFS setup downloads 6-hourly files, and a namelist
-    or a price at the usual 3 h would describe files that never arrive.
+    window_cadence_hours`): coarser where the cycle's ladder coarsens
+    inside the window (a 240 h IFS setup downloads 6-hourly files), and
+    hourly where the source is taken hourly (GFS to hour 120, ERA5).  A
+    namelist or a price at the usual spacing would describe files that
+    never arrive.
     """
     from woof.cyclone_sources import source_adapter, window_cadence_hours
     interval = float(source_adapter(forcing_source).forcing_interval_seconds)
@@ -447,11 +469,11 @@ def _forcing_interval(forcing_source: str, *, cycle=None, start_hour=0,
         # words, after the checks that come before it on this door; the
         # interval only prices a configuration that gets that far.
         return interval
-    cadence = window_cadence_hours(forcing_source, moment=moment,
-                                   start_hour=start_hour, hours=hours)
-    if cadence is not None and cadence * 3600 > interval:
-        return float(cadence * 3600)
-    return interval
+    # The window the fetch table asks for: whole steps of the usual spacing.
+    usual_h = max(1, int(interval // 3600))
+    cadence = window_cadence_hours(forcing_source, moment=moment, start_hour=start_hour,
+                                   hours=math.ceil(hours / usual_h) * usual_h)
+    return interval if cadence is None else float(cadence * 3600)
 
 
 def _nest_parent_cells(child_dims) -> int:
@@ -2058,9 +2080,14 @@ def register_cli(subparsers):
     parser.add_argument("--list-sources", action="store_true",
                         help="emit the planable sources with their members, cycle hours, "
                              "forcing interval and coverage envelope")
-    parser.add_argument("--latest-map", action="store_true")
-    parser.add_argument("--cycle", default="latest")
-    parser.add_argument("--point")
+    parser.add_argument("--latest-map", action="store_true",
+                        help="draw the selection map of --cycle at the lead the run starts at, to pick "
+                             "the centre on, and stop")
+    parser.add_argument("--cycle", default="latest",
+                        help="the source cycle, YYYY-MM-DDTHH or YYYYMMDDHH, on the source's own cycle "
+                             "hours; latest (the default) only for --latest-map")
+    parser.add_argument("--point",
+                        help="the storm centre, LAT,LON in decimal degrees")
     parser.add_argument("--track-source", choices=("auto", "nhc", "hurdat2", "ibtracs", "jtwc"), default="auto",
                         help="observed best-track archive used when no --tracks file is supplied")
     parser.add_argument("--track-cache", type=Path, help="cache for automatic best-track acquisition")
@@ -2082,11 +2109,13 @@ def register_cli(subparsers):
                              "(default 0, the analysis); the run initialises "
                              "from fN and is forced from fN onward at the "
                              "source's own cadence")
-    parser.add_argument("--hours", type=int, default=6)
-    parser.add_argument("--isftcflx", type=int, choices=(0, 1, 2), default=None,
+    parser.add_argument("--hours", type=int, default=6, help="forecast hours (default 6)")
+    parser.add_argument("--isftcflx", type=int, choices=(0, 1, 2, 3), default=None,
                         help="surface flux over water on both grids (WRF "
                              "isftcflx), as `woof domain --isftcflx`; "
-                             "default: the suite's own (0)")
+                             "default: 1, the tropical cyclone drag, which "
+                             "levels off in strong wind (0 is the suite's "
+                             "standard roughness)")
     parser.add_argument("--history-interval", type=positive_float, default=None, metavar="SECONDS",
                         help="how often the 12 km parent writes a wrfout (default 3600)")
     parser.add_argument("--quicklook-interval", type=positive_float, default=None, metavar="SECONDS",
@@ -2102,10 +2131,16 @@ def register_cli(subparsers):
                         help="how often the following nest writes a wrfout (default 900); a "
                              "longer interval is how a multi-day run fits its disk")
     parser.add_argument("--name", help="configuration name (default: the selected source's own title)")
-    parser.add_argument("--tiles", choices=("off", "auto", "on"), default="auto")
-    parser.add_argument("--hardware-json", type=Path)
-    parser.add_argument("--target-host-memory-json", type=Path)
-    parser.add_argument("--vram-gib", type=float)
+    parser.add_argument("--tiles", choices=("off", "auto", "on"), default="auto",
+                        help="[tiles] mode of the configuration (default auto: stream a domain the card "
+                             "cannot hold)")
+    parser.add_argument("--hardware-json", type=Path,
+                        help="target hardware snapshot with measured card capacity, as on woof domain; "
+                             "no local probe")
+    parser.add_argument("--target-host-memory-json", type=Path,
+                        help="target host-memory snapshot for a --card or --vram-gib budget, as on "
+                             "woof domain")
+    parser.add_argument("--vram-gib", type=float, help="card memory in GiB (alternative to --card)")
     parser.add_argument("--nest-budget-gib", type=float, metavar="GIB",
                         help="grow the following nest, square and in whole "
                              "parent cells, to the largest the priced tree "
@@ -2113,7 +2148,9 @@ def register_cli(subparsers):
                              "unchanged and the preset nest is the floor")
     parser.add_argument("--card", help="a tier (12gb/16gb/24gb/32gb), a size "
                         "('10gb') or a model with a recorded size ('RTX 3080')")
-    parser.add_argument("--out", type=Path)
+    parser.add_argument("--out", type=Path,
+                        help="the configuration TOML to write, with its .cyclone.json receipt beside it; "
+                             "an existing file is never overwritten (omitted: print the plan only)")
     parser.add_argument("--accept-fit", metavar="FIT_ID",
                         help="save only the exact reviewed proposal identified by fitting.fit_id")
     parser.add_argument("--json", action="store_true", help="emit the JSON result (the default)")

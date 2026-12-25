@@ -62,6 +62,17 @@ pub enum LegendMode {
     /// Unequal concentration intervals keep one listed colour per interval.
     /// Numeric boundary ticks remain visible, unlike category-code legends.
     Thresholds,
+    /// One listed colour a class, on the map and on the bar, whatever the
+    /// plot style's densification; the bar is [`Self::Stepped`]'s, placed by
+    /// value and ticked at the asked step.
+    ///
+    /// WHAT BREAKAGE THIS PREVENTS (gate law): a map read one class too high.
+    /// A stepped bar paints each class in the colour of its lower edge while
+    /// the dense plot styles paint the map sixteen shades a class, running to
+    /// the next class's colour: a chance of 3 in 8 (37.5 %) wore the colour
+    /// of 40-50 %, and 100 % a yellow the bar did not have (science check,
+    /// 23 Dec 2026).
+    FlatSteps,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -354,7 +365,7 @@ impl LeveledColormap {
         mask_below: Option<f64>,
         options: ColormapBuildOptions,
     ) -> Self {
-        if matches!(options.legend.mode, LegendMode::Categories | LegendMode::Thresholds) {
+        if matches!(options.legend.mode, LegendMode::Categories | LegendMode::Thresholds | LegendMode::FlatSteps) {
             let mut cmap = Self::categories(palette, levels, extend, mask_below);
             cmap.categories = options.legend.mode == LegendMode::Categories;
             cmap.equal_bands = options.legend.mode == LegendMode::Thresholds;

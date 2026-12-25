@@ -72,6 +72,18 @@ def staged_geog(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _no_question_which_card_is_free(monkeypatch):
+    """``go`` asks nvidia-smi for the least busy card when no mask is set (97441f83917).
+
+    That question is a subprocess and no chain stage, and the doubles of this file stand in for every subprocess:
+    on a host with a card and no CUDA_VISIBLE_DEVICES they counted it as the first stage. tests/test_cuda_wait.py
+    holds the choice of the card itself.
+    """
+
+    monkeypatch.setattr(go_cli, "_take_the_freest_card", lambda *args, **kwargs: None)
+
+
+@pytest.fixture(autouse=True)
 def _a_card_whose_free_vram_this_file_decides(monkeypatch):
     """Pin free VRAM so the pre-fetch memory gate cannot decide this
     file's verdicts (same reasoning as tests/test_go_chain.py).
@@ -347,6 +359,13 @@ def test_the_geography_refusal_still_fires_when_it_should(
     monkeypatch.setattr(go_cli, "resolve_bridge",
                         lambda: tmp_path / "gfs_grib2_bridge")
 
+    # The run fetches its own missing tiles first (go_cli.geography_or_refuse); the refusal is for when it cannot.
+    from woof import geog_area
+    from woof.geog_assets import GeogFetchError
+
+    def unreachable(*_args, **_kwargs):
+        raise GeogFetchError("the tile server did not answer")
+    monkeypatch.setattr(geog_area, "stage_for_run", unreachable)
     absent = tmp_path / "never-fetched" / "WPS_GEOG"
     rc = cli.main(["go", str(gfs_config), "--outdir", str(tmp_path / "nogeog"),
                    "--geog-root", str(absent)])

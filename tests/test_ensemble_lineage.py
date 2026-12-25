@@ -259,7 +259,8 @@ def test_wrfout_attribute_uses_v2_canonical_label(monkeypatch):
     row = build_lineage(base("earth2-fcn3", source_member="n000"), receipt=batch())
     capture = MemberOutputCapture(lambda **k: None, 0, provenance=row)
     with member_output_scope(capture):
-        attrs = runtime._global_wrf_attrs(None, None)
+        # The start time is a real one: the writer reads its year for the start credit (woof.start_labels).
+        attrs = runtime._global_wrf_attrs(None, runtime.datetime(2026, 12, 8, 0))
     assert attrs["GPUWM_ENSEMBLE_PROVENANCE"] == row["label"]
 
 

@@ -72,9 +72,12 @@ def test_the_gpu_extras_take_no_cupy_that_the_hex_packs_were_not_built_under():
     none and compiled every kernel before its first step."""
     from packaging.requirements import Requirement
     from woof.hex.assets import load_pins
+    from woof.hex.kernel_pack import same_binding
     root = Path(__file__).resolve().parents[1]
     packs = [row for row in load_pins()["assets"].values() if row.get("kind") == "kernel-pack"]
-    built = {(row["select"]["nvrtc_major"], row["compiler"]["cupy"]) for row in packs}
+    # Since hex 0.7.15 a pack is bound to CuPy's compile switches, and serves every release that asks for the same.
+    built = {(row["select"]["nvrtc_major"], identity["cupy"]) for row in packs for identity in SERVED.values()
+             if same_binding(row["compiler"], identity)}
     released = {identity["cupy"] for identity in SERVED.values()}
     checked = []
     for name in ("pyproject.toml", "recast-woof-rda/pyproject.toml"):
@@ -205,8 +208,8 @@ def test_the_door_manifest_is_the_kernel_source_of_this_tree(monkeypatch):
     held.  A kernel edit in a door unit re-records the doors and rebuilds the packs in the same change.
     """
     import json
-    from woof.core.kernels import module_source
     from woof.kernel_aot import source_hash
+    from tools.build_firstrun_pack import unit_forms
     for name in ("GPUWM_WRF_EXACT", "GPUWM_NUMERICS", "GPUWM_WRF_GLIBC"):
         monkeypatch.delenv(name, raising=False)
     # What a door sets (regional_speed.arwen_door_scope).  Without it a fix that only doors compile
@@ -222,7 +225,7 @@ def test_the_door_manifest_is_the_kernel_source_of_this_tree(monkeypatch):
             if unit is None:
                 continue
             units.setdefault(compiler, set()).add(unit)
-            if request["module_key"].rsplit(".", 1)[1] != source_hash(module_source(unit)):
+            if request["module_key"].rsplit(".", 1)[1] not in map(source_hash, unit_forms(unit, request["options"])):
                 stale.append(f"{compiler[:16]} {unit}: {request['module_key']}")
     # The default 3 km doors run HAILCAST on every compiler; the manifest must name it to guard it.
     assert set(units) == set(manifest["compilers"]) and all("hail" in held for held in units.values()), units

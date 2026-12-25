@@ -341,6 +341,29 @@ def apply_surface_recipe(state, *, value, member_id, seed, domain_id=None,
     return receipt
 
 
+#: The rows :func:`apply_surface_recipe` reads or changes.
+SURFACE_ROWS = ("landmask", "xice", "lakemask", "isltyp", "mavail", "smois", "sh2o", "smfr3d",
+                "tsk", "tsk_save", "tsk_sea", "sst")
+
+
+def _apply_to_domain(state, *, store, array_module=None, **options):
+    """:func:`apply_surface_recipe` on the arrays the domain steps: a tiled one's are its store's (tiled_start)."""
+    if store is None or _advanced(state):
+        return apply_surface_recipe(state, array_module=array_module, **options)
+    if array_module is None:
+        import cupy as array_module
+    from woof.ensemble.tiled_start import surface_on_card
+    view, write_back = surface_on_card(state, store, SURFACE_ROWS, array_module)
+    earlier = getattr(state, "_ensemble_surface_state", None)
+    if earlier is not None:
+        view._ensemble_surface_state = earlier
+    receipt = apply_surface_recipe(view, array_module=array_module, **options)
+    if earlier is None:
+        write_back(receipt["attributes"])
+        state._ensemble_surface_state = view._ensemble_surface_state
+    return receipt
+
+
 def surface_initialization_callback(request, *, member_id, seed, previous=None,
                                     record=None, array_module=None):
     """Compose the ordinary member initialization seam and all-domain surface hook.
@@ -356,6 +379,7 @@ def surface_initialization_callback(request, *, member_id, seed, previous=None,
     seed = _seed(seed)
     receipts = {}
     realization = None
+    from woof.ensemble.tiled_start import carrier_store
     def initialize(*, model=None, prepared_case=None, state=None, cfg=None, grid=None, clock=None):
         nonlocal realization
         if previous is not None:
@@ -373,8 +397,9 @@ def surface_initialization_callback(request, *, member_id, seed, previous=None,
         for domain_id, domain_state in nodes:
             if realization is None and not _advanced(domain_state):
                 realization = realize_surface_recipe(value, seed=seed, array_module=array_module)
-            receipt = apply_surface_recipe(domain_state, value=value, member_id=member_id,
-                seed=seed, domain_id=domain_id, array_module=array_module, realization=realization)
+            receipt = _apply_to_domain(domain_state, value=value, member_id=member_id,
+                seed=seed, domain_id=domain_id, array_module=array_module, realization=realization,
+                store=carrier_store(domain_state, model=model, domain_id=domain_id, prepared_case=prepared_case))
             receipts[id(domain_state)] = receipt
         if record is not None:
             record({**surface_recipe_descriptor(value, seed=seed), "member_id": member_id,

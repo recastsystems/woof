@@ -279,7 +279,8 @@ def test_the_python_fallback_announces_itself_once(monkeypatch, capsys):
     resample_continuous(source, grid, method="average")
     resample_continuous(source, grid, method="average")
 
-    printed = capsys.readouterr().out
+    # On stderr, so a JSON receipt on stdout stays parseable (2ba2105f80).
+    printed = capsys.readouterr().err
     assert printed.count("WORKAROUND") == 1, printed
     assert "resample_continuous" in printed
     assert rust_bridge.STATIC_PYTHON_ENV in printed

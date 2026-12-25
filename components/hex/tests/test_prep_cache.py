@@ -295,7 +295,7 @@ def test_a_function_local_import_is_keyed_whether_or_not_it_ran_before():
     # conftest's sys.path insertion is local to the parent. A source/sdist
     # probe must key the same package, even beside an older installed wheel.
     env = dict(os.environ)
-    env["PYTHONPATH"] = str(Path(native_geometry_math.__file__).resolve().parents[1]) + (
+    env["PYTHONPATH"] = str(Path(native_geometry_math.__file__).resolve().parents[2]) + (
         os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     result = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True,
                             check=True, env=env)
@@ -448,12 +448,14 @@ def test_the_disk_layer_keeps_to_its_cap(cache_root, monkeypatch):
     assert _events("unit-cap")[-1] == "hit-disk"
 
 
-@pytest.mark.parametrize('total_gib, reserve_gib', [(64, 10), (160, 16)])
-def test_default_prep_cache_skips_when_disk_has_only_its_reserve(cache_root, monkeypatch, capsys,
-                                                           total_gib, reserve_gib):
+NOT_KEPT = "prep cache: this run's preparation is not kept"
+
+
+@pytest.mark.parametrize('total_gib', [64, 160, 2048])
+def test_default_prep_cache_skips_when_disk_has_only_its_reserve(cache_root, monkeypatch, capsys, total_gib):
     gib = 1 << 30
     monkeypatch.delenv(prep_cache.CAP_ENVIRONMENT)
-    monkeypatch.setattr(shutil, 'disk_usage', lambda path: SimpleNamespace(total=total_gib * gib, free=reserve_gib * gib))
+    monkeypatch.setattr(shutil, 'disk_usage', lambda path: SimpleNamespace(total=total_gib * gib, free=10 * gib))
 
     @prep_cache.cached('reserve-probe')
     def probe():
@@ -461,7 +463,7 @@ def test_default_prep_cache_skips_when_disk_has_only_its_reserve(cache_root, mon
 
     np.testing.assert_array_equal(probe(), np.arange(5))
     assert not list(cache_root.rglob('*.npy'))
-    assert capsys.readouterr().err.count('prep cache skipped reserve-probe') == 1
+    assert capsys.readouterr().err.count(NOT_KEPT) == 1
     np.testing.assert_array_equal(probe(), np.arange(5))
     assert _events('reserve-probe')[-1] == 'hit-memory'
 
@@ -478,39 +480,39 @@ CHAIN_DISK_TOTAL = 7_937_302_499_328
 CHAIN_DISK_FREE = 759_603_286_016
 
 
-def test_default_prep_cache_stores_on_a_large_disk_with_room(cache_root, monkeypatch, capsys):
+@pytest.mark.parametrize('total, free', [
+    (CHAIN_DISK_TOTAL, CHAIN_DISK_FREE),
+    # THE BREAKAGE (0.7.13): a 2 TB disk with 90 GB free sat under the 100 GiB ceiling of the old 10 % reserve, so
+    # every store was refused and every run prepared its mesh again.
+    (2_000_000_000_000, 90_000_000_000),
+    (1 << 40, 11 << 30),
+])
+def test_default_prep_cache_stores_on_a_large_disk_with_room(cache_root, monkeypatch, capsys, total, free):
     monkeypatch.delenv(prep_cache.CAP_ENVIRONMENT)
-    monkeypatch.setattr(shutil, 'disk_usage',
-                        lambda path: SimpleNamespace(total=CHAIN_DISK_TOTAL, free=CHAIN_DISK_FREE))
+    monkeypatch.setattr(shutil, 'disk_usage', lambda path: SimpleNamespace(total=total, free=free))
 
     @prep_cache.cached('large-disk-probe')
     def probe():
         return np.arange(5)
 
     np.testing.assert_array_equal(probe(), np.arange(5))
-    assert 'prep cache skipped' not in capsys.readouterr().err
+    assert 'prep cache' not in capsys.readouterr().err
     assert len(list(cache_root.rglob('manifest.json'))) == 1
     prep_cache._memory.clear()
     np.testing.assert_array_equal(probe(), np.arange(5))
     assert _events('large-disk-probe')[-1] == 'hit-disk'
 
 
-@pytest.mark.parametrize('total, reserve', [
-    (64 << 30, 10 << 30),                 # a small disk keeps the 10 GiB floor
-    (160 << 30, 16 << 30),                # 10 % of the filesystem
-    (900 << 30, 90 << 30),                # 10 % of a 900 GiB disk
-    (CHAIN_DISK_TOTAL, 100 << 30),        # a large disk keeps 100 GiB, not 794 GB
-    (100 << 40, 100 << 30),
-])
-def test_filesystem_reserve_is_ten_percent_between_its_floor_and_ceiling(total, reserve):
-    assert prep_cache.filesystem_reserve(total) == reserve
+@pytest.mark.parametrize('total', [64 << 30, 160 << 30, 900 << 30, CHAIN_DISK_TOTAL, 100 << 40])
+def test_filesystem_reserve_is_a_fixed_ten_gib_on_any_disk(total):
+    assert prep_cache.filesystem_reserve(total) == 10 << 30
 
 
 def test_default_prep_cache_still_refuses_to_fill_a_large_disk(cache_root, monkeypatch, capsys):
     monkeypatch.delenv(prep_cache.CAP_ENVIRONMENT)
-    # A store that would take the large disk below its 100 GiB reserve is refused, as on a small disk.
+    # A store that would take the large disk below its 10 GiB reserve is refused, as on a small disk.
     monkeypatch.setattr(shutil, 'disk_usage',
-                        lambda path: SimpleNamespace(total=CHAIN_DISK_TOTAL, free=(100 << 30) + 4096))
+                        lambda path: SimpleNamespace(total=CHAIN_DISK_TOTAL, free=(10 << 30) + 4096))
 
     @prep_cache.cached('large-disk-full-probe')
     def probe():
@@ -518,7 +520,32 @@ def test_default_prep_cache_still_refuses_to_fill_a_large_disk(cache_root, monke
 
     np.testing.assert_array_equal(probe(), np.arange(1 << 16))
     assert not list(cache_root.rglob('*.npy'))
-    assert capsys.readouterr().err.count('prep cache skipped large-disk-full-probe') == 1
+    assert capsys.readouterr().err.count(NOT_KEPT) == 1
+
+
+def test_a_full_cache_disk_is_said_once_in_plain_words(cache_root, monkeypatch, capsys):
+    """THE BREAKAGE (0.7.13): each preparation the cache could not keep printed its own line of raw byte counts and
+    internal names ("prep cache skipped rust-topology-errors: 156116115456 bytes free, 393570960999 needed ..."), up
+    to eight lines on every run.  One line per cache folder now says it, in GB, with what to free."""
+
+    gib = 1 << 30
+    monkeypatch.delenv(prep_cache.CAP_ENVIRONMENT)
+    monkeypatch.setattr(shutil, 'disk_usage', lambda path: SimpleNamespace(total=2048 * gib, free=9 * gib))
+
+    probes = []
+    for name in ('rust-topology-errors', 'mesh-geometry', 'rust-cell-neighbours'):
+        @prep_cache.cached(name)
+        def probe(n=len(probes)):
+            return np.arange(5 + n)
+        probes.append(probe)
+    for probe in probes:
+        probe()
+    err = capsys.readouterr().err
+    assert err.count(NOT_KEPT) == 1, err
+    line, = [row for row in err.splitlines() if 'prep cache' in row]
+    assert 'bytes' not in line and 'rust-topology-errors' not in line
+    assert '9.7 GB free' in line and 'leaves 10.7 GB free' in line
+    assert str(cache_root) in line and prep_cache.ENVIRONMENT in line
 
 
 def test_default_prep_cache_evicts_only_the_needed_old_entry(cache_root, monkeypatch):
@@ -565,7 +592,7 @@ def test_default_prep_cache_discards_staging_if_free_space_falls(cache_root, mon
     np.testing.assert_array_equal(probe(), np.arange(5))
     assert not list(cache_root.rglob('*.npy'))
     assert not list(cache_root.rglob('manifest.json'))
-    assert capsys.readouterr().err.count('prep cache skipped') == 1
+    assert capsys.readouterr().err.count(NOT_KEPT) == 1
 
 
 def test_eviction_never_removes_an_entry_this_process_holds(cache_root, monkeypatch):

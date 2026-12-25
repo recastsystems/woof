@@ -247,7 +247,7 @@ def test_fast_numerics_fill_once_too(fast_libm):
     delt = inputs["delt"].astype(np.float64)[:, None]
     ref = (_gpu(inputs)["dth"].astype(np.float64)
            - _gpu(inputs, mynn_fill_heat_once=True)["dth"].astype(np.float64)) * delt
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GPUWM_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GPUWM_", "WOOF_"))}
     env.update(GPUWM_NUMERICS="fast", WOOF_REGIONAL_FAST_LIBM=fast_libm)
     run = subprocess.run([sys.executable, "-c", _FAST], cwd=Path(__file__).resolve().parents[1], env=env,
                          capture_output=True, text=True)
@@ -272,7 +272,7 @@ calls = []
 columns = arwen_plus_mynn.columns
 arwen_plus_mynn.columns = lambda *a, **k: (calls.append(1), columns(*a, **k))[1]
 off, on = _step(False), _step(True)
-print(json.dumps({'extra': ((off - on) * 20.0).tolist(), 'fused': len(calls)}))
+print(json.dumps({'extra': ((off - on) * 20.0).tolist(), 'off': (off * 20.0).tolist(), 'fused': len(calls)}))
 """
 
 
@@ -310,7 +310,7 @@ def _step(once, calls=3):
 def test_arwen_plus_fused_solve_fills_once_as_the_ordinary_one_does():
     """ARWEN_PLUS=1 (experimental) replaces the gsd_41 tendency kernel with a fused one that carries
     its own repair; it must add the same heat as the ordinary fast form."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("GPUWM_", "ARWEN_PLUS"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GPUWM_", "WOOF_", "ARWEN_PLUS"))}
     env.update(GPUWM_NUMERICS="fast", WOOF_REGIONAL_FAST_LIBM="1")
     got = {}
     for label, plus in (("ordinary", "0"), ("fused", "1")):
@@ -323,9 +323,22 @@ def test_arwen_plus_fused_solve_fills_once_as_the_ordinary_one_does():
     filled = np.abs(ordinary) > 1e-4
     assert filled.sum() >= 4
     assert (ordinary[filled] > 0).all()
-    # Each number is a difference of two REAL32 theta tendencies near 300 K, where one step of theta is
-    # 2**-15 K.  The two solves round apart by up to eight of those; a lost or doubled repair is 0.04 K.
-    np.testing.assert_allclose(fused[filled], ordinary[filled], rtol=1e-3, atol=8 * 2.0 ** -15)
+    # Each number is a difference of two REAL32 theta tendencies near 300 K, where one step of theta is 2**-15 K.  The two
+    # solves round apart by up to 9.3 steps since the cloud of a plume has its own warmth (MY10; 5.4 before), and the
+    # ordinary solve from itself by 9.3 to 9.9 when each theta of its start moves by one bit.  The limit stands between
+    # that and the repair, up to 1,300 steps: it sees one lost or doubled in every cell of more than 32 steps (1e-3 K);
+    # for the smaller ones the mean square and the sum speak.
+    step = 2.0 ** -15
+
+    def apart(one, other):
+        return np.abs(one - other) > 16 * step + 1e-3 * np.abs(other)
+    assert not apart(fused, ordinary).any(), np.argwhere(apart(fused, ordinary))
+    assert np.sqrt(np.mean((fused - ordinary)[filled] ** 2)) < 1.5 * step
+    seen = ordinary > 32 * step
+    assert seen.sum() > 1000
+    assert apart(2 * fused, ordinary)[seen].all() and apart(0 * fused, ordinary)[seen].all()
+    without = [np.asarray(got[label]["off"]) for label in ("fused", "ordinary")]       # the two solves with the repair as WRF has it
+    assert np.abs(without[0] - without[1]).max() < 16 * step
     assert ordinary.max() > 0.02
     assert abs(fused.sum() / ordinary.sum() - 1) < 1e-3
 

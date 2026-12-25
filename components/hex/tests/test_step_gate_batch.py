@@ -58,7 +58,7 @@ def test_endpoint_envelope_and_flags_use_one_copy():
     assert result == {"value": (-3.0, 4.0, False, 1)}
     assert flags == [0, 1]
     assert kernels.word_batch.copies == 1
-    assert kernels.word_batch.bytes == 40
+    assert kernels.word_batch.bytes == 56
 
 
 def health_stack(cp):

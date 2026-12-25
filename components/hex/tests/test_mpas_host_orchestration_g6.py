@@ -93,7 +93,6 @@ def test_step_record_writer_every_step_when_interval_is_zero(tmp_path):
 
 def test_regional_sources_initialize_only_the_extra_column(monkeypatch):
     monkeypatch.setenv("GPUWM_FWD_SPEED", "0")
-    monkeypatch.setenv("WOOF_HEX_INLINE_SCRUB", "1")
     physical = np.arange(12, dtype=np.float32).reshape(3, 4)
     scalars = np.stack([physical, -physical])
     state = SimpleNamespace(rho=np.empty((3, 5)), scalars=np.empty((2, 3, 5)))

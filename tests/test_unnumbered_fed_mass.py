@@ -261,7 +261,13 @@ def test_detrained_ice_is_not_hail(card, mp):
 
 
 @pytest.mark.parametrize("mp", (9, 27, 38, 50, 55, 900))
-def test_kain_fritsch_rain_is_not_5_mm_drops(card, mp):
+def test_kain_fritsch_rain_is_not_5_mm_drops(card, mp, monkeypatch):
+    # The number of the fed rain belongs to fast numerics; the suite runs strict, which hands the scheme the mass
+    # alone, as wrf.exe does.
+    from woof import numerics
+    monkeypatch.setattr(numerics, "peek", lambda: "fast")
     particle, echo = _run_fed_column(mp, "qr", on=True)
     assert not (particle > 1.0e-7).any()
-    assert echo < 0.0
+    # 0.05 to 0.1 g/kg of rain at the Marshall-Palmer intercept: 10 to 11 dBZ.  It read below 0 while the number was given
+    # anew for every step's feed, 30 times too many drops here (woof.core.microphysics, N(qr) - N(qr - dq)).
+    assert echo < 15.0

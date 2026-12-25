@@ -98,7 +98,8 @@ def test_refined_fire_resident_ranks_preserve_full_state_history_and_disk(
                 stream = _ranked(home, ranked_cfg, grid)
                 stream.restore_restart(path, ranked_cfg)
                 native_frame = _device_state_frame(reference)
-                restored_frame = stream.history_fields().materialize()
+                restored_frame = stream.history_fields()          # finished already before the first step after a resume
+                restored_frame = restored_frame.materialize() if hasattr(restored_frame, "materialize") else restored_frame
                 assert set(native_frame) == set(restored_frame)
                 for name, value in native_frame.items():
                     assert cp.asnumpy(value).tobytes() == np.asarray(restored_frame[name]).tobytes(), name

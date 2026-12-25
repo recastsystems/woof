@@ -33,6 +33,31 @@ def columns(lat, lon, moist_centre, *, moist_radius_km=250.0, nlev=40):
     return dict(pressure=p, theta=theta, qv=qv, u=u, v=v, terrain=np.full(n, 400.0), psfc=psfc)
 
 
+def test_mlcape_is_the_same_on_model_levels_and_on_fine_ones():
+    """The parcel is a mean over mass: thin levels at the ground do not count more than the thick ones above them."""
+    def sounding(z):
+        temperature = np.where(z < 12000.0, 302.0 - 0.0072 * z, 302.0 - 0.0072 * 12000.0)
+        fine = np.linspace(0.0, 20000.0, 20001)
+        t_fine = np.where(fine < 12000.0, 302.0 - 0.0072 * fine, 302.0 - 0.0072 * 12000.0)
+        ln = np.concatenate([[0.0], np.cumsum(-st.G / st.RD * 0.5 * (1 / t_fine[1:] + 1 / t_fine[:-1]))])
+        pressure = 1.0e5 * np.exp(np.interp(z, fine, ln))
+        ratio = 0.019 * np.exp(-z / 1500.0)                       # moisture falls through the lowest 100 hPa
+        return dict(pressure=pressure[None], theta=(temperature * (1.0e5 / pressure) ** (st.RD / st.CP))[None],
+                    qv=ratio[None], u=np.zeros((1, len(z))), v=np.zeros((1, len(z))),
+                    psfc=np.array([1.0e5]), terrain=np.array([0.0]))
+
+    edges = 20000.0 * np.linspace(0.0, 1.0, 60) ** 1.8            # 13 m at the ground, 600 m aloft
+    model = float(st.mlcape_and_shear(sounding(0.5 * (edges[1:] + edges[:-1])))[0][0])
+    fine = float(st.mlcape_and_shear(sounding(np.arange(10.0, 20000.0, 20.0)))[0][0])
+    assert fine > 500.0 and abs(model / fine - 1.0) < 0.03, (model, fine)
+
+
+def test_the_dewpoint_reads_a_mixing_ratio():
+    e = 611.2 * np.exp(17.67 * 20.0 / 263.5)                      # saturated at 20 C
+    surface = dict(t2=np.array([300.0]), psfc=np.array([1.0e5]), q2=np.array([0.622 * e / (1.0e5 - e)]))
+    assert abs(float(st.surface_scalar(surface, 'dewpoint')[0]) - 293.15) < 0.02
+
+
 def test_mlcape_and_shear_are_plausible():
     lat, lon = np.array([CENTRE[0], CENTRE[0] + 8]), np.array([CENTRE[1], CENTRE[1]])
     cape, shear = st.mlcape_and_shear(columns(lat, lon, CENTRE))

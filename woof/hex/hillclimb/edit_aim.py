@@ -130,6 +130,19 @@ def window_refusals(spec: Mapping[str, Any]) -> list[str]:
             + (f": give {' or '.join(ways)}" if ways else "")]
 
 
+def prediction_hour(window: Mapping[str, Any], every: float) -> dict[str, Any]:
+    """The hour the aim's prediction is for, and whether the set's runs keep a history frame there.  THE BREAKAGE THIS PREVENTS
+    (20 Dec 2026): the prediction was for 48 min and the first frame came at 6 h, so the answer of the member's own run could
+    not be read beside it, and nothing said so."""
+    hours = float(window["hours"])
+    kept = abs(hours / every - round(hours / every)) < 1e-6
+    out: dict[str, Any] = {"predicted_for_hour": round(hours, 4), "history_frame_then": kept}
+    if not kept:
+        out["prediction_words"] = (f"the prediction is for {hours:.2g} h after the start, and history every {every:g} h keeps no "
+                                   "frame then: the member's maps and numbers are for later hours")
+    return out
+
+
 class _Gradient:
     """The sensitivity file's fields, read as an edit needs them, and the first-order change they give an edit."""
 
@@ -313,6 +326,7 @@ def run_aim(run, aim: Mapping[str, Any]) -> dict[str, Any]:
     window = aim_window({**run.spec, "aim": aim})
     if window:
         aim = {**aim, "measure": {**aim["measure"], "steps": window["steps"]}}
+        record.update(prediction_hour(window, float(base["history_every_hours"])))
     argv = _sensitivity_argv(aim, mesh_name, init, out / "sensitivity", base["suite"])
     record["sensitivity_argv"] = argv
     # A card job of its own: under the forecast prefix, or under the one-lease command when the set runs that way
@@ -336,4 +350,4 @@ def run_aim(run, aim: Mapping[str, Any]) -> dict[str, Any]:
     return record
 
 
-__all__ = ["aim_window", "needed_fields", "run_aim", "propose", "window_refusals"]
+__all__ = ["aim_window", "needed_fields", "prediction_hour", "run_aim", "propose", "window_refusals"]

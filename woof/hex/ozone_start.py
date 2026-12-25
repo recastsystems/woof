@@ -3,7 +3,7 @@ an MPAS init's cells and levels (experimental; the GFS v17 start door folds this
 
 Horizontal: bilinear on the analysis's regular latitude-longitude grid at each cell centre. Vertical: linear in
 log pressure at each cell's layer pressures, from the init's own state (MPAS's equation of state: rgas 287,
-rv 461.6, cp 1003, cv 716, p0 1e5), held at the end values outside the analysis levels (0.01 to 1000 hPa), as
+rv 461.6, cp 1004.5, cv 717.5, p0 1e5), held at the end values outside the analysis levels (0.01 to 1000 hPa), as
 GFS's own chgres holds a tracer outside the source levels. GFS O3MR is kg/kg; the tracer is carried as given.
 Runs on the card when CuPy is importable, else on the host (same arithmetic).
 
@@ -21,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-RGAS, RV, CP, CV, P0 = 287.0, 461.6, 1003.0, 716.0, 1.0e5
+RGAS, RV, CP, CV, P0 = 287.0, 461.6, 1004.5, 717.5, 1.0e5
 
 
 def _xp():

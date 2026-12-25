@@ -386,7 +386,7 @@ class RegionalDryTempoRuntime(_tr.TempoRuntime):
         ctx["max_hail_diameter_flag"] = int(cfg.max_hail_diameter)
         ctx["first_call_main"] = int(self.first_call)
         self.limiter = _tr.rain_snow_limiter(cfg.rain_snow_limiter, self.host_constants)
-        ctx["rain_snow_closed_flag"] = _tr._CLOSED_FLAG[self.limiter]
+        ctx["rain_snow_closed_flag"] = _tr.closed_flag(self.limiter, self.host_constants)
         if self.version == "v3.2.5":
             ctx["hailhyperaware_flag"] = int(cfg.hailaware and cfg.hailhyperaware)
             ctx["diagnostic_aerosols_flag"] = 0

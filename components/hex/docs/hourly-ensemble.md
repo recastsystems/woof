@@ -66,24 +66,26 @@ by this door. Carried ice fields are recentered when the analysis supplies
 them, or inherited member by member when it does not. Available surface and
 soil fields are also preserved instead of becoming the template member's.
 
-`--recenter-humidity relative` (experimental, opt-in; the default,
-`additive`, is unchanged) changes how `--analysis` recentres the fields that
-cannot be negative: water vapour, the condensate and ice species, and snow
-water and depth on the ground. Each member takes analysis x member / members'
-mean (the analysis value where every member has none) in place of analysis
-plus member minus mean. A drier analysis under a moister member spread then
-stays non-negative where the additive form refuses, and the members' mean is
-still the analysis. A negative vapour value in a start is read as zero before
+The fields that cannot be negative (water vapour, the condensate and ice
+species, and snow water and depth on the ground) take analysis x member /
+members' mean (the analysis value where every member has none) in place of
+analysis plus member minus mean (cloud, rain, snow and their numbers count the analysis
+once more in member and mean, so one member does not get the rain of all): `--recenter-humidity relative`, the default, as
+on `recentre` and `regional`. `--recenter-humidity specific` adds the
+perturbation instead; it was this command's default before 0.8.0, spelled
+`additive`, which is still read. A drier analysis under a moister member spread
+stays non-negative as a ratio where the additive form refuses, and the members'
+mean is still the analysis. A negative vapour value in a start is read as zero before
 the ratio is taken. Every other field stays additive and is refused as before.
-The ratio is at most the member count, so where one member is moist and the
+For vapour the ratio is at most the member count, so where one member is moist and the
 others are dry a member can hold several times the analysis value; nothing
-limits it to saturation. Measured on one three-member start (95,479,582
+limits it to saturation. For cloud and rain a member gets at most about the analysis plus what it holds itself. Measured on one three-member start (95,479,582
 cell-levels, 24 km globe with a 3 km region): with each member's own
 temperature, the ratio member held vapour above saturation over liquid in
 651,654 cell-levels and the additive form in 585,447 on the same cells, but
 above 120 % in 18,741 against 3,374; the additive form also went negative in
-342,330, which it refuses. The same choice is `humidity="relative"` on
-`woof.hex.ensemble.recenter`. The option has not been judged against
+342,330, which it refuses. The same choice is `humidity=` on
+`woof.hex.ensemble.recenter`. Neither form has been judged against
 observations. Without `--analysis` the option is refused.
 
 The recentre runs on the GPU (`woof.hex.recentre`, `docs/recentre.md`), the same code as

@@ -36,8 +36,9 @@ class InductionFarm(WindFarm):
         self.native_kernel(self.native_grid,(self.native_block,),
             self.native_prefix+(atmosphere['u'],atmosphere['v'],atmosphere['dz'],atmosphere['z_interface'],
              rates['du'],rates['dv'],fields['qke'],fields.get('qke_adv',fields['qke']),self.power,self.thrust,
-             self.tke_rate,self.tke_increment,self.hub,self.turbine_power)+self.native_suffix,shared_mem=nz*4)
+             self.tke_rate,self.tke_increment,self.hub,self.turbine_power)+self.native_suffix+self.air(atmosphere),shared_mem=nz*4)
         self.cost.end()
+    def air(self,atmosphere):return ()
     def sample(self,*args):return None
     def history_fields(self):return dict(MavFarm.history_fields(self),THRUST=self.thrust)
     def receipt(self):

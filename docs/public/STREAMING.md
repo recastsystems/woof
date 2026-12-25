@@ -65,8 +65,9 @@ holds every object of its **start needs**:
   after it;
 - the route's lead-free objects and the step-0 objects bound to the first
   lead (AIFS and GEM GDPS statics);
-- a same-cycle donor lead the route declares (AI-GFS and AI-GEFS take the
-  cycle's GDAS analysis);
+- a same-cycle donor lead the route declares (AI-GFS, AI-GEFS and HAFS take
+  the land surface of the cycle's GFS analysis, which posts before their own
+  first lead);
 - for a domain tree, each nest's own start lead when the nest starts later
   than the forecast;
 - for a source that posts its cycle whole, the last lead.
@@ -86,9 +87,8 @@ How each kind of source posts:
 
 | Shape | Sources | What a run waits for |
 |---|---|---|
-| rolling | hrrr, hrrr-prs, gfs, gefs, rap, rrfs, icon-global, icon-eu, icon-d2, gem-gdps, aifs | the first hours, then each hour at its seam |
-| whole cycle | ecmwf-open-data, gdas | the cycle, which appears complete at once |
-| donor gated | aigfs, aigefs | the same-cycle GDAS analysis, after which every lead is posted |
+| rolling | hrrr, hrrr-prs, gfs, gefs, rap, rrfs, icon-global, icon-eu, icon-d2, gem-gdps, aigfs, aigefs, hafs-a, hafs-b | the first hours, then each hour at its seam |
+| whole cycle | ecmwf-open-data, aifs, gdas | the cycle, which appears complete at once |
 | archive | era5 (keyless ARCO copy), 20crv3-cf | nothing: a window before the archive's end starts at once, one past it is refused naming the end |
 | brokered | era5 (Copernicus CDS), era5-l137 | the job's file |
 
@@ -103,13 +103,15 @@ cycle = "2026-09-30T12"
 hours = 48
 as_posted = true           # the default; false waits for the whole cycle
 late_after_minutes = 60    # the default is the source row's own budget
+when_late = "stop"         # the default; "previous-cycle" takes a late lead from the cycle before
 ```
 
 `as_posted = false` (`--whole-cycle` on `woof go` and `woof fetch`) is a
 choice, not a workaround: the run's output is the same either way. New
 forecast offers it as **Wait for the whole cycle**, off by default. A run
 plan carries the same choice as the `as_posted` run option, and
-`late_after_minutes` as a run option or `--late-after-minutes`.
+`late_after_minutes` and `when_late` as run options or
+`--late-after-minutes` and `--when-late`.
 
 ### The readiness question
 
@@ -181,14 +183,26 @@ with `error_class: "SourceBehind"`. The message names the lead:
 gefs f030 of the 2026-09-30T12 cycle has not posted by 16:53Z, 60 min after its scheduled
 time (15:53Z; the source table's late_after_minutes is 60). The forecast stopped at 27:00
 (valid 2026-10-01T15Z); the frames through that time are kept.
-what to do: launch the same config again once f030 posts (it resumes from the fetched
-prefix), or raise [fetch] late_after_minutes for this source.
+what to do: launch the same config again once f030 posts (it goes on from where it
+stopped), or raise [fetch] late_after_minutes for this source.
 ```
 
 A host that could not be heard at all is said as such, never as the
-publisher being late. To resume the forecast from the checkpoint at the
-seam, run `woof go CONFIG --prepared-root PREPARED --restart CHECKPOINT`.
-Do not retry in a loop: a lead is later than its budget.
+publisher being late.
+
+**To go on, type the same `woof go CONFIG` again.** It finds the stopped run
+in the case folder, restores the checkpoint at the seam and goes on from
+there, while the leads that were missing are fetched and prepared beside it.
+No path is typed. What the stopped run downloaded is not downloaded again. The
+first hours stay in the stopped run's folder; the continued forecast writes a
+run folder of its own beside it (under `--run-stamp off`, a `continued-1`
+folder inside it). If the lead is still not there, the run ends with exit 75
+again at the same place, and the next launch goes on from there. The command
+line and configuration must be the ones the stopped run had; an edited
+configuration starts a run of its own at hour 0 and says why.
+
+`woof go CONFIG --start-over` starts at hour 0 instead. Do not retry in a
+tight loop: a lead is later than its budget.
 
 Exit codes of `woof go`, `woof run-plan` and an as-posted fetch: **0**
 completed, **1** failed, **2** refused before any work, **75** the source

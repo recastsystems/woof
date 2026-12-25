@@ -130,9 +130,14 @@ class EnsembleKernelWarm:
             log_path = self.root / f"kernel-prewarm-{index:02d}.log"
             began = time.monotonic()
             try:
+                # Whether an ensemble's members take ArWen+ is one decision for them all, made when their inputs exist
+                # (woof.core.arwen_plus.settle_members); a child must not take it from one member's configuration.
+                environment = dict(os.environ)
+                if not environment.get("ARWEN_PLUS", "").strip():
+                    environment["ARWEN_PLUS"] = "0"
                 with open(log_path, "w", encoding="utf-8") as log:
                     process = subprocess.Popen(
-                        [*self.command, row["config"]], stdin=subprocess.DEVNULL, stdout=log,
+                        [*self.command, row["config"]], env=environment, stdin=subprocess.DEVNULL, stdout=log,
                         stderr=subprocess.STDOUT, **({"start_new_session": True} if os.name == "posix" else {}))
                     with self._lock:
                         self._process = process

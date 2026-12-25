@@ -396,11 +396,18 @@ def native_static_export_fields(
             if stored.shape != regen.shape or not bool(
                     np.all(np.abs(stored - regen) <= tol)):
                 d = np.abs(stored - regen)
+                other_sign = (name == "SINALPHA" and stored.shape == regen.shape
+                              and bool(np.all(np.abs(stored + regen) <= tol)))
                 raise ValueError(
                     f"native static {name} differs from regenerated grid"
                     f" geometry beyond libm rounding: max_abs"
                     f" {float(d.max())!r} at {int(np.count_nonzero(d))}"
-                    f" of {d.size} points")
+                    f" of {d.size} points"
+                    + ("; it has the opposite sign, so this southern grid was"
+                       " prepared by an earlier version, which turned the"
+                       " winds the wrong way, or in the other numerics mode:"
+                       " prepare it again with woof go CONFIG.toml"
+                       " --prepare-only" if other_sign else ""))
             result[name] = stored
             continue
         result[name] = value

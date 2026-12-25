@@ -86,7 +86,9 @@ def _stderr_beyond_the_banner(err: str) -> str:
             break
     # ... and the ocean statement beside it (door item 6: every plan says
     # which ocean the run uses), a healthy notice of the same kind.
-    lines = [line for line in lines if not line.startswith("woof check: ocean: ")]
+    # ... and which table files are not on this machine yet, which depends on the machine and not on the cap.
+    lines = [line for line in lines if not line.startswith("woof check: ocean: ")
+             and not (line.startswith("note: ") and "not on this machine yet" in line)]
     for index, line in enumerate(lines):
         door, sep, text = line.partition(": ")
         if sep and text == banner and door.startswith("woof "):

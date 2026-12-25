@@ -106,6 +106,7 @@ def main():
     a = ap.parse_args()
     # the Fortran ran Noah-MP as written; a forecast takes the land heat correction (woof.core.noahmp_gfs)
     os.environ.setdefault("WOOF_GFS_V17_LAND_HEAT", "0")
+    os.environ.setdefault("WOOF_GFS_V17_LAND_WATER", "0")
     import cupy as cp
     from woof.core import gfs_group as G
     from woof.core import gfs_v17_bind as B

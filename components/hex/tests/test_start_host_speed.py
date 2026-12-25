@@ -328,7 +328,7 @@ def test_the_balance_on_threads_writes_the_one_thread_file(tmp_path, data_model)
     serial = init_balance.complete_init(one, block_size=64, workers=1)
     threaded = init_balance.complete_init(many, block_size=64, workers=6)
     assert serial["columns"] > 100 and serial["columns"] == threaded["columns"]
-    for key in ("max_delta_theta_K", "max_delta_pressure_Pa", "species", "method"):
+    for key in ("max_delta_density_percent", "max_delta_pressure_Pa", "species", "method"):
         assert serial[key] == threaded[key]
     assert set(serial) == set(threaded)
     assert one.read_bytes() != before

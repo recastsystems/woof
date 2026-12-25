@@ -585,6 +585,27 @@ def test_prepare_child_input_dispatches_hrrr_on_own_static_landmask(
     assert prepared.preprocess_receipt["soil_mapping"] == {"status": "PASS"}
 
 
+def test_an_hrrr_nests_frozen_lakes_start_frozen(monkeypatch):
+    """Item 122: the native HRRR nest never asked, so a lake HRRR held at 250 K without ice began open."""
+    from woof.ingest import lake_ice
+    provider = lake_ice.resolve_lake_ice_provider("own", datetime(2026, 7, 20), where="x")
+    monkeypatch.setattr(lake_ice, "acquire_observed_lake_ice", lambda valid_time: (object(), []))
+    monkeypatch.setattr(lake_ice, "decide_lake_ice", lambda _o, _lat, _lon, mask, **_k: lake_ice.LakeIceDecision(
+        mask, {"provider": "ims-1km", "file": "f", "analysis_valid_time": "t", "frozen_cells": int(mask.sum())}))
+    static = {"LANDMASK": np.asarray([[0.0, 1.0], [0.0, 0.0]]),
+              "LU_INDEX": np.asarray([[21, 1], [16, 21]]), "HGT_M": np.zeros((2, 2))}
+    child, catalog = _hrrr_child_case(monkeypatch, static, catalog_extra={"lake_ice_provider": provider})
+    child.run.dx = 1000.0
+    monkeypatch.setattr(ni, "interpolate_hrrr_to_lambert", lambda *_a, **_k: HorizontalSnapshot(
+        valid_time=datetime(2026, 7, 20), levels_hpa=np.asarray([1000.0]), fields={
+            "SKINTEMP": np.asarray([[250.0, 251.0], [252.0, 276.0]]), "XICE": np.zeros((2, 2))}))
+    grid = SimpleNamespace(latlon_mass=lambda: (np.full((2, 2), 47.0), np.full((2, 2), -93.0)))
+    prepared = ni._prepare_child_input_on_grid(
+        child, grid, catalog, preprocess_backend="cpu", preprocess_workers=2)
+    assert prepared.horizontal.fields["XICE"].tolist() == [[1.0, 0.0], [0.0, 0.0]]
+    assert prepared.preprocess_receipt["lake_ice"]["cells_newly_frozen"] == 1
+
+
 def _hrrr_child_case(monkeypatch, static, *, catalog_extra=None):
     """The HRRR child door of the test above, around one static build."""
     valid_time = datetime(2026, 7, 20)

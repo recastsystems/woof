@@ -997,6 +997,12 @@ def test_a_replaced_start_state_exports_a_pair_the_wrf_door_accepts(tmp_path):
     np.testing.assert_array_equal(
         np.asarray(restored.raw["T"], np.float32).view(np.uint32),
         theta.view(np.uint32))
+    # T_INIT is the base state, not the start: with the start in it wrf.exe
+    # sees no departure from the base state anywhere (T - T_INIT = 0).
+    np.testing.assert_array_equal(
+        np.asarray(restored.raw["T_INIT"], np.float32),
+        np.asarray(cache.array("base/thb"), np.float32) - np.float32(300.0))
+    assert np.abs(np.asarray(cache.array("state/thp"))).max() > 0
 
     # The first interval ends on the prepared boundary, and the second
     # starts there: the replaced start changes the first record only.
@@ -1067,6 +1073,21 @@ def test_the_wrfbdy_hydrometeor_arrays_carry_what_the_ring_is_fed(
                     radius, np)
             for name, wrf_name in wrf.items():
                 for suffix, side in sides.items():
+                    if record == 0 and not radius:
+                        # The linear tables' first record is the wrfinput's
+                        # own coupling, as water vapour's is (the start was
+                        # not replaced here: the same atmosphere, coupled in
+                        # WRF's order), and its tendency keeps the
+                        # interval's prepared end.
+                        value = np.asarray(dataset[f"{wrf_name}_B{suffix}"][0], np.float64)
+                        slope = np.asarray(dataset[f"{wrf_name}_BT{suffix}"][0], np.float64)
+                        table = _side_to_wrf(tables[(name, side, "value")], name, side)
+                        end = table + 3600.0 * _side_to_wrf(
+                            tables[(name, side, "tendency")], name, side).astype(np.float64)
+                        scale = np.abs(table).max() + 1e-30
+                        assert np.abs(value - table).max() <= 1e-6 * scale, (wrf_name, side)
+                        assert np.abs(value + 3600.0 * slope - end).max() <= 1e-6 * scale, (wrf_name, side)
+                        continue
                     for kind, item in (("B", "value"), ("BT", "tendency")):
                         written = np.asarray(
                             dataset[f"{wrf_name}_{kind}{suffix}"][record], np.float32)
@@ -1087,6 +1108,64 @@ def test_the_wrfbdy_hydrometeor_arrays_carry_what_the_ring_is_fed(
     assert f"lbc_hydrometeor_envelope_km = {envelope_km:g} (the value this cache" in statement
     assert "at another value is fed differently" in statement
     assert not any("hydrometeor/W" in line for line in manifest["limitations"])
+
+
+def _replace_the_start_condensate(state):
+    """A separate initial analysis whose clouds and rain are not the
+    boundary source's (``--initial-inputs``): the start's condensate is
+    changed after the boundary was built from it."""
+    state.u[...] += np.float32(1.5)
+    state.thp[...] += np.float32(0.4)
+    state.qv[...] *= np.float32(1.03)
+    for name, factor in (("qc", 1.3), ("qr", 1.25), ("qi", 0.9),
+                         ("qs", 0.8), ("qg", 1.1), ("nr", 1.2), ("ni", 0.7)):
+        field = getattr(state, name)
+        field[...] *= np.float32(factor)
+
+
+@pytest.mark.parametrize("replace_start", [None, _replace_the_start_condensate])
+def test_the_edge_hold_door_accepts_the_linear_hydrometeor_export(
+        tmp_path, replace_start):
+    """The experimental ``woof run --edge-hold`` on WRF inputs reads the
+    export's linear hydrometeor tables (lbc_hydrometeor_envelope_km = 0) and
+    checks their first record against the wrfinput, as real.exe's first
+    record always is.  The export wrote that record from the prepared table,
+    in woof's coupling order, so the door refused woof's own pair: one
+    point of 73,500 a rounding step apart on a real HRRR case (6 May 2024
+    21Z, mp 38: 'wrfbdy QRAIN north does not match initial wrfinput_d01'),
+    and every point once the start was replaced after the boundary was
+    built.  The first record is now the wrfinput's own coupling, as water
+    vapour's is: the door accepts the pair, and the first interval still
+    ends on the prepared boundary."""
+    from woof.ingest.lateral_bc import evaluate_boundary_side
+    from woof.ingest.wrfinput import read_wrfinput, read_wrfbdy
+
+    carried = ("qv", "qc", "qr", "qi", "qs", "qg", "nr", "ni")
+    output, cfg, _ = _export_a_real_prepared_cache(
+        tmp_path, 8, boundary_scalars=carried, intervals=2,
+        replace_start=replace_start, lbc_hydrometeor_envelope_km=0.0)
+    cache = PreparedCache(tmp_path / "prepared-cache")
+    dims = dict(west_east=cfg.nx, west_east_stag=cfg.nx + 1,
+                south_north=cfg.ny, south_north_stag=cfg.ny + 1,
+                bottom_top=cfg.nz, bottom_top_stag=cfg.nz + 1,
+                soil_layers_stag=4)
+    restored = read_wrfinput(output / "wrfinput_d01", cfg=cfg,
+                             expected_dimensions=dims, require_complete=False)
+    boundary = read_wrfbdy(output / "wrfbdy_d01", restored=restored,
+                           run_seconds=7200, forcing_interval_seconds=3600,
+                           cfg=cfg, use_linear_export=True)
+    held = {"qc", "qr", "qi", "qs", "qg", "nr", "ni"}
+    assert held <= set(boundary.intervals[0].fields)
+    for name in sorted(held):
+        for side in ("west", "east", "south", "north"):
+            prefix = f"lbc/0/{name}/{side}"
+            prepared_end = (
+                np.asarray(cache.array(f"{prefix}/value"), np.float64)
+                + 3600.0 * np.asarray(cache.array(f"{prefix}/tendency"), np.float64))
+            door_end, _ = evaluate_boundary_side(
+                getattr(boundary.intervals[0].fields[name], side), 3600.0)
+            scale = np.abs(prepared_end).max() + 1e-30
+            assert np.abs(door_end - prepared_end).max() <= 1e-5 * scale, (name, side)
 
 
 def test_a_vapour_only_boundary_says_its_hydrometeors_are_not_carried(tmp_path):

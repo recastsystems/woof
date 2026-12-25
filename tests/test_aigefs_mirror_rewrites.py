@@ -184,7 +184,7 @@ def test_deterministic_bytes_under_a_member_path_keep_the_producer_refusal(
         verify_member_file(_aigefs(), "mem000", placed)
     message = str(caught.value)
     assert "no ensemble identity octets at all" in message
-    assert "rewrite" not in message
+    assert "rewrite" not in message.replace(str(tmp_path), "")
 
 
 def test_the_member_step_stages_a_rewritten_member_and_names_its_encoding(

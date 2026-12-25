@@ -22,6 +22,8 @@ sys.path.insert(0, str(ROOT / "src"))
 def _doctor(monkeypatch, driver_major=13):
     doctor = importlib.import_module("woof.hex.doctor")
     monkeypatch.setenv("WOOF_BACKEND", "cuda")
+    for name in ("CUDA_VISIBLE_DEVICES", "WOOF_HEX_NO_LOCAL_GPU", "GPUWM_NO_LOCAL_GPU"):
+        monkeypatch.delenv(name, raising=False)      # a job without a card hides the machine's
     import woof.gpu_smi as smi
     monkeypatch.setattr(smi, "is_amd", lambda: False)
     monkeypatch.setattr(doctor, "_import_probe", lambda module: (True, "imported, 14.2.0"))
@@ -39,7 +41,6 @@ def test_two_cupy_packages_are_a_required_gap_with_one_command(monkeypatch):
     assert "cupy-cuda12x" in gap.detail and "cupy-cuda13x" in gap.detail
     assert gap.required, "two CuPy packages must make doctor exit 1"
     assert doctor.blocking_gaps(findings) == findings
-    # The compact view prints the first command line only: it must be the whole remedy, removal and install.
     compact = doctor.render(findings, explain=False)
     assert "MISSING" in compact and "OK " not in compact
     extra = "ad" if sys.version_info >= (3, 14) else "gpu-cu13"
@@ -108,7 +109,7 @@ def _cupy_of(extra, extras, seen=(), name=None):
 
 def test_each_extra_brings_one_cupy_and_the_pages_say_ad_is_installed_alone():
     extras = _project()["optional-dependencies"]
-    for extra in ("gpu", "gpu-cu12", "gpu-cu13", "ad"):
+    for extra in ("gpu", "gpu-cu12", "gpu-cu13", "ad", "ad-example"):
         assert len(_cupy_of(extra, extras)) == 1, (extra, _cupy_of(extra, extras))
     # [gpu] and [ad] bring different CuPy packages, so no page may tell a user to install one on top of the other.
     assert _cupy_of("gpu", extras) != _cupy_of("ad", extras)

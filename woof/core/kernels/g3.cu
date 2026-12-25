@@ -245,7 +245,8 @@ __device__ void g3_cup_kbcon(float cap_inc, int iloop, int& k22, int& kbcon,
     kbcon = 1;
     if (ierr != 0) return;
     kbcon = k22;
-    for (;;) {
+    bool searching = true;
+    while (searching) {
         // label 32
         float hetest = he_cup(k22);
         if (iloop == 5) {
@@ -256,12 +257,14 @@ __device__ void g3_cup_kbcon(float cap_inc, int iloop, int& k22, int& kbcon,
             kbcon = kbcon + 1;
             if (kbcon > kbmax + 2) {
                 if (iloop != 4) ierr = 3;
-                return;
+                searching = false;
             }
             continue;
         }
-        if (kbcon - k22 == 1) return;
-        if (iloop == 5 && (kbcon - k22) == 0) return;
+        if (kbcon - k22 == 1 || (iloop == 5 && (kbcon - k22) == 0)) {
+            searching = false;
+            continue;
+        }
         float pbcdif = -p_cup(kbcon) + p_cup(k22);
         float plus = g3max(25.f, cap_max - (float)(iloop - 1) * cap_inc);
         if (iloop == 4) plus = cap_max;
@@ -272,7 +275,7 @@ __device__ void g3_cup_kbcon(float cap_inc, int iloop, int& k22, int& kbcon,
             kbcon = k22;
             continue;
         }
-        return;
+        searching = false;
     }
 }
 
@@ -283,8 +286,8 @@ __device__ void g3_cup_ktop(int ilo, G3Col dby, int kbcon, int& ktop,
     ktop = 1;
     if (ierr != 0) return;
     bool found = false;
-    for (int k = kbcon + 1; k <= ktf - 1; ++k) {
-        if (dby(k) <= 0.f) { ktop = k - 1; found = true; break; }
+    for (int k = kbcon + 1; k <= ktf - 1 && !found; ++k) {
+        if (dby(k) <= 0.f) { ktop = k - 1; found = true; }
     }
     if (!found) {
         if (ilo == 1) ierr = 5;
@@ -412,7 +415,11 @@ __device__ void g3_cup_dd_moisture(G3Col zd, G3Col hcd, G3Col hes_cup,
         qrcd(ki) = qes_cup(ki) + (1.f / xl) * (gamma_cup(ki) / (1.f + gamma_cup(ki))) * dh;
         float dqeva = qcd(ki) - qrcd(ki);
         if (dqeva > 0.f) dqeva = 0.f;
+#ifdef G3_CLOSED_BUDGET
+        pwd(ki) = zd(ki + 1) * (1.f + entr * dz - .5f * cdd(ki) * dz) * dqeva;
+#else
         pwd(ki) = zd(ki) * dqeva;
+#endif
         qcd(ki) = qrcd(ki);
         pwev = pwev + pwd(ki);
     }
@@ -446,11 +453,22 @@ __device__ void g3_cup_up_moisture(bool shallow, int ierr, G3Col z_cup,
         float dz = z_cup(k) - z_cup(k - 1);
         qc(k) = (qc(k - 1) * (1.f - .5f * cd(k) * dz) + mentr_rate * dz * q(k - 1))
                 / (1.f + mentr_rate * dz - .5f * cd(k) * dz);
+#ifdef G3_CLOSED_BUDGET
+        if (k == kbcon) qc(k) = qe_cup(k22);    // the plume entrains above cloud base only (zu is 1 to there)
+#endif
         float qrch = qes_cup(k) + (1.f / xl) * (gamma_cup(k) / (1.f + gamma_cup(k))) * dby(k);
         clw_all(k) = qc(k) - qrch;
+#ifdef G3_CLOSED_BUDGET
+        // as in gd.cu: the parcel gives c0*dz*qrc, and pw counts that times the flux that carries it
+        qrc(k) = (qc(k) - qrch) / (1.f + c0 * dz);
+        if (qrc(k) < 0.f) qrc(k) = 0.f;
+        pw(k) = c0 * dz * qrc(k)
+                * (k == kbcon ? zu(k) : zu(k - 1) * (1.f + mentr_rate * dz - .5f * cd(k) * dz));
+#else
         qrc(k) = (qc(k) - qrch) / (1.f + c0 * dz * zu(k));
         if (qrc(k) < 0.f) qrc(k) = 0.f;
         pw(k) = c0 * dz * qrc(k) * zu(k);
+#endif
         qc(k) = qrc(k) + qrch;
         pwav = pwav + pw(k);
     }
@@ -544,7 +562,7 @@ __device__ void g3_cup_dellas(int ierr, G3Col z_cup, G3Col p_cup, G3Col hcd,
                               G3Col zu, float g, G3Col cd, G3Col hc, int ktop,
                               int k22, int kbcon, float mentr_rate, int jmin,
                               G3Col he_cup, int kdet, int kpbl, bool shallow,
-                              int high_res, int ktf)
+                              int high_res, int ktf, float dd0 = 0.f)
 {
     int kstart = shallow ? 1 : 2;
     for (int k = kstart; k <= ktf; ++k) { della(k) = 0.f; subs(k) = 0.f; }
@@ -576,7 +594,15 @@ __device__ void g3_cup_dellas(int ierr, G3Col z_cup, G3Col p_cup, G3Col hcd,
             subdown = 0.f;
         }
         if (k < kbcon) detup = 0.f;
+#ifdef G3_CLOSED_BUDGET
+        // the layer's own air (gd.cu); WRF divides by the layer below (module_cu_g3.F:2605)
+        float dp = 100.f * (p_cup(k) - p_cup(k + 1));
+        // the downdraft leaves layer jmin with its own starting value, not the layer's
+        const float dd_start = (k == jmin && !shallow) ? dd0 : he_cup(jmin);
+#else
         float dp = 100.f * (p_cup(k - 1) - p_cup(k));
+        const float dd_start = he_cup(jmin);
+#endif
         della(k) = (detup * .5f * (hc(k + 1) + hc(k))
                     + detdo * .5f * (hcd(k + 1) + hcd(k))
                     - entup * he(k)
@@ -585,7 +611,7 @@ __device__ void g3_cup_dellas(int ierr, G3Col z_cup, G3Col p_cup, G3Col hcd,
                     - subdown * he_cup(k)
                     + detupk * (hc(ktop) - he_cup(ktop))
                     - entupk * he_cup(k22)
-                    - entdoj * he_cup(jmin)) * g / dp;
+                    - entdoj * dd_start) * g / dp;
         if (high_res == 1) {
             della(k) = (detup * .5f * (hc(k + 1) + hc(k)) - entup * he(k)
                         + (entup - detup) * he(k)
@@ -594,7 +620,7 @@ __device__ void g3_cup_dellas(int ierr, G3Col z_cup, G3Col p_cup, G3Col hcd,
                         + subin * he_cup(k + 1)
                         - subdown * he_cup(k)
                         + detupk * (hc(ktop) - he(ktop))
-                        - entdoj * he_cup(jmin)
+                        - entdoj * dd_start
                         - entupk * he_cup(k22) + entupk * he(k)) * g / dp;
         }
         if (k >= k22 && k < ktop) {
@@ -607,7 +633,13 @@ __device__ void g3_cup_dellas(int ierr, G3Col z_cup, G3Col p_cup, G3Col hcd,
             } else if (k == ktop) {
                 subs(k) = detupk * (he(ktop) - he_cup(ktop)) * g / dp;
             } else if (k == k22 - 1) {
+#ifdef G3_CLOSED_BUDGET
+                // the air the updraft leaves with sinks in from the level above; WRF has the sign and the level of this
+                // the other way (module_cu_g3.F cup_dellas, high_resolution = 1), 2 % of the heat and 7 % of the water
+                subs(k) = (entupk * he_cup(k + 1) - entupk * he(k)) * g / dp;
+#else
                 subs(k) = (entupk * he(k) - entupk * he_cup(k)) * g / dp;
+#endif
             }
         }
     }
@@ -864,6 +896,10 @@ extern "C" __global__ void g3_column(
     const float subcenter = 0.f;
     float sub_spread = g3max(1.f, (float)(P.avedx * P.avedx - 1));
     sub_spread = (1.f - subcenter) / sub_spread;
+#ifdef G3_CLOSED_BUDGET
+    // g3_spread adds up nine cells, the column's own among them; a share of 1/8 gives 9/8 of the subsidence.
+    if (P.avedx > 1) sub_spread = 1.f / 9.f;
+#endif
     const float tcrit = 258.f;
 
     auto lin = [&](int f, int k, int ii, int jj) -> float {
@@ -890,7 +926,12 @@ extern "C" __global__ void g3_column(
         tn(k) = t2d(k) + lin(G3I_RTHFTEN, k, i, j) * dt;
         qo(k) = q2d(k) + lin(G3I_RQVFTEN, k, i, j) * dt;
         tshall(k) = t2d(k) + rthblten * pik * dt;
+#ifdef G3_CLOSED_BUDGET
+        // summed over dp/g, the moist air; the boundary layer gives its vapour per dry air
+        dhdt(k) = cp * rthblten * pik + xl * (rqvblten / (1.f + q2d(k)));
+#else
         dhdt(k) = cp * rthblten * pik + xl * rqvblten;
+#endif
         qshall(k) = q2d(k) + rqvblten * dt;
         if (high_resolution == 1) {
             const float* fth = lev_in + (long long)G3I_RTHFTEN * lev_stride;
@@ -1067,7 +1108,8 @@ extern "C" __global__ void g3_column(
             hcdo(ki) = heso_cup(ki);
             float dz = zo_cup(ki + 1) - zo_cup(ki);
             float dh = 0.f;
-            for (int k = ki - 1; k >= 1; --k) {
+            bool lowering = true;
+            for (int k = ki - 1; k >= 1 && lowering; --k) {
                 hcdo(k) = heso_cup(jmini);
                 dz = zo_cup(k + 1) - zo_cup(k);
                 dh = dh + dz * (hcdo(k) - heso_cup(k));
@@ -1077,7 +1119,7 @@ extern "C" __global__ void g3_column(
                         keep_going = true;
                     } else {
                         ierr = 9;
-                        break;
+                        lowering = false;
                     }
                 }
             }
@@ -1294,32 +1336,52 @@ extern "C" __global__ void g3_column(
             subt_e(k) = 0.f; subq_e(k) = 0.f; dellat_e(k) = 0.f;
             dellaq_e(k) = 0.f; dellaqc_e(k) = 0.f; pwo_e(k) = 0.f;
         }
-        g3_cup_dellabot(heo_cup, ierr, zo_cup, po, hcdo, edto, zdo, cdd, heo,
+#ifdef G3_CLOSED_BUDGET
+        G3Col pbot = po_cup;    // surface to the first layer's top
+#else
+        G3Col pbot = po;
+#endif
+        g3_cup_dellabot(heo_cup, ierr, zo_cup, pbot, hcdo, edto, zdo, cdd, heo,
                         dellah, dsubt, mentrd_rate, g);
-        g3_cup_dellabot(qo_cup, ierr, zo_cup, po, qrcdo, edto, zdo, cdd, qo,
+        g3_cup_dellabot(qo_cup, ierr, zo_cup, pbot, qrcdo, edto, zdo, cdd, qo,
                         dellaq, dsubq, mentrd_rate, g);
         g3_cup_dellas(ierr, zo_cup, po_cup, hcdo, edto, zdo, cdd, heo, dellah,
                       dsubt, mentrd_rate, zuo, g, cd, hco, ktop, k22, kbcon,
                       mentr_rate, jmin, heo_cup, kdet, k22, false,
-                      high_resolution, ktf);
+                      high_resolution, ktf, ierr == 0 ? hcdo(jmin) : 0.f);
         for (int k = 1; k <= ktf - 1; ++k) {
             dellaqc(k) = 0.f;
             if (ierr == 0) {
                 if (k == ktop - 0)
                     dellaqc(k) = .01f * zuo(ktop) * qrco(ktop) * 9.81f
                                  / (po_cup(k) - po_cup(k + 1));
+#ifdef G3_CLOSED_BUDGET
+                if (k < ktop && k >= kbcon) {
+                    const float cdk = cd(k + 1);    // the detrainment of layer k in cup_dellas
+#else
                 if (k < ktop && k > kbcon) {
+                    const float cdk = cd(k);
+#endif
                     float dz = zo_cup(k + 1) - zo_cup(k);
-                    dellaqc(k) = .01f * 9.81f * cd(k) * dz * zuo(k)
+                    dellaqc(k) = .01f * 9.81f * cdk * dz * zuo(k)
                                  * .5f * (qrco(k) + qrco(k + 1))
                                  / (po_cup(k) - po_cup(k + 1));
                 }
             }
         }
+#ifdef G3_CLOSED_BUDGET
+        // Vapour only: the cloud water that detrains is dellaqc above.  WRF forms this (scr1, :1614) and
+        // hands on qco with the cloud water still in it, so that water is given twice.
+        for (int k = 1; k <= ktf; ++k) dellat(k) = qco(k) - qrco(k);    // dellat is written next, below
+        G3Col up_water = dellat;
+#else
+        G3Col up_water = qco;
+#endif
         g3_cup_dellas(ierr, zo_cup, po_cup, qrcdo, edto, zdo, cdd, qo, dellaq,
-                      dsubq, mentrd_rate, zuo, g, cd, qco, ktop, k22, kbcon,
+                      dsubq, mentrd_rate, zuo, g, cd, up_water, ktop, k22, kbcon,
                       mentr_rate, jmin, qo_cup, kdet, k22, false,
-                      high_resolution, ktf);
+                      high_resolution, ktf, ierr != 0 ? 0.f    // the downdraft's start in cup_dd_moisture
+                      : high_resolution == 1 ? .5f * (qeso_cup(jmin) + qo_cup(jmin)) : qo_cup(jmin));
         const float mbdt = mbdt_ens[1];
         xaa0_ens[0] = 0.f; xaa0_ens[1] = 0.f; xaa0_ens[2] = 0.f;
         for (int k = 1; k <= ktf; ++k) {
@@ -1700,7 +1762,12 @@ extern "C" __global__ void g3_spread(
     float* __restrict__ pratec,          // [ny][nx] in/out
     float* __restrict__ ws,              // [2][nz+1][nt]
     int nt, int col0, int nx, int ny, int nz_, int ibegc, int iendc,
-    int jbegc, int jendc, int avedx, int fqi, float dt_)
+    int jbegc, int jendc, int avedx, int fqi, float dt_
+#ifdef G3_CLOSED_BUDGET
+    , const float* __restrict__ pres,    // [nz][ny][nx]
+    float* __restrict__ cut              // [ny][nx]: the part of its heating each cell takes; 0 outside the band
+#endif
+    )
 {
     G3Params P;
     P.nx = nx; P.ny = ny; P.nz = nz_; P.ibegc = ibegc; P.iendc = iendc;
@@ -1785,12 +1852,19 @@ extern "C" __global__ void g3_spread(
         rq(k) = rq(k) * qmemf;
         rt(k) = rt(k) * qmemf;
     }
+#ifdef G3_CLOSED_BUDGET
+    // The cell's heating and drying came from its neighbours' rain as well as its own, so the rain and the cloud are
+    // cut in g3_rain_share, each column by the share of its own heating that is not taken.  WRF cuts the rain of this
+    // cell alone and loses 4 to 5 % of the domain's rain.
+    cut[cix] = qmemf;
+#else
     for (int k = 1; k <= nz; ++k) rqc[(k - 1) * plane] = rqc[(k - 1) * plane] * qmemf;
     if (P.fqi) {
         for (int k = 1; k <= nz; ++k) rqi[(k - 1) * plane] = rqi[(k - 1) * plane] * qmemf;
     }
     raincv[cix] = raincv[cix] * qmemf;
     pratec[cix] = pratec[cix] * qmemf;
+#endif
     // heating limiter (:5270-5302)
     thresh = 200.f;
     qmemf = 1.f;
@@ -1803,17 +1877,44 @@ extern "C" __global__ void g3_spread(
             qmemf = g3max(0.f, qmemf);
         }
     }
+#ifdef G3_CLOSED_BUDGET
+    cut[cix] = cut[cix] * qmemf;
+#else
     raincv[cix] = raincv[cix] * qmemf;
     pratec[cix] = pratec[cix] * qmemf;
+#endif
     for (int k = 1; k <= nz; ++k) {
         rq(k) = rq(k) * qmemf;
         rt(k) = rt(k) * qmemf;
     }
+#ifndef G3_CLOSED_BUDGET
     for (int k = 1; k <= nz; ++k) rqc[(k - 1) * plane] = rqc[(k - 1) * plane] * qmemf;
     if (P.fqi) {
         for (int k = 1; k <= nz; ++k) rqi[(k - 1) * plane] = rqi[(k - 1) * plane] * qmemf;
     }
+#endif
     // vertical 1-2-1 smoothing, k = 3..nz-2 (:5303-5315), then /pi
+#ifdef G3_CLOSED_BUDGET
+    // As an exchange between the scheme's own layers, so that it moves heat and water and makes none: WRF smooths the
+    // rates whatever the layers weigh, 0.5 to 0.7 % of the rain's water.  Between equal layers it is WRF's.
+    {
+        const float* pc = pres + cix;
+        auto mass = [&](int k) -> float { return .5f * (pc[(k - 2) * plane] - pc[k * plane]); };
+        float from_below_t = 0.f, from_below_q = 0.f, m = mass(2);
+        for (int k = 2; k <= nz - 1; ++k) {
+            const bool up = k <= nz - 2;
+            const float m_up = up ? mass(k + 1) : m;
+            const float share = up ? .25f * g3min(m, m_up) : 0.f;
+            const float dt_up = up ? share * (rt(k + 1) - rt(k)) : 0.f;
+            const float dq_up = up ? share * (rq(k + 1) - rq(k)) : 0.f;
+            rt(k) = rt(k) + (dt_up - from_below_t) / m;
+            rq(k) = rq(k) + (dq_up - from_below_q) / m;
+            from_below_t = dt_up;
+            from_below_q = dq_up;
+            m = m_up;
+        }
+    }
+#else
     {
         float pt_km1 = rt(2), pq_km1 = rq(2);
         // conv_TRASHT is formed from the unsmoothed column, then copied.
@@ -1826,12 +1927,74 @@ extern "C" __global__ void g3_spread(
             rq(k) = q_new;
         }
     }
+#endif
     for (int k = 1; k <= nz; ++k) {
         long long o = (long long)(k - 1) * plane + cix;
         rthcuten[o] = rt(k) / pi_phy[o];
         rqvcuten[o] = rq(k);
     }
 }
+
+#ifdef G3_CLOSED_BUDGET
+// The rain and the cloud of a column after the limits of g3_spread: the part of the heating and drying it shared out
+// that its neighbours and itself took.  Nothing cut, nothing changed.
+extern "C" __global__ void g3_rain_share(
+    const float* __restrict__ cugd,      // [G3O_NLEV][nz][ny][nx]
+    const float* __restrict__ pres,      // [nz][ny][nx]
+    const float* __restrict__ psfc,      // [ny][nx]
+    const float* __restrict__ cut,       // [ny][nx] from g3_spread
+    float* __restrict__ rqccuten,        // [nz][ny][nx] in/out
+    float* __restrict__ rqicuten,        // [nz][ny][nx] in/out
+    float* __restrict__ raincv,          // [ny][nx] in/out
+    float* __restrict__ pratec,          // [ny][nx] in/out
+    int nx, int ny, int nz, int avedx, int fqi)
+{
+    const int cix = blockIdx.x * blockDim.x + threadIdx.x;
+    if (cix >= nx * ny) return;
+    if (!(pratec[cix] > 0.f)) return;
+    const int i = cix % nx, j = cix / nx;
+    const long long plane = (long long)nx * ny;
+    auto taken = [&](int ii, int jj) -> float {    // of what a column hands to the smoother
+        float row[3];
+        for (int dj = -1; dj <= 1; ++dj) {
+            float cell[3];
+            for (int di = -1; di <= 1; ++di) {
+                const int a = ii + di, b = jj + dj;
+                cell[di + 1] = (a < 0 || a >= nx || b < 0 || b >= ny) ? 0.f : cut[(long long)b * nx + a];
+            }
+            row[dj + 1] = .25f * (cell[0] + 2.f * cell[1] + cell[2]);
+        }
+        return .25f * (row[0] + 2.f * row[1] + row[2]);
+    };
+    const float own = taken(i, j);
+    float share = own;
+    if (avedx > 1) {
+        // The subsidence went to nine cells first.  Its drying and the plume's are weighed by the water they take.
+        float around = 0.f;
+        for (int nn = -1; nn <= 1; ++nn)
+            for (int kk = -1; kk <= 1; ++kk) around = around + taken(i + kk, j + nn);
+        around = around / 9.f;
+        const float* q = cugd + G3O_CUGD_QVTEN * nz * plane + cix;
+        const float* qs = cugd + G3O_CUGD_QVTENS * nz * plane + cix;
+        const float* p = pres + cix;
+        float plume = 0.f, subsidence = 0.f, edge = .5f * (psfc[cix] + p[0]);
+        for (int k = 0; k < nz; ++k) {
+            const float top = k < nz - 1 ? .5f * (p[k * plane] + p[(k + 1) * plane]) : p[k * plane];
+            plume = plume + q[k * plane] * (edge - top);
+            subsidence = subsidence + 9.f * qs[k * plane] * (edge - top);
+            edge = top;
+        }
+        const float all = plume + subsidence;
+        share = all < 0.f ? (own * plume + around * subsidence) / all : around;
+        share = g3min(1.f, g3max(0.f, share));
+    }
+    if (share == 1.f) return;
+    for (int k = 0; k < nz; ++k) rqccuten[k * plane + cix] = rqccuten[k * plane + cix] * share;
+    if (fqi) for (int k = 0; k < nz; ++k) rqicuten[k * plane + cix] = rqicuten[k * plane + cix] * share;
+    raincv[cix] = raincv[cix] * share;
+    pratec[cix] = pratec[cix] * share;
+}
+#endif
 
 // WRF v4.6.1 dyn_em/module_convtrans_prep.F:50-205.
 // The counter belongs to this domain. WRF's procedure-local SAVE counter

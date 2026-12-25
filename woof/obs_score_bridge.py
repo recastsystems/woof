@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-OBSSCORE_ABI = 1
+OBSSCORE_ABI = 2
 OBSSCORE_BRIDGE_ENV = "WOOF_OBSSCORE_BRIDGE"
 ABI_MARKER = b"gpuwm_obsscore_masked_fss"
 _LIBRARY: ctypes.CDLL | None = None
@@ -56,10 +56,12 @@ def resolve_obsscore_bridge() -> Path:
         if override and candidate == Path(override):
             raise FileNotFoundError(
                 f"{OBSSCORE_BRIDGE_ENV} names a missing file: {candidate}")
+    from woof import native_package
+
     raise FileNotFoundError(
         "the Rust observation scoring library was not found; scoring needs "
         "its native masked neighborhood and reduction kernels. Stage it with "
-        "woof fetch-bridges or build tools/rustwx with cargo build --release "
+        f"{native_package.stage_command('obs_score')} or build tools/rustwx with cargo build --release "
         "-p obs-score --offline; searched:\n  "
         + "\n  ".join(str(path) for path in library_candidates()))
 
@@ -220,7 +222,7 @@ def masked_fss(model, obs, valid, scored, threshold: float, half_width: int,
     obs = _array(obs)
     valid = _array(valid, np.uint8)
     scored = _array(scored, np.uint8)
-    values = np.empty(6, dtype=np.float64)
+    values = np.empty(8, dtype=np.float64)
     cells = np.empty(1, dtype=np.uint64)
     library = load()
     _check(library, library.gpuwm_obsscore_masked_fss(

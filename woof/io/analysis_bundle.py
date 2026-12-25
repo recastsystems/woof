@@ -351,6 +351,44 @@ def require_classic(path: str | Path, role: str) -> None:
                       "NETCDF_classic=1, or a copy converted to CDF-2 or CDF-5)")
 
 
+def classic_copy(source: str | Path, out: str | Path) -> Path:
+    """``source`` itself when it is a classic file, or a classic copy at ``out``: the same dimensions, attributes and
+    stored words. WRF writes NetCDF-4 unless it was built otherwise, and every derived file here is a patched copy of a classic one."""
+    from woof.io.nc_writer_bridge import ClassicSchema
+
+    source, out = Path(source), Path(out)
+    dataset = _open(source)
+    if str(dataset.format) in CLASSIC_FORMATS:
+        return source
+    schema = ClassicSchema("cdf5")
+    dims = {name: schema.def_dim(name, len(dim), unlimited=name == "Time") for name, dim in dataset.dimensions.items()}
+
+    def attributes(owner, put):
+        for name in owner.ncattrs():
+            value = owner.getncattr(name)
+            if not isinstance(value, (str, bytes)):
+                exact = np.asarray(value, dtype=np.float64)
+                value = exact.astype(np.float32) if np.array_equal(exact.astype(np.float32), exact) else exact
+            put(name, value)
+
+    attributes(dataset, schema.put_global_attr)
+    ids = {}
+    for name, variable in dataset.variables.items():
+        ids[name] = schema.def_var(name, "S1" if variable.is_character else variable.dtype,
+                                   [dims[dim] for dim in variable.dimensions])
+        attributes(variable, lambda key, value, number=ids[name]: schema.put_var_attr(number, key, value))
+    words = dataset.stored_words(list(dataset.variables))
+    with schema.create(out) as writer:
+        for name, variable in dataset.variables.items():
+            if variable.dimensions[:1] != ("Time",):
+                writer.write_var(ids[name], words[name])
+        for record in range(len(dataset.dimensions["Time"])):
+            for name, variable in dataset.variables.items():
+                if variable.dimensions[:1] == ("Time",):
+                    writer.write_record(record, ids[name], words[name][record])
+    return out
+
+
 def grid_fingerprint(path: str | Path) -> dict[str, Any]:
     """The run grid a WRF-form file is on: sizes, projection, geolocation, vertical coordinate."""
 
@@ -969,6 +1007,31 @@ def _patched_copy(template: Path, out: Path, updates: Mapping[str, np.ndarray]) 
     partial.replace(out)
 
 
+def moist_theta_updates(template: str | Path, updates: Mapping[str, np.ndarray] | None = None
+                        ) -> dict[str, np.ndarray]:
+    """``{"THM": ...}`` where ``template`` with ``updates`` holds a moist theta that is not its own T and vapour's.
+
+    A run with ``use_theta_m = 1`` (WRF's default) starts from ``THM``, theta (1 + Rv/Rd qv) less 300 K, and never
+    reads ``T``, while an analysis's temperature is ``T``.  A start whose THM was left as it was took none of the
+    analysis's temperature, and lost 0.48 K for each g/kg of vapour it added.  Words that already agree are kept.
+    """
+
+    dataset = _open(template)
+    names = ("T", "QVAPOR", "THM")
+    if int(_attribute(dataset, "USE_THETA_M", 0) or 0) != 1 or any(name not in dataset.variables for name in names):
+        return {}
+    from woof.core.constants import RVOVRD
+
+    _prefetch_unmasked(dataset, names)
+    held = {name: _first_record(dataset.variables[name]) for name in names}
+    now = {name: np.asarray((updates or {}).get(name, held[name]), dtype=np.float64) for name in names[:2]}
+    moist = (now["T"] + 300.0) * (1.0 + RVOVRD * now["QVAPOR"]) - 300.0
+    keep = ((now["T"] == held["T"]) & (now["QVAPOR"] == held["QVAPOR"]) & (np.abs(moist - held["THM"]) <= 1e-3))
+    if keep.all():
+        return {}
+    return {"THM": np.where(keep, held["THM"], moist).astype(dataset.variables["THM"].dtype)}
+
+
 def write_background(analysis: str | Path, increment: str | Path, out: str | Path, *,
                      increment_read: dict[str, np.ndarray] | None = None) -> dict[str, Any]:
     """The background an IAU window starts from: the analysis minus its increment.
@@ -1022,7 +1085,7 @@ def write_background(analysis: str | Path, increment: str | Path, out: str | Pat
     updates, record = _background_core(
         ((name, _first_record(a.variables[name]), a.variables[name].dtype) for name in sorted(variables)),
         deltas, precision)
-    _patched_copy(analysis, out, updates)
+    _patched_copy(analysis, out, {**updates, **moist_theta_updates(analysis, updates)})
     return {"background": str(out), **record}
 
 
@@ -1070,7 +1133,7 @@ def write_analysis(background: str | Path, increments: Mapping[str, np.ndarray],
 
     background, out = Path(background), Path(out)
     updates, record = _analysis_updates(background, increments)
-    _patched_copy(background, out, updates)
+    _patched_copy(background, out, {**updates, **moist_theta_updates(background, updates)})
     return {"analysis": str(out), **record}
 
 
@@ -1356,13 +1419,14 @@ def make_bundle(out: str | Path, *, background: str | Path, grid_id: str, static
         raise _refuse(f"--ph {ph!r} is not balance or analysis")
     if out.exists() and any(out.iterdir()):
         raise _refuse(f"{out} exists and is not empty")
-    require_classic(background, "the background")
     out.mkdir(parents=True, exist_ok=True)
+    background_copy = out / "background.classic"
+    background = classic_copy(background, background_copy)
     record: dict[str, Any] = {"ph": ph}
     target = out / ANALYSIS
     if analysis is not None:
-        require_classic(analysis, "the analysis")
-        shutil.copyfile(analysis, target)
+        if classic_copy(analysis, target) != target:
+            shutil.copyfile(analysis, target)
     else:
         if increment_arrays is None:
             increments = read_increment(increment)
@@ -1401,8 +1465,13 @@ def make_bundle(out: str | Path, *, background: str | Path, grid_id: str, static
                 lambda changes: balanced_geopotential(background, changes, hypsometric_opt=hypsometric_opt,
                                                       coordinate=coordinate))
             updates = dict(updates, PH=balanced)
-        _patched_copy(background, target, updates)
+        _patched_copy(background, target, {**updates, **moist_theta_updates(background, updates)})
         _digest_beside(target)
+    moist = moist_theta_updates(target) if analysis is not None else {}
+    if moist and ph != "balance":
+        work = target.with_name(target.name + ".moist")
+        _patched_copy(target, work, moist)
+        work.replace(target)
     if ph == "balance" and analysis is not None:
         a, b = _open(target), _open(background)
         names = [name for name in ("T", "MU", *_LOADING) if name in a.variables and name in b.variables]
@@ -1414,14 +1483,14 @@ def make_bundle(out: str | Path, *, background: str | Path, grid_id: str, static
             lambda changes: balanced_geopotential(background, changes, hypsometric_opt=hypsometric_opt,
                                                   coordinate=coordinate))
         work = target.with_name(target.name + ".balanced")
-        _patched_copy(target, work, {"PH": balanced})
+        _patched_copy(target, work, {"PH": balanced, **moist})
         work.replace(target)
     if iau_window_s is not None:
         record["increment"] = write_increment(target, background, out / INCREMENT,
                                                precision=increment_precision, fields=fields)
         _digest_beside(out / INCREMENT)
-    if noda is not None:
-        require_classic(noda, "the no-DA state")
+    background_copy.unlink(missing_ok=True)
+    if noda is not None and classic_copy(noda, out / NODA) != out / NODA:
         shutil.copyfile(noda, out / NODA)
     stamp = _times(_open(target))[0]
     write_manifest(

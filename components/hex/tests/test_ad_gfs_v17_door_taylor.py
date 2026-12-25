@@ -29,6 +29,13 @@ S = 300.0
 A, B, C = 1e-3, 0.2, 0.05     # curvature of theta, of the wind, coupling of vapour to theta
 
 
+@pytest.fixture(autouse=True)
+def _the_named_route(monkeypatch):
+    """These are tests of the route a command names: a leased card smaller than the default example moves none of them
+    to the 120 km window (tests/test_ad_small_card.py), whose start is a download."""
+    monkeypatch.setattr("woof.hex.ad_doors.small_card_window", lambda args, door: False)
+
+
 def _x0():
     rng = np.random.default_rng(5)
     rho = 0.8 + 0.4 * rng.random((NZ, NC))
@@ -2717,3 +2724,31 @@ def test_param_grad_common_recheck_fails_a_multiplier_that_agreed_only_on_its_ow
     g._param_grad(r0, _args())
     assert asked and all(b is None for b in asked)
     assert "branch_union" not in r0.receipts[-1]["check"] and "common_smooth_recheck" not in r0.receipts[-1]["check"]
+
+
+def _made_ladder(model, floor=1e-9):
+    from woof.hex.ad import gfs_v17_verdict as V
+    return V.centred_ladder(model, 0.0, 1.0, [10.0 ** (-k / 2.0) for k in range(10)], floor, 0.01)
+
+
+@pytest.mark.parametrize("bend", [0.0, 0.05])
+def test_the_full_ladder_does_not_offer_a_gradient_the_model_follows_one_way_only(bend):
+    """THE BREAKAGE THIS PREVENTS (20 Dec 2026): a model that answers 1.6 of the prediction upward and 0.4 downward has the centred ratio
+    1.000 at every size, and the full check offered its gradient as AGREES TO FIRST ORDER with a share of 100 %."""
+    from woof.hex.ad import gfs_v17_verdict as V
+    doc = _made_ladder(lambda h: h + 0.6 * abs(h) + bend * h * h)
+    assert doc["verdict"] == V.NOT_JUDGEABLE and "one gets 1.600 of the prediction and the other 0.400" in doc["reason"]
+    far = V.reach(doc["rows"])
+    assert far["share"] == pytest.approx(1.0) and not far["places_edits"] and not V.holds(far)
+    assert "the change up and the change down differ" in far["words"]
+
+
+@pytest.mark.parametrize("model, floor, verdict", [
+    (lambda h: h + 0.3 * h * h, 1e-9, "PASS"),                              # bends at 1 K, even at the small sizes
+    (lambda h: 1.006 * h + 0.2 * h * h, 1e-9, "AGREES TO FIRST ORDER"),     # a steady 0.6 % off, and bends
+    (lambda h: h + 2e-5 * (1 if int(abs(h) * 1e7) % 2 else -1), 2e-5, "AGREES TO FIRST ORDER"),      # the small sizes are all rounding
+])
+def test_a_forward_that_only_bends_or_rounds_keeps_its_verdict(model, floor, verdict):
+    from woof.hex.ad import gfs_v17_verdict as V
+    doc = _made_ladder(model, floor)
+    assert doc["verdict"] == verdict and all(r["asymmetry"] is not None for r in doc["rows"]) and V.reach(doc["rows"])["places_edits"]

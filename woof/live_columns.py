@@ -12,11 +12,11 @@ Shaped like :class:`woof.grib2_live.LiveGrib2Export`: one serial queue on its ow
 rendering, so a frame is written while the model integrates the next hour and a slow picture never delays it.
 :meth:`LiveColumns.frame_committed` appends and returns; nothing raised here reaches the model loop. A frame that
 cannot be written is written once more; one that fails twice is named, hour and cause, in the summary's one
-``missing`` line, and the run that owns the store ends with that line and a failed exit (:func:`require_complete`)
-instead of finishing with hours that have no sounding. ``WOOF_COLUMNS=off`` is how a run asks for none. An install
-with no sounding renderer at all (:class:`woof.soundings.RendererUnavailable`) writes no store: that is said once,
-as a ``columns_unavailable`` warning, and the run's outcome is its forecast's, as it was before stores could fail
-a run.
+``missing`` line, and the run that owns the store says so in its last lines and its record, with the command that
+writes it from the finished run (:mod:`woof.products_missing`). The run's outcome is its forecast's.
+``WOOF_COLUMNS=off`` is how a run asks for no store. An install with no sounding renderer, or one that does not
+load (:class:`woof.soundings.RendererUnavailable`), writes none: that is asked when the store is armed, before any
+model step, and said once as a ``columns_unavailable`` warning.
 
 Ensembles: :class:`MemberColumns` writes each member's store the same way, from the member's frame while the
 ordinary writer's callback holds it (an ensemble keeps no member history files by default), under
@@ -28,7 +28,8 @@ the rest, exact f32, ``rw_soundings`` ABI ``columns-surface-v1``), and at :meth:
 (:func:`woof.soundings.write_series`), the time series an Open-Meteo-style point forecast or a meteogram reads in
 three small reads. A series that cannot be written is said, never a failed run.
 
-Settings: ``WOOF_COLUMNS=off`` (or ``run_options.columns = false``) writes no store; ``WOOF_COLUMNS_EVERY_MINUTES``
+Settings: ``woof go --no-soundings``, ``WOOF_COLUMNS=off`` or a run plan's ``run_options.columns = false`` writes no
+store; ``WOOF_COLUMNS_EVERY_MINUTES``
 is the cadence (default 60, 0 writes every frame); ``WOOF_COLUMNS_THREADS`` the tile workers per frame (default a
 quarter of the cores, at least 2: the forecast keeps the rest); ``WOOF_COLUMNS_TIMEOUT_SECONDS`` the longest one
 frame's ``rw_soundings --columns`` may take before it is killed and said (default 600).
@@ -44,11 +45,19 @@ import re
 import threading
 import time
 from datetime import datetime
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Callable
 
 _STAMP = re.compile(r"(\d{4}-\d{2}-\d{2})_(\d{2})[_:](\d{2})[_:](\d{2})")
 _DOMAIN = re.compile(r"wrfout_(d\d{2})")
+
+
+def honour_no_soundings(asked: bool, environ=None) -> None:
+    """``woof go --no-soundings`` (or a run plan's ``run_options.columns = false``): this process and every stage it
+    starts write no column store, by the switch the forecast runners already read (``WOOF_COLUMNS=off``)."""
+    if asked:
+        (os.environ if environ is None else environ)["WOOF_COLUMNS"] = "off"
 
 
 def columns_enabled(run_options: dict | None = None, environ=None) -> bool:
@@ -139,23 +148,6 @@ def missing_line(failed: list) -> str | None:
     return f"soundings missing for {len(failed)} hour(s): " + "; ".join(parts)
 
 
-class ColumnStoreIncomplete(RuntimeError):
-    """A run whose column store has hours without a sounding after each was written twice. Its message is the
-    summary's ``missing`` line."""
-
-
-def require_complete(summary: dict | None) -> None:
-    """Raise :class:`ColumnStoreIncomplete` with the summary's ``missing`` line when the store lacks an hour.
-
-    THE BREAKAGE THIS PREVENTS (a live hex cycle, 2026-11-23: 17 of 164 whole-globe column writes aborted on a
-    worker stack overflow): a store write that failed was a warning and the run ended successfully, so a busy cycle
-    could end with hours that had no soundings and nothing said so. A run that asked for no store
-    (``WOOF_COLUMNS=off``) has no summary and passes."""
-    line = (summary or {}).get("missing")
-    if line:
-        raise ColumnStoreIncomplete(line)
-
-
 def renderer_unavailable(error: BaseException) -> bool:
     """Is this the install having no sounding renderer, rather than one write that failed?
 
@@ -239,6 +231,7 @@ class LiveColumns:
         self._warn = warn or (lambda *a, **k: None)
         self._timeout = frame_timeout_seconds() if timeout is None else float(timeout)
         self._writer = _default_writer(self._timeout) if writer is None else writer
+        self._ask_first = writer is None
         #: Folds the store into each fixed grid's series at :meth:`stop` (``None`` in a test writer's run: the
         #: default series writer runs only beside the default store writer).
         self._series_writer = (_default_series(self._timeout) if writer is None else None) if series is None else series
@@ -319,7 +312,7 @@ class LiveColumns:
                        frame=key)
             try:
                 rows = self._render(frame)
-            except Exception as error:  # the model loop goes on; the summary names the hour (require_complete)
+            except Exception as error:  # the model loop goes on; the summary names the hour
                 row = {"frame": key, "hour": frame_hour(frame), "error": f"{type(error).__name__}: {error}"[:400],
                        "first_error": first_error}
                 with self._lock:
@@ -340,6 +333,15 @@ class LiveColumns:
                           "bytes": int(r.get("bytes", 0)), "seconds": round(seconds, 3)})
 
     def _work(self) -> None:
+        if self._ask_first:
+            # Before the first frame, so a run says it will have no store while it starts, not at its last step.
+            from woof.soundings import RendererUnavailable, binary
+            try:
+                binary()
+            except RendererUnavailable as error:
+                self._no_renderer(error)
+            except Exception:  # noqa: BLE001 - the first frame's write says it
+                pass
         while True:
             frame = self._queue.get()
             if frame is None:
@@ -353,7 +355,7 @@ class LiveColumns:
         Said whole, not clipped: the reason ends with its remedy (the variable an offline site sets, from
         bridge_assets.offline_bundle_remedy), and a 400-character clip cut that off mid-name in 3.0.11's runs ahead of
         the release's assets ("... sets G")."""
-        line = f"{type(error).__name__}: {error}"
+        line = str(error) if renderer_unavailable(error) else f"{type(error).__name__}: {error}"
         with self._lock:
             first, self._unavailable = self._unavailable is None, self._unavailable or line
         if first:
@@ -446,13 +448,13 @@ _SURFACE_2D = ("RAINC", "RAINNC", "RAINSH", "SNOWNC", "GRAUPELNC", "HAILNC", "SN
 STATE_FIELDS = tuple(n for n in SOUNDING_FIELDS if n not in ("COSALPHA", "SINALPHA"))
 
 
-def carries_state(selection, lead_seconds=None) -> bool:
+def carries_state(selection, lead_seconds=None, round_seconds=0.0) -> bool:
     """Whether a frame written with ``selection`` (a :class:`woof.io.history_selection.HistorySelection`) at
     ``lead_seconds`` keeps every field of :data:`STATE_FIELDS`: the subset it takes at that lead
     (:meth:`~woof.io.history_selection.HistorySelection.for_lead`, the writer's own rule) is asked by name."""
     if selection is None:
         return True
-    chosen = selection.for_lead(lead_seconds)
+    chosen = selection.for_lead(lead_seconds, round_seconds)
     return all(chosen.keeps(name) for name in STATE_FIELDS)
 
 
@@ -485,7 +487,7 @@ class StateFrames:
     frame whose lead cannot be read, counts as carrying it (it is attempted, as every frame was before)."""
 
     def __init__(self, grids: dict):
-        #: ``{grid_id, or None for any grid: (selection, start, quick-look selection)}``
+        #: ``{grid_id, or None for any grid: (selection, start, quick-look selection, alarm rounding in s)}``
         self._grids = dict(grids)
 
     @classmethod
@@ -493,15 +495,23 @@ class StateFrames:
         from woof.io.history_selection import resolve
         tree = getattr(experiment, "output", None)
         start = getattr(experiment, "start_time", None)
+        def rounding(domain):
+            step_of = getattr(experiment, "dt_exact", None)
+            interval = getattr(domain, "history_interval_s", 0) or 0
+            if step_of is None or not interval or getattr(domain.run, "use_adaptive_time_step", False):
+                return 0.0
+            return 0.0 if (Fraction(str(interval)) / step_of(int(domain.grid_id))).denominator == 1 \
+                else float(step_of(int(experiment.root.grid_id)))
+
         return cls({int(d.grid_id): (resolve(tree, getattr(d, "output", None)),
                                      getattr(d, "start_time", None) or start,
-                                     getattr(d, "quicklook_output", None))
+                                     getattr(d, "quicklook_output", None), rounding(d))
                     for d in (getattr(experiment, "domains", None) or ())})
 
     @classmethod
     def for_selection(cls, selection) -> "StateFrames":
         """One standing selection for every frame, whatever its lead (an offline child's ``[output]``)."""
-        return cls({None: (selection, None, None)})
+        return cls({None: (selection, None, None, 0.0)})
 
     def _entry(self, domain):
         return self._grids.get(int(domain), self._grids.get(None))
@@ -510,10 +520,10 @@ class StateFrames:
         entry = self._entry(domain)
         if entry is None:
             return True
-        selection, start, quicklook = entry
+        selection, start, quicklook, rounding = entry
         if quicklook is not None and Path(path).parent.name == "quicklook":
             return carries_state(quicklook)
-        return carries_state(selection, _lead_seconds(valid_time, Path(path), start))
+        return carries_state(selection, _lead_seconds(valid_time, Path(path), start), rounding)
 
     def describe(self, domain) -> str:
         """The cadence of the frames that do, in words, for the one line that says it."""
@@ -541,12 +551,23 @@ def sounding_frame(*, state=None, streamed_fields=None, metadata=None, extra=Non
     """One member frame cut to :data:`SOUNDING_FIELDS`, host float32, from what the ordinary history writer would
     have written: a streamed domain's history fields, else the resident state's own frame
     (:func:`woof.io.wrfout.state_frame` with the diagnostic pressure, the writer's call), plus the grid metadata.
-    ``extra``: 2-D planes the frame carries as they are (the ensemble's winter totals, :data:`WINTER_TOTALS`)."""
+    ``extra``: 2-D planes the frame carries as they are (the ensemble's winter totals, :data:`WINTER_TOTALS`, and the
+    member's composite reflectivity, ``REFC``). THE BREAKAGE ``REFC`` CLOSES: the resident state's frame holds no echo
+    (the caller has it apart), so no resident member's store had one and an ensemble's point forecast could never say
+    "thunderstorm": 0 of 22,829 stormy member hours of a ten-member run over Oklahoma (22 Dec 2026). A frame that
+    carries the echo volume keeps the volume alone."""
     if streamed_fields is not None:
         source = {str(k).upper(): v for k, v in dict(streamed_fields).items()}
     else:
         from woof.io.wrfout import state_frame
         source = state_frame(state, include_diagnostic_pressure=True)
+        # The rain that fell, as a streamed member's fields already hold it (batch_product_output). THE BREAKAGE: the
+        # frame keeps no counter, so with bucket_mm on a resident member's point rain was what its buckets still held.
+        from woof.core.bucket_totals import MM, size_of, whole
+        for name, counter in MM.items():
+            counts = state.existing_scratch(counter.lower()) if size_of(state) is not None else None
+            if source.get(name) is not None and counts is not None:
+                source[name] = whole(_host(source[name]), _host(counts), size_of(state))
     for name, value in (metadata or {}).items():
         source.setdefault(str(name).upper(), value)
     frame = {}
@@ -561,13 +582,14 @@ def sounding_frame(*, state=None, streamed_fields=None, metadata=None, extra=Non
         raise ValueError(f"member frame has no {', '.join(missing)} for a column store")
     shape = tuple(frame["T"].shape[-2:])     # the grid's [ny, nx]
     for name, value in (extra or {}).items():
-        if value is None or str(name).upper() not in WINTER_TOTALS.values():
+        name = str(name).upper()
+        if value is None or name not in (*WINTER_TOTALS.values(), "REFC") or (name == "REFC" and "REFL_10CM" in frame):
             continue
         array = _host(value)
         if array.ndim == 3 and array.shape[0] == 1:
             array = array[0]
         if tuple(array.shape) == shape:
-            frame[str(name).upper()] = array
+            frame[name] = array
     return frame
 
 
@@ -588,8 +610,11 @@ class MemberColumns:
 
     def __init__(self, root, *, end_time=None, minutes: int | None = None, threads: int | None = None,
                  writer: Callable[..., list] | None = None, depth: int = 4, say: Callable[[str], None] | None = None,
-                 timeout: float | None = None, series: Callable[..., list] | None = None):
+                 timeout: float | None = None, series: Callable[..., list] | None = None, run_attrs=None):
         self.root = Path(root)
+        #: What the run says about itself (its start and initial data), so a sounding cut from the store is labelled
+        #: as one cut from a history file is.
+        self._attrs = dict(run_attrs or {})
         self.out = self.root / "columns"
         self.frames_dir = self.out / ".frames"
         self._end = end_time
@@ -667,7 +692,7 @@ class MemberColumns:
             from woof.io.netcdf_serialization import NETCDF4_IO_LOCK
             with NETCDF4_IO_LOCK:
                 with WrfoutWriter(path, nx=nx, ny=ny, nz=nz, dx=1000.0, dy=1000.0, title="woof member columns",
-                                  global_attrs={}, field_schema=frame) as w:
+                                  global_attrs=self._attrs, field_schema=frame) as w:
                     w.write_frame(stamp, frame)
             try:
                 rows = self._writer(path, self.out, threads=self._threads, member=member, as_domain=domain)

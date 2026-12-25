@@ -52,6 +52,28 @@ pub const FONT_FAMILY_BOLD: &str = "SpaceGrotesk-Bold";
 /// Add the bundled Space Grotesk fonts (OFL licensed) to an existing
 /// [`egui::FontDefinitions`] — use this when your app builds its own font set
 /// (call it before your own `ctx.set_fonts`).
+thread_local! {
+    static METRIC_UNITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Draw the window's temperature and water readouts in metric units (degrees C, mm) inside `f`, on this thread;
+/// outside it they are the window's default Fahrenheit and inches.
+///
+/// THE BREAKAGE THIS PREVENTS (render-anywhere item 50, 22 Nov 2026): a click sounding at Suva, the Cape, Singapore,
+/// Longyearbyen or Lhasa read MaxT, ConvT, DownT and the surface temperature in F and PWAT in inches while the maps
+/// beside it read C and mm; the window took no setting, so the site had nothing to pass.
+pub fn with_metric_units<R>(metric: bool, f: impl FnOnce() -> R) -> R {
+    let previous = METRIC_UNITS.with(|cell| cell.replace(metric));
+    let out = f();
+    METRIC_UNITS.with(|cell| cell.set(previous));
+    out
+}
+
+/// Whether this thread is drawing metric readouts ([`with_metric_units`]).
+pub fn metric_units() -> bool {
+    METRIC_UNITS.with(|cell| cell.get())
+}
+
 pub fn add_fonts(fonts: &mut egui::FontDefinitions) {
     fonts.font_data.insert(
         "SpaceGrotesk-Regular".to_owned(),

@@ -400,7 +400,7 @@ def test_check_prices_the_streamed_forecast_when_ingest_is_unpriced(
     two halves is what put a resident envelope on a streamed config and
     refused it.
     """
-    config = _config(tmp_path, source="hrrr")
+    config = _config(tmp_path, source="rap")
     rc, payload = _check(capsys, config, "--budget-gib",
                          str(_FITS_STREAMED_GIB))
 
@@ -528,7 +528,15 @@ def test_check_on_a_config_that_does_not_stream_is_byte_identical(
     guards against is a silent drift of a few bytes in a number users
     compare against their card.
     """
-    config = _config(tmp_path, tiles="", source="hrrr", name="resident")
+    # The pins are the strict battery's.  The served outflow edge tables
+    # (f027342571) are planned only outside strict numerics
+    # (lateral_outflow.planned reads numerics.peek()), so a fast mode an
+    # earlier test left fixed in this worker added their 60,767,440 B,
+    # 68,667,207 B with the 1.13 pool margin, to the envelope and the
+    # estimate here (15,977,898,446 read in a mixed-file run on 21 Dec).
+    from woof import numerics
+    monkeypatch.setattr(numerics, "_mode", "strict")
+    config = _config(tmp_path, tiles="", source="rap", name="resident")
     rc, payload = _check(capsys, config, "--budget-gib",
                          str(_FITS_STREAMED_GIB))
 
@@ -627,15 +635,21 @@ def test_check_on_a_config_that_does_not_stream_is_byte_identical(
     # so Morrison's 5,120 B is again the widest frame (-593,264,640 B of
     # reservation) and the workspace is 44,957,696 B, 50,802,197 B with the
     # 1.13 pool margin (16,367,030,073 before).
-    assert payload["peak_envelope_bytes"] == 15824567630
-    assert payload["observed_peak_envelope_bytes"] == 15824567630
+    # cc680677d9 (Morrison takes as many columns a call as 128 MiB of work
+    # arrays hold): the morr_work scratch slot is 134,214,528 B instead of
+    # 59,290,980 B, 74,923,548 B more, 84,663,609 B with the 1.13 pool
+    # margin (15,824,567,630 before).
+    assert payload["peak_envelope_bytes"] == 15909231239
+    assert payload["observed_peak_envelope_bytes"] == 15909231239
     # HN1's four Morrison number tables (above) move the estimate by the
     # same 19,490,240 B (12,387,917,783 before).
     # paper/conus-suite-exact (2.9.11): msfv_inv moves it by the same 1,369,786 B.
     # The NWP diagnostics (above) move it by the same 86,139,900 B.
     # The eclipse planes (above) move it by the same -6,836,500 B.
     # HAILCAST's workspace (above) moves it by the same 50,802,197 B.
-    assert payload["alloc_estimate_bytes"] == 12538883406
+    # Morrison's 128 MiB work arrays (above) move it by the same 84,663,609 B
+    # (12,538,883,406 before).
+    assert payload["alloc_estimate_bytes"] == 12623547015
     # The reserve's 0.03 retention term follows the estimate: A163 moved
     # it by 0.03 x -212,355,128 = -6,370,653 B.
     # The density addition raises its retention reserve by 2,009,931 B, and
@@ -659,7 +673,9 @@ def test_check_on_a_config_that_does_not_stream_is_byte_identical(
     # HAILCAST's frame leaving the stack lowers it by 593,264,640 B and its
     # workspace raises it by 0.03 x 50,802,197 = 1,524,066 B (4,253,591,301
     # before).
-    assert payload["reserve_bytes"] == 3661850727
+    # Morrison's 128 MiB work arrays raise it by 0.03 x 84,663,609 =
+    # 2,539,908 B (3,661,850,727 before).
+    assert payload["reserve_bytes"] == 3664390635
     assert payload["budget_bytes"] == _FITS_STREAMED_GIB * GIB
     assert payload["gates"]["alloc_estimate_le_wddm_budget"] is False
     assert rc == 1
@@ -718,10 +734,10 @@ def test_check_on_a_config_that_does_not_stream_is_byte_identical(
     # change nothing this configuration is charged. The density allocation
     # and its unchanged pool and retention margins remain present in both,
     # as does the priced CLDFRA buffer, and the strict-rim health table.
-    assert old_payload["peak_envelope_bytes"] == 15824567630
-    assert old_payload["observed_peak_envelope_bytes"] == 15824567630
-    assert old_payload["alloc_estimate_bytes"] == 12538883406
-    assert old_payload["reserve_bytes"] == 3661850727
+    assert old_payload["peak_envelope_bytes"] == 15909231239
+    assert old_payload["observed_peak_envelope_bytes"] == 15909231239
+    assert old_payload["alloc_estimate_bytes"] == 12623547015
+    assert old_payload["reserve_bytes"] == 3664390635
     assert old_rc == rc == 1
     assert old_estimate == estimate
     for key in ("peak_envelope_bytes", "observed_peak_envelope_bytes",
@@ -1201,19 +1217,19 @@ def _a44_phases(path):
 
 def test_the_host_admission_counts_the_boundary_series_the_planner_leaves_out(
         tmp_path, a44_worker):
-    """The A44 straddle, at today's priced figures: 14.19 GiB against 14.13."""
+    """The A44 straddle, at today's priced figures: 14.35 GiB against 14.13."""
     _exp, phases = _a44_phases(_a44_config(tmp_path, *_A44_STRADDLE))
     env = phases.streamed
     assert env is not None, "the A44 frame no longer streams"
     # The straddle: the planner's store and arena fit the budget, the
     # whole claim with the boundary series does not.
     assert env.pinned_bytes <= env.host_budget_bytes < env.host_bytes
-    assert f"{env.host_bytes / GIB:.2f}" == "14.19"
+    assert f"{env.host_bytes / GIB:.2f}" == "14.35"
     assert f"{env.host_budget_bytes / GIB:.2f}" == "14.13"
 
     refusal = phases.streamed_host_refusal()
     assert refusal is not None
-    assert "14.19 GiB of host RAM" in refusal
+    assert "14.35 GiB of host RAM" in refusal
     assert "14.13 GiB host budget" in refusal
     assert "lateral-boundary tables" in refusal
 

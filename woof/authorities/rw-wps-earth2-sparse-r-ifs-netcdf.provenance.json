@@ -72,7 +72,8 @@
         "volumetric_soil_moisture",
         "sea_surface_temperature",
         "sea_ice_fraction",
-        "snow_water_equivalent"
+        "snow_water_equivalent",
+        "snow_density"
       ],
       "clock": "source_cycle_analysis_broadcast: donor analysis at the AI initialization, frozen at every lead",
       "grid_alignment": "bilinear_mask_aware_nearest",
@@ -86,7 +87,7 @@
   "donor": {
     "id": "ifs",
     "mapping": "rw-wps-earth2-ifs-donor.mapping.json",
-    "sha256": "4ab9f09a7197013518f485bc613fd8cd49a826647b91de98f2bfd1e1289fcee3",
+    "sha256": "aff5b36bdda29f11afe745a0364600cd0be429d4a9e0caea6f4243b54412442e",
     "clock": "source_cycle_analysis_broadcast",
     "bound_supplements": {
       "seaice": {
@@ -127,7 +128,8 @@
       },
       "specific_humidity": {
         "primary_field": "relative_humidity",
-        "representation": "relative_humidity_percent"
+        "representation": "relative_humidity_percent",
+        "saturation": "ifs_mixed"
       }
     }
   }

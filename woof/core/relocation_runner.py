@@ -222,12 +222,14 @@ class RelocationRunner:
     neither the mechanism nor the policy can invent: the
     ``on_child_built`` preparer that gives a rebuilt child its physics,
     and the model tree the provider watches.  ``staging`` defaults to
-    ``"host"`` -- the production trade -- and is a parameter, not a
-    config key, because it changes memory behaviour and nothing else.
+    ``"auto"``: on the card when it holds a second copy of the child, through
+    host memory when it does not (woof.core.nest_relocation.choose_staging).
+    It is a parameter, not a config key, because it changes memory behaviour
+    and speed and nothing else.
     """
 
     def __init__(self, *, config, schedule, on_child_built,
-                 provider=None, staging: str = "host",
+                 provider=None, staging: str = "auto",
                  reground_descendant=None,
                  receipts_path=None, initializer=None,
                  static_provenance=None, track_writer=None,
@@ -344,7 +346,7 @@ class RelocationRunner:
 
     @classmethod
     def from_experiment(cls, exp, *, schedule, on_child_built,
-                        provider=None, staging: str = "host",
+                        provider=None, staging: str = "auto",
                         receipts_path=None, initializer=None,
                         static_provenance=None, track_writer=None,
                         reground_descendant=None,

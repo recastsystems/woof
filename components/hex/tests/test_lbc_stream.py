@@ -2,11 +2,13 @@ from datetime import datetime, timedelta
 import json
 import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from woof.hex.lbc import LbcInventory, LbcPool
+from woof.hex import lbc_stream
 from woof.hex.lbc_stream import atomic_json, initial_paths, wait_file, file_name, SERIES, READY, FORMAT, sha256
 from test_lbc import write_lbc
 
@@ -178,3 +180,19 @@ def test_relative_boundary_files_survive_native_working_directory(tmp_path, monk
     actual.advance()
     for field in expected._state.fields:
         assert actual.tendency(field).tobytes() == expected.tendency(field).tobytes()
+
+
+@pytest.mark.parametrize("made,said", [(False, "is not a folder"), (True, "holds no boundary files")])
+def test_a_wait_on_a_folder_with_no_boundaries_is_refused(tmp_path, capsys, made, said):
+    """Until 0.7.15 `lbc-wait nosuch` printed an empty list and exit 0: a script that waits was told they were ready."""
+    folder = tmp_path / "lbc"
+    if made:
+        folder.mkdir()
+    assert lbc_stream._lbc_wait(SimpleNamespace(lbc_dir=folder, timeout=1.0)) == 1
+    out = capsys.readouterr()
+    assert said in out.err and not out.out
+    # A folder a foreground lbc run wrote has no schedule, and is returned as it is.
+    folder.mkdir(exist_ok=True)
+    (folder / "lbc.2026-12-20_00.00.00.nc").write_bytes(b"x")
+    assert lbc_stream._lbc_wait(SimpleNamespace(lbc_dir=folder, timeout=1.0)) == 0
+    assert "lbc.2026-12-20_00.00.00.nc" in capsys.readouterr().out

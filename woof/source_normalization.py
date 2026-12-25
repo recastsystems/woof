@@ -1059,6 +1059,14 @@ def _check_wps_time_coverage(spec: NormalizationSpec, path: Path,
                 f"bracket {label}={value}")
 
 
+def _field_sources(args) -> dict:
+    """What the profile's composition borrows from other sources, by binding name."""
+    path = getattr(args, "composition", None)
+    if path is None:
+        return {}
+    return json.loads(Path(path).read_text(encoding="utf-8")).get("field_sources") or {}
+
+
 def normalize_namespace(spec: NormalizationSpec, args) -> dict[str, object]:
     """Source front-door hook, after input-list expansion and before authoring."""
 
@@ -1074,7 +1082,12 @@ def normalize_namespace(spec: NormalizationSpec, args) -> dict[str, object]:
             f"{list(terrain_names)}")
     # The supplement must be the terrain object travelling in this inventory.
     expected_terrain = next(o.path for o in objects if o.field == terrain_names[0])
-    bindings = getattr(args, "supplement", ()) or ()
+    # A field the composition borrows from another source (the GFS sea ice of
+    # an ICON-EU start) travels beside it and is not normalized.
+    supplied = [str(value) for value in getattr(args, "supplement", ()) or ()]
+    borrowed_roles = {row["data_role"] for row in _field_sources(args).values()}
+    borrowed = [value for value in supplied if value.partition("=")[0] in borrowed_roles]
+    bindings = [value for value in supplied if value not in borrowed]
     if len(bindings) != 1:
         raise ValueError(
             f"{spec.source_id} expects exactly its native "
@@ -1114,13 +1127,15 @@ def normalize_namespace(spec: NormalizationSpec, args) -> dict[str, object]:
     args.input_list = input_list
     terrain = directory / "fields" / next(
         o.output_name for o in objects if o.field == terrain_names[0])
-    args.supplement = [f"{terrain_role}={terrain}"]
+    args.supplement = [f"{terrain_role}={terrain}", *borrowed]
     # The same declared role the profile binds, holding the same document
     # plus this stage's receipt: every raw input hash, the converter identity,
     # the plan, the target geometry and the normalized output inventory.  The
     # ordinary authoring path seals it like any other provenance row.
     args.provenance = [
-        f"{spec.roles['provenance']}={directory / 'provenance.json'}"]
+        f"{spec.roles['provenance']}={directory / 'provenance.json'}",
+        *(value for value in map(str, getattr(args, "provenance", ()) or ())
+          if value.partition("=")[0] != spec.roles["provenance"])]
     result.update(output_count=len(normalized),
                   provenance=str(directory / "provenance.json"))
     return result

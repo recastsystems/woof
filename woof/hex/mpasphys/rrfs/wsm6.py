@@ -67,6 +67,7 @@ def radar_kernel(device, header, nz):
 
 def cuda_entry(call):
     from ...rkind_libm import wsm6_device_math_header
+    from ..driver_v842 import slot_corrections
     p = call.pools
     header = wsm6_device_math_header()
     options = dict(p['options'])
@@ -74,4 +75,8 @@ def cuda_entry(call):
         theta = p['fields']['theta_m']
         options['radar_kernel'] = radar_kernel(theta.device.id, header, theta.shape[0])
         options['relhum_kernel'] = relative_humidity_kernel(theta.device.id)
-    return shared.step(p['fields'], p['constants'], device_math_header=header, **options)
+    # THE BREAKAGE THIS PREVENTS: the corrections of the call were dropped here, so a run named WB3 and WB5 on its
+    # record and stepped WSM6 without them.
+    corrections = slot_corrections(call, shared.CORRECT_MODE_SOURCE)
+    return shared.step(p['fields'], p['constants'], device_math_header=header, radar_1km=shared.samples_1km(call),
+                       **options, **({'corrections': corrections} if corrections else {}))

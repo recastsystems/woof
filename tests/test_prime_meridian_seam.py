@@ -1,10 +1,12 @@
 """A global source crop is a ring, and its cut must not land on the target.
 
-`Area.as_nomads` (woof/fetch.py:348-362) cannot express a box that crosses
-the source's own 0/360 origin as one ``0 <= left < right <= 360`` subregion,
-so it widens such a box to the whole longitude band.  The decode then hands
-back 1440 columns running 0.00 .. 359.75 -- a ring stored as a finite array
-with an artificial cut at longitude 0.  Every consumer treats that cut as
+A whole-band request (a box spanning the globe, or any global source read
+whole) decodes to 1440 columns running 0.00 .. 359.75 -- a ring stored as a
+finite array with an artificial cut at longitude 0.  Until 21 Dec 2026
+`Area.as_nomads` widened every box over 0 degrees to that band; it now asks
+for the box with a signed west edge, so those domains get a regional crop
+(`test_a_domain_over_zero_degrees_gets_its_own_box`), and the ring tests below
+read an explicit whole band.  Every consumer treats that cut as
 the edge of the world, so a domain straddling longitude 0 (the UK, Iberia,
 West Africa, Svalbard) had target points in the one cell that the array does
 not contain.  The antimeridian never had the problem: that crop is a genuine
@@ -40,6 +42,11 @@ def _nomads_axis(area: Area, dx: float = DX_DEG):
     nx = columns if (left, right) == (0.0, 360.0) else columns + 1
     start = (left + 180.0) % 360.0 - 180.0
     return start + np.arange(nx, dtype=np.float64) * dx
+
+
+def _ring() -> np.ndarray:
+    """The 1440 columns a whole-band request decodes to."""
+    return np.arange(1440, dtype=np.float64) * DX_DEG
 
 
 def _domain(centre_lat: float, centre_lon: float, nx: int = 86, ny: int = 68,
@@ -112,9 +119,9 @@ def test_every_sweep_domain_maps_onto_its_source(centre_lon):
 
 @pytest.mark.parametrize("centre_lon", _SWEEP_CROSSING)
 def test_negative_control_unoriented_source_still_refuses(centre_lon):
-    """Without the re-cut the same domains fail, exactly as reported."""
+    """Without the re-cut the same domains fail on a whole band, exactly as reported."""
     grid = _domain(40.0, centre_lon)
-    longitude = _nomads_axis(_fetch_area(grid))
+    longitude = _ring()
     latitude = np.arange(21.0, 59.0 + 0.5 * DX_DEG, DX_DEG)
     with pytest.raises(ValueError, match="fall outside the source grid"):
         _map(grid, _snapshot(longitude, latitude))
@@ -122,7 +129,7 @@ def test_negative_control_unoriented_source_still_refuses(centre_lon):
 
 def test_refusal_names_the_point_and_the_source_span():
     grid = _domain(40.0, 0.0)
-    longitude = _nomads_axis(_fetch_area(grid))
+    longitude = _ring()
     latitude = np.arange(21.0, 59.0 + 0.5 * DX_DEG, DX_DEG)
     with pytest.raises(ValueError) as caught:
         _map(grid, _snapshot(longitude, latitude))
@@ -156,7 +163,7 @@ def test_a_ring_whose_cut_is_clear_of_the_target_is_left_alone(centre_lon):
     did not need rotating must not be rotated.  These six sweep domains have
     whole-band crops but do not straddle the cut."""
     grid = _domain(40.0, centre_lon)
-    longitude = _nomads_axis(_fetch_area(grid))
+    longitude = _ring()
     latitude = np.arange(21.0, 59.0 + 0.5 * DX_DEG, DX_DEG)
     snapshot = _snapshot(longitude, latitude)
     assert global_longitude_period_columns(longitude) == 1440
@@ -202,9 +209,22 @@ def test_global_axis_is_recognised_and_regional_axis_is_not():
         np.arange(-27.5, 15.5 + 0.5 * DX_DEG, DX_DEG)) is None
 
 
-def test_reorientation_keeps_the_axis_uniform_and_increasing():
+def test_a_domain_over_zero_degrees_gets_its_own_box():
+    """London's domain: a regional crop over 0 degrees that maps with no re-cut, not the 1440-column band."""
     grid = _domain(51.5, -0.12)
     longitude = _nomads_axis(_fetch_area(grid))
+    assert longitude.size < 1440 and longitude[0] < 0.0 < longitude[-1]
+    assert global_longitude_period_columns(longitude) is None
+    latitude = np.arange(30.0, 70.0 + 0.5 * DX_DEG, DX_DEG)
+    snapshot = _snapshot(longitude, latitude)
+    assert orient_global_source_longitudes(snapshot, grid.latlon_mass()[1]) is snapshot
+    y, x = _map(grid, snapshot)
+    assert int(np.floor(x).min()) - 1 >= 0 and int(np.floor(x).max()) + 2 < longitude.size
+
+
+def test_reorientation_keeps_the_axis_uniform_and_increasing():
+    grid = _domain(51.5, -0.12)
+    longitude = _ring()
     latitude = np.arange(30.0, 70.0 + 0.5 * DX_DEG, DX_DEG)
     oriented = orient_global_source_longitudes(
         _snapshot(longitude, latitude), grid.latlon_mass()[1])

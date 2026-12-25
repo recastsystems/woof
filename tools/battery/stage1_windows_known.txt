@@ -46,7 +46,6 @@ tests/test_downscale_cli.py::test_the_review_refuses_a_child_clock_that_is_not_w
 tests/test_downscale_cli.py::test_the_plan_says_which_products_the_child_will_be_drawn_as | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
 tests/test_downscale_cli.py::test_a_finished_child_is_rendered_once_into_png_beside_its_frames | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
 tests/test_downscale_cli.py::test_render_products_none_draws_nothing_and_says_nothing | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
-tests/test_downscale_cli.py::test_a_requested_product_set_that_drew_nothing_is_a_refusal | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
 tests/test_downscale_cli.py::test_the_door_hands_the_runner_the_spec_it_resolved | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
 tests/test_downscale_cli.py::test_a_storeless_term_is_dropped_at_this_door_and_the_rest_is_kept | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
 tests/test_downscale_cli.py::test_the_early_render_leaves_the_picture_tree_and_nothing_else | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
@@ -54,7 +53,6 @@ tests/test_downscale_cli.py::test_a_child_that_did_not_pass_keeps_its_pictures |
 tests/test_downscale_cli.py::test_a_child_that_stopped_mid_run_keeps_its_pictures | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
 tests/test_downscale_cli.py::test_a_child_driven_non_finite_keeps_its_pictures_and_says_so_in_its_report | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
 tests/test_downscale_cli.py::test_a_stopped_child_is_sent_back_to_the_door_that_makes_one | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
-tests/test_downscale_cli.py::test_a_render_stage_that_exited_nonzero_is_this_doors_refusal | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
 tests/test_downscale_cli.py::test_the_point_route_derives_the_same_child_from_a_positive_longitude | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
 tests/test_companion_domains_route_companions.py::test_a_nest_output_edit_leaves_a_candidate_the_route_can_read | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
 tests/test_companion_domains_route_companions.py::test_a_root_output_edit_leaves_the_same_complete_candidate | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
@@ -181,13 +179,79 @@ tests/test_roster_pool.py::test_the_member_list_reads_folders_with_records_and_r
 tests/test_roster_pool.py::test_pooled_members_on_two_lattices_are_refused | needs netcdf-writer (writes the members' frames), which the Windows cpu job does not build
 tests/test_roster_pool.py::test_an_hour_not_every_member_holds_is_refused_by_name | needs netcdf-writer (writes the members' frames), which the Windows cpu job does not build
 tests/test_roster_pool.py::test_stamps_and_keys_name_a_member_by_its_id_and_label_not_its_place | needs netcdf-writer (writes the members' frames), which the Windows cpu job does not build
-tests/test_roster_pool.py::test_neighbourhood_chances_are_refused_by_name_without_a_card | needs netcdf-writer (writes the members' frames), which the Windows cpu job does not build
 tests/test_roster_pool.py::test_the_family_door_reads_a_frames_own_reflectivity | needs netcdf-writer (writes the members' frames), which the Windows cpu job does not build
 tests/test_roster_door.py::test_after_the_run_each_row_is_filed_with_its_pool_and_record | needs netcdf-writer (writes the members' frames), which the Windows cpu job does not build
-tests/test_resume.py::test_cli_resume_refuses_a_blown_up_child_that_recorded_no_config | needs CuPy (woof resume refuses without it before it reads the run folder), which the Windows cpu job does not install
-tests/test_cli_refusals_289.py::test_D13_prepared_resume_names_the_correct_door[True] | needs CuPy (woof resume refuses without it before it reads the configuration), which the Windows cpu job does not install
-tests/test_cli_refusals_289.py::test_D13_prepared_resume_names_the_correct_door[False] | needs CuPy (woof resume refuses without it before it reads the configuration), which the Windows cpu job does not install
 tests/test_single_domain_dfi.py::test_a_filter_phase_keeps_the_seeded_leaf_area[True] | needs CuPy (woof.core.dycore has no forward step without it), which the Windows cpu job does not install
 tests/test_single_domain_dfi.py::test_a_filter_phase_keeps_the_seeded_leaf_area[False] | needs CuPy (woof.core.dycore has no forward step without it), which the Windows cpu job does not install
-tests/test_dfi_selector_doors.py::test_each_command_refuses_the_vapour_transports_before_it_fetches_or_writes[run-2] | needs CuPy (woof run refuses without it before it reads the configuration), which the Windows cpu job does not install
-tests/test_dfi_selector_doors.py::test_each_command_refuses_the_vapour_transports_before_it_fetches_or_writes[run-3] | needs CuPy (woof run refuses without it before it reads the configuration), which the Windows cpu job does not install
+#
+# 3.0.20: new tests, and tests renamed since 3.0.19, that need an artifact or CuPy (the first whole run of this job on 23 Dec 2026).
+tests/test_downscale_cli.py::test_a_childs_inherited_coast_is_where_the_parents_coast_is[2] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_a_childs_inherited_coast_is_where_the_parents_coast_is[3] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_a_childs_inherited_coast_is_where_the_parents_coast_is[4] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_a_childs_inherited_coast_is_where_the_parents_coast_is[5] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_a_finished_child_that_drew_nothing_succeeds_and_names_the_maps | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_a_render_stage_that_exited_nonzero_leaves_a_finished_child_a_success | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_sase.py::test_sase_e_cap_stats_closed_form_and_rejections | needs CuPy, which the Windows cpu job does not install
+tests/test_offline_child.py::test_a_childs_longitudes_cross_the_date_line_with_its_parents[180.0] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_offline_child.py::test_a_childs_longitudes_cross_the_date_line_with_its_parents[-97.0] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_precipitation_buckets.py::test_every_file_reader_adds_the_emptied_buckets_back[read_observation_scores] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_precipitation_buckets.py::test_every_file_reader_adds_the_emptied_buckets_back[read_family] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_precipitation_buckets.py::test_every_file_reader_adds_the_emptied_buckets_back[read_moving_window] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_precipitation_buckets.py::test_every_file_reader_adds_the_emptied_buckets_back[read_ensemble_map] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_precipitation_buckets.py::test_a_run_without_buckets_reads_as_before[read_observation_scores] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_precipitation_buckets.py::test_a_run_without_buckets_reads_as_before[read_family] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_precipitation_buckets.py::test_a_run_without_buckets_reads_as_before[read_moving_window] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_precipitation_buckets.py::test_a_run_without_buckets_reads_as_before[read_ensemble_map] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_precipitation_buckets.py::test_an_emptied_bucket_of_unknown_size_is_refused[read_observation_scores] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_precipitation_buckets.py::test_an_emptied_bucket_of_unknown_size_is_refused[read_family] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_precipitation_buckets.py::test_an_emptied_bucket_of_unknown_size_is_refused[read_moving_window] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_precipitation_buckets.py::test_an_emptied_bucket_of_unknown_size_is_refused[read_ensemble_map] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_sase.py::test_sase_surface_e_stats_bins_ratio_and_boundary_exclusion | needs CuPy, which the Windows cpu job does not install
+tests/test_sase.py::test_sase_surface_e_stats_rejects_bad_shapes_and_width | needs CuPy, which the Windows cpu job does not install
+tests/test_health_integer_policy.py::test_removing_the_plume_top_policy_restores_the_launch_failure | needs CuPy, which the Windows cpu job does not install
+tests/test_health_integer_policy.py::test_the_mynn_inventory_really_does_publish_an_int32_plume_top | needs CuPy, which the Windows cpu job does not install
+tests/test_health_integer_policy.py::test_the_routed_cross_product_is_the_size_it_was_measured_at | needs CuPy, which the Windows cpu job does not install
+tests/test_health_integer_policy.py::test_every_routed_combination_classifies_or_is_a_recorded_blocker | needs CuPy, which the Windows cpu job does not install
+tests/test_health_integer_policy.py::test_the_mynn_five_five_suite_is_no_longer_a_blocker | needs CuPy, which the Windows cpu job does not install
+tests/test_health_integer_policy.py::test_the_plume_top_cap_is_the_wrf_clamp_not_the_kpbl_cap | needs CuPy, which the Windows cpu job does not install
+tests/test_health_integer_policy.py::test_the_cap_admits_the_top_level_the_port_can_write | needs CuPy, which the Windows cpu job does not install
+tests/test_health_integer_policy.py::test_the_noahmp_suite_is_no_longer_a_blocker | needs CuPy, which the Windows cpu job does not install
+tests/test_health_integer_policy.py::test_removing_a_noahmp_policy_restores_the_launch_failure[surface.isnowxy] | needs CuPy, which the Windows cpu job does not install
+tests/test_health_integer_policy.py::test_removing_a_noahmp_policy_restores_the_launch_failure[surface.pgsxy] | needs CuPy, which the Windows cpu job does not install
+tests/test_health_integer_policy.py::test_the_noahmp_inventory_really_does_publish_both_int32_fields | needs CuPy, which the Windows cpu job does not install
+tests/test_health_integer_policy.py::test_the_snow_index_bound_is_negative_and_matches_the_port | needs CuPy, which the Windows cpu job does not install
+tests/test_health_integer_policy.py::test_the_snow_index_bound_admits_every_value_a_writer_can_produce | needs CuPy, which the Windows cpu job does not install
+tests/test_health_integer_policy.py::test_the_growth_stage_bound_admits_every_stage_growing_gdd_assigns | needs CuPy, which the Windows cpu job does not install
+tests/test_sase.py::test_s3_9e_device_graph_is_bitwise_identical_on_host | needs CuPy, which the Windows cpu job does not install
+tests/test_sase.py::test_s3_9e_device_graph_single_level_and_zero_ustar | needs CuPy, which the Windows cpu job does not install
+tests/test_sase.py::test_s3_9e_dual_probe_host_mode_and_fail_loud | needs CuPy, which the Windows cpu job does not install
+tests/test_nest_edge_wind_position.py::test_offline_first_boundary_frame_is_the_start_state[fast] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_nest_edge_wind_position.py::test_offline_first_boundary_frame_is_the_start_state[strict] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_roster_pool.py::test_a_set_with_a_member_missing_keeps_every_other_members_name | needs netcdf-writer, which the Windows cpu job does not build
+tests/test_roster_pool.py::test_named_distances_need_a_card_only_with_a_renderer_that_cannot_make_them | needs netcdf-writer, which the Windows cpu job does not build
+tests/test_roster_pool.py::test_ice_from_before_the_products_start_is_not_in_an_earlier_members_ice | needs netcdf-writer, which the Windows cpu job does not build
+tests/test_static_source_soil_cells.py::test_the_block_is_read_and_held_to_its_pin | needs static_fields, which the Windows cpu job does not build
+tests/test_live_columns.py::test_a_go_run_names_an_hour_without_a_sounding_and_succeeds | needs rw_soundings, which the Windows cpu job does not build
+tests/test_live_columns.py::test_a_forced_restart_rewrites_the_rewound_hours_and_waits_for_the_frame_in_hand | needs rw_soundings, which the Windows cpu job does not build
+tests/test_live_columns.py::test_a_plain_go_run_owns_its_store_when_nobody_hosts_it | needs rw_soundings, which the Windows cpu job does not build
+tests/test_resume_ensemble.py::test_resume_continues_every_member_of_the_ensemble[the run folder] | needs CuPy, which the Windows cpu job does not install
+tests/test_shinhong_composed_tke_guard.py::test_repair_replaces_only_non_finite_passenger_values | needs CuPy, which the Windows cpu job does not install
+tests/test_shinhong_composed_tke_guard.py::test_repair_is_the_identity_on_finite_passengers | needs CuPy, which the Windows cpu job does not install
+tests/test_resume_ensemble.py::test_resume_continues_every_member_of_the_ensemble[the case folder] | needs CuPy, which the Windows cpu job does not install
+tests/test_resume_ensemble.py::test_resume_continues_every_member_of_the_ensemble[nothing] | needs CuPy, which the Windows cpu job does not install
+tests/test_resume_ensemble.py::test_a_finished_ensemble_is_left_alone_and_the_newest_unfinished_one_continues | needs CuPy, which the Windows cpu job does not install
+tests/test_resume_ensemble.py::test_a_recipe_run_without_a_seal_says_what_resume_looks_for | needs CuPy, which the Windows cpu job does not install
+tests/test_member_session_door.py::test_the_in_memory_continuation_is_the_cycling_restart_word_for_word[spread] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_member_session_door.py::test_the_in_memory_continuation_is_the_cycling_restart_word_for_word[at-once] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_member_session_door.py::test_an_in_memory_continuation_off_its_instant_or_with_a_restart_is_refused | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_member_session_door.py::test_a_window_is_retired_at_its_end_whole_and_the_next_attaches | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_member_session_door.py::test_a_window_retired_unfinished_fails_the_door_g10_check | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_member_session_door.py::test_an_in_memory_plan_applies_the_words_the_split_file_holds | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_shinhong_entry_floor.py::test_driver_heals_degenerate_entry_before_launch | needs CuPy, which the Windows cpu job does not install
+tests/test_shinhong_entry_floor.py::test_driver_healthy_entry_is_untouched_and_silent | needs CuPy, which the Windows cpu job does not install
+tests/test_fire_danger_command.py::test_a_forecast_folder_becomes_indices_maps_and_a_state_the_next_one_goes_on_from | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_fire_danger_command.py::test_what_cannot_be_read_is_named | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_fire_danger_command.py::test_the_card_is_used_where_the_compiler_is_only_in_site_packages | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_history_clock_stamp.py::test_the_written_file_says_2740_steps_of_24_s | needs netcdf-writer, which the Windows cpu job does not build
+tests/test_twentycrv3_member_snow.py::test_the_files_are_the_archives_product | needs gpuwm_mapped_engine, which the Windows cpu job does not build
+tests/test_twentycrv3_member_snow.py::test_a_member_start_has_the_snow_of_its_own_files | needs gpuwm_mapped_engine, which the Windows cpu job does not build

@@ -209,7 +209,7 @@ fn windowed_render_request_uses_modern_map_chrome() {
     assert_eq!(render_request.supersample_factor, 1);
     assert_eq!(
         render_request.subtitle_left.as_deref(),
-        Some("Init 04/24 22Z | F001 | Valid 04/24 23Z | HRRR")
+        Some("Init 24 Apr 22Z | F001 | Valid Fri 24 Apr 2026 23Z | HRRR")
     );
     assert_eq!(
         render_request.subtitle_right.as_deref(),
@@ -475,7 +475,7 @@ fn windowed_render_request_labels_fixed_window_instead_of_requested_end_hour() {
 
     assert_eq!(
         render_request.subtitle_left.as_deref(),
-        Some("Init 04/24 00Z | F025-F048 | Valid 04/26 00Z | HRRR")
+        Some("Init 24 Apr 00Z | F025-F048 | Valid Sun 26 Apr 2026 00Z | HRRR")
     );
     assert_eq!(
         render_request.subtitle_right.as_deref(),
@@ -590,4 +590,47 @@ fn full_longitude_envelope_keeps_windowed_grid_uncropped() {
     let narrow = (179.0, -179.0, -22.0, 82.0);
     assert!(point_in_geographic_bounds(179.99, 37.0, narrow));
     assert!(!point_in_geographic_bounds(-92.0, 37.0, narrow));
+}
+
+/// A window is drawn in the unit system of its view: a view outside the United States reads its 1 h precipitation in
+/// millimetres on the run total's own classes and colours, one inside it in inches; a day's highest temperature takes the
+/// hourly map's degrees. Fails before: every window was in inches and every 2 m window in degrees C.
+#[test]
+fn a_window_takes_the_unit_system_of_its_view() {
+    use crate::plot_design::{UnitSystem, enter_unit_system};
+    use crate::windowed_decoder::windowed_product_scale;
+    let shape = rustwx_core::GridShape::new(2, 2).unwrap();
+    let grid = rustwx_core::LatLonGrid::new(shape, vec![50.0, 50.0, 51.0, 51.0], vec![5.0, 6.0, 5.0, 6.0]).unwrap();
+    let field = |units: &str, value: f32| {
+        rustwx_core::Field2D::new(rustwx_core::ProductKey::named("window"), units, grid.clone(), vec![value; 4]).unwrap()
+    };
+    let drawn = |product, units: &str, value: f32, system| {
+        let _units = enter_unit_system(system);
+        let (field, scale) = in_the_maps_units(product, &field(units, value), &windowed_product_scale(product));
+        (field.units.clone(), field.values[0], scale.resolved_discrete())
+    };
+    let rain = HrrrWindowedProduct::Qpf1h;
+    let (units, value, metric) = drawn(rain, "in", 1.0, UnitSystem::Metric);
+    assert_eq!(units, "mm");
+    assert!((value - 25.4).abs() < 1.0e-4);
+    let (_, _, total) = drawn(HrrrWindowedProduct::QpfTotal, "in", 1.0, UnitSystem::Metric);
+    assert_eq!(&metric.levels[..], &total.levels[..metric.levels.len()], "one amount, one class");
+    assert_eq!(&metric.colors[..], &total.colors[..metric.colors.len()], "one amount, one colour");
+    assert_eq!(metric.levels.last(), Some(&75.0), "cut where the inch scale is, at 3 in");
+    let (units, value, inches) = drawn(rain, "in", 1.0, UnitSystem::Us);
+    assert_eq!((units.as_str(), value), ("in", 1.0));
+    assert_eq!(inches, windowed_product_scale(rain).resolved_discrete());
+    let high = HrrrWindowedProduct::Temp2m0to24hMax;
+    assert_eq!(drawn(high, "degC", 20.0, UnitSystem::Metric).0, "degC");
+    let (units, value, us) = drawn(high, "degC", 20.0, UnitSystem::Us);
+    assert_eq!(units, "degF");
+    assert!((value - 68.0).abs() < 1.0e-3);
+    assert_eq!(us.levels.last(), Some(&120.0), "the hourly map's ladder");
+    let (units, value, _) = drawn(HrrrWindowedProduct::Temp2m0to24hRange, "degC", 10.0, UnitSystem::Us);
+    assert_eq!(units, "degF");
+    assert!((value - 18.0).abs() < 1.0e-3, "a range has no zero offset");
+    // Wind and rotation read the same everywhere.
+    for (product, unit) in [(HrrrWindowedProduct::Wind10m1hMax, "kt"), (HrrrWindowedProduct::Uh25km1h, "m^2/s^2")] {
+        assert_eq!(drawn(product, unit, 30.0, UnitSystem::Metric).1, 30.0);
+    }
 }

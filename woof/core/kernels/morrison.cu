@@ -311,7 +311,18 @@ extern "C" __global__ void mo_process(
     float qvi = FDIV(eis * MO_EP_2, pres - eis);
     float qvqvs = FDIV(qv3d, qvs);
     float qvqvsi = FDIV(qv3d, qvi);
+#ifdef MORR_DRY_DENSITY
+    // Mixing ratios are per kg of dry air, so a layer holds rho_d q dz of
+    // water, and rho_d = p/(Rd T (1 + (Rv/Rd) qv)) is the density of the fall
+    // fluxes and of every content per cubic metre (WRF's Thompson scheme and
+    // this file's radar operator take the same one).  WRF's RHO = PRES/(R*T3D)
+    // (:1325) is 1 + 1.61 qv too large, by a different factor in every layer
+    // the water falls through, so the rain at the ground and the water the
+    // column gave up disagree.  Fast numerics only; strict keeps WRF's.
+    const float rho = FDIV(pres, (t3d * MO_R) * (1.0f + RVOVRD * qv3d));
+#else
     const float rho = FDIV(pres, t3d * MO_R);
+#endif
 
     // :1332-1343 cumulus-detrained number.
     if (has_cu) {
@@ -892,6 +903,26 @@ extern "C" __global__ void mo_process(
                     // Re-evaluate the positive factors in double, keep the
                     // mass rate wide until the cloud donor budget below.
                     mnuccc_overflow = true;
+#ifdef GPUWM_W64_DEFINED
+                    // The binary32 form of this unit has no wider word: each
+                    // rate is one exponent, held at exp(40), which is above
+                    // any donor.
+                    const float cold = 273.15f - t3d;
+                    const float ldist = gfk_log(cdist1), llam = gfk_log(lamc);
+                    const float lnuc = gfk_log(dap) + (cold * 0.262f - 2.80f)
+                        + gfk_log(1000.0f) + ldist;
+                    mnuccc_wide = gfk_exp(FMIN(40.0f, gfk_log(MO_CONS38) + lnuc
+                            + gfk_log(mo_gamma(pgam + 5.0f)) - llam * 4.0f))
+                        + gfk_exp(FMIN(40.0f, gfk_log(MO_CONS39) + ldist
+                            + cold * MO_AIMM + gfk_log(mo_gamma(pgam + 7.0f))
+                            - llam * 6.0f));
+                    nnuccc_wide = gfk_exp(FMIN(40.0f,
+                            gfk_log(6.283185482025146484375f) + lnuc
+                            + gfk_log(mo_gamma(pgam + 2.0f)) - llam))
+                        + gfk_exp(FMIN(40.0f, gfk_log(MO_CONS40) + ldist
+                            + cold * MO_AIMM + gfk_log(mo_gamma(pgam + 4.0f))
+                            - llam * 3.0f));
+#else
                     const double dist = (double)cdist1;
                     const double lam = (double)lamc;
                     const double nuclei = glibc_exp((double)((273.15f - t3d)
@@ -907,6 +938,7 @@ extern "C" __global__ void mo_process(
                         * dist * mo_gamma(pgam + 2.0f) / lam
                         + (double)MO_CONS40 * dist * mo_gamma(pgam + 4.0f)
                         / glibc_pow(lam, 3.0) * freezing;
+#endif
                     nnuccc = (float)fmin(nnuccc_wide, (double)nc3d / dt);
                     mnuccc = 0.0f;
                 } else
@@ -1123,10 +1155,16 @@ extern "C" __global__ void mo_process(
                     // (WRF :2780-2781).  Keep the rate wide until the rain
                     // donor budget has limited every competing sink.
                     mnuccr_overflow = true;
+#ifdef GPUWM_W64_DEFINED
+                    mnuccr_wide = gfk_exp(FMIN(40.0f, gfk_log(MO_CONS20)
+                        + gfk_log(nr3d) + (273.15f - t3d) * MO_AIMM
+                        - gfk_log(lamr) * 6.0f));
+#else
                     const double lambda3 = (double)lamr * lamr * lamr;
                     mnuccr_wide = (double)MO_CONS20 * nr3d
                         * (glibc_exp((double)((273.15f - t3d) * MO_AIMM)) - 1.0)
                         / lambda3 / lambda3;
+#endif
                     mnuccr = 0.0f;
                 }
 #endif

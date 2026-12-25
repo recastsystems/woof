@@ -40,6 +40,9 @@ tests/test_gfs_hydrometeors_f000.py
 # level holds its input rates. Needs the 5 KB limb table (fetched by its pinned SHA-256). The CPU members are tier 1.
 tests/test_arwen_ngw.py
 
+# The same drag on the MPAS route: the kernel at 16 settings against MPAS's own Fortran, word for word.
+tests/test_ugwp_ngw_v842.py
+
 # Native GPU mixed-layer ocean and thermodynamic sea ice (hexcap-ocean-ice): the device
 # members step the CUDA ocean kernels; the file's CPU members are tier 1.
 tests/test_ocean_mixed_layer.py
@@ -124,7 +127,6 @@ tests/test_p3_seam_ab.py
 # RECORD digest where it records a clone by HEAD, tree and dirty paths, so
 # the executed seam source is named either way.  Any other directory (an
 # unpacked tarball, a copied site-packages) is refused by name.
-tests/test_species_row.py
 tests/test_moist_coefficients_species_row.py
 tests/test_prep_species_row.py
 tests/test_physics_carrier_kernels.py
@@ -143,14 +145,13 @@ tests/test_upper_damping_v841.py
 tests/test_eddy_sponge.py
 
 # MPAS v8.4.2 foundation: NVRTC compile checks (need a CUDA device)
-tests/test_mpasphys_compile_v842.py
 
 # r4-rrfs-physics-driver: pinned fork native witnesses and CUDA replay.
 tests/test_mpasphys_numeric_rrfs.py
 # d2-les: LES whole-module, coupled RK and signed-subnormal native/CUDA replays.
 tests/test_mixing_v842_les_cuda.py
 # o4-diag-cloud-pv-soundings: complete strict-native CUDA diagnostic replay
- tests/test_mpasdiag_v842.py
+tests/test_mpasdiag_v842.py
 # MPAS v8.4.2 complete shortwave module.
 tests/test_mpas_rrtmg_sw_v842.py
 tests/test_mpas_rrtmg_sw_boundaries.py
@@ -175,7 +176,6 @@ tests/test_mpas_oml_native_binding.py
 tests/test_mpasphys_interface_rrfs.py
 
 # r4-rrfs-physics-driver complete real microphysics handoffs
-tests/test_mpasphys_micro_interface_rrfs.py
 
 # complete strict native LW CUDA replay.
 tests/test_mpas_rrtmg_lw_v842.py
@@ -240,7 +240,6 @@ tests/test_fct_horizontal_scale_fusion.py
 
 # NVRTC capture under concurrent rank-thread compiles (fix/hex-strict-kernel-pack): needs cupy's
 # compiler, so it runs where cupy is installed; skipped without it.
-tests/test_nvrtc_capture_threads.py
 
 # Native Icechunk output, exact field readback and atomic snapshots.
 tests/test_icechunk_door_gpu.py
@@ -300,6 +299,11 @@ tests/test_checkpoint_first_frame_v842.py
 # TEMPO correct mode TP7 closes every collection its depletion limiters cut (fix/063-tempo-rain-snow-closure): water and
 # heat per level within 1e-5 for v3.0.3 and v3.2.5, strict and fast; needs a card with CuPy.
 tests/test_tempo_closed_collection_gpu.py
+# Plain TEMPO leaves of a frozen cloud what the exact text leaves (fix/tempo-phase-cleanup): 400,000 clouds from the
+# freezing below -38 C through the last update, v3.0.3 and v3.2.5; needs a card with CuPy.
+tests/test_tempo_step_products_gpu.py
+# The plain WSM6 starts with the exact form's gamma constants (fix/wsm6-ice-trace); needs a card with CuPy.
+tests/test_wsm6_gamma_constants_gpu.py
 # config_tempo_math=mixed: hex's guardrailed TEMPO reflectivity is finite and within 0.01 dBZ of its formula on rain and
 # graupel levels, v3.0.3 and v3.2.5 (fold/076-def-r3; it was NaN on 3 km hrrrv5); needs a card with CuPy.
 tests/test_tempo_mixed_refl_gpu.py
@@ -317,6 +321,7 @@ tests/test_ad_compiled_regional_gpu.py
 # against NumPy, the single build against the double one, no double arithmetic in the single build; with a real
 # regional case (WOOF_HEX_REGIONAL_GRID / _INIT / _CASE), the coupled step and the surface diagnostics in double.
 tests/test_ad_compiled_simplified_physics_gpu.py
+tests/test_ad_reverse_above_64_levels.py
 # --compiled-dycore-kernels hoisted (experimental, opt-in) on the card: binary32-only PTX, the hoisted gradient against
 # the stock one in the card tape and host offload, the primal-read poison test and its bite, the dot test against the
 # stock tangent (WOOF_HEX_COMPILED_GRID / _INIT); and the CPU file members that need CuPy.
@@ -342,7 +347,6 @@ tests/test_livetape_gfsv17_tempo.py
 # or microphysics group by default, the external tendency carries all 13 gfs_v17 tracers, and the compiled Axpy rule
 # is registered. Its device arrays are faked, but it imports the compiled dycore derivative's module, which imports
 # CuPy, so it is collected only where CuPy is installed.
-tests/test_ad_gfs_v17_coupled_cpu.py
 # gfs_v17 adjoint (experimental, opt-in): the coupled window runs the host step after the microphysics (TEMPO rain
 # into the GFS pool the next step reads) chunk by chunk, forward, tangent and adjoint; the engine twin is faked, the
 # arrays are CuPy arrays.
@@ -374,7 +378,6 @@ tests/test_ad_divergence_damping_halo_edges.py
 tests/test_ad_passive_pointer_width.py
 tests/test_ad_external_tendency_rule.py
 # faster gfs_v17 adjoint (record and replay): imports CuPy through woof.hex.ad.compiled.tape
-tests/test_ad_gfs_v17_record_replay.py
 # gfs_v17 adjoint: the interface TKE and the host temperature, rules generated from their forward kernels
 # (the checks without a card run anywhere; the 120 km mesh checks need a card and the mesh, and skip with
 # the reason otherwise).
@@ -412,6 +415,9 @@ tests/test_vorticity_only_fast_gpu.py
 # slot on a card).
 tests/test_rrfs_first_radiation_cloud_gpu.py
 
+# RC2: resolved cloud above the MYNN tropopause reaches the radiation (the real cloudiness slot on a card).
+tests/test_rrfs_resolved_cloud_radiation_gpu.py
+
 # The 59-level split acoustic column solve (fast mode, one-card limited-area default) gives the generic unfused
 # column solve's words for step 1 and later steps, with and without the stage-3 w average.
 tests/test_acoustic_l59_split_gpu.py
@@ -422,3 +428,164 @@ tests/test_ocean_coupled_mevp_fused_brackish.py
 
 # 0.7.8: the Wave-5 fast kernels (WOOF_HEX_FAST_WAVE5) word for word against the kernels they replace (CuPy, a card).
 tests/test_fast_wave5_gpu.py
+
+# 0.7.15: the fast scalar transport of a region on a rank: the reference path's halo rounds, one card's values.
+tests/test_fast_regional_transport_ranks.py
+
+# Card tests that were on no card list: each skipped on the CPU leg and never ran on a card run (tests/test_card_gate.py).
+tests/mpas_mynn_v842/test_mynn_rp7_pressure_thickness.py
+tests/test_ad_compiled_regional_options.py
+tests/test_ad_gfs_v17_door.py
+tests/test_ad_gfs_v17_pinned_tape.py
+tests/test_ad_gfs_v17_stabilised_verdict.py
+tests/test_ad_gfs_v17_tapes_in_turn.py
+# The gfs_v17 adjoint's coupled CPU checks and its record and replay: the code under them imports CuPy at module level.
+tests/test_ad_gfs_v17_coupled_cpu.py
+tests/test_ad_gfs_v17_record_replay.py
+tests/test_ad_packet_links.py
+tests/test_arch_admission.py
+tests/test_arwen_seaice.py
+tests/test_arwen_surface_update.py
+tests/test_column_fields.py
+tests/test_cuda_acoustic_fusion_v841.py
+tests/test_cuda_column_order_v841.py
+tests/test_cuda_regional_transport_flux_fusion.py
+tests/test_cupy_identity.py
+tests/test_deferred_checks_v842.py
+tests/test_device_share_radiation_budget.py
+tests/test_dycore_options_v842.py
+tests/test_dycore_real_columns_v842.py
+tests/test_engine_ice_crossing.py
+tests/test_engine_symbol_ysu_probe.py
+tests/test_fct_regional_inplace.py
+tests/test_fullstep_lts_cuda_monitor.py
+tests/test_fullstep_lts_multi_kernels.py
+tests/test_fullstep_lts_ratio16.py
+tests/test_fullstep_lts_scalars.py
+tests/test_hailcast.py
+tests/test_handover_numbers.py
+tests/test_held_suarez.py
+tests/test_hex_aot.py
+tests/test_hourly_ensemble.py
+tests/test_iau_correct_v842.py
+tests/test_iau_real_columns_v842.py
+tests/test_iau_v842.py
+tests/test_kain_fritsch_v842.py
+tests/test_kim_gwdo_2026.py
+tests/test_lts_extra_history.py
+tests/test_lts_ordered_totals.py
+tests/test_mpas_convective_real_v842.py
+tests/test_mpas_convective_tap_v842.py
+tests/test_mpas_convective_v842.py
+tests/test_mpas_mynn_batched_copies.py
+tests/test_mpas_mynn_dynamic_columns.py
+tests/test_mpas_native_backend.py
+tests/test_mpas_ntiedtke_v842.py
+tests/test_mpas_output_path.py
+tests/test_mpas_q2_mynn_bound.py
+tests/test_mpas_resident_sync_v842.py
+tests/test_mpas_sf_mynn_v842.py
+tests/test_mpas_suite_limited_area.py
+tests/test_mpasphys_diagnostics_v842.py
+tests/test_mpasphys_integration_rrfs.py
+tests/test_mpasphys_numeric_v842.py
+tests/test_mpasphys_wb3_correct_mode_v842.py
+tests/test_native_surface_service_v842.py
+tests/test_nvrtc_reciprocal_rewrite.py
+tests/test_partition_field_halos_v841.py
+tests/test_partition_overlap_v841.py
+tests/test_per_card_modules.py
+tests/test_plain_run_takes_every_fast_part.py
+tests/test_radiation_mcica_seed.py
+tests/test_recentre.py
+tests/test_regional_native_v842.py
+tests/test_regional_native_v842_misc.py
+tests/test_regional_native_v842_module.py
+tests/test_regional_native_v842_real.py
+tests/test_regional_native_v842_tap.py
+tests/test_route_table_rrfs.py
+tests/test_rrfs_scalar_edge.py
+tests/test_rrfs_validate_pass.py
+tests/test_samehost_gf_scope_v841.py
+tests/test_scalar_default_replay.py
+tests/test_seaice_correct_mode_v842.py
+tests/test_sfclay_mm5_v842.py
+tests/test_snapshot_transfer.py
+tests/test_solve_region_checks.py
+tests/test_stable_surface.py
+tests/test_start_options_before_fetch.py
+tests/test_surface_update_v842.py
+tests/test_tc_flux_selection.py
+tests/test_tempo_row.py
+tests/test_torch_bridge.py
+tests/test_uh_rank_order.py
+tests/test_validate_once.py
+tests/test_wave_ordered_reductions.py
+tests/test_wind_reconstruction_refusal.py
+tests/test_ysu_gwdo_v842.py
+# Saved files: the window maxima, the 0-2 km winds and the two-level 1 km reflectivity on a card.
+tests/test_convective_named_quantities.py
+tests/test_interval_maxima.py
+tests/test_reflectivity_1km_sampling.py
+# The strongest 10 m wind of every step: the kernel against the host's maximum (CuPy, a card).
+tests/test_wind_max_gpu.py
+tests/test_convection_fine_cells_v842.py
+tests/test_parcel_fields.py
+tests/test_nudging.py
+# The MYNN surface layers over mixed ground: a column answers the same whichever columns stand beside it (CuPy, a card).
+tests/test_mynnsfc_neighbours.py
+tests/test_gpu_libraries.py
+# Updraft helicity layers on a partitioned region: every band on its own cells (CuPy, a card).
+tests/test_uh_layers_partitions.py
+# The corrections of 22 Dec 2026: water, heat and radiation budgets of the corrected kernels (CuPy, a card).
+tests/test_co2_for_the_date.py
+tests/test_convection_water_dry_mass.py
+tests/test_gf_plume_budget.py
+tests/test_mpasphys_kessler_fallout_v842.py
+tests/test_pbl_budget_correct_mode_v842.py
+tests/test_rrfs_nssl_corrections.py
+tests/test_rrtmg_two_stream_resonance.py
+tests/test_thompson_closed_collection.py
+tests/test_thompson_melting_and_fog.py
+# A class step damps the divergence as the fixed step does; the fill heat of MYNN in the RRFS v2 suites on built columns.
+tests/test_lts_divergence_damping.py
+tests/test_rrfs_v2_suites_fill_heat_gpu.py
+# The slab ocean keeps the heat its surface gives it (CuPy, a card).
+tests/test_oml_heat_budget.py
+# A move in a default forecast's process: the card has the processor's words and stops at the same bound.
+tests/test_moving_default_process.py
+tests/test_moving_near_ground.py
+tests/test_moved_run_by_surface.py
+tests/test_moving_reversal_bound.py
+# Hex's own mixed layer keeps its heat in a default run, and snow cools it (CuPy, a card).
+tests/test_mixed_layer_books.py
+
+# Storm rotation in the sense of the own hemisphere: updraft helicity and storm-relative helicity on a card.
+tests/test_storm_rotation_either_hemisphere.py
+
+# The compiled derivative of tracer transport in clear air (one card test).
+tests/test_ad_compiled_clear_air.py
+tests/test_ad_recorded_clear_air.py
+
+# Smoke's default forms: washout and the two deposition fluxes on a card.
+tests/test_smoke_default_forms.py
+tests/test_start_particle_sizes.py
+tests/test_ice_size_v842.py
+tests/test_start_tempo_sizes.py
+tests/test_hail_stones_v842.py
+tests/test_listed_columns_v841.py
+tests/test_part_ice_open_water.py
+tests/test_mynn_start_cover.py
+tests/test_initial_reflectivity.py
+
+# A hex roster member's hours through woof's own member diagnostics (member_pool): the fields a pooled map reads, the
+# rain windows, and blank ground outside the core. Any CUDA device.
+tests/test_member_pool_gpu.py
+tests/test_stochastic_closure.py
+# Local steps on a region, water in parts at a region's strong steps, and NSSL's first sizes. Any CUDA device.
+tests/test_local_steps_on_a_region.py
+tests/test_local_timestep.py
+tests/test_scalar_substep_region.py
+tests/test_start_nssl_sizes.py
+
+# 0.8.0: a region's transport in parts on the device; the file's other members are tier 1.

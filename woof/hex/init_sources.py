@@ -25,10 +25,12 @@ this path; asking for it refuses with that sentence.
 
 from __future__ import annotations
 
+from .met_names import met_name
 import argparse
 import bz2
 import hashlib
 import json
+import math
 import os
 import queue
 import re
@@ -68,7 +70,9 @@ _ROW_KEYS = {"id", "aliases", "engine_source_id", "display_name", "role", "licen
              "status", "refusal", "sets", "remap", "archive", "posting", "forecast", "surface_series",
              "generation", "attribution", "coverage", "intermediate", "cold_soil", "deep_soil", "upper_air",
              "upper_air_donor", "cycles", "surface_input", "tc_composition", "coverage_window", "coverage_label", "boundaries", "blend",
-             "gfs_v17_start", "label", "ruc_soil_needs_gpuwm", "map_credit"}
+             "gfs_v17_start", "label", "ruc_soil_needs_gpuwm", "ruc_soil_row", "map_credit"}
+#: ``ruc_soil_row``: the row a start with RUC as its land surface is made from in place of this one, whose file has fewer
+#: than four soil layers (:func:`ruc_soil_row`): the same fields with the missing layers from a donor.
 #: ``map_credit``: the credit the start data's licence asks for on every map (``{year}`` the start's year); the door
 #: that starts from the row sets it as ``$WOOF_HEX_SOURCE_CREDIT`` unless the host names one (woof.hex.cli).
 #: ``label``: the short source word a map or sounding names the start by (``REFS``); a row without one is named
@@ -90,7 +94,11 @@ _SURFACE_INPUT_KEYS = {"product_role", "vtable", "map_source", "basis"}
 #: an RTX 4090 host, 2026-10-29, the same publication on the ArWen route): ECMWF's first 0.1-degree cycle, 2026-10-20 06Z,
 #: publishes no soil layers, and a start from it moved the whole download before decode refused for missing
 #: soil.  Both checks run on the table alone, before any byte moves.
-_CYCLES_KEYS = {"first", "refused", "basis", "hours"}
+#: ``low_top``: the cycles ``until`` one (null: every cycle) whose pressure levels end at ``hpa``, and the row that has the air above
+#: (``instead``, or null); read only for a suite that cannot start from such a column (:func:`admit_column_top`). ``woof``, where
+#: woof's table gives a packaged row the air above: the first woof whose table does.
+_CYCLES_KEYS = {"first", "refused", "basis", "hours", "low_top"}
+_CYCLES_LOW_TOP_KEYS = {"until", "hpa", "instead", "basis"}
 _CYCLES_REFUSED_KEYS = {"from", "until", "refusal"}
 # tc_composition: the row's canonical composition for TC inner-core initialization (woof.hex.tc_vortex.composition)
 _TC_COMPOSITION_KEYS = {"profile", "use_spechumd", "in_band_supplement_role", "mapping_fields",
@@ -230,6 +238,11 @@ def validate_row(row: dict[str, Any]) -> None:
         if not isinstance(posting.get("lag_minutes"), (int, float)) or posting["lag_minutes"] < 0:
             _refuse(f"source row {row.get('id')!r}: posting.lag_minutes must be the measured minutes from "
                     "cycle time to the step-0 products answering")
+        rows = posting.get("lead_minutes", [])
+        if (not isinstance(rows, list) or any(len(r) != 2 or r[0] <= 0 or r[1] < posting["lag_minutes"] for r in rows)
+                or [r[0] for r in rows] != sorted({r[0] for r in rows})):
+            _refuse(f"source row {row.get('id')!r}: posting.lead_minutes must be [forecast hour, minutes after the cycle] "
+                    "rows in rising hours, none earlier than the step-0 lag")
     cycles = row.get("cycles")
     if cycles is not None:
         _validate_cycles(row.get("id"), cycles)
@@ -304,6 +317,16 @@ def validate_row(row: dict[str, Any]) -> None:
     for key in ("products", "decode", "first_guess"):
         if not row.get(key):
             _refuse(f"source row {row.get('id')!r} declares no {key}; the path cannot run without it")
+    if row["decode"].get("snow_density") is not None:
+        from .snow_depth import DENSITY_STORES
+        if row["decode"]["snow_density"] not in DENSITY_STORES:
+            _refuse(f"{row['id']}: decode.snow_density {row['decode']['snow_density']!r} is not a store this build "
+                    f"reads ({', '.join(DENSITY_STORES)})")
+    if row["decode"].get("snow_map") is not None:
+        from .seen_snow import MAPS
+        if row["decode"]["snow_map"] not in MAPS:
+            _refuse(f"{row['id']}: decode.snow_map {row['decode']['snow_map']!r} is not a map this build reads "
+                    f"({', '.join(MAPS)})")
     gravity = row["decode"].get("geopotential_gravity")
     if gravity is not None and (type(gravity) not in (int, float) or not 9.7 < gravity < 9.9):
         # Heights read from z are divided by it (heights_from_geopotential): a mistyped value moves every height.
@@ -445,6 +468,8 @@ def validate_row(row: dict[str, Any]) -> None:
                        for f in fields)):
             _refuse(f"{row['id']}: regular NetCDF decode requires name, field and units for each field")
     else:
+        if len(str(decode.get("file_label") or "").encode()) > 32:
+            _refuse(f"{row['id']}: decode.file_label holds at most 32 characters, a WPS record's field")
         for key in ("vtable", "map_source"):
             if not decode.get(key):
                 _refuse(f"{row['id']}: decode.{key} is required; met_intermediate has no default for it")
@@ -475,8 +500,11 @@ def resolve_source(table: dict[str, Any], name: str, accepted_licences=(), *, co
                 _refuse(f"source {row['id']!r} is a global source; the regional door takes a limited-area "
                         "row (`woof hex sources` lists each row's coverage)")
             return row
-    known = ", ".join(row["id"] for row in table["sources"])
-    _refuse(f"no init source is named {name!r}; known: {known}")
+    from difflib import get_close_matches
+    names = {_norm(n): row["id"] for row in table["sources"] for n in (row["id"], *row.get("aliases", ()))}
+    near = list(dict.fromkeys(names[n] for n in get_close_matches(wanted, names, n=4, cutoff=0.6)))
+    _refuse(f"no init source is named {name!r}{'; near it: ' + ', '.join(near) if near else ''}. "
+            "`woof hex sources` lists them all")
     raise AssertionError("unreachable")
 
 
@@ -532,6 +560,36 @@ def require_icon_ruc_engine(source: str | None, suite: str | None, **keywords: A
     message = icon_ruc_refusal(source, suite, **keywords)
     if message:
         _refuse(message)
+
+
+#: What :func:`ruc_soil_row` has printed in this process: a door asks more than once.
+_SAID: set[str] = set()
+
+
+def ruc_soil_row(table: dict[str, Any], row: dict[str, Any], *, suite: str | None = None, profile: str | None = None,
+                 picks: "list[str] | None" = None) -> dict[str, Any]:
+    """The row a run of this physics starts from: ``row``, or its ``ruc_soil_row`` where the land surface is RUC and the
+    row's file has fewer than four soil layers. Called beside ``admit_cycle``, before the mesh and any download.
+
+    THE BREAKAGE THIS PREVENTS (AIFS ensemble and AIFS, 3 km region on hrrrv5, 23 Dec 2026): AIFS publishes soil to 28 cm,
+    two layers. RUC's nine levels are made from four, so the start stopped after ten minutes of mesh and download, although
+    the table had a row of the single AIFS with ECMWF's own soil below 28 cm. A row that names no such row is refused here."""
+    layers = (row.get("first_guess") or {}).get("nfgsoillevels")
+    if layers is None or layers >= 4 or (suite is None and profile is None and not picks):
+        return row
+    from .init_physics import init_selection
+    if init_selection(suite, None, profile=profile, overrides=picks).get("land_surface") != "ruc":
+        return row
+    physics, name = profile or suite or "this physics", row.get("ruc_soil_row")
+    if name is None:
+        _refuse(f"source {row['id']!r} has {layers} soil layers, and the RUC land surface of {physics} is started from four "
+                "that reach 1 m: start from another source, or choose a suite without RUC (convection_permitting)")
+    other = resolve_source(table, name, coverage=row.get("coverage", "global"))
+    line = f"{row['id']} has {layers} soil layers and {physics} needs four: the start is {other['id']}, {other['display_name']}"
+    if line not in _SAID:
+        _SAID.add(line)
+        print(line, file=sys.stderr, flush=True)
+    return other
 
 
 def require_source_licences(row: dict[str, Any], accepted=()) -> None:
@@ -599,6 +657,12 @@ def _validate_cycles(row_id: Any, cycles: Any) -> None:
             or any(type(h) is not int or not 0 <= h <= 23 for h in hours)
             or len(set(hours)) != len(hours)):
         _refuse(f"source row {row_id!r}: cycles.hours must list distinct UTC hours 0-23")
+    low_top = cycles.get("low_top")
+    if low_top is not None:
+        if not isinstance(low_top, dict) or set(low_top) - {"gpuwm"} != _CYCLES_LOW_TOP_KEYS:
+            _refuse(f"source row {row_id!r}: cycles.low_top declares exactly {sorted(_CYCLES_LOW_TOP_KEYS)}")
+        if low_top["until"] is not None:
+            _table_cycle(row_id, "low_top.until", low_top["until"])
     refused = cycles.get("refused", [])
     if not isinstance(refused, list):
         _refuse(f"source row {row_id!r}: cycles.refused must be a list of windows")
@@ -632,6 +696,62 @@ def admit_cycle(row: dict[str, Any], cycle: "Cycle | datetime") -> None:
         if (_table_cycle(row["id"], "from", window["from"]) <= when
                 < _table_cycle(row["id"], "until", window["until"])):
             _refuse(f"source {row['id']!r} cycle {label} {window['refusal']}")
+
+
+def _generated_low_top(row: dict[str, Any]) -> dict[str, Any] | None:
+    """The low top of a row an AI model generates, from the pressure levels its channels name; None with a donor above."""
+    channels = (row.get("generation") or {}).get("channels") or ()
+    levels = [int(name[1:]) for name in channels if name[:1] == "t" and name[1:].isdigit()]
+    if not levels or row.get("upper_air_donor"):
+        return None
+    with_air_above = next((other["id"] for other in load_table()["sources"]
+                           if other.get("generation") and other.get("upper_air_donor")), None)
+    return {"until": None, "hpa": min(levels), "instead": with_air_above}
+
+
+def _engine_puts_no_air_above(row: dict[str, Any]) -> bool:
+    """Whether the installed woof packages this row's source without the air above its top (woof before 3.1)."""
+    try:
+        from woof.source_adapters import get_source_adapter
+        from woof.source_authorities import packaged_composition
+        return "upper_air_donor" not in packaged_composition(get_source_adapter(row["engine_source_id"]).packaged_profile)
+    except Exception:  # noqa: BLE001 - no woof here (a plan on another machine): the row's word stands
+        return False
+
+
+def admit_column_top(row: dict[str, Any], cycle: "Cycle | datetime", suite: str | None) -> None:
+    """Refuse, from the table alone, a cycle whose pressure levels end below the suite's model top.
+
+    THE BREAKAGE THIS PREVENTS (hrrrv5 over France from IFS of 2026-01-15 00Z, 20 Dec 2026): ECMWF's open data ended at
+    50 hPa, about 20 km, until its 2026-05-12 06Z run. hrrrv5's start program does not extrapolate temperature to its
+    25.2 km top, so the start failed after the mesh and the whole download with "temperature extrapolation above the
+    first-guess column top", naming no start that works. Called beside ``admit_cycle``, before any of it.
+
+    The AI models' starts end at 50 hPa in every cycle (their 13 levels), and their rows named no top, so the same
+    failure came after the inference as well. A packaged row whose air above comes from woof's table (``woof``)
+    needs a woof that has it: with 3.0.20 the Alaska HRRR and the NAM stopped there after mesh and download.
+    """
+    low = (row.get("cycles") or {}).get("low_top") or _generated_low_top(row)
+    target = _producer_mass_heights(suite) if low else None
+    if target is None:
+        return
+    # The height of that pressure in the standard atmosphere's cold layer (11 to 20 km, 216.65 K) is within 300 m up to 10 hPa.
+    if 11000.0 + 6341.6 * math.log(226.32 / float(low["hpa"])) >= target[1][-1]:
+        return
+    when = cycle.when if isinstance(cycle, Cycle) else cycle
+    when = when.replace(tzinfo=timezone.utc) if when.tzinfo is None else when.astimezone(timezone.utc)
+    if low["until"] is not None and when >= _table_cycle(row["id"], "low_top.until", low["until"]):
+        if low.get("gpuwm") and _engine_puts_no_air_above(row):
+            _refuse(f"{suite} from source {row['id']!r} needs an engine of gpuwm {low['gpuwm']} or later, which puts GFS's air above the "
+                    f"source's {low['hpa']:g} hPa top (python -m pip install --upgrade recast-woof); "
+                    "or run another suite")
+        return
+    short = (f"source {row['id']!r} cycle {when:%Y-%m-%dT%H} ends at {low['hpa']:g} hPa, below {suite}'s model top "
+             f"({target[1][-1] / 1000:.1f} km), so {suite} cannot start from it; ")
+    if low["until"] is None:
+        _refuse(short + (f"start from --source {low['instead']}, or " if low["instead"] else "") + "run another suite")
+    instead = f"start from --source {low['instead']}, which takes the air above from GFS, or " if low["instead"] else ""
+    _refuse(f"{short}{instead}use a cycle from {low['until']} on, whose levels reach the model top")
 
 
 def _validate_ladders(row_id: str, forecast: dict[str, Any]) -> None:
@@ -2257,8 +2377,8 @@ def decode_generated(row: dict[str, Any], generated: dict[str, Any], cycle: Cycl
                      out_dir: Path, workers: int, accepted=()) -> dict[str, Any]:
     """The existing mapped Rust engine owns NetCDF reads, transforms and WPS writes."""
     global_surface_donor(row, generated, out_dir)
-    met = out_dir / f"MET:{cycle.when.strftime('%Y-%m-%d_%H')}"
-    argv = [sys.executable, "-m", "woof", "source-intermediate",
+    met = out_dir / met_name("MET", cycle.when.strftime('%Y-%m-%d_%H'))
+    argv = [sys.executable, "-m", "woof.hex.packaged_export",
             "--source", row["engine_source_id"], "--profile", generated["profile"],
             "--valid-time", cycle.when.strftime("%Y-%m-%dT%H:%M:%S"),
             "--out", str(met), "--work-dir", str(out_dir / "composition"),
@@ -2275,6 +2395,10 @@ def decode_generated(row: dict[str, Any], generated: dict[str, Any], cycle: Cycl
     if completed.returncode:
         _refuse(f"Rust source composition exited {completed.returncode}; "
                 f"see {out_dir / 'source-intermediate.log'}")
+    # The surface and the soil are the donor analysis's: the file carries the name that donor's own row gives it.
+    donor = (generated.get("donor") or {}).get("id")
+    named = next((other for other in load_table()["sources"] if donor in (other["id"], *other.get("aliases", ()))), {})
+    name_source(met, (named.get("decode") or {}).get("file_label"))
     export = json.loads(met.with_name(met.name + ".receipt.json").read_text())
     return {"argv": argv, "met": str(met), "met_sha256": _sha256_file(met),
             "met_bytes": met.stat().st_size, "export": export}
@@ -2299,6 +2423,30 @@ def met_pmin_for_vertical_spec(path: Path | str | None) -> float | None:
     return INIT_ALL_LEVELS_PMIN_PA if spec.ztop_m > INIT_ALL_LEVELS_ABOVE_M else None
 
 
+def name_source(met: Path, label: str | None) -> None:
+    """Write ``label`` (a row's ``decode.file_label``) as the source of every record of a WPS file; None leaves it.
+
+    THE BREAKAGE THIS PREVENTS: the reader names the centre, so ERA5's file read "ECMWF" as the 9 km IFS's does, and the
+    start read ERA5's soil water against the IFS's map of soils. ERA5's own map differs from it on 9 % of land."""
+    if not label:
+        return
+    from .wps_intermediate import WpsIntermediateReader
+    at, places = 0, []
+    with WpsIntermediateReader(met) as reader:
+        for _ in reader.iter_fields(load_values=False):
+            places.append(at + _WPS_SOURCE_AT)
+            at = reader._handle.tell()
+    with Path(met).open("r+b") as handle:
+        for place in places:
+            handle.seek(place)
+            handle.write(label.encode("ascii").ljust(32))
+
+
+#: Where a WPS record holds its source's name: past the version record (12 bytes), a marker, the valid time (24 bytes)
+#: and the forecast hour (4).
+_WPS_SOURCE_AT = 12 + 4 + 24 + 4
+
+
 def decode(row: dict[str, Any], inputs: list[str], cycle: Cycle, out_dir: Path,
            writer: Path, vtable_root: Path = VTABLE_ROOT, *, pmin_pa: float | None = None,
            coverage: str = "global") -> dict[str, Any]:
@@ -2310,7 +2458,7 @@ def decode(row: dict[str, Any], inputs: list[str], cycle: Cycle, out_dir: Path,
                     f"50 km needs; start that grid from a GRIB source (gfs)")
         return _decode_mapped(row, inputs, cycle, out_dir, writer, coverage=coverage)
     vtable = resolve_vtable(row, vtable_root)
-    met = out_dir / f"MET:{cycle.when.strftime('%Y-%m-%d_%H')}"
+    met = out_dir / met_name("MET", cycle.when.strftime('%Y-%m-%d_%H'))
     argv = [str(writer), "--vtable", str(vtable), "--date", cycle.wps_date,
             "--map-source", row["decode"]["map_source"], "--out", str(met),
             *(["--pmin", f"{pmin_pa:g}"] if pmin_pa is not None else []), *inputs]
@@ -2320,9 +2468,16 @@ def decode(row: dict[str, Any], inputs: list[str], cycle: Cycle, out_dir: Path,
     if completed.returncode != 0:
         _refuse(f"met_intermediate refused {row['id']} (rc {completed.returncode}): "
                 f"{completed.stderr.strip()[-2000:]}")
+    from .snow_depth import keep_published
+    from .start_vapour import from_source
+    rules = json.loads(completed.stdout).get("rules", ())
+    kept = keep_published(met, rules)
+    vapour = from_source(row, met, rules)
+    name_source(met, row["decode"].get("file_label"))
     return {"argv": argv, "met": str(met), "vtable_sha256": _sha256_file(vtable),
             "writer_sha256": _sha256_file(writer), "met_sha256": _sha256_file(met),
-            "met_bytes": met.stat().st_size}
+            "met_bytes": met.stat().st_size, **({} if kept is None else {"gfs_snow_water": kept}),
+            **({} if vapour is None else {"vapour": vapour})}
 
 
 def upper_air(row: dict[str, Any], met: Path, cycle: Cycle, source_cycle: Cycle, out_dir: Path) -> dict[str, Any] | None:
@@ -2336,15 +2491,19 @@ def upper_air(row: dict[str, Any], met: Path, cycle: Cycle, source_cycle: Cycle,
     if not block:
         return None
     from woof.ingest.upper_air_donor import append_upper_air_to_wps, validate_upper_air_donor
+    from .start_vapour import from_donor, own_levels
 
+    own = own_levels(row, met)
     try:
-        return append_upper_air_to_wps(met, validate_upper_air_donor(block),
-                                       valid_time=cycle.when.replace(tzinfo=None),
-                                       primary_cycle=source_cycle.when.replace(tzinfo=None),
-                                       cache_dir=out_dir / "upper-air")
+        receipt = append_upper_air_to_wps(met, validate_upper_air_donor(block),
+                                          valid_time=cycle.when.replace(tzinfo=None),
+                                          primary_cycle=source_cycle.when.replace(tzinfo=None),
+                                          cache_dir=out_dir / "upper-air")
     except (ValueError, RuntimeError) as error:
         _refuse(f"{row['id']}: upper-air donor: {error}")
         raise AssertionError("unreachable")
+    vapour = from_donor(row, met, receipt, own)
+    return receipt if vapour is None else {**receipt, "vapour": vapour}
 
 
 # ---------------------------------------------------------------------------
@@ -2354,6 +2513,8 @@ def upper_air(row: dict[str, Any], met: Path, cycle: Cycle, source_cycle: Cycle,
 _WPS_OFF_COLUMN_LEVELS = (200100.0, 201300.0)
 #: The writer's divisor when it derives HGT from GEOPT (met_intermediate hgt_from_geopt; WPS ungrib's GEOPT / 9.81).
 WRITER_GEOPOTENTIAL_GRAVITY = 9.81
+#: The table of ECMWF's open data, whose centre publishes the height ``gh`` too: a ``z`` there reads as that height.
+GH_VTABLE = "vtables/Vtable.ECMWF-OD.rw"
 #: A WPS slab value at or below this is the writer's masked-point fill (-1e30), not a height.
 _WPS_FILL_BELOW = -1.0e29
 
@@ -2379,16 +2540,24 @@ def heights_from_geopotential(row: dict[str, Any], met: Path) -> dict[str, Any] 
     start from ``z`` reads the heights a start from the same file's ``gh`` reads.  THE BREAKAGE THIS PREVENTS
     (ENGINE-GAPS 10a, 9 Dec 2026): AIFS files with z, q, t, u, v (no gh) given by --staged decoded no height at all,
     and hrrrv5's producer failed 90 s later in case 7 at "cell 0 level 0".
+
+    AIFS-ENS, ERA5 (cds) and ICON publish ``z`` only. The source's ground (SOILHGT) is ``z / 9.81`` in the same way,
+    1 m low at 3000 m, and is rewritten too. Strict numerics keeps WPS's divisor wherever the centre publishes no
+    ``gh`` beside the ``z``: on the ground, and on the levels of those sources.
     """
 
     gravity = row["decode"].get("geopotential_gravity")
     if gravity is None:
         return None
+    from . import numerics
     stdout = met.with_name("met_intermediate.stdout.json")
     written = json.loads(stdout.read_text(encoding="utf-8")) if stdout.is_file() else {}
-    rule = next((item for item in written.get("rules", ()) if item.get("rule") == "hgt_from_geopt"), None)
-    if not rule or not rule.get("applied"):
-        return None
+    rules = {item.get("rule"): item for item in written.get("rules", ()) if item.get("applied")}
+    strict = numerics.is_strict()
+    rule = rules.get("hgt_from_geopt") if not strict or row["decode"].get("vtable") == GH_VTABLE else None
+    ground = _ground_from_geopotential(met, float(gravity)) if "soilhgt_from_soilgeo" in rules and not strict else None
+    if not rule:
+        return None if ground is None else {"applied": False, "gravity": float(gravity), "why": "the file has gh", **ground}
     from .wps_intermediate import WpsIntermediateReader
 
     factor = WRITER_GEOPOTENTIAL_GRAVITY / float(gravity)
@@ -2407,7 +2576,14 @@ def heights_from_geopotential(row: dict[str, Any], met: Path) -> dict[str, Any] 
         return {"applied": False, "gravity": float(gravity),
                 "why": f"the writer derived {rule.get('points')} height points from z, and the file holds "
                        f"{column_points} pressure-level height points: heights left at GEOPT / "
-                       f"{WRITER_GEOPOTENTIAL_GRAVITY:g}"}
+                       f"{WRITER_GEOPOTENTIAL_GRAVITY:g}", **(ground or {})}
+    _rescale_slabs(met, slabs, factor)
+    return {"applied": True, "gravity": float(gravity), "writer_gravity": WRITER_GEOPOTENTIAL_GRAVITY,
+            "levels": len(slabs), "detail": f"HGT = GEOPT / {float(gravity):g} on {len(slabs)} levels", **(ground or {})}
+
+
+def _rescale_slabs(met: Path, slabs: list[tuple[int, int, str]], factor: float) -> None:
+    """Multiply the slabs at (offset, points, endian) in place, points without a value apart."""
     import numpy as np
 
     with met.open("r+b") as handle:
@@ -2418,8 +2594,19 @@ def heights_from_geopotential(row: dict[str, Any], met: Path) -> dict[str, Any] 
             values[keep] *= factor
             handle.seek(offset)
             handle.write(values.astype(np.dtype(f"{endian}f4")).tobytes())
-    return {"applied": True, "gravity": float(gravity), "writer_gravity": WRITER_GEOPOTENTIAL_GRAVITY,
-            "levels": len(slabs), "detail": f"HGT = GEOPT / {float(gravity):g} on {len(slabs)} levels"}
+
+
+def _ground_from_geopotential(met: Path, gravity: float) -> dict[str, Any]:
+    """The source's ground as its geopotential over ``gravity``, in place of the writer's 9.81."""
+    from .wps_intermediate import WpsIntermediateReader
+
+    slabs = []
+    with WpsIntermediateReader(met) as reader:
+        for record in reader.iter_fields(include={"SOILHGT"}, load_values=False):
+            count = record.nx * record.ny
+            slabs.append((reader._handle.tell() - 4 - 4 * count, count, reader.endian))
+    _rescale_slabs(met, slabs, WRITER_GEOPOTENTIAL_GRAVITY / gravity)
+    return {"ground": f"SOILHGT = SOILGEO / {gravity:g}"}
 
 
 def _producer_mass_heights(suite: str | None) -> tuple[str, list[float]] | None:
@@ -2548,7 +2735,8 @@ def check_first_guess(row: dict[str, Any], met: Path, *, suite: str | None = Non
     _refuse(f"{row['id']}: the decoded first guess tops at {found['top_level_hpa']:g} hPa, {where}, "
             f"below {suite}'s model levels {first}-{len(mass) - 1} ({mass[first]:,.0f}-{mass[-1]:,.0f} m), and the "
             f"{producer} producer does not extrapolate temperature above the first-guess top; give pressure levels "
-            f"up to the model top (GFS's full ladder reaches 0.4 hPa) or use a row with an upper-air donor")
+            f"up to the model top (GFS's full ladder reaches 0.4 hPa) or use a row with an upper-air donor "
+            f"(ifs-gfs-top: IFS with GFS above 50 hPa)")
 
 
 def humidity_from_decode(row: dict[str, Any], met: Path) -> dict[str, Any]:
@@ -2652,7 +2840,7 @@ def _decode_mapped(row: dict[str, Any], inputs: list[str], cycle: Cycle,
         input_manifest=manifest["manifest"]["path"],
         input_manifest_sha256=manifest["manifest"]["sha256"], output=work / "composed",
         engine=writer, threads=spec["workers"], lead_batch=True)
-    met = out_dir / f"MET:{cycle.when.strftime('%Y-%m-%d_%H')}"
+    met = out_dir / met_name("MET", cycle.when.strftime('%Y-%m-%d_%H'))
     pending = work / "intermediate.part"
     pending.unlink(missing_ok=True)
     contract = Path(woof.__file__).with_name("authorities") / "wps-intermediate-fields.v1.json"
@@ -2670,6 +2858,7 @@ def _decode_mapped(row: dict[str, Any], inputs: list[str], cycle: Cycle,
     for key in ("nfglevels", "nfgsoillevels"):
         if native[key] != row["first_guess"][key]:
             _refuse(f"{row['id']}: WPS {key}={native[key]} disagrees with row {row['first_guess'][key]}")
+    name_source(pending, row["decode"].get("file_label"))
     pending.replace(met)
     return {"argv": argv, "met": str(met), "mapping_sha256": _sha256_file(mapping),
             "packaged_mapping_sha256": packaged_mapping_sha256,
@@ -2846,7 +3035,9 @@ def add_init_source_parser(commands: Any) -> None:
                              "retains legacy raw soil")
     parser.add_argument("--accept-licence", action="append", default=[], metavar="LICENCE",
                         help="research-only opt-in naming each exact model code/weight licence")
-    parser.add_argument("--cycle", help="YYYY-MM-DDTHH")
+    parser.add_argument("--cycle", help="YYYY-MM-DDTHH, or latest: the newest cycle the source has posted")
+    from .global_cycle import add_cycle_arguments
+    add_cycle_arguments(parser)
     parser.add_argument("--lead-hours", type=int, default=0, help="forecast lead from source cycle; init clock is cycle + lead")
     parser.add_argument("--member", type=int, default=None,
                         help="ensemble member (ensemble rows only); for a named blend, the inside row's member "
@@ -2854,10 +3045,10 @@ def add_init_source_parser(commands: Any) -> None:
     parser.add_argument("--outside-member", type=int, default=None, metavar="N",
                         help="for a named blend whose outside row is an ensemble (hrrr-gefs, refs-gefs): that row's "
                              "member (GEFS 0..30); experimental")
-    parser.add_argument("--start-condensate", choices=("source", "companion"), default=None,
-                        help="for a named blend whose inside row declares a companion (refs-gfs, refs-gefs): "
-                             "companion lends the deterministic RRFS's cloud and precipitation to the REFS member "
-                             "(experimental); default source, as published")
+    parser.add_argument("--start-condensate", choices=("auto", "source", "companion"), default=None,
+                        help="for a named blend over REFS (refs-gfs, refs-gefs): auto (default) gives the REFS member, "
+                             "whose files carry none, the deterministic RRFS's cloud and precipitation; source leaves "
+                             "it dry, as published; companion is auto, refused when they cannot be used")
     parser.add_argument("--earth2-input", type=Path, default=None, metavar="DIR",
                         help="for a generated row (earth2-*, e.g. earth2-weathernext2): a sealed forecast folder "
                              "(the earth2-run.json of `woof fetch --source earth2-<model>`, any members and length) "
@@ -2952,8 +3143,9 @@ def cold_soil_init_flags(products, policy, mode="auto"):
     """Bind the unchanged categorical remap to its acquired, hashed native donor.
 
     No usable donor (not staged: a forecast-hour start, a donor the archive lacks; or its bytes are gone or differ
-    from the acquisition receipt) turns the remap off for this init (``--soil-remap off``: the source's own soil, as
-    before the remap), with the reason on stderr, instead of refusing it; ``mode`` "on" refuses.
+    from the acquisition receipt) leaves the donor's remap out of this init, with the reason on stderr, instead of
+    refusing it; ``mode`` "on" refuses. The init door is not told ``--soil-remap off``: that word is the caller's, and it
+    also stops the move onto RUC's soils, which needs no donor.
     """
     donors = cold_soil_products(products, policy)
     if not policy:
@@ -2967,19 +3159,19 @@ def cold_soil_init_flags(products, policy, mode="auto"):
         if mode == "on":
             _refuse(f"--soil-remap on: {why}")
         print(f"init-source: cold soil remap off: {why}", file=sys.stderr)
-        return ["--soil-remap", "off"]
+        return []
     return ["--soil-contract", policy["contract"], "--soil-donor", str(Path(donors[0]["file"]))]
 
 
 def _soil_remap_off(arguments: Any, reason: str) -> str:
     """The remap cannot serve this init: it starts from the source's own interpolated soil, as every init did before
-    the cold-soil remap, and the init door is told so (--soil-remap off).  Refusing instead stopped every GFS hex run
+    the cold-soil remap.  The door gets no donor and says so itself.  Refusing instead stopped every GFS hex run
     started from a later forecast hour and every GFS limited-area region at its first boundary hour (WOOF woof hex
     0.4.10 bake, 2026-10-30).  --soil-remap on is the opt-in that refuses.  Returns the reason."""
     if getattr(arguments, "soil_remap", "auto") == "on":
         _refuse(f"--soil-remap on: the cold soil remap does not apply: {reason}")
     print(f"init-source: cold soil remap off: {reason}", file=sys.stderr)
-    arguments.soil_remap = "off"
+    arguments.soil_remap, arguments.soil_donor_absent = "off", True
     return reason
 
 
@@ -3049,6 +3241,7 @@ def check_before_fetch(arguments: argparse.Namespace, table: dict[str, Any], row
     accepted = getattr(arguments, "accept_licence", ())
     source_cycle = Cycle.parse(arguments.cycle)
     admit_cycle(row, source_cycle)
+    admit_column_top(row, source_cycle, getattr(arguments, "physics_suite", None))
     lead = getattr(arguments, "lead_hours", 0)
     cycle = Cycle(source_cycle.when + timedelta(hours=lead))
     if getattr(arguments, "boundary_cycle", None):
@@ -3057,7 +3250,7 @@ def check_before_fetch(arguments: argparse.Namespace, table: dict[str, Any], row
     # single row never built.
     if getattr(arguments, "outside_member", None) is not None:
         _refuse(f"--outside-member applies to a named blend source; {row['id']} is one row (its member is --member)")
-    if (getattr(arguments, "start_condensate", None) or "source") != "source":
+    if getattr(arguments, "start_condensate", None) == "companion":
         _refuse(f"--start-condensate {arguments.start_condensate} applies to a named blend over REFS (refs-gfs, "
                 f"refs-gefs); {row['id']} has no companion that carries cloud and precipitation")
     # Everything the later stages need from this install is resolved BEFORE
@@ -3125,6 +3318,15 @@ def run_init_source_command(arguments: argparse.Namespace) -> int:
     started = time.time()
     accepted = getattr(arguments, "accept_licence", ())
     row = resolve_source(table, arguments.source, accepted, coverage=getattr(arguments, "coverage", "global"))
+    row = ruc_soil_row(table, row, suite=getattr(arguments, "physics_suite", None), picks=getattr(arguments, "physics", None),
+                       profile=getattr(arguments, "physics_profile", None))
+    if str(arguments.cycle).lower() == "latest":
+        from .global_cycle import CycleDriverError, resolve_cycle_argument
+        try:
+            resolve_cycle_argument(arguments, row=row, lead_hours=int(arguments.lead_hours or 0),
+                                   say=lambda text: print(f"init-source: {text}", file=sys.stderr, flush=True))
+        except CycleDriverError as error:
+            _refuse(str(error))
     if row.get("blend"):
         from .blend_start import run_blend
         return run_blend(arguments, table, row)
@@ -3283,6 +3485,17 @@ def run_init_source_command(arguments: argparse.Namespace) -> int:
             if heights is not None:
                 receipt["decode"]["heights_from_geopotential"] = heights
                 receipt["decode"]["met_sha256"] = _sha256_file(Path(receipt["decode"]["met"]))
+            from .snow_depth import add_stored_density
+            density = add_stored_density(row, Path(receipt["decode"]["met"]), cycle.when, out_dir)
+            if density is not None:
+                receipt["decode"]["snow_density"] = density
+                receipt["decode"]["met_sha256"] = _sha256_file(Path(receipt["decode"]["met"]))
+                receipt["decode"]["met_bytes"] = Path(receipt["decode"]["met"]).stat().st_size
+            from .seen_snow import keep_seen_snow
+            seen = keep_seen_snow(row, Path(receipt["decode"]["met"]), cycle.when)
+            if seen is not None:
+                receipt["decode"]["snow_map"] = seen
+                receipt["decode"]["met_sha256"] = _sha256_file(Path(receipt["decode"]["met"]))
             if pmin is not None:
                 # Every isobaric level the writer kept, plus the surface: the init reads them all.
                 written = json.loads((out_dir / "met_intermediate.stdout.json").read_text(encoding="utf-8"))
@@ -3334,7 +3547,9 @@ def run_init_source_command(arguments: argparse.Namespace) -> int:
             argv += ["--" + name.replace("_", "-"), getattr(arguments, name)]
     for override in getattr(arguments, "physics", None) or ():
         argv += ["--physics", str(override)]
-    argv += ["--soil-remap", getattr(arguments, "soil_remap", "auto")]
+    # "off" is passed on only when the caller said it: a start without the donor still moves its water to RUC's soils.
+    argv += ["--soil-remap", "auto" if getattr(arguments, "soil_donor_absent", False)
+             else getattr(arguments, "soil_remap", "auto")]
     argv += cold_soil_init_flags(receipt["products"], soil_policy, getattr(arguments, "soil_remap", "auto"))
     argv += surface_input_init_flags(receipt.get("surface_input"))
     receipt["init_argv"] = argv

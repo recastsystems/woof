@@ -88,8 +88,10 @@ def test_a_v4_namelist_that_omits_ghg_input_runs_wrfs_default():
     assert "ghg_input" not in shared
     # A bare import names no WRF release (the operational HRRR namelist is a
     # WRF 3.9-fork file): it keeps the engine's fixed gases.
-    shared, _ = _import(inp_physics, named=False)
+    shared, report = _import(inp_physics, named=False)
     assert "ghg_input" not in shared
+    # ... and says that wrf.exe 4.x would read the time-varying ones.
+    assert [row.value for row in report.defaults_applied if row.key == "ghg_input"] == [0]
 
 
 def test_ghg_input_is_one_tree_wide_value_inert_where_unread():

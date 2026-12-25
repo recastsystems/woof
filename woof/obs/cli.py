@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 from woof.cli_help import ForecastParser
@@ -283,6 +284,11 @@ def _radar_grid(args) -> int:
     contribution = superob_volume(
         volume, grid, params=params,
         clear_air_from_censor=args.clear_air_from_censor)
+    if not contribution.empty_gates_known:
+        print(f"{args.pack} was decoded without gate codes: its empty gates "
+              "cannot be counted, so the mean reflectivity of partly filled "
+              "cells reads high. Decode the volume again (rw_nexrad decode "
+              "writes the codes by default).", file=sys.stderr)
     observations = merge_contributions([contribution], grid, params=params)
 
     receipt = write_radar_grid(
@@ -406,7 +412,8 @@ def _register_radar(sub) -> None:
     stations = radar_sub.add_parser(
         "stations",
         help="the stations a multi-station radar file (a JMA tar) holds")
-    stations.add_argument("--file", type=Path, required=True, metavar="FILE")
+    stations.add_argument("--file", type=Path, required=True, metavar="FILE",
+                          help="the multi-station radar file (a JMA tar)")
     stations.set_defaults(func=_radar_stations)
 
     fetch = radar_sub.add_parser(

@@ -9,6 +9,7 @@ from woof.backend import compilation_target as _compilation_target
 from functools import lru_cache
 from importlib.resources import files
 from .. import seaice_v842 as shared
+from . import part_ice_skin
 from ... import numerics
 
 
@@ -23,7 +24,8 @@ def cuda_source(nsoil):
 def driver_module(device, nsoil):
     import cupy as cp
     from ...cuda_backend.aot import direct_image
-    source = cuda_source(nsoil)
+    from ..binary32_source import default_text
+    source = default_text(cuda_source(nsoil))
     with cp.cuda.Device(device):
         module = cp.cuda.function.Module()
         module.load(direct_image(source, numerics.options(('--std=c++11', '--fmad=false',
@@ -41,7 +43,12 @@ def launch_slot(call):
     work = shared.seaice_from_MPAS(diag, surface, prepared, options,
         lsm_scheme=call.scheme, microp_scheme=call.options['config_microp_scheme'],
         convection_scheme=call.options['config_convection_scheme'], driver_module=module)
-    shared.launch_seaice_noah(work, options, module_state=p.get('seaice_module_state'))
+    if part_ice_skin.applies(call):
+        part_ice_skin.separate(surface['skintemp'], surface['sst'], surface['xice'], options.xice_threshold,
+                               own=work['tsk'], water=work['tsk_sea'])
+    from ..driver_v842 import slot_corrections
+    shared.launch_seaice_noah(work, options, module_state=p.get('seaice_module_state'),
+                              corrections=slot_corrections(call, shared.CORRECT_MODE_SOURCE))
     shared.seaice_to_MPAS(work, diag, surface, options, lsm_scheme=call.scheme,
         shared=prepared, driver_module=module, blend=frac)
     return work

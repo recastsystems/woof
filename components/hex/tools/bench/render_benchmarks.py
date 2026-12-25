@@ -100,6 +100,17 @@ def link(r, name):
     return f"[{name}](../benchmarks/{r['receipt']})"
 
 
+def _filled(source):
+    """The prose of ``source``. An unfilled slot would print on the public page as if it were a result; what is not
+    measured is stated in the file's prose, so the page is regenerated from it and never edited by hand."""
+
+    section = source.read_text().rstrip()
+    slot = re.search(r"\[measured:[^\]]*\]|\bTODO\b", section)
+    if slot:
+        raise ValueError(f"unfilled measurement slot in {source.name}: {slot.group(0)}")
+    return section
+
+
 def render(path):
     ledger = json.loads(path.read_text())
     if ledger["version"] != 1:
@@ -228,6 +239,12 @@ def render(path):
             text += table(["Cache","Levels","Configuration","Cards","Forecast hours","Default s/h","Fast s/h","Default / fast","Hex revision","Receipts"], speeds)
         if clocks:
             text += table(["Mode","Cache","Run length (h)","State","First output (s)","Last output (s)","Steady min/day","Peak MiB per card","Hex revision"], clocks)
+        # Prose about one section's measurements that is not a table row: benchmarks/<suite>-<km>km.md.in, verbatim,
+        # under the same unfilled-slot rule as the Kentucky section. The page is generated, so a paragraph added to
+        # docs/benchmark-ledger.md by hand is lost at the next render.
+        note = path.parent / f"{suite}-{km}km.md.in"
+        if note.is_file():
+            text += [_filled(note), ""]
         if proof:
             text += ["The partition proof includes checkpoint and boundary checks. A reused cache has an unknown warm-up history. "
                      "Rates are medians of complete hourly step sums after the first integrated hour in each invocation.", ""]
@@ -236,13 +253,7 @@ def render(path):
                  hours(r["steady_hours"]),num(r["steady_s_per_fh"])," / ".join(f"{v:,}" for v in r["peak_mib_per_card"])] for r in proof])
     kentucky = path.parent / "kentucky-regional.md.in"
     if kentucky.is_file():
-        section = kentucky.read_text().rstrip()
-        # An unfilled slot would print on the public page as if it were a result. What is not measured is
-        # stated in this file's prose, so the page is regenerated from it and never edited by hand.
-        slot = re.search(r"\[measured:[^\]]*\]|\bTODO\b", section)
-        if slot:
-            raise ValueError(f"unfilled measurement slot in {kentucky.name}: {slot.group(0)}")
-        text += [section, ""]
+        text += [_filled(kentucky), ""]
     text += ["## Repeat a run", "",
              "`tools/bench/run_row.py` is a repository tool: it needs source checkouts of both trees. From the hex repository, use the forecast environment built from the two revisions in the receipt. "
              "Set `BENCH_LEASE` to the allocation name, `BENCH_POOL` to the exclusive GPU pool runner, `BENCH_GEOG` to the staged geography directory, and "

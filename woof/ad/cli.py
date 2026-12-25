@@ -69,43 +69,61 @@ def register_cli(subparsers):
     p.add_argument("--workdir", type=Path, default=None, help="regional: keep the gate files here")
     p.add_argument("--json", type=Path, default=None, metavar="FILE", help="write the full receipt here")
     _wrfinput_arguments(p)
-    _precision_argument(p)
-    _regularisation_arguments(p)
+    _precision_argument(p, "f64, which the checks are measured against")
+    _regularisation_arguments(p, 0.0)
     _gfs_v17_arguments(p)
     p.set_defaults(func=adjoint_test_main)
 
     s = subparsers.add_parser(
         "sensitivity",
         help="gradient of a measure of the end state with respect to the start (regional adjoint)",
-        description="The gradient of J = mean of FIELD over a box after N steps, with respect to every "
+        description="The gradient of J = the mean of a measure (rain, 2 m temperature, 10 m wind, gust, radar "
+                    "reflectivity, or a model field) over an area at the end of a window, with respect to every "
                     "prognostic field at the start, on a built-in case of the regional adjoint or, with "
-                    "--wrfinput DIR (experimental, opt-in), on a real domain.")
+                    "--wrfinput DIR, on a real domain; with the price before it runs, how far the gradient holds "
+                    "after, and maps with --maps.")
     s.add_argument("case", nargs="?", default=None, help=f"a built-in case ({_case_names()})")
-    s.add_argument("--steps", type=int, required=True, help="window length in steps")
-    s.add_argument("--measure", required=True, metavar="FIELD[:k0-k1,j0-j1,i0-i1]",
-                   help="the field and box J averages at the end (inclusive index ranges)")
+    s.add_argument("--steps", type=int, default=None, help="window length in steps (or --minutes)")
+    s.add_argument("--minutes", type=float, default=None, help="window length in minutes (or --steps)")
+    s.add_argument("--measure", required=True, metavar="NAME[:ranges]",
+                   help="what J averages at the window's end: rain (on the ground during the window, mm), t2, q2, "
+                        "u10, v10, wind10, gust, refl (largest radar reflectivity of the column, dBZ), with "
+                        "NAME:j0-j1,i0-i1 for a box of rows and columns; or a prognostic field (thp, qv, u ...), "
+                        "with FIELD:k0-k1,j0-j1,i0-i1 (inclusive index ranges)")
+    s.add_argument("--at", default=None, metavar="LAT,LON",
+                   help="average the measure within --radius-km of this point instead of index ranges (a real "
+                        "domain)")
+    s.add_argument("--radius-km", type=float, default=25.0, help="with --at: the radius, km (default 25)")
+    s.add_argument("--box", default=None, metavar="SOUTH,NORTH,WEST,EAST",
+                   help="average the measure over this latitude and longitude box instead (a real domain)")
+    s.add_argument("--maps", type=Path, default=None, metavar="DIR",
+                   help="draw maps into DIR (a real domain): for each of 1 K warmer, 1 g/kg moister and 1 m/s more "
+                        "wind along the rows and the columns in the lowest 3 km over a 27 km square, the change of "
+                        "the measure; and the measured quantity at the window's end; with sensitivity.nc beside them")
     s.add_argument("--slots", type=int, default=None,
                    help="store this many model states and recompute the rest (checkpoint schedule)")
-    s.add_argument("--held", default="", metavar="SWITCH[,SWITCH]",
-                   help="experimental: hold these switches in the derivative (pbl_top, cloud_top_mixing, "
-                        "limiters, microphysics, radiation; docs/adjoint.md 'Held switches'). Default: none")
+    s.add_argument("--held", default=None, metavar="SWITCH[,SWITCH]",
+                   help="hold these switches in the derivative (pbl_top, cloud_top_mixing, limiters, microphysics, "
+                        "radiation; docs/adjoint.md 'Held switches'), or exact for none (the default)")
+    s.add_argument("--check", choices=("on", "off"), default="on",
+                   help="on (default): run the window again from the start moved along the gradient, both ways "
+                        "(four plain forecasts of the window), and print how far the gradient predicts the "
+                        "forecast's change; off skips it")
     s.add_argument("--checkpoints", choices=("card", "host"), default="card",
                    help="where --slots keeps its stored states (default card)")
-    s.add_argument("--held-radiation", choices=("allow", "refuse"), default="allow",
-                   help="a window that calls radiation and then holds its heating: allow (default; one log "
-                        "line cites what was measured over such windows, docs/adjoint.md 'Held radiation') "
-                        "or refuse it by name")
     s.add_argument("--out", type=Path, default=Path("sensitivity.npz"), help="output file (.npz)")
     _wrfinput_arguments(s)
     s.add_argument("--allow-unproven-arch", action="store_true",
                    help="accepted and changes nothing since 3.0.11 (except for a kernel whose own check failed "
                         "on this architecture, which it runs anyway): an architecture the derivative kernels "
                         "were not measured on runs with one log line; woof adjoint-test CASE is its check")
-    _precision_argument(s)
-    _regularisation_arguments(s)
+    _precision_argument(s, "auto")
+    _regularisation_arguments(s, None)
     s.add_argument("--suite", default=None, metavar="SUITE",
-                   help="gfs_v17 (experimental): the GFS v17 physics step's derivative; refused with the slots that "
-                        "have no derivative twin yet, naming each scheme and what is missing (woof.ad.gfs_v17)")
+                   help="gfs_v17 (experimental): the gradient of a GFS v17 forecast window, which runs in woof hex: "
+                        "the command and every word after 'sensitivity' go to 'woof hex sensitivity' (its own "
+                        "options: --metric, --steps, --row and the rest; woof hex sensitivity --help), and its exit "
+                        "status is this command's. Needs woof hex installed beside woof")
     les = s.add_argument_group(
         "large-eddy stabilisers (les-* cases; experimental, each makes the gradient approximate, all off by "
         "default; docs/adjoint.md)")
@@ -124,25 +142,32 @@ def register_cli(subparsers):
     return p
 
 
-def _precision_argument(p):
+def _precision_argument(p, default: str):
     from woof.ad.regional.precision import CHOICES
     p.add_argument("--ad-grad-prec", choices=CHOICES, default=None,
-                   help="regional, experimental: the arithmetic of the derivative. f64 (the default, also when the "
-                        "word is absent and WOOF_AD_GRAD_PREC is unset), f32 (single: less time and card memory on "
-                        "a card that is slow in double), or auto: f32 on a card whose double rate is 1/16 of its "
-                        "single rate or less, f64 elsewhere. The forecast is the same bytes in each "
+                   help="regional: the arithmetic of the derivative: f32 (single: a third of the time and two thirds "
+                        "of the card memory on a card that is slow in double), f64 (double), or auto: f32 on a card "
+                        "whose double rate is 1/16 of its single rate or less, f64 elsewhere. Default: "
+                        f"WOOF_AD_GRAD_PREC, then {default}. The forecast is the same bytes in each "
                         "(docs/adjoint.md, 'Single-precision derivative')")
 
 
-def _regularisation_arguments(p):
+def _regularisation_arguments(p, trace_ice):
+    """``trace_ice``: the default of ``--trace-ice``; None is 1e-6 with Thompson (``options.sensitivity_default``)."""
     g = p.add_argument_group(
-        "experimental derivative-only options (regional; all off by default, the forecast is untouched)")
+        "experimental derivative-only options (regional; the forecast is untouched)")
     g.add_argument("--diff6-limiter-width", type=float, default=0.0, metavar="W",
                    help="smooth the 6th-order filter's limiter in the derivative with width W (0, the default, "
                         "is the exact derivative; docs/adjoint.md)")
     g.add_argument("--cloud-fraction", choices=("live", "held"), default="live",
                    help="live (default): radiation's cloud fraction is differentiated; held: an approximation "
                         "that omits the sensitivity of radiation to cloud fraction")
+    word = ("0, the default, is the exact derivative" if trace_ice is not None else
+            "the default is 1e-6 with Thompson; 0 is the exact derivative")
+    g.add_argument("--trace-ice", type=float, default=trace_ice, metavar="Q",
+                   help="where a cell holds less than Q kg/kg of cloud ice, take Thompson's derivative to it at Q "
+                        f"({word}, which can grow without bound over long moist windows; 1e-6 is the amount checked; "
+                        "docs/adjoint.md)")
 
 
 def _gfs_v17_arguments(p):
@@ -159,6 +184,52 @@ def _gfs_v17_arguments(p):
                    help="with --suite gfs_v17: a reference-harness pool (00_pool_before_get_prs_fv3.nc, CCPP "
                         "standard names) to run the twins' gates on: tangent-linear against centred finite "
                         "differences of the real slot for every input and output, switch columns named, the dot test")
+
+
+def hex_sensitivity_command() -> list[str] | None:
+    """The command that runs ``woof hex``, or None when woof hex is not installed beside this woof."""
+    import importlib.util
+    import shutil
+    import sys
+    exe = shutil.which("woof hex")
+    if exe:
+        return [exe]
+    try:
+        found = importlib.util.find_spec("woof.hex.cli") is not None
+    except (ImportError, ValueError):
+        found = False
+    if found:
+        return [sys.executable, "-c", "import sys; from woof.hex.cli import entry; sys.exit(entry())"]
+    return None
+
+
+def sensitivity_suite_main(tokens: list[str]) -> int:
+    """``woof sensitivity --suite gfs_v17 ...``: the GFS v17 window's gradient, which woof hex computes.
+
+    THE BREAKAGE THIS PREVENTS (3.0.19): the option was listed in the help, asked for --steps and --measure, and
+    every path then ended in a refusal ("this door offers no gfs_v17 gradient"). The gradient of a GFS v17
+    forecast window exists in woof hex's own sensitivity command, so the request goes there whole.
+    """
+    import subprocess
+    rest = list(tokens[1:])
+    suite = None
+    for i, token in enumerate(rest):
+        if token == "--suite" and i + 1 < len(rest):
+            suite = rest[i + 1]
+        elif token.startswith("--suite="):
+            suite = token.split("=", 1)[1]
+    if suite != "gfs_v17":
+        print(f"woof sensitivity: --suite {suite!r}: gfs_v17 is the one suite this command takes (the regional "
+              "adjoint takes a case name or --wrfinput DIR)")
+        return 2
+    command = hex_sensitivity_command()
+    shown = " ".join(["woof hex", "sensitivity", *rest])
+    if command is None:
+        print("woof sensitivity --suite gfs_v17: the gradient of a GFS v17 forecast window is computed by woof hex, "
+              "which is not installed beside this woof. Install woof hex (pip install recast-woof) and run: " + shown)
+        return 2
+    print(f"woof sensitivity: the GFS v17 window's gradient runs in woof hex: {shown}", flush=True)
+    return subprocess.call([*command, "sensitivity", *rest])
 
 
 def _gfs_v17_door(args, door: str) -> int:
@@ -261,7 +332,8 @@ def _real_case(args, door: str):
 def _regularisation(args, door: str):
     from woof.ad.regional.options import Regularisation
     try:
-        return Regularisation(diff6_limiter_width=args.diff6_limiter_width, cloud_fraction=args.cloud_fraction)
+        return Regularisation(diff6_limiter_width=args.diff6_limiter_width, cloud_fraction=args.cloud_fraction,
+                              trace_ice=args.trace_ice or 0.0)
     except ValueError as exc:
         print(f"woof {door}: {exc}")
         return None
@@ -306,8 +378,8 @@ def adjoint_test_main(args) -> int:
     if getattr(args, "ad_grad_prec", None) is not None:
         print("woof adjoint-test: --ad-grad-prec belongs to a regional case, not the kernel self-test")
         return 2
-    if args.diff6_limiter_width != 0.0 or args.cloud_fraction != "live":
-        print("woof adjoint-test: --diff6-limiter-width and --cloud-fraction belong to a regional case, "
+    if args.diff6_limiter_width != 0.0 or args.cloud_fraction != "live" or args.trace_ice != 0.0:
+        print("woof adjoint-test: --diff6-limiter-width, --cloud-fraction and --trace-ice belong to a regional case, "
               "not the kernel self-test")
         return 2
     # The usage refusals come before the card is asked for its architecture: a wrong
@@ -422,7 +494,7 @@ def _regional_test(args) -> int:
     except RefusedKernel as refusal:
         print(f"woof adjoint-test: REFUSED {refusal}")
         return 2
-    except (RefusedOption, RefusedRegional) as refusal:
+    except (RefusedOption, RefusedRegional, FileNotFoundError) as refusal:
         print(f"woof adjoint-test: {refusal}")
         return 2
     for line in gates.summary_lines(receipt):
@@ -458,28 +530,47 @@ def sensitivity_main(args) -> int:
     from woof.ad.regional.recorder import RefusedKernel as RefusedRegional
     from woof.ad.regional.suite import RefusedOption
     try:
-        held = tuple(h.strip() for h in args.held.split(",") if h.strip())
+        held = (None if args.held is None
+                else tuple(h.strip() for h in args.held.split(",") if h.strip() and h.strip() != "exact"))
         stab = {"sgs_k": args.sgs_k}
         for opt in ("eddy_viscosity", "filter6", "lowpass", "damping"):
             v = getattr(args, opt)
             stab[opt] = v if v == "exact" else float(v)
+        if (args.steps is None) == (args.minutes is None):
+            raise ValueError("give the window as --steps N or --minutes M (one of them)")
+        at = None if args.at is None else tuple(float(x) for x in args.at.split(","))
+        box = None if args.box is None else tuple(float(x) for x in args.box.split(","))
+        if (at is not None and len(at) != 2) or (box is not None and len(box) != 4):
+            raise ValueError("--at is LAT,LON and --box is SOUTH,NORTH,WEST,EAST, in degrees")
+        if at is not None and box is not None:
+            raise ValueError("give --at or --box, not both")
         result = door.sensitivity(case, args.steps, args.measure, slots=args.slots, regularisation=reg,
+                                  default_trace_ice=args.trace_ice is None,
+                                  minutes=args.minutes, at=at, radius_km=args.radius_km, box=box,
+                                  maps=args.maps is not None,
                                   held=held, checkpoints=args.checkpoints,
                                   allow_unproven_arch=bool(getattr(args, "allow_unproven_arch", False)),
-                                  held_radiation=getattr(args, "held_radiation", "allow"),
-                                  precision=getattr(args, "ad_grad_prec", None), **stab)
+                                  precision=getattr(args, "ad_grad_prec", None),
+                                  check=getattr(args, "check", "on") == "on", **stab)
     except RefusedKernel as refusal:
         print(f"woof sensitivity: REFUSED {refusal}")
         return 2
-    except (RefusedOption, RefusedRegional, ValueError) as refusal:
+    except (RefusedOption, RefusedRegional, ValueError, FileNotFoundError) as refusal:
         print(f"woof sensitivity: {refusal}")
         return 2
     args.out.parent.mkdir(parents=True, exist_ok=True)
     door.write(result, args.out)
     m = result["meta"]
-    print(f"J = {m['J']:.6g} ({m['measure']} after {m['steps']} steps of {m['case']}); "
+    minutes = f", {m['minutes']:g} min," if m.get("minutes") is not None else ""
+    print(f"J = {m['J']:.6g} ({m.get('measure_words', m['measure'])} after {m['steps']} steps{minutes} of "
+          f"{m['case']}); "
           f"gradients of {len(result['gradients'])} fields written to {args.out} ({m['seconds']:.0f} s)"
-          + ("; derivative in single precision (experimental)" if m.get("precision") == "f32" else ""))
+          + ("; derivative in single precision" if m.get("precision") == "f32" else ""))
+    if m.get("trust"):
+        print(f"how far it holds: {m['trust']['line']}")
+    if args.maps is not None:
+        drawn, why = door.draw_maps(result, args.maps)
+        print(f"maps: {len(drawn)} drawn in {args.maps}" + (f" ({why})" if why else ""))
     return 0
 
 

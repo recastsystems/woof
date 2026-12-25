@@ -2,7 +2,8 @@
 
 Locations are latitude/longitude or fractional mass-grid indices grid_x/y.
 Curves contain [wind_m_s, thrust_coefficient, power_coefficient, rpm, pitch_deg].
-The last two columns are required only for the generalized actuator disk.
+The last two columns are required only for the generalized actuator disk; pitch is positive toward feather, as in
+manufacturers' tables, and lowers the angle of attack like the blade's twist does.
 No manufacturer curve is silently substituted for missing measurements.
 """
 from __future__ import annotations

@@ -874,7 +874,7 @@ dependencies = [
  "metrust 0.3.9",
  "serde",
  "serde_json",
- "wx-math 0.3.6 (git+https://github.com/FahrenheitResearch/metrust-py.git?rev=1b8436779832be326f24bd2acd40a908e9f54685)",
+ "wx-math 0.3.6+arwen",
 ]
 
 [[package]]
@@ -1186,6 +1186,7 @@ dependencies = [
  "netcdf-writer",
  "netcrust",
  "rayon",
+ "rustwx-calc",
  "serde",
  "serde_json",
  "sha2",
@@ -2177,7 +2178,7 @@ dependencies = [
  "rayon",
  "wx-core 0.3.9",
  "wx-field 0.3.6 (git+https://github.com/FahrenheitResearch/metrust-py.git?rev=1b8436779832be326f24bd2acd40a908e9f54685)",
- "wx-math 0.3.6 (git+https://github.com/FahrenheitResearch/metrust-py.git?rev=1b8436779832be326f24bd2acd40a908e9f54685)",
+ "wx-math 0.3.6+arwen",
  "wx-radar 0.3.6 (git+https://github.com/FahrenheitResearch/metrust-py.git?rev=1b8436779832be326f24bd2acd40a908e9f54685)",
 ]
 
@@ -3791,7 +3792,9 @@ dependencies = [
  "rustwx-core",
  "serde",
  "serde_json",
+ "sharprs",
  "thiserror 2.0.19",
+ "wrf-core",
 ]
 
 [[package]]
@@ -4009,6 +4012,7 @@ dependencies = [
  "chrono",
  "libloading 0.9.0",
  "netcrust",
+ "rustwx-calc",
  "serde",
  "serde_json",
  "sha2",
@@ -4041,6 +4045,7 @@ dependencies = [
  "rayon",
  "rustwx-core",
  "rustwx-io",
+ "rustwx-models",
  "rw-mlexport",
  "rw-post",
  "rw-wrfbatch",
@@ -4067,8 +4072,10 @@ version = "0.2.0"
 dependencies = [
  "chrono",
  "ndarray 0.17.2",
+ "netcdf-writer",
  "netcrust",
  "rayon",
+ "rustwx-calc",
  "serde",
  "serde_json",
  "wx-core 0.3.10",
@@ -4104,6 +4111,8 @@ name = "rw-http"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "serde",
+ "serde_json",
  "sha2",
  "ureq",
 ]
@@ -4290,6 +4299,7 @@ dependencies = [
  "rayon",
  "serde_json",
  "sha2",
+ "sharprs",
  "thiserror 2.0.19",
 ]
 
@@ -4334,6 +4344,7 @@ dependencies = [
  "netcdf-writer",
  "netcrust",
  "obs-regrid",
+ "obs-score",
  "rustwx-core",
  "rustwx-io",
  "serde",
@@ -4385,7 +4396,9 @@ dependencies = [
  "rustwx-calc",
  "rustwx-sounding",
  "rw-mpas",
+ "rw-post",
  "rw-store",
+ "rw-wrfbatch",
  "serde",
  "serde_json",
  "sha2",
@@ -4454,6 +4467,7 @@ dependencies = [
  "rw-mpas",
  "rw-nexrad",
  "rw-obs",
+ "rw-post",
  "rw-scoreboard",
  "rw-store",
  "rw-wxtiles",
@@ -6028,7 +6042,6 @@ dependencies = [
 [[package]]
 name = "wrf-core"
 version = "0.1.0"
-source = "git+https://github.com/FahrenheitResearch/wrf-rust.git?rev=93bd2ca670c13fec35bcfc27a58108e6fd71c627#93bd2ca670c13fec35bcfc27a58108e6fd71c627"
 dependencies = [
  "ecape-rs 0.1.4 (git+https://github.com/FahrenheitResearch/ecape-rs?rev=82922534c02a888e773c50463b5a49d535606276)",
  "flate2",
@@ -6071,7 +6084,7 @@ dependencies = [
  "ureq",
  "webpki-roots 0.26.11",
  "wx-field 0.3.6 (git+https://github.com/FahrenheitResearch/metrust-py.git?rev=1b8436779832be326f24bd2acd40a908e9f54685)",
- "wx-math 0.3.6 (git+https://github.com/FahrenheitResearch/metrust-py.git?rev=1b8436779832be326f24bd2acd40a908e9f54685)",
+ "wx-math 0.3.6+arwen",
 ]
 
 [[package]]
@@ -6117,8 +6130,7 @@ dependencies = [
 
 [[package]]
 name = "wx-math"
-version = "0.3.6"
-source = "git+https://github.com/FahrenheitResearch/metrust-py.git?rev=1b8436779832be326f24bd2acd40a908e9f54685#1b8436779832be326f24bd2acd40a908e9f54685"
+version = "0.3.6+arwen"
 dependencies = [
  "rayon",
  "wx-field 0.3.6 (git+https://github.com/FahrenheitResearch/metrust-py.git?rev=1b8436779832be326f24bd2acd40a908e9f54685)",

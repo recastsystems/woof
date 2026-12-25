@@ -16,7 +16,7 @@ import numpy as np
 from pathlib import Path
 import sys
 import time
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Literal, Protocol, runtime_checkable
 
 from woof.core.clock import DomainClock, Schedule
@@ -506,6 +506,40 @@ ADAPTIVE_POLICY_RUN_FIELDS: frozenset[str] = frozenset(
     ADAPTIVE_TIMESTEP_RUN_FIELDS) - {"use_adaptive_time_step"}
 
 
+#: The model step of a fixed-step run.  A restart may change it, which is what
+#: rescues a forecast its step made unstable: every step-counted schedule of
+#: this engine (radiation, cumulus, PBL) is counted from model time, so the
+#: calls keep their instants at the new step, and woof.io.restart reports the
+#: change.  The fields stay in the fingerprint, so no digest moves; the
+#: comparisons drop them (:func:`without_fixed_step`).
+RESTART_STEP_RUN_FIELDS = ("dt", "time_step_sound")
+RESTART_STEP_DOMAIN_FIELDS = (
+    "time_step", "time_step_fract_num", "time_step_fract_den")
+
+
+def without_fixed_step(identity: dict) -> dict:
+    """``identity`` (:func:`restart_identity_payload`) less a fixed step.
+
+    A run on the adaptive clock keeps its configured step here: it resumes
+    at the step it had reached, so another configured one would change
+    nothing and is not a change of the run.
+    """
+
+    out = dict(identity)
+    domains = []
+    for domain in identity.get("domains") or ():
+        run = domain.get("run") if isinstance(domain, dict) else None
+        if isinstance(run, dict) and run.get("use_adaptive_time_step") not in (True, "True"):
+            domain = {name: value for name, value in domain.items()
+                      if name not in RESTART_STEP_DOMAIN_FIELDS}
+            domain["run"] = {name: value for name, value in run.items()
+                             if name not in RESTART_STEP_RUN_FIELDS}
+        domains.append(domain)
+    if domains:
+        out["domains"] = domains
+    return out
+
+
 def _drop_off_scheme_run_fields(run: dict) -> None:
     """Preserve settings read by the selected scheme, including shared knobs."""
     owned = set(SCHEME_SCOPED_RUN_FIELDS.get(run.get("mp_physics"), ()))
@@ -679,6 +713,10 @@ def restart_identity_payload(exp) -> dict:
         # every fingerprint written before the key ran; 1 binds.
         if not run.get("ghg_input", 0):
             run.pop("ghg_input", None)
+        # cldovrlp and idcor likewise: the overlap every earlier run drew.
+        for key, default in (("cldovrlp", 2), ("idcor", 0)):
+            if run.get(key, default) == default:
+                run.pop(key, None)
         # The historical scalar operator was PD. Its unchanged default
         # leaves old tree checkpoint identities intact; TKE activation binds.
         if run.get("scalar_adv_opt", 1) == 1:
@@ -708,6 +746,12 @@ def restart_identity_payload(exp) -> dict:
         for name in ("ra_call_offset", "swint_opt", "aer_opt", "alb_sol", "couple_farms", "cu_rad_feedback"):
             if run.get(name, 0) in (0, False):
                 run.pop(name, None)
+        # Which step of each interval computes radiation (woof.radiation_phase)
+        # binds an exact process only: a tree checkpoint of a version that
+        # computed it on the first step resumes on the last one.
+        from woof import correct_mode
+        if not correct_mode.STRICT:
+            run.pop("ra_call_offset", None)
         # The aer_opt=3 aerosol source binds only away from its default.
         if run.get("rrtmg_aer3_source") == "operational_fork":
             run.pop("rrtmg_aer3_source", None)
@@ -740,9 +784,13 @@ def restart_identity_payload(exp) -> dict:
         # earlier fingerprint; on is another run.
         if not run.get("relax_theta_inflow_only"):
             run.pop("relax_theta_inflow_only", None)
-        # The isobaric ground floor (experimental, opt-in): off is every
-        # earlier fingerprint; on is another start and other boundaries.
-        if not run.get("vinterp_ground_floor"):
+        # The outflow edge at its default is absent; WRF's zone binds.
+        if run.get("lbc_outflow", "model") == "model":
+            run.pop("lbc_outflow", None)
+        # The isobaric ground floor, the default since 3.0.20: read while the
+        # start and the edges are built and by nothing after, so the default
+        # is absent; false binds.
+        if run.get("vinterp_ground_floor", True):
             run.pop("vinterp_ground_floor", None)
         # The boundary hydrometeor envelope: 25 km is the constant every
         # earlier fingerprint served with; another value is another run.
@@ -1139,8 +1187,9 @@ def restart_identity_payload(exp) -> dict:
             run.pop("aer_asy_val", None)
             run.pop("aer_auxinput15", None)
             run.pop("aer_auxinput15_interval", None)
+        from woof import correct_mode
         for key in ("ra_call_offset", "swint_opt", "aer_opt", "couple_farms", "cu_rad_feedback"):
-            if run.get(key, 0) in (0, False):
+            if run.get(key, 0) in (0, False) or (key == "ra_call_offset" and not correct_mode.STRICT):
                 run.pop(key, None)
         if run.get("rrtmg_aer3_source") == "operational_fork":
             run.pop("rrtmg_aer3_source", None)
@@ -1168,6 +1217,29 @@ def experiment_fingerprint(exp, catalog) -> str:
     they can change on resume without changing any integration before or
     after the checkpoint.  Domain geometry, timestep, physics, nesting,
     forcing provenance, and every other experiment field remain bound.
+    """
+    return experiment_fingerprint_and_components(exp, catalog)[0]
+
+
+def experiment_fingerprint_and_components(exp, catalog) -> tuple[str, dict]:
+    """:func:`experiment_fingerprint`, and the named parts it is a digest of.
+
+    The case-data route (``woof run`` on a case file) builds its model here
+    and published only the digest, so a checkpoint it wrote carried the
+    hash and nothing else, and a resume that did not match was refused as
+    "experiment fingerprint mismatch" with no word of what moved.  Breakage
+    it prevents: a two-card ERA5 tree's own 16Z checkpoint, refused at its
+    resume on 4 Dec 2026 after a shared static cache was rewritten, could
+    not say whether the experiment or an input file had changed, and the
+    hour was rerun cold from 12Z.
+
+    The components carry the prepared routes' names where they mean the
+    same thing (``experiment_identity``, as
+    :func:`woof.prepared_domain_tree_forecast.tree_restart_identity_components`
+    names it), so the refusal and its notices read both routes alike.  The
+    digest is unchanged: it is computed from the same payload as before,
+    byte for byte, and the components are that payload under those names,
+    as strict JSON for the checkpoint header.
     """
     experiment = restart_identity_payload(exp)
     payload = {
@@ -1197,6 +1269,13 @@ def experiment_fingerprint(exp, catalog) -> str:
     if mixed_edges:
         payload["mixed_microphysics_transitions"] = mixed_edges
     digest = _payload_digest(payload)
+    # A copy, taken before the install-bound digest below edits the payload.
+    components = json.loads(json.dumps({
+        "experiment_identity": payload["experiment"],
+        "input_catalog": payload["input_catalog"],
+        **({"mixed_microphysics_transitions": mixed_edges}
+           if mixed_edges else {}),
+    }, sort_keys=True, default=str))
     # Attribute access in a try, never reflection (the clock-module audit):
     # a catalog that predates install-bound paths has no such method.
     try:
@@ -1208,7 +1287,17 @@ def experiment_fingerprint(exp, catalog) -> str:
         payload["input_catalog"] = _jsonable(earlier)
         _INSTALL_BOUND_FINGERPRINTS[digest] = frozenset(
             {_payload_digest(payload)})
-    return digest
+    return digest, components
+
+
+def _streamed_domain_of(state):
+    """The streamed-domain record a state carries, or None (no reflection:
+    this is a clock module under tests/test_clock.py's audit)."""
+
+    try:
+        return state._streamed_domain
+    except AttributeError:
+        return None
 
 
 def _payload_digest(payload) -> str:
@@ -1345,6 +1434,15 @@ def _adapt_experiment_vertical_for_case(exp, case_data, catalog):
                         if len(exp.domains) > 1 else None),
         static_highres=highres, announce=announce)
     return adapted
+
+
+def _nest_start_backends(case_data, *, split):
+    """Where a nest's start is computed: where the case says, as its parent's is; a nest cut into slabs over cards
+    is built in host memory, by the processors unless the case says otherwise."""
+    pinned = None if case_data is None else case_data.preprocess_backend
+    if split:
+        return {"state_backend": "cpu", "preprocess_backend": pinned or "cpu"}
+    return {} if pinned is None else {"preprocess_backend": pinned}
 
 
 def build_experiment(exp, case_data, *, ranks=None) -> ExperimentState:
@@ -1583,9 +1681,7 @@ def build_experiment(exp, case_data, *, ranks=None) -> ExperimentState:
                 sfcp_to_sfcp=case_data.sfcp_to_sfcp,
                 initial_perturbation=(
                     exp.perturbation if child_starts_at_t0 else None),
-                **({"state_backend": "cpu",
-                    "preprocess_backend": case_data.preprocess_backend or "cpu"}
-                   if split_child else {}))
+                **_nest_start_backends(case_data, split=split_child))
             if exp.perturbation is not None:
                 initial_perturbation_receipts.append(
                     dict(initialized.real.initial_perturbation)
@@ -1604,14 +1700,10 @@ def build_experiment(exp, case_data, *, ranks=None) -> ExperimentState:
             parent_state = parent.state if parent_store is None else parent_store.template
             radiation_parent = parent_state.physics.radiation_callable
             if split_child:
-                from woof.ingest.case_store import seal_child_case
-                with TemporaryDirectory(prefix="initialization-", dir=ranks.outdir) as staging:
-                    prepared = seal_child_case(
-                        ranks.case_request(Path(staging) / f"d{dc.grid_id:02d}"), initialized, dc,
-                        exp=exp, data=case_data, forcing_times=forcing_times,
-                        radiation_parent=radiation_parent)
-                    del initialized
-                    prepared = ranks.restore_tree_case(prepared, exp.domain_start_time(dc.grid_id))
+                prepared = ranks.child_case(
+                    initialized, dc, exp=exp, data=case_data, forcing_times=forcing_times,
+                    radiation_parent=radiation_parent)
+                del initialized
             else:
                 prepared = runtime.prepare_child_case(
                     initialized, dc, exp=exp, data=case_data,
@@ -1640,10 +1732,15 @@ def build_experiment(exp, case_data, *, ranks=None) -> ExperimentState:
             node.coupler.feedback_commit(node, start=True)
             node.coupler.feedback_finalize(node, start=True)
 
+    fingerprint, fingerprint_components = (
+        experiment_fingerprint_and_components(exp, catalog))
     built = ExperimentState(
         root=root, nodes_by_grid_id=MappingProxyType(nodes),
         schedule=schedule, memory_ledger=ledger,
-        experiment_fingerprint=experiment_fingerprint(exp, catalog))
+        experiment_fingerprint=fingerprint)
+    # Published beside the digest, as the prepared routes publish theirs, so
+    # a checkpoint written here can be refused BY NAME on resume.
+    built._experiment_fingerprint_components = fingerprint_components
     # Keep the wave-1 dataclass contract stable: Task-14 runtime machinery is
     # attached as non-field infrastructure, so T12/T13 consumers remain inert.
     built._scratch_arena = arena
@@ -1658,6 +1755,7 @@ def build_experiment(exp, case_data, *, ranks=None) -> ExperimentState:
         "case_data": case_data,
         "forcing_times": forcing_times,
         "radiation_workspace": radiation_workspace,
+        **({} if ranks is None else {"ranks": ranks}),
     }
     built._runtime_status = ModelRuntimeStatus()
     built._feedback_provenance = runtime.feedback_provenance(exp)
@@ -2239,6 +2337,10 @@ def execute_experiment(
     def on_period_begin(period, clocks) -> None:
         status.schedule_cursor = PERIOD_BEGIN
         status.prior_feedback_committed = True
+        if strips is not None and adaptive_driver is not None:
+            root = model.root
+            strips.begin_step(clocks[root.cfg.grid_id], root.state,
+                              steppers.get(root.cfg.grid_id))
         if relocation_runner is None:
             return
         # A STREAMED parent keeps its arrays in a store, not on its state,
@@ -2300,13 +2402,15 @@ def execute_experiment(
                 validators[gid].require_healthy(
                     phase=f"post-relocation.d{gid:02d}")
 
-        relocation_runner.on_period_begin(
-            model, clocks, period=period,
-            # The executor's validator holds live references into the
-            # outgoing child; dropping it here is what lets the
-            # host-staged release actually free the device bytes.
-            before_rebuild=before_rebuild,
-            after_rebuild=validate_rebuilt_child)
+        from woof.core.streamed_state import fresh_reads
+        with fresh_reads(steppers.values()):
+            relocation_runner.on_period_begin(
+                model, clocks, period=period,
+                # The executor's validator holds live references into the
+                # outgoing child; dropping it here is what lets the
+                # host-staged release actually free the device bytes.
+                before_rebuild=before_rebuild,
+                after_rebuild=validate_rebuilt_child)
         for parent_stream in parent_streams.values():
             # reset_tracker_window already zeroes every live copy, including
             # generated follower carriers. Preserve the legacy fixed-plane
@@ -2336,28 +2440,44 @@ def execute_experiment(
         # that state: its stepper is closed here, before the rebuild
         # allocates, and re-attached to the rebuilt state after it.  A
         # route with its own initializer rebinds its own owner.
-        rebound = (_streamed(grid_id) if delayed_child_initializer is None
+        # A nest split over cards ([devices]) is built on the processors, as
+        # at the run's start, and its slabs are cut from that store.
+        ranks = (context.get("ranks") if delayed_child_initializer is None else None)
+        split = ranks is not None and int(grid_id) in ranks.split_ids
+        rebound = (_streamed(grid_id) if delayed_child_initializer is None and not split
                    else None)
+        if split:
+            ranks.release_tree_grid(grid_id)
         _release_startup_build(model, node, validators,
                                streamed_owner=rebound)
         if delayed_child_initializer is None:
             data = context["case_data"]
             # After the release above, so the card's free figure includes
             # the startup build this rebuild replaces.
-            _admit_nest_activation(node, model._input_catalog, exp,
-                                   streamed_owner=rebound)
+            if not split:
+                _admit_nest_activation(node, model._input_catalog, exp,
+                                       streamed_owner=rebound)
             initialized = initialize_child(
                 node.cfg, node.parent, model._input_catalog, exp.vertical,
                 source_orography=data.source_orography,
-                scratch_arena=arena,
-                dycore_state_workspace=dycore_state_workspace,
-                sfcp_to_sfcp=data.sfcp_to_sfcp)
-            prepared = prepare_child_case(
-                initialized, node.cfg, exp=exp, data=data,
-                forcing_times=context["forcing_times"],
-                radiation_workspace=context["radiation_workspace"],
-                radiation_parent=(
-                    node.parent.state.physics.radiation_callable))
+                scratch_arena=None if split else arena,
+                dycore_state_workspace=None if split else dycore_state_workspace,
+                sfcp_to_sfcp=data.sfcp_to_sfcp,
+                **_nest_start_backends(data, split=split))
+            from woof.core.streamed_state import callable_state
+            radiation_parent = callable_state(node.parent.state).physics.radiation_callable
+            if split:
+                prepared = ranks.child_case(
+                    initialized, node.cfg, exp=exp, data=data,
+                    forcing_times=context["forcing_times"], radiation_parent=radiation_parent)
+                initialized = SimpleNamespace(grid=prepared.grid,
+                                              state=prepared.initial_result.state)
+            else:
+                prepared = prepare_child_case(
+                    initialized, node.cfg, exp=exp, data=data,
+                    forcing_times=context["forcing_times"],
+                    radiation_workspace=context["radiation_workspace"],
+                    radiation_parent=radiation_parent)
         else:
             initialized, prepared = delayed_child_initializer(node, clock)
         node.grid = initialized.grid
@@ -2366,6 +2486,8 @@ def execute_experiment(
             node, feedback=exp.feedback,
             smooth_option=exp.smooth_option)
         refresh_model_time(node.state, clock)
+        if split:
+            ranks.start_tree_grid(node, prepared)
         node.state._nest_restart_classification = "REBUILT"
         node._started = True
         # No checkpoint question here.  The pre-step-0 walk above asked it
@@ -2477,9 +2599,12 @@ def execute_experiment(
             if streamed_here is not None:
                 if node.cfg.run.nwp_diagnostics and not node.cfg.run.gsd_diagnostics:
                     streamed_here.scalars["_nwp_itimestep"] = clock.step_count + 1
+                if node.cfg.run.nwp_diagnostics or node.cfg.run.afwa_diag_opt:
+                    streamed_here.impose_history_window(*clock.history_window())
                 streamed_here.impose_clock(
                     node.state.elapsed_seconds,
-                    start_offset=node.state.domain_start_offset)
+                    start_offset=node.state.domain_start_offset,
+                    interval_origin=node.state._interval_origin)
             from woof.core import health_ledger as _health_ledger
             step_ledger = ledger_for(grid_id)
             with _health_ledger.deferring(step_ledger):
@@ -2718,13 +2843,8 @@ def execute_experiment(
             from woof.spectral_nudging import check_owners_at_seam
             check_owners_at_seam(node.state)
             from woof.wrf_exact import ENABLED as wrf_exact
-            if wrf_exact:
-                try:
-                    streamed = node.state._streamed_domain
-                except AttributeError:   # a resident state has none
-                    streamed = None
-                if streamed is not None:
-                    node.state._wrf_history_has_children = bool(node.children)
+            if wrf_exact and _streamed_domain_of(node.state) is not None:
+                node.state._wrf_history_has_children = bool(node.children)
             if wrf_exact and node.parent is not None:
                 # WRF writes a nest's frame at an instant it shares with its
                 # parent after the parent's next med_nest_force, whose
@@ -2766,8 +2886,11 @@ def execute_experiment(
     def on_period_end(period, clocks) -> None:
         if strips is not None:
             root = model.root
-            strips.capture(clocks[root.cfg.grid_id].step_count, root.state,
-                           steppers.get(root.cfg.grid_id))
+            stepper = steppers.get(root.cfg.grid_id)
+            if adaptive_driver is None:
+                strips.capture(clocks[root.cfg.grid_id].step_count, root.state, stepper)
+            else:
+                strips.end_step(clocks[root.cfg.grid_id], root.state, stepper)
         status.schedule_cursor = PERIOD_BEGIN
         status.prior_feedback_committed = status.pending_feedback == 0
         root_clock = clocks[model.root.cfg.grid_id]
@@ -2849,7 +2972,10 @@ def execute_experiment(
     clocks = {node.cfg.grid_id: node.clock
               for node in model.walk_parent_first()}
     root_ticks = model.root.clock.ticks
-    if root_ticks % model.schedule.period_ticks != 0:
+    from woof.core.clock import on_period_boundary
+    if not on_period_boundary(
+            root_ticks, model.schedule.period_ticks,
+            adaptive=bool(model.root.cfg.run.use_adaptive_time_step)):
         raise ValueError("model does not start at a PERIOD_BEGIN tick")
     start_period = root_ticks // model.schedule.period_ticks
     if progress_callback is not None:
@@ -2937,7 +3063,11 @@ def execute_experiment(
     try:
         if strips is not None:
             root = model.root
-            strips.capture(root.clock.step_count, root.state, steppers.get(root.cfg.grid_id))
+            stepper = steppers.get(root.cfg.grid_id)
+            if adaptive_driver is None:
+                strips.capture(root.clock.step_count, root.state, stepper)
+            else:
+                strips.end_step(root.clock, root.state, stepper)
         if schedule_dispatch is not None:
             execution = schedule_dispatch(
                 model=model, schedule=model.schedule,
@@ -3005,6 +3135,7 @@ __all__ = [
     "NestCoupler", "ExperimentState", "ModelMemoryLedger",
     "ModelRuntimeStatus", "SharedRRTMGPChunkWorkspace", "build_experiment",
     "execute_experiment", "experiment_fingerprint",
+    "experiment_fingerprint_and_components",
 ]
 
 from woof.config import THOMPSON_AEROSOL_FAMILY

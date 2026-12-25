@@ -252,6 +252,18 @@ __device__ R8 uwsc_compute_mumin2(R8 mulcl, R8 rmaxfrac, R8 mulow) {
     return x0;
 }
 
+// WRF's stop 'Critical error in mu' (:2172-2177): the root compute_mumin2 returns must not lie below mu.  Where mulcl
+// is hardly larger than mulclstar the root is mu itself.  In WRF's binary64 it never came out below in 12 million
+// searches.  The default run compiles this file in binary32, where one search in 12 million gave a root 1.2e-6 below
+// mu and stopped a good forecast; a difference that small is rounding, and mu is kept as uw_max(mu, mumin2) does.
+__device__ __forceinline__ bool uwsc_mu_past_root(R8 mu, R8 mumin2) {
+#ifdef GPUWM_CAM_FAST
+    return mu > mumin2 * R8(1.00001);
+#else
+    return mu > mumin2;
+#endif
+}
+
 // function compute_ppen (lines 5002-5049)
 __device__ R8 uwsc_compute_ppen(R8 wtwb, R8 D, R8 bogbot, R8 bogtop, R8 rho0j,
                                 R8 dpen) {
@@ -925,7 +937,7 @@ __device__ void uwsc_column(Ws& ws, int mkx, UwscCol& io, int* fatal) {
         }
         if (mulcl > R8(1.e-8) && mulcl > mulclstar) {
             mumin2 = uwsc_compute_mumin2(mulcl, rmaxfrac, mu);
-            if (mu > mumin2) { *fatal |= 2; }           // endrun: 'Critical error in mu'
+            if (uwsc_mu_past_root(mu, mumin2)) { *fatal |= 2; }  // endrun: 'Critical error in mu'
             mu = uw_max(mu, mumin2);
         }
         cbmf = (rho0inv * sigmaw / R8(2.5066)) * uw_exp(-(mu * mu));

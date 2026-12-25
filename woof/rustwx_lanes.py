@@ -552,7 +552,7 @@ def run_ensemble_renderer(
         field: str = "refl", products: str = "mean,spread,prob,pmm,paintball,max",
         threshold: float | None = None, neighborhood_km: float = 0.0,
         frames: int | None = None, nan_policy: str = "mask",
-        pmm_tie_rule: str = "flat-index",
+        pmm_tie_rule: str = "average",
         accept_status: str | None = None,
         width: int | None = None, height: int | None = None,
         source_label: str | None = None,

@@ -53,7 +53,7 @@ Sizing conventions (all documented, none silent):
   slightly less generous than the model, which is how every v1.4.0
   ladder came to sit 0.01-0.19 GiB from the wall.
 * Root time step: the real-data recommendation, 5 s per km of grid
-  spacing (60 s at 12 km), halved inside the tropics. An omitted clock
+  spacing (60 s at 12 km), at every latitude. An omitted clock
   may be shortened to land the requested event schedule exactly; children divide
   down the ratio chain exactly, and a half-second root clock is carried
   exactly through WRF's rational clock keys.
@@ -132,6 +132,7 @@ from woof.physics_menu import (WIZARD_PHYSICS_PROFILES,
                                 profile_route_blocker)
 from woof.grid_requirements import FIFTH_ORDER_STENCIL_AXIS, boundary_axis
 from woof.source_adapters import (get_source_adapter, source_adapters,
+                                   default_edge_interval_seconds,
                                    source_forcing_interval_seconds,
                                    wizard_cadence_named_source_ids,
                                    wizard_planable_source_ids)
@@ -250,53 +251,65 @@ _LADDERS_DEEPEST_FIRST = ("12-3-1-0.5", "12-3-1", "12-3")
 DEFAULT_LADDER = "12"
 
 ROOT_DX_M = 12000.0
-#: Certified real-data clock convention: 60 s at 12 km = 5 s per km.
-ROOT_TIME_STEP_S = 60
 
-#: Halved root clock (2.5 s per km) for domains inside the tropics.
+#: The root spacing a bare invocation emits for a source whose own grid is
+#: about this fine (HRRR, RRFS, HRDPS, ICON-D2): one 3 km domain.
 #:
-#: A tropical Mercator domain at Manila (14.6 N) on the wizard's own
-#: 60 s clock reached w_max 6.62 m/s and destabilized at +1 h; the same
-#: domain at 15 s kept w_max at 1.5-3.0 m/s and completed 6 h.  The old
-#: monitor exaggerated that event by pairing the global w maximum with
-#: the unrelated thinnest layer; v1.1 now uses co-located |w|/dz.  The
-#: trajectory evidence still supports a conservative tropical clock:
-#: convection is deeper and more continuous at low latitude, so the
-#: 5 s/km rule of thumb (WRF's own 6*dx_km agrees with it) is not
-#: conservative enough there.
-#: Receipt: ARWEN-NODE2-4090-CUDA128-WORLDWIDE-20260730.md, PP-9.
+#: THE BREAKAGE THIS PREVENTS (3.0.20): ``--source hrrr`` with no grid
+#: named wrote a 12 km domain from a 3 km analysis, so the storms the
+#: source carries were averaged away before the first step.
+FINE_SOURCE_ROOT_DX_M = 3000.0
+
+
+def default_root_dx_m(source: str) -> float:
+    """The root spacing a request that names no grid gets for ``source``.
+
+    Read from the registry row's own grid spacing
+    (:attr:`woof.source_adapters.SourceAdapter.native_spacing_m`), so a
+    3 km source registered tomorrow gets a 3 km default as table work.
+    """
+
+    from woof.source_adapters import get_source_adapter
+
+    try:
+        spacing = get_source_adapter(source).native_spacing_m
+    except (KeyError, ValueError):
+        return ROOT_DX_M
+    if spacing is not None and spacing <= FINE_SOURCE_ROOT_DX_M:
+        return FINE_SOURCE_ROOT_DX_M
+    return ROOT_DX_M
+
+
+#: Real-data clock convention: 60 s at 12 km = 5 s per km, at every
+#: latitude (WRF's own rule of thumb is 6*dx_km).
 #:
-#: RE-MEASURED 2026-08-26 under the corrected v1.1 monitor, which is
-#: what the stale-guard audit of 2026-08-25 asked for: this guard had
-#: been retained on a substituted rationale after its motivating
-#: instrument was found wrong, so it was re-run on the instrument that
-#: replaced it.  The motivating case (14.6 N, Mercator, 386x308 at
-#: 12 km, morrison rte-rrtmgp, 6 h GFS) on an RTX 3080, one arm per
-#: clock, identical in every other byte:
+#: Within 25 degrees of the equator the step used to be half of this and
+#: never adaptive, after a 12 km Manila run went unstable at 60 s in July
+#: 2026.  Measured again on 20 Dec 2026, 12 h from GFS 20 Dec 12Z.  The
+#: Courant number is WRF's eta-coordinate vertical one, the largest of the
+#: hourly samples; the health gate stops a run at 10:
 #:
-#:   ========  ==========  ==================  ============  =========
-#:   clock     completes   peak vertical CFL   peak w_max    forecast
-#:   ========  ==========  ==================  ============  =========
-#:   30 s      yes         0.976               5.11 m/s      261 s
-#:   60 s      yes         1.997               8.52 m/s      151 s
-#:   ========  ==========  ==================  ============  =========
+#:   ==========================  ==========  =====  =======  ========
+#:   grid                        clock       steps  Courant  forecast
+#:   ==========================  ==========  =====  =======  ========
+#:   3 km New Guinea, 472 x 376  7.5 s       5760   0.25     1956 s
+#:   3 km New Guinea             adaptive    1826   0.76      789 s
+#:   3 km Amazon, 472 x 376      7.5 s       5760   0.14     2110 s
+#:   3 km Amazon                 adaptive    1826   0.38      731 s
+#:   12 km Manila, 300 x 240     30 s        1440   0.20
+#:   12 km Manila                60 s         720   0.44
+#:   12 km Manila                adaptive     482   0.49
+#:   ==========================  ==========  =====  =======  ========
 #:
-#: The un-halved clock runs the tropical domain at TWICE the vertical
-#: Courant limit -- the co-located |w|/dz the corrected monitor
-#: measures, not the old global-max artefact -- while the halved clock
-#: holds it just under 1.  Neither arm produced a NaN in 6 h, so the
-#: breakage this prevents is stated as what it is: sustained integration
-#: past the vertical Courant limit, where the scheme is outside its
-#: stability region and any given case surviving is luck, not margin.
-#: Note also that 0.976 leaves this guard almost NO headroom, so it is
-#: not over-conservative at 30 s.
-#:
-#: The cost is larger than the +22% this note used to quote from node 2:
-#: on this card the halved clock cost +73% of forecast wall (261 s vs
-#: 151 s).  Recorded as measured rather than left at the friendlier
-#: figure -- the guard is justified by the CFL evidence, not by being
-#: cheap.
-TROPICAL_ROOT_TIME_STEP_S = 30
+#: Every run finished with no NaN, and at 3 km the two clocks put the same
+#: storms in the same places (12 h mean rain 1.43 against 1.37 mm over New
+#: Guinea).  So the latitude decides nothing here; the adaptive clock's
+#: Courant target and the terrain clock hold the step where a storm or
+#: steep ground needs a shorter one.
+SECONDS_PER_KM = Fraction(5)
+
+#: The convention at a 12 km root.
+ROOT_TIME_STEP_S = 60
 
 #: Parent rows a child boundary must clear: spec_bdy_width + blend_width
 #: (both 5, the emitted [experiment] values; woof/experiment.py enforces).
@@ -1041,8 +1054,14 @@ def _ladder_serves_offset(source: str, start_hour: int, cadence: int,
 
 def _fetch_cadence_h(source: str, start_hour: int,
                      hours: float | None = None, *,
-                     cycle: datetime | None = None) -> int | None:
+                     cycle: datetime | None = None,
+                     product: str | None = None) -> int | None:
     """The fetch cadence this window can actually be taken on.
+
+    With the window's length known, a source published every hour over the
+    whole window is taken every hour (ERA5; GFS to f120), which is what its
+    registry row declares
+    (:func:`woof.source_adapters.default_edge_interval_seconds`).
 
     The default is the source's usual spacing, and for a window starting
     at f000 that is what every prior release emitted.  A forecast LEAD
@@ -1074,6 +1093,11 @@ def _fetch_cadence_h(source: str, start_hour: int,
     cadence = _SOURCE_CADENCE_H.get(source)
     if cadence is None:
         return cadence
+    if hours is not None:
+        edge = default_edge_interval_seconds(
+            source, start_hour=start_hour, hours=hours, product=product, cycle=cycle)
+        if edge is not None and edge < cadence * 3600:
+            return int(edge // 3600)
     if start_hour and start_hour % cadence:
         if _ladder_serves_offset(source, start_hour, cadence, hours, cycle):
             # A source whose preparation takes only whole multiples of its
@@ -1098,8 +1122,40 @@ def _fetch_cadence_h(source: str, start_hour: int,
     return cadence
 
 
+def hourly_edges_note(fetch_hints: dict, usual_h: int) -> str:
+    """What the hourly edges of this download cost beside the row's spacing.
+
+    Priced by :func:`woof.download_budget.download_estimate` on this
+    window's own area, from sizes measured on real fetches.
+    """
+
+    from woof.download_budget import download_estimate
+
+    def cost(cadence: int) -> tuple[int | None, float | None]:
+        window = {**fetch_hints, "cadence": cadence,
+                  "hours": math.ceil(fetch_hints["hours"] / cadence) * cadence}
+        estimate = download_estimate(window)
+        moved = estimate.get("transfer_bytes") or estimate.get("bytes")
+        return estimate.get("leads"), moved
+
+    def size(moved: float | None) -> str:
+        if moved is None:
+            return ""
+        return (f", about {moved / 1e9:.1f} GB" if moved >= 1e9
+                else f", about {max(1, round(moved / 1e6))} MB")
+
+    step = int(fetch_hints["cadence"])
+    leads, moved = cost(step)
+    usual_leads, usual_moved = cost(usual_h)
+    every = "every hour" if step == 1 else f"every {step} h"
+    return (f"edges: new {fetch_hints['source'].upper()} weather {every} "
+            f"({leads} times{size(moved)} to download; --cadence {usual_h} "
+            f"takes {usual_leads} times{size(usual_moved)})")
+
+
 def fetch_window(source: str, hours: float, start_hour: int = 0,
-                 cadence: int | None = None) -> tuple[int | None, int]:
+                 cadence: int | None = None, *, cycle: datetime | None = None,
+                 product: str | None = None) -> tuple[int | None, int]:
     """(spacing, length) of the download a forecast of ``hours`` asks for.
 
     What this door writes into ``[fetch]``: the source's own file spacing
@@ -1113,7 +1169,7 @@ def fetch_window(source: str, hours: float, start_hour: int = 0,
     """
 
     if cadence is None:
-        cadence = _fetch_cadence_h(source, start_hour, hours)
+        cadence = _fetch_cadence_h(source, start_hour, hours, cycle=cycle, product=product)
     if cadence is None:
         return None, math.ceil(hours)
     return cadence, max(cadence, math.ceil(hours / cadence) * cadence)
@@ -1369,14 +1425,13 @@ def prepared_route_physics_notice(profile: str | None,
         "alike; no --physics-profile is required, and its "
         "WRF-verification status is reported in the run receipts."
         if source == "gfs" else
+        # Built from the default profile's own switches: the fixed text
+        # this replaced said "RTE+RRTMGP longwave AND shortwave" over a
+        # default that runs the legacy RRTMG port.
         "note: the HRRR route's cold-start evidence contract is keyed "
-        "by shipped profile, so it prepares "
-        f"{HRRR_DEFAULT_PROFILE} when none is named -- Thompson "
-        "microphysics, MYNN PBL and surface layer, RUC, "
-        "RTE+RRTMGP longwave AND shortwave and no "
-        "cumulus at 3 km; pass --physics-profile <id> to choose "
-        "another, the same composition on the legacy RRTMG engines "
-        "included.",
+        "by shipped profile, so when none is named it prepares "
+        f"{physics_summary(HRRR_DEFAULT_PROFILE)}; pass "
+        "--physics-profile <id> to choose another.",
         "  --physics-profile <id> binds the config to a shipped suite "
         "and every runner then enforces it switch for switch.  What "
         "each one ACTUALLY runs:",
@@ -1766,7 +1821,7 @@ def local_staging_lines(source: str, *, cycle: str, hours, cadence,
         if cadence is not None and cadence != _SOURCE_CADENCE_H.get(donor):
             parts.append(f"--cadence {cadence}")
         if fetch_routes.supplement_fetch_retrieves(row["fetch"]):
-            parts.append("--retrieve")
+            parts.append("--era5-provider cds --retrieve")
         if start_hour:
             parts.append(f"--forecast-start-hour {start_hour}")
         parts.append(f"--out {out}")
@@ -1901,11 +1956,40 @@ def profile_switches(profile: str | None) -> dict:
     return single_domain_runtime_switches(profile)
 
 
+def _cumulus_scheme_words(cu_physics: int) -> str:
+    return {1: "Kain-Fritsch cumulus",
+            3: "Grell-Freitas cumulus"}.get(int(cu_physics),
+                                            "parameterized cumulus")
+
+
+def cumulus_by_grid_words(chain_km, cu_physics_by_domain) -> str | None:
+    """Which grid runs which scheme, or ``None`` when they all run the same.
+
+    A 12-3 km tree convects on its 12 km parent and not on its 3 km nest;
+    a line naming only the root's scheme read as the whole tree's.
+    """
+
+    schemes = [int(cu) for cu in cu_physics_by_domain]
+    if len(set(schemes)) < 2:
+        return None
+    by_scheme: dict[int, list[str]] = {}
+    for index, (dx, cu) in enumerate(zip(chain_km, schemes, strict=True)):
+        by_scheme.setdefault(cu, []).append(f"d{index + 1:02d} ({float(dx):g} km)")
+    return ", ".join(
+        (_cumulus_scheme_words(cu) if cu else "none") + " on " + " and ".join(grids)
+        for cu, grids in by_scheme.items())
+
+
 def physics_summary(profile: str | None, *,
                     cu_physics: int | None = None,
                     switches: dict | None = None,
-                    label: str | None = None) -> str:
+                    label: str | None = None,
+                    cumulus: str | None = None) -> str:
     """One line naming what the emitted suite actually runs.
+
+    ``cumulus`` replaces the cumulus words outright: a tree whose grids do
+    not all run the same scheme says which grid runs what
+    (:func:`cumulus_by_grid_words`).
 
     ``cu_physics`` overrides the suite's cumulus switch with the one the
     EMISSION carries.  The wizard retires the scheme on a
@@ -1920,24 +2004,74 @@ def physics_summary(profile: str | None, *,
     a physics mix's root as the file runs it (:func:`with_physics_mix`).
     """
 
+    # Each scheme by the name the configuration editor shows for it (the
+    # registry label, woof.physics_catalog.scheme_label), with its switch
+    # beside it.  Breakage: only Kain-Fritsch and Grell-Freitas had names
+    # here, so New Tiedtke, Multiscale KF, the SAS family, BMJ and Grell 3D
+    # all read "parameterized cumulus", and boundary layer and land were
+    # bare switch numbers.
+    from woof.physics_catalog import scheme_label
+
+    def named(family, switch, value, noun):
+        name = scheme_label(family, switch, value)
+        if name is None:
+            return f"{switch} {value}"
+        lowered = name.lower()
+        words = name if any(word in lowered for word in noun) else f"{name} {noun[0]}"
+        return f"{words} ({switch} {value})"
+
     if switches is None:
         switches = profile_switches(profile)
     selected = (int(switches["cu_physics"]) if cu_physics is None
                 else int(cu_physics))
-    cumulus = ({1: "Kain-Fritsch cumulus",
-                3: "Grell-Freitas cumulus"}.get(selected,
-                                                "parameterized cumulus")
-               if selected
-               else "NO cumulus parameterization")
+    if cumulus is None:
+        cumulus = (named("cumulus", "cu_physics", selected, ("cumulus", "convection"))
+                   if selected
+                   else "NO cumulus parameterization")
     if label is None:
         label = profile if profile is not None else (
-            "product default suite (supported, not yet WRF-verified; every "
-            "runner executes it as written)")
-    return (f"{label}: mp_physics {switches['mp_physics']}, "
+            "product default suite (every runner executes it as written)")
+    mp = int(switches["mp_physics"])
+    microphysics = scheme_label("microphysics", "mp_physics", mp)
+    microphysics = (f"mp_physics {mp}" if microphysics is None else
+                    microphysics if "microphysics" in microphysics.lower()
+                    else f"{microphysics} microphysics")
+    return (f"{label}: {microphysics}, "
             f"{_radiation_words(switches)} (radt "
             f"{float(switches['radt']):g} min), {cumulus}, "
-            f"bl_pbl_physics {switches['bl_pbl_physics']}, "
-            f"sf_surface_physics {switches['sf_surface_physics']}")
+            f"{named('pbl', 'bl_pbl_physics', int(switches['bl_pbl_physics']), ('pbl', 'boundary layer'))}, "
+            f"{named('land_surface', 'sf_surface_physics', int(switches['sf_surface_physics']), ('land surface', 'land', 'lsm'))}")
+
+
+#: The lowest layer (in eta) that keeps the first model level above a city's
+#: single-layer canopy, 8.1 m, down to a 215 K lowest layer and with a model
+#: top as low as 100 hPa: about 22 m of air at 290 K.
+CITY_LOWEST_LAYER_DETA = 0.0029
+
+
+def clear_of_the_city_canopy(levels) -> tuple[float, ...]:
+    """``levels`` with a lowest layer the single-layer urban canopy fits under.
+
+    WRF stops at the first step on a city cell whose first model level is
+    inside the canopy (module_sf_urban.F:825).  The default ladder's first
+    level is about 8.4 to 8.9 m up, so a city run stopped in air colder than
+    -10 C (5 C with a 100 hPa top).  The lowest layers are re-spaced, each a
+    little deeper than the one below, up to the first level that leaves room;
+    everything above keeps its place.
+    """
+    levels = tuple(float(level) for level in levels)
+    first = CITY_LOWEST_LAYER_DETA
+    if 1.0 - levels[1] >= first:
+        return levels
+    for top in range(2, len(levels) - 1):
+        growth = (1.0 - levels[top] - top * first) / (top * (top - 1) / 2)
+        if growth >= 0:
+            break
+    respaced, level = [1.0], 1.0
+    for index in range(top - 1):
+        level -= first + index * growth
+        respaced.append(round(level, 6))
+    return (*respaced, *levels[top:])
 
 
 def shared_physics(profile: str | None) -> dict:
@@ -2698,27 +2832,15 @@ def _min_hosting_scale(ratios: tuple[int, ...], *,
         "with larger --chain ratios")
 
 
-def seconds_per_km(ref_lat: float) -> Fraction:
-    """The clock convention that applies at REF_LAT, in s per km of dx.
-
-    5 s/km outside the tropics, halved to 2.5 s/km inside them -- see
-    :data:`TROPICAL_ROOT_TIME_STEP_S` for the measurement behind it.
-    """
-
-    tropical = abs(float(ref_lat)) < MERCATOR_MAX_LAT
-    return Fraction(5, 2) if tropical else Fraction(5)
-
-
-def root_time_step_s(ref_lat: float,
-                     root_dx_m: float = ROOT_DX_M) -> Fraction:
-    """The exact root clock for a domain centred at REF_LAT.
+def root_time_step_s(root_dx_m: float = ROOT_DX_M) -> Fraction:
+    """The exact root clock at this spacing (:data:`SECONDS_PER_KM`).
 
     Returns a :class:`~fractions.Fraction`: an arbitrary ``--root-dx``
-    in the tropics can land on a half second (3 km -> 7.5 s), which the
+    can land on a fraction of a second (4.5 km -> 22.5 s), which the
     WRF rational clock keys represent exactly.
     """
 
-    return seconds_per_km(ref_lat) * Fraction(float(root_dx_m)) / 1000
+    return SECONDS_PER_KM * Fraction(float(root_dx_m)) / 1000
 
 
 def nest_history_interval_at(nest_history_interval_s, nest_index: int,
@@ -2749,7 +2871,7 @@ def nest_history_interval_at(nest_history_interval_s, nest_index: int,
     return float(value)
 
 
-def derived_time_step_s(ref_lat: float, root_dx_m: float, *,
+def derived_time_step_s(root_dx_m: float, *,
                         run_seconds: float, ratios: tuple[int, ...],
                         history_interval_s: float | None = None,
                         nest_history_interval_s: float | None = None,
@@ -2764,7 +2886,7 @@ def derived_time_step_s(ref_lat: float, root_dx_m: float, *,
     rational timestep carried by WRF's integer clock keys.
     Explicit authored clocks never enter this authoring helper.
     """
-    recommended = root_time_step_s(ref_lat, root_dx_m)
+    recommended = root_time_step_s(root_dx_m)
     if recommended <= 0:
         raise ValueError("the derived root time step must be positive")
     root_history = (DEFAULT_ROOT_HISTORY_INTERVAL_S if history_interval_s is None
@@ -2893,11 +3015,10 @@ def clock_decision(choice: str, *, time_step: Fraction, root_dx_m: float,
     spacing (:func:`_clock_band_misses`), and every spacing lies within
     the spacings the terrain clock's stability map measured
     (:func:`woof.terrain_clock.measured_map`), which is what caps the
-    adaptive step over steep ground at launch.  The tropical clock
-    (2.5 s per km) always starts below the 3 s per km floor, so ``auto``
-    keeps it fixed.  ``adaptive`` on a grid outside those bounds is
-    REFUSED, naming the domain: the controller would clamp the step
-    above the one the grid was given for the whole run.
+    adaptive step over steep ground at launch.  ``adaptive`` on a grid
+    outside those bounds is REFUSED, naming the domain: the controller
+    would clamp the step above the one the grid was given for the whole
+    run.
     """
 
     if choice not in CLOCK_CHOICES:
@@ -2913,8 +3034,7 @@ def clock_decision(choice: str, *, time_step: Fraction, root_dx_m: float,
                 + "; ".join(misses) + ".  The adaptive clock clamps every "
                 "step after the first to those bounds, so the run would "
                 "step outside the one this grid was given for its whole "
-                "length (the tropical clock's 2.5 s per km sits under the "
-                "3 s per km floor).  Use --clock fixed.")
+                "length.  Use --clock fixed.")
         return True, "--clock adaptive"
     if misses:
         return False, "auto kept the fixed step: " + "; ".join(misses)
@@ -2960,7 +3080,7 @@ def snap_cadences_to_clock(time_step: Fraction | int | float,
     The snapped value must survive the round trip the loader takes:
     ``Fraction(str(minutes)) * 60 / dt`` has to land on a whole
     number, and not every whole-step cadence has minutes a float can
-    carry exactly (17 steps of a tropical 17.5 s clock is 297.5 s =
+    carry exactly (17 steps of a 17.5 s clock is 297.5 s =
     4.9583... min).  So the nearest step count whose minutes round-trip
     exactly is taken -- one exists within a few steps for every clock
     the s-per-km convention can produce, for the decimal minute values emitted by the wizard.
@@ -3024,12 +3144,17 @@ def _domain_tables(dims: list[tuple[int, int]],
     physics profile, so the emitted d01 satisfies the prepared-forecast
     runner's exact-equality guard at any --root-dx.  Nests keep the
     certified ladder's depth-varying ``diff_6th_factor``, never above
-    their parent's (:func:`nest_diff6_factors`), and their pinned
-    ``cu_physics = 0``: those two really are grid-scale decisions, and
-    the multi-domain runner has no profile whitelist to stop them.
+    their parent's (:func:`nest_diff6_factors`).
 
-    ROOT ``cu_physics`` IS ONE OF THOSE GRID-SCALE DECISIONS TOO, below
-    the convection-permitting bound.  Until 2.5.0 the root took the
+    ``cu_physics`` IS EACH GRID'S OWN, BY ITS SPACING (3.0.20).  A grid
+    below the convection-permitting bound resolves its convection and runs
+    no scheme; a grid at or above it runs one.  The root's comes from
+    :func:`root_cumulus` and a nest at or above the bound runs the root's.
+    Until 3.0.20 every nest was pinned to 0, so the 9 km grid of a 27-9-3
+    tree had no convection, and the 12 km root of a 12-3 tree took the 0 of
+    the storm-scale suite its 3 km nest had chosen.
+
+    Until 2.5.0 the root took the
     profile's cumulus switch at every spacing, so `--root-dx 3` emitted
     Kain-Fritsch on a grid that resolves its own deep convection, printed
     the sentence naming the heating and rainfall it therefore counts
@@ -3078,7 +3203,10 @@ def _domain_tables(dims: list[tuple[int, int]],
     importer's per-domain tail is how the value got here.  Terrain-
     scaled epssm -- more off-centering where slopes are steepest -- is
     a real future refinement; it is deliberately NOT attempted here.
-    Per-domain ``epssm`` stays overridable in the emitted TOML.
+    Per-domain ``epssm`` stays overridable in the emitted TOML.  A suite
+    whose own value is WRF's 0.1 is written ``"auto"``, so the nest starts
+    on 0.1 and takes the measured floor over steep ground
+    (:func:`woof.config.suite_epssm`).
     """
     root_physics = {key: profile_switches(profile)[key]
                     for key in _PER_DOMAIN_PHYSICS}
@@ -3089,9 +3217,15 @@ def _domain_tables(dims: list[tuple[int, int]],
     # refuses: see snap_cadences_to_clock (UX finding N14).  It runs
     # AFTER the cumulus decision because cudt is paced only under an
     # active Kain-Fritsch, and the decision above may have retired it.
+    if len(dims) > 1 and not int(root_physics.get("cu_physics", 0) or 0):
+        root_physics.update(coarse_grid_cumulus(
+            profile, float(root_dx_m) / 1000.0,
+            cumulus_requested=cumulus_requested))
     root_physics, _ = snap_cadences_to_clock(
         Fraction(time_step), root_physics)
-    epssm = profile_switches(profile)["epssm"]
+    from woof.config import suite_epssm
+    epssm = suite_epssm(profile_switches(profile)["epssm"])
+    chain_km = _ladder_dx_km(ratios, root_dx_m)
     radt = radt_ladder_minutes(root_physics["radt"], len(dims))
     diff6 = nest_diff6_factors(root_physics["diff_6th_factor"], len(dims))
     tables = []
@@ -3113,6 +3247,15 @@ def _domain_tables(dims: list[tuple[int, int]],
         else:
             ratio = ratios[index - 1]
             pnx, pny = dims[index - 1]
+            # A nest too coarse to resolve its convection runs the root's
+            # scheme at the root's cadence, which is a whole number of the
+            # nest's steps because it is one of the root's.
+            cumulus = {"cu_physics": 0}
+            if (int(root_physics["cu_physics"])
+                    and not convection_permitting(chain_km[index])):
+                cumulus = {key: root_physics[key]
+                           for key in ("cu_physics", "cudt_minutes", "clos_choice")
+                           if key in root_physics}
             table = {
                 "grid_id": index + 1, "parent_id": index,
                 "i_parent_start": (pnx - nx // ratio) // 2 + 1,
@@ -3123,9 +3266,14 @@ def _domain_tables(dims: list[tuple[int, int]],
                 "history_interval_s": nest_history_interval_at(
                     nest_history_interval_s, index - 1, len(ratios)),
                 "epssm": epssm,
-                "radt": radt[index], "cu_physics": 0,
+                "radt": radt[index], **cumulus,
                 "diff_6th_factor": diff6[index],
             }
+            dx_km = float(root_dx_m) / 1000.0
+            for step in ratios[:index]:
+                dx_km /= step
+            table.update(coarse_grid_cumulus(
+                profile, dx_km, cumulus_requested=cumulus_requested))
         tables.append(table)
     return tables
 
@@ -3345,34 +3493,12 @@ def gray_zone_advisory(chain_km, shared: dict, les_below_m: float | None = None,
     twice.  Saying so once, in the file and on stdout, is the accurate
     thing; refusing would be wrong, and silence would be worse.
 
-    THE RECIPE CARRIES ``mix_isotropic = 1``, and that is a correctness
-    repair rather than a wording preference.  This sentence is the only
-    place the product tells anybody how to configure turbulence below a
-    kilometre, so it is where the recommended configuration is actually
-    chosen.  It used to name ``km_opt`` and ``bl_pbl_physics`` and stop
-    there -- but ``mix_isotropic`` defaults to 0 (WRF's Registry value,
-    :class:`woof.config.RunConfig`), and with ``km_opt`` 2 or 3 that is
-    the per-axis path where the vertical exchange coefficient is built
-    and capped on the LAYER DEPTH and then handed to the horizontal
-    diffusion of ``w``.  A reader who followed the old recipe at 250 m
-    landed on ``mix_upper_bound*(dz_max/dx)^2 = 0.702`` against a limit
-    of 0.25 -- the tier where the operator amplifies a 2-grid-interval
-    mode instead of damping it -- and found out only if they later read
-    stderr at config load.  Recommending a configuration and separately
-    warning about it is not a fix; the recipe now is one that holds.
-
-    SINCE THE AUTO-SWITCH (project ruling, 2026-08-16) the recipe's key is also
-    the running default: a config that leaves ``mix_isotropic`` unset
-    and violates the criterion runs isotropic anyway
-    (``woof.experiment.resolve_auto_mix_isotropic``, announced at load
-    and in ``woof check``).  The recipe keeps NAMING the key so the
-    file a reader authors says what it runs;
-    ``woof.config.warn_anisotropic_w_mixing`` still only advises when a
-    config WRITES ``mix_isotropic = 0`` -- an explicit setting is kept,
-    and refusing it would make the frozen crash records unloadable.
+    ONE sentence, with the option that changes it.  ``--les-below-m``
+    writes a whole closure (PBL off, ``km_opt`` 3 or 2,
+    ``mix_isotropic = 1``, the surface fluxes), so a reader who follows
+    the line gets a configuration that holds and has nothing to assemble
+    by hand.
     """
-
-    from woof.config import EXPLICIT_HORIZONTAL_DIFFUSION_LIMIT
 
     if not shared.get("bl_pbl_physics"):
         return []
@@ -3410,32 +3536,11 @@ def gray_zone_advisory(chain_km, shared: dict, les_below_m: float | None = None,
         f"{GRAY_ZONE_DX_KM:g} km (finest {finest * 1000:.0f} m"
         + (f"; {listed}" if les else "") + ") with the "
         f"1-D PBL scheme bl_pbl_physics = {shared['bl_pbl_physics']} "
-        "active, so boundary-layer eddies are partly resolved by the "
-        "dynamics and simultaneously parameterized as if they were not. "
-        "The proper tool at these scales is a 3-D turbulence closure with "
-        "the PBL off: set km_opt = 3 (3-D Smagorinsky) or km_opt = 2 "
-        "(1.5-order prognostic TKE) with bl_pbl_physics = 0 AND "
-        "mix_isotropic = 1 on the "
-        "domain(s) below the gray zone -- both are per-domain, so a PBL "
-        "parent can carry a PBL-off child (see docs/public/LES.md) -- or "
-        "the SASE closure (bl_pbl_physics = 900), which is implemented "
-        "and selectable but EXPERIMENTAL and not WRF-verified. "
-        "mix_isotropic = 1 is part of that recipe and not an optional "
-        "extra: km_opt 2 and 3 with mix_isotropic = 0 (WRF's default; "
-        "left unset, WOOF-ArWen auto-selects 1 where the criterion below "
-        "fails, and says so) build "
-        "the vertical exchange coefficient on the LAYER DEPTH and then "
-        "hand it to the horizontal diffusion of w, and the reachable "
-        "mix_upper_bound*(dz_max/dx)^2 rises as the grid narrows while "
-        "the layers do not -- it reads 0.702 on this project's own 250 m "
-        "LES child against a limit of "
-        f"{EXPLICIT_HORIZONTAL_DIFFUSION_LIMIT}, which is the tier where "
-        "the horizontal mixing of w amplifies a 2-grid-interval mode "
-        "instead of damping it. Choose it at t = 0: mix_isotropic is "
-        "inside the RunConfig restart fingerprint, so it cannot be "
-        "changed part-way through a campaign you intend to resume. Until "
-        "you do, treat sub-kilometre PBL structure as indicative rather "
-        "than quantitative.",
+        "active, so their largest boundary-layer eddies are partly resolved "
+        "and partly parameterized; "
+        f"--les-below-m {max(below) * 1000:.0f} runs "
+        f"{'it' if len(below) == 1 else 'them'} with the PBL off and a 3-D "
+        "turbulence closure instead (docs/public/LES.md).",
     ] + les_line
 
 
@@ -3468,25 +3573,111 @@ def convection_permitting(dx_km: float) -> bool:
     return float(dx_km) < CUMULUS_CONVECTION_PERMITTING_DX_KM
 
 
+#: The cumulus a grid of a domain tree takes at or above the
+#: convection-permitting bound when the tree's suite runs none, by suite:
+#: the suite's own sibling that has one (RAP runs the HRRR suite with
+#: Grell-Freitas at 13 km).  A 12-3 km ladder's 12 km grid ran the 3 km suite
+#: with no cumulus at all, so its storms were left to a grid that cannot
+#: resolve them.
+COARSE_GRID_CUMULUS = {
+    "thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1":
+        "thompson-mp28-mynn-gsd41-mynn-ruc-grell-freitas-rrtmg-legacy-v1",
+}
+
+
+def coarse_grid_cumulus(profile: str | None, dx_km: float, *,
+                        cumulus_requested: bool) -> dict:
+    """``cu_physics`` and ``cudt_minutes`` for a coarse grid of a tree, or {}.
+
+    Only for a grid at or above :data:`CUMULUS_CONVECTION_PERMITTING_DX_KM`
+    whose suite is a key of :data:`COARSE_GRID_CUMULUS` and when the user did
+    not name the suite (a named suite is written as it is).
+    """
+    sibling = COARSE_GRID_CUMULUS.get(profile) if profile is not None else None
+    if sibling is None or cumulus_requested or convection_permitting(dx_km):
+        return {}
+    switches = profile_switches(sibling)
+    return {"cu_physics": int(switches["cu_physics"]),
+            "cudt_minutes": float(switches["cudt_minutes"])}
+
+
 def root_cumulus(switches, root_dx_km: float, *,
                  cumulus_requested: bool) -> dict:
-    """``switches`` with the root's cumulus retired where the grid resolves it.
+    """``switches`` with the root's cumulus set by the root's own spacing.
 
     The switch half of the rule :func:`_domain_tables` emits and
-    :func:`cumulus_retired_note` reports: an active scheme on a root
-    below the convection-permitting bound goes to ``cu_physics = 0``
-    (``cudt_minutes = 0.0``) unless the user asked for cumulus.  Every
-    caller that describes what a root will run reads this function, so
-    a description cannot disagree with the emission.
+    :func:`cumulus_retired_note` and :func:`cumulus_added_note` report.
+    An active scheme on a root below the convection-permitting bound goes
+    to ``cu_physics = 0`` (``cudt_minutes = 0.0``).  A suite that carries
+    no scheme on a root at or above the bound takes the coarse-grid
+    suite's (:func:`woof.physics_menu.coarse_grid_cumulus`).  A suite the
+    user named, or cumulus the user asked for, is written as it stands.
+    Every caller that describes what a root will run reads this function,
+    so a description cannot disagree with the emission.
     """
 
     switches = dict(switches)
-    if (int(switches.get("cu_physics", 0) or 0)
-            and not cumulus_requested
-            and convection_permitting(root_dx_km)):
+    if cumulus_requested:
+        return switches
+    active = int(switches.get("cu_physics", 0) or 0)
+    if active and convection_permitting(root_dx_km):
         switches["cu_physics"] = 0
         switches["cudt_minutes"] = 0.0
+    elif not active and not convection_permitting(root_dx_km):
+        from woof.physics_menu import coarse_grid_cumulus
+
+        switches.update(coarse_grid_cumulus())
     return switches
+
+
+def cumulus_added_note(profile: str | None, root_dx_km: float, *,
+                       cumulus_requested: bool) -> list[str]:
+    """One sentence when the grid turned convection ON under the suite.
+
+    The mirror of :func:`cumulus_retired_note`, same contract: the file
+    runs a switch its suite does not carry, so it says which, why and how
+    to have the suite as shipped.
+    """
+
+    before = {key: profile_switches(profile)[key]
+              for key in ("cu_physics", "cudt_minutes")}
+    after = root_cumulus(before, root_dx_km,
+                         cumulus_requested=cumulus_requested)
+    if int(before["cu_physics"] or 0) or not int(after["cu_physics"] or 0):
+        return []
+    return [
+        f"CONVECTION BY GRID: the derived suite carries no cumulus scheme "
+        f"and this root is {float(root_dx_km):g} km, too coarse to resolve "
+        f"deep convection, so grids at "
+        f"{CUMULUS_CONVECTION_PERMITTING_DX_KM:g} km and coarser run "
+        f"{_cumulus_scheme_words(after['cu_physics'])} (cu_physics = "
+        f"{int(after['cu_physics'])}) and finer grids run none.  Every "
+        "other switch is the suite's; name the suite with "
+        "--physics-profile to emit it without a scheme, or set cu_physics "
+        "yourself in the [[domain]] tables."]
+
+
+def no_cumulus_note(chain_km, cu_physics_by_domain, *,
+                    cumulus_requested: bool) -> list[str]:
+    """A sentence when a NAMED suite leaves a coarse grid without convection.
+
+    A suite the user named is written as it stands, so a suite made for
+    3 km gives a 12 km grid no scheme at all: its rain comes only from
+    whole 12 km columns saturating.  The file still runs; the user is told
+    and given the flag that lets the grid decide.
+    """
+
+    if not cumulus_requested:
+        return []
+    bare = [float(dx) for dx, cu in zip(chain_km, cu_physics_by_domain, strict=True)
+            if not int(cu) and float(dx) > CUMULUS_GRAY_ZONE_TOP_DX_KM]
+    if not bare:
+        return []
+    return [
+        f"NO CONVECTION AT {max(bare):g} KM: the suite named carries no "
+        "cumulus scheme and this grid is too coarse to resolve deep "
+        "convection, so showers and storms are missed or late there; add "
+        "--cumulus grid to give each grid the scheme its spacing needs."]
 
 
 def cumulus_requested_by(args) -> bool:
@@ -3539,6 +3730,25 @@ def cumulus_retired_headline(profile: str | None, root_dx_km: float, *,
                 profile, root_dx_km, cumulus_requested=cumulus_requested)]
 
 
+#: Cumulus schemes whose WRF code scales the parameterized share with the
+#: grid spacing, each with how it does so (item 320 of 20 Dec 2026: the advice
+#: knew only Grell-Freitas, so a multi-scale KF or KIAPS SAS domain was told its
+#: convection was counted twice).  Every scheme here is a transcription of the
+#: WRF module named, so the scaling is the module's own.
+SCALE_AWARE_CUMULUS: dict[int, tuple[str, str]] = {
+    3: ("Grell-Freitas",
+        "Grell-Freitas tapers its parameterized share by sig = (1-frh)^2 as the "
+        "updraft area fraction grows with resolution"),
+    11: ("multi-scale Kain-Fritsch",
+         "multi-scale Kain-Fritsch applies a grid-spacing scale factor to its "
+         "trigger, its LCL radius and its convective time scale"),
+    14: ("KIAPS SAS",
+         "KIAPS SAS multiplies its cloud-base mass flux by 1 - sigma, where sigma "
+         "grows as the grid spacing shrinks: near 0 on coarse grids, 0.5 at 5 km "
+         "and about 0.97 at 1 km"),
+}
+
+
 def cumulus_gray_zone_advisory(chain_km, cu_physics_by_domain
                                ) -> list[str]:
     """Accurate sentences when an active cumulus scheme meets fine grids.
@@ -3558,18 +3768,18 @@ def cumulus_gray_zone_advisory(chain_km, cu_physics_by_domain
 
     ``cu_physics_by_domain`` is per-domain (outer to inner, same order
     as ``chain_km``) because cumulus is a per-domain switch here, not a
-    ``[shared]`` one -- the wizard activates it on the root only.
+    ``[shared]`` one -- the wizard activates it by each grid's spacing.
 
-    Scale awareness is honoured per scheme, as this docstring always
-    promised it would be.  Grell-Freitas (``cu_physics = 3``) carries
-    its own ``sig = (1-frh)**2`` taper -- the parameterized contribution
-    withdraws as dx approaches cloud-resolving spacing, which is the
-    scheme's whole design point -- so a GF domain in the 4-10 km gray
-    zone earns no advisory, and below 4 km it earns the SOFT sentence
-    (the taper is the scheme's own answer there, but no ArWen-vs-WRF
-    trajectory receipt backs it yet, so the wording says measured
-    restraint rather than silence).  Classic KF (``cu_physics = 1``) is
-    not scale-aware and keeps both sentences.
+    Scale awareness is honoured per scheme, from
+    :data:`SCALE_AWARE_CUMULUS`: Grell-Freitas (3), multi-scale
+    Kain-Fritsch (11) and KIAPS SAS (14) withdraw the parameterized
+    contribution as dx approaches cloud-resolving spacing, which is their
+    design point, so such a domain in the 4-10 km gray zone earns no
+    advisory, and below 4 km it earns the SOFT sentence (the scaling is
+    the scheme's own answer there, but no comparison against observations
+    backs it at that spacing, so the wording says measured restraint
+    rather than silence).  Every other scheme, classic KF
+    (``cu_physics = 1``) among them, keeps both sentences.
     """
 
     pairs = [(float(dx), int(cu)) for dx, cu
@@ -3577,22 +3787,23 @@ def cumulus_gray_zone_advisory(chain_km, cu_physics_by_domain
     active = [(dx, cu) for dx, cu in pairs if cu]
     lines: list[str] = []
     scale_aware_below = [(dx, cu) for dx, cu in active
-                         if cu == 3 and convection_permitting(dx)]
+                         if cu in SCALE_AWARE_CUMULUS and convection_permitting(dx)]
     if scale_aware_below:
         finest = min(dx for dx, _ in scale_aware_below)
+        selected = sorted({cu for _, cu in scale_aware_below})
+        named = " and ".join(f"{SCALE_AWARE_CUMULUS[cu][0]} (cu_physics = {cu})" for cu in selected)
+        how = "; ".join(SCALE_AWARE_CUMULUS[cu][1] for cu in selected)
         lines.append(
             f"CUMULUS: {len(scale_aware_below)} domain(s) run "
-            "Grell-Freitas (cu_physics = 3) at convection-permitting "
+            f"{named} at convection-permitting "
             f"spacing below {CUMULUS_CONVECTION_PERMITTING_DX_KM:g} km "
-            f"(finest {finest:g} km); the scheme's own sig = (1-frh)^2 "
-            "taper withdraws the parameterized contribution as the grid "
-            "resolves convection, so this is the scheme answering the "
+            f"(finest {finest:g} km); {how}, so this is the scheme answering the "
             "gray zone rather than double-counting it -- but no "
-            "WOOF-ArWen-versus-WRF trajectory receipt backs GF yet "
-            "(implemented-unverified), so verify convective placement "
-            "against observations before trusting it there.")
+            "comparison against observations at this spacing backs it, so "
+            "verify convective placement against observations before "
+            "trusting it there.")
     below = [(dx, cu) for dx, cu in active
-             if cu != 3 and convection_permitting(dx)]
+             if cu not in SCALE_AWARE_CUMULUS and convection_permitting(dx)]
     if below:
         finest = min(dx for dx, _ in below)
         switch = "/".join(str(cu) for cu
@@ -3611,7 +3822,7 @@ def cumulus_gray_zone_advisory(chain_km, cu_physics_by_domain
             "resolved dynamics convect (per-domain override in the "
             "emitted [[domain]] tables).")
     band = [(dx, cu) for dx, cu in active
-            if cu != 3
+            if cu not in SCALE_AWARE_CUMULUS
             and not convection_permitting(dx)
             and dx <= CUMULUS_GRAY_ZONE_TOP_DX_KM]
     if band:
@@ -3639,9 +3850,8 @@ def cumulus_by_domain(dims, ratios, *,
     """``cu_physics`` per emitted domain, outer to inner.
 
     Read from the same ``[[domain]]`` tables the emitted file carries
-    (:func:`_domain_tables`: root from the profile unless the spacing
-    resolves its own convection, nests pinned to 0), never re-derived,
-    so the advisory cannot disagree with the emission.
+    (:func:`_domain_tables`: each grid by its own spacing), never
+    re-derived, so the advisory cannot disagree with the emission.
 
     ``root_dx_m`` used to be left at its default here, on the reasoning
     that it "cannot change which cumulus switch a domain carries".  That
@@ -4189,8 +4399,11 @@ def render_config(*, name: str, start_time: datetime, hours: int,
                   clock: str = "fixed",
                   noah_mosaic_options=None,
                   les_below_m: float | None = None,
-                  les_closure: str | None = None) -> str:
+                  les_closure: str | None = None,
+                  two_way: bool = False) -> str:
     """The emitted TOML text (the exact bytes the wizard validates).
+
+    ``two_way`` (``--two-way``) writes ``feedback = 1``.
 
     ``les_below_m``/``les_closure`` only shape the header's turbulence
     advisory, so it describes the closure :func:`with_les_closure` writes
@@ -4226,9 +4439,10 @@ def render_config(*, name: str, start_time: datetime, hours: int,
     reads the file later how the numbers in it were arrived at, which
     is the question asked of an emitted file nobody remembers writing.
     """
+    request = dict(locals())
     experiment = {
         "name": name, "start_time": start_time,
-        "run_seconds": float(hours * 3600), "feedback": 0,
+        "run_seconds": float(hours * 3600), "feedback": int(two_way),
         "smooth_option": 0, "blend_width": _BLEND_WIDTH,
         "spec_bdy_width": _SPEC_BDY_WIDTH,
         # Both prepared runners use the canonical checkpoint transport.
@@ -4237,7 +4451,9 @@ def render_config(*, name: str, start_time: datetime, hours: int,
         # explicitly authored configurations, including zero/off, bypass it.
         "restart_interval_s": min(DEFAULT_RESTART_INTERVAL_S, float(hours * 3600)),
     }
+    from woof.config import suite_epssm
     shared = shared_physics(profile)
+    shared["epssm"] = suite_epssm(shared["epssm"])
     if nz is not None:
         from woof.core.grid import resample_eta_levels
 
@@ -4251,6 +4467,8 @@ def render_config(*, name: str, start_time: datetime, hours: int,
                                                recipe_physics_defaults,
                                                suite_physics_defaults,
                                                suite_snow_note)
+    if shared.get("sf_urban_physics") == 1:
+        shared["eta_levels"] = clear_of_the_city_canopy(shared["eta_levels"])
     shared.update(suite_physics_defaults(profile))
     shared.update(land_scoped_defaults(
         recipe_physics_defaults((fetch_hints or {}).get("source")),
@@ -4401,19 +4619,21 @@ def render_config(*, name: str, start_time: datetime, hours: int,
             "# Re-emit with a full lw+sw profile for any run whose "
             "surface fields you\n"
             "# intend to believe.\n")
-    recommended_time_step = root_time_step_s(projection["ref_lat"], root_dx_m)
+    recommended_time_step = root_time_step_s(root_dx_m)
     clock_kwargs = dict(run_seconds=experiment["run_seconds"], ratios=ratios,
         history_interval_s=history_interval_s,
         nest_history_interval_s=nest_history_interval_s,
         restart_interval_s=experiment["restart_interval_s"])
-    event_clock = derived_time_step_s(projection["ref_lat"], root_dx_m, **clock_kwargs)
+    event_clock = derived_time_step_s(root_dx_m, **clock_kwargs)
     chain_km = _ladder_dx_km(ratios, root_dx_m)
     cu_by_domain = cumulus_by_domain(
         dims, ratios, profile=profile, root_dx_m=root_dx_m,
         cumulus_requested=cumulus_requested)
     root_cu = cu_by_domain[0]
-    clock_physics = {key: profile_switches(profile)[key] for key in _PER_DOMAIN_PHYSICS}
-    clock_physics["cu_physics"] = root_cu
+    cu_words = cumulus_by_grid_words(chain_km, cu_by_domain)
+    clock_physics = root_cumulus(
+        {key: profile_switches(profile)[key] for key in _PER_DOMAIN_PHYSICS},
+        root_dx_m / 1000.0, cumulus_requested=cumulus_requested)
     if root_cu == 0:
         clock_physics["cudt_minutes"] = 0.0
     cadence_notes = ()
@@ -4425,18 +4645,21 @@ def render_config(*, name: str, start_time: datetime, hours: int,
         if all((period / recommended_time_step).denominator == 1
                for period in _root_physics_periods(adjusted, shared)):
             clock_physics, cadence_notes = adjusted, notes
-    time_step = derived_time_step_s(projection["ref_lat"], root_dx_m,
+    time_step = derived_time_step_s(root_dx_m,
         physics_periods_s=_root_physics_periods(clock_physics, shared), **clock_kwargs)
     retired = cumulus_retired_note(
         profile, root_dx_m / 1000.0, cumulus_requested=cumulus_requested)
+    added = cumulus_added_note(
+        profile, root_dx_m / 1000.0, cumulus_requested=cumulus_requested)
     # THE VERBATIM CLAIM IS TRUE OR IT IS NOT MADE.  Where the emission
-    # retired the suite's cumulus it names the switch it moved, instead
+    # moved the suite's cumulus it names the switch it moved, instead
     # of asserting a switch-for-switch identity this file does not have.
     verbatim_claim = (
         "Taken verbatim from woof.physics_compat EXCEPT the root's "
-        "cumulus\n# switch (see CUMULUS OFF below), so this file passes "
-        "the prepared-"
-        if retired else
+        "cumulus\n# switch (see "
+        f"{'CUMULUS OFF' if retired else 'CONVECTION BY GRID'} below), so "
+        "this file passes the prepared-"
+        if retired or added else
         "Taken verbatim from woof.physics_compat, so this file passes "
         "the prepared-")
     mix_line = ""
@@ -4457,7 +4680,7 @@ def render_config(*, name: str, start_time: datetime, hours: int,
             + " -- point "
             f"{projection['ref_lat']:g},{projection['ref_lon']:g}, ladder "
             f"{'-'.join(f'{v:g}' for v in chain_km)} km.\n"
-            f"# PHYSICS: {physics_summary(profile, cu_physics=root_cu)}.\n"
+            f"# PHYSICS: {physics_summary(profile, cu_physics=root_cu, cumulus=cu_words)}.\n"
             + mix_line +
             f"# {verbatim_claim}\n"
             "# forecast runner's profile guard as emitted.  Child dx/dt "
@@ -4472,7 +4695,7 @@ def render_config(*, name: str, start_time: datetime, hours: int,
             f"{'-'.join(f'{v:g}' for v in chain_km)} km.\n"
             f"# Polygon buffers by domain level (outer to inner): "
             f"{buffers} km.\n"
-            f"# PHYSICS: {physics_summary(profile, cu_physics=root_cu)}.\n"
+            f"# PHYSICS: {physics_summary(profile, cu_physics=root_cu, cumulus=cu_words)}.\n"
             + mix_line +
             f"# {verbatim_claim}\n"
             "# forecast runner's profile guard as emitted.  Child dx/dt "
@@ -4492,26 +4715,8 @@ def render_config(*, name: str, start_time: datetime, hours: int,
     if time_step != recommended_time_step:
         header += "# " + _derived_clock_note(
             recommended_time_step, time_step, _root_physics_periods(clock_physics, shared)) + "\n"
-    per_km = seconds_per_km(projection["ref_lat"])
-    if per_km != 5:
-        clock_label = ("time_step" if time_step == recommended_time_step
-                       else "spacing-derived time_step")
-        header += (
-            f"# TROPICAL CLOCK: |lat| < {MERCATOR_MAX_LAT:g}, so "
-            f"{clock_label} is {float(recommended_time_step):g} s "
-            f"({float(per_km):g} s per km), half the "
-            f"{float(recommended_time_step) * 2:g} s\n"
-            "# the 5 s/km convention would give at this dx.  The "
-            "stability gate uses the\n"
-            "# eta-coordinate vertical Courant number WRF's w_damp reads; "
-            "tropical convection\n"
-            "# destabilised a measured 12 km Mercator domain at 60 s and "
-            "was comfortably\n"
-            "# stable at a shorter step, for +22% wall time (radiation "
-            "and cumulus are\n"
-            "# called on wall-clock intervals, so extra dynamics steps "
-            "are cheap).\n")
-    for line in retired:
+    for line in (*retired, *added, *no_cumulus_note(
+            chain_km, cu_by_domain, cumulus_requested=cumulus_requested and not physics_mix)):
         header += f"# {line}\n"
     for line in gray_zone_advisory(chain_km, shared, les_below_m, les_closure):
         header += f"# {line}\n"
@@ -4519,6 +4724,7 @@ def render_config(*, name: str, start_time: datetime, hours: int,
         header += f"# {line}\n"
     adaptive, _ = clock_decision(clock, time_step=time_step,
                                  root_dx_m=root_dx_m, ratios=ratios)
+    from woof.core.adaptive_clock import with_storm_scale_step
     if adaptive:
         # The one key.  The bounds stay WRF's per-spacing fill-ins (-1),
         # because a clamp written once into [shared] reaches every nest
@@ -4533,14 +4739,47 @@ def render_config(*, name: str, start_time: datetime, hours: int,
             # Shared inheritance survives catalog geometry reconstruction;
             # targets and per-resolution bounds retain their existing values.
             shared["max_step_increase_pct"] = 5
+            # The outer step that costs the fewest nested cell-steps (6% faster on a three-domain 250 m tree,
+            # CHANGELOG). THE BREAKAGE: off unless typed, and named nowhere a user would find it, so every
+            # wizard-made nested adaptive run spent extra steps on its inner grids.
+            shared["adaptive_nest_lattice"] = True
         header += (
             "# CLOCK: adaptive.  Each grid starts at the time_step below "
             "and then follows\n"
             "# its own Courant number between 3 and 8 s per km of its "
-            "spacing; over steep\n"
-            "# ground the terrain clock caps it at launch.  Re-emit with "
-            "`--clock fixed`\n"
-            "# for one step throughout.\n")
+            "spacing (12 at 4 km\n"
+            "# or finer); over steep ground the terrain clock caps it at "
+            "launch.  Re-emit\n"
+            "# with `--clock fixed` for one step throughout.\n")
+        if ratios:
+            header += (
+                "# NESTS: adaptive_nest_lattice = true takes the outer step "
+                "that costs the fewest\n"
+                "# nested steps; false keeps the outer grid's own Courant "
+                "step.\n")
+    from woof.physics_source_defaults import (
+        recipe_root_defaults, suite_root_defaults, with_recipe_root_defaults)
+    domain_tables = _domain_tables(
+            dims, ratios, time_step=time_step, root_dx_m=root_dx_m,
+            profile=profile, cumulus_requested=cumulus_requested,
+            history_interval_s=history_interval_s,
+            nest_history_interval_s=nest_history_interval_s)
+    # The suite's Grell-Freitas closure goes with its scheme.  Where every
+    # grid resolves convection the scheme is retired on all of them, no grid
+    # reads the closure, and the loader refuses a Grell key with no Grell
+    # scheme in the tree: the 4 to 15 km suite named on a 3 km grid did.
+    from woof.config import GRELL_FAMILY_CU_PHYSICS
+    if (not any(int(table.get("cu_physics", 0) or 0) in GRELL_FAMILY_CU_PHYSICS
+                for table in domain_tables)
+            and "clos_choice" in suite_physics_defaults(profile)
+            and shared.get("clos_choice") == suite_physics_defaults(profile)["clos_choice"]):
+        del shared["clos_choice"]
+    with_recipe_root_defaults(
+        shared, domain_tables, {**suite_root_defaults(profile),
+                                **recipe_root_defaults((fetch_hints or {}).get("source"))})
+    long_step = with_storm_scale_step(shared, domain_tables, root_dx_m=root_dx_m, ratios=ratios)
+    if long_step:
+        header += "".join(f"# {line}\n" for line in textwrap.wrap(long_step, 76))
     from woof.vertical_step import with_implicit_advection
     thin_layers = with_implicit_advection(
         shared, root_dx_m=root_dx_m, time_step=time_step, ratios=ratios)
@@ -4582,15 +4821,6 @@ def render_config(*, name: str, start_time: datetime, hours: int,
     ]
     if tiles is not None:
         parts.append(_render_table("tiles", {"mode": tiles}))
-    from woof.physics_source_defaults import (
-        recipe_root_defaults, with_recipe_root_defaults)
-    domain_tables = _domain_tables(
-            dims, ratios, time_step=time_step, root_dx_m=root_dx_m,
-            profile=profile, cumulus_requested=cumulus_requested,
-            history_interval_s=history_interval_s,
-            nest_history_interval_s=nest_history_interval_s)
-    with_recipe_root_defaults(
-        shared, domain_tables, recipe_root_defaults((fetch_hints or {}).get("source")))
     for table in domain_tables:
         parts.append(_render_table("domain", table, array_of_tables=True))
     if fetch_hints:
@@ -4599,11 +4829,10 @@ def render_config(*, name: str, start_time: datetime, hours: int,
             comment="Advisory data-acquisition hints (validated, not "
                     "executed); keys mirror `woof fetch` flags."))
         if _prepares_on_gfs_route(fetch_hints.get("source")):
-            # The GFS route's lake-ice choice, written where a user reads
-            # it: this file has no [case_data], the only table that carried
-            # the switch before (door item 7).
+            # The lake-ice choice, written where a user reads it (door
+            # item 7).
             parts.append(_render_table(
-                "ingest", {"gfs_lake_ice": "observed"},
+                "ingest", {"lake_ice": "observed"},
                 comment="Lake ice: \"observed\" freezes the lakes the IMS "
                         "daily analysis (NSIDC) sees frozen, fetched at "
                         "preparation only when a domain has lake cells; "
@@ -4630,17 +4859,59 @@ def render_config(*, name: str, start_time: datetime, hours: int,
                     "check/static/ingest/run front door (ERA5 native-GRIB1 "
                     "route; era5_z_invariant source orography)."))
     text = with_physics_mix("\n".join(parts), physics_mix)
+    fixed = fixed_step_cumulus(text) if adaptive else None
+    if fixed is not None:
+        if clock == "adaptive":
+            raise ValueError(f"--clock adaptive cannot run this physics: {fixed}. "
+                             "Use --clock auto or --clock fixed.")
+        text = render_config(**{**request, "clock": "fixed", "noah_mosaic_options": None})
+        text = re.sub(r"^\[experiment\]$", lambda row: f"# CLOCK: fixed. {fixed}.\n{row.group()}",
+                      text, count=1, flags=re.MULTILINE)
     return (text if noah_mosaic_options is None else
             with_noah_mosaic_options(text, *noah_mosaic_options))
 
 
+def fixed_step_cumulus(text: str) -> str | None:
+    """Why this configuration's cumulus scheme needs one step throughout, or None.
+
+    ``--clock auto`` looked at the grid alone, so a request with GFS's SAS,
+    the old GFS SAS or Betts-Miller-Janjic cumulus passed ``woof
+    physics-catalog --check`` and was then refused by the loader for the
+    adaptive clock the wizard itself had written.  The last two run on the
+    adaptive clock when called every step (``cudt_minutes = 0``).
+    """
+
+    from woof.config import SAS_CU_PHYSICS, cumulus_adaptive_cudt_zero_site
+
+    payload = tomllib.loads(text)
+    shared = payload.get("shared", {})
+    for table in payload.get("domain", []):
+        scheme = int(table.get("cu_physics", shared.get("cu_physics", 0)))
+        if scheme == SAS_CU_PHYSICS:
+            return (f"cu_physics = {scheme} (SAS, GFS's convection) holds its rates over a "
+                    "fixed number of equal steps, and WRF runs it on a fixed step only")
+        cudt = float(table.get("cudt_minutes", shared.get("cudt_minutes", 0.0)))
+        if cudt and (scheme in (95, 96) or cumulus_adaptive_cudt_zero_site(scheme) is not None):
+            return (f"cu_physics = {scheme} is called every {cudt:g} minutes and holds its rates "
+                    "in between, which needs equal steps (cudt_minutes = 0 runs on the adaptive clock)")
+    return None
+
+
 def physics_mix_words(choices) -> str:
-    """The picked schemes in a line: ``microphysics thompson-mp8, pbl myj``."""
+    """The picked schemes in a line: ``microphysics Thompson / MP8, pbl MYJ PBL``.
+
+    Each choice by the label the configuration editor shows for it; an id
+    the registry has no label for is printed as given.
+    """
+
+    from woof.physics_catalog import choice_label
 
     words = []
     for family, choice in sorted(dict(choices).items()):
         if isinstance(choice, dict):
             choice = ", ".join(f"{key} {value}" for key, value in sorted(choice.items()))
+        else:
+            choice = choice_label(str(family), choice)
         words.append(f"{str(family).replace('_', ' ')} {choice}")
     return ", ".join(words)
 
@@ -4716,13 +4987,14 @@ def mix_physics_summary(text: str, physics_mix: dict) -> str:
 
 
 #: What each ``isftcflx`` value does, in the words the emitted file carries.
-#: The kernel implements all three (woof/core/kernels/sfclay.cu); only the
-#: MM5 surface layer reads it, and the loader refuses it on any other.
+#: The MM5 surface layers read 0 to 2 and MYNN 0 to 3
+#: (woof.config.surface_water_flux_options); the loader refuses the rest.
 ISFTCFLX_WORDS = {
-    0: "standard MM5 roughness over water",
+    0: "the surface layer's standard roughness over water",
     1: "Donelan drag, which levels off in strong wind, with a constant "
        "heat and moisture roughness (WRF's tropical cyclone option)",
     2: "Donelan drag with Garratt heat and moisture roughness",
+    3: "Taylor-Yelland drag (MYNN surface layer only)",
 }
 
 
@@ -4737,7 +5009,7 @@ def with_surface_flux_option(text: str, isftcflx: int | None) -> str:
         return text
     value = int(isftcflx)
     if value not in ISFTCFLX_WORDS:
-        raise ValueError(f"--isftcflx must be 0, 1 or 2, got {isftcflx!r}")
+        raise ValueError(f"--isftcflx must be 0, 1, 2 or 3, got {isftcflx!r}")
     lines = text.splitlines(keepends=True)
     try:
         start = next(i for i, line in enumerate(lines)
@@ -5301,20 +5573,13 @@ def _sizing_phases(exp, *, free_bytes: int, machine=None, **kwargs):
             exp, free_bytes=free_bytes, machine=machine, **kwargs)
 
 
-def _sizing_phases_for_card(exp, *, free_bytes: int, machine=None, **kwargs):
-    # THE FORCING SLOTS THE CARD HOLDS, as the `woof check` this fit hands
-    # its file to and the `woof go` gate price them
-    # (chained_resident_forcing_slots: one device slot for a one-domain,
-    # one-card run on its chained preparation's head).  Fitted on the whole
-    # schedule, the record a fit carries read a different figure from the
-    # check line printed under it (6.42 against 6.41 GiB on a GFS draft).
-    # An ERA5 fit is written as [case_data] (the config-driven route `woof
-    # run` executes with no chain), which holds every interval it supplies.
+def _sizing_phases_for_card(exp, *, free_bytes: int, machine=None,
+                            leave_headroom: bool = False, **kwargs):
+    # The card holds one forcing interval on every route
+    # (chained_resident_forcing_slots); the ingest keeps the whole schedule.
     if "resident_forcing_intervals" not in kwargs:
         from woof.ingest.boundary_stream import chained_resident_forcing_slots
-        kwargs["resident_forcing_intervals"] = (
-            None if kwargs.get("source") == "era5"
-            else chained_resident_forcing_slots(exp))
+        kwargs["resident_forcing_intervals"] = chained_resident_forcing_slots(exp)
     if kwargs.get("forcing_interval_seconds") is not None:
         kwargs["ingest_forcing_interval_seconds"] = kwargs["forcing_interval_seconds"]
     from woof.core import streaming
@@ -5336,10 +5601,20 @@ def _sizing_phases_for_card(exp, *, free_bytes: int, machine=None, **kwargs):
         # The resident road prices the legacy RRTMG width the run takes on
         # the card it is sized for: the fit's own free figure, as the check
         # it runs on its output does (estimate_phases card_free_bytes).
+        # THE SEARCH'S OWN ROOM, NOT THE CARD'S (leave_headroom).  The
+        # estimate fills the budget with what the run takes from free memory
+        # (the widest radiation call, the device copy of a history frame),
+        # and the search stops a headroom short of the budget, so a layout
+        # that fits was turned away and the search went smaller: a 12-3 km
+        # nest on a 10 GB card came out at 106 x 86 where 136 x 108 fits
+        # (2026-12-20).
         return estimate_phases(
             exp, machine=machine,
             card_free_bytes=(int(free_bytes) if machine is None
-                             and free_bytes else None), **kwargs)
+                             and free_bytes else None),
+            headroom_bytes=(fit_headroom_bytes(
+                int(free_bytes) - EXTERNAL_MARGIN_BYTES)
+                if leave_headroom and free_bytes else 0), **kwargs)
     options = (tree_options if tree_options.enabled
                else next(entry for entry in governing if entry.enabled))
     profile = kwargs.get("profile")
@@ -5500,6 +5775,13 @@ def _warn_source_stop(root, reason) -> None:
          "not the card: a larger card buys no more grid here",
          why="The fit is bounded by every constraint, not only memory."
              f"  The next larger layout was rejected because {reason}")
+
+
+#: How far above the size the bisection settled on :func:`fit_ladder` still
+#: prices layouts, in steps of this fraction of the scale: 3 % at a time, 60 %
+#: in all.  The scale is a side length, so that is 2.6 times the columns.
+_RESCAN_STEP = 0.03
+_RESCAN_STEPS = 20
 
 
 def fit_ladder(*, ladder: str | None = None, free_bytes: int, hours: int,
@@ -5672,7 +5954,7 @@ def fit_ladder(*, ladder: str | None = None, free_bytes: int, hours: int,
         phases = _sizing_phases(
             exp, machine=target_machine, forcing_intervals=forcing_intervals,
             free_bytes=free_bytes, source=source,
-            forcing_interval_seconds=interval,
+            forcing_interval_seconds=interval, leave_headroom=True,
             vram_gib=vram_gib, profile=device_profile)
         budget = sizing_budget_bytes(
             exp, free_bytes=free_bytes, vram_gib=vram_gib,
@@ -5934,47 +6216,56 @@ def fit_ladder(*, ladder: str | None = None, free_bytes: int, hours: int,
     def _shallower_that_fits_loud() -> str | None:
         for depth in range(len(ratios) - 1, -1, -1):
             shallower = tuple(ratios[:depth])
-            shallower_profile = (profile if profile_at is None
-                                 else profile_at(shallower))
-            try:
-                shallower_dims = _dims_for_scale(
-                    _min_hosting_scale(shallower,
-                                       clearance_rows=clearance_rows,
-                                       minimum_axis=minimum_axis),
-                    shallower, clearance_rows=clearance_rows)
-                shallower_label = "-".join(
-                    f"{v:g}" for v in _ladder_dx_km(shallower, root_dx_m))
-                shallower_text = render_config(
-                    noah_mosaic_options=noah_mosaic_options,
-                    name=name, start_time=start_time, hours=hours,
-                    projection=projection, dims=shallower_dims,
-                    ratios=shallower,
-                    fetch_hints=_candidate_fetch_hints(source),
-                    case_data=None, root_dx_m=root_dx_m,
-                    profile=shallower_profile,
-                    cumulus_requested=cumulus_requested,
-                    acknowledgements=acknowledgements, nz=nz, tiles=tiles,
-                    history_interval_s=history_interval_s,
-                    nest_history_interval_s=nest_history_interval_s,
-                    physics_mix=physics_mix, clock=clock)
-                shallower_exp = experiment_from_text(
-                    shallower_text,
-                    source=f"<candidate {shallower_label} below {label}>")
-                shallower_envelope = _sizing_phases(
-                    shallower_exp, machine=target_machine,
-                    forcing_intervals=forcing_intervals,
-                    free_bytes=free_bytes, source=source,
-                    forcing_interval_seconds=interval,
-                    vram_gib=vram_gib,
-                    profile=device_profile).peak_envelope_bytes
-                if shallower_envelope > budget:
-                    continue
-                if uncovered(shallower_exp, shallower_dims) is not None:
-                    continue
-            except Exception:
-                continue
-            return _ladder_request_flags(shallower, root_dx_m)
+            if any(_shallower_fits(shallower, suite) for suite in _shallower_suites(shallower)):
+                return _ladder_request_flags(shallower, root_dx_m)
         return None
+
+    def _shallower_suites(shallower) -> tuple:
+        # What a plain request for that ladder runs: its default, then the
+        # lighter one the door takes when the default does not fit.
+        if profile_at is None:
+            return (profile,)
+        suites = [profile_at(shallower)]
+        if _steps_down(root_dx_m, finest_spacing_m(root_dx_m, shallower)):
+            suites.append(_source_default(source))
+        return tuple(dict.fromkeys(suites))
+
+    def _shallower_fits(shallower, shallower_profile) -> bool:
+        try:
+            shallower_dims = _dims_for_scale(
+                _min_hosting_scale(shallower,
+                                   clearance_rows=clearance_rows,
+                                   minimum_axis=minimum_axis),
+                shallower, clearance_rows=clearance_rows)
+            shallower_label = "-".join(
+                f"{v:g}" for v in _ladder_dx_km(shallower, root_dx_m))
+            shallower_text = render_config(
+                noah_mosaic_options=noah_mosaic_options,
+                name=name, start_time=start_time, hours=hours,
+                projection=projection, dims=shallower_dims,
+                ratios=shallower,
+                fetch_hints=_candidate_fetch_hints(source),
+                case_data=None, root_dx_m=root_dx_m,
+                profile=shallower_profile,
+                cumulus_requested=cumulus_requested,
+                acknowledgements=acknowledgements, nz=nz, tiles=tiles,
+                history_interval_s=history_interval_s,
+                nest_history_interval_s=nest_history_interval_s,
+                physics_mix=physics_mix, clock=clock)
+            shallower_exp = experiment_from_text(
+                shallower_text,
+                source=f"<candidate {shallower_label} below {label}>")
+            shallower_envelope = _sizing_phases(
+                shallower_exp, machine=target_machine,
+                forcing_intervals=forcing_intervals,
+                free_bytes=free_bytes, source=source,
+                forcing_interval_seconds=interval,
+                vram_gib=vram_gib,
+                profile=device_profile).peak_envelope_bytes
+            return (shallower_envelope <= budget
+                    and uncovered(shallower_exp, shallower_dims) is None)
+        except Exception:
+            return False
 
     if budget <= 0 or grid_independent >= budget:
         # No smaller layout on this ladder helps here.  Nor on any ladder
@@ -6091,23 +6382,25 @@ def fit_ladder(*, ladder: str | None = None, free_bytes: int, hours: int,
     # coverage, the extent a point request is sized to, or the
     # PROJECTION's polar envelope.
     binding_scope = "SOURCE"
-    for _ in range(36):
-        mid = 0.5 * (lo + hi)
+
+    def judge(scale):
+        """``(layout or None, bound or None)`` of one scale.
+
+        A layout means it fits.  No layout and no bound means the card, the
+        host or the experiment loader refused it; a bound is
+        ``(scope, reason)`` of the request or the source.
+        """
         try:
-            dims, exp, envelope, budget, phases = candidate(mid)
+            dims, exp, envelope, budget, phases = candidate(scale)
         except DomainFitError:
             # A layout the experiment loader itself refuses -- neither
             # the card nor the source, so the sentence below would name
             # the wrong thing.  Claim nothing.
-            hi = mid
-            binding_reason = None
-            continue
+            return None, None
         target = budget - fit_headroom_bytes(budget)
         if (envelope > target
                 or _host_preparation_over_fit_target(phases) is not None):
-            hi = mid
-            binding_reason = None
-            continue
+            return None, None
         # The REQUEST's own bounds first: a layout past them is not a
         # question about the source at all, and a pole-wrapped
         # footprint would otherwise reach `uncovered` -- which hands
@@ -6116,12 +6409,47 @@ def fit_ladder(*, ladder: str | None = None, free_bytes: int, hours: int,
         bounded = over_extent(dims)
         scope, reason = bounded if bounded else ("SOURCE",
                                                  uncovered(exp, dims))
-        if reason is None:
-            best = (dims, exp)
-            lo = mid
-        else:
-            hi = mid
-            binding_reason, binding_scope = reason, scope
+        if reason is not None:
+            return None, (scope, reason)
+        return (dims, exp), None
+
+    def bisect(lo, hi, best, bound, rounds):
+        for _ in range(rounds):
+            mid = 0.5 * (lo + hi)
+            layout, stopped = judge(mid)
+            if layout is not None:
+                best, lo = layout, mid
+            else:
+                hi, bound = mid, stopped
+        return lo, best, bound
+
+    lo, best, bound = bisect(lo, hi, best, None, 36)
+    # THE PRICE IS NOT MONOTONE IN SIZE.  A larger grid can cost less: the
+    # radiation and boundary-layer workspaces are cut to what the card has
+    # left, so past some size they are narrower and the whole layout drops
+    # back under the budget.  The bisection stops at the first size it is
+    # refused at, so on a 24 GB card a nested request got a grid when one
+    # 43 % larger priced lower.  Where memory stopped it, sizes above the
+    # answer are priced too, and the search goes on from the largest that
+    # fits.
+    while bound is None and lo < _MAX_SCALE * (1.0 - 1e-6):
+        above = None
+        for step in range(1, _RESCAN_STEPS + 1):
+            scale = lo * (1.0 + step * _RESCAN_STEP)
+            if scale > _MAX_SCALE:
+                break
+            layout, stopped = judge(scale)
+            if layout is not None:
+                above = (scale, layout)
+            elif stopped is not None:
+                break
+        if above is None:
+            break
+        lo, best, bound = bisect(
+            above[0], min(_MAX_SCALE, above[0] * (1.0 + _RESCAN_STEP)),
+            above[1], None, 12)
+    if bound is not None:
+        binding_scope, binding_reason = bound
     # A search that converges on its own upper bracket did not find the grid
     # the budget affords -- it found the largest grid it was willing to look
     # at.  Those are different answers and they used to be indistinguishable
@@ -6862,10 +7190,10 @@ def cumulus_gray_zone_headline(chain_km, cu_physics_by_domain
 
 
 def _print_geog_help() -> None:
-    from woof.geog_assets import datasets_staged_for, size_phrase
+    from woof.geog_assets import GEOG_CONSUMER_WRF, datasets_staged_for, size_phrase
     print("  static geography: woof reads a locally staged WPS_GEOG "
           "tree; `woof fetch-geog` downloads and stages it ("
-          + size_phrase(datasets_staged_for("wrf"))
+          + size_phrase(datasets_staged_for("wrf"), consumers=(GEOG_CONSUMER_WRF,))
           + " for the WRF door, resumable).  The geog_root "
           "directory must contain these dataset directories:")
     print("    " + ", ".join(GEOG_DATASETS))
@@ -6933,36 +7261,171 @@ DEFAULT_WIZARD_SOURCE = "era5"
 #: store does not hold the requested window yet (ERA5 trails real time by
 #: about a week): the public forecast source every box can fetch.
 DEFAULT_WIZARD_FALLBACK_SOURCE = "gfs"
+#: The forecast sources an unnamed request for current weather runs on, the
+#: first one whose grid holds the box and whose cycle reaches the window.
+#: The last is global and is taken when no other fits.
+CURRENT_FORECAST_SOURCES = ("hrrr", DEFAULT_WIZARD_FALLBACK_SOURCE)
+
+#: The side, in km, of the box a regional source must hold around a point
+#: before an unnamed request runs on it: room for a day's storms at 3 km.  A
+#: point nearer the source's edge is served better by a global source.
+_CURRENT_SOURCE_BOX_KM = 400.0
+
+#: Arguments that only the default source reads: naming one names it.
+_DEFAULT_SOURCE_ARGUMENTS = ("era5_provider", "era5_product", "forcing",
+                             "vtable", "member", "source_parameters")
+
+
+def _request_box_km(args) -> tuple[float, float, float, float]:
+    """``(lat, lon, width_km, height_km)`` an unnamed source has to hold."""
+
+    if getattr(args, "polygon", None) is None:
+        lat, lon = _parse_point(args.point)
+        # The flag's own default is a ceiling nobody asked for; a named
+        # extent is the box the person wants.
+        extent = getattr(args, "point_extent_km", None)
+        side = (_CURRENT_SOURCE_BOX_KM
+                if extent in (None, POINT_FIT_MAX_EXTENT_KM) else float(extent))
+        return lat, lon, side, side
+    footprint = load_polygon_footprint(args.polygon)
+    buffers = parse_level_buffers(getattr(args, "buffer_km", None)) or (0.0,)
+    ring = 2.0 * max(float(value) for value in buffers)
+    height = (footprint.north - footprint.south) * 111.195 + ring
+    width = (footprint.longitude_span * 111.195
+             * math.cos(math.radians(footprint.center_lat)) + ring)
+    return footprint.center_lat, footprint.center_lon, width, height
+
+
+def current_forecast_source(args) -> str:
+    """The source an unnamed request for current weather runs on.
+
+    Read from the registry: the first of :data:`CURRENT_FORECAST_SOURCES`
+    whose declared window holds the asked box and whose horizon, for the
+    named cycle where one is named, reaches the end of the run.
+    """
+
+    from woof.source_cycles import cycle_grid_for
+
+    raw = str(args.cycle).strip()
+    lead = getattr(args, "forecast_start_hour", None) or 0
+    lat, lon, width_km, height_km = _request_box_km(args)
+    for source in CURRENT_FORECAST_SOURCES[:-1]:
+        cycle = None if raw.lower() == "latest" else parse_cycle(raw, source)
+        if forecast_start_hour_refusal(source, lead, args.hours, cycle=cycle):
+            continue
+        grid = cycle_grid_for(source)
+        reach = None if cycle is None or grid is None else grid.horizon(cycle)
+        if reach is not None and lead + args.hours > reach:
+            continue
+        dx = default_root_dx_m(source)
+        projection = _projection_entries(
+            lat, lon, getattr(args, "projection", "auto"))
+        if source_coverage_refusal(
+                projection, max(2, round(width_km * 1000.0 / dx)),
+                max(2, round(height_km * 1000.0 / dx)), source=source,
+                root_dx_m=dx) is None:
+            return source
+    return CURRENT_FORECAST_SOURCES[-1]
+
+
+def _current_weather_default_source(args) -> None:
+    """No source named and a window ERA5 does not hold: run a forecast source.
+
+    THE BREAKAGE THIS PREVENTS (3.0.20): ``woof domain --cycle latest``
+    with no source read ERA5, whose newest cycle is five to seven days old,
+    at 12 km over 6000 km.  A person asking for the latest forecast got last
+    week's weather.  ``latest``, and a date ERA5 has not published yet, now
+    run on HRRR inside its area and on GFS elsewhere, on one 3 km grid
+    unless a grid is named.  ERA5 stays the default for every date it
+    holds, and by name.
+    """
+
+    if (getattr(args, "source_explicit", False)
+            or args.source != DEFAULT_WIZARD_SOURCE
+            or any(getattr(args, key, None) is not None
+                   for key in _DEFAULT_SOURCE_ARGUMENTS)):
+        return
+    from woof.fetch import cds_credentials_present, resolve_latest_cycle
+
+    raw = str(args.cycle).strip()
+    if raw.lower() == "latest":
+        why = ("--cycle latest asks for current weather and ERA5 is published "
+               "about a week behind real time")
+    else:
+        cycle = parse_cycle(raw, args.source)
+        lead = getattr(args, "forecast_start_hour", None) or 0
+        hours = int(getattr(args, "hours", 0) or 0)
+        # The key holder's store trails real time by the declared delay; the
+        # keyless copy states its own newest hour.
+        copies = ({},) if cds_credentials_present() else ({"provider": "arco"}, {})
+        newest = None
+        for copy in copies:
+            try:
+                newest = resolve_latest_cycle(
+                    args.source, lead + hours, **copy,
+                    **({"start_hour": lead} if lead else {}))
+                break
+            except (RuntimeError, OSError, ValueError):
+                continue
+        if newest is None or cycle <= newest:
+            return
+        why = (f"ERA5 for {cycle:%Y-%m-%dT%H}Z through "
+               f"{cycle + timedelta(hours=lead + hours):%Y-%m-%dT%H}Z is not "
+               f"published yet (its newest cycle covering a {lead + hours} h "
+               f"window is {newest:%Y-%m-%dT%H}Z)")
+    args.source = current_forecast_source(args)
+    if all(getattr(args, key, None) is None for key in ("ladder", "root_dx", "chain")):
+        args.root_dx = FINE_SOURCE_ROOT_DX_M / 1000.0
+        args.source_grid = True
+    print(f"source: {args.source.upper()}, because {why} "
+          f"(--source {DEFAULT_WIZARD_SOURCE} for ERA5)")
 
 
 def _keyless_default_source(args) -> None:
-    """On a computer with no CDS key, the default reads a keyless source.
+    """ERA5 is read from the keyless store, on a computer with a CDS key too.
 
     The CDS is a keyed job API: a bare `woof domain` wrote a CDS-only
     [fetch] table and the first `woof go` stopped at acquisition on
     any computer without ~/.cdsapirc, while `woof doctor` reported the
-    keyless ARCO store available.  With no key:
+    keyless ARCO store available.  With a key the same table put every
+    run in the CDS queue, one request after another, for hours the keyless
+    store serves at once, so the key is used only for a window that store
+    does not hold yet.  With no key:
 
     * ERA5 is read from Google's keyless ARCO store (the same reanalysis
       from 1940), unless a provider or the CDS-only ensemble members
       were named.
     * A window the store does not hold yet (ERA5 is published about a
       week behind real time, so yesterday's date failed outright at the
-      fetch, after the plan had been accepted) runs on the fallback
-      source when the source itself was not named, and is refused here,
-      naming the store's newest cycle, when `--source era5` was.
+      fetch, after the plan had been accepted) is refused here, naming the
+      store's newest cycle.  With no source named the request never gets
+      here (:func:`_current_weather_default_source`).
 
-    With a key the table is exactly what it always was.  Each choice is
-    said in one sentence, so the reader knows which source runs and why.
+    Each choice is said in one sentence, so the reader knows which source
+    runs and why.
     """
 
     from woof.fetch import (cds_credentials_path, cds_credentials_present,
-                             resolve_latest_cycle)
+                             era5_default_provider, resolve_latest_cycle)
 
     if (args.source != DEFAULT_WIZARD_SOURCE
             or getattr(args, "era5_provider", None) is not None
-            or getattr(args, "era5_product", None) == "ensemble_members"
-            or cds_credentials_present()):
+            or getattr(args, "era5_product", None) == "ensemble_members"):
+        return
+    if cds_credentials_present():
+        raw = str(args.cycle).strip()
+        cycle = None if raw.lower() == "latest" else parse_cycle(raw, args.source)
+        provider, newest = era5_default_provider(
+            cycle, math.ceil(getattr(args, "hours", 0) or 0),
+            start_hour=getattr(args, "forecast_start_hour", None) or 0)
+        if provider == "arco":
+            args.era5_provider = "arco"
+            print("source: ERA5 from Google's keyless ARCO store, which has no queue "
+                  f"(--era5-provider cds uses the Copernicus CDS with the key at {cds_credentials_path()})")
+        else:
+            print(f"source: ERA5 from the Copernicus CDS with the key at {cds_credentials_path()}, because "
+                  f"Google's keyless ARCO store does not hold {cycle:%Y-%m-%dT%H}Z yet"
+                  + ("" if newest is None else f" (its newest cycle for this window is {newest:%Y-%m-%dT%H}Z)"))
         return
     keyless = (f"source: ERA5 from Google's keyless ARCO store, because no "
                f"Copernicus CDS key was found at {cds_credentials_path()} "
@@ -6992,16 +7455,11 @@ def _keyless_default_source(args) -> None:
               f"{newest:%Y-%m-%dT%H}Z; ERA5 is published about a week behind "
               f"real time) and no Copernicus CDS key was found at "
               f"{cds_credentials_path()}")
-    if getattr(args, "source_explicit", False):
-        raise ValueError(
-            f"--source {args.source}: {reason}. The fetch would stop at that "
-            f"store's coverage. Choose a cycle up to {newest:%Y-%m-%dT%H}Z, "
-            f"pass --source {DEFAULT_WIZARD_FALLBACK_SOURCE}, or fetch again "
-            "once the store publishes the window.")
-    args.source = DEFAULT_WIZARD_FALLBACK_SOURCE
-    args.era5_provider = None
-    print(f"source: {args.source.upper()}, because {reason} "
-          f"(--source {DEFAULT_WIZARD_SOURCE} keeps ERA5 and waits for it)")
+    raise ValueError(
+        f"--source {args.source}: {reason}. The fetch would stop at that "
+        f"store's coverage. Choose a cycle up to {newest:%Y-%m-%dT%H}Z, "
+        f"pass --source {current_forecast_source(args)}, or fetch again "
+        "once the store publishes the window.")
 
 
 class _DeclaredSourceAction(argparse.Action):
@@ -7031,11 +7489,15 @@ def _profile_help_default_note() -> str:
     # the convection-permitting line), so a row added there is a clause
     # here with no edit.
     by_spacing = "".join(
-        f"; a run whose finest grid is under "
-        f"{float(row['finest_dx_below_m']) / 1000.0:g} km binds "
+        f"; a run whose finest grid is "
+        + (f"{float(row['finest_dx_at_or_above_m']) / 1000.0:g} km or coarser binds "
+           if "finest_dx_at_or_above_m" in row else
+           f"under {float(row['finest_dx_below_m']) / 1000.0:g} km binds ")
+        +
         f"{row['profile_id']} instead, on every source whose route admits it"
         for row in spacing_default_rows(DEFAULT_WIZARD_SOURCE))
-    return (f"(--source {DEFAULT_WIZARD_SOURCE}, the default source, "
+    return (f"(--source {DEFAULT_WIZARD_SOURCE}, the default source for a "
+            "past date, "
             f"binds {default}{by_spacing}; every source has its own "
             "computed default and its own admissible set -- `woof run-plan "
             "--physics-profiles` prints the whole table)")
@@ -7408,8 +7870,47 @@ def domain_main(args, *, sizing_budget: SizingBudget | None = None,
     ``woof check``; both loads raise the same loader warnings.
     """
 
+    asked = dict(vars(args))
     with each_warning_once():
-        return _domain_main(args, sizing_budget=sizing_budget, memory=memory)
+        try:
+            return _domain_main(args, sizing_budget=sizing_budget, memory=memory)
+        except DomainFitError as error:
+            # A CARD THE COARSE-GRID SUITE DOES NOT FIT KEEPS ITS FORECAST.
+            # Convection by grid spacing made the default at 4 km and coarser
+            # a larger suite than the source's own (Morrison with
+            # Kain-Fritsch), and a 12 km run on 4.6 GiB free that the source's
+            # suite fits at 90 x 72 was refused (2026-12-20).  Only a default
+            # steps down, and the run says which suite it took.
+            if error.memory_record() is None or not getattr(args, "coarse_default", False):
+                raise
+            refusal = error
+        vars(args).clear()
+        vars(args).update(asked, lighter_default=True)
+        print(f"physics: the default suite for this spacing does not fit this card; "
+              f"trying --source {args.source}'s lighter one, {_source_default(args.source)}")
+        try:
+            return _domain_main(args, sizing_budget=sizing_budget, memory=memory)
+        except DomainFitError:
+            raise refusal from None
+
+
+def _steps_down(root_dx_m: float, finest_m: float) -> bool:
+    """Whether a default that does not fit gives way to the source's own.
+
+    A root at 4 km or coarser with no grid under 1 km: the layouts whose
+    default was the source's own suite, or the storm-scale one without
+    cumulus, until convection was set by grid spacing.
+    """
+
+    return not convection_permitting(root_dx_m / 1000.0) and finest_m >= 1000.0
+
+
+def _source_default(source: str) -> str | None:
+    """The suite a source takes when no grid spacing is asked about."""
+
+    from woof.physics_menu import default_profile_for
+
+    return default_profile_for(source)
 
 
 def _paired_start(args) -> None:
@@ -7545,7 +8046,11 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
         raise ValueError("one of --point LAT,LON or --polygon GEOJSON is required "
                          "(or --recipe ID, optionally with --region/--polygon and "
                          "--spacing-km); without a target there is no domain to fit")
-    from woof.source_adapters import source_for_cycle
+    from woof.source_adapters import source_for_cycle, typed_source
+    if getattr(args, "source_explicit", False):
+        args.source, chosen = typed_source(args.source, getattr(args, "cycle", None))
+        if chosen:
+            print(chosen)
     args.source = source_for_cycle(args.source, getattr(args, "cycle", None))
     cadence_seconds = _cadence_minutes_interval(args)
     args.source = resolve_source(
@@ -7559,6 +8064,7 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
             f"--cadence-minutes {args.cadence_minutes}: {args.source} publishes on its own "
             "cadence and its fetch reads whole hours; --cadence-minutes is for a source "
             "whose spacing is the files it is handed (hex-global)")
+    _current_weather_default_source(args)
     _keyless_default_source(args)
     _paired_start(args)
     nz = getattr(args, "nz", None)
@@ -7655,6 +8161,8 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
     # spacing; a named --cadence is honoured as named.
     requested_cadence = getattr(args, "cadence", None)
     chosen_by_ladder = False
+    hourly_edges = False
+    named_cycle = None
     if requested_cadence is None:
         # A named cycle is asked about its own ladder, as `woof fetch`
         # asks it; `latest` takes the finest spacing any cycle hour
@@ -7663,16 +8171,22 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
                        else parse_cycle(args.cycle, args.source))
         usual = _fetch_cadence_h(args.source, start_hour)
         by_lead = _fetch_cadence_h(args.source, start_hour, args.hours,
-                                   cycle=named_cycle)
+                                   cycle=named_cycle,
+                                   product=acquisition.get("era5_product"))
         if usual is not None and by_lead is not None and by_lead != usual:
             requested_cadence = by_lead
             chosen_by_ladder = True
             acquisition["cadence"] = by_lead
+            # Finer than the row's own spacing: the default of a source
+            # published every hour, whose cost is said once the area is known.
+            hourly_edges = by_lead < usual and not start_hour % usual
+        if chosen_by_ladder and not hourly_edges:
             print(f"cadence: {args.source} publishes every {by_lead} h over "
                   f"f{start_hour:03d}..f{start_hour + math.ceil(args.hours):03d} "
                   f"and not every {usual} h, so the fetch and the boundary "
                   f"interval take {by_lead} h (--cadence names another)")
-    cadence, fetch_hours = fetch_window(args.source, args.hours, start_hour, acquisition.get("cadence"))
+    cadence, fetch_hours = fetch_window(args.source, args.hours, start_hour, acquisition.get("cadence"),
+                                        cycle=named_cycle, product=acquisition.get("era5_product"))
     if cadence is not None:
         acquisition["cadence"] = cadence
         acquisition["hours"] = fetch_hours
@@ -7719,7 +8233,8 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
         forcing_interval_seconds = requested_interval
     if cadence_seconds is not None:
         forcing_interval_seconds = cadence_seconds
-    if forcing_interval_seconds is not None:
+    if forcing_interval_seconds is not None and not (
+            hourly_edges and forcing_intervals is None):
         print(f"forcing: native inputs supply {forcing_interval_seconds:g} s cadence "
               f"and {forcing_intervals} retained boundary interval(s)")
     name = args.name or _default_name(lat, lon)
@@ -7844,6 +8359,13 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
             "declaration.  See docs/public/PHYSICS.md, 'Nocturnal "
             "validity'."))
 
+    source_grid = (args.ladder is None
+                   and getattr(args, "root_dx", None) is None
+                   and getattr(args, "chain", None) is None
+                   and default_root_dx_m(args.source) != ROOT_DX_M)
+    if source_grid:
+        args.root_dx = default_root_dx_m(args.source) / 1000.0
+    source_grid = source_grid or getattr(args, "source_grid", False)
     if args.ladder is None:
         # Absence, resolved: bare means the single-domain `go` shape
         # (DEFAULT_LADDER); with --root-dx/--chain it means the custom
@@ -7877,10 +8399,16 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
         # the file's finest grid (woof.physics_catalog.experiment_grid),
         # so the base a mix changes is the suite written here.
         named = getattr(args, "physics_profile", None)
+        if named is None and getattr(args, "lighter_default", False):
+            return _source_default(args.source)
         bound = resolved_physics_profile(
             args.source, named,
             finest_dx_m=finest_spacing_m(root_dx_here, ratios_here),
             domains=len(ratios_here) + 1)
+        args.coarse_default = (
+            named is None and not physics_mix
+            and _steps_down(root_dx_here, finest_spacing_m(root_dx_here, ratios_here))
+            and bound != _source_default(args.source))
         refuse_noah_tiles_without_noah(
             bound, noah_mosaic_options, source=args.source,
             named=named is not None)
@@ -7891,8 +8419,18 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
         # when the suite is the door's default rather than one named.
         if getattr(args, "physics_profile", None) is not None:
             return None
-        return lambda ratios_here: profile_at(ratios_here, root_dx_here)
 
+        def bound_at(ratios_here) -> str | None:
+            # A question about another ladder: this request's own answer to
+            # whether its default may step down stays as it was.
+            own = getattr(args, "coarse_default", False)
+            suite = profile_at(ratios_here, root_dx_here)
+            args.coarse_default = own
+            return suite
+
+        return bound_at
+
+    asked_projection = projection
     projection = _fit_source_projection(
         projection, args.source, custom[0] if custom is not None else ROOT_DX_M)
     if custom is not None:
@@ -7920,25 +8458,39 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
         else:
             level_buffers = _buffers_for_levels(
                 level_buffer_values, len(ratios) + 1)
-            dims, _ = fit_polygon_ladder(
-                noah_mosaic_options=noah_mosaic_options,
-                footprint=polygon, buffers_km=level_buffers,
-                ratios=ratios, root_dx_m=root_dx_m, free_bytes=free_bytes,
-                hours=args.hours, start_time=start_time,
-                projection=projection, source=args.source, name=name,
-                profile=profile, cumulus_requested=cumulus_requested,
-                vram_gib=vram_gib,
-                device_profile=device_profile,
-                target_machine=target_machine,
-                acknowledgements=acknowledgements, nz=nz, tiles=tiles,
-                forcing_interval_seconds=forcing_interval_seconds,
-                forcing_intervals=forcing_intervals,
-                history_interval_s=args.history_interval,
-                nest_history_interval_s=args.nest_history_interval,
-                physics_mix=physics_mix, clock=clock,
-                default_suite=getattr(args, "physics_profile", None) is None)
+            try:
+                dims, _ = fit_polygon_ladder(
+                    noah_mosaic_options=noah_mosaic_options,
+                    footprint=polygon, buffers_km=level_buffers,
+                    ratios=ratios, root_dx_m=root_dx_m, free_bytes=free_bytes,
+                    hours=args.hours, start_time=start_time,
+                    projection=projection, source=args.source, name=name,
+                    profile=profile, cumulus_requested=cumulus_requested,
+                    vram_gib=vram_gib,
+                    device_profile=device_profile,
+                    target_machine=target_machine,
+                    acknowledgements=acknowledgements, nz=nz, tiles=tiles,
+                    forcing_interval_seconds=forcing_interval_seconds,
+                    forcing_intervals=forcing_intervals,
+                    history_interval_s=args.history_interval,
+                    nest_history_interval_s=args.nest_history_interval,
+                    physics_mix=physics_mix, clock=clock,
+                    default_suite=getattr(args, "physics_profile", None) is None)
+            except DomainFitError:
+                if not source_grid:
+                    raise
+                # The drawing is the request and nobody named a spacing, so
+                # a drawing too big for this card at the source's own 3 km
+                # is run at the preset spacing instead of refused.
+                print(f"grid: {ROOT_DX_M / 1000:g} km, because this polygon at "
+                      f"{root_dx_m / 1000:g} km does not fit the card "
+                      "(--root-dx names another spacing)")
+                source_grid, custom = False, None
+                args.root_dx, args.ladder = None, DEFAULT_LADDER
+                projection = _fit_source_projection(
+                    asked_projection, args.source, ROOT_DX_M)
         ladder = "-".join(f"{v:g}" for v in _ladder_dx_km(ratios, root_dx_m))
-    else:
+    if custom is None:
         root_dx_m = ROOT_DX_M
         ladders = ([args.ladder] if args.ladder != "auto"
                    else list(_LADDERS_DEEPEST_FIRST))
@@ -8138,6 +8690,8 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
         fetch_hints["cadence"] = cadence
     if start_hour:
         fetch_hints["forecast_start_hour"] = start_hour
+    if hourly_edges and forcing_intervals is None and cadence == requested_cadence:
+        print(hourly_edges_note(fetch_hints, _SOURCE_CADENCE_H[args.source]))
     # Preserve source/cycle metadata for local preparation as well.
     # The run-plan review requires an explicit input root before execution.
     if local_source:
@@ -8225,6 +8779,11 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
             "output_title": f"woof {name}",
         }
 
+    if getattr(args, "two_way", False) and len(dims) < 2:
+        raise ValueError(
+            "--two-way writes a nest's result back onto the grid around it, and this "
+            "layout is one grid. Add a nest with --ladder (12-3, 12-3-1) or --chain, "
+            "or leave --two-way out")
     text = render_config(
         noah_mosaic_options=noah_mosaic_options,
         name=name, start_time=start_time, hours=args.hours,
@@ -8238,7 +8797,8 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
         nest_history_interval_s=args.nest_history_interval,
         acknowledgements=acknowledgements, nz=nz, tiles=tiles,
         physics_mix=physics_mix, clock=clock,
-        les_below_m=les_below_m, les_closure=les_closure)
+        les_below_m=les_below_m, les_closure=les_closure,
+        two_way=bool(getattr(args, "two_way", False)))
     text = with_surface_flux_option(text, getattr(args, "isftcflx", None))
     text = with_lake_model(text, getattr(args, "lake_model", None))
     text = with_les_closure(text, les_below_m, les_closure,
@@ -8309,6 +8869,18 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
         exp, free_bytes=free_bytes, vram_gib=vram_gib,
         forcing_interval_seconds=interval, profile=device_profile)
     budget_gib = budget / GIB
+    if envelope > budget and root_grid is not None:
+        # A stated grid is the reader's, not the fit's: it is refused in
+        # the reader's words, with what it needs and what the card leaves.
+        raise DomainFitError(
+            f"--grid {dims[0][0]}x{dims[0][1]} needs about "
+            f"{envelope / GIB:.2f} GiB on the card at its "
+            f"{phases.binding_phase} peak, and a {vram_gib:g} GiB card "
+            f"leaves {budget_gib:.2f} GiB for it after this suite's "
+            "reserve: give a smaller --grid or a larger card (--vram-gib or "
+            "--card); without --grid the wizard fits the largest root the "
+            "card holds", resource="vram", phases=phases,
+            budget_bytes=budget)
     if envelope > budget:
         raise DomainFitError(
             "internal fit regression: emitted config's "
@@ -8351,7 +8923,9 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
         # --point-extent-km it was sized under: a line of its own would
         # push the default emission past the screen it is held to.
         print(f"woof domain: {name!r} at ({lat:g}, {lon:g}), ladder {ladder} "
-              f"({'-'.join(f'{v:g}' for v in _ladder_dx_km(ratios, root_dx_m))} km), "
+              f"({'-'.join(f'{v:g}' for v in _ladder_dx_km(ratios, root_dx_m))} km"
+              + (", the default for this source; --ladder 12 for 12 km" if source_grid else "")
+              + "), "
               f"card {vram_gib:g} GiB, root extent "
               f"{max(dims[0]) * root_dx_m / 1000.0:.0f} km "
               + (f"({dims[0][0]} x {dims[0][1]} cells, --grid)"
@@ -8381,7 +8955,7 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
     # The spoken half of snap_cadences_to_clock: what the author moved
     # to keep its own two derivations compatible, one line each, or
     # nothing (UX finding N14 -- the silent alternative was exit 2).
-    recommended_clock = root_time_step_s(projection["ref_lat"], root_dx_m)
+    recommended_clock = root_time_step_s(root_dx_m)
     root = exp.domains[0]
     selected_clock = Fraction(root.time_step) + Fraction(
         root.time_step_fract_num, root.time_step_fract_den)
@@ -8393,6 +8967,9 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
             {key: profile_switches(profile)[key]
              for key in _PER_DOMAIN_PHYSICS})[1]:
         print(f"domain: {note}")
+    fixed = fixed_step_cumulus(text) if clock == "auto" else None
+    if fixed is not None:
+        print(f"domain: fixed time step, because {fixed}")
     # Why the file carries the clock it does, behind --explain; the
     # default screen names an adaptive clock on the header line above.
     if explain:
@@ -8464,7 +9041,8 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
                          + (f"--era5-product {fetch_hints['era5_product']} "
                             if "era5_product" in fetch_hints else "")
                          + (f"--era5-provider {fetch_hints['era5_provider']} "
-                            if "era5_provider" in fetch_hints else "")
+                            if "era5_provider" in fetch_hints else
+                            "--era5-provider cds " if args.source == "era5" else "")
                          + ("--retrieve " if fetch_hints.get("retrieve") else "")
                          + (f"--forecast-start-hour {start_hour} "
                             if start_hour else "")
@@ -8611,10 +9189,19 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
     # The line describes the FILE, not the catalogue entry: the root's
     # emitted cumulus switch, which the grid may have retired.
     summary = (mix_physics_summary(text, physics_mix) if physics_mix else
-               physics_summary(profile, cu_physics=cu_by_domain[0]))
+               physics_summary(profile, cu_physics=cu_by_domain[0],
+                               cumulus=cumulus_by_grid_words(chain_km, cu_by_domain)))
     if len(dims) > 1:
         summary += (f" -- one radiation cadence: all {len(dims)} domains "
                     "run the root's radt, nests inherit it")
+    # Why this suite bound, in a few words on the one physics line; the
+    # default screen is capped, so the full reason is under --explain.
+    if not physics_mix and getattr(args, "physics_profile", None) is None:
+        from woof.physics_menu import default_reason_short
+
+        summary += (" -- the lighter suite, which fits this card"
+                    if getattr(args, "lighter_default", False) else
+                    f" -- {default_reason_short(args.source, finest_spacing_m(root_dx_m, ratios), len(ratios) + 1)}")
     print(f"physics: {summary}")
     if physics_mix:
         print(f"physics: {physics_mix_words(physics_mix['choices'])} replace the suite's own "
@@ -8637,6 +9224,14 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
     speak = cumulus_retired_note if explain else cumulus_retired_headline
     for note in speak(profile, root_dx_m / 1000.0,
                       cumulus_requested=cumulus_requested):
+        print(f"advisory: {note}")
+    if explain:
+        for note in cumulus_added_note(profile, root_dx_m / 1000.0,
+                                       cumulus_requested=cumulus_requested):
+            print(f"advisory: {note}")
+    for note in no_cumulus_note(
+            chain_km, cu_by_domain,
+            cumulus_requested=cumulus_requested and not physics_mix):
         print(f"advisory: {note}")
     from woof.vertical_step import written_note
     thin_layers = written_note(text)
@@ -8797,9 +9392,7 @@ def _print_next_steps(fetch_command: str, check_command: str,
         # other form is for -- v1.4.0 printed only the declared form and
         # a reader who ran the documented bare one got the opposite exit
         # code with no explanation of why two commands disagreed.
-        print(f"     # that measures THIS machine's free VRAM.  Sizing "
-              f"for a card that is not in it (or no GPU here at all):")
-        print(f"     #   {check_command_declared}")
+        print(f"     # that measures THIS machine's free VRAM; for a card that is not in it: {check_command_declared}")
     # Step 3 is a command for most configs and a short route note for
     # the ones no single command finishes; either way it is indented
     # into the numbered block rather than trailing off the end of it.
@@ -8948,10 +9541,12 @@ def register_cli(subparsers) -> None:
                              "on forces streaming")
     parser.add_argument("--ladder", default=None,
                         choices=(*LADDER_RATIOS, "auto"),
-                        help="preset nest dx chain in km (default: 12 -- "
-                             "one 12 km domain, the shape `woof go` runs "
-                             "end to end, same as the interactive "
-                             "session).  Nest trees are explicit opt-in: "
+                        help="preset nest dx chain in km (default: one "
+                             "domain, 3 km for a source whose own grid is "
+                             "3 km or finer (HRRR, RRFS, HRDPS, ICON-D2) "
+                             "and 12 km for every other source; same as the "
+                             "interactive session).  Nest trees are "
+                             "explicit opt-in: "
                              "a deeper preset, `auto` (the deepest preset "
                              "that fits the card), or --root-dx / --chain "
                              "for anything else; their closing block "
@@ -8974,8 +9569,9 @@ def register_cli(subparsers) -> None:
                         help="who decides the root's cumulus scheme.  "
                              "suite: the suite's own scheme at any spacing "
                              "(what naming --physics-profile means when "
-                             "this is left out).  grid: the suite's scheme "
-                             "is turned off on a root finer than the "
+                             "this is left out).  grid: each grid runs a "
+                             "scheme or none by its own spacing: one at "
+                             "4 km and coarser, none on a root finer than the "
                              f"{CUMULUS_CONVECTION_PERMITTING_DX_KM:g} km "
                              "convection-permitting bound, where the "
                              "dynamics resolve deep convection (what an "
@@ -9020,11 +9616,11 @@ def register_cli(subparsers) -> None:
     parser.add_argument(
         "--history-interval", type=positive_float, default=None, metavar="SECONDS",
         help="how often the ROOT domain writes a wrfout, in seconds "
-             f"(default {DEFAULT_ROOT_HISTORY_INTERVAL_S:g}).  Must be a "
-             "whole number of seconds and a whole number of that "
-             "domain's time steps -- the loader checks both against the "
-             "exact rational dt and refuses the emitted file otherwise, "
-             "before it is written")
+             f"(default {DEFAULT_ROOT_HISTORY_INTERVAL_S:g}).  A whole "
+             "number of seconds.  The time step is chosen to divide it; "
+             "with a step you wrote yourself that does not, each frame is "
+             "written on the first step at or after its interval, as WRF "
+             "does")
     parser.add_argument(
         "--nest-history-interval", type=positive_float_list, default=None,
         metavar="SECONDS[,SECONDS...]",
@@ -9077,11 +9673,12 @@ def register_cli(subparsers) -> None:
              "mostly urban) or every_tile (also the town tiles of mostly "
              "rural cells)")
     parser.add_argument(
-        "--isftcflx", type=int, choices=(0, 1, 2), default=None,
+        "--isftcflx", type=int, choices=(0, 1, 2, 3), default=None,
         help="surface flux over water on every grid (WRF isftcflx): "
-             "0 standard MM5 roughness, 1 Donelan drag with constant heat "
-             "and moisture roughness (the tropical cyclone option), 2 "
-             "Donelan drag with Garratt heat and moisture roughness.  "
+             "0 the surface layer's standard roughness, 1 Donelan drag with "
+             "constant heat and moisture roughness (the tropical cyclone "
+             "option), 2 Donelan drag with Garratt heat and moisture "
+             "roughness, 3 Taylor-Yelland drag (MYNN surface layer only).  "
              "Default: the suite's own (0)")
     parser.add_argument(
         "--lake-model", choices=tuple(LAKE_MODEL_CHOICES), default=None,
@@ -9096,20 +9693,28 @@ def register_cli(subparsers) -> None:
         "--clock", choices=CLOCK_CHOICES, default=DEFAULT_CLOCK,
         help="how the run steps.  adaptive: each grid starts at the "
              "emitted time_step and then follows its own Courant number "
-             "between 3 and 8 s per km of its spacing (WRF's "
-             "use_adaptive_time_step, written into [shared]); the "
+             "between 3 and 8 s per km of its spacing, or 12 at 4 km "
+             "and finer (WRF's use_adaptive_time_step, written into "
+             "[shared]); the "
              "terrain clock still caps it over steep ground at launch.  "
              "fixed: one step throughout.  auto (default): adaptive when "
              "every grid starts inside those bounds and lies within the "
              "500 m to 12 km spacings the terrain clock measured, fixed "
-             "otherwise (the tropical clock's 2.5 s per km is always "
-             "fixed).  adaptive on a grid outside the bounds is refused, "
+             "otherwise.  adaptive on a grid outside the bounds is refused, "
              "naming the grid")
+    parser.add_argument(
+        "--two-way", action="store_true",
+        help="each nest writes its result back onto the grid around it every "
+             "outer step ([experiment] feedback = 1), so a storm the inner "
+             "grid builds is on the outer map too, with the inner grid's "
+             "terrain under it. Without it the outer grid never sees the nest")
     parser.add_argument("--hours", type=int, default=6, metavar="N",
                         help="forecast length (run_seconds = N*3600)")
     parser.add_argument(
         "--source", default=DEFAULT_WIZARD_SOURCE, metavar="SOURCE",
         action=_DeclaredSourceAction,
+        # Named by no one, it is ERA5 for a date ERA5 holds and a forecast
+        # source for current weather (_current_weather_default_source).
         # NO `choices=`, deliberately.  This used to be
         # choices=("gfs", "hrrr", "era5") while the product shipped
         # sixteen runnable sources, so argparse answered `--source rap`
@@ -9117,7 +9722,10 @@ def register_cli(subparsers) -> None:
         # The registry answers instead (`resolve_source`), which lets an
         # alias resolve, a registered-but-unrunnable row explain itself,
         # and a new row reach this door with no edit here.
-        help="forcing source: any registered source id or alias -- "
+        help="forcing source: when none is named, ERA5 for a past date; for "
+             "--cycle latest or a date ERA5 has not published yet, HRRR "
+             "inside its area and GFS elsewhere, on one 3 km grid.  Any "
+             "registered source id or alias -- "
              + ", ".join(wizard_planable_source_ids())
              + " today, plus "
              + ", ".join(wizard_cadence_named_source_ids())
@@ -9150,7 +9758,9 @@ def register_cli(subparsers) -> None:
                              "own (hex-global: a hex parent's history frames, e.g. 15); a whole number "
                              "of hours is the same as --cadence")
     parser.add_argument("--cadence", type=positive_int, default=None, metavar="HOURS",
-                        help="boundary spacing in whole hours, validated against the selected product; "
+                        help="hours between the boundary times, validated against the selected product "
+                             "(default: every hour the source publishes over the whole run, so ERA5 "
+                             "and GFS to hour 120 are hourly); "
                              "required for a source that declares no cadence of its own "
                              f"({', '.join(wizard_cadence_named_source_ids())}), where it is "
                              "the spacing of the history files handed to woof prep")
@@ -9235,11 +9845,12 @@ __all__ = [
     "DEFAULT_LADDER", "DEFAULT_WIZARD_SOURCE",
     "DomainFitError", "GEOG_DATASETS", "GRAY_ZONE_DX_KM",
     "LADDER_RATIOS", "MAX_FETCH_ABS_LAT", "POLE_CLEARANCE_DEG",
-    "ROOT_DX_M", "ROOT_TIME_STEP_S", "TROPICAL_ROOT_TIME_STEP_S",
+    "ROOT_DX_M", "ROOT_TIME_STEP_S", "SECONDS_PER_KM",
     "convection_permitting",
     "cumulus_by_domain", "cumulus_gray_zone_advisory",
     "cumulus_gray_zone_headline", "cumulus_retired_headline", "root_cumulus",
-    "cumulus_retired_note", "cumulus_requested_by", "declared_nocturnal_night",
+    "cumulus_retired_note", "cumulus_requested_by", "cumulus_added_note",
+    "cumulus_by_grid_words", "no_cumulus_note", "declared_nocturnal_night",
     "domain_main", "experiment_from_text", "fetch_window", "final_step_command",
     "fit_ladder", "fit_memory", "fit_polygon_ladder", "gray_zone_advisory",
     "load_polygon_footprint", "max_fetch_abs_lat",
@@ -9254,7 +9865,7 @@ __all__ = [
     "refuse_point_extent_on_polygon", "root_grid_argument", "forced_root_grid",
     "polygon_ladder_dims", "radiation_cadence_advisory",
     "radt_ladder_minutes", "register_cli", "render_config",
-    "render_wps_namelist", "root_time_step_s", "seconds_per_km",
+    "render_wps_namelist", "root_time_step_s",
     "verify_polygon_containment", "vram_reserve_gib",
     "CARD_UNAVAILABLE_VRAM_GIB", "CARD_UNAVAILABLE_VRAM_FRACTION",
     "FIT_HEADROOM_FRACTION",

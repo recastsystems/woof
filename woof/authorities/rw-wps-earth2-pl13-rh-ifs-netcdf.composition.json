@@ -7,7 +7,7 @@
     "physical_analysis_surface": {
       "source_id": "earth2-ifs-physical-analysis-donor",
       "mapping_role": "physical_analysis_surface_mapping",
-      "mapping_sha256": "4ab9f09a7197013518f485bc613fd8cd49a826647b91de98f2bfd1e1289fcee3",
+      "mapping_sha256": "aff5b36bdda29f11afe745a0364600cd0be429d4a9e0caea6f4243b54412442e",
       "data_role": "physical_analysis_surface_data",
       "provenance_role": "physical_analysis_surface_provenance",
       "fields": [
@@ -19,7 +19,8 @@
         "soil_temperature",
         "volumetric_soil_moisture",
         "sea_surface_temperature",
-        "snow_water_equivalent"
+        "snow_water_equivalent",
+        "snow_density"
       ],
       "grid_alignment": "bilinear_mask_aware_nearest",
       "time_alignment": "source_cycle_analysis_broadcast"
@@ -27,7 +28,7 @@
     "seaice": {
       "source_id": "earth2-gfs-physical-analysis-donor",
       "mapping_role": "seaice_mapping",
-      "mapping_sha256": "e24542b3a9747c37614451d29eb4047b5f17f6068e3e63c299a2cc5367d8d8a1",
+      "mapping_sha256": "76e7aac0a3b7b5653faaeaac5b37cdf4d8e760cdb5d4f348cb8d0770a865f0f0",
       "data_role": "seaice_data",
       "provenance_role": "seaice_provenance",
       "fields": [

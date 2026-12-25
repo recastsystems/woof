@@ -62,6 +62,14 @@ fn frame(dir: &Path, hour: u32, nx: usize, regime: Regime, counters: Counters, g
 #[allow(clippy::too_many_arguments)]
 fn frame_full(dir: &Path, hour: u32, nx: usize, regime: Regime, counters: Counters, graupel_var: bool,
               route: Option<&[usize]>) -> PathBuf {
+    frame_bucketed(dir, hour, nx, regime, counters, graupel_var, route, None, true)
+}
+
+/// [`frame_full`] as a run with `bucket_mm = bucket` writes it: RAINNC holds what is left in the bucket and I_RAINNC
+/// (an integer, as WRF writes it) how often it was emptied; `sized` false leaves BUCKET_MM out of the file.
+#[allow(clippy::too_many_arguments)]
+fn frame_bucketed(dir: &Path, hour: u32, nx: usize, regime: Regime, counters: Counters, graupel_var: bool,
+                  route: Option<&[usize]>, bucket: Option<f32>, sized: bool) -> PathBuf {
     let mut s = Schema::new(NcFormat::Offset64);
     let t = s.def_dim("Time", 0, true).unwrap();
     let strlen = s.def_dim("DateStrLen", 19, false).unwrap();
@@ -77,7 +85,13 @@ fn frame_full(dir: &Path, hour: u32, nx: usize, regime: Regime, counters: Counte
     s.put_global_attr("MAP_PROJ", AttrValue::Ints(vec![6])).unwrap();
     s.put_global_attr("GRID_ID", AttrValue::Ints(vec![1])).unwrap();
     s.put_global_attr("DX", AttrValue::Floats(vec![5000.])).unwrap();
+    if let Some(mm) = bucket.filter(|_| sized) {
+        s.put_global_attr("BUCKET_MM", AttrValue::Floats(vec![mm])).unwrap();
+    }
+    let emptied: Vec<i32> = counters.rain.iter().map(|v| bucket.map_or(0, |mm| (v / mm) as i32)).collect();
+    let left: Vec<f32> = counters.rain.iter().zip(&emptied).map(|(v, n)| v - *n as f32 * bucket.unwrap_or(0.0)).collect();
     let times = s.def_var("Times", NcType::Char, &[t, strlen]).unwrap();
+    let counter = bucket.map(|_| s.def_var("I_RAINNC", NcType::Int, &[t, y, x]).unwrap());
     let mut arrays = Vec::new();
     let mut add = |name: &str, dims: &[usize], values: Vec<f32>, units: &str| {
         let id = s.def_var(name, NcType::Float, dims).unwrap();
@@ -90,7 +104,7 @@ fn frame_full(dir: &Path, hour: u32, nx: usize, regime: Regime, counters: Counte
         ("TSK", regime.t2, "K"), ("PSFC", 90000., "Pa"), ("U10", 5., "m/s"), ("V10", 0., "m/s")] {
         add(name, &[t, y, x], vec![value; cells], units);
     }
-    add("RAINNC", &[t, y, x], column(counters.rain), "mm");
+    add("RAINNC", &[t, y, x], column(&left), "mm");
     add("SNOWNC", &[t, y, x], column(counters.snow), "mm");
     if graupel_var {
         add("GRAUPELNC", &[t, y, x], column(counters.graupel), "mm");
@@ -129,6 +143,10 @@ fn frame_full(dir: &Path, hour: u32, nx: usize, regime: Regime, counters: Counte
     let path = dir.join(format!("wrfout_d01_{}", label.replace(':', "_")));
     let mut w = NcWriter::create(&path, s).unwrap();
     w.write_record(0, times, VarData::Char(label.as_bytes())).unwrap();
+    if let Some(id) = counter {
+        let counts: Vec<i32> = (0..NY).flat_map(|_| emptied.iter().copied()).collect();
+        w.write_record(0, id, VarData::I32(&counts)).unwrap();
+    }
     for (id, v) in arrays {
         w.write_record(0, id, VarData::F32(&v)).unwrap();
     }
@@ -208,12 +226,70 @@ fn a_frame_without_the_snow_counter_still_gives_its_typed_liquids() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A resumed forecast: the frames before its checkpoint stay in the checkpoint's folder and the later ones go to a new
+/// folder; `woof go --restart` hands both to one import. The totals since the start read the earlier folder's frames
+/// and come out as in one folder.
+#[test]
+fn a_resumed_run_types_its_totals_from_the_frames_before_its_restart() {
+    let root = std::env::temp_dir().join(format!("ptype-resumed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (before, after) = (root.join("restart"), root.join("resumed"));
+    std::fs::create_dir_all(&before).unwrap();
+    std::fs::create_dir_all(&after).unwrap();
+    let mut handed = vec![nosnow_frame(&before, 0, 0.0), nosnow_frame(&before, 1, 2.0)];
+    let frame = nosnow_frame(&after, 2, 4.0);
+    handed.push(frame.clone());
+    let alone = rw_wrfbatch::ptype_series::member_field(&frame, "rain_liquid_total").map(|m| m.values);
+    assert!(alone.as_ref().is_err_and(|e| e.contains("is not beside its frames")), "{alone:?}");
+    rw_wrfbatch::snowfall::hand_history(&handed);
+    let fz = rw_wrfbatch::ptype_series::member_field(&frame, "freezing_rain_total").unwrap().values;
+    let rn = rw_wrfbatch::ptype_series::member_field(&frame, "rain_liquid_total").unwrap().values;
+    assert_eq!((fz[0], rn[0]), (4.0, 0.0));
+    assert_eq!((fz[3], rn[3]), (0.0, 4.0));
+    // The renderer itself, handed both folders: it reads these totals through the library while its own import is a
+    // copy compiled into the binary, and both must know the files it was handed.
+    let output = Command::new(env!("CARGO_BIN_EXE_rw_wrfbatch"))
+        .args(["--store-root", &root.join("store").display().to_string(), "--out-dir",
+               &root.join("png").display().to_string(), "--products", "rain_accumulation,freezing_rain_accumulation",
+               "--frames", "all"])
+        .args(&handed)
+        .output().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{said}");
+    assert!(!said.contains("is not beside its frames"), "{said}");
+    assert_eq!(said.lines().filter(|l| l.starts_with("RENDERED rain_accumulation")).count(), 3, "{said}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_interval_ending_in_freezing_rain_keeps_the_sleet_before_it() {
+    use rw_wrfbatch::ptype_series::{typed_split, typed_split_keeping_ice};
+    // THE BREAKAGE (21 Dec 2026, the Louisville interval of gpuwm-hex's 60 km run of 5 Jan 2025, 00-03Z): 48.5 mm of
+    // water, 47.0 of it frozen by the microphysics' counters, under a 03Z typed freezing rain. Every drop went to
+    // freezing rain, so the 10:1 map lost 1.85 in of sleet on frames 3 h apart.
+    assert_eq!(typed_split_keeping_ice(48.5, 47.0, [0.0, 1.0, 0.0, 0.0], true), [0.0, 1.5, 47.0, 0.0]);
+    assert_eq!(typed_split_keeping_ice(48.5, 47.0, [1.0, 0.0, 0.0, 0.0], false), [1.5, 0.0, 47.0, 0.0]);
+    // ice above the water that fell is held to it; a counter that is not known leaves it all to the end's type
+    assert_eq!(typed_split_keeping_ice(4.0, 9.0, [0.0, 1.0, 0.0, 0.0], true), [0.0, 0.0, 4.0, 0.0]);
+    assert_eq!(typed_split_keeping_ice(4.0, f64::NAN, [0.0, 1.0, 0.0, 0.0], true), [0.0, 4.0, 0.0, 0.0]);
+    // never snow, so Kuchera and the NBM ratio count none of it; snow, sleet and a mix are typed_split's
+    assert_eq!(typed_split_keeping_ice(48.5, 47.0, [0.0, 1.0, 0.0, 0.0], true)[3], 0.0);
+    for flags in [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.0], [1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 0.0]] {
+        for cold in [true, false] {
+            assert_eq!(typed_split_keeping_ice(4.0, 3.0, flags, cold), typed_split(4.0, 3.0, flags, cold));
+        }
+    }
+}
+
 #[test]
 fn a_cold_mix_gives_its_liquid_to_freezing_rain() {
     use rw_wrfbatch::ptype_series::typed_split;
     // winter products check r3 defect 2: [rain, freezing rain, sleet, snow] of 4 mm with 3 frozen, a rain-snow mix
     assert_eq!(typed_split(4.0, 3.0, [1.0, 0.0, 0.0, 1.0], true), [0.0, 1.0, 0.0, 3.0]);
     assert_eq!(typed_split(4.0, 3.0, [1.0, 0.0, 0.0, 1.0], false), [1.0, 0.0, 0.0, 3.0]);
+    // the same cold mix by its own flags, snow and freezing rain; without the counter its water is freezing rain
+    assert_eq!(typed_split(4.0, 3.0, [0.0, 1.0, 0.0, 1.0], true), [0.0, 1.0, 0.0, 3.0]);
+    assert_eq!(typed_split(4.0, f64::NAN, [0.0, 1.0, 0.0, 1.0], true), [0.0, 4.0, 0.0, 0.0]);
     // no type: the same rule; a typed interval keeps all its water
     assert_eq!(typed_split(4.0, 3.0, [0.0, 0.0, 0.0, 0.0], true), [0.0, 1.0, 0.0, 3.0]);
     assert_eq!(typed_split(4.0, 3.0, [1.0, 0.0, 0.0, 0.0], true), [4.0, 0.0, 0.0, 0.0], "rain typed rain at 0 C stays rain");
@@ -225,7 +301,8 @@ fn a_cold_mix_gives_its_liquid_to_freezing_rain() {
 #[test]
 fn a_history_without_the_snow_counter_types_its_snow_and_the_four_add_up() {
     // winter products check r3 defect 4: a hex export (no SNOWNC) gets snow, 10:1 and the rest, and the four types add up to
-    // its precipitation. Snow only (qs), and a rain-snow mix (5 qr = qs: half the flux frozen); T2 cold in cells 0-1.
+    // its precipitation. Snow only (qs), and a rain-snow mix (5 qr = qs: half the flux frozen); T2 cold in cells 0-1, and
+    // 6.85 C in cells 2-3, where what lands is rain (hail_under_a_warm_storm_is_rain).
     for (qr, qs, want_snow, want_liquid) in [(0.0f32, 1e-3f32, 4.0f32, 0.0f32), (2e-4, 1e-3, 2.0, 2.0)] {
         let dir = std::env::temp_dir().join(format!("ptype-nosnow-typed-{}-{}", std::process::id(), (qr * 1e5) as u32));
         let _ = std::fs::remove_dir_all(&dir);
@@ -243,10 +320,11 @@ fn a_history_without_the_snow_counter_types_its_snow_and_the_four_add_up() {
         for i in 0..4 {
             let sum = sn[i] + ip[i] + zr[i] + ra[i];
             assert!((sum - 4.0).abs() < 1e-5, "cell {i}: the four add up to 4 mm, got {sum}");
+            let want_snow = if i < 2 { want_snow } else { 0.0 };
             assert!((sn[i] - want_snow).abs() < 1e-5, "cell {i}: snow {} want {want_snow}", sn[i]);
             assert!((t10[i] - 10.0 * (sn[i] + ip[i])).abs() < 1e-4, "cell {i}: 10:1 is snow and sleet x 10");
-            // defect 2: the mix's liquid freezes in the cold cells and rains in the warm ones
-            let (want_zr, want_ra) = if i < 2 { (want_liquid, 0.0) } else { (0.0, want_liquid) };
+            // defect 2: the mix's liquid freezes in the cold cells; in the warm ones all of it is rain
+            let (want_zr, want_ra) = if i < 2 { (want_liquid, 0.0) } else { (0.0, 4.0) };
             assert!((zr[i] - want_zr).abs() < 1e-5 && (ra[i] - want_ra).abs() < 1e-5, "cell {i}: zr {} ra {}", zr[i], ra[i]);
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -569,10 +647,64 @@ fn every_ensemble_amount_map_paints_each_class_flat() {
     }
 }
 
+/// THE BREAKAGE: a run with `bucket_mm` set empties RAINNC each time it passes that amount and counts it in I_RAINNC.
+/// Every reader summed RAINNC alone, so the wettest columns of a run lost whole buckets on its maps, in its ensemble's
+/// typed totals and in its point tables. The same rain written with 4 mm buckets now gives the same numbers, and a
+/// file that emptied a bucket without saying its size gives no total rather than a smaller one.
+#[test]
+fn rain_emptied_into_buckets_is_on_the_map_and_in_every_total() {
+    let s = Scratch::new("winter-single", "buckets");
+    // 0.5, 6.5 and 13 mm/h: after two hours the buckets were emptied 0, 3 and 6 times.
+    let per_hour = stripes(&[0.5, 6.5, 13.0]);
+    let nx = per_hour.len();
+    let run = |name: &str, bucket: Option<f32>, sized: bool| -> Vec<PathBuf> {
+        let dir = s.0.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        (0..=2u32).map(|h| {
+            let total: Vec<f32> = per_hour.iter().map(|v| v * h as f32).collect();
+            let zero = vec![0.0f32; nx];
+            frame_bucketed(&dir, h, nx, RAIN, Counters { rain: &total, snow: &zero, graupel: &zero, model_snow: None },
+                           true, None, bucket, sized)
+        }).collect()
+    };
+    let (whole, emptied, unsized_) = (run("whole", None, true), run("emptied", Some(4.0), true), run("unsized", Some(4.0), false));
+    let expected: Vec<f32> = (0..NY).flat_map(|_| per_hour.iter().map(|v| v * 2.0)).collect();
+    let total = |frames: &[PathBuf], store: &str| {
+        let store = s.0.join(store);
+        let ids = import(&frames[2], &store);
+        stored(&store, &ids, 2, CanonicalField::TotalPrecipitation)
+    };
+    assert_eq!(total(&whole, "store-whole").unwrap(), expected);
+    assert_eq!(total(&emptied, "store-emptied").unwrap(), expected, "the map lost the emptied buckets");
+    assert!(total(&unsized_, "store-unsized").is_none(), "a total was drawn from buckets of unknown size");
+    let member = |frames: &[PathBuf]| rw_wrfbatch::ptype_series::member_field(&frames[2], "rain_liquid_total").map(|m| m.values);
+    assert_eq!(member(&emptied).unwrap(), member(&whole).unwrap());
+    assert!(member(&unsized_).unwrap_err().contains("BUCKET_MM"));
+    // The point table at the wettest column.
+    let table = |frame: &Path, name: &str| -> Result<f64, String> {
+        let csv = s.0.join(name);
+        let at = format!("WET,{},{}", LAT0 + 8.0 * STEP, LON0 + (nx - 1) as f32 * STEP);
+        let out = Command::new(env!("CARGO_BIN_EXE_rw_points"))
+            .args(["--point", &at, "--out", &csv.display().to_string()]).arg(frame).output().unwrap();
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+        }
+        let text = std::fs::read_to_string(&csv).unwrap();
+        let mut lines = text.lines();
+        let column = lines.next().unwrap().split(',').position(|n| n.trim_matches('"') == "RAINNC").unwrap();
+        Ok(lines.next().unwrap().split(',').nth(column).unwrap().parse().unwrap())
+    };
+    assert_eq!(table(&whole[2], "whole.csv").unwrap(), 26.0);
+    assert_eq!(table(&emptied[2], "emptied.csv").unwrap(), 26.0);
+    assert!(table(&unsized_[2], "unsized.csv").unwrap_err().contains("BUCKET_MM"));
+}
+
 fn render_single(frame: &Path, out: &Path, products: &str) -> serde_json::Value {
     let output = Command::new(env!("CARGO_BIN_EXE_rw_wrfbatch"))
         .args(["--store-root", &out.join("store").display().to_string(), "--out-dir", &out.join("png").display().to_string(),
                "--products", products, "--width", "2400", "--height", "900", &frame.display().to_string()])
+        // the stripes are probed on the tables' own inches, wherever the fixture's grid lies
+        .env("RUSTWX_UNITS", "us")
         .output().unwrap();
     println!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert!(output.status.success(), "rw_wrfbatch {products}");
@@ -691,11 +823,14 @@ fn a_type_from_the_hydrometeors_adds_up_and_snowfall_skips_freezing_rain() {
     let ids = import(frames.last().unwrap(), &store);
     let ([snow, sleet, fzra, rain], [ten, kuchera, model]) = typed_amounts(&store, &ids, 2);
     for i in 0..snow.len() {
-        // the four typed liquids add up to the precipitation (5.08 mm), all of it freezing rain
+        // the four typed liquids add up to the precipitation (5.08 mm): the counter's 2 mm of ice is sleet (21 Dec
+        // 2026, typed_split_keeping_ice), the rest freezing rain
         assert!((snow[i] + sleet[i] + fzra[i] + rain[i] - 5.08).abs() < 1e-4, "cell {i}: sum");
-        assert!((fzra[i] - 5.08).abs() < 1e-4 && snow[i] == 0.0, "cell {i}: freezing rain {}, snow {}", fzra[i], snow[i]);
-        // no snowfall counts the freezing rain, though SNOWNC and SNOWFALLAC grew
-        for (name, v) in [("10:1", &ten), ("Kuchera", &kuchera), ("model", &model)] {
+        assert!((fzra[i] - 3.08).abs() < 1e-4 && (sleet[i] - 2.0).abs() < 1e-4 && snow[i] == 0.0,
+                "cell {i}: freezing rain {}, sleet {}, snow {}", fzra[i], sleet[i], snow[i]);
+        // no snowfall counts the freezing rain, though SNOWNC and SNOWFALLAC grew; 10:1 (snow and sleet) counts the ice
+        if let Some(v) = &ten { assert!((v[i] - 20.0).abs() < 1e-3, "10:1 {} for 20 mm of sleet, cell {i}", v[i]); }
+        for (name, v) in [("Kuchera", &kuchera), ("model", &model)] {
             if let Some(v) = v { assert_eq!(v[i], 0.0, "{name} snowfall in a freezing-rain hour, cell {i}"); }
         }
     }
@@ -732,6 +867,46 @@ fn the_runs_own_type_adds_up_and_snowfall_counts_only_its_title() {
     }
 }
 
+/// THE BREAKAGE (22 Dec 2026, ten 3 km members over Oklahoma in 13 to 21 C air): graupel and hail that reached the ground
+/// under a storm were snow liquid, 10:1 snow (up to 1.4 in) and sleet, because the frozen water of an hour with no type or
+/// a mixed type at its end was snow at any temperature, and a frozen fall was typed snow at any temperature.
+#[test]
+fn hail_under_a_warm_storm_is_rain() {
+    for (name, t2, qrain, want) in [
+        // [snow, sleet, freezing rain, rain] of 4 mm an hour with 3 of them frozen, and the 10:1 snow. At 10 C and at 3 C:
+        ("nothing falling at the end", 283.15f32, 0.0f32, [0.0f32, 0.0, 0.0, 8.0]),
+        ("graupel with the rain at the end", 283.15, 2e-4, [0.0, 0.0, 0.0, 8.0]),
+        ("rain at the end", 283.15, 2e-3, [0.0, 0.0, 0.0, 8.0]),
+        ("3 C", 276.15, 0.0, [0.0, 0.0, 0.0, 8.0]),
+        // under 3 C the rules are the old ones: no type, the frozen water is snow; rain, it is sleet
+        ("2.9 C, nothing falling at the end", 276.05, 0.0, [6.0, 0.0, 0.0, 2.0]),
+        ("2.9 C, rain at the end", 276.05, 2e-3, [0.0, 6.0, 0.0, 2.0]),
+    ] {
+        let s = Scratch::new("winter-warm", &format!("{}-{}", (t2 * 100.0) as u32, (qrain * 1e4) as u32));
+        let nx = 6;
+        let regime = Regime { t2, qrain, qsnow: 0.0, qgraup: if qrain == 2e-4 { 1e-3 } else { 0.0 },
+                              temps: [t2 as f64 - 1.0, 275.0, 272.0, 262.0] };
+        let frames: Vec<PathBuf> = [0u32, 1, 2].iter().map(|&h| {
+            let (rain, graupel, zero) = (vec![4.0f32 * h as f32; nx], vec![3.0f32 * h as f32; nx], vec![0.0f32; nx]);
+            frame(&s.0, h, nx, regime, Counters { rain: &rain, snow: &zero, graupel: &graupel, model_snow: None }, true)
+        }).collect();
+        let last = frames.last().unwrap();
+        let member = |field: &str| rw_wrfbatch::ptype_series::member_field(last, field)
+            .unwrap_or_else(|e| panic!("{name}: {field}: {e}")).values;
+        let store = s.0.join("store");
+        let ids = import(last, &store);
+        let (single, [ten, ..]) = typed_amounts(&store, &ids, 2);
+        let ten = ten.expect("10:1 stored");
+        for (k, field) in ["snow_liquid_total", "ice_pellets_total", "freezing_rain_total", "rain_liquid_total"].iter().enumerate() {
+            for (route, values) in [("member", &member(field)), ("single run", &single[k])] {
+                assert!(values.iter().all(|v| (v - want[k]).abs() < 1e-4), "{name}: {field} of the {route}: {} mm, not {}", values[0], want[k]);
+            }
+        }
+        let snow10 = 10.0 * (want[0] + want[1]);
+        assert!(ten.iter().chain(&member("snow_10to1_total")).all(|v| (v - snow10).abs() < 1e-3), "{name}: 10:1 {}, not {snow10}", ten[0]);
+    }
+}
+
 #[test]
 fn an_ensemble_member_has_the_single_runs_24_h_snowfalls_and_depth_change() {
     // winter products check r3 defect 6: a 24 h window is the change of its total since the start over the 24 h before.
@@ -744,13 +919,13 @@ fn an_ensemble_member_has_the_single_runs_24_h_snowfalls_and_depth_change() {
     }
     let get = |frame: &std::path::Path, field: &str| rw_wrfbatch::ptype_series::member_field(frame, field)
         .unwrap_or_else(|e| panic!("{field}: {e}")).values;
-    // all snow at 0.5 mm an hour: 24 h of 10:1 is 120 mm at hour 24, 25 and 26
+    // all snow at 0.5 mm an hour: 24 h of 10:1 is 120 mm at hour 24, 25 and 26 in the cold cells (the others are at 6.85 C)
     for hour in [24usize, 25, 26] {
         let w = get(&frames[hour], "snow_10to1_24h");
         let total = get(&frames[hour], "snow_10to1_total");
         let before = get(&frames[hour - 24], "snow_10to1_total");
         for i in 0..4 {
-            assert!((w[i] - 120.0).abs() < 1e-3, "hour {hour} cell {i}: {}", w[i]);
+            assert!((w[i] - if i < 2 { 120.0 } else { 0.0 }).abs() < 1e-3, "hour {hour} cell {i}: {}", w[i]);
             assert!((w[i] - (total[i] - before[i])).abs() < 1e-4);
         }
     }
@@ -773,9 +948,10 @@ fn a_single_run_without_the_snow_counter_draws_its_typed_snowfalls() {
     let ids = import(last.as_ref().unwrap(), &store);
     let liquid = stored(&store, &ids, 2, CanonicalField::SnowLiquidAccumulation).expect("snow liquid stored");
     let ten = stored(&store, &ids, 2, CanonicalField::Snowfall10to1).expect("10:1 stored");
-    for (l, t) in liquid.iter().zip(&ten) {
-        assert!((l - 4.0).abs() < 1e-4, "snow liquid {l}");
-        assert!((t - 40.0).abs() < 1e-3, "10:1 {t}");
+    for (i, (l, t)) in liquid.iter().zip(&ten).enumerate() {
+        let want = if i < 2 { 4.0 } else { 0.0 }; // cells 2-3 are at 6.85 C: rain
+        assert!((l - want).abs() < 1e-4, "cell {i}: snow liquid {l}");
+        assert!((t - 10.0 * want).abs() < 1e-3, "cell {i}: 10:1 {t}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

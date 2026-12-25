@@ -1,0 +1,83 @@
+# The release battery's strict leg: test files with tests that run only in a process started with
+# GPUWM_WRF_EXACT=1 (the opt-in strict WRF arithmetic, woof/wrf_exact.py).
+#
+# WHY IT EXISTS
+#   woof/wrf_exact.py reads its selection once, at import, so a default process can never run these tests:
+#   they skip there by design and no other leg runs them. The R6 driver had a strict leg
+#   (tools/release/always_ready/legs.py gpu_body); the gate releases use since 3.0.13 (tools/release/chain,
+#   gate-shards-290-*) had none. At the 3.0.17 GPU gate of record 254 tests in 49 of these files skipped for
+#   want of a strict process (gpu-shards.xml and Stage 1's JUnit), among them the word-for-word WRF oracles
+#   of PX, QNSE, BouLac, EEPS, KEPS, TEMF, SSiB, the RRTMG column, NSSL and the ensemble glue's strict round
+#   points; tests/test_strict_files_manifest.py lists how the rest were found.
+#
+# HOW IT RUNS
+#   gate-shards-290-launch.sh with GATE290_LEG=strict: one process per lane started with GPUWM_WRF_EXACT=1
+#   GPUWM_WRF_EXACT_DIFFUSION=1, marker "not slow and not network" (the CPU tests of these files run in the
+#   strict process too). GPUWM_WRF_EXACT=1 alone already selects the diffusion stage (wrf_exact.DIFFUSION_ENABLED);
+#   the second variable is set because tests/test_km1_wrf461_oracle.py grades its 0-ULP claim only when both
+#   are written out, so one process serves both. The judge (gate-shards-290-judge.py --leg strict) refuses a
+#   host whose log does not carry the process's own probe line "strict process: ENABLED True".
+#
+# FORMAT
+#   One repository-relative path per line, forward slashes. Blank lines and lines whose first non-space
+#   character is `#` are ignored. tests/test_strict_files_manifest.py is the gate: every path exists, no
+#   duplicates, every file here has a test that skips outside a strict process, and every test file with such
+#   a skip is here.
+
+tests/test_analytic_clear_sky_wrf461_coszen.py
+tests/test_boulac_wrf461_parity.py
+tests/test_cu_osas_wrf461_parity.py
+tests/test_devices_memory_pools.py
+tests/test_dudhia_strict_solar.py
+tests/test_dyn_lightning_480.py
+tests/test_eeps_wrf461_parity.py
+tests/test_ensemble_batch_acoustic_gpu.py
+tests/test_ensemble_batch_glue_gpu.py
+tests/test_fer_hires_port.py
+tests/test_flg_native_replay_gpu.py
+tests/test_gf_gfdrv_cuda.py
+tests/test_goddard_device_oracle.py
+tests/test_keps_wrf471_parity.py
+tests/test_kessler_refute_columns.py
+tests/test_km1_wrf461_oracle.py
+tests/test_km3_wrf461_column_oracle.py
+tests/test_lin_wrf461_parity.py
+tests/test_morrison_regime_oracle.py
+tests/test_noaa_wrf39_fork_forms_oracle.py
+tests/test_noah_ua_parity.py
+tests/test_nssl1_wrf461_parity.py
+tests/test_nssl2_cd_carry_parity.py
+tests/test_pd_vertical_source.py
+tests/test_phy_prep_strict_gpu.py
+tests/test_phy_prep_thermodynamics.py
+tests/test_pxlsm_wrf461_parity.py
+tests/test_pxsfclay_native_oracle.py
+tests/test_pxsfclay_wrf461_parity.py
+tests/test_qnse_wrf461_parity.py
+tests/test_qnsesfc_wrf461_parity.py
+tests/test_rrtmg_legacy_column_oracle.py
+tests/test_rrtmgp_upstream_oracle_gpu.py
+tests/test_sbu_ylin_port.py
+tests/test_sfclayrev_wrf480_tofd_parity.py
+tests/test_shinhong480_replay_gpu.py
+tests/test_shinhong_tanh_column_oracle.py
+tests/test_smallstep_wrf_exact.py
+tests/test_ssib_records_gpu.py
+tests/test_ssib_wrf461_parity.py
+tests/test_strict_wrf461_seeds_20240521.py
+tests/test_temf_real_native_replay.py
+tests/test_temf_wrf461_parity.py
+tests/test_thompson_aerosol_adapter.py
+tests/test_topo_solar_coupling_gpu.py
+tests/test_upper_damping_wrf461_oracle.py
+tests/test_verify_base4_review_gpu.py
+tests/test_wrf_exact_diffusion.py
+tests/test_wrf_exact_gpu.py
+tests/test_wrf_exact_operation_order_gpu.py
+tests/test_wrf_exact_round3.py
+tests/test_wrf_exact_round3_gpu.py
+tests/test_wrfinput_adapter.py
+tests/test_wsm6r_wrf461_column_exact.py
+tests/test_ysu_longstep.py
+tests/test_ysu_wrf461_parity.py
+tests/test_ysu_wrf461_wide_parity.py

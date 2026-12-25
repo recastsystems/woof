@@ -70,17 +70,21 @@ BOULAC_TKE_COLD_START = 1.0e-4
 #: ``keps_columns``, which carries the same length routine.  Without it each
 #: kernel is WRF's build, defect included.
 BOULAC_DOWN_SIGN_DEFINE = (("BOULAC_DOWN_SIGN", 1),)
+#: GPUWM_BOULAC_COLUMN_HEAT (woof.core.pbl_budget): the counter-gradient heat flux closed at the ground.
+BOULAC_CG_CLOSED_DEFINE = (("BOULAC_CG_CLOSED", 1),)
 
 
 def launch_boulac(columns: Mapping, surface: Mapping, tke, *, dt: float,
                   cp_air: float, g: float, outputs: Mapping | None = None,
                   bep: Mapping | None = None, frc_urb2d=None,
-                  idiff: int = 0, down_sign: bool = False) -> dict:
+                  idiff: int = 0, down_sign: bool = False, column_heat: bool = False) -> dict:
     """Run one BouLac step and return its outputs (allocated if not given).
 
     ``down_sign`` is correct-mode ML1 (RunConfig.pbl_boulac_down_sign): the
     downward length's constant-theta branch with the sign of its bbb -> 0
     limit.  Off (the launcher default) is WRF v4.6.1's arithmetic.
+    ``column_heat`` (woof.core.pbl_budget, GPUWM_BOULAC_COLUMN_HEAT) closes
+    the counter-gradient heat flux at the ground.
 
     ``tke`` is the carried TKE_PBL column, rewritten in place.  ``bep`` is
     the urban PBL handoff (:data:`BOULAC_BEP_INPUTS`, ``sf_bep`` with nz+1
@@ -155,8 +159,9 @@ def launch_boulac(columns: Mapping, surface: Mapping, tke, *, dt: float,
     if n == 0:
         return _aliased(out)
     blocks = (n + _TPB - 1) // _TPB
-    kernel = (get_kernel_int_defines("boulac", "boulac_column", BOULAC_DOWN_SIGN_DEFINE)
-              if down_sign else get_kernel("boulac", "boulac_column"))
+    defines = (BOULAC_DOWN_SIGN_DEFINE if down_sign else ()) + (BOULAC_CG_CLOSED_DEFINE if column_heat else ())
+    kernel = (get_kernel_int_defines("boulac", "boulac_column", defines)
+              if defines else get_kernel("boulac", "boulac_column"))
     kernel((blocks,), (_TPB,),
            tuple(column_arrays) + (tke,) + tuple(surface_arrays)
            + (frc, out["pblh"])

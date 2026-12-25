@@ -120,6 +120,30 @@ _P3_SOURCE = _KDIR / "p3.cu"
 DEFAULT_OPTIONS: tuple[str, ...] = ("-std=c++17", "-fmad=false",
                                      "--ftz=false")
 
+
+def forecast_options(n_cat: int = 1, three_moment: bool = False,
+                     options: tuple[str, ...] = DEFAULT_OPTIONS) -> tuple[str, ...]:
+    """The options a forecast compiles the unit with in this process, for one or two ice categories and for three moments.
+
+    The step, the kernels compiled ahead of it and the frame reading ask here, so all three mean one image.
+    """
+    from woof import numerics
+    from woof.core import regional_speed
+
+    # mp52's default fast path uses REAL32 transcendental leaves.
+    # Keep the replay module and every other P3 variant unchanged.
+    # WOOF_REGIONAL_FAST_LIBM (3.0.12): every arm takes the REAL32 leaves and p3.cu's
+    # binary32 fast form, compiled with contraction.
+    if regional_speed.fast_libm_enabled() and not numerics.is_strict():
+        return tuple(o for o in options if o != "--fmad=false") + (
+            "-DP3_FAST_2CAT=1", FAST_F32_OPTION)
+    if n_cat == 2 and not numerics.is_strict():
+        return (*options, "-DP3_FAST_2CAT=1")
+    if numerics.is_strict() and (n_cat > 1 or three_moment):
+        return (*options, "-DP3_NATIVE_GNU239=1")
+    return tuple(options)
+
+
 #: Prognostic + input field slots.  MUST match the F_* defines in p3.cu;
 #: tests/test_p3_cuda.py parses the .cu and pins the two lists together.
 #: ``qzi`` is the three-moment ice moment in its ADVECTED form (N*Z)**0.5,
@@ -248,6 +272,16 @@ DEFAULT_BLOCK = 128
 FAST_F32_OPTION = "-DP3_FAST_F32=1"
 
 
+def dry_air_density() -> bool:
+    """Whether the scheme falls with the density of the dry air its contents are per kg of.
+
+    WRF's is ``pres/(rd*t)`` (module_mp_p3.F:2322), which strict numerics keeps; with it a column loses about 1 %
+    of its rain.
+    """
+    from woof import numerics
+    return not numerics.is_strict()
+
+
 def p3_source(*, kernel_dir: Path = _KDIR, native_gnu239: bool = False,
               fast: bool = False) -> str:
     """The exact translation unit nvrtc is handed.
@@ -269,6 +303,7 @@ def p3_source(*, kernel_dir: Path = _KDIR, native_gnu239: bool = False,
         libm_txt = regional_speed.rewrite_noahmp_fast_libm(libm_txt)
         unit_txt = regional_speed.apply_fast_diff(_P3_SOURCE.name, unit_txt)
     return (_preamble(kdir)
+            + ("#define P3_DRY_DENSITY 1\n" if dry_air_density() else "")
             + libm_txt
             + ((kdir / "p3_gnu239.cuh").read_text(encoding=_ENCODING)
                if native_gnu239 else "")
@@ -599,21 +634,7 @@ def run_p3_device(fields: dict, diag: dict, surf: dict, *,
             f"{tables.n_cat}-category table set; the ice-ice collection "
             "pointers the 2-category kernels read would not be there")
     if module is None:
-        from woof import numerics
-
-        # mp52's default fast path uses REAL32 transcendental leaves.
-        # Keep the replay module and every other P3 variant unchanged.
-        # WOOF_REGIONAL_FAST_LIBM (3.0.12): every arm takes the REAL32 leaves and p3.cu's
-        # binary32 fast form, compiled with contraction.
-        from woof.core import regional_speed
-        if regional_speed.fast_libm_enabled() and not numerics.is_strict():
-            options = tuple(o for o in options if o != "--fmad=false") + (
-                "-DP3_FAST_2CAT=1", FAST_F32_OPTION)
-        elif n_cat == 2 and not numerics.is_strict():
-            options = (*options, "-DP3_FAST_2CAT=1")
-        if numerics.is_strict() and (n_cat > 1 or log_3momentIce):
-            options = (*options, "-DP3_NATIVE_GNU239=1")
-        module = p3_module(options)
+        module = p3_module(forecast_options(n_cat, log_3momentIce, options))
 
     def flat(arr, want_len):
         v = arr.reshape(-1)
@@ -788,11 +809,15 @@ def run_p3_reflectivity(fields: dict, out, *,
         arrays.append(cp.ascontiguousarray(value).reshape(-1))
     if out.dtype != np.float32 or not out.flags.c_contiguous:
         raise TypeError("P3 reflectivity output must be contiguous float32")
+    if dry_air_density() and "qv" not in fields:
+        raise ValueError("P3 reflectivity needs the vapour 'qv' for the dry-air density the step uses")
+    vapour = (cp.ascontiguousarray(cp.asarray(fields["qv"], dtype=cp.float32)).reshape(-1)
+              if "qv" in fields else arrays[0])      # read only where the density is the dry air's
     module = p3_reflectivity_module(options)
     module.get_function("p3k_reflectivity_3mom" if three_moment else kernel_name("p3k_reflectivity", n_cat))(
         ((size + block - 1) // block,), (block,),
         (*arrays, tables.itab_3mom if three_moment else tables.itab,
-         out.reshape(-1), np.int32(size)))
+         vapour, out.reshape(-1), np.int32(size)))
     return out
 
 
@@ -820,6 +845,8 @@ def p3_reflectivity_host(fields: dict) -> np.ndarray:
         active |= host["qi2"] >= P.QSMALL
     if not active.any():
         return out
+    from woof.core.constants import RVOVRD
+    vapour = np.asarray(fields["qv"], dtype=np.float32) if dry_air_density() else None
     itab = P.p3_init().itab
     with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
         for index in zip(*np.nonzero(active)):
@@ -827,6 +854,8 @@ def p3_reflectivity_host(fields: dict) -> np.ndarray:
             tm = f32((pres * f32(1.0e-5)) ** (P.RD * P.INV_CP))
             t = f32(host["th"][index] * tm)
             rho = f32(pres / (P.RD * t))
+            if vapour is not None:
+                rho = f32(rho / (f32(1.0) + f32(RVOVRD) * max(vapour[index], f32(0.0))))
             inv_rho = f32(f32(1.0) / rho)
             ze_rain = ze_ice = f32(1.0e-22)
             qr = host["qr"][index]
@@ -904,6 +933,8 @@ def reflectivity(state, *, temperature=None, pressure=None):
         species.update({name: getattr(state, name) for name in CATEGORY2_FIELD_SLOTS})
     if getattr(state, "qzi", None) is not None:
         species["qzi"] = state.qzi
+    if dry_air_density():
+        species["qv"] = state.qv
     if not hasattr(state.p, "get"):
         species["th"] = np.broadcast_to(
             np.asarray(thb, np.float32) + np.asarray(state.thp, np.float32),

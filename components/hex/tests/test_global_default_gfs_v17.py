@@ -63,15 +63,57 @@ def test_a_source_without_a_row_keeps_the_mesh_suite_and_says_why(tmp_path, monk
     args = argparse.Namespace(forecast_arg=[], physics_row=None, source="no-such-source")
     assert global_door.global_default_suite(args, {"route": "mpas"}, {"nominal_dx_m": 60000.0}) is None
     err = capsys.readouterr().err
-    assert "the mesh's default" in err and "gfs_v17 is the default only from a source with a gfs_v17 start" in err
+    assert "the default for a mesh of this spacing" in err and "gfs_v17 is the default only from a source with a gfs_v17 start" in err
     assert args.forecast_arg == []
+
+
+@pytest.mark.parametrize("source", ["gfs", "ifs", "ecmwf", "gefs"])
+def test_a_globe_with_storm_scale_cells_runs_the_storm_physics(source, capsys):
+    """THE BREAKAGE (0.7.5 to 0.7.14, rows 645, 799 and 818): a plain 60 -> 3 km storm zoom from GFS ran GFS v17."""
+    import argparse
+    for dx, chosen in ((3000.0, None), (9999.0, None), (10000.0, "gfs_v17"), (15000.0, "gfs_v17")):
+        args = argparse.Namespace(forecast_arg=[], physics_row=None, source=source)
+        assert global_door.global_default_suite(args, {"route": "mpas"}, {"nominal_dx_m": dx}) == chosen, (source, dx)
+        err = capsys.readouterr().err
+        assert ("cells down to" in err and "coarse global model" in err) == (chosen is None)
+
+
+def test_every_name_of_a_source_picks_the_same_physics(capsys):
+    """THE BREAKAGE (0.7.14, row 812): --source ecmwf ran convection_permitting where --source ifs ran gfs_v17."""
+    import argparse
+    from woof.hex import init_sources
+    from woof.hex.gfs_v17_builder import SourceRowMissing, row_for
+
+    table = init_sources.load_table()
+    checked = 0
+    for row in table["sources"]:
+        name = row["id"]
+        for word in (name, *(row.get("aliases") or ())):
+            for spelled in (word, word.upper(), word.replace("-", "_")):
+                args = [argparse.Namespace(forecast_arg=[], physics_row=None, source=s) for s in (name, spelled)]
+                picks = [global_door.global_default_suite(a, {"route": "mpas"}, {"nominal_dx_m": 60000.0}) for a in args]
+                assert picks[0] == picks[1], (name, spelled, picks)
+                checked += 1
+    assert checked > 60
+    assert row_for("ecmwf") == row_for("ifs")
+    with pytest.raises(SourceRowMissing):
+        row_for("no-such-source")
+
+
+def test_one_option_is_laid_over_gfs_v17_or_over_the_mesh_set_and_the_line_says_which(capsys):
+    """Row 29: one --physics option on the global command ran a different set."""
+    import argparse
+    args = argparse.Namespace(forecast_arg=["--convection=ntiedtke"], physics_row=None, source="gfs")
+    assert global_door.global_default_suite(args, {"route": "mpas"}, {"nominal_dx_m": 60000.0}) is None
+    err = capsys.readouterr().err
+    assert "gfs_v17 does not take config_convection_scheme=ntiedtke" in err
 
 
 def test_local_time_stepping_keeps_the_mesh_suite(capsys):
     import argparse
     args = argparse.Namespace(forecast_arg=["--fullstep-local-timestep"], physics_row=None, source="gfs")
     assert global_door.global_default_suite(args, {"route": "mpas"}, {"nominal_dx_m": 60000.0}) is None
-    assert "refused by name with --fullstep-local-timestep" in capsys.readouterr().err
+    assert "gfs_v17 with local time stepping is experimental" in capsys.readouterr().err
 
 
 def test_a_named_suite_is_never_replaced(tmp_path, monkeypatch, capsys):
@@ -102,3 +144,41 @@ def test_a_vertical_declaration_that_binds_radiation_keeps_the_mesh_suite(capsys
     assert global_door.global_default_suite(args, {"route": "mpas"}, {"nominal_dx_m": 120000.0}, row) is None
     assert "binds radiation" in capsys.readouterr().err
     assert args.forecast_arg == []
+
+
+def test_a_plain_globe_with_smoke_keeps_gfs_v17(capsys):
+    """gfs_v17 carries the smoke and dust tracers itself, so `global --chemistry-config` with no physics named runs
+    the suite a run without them runs (0.7.13 stopped; gfs_v17 did not carry them)."""
+    import argparse
+    from woof.hex.chem_transport import admit_arguments
+    args = argparse.Namespace(forecast_arg=[], physics_row=None, source="gfs", chemistry_config="smoke.json")
+    assert global_door.global_default_suite(args, {"route": "mpas"}, {"nominal_dx_m": 60000.0}) == "gfs_v17"
+    assert "physics convection_permitting" not in capsys.readouterr().err
+    admit_arguments(argparse.Namespace(chemistry_config="smoke.json", physics_suite="gfs_v17", physics_backend=None,
+                                       physics=None))
+
+
+def test_run_plan_prints_the_plan_global_runs_for_every_row_and_source(tmp_path, monkeypatch, capsys):
+    """THE BREAKAGE THIS PREVENTS (0.7.13): `run-plan` said convection_permitting and a 600 s step on the 120 km row, where
+    `global` with the same words runs gfs_v17 at 720 s: the default rule did not know the command."""
+    monkeypatch.setattr(global_door, "_visible_cards", lambda: [])
+    parser, table = build_parser(), global_door.load_table(None)
+    sources = ["gfs", *[s for s in ("ifs", "gefs", "aifs", "hrrr") if s in table_rows() or s == "hrrr"]]
+
+    def planned(command, row, source):
+        argv = [command, "--row", row, "--cycle", "2026-10-11T12", "--source", source, "--accept-licence", "all",
+                "--work-dir", str(tmp_path / "run"), "--cache-dir", str(tmp_path / "cache")]
+        try:
+            return global_door.plan(parser.parse_args(argv))
+        except Exception as error:  # a pair the command refuses is refused in the same words by both
+            return f"{type(error).__name__}: {error}"
+
+    plans = 0
+    for row in [r["id"] for r in table["rows"]]:
+        for source in sources if row in ("global-120km", "global-60km") else ["gfs"]:
+            run, shown = planned("global", row, source), planned("run-plan", row, source)
+            assert run == shown, (row, source)
+            plans += isinstance(run, dict)
+    assert plans >= len(table["rows"]) // 2
+    shown = planned("run-plan", "global-120km", "gfs")
+    assert _suite(shown) == "gfs_v17" and shown["step"]["dt_seconds"] == 720

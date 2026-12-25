@@ -259,7 +259,9 @@ def test_auto_keeps_the_measured_card_in_its_resident_decision(monkeypatch, free
     profiled = _replace(machine, device_profile=profile)
     assert len(seen) == 2
     assert seen[0] is phases.forecast
-    assert seen[1] == pf.admission_estimate(exp, machine=profiled)
+    # The review's source is GFS, whose edges carry five masses since
+    # 748ded8f62; the shared admission is asked about the same source.
+    assert seen[1] == pf.admission_estimate(exp, machine=profiled, source="gfs")
     assert all(value.local_memory_profile.multiprocessor_count == 68
                for value in seen)
     assert all(value.peak_envelope_bytes < budget for value in seen)

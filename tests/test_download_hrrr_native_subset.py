@@ -147,7 +147,7 @@ def test_hrrr_start_extras_select_the_number_concentrations_and_2m_rh():
 
 
 def test_the_subset_takes_the_optional_surface_records_the_bridge_reads_from_a_whole_file():
-    # Breakage this prevents: hrrr_grib2_bridge reads PBLH (HPBL) and the low/middle/high cloud cover from a
+    # Breakage this prevents: hrrr_grib2_bridge reads PBLH (HPBL), the low/middle/high cloud cover and the leaves' water from a
     # whole wrfnat whenever it publishes them (OPTIONAL_SURFACE_SPECS); a subset without them prepared a different
     # start (PBLH = 0, no cloud-cover seed) and a series mixing the two byte modes was refused 80-146 s into the
     # preparation.  The subset takes them where the index lists them, outside the required count bar.
@@ -175,9 +175,9 @@ def test_the_subset_takes_the_optional_surface_records_the_bridge_reads_from_a_w
 
     assert subset.optional_surface_published(index_text) == subset.OPTIONAL_SURFACE_FIELDS
     assert subset.optional_surface_selectors(subset.optional_surface_published(index_text)) == (
-        "HPBL:surface", "LCDC:low cloud layer", "MCDC:middle cloud layer", "HCDC:high cloud layer")
+        "HPBL:surface", "LCDC:low cloud layer", "MCDC:middle cloud layer", "HCDC:high cloud layer", "CNWAT:surface")
     picked = subset._atmosphere_selection(tuple(rows))
-    assert len(picked) == subset.ATMOSPHERE_RECORD_COUNT + 4
+    assert len(picked) == subset.ATMOSPHERE_RECORD_COUNT + 5
     assert {(rows[i].variable, rows[i].level) for i in picked} >= set(subset.OPTIONAL_SURFACE_FIELDS)
     # A cycle that lists none of them takes exactly the records it always did.
     assert subset.optional_surface_published("\n".join(row.raw for row in without)) == ()

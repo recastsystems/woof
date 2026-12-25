@@ -45,7 +45,7 @@ __getattr__ = lazy_build_hints(
 #: ``rw_mpas_gwd_replace``, ``rw_mpas_gwd_review``, ``rw_mpas_verify``); one
 #: executable keeps one copy of the shared code in each platform wheel, and
 #: the binary invoked under a former name still runs that tool.
-STATIC_TOOLS = ("bounded", "words", "gwd-replace", "gwd-review", "verify")
+STATIC_TOOLS = ("bounded", "words", "gwd-replace", "gwd-review", "verify", "albedo-place")
 
 #: ``rw_mpas_static --abi`` output: the argument vector this wrapper was
 #: written against, the progress grammar :func:`run_static` parses, and the

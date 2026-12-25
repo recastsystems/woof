@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -33,7 +34,7 @@ def pre_gate(root, output, *, build_natives=False):
     after the gate; this earlier build uses the documented development override
     and records that fact. Native stamps must still name this exact revision.
     """
-    from woof import bridge_assets
+    from woof import bridge_assets, native_package
     from tools import stage_wheel_bridges
     root, output = Path(root).resolve(), Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -65,10 +66,11 @@ def pre_gate(root, output, *, build_natives=False):
         if not artifact.vendored:
             bridge_assets.verify_source_revision(path.read_bytes(), expected=revision, label=artifact.name)
         bridge_assets.verify_contract_marker(artifact.name, path)
-    stage_wheel_bridges.stage(platform, destination=root / "woof/libexec/bridges")
+    stage_wheel_bridges.stage(platform, destination=native_package.checkout_bridge_dir(root))
     with (output / "wheel-build.log").open("w") as log:
-        subprocess.run([sys.executable, "-m", "build", "--wheel", "--no-isolation", "--outdir", str(output)],
-                       cwd=root, env=environment, stdout=log, stderr=subprocess.STDOUT, check=True)
+        for project in (".", native_package.NATIVE_DISTRIBUTION):
+            subprocess.run([sys.executable, "-m", "build", "--wheel", "--no-isolation", "--outdir", str(output), project],
+                           cwd=root, env=environment, stdout=log, stderr=subprocess.STDOUT, check=True)
     rows = measure(sorted(output.glob("*.whl")))
     (output / "wheel-size.json").write_text(json.dumps({
         "source_revision": revision, "platform": platform, "limit_bytes": MAX_BYTES,
@@ -76,20 +78,56 @@ def pre_gate(root, output, *, build_natives=False):
     return rows
 
 
+#: The two distributions that hold compiled kernels.  They hold no native program and no pin, so what is built here is what
+#: the release builds, within a few bytes of its stamps.
+COMPANIONS = ("gpuwm-kernels", "gpuwm-kernels-startup")
+
+
+def companions(root, output, limit=None):
+    """Build the wheel and the source archive of both kernel distributions as the release does, and measure each.
+
+    Breakage: the measurement before the build looked at woof's own wheel only.  A gpuwm-kernels wheel above the limit
+    was found 40 minutes into a cut, by the stage that builds the real files (3.0.20).  The build runs in a copy, so the
+    tested tree keeps no product of it; gpuwm-kernels also carries WRF captures it reads from the engine beside it.
+    """
+    root, output = Path(root).resolve(), Path(output).resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    source = output / "source"
+    source.mkdir()
+    (source / "woof").symlink_to(root / "woof", target_is_directory=True)
+    try:
+        with (output / "build.log").open("w") as log:
+            for project in COMPANIONS:
+                shutil.copytree(root / project, source / project,
+                                ignore=shutil.ignore_patterns("build", "dist", "*.egg-info", "__pycache__"))
+                subprocess.run([sys.executable, "-m", "build", "--no-isolation", "--outdir", str(output / "dist"),
+                                str(source / project)], cwd=source / project, stdout=log, stderr=subprocess.STDOUT,
+                               check=True)
+        return measure(sorted((output / "dist").iterdir()), MAX_BYTES if limit is None else limit)
+    finally:
+        shutil.rmtree(source, ignore_errors=True)
+        shutil.rmtree(output / "dist", ignore_errors=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheels", nargs="*", type=Path)
     parser.add_argument("--build", action="store_true")
     parser.add_argument("--build-natives", action="store_true")
+    parser.add_argument("--companions", action="store_true", help="build and measure the two kernel distributions alone")
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
-    if args.build and (args.output is None or args.wheels):
-        parser.error("--build requires --output and takes no wheel filenames")
+    if (args.build or args.companions) and (args.output is None or args.wheels):
+        parser.error("--build and --companions require --output and take no wheel filenames")
     try:
-        rows = pre_gate(args.root, args.output, build_natives=args.build_natives) if args.build else measure(args.wheels)
+        rows = (companions(args.root, args.output) if args.companions else
+                pre_gate(args.root, args.output, build_natives=args.build_natives) if args.build else measure(args.wheels))
     except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError) as error:
         print(f"wheel size pre-gate refused: {error}", file=sys.stderr)
+        log = args.output / "build.log" if args.companions else None
+        if isinstance(error, subprocess.CalledProcessError) and log is not None and log.is_file():
+            print(log.read_text(encoding="utf-8", errors="replace")[-1200:], file=sys.stderr)
         return 2
     print(json.dumps(rows))
     return 0

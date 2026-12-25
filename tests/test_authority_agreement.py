@@ -225,6 +225,12 @@ _SHARED_CODES = frozenset({
     # grav_settling plan on an mp_physics=28 template ended in an
     # "unclassified error code" report instead of being compared.
     "fog-kfeta-pairing",
+    # WRF's monotonic transport against the scalar orders (9948b9ece4): plan
+    # review calls woof.config's validate_monotonic_transport, the function
+    # validate_run_config calls.  Before it did, every tree plan offering
+    # moist_adv_opt = 2 at the registry's h_sca_adv_order = 2 was launchable
+    # at plan review and refused at the run door.
+    "monotonic-transport-orders",
     "madwrf-dependency",
     "unimplemented-selector",
     "unknown-selector-combination",
@@ -617,6 +623,20 @@ def _component_option_ids(registry: dict) -> dict[str, list[str]]:
 #: pairing laws read at most three selectors together.
 _WALK_AXES = 3
 
+#: Each of the two walks over tens of thousands of plans is this many tests,
+#: every one holding every sixteenth plan.  As one test the reachable walk
+#: kept a hosted runner's cpu job at [ 99%] on one worker (four workers on
+#: four cores leave it no second process) with the other three idle.
+_WALK_PARTS = 16
+
+
+def _part_of(whole: list, part: int) -> list:
+    """Part ``part`` of a walk, checked: the parts together hold every plan."""
+
+    parts = [whole[index::_WALK_PARTS] for index in range(_WALK_PARTS)]
+    assert sum(map(len, parts)) == len(whole), "the parts of the walk do not add up to it"
+    return parts[part]
+
 
 def _plans_within_axes(options: dict[str, list[str]], base: dict[str, str],
                        axes: int) -> list[tuple[str, ...]]:
@@ -679,8 +699,9 @@ def test_the_302_walk_families_are_launchable_at_both_doors(components):
     assert disagreements == []
 
 
+@pytest.mark.parametrize("part", range(_WALK_PARTS))
 def test_component_walk_agrees_on_every_plan_within_three_axes(
-        monkeypatch):
+        part, monkeypatch):
     """Every plan within three components of the base, both authorities.
 
     This replaced the full cross product of every option (185,982,720
@@ -723,7 +744,11 @@ def test_component_walk_agrees_on_every_plan_within_three_axes(
     monkeypatch.setattr(registry_module, "registry_sha256", fixture_hash)
     monkeypatch.setitem(globals(), "registry_sha256", fixture_hash)
 
-    plans = _plans_within_axes(options, base, _WALK_AXES)
+    whole = _plans_within_axes(options, base, _WALK_AXES)
+    assert len(whole) >= 80000, (
+        "the registry should carry at least the component options this gate "
+        f"was written against; enumerated {len(whole)}")
+    plans = _part_of(whole, part)
     expected = len(plans)
 
     def walk(start: int, stop: int) -> tuple[int, list[str]]:
@@ -748,9 +773,6 @@ def test_component_walk_agrees_on_every_plan_within_three_axes(
     combinations, disagreements = _walk_across_cores(walk, expected)
     assert combinations == expected, (
         f"the walk enumerated {combinations} of {expected} plans")
-    assert combinations >= 80000, (
-        "the registry should carry at least the component options this gate "
-        f"was written against; enumerated {combinations}")
     assert original_hash(registry) == fixed_hash, "the shared fixture changed during the walk"
     assert disagreements == [], (
         f"{len(disagreements)} of {combinations} component combinations are "
@@ -1262,12 +1284,9 @@ def _reachable_plans(registry: dict):
                                        acknowledgements=acknowledgements))
 
 
-# The walk took 759 s alone with the two inner workers a -n 12 slot gets (a development machine, 13 Dec 2026), so the 1500 s
-# per-test bound of a loaded Stage 1 leg stopped it in every end check that ran long (a8c9b, E4, E5 and the
-# 3.0.16 ensemble-percentile tip) and let it pass in the short ones (E5b, E6b, E7).
-@pytest.mark.timeout(3600)
+@pytest.mark.parametrize("part", range(_WALK_PARTS))
 def test_every_reachable_plan_the_registry_calls_launchable_actually_validates(
-        monkeypatch):
+        part, monkeypatch):
     """The direction a user feels: offered means startable."""
 
     registry = physics_registry()
@@ -1284,7 +1303,8 @@ def test_every_reachable_plan_the_registry_calls_launchable_actually_validates(
     monkeypatch.setitem(
         globals(), "registry_sha256",
         lambda value=None: fixed_hash if value is registry else original_hash(value))
-    reachable = list(_reachable_plans(registry))
+    whole = list(_reachable_plans(registry))
+    reachable = _part_of(whole, part)
 
     def walk(start: int, stop: int) -> tuple[int, list]:
         found: list = []
@@ -1307,7 +1327,7 @@ def test_every_reachable_plan_the_registry_calls_launchable_actually_validates(
 
     assert plans == len(reachable)
     assert original_hash(registry) == fixed_hash, "the registry changed during the walk"
-    assert plans > 100, f"the reachable surface enumerated only {plans} plans"
+    assert len(whole) >= 80000, f"the reachable surface enumerated only {len(whole)} plans"
     assert launchable > 0, "no reachable plan is launchable at all"
     assert disagreements == [], (
         f"{len(disagreements)} of {plans} reachable plans are decided "
@@ -1556,11 +1576,8 @@ def _observed_and_absences(consumer: str):
         from woof.microphysics_schemes import NAMED_MP_IDS
         return "microphysics", obsop.CLEAR_AIR_FLOOR_DBZ, {
             0: "no microphysics, no operator",
-            11: ("CAMMGMP never writes REFL_10CM; its retained zero field "
-                 "does not define a radar operator or a clear-air floor"),
-            30: ("FAST_SBM writes no REFL_10CM, so radar DA has no H(x) and "
-                 "no clear-air floor to read on mp_physics=30 (the cited "
-                 "absence in woof.da.obsop._require_agreement_with_the_registry)"),
+            11: "woof.core.moment_refl fills REFL_10CM; no radar H(x) is bound",
+            30: "woof.core.moment_refl fills REFL_10CM; no radar H(x) is bound",
             **{mp: "named scheme: its Z is fused with the step "
                "(obsop.NATIVE_Z_NOT_SEPARABLE_FROM_THE_STEP), radar DA "
                "refuses it, no floor is read" for mp in NAMED_MP_IDS if mp != 11},
@@ -1573,8 +1590,8 @@ def _observed_and_absences(consumer: str):
             # The rest are the registry's own "unread" rows, with the reason
             # each row records -- the same silence obsop's agreement check
             # (woof.da.obsop._require_agreement_with_the_registry) reads
-            # as nothing to compare: UDM, RCON and Eta Ferrier have no H(x)
-            # route yet, and MAD-WRF writes no REFL_10CM.
+            # as nothing to compare: UDM, RCON, Eta Ferrier and MAD-WRF have
+            # no H(x) route yet.
             **{mp: f"{row['reflectivity_route_reason']}; "
                    f"{row['clear_air_floor_reason']}"
                for mp, row in consumer_rows_by_selector(
@@ -1584,7 +1601,6 @@ def _observed_and_absences(consumer: str):
                and mp not in obsop.CLEAR_AIR_FLOOR_DBZ and mp not in (0, 11, 30)}}
     if consumer == "refl.REFL_10CM_INPUT_SPECIES + SCHEME_NATIVE_REFL_10CM":
         from woof.core import refl
-        # The module's own cited absences (CAM MG never writes REFL_10CM).
         return "microphysics", (set(refl.REFL_10CM_INPUT_SPECIES)
                                 | set(refl.SCHEME_NATIVE_REFL_10CM)), dict(
             refl.SCHEME_ABSENT_REFL_10CM)

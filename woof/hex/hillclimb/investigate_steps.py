@@ -27,6 +27,8 @@ import numpy as np
 
 from .. import compile_memory
 from . import investigate_measure as M
+from . import investigate_rain as RAIN
+from . import pool
 from ..netcdf_lock import NETCDF
 
 #: Fields of a start a frame can give: the dycore state, every scalar, the land and sea state.  Each start field
@@ -54,15 +56,15 @@ RUN_SURFACE_FIELDS = {"tsk": "tsk", "soil_temperature": "tslb", "soil_water": "s
                       "snow_depth_m": "snowh", "ice_fraction": "xice", "xland": "xland"}
 
 #: Card memory a step asks the card runner for (MiB): the forecast door's own floors (docs/gfs-v17.md: 60 km asks
-#: 31,600 free; 120 km one forecast hour held 19,169 at its peak).
-FORECAST_MIB = {"global-60km": 31_600, "global-120km": 20_500, "global-240km": 12_000}
+#: 28,877 free since 0.7.15; 120 km one forecast hour held 19,169 at its peak).
+FORECAST_MIB = {"global-60km": 28_900, "global-120km": 20_500, "global-240km": 12_000}
 #: Host memory a step asks the card runner for (MiB), from the peaks a card queue read on 18 Dec 2026 with a
 #: margin: a 60 km forecast 24,616 (33,325 with a state file each frame), 120 km 10,976, the maps 962.  THE BREAKAGE
 #: THIS PREVENTS: every step asked 40,000, and the maps step (under 1 GB) waited for host room it never needed.
-HOST_MIB = {("forecast", "global-60km"): 30_000, ("forecast_state", "global-60km"): 40_000,
+HOST_MIB = {("forecast", "global-60km"): 30_000, ("forecast_state", "global-60km"): 40_000, ("forecast_state", "global-120km"): 15_000,
             ("forecast", "global-120km"): 15_000, ("forecast", "global-240km"): 8_000, ("maps", None): 2_000}
 #: The maps step's card lease (MiB): measured 692 MiB at its peak (18 Dec); 900 fits beside a whole-card 60 km lease
-#: (31,600 of 32,607), where 1,500 and 3,000 waited behind it.
+#: (31,600 of 32,607 then), where 1,500 and 3,000 waited behind it.
 MAPS_CARD_MIB = 900
 
 
@@ -130,12 +132,12 @@ class Context:
         ``finished_codes`` are the exits of a command that finished; any other stops the question."""
         argv = [str(a) for a in argv]
         if card_mib is not None and self.card_runner:
-            runner = self.card_runner.format(name=name or f"hcinv-{step['kind']}", mib=int(card_mib),
-                                             host_mib=int(step.get("host_mib") or 40_000),
-                                             est=int(max(60, (est_s or 600) * 1.5)))
-            argv = shlex.split(runner) + argv
+            runner = pool.words_of(self.card_runner, name or f"hcinv-{step['kind']}", vram_mib=int(card_mib),
+                                   host_mib=int(step.get("host_mib") or 40_000),
+                                   est_s=max(60, (est_s or 600) * 1.5))
+            argv = runner + argv
         else:
-            runner = ""
+            runner = []
         left = self.remaining()
         if left is not None and left <= 0:
             raise BudgetStop(f"the budget ended before {step['id']} ({step['kind']})")
@@ -151,7 +153,7 @@ class Context:
             # THE BREAKAGE THIS PREVENTS (20 Dec 2026): a step's seconds counted its wait in the card queue, and the session quoted them to the next
             # question: a 25 minute gradient was quoted 92 minutes.  The command notes when the runner lets it start.
             began.unlink(missing_ok=True)
-            n = len(shlex.split(runner))
+            n = len(runner)
             words = [*argv[:n], "sh", "-c", 'date +%s > "$0"; exec "$@"', str(began), *argv[n:]]
         t0, asked = time.monotonic(), time.time()
         with open(log, "a", encoding="utf-8") as out:
@@ -262,8 +264,13 @@ def step_base(ctx: Context, step: dict) -> dict:
 
 
 def step_truth(ctx: Context, step: dict) -> dict:
-    """An analysis valid at the lead, on the case mesh, through the global door's init stage (processors only)."""
+    """An analysis valid at the lead, on the case mesh, through the global door's init stage, or the rain that fell by then
+    (processors only)."""
     work = ctx.session.truth_dir(step)
+    if step["source"] == RAIN.SOURCE:
+        seconds = ctx.run(step, RAIN.argv(step, work))
+        ctx.session.record_rate({"stage": "rain_truth", "seconds": round(seconds, 1)})
+        return {"init": str(work / "rain.npz")}
     init = work / "init" / "init.nc"
     if not init.is_file():
         argv = [*ctx.hex, "global", "--row", step["row"], "--source", step["source"], "--cycle", step["cycle"],
@@ -907,7 +914,7 @@ def step_restart_members(ctx: Context, step: dict) -> dict:
     script = out_root / "members.sh"
     (out_root / "times.txt").write_text("", encoding="utf-8")
     script.write_text("#!/bin/bash\nset -u\n" + "\n".join(lines) + "\n", encoding="utf-8")
-    t = ctx.run({**step, "host_mib": HOST_MIB[("forecast_state", "global-60km")]}, ["bash", str(script)],
+    t = ctx.run({**step, "host_mib": HOST_MIB.get(("forecast_state", step["row"]), 40_000)}, ["bash", str(script)],
                 card_mib=FORECAST_MIB.get(step["row"], 31_600), est_s=300 * len(members),
                 name=f"hcinv-members-{step['row']}")
     seconds = {}

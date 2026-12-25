@@ -1,7 +1,7 @@
 # The arbitrary-source proof matrix
 
 > **Current state, 7 Dec 2026.** The matrix below is the dated record of the WPS-intermediate (Vtable) chain as run on
-> 2026-08-24, and its verdicts stand for that chain. Three of its rows are no longer refusals for hex, because those
+> 2026-08-24, and its verdicts stand for that chain. Five of its rows are no longer refusals for hex, because those
 > sources now reach a region through their own roads rather than the Vtable writer:
 >
 > | source | hex row | road today | how to run it |
@@ -9,6 +9,9 @@
 > | HRRR (`hrrr`, `hrrr-prs`) | `hrrr` | the intermediate door's native road (`woof.hex.hrrr_intermediate`): the engine's own decoder on the native hybrid levels, resampled onto a lat-lon box over the cull; any posted lead (`--lead-hours`, hourly to f018, f048 at 00/06/12/18) | `woof hex regional --source hrrr` |
 > | RRFS v1 deterministic (`rrfs`) | `rrfs` | the packaged road (`woof.hex.packaged_intermediate`): `woof fetch` + the mapped engine's box export, 45 pressure levels and nine RUC soil nodes; any posted lead | `woof hex regional --source rrfs` |
 > | REFS members (`refs`) | `rrfs-ens` | the packaged road with the member: `woof fetch --member mNNN` takes the member's 14 levels (250-1000 hPa) and the deterministic RRFS of the same cycle and lead as its declared companion (levels above 250 hPa, soil, snow, skin, ice); needs gpuwm 3.0.13 | `woof hex regional --source rrfs-ens --member m003` ([refs-members.md](refs-members.md)) |
+>
+> | HRRR Alaska (`hrrr-ak`) | `hrrr-ak` | the packaged road: `woof fetch` + the mapped engine's box export, 39 pressure levels to 50 hPa, GFS above them, and nine RUC soil nodes; needs gpuwm 3.0.11, `hrrrv5` 3.1 | `woof hex regional --source hrrr-ak` |
+> | NAM 12 km (`nam`) | `nam` | the packaged road, from NOAA's archive (16 Sep 2021 to 3 Nov 2026 06Z): 39 pressure levels to 50 hPa, GFS above them, and four Noah soil layers; needs gpuwm 3.0.11, `hrrrv5` 3.1 | `woof hex regional --source nam` |
 >
 > The registry's own words for `refs` below ("use a constituent RRFS member") are what the `rrfs-ens` row does: one
 > member at a time, never the mean, PMM or spread products.
@@ -84,8 +87,8 @@ does not have.
 
 | source | registry status | registry's own words |
 |---|---|---|
-| `hrrr-ak` | adapter_mapping_required | "Alaska grid/projection and field contract are not yet mapped." |
-| `nam` | adapter_mapping_required | (mapping pending) |
+| `hrrr-ak` | adapter_mapping_required | (2026-12-21: runs for hex through the packaged road; see the top.) "Alaska grid/projection and field contract are not yet mapped." |
+| `nam` | adapter_mapping_required | (2026-12-21: runs for hex through the packaged road; see the top.) (mapping pending) |
 | `hgefs` | member_selection_and_mapping_required | "Select a member and combine pressure/surface products; averages are not member states." |
 | `hiresw` | member_selection_and_mapping_required | "Select the concrete ARW/FV3 member before initialization." |
 | `href` | explicit_composition_required | "Use a constituent deterministic member; spread/probability products cannot initialize WRF." |

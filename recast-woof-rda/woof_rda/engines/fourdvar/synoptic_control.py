@@ -18,7 +18,7 @@ from .global_vr_support import (
     detect_mesh_topology,
     spans_dateline_or_high_lat,
 )
-from .obs_and_b_gpu import ControlConfig, ControlToMpasTransform
+from .obs_and_b_gpu import ControlConfig, ControlToMpasTransform, coupled_rain_number
 from .true_spread import LargeParts, column_heights, refuse_global_mesh
 
 
@@ -53,7 +53,8 @@ class SynopticPlusConvControlTransform:
         if large_parts is not None:
             if use_spherical:
                 refuse_global_mesh()
-            self.large = LargeParts(lambda dx, corr: SynopticCoarseB(geom, dx_km=dx, corr_km=corr), large_parts, column_heights(geom.z_agl_np))
+            self.large = LargeParts(lambda dx, corr: SynopticCoarseB(geom, dx_km=dx, corr_km=corr), large_parts,
+                                    column_heights(geom.z_agl_np), np.asarray(geom.z_agl_np))
             self.syn_B = self.large
         elif use_spherical:
             self.syn_B = SphericalSynopticCoarseB(geom, dx_km=25.0, corr_km=240.0, use_cupy=True)
@@ -156,16 +157,8 @@ class SynopticPlusConvControlTransform:
 
         dnr_dqr = cp.zeros_like(qr_new)
         if c.couple_nr_to_qr:
-            q_fl = np.float32(1.0e-4)
-            qr_eff = qr_new + q_fl
-            pref = cp.power(b.n0r_nzc, np.float32(0.75)) / np.float32((math.pi * 1000.0) ** 0.25)
-            nr_target = pref * cp.power(b.rho_dry0 * qr_eff, np.float32(0.25)) / b.rho_dry0
-            nr_bg_target = pref * cp.power(b.rho_dry0 * (b.qr0 + q_fl), np.float32(0.25)) / b.rho_dry0
-            nr_raw = b.bg_pad["scalars"][7, :, :b.nC] + (nr_target - nr_bg_target)
-            nr_ok = ((nr_raw >= np.float32(0.0)) & (nr_raw <= np.float32(1e6))).astype(np.float32)
-            nr_new = cp.clip(nr_raw, np.float32(0.0), np.float32(1e6))
+            nr_new, dnr_dqr = coupled_rain_number(qr_new, b.qr0, b.bg_pad["scalars"][7, :, :b.nC], b.n0r_nzc, b.rho_dry0)
             x0["scalars"][7, :, :b.nC] = cp.where(dsr != np.float32(0.0), nr_new, x0["scalars"][7, :, :b.nC])
-            dnr_dqr = np.float32(0.25) * (nr_target / qr_eff) * nr_ok
 
         cache = {
             "th_new": th_new, "qv_new": qv_new, "qv_mask": qv_mask.astype(np.float32),
@@ -201,6 +194,14 @@ class SynopticPlusConvControlTransform:
         adj_dsr = adj_qr * (np.float32(2.0) * cache["sr_new"]) * cache["sr_pos"]
         adj_dss = adj_qs * (np.float32(2.0) * cache["ss_new"]) * cache["ss_pos"]
         adj_dsg = adj_qg * (np.float32(2.0) * cache["sg_new"]) * cache["sg_pos"]
+
+        guard = getattr(self, "column_guard", None)
+        if guard is not None:          # single columns that ran away, cut before the smoothing spreads them (column_guard)
+            m = b.int_mask_nzc; f = np.float32
+            adj_du, adj_dv, adj_dw, adj_dth, adj_dqv, adj_dsr, adj_dss, adj_dsg = guard(
+                [adj_du[:, :nC], adj_dv[:, :nC], adj_dw, adj_dth, adj_dqv, adj_dsr, adj_dss, adj_dsg],
+                [m * f(c.sigma_u), m * f(c.sigma_v), m * f(c.sigma_w), m * f(c.sigma_th), m * f(c.sigma_qv),
+                 m * b.qr_shape * f(c.sigma_sr), m * f(c.sigma_ss), m * f(c.sigma_sg)])
 
         # Masked cell-major (nC, nz) cotangents (exact transpose of storm_taper_nzc for B_dyn/B_hyd; full global for syn_B!)
         st_mask = b.int_mask_nzc if self.storm_taper_nzc is None else (b.int_mask_nzc * self.storm_taper_nzc)

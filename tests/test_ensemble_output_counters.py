@@ -196,3 +196,28 @@ def test_counter_capture_rejects_volumes_and_does_not_call_the_collector():
 def test_deadline_calendar_does_not_coerce_invalid_windows(invalid):
     with pytest.raises((TypeError, ValueError)):
         CounterDeadlineCalendar.from_node(_node(), windows_hours=invalid)
+
+
+def test_a_streamed_members_first_counters_come_from_the_store_it_was_started_in(monkeypatch):
+    # The stream is attached after the start is observed: until then the state is one tile's template, fewer rows than the domain.
+    # The ensemble stopped there with "RAINNC must be the original float32 two-dimensional surface counter".
+    import woof.runtime as runtime
+    from woof.ensemble.runtime_context import MemberOutputCapture
+
+    node = _node()
+    cfg = node.cfg.run
+    node.clock.ticks = node.clock.spec.start_ticks
+    tile = np.zeros((2, cfg.nx), np.float32)
+    node.state = SimpleNamespace(physics=SimpleNamespace(microphysics=SimpleNamespace(rainnc=tile), rainc=tile))
+    node.grid = None
+    store = {"scratch/mp_rainnc": np.zeros((cfg.ny, cfg.nx), np.float32),
+             "scratch/cu_rainc": np.zeros((cfg.ny, cfg.nx), np.float32)}
+    calls = []
+    owner = _collector(calls)
+    monkeypatch.setattr(runtime, "_metadata_frame",
+                        lambda *args: {"XLAT": np.zeros((1, 1)), "XLONG": np.zeros((1, 1))})
+    model = SimpleNamespace(walk_parent_first=lambda: (node,), _prepared_by_grid_id={
+        node.cfg.grid_id: SimpleNamespace(static_fields=None, streamed_store=SimpleNamespace(store=store))})
+    MemberOutputCapture(callback=owner, member_id=1).observe_model_counters(model, start_time=datetime(2026, 1, 1))
+    (fields, _), = calls
+    assert all(value.shape == (cfg.ny, cfg.nx) for value in fields.values()) and "RAINNC" in fields

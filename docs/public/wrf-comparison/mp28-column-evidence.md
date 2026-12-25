@@ -52,7 +52,7 @@ Most original measurements were made on an RTX 5090 on 2026-08-01.
 Sections 5 and 6.1 were re-measured on 2026-09-28; the wp08-freeze row and
 classic-path comparison changed on 2026-09-23; the per-card rows and stripped
 section 6.1 run were re-measured on 2026-09-30, and section 6.1 again on
-2026-10-05 for the 2.8.6 accumulator rework. Each update below states its
+2026-10-05 for the 2.8.6 accumulator rework and on 2026-12-22 for 3.1. Each update below states its
 scope. The 2026-09-28 forecasts were bitwise identical on NVRTC 13.0.48 and
 13.4.92, and on an RTX 5070 Ti with NVRTC 13.0.88; that comparison does not
 establish identity for every GPU or compiler.
@@ -735,7 +735,7 @@ not inferred. §6.7 lists what left this section since the previous
 revision, so a reader can see the direction of travel without taking it on
 trust.
 
-### 6.1 Removing the aerosol initial condition moves this case's surface rain by 56.6%
+### 6.1 Removing the aerosol initial condition moves this case's surface rain by 58.4%
 
 This is a **sensitivity**, not a defect, but it is the first thing to
 understand about mp=28, because it is the largest single number the port
@@ -759,10 +759,10 @@ removed:
 | quantity | with the profile (what a run does today) | with it removed | change |
 | --- | --- | --- | --- |
 | initial mean `nwfa` | 6.653e+07 kg⁻¹ | 0 | - |
-| final interior `nwfa` | 2.174e+07 kg⁻¹ | 4.274e+06 kg⁻¹ | floor where the scheme runs, zero in clear columns |
-| peak `nc` over the run | 1.593e+08 kg⁻¹ | 2.848e+07 kg⁻¹ | **5.6× fewer droplets** |
-| domain-total `RAINNC` | 2.077 mm | 3.253 mm | **+56.6%** |
-| peak `RAINNC` | 0.847 mm | 1.056 mm | +24.7% |
+| final interior `nwfa` | 2.174e+07 kg⁻¹ | 4.237e+06 kg⁻¹ | floor where the scheme runs, zero in clear columns |
+| peak `nc` over the run | 1.593e+08 kg⁻¹ | 2.844e+07 kg⁻¹ | **5.6× fewer droplets** |
+| domain-total `RAINNC` | 2.055 mm | 3.257 mm | **+58.4%** |
+| peak `RAINNC` | 0.837 mm | 1.060 mm | +26.7% |
 
 Re-measured 2026-09-30 on the RTX 5070 Ti (sm_120) when A146 made Blackwell
 cards divide by compile-time constants IEEE-correctly: the stripped run's
@@ -796,11 +796,25 @@ Re-measured again 2026-10-07 for development branch, same card class, same
 script: the four fix lanes merged, WRF's snow and graupel accumulators
 applied once, the phase cleanup's latent heat on WRF's own ocp(k)/lvap(k)
 and twet above the melting level moved the run with the profile to
-2.077 mm and the run without it to 3.253 mm (+56.6%; the table above).
+2.077 mm and the run without it to 3.253 mm (+56.6%).
 The one-step scheme is now WRF's word for word outside the declared
 rain-graupel divergence (§3.6), so this is the 150-step trajectory those
 repairs make, not a change in what the aerosol does: the droplet ratio is
 5.6 as before.
+
+Re-measured 2026-12-22 for 3.1 on an RTX PRO 6000 Blackwell, same script:
+2.055 mm with the profile and 3.257 mm without it (+58.4%; the table above),
+peak rain 0.837 and 1.060 mm, the droplet ratio 5.6 as before. The same tree
+on an RTX 3080 gives 2.083 and 3.251 mm (+56.0%): the last bits of a card's
+arithmetic, grown over 150 steps.
+
+The last bits of the arithmetic differ between families of cards and grow over 150 steps, so each family has its own row
+(with the profile / with it removed; compute capability first, read 2026-12-22 and 2026-12-23):
+
+| cards | initial mean `nwfa`, kg-1 | final interior `nwfa`, kg-1 | peak `nc`, kg-1 (times fewer) | domain-total `RAINNC` | peak `RAINNC` |
+|---|---|---|---|---|---|
+| 12.0: RTX 5070 Ti, RTX 5090, RTX PRO 6000 Blackwell | 6.653e+07 | 2.174e+07 / 4.237e+06 | 1.593e+08 / 2.844e+07 (5.6) | 2.055 / 3.257 mm (+58.4%) | 0.837 / 1.060 mm (+26.7%) |
+| 8.9: RTX 4090 | 6.653e+07 | 2.174e+07 / 4.264e+06 | 1.593e+08 / 2.848e+07 (5.6) | 2.083 / 3.251 mm (+56.0%) | 0.849 / 1.055 mm (+24.3%) |
 
 Both runs are re-executed and this table rebuilt by
 `tests/test_physics_md_aerosol_claims.py::test_the_published_aerosol_sensitivity_is_a_live_measurement`,
@@ -810,7 +824,7 @@ measurement machine and every value was bit-identical across repeats; if
 that stops holding, the right response is to publish the spread.
 
 Read that precisely: removing the CCN loading raises domain-total surface
-precipitation by 56.6% over half an hour and cuts the peak droplet count by
+precipitation by 58.4% over half an hour and cuts the peak droplet count by
 a factor of 5.6. (Both forecasts were re-run for the 2.8 line. Measured
 commit by commit, most of the move from the earlier 74% rise came from the
 2026-09-24 mp=28 Thompson repairs; WRF's `:2020` column exit, which stopped
@@ -1094,7 +1108,8 @@ and `test_the_page_republishes_the_measured_depletion_numbers`) each carry
 a `pytest.importorskip("cupy")`, a device-count check and the same
 `CCN_ACTIVATE.BIN` guard the suite uses; on a machine without a device or
 without the table they skip, and the sixteen documentary assertions still
-run and still fail closed. Adding the module to `_SUITE_MODULES` and
+run and still fail closed. The first of the two also skips, by name, on a card
+family that has no row in section 6.1's second table. Adding the module to `_SUITE_MODULES` and
 `_SKIP_SITES` would make that machine-checked rather than stated, and is
 filed as an integration request against
 `tests/test_thompson_aerosol_gpu.py`, which this package does not own.
@@ -1117,6 +1132,7 @@ audited and pinned in `_SKIP_SITES`.
 | `CCN_ACTIVATE.BIN` absent (`_tables_or_skip`, 4 modules; two `skipif` markers in `test_thompson_aerosol_device_helpers.py`; one in `test_thompson_aerosol_contract.py`) | **every device gate for mp=28**, including all of class A | Severe, but **no longer expected to fire**: the asset ships with WOOF-ArWen as of 2026-08-01 (deviation D9i, reversed), so a clean checkout can run the mp=28 device gates against WRF's column fixtures. The guards are kept as defence for a tree where the file was deleted or `WOOF_THOMPSON_CCN_ACTIVATE` points elsewhere. The skip names the one file rather than swallowing every load failure, so it can never be mistaken for a pass. |
 | no CUDA device (`_require_device`, `pytest.importorskip("cupy")`, and `conftest`'s automatic `gpu` marker) | every device gate | Expected. The host-only gates (call-graph order, guards, registry, namelist, contract parsing) still run and still fail closed. |
 | the arithmetic leg (`test_thompson_aerosol_adapter.py::test_reused_classic_launchers_receive_the_mp8_argument_shape_default` / `_strict`, since 2.9.1) | nothing: one of the pair runs on every leg | None. A default process runs 2.9.1's mp=8 adapter, which still calls the reused launchers, so `_default` compares the two adapters live; under `GPUWM_WRF_EXACT=1` mp=8 is the classic unit and `_strict` holds the pinned shape. |
+| a strict process (`test_thompson_aerosol_adapter.py::test_the_default_fork_call_fills_negative_vapour_where_wrf_39_does` and `::test_the_contraction_pinned_saturation_fit_is_load_bearing_for_g3`, since 3.0.19) | nothing on the default leg, where both run | None. Each holds a property only a default process has: the vapour fill before the fork call, which a strict column does inside the kernel, and the pin that stops one chain contracting, where a strict unit contracts nothing. |
 | fixture or scratch-oracle file absent (`test_thompson_aerosol_sed_gpu.py::test_embedded_seed_matches_the_committed_fixture`, one in `test_thompson_aerosol_device_helpers.py`) | individual bitwise cross-checks | Narrow. Each is a second opinion on something a class A fixture already covers. |
 
 **Two skip sites were RETIRED from this census, not relaxed.**

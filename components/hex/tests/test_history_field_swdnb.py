@@ -26,9 +26,9 @@ def test_added_history_field_is_in_the_output_stream_only(tmp_path):
     plain = {s.name: s for s in read_streams(write_default_streams(layout, tmp_path / "a" / "streams.atmosphere"),
                                              layout)}
     added = {s.name: s for s in read_streams(write_default_streams(layout, tmp_path / "b" / "streams.atmosphere",
-                                                                   add_output=("swdnb",)), layout)}
-    assert "swdnb" not in plain["output"].fields
-    assert set(added["output"].fields) == set(plain["output"].fields) | {"swdnb"}
+                                                                   add_output=("swdnb", "swdnbc")), layout)}
+    assert "swdnb" in plain["output"].fields and "swdnbc" not in plain["output"].fields    # swdnb: every run's
+    assert set(added["output"].fields) == set(plain["output"].fields) | {"swdnbc"}
     assert {k: v.fields for k, v in added.items() if k != "output"} == \
         {k: v.fields for k, v in plain.items() if k != "output"}
     with pytest.raises(ValueError, match="not a field of the Registry"):

@@ -216,13 +216,21 @@ def test_projection_reproduces_the_measured_run(classic_history_frames):
     # The fields the writer gained after the record, on every frame of each
     # grid.  Classic frames (classic_history_frames): the run wrote CDF-2 and
     # predates the compressed default (93351d1a14).
+    # Since 041e9e3d93 a default run leaves the schemes' own fields
+    # (SCHEME_INTERNAL_FIELDS) out of its history: the measured run wrote two
+    # of them, RTHRATLW and RTHRATSW, which a default run no longer writes.
     import math
     from woof.io.history_layout import produced_history_shapes
+    from woof.io.history_selection import SCHEME_INTERNAL_FIELDS
     for domain, (name, g) in zip(exp.domains, sorted(record["grids"].items())):
-        gained = sum(math.prod(shape) * 4 for field, shape
-                     in produced_history_shapes(domain.run).items()
-                     if field not in _RECORD_ERA_HISTORY_FIELDS)
-        wrote["history"] += (int(7200 // intervals[name]) + 1) * gained
+        shapes = produced_history_shapes(domain.run)
+        gained = sum(math.prod(shape) * 4 for field, shape in shapes.items()
+                     if field not in _RECORD_ERA_HISTORY_FIELDS
+                     and field not in SCHEME_INTERNAL_FIELDS)
+        shed = sum(math.prod(shape) * 4 for field, shape in shapes.items()
+                   if field in _RECORD_ERA_HISTORY_FIELDS
+                   and field in SCHEME_INTERNAL_FIELDS)
+        wrote["history"] += (int(7200 // intervals[name]) + 1) * (gained - shed)
     for key in ("history", "checkpoint"):
         assert wrote[key] <= p[f"{key}_bytes"] <= 1.03 * wrote[key], key
     pictures = sum(g["picture_bytes"] for g in record["grids"].values())
@@ -308,4 +316,4 @@ def test_surface_flux_option_lands_in_shared():
     quoted = with_surface_flux_option(text.replace("[shared]", '["shared"]'), 2)
     assert "isftcflx = 2" in quoted
     with pytest.raises(ValueError):
-        with_surface_flux_option(text, 3)
+        with_surface_flux_option(text, 4)

@@ -298,7 +298,10 @@ def test_a_timed_out_subset_service_hands_the_start_to_opendap(tmp_path, archive
     assert (tmp_path / "rerun" / "air.2015.nc").read_bytes() == (tmp_path / "inputs" / "air.2015.nc").read_bytes()
 
 
-def test_a_429_is_not_handed_to_opendap(tmp_path, archive):
+def test_a_429_is_not_handed_to_opendap(tmp_path, archive, monkeypatch):
+    # No request here is meant to time out. At the fixture's 0.5 s a host at load 96 let one, which is handed over
+    # rightly, and every file after it went to OPeNDAP (3.0.20 Stage 1).
+    monkeypatch.setattr(cf, "READ_TIMEOUT_S", 60.0)
     with Thredds(ncss="429", file="429") as server:
         archive(server.base)
         with pytest.raises(RuntimeError, match="429"):

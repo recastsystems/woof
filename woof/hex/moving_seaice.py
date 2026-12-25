@@ -84,7 +84,7 @@ def drop_seed_without_ice_area(old, source_area):
     carried together. Columns with ice area are untouched. Returns the dropped columns and inventories.
 
     THE BREAKAGE THIS PREVENTS (18 Dec 2026: gfs_v17, 15 km region in a 60 km globe, GFS 3 Dec 2026 00Z, path 37N
-    102W to 40N 88W, the opt-in WOOF_HEX_GFS_V17_MOVING=1): the first move (1800 s) stopped with "carried ice
+    102W to 40N 88W, then an opt-in): the first move (1800 s) stopped with "carried ice
     volume has no carried ice area". The old member held 0.03-0.32 m of seed volume, xice 0, in 426 class columns
     (259 cells), where the init's xice was 0.03-0.32 and the GFS start's fice and slmsk were 0 (open water)."""
     none = old['fields/xice'] <= 0
@@ -97,13 +97,57 @@ def drop_seed_without_ice_area(old, source_area):
     return dict(columns=int(np.count_nonzero(stale)), inventories=dropped)
 
 
-def remap_ocean_ice(payload, weights, target_mesh, target_landmask):
+#: What RUC keeps of a part-ice cell as the mean of its ice and its open water, with the water's value (its own un-mixing,
+#: woof ruc_runtime.py ``_ruc_fractional_deblend``), and the words that are the ice's alone.
+ICE_MEANS = {'fields/albedo': .08, 'fields/emiss': .98}
+ICE_OWN = ('fields/tsk_save', 'fields/tslb', 'fields/soilt1', 'fields/tsnav')
+#: The ice where no old ice reaches a cell: the values of settle_ocean_roles.
+ICE_DEFAULTS = {'fields/albedo': .80, 'fields/emiss': .98}
+
+
+def settle_ice_surface(result, own, xice, wet, had_ice, sst, threshold):
+    """Give the part-ice cells of a new region the surface of the ice that was carried to them. Returns their number.
+
+    THE BREAKAGE THIS PREVENTS (rrfs_v2_dev and rrfs_v2_tempo_candidate, 60 km region in a 240 km globe, 21 May 2024
+    12Z): the cell took the ice share of the carried ice and the mean albedo of the new member's own start, which was
+    mixed with the start's share. RUC took it apart with the carried one and stopped in the first step after the first
+    move: "RUC CUDA snow preparation alb must be below 1".
+    """
+    ice, thawed = wet & (xice >= threshold), wet & (xice < threshold) & had_ice
+    known, x = ice & own['known'], xice.astype(np.float64)
+    def put(key, where, value):
+        result[key] = np.where(where, value, result[key]).astype(result[key].dtype)
+    for key in ICE_OWN:
+        if key in result and key in own:
+            put(key, known, own[key])
+    for key, water in ICE_MEANS.items():
+        if key in result and key in own:
+            put(key, ice, x * np.where(known, own[key], ICE_DEFAULTS[key]) + (1 - x) * water)
+            put(key, thawed, water)
+    if sst is not None and 'fields/tsk_save' in result:
+        # The engine takes the skin apart with max(tsk_sea, 271.4) (woof physics.py); GFS's SST under ice is the ice's skin.
+        sea, water = ice & (sst > 100), np.maximum(sst, np.float32(271.4))
+        if 'fields/tsk_sea' in result:
+            put('fields/tsk_sea', sea, water)
+        put('fields/tsk', sea, x * result['fields/tsk_save'] + (1 - x) * water)
+    return int(np.count_nonzero(ice))
+
+
+def remap_ocean_ice(payload, weights, target_mesh, target_landmask, *, surface=None, threshold=None, lone=None):
     """Carry native ice inventories only to wet cells of the new geography.
 
     Renormalize each donor's wet overlaps, preserving its extensive inventory.
     A coastal donor with no wet overlap goes to its nearest wet cell, recorded
     explicitly. This is a local coastline representation change, not ice drift.
-    Ice area is capped at one by thickening, without discarding volume or snow.
+    A cell that so receives the ice of more water than it has takes the mean of its donors, so its ice, its snow and
+    its ice share are never more than the most of them; what has no place on the new coast is left out and named in the
+    receipt. THE BREAKAGE THIS PREVENTS (rrfs_v2_dev over Hudson Bay and Labrador, GFS 15 Jan 2026, one move of 140 km):
+    all of it was piled on the wet cell beside the new land: 374.7 mm of snow water at 54.7 N 66.4 W from cells of 174 to
+    191, and 1.55 mm more of 34.7 over the 12,877 part-ice cells.
+    A dict passed as ``surface`` receives the ice's own albedo, emissivity and temperatures, averaged over the ice area
+    that reaches each new cell (settle_ice_surface). A list passed as ``lone`` receives the mask of the wet new cells
+    with no old water under them (a lake the old mesh did not hold): nothing is carried there, and the caller keeps the
+    ice of the member's own start.
     """
     from scipy.sparse import coo_matrix
     from scipy.spatial import cKDTree
@@ -127,6 +171,9 @@ def remap_ocean_ice(payload, weights, target_mesh, target_landmask):
     matrix.data *= target_wet[rows] & source_wet[matrix.indices]
     matrix.eliminate_zeros()
     totals = np.asarray(matrix.sum(axis=0)).ravel()
+    apart = target_wet & (np.diff(matrix.indptr) == 0)
+    if lone is not None:
+        lone.append(apart)
     missing = np.flatnonzero(source_wet & (totals == 0))
     distance_max = 0.
     distance = np.empty(0)
@@ -134,7 +181,7 @@ def remap_ocean_ice(payload, weights, target_mesh, target_landmask):
         def xyz(mesh, ids):
             p = np.stack([mesh.arrays[k][ids] for k in ('xCell','yCell','zCell')], axis=-1)
             return p / np.linalg.norm(p, axis=-1, keepdims=True)
-        wet_ids = np.flatnonzero(target_wet)
+        wet_ids = np.flatnonzero(target_wet & ~apart if (target_wet & ~apart).any() else target_wet)
         distance, near = cKDTree(xyz(target_mesh, wet_ids)).query(
             xyz(payload['mesh'], missing), workers=-1)
         distance_max = float(2 * np.arcsin(np.minimum(distance / 2, 1)).max() *
@@ -144,9 +191,12 @@ def remap_ocean_ice(payload, weights, target_mesh, target_landmask):
         totals = np.asarray(matrix.sum(axis=0)).ravel()
     scale = np.divide(weights.source_area, totals, out=np.zeros_like(totals), where=totals > 0)
     matrix.data *= scale[matrix.indices]
+    received = np.asarray(matrix.sum(axis=1)).ravel()
+    crowded = received > weights.target_area * (1 + 1e-9)
+    share_of = np.where(crowded, received, weights.target_area)
     def carry(value):
         flat = np.asarray(value, dtype=np.float64).reshape(-1, len(weights.source_area))
-        return ((matrix @ flat.T).T / weights.target_area).reshape(
+        return ((matrix @ flat.T).T / share_of).reshape(
             *value.shape[:-1], len(weights.target_area))
     mapped = {key: carry(value).astype(value.dtype) for key, value in old.items()
               if key not in ('fields/ice_skin', 'fields/ice_ocean_mask')}
@@ -163,14 +213,29 @@ def remap_ocean_ice(payload, weights, target_mesh, target_landmask):
     # fractions, and it stays 0 or 1. The next ice step rewrites it before the ocean reads it.
     mapped['fields/ice_ocean_coupled'] = (mapped['fields/ice_ocean_coupled'] > 0).astype(np.float32)
     mapped['fields/ice_thickness'] = np.divide(volume, a, out=np.zeros_like(a), where=a > 0)
+    if surface is not None:
+        share = np.where(old['fields/xice'] >= threshold, old['fields/xice'], 0).astype(np.float64)
+        area = carry(share)
+        surface['known'] = area > 0
+        for key in (*ICE_MEANS, *ICE_OWN):
+            if not all(key in b['seam']['arrays'] for b in payload['backends']):
+                continue
+            value = gather(key).astype(np.float64)
+            if key in ICE_MEANS:                                    # mean - water's part = share x the ice's own
+                part = np.where(share > 0, value - (1 - share) * ICE_MEANS[key], 0)
+            else:
+                part = value * share
+            surface[key] = np.divide(carry(part), area, out=np.zeros(part.shape[:-1] + area.shape[-1:]),
+                                     where=np.broadcast_to(area > 0, part.shape[:-1] + area.shape[-1:]))
     mapped['fields/ice_snow_depth'] = np.divide(mapped['fields/ice_snow_mass'], 330 * a,
                                               out=np.zeros_like(a), where=a > 0)
     inventory = {}
     for key in ('fields/ice_volume', 'fields/ice_snow_mass'):
         before = float(np.sum(old[key].astype(float) * weights.source_area))
         after = float(np.sum(mapped[key].astype(float) * weights.target_area))
-        inventory[key] = dict(before=before, after=after, residual=after-before,
-                              relative_residual=(after-before)/before if before else 0.)
+        left = float(np.sum((mapped[key].astype(float) * (share_of - weights.target_area)).reshape(-1)[crowded]))
+        inventory[key] = dict(before=before, after=after, without_a_place=left, residual=after+left-before,
+                              relative_residual=(after+left-before)/before if before else 0.)
     fallback_ice = old['fields/ice_volume'].reshape(-1)[missing] > 0
     fallback_inventory = {}
     for key in ('fields/ice_volume', 'fields/ice_snow_mass'):
@@ -183,6 +248,7 @@ def remap_ocean_ice(payload, weights, target_mesh, target_landmask):
         nearest_wet_ice_distance_max_km=(float(2*np.arcsin(np.minimum(distance[fallback_ice]/2,1)).max()*
             payload['mesh'].attrs['sphere_radius']/1000) if fallback_ice.any() else 0.),
         nearest_wet_inventory_fractions=fallback_inventory,
+        crowded_cells=int(np.count_nonzero(crowded)), cells_without_old_water=int(apart.sum()),
         concentration_capped_cells=int(np.count_nonzero(concentration_raw > 1)),
         concentration_raw_max=float(concentration_raw.max()), inventories=inventory,
         target_land_ice_cells=int(np.count_nonzero(volume[..., ~target_wet])),

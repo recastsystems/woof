@@ -22,7 +22,6 @@ from dataclasses import dataclass
 from functools import lru_cache
 from woof.core.device_cache import cuda_cache
 
-import cupy as cp
 import numpy as np
 
 from woof.core import arwen_plus
@@ -96,7 +95,9 @@ from woof.core.mynn_pbl import (
     MYNN_DRIVER_STATE,
     _tendency_flag_identity,
 )
-from woof.core.state import DTYPE
+# CuPy, or None on a machine without it (woof.core.state): planning a physics selection imports this module and
+# touches no card, so CuPy is needed only where the card is used.
+from woof.core.state import DTYPE, cp
 
 
 @dataclass
@@ -1106,6 +1107,21 @@ MYNN_FILL_HEAT_ONCE_FUNCS = frozenset({"mynn_tendencies_columns"})
 MYNN_FILL_HEAT_ONCE_VERSIONS = ("wrf_461", "gsd_41")
 
 
+def mynn_pbl_defines(bl_mynn_version: str) -> tuple:
+    """What every kernel of this version's ``mynn_pbl`` unit is compiled with in this run, before the corrections of
+    single kernels: read by the launcher below and by the pre-warm (woof.kernel_prewarm), which compiled other texts
+    than the forecast loads while it named them itself."""
+    from woof.core import regional_speed
+    defines = () if bl_mynn_version == "wrf_461" else (("MYNN_GSD41", 1),)
+    if regional_speed.fast_libm_enabled():
+        # WOOF_REGIONAL_FAST_LIBM (3.0.12): kernels/fast/mynn_pbl.cu.diff's binary32 forms.
+        defines = defines + (("MYNN_FAST_MATH", 1),)
+        if bl_mynn_version == "gsd_41" and arwen_plus.on("ARWEN_PLUS_MYNN"):
+            # woof.core.arwen_plus_mynn's bodies.
+            defines = defines + (("ARWEN_PLUS_MYNN", 1),)
+    return defines
+
+
 def mynn_pbl_kernel(func: str, bl_mynn_version: str = "wrf_461", shape=(),
                     mynn_fixes_v61: bool = False,
                     mynn_boulac_down_sign: bool = False,
@@ -1155,14 +1171,7 @@ def mynn_pbl_kernel(func: str, bl_mynn_version: str = "wrf_461", shape=(),
             if v61:
                 return get_kernel_int_defines("mynn_pbl_v61", func, v61, shape)
             return get_kernel("mynn_pbl_v61", func, shape)
-    from woof.core import regional_speed
-    defines = () if bl_mynn_version == "wrf_461" else (("MYNN_GSD41", 1),)
-    if regional_speed.fast_libm_enabled():
-        # WOOF_REGIONAL_FAST_LIBM (3.0.12): kernels/fast/mynn_pbl.cu.diff's binary32 forms.
-        defines = defines + (("MYNN_FAST_MATH", 1),)
-        if bl_mynn_version == "gsd_41" and arwen_plus.on("ARWEN_PLUS_MYNN"):
-            # ARWEN_PLUS (experimental, opt-in): woof.core.arwen_plus_mynn's bodies.
-            defines = defines + (("ARWEN_PLUS_MYNN", 1),)
+    defines = mynn_pbl_defines(bl_mynn_version)
     if mynn_boulac_down_sign and func in MYNN_BOULAC_DOWN_SIGN_FUNCS:
         if bl_mynn_version not in MYNN_BOULAC_DOWN_SIGN_VERSIONS:
             raise ValueError("mynn_boulac_down_sign is compiled into the "

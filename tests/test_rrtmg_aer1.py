@@ -62,7 +62,30 @@ def test_registry_publishes_state_output_and_doors():
     assert row["state"] == ["aerodm"]
     assert row["outputs"] == ["AODTOT"]
     assert row["doors"]["ra_sw_physics"] == 4
-    assert row["doors"]["nested"] is False
+    assert "nested" not in row["doors"]
+    assert "own grid" in row["nests"]
+
+
+@pytest.mark.gpu
+def test_a_nest_adapter_takes_the_aerosol_climatology():
+    """The legacy adapter of a nest (one with a parent ozone provider) was
+    refused under aer_opt = 1; it builds, and its tables carry the
+    climatology it evaluates on its own columns."""
+    cp = pytest.importorskip("cupy")
+    try:
+        cp.cuda.runtime.getDeviceCount()
+    except Exception:
+        pytest.skip("no CUDA device")
+    import numpy as np
+    from datetime import datetime
+    from woof.core.rrtmg_legacy import RRTMGLegacyRadiation
+    lat, lon = np.meshgrid(np.linspace(40.0, 42.0, 6), np.linspace(-96.0, -93.0, 5),
+                           indexing="ij")
+    adapter = RRTMGLegacyRadiation(
+        datetime(2024, 5, 21, 16), lat.astype(np.float32), lon.astype(np.float32),
+        p_top=5000.0, aer_opt=1, ozone_parent=lambda: None)
+    assert adapter.aer_opt == 1 and adapter.publishes_aodtot
+    assert adapter._sw_tables.aer1_climatology is not None
 
 
 def test_aodtot_is_preserved_as_a_held_restart_diagnostic():

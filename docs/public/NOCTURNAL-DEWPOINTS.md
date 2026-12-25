@@ -84,7 +84,7 @@ behind it` when a newer release exists, and it is dropped altogether
 when the index cannot be reached, or when you pass `--offline`.
 The upgrade command follows the tool that installed the wheel, as its
 `INSTALLER` record says: an environment made by uv, which has no pip,
-is told `uv pip install --python '<that interpreter>' --upgrade woof`,
+is told `uv pip install --python '<that interpreter>' --upgrade recast-woof`,
 and an install with no such record is given both commands.
 
 The other answer that matters is a tree pip did not install:
@@ -125,7 +125,7 @@ every version.
 **1b. Ask pip -- through the same interpreter, never a bare `pip`.**
 
 ```bash
-python -m pip show woof
+python -m pip show recast-woof
 ```
 
 ```
@@ -326,7 +326,7 @@ Upgrade:
 
 ```bash
 python -m pip install --upgrade recast-woof
-woof version           # confirm the number MOVED
+recast-woof version           # confirm the number MOVED
 woof fetch-bridges     # the compiled engines upgrade separately
 ```
 

@@ -79,6 +79,7 @@ pub struct VolumeOutputsIn {
     pub z_linear_sum: usize,
     pub z_count: usize,
     pub z0_count: usize,
+    pub z_below_count: usize,
     pub z_max_dbz: usize,
     pub z_sumsq_dbz: usize,
     pub z_sum_dbz: usize,
@@ -97,7 +98,7 @@ pub struct VolumeOutputsIn {
 impl VolumeOutputsIn {
     fn indices(&self) -> Vec<usize> {
         vec![
-            self.z_linear_sum, self.z_count, self.z0_count, self.z_max_dbz,
+            self.z_linear_sum, self.z_count, self.z0_count, self.z_below_count, self.z_max_dbz,
             self.z_sumsq_dbz, self.z_sum_dbz, self.vr_sum, self.vr_sumsq,
             self.vr_count, self.vr_min, self.vr_max, self.beam_east,
             self.beam_north, self.beam_up, self.nyquist_min, self.vr_rejected,
@@ -185,6 +186,9 @@ struct Accumulators<'a> {
     z_linear_sum: &'a mut [f64],
     z_count: &'a mut [i64],
     z0_count: &'a mut [i64],
+    /// Every gate known to hold no echo, whichever way it is known: the
+    /// other half of the mean's gates.
+    z_below_count: &'a mut [i64],
     z_max_dbz: &'a mut [f64],
     z_sumsq_dbz: &'a mut [f64],
     z_sum_dbz: &'a mut [f64],
@@ -371,6 +375,7 @@ pub fn superob_volume(request: &VolumeRequest, arrays: &Arrays) -> Result<Value>
         z_linear_sum: arrays.f64s_mut(outputs.z_linear_sum, "z_linear_sum")?,
         z_count: arrays.i64s_mut(outputs.z_count, "z_count")?,
         z0_count: arrays.i64s_mut(outputs.z0_count, "z0_count")?,
+        z_below_count: arrays.i64s_mut(outputs.z_below_count, "z_below_count")?,
         z_max_dbz: arrays.f64s_mut(outputs.z_max_dbz, "z_max_dbz")?,
         z_sumsq_dbz: arrays.f64s_mut(outputs.z_sumsq_dbz, "z_sumsq_dbz")?,
         z_sum_dbz: arrays.f64s_mut(outputs.z_sum_dbz, "z_sum_dbz")?,
@@ -392,7 +397,7 @@ pub fn superob_volume(request: &VolumeRequest, arrays: &Arrays) -> Result<Value>
             acc.vr_sum.len(), acc.vr_sumsq.len(), acc.vr_count.len(),
             acc.vr_min.len(), acc.vr_max.len(), acc.beam_east.len(),
             acc.beam_north.len(), acc.beam_up.len(), acc.nyquist_min.len(),
-            acc.vr_rejected.len(),
+            acc.vr_rejected.len(), acc.z_below_count.len(),
         ];
         if lens.iter().any(|&len| len != cells) {
             return Err(SuperobFailure::request(format!(
@@ -408,7 +413,10 @@ pub fn superob_volume(request: &VolumeRequest, arrays: &Arrays) -> Result<Value>
     ] {
         slice.fill(0.0);
     }
-    for slice in [&mut *acc.z_count, &mut *acc.z0_count, &mut *acc.vr_count, &mut *acc.vr_rejected] {
+    for slice in [
+        &mut *acc.z_count, &mut *acc.z0_count, &mut *acc.z_below_count,
+        &mut *acc.vr_count, &mut *acc.vr_rejected,
+    ] {
         slice.fill(0);
     }
     acc.z_max_dbz.fill(f64::NEG_INFINITY);
@@ -684,7 +692,10 @@ fn process_moment(
     }
 
     // --- the decoder's reason for each NaN ---
-    let mut clear_flag = vec![false; total];
+    // A gate the decoder calls below threshold always counts in the cell's
+    // mean; only the censored regime reads it as clear air too.
+    let claims_clear_air = census.is_some();
+    let mut empty_flag = vec![false; total];
     if let (Some(codes), Some(census)) = (moment.censor, census.as_deref_mut()) {
         for r in 0..radials {
             for &g in &columns {
@@ -718,13 +729,13 @@ fn process_moment(
                 }
             }
         }
-        if !job.is_vel {
-            // Equality with ONE code, never "not an echo": range-folded
-            // (2), no-data (4) and sentinel-ambiguous (5) are never clear.
-            for r in 0..radials {
-                for (k, &g) in columns.iter().enumerate() {
-                    clear_flag[r * n + k] = codes[r * gate_count + g] == BELOW_THRESHOLD;
-                }
+    }
+    if let (Some(codes), false) = (moment.censor, job.is_vel) {
+        // Equality with ONE code, never "not an echo": range-folded
+        // (2), no-data (4) and sentinel-ambiguous (5) are never empty.
+        for r in 0..radials {
+            for (k, &g) in columns.iter().enumerate() {
+                empty_flag[r * n + k] = codes[r * gate_count + g] == BELOW_THRESHOLD;
             }
         }
     }
@@ -790,11 +801,11 @@ fn process_moment(
                 .propagation
                 .radial(sweep.azimuth[r], sweep.elevation[r]);
             let values = &values;
-            let clear_flag = &clear_flag;
+            let empty_flag = &empty_flag;
             let ranges = &ranges;
             (0..n).map(move |k| {
                 let v = values[r * n + k];
-                if !(v.is_finite() || clear_flag[r * n + k]) {
+                if !(v.is_finite() || empty_flag[r * n + k]) {
                     return Place::Unusable;
                 }
                 let gate = job.propagation.gate(&radial, ranges[k]);
@@ -850,21 +861,26 @@ fn process_moment(
     for (index, place) in places.iter().enumerate() {
         match *place {
             Place::Unusable | Place::Outside { .. } => {}
-            Place::OffGrid => counts.gates_out_of_grid += 1,
-            Place::OutOfColumn => counts.gates_out_of_column += 1,
+            // The refusal counts are of measured gates, and of the empty ones
+            // where those are observations in their own right.
+            Place::OffGrid => counts.gates_out_of_grid += i64::from(claims_clear_air || !empty_flag[index]),
+            Place::OutOfColumn => counts.gates_out_of_column += i64::from(claims_clear_air || !empty_flag[index]),
             Place::Cell { flat, east, north, up } => {
                 let value = values[index];
                 if !job.is_vel {
-                    let clear = clear_flag[index];
+                    let empty = empty_flag[index];
                     let echo = value >= params.min_reflectivity_dbz;
-                    if !echo && !clear {
+                    if !echo && !empty {
                         counts.gates_below_floor += 1;
                     }
-                    if clear {
+                    if empty && claims_clear_air {
                         clear_admitted += 1;
                     }
                     if !echo {
-                        acc.z0_count[flat] += 1;
+                        acc.z_below_count[flat] += 1;
+                        if claims_clear_air || !empty {
+                            acc.z0_count[flat] += 1;
+                        }
                     } else {
                         acc.z_linear_sum[flat] += 10.0f64.powf(value / 10.0);
                         acc.z_sum_dbz[flat] += value;

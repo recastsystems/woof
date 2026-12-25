@@ -41,6 +41,49 @@ def test_morrison_mass_without_number_is_closed_and_carried_numbers_kept():
     assert np.all(1.0 / lam < 1.0e-3)
 
 
+def test_morrison_gettelman_starts_with_morrisons_numbers():
+    """mp=11 sizes a mass with no number at its limit, a 50 um droplet, so a
+    start without numbers rained its cloud water out in 5 minutes."""
+    from woof.boundary_fields import boundary_hydrometeor_fields
+    four = ("qc", "qr", "qi", "qs")
+    assert boundary_hydrometeor_fields(_correct_cfg(11), four) == (
+        *four, "nc", "nr", "ni", "ns")
+    assert boundary_hydrometeor_fields(_exact_cfg(11), four) == four
+    masses, numbers, shape = _column()
+    masses["qc"] = np.full(shape, 3e-4, np.float32)
+    column = dict(rho=np.full(shape, 0.8), temperature=np.full(shape, 260.0))
+    ours, morrison = ({n: np.zeros(shape, np.float32)
+                       for n in ("nc", "nr", "ni", "ns")} for _ in range(2))
+    hn.close_numbers(11, masses, ours, **column)
+    hn.close_numbers(40, masses, morrison, **column)
+    for name, number in ours.items():
+        assert number.any(), name
+        np.testing.assert_array_equal(number, morrison[name], err_msg=name)
+
+
+def test_aerosol_morrison_ring_and_start_bring_all_five_numbers():
+    """mp=40's droplet number is transported, so the ring that brings cloud
+    water in brings its number: at zero the scheme sizes it at its largest."""
+    from woof.boundary_fields import boundary_hydrometeor_fields
+    cfg, exact = _correct_cfg(40), _exact_cfg(40)
+    five = ("qc", "qr", "qi", "qs", "qg")
+    assert boundary_hydrometeor_fields(cfg, five) == (
+        *five, "nc", "nr", "ni", "ns", "ng")
+    assert boundary_hydrometeor_fields(exact, five) == five
+    masses, numbers, shape = _column()
+    masses["qc"] = np.full(shape, 3e-4, np.float32)
+    masses["qc"][0] = 0.0
+    numbers["nc"] = np.zeros(shape, np.float32)
+    numbers["nc"][1] = 77.0  # a number the source published
+    receipt = hn.close_numbers(40, masses, numbers, rho=np.full(shape, 0.8),
+                               temperature=np.full(shape, 285.0))
+    assert receipt["policy"] == "morrison-handover-closure-v1"
+    assert (numbers["nc"][0] == 0).all() and (numbers["nc"][1] == 77.0).all()
+    np.testing.assert_allclose(numbers["nc"][2], 250.0e6 / 0.8, rtol=1e-6)
+    for name in ("nr", "ni", "ns"):
+        assert (numbers[name] > 0).all()
+
+
 def test_strict_process_keeps_real_exe_zeros(monkeypatch):
     from woof import correct_mode
     monkeypatch.setattr(correct_mode, "STRICT", True)
@@ -134,6 +177,10 @@ def test_exact_mode_specified_ring_leaves_the_numbers_to_their_tendency(
                             _lateral_boundary_device=SimpleNamespace(clock=object()))
     cfg = _exact_cfg(mp)
     monkeypatch.setattr(lateral_bc, "specified_relaxes_w", lambda c: False)
+    # physics.mode = "exact" in the fast numerics; strict numerics holds water
+    # vapour alone (tests/test_strict_vapour_ring.py).
+    from woof import numerics
+    monkeypatch.setattr(numerics, "peek", lambda: "fast")
     lateral_bc.apply_state_boundary_values(state, cfg)
     assert calls == ["u", "v", "theta", "phi", "qv", *five]
 

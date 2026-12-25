@@ -112,12 +112,12 @@ def fit_birth_cut(cfg, gid, options, admission, reprice):
     import cupy as cp
 
     from woof.core.devices import fit_split_cut
-    from woof.core.devices_memory import birth_need_bytes
+    from woof.core.devices_memory import birth_minimum_bytes, birth_need_bytes
 
     admitted = admission.get("shares")
     if reprice is None or (options.shares is not None and admitted is None):
         return options, admission
-    need, free = birth_need_bytes(admission), {}
+    need, free, least = birth_need_bytes(admission), {}, birth_minimum_bytes(admission)
     for card in need:
         with cp.cuda.Device(card):
             free[card] = int(card_free_bytes())
@@ -133,6 +133,11 @@ def fit_birth_cut(cfg, gid, options, admission, reprice):
                               for c in need) + ")", flush=True)
         return fitted, admission
     row = {**reprice(fitted), "shares": list(fitted.shares)}
+    if (all(least[card] <= free[card] for card in least)
+            and any(size > free[card] for card, size in birth_minimum_bytes(row).items())):
+        # The cut in hand runs here and the reweighted one does not.
+        return (options if admitted is None
+                else replace(options, shares=tuple(admitted))), admission
     print(f"[devices] d{gid:02d} birth: the "
           + ("even cut" if admitted is None else f"admitted cut {list(admitted)}") + " needs "
           + ", ".join(f"card {c} {size_text(need[c])} ({size_text(free[c])} free)" for c in need)
@@ -167,9 +172,10 @@ def materialize_ranked_spawn(child_dc, parent_node, *, static_fields,
         raise SpawnInitRefusal(
             f"d{gid:02d} spawn needs halo {decision.halo}, above the admitted "
             f"halo {admission['halo']}; leave this grid resident or lower its acoustic reach")
-    card_admission = []
-    from woof.core.devices_memory import birth_need_bytes
-    for card, need in birth_need_bytes(admission).items():
+    card_admission, short_cards = [], []
+    from woof.core.devices_memory import birth_minimum_bytes, birth_need_bytes
+    full = birth_need_bytes(admission)
+    for card, need in birth_minimum_bytes(admission).items():
         with cp.cuda.Device(card):
             free = card_free_bytes()
         if free < need:
@@ -177,7 +183,10 @@ def materialize_ranked_spawn(child_dc, parent_node, *, static_fields,
                 f"d{gid:02d} spawn on card {card} needs {size_text(need)} "
                 f"and only {size_text(free)} is free; choose cards with more "
                 "available memory or reduce the spawned footprint")
-        card_admission.append(dict(card=card, need_bytes=need, free_bytes=free))
+        if free < full[card]:
+            short_cards.append(card)
+        card_admission.append(dict(card=card, need_bytes=full[card], minimum_bytes=need,
+                                   free_bytes=free))
     specs = streaming.ranked_specs(cfg, options, halo=decision.halo)
     fields = static_fields["static_fields"]
     devices = options.device_ids()
@@ -248,7 +257,8 @@ def materialize_ranked_spawn(child_dc, parent_node, *, static_fields,
                     static_fields=fields, positive_definite_clamp=clamped)
     preparer.publish(child, child_dc, parent_node)
     bundle = SimpleNamespace(store=store, geography=geography, scalars=scalars,
-                             template=template, boundaries=None, devices=options)
+                             template=template, boundaries=None, devices=options,
+                             short_cards=tuple(short_cards))
     birth = (bundle, decision, tuple(slab.state for slab in slabs))
     births = getattr(preparer, "ranked_births", None)
     if births is not None:

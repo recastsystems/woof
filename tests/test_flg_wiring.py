@@ -102,7 +102,15 @@ def test_classic_default_kernel_sources_and_options_are_unchanged():
             # its text takes the same resolution; every other word is still compared.
             from woof.core.ruc_tier import resolve_ruc_guards
             expected=resolve_ruc_guards(expected)
-        assert kernels.module_source(path.stem)==expected,path.name
+        actual=kernels.module_source(path.stem)
+        if path.stem=='kf':
+            # The default Kain-Fritsch text also carries the header of the opt-in heat repair
+            # (kf_closed_heat); every word of the older text is still compared.
+            header=(kernels._KDIR/'kf_closed_heat.cuh').read_text(encoding='utf-8').strip()
+            assert actual.count(header)==1
+            actual=actual.replace(header,'').split()
+            expected=expected.split()
+        assert actual==expected,path.name
         assert kernels.module_options(path.stem)==old['module_options'](path.stem),path.name
         checked+=1
     assert checked>200

@@ -36,6 +36,15 @@ def arwen_regional() -> EngineAdapter:
     def gradient(state, cfg, steps, seeds, slots=None):
         return session.Adjoint(state, cfg).gradient(int(steps), seeds, slots=slots)
 
+    def adjoint_precision() -> str:
+        """The arithmetic a gradient takes here with no choice given; double on a host that has no card to ask."""
+        try:
+            return {"f32": "float32", "f64": "float64"}[session.gradient_precision()]
+        except ValueError:
+            raise                                               # a WOOF_AD_GRAD_PREC that is not one of the choices
+        except Exception:                                       # noqa: BLE001 -- no card, no driver
+            return "float64"
+
     def build_case(name):
         session.attach()
         return cases.build_case(name)
@@ -45,4 +54,6 @@ def arwen_regional() -> EngineAdapter:
         name="arwen-regional", fields=fields, prepare=session.attach, check=check,
         copy_state=cases.snapshot, get_field=session.get_field, put_field=put_field, advance=advance,
         gradient=gradient, build_case=build_case, cases=tuple(cases.CASES), precision="float32",
-        note="WOOF-ArWen regional engine, one physics suite (docs/adjoint.md); float32 forward, float64 adjoint")
+        adjoint_precision=adjoint_precision(),
+        note="WOOF-ArWen regional engine, one physics suite (docs/adjoint.md); float32 forward, float32 adjoint on a card "
+             "slow in double and float64 on any other")

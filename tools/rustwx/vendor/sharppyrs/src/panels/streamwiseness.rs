@@ -98,8 +98,9 @@ fn streamwiseness_profile(prof: &Profile) -> Option<StreamwisenessData> {
     }
     let grid: Vec<f64> = (0..npts).map(|i| i as f64 * STEP_M).collect();
 
-    // Bunkers right-mover storm motion (kts -> m/s).
-    let (storm_u_kt, storm_v_kt) = (prof.srwind.0, prof.srwind.1);
+    // The storm's own motion (kts -> m/s); positive is what a cyclonic updraft takes in, in either hemisphere.
+    let (storm_u_kt, storm_v_kt) = prof.storm();
+    let turn = prof.cyclonic();
     if !qc(storm_u_kt) || !qc(storm_v_kt) {
         return None;
     }
@@ -163,7 +164,7 @@ fn streamwiseness_profile(prof: &Profile) -> Option<StreamwisenessData> {
         let sr_speed = u_sr[i].hypot(v_sr[i]);
         if omega_mag > 1.0e-6 && sr_speed > 0.1 {
             any_usable = true;
-            let omega_streamwise = omega_u * (u_sr[i] / sr_speed) + omega_v * (v_sr[i] / sr_speed);
+            let omega_streamwise = turn * (omega_u * (u_sr[i] / sr_speed) + omega_v * (v_sr[i] / sr_speed));
             let (p, signed_p) = streamwiseness_percent(omega_streamwise, omega_mag);
             percent[i] = p;
             signed[i] = signed_p;

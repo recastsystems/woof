@@ -564,7 +564,8 @@ def probe_nvml_topology(cards: Sequence[int], *, environ: Mapping[str, str] | No
     bdfs: dict[int, str] = {}
     topology: dict[tuple[int, int], int] = {}
     try:
-        for card, token in zip(unique_cards, tokens):
+        from .card_order import smi_word    # a number here is CUDA's, and NVML counts as nvidia-smi does
+        for card, token in zip(unique_cards, [smi_word(token, environ) for token in tokens]):
             handle = ctypes.c_void_p()
             if token.isdigit():
                 rc = by_idx(ctypes.c_uint(int(token)), ctypes.byref(handle))
@@ -1057,13 +1058,9 @@ class CudaIpcAdapter:
             return bytes(self.xp.cuda.runtime.ipcGetMemHandle(int(ptr)))
 
     def ipc_open_mem_handle(self, handle: bytes) -> int:
-        rt = self.xp.cuda.runtime
+        from .cuda_backend.ipc_handles import open_memory
         with self.xp.cuda.Device(self.device):
-            try:
-                return int(rt.ipcOpenMemHandle(bytes(handle)))
-            except TypeError:
-                flags = getattr(rt, "ipcMemLazyEnablePeerAccess", _CUDA_IPC_MEM_LAZY_ENABLE_PEER_ACCESS)
-                return int(rt.ipcOpenMemHandle(bytes(handle), int(flags)))
+            return open_memory(self.xp, handle, _CUDA_IPC_MEM_LAZY_ENABLE_PEER_ACCESS)
 
     def ipc_close_mem_handle(self, ptr: int) -> None:
         with self.xp.cuda.Device(self.device):
@@ -1085,8 +1082,9 @@ class CudaIpcAdapter:
             return bytes(self.xp.cuda.runtime.ipcGetEventHandle(int(event)))
 
     def ipc_open_event_handle(self, handle: bytes) -> int:
+        from .cuda_backend.ipc_handles import open_event
         with self.xp.cuda.Device(self.device):
-            return int(self.xp.cuda.runtime.ipcOpenEventHandle(bytes(handle)))
+            return open_event(self.xp, handle)
 
     def event_record(self, event: int, stream: Any) -> None:
         with self.xp.cuda.Device(self.device):
@@ -1489,7 +1487,21 @@ class P2PManager:
                              timeout=timeout, is_aborted=is_aborted)
 
         self._hello_done = True
+        for peer, st in self.peers.items():
+            if not st.p2p_capable:
+                self._say_host_memory(peer, st.reason)
         return self.peers
+
+    def _say_host_memory(self, peer: int, reason: str) -> None:
+        """Print, once per pair of ranks, that its halos go through host memory although P2P was asked for, and why.
+        The lower rank of the pair speaks.
+
+        THE BREAKAGE THIS PREVENTS (0.7.13): with CuPy 14.3.0 every P2P check failed, the run staged its halos through
+        host memory, and only the transport's receipt said so."""
+        if self.rank < peer:
+            from .turbo_controls import fast_part_not_taken
+            fast_part_not_taken(f"card-to-card halos between ranks {self.rank} and {peer} (WOOF_HEX_P2P_HALO=1)",
+                                f"{reason}; these halos go through host memory")
 
     def _run_canary(
         self,
@@ -2018,6 +2030,7 @@ class P2PManager:
                     if route in self._staged_routes:
                         self._staged_routes.remove(route)
                 self.fallback_events.append({"peer": p, "schema": repr(schema), "phase": "offer", "reason": route.reason})
+                self._say_host_memory(p, route.reason)
             if rollback_close_errors:
                 raise SameHostTransportError("P2P rollback import close failed: " + "; ".join(rollback_close_errors))
 

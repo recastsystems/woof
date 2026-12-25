@@ -25,5 +25,7 @@ def test_reports_under_5_dbz_are_not_counted(tmp_path, monkeypatch):
             g = ds.groups.get(group) or ds.createGroup(group)
             g.createVariable(name, "f8", ("n",))[:] = value
     monkeypatch.setattr(M, "build_obs_interp3d", lambda geom, tree, la, lo, h: (NS(nObs=len(la)), np.ones(len(la), dtype=bool)))
-    slots, _ = M.load_nexrad_window_slots(tmp_path, None, None, [1000.0])
+    slots, _ = M.load_nexrad_window_slots(tmp_path, None, None, [1000.0], echo_weight_from_reports_read=True)
     assert (slots[0].n_echo, slots[0].n_clear) == (2, 1)
+    slots, _ = M.load_nexrad_window_slots(tmp_path, None, None, [1000.0], echo_weight_from_reports_read=False)
+    assert (slots[0].n_echo, slots[0].n_clear) == (4, 1)

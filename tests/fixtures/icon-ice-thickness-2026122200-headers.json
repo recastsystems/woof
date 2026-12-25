@@ -1,0 +1,25 @@
+{
+ "schema": "gpuwm-source-real-byte-headers-v1",
+ "source_id": "icon-global, icon-d2",
+ "cycle": "2026122200",
+ "publisher": "Deutscher Wetterdienst open data (opendata.dwd.de), v1 tree",
+ "licence": "CC BY 4.0",
+ "attribution": "Source: Deutscher Wetterdienst",
+ "what": "GRIB2 Sections 0 through 5, verbatim, of the sea-ice thickness (H_ICE) of the 2026-12-22 00 UTC runs of ICON global and ICON-D2, with each object's v1 key and the local name the route writes it under. Sections 6 and 7 (the bitmap and the packed values) are not included.",
+ "objects": [
+  {
+   "key": "p/H_ICE/r/2026-12-22T00:00/s/PT003H00M.grib2",
+   "object": "icon_global_icosahedral_single-level_2026122200_003_H_ICE.grib2",
+   "message_bytes": 419782,
+   "object_sha256": "4d9ba7fc3c22e549d898a559dbe2022afaec7d70e77e2b1cfb526569819e82df",
+   "header_base64": "R1JJQv//CgIAAAAAAAZnxgAAABUBAE4A/xMBAQfqDBYAAAAAAQAAABsC/gAH6gwWAiYKAAAAAAAAAAAAAAAAAQAAACMDAAAtAAAAAABlBgAAGgGie43mGMQR5IIKtbCYxqXAAAAAIgQAAAAAAgECAAEAAAAAAAAAtAEAAAAAAP///////wAAABkFAC0AAAAqAAAAAIAOAAAQAA4gAIA="
+  },
+  {
+   "key": "p/H_ICE/r/2026-12-22T00:00/s/PT000H00M.grib2",
+   "object": "icon-d2_germany_icosahedral_time-invariant_2026122200_000_0_h_ice.grib2",
+   "message_bytes": 75914,
+   "object_sha256": "0a86a564ae7ab03e187bbfa81d8d630ad627cccd25b0f72f7389672236b4f4bd",
+   "header_base64": "R1JJQv//CgIAAAAAAAEoigAAABUBAE4A/xMBAQfqDBYAAAAAAQAAABsC/gAH6gwWACoSAAAAAAAAAAAAAAAAAQAAACMDAAAIRVgAAABlBgAALwHGsS2qka1kBFsmwbZFKiogAAAAIgQAAAAAAgECAAsAAAAAAAAAAAEAAAAAAP///////wAAABkFAAgDEAAqAAAAAIARAAAQAA4gAIA="
+  }
+ ]
+}

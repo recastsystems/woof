@@ -63,6 +63,36 @@ impl ClassicNetcdfFile {
         Ok(data.iter().copied().collect())
     }
 
+    /// The rows `rows` of dimension `axis` of one record, every other dimension whole, without decoding the
+    /// rest of the record.  `None` when the variable has no such record layout (the caller reads it whole).
+    pub fn read_f64_rows(
+        &self,
+        name: &str,
+        time_index: usize,
+        axis: usize,
+        rows: std::ops::Range<usize>,
+    ) -> WrfResult<Option<Vec<f64>>> {
+        let var = self.nc.variable(name).map_err(nc_err)?;
+        let shape = var.shape();
+        let has_time_dim = var
+            .dimensions()
+            .first()
+            .is_some_and(|dim| dim.is_unlimited || dim.name == "Time");
+        if !has_time_dim || axis == 0 || axis >= shape.len() || time_index as u64 >= shape[0] {
+            return Ok(None);
+        }
+        let mut selections = vec![NcSliceInfoElem::Index(time_index as u64)];
+        selections.extend(shape.iter().enumerate().skip(1).map(|(dim, &end)| {
+            let (start, end) = if dim == axis { (rows.start as u64, rows.end as u64) } else { (0, end) };
+            NcSliceInfoElem::Slice { start, end, step: 1 }
+        }));
+        let data = self
+            .nc
+            .read_variable_slice_as_f64(name, &NcSliceInfo { selections })
+            .map_err(nc_err)?;
+        Ok(Some(data.iter().copied().collect()))
+    }
+
     pub fn read_u8(&self, name: &str) -> WrfResult<Vec<u8>> {
         let var = self.nc.variable(name).map_err(nc_err)?;
         if *var.dtype() == NcType::Char {

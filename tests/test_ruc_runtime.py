@@ -437,22 +437,19 @@ def test_the_cold_start_is_usable_and_not_the_allocation_zeros():
 @requires_gpu
 def test_out_of_identity_configurations_are_refused_before_the_run():
     """The gate has to fire at configuration time, not three hours in."""
-    from woof.config import (RUC_OPTION_IDENTITY, RunConfig,
-                              validate_run_config)
+    from woof.config import RunConfig, validate_run_config
 
     base = dict(nx=6, ny=4, nz=20, dx=3000.0, dy=3000.0, ztop=12000.0,
                 dt=12.0, run_seconds=0.0, time_step_sound=4, moist=True,
                 sf_sfclay_physics=1, sf_surface_physics=3,
                 num_soil_layers=9, bl_pbl_physics=1)
     validate_run_config(RunConfig(**base))
-    for name, admitted in RUC_OPTION_IDENTITY.items():
-        with pytest.raises(ValueError, match="RUC option identity"):
-            validate_run_config(RunConfig(**base, **{name: admitted + 1}))
+    with pytest.raises(ValueError, match="flag_sm_adj"):
+        validate_run_config(RunConfig(**base, flag_sm_adj=2))
     # The six-layer geometry WRF also defines is ADMITTED now.  It used to be
     # refused as a port blocker -- the forecast column was pinned to nine --
     # and the RUC_NZS lift retired that pin, so what a six-level request gets
     # is a warning naming the missing WRF forecast oracle, not a refusal.
-    # The RUC_OPTION_IDENTITY loop above is a DIFFERENT guard and stays.
     six = RunConfig(**{**base, "num_soil_layers": 6})
     assert validate_run_config(six) is six
     # MYNN's first diagnosis is intentionally overwritten by

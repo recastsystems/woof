@@ -64,7 +64,7 @@ pub fn draw_colorbar(
     } else {
         presentation.divider_color
     };
-    if matches!(mode, LegendMode::Stepped | LegendMode::Categories | LegendMode::Thresholds) {
+    if matches!(mode, LegendMode::Stepped | LegendMode::Categories | LegendMode::Thresholds | LegendMode::FlatSteps) {
         for i in 1..n_intervals {
             let Some(frac) = cmap.legend_fraction(legend_levels[i]) else {
                 continue;
@@ -145,7 +145,7 @@ pub fn draw_vertical_colorbar(
     } else {
         presentation.divider_color
     };
-    if matches!(mode, LegendMode::Stepped | LegendMode::Categories | LegendMode::Thresholds) {
+    if matches!(mode, LegendMode::Stepped | LegendMode::Categories | LegendMode::Thresholds | LegendMode::FlatSteps) {
         for i in 1..n_intervals {
             let Some(frac) = cmap.legend_fraction(legend_levels[i]) else {
                 continue;
@@ -296,11 +296,23 @@ pub(crate) fn draw_pointed_end(
 /// topped out green while the map drew its maximum in yellow. The fill's
 /// dense list is what the map is painted from, so the ramp through it
 /// shows the map's own colour at every fill level, top included.
+///
+/// A stepped bar over a fill of more shades than the bar has classes is
+/// painted from the fill too, its class edges still marked.
+///
+/// WHAT BREAKAGE THIS PREVENTS (gate law): a map read one class too high.
+/// Each class of such a bar wore the colour of its lower edge while the map
+/// ran on to the next class's: on a 2 m dewpoint map 293 of 645 places, on a
+/// 2 m humidity map 43 of 95, were nearer to the class above their own
+/// (measured 24 Dec 2026).
 pub fn legend_color_at_rel(cmap: &LeveledColormap, mode: LegendMode, rel: f64) -> Rgba {
     let legend_levels = cmap.legend_levels_for_display();
     let legend_colors = cmap.legend_colors_for_display();
     match mode {
-        LegendMode::Stepped | LegendMode::Categories | LegendMode::Thresholds => {
+        LegendMode::Stepped if cmap.levels.len() > legend_levels.len() && !cmap.colors.is_empty() => {
+            smooth_color_at_rel(&cmap.levels, &cmap.colors, rel)
+        }
+        LegendMode::Stepped | LegendMode::Categories | LegendMode::Thresholds | LegendMode::FlatSteps => {
             match cmap.legend_value_at(rel) {
                 Some(value) => stepped_color_at_value(legend_levels, legend_colors, value),
                 None => Rgba::TRANSPARENT,
@@ -613,6 +625,24 @@ mod tests {
                 cmap.map(level),
                 "bar and fill disagree at {level}"
             );
+        }
+    }
+
+    /// Asked to be stepped or not, the bar shows what the map draws where the map has more shades than the bar has
+    /// classes; with one shade a class the steps stay.
+    #[test]
+    fn a_stepped_bar_shows_the_colour_the_fill_draws() {
+        let dense = densified_generic_ramp();
+        for &level in &dense.levels[..dense.levels.len() - 1] {
+            assert_eq!(legend_color_at_rel(&dense, LegendMode::Stepped, level), dense.map(level), "at {level}");
+        }
+        let mut one_shade = dense.clone();
+        one_shade.levels = dense.legend_levels.clone();
+        one_shade.colors = dense.legend_colors.clone();
+        for class in 0..9 {
+            let middle = (class as f64 + 0.5) / 9.0;
+            assert_eq!(legend_color_at_rel(&one_shade, LegendMode::Stepped, middle), one_shade.map(middle));
+            assert_eq!(legend_color_at_rel(&one_shade, LegendMode::Stepped, middle), dense.legend_colors[class]);
         }
     }
 

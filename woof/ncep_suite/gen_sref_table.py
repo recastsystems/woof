@@ -5,7 +5,7 @@ NCEP's SREF ensprod files hold every forecast hour of a cycle in one file (sref.
 This reads the records of one forecast hour (f24, which carries every accumulation window of the 3-hourly table)
 from each archived file with its wgrib2 inventory, and writes one row per record in NCEP's order, with the section
 4/5 identity copied from NCEP's bytes and the method that computes it (mean, sprd, prob, max, min, mode, pNN),
-in the column layout of rw-href's tables/href_conus_v3.tsv (rw-href/src/table.rs), plus the SREF-only methods.
+in the column layout of href_conus_v3.tsv beside it (rw-href/src/table.rs), plus the SREF-only methods.
 Byte parsing only (tooling): no GRIB decoding.
 
     gen_sref_table.py --ref DIR --idx DIR --out sref_212_v7.tsv [--fh 24] [--types mean,spread,prob]

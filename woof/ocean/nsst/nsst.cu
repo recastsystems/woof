@@ -498,21 +498,42 @@ __device__ void nsst_point(int i, const double* const* __restrict__ in, double* 
       const R rho_w = density(tsea, sss);
       R alpha, beta;
       rhocoef(tsea, sss, rho_w, alpha, beta);
-      const R le = (R(2.501) - R(0.00237) * tsea) * R(1.0e6);
+#if NSST_FAST
+      const R le = (R(2.501) - R(0.00237) * (tsea - R(t0k))) * R(1.0e6);   // the fit is in Celsius (COARE)
+#else
+      const R le = (R(2.501) - R(0.00237) * tsea) * R(1.0e6);              // sfc_nst puts kelvin in: 1.79e6 for 2.44e6
+#endif
       const R dwat = R(2.11e-5) * m::pow_(t1 / R(t0k), R(1.94));
       const R dtmp = (R(1) + R(3.309e-3) * (t1 - R(t0k)) - R(1.44e-6) * (t1 - R(t0k)) * (t1 - R(t0k))) *
                      R(0.02411) / (rho_a * cp);
+#if NSST_FAST
+      // Rain's heat and fresh water (Gosnell et al. 1995, as in COARE).  sfc_nst takes a rain rate in kg m-2 s-1, and
+      // its host hands it the step's rain in metres: 10 mm h-1 arrived as 0.15 of itself at a 150 s step and 0.09 at
+      // 90 s, so the skin under rain moved with the time step.  Its humidities are kg kg-1 and carried the factors of
+      // g kg-1.  Strict numerics keeps the scheme as GFS runs it.
+      const R rain = R(1.0e3) * IN(I_RAIN) / timestep;
+      const R wetc = R(0.622) * le * qss / (rd * t1 * t1);
+      const R alfac = R(1) / (R(1) + (wetc * le * dwat) / (cp * dtmp));
+      R tem = rain * alfac * R(cp_w);
+      qrain = tem * (tsea - t1 + (qss - q0) * le / cp);
+#else
+      const R rain = IN(I_RAIN);
       const R wetc = R(622.0) * le * qss / (rd * t1 * t1);
       const R alfac = R(1) / (R(1) + (wetc * le * dwat) / (cp * dtmp));
       R tem = (R(1.0e3) * IN(I_RAIN) / rho_w) * alfac * R(cp_w);
       qrain = tem * (tsea - t1 + R(1.0e3) * (qss - q0) * le / cp);
+#endif
       const R f_nsol = hflx + evap + ulwflx - IN(I_DLWFLX) + R(omg_sh) * qrain;
-      const R sep = sss * (evap / le - IN(I_RAIN)) / rho_w;
+      const R sep = sss * (evap / le - rain) / rho_w;
       const R ustar_a = m::sqrt_(IN(I_STRESS) / rho_a);
       const R rnl_ts = R(4.0) * IN(I_SFCEMIS) * R(c.sbc) * tsea * tsea * tsea;
       const R hs_ts = rch;
       const R hl_ts = rch * elocp * eps * hvap * qss / (rd * t12);
+#if NSST_FAST
+      const R rf_ts = tem * (R(1) + elocp * eps * hvap * qss / (rd * t12));   // d(qrain)/d(tsea)
+#else
       const R rf_ts = tem * (R(1) + rch * hl_ts);
+#endif
       const R q_ts = rnl_ts + hs_ts + hl_ts + R(omg_sh) * rf_ts;
       cool_skin(ustar_a, f_nsol, nswsfc, evap, sss, alpha, beta, rho_w, rho_a, tsea, q_ts, hl_ts, grav, le,
                 dt_cool, z_c, c_0, c_d);

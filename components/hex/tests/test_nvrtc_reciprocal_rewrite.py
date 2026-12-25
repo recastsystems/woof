@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import math
 import re
 import sys
 
@@ -51,8 +52,8 @@ AUDIT_PATH = TOOLS / "audit_nvrtc_reciprocal_rewrite.py"
 
 #: The kernels the rewrite reached, and the divisions each one must keep.
 AFFECTED_KERNELS = {
-    "hexcore.cuda_transport": ("transport_vertical_flux",),
-    "hexcore.cuda_driver": (
+    "woof.hex.cuda_transport": ("transport_vertical_flux",),
+    "woof.hex.cuda_driver": (
         "vertical_u_flux_f32",
         "theta_vertical_flux_f32",
         "w_vertical_flux_f32",
@@ -137,6 +138,9 @@ def _literal_divisors(source: str) -> list[str]:
             index += 1
         if comma is not None:
             found.append(source[comma + 1: index - 1].strip())
+    # A quotient of two literals that stands alone (461.6f/287.0f as an argument or in brackets) is worked out by the
+    # compiler with correct rounding and leaves no division; a*461.6f/287.0f divides a product and stays an offender.
+    source = re.sub(r"([(,=?:+\-]\s*)\d+(?:\.\d*)?f\s*/\s*\d+(?:\.\d*)?f(?=\s*[),;:+\-])", r"\g<1>0.0f", source)
     literal = re.compile(r"-?\d+(\.\d*)?f")
     offenders = [
         divisor for divisor in found if literal.fullmatch(divisor)
@@ -144,7 +148,8 @@ def _literal_divisors(source: str) -> list[str]:
     offenders.extend(
         match.group(0) for match in re.finditer(r"/\s*-?\d+(\.\d*)?f", source)
     )
-    return offenders
+    # One over a power of two is a number of its own, so a multiply by it gives the quotient's word.
+    return [d for d in offenders if math.frexp(abs(float(d.strip("/ f"))))[0] != 0.5]
 
 
 # ---------------------------------------------------------------------------
@@ -252,7 +257,12 @@ def test_the_literal_divisor_scanner_sees_both_spellings() -> None:
     assert _literal_divisors("x = mpas_div(a, 12.0f);") == ["12.0f"]
     assert _literal_divisors("x = a / 12.0f;") == ["/ 12.0f"]
     assert _literal_divisors("x = mpas_div(a, denominator);") == []
+    assert _literal_divisors("x = tc_mul(qv, 461.6f/287.0f);") == []
+    assert _literal_divisors("x = 1.0f + qv * (461.6f / 287.0f);") == []
+    assert _literal_divisors("x = qv * 461.6f / 287.0f;") == ["/ 287.0f"]
+    assert _literal_divisors("x = (461.6f / 287.0f / a / 3.0f);") == ["/ 287.0f", "/ 3.0f"]
     assert _literal_divisors("x = mpas_div(a, mpas_mul(b, 12.0f));") == []
+    assert _literal_divisors("x = (a - 10.0f) / 8.0f; y = mpas_div(a, 2.0f);") == []      # exact either way
 
 
 def test_the_pin_table_covers_the_files_that_supply_the_pinned_bytes() -> None:
@@ -306,6 +316,10 @@ def test_no_translation_unit_is_rewritten_into_a_reciprocal_multiply() -> None:
             for _key, anchor, _source in audit.translation_units()
         }
     )
+    assert uncovered == [], (
+        "a CUDA-bearing module is not in the census, so nobody is asking the "
+        f"compiler what it does with that unit: {uncovered}"
+    )
     from concurrent.futures import ThreadPoolExecutor
     # Contributor anchors can share one exact compile request. Keep every
     # anchor in the coverage check above, but compile each source/options pair
@@ -323,10 +337,6 @@ def test_no_translation_unit_is_rewritten_into_a_reciprocal_multiply() -> None:
         for module_key, record in pool.map(measure, units.values()):
             if record["count"]:
                 offenders[module_key] = record["rewritten_sites"]
-    assert uncovered == [], (
-        "a CUDA-bearing module is not in the census, so nobody is asking the "
-        f"compiler what it does with that unit: {uncovered}"
-    )
     assert offenders == {}, (
         f"NVRTC rewrites a division into a reciprocal multiply at "
         f"compute_{audit.ABOVE_BOUNDARY_ARCH} in: {offenders}"

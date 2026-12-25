@@ -24,6 +24,8 @@ import re
 import subprocess
 import time
 
+from woof import own_folders
+
 SCHEMA = "gpuwm-hydro-door.v1"
 TABLE_SCHEMA = "gpuwm-hydro-fabric-providers-v1"
 TABLE = Path(__file__).resolve().parents[1] / "data/hydro/fabric-providers.v1.json"
@@ -36,10 +38,6 @@ LATTICE = 33  # parent-grid sample points per axis for coverage fractions
 
 class HydroDoorRefusal(ValueError):
     """Explicit ``--hydro`` (or ``[hydro] enabled = true``) with no covering fabric: the request cannot be met."""
-
-
-def _repo_root():
-    return Path(__file__).resolve().parents[2]
 
 
 def _digest(value):
@@ -185,7 +183,7 @@ def probe(row):
                            f"({builder.get('pending', 'builder not implemented')})")
         table = builder.get("source_table")
         if table:
-            path = _repo_root() / table["path"]
+            path = own_folders.path(table["path"])
             if not path.is_file():
                 reasons.append(f"source table {table['path']} is not in this tree")
             else:
@@ -624,7 +622,7 @@ def _materialize(decision, *, config_path, runner=subprocess.run, prepare=None):
                     builder_row=table.get("row", ""), recipe=recipe)
                 build.setdefault("acquisition", []).append(acquired)
             values = {"exe": exe, "out": out, "row": table.get("row", ""),
-                      "table": _repo_root() / table["path"] if table else "",
+                      "table": own_folders.path(table["path"]) if table else "",
                       "west": source_domain["west"], "south": source_domain["south"],
                       "east": source_domain["east"], "north": source_domain["north"]}
             values.update(paths)

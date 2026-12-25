@@ -218,6 +218,61 @@ NOMINAL_SOURCE_INVENTORIES = MappingProxyType({
 
 
 @dataclass(frozen=True)
+class DoorPricedPreparation:
+    """A preparation whose own door prices it on the card before any decode.
+
+    ``route``: its row of :data:`PREPARATION_ROUTES`.  ``inventory``: the
+    door's nominal inventory.  ``boundary_workers``: the boundary workers
+    the door spawns beside its kept start state when the run names none.
+    ``sources``: the source names that reach it, as a message lists them.
+    """
+
+    route: str
+    inventory: SourceInventory
+    boundary_workers: int
+    sources: tuple[str, ...]
+
+
+#: Registry chain (:func:`woof.source_drivability.candidate_route_chain`)
+#: -> the door that prices its own preparation before any decode, so the
+#: memory check (:mod:`woof.core.preflight`) takes the same price.  Native
+#: HRRR: tools/hrrr_single_domain_benchmark.py ``native_preparation_price``,
+#: with two boundary workers when the run names none (``--prepare-workers``).
+DOOR_PRICED_CHAINS = MappingProxyType({
+    "prepared:hrrr": DoorPricedPreparation(
+        route="hrrr-native", inventory=NOMINAL_SOURCE_INVENTORIES["hrrr-native"],
+        boundary_workers=2, sources=("hrrr",)),
+})
+
+
+def door_priced_preparation(source) -> DoorPricedPreparation | None:
+    """The door that prices ``source``'s preparation before any decode, or None.
+
+    Read off the source's registry row (the chain ``woof go`` and
+    ``run-plan`` dispatch it to), never a list of names in the caller.
+    """
+
+    if not source:
+        return None
+    try:
+        from woof.source_drivability import candidate_route_chain
+    except ImportError:      # pragma: no cover - the registry ships with woof
+        return None
+    try:
+        chain = candidate_route_chain(str(source).strip().lower())
+    except (KeyError, ValueError):
+        return None
+    return DOOR_PRICED_CHAINS.get(chain)
+
+
+def door_priced_source_names() -> tuple[str, ...]:
+    """Every source name whose door prices its own preparation, sorted."""
+
+    return tuple(sorted({name for door in DOOR_PRICED_CHAINS.values()
+                         for name in door.sources}))
+
+
+@dataclass(frozen=True)
 class PreparationRoute:
     """One preparation route's residency, as a row.
 

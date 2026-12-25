@@ -283,8 +283,8 @@ class CopyPlan:
         if len(self._rows) > 65535:
             raise ValueError(f'{self.name}: {len(self._rows)} operations exceed one launch')
         table = np.stack(self._rows)
-        from ...turbo_controls import fwd_speed_enabled, inline_scrub_enabled
-        dense = fwd_speed_enabled() or inline_scrub_enabled()
+        from ...turbo_controls import fwd_speed_enabled
+        dense = fwd_speed_enabled()
         self._built_dense = dense
         self._dense = False
         if dense:
@@ -316,8 +316,8 @@ class CopyPlan:
         return self
 
     def __call__(self):
-        from ...turbo_controls import fwd_speed_enabled, inline_scrub_enabled
-        dense = fwd_speed_enabled() or inline_scrub_enabled()
+        from ...turbo_controls import fwd_speed_enabled
+        dense = fwd_speed_enabled()
         if self._device is None or getattr(self, '_built_dense', False) != dense:
             if self._rows:
                 self.build()

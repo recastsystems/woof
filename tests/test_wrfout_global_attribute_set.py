@@ -21,15 +21,25 @@ from types import SimpleNamespace
 
 import netCDF4
 import numpy as np
+import pytest
 
 from woof.config import RunConfig
 from woof.io.wrfout import INITIAL_CONDITION_GLOBAL_ATTRS, WrfoutWriter
 from woof.runtime import _global_wrf_attrs
+from woof.start_labels import START_MODEL_ATTRIBUTE, start_label_attrs
 
 _GOLDEN_PATH = (Path(__file__).parent / "data"
                 / "wrfout_global_attribute_set_v1.json")
 
 _NX, _NY, _NZ = 4, 3, 5
+
+
+@pytest.fixture(autouse=True)
+def _no_credit_named_by_the_shell(monkeypatch):
+    """A credit the shell names (woof.rustwx.SOURCE_CREDIT_ENV) is written
+    on every frame as GPUWM_START_CREDIT; the goldens are a run's own set."""
+    from woof.rustwx import SOURCE_CREDIT_ENV
+    monkeypatch.delenv(SOURCE_CREDIT_ENV, raising=False)
 
 
 def _grid():
@@ -137,7 +147,12 @@ def test_the_two_golden_shapes_differ_by_exactly_the_provenance(tmp_path):
     golden = json.loads(_GOLDEN_PATH.read_text())
     base = set(golden["global_attributes"])
     with_provenance = set(golden["global_attributes_with_initial_condition"])
-    assert with_provenance - base == set(INITIAL_CONDITION_GLOBAL_ATTRS)
+    # The provenance-carrying frame names its source ("gfs"), so it also
+    # states the start model a map prints (e051b71eb3, woof.start_labels);
+    # GFS data asks for no credit line.
+    start_label = set(start_label_attrs("gfs", datetime.datetime(2020, 6, 1, 12)))
+    assert start_label == {START_MODEL_ATTRIBUTE}
+    assert with_provenance - base == set(INITIAL_CONDITION_GLOBAL_ATTRS) | start_label
     assert not base - with_provenance, (
         "a provenance-carrying file dropped an attribute the plain one has")
 

@@ -16,6 +16,10 @@
 // ((x*x) and (x*x)*x); REAL**REAL and EXP are WOOF's own float32 routines
 // gfk_pow / gfk_exp (glibc_flt32.cuh); SQRT is IEEE sqrtf.
 //
+// CLOSED BUDGET (NSAS_CLOSED in the ncloud word; gpuwm/core/sas_budget.py): the statements under `closed` are ArWen's. They
+// hand the environment the air a plume detrains with the water the plume's own equation gave that air, and warm the layer
+// that gets the detrained ice. Without the bit every word is WRF's.
+//
 // The deep search limits are reduced over each complete i-row before the
 // column launch, matching module_cu_nsas.F:619-631 across workspace tiles.
 
@@ -137,6 +141,9 @@ __device__ float nsas_fpvs(float t, float rd, float rv, float cvap,
     return fpvs;
 }
 
+#define NSAS_CLOSED 16
+#define NSAS_HFUS 3.3358e5f
+
 struct NsasPhys {
     float cp, cliq, cvap, g, hvap, rd, rv, fv, ep2, cice, xls, psat;
 };
@@ -171,6 +178,8 @@ __device__ void nsas2d(const NsasCol& w, const NsasPhys& c, float delt,
                        int* icps, const int* row_limits = nullptr)
 {
     const int kts = 1, kte = w.nz;
+    const bool closed = (ncloud & NSAS_CLOSED) != 0;
+    ncloud &= NSAS_CLOSED - 1;
 #define A(s, k) w.a((s), (k))
     const float* pcrit = NSAS_PCRIT_TABLE;
     const float* acritt = NSAS_ACRITT_TABLE;
@@ -749,6 +758,7 @@ __device__ void nsas2d(const NsasCol& w, const NsasPhys& c, float delt,
             A(S_QCDO, k) = ((1.0f - tem1) * A(S_QCDO, k + 1) + tem * 0.5f
                             * (A(S_QO, k) + A(S_QO, k + 1))) / factor;
             A(S_PWDO, k) = A(S_ETAD, k + 1) * A(S_QCDO, k) - A(S_ETAD, k + 1) * A(S_QRCDO, k);
+            if (closed) A(S_PWDO, k) = A(S_ETAD, k) * (A(S_QCDO, k) - A(S_QRCDO, k));
             A(S_QCDO, k) = A(S_QRCDO, k);
             pwevo = pwevo + A(S_PWDO, k);
         }
@@ -852,6 +862,14 @@ __device__ void nsas2d(const NsasCol& w, const NsasPhys& c, float delt,
                   + aup * tem1 * etam * .5f * (A(S_QCKO, k) + A(S_QCKO, k - 1)) * dz
                   + adw * edto * ptem1 * etad * .5f * (A(S_QRCDO, k) + A(S_QRCDO, k - 1)) * dz)
                  * c.g / dp);
+            if (closed) {
+                float left = 0.0f;
+                if (k > kb) left = tem1 * etam * ((A(S_PWO, k) + A(S_DELLAL, k) * dp / c.g) / eta
+                                                  + (k == ktcon - 1 ? qlko_ktcon : 0.0f));
+                if (k <= jmin) left = left + edto * ptem1 * etad * (A(S_PWDO, k - 1) / A(S_ETAD, k - 1)
+                                                  + (k == jmin ? A(S_QO, k) - A(S_QRCDO, k) : 0.0f));
+                A(S_DELLAQ, k) = A(S_DELLAQ, k) + .5f * left * dz * c.g / dp;
+            }
             A(S_DELLAU, k) = A(S_DELLAU, k) +
                 ((m1 * dv1u
                   - m3 * dv3u
@@ -1049,7 +1067,7 @@ __device__ void nsas2d(const NsasCol& w, const NsasPhys& c, float delt,
             const float factor = 1.0f + tem - tem1;
             A(S_XQCD, k) = ((1.0f - tem1) * A(S_XQCD, k + 1) + tem * 0.5f
                             * (A(S_QO, k) + A(S_QO, k + 1))) / factor;
-            const float xpwd = A(S_ETAD, k + 1) * (A(S_XQCD, k) - A(S_QRCD, k));
+            const float xpwd = A(S_ETAD, closed ? k : k + 1) * (A(S_XQCD, k) - A(S_QRCD, k));
             A(S_XQCD, k) = A(S_QRCD, k);
             xpwev = xpwev + xpwd;
         }
@@ -1269,6 +1287,7 @@ __device__ void nsas2d(const NsasCol& w, const NsasPhys& c, float delt,
                 const float tem1 = fmaxf(0.0f, fminf(1.0f, (NSAS_TCR - A(S_T1, k)) * tcrf));
                 if (ncloud >= 2) {
                     A(S_QI2, k) = A(S_QI2, k) + tem * tem1;
+                    if (closed) A(S_T1, k) = A(S_T1, k) + NSAS_HFUS / c.cp * (tem * tem1);
                     A(S_QC2, k) = A(S_QC2, k) + tem * (1.0f - tem1);
                 } else {
                     A(S_QC2, k) = A(S_QC2, k) + tem;
@@ -1288,6 +1307,8 @@ __device__ void nscv2d(const NsasCol& w, const NsasPhys& c, float delt,
                        int* ktop, int* icps)
 {
     const int kts = 1, kte = w.nz;
+    const bool closed = (ncloud & NSAS_CLOSED) != 0;
+    ncloud &= NSAS_CLOSED - 1;
 #define A(s, k) w.a((s), (k))
     const float t0c_ = NSAS_T0C;
     const float xlv0 = c.hvap;
@@ -1748,6 +1769,8 @@ __device__ void nscv2d(const NsasCol& w, const NsasPhys& c, float delt,
                 ((eta * dv1q - etam * dv3q
                   - tem * etam * dv2q * dz
                   + tem1 * etam * .5f * (A(S_QCKO, k) + A(S_QCKO, k - 1)) * dz) * c.g / dp);
+            if (closed) A(S_DELLAQ, k) = A(S_DELLAQ, k) + .5f * tem1 * etam * dz * c.g / dp
+                * ((A(S_PWO, k) + A(S_DELLAL, k) * dp / c.g) / eta + (k == ktcon - 1 ? qlko_ktcon : 0.0f));
             A(S_DELLAU, k) = A(S_DELLAU, k) +
                 ((eta * dv1u - etam * dv3u
                   - tem * etam * dv2u * dz
@@ -1896,6 +1919,7 @@ __device__ void nscv2d(const NsasCol& w, const NsasPhys& c, float delt,
                 const float tem1 = fmaxf(0.0f, fminf(1.0f, (NSAS_TCR - A(S_T1, k)) * tcrf));
                 if (ncloud >= 2) {
                     A(S_QI2, k) = A(S_QI2, k) + tem * tem1;
+                    if (closed) A(S_T1, k) = A(S_T1, k) + NSAS_HFUS / c.cp * (tem * tem1);
                     A(S_QC2, k) = A(S_QC2, k) + tem * (1.0f - tem1);
                 } else {
                     A(S_QC2, k) = A(S_QC2, k) + tem;

@@ -19,6 +19,7 @@ the forecast admits each hour by its own ready marker.
 """
 from __future__ import annotations
 
+from .met_names import met_name
 from datetime import datetime, timedelta
 import hashlib
 import json
@@ -51,7 +52,7 @@ def valid_times(cycle: str, first_lead: int, last_lead: int) -> list[str]:
 
 def met_path(met_dir: Path, valid_time: str) -> Path:
     """The engine's file name for a lead: ``MET:YYYY-MM-DD_HH``."""
-    return Path(met_dir) / f"MET:{valid_time[:13]}"
+    return Path(met_dir) / met_name("MET", valid_time[:13])
 
 
 def _sha256(path: Path) -> str:

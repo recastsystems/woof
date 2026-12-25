@@ -32,7 +32,7 @@ from typing import Any, Iterator
 
 import numpy as np
 
-_REPO_SRC = Path(__file__).resolve().parents[1] / "src"
+_REPO_SRC = Path(__file__).resolve().parents[3]            # WOOF: the engine is woof/hex
 if str(_REPO_SRC) not in sys.path:
     sys.path.insert(0, str(_REPO_SRC))
 
@@ -276,7 +276,7 @@ def core_translation_units() -> Iterator[tuple[str, str, str]]:
     for module_key, module_name, attribute_name in simple:
         yield (
             module_key,
-            f"src/hexcore/{module_name}.py::{attribute_name}",
+            f"src/woof/hex/{module_name}.py::{attribute_name}",
             attribute(module_name, attribute_name),
         )
 
@@ -285,7 +285,7 @@ def core_translation_units() -> Iterator[tuple[str, str, str]]:
 
     yield (
         "hexcore.cuda_acoustic_lts",
-        "src/hexcore/cuda_acoustic_lts.py::_build_source()",
+        "src/woof/hex/cuda_acoustic_lts.py::_build_source()",
         cuda_acoustic_lts._build_source(),
     )
 
@@ -296,7 +296,7 @@ def core_translation_units() -> Iterator[tuple[str, str, str]]:
     # admits an architecture, composed exactly as the probe composes it.
     yield (
         "hexcore.cuda_backend.arch_admission",
-        "src/hexcore/cuda_backend/arch_admission.py::CUDA_FTZ_HELPERS + _PROBE_KERNEL",
+        "src/woof/hex/cuda_backend/arch_admission.py::CUDA_FTZ_HELPERS + _PROBE_KERNEL",
         CUDA_FTZ_HELPERS + arch_admission._PROBE_KERNEL,
     )
 
@@ -304,7 +304,7 @@ def core_translation_units() -> Iterator[tuple[str, str, str]]:
 
     yield (
         "hexcore.cuda_backend.recovery",
-        "src/hexcore/cuda_backend/recovery.py::RECOVERY_CUDA_SOURCE",
+        "src/woof/hex/cuda_backend/recovery.py::RECOVERY_CUDA_SOURCE",
         recovery.RECOVERY_CUDA_SOURCE,
     )
 
@@ -334,15 +334,16 @@ def translation_units() -> Iterator[tuple[str, str, str]]:
         units.append((row["module_key"], "compiler-recipe::" + row["source_sha256"],
                       CompilerSource(row["source"], (*local_options(row.get("options", ())), "-I" + str(header)))))
     def module(name):
-        return importlib.import_module("hexcore." + name)
+        return importlib.import_module("woof.hex." + name)
     def add(name, source, options=("--std=c++17", "--fmad=false", "--ftz=false")):
-        units.append(("hexcore." + name, "src/hexcore/" + name.replace(".", "/") + ".py::production",
+        units.append(("hexcore." + name, "src/woof/hex/" + name.replace(".", "/") + ".py::production",
                       CompilerSource(source, options)))
     for name, attr in (("cuda_vertical_mixing_rrfs", "_SOURCE"),
                        ("cuda_regional_rrfs", "_CUDA_SOURCE"), ("iau_v842", "_CUDA_SOURCE"),
                        ("cuda_courant_fullstep_lts", "CUDA_COLUMN_TRANSPORT"),
                        ("mpasdiag.cloud_v842", "CUDA_SOURCE"),
                        ("mpasdiag.pv_v842", "CUDA_SOURCE"), ("mpasphys.precip_window_v842", "SOURCE"),
+                       ("mpasphys.convection_water", "SOURCE"), ("mpasphys.gf_plume_budget", "SOURCE"),
                        ("mpasphys.rrfs.glue_plan", "_SOURCE")):
         m = module(name);add(name, getattr(m, attr), getattr(m, "COMPILE_OPTIONS", getattr(m, "OPTIONS", SHIPPED_OPTIONS)))
     for name, source in (("mixing_v842_les", module("mixing_v842_les")._cuda_source()),
@@ -456,7 +457,7 @@ def module_requests() -> Iterator[tuple[str, str, tuple[str, ...]]]:
     from woof.hex import numerics as hex_numerics
 
     def module(name):
-        return importlib.import_module("hexcore." + name)
+        return importlib.import_module("woof.hex." + name)
 
     class Device:
         id = 0
@@ -557,12 +558,20 @@ def module_requests() -> Iterator[tuple[str, str, tuple[str, ...]]]:
 
     # Module-level sources and options.
     for name in ("ad.compiled.halo_ad", "ad.compiled.kernels.det_scatter_parallel", "ad.compiled.simplified_model",
-                 "ad.compiled.tempo_fast", "ad.window_rules", "gfs_history", "hailcast"):
+                 "ad.compiled.tempo_fast", "ad.window_rules", "csr_product", "gfs_history", "hailcast", "nudging"):
         emit(name, declared(name))
-    # The vertical-Courant counts run only where substepping is on, which strict numerics turns off.
-    emit("scalar_substep", declared("scalar_substep", "fast"))
 
     # Builders: each called as the module calls it, its caches set aside for the call.
+    substeps = module("scalar_substep")
+
+    def courant_counts():
+        with patch.dict(substeps._MAX_KERNEL, clear=True), patch.dict(substeps._KERNEL, clear=True):
+            substeps._max_kernel(cupy)
+            substeps._per_cell_kernel(cupy)
+    # The counts are formed in binary32 in a default run and in binary64 where strict numerics is told to sub-step.
+    for mode in ("strict", "fast"):
+        emit("scalar_substep", captured(courant_counts, mode))
+
     physics = module("ad.compiled.simplified_physics")
 
     def simplified_physics():
@@ -695,7 +704,7 @@ def source_bearing_files() -> set[str]:
     # translation units and defines none of its own.
     definition = re.compile(r'extern +"C" +__global__ +void +')
     found: set[str] = set()
-    for path in sorted(_REPO_SRC.rglob("*.py")):
+    for path in sorted((_REPO_SRC / "woof/hex").rglob("*.py")):
         if path.name == "cuda_fp32.py":
             continue  # the shared prelude; it defines no kernel of its own
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -750,7 +759,7 @@ def main(argv: list[str] | None = None) -> int:
             "cuda_runtime_version": int(runtime.runtimeGetVersion()),
             "cuda_driver_version": int(runtime.driverGetVersion()),
             "options": list(SHIPPED_OPTIONS),
-            "host": __import__("hexcore.host_identity", fromlist=["host_record"]).host_record(),
+            "host": __import__("woof.hex.host_identity", fromlist=["host_record"]).host_record(),
         },
         "total_rewritten_sites": total,
         "cuda_bearing_modules_not_censused": uncovered,

@@ -153,6 +153,8 @@ _PLUMBING_OR_BLOCKED = {
     "woof/ad/gfs_v17/columns.py": "independent-oracle",
     # Byte comparison of two runs of one LES batch member.
     "woof/ensemble/les_batch.py": "bytes",
+    # Whether a history file holds the 3-D state: names of variables only.
+    "woof/soundings.py": "plumbing",
     # One global attribute, DT.
     "woof/ncep_suite/hiresw.py": "plumbing",
     # `python -m woof.io.frame_check`: finds frames written as zeros in runs
@@ -186,6 +188,8 @@ _WORKAROUND_ENGINE = {
 #: while this file ran on no release gate.  Each reads the values it should;
 #: each is to move onto the bridge.
 _OPEN_FINDINGS: dict[str, str] = {
+    "woof/ad/regional/door.py": "latitude and longitude of a sensitivity's case, and its start date",
+    "woof/ad/regional/maps.py": "the small CF file of a sensitivity's change maps, written and listed",
     "woof/core/gfs_v17_host.py": "gfs_v17 start fields on the mesh's own cells",
     "woof/core/gfs_v17_pool_f32.py": "gfs_v17 start fields on the mesh's own cells",
     "woof/core/mpas_column_suite.py": "gfs_v17 start fields in the 0 h history frame",
@@ -299,6 +303,7 @@ _UNLOCKED_OPENS = {
     "woof/obs/grid_product.py": "the named escape writer of a one-threaded observation tool",
     "woof/wrf_direct.py": "the named escape writer of the one-threaded preparation",
     "woof/io/wrf_boundary_extension.py": "a one-threaded door of its own process",
+    "woof/soundings.py": "_netcdf_locks() enters netcdf4_session, behind the hex engine's lock",
     "woof/verify/ensemble/members.py": "WrfoutMember._open, called only by methods that hold the lock",
     "woof/verify/cases/real74_d01.py": "a one-threaded verification case",
     "woof/verify/cases/real74_d02.py": "a one-threaded verification case",

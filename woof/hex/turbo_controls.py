@@ -29,14 +29,6 @@ Environment variables:
                                     steps (N=0 -> step 1 + history/final only).
   GPUWM_HEX_SINGLE_PASS_CLAMP=1     Run clamp_wsm6_v841_f32 in 1 pass
                                     (apply_clamp=1) instead of 2 passes.
-  GPUWM_HEX_GLOBAL_ACOUSTIC_FUSION=1
-                                    Fuse acoustic_prepare + acoustic_rs_ts +
-                                    acoustic_column_solve_fused into one
-                                    cell-local kernel on global meshes
-                                    (nlev <= 144), eliminating rs/ts HBM traffic.
-  GPUWM_HEX_FUSED_DAMP_RU_MULTI=1   Enable fused divergence_damping_3d +
-                                    acoustic_ru_chunk_v841 on multi-rank runs
-                                    for interior acoustic substeps.
   WOOF_HEX_DEFER_RUC_SYNC=1        Skip per-step (1,),(1,) RUC preflight and
                                     blocking stream.synchronize()/errors.get()
                                     after step 1 (always runs on step 1).
@@ -46,7 +38,9 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from contextvars import ContextVar
+import importlib.util
 import os
+import sys
 from typing import Any, Sequence
 
 import numpy as np
@@ -67,16 +61,11 @@ _INT32_TABLE_CACHE: OrderedDict[tuple[int, tuple[int, ...]], Any] = OrderedDict(
 _ZERO_PLANE_CACHE: dict[tuple[int, tuple[int, ...]], Any] = {}
 
 
-def _flag_on(name: str) -> bool:
-    raw = os.environ.get(name)
+def _flag_on(name: str, environ: Any = None) -> bool:
+    raw = (os.environ if environ is None else environ).get(name)
     if raw is None:
         return False
     return str(raw).strip().lower() in _ON_VALUES
-
-
-def inline_scrub_enabled() -> bool:
-    """Enable the experimental regional host and word-copy fast paths."""
-    return _flag_on("WOOF_HEX_INLINE_SCRUB")
 
 
 def defer_health_ledger_enabled() -> bool:
@@ -151,7 +140,6 @@ def _refuse_if_strict(flag_name: str) -> None:
 #: starts without them; see :func:`strict_proof_environment`.
 FORWARD_SPEED_SWITCHES: tuple[str, ...] = (
     "GPUWM_FWD_SPEED",
-    "WOOF_HEX_INLINE_SCRUB",
     "WOOF_HEX_FAST_DYCORE",
     "WOOF_HEX_FAST_IO",
     "WOOF_HEX_WARM_PARENT_INCLUDES",
@@ -160,6 +148,7 @@ FORWARD_SPEED_SWITCHES: tuple[str, ...] = (
     "WOOF_GFS_V17_FP32_POOL",
     "WOOF_HEX_MOVING_BUDGET_GPU",
     "WOOF_HEX_GFS_V17_FAST_DEFAULT",
+    "WOOF_HEX_FAST_DEFAULT",
 )
 FORWARD_SPEED_PREFIXES: tuple[str, ...] = ("GPUWM_HEX_FAST_", "WOOF_HEX_FAST_")
 
@@ -192,6 +181,12 @@ FWD_SPEED_ENGINE_WORDS: tuple[str, ...] = (
     "WOOF_SATMEDMF_FAST_FLOAT",
     "WOOF_SATMEDMF_SCALAR_PROMOTE",
     "WOOF_SAS_FAST_FLOAT",
+    # 0.7.15: every other kernel the engine compiles for the run (woof.fp32, gpuwm 3.1.0 and later). ArWen's own doors
+    # take it by default; a hex run enters none of them, so the GFS columns kept their binary64 words without this one.
+    "WOOF_BINARY32",
+    # 0.7.15: the engine's fast legacy RRTMG (one-kernel solvers) and Thompson powers, its own default since 3.0.13. The word
+    # is set by ArWen's doors alone, so both routes' radiation kept the ordinary solvers with their per-g-point work arrays.
+    "WOOF_FAST_DEFAULTS",
 )
 
 
@@ -236,6 +231,7 @@ FAST_FRONT_DOOR_MEMBERS: tuple[tuple[str, str, str], ...] = (
     ("WOOF_HEX_PREPARE_OVERLAP", "woof hex", "kernel replay overlaps the physics init step"),
     ("WOOF_HEX_DEFER_RUC_SYNC", "woof hex", "the RUC land preflight read is taken on step 1 only"),
     ("WOOF_HEX_VALIDATE_CADENCE", "woof hex", "prep validation on step 1 and history steps only (0)"),
+    ("WOOF_HEX_FAST_PHYSICS", "woof hex", "MPAS column schemes in binary32: Thompson, MYNN and RRTMG"),
     ("WOOF_HEX_FAST_NATIVE_MATH", "woof hex", "CUDA binary32 math functions in the MPAS physics carriers"),
     ("WOOF_HEX_FAST_GFS_FOLD", "woof hex", "gfs-sfcf averages and extremes in one binary32 kernel"),
     ("WOOF_HEX_MOVING_BUDGET_GPU", "woof hex", "moving balance budgets on the card"),
@@ -244,6 +240,8 @@ FAST_FRONT_DOOR_MEMBERS: tuple[tuple[str, str, str], ...] = (
     ("WOOF_SATMEDMF_FAST_FLOAT", "woof", "SA-TKE-EDMF boundary layer column in binary32"),
     ("WOOF_SATMEDMF_SCALAR_PROMOTE", "woof", "binary32 boundary layer column scalars kept in registers"),
     ("WOOF_SAS_FAST_FLOAT", "woof", "SAS deep and shallow convection in binary32"),
+    ("WOOF_BINARY32", "woof", "every kernel the engine compiles for the run in binary32 (woof 3.1.0 and later)"),
+    ("WOOF_FAST_DEFAULTS", "woof", "the engine's own fast defaults: one-kernel RRTMG solvers and binary32 Thompson powers"),
 )
 
 #: Switches that change speed or numerics but are NOT members of the front door, each with the reason. They are
@@ -256,22 +254,26 @@ OUTSIDE_FRONT_DOOR: tuple[tuple[str, str], ...] = (
     ("WOOF_HEX_NO_ROLLBACK", "behaviour: removes the step rollback snapshots"),
     ("WOOF_HEX_DEFER_HEALTH_LEDGER", "behaviour: =1 moves the scheme health refusal after the step commits"),
     ("GPUWM_HEX_SINGLE_PASS_CLAMP", "behaviour: one-pass WSM6 clamp"),
-    ("GPUWM_HEX_GLOBAL_ACOUSTIC_FUSION", "older experiment; no measured run in this release"),
-    ("GPUWM_HEX_FUSED_DAMP_RU_MULTI", "older experiment; no measured run in this release"),
-    ("ARWEN_OCEAN_MIXED_PREC", "gpuwm-global ocean mixed precision: experimental in that package"),
+    ("ARWEN_OCEAN_MIXED_PREC", "woof global ocean mixed precision: experimental in that package"),
 )
 
 #: Size knobs of the fast path's bounded scratch (the forecast's values do not depend on them).
-FAST_PATH_KNOBS: tuple[str, ...] = ("WOOF_HEX_MYNN_FAST_ARENA_MB", "WOOF_HEX_FAST_TRANSPORT_BUDGET_MB")
+FAST_PATH_KNOBS: tuple[str, ...] = ("WOOF_HEX_MYNN_FAST_ARENA_MB", "WOOF_HEX_FAST_TRANSPORT_BUDGET_MB",
+                                    "WOOF_HEX_FAST_SMALL_WORK", "GPUWM_HEX_PHYSICS_BLOCK")
 
 #: Other words a receipt records when set, because they decide the route or the numerics a timing was taken on.
 _RECORDED_ROUTE_WORDS: tuple[str, ...] = (
     "GPUWM_FWD_SPEED", "WOOF_HEX_NUMERICS", "GPUWM_NUMERICS", "WOOF_HEX_CUDA_GRAPHS", "WOOF_HEX_GRAPH_ZEROCOPY",
-    "WOOF_HEX_HISTORY_CODEC", "GPUWM_OCEAN_FAST_CUDA", "WOOF_HEX_GFS_V17_FAST_DEFAULT", "WOOF_HEX_INLINE_SCRUB",
+    "WOOF_HEX_HISTORY_CODEC", "GPUWM_OCEAN_FAST_CUDA", "WOOF_HEX_FAST_DEFAULT", "WOOF_HEX_GFS_V17_FAST_DEFAULT",
     "WOOF_HEX_GFS_V17_CACHE", "WOOF_HEX_CACHE_PTR_TABLES", "CUDA_VISIBLE_DEVICES",
     "WOOF_HEX_ACOUSTIC_L59_SPLIT", "WOOF_TEMPO_REGIONAL_DRY",
     # gfs_v17 land in full sun (gpuwm 3.0.16, woof.core.noahmp_gfs.land_heat): 0 runs NOAA's land code as written
     "WOOF_GFS_V17_LAND_HEAT",
+    # gfs_v17 of gpuwm 3.1.0: clear radiation layers above a low model top and the sea's own droplet number (on unless
+    # set to 0), and the opt-in cloud form that radiates each layer at its own fraction
+    "WOOF_GFS_V17_RAD_LID_LAYERS", "WOOF_GFS_V17_SEA_DROPLETS", "WOOF_GFS_RRTMGP_W30",
+    # gfs_v17 convection of gpuwm 3.1.0 closes its water: 0 runs NOAA's lines as written
+    "WOOF_GFS_V17_SAMF_WATER",
 )
 
 
@@ -334,6 +336,14 @@ def fast_native_math_enabled() -> bool:
     return _fast_part("WOOF_HEX_FAST_NATIVE_MATH")
 
 
+def fast_physics_enabled() -> bool:
+    """``WOOF_HEX_FAST_PHYSICS`` (follows GPUWM_FWD_SPEED when unset, so on in a default run since 0.7.15): the column
+    schemes whose native statements hold DOUBLE PRECISION, or whose elementary functions were software copies of
+    glibc's, run in binary32 throughout (Thompson, MYNN, RRTMG). ``0`` keeps their binary64 statements; strict numerics
+    always does (mpasphys.binary32_source.form)."""
+    return _fast_part("WOOF_HEX_FAST_PHYSICS")
+
+
 def fast_gfs_fold_enabled() -> bool:
     """``WOOF_HEX_FAST_GFS_FOLD`` (experimental; follows GPUWM_FWD_SPEED when unset): the gfs-sfcf stream folds its
     hourly averages, extremes and the 10 m wind maximum in one binary32 kernel a step, where the default keeps the
@@ -350,6 +360,7 @@ def moving_budget_gpu_enabled() -> bool:
 
 #: The experimental fast parts that move values, each with its own switch; GPUWM_FWD_SPEED=1 turns on all of them.
 FAST_PART_SWITCHES: tuple[str, ...] = (
+    "WOOF_HEX_FAST_PHYSICS",
     "WOOF_HEX_FAST_NATIVE_MATH",
     "WOOF_HEX_FAST_GFS_FOLD",
     "WOOF_HEX_MOVING_BUDGET_GPU",
@@ -532,14 +543,6 @@ def lift_engine_fwd_speed_shape_list() -> bool:
     return True
 
 
-def global_acoustic_fusion_enabled() -> bool:
-    return _flag_on("GPUWM_HEX_GLOBAL_ACOUSTIC_FUSION")
-
-
-def fused_damp_ru_multi_enabled() -> bool:
-    return _flag_on("GPUWM_HEX_FUSED_DAMP_RU_MULTI")
-
-
 def defer_ruc_sync_enabled() -> bool:
     exp = _flag_explicit("WOOF_HEX_DEFER_RUC_SYNC")
     if exp is not None:
@@ -698,63 +701,181 @@ def cached_zero_plane(cp: Any, shape: tuple[int, ...]) -> Any:
     return found
 
 
-#: The switch that holds the ``gfs_v17`` binary32 default (0.7.6, :func:`apply_gfs_v17_fast_default`). ``=0`` returns
-#: a plain ``gfs_v17`` run to the binary64 default of 0.7.5 and earlier, the same bytes as before the change. The door
-#: sets it to ``1`` when it chose binary32 for the run, so the first line, the receipt and every process the run
-#: starts say the speed words were the default and not a user's own.
+#: The one switch of the binary32 default (0.7.15, :func:`apply_fast_default`). ``=0`` returns every suite to the
+#: default it had in 0.7.13 and earlier (``gfs_v17`` included: its binary64 state of 0.7.5). The door sets it to ``1``
+#: when it chose binary32 for the run, so the receipt and every process the run starts say the speed words were the
+#: default and not a user's own.
+FAST_DEFAULT_MARK = "WOOF_HEX_FAST_DEFAULT"
+
+#: ``gfs_v17``'s own switch of the same default, kept from 0.7.6: ``=0`` returns that suite alone to binary64.
 GFS_V17_FAST_DEFAULT_MARK = "WOOF_HEX_GFS_V17_FAST_DEFAULT"
 
-#: What a plain ``gfs_v17`` run takes under fast numerics when ``GPUWM_FWD_SPEED`` is not set (0.7.6): the fast front
-#: door (fast dynamics, transport and acoustic kernels, fast history writer, the binary32 GFS v17 physics state and
-#: its fast forward kernels, all following ``GPUWM_FWD_SPEED``) with the engine's three binary32 GFS columns named;
-#: the experimental fast parts that move values (:data:`FAST_PART_SWITCHES`) stay off unless the user names them.
-#: A switch the user set is never overridden.
-#: Measured before the change: at 60 km from GFS 2026-12-08 12Z the binary64 and binary32 states agree to 0.1 K at
-#: the hottest land cells of the dry-season known issue.
-GFS_V17_FAST_DEFAULT: tuple[tuple[str, str], ...] = (
+#: What a plain run of any suite takes under fast numerics when ``GPUWM_FWD_SPEED`` is not set (0.7.15): the fast
+#: front door, whose members follow ``GPUWM_FWD_SPEED`` when their own switch is unset, with the engine's three
+#: binary32 GFS columns named (the engine reads those words itself; a suite without the columns ignores them).
+#: Strict numerics exists to match the reference; no default path computes in binary64. A switch the user set is
+#: never overridden, so each part can still be turned off by its own name.
+FAST_DEFAULT: tuple[tuple[str, str], ...] = (
     ("GPUWM_FWD_SPEED", "1"),
-    ("WOOF_SATMEDMF_FAST_FLOAT", "1"),
-    ("WOOF_SATMEDMF_SCALAR_PROMOTE", "1"),
-    ("WOOF_SAS_FAST_FLOAT", "1"),
-    *((name, "0") for name in FAST_PART_SWITCHES),
+    *((name, "1") for name in FWD_SPEED_ENGINE_WORDS),
 )
+
+#: The ``gfs_v17`` words: the same ones since 0.7.15 (0.7.6 to 0.7.13 held :data:`FAST_PART_SWITCHES` at ``0``).
+GFS_V17_FAST_DEFAULT: tuple[tuple[str, str], ...] = FAST_DEFAULT
+
+
+def _held_off(env: Any, name: str) -> bool:
+    return str(env.get(name, "") or "").strip().lower() in ("0", "off", "false", "no")
+
+
+def fast_default_held_off(suite: str | None = None, environ: Any = None) -> bool:
+    """True when the binary32 default is switched off for ``suite``: ``WOOF_HEX_FAST_DEFAULT`` at an off value, or
+    for ``gfs_v17`` its own ``WOOF_HEX_GFS_V17_FAST_DEFAULT``."""
+
+    env = os.environ if environ is None else environ
+    return _held_off(env, FAST_DEFAULT_MARK) or (suite == "gfs_v17" and _held_off(env, GFS_V17_FAST_DEFAULT_MARK))
 
 
 def gfs_v17_fast_default_held_off(environ: Any = None) -> bool:
-    """True when ``WOOF_HEX_GFS_V17_FAST_DEFAULT`` is set to an off value (``0``, ``off``, ``false``, ``no``)."""
+    """True when a ``gfs_v17`` run's binary32 default is switched off, by either switch."""
+
+    return fast_default_held_off("gfs_v17", environ)
+
+
+def apply_fast_default(suite: str | None = None, environ: Any = None) -> bool:
+    """Make the binary32 fast path the default of a run of ``suite`` (:data:`FAST_DEFAULT`); True when it did.
+
+    Nothing is set when the default is switched off (:func:`fast_default_held_off`), when ``GPUWM_FWD_SPEED`` is set
+    to anything (the user's own choice), or under strict numerics (the proof lane, whose processes hold none of these
+    words). Called by the doors after the process's numerics mode is settled and before anything reads a switch (the
+    history codec, admission, the engine), so the whole run, and every process it starts, takes the same words."""
 
     env = os.environ if environ is None else environ
-    return str(env.get(GFS_V17_FAST_DEFAULT_MARK, "") or "").strip().lower() in ("0", "off", "false", "no")
-
-
-def apply_gfs_v17_fast_default(suite: str | None, environ: Any = None) -> bool:
-    """Make the binary32 fast path the default of a ``gfs_v17`` run (:data:`GFS_V17_FAST_DEFAULT`); True when it did.
-
-    Nothing is set for another suite, when ``WOOF_HEX_GFS_V17_FAST_DEFAULT=0`` (the binary64 default of 0.7.5),
-    when ``GPUWM_FWD_SPEED`` is set to anything (the user's own choice: ``0`` keeps binary64, ``1`` is fast mode as
-    before), or under strict numerics (the binary64 proof lane). Called by the global door before it prices the
-    card and by the forecast door before anything reads a switch (the history codec, admission, the engine), so the
-    whole run, and every process it starts, takes the same words."""
-
-    env = os.environ if environ is None else environ
-    if suite != "gfs_v17" or gfs_v17_fast_default_held_off(env):
+    if fast_default_held_off(suite, env):
         return False
     if str(env.get("GPUWM_FWD_SPEED", "") or "").strip():
         return False
-    if _strict_in_environment(env):
+    if _strict_in_environment(env) or str(env.get("GPUWM_WRF_EXACT", "") or "").strip() == "1":
         return False
     if environ is None:
         from . import numerics
         if numerics.is_strict():
             return False
-    for name, value in GFS_V17_FAST_DEFAULT:
+    for name, value in FAST_DEFAULT:
         if not str(env.get(name, "") or "").strip():
             env[name] = value
-    env[GFS_V17_FAST_DEFAULT_MARK] = "1"
+    env[FAST_DEFAULT_MARK] = "1"
+    if suite == "gfs_v17":
+        env[GFS_V17_FAST_DEFAULT_MARK] = "1"
+        if environ is None and importlib.util.find_spec("woof.fp32") is None:
+            from importlib.metadata import version
+            fast_part_not_taken("the rest of the GFS columns in binary32",
+                                f"woof {version('recast-woof')} has no binary32 form of them; 3.1.0 and later do")
     return True
 
 
+_NOT_TAKEN: dict[str, str] = {}
+
+
+def fast_part_not_taken(part: str, why: str) -> None:
+    """Print, once per part and process, that a fast run does not take ``part``, and why; a run outside fast mode
+    prints nothing.
+
+    THE BREAKAGE THIS PREVENTS (0.7.3): a regional run over several cards took the slow acoustic path under
+    ``GPUWM_FWD_SPEED=1`` without a word, so its time and its precision were not the ones its switches named."""
+
+    if part in _NOT_TAKEN or not _flag_on("GPUWM_FWD_SPEED"):
+        return
+    _NOT_TAKEN[part] = str(why)
+    print(f"fast mode: {part} not taken: {why}", file=sys.stderr, flush=True)
+
+
+def p2p_halo_passed_over(road: str) -> None:
+    """``WOOF_HEX_P2P_HALO=1`` acts only where the halos would be staged through host memory: on another road
+    (NCCL, the default where it is installed) one line says that the switch does nothing."""
+
+    if p2p_halo_enabled():
+        fast_part_not_taken("the peer-to-peer halo switch (WOOF_HEX_P2P_HALO=1)",
+                            f"the halos go through {road}; --samehost-transport staged gives the switch its place")
+
+
+#: What every fast forecast takes, whatever its suite, mesh and route.
+FAST_PARTS_OF_EVERY_RUN = ("the fast momentum and theta tendencies", "the fast acoustic step",
+                           "the fast scalar transport")
+_EXPECTED: set[str] = set()
+_TAKEN: set[str] = set()
+
+
+def fast_part_expected(part: str) -> None:
+    """This run's shape calls for ``part``: said where the part is installed, so its absence can be told at the end."""
+
+    _EXPECTED.add(part)
+
+
+def fast_part_taken(part: str) -> None:
+    """``part`` ran: said where it runs, never where it is chosen."""
+
+    _TAKEN.add(part)
+
+
+def close_fast_parts() -> dict[str, Any]:
+    """At a run's end: each part this run should have taken that neither ran nor said why gets its line, and the
+    receipt's two rows, the parts that ran and the ones that did not.
+
+    THE BREAKAGE THIS PREVENTS (0.7.1 to 0.7.13): the boundary copy kernels and the replayed dynamics graph never ran
+    in a limited-area run, and nothing said so, because only a branch that knew it was refusing could speak."""
+
+    if _flag_on("GPUWM_FWD_SPEED"):
+        named = "the fast dynamics" in _NOT_TAKEN  # its reason stands for the parts it is made of
+        dynamics = FAST_PARTS_OF_EVERY_RUN if fast_dycore_enabled() and not named else ()
+        for part in (*dynamics, *sorted(_EXPECTED)):
+            if part not in _TAKEN:
+                fast_part_not_taken(part, "the run never reached it")
+    return {"fast_parts_taken": sorted(_TAKEN), "fast_parts_not_taken": fast_parts_not_taken()}
+
+
+def fast_parts_not_taken() -> dict[str, str]:
+    """``{part: why}`` for this process (:func:`fast_part_not_taken`); empty for a run that took every fast part."""
+
+    return dict(_NOT_TAKEN)
+
+
+def announce_fast_parts_off(environ: Any = None) -> tuple[str, ...]:
+    """At the door: one line for the default held off, or one for each fast part the user switched off by name."""
+
+    env = os.environ if environ is None else environ
+    for name in (FAST_DEFAULT_MARK, "GPUWM_FWD_SPEED"):
+        if _held_off(env, name):
+            lines = (f"fast mode: off ({name}={env[name]}): this run takes the default of woof hex 0.7.13",)
+            break
+    else:
+        lines = tuple(f"fast mode: {what} not taken: {name}={env[name]}"
+                      for name, _, what in FAST_FRONT_DOOR_MEMBERS
+                      if name != "WOOF_HEX_VALIDATE_CADENCE" and _held_off(env, name)
+                      ) if _flag_on("GPUWM_FWD_SPEED", env) else ()
+    for line in lines:
+        print(line, file=sys.stderr, flush=True)
+    return lines
+
+
+def apply_gfs_v17_fast_default(suite: str | None, environ: Any = None) -> bool:
+    """:func:`apply_fast_default` for a ``gfs_v17`` run and nothing for another suite (the 0.7.6 name)."""
+
+    return apply_fast_default(suite, environ) if suite == "gfs_v17" else False
+
+
 __all__ = [
+    "announce_fast_parts_off",
+    "apply_fast_default",
+    "close_fast_parts",
+    "fast_part_expected",
+    "fast_part_not_taken",
+    "fast_part_taken",
+    "FAST_PARTS_OF_EVERY_RUN",
+    "fast_parts_not_taken",
+    "fast_default_held_off",
+    "FAST_DEFAULT",
+    "FAST_DEFAULT_MARK",
     "apply_gfs_v17_fast_default",
     "fast_wave5_enabled",
     "refuse_wave5_off_its_route",
@@ -779,6 +900,7 @@ __all__ = [
     "fast_dycore_enabled",
     "fast_gfs_fold_enabled",
     "fast_native_math_enabled",
+    "fast_physics_enabled",
     "moving_budget_gpu_enabled",
     "FAST_PART_SWITCHES",
     "refuse_fast_parts_if_strict",
@@ -793,9 +915,7 @@ __all__ = [
     "lift_engine_fwd_speed_shape_list",
     "require_proven_fwd_speed_shape",
     "warm_parent_includes_enabled",
-    "fused_damp_ru_multi_enabled",
     "get_step_ledger",
-    "global_acoustic_fusion_enabled",
     "no_rollback_enabled",
     "set_step_context",
     "set_step_ledger",

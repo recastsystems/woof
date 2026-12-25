@@ -327,7 +327,7 @@ pub(crate) fn grids_disjoint(one: &LatLonGrid, other: &LatLonGrid) -> bool {
         let anchor = f64::from(*grid.lon_deg.iter().find(|v| v.is_finite())?);
         let (mut south, mut north, mut west, mut east) =
             (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
-        for (&lat, &lon) in grid.lat_deg.iter().zip(&grid.lon_deg) {
+        for (&lat, &lon) in grid.lat_deg.iter().zip(grid.lon_deg.iter()) {
             if !(lat.is_finite() && lon.is_finite()) {
                 continue;
             }
@@ -440,7 +440,7 @@ mod tests {
         assert_eq!(shared, 12 * 12);
         // Grids that share no whole-cell move are not located.
         let mut skewed = grid(79, 62, 20, 16);
-        for lon in skewed.lon_deg.iter_mut() {
+        for lon in std::sync::Arc::make_mut(&mut skewed.lon_deg) {
             *lon += 0.0135;
         }
         assert!(locate_shift(&earlier, &skewed, coordinate_tolerance_deg(3000.0)).is_none());

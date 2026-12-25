@@ -29,25 +29,15 @@ def test_relaxation_mass_is_explicit_and_binds_only_when_selected():
         _validate_dynamics_coefficients(replace(cfg, qv_relaxation_mass="typo"))
 
 
-def test_wrfinput_selects_step_start_mass_only_on_request(monkeypatch):
+def test_the_wrf_input_door_takes_the_key_by_name():
+    """The run command has no switch of its own for this key."""
     from woof import cli, wrfinput_forecast
-    # The front door's device check is not what these tests read; without
-    # it they run the same on a machine with no visible card.
-    from woof import capabilities, provenance_gate
-    monkeypatch.setattr(capabilities, "require_for_command", lambda *a: None)
-    monkeypatch.setattr(provenance_gate, "announce", lambda *a: None)
-    seen = []
-    monkeypatch.setattr(wrfinput_forecast, "run_wrf_forecast",
-                        lambda *a, **opts: seen.append(opts) or 0)
-    args = ["run", "--wrfinput", "inputs", "--outdir", "output"]
-    assert cli.main(args) == 0
-    assert not seen.pop().get("scheme_selectors")
-    assert cli.main([*args, "--qv-relaxation-mass", "step_start"]) == 0
-    assert seen.pop()["scheme_selectors"] == {"qv_relaxation_mass": "step_start"}
+
     assert wrfinput_forecast.parse_scheme_selectors(
         ["qv_relaxation_mass=step_start"]) == {"qv_relaxation_mass": "step_start"}
     with pytest.raises(SystemExit):
-        cli.main(["run", "forecast.toml", "--qv-relaxation-mass", "step_start"])
+        cli.main(["run", "--wrfinput", "inputs", "--outdir", "output",
+                  "--qv-relaxation-mass", "step_start"])
 
 
 @requires_gpu

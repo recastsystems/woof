@@ -9,7 +9,8 @@
 Writes woof/ad/regional/families/pbl_sfclay_noah/generated/ (gen_pbl.py, with
 tools/ad/cuda-ad-gen built by cargo, no external crates) and
 woof/ad/regional/families/thompson_mp/generated/ (gen_thompson.py) and
-woof/ad/regional/families/les/generated/ (gen_les.py, the same cuda-ad-gen).  A
+woof/ad/regional/families/les/generated/ (gen_les.py, the same cuda-ad-gen) and
+woof/ad/regional/families/lbc_outflow/generated/ (gen_lbc_outflow.py, the same).  A
 developer and CI tool: users never need cargo, and nothing is generated at
 run time.
 """
@@ -30,6 +31,7 @@ TARGETS = {
     "pbl": FAMILIES / "pbl_sfclay_noah" / "generated",
     "thompson": FAMILIES / "thompson_mp" / "generated",
     "les": FAMILIES / "les" / "generated",
+    "lbc_outflow": FAMILIES / "lbc_outflow" / "generated",
 }
 
 
@@ -64,6 +66,8 @@ def generate(generator: Path, out: dict[str, Path]) -> None:
                    check=True, stdout=subprocess.DEVNULL)
     subprocess.run([sys.executable, str(HERE / "gen_les.py"), "--generator", str(generator),
                     "--out", str(out["les"])], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([sys.executable, str(HERE / "gen_lbc_outflow.py"), "--generator", str(generator),
+                    "--out", str(out["lbc_outflow"])], check=True, stdout=subprocess.DEVNULL)
 
 
 def main(argv=None) -> int:

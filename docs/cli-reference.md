@@ -86,7 +86,7 @@ can run for each trusted row.
 | `gfs` | ordered `pgrb2.0p25` series, cycle, SHA manifest | One- or three-hour uniform series; 1000..100 hPa and four Noah slabs |
 | `era5` | combined GRIB1, Vtable, orography, SHA manifest | Uniform series beginning at experiment start |
 | `era5-l137` | per valid time, the model-level GRIB2 file (all 137 levels) AND the same hour's ERA5 pressure-level/single-level analysis; SHA manifest | ERA5 on its native 137 hybrid sigma-pressure levels through the generic mapped route.  Packaged profile supplies mapping/composition/provenance -- the A/B interface coefficients ride IN BAND in the GRIB2 coordinate octets, so no per-model coefficient table is involved, and the land surface (surface pressure, orography, land fraction, skin temperature, the 2 m/10 m diagnostics, the four soil layers) is borrowed from the donor hour, which is why two files go in per valid time.  Hourly analyses, no forecast leads; not stock-WRF certified |
-| `20crv3` | exact filename-member manifest; paired pressure/surface GRIB2 | Packaged immutable authorities; Lambert `max_dom=4`; not stock-WRF certified |
+| `20crv3` | exact filename-member manifest; paired pressure/surface GRIB2 | Packaged immutable authorities; Lambert, up to 21 domains; not stock-WRF certified |
 | `20crv3-cf` | ordered NOAA PSL NetCDF files plus the recovered invariant supplement | The publicly downloadable 20CRv3.  Packaged profile supplies mapping/composition/provenance; ENSEMBLE MEAN, not a member; not stock-WRF certified |
 | `hrrr-prs` | ordered hourly `wrfprs` GRIB2 files | HRRR's public pressure-level product through the generic mapped route.  Packaged profile supplies mapping/composition/provenance -- the Lambert grid, grid-relative wind rotation, nine-node RUC soil and the five hydrometeor masses (cloud water, cloud ice, rain, snow, graupel, mapped with the bilinear owner) are table data; in-band terrain; vertical velocity starts at zero; not stock-WRF certified |
 | `rap` | ordered hourly `awip32` GRIB2 files | RAP's 32 km Lambert North-America product through the same packaged-profile route as `hrrr-prs`: complete state in one file per valid time, in-band terrain, nine-node RUC soil, RH-derived humidity; JPEG2000-packed and decoded by the bridge's own codec; not stock-WRF certified |
@@ -467,8 +467,8 @@ named-route arguments. Author a manifest with `--source-root`,
 `--author-input-manifest`, and `--author-only`; then run with that manifest
 and its SHA-256. Member identity remains filename-plus-manifest authoritative
 because the accepted archive profile does not encode it in the GRIB2 PDT.
-The mapping still declares `max_dom=4`, and this runnable route is not yet a
-live unchanged-stock-WRF certificate.
+The route takes up to 21 domains. It has not been checked against an unmodified
+WRF run.
 
 ## The 20CRv3 NetCDF route
 
@@ -723,6 +723,34 @@ AI emulator publishes no hydrometeors, so precipitation fields begin
 from zero and carry the documented spin-up cost.  The route is not yet
 accepted by unchanged stock WRF.
 
+## The air near the ground in a start from pressure levels
+
+GFS, ECMWF, ERA5 and the other sources on pressure levels give the air at 2 m
+and then at the first level above the ground, 17 to 50 hPa up.  Over sunlit
+ground the 2 m air is a kelvin or two warmer and up to a gram per kilogram
+moister than the mixed air above it, and that excess is gone some 40 m up.  A
+plain run keeps it there.  On a clear night, or over cold water, the ground cools
+the 2 m air, and a plain run lets that cold fade with the logarithm of height:
+half of it is gone 30 to 130 m up.  Where the 2 m air is colder than the level
+above but the ground is not colder still (a cold pool or low cloud by day), the
+layer is mixed and the line stays.  The wind near the ground
+grows with the same logarithm, and a plain run lets the 10 m wind grow so and
+give way to the wind of the first level.  `--numerics strict`, `physics.mode =
+"exact"` and `vinterp_ground_floor = false` join the values by real.exe's line,
+which spreads half the excess, or half the cold, over the whole layer (under a
+strong inversion the lowest 200 m start about 1.6 K too cold) and starts the wind
+there too slow: by 0.5 m/s in the day and 1.3 m/s at night over land with
+ECMWF's levels, 0.1 and 0.4 m/s with GFS's.
+
+## Sea ice in an HRRR start
+
+HRRR publishes sea ice as yes or no.  A start takes the share of each cell and
+the thickness from the GFS analysis of the hour (or the latest one within 24
+hours before it), where HRRR has ice; the edge stays HRRR's, and lakes keep
+their own analysis.  If the analysis cannot be read the cells start wholly
+covered, and preparation says so in one line.  `--numerics strict` keeps
+HRRR's yes and no.
+
 ## Snow on the ground at the start
 
 `ecmwf-open-data`, `ecmwf-open-data-0p1` and `ecmwf-ens` start with the
@@ -776,7 +804,10 @@ height at its surface pressure (`fields.terrain_height.when_absent`).
 The receipt names each and preparation prints one warning for each that
 changes what the column is built from.  LICENSING:
 this profile is authored against the 0.25-degree open-data distribution
-(CC-BY-4.0, attribution required).  ECMWF's native 9 km HRES is
+(CC-BY-4.0, attribution required).  The run's history files carry the
+start model and that credit (`GPUWM_START_MODEL`, `GPUWM_START_CREDIT`),
+and the source line of every map drawn from them prints both, as it does
+for ERA5, DWD ICON and Canadian GEM starts.  ECMWF's native 9 km HRES is
 access-restricted -- a data-licensing fact about the feed, not a
 capability limit.  Snow is the files' own (see "Snow on the ground at
 the start"); sea ice comes from the same cycle's GFS analysis.  The route
@@ -843,6 +874,43 @@ declared member set is the sizing authority: the encoded
 `numberOfForecastsInEnsemble` is verified as identity evidence only,
 because real ensembles count their own members incompatibly.
 
+## Ensemble maps from kept members (`woof enprod`)
+
+`woof enprod ENS_ROOT --field refl,precip` draws the maps of an ensemble
+whose member files were kept: the mean, the spread, the largest member, the
+chance of reaching a limit, the paintball and, for echo and precipitation,
+the probability-matched mean. `ENS_ROOT` is a folder with `member_NNN/`
+folders and an `ensemble-manifest.json`, or the run folder of `woof go
+--members --keep-member-files`. An ensemble run draws its own maps while it
+runs; this command is for members made another way, or for a field or a
+limit asked for later. Every option is listed in
+`docs/public/CLI-OPTIONS.md`.
+
+It draws every valid time all members hold, one map per time, named
+`<field>-ens-<map>_<domain>-<spacing>_<valid time>.png` and filed under the
+day of that time; `--timeidx N` draws one of them. A time that only some
+members hold is left out with a warning, and members are matched by the
+clock, not by their place in the folder.
+
+Its rules are those of the maps an ensemble run draws itself:
+
+- a member on the limit counts towards the chance ("at or above"; for
+  visibility "below");
+- a cell where any member has no value is empty, and the map says how many
+  cells are empty because some members have none there;
+- echo below 0 dBZ counts as 0 in the mean, the spread and the matched mean;
+- cells with the same mean share their part of the matched mean, and a cell gets
+  no more than its strongest member there and no less than its weakest;
+- the circle of `--neighborhood-km` is counted in cells of the grid's middle
+  spacing, and is refused on a grid whose cells are not square, such as a
+  global latitude-longitude one;
+- the 2 m temperature chance is of 303.15 K (30 C, 86 F) or more.
+
+A member with a status other than `DONE`, such as `FAILED`, is left out
+with a warning that names it, and the maps say how many members they are
+made of. `--engine auto` and `--engine rust` draw with `rw_ensbatch` and
+refuse, saying how to get it, where it is missing.
+
 ## Ensemble products (`rw_ensbatch`)
 
 The first ensemble renderer on the Rust path.  N member wrfout sets go
@@ -865,13 +933,17 @@ frames, and the manifest route reads the member directory named by each
 rw_ensbatch --store-root DIR --out-dir DIR
     (--manifest ensemble-manifest.json | --member NUMBER=WRFOUT_OR_DIR ...)
     [--field refl|uh|precip|t2|wspd10]
-    [--products mean,spread,prob,pmm,paintball]
+    [--products mean,spread,prob,pmm,paintball,max]
     [--threshold V] [--neighborhood-km V] [--frames all|N]
-    [--nan-policy mask|refuse] [--pmm-tie-rule flat-index|average]
+    [--nan-policy mask|refuse] [--pmm-tie-rule average|flat-index]
     [--accept-status LIST] [--width N] [--height N] [--source-label TEXT]
     [--overlays FILE.json] [--annotate FILE.json]
 rw_ensbatch --list-fields | --help | --abi
 ```
+
+Without `--products` the probability-matched mean is drawn for `refl` and
+`precip` only.  `--frames all` draws the first frame; `woof enprod` calls
+the engine once per valid time.
 
 The paintball panel overlays each member's threshold contour in a named
 color, spelled member=color on stdout.  Refusals name their breakage: a

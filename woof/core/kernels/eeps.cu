@@ -321,7 +321,11 @@ extern "C" __global__ void eeps_column(
     const float tkm = TD(t3d, km), zkm = poz[km], qkm = pqv[km];
     const float ptkm = pt[km], szvkm = szv[km], cpmkm = cpm[km];
     const float sfa = tsk_c * eeps_pow(EEPS_P1000MB / psfcpa, EEPS_RCP);
+#ifdef EEPS_AIR_MASS
+    const float dens = TD(rho3d, km);   // the mass the solve puts the surface flux into
+#else
     const float dens = psfcpa / (EEPS_RGAS * tkm * (1.f + EEPS_EP1 * qkm));
+#endif
     // sh(km) = st(km) = 0 (:575-576) are never read: every reader stops at
     // km - 1.
     const float rm2 = ust_c * ust_c / wspd_c;
@@ -639,6 +643,12 @@ extern "C" __global__ void eeps_column(
             akm_o = akmk / doz;
             akh_o = akhk / doz;
             pnt_o = pntk;
+#ifdef EEPS_AIR_MASS
+            // GPUWM_PBL_AIR_DENSITY (gpuwm/core/pbl_budget.py): the fluxes of
+            // momentum, heat and water carry the density of their face.
+            const float rho_face = 0.5f * (TD(rho3d, k - 1) + TD(rho3d, k));
+            akm_o *= rho_face; akh_o *= rho_face; pnt_o *= rho_face;
+#endif
         };
         exch_h[(size_t)0 * (size_t)n + col] = 0.f;
         exch_m[(size_t)0 * (size_t)n + col] = 0.f;
@@ -651,15 +661,25 @@ extern "C" __global__ void eeps_column(
         float du_p = 0.f, dv_p = 0.f, dt_p = 0.f, dq_p = 0.f, dc_p = 0.f, di_p = 0.f;
         for (int k = km; k >= 1; --k) {
             {
+#ifdef EEPS_AIR_MASS
+                const float per_rho = (k >= 2) ? 2.f / (TD(rho3d, k - 1) + TD(rho3d, k)) : 0.f;
+                const float kh = (k >= 2) ? akhk * DOZ(k - 1) * per_rho : 0.f;
+                const float kmv = (k >= 2) ? akmk * DOZ(k - 1) * per_rho : 0.f;
+#else
                 const float kh = (k >= 2) ? akhk * DOZ(k - 1) : 0.f;
                 const float kmv = (k >= 2) ? akmk * DOZ(k - 1) : 0.f;
+#endif
                 if (!(isfinite(kh) && isfinite(kmv))) flags |= 1u;
                 if (k >= 2) {
                     exch_h[(size_t)(km + 1 - k) * (size_t)n + col] = kh;
                     exch_m[(size_t)(km + 1 - k) * (size_t)n + col] = kmv;
                 }
             }
+#ifdef EEPS_AIR_MASS
+            const float alt = dt / (DZZ(k) * TD(rho3d, k));
+#else
             const float alt = dt / DZZ(k);
+#endif
             // momentum (:931-950)
             const float ax = -alt * akm1;
             float bx = 1.0f + alt * (akmk + akm1);
@@ -759,9 +779,18 @@ extern "C" __global__ void eeps_column(
         const int k = km + 1 - kk;
         const float pekk = pek[kk], pepk = pep[kk];
         const float tth = (tz - AT(t3d, k)) / AT(pi3d, k) * rdelt;
+#ifdef EEPS_AIR_MASS
+        // The change of a content per unit of moist air, on the dry air the coupling multiplies by: q / (1 - q)
+        // counts the moist mass twice.
+        const float per_dry = (1.f + AT(qv3d, k)) * rdelt;
+        const float tqv = (q1 - AT(qv3d, k) / (1.f + AT(qv3d, k))) * per_dry;
+        const float tqc = (q2 - AT(qc3d, k) / (1.f + AT(qc3d, k))) * per_dry;
+        const float tqi = (q3 - AT(qi3d, k) / (1.f + AT(qi3d, k))) * per_dry;
+#else
         const float tqv = (q1 / (1.f - q1) - AT(qv3d, k)) * rdelt;
         const float tqc = (q2 / (1.f - q2) - AT(qc3d, k)) * rdelt;
         const float tqi = (q3 / (1.f - q3) - AT(qi3d, k)) * rdelt;
+#endif
         const float tu = (uu - AT(u3d, k)) * rdelt;
         const float tv = (vv - AT(v3d, k)) * rdelt;
         AT(rthblten, k) = tth;

@@ -185,6 +185,25 @@ def product_grid(cp, latitude, longitude, step):
     return yy, xx, index
 
 
+def wind_turn(cp, latitude, longitude, grid_latitude, grid_longitude, index):
+    """What turns the nearest cell's eastward and northward wind onto each grid point's own east and north.
+
+    East and north turn with longitude, all the way round at a pole, so a cell's two components are another point's
+    only far from the poles. Returns ``turn(u, v)`` for planes already taken at ``index``."""
+    def axes(lat, lon):
+        zero = cp.zeros_like(lat)
+        return (cp.stack((-cp.sin(lon), cp.cos(lon), zero)),
+                cp.stack((-cp.sin(lat) * cp.cos(lon), -cp.sin(lat) * cp.sin(lon), cp.cos(lat))))
+    east, north = axes(cp.asarray(latitude, cp.float32).ravel()[index], cp.asarray(longitude, cp.float32).ravel()[index])
+    to_east, to_north = axes(cp.deg2rad(grid_latitude.ravel()), cp.deg2rad(grid_longitude.ravel()))
+    # One rotation, the angle between the two pairs of axes, so the wind keeps its speed.
+    cosine = (east * to_east).sum(0) + (north * to_north).sum(0)
+    sine = (north * to_east).sum(0) - (east * to_north).sum(0)
+    size = cp.hypot(cosine, sine)
+    cosine, sine = cosine / size, sine / size
+    return lambda u, v: (u * cosine + v * sine, v * cosine - u * sine)
+
+
 def climatology_path(value, args, env, latitude=None, longitude=None):
     if args.climatology:
         return args.climatology, "ERA5 supplied window climatology"
@@ -316,6 +335,7 @@ def build_products(value, state, args, env):
         latitude, longitude = ds.variables["latCell"][:], ds.variables["lonCell"][:]
     lat, lon, index = product_grid(cp, latitude, longitude, 1 if args.row == "global-120km" else 0.5)
     shape = lat.shape
+    turn = wind_turn(cp, latitude, longitude, lat, lon, index)
     regions = [region_indices(cp, lat, lon, spec) for spec in getattr(args, "product_region", [])]
     if len({row[0] for row in regions}) != len(regions) or any(row[0] == "global" for row in regions):
         raise S2SError("product region names must be unique and cannot be global")
@@ -355,8 +375,13 @@ def build_products(value, state, args, env):
                         first = int(low * 24 / cadence)
                         samples = [cache[n] for n in range(first, at + 1)]
                         products = integrate_window(cp, samples, cadence, high - low)
-                        for field, plane in products.items():
-                            reduced[name][field].append(plane[index].reshape(shape))
+                        planes = {field: plane[index] for field, plane in products.items()}
+                        for level in WIND_LEVELS:
+                            u, v = f"u{level}", f"v{level}"
+                            if u in planes and v in planes:
+                                planes[u], planes[v] = turn(planes[u], planes[v])
+                        for field, plane in planes.items():
+                            reduced[name][field].append(plane.reshape(shape))
                 # Keep only endpoints needed by unfinished windows.
                 needed = [int(low * 24 / cadence) for _, low, high in product_windows if high > day]
                 floor = min(needed, default=at + 1)

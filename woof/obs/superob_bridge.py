@@ -39,7 +39,7 @@ from typing import Final
 import numpy as np
 
 #: The C ABI version this module speaks.
-SUPEROB_ABI: Final[int] = 1
+SUPEROB_ABI: Final[int] = 2
 
 #: Environment override for the library path, first rung of the ladder.
 SUPEROB_BRIDGE_ENV: Final[str] = "WOOF_SUPEROB_BRIDGE"
@@ -122,7 +122,7 @@ def resolve_superob_bridge() -> Path:
         if attempt or override or not fetch_on_demand("rw_superob"):
             break
     rendered = "\n  ".join(str(c) for c in library_candidates())
-    from woof import bridges
+    from woof import bridges, native_package
 
     separator = ";" if bridges.WINDOWS_SHELL else " &&"
     raise SuperobBridgeMissing(
@@ -130,8 +130,8 @@ def resolve_superob_bridge() -> Path:
         "superob stage does not fall back to numpy on its own: that is the "
         "Python data path the boundary law retired.  Searched:\n  "
         + rendered
-        + "\n  # stage it with the rest of the bundle:\n"
-        "  woof fetch-bridges\n"
+        + "\n  # stage it with the other native programs:\n"
+        f"  {native_package.stage_command('rw_superob')}\n"
         "  # or build it from a checkout:\n"
         f"  cd tools/rustwx{separator} cargo build --release -p rw-superob "
         f"--offline{separator} cd ../..\n"
@@ -375,7 +375,8 @@ def horizontal_window(lib: SuperobLibrary, grid, site, params
 
 VOLUME_OUTPUTS = (
     ("z_linear_sum", np.float64), ("z_count", np.int64),
-    ("z0_count", np.int64), ("z_max_dbz", np.float64),
+    ("z0_count", np.int64), ("z_below_count", np.int64),
+    ("z_max_dbz", np.float64),
     ("z_sumsq_dbz", np.float64), ("z_sum_dbz", np.float64),
     ("vr_sum", np.float64), ("vr_sumsq", np.float64),
     ("vr_count", np.int64), ("vr_min", np.float64), ("vr_max", np.float64),
@@ -410,7 +411,11 @@ def superob_volume(lib: SuperobLibrary, volume, grid, params, *,
                 "gate_size_m": f(moment.gate_size_m),
                 "data": table.read(data, np.float64),
             }
-            if clear_air_from_censor and moment.censor is not None:
+            if moment.censor is not None and (clear_air_from_censor
+                                              or product == "REF"):
+                # Always, for reflectivity: a cell's mean counts the gates
+                # the radar found empty whether or not they are read as
+                # clear air.
                 entry["censor"] = table.read(moment.censor, np.uint8)
             if product == "VEL" and position in dealiased:
                 velocity, resolved = dealiased[position]
@@ -454,7 +459,8 @@ def superob_volume(lib: SuperobLibrary, volume, grid, params, *,
 
 MERGE_INPUTS = (
     ("z_linear_sum", np.float64), ("z_count", np.int64),
-    ("z0_count", np.int64), ("z_sum_dbz", np.float64),
+    ("z0_count", np.int64), ("z_below_count", np.int64),
+    ("z_sum_dbz", np.float64),
     ("z_sumsq_dbz", np.float64), ("z_max_dbz", np.float64),
     ("vr_sum", np.float64), ("vr_sumsq", np.float64),
     ("vr_count", np.int64), ("beam_east", np.float64),

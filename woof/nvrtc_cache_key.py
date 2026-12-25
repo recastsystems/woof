@@ -93,7 +93,19 @@ def compile_program(source: str, options, *, name: str = "unit.cu",
     options = [str(option) for option in tuple(options or ())]
     program = nvrtc.createProgram(keyed_source(source, options), name, [], [])
     try:
-        nvrtc.compileProgram(program, options)
+        try:
+            nvrtc.compileProgram(program, options)
+        except Exception as error:
+            # NVRTC's error carries only its status; the program's log names the line that does not compile.  It
+            # goes on the error as a note, so a caller that reports why a unit does not compile can show it.
+            log = getattr(nvrtc, "getProgramLog", None)
+            try:
+                said = log(program) if log is not None else ""
+            except Exception:  # noqa: BLE001 - the compile error is the one to raise
+                said = ""
+            if said:
+                error.add_note(said if isinstance(said, str) else bytes(said).decode("utf-8", "replace"))
+            raise
         blob = (nvrtc.getPTX(program) if target == "ptx"
                 else nvrtc.getCUBIN(program))
     finally:

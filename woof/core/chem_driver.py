@@ -8,7 +8,7 @@ so tiles and nests reach it through that step with no extra wiring.
 Inside the step the order is WRF's (``chem/chem_driver.F``): emissions with
 plume rise (:818), optics on radiation steps (:926), deposition velocities
 and vertical mixing with deposition as its lower boundary (:1049), settling,
-the (GOCART sulfur) mechanism (:1242), aerosol aging (:1577), large-scale wet
+convective transport (:1155), the (GOCART sulfur) mechanism (:1242), aerosol aging (:1577), large-scale wet
 removal (:1620/:1689), then the Thompson coupling (a WOOF-ArWen addition, DESIGN
 6.7).  :data:`CHEM_STEP_ORDER` is that order as process keys; a process runs
 when an active row names it, and decides its own cadence (``chemdt``,
@@ -38,6 +38,7 @@ import cupy as cp
 import numpy as np
 
 from woof.core import constants as c
+from woof.core.domain_step import domain_itimestep
 from woof.core.chem_context import (
     CHEM_STEP_ORDER, LEDGER_BUCKETS, ChemClock, ChemContext, chem_processes,
 )
@@ -182,7 +183,7 @@ def chem_pre_transport(state, cfg, dt: float) -> None:
     if not early:
         return
     if getattr(chem, "externally_managed_ledger", False):
-        ktau = int(round(state.elapsed_seconds / float(cfg.dt))) + 1
+        ktau = domain_itimestep(state, cfg.dt)
         ctx = _context(state, cfg, ktau)
         ctx.prep.refresh(state)
         _initialize_processes(ctx, processes)
@@ -196,7 +197,7 @@ def chem_pre_transport(state, cfg, dt: float) -> None:
     current = getattr(state, ledger_attr("current"))
     mass = _masses(state, cfg, rows, chem.fields(state), state.mup)
     getattr(state, ledger_attr("transport"))[...] += mass - current
-    ktau = int(round(state.elapsed_seconds / float(cfg.dt))) + 1
+    ktau = domain_itimestep(state, cfg.dt)
     ctx = _context(state, cfg, ktau)
     ctx.prep.refresh(state)
     _initialize_processes(ctx, processes)
@@ -230,7 +231,7 @@ def chem_step(state, cfg, dt: float) -> None:
                 refresh(state)
         return
     rows = chem.transported
-    ktau = int(round(state.elapsed_seconds / float(cfg.dt))) + 1
+    ktau = domain_itimestep(state, cfg.dt)
     fields = chem.fields(state)
     mass = _masses(state, cfg, rows, fields, state.mup)
     if external:

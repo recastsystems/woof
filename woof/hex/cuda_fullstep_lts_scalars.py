@@ -718,14 +718,17 @@ class _ClassScalars:
         self.vertical = None
         if self.has_coarse_side and owner.packets:
             count = int(klass.coarse_edge.size)
+            from .fullstep_lts_scalar_substep import packet_share
+
+            share, reflux_coef = packet_share(klass.exchanger.scalar_part, reg_scalar, klass.reflux_coef)
             owner.run("lts_packet_apply", ntr * nlev * count, (
                 i32(ntr), i32(nlev), i32(count), i32(nedges), i32(owner.nslots),
-                klass.coarse_edge, klass.coarse_slot, reg_scalar, upwind, residual))
+                klass.coarse_edge, klass.coarse_slot, share, upwind, residual))
             if owner.guard:
                 owner.run("lts_donor_guard", ntr * self.rows, (
                     i32(ntr), i32(nlev), i32(self.rows), i32(klass.reflux_width), i32(ncells),
                     i32(nedges), i32(owner.nslots), i32(max_edges), dt,
-                    klass.reflux_cell, klass.reflux_slot, klass.reflux_coef, reg_scalar,
+                    klass.reflux_cell, klass.reflux_slot, reflux_coef, reg_scalar,
                     owner.active.reg_mass_fine,
                     counts, edges, signs, inverse_area, self.packet_edge,
                     source_old, rho_old, ww, rdzw, upwind, residual, mass, vertical_residual,

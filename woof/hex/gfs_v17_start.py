@@ -114,16 +114,15 @@ def receipt_grid(receipt: dict) -> Path | None:
 
 
 def orography_files(grid: Path, mesh_name: str | None = None) -> list[Path]:
-    """The mesh's orographic statistics the GFS v17 drag reads: MPAS PR #1408's (var2d con oa ol + elvmax, the
-    drag's blocking height) and the GSL generator's ls/ss sets.  Both are built from the 30" terrain once per mesh.
+    """The mesh's orographic statistics the GFS v17 drag reads: the GSL generator's ls/ss sets and the cell's own
+    highest terrain (elvmax, the drag's blocking height), built from the 30" terrain once per mesh: one file, or two
+    where the ls/ss sets are a published file (woof.hex.ugwp_oro.cell_maximum_for).
 
     THE BREAKAGE THIS PREVENTS: without them the GFS v17 GSL drag would run on zero statistics (no blocking below
     elvmax, no small-scale or form drag) and look like a drag run while carrying none."""
-    from . import kim_gwd_static
-    from .ugwp_oro import default_path, ensure, statistics_for
+    from .ugwp_oro import cell_maximum_for, default_path, ensure, statistics_for
     grid = Path(grid)
     mesh = grid.name.split(".grid.nc")[0]
-    kim = kim_gwd_static.ensure(grid)
     # Chosen by the mesh identity each file records (woof.hex.ugwp_oro.statistics_for), never by name or time stamp.
     # The forecast's own mesh name first (the file its forecast door reads beside the grid), then the grid's.
     names = tuple(dict.fromkeys(n for n in (mesh_name, mesh, f"hex-{mesh}-native") if n))
@@ -131,7 +130,7 @@ def orography_files(grid: Path, mesh_name: str | None = None) -> list[Path]:
     if oro is None:
         oro = default_path(grid, mesh)
         ensure(grid, oro)
-    return [Path(kim), oro]
+    return list(dict.fromkeys((Path(oro), cell_maximum_for(grid, oro))))
 
 
 #: Tries of each analysis-ozone request (the index and every O3MR byte range) before the start stops, and the
@@ -343,8 +342,12 @@ def stage_gfs_v17_fix_files(date_str: str, *, log=None) -> list[Path]:
     y, m, d, h = _parse_cycle_ymd_h(date_str)
     from woof.core import gfs_radiation_fix as grf
     n1, n2 = grf.merra2_months_for_date(y, m, d, h)
-    say(f"gfs_v17 fix files: ensuring 19 radiation/photochem tables + MERRA-2 months ({n1:02d}, {n2:02d}) "
-        f"in {grf.default_gfs_v17_cache_dir()}")
+    # THE BREAKAGE THIS ENDS (woof hex 0.7.13): the first gfs_v17 forecast fetched the two aerosol files of the start's
+    # months, 1.0 GB each, one after the other over one connection, and said neither their size nor how far it was.
+    from . import table_store
+    if not table_store.fetch_gfs_v17(y, (n1, n2), log=say):
+        say(f"gfs_v17 tables: checking the radiation, photochemistry and aerosol (months {n1:02d} and {n2:02d}) tables in "
+            f"{grf.default_gfs_v17_cache_dir()}")
     # THE BREAKAGE THIS PREVENTS (woof hex 0.7.6 release doors, 8 Dec 2026): a plain `woof hex global --source gfs`
     # run (gfs_v17, the default) stopped in its static step with "TimeoutError: The read operation timed out" while
     # the engine fetched the cycle's two MERRA-2 months (2 x 1.02 GB) into an empty cache; each file was tried once.
@@ -675,6 +678,22 @@ def apply_run_surface(start: Path, surface: Path, table_path: Path, month: int) 
             "not_in_the_frame": "the ocean's warm layer and cool skin, canopy water and liquid soil water under frozen ground"}
 
 
+def missing_analysis(init, physics) -> str | None:
+    """Why the gfs_v17 start cannot be made from ``init`` as its folder stands, or None. The question
+    :func:`prepare_gfs_v17_init` asks first, for a preflight to ask before a card is taken.
+
+    THE BREAKAGE THIS PREVENTS (0.7.15): an init whose folder has no ``init-source-receipt.json`` passed the preflight
+    with no problems, and the run stopped on that file once it had its card."""
+    if not is_gfs_v17(physics) or not Path(init).is_file():
+        return None
+    try:
+        if _is_passthrough(init_source(init)):
+            analysis_sources(init)
+    except ValueError as error:
+        return str(error)
+    return None
+
+
 def prepare_gfs_v17_init(init, destination, physics, start_time, *, engine_python=None, ordinary=None, mesh=None):
     init, destination = Path(init), Path(destination)
     if destination.exists():
@@ -710,7 +729,9 @@ def prepare_gfs_v17_init(init, destination, physics, start_time, *, engine_pytho
         raise ValueError("the gfs_v17 start needs the mesh's orographic statistics; the init receipt names no --grid")
     oro_paths = orography_files(sources["grid"], mesh)
     tile_paths = soil_color_tiles()
-    argv = [engine_python or sys.executable, "-m", "woof.gfs_v17_start", "--init", str(init), "--out", str(start),
+    program = (["-m", "woof.hex.cuda_backend.packed_engine", "woof.gfs_v17_start"] if engine_python is None
+               else ["-m", "woof.gfs_v17_start"])   # another interpreter may have no hex
+    argv = [engine_python or sys.executable, *program, "--init", str(init), "--out", str(start),
             "--sfcanl", str(sfcanl), *ozone_argv,
             "--met-intermediate", str(met_intermediate), "--date", date, "--noahmp-table", str(table),
             "--receipt", str(receipt_path)]

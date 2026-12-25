@@ -11,7 +11,7 @@ NOAA metadata terms.
 
 The analysis decides the lake's ice as well as its temperature:
 
-* **Lake model off (`sf_lake_physics = 0`, the default).** A lake cell whose ice
+* **Lake model off (`sf_lake_physics = 0`).** A lake cell whose ice
   fraction is at or above the sea-ice threshold (0.5; 0.02 with
   `fractional_seaice = 1`) runs as ice: the ice land use and soil class, `XLAND`
   and `LANDMASK` 1, and the ice temperature column real.exe gives a sea-ice cell
@@ -22,7 +22,7 @@ The analysis decides the lake's ice as well as its temperature:
   threshold runs as open water at the analysis's water temperature, also where
   the input had ice. A lake cell the analysis does not cover keeps the input's
   ice and temperature.
-* **Lake model on (`sf_lake_physics = 1`).** The fraction and the temperature
+* **Lake model on (`sf_lake_physics = 1`, the HRRR suite's default).** The fraction and the temperature
   start the lake columns, which hold the ice, and the land model sees water.
 
 `SEAICE` in the history is what the physics ran: 1 on a lake that runs as ice

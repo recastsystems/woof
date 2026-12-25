@@ -71,6 +71,15 @@ def test_sampling_outside_the_grid_is_a_refusal_not_a_clamp():
 # --------------------------------------------------------------------------
 
 
+def test_the_screen_keeps_the_reports_of_a_cold_wave():
+    """-46 C with a dewpoint of -49 C is what Alberta's airports reported on 13 January 2024."""
+    def report(**values):
+        return StationReport(station_id="S", valid_time="2024-01-13T12:00:00", values=values)
+
+    assert screen_report(report(temperature_2m=227.0, dewpoint_2m=224.0, wind_speed_10m=1.0)) == ()
+    assert screen_report(report(temperature_2m=150.0)) == ("temperature_2m",)
+
+
 def test_the_gross_range_screen_fires_on_each_registered_bound():
     def report(**values):
         return StationReport(station_id="S", valid_time="2026-08-03T12:00:00",

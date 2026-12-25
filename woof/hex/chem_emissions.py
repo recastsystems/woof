@@ -180,6 +180,64 @@ def fetch(row, valid_time, destination):
     return receipt
 
 
+def _named(value):
+    """Every word a source row holds: the variables, coordinates and masks it reads are among them."""
+    if isinstance(value, dict):
+        return {word for item in value.values() for word in _named(item)}
+    if isinstance(value, (list, tuple)):
+        return {word for item in value for word in _named(item)}
+    return {value} if isinstance(value, str) else set()
+
+
+def classic_copy(path, words, destination):
+    """``path`` itself, or a classic-format copy of the variables ``words`` names (None: all) when it is HDF5.
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.13): the packaged decoder is linked with a classic-only netCDF, and the
+    public sources (RAVE, GEOS-FP, MERRA-2) are netCDF-4 files, so ``chem-sources prepare`` on a file its own ``fetch``
+    had written stopped at "NetCDF: Attempt to use feature that was not turned on when netCDF was built". The words are
+    copied as stored: no masking, no scale factor, no change of type or fill value."""
+    path, destination = Path(path), Path(destination)
+    with path.open("rb") as handle:
+        if handle.read(4) != b"\x89HDF":
+            return path
+    import netCDF4
+    from .netcdf_lock import NETCDF
+    with NETCDF, netCDF4.Dataset(str(path)) as source, netCDF4.Dataset(
+            str(destination), "w", format="NETCDF3_64BIT_DATA") as target:
+        source.set_auto_maskandscale(False)
+        target.set_auto_maskandscale(False)
+        target.setncatts({name: source.getncattr(name) for name in source.ncattrs()})
+        wanted = [name for name in source.variables if words is None or name in words]
+        wanted += [d for name in list(wanted) for d in source.variables[name].dimensions if d in source.variables]
+        for name in dict.fromkeys(wanted):
+            variable = source.variables[name]
+            if variable.dtype is str or variable.dtype.kind not in "iuf":
+                continue
+            for dimension in variable.dimensions:
+                if dimension not in target.dimensions:
+                    target.createDimension(dimension, len(source.dimensions[dimension]))
+            attributes = {key: variable.getncattr(key) for key in variable.ncattrs()}
+            fill = attributes.pop("_FillValue", None)
+            made = target.createVariable(name, variable.dtype, variable.dimensions, fill_value=fill)
+            made.set_auto_maskandscale(False)
+            made.setncatts(attributes)
+            made[...] = variable[...]
+    return destination
+
+
+def read_fields(path, wanted):
+    """The mapped fields ``wanted`` (name, units) of one prepared file, held to the units it declares."""
+    from woof.netcdf_bridge import Dataset
+    with Dataset(path) as dataset:
+        found = {}
+        for name, units in wanted:
+            variable = dataset.variables[name]
+            if variable.getncattr("units") != units:
+                raise ValueError(f"{path}: {name} is in {variable.getncattr('units')!r}, not {units!r}")
+            found[name] = variable[:]
+        return found
+
+
 def prepare(*, row, input, mesh, output, valid_time, time_index=0,
             pressure_file=None, humidity_input=None, pressure_variables=(), max_distance_m=200000,
             expected_species=(), threads=4, executable=None, map_output=None,
@@ -210,6 +268,17 @@ def prepare(*, row, input, mesh, output, valid_time, time_index=0,
                "time_index": time_index, "max_distance_m": max_distance_m,
                "pressure_variables": list(pressure_variables),
                "expected_species": list(expected_species), "mesh_sha256": hashes["mesh"]}
+    copies = []
+    words = _named(row) | set(pressure_variables)
+    for role in ("input", "mesh", "pressure_file", "humidity_input"):
+        if role in request:
+            # A mesh and a model state are read by fixed names, not the row's.
+            names = ({"latCell", "lonCell", "areaCell"} if role == "mesh" else None if role == "pressure_file"
+                     else words)
+            copy = classic_copy(paths[role], names, output.with_suffix(output.suffix + f".{role}.classic"))
+            if str(copy) != paths[role]:
+                copies.append(copy)
+                request[role] = str(copy.resolve())
     if map_output:
         request.update(map_output=str(Path(map_output).resolve()), map_spacing_deg=map_spacing_deg, map_bounds=list(map_bounds))
     request_path.write_text(json.dumps(request, indent=2)+"\n")
@@ -217,7 +286,11 @@ def prepare(*, row, input, mesh, output, valid_time, time_index=0,
     command = [executable or binary(), str(request_path.resolve())]
     started = time.monotonic()
     # One process per source frame, bounded CPU parallelism, no Python data path.
-    result = subprocess.run(command, env=env, text=True, capture_output=True)
+    try:
+        result = subprocess.run(command, env=env, text=True, capture_output=True)
+    finally:
+        for copy in copies:
+            copy.unlink(missing_ok=True)
     log = output.with_suffix(output.suffix + ".log")
     log.write_text(result.stdout + result.stderr)
     if result.returncode:
@@ -228,6 +301,7 @@ def prepare(*, row, input, mesh, output, valid_time, time_index=0,
             _discard(map_output)
         raise RuntimeError(f"chemistry source decode failed ({result.returncode}); see {log}: {result.stderr.strip()}")
     record = json.loads(receipt.read_text())
+    record.update({key: value for key, value in paths.items() if key in record})
     record.update({"command": command, "decoder_sha256":digest(command[0]),
                    "orchestrator_sha256":digest(__file__), "input_sha256": hashes,
                    "source_row_sha256": hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest(),
@@ -281,7 +355,8 @@ def attach(backend, host):
         boundary_cells = cp.flatnonzero(rings > N_RELAX_ZONE)
         if boundary_cells.size == 0:
             raise ValueError("regional chemistry has no declared specified boundary cells")
-    names = [s.name for s in runtime.species]
+    # a tracer released at points (woof.hex.point_release) has no frames of its own
+    names = [s.name for s in runtime.species if s.name not in getattr(runtime, "released", ())]
     base = Path(runtime.path).parent
 
     def path(entry):

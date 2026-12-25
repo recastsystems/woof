@@ -1,5 +1,7 @@
 import copy
 import json
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -97,18 +99,20 @@ def test_forecast_stage_leaves_destination_creation_to_driver(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize(("stage", "skip", "expected"), [
-    ("all", [], ["prepare", "forecast", "products", "score"]),
-    ("all", ["products"], ["prepare", "forecast", "score"]),
-    ("all", ["prepare", "products"], ["forecast", "score"]),
+    ("all", [], ["prepare", "forecast", "products"]),
+    ("all", ["products"], ["prepare", "forecast"]),
+    ("all", ["prepare", "products"], ["forecast"]),
     ("forecast", [], ["forecast"]),
     ("products", ["products"], []),
+    ("score", [], ["score"]),
+    ("all --score", [], ["prepare", "forecast", "products", "score"]),
+    ("all --score", ["score"], ["prepare", "forecast", "products"]),
 ])
 def test_country_dispatches_selected_stages_with_global_status(tmp_path, monkeypatch, stage, skip, expected):
-    monkeypatch.setattr("woof.hex.observation_scorecard.door_scorecard", lambda *a, **k: {"note": "queued", "status": "QUEUED"})
     from woof.hex import country_door
     args = arguments(tmp_path)
-    assert args.stage == "all"
-    args.stage, args.skip = stage, skip
+    assert args.stage == "all" and args.score is False
+    args.stage, args.skip, args.score = stage.split()[0], skip, "--score" in stage
     called = []
     def execute(name, args, value, status, *rest):
         called.append(name)
@@ -163,7 +167,7 @@ def test_country_skip_is_repeatable_and_rejects_unknown_stages(tmp_path):
 
 
 @pytest.mark.parametrize("verified", [False, True])
-def test_country_score_queues_or_reuses_a_measured_card(tmp_path, monkeypatch, verified):
+def test_country_score_stage_takes_the_door_scorecards_answer(tmp_path, monkeypatch, verified):
     from woof.hex import cli, country_door, observation_scorecard
     args = arguments(tmp_path)
     args.stage = "score"
@@ -174,13 +178,13 @@ def test_country_score_queues_or_reuses_a_measured_card(tmp_path, monkeypatch, v
     monkeypatch.setattr(cli, "run_stage", blocking)
     state = "PARTIALLY_MEASURED" if verified else "QUEUED"
     monkeypatch.setattr(observation_scorecard, "door_scorecard",
-                        lambda *args: {"status": state, "note": "CPU scoring"})
+                        lambda *args, **said: {"status": state, "note": "CPU scoring"})
     assert country_door.run_country(args) == 0
     receipt = json.loads((args.work_dir / "country-receipt.json").read_text())
     assert receipt["stages"]["score"]["status"] == state
 
 
-def test_country_default_prepares_before_forecast_and_joins_one_scorer(tmp_path, monkeypatch):
+def test_country_default_prepares_before_forecast_and_scores_nothing(tmp_path, monkeypatch):
     from woof.hex import cli, country_door, mesh_rows, observation_scorecard
     args = arguments(tmp_path)
     args.grid, args.static, args.init = [tmp_path / name for name in ("grid.nc", "static.nc", "init.nc")]
@@ -200,8 +204,7 @@ def test_country_default_prepares_before_forecast_and_joins_one_scorer(tmp_path,
     monkeypatch.setattr(cli, "main", door)
     # composing doors run the forecast through cli.run_stage (a child process); same stand-in
     monkeypatch.setattr(cli, "run_stage", lambda argv, env=None, _door=(door): _door(list(argv)))
-    monkeypatch.setattr(observation_scorecard, "completed_scorecard", lambda *args: None)
-    monkeypatch.setattr(observation_scorecard, "join_automatic_scorer", lambda *args: {"note": "joined once", "status": "PARTIALLY_MEASURED"})
+    monkeypatch.setattr(observation_scorecard, "door_scorecard", lambda *a, **k: pytest.fail("scored without --score"))
     assert country_door.run_country(args) == 0
     assert stages == ["init-source", "forecast", "products"]
 
@@ -295,7 +298,7 @@ def test_region_maps_stream_while_the_forecast_runs_and_the_full_pass_skips_them
     assert look["forecast"] == tmp_path / "run" / "forecast"
     assert look["grid"] == forecast[forecast.index("--grid") + 1] and look["case"] == case
     assert look["start_time"] == "2025-11-03_00:00:00"
-    assert "--region" in look["extra"] and "--no-points" in look["extra"] and "--points" not in look["extra"]
+    assert "--region" in look["extra"] and "--no-points" not in look["extra"]
     assert commands[1][-2:] == ["--live-frames", str(tmp_path / "run" / "live-frames.json")]
     # No products stage: no first look (nothing would replace its pictures).
     looks.clear()
@@ -316,29 +319,162 @@ def test_an_mpas_v842_suite_region_takes_the_plain_parent_init(tmp_path, monkeyp
     assert country_door._suite_parent_init(value, tmp_path / "init.nc", {"id": "m", "fine_dx_m": 30000.0}) is None
 
 
-def test_a_blended_start_is_refused_as_a_region_source_with_the_route_that_works(tmp_path):
-    """A blend row has no first guess or boundary cadence of its own: the region door says so and names the route,
-    with and without a boundary source (the second ended in a KeyError before)."""
-    base = ["country", "--point", "36.0,-96.0", "--radius-km", "700", "--fine-dx-m", "7500", "--source", "hrrr-gfs",
-            "--cycle", "2026-11-15T12", "--hours", "3", "--work-dir", str(tmp_path / "work"), "--stage", "plan"]
-    for extra in ([], ["--boundary-source", "gfs"]):
-        with pytest.raises(MpasPortError) as refused:
-            plan(build_parser().parse_args(base + extra))
-        words = str(refused.value)
-        assert "hrrr-gfs is a blended start (hrrr inside, gfs-rrfs outside)" in words
-        assert "init-source --source hrrr-gfs --cycle 2026-11-15T12" in words and "--outside-init" in words
-        assert "Nothing was built" in words
-    assert not (tmp_path / "work").exists()
+def _blend_plan(tmp_path, source, *extra):
+    return plan(build_parser().parse_args([
+        "country", "--point", "36.0,-96.0", "--radius-km", "700", "--fine-dx-m", "7500", "--source", source,
+        "--cycle", "2026-11-15T12", "--hours", "3", "--work-dir", str(tmp_path / "work"), "--stage", "plan", *extra]))
+
+
+@pytest.mark.parametrize("extra", [(), ("--boundary-source", "gfs"), ("--forecast-arg=--physics-suite=hrrrv5",)])
+def test_a_blended_start_runs_its_outside_row_and_lays_the_inside_over_it(tmp_path, extra):
+    """THE BREAKAGE THIS PREVENTS (to 0.7.13): `country --source hrrr-gfs` refused, and named two hand-built steps."""
+    value = _blend_plan(tmp_path, "hrrr-gfs", *extra)
+    assert value["blend"] == {"source": "hrrr-gfs", "member": None, "outside_member": None}
+    assert value["row"]["init_source"] == "gfs-rrfs"
+    init = value["commands"]["init"]
+    assert init[init.index("--source") + 1] == "gfs-rrfs"
+    assert value["boundary_source"] == ("gfs" if "--boundary-source" in extra else "gfs-rrfs")
+    assert ("producer_init" in value["commands"]) == any("hrrrv5" in word for word in extra)
+
+
+def test_the_country_blend_replaces_the_region_start_in_place(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from woof.hex import cli, country_door
+
+    value = _blend_plan(tmp_path, "hrrr-gfs")
+    start = Path(value["paths"]["init"])
+    start.parent.mkdir(parents=True, exist_ok=True)
+    start.write_text("gfs")
+    seen = []
+
+    def main(argv):
+        seen.append(argv)
+        out = Path(argv[argv.index("--out-dir") + 1])
+        out.mkdir(parents=True)
+        (out / "init.nc").write_text("blended over " + Path(argv[argv.index("--outside-init") + 1]).read_text())
+        return 0
+
+    monkeypatch.setattr(cli, "main", main)
+    args = SimpleNamespace(work_dir=tmp_path / "work", cycle="2026-11-15T12", lead_hours=2, endpoint_workers=4,
+                           geog=tmp_path / "geog")
+    out = country_door._blend_start(args, value, SimpleNamespace(note=lambda text: None))
+    assert out["returncode"] == 0 and start.read_text() == "blended over gfs"
+    argv = seen[0]
+    assert argv[:3] == ["init-source", "--source", "hrrr-gfs"] and argv[argv.index("--lead-hours") + 1] == "2"
+    assert argv[argv.index("--grid") + 1] == str(tmp_path / "work" / "mesh.grid.nc")
+    assert "--physics-suite" not in argv and "--member" not in argv
+
+
+def test_a_blend_with_an_ensemble_inside_takes_a_member_for_each_half():
+    """THE BREAKAGE THIS PREVENTS (to 0.7.13): `regional --source refs-gfs --member 3` refused."""
+    from woof.hex.regional_door import RegionalRefusal, blend_halves, resolve_regional_source
+
+    refs_gfs, refs_gefs = (resolve_regional_source(name)[1] for name in ("refs-gfs", "refs-gefs"))
+    outside, inside_member, own = blend_halves(refs_gfs, "3")
+    assert (outside["id"], inside_member, own) == ("gfs", 3, None)
+    outside, inside_member, own = blend_halves(refs_gefs, "3", "5")
+    assert (outside["id"], inside_member, own) == ("gefs", 3, "5")
+    with pytest.raises(RegionalRefusal, match="--outside-member names gefs's"):
+        blend_halves(refs_gefs, "3")
+    with pytest.raises(RegionalRefusal, match="name its member with --member"):
+        blend_halves(refs_gfs, None)
+    with pytest.raises(RegionalRefusal):
+        blend_halves(refs_gfs, "99")
+    outside, inside_member, own = blend_halves(resolve_regional_source("hrrr-gefs")[1], "5")
+    assert (outside["id"], inside_member, own) == ("gefs", None, "5")
 
 
 def test_a_named_profile_reaches_the_cold_init(tmp_path):
     """THE BREAKAGE (2026-11-15): --forecast-arg=--physics-profile=hrrr-like prepared an init with no aerosol
     fields and the forecast refused at its start; the profile's init row was never asked for."""
-    plain = plan(arguments(tmp_path))["commands"]["init"]
-    assert "--physics-profile" not in plain
+    exact = arguments(tmp_path)
+    exact.forecast_arg = ["--physics-mode=exact"]
+    assert "--physics-profile" not in plan(exact)["commands"]["init"]
     args = arguments(tmp_path)
     args.forecast_arg = ["--physics-profile=hrrr-like"]
     value = plan(args)
     init = value["commands"]["init"]
     assert init[init.index("--physics-profile") + 1] == "hrrr-like"
     assert "--physics-profile=hrrr-like" in value["commands"]["forecast"]
+
+
+@pytest.mark.parametrize("suite,layers", [("rrfs_v2_dev", 9), ("convection_permitting", 4)])
+def test_a_regions_rows_say_what_its_start_holds(tmp_path, monkeypatch, suite, layers):
+    """THE BREAKAGE (22 Dec 2026, a 12 km region from GFS on rrfs_v2_dev): the region's mesh rows said four soil levels
+    whatever its start held, so the forecast door refused every such region after its preparation. The door's own steps,
+    with the programs that need a mesh replaced; the cut leaves a start on the suite's levels, as rw_mpas_cull does."""
+    from argparse import Namespace
+    from dataclasses import MISSING, fields, replace
+
+    from netCDF4 import Dataset
+
+    from woof.hex import cli, country_door, engines, mesh_point, mesh_rows, prep_store, ugwp_oro
+    (tmp_path / "geog").mkdir()
+    (tmp_path / "run").mkdir()
+    value = plan(build_parser().parse_args([
+        "country", "--point", "34.0,-77.0", "--radius-km", "600", "--fine-dx-m", "12000", "--source", "gfs", "--cycle",
+        "2026-12-20T00", "--hours", "2", "--geog", str(tmp_path / "geog"), "--work-dir", str(tmp_path / "run"),
+        f"--forecast-arg=--physics-suite={suite}"]))
+    init = value["commands"]["init"]
+    assert (init[init.index("--physics-suite") + 1] if "--physics-suite" in init else None) == (suite if layers == 9 else None)
+
+    class Prepared(Exception):
+        pass
+
+    class Source:
+        class future:
+            def result():
+                raise Prepared
+
+        def wait(self, when):
+            pass
+
+    def main(argv):
+        if argv[0] == value["commands"]["cull"][0]:
+            with Dataset(tmp_path / "run" / "mesh.init.nc", "w", format="NETCDF3_64BIT_OFFSET") as start:
+                start.createDimension("nVertLevels", 55)
+                start.createDimension("nSoilLevels", layers)
+        return 0
+
+    def row(name, **_):
+        made = {f.name: None for f in fields(mesh_rows.MeshRow) if f.default is MISSING and f.default_factory is MISSING}
+        made.update(name=name, kind="generated-global", n_cells=10, n_edges=30, n_levels=55, n_interfaces=56, n_soil_levels=4,
+                    nominal_dx_m=12000.0, dt_seconds=60.0, admission={})
+        return mesh_rows.MeshRow(**made)
+    kept = []
+    monkeypatch.setattr(cli, "main", main)
+    monkeypatch.setattr(prep_store, "run_or_fetch", lambda *a, **k: None)
+    monkeypatch.setattr(engines, "resolve", lambda spec, *a, **k: spec.name)
+    monkeypatch.setattr(mesh_point, "admit_pair", lambda *a, **k: {})
+    monkeypatch.setattr(ugwp_oro, "prepare_for_forecast", lambda *a, **k: None)
+    monkeypatch.setattr(country_door, "_suite_parent_init", lambda *a: None)
+    monkeypatch.setattr(mesh_rows, "describe_generated", row)
+    monkeypatch.setattr(mesh_rows, "describe_cull", lambda name, parent, **_: replace(parent, name=name))
+    monkeypatch.setattr(mesh_rows, "write_rows", lambda path, rows: (Path(path).write_text("{}"), kept.append(list(rows))))
+    monkeypatch.setattr(mesh_rows, "read_rows", lambda path: kept[-1])
+    with pytest.raises(Prepared):
+        country_door._prepare_region_stages(Namespace(work_dir=tmp_path / "run", geog=None, endpoint_workers=1), value,
+                                            Namespace(note=lambda text: None), Source())
+    assert [(r.n_levels, r.n_soil_levels) for r in kept[-1]] == [(55, layers), (55, layers)]
+
+
+@pytest.mark.parametrize("extra", [(), ("--forecast-arg=--physics-suite=hrrrv5",)])
+def test_a_blends_outside_half_starts_from_the_boundary_cycle(tmp_path, monkeypatch, extra):
+    """The breakage: `country --source hrrr-gfs` at 21Z with GFS 18Z edges asked GFS for a 21Z run for its start."""
+    from woof.hex import country_door, regional_door
+    words = ["country", "--point", "36.0,-96.0", "--radius-km", "700", "--fine-dx-m", "7500", "--source", "hrrr-gfs", "--cycle",
+             "2026-11-15T21", "--hours", "3", "--work-dir", str(tmp_path / "work"), "--stage", "plan", *extra]
+    with pytest.raises(MpasPortError, match="--boundary-cycle 2026-11-15T18"):
+        plan(build_parser().parse_args(words))
+    args = build_parser().parse_args([*words, "--boundary-cycle", "2026-11-15T18"])
+    value = plan(args)
+    init = value["commands"]["init"]
+    assert init[init.index("--cycle") + 1] == "2026-11-15T18" and init[init.index("--lead-hours") + 1] == "3"
+    assert (value["cycle"], value["lead_hours"], value["start_time"]) == ("2026-11-15T18", 3, "2026-11-15_21:00:00")
+    assert not value["split_boundary"] and value["boundary_lead_hours"] == 3
+    seen = {}
+    monkeypatch.setattr(regional_door, "blend_over_start", lambda *a, **k: seen.update(k))
+    args.endpoint_workers = 1
+    country_door._blend_start(args, value, SimpleNamespace(note=None))
+    assert (seen["cycle"], seen["lead"]) == ("2026-11-15T21", 0)

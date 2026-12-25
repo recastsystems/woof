@@ -18,7 +18,7 @@ pub fn split_products(spec:&str) -> (String,Vec<String>) {
         if PRODUCTS.iter().any(|row|row.0==token) {fire.push(token.to_string());}
         else {
             remaining.push(token);
-            if matches!(token,"all"|"direct") {fire.extend(PRODUCTS.iter().map(|p|p.0.to_string()));}
+            if matches!(token,"all"|"direct"|"standard") {fire.extend(PRODUCTS.iter().map(|p|p.0.to_string()));}
         }
     }
     fire.sort();fire.dedup();(remaining.join(","),fire)

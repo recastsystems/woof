@@ -13,9 +13,9 @@
     "nx": 1799,
     "ny": 1059,
     "levels": 50,
-    "earth_radius_m": 6371229.0,
+    "earth_radius_m": 6370000.0,
     "spacing_deg": 0.027,
-    "earth_radius_provenance": "GRIB2 shape of the earth 6 (6,371,229 m sphere) in every HRRR record; the same constant gpuwm.ingest.hrrr.HRRR_EARTH_RADIUS_M scales the native route's spacing onto WPS's sphere. spacing_deg only rounds the request area."
+    "earth_radius_provenance": "HRRR's cells lie on WPS's 6,370 km sphere, where the model integrates (gpuwm.ingest.hrrr.hrrr_source_grid); the records' header names shape of the earth 6 (6,371,229 m). spacing_deg only rounds the request area."
   },
   "vertical": {
     "kind": "pressure_field",

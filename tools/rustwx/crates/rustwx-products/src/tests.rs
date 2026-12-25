@@ -26,6 +26,7 @@ const PRODUCT_MODULE_SURFACE: &[(&str, ProductModuleSurfaceKind)] = &[
     // so it is classified stable rather than internal.
     ("geographic_overlays", StablePublic),
     ("gridded", CompatibilityPublic),
+    ("heat_and_cold", InternalCandidatePublic),
     ("heavy", OperationalPublic),
     ("hrrr", LegacyPublic),
     ("named_geometry", StablePublic),
@@ -42,6 +43,7 @@ const PRODUCT_MODULE_SURFACE: &[(&str, ProductModuleSurfaceKind)] = &[
     ("shared_context", StablePublic),
     ("source", CompatibilityPublic),
     ("spec", CompatibilityPublic),
+    ("standard_maps", InternalCandidatePublic),
     ("thermo_native", ProofResearchPublic),
     // Shared pressure/height diagnostic rows (189e1776dc6): rw_wrfbatch reads
     // vertical::ROWS and Operator to select and derive them.

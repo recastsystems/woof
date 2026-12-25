@@ -7,11 +7,9 @@ would be silently incomplete.  No CuPy import: the CPU tests read it.
 """
 from __future__ import annotations
 
-import sys
-
 __all__ = ["SUITE", "NO_DERIVATIVE", "GFS_V17_WORDS", "GFS_V17_VALUES", "GFS_V17_COVERED_WORDS", "gfs_v17_covered_words", "refuse_gfs_v17_words", "RefusedOption", "check_config", "check_state", "option_value",
            "kernel_feature", "no_handler_message", "RADIATION_CALL_PREFIX",
-           "HELD_RADIATION", "held_radiation_steps", "note_held_radiation", "refuse_held_radiation"]
+           "held_radiation_steps", "refuse_held_limiter_alone"]
 
 
 class RefusedOption(ValueError):
@@ -34,6 +32,8 @@ SUITE = {
     "specified": ((True,), "specified lateral boundaries"),
     "moist": ((True,), "moist run"),
     "moist_adv_opt": ((1,), "positive-definite moist advection"),
+    "scalar_adv_opt": ((0, 1), "ordinary or positive-definite advection of the number scalars"),
+    "momentum_adv_opt": ((1,), "standard momentum advection"),
     "rk_ord": ((3,), "third-order Runge-Kutta"),
 }
 
@@ -143,6 +143,22 @@ def refuse_gfs_v17_words(cfg, where="the regional adjoint", *, allow_covered_gfs
             raise RefusedOption(f"{word}={value!r} is not supported by {where}: {what} has no adjoint")
 
 
+def refuse_horizontal_orders(cfg, where="the regional adjoint") -> None:
+    """Refuse a horizontal advection order other than 5 for momentum or for scalars, theta and w.
+
+    THE BREAKAGE THIS PREVENTS: the forward compiles another order into its transport kernels under the same kernel
+    names, and the transpose of those kernels is written for the fifth order only, so the gradient came back wrong with
+    nothing said.  WENO transport (moist_adv_opt or scalar_adv_opt 3 and 4, momentum_adv_opt 3) is the same case and is
+    refused by the tables.
+    """
+    from woof.core.advection import scalar_horizontal_order
+    for option, value in (("h_mom_adv_order", int(getattr(cfg, "h_mom_adv_order", 5))),
+                          ("h_sca_adv_order", scalar_horizontal_order(cfg))):
+        if value != 5:
+            raise RefusedOption(f"{option}={value} is not supported by {where} "
+                                "(supported: 5: fifth-order horizontal advection)")
+
+
 def check_config(cfg) -> None:
     """Raise :class:`RefusedOption` naming the first option outside :data:`SUITE`.
 
@@ -161,6 +177,7 @@ def check_config(cfg) -> None:
             raise RefusedOption(
                 f"{option}={value!r} is not supported by the regional adjoint "
                 f"(supported: {', '.join(repr(a) for a in allowed)}: {what})" + (f": {why}" if why else ""))
+    refuse_horizontal_orders(cfg)
     refuse_gfs_v17_words(cfg)
     if getattr(cfg, "cloud_shadow_3d", 0):
         raise RefusedOption(
@@ -184,11 +201,6 @@ def check_state(state) -> None:
 #: The engine launches kernels named so only on a step that calls radiation (RTE+RRTMGP).
 RADIATION_CALL_PREFIX = "rrtmgp_"
 
-#: ``Adjoint(held_radiation=...)``: allow (the default since 3.0.11, with one log line) or refuse a window
-#: that holds radiation heating from a call made earlier in the same window.
-HELD_RADIATION = ("refuse", "allow")
-
-
 #: ``Adjoint(<switch>=...)`` for each name in ``HELD_SWITCHES``: ``"exact"`` (the default) differentiates
 #: the scheme as it runs; ``"held"`` holds it at its value along the recorded forward.  A held switch is an
 #: approximation of the derivative, opt-in and experimental (docs/adjoint.md, "Held switches"); the forward
@@ -206,8 +218,7 @@ HELD_SWITCHES = {
     "microphysics": ("Thompson microphysics: its change to the model fields over each call is held, so its "
                      "tangent is the identity on those fields, and every other output it writes is held at "
                      "its value"),
-    "radiation": ("RTE+RRTMGP: every output of a radiation call (the heating and fluxes) is held at its value; "
-                  "a window that calls radiation and then holds its heating is not refused when this is held"),
+    "radiation": "RTE+RRTMGP: every output of a radiation call (the heating and fluxes) is held at its value",
 }
 
 #: ``Adjoint(checkpoints=...)``: where the checkpoint schedule's stored states live: ``"card"`` (the
@@ -217,9 +228,38 @@ CHECKPOINTS = ("card", "host")
 #: Kernel-name prefixes each held scheme covers (the kernels its call launches).
 HELD_PREFIXES = {"microphysics": ("thompson_",), "radiation": ("rrtmgp_", "rls_")}
 
+def refuse_held_limiter_alone(held) -> None:
+    """Refuse ``limiters="held"`` unless ``microphysics="held"`` is asked for too.
+
+    THE BREAKAGE THIS PREVENTS: in a cell the positive-definite limiter limits, its exact renormalisation factor is
+    what makes the cell's own outflow leave nothing, whatever the start; held, it leaves the cell a tangent where the
+    forward leaves no mass, and Thompson's exact derivative at a near-zero mass multiplies that tangent without
+    bound.  Over 60 steps of ``storm32`` (double) the gradient reached 3.7e33 in ``qi`` and 3.0e26 in ``thp``, where
+    the exact one is at most 6.5e2 and 1.1e-3; over 15 minutes of ``storm192`` (``--held pbl_top,limiters``) it had
+    no finite value in single precision and reached 1e41 to 1e57 in double.  With microphysics held as well, the
+    held limiter moves the largest value of each field by under 2 per cent (``qi`` 1.06e2 against 1.07e2, ``thp``
+    0.811 against 0.812), so that pair runs; but held microphysics is no cure: over the same window the check read
+    a gradient with microphysics held (limiter held or not) at 0.02 of the forecast's change, and the exact one at
+    0.98.  So the message points to the exact limiter, never to holding microphysics.  The repair is in the held
+    limiter itself (a cell the factor empties keeps a zero tangent), in the hash-pinned
+    ``families/acoustic_adv/pd_advection_ad.py``.
+    """
+    held = tuple(held or ())
+    if "limiters" in held and "microphysics" not in held:
+        raise RefusedOption(
+            "limiters='held' needs microphysics='held' as well: with the limiter held and Thompson exact, the "
+            "tangent the held renormalisation factor leaves in cells the forward empties is multiplied by "
+            "Thompson's derivative at near-zero mass and the gradient grows without bound (storm32 over 60 steps: "
+            "3.7e33 in qi where the exact gradient is at most 6.5e2; docs/adjoint.md, 'Held switches'). Keep the "
+            "limiter exact (the default): over that window the exact gradient held (the forecast's J moved 0.98 "
+            "times what it predicted), and one with microphysics held read 0.02")
+
+
 def held_radiation_steps(called) -> list[int]:
     """Window steps (from 0) that reuse heating from a radiation call made at an earlier step of the window.
 
+    Reported in ``Adjoint.info["held_radiation_steps"]``; such a window runs like any other, its gradient carried
+    back through the held heating to the call that made it (docs/adjoint.md, "Held radiation").
     ``called[i]`` says whether window step ``i`` called radiation.  A step
     before the window's first call holds heating from before the window, which
     is not this case.
@@ -231,51 +271,6 @@ def held_radiation_steps(called) -> list[int]:
         elif seen:
             out.append(i)
     return out
-
-
-def refuse_held_radiation(called) -> None:
-    """Refuse a window in which radiation is called and its heating is then held across later steps.
-
-    Breakage it prevents: over such a window the gradient with respect to
-    geopotential (php) is off by a steady few per cent (about +3 % at 2 steps
-    and -4.5 % at 6 on ``storm32``, interior levels 1 to 12), most of it through
-    the boundary layer's (``ysu_column``) use of the held radiative heating; it
-    is not branch switching and its cause is not yet removed.  One step, a
-    window between radiation calls and radiation every step are right
-    (docs/adjoint.md, "Held radiation").
-    """
-    held = held_radiation_steps(called)
-    if held:
-        first_call = next(i for i, c in enumerate(called) if c)
-        raise RefusedOption(
-            f"this window calls radiation at its step {first_call + 1} and holds that heating at its step "
-            f"{held[0] + 1}: a window in which radiation is called and then held across later steps is not yet "
-            "supported by the regional adjoint (its gradient through the boundary layer's use of the held "
-            "heating is off by a few per cent; docs/adjoint.md, 'Held radiation'). Use a window that lies "
-            "between radiation calls (it may end on a call), or radiation every step (radt = 0)")
-
-
-_HELD_NOTED: list[bool] = []
-
-
-def note_held_radiation(called) -> None:
-    """One log line, once per process, for a window that calls radiation and then holds its heating.
-
-    What was measured (docs/adjoint.md, 'Held radiation'): on ``storm32`` the php
-    gradient over such a window read +3 % at 2 steps and -4.5 % at 6 on one card,
-    and 0.996 and 1.002 of the finite difference on a second card; which is right
-    is not resolved.  That is the size of tolerances the adjoint already ships with
-    (php within 3 %, mup within 4.2 % on real domains), so the window runs.
-    """
-    held = held_radiation_steps(called)
-    if not held or _HELD_NOTED:
-        return
-    _HELD_NOTED.append(True)
-    first_call = next(i for i, c in enumerate(called) if c)
-    print(f"woof adjoint: this window calls radiation at its step {first_call + 1} and holds that heating from "
-          f"its step {held[0] + 1}; over such windows the php gradient on storm32 read within a few per cent of "
-          "the finite difference (+3 % / -4.5 % on one card, 0.996 / 1.002 on another; docs/adjoint.md, "
-          "'Held radiation')", file=sys.stderr, flush=True)
 
 
 #: kernel -> the domain feature or option that makes the engine launch it (for the stop message)

@@ -20,11 +20,13 @@ sys.path.insert(0, str(ROOT))
 
 def catalog(output):
     from woof.core.kernels.no_ftz import module_recipe_no_ftz
+    from woof.fp32 import source_for
     from woof.kernel_aot import compiler_identity, effective_options, DIRECT_ROUTE
     from woof.kernel_pack import write
     rows = []
     for defines in ((), (("GPUWM_MSKF_NO_AEROSOL", 1),)):
         source, options = module_recipe_no_ftz("mskf", defines)
+        source = source_for(source, options)    # as the run compiles it: a pack row of the text as written never answers
         rows.append(dict(route=DIRECT_ROUTE, source=source,
                          options=list(effective_options(options)), filename="mskf.cu"))
     write(output, compiler_identity(), rows)

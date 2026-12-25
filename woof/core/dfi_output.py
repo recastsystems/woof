@@ -118,7 +118,7 @@ class DfiOutput:
         case = self.model._prepared_by_grid_id[node.cfg.grid_id]
         cfg = node.cfg.run
         frame = {name:cp.asnumpy(value) for name,value in fields.items()}
-        frame.update(_metadata_frame(node.grid,case.static_fields))
+        frame.update(_metadata_frame(node.grid,case.static_fields,cfg))
         frame.update(getattr(case,'wrf_file_grid',None) or {})
         attrs = _global_wrf_attrs(node.grid,self.start_time+timedelta(seconds=start_seconds),
             simulation_start_time=self.start_time,domain=node.cfg,

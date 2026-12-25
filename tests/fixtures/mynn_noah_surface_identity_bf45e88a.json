@@ -1,7 +1,14 @@
 {
-  "captured_at_commit": "7463651257943712fe5d6caf58ae00bda9debbba",
+  "captured_at_commit": "0d758591bc69533bf1a0e5c2f6de43ad082a1eaf",
   "card": "NVIDIA GeForce RTX 4090",
   "elapsed_seconds": 36.0,
-  "field_inventory_sha256": "9ef24b8d417eb5b6a3858d9f985572c3a5e931d812ab9eb6cb0cd05903d45303",
-  "sha256": "cabb0b09944ba28e82351d6f67d7a35b11c4dbb7d0dba83513f6b0028d4887ef"
+  "field_inventory_sha256": "ccb73370e11abf34f1661fe74bfc44d6ca7bb4ef6c33715d105cc916126f10f2",
+  "sha256": "2d301eaffa645c5a359ccb1703b6f52140a37d02ffb1053345f10e86e694ef0a",
+  "families": {
+    "12.0": {
+      "elapsed_seconds": 36.0,
+      "field_inventory_sha256": "ccb73370e11abf34f1661fe74bfc44d6ca7bb4ef6c33715d105cc916126f10f2",
+      "sha256": "401648c35491a8e396e2769547c178d468d7e8ca582ad29b35a7018137dff80b"
+    }
+  }
 }

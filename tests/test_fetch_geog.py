@@ -466,11 +466,11 @@ def test_single_dataset_pins_declare_no_children():
 def test_pins_are_real_digests_and_positive_sizes():
     for archive in geog_assets.GEOG_ARCHIVES:
         if archive.producer:
-            # Built, not downloaded: no tarball to pin; the size quoted is
-            # the network read and the producer must exist.
+            # In the package, not downloaded: no tarball to pin, nothing in
+            # the size quoted, and the producer that made it must exist.
             assert archive.producer in geog_assets.GEOG_PRODUCERS
             assert archive.filename == "" and archive.archive_sha256 == ""
-            assert archive.archive_bytes > 0 and archive.extracted_bytes > 0
+            assert archive.archive_bytes == 0 and archive.extracted_bytes > 0
             continue
         assert len(archive.archive_sha256) == 64, archive.dataset
         int(archive.archive_sha256, 16)
@@ -1665,6 +1665,39 @@ def test_the_mirror_publisher_carries_the_hex_mesh_pins(tmp_path):
     assert "| `mpas_meshes/x1.42.tar.gz` |" in readme
     assert "Los Alamos National Security" in readme
     assert "## MPAS-Atmosphere meshes" not in tool._readme_text()
+
+
+def test_the_mirror_publisher_carries_the_ready_terrain_files_with_their_credits(tmp_path, capsys):
+    """``--mesh-table`` also stages, verifies and documents the finished terrain files the table pins on the mirror.
+
+    The breakage this prevents: woof hex's table names four of them on the mirror (mpas_static/), the publisher took
+    the mesh archives only, and a file put there by hand would have had no pin check and no credit for the soil and
+    temperature sources whose licences ask for one.
+    """
+    tool = _publish_tool()
+    payload = b"a finished static file"
+    url = f"https://huggingface.co/datasets/{geog_assets.HF_MIRROR_REPO}/resolve/main/mpas_static/x1.42.native.static.nc"
+    table = tmp_path / "global-runs.v1.json"
+    row = {"url": "https://example.invalid/meshes/x1.42.tar.gz", "archive_sha256": "0" * 64, "archive_bytes": 3,
+           "cells": 42, "nominal_dx_m": 4.0e6}
+    table.write_text(json.dumps({"meshes": {
+        "x1.42": {**row, "static": {"url": url, "bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}},
+        "x1.162": {**row, "url": "https://example.invalid/meshes/x1.162.tar.gz", "cells": 162}}}), encoding="utf-8")
+    pins = tool.mesh_pins(table)
+    assert [m.filename for m in pins] == ["mpas_meshes/x1.42.tar.gz", "mpas_meshes/x1.162.tar.gz",
+                                          "mpas_static/x1.42.native.static.nc"]
+    readme = tool._readme_text(meshes=pins)
+    assert f"| `mpas_static/x1.42.native.static.nc` | {len(payload):,} | `{pins[2].archive_sha256}` |" in readme
+    section = readme[readme.index("## Ready terrain files"):]
+    assert "SoilGrids250m" in section and "creativecommons.org/licenses/by/4.0" in section
+    assert "Copernicus" in section and "changed" in section
+    # nothing they are made of is kept off the mirror for its licence
+    held = {a.dataset for a in geog_assets.GEOG_ARCHIVES if a.licence_hold or a.mirror_hold}
+    assert not held & set(tool.STATIC_SOURCES) and set(tool.STATIC_SOURCES) <= set(tool._PROVENANCE)
+    assert "Ready terrain files" not in tool._readme_text(meshes=pins[:2])
+    (tmp_path / "mpas_static").mkdir()
+    (tmp_path / "mpas_static" / "x1.42.native.static.nc").write_bytes(payload + b"!")
+    assert tool.prepare(tmp_path, pins) == 2 and "mpas_static/x1.42.native.static.nc: 23 B" in capsys.readouterr().out
 
 
 def test_every_dataset_the_native_mpas_static_path_reads_is_pinned():

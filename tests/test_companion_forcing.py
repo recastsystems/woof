@@ -14,7 +14,12 @@ from test_case_data import make_case_toml
 
 def candidate(tmp_path, monkeypatch):
     path = make_case_toml(tmp_path, files=False)
-    path.write_text(path.read_text().replace("run_seconds = 3600.0", "run_seconds = 46800.0") +
+    # Twelve levels: this 12 km grid names no physics, so it runs a cumulus
+    # scheme, which needs that many.
+    levels = [round(1.0 - k / 12.0, 6) for k in range(12)] + [0.0]
+    path.write_text(path.read_text().replace("run_seconds = 3600.0", "run_seconds = 46800.0")
+                    .replace("nz = 8", "nz = 12").replace(
+        "eta_levels = [1.0, 0.9, 0.75, 0.6, 0.45, 0.3, 0.2, 0.1, 0.0]", f"eta_levels = {levels}") +
         '\n[projection]\nmap_proj="lambert"\nref_lat=36.0\nref_lon=-98.0\ntruelat1=30.0\ntruelat2=60.0\nstand_lon=-98.0\n' +
         '\n[fetch]\nsource="era5"\ncycle="1999-05-03T12"\nhours=18\ncadence=6\narea="35.5,-98.5,36.5,-97.5"\n')
     # Geometry itself has separate native integration proof. This test owns

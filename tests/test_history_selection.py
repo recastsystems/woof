@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import pytest
 
+from woof.io.wrf_output_schema import HISTORY_FIELDS_BY_NETCDF_NAME
 from woof.io import history_selection as hs
 
 
@@ -99,12 +100,28 @@ def test_structural_fields_are_inside_the_vocabulary():
 
 # -------------------------------------------------------------------- grammar
 
-def test_absent_output_table_is_the_full_default():
-    """A config that says nothing writes everything it produces."""
+def test_absent_output_table_leaves_out_only_the_schemes_own_internals():
+    """A config that says nothing writes what WRF's history carries and everything else WOOF-ArWen adds."""
     selection = hs.HistorySelection.from_mapping(None)
-    assert selection is hs.FULL
-    assert selection.preset == "full"
-    assert selection.writes_everything
+    assert selection is hs.STANDARD
+    assert selection.preset == "standard"
+    produced = tuple(sorted(hs.HISTORY_VOCABULARY | hs.SCHEME_INTERNAL_FIELDS))
+    assert set(selection.dropped(produced)) == hs.SCHEME_INTERNAL_FIELDS
+    # what the default sheds, WRF keeps out of its own history, and no product is drawn from it
+    rows = [HISTORY_FIELDS_BY_NETCDF_NAME[name] for name in hs.SCHEME_INTERNAL_FIELDS
+            if name in HISTORY_FIELDS_BY_NETCDF_NAME]
+    assert rows and not any(row.wrf_history for row in rows)
+    assert not hs.lost_products(hs.SCHEME_INTERNAL_FIELDS)
+    assert selection.wrfout_attrs(("T", "EXCH_H", "TSQ"))["GPUWM_HISTORY_DROPPED"] == "EXCH_H,TSQ"
+
+
+def test_an_exact_run_keeps_the_whole_tape_unless_its_table_names_one():
+    assert hs.whole_tape(hs.HistorySelection.from_mapping(None), None) is hs.FULL
+    table = {"history_drop": ["QCLOUD"]}
+    whole = hs.whole_tape(hs.HistorySelection.from_mapping(table), table)
+    assert whole.dropped(("QCLOUD", "EXCH_H")) == ("QCLOUD",)
+    table = {"preset": "standard"}
+    assert hs.whole_tape(hs.HistorySelection.from_mapping(table), table).preset == "standard"
 
 
 def test_full_preset_keeps_every_produced_name():
@@ -174,9 +191,9 @@ def test_select_preserves_the_produced_order():
 
 # -------------------------------------------------------------------- presets
 
-def test_named_presets_are_reachable_and_full_is_the_default():
-    assert set(hs.HISTORY_PRESETS) == {"full", "minimal", "severe"}
-    assert hs.HistorySelection.from_mapping({}).preset == "full"
+def test_named_presets_are_reachable_and_standard_is_the_default():
+    assert set(hs.HISTORY_PRESETS) == {"full", "standard", "minimal", "severe"}
+    assert hs.HistorySelection.from_mapping({}).preset == "standard"
 
 
 def test_minimal_keeps_the_surface_products_and_drops_the_3d_volumes():
@@ -549,6 +566,23 @@ def test_quicklook_on_a_moving_domain_keeps_phb():
 def test_quicklook_selection_resolves_to_the_same_document_fields():
     import dataclasses
 
+    from woof.experiment import _public_config_value
+
     plain = hs.HistorySelection(history_vars=("REFL_10CM", "T2"))
     quick = hs.QuickLookSelection(history_vars=("REFL_10CM", "T2"))
-    assert dataclasses.asdict(plain) == dataclasses.asdict(quick)
+    # The window (begin_s / end_s) is the only addition, and a stream
+    # without one resolves to the same document a plain selection does.
+    fields = dataclasses.asdict(quick)
+    assert (fields.pop("begin_s"), fields.pop("end_s")) == (None, None)
+    assert dataclasses.asdict(plain) == fields
+    assert _public_config_value(plain) == _public_config_value(quick)
+
+
+def test_the_default_keeps_the_boundary_layer_cloud_the_infrared_map_reads():
+    """The simulated infrared map adds MYNN's own cloud from QC_BL with CLDFRA_BL
+    (rw-wrfbatch wrf_column_planes.rs); a default history that dropped QC_BL drew
+    that map without the scheme's stratus."""
+    selection = hs.HistorySelection()
+    assert "QC_BL" not in hs.SCHEME_INTERNAL_FIELDS and "CLDFRA_BL" not in hs.SCHEME_INTERNAL_FIELDS
+    assert not set(selection.dropped(("QC_BL", "CLDFRA_BL", "T")))
+    assert set(selection.dropped(("QC_BL", "EXCH_H", "T"))) == {"EXCH_H"}

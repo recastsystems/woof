@@ -154,7 +154,7 @@ def test_only_fixed_mesh_background_checkpoint_defers_midrun_publication(monkeyp
         route.close_checkpoint_writer()
 
 
-def test_native_checkpoint_roundtrip_keeps_physics_levels_and_precipitation_window(tmp_path):
+def test_native_checkpoint_roundtrip_keeps_physics_levels_and_precipitation_window(tmp_path, monkeypatch):
     path, inputs, layout, session = write_checkpoint(tmp_path)
     route, text = resolve_route(SimpleNamespace(restart_from=path, checkpoint_hours='0.2',
         history_every_minutes=6, da_analysis=tmp_path/'analysis.nc'), TEXT)
@@ -176,7 +176,12 @@ def test_native_checkpoint_roundtrip_keeps_physics_levels_and_precipitation_wind
         session.native.data[key].fill(0)
     session.precipitation_window.restore({'rain': np.zeros(3, np.float32), 'steps': np.zeros(3, np.int32)})
     session.surface_service.restore_restart_state({'february': 28})
+    laid = []
+    monkeypatch.setattr('woof.hex.cycle.analysed_ground.lay_native_ground',
+                        lambda native, layout, analysis, vapour=None: laid.append((native, analysis)))
     restored = route.restore_physics(session, layout, None, inputs[0])
+    # The analysis's own ground goes over the carried one.
+    assert laid == [(session.native, route.analysis_file)]
     assert restored['fields'] == 9
     for key in (('diag_physics', 'qke', 1), ('diag_physics', 'qke', 2), ('sfc_input', 'tslb', 1), ('tend', 'rt_diabatic_tend', 1)):
         np.testing.assert_array_equal(session.native.data[key].view(np.uint32), before[key].view(np.uint32))
@@ -328,7 +333,7 @@ def test_correct_mode_native_restart_resumes_the_continuation_beside_its_file(tm
     # A correct-mode run whose deck writes restarts seals each one's continuation beside it.
     route, _ = resolve_route(SimpleNamespace(streams=str(tmp_path / 'deck.xml')), TEXT,
                              config=SimpleNamespace(mode='correct'))
-    assert route is None
+    assert route.rolling_only       # no restart file asked for: the rolling checkpoint alone
     deck = tmp_path / 'deck.xml'
     deck.write_text('<streams><immutable_stream name="restart" type="input;output" '
                     'filename_template="restart.$Y-$M-$D_$h.$m.$s.nc" output_interval="01:00:00"/></streams>')
@@ -339,7 +344,7 @@ def test_correct_mode_native_restart_resumes_the_continuation_beside_its_file(tm
     assert route.checkpoint_due(60, 60) and not route.checkpoint_due(30, 60)
     assert route.checkpoint_target(60, 60, tmp_path).name == 'restart.2026-10-17_01.00.00.nc' + CONTINUATION_SUFFIX
     exact, _ = resolve_route(SimpleNamespace(streams=str(deck)), TEXT, config=SimpleNamespace(mode='exact'))
-    assert exact is None
+    assert exact.rolling_only
     # A restart resumes the continuation beside its file in correct mode only.
     restart = tmp_path / 'restart.2026-10-17_01.00.00.nc'
     restart.write_bytes(b'')
@@ -350,3 +355,12 @@ def test_correct_mode_native_restart_resumes_the_continuation_beside_its_file(tm
     assert native_restart_continuation(SimpleNamespace(), correct, 'restart', restart) == sidecar
     assert native_restart_continuation(SimpleNamespace(), SimpleNamespace(mode='exact'), 'restart', restart) is None
     assert native_restart_continuation(SimpleNamespace(), correct, 'input', restart) is None
+
+
+def test_a_refused_checkpoint_names_what_differs():
+    from woof.hex.mpasphys.checkpoint_v842 import _changed_entries
+    held = {"numerics": "fast", "config": {"suite": "hrrrv5", "options": {"config_pbl_interval": 0, "same": 1}}}
+    now = {"numerics": "strict", "config": {"suite": "hrrrv5", "options": {"config_pbl_interval": 300, "same": 1}}}
+    assert _changed_entries(held, now) == ("/config/options/config_pbl_interval: checkpoint '0', now '300'; "
+                                           "/numerics: checkpoint 'fast', now 'strict'")
+    assert _changed_entries({}, {str(n): n for n in range(9)}).endswith("; and 3 more")

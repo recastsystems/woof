@@ -7,15 +7,8 @@ reference.
 
 ## 7.1 The proven invocation
 
-> **The default window works on the pinned engine.** Through 2.5.7 it did
-> not: the `rw_mpas_convert` that `woof fetch-bridges` staged knew only
-> `focus` and `global` and answered `unknown render window 'mesh' (known:
-> focus, global)`, so this box told you to pass `--window focus` (measured
-> 2026-08-27 on the published 2.5.7 bundle). The `rw_mpas_convert` in the
-> published **2.5.8** bundle declares all four, `focus`, `global`, `mesh`,
-> `composite`, checked 2026-08-28 from the staged published binary's own
-> usage. The **49 products in 7 s** below were rendered with `--window focus`
-> on 2.5.7 and have not been re-timed on 2.5.8.
+All four windows (`mesh`, the default, `focus`, `global` and `composite`) work with the converter `woof fetch-bridges`
+installs. The example names `focus`.
 
 ```sh
 woof hex render \
@@ -102,9 +95,8 @@ diagnosis.
 - `--heavy` gates the heavy product family (off by default).
 - `--frames all|N` selects frames within each store; `--window
   mesh|focus|global|composite` and `--field-set full|surface` select the
-  conversion; `--size WIDTHxHEIGHT` (default 1200x900). The default is
-  `mesh`, and **only `focus` and `global` work against a published
-  converter** (7.1).
+  conversion; `--size WIDTHxHEIGHT` (default 1200x900). The default window
+  is `mesh`.
 
 ## 7.6 Exit codes
 

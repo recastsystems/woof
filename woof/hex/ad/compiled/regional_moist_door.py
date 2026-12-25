@@ -33,22 +33,36 @@ FD_UNIT = 1e-3
 #: rule, a dropped coupling term) puts every size's ratio off by more than the bar.
 FD_BAR = 0.10
 #: a block's finite differences are RESOLVED when at two neighbouring sizes they agree with each other within this
-#: fraction; a block with no size inside FD_BAR is "outside" (a FAIL) only when resolved, else "not resolved" (named,
+#: fraction (of the gradient's directional derivative where that is larger); a block with no size inside FD_BAR is "outside" (a FAIL) only when resolved, else "not resolved" (named,
 #: not judged). THE BREAKAGE IT PREVENTS: a block whose differences are below the binary32 forward's noise (the
 #: hydrometeor numbers under a theta_m measure: 20.3, 1.63 and 0.71 at the three sizes over 5 steps) failed the door
 #: while every block it could judge agreed; a wrong derivative still fails, because its differences agree with each
 #: other and not with it (rho_u at 15 minutes: 0.839, 0.855, 0.854).
 FD_RESOLVED = 0.05
+#: and only where both, or the gradient's own claim, change the measure by at least this many times its rounding (:func:`j_rounding`). THE BREAKAGE IT
+#: PREVENTS (22 Dec 2026, 10,752-cell 3 km region, 5 steps, every option on): the condensate block changed J = 283.1 by
+#: 8.8e-8, two runs of the same command part by 7e-8, and the door failed or passed by whether two such differences
+#: happened to agree within FD_RESOLVED (4.39e-8 and 4.49e-8 in one run, 4.35e-8 and 3.91e-8 in the next).
+FD_ROUNDINGS = 10.0
 
 
-def judge_block(ad: float, fds: Sequence[float]) -> str:
+def j_rounding(j: float, values: int) -> float:
+    """The rounding of a mean of ``values`` binary32 numbers of size ``j``, each off by half a last place at random."""
+    return abs(j) * 2.0 ** -24 / max(int(values), 1) ** 0.5
+
+
+def judge_block(ad: float, fds: Sequence[float], *, sizes: Sequence[float] = FD_SIZES, rounding: float = 0.0) -> str:
     """'passed' (one size within FD_BAR of the gradient's directional derivative), 'outside' (no size within it, and
-    the finite differences resolved) or 'not resolved'."""
+    the finite differences resolved) or 'not resolved'. ``rounding`` is the measure's own (:func:`j_rounding`)."""
     import math
     if ad != 0.0 and any(math.isfinite(f) and abs(f / ad - 1.0) <= FD_BAR for f in fds):
         return "passed"
-    for a, b in zip(fds, fds[1:]):
-        if math.isfinite(a) and math.isfinite(b) and max(abs(a), abs(b)) > 0.0                 and abs(a - b) <= FD_RESOLVED * max(abs(a), abs(b)):
+    # what the gradient claims counts as what the forward shows does: a gradient far too large on a block that hardly
+    # moves the measure is outside, not unresolved
+    seen = [2.0 * size * max(abs(f), abs(ad)) >= FD_ROUNDINGS * rounding for size, f in zip(sizes, fds)]
+    for a, b, both in zip(fds, fds[1:], (x and y for x, y in zip(seen, seen[1:]))):
+        largest = max(abs(a), abs(b), abs(ad))
+        if both and math.isfinite(a) and math.isfinite(b) and largest > 0.0 and abs(a - b) <= FD_RESOLVED * largest:
             return "outside"
     return "not resolved"
 
@@ -527,7 +541,7 @@ def run_adjoint_test(args: argparse.Namespace) -> int:
              f"accumulated in {gprec}); zero {zero}; NaN {n_nan}")
         j_again = _J(model, x0, steps, metric, cells, levs)
         _say(f"  forward repeat: J again = {j_again:.10e} (difference {j_again - J:.3e})")
-        rows = []
+        rows, rounding = [], j_rounding(J, len(cells) * (1 if metric in _sd.SURFACE_METRICS else len(levs)))
         for name, d in directions(model, x0, g1).items():
             ad = _dot(g1, d)
             sizes = []
@@ -540,7 +554,7 @@ def run_adjoint_test(args: argparse.Namespace) -> int:
                 ratio = fd / ad if ad != 0.0 else float("nan")
                 sizes.append({"size": eps, "J_plus": jp, "J_minus": jm, "fd": fd, "ratio": ratio})
                 _say(f"  {name:28s} size {eps:>5g}: FD {fd:+.6e}  AD {ad:+.6e}  ratio {ratio:.4f}")
-            state = judge_block(ad, [s["fd"] for s in sizes])
+            state = judge_block(ad, [s["fd"] for s in sizes], sizes=FD_SIZES, rounding=rounding)
             rows.append({"block": name, "ad": ad, "sizes": sizes, "judged": state, "passed": state == "passed"})
         failed = [r["block"] for r in rows if r["judged"] == "outside"]
         unresolved = [r["block"] for r in rows if r["judged"] == "not resolved"]
@@ -559,7 +573,7 @@ def run_adjoint_test(args: argparse.Namespace) -> int:
         doc.update({"metric": metric, "region": where, "metric_levels": [k + 1 for k in levs], "J": J,
                     "J_forward_repeat": j_again, "fd_unit": FD_UNIT, "fd_sizes": list(FD_SIZES), "fd_bar": FD_BAR,
                     "blocks": rows, "blocks_outside_bar": failed, "blocks_not_resolved": unresolved,
-                    "fd_resolved": FD_RESOLVED, "repeat_diff_bytes": repeat,
+                    "fd_resolved": FD_RESOLVED, "fd_roundings": FD_ROUNDINGS, "j_rounding": rounding, "repeat_diff_bytes": repeat,
                     "repeat_rel_l2": repeat_rel, "repeat_bar_f32": REPEAT_BAR_F32, "grad_precision": gprec,
                     "zero_in_max_abs": zero, "n_nan": n_nan, "forward_s": round(fwd_s, 2),
                     "reverse_s": round(adj_s, 2), "card_used_mib": peak, "model_metrics": dict(model.metrics),

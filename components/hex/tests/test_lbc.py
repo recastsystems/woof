@@ -461,3 +461,27 @@ def test_requested_fork_scalars_keep_native_boundary_values(tmp_path):
     for name in names:
         assert pool.state_at(name, at("2026-08-12_07:30:00")).tobytes() == np.full(
             (N_CELLS, NZ), 2.5, dtype=np.float32).tobytes()
+
+
+@pytest.mark.parametrize("minutes, lost", [
+    ((60, 60, 60, 60), None), ((60, 60, 180, 180), None), ((45, 60, 60), None), ((60, 60, 30), None), ((60, 180, 180, 90), None),
+    ((60,), None), ((60, 120, 60, 60), 1), ((120, 60, 60), 0), ((60, 120, 60), 1)])
+def test_a_lost_hour_among_the_boundary_files_is_refused(minutes, lost):
+    """Up to 0.7.15 a run went on over a lost hourly file with a straight line of two hours and said nothing."""
+    from datetime import timedelta
+    from woof.hex.lbc import refuse_missing_hours
+    times = [datetime(2026, 6, 15, 17)]
+    for step in minutes:
+        times.append(times[-1] + timedelta(minutes=step))
+    if lost is None:
+        refuse_missing_hours(times)
+    else:
+        with pytest.raises(LbcAdmissionError, match=f"missing between {times[lost]:%Y-%m-%d_%H}.* and {times[lost + 1]:%Y-%m-%d_%H}"):
+            refuse_missing_hours(times)
+
+
+def test_a_folder_with_a_lost_hour_does_not_open(tmp_path):
+    paths = [write_lbc(tmp_path / f"lbc.{h}.nc", f"2026-08-12_{h:02d}:00:00", 1.0) for h in range(6, 11)]
+    LbcInventory(paths)
+    with pytest.raises(LbcAdmissionError, match="boundary files are missing"):
+        LbcInventory([paths[0], *paths[2:]])

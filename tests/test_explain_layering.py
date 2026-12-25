@@ -251,7 +251,7 @@ def test_a_published_bundle_makes_the_fresh_install_summary_name_setup(
     # Geog is NOT claimed by setup: it is opt-in, and the summary must
     # not imply the wrapper closes a gap it deliberately leaves open.
     assert "-> woof fetch-geog" in brief
-    assert "fetch-geog" not in brief.splitlines()[-2]
+    assert "fetch-geog" not in next(line for line in brief.splitlines() if line.startswith("woof setup runs"))
 
 
 def test_every_actionable_gap_carries_a_next_command():
@@ -324,19 +324,17 @@ def test_the_explain_layer_still_renders_exactly_what_it_always_did():
     assert doctor.format_report(checks) == _GOLDEN_FULL_REPORT
 
 
-def test_the_terse_layer_reports_the_same_findings_as_the_full_one():
-    """Two widths, one estate: neither layer may invent or lose a gap."""
+def test_the_terse_layer_names_every_gap_that_stops_a_forecast():
+    """Two widths, one estate: the short one may count optional gaps, never drop a blocking one."""
 
     checks = doctor.collect_checks()
     brief = doctor.format_brief(checks)
     full = doctor.format_report(checks)
 
+    for check in doctor.blocking_gaps(checks) + doctor.next_steps(checks):
+        assert check.name in brief or check.group in brief, check.name
     gaps = sum(1 for check in checks if check.status == "missing")
-    if gaps:
-        assert f"{gaps} gap(s)" in brief
-        assert f"{gaps} gap(s)" in full
-    else:
-        assert "no gaps" in brief and "no gaps" in full
+    assert f"{gaps} gap(s)" in full if gaps else "no gaps" in full
 
 
 def test_the_json_layer_carries_both_widths():

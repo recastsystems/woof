@@ -92,7 +92,7 @@ def test_native_route_preserves_restart_products_and_output_owner(tmp_path, monk
 
 
 @pytest.mark.parametrize("flags",[("--prepare-only",),("--cycle","latest"),
-                                 ("--tiles","on"),])
+                                 ("--tiles","off"),])
 def test_native_route_refuses_settings_it_cannot_consume(tmp_path, monkeypatch, flags):
     from woof import wrfinput_forecast
     monkeypatch.setattr(wrfinput_forecast,"run_wrf_forecast",lambda *a,**kw:pytest.fail("must refuse before launch"))
@@ -238,3 +238,40 @@ def test_stock_route_forwards_checkpoint_restart_and_shared_card(monkeypatch, tm
     for name in ('restart', 'run_seconds', 'checkpoint_at', 'allow_shared_gpu'):
         assert seen[name] == getattr(args, name)
     assert seen['exclusive_gpu'] is False
+
+
+def test_the_dry_run_refuses_a_start_file_the_forecast_refuses(monkeypatch):
+    """THE BREAKAGE THIS PREVENTS: a wrfinput without QNCCN under WDM6 passed the dry run and stopped the forecast."""
+    from types import SimpleNamespace as NS
+
+    import pytest
+
+    from woof import netcdf_bridge
+    from woof.config import ConfigurationRefused, RunConfig
+    from woof.ingest.wrfinput import missing_required_wrfinput
+    from woof.wrfinput_forecast import refuse_incomplete_wrfinput
+
+    cfg = RunConfig(nx=8, ny=8, nz=8, dx=3000.0, dy=3000.0, dt=10.0, run_seconds=60.0, ztop=15000.0, moist=True,
+                    mp_physics=16)
+    held = set(missing_required_wrfinput({}, cfg))
+    assert {"QNCCN", "QNCLOUD"} <= held
+
+    class File:
+        def __init__(self, names):
+            self.variables = dict.fromkeys(names)
+
+        def ncattrs(self):
+            return []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *error):
+            return None
+
+    run = NS(wrfinput_paths={1: "wrfinput_d01"}, experiment=NS(domains=[NS(grid_id=1, run=cfg)]))
+    monkeypatch.setattr(netcdf_bridge, "open_dataset", lambda path: File(held - {"QNCCN"}))
+    with pytest.raises(ConfigurationRefused, match="QNCCN"):
+        refuse_incomplete_wrfinput(run)
+    monkeypatch.setattr(netcdf_bridge, "open_dataset", lambda path: File(held))
+    refuse_incomplete_wrfinput(run)

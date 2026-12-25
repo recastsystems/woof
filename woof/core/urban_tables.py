@@ -545,6 +545,12 @@ def _refuse_untranscribed_arms(v: dict, path: Path) -> None:
                 "transcribed in this build, so the row would be ignored")
 
 
+#: The URBPARM.TBL class ``urban_var_init`` gives a cell of the land cover's
+#: own city category (ISURBAN) with ``use_wudapt_lcz = 0``: high-density
+#: residential.  Its other two classes are reached by no such cell.
+URBPARM_CLASS_OF_ISURBAN = 2
+
+
 # ---------------------------------------------------------------------------
 # categories
 # ---------------------------------------------------------------------------
@@ -569,7 +575,7 @@ class UrbanCategories:
         """``urban_var_init``'s UTYPE_URB2D (module_sf_urban.F:2748-2786)."""
         category = int(category)
         if category == self.isurban:
-            return 5 if int(use_wudapt_lcz) else 2
+            return 5 if int(use_wudapt_lcz) else URBPARM_CLASS_OF_ISURBAN
         for n, lcz in enumerate(self.lcz, start=1):
             if category == lcz:
                 return n
@@ -583,7 +589,7 @@ class UrbanCategories:
         # first, so a table that gave ISURBAN an LCZ number resolves to it.
         for n, lcz in enumerate(self.lcz, start=1):
             table[lcz] = n
-        table[self.isurban] = 5 if int(use_wudapt_lcz) else 2
+        table[self.isurban] = 5 if int(use_wudapt_lcz) else URBPARM_CLASS_OF_ISURBAN
         return table
 
 

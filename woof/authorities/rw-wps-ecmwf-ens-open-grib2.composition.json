@@ -154,10 +154,10 @@
     "seaice": {
       "source_id": "earth2-gfs-physical-analysis-donor",
       "mapping_role": "seaice_mapping",
-      "mapping_sha256": "e24542b3a9747c37614451d29eb4047b5f17f6068e3e63c299a2cc5367d8d8a1",
+      "mapping_sha256": "76e7aac0a3b7b5653faaeaac5b37cdf4d8e760cdb5d4f348cb8d0770a865f0f0",
       "data_role": "seaice_data",
       "provenance_role": "seaice_provenance",
-      "fields": ["sea_ice_fraction", "snow_water_equivalent"],
+      "fields": ["sea_ice_fraction", "sea_ice_thickness", "snow_water_equivalent", "snow_depth"],
       "grid_alignment": "nearest_coordinate",
       "time_alignment": "source_cycle_analysis_broadcast"
     }

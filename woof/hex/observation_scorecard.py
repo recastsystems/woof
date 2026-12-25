@@ -5,7 +5,9 @@ from datetime import datetime, timedelta, timezone
 import json
 import re
 import os
+import shlex
 import shutil
+import signal
 from pathlib import Path
 import subprocess
 import tempfile
@@ -27,18 +29,30 @@ NCEP_IDX_SCORED_FIELDS = [f"{name}:{level} mb" for name in ("HGT", "TMP", "UGRD"
     "TMP:2 m above ground", "DPT:2 m above ground", "RH:2 m above ground", "SPFH:2 m above ground",
     "UGRD:10 m above ground", "VGRD:10 m above ground", "PRES:surface", "HGT:surface"]
 NCEP_IDX_SCORED_ACCUMULATIONS = ["APCP:surface"]
-# A new reference or instrument is a metadata row, not a model-specific adapter.
+# The same messages of an IFS 0.25 file, as clauses on ECMWF's JSON-lines .index (init_sources.select_index_records):
+# 62 of 184 messages, 36 of 142 MB (mean of 13 files of 11 Oct 2026). A row that names them (index_select) is fetched
+# as those byte ranges only.
+IFS_INDEX_SCORED_FIELDS = [
+    {"levtype": "pl", "param": ["gh", "t", "u", "v"], "levelist": [str(level) for level in LEVELS]},
+    {"levtype": "sfc", "param": ["2t", "2d", "10u", "10v", "sp", "tp", "z"]}]
+# A new reference or instrument is a metadata row, not a model-specific adapter. file_bytes (what one fetched file
+# weighs), cycle_hours and lead_step_hours (which cycles and leads exist) are read only to say a scoring's size
+# before it fetches anything (score_cost); a row without file_bytes is said to be of unknown size.
 REFERENCES = [
     {"label": "gfs_forecast", "model": "gfs", "source": "aws", "product": "pgrb2.0p25", "role": "forecast",
+     "file_bytes": 55_000_000, "cycle_hours": 6, "lead_step_hours": 1,
      "var_patterns": NCEP_IDX_SCORED_FIELDS, "accumulation_patterns": NCEP_IDX_SCORED_ACCUMULATIONS},
     {"label": "ifs_forecast", "model": "ifs", "source": "ecmwf", "role": "forecast",
      "precipitation_cadence_hours": 3,
      "static_terrain": True,
+     "file_bytes": 36_000_000, "cycle_hours": 6, "lead_step_hours": 3, "index_select": IFS_INDEX_SCORED_FIELDS,
      "url_template": "https://storage.googleapis.com/ecmwf-open-data/{YYYYMMDD}/{HH}z/ifs/0p25/oper/{YYYYMMDD}{HH}0000-{hour}h-oper-fc.grib2",
      "mirror_templates": ["https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/{YYYYMMDD}/{HH}z/ifs/0p25/oper/{YYYYMMDD}{HH}0000-{hour}h-oper-fc.grib2"]},
     {"label": "gfs_analysis", "model": "gfs", "source": "aws", "product": "pgrb2.0p25", "role": "analysis",
+     "file_bytes": 55_000_000, "cycle_hours": 6, "lead_step_hours": 1,
      "var_patterns": NCEP_IDX_SCORED_FIELDS, "accumulation_patterns": NCEP_IDX_SCORED_ACCUMULATIONS},
     {"label": "ifs_analysis", "model": "ifs", "source": "ecmwf", "role": "analysis",
+     "file_bytes": 36_000_000, "cycle_hours": 6, "lead_step_hours": 3, "index_select": IFS_INDEX_SCORED_FIELDS,
      "url_template": "https://storage.googleapis.com/ecmwf-open-data/{YYYYMMDD}/{HH}z/ifs/0p25/oper/{YYYYMMDD}{HH}0000-{hour}h-oper-fc.grib2",
      "mirror_templates": ["https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/{YYYYMMDD}/{HH}z/ifs/0p25/oper/{YYYYMMDD}{HH}0000-{hour}h-oper-fc.grib2"]},
 ]
@@ -56,6 +70,21 @@ IGRA2_ROOT = "https://www.ncei.noaa.gov/data/integrated-global-radiosonde-archiv
 # Breakage it prevents: the unfiltered read pulled 2,931 files (28 GB zipped, 51 GB on disk) for one 15 h run,
 # filled the box's disk so its products stage failed, and held the run's card lease for 15 min (2026-10-24).
 IGRA2_POR_MAX_BYTES = 8 << 30
+# What the other inputs weigh, for the size said beforehand: (fetched, on the disk) bytes of one GDAS prepBUFR file, of
+# the IGRA2 snapshot stream (read once a scoring, only the run's soundings kept) and of one hour of MRMS rain; the MRMS
+# grid is kept once for all hours, but each hour being fetched has its own copy until that is linked to the first
+# (_share_identical). Measured on a 24 h run of 11 Oct 2026, two hours scored at once: 1.70 GB at the most, 1.9 GB said.
+PREPBUFR_BYTES = (68_000_000, 150_000_000)
+SNAPSHOT_BYTES = (900_000_000, 60_000_000)
+RAIN_HOUR_BYTES = (1_040_000, 149_000_000)
+RAIN_GRID_DISK_BYTES = 264_000_000
+# NOMADS keeps the GDAS prepBUFR files about this long; an older run reads the IGRA2 snapshot.
+PREPBUFR_KEPT = timedelta(days=2)
+# Free space a scoring leaves on the disk it writes to. It says so and stops before it fetches anything when its files
+# do not fit above this, and stops fetching as soon as the disk falls below it.
+# THE BREAKAGE THIS PREVENTS (public 1.2.11, 24 Dec 2026): the scorer of a 120 km global run wrote about 2 GB a minute
+# with no look at the disk, after the command that started it had ended.
+SCORE_FREE_BYTES = 5 << 30
 # The verification region and the observed-precipitation source are configuration rows. Absent, the scorer
 # keeps CONUS surface networks and MRMS. A run elsewhere names "region" (west/south/east/north degrees,
 # optional step_degrees) and, outside MRMS coverage, "satellite_qpe" (label, variable, units, files).
@@ -205,6 +234,7 @@ def _folder_lock(root, name):
 
 
 def _check(commands):
+    _end_if_asked()
     guard = getattr(commands, "guard", None)
     if guard is not None:
         guard.check()
@@ -220,6 +250,18 @@ def _make_dir(commands, path):
     return guard.make_dir(path)
 
 
+class ScoringStopped(RuntimeError):
+    """The whole scoring stops (the disk is nearly full, or the user stopped it): no further command is started."""
+
+
+def free_bytes(path):
+    return shutil.disk_usage(path).free
+
+
+def gigabytes(count):
+    return f"{count / 1e9:.1f} GB" if count >= 95_000_000 else f"{max(1, round(count / 1e6))} MB"
+
+
 class Commands:
     """Runs the scorer's subprocesses. Frames are scored on a thread pool (``score``), so the command
     index, the shared-input memo and the IEM pacing lock are guarded here."""
@@ -233,6 +275,8 @@ class Commands:
         # (HTTP 429 measured 2026-08-04, rw-obs asos.rs DEFAULT_REQUEST_PAUSE_MS).
         self.iem = threading.Lock()
         self.memo = {}
+        self.stopped = None              # why every later command is refused (halt)
+        self.users, self.folders, self.dropped = {}, {}, []      # shared files and who still needs them (share, release)
         # Every command checks, before it starts and before its log is written, that the pass's folder is still
         # its own (FolderGuard): an acquisition tool makes its --out folder with every parent.
         self.guard = guard
@@ -259,6 +303,66 @@ class Commands:
             raise slot["error"]
         return slot["value"]
 
+    def halt(self, why):
+        """Stop the scoring: running commands are ended and no other starts."""
+        with self.lock:
+            self.stopped = self.stopped or why
+
+    def check_room(self, coming=0):
+        """Refuse to go on when ``coming`` more bytes would leave less than SCORE_FREE_BYTES on the disk."""
+        if self.stopped is None:
+            free = free_bytes(self.out)
+            if free - coming < SCORE_FREE_BYTES:
+                self.halt(f"the disk of {self.out} has {gigabytes(free)} free and scoring leaves "
+                          f"{gigabytes(SCORE_FREE_BYTES)} free, so it stopped; its downloaded files are deleted. Make "
+                          "room and score the run again with woof hex score")
+        if self.stopped is not None:
+            raise ScoringStopped(self.stopped)
+
+    def share(self, frames):
+        """``frames``: the shared files each frame reads (frame_objects). ``release`` deletes one after its last frame."""
+        for keys in frames:
+            for key in keys:
+                self.users[key] = self.users.get(key, 0) + 1
+
+    def release(self, keys):
+        for key in keys:
+            with self.lock:
+                self.users[key] = self.users.get(key, 1) - 1
+                if self.users[key] > 0:
+                    continue
+                self.memo.pop(key, None)
+                folder = self.folders.pop(key, None)
+            self.drop(folder)
+
+    def drop(self, folder):
+        """Delete one input folder of this scoring and keep the list of what was deleted."""
+        folder = Path(folder) if folder is not None else None
+        if folder is None or not folder.is_dir():
+            return
+        with _SHARED_LOCK:       # not while _share_identical compares a file of it
+            files = [(path, path.lstat().st_size) for path in sorted(folder.rglob("*")) if path.is_file() or path.is_symlink()]
+            _drop_tree(folder)
+        with self.lock:
+            self.dropped.extend({"path": str(path), "bytes": size} for path, size in files)
+
+    def _process(self, argv, *, timeout, env):
+        """``subprocess.run`` of one command that also ends it when the scoring stops or the disk runs low."""
+        until = time.monotonic() + timeout
+        with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env) as p:
+            try:
+                while True:
+                    try:
+                        out, err = p.communicate(timeout=max(0.01, min(1.0, until - time.monotonic())))
+                        return subprocess.CompletedProcess(argv, p.returncode, out, err)
+                    except subprocess.TimeoutExpired:
+                        self.check_room()
+                        if time.monotonic() >= until:
+                            raise
+            except BaseException:
+                p.kill()
+                raise
+
     def run(self, argv, *, json_output=True, acquisition=True, timeout=None):
         """``timeout`` widens one acquisition past the per-command default (an archive walk of every
         radiosonde station); it is still bounded by the remaining acquisition budget."""
@@ -266,14 +370,15 @@ class Commands:
         if acquisition and remaining <= 0:
             raise TimeoutError("scorecard acquisition budget ended; rerun woof hex score for this run")
         _check(self)
+        self.check_room()
         with self.lock:
             log = self.out / f"command-{len(self.rows):04d}.log"
             record = {"argv": list(map(str, argv)), "log": str(log)}
             self.rows.append(record)
         env = dict(os.environ, CUDA_VISIBLE_DEVICES="", OMP_NUM_THREADS="2", RAYON_NUM_THREADS="2", RUSTWX_DOWNLOAD_STREAMS="2")
         try:
-            p = subprocess.run(record["argv"], capture_output=True, text=True,
-                               timeout=min(timeout or self.timeout, remaining) if acquisition else max(self.timeout, 900), env=env)
+            p = self._process(record["argv"], env=env,
+                              timeout=min(timeout or self.timeout, remaining) if acquisition else max(self.timeout, 900))
             _check(self)
             log.write_text(p.stdout + "\n" + p.stderr, encoding="utf-8")
             record["returncode"] = p.returncode
@@ -344,6 +449,14 @@ def discover(run, config=None):
     plan = run / "observation-scorecard" / "configuration.json"
     if not config and plan.is_file():
         config = json.loads(plan.read_text(encoding="utf-8"))
+        if Path(str(config.get("init"))).name == "pending-init.nc" and not Path(config["init"]).is_file():
+            # A background scorer that has finished took its link to the init away: the run's own init is read again.
+            for key in ("init", "owned_init_pin", "owned_keep_marker", WATCHER_TOKEN):
+                config.pop(key, None)
+        # A run of an earlier version saved this package's own rows without the keys added since (which messages of
+        # an IFS file are read, what a file weighs): such a row is taken from the table, another row stays as it is.
+        config["references"] = [next((own for own in REFERENCES if all(own.get(key) == value for key, value in row.items())), row)
+                                for row in config.get("references") or REFERENCES]
     command_path = run.parent / "command.json"
     if command_path.is_file() and command_path.stat().st_size < 10_000_000:
         argv = json.loads(command_path.read_text(encoding="utf-8")).get("command", [])
@@ -409,18 +522,37 @@ def discover(run, config=None):
 
 
 REFERENCE_OBJECT_KEYS = ("model", "source", "product", "url_template", "mirror_templates", "var_patterns",
-                         "accumulation_patterns")
+                         "accumulation_patterns", "index_select")
+
+
+def reference_object(row, valid, start):
+    """The cycle, the hour and the key of the file ``row`` reads for ``valid``.
+
+    The same object serves several frames and roles (the IFS 0 h file is frame 0's forecast, every
+    frame's static terrain and frame 0's analysis; frame N's forecast is frame N+1's "previous")."""
+    cycle = valid if row["role"] == "analysis" else start
+    hour = int((valid - cycle).total_seconds() // 3600)
+    return cycle, hour, ("reference", json.dumps({k: row.get(k) for k in REFERENCE_OBJECT_KEYS}, sort_keys=True),
+                         stamp(cycle), hour)
 
 
 def fetch_reference(row, valid, start, folder, commands):
-    cycle = valid if row["role"] == "analysis" else start
-    hour = int((valid - cycle).total_seconds() // 3600)
-    # The same object serves several frames and roles (the IFS 0 h file is frame 0's forecast, every
-    # frame's static terrain and frame 0's analysis; frame N's forecast is frame N+1's "previous").
-    key = ("reference", json.dumps({k: row.get(k) for k in REFERENCE_OBJECT_KEYS}, sort_keys=True),
-           stamp(cycle), hour)
-    path = _once(commands, key, lambda: _fetch_reference_object(row, cycle, hour, folder, commands))
-    return {**row, "path": path, "hour": hour}
+    cycle, hour, key = reference_object(row, valid, start)
+
+    def fetch():
+        getattr(commands, "folders", {})[key] = folder
+        return _fetch_reference_object(row, cycle, hour, folder, commands)
+    return {**row, "path": _once(commands, key, fetch), "hour": hour}
+
+
+def fetch_records(url, index_url, path, select):
+    """The messages ``select`` names of one ECMWF file, as byte ranges from its .index: the init sources' own door."""
+    from .init_sources import ProductPlan, _fetch_selected
+    target = Path(path)
+    plan = ProductPlan(role="reference", transport="https", filename=target.name, url=url, index_url=index_url,
+                       index_select=select)
+    record = _fetch_selected(plan, target, 2)
+    return {**{k: v for k, v in record.items() if k != "select"}, "path": str(target), "bytes": target.stat().st_size}
 
 
 def _fetch_reference_object(row, cycle, hour, folder, commands):
@@ -430,8 +562,13 @@ def _fetch_reference_object(row, cycle, hour, folder, commands):
         errors = []
         for template in [row["url_template"], *row.get("mirror_templates", [])]:
             url = template.format(YYYYMMDD=cycle.strftime("%Y%m%d"), HH=f"{cycle.hour:02d}", hour=hour)
+            argv = [binary("hex_obs_scorecard"), "--fetch-input", url, str(path)]
+            if row.get("index_select"):
+                # Only the messages the scorer reads (38 of an IFS file's 146 MB), like the GFS rows' var_patterns.
+                argv = [sys.executable, "-m", "woof.hex.observation_scorecard", "fetch-records", url,
+                        re.sub(r"\.grib2$", ".index", url), str(path), json.dumps(row["index_select"])]
             try:
-                record = commands.run([binary("hex_obs_scorecard"), "--fetch-input", url, str(path)])
+                record = commands.run(argv)
                 break
             except Exception as error:
                 errors.append(str(error))
@@ -480,7 +617,7 @@ def acquire_sondes(valid, folder, commands, config):
             continue
         try:
             return action(valid, folder / source, commands, config)
-        except RunFolderGone:
+        except (RunFolderGone, ScoringStopped):
             raise
         except Exception as error:
             # An archive that failed because the run folder went away is not followed by the next archive.
@@ -695,13 +832,19 @@ def _share_identical(commands, path):
     import filecmp
     with _SHARED_LOCK:
         kept = commands.__dict__.setdefault("shared_files", {}).setdefault(path.name, [])
+        # A copy whose hour is scored is deleted (Commands.release); a later link to the same bytes stands in for it.
+        kept[:] = [first for first in kept if first.is_file()]
         for first in kept:
             if first.stat().st_size == path.stat().st_size and filecmp.cmp(first, path, shallow=False):
                 temp = path.with_name(path.name + ".link")
                 os.link(first, temp)
                 os.replace(temp, path)
-                return
+                break
         kept.append(path)
+
+
+def rain_key(product, when):
+    return ("mrms", product, stamp(when))
 
 
 def acquire_rain(valid, previous, folder, commands, product):
@@ -717,6 +860,9 @@ def acquire_rain(valid, previous, folder, commands, product):
 
     def fetch(when):
         target = shared / f"{product}-{when:%Y%m%dT%H%M}"
+        if hasattr(commands, "check_room"):
+            commands.check_room(sum(RAIN_HOUR_BYTES) + RAIN_GRID_DISK_BYTES)
+            commands.folders[rain_key(product, when)] = target
         # Made here below the pass's folder; fetch_radar makes its folder with every parent.
         _make_dir(commands, target)
         row = fetch_radar({"valid_time": stamp(when)}, {"product": product, "key": "precipitation_1h"},
@@ -728,7 +874,7 @@ def acquire_rain(valid, previous, folder, commands, product):
 
     def one(hour):
         when = previous + timedelta(hours=hour)
-        row = _once(commands, ("mrms", product, stamp(when)), lambda: fetch(when))
+        row = _once(commands, rain_key(product, when), lambda: fetch(when))
         return {**row, "valid_time": stamp(when)}
     hours = range(1, duration // 3600 + 1)
     with ThreadPoolExecutor(max_workers=len(hours)) as pool:
@@ -755,6 +901,17 @@ def missing_rows(frame, source, reason, config, status="NOT_MEASURED"):
     return [{"source": source, "quantity": quantity, "label": label, "valid_time": frame["valid_time"], "level_hpa": level,
              "status": status, "rmse": None, "bias": None, "n": 0, "reason": reason}
             for label in labels for level in (LEVELS if source == "radiosonde" else [0]) for quantity in quantities]
+
+
+def unscored_rows(frame, reason, config):
+    """Every row of one frame, for a frame nothing was measured of."""
+    rows = []
+    for source in ("radiosonde", "asos", rain_source(config)):
+        if source == "radiosonde" and not sonde_applies(instant(frame["valid_time"])):
+            rows += missing_rows(frame, source, SONDE_NOT_APPLICABLE, config, "NOT_APPLICABLE")
+        else:
+            rows += missing_rows(frame, source, reason, config)
+    return rows
 
 
 def markdown(card):
@@ -808,6 +965,13 @@ def markdown(card):
     return "\n".join(text) + "\n"
 
 
+# Seconds the downloads of one scoring may take together, and what its time is said from: a 100 Mbit/s line, rw_asos's
+# pace for the station list and for one report window, and the native scorer on one hour.
+SCORE_BUDGET_SECONDS = 3600
+LINE_BYTES_PER_SECOND = 12_500_000
+ASOS_LIST_SECONDS = 2.0
+ASOS_FRAME_SECONDS = 5.0
+NATIVE_FRAME_SECONDS = 10.0
 SCORER_BYTES = 8 << 30  # one native scorer at its peak: 5.3 GiB measured (60 km globe, 4 global references)
 
 
@@ -828,12 +992,127 @@ def score_workers():
     return workers
 
 
+def previous_frame(index, frames, config):
+    """The frame ``index``'s precipitation interval starts at, and why there is no common interval (or None)."""
+    if index == 0:
+        return None, None
+    valid = instant(frames[index]["valid_time"])
+    duration = int((valid - instant(frames[index - 1]["valid_time"])).total_seconds() // 3600)
+    cadence = math.lcm(duration, *[int(r.get("precipitation_cadence_hours", 1)) for r in config["references"] if r["role"] == "forecast"])
+    cadence = int(config.get("precipitation_interval_hours", cadence))
+    previous = next((f for f in frames[:index] if instant(f["valid_time"]) == valid - timedelta(hours=cadence)), None)
+    if previous is None:
+        return frames[index - 1], f"no history boundary {cadence} h earlier for a common reference precipitation interval"
+    return previous, None
+
+
+def frame_objects(index, frames, config, start):
+    """The shared files frame ``index`` reads: {key: (fetched, on the disk) bytes}; None where the size is unknown.
+
+    ``score`` counts them over its frames, so a file is deleted after the last frame that reads it, and
+    ``score_cost`` adds them up, so the size said beforehand is that of the same list."""
+    frame = frames[index]
+    valid = instant(frame["valid_time"])
+    found = {}
+
+    def add(row, when, begin):
+        cycle, hour, key = reference_object(row, when, begin)
+        exists = cycle.hour % int(row.get("cycle_hours", 1)) == 0 and hour % int(row.get("lead_step_hours", 1)) == 0
+        size = row.get("file_bytes") if exists else 0
+        found[key] = None if size is None else (size, size)
+
+    previous, no_interval = previous_frame(index, frames, config)
+    for row in config["references"]:
+        if config.get("reference_files", {}).get(frame["valid_time"], {}).get(row["label"]):
+            continue
+        add(row, valid, start)
+        if row["role"] == "forecast":
+            if row.get("static_terrain"):
+                add({**row, "role": "analysis"}, start, start)
+            if previous is not None and instant(previous["valid_time"]) > start:
+                add(row, instant(previous["valid_time"]), start)
+    local = config.get("observation_files", {}).get(frame["valid_time"], {})
+    if previous is not None and no_interval is None and not config.get("satellite_qpe") and not local.get("rain"):
+        begin = instant(previous["valid_time"])
+        for hour in range(1, int((valid - begin).total_seconds() // 3600) + 1):
+            found[rain_key(config["qpe_product"], begin + timedelta(hours=hour))] = RAIN_HOUR_BYTES
+    return found
+
+
+def _disk_peak(found, workers):
+    """The most bytes on the disk at once when ``workers`` frames are scored side by side, in frame order. ``found``
+    is each frame's {key: (fetched, on the disk)}; a file is there from the first frame that reads it to the last."""
+    first, last, size = {}, {}, {}
+    for position, objects in enumerate(found):
+        for key, value in objects.items():
+            first.setdefault(key, position)
+            last[key], size[key] = position, (value or (0, 0))[1]
+    return max((sum(size[key] for key in size if first[key] < begin + workers and last[key] >= begin)
+                for begin in range(max(1, len(found) - workers + 1))), default=0)
+
+
+def score_cost(config, frames, *, leads=None, now=None, workers=None):
+    """What scoring these frames fetches, the most of it on the disk at once, and about how long it takes."""
+    now = now or datetime.now(timezone.utc)
+    start = instant(config["start"])
+    todo = [index for index, frame in enumerate(frames) if instant(frame["valid_time"]) <= now
+            and (leads is None or int((instant(frame["valid_time"]) - start).total_seconds() // 3600) in leads)]
+    workers = max(1, min(len(todo) or 1, workers or score_workers()))
+    found = [frame_objects(index, frames, config, start) for index in todo]
+    sizes = {key: value for objects in found for key, value in objects.items()}
+    fixed = RAIN_GRID_DISK_BYTES * (1 + workers) if any(key[0] == "mrms" for key in sizes) else 0
+    sondes = [position for position, index in enumerate(todo) if sonde_applies(instant(frames[index]["valid_time"]))
+              and not config.get("observation_files", {}).get(frames[index]["valid_time"], {}).get("sondes")]
+    if sondes:
+        recent = now - instant(frames[todo[sondes[0]]]["valid_time"]) < PREPBUFR_KEPT
+        if recent and "gdas_prepbufr" in config.get("sonde_sources", SONDE_SOURCES):
+            for position in sondes:
+                found[position][("prepbufr", position)] = sizes[("prepbufr", position)] = PREPBUFR_BYTES
+        else:
+            sizes[("snapshot",)] = SNAPSHOT_BYTES
+            fixed += SNAPSHOT_BYTES[1]
+    fetched = sum(value[0] for value in sizes.values() if value)
+    from woof.obs.surface_networks import networks_for_bbox
+    box = config.get("region") or CONUS
+    networks = len(networks_for_bbox(*(box[k] for k in ("west", "south", "east", "north"))))
+    surface = networks * ASOS_LIST_SECONDS + len(todo) * ASOS_FRAME_SECONDS if todo else 0
+    seconds = max(fetched / LINE_BYTES_PER_SECOND, surface) + len(todo) / workers * NATIVE_FRAME_SECONDS
+    return {"frames": len(todo), "future_frames": sum(instant(f["valid_time"]) > now for f in frames),
+            "download_bytes": int(fetched), "disk_bytes": int(fixed + _disk_peak(found, workers)),
+            "unknown_files": sum(value is None for value in sizes.values()), "seconds": int(seconds), "workers": workers}
+
+
+def cost_text(cost):
+    """``score_cost`` in words."""
+    if not cost["frames"]:
+        return "no hour of it has happened yet, so there is nothing to compare it with"
+    text = (f"{cost['frames']} hour{'s' if cost['frames'] != 1 else ''}, on the CPU: about {gigabytes(cost['download_bytes'])} to download, at most about "
+            f"{gigabytes(cost['disk_bytes'])} of it on the disk at a time (deleted as it is used), about "
+            f"{max(1, round(cost['seconds'] / 60))} minutes on a 100 Mbit/s line")
+    if cost["unknown_files"]:
+        text += f", and {cost['unknown_files']} reference files whose size is not known here"
+    if cost["future_frames"]:
+        text += f"; {cost['future_frames']} later hours have not happened yet"
+    return text
+
+
 def _score_frame(index, frame, context):
-    """One frame's acquisitions and native score. Returns its rows; nothing here touches the card."""
+    """One frame's acquisitions and native score. Returns its rows; nothing here touches the card. Its own inputs, and
+    the shared files no later frame reads, are deleted when it is done."""
+    commands = context["commands"]
     try:
-        return _score_frame_rows(index, frame, context)
+        rows = _score_frame_rows(index, frame, context)
     except Exception as error:
         return {"error": error}
+    if hasattr(commands, "release") and "objects" in context:
+        for own in ("radiosonde", "asos"):
+            commands.drop(context["scratch"] / str(index) / own)
+        commands.release(context["objects"].get(index, ()))
+    if context.get("say"):
+        with commands.lock:
+            context["done"] += 1
+            context["say"](f"scored {frame['valid_time']} ({context['done']} of {context['of']})")
+    return rows
 
 
 def _score_frame_rows(index, frame, context):
@@ -844,11 +1123,7 @@ def _score_frame_rows(index, frame, context):
     valid = instant(frame["valid_time"])
     sonde_ok = sonde_applies(valid)
     if valid > datetime.now(timezone.utc):
-        for source in sources:
-            if source == "radiosonde" and not sonde_ok:
-                rows["metrics"].extend(missing_rows(frame, source, SONDE_NOT_APPLICABLE, config, "NOT_APPLICABLE"))
-            else:
-                rows["metrics"].extend(missing_rows(frame, source, "observations pending for a future valid time", config))
+        rows["metrics"] = unscored_rows(frame, "observations pending for a future valid time", config)
         return rows
     folder = context["scratch"] / str(index)
     _make_dir(commands, folder)
@@ -863,15 +1138,9 @@ def _score_frame_rows(index, frame, context):
     def surface():
         return local_files.get("surface") or acquire_surface(valid, folder / "asos", commands, config.get("region"))
 
-    previous, cadence_missing = None, None
+    previous, no_interval = previous_frame(index, frames, config)
+    cadence_missing = {"source": rs, "reason": no_interval} if no_interval else None
     if index > 0:
-        duration = int((valid - instant(frames[index - 1]["valid_time"])).total_seconds() // 3600)
-        cadence = math.lcm(duration, *[int(r.get("precipitation_cadence_hours", 1)) for r in config["references"] if r["role"] == "forecast"])
-        cadence = int(config.get("precipitation_interval_hours", cadence))
-        previous = next((f for f in frames[:index] if instant(f["valid_time"]) == valid - timedelta(hours=cadence)), None)
-        if previous is None:
-            cadence_missing = {"source": rs, "reason": f"no history boundary {cadence} h earlier for a common reference precipitation interval"}
-            previous = frames[index - 1]
         request["previous_history"] = previous["history"]
         if previous.get("diagnostics"):
             request["previous_diagnostics"] = previous["diagnostics"]
@@ -951,6 +1220,8 @@ def _score_frame_rows(index, frame, context):
     req, result = out / f"request-{index:03d}.json", out / f"native-{index:03d}.json"
     # An acquisition that failed because the run folder went away is a reason above; nothing more is written then.
     _check(commands)
+    if getattr(commands, "stopped", None):
+        raise ScoringStopped(commands.stopped)
     atomic_json(req, request)
     try:
         commands.run([native, str(req), str(result)], json_output=False, acquisition=False)
@@ -959,7 +1230,7 @@ def _score_frame_rows(index, frame, context):
         rows["paired"].extend({**row, "valid_time": frame["valid_time"]} for row in receipt["paired"])
         rows["metrics"].extend({**row, "valid_time": frame["valid_time"]} for row in receipt["metrics"])
         missing.extend(receipt["failures"])
-    except RunFolderGone:
+    except (RunFolderGone, ScoringStopped):
         raise
     except Exception as error:
         missing += [{"source": s, "reason": str(error)} for s in sources]
@@ -984,9 +1255,57 @@ def _score_frame_rows(index, frame, context):
     return rows
 
 
-def score(run, *, config=None, out=None, timeout=180, budget=1800, leads=None, plan=None, token=None):
+#: The exit status a stop signal has asked for (_stop_signals).
+_STOP_ASKED = []
+
+
+def _end_if_asked():
+    """End here when a stop signal came and its exception was lost on the way.
+
+    THE BREAKAGE THIS PREVENTS (24 Dec 2026, 3 of 60 tries): Python drops an exception that a signal handler raises
+    while it compiles a module, so a `kill` while a scorer loaded its libraries was lost; the scorer went on and took
+    no notice of a second `kill`."""
+    if _STOP_ASKED:
+        raise SystemExit(_STOP_ASKED[0])
+
+
+@contextmanager
+def _stop_signals():
+    """A plain ``kill`` or a closed terminal ends a scoring as Ctrl-C does: its downloads end and its files are deleted.
+
+    THE BREAKAGE THIS PREVENTS (24 Dec 2026): `kill` on a scoring ended the scorer alone; the downloads it had started
+    went on without it and 1.3 GB stayed in the run folder. A handler a door has already set is left in place."""
+    taken = {}
+
+    def stop(signum, _frame):
+        signal.signal(signum, signal.SIG_IGN)          # a second one does not cut the clearing-up short
+        _STOP_ASKED.append(128 + signum)
+        raise SystemExit(128 + signum)
+    if threading.current_thread() is threading.main_thread():
+        for name in ("SIGTERM", "SIGHUP"):
+            number = getattr(signal, name, None)
+            if number is not None and signal.getsignal(number) is signal.SIG_DFL:
+                taken[number] = signal.signal(number, stop)
+    try:
+        yield
+    finally:
+        for number, before in taken.items():
+            signal.signal(number, before)
+        if taken:
+            _STOP_ASKED.clear()
+
+
+def score(run, **settings):
+    """``_score`` that a plain ``kill`` ends cleanly (_stop_signals)."""
+    with _stop_signals():
+        return _score(run, **settings)
+
+
+def _score(run, *, config=None, out=None, timeout=180, budget=SCORE_BUDGET_SECONDS, leads=None, plan=None, token=None,
+           say=None):
     """Score ``run``'s frames (``leads``: those whole forecast hours only). ``plan`` and ``token`` are the queued
-    watcher's (``watch``): the pass stops, writing nothing more, once that plan is no longer the watcher's."""
+    watcher's (``watch``): the pass stops, writing nothing more, once that plan is no longer the watcher's. ``say``
+    is given the size and time before anything is fetched, and a line per scored hour."""
     config, frames = discover(run, config)
     gone_text = f"{run} is gone (removed or moved aside); its scorecard is not written"
     if out is None and not Path(run).is_dir():
@@ -1067,21 +1386,58 @@ def score(run, *, config=None, out=None, timeout=180, budget=1800, leads=None, p
             commands.sonde_window = (min(sonde_times), max(sonde_times))
         # Frames are independent until their rows join the card, so they are scored at once (the
         # acquisitions are network waits, the native scorer two threads each) and joined in frame order:
-        # the card is the one a frame-by-frame loop writes.
-        workers = max(1, min(len(todo), score_workers()))
+        # the card is the one a frame-by-frame loop writes. A disk with little room scores fewer at once.
+        workers, free = max(1, min(len(todo), score_workers())), free_bytes(out)
+        cost = score_cost(frame_config, frames, leads=leads, workers=workers)
+        while workers > 1 and free - cost["disk_bytes"] < SCORE_FREE_BYTES:
+            workers -= 1
+            cost = score_cost(frame_config, frames, leads=leads, workers=workers)
+        card["cost"] = cost
+        if say:
+            say(f"comparing the run with observations and other forecasts: {cost_text(cost)}")
+        if cost["frames"] and free - cost["disk_bytes"] < SCORE_FREE_BYTES:
+            commands.halt(f"the disk of {out} has {gigabytes(free)} free; scoring needs about "
+                          f"{gigabytes(cost['disk_bytes'])} there and leaves {gigabytes(SCORE_FREE_BYTES)} free, so "
+                          f"nothing was fetched. Make room, then: woof hex score {shlex.quote(str(run))}")
+        context.update(objects={index: frame_objects(index, frames, frame_config, start) for index, _ in todo},
+                       say=say, done=0, of=len(todo))
+        commands.share(context["objects"].values())
+        _end_if_asked()
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="hex-score") as pool:
-            results = list(pool.map(lambda item: _score_frame(item[0], item[1], context), todo))
-        for result in results:
+            waiting = [pool.submit(_score_frame, index, frame, context) for index, frame in todo]
+            interrupted = None
+            try:
+                results = [future.result() for future in waiting]
+            except BaseException as error:
+                # Ctrl-C or a kill while frames are at work: their commands are ended, no other frame starts, and the
+                # hours already scored are kept.
+                interrupted = error
+                commands.halt("the scoring was stopped before it finished; its downloaded files are deleted")
+                pool.shutdown(wait=True, cancel_futures=True)
+                results = [future.result() if future.done() and not future.cancelled() and future.exception() is None
+                           else {"error": ScoringStopped(commands.stopped)} for future in waiting]
+        for (_, frame), result in zip(todo, results):
+            if isinstance(result.get("error"), ScoringStopped):
+                # The hours scored before the stop stay in the card; the others say why they are not there.
+                card["error"] = str(result["error"])
+                card["metrics"].extend(unscored_rows(frame, card["error"], config))
+                continue
             if result.get("error") is not None:
                 raise result["error"]
             card["sources"].extend(result["sources"])
             card["paired"].extend(result["paired"])
             card["metrics"].extend(result["metrics"])
+        if interrupted is not None:
+            card["error"] = commands.stopped
+            if say:
+                say(commands.stopped)
+            raise interrupted
     except Exception as error:
         card["error"] = f"{type(error).__name__}: {error}"
     finally:
         # A pass whose folder went away (moved, deleted or replaced) writes no card; its scratch is still taken away,
         # wherever the folder now is (moved aside: found again through the guard's descriptor).
+        card["deleted_files"].extend(commands.dropped)
         lost = guard.gone()
         where = guard.current()
         if scratch is not None and where is not None and (where / scratch.name).is_dir():
@@ -1108,6 +1464,8 @@ def score(run, *, config=None, out=None, timeout=180, budget=1800, leads=None, p
         guard.close()
     if lost:
         raise guard.error()
+    if say and card.get("error"):
+        say(card["error"])
     return card
 
 
@@ -1126,16 +1484,32 @@ def future_frames(frames, config, now=None):
 
 def future_reason(valid_time, ready_at, run):
     return (f"valid {valid_time} is in the future, so no observations exist yet; they can be scored from "
-            f"{ready_at} with: woof hex score {run}")
+            f"{ready_at} with: woof hex score {shlex.quote(str(run))}")
 
 
-#: Set to "off" by a door run with ``--skip score``: the forecast queues no scorer (no watcher, no downloads).
+#: "background" is the one value with which a forecast leaves a scorer at work after its command has ended (it waits
+#: for a live cycle's observations). Unset, a forecast scores nothing and leaves nothing running; "off" (a door's
+#: ``--skip score``) also turns off a score stage that was asked for.
 SCORING_ENV = "WOOF_HEX_OBSERVATION_SCORING"
 
 
+def scoring_mode():
+    return str(os.environ.get(SCORING_ENV, "")).strip().lower()
+
+
+def how_to_score(run, cost):
+    """The one line a run that was not scored ends with."""
+    return (f"to compare it with radiosondes, stations, radar rain and the GFS and IFS forecasts: "
+            f"woof hex score {shlex.quote(str(run))} ({cost_text(cost)})")
+
+
 def forecast_hook(output, *, init, grid, start, config_path=None):
-    """Schedule CPU scoring without retaining a forecast's GPU lease."""
-    if str(os.environ.get(SCORING_ENV, "")).strip().lower() == "off":
+    """What a finished forecast does about its observations: nothing but a record that says how to score it, unless
+    WOOF_HEX_OBSERVATION_SCORING=background asked for a scorer that goes on after the command.
+
+    THE BREAKAGE THIS PREVENTS (public 1.2.11, 24 Dec 2026): `woof hex global --row global-120km`, the README's line,
+    returned with exit 0 and left a process that went on fetching about 5 GB, about 2 GB a minute, unasked."""
+    if scoring_mode() == "off":
         # `--skip score` on a door: the run asked for no scoring, so no watcher is started and nothing is
         # downloaded (it had still started the watcher and its IGRA2 period-of-record download, ~50 GB over
         # four 1 h runs on one box). The record says so instead of leaving the folder silent.
@@ -1192,6 +1566,16 @@ def forecast_hook(output, *, init, grid, start, config_path=None):
                                                                   "reason": reason, "observable_from": future})
             print(f"OBSERVATIONS NOT YET OBSERVABLE {target / 'scorecard.json'}: {reason}", flush=True)
             return {"status": "NOT_YET_OBSERVABLE", "path": str(target / "scorecard.json"), "reason": reason}
+        if scoring_mode() != "background":
+            cost = score_cost(config, frames)
+            atomic_json(target / "configuration.json", config)     # `woof hex score RUN` reads this run's settings here
+            record = {"schema": SCHEMA, "run": str(output), "status": "SKIPPED", "measured_metrics": 0, "cost": cost,
+                      "reason": f"not asked for; {how_to_score(output, cost)}"}
+            atomic_json(target / "scorecard.json", record)
+            (target / "scorecard.md").write_text(f"# Observation scorecard\n\nSKIPPED: {record['reason']}\n",
+                                                 encoding="utf-8")
+            print(f"OBSERVATIONS not fetched and nothing left running; {how_to_score(output, cost)}", flush=True)
+            return {"status": "SKIPPED", "path": str(target / "scorecard.json"), "reason": record["reason"], "cost": cost}
         # Hold one shared inode, not a second prepared copy, while future
         # reports arrive. The worker releases its own link and marker.
         pin = target / "pending-init.nc"
@@ -1219,13 +1603,11 @@ def forecast_hook(output, *, init, grid, start, config_path=None):
                                              "sha256": hashlib.sha256(source).hexdigest() if source is not None else None})
         pid = queue_retry(output, config)
         print(f"OBSERVATIONS QUEUED {target / 'scorecard.json'}", flush=True)
+        until = max(future.values()) if future else None
+        print(f"woof hex: {SCORING_ENV}=background, so a CPU scorer (pid {pid}, no card) keeps running after this "
+              f"command returns" + (f", until the observations of the last frame are in (from {until})" if until else "")
+              + f"; {cost_text(score_cost(config, frames))}. `kill {pid}` stops it", file=sys.stderr, flush=True)
         if future:
-            # THE BREAKAGE THIS PREVENTS (a fresh install of 0.7.5): a plain run left a CPU scorer waiting about 6.5 h
-            # for its last frame's observations after the command returned, said only in the run's log file.
-            until = max(future.values())
-            print(f"woof hex: a CPU scorer (pid {pid}, no card) keeps running after this command returns, until the "
-                  f"observations of the last frame are in (from {until}); `kill {pid}` stops it, `--skip score` runs "
-                  f"without it, and `woof hex score {output}` scores the run later", file=sys.stderr, flush=True)
             return {"status": "QUEUED", "path": str(target / "scorecard.json"), "pid": pid, "until": until}
         return {"status": "QUEUED", "path": str(target / "scorecard.json"), "pid": pid}
     except BlockingIOError:
@@ -1245,16 +1627,25 @@ def add_score_parser(commands):
     parser.add_argument("run", type=Path, help="folder containing forecast history streams and receipt")
     parser.add_argument("--config", type=Path, help="observation/reference metadata overrides")
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--timeout", type=int, default=180)
-    parser.add_argument("--budget", type=int, default=1800)
+    parser.add_argument("--timeout", type=int, default=180, help="seconds one download may take (default 180)")
+    parser.add_argument("--budget", type=int, default=SCORE_BUDGET_SECONDS,
+                        help=f"seconds all downloads together may take (default {SCORE_BUDGET_SECONDS})")
     parser.add_argument("--leads", help="comma-separated whole forecast hours, default every retained frame")
     parser.set_defaults(handler=command_main)
 
 
 def command_main(args):
     config = json.loads(args.config.read_text(encoding="utf-8")) if args.config else None
-    card = score(args.run, config=config, out=args.out, timeout=args.timeout, budget=args.budget,
-                 leads=set(map(int, args.leads.split(","))) if args.leads else None)
+    if config:
+        # --config adds to the settings the run was made with. On its own it had put a globe back to the CONUS default
+        # (3,024 of 7,569 stations, 24 Dec 2026).
+        config = {**discover(args.run)[0], **config}
+    try:
+        card = score(args.run, config=config, out=args.out, timeout=args.timeout, budget=args.budget,
+                     leads=set(map(int, args.leads.split(","))) if args.leads else None,
+                     say=lambda line: print(f"woof hex score: {line}", file=sys.stderr, flush=True))
+    except KeyboardInterrupt:
+        return 130          # Ctrl-C: score has said what it stopped and what it kept
     print(json.dumps({"status": card["status"], "measured_metrics": card["measured_metrics"], "out": str(args.out or args.run / "observation-scorecard")}))
     return 0 if card["status"] == "MEASURED" else 3
 
@@ -1326,10 +1717,27 @@ def watch(run, plan):
     if gone():
         return 0
     try:
-        return _watch_passes(run, plan, config, token, root, gone)
+        with _stop_signals():
+            return _watch_passes(run, plan, config, token, root, gone)
     except RunFolderGone as error:
         print(str(error), flush=True)
         return 0
+    except (KeyboardInterrupt, SystemExit):
+        # Stopped by a person: what it held for the hours still to come goes too.
+        if _plan_still_ours(plan, token):
+            _release_retention(run, config, root)
+        raise
+
+
+def _release_retention(run, config, root):
+    """Take away the waiting scorer's own link to the init and its .keep marker, and write down what went."""
+    released = []
+    for key in ("owned_init_pin", "owned_keep_marker"):
+        path = Path(config[key]) if config.get(key) else None
+        if path is not None and path.exists() and path.resolve().is_relative_to(Path(run).resolve()):
+            released.append({"path": str(path), "bytes": path.lstat().st_size, "kind": key})
+            path.unlink()
+    atomic_json(root / "released-retention.json", {"deleted_files": released})
 
 
 def _watch_passes(run, plan, config, token, root, gone):
@@ -1350,6 +1758,7 @@ def _watch_passes(run, plan, config, token, root, gone):
             print(f"not waiting for {len(future)} frame(s) valid in the future; observable from "
                   f"{min(future.values())}: woof hex score {run}", flush=True)
         while remaining:
+            _end_if_asked()
             now = datetime.now(timezone.utc)
             ready = {lead for lead, when in remaining.items() if when <= now}
             if not ready:
@@ -1358,7 +1767,7 @@ def _watch_passes(run, plan, config, token, root, gone):
             if gone():
                 return 0
             try:
-                card = score(run, config=config, budget=float(config.get("acquisition_budget_seconds", 3600)),
+                card = score(run, config=config, budget=float(config.get("acquisition_budget_seconds", SCORE_BUDGET_SECONDS)),
                              leads=ready, plan=plan, token=token)
             except FileNotFoundError:
                 if gone():
@@ -1374,13 +1783,7 @@ def _watch_passes(run, plan, config, token, root, gone):
             receipt.update(observable_from=future, reason=f"{len(future)} frame(s) valid in the future were not waited "
                            f"for; score them from {min(future.values())} with: woof hex score {run}")
         atomic_json(root / "automatic-retry-receipt.json", receipt)
-        released = []
-        for key in ("owned_init_pin", "owned_keep_marker"):
-            path = Path(config[key]) if config.get(key) else None
-            if path is not None and path.exists() and path.resolve().is_relative_to(Path(run).resolve()):
-                released.append({"path": str(path), "bytes": path.lstat().st_size, "kind": key})
-                path.unlink()
-        atomic_json(root / "released-retention.json", {"deleted_files": released})
+        _release_retention(run, config, root)
     return 0 if card["status"] == "MEASURED" else 3
 
 
@@ -1442,16 +1845,26 @@ def completed_scorecard(run, config_path):
         return None
 
 
-def door_scorecard(run, config_path):
-    """Every composed door hands scoring to a CPU worker, including older forecasts.
-
-    Some forecast producers do not run forecast_hook. Falling back to the
-    synchronous score command kept the whole door waiting for archive I/O.
-    """
+def door_scorecard(run, config_path, say=None):
+    """A composed door's score stage, which runs only when it was asked for (``--score``, ``--stage score``): the run
+    is scored here, inside the command, unless this same scoring is done already or WOOF_HEX_OBSERVATION_SCORING asks
+    for the background scorer. The card is given back before this stage, so no lease waits for it. What goes wrong in
+    a scoring is said and recorded; it does not fail the finished forecast."""
     joined = join_automatic_scorer(run, config_path) or completed_scorecard(run, config_path)
     if joined is not None:
         return joined
-    if str(os.environ.get(SCORING_ENV, "")).strip().lower() == "off":
+    if scoring_mode() not in ("off", "background"):
+        path = Path(run) / "observation-scorecard/scorecard.json"
+        try:
+            card = score(run, config=json.loads(Path(config_path).read_text(encoding="utf-8")), say=say)
+        except Exception as error:
+            card = {"status": "NOT_MEASURED", "measured_metrics": 0, "error": f"{type(error).__name__}: {error}"}
+        result = {"joined": "scored", "status": card["status"], "measured_metrics": card["measured_metrics"],
+                  "path": str(path), "note": f"{card['status']}, {card['measured_metrics']} measured metrics in {path}"}
+        if card.get("error"):
+            result.update(error=card["error"], note=f"{result['note']}; {card['error']}")
+        return result
+    if scoring_mode() == "off":
         # Nothing to discover for a run that asked for no scoring: the record says SKIPPED and why.
         scheduled = forecast_hook(run, init=None, grid=None, start=None, config_path=config_path)
     else:
@@ -1480,9 +1893,9 @@ def stages_done_text(stages, scoring):
 
     THE BREAKAGE THIS PREVENTS (0.6.0, a fresh install from the published files): `woof hex global` ended
     "done ...: mesh, static, init, forecast, products, export, score" and exit 0 while the scorer it had handed the
-    run to was still working on the CPU; `scorecard.json` said QUEUED for minutes after the prompt came back. The
-    door does not wait (scoring is CPU and archive work, and a live cycle's observations arrive hours later), so
-    its last line says scoring is still running, which process holds it, and how to tell when it has finished.
+    run to was still working on the CPU; `scorecard.json` said QUEUED for minutes after the prompt came back. A
+    scorer goes on after the command only with WOOF_HEX_OBSERVATION_SCORING=background, and the last line then says
+    that it is still running, which process holds it, and how to tell when it has finished.
     ``scoring`` is ``door_scorecard``'s result (None when the door had no score stage)."""
     stages = list(stages)
     if "score" not in stages or not isinstance(scoring, dict):
@@ -1494,11 +1907,15 @@ def stages_done_text(stages, scoring):
         tail = (f"score STILL RUNNING in the background ({holder}, no card held): {scoring.get('path')} is "
                 f"complete when its status is no longer {status}")
         if scoring.get("until"):
-            tail += f"; it waits for observations until {scoring['until']} (--skip score runs without it)"
+            tail += f"; it waits for observations until {scoring['until']}"
+        if scoring.get("pid"):
+            tail += f"; kill {scoring['pid']} stops it, and without {SCORING_ENV}=background none is started"
     elif scoring.get("joined") == "skipped" or status == "SKIPPED":
         tail = "score skipped"
     else:
         tail = f"score ({status}, {scoring.get('measured_metrics', 0)} measured metrics)"
+        if scoring.get("error"):
+            tail += f": {scoring['error']}"
     return f"{done} done; {tail}" if done else tail
 
 
@@ -1509,6 +1926,28 @@ def say_scoring(door, stages, scoring):
     if "score" not in list(stages) or not isinstance(scoring, dict):
         return None
     line = f"woof hex {door}: {stages_done_text(['score'], scoring)}"
+    print(line, flush=True)
+    return line
+
+
+def say_unscored(door, run, config_path):
+    """A composed door's last line for a run it was not asked to score: nothing is left running, and how to score it."""
+    path = Path(run) / "observation-scorecard/scorecard.json"
+    try:
+        if not path.is_file():
+            # A forecast route without the hook (forecast_hook writes the record and this run's settings).
+            config, _ = discover(run, json.loads(Path(config_path).read_text(encoding="utf-8")))
+            forecast_hook(run, init=config["init"], grid=config["grid"], start=config["start"], config_path=config_path)
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - a line about scoring never fails a finished forecast
+        return None
+    if record.get("status") == "NOT_YET_OBSERVABLE":
+        words = record["reason"]
+    elif record.get("status") == "SKIPPED" and "cost" in record:
+        words = how_to_score(run, record["cost"])
+    else:
+        return None
+    line = f"woof hex {door}: done, nothing is left running; {words}"
     print(line, flush=True)
     return line
 
@@ -1552,4 +1991,7 @@ def join_automatic_scorer(run, config_path, *, poll_seconds=10.0):
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "watch":
         raise SystemExit(watch(sys.argv[2], sys.argv[3]))
+    if len(sys.argv) == 6 and sys.argv[1] == "fetch-records":
+        print(json.dumps(fetch_records(*sys.argv[2:5], json.loads(sys.argv[5]))))
+        raise SystemExit(0)
     raise SystemExit("Use woof hex score RUN/fc")

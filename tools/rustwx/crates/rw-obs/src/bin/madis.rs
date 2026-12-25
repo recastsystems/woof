@@ -63,7 +63,9 @@
 //! * mesonet: `temperature_k` (`screen_temperature_2m`), `dewpoint_k`
 //!   (`screen_dewpoint_2m`), `surface_pressure_pa` (`station_pressure`) and
 //!   wind as `platform_wind`, because mesonet anemometers stand anywhere
-//!   from 2 to 10 m and the archive does not say which.
+//!   from 2 to 10 m and the archive does not say which.  A station that sends
+//!   relative humidity and no dewpoint gets the dewpoint of its temperature
+//!   and humidity (Bolton 1980), counted as `dewpoint_from_relative_humidity`.
 //!
 //! **Quality control** is the archive's own: every variable carries a MADIS
 //! QC summary character (`xxxDD`).  `V` (verified), `S` (screened), `C`
@@ -73,7 +75,17 @@
 //! (no QC applied) is dropped unless `--accept-unchecked`.  Position and
 //! altitude carry their own summary characters on aircraft and are screened
 //! the same way; `timeObs` is never checked by MADIS (`Z` on every report),
-//! so there only a failing character drops the report.  A value equal to the variable's `_FillValue` or
+//! so there only a failing character drops the report.  One exception: an
+//! aircraft place that failed MADIS's position consistency check and nothing
+//! else is kept when it lies on that aircraft's own track (`on_its_track`).
+//! That check takes the speed between two reports whose clocks are rounded to
+//! the minute, and failed 46 percent of the reports of the aircraft with a
+//! moisture sensor (1 percent of the others) over the United States on
+//! 20 August 2026, 16 to 17 UTC.  All of them lay on their track, and against
+//! HRRR they stood as near as the passed ones (temperature 0.57 against
+//! 0.72 K, wind 1.6 against 1.8 m/s a component).  The track test finds large
+//! errors of place, not small ones: a place moved by half a degree on purpose
+//! still passed in 20 of 120 trials.  A value equal to the variable's `_FillValue` or
 //! `missing_value`, or outside the table's gross bounds, is counted and not
 //! written.  An exact repeat of a row (same platform, time, place, level and
 //! variable) is written once and counted.
@@ -108,6 +120,7 @@ use std::process::ExitCode;
 
 use chrono::{DateTime, Duration, TimeZone, Timelike, Utc};
 use netcdf_reader::NcFile;
+use obs_score::surface_dewpoint::of_relative_humidity;
 use serde_json::{json, Value};
 
 use rw_nexrad::s3::parse_time;
@@ -849,6 +862,34 @@ fn record_count(nc: &NcFile, probe: &str) -> Result<usize, Box<dyn Error>> {
     Ok(numeric(nc, probe)?.len())
 }
 
+/// MADIS's QC result word: the master bit and the position consistency check.
+const QCR_POSITION_CONSISTENCY: f64 = 5.0;
+/// No airliner is faster over the ground (m/s), jet stream included.
+const TRACK_SPEED_M_S: f64 = 340.0;
+/// Reports this near in time are the track; the clocks may be this far off (s).
+const TRACK_REACH_S: f64 = 900.0;
+const TRACK_CLOCK_S: f64 = 60.0;
+
+/// Whether report `r` lies on its aircraft's own track: every other report of
+/// the aircraft within 15 minutes can be reached at `TRACK_SPEED_M_S`, the
+/// clocks being a minute off, and one of them is at least 2 minutes away.
+fn on_its_track(r: usize, track: &[usize], lat: &[f64], lon: &[f64], time: &[f64]) -> bool {
+    let mut far_enough = false;
+    for &o in track {
+        let dt = (time[o] - time[r]).abs();
+        if o == r || !(dt <= TRACK_REACH_S) || !lat[o].is_finite() || !lon[o].is_finite() {
+            continue;
+        }
+        let (a, b) = (lat[r].to_radians(), lat[o].to_radians());
+        let h = ((b - a) / 2.0).sin().powi(2) + a.cos() * b.cos() * ((lon[o] - lon[r]).to_radians() / 2.0).sin().powi(2);
+        if 2.0 * 6_371_000.0 * h.sqrt().min(1.0).asin() > TRACK_SPEED_M_S * (dt + TRACK_CLOCK_S) {
+            return false;
+        }
+        far_enough |= dt >= 2.0 * TRACK_CLOCK_S;
+    }
+    far_enough
+}
+
 fn decode_acars(nc: &NcFile, source: &Source, b: &mut Builder) -> Result<(), Box<dyn Error>> {
     let lat = numeric(nc, "latitude")?;
     let n = lat.len();
@@ -864,10 +905,23 @@ fn decode_acars(nc: &NcFile, source: &Source, b: &mut Builder) -> Result<(), Box
     let (t_dd, wd_dd, ws_dd) = (dd("temperatureDD")?, dd("windDirDD")?, dd("windSpeedDD")?);
     let td_dd = if nc.variable("dewpointDD").is_ok() { dd("dewpointDD")? } else { vec![b'Z'; n] };
     let tails = ids(nc, "en_tailNumber").unwrap_or_default();
+    let (lat_why, lon_why) = (numeric_opt(nc, "latitudeQCR")?, numeric_opt(nc, "longitudeQCR")?);
+    let mut tracks: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (r, t) in tails.iter().enumerate().filter(|(_, t)| !t.is_empty()) {
+        tracks.entry(t.as_str()).or_default().push(r);
+    }
+    let failed_consistency_alone = |r: usize| {
+        lat_dd[r] == b'X' && lon_dd[r] == b'X' && [&lat_why, &lon_why].iter().all(|w| w.as_ref().is_some_and(|w| w.get(r) == Some(&QCR_POSITION_CONSISTENCY)))
+    };
     let (t_type, w_type) = Kind::Acars.report_types();
     for r in 0..n {
         b.count("reports_read");
-        if !(b.qc("latitude", lat_dd[r]) && b.qc("longitude", lon_dd[r]) && b.qc("altitude", alt_dd[r]) && b.qc_never_checked("timeObs", time_dd[r])) {
+        let mut placed = false;
+        if failed_consistency_alone(r) {
+            placed = tails.get(r).and_then(|t| tracks.get(t.as_str())).is_some_and(|track| on_its_track(r, track, &lat, &lon, &time));
+            b.count(if placed { "reports_failed_position_consistency_but_on_their_track" } else { "reports_failed_position_consistency_and_off_their_track" });
+        }
+        if !((placed || (b.qc("latitude", lat_dd[r]) && b.qc("longitude", lon_dd[r]))) && b.qc("altitude", alt_dd[r]) && b.qc_never_checked("timeObs", time_dd[r])) {
             b.count("reports_failed_position_or_time_qc");
             continue;
         }
@@ -1048,13 +1102,23 @@ fn decode_mesonet(nc: &NcFile, source: &Source, b: &mut Builder, thin_minutes: O
     let elev = numeric(nc, "elevation")?;
     let time = numeric(nc, "observationTime")?;
     let temp = numeric(nc, "temperature")?;
-    let dewp = numeric(nc, "dewpoint")?;
+    let mut dewp = numeric(nc, "dewpoint")?;
     let wdir = numeric(nc, "windDir")?;
     let wspd = numeric(nc, "windSpeed")?;
     let psta = numeric_opt(nc, "stationPressure")?.unwrap_or_else(|| vec![f64::NAN; n]);
     let dd = |name: &str| chars(nc, name, n, 1);
-    let (t_dd, td_dd, wd_dd, ws_dd) = (dd("temperatureDD")?, dd("dewpointDD")?, dd("windDirDD")?, dd("windSpeedDD")?);
+    let (t_dd, mut td_dd, wd_dd, ws_dd) = (dd("temperatureDD")?, dd("dewpointDD")?, dd("windDirDD")?, dd("windSpeedDD")?);
     let ps_dd = if nc.variable("stationPressureDD").is_ok() { dd("stationPressureDD")? } else { vec![b'Z'; n] };
+    // Some 700 stations of the USA (HADS, SDDOT, CoAgMet, NC-ECONet) send humidity and no dewpoint.
+    let mut from_humidity = vec![false; n];
+    if let (Some(rh), true) = (numeric_opt(nc, "relHumidity")?, nc.variable("relHumidityDD").is_ok()) {
+        let rh_dd = dd("relHumidityDD")?;
+        for r in 0..n {
+            if !dewp[r].is_finite() && temp[r].is_finite() && (1.0..=105.0).contains(&rh[r]) {
+                (dewp[r], td_dd[r], from_humidity[r]) = (of_relative_humidity(temp[r], rh[r]), rh_dd[r], true);
+            }
+        }
+    }
     let stations = ids(nc, "stationId")?;
     let providers = ids(nc, "dataProvider").unwrap_or_default();
     let (t_type, w_type) = Kind::Mesonet.report_types();
@@ -1082,6 +1146,22 @@ fn decode_mesonet(nc: &NcFile, source: &Source, b: &mut Builder, thin_minutes: O
             keep[r] = true;
         }
     }
+    let dewpoint = |b: &mut Builder, r: usize, station: &str, when: DateTime<Utc>, p_for_table: f64| {
+        if !(dewp[r].is_finite() && temp[r].is_finite() && b.qc(VAR_DEWPOINT, td_dd[r])) {
+            return;
+        }
+        if from_humidity[r] {
+            b.count("dewpoint_from_relative_humidity");
+        }
+        if dewp[r] > temp[r] + 0.5 {
+            b.count("dewpoint_above_temperature");
+        } else if let Some(eq) = b.table_error(t_type, p_for_table, Column::Humidity, VAR_DEWPOINT) {
+            let td = dewp[r].min(temp[r]);
+            let e = dewpoint_error_k(eq, temp[r], td);
+            b.push(source, MEAS_SCREEN_DEWPOINT_2M, station, lat[r], lon[r], elev[r], None, when, None, VAR_DEWPOINT, td, e);
+        }
+    };
+    let mut worked_out = Vec::new();
     let mut providers_kept: BTreeMap<String, usize> = BTreeMap::new();
     for r in 0..n {
         b.count("reports_read");
@@ -1102,19 +1182,17 @@ fn decode_mesonet(nc: &NcFile, source: &Source, b: &mut Builder, thin_minutes: O
         b.count("reports_placed");
         *providers_kept.entry(providers.get(r).cloned().unwrap_or_default()).or_insert(0) += 1;
         let p_for_table = if psta[r].is_finite() { psta[r] } else { isa_pressure_pa(elev[r]) };
-        if temp[r].is_finite() && b.qc(VAR_TEMPERATURE, t_dd[r]) {
+        let warm = temp[r].is_finite() && b.qc(VAR_TEMPERATURE, t_dd[r]);
+        if warm {
             if let Some(e) = b.table_error(t_type, p_for_table, Column::Temperature, VAR_TEMPERATURE) {
                 b.push(source, MEAS_SCREEN_TEMPERATURE_2M, &station, lat[r], lon[r], elev[r], None, when, None, VAR_TEMPERATURE, temp[r], e);
             }
         }
-        if dewp[r].is_finite() && temp[r].is_finite() && b.qc(VAR_DEWPOINT, td_dd[r]) {
-            if dewp[r] > temp[r] + 0.5 {
-                b.count("dewpoint_above_temperature");
-            } else if let Some(eq) = b.table_error(t_type, p_for_table, Column::Humidity, VAR_DEWPOINT) {
-                let td = dewp[r].min(temp[r]);
-                let e = dewpoint_error_k(eq, temp[r], td);
-                b.push(source, MEAS_SCREEN_DEWPOINT_2M, &station, lat[r], lon[r], elev[r], None, when, None, VAR_DEWPOINT, td, e);
-            }
+        if !from_humidity[r] {
+            dewpoint(b, r, &station, when, p_for_table);
+        } else if warm {
+            // A dewpoint worked out from a temperature that failed its check is as wrong as that temperature.
+            worked_out.push((r, station.clone(), when, p_for_table));
         }
         if psta[r].is_finite() && b.qc(VAR_SURFACE_PRESSURE, ps_dd[r]) {
             if let Some(e_hpa) = b.table_error(t_type, p_for_table, Column::SurfacePressure, VAR_SURFACE_PRESSURE) {
@@ -1126,6 +1204,10 @@ fn decode_mesonet(nc: &NcFile, source: &Source, b: &mut Builder, thin_minutes: O
                 b.push_wind(source, MEAS_PLATFORM_WIND, &station, lat[r], lon[r], elev[r], None, when, None, wdir[r], wspd[r], e, true);
             }
         }
+    }
+    // After the dewpoints that were sent: of one station's report that came by two networks, the sent one is kept.
+    for (r, station, when, p_for_table) in worked_out {
+        dewpoint(b, r, &station, when, p_for_table);
     }
     for (provider, count) in providers_kept {
         *b.counts.entry(format!("reports_placed_by_provider:{provider}")).or_insert(0) += count;
@@ -1295,6 +1377,24 @@ mod tests {
     }
 
     #[test]
+    fn a_place_is_believed_when_it_lies_on_the_aircrafts_track() {
+        // 220 m/s to the east at 40 N with clocks rounded to the minute, as FSL00000283 on 20 August 2026
+        let per_degree = 111_195.0 * 40.0_f64.to_radians().cos();
+        let real = [0.0, 5.0, 55.0, 170.0, 230.0, 350.0];
+        let time: Vec<f64> = real.iter().map(|s: &f64| (s / 60.0).floor() * 60.0).collect();
+        let lat = vec![40.0; real.len()];
+        let mut lon: Vec<f64> = real.iter().map(|s| -90.0 + 220.0 * s / per_degree).collect();
+        let track: Vec<usize> = (0..real.len()).collect();
+        for r in 0..real.len() {
+            assert!(on_its_track(r, &track, &lat, &lon, &time), "{r}");
+        }
+        // one degree off, it is not; and a report with no other 2 minutes away cannot be judged
+        lon[3] += 1.0;
+        assert!(!on_its_track(3, &track, &lat, &lon, &time));
+        assert!(!on_its_track(0, &[0, 1, 2], &lat, &lon, &time) && !on_its_track(0, &[0], &lat, &lon, &time));
+    }
+
+    #[test]
     fn the_dewpoint_error_follows_the_table_and_its_clamp() {
         // saturated air at 290 K: sigma_RH 0.1 -> about 1.55 K
         let e = dewpoint_error_k(1.0, 290.0, 290.0);
@@ -1371,5 +1471,59 @@ mod tests {
         assert!(Options::parse(&a(&["--kind", "sat"])).is_err());
         assert!(Options::parse(&a(&["--bbox", "55,20,-130,-60"])).is_err());
         assert!(Options::parse(&a(&["--thin-minutes", "0"])).is_err());
+    }
+
+    /// THE BREAKAGE THIS PREVENTS: some 700 stations of the USA send humidity and no dewpoint, and had no dewpoint here.
+    #[test]
+    fn a_station_that_sends_humidity_gets_a_dewpoint_and_a_sent_one_comes_first() {
+        use netcdf_writer::{NcFormat, NcType, NcWriter, Schema, VarData};
+        let dir = std::env::temp_dir().join(format!("madis-humidity-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, out) = (dir.join("20240521_1200"), dir.join("table.csv"));
+        // DUP came by two networks: with humidity only, then with its own dewpoint. BAD's temperature failed its check.
+        let names = ["DUP  ", "DUP  ", "HUM  ", "BAD  ", "NONE "];
+        let none = 1.0e35_f32;
+        let floats: [(&str, [f32; 5]); 9] = [
+            ("latitude", [40.0, 40.0, 41.0, 42.0, 43.0]),
+            ("longitude", [-100.0; 5]),
+            ("elevation", [300.0; 5]),
+            ("temperature", [293.15; 5]),
+            ("dewpoint", [none, 283.0, none, none, none]),
+            ("relHumidity", [50.0, 50.0, 50.0, 50.0, none]),
+            ("windDir", [none; 5]),
+            ("windSpeed", [none; 5]),
+            ("stationPressure", [none; 5]),
+        ];
+        let letters = [("temperatureDD", "VVVXV"), ("dewpointDD", "ZVZZZ"), ("relHumidityDD", "VVVVZ"), ("windDirDD", "ZZZZZ"), ("windSpeedDD", "ZZZZZ")];
+        let mut schema = Schema::new(NcFormat::Offset64);
+        let n = schema.def_dim("recNum", 5, false).unwrap();
+        let w = schema.def_dim("maxStaIdLen", 5, false).unwrap();
+        let ids: Vec<_> = floats.iter().map(|(v, _)| schema.def_var(v, NcType::Float, &[n]).unwrap()).collect();
+        let marks: Vec<_> = letters.iter().map(|(v, _)| schema.def_var(v, NcType::Char, &[n]).unwrap()).collect();
+        let time = schema.def_var("observationTime", NcType::Double, &[n]).unwrap();
+        let station = schema.def_var("stationId", NcType::Char, &[n, w]).unwrap();
+        let mut nc = NcWriter::create(&file, schema).unwrap();
+        for ((_, v), id) in floats.iter().zip(ids) {
+            nc.write_var(id, VarData::F32(v)).unwrap();
+        }
+        for ((_, v), id) in letters.iter().zip(marks) {
+            nc.write_var(id, VarData::Char(v.as_bytes())).unwrap();
+        }
+        nc.write_var(time, VarData::F64(&[1716292800.0; 5])).unwrap();
+        nc.write_var(station, VarData::Char(names.concat().as_bytes())).unwrap();
+        nc.finish().unwrap();
+        let words: Vec<String> = ["--kind", "mesonet", "--files", file.to_str().unwrap(), "--out", out.to_str().unwrap()].map(String::from).to_vec();
+        table(&Options::parse(&words).unwrap()).unwrap();
+        let text = std::fs::read_to_string(&out).unwrap();
+        let got: BTreeMap<String, f64> = text
+            .lines()
+            .map(|l| l.split(',').collect::<Vec<_>>())
+            .filter(|c| c[7] == VAR_DEWPOINT)
+            .map(|c| (c[1].to_string(), c[8].parse().unwrap()))
+            .collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(got.keys().map(String::as_str).collect::<Vec<_>>(), ["DUP", "HUM"]);
+        assert_eq!(got["DUP"], 283.0);
+        assert!((got["HUM"] - 282.42).abs() < 0.1, "20 C at 50 percent is 9.3 C, not {}", got["HUM"] - 273.15);
     }
 }

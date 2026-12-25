@@ -1,7 +1,8 @@
 # Resident point-cull members
 
-`woof hex forecast --members roster.json` runs one to four member stacks in
-one process on one visible card. It is an opt-in path pending a complete cold
+`woof hex forecast --members roster.json` runs as many member stacks as the
+card's memory holds, in one process on one visible card, on a mesh of any size
+and any level count. It is an opt-in path pending a complete cold
 and warm timing and full artifact identity gate. It has no qualified
 speed claim or default-selection rule yet.
 
@@ -65,12 +66,29 @@ Compiled hex modules are shared under a lock. Kernel observation wrappers
 remain private, since sharing a regional observer would scrub another
 member's padded state with the wrong registration.
 
-Admission is a table of mesh kind, cell/level bounds and card memory tier.
-It charges every member's full solo memory floor, with no unmeasured sharing
-discount. An excessive roster refuses before device construction, naming the
-construction and first-radiation out-of-memory breakage it prevents. The
-current point-cull rows cover at most 50,000 cells and 55 levels; resident
-execution currently requires exactly 55 levels.
+Admission is by card memory alone. The first member is charged its solo
+memory floor; each further member is charged the per-member increment measured
+on that route and kind of mesh (`device_admission.MPAS_MEMBER_ROWS`), or a
+whole solo floor where no measured row covers the mesh, so no unmeasured
+sharing discount is given. A roster that needs more memory than the card has
+free stops before device construction, with the bytes it needs, the bytes free
+and the shortfall. The co-tenancy table (`device_admission.CO_TENANCY_ROWS`) is
+only a scheduling default: a roster larger than its row is admitted when the
+priced memory holds it. There is no limit on the number of members, cells or
+levels (the limits of 4 members, 50,000 cells and 55 levels were lifted in
+0.7.3). The members of one roster share one level count, which is read from
+the start file.
+
+Measured examples, one card each:
+
+| Case | Members | Peak card memory |
+|---|---|---|
+| 3 km regional cull, 30,120 cells, 59 levels, hrrrv5, RRFS and GEFS starts of 6 and 7 Dec 2026, stochastic physics on, a 32 GB card | 1 / 2 / 3 | 8,520 / 16,270 / 24,008 MiB |
+| 3 km regional cull, 30,120 cells, 55 levels, arwen_mpas_column, REFS starts of 7 Dec 2026, stochastic physics on, a 32 GB card | 1 / 2 / 3 | 10,016 / 17,386 / 25,260 MiB |
+| 60 km global, 163,842 cells, 55 levels, convection_permitting, GFS 31 Mar 2023, 1 h, a 96 GB card (hex 0.4.14) | 1 / 2 / 4 | 18,136 / 29,502 / 56,804 MiB |
+
+The rows are the measurements the admission prices further members from
+(`device_admission.MPAS_MEMBER_ROWS`).
 
 Every member emits `forecast.construct`, `forecast.first_step` and
 `forecast.integrate` with its own run ID and physical card. Use

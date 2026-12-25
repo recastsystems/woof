@@ -83,6 +83,7 @@ def update_helicity(state,cfg,*,history_due=False):
          state.msfu,state.msfv,state.dn,state.dnw,state.fnm,state.fnp,
          f(state.cf1),f(state.cf2),f(state.cf3),f(1)/f(cfg.dx),f(1)/f(cfg.dy),
          rv,i(nz),i(ny),i(nx)))
+    from woof.core.uh_diag import _sense
     for suffix,lower,upper in BANDS:
         column=state.existing_scratch("uh"+suffix)
         use=state.existing_scratch("gsd_uh_use")
@@ -91,7 +92,7 @@ def update_helicity(state,cfg,*,history_due=False):
              column,use,f(lower),f(upper),i(nz),i(ny),i(nx)))
         get_kernel("gsd_helicity","gsd_uh_fold")(grid,block,
             (column,use,state.existing_scratch("up_heli_max"+suffix),
-             state.existing_scratch("up_heli_min"+suffix),i(ny),i(nx)))
+             state.existing_scratch("up_heli_min"+suffix),*_sense(state.f,column),i(ny),i(nx)))
         for slot in ("up_heli_max"+suffix,"up_heli_min"+suffix):
             target=state.existing_scratch(slot)
             target[:,0]=target[:,1];target[0,:]=target[1,:]
@@ -104,11 +105,24 @@ def update_helicity(state,cfg,*,history_due=False):
         target=state.existing_scratch(slot)
         target[:,0]=target[:,1];target[0,:]=target[1,:]
 
-def reset_interval(state,cfg):
+def window_clock(state,cfg):
+    """(seconds, origin) of this package's maxima: they start again every ``seconds`` from the model second ``origin``,
+    whenever history frames come. None without the package, whose maxima start again after each history frame."""
     if not cfg.gsd_diagnostics:
-        return
-    from woof.core.output_diagnostics import boundary_due
-    if not boundary_due(state.elapsed_seconds,cfg.reset_interval1*60.):
+        return None
+    from woof.core.domain_step import interval_origin
+    return cfg.reset_interval1*60., interval_origin(state)
+
+def interval_opens(state,cfg):
+    """Whether the step being taken is the first of a new window."""
+    if not cfg.gsd_diagnostics:
+        return False
+    from woof.core.output_diagnostics import boundary_due,interval_step
+    from woof.core.domain_step import interval_seconds
+    return boundary_due(interval_seconds(state),cfg.reset_interval1*60.,interval_step(cfg))
+
+def reset_interval(state,cfg):
+    if not interval_opens(state,cfg):
         return
     # In the fork this reset follows the first-RK helicity calculation.
     for slot in (*PERSISTENT, "up_heli_max"):

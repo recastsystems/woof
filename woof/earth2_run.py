@@ -222,6 +222,20 @@ def earth2_python(row: dict | None = None) -> str:
                      f"Remedy: {earth2_env.remedy(extras)}")
 
 
+def crop_box(area) -> list[float]:
+    """The forecast crop of a requested south,west,north,east box: half a degree wider, longitudes in 0..360.
+
+    A west edge above its east edge is a box across Greenwich; the runner joins its two longitude
+    pieces.  Named breakage: every such box (the UK, France, Spain, Ghana) was refused here with
+    'split it into two areas'.  A box of the whole circle is the whole circle: -180..180 came out
+    as 179.5..180.5, a strip one degree wide."""
+    south, west, north, east = (float(value) for value in area)
+    south, north = max(-90., south - .5), min(90., north + .5)
+    if east - west + 1. >= 360.:
+        return [south, 0., north, 360.]
+    return [south, (west - .5) % 360, north, (east + .5) % 360]
+
+
 def members_from_flag(member) -> list[int]:
     raw = [0] if member is None else (member if isinstance(member, (tuple, list)) else str(member).split(","))
     try:
@@ -489,9 +503,8 @@ def reuse_completed(*, root, out, model_id, row, cycle, hours, crop,
         available = json.loads(request_path.read_text())["area"]
     else:
         return None  # unknown coverage is not evidence of a matching area
-    if available is not None and (crop is None or not (
-            available[0] <= crop[0] <= crop[2] <= available[2]
-            and available[1] <= crop[1] <= crop[3] <= available[3])):
+    from woof.earth2_fetch_cache import covers_area
+    if not covers_area(available, crop):  # the longitude walk is cyclic: a box across Greenwich is one box
         return None
     same_root = root == out
     start = first if same_root else forecast_start_hour
@@ -581,11 +594,7 @@ def run_model(*, model: str | None, cycle: datetime, hours: int, area, out: Path
     out = Path(out).resolve()
     crop = None
     if area is not None:
-        south, west, north, east = (float(value) for value in area)
-        crop = [max(-90., south - .5), (west - .5) % 360,
-                min(90., north + .5), (east + .5) % 360]
-        if crop[1] > crop[3]:
-            raise ValueError("the selected crop crosses 0 degrees; split it into two areas")
+        crop = crop_box(area)
     # Reuse a sealed local or external fetch before inference admission;
     # an already complete forecast needs no GPU or CPU model construction.
     if not force:

@@ -165,7 +165,7 @@ def test_attach_rounds_each_boundary_table_once_and_reuses_weights(monkeypatch):
         [{name: base + offset for name in ("u", "v", "theta", "phi", "mu")}
          for offset in (1.125, 1.375, 1.875)],
         [0.0, 60.0, 120.0])
-    attach_lateral_boundaries(state, replacement)
+    attach_lateral_boundaries(state, replacement, every_interval=True)
     np.testing.assert_array_equal(
         state._lateral_boundary_device.intervals[0].fields["u"].west.value,
         np.asarray(replacement.intervals[0].fields["u"].west.value,
@@ -173,6 +173,45 @@ def test_attach_rounds_each_boundary_table_once_and_reuses_weights(monkeypatch):
     assert (_resident_interval(state, replacement.interval_at(60.0))
             is state._lateral_boundary_device.intervals[1])
     assert set(scratch_buffers) == {"lbc_forcing_tables"}
+
+
+def test_a_long_forecast_holds_one_interval_whatever_the_route(monkeypatch):
+    """The edge tables on the card do not grow with the forecast.
+
+    A nested, split or own-file run attached every interval: one nested grid
+    priced at 28.1 GiB for 18 h went over a 32 GB card at 48 h.
+    """
+    monkeypatch.setitem(sys.modules, "cupy", SimpleNamespace(
+        float32=np.float32, asarray=lambda v, dtype=None: np.asarray(v, dtype=dtype)))
+    base = np.linspace(-1.0, 1.0, 3 * 10 * 12).reshape(3, 10, 12)
+
+    def attached(intervals, **options):
+        scratch = {}
+        state = SimpleNamespace(_scratch=scratch, elapsed_seconds=0.0)
+        state.scratch = lambda shape, slot: scratch.setdefault(
+            slot, np.zeros(tuple(shape), np.float32))
+        series = build_lateral_boundaries(
+            [{name: base * (1 + hour) for name in ("u", "v", "theta", "phi", "mu")}
+             for hour in range(intervals + 1)],
+            [3600.0 * hour for hour in range(intervals + 1)])
+        attach_lateral_boundaries(state, series, **options)
+        return state, series
+
+    short, _ = attached(1)
+    long, series = attached(48)
+    whole, _ = attached(48, every_interval=True)
+    assert lateral_boundary_resident_bytes(long) == lateral_boundary_resident_bytes(short)
+    assert lateral_boundary_resident_bytes(whole) == 48 * lateral_boundary_resident_bytes(short)
+    # Every interval is served with the words the whole upload held.
+    for hour in (0, 1, 17, 47, 3):
+        served = _resident_interval(long, series.intervals[hour])
+        held = whole._lateral_boundary_device.intervals[hour]
+        for name, field in held.fields.items():
+            for side in ("west", "east", "south", "north"):
+                for item in ("value", "tendency"):
+                    np.testing.assert_array_equal(
+                        getattr(getattr(served.fields[name], side), item),
+                        getattr(getattr(field, side), item))
 
 
 def test_streaming_attachment_reuses_one_interval_device_buffer(monkeypatch):
@@ -1075,12 +1114,20 @@ def test_state_lbc_holds_dry_relaxation_across_rk_stages_but_not_mu():
         for name, target in targets.items():
             actual[name].append(cp.asnumpy(target).copy())
 
+    mass_source = actual["mu"][0][0].astype(np.float64)
     for name in ("u", "v", "theta", "phi", "mu"):
         expected = np_rk_specified_relaxation(
             current[name], inputs[name], interval.fields[name], dtbc=0.0,
             dt=cfg.dt, hold_relaxation=(name != "mu"),
             spec_zone=cfg.spec_zone, relax_zone=cfg.relax_zone,
             spec_exp=cfg.spec_exp)
+        if name == "theta":
+            # carry_relaxed_mass_heat: the stage-1 mass source enters through the model top with the top
+            # layer's theta (tests/test_relaxed_mass_heat_gpu.py), inside the specified ring.
+            inner = (slice(cfg.spec_zone, -cfg.spec_zone),) * 2
+            expected = [np.array(row, dtype=np.float64) for row in expected]
+            expected[0][-1][inner] -= (coord.rdnw[-1] * mass_source
+                                       * (300.0 + cp.asnumpy(state.thp[-1])))[inner]
         for rk_stage in range(3):
             np.testing.assert_allclose(actual[name][rk_stage],
                                        expected[rk_stage],

@@ -1,6 +1,6 @@
 {
   "source": "gpuwm/core/kernels/chem_wetdep_ls.cu",
-  "source_sha256": "88b1224557dfa3c379c4f9f341a55f03592357999cb3750c32120574af11e845",
+  "source_sha256": "2a6c318ba612459efa8bdbf48e459ec51d87d281abc0ffb5e50a0c2589399d61",
   "scalar_type": "float",
   "kernels": [
     {

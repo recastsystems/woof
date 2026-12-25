@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from conftest import requires_wps_masked_chain_bridge
 from woof.core.noah import load_tables, pack_params
 from woof.ingest import land_state
 from woof.ingest.soil_downscale import SoilMeshPlan, downscale_soil_moisture
@@ -123,6 +124,7 @@ def test_a_point_between_two_classes_is_no_wetter_than_its_neighbours():
     assert np.allclose(lone[:, 0], values[1]) and np.isnan(lone[:, 1]).all()
 
 
+@requires_wps_masked_chain_bridge
 def test_the_router_counts_the_targets_texture_once(capsys):
     """The converted moisture is on the target's texture, so the horizontal texture step leaves it alone."""
     from woof.ingest.ruc_soil import preprocess_land_surface_soil
@@ -194,6 +196,118 @@ def test_gfs_hrrr_and_rrfs_conversions_are_the_bytes_they_were(kind, scheme):
     assert "target_texture" not in receipt and "source_soil_class" not in receipt
 
 
+def _half_and_half():
+    """A 0.1 degree map, sand west of 10.05E and clay-rich soil east of it, with a lone soil point in the sea."""
+    row = {"id": "t", "file": "t", "spacing_deg": 0.1, "soils_between_points": True, "search_radius_deg": 0.5}
+    classes = np.zeros((1801, 3600), np.uint8)
+    classes[480:520, 60:101], classes[480:520, 101:140] = 1, 4
+    classes[300, 2000] = 2
+    return row, classes
+
+
+def test_a_coarse_file_is_read_against_the_soils_round_each_of_its_points(monkeypatch):
+    """At a border the water of a 0.25 degree file is a mean over both soils; one point's class read it as wet sand.
+
+    The weights fall to zero at the next file point: IFS open data at borders of soils misses its neighbours' wetness by
+    0.041 m3/m3 with them, by 0.046 with a plain mean over half a degree, by 0.050 with one point."""
+    row, classes = _half_and_half()
+    monkeypatch.setitem(land_state._CLASS_MAPS, "t", classes)
+    values, _ = _classes()
+    lat, lon = np.array([40.0, 40.0, 40.0]), np.array([8.0, 10.0, 12.0])           # points of a 0.25 degree file
+    got, found = land_state._mapped_hydraulics(row, values, lat, lon, (0.25, 0.25))
+    assert found.all()
+    assert np.allclose(got[:, 0], values[1]) and np.allclose(got[:, 2], values[4])   # away from the border: as before
+    # 9.8 to 10.2E weigh 0.2, 0.6, 1 | 0.6, 0.2: the sand has 1.8 of 2.6.
+    sand = 1.8 / 2.6
+    assert np.allclose(got[:, 1], sand * values[1] + (1 - sand) * values[4])
+    # A point of the file between two map points (10.25E): 10.1 and 10.2, 10.3 and 10.4 weigh 0.4, 0.8, 0.8, 0.4, all clay.
+    beside, _ = land_state._mapped_hydraulics(row, values, np.array([40.0]), np.array([10.25]), (0.25, 0.25))
+    assert np.allclose(beside[:, 0], values[4])
+    # Water half way between wilting point and capacity on both soils is half way on their mean, not 0.85 of the way.
+    half_wet = (sand * (values[1][0] + values[1][1]) + (1 - sand) * (values[4][0] + values[4][1])) / 2
+    index = (half_wet - got[0, 1]) / (got[1, 1] - got[0, 1])
+    assert np.isclose(index, 0.5) and (half_wet - values[1][0]) / (values[1][1] - values[1][0]) > 0.84
+    # A file on the map's own spacing, a call without one, and a row without the rule keep the class of the point.
+    plain = {key: value for key, value in row.items() if key != "soils_between_points"}
+    for case, spacing in ((row, (0.1, 0.1)), (row, None), (plain, (0.25, 0.25))):
+        one, _ = land_state._mapped_hydraulics(case, values, lat, lon, spacing)
+        assert np.allclose(one[:, 1], values[1])
+
+
+def test_the_mean_wraps_at_the_date_line_keeps_a_lone_soil_and_the_shape_of_the_grid(monkeypatch):
+    row, classes = _half_and_half()
+    classes[900, 3599], classes[900, 0] = 1, 4                      # the soils either side of 0E, on the equator
+    monkeypatch.setitem(land_state._CLASS_MAPS, "t", classes)
+    values, _ = _classes()
+    lat, lon = np.array([[0.0, 60.0], [0.0, 60.2]]), np.array([[0.0, 200.0], [360.0, 200.1]])
+    got, found = land_state._mapped_hydraulics(row, values, lat, lon, (0.25, 0.25))
+    assert got.shape == (3, 2, 2) and found.all()
+    assert np.allclose(got[:, 0, 0], (0.6 * values[1] + values[4]) / 1.6) and np.allclose(got[:, 1, 0], got[:, 0, 0])
+    assert np.allclose(got[:, :, 1], values[2][:, None])            # a soil within reach is not thinned by the sea
+    empty, none = land_state._mapped_hydraulics(row, values, np.zeros((0,)), np.zeros((0,)), (0.25, 0.25))
+    assert empty.shape == (3, 0) and none.shape == (0,)
+
+
+def test_an_ecmwf_start_at_a_quarter_degree_says_and_uses_the_mean():
+    """The panhandle's water, read as a 0.25 degree file's and as a 0.1 degree file's."""
+    lat, lon, water, soil_type = _panhandle()
+    options = dict(source_model="htessel", target_model="ruc", latitude=lat, longitude=lon)
+    coarse, receipt = land_state.soil_moisture_index_remap(water, soil_type, source_spacing_deg=(0.25, 0.25), **options)
+    assert receipt["source_soil_class"] == "map ifs-9km, mean of the soils within 0.25 degrees"
+    fine, receipt = land_state.soil_moisture_index_remap(water, soil_type, source_spacing_deg=(0.1, 0.1), **options)
+    assert receipt["source_soil_class"] == "map ifs-9km"
+    assert np.abs(coarse - fine).max() > 0.02
+    # ERA5's own map is on ERA5's points: an ERA5 start keeps its numbers.
+    era5 = [land_state.soil_moisture_index_remap(water, soil_type, soil_source="ECMWF ERA5", source_spacing_deg=spacing,
+                                                 **options)[0] for spacing in ((0.25, 0.25), None)]
+    assert np.array_equal(*era5)
+
+
+#: Mappings whose soil is ERA5's although they come through a mapping, as the 9 km IFS's soil does.
+_ERA5_MAPPINGS = ("ecmwf-era5-model-level-l137-grib2-native", "earth2-pl13-q-netcdf", "earth2-pl13-rh-netcdf",
+                  "earth2-sparse-r-netcdf")
+
+
+@pytest.mark.parametrize("name, expected", [
+    *((name, "map era5") for name in (*_ERA5_MAPPINGS, "ECMWF ERA5")),
+    ("ecmwf-aifs-single-oper-grib2-native", "map ifs-9km"), ("earth2-pl13-q-ifs-netcdf", "map ifs-9km"),
+    ("ECMWF", "map ifs-9km"), (None, "map ifs-9km")])
+def test_era5s_soil_is_read_against_era5s_map_whatever_road_it_came(name, expected):
+    """ERA5 on model levels, the Earth2Studio starts and hex's ERA5 starts were read against the 9 km IFS's soils."""
+    from woof.ingest.soil_contract import MAPPED_SOIL_MOISTURE
+    from woof.physics_menu import _source_soil_contract
+    shape = (2, 2); soil = np.full(shape, 6); water = np.full((4,) + shape, 0.3)
+    lat, lon = np.full(shape, 50.0), np.full(shape, 20.0)
+    direct, receipt = land_state.soil_moisture_index_remap(
+        water, soil, source_model="htessel", target_model="ruc", latitude=lat, longitude=lon, soil_source=name)
+    assert receipt["source_soil_class"] == expected
+    routed, receipt = land_state.convert_source_soil_moisture(
+        {MAPPED_SOIL_MOISTURE: water}, sf_surface_physics=3, soil_type=soil, context=_context(lat, lon),
+        soil_layer_contract=_source_soil_contract("ecmwf-open-data"), soil_source=name)
+    assert receipt["source_soil_class"] == expected and np.array_equal(routed[MAPPED_SOIL_MOISTURE], direct)
+
+
+def test_the_table_names_every_packaged_mapping_whose_soil_is_era5s():
+    """A packaged composition on ECMWF's four layers takes them from ERA5 or from the IFS; its mapping's row says which."""
+    import json
+    from pathlib import Path
+    import woof
+    root = Path(woof.__file__).resolve().parent / "authorities"
+    era5 = set()
+    for path in root.glob("rw-wps-*.composition.json"):
+        layers = (json.loads(path.read_text(encoding="utf-8")).get("soil_layers") or {}).get("source_layers") or ()
+        if not layers or [round(100 * row.get("bottom", 0)) for row in layers][:2] != [7, 28]:
+            continue
+        selector = layers[0]["selectors"]["volumetric_soil_moisture"]
+        # The IFS publishes ordinal layers on GRIB2 surface 151; ERA5's come as GRIB1 or from its archive as NetCDF.
+        if selector["format"] != "grib2":
+            era5.add(json.loads(path.with_name(path.name.replace("composition", "mapping")).read_text(encoding="utf-8"))["name"])
+    assert era5 == set(_ERA5_MAPPINGS)
+    row = next(r for r in land_state.load_rules()["soil_models"]["htessel"]["soil_class_maps"] if r["id"] == "era5")
+    assert era5 <= set(row["mappings"])
+    assert all(land_state.names_class_map(name) for name in era5) and not land_state.names_class_map("ECMWF")
+
+
 def test_era5_names_take_era5s_own_map_and_mapped_sources_the_9_km_one():
     shape = (2, 2); soil = np.full(shape, 6)
     context = _context(np.full(shape, 50.0), np.full(shape, 20.0))
@@ -216,3 +330,92 @@ def test_the_class_maps_are_the_files_the_table_names():
         step = row["spacing_deg"]
         at = lambda lat, lon: classes[int(round((90 - lat) / step)), int(round((lon % 360) / step))]
         assert at(0.0, -30.0) == 0 and at(30.8, -87.2) == 4
+
+
+@requires_wps_masked_chain_bridge
+def test_a_met_em_start_reads_the_class_at_its_own_position_and_asks_no_donor(monkeypatch):
+    """met_em files name no source, so the door passes where its cells are; it guessed the class from the texture."""
+    from woof.ingest import ruc_soil
+    from woof.ingest.soil_contract import MAPPED_SOIL_MOISTURE, MAPPED_SOIL_TEMPERATURE
+    from woof.metem_forecast import metgrid_soil
+    shape = (4, 4); ones = np.ones(shape, np.float32)
+    water = np.stack([np.full(shape, v, np.float32) for v in (0.46, 0.47, 0.48, 0.47)])
+    heat = np.full((4,) + shape, 285.0, np.float32)
+    soil = {"SOIL_LAYERS": np.array([7.0, 28.0, 100.0, 289.0]), "ST": heat, "SM": water}
+    for k, name in enumerate(_ERA5):
+        soil[name] = water[k]; soil[name.replace("SM", "ST")] = heat[k]
+    statics = {"LANDSEA": ones, "SKINTEMP": 285.0 * ones, "LANDMASK": ones, "LU_INDEX": ones, "SCT_DOM": 3.0 * ones,
+               "SOILTEMP": 288.0 * ones, "HGT_M": 0.0 * ones, "SNOALB": 50.0 * ones,
+               "GREENFRAC": np.ones((12,) + shape, np.float32), "XLAT_M": 30.8 * ones, "XLONG_M": -87.2 * ones}
+    flags = {f"FLAG_{name}": 1 for name in soil if name[2:].isdigit()}
+    case = SimpleNamespace(statics=statics, shape=shape, attributes=flags, source_orography=None, soil=soil,
+                           variable_units={name: "" for name in soil}, path=SimpleNamespace(name="met_em.d01.nc"),
+                           snapshot=SimpleNamespace(fields={}))
+    seen = {}
+
+    def keep(fields, **options):
+        seen["fields"], seen["options"] = fields, options
+        raise InterruptedError
+
+    monkeypatch.setattr(ruc_soil, "preprocess_land_surface_soil", keep)
+    with pytest.raises(InterruptedError):
+        metgrid_soil(case, SimpleNamespace(sf_surface_physics=3, num_soil_layers=9, rdlai2d=False), fractional_seaice=False)
+    monkeypatch.undo()
+    assert {MAPPED_SOIL_MOISTURE, MAPPED_SOIL_TEMPERATURE} <= set(seen["fields"])
+    state = ruc_soil.preprocess_land_surface_soil(seen["fields"], **seen["options"]).land_state
+    assert state["source_soil_class"] == "map era5" and state["cells_with_mapped_class"] == 16
+    assert state["cells_class_could_not_hold_the_water"] == 0 and state["values_bounded"] == 0
+    assert "no domain context" in state["donor"]
+    # The position is for the class alone: the snow and donor receipts are those of a call without it.
+    bare = ruc_soil.preprocess_land_surface_soil(
+        seen["fields"], **{**seen["options"], "soil_class_position": None}).land_state
+    assert bare["source_soil_class"].startswith("target texture")
+    assert (state["snow"], state["donor"]) == (bare["snow"], bare["donor"])
+
+
+@pytest.mark.parametrize("source", ("icon-global", "icon-eu", "icon-d2"))
+def test_icon_water_reaches_ruc_on_dwds_own_soil_and_noah_as_published(source, capsys):
+    """ICON's water was copied into RUC and nothing said so: no row held TERRA's nine nodes."""
+    from woof.ingest.soil_contract import MAPPED_SOIL_MOISTURE
+    from woof.physics_menu import _source_soil_contract
+    shape = (2, 2); soil = np.full(shape, 6)
+    # sandy loam in DWD's soil type at 41 N 99 W, half way from its wilting point to its field capacity
+    context = _context(np.full(shape, 41.0), np.full(shape, -99.0))
+    row = land_state.load_rules()["soil_models"]["terra"]["soil_class_maps"][0]
+    kind = int(land_state._class_map(row)[int(round((90 - 41) / 0.125)), int(round(261 / 0.125))])
+    held = land_state.load_rules()["hydraulics"]["terra"]["classes"][str(kind)]
+    water = 0.5 * (held["wilting_point"] + held["field_capacity"])
+    fields = {MAPPED_SOIL_MOISTURE: np.full((9,) + shape, water)}
+    contract = _source_soil_contract(source)
+    out, receipt = land_state.convert_source_soil_moisture(fields, sf_surface_physics=3, soil_type=soil, context=context,
+                                                           soil_layer_contract=contract, source_spacing_deg=(0.125, 0.125))
+    assert receipt["source_soil_model"] == "terra" and receipt["source_soil_class"] == "map icon-13km"
+    loam = load_tables(mminsl="STAS-RUC")
+    middle = 0.5 * (loam.wltsmc[5] + loam.refsmc[5])
+    np.testing.assert_allclose(out[MAPPED_SOIL_MOISTURE], middle, atol=0.02)
+    same, receipt = land_state.convert_source_soil_moisture(fields, sf_surface_physics=2, soil_type=soil, context=context,
+                                                            soil_layer_contract=contract)
+    assert same is fields and receipt["moisture"] == "copied: the table's copy pair terra -> noah"
+    assert "without conversion" not in capsys.readouterr().err
+
+
+def test_water_of_an_unknown_soil_is_copied_with_a_warning(capsys):
+    fields = {name: np.full((2, 2), 0.3) for name in ("SM000005", "SM005020")}
+    same, receipt = land_state.convert_source_soil_moisture(fields, sf_surface_physics=3, soil_type=np.full((2, 2), 6))
+    assert same is fields and receipt["source_soil_model"] is None
+    said = capsys.readouterr().err
+    assert said.startswith("warning: soil moisture copied without conversion") and "(0, 5), (5, 20)" in said
+
+
+@pytest.mark.parametrize("scheme, target", ((2, "noah"), (3, "ruc")))
+def test_canadas_own_layer_names_its_soil_and_why_it_is_copied(scheme, target, capsys):
+    from woof.ingest.deep_soil_donor import effective_soil_layer_contract
+    from woof.ingest.soil_contract import MAPPED_SOIL_MOISTURE
+    from woof.physics_menu import _source_soil_contract
+    contract = effective_soil_layer_contract(_source_soil_contract("gem-rdps"))
+    _, receipt = land_state.convert_source_soil_moisture(
+        {MAPPED_SOIL_MOISTURE: np.full((4, 2, 2), 0.25)}, sf_surface_physics=scheme, soil_type=np.full((2, 2), 6),
+        landmask=np.ones((2, 2)), soil_layer_contract=contract)
+    assert receipt["own_layers"] == {"layers_cm": [[0, 10]], "soil_model": "isba",
+                                     "moisture": f"copied: the table's copy pair isba -> {target}"}
+    assert "without conversion" not in capsys.readouterr().err

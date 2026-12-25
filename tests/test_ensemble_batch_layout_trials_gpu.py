@@ -1,7 +1,6 @@
-"""Layout/fusion candidates must match every scalar kernel output word."""
+"""Fusion candidates must match every scalar kernel output word."""
 from __future__ import annotations
 
-import re
 
 import numpy as np
 import pytest
@@ -33,22 +32,19 @@ def test_source_n1_is_exact_and_all_candidate_abis_audit():
     source = module_source("advection")
     original_omega = _raw_source("omega", True)[0]
     for members in MEMBERS:
-        for layout in ("outermost", "innermost"):
-            omega, spec, _ = omega_trial_source(50, members, has_msf=True,
-                                               layout=layout, cache_shared=True)
-            _entry_parts(omega, spec)
+        omega, spec, _ = omega_trial_source(50, members, has_msf=True, cache_shared=True)
+        _entry_parts(omega, spec)
+        if members == 1:
+            assert omega == original_omega
+        else:
+            generate_batch_source(omega, spec, members)
+        for spec in _FLUX_SPECS.values():
+            candidate = flux_trial_source(source, spec, members, zero_tendency=True)
+            _entry_parts(candidate, spec)
             if members == 1:
-                assert omega == original_omega
-            elif layout == "outermost":
-                generate_batch_source(omega, spec, members)
-            for spec in _FLUX_SPECS.values():
-                candidate = flux_trial_source(source, spec, members, layout=layout,
-                                               zero_tendency=True)
-                _entry_parts(candidate, spec)
-                if members == 1:
-                    assert candidate == source
-                elif layout == "outermost":
-                    generate_batch_source(candidate, spec, members)
+                assert candidate == source
+            else:
+                generate_batch_source(candidate, spec, members)
 
 
 def test_source_preserves_omega_float_intrinsics_and_fold_order():
@@ -72,7 +68,7 @@ def test_source_rejects_field_pointer_escape():
     from woof.ensemble.batch_operators import FLUX_DIV_SCALAR_SPEC
     source = module_source("advection").replace("xface_cell_open(q,", "xface_cell_open(q + 1,", 1)
     with pytest.raises(BatchKernelUnsupported, match="direct member argument"):
-        flux_trial_source(source, FLUX_DIV_SCALAR_SPEC, 4, layout="innermost")
+        flux_trial_source(source, FLUX_DIV_SCALAR_SPEC, 4)
 
 
 def test_zero_fusion_tracks_nested_advection_order_directives():
@@ -92,15 +88,12 @@ def test_zero_fusion_tracks_nested_advection_order_directives():
 @pytest.mark.gpu
 @requires_gpu
 @pytest.mark.parametrize("members", MEMBERS)
-@pytest.mark.parametrize("layout", ("outermost", "innermost"))
 @pytest.mark.parametrize("has_msf", (False, True))
 @pytest.mark.parametrize("cache_shared", (False, True))
-def test_omega_local_and_inner_words_match_scalar(members, layout, has_msf, cache_shared):
+def test_omega_local_words_match_scalar(members, has_msf, cache_shared):
     import cupy as cp
     from woof.ensemble.batch_fluxes import prepare_omega_columns
-    from woof.ensemble.batch_layout_trials import (
-        prepare_omega_trial, pack_member_innermost, unpack_member_innermost,
-    )
+    from woof.ensemble.batch_layout_trials import prepare_omega_trial
     nz, ny, nx = 7, 3, 137
     rng = np.random.default_rng(6501)
     ru = cp.asarray(rng.uniform(-5e4, 8e4, (members, nz, ny, nx + 1)).astype(np.float32))
@@ -109,11 +102,10 @@ def test_omega_local_and_inner_words_match_scalar(members, layout, has_msf, cach
     c1h = cp.asarray(np.linspace(1, 0.125, nz, dtype=np.float32))
     msft = cp.asarray(rng.uniform(0.7, 1.6, (ny, nx)).astype(np.float32))
     reference = cp.empty((members, nz + 1, ny, nx), cp.float32)
-    trial_outer = cp.empty_like(reference)
-    packed = tuple(pack_member_innermost(value) for value in (ru, rv, trial_outer)) if layout == "innermost" else (ru, rv, trial_outer)
+    trial = cp.empty_like(reference)
     immutable = tuple(value.copy() for value in (ru, rv, dnw, c1h, msft))
-    launch = prepare_omega_trial(*packed, dnw, c1h, dx=950, dy=1375, has_msf=has_msf,
-                                 msft=msft, layout=layout, cache_shared=cache_shared)
+    launch = prepare_omega_trial(ru, rv, trial, dnw, c1h, dx=950, dy=1375, has_msf=has_msf,
+                                 msft=msft, cache_shared=cache_shared)
     originals = tuple(prepare_omega_columns(
         ru[m:m + 1], rv[m:m + 1], reference[m:m + 1], dnw, c1h,
         dx=950, dy=1375, has_msf=has_msf, msft=msft) for m in range(members))
@@ -121,10 +113,8 @@ def test_omega_local_and_inner_words_match_scalar(members, layout, has_msf, cach
         launch()
         for original in originals:
             original()
-        if layout == "innermost":
-            unpack_member_innermost(packed[-1], out=trial_outer)
-        _words(cp, trial_outer, reference)
-    actual = cp.asnumpy(trial_outer).view(np.uint32)
+        _words(cp, trial, reference)
+    actual = cp.asnumpy(trial).view(np.uint32)
     assert not actual[:, 0].any()
     assert not actual[:, -1].any()
     for actual, expected in zip((ru, rv, dnw, c1h, msft), immutable):
@@ -136,15 +126,12 @@ def test_omega_local_and_inner_words_match_scalar(members, layout, has_msf, cach
 @pytest.mark.gpu
 @requires_gpu
 @pytest.mark.parametrize("members", MEMBERS)
-@pytest.mark.parametrize("layout", ("outermost", "innermost"))
 @pytest.mark.parametrize("stagger", ("", "x", "y", "z"))
 @pytest.mark.parametrize("boundary", ((False, False, False), (True, False, False), (True, True, True)))
-def test_stencil_and_zero_fusion_words_match_scalar(members, layout, stagger, boundary):
+def test_stencil_and_zero_fusion_words_match_scalar(members, stagger, boundary):
     import cupy as cp
     from woof.ensemble.batch_operators import prepare_flux_div
-    from woof.ensemble.batch_layout_trials import (
-        prepare_flux_div_trial, pack_member_innermost, unpack_member_innermost,
-    )
+    from woof.ensemble.batch_layout_trials import prepare_flux_div_trial
     nz, ny, nx = 5, 9, 11
     nlev, nys, nxs = nz + (stagger == "z"), ny + (stagger == "y"), nx + (stagger == "x")
     rng = np.random.default_rng(9011)
@@ -169,9 +156,8 @@ def test_stencil_and_zero_fusion_words_match_scalar(members, layout, stagger, bo
         initial[:, 0, 0, :2] = cp.asarray(np.array([-0.0, 27.25], np.float32))
         expected = initial.copy()
         actual = initial.copy()
-        resident = tuple(pack_member_innermost(value) for value in (field, ru, rv, rw, actual)) if layout == "innermost" else (field, ru, rv, rw, actual)
-        launch = prepare_flux_div_trial(*resident, spacing, fnm, fnp, msf,
-                                        layout=layout, zero_tendency=zero, **options)
+        launch = prepare_flux_div_trial(field, ru, rv, rw, actual, spacing, fnm, fnp, msf,
+                                        zero_tendency=zero, **options)
         scalar = tuple(prepare_flux_div(
             field[m:m + 1], ru[m:m + 1], rv[m:m + 1], rw[m:m + 1], expected[m:m + 1],
             spacing, fnm, fnp, msf, **options) for m in range(members))
@@ -181,8 +167,6 @@ def test_stencil_and_zero_fusion_words_match_scalar(members, layout, stagger, bo
             for original in scalar:
                 original()
             launch()
-            if layout == "innermost":
-                unpack_member_innermost(resident[-1], out=actual)
             _words(cp, actual, expected)
         for value, saved in zip(inputs, unchanged):
             _words(cp, value, saved)

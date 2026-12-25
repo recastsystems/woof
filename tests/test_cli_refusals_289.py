@@ -11,6 +11,8 @@ import sys
 
 import pytest
 
+from conftest import requires_cupy
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -158,8 +160,12 @@ def test_D12_stale_physics_proof_names_prepare_again(tmp_path):
             profile=runner.PHYSICS_PROFILE, cfg=load_experiment(fixture.experiment).root.run)
 
 
+# NEEDS CUPY INSTALLED, and opens no device: `woof resume` asks for CuPy at its
+# front door before it reads the configuration, so without it that door answers.
+@requires_cupy
 @pytest.mark.parametrize("has_fetch", [True, False])
-def test_D13_prepared_resume_names_the_correct_door(tmp_path, has_fetch):
+def test_D13_prepared_resume_takes_a_go_configuration(tmp_path, has_fetch):
+    """It named another command for every one of them; now it asks only for the checkpoint."""
     config = tmp_path / "experiment.toml"
     emitted = cli("domain", "--point=38.5,-98", "--point-extent-km", "90",
                   "--root-dx", "3", "--vram-gib", "96", "--source", "gfs",
@@ -169,8 +175,8 @@ def test_D13_prepared_resume_names_the_correct_door(tmp_path, has_fetch):
         config.write_text(config.read_text().split("[fetch]", 1)[0])
     answer = cli("resume", config, "--from", tmp_path / "checkpoint.npz", "--outdir", tmp_path / "out")
     assert answer.returncode == 2
-    assert "go CONFIG --restart" in answer.stderr
-    assert "--source era5" not in answer.stderr
+    assert "checkpoint.npz does not exist" in answer.stderr
+    assert "case_data" not in answer.stderr and "--source era5" not in answer.stderr
 
 
 def test_D19_prepared_readiness_validates_the_supplied_tree(tmp_path):

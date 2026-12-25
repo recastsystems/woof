@@ -15,9 +15,10 @@ above the source's own top.  The source keeps every level it publishes below
 the declared blend layer; inside the layer (from ``blend.bottom_pa`` up to the
 source's top level) each source level moves linearly in log-pressure toward
 the donor, reaching the donor's value at the source's top, so the column has
-no seam there; above it the donor's levels are appended.  Every 3-D field the
-file carries at its top level must have a donor field, or the file is
-refused by name.
+no seam there; above it the donor's levels are appended.  The heights go on
+from the source's own top: the donor gives the thickness of each layer above,
+not its height over the sea.  Every 3-D field the file carries at its top
+level must have a donor field, or the file is refused by name.
 
 It works on the written WPS v5 file (the box a limited-area run initialises
 and is driven from, or a global file), so every consumer -- MPAS-A's case 7
@@ -46,10 +47,14 @@ UPPER_AIR_DONOR_KEY = "upper_air_donor"
 
 _DONOR_KEYS = {
     "about", "source_id", "licence", "transport", "cycle_hours", "max_lead_hours",
-    "levels_pa", "fields", "blend", "horizontal",
+    "levels_pa", "fields", "blend", "horizontal", "before_archive",
 }
 _TRANSPORT_KEYS = {"url", "index_suffix", "valid_from"}
 _FIELD_KEYS = {"constant", "index", "discipline", "category", "parameter", "level_pressure", "scale"}
+#: The WPS names of a level's height: metres, or the geopotential its ``scale`` makes of them.
+_HEIGHTS = ("GHT", "HGT", "GEOPT")
+#: Metres of thickness per kelvin and unit of log-pressure (dry air).
+_THICKNESS_M_PER_K = 287.0 / 9.80665
 _BLEND_KINDS = {"log_pressure_linear"}
 _HORIZONTAL_KINDS = {"bilinear"}
 #: WPS ``xlvl`` codes that are not isobaric levels: the surface and mean sea level.
@@ -72,7 +77,7 @@ def validate_upper_air_donor(value: object) -> dict:
     unknown = sorted(set(value) - _DONOR_KEYS)
     if unknown:
         raise ValueError(f"composition.upper_air_donor has unknown key(s): {unknown}")
-    missing = sorted(_DONOR_KEYS - {"about", "licence"} - set(value))
+    missing = sorted(_DONOR_KEYS - {"about", "licence", "before_archive"} - set(value))
     if missing:
         raise ValueError(f"composition.upper_air_donor is missing key(s): {missing}")
     donor = copy.deepcopy(dict(value))
@@ -120,6 +125,9 @@ def validate_upper_air_donor(value: object) -> dict:
     bottom = blend.get("bottom_pa")
     if isinstance(bottom, bool) or not isinstance(bottom, (int, float)) or not 0 < bottom < _ISOBARIC_MAX_PA:
         raise ValueError("upper_air_donor.blend.bottom_pa must be an isobaric level in Pa")
+    if donor.get("before_archive", "own_column") != "own_column":
+        raise ValueError("upper_air_donor.before_archive is 'own_column', or left out: then a day before the donor's "
+                         "archive is refused")
     horizontal = donor["horizontal"]
     if not isinstance(horizontal, Mapping) or horizontal.get("kind") not in _HORIZONTAL_KINDS:
         raise ValueError(f"upper_air_donor.horizontal.kind must be one of {sorted(_HORIZONTAL_KINDS)}")
@@ -269,6 +277,13 @@ def _bilinear(plane: np.ndarray, lat_axis, lon_axis, latitude, longitude) -> np.
     return out
 
 
+class UpperAirUnavailable(RuntimeError, ValueError):
+    """No cycle of the donor could be read. A ValueError too, so that every command prints its one sentence.
+
+    THE BREAKAGE THIS PREVENTS (a NAM start with no way to GFS's store): the export ended in a traceback, and the start
+    gave woof's version line as the reason."""
+
+
 def append_upper_air_to_wps(path, donor: Mapping[str, object], *, valid_time: datetime,
                             primary_cycle: datetime | None = None, cache_dir=None) -> dict:
     """Blend the source's top layer toward the donor and append the donor's levels above it.
@@ -293,6 +308,12 @@ def append_upper_air_to_wps(path, donor: Mapping[str, object], *, valid_time: da
     if not plan["append_pa"]:
         receipt.update(appended_levels=0, fields=[], note="the source already reaches every declared donor level")
         return receipt
+    opened = donor["transport"].get("valid_from") if donor.get("before_archive") else None
+    if opened and _utc_naive(primary_cycle or valid_time) < _utc_naive(datetime.fromisoformat(str(opened).replace("Z", "+00:00"))):
+        # A source older than its donor: the file stays as published, and an init whose top is above it says so.
+        receipt.update(appended_levels=0, appended_levels_pa=[], blended_levels=[], fields=[],
+                       note=f"the donor's archive begins {opened}; the source's own column stays")
+        return receipt
     fields = [field for field, level, _ in groups if level == top and _isobaric(level)]
     undeclared = sorted(set(fields) - set(donor["fields"]))
     if undeclared:
@@ -314,8 +335,11 @@ def append_upper_air_to_wps(path, donor: Mapping[str, object], *, valid_time: da
             continue
         break
     else:
-        raise RuntimeError(f"upper-air donor {donor['source_id']} unavailable for "
-                           f"{_utc_naive(valid_time):%Y-%m-%d %H}Z: " + "; ".join(errors))
+        name = donor["source_id"]
+        raise UpperAirUnavailable(
+            f"the source ends at {top / 100:g} hPa and {name.upper()}'s air above it could not be read for "
+            f"{_utc_naive(valid_time):%Y-%m-%d %H}Z ({'; '.join(errors)}). Run it again when {name.upper()}'s store "
+            f"answers, or start from {name}")
     latitude, longitude, nx, ny = _box(by_key[("TT", top)])
 
     def donor_plane(name: str, level: float) -> np.ndarray:
@@ -327,13 +351,50 @@ def append_upper_air_to_wps(path, donor: Mapping[str, object], *, valid_time: da
         return float(spec.get("scale", 1.0)) * _bilinear(planes[name][level], lat_axis, lon_axis, latitude, longitude)
 
     weights = dict(plan["blend"])
+
+    def source_plane(name: str, level: float) -> np.ndarray:
+        return np.frombuffer(by_key[(name, level)][4], ">f4").reshape(ny, nx).astype(np.float64)
+
+    def blended_plane(name: str, level: float) -> np.ndarray:
+        w = weights[level]
+        return (1.0 - w) * source_plane(name, level) + w * donor_plane(name, level)
+
+    def standing_heights(name: str) -> dict:
+        """The heights of the blended and the appended levels, on the source's own column below them.
+
+        A height belongs to the air under it. The donor's own heights carry the donor's column down to the ground, so
+        the layer at the seam would hold the difference of two models' whole columns (Alaska HRRR, 20 December 2026:
+        36 m in the 2,690 m from 75 to 50 hPa) and the pressure an init reads off them would jump there. The source's
+        height stays, moved by what the blended temperature adds to its layers, and the donor's layers stand on it.
+        """
+        scale = float(donor["fields"][name].get("scale", 1.0))
+        below = [level for level in temperature_levels if level not in weights]
+        lift, change, under = 0.0, 0.0, min(below) if below else plan["blend"][0][0]
+        out = {}
+        for level, _ in plan["blend"]:
+            warmer = blended_plane("TT", level) - source_plane("TT", level)
+            lift = lift + _THICKNESS_M_PER_K * 0.5 * (change + warmer) * math.log(under / level)
+            change, under = warmer, level
+            own = source_plane(name, level)
+            # A point of the box outside the source's map has no height of its own: the donor's stays there.
+            out[level] = np.where(np.abs(own) < 1.0e20, own + scale * lift, donor_plane(name, level))
+        base = out[top] - donor_plane(name, top)
+        for level in plan["append_pa"]:
+            out[level] = donor_plane(name, level) + base
+        inside = np.abs(source_plane(name, top)) < 1.0e20
+        step = -base[inside] / scale if inside.any() else np.zeros(1)
+        receipt["height_step_m"] = {
+            "about": "the donor's height of the source's top level over the column's own: taken off every level above",
+            "mean": round(float(step.mean()), 2), "largest": round(float(np.abs(step).max()), 2)}
+        return out
+
+    heights = {name: standing_heights(name) for name in fields
+               if name in _HEIGHTS and not {"constant", "level_pressure"} & set(donor["fields"][name])}
     out = bytearray()
     blended = 0
     for field, level, body in groups:
         if field in fields and level in weights and not donor["fields"][field].get("level_pressure"):
-            source = np.frombuffer(body[4], ">f4").reshape(ny, nx).astype(np.float64)
-            w = weights[level]
-            mixed = (1.0 - w) * source + w * donor_plane(field, level)
+            mixed = heights[field][level] if field in heights else blended_plane(field, level)
             body = [*body[:4], mixed.astype(">f4").tobytes()]
             blended += 1
         for record in body:
@@ -346,7 +407,7 @@ def append_upper_air_to_wps(path, donor: Mapping[str, object], *, valid_time: da
             header[140:144] = struct.pack(">f", float(level))
             text = f"{field} {level / 100.0:g} hPa, {donor['source_id']}"
             header[94:140] = text[:46].ljust(46).encode("ascii")
-            data = donor_plane(field, level).astype(">f4").tobytes()
+            data = (heights[field][level] if field in heights else donor_plane(field, level)).astype(">f4").tobytes()
             for record in (template[0], bytes(header), template[2], template[3], data):
                 out += _wps_record(record)
             appended.append(f"{field}@{level:g}")

@@ -75,6 +75,23 @@ import numpy as np
 GRIB_SPHERICAL_EARTH_RADIUS_M = 6371229.0
 
 
+def source_sphere_radius_m(declared_m: float, shape_of_earth: int = 6) -> float:
+    """The radius of the sphere a declared source's points lie on.
+
+    ``declared_m`` is that radius, ``shape_of_earth`` the GRIB header's
+    code.  They differ for a WRF model's own grid: HRRR's cells lie on
+    WPS's 6,370 km while its header names shape 6, 6,371.229 km
+    (:func:`woof.ingest.hrrr.hrrr_source_grid`).  ``GPUWM_WRF_EXACT=1``
+    takes the header's, as WPS does.
+    """
+    from woof.wrf_exact import ENABLED as wrf_exact
+
+    if wrf_exact and int(shape_of_earth) == 6:
+        return GRIB_SPHERICAL_EARTH_RADIUS_M
+    return float(declared_m)
+
+
+
 @dataclass(frozen=True)
 class RegularLatLonWindow:
     """A regular lat/lon product's published window, in signed degrees.
@@ -187,7 +204,8 @@ class LambertGridWindow:
         from woof.static.lambert import LambertGrid
         from woof.static.projection import EARTH_RADIUS_M
 
-        scaled = float(self.dx_m) * EARTH_RADIUS_M / float(self.earth_radius_m)
+        scaled = (float(self.dx_m) * EARTH_RADIUS_M
+                  / source_sphere_radius_m(self.earth_radius_m))
         return LambertGrid(
             ref_lat=float(self.lat1), ref_lon=float(self.lon1),
             truelat1=float(self.truelat1), truelat2=float(self.truelat2),
@@ -566,7 +584,8 @@ def _root_is_window_grid(window, root) -> bool:
     x, y = window._ij(latitude, longitude)
     return lattice_identity(
         y - 1.0, x - 1.0, nx=int(window.nx), ny=int(window.ny),
-        sphere_scale=float(window.earth_radius_m) / EARTH_RADIUS_M) is not None
+        sphere_scale=source_sphere_radius_m(window.earth_radius_m)
+        / EARTH_RADIUS_M) is not None
 
 
 def _root_coverage_gap(projection: dict, nx: int, ny: int, *, source: str,

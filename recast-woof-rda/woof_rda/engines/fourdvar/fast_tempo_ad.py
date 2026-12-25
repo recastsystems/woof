@@ -468,6 +468,128 @@ def _sedi_scratch_in_card_memory(src: str) -> str:
     return src
 
 
+def _slope_at_saturation(src: str) -> str:
+    """The backward run's own copies of the cell processes (adp1, adp3, adp5) in air exactly at saturation, over ice or water.
+
+    THE BREAKAGE THIS PREVENTS: with no excess of vapour over ice, growth from vapour and its limits are all 0. The scheme's
+    choices then gave the slope of the limit, for cloud ice and for snow, each 0.999 of the new vapour, so more vapour in
+    meant less out (-1.00 where the scheme itself gives +0.58), 37,000 times in 25 steps; and the line that sets a vanishing
+    excess to 0 took its slope away. Now such a cell is looked at 8 parts in a million above saturation: there growth, its
+    limit and the limit on the sum of all growth are told apart by their values, and the slope is that of the one that holds.
+    The forecast's copy (adp_f) is not touched: its numbers are the same bits. Only with WOOF_RDA_TEMPO_SLOPE_AT_SATURATION=1; unset: as before."""
+    if not _env_int("WOOF_RDA_TEMPO_SLOPE_AT_SATURATION", 0):
+        return src
+    swaps = [(f"    if (fabs({e}[k]) < PS(eps)) {e}[k] = 0.0f;\n", f"    const bool at_{e} = fabs({e}[k]) < PS(eps);\n") for e in ("ssatw", "ssati")]
+    last = "    if (ssati[k] > 0.0f) *supersaturated = true;\n"
+    swaps.append((last, last.replace("ssati[k] > 0.0f", "!at_ssati && ssati[k] > 0.0f")
+                  + "    if (at_ssatw) { qvs[k].v = qv[k].v * (1.0f - 7.63e-6f); ssatw[k].v = 7.63e-6f; }\n"
+                  + "    if (at_ssati) { qvsi[k].v = qv[k].v * (1.0f - 7.63e-6f); ssati[k].v = 7.63e-6f; }\n"))
+    for name in ("adp1", "adp3", "adp5"):
+        a, end = src.index(f"namespace {name} {{\n"), f"}} // namespace {name}\n"
+        b = src.index(end, a)
+        part = src[a:b]
+        for old, to in swaps:
+            if part.count(old) != 1:
+                raise RuntimeError(f"TEMPO source changed: {part.count(old)} x {old.strip()!r} in {name}, expected 1")
+            part = part.replace(old, to)
+        src = src[:a] + part + src[b:]
+    return src
+
+
+# A rate read from one of the scheme's step tables, with a slope along one water mass (the value added is 0).
+# The next entry of the table (nine a decade) gives the power of the mass the entry goes with, held within 3.
+_TABLE_SLOPE_FN = r"""
+__device__ __noinline__ float tab_slope(float v0, float v1, float x) {
+  if (!(x > 0.0f) || !((v0 > 0.0f && v1 > 0.0f) || (v0 < 0.0f && v1 < 0.0f)) || v0 == v1) return 0.0f;
+  const float ten = powf(10.0f, floorf(log10f(x)));
+  const float m = fminf(9.0f, fmaxf(1.0f, floorf(x / ten)));
+  const float e = logf(v1 / v0) / logf((m + 1.0f) / m);
+  return v0 * fminf(3.0f, fmaxf(-3.0f, e)) / x;
+}
+__device__ __forceinline__ @T@ tab_ax(float v0, float v1, const @T@& x) { @T@ g = x * tab_slope(v0, v1, x.v); g.v = 0.0f; return g; }
+#undef TAB_RFZ
+#undef TAB_CFZ
+#undef TAB_ICE
+#define TAB_RFZ(tab) (@T@(PA4(tab, idx_r, idx_r1, idx_tc, idx_in)) \
+    + tab_ax(PA4(tab, idx_r, idx_r1, idx_tc, idx_in), PA4(tab, imin(idx_r + 1, PI(ntb_r)), idx_r1, idx_tc, idx_in), rr[k]))
+#define TAB_CFZ(tab) (@T@(PA4(tab, idx_c, idx_n, idx_tc, idx_in)) \
+    + tab_ax(PA4(tab, idx_c, idx_n, idx_tc, idx_in), PA4(tab, imin(idx_c + 1, PI(ntb_c)), idx_n, idx_tc, idx_in), rc[k]))
+#define TAB_ICE(tab) (@T@(PA2(tab, idx_i, idx_i1)) \
+    + tab_ax(PA2(tab, idx_i, idx_i1), PA2(tab, imin(idx_i + 1, PI(ntb_i)), idx_i1), ri[k]))
+"""
+_TQS = "#define TQS(tab) PA4(tab, idx_s, idx_t, idx_r1, idx_r)"
+_TQG = "#define TQG(tab) PA5(tab, idx_g1, idx_g, idx[k], idx_r1, idx_r)"
+_TABLE_SWAPS = [("using namespace adp_rt;\n", "using namespace adp_rt;\n" + _TABLE_SLOPE_FN, 1),
+    (_TQS, r"""#define TQS(tab) (@T@(PA4(tab, idx_s, idx_t, idx_r1, idx_r)) \
+    + tab_ax(PA4(tab, idx_s, idx_t, idx_r1, idx_r), PA4(tab, imin(idx_s + 1, PI(ntb_s)), idx_t, idx_r1, idx_r), rs[k]) \
+    + tab_ax(PA4(tab, idx_s, idx_t, idx_r1, idx_r), PA4(tab, idx_s, idx_t, idx_r1, imin(idx_r + 1, PI(ntb_r))), rr[k]))""", 1),
+    (_TQG, r"""#define TQG(tab) (@T@(PA5(tab, idx_g1, idx_g, idx[k], idx_r1, idx_r)) \
+    + tab_ax(PA5(tab, idx_g1, idx_g, idx[k], idx_r1, idx_r), PA5(tab, idx_g1, imin(idx_g + 1, PI(ntb_g)), idx[k], idx_r1, idx_r), rg[k]) \
+    + tab_ax(PA5(tab, idx_g1, idx_g, idx[k], idx_r1, idx_r), PA5(tab, idx_g1, idx_g, idx[k], idx_r1, imin(idx_r + 1, PI(ntb_r))), rr[k]))""", 1),
+    *[(f"PA4({t}, idx_r, idx_r1, idx_tc, idx_in)", f"TAB_RFZ({t})", 1) for t in ("tpg_qrfz", "tpi_qrfz", "tni_qrfz", "tnr_qrfz")],
+    *[(f"PA4({t}, idx_c, idx_n, idx_tc, idx_in)", f"TAB_CFZ({t})", 1) for t in ("tpi_qcfz", "tni_qcfz")],
+    *[(f"PA2({t}, idx_i, idx_i1)", f"TAB_ICE({t})", n) for t, n in (("tpi_ide", 2), ("tps_iaus", 1), ("tni_iaus", 1))]]
+
+
+def _slope_of_step_tables(src: str) -> str:
+    """The backward run's own copies of the cell processes: rates read from step tables get their slope along the water mass.
+
+    THE BREAKAGE THIS PREVENTS: rain caught by snow and graupel, freezing of drops and ice to snow are read from tables with
+    nine steps a decade, so their slope was 0: rain that freezes to 98 % in one step was said to keep 86 % of any rain added.
+    What was left of it, 2e-8 of 3e-6 kg/kg, carried a drop number whose slope is one over what is left; one backward step
+    grew 163 times (3 km, 26 August 2026, 10.4 km up at -36 C). In the forecast itself all the added rain freezes.
+    Only the slope along the mass is given: those along drop number and temperature grow without bound over ten minutes.
+    The forecast's copy (adp_f) is not touched: its numbers are the same bits. Only with WOOF_RDA_TEMPO_TABLE_SLOPE=1; unset: as before."""
+    if not _env_int("WOOF_RDA_TEMPO_TABLE_SLOPE", 0):
+        return src
+    for name, scalar in (("adp1", "adp_rt::DF32<1>"), ("adp3", "adp_rt::DF32<3>"), ("adp5", "adp_rt::DF32<5>")):
+        a, end = src.index(f"namespace {name} {{\n"), f"}} // namespace {name}\n"
+        b = src.index(end, a)
+        part = src[a:b]
+        for old, to, times in _TABLE_SWAPS:
+            if part.count(old) != times:
+                raise RuntimeError(f"TEMPO source changed: {part.count(old)} x {old.strip()!r} in {name}, expected {times}")
+            part = part.replace(old, to.replace("@T@", scalar))
+        src = src[:a] + part + src[b:]
+    return src
+
+
+_LEFTOVER_FN = r"""
+__device__ __forceinline__ void leftover(const @T@& q, @T@& ten, float dt) {
+  if (q.v > 0.0f && q.v + ten.v * dt < 1.0e-4f * q.v) { const float v = ten.v; ten = q * (-1.0f / dt); ten.v = v; }
+}
+"""
+
+
+def _slope_of_leftovers(src: str) -> str:
+    """The backward run's own copies of the cell processes: what is left of a water that is used up whole has no slope.
+
+    THE BREAKAGE THIS PREVENTS: graupel of 5e-6 kg/kg whose melting in one step comes to all of it but some millionths leaves
+    1e-11 kg/kg. The size of the particles in that rest goes with its fourth root, so its slope is one over the rest: one
+    backward step grew 345 times (3 km, 26 August 2026, 3.1 km up at +8 C, -191 to -308 per 0.1 g/kg), where a real change of
+    the graupel by 0.1, 1 and 10 percent gives -5.5, -0.6 and -0.05. Such a slope holds only for changes as small as the rest.
+    So a loss that comes within a ten-thousandth of all of a water is taken as a loss of all of it: what is added is lost as
+    well, rain and heat get it, and the rest has no slope (one side of the kink, the same for every quantity).
+    The forecast's copy (adp_f) is not touched: its numbers are the same bits. Only with WOOF_RDA_TEMPO_LEFTOVER_SLOPE=1; unset: as before."""
+    if not _env_int("WOOF_RDA_TEMPO_LEFTOVER_SLOPE", 0):
+        return src
+    checks = [(f"    if ({q}1d[k] + {q}ten[k] * {dt} > PS(r1)) {{\n", f"    leftover({q}1d[k], {q}ten[k], C.global_dt);\n")
+              for q, dt in (("qc", "dt_"), ("qr", "C.global_dt"), ("qi", "dt_"), ("qs", "dt_"), ("qg", "C.global_dt"))]
+    for name, scalar in (("adp1", "adp_rt::DF32<1>"), ("adp3", "adp_rt::DF32<3>"), ("adp5", "adp_rt::DF32<5>")):
+        a, end = src.index(f"namespace {name} {{\n"), f"}} // namespace {name}\n"
+        b = src.index(end, a)
+        part = src[a:b].replace("using namespace adp_rt;\n", "using namespace adp_rt;\n" + _LEFTOVER_FN.replace("@T@", scalar), 1)
+        for old, call in checks:
+            if part.count(old) != 1:
+                raise RuntimeError(f"TEMPO source changed: {part.count(old)} x {old.strip()!r} in {name}, expected 1")
+            part = part.replace(old, call + old)
+        limit = "if (sump < rate_max) {\n"
+        if part.count(limit) != 6:
+            raise RuntimeError(f"TEMPO source changed: {part.count(limit)} x {limit.strip()!r} in {name}, expected 6")
+        src = src[:a] + part.replace(limit, limit.replace("rate_max", "rate_max * 0.9999f")) + src[b:]
+    return src
+
+
 def _patch_tempo_source_zero_tape(src: str) -> str:
     """Replace MiniTape rev_sl_sedi_step with exact zero-tape pure-FP32 analytical adjoint."""
     anchor = "__device__ __forceinline__ void rev_sl_sedi_step("
@@ -1067,7 +1189,8 @@ class ZeroTapeTempoTwin(Tempo325AnalyticalF32Twin):
             self.blob_f32 = cp.asarray(float_blob(b_host, rt.layout))
 
         raw_src, self.manifest = generate_fast_f32_source(check=check_pins_flag)
-        self.source = _sedi_min_blocks(_sedi_scratch_in_card_memory(_patch_tempo_source_zero_tape(raw_src)))
+        self.source = _slope_of_leftovers(_slope_of_step_tables(_slope_at_saturation(
+            _sedi_min_blocks(_sedi_scratch_in_card_memory(_patch_tempo_source_zero_tape(raw_src))))))
         opts = (
             "-std=c++17",
             f"-DTEMPO_NZ_MAX={self.nz_max}",

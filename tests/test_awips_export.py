@@ -77,12 +77,13 @@ def test_the_door_and_the_crate_name_one_contract():
 
 def test_the_crate_knows_every_scheme_the_hail_diagnostic_fills():
     """hail.PSD_ROWS gains a scheme; without it here its filled planes would be refused as unfilled."""
-    from woof.core.hail import PSD_ROWS
+    from woof.core.hail import MOMENT_ROWS, PSD_ROWS
 
     source = (CRATE / "hail.rs").read_text(encoding="utf-8")
     listed = {int(v) for v in re.search(r"PSD_SCHEMES: &\[i32\] = &\[(.*?)\];", source).group(1).split(",")}
-    assert set(PSD_ROWS) <= listed
-    assert not listed & {50, 51, 52, 53}, "P3 has no spherical row, so its planes hold WRF's unfilled zeros"
+    assert set(PSD_ROWS) | {56} <= listed
+    assert not listed & {50, 51, 52, 53}, "WRF's own P3 files hold unfilled zeros there; the crate sizes P3's ice itself"
+    assert set(MOMENT_ROWS) - listed == {50, 51, 52, 53}
 
 
 def test_a_binary_older_than_the_export_is_refused_by_name(monkeypatch, tmp_path, capsys):

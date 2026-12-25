@@ -108,6 +108,7 @@ def test_view_products_default_is_whole_and_lite_is_opt_in(monkeypatch):
     kept = products_door.view_kept("refined-context", ("sbcape", "t2m", "srh_0_1km"), table)
     assert kept == ("t2m",)
     assert products_door.view_kept("refined-core", ("sbcape", "t2m"), table) == ("sbcape", "t2m")
+    assert products_door.view_kept("refined-core", ("visibility", "t2m"), table) == ("t2m",)
     monkeypatch.setenv(products_door.VIEW_PRODUCTS_ENV, "not json")
     with pytest.raises(SystemExit):
         products_door.view_products_table()

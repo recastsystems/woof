@@ -39,7 +39,7 @@ def _stage(tmp_path, monkeypatch, *, during, action):
     monkeypatch.setattr(oc, "acquire_surface", lambda *a, **k: (_ for _ in ()).throw(LookupError("no surface stand-in")))
     seen = []
 
-    def process(argv, **kw):
+    def process(self, argv, **kw):
         argv = list(map(str, argv))
         seen.append(argv)
         if "--abi" in argv:
@@ -58,7 +58,7 @@ def _stage(tmp_path, monkeypatch, *, during, action):
                     (run / HISTORY).write_bytes(b"next forecast")
         return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
 
-    monkeypatch.setattr(oc.subprocess, "run", process)
+    monkeypatch.setattr(oc.Commands, "_process", process)
     return run, moved, seen, config
 
 

@@ -36,6 +36,7 @@ import numpy as np
 
 from ..ocean_coupled import (
     ACCUMULATORS,
+    CON_HFUS,
     CoupledOceanRefusal,
     KELVIN,
     MODE,
@@ -56,6 +57,7 @@ from ..ocean_coupled import (
     open_ocean_sea_mask,
     options as coupled_options,
     own_area_m2,
+    runoff_above_highest,
     sst_owner_line,
 )
 
@@ -132,15 +134,21 @@ def extract_mpas_step_fluxes(
     rain = xp.zeros_like(t2m)
     if dp.get("raincv") is not None:
         rain = rain + xp.maximum(flat(dp["raincv"]), 0.0)
+    frozen = xp.zeros_like(t2m)
     if dp.get("rainncv") is not None:
-        rain = rain + xp.maximum(flat(dp["rainncv"]), 0.0)
+        grid_scale = xp.maximum(flat(dp["rainncv"]), 0.0)
+        rain = rain + grid_scale
+        if dp.get("sr") is not None:                 # the frozen share of the grid-scale precipitation
+            frozen = grid_scale * xp.clip(flat(dp["sr"]), 0.0, 1.0)
+    melt = CON_HFUS * frozen / dt                    # W m-2 out of the open water the snow falls on
+    q_ns = q_ns - melt
     evap = flat(dp["qfx"])
     runoff_inc = (xp.zeros_like(rain) if routed_runoff is None
                   else xp.where(owned_b, xp.maximum(flat(routed_runoff), 0.0), 0.0))
     fw_step = open_frac * (rain - evap * dt) + runoff_inc
 
     q_sl_ice = hfx + lh
-    heat_gross = open_frac * (xp.abs(q_sw) + xp.abs(lw_net) + xp.abs(hfx) + xp.abs(lh)) * dt
+    heat_gross = open_frac * (xp.abs(q_sw) + xp.abs(lw_net) + xp.abs(hfx) + xp.abs(lh) + melt) * dt
     water_gross = open_frac * (xp.abs(rain) + xp.abs(evap * dt)) + xp.abs(runoff_inc)
 
     return {
@@ -160,7 +168,7 @@ def extract_mpas_step_fluxes(
         "acc_q_sl_ice": ofrac * q_sl_ice * dt,
         "acc_taux_ice": ofrac * taux * dt,
         "acc_tauy_ice": ofrac * tauy * dt,
-        "acc_snowfall": xp.zeros_like(rain),
+        "acc_snowfall": ofrac * frozen,
     }
 
 
@@ -577,7 +585,7 @@ class MpasCoupledOcean:
         psfc = _vector(pools, "diag", "surface_pressure", n)
         sfc = {k: _vector(pools, "sfc_input", k, n) for k in ("xland", "xice", "sst", "skintemp")}
         dp = {k: _vector(pools, "diag_physics", k, n) for k in ("hfx", "lh", "qfx", "gsw", "glw", "ust", "t2m")}
-        for opt in ("sfc_emiss", "swdown", "raincv", "rainncv", "sfcrunoff", "udrunoff"):
+        for opt in ("sfc_emiss", "swdown", "raincv", "rainncv", "sr", "sfcrunoff", "udrunoff"):
             dp[opt] = _vector(pools, "diag_physics", opt, n, required=False)
 
         routed_runoff = None
@@ -585,8 +593,7 @@ class MpasCoupledOcean:
             cur = cp.maximum(dp["sfcrunoff"].astype(cp.float64), 0.0)
             if dp.get("udrunoff") is not None:
                 cur = cur + cp.maximum(dp["udrunoff"].astype(cp.float64), 0.0)
-            inc = cp.maximum(cur - self.runoff_prev, 0.0)
-            self.runoff_prev[...] = cur
+            inc = runoff_above_highest(cur, self.runoff_prev, cp)
             if self._multi_rank:
                 self.acc_runoff += inc
             else:

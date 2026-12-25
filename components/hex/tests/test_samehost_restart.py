@@ -65,7 +65,7 @@ def test_restart_binds_stochastic_seed_but_allows_restart_workflow_flag():
 @pytest.mark.parametrize("change,match", [
     (lambda c: c.update(schema="single-card"), "rank-local"),
     (lambda c: c["identity"].update(grid_sha256="other"), "mesh, partition"),
-    (lambda c: c["ranks"].pop(), "rank count"),
+    (lambda c: c["ranks"].pop(), "resumes on the same count"),
     (lambda c: c.update(step=2), "before the end"),
     (lambda c: c.update(valid_time="other"), "valid time"),
     (lambda c: c["ranks"][1]["state"].update(time_seconds=0), "committed clock"),

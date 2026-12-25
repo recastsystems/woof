@@ -60,7 +60,7 @@ def _grid_file(path,grid,latitude,longitude,state,physics=None):
     from woof.io.nc_writer_bridge import ClassicSchema
     schema=ClassicSchema("cdf2")
     y=schema.def_dim("y",latitude.shape[0]);x=schema.def_dim("x",latitude.shape[1])
-    sina,cosa=grid.rotation_m()
+    sina,cosa=grid.wind_rotation()
     fields={"latitude":latitude,"longitude":longitude,"cosalpha":cosa,"sinalpha":sina,"map_factor":state.msft,
             **_surface_rows(state,physics)}
     ids={name:schema.def_var(name,"f4",(y,x)) for name in fields}

@@ -112,6 +112,51 @@ def test_numpy_child_materialization_operators_do_not_launch_cuda(monkeypatch):
     np.testing.assert_array_equal(qv, np.asarray(expected_qv, dtype=np.float32))
 
 
+@pytest.mark.parametrize("cuda", [False, pytest.param(True, marks=pytest.mark.gpu)])
+@pytest.mark.parametrize("mode", ["strict", "fast"])
+def test_a_nests_own_terrain_keeps_the_relative_humidity(monkeypatch, mode, cuda):
+    """WRF writes theta_m with the vapour it is about to replace (:877/:884).
+
+    The nest then holds another temperature than the correction worked out and
+    not the parent's relative humidity.  Strict keeps that, the default does not.
+    """
+    from woof import numerics
+    from woof.core import constants as c
+
+    monkeypatch.setattr(numerics, "_mode", mode)
+    monkeypatch.delenv("GPUWM_WRF_EXACT", raising=False)
+    shape = (2, 1, 2)                       # 660 m lower, 660 m higher ground
+    saved = np.full((1, 2), 80000.0, dtype=np.float32)
+    mub = np.array([[86500.0, 73900.0]], dtype=np.float32)
+    c3, c4 = np.array([0.99, 0.8], "f4"), np.zeros(2, "f4")
+    qv = np.full(shape, 0.016, "f4")
+    dry = np.full(shape, 305.0)
+    theta_m = (dry * (1.0 + c.RVOVRD * qv.astype("f8")) - 300.0).astype("f4")
+    old = c3[:, None, None].astype("f8") * saved + 5000.0
+    new = c3[:, None, None].astype("f8") * mub + 5000.0
+
+    def humidity(theta, vapour, p):
+        t = theta * (p / 1.0e5) ** (2.0 / 7.0) - 273.15
+        return vapour * p / (0.622 + vapour) / (
+            610.78 * np.exp(17.0809 * t / (234.175 + t)))
+
+    before = humidity(dry, qv.astype("f8"), old)
+    fields = (mub, saved, c3, c4, 5000.0, theta_m, np.zeros(shape, "f4"), qv)
+    if cuda:
+        import cupy as cp
+        fields = tuple(cp.asarray(v) if isinstance(v, np.ndarray) else v
+                       for v in fields)
+    adjust_tempqv(*fields, use_theta_m=1)
+    theta_m, qv = (np.asarray(v.get() if cuda else v, "f8")
+                   for v in (fields[5], fields[7]))
+    change = np.abs(humidity((theta_m + 300.0) / (1.0 + c.RVOVRD * qv), qv, new)
+                    / before - 1.0)
+    if mode == "strict":
+        assert change.max() > 5.0e-3
+    else:
+        assert change.max() < 2.0e-5
+
+
 def test_numpy_sint_has_no_verification_runtime_dependency(monkeypatch):
     """The standalone RW-WPS wheel intentionally omits ``woof.verify``."""
     import builtins
@@ -214,15 +259,21 @@ def test_sint_offsets_vs_wrf_real_build_emulation():
                 np.testing.assert_array_equal(ours, wrf)
 
 
-def test_stagger_wrapper_offset_pins():
+@pytest.mark.parametrize("mode", ["strict", "fast"])
+def test_stagger_wrapper_offset_pins(monkeypatch, mode):
     # interp_fcn_sint: ioff = (nri-1)/2 on stagger (interp_fcn.F:922-925);
     # bdy_interp1: ioff = MAX((nri-1)/2, 1) (:2504-2510).  They agree for
-    # every ratio >= 3 and DIVERGE at nri in {1, 2} -- transliterated
-    # faithfully, anomaly pinned (flagged for the N2 ratio-1 fixtures).
+    # every ratio >= 3.  At nri in {1, 2} WRF's MAX displaces the boundary
+    # wind by one child cell: strict numerics keeps it, the default does not
+    # (tests/test_nest_edge_wind_position.py measures the displacement).
+    from woof import numerics
+    monkeypatch.delenv("GPUWM_WRF_EXACT", raising=False)
+    monkeypatch.setattr(numerics, "_mode", mode)
     for nri, interp_off, bdy_off in ((1, 0, 1), (2, 0, 1), (3, 1, 1),
                                      (4, 1, 1), (5, 2, 2)):
         assert _wrapper_offset("interp", True, nri) == interp_off
-        assert _wrapper_offset("bdy", True, nri) == bdy_off
+        assert _wrapper_offset("bdy", True, nri) == (
+            bdy_off if mode == "strict" else interp_off)
         assert _wrapper_offset("interp", False, nri) == 0
         assert _wrapper_offset("bdy", False, nri) == 0
     with pytest.raises(ValueError):

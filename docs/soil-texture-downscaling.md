@@ -128,8 +128,11 @@ sea ice, and land cells whose soil category is water are untouched.
 ## Soil water from another land model
 
 A start from ECMWF (IFS open data, ERA5, AIFS) carries HTESSEL's soil water, and the same wetness is a different
-volume of water in HTESSEL, in Noah and in RUC. So each layer is carried across as its place on a scale both models
-share, from `woof/data/soil/land-state.v1.json`:
+volume of water in HTESSEL, in Noah and in RUC. Into RUC each layer is carried across as its place on a scale both models
+share, from `woof/data/soil/land-state.v1.json`. Into Noah and Noah-MP the table copies the water as published (its
+`copy_pairs`), as real.exe and native MPAS-A do: carried across, it was drier, because HTESSEL's wilting point lies well
+above Noah's, and IFS starts on Noah were worse against stations on three summer days (the row's `evidence`). The texture
+step above then applies to it as to any copied water.
 
 ```
 below field capacity   theta_t = WP_t + (theta_s - WP_s)/(FC_s - WP_s) * (FC_t - WP_t)
@@ -141,17 +144,46 @@ class at the point, `t` the target land model's for the target cell's texture. T
 air-dry value and its saturation, so a column ECMWF holds below saturation does not start saturated.
 
 * ECMWF's open data does not carry its soil class, so two small static maps ship with the package: the 9 km land
-  surface's at 0.1 degree (sources read through a mapping: IFS, ENS, AIFS) and ERA5's at 0.25 degree (sources on ERA5's
-  field names). The class values are IFS Documentation Cy47r3 Part IV, Table 8.9. On the open data of 18 Dec 2026 06Z,
-  f024, 99.5 % of land points hold no more water than their class's porosity.
-* Between source points the class values are blended with the weights of those points, as the water was.
+  surface's at 0.1 degree (IFS, ENS, AIFS) and ERA5's at 0.25 degree (every start whose soil is ERA5's: its own field
+  names, the model-level files, a generated forecast on ERA5's surface, and a WPS file named `ECMWF ERA5`). The class
+  values are IFS Documentation Cy47r3 Part IV, Table 8.9. On the open data of 18 Dec 2026 06Z, f024, 99.5 % of land
+  points hold no more water than their class's porosity.
+* The open data's 0.25 degree soil water is a mean over the ground round each point. Each point is read against the mean
+  wilting point, field capacity and saturation of the soils round it, with weights that fall to zero at the next file
+  point (0.25 degree), not against the soil of the one point in the middle. Between sand and loam that one soil made
+  half-wet ground start as wet sand or as dry loam. Where soils meet, a point should be about as wet, on the shared
+  scale, as its neighbours. On all land between 56S and 60N that misfit fell from 0.050 to 0.041 m3/m3 with IFS open data
+  (28 July 2026 and 10 July 2025, 06Z) and from 0.054 to 0.032 with AIFS (17 August 2026, 00Z). A file on the 9 km map's own
+  spacing (0.1 degree) keeps the soil of its point, and ERA5's map is on ERA5's own points.
+* Between source points the values are blended with the weights of those points, as the water was.
 * A class whose porosity is below the water found at the point is impossible there. It gives way to the class of
-  smallest porosity that can hold it. Where the map has no soil within reach, or a route passes no position, the
+  smallest porosity that can hold it. Where the map has no soil within reach, or a caller passes no position, the
   target's own texture names the class, under the same rule.
-* Moisture converted this way already stands on each target cell's texture, so the texture step above leaves it as it
-  is (`"applied": false` with the reason, under `soil_texture_downscale`). The deep soil temperature step still runs.
+* Moisture converted this way (into RUC) already stands on each target cell's texture, so the texture step above leaves
+  it as it is (`"applied": false` with the reason, under `soil_texture_downscale`). The deep soil temperature step still runs.
 
-GFS, HRRR, RRFS and every other source keep the conversion they had. Preparation prints one line, `soil moisture:
+ICON's water (global, ICON-EU, ICON-D2) is DWD's TERRA model's. Into RUC it is carried across the same way, with a third
+small map, DWD's own soil type of the 13 km global model at 0.125 degree; into Noah and Noah-MP it is copied. Canada's
+HRDPS, RDPS and GDPS publish one layer, 0-10 cm, of the ISBA and SVS models, and no map of their soil classes: that layer
+is copied, and the GFS layers below it are carried across from Noah. Each choice is the one that lay closer to the analysis of
+the same land model, on 20 Dec 2026 12Z over the United States (mean size of the difference, volume fraction):
+
+| Source, target, depth | Against | Copied | Carried across |
+|---|---|---|---|
+| ICON into RUC, 4 cm | HRRR | 0.057 | **0.040** |
+| ICON into RUC, 30 cm | HRRR | 0.052 | **0.039** |
+| ICON into Noah, 0-10 cm | GFS | **0.064** | 0.071 |
+| RDPS into RUC, 0-10 cm | HRRR | **0.094** | 0.117 |
+| RDPS into Noah, 0-10 cm | GFS | **0.151** | 0.158 |
+
+Canada's published soil water is the liquid part, and the ice in it is a record of its own. A start takes the two together
+(both engines; a run that asks for WRF's own start, under strict numerics or `water_temperature_policy = "wrf_compat"`, reads the water alone). Where the ground was below -1 C on 20 Dec 2026
+12Z, the mean difference from the HRRR analysis falls from -0.114 to -0.027 with HRDPS (6,683 points) and from -0.117 to
+-0.047 with RDPS (13,462 points).
+
+Water on a soil ladder that has no row in the table is copied, and preparation prints a warning that names the ladder.
+
+GFS, HRRR and RRFS keep the conversion they had. Preparation prints one line, `soil moisture:
 htessel -> ruc soil-moisture index remap on ...`, with the top layer's mean before and after, the class map, the cells
 it covered and the cells whose class could not hold the water. `WOOF_SOIL_LAND_STATE=off` copies the source's
 volumetric water unchanged, as stock WRF does.

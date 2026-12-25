@@ -10,18 +10,20 @@ def register_cli(subparsers):
     parser = subparsers.add_parser("hydro", help="run GPU NextGen catchments and river routing")
     commands = parser.add_subparsers(dest="hydro_command", required=True)
     run = commands.add_parser("run", help="run a prepared NextGen realization")
-    run.add_argument("config", type=Path)
-    run.add_argument("--seconds", required=True, type=float)
-    run.add_argument("--device", type=int, default=0)
-    run.add_argument("--outdir", required=True, type=Path)
-    run.add_argument("--restart", type=Path)
+    run.add_argument("config", type=Path, help="the prepared NextGen settings file")
+    run.add_argument("--seconds", required=True, type=float,
+                     help="model time to run, a whole number of the realization's hydro intervals")
+    run.add_argument("--device", type=int, default=0, help="the card to run on (default 0)")
+    run.add_argument("--outdir", required=True, type=Path, help="folder for the products and restart files")
+    run.add_argument("--restart", type=Path, help="a restart file from an earlier run to continue from")
     run.set_defaults(func=run_main)
     ahead = commands.add_parser(
         "ahead", help="build (or reuse) the covering fabric `woof go CONFIG --hydro on` binds, before that launch")
-    ahead.add_argument("config", type=Path)
+    ahead.add_argument("config", type=Path,
+                       help="the experiment configuration that woof go will launch with --hydro on")
     ahead.set_defaults(func=ahead_main)
     from woof.hydro_demo import register_demo_cli
-    register_demo_cli(commands, runner=run_prepared)
+    register_demo_cli(commands)
     from woof.hydrofabric import register_cli as register_fabric
     from woof.hydro_preprocess import register_cli as register_preparation
     from .verify_usgs import register_cli as register_verification
@@ -36,6 +38,8 @@ def register_cli(subparsers):
     register_forcing(commands)
     from .calibrate import register_cli as register_calibration
     register_calibration(commands)
+    from woof.nextgen_products import register_cli as register_products
+    register_products(commands)
 
 
 def ahead_main(args):

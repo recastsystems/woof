@@ -324,6 +324,24 @@ def test_member_scores_only_complete_on_verified_measurements(tmp_path, monkeypa
         assert config['init'] == by_forecast[forecast]['init']
 
 
+def test_ctrl_c_while_members_are_scored_ends_the_command(tmp_path, monkeypatch):
+    """`score` answers 130 to Ctrl-C; the ensemble took that for a failed member, tried it again and went on."""
+    value, args = _plan(tmp_path, source='gefs', members='1-2')
+    saved = []
+    for member in value['members']:
+        forecast = tmp_path / 'ensemble/g01' / member['run_id']
+        forecast.mkdir(parents=True)
+        Path(member['init_dir']).mkdir(parents=True)
+        saved.append({**member, 'forecast': str(forecast), 'forecast_returncode': 0})
+    (tmp_path / 'ensemble.json').write_text(json.dumps({'source': value['source'], 'cycle': value['cycle'],
+        'row': value['row']['id'], 'members': saved}))
+    calls = []
+    monkeypatch.setattr(global_door, '_run_door', lambda argv, env: calls.append(argv) or 130)
+    with pytest.raises(KeyboardInterrupt):
+        global_ensemble.run_ensemble(value, args, ['score'], _Status(), {})
+    assert len(calls) == 1
+
+
 def test_planner_prices_members_like_the_roster_admission(monkeypatch):
     """2026-10-20: 60 km GEFS members 1-2 on an RTX 5090 planned 3 per group, the roster refused 2 and split.
 
@@ -370,6 +388,8 @@ def test_each_member_draws_its_own_hours_while_its_group_integrates(tmp_path, mo
     runs, popens = [], []
 
     def fake(argv, log, env):
+        if argv[0] == "products":       # the ensemble's own maps, after the members'
+            return 0
         out = Path(argv[argv.index("--out") + 1])
         for m in json.loads(Path(argv[argv.index("--members") + 1]).read_text()):
             folder = out / m["run_id"]
@@ -503,43 +523,33 @@ def test_a_30km_mpas_member_runs_over_several_32gb_cards(tmp_path, monkeypatch):
 
 
 
-class TestArwenRouteOneMemberACard:
-    """--members-per-card auto packs one ArWen-route member a card (7 Dec 2026: resident groups stopped at
-    step 0 about half the time); a number given still packs that many; the MPAS route is unchanged."""
+class TestArwenRouteMembersShareACard:
+    """--members-per-card auto packs a region's ArWen-route members by their price, as it packs the MPAS route's.  They
+    ran one a card while a group could stop at its first step (woof.hex.multi_member.own_pad_column)."""
 
     @staticmethod
     def _value(suite):
         return {"commands": {"forecast": ["forecast", "--physics-suite", suite]},
-                "mesh": {"cells": 30120}, "vertical": {"n_vert_levels": 59}}
+                "mesh": {"cells": 30120}, "vertical": {"n_vert_levels": 55}}
 
-    def test_auto_on_the_arwen_route_is_one(self, capsys):
+    def test_auto_packs_what_the_price_holds_on_either_route(self, monkeypatch, capsys):
         import argparse
+        from woof.hex import global_door
         from woof.hex import global_ensemble as ge
+        from woof.hex.device_admission import co_tenancy_table
+        monkeypatch.setattr(global_door, "_visible_cards", lambda: [32 * 1024**3])
+        monkeypatch.setattr(ge, "memory_group_limit", lambda value, args, kind: 2)
         args = argparse.Namespace(members_per_card="auto")
-        assert ge.group_limit(self._value("arwen_mpas_column"), args, "point-cull") == 1
-        assert "one a card" in capsys.readouterr().out
+        assert co_tenancy_table(mesh_kind="point-cull", cells=30120, levels=55, card_bytes=32 * 1024**3) >= 2
+        for suite in ("arwen_mpas_column", "hrrrv5"):
+            assert ge.group_limit(self._value(suite), args, "point-cull") == 2
+        assert "one a card" not in capsys.readouterr().out
 
     def test_a_number_given_still_packs_that_many(self):
         import argparse
         from woof.hex import global_ensemble as ge
         args = argparse.Namespace(members_per_card="3")
         assert ge.group_limit(self._value("arwen_mpas_column"), args, "point-cull") == 3
-
-    def test_the_mpas_route_is_not_the_arwen_route(self):
-        from woof.hex import global_ensemble as ge
-        assert ge.arwen_route_resident_race(self._value("arwen_mpas_column")) is True
-        assert ge.arwen_route_resident_race(self._value("hrrrv5")) is False
-        assert ge.arwen_route_resident_race({"commands": {}}) is False
-
-    def test_a_global_arwen_group_keeps_its_price(self, monkeypatch):
-        import argparse
-        from woof.hex import global_ensemble as ge
-        from woof.hex import global_door
-        monkeypatch.setattr(global_door, "_visible_cards", lambda: [])
-        args = argparse.Namespace(members_per_card="auto")
-        assert ge.group_limit(self._value("arwen_mpas_column"), args, "global") == 1  # no card visible: 1, not the race
-        monkeypatch.setattr(ge, "arwen_route_resident_race", lambda value: (_ for _ in ()).throw(AssertionError))
-        ge.group_limit(self._value("arwen_mpas_column"), args, "global")
 
 
 @pytest.mark.parametrize("value", ["off", "[1, 2]"])

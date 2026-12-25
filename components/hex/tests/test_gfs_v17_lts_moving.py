@@ -1,6 +1,7 @@
 """gfs_v17 under local time stepping and in a moving region (woof.hex.gfs_v17_lts, woof.hex.moving_gfs_v17). CPU."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -264,17 +265,18 @@ def test_the_surface_donor_holds_the_new_cells_gfs_surface_type():
                               layout=SimpleNamespace(cell_l2g=np.arange(3), n_owned_cells=3),
                               donors=np.array([0, 2, 3]), step=1)
     # new 1 is land: its MPAS-role donor (old 2) is open water, so the land cell it overlaps (old 1) gives the column;
-    # new 2 is land and overlaps only sea ice: it keeps its donor and the receipt counts it.
-    assert state["arrays"]["soil_temperature"][0].tolist() == [0.0, 1.0, 3.0]
+    # new 2 is land and overlaps only sea ice: it is the member's own.
+    assert state["arrays"]["soil_temperature"][0].tolist() == [0.0, 1.0, 102.0]
     assert receipt["surface_type_donors"] == {"checked": 3, "replaced": 1, "nearest": 0,
-                                              "nearest_distance_max_km": 0.0, "unmatched": 1}
+                                              "nearest_distance_max_km": 0.0, "unmatched": 1,
+                                                  "columns_from_the_start": 1}
 
 
 # --------------------------------------------------------------------------------------------- refusals by name
-def test_a_new_cell_no_overlapping_old_cell_of_its_type_takes_the_nearest_of_that_type():
+def test_a_new_land_cell_never_takes_its_soil_from_open_water():
     """Recorded run (18 Dec 2026, gfs_v17 moving region, GFS 3 Dec 00Z): 112 new cells overlapped no old cell of their
     own GFS surface type; a new land cell took Noah-MP soil at 0 K from an open-water donor and the dynamics refused
-    300 s after the move with 657,580 non-finite densities. Such a cell now takes the nearest old cell of its type."""
+    300 s after the move with 657,580 non-finite densities. Such a cell stands on the member's own start."""
     nlev = 5
     w = _Weights()          # new 1 overlaps old 1 (0.25) and old 2 (0.75), both open water; old 3 is land
     layouts = [SimpleNamespace(cell_l2g=np.arange(4), n_owned_cells=4)]
@@ -293,12 +295,35 @@ def test_a_new_cell_no_overlapping_old_cell_of_its_type_takes_the_nearest_of_tha
     state, receipt = mg.carry([src], fresh, source_mesh=mesh([0, 10, 20, 30]), target_mesh=mesh([0, 26, 30]),
                               **args)
     assert receipt["surface_type_donors"]["nearest"] == 1 and receipt["surface_type_donors"]["unmatched"] == 0
-    assert state["arrays"]["soil_temperature"][0].tolist() == [0.0, 3.0, 3.0]
+    assert state["arrays"]["soil_temperature"][0].tolist() == [0.0, 101.0, 3.0]
     assert 400 < receipt["surface_type_donors"]["nearest_distance_max_km"] < 500
-    # With no mesh to measure distance the earlier rule stands: the column keeps its donor and is counted.
+    # With no mesh to measure distance the donor's type is wrong, and the start still gives the soil.
     state, receipt = mg.carry([src], fresh, **args)
     assert receipt["surface_type_donors"]["unmatched"] == 1
-    assert state["arrays"]["soil_temperature"][0].tolist() == [0.0, 0.0, 3.0]
+    assert state["arrays"]["soil_temperature"][0].tolist() == [0.0, 101.0, 3.0]
+
+
+@pytest.mark.parametrize("kind", [1.0, 2.0])
+def test_new_land_or_ice_with_nothing_of_its_kind_under_it_is_the_members_own(kind):
+    """It took the soil, snow and ice of the nearest old column of its type, wherever that was."""
+    nlev = 5
+    w = _Weights()                          # new 1 lies over old 1 and 2 (open water); new 2 over old 3 (its kind)
+    layouts = [SimpleNamespace(cell_l2g=np.arange(4), n_owned_cells=4)]
+    src, fresh = _export(4, nlev, 0.0), _export(3, nlev, 100.0)
+    src["arrays"]["sea_land_ice_mask"] = np.array([1.0, 0.0, 0.0, kind])
+    fresh["arrays"]["sea_land_ice_mask"] = np.array([1.0, kind, kind])
+    src["arrays"]["sea_ice_thickness"] = np.array([0.0, 0.0, 0.0, 3.0])
+    fresh["arrays"]["sea_ice_thickness"] = np.array([0.0, 0.4, 0.5])
+    r = np.radians([0.0, 10.0, 20.0, 30.0])
+    mesh = lambda at: SimpleNamespace(attrs={"sphere_radius": 6371229.0},
+                                      arrays={"xCell": np.cos(at), "yCell": np.sin(at), "zCell": np.zeros_like(at)})
+    state, receipt = mg.carry([src], fresh, source_mesh=mesh(r), target_mesh=mesh(np.radians([0.0, 26.0, 30.0])),
+                              payload_layouts=layouts, weights=w, step=1, donors=np.array([0, 2, 3]),
+                              layout=SimpleNamespace(cell_l2g=np.arange(3), n_owned_cells=3))
+    assert state["arrays"]["sea_ice_thickness"].tolist() == [0.0, 0.4, 3.0]
+    assert state["arrays"]["soil_temperature"][0].tolist() == [0.0, 101.0, 3.0]
+    assert state["arrays"]["surface_friction_velocity"].tolist() == [0.0, 1.75, 3.0]     # not a surface column's own word
+    assert receipt["surface_type_donors"]["columns_from_the_start"] == 1
 
 
 def test_a_new_soil_column_never_takes_a_land_ice_donor():
@@ -328,42 +353,79 @@ def _lts(mode):
     return SimpleNamespace(fullstep_local_timestep=True, fullstep_lts_mode=mode)
 
 
-def test_active_local_time_stepping_with_gfs_v17_is_refused_by_name():
-    message = gfs_v17_lts.active_lts_refusal("gfs_v17", _lts("active"), environ={})
-    assert "gfs_v17 under active local time stepping" in message and "is refused" in message
-    assert "fixed step" in message and gfs_v17_lts.ACTIVE_LTS_SWITCH + "=1" in message
+def test_local_time_stepping_with_gfs_v17_runs_and_is_called_experimental():
+    """0.7.14 and earlier: refused, with a switch as the only way to run it."""
+    note = gfs_v17_lts.active_lts_note("gfs_v17", _lts("active"))
+    assert "gfs_v17 with local time stepping is experimental" in note and "fixed step" in note
+    assert not hasattr(gfs_v17_lts, "active_lts_refusal")
 
 
-def test_what_runs_is_not_refused():
-    assert gfs_v17_lts.active_lts_refusal("gfs_v17", _lts(None), environ={}) is None          # shadow observer
-    assert gfs_v17_lts.active_lts_refusal("gfs_v17", _lts("shadow"), environ={}) is None
-    assert gfs_v17_lts.active_lts_refusal("mesoscale_reference", _lts("active"), environ={}) is None
-    assert gfs_v17_lts.active_lts_refusal(
-        "gfs_v17", SimpleNamespace(fullstep_local_timestep=False, fullstep_lts_mode=None), environ={}) is None
-    assert gfs_v17_lts.active_lts_refusal(
-        "gfs_v17", _lts("active"), environ={gfs_v17_lts.ACTIVE_LTS_SWITCH: "1"}) is None
+def test_the_note_is_for_that_pair_only():
+    assert gfs_v17_lts.active_lts_note("gfs_v17", _lts("shadow")) is None
+    assert gfs_v17_lts.active_lts_note("mesoscale_reference", _lts("active")) is None
+    assert gfs_v17_lts.active_lts_note(
+        "gfs_v17", SimpleNamespace(fullstep_local_timestep=False, fullstep_lts_mode=None)) is None
 
 
-def test_a_moving_segment_meets_the_moving_refusal():
-    env = {"WOOF_HEX_MOVING_CONTROL": "/tmp/control"}
-    message = gfs_v17_lts.active_lts_refusal("gfs_v17", _lts("active"), environ=env)
-    assert message.startswith("gfs_v17 in a moving region is refused")
-    env[gfs_v17_lts.MOVING_SWITCH] = "1"
-    assert gfs_v17_lts.active_lts_refusal("gfs_v17", _lts("active"), environ=env) is None
+def test_a_moving_case_naming_gfs_v17_runs_and_is_called_experimental(tmp_path, capsys):
+    """0.7.14 and earlier: the case file was refused unless a switch no page of the moving door named was set."""
+    from woof.hex import moving_case
+    moving_case._SAID.clear()
+    case = {"start_time": "2025-05-19_18:00:00", "dt_seconds": 75.0, "n_levels": 55, "vertical_spec": "tc55-v1.json",
+            "storm": {"initial_center_deg": [37.0, -102.0]},
+            "mesh": {"background_km": 96.0, "fine_km": 15.0, "fine_radius_km": 700.0, "fine_transition_km": 800.0,
+                     "rings": []},
+            "physics_args": ["--physics-suite=gfs_v17"]}
+    path = tmp_path / "case.json"
+    path.write_text(json.dumps(case))
+    assert gfs_v17_lts.names_gfs_v17(moving_case.load_case(path)["physics_args"])
+    assert "gfs_v17 in a moving region is experimental" in capsys.readouterr().err
+    for args in (["--physics-suite=mesoscale_reference"], []):
+        assert gfs_v17_lts.moving_note(args) is None
 
 
-def test_a_moving_case_naming_gfs_v17_is_refused_by_name():
-    for args in (["--physics-suite=gfs_v17"], ["--physics-suite", "gfs_v17"], ["--physics_suite=gfs_v17"]):
-        message = gfs_v17_lts.moving_refusal(args, environ={})
-        assert "gfs_v17 in a moving region is refused" in message and "NaN in 13 columns" in message
-        assert gfs_v17_lts.moving_refusal(args, environ={gfs_v17_lts.MOVING_SWITCH: "on"}) is None
-    assert gfs_v17_lts.moving_refusal(["--physics-suite=mesoscale_reference"], environ={}) is None
-    assert gfs_v17_lts.moving_refusal([], environ={}) is None
+def test_the_pair_is_priced_at_what_its_run_held():
+    """Priced as its fixed step before 0.7.15: 14,276 MiB for a run that held 23,740."""
+    from woof.hex import card_fit, forecast_door, mesh_point
+
+    where = dict(card=mesh_point.resolve_card("24gb"), levels=55, dt_seconds=18.0, hours=6.0, suite="gfs_v17", route="arwen")
+    fixed = card_fit.predict(40418, **where)
+    active = card_fit.predict(40418, fullstep_lts="active", **where)
+    assert active["required_free_mib"] >= 0.9 * 23740.0
+    assert active["required_free_mib"] == pytest.approx(fixed["required_free_mib"] * 23740.0 / 14304.0, abs=0.01)
+    assert card_fit.active_lts_share("convection_permitting", "active") == 1.0
+    assert card_fit.active_lts_share("gfs_v17", "shadow") == card_fit.active_lts_share("gfs_v17", None) == 1.0
+    ask = dict(mesh="m", cells=40418, free_bytes=20 << 30, total_bytes=32 << 30, headroom_bytes=None, registry={},
+               suite="gfs_v17")
+    plain, own = (forecast_door.admission_verdict(run_mode=mode, **ask).required_bytes for mode in ("fixed", "active"))
+    assert own == pytest.approx(plain * 23740.0 / 14304.0, rel=1e-6)
+    assert forecast_door.door_run_mode(_lts("active")) == "active" and forecast_door.door_run_mode(_lts(None)) == "shadow"
 
 
-def test_the_refusals_are_wired_into_the_door_and_the_case_reader():
+def test_the_admission_line_of_the_rate_classes_adds_up(capsys):
+    """0.7.15 printed the fixed step's margin beside the rate classes' predicted use: 15,511 + 3,203 MiB for a run that
+    is asked for 20,827, so with 20,824 free it read as if it fitted and said REFUSED."""
+    import re
+    from types import SimpleNamespace
+    from woof.hex import forecast_door
+
+    ask = dict(mesh="m", cells=37810, total_bytes=32 << 30, headroom_bytes=None, registry={}, suite="gfs_v17",
+               run_mode="active")
+    required = forecast_door.admission_verdict(free_bytes=32 << 30, **ask).required_bytes
+    for free, word in ((required - (3 << 20), "REFUSED"), (required, "admitted")):
+        verdict = forecast_door.admission_verdict(free_bytes=free, **ask)
+        assert verdict.predicted_bytes + verdict.headroom_bytes == verdict.required_bytes == required
+        forecast_door._print_admission(SimpleNamespace(mesh="m", cells=37810, invariant_selection="v", invariant=None), verdict)
+        line = capsys.readouterr().out.splitlines()[0]
+        parts = {key: float(value.replace(",", "")) for key, value in re.findall(r"(\w+)=([\d,.]+) MiB", line)}
+        assert line.endswith(word) and (parts["predicted"] + parts["margin"] <= parts["free"] + 0.11) is (word == "admitted")
+    with pytest.raises(forecast_door.ForecastDoorRefusal) as said:
+        forecast_door.require_admitted(forecast_door.admission_verdict(free_bytes=required - (3 << 20), **ask))
+    assert forecast_door._mib(required) in str(said.value) and "rate classes" in str(said.value)
+
+
+def test_the_notes_are_wired_into_the_door_and_the_case_reader():
     src = Path(__file__).resolve().parents[1] / ".." / ".." / "woof" / "hex"
     door = (src / "forecast_door.py").read_text()
-    assert "active_lts_refusal(getattr(physics, \"suite\", None), arguments)" in door
-    assert door.index("active_lts_refusal(") < door.index("dt_selection = lts_step(arguments")
-    assert "moving_refusal(case[\"physics_args\"])" in (src / "moving_case.py").read_text()
+    assert "active_lts_note(getattr(physics, \"suite\", None), arguments)" in door
+    assert "moving_note(case[\"physics_args\"])" in (src / "moving_case.py").read_text()

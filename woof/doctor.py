@@ -61,7 +61,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import ctypes
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import importlib.metadata
 from importlib.util import find_spec
 
@@ -134,6 +134,9 @@ GEOG_STACK_HINT = (
     "  #   pip install --upgrade rasterio pyproj")
 
 
+_GEOG_HINT: list[str] = []
+
+
 def _geog_hint() -> str:
     """The fetch-geog remedy, with sizes read off the pin table.
 
@@ -142,27 +145,44 @@ def _geog_hint() -> str:
     place a reader decides whether to start the download.
     """
 
+    if _GEOG_HINT:
+        return _GEOG_HINT[0]
     from woof.geog_assets import (
         GEOG_CONSUMER_WRF, datasets_staged_for, size_phrase)
 
     wrf = datasets_staged_for(GEOG_CONSUMER_WRF)
-    return ("woof fetch-geog\n"
+    _GEOG_HINT.append("woof fetch-geog\n"
             "  # downloads every pinned WPS_GEOG dataset\n"
             f"  # ({size_phrase()}) into\n"
             "  # $GPUWM_CASE_DATA_ROOT/WPS_GEOG, or --root DIR.\n"
             "  # Resumable, SHA-256-verified, re-run safe.\n"
             f"  # `--datasets wrf` stages the {len(wrf)} pins a regional\n"
-            f"  # forecast reads ({size_phrase(wrf)}) and\n"
+            f"  # forecast reads ({size_phrase(wrf, consumers=(GEOG_CONSUMER_WRF,))}) and\n"
             "  # skips the pins only `woof mesh` or a named\n"
             "  # geog_data_res option reads.")
+    return _GEOG_HINT[0]
 
 
-GEOG_HINT = _geog_hint()
+#: ``GEOG_HINT`` is made at its first read, through the module ``__getattr__``
+#: at the bottom: its regional size reads woof.geog_area's block tables
+#: (b47a7ddb38), which need numpy, and made at import it stopped
+#: ``import woof.doctor`` where numpy is absent (tests/test_doctor_nexrad.py).
 
-REINSTALL_HINT = (
-    "pip install -e .\n"
-    "  # the installed package is incomplete; reinstall from a clone\n"
-    "  # (or from a rebuilt wheel)")
+def _reinstall_hint() -> str:
+    """The command that puts this install's own files back, for the kind of install it is.
+
+    THE BREAKAGE (3.0.19): every repair line said ``pip install -e .``, which fails outside a source checkout, and a
+    pip install has none.
+    """
+    if (Path(__file__).resolve().parents[1] / "pyproject.toml").is_file():
+        return ("pip install -e .\n"
+                "  # run it in the source checkout this woof is imported from")
+    try:
+        version = importlib.metadata.version("recast-woof")
+    except importlib.metadata.PackageNotFoundError:
+        version = None
+    return (f"pip install --force-reinstall --no-deps 'recast-woof{f'=={version}' if version else ''}'\n"
+            "  # puts this version's own files back; downloads and settings are kept")
 
 #: Bridge executables the real-data routes launch, with the consumer
 #: that fails without each one.
@@ -237,6 +257,8 @@ SEVERITY_BROKEN = "broken"
 SEVERITY_UNREACHABLE = "unreachable"
 SEVERITY_DEGRADED = "degraded"
 SEVERITY_OPT_IN = "opt-in"
+#: The one step of the README a good install still has ahead of it: the land and terrain data was never fetched.
+SEVERITY_NEXT_STEP = "next step"
 
 #: There is deliberately NO ``BLOCKING_SEVERITIES`` constant.  ``broken``
 #: always blocks; ``unreachable`` blocks for a README/FIRST-LIGHT door and
@@ -346,6 +368,8 @@ class Check:
 #: everything under ``tools/rustwx``.
 _GROUP_BRIDGES = "bridges"
 _GROUP_ENGINES = "rust engines"
+#: Programs this release publishes and the first command that needs one downloads (3.0.19 printed each as MISSING).
+_GROUP_ON_DEMAND = "programs that download themselves"
 
 #: The two ``woof setup`` steps, by the command each one runs.  Doctor
 #: names ``woof setup`` in its summary exactly when it would otherwise
@@ -601,11 +625,21 @@ def _cublas_pairing_probe() -> dict:
     return _json_probe(_CUBLAS_PAIRING_PROBE)
 
 
+def _probe_environment(**extra) -> dict:
+    """The environment of every probe: no kernel images are downloaded for one.
+
+    THE BREAKAGE (3.0.19): the report promised no network, and its kernel probes fetched an 85 MB image file each time
+    without a word, into a temporary folder that was then deleted.  :func:`_ready_made_kernels_check` says what a first
+    run will fetch.
+    """
+    return dict(os.environ, WOOF_KERNEL_IMAGES_FETCH="0", **extra)
+
+
 def _json_probe(script: str) -> dict:
     """Run an isolated JSON probe with the shared timeout and failure evidence."""
     try:
         probe = subprocess.run(
-            [sys.executable, "-c", script],
+            [sys.executable, "-c", script], env=_probe_environment(),
             capture_output=True, text=True, errors="replace",
             timeout=_PROBE_TIMEOUT_S * 4)
     except (OSError, subprocess.TimeoutExpired) as error:
@@ -677,9 +711,9 @@ def _host_threads_check() -> Check:
 
     THE BREAKAGE THIS NAMES: every slab of a multi-card forecast steps from
     its own Python thread, and on a GIL build those threads take turns on
-    one interpreter lock -- measured 2 cards at 0.78x of one card on 3.12,
-    against 33/20/17 s per forecast hour on 1/2/4 cards on free-threaded
-    3.14t.  So every multi-card door prints one line on such an interpreter
+    one interpreter lock (free-threaded 3.14t ran 33/20/17 s per forecast
+    hour on 1/2/4 cards).  So every multi-card door prints one line on such
+    an interpreter
     and runs (:func:`woof.free_threading.refuse_multi_card_under_gil`), and
     this row says so before a run does.  Never blocking: one-card forecasts do
     not care, and a GIL build still runs every one-card forecast.
@@ -726,13 +760,13 @@ def _host_threads_check() -> Check:
               f"# in a source checkout {installer} provisions 3.14t by default, so from its root:\n"
               f"#   {rebuild}\n"
               "# a pip install: uv venv --seed --python 3.14t, then in it\n"
-              "#   pip install --prefer-binary woof (cftime 1.6.6 has no 3.14t wheel)\n"
+              "#   pip install --prefer-binary recast-woof (cftime 1.6.6 has no 3.14t wheel)\n"
               "#   and export PYTHON_GIL=0 in the venv's activate")
     return Check(
         name, "info",
         f"{interpreter}: {reason}, so woof go/preflight/sim/ensemble run "
         "--devices N>1 here slower than they could (multi-card slab threads take "
-        "turns on the lock: 2 cards measured 0.78x of 1; answers are unchanged); "
+        "turns on the lock; answers are unchanged); "
         "one-card forecasts are unaffected",
         remedy,
         action="remake the environment on free-threaded python3.14t with PYTHON_GIL=0 for multi-card forecasts",
@@ -776,19 +810,29 @@ def _cupy_check() -> Check:
                 f"{wheel_runtime // 1000}.{wheel_runtime % 1000 // 10}, "
                 f"driver CUDA {driver // 1000}.{driver % 1000 // 10})",
                 brief=f"cupy {evidence}, cuBLAS ok")
+        if "devices" not in result and "probe" in result:
+            return Check("cupy (GPU runtime)", "untested",
+                         f"cupy {evidence} imports, but the check of the card did not finish: {result['probe']}",
+                         "woof doctor   # run it again when the machine is less busy",
+                         action="woof doctor", brief="the card check did not finish", blocking=False)
         if result.get("devices", 0) == 0:
-            # No device to load cuBLAS against, so the pairing cannot be
-            # judged -- and a box without a CUDA device must not fail
-            # doctor for it.  ``present``, accurately: import proven,
-            # pairing not.
-            reason = result.get("device_error") or result.get(
-                "cupy") or result.get("probe") or "no CUDA device visible"
+            # THE BREAKAGE (3.0.19): a machine whose driver was missing passed the health check, and its first
+            # `woof go` downloaded the forcing and then stopped for want of a card.
+            reason = str(result.get("device_error") or result.get(
+                "cupy") or result.get("probe") or "no CUDA device visible")
             return Check(
-                "cupy (GPU runtime)", "present",
-                f"imported in a subprocess (cupy {evidence}, {named}), "
-                f"but the CuPy-wheel/box CUDA pairing was not judged: "
-                f"{_short(str(reason), 96)}",
-                brief=f"cupy {evidence}, no device", blocking=False)
+                "cupy (GPU runtime)", "missing",
+                f"imported in a subprocess (cupy {evidence}, {named}), but it sees no NVIDIA card it can use: "
+                f"{_short(reason, 160)}.  Without one this machine cannot run {', '.join(_GPU_DOORS)}.  "
+                f"It can still run {_GPU_STILL_WORKS}",
+                "nvidia-smi\n"
+                "  # it must list the card; if it does not, install or update the NVIDIA driver, then run woof doctor again.\n"
+                "  # In a container or a WSL system the card has to be passed through to it.\n"
+                "  # A machine meant to have no card (it prepares, renders or orders runs elsewhere): set\n"
+                "  # GPUWM_NO_LOCAL_GPU=1 and this report no longer asks for one.",
+                action="nvidia-smi  # no card listed: install the NVIDIA driver.  No card on purpose: "
+                       "GPUWM_NO_LOCAL_GPU=1",
+                brief="no NVIDIA card that CuPy can use", severity=SEVERITY_UNREACHABLE)
         if _names_full_device(cublas):
             return _full_device_check("cupy (GPU runtime)", cublas,
                                       status="present")
@@ -948,7 +992,7 @@ def _nvrtc_header_probe(*, reuse_bound=False) -> dict:
     if find_spec("cupy") is None:
         return {"cupy": "not installed"}
     with tempfile.TemporaryDirectory(prefix="gpuwm-nvrtc-probe-") as cache:
-        environment = dict(os.environ, CUPY_CACHE_DIR=cache)
+        environment = _probe_environment(CUPY_CACHE_DIR=cache)
         try:
             probe = subprocess.run(
                 [sys.executable, "-c", (
@@ -1071,7 +1115,7 @@ def _cuda_headers_remedy(box_major: int | None) -> tuple[str, str]:
         "# That pulls the CUDA runtime and its headers, NVRTC, cuBLAS,",
         "# cuFFT, cuRAND, cuSOLVER and cuSPARSE as wheels: about 1.6 GiB",
         "# installed, measured on a driver-only box.  woof's own GPU",
-        "# extras ask for the same set from 2.5.0 on, so a FRESH install",
+        "# extras ask for the parts a forecast uses, so a FRESH install",
         "# needs nothing beyond the documented pip line; this repairs an",
         "# environment that already exists, or one holding a CuPy older",
         "# than 14.0, which has no [ctk] extra to ask for.",
@@ -1221,11 +1265,49 @@ try:
 except Exception as error:
     print(json.dumps({"error": f"{type(error).__name__}: {error}", "cupy_version": str(cupy.__version__)}))
     raise SystemExit
-print(json.dumps({"identity": {key: identity.get(key) for key in ("cupy_package", "nvrtc_package", "cache_key")}}))
+answer = {"identity": {key: identity.get(key) for key in ("cupy_package", "nvrtc_package", "cache_key")}}
+try:
+    from woof.kernel_images import outlook
+    from woof.kernel_pack import serving
+    answer["images"] = outlook(serving(identity))
+except Exception as error:
+    answer["images_error"] = f"{type(error).__name__}: {error}"
+print(json.dumps(answer))
 """
 
 
-def _kernel_compiler_check() -> Check:
+#: What a first forecast waits for where no ready-made kernels exist, measured on a 10 GB card of compute capability 8.6.
+COLD_KERNEL_WAIT = "about 2 minutes, more on a processor with few cores"
+
+
+def _ready_made_kernels_check(result: dict | None = None) -> Check | None:
+    """Whether this machine's cards find their kernels ready, or compile them in the first forecast; None without a card.
+
+    THE BREAKAGE (3.0.19): cards of compute capability 7.5, 8.0 and 8.6 had no ready-made kernels, and nothing said so: a first
+    forecast sat for minutes with the card idle.
+    """
+    name = "ready-made GPU kernels"
+    if no_local_gpu():
+        return None
+    result = _json_probe(_KERNEL_COMPILER_PROBE) if result is None else result
+    rows = result.get("images")
+    if not rows:
+        return None
+    compiles = [row["card"] for row in rows if row["state"] == "none"]
+    fetches = sum(row["bytes"] for row in rows if row["state"] == "fetch")
+    words = []
+    if compiles:
+        words.append(f"none for {', '.join(compiles)}: the first forecast compiles its kernels, {COLD_KERNEL_WAIT}, "
+                     "and keeps them for later runs")
+    if fetches:
+        words.append(f"the first forecast fetches {fetches / 1e6:.0f} MB once")
+    if not words:
+        words.append("on this machine")
+    return Check(name, "info" if compiles or fetches else "verified",
+                 f"{'; '.join(words)} ({result.get('identity', {}).get('nvrtc_package')})", brief="; ".join(words))
+
+
+def _kernel_compiler_check(result: dict | None = None) -> Check:
     """Can woof name the kernel compiler this install has (woof.kernel_aot.compiler_identity)?
 
     THE BREAKAGE THIS NAMES (17 Dec 2026): CuPy 14.3.0 removed the private function woof read CuPy's header key
@@ -1234,7 +1316,7 @@ def _kernel_compiler_check() -> Check:
     why.  The identity is what the images are matched by, so an install where it cannot be read fails here by name.
     """
     name = "kernel compiler identity"
-    result = _json_probe(_KERNEL_COMPILER_PROBE)
+    result = _json_probe(_KERNEL_COMPILER_PROBE) if result is None else result
     if "cupy" in result:
         return Check(name, "info", f"not judged -- kernels compile through cupy, which is unavailable here "
                      f"({_short(str(result['cupy']), 96)})", brief="needs cupy", blocking=False)
@@ -1382,48 +1464,32 @@ def _cuda_probe_failure(name: str, stage: str, evidence: object, *, compiled: bo
         action="nvidia-smi", brief=f"CUDA {stage} failed", blocking=True)
 
 
-#: The CUDA libraries cuSOLVER needs present TOGETHER.  Every one is a
-#: dependency OF cusolver, not a nicety: cusolver links cublas and cusparse,
-#: and on Windows a wheel's DLLs are only visible to a compiled extension
-#: through ``os.add_dll_directory``, never through PATH.
-_CUSOLVER_PACKAGES = ("nvidia-cusolver", "nvidia-cublas", "nvidia-cusparse")
+#: What cuSOLVER needs, as parts of NVIDIA's ``cuda-toolkit`` package: naming ``cusolver`` brings the cuBLAS, cuSPARSE
+#: and nvJitLink it links to.
+_CUSOLVER_PACKAGES = ("cusolver",)
 
 #: The toolkit pieces a header gap needs from pip when the estate has no
 #: conda: the CUDA runtime, whose wheel carries the header tree CuPy's own
 #: reduction kernels include, and NVRTC beside it so the compiler and the
 #: headers it reads come from the same major.
-_CUDA_TOOLKIT_PACKAGES = ("nvidia-cuda-runtime", "nvidia-cuda-nvrtc")
+_CUDA_TOOLKIT_PACKAGES = ("cudart", "nvrtc")
 
 
-def _cuda_wheel_install(packages: tuple[str, ...], major: int | None) -> str:
-    """The pip line that installs these CUDA libraries for ``major``.
+def _cuda_wheel_install(parts: tuple[str, ...], major: int | None) -> str:
+    """The pip line that installs these parts of the CUDA toolkit for ``major``.
 
-    NVIDIA HAS DEPRECATED THE ``-cuXX`` SUFFIXED NAMES -- ``-cu12`` as well
-    as ``-cu13`` -- and the suffixed distributions survive as tombstones:
-    ``pip install nvidia-cusolver-cu13`` resolves, downloads, reports
-    success, and installs a package whose entire content is a notice saying
-    to use ``nvidia-cusolver`` instead.  A remedy that prints one leaves the
-    box exactly as broken as before while the transcript says it was fixed
-    -- the NVRTC shadow trap with extra steps.  So every name printed here
-    is the unsuffixed one, at EVERY major; a remedy that spelled the suffix
-    for 12 and dropped it for 13 was one NVIDIA deprecation away from being
-    wrong again, and that deprecation has now landed.
+    Through NVIDIA's ``cuda-toolkit`` package, whose version IS the CUDA version and which pins each library to the
+    build of that toolkit.  THE BREAKAGE THIS PREVENTS (3.0.19): the line pinned the CUDA major on each library's own
+    package, ``"nvidia-cusolver==12.*" "nvidia-cublas==12.*"``.  Those packages start at CUDA 13 and number themselves
+    apart from it (cuSOLVER 12.x belongs to CUDA 13), so pip found no version for either major.  The ``-cu12`` and
+    ``-cu13`` names are no remedy to print: ``-cu13`` installs a notice instead of a library.
 
-    The major does not disappear with the suffix, it MOVES: out of the
-    package name and into a version pin, ``nvidia-cusolver=="12.*"``, so
-    the line still matches the box it was generated for.  The pin is
-    derived from the detected driver and never hardcoded; with no major in
-    hand the line carries no pin and the caller prints the lookup that
-    finds one.  Double quotes, because ``12.*`` is a glob to sh and a
-    string to PowerShell only when it is quoted, and the same spelling has
-    to survive both.  ``--no-deps`` is what keeps the unsuffixed packages
-    from dragging those same tombstones back in as dependencies.
+    With no major in hand the line carries no pin and the caller prints the lookup that finds one.  Double quotes,
+    because ``12.*`` is a glob to sh, and the same spelling has to survive PowerShell.
     """
 
-    if major is None:
-        return "pip install --no-deps " + " ".join(packages)
-    pins = " ".join(f'"{name}=={major}.*"' for name in packages)
-    return "pip install --no-deps " + pins
+    pin = f"=={major}.*" if major is not None else ""
+    return f'pip install "cuda-toolkit[{",".join(parts)}]{pin}"'
 
 
 def _cusolver_hint(box_major: int | None) -> tuple[str, str]:
@@ -1433,8 +1499,8 @@ def _cusolver_hint(box_major: int | None) -> tuple[str, str]:
     driver, for the same reason the CuPy extra is: until this release the
     line was a frozen ``-cu12`` spelling, so a CUDA-13 box asking doctor
     how to get its eigensolver back was handed three tombstone packages.
-    The names are unsuffixed now at every major (see
-    :func:`_cuda_wheel_install`), so the major rides in the version pin;
+    The major rides in the toolkit's version pin (see
+    :func:`_cuda_wheel_install`);
     with no major in hand both pins are printed and neither is presented
     as the default, because a silent default is exactly how a CUDA-13 box
     ends up installing CUDA 12 libraries.
@@ -1443,7 +1509,8 @@ def _cusolver_hint(box_major: int | None) -> tuple[str, str]:
     preamble = (
         "# only needed for eigensolver='library', or for an ensemble larger\n"
         "  # than this project's own kernel supports.  The default analysis\n"
-        "  # does not use cuSOLVER at all, so this is optional.\n"
+        "  # does not use cuSOLVER at all, so this is optional, and the GPU\n"
+        "  # extras leave it out.\n"
         "  #\n"
         "  # FIRST check whether it is installed but merely unreachable, which\n"
         "  # is the commoner fault and which installing again will not fix:\n"
@@ -1453,27 +1520,21 @@ def _cusolver_hint(box_major: int | None) -> tuple[str, str]:
         "  # on Windows PATH is not enough -- since Python 3.8 a compiled\n"
         "  # extension resolves its dependants through os.add_dll_directory()\n"
         "  # only.  If it prints nothing, install it:")
-    tombstone = (
-        "  # (the -cu12 and -cu13 spellings of these are deprecation\n"
-        "  # tombstones: they install cleanly and supply nothing)")
     if box_major is None:
         return ("\n".join([
             preamble,
-            "  # NVIDIA has deprecated the -cuXX suffixes, so the package",
-            "  # names no longer carry the major -- the version pin does,",
-            "  # and it has to match the major this box serves.  Read it:",
+            "  # the toolkit's version is the CUDA version, and it has to",
+            "  # match the major this box serves.  Read it:",
             "  nvidia-smi",
             "  # then, for a CUDA 12.x box:",
             f"  {_cuda_wheel_install(_CUSOLVER_PACKAGES, 12)}",
             "  # or, for a box whose CUDA is 13-only:",
             f"  {_cuda_wheel_install(_CUSOLVER_PACKAGES, 13)}",
-            tombstone,
         ]), "nvidia-smi  # then install the CUDA libraries for that major")
     install = _cuda_wheel_install(_CUSOLVER_PACKAGES, box_major)
     return ("\n".join([
         preamble,
         f"  # this box's driver serves CUDA {box_major}, so:",
-        tombstone,
         f"  {install}",
     ]), install)
 
@@ -1548,12 +1609,20 @@ sys.stdout.write(json.dumps(out))
 
 
 def _absent_cusolver_packages() -> list[str]:
-    """Which of :data:`_CUSOLVER_PACKAGES` this environment does not have."""
+    """Which of :data:`_CUSOLVER_PACKAGES` this environment does not have.
+
+    ``cuda-toolkit`` installs each part as a package of its own, ``nvidia-NAME-cu12`` for CUDA 12 and ``nvidia-NAME`` for
+    CUDA 13; the part's own word is no package, and asked for by it the solver was offered where it is installed.
+    """
     absent = []
     for name in _CUSOLVER_PACKAGES:
-        try:
-            importlib.metadata.version(name)
-        except importlib.metadata.PackageNotFoundError:
+        for package in (f"nvidia-{name}", f"nvidia-{name}-cu12"):
+            try:
+                importlib.metadata.version(package)
+                break
+            except importlib.metadata.PackageNotFoundError:
+                continue
+        else:
             absent.append(name)
     return absent
 
@@ -1713,21 +1782,24 @@ _IMPORT_NAME = {
     # (WOOF 1.1.7) [ad], WOOF-HEX-A's derivative commands: the toolkit the recorded plans replay, CUPTI and the
     # CUDA headers the recorder builds against.  cuda-toolkit is a metapackage over the nvidia namespace wheels;
     # each is judged by its installed version against the declared range.
-    "cuda-toolkit": "nvidia",
     "nvidia-cuda-cupti": "nvidia",
     "nvidia-cuda-crt": "nvidia",
     # (WOOF 1.2.0) gpuwm-hex 0.7.0's [nccl-cu12] / [nccl-cu13] / [multihost]: the NCCL wheel woof/hex/nccl_runtime.py
     # loads libnccl.so.2 from (the nvidia namespace), for multi-card and multi-host WOOF-HEX-A forecasts
     "nvidia-nccl-cu12": "nvidia",
     "nvidia-nccl-cu13": "nvidia",
+    # [gpu-cu12] and [gpu-cu13] install the toolkit parts CuPy opens (cuBLAS, cudart, cuFFT, nvJitLink, NVRTC)
+    # through NVIDIA's cuda-toolkit package; its parts are the same nvidia namespace package.
+    "cuda-toolkit": "nvidia",
     # The PyTorch front for the adjoints ([regional-torch] and [regional-torch-cu12], experimental, docs/ad-torch.md).
     "torch": "torch",
+    "transformers": "transformers",
     # The kernel-image companions (3.0 size split): the AOT images and
     # the startup subset, imported by the kernel loader when present.
     "gpuwm-kernels": "gpuwm_kernels",
     "gpuwm-kernels-startup": "gpuwm_kernels_startup",
-    # (WOOF 1.2.3) [rda]: WOOF-RDA, rapid data assimilation on GPUs (experimental), its own distribution
-    "recast-woof-rda": "woof_rda",
+    # (WOOF 1.2.12) the native programs (recast_woof_native) and WOOF-RDA (woof_rda, experimental) in one distribution
+    "recast-woof-rda": "recast_woof_native",
     "wrf-rust": "wrf",
     # (1.1.6) hex global's mesh decoder, which recast-woof declares (gpuwm-hex declares it for the same door)
     "rapidgzip": "rapidgzip",
@@ -1788,6 +1860,8 @@ _DEEP_CHECKED = {
     # versions, so the base-dependency line names the pin and points
     # there instead of printing `ok` over an install that is not.
     "recast-woof-data": "recast-woof-data",
+    # The same for the native programs (:func:`_native_package_check`).
+    "recast-woof-rda": "recast-woof-rda",
 }
 
 
@@ -2013,6 +2087,16 @@ _EXTRA_FACTS: dict[str, _ExtraFacts] = {
         still_works="every forecast door and the native adjoints themselves (woof adjoint-test, "
                     "woof sensitivity, woof.ad.regional)",
         blocking=False, severity=SEVERITY_DEGRADED, expected_absent=True),
+    # WeatherNext 2 frames through that front (woof.ad.torch.weathernext, experimental): the same PyTorch
+    # plus the Transformers release that runs the model.  Absent is the normal state.
+    "weathernext2": _ExtraFacts(
+        doors=("a WeatherNext 2 frame into a WOOF-ArWen domain and back beside [gpu-cu13] (docs/ad-torch.md)",),
+        still_works="every forecast door, the native adjoints and the PyTorch front without this model",
+        blocking=False, severity=SEVERITY_DEGRADED, expected_absent=True),
+    "weathernext2-cu12": _ExtraFacts(
+        doors=("a WeatherNext 2 frame into a WOOF-ArWen domain and back beside [gpu-cu12] (docs/ad-torch.md)",),
+        still_works="every forecast door, the native adjoints and the PyTorch front without this model",
+        blocking=False, severity=SEVERITY_DEGRADED, expected_absent=True),
     "gpu-cu12": _ExtraFacts(
         doors=_GPU_DOORS, still_works=_GPU_STILL_WORKS,
         blocking=True, severity=SEVERITY_UNREACHABLE,
@@ -2029,6 +2113,14 @@ _EXTRA_FACTS: dict[str, _ExtraFacts] = {
                "woof hex forecast --physics config_surface_flux_net=... or config_neural_pbl=..."),
         still_works="every forecast door of both engines, and the 8-parameter closure, which needs no "
                     "network",
+        blocking=False, severity=SEVERITY_OPT_IN, expected_absent=True),
+    "ad-example": _ExtraFacts(
+        doors=("woof hex adjoint-test on the recorded example plans, byte for byte",),
+        still_works="every forecast door of both engines, and the derivative commands of [ad] on their own plans",
+        blocking=False, severity=SEVERITY_OPT_IN, expected_absent=True),
+    "training": _ExtraFacts(
+        doors=("woof.hex.torch_bridge (training through WOOF-HEX-A and its reverse)",),
+        still_works="every forecast door of both engines and the derivative commands",
         blocking=False, severity=SEVERITY_OPT_IN, expected_absent=True),
     # (WOOF 1.1.7) WOOF-HEX-A's derivative commands.  Absent is the normal state: [ad] is a Python 3.14
     # environment of its own (cupy-cuda13x and cuda-toolkit pinned to what the recorded plans replay), and
@@ -2072,12 +2164,11 @@ _EXTRA_FACTS: dict[str, _ExtraFacts] = {
     # so a reader who is told "the render extra" and watches `woof
     # render` work anyway is entitled to think the report is wrong.
     "render": _ExtraFacts(
-        doors=("woof enprod", "woof render --engine matplotlib",
-               "woof go's render stage (it gates on the wrf package)"),
-        still_works="woof render's DEFAULT rust engine, which draws from "
-                    "the rw_wrfbatch binary and needs no Python package "
-                    "from this extra",
-        blocking=True, severity=SEVERITY_UNREACHABLE),
+        doors=("woof enprod", "woof render --engine matplotlib"),
+        still_works="woof render's DEFAULT rust engine and the maps of "
+                    "woof go, which draw from the rw_wrfbatch binary and "
+                    "need no Python package from this extra",
+        blocking=False, severity=SEVERITY_DEGRADED),
     "obs": _ExtraFacts(
         doors=("python -m tools.obs_battery_score",
                "python -m tools.obs_precampaign_controls",
@@ -2149,6 +2240,167 @@ def _extra_install_line(extra: str) -> str:
     """The one command that installs ``extra``, as it must be typed."""
 
     return f"pip install 'recast-woof[{extra}]'"
+
+
+def _version_outside(requirement: _Requirement, version: str) -> bool | None:
+    """Whether ``version`` lies outside the range ``requirement`` declares; None when it cannot be compared."""
+
+    ranges = re.sub(r"^[A-Za-z0-9._-]+(\[[^\]]*\])?", "", requirement.specifier).strip().strip("()")
+    if not ranges:
+        return False
+    try:
+        # matplotlib, a base dependency, brings it; without it the versions are not judged.
+        from packaging.specifiers import SpecifierSet
+        return not SpecifierSet(ranges).contains(version, prereleases=True)
+    except Exception:                                   # noqa: BLE001 - an unreadable range is not a finding
+        return None
+
+
+def _package_versions_check(base: tuple[_Requirement, ...],
+                            extras: dict[str, tuple[_Requirement, ...]]) -> Check:
+    """Installed versions against the ranges this woof declares, with one command that repairs all of them.
+
+    THE BREAKAGE (3.0.19): the report imported each package and passed it whatever its version was, so a companion of
+    another release or a CuPy below the floor read ``ok`` and failed inside a run.  The base requirements are judged
+    always; an extra's, when every package of it is installed.
+    """
+
+    name = "package versions"
+
+    def installed(requirement):
+        try:
+            return importlib.metadata.version(requirement.distribution)
+        except importlib.metadata.PackageNotFoundError:
+            return None
+
+    # (WOOF 1.2.12) An opt-in extra counts as installed only by a package of its own.  [ad-example] and [training] name
+    # nothing but packages every GPU install has, so a plain [gpu-cu13] was told to go back to CuPy 14.2.0.
+    common = {item.distribution for extra, requirements in (("", base), *extras.items())
+              if not getattr(_EXTRA_FACTS.get(extra), "expected_absent", False) for item in requirements if not item.alias}
+    wrong: dict[str, tuple[str, str]] = {}
+    judged, needed = 0, False
+    for extra, requirements in (("", base), *extras.items()):
+        named = [item for item in requirements if not item.alias and not _marker_excludes_this_interpreter(item)]
+        versions = [(item, installed(item)) for item in named]
+        if extra and not (named and all(version for _item, version in versions)):
+            continue
+        facts = _EXTRA_FACTS.get(extra)
+        if facts and facts.expected_absent and all(item.distribution in common for item in named):
+            continue
+        for item, version in versions:
+            if version is None:
+                continue                                # an absent package is its own row's finding
+            judged += 1
+            if _version_outside(item, version):
+                wrong[item.distribution] = (item.specifier, version)
+                needed = needed or not extra or bool(facts and facts.blocking)
+    if not wrong:
+        return Check(name, "verified", f"{judged} installed packages are inside the ranges this woof declares",
+                     brief=f"{judged} inside their ranges")
+    detail = "; ".join(f"{distribution} {version}, needs {specifier}"
+                       for distribution, (specifier, version) in sorted(wrong.items()))
+    command = "pip install " + " ".join(f"'{specifier}'" for specifier, _version in
+                                        (wrong[distribution] for distribution in sorted(wrong)))
+    return Check(name, "missing", detail, command, action=command, brief=_short(detail, 120), blocking=needed,
+                 severity=SEVERITY_BROKEN if needed else SEVERITY_DEGRADED)
+
+
+#: Below this a card runs small domains only.
+SMALL_CARD_GIB = 6.0
+
+
+def _card_checks() -> list[Check]:
+    """One row for each card: its name, memory, family and driver.
+
+    THE BREAKAGE (3.0.19): the report judged the GPU software and never named the card, its memory or the free disk.
+    """
+
+    from woof import cards
+
+    if no_local_gpu():
+        return [Check("cards", "info", "not read: GPUWM_NO_LOCAL_GPU is set, so this machine runs no forecast itself",
+                      brief="not read (GPUWM_NO_LOCAL_GPU is set)")]
+    found = cards.installed_cards()
+    driver = cards.driver_version()
+    rows = []
+    for index, card in enumerate(found):
+        total, free = card.memory_bytes / 2 ** 30, card.free_bytes / 2 ** 30
+        words = f"{card.name}, {total:.0f} GiB ({free:.1f} free), {card.architecture}, driver {driver or 'unknown'}"
+        note = ""
+        if total < SMALL_CARD_GIB:
+            note = "; small: only small domains fit, and `woof check FILE` prices a run"
+        elif free < 0.5 * total:
+            note = "; more than half is in use by other programs"
+        rows.append(Check(f"card {index}", "info" if note else "verified", words + note, brief=words + note))
+    return rows
+
+
+def _existing_folder(path: Path) -> Path:
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return path
+
+
+def _first_run_downloads_checks() -> list[Check]:
+    """What a first forecast still has to download here, in one total, and whether the disk holds it.
+
+    THE BREAKAGE (3.0.19): a first 3 km run downloaded a 225 MB aerosol file the report had not mentioned, and no line
+    said what the whole of a first run fetches.
+    """
+
+    import shutil
+
+    from woof.geog_assets import default_geog_root
+    from woof.ingest.wif_dataset import WIF_DATASET_BYTES, wif_dataset_is_staged
+    from woof.physics_compat import thompson_table_root
+    from woof.table_assets import missing_externalized_assets
+
+    root = default_geog_root()
+    parts = []
+    try:
+        tables = sum(asset.bytes for asset in missing_externalized_assets(Path(thompson_table_root())))
+    except (ImportError, OSError, ValueError):
+        tables = 0                                      # its own row says what is wrong with the tables
+    if tables:
+        parts.append(("cloud physics tables", tables))
+    checks = []
+    aerosol = wif_dataset_is_staged()
+    if not aerosol:
+        parts.append(("aerosol climatology, for grids finer than 4 km", WIF_DATASET_BYTES))
+    checks.append(Check(
+        "aerosol climatology (grids finer than 4 km)", "verified" if aerosol else "info",
+        "on this machine" if aerosol else
+        f"not here yet: {WIF_DATASET_BYTES / 1e6:.0f} MB, which the first forecast finer than 4 km fetches itself",
+        None if aerosol else "woof fetch-tables --wif   # fetches it now",
+        action=None if aerosol else "woof fetch-tables --wif",
+        brief="on this machine" if aerosol else
+        f"{WIF_DATASET_BYTES / 1e6:.0f} MB, fetched by the first such forecast"))
+    total = sum(size for _what, size in parts)
+    if parts:
+        listed = ", ".join(f"{what} {size / 1e6:.0f} MB" for what, size in parts)
+        checks.append(Check("still to download", "info",
+                            f"{total / 1e9:.1f} GB in all, once: {listed}; and for each forecast its weather data"
+                            + ("" if root.is_dir() else " and the land and terrain data under its domains"),
+                            brief=f"{total / 1e9:.1f} GB in all, once ({', '.join(what for what, _ in parts)})"))
+    place = _existing_folder(root)
+    try:
+        free = shutil.disk_usage(place).free
+    except OSError as error:
+        checks.append(Check("free disk", "untested", f"{place}: {error}", brief=str(error), blocking=False))
+        return checks
+    needed = total
+    words = f"{free / 1e9:.0f} GB free at {place}"
+    if free < needed:
+        checks.append(Check(
+            "free disk", "missing", f"{words}; the first forecast's tables take {needed / 1e9:.1f} GB",
+            "# free some space there, or put the land and terrain data on another disk:\n"
+            "#   set GPUWM_WPS_GEOG to a folder on it, then run woof fetch-geog",
+            action="free some space, or set GPUWM_WPS_GEOG to a folder on another disk",
+            brief=f"{words}; the first forecast's tables take {needed / 1e9:.1f} GB",
+            severity=SEVERITY_UNREACHABLE))
+    else:
+        checks.append(Check("free disk", "verified", words, brief=words))
+    return checks
 
 
 def _package_evidence(requirement: _Requirement,
@@ -2451,10 +2703,10 @@ def _base_dependency_check(base: tuple[_Requirement, ...],
             "# these are not optional and not extras: they are what\n"
             "  # `pip install recast-woof` itself installs, so an absent one\n"
             "  # means a damaged install rather than a choice --\n"
-            "pip install --force-reinstall --no-deps woof\n"
+            "pip install --force-reinstall --no-deps recast-woof\n"
             "  # then, if it persists, reinstall with its dependencies:\n"
-            "pip install --force-reinstall woof",
-            action="pip install --force-reinstall woof",
+            "pip install --force-reinstall recast-woof",
+            action="pip install --force-reinstall recast-woof",
             brief=_short(detail), blocking=True, severity=SEVERITY_BROKEN)
     incomplete = [(label, why) for _i, state, label, why in states
                   if state == "untested"]
@@ -2541,7 +2793,7 @@ def _extras_checks() -> list[Check]:
             brief="no installed distribution metadata")]
     base, extras = declared
     probe: dict[str, tuple[bool, str]] = {}
-    checks = [_base_dependency_check(base, probe),
+    checks = [_base_dependency_check(base, probe), _package_versions_check(base, extras),
               _transitive_dependency_check()]
     for extra in extras:
         checks.append(_extra_check(extra, extras[extra], probe))
@@ -2928,9 +3180,12 @@ def _mapped_grib2_route_check() -> Check:
         detail += "; " + "; ".join(stale_notes)
     if override_faults:
         detail += "; " + "; ".join(override_faults)
+    from woof import native_package
+
+    command = native_package.stage_command(absent[0] if absent else "grib2_dump")
     remedy_lines = [
-        "woof fetch-bridges",
-        "  # stages both tools where the mapped route already looks;",
+        command,
+        "  # brings both tools where the mapped route already looks;",
         "  # --grib2-inventory / --grib2-dump override the resolved paths",
         "  # and are not needed for the default route."]
     if override_faults:
@@ -2938,7 +3193,7 @@ def _mapped_grib2_route_check() -> Check:
                                "or point them at a real build:")
     return Check(name, "missing", f"{detail}.  {_REFERENCE_DOOR_NOTE}",
                  "\n".join(remedy_lines),
-                 action="woof fetch-bridges",
+                 action=command,
                  brief=f"{', '.join(absent)} not resolvable by this route",
                  group=_GROUP_BRIDGES,
                  blocking=False, severity=SEVERITY_UNREACHABLE)
@@ -3098,7 +3353,7 @@ def _bundle_coverage_checks() -> list[Check]:
             f"({type(error).__name__}: {error}), so doctor cannot say "
             "whether every artifact it carries is reported above",
             "# reinstall so the packaged bundle manifest loads:\n"
-            + REINSTALL_HINT,
+            + _reinstall_hint(),
             action="reinstall woof", brief="bundle manifest unreadable")]
 
     uncovered = [artifact for artifact in bundled
@@ -3245,7 +3500,7 @@ def _staged_estate_check() -> Check:
             f"not tested -- the packaged pins could not be loaded "
             f"({type(error).__name__}: {error}), so doctor cannot say "
             "whether the staged artifacts are this release's bytes",
-            "# reinstall so the packaged pins load:\n" + REINSTALL_HINT,
+            "# reinstall so the packaged pins load:\n" + _reinstall_hint(),
             action="reinstall woof", brief="pins module unreadable",
             group=_GROUP_BRIDGES)
 
@@ -3257,7 +3512,7 @@ def _staged_estate_check() -> Check:
             _STAGED_ESTATE_NAME, "untested",
             f"not tested -- the packaged pins document is unusable "
             f"({type(error).__name__}: {error})",
-            "# reinstall so the packaged pins load:\n" + REINSTALL_HINT,
+            "# reinstall so the packaged pins load:\n" + _reinstall_hint(),
             action="reinstall woof", brief="pins document unusable",
             group=_GROUP_BRIDGES)
     bundle = pins.bundle_for(platform)
@@ -3464,7 +3719,7 @@ def _obs_front_door_checks() -> list[Check]:
             f"woof.obs is not importable ({error}) -- blocks every "
             "observation front door and means this install is incomplete",
             "# reinstall so the observation stack imports:\n"
-            + REINSTALL_HINT,
+            + _reinstall_hint(),
             action="reinstall woof", brief="obs stack not importable",
             group=_GROUP_ENGINES, severity=SEVERITY_BROKEN)]
     try:
@@ -3529,22 +3784,21 @@ def _obs_front_door_checks() -> list[Check]:
             # bundling these, this line becomes that one command with no
             # edit here.
             if in_bundle and bridges.on_demand_fetch_offered(front.name):
-                # An on-demand artifact (the platform wheel leaves it to the
+                # An on-demand artifact (recast-woof-rda leaves it to the
                 # bundle; its first use stages it): the same row the stream
                 # doors get.  Breakage (2.9.2 cut, Windows wheel smoke,
                 # 2026-10-17): rw_radar_feeds, on demand since 2.9.2, was
                 # reported "not staged; woof obs radar-feeds cannot run"
                 # on a fresh install, which is false: its first use runs.
                 checks.append(Check(
-                    name, "missing",
+                    name, "info",
                     "not staged yet -- it is fetched on demand: the platform "
                     f"wheel does not carry it, and the first `{door}` that "
                     "needs it stages it from this release's bundle",
                     f"woof fetch-bridges --partial --artifact {front.name}",
                     action=f"woof fetch-bridges --partial --artifact {front.name}",
                     brief="on demand; staged by its first fetch",
-                    group=_GROUP_ENGINES, blocking=False,
-                    severity=SEVERITY_OPT_IN))
+                    group=_GROUP_ON_DEMAND, blocking=False))
                 continue
             if in_bundle:
                 bundle_note = ("it IS in this release's prebuilt bundle, so "
@@ -3604,7 +3858,7 @@ def _obs_stream_door_checks() -> list[Check]:
     """The observation-stream doors (``woof obs streams``) and prepbufr.
 
     They are on-demand artifacts: pinned in this release's bundle, not in
-    the platform wheel, staged by the first fetch that needs one.  So an
+    recast-woof-rda, staged by the first fetch that needs one.  So an
     absent one on a pip install whose pins hold it is the expected state and
     reads ``opt-in``; anywhere a download cannot supply it (a checkout, no
     bundle for this platform) it reads ``unreachable`` with the build route,
@@ -3633,14 +3887,14 @@ def _obs_stream_door_checks() -> list[Check]:
         if found is None:
             if bridges.on_demand_fetch_offered(front.name):
                 checks.append(Check(
-                    name, "missing",
+                    name, "info",
                     "not staged yet -- it is fetched on demand: the platform "
                     "wheel does not carry it, and the first stream fetch that "
                     "needs it stages it from this release's bundle",
                     front.remedy(),
                     action=f"woof fetch-bridges --partial --artifact {front.name}",
                     brief="on demand; staged by its first fetch",
-                    group=_GROUP_ENGINES, blocking=False, severity=SEVERITY_OPT_IN))
+                    group=_GROUP_ON_DEMAND, blocking=False))
             else:
                 checks.append(Check(
                     name, "missing",
@@ -3704,7 +3958,7 @@ def _fetch_backbone_check() -> Check:
             "taken whole (~16x).  A run that pays it records "
             "engine_selection='python-fallback' in its fetch manifest",
             bridges.install_aware_build_hint(
-                rustwx_fetch.CARGO_BUILD_HINT, "tools/rustwx")
+                rustwx_fetch.CARGO_BUILD_HINT, "tools/rustwx", "rw_fetch")
             + "\n  # enables woof fetch --engine rust: parallel range "
             "GETs,\n  # the cross-process NOMADS rate governor, and "
             "--mode full-file",
@@ -3775,7 +4029,7 @@ def _mpas_bridge_checks() -> list[Check]:
             "MPAS binaries (mesh, static, init, convert, lbc)", "missing",
             f"woof.mpas_mesh is not importable ({error}) -- closes "
             "`woof mesh` and means this install is incomplete",
-            "# reinstall so the mesh door imports:\n" + REINSTALL_HINT,
+            "# reinstall so the mesh door imports:\n" + _reinstall_hint(),
             action="reinstall woof", brief="mesh door not importable",
             group=_GROUP_ENGINES, severity=SEVERITY_BROKEN)]
 
@@ -3849,7 +4103,7 @@ def _mpas_bridge_checks() -> list[Check]:
             f"unreadable ({error}) -- `woof mesh` cannot size a request "
             "against any card and cannot apply the smoothness bound",
             "# it is package data; a reinstall replaces it:\n"
-            + REINSTALL_HINT,
+            + _reinstall_hint(),
             action="reinstall woof", brief="mesh sizing table unreadable",
             group=_GROUP_ENGINES, blocking=False,
             severity=SEVERITY_UNREACHABLE))
@@ -4317,7 +4571,7 @@ _CAPABILITY_TOOLS = {
     "rw_fddaobs": ("observation FDDA reader", "observation FDDA ingestion"),
     "rw_waves_data": ("wave data preparation", "spectral wave input and products"),
     "rw_waves_coupled_prepare": ("coupled wave preparation", "automatic wave preparation"),
-    "rw_fire_indices": ("fire danger indices", "the stateful FWI/KBDI door (woof.fire_danger_state)"),
+    "rw_fire_indices": ("fire danger indices", "the indices behind woof fire-danger"),
     "rw_ice_verify": ("ice observation binding", "freezing-rain verification (woof.ensemble.ice_accretion verify)"),
     "rw_ocean": ("ocean preparation", "the coupled ocean door (woof.ocean.door)"),
     "rw_bathy": ("surge bathymetry", "the storm-surge door (woof.ocean.surge)"),
@@ -4467,7 +4721,7 @@ def _absent_on_demand_row(label: str, artifact: str, env_var: str, find, door: s
 
 def _on_demand_row(label: str, artifact: str, door: str, *,
                    crate_relative: str = bridges.RUSTWX_CRATE_RELATIVE) -> Check | None:
-    """The on-demand row for an absent artifact the platform wheel leaves to the bundle, or None.
+    """The on-demand row for an absent artifact recast-woof-rda leaves to the bundle, or None.
 
     The row the obs front doors get (``on demand; staged by its first fetch``), for the other
     artifacts that are on demand.  Breakage it prevents (2.9.3 pass 23 R12, Windows wheel smoke):
@@ -4477,13 +4731,13 @@ def _on_demand_row(label: str, artifact: str, door: str, *,
     if not bridges.on_demand_fetch_offered(artifact, crate_relative):
         return None
     return Check(
-        label, "missing",
-        "not staged yet -- it is fetched on demand: the platform wheel does not carry it, and "
+        label, "info",
+        "not staged yet -- it is fetched on demand: recast-woof-rda does not carry it, and "
         f"the first `{door}` that needs it stages it from this release's bundle",
         f"woof fetch-bridges --partial --artifact {artifact}",
         action=f"woof fetch-bridges --partial --artifact {artifact}",
-        brief="on demand; staged by its first fetch",
-        group=_GROUP_ENGINES, blocking=False, severity=SEVERITY_OPT_IN)
+        brief="on demand; staged by its first fetch", group=_GROUP_ON_DEMAND,
+        blocking=False)
 
 
 def _sounding_renderer_check() -> Check:
@@ -4636,7 +4890,7 @@ def _nexrad_front_door_check() -> Check:
             "observation ingest, and means this install is incomplete "
             "rather than merely missing the binary",
             "# reinstall so the observation stack imports:\n"
-            f"{REINSTALL_HINT}",
+            f"{_reinstall_hint()}",
             action="reinstall woof", brief="obs stack not importable",
             group=_GROUP_BRIDGES)
 
@@ -4713,7 +4967,7 @@ def _netcdf_decoder_check() -> Check:
                      f"woof.netcdf_bridge is not importable ({error}) -- "
                      f"{blocks}",
                      "# reinstall so the NetCDF front door imports:\n"
-                     "  pip install --force-reinstall woof",
+                     "  pip install --force-reinstall recast-woof",
                      brief="netcdf_bridge not importable",
                      group=_GROUP_ENGINES)
     try:
@@ -4773,7 +5027,7 @@ def _mapped_engine_check() -> Check:
         return Check(name, "missing",
                      f"woof.mapped_engine_bridge is not importable ({error})",
                      "# reinstall so the mapped seam imports:\n"
-                     "  pip install --force-reinstall woof",
+                     "  pip install --force-reinstall recast-woof",
                      brief="mapped_engine_bridge not importable",
                      group=_GROUP_ENGINES)
     default = engine_bridge.DEFAULT_ENGINE
@@ -4871,7 +5125,7 @@ def _ncwrite_check() -> Check:
                      f"woof.io.nc_writer_bridge is not importable "
                      f"({error}) -- {blocks}",
                      "# reinstall so the writer seam imports:\n"
-                     "  pip install --force-reinstall woof",
+                     "  pip install --force-reinstall recast-woof",
                      brief="nc_writer_bridge not importable",
                      group=_GROUP_ENGINES)
     # Install-aware: `woof fetch-bridges` first on a wheel, the in-tree
@@ -4920,7 +5174,7 @@ def _static_builder_check() -> Check:
                      f"woof.static.rust_bridge is not importable "
                      f"({error}) -- {degrades}",
                      "# reinstall so the builder seam imports:\n"
-                     "  pip install --force-reinstall woof",
+                     "  pip install --force-reinstall recast-woof",
                      brief="rust_bridge not importable",
                      group=_GROUP_ENGINES)
     remedy = bridges.artifact_remedy(
@@ -4970,7 +5224,7 @@ def _obs_regrid_check() -> Check:
                      f"woof.obs_regrid_bridge is not importable "
                      f"({error}) -- {degrades}",
                      "# reinstall so the remap seam imports:\n"
-                     "  pip install --force-reinstall woof",
+                     "  pip install --force-reinstall recast-woof",
                      brief="regrid_bridge not importable",
                      group=_GROUP_ENGINES)
     remedy = bridges.artifact_remedy(
@@ -4995,7 +5249,8 @@ def _noah_init_check() -> Check:
     if reason is not None:
         return Check(
             "Noah soil initialization", "missing", reason,
-            bridges.install_aware_build_hint(bridges.CARGO_BUILD_HINT),
+            bridges.install_aware_build_hint(
+                bridges.CARGO_BUILD_HINT, artifact="gpuwm_preprocess_cpu"),
             action=_build_action(), brief="frozen soil cannot be prepared",
             group=_GROUP_ENGINES)
     return Check("Noah soil initialization", "verified",
@@ -5010,7 +5265,7 @@ def _obs_score_check() -> Check:
         from woof import obs_score_bridge as score_bridge
     except ImportError as error:
         return Check(name, "missing", f"scoring seam is not importable: {error}",
-                     "pip install --force-reinstall woof", brief="seam missing",
+                     "pip install --force-reinstall recast-woof", brief="seam missing",
                      group=_GROUP_ENGINES)
     remedy = bridges.artifact_remedy(
         env_var=score_bridge.OBSSCORE_BRIDGE_ENV,
@@ -5132,7 +5387,7 @@ def _probgrid_check() -> Check:
         if bridges.on_demand_fetch_offered("rw_probgrid"):
             return Check(
                 name, "missing",
-                "not staged yet -- it is fetched on demand: the platform wheel does not carry it; "
+                "not staged yet -- it is fetched on demand: recast-woof-rda does not carry it; "
                 "`woof fetch-bridges --partial --artifact rw_probgrid` stages it from this release's bundle",
                 "woof fetch-bridges --partial --artifact rw_probgrid",
                 action="woof fetch-bridges --partial --artifact rw_probgrid",
@@ -5239,7 +5494,7 @@ def _isobaric_reader_check() -> Check:
                      f"woof.isobaric_bridge is not importable ({error}) "
                      f"-- {degrades}",
                      "# reinstall so the reader seam imports:\n"
-                     "  pip install --force-reinstall woof",
+                     "  pip install --force-reinstall recast-woof",
                      brief="isobaric_bridge not importable",
                      group=_GROUP_ENGINES)
     remedy = bridges.artifact_remedy(
@@ -5600,7 +5855,7 @@ def _hydro_proj_checks() -> list[Check]:
             candidates = bridges.artifact_candidates(artifact.env_var, filename, crate_relative=artifact.crate)
         path = next((p for p in candidates if p.is_file()), None)
         if path is None:
-            # An on-demand hydro bridge the platform wheel leaves to the bundle: its first use stages it, and
+            # An on-demand hydro bridge recast-woof-rda leaves to the bundle: its first use stages it, and
             # the projection is proved then.  Breakage it prevents (2.9.7 pass 5 R12, Windows wheel smoke): a
             # fresh install showed "MISSING rust engines (3)" for the three hydro executables that hydro, opt-in
             # since 2.9.4.1, had never needed to stage.
@@ -5657,7 +5912,7 @@ def _radar_superob_check() -> Check:
                      f"woof.obs.superob_bridge is not importable ({error}) "
                      f"-- {degrades}",
                      "# reinstall so the superob seam imports:\n"
-                     "  pip install --force-reinstall woof",
+                     "  pip install --force-reinstall recast-woof",
                      brief="superob_bridge not importable",
                      group=_GROUP_ENGINES)
     # On demand since WOOF 1.1.6 (PyPI per-file limit): the first radar observation
@@ -5708,7 +5963,7 @@ def _region_dealias_check() -> Check:
         return Check(name, "missing",
                      f"woof.obs is not importable ({error}) -- {blocks}",
                      "# reinstall so the observation stack imports:\n"
-                     f"{REINSTALL_HINT}",
+                     f"{_reinstall_hint()}",
                      action="reinstall woof",
                      brief="obs stack not importable",
                      group=_GROUP_ENGINES)
@@ -5836,7 +6091,7 @@ def _rust_renderer_check() -> Check:
         return Check(
             name, "info", f"{detail} -- {note}",
             bridges.install_aware_build_hint(
-                rustwx.CARGO_BUILD_HINT, "tools/rustwx")
+                rustwx.CARGO_BUILD_HINT, "tools/rustwx", rustwx.RENDERER_NAME)
             + "\n  # enables --engine rust and makes it the default",
             action=_build_action(bridges.RUSTWX_CRATE_RELATIVE),
             brief=_short(f"not built; {note}"),
@@ -5916,7 +6171,7 @@ def _provenance_check() -> Check:
     except Exception as error:                          # noqa: BLE001
         return Check(name, "missing",
                      f"provenance could not be resolved: {error}",
-                     REINSTALL_HINT, action="pip install -e .",
+                     _reinstall_hint(), action=_reinstall_hint().splitlines()[0],
                      brief=_short(str(error)))
     if refusal is not None:
         action, _ = split(refusal)
@@ -6010,7 +6265,8 @@ def _cpu_library_check() -> Check:
     # WOOF_CPU_PREPROCESS_BRIDGE`, which a reader pastes whole and the
     # shell hands to cargo as arguments -- the exact failure the remedy
     # contract exists to stop, and a test host G field finding.
-    remedy = (bridges.install_aware_build_hint(bridges.CARGO_BUILD_HINT)
+    remedy = (bridges.install_aware_build_hint(
+                  bridges.CARGO_BUILD_HINT, artifact="gpuwm_preprocess_cpu")
               + "\n  # then copy the built library into "
               f"{bridges.default_bridge_dir()},\n"
               "  # or set WOOF_CPU_PREPROCESS_BRIDGE to its full path")
@@ -6114,7 +6370,7 @@ def _cpu_library_check() -> Check:
 # ---------------------------------------------------------------------------
 
 def _companion_pair_check() -> Check:
-    """Are ``woof`` and its ``recast-woof-data`` companion the same cut?
+    """Is ``recast-woof-data`` the version this ``woof`` pins?
 
     The breakage this prevents, measured on the published 2.6.1 wheel
     with recast-woof-data downgraded to 2.6.0 beside it.  Doctor printed
@@ -6136,7 +6392,7 @@ def _companion_pair_check() -> Check:
     see it and why it belongs in this report.
     """
 
-    from woof import data_assets
+    from woof import __version__ as engine, data_assets
 
     required = data_assets._required_companion_version()
     distribution = data_assets.COMPANION_DISTRIBUTION
@@ -6159,7 +6415,7 @@ def _companion_pair_check() -> Check:
         except ImportError:
             return Check(
                 distribution, "missing",
-                f"woof {required} pins {distribution}=={required} and no "
+                f"woof {engine} pins {distribution}=={required} and no "
                 f"{distribution} distribution is installed; every packaged "
                 f"reference table (the RRTMGP k-distributions, the "
                 f"Thompson lookup tables) resolves through it",
@@ -6174,20 +6430,21 @@ def _companion_pair_check() -> Check:
             distribution, "untested",
             f"not tested: {data_assets.COMPANION_PACKAGE} imports from a "
             f"source checkout that no distribution provides, so there is "
-            f"no companion version to compare against woof {required}",
+            f"no companion version to compare against the "
+            f"{distribution}=={required} woof {engine} pins",
             brief="source checkout; version not comparable")
     if data_assets._public_version(found) == required:
         return Check(
             distribution, "verified",
-            f"woof {required} and {distribution} {found} are the same "
-            f"cut, so every packaged table this install reads is the one "
-            f"its physics was built against",
+            f"woof {engine} pins {distribution}=={required} and "
+            f"{found} is installed, so every packaged table this install "
+            f"reads is the one its physics was built against",
             brief=f"{distribution} {found} matches")
     return Check(
         distribution, "missing",
-        f"woof {required} pins {distribution}=={required}, found "
-        f"{found}.  The two are cut from one commit, so this install was "
-        f"edited.  Running {required}'s radiation and microphysics "
+        f"woof {engine} pins {distribution}=={required}, found "
+        f"{found}.  The pin is exact, so this install was "
+        f"edited.  Running woof {engine}'s radiation and microphysics "
         f"against {found}'s k-distribution and lookup tables is a "
         f"different numerical setup that produces numbers instead of an "
         f"error, and no certification capsule can see it",
@@ -6195,6 +6452,66 @@ def _companion_pair_check() -> Check:
         action=data_assets.companion_install_command(),
         brief=f"{distribution} is {found}, needs {required}",
         severity="broken")
+
+
+def _native_package_check() -> Check:
+    """Is ``recast-woof-rda`` the version this ``woof`` pins, and has it programs?
+
+    The breakage this prevents: a ``recast-woof-rda`` of another version is
+    not read, so every decoder, the renderer and the writers are missing at
+    once and the report was a dozen lines about a dozen programs.  This is
+    the one line about the cause.  A checkout that built its own programs
+    does not need the package, so there the line reports and blocks nothing.
+    """
+
+    from woof import __version__ as engine, bridge_assets, native_package
+
+    name = native_package.NATIVE_DISTRIBUTION
+    state = native_package.installed()
+    if state.required is None:
+        return Check(name, "info", state.problem,
+                     brief="source tree; no version to compare")
+    if state.problem is None:
+        return Check(
+            name, "verified",
+            f"woof {engine} pins {name}=={state.required} and "
+            f"{state.found} is installed; its programs are in "
+            f"{state.directory}",
+            brief=f"{name} {state.found} matches")
+    if state.found is not None and bridge_assets.host_platform() is None:
+        return Check(
+            name, "info",
+            f"{state.problem}; no prebuilt program is published for "
+            f"{bridge_assets.host_platform_description()}, and they are built "
+            "from source here",
+            brief="no prebuilt programs for this system")
+    if bridges.sources_present(bridges.CRATE_RELATIVE):
+        return Check(
+            name, "info",
+            f"{state.problem}; this checkout builds its own programs, and "
+            "the lines below judge those",
+            brief="a checkout builds its own")
+    skewed = state.found is not None and _native_version_differs(state)
+    command = native_package.install_command(
+        reinstall=state.found is not None and not skewed)
+    return Check(
+        name, "missing",
+        f"woof {engine} pins {name}=={state.required}, and {state.problem}.  "
+        "Every prebuilt decoder, the renderer and the NetCDF reader and "
+        "writer are read from it, and only at that version",
+        command, action=command,
+        brief=(f"{name} is {state.found}, needs {state.required}" if skewed
+               else "not installed" if state.found is None
+               else "no programs in it"),
+        severity="broken")
+
+
+def _native_version_differs(state) -> bool:
+    """Is the installed native package of another version than the pinned one?"""
+
+    from woof.data_assets import _public_version
+
+    return _public_version(state.found) != state.required
 
 
 def _thompson_tables_check() -> Check:
@@ -6272,7 +6589,7 @@ def _thompson_tables_check() -> Check:
                 severity="degraded" if automatic else None)
         return Check(
             "thompson tables", "missing", str(error),
-            REINSTALL_HINT
+            _reinstall_hint()
             + "\n  # if WOOF_THOMPSON_TABLE_ROOT is set, point it at a"
             "\n  # byte-identical mirror of the packaged tables, or unset it",
             action="pip install -e .", brief=_short(str(error)))
@@ -6371,12 +6688,12 @@ def _p3_table_check() -> Check:
         return Check(
             "p3 table", "missing", str(error),
             f"# stage p3_lookupTable_1.dat-v{TABLE_1_2MOM_VERSION}, or "
-            f"unset {P3_TABLE_ROOT_ENV}" + "\n" + REINSTALL_HINT,
+            f"unset {P3_TABLE_ROOT_ENV}" + "\n" + _reinstall_hint(),
             action="pip install -e .",
             brief=f"table is not v{TABLE_1_2MOM_VERSION}")
     except (FileNotFoundError, ValueError, OSError) as error:
         hint = (
-            REINSTALL_HINT
+            _reinstall_hint()
             + "\n  # if " + P3_TABLE_ROOT_ENV + " is set, point it at a"
             + "\n  # byte-identical mirror of the packaged table, or unset it"
             + "\n  # note: WRF's own run/ copy is the SAME table with LF line"
@@ -6424,7 +6741,7 @@ def _arbitrary_input_check() -> Check:
             f"NetCDF authoring is unreachable: the Rust NetCDF decoder is "
             f"not usable ({error}); `woof adapt --descriptor ...` cannot "
             "read a NetCDF source without it",
-            REINSTALL_HINT, action="pip install -e .",
+            _reinstall_hint(), action=_reinstall_hint().splitlines()[0],
             brief=_short(f"rw_netcdf unusable: {error}"))
     # Both formats need a decoder now.  Report the split rather than one
     # verdict, because a missing GRIB2 decoder does not stop a NetCDF
@@ -6527,7 +6844,7 @@ def _noah_tables_check() -> Check:
     except Exception as error:  # any parse/read failure is the finding
         return Check("noah tables", "missing",
                      f"packaged tables failed to parse: {error}",
-                     REINSTALL_HINT, action="pip install -e .",
+                     _reinstall_hint(), action=_reinstall_hint().splitlines()[0],
                      brief=_short(f"failed to parse: {error}"))
     return Check(
         "noah tables", "verified",
@@ -6601,23 +6918,24 @@ def _geog_tree_checks(geog: Path, *,
     from woof.geog_assets import WRF_DEFAULT_GEOG_DIRS as GEOG_DATASETS
 
     checks: list[Check] = []
-    if not geog.is_dir():
-        # Every default forecast builds its terrain, land use and soil from
-        # this tree and is refused at its start without it, so an absent
-        # tree blocks: a README step (`woof fetch-geog`) has not been run.
-        # It used to count as opt-in, and doctor said `0 of them blocking`
-        # over an install whose plain `woof go` could not start.  `woof
-        # setup` without --with-geog skips it on purpose and leaves it out of
-        # its own exit code (:func:`unfetched_geography`).  A *partial* tree
-        # below blocks too -- that one is a corrupted download.
+    if not geog.is_dir() or _holds_only_run_tiles(geog):
+        # A forecast fetches the tiles under its own domains when it starts
+        # (woof.geog_area), so an absent tree stops nothing: until 3.0.20
+        # it was the README's next step, 2.6 GB of download and 28 GB of
+        # disk before a first forecast of one area.  A *partial* tree below
+        # blocks -- that one is a corrupted download.  Those tiles land
+        # under this same root, so the first forecast makes the folder.
+        state = ("does not exist" if not geog.is_dir() else
+                 "holds only the tiles of forecasts made here")
         return [Check(
             "WPS_GEOG", "missing",
-            f"{geog} does not exist (the default geog_root).  Nothing "
-            "that builds static fields can run without it: a default "
-            "forecast is refused at its start",
-            GEOG_HINT, action="woof fetch-geog",
-            brief=f"{geog} does not exist", blocking=True,
-            severity=SEVERITY_UNREACHABLE)]
+            f"{geog} {state} (the default geog_root).  woof go "
+            "fetches the part of the world its own domains cover.  woof "
+            "mesh, woof prep and work without a network connection read "
+            "the whole world from here",
+            _geog_hint(), action="woof fetch-geog",
+            brief="woof go fetches what a run needs; the whole world is not staged", blocking=False,
+            severity=SEVERITY_OPT_IN)]
     if GEOG_CONSUMER_WRF in wanted:
         absent = sorted(name for name in GEOG_DATASETS
                         if not (geog / name).is_dir())
@@ -6636,9 +6954,14 @@ def _geog_tree_checks(geog: Path, *,
                     f"partial download): {', '.join(unindexed)}")
             checks.append(Check(
                 "WPS_GEOG", "missing", f"{geog}: " + "; ".join(problems),
-                GEOG_HINT, action="woof fetch-geog",
+                _geog_hint(), action="woof fetch-geog",
                 brief=f"{len(absent) + len(unindexed)} of "
                       f"{len(GEOG_DATASETS)} dataset(s) absent or unindexed"))
+        elif consumers is None and (short := _short_geog_datasets(geog)):
+            checks.append(Check(
+                "WPS_GEOG", "missing",
+                f"{geog}: tiles are missing in {', '.join(short)}; a forecast stops where it reads them",
+                _geog_hint(), action="woof fetch-geog", brief=f"tiles missing in {', '.join(short)}"))
         else:
             checks.append(Check(
                 "WPS_GEOG", "verified",
@@ -6666,8 +6989,8 @@ def _geog_tree_checks(geog: Path, *,
                 f"{geog}: the packaged recipes' terrain drag reads "
                 f"datasets that are not indexed: {', '.join(recipe_missing)}",
                 action, action=action,
-                brief=f"{len(recipe_missing)} packaged-recipe index(es) missing",
-                blocking=False))
+                brief="only a run with terrain drag reads " + ", ".join(recipe_pins),
+                blocking=False, severity=SEVERITY_OPT_IN))
 
     if GEOG_CONSUMER_MESH in wanted:
         checks.extend(_mesh_geog_checks(geog))
@@ -6689,6 +7012,41 @@ def _geog_tree_checks(geog: Path, *,
             else f"{geog}: all {consumer} datasets indexed",
             action if missing else "", action=action if missing else None))
     return checks
+
+
+def _holds_only_run_tiles(geog: Path) -> bool:
+    """True when all that lies in the tree is what ``woof go`` put there for its own domains.
+
+    THE BREAKAGE (3.0.20 before release): ``woof go`` keeps the tiles it fetches in ``<tree>/regional`` and a source
+    model's own land data in ``<tree>/static_sources``.  After the first forecast on a machine doctor therefore found
+    a tree with none of its nine datasets, said ``NOT READY: 1 problem stops a forecast`` and asked for the whole
+    world, while the next forecast ran.
+    """
+
+    from woof.geog_area import FOLDER
+
+    held = {entry.name for entry in geog.iterdir() if not entry.name.startswith(".")}
+    return bool(held) and held <= {FOLDER, "static_sources"}
+
+
+def _short_geog_datasets(geog: Path) -> list[str]:
+    """Datasets whose tiles are missing: under 90% of the bytes their archive unpacks to.
+
+    THE BREAKAGE (3.0.19): a tree holding every ``index`` file and no tiles passed, and the forecast stopped in its
+    static fields.  One walk of file sizes; nothing is read.  A dataset pinned with several folders is judged whole.
+    """
+
+    from woof.geog_assets import (GEOG_CONSUMER_WRF, children_needed, dataset_corpus,
+                                   datasets_required_by, part_sizes)
+
+    short = []
+    for name in datasets_required_by(GEOG_CONSUMER_WRF):
+        # Of a container, what this door reads (two of soilgrids' seven folders).
+        expected = part_sizes(name, children_needed(name, (GEOG_CONSUMER_WRF,)))[1]
+        held = dataset_corpus(geog, name)[1] if (geog / name).is_dir() else 0
+        if held < 0.9 * expected:
+            short.append(f"{name} ({held / 1e6:,.0f} of {expected / 1e6:,.0f} MB)")
+    return short
 
 
 def unfetched_geography(check: Check) -> bool:
@@ -6802,7 +7160,9 @@ def _case_data_root_check() -> list[Check]:
         Check("GPUWM_CASE_DATA_ROOT", "present",
               f"{root} (directory exists; its datasets are checked "
               "individually below)", brief=str(root)),
-        *_geog_tree_checks(root / "WPS_GEOG"),
+        # The rule every other command reads the tree by: GPUWM_WPS_GEOG first.  THE BREAKAGE (3.0.19): with both
+        # variables set the report judged $GPUWM_CASE_DATA_ROOT/WPS_GEOG, a folder no forecast then opened.
+        *_geog_tree_checks(default_geog_root()),
     ]
 
 
@@ -6995,7 +7355,8 @@ def _console_scripts_check() -> Check:
         f"{_FRONT_DOOR_SCRIPT} is installed in {directory}, which is not on "
         "PATH: every command this product prints will answer that "
         f"{_FRONT_DOOR_SCRIPT} is not recognized",
-        remedy, action=action, brief=f"{directory} not on PATH")
+        remedy, action=action, brief=f"{directory} not on PATH",
+        blocking=False, severity=SEVERITY_DEGRADED)       # a forecast starts by the launcher's full path as well
 
 
 def _same_dir(left: Path, right: Path) -> bool:
@@ -7035,7 +7396,7 @@ def _install_identity_check() -> Check:
     except IdentityError as error:
         return Check(
             name, "missing", str(error),
-            REINSTALL_HINT
+            _reinstall_hint()
             + "\n  # a run records what produced it; with no distribution\n"
             "  # metadata and no checkout there is nothing to record",
             action="pip install -e .", brief=_short(str(error)))
@@ -7135,7 +7496,7 @@ def _non_git_import_check() -> Check:
         except (OSError, subprocess.TimeoutExpired) as error:
             return Check(
                 name, "missing", f"the import probe failed to run: {error}",
-                REINSTALL_HINT, action="pip install -e .",
+                _reinstall_hint(), action=_reinstall_hint().splitlines()[0],
                 brief=_short(str(error)))
     if probe.returncode == 0:
         return Check(
@@ -7148,7 +7509,7 @@ def _non_git_import_check() -> Check:
     reason = tail[-1] if tail else f"exit {probe.returncode}"
     return Check(
         name, "missing", f"failed to import: {reason}",
-        REINSTALL_HINT
+        _reinstall_hint()
         + "\n  # the preparation wrappers must load from any directory;\n"
         "  # an install that only works inside a checkout is incomplete",
         action="pip install -e .", brief=_short(reason))
@@ -7405,7 +7766,7 @@ def _registry_route_check(source: str, engine: Check) -> Check:
             f"route on this release (status {adapter.status.value}); "
             f"`woof prep --show-source {source}` prints the row and "
             f"what it would need.  {transport}",
-            brief="declared, no implementation route", group=_GROUP_ROUTE,
+            brief=_NO_ROUTE_BRIEF, group=_GROUP_ROUTE,
             blocking=False)
     if adapter.packaged_profile is None:
         return Check(
@@ -7638,6 +7999,26 @@ def _long_path_install_root_check() -> Check:
 
 
 
+def _with_the_package_line(checks: list[Check]) -> list[Check]:
+    """Give the rows a missing ``recast-woof-rda`` explains its own pip line.
+
+    The breakage this prevents: the first native row said ``pip install
+    recast-woof-rda==X`` and the twenty rows under it sent the same reader to
+    ``woof fetch-bridges`` or to a clone, for programs that line brings.
+    """
+
+    from woof import native_package
+
+    line = next((c.action for c in checks
+                 if c.name == native_package.NATIVE_DISTRIBUTION
+                 and c.status == "missing"), None)
+    if line is None:
+        return checks
+    return [replace(c, action=line)
+            if c.status == "missing" and c.remedy and line in c.remedy else c
+            for c in checks]
+
+
 def collect_checks(sources: tuple[str, ...] | None = None,
                    progress: Callable[[str], None] | None = None
                    ) -> list[Check]:
@@ -7708,13 +8089,18 @@ def _collect_checks(sources: tuple[str, ...] | None = None,
             "  # here depends on how this Python was installed",
             action="install Python 3.11 or newer",
             brief=f"{version} is below the 3.11 floor"))
+    checks.extend(_card_checks())
     checks.append(_host_threads_check())
     checks.append(_cupy_check())
     # Between the wheel and the solver, because that is the order the
     # three fail in: a wheel that will not load, then a wheel that
     # loads but cannot compile, then a compile that cannot factor.
     checks.append(_cuda_headers_check())
-    checks.append(_kernel_compiler_check())
+    compiler = _json_probe(_KERNEL_COMPILER_PROBE)
+    checks.append(_kernel_compiler_check(compiler))
+    ready_made = _ready_made_kernels_check(compiler)
+    if ready_made is not None:
+        checks.append(ready_made)
     checks.append(_matrix_eigensolver_check())
     # Beside the extras, because they are the same question asked of a
     # different feature: can this install actually run the thing its
@@ -7732,6 +8118,9 @@ def _collect_checks(sources: tuple[str, ...] | None = None,
     # `dealias` and pyshp were absent from a 40 KB report.
     checks.extend(_extras_checks())
     phase("rust engines, bridges and the staged estate")
+    # Ahead of every program's own line: a missing or skewed package is the
+    # one cause of all of them.
+    checks.append(_native_package_check())
     checks.append(_rust_renderer_check())
     checks.append(_renderer_tree_check())
     checks.append(_fetch_backbone_check())
@@ -7809,6 +8198,7 @@ def _collect_checks(sources: tuple[str, ...] | None = None,
     checks.append(_ocean_climatology_check())
     checks.append(_arbitrary_input_check())
     checks.extend(_case_data_root_check())
+    checks.extend(_first_run_downloads_checks())
     phase("install identity and provenance")
     checks.append(_distribution_manifest_check())
     checks.append(_provenance_check())
@@ -7825,7 +8215,7 @@ def _collect_checks(sources: tuple[str, ...] | None = None,
         phase(f"{len(selected)} data route(s): decoder and byte transport")
     for source in selected:
         checks.extend(_source_route_checks(source, engine))
-    return checks
+    return _with_the_package_line(checks)
 
 
 #: Column the first remedy line starts at: ten spaces of gutter plus
@@ -7996,43 +8386,137 @@ def _setup_summary(gaps: list[Check]) -> str | None:
         + " in order.")
 
 
-def format_brief(checks: list[Check]) -> str:
-    """The default report: one line per finding, and the next command.
+def next_steps(checks: list[Check]) -> list[Check]:
+    """The README steps a good install still has ahead of it before its first forecast."""
 
-    Everything :func:`format_report` prints is still true and still
-    reachable; this is the same findings at the width of a glance.  The
-    rule for each line is what a reader in a hurry needs: the status,
-    what it is about, and -- when there is something to do -- the single
-    command that does it.
+    return [check for check in checks if check.status == "missing" and check.severity == SEVERITY_NEXT_STEP]
+
+
+#: The first line of the README's first forecast; it writes forecast.toml and names the command that runs it.
+#: THE BREAKAGE: the report said ``next: woof go forecast.toml`` on a machine that had no such file yet.
+FIRST_FORECAST = ("woof domain --point 41.5,-94 --point-extent-km 720 --root-dx 12 --source gfs --cycle 2024-05-21T18 "
+                  "--hours 3 --out forecast.toml")
+
+
+def verdict(checks: list[Check]) -> list[str]:
+    """The report's first two lines: ready or not, and the one command that comes next.
+
+    THE BREAKAGE (3.0.19): a good fresh install printed 65 MISSING lines and exited 1, with nothing that said whether
+    a forecast would run.
     """
 
-    lines = ["woof doctor (WOOF-ArWen)"]
+    stops, steps = blocking_gaps(checks), next_steps(checks)
+    if stops:
+        first = f"NOT READY: {len(stops)} problem{'s stop' if len(stops) != 1 else ' stops'} a forecast on this machine"
+        after = stops[0].action
+    elif steps:
+        first = "ONE STEP LEFT before the first forecast: the land and terrain data"
+        after = steps[0].action
+    elif no_local_gpu():
+        first = "READY to prepare, render and size forecasts; GPUWM_NO_LOCAL_GPU is set, so none runs here"
+        after = None
+    else:
+        first, after = "READY: this machine can run a forecast", FIRST_FORECAST
+    return [f"woof doctor: {first}"] + ([f"  next: {after}"] if after else [])
+
+
+#: The rows the short report always prints; every other passing row is counted.
+_SHORT_REPORT_ROWS = (
+    "python", "cards", "card ", "free disk", "cupy (GPU runtime)", "CUDA kernel headers", "ready-made GPU kernels",
+    "package versions", "console scripts on PATH", "WPS_GEOG", "thompson tables", "aerosol climatology", "still to download")
+
+
+def _optional(check: Check) -> bool:
+    """A gap that stops no forecast: a piece this install does not have and may never need."""
+
+    return (check.status == "missing" and not check.blocking
+            and check.severity in (SEVERITY_DEGRADED, SEVERITY_OPT_IN, SEVERITY_UNREACHABLE))
+
+
+#: Brief of a registry route that has no implementation (:func:`_registry_route_check`).
+_NO_ROUTE_BRIEF = "declared, no implementation route"
+
+
+def _sources_line(checks: list[Check]) -> str | None:
+    """One line naming the data sources that start a forecast here and the ones that cannot.
+
+    THE BREAKAGE: the short report said ``info route (28)`` and ``ok route (75)``, and only ``--explain`` showed that
+    RTMA, URMA, NBM, REFS, HiresW, SREF, HGEFS and ERA5-Land were among the sources with no route to a forecast.
+    """
+
+    ready, cannot, waiting = [], [], []
+    for check in checks:
+        if check.group != _GROUP_ROUTE:
+            continue
+        source, word, rest = check.name.rpartition(" route")
+        if not word or rest not in ("", " decoder"):
+            continue
+        if check.brief == _NO_ROUTE_BRIEF:
+            cannot.append(source)
+        elif check.status == "verified":
+            ready.append(source)
+        else:
+            waiting.append(source)
+    ready, cannot, waiting = (list(dict.fromkeys(names)) for names in (ready, cannot, waiting))
+    if not (ready or cannot or waiting):
+        return None
+    line = f"  {_LABELS['info']} data sources: {len(ready)} start a forecast here"
+    if ready:
+        line += f" ({', '.join(ready)})"
+    if waiting:
+        # Counted, not named: every one waits on the same engine row, which is printed above with its repair.
+        line += f"; {len(waiting)} wait on the mapped engine"
+    if cannot:
+        line += f"; {len(cannot)} cannot start one in this release: {', '.join(cannot)}"
+    return line + " (woof prep --show-source NAME says what each needs)"
+
+
+def format_brief(checks: list[Check], identity: str | None = None) -> str:
+    """The default report, one screen: the verdict, what stops a forecast, this machine, and counts of the rest.
+
+    Every finding is still in ``--explain`` and ``--json``.  Printed whole here: what blocks, what is broken, the next
+    step, and :data:`_SHORT_REPORT_ROWS`.  Programs that download themselves are one line, and so are the optional
+    pieces, because neither asks the reader to do anything.
+    """
+
+    lines = verdict(checks) + ([f"  {_LABELS['info']} {identity}"] if identity else [])
+    following = next((check.action for check in blocking_gaps(checks) + next_steps(checks)), None)
+    shown, quiet, optional, on_demand = [], 0, {}, 0
     for check, count in _fold(checks):
+        named = check.name.startswith(_SHORT_REPORT_ROWS)
+        if check.group == _GROUP_ON_DEMAND and check.status == "info":
+            on_demand += count
+        elif _optional(check) and not named:
+            kind = check.name.partition(" (")[0] if check.group not in (_GROUP_ENGINES, _GROUP_BRIDGES) else "programs"
+            optional[kind] = optional.get(kind, 0) + count
+        elif check.status in ("missing", "untested") or named:
+            shown.append((check, count))
+        else:
+            quiet += count
+    # What stops a forecast first, then the machine, in the order the checks ran.
+    for check, count in sorted(shown, key=lambda row: not (row[0].status == "missing" and row[0].blocking)):
         name = check.name if count == 1 else f"{check.group} ({count})"
         line = f"  {_LABELS[check.status]} {name}"
         if count == 1 and check.brief:
             line += f": {check.brief}"
-        if check.action:
+        if check.action and check.action != following:
             line += f"  -> {check.action}"
         lines.append(line)
+    sources = _sources_line(checks)
+    if sources:
+        lines.append(sources)
+    if quiet:
+        lines.append(f"  {_LABELS['verified']} {quiet} other check{'s' if quiet != 1 else ''}")
+    if on_demand:
+        lines.append(f"  {_LABELS['info']} {on_demand} {_GROUP_ON_DEMAND}, each at the first command that needs it")
+    if optional:
+        named = ", ".join(kind if count == 1 else f"{count} {kind}" for kind, count in optional.items())
+        lines.append(f"  {_LABELS['info']} optional, not installed, no forecast needs them: {named}")
     gaps = [check for check in checks if check.status == "missing"]
-    blocking = blocking_gaps(checks)
-    if gaps:
-        # Say how many of them the exit code is about.  See the note in
-        # format_report: "1 gap(s)" beside exit 0 is the whole of the
-        # reported 1.3.1 -> 1.4.0 "regression".
-        summary = (f"woof doctor: {len(gaps)} gap(s), {len(blocking)} "
-                   f"of them blocking (exit "
-                   f"{1 if blocking else 0})"
-                   + _severity_clause(checks) + ".")
-        setup = _setup_summary(gaps)
-        if setup:
-            summary += " " + setup
-        lines.append(summary)
-        lines.append("Run `woof doctor --explain` for the full remedy "
-                     "for each line, with the evidence behind it.")
-    else:
-        lines.append("woof doctor: no gaps.")
+    setup = _setup_summary(gaps)
+    if setup:
+        lines.append(setup)
+    lines.append("woof doctor --explain prints every check with its evidence and its repair.")
     return "\n".join(lines)
 
 
@@ -8068,9 +8552,11 @@ def blocking_gaps(checks: list[Check]) -> list[Check]:
 
     ``opt-in`` (does not block)
         An explicit choice the operator has not made: the ``dev`` extra,
-        the MPAS static geography on a WRF-only tree.  The WPS_GEOG tree
-        itself is not one: a default forecast cannot start without it,
-        so a tree that was never fetched is ``unreachable``.
+        the MPAS static geography on a WRF-only tree.
+
+    ``next step`` (does not block, and is not ready either)
+        The WPS_GEOG tree was never fetched: a README step a good install
+        still has ahead of it.  :func:`verdict` opens with it.
 
     Two boundary cases are worth stating because they were argued.  A
     door that is genuinely unreachable but lives only in the CLI
@@ -8296,16 +8782,15 @@ def doctor_main(args) -> int:
         print(json.dumps(
             [check.__dict__ for check in checks], indent=2))
         return 1 if blocking_gaps(checks) else 0
-    # WHICH copy of woof produced this report.  Printed here rather
-    # than folded into format_report/format_brief because those two are
-    # pinned verbatim by a golden test, and rightly: --explain's promise
-    # is that the long form comes back unchanged.  A header is a
-    # property of the printed command, not of the report text.
-    #
-    # It goes FIRST because it reframes everything under it: an estate
-    # diagnosed from an editable install months behind the version the
-    # reader thinks they upgraded to is a different report.
-    print(_install_headline())
+    # The verdict opens both layers.  WHICH copy of woof produced this
+    # report comes next, because it reframes everything under it: an
+    # estate diagnosed from an editable install months behind the version
+    # the reader thinks they upgraded to is a different report.
+    if explain_enabled(args):
+        print("\n".join(verdict(checks)))
+        print(_install_headline())
+    else:
+        print(format_brief(checks, _install_headline()))
     # AFTER the identity line, because the note is about that install,
     # and BEFORE the findings, because "the run folder moved" reframes
     # every path in the report under it.  Only on the human path: the
@@ -8314,8 +8799,8 @@ def doctor_main(args) -> int:
     note = _upgrade_note_for_this_install()
     if note is not None:
         print(note)
-    print(format_report(checks) if explain_enabled(args)
-          else format_brief(checks))
+    if explain_enabled(args):
+        print(format_report(checks))
     return 1 if blocking_gaps(checks) else 0
 
 
@@ -8426,6 +8911,8 @@ def __getattr__(name: str):
         value = _doctor_sources()
         globals()["DOCTOR_SOURCES"] = value
         return value
+    if name == "GEOG_HINT":
+        return _geog_hint()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 

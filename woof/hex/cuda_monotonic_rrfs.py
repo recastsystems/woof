@@ -131,7 +131,7 @@ extern "C" __global__ void mono_limit_edge_rrfs(int nl,int nc,int ne,int lo,int 
  flux[E(k,e)]=mpas_add(mpas_mul(fmaxf(0.0f,v),fminf(scale[S(k,1,c0)],scale[S(k,0,c1)])),mpas_mul(fminf(0.0f,v),fminf(scale[S(k,0,c0)],scale[S(k,1,c1)])));}
 }
 // MPAS-Model-rrfs/src/core_atmosphere/dynamics/mpas_atm_time_integration.F:4180-4902 at 1d6e370e.
-extern "C" __global__ void mono_finish_rrfs(int s,int nl,int nc,int ne,int me,int lo,int hi,int copylo,int copyhi,
+extern "C" __global__ void mono_finish_rrfs(int s,int nl,int nc,int ne,int me,int lo,int hi,int copylo,int copyhi,int lastring,
  const int *counts,const int *edges,const int *mask,const float *sign,const float *area,const float *rd,
  const float *rho,const float *scale,const float *flux,float *w,float *n,float *stage){
  s+=blockIdx.z;scale+=blockIdx.z*nl*2*nc;flux+=blockIdx.z*nl*ne;w+=blockIdx.z*(nl+1)*nc;n+=blockIdx.z*nl*nc;
@@ -139,7 +139,7 @@ extern "C" __global__ void mono_finish_rrfs(int s,int nl,int nc,int ne,int me,in
  if(c>=lo&&c<hi){for(int k=1;k<nl;++k){float v=w[C(k,c)];w[C(k,c)]=mpas_add(mpas_mul(fmaxf(0.0f,v),fminf(scale[S(k-1,1,c)],scale[S(k,0,c)])),mpas_mul(fminf(0.0f,v),fminf(scale[S(k,1,c)],scale[S(k-1,0,c)])));}
  for(int k=0;k<nl;++k){float mass=n[C(k,c)];for(int j=0;j<counts[c];++j){int e=edges[j*nc+c];mass=mpas_sub(mass,mpas_mul(mpas_mul(sign[j*nc+c],flux[E(k,e)]),area[c]));}
  n[C(k,c)]=mpas_div(mpas_add(mass,mpas_mul(-rd[k],mpas_sub(w[C(k+1,c)],w[C(k,c)]))),rho[C(k,c)]);}}
- if(c>=copylo&&c<copyhi&&mask[c]<=2)for(int k=0;k<nl;++k)stage[Q(s,k,c)]=fmaxf(0.0f,n[C(k,c)]);
+ if(c>=copylo&&c<copyhi&&mask[c]<=lastring)for(int k=0;k<nl;++k)stage[Q(s,k,c)]=fmaxf(0.0f,n[C(k,c)]);
 }
 '''
 
@@ -183,9 +183,23 @@ _BATCH_BYTES = 256 * 1024 * 1024
 
 
 def _species_per_pass(ns, per_species_bytes, halo_exchange):
-    if halo_exchange is not None or ns <= 1:
+    if ns <= 1:
         return 1
+    if halo_exchange is not None:
+        # One round E a pass, so the passes are the ones every rank's schedule declares (rank_species_per_pass); an
+        # exchanger that declares none takes its round once for each species.
+        if not getattr(halo_exchange, 'fct_scale_parts', None):
+            return 1
+        from .cuda_transport_v841 import limiter_species_per_pass
+        return limiter_species_per_pass(ns, halo_exchange)
     return max(1, min(ns, _BATCH_BYTES // max(1, per_species_bytes)))
+
+
+def rank_species_per_pass(ns, nl, extents):
+    """The species a pass on every rank of one run: one card's budget on the largest ``(cells, edges)`` of ``extents``."""
+    # The work arrays of advance_monotonic_work_cuda_rrfs, native's dummy column and edge included.
+    return min(_species_per_pass(ns, 4 * ((7 * nl + 1) * (cells + 1) + 3 * nl * (edges + 1)), None)
+               for cells, edges in extents)
 
 
 # MPAS-Model-rrfs/src/core_atmosphere/dynamics/mpas_atm_time_integration.F:4180-4902 at 1d6e370e.
@@ -214,6 +228,7 @@ def advance_monotonic_work_cuda_rrfs(a, *, config_apply_lbcs, kernel_cache=None,
             return
         kernel(_CUDA_SOURCE,'hexcore.cuda_monotonic_rrfs',name,kernel_cache)(
             ((count+127)//128, levels, species), (128,), args)
+    from .limited_rings import last_ring     # LT1: the last ring of a region the limited step writes
     I=np.int32;F=np.float32
     base=(I(nl),I(nc));ebase=(*base,I(ne));cb=(*ebase,I(me));dt=F(a['dt'])
     launch('mono_source_rrfs',nc,I(ns),*base,I(sl),I(sh),dt,a['rho_zz_old'],a['scalars_old'],a['scalar_tend'])
@@ -225,8 +240,7 @@ def advance_monotonic_work_cuda_rrfs(a, *, config_apply_lbcs, kernel_cache=None,
         launch('mono_density_rrfs',nc,*cb,I(sl),I(sh),dt,a['nedgesoncell'],edges_by_slot,sign_by_slot,a['dvedge'],a['invareacell'],a['uhavg'],a['wwavg'],a['rdnw'],a['rho_zz_old'],target)
     # The native work boundary exposes the last species' scratch, including
     # untouched words. Start each independent species with that same entry
-    # storage and copy the final species back after each batch. Halo adapters
-    # retain the existing one-exchange-per-species schedule.
+    # storage and copy the final species back after each batch.
     work_names = ('scalar_old', 'scalar_new', 's_min', 's_max', 'wdtn',
                   'scale_arr', 'flux_arr', 'flux_upwind_tmp', 'flux_tmp')
     per_species = sum(a[name].nbytes for name in work_names)
@@ -253,9 +267,13 @@ def advance_monotonic_work_cuda_rrfs(a, *, config_apply_lbcs, kernel_cache=None,
         launch('mono_low_vertical_rrfs',nc,*base,I(sl),I(sh),dt,a['scalar_old'],a['rho_zz_old'],a['wwavg'],a['rdnw'],a['scalar_new'],a['wdtn'],a['scale_arr'])
         launch('mono_low_edge_rrfs',ne,*ebase,I(el),I(eh),I(config_apply_lbcs),dt,a['cellsonedge'],a['bdymaskedge'],a['dvedge'],a['uhavg'],a['scalar_old'],a['flux_arr'],a['flux_upwind_tmp'],a['flux_tmp'])
         launch('mono_scale_rrfs',nc,*cb,I(sl),I(sh),a['nedgesoncell'],edges_by_slot,sign_by_slot,a['invareacell'],a['flux_upwind_tmp'],a['flux_tmp'],a['s_min'],a['s_max'],target,a['scalar_new'],a['scale_arr'])
-        if halo_exchange is not None:halo_exchange.round_fct_scale(a['scale_arr'][:,0,:dummy],a['scale_arr'][:,1,:dummy])
+        if halo_exchange is not None:
+            scales=a['scale_arr'][:batch_size] if per_pass>1 else a['scale_arr']
+            parts=-(-ns//per_pass)
+            halo_exchange.round_fct_scale(scales[...,0,:dummy],scales[...,1,:dummy],
+                                          **({} if parts==1 or per_pass==1 else dict(part=s//per_pass,parts=parts)))
         launch('mono_limit_edge_rrfs',ne,*ebase,I(el),I(eh),I(solved),I(config_apply_lbcs),dt,a['cellsonedge'],a['bdymaskedge'],a['dvedge'],a['uhavg'],a['scalar_old'],a['scale_arr'],a['flux_arr'])
-        launch('mono_finish_rrfs',nc,I(s),*cb,I(sl),I(sh),I(cl),I(ch),a['nedgesoncell'],edges_by_slot,a['bdymaskcell'],sign_by_slot,a['invareacell'],a['rdnw'],target,a['scale_arr'],a['flux_arr'],a['wdtn'],a['scalar_new'],a['scalars_new'])
+        launch('mono_finish_rrfs',nc,I(s),*cb,I(sl),I(sh),I(cl),I(ch),I(last_ring()),a['nedgesoncell'],edges_by_slot,a['bdymaskcell'],sign_by_slot,a['invareacell'],a['rdnw'],target,a['scale_arr'],a['flux_arr'],a['wdtn'],a['scalar_new'],a['scalars_new'])
         if per_pass > 1:
             for name in work_names:
                 entry[name][...] = workspace[name][batch_size-1]

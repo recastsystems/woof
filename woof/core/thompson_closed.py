@@ -40,6 +40,19 @@ header defines it, and the sm_120 skip branch into the derivative, so the closed
 The generator reads the closed diff alone: the adjoint differentiates the closed form, whose values the
 sm_120 form gives on every input.
 
+THE RAIN-SNOW TABLE (3.0.20).  The same switch chooses the table of rain and snow collecting each other: with it, one made with
+the snow moment the column steps with (woof.table_kernels.rain_snow, thompson_runtime.snow_moment_table); without it, WRF's.
+
+THE FALL (3.0.20).  With the switch on, every fall uses the dry air the layer had when the step began (kernels/thompson_fall.cu), so
+the ground gets what the layers lose.
+
+THE MELTING AND THE FOG (24 Dec 2026; WB14 and WB15 of woof.correct_mode).  Snow and graupel melt by the heat the air conducts
+to them less the heat their vapour takes, ``K (T - T0) - Lv D (rho_vs(T0) - rho_v)``.  WRF writes the last bracket as a
+difference of mixing ratios: the vapour's heat was too large by 1/rho, so at 500 hPa ice stayed dry in air that should melt it,
+and too small near sea level.  The closed form multiplies it by the air's density, as TEMPO's does.  And cloud water falls in
+one pass however long the step is: a thin layer handed on more than it held, and the floor at zero made water of the rest
+(0.001 to 0.015 mm in one step of 300 or 600 s).  Its fall is held at the layer's depth in the step.
+
 THE SWITCH.  On in a fast-numerics process that entered one of WOOF-ArWen's doors (``woof``, the
 prepared runners; :func:`woof.core.regional_speed.arwen_door_scope`).  Off, without a word,
 under strict numerics and ``GPUWM_WRF_EXACT=1``: those runs keep WRF's limiter word for word,
@@ -64,6 +77,7 @@ DIFF_UNITS = {
     "thompson_aerosol_cold.cu": "thompson_aerosol_cold.cu.diff",
     "thompson_aerosol_warm.cu": "thompson_aerosol_warm.cu.diff",
     "thompson_aerosol_common.cuh": "thompson_aerosol_common.cuh.diff",
+    "thompson_aerosol_sed.cu": "thompson_aerosol_sed.cu.diff",
 }
 #: ordinary file name -> its sm_120 speed diff in kernels/closed/, applied by the forward on top of the
 #: closed form (SPEED above); the regional adjoint's generator does not read it

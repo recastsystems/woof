@@ -15,6 +15,7 @@ import json
 import math
 import os
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Mapping
 
 
@@ -67,6 +68,30 @@ TEMPLATE_ID_ALIASES = {
     "thompson-mp8-ysu-mm5-noah-validation-v1": THOMPSON_TEMPLATE_ID,
     "nssl2-mp18-ysu-mm5-noah-kf-rte-rrtmgp-validation-candidate-v1": NSSL2_TEMPLATE_ID,
     "nssl2-mp18-ysu-mm5-noah-kf-rrtmg-legacy-validation-candidate-v1": NSSL2_LEGACY_RRTMG_TEMPLATE_ID,
+    # Through 3.0.19 eight names carried their evidence label. The label is a statement about today, held by the
+    # template's own maturity; a name is typed, stored and kept.
+    "20crv3-wsm6-ysu-mm5-noah-kf-rte-rrtmgp-implemented-unverified-v1":
+        "20crv3-wsm6-ysu-mm5-noah-kf-rte-rrtmgp-v1",
+    "lin-mp2-ysu-mm5-noah-rrtmg-legacy-implemented-unverified-v1":
+        "lin-mp2-ysu-mm5-noah-rrtmg-legacy-v1",
+    "thompson-mp8-mynn-mynn-ruc-dudhia-implemented-unverified-v1":
+        "thompson-mp8-mynn-mynn-ruc-dudhia-v1",
+    "thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1":
+        "thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-v1",
+    "wsm6-mynn-mynn-noah-no-radiation-implemented-unverified-v1":
+        "wsm6-mynn-mynn-noah-no-radiation-v1",
+    "wsm6-mynn-mynn-noah-rte-rrtmgp-implemented-unverified-v1":
+        "wsm6-mynn-mynn-noah-rte-rrtmgp-v1",
+    "wsm6-mynn-mynn-ruc-no-radiation-implemented-unverified-v1":
+        "wsm6-mynn-mynn-ruc-no-radiation-v1",
+    "wsm6-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1":
+        "wsm6-mynn-mynn-ruc-rte-rrtmgp-v1",
+    "wsm6-ysu-mm5-ruc-no-radiation-implemented-unverified-v1":
+        "wsm6-ysu-mm5-ruc-no-radiation-v1",
+    # The three Noah-MP suites through 3.0.19: how far a scheme is checked is its maturity, not its suite's name.
+    "wsm6-ysu-mm5-noahmp-no-radiation-expert-only-v1": "wsm6-ysu-mm5-noahmp-no-radiation-v1",
+    "wsm6-mynn-mynn-noahmp-no-radiation-expert-only-v1": "wsm6-mynn-mynn-noahmp-no-radiation-v1",
+    "wsm6-mynn-mynn-noahmp-rte-rrtmgp-expert-only-v1": "wsm6-mynn-mynn-noahmp-rte-rrtmgp-v1",
 }
 
 #: The registered template whose suite `woof domain` emits by default
@@ -754,6 +779,9 @@ def strip_registry_documentation(node: object) -> object:
             if (key == "compatible_previous_forbidden_settings" and isinstance(value, list)
                     and all(isinstance(previous, Mapping) for previous in value)):
                 continue
+            if (key == "compatible_previous_defaults" and isinstance(value, list)
+                    and all(isinstance(previous, Mapping) for previous in value)):
+                continue
             if (key == "compatible_previous_vertical_level_bounds" and isinstance(value, list)
                     and all(isinstance(previous, list) for previous in value)):
                 continue
@@ -818,6 +846,16 @@ def same_setting_value(left: object, right: object) -> bool:
         return False
 
 
+#: ``RunConfig`` defaults a release moved, with the value they had before.
+#: A registry document that declares that value was written while
+#: ``RunConfig`` carried it, so it is that document's off value: read with
+#: today's default, every document before 3.0.20 lost its identity (505
+#: rows of the recorded history disagreed) and its preparations with it.
+RUN_DEFAULTS_BEFORE_THEY_MOVED: Mapping[str, object] = MappingProxyType({
+    "top_lid": True,  # sealed until 3.0.20
+})
+
+
 def setting_off_value(name: str,
                       registry: Mapping[str, object] | None = None) -> object:
     """The value this build runs a setting at when a configuration omits it.
@@ -841,6 +879,23 @@ def setting_off_value(name: str,
         return declared
     if declared is not NO_OFF_VALUE and not same_setting_value(
             declared, run):
+        before = RUN_DEFAULTS_BEFORE_THEY_MOVED.get(name, NO_OFF_VALUE)
+        if before is not NO_OFF_VALUE and same_setting_value(declared, before):
+            return declared
+        # The registry declares the corrected default (solar_generation's
+        # almanac) and lists the one it replaced among its
+        # compatible_previous_defaults.  A strict process (GPUWM_NUMERICS=
+        # strict, or GPUWM_WRF_EXACT=1) keeps that earlier default, WRF's
+        # (woof.config RunConfig.solar_generation), so a configuration that
+        # omits the knob runs it there: that is the off value of the process.
+        # Breakage: with no off value, every receipt prepared before the knob
+        # was a registry part read "registry physics of
+        # parameters.solar_generation (absent from the prepared registry)"
+        # in a strict process, though it ran the same wrf_480 sun.
+        previous = spec.get("compatible_previous_defaults", ()) if isinstance(spec, Mapping) else ()
+        if any(isinstance(row, Mapping) and "default" in row
+               and same_setting_value(row["default"], run) for row in previous):
+            return run
         return NO_OFF_VALUE
     return run
 
@@ -3643,6 +3698,15 @@ def validate_physics_plan(
                 cu_physics=settings.get("cu_physics", 0)))
         except ValueError as exc:
             errors.append(_issue("fog-kfeta-pairing", base_path, str(exc)))
+        # WRF's monotonic transport (9948b9ece4) and the scalar orders it has.
+        from woof.config import validate_monotonic_transport
+        try:
+            validate_monotonic_transport(SimpleNamespace(
+                **{name: _effective_setting(name, settings, parameter_specs)
+                   for name in ("moist_adv_opt", "scalar_adv_opt",
+                                "h_sca_adv_order", "v_sca_adv_order")}))
+        except ValueError as exc:
+            errors.append(_issue("monotonic-transport-orders", base_path, str(exc)))
         from woof.core.madwrf_contract import MAD_DEFAULTS, validate_madwrf
         try:
             validate_madwrf(SimpleNamespace(

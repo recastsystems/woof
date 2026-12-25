@@ -19,6 +19,12 @@ Param| Type |Level1|Level2| Name     | Units   | Description                    
   65 |   1  |   0  |      | SNOW     | kg m-2  | Water equivalent of snow (W_SNOW)        |  0  |  1  | 60  |  1  |
   66 |   1  |   0  |      | SNOWH    | m       | Physical snow depth (H_SNOW)             |  0  |  1  | 11  |  1  |
   91 |   1  |   0  |      | SEAICE   | proprtn | Sea-ice area fraction (FR_ICE)           | 10  |  2  |  0  |  1  |
+  92 |   1  |   0  |      | ICETK    | m       | Sea-ice thickness, as published          | 10  |  2  |  1  |  1  |
+     |   1  |   0  |      | TCLW     | kg m-2  | Total column cloud water (TQC)           |  0  |  1  | 69  |  1  |
+     |   1  |   0  |      | TCIW     | kg m-2  | Total column cloud ice (TQI)             |  0  |  1  | 70  |  1  |
+     |   1  |   0  |      | TCRW     | kg m-2  | Total column rain (TQR)                  |  0  |  1  | 45  |  1  |
+     |   1  |   0  |      | TCSW     | kg m-2  | Total column snow (TQS)                  |  0  |  1  | 46  |  1  |
+     |   1  |   0  |      | TCC      | %       | Total cloud cover (CLCT)                 |  0  |  6  |  1  |  1  |
  224 |   1  |   0  |      | ICONSOIL | -       | ICON soil type (SOILTYP, TERRA 1-10)     |  2  |  3  | 196 |  1  |
   85 | 112  |   1  |   0  | SOILT001 | K       | T_SO node 0.5 cm (TERRA layer 0-1 cm)    |  2  |  3  | 18  | 106 |
   85 | 112  |   2  |   0  | SOILT002 | K       | T_SO node 2 cm (layer 1-3 cm)            |  2  |  3  | 18  | 106 |
@@ -64,6 +70,8 @@ Param| Type |Level1|Level2| Name     | Units   | Description                    
 #  dewpoint (scratch); the writer derives RH.  Pressure-level RELHUM is over
 #  water, so the dwd row leaves the over-ice conversion off.
 #  Geopotential FI becomes HGT through the GEOPT rule.
+#  Cloud and rain: DWD publishes them by model level, which this ladder is not, and as column amounts with the
+#  total cover; column_cloud places those in the start and at the edges, as it does ECMWF's.
 #  ICONSOIL is the ICON soil type SOILTYP (TERRA types 1-10, discipline 2
 #  category 3 parameter 196, remapped nearest). Only the gfs_v17 start reads
 #  it (hexcore/gfs_v17_rows/icon.py), for the TERRA soil-water knots.

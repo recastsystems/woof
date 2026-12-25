@@ -416,3 +416,33 @@ def test_device_store_refresh_preserves_carrier_policy_validation():
     stream._run = SimpleNamespace(drain=lambda: None)
     with pytest.raises(CarrierContractError, match="policy"):
         stream.refresh_state()
+
+
+def test_the_step_a_carrier_was_made_on_stays_with_it_through_tiles_ranks_and_checkpoints():
+    """A tile, a rank or a checkpoint that drops ``step_seconds`` (an adaptive clock's record) stops a run that goes on with
+    half the step: radiation of one interval and the longer step is then "stale"."""
+    import json
+
+    from tilestream.checkpoint import driver_restart_header
+
+    def consume(contract):
+        contract.check_before_consumption(sf_surface_physics=2, fields=None, model_time=3870.0,
+                                          radiation_interval_seconds=240.0, timestep_seconds=10.0)
+
+    domain_state, domain = _driver()
+    for name in ("glw", "swdown"):
+        domain.carriers.declare(name, source=CARRIER_SOURCE_RADIATION_SCHEME, model_time=3600.0, step_seconds=40.0)
+    domain_state.elapsed_seconds = 3860.0
+    clock = physinv.carrier_scalars(domain_state)
+    consume(domain.carriers)
+    buffer_state, buffer = _driver(glw_at=0.0, swdown_at=0.0)
+    physinv.set_carrier_scalars(buffer_state, clock)
+    assert buffer.carriers.state() == domain.carriers.state()
+    consume(buffer.carriers)
+    header = json.loads(json.dumps(driver_restart_header(clock)))
+    assert header["carriers"] == domain.carriers.state()
+    # a buffer whose own, newer stamp stands keeps the step of that stamp
+    buffer.carriers.declare("glw", source=CARRIER_SOURCE_RADIATION_SCHEME, model_time=3850.0, step_seconds=20.0)
+    assert physinv.merge_carrier_records(buffer, clock["carriers"], elapsed=3860.0)["glw"]["step_seconds"] == 20.0
+    # a fixed clock's record has no step, as before
+    assert set(physinv.carrier_row({"source": "x", "last_update_model_time": 1.0})) == {"source", "last_update_model_time"}

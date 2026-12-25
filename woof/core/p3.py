@@ -83,6 +83,7 @@ from functools import wraps
 
 import numpy as np
 
+from woof.core.domain_step import domain_elapsed
 from woof.core.noahmp_libm import expf as _native_expf
 from woof.core.noahmp_libm import logf as _native_logf
 from woof.core.noahmp_libm import powf as _native_powf
@@ -2016,7 +2017,7 @@ def apply_reference(state, cfg, dt: float, *, refl_10cm_due: bool = False):
     # it is reconstructed from the clock, not dropped.
     prior = getattr(state, "p3_itimestep", None)
     if prior is None:
-        prior = 1 if float(getattr(state, "elapsed_seconds", 0.0)) > 0.0 else 0
+        prior = 1 if domain_elapsed(state) > 0.0 else 0
     it = int(prior) + 1
     state.p3_itimestep = it
 
@@ -2230,7 +2231,7 @@ def apply(state, cfg, dt: float, *, refl_10cm_due: bool = False):
     # serialized counter, is what makes ``it`` survive a restart.
     prior = getattr(state, "p3_itimestep", None)
     if prior is None:
-        prior = 1 if float(getattr(state, "elapsed_seconds", 0.0)) > 0.0 else 0
+        prior = 1 if domain_elapsed(state) > 0.0 else 0
     it = int(prior) + 1
     state.p3_itimestep = it
 

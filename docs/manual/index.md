@@ -1,4 +1,7 @@
-# WOOF-ArWen Scientific Manual (written against engine 2.5)
+# WOOF-ArWen Scientific Manual
+
+A figure in this manual is stated with the release it was measured on, and stands as measured;
+the option lists and limits are those of the release it ships with.
 
 WOOF-ArWen is an independent, GPU-native implementation of a WRF-ARW-class regional
 atmospheric model. It is not affiliated with or endorsed by NCAR or UCAR. The package and current product identity are stated in
@@ -39,10 +42,14 @@ Rust renderer (`rw_wrfbatch` / `rw_ensbatch`); analysis charts (spectra, timing 
 are matplotlib. Figure references give the `gallery:` path; no figure was produced
 for this manual.
 
-**Version.** This manual was written against engine 2.5.0 and contains
-older measurements. It is not a new measurement of the release installed
-beside it. The matched WRF comparison in chapter 7 is a 2026-07-28 run;
-chapter 8's GPU/CPU throughput tables use the 1.5.0 engine wheel.
+**Version.** This manual was written against engine 2.5.0, and each
+measurement in it keeps the build it was made on. It is not a new
+measurement of the release installed beside it (gpuwm 3.1.0). The matched
+WRF comparison in chapter 7 is a 2026-07-28 run; chapter 8's GPU/CPU
+throughput tables use the 1.5.0 engine wheel. Current speed figures are in
+the [README](../../README.md), [benchmarks](../benchmarks.md) and
+[hardware guide](../public/HARDWARE.md); what each physics option is
+measured against is in `woof physics` and [PHYSICS.md](../public/PHYSICS.md).
 Later changes alter forecast trajectories. Each number is evidence for
 its recorded build/configuration, not automatic evidence for a later
 engine or assembled WOOF release. Current reference versions and the

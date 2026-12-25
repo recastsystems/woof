@@ -1,34 +1,15 @@
-"""Platform tagging and source provenance for the built distribution.
+"""Source provenance and file selection of the engine's distribution.
 
 Everything about this distribution is declared in ``pyproject.toml``.
-This file handles build details setuptools cannot express declaratively:
-stamping the source commit, and tagging a wheel for the platform its
-prebuilt Rust artifacts run on.
+This file handles what setuptools cannot express declaratively: stamping
+the source commit, refusing a wheel whose native pins name nothing, and
+keeping development and private files out of the wheel and the sdist.
 
-The rule is mechanical, and it reads the tree rather than a flag:
-
-* ``woof/libexec/bridges`` is absent -> the wheel is pure Python and is
-  tagged ``py3-none-any``, exactly as every release through 2.3.3 was.
-  This is still published, and it is what pip resolves on a platform no
-  bundle exists for (macOS, aarch64).  On it, every Rust door refuses BY
-  NAME with a build-from-source remedy; nothing degrades into Python.
-* ``woof/libexec/bridges`` is present -> the wheel carries native code
-  for exactly one platform and is tagged ``py3-none-<platform>``
-  (``py3-none-win_amd64``, ``py3-none-manylinux_2_28_x86_64``).  The
-  platform comes from the staged ``BUNDLE.json``, never from the machine
-  running the build, so a cross-staged bundle cannot be mis-tagged as
-  the builder's own platform.
-
-The ABI tag stays ``none`` and the Python tag stays ``py3`` on purpose.
-The artifacts are executables and cdylibs launched or ``ctypes``-loaded
-by path -- they are not CPython extension modules, they link no libpython
-and they see no ``Py_`` symbol.  Letting bdist_wheel derive a
-``cp313-cp313`` tag from ``has_ext_modules`` would multiply the release
-matrix by every supported Python minor to describe a coupling that does
-not exist.
-
-``tools/stage_wheel_bridges.py`` is what creates that directory; see its
-docstring for what is staged and what deliberately is not.
+The wheel is ``py3-none-any`` on every platform.  Through 3.0.19 two more
+of it carried one platform's native programs each; those are the
+``recast-woof-rda`` distribution now (``recast-woof-rda/setup.py``), which
+``pyproject.toml`` pins ``==``.  At the old path the wheel holds the small
+files of ``woof/native_forwarders.py``, for published packages that read it.
 """
 
 from __future__ import annotations
@@ -36,15 +17,16 @@ from __future__ import annotations
 import functools
 import json
 import os
-import re
+import runpy
+import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 from setuptools import setup
 from setuptools.command.build_py import build_py as _BuildPy
 from setuptools.command.sdist import sdist as _Sdist
-from setuptools.dist import Distribution
 
 try:  # setuptools >= 70.1 vendors bdist_wheel; older trees use the wheel package
     from setuptools.command.bdist_wheel import bdist_wheel as _BdistWheel
@@ -52,8 +34,6 @@ except ImportError:  # pragma: no cover - older setuptools
     from wheel.bdist_wheel import bdist_wheel as _BdistWheel
 
 _HERE = Path(__file__).resolve().parent
-_STAGED = _HERE / "woof" / "libexec" / "bridges"
-_MANIFEST = _STAGED / "BUNDLE.json"
 
 
 def _build_provenance(version: str) -> dict:
@@ -83,102 +63,6 @@ def _build_provenance(version: str) -> dict:
         except (OSError, ValueError, KeyError, TypeError):
             pass
     return identity
-
-
-#: Platform key (woof's spelling) -> the wheel platform tag it installs on.
-#:
-#: manylinux_2_28 rather than a plain ``linux_x86_64``: PyPI rejects the
-#: bare tag outright. The Linux release build and all native probes run
-#: inside the pinned manylinux_2_28 image, with a checked symbol/dependency
-#: policy; the Ubuntu host's newer libc is not the payload's baseline.
-PLATFORM_TAGS = {
-    "win-x86_64": "win_amd64",
-    "linux-x86_64": "manylinux_2_28_x86_64",
-}
-
-#: The glibc the Linux tag promises, and the reading that checks the staged
-#: bytes keep that promise.  The linker writes each version requirement's
-#: name (``GLIBC_2.34`` and the like) into the file, so the newest one any
-#: staged ELF names is the oldest glibc that can load every artifact.
-_LINUX_POLICY_GLIBC = (2, 28)
-_GLIBC_VERSION = re.compile(rb"GLIBC_(\d+)\.(\d+)")
-_ELF_MAGIC = b"\x7fELF"
-
-
-@functools.lru_cache(maxsize=None)
-def _staged_glibc_floor(staged: Path = _STAGED) -> tuple[tuple[int, int], str] | None:
-    """``((major, minor), artifact)``: the newest glibc a staged ELF needs, or None."""
-
-    newest = None
-    for path in sorted(staged.rglob("*")):
-        if not path.is_file():
-            continue
-        with path.open("rb") as handle:
-            if handle.read(4) != _ELF_MAGIC:
-                continue
-        found = [(int(a), int(b)) for a, b in _GLIBC_VERSION.findall(path.read_bytes())]
-        if found and (newest is None or max(found) > newest[0]):
-            newest = (max(found), path.relative_to(staged).as_posix())
-    return newest
-
-
-def _platform_tag(platform: str) -> str:
-    """The wheel platform tag for the staged bytes, read from the bytes.
-
-    The breakage this prevents (2.9.4 cut, 2026-10-22): the battery's
-    measurement wheel was built from bridges compiled on an Ubuntu glibc
-    2.43 host and still tagged ``manylinux_2_28_x86_64``, because the tag
-    came from ``PLATFORM_TAGS`` alone.  pip installed it on the woof hex
-    CI runner (Ubuntu 24.04, glibc 2.39) and 398 tests failed with
-    ``version `GLIBC_2.43' not found`` (rw_mpas_hostprep, rw_mpas_static,
-    rw_wrfbatch).  A Linux wheel whose artifacts need a newer glibc than
-    the policy is now tagged with the glibc they need, so pip refuses it
-    where it cannot load; :func:`_refuse_off_policy_wheel` refuses to build
-    such a wheel at all outside a development build.
-    """
-
-    tag = PLATFORM_TAGS[platform]
-    if platform != "linux-x86_64":
-        return tag
-    floor = _staged_glibc_floor()
-    if floor is None or floor[0] <= _LINUX_POLICY_GLIBC:
-        return tag
-    (major, minor), _artifact = floor
-    return f"manylinux_{major}_{minor}_x86_64"
-
-
-def _refuse_off_policy_wheel(platform: str) -> None:
-    """No release wheel carries Linux artifacts newer than the manylinux_2_28 policy.
-
-    The release builds the Linux bridges inside the pinned manylinux_2_28
-    image (``tools/build_linux_release_bridges.py``, the cut's native stage),
-    where nothing can bind a newer symbol.  Bridges built on the host bind
-    its glibc (2.43 on the Ubuntu nodes: ``atan2f``, ``acosf``, ``libm``), and
-    a wheel of them installs on RHEL 8/9 and Ubuntu 22.04/24.04 as helpers
-    that cannot start.  A development or measurement wheel
-    (``WOOF_ALLOW_UNPINNED_WHEEL=1``, never published) is built, tagged with
-    the glibc its bytes need.
-    """
-
-    tag = _platform_tag(platform)
-    if tag == PLATFORM_TAGS[platform]:
-        return
-    (major, minor), artifact = _staged_glibc_floor()
-    if os.environ.get(_UNPINNED_OK_ENV) == "1":
-        print(f"setup.py: WARNING: woof/libexec/bridges/{artifact} needs glibc "
-              f"{major}.{minor}, newer than the {PLATFORM_TAGS[platform]} policy; this "
-              f"development wheel is tagged {tag}, so pip installs it only where it loads.",
-              file=sys.stderr)
-        return
-    raise SystemExit(
-        f"setup.py: REFUSED: woof/libexec/bridges/{artifact} needs glibc "
-        f"{major}.{minor}, newer than the {PLATFORM_TAGS[platform]} policy the "
-        "release promises: these bridges were built on a host, not in the pinned "
-        "manylinux_2_28 image, and on any host older than glibc "
-        f"{major}.{minor} every door that starts one fails with \"version "
-        f"`GLIBC_{major}.{minor}' not found\".  Build the Linux bridges with "
-        "tools/build_linux_release_bridges.py (the cut's native stage), stage "
-        "them, then build.")
 
 
 #: The packaged bridge pins document of the tree being built.  Read
@@ -245,205 +129,95 @@ def _refuse_unpinned_wheel() -> None:
         f"set {_UNPINNED_OK_ENV}=1.")
 
 
-def _refuse_staged_sdist() -> None:
-    """No source distribution is built while a platform's bytes are staged.
+#: ``woof/native_forwarders.py``, run by path: the build imports no woof.
+_FORWARDERS = runpy.run_path(str(_HERE / "woof" / "native_forwarders.py"))
 
-    The breakage this prevents was measured on the 2.5.0 candidate, on
-    Linux: ``tools/stage_wheel_bridges.py --platform linux-x86_64``
-    followed by a bare ``python -m build`` swept every staged native ELF
-    artifact into the SOURCE distribution -- the 18 the declaration
-    carried at that commit, 20 extra members under
-    ``gpuwm-2.5.0/woof/libexec/bridges/``, the tarball up from
-    95,236,252 B to 114,906,421 B, and Linux executables shipping as
-    source.  The published shape escaped only because
-    ``.github/workflows/publish.yml`` runs ``--clean`` immediately
-    before ``python -m build``; nothing made the wrong build fail.
 
-    ``MANIFEST.in`` prunes the directory, so the tarball's shape is
-    right however it is built.  That alone would be a quieter defect,
-    not a fix: ``python -m build`` builds its wheel FROM the sdist it
-    just wrote, so a pruned sdist yields a tree with nothing staged and
-    a ``py3-none-any`` wheel -- while the operator was staging for a
-    platform one, and the wheel says nothing about it.  So the sdist
-    step refuses instead, and names both ways out, because which is
-    right depends on which distribution is wanted.
+def _write_forwarders(package: Path, version: str) -> None:
+    """woof's old program folder in the build tree: the forwarders and nothing else.
 
-    There is deliberately no override.  Neither published shape needs
-    one: the pure pair cleans first, and the platform wheel is built
-    with ``--wheel``.
+    A build tree left by 3.0.19 still holds that release's programs there,
+    and packed they would run in place of recast-woof-rda's.
     """
 
-    platform = _staged_platform()
-    if platform is None:
-        return
-    raise SystemExit(
-        "setup.py: REFUSED: woof/libexec/bridges is staged with the "
-        f"{platform} artifacts, and an sdist built now carries them: a "
-        "SOURCE distribution shipping one platform's native binaries "
-        "(measured on the 2.5.0 candidate at +19,670,169 B, 20 extra "
-        "members, ELF executables inside gpuwm-<version>.tar.gz).\n"
-        "Pick the distribution you actually want:\n"
-        "  the pure pair, which is what publish.yml ships:\n"
-        "    python tools/stage_wheel_bridges.py --clean\n"
-        "    python -m build\n"
-        "  the platform wheel, which needs the staged bytes and no "
-        "sdist:\n"
-        "    python -m build --wheel\n"
-        "(`python -m build` builds its wheel from the sdist, so it can "
-        "never produce a platform wheel; that is why this is a refusal "
-        "and not a silent prune.)")
+    folder = package / _FORWARDERS["SUBDIR"]
+    folder.mkdir(parents=True, exist_ok=True)
+    files = _FORWARDERS["contents"](version)
+    for stale in folder.iterdir():
+        if stale.name not in files:
+            stale.unlink()
+    for name, data in files.items():
+        (folder / name).write_bytes(data)
+        (folder / name).chmod(0o755)
 
 
-def _staged_platform() -> str | None:
-    """The platform the staged artifacts are for, or None if none staged."""
+#: ``woof/own_folders.py``, run by path for its two names.
+_OWN = runpy.run_path(str(_HERE / "woof" / "own_folders.py"))
 
-    if not _MANIFEST.is_file():
-        return None
-    try:
-        manifest = json.loads(_MANIFEST.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        raise SystemExit(
-            f"{_MANIFEST} is unreadable ({error}); a staged bridge directory "
-            "with no manifest cannot be tagged, because nothing says which "
-            "platform its bytes are for.  Re-run tools/stage_wheel_bridges.py "
-            "or pass --clean to build the pure wheel.") from None
-    platform = manifest.get("platform")
-    if platform not in PLATFORM_TAGS:
-        raise SystemExit(
-            f"{_MANIFEST} names platform {platform!r}, which has no wheel tag "
-            f"in setup.py PLATFORM_TAGS; known: {sorted(PLATFORM_TAGS)}")
-    return platform
+#: What puts an install's own folders last on a fresh interpreter's path, so
+#: the documented ``python -m tools.X`` lines start (one line, a folder
+#: relative to the ``site-packages`` it lies in; ``site`` reads it).
+OWN_PATH_FILE = "woof-own.pth"
 
 
-class _BinaryDistribution(Distribution):
-    """Declares the distribution impure when it carries staged artifacts."""
+def own_folders_into_package(build_lib: Path) -> None:
+    """Move the built top-level folders into ``woof/_own`` and name them in a path file.
 
-    def has_ext_modules(self) -> bool:  # noqa: D102 - setuptools protocol
-        return _staged_platform() is not None
+    THE BREAKAGE THIS PREVENTS: ``tools``, ``tilestream``, ``configs`` and
+    ``mpas_cycle_bridge`` at the top of ``site-packages`` are also what
+    WOOF's wheel writes there.  Installing WOOF beside woof replaced
+    482 of woof's files, and uninstalling WOOF deleted 673 of them
+    (``woof/own_folders.py``).
 
-    def is_pure(self) -> bool:  # noqa: D102 - setuptools protocol
-        return _staged_platform() is None
-
-
-#: Unix mode the staged executables and shared libraries must carry
-#: inside the wheel.
-#:
-#: The regular-file type bit (``stat.S_IFREG``, 0o100000) is part of the
-#: constant, not decoration.  A zip's ``external_attr`` high half is a
-#: WHOLE ``st_mode``, type bits included, and pip's installer tests it as
-#: one -- ``pip._internal.utils.unpacking.zip_item_is_executable`` is
-#: ``mode and stat.S_ISREG(mode) and mode & 0o111`` -- so a bare 0o755
-#: fails ``S_ISREG`` and pip drops the execute bits it was asked to keep.
-#: Measured on the published 2.7.4 manylinux wheel: ``pip install`` wrote
-#: the bridge binaries 0644 and the first door to reach one refused by
-#: name with rc 2, while ``uv``, which does not apply that predicate,
-#: installed the same wheel 0775 and never showed it.
-#: ``tools/build_bridge_bundle.py`` already writes ``0o100755 << 16``,
-#: which is why the standalone bundles were unaffected and only the wheel
-#: carried the defect.  tests/test_wheel_bridge_staging.py holds both
-#: constants against pip's own predicate.
-_EXECUTABLE_MODE = 0o100755
-_DEFAULT_MODE = 0o100644
-
-#: Archive prefix of the staged artifacts, as it appears in the wheel.
-_STAGED_PREFIX = "woof/libexec/bridges/"
-
-#: Deflate level of the platform wheel's rewrite.  9 rather than zlib's
-#: default 6 is 0.77 MB on the Linux wheel, measured at 2.8.9, against
-#: the 100,000,000-byte per-file limit both platform wheels were over.
-_WHEEL_DEFLATE_LEVEL = 9
-
-
-def _force_executable_bits(wheel_path: Path) -> int:
-    """Stamp 0755 on every staged artifact inside a built wheel.
-
-    A wheel records each member's unix mode in the zip's
-    ``external_attr``, and ``bdist_wheel`` copies it from the file on
-    disk.  On Windows there is no executable bit to copy, so a
-    manylinux wheel cross-built there ships its binaries 0644 -- present,
-    correct, and unrunnable.  Measured, not theorised: installing that
-    wheel into a clean venv on a real Linux userland put all eleven
-    artifacts in place and then died with ``PermissionError: [Errno 13]
-    Permission denied`` on the first one executed.
-
-    Forcing it here rather than trusting the build host is deliberate.
-    The mode is a property of what the file IS -- a program -- not of
-    the machine that packed it, and a release must not depend on having
-    been assembled on a platform that happens to preserve it.
-
-    Rewrites the archive, which RECORD tolerates: RECORD hashes member
-    CONTENT, and no content changes.  The rewrite is also where the
-    platform wheel's deflate level is set (:data:`_WHEEL_DEFLATE_LEVEL`).
-    The level is given to ``writestr`` because a member written from a
-    ``ZipInfo`` ignores the level the archive was opened with.
+    ``docs/mpas-seam.md`` stays at the top, where published woof hex
+    releases read it, and a copy goes with the rest.
     """
 
-    import shutil
-    import tempfile
-    import zipfile
-
-    stamped = 0
-    with tempfile.TemporaryDirectory() as work:
-        rebuilt = Path(work) / wheel_path.name
-        with zipfile.ZipFile(wheel_path) as source:
-            # Level 9 keeps the platform wheel under the 100,000,000-byte per-file limit.
-            with zipfile.ZipFile(rebuilt, "w", zipfile.ZIP_DEFLATED,
-                                 compresslevel=_WHEEL_DEFLATE_LEVEL) as target:
-                for info in source.infolist():
-                    payload = source.read(info.filename)
-                    updated = zipfile.ZipInfo(info.filename, info.date_time)
-                    updated.compress_type = info.compress_type
-                    updated.external_attr = info.external_attr
-                    if (info.filename.startswith(_STAGED_PREFIX)
-                            and not info.filename.endswith("/")
-                            and not info.filename.endswith("BUNDLE.json")):
-                        updated.external_attr = (_EXECUTABLE_MODE << 16)
-                        stamped += 1
-                    elif not info.external_attr >> 16:
-                        updated.external_attr = (_DEFAULT_MODE << 16)
-                    target.writestr(updated, payload,
-                                    compresslevel=_WHEEL_DEFLATE_LEVEL)
-        shutil.move(str(rebuilt), str(wheel_path))
-    return stamped
+    own = build_lib / "woof" / _OWN["FOLDER"]
+    if own.exists():
+        shutil.rmtree(own)
+    own.mkdir(parents=True)
+    for name in _OWN["NAMES"]:
+        if (build_lib / name).is_dir():
+            shutil.move(str(build_lib / name), str(own / name))
+    seam = build_lib / "docs" / "mpas-seam.md"
+    if seam.is_file():
+        (own / "docs").mkdir()
+        shutil.copy2(seam, own / "docs" / seam.name)
+    (build_lib / OWN_PATH_FILE).write_text(f"woof/{_OWN['FOLDER']}\n", encoding="ascii")
 
 
-class _PlatformWheel(_BdistWheel):
-    """Tags the wheel ``py3-none-<platform>`` when artifacts are staged."""
+def _mark_forwarders_executable(wheel: Path) -> None:
+    """A wheel packed on Windows records no execute bit; pip installs what the wheel records.
 
-    def finalize_options(self) -> None:
-        platform = _staged_platform()
-        if platform is not None:
-            self.plat_name = _platform_tag(platform)
-            self.plat_name_supplied = True
-        super().finalize_options()
-        self.root_is_pure = platform is None
+    The regular-file bit belongs to the mode: pip ignores a mode without it
+    (``recast-woof-rda/setup.py``, ``_EXECUTABLE_MODE``).
+    """
 
-    def get_tag(self) -> tuple[str, str, str]:
-        python_tag, abi_tag, plat_tag = super().get_tag()
-        if _staged_platform() is None:
-            return python_tag, abi_tag, plat_tag
-        # Keep py3/none: these are subprocess binaries and ctypes cdylibs,
-        # not CPython extension modules.  See the module docstring.
-        return "py3", "none", plat_tag
+    prefix = f"woof/{_FORWARDERS['SUBDIR']}/"
+    packed = wheel.with_suffix(".whl.part")
+    with zipfile.ZipFile(wheel) as source, zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as target:
+        for info in source.infolist():
+            payload = source.read(info)
+            if info.filename.startswith(prefix):
+                info.external_attr = 0o100755 << 16
+            target.writestr(info, payload)
+    packed.replace(wheel)
+
+
+class _EngineWheel(_BdistWheel):
+    """The one wheel of the engine, for every platform."""
 
     def run(self) -> None:
         # Metadata and PEP 660 editable installs finalize bdist_wheel to
         # obtain tags; they do not build a distributable package.  Gate
         # the actual wheel build, before it copies any package bytes.
         _refuse_unpinned_wheel()
-        if _staged_platform() is not None:
-            _refuse_off_policy_wheel(_staged_platform())
         super().run()
-        if _staged_platform() is None:
-            return
-        for _command, _version, path in self.distribution.dist_files:
-            wheel_path = Path(path)
-            if wheel_path.suffix != ".whl":
-                continue
-            stamped = _force_executable_bits(wheel_path)
-            self.announce(
-                f"stamped 0{_EXECUTABLE_MODE & 0o7777:o} on {stamped} staged "
-                f"artifact(s) in {wheel_path.name}", level=2)
+        if os.name == "nt":
+            for _command, _version, path in self.distribution.dist_files:
+                if path.endswith(".whl"):
+                    _mark_forwarders_executable(Path(path))
 
     def write_wheelfile(self, wheelfile_base, *args, **kwargs):
         super().write_wheelfile(wheelfile_base, *args, **kwargs)
@@ -453,16 +227,6 @@ class _PlatformWheel(_BdistWheel):
 
 
 class _SourceDistribution(_Sdist):
-    """Refuses to pack a source distribution out of a staged tree."""
-
-    def finalize_options(self) -> None:
-        # Before a file list is built: every route that makes an sdist
-        # -- python -m build, pip install <tree> (via build_sdist),
-        # python setup.py sdist -- passes through this command's
-        # finalize_options; the wheel's pin gate guards its run method.
-        _refuse_staged_sdist()
-        super().finalize_options()
-
     def make_release_tree(self, base_dir, files):
         # The private files RELEASE-EXCLUDE.txt drops from the public tree
         # (see is_release_excluded below) stay out of a source archive too.
@@ -651,6 +415,11 @@ class _OperationalBuildPy(_BuildPy):
             return  # an editable install reads the checkout's plain files
         for relative, plain, packed in pack_wheel_xz_data(Path(self.build_lib)):
             self.announce(f"packed {relative} as xz: {plain:,} -> {packed:,} B", level=2)
+    def run(self) -> None:
+        super().run()
+        if not getattr(self, "editable_mode", False):
+            _write_forwarders(Path(self.build_lib) / "woof", self.distribution.get_version())
+            own_folders_into_package(Path(self.build_lib))
 
     def find_package_modules(self, package, package_dir):  # noqa: D102
         return [row for row in super().find_package_modules(package, package_dir)
@@ -672,6 +441,5 @@ class _OperationalBuildPy(_BuildPy):
             self.manifest_files = manifest
 
 
-setup(distclass=_BinaryDistribution,
-      cmdclass={"bdist_wheel": _PlatformWheel, "sdist": _SourceDistribution,
+setup(cmdclass={"bdist_wheel": _EngineWheel, "sdist": _SourceDistribution,
                 "build_py": _OperationalBuildPy})

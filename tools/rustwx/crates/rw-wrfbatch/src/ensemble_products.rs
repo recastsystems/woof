@@ -8,14 +8,20 @@ use std::{path::{Path, PathBuf}, time::Instant, io::{BufWriter, Write}};
 use netcrust::File;
 use rayon::prelude::*;
 use rustwx_core::GridProjection;
+use rustwx_products::viewer::{StoreVariableStyle, UnitConvert};
 use rustwx_render::{ContourLayer, LegendControls, LegendMode, LevelDensity, RenderDensity, advisory};
-use crate::{panel::{PanelRequest, layout_path, render_panel_with_rgba, safe_component}, scales};
+use crate::{ensemble_look::{Reach, limit_words, member_lines_words, paintball_areas, quiet_note, spread_look, value_legend},
+            panel::{PanelRequest, layout_path, render_panel_chance, render_panel_keyed, render_panel_values, safe_component},
+            scales};
 
-pub const ABI: &str = "gpuwm-rw-wrfbatch-resident-ensemble-v2\tCDF5\tmean\tspread\tmin\tmax\tprobability\tpaintball\tpostage\tfraction\ttyped-diagnostic\ts2s-window\tglobal-ensemble-projection\tnmep\tlpmm\tpercentile\tRENDERED\tFAILED";
+pub const ABI: &str = "gpuwm-rw-wrfbatch-resident-ensemble-v2\tCDF5\tmean\tspread\tmin\tmax\tprobability\tpaintball\tpostage\tfraction\ttyped-diagnostic\ts2s-window\tglobal-ensemble-projection\tnmep\tnmep-cpu\tlpmm\tpercentile\tRENDERED\tFAILED";
 const CONTRACT: &str = "gpuwm-resident-ensemble-products.v1";
 /// The byte marker a site worker finds inside a built rw_wrfbatch to know it draws and reduces ensemble percentiles
 /// (the `percentile` token of [`ABI`] says the same to a caller that runs it). Kept by its use in `try_cli`.
 pub const PERCENTILE_MARKER: &str = "gpuwm.ensemble-percentile.v1";
+/// What `<field>_members` says it is (`ensemble_product`) when it is there for the members' lines and no stamps were
+/// asked for.
+const SPAGHETTI_SOURCE: &str = "spaghetti_source";
 
 fn attr(file: &File, name: &str) -> Result<String, String> {
     file.attribute(name).and_then(|v| v.as_string().map(str::to_string))
@@ -51,7 +57,7 @@ fn s2s_scale(field: &str, kind: &str) -> Option<rustwx_render::ColorScale> {
         "mslp" => (960.0, 1040.0, 20.0, 15.0),
         _ => return None,
     };
-    if kind == "spread" { return Some(scales::spread_scale(spread)); }
+    if kind == "spread" { return Some(scales::spread_ladder(spread, spread / 10.0)); }
     if anomaly {
         use rustwx_render::difference::{difference_scale, DifferenceTable};
         return Some(rustwx_render::ColorScale::Discrete(difference_scale(DifferenceTable::builtin(), delta)));
@@ -66,7 +72,94 @@ fn s2s_scale(field: &str, kind: &str) -> Option<rustwx_render::ColorScale> {
 }
 
 
-/// The bar every non-amount ensemble map keeps.
+/// How one map's values are drawn: the colours, the bar beside the map and the step of the bar's numbers (`None`: the
+/// renderer's own round step).
+#[derive(Clone)]
+struct Look { scale: rustwx_render::ColorScale, legend: LegendControls, tick: Option<f64> }
+
+/// One stored plane as its map draws it: the turn into the map's units, those units, and its look.
+struct Drawn { convert: UnitConvert, units: String, look: Look }
+
+/// A map of the values of `field` (stored in `units`) themselves: the mean, minimum, maximum, matched mean, percentile
+/// and each member's stamp. The single run's classes, units and bar wherever a single run draws the field. `seasonal`
+/// marks the window means of a seasonal run, which have ladders of their own.
+///
+/// THE BREAKAGE THIS CLOSES (science check, 23 Dec 2026): the freezing rain rate was drawn on the spread ramp, 0 to
+/// 10 mm/h with nothing left clear, so a map with no freezing rain was black and 0.5 mm/h, which is most freezing rain,
+/// was the same black. It takes the ice amounts' classes, in inches or millimetres an hour, clear under the first.
+fn value_map(field: &str, units: &str, seasonal: bool, style: Option<&StoreVariableStyle>) -> Drawn {
+    let smooth = value_legend(None);
+    if let Some(amount) = winter_amount_presentation(field) {
+        return Drawn { convert: amount.convert, units: amount.display_units,
+                       look: Look { scale: amount.scale, legend: amount.legend, tick: None } };
+    }
+    let rate = field == "freezing_rain_rate" && !seasonal;
+    if is_ice(field) || rate {
+        let (convert, mut shown) = ice_units();
+        if rate { shown.push_str("/h"); }
+        return Drawn { convert, units: shown, look: Look { scale: ice_scale(), legend: ice_legend(), tick: None } };
+    }
+    if seasonal || matches!(field, "mslp" | "z500") {
+        if let Some(scale) = s2s_scale(field, "mean") {
+            let legend = if field.ends_with("_anomaly") { STEPPED } else { smooth };
+            return Drawn { convert: UnitConvert::None, units: units.to_string(), look: Look { scale, legend, tick: None } };
+        }
+    }
+    if let Some(style) = style {
+        return Drawn { convert: style.convert, units: style.display_units.clone(),
+                       look: Look { scale: style.scale.clone(), legend: value_legend(Some(style)), tick: None } };
+    }
+    let (scale, legend) = if is_ptype(field) || units == "1" { (scales::probability_scale(), scales::FLAT_STEPS) }
+        else { (scales::spread_scale(depth_top(field).unwrap_or(100.0)), smooth) };
+    let shown = if is_ptype(field) { "fraction" } else { units };
+    Drawn { convert: UnitConvert::None, units: shown.to_string(), look: Look { scale, legend, tick: None } }
+}
+
+/// The look of a sea-level pressure map that holds a pressure under the bar's lower end (960 hPa): the bar goes on down,
+/// 40 hPa at a time and at most to 840 hPa. Every other map keeps its look.
+///
+/// THE BREAKAGE THIS PREVENTS (24 Dec 2026, a typhoon of 932 hPa in three GFS members): everything under 960 hPa, an
+/// eighth of the map, was one black disc, and the depth of the storm could not be read.
+fn down_to_the_lowest_pressure(mut look: Look, field: &str, seasonal: bool, values: &[f32]) -> Look {
+    if field != "mslp" || seasonal { return look; }
+    let lowest = values.iter().copied().filter(|v| v.is_finite()).fold(f32::INFINITY, f32::min) as f64;
+    if let rustwx_render::ColorScale::Discrete(ref mut ladder) = look.scale {
+        if let (Some(&low), Some(&high)) = (ladder.levels.first(), ladder.levels.last()) {
+            if lowest < low {
+                let longer = 1.0 + 40.0 * ((low - lowest) / 40.0).ceil().min(3.0) / (high - low);
+                for level in &mut ladder.levels { *level = high - (high - *level) * longer; }
+            }
+        }
+    }
+    look
+}
+
+/// The map of the spread of `field`: the spread turned into the mean map's units (`f32`: the factor), those units, and
+/// its look. A spread of an amount is an amount and wears the amount's own classes; every other spread wears a ladder
+/// of its own ([`spread_look`]).
+fn spread_map(field: &str, units: &str, seasonal: bool, style: Option<&StoreVariableStyle>) -> (f32, String, Look) {
+    if winter_amount_presentation(field).is_some() || (field == "freezing_rain_rate" && !seasonal)
+        || (spread_as_amount(field) && style.is_some()) {
+        // Amounts turn by a factor alone, so a spread turns as a value does.
+        let drawn = value_map(field, units, seasonal, style);
+        return (drawn.convert.apply(1.0), drawn.units, drawn.look);
+    }
+    if is_ice(field) {
+        let (convert, shown) = ice_units();
+        let top = if metric_maps() { 12.5 } else { 0.5 };
+        return (convert.apply(1.0), shown,
+                Look { scale: scales::spread_ladder(top, top / 10.0), legend: scales::FLAT_STEPS, tick: Some(top / 5.0) });
+    }
+    if seasonal {
+        if let Some(scale) = s2s_scale(field, "spread") {
+            return (1.0, units.to_string(), Look { scale, legend: scales::FLAT_STEPS, tick: None });
+        }
+    }
+    let look = spread_look(field, units, style);
+    (look.factor, look.units, Look { scale: look.scale, legend: scales::FLAT_STEPS, tick: Some(look.tick) })
+}
+
+/// The bar of a seasonal anomaly: bands on either side of a neutral one.
 const STEPPED: LegendControls = LegendControls { density: LevelDensity { multiplier: 1, min_source_level_count: usize::MAX }, mode: LegendMode::Stepped };
 
 fn is_ice(field: &str) -> bool {
@@ -87,24 +180,43 @@ fn is_liquid_by_type(field: &str) -> bool {
     matches!(field, "snow_liquid_total" | "ice_pellets_total" | "rain_liquid_total" | "freezing_rain_total")
 }
 /// The winter amounts this ensemble change added (snowfall since the start at 10:1, Kuchera, NBM ratio and model
-/// snow, snow depth, snow, sleet and rain liquid): drawn at whole hours of valid time, not at every saved frame.
+/// snow, snow depth, snow, sleet and rain liquid): drawn at whole hours of the run ([`on_the_hour`]), not at every saved
+/// frame.
 /// THE BREAKAGE THIS PREVENTS (winter products check r1, 24 Nov 2026): drawn at all four 15-minute frames of an hour they
 /// were about 1,900 of the run's 4,800 maps (HRRR 3 Feb 2022 06Z, 2 members, 3 h, against 2,913 before) and the
 /// product stage took 74% longer; a total since the start read at a quarter past the hour says nothing the hour's
 /// does not. The type chances (instantaneous) and freezing rain (drawn every frame before this change) keep every
-/// frame. A Regional ensemble starts on the hour, so its last frame is on the hour too.
+/// frame.
 fn is_hourly_winter_amount(field: &str) -> bool {
     is_snow_depth(field) || matches!(field, "snow_liquid_total" | "ice_pellets_total" | "rain_liquid_total")
+}
+/// Whether a frame is a whole number of hours after the totals' start (`totals_since`); on the clock's hour when the
+/// file names no start. A time that is not a stamp ("week 3") counts as one.
+/// THE BREAKAGE THIS PREVENTS (23 Dec 2026): a run from 21:30 has its hours at 22:30 and 23:30, and by the clock's hour
+/// no winter amount of it was ever drawn.
+fn on_the_hour(valid: &str, since: Option<&str>) -> bool {
+    let minutes = |text: &str| Stamp::read(text).map(|stamp| stamp.minutes);
+    minutes(valid).is_none_or(|now| (now - since.and_then(minutes).unwrap_or(0)).rem_euclid(60) == 0)
 }
 /// A member's precipitation type at the valid time (0/1): its mean is the chance.
 fn is_ptype(field: &str) -> bool {
     matches!(field, "ptype_snow" | "ptype_ice_pellets" | "ptype_freezing_rain" | "ptype_rain")
 }
 /// The ice ladder (0.01-2 in): the single run's sleet and freezing-rain recipe's colours (RenderStyle::WeatherIceLiquid,
-/// one definition in rustwx-products), for the FRAM ice maps too.
-fn ice_scale() -> rustwx_render::ColorScale {
+/// one definition in rustwx-products), for the FRAM ice maps and the freezing rain rate too.
+pub(crate) fn ice_scale() -> rustwx_render::ColorScale {
     rustwx_products::direct::amount_presentation("freezing_rain_accumulation")
         .expect("the freezing-rain recipe is an amount drawn by class").scale
+}
+
+/// [`ice_scale`]'s bar: one listed colour a class, a number at each class break.
+fn ice_legend() -> LegendControls {
+    LegendControls { density: LevelDensity::default(), mode: LegendMode::Thresholds }
+}
+
+/// The turn of stored ice (mm) into the maps' unit, and that unit.
+fn ice_units() -> (UnitConvert, String) {
+    if metric_maps() { (UnitConvert::None, "mm".into()) } else { (UnitConvert::MmToInches, "in".into()) }
 }
 
 /// The single run's amount recipe each ensemble winter amount is drawn as (both ensemble routes: the ArWen collector's
@@ -135,22 +247,26 @@ pub fn winter_amount_recipe(field: &str) -> Option<&'static str> {
 pub fn winter_amount_presentation(field: &str) -> Option<rustwx_products::direct::AmountPresentation> {
     rustwx_products::direct::amount_presentation(winter_amount_recipe(field)?)
 }
+/// Whether the maps being drawn are metric (rustwx_products::plot_design::UnitSystem).
+fn metric_maps() -> bool {
+    use rustwx_products::plot_design::{UnitSystem, active_unit_system};
+    active_unit_system() == UnitSystem::Metric
+}
+
+/// The two units an ensemble's map of `field` (stored in `units`) is drawn in, for a theme's colour steps
+/// (rustwx_products::plot_design::name_unit_pair). A plane drawn as stored shows neither and takes none.
+pub fn drawn_unit_pair(field: &str, units: &str) -> Option<rustwx_render::map_units::UnitPair> {
+    rustwx_products::plot_design::unit_pair_drawn(||
+        Some(value_map(field, units, false, field_style(field, units).as_ref()).units))
+}
+
+/// A limit of `field` (stored in `units`) as its chance, paintball and spaghetti titles write it, in the units of the
+/// field's own maps: (number, units) ([`limit_words`]).
 fn threshold_display(field: &str, threshold: f64, units: &str) -> (String, String) {
-    if is_ice(field) { return (format!("{:.2}", threshold / 25.4), "in".into()); }
-    if is_snow_depth(field) { return (format!("{}", ((threshold / 25.4) * 10.0).round() / 10.0), "in".into()); }
-    if is_liquid_by_type(field) && field != "freezing_rain_total" {
-        return (format!("{}", ((threshold / 25.4) * 100.0).round() / 100.0), "in".into());
-    }
-    if field == "temperature2_below_freezing" {
-        return (format!("{:.2}", if (threshold - 273.15).abs() < 0.0001 { 0.0 } else { threshold - 273.15 }), "C".into());
-    }
-    if field == "temperature2_cold" {
-        return (format!("{:.1}", threshold - 273.15), "C".into());
-    }
-    // In the spelling the header prints units in (data/units.json): "15 m/s", "75 m²/s²", "1 mm/h".
-    // THE BREAKAGE THIS CLOSES (3.0.18 header lane, 17 Dec 2026): a probability title printed the lane's spelling,
-    // "Probability of wind gust >= 15 m s-1", "... freezing rain rate >= 1 mm h-1", beside maps that print m/s.
-    (format!("{}", threshold as f32), rustwx_render::chrome_plan::display_units(units))
+    let map = value_map(field, units, false, field_style(field, units).as_ref());
+    let (number, shown) = limit_words(threshold, units, Some((map.convert, map.units.as_str())));
+    // A number without a unit (a parameter, a type flag) is stored in units of "1", which is no word of a title.
+    (number, if units == "1" { String::new() } else { shown })
 }
 
 /// The word a map title uses for an ensemble statistic. "pmm" is a code, not a word a reader knows (an
@@ -180,27 +296,18 @@ fn is_rain_amount(field: &str) -> bool {
     is_rain_total(field) || rain_window_hours(field).is_some()
 }
 
-/// The paintball's member key: each member's label in its own colour, stacked down the map's east edge, on top of the
-/// call's own `--overlays`. THE BREAKAGE THIS CLOSES (an ensemble map review, 11 Dec 2026): a paintball drew one
-/// colour per member with nothing to say which member a colour was.
 /// Cloud layer depth across 0 to -20 C (m): top of its ramp.
 const DEPTH_TOP_THICK_LAYER: f64 = 8000.0;
 
-/// The top of a spread map's ramp, in the field's stored units, sized to the spreads an event reaches (a 48 h heavy-rain
-/// ensemble at 19 Nov 12Z: wind and shear spreads 1-6 m s-1 sat in the bottom tenth of a 0-50 ramp).
-fn spread_top(field: &str, units: &str) -> f64 {
-    if units == "1" { return 1.0; }
-    match field {
-        "temperature2" | "temperature2_below_freezing" | "temperature2_cold" | "dewpoint2" => 3.0,
-        "humidity2" => 40.0, "refl" => 30.0, "uh" => 150.0, "uh01" | "uh02" | "uh03" => 75.0,
-        "wind10" | "gust" | "wind10_max" | "wind49m" | "wind61m" | "wind139m" | "shear_10_15km" => 10.0,
-        other => depth_top(other).map_or(50.0, |top| top / 2.0),
-    }
-}
-
 /// Fields whose spread is drawn as an amount on the field's own classes.
 fn spread_as_amount(field: &str) -> bool {
-    is_rain_amount(field) || field == "ltg3"
+    is_rain_amount(field) || is_lightning_threat(field)
+}
+
+/// McCaul et al. (2009) lightning threat, each of its three forms: LTG1 from the graupel flux at -15 C, LTG2 from the
+/// column's ice, LTG3 from both (flashes km-2 5min-1). The storm-scale lightning door reads all three from every member.
+fn is_lightning_threat(field: &str) -> bool {
+    matches!(field, "ltg1" | "ltg2" | "ltg3")
 }
 
 /// A depth field with no production palette: a ramp to its own top (m), not the generic 0-100.
@@ -211,52 +318,9 @@ fn depth_top(field: &str) -> Option<f64> {
     }
 }
 
-/// Contrast of a key label's text on the light map (WCAG AAA for small text): the key is small bold type.
-const KEY_TEXT_CONTRAST: f32 = 7.0;
-/// Contrast of a member's paintball line on the light map (WCAG non-text contrast).
-const PAINTBALL_LINE_CONTRAST: f32 = 3.0;
-
-fn hex_rgb(hex: &str) -> [f32; 3] {
-    let h = hex.trim_start_matches('#');
-    let parse = |i: usize| u8::from_str_radix(h.get(i..i + 2).unwrap_or("00"), 16).unwrap_or(0) as f32;
-    [parse(0), parse(2), parse(4)]
-}
-
-/// WCAG contrast ratio of an sRGB colour (0-255 channels) on white.
-fn contrast_on_white(rgb: [f32; 3]) -> f32 {
-    let linear = |c: f32| { let c = c / 255.0; if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } };
-    let luminance = 0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2]);
-    1.05 / (luminance + 0.05)
-}
-
-/// `hex` scaled toward black, keeping its hue, until it reaches `ratio`:1 contrast on white; a colour already there
-/// is returned as given.
-fn darkened_to_contrast(hex: &str, ratio: f32) -> String {
-    let rgb = hex_rgb(hex);
-    if contrast_on_white(rgb) >= ratio { return hex.to_string(); }
-    let scaled = |k: f32| rgb.map(|c| (c * k).floor());
-    let (mut lo, mut hi) = (0.0f32, 1.0f32);
-    for _ in 0..32 {
-        let mid = 0.5 * (lo + hi);
-        if contrast_on_white(scaled(mid)) >= ratio { lo = mid } else { hi = mid }
-    }
-    let [r, g, b] = scaled(lo);
-    format!("#{:02x}{:02x}{:02x}", r as u8, g as u8, b as u8)
-}
-
-/// A key label's text colour: the member's paintball colour, darkened until the small bold label reads at 7:1 on
-/// the light map, keeping its hue. THE BREAKAGE THIS CLOSES (a storm-scale-8 pooled paintball, 11 Dec 2026): the
-/// pale palette colours were darkened only to a gamma-weighted luminance of 0.45, so "Member 1" (light blue
-/// #aec7e8) drew a pale grey-blue at about 4.8:1 that read as washed out on the light ocean.
-fn key_text_color(hex: &str) -> String {
-    darkened_to_contrast(hex, KEY_TEXT_CONTRAST)
-}
-
-/// The paintball line colour of the member at `position` (0-based): its palette colour, darkened until the line
-/// shows at 3:1 on the light map. The palette's pale twins (members 1, 3, 5, ...: light blue, light orange, light
-/// green) drew at 1.4-2.1:1, and member 1's light-blue outlines all but vanished on the light-blue ocean.
-fn paintball_line_color(position: usize) -> String {
-    darkened_to_contrast(rustwx_ensemble::member_color(position as u32 + 1), PAINTBALL_LINE_CONTRAST)
+/// The line colour of each member on a paintball or spaghetti map, by its number in the run (from 1).
+fn member_line_color(number: usize) -> rustwx_render::Color {
+    crate::annotate::parse_color(rustwx_ensemble::member_color(number as u32))
 }
 
 /// A point exceedance probability map's title, values, units, scale and colour-bar step: plain words and percent, as
@@ -269,6 +333,32 @@ fn point_probability_plane(field: &str, relation: &str, threshold: &str, units: 
     point_probability_plane_words(field, field_title(field), relation, threshold, units, fractions)
 }
 
+/// The note of a chance map that is 0 % at every point that has a chance: no member reaches the amount anywhere. `None`
+/// when any point has a chance above zero or none has one at all (that map keeps the renderer's own note); a set whose
+/// members do not cover the map alike says where it looked. THE BREAKAGE THIS CLOSES (a 3.0.20 ensemble gate, 21 Dec 2026): the probability of
+/// 500 hPa height >= 5880 m on a day no member reached it read "No values to plot", as if the field had failed.
+pub fn zero_probability_note(fractions: &[f32], members: usize, words: &str, relation: &str, threshold: &str, units: &str)
+    -> Option<String> {
+    let mut with_a_chance = fractions.iter().filter(|value| value.is_finite()).peekable();
+    if with_a_chance.peek().is_none() || !with_a_chance.all(|value| *value == 0.0) {
+        return None;
+    }
+    let place = if fractions.iter().all(|value| value.is_finite()) { "everywhere" }
+        else { "wherever all members have a value" };
+    let units = if units.is_empty() || units == "1" { String::new() } else { format!(" {units}") };
+    let who = if members == 1 { "not in the member".to_string() } else { format!("in none of the {members} members") };
+    let amount = if threshold.is_empty() { String::new() } else { format!(" {relation} {threshold}{units}") };
+    Some(format!("0 % {place}: {words}{amount}, {who}"))
+}
+
+/// [`zero_probability_note`] of `field`: a yes/no kind of precipitation has no amount a reader knows ("snow at the valid
+/// time >= 0.5"), so its note names none.
+fn no_chance_note(field: &str, fractions: &[f32], members: usize, words: &str, relation: &str, threshold: &str,
+                  units: &str) -> Option<String> {
+    let (relation, threshold, units) = if is_ptype(field) { ("", "", "") } else { (relation, threshold, units) };
+    zero_probability_note(fractions, members, words, relation, threshold, units)
+}
+
 /// [`point_probability_plane`] with the field's words given (a total names its period: [`field_words`]).
 fn point_probability_plane_words(field: &str, words: &str, relation: &str, threshold: &str, units: &str,
                                  fractions: &[f32]) -> (String, Vec<f32>, String, rustwx_render::ColorScale, f64) {
@@ -279,18 +369,21 @@ fn point_probability_plane_words(field: &str, words: &str, relation: &str, thres
     (title, fractions.iter().map(|v| v * 100.0).collect(), "%".into(), scales::probability_percent_scale(), 10.0)
 }
 
-/// The member key of a paintball or spaghetti map: each member's label, in the order of its lines, in its key text
-/// colour. The renderer draws it in the colour bar's slot beside the map (rustwx_render::line_key), so it never covers
+/// The member key of a paintball or spaghetti map: each member's label after a piece of its line, in the order of the
+/// members. The renderer draws it in the colour bar's slot beside the map (rustwx_render::line_key), so it never covers
 /// the map and the map keeps the control map's box and georef.
 ///
 /// THE BREAKAGE THIS CLOSES (a 10-member HRRR ensemble, 14 Dec 2026): the key was drawn as map
 /// labels at grid points near the domain's north-east corner. Once the maps showed the whole domain on the control
 /// map's canvas (d01 968 x 796, map box 854 x 704 at (16, 76); d02 978 x 786, 864 x 694), "Member 1" to "Member 10"
 /// sat inside the frame at its top right, over the members' outlines, beside an empty legend column.
-fn paintball_key(labels: &[String]) -> Vec<rustwx_render::LineKeyEntry> {
-    labels.iter().enumerate().map(|(k, label)| rustwx_render::LineKeyEntry {
+///
+/// THE BREAKAGE THIS CLOSES (science check, 23 Dec 2026): the key was names alone, each darkened until small type read
+/// on the light page and so no longer in its line's colour: of 10 names 5 were nearer to another member's line.
+fn paintball_key(labels: &[String], numbers: &[usize]) -> Vec<rustwx_render::LineKeyEntry> {
+    labels.iter().zip(numbers).map(|(label, &number)| rustwx_render::LineKeyEntry {
         label: label.clone(),
-        color: crate::annotate::parse_color(&key_text_color(rustwx_ensemble::member_color(k as u32 + 1))),
+        color: member_line_color(number),
     }).collect()
 }
 
@@ -317,13 +410,13 @@ fn field_title(field: &str) -> &str {
         "rain_liquid_total" => "rain since the start (not freezing)",
         "ptype_snow" => "snow at the valid time", "ptype_ice_pellets" => "sleet at the valid time",
         "ptype_freezing_rain" => "freezing rain at the valid time", "ptype_rain" => "rain at the valid time",
-        "ice_accretion" => "saved-frame FRAM radial ice",
-        "ice_accretion_horizontal" => "saved-frame FRAM horizontal ice", "dewpoint2" => "2 m dewpoint",
+        "ice_accretion" => "radial ice since the start",
+        "ice_accretion_horizontal" => "ice on flat surfaces since the start", "dewpoint2" => "2 m dewpoint",
         "refl" => "composite reflectivity", "uh" => "2-5 km updraft helicity",
         "uh01" => "0-1 km updraft helicity", "uh02" => "0-2 km updraft helicity",
         "uh03" => "0-3 km updraft helicity",
         "humidity2" => "2 m relative humidity",
-        "z500" => "500 hPa geopotential height", "mslp" => "mean sea level pressure",
+        "z500" => "500 hPa geopotential height", "mslp" => "sea level pressure",
         "precipitation_rate" => "precipitation rate",
         "temperature2_anomaly" => "2 m temperature anomaly",
         "z500_anomaly" => "500 hPa geopotential height anomaly",
@@ -333,6 +426,11 @@ fn field_title(field: &str) -> &str {
         "qpf_24h" => "24 h precipitation", "qpf_48h" => "48 h precipitation",
         // A code is never a word on a map: the probability and mean titles read "ltg3" before (11 Dec 2026).
         "ltg3" => "lightning threat", "flash_rate" => "model flash rate",
+        "sbcape" => "surface-based CAPE", "mlcape" => "mixed-layer CAPE", "mucape" => "most-unstable CAPE",
+        "srh_0_1km" => "0-1 km storm-relative helicity", "srh_0_3km" => "0-3 km storm-relative helicity",
+        "shear_0_6km" => "0-6 km wind shear", "stp_fixed" => "significant tornado parameter (fixed layer)",
+        "hail" => "HAILCAST maximum hail diameter",
+        "ltg1" => "lightning threat from graupel flux", "ltg2" => "lightning threat from column ice",
         "cu_top_t" => "convective cloud-top temperature",
         "thick_layer" => "cloud layer depth across 0 to -20 C",
         "wind49m" => "49 m wind speed", "wind61m" => "61 m wind speed", "wind139m" => "139 m wind speed",
@@ -358,7 +456,7 @@ fn contour_title_words(contour_product: &str, field: &str, words: &str, relation
     } else {
         // A title starts with a capital and names its form like the type flags' (an ensemble map review,
         // 11 Dec 2026: "paintball composite reflectivity >= 40 dBZ" read as a fragment).
-        format!("{form}: {words} {relation} {threshold} {units}")
+        format!("{form}: {words} {relation} {threshold} {units}").trim_end().to_string()
     }
 }
 
@@ -386,7 +484,7 @@ fn field_style(field: &str, units: &str) -> Option<rustwx_products::viewer::Stor
         // (about 20 km) drew numbers in metres on a 0-100 bar.
         "visibility" => S::surface(F::Visibility),
         "refl" => S::entire_atmosphere(F::CompositeReflectivity),
-        "temperature2" | "temperature2_below_freezing" => S::height_agl(F::Temperature, 2),
+        "temperature2" | "temperature2_below_freezing" | "temperature2_cold" => S::height_agl(F::Temperature, 2),
         "dewpoint2" => S::height_agl(F::Dewpoint, 2),
         "humidity2" => S::height_agl(F::RelativeHumidity, 2),
         "wind10" => S::height_agl(F::WindSpeed, 10),
@@ -397,7 +495,8 @@ fn field_style(field: &str, units: &str) -> Option<rustwx_products::viewer::Stor
         "snow_10to1_total" | "snow_kuchera_total" | "snow_nbm_total" | "snow_model_total" | "snow_depth"
         | "snow_10to1_24h" | "snow_kuchera_24h" | "snow_nbm_24h" | "snow_model_24h" | "snow_depth_change" => return snowfall_style(units),
         "ptype_snow" | "ptype_ice_pellets" | "ptype_freezing_rain" | "ptype_rain" => return None,
-        "ltg3" => return lightning_threat_style(units),
+        "ltg1" | "ltg2" | "ltg3" => return lightning_threat_style(field, units),
+        "hail" => return hail_style(units),
         "uh" => S::height_layer_agl(F::UpdraftHelicity, 2000, 5000),
         "uh01" => S::height_layer_agl(F::UpdraftHelicity, 0, 1000),
         "uh02" => S::height_layer_agl(F::UpdraftHelicity, 0, 2000),
@@ -425,13 +524,19 @@ fn field_style(field: &str, units: &str) -> Option<rustwx_products::viewer::Stor
     })
 }
 
-/// The McCaul lightning threat (flashes km-2 5min-1): the single run's lightning_threat_3 recipe colours
+/// The McCaul lightning threat (flashes km-2 5min-1): the single run's lightning_threat_1/2/3 recipe colours
 /// (RenderStyle::WeatherLightningThreat, 0.001 to 20 on a threshold bar), so an ensemble and a member's lightning map
 /// read alike. THE BREAKAGE THIS CLOSES (an ensemble map review, 11 Dec 2026): the ensemble mean drew on the generic
-/// 0-100 ramp, values of 0.01-1 in its first band, a black map.
-fn lightning_threat_style(units: &str) -> Option<rustwx_products::viewer::StoreVariableStyle> {
+/// 0-100 ramp, values of 0.01-1 in its first band, a black map. LTG1 and LTG2 took that ramp until 18 Dec 2026: the
+/// storm-scale lightning set read them from every member and logged them, but drew only LTG3.
+fn lightning_threat_style(field: &str, units: &str) -> Option<rustwx_products::viewer::StoreVariableStyle> {
     use rustwx_core::{CanonicalField as F, FieldSelector as S};
-    let recipe = rustwx_models::plot_recipe("lightning_threat_3")?;
+    let (slug, canonical) = match field {
+        "ltg1" => ("lightning_threat_1", F::LightningThreat1),
+        "ltg2" => ("lightning_threat_2", F::LightningThreat2),
+        _ => ("lightning_threat_3", F::LightningThreat3),
+    };
+    let recipe = rustwx_models::plot_recipe(slug)?;
     let base = rustwx_products::viewer::operational_style_for_store_variable(
         "rain_total", &serde_json::to_value(S::surface(F::TotalPrecipitation)).ok()?, "mm",
         rustwx_core::ModelId::WrfGdex)?;
@@ -439,10 +544,17 @@ fn lightning_threat_style(units: &str) -> Option<rustwx_products::viewer::StoreV
         title: recipe.title.to_string(),
         display_units: units.to_string(),
         convert: rustwx_products::viewer::UnitConvert::None,
-        scale: rustwx_products::plot_design::operational_fill_scale_for_recipe(recipe, S::surface(F::LightningThreat3)),
+        scale: rustwx_products::plot_design::operational_fill_scale_for_recipe(recipe, S::surface(canonical)),
         empty_note: None,
         ..base
     })
+}
+
+/// HAILCAST's largest hail (mm): the single run's hail_max_hailcast recipe colours, from 5 mm to 8 in.
+fn hail_style(units: &str) -> Option<rustwx_products::viewer::StoreVariableStyle> {
+    use rustwx_core::{CanonicalField as F, FieldSelector as S};
+    rustwx_products::viewer::operational_style_for_store_variable("hail_max_hailcast",
+        &serde_json::to_value(S::surface(F::HailcastMax)).ok()?, units, rustwx_core::ModelId::WrfGdex)
 }
 
 /// A snow depth in mm of snow, drawn in inches on the single run's snowfall colours: the 10:1 snowfall product's own
@@ -525,36 +637,71 @@ fn validate_probability(values: &[f32], counts: &[f32], members: usize) -> Resul
 
 /// The subtitle row of a full-size ensemble map: the roster and the valid
 /// time on the left, the source label on the right.
-fn roster_subtitles(members: usize, valid: &str, source: &str) -> (String, String) {
+/// `gaps` marks a map some of whose members have no value in places, so that a statistic of the whole set has none
+/// there.
+///
+/// THE BREAKAGE THIS CLOSES (science check, 23 Dec 2026): a set of members that do not cover the map alike was blank
+/// over 60 % of it, with nothing to say that the blank was no forecast and not a quiet one.
+fn subtitles_of(roster: &str, members: usize, gaps: bool, valid: &str, source: &str) -> (String, String) {
     // One plane is a deterministic field (a single run or an observation),
     // not an ensemble of one: no roster to name.
     let valid = valid_text(valid);
     if members == 1 {
         return (format!("Valid {valid}"), format!("source: {source}"));
     }
-    (format!("{} | Valid {valid}", roster_words(members)), format!("source: {source}"))
+    let place = if gaps { ", drawn where all have a value" } else { "" };
+    (format!("{roster}{place} | Valid {valid}"), format!("source: {source}"))
 }
 
-/// [`valid_text`] without its weekday ("8 Dec 01Z"), for a line that has no room for it.
-fn valid_text_short(valid: &str) -> String {
-    let full = valid_text(valid);
-    if full == valid {
-        return full;
+/// The edge of the area where every member has a value, as a thin grey line, from the count of members with a value at
+/// each cell. `None` when they all have one everywhere, or when the gaps are scattered through the map (a field that
+/// is missing here and there, such as a cloud top where there is no cloud), where a line round each would hide the map.
+fn coverage_rim(counts: &[f32], members: usize, ny: usize, nx: usize) -> Option<ContourLayer> {
+    let whole = |cell: usize| counts[cell] == members as f32;
+    let mut sides = 0usize;
+    for j in 0..ny {
+        for i in 0..nx {
+            let cell = j * nx + i;
+            sides += usize::from(i + 1 < nx && whole(cell) != whole(cell + 1));
+            sides += usize::from(j + 1 < ny && whole(cell) != whole(cell + nx));
+        }
     }
-    full.split_once(' ').map_or(full.clone(), |(_, rest)| rest.to_string())
+    // One outline without bays has at most as many cell sides as the map's own edge.
+    if sides == 0 || sides > 3 * (nx + ny) { return None; }
+    Some(ContourLayer {
+        data: (0..ny * nx).map(|cell| f32::from(u8::from(whole(cell)))).collect(),
+        levels: vec![0.5], color: rustwx_render::Color::rgba(110, 110, 110, 255), width: 1, labels: false,
+        show_extrema: false, pattern: Default::default(), major_every: None, major_width: None, rules: None,
+    })
 }
 
-/// A frame's valid time as a reader of the maps reads it: "Tue 8 Dec 01Z", with its minutes when it is not on the hour
-/// ("Tue 8 Dec 01:15Z"), from the aggregate's "2026-12-08_01:00:00"; any other text is returned as it is.
+/// Whether a map of `values` has a colour anywhere. The renderer writes its note on an empty map only when no line is
+/// on it either, so an empty map gets no rim.
+fn draws_a_colour(look: &Look, values: &[f32]) -> bool {
+    let colours = rustwx_render::build_colormap(&look.scale, rustwx_render::ColormapBuildOptions {
+        render_density: RenderDensity::default(), legend: look.legend });
+    values.iter().any(|value| colours.map(f64::from(*value)).a > 0)
+}
+
+/// [`valid_text`] without its weekday and year ("8 Dec 01Z"), for a stamp's line that has no room for them: the
+/// full-size maps of the same frame carry the whole date.
+fn valid_text_short(valid: &str) -> String {
+    Stamp::read(valid).map_or_else(|| valid.to_string(),
+        |stamp| format!("{} {} {}Z", stamp.day, MONTHS[(stamp.month - 1) as usize], stamp.clock()))
+}
+
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/// A frame's valid time as a reader of the maps reads it: "Tue 8 Dec 2026 01Z", with its minutes when it is not on the
+/// hour ("Tue 8 Dec 2026 01:15Z"), from the aggregate's "2026-12-08_01:00:00"; any other text is returned as it is.
 /// Breakage this prevents (36-member wofs ladder, GFS 2026-12-08 00Z): every ensemble map and postage stamp printed
 /// the file's own "2026-12-08_01:00:00".
 pub fn valid_text(valid: &str) -> String {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const WEEKDAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];   // from 1970-01-01, a Thursday
     let Some(stamp) = Stamp::read(valid) else { return valid.to_string() };
     let days = stamp.minutes.div_euclid(1440);
-    format!("{} {} {} {}Z", WEEKDAYS[days.rem_euclid(7) as usize], stamp.day, MONTHS[(stamp.month - 1) as usize],
-            stamp.clock())
+    format!("{} {} {} {} {}Z", WEEKDAYS[days.rem_euclid(7) as usize], stamp.day, MONTHS[(stamp.month - 1) as usize],
+            &valid[..4], stamp.clock())
 }
 
 /// One of the aggregate's time stamps ("2026-12-08_01:00:00", or with "T" or " " between date and time).
@@ -602,8 +749,42 @@ fn since_start_words(field: &str) -> Option<&'static str> {
         "snow_nbm_total" => "snowfall, NBM snow ratio",
         "snow_model_total" => "snowfall, model snow (land model density)",
         "snow_depth_change" => "snow depth change",
+        "ice_accretion" => "radial ice",
+        "ice_accretion_horizontal" => "ice on flat surfaces",
         _ => return None,
     })
+}
+
+/// The largest value of a window that ends at the valid time, in the words its period goes before.
+fn window_max_words(field: &str) -> Option<&'static str> {
+    Some(match field {
+        "uh" => "max 2-5 km updraft helicity",
+        "uh01" => "max 0-1 km updraft helicity",
+        "uh02" => "max 0-2 km updraft helicity",
+        "uh03" => "max 0-3 km updraft helicity",
+        "hail" => "max hail diameter (HAILCAST)",
+        "ltg1" => "max lightning threat from graupel flux",
+        "ltg2" => "max lightning threat from column ice",
+        "ltg3" => "max lightning threat",
+        _ => return None,
+    })
+}
+
+/// The words of a window's largest value with the window's length: "1 h max 2-5 km updraft helicity", from the time the
+/// window began (the producer's `maxima_since`). `None` for any other field, or without that time.
+///
+/// THE BREAKAGE THIS CLOSES (science check, 23 Dec 2026): one title, "2-5 km updraft helicity", stood for the largest
+/// value of 15 minutes, of an hour or of three, by how often the run wrote its output.
+fn maximum_words(field: &str, valid: &str, since: Option<&str>) -> Option<String> {
+    let (words, since, at) = (window_max_words(field)?, Stamp::read(since?)?, Stamp::read(valid)?);
+    (at.minutes > since.minutes).then(|| format!("{} {words}", period_words(at.minutes - since.minutes)))
+}
+
+/// The start of each maximum's window at this frame, by field (the producer's `maxima_since`, a JSON object of time
+/// stamps). An aggregate without it names none.
+fn maxima_since(file: &File) -> std::collections::BTreeMap<String, String> {
+    file.attribute("maxima_since").and_then(|a| a.as_string().map(str::to_string))
+        .and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
 }
 
 /// How long a total has run: "3 h", "24 h", "2 h 15 min", "45 min".
@@ -617,7 +798,7 @@ fn period_words(minutes: i64) -> String {
 
 /// A field's words in the titles of the maps at `valid`: (full, short). A total since the run's start names its
 /// period, and in the full form its start, when the aggregate says where its totals start (its `totals_since`
-/// attribute, the same stamp form as `valid_time`): ("24 h total precipitation (since 12/12 00Z)", "24 h total
+/// attribute, the same stamp form as `valid_time`): ("24 h total precipitation (since 12 Dec 00Z)", "24 h total
 /// precipitation"). The short form is for the titles with no room for the start (a 480 px postage stamp, a
 /// neighbourhood probability's radius words). Any other field, or an aggregate without `totals_since` (a producer that
 /// does not write it), keeps its plain words in both.
@@ -629,7 +810,7 @@ fn field_words(field: &str, valid: &str, since: Option<&str>) -> (String, String
         return (plain.clone(), plain);
     }
     let short = format!("{} {words}", period_words(at.minutes - since.minutes));
-    (format!("{short} (since {}/{} {}Z)", since.month, since.day, since.clock()), short)
+    (format!("{short} (since {} {} {}Z)", since.day, MONTHS[since.month as usize - 1], since.clock()), short)
 }
 
 /// The engine's default canvas of a full-size ensemble map (the callers' 1200 x 900).
@@ -657,8 +838,10 @@ pub fn is_whole_globe(latitude: &[f32], longitude: &[f32]) -> bool {
     span(longitude) >= 355.0 && span(latitude) >= 170.0
 }
 
-fn roster_words(members: usize) -> String {
-    if members == 1 { "1 member".to_string() } else { format!("{members} members") }
+/// "10 members", or "9 of 10 members" for a frame drawn without a member that did not finish.
+fn roster_words(members: usize, planned: usize) -> String {
+    if planned > members { format!("{members} of {planned} members") }
+    else if members == 1 { "1 member".to_string() } else { format!("{members} members") }
 }
 
 /// What the subtitle row of one postage stamp may say, longest line first.
@@ -669,10 +852,11 @@ fn roster_words(members: usize) -> String {
 /// full-size maps of the same frame carry the roster and the source, so
 /// the stamp's row carries the valid time alone. Where the map frame is
 /// narrow inside the stamp (a 500x400 grid at 12 km) even "valid TIME"
-/// lost its seconds, so the bare time is the second line a stamp tries.
-fn stamp_valid_lines(valid: &str) -> [String; 2] {
-    let valid = valid_text(valid);
-    [format!("Valid {valid}"), valid]
+/// lost its seconds, so the bare time is the second line a stamp tries, and
+/// the time without its weekday and year the last.
+fn stamp_valid_lines(valid: &str) -> [String; 3] {
+    let full = valid_text(valid);
+    [format!("Valid {full}"), full, valid_text_short(valid)]
 }
 
 /// The one colour scale every postage stamp of `field` takes at a frame, fitted to all its members' values (in the
@@ -726,12 +910,13 @@ where F: Fn((String, String)) -> Result<PathBuf, String> {
 fn stamp_member_lines(valid: &str, family: Option<&str>) -> Vec<String> {
     let plain = stamp_valid_lines(valid);
     match family {
-        // A family line too long for the row first drops the valid time's weekday, then its "Valid" ("Init 7 Dec
+        // A family line too long for the row first drops the valid time's weekday and year, then its "Valid" ("Init 7 Dec
         // 18Z | Valid Tue 8 Dec 01Z" does not fit a 480 px stamp of a 300 km grid; "... | Valid 8 Dec 01Z" does).
         Some(family) => {
             let short = valid_text_short(valid);
-            vec![format!("{family} | {}", plain[0]), format!("{family} | Valid {short}"), format!("{family} | {short}"),
-                 plain[0].clone(), plain[1].clone()]
+            let [first, second, last] = plain;
+            vec![format!("{family} | {first}"), format!("{family} | Valid {short}"), format!("{family} | {short}"),
+                 first, second, last]
         }
         None => plain.to_vec(),
     }
@@ -796,10 +981,10 @@ where F: Fn((String, String)) -> Result<PathBuf, String> {
 fn plane(out: &Path, domain: &str, valid: &str, subtitles: (String, String),
          latitude: &[f32], longitude: &[f32], ny: usize, nx: usize, projection: Option<&GridProjection>,
          slug: String, title: String, values: Vec<f32>, units: String,
-         scale: rustwx_render::ColorScale, legend: LegendControls, contours: Vec<ContourLayer>,
+         look: Look, contours: Vec<ContourLayer>,
          colorbar: bool, width: u32, height: u32) -> Result<PathBuf, String> {
     plane_geo(out, domain, valid, subtitles, latitude, longitude, ny, nx, projection, slug, title, values, units,
-              scale, legend, contours, colorbar, width, height).map(|(path, _)| path)
+              look, contours, colorbar, width, height).map(|(path, _)| path)
 }
 
 /// One drawn map's lines on stdout: `RENDERED\t<path>`, then `GEOREF\t<path>\t<json>` with its map transform
@@ -817,55 +1002,58 @@ fn said(target: &Path, geo: Option<&rustwx_render::PanelGeoReference>) {
 fn plane_geo(out: &Path, domain: &str, valid: &str, subtitles: (String, String),
          latitude: &[f32], longitude: &[f32], ny: usize, nx: usize, projection: Option<&GridProjection>,
          slug: String, title: String, values: Vec<f32>, units: String,
-         scale: rustwx_render::ColorScale, legend: LegendControls, contours: Vec<ContourLayer>,
+         look: Look, contours: Vec<ContourLayer>,
          colorbar: bool, width: u32, height: u32)
          -> Result<(PathBuf, Option<rustwx_render::PanelGeoReference>), String> {
     plane_geo_with(out, domain, valid, subtitles, latitude, longitude, ny, nx, projection, slug, title, values, units,
-                   scale, legend, contours, colorbar, width, height, MAP_OVERLAYS.get())
+                   look, contours, colorbar, width, height, MAP_OVERLAYS.get())
 }
 
 #[allow(clippy::too_many_arguments)]
 fn plane_geo_with(out: &Path, domain: &str, valid: &str, subtitles: (String, String),
          latitude: &[f32], longitude: &[f32], ny: usize, nx: usize, projection: Option<&GridProjection>,
          slug: String, title: String, values: Vec<f32>, units: String,
-         scale: rustwx_render::ColorScale, legend: LegendControls, contours: Vec<ContourLayer>,
+         look: Look, contours: Vec<ContourLayer>,
          colorbar: bool, width: u32, height: u32, overlays: Option<&crate::annotate::MapOverlays>)
          -> Result<(PathBuf, Option<rustwx_render::PanelGeoReference>), String> {
     let day = valid.get(..10).unwrap_or(valid);
     let target = layout_path(out, domain, &slug, day,
                             &format!("{slug}_{}", safe_component(valid, "valid")));
-    render_panel_with_rgba(PanelRequest {
+    let note = quiet_note(&look.scale, &values, &units);
+    render_panel_values(PanelRequest {
         lat_deg: latitude, lon_deg: longitude, projection, ny, nx, values,
-        product_slug: slug, title, display_units: units, scale, cbar_tick_step: None,
-        legend,
+        product_slug: slug, title, display_units: units, scale: look.scale, cbar_tick_step: look.tick,
+        legend: look.legend,
         render_density: RenderDensity::default(),
         subtitle_left: subtitles.0, subtitle_center: None,
         subtitle_right: subtitles.1, width, height,
         contours, colorbar, overlays, annotations: None, out_path: target,
-    }, None)
+    }, note)
 }
 
-/// [`plane_geo_with`] for a map of contours over no fill (paintball, spaghetti): no colour bar, the process's
-/// `--overlays`, and `key` naming the contour sets in the bar's slot beside the map ([`paintball_key`]).
+/// [`plane_geo_with`] for a map of the members' lines (paintball, spaghetti) over their filled areas, `areas`, or over
+/// nothing: no colour bar, the process's `--overlays`, `key` naming the lines in the bar's slot beside the map
+/// ([`paintball_key`]), and `note` on a map with nothing to draw.
 #[allow(clippy::too_many_arguments)]
 fn plane_geo_keyed(out: &Path, domain: &str, valid: &str, subtitles: (String, String),
          latitude: &[f32], longitude: &[f32], ny: usize, nx: usize, projection: Option<&GridProjection>,
          slug: String, title: String, values: Vec<f32>, units: String,
-         scale: rustwx_render::ColorScale, legend: LegendControls, contours: Vec<ContourLayer>,
-         width: u32, height: u32, key: Vec<rustwx_render::LineKeyEntry>)
+         look: Look, contours: Vec<ContourLayer>,
+         width: u32, height: u32, key: Vec<rustwx_render::LineKeyEntry>,
+         areas: Option<Vec<rustwx_render::Color>>, note: Option<String>)
          -> Result<(PathBuf, Option<rustwx_render::PanelGeoReference>), String> {
     let day = valid.get(..10).unwrap_or(valid);
     let target = layout_path(out, domain, &slug, day,
                             &format!("{slug}_{}", safe_component(valid, "valid")));
-    crate::panel::render_panel_keyed(PanelRequest {
+    render_panel_keyed(PanelRequest {
         lat_deg: latitude, lon_deg: longitude, projection, ny, nx, values,
-        product_slug: slug, title, display_units: units, scale, cbar_tick_step: None,
-        legend,
+        product_slug: slug, title, display_units: units, scale: look.scale, cbar_tick_step: look.tick,
+        legend: look.legend,
         render_density: RenderDensity::default(),
         subtitle_left: subtitles.0, subtitle_center: None,
         subtitle_right: subtitles.1, width, height,
         contours, colorbar: false, overlays: MAP_OVERLAYS.get(), annotations: None, out_path: target,
-    }, key)
+    }, key, areas, note)
 }
 
 /// The `--overlays` of this process's one `--ensemble-products` call.
@@ -932,9 +1120,17 @@ pub fn render(path: &Path, out: &Path, fields: &[String], domain: &str,
     let members = file.attribute("ensemble_members").and_then(|a| a.as_f64())
         .filter(|&n| n.is_finite() && n >= 1.0 && n.fract() == 0.0)
         .ok_or("ensemble_members must name the complete integer roster")? as usize;
+    // The members the run asked for, written when some of them did not finish and this frame holds the others.
+    let planned = file.attribute("ensemble_members_planned").and_then(|a| a.as_f64()).map_or(members, |n| n as usize);
     let valid = attr(&file, "valid_time")?;
     // Where the totals since the run's start begin (the producer's `totals_since`): their titles name the period.
     let totals_since = file.attribute("totals_since").and_then(|a| a.as_string().map(str::to_string));
+    let maxima = maxima_since(&file);
+    // The roster's words on every map: "10 members", "9 of 10 members", and "10 members, weighted" where they do not count the same in the
+    // mean and the chances. The members' numbers in the run's order name and colour their lines.
+    let mut roster = roster_words(members, planned);
+    if unequal_weights(&file) { roster.push_str(", weighted"); }
+    let numbers = member_numbers(&file, members);
     let is_s2s = file.attribute("s2s_window").is_some();
     let lat = file.read_array_f64("XLAT").map_err(|e| format!("read XLAT: {e}"))?;
     if lat.shape().len() != 2 || lat.shape().contains(&0) {
@@ -948,6 +1144,10 @@ pub fn render(path: &Path, out: &Path, fields: &[String], domain: &str,
         return Err("ensemble product grid has nonfinite coordinates".into());
     }
     let projection = grid_projection(&file, &latitude, &longitude, ny, nx);
+    // Units by place, as a single run's maps of this grid are drawn: a member's map, the mean and the chances of one
+    // ensemble read in one unit.
+    let _units = rustwx_products::plot_design::enter_unit_system(
+        rustwx_products::plot_design::UnitSystem::for_points(&latitude, &longitude));
     // A size the caller names, with a whole globe asked for at the default on the single run's globe canvas
     // (ensemble_canvas); no size: a whole globe on that globe canvas, any other grid on the canvas its control maps
     // are planned on (planned_canvas).
@@ -982,14 +1182,25 @@ pub fn render(path: &Path, out: &Path, fields: &[String], domain: &str,
     // How many of a stamp's valid-time lines this file's frame has cut.
     let mut stamp_lines_cut = 0usize;
     for field in selected {
-        if is_hourly_winter_amount(&field) && valid.get(14..16).is_some_and(|minute| minute != "00") {
+        if is_hourly_winter_amount(&field) && !on_the_hour(&valid, totals_since.as_deref()) {
             continue;
         }
         let mean_name = format!("{field}_mean");
         let units = file.variable(&mean_name).and_then(|v| v.attribute("units").and_then(|a| a.as_string()).map(str::to_string))
             .ok_or_else(|| format!("{mean_name} has no declared units"))?;
         let style = field_style(&field, &units);
-        let (title_words, short_words) = field_words(&field, &valid, totals_since.as_deref());
+        let (title_words, short_words) = match maximum_words(&field, &valid, maxima.get(&field).map(String::as_str)) {
+            Some(words) => (words.clone(), words),
+            None => field_words(&field, &valid, totals_since.as_deref()),
+        };
+        // Where every member has a value, when some have none in places (a set of members that do not cover the map
+        // alike): the maps say so and carry the edge of it.
+        let count_name = format!("{field}_finite_count");
+        let gaps = if file.variable(&count_name).is_some() {
+            Some(shaped(&file, &count_name, &[ny, nx])?).filter(|counts| counts.iter().any(|n| *n != members as f32))
+        } else { None };
+        let rim = gaps.as_ref().and_then(|counts| coverage_rim(counts, members, ny, nx));
+        let subtitles = subtitles_of(&roster, members, gaps.is_some(), &valid, source);
         // The statistics, then the percentile planes (experimental, opt-in): each level drawn as the mean is (the
         // field's own scale, bar and units), slug ens_pct<NN>_<field>.
         let percentile_planes = if products.iter().any(|p| p == "percentile") && !is_ptype(&field) {
@@ -1010,53 +1221,23 @@ pub fn render(path: &Path, out: &Path, fields: &[String], domain: &str,
             };
             // A percentile is a value of the field: drawn on the mean's scale.
             let kind = if percentile.is_some() { "mean" } else { kind };
-            let s2s = if is_s2s || field == "freezing_rain_rate" { s2s_scale(&field, kind) } else { None };
-            let mut legend = STEPPED;
-            let (scale, display_units) = if let Some(amount) = winter_amount_presentation(&field) {
-                // A winter amount, every kind (a spread of an amount is an amount): the single run's classes and bar.
-                values.iter_mut().for_each(|v| *v = amount.convert.apply(*v));
-                legend = amount.legend;
-                (amount.scale, amount.display_units)
-            } else if is_ice(&field) {
-                values.iter_mut().for_each(|v| *v /= 25.4);
-                (if kind == "spread" { scales::spread_scale(0.5) } else { ice_scale() }, "in".into())
-            } else if let Some(scale) = s2s {
-                (scale, units.clone())
-            } else if kind == "spread" && spread_as_amount(&field) && style.is_some() {
-                // A spread of an amount is an amount: rain and lightning threat spreads on their own classes and bar
-                // (an ensemble map review: 48 h rain spread in mm saturated a 0-50 ramp; lightning spread drew black).
-                let style = style.as_ref().expect("checked");
-                values.iter_mut().for_each(|v| *v = style.convert.apply(*v));
-                legend.mode = style.legend_mode;
-                (style.scale.clone(), style.display_units.clone())
-            } else if kind == "spread" {
-                (scales::spread_scale(spread_top(&field, &units)), units.clone())
-            } else if let Some(ref style) = style {
-                values.iter_mut().for_each(|v| *v = style.convert.apply(*v));
-                // A rain total is drawn as the single run's total precipitation: its classes and its class-break
-                // bar (a storm-scale ensemble, 10 Dec 2026: a stepped bar resampled the classes, and cores past its
-                // 15 in top drew in colours the bar did not show).
-                // Lightning threat keeps its threshold bar too: on a stepped bar resampled to 0-20 its 0.01-1 values
-                // (the whole event) shared the first band and the mean read blank (11 Dec 2026).
-                if is_rain_total(&field) || field == "ltg3" { legend.mode = style.legend_mode; }
-                // A 1 h, 3 h or 6 h rain window: the same precipitation classes on their class-break bar, cut at
-                // the window's own top (3, 6, 8 in), the window's one scale (field_style). THE BREAKAGE THIS CLOSES
-                // (a 48 h heavy-rain ensemble, 11 Dec 2026): the stepped bar resampled the classes linearly to 15 in,
-                // so a 6 h map with 2-4 in read faint green.
-                if rain_window_hours(&field).is_some() { legend.mode = style.legend_mode; }
-                (style.scale.clone(), style.display_units.clone())
-            } else if is_ptype(&field) {
-                (scales::probability_scale(), "fraction".into())
-            } else if let Some(top) = depth_top(&field) {
-                (scales::spread_scale(top), units.clone())
+            let (display_units, look) = if kind == "spread" {
+                let (factor, shown, look) = spread_map(&field, &units, is_s2s, style.as_ref());
+                values.iter_mut().for_each(|v| *v *= factor);
+                (shown, look)
             } else {
-                (if units == "1" { scales::probability_scale() } else { scales::spread_scale(100.0) }, units.clone())
+                let drawn = value_map(&field, &units, is_s2s, style.as_ref());
+                values.iter_mut().for_each(|v| *v = drawn.convert.apply(*v));
+                (drawn.units, drawn.look)
             };
+            let look = down_to_the_lowest_pressure(look, &field, is_s2s || kind == "spread", &values);
+            let contours: Vec<ContourLayer> = rim.iter().filter(|_| draws_a_colour(&look, &values)).cloned().collect();
             let slug = match percentile {
                 Some(level) => format!("ens_pct{}_{}", percentile_token(level), safe_component(&field, "field")),
                 None => format!("ens_{kind}_{}", safe_component(&field, "field")),
             };
-            let (target, geo) = plane_geo(out, domain, &valid, roster_subtitles(members, &valid, source), &latitude, &longitude,
+            rustwx_products::plot_design::name_unit_pair(&slug, drawn_unit_pair(&field, &units));
+            let (target, geo) = plane_geo(out, domain, &valid, subtitles.clone(), &latitude, &longitude,
                 ny, nx, projection.as_ref(), slug,
                 if let Some(level) = percentile {
                     percentile_title(level, &title_words, &display_units)
@@ -1078,20 +1259,25 @@ pub fn render(path: &Path, out: &Path, fields: &[String], domain: &str,
                 } else {
                     statistic_title(kind, &title_words, &display_units)
                 },
-                values, display_units, scale, legend, vec![], true, width, height)?;
+                values, display_units, look, contours, true, width, height)?;
             said(&target, geo.as_ref()); written.push(target);
         }
-        if products.iter().any(|p| p == "postage") && file.variable(&format!("{field}_members")).is_some() {
+        // A field asked for its lines and not its stamps has its members' values here for the lines alone.
+        let stamps = file.variable(&format!("{field}_members")).is_some_and(|values| values.attribute("ensemble_product")
+            .and_then(|a| a.as_string()).is_none_or(|word| word != SPAGHETTI_SOURCE));
+        if products.iter().any(|p| p == "postage") && stamps {
             let member_name = format!("{field}_members"); let member_dim = format!("{field}_member");
             typed_shape(&file, &member_name, &[&member_dim, "south_north", "west_east"], &[members, ny, nx])?;
             let values = file.read_array::<f32>(&member_name).map_err(|e| e.to_string())?;
             let values = values.as_slice().ok_or("member diagnostic is not contiguous")?;
             let member_titles = member_stamp_identities(&file, &member_name, members);
-            let shared_scale = style.as_ref().filter(|_| !is_ice(&field) && s2s_scale(&field, "mean").is_none())
-                .and_then(|style| {
-                    let all: Vec<f32> = values.iter().map(|v| style.convert.apply(*v)).collect();
-                    stamp_scale(&field, &style.scale, &all)
-                });
+            let drawn = value_map(&field, &units, is_s2s, style.as_ref());
+            let mut look = down_to_the_lowest_pressure(drawn.look, &field, is_s2s, values);
+            if style.is_some() {
+                let all: Vec<f32> = values.iter().map(|v| drawn.convert.apply(*v)).collect();
+                if let Some(shared) = stamp_scale(&field, &look.scale, &all) { look.scale = shared; }
+            }
+            let display_units = stamp_units(&drawn.units);
             for first in (0..members).step_by(16) {
                 let end = (first + 16).min(members); let columns = (end - first).min(4);
                 let rows = (end - first + columns - 1) / columns;
@@ -1099,33 +1285,16 @@ pub fn render(path: &Path, out: &Path, fields: &[String], domain: &str,
                 let mut parts = Vec::new();
                 let slug = format!("ens_postage_{}_page_{}", safe_component(&field, "field"), first / 16 + 1);
                 for member in first..end {
-                    let mut member_values = values[member * ny * nx..(member + 1) * ny * nx].to_vec();
-                    let mut legend = STEPPED;
-                    let (scale, display_units) = if let Some(amount) = winter_amount_presentation(&field) {
-                        member_values.iter_mut().for_each(|v| *v = amount.convert.apply(*v));
-                        legend = amount.legend;
-                        (amount.scale, amount.display_units)
-                    } else if is_ice(&field) {
-                        member_values.iter_mut().for_each(|v| *v /= 25.4);
-                        (ice_scale(), "in".into())
-                    } else if let Some(scale) = s2s_scale(&field, "mean") {
-                        (scale, units.clone())
-                    } else if let Some(ref style) = style {
-                        member_values.iter_mut().for_each(|v| *v = style.convert.apply(*v));
-                        // A member's rain on the mean map's classes and class-break bar (a window cut at its top).
-                        // THE BREAKAGE THIS PREVENTS (WOOF, 14 Dec 2026): the stamps resampled the rain classes
-                        // linearly to 15 in on a stepped bar, so every member's light rain was one flat light green.
-                        if is_rain_amount(&field) { legend.mode = style.legend_mode; }
-                        (shared_scale.clone().unwrap_or_else(|| style.scale.clone()), style.display_units.clone())
-                    } else { (if units == "1" { scales::probability_scale() } else { scales::spread_scale(100.0) }, units.clone()) };
-                    let display_units = stamp_units(&display_units);
+                    let member_values: Vec<f32> = values[member * ny * nx..(member + 1) * ny * nx].iter()
+                        .map(|v| drawn.convert.apply(*v)).collect();
                     let part_slug = format!("{slug}_member_{}", member + 1);
+                    rustwx_products::plot_design::name_unit_pair(&part_slug, drawn_unit_pair(&field, &units));
                     let (label, family) = member_titles.get(member).cloned().unwrap_or((None, None));
                     let title = stamp_title_words(member, &short_words, label.as_deref());
                     let lines = stamp_member_lines(&valid, family.as_deref());
                     let part = stamp_lines(&mut stamp_lines_cut, &lines, |subtitles| plane(out, domain, &valid, subtitles,
                         &latitude, &longitude, ny, nx, projection.as_ref(), part_slug.clone(), title.clone(),
-                        member_values.clone(), display_units.clone(), scale.clone(), legend, vec![], true, 480, 360))?;
+                        member_values.clone(), display_units.clone(), look.clone(), vec![], true, 480, 360))?;
                     stamps.push(image::open(&part).map_err(|e| e.to_string())?.to_rgba8());
                     parts.push(part);
                 }
@@ -1161,36 +1330,85 @@ pub fn render(path: &Path, out: &Path, fields: &[String], domain: &str,
         let relation = match comparison { "ge" => ">=", "gt" => ">", "le" => "<=", "lt" => "<", other => return Err(format!("unknown threshold comparison {other:?}")) };
         let counts = shaped(&file, &format!("{field}_finite_count"), &[ny, nx])?;
         validate_probability(&probabilities, &counts, members)?;
+        let line_colors: Vec<rustwx_render::Color> = numbers.iter().map(|&number| member_line_color(number)).collect();
+        // A paintball fills each member's area from the stored membership and outlines it. A spaghetti map draws each
+        // member's own line at the limit, from the members' values: THE BREAKAGE THIS CLOSES (science check, 23 Dec
+        // 2026): it was the paintball's outlines, pixel for pixel, under another title, half a cell off the line it was
+        // named after.
+        let member_words = (members + 63) / 64;
+        let masks = if products.iter().any(|p| p == "paintball") && file.variable(&format!("{field}_paintball")).is_some() {
+            let name = format!("{field}_paintball");
+            typed_shape(&file, &name, &[&format!("{field}_threshold"), &format!("{field}_member_word"), "south_north", "west_east"],
+                        &[count, member_words, ny, nx])?;
+            Some(file.read_array::<u64>(&name).map_err(|e| e.to_string())?)
+        } else { None };
+        let member_values = if products.iter().any(|p| p == "spaghetti") {
+            let name = format!("{field}_members");
+            if file.variable(&name).is_some() {
+                typed_shape(&file, &name, &[&format!("{field}_member"), "south_north", "west_east"], &[members, ny, nx])?;
+                Some(file.read_array::<f32>(&name).map_err(|e| e.to_string())?)
+            } else {
+                // Only the statistics are here (the public frame): a member's own line needs its values.
+                println!("NOT_DRAWN\tens_spaghetti_{field}\tthis file holds no member values");
+                None
+            }
+        } else { None };
         for (index, &threshold) in thresholds.values().iter().enumerate() {
             // The producer stores float32 thresholds. Its shortest round-trip
             // spelling is both exact and readable on a product title.
             let threshold_label = format!("{}", threshold as f32);
             let (display_threshold, threshold_units) = threshold_display(&field, threshold, &units);
+            // The limit in the words of the titles, for a map with nothing to draw.
+            let limit = if is_ptype(&field) { title_words.clone() }
+                else { format!("{title_words} {relation} {display_threshold} {threshold_units}").trim_end().to_string() };
             for contour_product in ["paintball", "spaghetti"] {
-            if products.iter().any(|p| p == contour_product) && file.variable(&format!("{field}_paintball")).is_some() {
-                let paint_name = format!("{field}_paintball");
-                let threshold_dim = format!("{field}_threshold"); let word_dim = format!("{field}_member_word");
-                let words = (members + 63) / 64;
-                typed_shape(&file, &paint_name, &[&threshold_dim, &word_dim, "south_north", "west_east"], &[count, words, ny, nx])?;
-                let masks = file.read_array::<u64>(&paint_name).map_err(|e| e.to_string())?;
-                let masks = masks.as_slice().ok_or("paintball words are not contiguous")?;
-                let contours = (0..members).map(|member| ContourLayer {
-                    data: (0..ny * nx).map(|cell| if counts[cell] != members as f32 { f32::NAN }
-                        else { ((masks[(index * words + member / 64) * ny * nx + cell] >> (member % 64)) & 1) as f32 }).collect(),
-                    levels: vec![0.5], color: crate::annotate::parse_color(&paintball_line_color(member)),
-                    width: 2, labels: false, show_extrema: false, pattern: Default::default(), major_every: None, major_width: None, rules: None,
-                }).collect();
+                let everybody = |cell: usize| counts[cell] == members as f32;
+                let (layers, areas, reach) = if contour_product == "paintball" {
+                    let Some(masks) = &masks else { continue };
+                    let masks = masks.as_slice().ok_or("paintball words are not contiguous")?;
+                    let holds = |member: usize, cell: usize| everybody(cell)
+                        .then(|| (masks[(index * member_words + member / 64) * ny * nx + cell] >> (member % 64)) & 1 == 1);
+                    let (areas, reach) = paintball_areas(ny, nx, &line_colors, holds);
+                    let layers: Vec<(Vec<f32>, f64)> = if reach != Reach::Somewhere { Vec::new() } else {
+                        (0..members).map(|member| ((0..ny * nx).map(|cell| holds(member, cell)
+                            .map_or(f32::NAN, |held| f32::from(u8::from(held)))).collect(), 0.5)).collect()
+                    };
+                    (layers, Some(areas), reach)
+                } else {
+                    let Some(values) = &member_values else { continue };
+                    let values = values.as_slice().ok_or("member diagnostic is not contiguous")?;
+                    let limit = threshold as f32;
+                    let holds = |member: usize, cell: usize| everybody(cell).then(|| {
+                        let value = values[member * ny * nx + cell];
+                        match comparison { "ge" => value >= limit, "gt" => value > limit, "le" => value <= limit, _ => value < limit }
+                    });
+                    let (_, reach) = paintball_areas(ny, nx, &line_colors, holds);
+                    let reach = reach.of_lines(members, ny * nx, holds);
+                    let layers = if reach != Reach::Somewhere { Vec::new() } else {
+                        (0..members).map(|member| ((0..ny * nx).map(|cell| if everybody(cell) { values[member * ny * nx + cell] }
+                            else { f32::NAN }).collect(), threshold)).collect()
+                    };
+                    (layers, None, reach)
+                };
+                let drawn = reach == Reach::Somewhere;
+                let contours = rim.iter().filter(|_| drawn).cloned().chain(layers.into_iter().zip(&line_colors)
+                    .map(|((data, level), color)| ContourLayer {
+                        data, levels: vec![level], color: *color,
+                        width: 2, labels: false, show_extrema: false, pattern: Default::default(), major_every: None, major_width: None, rules: None,
+                    })).collect();
                 let slug = format!("ens_{contour_product}_{}_{}_{}", safe_component(&field, "field"), comparison, safe_component(&threshold_label, "threshold"));
                 let key_labels: Vec<String> = member_stamp_identities(&file, &format!("{field}_members"), members)
                     .into_iter().enumerate()
                     .map(|(i, (label, _))| label.unwrap_or_else(|| format!("Member {}", i + 1))).collect();
-                let (target, geo) = plane_geo_keyed(out, domain, &valid, roster_subtitles(members, &valid, source), &latitude, &longitude, ny, nx,
+                let (target, geo) = plane_geo_keyed(out, domain, &valid,
+                    subtitles_of(&if drawn { member_lines_words(&roster, members) } else { roster.clone() }, members,
+                                 gaps.is_some(), &valid, source), &latitude, &longitude, ny, nx,
                     projection.as_ref(), slug,
                     contour_title_words(contour_product, &field, &title_words, relation, &display_threshold, &threshold_units, members),
-                    vec![f32::NAN; ny * nx], units.clone(), scales::spread_scale(1.0), STEPPED, contours, width, height,
-                    paintball_key(&key_labels))?;
+                    vec![f32::NAN; ny * nx], units.clone(),
+                    Look { scale: scales::spread_scale(1.0), legend: STEPPED, tick: None }, contours, width, height,
+                    paintball_key(&key_labels, &numbers), areas.filter(|_| drawn), reach.note(members, &limit))?;
                 said(&target, geo.as_ref()); written.push(target);
-            }
             }
             if !products.iter().any(|p| p == "prob") { continue; }
             let slug = format!("ens_prob_{}_{}_{}", safe_component(&field, "field"), comparison,
@@ -1199,18 +1417,19 @@ pub fn render(path: &Path, out: &Path, fields: &[String], domain: &str,
             let target = layout_path(out, domain, &slug, day,
                                      &format!("{slug}_{}", safe_component(&valid, "valid")));
             let started = Instant::now();
+            let plane = &probabilities[index * ny * nx..(index + 1) * ny * nx];
+            let none_reach = no_chance_note(&field, plane, members, &title_words, relation, &display_threshold, &threshold_units);
             let (title, values, display_units, scale, tick) = point_probability_plane_words(&field, &title_words, relation,
-                &display_threshold, &threshold_units,
-                &probabilities[index * ny * nx..(index + 1) * ny * nx]);
-            let (target, geo) = render_panel_with_rgba(PanelRequest {
+                &display_threshold, &threshold_units, plane);
+            let (target, geo) = render_panel_chance(PanelRequest {
                 lat_deg: &latitude, lon_deg: &longitude, projection: projection.as_ref(), ny, nx,
+                contours: rim.iter().filter(|_| values.iter().any(|chance| *chance > 0.0)).cloned().collect(),
                 values, product_slug: slug, title, display_units, scale, cbar_tick_step: Some(tick),
-                legend: LegendControls { density: LevelDensity::default(), mode: LegendMode::Stepped },
-                render_density: RenderDensity::default(),
-                subtitle_left: roster_subtitles(members, &valid, source).0, subtitle_center: None,
-                subtitle_right: roster_subtitles(members, &valid, source).1, width, height,
-                contours: Vec::new(), colorbar: true, overlays: None, annotations: None, out_path: target,
-            }, None)?;
+                legend: scales::FLAT_STEPS, render_density: RenderDensity::default(),
+                subtitle_left: subtitles.0.clone(), subtitle_center: None,
+                subtitle_right: subtitles.1.clone(), width, height,
+                colorbar: true, overlays: MAP_OVERLAYS.get(), annotations: None, out_path: target,
+            }, none_reach)?;
             said(&target, geo.as_ref());
             println!("ENSEMBLE_PLANE\t{field}\tthreshold={threshold}\tcomparison={comparison}\tmembers={members}\trender_ms={:.3}", started.elapsed().as_secs_f64() * 1000.0);
             written.push(target);
@@ -1248,18 +1467,20 @@ pub fn render(path: &Path, out: &Path, fields: &[String], domain: &str,
                     let start = (r * count + index) * ny * nx;
                     // Plain words and percent, as the site names these maps: "Probability of lightning threat >= 0.15
                     // flashes km-2 5min-1 within 18.52 km (10 NM)" (never "NMEP" or "P(...)"; the bar in %).
-                    let (target, geo) = render_panel_with_rgba(PanelRequest {
+                    let chances = &planes[start..start + ny * nx];
+                    let none_reach = no_chance_note(&field, chances, members, &short_words, relation, &display_threshold, &threshold_units);
+                    let (target, geo) = render_panel_chance(PanelRequest {
                         lat_deg: &latitude, lon_deg: &longitude, projection: projection.as_ref(), ny, nx,
-                        values: planes[start..start + ny * nx].iter().map(|v| v * 100.0).collect(),
+                        contours: rim.iter().filter(|_| chances.iter().any(|chance| *chance > 0.0)).cloned().collect(),
+                        values: chances.iter().map(|v| v * 100.0).collect(),
                         product_slug: slug,
                         title: nmep_title(&short_words, relation, &display_threshold, &threshold_units, radius),
                         display_units: "%".into(), scale: scales::probability_percent_scale(), cbar_tick_step: Some(10.0),
-                        legend: LegendControls { density: LevelDensity::default(), mode: LegendMode::Stepped },
-                        render_density: RenderDensity::default(),
-                        subtitle_left: roster_subtitles(members, &valid, source).0, subtitle_center: None,
-                        subtitle_right: roster_subtitles(members, &valid, source).1, width, height,
-                        contours: Vec::new(), colorbar: true, overlays: MAP_OVERLAYS.get(), annotations: None, out_path: target,
-                    }, None)?;
+                        legend: scales::FLAT_STEPS, render_density: RenderDensity::default(),
+                        subtitle_left: subtitles.0.clone(), subtitle_center: None,
+                        subtitle_right: subtitles.1.clone(), width, height,
+                        colorbar: true, overlays: MAP_OVERLAYS.get(), annotations: None, out_path: target,
+                    }, none_reach)?;
                     said(&target, geo.as_ref());
                     written.push(target);
                 }
@@ -1493,11 +1714,36 @@ fn member_stamp_identities(file: &File, member_var: &str, members: usize) -> Vec
     if let Some(meta_raw) = file.attribute("ensemble_member_metadata").and_then(|a| a.as_string().map(str::to_string)) {
         if let Ok(rows) = serde_json::from_str::<Vec<serde_json::Value>>(&meta_raw) {
             if rows.len() == members {
-                return record_stamp_identities(&rows);
+                return record_stamp_identities(&rows, &member_numbers(file, members));
             }
         }
     }
-    vec![(None, None); members]
+    member_numbers(file, members).into_iter().enumerate()
+        .map(|(i, number)| ((number != i + 1).then(|| format!("Member {number}")), None)).collect()
+}
+
+/// Each member's number from 1 as the run's order counts it: from the file's member records ([`stamp_order_numbers`]),
+/// else from its `ensemble_member_order`, else its place. Its name and the colour of its line follow it.
+/// THE BREAKAGE THIS PREVENTS (ten members, 23 Dec 2026): maps drawn from members 6 to 10 while the rest still ran called
+/// them "Member 1" to "Member 5", in those members' colours.
+fn member_numbers(file: &File, members: usize) -> Vec<usize> {
+    let list = |name: &str| file.attribute(name).and_then(|a| a.as_string().map(str::to_string))
+        .and_then(|text| serde_json::from_str::<Vec<serde_json::Value>>(&text).ok()).filter(|rows| rows.len() == members);
+    let order = list("ensemble_member_order");
+    match list("ensemble_member_metadata") {
+        Some(rows) => stamp_order_numbers(&rows, order.as_deref()),
+        None => stamp_order_numbers(&vec![serde_json::Value::Null; members], order.as_deref()),
+    }
+}
+
+/// Whether the members of this file count differently (`ensemble_weighting`, gpuwm/ensemble/member_weights.py).
+fn unequal_weights(file: &File) -> bool {
+    let weights: Vec<f64> = file.attribute("ensemble_weighting").and_then(|a| a.as_string().map(str::to_string))
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|receipt| receipt.get("member_weights")?.as_array()
+            .map(|rows| rows.iter().filter_map(|row| row.get("weight")?.as_f64()).collect()))
+        .unwrap_or_default();
+    weights.iter().any(|weight| *weight != weights[0])
 }
 
 /// Each member's (label, family line) from the run's member records, built as Python's `_member_stamp_metadata`
@@ -1515,11 +1761,10 @@ fn member_stamp_identities(file: &File, member_var: &str, members: usize) -> Vec
 /// read here, `parent_family` came before `family` and was then dropped as "physics", so members of families
 /// "hrrr" and "rrfs" under parent family "physics" had no family line where Python's name HRRR and RRFS; and the
 /// time-lagged members, which Python tells apart by start cycle ("Init 17Z", "Init 16Z"), were not told apart.
-fn record_stamp_identities(rows: &[serde_json::Value]) -> Vec<(Option<String>, Option<String>)> {
+fn record_stamp_identities(rows: &[serde_json::Value], numbers: &[usize]) -> Vec<(Option<String>, Option<String>)> {
     let line = |value: Option<&serde_json::Value>| {
         value.and_then(|v| v.as_str()).map(str::trim).filter(|text| display_text(text)).map(str::to_string)
     };
-    let numbers = stamp_order_numbers(rows);
     let starts: Vec<(String, String, String)> = rows
         .iter()
         .map(|row| {
@@ -1556,7 +1801,7 @@ fn record_stamp_identities(rows: &[serde_json::Value]) -> Vec<(Option<String>, O
         .collect();
     let any_family = families.iter().any(|family| !family.is_empty());
     rows.iter()
-        .zip(&numbers)
+        .zip(numbers)
         .zip(&families)
         .enumerate()
         .map(|(i, ((row, number), family))| {
@@ -1568,10 +1813,19 @@ fn record_stamp_identities(rows: &[serde_json::Value]) -> Vec<(Option<String>, O
         .collect()
 }
 
-/// Each member's number from 1 as the run's order counts it (`_stamp_order_numbers`): its place in the records,
-/// unless every record's physics arm names a distinct ladder variant ("m0003-base" is the order's member 4).
-fn stamp_order_numbers(rows: &[serde_json::Value]) -> Vec<usize> {
-    let places: Vec<usize> = (1..=rows.len()).collect();
+/// Each member's number from 1 as the run's order counts it (`_stamp_order_numbers`): the ladder variant its record's
+/// physics arm names ("m0003-base" is the order's member 4), else its `member_id` + 1 (`order` where the records name
+/// none), else its place.
+fn stamp_order_numbers(rows: &[serde_json::Value], order: Option<&[serde_json::Value]>) -> Vec<usize> {
+    let ids: Vec<Option<u64>> = rows.iter().map(|row| row.get("member_id").and_then(|v| v.as_u64())).collect();
+    let ids = if ids.iter().all(Option::is_some) { Some(ids) } else {
+        order.map(|order| order.iter().map(|v| v.as_u64()).collect())
+    };
+    let places: Vec<usize> = ids
+        .and_then(|ids: Vec<Option<u64>>| ids.into_iter().collect::<Option<Vec<u64>>>())
+        .filter(|ids| ids.len() == rows.len() && ids.iter().collect::<std::collections::HashSet<_>>().len() == ids.len())
+        .map(|ids| ids.into_iter().map(|id| id as usize + 1).collect())
+        .unwrap_or_else(|| (1..=rows.len()).collect());
     let mut numbers = Vec::with_capacity(rows.len());
     for row in rows {
         let recipe_arm = || row.get("perturbation_recipe").filter(|r| r.is_object()).and_then(|r| r.get("physics_arm"));
@@ -1711,7 +1965,7 @@ mod title_tests {
             rustwx_render::ColorScale::Discrete(d) => {
                 assert_eq!(d.levels.first().copied(), Some(0.0));
                 assert_eq!(d.levels.last().copied(), Some(100.0));
-                assert_eq!(d.mask_below, Some(10.0));
+                assert!(d.mask_below.is_some_and(|clear| clear > 0.0 && clear < 1e-6), "only a chance of zero is clear");
             }
             _ => panic!("discrete"),
         }
@@ -1731,12 +1985,39 @@ mod title_tests {
     }
 
     #[test]
-    fn fields_take_their_own_scales_and_key_text_reads() {
-        // Lightning threat: the single run's LTG3 classes, not the 0-100 ramp.
-        let ltg = field_style("ltg3", "flashes km-2 5min-1").expect("lightning threat style");
-        match &ltg.scale {
-            rustwx_render::ColorScale::Discrete(d) => assert!(d.levels.iter().any(|&l| (l - 0.01).abs() < 1e-6) && *d.levels.last().unwrap() <= 50.0),
-            _ => panic!("discrete"),
+    fn fields_take_their_own_scales() {
+        // Lightning threat: the single run's LTG1, LTG2 and LTG3 classes on their threshold bar, not the 0-100 ramp
+        // (LTG1 and LTG2 took the ramp until 18 Dec 2026).
+        for (field, slug) in [("ltg1", "lightning_threat_1"), ("ltg2", "lightning_threat_2"), ("ltg3", "lightning_threat_3")] {
+            let ltg = field_style(field, "flashes km-2 5min-1").unwrap_or_else(|| panic!("{field}: lightning threat style"));
+            match &ltg.scale {
+                rustwx_render::ColorScale::Discrete(d) => assert!(d.levels.iter().any(|&l| (l - 0.01).abs() < 1e-6) && *d.levels.last().unwrap() <= 50.0, "{field}"),
+                _ => panic!("{field}: discrete"),
+            }
+            assert_eq!(ltg.title, rustwx_models::plot_recipe(slug).expect("recipe").title, "{field}");
+            assert_eq!(ltg.display_units, "flashes km-2 5min-1", "{field}");
+            assert!(spread_as_amount(field), "{field}");
+            assert!(field_title(field).starts_with("lightning threat"), "{field}: {}", field_title(field));
+        }
+        // The severe and pressure maps of an ensemble (20 Dec 2026 list): the single run's colours for each, a plain
+        // title, and a spread bar of the field's own size.
+        let top_of = |field: &str, units: &str| {
+            let (_, _, look) = spread_map(field, units, false, field_style(field, units).as_ref());
+            let rustwx_render::ColorScale::Discrete(ladder) = look.scale else { panic!("{field}: a ladder") };
+            *ladder.levels.last().unwrap()
+        };
+        for (field, units, shown, top) in [("sbcape", "J kg-1", "J kg-1", 1000.0), ("mlcape", "J kg-1", "J kg-1", 1000.0),
+            ("mucape", "J kg-1", "J kg-1", 1000.0), ("srh_0_1km", "m2 s-2", "m2 s-2", 150.0), ("srh_0_3km", "m2 s-2", "m2 s-2", 150.0),
+            ("shear_0_6km", "m s-1", "kt", 20.0), ("stp_fixed", "1", "1", 2.0), ("hail", "mm", "mm", 25.0)] {
+            let style = field_style(field, units).unwrap_or_else(|| panic!("{field}: the single run's style"));
+            // Hail's bar says "mm (25.4 mm = 1 in)".
+            assert!(style.display_units.starts_with(shown), "{field}: {}", style.display_units);
+            assert_ne!(field_title(field), field, "a map title is words, not a code");
+            assert_eq!(top_of(field, units), top, "{field}");
+        }
+        for (field, units) in [("mslp", "hPa"), ("z500", "m")] {
+            assert!(s2s_scale(field, "mean").is_some() && field_title(field) != field && top_of(field, units) < 100.0);
+            assert!(!statistic_title("mean", field_title(field), units).contains("mean mean"));
         }
         // Tower winds and shear: the 10 m wind's scale and units.
         let w10 = field_style("wind10", "m s-1").expect("10 m wind");
@@ -1745,53 +2026,126 @@ mod title_tests {
             assert_eq!(st.display_units, w10.display_units);
             assert_eq!(format!("{:?}", st.scale), format!("{:?}", w10.scale));
         }
-        assert_eq!(spread_top("wind139m", "m s-1"), 10.0);
+        assert_eq!(top_of("wind139m", "m s-1"), 20.0);
+        assert_eq!(top_of("visibility", "m"), 10_000.0);
         assert_eq!(depth_top("thick_layer"), Some(DEPTH_TOP_THICK_LAYER));
         assert!(spread_as_amount("rain_total") && spread_as_amount("qpf_1h") && spread_as_amount("ltg3") && !spread_as_amount("refl"));
-        // Pale key colours are darkened; a colour already dark enough is kept.
-        assert!(contrast_on_white(hex_rgb(&key_text_color("#aec7e8"))) >= KEY_TEXT_CONTRAST);
-        assert_eq!(key_text_color("#393b79"), "#393b79");
     }
 
-    /// The hue of a colour: its channels in the same proportion (within the rounding of 8-bit channels).
-    fn same_hue(a: &str, b: &str) -> bool {
-        let (a, b) = (hex_rgb(a), hex_rgb(b));
-        let (sa, sb) = (a.iter().sum::<f32>().max(1.0), b.iter().sum::<f32>().max(1.0));
-        (0..3).all(|i| (a[i] / sa - b[i] / sb).abs() < 0.03)
-    }
-
+    /// The bar of every value map and spread map shows, at each value, the colour the map has there. With the stepped
+    /// bar every one of these maps had, the upper half of a class wore the colour of the class above.
     #[test]
-    fn every_member_key_label_and_line_reads_on_the_light_map() {
-        // A storm-scale-8 pooled paintball (11 Dec 2026): "Member 1" drew pale grey-blue (#aec7e8 darkened to about
-        // 4.8:1) and member 1's light-blue outlines all but vanished on the light-blue ocean.
-        for position in 0..40usize {
-            let palette = rustwx_ensemble::member_color(position as u32 + 1);
-            let text = key_text_color(palette);
-            let line = paintball_line_color(position);
-            assert!(contrast_on_white(hex_rgb(&text)) >= KEY_TEXT_CONTRAST,
-                    "member {} key text {text} (from {palette}) reads at {:.2}:1", position + 1, contrast_on_white(hex_rgb(&text)));
-            assert!(contrast_on_white(hex_rgb(&line)) >= PAINTBALL_LINE_CONTRAST,
-                    "member {} line {line} (from {palette}) shows at {:.2}:1", position + 1, contrast_on_white(hex_rgb(&line)));
-            assert!(same_hue(&text, palette) && same_hue(&line, palette), "member {} keeps its hue", position + 1);
+    fn the_bar_shows_the_maps_own_colour_at_every_value() {
+        for system in [rustwx_products::plot_design::UnitSystem::Us, rustwx_products::plot_design::UnitSystem::Metric] {
+            let _units = rustwx_products::plot_design::enter_unit_system(system);
+            for (field, units) in [("temperature2", "K"), ("dewpoint2", "K"), ("humidity2", "%"), ("wind10", "m s-1"),
+                ("gust", "m s-1"), ("refl", "dBZ"), ("uh", "m2 s-2"), ("uh01", "m2 s-2"), ("sbcape", "J kg-1"),
+                ("srh_0_1km", "m2 s-2"), ("shear_0_6km", "m s-1"), ("stp_fixed", "1"), ("rain_total", "mm"),
+                ("qpf_1h", "mm"), ("snow_10to1_total", "mm"), ("freezing_rain_rate", "mm h-1"), ("ice_accretion", "mm"),
+                ("visibility", "m"), ("hail", "mm"), ("ltg3", "flashes km-2 5min-1"), ("mslp", "hPa"), ("z500", "m")] {
+                let style = field_style(field, units);
+                let mean = value_map(field, units, false, style.as_ref()).look;
+                let (_, _, spread) = spread_map(field, units, false, style.as_ref());
+                for (kind, look) in [("mean", mean), ("spread", spread)] {
+                    let cmap = rustwx_render::build_colormap(&look.scale, rustwx_render::ColormapBuildOptions {
+                        render_density: rustwx_render::StaticPlotStyle::OperationalFast.render_density(RenderDensity::default()),
+                        legend: look.legend });
+                    let levels = look.scale.resolved_discrete().levels;
+                    let mut worst = (0u32, 0.0);
+                    for class in levels.windows(2) {
+                        for part in [0.1, 0.3, 0.5, 0.7, 0.9] {
+                            let value = class[0] + part * (class[1] - class[0]);
+                            let map = cmap.map(value);
+                            if map.a == 0 { continue; }
+                            let bar = rustwx_render::legend_color_at_rel(&cmap, look.legend.mode,
+                                rustwx_render::legend_tick_rel(&cmap, value).expect("a value on the bar"));
+                            let apart = [(map.r, bar.r), (map.g, bar.g), (map.b, bar.b)].iter()
+                                .map(|&(a, b)| u32::from(a.abs_diff(b))).max().unwrap();
+                            if apart > worst.0 { worst = (apart, value); }
+                        }
+                    }
+                    // Reflectivity goes from dark red to white between two of the bar's pixels at 60 dBZ.
+                    assert!(worst.0 <= 16, "{field} {kind}, {system:?}: at {} the bar is {} off the map", worst.1, worst.0);
+                }
+            }
         }
-        // The key's labels take these colours, in the members' order.
+    }
+
+    /// Each member's line shows on the light page (3 to 1, the least a line needs) and is told from every other's.
+    ///
+    /// Before, the lines of members 1, 3, 5 ... were pale colours darkened to 3 to 1 and the names darkened further to
+    /// 7 to 1, so 3 of 8, 5 of 10, 10 of 16 and 30 of 40 names were nearer to another member's line than to their own.
+    #[test]
+    fn a_members_name_stands_after_its_own_line_and_the_lines_are_apart() {
+        let linear = |c: u8| { let c = f64::from(c) / 255.0; if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } };
+        let contrast = |c: rustwx_render::Color| 1.05 / (0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b) + 0.05);
+        // Distance in CIE Lab, enough to tell a repeated colour from two of a kind.
+        let lab = |c: rustwx_render::Color| {
+            let [r, g, b] = [linear(c.r), linear(c.g), linear(c.b)];
+            let f = |t: f64| if t > 0.008856 { t.cbrt() } else { 7.787 * t + 16.0 / 116.0 };
+            let (x, y, z) = (f((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047), f(0.2126 * r + 0.7152 * g + 0.0722 * b),
+                             f((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883));
+            [116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z)]
+        };
+        let lines: Vec<rustwx_render::Color> = (1..=40).map(member_line_color).collect();
+        for (k, line) in lines.iter().enumerate() {
+            assert!(contrast(*line) >= 3.0, "member {}: {:.2} to 1", k + 1, contrast(*line));
+        }
+        // The colours of 3.0.20 were 32, 16, 16 and 7 apart, and nearer still once darkened to show as lines.
+        for (members, least) in [(8usize, 45.0), (10, 29.0), (16, 23.0), (40, 14.0)] {
+            for a in 0..members { for b in a + 1..members {
+                let (p, q) = (lab(lines[a]), lab(lines[b]));
+                let apart = (0..3).map(|i| (p[i] - q[i]).powi(2)).sum::<f64>().sqrt();
+                assert!(apart >= least, "members {} and {} of {members}: {apart:.1}", a + 1, b + 1);
+            } }
+        }
+        // The key's pieces of line are the lines' own colours, by the members' numbers.
         let labels: Vec<String> = (1..=8).map(|n| format!("Member {n}")).collect();
-        let key = paintball_key(&labels);
-        let first = key[0].color;
-        let first = [first.r as f32, first.g as f32, first.b as f32];
-        assert!(contrast_on_white(first) >= KEY_TEXT_CONTRAST, "Member 1 reads at {:.2}:1", contrast_on_white(first));
+        let key = paintball_key(&labels, &(1..=8).collect::<Vec<_>>());
+        for (k, entry) in key.iter().enumerate() {
+            assert_eq!((entry.label.as_str(), entry.color), (labels[k].as_str(), lines[k]));
+        }
+        // A set without its members 2 and 3 keeps member 4's colour.
+        assert_eq!(paintball_key(&labels[..2], &[1, 4])[1].color, lines[3]);
     }
 
     #[test]
-    fn a_hosts_own_fields_have_words_and_the_cold_limit_reads_in_c() {
+    fn a_hosts_own_fields_have_words_and_limits_read_in_the_maps_units() {
         // A field a host adds to the ensemble table is drawn with its words, never its code.
         for (field, title) in [("flash_rate", "model flash rate"), ("cu_top_t", "convective cloud-top temperature"),
             ("thick_layer", "cloud layer depth across 0 to -20 C"), ("wind49m", "49 m wind speed"),
             ("wind139m", "139 m wind speed"), ("shear_10_15km", "10-15 km wind shear")] {
             assert_eq!(field_title(field), title);
         }
-        assert_eq!(threshold_display("temperature2_cold", 277.59000396728516, "K"), ("4.4".to_string(), "C".to_string()));
-        assert_eq!(threshold_display("temperature2", 308.15, "K"), ("308.15".to_string(), "K".to_string()));
+        // The limits of the default table in the units of their mean maps, here in the United States and elsewhere.
+        use rustwx_products::plot_design::{UnitSystem, enter_unit_system};
+        let limit = |field: &str, stored: f64, units: &str| {
+            let (number, units) = threshold_display(field, stored, units);
+            format!("{number} {units}").trim_end().to_string()
+        };
+        for (field, stored, units, here, elsewhere) in [
+            ("temperature2_cold", 277.59000396728516, "K", "40 °F", "4.4 °C"),
+            ("temperature2", 308.15, "K", "95 °F", "35 °C"),
+            ("temperature2_below_freezing", 273.15, "K", "32 °F", "0 °C"),
+            ("dewpoint2", 293.15, "K", "68 °F", "20 °C"),
+            ("gust", 25.0, "m s-1", "48.6 kt (25 m/s)", "48.6 kt (25 m/s)"),
+            ("shear_0_6km", 20.0, "m s-1", "38.9 kt (20 m/s)", "38.9 kt (20 m/s)"),
+            ("qpf_1h", 25.0, "mm", "0.98 in (25 mm)", "25 mm"),
+            ("rain_total", 50.8, "mm", "2 in", "50.8 mm"),
+            ("freezing_rain_total", 1.0, "mm", "0.04 in (1 mm)", "1 mm"),
+            ("freezing_rain_rate", 5.0, "mm h-1", "0.2 in/h (5 mm/h)", "5 mm/h"),
+            ("ice_accretion", 6.35, "mm", "0.25 in", "6.35 mm"),
+            ("snow_10to1_total", 101.6, "mm", "4 in", "10.16 cm"),
+            ("hail", 25.4, "mm", "25.4 mm (1 in)", "25.4 mm (1 in)"),
+            ("visibility", 400.0, "m", "400 m", "400 m"),
+            ("refl", 40.0, "dBZ", "40 dBZ", "40 dBZ"),
+            ("mslp", 990.0, "hPa", "990 hPa", "990 hPa"),
+            ("stp_fixed", 3.0, "1", "3", "3"),
+        ] {
+            assert_eq!(limit(field, stored, units), here, "{field}");
+            let _metric = enter_unit_system(UnitSystem::Metric);
+            assert_eq!(limit(field, stored, units), elsewhere, "{field}, metric");
+        }
     }
 
     #[test]
@@ -1827,9 +2181,23 @@ mod title_tests {
                 }
             }
         }
-        assert_eq!(threshold_display("gust", 15.0, "m s-1"), ("15".to_string(), "m/s".to_string()));
-        assert_eq!(threshold_display("freezing_rain_rate", 1.0, "mm h-1"), ("1".to_string(), "mm/h".to_string()));
+        assert_eq!(threshold_display("gust", 15.0, "m s-1"), ("29.2".to_string(), "kt (15 m/s)".to_string()));
+        assert_eq!(threshold_display("freezing_rain_rate", 1.0, "mm h-1"), ("0.04".to_string(), "in/h (1 mm/h)".to_string()));
         assert_eq!(threshold_display("uh", 75.0, "m2 s-2"), ("75".to_string(), display_units("m2 s-2")));
+    }
+
+    #[test]
+    fn a_probability_no_member_reaches_says_so_and_not_no_values() {
+        let note = zero_probability_note(&[0.0; 6], 4, "500 hPa geopotential height", ">=", "5880", "m").unwrap();
+        assert_eq!(note, "0 % everywhere: 500 hPa geopotential height >= 5880 m, in none of the 4 members");
+        assert_eq!(no_chance_note("ptype_snow", &[0.0; 6], 10, "snow at the valid time", ">=", "0.5", "1").unwrap(),
+                   "0 % everywhere: snow at the valid time, in none of the 10 members");
+        assert!(zero_probability_note(&[0.0, 0.25, 0.0], 4, "x", ">=", "1", "m").is_none());
+        // A set whose members do not cover the map alike: no member where they all have a value.
+        assert_eq!(zero_probability_note(&[0.0, f32::NAN], 4, "x", ">=", "1", "m").unwrap(),
+                   "0 % wherever all members have a value: x >= 1 m, in none of the 4 members");
+        assert!(zero_probability_note(&[f32::NAN; 3], 4, "x", ">=", "1", "m").is_none());
+        assert!(zero_probability_note(&[], 4, "x", ">=", "1", "m").is_none());
     }
 
     #[test]
@@ -1873,15 +2241,11 @@ mod title_tests {
             &serde_json::to_value(rustwx_core::FieldSelector::surface(rustwx_core::CanonicalField::TotalPrecipitation)).unwrap(),
             "mm", rustwx_core::ModelId::WrfGdex).expect("the single run's 1 h style");
         assert_eq!(field_style("qpf_1h", "mm").unwrap().scale.resolved_discrete(), single.scale.resolved_discrete());
-        // The key: one label per member, in the member's key text colour, in the members' order (the renderer
-        // draws it top down in the bar's slot beside the map; tests/ensemble_member_key.rs holds where).
+        // The key: one label per member after its line, in the members' order (the renderer draws it top down in the
+        // bar's slot beside the map; tests/ensemble_member_key.rs holds where).
         let labels: Vec<String> = ["HRRR start (control)", "RRFS start", "Wetter ground and warmer sea"].iter().map(|s| s.to_string()).collect();
-        let key = paintball_key(&labels);
-        assert_eq!(key.len(), 3);
-        for (k, entry) in key.iter().enumerate() {
-            assert_eq!(entry.label, labels[k]);
-            assert_eq!(entry.color, crate::annotate::parse_color(&key_text_color(rustwx_ensemble::member_color(k as u32 + 1))));
-        }
+        let key = paintball_key(&labels, &[1, 2, 3]);
+        assert_eq!(key.iter().map(|entry| entry.label.as_str()).collect::<Vec<_>>(), labels);
     }
 }
 
@@ -1900,6 +2264,42 @@ mod tests {
         let region_lon: Vec<f32> = lon.iter().map(|v| -100.0 + v / 9.0).collect();
         assert!(!is_whole_globe(&region_lat, &region_lon));
         assert_eq!(ensemble_canvas(1200, 900, &region_lat, &region_lon), (1200, 900));
+    }
+    /// Outside the United States an ensemble's amounts, chances and ice are in mm and cm, like the single run's maps.
+    #[test] fn a_metric_ensemble_reads_in_millimetres_and_centimetres() {
+        use rustwx_products::plot_design::{UnitSystem, enter_unit_system};
+        let _metric = enter_unit_system(UnitSystem::Metric);
+        let shown = |field: &str, mm: f64| { let (n, u) = threshold_display(field, mm, "mm"); format!("{n} {u}") };
+        assert_eq!(shown("snow_10to1_total", 152.4), "15.24 cm");
+        assert_eq!(shown("ice_pellets_total", 6.35), "6.35 mm");
+        assert_eq!(shown("freezing_rain_total", 12.7), "12.7 mm");
+        for (field, units, factor) in [("snow_10to1_total", "cm", 0.1_f32), ("ice_pellets_total", "mm", 1.0)] {
+            let amount = winter_amount_presentation(field).expect("drawn by class");
+            assert_eq!(amount.display_units, units, "{field}");
+            assert!((amount.convert.apply(100.0) - 100.0 * factor).abs() < 1e-3, "{field}");
+        }
+        let ice = value_map("ice_accretion", "mm", false, None);
+        assert_eq!((ice.units.as_str(), ice.convert.apply(25.4)), ("mm", 25.4));
+        let (factor, units, look) = spread_map("ice_accretion", "mm", false, None);
+        let rustwx_render::ColorScale::Discrete(ladder) = look.scale else { panic!("a ladder") };
+        assert_eq!((factor, units.as_str(), *ladder.levels.last().unwrap()), (1.0, "mm", 12.5));
+        assert_eq!(value_map("freezing_rain_rate", "mm h-1", false, None).units, "mm/h");
+        assert_eq!(field_style("temperature2", "K").unwrap().display_units, "degC");
+    }
+    #[test] fn a_pressure_bar_goes_down_to_a_deep_storm_and_stays_as_it_is_otherwise() {
+        let look = |field: &str| value_map(field, if field == "mslp" { "hPa" } else { "m" }, false, None).look;
+        let levels = |look: &Look| look.scale.resolved_discrete().levels;
+        let usual = levels(&look("mslp"));
+        assert_eq!((usual[0], *usual.last().unwrap()), (960.0, 1040.0));
+        for (pressures, low) in [([960.0_f32, 1002.0], 960.0), ([959.0, f32::NAN], 920.0), ([931.9, 1002.0], 920.0),
+                                 ([915.0, 1002.0], 880.0), ([300.0, 1002.0], 840.0), ([f32::NAN; 2], 960.0)] {
+            let drawn = levels(&down_to_the_lowest_pressure(look("mslp"), "mslp", false, &pressures));
+            assert_eq!((drawn.len(), drawn[0], *drawn.last().unwrap()), (usual.len(), low, 1040.0), "{pressures:?}");
+            assert!(drawn.windows(2).all(|class| class[0] < class[1]));
+        }
+        // A seasonal mean keeps its fixed scale, for its weeks are compared; no other field is touched.
+        assert_eq!(levels(&down_to_the_lowest_pressure(look("mslp"), "mslp", true, &[931.9])), usual);
+        assert_eq!(levels(&down_to_the_lowest_pressure(look("z500"), "z500", false, &[1.0])), levels(&look("z500")));
     }
     #[test] fn a_stamp_title_names_the_member_and_field_without_units() {
         assert_eq!(stamp_title(13, "refl"), format!("Member 14 {}", field_title("refl")));
@@ -1924,8 +2324,9 @@ mod tests {
         let valid = "2026-12-07_06:00:00";
         assert_eq!(stamp_member_lines(valid, None), stamp_valid_lines(valid).to_vec());
         assert_eq!(stamp_member_lines(valid, Some("rrfs-ens")),
-                   vec!["rrfs-ens | Valid Mon 7 Dec 06Z".to_string(), "rrfs-ens | Valid 7 Dec 06Z".to_string(),
-                        "rrfs-ens | 7 Dec 06Z".to_string(), "Valid Mon 7 Dec 06Z".to_string(), "Mon 7 Dec 06Z".to_string()]);
+                   vec!["rrfs-ens | Valid Mon 7 Dec 2026 06Z".to_string(), "rrfs-ens | Valid 7 Dec 06Z".to_string(),
+                        "rrfs-ens | 7 Dec 06Z".to_string(), "Valid Mon 7 Dec 2026 06Z".to_string(),
+                        "Mon 7 Dec 2026 06Z".to_string(), "7 Dec 06Z".to_string()]);
         // The family line that does not fit falls back through the shared cut counter.
         let (drawn, mut cut) = (std::cell::RefCell::new(Vec::new()), 0);
         let lines = stamp_member_lines(valid, Some("rrfs-ens"));
@@ -1991,6 +2392,39 @@ mod tests {
         // Both are HRRR members (family "hrrr" under parent_family "physics") from one start: nothing tells them
         // apart, so there is no family line, as in Python (record_stamp_identities).
         assert_eq!(member_stamp_identities(&fl, "refl_members", 2), vec![(None, None), (Some("m02".into()), None)]);
+
+        // Maps from part of the members (23 Dec 2026): members 6, 7 and 10 of ten keep their numbers and their colours,
+        // from the records or, without records, from the order; and their unequal weights are read.
+        for (case, records) in [("records", true), ("order", false)] {
+            let path = dir.join(format!("part-{case}.nc"));
+            let mut schema = Schema::new(NcFormat::Cdf5);
+            schema.put_global_attr("ensemble_member_order", AttrValue::Text("[5, 6, 9]".into())).unwrap();
+            if records {
+                let rows = serde_json::json!([{"member_id": 5, "weight": 1.0}, {"member_id": 6}, {"member_id": 9}]);
+                schema.put_global_attr("ensemble_member_metadata", AttrValue::Text(rows.to_string())).unwrap();
+            }
+            let shares = serde_json::json!({"member_weights": [{"member_id": 5, "weight": 1.0},
+                {"member_id": 6, "weight": 1.0}, {"member_id": 9, "weight": if records { 3.0 } else { 1.0 }}]});
+            schema.put_global_attr("ensemble_weighting", AttrValue::Text(shares.to_string())).unwrap();
+            let x = schema.def_dim("west_east", 1, false).unwrap();
+            let v = schema.def_var("refl_mean", NcType::Float, &[x]).unwrap();
+            let mut w = NcWriter::create(&path, schema).unwrap();
+            w.write_var(v, VarData::F32(&[0.0f32])).unwrap();
+            w.finish().unwrap();
+            let file = File::open(&path).unwrap();
+            assert_eq!(member_numbers(&file, 3), vec![6, 7, 10], "{case}");
+            assert_eq!(member_stamp_identities(&file, "refl_members", 3).into_iter().map(|(l, _)| l).collect::<Vec<_>>(),
+                       ["Member 6", "Member 7", "Member 10"].map(|l| Some(l.to_string())), "{case}");
+            assert_eq!(unequal_weights(&file), records, "{case}");
+        }
+        // A frame drawn without member 2 of four, which did not finish: the others keep their numbers, and so their colours,
+        // through a loop (24 Dec 2026: the fifth member's storms took the fourth's colour from the hour it was lost).
+        let left = serde_json::json!([0, 2, 3]);
+        assert_eq!(stamp_order_numbers(&vec![serde_json::Value::Null; 3], left.as_array().map(|ids| ids.as_slice())), vec![1, 3, 4]);
+        // Repeated or missing numbers: the members' places, as before.
+        let numbers = |ids: serde_json::Value| stamp_order_numbers(ids.as_array().unwrap(), None);
+        assert_eq!(numbers(serde_json::json!([{"member_id": 4}, {"member_id": 4}])), vec![1, 2]);
+        assert_eq!(numbers(serde_json::json!([{"member_id": 4}, {}])), vec![1, 2]);
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test] fn stamps_drawn_from_member_records_say_what_pythons_say() {
@@ -2035,7 +2469,7 @@ mod tests {
             let from_attributes = drawn((0..rows.len())
                 .map(|i| stamp_identity(families.as_ref().map(|f| f[i]), Some(labels[i])))
                 .collect());
-            assert_eq!(drawn(record_stamp_identities(&rows)), from_attributes, "{name}");
+            assert_eq!(drawn(record_stamp_identities(&rows, &stamp_order_numbers(&rows, None))), from_attributes, "{name}");
         }
     }
     #[test] fn a_member_records_family_is_read_as_python_reads_it() {
@@ -2132,7 +2566,8 @@ mod tests {
             values.iter_mut().for_each(|v| *v = style.convert.apply(*v));
             let path = plane(&dir, "d01", "2026-12-08_13:00:00", ("rrfs-ens".into(), "2026-12-08_13:00:00".into()),
                              &lat, &lon, ny, nx, None, slug.into(), "m001 composite reflectivity".into(), values,
-                             style.display_units.clone(), style.scale.clone(), STEPPED, vec![], true, 480, 360).unwrap();
+                             style.display_units.clone(),
+                             Look { scale: style.scale.clone(), legend: value_legend(Some(&style)), tick: None }, vec![], true, 480, 360).unwrap();
             image::open(&path).unwrap().to_rgba8()
         };
         let mut changed = Vec::new();
@@ -2156,25 +2591,40 @@ mod tests {
     }
     #[test] fn a_full_map_keeps_its_roster_and_its_source() {
         let valid = "2026-10-02_18:00:00";
-        let (left, right) = roster_subtitles(20, valid, "ArWen");
-        assert_eq!(left, "20 members | Valid Fri 2 Oct 18Z");
+        let (left, right) = subtitles_of("20 members", 20, false, valid, "ArWen");
+        assert_eq!(left, "20 members | Valid Fri 2 Oct 2026 18Z");
         assert_eq!(right, "source: ArWen");
         // One plane is a deterministic field, not an ensemble of one.
-        assert_eq!(roster_subtitles(1, valid, "ArWen").0, "Valid Fri 2 Oct 18Z");
+        assert_eq!(subtitles_of("1 member", 1, false, valid, "ArWen").0, "Valid Fri 2 Oct 2026 18Z");
+        // Members that do not cover the map alike: the blank places are explained.
+        assert_eq!(subtitles_of("20 members", 20, true, valid, "ArWen").0,
+                   "20 members, drawn where all have a value | Valid Fri 2 Oct 2026 18Z");
+        // Drawn from the members that finished.
+        assert_eq!(subtitles_of(&roster_words(9, 10), 9, false, valid, "ArWen").0,
+                   "9 of 10 members | Valid Fri 2 Oct 2026 18Z");
+    }
+    #[test] fn the_hour_of_a_run_is_counted_from_its_start() {
+        let half = Some("2026-01-24_21:30:00");
+        assert!(on_the_hour("2026-01-24_22:30:00", half) && on_the_hour("2026-01-25_00:30:00", half));
+        assert!(!on_the_hour("2026-01-24_23:00:00", half) && !on_the_hour("2026-01-24_21:45:00", half));
+        let full = Some("2026-01-24_21:00:00");
+        assert!(on_the_hour("2026-01-24_22:00:00", full) && !on_the_hour("2026-01-24_22:15:00", full));
+        assert!(on_the_hour("2026-01-24_22:00:00", None) && !on_the_hour("2026-01-24_22:30:00", None));
+        assert!(on_the_hour("week 3", None));
     }
     #[test] fn a_valid_time_reads_as_words() {
-        assert_eq!(valid_text("2026-12-08_01:00:00"), "Tue 8 Dec 01Z");
-        assert_eq!(valid_text("2026-12-08_01:15:00"), "Tue 8 Dec 01:15Z");
-        assert_eq!(valid_text("2024-02-29T23:00:00"), "Thu 29 Feb 23Z");
-        assert_eq!(valid_text("1970-01-01_00:00:00"), "Thu 1 Jan 00Z");
-        assert_eq!(valid_text("1944-09-14_12:00:00"), "Thu 14 Sep 12Z");
-        assert_eq!(valid_text("2000-03-01_06:30:00"), "Wed 1 Mar 06:30Z");
+        assert_eq!(valid_text("2026-12-08_01:00:00"), "Tue 8 Dec 2026 01Z");
+        assert_eq!(valid_text("2026-12-08_01:15:00"), "Tue 8 Dec 2026 01:15Z");
+        assert_eq!(valid_text("2024-02-29T23:00:00"), "Thu 29 Feb 2024 23Z");
+        assert_eq!(valid_text("1970-01-01_00:00:00"), "Thu 1 Jan 1970 00Z");
+        assert_eq!(valid_text("1944-09-14_12:00:00"), "Thu 14 Sep 1944 12Z");
+        assert_eq!(valid_text("2000-03-01_06:30:00"), "Wed 1 Mar 2000 06:30Z");
         // Not the aggregate's form: left as it is.
         assert_eq!(valid_text("week 3"), "week 3");
         assert_eq!(valid_text_short("2026-12-08_01:00:00"), "8 Dec 01Z");
         assert_eq!(valid_text_short("week 3"), "week 3");
         assert_eq!(valid_text("2026-13-08_01:00:00"), "2026-13-08_01:00:00");
-        assert_eq!(stamp_valid_lines("2026-12-08_01:00:00"), ["Valid Tue 8 Dec 01Z".to_string(), "Tue 8 Dec 01Z".to_string()]);
+        assert_eq!(stamp_valid_lines("2026-12-08_01:00:00"), ["Valid Tue 8 Dec 2026 01Z".to_string(), "Tue 8 Dec 2026 01Z".to_string(), "8 Dec 01Z".to_string()]);
     }
     #[test] fn stamps_share_one_scale_fitted_like_the_single_run_map() {
         use rustwx_render::ColorScale;
@@ -2194,10 +2644,11 @@ mod tests {
         // Fields whose single-run maps keep their fixed ladder keep it on the stamps.
         let below = field_style("temperature2_below_freezing", "K").expect("below-freezing style").scale;
         assert!(stamp_scale("temperature2_below_freezing", &below, &members).is_some());
-        // Visibility takes the single run's low-visibility ladder in metres (0 to 2,000 m), not a 0-100 ramp.
+        // Visibility takes the single run's ladder in metres (0 to 16,000 m, the aviation limits), not a 0-100 ramp.
         let visibility = field_style("visibility", "m").expect("visibility style");
         let ColorScale::Discrete(ref vis) = visibility.scale else { panic!("a discrete ladder") };
-        assert_eq!(*vis.levels.last().unwrap(), 2000.0, "{:?}", vis.levels);
+        assert_eq!(*vis.levels.last().unwrap(), 16000.0, "{:?}", vis.levels);
+        assert_eq!(visibility.legend_mode, LegendMode::Thresholds);
         let dew = field_style("dewpoint2", "K").expect("2 m dew point style").scale;
         let ColorScale::Discrete(dew) = stamp_scale("dewpoint2", &dew, &members).expect("fitted") else { panic!() };
         assert_eq!((dew.levels[0], *dew.levels.last().unwrap()), (40.0, 60.0));
@@ -2227,8 +2678,9 @@ mod tests {
     }
     #[test] fn a_postage_stamp_takes_the_longest_valid_line_its_row_holds() {
         let valid = "2026-10-03_01:00:00";
-        let long = "Valid Sat 3 Oct 01Z".to_string();
-        let short = "Sat 3 Oct 01Z";
+        let long = "Valid Sat 3 Oct 2026 01Z".to_string();
+        let bare = "Sat 3 Oct 2026 01Z";
+        let short = "3 Oct 01Z";
         // A row with room for the whole line: one draw, nothing said.
         let (drawn, mut cut) = (std::cell::RefCell::new(Vec::new()), 0);
         let (result, said) = advisory::hold(|| stamp(&mut cut, valid, stamp_row(25, &drawn)));
@@ -2238,19 +2690,20 @@ mod tests {
         // with the bare time, and the warning about the copy that was
         // replaced is not said.
         let (drawn, mut cut) = (std::cell::RefCell::new(Vec::new()), 0);
-        let (result, said) = advisory::hold(|| stamp(&mut cut, valid, stamp_row(16, &drawn)));
+        let (result, said) = advisory::hold(|| stamp(&mut cut, valid, stamp_row(18, &drawn)));
         assert!(result.is_ok() && said.is_empty() && cut == 1);
-        assert_eq!(*drawn.borrow(), [long.clone(), short.to_string()]);
+        assert_eq!(*drawn.borrow(), [long.clone(), bare.to_string()]);
         // The next stamp of the same file does not try the cut line again.
-        let (result, said) = advisory::hold(|| stamp(&mut cut, valid, stamp_row(16, &drawn)));
+        let (result, said) = advisory::hold(|| stamp(&mut cut, valid, stamp_row(18, &drawn)));
         assert!(result.is_ok() && said.is_empty() && cut == 1);
         assert_eq!(drawn.borrow().len(), 3);
-        assert_eq!(drawn.borrow()[2], short);
-        // A frame too narrow for the bare time keeps it, and the cut is said.
+        assert_eq!(drawn.borrow()[2], bare);
+        // A frame too narrow for the bare time drops the weekday and year; too narrow for that too, it keeps it, and
+        // the cut is said.
         let (drawn, mut cut) = (std::cell::RefCell::new(Vec::new()), 0);
-        let (result, said) = advisory::hold(|| stamp(&mut cut, valid, stamp_row(10, &drawn)));
-        assert!(result.is_ok() && cut == 1);
-        assert_eq!(*drawn.borrow(), [long, short.to_string()]);
+        let (result, said) = advisory::hold(|| stamp(&mut cut, valid, stamp_row(8, &drawn)));
+        assert!(result.is_ok() && cut == 2);
+        assert_eq!(*drawn.borrow(), [long, bare.to_string(), short.to_string()]);
         assert_eq!(said.len(), 1);
         assert_eq!(said[0].once_key.as_deref(), Some(advisory::subtitle_truncated_key("left", short).as_str()));
         // A stamp that failed to draw is not drawn again.
@@ -2499,43 +2952,43 @@ mod rain_period_titles {
     fn rain_total_titles_name_3_h_at_f003_and_24_h_at_f024() {
         let f003 = field_words("rain_total", "2026-12-12_03:00:00", SINCE);
         let f024 = field_words("rain_total", "2026-12-13_00:00:00", SINCE);
-        assert_eq!(f003, ("3 h total precipitation (since 12/12 00Z)".to_string(), "3 h total precipitation".to_string()));
-        assert_eq!(f024, ("24 h total precipitation (since 12/12 00Z)".to_string(), "24 h total precipitation".to_string()));
+        assert_eq!(f003, ("3 h total precipitation (since 12 Dec 00Z)".to_string(), "3 h total precipitation".to_string()));
+        assert_eq!(f024, ("24 h total precipitation (since 12 Dec 00Z)".to_string(), "24 h total precipitation".to_string()));
         // Every rain_total map kind of the pooled eight, at F024.
         let (words, short) = f024;
         assert_eq!(statistic_title("pmm", &words, "in"),
-                   "Ensemble probability-matched mean 24 h total precipitation (since 12/12 00Z) (in)");
-        assert_eq!(statistic_title("max", &words, "in"), "Ensemble max 24 h total precipitation (since 12/12 00Z) (in)");
-        assert_eq!(statistic_title("mean", &words, "in"), "Ensemble mean 24 h total precipitation (since 12/12 00Z) (in)");
-        assert_eq!(statistic_title("spread", &words, "in"), "Ensemble spread 24 h total precipitation (since 12/12 00Z) (in)");
-        assert_eq!(statistic_title("min", &words, "in"), "Ensemble min 24 h total precipitation (since 12/12 00Z) (in)");
+                   "Ensemble probability-matched mean 24 h total precipitation (since 12 Dec 00Z) (in)");
+        assert_eq!(statistic_title("max", &words, "in"), "Ensemble max 24 h total precipitation (since 12 Dec 00Z) (in)");
+        assert_eq!(statistic_title("mean", &words, "in"), "Ensemble mean 24 h total precipitation (since 12 Dec 00Z) (in)");
+        assert_eq!(statistic_title("spread", &words, "in"), "Ensemble spread 24 h total precipitation (since 12 Dec 00Z) (in)");
+        assert_eq!(statistic_title("min", &words, "in"), "Ensemble min 24 h total precipitation (since 12 Dec 00Z) (in)");
         assert_eq!(stamp_title_words(7, &short, None), "Member 8 24 h total precipitation");
         assert_eq!(stamp_title_words(0, &short, Some("m001-l06")), "m001-l06 24 h total precipitation");
         assert_eq!(contour_title_words("paintball", "rain_total", &words, ">=", &"1", &"in", 8),
-                   "Paintball: 24 h total precipitation (since 12/12 00Z) >= 1 in");
+                   "Paintball: 24 h total precipitation (since 12 Dec 00Z) >= 1 in");
         assert_eq!(contour_title_words("spaghetti", "rain_total", &words, ">=", &"2", &"in", 8),
-                   "Spaghetti: 24 h total precipitation (since 12/12 00Z) >= 2 in");
+                   "Spaghetti: 24 h total precipitation (since 12 Dec 00Z) >= 2 in");
         assert_eq!(nmep_title(&short, ">=", "50.8", "mm", 18.52),
                    "Probability of 24 h total precipitation >= 50.8 mm within 18.52 km (10 NM)");
         // At F003 every kind says 3 h.
         let (words, short) = field_words("rain_total", "2026-12-12_03:00:00", SINCE);
         assert_eq!(statistic_title("pmm", &words, "in"),
-                   "Ensemble probability-matched mean 3 h total precipitation (since 12/12 00Z) (in)");
+                   "Ensemble probability-matched mean 3 h total precipitation (since 12 Dec 00Z) (in)");
         assert_eq!(stamp_title_words(0, &short, None), "Member 1 3 h total precipitation");
     }
 
     #[test]
     fn the_other_totals_since_the_start_name_their_period_too() {
         let at = "2026-12-13_00:00:00";
-        assert_eq!(field_words("rain_liquid_total", at, SINCE).0, "24 h rain (not freezing) (since 12/12 00Z)");
-        assert_eq!(field_words("freezing_rain_total", at, SINCE).0, "24 h freezing rain (liquid) (since 12/12 00Z)");
+        assert_eq!(field_words("rain_liquid_total", at, SINCE).0, "24 h rain (not freezing) (since 12 Dec 00Z)");
+        assert_eq!(field_words("freezing_rain_total", at, SINCE).0, "24 h freezing rain (liquid) (since 12 Dec 00Z)");
         assert_eq!(field_words("snow_10to1_total", at, SINCE).1, "24 h snowfall, 10:1 (snow and sleet)");
         assert_eq!(field_words("snow_depth_change", "2026-12-12_02:15:00", SINCE).1, "2 h 15 min snow depth change");
         assert_eq!(field_words("rain_total", "2026-12-12_00:45:00", Some("2026-12-12_00:00:00")).1,
                    "45 min total precipitation");
         // A start off the hour, across a month's end.
         assert_eq!(field_words("rain_total", "2026-12-01_06:00:00", Some("2026-11-30_18:30:00")).0,
-                   "11 h 30 min total precipitation (since 11/30 18:30Z)");
+                   "11 h 30 min total precipitation (since 30 Nov 18:30Z)");
     }
 
     #[test]
@@ -2597,7 +3050,7 @@ mod stamp_cell_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("stamp.png");
         let lines = stamp_member_lines("2026-12-08_01:00:00", Some("Init 8 Dec 00Z"));
-        assert_eq!(lines[0], "Init 8 Dec 00Z | Valid Tue 8 Dec 01Z");
+        assert_eq!(lines[0], "Init 8 Dec 00Z | Valid Tue 8 Dec 2026 01Z");
         let (first, last) = (lines[0].clone(), lines[lines.len() - 1].clone());
         let size = |result: Result<PathBuf, String>| image::image_dimensions(result.unwrap()).unwrap();
         // The family's first line outgrows the cell and the shortest does not: the second keeps it, nothing is said,

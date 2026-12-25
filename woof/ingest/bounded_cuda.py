@@ -227,9 +227,9 @@ class BoundedCudaPreprocessBackend(CudaPreprocessBackend):
             return planes
         return _elementwise(rotate_earth_to_grid_gpu, args, self.chunk_cells)
 
-    def era5_rh_to_water(self, *args):
+    def era5_rh_to_water(self, *args, **curve):
         from woof.ingest.horiz import _era5_rh_to_water_gpu
-        return _elementwise(_era5_rh_to_water_gpu, args, self.chunk_cells)
+        return _elementwise(_era5_rh_to_water_gpu, args, self.chunk_cells, **curve)
 
     def divide_float32(self, value, divisor):
         from woof.ingest.horiz import _divide_float32_gpu

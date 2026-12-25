@@ -35,6 +35,9 @@ def _clear_env(monkeypatch, *, mode: str | None = "fast"):
         monkeypatch.setenv("GPUWM_NUMERICS", mode)
     for var in _ALL_ENVS:
         monkeypatch.delenv(var, raising=False)
+    # These tests set each switch by name.  Since 3.0.20 the switches are on by default inside ArWen's doors
+    # (tests/test_binary32_default.py); without the defaults an unset switch is off, as a named 0 is.
+    monkeypatch.setenv(rs.FAST_DEFAULTS_ENV, "0")
 
 
 def test_all_switches_off_by_default_and_zero(monkeypatch):

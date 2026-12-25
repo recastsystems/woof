@@ -67,6 +67,7 @@ import argparse
 import contextlib
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -162,7 +163,7 @@ def capture_compiled_source(name: str) -> tuple[str, str]:
         text = kernel_source_path(name).read_text(encoding="utf-8")
         if name == "mynn_dmp_sibling":
             text = "#define MYNN_EXPORT_PLUME_EDGE 1\n" + text
-        return kernels._preamble() + text, "reconstructed"
+        return kernels._strict_words(name, kernels._preamble() + text), "reconstructed"
 
     captured: dict[str, str] = {}
 
@@ -203,7 +204,8 @@ def receipt_r1_sources() -> dict:
     for name in present_kernel_modules():
         path = kernel_source_path(name)
         source, method = capture_compiled_source(name)
-        reconstructed = preamble + path.read_text(encoding="utf-8")
+        # strict numerics puts one declared line before two Thompson units (kernels._strict_words), and nothing else
+        reconstructed = kernels._strict_words(name, preamble + path.read_text(encoding="utf-8"))
         modules[name] = {
             "file_sha256": _sha256_file(path),
             "file_bytes": path.stat().st_size,
@@ -507,7 +509,6 @@ def record_adapter_calls(*, refl_10cm_due: bool) -> list[dict]:
     field or which named scratch slot), which is what actually encodes the
     aliasing contract the mp=8 trajectory depends on.
     """
-    import os
 
     from woof.core import microphysics
     from woof.core import refl as refl_mod
@@ -933,4 +934,7 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":                               # pragma: no cover
+    # As the test that reads this runs (tests/conftest.py): a plain process is in fast numerics.
+    if not os.environ.get("GPUWM_NUMERICS", "").strip():
+        os.environ["GPUWM_NUMERICS"] = "strict"
     raise SystemExit(main())

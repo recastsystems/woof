@@ -55,15 +55,12 @@ def _created(state, cfg):
     names = ("qv", "qc", "qr", "qi", "qs", "qg")
     before = {n: getattr(state, n).astype(cp.float64, copy=True) for n in names}
     res = microphysics._apply_thompson(state, cfg, float(cfg.dt))
-    thb = state.thb if state.thb.ndim == 3 else state.thb[:, None, None]
-    th = (thb + state.thp).astype(cp.float64)
-    p = state.p.astype(cp.float64)
-    t = th * (p / 1.0e5) ** (287.04 / 1004.5)
-    rho = 0.622 * p / (287.04 * t * (cp.maximum(state.qv.astype(cp.float64), 1e-10) + 0.622))
-    phb = state.phb if state.phb.ndim == 3 else state.phb[:, None, None]
-    z = (phb + state.php).astype(cp.float64) / 9.81
+    # each layer's dry air as the model holds it, which no microphysics call changes
+    mu = (state.mub2d + state.mup).astype(cp.float64)
+    c1h, c2h, rdnw = (cp.asarray(x, dtype=cp.float64)[:, None, None] for x in (state.c1h, state.c2h, state.rdnw))
+    dry = (c1h * mu + c2h) / cp.abs(rdnw) / 9.81
     dq = sum(getattr(state, n).astype(cp.float64) - before[n] for n in names)
-    return cp.asnumpy((dq * rho * (z[1:] - z[:-1])).sum(axis=0) + res.rainncv.astype(cp.float64))
+    return cp.asnumpy((dq * dry).sum(axis=0) + res.rainncv.astype(cp.float64))
 
 
 def _measure(mp_physics: int) -> None:

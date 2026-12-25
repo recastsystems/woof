@@ -34,6 +34,12 @@ def main():
     from woof.kernel_images import PINS_SCHEMA
     from woof.kernel_pack import binding, binding_digest, compiler_of, read
     version = (COMPANION / "VERSION").read_text(encoding="utf-8").strip()
+    from tools.kernel_pack_sources import read_rows, shipped_packs, unheld_rows
+    held = {path: read_rows(path)[1] for path in [*shipped_packs(), *args.packs]}
+    for path, rows in unheld_rows(held, args.packs).items():
+        if rows and path in args.packs:
+            raise SystemExit(f"{path}: {len(rows)} rows name an image that no pack loaded beside them holds, so those "
+                             "kernels would compile; build them again with tools/build_firstrun_pack.py")
     args.out.mkdir(parents=True, exist_ok=True)
     bundles = {}
     for path in args.packs:

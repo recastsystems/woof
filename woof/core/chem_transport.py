@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from woof.core.advection import launch_flux_div_scalar, vertical_orders
+from woof.core.advection import WENO_SCALAR_OPTIONS, launch_flux_div_scalar, vertical_orders
 from woof.core.chem_context import MONO_IMPLICIT_SLOT, MONO_SCRATCH_SLOTS
 from woof.core.moist import (
     _exclude_specified_ring_advection, _ieva_scalar, _open_pd_edges,
@@ -96,7 +96,10 @@ def advance_chem_stage(state, cfg, ru, rv, ww, dt_eff: float, final: bool,
     # chem_adv_opt = 1 (positive definite) on the final stage, exactly the
     # moist routing, radiative-open edges included (WRF's non-cb open
     # blocks, moist.add_open_pd_boundary_terms).
-    pd = final and cfg.chem_adv_opt == 1
+    # chem_adv_opt = 3 / 4: advect_scalar_weno without the fold, and
+    # advect_scalar_wenopd, the same limiter on WENO fluxes, with it.
+    weno = final and cfg.chem_adv_opt in WENO_SCALAR_OPTIONS
+    pd = final and cfg.chem_adv_opt in (1, 4)
     # chem_adv_opt = 2: WRF's advect_scalar_mono on the final stage
     # (module_em.F:1282-1297), after the same source fold (solve_em.F:1981
     # folds for every chem_adv_opt but 0 and 3).  Its kernel carries WRF's
@@ -149,7 +152,7 @@ def advance_chem_stage(state, cfg, ru, rv, ww, dt_eff: float, final: bool,
                              cfg.dx, cfg.dy, dt_eff, *bufs,
                              msft=state.msft, has_msf=state.has_msf,
                              open_x=boundary_x, open_y=boundary_y,
-                             vorder=vorder)
+                             vorder=vorder, weno=weno)
             launch_pd_renorm_apply(q0_eff, mu0, *bufs, tend=tend,
                                    coord=state, dx=cfg.dx, dy=cfg.dy,
                                    dt=dt_eff, msft=state.msft,
@@ -207,7 +210,8 @@ def advance_chem_stage(state, cfg, ru, rv, ww, dt_eff: float, final: bool,
                                    cfg.dx, cfg.dy,
                                    open_x=boundary_x, open_y=boundary_y,
                                    msf=state.msft, has_msf=state.has_msf,
-                                   spec=boundary_forced, vorder=vorder)
+                                   spec=boundary_forced, vorder=vorder,
+                                   weno=weno)
             if implicit is not None:
                 _ieva_scalar(state, tend, q0, implicit, mu0, mu, dt_eff)
             lbc_after_msf = apply_scalar_lbc is not None

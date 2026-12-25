@@ -211,7 +211,7 @@ def emit_recipe(*, recipe, region, spacing_km, source, cycle, hours,
     from woof.fetch import fetch_accepts_area, fetch_accepts_cadence
     if cadence is None and fetch_accepts_cadence(source):
         cadence = document.get("fetch", {}).get("cadence")
-    spacing, length = wizard.fetch_window(source, hours, start_hour, cadence=cadence)
+    spacing, length = wizard.fetch_window(source, hours, start_hour, cadence=cadence, cycle=cycle_time)
     document["fetch"] = {"source": source, "cycle": cycle_time.strftime("%Y-%m-%dT%H"),
         "hours": length}
     if start_hour:

@@ -158,7 +158,10 @@ def test_frozen_single_domain_writer_applies_the_same_selection(monkeypatch, tmp
         runtime.write_case_output(prepared, tmp_path, start, start_time=start,
                                   title="forecast", history_selection=selection)
     assert tuple(written[0]["fields"]) == tuple(frame)
-    assert written[0]["global_attrs"] == {}
+    # The default preset, standard since 041e9e3d93, states itself in the file; this
+    # frame holds none of the scheme-internal fields it leaves out.
+    assert written[0]["global_attrs"] == HistorySelection.from_mapping(None).wrfout_attrs(tuple(frame))
+    assert written[0]["global_attrs"]["GPUWM_HISTORY_DROPPED"] == ""
     # Temperature remains structural; selecting T2 drops the cloud volume.
     assert tuple(written[1]["fields"]) == ("T2", "T", "XLAT")
     assert written[1]["global_attrs"]["GPUWM_HISTORY_DROPPED"] == "QCLOUD"

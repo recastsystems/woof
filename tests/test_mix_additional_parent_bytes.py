@@ -44,7 +44,9 @@ def test_generic_false_and_omitted_theta_bytes_match_original_parent(case, parse
     assert hashlib.sha256(expected).hexdigest() == pin["sha256"]
     row = deepcopy(matrix["cases"][case])
     row["input"] = requested_by_own_number(row["input"])
-    emitted, _ = import_documents(tmp_path, row, parsed=parsed)
+    # The recorded parent wrote RTE+RRTMGP for radiation 4 on its own; since
+    # 539078db02 an import that says nothing keeps WRF's RRTMG, so it is asked.
+    emitted, _ = import_documents(tmp_path, row, parsed=parsed, rrtmg_variant="rte-rrtmgp")
     # The pinned parent predates the 2.8.9 D8 fixed-step clock block and the
     # eclipse and HAILCAST lines every import states since d4ce97c6bbc and
     # 97e9a3ca061; the sibling byte controls take out exactly those lines

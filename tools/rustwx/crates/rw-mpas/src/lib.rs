@@ -40,8 +40,11 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
+pub mod column_cloud;
 pub mod composite;
 pub mod convert;
+pub mod corrections;
+mod earth_winds;
 pub mod error;
 pub mod execution;
 pub mod fieldmap;
@@ -60,6 +63,7 @@ pub mod mslp;
 pub mod points;
 pub mod remap;
 pub mod soundings;
+pub mod source_air;
 pub mod staticfile;
 pub mod static_builder;
 pub mod rrfs_static;
@@ -68,6 +72,7 @@ pub mod rrfs_static_operators;
 pub mod static_geog;
 pub mod static_gwd;
 pub mod gsl_oro;
+mod static_mean;
 pub mod static_memory;
 pub mod static_native;
 pub mod static_namelist;

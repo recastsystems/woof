@@ -148,9 +148,11 @@ def test_the_designer_and_the_engine_charge_the_same_pictures(design, tmp_path, 
                         run=design.domain_run(fit, d, run_seconds))
         for i, d in enumerate(fit["domains"])])
     engine = runplan._disk_projection(plan, exp, raw={}, data=None, fetch_arguments=None)
+    # Both draw the page's default set, the 36 standard maps since f592e31e34.
     assert designed["picture_bytes"] == engine["picture_bytes"] == sum(
         disk_budget.projected_picture_bytes(d.run.nx, d.run.ny, run_seconds,
-                                           d.history_interval_s) for d in exp.domains)
+                                           d.history_interval_s, DEFAULT_RENDER_PRODUCTS)
+        for d in exp.domains)
     assert designed["total_bytes"] == engine["total_bytes"]
 
 
@@ -168,8 +170,10 @@ def test_the_designer_prices_each_grid_s_physics_and_refuses_a_bare_grid(design)
     # The measured 250 m child of tests/test_downscale_checkpoint_disk.py wrote 1.2 GB a frame
     # on this grid; the dry pricing said 0.50 GB.  Since the writer carries WRF's radiation
     # accumulations and COSZEN (integrate/2.9.1 07da44ca29a, forward-merged at 5c66532fadc,
-    # 41 more surface words) the same frame prices 1.55 GB; a dry frame is still under half.
-    assert 1.45e9 < disk_budget.history_frame_bytes(run) < 1.65e9
+    # 41 more surface words) the same frame priced 1.55 GB; since a default run leaves twelve
+    # scheme-internal fields out of its history (041e9e3d93) it prices 1.40 GB.  A dry frame is
+    # still under half.
+    assert 1.35e9 < disk_budget.history_frame_bytes(run) < 1.45e9
 
 
 def _calls_without_render(path: Path):

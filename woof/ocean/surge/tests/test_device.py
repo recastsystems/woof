@@ -1,5 +1,4 @@
-"""Exercise the real shared ABI, CUDA library and non-default stream."""
-import ctypes
+"""Exercise the real shared ABI, the run-time compiled kernels and a non-default stream."""
 import json
 import math
 import os
@@ -72,13 +71,6 @@ def test_device_contract(monkeypatch):
 
         def forbidden(*args, **kwargs):
             raise AssertionError('host transfer, conversion, synchronization or CUDA graph during ABI step')
-        # The native interception guard is optional outside the proof harness.
-        guard = ctypes.CDLL(None)
-        native_guard = getattr(guard, 'surge_test_guard', None)
-        if native_guard:
-            native_guard.argtypes = [ctypes.c_int]
-            guard.surge_test_stream.argtypes = [ctypes.c_size_t]
-            guard.surge_test_stream(stream.ptr)
         with monkeypatch.context() as patch:
             for name in ('asnumpy', 'asarray'):
                 patch.setattr(cp, name, forbidden)
@@ -86,24 +78,15 @@ def test_device_contract(monkeypatch):
                          'graphLaunch', 'streamBeginCapture'):
                 if hasattr(cp.cuda.runtime, name):
                     patch.setattr(cp.cuda.runtime, name, forbidden)
-            if native_guard:
-                native_guard(1)
-            try:
-                for solver, forcing in ((calm, still), (wind, stress), (pressure, pf),
-                                        (waves, still), (rotated, stress), (beach, stress)):
-                    solver.set_forcing(forcing)
-                waves.set_waves(wave)
-                for _ in range(10):
-                    for solver in (calm, wind, pressure, waves, rotated, beach):
-                        solver.step(4.)
-            finally:
-                if native_guard:
-                    native_guard(0)
+            for solver, forcing in ((calm, still), (wind, stress), (pressure, pf),
+                                    (waves, still), (rotated, stress), (beach, stress)):
+                solver.set_forcing(forcing)
+            waves.set_waves(wave)
+            for _ in range(10):
+                for solver in (calm, wind, pressure, waves, rotated, beach):
+                    solver.step(4.)
         # Event completion is deliberately only at output cadence.
         stream.synchronize()
-        d2d_count = guard.surge_test_d2d_count() if native_guard else None
-        if native_guard:
-            assert d2d_count > 0  # prove native interception actually ran
         assert wind.outputs.eta.data.ptr == eta_pointer
         assert beach.outputs.inundation.data.ptr == flood_pointer
         assert float(cp.max(cp.abs(calm.outputs.eta)).get()) < 2e-6
@@ -126,8 +109,6 @@ def test_device_contract(monkeypatch):
         receipt = dict(schema='gpuwm.surge-device-proof.v1', shape=list(shape),
             caller_stream=stream.ptr, simulations=6, steps_each=10, seconds_each=40,
             wall_seconds=time.monotonic()-started, cuda_graphs=False,
-            native_host_transfer_sync_guard=bool(native_guard),
-            intercepted_device_to_device_copies=d2d_count,
             persistent_outputs=True, diagnostics=[0,0,0,0],
             wind_momentum=momentum(wind,2), pressure_momentum=momentum(pressure,2),
             wave_momentum=wave_momentum, rotated_momentum=momentum(rotated,3),

@@ -49,6 +49,12 @@ def test_a_producer_suite_reaches_the_intermediate_on_every_road(tmp_path, monke
         assert argv[argv.index("--physics-suite") + 1] == "hrrrv5", argv
 
 
+def test_noah_on_hrrrv5_reads_the_sources_four_layers(tmp_path, monkeypatch):
+    calls = _intermediate_argv(tmp_path, monkeypatch, "--source", "hrrr", "--forecast-arg=--physics-suite=hrrrv5",
+                               "--forecast-arg=--physics=config_lsm_scheme=sf_noah")
+    assert calls and all("--physics-suite" not in argv for argv in calls)
+
+
 def test_an_mpas_suite_writes_the_noah_layers_as_before(tmp_path, monkeypatch):
     calls = _intermediate_argv(tmp_path, monkeypatch, "--source", "hrrr",
                                "--forecast-arg=--physics-suite=convection_permitting")

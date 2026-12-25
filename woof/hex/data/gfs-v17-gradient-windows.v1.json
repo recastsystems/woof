@@ -10,6 +10,7 @@
   {"door": "param-grad", "cells": 40962, "dx_km": 120, "metrics": ["ps"], "steps": 5, "dt_s": 720, "chunk_cols": 2048, "card_free_mib": 30000, "run": "5 steps at 120 km on a 32 GB card, 20 Dec 2026"},
   {"door": "param-grad", "cells": 40962, "dx_km": 120, "metrics": ["theta_m"], "steps": 2, "dt_s": 720, "chunk_cols": 2048, "card_free_mib": 30000, "run": "2 steps at 120 km on a 32 GB card, 20 Dec 2026"},
   {"door": "param-grad", "cells": 40962, "dx_km": 120, "metrics": ["theta"], "steps": 2, "dt_s": 720, "chunk_cols": 2048, "card_free_mib": 30000, "run": "2 steps at 120 km on a 32 GB card, 20 Dec 2026"},
-  {"door": "param-grad", "cells": 40962, "dx_km": 120, "metrics": ["qv"], "steps": 2, "dt_s": 720, "chunk_cols": 2048, "card_free_mib": 30000, "run": "2 steps at 120 km on a 32 GB card, 20 Dec 2026"}
+  {"door": "param-grad", "cells": 40962, "dx_km": 120, "metrics": ["qv"], "steps": 2, "dt_s": 720, "chunk_cols": 2048, "card_free_mib": 30000, "run": "2 steps at 120 km on a 32 GB card, 20 Dec 2026"},
+  {"door": "sensitivity", "cells": 10242, "dx_km": 240, "metrics": ["ps"], "steps": 9, "dt_s": 1200, "chunk_cols": 512, "card_free_mib": 15000, "run": "9 steps at 240 km on a 16 GB card, 20 Dec 2026"}
  ]
 }

@@ -39,7 +39,11 @@ def configured_case(tmp_path, parents=(0, 1, 2)):
     raw.update(experiment={"name": "domain-removal-proof", "start_time": datetime(2013, 5, 31, 18),
                            "run_seconds": 3600.0, "restart_interval_s": 0.0},
                shared={"nz": 8, "ztop": 16000.0, "p_top": 10000.0, "hybrid_opt": 2,
-                       "eta_levels": [1.0, .9, .75, .6, .45, .3, .2, .1, 0.0]},
+                       "eta_levels": [1.0, .9, .75, .6, .45, .3, .2, .1, 0.0],
+                       # No physics, by name: a forecast that names none runs the default suite.
+                       **dict.fromkeys(("mp_physics", "ra_physics", "ra_lw_physics", "ra_sw_physics",
+                                        "sf_sfclay_physics", "sf_surface_physics", "bl_pbl_physics",
+                                        "cu_physics"), 0)},
                projection={"map_proj": "lambert", "ref_lat": 35.0, "ref_lon": -98.0,
                            "truelat1": 30.0, "truelat2": 60.0, "stand_lon": -98.0},
                case_data={"forcing": ["forcing.grib"], "vtable": "Vtable.ERA5",
@@ -129,9 +133,6 @@ def test_output_edit_exposes_global_restart_policy_without_changing_other_domain
 
 @pytest.mark.parametrize("grid_id,history,restart,match", [
     (1, 0., None, "history_interval_s"),
-    (1, 61., None, "whole number"),
-    (2, 21., None, "whole number"),
-    (1, 300., 61., "whole number"),
     (1, 300., -1., "non-negative"),
     (1, True, None, "finite number"),
 ])
@@ -144,6 +145,17 @@ def test_invalid_output_cadence_uses_engine_admission_and_publishes_nothing(tmp_
     assert source.read_bytes() == before
     assert not (source.parent / "candidate.toml").exists()
     assert not (source.parent / "candidate.namelist.wps").exists()
+
+
+@pytest.mark.parametrize("grid_id,history,restart", [(1, 61., None), (2, 21., None), (1, 300., 61.)])
+def test_an_output_interval_between_two_steps_is_kept(tmp_path, grid_id, history, restart):
+    """Each frame is written on the first step at or after its interval, as WRF does (3.0.20)."""
+    source, _ = configured_case(tmp_path)
+    _result, candidate = edit_action(source, {"kind": "set_output", "grid_id": grid_id,
+                                              "history_interval_s": history, "restart_interval_s": restart})
+    assert candidate["domain"][grid_id - 1]["history_interval_s"] == history
+    if restart is not None:
+        assert candidate["experiment"]["restart_interval_s"] == restart
 
 
 @pytest.mark.parametrize("field", ["history_interval_s", "restart_interval_s"])
@@ -278,7 +290,6 @@ def test_add_drawn_nest_saves_ratio_aligned_mass_cells_and_native_placement(
     ({"parent_grid_ratio": 1}, "must be >= 2"),
     ({"parent_time_step_ratio": 1}, "must be >= 2"),
     ({"nx": 3000}, "parent-row clearance"),
-    ({"history_interval_s": 301.0}, "whole number"),
 ])
 def test_add_nest_snapping_preserves_engine_refusals_and_publishes_nothing(tmp_path, overrides, match):
     source, _ = configured_case(tmp_path, (0,))

@@ -966,6 +966,20 @@ def ruc_soil_temperature_step_cuda(
     return RucSoilTemperatureCuda(tso=tso, **outputs)
 
 
+def _covered_diffusivity(thdif, cap, vegfrac, land, classes):
+    """``ruc_covered_diffusivity`` of kernels/ruc.cu: the soil's first diffusivity with the plants over it in series."""
+    one = np.float32(1.0)
+    listed = lambda *these: cp.isin(land, cp.asarray(these))
+    bare = listed(1, 19, 23, 24, 25, 26, 27) if classes > 21 else listed(13, 15, 16, 20)
+    shrubs = listed(8, 9, 20, 21, 22) if classes > 21 else listed(6, 7, 18, 19)
+    cover = cp.where(shrubs, np.float32(0.5), np.float32(0.85))
+    cover = cp.where(bare | (vegfrac <= np.float32(0.02)), np.float32(0.0), cover)
+    depth = np.asarray(ruc_soil_geometry(thdif.shape[0])[0], np.float32)
+    soil = thdif[0] * cap[0] / (depth[1] - depth[0])
+    plants = np.float32(10.0)
+    return thdif[0] * ((one - cover) + cover * plants / (plants + soil))
+
+
 def ruc_soil_step_cuda(
     values: dict[str, object],
     iland,
@@ -1063,6 +1077,11 @@ def ruc_soil_step_cuda(
         name: cp.empty(horizontal_shape, dtype=DTYPE)
         for name in ("dew", "wetcan", "drycan", "soilres")
     }
+    from woof.core.ruc_tier import ground_cover
+    if ground_cover():      # as the fused step has it, for the temperature step and the finalizer
+        classes = len(load_ruc_parameters().vegetation_for(mminlu).rows if parameters is None
+                      else parameters.vegetation_for(mminlu).rows)
+        properties.thdif[0] = _covered_diffusivity(properties.thdif, properties.cap, columns["vegfrac"], land_type, classes)
     canopy_kernel = get_kernel("ruc", "ruc_soil_canopy_setup")
     canopy_kernel(
         (blocks,),
@@ -2939,6 +2958,9 @@ from woof.core.ruc_sfctmp_layout import (  # noqa: E402
 
 _SFCTMP_FLAG_WORDS = (len(_SFCTMP_CHECKS) + 63) // 64
 RUC_SFCTMP_FLAGS_SIZE = _SFCTMP_FLAG_WORDS + len(_SFCTMP_CHECKS)
+#: The entries of the pointer table a call supplies, and the ones its outputs take; the rest are scratch.
+_SFCTMP_BOUND = tuple((index, row[0]) for index, row in enumerate(_SFCTMP_ARRAYS) if row[0])
+_SFCTMP_OWN_OUTPUTS = frozenset(_SFCTMP_OUTPUTS.values())
 _SFCTMP_SCRATCH = {}
 _SFCTMP_FLAG_CONTEXT = {}
 _SFCTMP_CONTEXT_STREAMS = {}
@@ -3024,6 +3046,9 @@ def _sfctmp_scratch(n, nzs):
         pointers = cp.empty(len(_SFCTMP_ARRAYS), dtype=cp.uint64)
         host_memory = cp.cuda.alloc_pinned_memory(pointers.nbytes)
         host_pointers = np.frombuffer(host_memory, dtype=np.uint64, count=len(_SFCTMP_ARRAYS))
+        for index, (binding, _, _, location) in enumerate(_SFCTMP_ARRAYS):
+            if not binding and index not in _SFCTMP_OWN_OUTPUTS:
+                host_pointers[index] = scratch.data.ptr + offsets[location] * 4
         reset_memory = cp.cuda.alloc_pinned_memory(RUC_SFCTMP_FLAGS_SIZE * 8)
         reset = np.frombuffer(reset_memory, dtype=np.uint64, count=RUC_SFCTMP_FLAGS_SIZE)
         reset[:_SFCTMP_FLAG_WORDS] = 0
@@ -3104,13 +3129,15 @@ def ruc_sfctmp_full_width_fused(
     values: Mapping[str, object], *, run, delt: float, conflx, ivgtyp,
     iland, nroot, ilnb, isice: int, c1sn: float, c2sn: float,
     isncovr_opt: int, mminlu: str, parameters: RucParameterBundle | None,
-    flags=None, soilprop: str = "wrf_461", snow: str = "wrf_461",
+    flags=None, soilprop: str = "wrf_461", snow: str = "wrf_461", spp=None,
 ) -> dict[str, cp.ndarray]:
     """Execute full-width sfctmp in three stages with deferred device flags.
 
     A supplied flags buffer is uint64 with RUC_SFCTMP_FLAGS_SIZE entries.
     The function resets it asynchronously. Call ruc_sfctmp_raise_from_flags
     before publishing outputs. Every returned field owns its allocation.
+    ``spp`` is an ensemble member's (pattern, diagnostic or None), each contiguous
+    float32 of nzs rows (woof.core.ruc_spp.pattern_inputs).
     """
     from woof.core.ruc import RUC_SFCTMP_PROFILE_INPUTS, RUC_SFCTMP_COLUMN_INPUTS
     from woof.core.ruc_tier import ruc_fused_kernel
@@ -3201,10 +3228,11 @@ def ruc_sfctmp_full_width_fused(
                           dtype=_SFCTMP_ARRAYS[index][1])
            for name, index in _SFCTMP_OUTPUTS.items()}
     output_pointers = {index: out[name].data.ptr for name, index in _SFCTMP_OUTPUTS.items()}
-    for index, (binding, dt, profile, location) in enumerate(_SFCTMP_ARRAYS):
-        host_pointers[index] = (inputs[binding].data.ptr if binding else
-                                output_pointers[index] if index in output_pointers else
-                                scratch.data.ptr + offsets[location] * 4)
+    # The scratch arrays' addresses were written when the scratch was made (_sfctmp_scratch).
+    for index, binding in _SFCTMP_BOUND:
+        host_pointers[index] = inputs[binding].data.ptr
+    for index, pointer in output_pointers.items():
+        host_pointers[index] = pointer
     stream = cp.cuda.get_current_stream()
     upload_key = (int(cp.cuda.runtime.getDevice()), stream.ptr)
     pending = _SFCTMP_UPLOADS.setdefault(upload_key, [])
@@ -3247,10 +3275,11 @@ def ruc_sfctmp_full_width_fused(
                    rsmax, np.int32(ice), np.int32(urban), np.int32(ncategory),
                    np.int32(min(errors, default=len(_SFCTMP_CHECKS))), np.int32(n))
         closure = _snow_closure()
+        member = () if spp is None else (spp[0], np.uint64(0) if spp[1] is None else spp[1])
         for stage in range(3):
             extra = (_swe_ptr(values, n),) if closure and stage == 1 else ()
-            ruc_fused_kernel(f'ruc_sfctmp_stage{stage}', nzs, soilprop, snow)(
-                ((n + 127) // 128,), (128,), (pointers, run, active_flags, alive, *scalars, *extra))
+            ruc_fused_kernel(f'ruc_sfctmp_stage{stage}', nzs, soilprop, snow, spp=spp is not None)(
+                ((n + 127) // 128,), (128,), (pointers, run, active_flags, alive, *member, *scalars, *extra))
     if flags is None:
         ruc_sfctmp_raise_from_flags(active_flags)
     return out

@@ -1,9 +1,15 @@
 # RUC runtime admission: what runs, and what measuring it changed
 
 `sf_surface_physics=3` runs a forecast end to end. This document records the
-admission, the enforced option identity, all 25 published restrictions
+admission, the enforced option identity, every published restriction
 including the ones the schema has no field for, and the two open RUC leads,
 both now settled by measurement rather than by argument.
+
+The land columns run on the card, in FP32: the fused kernels of
+`woof.core.ruc_fused` (`spp_lsm = 1` included),
+and the restart identity says so (`column_solver = "device-fp32"`; a checkpoint
+that says `"host-fp32"` still resumes). The host column loop and the
+per-column timings in the dated sections below are history.
 
 Measured against pinned WRF v4.6.1 commit
 `d66e442fccc04111067e29274c9f9eaccc3cef28`. Reference hardware: one rented
@@ -24,7 +30,6 @@ the process rather than of a configuration value.
 |---|---|
 | steps / forecast length | 600 / 3600 s |
 | wall clock | 412.1 s; 686.9 ms/step mean, 679.5 median, 667.0/1390.3 min/max |
-| per land column per surface call | ~4.1 ms, host FP32 |
 | non-finite carriers after 600 steps | none |
 | CuPy pool peak | 2.9 MB (the VRAM rail is 29-30 GB) |
 | column census | 168 land + 24 water + 0 sea ice = 192, the whole grid |
@@ -110,16 +115,15 @@ between `:1057` and the `:824-847` water arm and is asserted separately.
 ## The enforced option identity
 
 `validate_run_config` checks these controls before a run starts. Mosaic
-switches accept both implemented values; the remaining fixed controls are
-listed in `woof.config.RUC_OPTION_IDENTITY_EVIDENCE` and checked again at
-the runtime seam.
+switches and the soil start's moisture adjustment accept both implemented
+values; the runtime seam checks them again.
 
 | knob | admitted | implementation |
 |---|---|---|
 | `mosaic_lu` | 0 or 1, default 0 | SOILVEGIN weighted vegetation parameters and LSMRUC irrigation consume source LANDUSEF fractions. |
 | `mosaic_soil` | 0 or 1, default 0 | SOILVEGIN weighted soil parameters consume SOILCTOP, with WRF's water-category exclusion and dominant fallback. |
-| `flag_sm_adj` | 0 | no consumer. `share/module_soil_pre.F:2063` reads it inside `init_soil_ruc`, i.e. in real.exe, to adjust a Noah-derived RUC soil state, woof's RUC soil ingest (`woof/ingest/ruc_soil.py`) is `init_soil_3_real`, which never reads it. |
-| `spp_lsm` | 0 or 1 | 0 keeps the original fused RUC path. 1 runs the resident GPU soil and snow-soil consumers with the exact WRF V3.9.1 hydraulic operator, `field_sf=hydro*pattern` then `hydro=hydro*(1+pattern)`, before moisture transport. The pattern is supplied explicitly; no local noise is synthesized. WRF 4.6.1/4.7.1 omit this historical operator, so the enabled option carries a separate source identity. |
+| `flag_sm_adj` | 0 or 1, default 0 | Read by the soil start alone (`woof/ingest/ruc_soil.py`), as in real.exe (`share/module_soil_pre.F:2063-2124`). 1 scales a layer source's soil moisture to the source's own bucket on RUC's levels, dries the top five levels where the column is wetter with depth, and takes the place of the soil-moisture index remap. A source on soil levels (HRRR, RAP, RRFS) is never adjusted. |
+| `spp_lsm` | 0 or 1 | 0 is the deterministic land step. 1 is the same fused kernels with the exact WRF V3.9.1 hydraulic operator, `field_sf=hydro*pattern` then `hydro=hydro*(1+pattern)`, before moisture transport. The pattern is supplied explicitly; no local noise is synthesized. WRF 4.6.1/4.7.1 omit this historical operator, so the enabled option carries a separate source identity. |
 
 RUC's namelist surface is only four knobs, which is precisely why the
 interesting restrictions are the ones with **no** namelist field.
@@ -141,7 +145,7 @@ does and why it differs. The most consequential:
   `preprocess_land_surface_soil` seam routes `sf_surface_physics=3` to it and
   schemes 2/4 to Noah.  The "Still open" paragraph below and its superseding
   section record the history; what remains is registry-profile membership
-  (source-absent-state tables) and the host-side column loop.
+  (source-absent-state tables).
 * **`sr_is_a_BINARY_phase_proxy_off_the_wsm_family`**: this lane's sweep for
   an undisclosed restriction of its own, and the RUC analogue of the `FLAG_QS`
   that MYNN shipped undeclared. Under `mp_physics` in (1, 6, 8, 10, 18) SR is
@@ -154,11 +158,6 @@ does and why it differs. The most consequential:
   other arm of WRF's own gate is worse and worth naming: with SR absent WRF
   sets `SR = 1.`, i.e. all precipitation frozen.
 * **`ilnb_is_defined_not_reproduced`**: see below.
-* **`the_column_loop_runs_on_the_host`**: `woof/core/ruc_gpu.py` has no
-  device `sfctmp` and no device `lsmruc`; the CUDA leaves stop at
-  `ruc_snow_soil_step_cuda`, so there is nothing to launch. ~4.1 ms per land
-  column per surface call. This is the scheme's scaling blocker and it is
-  measured, not estimated.
 
 One restriction is recorded as a **negative** finding, because the equivalent
 assumption shipped undeclared in the Noah-MP lane and `sf_urban_physics` is
@@ -352,8 +351,9 @@ not remove it: RUC's levels are a different discretization with a different
 value-location convention (`module_soil_pre.F:init_soil_depth_3` tabulates
 LEVEL depths including a zero-depth surface level, not layer centres), so
 producing a RUC target would mean inventing a remap with no oracle behind it,
-and `flag_sm_adj` (the real.exe knob that would adjust a Noah-derived RUC
-soil state) is refused for the same reason. **This is the restriction that
+and `flag_sm_adj`, the real.exe knob that adjusts a Noah-derived RUC soil
+state, was refused for the same reason. (Both are closed since: the soil start
+is `woof/ingest/ruc_soil.py`, and `flag_sm_adj = 1` runs in it.) **This is the restriction that
 stops a RUC forecast being launched from a GRIB source today, and no amount of
 runtime work removes it.** Closing it needs WRF-real nine-level initial
 conditions to verify a remap against.
@@ -895,7 +895,8 @@ Three wired source modes and one refused:
 
 | | what woof does | why |
 |---|---|---|
-| `flag_sm_adj` | not applied | `RUC_OPTION_IDENTITY_EVIDENCE` admits only 0; the two must not drift apart |
+| `flag_sm_adj` | applied at 1, default 0 | WRF's default is 0, where the soil-moisture index remap converts a layer source's water instead |
+| water at 0 m from a layer source | HRRR's own share of the water 1 cm down (`ruc_soil.surface_moisture`); WRF's line through the two top layers under `GPUWM_WRF_EXACT=1` and `flag_sm_adj = 1` | WRF's line starts dry ground with about twice the water HRRR's own levels have there |
 | open-water fill | WRF's **no-SST** arm, against an already-repaired TSK | `:2131-2144` writes SST into TSK unchecked and stock `real.exe` then aborts at `module_initialize_real.F:3283` on any SST gap, 10.4% of the water cells of a production coarse-domain frame.  `preprocess_noah_soil` has already resolved TSK to the valid SST where one exists, so the result equals WRF's wherever WRF would not have aborted |
 | sea ice | left to the runtime | `LSMRUC:862-895` resets SOILMOIS, SMFR3D, SH2O, KEEPFR3DFLAG and `min(271.4, TSO)` on **every** step, not once, so an ice column written here would be overwritten before it was read.  TMN is carried, because RUC reads it as the bottom boundary at `:1057` |
 

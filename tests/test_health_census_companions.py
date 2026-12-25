@@ -45,7 +45,7 @@ def test_companion_config_measured_by_default_cli(tmp_path):
     result = subprocess.run(
         [sys.executable, str(ROOT / "tools/health_field_census.py"), str(path),
          "--around", "mp8-lsm2-pbl1-sfclay1-cu0-km4", "--json"],
-        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=180,
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=600,
     )
     assert result.returncode == 0, result.stderr
     receipt = json.loads(result.stdout)

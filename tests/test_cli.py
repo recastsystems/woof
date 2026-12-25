@@ -294,3 +294,22 @@ def test_cli_straka(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     assert "theta_min" in r.stdout
     assert any(p.name.startswith("wrfout_") for p in tmp_path.iterdir())
+
+
+def test_a_setting_given_twice_is_named(tmp_path, capsys):
+    from woof.cli import main
+    config = tmp_path / "storm.toml"
+    config.write_text("[experiment]\nmoist_adv_opt = 0\n[shared]\nmoist_adv_opt = 4\nnz = 49\nmoist_adv_opt = 1\n")
+    assert main(["check", str(config)]) == 2
+    said = capsys.readouterr().err
+    assert "moist_adv_opt stands twice" in said and "line 4 (" in said and "line 6 (" in said
+
+
+def test_other_mistakes_show_their_line_and_good_files_pass(tmp_path):
+    from woof.toml_document import why_unreadable
+    config = tmp_path / "storm.toml"
+    config.write_text("[shared]\nnz = forty\n")
+    assert "nz = forty" in why_unreadable(config)
+    config.write_text("[shared]\nnz = 40\n")
+    assert why_unreadable(config) is None
+    assert why_unreadable(tmp_path / "absent.toml") is None

@@ -135,6 +135,15 @@ def test_named_import_emitted_bytes_select_the_pbl_source(
     # 5c995111329 carries the namelist's do_radar_ref = 1 (stock
     # reflectivity diagnostics kept with lightning off).
     carried_rows += ['hailcast_opt = -1\n', 'do_radar_ref = 1\n']
+    # 08240824a6 (3.0.20): an imported WRF setup keeps its sea ice as WRF
+    # does, so the importer states seaice_prognostic = false.
+    carried_rows += ['seaice_prognostic = false\n']
+    # Since 3.1 an imported file whose schemes name a shipped suite states
+    # WRF's own value of each suite switch the namelist leaves out, so that
+    # the run does not take the suite's (woof.written_settings).
+    carried_rows += [f"{line}\n" for line in (
+        "aer_opt = 0", "alb_sol = 0", "gwd_opt = 0", "mosaic_lu = 0", "mosaic_soil = 0", "seaice_threshold = 100.0",
+        "sf_lake_physics = 0", "swint_opt = 0", "v_mom_adv_order = 3", "v_sca_adv_order = 3")]
     for carried in carried_rows:
         assert previous.count(carried) == 1
         previous = previous.replace(carried, "")

@@ -745,6 +745,18 @@ def test_the_regional_sub_step_is_rebound_and_restored():
     assert regional_module.advance_acoustic_step_regional_cuda_v841 is before_regional
 
 
+def test_the_default_driver_takes_the_rebound_sub_step():
+    """THE BREAKAGE THIS PREVENTS (0.7.15): the fast driver, the default, held a copy of the sub-step's name that the
+    attachment does not reach, so a globe on --local-timestep stopped in its first step."""
+    pytest.importorskip("cupy")
+    from woof.hex import cuda_driver, cuda_driver_fast_v841 as fast
+
+    name = "advance_acoustic_step_cuda_v841"
+    assert name not in vars(fast)
+    loop = fast._advance_dynamics_subcycle_v841_body
+    assert name in loop.__code__.co_names and loop.__globals__["_driver_module"] is cuda_driver
+
+
 def test_a_regional_driver_counts_its_padding_in_the_mesh_check():
     # A regional driver's ncells/nedges carry one garbage element each.  The
     # attachment is exercised up to the mesh check with a classing one short

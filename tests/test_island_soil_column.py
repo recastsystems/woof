@@ -163,14 +163,13 @@ def test_the_noah_column_is_the_skin_temperature_at_field_capacity(
     fill_kelvin = np.broadcast_to(fill_kelvin, (4, 4)).astype(np.float64)
     assert np.all(stock.soil_moisture[:, island] == 1.0)
     np.testing.assert_array_equal(stock.soil_temperature[:, island], fill_kelvin)
-    # ... and the default remap of ERA5 water into Noah's soil (0faee0fce0)
-    # bounds it at the soil's saturation; the water category has no row and
-    # keeps the 1.0.
+    # ... and so does the default, since ECMWF's water reaches Noah as
+    # published (the land-state table's copy pair htessel -> noah; until 3.0.19
+    # the index remap bounded the fill at the soil's saturation). Only the
+    # island column below replaces the fill.
     before = _noah(met, island, soil_type)
-    saturated = np.where(soil_type[island] == 1.0,
-                         float(np.float32(tables.maxsmc[0])), 1.0)
-    np.testing.assert_array_equal(
-        before.soil_moisture[:, island], np.broadcast_to(saturated, (4, 4)))
+    np.testing.assert_array_equal(before.soil_moisture[:, island],
+                                  stock.soil_moisture[:, island])
     np.testing.assert_array_equal(before.soil_temperature[:, island], fill_kelvin)
 
     state = _noah(met, island, soil_type,

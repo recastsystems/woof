@@ -16,7 +16,7 @@ GFS_V17_OPTIONS = {"DVEG": 4, "CRS": 2, "BTR": 1, "RUN": 1, "SFC": 3, "FRZ": 1, 
                    # noahmpdrv_run's own hard-coded words
                    "RSF": 4, "SOIL": 1, "PEDO": 1, "CROP": 0, "GLA": 2, "Z0M": 1,
                    # the pinned source as written, which is what the Fortran reference runs (--land-heat: corrected)
-                   "HEAT": 0}
+                   "HEAT": 0, "WATER": 0}
 
 
 def parse_meta(path, table="noahmpdrv_run"):

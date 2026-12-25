@@ -51,8 +51,6 @@ def test_the_switch_and_the_cases_that_keep_one_step(monkeypatch):
     sched = RKSchedule.from_mpas(360.0, order=3, acoustic_substeps=6, dynamics_splits=1)
     monkeypatch.delenv(S.ENV, raising=False)
     assert S.enabled()
-    regional = SimpleNamespace(regional_v841=object(), halo_exchanger_v841=None)
-    assert S.plan(regional, None, None, None, sched).count == 1
     ranks = SimpleNamespace(regional_v841=None, halo_exchanger_v841=object())
     assert S.plan(ranks, None, None, None, sched).count == 1
     monkeypatch.setenv(S.ENV, "0")
@@ -505,6 +503,7 @@ def test_arwen_rank_installs_transport_when_binding_exchange(monkeypatch):
     monkeypatch.delenv(S.ENV, raising=False)
     driver = object.__new__(CudaDryDycoreDriver)
     ctx = SimpleNamespace(table=SimpleNamespace(rank=0), transport=object(), scalar_comm=object(),
+                          layout=SimpleNamespace(n_local_cells=200_000),     # above the dynamics graph's size
                           stack={"driver": driver, "interior_edge_mask": None})
     op_setup_exchange(ctx, physics_rounds="DDDEDPA", regional=False)
     step = driver._step_device_v841.__func__

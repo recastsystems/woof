@@ -95,6 +95,21 @@
           "staggering": "none",
           "units": "K"
         },
+        "canopy_water": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "0a53b6e4f431fc86f64f86917c45ae8b1e6fae3bf5300a2dc6b883ecd6b00b53",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "kg m-2"
+        },
         "cloud_ice_mixing_ratio": {
           "axes": [
             "vertical",
@@ -273,6 +288,21 @@
           ],
           "staggering": "none",
           "units": "1"
+        },
+        "sea_ice_thickness": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "de977a2c4a2437e97de256fbf293d9f418d162792e12a72ba29d80ad579061b3",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "m"
         },
         "skin_temperature": {
           "axes": [
@@ -453,7 +483,7 @@
         "sha256": "71b86113b1a966c6fc5962ec9be7ee8c26cf759621bf1f424f5b0c79a7f8d5ea"
       },
       "member": null,
-      "portable_header_sha256": "47adfc564b8ffdd68775ea2104b3f1b696573cf7937b2bf6e7dee453557277bc",
+      "portable_header_sha256": "a5ee02fe9d18b7008e0e4ca763b3dd3aca61f7d4dba1f9309435788832d980a1",
       "source_cycle": "2026-08-17T06:00:00",
       "valid_time": "2026-08-17T06:00:00",
       "vertical": {
@@ -513,6 +543,21 @@
           ],
           "staggering": "none",
           "units": "K"
+        },
+        "canopy_water": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "1b7e071cc310c6f0263649629c4dbd7e75538d7c5d9a58ae65c5992b94567e58",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "kg m-2"
         },
         "cloud_ice_mixing_ratio": {
           "axes": [
@@ -693,6 +738,21 @@
           "staggering": "none",
           "units": "1"
         },
+        "sea_ice_thickness": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "764f37acc5cbaa7fb21b9ec425f105f06c2b4e8fd8c8d31149076282b9d753da",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "m"
+        },
         "skin_temperature": {
           "axes": [
             "y",
@@ -872,7 +932,7 @@
         "sha256": "71b86113b1a966c6fc5962ec9be7ee8c26cf759621bf1f424f5b0c79a7f8d5ea"
       },
       "member": null,
-      "portable_header_sha256": "cf4e0546f8f9cb372a634452b01c74846be4b25e31a7dda7fbef50e2ea4a6d31",
+      "portable_header_sha256": "a4d7a06e0a4951140e0fe9755444c34f8faa4200c4749bbd82d63552c7f9b42d",
       "source_cycle": "2026-08-17T06:00:00",
       "valid_time": "2026-08-17T07:00:00",
       "vertical": {
@@ -886,7 +946,7 @@
   "header_rule": "gpuwm-portable-frame-header-v1",
   "mapping": {
     "name": "rw-wps-gdas-pgrb2-0p25-grib2.mapping.json",
-    "sha256": "a9d5f56e19f11c21da3edbba2ce4ee97abafcfc8bba7a1655a657a98eb21f3c5"
+    "sha256": "2711d2f7815ef66607b241ca0b063d4e8efe2ec7461fb0b6bb3cc273c422cb10"
   },
   "measured_on": {
     "machine": "x86_64",

@@ -52,7 +52,7 @@ import numpy as np
 EARTH_RADIUS_KM = 6371.229
 G = 9.80616
 RD = 287.0
-CP = 1003.0
+CP = 1004.5   # mpas_constants: 7/2 rgas
 
 
 # --------------------------------------------------------------------------- geometry
@@ -229,7 +229,7 @@ class StateFields:
     object_field: np.ndarray | None = None          # e.g. updraft helicity or composite reflectivity
     land: np.ndarray | None = None
     # Setup targets. ``columns``: per-point model columns (n, nlev), level 0 at the bottom: pressure (Pa),
-    # theta (K), qv (kg/kg), u, v (m/s), plus terrain (m) and psfc (Pa) as (n,). ``surface``: t2 (K), q2 (kg/kg),
+    # theta (K), qv (mixing ratio, kg/kg), u, v (m/s), plus terrain (m) and psfc (Pa) as (n,). ``surface``: t2 (K), q2 (kg/kg),
     # psfc (Pa), each (n,). Either may be None; the fixer that needs one says so in its miss reason.
     columns: Mapping[str, np.ndarray] | None = None
     surface: Mapping[str, np.ndarray] | None = None
@@ -611,8 +611,9 @@ class PathConfig:
     search_growth_kmh: float = 0.0
 
 
-def _virtual(t, q):
-    return t * (1.0 + 0.608 * q)
+def _virtual(t, r):
+    """Virtual temperature from the mixing ratio r (kg per kg of dry air)."""
+    return t * (1.0 + 0.608 * r / (1.0 + r))
 
 
 def _saturation_mixing_ratio(t, p):
@@ -637,25 +638,30 @@ def mlcape_and_shear(columns: Mapping[str, np.ndarray], mixed_layer_pa=10000.0, 
     """Mixed-layer CAPE (J/kg: positive buoyancy area of a pseudo-adiabatic parcel, Bolton theta-e, virtual
     temperature) and the 0-shear_depth_m bulk shear (m/s) of model columns, vectorised over columns.
 
-    columns: pressure, theta, qv, u, v as (n, nlev) with level 0 at the bottom, and terrain, psfc as (n,)."""
+    columns: pressure, theta, qv (the model's mixing ratio), u, v as (n, nlev) with level 0 at the bottom, and terrain,
+    psfc as (n,). The parcel is the mean over the mass of the layer; the area is integrated between the levels.
+
+    THE BREAKAGE THIS PREVENTS (GFS 15 Dec 2026 00Z, Gulf of Mexico and northern Argentina, 2,789 columns): each level
+    counted the same, so the thin moist ones at the ground made the parcel, and the mixing ratio was converted again as
+    if it were specific humidity. CAPE came out 24 % too high (155 J/kg on average, up to 390)."""
     p = np.asarray(columns['pressure'], float)
     th = np.asarray(columns['theta'], float)
-    qv = np.maximum(np.asarray(columns['qv'], float), 1e-8)
+    r = np.maximum(np.asarray(columns['qv'], float), 1e-8)
     u, v = np.asarray(columns['u'], float), np.asarray(columns['v'], float)
     psfc = np.asarray(columns['psfc'], float)
     kappa = RD / CP
     t = th * (p / 1.0e5) ** kappa
-    tv = _virtual(t, qv)
+    tv = _virtual(t, r)
     # heights above the ground (hypsometric, from the surface pressure)
     z = np.empty_like(p)
     z[:, 0] = RD * tv[:, 0] / G * np.log(np.maximum(psfc, p[:, 0] + 1.0) / p[:, 0])
     z[:, 1:] = z[:, :1] + np.cumsum(RD * 0.5 * (tv[:, 1:] + tv[:, :-1]) / G * np.log(p[:, :-1] / p[:, 1:]), axis=1)
-    # the mixed layer: mean theta and mixing ratio of the levels within mixed_layer_pa of the surface
-    ml = p >= (psfc[:, None] - mixed_layer_pa)
-    ml[:, 0] = True
-    count = ml.sum(axis=1)
-    th_ml = (th * ml).sum(axis=1) / count
-    r_ml = ((qv / (1.0 - qv)) * ml).sum(axis=1) / count
+    # the mixed layer: mean theta and mixing ratio of the mass within mixed_layer_pa of the surface
+    edge = np.concatenate([np.maximum(psfc, p[:, 0] + 1.0)[:, None], np.sqrt(p[:, 1:] * p[:, :-1]), p[:, -1:]], axis=1)
+    ml = np.maximum(edge[:, :-1] - np.maximum(edge[:, 1:], psfc[:, None] - mixed_layer_pa), 0.0)
+    mass = ml.sum(axis=1)
+    th_ml = (th * ml).sum(axis=1) / mass
+    r_ml = (r * ml).sum(axis=1) / mass
     t_start = th_ml * (psfc / 1.0e5) ** kappa
     t_lcl = _lcl_temperature(t_start, r_ml, psfc)
     p_lcl = psfc * (t_lcl / t_start) ** (1.0 / kappa)
@@ -672,11 +678,9 @@ def mlcape_and_shear(columns: Mapping[str, np.ndarray], mixed_layer_pa=10000.0, 
     above = p < p_lcl[:, None]
     tp = np.where(above, moist_t, dry)
     rp = np.where(above, _saturation_mixing_ratio(moist_t, p), r_ml[:, None])
-    tvp = tp * (1.0 + 0.608 * rp / (1.0 + rp))
-    buoyancy = G * (tvp - tv) / tv
-    dz = np.diff(z, axis=1, prepend=0.0)
-    useful = (p >= 10000.0) & (z > 0)
-    cape = np.where(useful, np.maximum(buoyancy, 0.0) * dz, 0.0).sum(axis=1)
+    tvp = _virtual(tp, rp)
+    buoyancy = np.where(p >= 10000.0, np.maximum(G * (tvp - tv) / tv, 0.0), 0.0)
+    cape = buoyancy[:, 0] * z[:, 0] + (0.5 * (buoyancy[:, 1:] + buoyancy[:, :-1]) * np.diff(z, axis=1)).sum(axis=1)
     # 0-depth bulk shear: the lowest model level to depth above the ground
     reach = z >= shear_depth_m
     k1 = np.argmax(reach, axis=1)
@@ -696,13 +700,13 @@ def surface_scalar(surface: Mapping[str, np.ndarray], name: str):
     t2 = np.asarray(surface['t2'], float)
     if name == 'temperature':
         return t2
-    q = np.maximum(np.asarray(surface['q2'], float), 1e-8)
+    r = np.maximum(np.asarray(surface['q2'], float), 1e-8)       # the model's 2 m mixing ratio
     p = np.asarray(surface['psfc'], float)
-    r = q / (1.0 - q)
     e = np.maximum(r * p / (0.622 + r), 1.0)
     if name == 'dewpoint':
         ln = np.log(e / 611.2)
-        return 273.15 + 243.5 * ln / (17.67 - ln)
+        dewpoint = 273.15 + 243.5 * ln / (17.67 - ln)
+        return np.where(dewpoint > t2, t2, dewpoint)       # as the maps draw it: never above the 2 m temperature
     if name == 'theta_e':
         return _theta_e(t2, p, r, _lcl_temperature(t2, r, p))
     raise ValueError(f'unknown boundary field {name!r} (dewpoint, theta_e, temperature)')

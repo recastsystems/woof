@@ -48,6 +48,58 @@ def _canonical_hash(payload: dict) -> str:
         runner._canonical(content).encode("utf-8")).hexdigest()
 
 
+def _on_shipped_authorities(prepared, proof, manifest, profile_id):
+    """The retained receipts, naming the packaged documents as shipped now.
+
+    The preparations are older than the documents: the GFS table's mapping
+    since names its relative humidity's saturation curve and HRRR's the sphere
+    its cells lie on, and the GDAS lender since lends its ice thickness too.
+    Digests move, and a field lent since joins the lists of borrowed fields.
+    """
+
+    evidence = prepared / "source-evidence"
+    authorities = packaged_authorities(profile_id)
+    composition = json.loads(Path(authorities["composition"]).read_text(encoding="utf-8"))
+    receipt = proof["source_composition"]
+    moved = {}
+    for role in ("mapping", "composition"):
+        shutil.copy2(authorities[role], evidence / f"{role}.json")
+        moved[receipt[role]["sha256"]] = _sha256(evidence / f"{role}.json")
+    pins = [row["mapping_sha256"] for row in composition["field_sources"].values()]
+    for entry, row in zip(receipt["contributing_sources"], composition["field_sources"].values(), strict=True):
+        for listed in (entry, entry["alignment"], receipt["alignment"]):
+            if "terrain_height" in row["fields"] and "sea_ice_fraction" in listed["fields"]:
+                listed["fields"] = sorted({*listed["fields"], "sea_ice_thickness"} & set(row["fields"]))
+        for alignment in (entry["alignment"], receipt["alignment"]):
+            digests = alignment.get("field_subset_sha256", {})
+            if "sea_ice_thickness" in row["fields"] and "sea_ice_fraction" in digests:
+                digests["sea_ice_thickness"] = digests["sea_ice_fraction"]
+    for entry, pin in zip(receipt["contributing_sources"], pins, strict=True):
+        moved[entry["mapping"]["sha256"]] = pin
+        packaged = Path(authorities.get("provenance") or "none")
+        if Path(entry.get("provenance", {}).get("path", "")).name == packaged.name:      # it lists the borrowed fields too
+            moved[entry["provenance"]["sha256"]] = _sha256(packaged)
+            for record in manifest["provenance"].values():
+                if record["sha256"] == entry["provenance"]["sha256"]:
+                    record["bytes"] = packaged.stat().st_size
+    def move(document):
+        text = json.dumps(document)
+        for old, new in moved.items():
+            text = text.replace(old, new)
+        return json.loads(text)
+    proof, manifest = move(proof), move(manifest)
+    path = evidence / "input-manifest.json"
+    path.write_text(json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8")
+    receipt = proof["source_composition"]
+    receipt["input_manifest"]["sha256"] = _sha256(path)
+    content = dict(receipt)
+    content.pop("receipt_content_sha256")
+    receipt["receipt_content_sha256"] = hashlib.sha256(
+        runner._canonical(content).encode("utf-8")).hexdigest()
+    proof["proof_content_sha256"] = _canonical_hash(proof)
+    return proof, manifest
+
+
 @pytest.fixture()
 def prepared_tree(tmp_path):
     """A prepared root carrying the real evidence and the real proof."""
@@ -67,7 +119,7 @@ def prepared_tree(tmp_path):
         (FIXTURES / "proof.json").read_text(encoding="utf-8"))
     manifest = json.loads(
         (FIXTURES / "input-manifest.json").read_text(encoding="utf-8"))
-    return prepared, proof, manifest
+    return prepared, *_on_shipped_authorities(prepared, proof, manifest, PROFILE_ID)
 
 
 def _validate(prepared, proof, manifest):
@@ -212,6 +264,7 @@ def test_real_vegetation_only_binding_keeps_independent_terrain_certificate(tmp_
     proof = json.loads((fixture / "proof.json").read_text(encoding="utf-8"))
     manifest_path = prepared / "source-evidence" / "input-manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    proof, manifest = _on_shipped_authorities(prepared, proof, manifest, "hrrr-prs-grib2-v1")
     composition = json.loads((prepared / "source-evidence" / "composition.json").read_text(encoding="utf-8"))
     assert composition["field_sources"]
     assert all("terrain_height" not in binding["fields"]

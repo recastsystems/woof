@@ -45,18 +45,28 @@ def _fss(model, obs, valid, scored, threshold, radius, boundary, frequency):
     denominator = np.count_nonzero(valid & scored)
     observed_rate = np.count_nonzero(oe & scored) / denominator
     cutoff = _threshold(model, valid & scored, observed_rate) if frequency else threshold
+    if frequency and observed_rate < 1 and cutoff <= model[valid & scored].min():
+        cutoff = np.nan
     me = (model >= cutoff) & valid
     model_rate = np.count_nonzero(me & scored) / denominator
     mf, counts = _fraction(me, valid, radius, boundary)
     of, _ = _fraction(oe, valid, radius, boundary)
-    region = scored & (counts > 0)
+    region = scored & valid & (counts > 0)
     difference = mf[region] - of[region]
     numerator = float(np.sum(difference * difference, dtype=np.float64))
     reference = float(np.sum(mf[region] ** 2 + of[region] ** 2,
                              dtype=np.float64))
-    score = 1.0 if reference == 0 else 1.0 - numerator / reference
-    return [min(1.0, max(0.0, score)), cutoff, threshold, observed_rate,
-            model_rate, 0.5 + observed_rate / 2], np.count_nonzero(region)
+    score = (np.nan if reference == 0 or np.isnan(cutoff)
+             else min(1.0, max(0.0, 1.0 - numerator / reference)))
+    return [score, cutoff, threshold, observed_rate, model_rate,
+            0.5 + observed_rate / 2, numerator, reference], np.count_nonzero(region)
+
+
+def _values(result):
+    return [np.nan if value is None else value for value in (
+        result.fss, result.threshold_model, result.threshold_obs,
+        result.observed_base_rate, result.model_base_rate, result.fss_useful,
+        result.numerator, result.reference)]
 
 
 @pytest.mark.parametrize("shape", [(1, 1), (1, 17), (17, 1), (9, 11),
@@ -82,9 +92,7 @@ def test_fraction_and_fss_default_door_bits(shape, boundary, radius):
                                 threshold=30., half_width=radius,
                                 boundary=boundary,
                                 frequency_matched=frequency)
-        _bits([result.fss, result.threshold_model, result.threshold_obs,
-               result.observed_base_rate, result.model_base_rate,
-               result.fss_useful], expected)
+        _bits(_values(result), expected)
         assert result.scored_cells == cells
 
 

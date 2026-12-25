@@ -25,9 +25,9 @@
 //! the fields are stored, in 32 bits: `+edge` as on every class scale (a
 //! value on an edge is in the class above it) and `-edge` as its mirror.
 //!
-//! Scales drawn as listed classes (`LegendMode::Thresholds` and
-//! `LegendMode::Categories`) take one listed colour per band already and are
-//! left as they are.
+//! Scales drawn as listed classes (`LegendMode::Thresholds`,
+//! `LegendMode::FlatSteps` and `LegendMode::Categories`) take one listed
+//! colour per band already and are left as they are.
 
 use crate::color::{Rgba, lerp_rgba};
 use crate::colormap::LeveledColormap;

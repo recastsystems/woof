@@ -1,6 +1,8 @@
 """Storm-shaped fine regions on one global mesh, placed from guidance fields and sized to a cell budget.
 
-``python -m woof.hex.storm_regions --guidance FIELDS.npz --budget-cells N --background-km KM --out SPEC.json``
+``woof hex zoom --storms --cycle YYYY-MM-DDTHH --work-dir DIR`` (or ``woof hex mesh-plan --storms ...``) reads the
+guidance from the GFS run of that cycle itself and builds and runs the globe; ``python -m woof.hex.storm_regions
+--guidance FIELDS.npz --budget-cells N --background-km KM --out SPEC.json`` writes the spec from an archive.
 
 Given guidance fields on a regular latitude/longitude grid (a global forecast's precipitation, 10 m wind and gust
 maxima, minimum sea-level pressure, 850 hPa absolute vorticity and CAPE over a window, and a land mask), this
@@ -105,6 +107,74 @@ class Storm:
     @property
     def area_km2(self) -> float:
         return math.pi * self.semi_major_km * self.semi_minor_km
+
+
+#: The GFS 0.5 degree records the guidance is read from: (.idx name, .idx level) -> the field each feeds.
+GFS_RECORDS = {("UGRD", "10 m above ground"): "u10", ("VGRD", "10 m above ground"): "v10",
+               ("GUST", "surface"): "gust", ("PRMSL", "mean sea level"): "mslp", ("ABSV", "850 mb"): "absv850",
+               ("CAPE", "surface"): "cape", ("LAND", "surface"): "land"}
+
+
+def gfs_guidance(cycle: str, work: Path, *, hours: int = 24, every: int = 3,
+                 log: Callable[[str], None] = print) -> Guidance:
+    """The ``hours`` window's guidance from the GFS 0.5 degree run ``cycle`` (``YYYY-MM-DDTHH``).
+
+    Every ``every`` hours to ``hours`` the records of :data:`GFS_RECORDS` are cut from the public bucket by the file's
+    ``.idx`` byte ranges and decoded by the engine's Rust GRIB bridges; the window's extremes are kept (wind speed,
+    gust, CAPE and the size of the 850 hPa absolute vorticity at their highest, sea-level pressure at its lowest) and
+    the rain is the run's own accumulation from its start to ``hours``."""
+    import datetime as _dt
+    from .hillclimb import bench_fields, bench_truth
+    from .hillclimb.bench_common import http_get, http_text
+
+    start = _dt.datetime.strptime(str(cycle)[:13], "%Y-%m-%dT%H")
+    exes = bench_truth.bridges()
+    work.mkdir(parents=True, exist_ok=True)
+    window: dict[str, np.ndarray] = {}
+    for lead in range(every, int(hours) + 1, every):
+        url = bench_truth.gfs_url(start, lead)
+        rows = bench_truth._idx_rows(http_text(url + ".idx"))
+        picked: list[tuple[str, tuple[int, int]]] = []
+        for i, (offset, name, level, when) in enumerate(rows):
+            field = GFS_RECORDS.get((name, level))
+            if (name, level) == ("APCP", "surface") and lead == int(hours) and when.startswith("0-"):
+                field = "precip"
+            if field is None or any(field == seen for seen, _ in picked) or i + 1 == len(rows):
+                continue
+            picked.append((field, (offset, rows[i + 1][0] - 1)))
+        missing = {*GFS_RECORDS.values(), *(["precip"] if lead == int(hours) else [])} - {f for f, _ in picked}
+        if missing:
+            raise ValueError(f"{url}.idx lists no {sorted(missing)} (the storm guidance reads "
+                             f"{sorted(GFS_RECORDS)} and the run's rain from its start)")
+        grib = work / f"gfs.f{lead:03d}.grb2"
+        with open(grib, "wb") as out:
+            for k, (_, byte_range) in enumerate(picked):
+                part = http_get(url, work / f"gfs.f{lead:03d}.{k:02d}", byte_range=byte_range)
+                out.write(part.read_bytes())
+                part.unlink()
+        decoded = bench_fields.grib_decode(exes["dump"], exes["inventory"], grib, work / f"dump.f{lead:03d}")
+        grib.unlink()
+        if len(decoded) != len(picked):
+            raise ValueError(f"{url}: {len(picked)} records were cut and {len(decoded)} decoded")
+        values = {field: array for (field, _), (_, array) in zip(picked, decoded)}
+        for field, value, keep in (("wind10_ms", np.hypot(values["u10"], values["v10"]), np.fmax),
+                                   ("gust_ms", values["gust"], np.fmax), ("cape", values["cape"], np.fmax),
+                                   ("mslp_hpa", values["mslp"] / 100.0, np.fmin),
+                                   ("absv850", np.abs(values["absv850"]), np.fmax)):
+            window[field] = value if field not in window else keep(window[field], value)
+        window.setdefault("land", values["land"])
+        if "precip" in values:
+            window["precip_mm"] = values["precip"]
+        log(f"storm guidance: GFS {cycle} +{lead} h read")
+    ny, nx = window["land"].shape
+    return Guidance(lats=np.linspace(-90.0, 90.0, ny), lons=np.arange(nx) * (360.0 / nx), hours=float(hours),
+                    **window)
+
+
+def guidance_archive(guidance: Guidance) -> dict[str, np.ndarray]:
+    """``guidance`` under the keys an archive stores (:meth:`Guidance.from_mapping` reads it back)."""
+    return dict(lats=guidance.lats, lons=guidance.lons, land_mask=guidance.land,
+                **{key: getattr(guidance, name) for name, key in GUIDANCE_KEYS.items()})
 
 
 def wrap_lon(lon):
@@ -301,6 +371,18 @@ def generator_cells(spec: Mapping[str, Any]) -> int:
     return int(receipt.get("predicted_cells", receipt.get("target_cells")))
 
 
+def census_cells(spec: Mapping[str, Any]) -> int:
+    """The planner's count for ``spec``: the area integral of geometry 2's field (:func:`woof.hex.mesh_ask.census`).
+
+    About a second whatever the spec, where the generator's dry run grows with every region (measured on a 30 km
+    globe: one storm 1.8 s, six 57 s), and 1 to 3 per cent above the generator's count on those specs, so a trial
+    it fits the generator fits too.  THE BREAKAGE THIS PREVENTS: ``zoom --storms`` and ``mesh-plan --storms``
+    priced every storm they tried with the generator, one core each, and one count took over 20 minutes at a
+    million cells."""
+    from . import mesh_ask
+    return int(mesh_ask.census({"spec": dict(spec), "generator": {"geometry": 2}, "zones": []})["columns"])
+
+
 @dataclass
 class Allocation:
     storms: list[Storm]
@@ -312,12 +394,17 @@ class Allocation:
 def allocate(storms: Sequence[Storm], *, budget_cells: int, background_km: float, spacings_km=(3.0,),
              finest_count: int = 0, max_regions: int = 8, finest_axes_km=(220.0, 125.0),
              transition_factor: float = 15.0, ring_factor: float = 2.2, name: str = "storm_regions",
-             count: Callable[[Mapping[str, Any]], int] = generator_cells) -> Allocation:
+             count: Callable[[Mapping[str, Any]], int] = census_cells,
+             confirm: Callable[[Mapping[str, Any]], int] | None = None) -> Allocation:
     """Add storms in priority order while the whole mesh stays within ``budget_cells``.
 
     ``spacings_km`` are the fine spacings a storm may take, finest first; the finest is given to at most
     ``finest_count`` storms (its ellipse capped at ``finest_axes_km``), the others take the next.  A storm that does
     not fit at any spacing is skipped and the next one is tried.  ``trials`` records every count asked.
+
+    Every trial is priced with ``count`` (the planner's count by default).  ``confirm`` (the generator's count, from
+    the doors) is asked once, for the spec chosen: ``cells`` is its count, and should it pass the budget the last
+    storm added comes out and the rest is confirmed again.
     """
     spacings = sorted(float(s) for s in spacings_km)
     chosen: list[Storm] = []
@@ -341,6 +428,16 @@ def allocate(storms: Sequence[Storm], *, budget_cells: int, background_km: float
                 spec, cells = trial, n
                 finest_used += int(len(spacings) > 1 and spacing == spacings[0])
                 break
+    while spec is not None and confirm is not None:
+        n = int(confirm(spec))
+        trials.append(dict(confirmed_regions=len(chosen), cells=n, fits=n <= budget_cells))
+        if n <= budget_cells:
+            cells = n
+            break
+        chosen = chosen[:-1]
+        spec = region_spec(name, chosen, background_km=background_km, transition_factor=transition_factor,
+                           ring_factor=ring_factor) if chosen else None
+        cells = None
     return Allocation(chosen, spec, cells, trials)
 
 
@@ -399,7 +496,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     result = allocate(storms, budget_cells=a.budget_cells, background_km=a.background_km,
                       spacings_km=tuple(a.spacing_km or (3.0,)), finest_count=a.finest_count,
                       max_regions=a.max_regions, transition_factor=a.transition_factor,
-                      ring_factor=a.ring_factor, name=a.name)
+                      ring_factor=a.ring_factor, name=a.name, confirm=generator_cells)
     if result.spec is None:
         raise SystemExit(f"no storm fits {a.budget_cells:,} cells at {a.background_km} km background")
     a.out.parent.mkdir(parents=True, exist_ok=True)

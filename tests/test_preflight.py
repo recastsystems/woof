@@ -296,7 +296,7 @@ def test_state_manifest_matches_restart_classification(d01_cfg):
     # Parent pre-feedback theta is lazy and serialized for RASM.
     names.add("_wrf_th_phy_m_t0")
     # Native NWP attaches step metadata at the domain-clock seam.
-    names |= {"_native_nwp_prepared", "_nwp_itimestep"}
+    names |= {"_native_nwp_prepared", "_nwp_itimestep", "_history_window"}
     # aer_opt = 1 (golden/ports-rad) attaches the monthly aerosol climatology
     # ``aerodm`` at its first radiation call, outside DomainState's allocation
     # list: it is classified as derived setup (rebuilt, never in a checkpoint)
@@ -1572,13 +1572,14 @@ def test_every_scratch_call_site_is_classified(d01_cfg, monkeypatch):
 
     # The fast-mode work planes (GPUWM_FWD_SPEED): registered only while the switch is on.
     from woof.core import regional_speed as _rs
-    _saved = (_rs.phy_prep_reuse_enabled, _rs.ysu_reuse_enabled)
-    _rs.phy_prep_reuse_enabled = _rs.ysu_reuse_enabled = lambda *a, **k: True
+    from woof.core import pbl_budget as _pb
+    _saved = (_rs.phy_prep_reuse_enabled, _rs.ysu_reuse_enabled, _pb.land_heat_applies)
+    _rs.phy_prep_reuse_enabled = _rs.ysu_reuse_enabled = _pb.land_heat_applies = lambda *a, **k: True
     try:
         known |= set(pf.scratch_slot_registry(RunConfig(**_TINY, moist=True, mp_physics=8, bl_pbl_physics=1),
                                               n_lbc_intervals=2))
     finally:
-        _rs.phy_prep_reuse_enabled, _rs.ysu_reuse_enabled = _saved
+        _rs.phy_prep_reuse_enabled, _rs.ysu_reuse_enabled, _pb.land_heat_applies = _saved
     # The experimental dycore switches own acoustic_dmdt_rf_cache (acoustic)
     # and pd_scale (advection; only where the PD limiter runs).
     monkeypatch.setenv("GPUWM_DYCORE_FAST_ACOUSTIC", "1")
@@ -1599,10 +1600,16 @@ def test_every_scratch_call_site_is_classified(d01_cfg, monkeypatch):
     from woof.core import arwen_plus
     with pytest.MonkeyPatch.context() as switch:
         switch.setenv(arwen_plus.ENV, "1")
-        switch.setattr(arwen_plus, "on", lambda part: True)
+        switch.setattr(arwen_plus, "on", lambda part, cfg=None: True)
         known |= set(pf.scratch_slot_registry(
             RunConfig(**_TINY, moist=True, mp_physics=900, km_opt=4, diff_opt=2, bl_pbl_physics=5,
                       sf_sfclay_physics=5, scalar_pblmix=1), n_lbc_intervals=2))
+        # The land heat a boundary layer that mixes potential temperature reads (woof.core.pbl_budget), on in a plain run.
+        from woof.core import pbl_budget
+        switch.setattr(pbl_budget, "land_heat_applies", lambda cfg: True)
+        known |= set(pf.scratch_slot_registry(
+            RunConfig(**_TINY, moist=True, mp_physics=8, bl_pbl_physics=1, sf_sfclay_physics=1, sf_surface_physics=2),
+            n_lbc_intervals=2))
     monkeypatch.delenv("GPUWM_DYCORE_FAST_ACOUSTIC")
     monkeypatch.delenv("GPUWM_DYCORE_FAST_ADVECTION")
     known_prefixes = {"cu_", "smag_r", "lbc_weights_",
@@ -1716,11 +1723,17 @@ def test_every_scratch_call_site_is_classified(d01_cfg, monkeypatch):
         # below executes this source's slot producer and allocation loop,
         # pinning the entire requested set, shapes, and restart classes.
         ("woof/prepared_domain_tree_forecast.py", "physics"),
+        # The same follower windows, reserved again on a restored domain one
+        # slab at a time; the focused test binds this loop to the same producer.
+        ("woof/prepared_domain_tree_forecast.py", "finish_slab"),
         # Chemistry uses declared row slots and the fixed MONO slot tuple.
         # test_chem_variable_requests_match_priced_shapes below checks their
         # actual allocation requests against the registry with NumPy storage.
         ("woof/core/chem_transport.py", "chem_fixed_tendencies"),
         ("woof/core/chem_transport.py", "advance_chem_stage"),
+        # The same workspace by the same names (chem_context.MONO_SCRATCH_SLOTS),
+        # priced for moist_adv_opt/scalar_adv_opt = 2.
+        ("woof/core/moist.py", "_add_mono_tendency"),
         # The same fixed-tendency specs used by diff_opt=2 feed coordinate
         # mixing; test_diff_opt1 prices its additional theta pair separately.
         ("woof/core/dycore.py", "_compute_coordinate_tendencies"),
@@ -1830,6 +1843,9 @@ def test_every_scratch_call_site_is_classified(d01_cfg, monkeypatch):
         # uh_layers' three work planes by module constant; their shapes are
         # uh_layers.work_shapes, which the registry prices (checked below).
         ("woof/core/uh_layers.py", "update"),
+        # ArWen+'s packed scalars take scalar_pack.WORK, the nine work slots of the ordinary scalar stage, each
+        # with the shape that stage gives it (checked below).
+        ("woof/core/scalar_pack.py", "advance"),
         # P3 two-category's literal tuple of six ice-diagnostic slots,
         # allocated eagerly for stable history (checked below).
         ("woof/core/state.py", "__init__"),
@@ -1943,6 +1959,9 @@ def test_every_scratch_call_site_is_classified(d01_cfg, monkeypatch):
     assert not problems, "\n".join(problems)
     # The allowlist may not silently rot either.
     assert seen_variable_sites == allowed_variable_sites
+    from woof.core import scalar_pack
+    literal = {payload for kind, payload, rel, func in sites if kind == "literal" and rel == "woof/core/moist.py"}
+    assert set(scalar_pack.WORK) <= literal
     assert seen_data_sites == known_data_sites
     assert seen_prefix_sites == allowed_prefix_sites
     assert seen_alias_sites == allowed_alias_sites
@@ -2302,6 +2321,14 @@ def test_prepared_store_follower_slots_match_declared_registry():
     sites = _scan_scratch_tree(ast.Module(body=[physics], type_ignores=[]),
                               path.relative_to(ROOT).as_posix())
     assert sites == [("variable", None, "woof/prepared_domain_tree_forecast.py", "physics")]
+    finish = next(node for node in restore.body
+                  if isinstance(node, ast.FunctionDef) and node.name == "finish_slab")
+    slab_loops = [node for node in finish.body if isinstance(node, ast.For)
+                  and isinstance(node.iter, ast.Name) and node.iter.id == "slots"]
+    assert len(slab_loops) == 1
+    assert _scan_scratch_tree(ast.Module(body=[finish], type_ignores=[]),
+                              path.relative_to(ROOT).as_posix()) == [
+        ("variable", None, "woof/prepared_domain_tree_forecast.py", "finish_slab")]
     code = compile(ast.Module(body=[producer[0], loops[0]], type_ignores=[]), str(path), "exec")
     domains = [SimpleNamespace(grid_id=gid, parent_id=parent, follow=follow)
                for gid, parent, follow in ((1, 0, None), (2, 1, object()),
@@ -2774,8 +2801,7 @@ def test_every_moist_scheme_has_a_written_reflectivity_rail_decision():
     """
     priced = set(pf._MICROPHYSICS_KERNEL_MODULES) - {0}
     from woof.core.refl import SCHEME_ABSENT_REFL_10CM
-    assert set(SCHEME_ABSENT_REFL_10CM) == {0, 11, 95, 96}
-    assert "never writes REFL_10CM" in SCHEME_ABSENT_REFL_10CM[11]
+    assert set(SCHEME_ABSENT_REFL_10CM) == {0}
     decided = (set(pf._REFLECTIVITY_MICROPHYSICS)
                | set(pf._SELF_REFLECTIVITY_MICROPHYSICS)
                | set(SCHEME_ABSENT_REFL_10CM))
@@ -4519,15 +4545,19 @@ def test_estimate_domain_itemization_pins(exp1):
     # 3.0.8 sweep: the five eclipse planes are priced only when the run window
     # meets a table eclipse (EclipseRadiation.for_run attaches nothing
     # otherwise); 1974-04-03 meets none: -1,000,000 B of d01 physics.
+    # 3.0.20: a Morrison call holds at least 128 MiB of columns, so its work
+    # slot is (21, 49, 32,608) FP32 where it was (21, 49, 2,381): +124,414,332 B
+    # of scratch on this 50,000-column domain (morrison_constants.WORK_FLOOR_BYTES).
+    # The card holds one of the two forcing intervals: -8,899,840 B of lbc.
     assert by_cat == {'state': 573559148,
  'physics': 275028360,
- 'scratch': 597187064,
- 'lbc': 67091504,
+ 'scratch': 597187064 + 124_414_332,
+ 'lbc': 58191664,
  'nest': 0,
  'transient': 469137500}
     assert d01.resident_bytes == sum(
         v for c, v in by_cat.items() if c != "transient")
-    assert d01.resident_bytes == 1512866076
+    assert d01.resident_bytes == 1503966236 + 124_414_332
     assert est.resident_bytes == d01.resident_bytes + est.k_tables_bytes
     assert d01.transient_bytes == 469137500
 
@@ -4642,11 +4672,25 @@ def test_estimate_4dom_golden_pins(exp4, est4):
     #     (7, nz, 32,768) FP32 slot on each HAILCAST domain: 0 / +44,957,696 x 3.
     hail_workspace = 4 * 7 * 49 * 32768
     assert hail_workspace == 44_957_696
-    assert per_domain == {1: 1523343280 - 10477204,
-                          2: 5483131672 + 167924384 + hail_workspace,
-                          3: 6900025776 + 210747000 + hail_workspace,
-                          4: 9872912648 + 302285388 + hail_workspace} == {
-        1: 1512866076, 2: 5696013752, 3: 7155730472, 4: 10220155732}
+    #   Morrison's 128 MiB call (3.0.20): the work slot grows from
+    #     ceil(columns / 21) = 2,381 / 9,524 / 11,953 / 17,143 columns to
+    #     32,608 on every domain, 4 * 21 * 49 = 4,116 B a column.
+    morrison = {grid: 4 * 21 * 49 * (32608 - columns) for grid, columns in
+                {1: 2381, 2: 9524, 3: 11953, 4: 17143}.items()}
+    assert morrison == {1: 124_414_332, 2: 95_013_744, 3: 85_015_980, 4: 63_653_940}
+    # The card holds one of d01's two forcing intervals: -8,899,840 B.
+    #   No convection scheme, one cumulus backing (3.0.20): d02-d04 run with
+    #     cu_physics = 0, so their cumulus RU, RV, RTHETA, RQV and RQC share
+    #     one backing priced at the larger face: three (nz, ny, nx) planes and
+    #     the smaller face less.  0 / -156,878,400 / -196,882,980 / -282,357,600.
+    no_cumulus = {grid: 4 * 49 * (3 * ny * nx + min(ny * (nx + 1), (ny + 1) * nx))
+                  for grid, (ny, nx) in {2: (400, 500), 3: (501, 501), 4: (600, 600)}.items()}
+    assert no_cumulus == {2: 156_878_400, 3: 196_882_980, 4: 282_357_600}
+    assert per_domain == {1: 1523343280 - 10477204 - 8_899_840 + morrison[1],
+                          2: 5483131672 + 167924384 + hail_workspace + morrison[2] - no_cumulus[2],
+                          3: 6900025776 + 210747000 + hail_workspace + morrison[3] - no_cumulus[3],
+                          4: 9872912648 + 302285388 + hail_workspace + morrison[4] - no_cumulus[4]} == {
+        1: 1628380568, 2: 5634149096, 3: 7043863472, 4: 10001452072}
     nest = {d.grid_id: d.category_bytes("nest") for d in est4.domains}
     assert nest == {1: 0, 2: 103165552, 3: 149390256, 4: 193084928}
     # The post-CQ request includes both simultaneously live nested-force
@@ -4656,7 +4700,8 @@ def test_estimate_4dom_golden_pins(exp4, est4):
     # (+3,447,924, 2.9.1) and the HAILCAST planes d02-d04 (+483,356,596).
     # HAILCAST's column workspace (fix/308-memory-leftovers): one 44,957,696 B
     # slot requested on each of d02-d04 (+134,873,088).
-    assert est4.scratch_arena_request_bytes == 9471818140 + 486804520 + 134873088
+    # Morrison's 128 MiB call: its work slot on each domain, +368,097,996 B.
+    assert est4.scratch_arena_request_bytes == 9471818140 + 486804520 + 134873088 + sum(morrison.values())
     # Every Smag path requires distinct horizontal face staging; x/m reuse z
     # while y remains independent.  The pre-RK Smag K pair then borrows the
     # later acoustic coefficient backings.  These remove 141,237,600 B and
@@ -4664,9 +4709,12 @@ def test_estimate_4dom_golden_pins(exp4, est4):
     # 3.0.8: +216,000,588 B physical (+1,440,588 Morrison, +214,560,000
     # for the HAILCAST slots the arena admits).
     # HAILCAST's workspace is one 44,957,696 B physical backing for d02-d04.
-    assert est4.scratch_arena_bytes == 3315315836 + 216000588 + 44957696
-    # 10,093,495,748 requested - 3,576,274,120 physical = 6,517,221,628 B.
-    assert est4.scratch_arena_saved_bytes == 6517221628
+    # Morrison's 128 MiB call (3.0.20): d04's work slot is one physical
+    # backing, 63,653,940 B larger than its old one.
+    morrison_arena = morrison[4]
+    assert est4.scratch_arena_bytes == 3315315836 + 216000588 + 44957696 + morrison_arena
+    # 10,461,593,744 requested - 3,639,928,060 physical = 6,821,665,684 B.
+    assert est4.scratch_arena_saved_bytes == 6821665684
     # Omega'' retains its forced boundary column. Domain ownership replaces
     # the unsafe maximum backing with four allocations: sum172,200,200 B,
     # max72,000,000 B, so physical residency increases by100,200,200 B.
@@ -4690,8 +4738,13 @@ def test_estimate_4dom_golden_pins(exp4, est4):
     # priced only inside an eclipse window, which this case is not).
     # HAILCAST's column workspace, one 44,957,696 B arena backing
     # (fix/308-memory-leftovers).
+    # d01 holds one of its two forcing intervals: -8,899,840 B.
+    # One cumulus backing on d02-d04, which run without convection (3.0.20):
+    # -636,118,980 B, itemized in test_estimate_4dom_golden_pins.
     assert est4.resident_bytes == (14708970520 + 168_805_348
-                                   + 399_675_636 + 44_957_696) == 15322409200
+                                   + 399_675_636 + 44_957_696
+                                   + morrison_arena - 8_899_840
+                                   - 636_118_980) == 14741044320
     # The case configures column_chunk = 6250 (byte-identical to 3125,
     # 33% faster per radiation call); the 3125 numbers stay pinned in the
     # ladder below, so the trade this bought is on the record both ways.
@@ -4720,13 +4773,15 @@ def test_estimate_4dom_golden_pins(exp4, est4):
     # +464,340,636 B in 3.0.8: resident +399,675,636 and transient
     # +64,665,000, as above (the eclipse planes are not in this window).
     # +44,957,696 B: HAILCAST's column workspace slot (fix/308-memory-leftovers).
+    # -636,118,980 B: one cumulus backing on the three domains without
+    # convection (3.0.20).
     assert est4.subtotal_bytes == (
         18611460520 + rho_bytes + 168_805_348 + 464_340_636
-        + 44_957_696) == 19360124200
+        + 44_957_696 + morrison_arena - 8_899_840 - 636_118_980) == 18778759320
     assert est4.headroom == pf.forecast_pool_headroom(
         dc.run for dc in exp4.domains) == 1.13
     assert est4.alloc_estimate_bytes == math.ceil(
-        est4.headroom * est4.subtotal_bytes) == 21876940346
+        est4.headroom * est4.subtotal_bytes) == 21219998032
     # Chunk ladder after arena sharing and physics-persistent reclamation.
     # The 1024-descriptor health-slot registration adds 49,168 B/domain to
     # the audited scratch; the pins below are computed on the merged tree.
@@ -4746,8 +4801,12 @@ def test_estimate_4dom_golden_pins(exp4, est4):
     # clear-sky transient scales with the chunk (64,665,000 B at 6250).
     # Every rung carries ceil(1.13 x 44,957,696) of HAILCAST's column
     # workspace (fix/308-memory-leftovers), within a byte of rounding.
-    assert ladder == {6250: 21876940346, 3125: 21431112971,
-                      1562: 21208127952, 256: 21021807775}
+    # Every rung carries 1.13 x 63,653,940 B of Morrison's 128 MiB call,
+    # and holds one of d01's two forcing intervals: 1.13 x 8,899,840 less.
+    # Every rung holds one cumulus backing on the three domains without
+    # convection (3.0.20): 718,814,447 B less on each.
+    assert ladder == {6250: 21219998032, 3125: 20774170657,
+                      1562: 20551185637, 256: 20364865461}
 
 
 def test_d01_calibration_bounds_measured_fixture(exp1):
@@ -4771,7 +4830,8 @@ def test_d01_calibration_bounds_measured_fixture(exp1):
     # paper/conus-suite-exact (2.9.11): the stored MF_VX_INV state plane msfv_inv,
     # 4*(ny+1)*nx = 201,000 B on this 250x200 grid.
     # 3.0.8 sweep: no eclipse planes outside an eclipse window, -1,000,000 B.
-    assert est.domains[0].resident_bytes == 1512866076
+    # 3.0.20: Morrison's 128 MiB call, +124,414,332 B.
+    assert est.domains[0].resident_bytes == 1503966236 + 124_414_332
     # Compare the recorded pre-intake residency to its historical measurement.
     # New history carriers are separately priced above; this is no new pool measurement.
     ratio = 1523343280 / measured
@@ -4915,9 +4975,14 @@ def test_n0_probe_projection_flags_stale_calibration_after_exact_aliases(
     # not, 3.0.8 sweep).
     # HAILCAST's column workspace (fix/308-memory-leftovers) is one arena
     # slot, (7, 49, 32,768) FP32 = 44,957,696 B.
+    # Morrison's 128 MiB call (3.0.20): one arena slot, 63,653,940 B over the
+    # largest domain's old one.
+    # One cumulus backing on the three domains without convection (3.0.20):
+    # -636,118,980 B (test_estimate_4dom_golden_pins).
     since_pins = (366_505_012 + 157_504_632 - 516_441_184 + 432_508_268
-                  + 3_451_408 + 44_957_696)
-    assert since_pins == est.subtotal_bytes - 18_477_100_868 == 488_485_832
+                  + 3_451_408 + 44_957_696 + 63_653_940 - 8_899_840  # one forcing interval on the card
+                  - 636_118_980)
+    assert since_pins == est.subtotal_bytes - 18_477_100_868 == -92_879_048
     added_persistents += since_pins
     projected_used = (pf.PROBE_POOL_USED_PEAK_BYTES + added_persistents
                       - est.dycore_state_saved_bytes
@@ -4928,7 +4993,12 @@ def test_n0_probe_projection_flags_stale_calibration_after_exact_aliases(
     # 316,805,219 + 443,528,136 - 501,186,794 (ceil(1.13 x subtotal) moved).
     # HAILCAST's workspace slot adds 44,957,696 B to both sides, 50,802,196 B
     # to the estimate with the margin: 259,146,561 + 44,957,696 - 50,802,196.
-    assert projected_used - est.alloc_estimate_bytes == 253_302_061
+    # Morrison's work slot adds 63,653,940 B to both sides, 71,928,953 B
+    # to the estimate with the margin; one forcing interval fewer takes 8,899,840 B
+    # and 10,056,820 B.  One cumulus backing on the three domains without
+    # convection (3.0.20) takes 636,118,980 B off both sides and 718,814,447 B
+    # off the estimate with the margin: 246,184,028 + 82,695,467.
+    assert projected_used - est.alloc_estimate_bytes == 328_879_495
     legs = pf.evaluate_alloc_gates(
         measured_used_bytes=projected_used,
         estimate_bytes=est.alloc_estimate_bytes,
@@ -5556,7 +5626,8 @@ def test_check_cli_legacy_config_wraps(capsys):
     # paper/conus-suite-exact (2.9.11): the stored MF_VX_INV state plane msfv_inv,
     # 4*(ny+1)*nx = 201,000 B on this 250x200 grid.
     # 3.0.8 sweep: no eclipse planes outside an eclipse window, -1,000,000 B.
-    assert payload["domains"]["d01"]["resident_bytes"] == 1503966236
+    # 3.0.20: Morrison's 128 MiB call, +124,414,332 B.
+    assert payload["domains"]["d01"]["resident_bytes"] == 1503966236 + 124_414_332
 
 
 def test_check_cli_fails_closed_when_nothing_is_evaluable(capsys,
@@ -5980,6 +6051,8 @@ def test_legacy_rrtmg_variant_prices_the_lw_chain_local_frame():
     # priced as thompson_fork_unit.
     covered = frozenset().union(
         *(tu.covers for tu in pf.CHAINED_TRANSLATION_UNIT_FRAMES.values()))
+    # "scalar_pack" joined 2026-12-21: the packed scalar transport of ArWen+ compiles only
+    # after pd_advection.cu and lbc_state.cu, priced as scalar_pack_unit.
     # "terrain_drag_gwdo480" joined 2026-11-09 (port/wrf-480-L08): WRF
     # v4.8.0's gwd_opt = 1 kernel compiles after terrain_drag.cu in its own
     # unit, priced as terrain_drag_gwdo480_composed.
@@ -5989,7 +6062,7 @@ def test_legacy_rrtmg_variant_prices_the_lw_chain_local_frame():
         "rrtmg_lw_taugb13_16", "p3", "urban_bep_bem",
         "terrain_drag",
         "rrtmg_lw_chain_coalesced", "rrtmg_lw_zbatched", "noah_mosaic",
-        "thompson_fork", "gbmpbl", "acm2pbl"}
+        "thompson_fork", "gbmpbl", "acm2pbl", "scalar_pack"}
     assert covered <= pf.UNMEASURED_KERNEL_MODULES
     assert not modules & pf.UNMEASURED_KERNEL_MODULES
 
@@ -7416,12 +7489,12 @@ def test_config_forcing_source_refuses_to_guess(tmp_path):
     note = pf.unpriced_ingest_note(plain)
     assert "NOT PRICED" in note and "FORECAST only" in note
     assert "no forcing product at all" in note
-    named = pf.unpriced_ingest_note(plain, "hrrr")
-    assert "--source hrrr" in named and "does not model" in named
+    named = pf.unpriced_ingest_note(plain, "rap")
+    assert "--source rap" in named and "does not model" in named
 
 
 def test_an_unpriced_source_is_said_out_loud_not_scored_zero(exp1):
-    """HRRR's ingest is a different lane and nothing here measured it.
+    """RAP's ingest is a different lane and nothing here measured it.
 
     Returning zero for a phase you did not model reads exactly like
     "this phase is free", which is the failure this estimate exists to
@@ -7429,7 +7502,7 @@ def test_an_unpriced_source_is_said_out_loud_not_scored_zero(exp1):
     verdict says which of the two happened.
     """
     priced = pf.estimate_phases(exp1, source="gfs")
-    unpriced = pf.estimate_phases(exp1, source="hrrr")
+    unpriced = pf.estimate_phases(exp1, source="rap")
     assert priced.ingest_priced and priced.ingest is not None
     assert not unpriced.ingest_priced
     assert unpriced.ingest is None
@@ -7438,7 +7511,7 @@ def test_an_unpriced_source_is_said_out_loud_not_scored_zero(exp1):
     assert (unpriced.peak_envelope_bytes
             == unpriced.forecast_envelope_bytes)
     assert "NOT PRICED" in unpriced.verdict(None)
-    assert "hrrr" in unpriced.verdict(None)
+    assert "rap" in unpriced.verdict(None)
     assert pf.estimate_phases(exp1, source=None).ingest is None
 
 

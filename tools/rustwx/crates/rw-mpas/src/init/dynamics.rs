@@ -24,7 +24,7 @@
 //! inconsistency while `theta` does not.
 //!
 //! [`VirtualFactor`] carries both arms.  `ReproduceFortran` is the comparison
-//! arm; `Consistent` uses `rvord - 1` in all five places.  Neither is silently
+//! arm; `Consistent` uses `rvord` for that `1.61`.  Neither is silently
 //! made the other.
 
 #![allow(clippy::needless_range_loop)]
@@ -57,7 +57,9 @@ pub enum VirtualFactor {
     /// `rvord - 1` at first formation, `1.61` in the three later places.
     /// What the Fortran does; the comparison arm.
     ReproduceFortran,
-    /// `rvord - 1` throughout, so the `theta` round trip closes.
+    /// `rvord` in the three later places, where the density is that of the dry air: the same air as `rvord - 1` with
+    /// the total density at first formation. (Up to gpuwm 3.0.20 this arm took `rvord - 1` there too, which made the
+    /// air 1.0 to 1.8 per cent too dense at 10 to 18 g/kg of vapour.)
     Consistent,
 }
 
@@ -67,7 +69,7 @@ impl VirtualFactor {
     fn late(self) -> f32 {
         match self {
             VirtualFactor::ReproduceFortran => 1.61,
-            VirtualFactor::Consistent => RVORD - 1.0,
+            VirtualFactor::Consistent => RVORD,
         }
     }
 }
@@ -380,6 +382,42 @@ pub fn diagnose_winds(u_edge:&[Vec<f32>],rho_zz:&[&[f32]],owners:&[[usize;2]],
     WindState {ru,rw,w}
 }
 
+/// The updraught of air that stays on the model's levels: the wind blown along the slope of every level.
+///
+/// The forecast reads `w` as the true updraught and forms the flow through a level from it as
+/// `rw = zz * (rho_zz * w - sum over the edges of sign * (zb + sgn(flux) * coefficient * zb3) * flux)`
+/// (MPAS-A `atm_init_coupled_diagnostics`; hexcore `rust_hostprep.correct_vertical_momentum`). Setting that flow to
+/// zero gives this `w`: up where the wind blows up a slope, down where it blows down.
+///
+/// THE BREAKAGE IT CURES (measured 23 Dec 2026): case 7 ([`diagnose_winds`]) forms the flow of air that does not rise
+/// at all and divides it by the density, which is minus this value. The forecast takes the slope off a second time, so
+/// the flow through the levels started twice as large as with no updraught (correlation of the file's `w` with
+/// V.grad z -0.997 over the Appalachians, up to 1.9 m/s off), and the first map showed air sinking where the wind climbs.
+/// The forecast itself undoes it within minutes. NCAR's and NOAA's programs do the same, so the exact replay keeps their form.
+#[allow(clippy::too_many_arguments)]
+pub fn updraught_along_levels(ru:&[Vec<f32>],rho_zz:&[&[f32]],owners:&[[usize;2]],
+    counts:&[usize],edges:&[Vec<usize>],metrics:&super::capsule::VerticalMetrics,
+    order:i32,coefficient:f32)->Vec<Vec<f32>> {
+    use rayon::prelude::*;
+    let n_edges=owners.len();let nz=metrics.n_vert_levels;
+    let bow=if order==3 {coefficient} else {0.0};
+    (0..rho_zz.len()).into_par_iter().map(|c| {
+        // The ground and the lid stay at zero, as in case 7: the forecast sets both itself.
+        let mut w=vec![0.0f32;nz+1];
+        for &edge in &edges[c][..counts[c]] {
+            if edge==0 || edge>n_edges {continue;}
+            let e=edge-1;
+            let (side,sign)=if owners[e][0]==c+1 {(0,1.0f32)} else {(1,-1.0f32)};
+            for k in 1..nz {
+                let flux=metrics.fzm[k]*ru[e][k]+metrics.fzp[k]*ru[e][k-1];
+                w[k]+=sign*(metrics.zb[e][side][k]+1.0f32.copysign(flux)*bow*metrics.zb3[e][side][k])*flux;
+            }
+        }
+        for k in 1..nz {w[k]/=metrics.fzm[k]*rho_zz[c][k]+metrics.fzp[k]*rho_zz[c][k-1];}
+        w
+    }).collect()
+}
+
 /// Rotate a first-guess wind pair to the edge normal.
 #[inline]
 pub fn edge_normal_wind(angle_edge: f32, u: f32, v: f32) -> f32 {
@@ -487,6 +525,9 @@ mod tests {
         }
         // Density is where the mix actually lands.
         let rel = ((a.rho_zz[0] - b.rho_zz[0]) / b.rho_zz[0]).abs();
+        // The consistent arm is the ideal gas: p = rho_d Rd T (1 + qv Rv/Rd).
+        let air = b.rho[0] * RGAS * b.theta[0] * (b.pressure[0] / P0).powf(RGAS / CP) * (1.0 + RVORD * b.qv[0]);
+        assert!((air / b.pressure[0] - 1.0).abs() < 2e-6, "{air} for {}", b.pressure[0]);
         assert!(rel > 1e-6, "the two arms must differ in rho_zz: {rel:e}");
         assert!(rel < 1e-2, "and not by this much: {rel:e}");
         let rel_m = ((a.theta_m[0] - b.theta_m[0]) / b.theta_m[0]).abs();
@@ -539,5 +580,48 @@ mod tests {
             VirtualFactor::ReproduceFortran,
         );
         assert!((s.qv[0] - 0.01 / 0.99).abs() < 1e-7, "{}", s.qv[0]);
+    }
+
+    /// THE BREAKAGE THIS PREVENTS: over hills the start's updraught had the wrong sign, and the flow through the model's
+    /// levels began twice as large as with no updraught at all.
+    #[test]
+    fn air_that_follows_the_levels_goes_through_none_of_them() {
+        let nz = 4usize;
+        // Two cells and the edge between them; the levels rise towards cell 2, less with height.
+        let (zb, zb3) = ([0.0f32, 40.0, 30.0, 20.0, 0.0], [0.0f32, 4.0, 3.0, 2.0, 0.0]);
+        let metrics = crate::init::capsule::VerticalMetrics {
+            n_vert_levels: nz, zgrid: vec![vec![0.0; nz + 1]; 2], zz: vec![vec![0.9; nz]; 2],
+            fzm: vec![0.6; nz], fzp: vec![0.4; nz], dzu: vec![100.0; nz], rdzw: vec![0.01; nz],
+            zb: vec![[zb.to_vec(), zb.to_vec()]], zb3: vec![[zb3.to_vec(), zb3.to_vec()]],
+        };
+        let rho: Vec<Vec<f32>> = vec![vec![1.2, 1.1, 1.0, 0.9], vec![1.1, 1.05, 0.95, 0.85]];
+        let rho: Vec<&[f32]> = rho.iter().map(Vec::as_slice).collect();
+        let (owners, counts, edges) = ([[1usize, 2]], [1usize, 1], vec![vec![1usize], vec![1]]);
+        for blow in [10.0f32, -10.0] {
+            let u = vec![vec![blow; nz]];
+            let state = diagnose_winds(&u, &rho, &owners, &counts, &edges, &metrics, 3, 0.25);
+            let w = updraught_along_levels(&state.ru, &rho, &owners, &counts, &edges, &metrics, 3, 0.25);
+            // The forecast's own flow through a level (atm_init_coupled_diagnostics).
+            let through = |w: &[Vec<f32>], c: usize, k: usize| {
+                let (m, p) = (metrics.fzm[k], metrics.fzp[k]);
+                let flux = m * state.ru[0][k] + p * state.ru[0][k - 1];
+                let sign = [1.0f32, -1.0][c];
+                (m * metrics.zz[c][k] + p * metrics.zz[c][k - 1])
+                    * (w[c][k] * (m * rho[c][k] + p * rho[c][k - 1])
+                        - sign * (zb[k] + 0.25f32.copysign(flux) * zb3[k]) * flux)
+            };
+            let still = vec![vec![0.0f32; nz + 1]; 2];
+            for c in 0..2 {
+                assert_eq!((w[c][0], w[c][nz]), (0.0, 0.0));
+                for k in 1..nz {
+                    let none = through(&still, c, k);
+                    assert!(through(&w, c, k).abs() < 1e-5 * none.abs(), "cell {c} level {k}");
+                    // The original's is the other way: 1.86 or 1.95 times the flow of air that does not rise at all.
+                    let bend = 0.025f32.copysign(blow);
+                    let twice = 1.0 + 0.9 * (1.0 - bend) / (1.0 + bend);
+                    assert!((through(&state.w, c, k) / none - twice).abs() < 1e-3, "cell {c} level {k}");
+                }
+            }
+        }
     }
 }

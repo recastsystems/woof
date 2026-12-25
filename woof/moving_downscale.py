@@ -393,17 +393,32 @@ def _typed_attrs(path: Path):
 
 def read_window_fields(path: Path, names, *, i0: int, j0: int, ni: int,
                        nj: int) -> dict[str, np.ndarray]:
-    """Mass-grid windows of ``names`` (raw stored values, Rust decode)."""
+    """Mass-grid windows of ``names`` (raw stored values, Rust decode).
+
+    RAINC and RAINNC come back as the run's totals: what a run with
+    ``bucket_mm`` emptied into its counters is added back.
+    """
+    from woof.core.bucket_totals import MM, refill
     from woof.offline_child import open_parent_history
 
     with open_parent_history(path) as dataset:
         present = [n for n in names if n in dataset.variables]
         if not present:
             return {}
-        decoded = dataset._decode(present, raw=True, scale=False,
-                                  window=(int(i0), int(ni), int(j0), int(nj)))
-        return {name: np.asarray(decoded[name][0], dtype=np.float64)
-                for name in present}
+        window = (int(i0), int(ni), int(j0), int(nj))
+        counters = [MM[n] for n in present
+                    if n in MM and MM[n] in dataset.variables]
+        decoded = dataset._decode(present + counters, raw=True, scale=False,
+                                  window=window)
+        fields = {name: np.asarray(decoded[name][0], dtype=np.float64)
+                  for name in present}
+        for name in present:
+            if MM.get(name) in counters:
+                size = getattr(dataset, "BUCKET_MM", None)
+                fields[name] = refill(
+                    name, fields[name], decoded[MM[name]][0],
+                    None if size is None else float(np.asarray(size).reshape(-1)[0]))
+        return fields
 
 
 def crop_frame(source: Path, target: Path, *, origin_i: int, origin_j: int,
@@ -888,6 +903,7 @@ def write_window_start(end_frame: Path, target: Path, *, when: datetime,
     fields are the closing frame's, so it carries the closing frame's grid,
     place and identity, which is what joins it to that frame's series.
     """
+    from woof.core.bucket_totals import MM
     from woof.offline_child import open_parent_history
 
     glob, attrs = _typed_attrs(end_frame)
@@ -909,6 +925,11 @@ def write_window_start(end_frame: Path, target: Path, *, when: datetime,
         for name, array in values.items():
             if name in stored:
                 overrides[name] = np.asarray(array).reshape(np.shape(stored[name]))
+                # ``values`` are whole run totals, so nothing is left in the
+                # closing frame's bucket counter to add to them.
+                counter = MM.get(name)
+                if counter in stored:
+                    overrides[counter] = np.zeros_like(stored[counter])
         target.parent.mkdir(parents=True, exist_ok=True)
         _write_like(dataset, target, stored, glob=glob, attrs=attrs,
                     overrides=overrides)
@@ -1052,6 +1073,7 @@ def _child_extent(args, ratio: int) -> tuple[int, int]:
 def _segment_args(args, **changes) -> argparse.Namespace:
     namespace = argparse.Namespace(**vars(args))
     namespace.follow = None
+    namespace.moving_child = True
     namespace.follow_every = None
     namespace.dry_run = False
     namespace.child_config = None
@@ -1534,8 +1556,9 @@ def moving_downscale_main(args) -> int:
         (out / MOVING_CHILD_RECORD).write_text(
             json.dumps(record, indent=2, sort_keys=True, default=str) + "\n",
             encoding="utf-8")
-        if rc != 0 or report.get("result") != "PASS":
-            break
+        from woof.products_missing import MAPS_NOT_DRAWN_EXIT
+        if rc not in (0, MAPS_NOT_DRAWN_EXIT) or report.get("result") != "PASS":
+            break  # a segment whose maps are missing still hands its state on
         previous = run
     last = runs[-1].get("final_restart") if runs else None
     if last:
@@ -1570,6 +1593,8 @@ def moving_downscale_main(args) -> int:
     print(f"woof downscale --follow: {record['result']}, {len(runs)} of "
           f"{len(segments)} segments, {assembled['frames']} frames, "
           f"{assembled['maps']} maps, {record['wall_seconds']:.0f} s", flush=True)
+    if passed and any(r["rc"] == MAPS_NOT_DRAWN_EXIT for r in runs):
+        return MAPS_NOT_DRAWN_EXIT
     return 0 if passed else 1
 
 

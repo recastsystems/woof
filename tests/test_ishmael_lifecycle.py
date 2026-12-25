@@ -59,8 +59,12 @@ def test_streamed_history_keeps_hybrid_mass_coefficients_for_three_habit_ice_pat
     statics = setup.output_statics(cfg.nz, cfg.ny, cfg.nx)
     assert statics["C1H"].tobytes() == setup.c1h.tobytes()
     assert statics["C2H"].tobytes() == setup.c2h.tobytes()
+    # Every run's history carries WRF's fixed vertical grid words, whatever its microphysics, as wrf.exe writes
+    # them (836bacd396): another scheme's frame has them too, from its own setup.
     other = domain_setup(config(moist=True, mp_physics=8))
-    assert not {"C1H", "C2H"} & other.output_statics(cfg.nz, cfg.ny, cfg.nx).keys()
+    other_statics = other.output_statics(cfg.nz, cfg.ny, cfg.nx)
+    assert other_statics["C1H"].tobytes() == other.c1h.tobytes()
+    assert other_statics["C2H"].tobytes() == other.c2h.tobytes()
 
 
 def test_batched_acoustic_and_buoyancy_bind_all_three_ice_masses(monkeypatch):

@@ -86,7 +86,6 @@ from woof.core.launch_observer import observed as _observed
 from dataclasses import dataclass
 import weakref
 
-import cupy as cp
 import numpy as np
 
 from woof.microphysics_schemes import scheme as _named_scheme
@@ -95,7 +94,9 @@ from woof.core import constants as c
 from woof.core.kernels import get_kernel
 from woof.core.mp_column_schemes import (SIX_MASS_TABLE_SCHEMES,
                                          TABLE_SCHEMES)
-from woof.core.state import DTYPE, DomainState
+# CuPy, or None on a machine without it (woof.core.state): planning a physics selection imports this module and
+# touches no card, so CuPy is needed only where the card is used.
+from woof.core.state import DTYPE, DomainState, cp
 from woof.core.wdm6_constants import WDM6_NUMBER_SPECIES, WDM_SCHEMES
 from woof.physics_compat import thompson_table_root as _thompson_table_root
 
@@ -589,6 +590,20 @@ def moist_physics_finish(state: DomainState, cfg: RunConfig, th_phy,
         state.h_diabatic[...] = 0.0                  # :5775-5776
 
 
+def kessler_closed_fall() -> bool:
+    """Whether Kessler's fallout closes the water budget (fast numerics).
+
+    WRF divides the flux difference of layer k by the distance between the
+    mass levels k and k+1 (``rdzk``), not by the depth of the layer, so on a
+    stretched grid the column loses more or less water than reaches the
+    ground: 21 % of the rain on real 49-level soundings.  The kernel reads
+    ``z`` for that distance only, so the fast form hands it the lower faces of
+    the layers and ``rdzk`` is one over ``dz8w``.  Strict numerics keeps WRF's.
+    """
+    from woof.numerics import is_strict
+    return not is_strict()
+
+
 @_ad_seam('microphysics.launch_kessler')
 def launch_kessler(t, qv, qc, qr, rho, pii, z, dz8w, rainnc, rainncv,
                    dt: float) -> None:
@@ -598,6 +613,9 @@ def launch_kessler(t, qv, qc, qr, rho, pii, z, dz8w, rainnc, rainncv,
     (dry density), ``pii`` (Exner), ``z``/``dz8w`` (m) are read-only, all
     ``(nz, ny, nx)`` float32; ``rainnc``/``rainncv`` are ``(ny, nx)``
     accumulated / per-call surface rain in mm.
+
+    WRF leaves ``rainncv`` at the rain of the call's last split step, and the
+    land surface is wetted by it.  Fast numerics returns the whole call's.
     """
     nz, ny, nx = t.shape
     if nz > KESSLER_VERTICAL_LEVEL_BOUNDS[1]:
@@ -606,9 +624,13 @@ def launch_kessler(t, qv, qc, qr, rho, pii, z, dz8w, rainnc, rainncv,
                          f"{KESSLER_VERTICAL_LEVEL_BOUNDS[1]}")
     kern = get_kernel("kessler", "kessler_column")
     blocks = (ny * nx + _TPB - 1) // _TPB
+    whole_call = kessler_closed_fall()
+    before = rainnc.copy() if whole_call else None
     kern((blocks,), (_TPB,),
          (t, qv, qc, qr, rho, pii, z, dz8w, rainnc, rainncv,
           DTYPE(dt), np.int32(nz), np.int32(ny), np.int32(nx)))
+    if whole_call:
+        cp.subtract(rainnc, before, out=rainncv)
 
 
 @_ad_seam('microphysics._apply_kessler')
@@ -631,7 +653,10 @@ def _apply_kessler(state: DomainState, cfg: RunConfig, dt: float, *,
     rho[...] = 1.0 / state.alt                   # dry density 1/(al+alb)
     prepare_microphysics_exner(state.p, pii)
     z8w[...] = (phb + state.php) / DTYPE(c.G)
-    zh[...] = 0.5 * (z8w[:nz] + z8w[1:])
+    if kessler_closed_fall():
+        zh[...] = z8w[:nz]                       # layer faces: rdzk = 1/dz8w
+    else:
+        zh[...] = 0.5 * (z8w[:nz] + z8w[1:])
     dz8w[...] = z8w[1:] - z8w[:nz]
 
     rainnc = state.scratch((ny, nx), "mp_rainnc")
@@ -657,12 +682,8 @@ def _apply_thompson(state: DomainState, cfg: RunConfig, dt: float, *,
     """Keep the qualified default adapter; use the scalar port in strict mode."""
     from woof.wrf_exact import ENABLED
     adapter = _apply_thompson_strict if ENABLED else _apply_thompson_default
-    from woof.core import thompson_f32, thompson_fast_pow
-    if thompson_f32.enabled() or thompson_fast_pow.enabled():
-        # WOOF_THOMPSON_F32=1 / WOOF_THOMPSON_FAST_POW=1 (experimental,
-        # opt-in): the default adapter's launches take the binary32 and/or
-        # algebraic-power unit; thompson.py itself is unchanged.
-        thompson_f32.install_launch_router()
+    from woof.core.thompson_f32 import route_launches
+    route_launches()
     return adapter(state, cfg, dt, refl_10cm_due=refl_10cm_due)
 
 
@@ -709,12 +730,15 @@ def _apply_thompson_default(
         launch_frozen_vapor_network_from_owner,
         launch_graupel_sedimentation,
         launch_hydrometeor_column_mask,
+        launch_fall_air,
         launch_ice_sedimentation,
+        launch_layer_air,
         launch_rain_evaporation,
         launch_rain_sedimentation,
         launch_snow_sedimentation,
         launch_warm_frozen_source_network_from_owner,
     )
+    from woof.core import thompson_closed
     from woof.core.thompson_runtime import load_classic_device_tables
 
     nz, ny, nx = state.p.shape
@@ -736,8 +760,10 @@ def _apply_thompson_default(
         (nz, ny, nx), "mp_thompson_snow_velocity_boost")
     # mp_z8w stays drawn so the mp=8 scratch arena keeps its frozen layout
     # (tests/test_mp8_frozen.py); the layer depths below no longer pass
-    # through it and nothing reads it after this adapter.
-    state.scratch((nz + 1, ny, nx), "mp_z8w")
+    # through it and nothing reads it after this adapter.  The closed form
+    # keeps the layers' own air in it (launch_layer_air).
+    interface_scratch = state.scratch((nz + 1, ny, nx), "mp_z8w")
+    closed_fall = thompson_closed.enabled()
 
     surface_shape = (ny, nx)
     rainnc = state.scratch(surface_shape, "mp_rainnc")
@@ -805,6 +831,8 @@ def _apply_thompson_default(
         state.qg, frozen_reference_temperature, graupel_melt_marker,
         graupelncv, micro_columns,
         **({"qv": state.qv} if moist_theta else {}))
+    if closed_fall:
+        launch_layer_air(temperature, state.p, state.qv, interface_scratch)
     # On the rewritten entry state (launch_adapter_entry): the private
     # graupel number, and WRF's column exit (:1646, :1827-1990, :2020): a
     # column whose entry condensate is all at or below R1 and which is
@@ -869,6 +897,11 @@ def _apply_thompson_default(
         graupel_melt_marker=graupel_melt_marker,
         source_density=frozen_reference_density, condensation_marker=th,
         density_carries_rain_presence=True)
+    # Closed: what falls works on the layers' own mass, so the ground gets
+    # exactly what they lose; WRF's form keeps the newest density.
+    fall_pressure = state.p if not closed_fall else launch_fall_air(
+        temperature, state.qv, interface_scratch, frozen_reference_density,
+        rain_reference_density)
     # WRF solve_em passes the physical, full-level grid%w_2 field unchanged
     # through microphysics_driver; Thompson copies w(i,k,j) directly into
     # w1d(k).  woof's matching kts:kte view is the lower full-level slice,
@@ -883,23 +916,23 @@ def _apply_thompson_default(
         from woof.core.thompson_cloud_booking import (book_settled_cloud,
                                                        cloud_column_water)
         cloud_before = cloud_column_water(
-            state.qc, temperature, state.p, state.qv, dz)
+            state.qc, temperature, fall_pressure, state.qv, dz)
     launch_cloud_sedimentation(
-        state.qc, temperature, state.p, state.qv, state.w[:-1], dz, dt,
+        state.qc, temperature, fall_pressure, state.qv, state.w[:-1], dz, dt,
         reference_density=frozen_reference_density,
         rain_active_columns=rainncv, cloud_active_columns=snowncv)
     if book_cloud:
         book_settled_cloud(state, cfg, cloud_before, state.qc, temperature,
-                           state.p, state.qv, dz)
+                           fall_pressure, state.qv, dz)
     launch_ice_sedimentation(
-        state.qi, state.ni, temperature, state.p, state.qv, dz,
+        state.qi, state.ni, temperature, fall_pressure, state.qv, dz,
         rainnc, rainncv, snownc, snowncv, dt,
         reference_density=frozen_reference_density)
     # Melting snow falls at its speed blended with the rain pass's own fall
     # speed vtrk(k) (:3612-3634, :3722-3724), which a level without rain
     # inherits from above: the blend reads the rain fallout's density.
     launch_snow_sedimentation(
-        state.qs, temperature, state.p, state.qv, dz,
+        state.qs, temperature, fall_pressure, state.qv, dz,
         rainnc, rainncv, snownc, snowncv, dt,
         reference_density=frozen_reference_density,
         reference_temperature=frozen_reference_temperature,
@@ -911,14 +944,14 @@ def _apply_thompson_default(
         melt_rain_density_carries_presence=True,
         accumulate_surface=True)
     launch_graupel_sedimentation(
-        state.qg, temperature, state.p, state.qv, dz,
+        state.qg, temperature, fall_pressure, state.qv, dz,
         rainnc, rainncv, graupelnc, graupelncv, dt,
         reference_density=frozen_reference_density,
         active_columns=sr,
         graupel_number_shadow=graupel_number_shadow,
         accumulate_surface=True)
     launch_rain_sedimentation(
-        state.qr, state.nr, temperature, state.p, state.qv, dz,
+        state.qr, state.nr, temperature, fall_pressure, state.qv, dz,
         rainnc, rainncv, dt, reference_density=rain_reference_density,
         accumulate_surface=True, density_carries_rain_presence=True)
     launch_final_phase_cleanup(
@@ -1261,7 +1294,9 @@ def _apply_registered_column(state, cfg, dt: float, contract, *, refl_10cm_due,
         if getattr(state, "use_theta_m", 0):
             from woof.core.theta_m_physics import save_vapour
             save_vapour(state)
-    getattr(importlib.import_module(contract["module"]), contract["function"])(fields, diag, surf, scratch, dt=dt)
+    from woof.core.ice_size import column_options
+    getattr(importlib.import_module(contract["module"]), contract["function"])(
+        fields, diag, surf, scratch, dt=dt, **column_options(cfg))
     scale = DTYPE(1e6 if contract["radius_units"] == "metres" else 1)
     state.effc[...] = diag["effc"] * scale
     state.effi[...] = diag["effi"] * scale
@@ -1776,23 +1811,33 @@ def seed_cumulus_rain_number(state: DomainState, cfg: RunConfig,
     none.  WRF v4.6.1 does the same with Thompson.  Its Morrison does not,
     because it seeds a number for the cumulus rain it is handed.
 
-    THE RULE.  Before the scheme runs, the step's fed rain ``RQRCUTEN*dt``
-    gets the number Thompson's own cold start gives rain that has a mass
-    and no number, ``make_RainNumber`` (dyn_em/module_initialize_real.F
-    :9144-9175, :func:`woof.core.thompson_entry.make_rain_number`: an
-    exponential at the Marshall-Palmer intercept, 8e6 m-4, rising to 8e8
-    between 0 and -2 C), per step as Morrison seeds per step, wherever the
-    rate is at least 1e-10 kg/kg/s (Morrison's threshold).  Its closed
-    form is ``N0**0.75 * (q / (pi rho_w rho**3))**0.25`` per kg, Morrison's
-    own expression with Thompson's intercept.  Mass, heat and every other
-    field are untouched.  Off under GPUWM_WRF_EXACT, so proof runs keep
-    WRF's own behaviour.
+    THE RULE.  ``N(q)`` is the number Thompson's own cold start gives rain of
+    mass ``q`` that has none, ``make_RainNumber`` (dyn_em/
+    module_initialize_real.F:9144-9175,
+    :func:`woof.core.thompson_entry.make_rain_number`: an exponential at the
+    Marshall-Palmer intercept, 8e6 m-4, rising to 8e8 between 0 and -2 C),
+    per kg ``N0**0.75 * (q / (pi rho_w rho**3))**0.25``.  ``qr``
+    already holds the step's feed ``dq = RQRCUTEN*dt`` when the scheme runs,
+    so the feed took the cell from ``qr - dq`` to ``qr`` and adds
+    ``N(qr) - N(qr - dq)``, wherever the rate is at least 1e-10 kg/kg/s
+    (Morrison's threshold).  Rain fed into an empty cell therefore ends at
+    ``N`` of what was fed, whatever the step.
+
+    WHY NOT ``N(dq)`` PER STEP, which Morrison seeds and this function first
+    did.  ``N`` goes as ``q**0.25``, so an hour's feed cut into n steps got
+    ``n**0.75`` times the drops: 22 times at 60 s, 121 times at 6 s, without
+    limit as the step shrinks, and the drop size followed the time step.
+
+    Mass, heat and every other field are untouched.  Off under strict
+    numerics and GPUWM_WRF_EXACT, so proof runs keep WRF's own behaviour:
+    wrf.exe hands Thompson the cumulus rain with no number.
     """
     if (int(getattr(cfg, "mp_physics", 0)) not in CUMULUS_RAIN_NUMBER_SCHEMES
             or not getattr(cfg, "cu_physics", 0)):
         return False
+    from woof import numerics
     from woof.wrf_exact import ENABLED
-    if ENABLED:
+    if ENABLED or numerics.peek() == "strict":
         return False
     rates = getattr(getattr(state, "physics", None), "cu_rates", None)
     rqr = None if rates is None else rates.get("rqrcuten")
@@ -1805,9 +1850,8 @@ def seed_cumulus_rain_number(state: DomainState, cfg: RunConfig,
             f"number {nr.shape}; seeding it would number the wrong cells")
     nz, ny, nx = nr.shape
     slab = max(1, _SEED_SLAB_CELLS // max(1, ny * nx))
-    # (rqr dt / (pi rho_w))**0.25 * 8**0.75 * 10**(0.75 clip(279.15-T, 6, 8))
+    # (q / (pi rho_w))**0.25 * 8**0.75 * 10**(0.75 clip(279.15-T, 6, 8))
     # * rho**-0.75, with rho = p / (R_d T): make_RainNumber(q rho, T) / rho.
-    mass_scale = DTYPE(float(dt) / (np.pi * 1000.0))
     log_ten = DTYPE(0.75 * np.log(10.0))
     eight = DTYPE(8.0 ** 0.75)
     for k0 in range(0, nz, slab):
@@ -1828,9 +1872,20 @@ def seed_cumulus_rain_number(state: DomainState, cfg: RunConfig,
         rho *= DTYPE(1.0 / c.RD)
         cp.power(rho, DTYPE(-0.75), out=rho)
         number *= rho
-        fed = rqr[k] * mass_scale
-        cp.maximum(fed, DTYPE(0.0), out=fed)
-        cp.power(fed, DTYPE(0.25), out=fed)
+        # q**0.25 - (q - dq)**0.25 = q**0.25 * -expm1(0.25 log1p(-dq/q)):
+        # the plain difference of roots is rounding once dq << q.
+        fed = rqr[k] * DTYPE(dt)
+        cp.maximum(fed, DTYPE(1.0e-30), out=fed)
+        held = cp.maximum(state.qr[k], fed)
+        fed /= held
+        cp.negative(fed, out=fed)
+        cp.log1p(fed, out=fed)
+        fed *= DTYPE(0.25)
+        cp.expm1(fed, out=fed)
+        cp.negative(fed, out=fed)
+        held *= DTYPE(1.0 / (np.pi * 1000.0))
+        cp.power(held, DTYPE(0.25), out=held)
+        number *= held
         number *= fed
         number *= eight
         number *= rqr[k] >= DTYPE(1.0e-10)
@@ -1928,6 +1983,9 @@ def _apply_scheme(state: DomainState, cfg: RunConfig, dt: float, *,
     if cfg.mp_physics == 96:
         if cfg.mp_zero_out:
             microphysics_zero_out(state, cfg)
+        if refl_10cm_due:
+            from woof.core.moment_refl import stash
+            stash(state, cfg)
         return None
     if cfg.mp_physics == 0:
         if refl_10cm_due:
@@ -2008,8 +2066,12 @@ def _apply_scheme(state: DomainState, cfg: RunConfig, dt: float, *,
 #: entry.
 WRF_FIRST_SCALAR_SPECIES: dict[int, str] = {
     30: "ff1i01",
-    8: "ni", 10: "ni", 28: "ni", 29: "ni", 38: "ni", 50: "ni", 52: "ni",
-    51: "nc", 53: "nc",
+    8: "ni", 10: "ni", 28: "ni", 29: "ni", 38: "ni", 50: "ni",
+    51: "nc", 52: "nc", 53: "nc",            # qnc (p3_*, :3039-:3041)
+    5: "qt",                                 # qt (fer_mp_hires, :3019)
+    11: "nc",                                # qnc (cammgmpscheme, :3027)
+    40: "nc",                                # qnc (morr_tm_aero, :3042)
+    56: "nc",                                # qnc (ntu, :3044)
     55: "nr",  # WRF first scalar for ISHMAEL.
     15: "qrimef",                            # Registry.EM_COMMON:3020
     9: "nc",                                 # qnc (milbrandt2mom)
@@ -2138,6 +2200,12 @@ def microphysics_zero_out(state: DomainState, cfg: RunConfig) -> None:
     # keeps its comparison form, byte for byte as before.
     from woof.wrf_exact import ENABLED as exact
     floor = "floor_zero_wrf" if exact else "floor_zero"
+    from woof.core import joined_planes
+    listed = [(getattr(state, name), (1 if mode == 2 else 2) if name == first else 0)
+              for species, first in arrays for name in species if getattr(state, name, None) is not None]
+    if len({id(field) for field, _ in listed}) == len(listed) and joined_planes.zero_out(
+            [field for field, _ in listed], [rule for _, rule in listed], thresh, sz):
+        return
     for species, first in arrays:
         for name in species:
             field = getattr(state, name, None)

@@ -7,7 +7,7 @@ __device__ float mav_interp(float x,const float* grid,const float* data,int n,in
     if(x<grid[t]) return data[t];
     if(x>=grid[t+(n-1)*stride]) return data[t+(n-1)*stride];
     int k=0;
-    for(;k<n-1;++k) if(x>=grid[t+k*stride] && x<grid[t+(k+1)*stride]) break;
+    for(bool open=true;k<n-1 && open;) {if(x>=grid[t+k*stride] && x<grid[t+(k+1)*stride]) open=false;else ++k;}
     float zk=float(k+1)+(x-grid[t+k*stride])/(grid[t+(k+1)*stride]-grid[t+k*stride]);
     int k1=int(zk);
     float d=zk-float(k1),dm=float(k1+1)-zk;
@@ -279,7 +279,7 @@ float* all_ui,float* all_ul,float* work,int* iwork,int* status,int nc,int nz,int
    // Native TO_ZK2 clamps to the first/last mass level, with its one-based fractional index.
    if(h<mav_mass_at(zw,zm,c,nc)-ground)k=0;
    else if(h>=mav_mass_at(zw,zm,(nz-1)*nc+c,nc)-ground)k=nz-1;
-   else for(;k<nz-1;++k)if(h>=mav_mass_at(zw,zm,k*nc+c,nc)-ground && h<mav_mass_at(zw,zm,(k+1)*nc+c,nc)-ground)break;
+   else for(bool open=true;k<nz-1 && open;){if(h>=mav_mass_at(zw,zm,k*nc+c,nc)-ground && h<mav_mass_at(zw,zm,(k+1)*nc+c,nc)-ground)open=false;else ++k;}
    int p=k*nc+c;
    float a=u[p]*co[c]-v[p]*si[c],b=v[p]*co[c]+u[p]*si[c];
    if(k<nz-1 && h>=mav_mass_at(zw,zm,c,nc)-ground){
@@ -353,8 +353,8 @@ float* all_ui,float* all_ul,float* work,int* iwork,int* status,int nc,int nz,int
     if(count==1){
      float dy=y-gy,dz=z-gz;
      if(dy*dy+dz*dz<gr*gr){++blocked;dist+=gx/(20.f*2.f*gr);recip+=1.f/gx;}
-    }else for(int p=count-1;p>=0;--p){int j=up[t*nt+p],q=t*nt+j;float dy=y-ay[q],dz=z-az[q],r=.5f*diameter[j];
-     if(dy*dy+dz*dz<r*r){++blocked;dist+=ax[q]/(20.f*2.f*r);recip+=1.f/ax[q];break;}
+    }else for(int p=count-1,open=1;p>=0&&open;--p){int j=up[t*nt+p],q=t*nt+j;float dy=y-ay[q],dz=z-az[q],r=.5f*diameter[j];
+     if(dy*dy+dz*dz<r*r){++blocked;dist+=ax[q]/(20.f*2.f*r);recip+=1.f/ax[q];open=0;}
     }
    }
    for(int delta=16;delta;delta/=2){points+=__shfl_down_sync(0xffffffff,points,delta);blocked+=__shfl_down_sync(0xffffffff,blocked,delta);dist+=__shfl_down_sync(0xffffffff,dist,delta);recip+=__shfl_down_sync(0xffffffff,recip,delta);}
@@ -646,6 +646,6 @@ extern "C" __global__ void fitch_induction(
  if(k==0){pk=p1+pk;thall=.5f*1.23f*(sp*sp)*area*ct+thall;hubout[10*t]=sp;turbine[t]=p1;}
  __syncthreads();
  }
- if(k<nz){tinc[k*nc+c]=tkall;tke[k*nc+c]=tkall/dt;adv[k*nc+c]=qke[k*nc+c];}
+ if(k<nz){tinc[k*nc+c]=.5f*tkall;tke[k*nc+c]=.5f*tkall/dt;adv[k*nc+c]=qke[k*nc+c];}  // of TKE: tkall is QKE, twice it
  if(k==0){power[c]=pk;thrust[c]=thall;}
 }

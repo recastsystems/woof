@@ -104,6 +104,11 @@ tests/test_ruc_mosaic.py
 # bound to byte-unmodified upstream source; fixture absence cannot skip.
 tests/test_lake_contract.py
 
+# The installed package keeps tools, tilestream, configs and the MPAS bridge
+# inside gpuwm/ (ba983e451c).  Its module-level skip is on setup.py, which
+# ships in this repository, so a skip here is coverage that left.
+tests/test_own_folders.py
+
 # --- DECLARED-SKIPPING-BEGIN -------------------------------------------------
 # Release-source checks need an external Git executable to construct real repositories.
 tests/test_verify_release_build_tree.py  needs Git on PATH; it checks real tracked and untracked build state.
@@ -242,12 +247,12 @@ tests/test_gfdleta_math_cuda.py  needs a CUDA device: it is skipped when GPUWM_N
 tests/test_gfdleta_runtime_cuda.py  needs a CUDA device: it is skipped when GPUWM_NO_LOCAL_GPU is set, and a GPU leg runs the GFDL-Eta runtime driver against the committed fixtures (382ff1c01e3).
 tests/test_gfdleta_tables_cuda.py  needs a CUDA device: it is skipped when GPUWM_NO_LOCAL_GPU is set, and a GPU leg runs the GFDL-Eta table build words against the committed fixtures (ca7aa6593d7).
 tests/test_gsfcsw_gpu.py  needs a CUDA device and CuPy for the Goddard shortwave kernel comparisons; a GPU leg with the card runs it (ef7179ad4be).
-tests/test_nudging_forecast_gpu.py  needs a CUDA device and an explicit GPU pool lease (WOOF_DOWNSCALE_GPU_TEST=1); a leased GPU leg runs the nudged forecast (2799c9d0d40).
-tests/test_nudging_gpu.py  needs a CUDA device and an explicit GPU pool lease (WOOF_DOWNSCALE_GPU_TEST=1); a leased GPU leg runs the analysis-nudging kernels (2799c9d0d40).
+tests/test_nudging_forecast_gpu.py  needs a CUDA device and CuPy; it is skipped without them, and the GPU shard leg (tools/battery/gpu_shard_files.txt) runs the nudged forecast.
+tests/test_nudging_gpu.py  needs a CUDA device and CuPy; it is skipped without them, and the GPU shard leg (tools/battery/gpu_shard_files.txt) runs the analysis-nudging kernels.
 tests/test_posted_model_source.py  needs real posted GRIB2 inputs (WOOF_POSTED_TEST_INPUTS) and a built native reader library (WOOF_POSTED_TEST_LIBRARY), neither of which ships in this repository; a leg that stages both runs it (f8365eb580d).
 tests/test_pxlsm_wrf461_parity.py  needs a CUDA device and CuPy for the Pleim-Xiu land-surface WRF 4.6.1 comparisons; the strict and default GPU legs run their halves (48baed9be11).
 tests/test_qnse_fast_numerics.py  needs a CUDA device, and is skipped under GPUWM_WRF_EXACT=1 because it bounds the production (fast numerics) QNSE error against the native strict fixture; the default GPU leg runs it (c24f1adba49).
-tests/test_surface_fdda_gpu.py  needs a CUDA device and an explicit GPU test opt-in (WOOF_DOWNSCALE_GPU_TEST=1); a leased GPU leg runs the surface FDDA kernels (2e0e878fea4).
+tests/test_surface_fdda_gpu.py  needs a CUDA device and CuPy; it is skipped without them, and the GPU shard leg (tools/battery/gpu_shard_files.txt) runs the surface nudging kernels.
 tests/test_version_byte_proof.py  needs the built Rust history writer (woof.io.nc_writer_bridge, from tools/rustwx); a leg that builds or stages the bridges runs it (e68ccd91e73).
 # Module-level skips added on the 3.0.3 line without an entry here (declared by
 # the 3.0.3 docs pack): the Shin-Hong 4.8.0 replay, and two gates that need files
@@ -264,3 +269,24 @@ tests/test_rrtmg_fast_gpu.py  needs a CUDA device and CuPy; it is skipped withou
 tests/test_thompson_fast_pow_gpu.py  needs a CUDA device and CuPy; it is skipped without them, and the GPU shard leg (tools/battery/gpu_shard_files.txt) runs it.
 tests/test_rrtmg_mcica_cloudy_gpu.py  needs a CUDA device and CuPy; it is skipped without them, and the GPU shard leg (tools/battery/gpu_shard_files.txt) runs it.
 tests/test_streamed_analysis_refl_melting.py  is skipped under GPUWM_WRF_EXACT=1, where the streamed analysis frame is WRF's own initial array and no melting rule is diagnosed; the default stage-1 leg runs it (78524ecc55).
+# 3.0.20 module-level skips added without an entry here, each with the commit that added it.
+tests/test_noah_precip_heat.py  needs g++ on PATH: it compiles the Noah kernels' own text for the CPU and steps one column of each snow surface; every Linux leg with a C++ compiler runs it.
+tests/test_ruc_drainage.py  needs g++ on PATH: it compiles RUC's own soil water solve for the CPU and closes the water of 2,000 columns; every Linux leg with a C++ compiler runs it.
+tests/test_ruc_leaf_transpiration.py  needs g++ on PATH: it compiles RUC's own transpiration for the CPU and reads the plant coefficient by leaf area; every Linux leg with a C++ compiler runs it.
+tests/test_noah_ice_snow.py  needs g++ on PATH: it compiles the Noah kernels' own text for the CPU and steps one column of each kind of ice; every Linux leg with a C++ compiler runs it.
+tests/test_noah_rain_on_snow.py  needs g++ on PATH: it compiles the Noah kernel's own text for the CPU and steps one column; every Linux leg with a C++ compiler runs it (07537bbf55).
+tests/test_products_missing.py  needs a POSIX shell: it stands in for a Linux map program with a /bin/sh script, which Windows cannot run; every Linux leg runs it (dccc8f4d76).
+tests/test_wsm_trace_ice.py  needs g++ on PATH: it compiles the microphysics kernels' own text for the CPU and steps one column; every Linux leg with a C++ compiler runs it (64ca6db277).
+tests/test_heat_sources_gpu.py  needs a CUDA device and CuPy; it is skipped without them, and the GPU shard leg (tools/battery/gpu_shard_files.txt) runs it.
+tests/test_tempo_limit_order.py  needs a C++ compiler: it compiles TEMPO's own text for the CPU; every Linux leg with g++ or clang++ runs it.
+tests/test_pbl_column_budgets_gpu.py  needs a CUDA device and CuPy; it is skipped without them, and the GPU shard leg (tools/battery/gpu_shard_files.txt) runs it.
+tests/test_rrtmg_fast_columns_gpu.py  needs a CUDA device, CuPy and GPUWM_NUMERICS=fast; it is skipped without them, and the battery's fast leg (tools/battery/fast_files.txt) runs it.
+tests/test_kf_table_edge.py  needs a C++ compiler on PATH: it compiles the Kain-Fritsch and Deng text for the CPU; every Linux leg with g++ runs it.
+tests/test_tempo_graupel_volume.py  needs a C++ compiler on PATH: it compiles TEMPO's own graupel volume text for the CPU; every Linux leg with g++ runs it.
+tests/test_tempo_melting_balance.py  needs a C++ compiler on PATH: it compiles TEMPO's own melting text for the CPU; every Linux leg with g++ runs it.
+tests/test_install_page_is_arwen.py  (WOOF) reads a page of gpuwm's own: the install page of WOOF is docs/install.md, with its own test; gpuwm's own suite runs it.
+tests/test_readme_card_table.py  (WOOF) reads a page of gpuwm's own: WOOF's README is its own and holds no such table; gpuwm's own suite runs it.
+tests/test_readme_names_this_release.py  (WOOF) reads a page of gpuwm's own: WOOF's README is its own; the news stands in CHANGELOG.md; gpuwm's own suite runs it.
+tests/test_readme_news_names_this_release.py  (WOOF) reads a page of gpuwm's own: WOOF's README is its own; the news stands in CHANGELOG.md; gpuwm's own suite runs it.
+tests/test_cli_manual_names_this_release.py  (WOOF) reads a page of gpuwm's own: the manual is gpuwm's page; WOOF's own is docs/cli.md; gpuwm's own suite runs it.
+tests/test_kernel_companion_terms.py  (WOOF) reads the licence files of gpuwm's own kernel packages, which WOOF installs and does not build; gpuwm's own suite runs it.

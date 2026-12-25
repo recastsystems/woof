@@ -58,7 +58,7 @@ impl PolarGrid {
     /// the declared spacing is scaled by `R_WPS / earth_radius_m`, as for
     /// a declared Lambert source.
     pub fn from_declaration(parameters: &crate::model::LambertParameters) -> Self {
-        let scale = EARTH_RADIUS_M / parameters.earth_radius_m;
+        let scale = EARTH_RADIUS_M / parameters.sphere_radius_m();
         Self::new(
             parameters.lat1,
             wrap180_declared(parameters.lon1),

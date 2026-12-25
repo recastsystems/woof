@@ -41,7 +41,7 @@ def _run_builder(tmp_path, monkeypatch, *extra):
     def fake_build(grid, root, *, selection, source_coverage_report):
         selections.append(selection)
         fields = dict(arrays)
-        for name in selection.orographic:
+        for name in (*selection.orographic, *(("ELVMAX",) if selection.gwdo_480 else ())):
             fields[name] = np.zeros((target.ny, target.nx))
         return fields
     monkeypatch.setattr(producer, "build_static", fake_build)
@@ -60,6 +60,19 @@ def test_the_hrrr_root_static_builds_the_gsl_drag_statistics(tmp_path, monkeypat
         tmp_path, monkeypatch, "--orographic", ",".join(GSL))
     assert set(selection.orographic) == set(GSL)
     assert set(GSL) <= set(receipt["array_sha256"])
+
+
+def test_the_hrrr_root_static_builds_elvmax_for_a_wrf_namelists_gwd_opt_1(tmp_path, monkeypatch):
+    """``import-namelist`` then ``go --source hrrr`` ended after the preparation: "need the static field(s) ELVMAX"."""
+    from types import SimpleNamespace
+    from woof.static.orographic import required_static_fields_for
+    needed = required_static_fields_for(SimpleNamespace(topo_wind=0, gwd_opt=1))
+    assert "ELVMAX" in needed
+    (selection,), receipt, _ = _run_builder(tmp_path, monkeypatch, "--orographic", ",".join(needed))
+    assert selection.gwdo_480 and "ELVMAX" not in selection.orographic
+    assert set(needed) <= set(receipt["array_sha256"])
+    (selection,), _, _ = _run_builder(tmp_path / "gsl", monkeypatch, "--orographic", ",".join(GSL))
+    assert not selection.gwdo_480
 
 
 def test_a_reused_cache_without_the_drag_statistics_is_refused_by_name(

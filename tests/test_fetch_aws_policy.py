@@ -103,12 +103,14 @@ def test_latest_aifs_includes_step_zero_surface_for_a_later_start(aws_policy):
     assert missing in seen
     # fix/ecmwf-seaice-aifs-ens (a2f2a6a4f1): the aifs route takes its sea ice
     # from the same cycle's GFS analysis, so the latest-cycle probe also asks
-    # AWS for that donor's f000 and for nothing else outside ECMWF's bucket.
+    # AWS for that donor's f000 and the index its records are read by, and for
+    # nothing else outside ECMWF's bucket.
     donor = [url for url in seen
              if "ecmwf-forecasts.s3.eu-central-1.amazonaws.com" not in url]
     assert donor and all(
         url.startswith("https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.")
-        and url.endswith(".pgrb2.0p25.f000") for url in donor)
+        and url.endswith((".pgrb2.0p25.f000", ".pgrb2.0p25.f000.idx")) for url in donor)
+    assert any(url.endswith(".idx") for url in donor)
 
 
 @pytest.mark.parametrize("source", ["aigfs", "aigefs"])
@@ -116,7 +118,7 @@ def test_latest_hybrid_requires_its_own_aws_donor(source, aws_policy):
     now = datetime(2026, 9, 30, 23, 59)
     grid, _basis = fetch.provider_cycle_grid(source, None, now=now)
     newest = grid.candidates(now, 6)[0]
-    missing = fetch.gfs_object_url(newest, 0, "gdas", transport="s3")
+    missing = fetch.gfs_object_url(newest, 0, "gfs", transport="s3")
     seen = []
 
     def probe(url):
@@ -126,7 +128,7 @@ def test_latest_hybrid_requires_its_own_aws_donor(source, aws_policy):
     selected = fetch.resolve_latest_cycle(source, 6, now=now, probe=probe)
     assert selected == newest - timedelta(hours=6)
     assert missing in seen
-    donor_urls = [url for url in seen if "/gdas." in url]
+    donor_urls = [url for url in seen if "/gfs.t" in url]
     assert donor_urls and all("noaa-gfs-bdp-pds.s3.amazonaws.com" in url for url in donor_urls)
 
 
@@ -203,9 +205,18 @@ def test_a_nomads_only_primary_passes_the_aws_pin_to_its_donor(tmp_path, monkeyp
         return path
 
     monkeypatch.setattr(fetch, "fetch_gfs_fullfile", donor)
+    # The index is refused, so the whole object is asked for: both by AWS.
+    asked = []
+
+    def no_index(url, index_url, *args, **kwargs):
+        asked.append(index_url)
+        raise OSError("no index")
+
+    monkeypatch.setattr("woof.record_index.download_records", no_index)
     fetch._fetch_route_donors(plan, SimpleNamespace(out=tmp_path, force_refetch=False, fetch_workers=None))
     assert plan.host.name == "nomads"
-    assert requested[0]["source"] == "gdas" and requested[0]["transport"] == "s3"
+    assert asked and all("noaa-gfs-bdp-pds.s3.amazonaws.com" in url for url in asked)
+    assert requested[0]["source"] == "gfs" and requested[0]["transport"] == "s3"
 
 
 class PublicationClock:
@@ -498,7 +509,7 @@ def test_go_default_preserves_streaming_and_preparation_hints(tmp_path, aws_poli
 def test_named_hybrid_stream_waits_for_its_own_aws_donor(source, tmp_path, monkeypatch, aws_policy):
     cycle = datetime(2026, 10, 1, 18)
     # The NOMADS-only primary retains its original prediction gate; its
-    # GDAS donor is AWS pinned and can open before the donor prediction.
+    # GFS donor is AWS pinned and can open before the donor prediction.
     clock = PublicationClock(
         source_posting.expected_at(source, cycle, 6) + timedelta(seconds=1)
         if source == "aigfs" else cycle + timedelta(minutes=5))
@@ -507,19 +518,19 @@ def test_named_hybrid_stream_waits_for_its_own_aws_donor(source, tmp_path, monke
 
     def probe(url):
         queried.append(url)
-        return clock.now() >= reveal if "/gdas.20261001/18/" in url else True
+        return clock.now() >= reveal if "/gfs.20261001/18/" in url else True
 
     monkeypatch.setattr(fetch, "_head_answer", probe)
     monkeypatch.setattr(fetch_as_posted, "now_utc", clock.now)
     monkeypatch.setattr(fetch_as_posted, "pause", clock.sleep)
     monkeypatch.setattr(fetch_routes, "run_plan", lambda plan, **kw: fetched.append((plan, clock.now())))
     monkeypatch.setattr(fetch, "_fetch_route_donors", lambda *args: {
-        "physical_analysis_surface_data": tmp_path / "gdas.grib2"})
+        "physical_analysis_surface_data": tmp_path / "gfs.grib2"})
     args = _pinned_fetch(tmp_path, "aigefs", 6)
     args.source = source
     assert fetch._fetch_main(args) == 0
     assert fetched[0][1] >= reveal and sum(clock.waits) == 60
-    donor_urls = [url for url in queried if "/gdas." in url]
+    donor_urls = [url for url in queried if "/gfs.t" in url]
     assert donor_urls and all("noaa-gfs-bdp-pds.s3.amazonaws.com" in url for url in donor_urls)
     assert fetched[0][0].host.name == ("nomads" if source == "aigfs" else "aws")
 

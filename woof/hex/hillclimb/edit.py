@@ -554,6 +554,9 @@ class EditSetRun:
         status = StatusWriter(self.out, "hillclimb-edit", stages=("base", "edits", "forecasts", "products"),
                               row=str(self.spec["base"]["mesh"]))
         began = time.monotonic()
+        from .. import run_stop
+        stops = run_stop.take(status, command="hillclimb edit", work=self.out,
+                              receipt=lambda reason: (self.receipt.__setitem__("stopped", reason), self.save()))
         try:
             status.stage("base")
             # A mesh-plan base runs one history interval on the card: under the forecasts' lease command, or under
@@ -613,6 +616,11 @@ class EditSetRun:
             self.save()
             status.failed(self.receipt["failed"])
             raise
+        except BaseException as error:
+            stops.record(error)
+            raise
+        finally:
+            stops.release()
 
     def _aim(self, status) -> None:
         from .edit_aim import run_aim
@@ -702,8 +710,8 @@ class EditSetRun:
 
     # -------------------------------------------------------------- forecasts
     def _env(self, device: str | None) -> dict[str, str]:
-        from ..turbo_controls import apply_gfs_v17_fast_default
-        apply_gfs_v17_fast_default(self.spec["base"]["suite"])
+        from ..turbo_controls import apply_fast_default
+        apply_fast_default(self.spec["base"]["suite"])
         env = {**os.environ, "WOOF_HEX_OBSERVATION_SCORING": "off",
                "WOOF_HEX_BALANCE_REGIONS": str(self.out / REGIONS_FILE)}
         rows = self.base.get("mesh_rows")
@@ -1039,7 +1047,8 @@ def add_parsers(words: argparse._SubParsersAction) -> None:
                              "{member} is replaced by the member's name")
     parser.add_argument("--one-lease", default=None, metavar="'CMD ...'",
                         help="run every forecast back to back inside one run of this command (a card queue's lease "
-                             "command ending in --), so the card is asked for once; not with restart_at")
+                             "command ending in --), so they ask for the card once; an aim's gradient and the first "
+                             "hour of a mesh-plan base run before them, each asking for itself; not with restart_at")
     parser.add_argument("--keep-history", choices=("yes", "no"), default="yes",
                         help="keep each forecast's history after the products (default yes)")
     parser.add_argument("--no-products", action="store_true", help="run the forecasts and the balance check only")

@@ -52,6 +52,8 @@ from woof_rda.engines.global_4dvar.balanced_hybrid_b import (
     _build_vertical_cholesky,
     build_tangent_plane_gradient_operators,
     fibonacci_sphere_nodes,
+    smooth_interp_weights,
+    wind_interp_weights,
 )
 from woof_rda.engines.global_4dvar.gfs17_window_adapter import (
     GAMMA,
@@ -337,7 +339,7 @@ class GpuDistributedBalancedScale:
         W = np.float32(0.5) * (W + W.T)
         self.W_d = cp.ascontiguousarray(W, dtype=cp.float32)  # symmetric: W == W.T
 
-        L_v_np = _build_vertical_cholesky(self.n_levels, cfg.L_v).astype(np.float32)
+        L_v_np = _build_vertical_cholesky(self.n_levels, cfg.L_v, p_ref_pa).astype(np.float32)
         self.Lv_d = cp.asarray(L_v_np)
         self.LvT_d = cp.ascontiguousarray(self.Lv_d.T)
 
@@ -361,20 +363,23 @@ class GpuDistributedBalancedScale:
         self.f_eff_d = cp.asarray(f_eff.astype(np.float32))
         self.ps_geo_d = cp.asarray(ps_geo.astype(np.float32))
 
-        # Spherical 4-NN IDW interpolation from Fibonacci nodes -> owned cells
-        tree = cKDTree(node_xyz)
-        dists, idx = tree.query(xyz_own, k=4)
-        w = 1.0 / np.maximum(dists, 1e-8) ** 2
-        w /= np.sum(w, axis=1, keepdims=True)
-        self.idx_d = cp.asarray(idx.astype(np.int32))  # (n_own, 4)
-        self.w_d = cp.asarray(w.astype(np.float32))    # (n_own, 4)
-        self.k_nn = 4
+        # Smooth reading from Fibonacci nodes -> owned cells
+        idx, w = smooth_interp_weights(node_xyz, xyz_own)
+        self.idx_d = cp.asarray(idx.astype(np.int32))  # (n_own, k)
+        self.w_d = cp.asarray(w.astype(np.float32))    # (n_own, k)
+        self.k_nn = int(idx.shape[1])
         # Its transpose (owned cells onto nodes), each node summing its cells in one fixed order: no float atomics,
         # so the gradient is the same bits every run (many cells share a node).
         self.node_adj = FixedTranspose(
             self.idx_d.ravel(), cp.repeat(cp.arange(self.n_own, dtype=cp.int64), self.k_nn), self.w_d.ravel(),
             n_targets=self.n_nodes,
         )
+        # Wind is read as arrows in space (wind_interp_weights), and so is its transpose
+        self.w_wind = tuple(cp.asarray(x.astype(np.float32)) for x in wind_interp_weights(node_xyz, xyz_own, idx, w))
+        uu, uv, vu, vv = self.w_wind
+        src = cp.repeat(cp.arange(self.n_own, dtype=cp.int64), self.k_nn)
+        self.node_adj_u = FixedTranspose(self.idx_d.ravel(), src, uu.ravel(), vu.ravel(), n_targets=self.n_nodes)
+        self.node_adj_v = FixedTranspose(self.idx_d.ravel(), src, uv.ravel(), vv.ravel(), n_targets=self.n_nodes)
 
         n3 = self.n_levels * self.n_nodes
         self.slices = {
@@ -414,6 +419,27 @@ class GpuDistributedBalancedScale:
         self.node_adj.apply(out, cp.asarray(a, dtype=cp.float32))
         return out
 
+    def _interp_wind_fwd(self, u_node, v_node):
+        import cupy as cp
+        uu, uv, vu, vv = self.w_wind
+        u = cp.zeros((self.n_levels, self.n_own), dtype=cp.float32)
+        v = cp.zeros((self.n_levels, self.n_own), dtype=cp.float32)
+        for j in range(self.k_nn):
+            a, b = u_node[:, self.idx_d[:, j]], v_node[:, self.idx_d[:, j]]
+            u += a * uu[:, j][None, :] + b * uv[:, j][None, :]
+            v += a * vu[:, j][None, :] + b * vv[:, j][None, :]
+        return u, v
+
+    def _interp_wind_adj(self, u_bar, v_bar):
+        import cupy as cp
+        a = cp.ascontiguousarray(u_bar, dtype=cp.float32)
+        b = cp.ascontiguousarray(v_bar, dtype=cp.float32)
+        out_u = cp.zeros((self.n_levels, self.n_nodes), dtype=cp.float32)
+        out_v = cp.zeros((self.n_levels, self.n_nodes), dtype=cp.float32)
+        self.node_adj_u.apply(out_u, a, b)
+        self.node_adj_v.apply(out_v, a, b)
+        return out_u, out_v
+
     def _interp_2d_fwd(self, node_n):
         import cupy as cp
         out = cp.zeros((self.n_own,), dtype=cp.float32)
@@ -443,9 +469,10 @@ class GpuDistributedBalancedScale:
         T_b = self.Dth_d @ phi_b
         Ps_b = self.ps_geo_d * psi[0]
 
+        u_own, v_own = self._interp_wind_fwd(u_node, v_node)
         return {
-            "u": self._interp_3d_fwd(u_node),
-            "v": self._interp_3d_fwd(v_node),
+            "u": u_own,
+            "v": v_own,
             "T": self._interp_3d_fwd(T_b + T_u),
             "qv": self._interp_3d_fwd(qv_u),
             "p_sfc": self._interp_2d_fwd(Ps_b + Ps_u),
@@ -458,8 +485,7 @@ class GpuDistributedBalancedScale:
         c = self.cfg
 
         # Local scatter to Fibonacci nodes
-        u_nb = self._interp_3d_adj(dx_bar_own["u"])
-        v_nb = self._interp_3d_adj(dx_bar_own["v"])
+        u_nb, v_nb = self._interp_wind_adj(dx_bar_own["u"], dx_bar_own["v"])
         T_nb = self._interp_3d_adj(dx_bar_own["T"])
         qv_nb = self._interp_3d_adj(dx_bar_own["qv"])
         Ps_nb = self._interp_2d_adj(dx_bar_own["p_sfc"])
@@ -734,6 +760,7 @@ def load_and_partition_train_obs_for_8gpu(
     cell_lat_lon_deg: Optional[Tuple[np.ndarray, np.ndarray]] = None,
     withheld: bool = False,
     specific_humidity: bool = False,
+    share_balloon_layers: bool = False,
 ) -> Tuple[List[Dict[int, GlobalObsSlot]], Dict[str, Any]]:
     """Load strictly TRAIN (``split_withheld == False``) global obs and partition cleanly
     so EVERY global obs is owned by EXACTLY ONE GPU rank!
@@ -746,6 +773,8 @@ def load_and_partition_train_obs_for_8gpu(
     the train split, with the same error model, for verification; it is never assimilated.
     The reports hold specific humidity. MPAS carries the mixing ratio, so they are turned into it unless
     ``specific_humidity=True`` (a model whose own moisture is specific humidity).
+    ``share_balloon_layers``: the values one balloon has in one model layer are worth one report together (their misfits
+    are nearly the same). Off by default: held-back balloons gain from it over North America and not over Asia and Europe.
     """
     import netCDF4 as nc
 
@@ -836,6 +865,7 @@ def load_and_partition_train_obs_for_8gpu(
 
     # 1. RAOB (T, qv, u, v)
     d = raw["global_raob"]
+    raob_id = np.unique(np.asarray(d["station"]).astype(str), return_inverse=True)[1].ravel()   # one number a balloon
     idx_all, st_all = _filter_window(d)
     own_all = _query_owner(d["lat"][idx_all], d["lon"][idx_all])
     for r in range(n_ranks):
@@ -843,7 +873,7 @@ def load_and_partition_train_obs_for_8gpu(
             sub = idx_all[(st_all == s) & (own_all == r)]
             if sub.size == 0:
                 continue
-            lats, lons, ps, vns, vals, sigs = [], [], [], [], [], []
+            lats, lons, ps, vns, vals, sigs, ids = [], [], [], [], [], [], []
             for col, vn, sig, lo, hi in (
                 ("T_k", "T", 1.2, 180.0, 330.0),
                 ("qv", "qv", 1.5e-3, 1e-6, 0.035),
@@ -861,11 +891,13 @@ def load_and_partition_train_obs_for_8gpu(
                     vns.append(np.full(k_i.size, vn))
                     vals.append(v[ok])
                     sigs.append(np.full(k_i.size, sig, dtype=np.float64))
+                    ids.append(raob_id[k_i])
             if lats:
                 la = np.concatenate(lats)
                 slots_by_rank[r][s].raob = UpperAirObsSet(
                     "global_raob", la, np.concatenate(lons), np.concatenate(ps),
                     np.concatenate(vns), np.concatenate(vals), np.concatenate(sigs), weight=1.0,
+                    report_id=np.concatenate(ids) if share_balloon_layers else None,
                 )
                 n_add = int(la.size)
                 summary["by_family"]["global_raob"]["assimilated_scalars"] += n_add
@@ -884,11 +916,11 @@ def load_and_partition_train_obs_for_8gpu(
                 continue
             lats, lons, ps, vns, vals, sigs = [], [], [], [], [], []
             ac_specs = (
-                (("T_k", "T", 4.5, 180.0, 330.0), ("u", "u", 8.5, -120.0, 120.0), ("v", "v", 8.5, -120.0, 120.0))
+                (("T_k", "T", 1.3, 180.0, 330.0), ("u", "u", 2.5, -120.0, 120.0), ("v", "v", 2.5, -120.0, 120.0))
                 if calibrate_upper_errors
                 else (("T_k", "T", 1.3, 180.0, 330.0), ("u", "u", 2.5, -120.0, 120.0), ("v", "v", 2.5, -120.0, 120.0))
             )
-            ac_weight = 0.50 if calibrate_upper_errors else 2.0
+            ac_weight = 1.0 if calibrate_upper_errors else 2.0
             for col, vn, sig, lo, hi in ac_specs:
                 v = _report(d, col, sub)
                 p = np.asarray(d["p_pa"][sub], dtype=np.float64)
@@ -980,7 +1012,7 @@ def load_and_partition_train_obs_for_8gpu(
                 la = np.concatenate(lats)
                 slots_by_rank[r][s].satwnd = SatWindObsSet(
                     la, np.concatenate(lons), np.concatenate(ps),
-                    np.concatenate(vns), np.concatenate(vals), np.concatenate(sigs), weight=0.35,
+                    np.concatenate(vns), np.concatenate(vals), np.concatenate(sigs), weight=1.0,
                 )
                 n_add = int(la.size)
                 summary["by_family"]["global_satwnd"]["assimilated_scalars"] += n_add
@@ -1008,8 +1040,8 @@ def load_and_partition_train_obs_for_8gpu(
                 za = z[ok]
                 na = n_obs[ok]
                 if calibrate_upper_errors:
-                    # 3.5x inflation to calibrate GPSRO norm_rmse (~4.17 -> ~1.15) & prevent 300-200 hPa bias
-                    sa = np.maximum(5.5, 0.055 * na)
+                    # misfit to the GFS analysis by height (45,998 reports, 2026-12-22 12Z), profiles marked bad left out
+                    sa = na * np.interp(za, (2000.0, 5000.0, 8000.0, 22000.0), (0.028, 0.018, 0.010, 0.012))
                     ro_w = 0.20
                 else:
                     sa = np.maximum(1.5, 0.015 * na)
@@ -1435,6 +1467,7 @@ def _worker_main(
                     if fname == "global_gpsro":
                         hx_true, _ = sub_true.forward_with_partials(p_true_cpu)
                         hx_in, _ = sub_in.forward_with_partials(p_in_cpu)
+                        sub_in.qc_mask = sub_true.qc_mask * sub_in.qc_mask   # the check at the true time, a level at both
                     elif fname == "global_sfc":
                         hx_true = sub_true.forward(p_true_cpu, linear=False)
                         hx_in = sub_in.forward(p_in_cpu, linear=False)
@@ -1443,6 +1476,7 @@ def _worker_main(
                         hx_true = sub_true.forward(p_true_cpu)
                         hx_in = sub_in.forward(p_in_cpu)
                         sub_in.qc_mask = sub_true.qc_mask.copy()   # the wind gross check at the true time
+                        sub_in.sigma = sub_true.sigma.copy()       # with the shares counted over the same values
                     # Exact incremental FGAT pseudo-obs: y_fgat = H(x_bg(n_steps)) + (y_obs - H(x_bg(t_true)))
                     # Guarantees innov(v=0) == H(x_bg(t_true)) - y_obs IDENTICALLY!
                     d_3h = np.asarray(sub_true.obs_val, dtype=np.float64) - np.asarray(hx_true, dtype=np.float64)
@@ -1734,6 +1768,8 @@ def _worker_main(
         fam_init = cur["fam_summary"]
         g, ad0_s = _eval_gradient(v, cur)
         gnorm0 = float(np.linalg.norm(g))
+        if not (math.isfinite(j_init) and math.isfinite(gnorm0)):
+            raise RuntimeError(f"the first cost ({j_init}) or its slope ({gnorm0}) is not a number: no analysis can be made from this start")
         g_sha0 = grad_digest(g) if rank == 0 else ""
         if rank == 0:
             print(
@@ -1847,6 +1883,7 @@ def _worker_main(
         est_fwd_s = max(float(cur["fwd_s"]), 1.0)
         est_ad_s = max(float(ad0_s), 1.0)
         stopped_by_wall_guard = False
+        stop_reason = "all steps done"
 
         for it in range(1, max_iters + 1):
             el_s = _sync_elapsed_s()
@@ -1960,6 +1997,7 @@ def _worker_main(
             if not accepted or best_trial is None:
                 if rank == 0:
                     print(f"[GDA-15KM L-BFGS] iter={it} line search could not reduce J further; stopping cleanly.", flush=True)
+                stop_reason = f"no shorter step lowered the cost at step {it}"
                 break
 
             v_new, next_pack, alpha_used = best_trial
@@ -2070,6 +2108,8 @@ def _worker_main(
             drop_jo = 100.0 * (jo_init - cur["Jo"]) / max(abs(jo_init), 1e-30)
             w_rec = {
                 "iters_completed": len(history) - 1,
+                "stop_reason": "wall guard" if stopped_by_wall_guard else stop_reason,
+                "degraded": len(history) - 1 < min(3, max_iters),
                 "J_init": round(float(j_init), 3),
                 "J_final": round(float(cur["J"]), 3),
                 "J_final_exact": float(cur["J"]),
@@ -2421,6 +2461,8 @@ def main() -> int:
     ap.add_argument("--dT-clip", type=float, default=5.0)
     ap.add_argument("--upper-T-taper-scale", type=float, default=0.65, help="Upper-trop T taper above 350 hPa (1.0=off)")
     ap.add_argument("--no-upper-obs-recal", action="store_true", help="Disable calibrated 3.5x GPSRO/aircraft sigma inflation")
+    ap.add_argument("--share-balloon-layers", action="store_true",
+                    help="The values one balloon has in one model layer are worth one report together (off by default)")
     ap.add_argument("--jb-weight", type=float, default=1.0)
     ap.add_argument("--huber-delta", type=float, default=3.0)
     ap.add_argument("--upper-wind-gross-ms", type=float, default=UPPER_WIND_GROSS_MS,
@@ -2512,6 +2554,7 @@ def main() -> int:
         dt_s=float(args.dt_s),
         window_minutes=float(obs_win_minutes),
         calibrate_upper_errors=not bool(args.no_upper_obs_recal),
+        share_balloon_layers=bool(args.share_balloon_layers),
     )
     obs_rank_paths = []
     for r in range(n_ranks):

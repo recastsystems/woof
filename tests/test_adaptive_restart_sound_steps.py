@@ -143,16 +143,16 @@ def test_a_moved_sound_step_count_is_forgiven_when_both_sides_are_adaptive():
     assert msg is None or "time_step_sound" not in msg, msg
 
 
-def test_a_moved_sound_step_count_is_STILL_refused_under_a_fixed_clock():
-    """The half that must not regress.
+def test_a_moved_sound_step_count_is_reported_under_a_fixed_clock(capsys):
+    """A fixed-step run may go on at another step, and its log says so.
 
-    Under a fixed dt the declared value is the one the model ran, so a
-    resume that changes it is a different model and must be refused.
+    The declared value is the one the model ran, so the change is named.
     """
     msg = _walk({"time_step_sound": 6},
                 {"use_adaptive_time_step": False, "dt": 30.0,
                  "time_step_sound": 4})
-    assert msg is not None and "time_step_sound" in msg, msg
+    assert msg is None, msg
+    assert "time_step_sound 6 -> 4" in " ".join(capsys.readouterr().err.split())
 
 
 def test_flipping_the_feature_is_still_refused():

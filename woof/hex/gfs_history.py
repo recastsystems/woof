@@ -61,7 +61,7 @@ SCHEMA = "gpuwm-hex.gfs-history-receipt/v1"
 CHECKPOINT_KEY = "gfs_history"
 STATE_SCHEMA = "gpuwm-hex.gfs-history-state/v1"
 GRAV = 9.80616          # MPAS gravity (mpas_constants)
-RGAS, CP_AIR, P0 = 287.0, 1003.0, 1.0e5
+RGAS, CP_AIR, P0 = 287.0, 1004.5, 1.0e5   # mpas_constants: cp = 7/2 rgas
 SOIL_DZ = (0.1, 0.3, 0.6, 1.0)   # Noah / Noah-MP 4-layer thicknesses (m)
 
 _WRITE_LOCK = threading.Lock()
@@ -321,8 +321,8 @@ class GfsHistory:
         for key in self.start:
             self.start[key] = float(t_seconds)
         for reset in ("fhzero", "fhzero_b"):
-            self.base[reset] = {k: fields[k].copy() for k in ("precip_total", "rainc", "rainnc", "snownc",
-                                                              "graupelnc") if k in fields}
+            self.base[reset] = {k: fields[k].copy() for k in ("precip_total", "rainc", "rainnc", "snownc", "graupelnc",
+                                                              "sfcrunoff", "runoff_total") if k in fields}
 
     # ---------------------------------------------------------------------------------------------------------
     def take(self, t_seconds: float) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
@@ -396,7 +396,10 @@ class GfsHistory:
         if "precip_total" in f and self.prev_total is not None:
             out["tprcp"] = (f["precip_total"] - self.prev_total) * 1.0e-3
             self.found["tprcp"] = "run-total precipitation, last step's increment, mm -> m"
-        if "xland" in f:
+        if "gfs_sea_land_ice_mask" in f:
+            out["land"] = f["gfs_sea_land_ice_mask"]
+            self.found["land"] = "the suite's sea-land-ice mask"
+        elif "xland" in f:
             land = xp.where(f["xland"] < 1.5, 1.0, 0.0)
             ice_key = "coupled_sea_ice_fraction" if "coupled_sea_ice_fraction" in f else "xice"
             if ice_key in f:
@@ -498,6 +501,37 @@ GFS_V17_UNPUBLISHED = frozenset(("qfx", "canwat", "grdflx", "shdmax", "shdmin",
                                    for suffix in ("upt", "uptc", "dnt", "dntc", "upb", "upbc", "dnb", "dnbc"))))
 
 
+#: The land classes and the sea-land-ice mask the gfs_v17 physics runs on, by our names: the suite's field and the
+#: start file's.  The driver's ivgtyp / isltyp / xland are the WPS ones of the static file; a start from GFS files
+#: carries GFS's own, and those are what the surface physics of this suite reads.
+#: THE BREAKAGE THIS PREVENTS (woof hex to 0.7.14): gfs-sfcf wrote WPS's soil type as sotyp beside a forecast that ran
+#: on GFS's, so the file named another soil than the one its evaporation came from; and on the 60 km globe (GFS 19 Jan
+#: 2025 12Z) 376 cells the suite runs as water were land in the file, 209 more were ice.
+GFS_V17_LAND_CLASSES = {"ivgtyp": ("vegetation_type_classification", "gfs_vtype"),
+                        "isltyp": ("soil_type_classification", "gfs_stype"),
+                        "gfs_sea_land_ice_mask": ("area_type", "gfs_slmsk")}
+
+
+def _gfs_v17_land(seam: Any, xp: Any, ncol: int | None) -> dict[str, Any]:
+    """The suite's own classes and mask; from its start file until its first step has bound the fields."""
+    suite = getattr(getattr(seam, "_gfs_host", None), "f", None)
+    if suite is not None:
+        return {ours: suite[field].reshape(-1) for ours, (field, _) in GFS_V17_LAND_CLASSES.items() if field in suite}
+    args = getattr(seam, "_gfs_args", None) or {}
+    if not args.get("start_file"):
+        return {}
+    from netCDF4 import Dataset
+    from woof.io.netcdf_serialization import netcdf4_session
+    out, cells = {}, args.get("cells")
+    with NETCDF, netcdf4_session(), Dataset(args["start_file"]) as d:   # beside the forecast thread's own files
+        d.set_auto_mask(False)
+        for ours, (_, name) in GFS_V17_LAND_CLASSES.items():
+            if name in d.variables:
+                value = np.asarray(d.variables[name][...], dtype=np.float32).reshape(-1)
+                out[ours] = xp.asarray(value[:ncol] if cells is None else value[np.asarray(cells).reshape(-1)])
+    return out
+
+
 def step_fields(backend: Any, xp: Any) -> dict[str, Any]:
     """The committed fields of the step that just ended, by our names, as device views (no copies, no sync)."""
     seam = getattr(backend, "_seam", None)
@@ -506,10 +540,12 @@ def step_fields(backend: Any, xp: Any) -> dict[str, Any]:
         raise RuntimeError("the backend holds no engine driver (no _seam._driver)")
     out: dict[str, Any] = {}
     fields = getattr(drv, "fields", None) or {}
+    from .cuda_arwen_physics_v841 import unheld_land_fields
     skip = GFS_V17_UNPUBLISHED if getattr(seam, "gfs_physics_group", False) else frozenset()
+    skip |= unheld_land_fields(seam, 4) & {"sfcrunoff", "udrunoff"}
     for name in ("t2", "q2", "u10", "v10", "hfx", "lh", "qfx", "tsk", "pblh", "ust", "znt", "xland", "xice",
                  "snow", "snowh", "vegfra", "canwat", "grdflx", "ivgtyp", "isltyp", "tmn", "shdmax", "shdmin",
-                 "landfrac", "swdown", "glw", "psfc", "sh2o",
+                 "landfrac", "swdown", "glw", "psfc", "sh2o", "sfcrunoff", "udrunoff",
                  # RRTMG / RTE+RRTMGP top and bottom fluxes, all-sky and clear-sky (physics_inventory
                  # RADIATION_BOUNDARY_FLUXES), held between radiation calls as GFS holds its fluxes
                  *(side + suffix for side in ("sw", "lw")
@@ -534,6 +570,8 @@ def step_fields(backend: Any, xp: Any) -> dict[str, Any]:
             ncol = int(out[key].size)
             break
     out = {k: v.reshape(-1) for k, v in out.items() if ncol is None or int(v.size) == ncol}
+    if getattr(seam, "gfs_physics_group", False):
+        out.update(_gfs_v17_land(seam, xp, ncol))
     # A gfs_v17 scheme publishes its diagnostics here by the table's source names (one mapping on hex's seam,
     # not on woof's driver); each fills its row with no change to this module.
     for key, value in (getattr(seam, "gfs_diagnostics", None) or {}).items():
@@ -548,6 +586,8 @@ def step_fields(backend: Any, xp: Any) -> dict[str, Any]:
             if key in out:
                 total = out[key].astype(xp.float64) if total is None else total + out[key]
         out["precip_total"] = total
+    if "sfcrunoff" in out and "udrunoff" in out:
+        out["runoff_total"] = out["sfcrunoff"].astype(xp.float64) + out["udrunoff"]
     if "u10" in out and "v10" in out:
         out["wind10m"] = xp.sqrt(out["u10"] * out["u10"] + out["v10"] * out["v10"])
     return out
@@ -638,7 +678,7 @@ def frame_rows(arrays: Mapping[str, np.ndarray], zgrid: np.ndarray | None) -> di
     if zgrid is not None:
         dz = np.diff(zgrid.astype(np.float64), axis=0)
         out["delz"] = -dz
-        out["hgt_hyblev1"] = 0.5 * (zgrid[0] + zgrid[1])
+        out["hgt_hyblev1"] = 0.5 * dz[0]                   # above the ground, as GFS writes it (zlvl), not above the sea
         if "rho" in a:
             rho_m = a["rho"] * ((1.0 + qt) if qt is not None else 1.0)
             out["dpres"] = GRAV * rho_m * dz
@@ -860,7 +900,7 @@ def _encoder_session(encode: bool, *, ncell: int = 0, nlev: int | None = None, f
         yield None
         return
     layouts = None
-    codec = "deflate"
+    codec = history_compression.history_codec()
     if fast_io and ncell > 0:
         # The file's Time is unlimited (write_frame), and netCDF-C chunks an unlimited Time's fields differently
         # from a fixed Time of 1: THE BREAKAGE THIS PREVENTS (30 km, 655,362 cells): the probe's [1, 218454, 19]
@@ -871,9 +911,6 @@ def _encoder_session(encode: bool, *, ncell: int = 0, nlev: int | None = None, f
             lengths["nVertLevels"] = int(nlev)
             dims_list.append(("Time", "nCells", "nVertLevels"))
         layouts = history_deflate._layout(lengths, dims_list)
-        codec = history_compression.history_codec()
-        if not (os.environ.get(history_compression.CODEC_ENVIRONMENT, "") or "").strip():
-            codec = "deflate-fast"
     with history_deflate.encoder(layouts, codec) as stats:
         yield stats if stats.get("engaged", True) is not False else None
 

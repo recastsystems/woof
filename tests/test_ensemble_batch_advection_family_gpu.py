@@ -13,19 +13,16 @@ def test_family_source_n1_and_pointer_abi_are_closed():
     from woof.ensemble.batch_layout_trials import advection_family_source
     original = module_source("advection")
     for members in (1, 4, 10, 20, 40):
-        for layout in ("outermost", "innermost"):
-            for zero in (False, True):
-                candidate, spec = advection_family_source(original, members, layout=layout,
-                                                          zero_tendency=zero)
-                if members == 1:
-                    assert candidate == original
-                    assert spec is None
-                else:
-                    _entry_parts(candidate, spec)
-                    assert sum(p.role == "member" for p in spec.pointers) == 11
-                    assert sum(p.role == "shared" for p in spec.pointers) == 7
-                    if layout == "outermost":
-                        generate_batch_source(candidate, spec, members)
+        for zero in (False, True):
+            candidate, spec = advection_family_source(original, members, zero_tendency=zero)
+            if members == 1:
+                assert candidate == original
+                assert spec is None
+            else:
+                _entry_parts(candidate, spec)
+                assert sum(p.role == "member" for p in spec.pointers) == 11
+                assert sum(p.role == "shared" for p in spec.pointers) == 7
+                generate_batch_source(candidate, spec, members)
 
 
 def test_family_device_bodies_change_only_virtual_coordinates():
@@ -34,24 +31,23 @@ def test_family_device_bodies_change_only_virtual_coordinates():
     from woof.ensemble.batch_layout_trials import advection_family_source, flux_trial_source
     from woof.ensemble.batch_operators import _FLUX_SPECS
     original = module_source("advection")
-    for layout in ("outermost", "innermost"):
-        family, _ = advection_family_source(original, 20, layout=layout, zero_tendency=True)
-        masked_family = _masked(family)
-        for spec in _FLUX_SPECS.values():
-            single = flux_trial_source(original, spec, 20, layout=layout, zero_tendency=True)
-            parts = _entry_parts(single, spec)
-            body = _masked(single[parts[3] + 1:parts[4]])
-            expected = re.sub(r"\bblockIdx\s*\.\s*([xyz])\b",
-                              lambda match: "__trial_block_" + match[1], body)
-            match = re.search(r"void __trial_" + spec.entry + r"\s*\(", masked_family)
-            signature_end = _close(masked_family, match.end() - 1, "(", ")")
-            start = masked_family.index("{", signature_end)
-            end = _close(masked_family, start, "{", "}")
-            actual = masked_family[start + 1:end]
-            assert "".join(actual.split()) == "".join(expected.split())
-        for helper in ("xface_cell_open", "xface_cell_per", "yface_cell_open", "yface_cell_per",
-                       "zface_half", "w_lid_velocity"):
-            assert len(re.findall(r"real\s+" + helper + r"\s*\(", masked_family)) == 1
+    family, _ = advection_family_source(original, 20, zero_tendency=True)
+    masked_family = _masked(family)
+    for spec in _FLUX_SPECS.values():
+        single = flux_trial_source(original, spec, 20, zero_tendency=True)
+        parts = _entry_parts(single, spec)
+        body = _masked(single[parts[3] + 1:parts[4]])
+        expected = re.sub(r"\bblockIdx\s*\.\s*([xyz])\b",
+                          lambda match: "__trial_block_" + match[1], body)
+        match = re.search(r"void __trial_" + spec.entry + r"\s*\(", masked_family)
+        signature_end = _close(masked_family, match.end() - 1, "(", ")")
+        start = masked_family.index("{", signature_end)
+        end = _close(masked_family, start, "{", "}")
+        actual = masked_family[start + 1:end]
+        assert "".join(actual.split()) == "".join(expected.split())
+    for helper in ("xface_cell_open", "xface_cell_per", "yface_cell_open", "yface_cell_per",
+                   "zface_half", "w_lid_velocity"):
+        assert len(re.findall(r"real\s+" + helper + r"\s*\(", masked_family)) == 1
 
 
 def test_family_source_refuses_implicit_helper_coordinates():
@@ -71,60 +67,28 @@ def test_source_single_and_family_entries_retain_plain_c_linkage():
     from woof.ensemble.batch_kernel import generate_batch_source
     original = module_source("advection")
     for members in (4, 10, 20, 40):
-        for layout in ("outermost", "innermost"):
-            for spec in _FLUX_SPECS.values():
-                candidate = flux_trial_source(original, spec, members, layout=layout, zero_tendency=True)
-                emitted = generate_batch_source(candidate, spec, members) if layout == "outermost" else candidate
-                assert re.search(r'extern\s+"C"\s+__global__\s+void\s+' + spec.entry + r"\s*\(", emitted)
-            family, spec = advection_family_source(original, members, layout=layout)
-            emitted = generate_batch_source(family, spec, members) if layout == "outermost" else family
-            assert re.search(r'extern\s+"C"\s+__global__\s+void\s+flux_div_family\s*\(', emitted)
-            assert not re.search(r'extern\s+"C"\s+__device__', emitted)
-
-
-@pytest.mark.gpu
-@requires_gpu
-def test_n1_unpack_exact_contiguous_alias_is_a_word_preserving_noop(monkeypatch):
-    import cupy as cp
-    from woof.ensemble.batch_layout_trials import pack_member_innermost, unpack_member_innermost
-    bits = np.array([0, 0x80000000, 1, 0x3F800000, 0x7F800000, 0xFF800000,
-                     0x7FC01234, 0x7FA05678], np.uint32)
-    outer = cp.asarray(bits.view(np.float32).reshape(1, 2, 2, 2))
-    packed = pack_member_innermost(outer)
-    assert packed.data.ptr == outer.data.ptr
-    def copied(*args, **kwargs):
-        pytest.fail("an exact contiguous alias must return without a CUDA copy")
-    monkeypatch.setattr(cp, "copyto", copied)
-    assert unpack_member_innermost(packed, out=outer) is outer
-    assert cp.asnumpy(outer).view(np.uint32).tobytes() == bits.tobytes()
-
-
-@pytest.mark.gpu
-@requires_gpu
-def test_unpack_partial_overlap_still_refuses():
-    import cupy as cp
-    from woof.ensemble.batch_layout_trials import unpack_member_innermost
-    backing = cp.zeros(25, cp.float32)
-    packed = backing[:24].reshape(2, 3, 4, 1)
-    output = backing[1:].reshape(1, 2, 3, 4)
-    with pytest.raises(ValueError, match="overlaps"):
-        unpack_member_innermost(packed, out=output)
+        for spec in _FLUX_SPECS.values():
+            candidate = flux_trial_source(original, spec, members, zero_tendency=True)
+            emitted = generate_batch_source(candidate, spec, members)
+            assert re.search(r'extern\s+"C"\s+__global__\s+void\s+' + spec.entry + r"\s*\(", emitted)
+        family, spec = advection_family_source(original, members)
+        emitted = generate_batch_source(family, spec, members)
+        assert re.search(r'extern\s+"C"\s+__global__\s+void\s+flux_div_family\s*\(', emitted)
+        assert not re.search(r'extern\s+"C"\s+__device__', emitted)
 
 
 @pytest.mark.gpu
 @requires_gpu
 @pytest.mark.parametrize("members", (1, 4, 10, 20, 40))
-@pytest.mark.parametrize("layout", ("outermost", "innermost"))
 @pytest.mark.parametrize("core", ((1, 7, 128), (5, 9, 137)))
 @pytest.mark.parametrize("boundary", ((False, False, False, False),
                                       (True, False, False, False),
                                       (True, True, True, True)))
 def test_family_outputs_match_every_original_word_and_use_one_launch(
-        members, layout, core, boundary, monkeypatch):
+        members, core, boundary, monkeypatch):
     import cupy as cp
     from woof.ensemble import batch_kernel
-    from woof.ensemble.batch_layout_trials import (
-        prepare_advection_family_trial, pack_member_innermost, unpack_member_innermost)
+    from woof.ensemble.batch_layout_trials import prepare_advection_family_trial
     from woof.ensemble.batch_operators import prepare_flux_div
     nz, ny, nx = core
     mapped, open_x, open_y, specified = boundary
@@ -165,14 +129,9 @@ def test_family_outputs_match_every_original_word_and_use_one_launch(
         for value in expected:
             value[:, 0, 0, :2] = cp.asarray(np.array([-0.0, 27.25], np.float32))
         actual = tuple(value.copy() for value in expected)
-        working_fields = tuple(pack_member_innermost(value) for value in fields) if layout == "innermost" else fields
-        working_flows = tuple(pack_member_innermost(value) for value in flows) if layout == "innermost" else flows
-        working_out = tuple(pack_member_innermost(value) for value in actual) if layout == "innermost" else actual
-        packed_snapshots = tuple(value.copy() for value in working_fields + working_flows) if layout == "innermost" else ()
         rows = tuple((field, tendency, spacing, msf, stagger) for field, tendency, spacing, msf, stagger in
-                     zip(working_fields, working_out, shared[0], shared[1], ("", "x", "y", "z")))
-        launch = prepare_advection_family_trial(rows, *working_flows, fnm, fnp,
-                                                layout=layout, zero_tendency=zero, **options)
+                     zip(fields, actual, shared[0], shared[1], ("", "x", "y", "z")))
+        launch = prepare_advection_family_trial(rows, *flows, fnm, fnp, zero_tendency=zero, **options)
         originals = tuple(prepare_flux_div(
             fields[at][member:member + 1], *(value[member:member + 1] for value in flows),
             expected[at][member:member + 1], shared[0][at], fnm, fnp, shared[1][at],
@@ -186,16 +145,11 @@ def test_family_outputs_match_every_original_word_and_use_one_launch(
             for original in originals:
                 original()
             launch()
-            if layout == "innermost":
-                for value, output in zip(working_out, actual):
-                    unpack_member_innermost(value, out=output)
             for at, (value, target) in enumerate(zip(actual, expected)):
                 assert cp.asnumpy(value).view(np.uint32).tobytes() == cp.asnumpy(target).view(np.uint32).tobytes(), (
-                    members, layout, core, boundary, zero, repeat, at)
+                    members, core, boundary, zero, repeat, at)
         assert len(family_calls) == (0 if members == 1 else 2)
         for value, saved in zip(immutable, snapshots):
-            assert cp.asnumpy(value).view(np.uint32).tobytes() == cp.asnumpy(saved).view(np.uint32).tobytes()
-        for value, saved in zip(working_fields + working_flows, packed_snapshots):
             assert cp.asnumpy(value).view(np.uint32).tobytes() == cp.asnumpy(saved).view(np.uint32).tobytes()
         if members == 1:
             assert launch.metadata["n1_original_entries"]

@@ -1,0 +1,23 @@
+{
+ "schema": "gpuwm-ice-share-v1",
+ "purpose": "How much of an ice cell is ice, and how thick it is, for a start whose source publishes its sea ice only as yes or no (gpuwm.ingest.ice_share). Defect it fixes: HRRR's ice record holds 0 and 1 and nothing between, in its Alaska files too, so every start closed the open water between the floes: on 15 February 2025, 20 January and 15 February 2026 at 12Z the GFS analysis had a mean ice share of 0.77 to 0.78 and an ice thickness of 0.4 to 0.5 m (median) in the sea-ice cells HRRR calls all ice, and the start gave the ice its 1 m default.",
+ "analyses": [
+  {
+   "id": "gfs-0p25",
+   "description": "The GFS analysis (pgrb2.0p25 f000, NCEP's own sea-ice analysis on 0.25 degree): ice share and ice thickness, from NOAA's archive on AWS.",
+   "for_sources": ["noaa-hrrr-native-hybrid-grib2", "noaa-hrrr-conus-pressure-grib2-native", "noaa-hrrr-alaska-pressure-grib2-native"],
+   "source_label": "HRRR",
+   "valid_from": "2021-03-23T00:00:00Z",
+   "every_hours": 6,
+   "max_age_hours": 24,
+   "transport": {
+    "url": "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{cycle:%Y%m%d}/{cycle:%H}/atmos/gfs.t{cycle:%H}z.pgrb2.0p25.f000",
+    "index_suffix": ".idx"
+   },
+   "records": {
+    "share": {"variable": "ICEC", "level": "surface", "grib": [10, 2, 0]},
+    "thickness": {"variable": "ICETK", "level": "surface", "grib": [10, 2, 1]}
+   }
+  }
+ ]
+}

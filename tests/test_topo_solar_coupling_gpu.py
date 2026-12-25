@@ -26,10 +26,9 @@ def test_terrain_radiation_call_preserves_measured_coszen_word():
     terrain.start_time = datetime(2024, 5, 21, 21)
     terrain.shading = False
     terrain.scheme_splits_direct_beam = True
-    terrain.xlat = cp.full(shape, np.float32(41.04186248779297), cp.float32)
-    terrain.xlong = cp.full(shape, np.float32(-94.68722534179688), cp.float32)
-    terrain._xlat_host = cp.asnumpy(terrain.xlat).ravel()
-    terrain._xlong_host = cp.asnumpy(terrain.xlong).ravel()
+    # The class derives xlat, xlong and their host copies from these two.
+    terrain.latitude_deg = cp.full(shape, np.float32(41.04186248779297), cp.float32)
+    terrain.longitude_deg = cp.full(shape, np.float32(-94.68722534179688), cp.float32)
     terrain.fields = {n: cp.zeros(shape, cp.float32) for n in (
         "topo_coszen", "hrang", "diffuse_frac", "swdown")}
     terrain.fields["swdown"].fill(np.float32(774.4592895507812))

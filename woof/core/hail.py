@@ -72,6 +72,9 @@ PSD_ROWS = {
     2: {"density_g": 917., "intercept": 4.e4},
     6: {"density_g": ("wsm6_hail_opt", {0: 500., 1: 700.}),
         "intercept": ("wsm6_hail_opt", {0: 4.e6, 1: 4.e4})},
+    # Goddard four-ice with hail: 0.04 and 0.01 cm^-4, 0.3 and 0.9 g cm^-3.
+    7: {"density_g": 300., "intercept": 4.e6,
+        "density_h": 900., "intercept_h": 1.e6},
     8: {"density_g": 500., "thompson": True},
     9: {"density_g": 400., "density_h": 900.},
     10: {"density_g": ("morr_rimed_ice", {0: 400., 1: 900.})},
@@ -81,8 +84,30 @@ PSD_ROWS = {
          "number_g": "qng", "number_h": "qnh"},
     24: {"density_g": 500., "intercept": 4.e6,
          "density_h": 912., "intercept_h": 4.e4},
+    # WDM7 and UDM keep WSM7's graupel and hail distributions.
+    26: {"density_g": 500., "intercept": 4.e6,
+         "density_h": 912., "intercept_h": 4.e4},
+    27: {"density_g": 500., "intercept": 4.e6,
+         "density_h": 912., "intercept_h": 4.e4},
     28: {"density_g": 500., "thompson": True},
+    # Hail-aware Thompson carries the number (ng) and the volume (qvolg).
+    38: {"density_g": 500., "thompson": True},
+    40: {"density_g": ("morr_rimed_ice", {0: 400., 1: 900.})},
+    97: {"density_g": ("gsfcgce_hail", {0: 400., 1: 917.}),
+         "intercept": ("gsfcgce_hail", {0: 4.e6, 1: 2.e5})},
     106: {"density_g": 500., "intercept": 4.e6},
+}
+# Schemes whose own moments shape the distribution (kernel hail_psd_moments):
+# the fields of the two categories, (mass, number, volume, shape) with None for
+# what a scheme lacks.  NTU: graupel and hail with their second moments.  P3:
+# one or two ice categories with their rime mass; ice that is at least half
+# rime counts, at the size of the solid stone of its mass.
+_P3_ICE = {"moments": 0, "density_g": 900., "density_h": 900.,
+           "graupel": ("qi", "ni", None, "qir"), "hail": ("qi2", "ni2", None, "qir2")}
+MOMENT_ROWS = {
+    50: _P3_ICE, 51: _P3_ICE, 52: _P3_ICE, 53: _P3_ICE,
+    56: {"moments": 1, "density_g": 400., "density_h": 900.,
+         "graupel": ("qg", "ng", "vg", "ag"), "hail": ("qh", "nh", None, "ah")},
 }
 PSD_SLOTS = ("hail_maxk1", "hail_max2d", "hail_maxk1_run", "hail_max2d_run")
 
@@ -104,6 +129,18 @@ def gsd_owns_psd(cfg):
     scheme's row is filled here, under gsd_diagnostics as without it."""
     return bool(cfg.gsd_diagnostics) and int(cfg.mp_physics or 0) in (8, 28, 900)
 
+def _native_owns_psd(state, cfg):
+    """Whether WRF's ``nwp_diagnostics = 1`` package fills HAIL_MAXK1 and HAIL_MAX2D.
+
+    It computes them for the schemes below (kernels/nwp_hail.cu) and leaves
+    zeros for the rest, whose sizes this module adds; strict keeps the zeros.
+    """
+    from woof.numerics import strict_promised
+    from woof.wrf_exact import ENABLED
+    return bool(getattr(state, "_native_nwp_prepared", False)) and (
+        ENABLED or strict_promised() or cfg.mp_physics in (2, 6, 8, 9, 10, 16, 28, 38, 40, 97))
+
+
 def enabled(cfg):
     return bool(cfg.gsd_diagnostics) or integrates(cfg)
 
@@ -120,12 +157,13 @@ def hailcast_threads(ncol):
 def workspace_shape(nz, ncol):
     return (HAILCAST_WORKSPACE_ARRAYS, int(nz), hailcast_threads(ncol))
 
-def launch_hailcast(version, profiles, ht, dur, outputs, nx, ny, nz, workspace):
+def launch_hailcast(version, profiles, ht, dur, outputs, nx, ny, nz, workspace, listing=None):
     """One launch of a generation's stone model over every column.
 
     ``profiles`` are the eleven (nz, ny, nx) inputs in kernel order, ``outputs``
     the nine planes (five embryos, max, mean, sd, run max), ``workspace`` a
-    float32 array of :func:`workspace_shape` (or larger, C-contiguous).
+    float32 array of :func:`workspace_shape` (or larger, C-contiguous).  With ``listing``, a float32 plane the
+    step no longer reads, binary32 numerics run one stone a thread over the active columns (woof.core.hail_fast).
     """
     shape = workspace_shape(nz, int(nx) * int(ny))
     if (workspace.size < int(np.prod(shape)) or workspace.dtype != np.float32
@@ -134,6 +172,12 @@ def launch_hailcast(version, profiles, ht, dur, outputs, nx, ny, nz, workspace):
                          f"got {workspace.dtype} {workspace.shape}: a short workspace "
                          "would let threads write past their column slices")
     threads = shape[2]
+    if listing is not None:
+        from woof.core import hail_fast
+        if hail_fast.active():
+            hail_fast.launch(version, profiles, ht, dur, outputs, listing, int(nx) * int(ny), int(nz), threads,
+                             HAILCAST_BLOCK, workspace)
+            return
     _kernel(HAILCAST_KERNELS[version])(
         (threads // HAILCAST_BLOCK,), (HAILCAST_BLOCK,),
         (*profiles, ht, dur, *outputs,
@@ -147,6 +191,7 @@ def scratch_shapes(cfg):
     mass = (cfg.nz, cfg.ny, cfg.nx)
     shapes = {slot: plane for slot in PERSISTENT
               if slot not in PSD_SLOTS or cfg.mp_physics in PSD_ROWS
+              or cfg.mp_physics in MOMENT_ROWS
               or tempo_feeds_gsd_hail(cfg)}
     shapes.update({slot: mass for slot in (
         "hail_zero", "hail_temperature", "hail_height", "hail_density")})
@@ -200,7 +245,7 @@ def update(state, cfg):
     state.scratch(plane,"hailcast_wup_mask")[...] = mask
     state.scratch(plane,"hailcast_wdur")[...] = dur
     row=psd_parameters(cfg)
-    if row is not None and not gsd_owns_psd(cfg) and not getattr(state, "_native_nwp_prepared", False):
+    if row is not None and not gsd_owns_psd(cfg) and not _native_owns_psd(state, cfg):
         ng=row.get("number_g", "ng");nh=row.get("number_h", "nh")
         vg="qvolg";vh="qvolh"
         _kernel("hail_psd")(grid,block,
@@ -213,9 +258,19 @@ def update(state, cfg):
              *(f32(row.get(key,default)) for key,default in (
                  ("density_g",500.),("density_h",900.),("alpha_g",0.),
                  ("alpha_h",0.),("intercept",0.),("intercept_h",0.)))))
+    row=MOMENT_ROWS.get(cfg.mp_physics)
+    if row is not None and not _native_owns_psd(state, cfg):
+        fields=lambda names:tuple(zero if name is None else species(name) for name in names)
+        graupel,(hail_mass,hail_number,_,hail_shape)=fields(row["graupel"]),fields(row["hail"])
+        _kernel("hail_psd_moments")(grid,block,
+            (rho,*graupel,hail_mass,hail_number,hail_shape,
+             state.scratch(plane,"hail_maxk1"),state.scratch(plane,"hail_max2d"),
+             state.scratch(plane,"hail_maxk1_run"),state.scratch(plane,"hail_max2d_run"),
+             i32(nx),i32(ny),i32(nz),i32(row["moments"]),f32(row["density_g"]),f32(row["density_h"])))
     # WRF haildt is seconds. Cadence uses the clock, no GPU-host scalar copy.
     interval=cfg.haildt
-    start=state.elapsed_seconds;end=start+cfg.dt
+    from woof.core.domain_step import domain_elapsed
+    start=domain_elapsed(state);end=start+cfg.dt # WRF's curr_secs2
     if integrates(cfg) and (interval<=0 or start==0 or int(end/interval)>int(start/interval)):
         launch_hailcast(generation(state,cfg),
             (t,z,state.p,rho,species("qv"),species("qi"),species("qc"),
@@ -225,7 +280,8 @@ def update(state, cfg):
              state.scratch(plane,"hailcast_dhail5"),state.scratch(plane,"hailcast_diam_max"),
              state.scratch(plane,"hailcast_diam_mean"),state.scratch(plane,"hailcast_diam_std"),
              state.scratch(plane,"hailcast_runmax")),nx,ny,nz,
-            state.scratch(workspace_shape(nz,nx*ny),"hail_column_workspace"))
+            state.scratch(workspace_shape(nz,nx*ny),"hail_column_workspace"),
+            listing=mask)          # already copied to hailcast_wup_mask
 def reset_window(state):
     from woof.core.uh_diag import _zero_domain_slot, native_nwp_owns_windows
     existing = getattr(state, "existing_scratch", None)

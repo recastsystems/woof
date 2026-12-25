@@ -286,7 +286,7 @@ const NATIVE_KINEMATICS_SLOT_IDS: [&str; 36] = [
     "kin.wind_6km",
 ];
 
-const NATIVE_SEVERE_SLOT_IDS: [&str; 14] = [
+const NATIVE_SEVERE_SLOT_IDS: [&str; 13] = [
     "severe.ehi_0_1km",
     "severe.ehi_0_3km",
     "severe.vgp",
@@ -296,7 +296,6 @@ const NATIVE_SEVERE_SLOT_IDS: [&str; 14] = [
     "severe.moshe",
     "severe.lrghail",
     "severe.hgz_cape",
-    "severe.nstp",
     "severe.ncape",
     "severe.ecape",
     "severe.lscp",
@@ -304,7 +303,7 @@ const NATIVE_SEVERE_SLOT_IDS: [&str; 14] = [
 ];
 
 /// Stable IDs for every replaceable scalar/vector slot in a native panel.
-/// The complete inventory is 106 slots (56 convective, 36 kinematic, and 14
+/// The complete inventory is 105 slots (56 convective, 36 kinematic, and 13
 /// severe). IDs are shared with BowEcho's diagnostic registry.
 pub fn native_diagnostic_slot_ids(panel: DiagnosticTablePanelKind) -> &'static [&'static str] {
     match panel {
@@ -558,10 +557,10 @@ mod tests {
         .flat_map(native_diagnostic_slot_ids)
         .copied()
         .collect::<Vec<_>>();
-        assert_eq!(ids.len(), 106);
+        assert_eq!(ids.len(), 105);
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), 106);
+        assert_eq!(ids.len(), 105);
     }
 
     #[test]

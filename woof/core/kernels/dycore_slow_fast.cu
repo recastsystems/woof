@@ -421,9 +421,12 @@ void slow_geopotential_3d_fast(
             real pc = ph_tot(k, j, i);
             hx = quarter_rdx * (fcx(i + 1) * (ph_tot(k, j, ip) - pc) + fcx(i) * (pc - ph_tot(k, j, im)));
         } else if (specified && (i == 2 || i == nx - 3)) {
-            // As the ordinary slow_geopotential (and WRF rhs_ph): no x advection on the third column from a
-            // specified edge, where y has its fourth-order arm.
-            hx = 0.0f;
+            // The fourth-order arm y has below.  WRF's rhs_ph asks for open_xs/open_xe alone here, so its third
+            // column from a specified edge has no x advection; strict numerics keeps that (slow_geopotential).
+            real csx = fcx(i) + fcx(i + 1);
+            real d = (8.0f * (ph_tot(k, j, i + 1) - ph_tot(k, j, i - 1))
+                    - (ph_tot(k, j, i + 2) - ph_tot(k, j, i - 2))) * 0.0833333358168602f;
+            hx = (quarter_rdx * csx) * d;
         } else if (!specified || (i >= 3 && i < nx - 3)) {
             real csx = fcx(i) + fcx(i + 1);
             real d = (45.0f * (ph_tot(k, j, dsf_wrap(i + 1, nx)) - ph_tot(k, j, dsf_wrap(i - 1, nx)))

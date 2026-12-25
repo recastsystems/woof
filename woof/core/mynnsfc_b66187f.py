@@ -34,6 +34,7 @@ Refused option values, each with the breakage it prevents, are in
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import numpy as np
@@ -150,14 +151,42 @@ def validate_mynnsfc_b66187f(cfg) -> None:
             "not produce")
 
 
+#: The z/L search of MYNN-SFC over land, water and ice: its step, and what it does when 19 were not enough.
+_SEARCH = re.compile(
+    r"zolold = result;\n\}\n(?P<step>zol20 = .*?\nresult = [^\n]*\n)n = \(n\+1\);\n\}\n(?P<failed>if [^\n]*n==20[^\n]*\{\n)"
+    r"m_(?:land|water|ice)_li_etal_2010\(result,ri,[^\n]*\);\n", re.S)
+
+
+def solved_search(text: str) -> str:
+    """``text`` with each search finished by halving where 19 steps do not settle it (mynn_surface.zolri_solve_enabled):
+    the answer is where a step returns its own guess, between 0 and the 20 the scheme allows. A search that settles
+    keeps its words."""
+    def solved(found):
+        return found[0][:found.start("failed") - found.start()] + found["failed"] + (
+            "float zol_low = 0.f, zol_high = ri < 0.f ? -20.f : 20.f;\nzolold = zol_high;\n"
+            f"for (n = 0; n < 40; ++n) {{\n{found['step']}"
+            "if (fabsf(result) > fabsf(zolold)) zol_low = zolold; else zol_high = zolold;\n"
+            "if (zol_low == zol_high) break;\nzolold = 0.5f * (zol_low + zol_high);\n}\nresult = zolold;\n")
+    text, count = _SEARCH.subn(solved, text)
+    if count != 3:
+        raise ValueError(f"MYNN-SFC: {count} of the 3 searches for z/L are where solved_search looks")
+    return text
+
+
 def module_source(*, fast_libm: bool | None = None) -> str:
     """The exact text handed to NVRTC (headers, then the unit)."""
+    from woof.core.mynn_surface import zolri_solve_enabled
+    text = _module_source(fast_libm=fast_libm)
+    return solved_search(text) if zolri_solve_enabled() else text
+
+
+def _module_source(*, fast_libm: bool | None = None) -> str:
     k = _KDIR
     if fast_libm is None:
         from woof.core import regional_speed
         fast_libm = regional_speed.fast_libm_enabled()
     if fast_libm:
-        return ("typedef float real;\n// WOOF_REGIONAL_FAST_LIBM=1\n"
+        return ("typedef float real;\n// GPUWM_REGIONAL_FAST_LIBM=1\n"
                 "#define SL_LOG logf\n#define SL_EXP expf\n"
                 "#define SL_POW powf\n#define SL_ATAN atanf\n"
                 "#define SL_SQRT __fsqrt_rn\n"
@@ -187,7 +216,8 @@ def module():
     from woof.core import regional_speed
     fast_libm = regional_speed.fast_libm_enabled()
     dev = cp.cuda.runtime.getDevice()
-    cache_key = (dev, fast_libm)
+    from woof.core.mynn_surface import zolri_solve_enabled
+    cache_key = (dev, fast_libm, zolri_solve_enabled())
     mod = _MODULES.get(cache_key)
     if mod is not None:
         return mod
@@ -291,6 +321,27 @@ class MynnSfcB66187f:
              np.float32(xice_threshold), np.int32(self.n)))
 
 
+def open_water_alone() -> bool:
+    """Whether the open water of a cell with some ice gets the water routine's exchange alone.
+
+    WRF 4.8.0 works such a cell twice, as ice and as open water, and hands
+    both calls the cell's ice cover.  The driver takes its ice routine
+    wherever that cover is at least the threshold and under 1
+    (``WRF/module_sf_mynnsfc_driver.F90``, the ice test), so the open water's
+    answer is the ice routine's: at -15 C over water at -1.8 C 4 to 5 % more
+    heat, 7 % more vapour, and a latent heat of a seventh.  A
+    fast-numerics process that entered one of WOOF-ArWen's doors leaves the cover
+    out of the second call.  Strict numerics, ``GPUWM_WRF_EXACT=1`` and the
+    regional adjoint's tape keep WRF's call.
+    """
+    import os
+    from woof.core import regional_speed
+    return (bool(os.environ.get(regional_speed.FAST_DEFAULTS_ENV, "").strip())
+            and not regional_speed.wrf_exact_requested()
+            and regional_speed._mode_now() != "strict"
+            and not regional_speed._adjoint_attached())
+
+
 def atmosphere_fields(atmosphere, f, *, tsk, pattern_spp_pbl=None,
                       runner: MynnSfcB66187f):
     """FIELDS names -> device arrays for one WRF call on the grid fields."""
@@ -371,6 +422,8 @@ def run_wrf_surface_layer(f, atmosphere, cfg, *, itimestep: int,
     sea_fields.update(shared)
     sea_fields.update({'xland': runner.xland_sea, 'mavail': runner.mavail_sea,
                        'tsk': runner.tsk_sea_in})
+    if open_water_alone():
+        del sea_fields['xice']                       # an absent field reads 0
     runner.call(sea_fields, present=WRF_SEA_PRESENT,
                 xice_threshold=xice_threshold, cfg=cfg, itimestep=itimestep,
                 flag_lsm=flag_lsm)
@@ -392,6 +445,6 @@ __all__ = [
     "ABSENT", "FIELDS", "LAND_OPTIONS", "MYNN_SFCLAY_BY_WRF_REFERENCE", "PRESENCE", "SEAICE_BLEND",
     "SEAICE_HOLD", "SEAICE_OWN", "SEAICE_STATE", "WATER_OPTIONS",
     "WRF_PRESENT", "WRF_SEA_PRESENT", "MynnSfcB66187f", "atmosphere_fields",
-    "module", "module_source", "run_wrf_surface_layer",
+    "module", "module_source", "open_water_alone", "run_wrf_surface_layer",
     "validate_mynnsfc_b66187f",
 ]

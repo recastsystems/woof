@@ -23,7 +23,7 @@ def test_44c0849_routes_new_tiedtke_to_the_cuda_port():
     table = load_table()
     entry = _plain(table['mpasphys_rrfs_44c0849']['slots']['convection']['cuda_entries']['cu_ntiedtke'])
     assert entry == _plain(table['mpasphys_rrfs']['slots']['convection']['cuda_entries']['cu_ntiedtke'])
-    assert entry == {'module': 'ntiedtke_v842', 'call': 'run_slot', 'bind': 'bind_native_pools'}
+    assert entry == {'module': 'ntiedtke_v842', 'call': 'run_slot', 'bind': 'bind_native_pools', 'corrections': ['WB6']}
 
 
 def test_44c0849_resident_targets_carry_hrrrv5_with_new_tiedtke():

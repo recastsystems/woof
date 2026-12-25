@@ -19,6 +19,7 @@
     "field_subset_sha256": {
       "land_fraction": "95256feb77628bfefb5709d4930ce9a6cd8d9e3ac1488f730eaa6d1db1fdeede",
       "sea_ice_fraction": "7377159f0105d7a82a89ae0034eadb4ccea8c62ea48de7ee03d0e2e394b9b0f3",
+      "sea_ice_thickness": "dac907e41f82094d500290454cc08026032c643f01b8a335031989131ee5e96b",
       "skin_temperature": "43f47990a51cc2bc46b6db413abe65ce9fb6faa9d47f06743f90e4b526ffa367",
       "snow_depth": "e65338f820f0381b2a306f5bb8b331ce11e38c08751fdf43e32b6ed070eb986a",
       "snow_water_equivalent": "17aed9dcf3fb2c731e49ffff5841381fa3aebaed9d4ae56a78a54fccdaa10beb",
@@ -30,6 +31,7 @@
     "fields": [
       "land_fraction",
       "sea_ice_fraction",
+      "sea_ice_thickness",
       "skin_temperature",
       "snow_depth",
       "snow_water_equivalent",
@@ -62,7 +64,7 @@
   },
   "composition": {
     "name": "rw-wps-aigefs-member-hybrid-grib2.composition.json",
-    "sha256": "00e66475aad21fbe9da4b2782991a1a7ed8d080735e04829d72f248b82e1b97a"
+    "sha256": "b126517bafccde9c28ca3775162d02cf3f8bce79ffcb230c3a5b9bc7c91f1525"
   },
   "contributing_sources": [
     {
@@ -86,6 +88,7 @@
         "field_subset_sha256": {
           "land_fraction": "95256feb77628bfefb5709d4930ce9a6cd8d9e3ac1488f730eaa6d1db1fdeede",
           "sea_ice_fraction": "7377159f0105d7a82a89ae0034eadb4ccea8c62ea48de7ee03d0e2e394b9b0f3",
+          "sea_ice_thickness": "dac907e41f82094d500290454cc08026032c643f01b8a335031989131ee5e96b",
           "skin_temperature": "43f47990a51cc2bc46b6db413abe65ce9fb6faa9d47f06743f90e4b526ffa367",
           "snow_depth": "e65338f820f0381b2a306f5bb8b331ce11e38c08751fdf43e32b6ed070eb986a",
           "snow_water_equivalent": "17aed9dcf3fb2c731e49ffff5841381fa3aebaed9d4ae56a78a54fccdaa10beb",
@@ -97,6 +100,7 @@
         "fields": [
           "land_fraction",
           "sea_ice_fraction",
+          "sea_ice_thickness",
           "skin_temperature",
           "snow_depth",
           "snow_water_equivalent",
@@ -137,6 +141,7 @@
       "fields": [
         "land_fraction",
         "sea_ice_fraction",
+        "sea_ice_thickness",
         "skin_temperature",
         "snow_depth",
         "snow_water_equivalent",
@@ -147,11 +152,11 @@
       ],
       "mapping": {
         "path": "rw-wps-gdas-pgrb2-donor.mapping.json",
-        "sha256": "588c943fa7ec42eddd823fdb82d23e6b06e44c07b9b51ef6300706b40b9e79dd"
+        "sha256": "a335ac3d0fb92c634344aa447c9932e0cfb39095a2ca8b56950d10121a334771"
       },
       "provenance": {
         "path": "rw-wps-aigefs-member-hybrid-grib2.provenance.json",
-        "sha256": "7a7feb7c2dcb802bc5f2b7aa787e5490d0f98b991c7f212803fa17e6b6520779"
+        "sha256": "282a9f38a16d927d31e275b315126653ca085a65916f6504478f2126d9cebe8b"
       },
       "source_id": "gdas-pgrb2-0p25-analysis-donor-grib2-native"
     }
@@ -335,6 +340,21 @@
           "staggering": "none",
           "units": "1"
         },
+        "sea_ice_thickness": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "dac907e41f82094d500290454cc08026032c643f01b8a335031989131ee5e96b",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "m"
+        },
         "skin_temperature": {
           "axes": [
             "y",
@@ -509,7 +529,7 @@
         "sha256": "71b86113b1a966c6fc5962ec9be7ee8c26cf759621bf1f424f5b0c79a7f8d5ea"
       },
       "member": "1",
-      "portable_header_sha256": "52d71ba07c5473d8c0137250104447ef1ec40e28d3eeafbfd81a8b7970b6e309",
+      "portable_header_sha256": "4b926367a88f407b90b1a1a9111085e2e8bd437abff73508ec69a498b0a1fe31",
       "source_cycle": "2026-08-17T00:00:00",
       "valid_time": "2026-08-17T00:00:00",
       "vertical": {
@@ -696,6 +716,21 @@
           "staggering": "none",
           "units": "1"
         },
+        "sea_ice_thickness": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "dac907e41f82094d500290454cc08026032c643f01b8a335031989131ee5e96b",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "m"
+        },
         "skin_temperature": {
           "axes": [
             "y",
@@ -870,7 +905,7 @@
         "sha256": "71b86113b1a966c6fc5962ec9be7ee8c26cf759621bf1f424f5b0c79a7f8d5ea"
       },
       "member": "1",
-      "portable_header_sha256": "b79572dba0c9f043e8cbbea91c75f98dd93422f12c61f5c968aa30376d365dbf",
+      "portable_header_sha256": "8df3df33e5192751f180e8d8176045af4b3c8e4c315e50c9025e8ae5cbe70e13",
       "source_cycle": "2026-08-17T00:00:00",
       "valid_time": "2026-08-17T06:00:00",
       "vertical": {
@@ -884,7 +919,7 @@
   "header_rule": "gpuwm-portable-frame-header-v1",
   "mapping": {
     "name": "rw-wps-aigefs-member-hybrid-grib2.mapping.json",
-    "sha256": "c41e43271ba2243d23504e5da1ac7e29bc567dfcf86b0760954595def9e345b8"
+    "sha256": "5fac59fa232d3f6b13c3affb9f216565cb579eaca0b309d1511e15a443c9dd0d"
   },
   "measured_on": {
     "machine": "x86_64",
@@ -1059,7 +1094,7 @@
   ],
   "terrain_provenance": {
     "name": "rw-wps-aigefs-member-hybrid-grib2.provenance.json",
-    "sha256": "7a7feb7c2dcb802bc5f2b7aa787e5490d0f98b991c7f212803fa17e6b6520779"
+    "sha256": "282a9f38a16d927d31e275b315126653ca085a65916f6504478f2126d9cebe8b"
   },
   "verdict": "COMPOSED"
 }

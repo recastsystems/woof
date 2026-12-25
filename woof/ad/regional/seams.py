@@ -985,6 +985,15 @@ def _hook_upd_scalar(_orig_upd_scalar, q, q0, tend, c1h, c2h, mu0, mu, dt_eff, *
     return _orig_upd_scalar(q, q0, tend, c1h, c2h, mu0, mu, dt_eff, *args, **kwargs)
 
 
+@_seam('lateral_outflow.hold_frame')
+def _hook_hold_frame(_orig_hold_frame, value, tendency, t, out, out_t):
+    e = _eng()
+    if e is not None:                        # the frame is a constant: the old words' cotangents end here
+        e.record_zero(out, "seam::lbc_outflow_frame")
+        e.record_zero(out_t, "seam::lbc_outflow_frame")
+    return _orig_hold_frame(value, tendency, t, out, out_t)
+
+
 @_seam('lateral_bc.apply_state_scalar_lateral_boundary')
 def _hook_app_scal_lbc(_orig_app_scal_lbc, state, cfg, name, target, *args, **kwargs):
     e = _eng()
@@ -1000,6 +1009,36 @@ def _hook_spec_relax(_orig_spec_relax, field, tendency, *a, **kw):
         fname = kw.get("field_name", "fld")
         e.record_zero(tendency, f"seam::lbc_zero_relax_{fname}")
     return _orig_spec_relax(field, tendency, *a, **kw)
+
+
+@_seam('lateral_bc.carry_relaxed_mass_heat')
+def _hook_relaxed_mass_heat(_orig_carry, rth_top, rmu, thb_top, thp_top, rdnw_top, msft, spec_zone):
+    e = _eng()
+    if e is not None:
+        ny, nx = rth_top.shape[-2:]
+        gain = cp.zeros((ny, nx), dtype=W.dtype)
+        inner = (slice(spec_zone, ny - spec_zone), slice(spec_zone, nx - spec_zone))
+        gain[inner] = (-rdnw_top.astype(W.dtype) / msft.astype(W.dtype)
+                       * cp.ones((ny, nx), dtype=W.dtype))[inner]
+        by_mass = gain * (thb_top.astype(W.dtype) + thp_top.astype(W.dtype))
+        by_theta = gain * rmu.astype(W.dtype)
+        for array in (rth_top, rmu, thp_top):
+            e.pin(array)
+
+        def _bwd_relaxed_mass_heat():
+            if not e.has_dirty_grad(rth_top):
+                return
+            g = e.grad_view(rth_top)
+            if g is None:
+                return
+            e.add_grad(rmu, by_mass * g)
+            e.add_grad(thp_top, by_theta * g)
+
+        _orig_carry(rth_top, rmu, thb_top, thp_top, rdnw_top, msft, spec_zone)
+        e.mark_written(rth_top)
+        e.record_custom_op("seam::relaxed_mass_heat", _bwd_relaxed_mass_heat)
+        return
+    _orig_carry(rth_top, rmu, thb_top, thp_top, rdnw_top, msft, spec_zone)
 
 
 @_seam('lateral_bc._apply_legacy_held_interior')
@@ -1165,6 +1204,10 @@ def _hook_add_diff6(_orig_add_diff6, cfg, slot, f0, target, mut, *args, **kwargs
         if linked is not None and mptr not in linked and st is not None:
             linked.add(mptr)
             e.record_copy(st.mup0, mut, "seam::diff6_mut_from_mup0")
+        if (slot == "smag_rth" and st is not None and isinstance(f0, cp.ndarray)
+                and int(f0.data.ptr) != int(st.thp0.data.ptr)):
+            # theta - 300 K over terrain: thp0 plus a base that does not vary with it.
+            e.record_copy(st.thp0, f0, "seam::diff6_theta_from_thp0")
     return _orig_add_diff6(cfg, slot, f0, target, mut, *args, **kwargs)
 
 
@@ -1335,6 +1378,8 @@ def _hook_tke_term(_orig_tke_term, state, cfg, name):
 def _hook_launch_kessler(_orig_launch_kessler, th, qv, qc, qr, rho, pii, zh, dz8w, rainnc, rainncv, dt):
     e = _eng()
     st = getattr(e, "_les_kessler_state", None) if e is not None else None
+    from woof.core.microphysics import kessler_closed_fall
+    closed_fall = kessler_closed_fall()
     if e is not None and st is not None:
         for a in (th, rho, pii, zh, dz8w, rainnc, rainncv, st.thp, st.alt, st.p, st.php):
             e.pin(a)
@@ -1358,7 +1403,9 @@ def _hook_launch_kessler(_orig_launch_kessler, th, qv, qc, qr, rho, pii, zh, dz8
             cdz = e.take_and_zero_grad(dz8w)
             if czh is not None or cdz is not None:
                 gphp = cp.zeros(st.php.shape, dtype=W.dtype)
-                if czh is not None:
+                if czh is not None and closed_fall:       # zh is each layer's lower face
+                    gphp[:-1] += inv_g * czh
+                elif czh is not None:
                     gphp[:-1] += 0.5 * inv_g * czh
                     gphp[1:] += 0.5 * inv_g * czh
                 if cdz is not None:
@@ -1368,7 +1415,14 @@ def _hook_launch_kessler(_orig_launch_kessler, th, qv, qc, qr, rho, pii, zh, dz8
             e.take_and_zero_grad(rainnc)
             e.take_and_zero_grad(rainncv)
         e.record_custom_op("seam::les_kessler_prep", _bwd_kessler_prep)
-    return _orig_launch_kessler(th, qv, qc, qr, rho, pii, zh, dz8w, rainnc, rainncv, dt)
+    out = _orig_launch_kessler(th, qv, qc, qr, rho, pii, zh, dz8w, rainnc, rainncv, dt)
+    if e is not None and st is not None and closed_fall:
+        def _bwd_kessler_rainncv():                       # rainncv = rainnc after - before, set after the kernel
+            cot = e.take_and_zero_grad(rainncv)
+            if cot is not None:
+                e.add_grad(rainnc, cot)                   # the "before" half ends in _bwd_kessler_prep's zero
+        e.record_custom_op("seam::les_kessler_rainncv", _bwd_kessler_rainncv)
+    return out
 
 
 @_seam('microphysics._apply_kessler')

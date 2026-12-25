@@ -44,7 +44,7 @@ class PreparedStandby:
         from woof import capabilities, doctor, runplan, source_cli
         from woof.boundary_prestage import prestage_boundaries
         from woof.experiment import load_experiment
-        from woof.kernel_prewarm import warm_static, first_step_ready
+        from woof.kernel_prewarm import warm_static, first_step_ready, take_forecast_decision
         from woof.mapped_engine_bridge import require_engine
 
         self.receipt = receipt
@@ -80,6 +80,7 @@ class PreparedStandby:
 
         with receipt.stage("kernel_prewarm", parallelism="GPU and parallel NVRTC workers") as row:
             results = []
+            take_forecast_decision(self.experiment)
             for device in self.contexts:
                 with cp.cuda.Device(device):
                     warmed = warm_static(self.experiment, preparation=True, forecast=True,
@@ -94,10 +95,13 @@ class PreparedStandby:
             import tomllib
             from woof.core.clock import build_schedule, resolve_clock
             from woof.file_digest import sha256_file
-            from woof.source_adapters import get_source_adapter
+            from woof.source_adapters import default_edge_interval_seconds
             fetch = tomllib.loads(self.args.config.read_text())["fetch"]
             interval = (float(fetch["cadence"]) * 3600 if fetch.get("cadence") is not None
-                        else get_source_adapter(fetch["source"]).forcing_interval_seconds)
+                        else default_edge_interval_seconds(
+                            fetch["source"], start_hour=fetch.get("forecast_start_hour") or 0,
+                            hours=fetch.get("hours"), product=fetch.get("era5_product"),
+                            cycle=fetch.get("cycle"), transport=fetch.get("transport")))
             clock = resolve_clock(self.experiment, lbc_interval_s=interval)
             self.execution = PreparedExecution(sha256_file(self.args.config), float(interval),
                 clock, build_schedule(self.experiment, clock), tuple(results))

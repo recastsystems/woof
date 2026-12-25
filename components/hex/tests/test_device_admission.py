@@ -87,6 +87,14 @@ RETIRED_LINEAR_FLOOR = 24 * 1024**3
 X1_TAG = "x1"
 X4_TAG = "x4"
 
+#: The row these ledgers were fitted from: the 2026-08 proof row, kept as the record it is.  The door's row of today's
+#: build (``surface.FOOTPRINT_MODEL``, CURRENT_GLOBAL_ROW, measured 2026-10-16 after the memory census cuts) peaks at
+#: under half of these ledgers, so it is checked against its own measurements (tests/test_memory_receipts.py), not
+#: against these.  THE BREAKAGE THIS ENDS: from 2026-10-16 eight checks below compared today's row with the August
+#: ledgers, failed wherever the receipts were present (the 0.7.14 gate with the private receipts: 8 of the 12 reds),
+#: and skipped everywhere else, so neither row was checked against its own receipts.
+PROOF_ROW = surface._row_model("global/170sm")
+
 
 def _proof_stack(model: "surface.ShapedFootprintModel") -> "surface.ShapedFootprintModel":
     """The row as it was measured: without the per-cell restatement to today's
@@ -195,7 +203,7 @@ def test_the_shipped_row_reproduces_the_raw_merged_tip_peaks(receipts) -> None:
 
     for tag in (X1_TAG, X4_TAG):
         cells = _ledger_cells(tag)
-        predicted_mib = _proof_stack(surface.FOOTPRINT_MODEL).predict_bytes(cells) / MIB
+        predicted_mib = _proof_stack(PROOF_ROW).predict_bytes(cells) / MIB
         assert predicted_mib == pytest.approx(_ledger_peak_mib(tag), abs=0.2), (
             f"the shipped row no longer reproduces the measured {tag} peak; "
             "either the coefficients moved without the evidence, or the "
@@ -216,7 +224,7 @@ def test_the_shipped_rows_terms_are_the_fit_of_the_ledgers_with_the_tiles_remove
     retired the affine row.
     """
 
-    model = surface.FOOTPRINT_MODEL
+    model = PROOF_ROW
     x1_cells, x4_cells = _ledger_cells(X1_TAG), _ledger_cells(X4_TAG)
     x1_residue = _ledger_peak_mib(X1_TAG) * MIB - model.tiled_bytes(x1_cells)
     x4_residue = _ledger_peak_mib(X4_TAG) * MIB - model.tiled_bytes(x4_cells)
@@ -473,8 +481,11 @@ def test_an_unmeasured_card_still_gets_arithmetic_and_says_it_is_derived() -> No
 def test_the_native_floor_is_the_measured_requirement_not_an_assertion(
     receipts,
 ) -> None:
-    floor = surface.native_device_floor_bytes()
-    assert floor == surface.required_free_bytes(surface.NATIVE_MESH_CELLS)
+    assert surface.native_device_floor_bytes() == surface.required_free_bytes(surface.NATIVE_MESH_CELLS)
+    # The floor as re-derived on 2026-08-26: the proof row as it was measured, before its restatement to a later
+    # stack (``_proof_stack``).
+    proof = _proof_stack(PROOF_ROW)
+    floor = surface.required_free_bytes(surface.NATIVE_MESH_CELLS, proof)
     # Above the measured peak (else the floor admits a run that dies inside
     # a CuPy allocation), below the retired 24 GiB assertion (else nothing
     # was re-derived).
@@ -482,8 +493,8 @@ def test_the_native_floor_is_the_measured_requirement_not_an_assertion(
     assert floor < RETIRED_LINEAR_FLOOR
     # And the gap to the peak is exactly the model's own margin, by
     # construction: nothing is added to the sum that the margin does not name.
-    predicted = int(round(surface.FOOTPRINT_MODEL.predict_bytes(surface.NATIVE_MESH_CELLS)))
-    assert floor - predicted == surface.FOOTPRINT_MODEL.margin_bytes()
+    predicted = int(round(proof.predict_bytes(surface.NATIVE_MESH_CELLS)))
+    assert floor - predicted == proof.margin_bytes()
 
 
 def test_the_retired_linear_floor_admitted_below_the_measured_x1_peak(receipts) -> None:
@@ -499,7 +510,7 @@ def test_the_retired_linear_floor_admitted_below_the_measured_x1_peak(receipts) 
     retired_x1 = surface.retired_linear_floor_bytes(x1_cells)
     measured_x1 = _ledger_peak_mib(X1_TAG) * MIB
     assert retired_x1 < measured_x1  # the defect
-    assert surface.required_free_bytes(x1_cells) > measured_x1  # the fix
+    assert surface.required_free_bytes(x1_cells, PROOF_ROW) > measured_x1  # the fix
 
 
 # ---------------------------------------------------------------------------
@@ -646,7 +657,9 @@ def test_the_door_forwards_its_own_requirement_into_the_driver_argv(
     assert forwarded == surface.required_free_bytes(
         x1_cells, request.model, request.headroom_bytes
     )
-    assert forwarded < surface.required_free_bytes(x1_cells)
+    # ...and it is the supplied row's number, not the card's own row's (which of the two is larger depends on the
+    # build the card's row was measured on: today's census-cut row is the smaller since 2026-10-16).
+    assert forwarded != surface.required_free_bytes(x1_cells)
     # The supplied row is a CORE, and the tiled workspaces are still charged
     # on top of it from the card -- they are arithmetic on the card and are
     # not part of anything a user measured as a fixed term.
@@ -1267,7 +1280,7 @@ def test_the_new_margin_covers_the_graded_point_the_retired_row_overran(
     )
     probe_peak_mib = float(probe["measured_peak_mib"])
 
-    required = surface.required_free_bytes(cells)
+    required = surface.required_free_bytes(cells, PROOF_ROW)
     assert required > long_run_peak_mib * MIB, (
         "the shaped model no longer covers the 30-step graded peak; a card "
         "offered exactly this requirement would be admitted and would then "
@@ -1319,7 +1332,7 @@ def test_the_recorded_overrun_on_the_placed_mesh_is_covered_by_the_new_model(
         "the recorded run no longer shows the overrun; if the artifact "
         "changed, re-record it rather than deleting the check"
     )
-    assert surface.required_free_bytes(cells) > peak_bytes, (
+    assert surface.required_free_bytes(cells, PROOF_ROW) > peak_bytes, (
         "the shaped model does not cover the peak that overran the retired "
         "gate, so the margin has not fixed what it was built to fix"
     )
@@ -1337,9 +1350,9 @@ def test_the_shaped_row_is_exact_on_the_two_meshes_it_was_fitted_from(receipts) 
     for tag in (X1_TAG, X4_TAG):
         cells = _ledger_cells(tag)
         peak_bytes = _ledger_peak_mib(tag) * MIB
-        gap = surface.required_free_bytes(cells, _proof_stack(surface.FOOTPRINT_MODEL)) - peak_bytes
+        gap = surface.required_free_bytes(cells, _proof_stack(PROOF_ROW)) - peak_bytes
         assert gap == pytest.approx(
-            surface.FOOTPRINT_MODEL.margin_bytes(), abs=0.2 * MIB
+            PROOF_ROW.margin_bytes(), abs=0.2 * MIB
         )
 
 

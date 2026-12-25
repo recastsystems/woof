@@ -212,7 +212,16 @@ _OPTIONAL_ARWEN_EXPORT_FIELDS = (
     # be a regional model's initial and boundary surface (the ArWen parent
     # route, gap 9 item 3), not only a picture.
     "xice", "snow", "snowh",
+    # The surface layer's friction velocity and roughness: a GRIB2 file derives the gust and the boundary layer height
+    # with them (store_history.SURFACE_HISTORY_FIELDS).
+    "ust", "znt",
+    # The land surface's snow cover, leaf area, canopy water and ground heat flux (land_history_fields).
+    "snowc", "lai", "canwat", "grdflx",
+    # The water that left the land since the start, over the ground and at the bottom of the soil: without them no
+    # history of this route could say where the rain went (the MPAS suites' histories have both).
+    "sfcrunoff", "udrunoff",
 )
+_LAND_HISTORY_FIELDS = frozenset(("snowc", "lai", "canwat", "grdflx", "sfcrunoff", "udrunoff"))
 _SOIL_DIAGNOSTIC_FIELDS = frozenset(("smois", "tslb"))
 #: GFS's latent heat of vaporization (physcons con_hvap, J kg-1): the GFS v17 host's latent heat flux is
 #: con_hvap times its surface moisture flux (woof.core.gfs_v17_ocean_coupler uses the same constant).
@@ -225,6 +234,29 @@ _GWDO_LEVEL_FIELDS = (
     "rvbldiff",
 )
 _GWDO_DIAGNOSTIC_FIELDS = (*_GWDO_SURFACE_FIELDS, *_GWDO_LEVEL_FIELDS)
+
+
+def unheld_land_fields(seam: Any, n_soil_levels: int) -> frozenset[str]:
+    """The land fields a history frame of this run leaves out: every one with the land surface off, and on a gfs_v17
+    seam the ones its engine does not publish from the GFS land state. The engine allocates them on every run, so
+    without this a frame would carry its launch fill (a leaf area of 2 and no snow cover, everywhere)."""
+
+    if n_soil_levels == 0:
+        return _LAND_HISTORY_FIELDS
+    if not gfs_v17_history_frame(seam):
+        return frozenset()
+    try:
+        from woof.core.mpas_column_suite import _GFS_LAND_PUBLISH
+    except ImportError:         # an engine that publishes none
+        return _LAND_HISTORY_FIELDS
+    return _LAND_HISTORY_FIELDS - {row[0] for row in _GFS_LAND_PUBLISH}
+
+
+def without_undefined(name: str, value: Any, xp: Any) -> Any:
+    """``value`` as a history frame holds it: Noah-MP leaves its undefined value, -1e36, in the leaf area of land ice,
+    and no file said so. Ice has no leaves, so it reads 0."""
+
+    return xp.where(value < -1.0e30, xp.float32(0), value) if name == "lai" else value
 
 
 def gfs_v17_history_frame(seam: Any) -> bool:
@@ -339,7 +371,7 @@ _SURFACE_INT_FIELDS = ("ivgtyp", "isltyp")
 # receipts are keyed to the bytes it already measured, keeps sealing the
 # mapping it always sealed; the forecast door always supplies it, and a
 # mapping without it says so in its receipt instead of claiming no default.
-_NOAHMP_STATIC_FIELDS = ("shdmax",)
+_NOAHMP_STATIC_FIELDS = ("shdmax", "shdmin", "sfc_albbck", "snoalb", "snowc", "lai", "ice_thickness")
 NOAHMP_ENGINE_DEFAULT_SHDMAX_PERCENT = 90.0
 _SOIL_FIELDS = ("soil_temperature", "soil_moisture")
 _CONSTRUCTOR_SEAL = object()
@@ -486,12 +518,12 @@ class SealedArwenConstructorV841:
     def from_mapping(cls, values: Mapping[str, Any]) -> "SealedArwenConstructorV841":
         if not isinstance(values, Mapping):
             raise TypeError("WOOF-ArWen constructor values must be a mapping")
-        from . import correct_mode
+        from . import convection_admission, correct_mode
 
         missing = sorted(_CONSTRUCTOR_KEYS - set(values))
         extra = sorted(
             set(values) - _CONSTRUCTOR_KEYS - set(_NOAHMP_STATIC_FIELDS)
-            - correct_mode.OPTIONAL_CONSTRUCTOR_KEYS - {"pbl_scheme"}
+            - correct_mode.OPTIONAL_CONSTRUCTOR_KEYS - {"pbl_scheme", convection_admission.COLUMN_SWITCH_KEY}
         )
         if missing or extra:
             raise ValueError(
@@ -606,6 +638,8 @@ class SealedArwenConstructorV841:
             # physics.mode (woof.hex.correct_mode): stored only in correct
             # mode, so an exact mapping seals the identity it always did.
             **correct_mode.sealed_scalars(values),
+            # Cells finer than this run no cumulus scheme: stored only when the mesh is switched per cell.
+            **convection_admission.column_switch(values, cumulus_scheme=scheme),
         }
         if "pbl_scheme" in values:
             if values["pbl_scheme"] not in (None, "ysu"):
@@ -656,6 +690,9 @@ class SealedArwenConstructorV841:
                     "land column under 1 % vegetated"
                 )
             arrays["shdmax"] = shdmax
+        from . import arwen_land_statics
+
+        arrays.update(arwen_land_statics.sealed(values, ncol, _host_exact_array))
         z = np.asarray(values["z_interface_nominal_m"])
         if z.dtype not in (np.dtype(np.float32), np.dtype(np.float64)):
             raise TypeError("z_interface_nominal_m must be host float32 or float64")
@@ -749,10 +786,13 @@ class SealedArwenConstructorV841:
         # them during construction and never receives an adapter-owned mutable
         # static carrier.  The Noah-MP statics are not constructor keywords
         # of the frozen engine class; they are bound after construction.
+        from .convection_admission import COLUMN_SWITCH_KEY, engine_column_switch
+
         return {
-            name: value
-            for name, value in self._values.items()
-            if name not in _NOAHMP_STATIC_FIELDS
+            **{name: value
+               for name, value in self._values.items()
+               if name not in _NOAHMP_STATIC_FIELDS and name != COLUMN_SWITCH_KEY},
+            **engine_column_switch(self._values),
         }
 
     def noahmp_statics(self) -> Mapping[str, np.ndarray]:
@@ -763,7 +803,7 @@ class SealedArwenConstructorV841:
         return MappingProxyType(
             {
                 name: self._values[name]
-                for name in _NOAHMP_STATIC_FIELDS
+                for name in ("shdmax",)
                 if name in self._values
             }
         )
@@ -1166,6 +1206,18 @@ def history_cumulus_rain_rate(owner: Any, seam: Any, rainc: Any, cp: Any) -> dic
 _SPECIES_NAME = __import__("re").compile(r"[qnb][a-z0-9]{1,4}")
 
 
+#: Schemes (mp_physics) whose reflectivity of a state the engine forms in ``woof.core.state_reflectivity`` and whose
+#: route its observation operator refuses: TEMPO. THE BREAKAGE THIS FIXES (0.7.15): the refusal was taken for "cannot be
+#: formed", so every gfs_v17 run, the globe's default suite, wrote 0 dBZ in every cell of f000 and its reflectivity maps
+#: said "No values to plot" over a start with 1.6 g/kg of rain and 2.2 g/kg of graupel.
+STATE_DIAGNOSED_REFLECTIVITY = frozenset({900})
+
+#: NSSL two-moment. THE BREAKAGE THIS FIXES (0.8): a start brings it rain, snow and graupel and no particle numbers, and its
+#: reflectivity draws nothing without a number, so the first map of an NSSL run was 0 dBZ in every cell over the start's
+#: storms. The engine's start frame gives those masses the numbers of the scheme's own first step, for the picture only.
+START_NUMBERED_REFLECTIVITY = frozenset({18})
+
+
 class InitialReflectivityViewV841:
     """A between-steps column view of the INITIAL state for the engine's 10 cm reflectivity operator.
 
@@ -1362,11 +1414,12 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
             self._ntiedtke_sources = dict(
                 ntiedtke_row.verify_ntiedtke_sources(self._arwen_root)
             )
-            seam = ntiedtke_row.run_ntiedtke_column_batch(
-                **self._engine_kwargs()
-            )
+            build = ntiedtke_row.run_ntiedtke_column_batch
         else:
-            seam = self._factory(**self._engine_kwargs())
+            build = self._factory
+        from .ice_thickness import engine_line_held, say_ice
+        with engine_line_held() as ice_line:
+            seam = build(**self._engine_kwargs())
         expected = {
             "run_phase1",
             "run_phase2",
@@ -1399,6 +1452,7 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
         self._bind_noahmp_statics(seam)
         from .arwen_seaice import install_noahmp_seaice
         install_noahmp_seaice(self, seam)
+        say_ice(ice_line, seam, self._constructor._values)
         return seam
 
     def _bind_noahmp_statics(self, seam: Any) -> None:
@@ -1411,6 +1465,10 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
         place is the defect this exists to end.
         """
 
+        from . import arwen_land_statics
+
+        self.land_statics_receipt = arwen_land_statics.bind(
+            seam, {k: v for k, v in self._constructor._values.items() if k != "shdmax"})
         statics = self._constructor.noahmp_statics()
         if not statics:
             self._noahmp_statics_receipt = {
@@ -2189,6 +2247,9 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
             raise RuntimeError("LES binding requires completed phase one")
         les.winds = self._les_columns
         fluxes = self._seam.surface_fluxes_device()
+        # The mixing takes HFX/(rho cp) as a flux of potential temperature; Noah, Noah-MP and the lake model give W/m2.
+        from woof.core.heat_sources import closure_heat_flux
+        fluxes["hfx"] = closure_heat_flux(self._seam._cfg, self._seam._driver.fields).reshape(fluxes["hfx"].shape)
         for target, source in (("ustm", "ust"), ("hfx", "hfx"), ("qfx", "qfx")):
             les.set(target, fluxes[source])
         les.counts["arwen_surface_flux_bindings"] += 1
@@ -2256,8 +2317,18 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
         view = InitialReflectivityViewV841(
             theta=prepared.th_p, pressure=prepared.pres_p, species=species,
             melting=refl_melting_for(seam._state), cp=cp, rho_dry=prepared.rho_dry)
+        operator = "woof.da.obsop.simulated_reflectivity"
         try:
-            refl = simulated_reflectivity(view, seam._cfg)
+            if int(seam._cfg.mp_physics) in STATE_DIAGNOSED_REFLECTIVITY:
+                from woof.core.state_reflectivity import diagnose
+                operator, refl = "woof.core.state_reflectivity.diagnose", diagnose(view, seam._cfg)
+            elif int(seam._cfg.mp_physics) in START_NUMBERED_REFLECTIVITY:
+                from woof.core.refl import START_FRAME
+                from woof.core.state_reflectivity import diagnose
+                operator = "woof.core.state_reflectivity.diagnose, the numbers of the scheme's own first step"
+                refl = diagnose(view, seam._cfg, frame=START_FRAME)
+            else:
+                refl = simulated_reflectivity(view, seam._cfg)
         except NotImplementedError as refusal:
             return None, f"engine refuses a between-steps reflectivity for this scheme: {refusal}"
         except Exception as refusal:
@@ -2278,7 +2349,7 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
                           f"{int(result.size)} values (two-moment numbers that start at zero under carried mass); "
                           "the allocated default, as native MPAS-A writes at the initial time")
         return result, ("hour 0: the scheme's own 10 cm reflectivity of the initial hydrometeors "
-                        "(woof.da.obsop.simulated_reflectivity, mp_physics="
+                        f"({operator}, mp_physics="
                         f"{int(seam._cfg.mp_physics)}, temperature from initial theta and pressure)")
 
     def _species_row(self, scalar_names: Sequence[str]) -> Any:
@@ -2797,7 +2868,9 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
             )
         self._poll_or_drain_health_ledger(drain=True)
         self._private_binding_guard()
-        names = (*_REQUIRED_ARWEN_EXPORT_FIELDS, *_OPTIONAL_ARWEN_EXPORT_FIELDS)
+        unheld = unheld_land_fields(self._seam, 4)
+        names = tuple(name for name in (*_REQUIRED_ARWEN_EXPORT_FIELDS, *_OPTIONAL_ARWEN_EXPORT_FIELDS)
+                      if name not in unheld)
         exported, export_inventory = diagnostic_export(self._seam, names, selective=selective, resident=resident)
         if (
             not isinstance(exported, Mapping)
@@ -2847,6 +2920,7 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
                         f"expected a singleton-ny {(ncol,)} field"
                     )
                 expected_shape = (ncol,)
+            normalized = without_undefined(name, normalized, cp if resident else np)
             if resident:
                 device_value = cp.ascontiguousarray(normalized)
             else:
@@ -3010,6 +3084,7 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
     def restart_state(self) -> Mapping[str, Any]:
         if self._phase != "boundary":
             raise RuntimeError("restart_state is legal only at a step boundary")
+        from . import arwen_ngw
         self._poll_or_drain_health_ledger(drain=True)
         carry = self._lagged_diabatic_theta
         return {
@@ -3018,6 +3093,8 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
                if getattr(self, "_surface_updates", None) is not None else {}),
             **({"waves": self.wave_binding.service.snapshot()}
                if getattr(self, "wave_binding", None) is not None else {}),
+            # The opt-in drags' last rain boundary (woof.hex.arwen_ngw.restart_payload); only when one is attached.
+            **arwen_ngw.restart_payload(self),
             "identity": self._restart_identity(),
             "seam": self._seam.export_state(),
             "adapter": {
@@ -3036,12 +3113,24 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
     def restore_restart_state(self, payload: Mapping[str, Any]) -> None:
         if self._phase != "boundary":
             raise RuntimeError("restore_restart_state is legal only at a step boundary")
+        from . import restart_resplit, restart_step
+        # The checkpoint of another number of cards, or of another time step: this run's own columns and step name its
+        # constructor and its seam; every other name has to be the written one.
+        rebinds = []
+        for module, mark in ((restart_resplit, restart_resplit.CUT), (restart_step, restart_step.KEY)):
+            if isinstance(payload, Mapping) and payload.get(mark):
+                rebinds.append(module.rebind)
+        if rebinds:
+            payload = {name: value for name, value in payload.items()
+                       if name not in (restart_resplit.CUT, restart_step.KEY)}
         expected_keys = {"schema", "identity", "seam", "adapter"}
         # SG2: a payload written before the lagged heating existed has no
         # "lagged_heating" key and resumes with no carry for its first step
         # (recorded as restored_from_restart False); one that has it must
         # carry a plane of this backend's shape.
-        if not isinstance(payload, Mapping) or set(payload) - {"lagged_heating", "surface_updates", "waves"} != expected_keys:
+        from . import arwen_ngw
+        optional = {"lagged_heating", "surface_updates", "waves", arwen_ngw.RESTART_KEY}
+        if not isinstance(payload, Mapping) or set(payload) - optional != expected_keys:
             raise ValueError(
                 "backend restart payload must contain "
                 "schema/identity/seam/adapter (and optionally lagged_heating) exactly"
@@ -3059,11 +3148,15 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
                         f"restart rt_diabatic_tend must be float32 {shape}; a different "
                         "plane would heat the wrong columns in the first resumed step")
         expected = self._restart_identity()
+        for rebind in rebinds:
+            payload = {**payload, "identity": rebind(payload["identity"], expected)}
         # this build's schema, or the v2 id WOOF 1.0.0 wrote for the same contract
         if payload["schema"] not in (
             CUDA_ARWEN_PHYSICS_V841_SCHEMA, WOOF_1_0_0_CONTRACT_IDS["schema"]
         ):
             raise ValueError("backend restart schema mismatch")
+        fresh = self._new_seam()
+        payload = at_this_step(payload, fresh, expected)
         if not restart_identity_matches(payload["schema"], payload["identity"], expected):
             raise ValueError("backend restart identity mismatch")
         adapter = payload["adapter"]
@@ -3080,12 +3173,15 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
             raise ValueError("restart gwdo_calls conflicts with GWDO identity")
         if adapter["last_gwdo_result_persisted"] is not False:
             raise ValueError("frozen WOOF-ArWen v2 adapter restart does not persist trajectory-inert GWDO arrays")
-        fresh = self._new_seam()
         from .moving_seaice import prepare_restart_ice
         # A seam payload without arrays (one with no prognostic sea ice) has
         # nothing to allocate; restore_state below still checks the payload.
         prepare_restart_ice(fresh, (payload["seam"] or {}).get("arrays") or {})
-        fresh.restore_state(payload["seam"])
+        seam = payload["seam"]
+        for rebind in rebinds:
+            live = getattr(fresh, "_identity", None)
+            seam = {**seam, "identity": rebind(seam["identity"], live)} if isinstance(live, Mapping) else seam
+        fresh.restore_state(seam)
         self._seam = fresh
         self._wave_restart = payload.get("waves")
         if getattr(self, "wave_binding", None) is not None:
@@ -3101,6 +3197,9 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
             if self._surface_restart is None:
                 raise ValueError("surface-updated backend requires surface state in its restart")
             self._surface_updates.restore(self._surface_restart)
+        # The opt-in drags difference the restored rain against the checkpoint's last boundary, as the continuous
+        # run does (woof.hex.arwen_ngw.restore_payload); a payload without one leaves them none, as at a start.
+        arwen_ngw.restore_payload(self, payload, cp=__import__("cupy"))
         self._gwdo_calls = calls
         self._pending_lagged_diabatic_theta = None
         self._lagged_diabatic_theta = (
@@ -3128,6 +3227,37 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
         # Detached JSON data: callers cannot mutate backend state through a
         # nested receipt mapping.
         return MappingProxyType(json.loads(json.dumps(self._last_receipt, sort_keys=True)))
+
+
+#: The words of a column seam's identity that follow the model step alone: its length, and how many steps lie between two
+#: calls of a scheme whose interval is a time.
+_STEP_WORDS = ("dt", "stepra", "stepbl", "stepcu")
+
+
+def at_this_step(payload: Mapping[str, Any], seam: Any, expected: Mapping[str, Any]) -> Mapping[str, Any]:
+    """A restart payload on this run's step: unchanged at the same step, else its clock counted in the new one.
+
+    A forecast that goes on from a checkpoint with half its step (woof.hex.forecast_resume) holds the same columns, the
+    same schemes and the same call intervals; only the step's own words differ. Any other difference is refused by the
+    identity checks as before."""
+
+    words, mine = (payload.get("seam") or {}).get("identity"), getattr(seam, "_identity", None)
+    if not isinstance(words, Mapping) or not isinstance(mine, Mapping) or words.get("dt") == mine.get("dt"):
+        return payload
+    plain = {key: value for key, value in words.items() if key not in _STEP_WORDS}
+    if plain != {key: value for key, value in mine.items() if key not in _STEP_WORDS}:
+        return payload
+    scalars = dict(payload["seam"]["scalars"])
+    steps = float(scalars["elapsed_seconds"]) / float(mine["dt"])
+    if abs(steps - round(steps)) > 1e-6:
+        raise ValueError(f"the checkpoint stands at {scalars['elapsed_seconds']} s, not a whole number of "
+                         f"{mine['dt']} s steps")
+    scalars["step_index"] = int(round(steps))
+    return {**payload,
+            # The constructor's digest covers the step too; what it covers besides is in the seam's own words above.
+            "identity": {**payload["identity"],
+                         "constructor_identity_sha256": expected["constructor_identity_sha256"]},
+            "seam": {**payload["seam"], "identity": dict(mine), "scalars": scalars}}
 
 
 __all__ = [

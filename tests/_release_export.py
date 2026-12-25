@@ -28,7 +28,9 @@ carries it.  So:
 * in an export, an input that is absent but NOT excluded fails the same
   way, because its absence is not the export working;
 * if ``RELEASE-EXCLUDE.txt`` stops dropping the builder, the two trees can
-  no longer be told apart and nothing is skipped anywhere.
+  no longer be told apart and nothing is skipped anywhere;
+* a public copy without the list itself (an unpacked source archive, 3.0.20's
+  public tree) has no rule to name: an absent input is a file it does not hold.
 
 The skip reason names the input and the exclusion rule that dropped it.
 """
@@ -53,19 +55,24 @@ def export_skip_reason(*inputs: str, root: Path = REPOSITORY_ROOT) -> str | None
 
     ``inputs`` are repository-relative, forward-slash paths to files or
     directories.  Returns a reason only when ``root`` is an export and every
-    absent input is dropped by the tree's own ``RELEASE-EXCLUDE.txt``.
+    absent input is dropped by the tree's own ``RELEASE-EXCLUDE.txt``, or
+    the export has no such list.
     """
 
     if not inputs:
         raise ValueError("name the release-excluded input the case reads")
     root = Path(root)
-    exclusions = root / "RELEASE-EXCLUDE.txt"
-    if not exclusions.is_file():
-        return None
-    rules = read_exclusions(root)
-    if (root / SNAPSHOT_BUILDER).is_file() or matches(SNAPSHOT_BUILDER, rules) is None:
+    if (root / SNAPSHOT_BUILDER).is_file():
         return None
     absent = [name for name in inputs if not (root / name).exists()]
+    if not (root / "RELEASE-EXCLUDE.txt").is_file():
+        # Breakage: the list is not in every public copy.  Without it nothing was skipped, and a file that reads a
+        # private input stopped while it was being collected.
+        return (f"reads {'; '.join(absent)}, which this public copy of the source does not hold; this case runs in "
+                "the development tree") if absent else None
+    rules = read_exclusions(root)
+    if matches(SNAPSHOT_BUILDER, rules) is None:
+        return None
     dropped = [(name, matches(name, rules)) for name in absent]
     if not absent or any(rule is None for _, rule in dropped):
         return None

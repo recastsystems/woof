@@ -810,7 +810,7 @@ def test_tiles_prices_a_single_domains_own_table_the_way_the_run_door_reads_it(
         forcing_interval_seconds=(
             preflight.DEFAULT_FORCING_INTERVAL_SECONDS if interval is None
             else interval),
-        forcing_intervals=intervals)
+        forcing_intervals=intervals, source=preflight.config_forcing_source(out, priced_only=False))
     window = (f"{row['nbuffers']} tile buffer(s) of "
               f"{row['tile_nx'] + 2 * row['halo']}x"
               f"{row['tile_ny'] + 2 * row['halo']}")

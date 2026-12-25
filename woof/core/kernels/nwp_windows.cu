@@ -25,13 +25,19 @@ __device__ void nwp_window_column(
         const float* ph, const float* phb, int phb3,
         const float* u10, const float* v10, const float* refl, float* const* out,
         int nz, int ny, int nx, float dt, float xtime, int history_minutes,
-        int step, int adaptive, int max_time_step) {
+        int step, int adaptive, int max_time_step, float window_weight) {
     int c = blockIdx.x*blockDim.x+threadIdx.x;
     int n = ny*nx;
     if (c >= n) return;
-    int idump = (history_minutes*60.0f)/dt;
+    // window_weight > 0 is this engine's own window: the share of the
+    // interval so far that this step covers, 1 on the interval's first step.
+    // It resets once and keeps W_MEAN a true time mean at every step, for any
+    // step length.  0 is the native module, whose fixed step count (idump)
+    // no varying step ever meets: W_MEAN then stayed the undivided sum.
+    bool own = window_weight > 0.0f;
+    int idump = own ? 1 : (int)((history_minutes*60.0f)/dt);
     float from_output = fmodf(xtime,(float)history_minutes);
-    bool reset = adaptive ? (from_output > 0.0f &&
+    bool reset = own ? window_weight >= 1.0f : adaptive ? (from_output > 0.0f &&
         from_output <= (max_time_step*1.05f)/60.0f) : ((step-1)%idump == 0);
     if (reset) for (int field=0;field<9;++field) out[field][c] = 0.0f;
     float mean = 0.0f, count = 0.0f, graupel = 0.0f;
@@ -58,9 +64,13 @@ __device__ void nwp_window_column(
     }
     float wind = sqrtf(u10[c]*u10[c]+v10[c]*v10[c]);
     if (wind > out[0][c]) out[0][c] = wind;
-    float accumulated_mean = out[4][c]+mean/count;
-    if (step%idump == 0) accumulated_mean = accumulated_mean/idump;
-    out[4][c] = accumulated_mean;
+    if (own) {
+        out[4][c] = out[4][c]+(mean/count-out[4][c])*window_weight;
+    } else {
+        float accumulated_mean = out[4][c]+mean/count;
+        if (step%idump == 0) accumulated_mean = accumulated_mean/idump;
+        out[4][c] = accumulated_mean;
+    }
     if (graupel > out[5][c]) out[5][c] = graupel;
     // WRF samples the lowest mass level here, not the column maximum.
     if (refl[c] > out[6][c]) out[6][c] = refl[c];
@@ -80,7 +90,7 @@ extern "C" __global__ void nwp_windows(
     int n=ny*nx; float* out[12];
     for(int f=0;f<12;++f) out[f]=storage+(size_t)f*n;
     nwp_window_column(w,p8w,(const unsigned int*)0,znw,qg,1,rho,ph,phb,1,u10,v10,refl,out,
-                      nz,ny,nx,dt,xtime,history_minutes,step,adaptive,max_time_step);
+                      nz,ny,nx,dt,xtime,history_minutes,step,adaptive,max_time_step,0.0f);
 }
 
 extern "C" __global__ void nwp_window_resident(
@@ -90,10 +100,10 @@ extern "C" __global__ void nwp_window_resident(
         const float* u10, const float* v10, const float* refl,
         float* o0, float* o1, float* o2, float* o3, float* o4, float* o5, float* o6, float* o7, float* o8,
         int nz, int ny, int nx, float dt, float xtime, int history_minutes,
-        int step, int adaptive, int max_time_step) {
+        int step, int adaptive, int max_time_step, float window_weight) {
     float* out[12]={o0,o1,o2,o3,o4,o5,o6,o7,o8,(float*)0,(float*)0,(float*)0};
     nwp_window_column(w,(const float*)0,below,znw,qg,has_qg,rho,ph,phb,phb3,u10,v10,refl,out,
-                      nz,ny,nx,dt,xtime,history_minutes,step,adaptive,max_time_step);
+                      nz,ny,nx,dt,xtime,history_minutes,step,adaptive,max_time_step,window_weight);
 }
 
 #ifdef GPUWM_WRF_EXACT

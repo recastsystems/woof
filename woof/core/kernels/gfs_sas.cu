@@ -497,12 +497,19 @@ enum {
 // ---- SASCNVN (:2599) for one column (im = ix = 1, ncloud = 1, rcs = 1) -----
 struct DeepOut { SD cldwrk, rn; int kbot, ktop, kcnv; };
 
+// CLOSED BUDGET (bits of the shalconv word; gpuwm/core/sas_budget.py): the statements under `closed` are ArWen's. They hand
+// the environment the air a plume detrains with the water the plume's own equation gave that air, and warm the layer that
+// gets the detrained ice, or leave the water liquid where the microphysics carries no ice. Without the bits every word is WRF's.
+#define SAS_CLOSED 16
+#define SAS_CLOSED_NO_ICE 32
+
 template<bool PREPARED = false>
 __device__ DeepOut sascnvn(const sas_real* tb, const Ws& w, int km, SD delt,
                            V del, V prsl, SD ps, V phil, V ql1, V ql2,
                            V q1, V t1, V u1, V v1, SD rcs, SD slimsk, V dot,
-                           SD pgcon, SD sas_mass_flux)
+                           SD pgcon, SD sas_mass_flux, int budget = 0)
 {
+    const bool closed = (budget & SAS_CLOSED) != 0;
     const int ncloud = 1;
     const SD g = C_G, cp = C_CP, hvap = C_HVAP, rv = C_RV;
     const SD fv = c_fvirt(), t0c = C_T0C, cvap = C_CVAP, cliq = C_CLIQ;
@@ -902,6 +909,7 @@ __device__ DeepOut sascnvn(const sas_real* tb, const Ws& w, int km, SD delt,
         const SD factor = SD(1.0) + tem - tem1;
         qcdo(k) = ((SD(1.0) - tem1) * qcdo(k + 1) + tem * SD(0.5) * (qo(k) + qo(k + 1))) / factor;
         pwdo(k) = etad(k + 1) * (qcdo(k) - qrcdo(k));
+        if (closed) pwdo(k) = etad(k) * (qcdo(k) - qrcdo(k));
         qcdo(k) = qrcdo(k);
         pwevo = pwevo + pwdo(k);
     }
@@ -963,6 +971,20 @@ __device__ DeepOut sascnvn(const sas_real* tb, const Ws& w, int km, SD delt,
              - (aup * tem * eta(k - 1) + adw * edto * ptem * etad(k)) * dv2q * dz
              + aup * tem1 * eta(k - 1) * SD(.5) * (qcko(k) + qcko(k - 1)) * dz
              + adw * edto * ptem1 * etad(k) * SD(.5) * (qrcdo(k) + qrcdo(k - 1)) * dz) * g / dp;
+        if (closed) {
+            SD left = SD(0.0);
+            if (k > kb) {
+                left = (pwo(k) + dellal(k) * dp / g) / eta(k);
+                if (k == ktcon - 1) left = left + qlko_ktcon;
+                left = left * tem1 * eta(k - 1);
+            }
+            if (k <= jmin) {
+                SD below = pwdo(k - 1) / etad(k - 1);
+                if (k == jmin) below = below + (qo(k) - qrcdo(k));
+                left = left + edto * ptem1 * etad(k) * below;
+            }
+            dellaq(k) = dellaq(k) + SD(.5) * left * dz * g / dp;
+        }
         dellau(k) = dellau(k) +
             ((aup * eta(k) - adw * edto * etad(k)) * dv1u
              - (aup * eta(k - 1) - adw * edto * etad(k - 1)) * dv3u
@@ -1104,7 +1126,7 @@ __device__ DeepOut sascnvn(const sas_real* tb, const Ws& w, int km, SD delt,
         else { tem = xlamde * dz; tem1 = SD(0.5) * (xlamd + xlamdd) * dz; }
         const SD factor = SD(1.0) + tem - tem1;
         qcdo(k) = ((SD(1.0) - tem1) * qcdo(k + 1) + tem * SD(0.5) * (qo(k) + qo(k + 1))) / factor;
-        const SD xpwd = etad(k + 1) * (qcdo(k) - qrcd(k));
+        const SD xpwd = etad(closed ? k : k + 1) * (qcdo(k) - qrcd(k));
         qcdo(k) = qrcd(k);
         xpwev = xpwev + xpwd;
     }
@@ -1243,7 +1265,9 @@ __device__ DeepOut sascnvn(const sas_real* tb, const Ws& w, int km, SD delt,
     if (out.rn > SD(0.0)) {
         for (int k = imax(1, kb + 1); k <= imin(km, ktcon); ++k) {
             const SD tem = dellal(k) * xmb * dt2;
-            const SD tem1 = smax(SD(0.0), smin(SD(1.0), (tcr - t1(k)) * tcrf));
+            SD tem1 = smax(SD(0.0), smin(SD(1.0), (tcr - t1(k)) * tcrf));
+            if (budget & SAS_CLOSED_NO_ICE) tem1 = SD(0.0);
+            if (closed) t1(k) = t1(k) + C_HFUS / cp * (tem * tem1);
             if (ql2(k) > SD(-999.0)) {
                 ql1(k) = ql1(k) + tem * tem1;
                 ql2(k) = ql2(k) + tem * (SD(1.0) - tem1);
@@ -1648,10 +1672,10 @@ extern "C" __global__ void sas_column(SAS_COLUMN_ARGS)
     const SD ps = wid(__fmul_rn(LV(p8w, 1), .001f));
     const SD slimsk = wid(fabsf(__fsub_rn(xland[g], 2.0f)));
     const DeepOut o = sascnvn<true>(tb, w, km, delt, del, prsl, ps, phil, ql1, ql2,
-                              q1, t1, u1, v1, SD(1.0), slimsk, dot, pgcon_use, massf);
+                              q1, t1, u1, v1, SD(1.0), slimsk, dot, pgcon_use, massf, shalconv);
     const float raincv1 = nar(o.rn * SD(1000.0) / SD((double)stepcu));
     const float pratec1 = nar(o.rn * SD(1000.0) / wid(__fmul_rn((float)stepcu, dt)));
-    if (shalconv == 1)
+    if ((shalconv & (SAS_CLOSED - 1)) == 1)
         old_arw_shalcv(tb, w, km, delt, del, prsi, prsl, prslk, o.kcnv, q1, t1, dpshc);
     raincv[g] = __fadd_rn(raincv1, 0.0f);
     pratec[g] = __fadd_rn(pratec1, 0.0f);

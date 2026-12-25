@@ -235,12 +235,40 @@ def test_vertical_selector_invokes_native_callable_once(monkeypatch):
     assert calls == [("advance_w_phi", (2,), (128,), ("vertical",))]
 
 
+#: The words are a property of the compiler's card family: in a*b + c*d NVRTC picks the product it fuses, and for
+#: advance_w sm_89 picks the other one than sm_120 in two sums. A row holds the words that differ from vertical-native.json's.
+CARD_RECEIPTS = {"12.0": None, "8.9": "vertical-native.rtx4090"}
+
+
+def _card_receipt():
+    import _card_pins
+    capability = _card_pins.device_compute_capability()
+    if capability not in CARD_RECEIPTS:
+        pytest.skip(f"the vertical words are recorded for compute capabilities {sorted(CARD_RECEIPTS)}; this card is {capability}")
+    stem = CARD_RECEIPTS[capability]
+    if stem is None:
+        return {}, {}
+    receipt = json.loads((ORACLE_DIR / f"{stem}.json").read_text(encoding="utf-8"))
+    with np.load(ORACLE_DIR / f"{stem}.npz", allow_pickle=False) as words:
+        return receipt["advance_w"], dict(words)
+
+
+def test_vertical_card_receipt_arrays_are_pinned():
+    for stem in filter(None, CARD_RECEIPTS.values()):
+        receipt = json.loads((ORACLE_DIR / f"{stem}.json").read_text(encoding="utf-8"))
+        assert hashlib.sha256((ORACLE_DIR / f"{stem}.npz").read_bytes()).hexdigest() == receipt["arrays_sha256"]
+
+
 @pytest.fixture(scope="module")
 def vertical_measurements():
     baseline_path = ORACLE_DIR / "vertical-native.json"
     baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+    card_rows, card_words = _card_receipt()
+    for name, rows in card_rows.items():
+        baseline["cases"][name]["advance_w"].update(rows)
     measured, native_word_identity = {}, {}
-    with np.load(ORACLE_DIR / "vertical-reference.npz", allow_pickle=False) as refs:
+    with np.load(ORACLE_DIR / "vertical-reference.npz", allow_pickle=False) as archive:
+        refs = {**archive, **card_words}
         for name, raw, metadata in vertical_cases():
             got = vertical_port_outputs(raw, metadata,
                   reference_inputs={key: refs[name + "__" + key + "_input"]

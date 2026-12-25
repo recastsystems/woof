@@ -3,17 +3,21 @@ from dataclasses import dataclass
 from fractions import Fraction
 import numpy as np
 from .config_fullstep_lts import FullStepLtsConfig
-from .fullstep_lts_classes import planes_per_step
+from .fullstep_lts_classes import cell_spacing, inner_edges, planes_per_step
 from .mpas_defaults import DEFAULT_ACOUSTIC_SUBSTEPS
 
 
 def geometric_rates(dc_edge, cells_on_edge, n_cells, max_rate=16):
+    """Every cell's rate from its shortest edge over the mesh's shortest, on powers of two.
+
+    A region's outermost edges have one cell; MPAS writes -1 for the other side.  THE BREAKAGE THIS FIXES (to 0.7.15):
+    such an edge was refused ("invalid closed-mesh edge geometry"), so --fullstep-lts-mode shadow, which
+    measures what local steps would do, stopped at the start of every region."""
     dc, coe = np.asarray(dc_edge, dtype=np.float64), np.asarray(cells_on_edge)
-    if coe.shape != (dc.size, 2) or coe.dtype.kind not in 'iu' or np.any((coe < 0) | (coe >= n_cells)) or not np.all(np.isfinite(dc) & (dc > 0)):
-        raise ValueError('invalid closed-mesh edge geometry')
-    spacing = np.full(n_cells, np.inf)
-    np.minimum.at(spacing, coe[:, 0], dc)
-    np.minimum.at(spacing, coe[:, 1], dc)
+    if (coe.shape != (dc.size, 2) or coe.dtype.kind not in 'iu' or np.any((coe < -1) | (coe >= n_cells))
+            or np.any(np.all(coe < 0, axis=1)) or not np.all(np.isfinite(dc) & (dc > 0))):
+        raise ValueError('invalid edge geometry: every edge needs a positive length and one or two cells of the mesh')
+    spacing = cell_spacing(dc, coe, n_cells)
     if not np.all(np.isfinite(spacing)):
         raise ValueError('a cell has no incident edge')
     rates = np.ones(n_cells, dtype=np.int32)
@@ -25,7 +29,7 @@ def geometric_rates(dc_edge, cells_on_edge, n_cells, max_rate=16):
 
 def buffer_rates(rates, cells_on_edge):
     result = np.array(rates, dtype=np.int32, copy=True)
-    coe = np.asarray(cells_on_edge)
+    coe = inner_edges(cells_on_edge)
     for _ in range(2):
         previous = result.copy()
         np.minimum.at(result, coe[:, 0], previous[coe[:, 1]])

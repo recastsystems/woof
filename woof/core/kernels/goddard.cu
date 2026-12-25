@@ -79,7 +79,8 @@ extern "C" __global__ void goddard_cloud_columns(
     if(radius<gdd_radius_points[0])radius=gdd_radius_points[0];
     if(radius>gdd_radius_points[108])radius=gdd_radius_points[108];
     int ir=0;
-    for(;ir<108;++ir)if(radius>=gdd_radius_points[ir]&&radius<=gdd_radius_points[ir+1])break;
+    // One way out: a break here parts the columns of a group (gpuwm/loop_exits.py).
+    for(bool seeking=true;ir<108&&seeking;ir+=seeking)seeking=!((radius>=gdd_radius_points[ir])&(radius<=gdd_radius_points[ir+1]));
     // A NaN radius matches no WRF interval. Its initialized species optics stay zero.
     if(ir==108){tau[t]=0.f;ssa[t]=0.f;asy[t]=0.f;continue;}
     float w2=(radius-gdd_radius_points[ir])/(gdd_radius_points[ir+1]-gdd_radius_points[ir]);

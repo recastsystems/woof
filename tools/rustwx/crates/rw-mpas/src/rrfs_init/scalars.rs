@@ -98,6 +98,61 @@ pub fn number_from_mass(species:Species,q:f32,density:f32)->f32 {
         }
     }
 }
+/// TEMPO's number (per kg) and volume (m3 per kg) for a graupel mass whose source has neither: its own relation for a
+/// host without a graupel number (graupel_check_and_update, module_mp_tempo_main.F90: density 500 kg/m3, exponential,
+/// intercept 10**(3.4 + 2/7 (log10(q rho) + 8)) held to 1e2..1e6 per m4).  It is one-moment Thompson graupel, which is
+/// what HRRR's is.  gpuwm.ingest.handover_numbers.graupel_moments is the same relation for ArWen's TEMPO starts.
+pub fn tempo_graupel(q:f32,density:f32)->(f32,f32) {
+    const RHO_GRAUPEL:f64=500.0;
+    let per_m3=q as f64*density as f64;
+    let intercept=10f64.powf(3.4+2.0/7.0*(per_m3.max(1.0e-9).log10()+8.0)).clamp(1.0e2,1.0e6);
+    let am=std::f64::consts::PI*RHO_GRAUPEL/6.0;
+    let number=intercept*(per_m3/(6.0*am*intercept)).powf(0.25)/density as f64;
+    ((number as f32).max(f32::MIN_POSITIVE),((q as f64/RHO_GRAUPEL) as f32).max(f32::MIN_POSITIVE))
+}
+/// Number (per kg) of cloud ice crystals for a mass whose source has no number: spheres of 890 kg/m3 with the mean-mass
+/// diameter HRRR's own cloud ice has at that temperature, 28 um at -66 C and colder to 60 um at -20 C and warmer.
+///
+/// THE FAULT THIS FIXES: calcnfromq gives every crystal 100 um. HRRR's files hold a number: in four of them (10 Dec 2021
+/// 20Z, 21 May 2024 18Z, 15 Jun 2025 13Z, 20 Aug 2026 16Z) the median is 18 to 30 um at -65 C, 32 to 39 at -55, 36 to 48
+/// at -45, 48 to 50 at -32 and 54 to 60 from -20 C to 0 C. Much of the ice of 100 um counts as snow for
+/// Thompson and TEMPO: over the sea ice near Nome (HRRR-Alaska, 20 Dec 2026 12Z, 3 km) 7.5 g/m2 of cloud ice at the start
+/// were 0.5 an hour later, where HRRR kept 8.0.
+pub fn ice_number(q:f32,temperature:f32)->f32 {
+    if q<1.0e-12 {return 0.;}
+    let diameter=(60.0+0.7*(temperature-253.15)).clamp(28.0,60.0)*1.0e-6;
+    q/((890.0*0.523599)*(diameter*diameter*diameter))
+}
+/// [`ice_number`] at every point that has cloud ice and no number; the fork's own step then leaves it alone. Returns the
+/// count of points.
+pub fn initialize_ice_numbers(state:&mut [Vec<f32>],temperature:impl Fn(usize)->f32+Sync)->u64 {
+    let (low,high)=state.split_at_mut(5);
+    let qi=&low[2];
+    high[1].par_iter_mut().enumerate().map(|(i,ni)| {
+        if !(qi[i]>0. && *ni==0.) {return 0u64;}
+        *ni=ice_number(qi[i],temperature(i));
+        (*ni>0.) as u64
+    }).sum()
+}
+/// [`tempo_graupel`] at every point of a boundary time that has graupel and no number.  Returns the volume and the
+/// count of points.
+///
+/// THE FAULT THIS FIXES: cases.F:8830-8834 gives such graupel a number (calcnfromq, the NSSL scheme's hail constants)
+/// and leaves its volume zero.  TEMPO sets a number and a volume itself only where both are zero, so it read every
+/// graupel particle that came over the edge as its densest class, 800 kg/m3, and half its size: 2.7 mm for 4.7 mm at
+/// 0.1 to 1 g/kg, an echo about 5 dB too weak (HRRR 2024-05-21, 3 km, Iowa).
+pub fn initialize_tempo_graupel(state:&mut [Vec<f32>],density:&[f32])->(Vec<f32>,u64) {
+    let n=density.len();
+    let (low,high)=state.split_at_mut(5);
+    let (qg,ng)=(&low[4][..n],&mut high[4][..n]);
+    let mut volume=vec![0.0f32;n];
+    let made=ng.par_iter_mut().zip(volume.par_iter_mut()).enumerate().map(|(i,(ng,volume))| {
+        if !(qg[i]>0. && *ng==0.) {return 0u64;}
+        (*ng,*volume)=tempo_graupel(qg[i],density[i]);
+        1
+    }).sum();
+    (volume,made)
+}
 /// What a boundary time holds for rain, cloud and ice number where the
 /// first guess carries the mass but not the number (a one-moment parent such
 /// as GFS, whose intermediate has QR/QC/QI but no QNR/QNC/QNI).
@@ -202,6 +257,40 @@ mod absent_number_tests {
         // Marshall-Palmer drizzle: 2.5e-6 kg/kg at 1.1 kg/m3 is ~740 drops/kg
         // (mean diameter ~0.1 mm), not the 2.5 mm drops TEMPO makes of nr=0.
         assert!(s[7][0]>700. && s[7][0]<800.,"{}",s[7][0]);
+    }
+    #[test]
+    fn boundary_graupel_gets_tempos_number_and_its_volume() {
+        let (mut s,d)=state();
+        s[4]=vec![1.0e-3,5.0e-5,0.];
+        let (volume,made)=initialize_tempo_graupel(&mut s,&d);
+        assert_eq!(made,2);
+        // 1 g/kg at 1.1 kg/m3: N0 = 10**(3.4+2/7*5.0414) = 6.93e4 /m4, lambda = (pi*500*N0/1.1e-3)**0.25 = 561 /m,
+        // N = N0/lambda = 123.5 /m3 = 112.2 per kg; median volume diameter 3.672/lambda = 6.5 mm.
+        assert!((s[9][0]-112.2).abs()<0.5,"{}",s[9][0]);
+        for i in 0..2 {
+            assert_eq!(volume[i],s[4][i]/500.0,"TEMPO reads the density back as mass over volume");
+        }
+        assert_eq!((volume[2],s[9][2]),(0.,0.),"no graupel, no number and no volume");
+        // The fork's own step then leaves the number alone.
+        let before=s[9].clone();
+        initialize_lbc_numbers(&mut s,&d,AbsentNumbers::FromMass);
+        assert_eq!(s[9],before);
+    }
+    #[test]
+    fn cloud_ice_without_a_number_gets_crystals_as_wide_as_hrrrs() {
+        let width=|q:f32,t:f32| (q/ice_number(q,t)/(890.0*0.523599)).cbrt()*1.0e6;
+        // The medians of HRRR's own crystals, read from its files.
+        for (celsius,own) in [(-65.0f32,28.5f32),(-55.0,34.5),(-45.0,41.0),(-32.0,48.5),(-15.0,60.0)] {
+            assert!((width(5.0e-6,celsius+273.15)-own).abs()<4.0,"{celsius} C: {} for {own} um",width(5.0e-6,celsius+273.15));
+        }
+        assert!(5.0e-6/number_from_mass(Species::Ice,5.0e-6,1.0)>4.0*5.0e-6/ice_number(5.0e-6,253.15),"the fork's are heavier");
+        let (mut s,d)=state();
+        s[2]=vec![1.0e-5,2.0e-6,0.];s[6]=vec![0.,4.0e4,0.];
+        assert_eq!(initialize_ice_numbers(&mut s,|_|233.15),1);
+        let made=s[6].clone();
+        assert_eq!((made[0],made[1],made[2]),(ice_number(1.0e-5,233.15),4.0e4,0.),"a number that arrived is left alone");
+        initialize_lbc_numbers(&mut s,&d,AbsentNumbers::FromMass);
+        assert_eq!(s[6],made,"the fork's step leaves it alone");
     }
     #[test]
     fn init_fills_rain_cloud_ice_and_leaves_snow_graupel_to_the_scheme() {

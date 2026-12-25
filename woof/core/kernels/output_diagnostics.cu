@@ -12,16 +12,26 @@ extern "C" __global__ void precipitation_buckets(
  gn[i]=fmaxf(0.,(reset?0.:gn[i])+graup[i]);
 }
 
+// Whether this step is the first of an interval. WRF asks MOD(curr_secs2,
+// interval) == 0, which a step that does not divide the interval meets only
+// now and then (hourly totals at a 54 s step ran for three hours); step == 0
+// asks the same. A fixed step > 0 takes its first step at or after each mark.
+__device__ __forceinline__ bool interval_begins(real seconds,real interval,real step) {
+ if(!(step>0.f))return fmodf(seconds,interval)==0.f;
+ real count=floorf((seconds+0.01f*step)/interval);
+ return seconds-count*interval<0.99f*step;
+}
+
 extern "C" __global__ void native_precipitation_buckets(
  const real* rainc,const real* rain,const real* snow,const real* graup,
  const real* t2,real* pc,real* pn,real* sn,real* gn,
- const real* epoch,int count,double now,real minutes) {
+ const real* epoch,int count,double now,real minutes,real step) {
  int i=blockIdx.x*blockDim.x+threadIdx.x; if(i>=count)return;
  // Native real_time subtracts domain_get_start_time before converting
  // to default REAL. The epoch is split into two exact float32 parts so
  // native restart origins retain their fraction without a device read.
  real seconds=(real)(now-((double)epoch[0]+(double)epoch[1]));
- bool reset=fmodf(seconds,60.f*minutes)==0.f;
+ bool reset=interval_begins(seconds,60.f*minutes,step);
  if(reset){pc[i]=0.f;pn[i]=0.f;sn[i]=0.f;gn[i]=0.f;}
  pc[i]=fmaxf(pc[i]+rainc[i],0.f);
  pn[i]=fmaxf(pn[i]+rain[i],0.f);
@@ -51,10 +61,10 @@ extern "C" __global__ void native_physics_tendency_accumulation(
  real* a12,real* a13,real* a14,real* a15,
  const real* qv,const real* before,const real* epoch,
  int count,int nx,int ny,int sz,int mp,int cu,int sh,
- double now,real interval,real dt) {
+ double now,real interval,real dt,real step) {
  int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=count)return;
  real seconds=(real)(now-((double)epoch[0]+(double)epoch[1]));
- bool reset=fmodf(seconds,interval)==0.f;
+ bool reset=interval_begins(seconds,interval,step);
  native_tendency_add(a0,r0,i,dt,reset);
  // Replay passes real native qv_diabatic directly; production reconstructs
  // the same difference/division from actual pre/post-MP vapor, before any

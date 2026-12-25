@@ -180,15 +180,10 @@ def test_the_document_prices_the_cadence_the_check_prices(tmp_path, monkeypatch)
                                           forcing_intervals=retained,
                                           boundary_species=species)
     assert document["vram"]["peak_envelope_bytes"] == at_published.peak_envelope_bytes
-    # Holding the whole schedule (WOOF_CHAINED_PREP=0, a sealed restore), the
-    # cadence is what moves the figure, and the document follows it there too.
+    # A sealed restore (WOOF_CHAINED_PREP=0) holds one slot too.
     monkeypatch.setenv("WOOF_CHAINED_PREP", "0")
     sealed = _estimate(tmp_path, config)
-    whole_published = pf.estimate_experiment(exp, forcing_interval_seconds=published,
-                                             boundary_species=species)
-    whole_default = pf.estimate_experiment(exp, boundary_species=species)
-    assert whole_published.peak_envelope_bytes != whole_default.peak_envelope_bytes
-    assert sealed["vram"]["peak_envelope_bytes"] == whole_published.peak_envelope_bytes
+    assert sealed["vram"]["peak_envelope_bytes"] == at_published.peak_envelope_bytes
 
 
 @pytest.mark.parametrize("raw, expected", [

@@ -36,7 +36,7 @@ Every derived start carries a receipt (``members/<id>/roster-member.json``) with
 vapour moved by ratio (never below zero) and held at saturation (clipped cells and vapour removed reported per level),
 anomaly bounds
 (capped, refused past 0.5 % of a field's points), hydrostatic consistency against the centre (<= 1.01 x the centre's
-own largest column residual), untouched fields byte-equal, the pair's mean equal to the centre before clipping, and
+own largest column residual, or 0.01 Pa/m where that is more), untouched fields byte-equal, the pair's mean equal to the centre before clipping, and
 zero in, zero out.  A row this engine cannot run is refused by name at plan, before any download.
 """
 
@@ -47,7 +47,6 @@ import functools
 import hashlib
 import json
 import math
-import os
 import shutil
 import struct
 from pathlib import Path
@@ -57,14 +56,16 @@ import numpy as np
 
 from .errors import MpasPortError
 from .netcdf_lock import NETCDF
+from .member_pool import core_mask, member_record
 
 ROSTER_SCHEMA = "gpuwm.roster.v1"
-MEMBER_SCHEMA = "gpuwm-hex.roster-member/v1"
-POOL_SCHEMA = "gpuwm-hex.roster-pool/v1"
 ENGINE = "hex"
 ENGINES = ("hex", "regional", "reuse")
 #: The worker's feature name for this door (hex_doors.ROSTER_FEATURE).
 FEATURE = "hex-roster-v1"
+#: What a roster's hex rows run on: a zoom globe (this door, the default) or a limited-area region
+#: (``woof hex regional --roster``, woof.hex.regional_roster), named by ``hex.mesh``.
+MESHES = ("zoom", "region")
 #: A roster donor name -> the init-sources row that serves its members.  A new donor is a line here.
 DONOR_ROWS = {"gefs": "gefs", "ecmwf-ens": "ifs-ens", "refs": "rrfs-ens"}
 #: Anomaly bounds (the design's section 2: woof's PHYSICAL_BOUNDS, both engines): temperature K, vapour kg/kg,
@@ -86,6 +87,10 @@ VAPOUR_OFFSET = 1e-5
 VAPOUR_RATIO_BOUND = 3.0
 #: The member's largest hydrostatic column residual may be at most this many times the centre's own.
 HYDROSTATIC_RATIO = 1.01
+#: Or this much, Pa per metre, where that is more: a thousandth of gravity's pull on the air. THE BREAKAGE THIS PREVENTS
+#: (GFS start of the whole earth, 23 Dec 2026): that start's own largest residual is 0.0005 Pa/m, the rounding of its
+#: 32-bit file, and 8 of 8 sound members were refused because their rounding was a little larger.
+HYDROSTATIC_FLOOR = 0.01
 #: The pair's mean equals the centre on every perturbed field to this relative tolerance (before clipping), with each
 #: field's floor (the relative error of a value near zero is read against it).
 PAIR_RELATIVE = 1e-6
@@ -169,18 +174,45 @@ def check(doc: Mapping[str, Any]) -> dict[str, Any]:
             raise RosterRefusal(f"rows[{index}] ({ident}).engine is {engine!r}; one of {', '.join(ENGINES)}")
     if any(row.get("engine") == ENGINE for row in rows):
         block = doc.get("hex") or {}
+        if block.get("mesh") not in (None, *MESHES):
+            raise RosterRefusal(f"hex.mesh is {block.get('mesh')!r}; one of {', '.join(MESHES)} (absent: zoom)")
         for key in ("coreRadiusKm", "fineDxM", "backgroundKm"):
             value = block.get(key)
             if not isinstance(value, (int, float)) or not value > 0:
-                raise RosterRefusal(f"hex.{key} is {value!r}; the zoom globe's shape is the roster's")
+                raise RosterRefusal(f"hex.{key} is {value!r}; the mesh's shape is the roster's")
         if not isinstance(block.get("physics"), str):
-            raise RosterRefusal("hex.physics names the suite the zoom globe runs (hrrrv5)")
+            raise RosterRefusal("hex.physics names the suite the members run (hrrrv5)")
         centre = (doc.get("centre") or {}).get("hex")
         if any(row.get("start", "centre") == "centre" for row in rows if row.get("engine") == ENGINE):
             if not isinstance(centre, Mapping) or not centre.get("source"):
                 raise RosterRefusal("centre.hex.source is missing; a hex row starting from 'centre' reads it")
             _cycle(centre.get("cycle", doc.get("cycle")), "centre.hex.cycle")
     return dict(doc)
+
+
+def mesh_kind(doc: Mapping[str, Any]) -> str:
+    """``zoom`` or ``region``: the mesh the roster's hex rows run on (``hex.mesh``; absent, a zoom globe)."""
+    return str((doc.get("hex") or {}).get("mesh") or "zoom")
+
+
+def for_shared_validator(doc: Mapping[str, Any]) -> dict[str, Any]:
+    """``doc`` as a published woof's validator reads it: without the start words newer than it, which it would refuse
+    as unknown.  A hex row's are checked here (:func:`resolve_start`); another engine's rows are that engine's to check.
+
+    THE BREAKAGE THIS PREVENTS: gpuwm 3.0.16's validator refuses ``rows[3].start.leadHours: is not a ... key``, so a
+    roster with one member started from an earlier run's forecast, on either engine, stopped this door, though the hex
+    rows have read ``leadHours`` since 0.7.7; and the site writes ``lattice.mask: "none"`` where woof reads no mask as
+    the key left out."""
+    copy = json.loads(json.dumps(doc))
+    for row in copy.get("rows") or ():
+        start = row.get("start") if isinstance(row, dict) else None
+        if isinstance(start, dict):
+            for key in ("leadHours", "outsideMember"):
+                start.pop(key, None)
+    lattice = copy.get("lattice")
+    if isinstance(lattice, dict) and lattice.get("mask") == "none":
+        lattice.pop("mask")
+    return copy
 
 
 def load(path: str | Path) -> dict[str, Any]:
@@ -193,7 +225,7 @@ def load(path: str | Path) -> dict[str, Any]:
     shared = _shared()
     if shared is not None and hasattr(shared, "validate"):
         try:
-            shared.validate(doc)
+            shared.validate(for_shared_validator(doc) if isinstance(doc, dict) else doc)
         except Exception as error:   # the shared validator's own exception names the field
             raise RosterRefusal(f"--roster {path}: {error}") from None
     return check(doc)
@@ -201,17 +233,6 @@ def load(path: str | Path) -> dict[str, Any]:
 
 def hex_rows(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
     return [dict(row) for row in doc["rows"] if row.get("engine") == ENGINE]
-
-
-def window(doc: Mapping[str, Any]) -> str | None:
-    """The roster lattice as the products door's converter window (``region:CLAT,CLON,W_KM,H_KM``): the regional
-    domain's box, or None when the roster names none."""
-    domain = (doc.get("regional") or {}).get("domain") or {}
-    try:
-        return (f"region:{float(domain['lat']):.4f},{float(domain['lon']):.4f},"
-                f"{float(domain['widthKm']):.0f},{float(domain['heightKm']):.0f}")
-    except (KeyError, TypeError, ValueError):
-        return None
 
 
 #: The door words the roster names: given beside --roster, each is refused (the roster is the one place they live).
@@ -226,6 +247,9 @@ def apply_to_arguments(doc: Mapping[str, Any], arguments: Any) -> None:
     """Fill the zoom door's words from the roster's header (once: a second call sees its own words)."""
     if getattr(arguments, "_roster_applied", False):
         return
+    if mesh_kind(doc) != "zoom":
+        raise RosterRefusal("its hex.mesh is a region; run it with `woof hex regional --roster ROSTER.json --cards N "
+                            "--work-dir RUN`")
     given = [flag for flag, dest, default in ROSTER_OWNS if getattr(arguments, dest, default) not in (default, None)]
     if given:
         raise RosterRefusal(f"{', '.join(given)} with --roster: the roster names the place, the starts, the members "
@@ -258,9 +282,10 @@ def apply_to_arguments(doc: Mapping[str, Any], arguments: Any) -> None:
 # ---------------------------------------------------------------------------------------------------------------------
 # the plan: one member per hex row
 # ---------------------------------------------------------------------------------------------------------------------
-def stochastic_options(row: Mapping[str, Any], size: int) -> dict[str, Any]:
-    """The row's stochastic identity (woof.hex.stochastic.member_options): null turns SPPT and SKEB off."""
-    from .stochastic import member_number, member_options
+def stochastic_options(row: Mapping[str, Any], size: int, start_time: str) -> dict[str, Any]:
+    """The row's stochastic identity (woof.hex.stochastic.member_options): null turns SPPT and SKEB off; a row that
+    names no seed takes the one of its start time."""
+    from .stochastic import member_number, member_options, start_seed
 
     asked = row.get("stochastic")
     identity = member_number(str(row["id"]))
@@ -271,7 +296,7 @@ def stochastic_options(row: Mapping[str, Any], size: int) -> dict[str, Any]:
     unknown = set(asked) - {"sppt", "skeb", "seed"}
     if unknown:
         raise RosterRefusal(f"row {row['id']}: stochastic keys {sorted(unknown)} are not read by this engine")
-    seed = asked.get("seed", 53)
+    seed = asked["seed"] if "seed" in asked else start_seed(start_time)
     if type(seed) is not int:
         raise RosterRefusal(f"row {row['id']}: stochastic.seed is {seed!r}; an integer")
     return member_options(identity, seed=seed, sppt=bool(asked.get("sppt", False)),
@@ -318,27 +343,55 @@ def resolve_start(doc: Mapping[str, Any], row: Mapping[str, Any]) -> dict[str, A
     return words
 
 
+def member_number(value: Any, row: Mapping[str, Any], ident: str) -> int:
+    """A start's ``member`` as the GRIB member number of ``row``: the number, the row's own tag (``m001``, ``gep03``) or
+    the roster's short form (``r1``: a REFS member).
+
+    THE BREAKAGE THIS PREVENTS (0.7.7 and 0.7.8): the site writes a REFS member as ``r1``, the door read it with
+    ``int()``, and the whole roster stopped with a ValueError traceback instead of running the other rows."""
+    from .member_spec import MemberSpecRefusal, parse_one_member
+
+    text = str(value).strip()
+    if text[:1] in ("r", "R") and text[1:].isdigit():
+        text = text[1:]
+    try:
+        return int(parse_one_member(text, row))
+    except MemberSpecRefusal as error:
+        raise RosterRefusal(f"row {ident}: start.member {value!r}: {error}") from None
+
+
+def row_source(doc: Mapping[str, Any], table: Mapping[str, Any], name: str) -> dict[str, Any]:
+    """The source row a roster row names. A region also starts from a source that covers a limited area.
+
+    THE BREAKAGE THIS PREVENTS (a region of five members over Oklahoma, 23 Dec 2026): a row that names HRRR alone was
+    refused with the words of a globe ("would have no meteorology outside that domain"); only the blends ran."""
+    if mesh_kind(doc) == "region":
+        from .regional_door import resolve_regional_source
+        return resolve_regional_source(name, dict(table))[1]
+    from .init_sources import resolve_source
+    return resolve_source(dict(table), name)
+
+
 def plan_rows(doc: Mapping[str, Any], table: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Every hex row as a member: ``{key, row, start words, provenance, perturbation, stochastic, hours}``, or
     ``refused`` with the reason, from the table alone (no byte moves)."""
     from .blend_start import BlendRefusal, blend_members, blend_rows
-    from .init_sources import Cycle, InitSourceRefusal, admit_cycle, resolve_source, template_context
+    from .init_sources import Cycle, InitSourceRefusal, admit_cycle, template_context
 
     issued = _cycle(doc["cycle"], "cycle")
     rows = hex_rows(doc)
+    order = {row["id"]: index for index, row in enumerate(doc["rows"])}
     suite = str((doc.get("hex") or {}).get("physics"))
+    mixed = any(str(row.get("physics") or suite) != suite for row in rows)
     planned = []
     for row in rows:
         member: dict[str, Any] = {"key": row["id"], "run_id": row["id"], "roster_row": row, "lag_hours": 0}
         try:
-            physics = row.get("physics")
-            if physics is not None and str(physics) != suite:
-                raise RosterRefusal(
-                    f"row {row['id']}: physics {physics} beside the roster's {suite}: one zoom roster run forecasts "
-                    f"one suite (the init producer and the forecast command are the suite's); give the row its own "
-                    "roster run, or drop its physics word")
+            if mixed:
+                # Each suite forecasts its members on the shared mesh, from a start of its own where it needs one.
+                member["physics_suite"] = str(row.get("physics") or suite)
             words = resolve_start(doc, row)
-            source = resolve_source(dict(table), str(words["source"]))
+            source = row_source(doc, table, str(words["source"]))
             when = _cycle(words["cycle"], f"row {row['id']} start.cycle")
             lead = int(words["leadHours"])
             valid = when + _dt.timedelta(hours=lead)
@@ -350,6 +403,12 @@ def plan_rows(doc: Mapping[str, Any], table: Mapping[str, Any]) -> list[dict[str
             if source.get("blend"):
                 outside, inside = blend_rows(table, source)
                 admit_cycle(inside, Cycle(when))
+                if words["member"] is not None and not inside.get("members") and outside.get("members"):
+                    # hrrr-gefs with `member`: the one ensemble of the pair is the outside one.
+                    words["member"], words["outsideMember"] = None, words["member"]
+                for key, half in (("member", inside), ("outsideMember", outside)):
+                    if words[key] is not None and half.get("members"):
+                        words[key] = member_number(words[key], half, str(row["id"]))
                 outside_issued = _cycle(words["boundaryCycle"] or words["cycle"],
                                         f"row {row['id']} start.boundaryCycle")
                 from .regional_door import admit_boundary_cycle
@@ -374,6 +433,8 @@ def plan_rows(doc: Mapping[str, Any], table: Mapping[str, Any]) -> list[dict[str
                     raise RosterRefusal(f"row {row['id']}: boundaryCycle names a blend's outside run, and "
                                         f"{source['id']} is not a blend")
                 admit_cycle(source, Cycle(when))
+                if words["member"] is not None and source.get("members"):
+                    words["member"] = member_number(words["member"], source, str(row["id"]))
                 template_context(Cycle(when), source, words["member"], lead)
                 if words["member"] is not None:
                     word, number = "--member", int(words["member"])
@@ -393,7 +454,9 @@ def plan_rows(doc: Mapping[str, Any], table: Mapping[str, Any]) -> list[dict[str
                           start_time=Cycle(valid).start_time, hours=hours, history_from_minutes=60 * spinup,
                           init_source=(f"{source['id']} {_label(when)}" + (f" f{lead:03d}" if lead else "")
                                        + (f" ({row.get('label')})" if row.get("label") else f" (row {row['id']})")),
-                          roster_stochastic=stochastic_options(row, len(rows)), keep_for_lag=bool(row.get("keepForLag")))
+                          roster_stochastic=stochastic_options(row, len(rows), Cycle(valid).start_time),
+                          keep_for_lag=bool(row.get("keepForLag")),
+                          member_index=order[row["id"]])
             member["perturbation"] = plan_perturbation(doc, row, table, valid)
         except (RosterRefusal, InitSourceRefusal, BlendRefusal, MpasPortError) as error:
             member.update(refused=str(error), row=str((row.get("start") or {}).get("source") if isinstance(
@@ -754,7 +817,7 @@ def anomaly_start(centre: Path, member: Path, mean: Path, out: Path, *, sign: in
     """``out`` = ``centre`` + sign x scale x (``member`` - ``mean``), the three inits on one mesh and vertical grid
     (refused otherwise).  Returns the receipt (anomaly sizes, capped and clipped counts, the balance and the checks).
     Refuses (removing ``out``) a member whose capped share passes REFUSE_SHARE, whose hydrostatic residual
-    passes HYDROSTATIC_RATIO x the centre's, or whose untouched fields differ from the centre's."""
+    passes HYDROSTATIC_RATIO x the centre's (or HYDROSTATIC_FLOOR), or whose untouched fields differ from the centre's."""
     from netCDF4 import Dataset
     from .init_balance import cold_pressure
 
@@ -860,9 +923,12 @@ def anomaly_start(centre: Path, member: Path, mean: Path, out: Path, *, sign: in
             "vapour_removed_share_per_level": [round(float(x), 6) for x in removed.sum(axis=0) / level_vapour],
             "rule": "saturation ceiling (liquid above 0 C, ice below), reported; vapour moves by ratio, never below "
                     "zero"}
-    # Mass and pressure: every column the anomaly moves is rebuilt whole by the init's own discrete hydrostatic
-    # relation from its new potential temperature and water, anchored at the centre's top pressure plus the donors'
-    # top-pressure anomaly; a column the anomaly leaves alone keeps the centre's bytes (so scale 0 is the centre).
+    # Mass and pressure: every column the anomaly moves is rebuilt by the init's own discrete hydrostatic relation from
+    # its new potential temperature and water, anchored at the centre's top pressure plus the donors' top-pressure
+    # anomaly, and what that changes against the centre rebuilt the same way is added to the centre.  THE BREAKAGE THE
+    # DIFFERENCE PREVENTS (starts mixed of two sources, 23 Dec 2026): the centre itself is not exactly at rest, and
+    # rebuilt whole both members of a pair lost that small part and stood 2.1 hPa off the centre, the same way.  A column
+    # the anomaly leaves alone keeps the centre's bytes (so scale 0 is the centre).
     moved = np.any(anomalies.get("theta", 0.0) != 0.0, axis=-1) | np.any(qv != centre_state["qv"], axis=-1)         | (top_delta != 0.0)
     moved = np.broadcast_to(moved, (centre_state["theta"].shape[0],)).copy()
     common = dict(condensate=cond, zz=base["zz"], rho_base=base["rho_base"], theta_base=base["theta_base"],
@@ -875,11 +941,12 @@ def anomaly_start(centre: Path, member: Path, mean: Path, out: Path, *, sign: in
         index = np.flatnonzero(moved)
         sub = {k: (v[index] if isinstance(v, np.ndarray) and v.ndim == 2 else v) for k, v in common.items()}
         rho_m, p_m, ps_m = balanced_columns(theta=theta[index], qv=qv[index], p_top=(top_c + top_delta)[index], **sub)
-        rho[index], pressure[index] = rho_m, p_m
-        surface = (index, ps_m)
         # How closely the rebuild reproduces the centre itself (its balanced columns: the producer's own relation).
-        rho_c, _, _ = balanced_columns(theta=centre_state["theta"][index], qv=centre_state["qv"][index],
+        rho_c, p_c, ps_c = balanced_columns(theta=centre_state["theta"][index], qv=centre_state["qv"][index],
                                        p_top=top_c[index], **sub)
+        rho[index] = centre_state["rho"][index] + (rho_m - rho_c)
+        pressure[index] = centre_state["pressure"][index] + (p_m - p_c)
+        surface = (index, ps_m - ps_c)
         relative = np.max(np.abs(rho_c - centre_state["rho"][index]) / centre_state["rho"][index], axis=1)
         rebuild_check = {"centre_columns_rebuilt_within_1e-5": float(np.mean(relative <= 1e-5)),
                          "centre_rebuild_median_relative": float(np.median(relative)),
@@ -909,7 +976,7 @@ def anomaly_start(centre: Path, member: Path, mean: Path, out: Path, *, sign: in
             _write(target, "theta", theta)
             _write(target, "qv", qv)
             if surface is not None:
-                index, ps_m = surface
+                index, ps_change = surface
                 _write(target, "rho", rho)
                 _write(target, "pressure", pressure)
                 if "pressure_p" in target.variables:
@@ -919,11 +986,10 @@ def anomaly_start(centre: Path, member: Path, mean: Path, out: Path, *, sign: in
                 if "surface_pressure" in target.variables:
                     values = _read(target, "surface_pressure").astype(np.float64)
                     receipt["surface_pressure_rebuilt_vs_donor"] = {
-                        "rebuilt_minus_centre_max_abs_pa": float(np.max(np.abs(ps_m - values[index]))),
+                        "rebuilt_minus_centre_max_abs_pa": float(np.max(np.abs(ps_change))),
                         "donor_anomaly_max_abs_pa": float(np.max(np.abs(donor_sfc_capped))),
-                        "rms_difference_pa": float(np.sqrt(np.mean((ps_m - values[index]
-                                                                     - donor_sfc_capped[index]) ** 2)))}
-                    values[index] = ps_m
+                        "rms_difference_pa": float(np.sqrt(np.mean((ps_change - donor_sfc_capped[index]) ** 2)))}
+                    values[index] += ps_change
                     _write(target, "surface_pressure", values)
             target.setncattr("roster_perturbation", json.dumps(
                 {"kind": "anomaly", "sign": int(sign), "scale": float(scale), "member": str(member),
@@ -958,12 +1024,13 @@ def start_checks(centre: Path, start: Path, *, touched: Iterable[str] = ()) -> d
                         fzm=d["fzm"][:], fzp=d["fzp"][:], rdzu=d["rdzu"][:])
         centre_residual = float(np.max(hydrostatic_residual(**state(c))))
         start_residual = float(np.max(hydrostatic_residual(**state(s))))
+        limit = max(HYDROSTATIC_RATIO * centre_residual, HYDROSTATIC_FLOOR)
         out["hydrostatic"] = {"centre_max_residual": centre_residual, "start_max_residual": start_residual,
                               "ratio": start_residual / centre_residual if centre_residual > 0 else None,
-                              "limit": HYDROSTATIC_RATIO}
-        if start_residual > HYDROSTATIC_RATIO * centre_residual:
-            out["refusals"].append(f"hydrostatic residual {start_residual:.4g} is past {HYDROSTATIC_RATIO} x the "
-                                   f"centre's {centre_residual:.4g}")
+                              "limit": HYDROSTATIC_RATIO, "floor": HYDROSTATIC_FLOOR, "limit_pa_per_m": limit}
+        if start_residual > limit:
+            out["refusals"].append(f"hydrostatic residual {start_residual:.4g} Pa/m is past {limit:.4g}, the larger of "
+                                   f"{HYDROSTATIC_RATIO} x the centre's {centre_residual:.4g} and {HYDROSTATIC_FLOOR}")
         differ = []
         for name in UNTOUCHED:
             if name in touched or name not in c.variables:
@@ -1077,120 +1144,6 @@ def same_start(centre: Path, start: Path) -> dict[str, Any]:
     return {"variables": None, "differ": differ}
 
 
-# ---------------------------------------------------------------------------------------------------------------------
-# the pool: a member's fields on the roster lattice, masked outside the 3 km core
-# ---------------------------------------------------------------------------------------------------------------------
-#: The planes the pool keeps per hour (the headline collector's 2-D inputs, ensemble_products.MEMBER_FRAME_FIELDS
-#: and gusts).  A new pooled field is a name here.
-POOL_FIELDS = ("REFD_MAX", "REFC", "RAINNC", "RAINC", "RAINSH", "UP_HELI_MAX", "UP_HELI_MAX01", "UP_HELI_MAX02",
-               "UP_HELI_MAX03", "T2", "Q2", "PSFC", "U10", "V10", "GUST", "WIND_GUST")
-
-
-def core_mask(latitude, longitude, centre: Sequence[float], radius_km: float) -> np.ndarray:
-    """True where a lattice point lies inside the zoom core (great-circle distance from its centre)."""
-    lat0, lon0 = (math.radians(float(v)) for v in centre)
-    lat = np.radians(np.asarray(latitude, dtype=np.float64))
-    lon = np.radians(np.asarray(longitude, dtype=np.float64))
-    cosine = np.sin(lat0) * np.sin(lat) + np.cos(lat0) * np.cos(lat) * np.cos(lon - lon0)
-    distance = 6371.229 * np.arccos(np.clip(cosine, -1.0, 1.0))
-    return distance <= float(radius_km)
-
-
-def write_pool_frame(path: Path, fields: Mapping[str, Any], latitude, longitude, valid: str, inside) -> Path:
-    """One hour of a member on the lattice: the POOL_FIELDS planes, NaN outside the core, with XLAT/XLONG and the
-    core mask (``HEX_CORE``, 1 inside), on (Time, south_north, west_east) as a WRF history names them."""
-    from woof.io.classic_product import ClassicProduct
-
-    pending = path.with_name(path.name + ".pending")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with ClassicProduct(pending) as writer:
-        writer.createDimension("Time", 1)
-        writer.createDimension("south_north", latitude.shape[0])
-        writer.createDimension("west_east", latitude.shape[1])
-        writer.setncattr("valid_time", valid)
-        writer.setncattr("pool", POOL_SCHEMA)
-        dims = ("Time", "south_north", "west_east")
-        writer.createVariable("XLAT", "float32", dims)[:] = np.asarray(latitude, np.float32)[None]
-        writer.createVariable("XLONG", "float32", dims)[:] = np.asarray(longitude, np.float32)[None]
-        writer.createVariable("HEX_CORE", "float32", dims)[:] = np.asarray(inside, np.float32)[None]
-        for name in POOL_FIELDS:
-            values = fields.get(name)
-            if values is not None and np.shape(values) == np.shape(latitude):
-                plane = np.where(inside, np.asarray(values, np.float32), np.float32(np.nan))
-                writer.createVariable(name, "float32", dims)[:] = plane[None]
-    pending.replace(path)
-    return path
-
-
-def export_pool(doc: Mapping[str, Any], member: Mapping[str, Any], grid: Path, out: Path, *,
-                convert_exe: str | None = None, jobs: int = 4) -> dict[str, Any]:
-    """Each hour of ``member`` from the roster's cycle on: converted by the products door's own remap onto the roster
-    lattice (:func:`window`), masked outside the core, kept as ``out/frame_d01_<valid>.nc``; returns the pool record."""
-    from . import products_door as door
-    from . import render_door
-    from .ensemble_products import FIELD_SET, frame_time, read_frame
-
-    lattice = window(doc)
-    if lattice is None:
-        raise RosterRefusal("the roster names no regional.domain; the pool's lattice is its box")
-    forecast = Path(member["forecast"])
-    histories = door.discover_histories(forecast)
-    issued = _dt.datetime.strptime(str(doc["cycle"]), "%Y-%m-%dT%H")
-    wanted = []
-    for path in histories:
-        stamp = door.frame_stamp(path)
-        if stamp and _dt.datetime.strptime(stamp[:19].replace("T", "_"), "%Y-%m-%d_%H:%M:%S") >= issued:
-            wanted.append(Path(path))
-    if not wanted:
-        raise RosterRefusal(f"member {member['key']}: no frame at or after the roster's cycle in {forecast}")
-    scratch = out.with_name(out.name + ".convert-scratch")
-    shutil.rmtree(scratch, ignore_errors=True)
-    convert = render_door.resolve_convert_exe(convert_exe)
-    render_door.convert_frames(convert, histories=wanted, mesh=Path(grid), scratch=scratch, window=lattice,
-                               field_set=FIELD_SET, simulation_start=str(member["start_time"]), nc_format="cdf5",
-                               init=Path(member["init"]) if member.get("init") else None, remap="product",
-                               jobs=jobs, explicit_jobs=True)
-    frames = []
-    centre = (float(doc["place"]["lat"]), float(doc["place"]["lon"]))
-    radius = float(doc["hex"]["coreRadiusKm"])
-    mask = None
-    for path in sorted((scratch / "frames").glob("wrfout*")):
-        stamp = frame_time(path)
-        fields, latitude, longitude = read_frame(path)
-        if mask is None:
-            mask = core_mask(latitude, longitude, centre, radius)
-        frames.append(str(write_pool_frame(out / f"frame_d01_{stamp.replace(':', '_')}.nc", fields, latitude,
-                                           longitude, stamp, mask)))
-        path.unlink()
-    shutil.rmtree(scratch, ignore_errors=True)
-    record = {"schema": POOL_SCHEMA, "member": member["key"], "engine": ENGINE, "lattice": lattice,
-              "core": {"lat": centre[0], "lon": centre[1], "radius_km": radius,
-                       "points_inside": int(np.count_nonzero(mask)) if mask is not None else 0,
-                       "points": int(mask.size) if mask is not None else 0},
-              "fields": list(POOL_FIELDS), "frames": [Path(f).name for f in frames],
-              "start_time": member["start_time"], "roster_cycle": doc["cycle"],
-              "hours_from_roster_cycle": len(frames) - 1}
-    (out / "pool.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    return record
-
-
-def member_record(doc: Mapping[str, Any], member: Mapping[str, Any]) -> dict[str, Any]:
-    """``members/<id>/roster-member.json``: the row, its resolved start words, its perturbation receipt, its
-    stochastic identity, its hours and its outcome."""
-    return {"schema": MEMBER_SCHEMA, "roster": doc.get("roster"), "cycle": doc.get("cycle"), "engine": ENGINE,
-            "row": member.get("roster_row"), "key": member.get("key"),
-            "start": {"words": member.get("start_words"), "source": member.get("row"),
-                      "source_cycle": member.get("source_cycle"), "lead_hours": member.get("lead_hours"),
-                      "valid_time": member.get("valid_time"), "outside": member.get("outside"),
-                      "init": member.get("init"), "input": member.get("input")},
-            "perturbation": member.get("perturbation"), "perturbation_receipt": member.get("perturbation_receipt"),
-            "stochastic": member.get("roster_stochastic"), "hours": member.get("hours"),
-            "history_from_minutes": member.get("history_from_minutes"), "keep_for_lag": member.get("keep_for_lag"),
-            "forecast": member.get("forecast"), "pool": member.get("pool"),
-            "outcome": member.get("outcome") or ("refused" if member.get("refused") else None),
-            "refused": member.get("refused"), "hour_48_written": member.get("hour_48_written")}
-
-
 __all__ = ["ROSTER_SCHEMA", "FEATURE", "RosterRefusal", "load", "check", "hex_rows", "apply_to_arguments", "plan_rows",
-           "anomaly_start", "lower_boundary_start", "pair_check", "mean_intermediate", "export_pool", "window",
+           "anomaly_start", "lower_boundary_start", "pair_check", "mean_intermediate", "mesh_kind", "core_mask",
            "member_record", "balanced_columns", "hydrostatic_residual"]

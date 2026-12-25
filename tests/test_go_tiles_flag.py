@@ -111,12 +111,40 @@ def test_a_prepared_launch_leaves_the_config_alone(tmp_path):
         config, {"experiment": {}})
 
 
-def test_a_case_data_launch_is_told_where_tiles_goes(tmp_path):
-    config = tmp_path / "case.toml"
-    args = SimpleNamespace(tiles="auto", prepared_root=None, restart=None,
-                           outdir=None)
-    with pytest.raises(go_cli.GoRefusal, match=r"\[case_data\]"):
-        go_cli._at_flag_tiles(args, config, {"case_data": {}})
+def _own_files(tmp_path):
+    """A configuration that names its own input files, as the wizard writes for ERA5."""
+    import tomllib
+
+    config = tmp_path / "era5.toml"
+    config.write_text(
+        '[experiment]\nname = "a"\n\n[case_data]\nforcing = ["data/combined.nc"]\n'
+        'vtable = "Vtable.ERA5_CDO"\nwps_namelist = "era5.namelist.wps"\n'
+        'geog_root = "WPS_GEOG"\noutput_title = "a"\n\n[[domain]]\ngrid_id = 1\n',
+        encoding="utf-8")
+    return config, tomllib.loads(config.read_text(encoding="utf-8"))
+
+
+def test_a_config_with_its_own_files_takes_tiles_too(tmp_path):
+    """It was refused: the copy could not carry its input paths."""
+    config, payload = _own_files(tmp_path)
+    args = SimpleNamespace(tiles="on", prepared_root=None, restart=None,
+                           outdir=tmp_path / "out")
+    out, restated = go_cli._at_flag_tiles(args, config, payload)
+    assert out == tmp_path / "out" / "tiles" / "on" / config.name
+    assert restated["tiles"] == {"mode": "on"}
+    here = tmp_path.resolve()
+    assert restated["case_data"]["forcing"] == [str(here / "data" / "combined.nc")]
+    assert restated["case_data"]["wps_namelist"] == str(here / "era5.namelist.wps")
+
+
+def test_a_config_with_its_own_files_streams_when_the_card_cannot_hold_it(tmp_path, capsys):
+    """The same domain from GFS streamed; from ERA5 it was refused."""
+    config, payload = _own_files(tmp_path)
+    args = SimpleNamespace(tiles=None, prepared_root=None, restart=None,
+                           devices=None, outdir=tmp_path / "out", config=config)
+    out, restated = go_cli._streams_instead(args, _resident_refusal(), config, payload)
+    assert restated["tiles"] == {"mode": "auto"} and out == args.config
+    assert "streams" in capsys.readouterr().out
 
 
 def test_a_fetching_launch_runs_a_restated_copy(tmp_path):

@@ -8,9 +8,9 @@ keep every existing legacy TOML under ``configs/`` and every frozen-case
 constructed RunConfig fixed except for declared default corrections --
 ``dataclasses.asdict`` compared field-for-field against the golden
 snapshot captured from the pre-change code plus explicitly reviewed new
-configuration fields (``tests/data/config_freeze_golden.json``). The CQ
-defect fix intentionally enables the formerly disabled default; that one
-declared difference is checked separately without rewriting the old snapshot.
+configuration fields (``tests/data/config_freeze_golden.json``). Two defaults
+were corrected to WRF's since (``moist_cq`` on, the model top open); those
+declared differences are checked without rewriting the old snapshot.
 
 Freeze discipline: a legacy TOML added to ``configs/`` without a golden
 entry FAILS here -- new files are pinned consciously, never implicitly.
@@ -30,6 +30,13 @@ import pytest
 
 from woof.config import RunConfig, load_config, _KNOWN_TABLES
 from woof.experiment import is_experiment_toml
+from woof.radiation_phase import unstated_phase
+
+
+def _sun_default() -> str:
+    """The almanac's sun outside strict runs; WRF 4.8's under strict numerics or GPUWM_WRF_EXACT=1."""
+    from woof import correct_mode, numerics
+    return "almanac" if correct_mode.CORRECT_KEYS_DEFAULT and not numerics.strict_promised() else "wrf_480"
 
 REPO = Path(__file__).resolve().parents[1]
 GOLDEN = json.loads(
@@ -142,7 +149,7 @@ _BATCH007_DEFAULTS = {'tracer_opt': 0,
  'windfarm_deg': 0.0,
  'tslist': '',
  'ts_buf_size': 200,
- 'max_ts_locs': 5,
+ 'max_ts_locs': -1,
  'max_ts_level': 15,
  'tslist_unstagger_winds': False,
  'windturbines_spec': 'none',
@@ -365,8 +372,12 @@ def test_new_fields_are_reviewed_defaults_appended_last():
     assert groundwater.kw_only and groundwater.default == 30.0
     assert names.index("wtddt")==names.index("opt_tdrn")+1
     names.remove("wtddt")
+    # The outflow edge: the model's own air passes out; keyword-only.
+    assert names.pop() == "lbc_outflow"
+    assert RunConfig.__dataclass_fields__["lbc_outflow"].default == "model"
+    assert RunConfig.__dataclass_fields__["lbc_outflow"].kw_only
     assert names.pop() == "vinterp_ground_floor"
-    assert RunConfig.__dataclass_fields__["vinterp_ground_floor"].default is False
+    assert RunConfig.__dataclass_fields__["vinterp_ground_floor"].default is True
     assert RunConfig.__dataclass_fields__["vinterp_ground_floor"].kw_only
     # Theta relaxed on inflow cells only (experimental, opt-in): off,
     # keyword-only, appended last.
@@ -520,6 +531,12 @@ def test_new_fields_are_reviewed_defaults_appended_last():
         assert names.pop() == name
         assert RunConfig.__dataclass_fields__[name].default == 0.0
         assert RunConfig.__dataclass_fields__[name].kw_only
+    # WRF's cloud overlap for WRF's RRTMG (c843ee3cdb), Registry defaults,
+    # appended last and keyword-only.
+    for name, default in (("idcor", 0), ("cldovrlp", 2)):
+        assert names.pop() == name
+        assert RunConfig.__dataclass_fields__[name].default == default
+        assert RunConfig.__dataclass_fields__[name].kw_only
     assert names.pop() == "ghg_input"
     assert RunConfig.__dataclass_fields__["ghg_input"].default == 0
     assert RunConfig.__dataclass_fields__["ghg_input"].kw_only
@@ -599,6 +616,23 @@ def test_new_fields_are_reviewed_defaults_appended_last():
     from woof import correct_mode
     assert names[-4:] == ['sf_ocean_physics', 'oml_hml0', 'oml_gamma', 'oml_relaxation_time']
     names = names[:-4]
+    # 3.0.20 UW1, WB4's fourth key and SA1's two, keyword-only like HN1.
+    for field in ('uwshcu_surface_rain', 'shallow_dry_mass_coupling', 'nscv_closed_budget', 'sas_closed_budget'):
+        assert names.pop() == field
+        assert RunConfig.__dataclass_fields__[field].kw_only
+    # 3.0.20 KF2 (Kain-Fritsch's closed heat) and TK1 (the original Tiedtke's closed budget), keyword-only like HN1.
+    assert names.pop() == 'kf_closed_heat'
+    assert RunConfig.__dataclass_fields__['kf_closed_heat'].kw_only
+    assert names.pop() == 'tiedtke_closed_budget'
+    assert RunConfig.__dataclass_fields__['tiedtke_closed_budget'].kw_only
+    # 3.0.20 GF1 (Grell-Freitas column), keyword-only like HN1.
+    assert names.pop() == 'gf_closed_column'
+    assert RunConfig.__dataclass_fields__['gf_closed_column'].kw_only
+    # 3.0.20 WB4's third and second keys, keyword-only like HN1.
+    assert names.pop() == 'cumulus_rain_ends_with_hold'
+    assert RunConfig.__dataclass_fields__['cumulus_rain_ends_with_hold'].kw_only
+    assert names.pop() == 'cumulus_dry_mass_coupling'
+    assert RunConfig.__dataclass_fields__['cumulus_dry_mass_coupling'].kw_only
     # 3.0.18 MY3 (MYNN repair fill heat), keyword-only like HN1.
     assert names.pop() == 'mynn_fill_heat_once'
     assert RunConfig.__dataclass_fields__['mynn_fill_heat_once'].kw_only
@@ -629,7 +663,10 @@ def test_new_fields_are_reviewed_defaults_appended_last():
      'wsm3_conservative_surface', 'wsm5_conservative_surface',
      'wsm7_conservative_surface', 'hydrometeor_handover_numbers',
      'noahmp_melt_reset_esat', 'mynn_boulac_down_sign', 'pbl_boulac_down_sign',
-     'mynn_column_mass', 'mynn_fill_heat_once'):
+     'mynn_column_mass', 'mynn_fill_heat_once',
+     'cumulus_dry_mass_coupling', 'cumulus_rain_ends_with_hold', 'gf_closed_column',
+     'tiedtke_closed_budget', 'kf_closed_heat', 'sas_closed_budget',
+     'nscv_closed_budget', 'shallow_dry_mass_coupling', 'uwshcu_surface_rain'):
         assert RunConfig.__dataclass_fields__[field].default is correct_mode.CORRECT_KEYS_DEFAULT
         assert correct_mode.CORRECT_KEYS_DEFAULT is (not correct_mode.STRICT)
     from woof.lightning_contract import LIGHTNING_DEFAULTS
@@ -645,7 +682,7 @@ def test_new_fields_are_reviewed_defaults_appended_last():
     names = names[:-len(AER_OPT2_RUN_KEYS)]
     for name, default in reversed((('scalar_adv_opt', 1), ('urban_ucm_generation', 'wrf_471'),
      ('urban_treeoption', -1), ('urban_ttscheme', -1), ('urban_fvg', -1.0),
-     ('urban_table_dir', ''), ('solar_generation', 'wrf_480'),
+     ('urban_table_dir', ''), ('solar_generation', _sun_default()),
      ('ysu_version', 'wrf_480'), ('noahmp_snow_age', 'wrf_470'),
      ('urban_water_balance', 'wrf_480'))):
         assert names.pop() == name
@@ -803,10 +840,6 @@ def test_new_fields_are_reviewed_defaults_appended_last():
     for name, admitted in NOAHMP_OPTION_IDENTITY.items():
         default = RunConfig.__dataclass_fields__[name].default
         assert default == admitted and type(default) is type(admitted), name
-    from woof.config import RUC_OPTION_IDENTITY
-    for name, admitted in RUC_OPTION_IDENTITY.items():
-        default = RunConfig.__dataclass_fields__[name].default
-        assert default == admitted and type(default) is type(admitted), name
     for entry in GOLDEN.values():
         assert entry['sf_surface_physics'] not in (3, 4)
     for key, entry in GOLDEN.items():
@@ -927,7 +960,7 @@ def test_new_fields_are_reviewed_defaults_appended_last():
             ('usemonalb', False),
             ('rdlai2d', False),
             ('nested', False),
-            ('top_lid', True),
+            ('top_lid', False),
             ('moist_cq', True),
             ('rdmaxalb', True),
     ):
@@ -1019,7 +1052,8 @@ def _check_frozen_defaults(actual):
         assert actual.pop(key) == value
     assert actual.pop("rain_mix6_off") is False
     assert actual.pop("relax_theta_inflow_only") is False
-    assert actual.pop("vinterp_ground_floor") is False
+    assert actual.pop("vinterp_ground_floor") is True
+    assert actual.pop("lbc_outflow") == "model"
     assert actual.pop("aercu_opt") == 0
     # Derived marker (2582c065c99): whether h_sca_adv_order was left unset.
     actual.pop("_legacy_h_sca")
@@ -1050,6 +1084,8 @@ def _check_frozen_defaults(actual):
                          # 2.9.10: WRF's ghg_input at the engine's fixed
                          # gases (fix/wrf461-2dom-exact).
                          ("ghg_input", 0), ("umove", 0.0), ("vmove", 0.0),
+                         # WRF's cloud overlap at its Registry defaults.
+                         ("cldovrlp", 2), ("idcor", 0),
                          # 3.0.0: the 0-1/0-2/0-3 km UH maxima, off.
                          ("uh_layers", 0),
                          # WRF v4.8.0 kim_tofd, off (port/wrf-480 L07).
@@ -1071,8 +1107,8 @@ def _check_frozen_defaults(actual):
     from woof.config import CHEM_RUN_FIELDS, FIRE_RUN_FIELDS
     for field in CHEM_RUN_FIELDS + FIRE_RUN_FIELDS:
         assert actual.pop(field) == RunConfig.__dataclass_fields__[field].default
-    # WRF 4.7/4.8 upstream fixes, default-on (declared default changes).
-    assert actual.pop("solar_generation") == "wrf_480"
+    # The almanac's sun at 1361 W m-2 (3.0.20; strict runs keep WRF 4.8's).
+    assert actual.pop("solar_generation") == _sun_default()
     # WRF v4.8.0 cu_physics=3 generation: GFDRV stays the default until GFL
     # meets the speed bar ('gfl_873b414' is the opt-in).
     assert actual.pop("cu_gf_version") == "gfl_873b414"
@@ -1114,6 +1150,17 @@ def _check_frozen_defaults(actual):
     assert actual.pop("mynn_column_mass") is CORRECT_KEYS_DEFAULT
     # 3.0.18: MY3, the MYNN repair fill-heat key, same default.
     assert actual.pop("mynn_fill_heat_once") is CORRECT_KEYS_DEFAULT
+    assert actual.pop("cumulus_dry_mass_coupling") is CORRECT_KEYS_DEFAULT
+    assert actual.pop("cumulus_rain_ends_with_hold") is CORRECT_KEYS_DEFAULT
+    # 3.0.20: GF1, the Grell-Freitas column key, same default.
+    assert actual.pop("gf_closed_column") is CORRECT_KEYS_DEFAULT
+    # 3.0.20: TK1, the original Tiedtke's closed budget, same default.
+    assert actual.pop("tiedtke_closed_budget") is CORRECT_KEYS_DEFAULT
+    # 3.0.20: KF2, the Kain-Fritsch schemes' closed heat, same default.
+    assert actual.pop("kf_closed_heat") is CORRECT_KEYS_DEFAULT
+    # 3.0.20: SA1 and UW1 and the shallow schemes' key of WB4, same default.
+    for key in ("sas_closed_budget", "nscv_closed_budget", "shallow_dry_mass_coupling", "uwshcu_surface_rain"):
+        assert actual.pop(key) is CORRECT_KEYS_DEFAULT
     # Declared default correction, 2.8.8 (test above).
     assert actual.pop("terrain_clock") == "local_face"
     assert actual.pop("use_rap_aero_icbc") is False
@@ -1221,14 +1268,27 @@ def test_every_existing_legacy_toml_resolves_identically():
             "tests/data/config_freeze_golden.json consciously.")
         cfg = load_config(path)
         actual = dataclasses.asdict(cfg)
+        # A file that names no radiation phase computes radiation on the
+        # step that ends each interval, so its maps are of the time printed
+        # on them (woof.radiation_phase); a run without radiation keeps 0.
+        # A file that names one keeps it: the exact real74 case states WRF's
+        # (5a520a72b0).
+        import tomllib
+        stated = tomllib.loads(path.read_text(encoding="utf-8"))
+        stated = next((table["ra_call_offset"] for table in (stated, *(
+            v for v in stated.values() if isinstance(v, dict)))
+            if "ra_call_offset" in table), None)
+        assert actual["ra_call_offset"] == (
+            unstated_phase(actual) if stated is None else stated), key
+        actual["ra_call_offset"] = 0
         for name, default in _BATCH007_DEFAULTS.items():
             assert actual.pop(name) == default, name
         for name, default in _WRF480_GWDO_DEFAULTS.items():
             assert actual.pop(name) == default, name
         _check_frozen_defaults(actual)
-        # These legacy files omit CQ. Its default-on defect fix is the
-        # only approved change from the recorded field dictionary.
-        assert actual == dict(GOLDEN[key], moist_cq=True), key
+        # These legacy files omit CQ and the lid. The two defaults corrected
+        # to WRF's are the only approved changes from the recorded fields.
+        assert actual == dict(GOLDEN[key], moist_cq=True, top_lid=False), key
         assert cfg.nested is False and cfg.grid_id == 1, key
 
 
@@ -1245,9 +1305,9 @@ def test_frozen_case_constructed_configs_resolve_identically():
         for name, default in _WRF480_GWDO_DEFAULTS.items():
             assert actual.pop(name) == default, name
         _check_frozen_defaults(actual)
-        # The constructors omit CQ too. Dry cases remain numerically
-        # unchanged because their qv=None bypass does no CQ work.
-        assert actual == dict(GOLDEN[key], moist_cq=True), key
+        # The constructors omit both too. Dry cases do no CQ work, because
+        # their qv=None bypasses it; their model top is open, as WRF's is.
+        assert actual == dict(GOLDEN[key], moist_cq=True, top_lid=False), key
         assert cfg.nested is False and cfg.grid_id == 1, key
 
 

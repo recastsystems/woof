@@ -477,3 +477,23 @@ def test_a_wheel_still_binds_its_record_and_pays_for_no_git_subprocess(
     identity = provenance(tmp_path)
     assert identity["identity_source"] == "installed-wheel-record"
     assert identity["installed_editable"] is None
+
+
+def test_the_wheel_identity_does_not_depend_on_its_install_folder(monkeypatch):
+    """A launch script begins with its environment's Python and pip's notes
+    name the wheel's folder, so their RECORD digests differ between two
+    installs of the same wheel; a checkpoint taken in one environment was
+    refused in another of the same version ("runtime_source_identity")."""
+
+    def identity(script, note, code="AAAA"):
+        rows = (("woof/__init__.py", code), ("../../../bin/gpuwm", script),
+                ("gpuwm-9.9.9.dist-info/direct_url.json", note),
+                ("gpuwm-9.9.9.dist-info/INSTALLER", note))
+        monkeypatch.setattr("woof.runtime_manifest.installed_distribution",
+                            lambda *_a, **_k: _StubDistribution(rows))
+        return wheel_record_identity()
+
+    first = identity("BBBB", "CCCC")
+    assert first["record_file_count"] == 1
+    assert identity("DDDD", "EEEE") == first
+    assert identity("BBBB", "CCCC", code="FFFF") != first

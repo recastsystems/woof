@@ -45,15 +45,19 @@ def _run(args):
         return 1
 
 
+REQUEST_HELP = "the products request JSON: saved history, hydrofabric and products to draw"
+
+
 def register_cli(commands):
-    parser = commands.add_parser("products", help="render NextGen gauge and flood products")
-    parser.add_argument("--request", type=Path, required=True)
+    parser = commands.add_parser("products", help="render NextGen gauge and flood products from saved history "
+                                                  "(the request schema is docs/nextgen-products.md)")
+    parser.add_argument("--request", type=Path, required=True, help=REQUEST_HELP)
     parser.set_defaults(func=_run)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Render NextGen products through Rust")
-    parser.add_argument("--request", type=Path, required=True)
+    parser.add_argument("--request", type=Path, required=True, help=REQUEST_HELP)
     return _run(parser.parse_args(argv))
 
 

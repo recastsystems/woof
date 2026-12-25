@@ -29,7 +29,9 @@ def test_every_les_case_is_inside_the_les_suite(name):
 
 
 @pytest.mark.parametrize("option, value", [("bl_pbl_physics", 1), ("diff_opt", 1), ("mp_physics", 6),
-                                           ("isfflx", 1), ("specified", True), ("cu_physics", 1)])
+                                           ("isfflx", 1), ("specified", True), ("cu_physics", 1),
+                                           ("scalar_adv_opt", 4), ("momentum_adv_opt", 3), ("h_mom_adv_order", 3),
+                                           ("h_sca_adv_order", 3)])
 def test_an_option_outside_the_les_suite_is_refused_by_name(option, value):
     with pytest.raises(RefusedOption, match=option):
         les.check_les_config(dataclasses.replace(_cfg(), **{option: value}))

@@ -31,7 +31,7 @@ usage: rw_mpas_convert --history FILE... --mesh FILE --out-dir DIR
                        [--window focus|global|global-mesh|mesh|composite|region:...|region-latlon:...|latlon:...|lambert:...]
                        [--terrain-authority FIXED_CF_FRAME]
                        [--compose SOURCES.json] [--compose-base-only]
-                       [--field-set full|surface|record]
+                       [--field-set full|surface|record|grib2|grib2-surface]
                        [--simulation-start YYYY-MM-DD_HH:MM:SS]
                        [--prefix NAME] [--format cdf2|cdf5] [--clobber]
                        [--json FILE] [--model-label NAME] [--grid-label TEXT]
@@ -137,10 +137,16 @@ stdout's BOUNDARY_ZONE line and the receipt's boundary_zone say how many
 points that hid.  A mesh without bdyMaskCell (every global mesh) is
 unchanged.
 
+--field-set surface keeps what the surface maps read: the 2-D fields and, of
+the columns, pressure, temperature, humidity, heights, winds, echo, cloud water
+and ice, and rain, snow and graupel (QRAIN QSNOW QGRAUP: visibility and
+precipitation type).  full (the default) adds the number concentrations.
+
 --remap product (single-source only) carries each field the way its quantity
 needs: linear (barycentric on the mesh's own Delaunay triangles) for state,
-first-order area-conservative for accumulated precipitation, nearest cell for
-categories and soil.  Each frame records the method per variable
+first-order area-conservative for accumulated precipitation, the nearest
+cell's own value for categories, soil and the peaks of storms (echo, updraft
+helicity, hail).  Each frame records the method per variable
 (MPAS_RESAMPLE) and the remap digest; stdout adds REMAP and per-frame BUDGET
 lines comparing the window integral of RAINC+RAINNC with the mesh's own.
 --remap nearest (the default) is the frozen nearest-cell map.

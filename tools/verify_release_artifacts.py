@@ -69,15 +69,11 @@ PYPI_FILE_CAP_BYTES_BINARY = PYPI_FILE_CAP_BYTES
 #: that distribution.
 PYPI_FILE_DECIMAL_LINE_BYTES = 100_000_000
 
-#: How a platform-tagged wheel is told from the universal one.  The
-#: universal wheel is the only artifact PyPI receives today.
+#: How a platform-tagged wheel is told from the universal one.
 _UNIVERSAL_WHEEL_TAG = "-py3-none-any.whl"
 
 #: A NetCDF member's attribute text, as strings(1) would print it.
 _PRINTABLE_RUN = re.compile(rb"[\x20-\x7e]{6,}")
-
-#: Where the staged Rust artifacts live inside a distribution.
-_STAGED_MEMBER_PREFIX = "woof/libexec/bridges/"
 
 
 def _size_record(path: Path, *, published: bool) -> dict:
@@ -149,10 +145,9 @@ def _warn_past_decimal_line(records: list[dict]) -> None:
 def _sibling_distributions(directory: Path, published: set[str]) -> list[Path]:
     """Distribution files in ``directory`` that are not the published pair.
 
-    A platform wheel is built beside the pure one often enough that the
-    cut should say what it measured rather than ignore it: at this tip
-    the platform pair does not fit under the cap, and a receipt that
-    only ever mentions the universal wheel makes that invisible.
+    A recast-woof-rda wheel is built beside the engine's often enough that
+    the cut should say what it measured rather than ignore it: a receipt
+    that only ever mentions the engine wheel makes its size invisible.
     """
 
     if not directory.is_dir():
@@ -272,6 +267,16 @@ def probe_library_abi(path, artifact, *, loader=ctypes.CDLL) -> dict:
         raise SystemExit(
             f"{path}: {artifact.name} answers {symbol}() with "
             f"{answered}, not the {expected} this release speaks")
+    if artifact.name == "static_fields" and loader is ctypes.CDLL:
+        # A library built before an entry point was added answers the same ABI (3.0.20 rehearsal: a 3-1 km HRRR nest
+        # stopped for gpuwm_static_source_cells_f32), so every name the Python side binds is asked for too.
+        from woof.static import rust_bridge
+
+        missing = rust_bridge.missing_entry_points(library)
+        if missing:
+            raise SystemExit(
+                f"{path}: static_fields lacks {len(missing)} entry point(s) this woof binds "
+                f"({', '.join(missing[:6])}); it was built before this release's tree")
     return {
         "artifact": artifact.name,
         "filename": Path(path).name,
@@ -295,6 +300,10 @@ DRY_RUN_SKIPS = (
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--wheel", type=Path, required=True)
+    parser.add_argument(
+        "--native-wheel", type=Path, action="append", default=[],
+        help="a recast-woof-rda wheel published with the engine wheel; held to "
+             "the same per-file cap and private-machine rule")
     parser.add_argument("--sdist", type=Path, required=True)
     parser.add_argument("--pins", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
@@ -311,9 +320,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--dist-dir", type=Path, default=None,
         help="directory the distributions were built into (default: the "
              "wheel's own directory).  Every distribution file in it is "
-             "measured against PyPI's per-file cap, so a platform pair "
-             "built beside the published pair is reported rather than "
-             "silently ignored")
+             "measured against PyPI's per-file cap, so a file nobody named "
+             "here is reported rather than silently ignored")
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument(
         "--dry-run", action="store_true",
@@ -336,6 +344,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     wheel = args.wheel.resolve(strict=True)
+    natives = [path.resolve(strict=True) for path in args.native_wheel]
     sdist = args.sdist.resolve(strict=True)
     pins_path = args.pins.resolve(strict=True)
     manifest_path = args.manifest.resolve(strict=True)
@@ -350,14 +359,16 @@ def main(argv: list[str] | None = None) -> int:
     # Size before content: a file PyPI will reject is a cut that dies
     # after the tag is public, and it costs nothing to know first.
     distributions = [_size_record(wheel, published=True),
-                     _size_record(sdist, published=True)]
-    for sibling in _sibling_distributions(dist_dir,
-                                          {wheel.name, sdist.name}):
+                     _size_record(sdist, published=True),
+                     *(_size_record(path, published=True) for path in natives)]
+    for sibling in _sibling_distributions(
+            dist_dir, {wheel.name, sdist.name, *(path.name for path in natives)}):
         distributions.append(_size_record(sibling, published=False))
     _refuse_over_cap(distributions)
     _warn_past_decimal_line(distributions)
-    pinned_records_with_machine_names = _refuse_private_hosts(
-        wheel, REPO_ROOT if repo is None else repo)
+    pinned_records_with_machine_names = [
+        member for path in (wheel, *natives)
+        for member in _refuse_private_hosts(path, REPO_ROOT if repo is None else repo)]
 
     expected_pins = pins_path.read_bytes()
     pins_document = json.loads(expected_pins)
@@ -398,7 +409,7 @@ def main(argv: list[str] | None = None) -> int:
         assert rows[0][1] == f"sha256={digest}", rows[0]
         assert rows[0][2] == str(len(expected_pins)), rows[0]
 
-    # PyPI publishes the sdist too, so it must carry the identical pins.
+    # The release publishes the sdist too, so it must carry the identical pins.
     with tarfile.open(sdist, "r:gz") as archive:
         members = [
             member
@@ -637,13 +648,14 @@ def main(argv: list[str] | None = None) -> int:
             "sha256": distributions[1]["sha256"],
             "pins_bytes_exact": True,
         },
+        "native_wheels": [
+            {key: distributions[index][key] for key in ("filename", "bytes", "sha256")}
+            for index in range(2, 2 + len(natives))],
         # Every distribution file in the dist directory, published or
         # not, against PyPI's per-file cap.  Additive to v2: the two
-        # keys above still describe the published pair, and this says
-        # what else was sitting beside it -- a platform wheel built in
-        # the same tree is 108-112 MB at this tip and would be rejected
-        # at upload, which a receipt naming only the universal wheel
-        # could not show.
+        # keys above still describe the engine's pair, and this says
+        # what else was sitting beside it: the recast-woof-rda wheels
+        # published with it, and any file nobody named.
         "pypi_file_cap_bytes": PYPI_FILE_CAP_BYTES,
         "distributions": distributions,
         "pins": {

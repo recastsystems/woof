@@ -66,6 +66,23 @@ LAYER_AXIS, INTERFACE_AXIS = "nVertLevels", "nVertLevelsP1"
 #: Zonal/meridional pairs carried as one earth-Cartesian vector (moving_physics.carry_horizontal_vector).
 VECTOR_PAIRS = (("rucuten", "rvcuten"), ("rublten", "rvblten"), ("rubldiff", "rvbldiff"),
                 ("dtaux3d", "dtauy3d"), ("tend_uzonal", "tend_umerid"))
+#: Run totals of what crossed a surface per unit area: a move conserves them, so a new cell holds the area mean of
+#: the old cells it covers.  Each row names its bucket counter and the bucket size it counts (None: no bucket).
+#: THE BREAKAGE THIS PREVENTS (a 3 km region moved 2 degrees over 24 h of MRMS rain, 27 Sep 2024): with one donor cell's
+#: total copied, a coarse cell took the total of one 3 km cell inside it.  The rain of the run so far changed by 0.30 %
+#: at the move, and single cells took totals up to 148 mm off.
+ACCUMULATED = {"rainnc": ("i_rainnc", "config_bucket_rainnc"), "rainc": ("i_rainc", "config_bucket_rainc"),
+               "snownc": None, "graupelnc": None, "frainnc": None,
+               **{f"ac{band}{way}{where}{sky}": (f"i_ac{band}{way}{where}{sky}", "config_bucket_radt")
+                  for band in ("sw", "lw") for way in ("dn", "up") for where in ("t", "b") for sky in ("", "c")}}
+#: The skin and mixed-layer temperatures of open water, all measured from the cell's own SST.
+WATER_SKIN = (("sfc_input", "skintemp"), ("diag_physics", "sstsk"), ("diag_physics", "t_oml"),
+              ("diag_physics", "t_oml_initial"), ("diag_physics", "t_oml_200m_initial"))
+#: Words a part-ice cell stores as the mean of its ice and its open water, and the value the seaice drivers give the
+#: water.  The next step takes the mean apart with the cell's ice share (RRFS-MPAS mpas_atmphys_driver_seaice.F:436-442).
+ICE_MEANS = (("sfc_albedo", 0.08), ("sfc_emiss", 0.98))
+#: The land or sea-ice column of a cell in sfc_input: skin, soil or ice, and snow (start_ground).
+GROUND = ("skintemp", "tslb", "smois", "sh2o", "snow", "snowh", "snowc")
 #: Surface roles a coherent donor column keeps (moving_physics.LAND_CATEGORIES on MPAS's names).
 CATEGORY_FIELDS = ("xland", "xice", "isltyp", "ivgtyp")
 
@@ -608,6 +625,198 @@ def map_field(values, dims, weights, *, donors=None):
     return weights.intensive(values)
 
 
+def carry_totals(pools, rows, weights, configs) -> dict[str, np.ndarray]:
+    """The accumulated fields (:data:`ACCUMULATED`) of a move, as area means of the whole totals.
+
+    A bucketed total is ``count * bucket + remainder``: the two words are joined before the mean and split after it.
+    """
+    n = len(weights.source_area)
+    keys = {row["name"]: _key(row, 1) for row in rows if len(row["dimensions"]) == 1}
+    out: dict[str, np.ndarray] = {}
+    for name, bucket in ACCUMULATED.items():
+        if name not in keys:
+            continue
+        words = np.asarray(pools[keys[name]])[..., :n]
+        if not np.all(np.isfinite(words)):
+            continue
+        total, size, counter = words.astype(np.float64), 0.0, None
+        if bucket is not None and bucket[0] in keys:
+            counter, size = keys[bucket[0]], float(configs.get(bucket[1]) or 0.0)
+            counts = np.asarray(pools[counter])[..., :n]
+            size = size if size > 0.0 and np.any(counts) else 0.0
+            total = total + size * counts
+        mean = weights.intensive(total)
+        if size > 0.0:
+            whole = np.floor(mean / size)
+            out[counter] = whole.astype(counts.dtype)
+            mean = mean - whole * size
+        elif counter is not None:
+            out[counter] = np.zeros(len(weights.target_area), dtype=np.asarray(pools[counter]).dtype)
+        out[keys[name]] = mean.astype(words.dtype)
+    return out
+
+
+def period_total_state(session):
+    """The rain and snow of the output period a frame stands in (``period_total_state`` of the run's output diagnostics:
+    the RRFS suites' prec_acc_c, prec_acc_nc and snow_acc_nc), or what a snapshot assembled from every rank or class."""
+    assembled = getattr(session, "period_totals", None)
+    if assembled is not None:
+        return assembled
+    state = getattr(getattr(getattr(session, "output_streams", None), "diagnostics", None), "period_total_state", None)
+    return state() if callable(state) else None
+
+
+def carry_period_totals(totals, weights, n_target):
+    """The carried period sums on this member's cells: area means on a new mesh, the words themselves on the same one.
+
+    THE BREAKAGE THIS PREVENTS (hrrrv5 and the RRFS suites, any move): these sums live with the output diagnostics, not
+    in a pool the move carries, so the new mesh began each one again at zero.  Its frame at the move's own time held one
+    step's rain where the old mesh's frame of the same time held the period's, and a period the move fell into lost
+    the rain before it.
+    """
+    n = len(weights.source_area) if weights is not None else n_target
+    carried = {}
+    for name, (words, closed) in (totals or {}).items():
+        cells = np.asarray(words).reshape(-1)[:n]
+        if np.all(np.isfinite(cells)):
+            carried[name] = (np.array(cells, copy=True) if weights is None
+                             else weights.intensive(cells.astype(np.float64)).astype(cells.dtype)), closed
+    return carried
+
+
+def hand_on_period_totals(totals, diagnostics) -> list[str]:
+    """Give carried period sums to a segment's output diagnostics; the names it took (none without such sums)."""
+    if not totals or not callable(getattr(diagnostics, "resume_period_totals", None)):
+        return []
+    diagnostics.resume_period_totals(totals)
+    return sorted(totals)
+
+
+def carry_water_skin(pools, rows, donors, water, target_sst) -> dict[str, np.ndarray]:
+    """Open water's skin (:data:`WATER_SKIN`): the new cell's own SST plus the donor's departure from its SST.
+
+    THE BREAKAGE THIS PREVENTS (12 km region in a 60 km globe off Cape Hatteras, GFS 15 Dec 2026 00Z, one move): the
+    member's SST is its own analysis, but the skin the surface layer reads came from a donor cell, so 783 water cells
+    ran more than 1 K off their SST for the rest of the forecast (5.4 K in the region; 44 K on a lake whose nearest
+    water donor was 982 km away).  An unmoved run keeps the skin at the SST; a mixed layer's cooling is the departure.
+    """
+    n = len(donors)
+    keys = {(row["pool"], row["name"]): _key(row, 1) for row in rows if len(row["dimensions"]) == 1}
+    own = np.asarray(target_sst, dtype=np.float64).reshape(-1)[:n]
+    old = pools.get("sfc_input.sst.1")
+    skin = keys.get(("sfc_input", "skintemp"))
+    reference = pools[skin] if old is None and skin is not None else old   # a carrier sealed without the SST
+    if reference is None:
+        return {}
+    reference = np.asarray(reference, dtype=np.float64).reshape(-1)[donors]
+    mixed = keys.get(("diag_physics", "t_oml_initial"))
+    if mixed is not None:
+        # MPAS's mixed layer writes its temperature into the SST every step (mpas_atmphys_driver_oml.F:138), so the SST a
+        # column started from is its t_oml_initial: against the written one the cooling of the run would read as zero.
+        started = np.asarray(pools[mixed], dtype=np.float64).reshape(-1)[donors]
+        reference = np.where(started > 100.0, started, reference)
+    out = {}
+    for item in WATER_SKIN:
+        if item not in keys:
+            continue
+        words = np.asarray(pools[keys[item]])
+        carried = words.reshape(-1)[donors]
+        # a zero word is a scheme that is off or has not run
+        out[keys[item]] = np.where(water & (carried > 100.0) & (own > 100.0), own + (carried - reference),
+                                   carried).astype(words.dtype)
+    return out
+
+
+def carry_ice_means(pools, rows, donors, ice, old_share, new_share) -> dict[str, np.ndarray]:
+    """The albedo and emissivity of part-ice cells (:data:`ICE_MEANS`): the donor's ice under the new cell's ice share.
+
+    The ice share is the member's own; the donor's mean was formed with the donor's.  Its departure from the water's
+    value goes with the share, the rule MPAS applies when a cell's ice changes (mpas_atmphys_update_surface.F:196-313).
+    That rule compares the share with the last one it saw, xicem, so xicem takes the new share here.
+    THE BREAKAGE THIS PREVENTS (hrrrv5, 60 km region in a 240 km globe, 21 May 2024 12Z): the first step after a move
+    took the donor's mean apart with the new share.  39 of 472 ice cells got an ice albedo above 1, up to 19.7; at
+    1.003 the sun on the ice came out at -36,322 W m-2 and RUC ended the run.  The other suites ran on with it.
+    """
+    n = len(donors)
+    old = np.asarray(old_share, dtype=np.float64).reshape(-1)[donors]
+    new = np.asarray(new_share, dtype=np.float64).reshape(-1)[:n]
+    keys = {row["name"]: _key(row, 1) for row in rows if row["pool"] == "diag_physics" and len(row["dimensions"]) == 1}
+    out = {}
+    for name, water in ICE_MEANS:
+        if name in keys:
+            words = np.asarray(pools[keys[name]])
+            carried = words.reshape(-1)[donors].astype(np.float64)
+            out[keys[name]] = np.where(ice, water + (carried - water) * new / np.where(ice, old, 1.0),
+                                       carried).astype(words.dtype)
+    if "xicem" in keys:
+        words = np.asarray(pools[keys["xicem"]])
+        out[keys["xicem"]] = np.where(ice, new, words.reshape(-1)[donors]).astype(words.dtype)
+    return out
+
+
+def ice_skin_is_a_mean_with_the_sst(config) -> bool:
+    """Whether a part-ice cell's skin temperature is its ice's and max(SST, 271.4 K) by share.
+
+    RUC's ice step always stores that (driver_rrfs tsk_sea), the Noah one with correction RP3.  Without RP3 it takes the
+    water from the last mean (mpas_atmphys_lsm_shared.F:42-52), so the ice cannot be had back from it.
+    """
+    return ("RP3" in (getattr(config, "corrections", None) or ())
+            or (getattr(config, "selectors", None) or {}).get("land_surface") == "sf_ruc")
+
+
+def carry_ice_skin(skin, donors, ice, old_share, new_share, old_sst, new_sst) -> np.ndarray:
+    """The skin temperature of part-ice cells: the donor's ice under the new cell's share, over the new cell's water.
+
+    The ice's own is taken out of the donor's mean as RP3 does it (seaice_v842.CORRECT_MODE_SOURCE), its floors included.
+    THE BREAKAGE THIS PREVENTS (60 km region in a 240 km globe, 21 May 2024 12Z): the donor's mean, taken apart with the
+    new share and SST, gave ice up to 49 K too cold and ice at 296 K; 5 to 6 K rms over 474 cells.
+    """
+    at = lambda words: np.asarray(words, dtype=np.float64).reshape(-1)
+    n, words = len(donors), np.asarray(skin)
+    mean, old, new = at(skin)[donors], at(old_share)[donors], at(new_share)[:n]
+    share = np.where(ice, old, 1.0)
+    own = np.maximum((mean - (1.0 - share) * np.maximum(at(old_sst)[donors], 271.4)) / share, 221.4)
+    own = np.where((share < 0.2) & (mean < 253.15), 253.15, own)
+    own = np.where((share < 0.1) & (mean < 263.15), 263.15, own)
+    own = np.where(share >= 1.0, mean, own)
+    return np.where(ice, new * own + (1.0 - new) * np.maximum(at(new_sst)[:n], 271.4), mean).astype(words.dtype)
+
+
+def start_ground(rows, cells, ice, start, *, share=None, sst=None) -> dict[str, np.ndarray]:
+    """The ground (:data:`GROUND`) of the cells ``cells`` (``ice``: sea ice, not land) from the member's own start.
+
+    ``start(name)`` reads a sfc_input field of the start, as its file holds it: this runs before the member's physics
+    init, and that is a restart's.  Two things a cold start forms are formed here.  The liquid part of the soil water:
+    all of it in a layer above freezing (module_sf_noahlsm LSMINIT), the start's own in a frozen one, 0.02 at the least,
+    and none in ice.  RUC's snow temperatures (module_sf_ruclsm, first step), from the skin; ``share`` and ``sst`` take the water
+    out of a part-ice cell's mean first (:func:`carry_ice_skin`), without them the skin is the ice's.
+    THE BREAKAGE THIS PREVENTS (hrrrv5, 60 km region in a 240 km globe, GFS 15 Jan 2026 00Z): a new cell of land or ice
+    with no old one of its kind under it (59 and 47 cells at two moves) took soil, snow and ice temperatures from the
+    nearest one of the old mesh, up to 3,349 km away.  A coast cell off Iceland got a metre of Greenland's snow, and
+    ice off Alaska 67 mm of snow water at 254 K; their starts have none.
+    """
+    keys, ice = {(row["pool"], row["name"]): _key(row, 1) for row in rows}, np.asarray(ice)[cells]
+    own = {name: np.asarray(start(name))[..., cells] for name in GROUND if ("sfc_input", name) in keys}
+    if "sh2o" in own:
+        water, held = own["smois"], own["sh2o"]
+        liquid = np.where(own["tslb"] >= 273.149, water, np.minimum(np.maximum(held, 0.02), water))
+        own["sh2o"] = np.where(ice, 0, liquid).astype(held.dtype)
+    out = {keys["sfc_input", name]: words for name, words in own.items()}
+    for name, words in (("smfr3d", np.where(ice, 1.0, 0.0)), ("keepfr3d", 0.0)):     # RUC's, before its first step
+        if ("diag_physics", name) in keys:
+            out[keys["diag_physics", name]] = words
+    if ("diag_physics", "soilt1") in keys:
+        skin, top = np.asarray(start("skintemp")).reshape(-1), own["tslb"][0]
+        if share is not None:
+            share = np.asarray(share).reshape(-1)
+            skin = carry_ice_skin(skin, np.arange(skin.size), share > 0, share, np.ones(skin.size), sst, sst)
+        middle = 0.5 * (skin[cells] + top)
+        out[keys["diag_physics", "soilt1"]] = np.where(own["snowc"] > 0, middle, top)
+        if ("diag_physics", "tsnav") in keys:
+            out[keys["diag_physics", "tsnav"]] = middle - 273.15
+    return out
+
+
 # --------------------------------------------------------------------------- the route object
 
 @dataclass
@@ -632,6 +841,8 @@ class MovingRoute:
     #: The active schemes' declared persistent words (checkpoint_v842.persistent_names), bound by resolve_route:
     #: every carrier holds them, so a same-mesh resume of any carrier continues them.
     persistent: frozenset = frozenset()
+    #: The output period's sums on this member's cells (carry_period_totals), until restore_period_totals hands them on.
+    period_totals: dict | None = None
 
     # ----------------------------------------------------------------- construction
     @classmethod
@@ -779,6 +990,8 @@ class MovingRoute:
         restores every word of ``carried_rows`` the carrier holds, as the uninterrupted run holds them.
         """
         self._restoring, self._restoring_moving = True, bool(self.operator)
+        self.period_totals = carry_period_totals(self.carrier["physics"].get("period_totals"), weights,
+                                                 layout.dimensions["nCells"])
         try:
             return self._restore_physics(session, layout, weights, mesh)
         finally:
@@ -815,7 +1028,8 @@ class MovingRoute:
         mapped_vectors = {}
         computed = {}
         if weights is not None:
-            from ..moving_physics import carry_horizontal_vector
+            from ..moving_physics import (LAND_SKIN, carry_horizontal_vector, donors_from_elsewhere, dry_land_kind,
+                                          mean_over_like)
             from ..host_parallel import run_tasks
             names = {r["name"]: r for r in rows}
             vector_tasks = []
@@ -874,10 +1088,60 @@ class MovingRoute:
                 for (u_key, v_key), (mu, mv) in zip(vector_tasks, results):
                     mapped_vectors[u_key] = mu
                     mapped_vectors[v_key] = mv
+            totals = carry_totals(physics['pools'], rows, weights, layout.configs)
+            computed.update({key: (True, value, "conservative overlap (run total)") for key, value in totals.items()})
+            if physics.get('ocean_pwp') is None and physics.get('ocean_coupled') is None:
+                # An ocean column (PWP, coupled) is carried from the same donor and publishes its own top.
+                water = (target_roles[:, 0] == 1) & (target_roles[:, 1] == 0)
+                skin = carry_water_skin(physics['pools'], rows, donors, water,
+                                        self._pool_cells(native, layout, 'sfc_input', 'sst')
+                                        if any(r['pool'] == 'sfc_input' and r['name'] == 'sst' for r in layout.fields)
+                                        else np.zeros(n_target))
+                computed.update({key: (True, value, "coherent surface donor, open water on its own SST")
+                                 for key, value in skin.items()})
+            snow = physics["pools"].get("sfc_input.snow.1")
+            if snow is not None:
+                kind = dry_land_kind((source_roles[:, 0] == 0) & (source_roles[:, 1] == 0),
+                                     np.asarray(snow).reshape(-1)[:len(source_roles)], source_roles[:, 4] == 1)
+                dry = (target_roles[:, 0] == 0) & (target_roles[:, 1] == 0)
+                mean = mean_over_like(weights.overlap.tocsr(), kind, np.where(dry, kind[donors], 0))
+                for key in (_key(row, 1) for row in rows if row["name"] in LAND_SKIN and len(row["dimensions"]) == 1):
+                    old = np.asarray(physics["pools"][key]).reshape(-1)[:len(source_roles)]
+                    if not np.isfinite(old).all():
+                        continue
+                    words = computed[key][1] if key in computed else old[donors]
+                    computed[key] = (True, mean(old, words).astype(old.dtype), (computed[key][2] if key in computed else
+                                     "coherent surface donor") + "; dry land: area mean over the old cells of its kind")
+            if layout.configs.get("config_frac_seaice"):
+                ice = (target_roles[:, 1] == 1) & (source_roles[donors, 1] == 1)
+                means = carry_ice_means(physics['pools'], rows, donors, ice, physics["categories"]["xice"],
+                                        target_categories["xice"])
+                key, old_sst = "sfc_input.skintemp.1", physics["pools"].get("sfc_input.sst.1")
+                if key in physics["pools"] and old_sst is not None and ice_skin_is_a_mean_with_the_sst(session.config):
+                    skin = carry_ice_skin(physics["pools"][key], donors, ice, physics["categories"]["xice"],
+                                          target_categories["xice"], old_sst,
+                                          self._pool_cells(native, layout, "sfc_input", "sst"))
+                    # Open water keeps what carry_water_skin gave it.
+                    means[key] = np.where(ice, skin, computed[key][1] if key in computed else skin).astype(skin.dtype)
+                computed.update({key: (True, value, "coherent surface donor, its ice under the new cell's share")
+                                 for key, value in means.items()})
             jobs = [(key, dims) for key, dims in jobs if key not in computed]
             for (key, _), result in zip(jobs, run_tasks([lambda key=key, dims=dims: map_one(key, dims)
                                                          for key, dims in jobs])):
                 computed[key] = result
+            ice = target_roles[:, 1] == 1
+            alone = ((target_roles[:, 0] == 0) | ice) & donors_from_elsewhere(weights, donors)
+            surface["cells_from_the_start"] = dict(ice=int((alone & ice).sum()), land=int((alone & ~ice).sum()))
+            if alone.any():
+                here = lambda name: self._pool_cells(native, layout, "sfc_input", name)
+                mean = layout.configs.get("config_frac_seaice") and ice_skin_is_a_mean_with_the_sst(session.config)
+                own = start_ground(rows, alone, ice, here, **(dict(share=np.where(ice, target_categories["xice"], 0),
+                                                                   sst=here("sst")) if mean else {}))
+                for key, words in own.items():
+                    finite, mapped, method = computed[key]
+                    mapped = np.array(mapped)
+                    mapped[..., alone] = words
+                    computed[key] = finite, mapped, method + "; nothing of its kind under it: the member's own start"
             stages['remaining_maps'] = time.perf_counter()-stage_began
         stage_began = time.perf_counter()
         install = getattr(native, 'restore_mapped_fields', None) if weights is not None else None
@@ -991,16 +1255,17 @@ class MovingRoute:
 
         The move set (``carried_rows``), plus every sfc_input cell field (a same-mesh resume keeps evolving SST/ice
         and surface roles) and every word an active scheme reads back on its next call (``persistent``), the ones
-        the restart stream omits too.  A remapped move restores the move set only (``restore_physics``).  A resume
-        restores the extra words its carrier holds: a carrier sealed before they were carried resumes as it did.
+        the restart stream omits too.  A remapped move restores the move set and those words of the schemes that are
+        not the new member's own geography (``restore_physics``).  A resume restores the extra words its carrier holds:
+        a carrier sealed before they were carried resumes as it did.
         THE BREAKAGES THIS FIXES: RUC's frozen-soil flag keepfr3d is not in the RRFS fork's restart stream, so a
         restart began it again from the init (hrrrv5 x1.2562); and a moving segment's carrier held neither these
         words nor the continuation, so a same-mesh resume of a moving run (crash recovery, a stay on the carrier
-        member) was not the uninterrupted run (x-build-moving-mpasphys, "NOT bit for bit"; fix0414/resume).
+        member) was not the uninterrupted run (x-build-moving-mpasphys, "NOT bit for bit"; fix0414/resume).  A move
+        left keepfr3d and the held cloud fraction at the new member's zeroes (hrrrv5 region, 21 May 2024 12Z).
         """
         selected = carried_rows(layout)
-        if getattr(self, '_restoring_moving', False):
-            return selected
+        moving = getattr(self, '_restoring_moving', False)
         seen = {(row['pool'], row['name']) for row in selected}
         cells = lambda row: (row['kind'] != 'character'
                              and row['dimensions'] and row['dimensions'][-1] == 'nCells'
@@ -1012,7 +1277,7 @@ class MovingRoute:
                       if row['pool'] not in DYCORE_POOLS and cells(row) and not row.get('components')
                       and (row['pool'], row['name']) not in seen
                       and ((row['pool'], row['name']) in self.persistent or (None, row['name']) in self.persistent)]
-        extra = surface + persistent
+        extra = [row for row in persistent if row['name'] not in GEOGRAPHY] if moving else surface + persistent
         if getattr(self, '_restoring', False) and self.carrier is not None:
             held = self.carrier['physics']['fields']
             extra = [row for row in extra if f"{row['pool']}.{row['name']}" in held]
@@ -1031,6 +1296,11 @@ class MovingRoute:
         from .checkpoint_v842 import rank_continuation
         assembled = getattr(session, 'continuation', None)
         return dict(continuation=rank_continuation(session) if assembled is None else assembled)
+
+    def restore_period_totals(self, diagnostics) -> list[str]:
+        """Hand the carried period sums to this segment's output diagnostics, which take them up at its first frame."""
+        totals, self.period_totals = self.period_totals, None
+        return hand_on_period_totals(totals, diagnostics)
 
     def physics_clock_offset(self, dt):
         """(steps, seconds) the physics clock starts at: a move starts its own clock (``CheckpointRoute``)."""
@@ -1096,6 +1366,9 @@ class MovingRoute:
         if getattr(session, 'ocean_coupled', None) is not None:
             physics['ocean_coupled'] = session.ocean_coupled.restart_state()
         physics.update(self.continuation_state(session))
+        totals = period_total_state(session)
+        if totals:
+            physics['period_totals'] = totals
         valid = (datetime.strptime(self.origin_time, TIME_FORMAT) + timedelta(seconds=model_seconds)).strftime(TIME_FORMAT)
         payload = dict(schema=SCHEMA, route="mpas-suite", time_seconds=float(model_seconds),
                        origin_time=self.origin_time, valid_time=valid, state=state, mesh=mesh, vertical=vertical,
@@ -1271,7 +1544,7 @@ def write_tracker_frame(path, *, mesh, native, layout, columns, vertical, cp) ->
     # THE BREAKAGE THIS PREVENTS (E4 6 h moving case, 17 Dec 2026): segment 0 died with "segfault ... in
     # libhdf5" 3 s after the resident preparation of a move began, at the 0.5 h frame (moving_resident_v842.prepare).
     with NETCDF, netCDF4.Dataset(temporary, "w") as d:
-        d.createDimension("Time", 1)
+        d.createDimension("Time", None)
         d.createDimension("nCells", n)
         d.createDimension("nVertLevels", levels)
         for name in ("latCell", "lonCell"):

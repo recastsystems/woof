@@ -43,7 +43,7 @@ def _plan(tmp_path, monkeypatch, *, geog=True):
     return plan_path
 
 
-def test_an_era5_intent_asks_its_own_fetch_for_the_forcing(tmp_path, monkeypatch):
+def test_an_era5_intent_asks_its_own_fetch_for_the_forcing(tmp_path, monkeypatch, staged_wif):
     plan_path = _plan(tmp_path, monkeypatch)
     asked = []
 
@@ -65,7 +65,7 @@ def test_an_era5_intent_asks_its_own_fetch_for_the_forcing(tmp_path, monkeypatch
     assert "--area" in arguments
 
 
-def test_a_missing_geography_tree_is_refused_before_the_download(tmp_path, monkeypatch):
+def test_a_missing_geography_tree_is_refused_before_the_download(tmp_path, monkeypatch, staged_wif):
     """A run found its geography tree missing only after a nine minute ERA5 download; now it is refused first."""
     plan_path = _plan(tmp_path, monkeypatch, geog=False)
     asked = []

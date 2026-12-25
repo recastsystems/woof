@@ -120,7 +120,7 @@ def test_the_door_reads_the_hrrr_grid_before_anything_is_built_or_fetched(monkey
                                      "--background-km", "80")
     started = []
     monkeypatch.setattr(regional_door, "_start_source_prefetch", lambda *a, **k: started.append(a))
-    with pytest.raises(regional_door.RegionalRefusal, match="grid on its east side"):
+    with pytest.raises(regional_door.RegionalRefusal, match="past the east side of the HRRR grid"):
         regional_door.plan(arguments)
     assert not started
 
@@ -139,4 +139,4 @@ def test_the_cap_check_reads_the_hrrr_grid() -> None:
     row = hrrr_intermediate.SOURCE_ROWS["hrrr"]
     assert hrrr_intermediate.cap_coverage_refusal(row, (38.5, -93.0), 1300.0) is None
     refusal = hrrr_intermediate.cap_coverage_refusal(row, (38.5, -93.0), 2500.0)
-    assert refusal and "nothing was built or downloaded" in refusal
+    assert refusal and "Nothing was built or downloaded" in refusal and "--source gfs" in refusal

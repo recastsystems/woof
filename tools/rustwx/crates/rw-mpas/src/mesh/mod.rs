@@ -81,6 +81,10 @@ pub enum Seeding {
         seeded_cells: usize,
         /// `seeded/requested - 1`.
         snap_relative: f64,
+        /// Geometry version 2: the coarser globes whose relaxation the seed
+        /// carries ([`multigrid::even_seed`]), coarsest first.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        coarse_levels: Vec<multigrid::MultigridLevel>,
     },
     /// Graded requests: the hierarchical Goldberg ladder. Level 0 is the
     /// uniform arm at the background spacing; each level halves the spacing
@@ -594,17 +598,27 @@ pub fn generate(
     let (mut points, mut outcome, seeding, graded_levels) = if uniform {
         let ceiling = matches!(sizing, Sizing::DeviceBudget);
         let choice = icosa::snap_cells(target, ceiling)?;
-        let mut pts = crate::mesh::profile::timed(
-            &crate::mesh::profile::SEED,
-            0,
-            || icosa::seed(choice.m, choice.n),
-        )?;
+        let mut even_levels = Vec::new();
+        // Geometry 2 starts the sweeps from a globe whose long-wave
+        // unevenness is already out; see `multigrid::even_seed` for what they
+        // left there. Geometry 1 keeps the bytes of every premade mesh.
+        let mut pts = crate::mesh::profile::timed(&crate::mesh::profile::SEED, 0, || {
+            if request.geometry == Geometry::V2 {
+                let (pts, levels) =
+                    multigrid::even_seed(&grading, choice.m, choice.n, &request.multigrid, &mut progress)?;
+                even_levels = levels;
+                Ok(pts)
+            } else {
+                icosa::seed(choice.m, choice.n)
+            }
+        })?;
         let seeding = Seeding::IcosahedralGoldberg {
             m: choice.m,
             n: choice.n,
             requested_cells: target,
             seeded_cells: pts.len(),
             snap_relative: pts.len() as f64 / target as f64 - 1.0,
+            coarse_levels: even_levels,
         };
         progress(&format!(
             "SEEDED\t{}\tGP({},{})\tfrom {target}",

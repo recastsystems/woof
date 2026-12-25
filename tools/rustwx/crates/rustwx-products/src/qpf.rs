@@ -1,6 +1,10 @@
+use rustwx_render::map_units::{round_centimetres, round_millimetres};
 use rustwx_render::{
-    Color, DiscreteColorScale, ExtendMode, LegendMode, Rgba, WeatherPalette, palette_scale,
+    Color, DiscreteColorScale, ExtendMode, LegendMode, Rgba,
 };
+
+/// A precipitation total that is zero at every point of the map, in the hourly and the windowed lane alike.
+pub(crate) const NO_PRECIPITATION_NOTE: &str = "No precipitation in this period";
 
 /// The precipitation scale, in inches: one listed colour per band.
 ///
@@ -99,6 +103,22 @@ pub(crate) fn cut_classes_at(mut scale: DiscreteColorScale, top: f64) -> Discret
     scale
 }
 
+/// An inch scale of water in millimetres: the same classes and colours at round levels, so an amount has one colour
+/// whichever unit its map is in.
+pub(crate) fn in_millimetres(mut scale: DiscreteColorScale) -> DiscreteColorScale {
+    scale.levels.iter_mut().for_each(|level| *level = round_millimetres(*level));
+    scale.mask_below = scale.mask_below.map(round_millimetres);
+    scale
+}
+
+/// An inch scale of snow in centimetres: the same classes and colours at round levels, 2.5 cm to the inch (half an
+/// inch is 1 cm).
+pub(crate) fn in_centimetres(mut scale: DiscreteColorScale) -> DiscreteColorScale {
+    scale.levels.iter_mut().for_each(|level| *level = round_centimetres(*level));
+    scale.mask_below = scale.mask_below.map(round_centimetres);
+    scale
+}
+
 pub(crate) fn qpf_inches_levels() -> Vec<f64> {
     vec![
         0.01, 0.05, 0.10, 0.20, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80, 0.90, 1.00, 1.20, 1.40, 1.60,
@@ -147,10 +167,33 @@ fn lerp(anchors: &[&str], n: usize) -> Vec<Rgba> {
         .collect()
 }
 
+/// Fallen snow in inches, on every snowfall map of a single run and of an ensemble: one colour a class.
+///
+/// THE BREAKAGE THIS PREVENTS (science check, 23 Dec 2026): the first class, 0.1 to 0.5 in, was the rain palette's
+/// first entry, pure white on a near-white ground (1.05 to 1): on a winter case 55 % of the area with a mean of 0.1 in
+/// or more looked bare. It is a pale blue. The classes above it keep the colours they had.
 pub(crate) fn snowfall_inches_scale() -> DiscreteColorScale {
-    palette_scale(WeatherPalette::Precip,
-        vec![0.1,0.5,1.,2.,3.,4.,6.,8.,10.,12.,18.,24.,30.,36.,48.,60.],
-        ExtendMode::Max, Some(0.1))
+    DiscreteColorScale {
+        levels: vec![0.1,0.5,1.,2.,3.,4.,6.,8.,10.,12.,18.,24.,30.,36.,48.,60.],
+        colors: ["#b4d2ec", "#ccb3da", "#a84339", "#c77670", "#f0e89d", "#d9c784", "#c1a76c", "#aa8754", "#92673b",
+                 "#7d4a26", "#754523", "#6d3f20", "#643a1d", "#5c341a", "#542f17"]
+            .iter().map(|hex| Color::from(Rgba::from_hex(hex))).collect(),
+        extend: ExtendMode::Max, mask_below: Some(0.1),
+    }
+}
+
+/// Snow lying on the ground, inches: greys for a trace and a dusting, blues to two feet, purples for a mountain pack
+/// up to 15 ft.  It wore the rain table, whose yellows and reds read as a storm total and which ended at 5 ft, below
+/// an ordinary winter pack in the Alps or the Cascades.
+pub(crate) fn snow_depth_inches_scale() -> DiscreteColorScale {
+    use rustwx_render::Color;
+    DiscreteColorScale {
+        levels: vec![0.1, 1., 2., 4., 6., 8., 12., 18., 24., 36., 48., 60., 84., 120., 180.],
+        colors: [[214,216,219],[182,187,194],[205,228,245],[165,207,238],[118,180,226],[72,148,208],[36,113,184],
+                 [18,79,152],[14,48,112],[88,60,150],[126,78,176],[164,100,198],[199,133,214],[232,180,232]]
+            .iter().map(|c| Color::rgba(c[0],c[1],c[2],255)).collect(),
+        extend: ExtendMode::Max, mask_below: Some(0.1),
+    }
 }
 
 /// Sleet and freezing-rain liquid (and FRAM ice) in inches: the ice-accretion
@@ -174,6 +217,37 @@ pub(crate) fn ice_liquid_inches_scale() -> DiscreteColorScale {
 mod tests {
     use super::*;
     use rustwx_render::{ColorScale, ColormapBuildOptions, LegendControls, build_colormap};
+
+    /// The first class of fallen snow shows on the map's ground, and every class above it has the colour it always had:
+    /// the rain palette's, taken evenly for the 15 classes.
+    #[test]
+    fn a_dusting_of_snow_shows_and_the_other_classes_are_unchanged() {
+        let scale = snowfall_inches_scale();
+        let linear = |c: u8| { let c = f64::from(c) / 255.0; if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } };
+        let light = |r: u8, g: u8, b: u8| 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b) + 0.05;
+        let first = scale.colors[0];
+        let contrast = light(250, 250, 246) / light(first.r, first.g, first.b);
+        assert!(contrast > 1.4, "a dusting against the ground: {contrast:.2} to 1");
+        let drawn = |scale: DiscreteColorScale| build_colormap(&ColorScale::Discrete(scale), ColormapBuildOptions {
+            legend: LegendControls { mode: LegendMode::Thresholds, ..LegendControls::default() }, ..Default::default() });
+        let old = drawn(rustwx_render::palette_scale(rustwx_render::WeatherPalette::Precip, scale.levels.clone(),
+                                                     ExtendMode::Max, Some(0.1)));
+        assert_eq!(drawn(scale).colors[1..], old.colors[1..]);
+    }
+
+    /// Snow on the ground has its own table: no colour of the rain table, a trace is drawn, 15 ft still has a class.
+    #[test]
+    fn snow_depth_has_its_own_table() {
+        let recipe = rustwx_models::plot_recipe("snow_depth_total").unwrap();
+        assert_eq!((recipe.title, recipe.style), ("Snow Depth", rustwx_models::RenderStyle::WeatherSnowDepth));
+        let scale = snow_depth_inches_scale();
+        assert_eq!(scale.colors.len() + 1, scale.levels.len());
+        assert_eq!((scale.levels[0], scale.mask_below, *scale.levels.last().unwrap()), (0.1, Some(0.1), 180.0));
+        let rain = snowfall_inches_scale();
+        assert!(scale.colors.iter().all(|c| !rain.colors.contains(c)));
+        // Red never leads: nothing here reads as a warning of heavy rain.
+        assert!(scale.colors.iter().all(|c| c.b >= c.r && c.b >= c.g));
+    }
 
     #[test]
     fn qpf_inches_scale_keeps_standard_precip_family_breakpoints() {

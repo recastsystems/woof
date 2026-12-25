@@ -454,36 +454,40 @@ def test_a_fixed_canvas_grows_only_by_the_rows_a_whole_header_needs(
     down (the map, the colour bar, the margins) is drawn pixel for pixel as
     on the canvas asked for, moved down by those rows.
 
-    At 800 x 600 the fixture's metadata line and a source line as long as
-    "source: WOOF-ArWen" do not share the subtitle row over the frame (with the
-    default source line, 3.0.15 cut the metadata line there to "Init 04/03
-    18Z | F000:00 | Valid 04/03 18:00Z | W..." and warned). A one-letter
-    source line leaves the row room.
+    At 960 x 720 the fixture's metadata line and a source line as long as
+    "source: WOOF-ArWen regional" do not share the subtitle row over the frame
+    (with the default source line, 3.0.15 cut the metadata line there to
+    "Init 04/03 18Z | F000:00 | Valid 04/03 18:00Z | W..." and warned). A
+    one-letter source line leaves the row room.  Since 3.0.20 the valid day
+    is written in words ("Valid Wed 3 Apr 1974 18:00Z", 4b8436a78f0), so at
+    the 800 x 600 this test used before even a one-letter source line takes
+    a row of its own.
     """
 
     def draw(label):
         out = tmp_path / f"label-{len(label)}"
         rc = cli.main(["render", str(wrfout), "--engine", "rust",
                        "--products", "t2", "--timeidx", "0",
-                       "--size", "800x600", "--source-label", label,
+                       "--size", "960x720", "--source-label", label,
                        "--run-stamp", "off", "--out", str(out)])
         assert rc == 0
         (png,) = out.rglob("*.png")
         return png
 
-    fits, whole = draw("X"), draw("WOOF-ArWen")
+    fits, whole = draw("X"), draw("WOOF-ArWen regional")
     assert "does not fit" not in capsys.readouterr().err
-    assert _png_size(fits) == (800, 600)
-    nothing_added, frame = _on_requested_canvas(fits, 800, 600)
+    assert _png_size(fits) == (960, 720)
+    nothing_added, frame = _on_requested_canvas(fits, 960, 720)
     assert nothing_added == 0
-    added, whole_frame = _on_requested_canvas(whole, 800, 600)
+    added, whole_frame = _on_requested_canvas(whole, 960, 720)
     assert added > 0 and whole_frame == frame, (added, whole_frame, frame)
     width, _, fit_pixels = _png_rgb(fits)
     _, _, whole_pixels = _png_rgb(whole)
-    # On the canvas asked for, the metadata line's "|" separators reach two
-    # rows below its baseline, into the frame's top rows; from there down
-    # the two pictures are one, moved down by the rows added.
-    below = frame[1] + 2
+    # On the canvas asked for, the metadata line's descenders (the "p" of
+    # "Apr" since the valid day is written in words) reach five rows into
+    # the frame's top rows, above the drawn map; from the sixth down the two
+    # pictures are one, moved down by the rows added.
+    below = frame[1] + 6
     assert whole_pixels[(below + added) * width:] == fit_pixels[below * width:]
 
 
@@ -915,7 +919,7 @@ def test_engine_outputs_are_rebranded_to_the_product_prefix(monkeypatch,
     written, failures, _skipped = render_module.render_wrfouts_rust(
         [tmp_path / "wrfout_d02_x.nc"], products="sbcape", timeidx=0,
         outdir=outdir, size=(800, 600))
-    delivered = "arwen_wrf_19740403_12z_f003.png"
+    delivered = "arwen_wrf_19740403_12z_f003_sbcape.png"
     assert failures == []
     assert sorted(p.name for p in written) == [
         delivered,
@@ -927,7 +931,7 @@ def test_engine_outputs_are_rebranded_to_the_product_prefix(monkeypatch,
     # layout (woof.render_layout) -- and a name the engine's grammar
     # does not produce is left exactly where the engine put it, because
     # nothing here knows its product or its valid time.  The filed name
-    # drops the domain and product tokens, which are the two folders it
+    # drops the domain token (and a long product), which are the folders it
     # lands in; carrying them twice is what ran delivered paths past the
     # Windows ceiling.
     assert (outdir / "d02-3km" / "sbcape" / "1974-04-03"
@@ -1393,7 +1397,10 @@ def test_list_products_reports_the_full_catalog(wrfout, tmp_path, capsys):
     # 442 + 1 = 443.
     # The 9 winter-type entries the 3.0.15 renderer adds (freezing rain, ice pellets and rain
     # accumulation among them): 443 + 9 = 452.
-    assert "total=452" in out
+    # The Hot-Dry-Windy Index reads height, vapour and wind of the lowest 500 m since 3.0.20 (15f96312d69; before,
+    # the 10 m wind times the 2 m deficit). This fixture stores T and REFL_10CM as its only 3-D fields, so
+    # var:wrf_hdw is not listed for it: 452 - 1 = 451.
+    assert "total=451" in out
     for slug in ("uh_0to1km", "uh_0to2km", "uh_0to3km",
                  "composite_reflectivity_uh0to1km",
                  "composite_reflectivity_uh0to2km",
@@ -1450,14 +1457,18 @@ def test_list_products_reports_the_full_catalog(wrfout, tmp_path, capsys):
     # stores the native WRF vpd_2m plane, the sole source of its named VPD
     # product and of the day-window VPD rows, so it is one more
     # deduplicated generic row.
+    # 35 and 12 in 3.0.20: the wind chill map is drawn where wind chill is
+    # defined (04bfc61b029), from a stored wind_chill_2m plane that is its
+    # sole source, so it is one more deduplicated generic row.
+    # 34 again: var:wrf_hdw is not listed for this fixture (see the total below).
     assert len(generic_rows) == 34, out
-    assert len(deduped) == 11, deduped
+    assert len(deduped) == 12, deduped
     assert sorted(re.search(r"var:(\S+)", line).group(1)
                   for line in deduped) == [
         "apcp", "apparent_temperature_2m", "composite_reflectivity",
         "dewpoint_2m", "fire_weather_composite", "heat_index_2m", "orography",
         "relative_humidity_2m", "temperature_2m", "vpd_2m",
-        "wetbulb_2m"], deduped
+        "wetbulb_2m", "wind_chill_2m"], deduped
     assert all("renderable" in line for line in generic_rows), generic_rows
     # The fixture's fields prove out the reflectivity composite ...
     assert any("composite_reflectivity" in line and "renderable" in line
@@ -1517,7 +1528,8 @@ def test_general_products_skip_unavailable_subhour_windows(
     # drawing 20 of 24 (no wrfout carries their fields).  26 in 2.9.4: cap-ivt
     # added ivt, iwv, freezing_level and ar_outline, drawn from the stored
     # moisture, wind and geopotential every history carries.
-    assert len(general) == 26 and "qpf_1h" in general
+    # 27: the gust map, which the renderer derives from hour 0.
+    assert len(general) == 27 and "qpf_1h" in general
     if single_frame:
         wrfout = _write_wrfout(tmp_path / "first-wrfout.nc", _STAMPS[:1])
     frame_idx = 0 if single_frame else 1
@@ -1533,7 +1545,7 @@ def test_general_products_skip_unavailable_subhour_windows(
     produced = _delivered(out)
     assert any("composite_reflectivity" in name for name in produced)
     if single_frame:
-        assert all(name.endswith("_f000.png") for name in produced), produced
+        assert all("_f000_" in name for name in produced), produced
     else:
         assert all(_LEADS[frame_idx] in name for name in produced), produced
     assert not any("qpf_1h" in name for name in produced), produced
@@ -1901,6 +1913,26 @@ def _write_moved_wrfout(path, stamps, *, i_parent_start, seed_offset=0):
         dataset.variables["XLONG"][:] = (
             dataset.variables["XLONG"][:] + np.float32(shift) * step)
     return path
+
+
+def test_an_adaptive_clocks_live_step_does_not_split_its_series(tmp_path):
+    """THE DEFECT (21 Dec 2026, a 12 km GFS run through woof go): each
+    adaptive frame carries its live step as DT, and DT was series identity,
+    so frames on different steps were one-frame series and qpf_total was
+    drawn at F002 to F004 only.  One run's frames are one series whatever
+    step each was written on."""
+
+    import netCDF4
+    from woof.render import history_series_groups
+
+    stamps = ("1974-04-03_18:00:00", "1974-04-03_19:00:00", "1974-04-03_20:00:00")
+    frames = [_write_wrfout(tmp_path / f"wrfout_d02_{stamp}", (stamp,), seed_offset=index)
+              for index, stamp in enumerate(stamps)]
+    for frame, step in zip(frames, (6.0, 4.5, 3.0)):
+        with netCDF4.Dataset(frame, "a") as dataset:
+            dataset.DT = np.float32(step)
+    groups = history_series_groups(frames)
+    assert len(groups) == 1 and sorted(groups[0][0]) == sorted(frames), groups
 
 
 def test_a_moving_nests_earlier_places_close_its_later_places_windows(tmp_path):
@@ -3500,15 +3532,28 @@ def test_series_grouping_reads_an_idealized_plane(tmp_path):
 
 @needs_renderer
 def test_a_plain_render_of_an_idealized_plane_draws_its_hub_and_catalog_maps(tmp_path, capsys):
-    """``woof render FILE``, nothing else: the implicit ``all`` takes the
-    hub-height lane first, which read XLAT on its own and failed the whole
-    render ("variable not found in WRF file: XLAT", 3.0.11)."""
+    """``woof render FILE --products all`` on an idealized plane: ``all``
+    takes the hub-height lane first, which read XLAT on its own and failed
+    the whole render ("variable not found in WRF file: XLAT", 3.0.11).
+
+    Until 3.0.20 a render with no product named meant ``all``; it now means
+    the standard maps, which draw hub-height maps only for a run whose
+    configuration has a ``[hubwind]`` table (f592e31e347).  The plain render
+    still draws the plane's maps without reading XLAT."""
     import json
 
     history = _write_plane_history(tmp_path / f"wrfout_d01_{_PLANE_STAMPS[1]}",
                                    _PLANE_STAMPS[1:], winds=True)
+    plain = tmp_path / "plain"
+    rc = cli.main(["render", str(history), "--engine", "rust", "--out", str(plain)])
+    printed = capsys.readouterr()
+    assert rc == 0, printed.err
+    assert "XLAT" not in printed.out + printed.err
+    produced = _delivered(plain)
+    assert any("/2m_temperature/" in name for name in produced), produced
+    assert not any("/hub_speed_" in name for name in produced), produced
     out = tmp_path / "png"
-    rc = cli.main(["render", str(history), "--engine", "rust", "--out", str(out)])
+    rc = cli.main(["render", str(history), "--engine", "rust", "--products", "all", "--out", str(out)])
     printed = capsys.readouterr()
     assert rc == 0, printed.err
     assert "XLAT" not in printed.out + printed.err

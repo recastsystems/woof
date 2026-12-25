@@ -22,7 +22,9 @@ ROSTERS = (1, 2, 5, 8, 16, 31)
 
 
 def weighted_reference(stack, levels, weights):
-    """The documented weighted form, written independently: sorted-order cumulative weights (stable by member)."""
+    """Akinshin's weighted type 7 (arXiv 2304.07265) by its published form, written independently: each member's share is
+    the part of a uniform distribution of width 1/n* that falls on its piece of the cumulative weight, n* Kish's
+    effective number of members."""
     members, cells = stack.shape[0], int(np.prod(stack.shape[1:]))
     flat = stack.reshape(members, cells).astype(np.float64)
     weights = np.asarray(weights, np.float64)
@@ -34,11 +36,12 @@ def weighted_reference(stack, levels, weights):
         keep = weights > 0
         order = np.argsort(x[keep], kind="stable")
         xs, ws = x[keep][order], weights[keep][order]
-        if len(xs) == 1:
-            out[:, cell] = xs[0]
-            continue
-        c = (np.cumsum(ws) - ws / 2 - ws[0] / 2) / (ws.sum() - ws[0] / 2 - ws[-1] / 2)
-        out[:, cell] = np.interp(np.asarray(levels) / 100.0, c, xs)
+        effective = ws.sum() ** 2 / (ws ** 2).sum()
+        t = np.concatenate(([0.0], np.cumsum(ws) / ws.sum()))
+        for k, level in enumerate(levels):
+            begin = level / 100.0 * (effective - 1.0) / effective
+            share = np.diff(np.clip((t - begin) * effective, 0.0, 1.0))
+            out[k, cell] = (share * xs).sum() / share.sum()
     return out.reshape((len(levels),) + stack.shape[1:])
 
 
@@ -93,6 +96,17 @@ def test_weighted_reference_is_type_7_at_equal_weights():
         stack = random_stack(members, rng, ties=members % 2 == 0)
         np.testing.assert_allclose(weighted_reference(stack, PERCENTILE_LEVELS, np.ones(members)),
                                    np.percentile(stack.astype(np.float64), PERCENTILE_LEVELS, axis=0), rtol=1e-12, atol=1e-12)
+
+
+def test_the_order_of_the_members_does_not_matter_and_the_hand_values_hold():
+    """Item 19, 23 Dec 2026: one dry member with six times the weight of the seven others gave a 90th percentile of rain
+    between 4.1 and 9.8 mm, by which of the five dry members was listed as the heavy one."""
+    rain = np.array([0, 0, 0, 0, 0, 4, 9, 20], np.float32)[:, None, None]
+    for heavy in range(5):
+        weights = np.ones(8)
+        weights[heavy] = 6
+        got = weighted_reference(rain, (75.0, 90.0), weights)[:, 0, 0]
+        np.testing.assert_allclose(got, (0.70, 4.12), atol=0.005)
 
 
 # ---------------------------------------------------------------- the switch and its doors
@@ -247,6 +261,10 @@ def test_rust_reducer_equals_numpy_percentile(members, tmp_path):
             weights = rng.uniform(0.2, 3.0, members)
             weighted = rust_percentiles(renderer, tmp_path / f"w{case}", stack, levels, weights=weights)
             _assert_round_off(weighted, weighted_reference(stack, levels, weights), f"{members} weighted, case {case}")
+            # Numbered another way, the same members give the same words.
+            order = rng.permutation(members)
+            mixed = rust_percentiles(renderer, tmp_path / f"p{case}", stack[order], levels, weights=weights[order])
+            assert np.array_equal(mixed.view(np.uint32), weighted.view(np.uint32))
 
 
 # ---------------------------------------------------------------- the CUDA kernel against numpy and the Rust reducer

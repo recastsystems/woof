@@ -242,6 +242,12 @@ def test_collector_source_label_reaches_the_renderer_of_its_spools(tmp_path, mon
     labelled = HeadlineDiagnosticCollector(tmp_path / "label", members=1, renderer="rw_wrfbatch", start_time=start,
         requests=requests, array_module=np, source_label="Init REFS 2026-12-07 00Z x14")
     assert plain.source_label is None and labelled.source_label == "Init REFS 2026-12-07 00Z x14"
+    # What the members started from stands in the maps' source line unless the caller named its own.
+    started = HeadlineDiagnosticCollector(tmp_path / "start", members=1, renderer="rw_wrfbatch", start_time=start,
+        requests=requests, array_module=np, starts=[{"GPUWM_START_MODEL": "HRRR"}])
+    assert plain.map_label is None and started.source_label is None
+    assert started.map_label.startswith("WOOF") and started.map_label.endswith(" \u00b7 HRRR start")
+    assert labelled.map_label == labelled.source_label
     latitude = np.zeros((2, 3), np.float32)
     spool = bpo.NativeDiagnosticSpool(tmp_path / "spool", members=1, requests=requests, latitude=latitude,
         longitude=latitude, renderer="rw_wrfbatch", source_label=labelled.source_label)
@@ -251,7 +257,7 @@ def test_collector_source_label_reaches_the_renderer_of_its_spools(tmp_path, mon
     import inspect
     source = inspect.getsource(bpo.NativeDiagnosticSpool)
     assert "products=render_products, source_label=self.source_label)" in source
-    assert "gpu_replay=self.gpu_replay, source_label=self.source_label," in inspect.getsource(
+    assert "gpu_replay=self.gpu_replay, source_label=self.map_label, starts=self.starts," in inspect.getsource(
         bpo.HeadlineDiagnosticCollector)
 
 
@@ -428,3 +434,28 @@ def test_the_isolated_product_worker_rebuilds_the_spools_source_label():
     assert 'request.get("source_label")' in worker
     finish = inspect.getsource(batch_product_output.NativeDiagnosticSpool)
     assert 'request["source_label"] = self.source_label' in finish
+
+
+@pytest.mark.parametrize("stamps", [False, True])
+def test_a_field_asked_for_its_lines_and_not_its_stamps_gets_its_lines(tmp_path, stamps):
+    """woof hex asks for no stamps of the 2 m temperature below freezing, which are the temperature's own. The lines
+    are drawn from the members' values, and without the stamps nobody kept those: the freezing lines were not drawn."""
+    import netCDF4
+    from test_roster_pool import _renderer
+    renderer = _renderer()
+    if renderer is None:
+        pytest.skip("needs the Rust renderer with the ensemble diagnostic reducer")
+    lat = np.linspace(25.0, 33.0, 24, dtype=np.float32)[:, None] * np.ones((1, 30), np.float32)
+    lon = np.linspace(-85.0, -75.0, 30, dtype=np.float32)[None, :] * np.ones((24, 1), np.float32)
+    field = "temperature2_below_freezing"
+    request = FieldProducts(field, "K", (273.15,), comparison="lt", paintball=True, spaghetti=True, postage_stamp=stamps)
+    spool = NativeDiagnosticSpool(tmp_path, members=2, requests=(request,), latitude=lat, longitude=lon, renderer=renderer)
+    for member in range(2):
+        warm = 260.0 + np.arange(30, dtype=np.float32)[None, :] + 3 * member
+        spool.submit({field: np.ascontiguousarray((warm * np.ones((24, 1), np.float32))[None])}, member_ids=(member,),
+                     valid_time="2026-12-22_19:00:00", array_module=np)
+    row = spool.finish("2026-12-22_19:00:00", available_bytes=1 << 30)
+    kinds = {name.split("_")[1] for name in (path.rsplit("/", 1)[-1] for path in row["maps"])}
+    assert "spaghetti" in kinds and ("postage" in kinds) == stamps, row["maps"]
+    with netCDF4.Dataset(tmp_path / row["products"][0]) as data:
+        assert f"{field}_members" not in data.variables, "the members' values are no part of the public file"

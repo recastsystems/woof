@@ -1,5 +1,7 @@
 # TEMPO versions on the RRFS physics route
 
+The microphysics is one of the parts where a plain `hrrrv5` run differs from NOAA's: [all of them](hrrrv5-and-noaa.md).
+
 The RRFS microphysics slot (`config_microp_scheme = 'mp_tempo'`: hrrrv5 and every TEMPO suite) runs one
 of two TEMPO versions, named in `&physics_mp_tempo`:
 
@@ -42,6 +44,12 @@ or, on the forecast door, `--physics config_tempo_version=v3.0.3`.
 - First-step initialisation (aerosol profiles, graupel number and volume) applies to every column of the first
   step, not only the first column of each process.
 
+A correct-mode run also carries repairs that v3.2.5 lacks: frozen drops bring their whole volume into graupel (`TP14`, in
+NCAR's TEMPO after v3.2.5), graupel that dries keeps its density (`TP15`), the melting of ice in dry air has its unit
+right (`TP16`, NCAR 24 November 2026), cloud water makes no water where it settles at a 300 s step (`TP17`) and melting ice takes the
+heat of fusion of the air it melts in (`TP18`). `TP14`,
+`TP15` and `TP18` hold for v3.0.3 as far as it has the same lines. `--physics-correct-skip ID` leaves one out.
+
 The lookup tables are the same files for both versions: rebuilt at `tempo_v3.2.5` with the strict recipe they are
 byte-identical to the v3.0.3 rebuild.
 
@@ -57,4 +65,4 @@ A run whose TEMPO is not the RRFS pin writes `hex_tempo_version` and `hex_tempo_
 attributes on every stream it writes; a pinned (v3.0.3) run writes neither, so exact-mode headers stay native's.
 `python -m woof.hex.mpasphys.rrfs.tempo_refl_v303 FILE` (and `rediagnose_file`) takes the version from those
 attributes when `--tempo-version` is not given; a file without them is read as v3.0.3, and the tool prints which
-version it used.
+version it used. It takes the corrections of the reflectivity (TP5, TP9) from the file's `physics_corrections`.

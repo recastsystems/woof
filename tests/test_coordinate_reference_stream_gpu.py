@@ -21,6 +21,9 @@ def test_coordinate_diffusion_reused_buffers_match_resident(km, mix):
         bl_pbl_physics=0, sf_sfclay_physics=0, sf_surface_physics=0,
         nwp_diagnostics=0)
     state, _ = harness.make_physics_state(cfg, 4242)
+    # A reference that varies along a level, as the base state does over terrain; this periodic case is flat.
+    state.scratch(state.thp.shape, "diff1_theta_initial")[...] = (
+        state.thp + state.thb.reshape((-1, 1, 1)) - np.float32(300.0))
     prime_lazy_carriers(state, cfg)
     inventory = physics_inventory.carrier_inventory
     original = cp.asnumpy(state._scratch["diff1_theta_initial"])

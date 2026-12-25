@@ -586,6 +586,32 @@ def test_the_consumer_accepts_an_exhaustive_wrf_exclusion_partition():
     assert summary["vacuous_species"] == ["QG", "QI", "QR", "QS"]
 
 
+@pytest.mark.parametrize(
+    "scheme", [8, 10, 11, 13, 38, 40, 50, 51, 52, 53, 55, 56, 95, 96, 97, 900])
+def test_every_scheme_start_passes_its_own_receipt(scheme):
+    """The preparation writes this receipt after the whole window is fetched
+    and the forecast has run.  mp=40 stopped there (KeyError 'ns'): the
+    producer named a real.exe maker for each seeded number and snow has none.
+    """
+    from woof.config import RunConfig
+    result = _decoded_native_hrrr_initialization(
+        scheme, landmask=np.ones((2, 3), dtype=np.float64))
+    cfg = RunConfig(nx=3, ny=2, nz=8, dx=12000.0, dy=12000.0, ztop=18000.0,
+                    dt=30.0, run_seconds=60.0, hybrid_opt=2, etac=0.2,
+                    moist=True, terrain_opt=1, mp_physics=scheme)
+    receipt = _initial_hrrr_microphysics_receipt(
+        result.state, cfg, result.hydrometeor_initialization)
+    physics = {"schema": "gpuwm-prepared-physics-profile-v1",
+               "profile": None, "resolved": resolved_run_settings(cfg),
+               "hrrr_initialization": receipt}
+    assert prepare._validated_physics_receipt(
+        {"physics": physics}, requested_profile=None,
+        expected_selection=cfg) == physics
+    if scheme in (11, 40):
+        assert receipt["source_absent_number_policy"].startswith(
+            "correct-mode HN1 Morrison: nc/")
+
+
 def _cuda_preparation_receipt(requested=None, host_workers=8):
     """The CUDA backend's receipt and budget as the benchmark writes them.
 

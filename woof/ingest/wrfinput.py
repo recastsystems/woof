@@ -1757,8 +1757,9 @@ def _restore_active_moisture(state, raw: Mapping[str, np.ndarray], cfg,
         state.nn[...] = array_module.float32(cfg.wdm6_ccn_conc)
 
     from woof.boundary_fields import HANDOVER_SEEDED_NUMBERS
+    from woof.ingest.handover_numbers import MORRISON_FAMILY_NUMBERS
     if not warm and cfg is not None and int(cfg.mp_physics) in (
-            10, *HANDOVER_SEEDED_NUMBERS):
+            *MORRISON_FAMILY_NUMBERS, *HANDOVER_SEEDED_NUMBERS):
         # A supplied analysis can add condensate after preparation without
         # adding its particle number. Close the restored state before both
         # the RK copies and the first history. Leave the input words intact.
@@ -1768,7 +1769,7 @@ def _restore_active_moisture(state, raw: Mapping[str, np.ndarray], cfg,
             xland = raw.get("XLAND")
             _close_input_numbers(
                 state, cfg, hn, pairs,
-                xland=None if xland is None or int(cfg.mp_physics) == 10
+                xland=None if xland is None or int(cfg.mp_physics) in MORRISON_FAMILY_NUMBERS
                 else np.asarray(xland, dtype=np.float32).reshape(1, *state.qv.shape[1:]))
 
     # DomainState owns RK-beginning copies only for prognostic fields.  Sync
@@ -2067,9 +2068,16 @@ def restore_domain_state(restored: RestoredDomain, cfg, *, scratch_arena=None,
             source = np.asarray(raw[name]).reshape(-1)
             _expect_shape(name, source, (1,))
             setattr(state, name.lower(), cp.float32(source[0]))
+    from woof.static.projection import stored_sinalpha
+    attributes = restored.global_attributes
+    sina = raw["SINALPHA"]
+    if "XLONG" in raw and "STAND_LON" in attributes:
+        sina = stored_sinalpha(
+            sina, raw["XLONG"], map_proj=attributes.get("MAP_PROJ", 0),
+            truelat1=attributes.get("TRUELAT1", 0.0), stand_lon=attributes["STAND_LON"])
     state.set_map_coriolis(
         raw["MAPFAC_M"], raw["MAPFAC_U"], raw["MAPFAC_V"], raw["F"],
-        raw["E"], sina=raw["SINALPHA"], cosa=raw["COSALPHA"],
+        raw["E"], sina=sina, cosa=raw["COSALPHA"],
         msfv_inv=raw.get("MF_VX_INV"))
     warm = getattr(restored, "warm_start", None) is not None
     _restore_active_moisture(state, raw, cfg, cp, warm=warm)
@@ -2351,11 +2359,11 @@ def initialize_wrfinput_physics(state, restored, cfg, *, radiation=None,
         # lakeini runs after the input is read.  The pass above put the file's
         # own XLAND, IVGTYP and SEAICE back on the lake cells real.exe froze,
         # so the land model ran their ice beside the lake columns that hold it.
-        from woof.core.lake import hand_frozen_lakes_to_water
+        from woof.core.lake import hand_frozen_lakes_to_water, runs_as_ice
+        share = driver.fields["xice"].reshape(-1)[lake.indices]
         hand_frozen_lakes_to_water(
             driver.fields, lake.indices,
-            driver.fields["xice"].reshape(-1)[lake.indices]
-            > cp.float32(lake.xice_threshold), lake.iswater)
+            runs_as_ice(driver.fields, lake.indices, share, lake.xice_threshold), lake.iswater)
     if not warm and int(cfg.sf_sfclay_physics) in (2, 4):
         # WRF module_physics_init.F:1324-1325 seeds these diagnostics
         # from the input winds before the first surface-layer call.
@@ -3167,8 +3175,9 @@ def read_wrfbdy(path: str | Path, *, run_seconds: float,
             for name in _linear_export_fields(statement, by_state):
                 layouts[name] = (by_state[name], "bottom_top", "south_north", "west_east")
                 field_names[name] = by_state[name]
-            if int(cfg.mp_physics) in (10, *HANDOVER_SEEDED_NUMBERS) and not WRF_EXACT:
-                from woof.ingest.handover_numbers import handover_number_pairs
+            from woof.ingest.handover_numbers import MORRISON_FAMILY_NUMBERS, handover_number_pairs
+            if (int(cfg.mp_physics) in (*MORRISON_FAMILY_NUMBERS, *HANDOVER_SEEDED_NUMBERS)
+                    and not WRF_EXACT):
                 missing = {n: q for q, n in (
                                *handover_number_pairs(int(cfg.mp_physics), cfg),
                                *(("qg", n) for n in handover_graupel_moments(cfg)))

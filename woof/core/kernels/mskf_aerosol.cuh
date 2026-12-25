@@ -1620,7 +1620,7 @@ ntaerh(i,k) = (0.5*((ntaer(i,k)+ntaer(i,(k+1)))));
 // WRF:1558
 if(((qcic(i,k)>=qsmall)||(cmel(i,(k+1))>=qsmall))) {
 // WRF:1563
-mskf_activate(wu(i,k),t(i,k),rho(i,k),naer2h.slice(i,k),naer_cu,naer_cu,maerosol,dispersion_aer,hygro_aer,density_aer,dum2,qsatzm(i,k)); if(error) { arena.used=arena_saved; return; }
+mskf_activate(wu(i,k),t(i,k),rho(i,k),naer2h.slice(i,k),naer_cu,naer_cu,maerosol,dispersion_aer,hygro_aer,density_aer,dum2,qsatzm(i,k));  // an error is kept and stops the run after the column (gpuwm/loop_exits.py)
 // WRF:1568
 dum2l(i,k) = dum2;
 // WRF:1569
@@ -1670,7 +1670,7 @@ if((t(i,k)<tmelt)) {
 // WRF:1603
 if(true) {
 // WRF:1608
-mskf_nucleati(wu(i,k),t(i,k),p(i,k),q(i,k),qcic(i,k),rho(i,k),naer2h.slice(i,k),naer_cu,dum2i(i,k),nihf(i,k),niimm(i,k),nidep(i,k),nimey(i,k)); if(error) { arena.used=arena_saved; return; }
+mskf_nucleati(wu(i,k),t(i,k),p(i,k),q(i,k),qcic(i,k),rho(i,k),naer2h.slice(i,k),naer_cu,dum2i(i,k),nihf(i,k),niimm(i,k),nidep(i,k),nimey(i,k));  // an error is kept and stops the run after the column (gpuwm/loop_exits.py)
 // WRF:1613
 nihf(i,k) = (nihf(i,k)*rho(i,k));
 // WRF:1614

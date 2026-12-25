@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes as ct
 import ctypes.util
+import sys
 from dataclasses import replace
 
 import numpy as np
@@ -18,13 +19,25 @@ from .driver_v842 import interval_seconds
 from .math_v842 import bind_common_carrier_math  # the AOT inventory reads the kernel declaration below
 
 
+def c_math():
+    """The C library holding the scalar ``sinf``/``cosf``: libm on Linux, the Universal C Runtime on Windows.
+
+    THE BREAKAGE THIS PREVENTS (0.7.15 Windows wheel, 21 Dec 2026): ``CDLL(find_library('m') or None)`` is libm or the
+    process's own symbols on Linux, but Windows has no libm and ``CDLL(None)`` raises there, so every global forecast
+    on Windows stopped as it began ("TypeError: argument of type 'NoneType' is not iterable").  Windows' own float
+    functions stand in, as they do for the batch library the Windows wheel leaves out."""
+    if sys.platform == "win32":
+        return ct.CDLL("ucrtbase")
+    return ct.CDLL(ctypes.util.find_library('m') or None)
+
+
 def initialize_directions(latitude, longitude):
     """init_dirs_forphys and r3_normalize, init.F:538-592, RKIND operations.
 
     GNU's scalar SIN/COS use libm sinf/cosf. Calling those C functions avoids
     NumPy's platform-dependent vector transcendental implementation.
     """
-    libm = ct.CDLL(ctypes.util.find_library('m') or None)
+    libm = c_math()
     sin, cos = libm.sinf, libm.cosf
     for function in (sin, cos):
         function.argtypes, function.restype = [ct.c_float], ct.c_float

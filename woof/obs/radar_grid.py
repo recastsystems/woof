@@ -368,6 +368,17 @@ class RadarGridSchemaError(ValueError):
     """A radar-grid file that does not satisfy the contract."""
 
 
+def _mean_statement(observations: GriddedObservations) -> str:
+    """What ``z_mean`` is a mean over, as these observations have it."""
+
+    text = "in-cell mean reflectivity, averaged in linear Z over the gates "
+    if observations.empty_gates_known is False:
+        return text + ("with echo and those measured below the floor; a sweep "
+                       "pack without gate codes hides its empty gates, so "
+                       "partly filled cells read high")
+    return text + "with echo and those below threshold"
+
+
 def write_radar_grid(path: str | Path, observations: GriddedObservations,
                      grid: TargetGrid, *, valid_time: str,
                      params: SuperobParams,
@@ -498,8 +509,7 @@ def write_radar_grid(path: str | Path, observations: GriddedObservations,
             _obs_var(dataset, "z_max", plane, observations.z_max, "dBZ",
                      "in-cell maximum reflectivity")
             _obs_var(dataset, "z_mean", plane, observations.z_mean, "dBZ",
-                     "in-cell mean reflectivity, averaged in linear Z "
-                     "over the gates with echo and those below threshold")
+                     _mean_statement(observations))
             _count_var(dataset, "z_count", plane, observations.z_count,
                        "contributing reflectivity gates")
 

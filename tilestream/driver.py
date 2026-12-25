@@ -513,6 +513,8 @@ _SCHEME_GEOGRAPHY: tuple[tuple[str, str], ...] = (
     # cosine reads its own device latitude/longitude grids.
     ("swint", "swint"),
     ("farms", "farms"),
+    # slope_rad's solar geometry and shadow scan (woof.core.topo_radiation).
+    ("topo", "topo_shortwave"),
 )
 _SCHEME_GEOGRAPHY_ATTRS: tuple[str, ...] = (
     # momentum_v_active: selector 31 relaxes no v face on a domain boundary.

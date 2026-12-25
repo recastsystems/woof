@@ -4,7 +4,7 @@
 It reads `woof/data/hydro/configurations.v1.json`, whose schema is
 `gpuwm-nextgen-realizations-v1` and whose `realizations` array contains named
 rows. New compositions use rows rather than case-specific resolver code.
-This table is separate from the demo acquisition table, `demos.v1.json`.
+This table is separate from the demo table, `demos.v2.json`.
 
 ## Available rows
 
@@ -12,7 +12,7 @@ This table is separate from the demo acquisition table, `demos.v1.json`.
 |---|---|
 | `ngen-baseline-noah-pet-cfe` | Pinned upstream baseline configuration; its runtime stage list is empty. |
 | `ngen-baseline-noah-pet-smp-sft-cfe` | Pinned baseline including soil moisture profiles and freeze/thaw; its runtime stage list is empty. |
-| `lower-colorado-hyfeatures` | Routing with prescribed lateral inflow and level-pool reservoirs; resource paths require explicit bindings. Dataset terms remain unresolved and the public demo is held. |
+| `lower-colorado-hyfeatures` | Routing with prescribed lateral inflow and level-pool reservoirs; resource paths require explicit bindings. The upstream example's river data has no verified licence, so it is not shipped. |
 | `ngen-shipped-pet-cfe-48h` | Referee's adapted SLoTH/PET/CFE reference with Noah omitted; its runtime stage list is empty. |
 | `ngen-shipped-noah-pet-cfe-48h` | Initialized three-catchment Noah/PET/CFE composition with 48 hourly diagnostic samples; requires five prepared-resource bindings. No channel or terrain routing. |
 
@@ -242,10 +242,9 @@ second independent advance. Empty stage lists cannot prepare a simulation.
 
 The current Lower Colorado metadata orders network preparation, reservoir
 preparation and routing. It exercises prescribed lateral inflow, not runoff
-generation. The public demo still needs a permitted replacement fabric,
-matching prepared resources and a reviewed complete run. Input paths alone
-do not fulfill those dependencies. See the [demo contract](nextgen-demo.md)
-and [public guide](public/HYDRO.md).
+generation. `woof hydro demo` does not use it: that is a coupled forecast
+whose network is built from public-domain data. See the
+[public guide](public/HYDRO.md).
 
 `tools/nextgen/check_realization.py` compares source configuration hashes and
 parsed metadata against the pinned reference documents, with optional

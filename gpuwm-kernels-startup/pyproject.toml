@@ -6,7 +6,7 @@ name = "gpuwm-kernels-startup"
 description = "Source-bound startup compiler images for woof"
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE", "NOTICE", "licenses/*"]
+license-files = ["LICENSE", "NOTICE", "licenses/*", "licenses/soundings/*"]
 requires-python = ">=3.11"
 dependencies = []
 dynamic = ["version"]

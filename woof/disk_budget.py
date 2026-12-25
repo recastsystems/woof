@@ -348,6 +348,15 @@ def quicklook_frames(exp, domain, run_seconds: float | None = None, *,
     if after_seconds is not None:
         after = Fraction(str(after_seconds)) - start
         first = max(first, (after - begin) // interval + 1)
+    # The stream's window (quicklook begin_s / end_s): alarms outside it
+    # write no quick-look frame, so they are not priced as one.  The full
+    # frames between are subtracted below over the same range, and the
+    # few full frames outside it would be priced as full in any case.
+    selection = domain.quicklook_output
+    if getattr(selection, "begin_s", None) is not None:
+        first = max(first, -(-(Fraction(str(selection.begin_s)) - begin) // interval))
+    if getattr(selection, "end_s", None) is not None:
+        last = min(last, (Fraction(str(selection.end_s)) - begin) // interval)
     if last < first:
         return 0
     every = int(full / interval)
@@ -582,7 +591,8 @@ def _picture_products(render_products, *, run_hours=None, measured=False):
     """One selection rule for counting and pricing: name -> (kind, first hour, copies)."""
     from woof.first_products import early_render_requested
     from woof.render import RUST_PRODUCT_ALIASES
-    from woof.rustwx import GROUP_KEYWORDS, VARIABLES_KEYWORD, product_spec_terms
+    from woof.rustwx import (GROUP_KEYWORDS, STANDARD_KEYWORD, STANDARD_MAPS, STANDARD_WINDOWS_KEYWORD,
+                              VARIABLES_KEYWORD, product_spec_terms)
 
     if not early_render_requested(render_products):
         return {}
@@ -603,6 +613,14 @@ def _picture_products(render_products, *, run_hours=None, measured=False):
             continue
         if word == VARIABLES_KEYWORD:
             result[VARIABLES_KEYWORD] = ("generic", 0, STORED_VARIABLE_PICTURES)
+        elif word in (STANDARD_KEYWORD, STANDARD_WINDOWS_KEYWORD):
+            # Every map of the set, the ones waiting for snow or rotation included: an upper count.
+            if local is None:
+                return None
+            rows = {name: (kind, first) for name, kind, first in local if name in STANDARD_MAPS}
+            for name, (kind, first) in rows.items():
+                if word == STANDARD_KEYWORD or kind == "windowed":
+                    result[name] = (kind, first, 1)
         elif word in groups or word in GROUP_KEYWORDS:
             if local is None:
                 return None

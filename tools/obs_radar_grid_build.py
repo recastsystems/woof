@@ -312,7 +312,7 @@ def build_parser() -> argparse.ArgumentParser:
                              "(default: the cited CcQcParams default)")
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--clear-air-from-censor", action="store_true",
-                        help="decode with --censor-flags and build clear-air "
+                        help="build clear-air "
                              "zeroes from the RDA's own below-threshold gate "
                              "code as well as from finite below-floor gates. "
                              "Range-folded gates stay excluded. Changes the "
@@ -542,8 +542,7 @@ def main(argv=None) -> int:
             pack_path = args.work_dir / (selected.filename + ".pack")
             run_decode(binary, volume=volume_path, out=pack_path,
                        moments=moments, max_range_km=range_km,
-                       max_elevation_deg=args.max_elevation_deg,
-                       censor_flags=args.clear_air_from_censor)
+                       max_elevation_deg=args.max_elevation_deg)
             verify = run_verify(binary, pack=pack_path)
             if verify.get("status") != "PASS":
                 raise RadarSourceError(

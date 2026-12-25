@@ -84,7 +84,8 @@ def test_domain_writes_the_option_for_thin_layers_and_the_file_loads(tmp_path, c
 
 
 def test_the_default_file_is_unchanged(tmp_path, monkeypatch):
-    for k, extra in enumerate(([], ["--chain", "3,5"], ["--clock", "fixed"])):
+    # The fixed clock: under the adaptive one the storm-scale step writes the same option for its own reason.
+    for k, extra in enumerate((["--clock", "fixed"], ["--chain", "3,5", "--clock", "fixed"])):
         (tmp_path / str(k)).mkdir()
         out = _emit(tmp_path / str(k), *extra)
         ruled = out.read_bytes()

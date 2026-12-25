@@ -732,13 +732,17 @@ real supplied_fcy_value(int row, int i, int k, int ny, int nx,
 static __device__ __forceinline__
 real wrf_phi_field_difference(const real* __restrict__ field, int axis,
                               int i, int j, int k, int offset,
-                              int ny, int nx, size_t st, int profile)
+                              int ny, int nx, size_t st, int profile,
+                              int edge = 0)
 {
     if (profile) return 0.0f;
     int pos = axis ? i : j;
     int length = axis ? nx : ny;
     int pp = (pos + offset + length) % length;
     int pm = (pos - offset + length) % length;
+    // WRF's halo outside a specified edge holds the edge column
+    // (set_physical_bc3d), never the column across the domain.
+    if (edge) { pp = min(pos + offset, length - 1); pm = max(pos - offset, 0); }
     size_t cp = axis ? (size_t)j * nx + pp : (size_t)pp * nx + i;
     size_t cm = axis ? (size_t)j * nx + pm : (size_t)pm * nx + i;
     return rn_sub(field[(size_t)k * st + cp], field[(size_t)k * st + cm]);
@@ -895,13 +899,16 @@ void slow_geopotential_open(real* rph_t,const real* ww,const real* w,
     for(int pass=0;pass<3;++pass) {
         int axis=pass==0?0:1;
         int pos=axis?i:j,length=axis?nx:ny,boundary=axis?open_x:open_y;
-        bool specified_x4=specified && axis && (order==3 || order==4);
         // rhs_ph's <=4 x loop checks open_x, but not specified; its
         // specified edge pickup is a second contribution at i=ids+1/ide-2.
+        // specified=2 (dycore.geopotential_edge) advects those columns
+        // once, by the pickup, as rhs_ph's own y loop does.
+        bool specified_x4=specified==1 && axis && (order==3 || order==4);
         if(pass==2 && !(specified_x4 && (pos==1 || pos==length-2)))continue;
         if(boundary&&(pos==0||pos==length-1) && !specified_x4)continue;
-        // Native sixth-order x pickup tests open_x, without specified.
-        if (specified && axis && order >= 5 && (pos == 2 || pos == length-3)) continue;
+        // Native sixth-order x pickup tests open_x, without specified
+        // (strict, specified == 1); the default gives x the arm y has.
+        if (specified==1 && axis && order >= 5 && (pos == 2 || pos == length-3)) continue;
         int stencil=(order<=2 || pass==2 ||
                      (boundary&&!specified_x4&&(pos==1||pos==length-2)))?2:
                     ((order<=4 || (boundary&&(pos==2||pos==length-3)))?4:6);
@@ -925,10 +932,10 @@ void slow_geopotential_open(real* rph_t,const real* ww,const real* w,
             real dh=rn_sub(rn_add(rn_sub(base_value(phb,k,cp,st,base3d),base_value(phb,k,c,st,base3d)),php[(size_t)k*st+cp]),php[ix]);
             contribution=rn_mul(coefficient,rn_add(rn_mul(f1,dh),rn_mul(f0,dl)));
         } else {
-            real p1=wrf_phi_field_difference(php,axis,i,j,k,1,ny,nx,st,0);
-            real p2=wrf_phi_field_difference(php,axis,i,j,k,2,ny,nx,st,0);
-            real b1=wrf_phi_field_difference(phb,axis,i,j,k,1,ny,nx,st,!base3d);
-            real b2=wrf_phi_field_difference(phb,axis,i,j,k,2,ny,nx,st,!base3d),raw,reciprocal;
+            real p1=wrf_phi_field_difference(php,axis,i,j,k,1,ny,nx,st,0,specified_x4);
+            real p2=wrf_phi_field_difference(php,axis,i,j,k,2,ny,nx,st,0,specified_x4);
+            real b1=wrf_phi_field_difference(phb,axis,i,j,k,1,ny,nx,st,!base3d,specified_x4);
+            real b2=wrf_phi_field_difference(phb,axis,i,j,k,2,ny,nx,st,!base3d,specified_x4),raw,reciprocal;
             if(stencil==4) {
                 raw=rn_sub(rn_add(rn_sub(rn_mul(8.0f,p1),p2),rn_mul(8.0f,b1)),b2);
                 reciprocal=__fdiv_rn(1.0f,12.0f);
@@ -1261,6 +1268,19 @@ void slow_geopotential(real* __restrict__ rph_t,
                                           mub2d, c1f, c2f, msfu, has_msf,
                                           top, cfn, cfn1), d1);
                 hx = rn_mul(quarter_rdx, rn_add(f1, f0));
+            } else if (specified == 2 && (i == 2 || i == nx - 3)) {
+                // The arm y has below.  specified == 1 (strict) keeps WRF's
+                // rhs_ph, whose x arm asks for open_xs/open_xe alone.
+                real csx = rn_add(
+                    fcx_value(i, j, k, st, ny, nx, u, mup, mub2d,
+                              c1f, c2f, msfu, has_msf,
+                              top, cfn, cfn1),
+                    fcx_value(i + 1, j, k, st, ny, nx, u, mup, mub2d,
+                              c1f, c2f, msfu, has_msf,
+                              top, cfn, cfn1));
+                real diff = centered_x(i, j, k, st, nx, php, phb, base3d,
+                                       8.0f, -1.0f, 0.0f, 12.0f);
+                hx = rn_mul(rn_mul(quarter_rdx, csx), diff);
             } else {
                 hx = 0.0f;
             }
@@ -1513,6 +1533,17 @@ void slow_geopotential_faces(real* __restrict__ rph_t,
                                      c1f, c2f, msfu, has_msf,
                                      top, cfn, cfn1), d1);
                 hx = rn_mul(quarter_rdx, rn_add(f1, f0));
+            } else if (specified == 2 && (i == 2 || i == nx - 3)) {
+                real csx = rn_add(
+                    supplied_fcx_value(i, j, k, ny, nx, u, mux,
+                                       c1f, c2f, msfu, has_msf,
+                                       top, cfn, cfn1),
+                    supplied_fcx_value(i + 1, j, k, ny, nx, u, mux,
+                                       c1f, c2f, msfu, has_msf,
+                                       top, cfn, cfn1));
+                real diff = centered_x(i, j, k, st, nx, php, phb, base3d,
+                                       8.0f, -1.0f, 0.0f, 12.0f);
+                hx = rn_mul(rn_mul(quarter_rdx, csx), diff);
             } else {
                 hx = 0.0f;
             }

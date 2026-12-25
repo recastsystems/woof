@@ -9,7 +9,7 @@ from woof.hex.cuda_backend.compile_contract import CompileManifest, canonical_sh
 from woof.hex.partition_samehost_compile_v841 import SameHostCompileMismatch, compare_samehost_compile_manifests
 
 
-def _manifest(*, kind="cubin", blob=b"same image", captured=True):
+def _manifest(*, kind="cubin", blob=b"same image", captured=True, seen=None):
     fingerprint = {
         "nvrtc_build": "13.0.48", "nvrtc_build_id": "CL-test",
         "nvrtc_library_sha256": "a" * 64, "cuda_driver_version": "13000",
@@ -24,7 +24,7 @@ def _manifest(*, kind="cubin", blob=b"same image", captured=True):
     if captured:
         manifest.record_effective_compile("byte_copy", {
             "status": "resolved", "method": "NVRTC entry capture", "observations": [{
-                "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
+                "source_sha256": hashlib.sha256((seen or source).encode()).hexdigest(),
                 "effective_flags": ["--std=c++17", "--fmad=false", "-ftz=true"],
                 "include_path_count": 2,
                 "compiled_image": {"status": "resolved", "kind": kind, "sha256": hashlib.sha256(blob).hexdigest()},
@@ -202,3 +202,28 @@ def test_shape_module_with_different_options_refuses():
         right["modules"][key]["requested_options"] = ["--std=c++17", "--fmad=true"]
     with pytest.raises(SameHostCompileMismatch):
         compare_samehost_compile_manifests({0: left, 1: right})
+
+
+def test_a_unit_gpuwm_changes_on_its_way_to_the_compiler_is_compared_by_the_text_compiled(monkeypatch):
+    """The evidence named the text compiled and the entry the text asked for, so every rank's own manifest was refused."""
+    from woof.hex.cuda_backend import aot
+    repair = "first repair"
+    monkeypatch.setattr(aot, "compiled_text", lambda source, options: source + "// " + repair)
+    text = 'extern "C" __global__ void copy_bytes() {}'
+    left, right = _manifest(seen=text + "// first repair"), _manifest(seen=text + "// first repair")
+    receipt = compare_samehost_compile_manifests({0: left, 1: right})
+    inputs = receipt["modules"]["byte_copy"]["inputs"]
+    assert receipt["captured_cubin_identity_complete"]
+    assert inputs["source_sha256"] == hashlib.sha256(text.encode()).hexdigest()
+    assert inputs["compiled_source_sha256"] == hashlib.sha256((text + "// first repair").encode()).hexdigest()
+    # the compiler saw another text than the one woof makes of the unit
+    with pytest.raises(SameHostCompileMismatch, match="contradicts the declared source"):
+        compare_samehost_compile_manifests({0: left, 1: _manifest()})
+    # the ranks' woof repairs the unit differently
+    repair = "second repair"
+    with pytest.raises(SameHostCompileMismatch, match="stable compile inputs differ at"):
+        compare_samehost_compile_manifests({0: left, 1: _manifest(seen=text + "// second repair")})
+
+
+def test_a_unit_gpuwm_leaves_alone_has_one_digest():
+    assert "compiled_source_sha256" not in _manifest()["modules"]["byte_copy"]

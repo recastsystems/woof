@@ -663,7 +663,11 @@ def test_a_real_git_outage_across_a_real_run_is_not_a_change(monkeypatch):
     at once.  Five fields move; none of them is the implementation.
     """
 
-    launch = runner._runtime_source_identity()
+    # The first answer has to be git's own.  In a copied checkout on a busy machine the status reads every file
+    # again and ran out of its 30 s, so both ends were an outage and nothing was asked (3.1.0, 25 Dec 2026).
+    with monkeypatch.context() as unhurried:
+        unhurried.setattr("woof.runtime_manifest._GIT_TIMEOUT_S", 900.0)
+        launch = runner._runtime_source_identity()
     monkeypatch.setattr(runner.time, "sleep", lambda seconds: None)
     monkeypatch.setattr("woof.provenance.git_executable", lambda **k: None)
     end = runner._runtime_source_identity()
@@ -675,3 +679,31 @@ def test_a_real_git_outage_across_a_real_run_is_not_a_change(monkeypatch):
     assert runner._runtime_source_identity_change(launch, end) is None
     assert end["git_commit"] == launch["git_commit"], (
         "and the commit binding survives the outage rather than lapsing")
+
+
+def test_a_git_that_runs_out_of_its_time_is_asked_once(monkeypatch, tmp_path):
+    """A copied checkout on a loaded machine: each status re-read every file and hit its 30 s
+    limit, three in a row, and the watchdog stopped three finished forecasts at its 128 s bound."""
+
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(runner, "REPO", tmp_path)
+    clock, asked = [0.0], []
+
+    def slow(root):
+        asked.append(root)
+        clock[0] += seconds
+        fallen = _wheel()
+        fallen.pop("source_sha256")
+        return fallen
+
+    monkeypatch.setattr("woof.runtime_manifest.provenance", slow)
+    monkeypatch.setattr(runner.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(runner.time, "sleep", lambda s: None)
+    seconds = 31.0
+    runner._runtime_provenance()
+    assert len(asked) == 1
+    # One that never launched answers at once, and is asked again as before.
+    seconds = 0.01
+    asked.clear()
+    runner._runtime_provenance()
+    assert len(asked) == runner._IDENTITY_ATTEMPTS

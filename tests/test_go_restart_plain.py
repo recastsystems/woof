@@ -104,7 +104,8 @@ def _launch(monkeypatch, *argv) -> dict:
 
     def registered(args, *, config, payload, plan_config=None):
         seen.update(prepared_root=args.prepared_root, wps_namelist=args.wps_namelist,
-                    plan_config=plan_config, config=config)
+                    plan_config=plan_config, config=config,
+                    bound_config=getattr(args, "bound_config", None))
         return 0
 
     monkeypatch.setattr(go_cli, "_registered_launch", registered)
@@ -124,6 +125,24 @@ def test_the_plain_form_resumes_with_the_launched_config(tmp_path, monkeypatch,
     assert Path(seen["plan_config"]) == run["generated"]
 
 
+def test_a_nested_run_resumes_under_the_file_its_forecast_ran(tmp_path, monkeypatch):
+    """Before: a resumed HRRR nest took its bundle's experiment.toml, written from the WRF namelists, and was
+    refused for the birth of its nest ("these identity fields differ: spawn") or lost its cards."""
+    run = _go_run(tmp_path, monkeypatch, prepare_only=False)
+    (run["bundle"] / "public-wrapper-result.json").unlink()
+    (run["bundle"] / "receipt.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(go_cli, "_checkpoint_header", lambda path: {
+        "elapsed_seconds": 3600.0, "config": {"run_seconds": 7200.0}})
+    seen = _launch(monkeypatch, run["config"], "--restart", run["checkpoint"])
+    assert Path(seen["prepared_root"]) == run["bundle"]
+    assert Path(seen["plan_config"]) == run["config"]
+    text = run["config"].read_text(encoding="utf-8")
+    (run["folder"] / "run-config.toml").write_text(text, encoding="utf-8")
+    run["config"].write_text(text.replace("epssm = 0.5", "epssm = 0.31"), encoding="utf-8")
+    with pytest.raises(go_cli.GoRefusal, match=r"epssm: the run had 0\.5"):
+        _launch(monkeypatch, run["config"], "--restart", run["checkpoint"])
+
+
 def test_the_explicit_form_with_the_launched_config_binds_the_same(tmp_path, monkeypatch):
     run = _go_run(tmp_path, monkeypatch)
     seen = _launch(monkeypatch, run["config"], "--restart", run["checkpoint"],
@@ -140,12 +159,25 @@ def test_a_comment_is_not_a_difference(tmp_path, monkeypatch):
     assert Path(seen["plan_config"]) == run["generated"]
 
 
+@pytest.mark.parametrize("old, new", [
+    ("run_seconds = 7200.0", "run_seconds = 10800.0"), ("time_step = 12", "time_step = 8")])
+def test_a_setting_a_restart_may_change_runs_on(tmp_path, monkeypatch, old, new):
+    """Breakage: a run its step made unstable was refused at a shorter one."""
+    run = _go_run(tmp_path, monkeypatch)
+    text = run["config"].read_text(encoding="utf-8")
+    assert old in text
+    run["config"].write_text(text.replace(old, new), encoding="utf-8")
+    seen = _launch(monkeypatch, run["config"], "--restart", run["checkpoint"])
+    assert Path(seen["plan_config"]) == run["config"]
+    assert Path(seen["bound_config"]) == run["generated"]
+    assert Path(seen["prepared_root"]) == run["bundle"]
+
+
 def test_a_changed_setting_is_refused_by_name(tmp_path, monkeypatch):
     run = _go_run(tmp_path, monkeypatch)
     text = run["config"].read_text(encoding="utf-8")
-    run["config"].write_text(text.replace("run_seconds = 7200.0", "run_seconds = 10800.0"),
-                             encoding="utf-8")
-    with pytest.raises(go_cli.GoRefusal, match=r"run_seconds: the run had 7200\.0"):
+    run["config"].write_text(text.replace("epssm = 0.5", "epssm = 0.31"), encoding="utf-8")
+    with pytest.raises(go_cli.GoRefusal, match=r"epssm: the run had 0\.5"):
         _launch(monkeypatch, run["config"], "--restart", run["checkpoint"])
 
 

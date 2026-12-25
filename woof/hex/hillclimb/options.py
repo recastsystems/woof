@@ -137,8 +137,8 @@ RULES: tuple[tuple[re.Pattern, dict[str, Any]], ...] = (
           reason="set each dynamics option as dyn.<config name>; the runner writes --dynamics"),
     _rule(r"^forecast\.(balance_series|boundary_fingerprint_every|brand|case_label|checkpoint_hours|"
           r"device_bytes_per_cell|device_fixed_mib|fingerprint_every|gpuwm_checkout|grid|headroom_mib|history_codec|"
-          r"history_every_minutes|history_field|history_from_minutes|hours|icechunk_store|init|init_source|invariant|"
-          r"jedi_soil_levels|member_buffers|memory_margin|mesh|model_label|mpas_source|native_physics_library|"
+          r"history_every_minutes|history_field|history_from_minutes|history_ozone|hours|icechunk_store|init|"
+          r"init_source|invariant|jedi_soil_levels|member_buffers|memory_margin|mesh|model_label|mpas_source|native_physics_library|"
           r"native_physics_tables|native_pool_reader|no_card|no_invariant|no_products|orographic_statistics|out|"
           r"output_config|output_format|physics_resources|preflight|products_detached|receipt|record_all|repo|"
           r"scratch|start_time|static|stop_on_refusal|store|stream_list_directory|streams|view_label)$", **_RUNNER),
@@ -216,6 +216,8 @@ RULES: tuple[tuple[re.Pattern, dict[str, Any]], ...] = (
     _rule(r"^env\.WOOF_GFS_V17_NOAHMP_OPTIONS$", in_track="yes", allowed=False, cls="physics",
           reason="unreviewed for the bench: a set of Noah-MP option words (\"CRS=1,RUN=3\", woof 3.0.17 and later), "
                  "not a switch"),
+    _rule(r"^env\.WOOF_HEX_GFS_SNOW_CONVENTION$", in_track="no", allowed=False, cls="data-in", values=["wps", "raw"],
+          reason="a word of the regional and table starts (woof.hex.snow_depth); the gfs_v17 starts do not read it"),
     _rule(r"^env\.(?:GPUWM|WOOF)_(FWD_SPEED|HEX_GFS_V17_.*|GFS_V17_.*|HEX_FAST_.*|GFS_.*|HEX_GFS_.*|RRTMGP_.*|SAMF_.*|"
           r"SATMEDMF_.*|UGWP_.*|HEX_NUMERICS|FAST_.*|HEX_RADIATION_.*|HEX_RRTMGP_.*)$",
           in_track="yes", allowed=True, cls="numerics",
@@ -313,6 +315,13 @@ def _jsonable(value: Any) -> Any:
     if callable(value):
         return f"<{getattr(value, '__qualname__', type(value).__name__)}>"
     return repr(value)
+
+
+#: The thread options of ``woof hex moving`` default to the processors the run may use (moving_door._prep_cores).  THE
+#: BREAKAGE THIS PREVENTS (the catalogue of 0.7.15 before its release, 20 Dec 2026): the catalogue wrote the generating
+#: machine's count, 24 on one run, 20 under a processor list and 16 beside a build, so it changed with whoever made it.
+MACHINE_CORE_DEFAULTS = frozenset({"threads", "tile_workers", "prep_threads", "prep_tile_workers"})
+PROCESSORS_DEFAULT = "<the processors available to the run>"
 
 
 def _portable(value: Any) -> Any:
@@ -664,6 +673,10 @@ def generate(docs_root: Path | None = None) -> dict[str, Any]:
     _suite_pairing_conflicts(rows)
     for option_id, row in rows.items():
         row["default"] = _portable(row.get("default"))
+        source = row.get("source") or {}
+        if source.get("table") == "argparse" and source.get("door", "").startswith("woof hex moving") \
+                and source.get("dest") in MACHINE_CORE_DEFAULTS:
+            row["default"] = PROCESSORS_DEFAULT
         policy = _policy(option_id)
         row["in_track"] = policy["in_track"]
         row["allowed"] = policy["allowed"]

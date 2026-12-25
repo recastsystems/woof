@@ -19,13 +19,17 @@ The masked formulation, registered:
 * the neighborhood fraction at a cell is
   ``boxcar(event AND valid) / boxcar(valid)``, i.e. the event fraction
   *among the valid cells in the box*, not among all cells in the box;
-* a cell whose box holds no valid cell at all is dropped from the sums;
-* the FSS sums run over the scored region only, and the denominator
-  convention matches the existing engine exactly: ``FSS = 1`` when both
-  fraction fields are identically zero over the scored region.
+* the FSS sums run over the **observed** cells of the scored region.  A cell
+  the radar does not see is not a place where the forecast was checked, even
+  when its box reaches a cell that is seen;
+* a map pair with no event in either field has **no score**, not a perfect
+  one: there was no storm to place.  ``fss`` is ``None`` there, and a series
+  is reduced by :func:`pooled_fss`, which adds the squared differences and the
+  reference over the hours before it divides, so a dry hour adds nothing.
 
 With an all-true mask, an all-true scored region and the ``edge`` boundary
-below, this reduces term for term to ``1 - field_metrics.fss_distance``;
+below, this reduces term for term to ``1 - field_metrics.fss_distance``
+wherever at least one field holds an event;
 ``tests/test_obs_fss.py`` pins that identity rather than asserting it here.
 
 One boundary property worth stating because it is essential and easy to
@@ -83,10 +87,15 @@ def box_length_m(half_width: int, dx_m: float) -> float:
 
 @dataclass(frozen=True)
 class FssResult:
-    """One FSS evaluation: the score and everything needed to read it."""
+    """One FSS evaluation: the score and everything needed to read it.
 
-    fss: float
-    threshold_model: float
+    ``fss`` is None when neither map holds an event, and when a
+    frequency-matched score was asked for and no model threshold gives the
+    observed coverage (``threshold_model`` is None as well then).
+    """
+
+    fss: float | None
+    threshold_model: float | None
     threshold_obs: float
     half_width: int
     observed_base_rate: float
@@ -94,6 +103,9 @@ class FssResult:
     fss_useful: float
     scored_cells: int
     frequency_matched: bool
+    #: The two sums the score is made of: ``fss = 1 - numerator / reference``.
+    numerator: float
+    reference: float
 
     def record(self) -> dict[str, object]:
         return {
@@ -106,6 +118,8 @@ class FssResult:
             "fss_useful": self.fss_useful,
             "scored_cells": int(self.scored_cells),
             "frequency_matched": bool(self.frequency_matched),
+            "numerator": self.numerator,
+            "reference": self.reference,
         }
 
 
@@ -175,6 +189,10 @@ def frequency_matched_threshold(field: np.ndarray, valid: np.ndarray,
     ends are defined rather than left to the quantile routine: a target of
     zero coverage returns a threshold above the field maximum (nothing
     exceeds it), and full coverage returns one at or below the minimum.
+
+    A field with less echo than the target has no such threshold: the quantile
+    falls on its lowest value, which every cell reaches.  This function returns
+    that value; :func:`masked_fss` gives no score for it.
     """
     return obs_score_bridge.frequency_threshold(field, valid,
                                                 float(target_fraction))
@@ -217,8 +235,8 @@ def masked_fss(model: np.ndarray, obs: np.ndarray, *, valid: np.ndarray,
         model, obs, valid, scored, float(threshold), int(half_width), boundary,
         frequency_matched)
     return FssResult(
-        fss=float(values[0]),
-        threshold_model=float(values[1]),
+        fss=_number(values[0]),
+        threshold_model=_number(values[1]),
         threshold_obs=float(values[2]),
         half_width=int(half_width),
         observed_base_rate=float(values[3]),
@@ -226,7 +244,13 @@ def masked_fss(model: np.ndarray, obs: np.ndarray, *, valid: np.ndarray,
         fss_useful=float(values[5]),
         scored_cells=scored_cells,
         frequency_matched=bool(frequency_matched),
+        numerator=float(values[6]),
+        reference=float(values[7]),
     )
+
+
+def _number(value: float) -> float | None:
+    return float(value) if math.isfinite(value) else None
 
 
 def fss_matrix(model: np.ndarray, obs: np.ndarray, *, valid: np.ndarray,
@@ -251,19 +275,25 @@ def fss_matrix(model: np.ndarray, obs: np.ndarray, *, valid: np.ndarray,
     return results
 
 
-def mean_fss(results: Sequence[FssResult]) -> float:
-    """Unweighted mean over valid times -- the primary scalar's reducer.
+def pooled_fss(results: Sequence[FssResult]) -> float | None:
+    """The score of a whole series: sum over the hours first, then divide.
 
-    Unweighted on purpose: every scored hour is one observation of the
-    forecast's skill, and weighting by coverage would let a single
-    heavily-covered hour speak for the case.
+    A mean of hourly scores lets an hour with three storm cells weigh as much
+    as an hour with a thousand, and it needs a made-up number for an hour with
+    none.  Here every hour adds its squared differences and its reference
+    (Roberts & Lean 2008, eq. 5-7, taken over the series), so an hour in which
+    both maps are dry adds nothing.  None when every hour is dry.
     """
-    values = [float(result.fss) for result in results]
-    if not values:
-        raise ValueError("an FSS mean needs at least one scored time")
-    if any(not math.isfinite(value) for value in values):
-        raise ValueError("an FSS series carries a non-finite score")
-    return obs_score_bridge.reduce(values)[0]
+    if not results:
+        raise ValueError("a pooled FSS needs at least one scored time")
+    if any(result.threshold_model is None for result in results):
+        raise ValueError(
+            "a pooled FSS cannot hold an hour without a matched threshold")
+    reference = math.fsum(result.reference for result in results)
+    if reference == 0.0:
+        return None
+    numerator = math.fsum(result.numerator for result in results)
+    return min(1.0, max(0.0, 1.0 - numerator / reference))
 
 
 def matrix_records(matrix: Mapping[tuple[float, int], FssResult], *,
@@ -281,5 +311,5 @@ __all__ = [
     "BOUNDARIES", "EDGE_BOUNDARY", "FssResult", "ZERO_BOUNDARY",
     "box_length_m", "frequency_matched_threshold",
     "fss_matrix", "masked_fss", "masked_neighborhood_fraction",
-    "matrix_records", "mean_fss", "shared_validity",
+    "matrix_records", "pooled_fss", "shared_validity",
 ]

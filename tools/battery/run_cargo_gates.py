@@ -429,7 +429,7 @@ def run_entries(entries, *, target_dir, cargo, log_dir, workers=None, prebuild_j
             # Rows of ONE workspace also rebuild each other's units: package
             # selections differ, so a row's run phase rebuilt static_fields /
             # rw_nexrad under rw-wrfbatch's running rustdoc ("can't find crate",
-            # "possibly newer version", V58 lane/cap-base 2026-10-21, 720 tests
+            # "possibly newer version", a gate lane on 2026-10-21, 720 tests
             # passed and the row FAILED).  Every workspace is built once and every
             # row fingerprinted BEFORE any row runs; then each row runs on its own
             # hard-link clone of its workspace folder, so no row can replace a file
@@ -473,7 +473,7 @@ def row_target_clone(folder: Path, entry: Entry) -> Path | None:
     # Breakage it prevents (2.9.4 pass ec5dbbdb R8, desktop, 2026-10-21): on the NTFS hard-link clone
     # rw-wrfbatch's lib failed E0308 x5 'multiple different versions of crate serde_json' against the one vendored
     # serde_json, mixing rlibs of two feature sets (fire-indices turns on float_roundtrip); the same rows on
-    # V58's cp -al clones pass.
+    # that lane's cp -al clones pass.
     return None
 
 

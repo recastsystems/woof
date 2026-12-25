@@ -8,7 +8,7 @@ import numpy as np
 from woof.ad.gfsv17_drag_photochem import _launch as L_
 from woof.ad.gfsv17_drag_photochem.drag import (
     ACTIVE, ACTIVE_IFACE, ACTIVE_MASS, ACTIVE_SURF, OUT_MASS, OUTPUTS, STEM,
-    _NGW_IN, _NGW_OUT, _PSL_IN, _PSL_OUT, _psl_names,
+    _NGW_IN, _NGW_OUT, _PSL_IN, _PSL_OUT, _psl_names, by_rows,
 )
 
 OPTIONS_F32_TL = (
@@ -268,6 +268,7 @@ class UgwpAdFastTwin:
                 out.append(passive[nm])
         return out
 
+    @by_rows
     def tl(self, columns, statics, dtp, dcol, *, held_orographic: bool | None = None):
         import cupy as cp
         hold_oro = self.held_orographic if held_orographic is None else bool(held_orographic)
@@ -337,6 +338,7 @@ class UgwpAdFastTwin:
         return ({k: v.astype(cp.float64) for k, v in ov.items()},
                 {k: v.astype(cp.float64) for k, v in od.items()})
 
+    @by_rows
     def ad(self, columns, statics, dtp, cot, *, held_orographic: bool | None = None):
         import cupy as cp
         hold_oro = self.held_orographic if held_orographic is None else bool(held_orographic)

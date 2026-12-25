@@ -30,16 +30,22 @@ import sys
 import re
 
 # Kernel numerics for the battery (owner ruling 2026-10-16: fast is the default, strict the opt-in).  The
-# column oracles grade units word for word against WRF, so the battery names strict before woof loads;
-# tests of the fast default select it themselves (tests/test_numerics_default.py).
-os.environ["GPUWM_NUMERICS"] = "strict"
+# column oracles grade units word for word against WRF, so the battery names strict before woof loads when
+# nothing named a mode.  A mode the caller did name is kept: with it overwritten no gate could run a test in the
+# arithmetic users get, and the 15 tests of TEMPO's fast column (its water budget among them) skipped at every
+# release up to 3.0.20.  The release's fast leg names fast (tools/battery/fast_files.txt, gate_legs.py).
+if not os.environ.get("GPUWM_NUMERICS", "").strip():
+    os.environ["GPUWM_NUMERICS"] = "strict"
 # The battery runs the engine as ArWen's own doors run it: a test that selects fast numerics gets the fast
 # defaults (woof.core.regional_speed.arwen_door_scope), as every test did before the defaults were scoped to
 # those doors.  tests/test_fast_defaults_scope.py holds the other side: a process outside them runs none.
 os.environ.setdefault("WOOF_FAST_DEFAULTS", "1")
 # No test downloads geography: `woof go` fetches what its configuration reads into the machine's default folder
-# (woof/run_geography.py), and a test machine may have none. tests/test_go_fetches_its_geography.py turns it on.
+# (woof/run_geography.py), and a test machine may have none. components/hex/tests/test_door_geography.py turns it on.
 os.environ["WOOF_GEOG_FETCH"] = "off"
+# The host's own choice of download host is not a test's: with WOOF_FETCH_POLICY=aws, which a rented machine sets for
+# its jobs, about 90 fetch tests asked another host than the one they answer for and failed.
+os.environ.pop("WOOF_FETCH_POLICY", None)
 
 import pytest
 
@@ -777,6 +783,26 @@ class _ModuleNeedingCupy(pytest.Module):
 _SKIP_REASON: dict[str, str] = {}
 
 
+class _NameEachFailureAtOnce:
+    """Writes a failing test's name when it fails.  A hosted job cut off at its time limit, or ended by a worker's
+    internal error, never reaches pytest's summary: the public CI of 3.0.19 left an ``F`` on two systems that nobody
+    could name."""
+
+    def __init__(self, reporter):
+        self._reporter = reporter
+
+    def pytest_runtest_logreport(self, report):
+        if report.failed:
+            self._reporter.write_line(f"\nfailed now: {report.nodeid} ({report.when})")
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionstart(session):
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if os.environ.get("CI") and reporter is not None and not hasattr(session.config, "workerinput"):
+        session.config.pluginmanager.register(_NameEachFailureAtOnce(reporter), "name_each_failure_at_once")
+
+
 def pytest_pycollect_makemodule(module_path, parent):
     """Do not IMPORT a module that cannot be imported without cupy.
 
@@ -806,8 +832,35 @@ def pytest_pycollect_makemodule(module_path, parent):
     return _ModuleNeedingCupy.from_parent(parent, path=module_path)
 
 
+#: A skip whose reason says it needs two or more cards (or devices).  Matched
+#: on the reason the test gives, so a new split test is counted without a list.
+_NEEDS_TWO_CARDS = re.compile(
+    r"\b(two|three|four|[2-9])\b[^.;]*\b(cards?|devices?)\b", re.IGNORECASE)
+
+
+def two_card_tests_not_run(reports) -> list[str]:
+    """The skipped tests that needed two cards, by node id."""
+    rows = []
+    for report in reports:
+        longrepr = getattr(report, "longrepr", None)
+        reason = longrepr[2] if isinstance(longrepr, tuple) and len(longrepr) == 3 else str(longrepr or "")
+        if _NEEDS_TWO_CARDS.search(reason):
+            rows.append(report.nodeid)
+    return rows
+
+
 def pytest_terminal_summary(terminalreporter, exitstatus, config):
-    """Say what was dropped for want of cupy, every time it happens."""
+    """Say what was dropped for want of cupy or of a second card, every time it happens."""
+    not_run = two_card_tests_not_run(terminalreporter.stats.get("skipped", []))
+    if not_run:
+        # A green session on one card said nothing of the split tests it never
+        # ran, so a release could pass with none of them run.
+        terminalreporter.write_sep(
+            "=", f"{len(not_run)} test(s) NOT RUN: they need more cards than this host shows")
+        for nodeid in not_run:
+            terminalreporter.write_line("  " + nodeid)
+        terminalreporter.write_line(
+            "  A change to split code runs them on a pair of cards before it is released.")
     if _SKIPPED_AT_CALL_WITHOUT_CUPY:
         terminalreporter.write_sep(
             "=", f"{len(_SKIPPED_AT_CALL_WITHOUT_CUPY)} test(s) SKIPPED at "
@@ -1128,10 +1181,20 @@ def _reader_probe_answered_by_the_real_reader():
 def drop_kernel_handles() -> None:
     """Empty this process's caches of loaded kernels, modules and PTX, in every woof module already imported.
 
-    ``cuda_cache`` factories that hold device tables or per-stream scratch are kept: they hold no compiled code.
+    ``cuda_cache`` factories that hold per-stream scratch are kept: they hold no compiled code.  Those that hold a table
+    go too: the table may be a module's own ``__constant__`` memory, and CuPy, once told to forget, loads that module
+    again with the table empty.  THE BREAKAGE THIS PREVENTS (3.0.20's card suite): the UW boundary layer read a
+    saturation table of zeros after a file that switched to fast numerics, and gave a turbulence energy that is not finite.
     Plain ``lru_cache`` factories are taken by name, as the schemes name theirs (``_module``, ``_pd_fold_kernel``,
     ``_scalar_smag_ptx``).  The disk caches key every image by its final options and need nothing.
+
+    CuPy keeps a ``RawModule`` of its own by the source and the options it was asked for, and the strict options are
+    added after that look-up: tests/test_zadvect_implicit.py, run after a fast step with the same module, compared
+    the fast one with WRF's words.
     """
+    forget = getattr(sys.modules.get("cupy"), "clear_memo", None)       # a test's stand-in for CuPy has none
+    if forget is not None:
+        forget()
     named = re.compile(r"(?:^|_)(?:kernels?|modules?|ptx)(?:_|$)")
     for name, module in list(sys.modules.items()):
         if module is None or not name.startswith("woof."):
@@ -1139,7 +1202,8 @@ def drop_kernel_handles() -> None:
         for value in list(vars(module).values()):
             parameters = vars(value).get("cuda_cache_parameters") if callable(value) and hasattr(value, "__dict__") else None
             if isinstance(parameters, dict):
-                if not parameters["stream"] and not parameters["ready"]:
+                # without CuPy nothing was compiled, and clearing would import it (the public CPU jobs do not install it)
+                if not parameters["stream"] and sys.modules.get("cupy") is not None:
                     value.cache_clear()
             elif isinstance(value, functools._lru_cache_wrapper) and named.search(value.__name__):
                 value.cache_clear()
@@ -1163,7 +1227,7 @@ def _kernels_of_another_numerics_mode_dropped(monkeypatch):
 
     before = numerics.peek()
     yield
-    if numerics.peek() != before:
+    if numerics.peek() != before and sys.modules.get("cupy", True) is not None:     # a test that shuts CuPy out built none
         drop_kernel_handles()
 
 
@@ -1337,6 +1401,45 @@ def _wif_climatology_download_kept_off_the_network(monkeypatch):
                         lambda root: 2)
 
 
+@pytest.fixture
+def staged_wif(monkeypatch, tmp_path):
+    """WRF's monthly aerosol climatology where the WIF search sees it, as the test's decision.
+
+    Resolving a plan of an mp_physics=28 domain with specified boundaries, which the HRRR suite's are, asks
+    whether QNWFA_QNIFA_SIGMA_MONTHLY.dat is on this machine; conftest keeps its download offline. A
+    machine that had staged it passed these tests and a clean checkout (the public CI's cpu job) refused
+    such plans with the WIF precondition. The stub is the smallest structurally valid WPS
+    intermediate file, as test_companion_physics.stage_wif stages it; memory pricing never reads it.
+    """
+    from woof.ingest import wif_climatology
+    from wif_intermediate_stub import write_minimal_wif_intermediate
+
+    dataset = tmp_path / "staged-wif" / wif_climatology.WIF_CLIMATOLOGY_FILE
+    dataset.parent.mkdir()
+    write_minimal_wif_intermediate(dataset)
+    monkeypatch.setenv(wif_climatology.WIF_CLIMATOLOGY_PATH_ENV, str(dataset))
+    return dataset
+
+
+@pytest.fixture(autouse=True)
+def _land_data_kept_off_the_network(monkeypatch, request):
+    """Keep `woof go`'s download of the land data under a run's domains out of this suite.
+
+    Since 3.0.20 both launch routes fetch the geography tiles a run reads
+    (woof.geog_area.stage_for_run) before anything else, so chain tests
+    with every stage stubbed read the published archives, and a line
+    that closed part way failed eight of them (a development machine, 21 Dec 2026).  The
+    pin stages nothing and hands back the root given;
+    tests/test_geog_area.py drives the real one.
+    """
+
+    if request.module.__name__.rpartition(".")[2] == "test_geog_area":
+        return
+    from woof import geog_area
+
+    monkeypatch.setattr(geog_area, "stage_for_run", lambda root, config_path, **kwargs: root)
+
+
 @pytest.fixture(autouse=True)
 def _run_door_aerosol_staging_kept_off_the_network(monkeypatch):
     """Keep `woof go`'s pre-start aerosol staging out of the chain tests.
@@ -1354,6 +1457,10 @@ def _run_door_aerosol_staging_kept_off_the_network(monkeypatch):
 
     monkeypatch.setattr(preparation_assets, "stage_wif_for_run",
                         lambda domains, **kwargs: None)
+    # The physics tables are downloaded at the same point (stage_tables_for_run);
+    # tests/test_first_run_tables.py drives the real one against a local server.
+    monkeypatch.setattr(preparation_assets, "stage_tables_for_run",
+                        lambda experiment, **kwargs: None, raising=False)
 
 
 @pytest.fixture(autouse=True)

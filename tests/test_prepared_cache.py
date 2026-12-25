@@ -1809,8 +1809,7 @@ assert (live.thb == np.float32(300)).all()
 assert not np.array_equal(live.thp, state.thp)
 reference = live.existing_scratch('diff1_theta_initial')
 assert reference is not None, 'reference must precede initial feedback and FORCE'
-expected = live.thp + live.thb
-expected -= np.float32(300)
+expected = np.full(live.thp.shape, np.float32(290) - np.float32(300), np.float32)  # start_em's t_init: the base
 np.testing.assert_array_equal(reference.view(np.uint32), expected.view(np.uint32))
 before = reference.copy()
 live.thp += np.float32(.125)

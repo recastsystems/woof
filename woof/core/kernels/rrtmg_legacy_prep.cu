@@ -72,6 +72,27 @@ __device__ float rp_o3(float p, float p1, const float* ow, const float* ph) {
 __device__ float rp_path(float q, float pd, float g) {
     return RP_MU(RP_DV(RP_MU(RP_MU(q, pd), 100.0f), g), 1000.0f);
 }
+#ifdef RP_ICE_SIZE
+// The microphysics' radii (um) in the lengths the tables are laid out in: one row per scheme, gpuwm/core/ice_size.py.
+// Fu's generalized size is xi*r for ice and min(xs*r**ps, xc*r) for snow, xf where the scheme has not sized the snow
+// yet; the droplet radius is xl*r.  The table's bounds come after it.  Past the last entry the area is kept: the last
+// entry's size, with the mass reduced in proportion to the size.
+#define RP_ICE_SIZE_ARGS , float xl, float xi, float xs, float ps, float xc, float xf
+__device__ float rp_snow(float um, float xs, float ps, float xc, float xf) {
+    if (!(um > 10.1f)) return xf;
+    if (ps == 0.0f) return xs;
+    if (ps == 1.0f) return RP_MU(xs, um);
+    float size = RP_MU(xs, powf(um, ps));
+    return xc > 0.0f ? rp_min(size, RP_MU(xc, um)) : size;
+}
+__device__ float rp_table_end(float* size) {
+    float part = *size > 140.0f ? RP_DV(140.0f, *size) : 1.0f;
+    *size = rp_max(5.0f, rp_min(140.0f, *size));
+    return part;
+}
+#else
+#define RP_ICE_SIZE_ARGS
+#endif
 
 extern "C" __global__ void rp_probe(const float* x, float* y) {
     if (threadIdx.x || blockIdx.x) return;
@@ -97,7 +118,7 @@ extern "C" __global__ void rp_prep(
     float* pl, float* tl, float* pa, float* ta, float* hg,
     float* hv, float* ov, float* o31, float* pd,
     float* cl, float* cw, float* iw, float* snw,
-    float* rel, float* rei, float* res) {
+    float* rel, float* rei, float* res RP_ICE_SIZE_ARGS) {
     int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= ncol) return;
     int a = c*nk, b = c*nl, e = c*(nl+1), w = c*(nk+1);
@@ -186,10 +207,16 @@ extern "C" __global__ void rp_prep(
         float rec=0.0f, ric=0.0f, rsc=0.0f;
         if (icloud) {
             rec = hc ? rp_max(2.5f, RP_RADIUS(rc[j])) : 5.0f;
+#ifdef RP_ICE_SIZE
+            if (hc && rec>2.5f) rec = rp_max(2.5000002f, RP_MU(xl, rec));   // above WRF's mark of a layer without a size
+#endif
             float xdiff = RP_SU(land[c], 1.5f);
             if (hc && xdiff>0.0f && rec<=2.5f && cf[j]>0.0f) rec=(sw && RP_CLOUD_FORM) ? 9.6f : 10.5f;
             if (hc && xdiff<0.0f && rec<=2.5f && cf[j]>0.0f) rec=(sw && RP_CLOUD_FORM) ? 5.4f : 7.5f;
             ric = hi ? rp_max(5.0f, RP_RADIUS(ri[j])) : 10.0f;
+#ifdef RP_ICE_SIZE
+            const float size = !hi ? ric : ric>5.0f ? RP_MU(xi, ric) : RP_MU(rp_rei(t[j], retab, 75), 1.0315f);
+#endif
             if (hi && ric<=5.0f && cf[j]>0.0f)
                 ric = rp_max(rp_rei(t[j], retab, 75), 5.0f);
             rsc = hs ? rp_max(10.0f, RP_RADIUS(rs[j])) : 10.0f;
@@ -197,11 +224,21 @@ extern "C" __global__ void rp_prep(
                 rsc = rp_max(10.0f, RP_RADIUS(ri[j]));
                 qsnow=qi[j]; qice=0.0f; ric=10.0f;
             }
+#ifdef RP_ICE_SIZE
+            if (!hs && hi && hc) rsc = rsc>10.0f ? RP_MU(xi, rsc) : size;
+            else ric = size;
+            if (hs) rsc = rp_snow(rsc, xs, ps, xc, xf);
+            if (iceflg>=4) qice = RP_MU(qice, rp_table_end(&ric));
+            if (iceflg==5) qsnow = RP_MU(qsnow, rp_table_end(&rsc));
+#endif
         }
         float den = rp_max(0.01f, cl[b+k]);
         cw[b+k] = RP_DV(rp_path(qcl, pd[j], g), den);
         float iq = iceflg>=4 ? qice : RP_AD(qice, qsnow);
         iw[b+k] = RP_DV(rp_path(iq, pd[j], g), den);
+#ifdef RP_ICE_SIZE
+        if (iceflg==5) snw[b+k] = RP_DV(rp_path(qsnow, pd[j], g), den);
+#else
         if (iceflg==5) {
             float smf=RP_CLOUD_FORM ? 1.0f : 0.99f;
             if (rsc>130.0f) {
@@ -210,6 +247,7 @@ extern "C" __global__ void rp_prep(
             }
             snw[b+k] = RP_DV(rp_path(RP_MU(qsnow,smf), pd[j], g), den);
         }
+#endif
         float rliq = RP_AD(8.0f, RP_MU(6.0f, rp_clip(RP_MU(RP_SU(273.16f, ta[b+k]), 0.05f))));
         float wt = rp_clip(RP_MU(RP_MU(0.001f, snow[c]), 10.0f));
         rliq = RP_AD(rliq, RP_MU(RP_SU(14.0f,rliq), wt));
@@ -223,9 +261,16 @@ extern "C" __global__ void rp_prep(
         // WRF module_ra_rrtmg_lw.F:12607-12625 and sw.F:11156-11175.
         // CAM overrides the fallback after its Fu diameter conversion.
         if (cam) {
+#ifdef RP_ICE_SIZE
+            // Zero is a layer the scheme has not sized yet: the temperature table's size above stays.
+            if ((qice > 1.e-20f || qsnow > 1.e-20f) && cam_iradius[j] > 0.0f) rice = RP_MU(xi, cam_iradius[j]);
+            iw[b+k] = RP_MU(iw[b+k], rp_table_end(&rice));
+            if (qcl > 1.e-20f && cam_lradius[j] > 0.0f) rliq = RP_MU(xl, cam_lradius[j]);
+#else
             rice = (qice > 1.e-20f || qsnow > 1.e-20f) ? cam_iradius[j] : 25.0f;
             rice = rp_max(5.0f, rp_min(140.0f, rice));
             rliq = qcl > 1.e-20f ? cam_lradius[j] : 10.0f;
+#endif
             rliq = rp_max(2.5f, rp_min(60.0f, rliq));
         }
         rel[b+k]=rliq; rei[b+k]=rice;

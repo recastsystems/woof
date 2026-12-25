@@ -306,6 +306,8 @@ def test_no_worker_count_takes_the_automatic_one(monkeypatch):
     from woof.ingest import preparation_workers
     monkeypatch.setattr(preparation_workers, "effective_workers",
                         lambda requested=None: 7 if requested is None else int(requested))
+    # A count another test of this process left in the environment is a given count, not the automatic one.
+    monkeypatch.delenv(preparation_workers.PREPARATION_THREADS_ENV, raising=False)
     monkeypatch.setattr(cpu_backend, "_AUTOMATIC_WORKERS", {})
     assert automatic_workers() == 7
     assert CpuPreprocessBackend._water_workers(None) == automatic_workers()

@@ -248,7 +248,8 @@ def test_the_tree_is_priced_as_a_tree_not_as_d01(tmp_path, capsys):
     A budget above the cap is what makes both fits land on the same
     root, and it is the same 500 x 400 at 12 km from 48 GiB up
     (measured 2026-09-10 at 48, 64, 96 and 128 GiB: every figure below
-    is identical across all four).  The cell asserts that equality and
+    is identical across all four).  Since the 12 km root of a 12-3 km tree
+    convects (3.0.20) the tree reaches the cap from 96 GiB, not 64.  The cell asserts that equality and
     the cap behind it rather than assuming them, so a moved cap fails
     here saying so instead of quietly comparing two different domains
     again.
@@ -261,7 +262,7 @@ def test_the_tree_is_priced_as_a_tree_not_as_d01(tmp_path, capsys):
         directory = tmp_path / ladder
         directory.mkdir()
         path = _tree_plan(directory, directory / "run", ladder=ladder,
-                          vram_gib=64)
+                          vram_gib=96)
         assert run_plan_main(build_parser().parse_args(
             ["run-plan", "--estimate", str(path)])) == 0
         vram = json.loads(capsys.readouterr().out)["vram"]

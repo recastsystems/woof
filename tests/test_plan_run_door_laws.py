@@ -49,6 +49,9 @@ def _review(source, template, parameters):
     ("era5", "thompson-aerosol-mp28-myj-eta-noah-rte-rrtmgp-v1",
      {"grav_settling": 1}, "fog-kfeta-pairing",
      "grav_settling>0 with mp_physics=28/29"),
+    ("era5", "wsm6-mynn-mynn-ruc-no-radiation-v1",
+     {"moist_adv_opt": 2}, "monotonic-transport-orders",
+     "set h_sca_adv_order = 5, not 2"),
 ])
 def test_plan_review_refuses_what_the_run_refuses(source, template,
                                                   parameters, code, run_says):
@@ -84,7 +87,7 @@ def test_icloud_bl_zero_runs_outside_mynn(template):
 
 
 @pytest.mark.parametrize("source,template", [
-    ("hrrr", "wsm6-mynn-mynn-noah-rte-rrtmgp-implemented-unverified-v1"),
+    ("hrrr", "wsm6-mynn-mynn-noah-rte-rrtmgp-v1"),
     ("era5", "thompson-mp8-mynn-mynn-ruc-monthly-rrtmg-legacy-v1"),
 ])
 def test_icloud_bl_zero_on_mynn_is_judged_on_the_generation_the_run_holds(

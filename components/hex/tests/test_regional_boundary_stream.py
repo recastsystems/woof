@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
 import time
 from argparse import Namespace
 from pathlib import Path
@@ -69,21 +70,30 @@ def test_a_staged_run_or_streaming_off_keeps_the_old_order(tmp_path):
         assert regional_door._regional_stream_plan(args, _value(tmp_path))["boundary_stream"] is False
 
 
-def test_a_long_gfs_region_streams_and_takes_no_window_and_a_short_one_keeps_the_old_order(tmp_path):
+def test_a_long_gfs_region_streams_and_takes_no_window_and_a_short_one_keeps_the_old_order(tmp_path, monkeypatch):
+    from woof.hex import cpu_budget
+    monkeypatch.setattr(cpu_budget, "available_cpus", lambda: 24)
     plan = regional_door._regional_stream_plan(_args(), _value(tmp_path, "gfs", hours=48))
     assert plan["boundary_stream"] is True and plan["boundary_window"] is None
     # Seven hourly times on eight decode workers: the old order fetches them all at once, streaming gains nothing.
     assert regional_door._regional_stream_plan(_args(), _value(tmp_path, "gfs", hours=6))["boundary_stream"] is False
+    # On four processors the same seven times outnumber the four workers, so they stream.
+    monkeypatch.setattr(cpu_budget, "available_cpus", lambda: 4)
+    assert regional_door._regional_stream_plan(_args(), _value(tmp_path, "gfs", hours=6))["boundary_stream"] is True
 
 
 # ---------------------------------------------------------------------------------------------------------------
 # the table road's decode, two times at a time
 # ---------------------------------------------------------------------------------------------------------------
-def _fake_init_source(calls, fail_lead=None, delay=0.02):
+def _fake_init_source(calls, fail_lead=None, delay=0.02, pair=None):
     def run(argv, stdout=None, stderr=None, **kw):
         out = Path(argv[argv.index("--out-dir") + 1])
         lead = int(argv[argv.index("--lead-hours") + 1])
         calls.append((lead, list(argv)))
+        if pair is not None and len(calls) <= 2:
+            # The first two calls hold each other: a third can start only once one of them is done, however
+            # late a loaded machine schedules the second worker (it failed under load as [0, 2]).
+            pair.wait(timeout=30)
         time.sleep(delay)
         if lead == fail_lead:
             return subprocess.CompletedProcess(argv, 3)
@@ -98,7 +108,7 @@ def _fake_init_source(calls, fail_lead=None, delay=0.02):
 
 def test_streamed_times_go_two_at_a_time_cut_to_the_window_and_publish_ready_markers(tmp_path, monkeypatch):
     calls = []
-    monkeypatch.setattr(regional_door.subprocess, "run", _fake_init_source(calls))
+    monkeypatch.setattr(regional_door.subprocess, "run", _fake_init_source(calls, pair=threading.Barrier(2)))
     value = _value(tmp_path, boundary_stream=True, boundary_window=[40.0, 0.0, 50.0, 20.0], boundary_stream_workers=8,
                    boundary_stream_times=2, boundary_stream_single=True)
     regional_door._stage_intermediate_from_table(Namespace(workers=8), value, Namespace(note=lambda text: None))
@@ -143,7 +153,7 @@ def test_a_failed_time_is_written_at_once_and_the_first_times_wait_refuses_by_na
 # ---------------------------------------------------------------------------------------------------------------
 def test_lbc_stream_runs_at_the_series_own_step(tmp_path, monkeypatch):
     from woof.hex.hrrr_intermediate import IntermediateRefusal
-    monkeypatch.setattr(lbc_producer, "lbc_physics_mode", lambda engine, mode: ([], None))
+    monkeypatch.setattr(lbc_producer, "lbc_physics_mode", lambda engine, mode, hydrometeors=None: ([], None))
     met_dir, out = tmp_path / "met", tmp_path / "lbc"
     met_dir.mkdir()
     (met_dir / lbc_producer.ENDPOINTS_FAILED).write_text("{}")
@@ -178,6 +188,7 @@ def test_a_country_region_from_ifs_streams_at_3_hours(tmp_path):
     # Twelve hours, five times 3 h apart: one batch of the endpoint workers, so the old order.
     short = [a if a != "48" else "12" for a in argv]
     short[short.index("--work-dir") + 1] = str(tmp_path / "short")
+    short += ["--endpoint-workers", "8"]                              # whatever this machine's processors would give
     assert json.loads(subprocess.run(short, capture_output=True, text=True, timeout=300).stdout)["boundary_stream"] is False
 
 
@@ -188,7 +199,7 @@ def test_a_dwd_row_streams_two_times_at_once_and_a_byte_range_row_all_its_worker
     assert gfs["boundary_stream_times"] == gfs["boundary_stream_workers"] and gfs["boundary_stream_single"] is False
 
 
-def test_a_forecast_its_boundary_times_stopped_refuses_with_the_times_words_and_leaves_no_frames(tmp_path):
+def test_a_forecast_its_boundary_times_stopped_refuses_with_the_times_words_and_keeps_its_hours(tmp_path):
     forecast = tmp_path / "forecast"
     forecast.mkdir()
     (forecast / "history.2026-12-12_06.00.00.nc").write_bytes(b"x")
@@ -196,10 +207,9 @@ def test_a_forecast_its_boundary_times_stopped_refuses_with_the_times_words_and_
     value["paths"]["forecast"] = str(forecast)
     ended = {"forecast_ok": False, "endpoint_failed": "init-source for lead 9 h exited 2 with 0 intermediates; see x"}
     assert regional_door._stream_stopped_forecast(value, ended).startswith("init-source for lead 9 h exited 2")
-    assert not forecast.exists()
-    forecast.mkdir()
+    # The run again goes on from the forecast's checkpoint (woof.hex.forecast_resume), so nothing it made is removed.
+    assert (forecast / "history.2026-12-12_06.00.00.nc").read_bytes() == b"x"
     assert regional_door._stream_stopped_forecast(value, {"forecast_ok": False, "lbc": {"running": True}}) is None
-    assert forecast.exists()
 
 
 def test_a_streamed_runs_init_finds_its_start_among_the_first_two_times(tmp_path):

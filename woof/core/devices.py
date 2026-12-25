@@ -19,6 +19,10 @@ parent's forcing reaches a split nest through the nest coupler's rolling
 tables, windowed per slab. Forcing reads owned slab windows. Two-way
 feedback updates the split parent's host store.
 
+A run given only a ``count`` takes the fastest number of cards up to it that it
+fits on, and prints the estimates it chose by (:func:`choose_cards`); ``ids``,
+``grid``, ``shares``, ``domains`` or ``hosts`` name the split and it is run as named.
+
 ``count = 1`` (the default, and what an experiment that never mentions the
 table carries) is the one-card run, unchanged: no builder, no wrapper, no
 import of the rank machinery.  ``count > 1`` runs the domain as ``count``
@@ -478,6 +482,35 @@ class DevicesRefused(ValueError):
     """An execution request that this route cannot safely honor."""
 
 
+def whole_domain_physics(cfg) -> str | None:
+    """Physics whose answer is a mean, a count or a clock of the whole domain.
+
+    A slab or a tile would take it over its own window and give every window
+    another answer than the one-card run's.
+    """
+    from woof.config import SASE_PBL_SCHEME
+    if int(getattr(cfg, "bl_pbl_physics", 0) or 0) == SASE_PBL_SCHEME:
+        return (f"sets bl_pbl_physics = {SASE_PBL_SCHEME} (SASE), whose closure "
+                "constants and boundary-layer depth are means over the whole domain")
+    option = int(getattr(cfg, "lightning_option", 0) or 0)
+    if option in (1, 2):
+        return (f"sets lightning_option = {option}, whose flash rate counts the "
+                "storm cells and takes the strongest updraft of the whole domain")
+    if option:
+        return (f"sets lightning_option = {option}, whose activation clock no "
+                "part of a cut domain carries")
+    if int(getattr(cfg, "sf_surface_physics", 0) or 0) == 8:
+        return ("sets sf_surface_physics = 8 (SSiB), whose fatal-error word is one "
+                "for the whole domain and is read from it, not from a part")
+    from woof.core.physics_inventory import CUMULUS_STATE_LAYOUTS, cumulus_state_layout
+    if (int(getattr(cfg, "cu_physics", 0) or 0) in CUMULUS_STATE_LAYOUTS
+            and "g3_diag_clock" in cumulus_state_layout(cfg)):
+        return (f"sets cu_physics = {int(cfg.cu_physics)} with convective averages "
+                "(cu_diag or cu_rad_feedback), whose averaging clock is one for the "
+                "whole domain and would tick once for every part")
+    return None
+
+
 def validate_ranked_physics(cfg):
     """Refuse physics whose full-domain state the rank factory cannot build."""
     grid = int(getattr(cfg, "grid_id", 0))
@@ -493,28 +526,80 @@ def validate_ranked_physics(cfg):
             "owner, so halo copies would duplicate mass accounting and the "
             "gather would slice those vectors as grid fields. Run this grid "
             "resident by leaving it out of [devices] domains.")
-    if int(getattr(cfg, "slope_rad", 0) or 0) == 1:
-        raise DevicesRefused(
-            f"[devices] grid_id = {grid} sets slope_rad = 1: the shadow "
-            "search reads full-domain terrain up to shadlen and holds "
-            "radiation-time state that resident slabs do not carry. "
-            "Run this grid resident (leave it out of [devices] domains), "
-            "or set slope_rad = 0.")
+    # slope_rad = 1 runs: each slab's halo is as wide as the shadow scan
+    # reaches (woof.core.streaming.ranked_halo), and its held radiation-time
+    # fields live in the slab driver's fields, which a split checkpoint
+    # gathers like every other field.
+    # pbl3d_opt runs split: its terms reach one column either way, QKE and the
+    # wind are seam carriers (tilestream.seam_carriers), and the halo is many
+    # columns wide, so a slab's own columns see what the whole domain's do.
     for key, reads in (
             ("cloud_shadow_3d", "the ray to the sun crosses up to a hundred "
-             "kilometres of neighbouring columns at a low sun"),
-            ("pbl3d_opt", "the turbulence terms read the neighbouring columns' "
-             "QKE, which no halo exchange carries")):
+             "kilometres of neighbouring columns at a low sun"),):
         if int(getattr(cfg, key, 0) or 0) == 1:
             raise DevicesRefused(
                 f"[devices] grid_id = {grid} sets {key} = 1: {reads}, and a "
                 "slab holds only its own columns and a narrow halo. Run this "
                 "grid resident (leave it out of [devices] domains), or set "
                 f"{key} = 0.")
+    reason = whole_domain_physics(cfg)
+    if reason:
+        raise DevicesRefused(
+            f"[devices] grid_id = {grid} {reason}, and a slab holds only its own "
+            "columns and a narrow halo. Run this grid resident (leave it out of "
+            "[devices] domains).")
     # sf_surface_mosaic = 1 is accepted: the rank factory
     # (woof.core.streaming.prepared_tile_state_factory) builds each slab's
     # land-use tiles with the initialization door's builder, and the slab
     # gather fills them from the domain's store.
+
+
+_SAID_ONCE: set[str] = set()
+
+
+def _say_once(line: str) -> None:
+    """One line on stderr, however many doors resolve the same tables."""
+    import sys
+    if line not in _SAID_ONCE:
+        _SAID_ONCE.add(line)
+        print(line, file=sys.stderr, flush=True)
+
+
+def tiles_beside_split(options, tiles, domains=(), *, log=_say_once):
+    """``(tiles, domains)`` as a run split over several cards uses them.
+
+    ``[tiles] mode = "auto"`` streams a domain only when its card cannot hold
+    it, and a split run's cards hold one part each: the memory check prices
+    every part against its own card and refuses, with the figures, the one
+    that does not fit.  So under a split, auto is off and one line says so.
+    The pair used to be refused at load, which stopped every launch that
+    named both, although streaming was only ever a fallback there.
+    ``mode = "on"`` asks for streaming whatever fits, and stays as written
+    for :func:`validate_device_road` to refuse.
+    """
+    if not options.enabled:
+        return tiles, domains
+    from dataclasses import replace
+
+    from woof.core.streaming import OFF
+
+    def off(table):
+        return replace(OFF, radiation_context=table.radiation_context,
+                       follower_context=table.follower_context)
+
+    dropped = False
+    if tiles is not None and tiles.mode == "auto":
+        tiles, dropped = off(tiles), True
+    settled = []
+    for dc in domains:
+        table = getattr(dc, "tiles", None)
+        if table is not None and table.mode == "auto":
+            dc, dropped = replace(dc, tiles=off(table)), True
+        settled.append(dc)
+    if dropped:
+        log(f"[tiles] auto beside [devices] count = {options.count}: each card "
+            "holds its own part of the domain, so nothing streams")
+    return tiles, tuple(settled) if domains else domains
 
 
 def validate_device_road(options, tiles=None, domains=()):
@@ -522,13 +607,14 @@ def validate_device_road(options, tiles=None, domains=()):
         return
     from woof.core.storm_scale_fast import refuse_if_split_or_streamed
     refuse_if_split_or_streamed(road="[devices]")
-    if (getattr(tiles, "enabled", False)
-            or any(getattr(getattr(dc, "tiles", None), "enabled", False)
+    if (getattr(tiles, "mode", "off") == "on"
+            or any(getattr(getattr(dc, "tiles", None), "mode", "off") == "on"
                    for dc in domains)):
         raise DevicesRefused(
-            "[devices] count > 1 beside enabled [tiles] is refused: one domain "
-            "has one road; two stores and two planners would each price a "
-            "domain the other runs")
+            f"[devices] count = {options.count} beside [tiles] mode = \"on\": a "
+            "domain streams on one card or is held whole by several. Set "
+            "mode = \"auto\" (or --tiles auto) to split it and stream nothing, "
+            "or count = 1 to stream it.")
     if domains:
         try:
             split = options.split_grid_ids(dc.grid_id for dc in domains)
@@ -548,16 +634,13 @@ def validate_tree_devices(exp):
 
     Wired and proven (byte-identical to the unsplit tree on a two-domain
     template, one card split in slabs): a split parent forcing a split or
-    resident nest each parent step, and two-way feedback into a split
-    parent.  Refused here, before anything restores, each for the breakage
-    it would otherwise produce:
+    resident nest each parent step, two-way feedback into a split parent, a
+    split nest that moves or follows (its slabs are cut again at the new
+    placement, :class:`woof.core.streamed_relocation.RankedChildReconstruction`)
+    and a split grid that starts later from its own analysis (its slabs are
+    cut again from the store restored at its start).  Refused here, before
+    anything restores, for the breakage it would otherwise produce:
 
-    * ``[relocation]`` (a moving or following nest): the move re-initializes
-      the nest from a full SINT of the live parent and rebuilds its domain;
-      nothing rebuilds a split nest's slabs, so they would keep stepping the
-      old position.
-    * a split grid with a delayed analysis start: this restore does not
-      rebuild the slabs. Time-triggered nests use a separate live birth.
     * a split parent with a resident nest: the nest coupler serves a resident
       nest from its parent's resident device arrays, and a split parent has
       none (its arrays are host store arrays).  MEASURED on the SF tree with
@@ -576,12 +659,6 @@ def validate_tree_devices(exp):
             validate_ranked_physics(dc.run)
     if len(domains) < 2:
         return split
-    if getattr(getattr(exp, "relocation", None), "enabled", False):
-        raise DevicesRefused(
-            "[devices] on a tree with [relocation] is refused: a moving nest is "
-            "re-initialized from a full SINT of its live parent and its domain "
-            "rebuilt at each move, and nothing rebuilds a split grid's slabs, so "
-            "they would keep stepping the old position")
     spawned = {int(dc.grid_id): dc for dc in domains
                if int(dc.grid_id) in split and getattr(dc, "spawn", None) is not None}
     for gid, dc in spawned.items():
@@ -620,17 +697,110 @@ def validate_tree_devices(exp):
             "device arrays, and a split parent has only host store arrays, so the "
             "first FORCE would stop; split the nest too (add it to domains) or "
             "leave the parent whole")
-    start = getattr(exp, "start_time", None)
-    timing = getattr(exp, "domain_start_time", None)
-    if timing is not None:
-        late = [gid for gid in split if gid not in spawned and timing(gid) != start]
-        if late:
-            raise DevicesRefused(
-                f"[devices] splits grid(s) {late} that start after the run does: "
-                "a late grid's birth restore rebuilds a [tiles] store domain, not "
-                "slabs, so it would come up unsplit on one card; leave it out of "
-                "[devices] domains to run it resident")
     return split
+
+
+#: Milliseconds of one step from timed runs on RTX PRO 6000 cards at 49 levels: what a step costs whatever its size,
+#: on one card and split over two, what each card after the second adds, and per thousand columns a card steps.  Single
+#: domains of 300 x 300 cells on one, two and four cards and of 1000 x 900 on one and two, and 3-1 km nests of 252 x
+#: 202 with 378 x 300 and 500 x 450 with 900 x 840 on one and two (docs/arwen-plus.md).  The fixed part is the host
+#: issuing the step and the exchange, so a slower card gains more from a split than this says.
+_STEP_MS_ONE_CARD, _STEP_MS_SPLIT, _STEP_MS_PER_CARD, _STEP_MS_PER_1000_COLUMNS = 12.0, 30.0, 9.5, 0.50
+#: What forcing one split nest adds to each step of its parent.
+_NEST_FORCE_MS_SPLIT = 40.0
+
+
+def step_estimates(exp, count=None):
+    """``{cards: milliseconds}``: one step of the outer grid on 1 to ``count`` cards, every grid split.
+
+    Each grid counts by its columns per card and by its steps in one step of the outer grid (the product of the time
+    step ratios).
+    """
+    count = int(getattr(exp, "devices", DEVICES_OFF).count if count is None else count)
+    out = {}
+    for cards in range(1, count + 1):
+        fixed = _STEP_MS_ONE_CARD if cards == 1 else _STEP_MS_SPLIT + _STEP_MS_PER_CARD * (cards - 2)
+        steps, total = {}, 0.0
+        for dc in exp.domains:
+            parent = int(getattr(dc, "parent_id", 0) or 0)
+            steps[int(dc.grid_id)] = n = (1 if parent not in steps else
+                                          steps[parent] * int(getattr(dc, "parent_time_step_ratio", 1) or 1))
+            columns = _STEP_MS_PER_1000_COLUMNS * int(dc.run.nx) * int(dc.run.ny) * int(dc.run.nz) / 49e3
+            total += n * (fixed + columns / cards)
+            if cards > 1 and parent in steps:
+                total += steps[parent] * _NEST_FORCE_MS_SPLIT
+        out[cards] = total
+    return out
+
+
+def choose_cards(exp, *, fits=None, log=print):
+    """The experiment with the cards it runs on: as given, or on fewer when that is faster and the choice is the run's.
+
+    The host's share of a split step and the exchange grow with the cards and not with the grid, so a small grid is
+    slower on many cards than on few.  ``count`` alone leaves the choice to the run: the fastest number of cards up
+    to it (:func:`step_estimates`), passing over the ones the run does not fit on.  Naming ``ids``, ``grid``,
+    ``shares`` or ``domains`` does not, and then one line says when fewer cards would be faster.
+    ``fits(experiment)`` (:func:`fits_cards`) is asked only about fewer cards than given.
+    """
+    from dataclasses import replace
+    options = getattr(exp, "devices", DEVICES_OFF)
+    count = int(options.count)
+    if not options.enabled or options.hosts is not None or len(set(options.device_ids())) < count:
+        return exp                                # one card, several machines, or slabs that share a card as a proof
+    if fits is None:
+        import cupy as cp
+        validate_device_count(options, cp.cuda.runtime.getDeviceCount())
+        fits = fits_cards
+    times, small, chosen = step_estimates(exp, count), [], exp
+    for cards in sorted(times, key=lambda n: (times[n], n)):
+        if cards == count:
+            break
+        fewer = replace(exp, devices=DEVICES_OFF if cards == 1 else DeviceOptions(
+            count=cards, ids=None if options.ids is None else tuple(options.ids[:cards]), transport=options.transport))
+        if fits(fewer):
+            chosen = fewer
+            break
+        small.append(cards)
+    given, taken = f"all {count} cards" if count > 2 else "both cards", int(chosen.devices.count)
+    per = "a step" if len(exp.domains) == 1 else "a step of the outer grid"
+    estimates = (f"about {', '.join(f'{times[n]:.0f}' for n in range(1, count))} and {times[count]:.0f} ms {per} on "
+                 f"{', '.join(str(n) for n in range(1, count))} and {count} cards")
+    if small:
+        estimates += f" (it does not fit on {' or '.join(str(n) for n in sorted(small))})"
+    some = "one card" if taken == 1 else f"{taken} cards"
+    if any(value is not None for value in (options.ids, options.grid, options.shares, options.domains)):
+        if taken < count:
+            log(f"[devices] this run is small enough that {some} would be faster: {estimates}. It runs on {given}, as "
+                "[devices] names them.")
+        return exp
+    if taken == count:
+        log(f"[devices] this run takes {given}, the fastest at its size: {estimates}.")
+        return exp
+    log(f"[devices] this run goes on {some}, which is faster at its size: {estimates}. Name the cards ([devices] "
+        f"ids = {list(options.device_ids())}) to use {given}.")
+    return chosen
+
+
+def fits_cards(exp, *, room=0.9):
+    """Whether every card of the experiment's split, or the first card without one, has ``room`` for its share."""
+    import cupy as cp
+    from woof.core.preflight import estimate_experiment
+    cards = exp.devices.device_ids() if exp.devices.enabled else (0,)
+    budgets = {}
+    for card in cards:
+        with cp.cuda.Device(card):
+            budgets[card] = int(room * int(cp.cuda.runtime.memGetInfo()[0]))
+    if not exp.devices.enabled:
+        return int(estimate_experiment(exp).peak_envelope_bytes) <= budgets[0]
+    from woof.core.devices_memory import estimate_devices, estimate_devices_tree, fit_tree_cut
+    try:
+        if len(exp.domains) > 1:
+            _, price = fit_tree_cut(exp, estimate_devices_tree(exp), budgets)
+        else:
+            price = estimate_devices(exp, budgets=budgets)
+    except DevicesRefused:                        # slabs too narrow, or a split this run does not take
+        return False
+    return all(row["total_bytes"] <= budgets[row["card"]] for row in price["cards"])
 
 
 def describe_split(exp, options=None, *, halo=None):
@@ -754,6 +924,6 @@ def probe_devices():
     return json.loads(completed.stdout)
 
 __all__ += ["fit_split_cut"]
-__all__ += ["DevicesRefused", "validate_device_road", "refuse_unrouted_devices",
+__all__ += ["DevicesRefused", "tiles_beside_split", "validate_device_road", "refuse_unrouted_devices",
             "validate_device_count", "override_device_count", "override_hosts", "probe_devices",
             "validate_tree_devices"]

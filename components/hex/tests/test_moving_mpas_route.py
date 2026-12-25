@@ -74,6 +74,35 @@ def test_carried_set_is_read_from_the_registry():
         assert excluded not in names
 
 
+def test_a_checkpoint_carries_the_cloud_fraction_held_between_radiation_calls():
+    # The restart stream leaves it out, so a continued run wrote zero cloud everywhere until its next radiation call.
+    from woof.hex.mpasphys.checkpoint_v842 import persistent_names
+
+    layout = _layout()
+    layout.fields.append(dict(pool="diag_physics", name="cldfrac", pool_name="cldfrac", kind="real", nlevels=1,
+                              dimensions=["nVertLevels", "nCells"], shape=[4, 4], components=[]))
+    route = SimpleNamespace(persistent=persistent_names(SimpleNamespace(selectors={})), carrier=None)
+    held = lambda: {(r["pool"], r["name"]) for r in mv.MovingRoute.carried_rows(route, layout)}
+    assert ("diag_physics", "cldfrac") in held()
+    # A checkpoint written before this holds none and is still read.
+    route._restoring, route.carrier = True, {"physics": {"fields": {}}}
+    assert ("diag_physics", "cldfrac") not in held()
+
+
+def test_a_move_carries_every_word_a_scheme_reads_back():
+    """RUC's frozen-soil flag is outside the restart stream: a moved region began it again at zero."""
+    layout = _layout()
+    for pool, name, axis in (("diag_physics", "keepfr3d", "nSoilLevels"), ("diag_physics", "cldfrac", "nVertLevels")):
+        layout.fields.append(dict(pool=pool, name=name, pool_name=name, kind="real", nlevels=1,
+                                  dimensions=[axis, "nCells"], shape=[4, 4], components=[]))
+    named = frozenset({("diag_physics", "keepfr3d"), ("diag_physics", "cldfrac"), ("sfc_input", "xland"), ("sfc_input", "vegfra")})
+    held = {f"{r['pool']}.{r['name']}": 1 for r in layout.fields}
+    route = SimpleNamespace(persistent=named, carrier={"physics": {"fields": held}}, _restoring=True, _restoring_moving=True)
+    moved = {(r["pool"], r["name"]) for r in mv.MovingRoute.carried_rows(route, layout)}
+    assert {("diag_physics", "keepfr3d"), ("diag_physics", "cldfrac")} <= moved
+    assert not {("sfc_input", "xland"), ("sfc_input", "vegfra"), ("sfc_input", "ivgtyp")} & moved   # the new member's own
+
+
 def test_start_time_names_the_mpas_start_and_refuses_two():
     from woof.hex.mpasphys.forecast_v842 import apply_start_time, namelist_option
 
@@ -129,6 +158,47 @@ def test_surface_donor_falls_back_to_the_nearest_cell_of_the_same_role():
     xyz = np.array([[1.0, 0, 0], [0, 1.0, 0], [0, 0, 1.0]])
     donors, receipt = mv.coherent_donors(SimpleNamespace(overlap=overlap), source, target, xyz, xyz[:1])
     assert donors.tolist() == [2] and receipt["nearest_role_donors"] == 1
+
+
+def test_part_ice_cells_keep_the_ice_of_their_donor():
+    """hrrrv5 ended in the first step after a move: the donor's cell albedo, taken apart with the new cell's ice share."""
+    share, new = np.float32([0.60, 0.51, 0.0, 1.0]), np.float32([0.0269, 0.5127, 0.0, 0.95])
+    own, own_e = np.float32([0.607, 0.55, 0.0, 0.65]), np.float32([0.97, 0.95, 0.0, 0.98])    # the ice's, by donor
+    mean = lambda ice, water: np.where(share > 0, share*ice + (1 - share)*np.float32(water), np.float32(water))
+    pools = {"diag_physics.sfc_albedo.1": mean(own, 0.08).astype("f4"), "diag_physics.sfc_emiss.1": mean(own_e, 0.98).astype("f4"),
+             "diag_physics.xicem.1": share, "diag_physics.znt.1": np.ones(4, "f4")}
+    rows = [dict(pool="diag_physics", name=n, dimensions=["nCells"], nlevels=1) for n in ("sfc_albedo", "sfc_emiss", "xicem", "znt")]
+    donors = np.array([0, 1, 2, 3])
+    ice = new >= 0.02
+    out = mv.carry_ice_means(pools, rows, donors, ice, share, new)
+    assert sorted(out) == ["diag_physics.sfc_albedo.1", "diag_physics.sfc_emiss.1", "diag_physics.xicem.1"]
+    assert all(value.dtype == np.float32 for value in out.values())
+    apart = lambda words, water: (words[ice] - np.float32(water)*(1 - new[ice]))/new[ice]       # what the ice step does
+    assert np.allclose(apart(out["diag_physics.sfc_albedo.1"], 0.08), own[ice], atol=2e-5)
+    assert np.allclose(apart(out["diag_physics.sfc_emiss.1"], 0.98), own_e[ice], atol=2e-5)
+    assert apart(pools["diag_physics.sfc_albedo.1"], 0.08)[0] > 10.0                             # what it did before
+    assert out["diag_physics.sfc_albedo.1"][2] == np.float32(0.08)                               # open water is untouched
+    assert np.array_equal(out["diag_physics.xicem.1"], new)
+
+
+def test_part_ice_cells_keep_the_skin_of_their_donors_ice():
+    """The donor's mean skin, taken apart with the new cell's share and SST, was ice at 296 K and ice 49 K too cold."""
+    share, new = np.array([0.60, 0.05, 0.90, 1.0]), np.array([0.05, 0.80, 0.90, 0.40])
+    ice_own, sst = np.array([255.0, 268.0, 240.0, 250.0]), np.array([274.0, 275.0, 270.0, 271.4])
+    target = np.array([273.0, 271.0, 276.0, 272.0])
+    water = lambda t: np.maximum(t, 271.4)
+    mean = (share*ice_own + (1 - share)*water(sst)).astype("f4")
+    donors, ice = np.arange(4), np.ones(4, bool)
+    got = mv.carry_ice_skin(mean, donors, ice, share, new, sst, target)
+    assert got.dtype == np.float32
+    apart = lambda words: (words - (1 - new)*water(target))/new                      # RP3 on the next step
+    np.testing.assert_allclose(apart(got.astype("f8")), ice_own, atol=2e-3)
+    assert np.abs(apart(mean.astype("f8")) - ice_own).max() > 20.0                   # what it did before
+    # Where the cell has no ice the donor's word is left alone.
+    assert np.array_equal(mv.carry_ice_skin(mean, donors, ~ice, share, new, sst, target), mean)
+    config = lambda land, *fixed: SimpleNamespace(selectors={"land_surface": land}, corrections=fixed)
+    assert mv.ice_skin_is_a_mean_with_the_sst(config("sf_ruc")) and mv.ice_skin_is_a_mean_with_the_sst(config("sf_noah", "RP3"))
+    assert not mv.ice_skin_is_a_mean_with_the_sst(config("sf_noah"))
 
 
 def test_fields_map_by_their_vertical_axis():

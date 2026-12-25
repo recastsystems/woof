@@ -36,6 +36,8 @@ import re
 import tomllib
 from pathlib import Path
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 LICENSES = ROOT / "licenses"
@@ -244,3 +246,24 @@ def test_the_ugwp_ports_ship_under_apache_2() -> None:
                         if "Withheld from the public distribution" not in block)
     for name in ("ugwp_oro_v842.py", "ugwp_ngw_v842.py", "tests/ugwp_oro_oracle/"):
         assert name in shipped, f"THIRD-PARTY-NOTICES.txt does not list {name} as shipped"
+
+
+def test_an_edited_copy_keeps_the_published_crates_text(monkeypatch, tmp_path):
+    """gpuwm 3.0.20 builds its edited wx-math as 0.3.6+arwen, whose folder holds no licence file: the notice tool stopped."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("helper_licences_edited_copy", ROOT / "tools/helper_licences.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    grant = {"license": "MIT"}
+    monkeypatch.setattr(tool, "own_crate", lambda *a: False)
+    monkeypatch.setattr(tool, "crate_source", lambda *a: (tmp_path, grant))
+    closures = {"S": {"linked": [("wx-math", "0.3.6+arwen", None)]}}
+
+    def notice():
+        return {"inventory": {("wx-math", "0.3.6"): ("MIT", ["T-1"])}, "untexted": {("wx-math", "0.3.6"): "own"}, "texts": {}}
+    held = notice()
+    tool.supplement_notice(held, closures, {}, tmp_path)
+    assert held["inventory"][("wx-math", "0.3.6+arwen")] == ("MIT", ["T-1"])
+    grant["license"] = "BSD-3-Clause"                        # another grant than the published version's needs its own text
+    with pytest.raises(SystemExit, match="licence text absent"):
+        tool.supplement_notice(notice(), closures, {}, tmp_path)

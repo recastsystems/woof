@@ -70,8 +70,8 @@ class ChannelArchive(unittest.TestCase):
                 writer._metadata_by_grid_id, writer._writers = {1: {}, 2: {}}, {}
                 driver, depth, stream = self.driver()
                 node = SimpleNamespace(state=SimpleNamespace(physics=SimpleNamespace(hydro=driver)),
-                    cfg=SimpleNamespace(grid_id=1), clock=SimpleNamespace(tick_den=10))
-                child = SimpleNamespace(state=SimpleNamespace(), cfg=SimpleNamespace(grid_id=2),
+                    cfg=SimpleNamespace(grid_id=1, run=SimpleNamespace()), clock=SimpleNamespace(tick_den=10))
+                child = SimpleNamespace(state=SimpleNamespace(), cfg=SimpleNamespace(grid_id=2, run=SimpleNamespace()),
                                         clock=SimpleNamespace(tick_den=10))
                 with member_output_scope(MemberOutputCapture(owner if mass else owner.submit, 3)):
                     writer.submit(child, 300, refl_field=None)

@@ -115,6 +115,7 @@ from woof.core.thompson_contract import (
     TableAsset,
     WRF_REFERENCE_COMMIT,
     WRF_REFERENCE_VERSION,
+    classic_identity,
     validate_table_assets,
 )
 
@@ -932,7 +933,7 @@ class AerosolTableSet:
         return {
             "schema": 1,
             "table_set": AEROSOL_TABLE_SET_ID,
-            "classic_table_set": CLASSIC_TABLE_SET_ID,
+            "classic_table_set": classic_identity(self.root)[1],
             "wrf_version": WRF_REFERENCE_VERSION,
             "wrf_commit": WRF_REFERENCE_COMMIT,
             "mp_physics": MP_PHYSICS,

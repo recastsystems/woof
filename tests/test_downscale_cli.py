@@ -795,6 +795,40 @@ def test_child_surface_derived_from_parent_history(tmp_path):
     assert "interp_mask_field" in surface.receipt["policy"]
 
 
+@pytest.mark.parametrize("ratio", [2, 3, 4, 5])
+def test_a_childs_inherited_coast_is_where_the_parents_coast_is(tmp_path, ratio):
+    """Each child column takes the land of the parent cell it lies in.
+
+    The bilinear cell's south-west corner was taken instead, so every coast,
+    lake and soil boundary of a child on its parent's ground sat up to half a
+    parent cell too far north and east.
+    """
+    from woof.offline_child import (OfflineChildPlacement,
+                                     derive_child_surface_from_parent)
+
+    frame = tmp_path / "wrfout_d01_1974-04-03_12_00_00"
+    _history(frame, datetime(1974, 4, 3, 12), ny=18, nx=20)
+    _add_parent_surface(frame, ny=18, nx=20, lu_water_column=8)
+    with netCDF4.Dataset(frame, "a") as dataset:
+        for name, water in (("LU_INDEX", 17.0), ("LANDMASK", 0.0)):
+            dataset[name][0, 9, :] = water
+        parent = {name: np.asarray(dataset[name][0])
+                  for name in ("LU_INDEX", "LANDMASK")}
+    start, cells = 6, 6
+    placement = OfflineChildPlacement(
+        parent_nx=20, parent_ny=18, child_nx=cells * ratio,
+        child_ny=cells * ratio, parent_grid_ratio=ratio,
+        i_parent_start=start, j_parent_start=start)
+    surface = derive_child_surface_from_parent(
+        frame, placement=placement, num_soil_layers=4)
+    window = slice(start - 1, start - 1 + cells)
+    for name, value in parent.items():
+        np.testing.assert_array_equal(
+            surface.fields[name],
+            np.kron(value[window, window], np.ones((ratio, ratio))),
+            err_msg=name)
+
+
 def test_derivation_refuses_a_parent_without_the_surface_inventory(tmp_path):
     """Naming the missing fields, not just "pass --child-surface-from"."""
     from woof.offline_child import (
@@ -1682,7 +1716,7 @@ def test_the_plan_says_which_products_the_child_will_be_drawn_as(
     from woof.go_cli import DEFAULT_RENDER_PRODUCTS
 
     plan = _dry_run_plan(tmp_path, capsys, ["--accept-parent-cadence"])
-    assert plan["render_products"] == DEFAULT_RENDER_PRODUCTS == "all"
+    assert plan["render_products"] == DEFAULT_RENDER_PRODUCTS == "standard"
 
     off = _dry_run_plan(tmp_path / "off", capsys,
                         ["--accept-parent-cadence",
@@ -1753,7 +1787,7 @@ def test_a_finished_child_is_rendered_once_into_png_beside_its_frames(
     assert plan["run"] == out
     assert plan["wrfout_dir"] == out
     assert plan["render"] == out / "png"
-    assert plan["render_products"] == "all"
+    assert plan["render_products"] == "standard"
 
     # And a reader of this run sees the sequence a forecast writes.
     staged = [(event["event"], event.get("stage"), event.get("phase"))
@@ -1777,18 +1811,20 @@ def test_render_products_none_draws_nothing_and_says_nothing(
                 if event.get("stage") == "finalize"]
 
 
-def test_a_requested_product_set_that_drew_nothing_is_a_refusal(
+def test_a_finished_child_that_drew_nothing_succeeds_and_names_the_maps(
         tmp_path, monkeypatch, capsys):
-    """The chain's own refusal, on this route: the finished forecast is
-    kept and the command that draws it by hand is named."""
+    """The chain's own answer, on this route: the finished forecast is kept,
+    the command that draws it by hand is named, and the exit status is 69
+    (products_missing.MAPS_NOT_DRAWN_EXIT): maps were asked for and none drawn."""
     code, out, calls, _events = _downscale_with_receipts(
         tmp_path, monkeypatch, rendered=False)
     err = capsys.readouterr().err
-    assert code == 2
+    assert code == 69
+    assert "woof downscale: exit 69" in err
     assert len(calls) == 1
-    assert "were not produced" in err
+    assert "the forecast is complete and its files are kept; not drawn" in err
     assert "render" in err
-    assert "child-run/png" in err.replace(chr(92), "/")
+    assert (out / "products-missing.json").is_file()
     # The finished child is evidence; a render that drew nothing does not
     # take its frames away.
     assert out.is_dir()
@@ -1807,7 +1843,7 @@ def test_the_door_hands_the_runner_the_spec_it_resolved(
     monkeypatch.setattr(offline_child_run, "run", fake_run)
     door = _child_door(tmp_path)[:-2]
     assert cli_main(door + ["--out", str(tmp_path / "a")]) == 0
-    assert captured["namespace"].render_products == "all"
+    assert captured["namespace"].render_products == "standard"
     assert cli_main(door + ["--out", str(tmp_path / "b"),
                             "--render-products", "none"]) == 0
     assert captured["namespace"].render_products == "none"
@@ -2413,27 +2449,28 @@ def test_a_stopped_child_is_sent_back_to_the_door_that_makes_one(
     assert capsule["summary"] in refusal
 
 
-def test_a_render_stage_that_exited_nonzero_is_this_doors_refusal(
+def test_a_render_stage_that_exited_nonzero_leaves_a_finished_child_a_success(
         tmp_path, monkeypatch, capsys):
     """A nonzero render stage raises GoStageFailed, which no CLI handler
     knows: the door died at exit 1 with a traceback over a report.json
-    that said PASS."""
+    that said PASS.  The finished child is kept and the exit status is 69
+    (products_missing.MAPS_NOT_DRAWN_EXIT): its maps were asked for and
+    not drawn."""
 
     code, out, calls, events, report = _downscale_drawing(
         tmp_path, monkeypatch, stage_failure=3)
     captured = capsys.readouterr()
-    assert code == 2
+    assert code == 69
     assert "Traceback" not in captured.err
-    assert "render stage exited 3" in captured.err
-    assert "woof.cli render" in captured.err
+    assert "exited 3" in captured.err
+    assert "render" in captured.err
     # The forecast passed and its frames are on disk; the pictures did
     # not.  One run, two verdicts, in the one document that says so.
     assert report["result"] == "PASS"
     assert report["products"]["status"] == "FAILED"
     assert "exited 3" in report["products"]["reason"]
     assert "--products" in report["products"]["render_command"]
-    assert events[-1]["event"] == "failed"
-    assert events[-1]["stage"] == "finalize"
+    assert events[-1]["event"] == "completed"
     # And no record of this run names a command its reader did not type.
     assert not [event for event in events
                 if "woof go" in json.dumps(event)]

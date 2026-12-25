@@ -966,6 +966,27 @@ pub fn partition_contributing(
     })
 }
 
+/// A companion read over the window, and what reads it whole again for the
+/// valid time that needs it whole.
+struct WholeCompanion<'a> {
+    primary: &'a Mapping,
+    donor: Mapping,
+    files: Vec<String>,
+    names: Vec<String>,
+    decoded: std::sync::OnceLock<Result<crate::assemble::DecodedCollection>>,
+}
+
+impl WholeCompanion<'_> {
+    fn collection(&self) -> Result<&crate::assemble::DecodedCollection> {
+        self.decoded.get_or_init(|| {
+            let collection = crate::engine::decode_collection(&self.donor, &self.files, &mut |_| {})?;
+            let mut collection = complete_donor_fields(&self.donor, collection, &self.names)?;
+            crate::join::register_projected_subset(self.primary, &self.donor, &mut collection)?;
+            Ok(collection)
+        }).as_ref().map_err(Clone::clone)
+    }
+}
+
 /// Materialize only the requested donor fields, using their own mapping's
 /// dependency closure. Donor q2 from dewpoint and q from RH follow the
 /// existing derivation catalog, with no special source handling.
@@ -1182,6 +1203,20 @@ pub fn yield_to_primary(
         left.push(binding);
     }
     Ok((left, kept))
+}
+
+/// The fields a lender marks `optional` and whose record its files lack.
+/// Twin of `mapped_composition._not_lent`: the snow density of an ERA5
+/// file fetched before it was asked for.  They are not lent, and the start
+/// takes what a source without the field takes.
+pub fn not_lent(donor: &Mapping, binding: &Binding, decoded: &BTreeSet<String>) -> Result<Vec<String>> {
+    let mut absent = Vec::new();
+    for name in &binding.fields {
+        if !decoded.contains(name) && donor.field(name)?.optional()? {
+            absent.push(name.clone());
+        }
+    }
+    Ok(absent)
 }
 
 /// `mapping` without the named fields, in `fields` and in
@@ -1484,8 +1519,8 @@ pub fn run_compose(invocation: &Invocation, progress: &mut dyn FnMut(Value)) -> 
     // The borrowed donors stay resident because the frames borrow from
     // them one valid time at a time; a donor is one contributing
     // source's own decode, not the forcing series.
-    let mut borrowed: Vec<(crate::join::BindingPlan, crate::assemble::DecodedCollection)> =
-        Vec::new();
+    let mut borrowed: Vec<(crate::join::BindingPlan, crate::assemble::DecodedCollection,
+                           Option<WholeCompanion<'_>>)> = Vec::new();
     let mut donors: BTreeMap<String, Mapping> = BTreeMap::new();
     let mut contributing_records: Vec<Value> = Vec::new();
     let mut terrain_binding_receipt: Option<Value> = None;
@@ -1577,11 +1612,35 @@ pub fn run_compose(invocation: &Invocation, progress: &mut dyn FnMut(Value)) -> 
             decode_fields.push("land_fraction".to_owned());
         }
         let donor_partition = partition_contributing(&donor, &decode_fields, &binding.name)?;
-        let donor_collection = match crate::engine::decode_collection_or_unmatched(
-            &donor_partition,
-            donor_files,
-            progress,
-        )? {
+        // A companion on the primary's grid is read over the window granted
+        // to the primary, not over the whole of its own (whole-US) grid.
+        let within = match (&binding.companion, stream.decode_window()) {
+            (Some(companion), Some(window)) if binding.grid_alignment != crate::regrid::ALIGNMENT => {
+                let fields = crate::engine::companion_window_fields(
+                    &donor_partition, &mapping, stream.window_fields(), window,
+                    &companion.fields, &companion.lent_columns)?;
+                (!fields.is_empty()).then(|| crate::engine::CompanionWindow {
+                    latitude: stream.latitude(), longitude: stream.longitude(), window, fields,
+                })
+            }
+            _ => None,
+        };
+        // Members of one ensemble compose the same companion: with a bank to
+        // keep it in, the first unpacks it and the others read what it wrote.
+        let bank = match &binding.companion {
+            Some(_) => crate::bank::Bank::from_environment(),
+            None => None,
+        };
+        let decoded = match &bank {
+            Some(bank) => bank.shared(
+                &crate::bank::key(&donor.sha256, &decode_fields, donor_files, &digests, within.as_ref()),
+                donor_files, progress,
+                |progress| crate::engine::decode_collection_within(
+                    &donor_partition, donor_files, progress, within.as_ref()))?,
+            None => crate::engine::decode_collection_within(
+                &donor_partition, donor_files, progress, within.as_ref())?,
+        };
+        let donor_collection = match decoded {
             Ok(collection) => collection,
             Err(unmatched) => {
                 if binding.companion.is_some() {
@@ -1617,6 +1676,14 @@ pub fn run_compose(invocation: &Invocation, progress: &mut dyn FnMut(Value)) -> 
                 continue;
             }
         };
+        let decoded: BTreeSet<String> =
+            donor_collection.direct.keys().map(|(_, _, name)| name.clone()).collect();
+        let absent = not_lent(&donor, binding, &decoded)?;
+        let mut lending = binding.clone();
+        lending.fields.retain(|name| !absent.contains(name));
+        let binding = &lending;
+        decode_fields.retain(|name| !absent.contains(name));
+        unpublished.extend(absent);
         let mut donor_collection = complete_donor_fields(&donor_partition, donor_collection, &decode_fields)?;
         if binding.companion.is_some() {
             // A companion donor is decoded whole for every listed time and held
@@ -1689,7 +1756,19 @@ pub fn run_compose(invocation: &Invocation, progress: &mut dyn FnMut(Value)) -> 
             composed_ladder = ladder.to_vec();
         }
         extension_bytes = extension_bytes.saturating_add(plan.extension_bytes());
-        borrowed.push((plan, donor_collection));
+        let whole = within.filter(|_| crate::join::holds_a_window(&donor_collection)).map(|within| {
+            // The digests and the lent cells above are the window's.
+            receipt["companion_window"] = json!({
+                "rows": within.window.rows, "columns": within.window.columns, "fields": within.fields});
+            WholeCompanion {
+                primary: &mapping,
+                donor: donor_partition,
+                files: donor_files.clone(),
+                names: kept_names.clone(),
+                decoded: std::sync::OnceLock::new(),
+            }
+        });
+        borrowed.push((plan, donor_collection, whole));
         composed_names.extend(binding.fields.iter().cloned());
         if let Some(companion) = &binding.companion {
             composed_names.extend(companion.lent_columns.iter().cloned());
@@ -1793,7 +1872,15 @@ pub fn run_compose(invocation: &Invocation, progress: &mut dyn FnMut(Value)) -> 
         if let Some(plan) = &terrain_plan {
             crate::join::apply_terrain(plan, &mut slice, source_key)?;
         }
-        for (plan, donor) in &borrowed {
+        for (plan, donor, whole) in &borrowed {
+            // A valid time whose files leave out a level is completed over
+            // whole columns, so its companion is read whole as well.
+            let donor = match whole {
+                Some(whole) if crate::join::needs_the_whole_companion(plan, donor, &slice, source_key) => {
+                    whole.collection()?
+                }
+                _ => donor,
+            };
             if let Some(receipt) = crate::join::apply_bound_fields(plan, donor, &mut slice, source_key, composition_window.as_ref())? {
                 splice_receipts.lock().unwrap().push(receipt);
             }
@@ -2120,6 +2207,17 @@ mod tests {
         assert_eq!(left[0].fields, vec!["land_fraction".to_owned()]);
         assert_eq!(kept["companion"], vec!["snow_water_equivalent".to_owned()]);
 
+        // A lender's optional field that its files lack is not lent; a
+        // required one is left for the join to refuse by name.
+        let lender = |file: &str, optional: &str| {
+            Mapping::load(&write(file, &companion_mapping("pressure", &snow(optional)))).unwrap()
+        };
+        let (may, must) = (lender("mo3.json", r#", "optional": true"#), lender("mo4.json", ""));
+        let all = names(&["land_fraction", "snow_water_equivalent"]);
+        let land = names(&["land_fraction"]);
+        assert!(not_lent(&may, &bindings[0], &all).unwrap().is_empty());
+        assert_eq!(not_lent(&may, &bindings[0], &land).unwrap(), vec!["snow_water_equivalent".to_owned()]);
+        assert!(not_lent(&must, &bindings[0], &land).unwrap().is_empty());
         // A field that is not optional still has exactly one provider.
         let strict = Mapping::load(&write("mo2.json", &companion_mapping("pressure", &snow("")))).unwrap();
         let refusal = Composition::load(&path, &strict).unwrap_err();

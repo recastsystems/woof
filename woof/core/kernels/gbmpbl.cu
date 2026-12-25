@@ -165,9 +165,11 @@ __device__ __forceinline__ real gb_biga(const GbWork &w, real xlvocp, int k) {
 }
 
 // pblhgt (:865-1055).  Returns iconv; writes bbls, ktop, kbot, pblx and
-// kpbl2dx.  The two `goto 2745` restarts re-enter the layer loop from ibeg
-// with the merged layer table, exactly as the Fortran DO statement label
-// does.
+// kpbl2dx.  Fortran's two `goto 2745` restarts re-enter the layer loop from
+// ibeg with the merged layer table; here `merged` sends the loop back there.
+// Every loop ends by its own condition: a `break` or a jump out of one can
+// leave the lanes of a group in two parts on compute capability 7.5 to 9.0
+// (tools/kernel_lane_exits.py).
 __device__ int gb_pblhgt(const GbWork &w, real xlvocp, int kte, real *pblx,
                          int *kpbl2dx) {
     int iconv = 0, istabl = 1;
@@ -188,8 +190,9 @@ __device__ int gb_pblhgt(const GbWork &w, real xlvocp, int kte, real *pblx,
     for (int l = 1; l <= iconv; ++l) w.ktop_save.set(l, w.ktop.get(l));
     if (iconv >= 1) {
         int ibeg = 1;
-restart_2745:
-        for (int ilay = ibeg; ilay <= iconv; ++ilay) {
+        int ilay = 1;
+        while (ilay <= iconv) {
+            bool merged = false, open = true;
             real blinf = GB_XFR * (w.zqx[w.ktop.get(ilay) - 1]
                                    - w.zqx[w.kbot.get(ilay) + 1]);
             real rnnll = GB_LITERAL_2, tkeavg = GB_LITERAL_2;
@@ -202,30 +205,31 @@ restart_2745:
             }
             // First extend up (:936-969).
             const int kstart = w.ktop.get(ilay) - 1;
-            for (int k = kstart; k >= 2; --k) {
+            for (int k = kstart; k >= 2 && open; --k) {
                 w.ktop.set(ilay, k);
                 w.bbls[k] = fminf(GB_KARMAN * w.zqx[k], blinf);
                 real trnnll = (w.nsquar[k] * w.bbls[k]) * w.bbls[k];
-                if (trnnll * (real)nlev >= -(GB_LITERAL_5 * rnnll)) break;  // 2746
-                if (ilay > 1) {
-                    if (w.ktop.get(ilay) == w.kbot.get(ilay - 1)) {
-                        ibeg = ilay - 1;
-                        w.ktop.set(ibeg, w.ktop_save.get(ibeg));
-                        w.kbot.set(ibeg, w.kbot.get(ibeg + 1));
-                        iconv = iconv - 1;
-                        for (int it = ibeg + 1; it <= iconv; ++it) {
-                            w.ktop.set(it, w.ktop.get(it + 1));
-                            w.kbot.set(it, w.kbot.get(it + 1));
-                            w.ktop_save.set(it, w.ktop_save.get(it + 1));
-                        }
-                        goto restart_2745;
+                if (trnnll * (real)nlev >= -(GB_LITERAL_5 * rnnll)) {
+                    open = false;                                           // 2746
+                } else if (ilay > 1 && w.ktop.get(ilay) == w.kbot.get(ilay - 1)) {
+                    ibeg = ilay - 1;
+                    w.ktop.set(ibeg, w.ktop_save.get(ibeg));
+                    w.kbot.set(ibeg, w.kbot.get(ibeg + 1));
+                    iconv = iconv - 1;
+                    for (int it = ibeg + 1; it <= iconv; ++it) {
+                        w.ktop.set(it, w.ktop.get(it + 1));
+                        w.kbot.set(it, w.kbot.get(it + 1));
+                        w.ktop_save.set(it, w.ktop_save.get(it + 1));
                     }
+                    merged = true;
+                    open = false;
+                } else {
+                    rnnll = rnnll + trnnll;
+                    nlev = nlev + 1;
                 }
-                rnnll = rnnll + trnnll;
-                nlev = nlev + 1;
             }
             // 2746: radiative/entrainment contribution (:971-985).
-            {
+            if (!merged) {
                 const int k = w.ktop.get(ilay);
                 real radnnll = GB_LITERAL_2;
                 if (w.qcx[k] > GB_LITERAL_12)
@@ -242,27 +246,34 @@ restart_2745:
                                                 * (radnnll + entnnll));
             }
             // Now extend down (:987-1007).
-            const int kdown = w.kbot.get(ilay) + 1;
-            for (int k = kdown; k <= kte + 1; ++k) {
+            const int kdown = merged ? kte + 2 : w.kbot.get(ilay) + 1;
+            open = !merged;
+            for (int k = kdown; k <= kte + 1 && open; ++k) {
                 real tbbls = fminf(GB_KARMAN * w.zqx[k], blinf);
                 real trnnll = (w.nsquar[k] * tbbls) * tbbls;
-                if (trnnll * (real)nlev >= -(GB_LITERAL_5 * rnnll)) break;  // 2747
-                w.kbot.set(ilay, k);
-                if (ilay < iconv && w.kbot.get(ilay) == w.ktop.get(ilay + 1)) {
-                    w.ktop.set(ilay, w.ktop_save.get(ilay));
-                    w.kbot.set(ilay, w.kbot.get(ilay + 1));
-                    iconv = iconv - 1;
-                    for (int it = ilay + 1; it <= iconv; ++it) {
-                        w.ktop.set(it, w.ktop.get(it + 1));
-                        w.kbot.set(it, w.kbot.get(it + 1));
-                        w.ktop_save.set(it, w.ktop_save.get(it + 1));
+                if (trnnll * (real)nlev >= -(GB_LITERAL_5 * rnnll)) {
+                    open = false;                                           // 2747
+                } else {
+                    w.kbot.set(ilay, k);
+                    if (ilay < iconv && w.kbot.get(ilay) == w.ktop.get(ilay + 1)) {
+                        w.ktop.set(ilay, w.ktop_save.get(ilay));
+                        w.kbot.set(ilay, w.kbot.get(ilay + 1));
+                        iconv = iconv - 1;
+                        for (int it = ilay + 1; it <= iconv; ++it) {
+                            w.ktop.set(it, w.ktop.get(it + 1));
+                            w.kbot.set(it, w.kbot.get(it + 1));
+                            w.ktop_save.set(it, w.ktop_save.get(it + 1));
+                        }
+                        merged = true;
+                        open = false;
+                    } else {
+                        rnnll = rnnll + trnnll;
+                        w.bbls[k] = tbbls;
+                        nlev = nlev + 1;
                     }
-                    goto restart_2745;
                 }
-                rnnll = rnnll + trnnll;
-                w.bbls[k] = tbbls;
-                nlev = nlev + 1;
             }
+            ilay = merged ? ibeg : ilay + 1;
         }
         for (int ilay = 1; ilay <= iconv; ++ilay) {
             real blinf = GB_XFR * (w.zqx[w.ktop.get(ilay) - 1]

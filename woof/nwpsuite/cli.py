@@ -116,26 +116,40 @@ SUITE_VERB_HELP = {
 def register_runtime(sub):
     for verb in ("run", "status", "events", "halt", "resume", "apply", "rehearse"):
         parser = sub.add_parser(verb, help=SUITE_VERB_HELP[verb])
-        parser.add_argument("--state-dir", default=".suite-state")
+        parser.add_argument("--state-dir", default=".suite-state",
+                            help="the suite's state folder: its ledger, pinned plan, receipts and status "
+                                 "(default .suite-state)")
         parser.set_defaults(func=runtime_main, suite_verb=verb)
         if verb in {"run", "apply", "rehearse"}:
-            parser.add_argument("file", nargs="?" if verb == "run" else None)
+            parser.add_argument("file", nargs="?" if verb == "run" else None,
+                                help="the suite TOML" + ("; omitted, the plan already pinned in --state-dir "
+                                                         "runs" if verb == "run" else ""))
             parser.add_argument("--bindings", help="prepared/deployment bindings tied to the resolved suite hash")
         if verb == "run":
-            parser.add_argument("--resume", action="store_true")
-            parser.add_argument("--detach", action="store_true")
-            parser.add_argument("--once", action="store_true")
-            parser.add_argument("--poll-seconds", type=float, default=1)
+            parser.add_argument("--resume", action="store_true",
+                                help="continue the replay window a rehearsal left in --state-dir, when there is one")
+            parser.add_argument("--detach", action="store_true",
+                                help="start the scheduler in the background, logging to STATE-DIR/scheduler.log, "
+                                     "print its pid and return")
+            parser.add_argument("--once", action="store_true",
+                                help="launch what is due once, publish the status and stop")
+            parser.add_argument("--poll-seconds", type=float, default=1,
+                                help="seconds between scheduler passes (default 1)")
         if verb == "status":
-            parser.add_argument("--json", action="store_true")
+            parser.add_argument("--json", action="store_true",
+                                help="accepted for scripts; status prints its JSON document either way")
         if verb == "events":
-            parser.add_argument("--follow", action="store_true")
-            parser.add_argument("--after", type=int, default=0)
+            parser.add_argument("--follow", action="store_true",
+                                help="keep printing new events every second until stopped")
+            parser.add_argument("--after", type=int, default=0,
+                                help="print events from this sequence number on (default 0)")
         if verb in {"halt", "resume"}:
-            parser.add_argument("row")
+            parser.add_argument("row", help="the suite row, by its id or its suite_row name")
         if verb == "rehearse":
-            parser.add_argument("--from", dest="start", required=True)
-            parser.add_argument("--days", type=float, required=True)
+            parser.add_argument("--from", dest="start", required=True,
+                                help="the first cycle to replay, UTC; the window must be past, so its observations exist")
+            parser.add_argument("--days", type=float, required=True,
+                                help="days of cycles to replay from --from")
             parser.add_argument("--cycles", type=int, default=None, help="limit replay to first N cycles")
 
 
@@ -165,17 +179,20 @@ from .validator import load_suite, template_path, validate_suite
 
 def register_spec(verbs):
     init=verbs.add_parser("init",help="write a table-selected country suite")
-    init.add_argument("--region",required=True)
+    init.add_argument("--region",required=True,
+                      help="the region row in the suite registry the suite is written for")
     init.add_argument("--boxes",help="comma-separated woof check --json receipts")
-    init.add_argument("-o","--output",required=True)
+    init.add_argument("-o","--output",required=True, help="the suite TOML file to write")
     init.add_argument("--registry-dir",help=argparse.SUPPRESS)
     for verb in ("validate","plan"):
         p=verbs.add_parser(verb,help=SUITE_VERB_HELP[verb])
-        p.add_argument("file")
-        p.add_argument("--json",action="store_true")
+        p.add_argument("file", help="the suite TOML")
+        p.add_argument("--json",action="store_true", help="print the result as JSON")
         if verb=="plan":
-            p.add_argument("--what-if",action="append",default=[])
-            p.add_argument("--emit-commands",action="store_true")
+            p.add_argument("--what-if",action="append",default=[],
+                           help="price the suite with one edit, ROW.KEY=VALUE, and report the change in card-hours; repeatable")
+            p.add_argument("--emit-commands",action="store_true",
+                           help="also print the command line of each job in the 00 UTC block")
 
 def literal(value):
     if isinstance(value,bool): return str(value).lower()
@@ -196,14 +213,12 @@ def write_suite(path,suite):
 
 def initialize(region,boxes=None,*,registry_dir=None):
     reg=Registries(registry_dir); geography=reg.region(region)
-    hardware=[box_from_check(path,chr(97+i)) for i,path in enumerate(boxes.split(","))] if boxes else []
-    if len(hardware)>2:
-        raise SuiteRefusal("at most two boxes; prevents an unqualified cross-host forecast")
+    hardware=[box_from_check(path,box_identifier(i)) for i,path in enumerate(boxes.split(","))] if boxes else []
     count=sum(b["cards"] for b in hardware) if hardware else 8
     # Template names come from the region row; country ids never select code.
     profiles=geography["profiles"]
     ordered=list(profiles)
-    profile=ordered[1] if count>=16 and len(hardware)==2 else ordered[0] if count>=8 else ordered[-1]
+    profile=ordered[1] if count>=16 and len(hardware)>=2 else ordered[0] if count>=8 else ordered[-1]
     template=profiles[profile]
     suite=load_suite(template_path("template:"+template,reg),registry_dir=registry_dir)
     suite["name"]=region.lower()+"-"+template
@@ -213,6 +228,11 @@ def initialize(region,boxes=None,*,registry_dir=None):
         mapping={key:hardware[min(i,len(hardware)-1)]["id"] for i,key in enumerate(old)}
         suite["box"]=hardware
         for row in suite["system"]: row["box"]=mapping[row["box"]]
+        if len(hardware)>len(old):
+            # More machines than the template names: each forecast row
+            # still runs on one machine, and the rows are spread so every
+            # machine carries work.
+            spread_rows(suite["system"],hardware)
     for row in suite["system"]:
         if row.get("domain",{}).get("from")=="region":
             row["mesh"]=geography["mesh"]
@@ -220,6 +240,44 @@ def initialize(region,boxes=None,*,registry_dir=None):
     if registry_dir:
         suite.setdefault("policy",{})["registry_dir"]=str(Path(registry_dir).resolve())
     return validate_suite(suite,registries=reg)
+
+def box_identifier(index):
+    """a, b, ... z, then aa, ab, ...: one id for every machine named."""
+    name=""
+    index+=1
+    while index:
+        index,rest=divmod(index-1,26)
+        name=chr(97+rest)+name
+    return name
+
+def row_load(row):
+    """Card-hours a day one row asks for, from its own cycle, lead, cards and members."""
+    from .planner import seconds
+    cycle=row.get("cycle",{})
+    runs=86400/seconds(cycle.get("every","6h"))
+    lead=seconds(cycle.get("lead","6h"))/3600
+    members=row.get("members")
+    count=sum(members.values()) if isinstance(members,dict) else int(members or 1)
+    return row_cards(row)*count*runs*lead
+
+def row_cards(row):
+    return int(row.get("cards_per_member") or row.get("cards") or 1) if row.get("members") else int(row.get("cards") or 1)
+
+def spread_rows(rows,hardware):
+    """Place each row on one machine, heaviest first, where it adds least per card.
+
+    A row goes only to a machine with as many cards as one of its runs uses,
+    so no forecast is split across hosts."""
+    load={b["id"]:0.0 for b in hardware}
+    cards={b["id"]:b["cards"] for b in hardware}
+    for row in sorted(rows,key=lambda r:(-row_load(r),r["id"])):
+        need=row_cards(row)
+        eligible=[b for b in load if cards[b]>=need] or [row["box"]]
+        weight=row_load(row) if row.get("enabled",True) else 0.0
+        chosen=min(eligible,key=lambda b:((load[b]+weight)/cards[b],list(load).index(b)))
+        row["box"]=chosen
+        load[chosen]+=weight
+    return load
 
 def apply_what_if(suite,expression,*,base=None):
     try:

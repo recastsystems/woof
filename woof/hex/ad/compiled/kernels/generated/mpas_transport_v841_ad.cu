@@ -2191,7 +2191,16 @@ void fct_finish_elem_v841_ad(
         vertical_residual[QI3(
             tracer, k, cell, nlev, ncells)])));
     const ad_t quot = mpas_div(value, target_density[C2(k, cell, ncells)]);
-    if (_ad_fwd_output != nullptr) {   /* the positivity branch of the forward's float output, as the tangent */
+    /* clear air (every term exactly zero): the tie of max(0, value) stays live, as in fct_finish_elem_v841_tl */
+    bool clear = _ad_v_mass[index] == (ad_scalar_t)0.0
+        && _ad_v_vertical_residual[QI3(tracer, k + 1, cell, nlev, ncells)] == (ad_scalar_t)0.0
+        && _ad_v_vertical_residual[QI3(tracer, k, cell, nlev, ncells)] == (ad_scalar_t)0.0;
+    for (int slot = 0; clear && slot < n_edges_on_cell[cell]; ++slot)
+        clear = _ad_v_horizontal_residual[QE3(tracer, k, edges_on_cell[(slot * ncells + cell)], nlev, nedges)]
+            == (ad_scalar_t)0.0;
+    if (clear) {
+        output[index] = quot;
+    } else if (_ad_fwd_output != nullptr) {   /* the positivity branch of the forward's float output, as the tangent */
         output[index] = (_ad_fwd_output[index] > 0.0f) ? quot : ad_t((ad_scalar_t)0.0);
     } else {
         output[index] = mpas_max(0.0f, quot);

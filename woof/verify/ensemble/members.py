@@ -8,7 +8,7 @@ Kinds (LIST.json ``members[].kind``):
   per valid time, XLAT/XLONG (2-D, or 1-D lat/lon), and fields under the collector's names (``temperature2``,
   ``dewpoint2``, ``wind10``, ``u10``, ``v10``, ``gust``, ``refl``, ``rain_total``, ``qpf_1h``, ``ltg3``, ``psfc``,
   ``t850``/``u850``/``v850`` ...) or the wrfout names (T2, Q2, PSFC, U10, V10, REFL_10CM, RAINNC ...).
-- ``npz-extract``: one .npz of arrays (lat, lon, land, times, t2, td2, ws10, refc, rain).
+- ``npz-extract``: one .npz of arrays (lat, lon, land, hgt, times, t2, td2, ws10, refc, rain).
 
 ``expand`` entries of kind ``ensemble-run`` list every member of a ``woof go --members N --keep-member-files`` run
 folder (``run/members/member-NNNN/wrfout``).
@@ -25,9 +25,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
+from woof.ensemble.gust import INPUTS as GUST_INPUTS, OPTIONAL as GUST_OPTIONAL, host_gust
 from woof.io.netcdf_serialization import netcdf4_session
 
 RCP = 287.04 / 1004.5
+#: The model's ground (m) under the names the member files give it.
+TERRAIN_NAMES = ("HGT", "hgt", "terrain", "orography")
 TIME_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})[_T](\d{2})[:_](\d{2})[:_](\d{2})")
 
 
@@ -41,11 +44,13 @@ def parse_time(text: str) -> datetime:
     raise ValueError(f"no time in {text!r}")
 
 
-def td_from_q(q, p):
+def td_from_q(q, p, t=None):
+    """2 m dew point (K) from the mixing ratio and pressure, never above the 2 m temperature ``t`` (K) of the same air."""
     q = np.clip(np.asarray(q, np.float64), 1e-7, None)
     e = q * np.asarray(p, np.float64) / (0.622 + q) / 100.0
     ln = np.log(e / 6.112)
-    return (243.5 * ln / (17.67 - ln) + 273.15).astype(np.float32)
+    td = (243.5 * ln / (17.67 - ln) + 273.15).astype(np.float32)
+    return td if t is None else np.where(td > t, np.asarray(t, np.float32), td)
 
 
 class Member:
@@ -59,6 +64,10 @@ class Member:
 
     def grid(self):  # lat, lon, land (or None)
         raise NotImplementedError
+
+    def terrain(self):
+        """The model's ground (m) on the member's grid, or None when its files carry none."""
+        return None
 
     def valid_times(self):
         raise NotImplementedError
@@ -104,6 +113,14 @@ class WrfoutMember(Member):
         finally:
             d.close()
 
+    @netcdf4_session()
+    def terrain(self):
+        d = self._open(min(self.files))
+        try:
+            return np.asarray(d.variables["HGT"][0], np.float32) if "HGT" in d.variables else None
+        finally:
+            d.close()
+
     def valid_times(self):
         return sorted(self.files)
 
@@ -115,7 +132,7 @@ class WrfoutMember(Member):
         try:
             v = d.variables
             g = lambda n: np.asarray(v[n][0], np.float32)  # noqa: E731
-            out = {"t2": g("T2"), "td2": td_from_q(g("Q2"), g("PSFC")), "psfc": g("PSFC")}
+            out = {"t2": g("T2"), "td2": td_from_q(g("Q2"), g("PSFC"), g("T2")), "psfc": g("PSFC")}
             u, w = g("U10"), g("V10")
             if "COSALPHA" in v:
                 ca, sa = g("COSALPHA"), g("SINALPHA")
@@ -123,21 +140,26 @@ class WrfoutMember(Member):
             out.update(u10=u, v10=w, ws10=np.hypot(u, w))
             if "REFL_10CM" in v:
                 out["refc"] = np.asarray(v["REFL_10CM"][0], np.float32).max(axis=0)
-            rain = g("RAINNC") if "RAINNC" in v else None
+            from woof.core.bucket_totals import refill_dataset
+            rain = refill_dataset(d, "RAINNC", g("RAINNC")) if "RAINNC" in v else None
             if rain is not None:
                 for extra in ("RAINC", "RAINSH"):
                     if extra in v:
-                        rain = rain + g(extra)
+                        rain = rain + refill_dataset(d, extra, g(extra))
                 out["rain_acc"] = rain
-            # Interval maxima (LTG3_MAX, WSPD10MAX) are zero in a run's first history: no interval has passed.
+            # Interval maxima (LTG3_MAX) are zero in a run's first history: no interval has passed.
             started = "XTIME" in v and float(np.asarray(v["XTIME"][:]).ravel()[0]) <= 0.0
             if "LTG3_MAX" in v and not started:
                 out["ltg3"] = g("LTG3_MAX")
-            # Gust: GUST, else the hourly maximum 10 m wind.
-            for name in ("GUST", "WSPD10MAX"):
-                if name in v and not (started and name == "WSPD10MAX"):
-                    out["gust"] = g(name)
-                    break
+            # Gust: the file's own GUST, else the model's gust made from its columns by the formula of the gust maps
+            # (woof.ensemble.gust). A file with neither has no gust to score: the hourly maximum 10 m wind is a
+            # sustained wind, and is never scored as one (docs/ensemble-output-contract.md).
+            if "GUST" in v:
+                out["gust"] = g("GUST")
+            elif all(name in v for name in GUST_INPUTS):
+                made = host_gust({name: g(name) for name in GUST_INPUTS + GUST_OPTIONAL if name in v})
+                if made is not None:
+                    out["gust"] = made
             if "IC_FLASHRATE" in v or "CG_FLASHRATE" in v:
                 fr = sum(g(n) for n in ("IC_FLASHRATE", "CG_FLASHRATE") if n in v)
                 out["flash_rate"] = (fr * 3600.0).astype(np.float32)
@@ -172,7 +194,7 @@ class WrfoutMember(Member):
 
 POOL_NAMES = {
     "t2": ("temperature2", "T2", "t2"), "td2": ("dewpoint2", "td2"), "ws10": ("wind10", "ws10"),
-    "u10": ("u10", "U10"), "v10": ("v10", "V10"), "gust": ("gust", "GUST", "WSPD10MAX"),
+    "u10": ("u10", "U10"), "v10": ("v10", "V10"), "gust": ("gust", "GUST"),
     "refc": ("refl", "refc", "REFC"), "rain_acc": ("rain_total", "rain_acc"), "rain1h": ("qpf_1h", "rain1h"),
     "ltg3": ("ltg3", "LTG3_MAX", "lightning_threat_3"), "psfc": ("psfc", "PSFC"),
 }
@@ -237,6 +259,10 @@ class PoolMember(Member):
             with netcdf4_session(), netCDF4.Dataset(f) as d:
                 data = {k: np.asarray(d.variables[k][:]).squeeze() for k in d.variables
                         if d.variables[k].dtype.kind == "f"}
+                # Run totals with what a run with bucket_mm emptied into its counters.
+                from woof.core.bucket_totals import MM, refill_dataset
+                for k in MM.keys() & data.keys():
+                    data[k] = refill_dataset(d, k, data[k], record=slice(None))
                 for attr in ("grid_spacing_m", "DX"):
                     if hasattr(d, attr):
                         data["dx_m"] = np.asarray(float(getattr(d, attr)))
@@ -258,6 +284,17 @@ class PoolMember(Member):
         self.dx_km = float(data["dx_m"]) / 1000.0 if "dx_m" in data else float(self.row.get("dxKm", 3.0))
         return lat, lon, land
 
+    def terrain(self):
+        data = self._frame(min(self.files))
+        name = next((k for k in TERRAIN_NAMES if k in data and np.ndim(data[k]) == 2), None)
+        if name is not None:
+            return np.asarray(data[name], np.float32)
+        if self.coordinates is None:
+            return None
+        import netCDF4
+        with netcdf4_session(), netCDF4.Dataset(self.coordinates) as d:
+            return np.asarray(d.variables["HGT"][:], np.float32).squeeze() if "HGT" in d.variables else None
+
     def valid_times(self):
         return sorted(self.files)
 
@@ -274,7 +311,7 @@ class PoolMember(Member):
         if "rain_acc" not in out and "RAINNC" in data:
             out["rain_acc"] = (data["RAINNC"] + data.get("RAINC", 0.0) + data.get("RAINSH", 0.0)).astype(np.float32)
         if "td2" not in out and "Q2" in data and "PSFC" in data:
-            out["td2"] = td_from_q(data["Q2"], data["PSFC"])
+            out["td2"] = td_from_q(data["Q2"], data["PSFC"], out.get("t2"))
         if "u10" in out and "v10" in out and "ws10" not in out:
             out["ws10"] = np.hypot(out["u10"], out["v10"])
         if "refc" not in out and "REFL_10CM" in data:
@@ -309,6 +346,9 @@ class NpzExtractMember(Member):
         self.dx_km = float(self.row.get("dxKm", 3.0))
         return lat.astype(np.float32), self.z["lon"].astype(np.float32), (self.z["land"].astype(np.float32)
                                                                           if "land" in self.z.files else None)
+
+    def terrain(self):
+        return next((self.z[k].astype(np.float32) for k in TERRAIN_NAMES if k in self.z.files), None)
 
     def valid_times(self):
         return sorted(self.times)

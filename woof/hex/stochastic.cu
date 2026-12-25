@@ -133,9 +133,10 @@ __device__ __forceinline__ float sppt_factor(float pattern, float taper,
                                             float clip, int logit) {
     if (isnan(pattern)) return pattern;
     // Hard clip (Palmer et al. 2009: |r| <= 1 keeps 1+r in [0,2], so a
-    // tendency is never reversed) or, with `logit`, a smooth bound of the
-    // same range, clip*tanh(r/clip), whose slope at r=0 is one.
-    float bounded=logit ? clip*tanhf(pattern/clip)
+    // tendency is never reversed) or, with `logit`, the logistic curve
+    // stretched to the same range, clip*tanh(r/(2*clip)): 2/(1+exp(-r))-1 at
+    // clip 1, slope 1/2 at r=0, as NOAA's published model output has it.
+    float bounded=logit ? clip*tanhf(0.5f*pattern/clip)
                         : fminf(clip, fmaxf(-clip, pattern));
     return bounded*taper;
 }
@@ -155,7 +156,7 @@ __device__ __forceinline__ float stoch_qsat(float temperature, float pressure) {
 // p = p0*(zz*Rd*rho_zz*theta_m/p0)**(cp/cv).
 __device__ __forceinline__ bool stoch_moist_safe(float r, float rho, float rtheta,
         float q, float ttend, float qtend, float zz, float dt) {
-    const float rd=287.0f, rv=461.6f, cp=1003.0f, cv=716.0f, p0=1.0e5f;
+    const float rd=287.0f, rv=461.6f, cp=1004.5f, cv=717.5f, p0=1.0e5f;
     float qstar=q+dt*(1.0f+r)*qtend/rho;
     if (!(qstar>=0)) return false;
     float theta_m=(rtheta+dt*(1.0f+r)*ttend)/rho;
@@ -165,8 +166,40 @@ __device__ __forceinline__ bool stoch_moist_safe(float r, float rho, float rthet
     return qstar<=stoch_qsat(temperature, pressure);
 }
 
+// What the random factor adds to one column, for the closure over a closed
+// mesh: water, water without its sign, dry heating (times Exner: enthalpy) and
+// that without its sign, each summed with the levels' dry-mass weight.
+extern "C" __global__ void sppt_columns(
+    const float *theta, const float *qv, const float *rho, const float *taper, const float *pattern,
+    long long ts0, long long ts1, long long qs0, long long qs1, long long rs0, long long rs1,
+    int cells, int levels, int logit, float clip, int guard,
+    const float *rtheta_state, const float *qv_state, const float *zz,
+    long long ps0, long long ps1, long long vs0, long long vs1, float dt,
+    const float *mass, float *out) {
+    int c=blockDim.x*blockIdx.x+threadIdx.x;
+    if (c>=cells) return;
+    const float rd=287.0f, ratio=461.6f/287.0f, cv=717.5f, p0=1.0e5f;
+    float sum[4]={0,0,0,0};
+    for (int k=0; k<levels; ++k) {
+        float r=sppt_factor(pattern[c],taper[k*cells+c],clip,logit);
+        if (r==0) continue;
+        float density=rho[k*rs0+c*rs1], rtheta=rtheta_state[k*ps0+c*ps1], q=qv_state[k*vs0+c*vs1];
+        float heat=theta[k*ts0+c*ts1], water=qv[k*qs0+c*qs1];
+        if (guard && !stoch_moist_safe(r, density, rtheta, q, heat, water, zz[k*cells+c], dt)) continue;
+        float moist=1.0f+ratio*q, dry=rtheta/density/moist;
+        water*=r;
+        heat=mass[k]*powf(zz[k*cells+c]*rd*rtheta/p0, rd/cv)*(r*heat-ratio*dry*water)/moist;
+        water*=mass[k];
+        sum[0]+=water; sum[1]+=fabsf(water); sum[2]+=heat; sum[3]+=fabsf(heat);
+    }
+    for (int j=0; j<4; ++j) out[(long long)j*cells+c]=sum[j];
+}
+
 // Tendencies may have padding or strided level/cell layouts. Strides are in
 // float words, not bytes. Spectral and mesh workspaces are contiguous.
+// `taper` is SPPT's height weight, `heat_taper` the backscatter's. `closed`:
+// the additions of the factor give back the share closure[0] (water) and
+// closure[1] (dry heating) of their size, so their sum over the mesh is zero.
 extern "C" __global__ void force_cells(
     float *theta, float *qv, const float *rho, const float *taper,
     const float *pattern, const float *thermal, const float *dissipation,
@@ -175,7 +208,7 @@ extern "C" __global__ void force_cells(
     int sppt, int skeb, int has_qv, int logit, float clip, float thermal_scale,
     int guard, const float *rtheta_state, const float *qv_state, const float *zz,
     long long ps0, long long ps1, long long vs0, long long vs1, float dt,
-    unsigned int *reverted) {
+    unsigned int *reverted, const float *heat_taper, int closed, const float *closure) {
     int i=blockDim.x*blockIdx.x+threadIdx.x;
     if (i>=cells*levels) return;
     int k=i/cells, c=i%cells;
@@ -190,10 +223,20 @@ extern "C" __global__ void force_cells(
             r=0;
             if (reverted) atomicAdd(reverted, 1u);
         }
-        value*=1.0f+r;
-        if (has_qv) qv[k*qs0+c*qs1]*=1.0f+r;
+        if (closed && r!=0) {
+            const float ratio=461.6f/287.0f, q=qv_state[k*vs0+c*vs1], moist=1.0f+ratio*q;
+            float dry=rtheta_state[k*ps0+c*ps1]/rho[k*rs0+c*rs1]/moist, water=r*qv[k*qs0+c*qs1];
+            float heat=(r*value-ratio*dry*water)/moist;
+            water-=closure[0]*fabsf(water);
+            heat-=closure[1]*fabsf(heat);
+            value+=heat*moist+ratio*dry*water;
+            qv[k*qs0+c*qs1]+=water;
+        } else {
+            value*=1.0f+r;
+            if (has_qv) qv[k*qs0+c*qs1]*=1.0f+r;
+        }
     }
-    if (skeb) value+=rho[k*rs0+c*rs1]*taper[i]*thermal[c]
+    if (skeb) value+=rho[k*rs0+c*rs1]*heat_taper[i]*thermal[c]
                     *sqrtf(thermal_scale*dissipation[k]);
     theta[t]=value;
 }

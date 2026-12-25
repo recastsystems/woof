@@ -218,6 +218,7 @@ class StepTape:
         self._deferred_device: list[Any] = []
         self._snap_events: dict[int, list[tuple[int, Any]]] = {}
         self._cap_events: dict[int, Any] = {}
+        self._cap_streams: dict[int, tuple[int, Any]] = {}  # (device_id, stream) each snapshot was taken on
         self._buf_exact: dict[int, str] = {}
         self._buf_ranges: list[tuple[int, int, str]] = []
         self._spill_buf: Any = None
@@ -362,6 +363,7 @@ class StepTape:
             sid = len(self._snaps)
             self._snaps.append(snap)
             self._cap_events[sid] = ev
+            self._cap_streams[sid] = (_current_dev_id(), stream_obj)
             self._snap_events[sid] = [(_current_dev_id(), ev)]
             return sid
 
@@ -376,6 +378,14 @@ class StepTape:
             cap_ev = self._cap_events.get(snapshot_id)
             if cap_ev is not None:
                 stream_obj.wait_event(cap_ev)
+            # The write the snapshot was taken for follows it on the capture's stream: on another stream the restore
+            # waits for that too, or the forward write lands on the restored state.
+            cap_dev, cap_stream = self._cap_streams.get(snapshot_id, (-1, None))
+            if cap_stream is not None and (cap_dev, cap_stream.ptr) != (_current_dev_id(), stream_obj.ptr):
+                with cp.cuda.Device(cap_dev):
+                    written = cp.cuda.Event()
+                    written.record(cap_stream)
+                stream_obj.wait_event(written)
             stream = stream_obj.ptr
             if snap.codec == "none":
                 if snap.device is not None:
@@ -459,6 +469,7 @@ class StepTape:
                 return
             evs = self._snap_events.pop(sid, [])
             self._cap_events.pop(sid, None)
+            self._cap_streams.pop(sid, None)
             sz = snap.stored_nbytes or snap.nbytes
             if snap.device is not None:
                 # Keep device snapshot + ALL its capture/restore events alive until reset() synchronizes them!
@@ -501,6 +512,7 @@ class StepTape:
                     _release_pinned(_s.host, event=None, dev_id=dev_id)
             self._snap_events.clear()
             self._cap_events.clear()
+            self._cap_streams.clear()
             self._snaps.clear()
             self.current_vram_bytes = 0
             self.current_host_bytes = 0

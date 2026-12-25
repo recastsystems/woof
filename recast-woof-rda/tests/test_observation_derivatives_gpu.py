@@ -171,11 +171,12 @@ class ObservationGradients(unittest.TestCase):
         self.check(f"{term}/{key}/q{q}/rt{rt}", evaluate, h, tol, flat)
 
     def test_clear_air_cost_has_no_step(self):
-        """As the model passes 0.5 dBZ at a clear-air report the cost grows by what its slope says, and no more."""
+        """A no-echo report leaves cloud under 5 dBZ, which no radar sees; above, the cost grows by what its slope says, and no more."""
         import cupy as cp
         from woof_rda.engines.fast.multi_radar_obs_gpu import GpuObsInterp3D
-        from woof_rda.engines.fourdvar.obs_and_b_gpu import eval_prog_state_obs_and_cotangent
+        from woof_rda.engines.fourdvar.obs_and_b_gpu import NO_ECHO_FROM, eval_prog_state_obs_and_cotangent
 
+        self.assertAlmostEqual(10. * np.log10(10. ** (.1 * float(NO_ECHO_FROM)) - 1.), 5., places=4)      # its scale is 10 log10(Z + 1)
         n, nz = 400, 59
         ci = cp.arange(n, dtype="i")
         one = cp.ones(n, dtype="f")
@@ -183,7 +184,7 @@ class ObservationGradients(unittest.TestCase):
         slot = NS(is_clear_air=ci >= 0, z_obs=one * 0, weight=one, inv_sigma=one / np.float32(2.6),
                   interp=GpuObsInterp3D(n, nz, ci, ci, ci, one, one * 0, one * 0, ci * 0 + 21, ci * 0 + 22, one, one * 0))
         a = cp.ones((n, nz), "f")
-        costs, slopes, steps = [], [], np.linspace(1.e-7, 1.9e-6, 37)          # rain, below 0.5 dBZ to above
+        costs, slopes, steps = [], [], np.linspace(1.4e-6, 8.e-6, 53)          # rain, 2 dBZ to over 5
         for q in steps:
             state = {k: cp.full((nz, n + 1), v, "f") for k, v in (("rho", 1.), ("rho_theta", 300.), ("rho_u", 0.))}
             state["rho_w"] = cp.zeros((nz + 1, n + 1), "f")
@@ -200,6 +201,41 @@ class ObservationGradients(unittest.TestCase):
         from_slopes = np.cumsum(np.r_[0., .5 * (slopes[1:] + slopes[:-1]) * np.diff(steps)])
         print("clear-air cost", costs.round(3).tolist(), "from its slope", from_slopes.round(3).tolist())
         self.assertLess(abs(costs - from_slopes).max(), .02 * costs[-1])
+
+    def test_a_weak_echo_box_holds_the_model_at_5_dbz(self):
+        """A box whose mean is under 5 dBZ costs nothing while the model is under 5 dBZ and pulls it down above, from zero on."""
+        import cupy as cp
+        from woof_rda.engines.fast.multi_radar_obs_gpu import GpuObsInterp3D
+        from woof_rda.engines.fourdvar.obs_and_b_gpu import eval_prog_state_obs_and_cotangent
+
+        n, nz = 400, 59
+        ci = cp.arange(n, dtype="i")
+        one = cp.ones(n, dtype="f")
+        model = NS(n_cells=n, n_edges=n, nz=nz, n_edges_pad=n + 1, zz_d=cp.ones((nz, n), "f"))
+        slot = NS(is_clear_air=ci < 0, z_obs=one * 2, weight=one, inv_sigma=one / np.float32(3.2),
+                  interp=GpuObsInterp3D(n, nz, ci, ci, ci, one, one * 0, one * 0, ci * 0 + 21, ci * 0 + 22, one, one * 0))
+        a = cp.ones((n, nz), "f")
+
+        def cost(q, **kw):
+            state = {k: cp.full((nz, n + 1), v, "f") for k, v in (("rho", 1.), ("rho_theta", 300.), ("rho_u", 0.))}
+            state["rho_w"] = cp.zeros((nz + 1, n + 1), "f")
+            state["scalars"] = cp.zeros((8, nz, n + 1), "f")
+            state["scalars"][2] = np.float32(q)
+            c, g = eval_prog_state_obs_and_cotangent(
+                model, state, z_slot=slot, vr_slot=None, rh_slot=None, asos_slot=None, n0r_cnz=a * 8e6, n0g_cnz=a * 4e6,
+                rhog_cnz=a * 400, w_z=1., w_clear=1., huber_z=3.5, **kw)
+            return c["Jo_nexrad_z"], float(g["scalars"][2, :, :n].sum(dtype="d"))
+
+        self.assertEqual(cost(0.), (0., 0.))
+        self.assertEqual(cost(1.e-6), (0., 0.))                            # 1.3 dBZ
+        steps = np.linspace(1.e-6, 1.2e-5, 45)                             # through 5 dBZ to about 14
+        both = np.array([cost(q) for q in steps])
+        self.assertGreater(both[-1, 0], 100.)
+        self.assertGreater(both[-1, 1], 0.)
+        from_slopes = np.cumsum(np.r_[0., .5 * (both[1:, 1] + both[:-1, 1]) * np.diff(steps)])
+        print("weak echo cost", both[:, 0].round(2).tolist(), "from its slope", from_slopes.round(2).tolist())
+        self.assertLess(abs(both[:, 0] - from_slopes).max(), .02 * both[-1, 0])
+        self.assertAlmostEqual(cost(1.2e-5, pos_z_mult=1.65, neg_z_mult=.8)[0] / both[-1, 0], 1.65, places=4)
 
     def test_beam_mean_transpose(self):
         """<H x, y> = <x, H' y> for the radial wind's read of the model, on random profiles and weights."""

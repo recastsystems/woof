@@ -8,6 +8,7 @@
 pub mod column;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod cuda;
+pub mod gust;
 pub mod history;
 
 use rayon::prelude::*;
@@ -143,7 +144,7 @@ pub fn omissions(c: &Carriers<'_>, opt: Options) -> Vec<(&'static str, String)> 
                 v.push(("gust", format!("similarity gust needs {} (absent)", miss.join(", "))));
             }
         }
-        GustMethod::MixedLayerTke => {
+        GustMethod::MixedLayerTke | GustMethod::Lower => {
             if c.tke.is_none() || c.ust.is_none() || (c.t2.is_none() && c.th2.is_none()) {
                 v.push(("gust", "mixed-layer gust needs TKE, UST (for the boundary-layer depth) and T2 or TH2".to_owned()));
             }

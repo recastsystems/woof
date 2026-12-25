@@ -929,10 +929,14 @@ def test_the_mm5_only_roughness_knobs_stay_refused_under_myj():
     a user believe a thermal-roughness option was in effect.
     """
     from woof.config import validate_run_config
-    with pytest.raises(ValueError, match="isftcflx/iz0tlnd"):
+    with pytest.raises(ValueError, match="iz0tlnd"):
         validate_run_config(_cfg(sf_sfclay_physics=2, bl_pbl_physics=2,
                                  moist=True, sf_surface_physics=2,
                                  num_soil_layers=4, iz0tlnd=1))
+    with pytest.raises(ValueError, match="isftcflx=1 is not read"):
+        validate_run_config(_cfg(sf_sfclay_physics=2, bl_pbl_physics=2,
+                                 moist=True, sf_surface_physics=2,
+                                 num_soil_layers=4, isftcflx=1))
 
 
 # ---------------------------------------------------------------------------

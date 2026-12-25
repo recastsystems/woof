@@ -13,7 +13,7 @@ from test_mpasphys_correct_mode_v842 import deck
 def test_correct_mode_books_cloud_and_uses_dry_density(scheme):
     text = deck("none", mode="correct", config_microp_scheme=scheme)
     run = resolve_namelist(text, backends={"microphysics": "hex-cuda"})
-    assert {"WB1", "WB3"} <= run.corrections
+    assert {"WB1", "WB3", "WB8"} <= run.corrections
     assert not run.gaps
 
 
@@ -46,6 +46,7 @@ def test_cloud_only_bottom_flux(tmp_path, module, mode, workspace):
 #include <algorithm>
 #include <cstdio>
 #define tc_mul(a,b) ((a)*(b))
+#define tc_mul_rn(a,b) ((a)*(b))
 #define tc_div(a,b) ((a)/(b))
 #define tc_add(a,b) ((a)+(b))
 #define tc_sub(a,b) ((a)-(b))

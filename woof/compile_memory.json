@@ -28,8 +28,7 @@
   "snow_forcing_pack": 2658,
   "tempo_adapter_exner": 2199,
   "tempo_classify_3bucket": 1071,
-  "tempo_columns_perm": 1071,
-  "tempo_gfs_radii": 2199
+  "tempo_columns_perm": 1071
  },
  "by_source_bytes": [
   [

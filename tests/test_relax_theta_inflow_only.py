@@ -1,5 +1,6 @@
 """``relax_theta_inflow_only``: theta relaxed toward the forcing frames on inflow cells only (experimental).
 
+Read with ``lbc_outflow = "forcing"`` only: the default outflow edge (tests/test_lateral_outflow.py) replaces it.
 Off (the default) is WRF's relaxation zone, absent from every identity; on is a fast-numerics option,
 refused under strict numerics, carried by the composed one-pass kernel only (the sealed ordinary
 ``lbc_state`` unit keeps WRF's bytes).
@@ -58,7 +59,7 @@ def test_the_key_adds_no_kernel_text():
     from woof.ingest import lateral_bc
     for module in (lbc_nest_units, rk3_graph):
         source = inspect.getsource(module)
-        assert "relax_theta_inflow_only" not in source and "outflow" not in source.lower()
+        assert "relax_theta_inflow_only" not in source and "keep_outflow_theta_unrelaxed" not in source
     assert "keep_outflow_theta_unrelaxed(state, cfg, tendency, before)" in inspect.getsource(
         lateral_bc.apply_state_lateral_boundaries)
 
@@ -67,12 +68,12 @@ def test_whole_domains_and_ungraphed_runs_only(monkeypatch):
     """Named breakage: a tile seam or a captured RK3 graph would run WRF's zone under the key's name."""
     from woof.ingest import lateral_bc
     monkeypatch.delenv("WOOF_RK3_GRAPH", raising=False)
-    on = SimpleNamespace(specified=True, nested=False, relax_theta_inflow_only=True)
+    on = SimpleNamespace(specified=True, nested=False, lbc_outflow="forcing", relax_theta_inflow_only=True)
     whole = SimpleNamespace(lateral_boundaries=SimpleNamespace(seam_sides=()))
     tile = SimpleNamespace(lateral_boundaries=SimpleNamespace(seam_sides=("east",)))
     assert lateral_bc._inflow_only_theta(whole, on) is True
     assert lateral_bc._inflow_only_theta(whole, SimpleNamespace(
-        specified=True, nested=False, relax_theta_inflow_only=False)) is False
+        specified=True, nested=False, lbc_outflow="forcing", relax_theta_inflow_only=False)) is False
     assert lateral_bc._inflow_only_theta(whole, SimpleNamespace(
         specified=False, nested=True, relax_theta_inflow_only=True)) is False
     with pytest.raises(RuntimeError, match="whole domains"):
@@ -108,6 +109,6 @@ def test_batched_members_refuse_it_by_name():
     from woof.ensemble import prepared_component_reservation
     from woof.ensemble.batch_boundaries import MemberBoundaryTables
     with pytest.raises(ValueError, match="relax_theta_inflow_only"):
-        MemberBoundaryTables.from_prepared((), replace(_config(), relax_theta_inflow_only=True),
+        MemberBoundaryTables.from_prepared((), replace(_config(), lbc_outflow="forcing", relax_theta_inflow_only=True),
                                            array_module=None, available_bytes=0)
     assert "relax_theta_inflow_only" in inspect.getsource(prepared_component_reservation)

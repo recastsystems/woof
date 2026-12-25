@@ -119,18 +119,32 @@ def test_the_prepared_cache_loader_prices_and_checks_before_allocating():
     assert _call_lines(wrapper, "_store_from_prepared_cache_once"), (
         "store_from_prepared_cache no longer builds through the guarded "
         "single build; move this check to wherever it allocates")
+    # Since f1e71252f4 the prepared-cache loader and the WRF-input loader fill
+    # one ``_StoreFill``: the single build hands it the caller's budget and
+    # allocates nothing itself, and ``_StoreFill.take`` prices the whole
+    # request before its first pinned allocation.
     loader = prepared_store._store_from_prepared_cache_once
-    checks = _call_lines(loader, "check_allocatable")
-    allocs = _call_lines(loader, "alloc_pinned_array")
+    assert not _call_lines(loader, "alloc_pinned_array"), (
+        "_store_from_prepared_cache_once allocates pinned memory outside the "
+        "guarded store fill")
+    assert _call_lines(loader, "_StoreFill"), (
+        "_store_from_prepared_cache_once no longer fills through _StoreFill; "
+        "move this check to wherever it allocates")
+    assert "budget_bytes=budget_bytes" in inspect.getsource(loader), (
+        "the caller's budget is not forwarded to the store fill, so the "
+        "explicit cap is silently inert")
+    fill = prepared_store._StoreFill.take
+    checks = _call_lines(fill, "check_allocatable")
+    allocs = _call_lines(fill, "alloc_pinned_array")
     assert checks and allocs, (
-        f"store_from_prepared_cache calls check_allocatable at {checks} and "
-        f"alloc_pinned_array at {allocs}; it must do both")
+        f"store_from_prepared_cache's store fill calls check_allocatable at "
+        f"{checks} and alloc_pinned_array at {allocs}; it must do both")
     assert max(checks) < min(allocs), (
         f"store_from_prepared_cache allocates pinned memory (line "
         f"{min(allocs)}) before checking the budget (line {max(checks)}); a "
         f"guard that fires on the way up has already taken most of what it "
         f"is refusing, and pinned pages cannot be swapped")
-    assert "budget_bytes=budget_bytes" in inspect.getsource(loader), (
+    assert "budget_bytes=self.budget_bytes" in inspect.getsource(fill), (
         "the caller's budget is not forwarded to check_allocatable, so the "
         "explicit cap is silently inert")
 

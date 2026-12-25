@@ -31,18 +31,27 @@ def test_run_admits_a_split_nest_that_is_born_mid_run(tmp_path):
     assert ranks.progress_callback is None
 
 
-def test_run_refuses_to_restore_a_born_split_nest(tmp_path, monkeypatch):
-    import woof.io.restart as restart_io
-    import woof.supervisor as supervisor
-    from woof.core.devices_runtime import RuntimeRanks
-    monkeypatch.setattr(supervisor, "validate_manifest_checkpoint", lambda path: path)
-    monkeypatch.setattr(restart_io, "read_tree_lifecycle_header",
-                        lambda path: SimpleNamespace(domain_ids=(1, 2)))
-    with pytest.raises(DevicesRefused, match=r"already-born split nest \(d02\)"):
-        RuntimeRanks(_spawn_tree(), tmp_path, restart=tmp_path / "rst.npz")
-    monkeypatch.setattr(restart_io, "read_tree_lifecycle_header",
-                        lambda path: SimpleNamespace(domain_ids=(1,)))
-    assert RuntimeRanks(_spawn_tree(), tmp_path, restart=tmp_path / "rst.npz").spawn_split_ids == {2}
+def test_a_resume_builds_a_born_split_nest_on_its_cards_before_the_checkpoint_lands():
+    """Before: both routes refused, 'cannot restore an already-born split nest (d02)', and the run started over."""
+    from tests.test_nest_lifecycle_runtime import _peek, _restore_case, _spawn_block
+    from woof.ingest.nest_spawn_init import spawn_child_from_parent
+    from woof.runtime import restore_nest_lifecycle
+    case, order = _restore_case(), []
+
+    def on_its_cards(child_dc, parent_node, *, trigger_receipt, **kwargs):
+        order.append(("slabs", int(child_dc.grid_id), trigger_receipt["trigger"]))
+        return spawn_child_from_parent(child_dc, parent_node, **kwargs)
+
+    def stepper(grid_id, node):
+        assert case.model.node(grid_id) is node and node.coupler is not None
+        order.append(("stepper", grid_id))
+
+    case.runner.child_materializer = on_its_cards
+    episodes = restore_nest_lifecycle(
+        case.model, case.exp, _peek(_spawn_block()), spawn_runner=case.runner,
+        lbc_interval_s=None, coupler_factory=case.coupler_factory, split_stepper=stepper)
+    assert episodes == {2: 0}
+    assert order == [("slabs", 2, "restart"), ("stepper", 2)]
 
 
 def test_resident_parents_beside_a_split_nest_carry_no_split():

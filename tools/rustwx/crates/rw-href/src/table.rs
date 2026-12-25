@@ -1,6 +1,6 @@
 //! The product table: one row per record of NCEP's HREF files, in NCEP's
 //! file order, with the section 4 identity copied from the archived files
-//! and the method that computes it (tables/href_conus_v3.tsv).
+//! and the method that computes it (gpuwm/data/ncep_suite/href_conus_v3.tsv).
 
 use std::collections::HashMap;
 

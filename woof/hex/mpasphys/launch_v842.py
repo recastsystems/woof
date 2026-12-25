@@ -88,6 +88,8 @@ def prepare_native_ranks(arguments, config, layout, payload, streams, library,
             inputs, moving_state = prepare_moving(moving, inputs, config, layout, payload, arguments)
         from .cycling_v842 import recouple_analysis
         inputs, analysis_receipt = recouple_analysis(arguments, layout, inputs, work_dir=job/'da-cycling')
+        if analysis_receipt is not None:
+            analysis_receipt['ground'] = moving.ground_receipt
         tables = build_all(partitions)
         indices = build_field_indices(partitions, inputs[0].arrays['cellsOnEdge'], tables=tables)
         from .inputs_v842 import stage_tables
@@ -118,7 +120,7 @@ def prepare_native_ranks(arguments, config, layout, payload, streams, library,
             numerics=numerics.mode(),
             moving=moving_state, global_layout=layout, analysis_receipt=analysis_receipt))
         receipt = dict(schema='mpas-native-rank-launch-v1', completed=False,
-            graphs=False, ranks=len(devices), visible_devices=devices,
+            ranks=len(devices), visible_devices=devices,
             numerics=numerics.receipt_block(),
             preparation_seconds=time.perf_counter() - began,
             preparation_started_utc=started,
@@ -132,7 +134,7 @@ def prepare_native_ranks(arguments, config, layout, payload, streams, library,
         return job
     except BaseException as error:
         receipt = dict(schema='mpas-native-rank-launch-v1', completed=False,
-            graphs=False, ranks=len(devices), visible_devices=devices,
+            ranks=len(devices), visible_devices=devices,
             preparation_error=str(error), preparation_seconds=time.perf_counter() - began,
             preparation_started_utc=started,
             preparation_finished_utc=datetime.now(timezone.utc).isoformat(),

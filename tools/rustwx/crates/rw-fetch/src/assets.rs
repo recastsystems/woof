@@ -10,7 +10,7 @@ fn options(args: &[String]) -> Result<BTreeMap<&str, &str>, Failure> {
     let mut out = BTreeMap::new();
     if args.len() % 2 != 0 { return Err(Failure::Usage("asset options need values".into())); }
     for pair in args.chunks(2) {
-        if !["--url", "--output", "--input", "--bytes", "--sha256", "--datasets", "--codec", "--gzip-decoder"].contains(&pair[0].as_str())
+        if !["--url", "--output", "--input", "--bytes", "--sha256", "--datasets", "--codec", "--gzip-decoder", "--offset"].contains(&pair[0].as_str())
             || out.insert(pair[0].as_str(), pair[1].as_str()).is_some() {
             return Err(Failure::Usage(format!("unknown or repeated asset option {}", pair[0])));
         }
@@ -52,6 +52,7 @@ pub fn command(kind: &str, args: &[String]) -> Result<String, Failure> {
                 let local = local_file_path(local)?;
                 let mut input = File::open(local).map_err(|e| Failure::Refused(format!("{url}: {e}")))?;
                 let length = input.metadata().map_err(|e| Failure::Refused(e.to_string()))?.len();
+                if opt.contains_key("--offset") { return Err(Failure::Usage("--offset is for a remote asset".into())); }
                 let (bytes, sha) = if kind == "asset" { pin()? } else { (length, "") };
                 if length != bytes { return Err(Failure::Refused(format!("{url}: pin refused: object has {length} bytes, expected {bytes}"))); }
                 let receipt = crate::stream::publish_pinned_with(path, bytes, sha, |writer| {
@@ -73,8 +74,10 @@ pub fn command(kind: &str, args: &[String]) -> Result<String, Failure> {
                 // process (resume.rs); the chunks left by an earlier call,
                 // from this source or another serving the same pin, are kept.
                 let (bytes, sha) = pin()?;
+                let offset = opt.get("--offset").map(|text| text.parse::<u64>())
+                    .transpose().map_err(|_| Failure::Usage("invalid --offset".into()))?;
                 fetcher.progress().set_total(bytes);
-                let outcome = crate::resume::fetch(fetcher.client(), url, path, bytes, sha, &|_| {})?;
+                let outcome = crate::resume::fetch_part(fetcher.client(), url, path, offset, bytes, sha, &|_| {})?;
                 let mut doc = serde_json::to_value(&outcome.receipt).map_err(|e| Failure::Refused(e.to_string()))?;
                 doc["resumed_bytes"] = outcome.resumed_bytes.into();
                 doc["fetched_bytes"] = outcome.fetched_bytes.into();

@@ -7,8 +7,9 @@ CPU), never ``**``, which takes numpy's AVX-512 SIMD pow where present.
 """
 from functools import lru_cache
 import numpy as np
+from .moving_cuda_work import BINARY64_OPTIONS
 
-OPTIONS=('--fmad=false','--prec-div=true','--prec-sqrt=true')
+OPTIONS=(*BINARY64_OPTIONS,'--prec-div=true','--prec-sqrt=true')
 
 
 @lru_cache(maxsize=1)

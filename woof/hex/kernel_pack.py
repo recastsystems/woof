@@ -54,6 +54,28 @@ def same_compiler(built, measured) -> bool:
     return all(built[key] == measured[key] for key in CODE_KEYS)
 
 
+#: What a prebuilt pack is bound to: CuPy's switches that change what NVRTC is asked for.  Not the installed NVRTC: an
+#: image is finished machine code, and the compiler that made it takes no part in loading or running it.  A request is
+#: matched image by image, on the card's architecture, the source text and the options
+#: (:meth:`woof.hex.cuda_backend.aot.Pack.select`), and an image whose source reaches one of CuPy's own headers is served
+#: only under the headers it was built with, or under headers the wheel's table names it for.
+#:
+#: THE BREAKAGE THIS ENDS, twice over: a pack was bound to the bytes of the NVRTC library, and to the CuPy release until
+#: 0.7.13.  CuPy 14.3.0 (17 Dec 2026) came with the same NVRTC builds and no pack served any request.  NVRTC 13.5.79
+#: (7 Dec 2026), which ``cupy-cuda13x[ctk]`` installs, matched no pack either.  Each time every kernel compiled in the
+#: first run.  Every install of a CUDA major now runs the same images, those of the compiler the release was tested with.
+BINDING_KEYS = ("use_ptx", "use_pch", "debug")
+
+
+def same_binding(built, measured) -> bool:
+    """Whether a prebuilt pack's images answer this process's requests: CuPy's compile switches are the pack's."""
+    if not isinstance(built, dict) or not isinstance(measured, dict):
+        return False
+    if any(key not in built or key not in measured for key in BINDING_KEYS):
+        return built == measured
+    return all(built[key] == measured[key] for key in BINDING_KEYS)
+
+
 def digest(arguments) -> str:
     return hashlib.sha256(json.dumps(arguments, sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -75,11 +97,17 @@ def compiler_of(path) -> dict | None:
     return compiler if isinstance(compiler, dict) else None
 
 
-def read(path, compiler) -> list[dict]:
+def read(path, compiler, *, match=same_compiler) -> list[dict]:
+    """The entries of a pack or record made by ``compiler``; ``match`` is :func:`same_binding` for a prebuilt pack."""
+    return read_built(path, compiler, match=match)[1]
+
+
+def read_built(path, compiler, *, match=same_compiler) -> tuple[dict, list[dict]]:
+    """(the compiler a pack was built under, its entries), read once."""
     document = _load(Path(path))
     if not isinstance(document, dict) or document.get("schema") != SCHEMA:
         raise ValueError(f"{path}: not a {SCHEMA} document")
-    if not same_compiler(document.get("compiler"), compiler):
+    if not match(document.get("compiler"), compiler):
         raise ValueError(f"{path}: built for compiler {document.get('compiler')!r}, "
                          f"this process has {compiler!r}")
     records = document.get("entries")
@@ -91,7 +119,7 @@ def read(path, compiler) -> list[dict]:
         if not isinstance(arguments, dict) or record.get("sha256") != digest(arguments):
             raise ValueError(f"{path}: an entry does not match its recorded digest")
         rows.append(arguments)
-    return rows
+    return document["compiler"], rows
 
 
 def write(path, compiler, entries) -> None:

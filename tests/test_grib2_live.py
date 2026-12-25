@@ -21,11 +21,12 @@ def test_standalone_and_live_doors_use_woof_definitions_and_grid_winds(tmp_path,
     assert request["winds"] == live["winds"] == "grid"
     # Spec 3.5 and D30: the GPU path is the default at both doors.
     assert request["post_device"] == live["post_device"] == "auto"
-    # RULINGS 7, ASOS-scored: the mixed-layer TKE gust where the history
-    # carries TKE, the similarity gust otherwise.
+    # RULINGS 7, ASOS-scored: the lower of the mixed-layer TKE gust and the similarity gust.
     assert request["gust"] == live["gust"] == "auto"
-    # Restored options are off by default: no extrema, the SRW composite level.
-    assert request["extrema_interval_seconds"] is live["extrema_interval_seconds"] is None
+    # Hourly rotation tracks, wind maxima, rain and snow are in every export, live ones included.
+    assert request["extrema_interval_seconds"] == live["extrema_interval_seconds"] == 3600
+    off = parser.parse_args(["export-grib2", "frame.nc", "--out", str(tmp_path), "--extrema-interval-seconds", "0"])
+    assert grib2_export.build_request(off)["extrema_interval_seconds"] is None
     assert request["composite_level_type"] == live["composite_level_type"] == 200
     assert "upp_control" not in request
     alternate = parser.parse_args(["export-grib2", "frame.nc", "--out", str(tmp_path),
@@ -42,15 +43,15 @@ def test_standalone_and_live_doors_use_woof_definitions_and_grid_winds(tmp_path,
     for name in ("renderer", "arwen"):
         restored = grib2_export.build_request(parser.parse_args(
             ["export-grib2", "frame.nc", "--out", str(tmp_path), "--definitions", name,
-             "--extrema-interval-seconds", "3600", "--upp-control", "rapr"]))
+             "--extrema-interval-seconds", "900", "--upp-control", "rapr"]))
         assert restored["definitions"] == "renderer"
-        assert restored["extrema_interval_seconds"] == 3600
+        assert restored["extrema_interval_seconds"] == 900
         assert restored["composite_level_type"] == 10
         assert {k: v for k, v in restored.items()
                 if k not in ("definitions", "extrema_interval_seconds", "composite_level_type")} == {
             k: v for k, v in request.items()
             if k not in ("definitions", "extrema_interval_seconds", "composite_level_type")}
-    for bad in (["--extrema-interval-seconds", "0"], ["--extrema-interval-seconds", "86401"]):
+    for bad in (["--extrema-interval-seconds", "-1"], ["--extrema-interval-seconds", "86401"]):
         with pytest.raises(ValueError, match="extrema-interval-seconds"):
             grib2_export.build_request(parser.parse_args(["export-grib2", "frame.nc", "--out", str(tmp_path), *bad]))
     for bad in (["--definitions", "hrrr"], ["--upp-control", "nam"]):

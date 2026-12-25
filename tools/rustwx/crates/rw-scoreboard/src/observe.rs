@@ -77,7 +77,31 @@ fn screen(values: &mut BTreeMap<String, f64>) {
     }
 }
 fn pressure(altimeter_pa: f64, elevation: f64) -> f64 {
-    altimeter_pa * (1.0 - 0.0065 * elevation / 288.15).powf(5.255877)
+    // the inverse of the setting's definition; the same arithmetic as rw-obs `altimeter_inhg_to_station_pa`
+    const P0: f64 = 101_325.0;
+    P0 * ((altimeter_pa / P0).powf(1.0 / 5.255877) - 0.0065 * elevation / 288.15).powf(5.255877)
+}
+#[cfg(test)]
+mod pressure_tests {
+    #[test]
+    fn a_cold_wave_report_is_kept_and_an_impossible_one_is_not() {
+        let mut v: std::collections::BTreeMap<String, f64> =
+            [("temperature_2m".to_string(), 227.0), ("dewpoint_2m".to_string(), 224.0)].into();
+        super::screen(&mut v);
+        assert_eq!(v.len(), 2);
+        v.insert("temperature_2m".into(), 150.0);
+        super::screen(&mut v);
+        assert!(!v.contains_key("temperature_2m"));
+    }
+    #[test]
+    fn a_station_pressure_comes_back_from_the_setting_it_was_reported_as() {
+        let k = 1.0 / 5.255877;
+        for (elevation, station) in [(1656.0, 81_000.0_f64), (2218.0, 79_000.0), (365.0, 95_410.0), (0.0, 99_000.0)] {
+            let setting = 101_325.0 * ((station / 101_325.0).powf(k) + 0.0065 * elevation / 288.15).powf(5.255877);
+            let back = super::pressure(setting, elevation);
+            assert!((back - station).abs() < 0.01, "{elevation} m: {back} against {station}");
+        }
+    }
 }
 fn radar_value(v: f64) -> f64 {
     if !v.is_finite() || v <= -900.0 || v > 1e20 {
@@ -577,6 +601,12 @@ fn reports_madis(bytes: &[u8]) -> Result<(Vec<Report>, Value)> {
             columns.push((name, read(var)?, strings(qc)?));
         }
     }
+    // Some 700 US stations (HADS, SDDOT, CoAgMet, NC-ECONet) send relative humidity and no dewpoint.
+    let humidity = if file.variable("relHumidity").is_some() && file.variable("relHumidityDD").is_some() {
+        Some((read("relHumidity")?, strings("relHumidityDD")?))
+    } else {
+        None
+    };
     // The archive's generic wind is at variable sensor height. Only its
     // explicit 10 m fields qualify for the 10 m forecast comparison.
     let wind = if file.variable("windSpeed10").is_some() {
@@ -611,6 +641,7 @@ fn reports_madis(bytes: &[u8]) -> Result<(Vec<Report>, Value)> {
     let mut raw_counts = BTreeMap::<String, u64>::new();
     let mut public_records = 0;
     let mut licensed_missing = 0;
+    let mut from_humidity = 0u64;
     for k in 0..n {
         *raw_counts.entry(providers[k].clone()).or_default() += 1;
         let missing = !restrictions[k].is_finite()
@@ -642,6 +673,13 @@ fn reports_madis(bytes: &[u8]) -> Result<(Vec<Report>, Value)> {
         for (name, values_in, qc) in &columns {
             if passed(&qc[k]) && values_in[k].abs() < 1e20 && values_in[k] != -9999. {
                 values.insert((*name).into(), values_in[k]);
+            }
+        }
+        if let Some((rh, rh_qc)) = &humidity {
+            let sent = columns.iter().any(|(name, v, _)| *name == "dewpoint_2m" && v[k].abs() < 1e20 && v[k] != -9999.);
+            if let (false, true, true, Some(t)) = (sent, passed(&rh_qc[k]), (1.0..=105.0).contains(&rh[k]), values.get("temperature_2m").copied()) {
+                values.insert("dewpoint_2m".into(), obs_score::surface_dewpoint::of_relative_humidity(t, rh[k]));
+                from_humidity += 1;
             }
         }
         if let (Some(w), Some(qc)) = (&wind, &wind_qc) {
@@ -686,7 +724,7 @@ fn reports_madis(bytes: &[u8]) -> Result<(Vec<Report>, Value)> {
     }
     Ok((
         out,
-        json!({"madis_records":n,"restricted_or_unknown_records_excluded":restricted,"public_records":public_records,"public_records_by_provider":counts,"raw_records_by_provider":raw_counts,"licensed_missing_restriction_records":licensed_missing,"license_table":license,"qc_allowed":["C","S","V","K","G"],"restriction_level_required":"0 or missing for explicitly licensed category-3 provider","wind_height_required_m":10}),
+        json!({"madis_records":n,"dewpoint_from_relative_humidity":from_humidity,"restricted_or_unknown_records_excluded":restricted,"public_records":public_records,"public_records_by_provider":counts,"raw_records_by_provider":raw_counts,"licensed_missing_restriction_records":licensed_missing,"license_table":license,"qc_allowed":["C","S","V","K","G"],"restriction_level_required":"0 or missing for explicitly licensed category-3 provider","wind_height_required_m":10}),
     ))
 }
 fn mrms(request: &Value, bytes: &[u8], artifact: &mut Artifact) -> Result<()> {
@@ -784,11 +822,6 @@ fn mrms(request: &Value, bytes: &[u8], artifact: &mut Artifact) -> Result<()> {
         }
     }
     let locator = crate::support::Locator::new(b - a + 1, d - c + 1, clat, clon)?;
-    if variable == "reflectivity" {
-        for v in &mut vals {
-            *v = 10f64.powf(*v / 10.);
-        }
-    }
     let out = (0..spec.ny)
         .flat_map(|j| (0..spec.nx).map(move |i| (j, i)))
         .map(|(j, i)| {
@@ -797,13 +830,11 @@ fn mrms(request: &Value, bytes: &[u8], artifact: &mut Artifact) -> Result<()> {
                     spec.south + j as f64 * spec.dlat,
                     spec.west + i as f64 * spec.dlon,
                 )
-                .and_then(|s| crate::support::sample(&vals, &s))
-                .and_then(|v| {
+                .and_then(|s| {
                     if variable == "reflectivity" {
-                        let v = 10. * v.log10();
-                        v.is_finite().then_some(v)
+                        crate::support::nearest(&vals, &s)
                     } else {
-                        Some(v)
+                        crate::support::sample(&vals, &s)
                     }
                 })
         })
@@ -812,6 +843,7 @@ fn mrms(request: &Value, bytes: &[u8], artifact: &mut Artifact) -> Result<()> {
         spec,
         variable: variable.into(),
         window_minutes: window,
+        placement: placement_of(variable),
         values: out,
     });
     Ok(())

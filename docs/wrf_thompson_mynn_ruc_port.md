@@ -125,10 +125,10 @@ parity, restart/output, nesting and short real-data receipts.
 
 ### Radiation and remaining flags
 
-WRF documents 4 as RRTMG at `run/README.namelist:574-587`; woof option 4 is
-its existing modern RTE+RRTMGP solver.  The importer records the intentional
-mapping and emits compatibility token
-`wrf-rrtmg-4-4-to-rte-rrtmgp-v1`.  Restart identity already names the actual
+WRF documents 4 as RRTMG at `run/README.namelist:574-587`, and an imported
+namelist runs it as RRTMG.  With `--rrtmg-variant rte-rrtmgp` the importer
+takes the RTE+RRTMGP solver instead, records the mapping and emits
+compatibility token `wrf-rrtmg-4-4-to-rte-rrtmgp-v2`.  Restart identity already names the actual
 RTE+RRTMGP algorithms/assets, so neither output nor a resumed run can call it
 legacy WRF RRTMG.  `radt=5` and cloud coupling are supported; cloud coupling
 off is rejected on this adapter because its current implementation is always

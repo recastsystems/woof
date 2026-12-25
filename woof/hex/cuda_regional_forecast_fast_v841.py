@@ -13,8 +13,9 @@ from typing import Any
 
 import numpy as np
 
-from .cuda_regional_forecast_v841 import N_RELAX_ZONE, transport_rk_timestep_f32
-from .turbo_controls import fast_dycore_enabled, fwd_speed_enabled
+from .cuda_regional_forecast_v841 import N_RELAX_ZONE, scalar_pull_times
+from .limited_rings import pull_kernel
+from .turbo_controls import fast_dycore_enabled, fast_part_expected, fast_part_taken, fwd_speed_enabled
 
 MODULE_KEY = "hexcore.cuda_regional_forecast_fast_v841"
 
@@ -95,6 +96,10 @@ _SCRUB_REQUIRED_FAST_KERNELS: frozenset[str] = frozenset(
     {
         # rho_edge_fast_v841 averages two unit-density garbage cells -> 1.0 instead of edge pool 0.0.
         "rho_edge_fast_v841",
+        # recover_cells_fast_v841 divides 1.0 by 1.0 in the garbage cell; the theta_m pool holds 0.0 there, and the
+        # theta fluxes of the two specified-zone rows read it into the heating rate Grell-Freitas and Tiedtke take. A plain run
+        # zeroes that rate in rings 1-7 first; WOOF_HEX_MPAS_LB1=0 and exact mode with fast numerics do not.
+        "recover_cells_fast_v841",
     }
 )
 
@@ -109,7 +114,7 @@ def _should_skip_fast_scrub(module_key: Any, kernel_name: str | None = None) -> 
 
 
 def _get_ring_kernels(reg: Any) -> tuple[Any, Any] | None:
-    cache = getattr(getattr(reg, "kernels", None), "_cache", None)
+    cache = getattr(getattr(reg, "kernels", None), "cache", None)
     if cache is None or not hasattr(cache, "raw_kernel"):
         return None
     pair = getattr(cache, "_fast_ring_copy_kernels", None)
@@ -209,18 +214,14 @@ def _reuse_shaped_buffer(owner: Any, attr: str, cp: Any, shape: tuple[int, ...],
 
 def _bdy_adjust_scalars_fast(self: Any, scalars: Any, rk_step: int) -> None:
     """Fast scalar boundary stage reusing a stream-scoped uninitialized ``updates`` buffer when ``GPUWM_FWD_SPEED=1``."""
-    dt_rk = transport_rk_timestep_f32(
-        outer_dt=self.outer_dt,
-        rk_step=int(rk_step),
-        order=self.time_integration_order,
-    )
+    dt_rk, at = scalar_pull_times(self, rk_step)
     if self._ring_scalars_on() and hasattr(self.driving, "state_at_support"):
-        driving, support = self.driving.state_at_support("scalars", self.clock, dt_rk)
+        driving, support = self.driving.state_at_support("scalars", self.clock, at)
         if support is not None:
             self._bdy_adjust_scalars_ring(scalars, driving, dt_rk)
             return
         del driving, support
-    driving = self.driving.state_at("scalars", self.clock, dt_rk)
+    driving = self.driving.state_at("scalars", self.clock, at)
     masks = self.masks
     mesh = self.atmosphere.mesh
     ntracers = self._driven_tracer_count(scalars)
@@ -232,7 +233,7 @@ def _bdy_adjust_scalars_fast(self: Any, scalars: Any, rk_step: int) -> None:
     else:
         updates = self.cp.zeros_like(scalars)
     self.kernels.launch(
-        "regional_bdy_adjust_scalars_compute_v841",
+        pull_kernel(),
         max(ntracers * self.nlev * (masks.n_relax_cells + masks.n_spec_cells), 1),
         (
             np.int32(ntracers), np.int32(self.nlev), np.int32(ncells),
@@ -279,6 +280,7 @@ def _bdy_adjust_scalars_ring_fast(self: Any, scalars: Any, driving: Any, dt_rk: 
     )
     if use_raw:
         k_gather, k_scatter = ring_kernels
+        fast_part_taken("the boundary ring copy kernels")
         target_shape = (ntracers, int(self.nlev), int(nsup))
         local = _reuse_shaped_buffer(self, "_fast_ring_local", cp, target_shape, scalars.dtype)
         updates = _reuse_buffer(self, "_fast_ring_updates", cp, local)
@@ -291,12 +293,15 @@ def _bdy_adjust_scalars_ring_fast(self: Any, scalars: Any, driving: Any, dt_rk: 
     else:
         local = cp.ascontiguousarray(scalars[:ntracers, :, plan["support"]])
         if fast_on:
+            from .turbo_controls import fast_part_not_taken
+            fast_part_not_taken("the boundary ring copy kernels", "this run has no kernel cache" if ring_kernels is None
+                                else "the scalar or ring arrays are not contiguous float32/int64")
             updates = _reuse_buffer(self, "_fast_ring_updates", cp, local)
         else:
             updates = cp.zeros_like(local)
         k_scatter = None
     self.kernels.launch(
-        "regional_bdy_adjust_scalars_compute_v841",
+        pull_kernel(),
         max(ntracers * self.nlev * (masks.n_relax_cells + masks.n_spec_cells), 1),
         (
             np.int32(ntracers), np.int32(self.nlev), np.int32(nsup),
@@ -353,6 +358,7 @@ def install_fast_regional_methods(dycore: Any) -> None:
         if reg_cache is not None and getattr(reg_cache, "post_launch", None) == orig_scrub:
             reg_cache.post_launch = _fast_scrub
     regional._bdy_adjust_scalars_ring = types.MethodType(_bdy_adjust_scalars_ring_fast, regional)
+    fast_part_expected("the boundary ring copy kernels")
     # Preserve multi-card samehost post-transport "D" halo exchange wrapper (conus3km 8-card P0)!
     # When _samehost_exchange_first is already installed on regional.bdy_adjust_scalars, do NOT
     # clobber it (ring-mode adjust still dispatches into the upgraded _bdy_adjust_scalars_ring).
@@ -365,7 +371,11 @@ def install_fast_native_dycore(dycore: Any) -> None:
     """Attach opt-in fast driver, regional hooks, and subcycle graphs on native MPAS runs when ``GPUWM_FWD_SPEED=1``."""
     if not fwd_speed_enabled():
         return
-    from .cuda_driver_fast_v841 import install_fast_driver_methods
+    from .cuda_driver_fast_v841 import install_fast_driver_methods, runs_its_fork
+    if runs_its_fork(dycore):
+        # An rrfs_* suite keeps the dynamics of its fork; its kernels with a GNU powf compile in binary32
+        # (cuda_driver_fast_v841.install_fast_driver_methods says so and binds nothing).
+        return install_fast_driver_methods(dycore)
     from .cuda_horizontal_fast_v841 import install_fast_horizontal_methods
 
     install_fast_driver_methods(dycore)
@@ -375,12 +385,18 @@ def install_fast_native_dycore(dycore: Any) -> None:
     install_fast_regional_methods(dycore)
     _graph_env = os.environ.get("WOOF_HEX_CUDA_GRAPHS", "auto").strip().lower()
     _ncells = int(getattr(dycore, "ncells", 0) or 0)
-    # On massive single-card domains (>250k cells, e.g. r1100 559k cells), kernels are 100% GPU-bound
-    # while SubcycleGraphs pins ~10+ GiB of capture-stream temporaries; skip in auto mode.
+    # On massive domains (>250k cells on this card, e.g. r1100 559k cells), kernels are 100% GPU-bound
+    # while SubcycleGraphs pins ~10+ GiB of capture-stream temporaries; skip in auto mode.  A rank counts its own
+    # cells: it replays the subcycle between its halo rounds (cuda_subcycle_graphs._Segments).
     _want_graphs = (_graph_env not in ("0", "off", "false", "no")) and not (
         _graph_env == "auto" and _ncells > 250_000
     )
-    if getattr(dycore, "halo_exchanger_v841", None) is None and _want_graphs:
+    if _want_graphs:
         from .cuda_subcycle_graphs import attach_subcycle_graphs
 
         attach_subcycle_graphs(dycore)
+    else:
+        from .turbo_controls import fast_part_not_taken
+        fast_part_not_taken("the replayed dynamics graph", (
+            f"WOOF_HEX_CUDA_GRAPHS={_graph_env}" if _graph_env in ("0", "off", "false", "no") else
+            f"{_ncells:,} cells: above 250,000 its fixed inputs take over 10 GiB and the card is already busy throughout"))

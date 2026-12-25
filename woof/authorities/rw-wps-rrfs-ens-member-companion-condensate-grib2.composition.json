@@ -18,7 +18,7 @@
     "deterministic_companion": {
       "source_id": "noaa-rrfs-conus-pressure-plus-surface-grib2-native-condensate-and-rh2-state",
       "mapping_role": "rrfs_ens_companion_mapping",
-      "mapping_sha256": "339ec07260c3c4202f72b3de2f9c3112cce59189252835af69fbb52e9511b698",
+      "mapping_sha256": "1c2e099b455353321a4938a7b46318e17e634cd490aeb9644ac9b1a67b2dfac6",
       "data_role": "rrfs_ens_companion_data",
       "provenance_role": "rrfs_ens_companion_provenance",
       "fields": [
@@ -27,6 +27,7 @@
         "sea_ice_fraction",
         "snow_water_equivalent",
         "snow_depth",
+        "canopy_water",
         "soil_temperature",
         "volumetric_soil_moisture"
       ],

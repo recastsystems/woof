@@ -30,6 +30,9 @@ where WOOF reads them under that name.
 | `woof_rda/obs/radar_3d_obs_builder.py` | Written for this project | Quality control and superobbing; its dealiasing pass (`_dealias_sweep_vr`) was written for this layer from Gong, Wang and Xu (2003) and replaces one whose origin was not recorded (below) |
 | `woof_rda/obs/build_cycle_obs.py`, `stream_nexrad_chunks.py`, `mesh_receipt.py` | Written for this project | Read the public Level II buckets, HRRR on AWS Open Data and the Iowa Environmental Mesonet ASOS archive |
 | `woof_rda/obs/nexrad_sites.py` | Written for this project | Site coordinates are public NOAA/NWS data |
+| `woof_rda/obs/wsr88d_horizon.npz`, `make_wsr88d_horizon.py` | Written for this project | The table is worked out from GMTED2010 (USGS and NGA, public domain) and the site coordinates |
+| `woof_rda/obs/radar_birds.py` | Written for this project | From the published behaviour of night migrants on radar; no outside code or data |
+| `woof_rda/obs/volume_wind.py` | Written for this project | The wind of a radar scan from the scan itself, for unfolding; worked out here from the geometry of the beam, no outside code or data |
 | `woof_rda/obs/sharp_acars.py` | Written for this project | Reads the OU SHARP text soundings (`sharp.weather.ou.edu`); opt-in, the site states no terms |
 | `woof_rda/obs/na_airports_ourairports.json` | OurAirports `airports.csv` (Public Domain), filtered | North American airport positions by code; rebuilt with `python -m woof_rda.obs.sharp_acars --build-airports airports.csv` |
 | `tests/*.py` | Written for this project | `test_level2_decoder.py`, `test_dealias_pass.py` written for this layer |

@@ -602,7 +602,13 @@ extern "C" __global__ void sbu_ylin_column(
                     tmpa + tmpb);
                 float t2 = (abi * n0_s[k]) * snow_vent();
                 float t3 = odtb * (qvz - qsiz);
+#ifdef SBU_TRACE_SNOW_IS_NO_SINK
+                // default runs, not WRF's: snow at or below 1e-8 kg/kg has no size here, so its rate is zero; WRF takes
+                // zero for sublimation, whose bound in moist air is the whole excess of vapour, and gave it to that snow
+                if (abi <= 0.0f) {
+#else
                 if (t2 <= 0.0f) {
+#endif
                     t2 = sbu_max(t2, t3);
                     pssub = sbu_max(t2, -qszodt);
                     psdep = 0.0f;

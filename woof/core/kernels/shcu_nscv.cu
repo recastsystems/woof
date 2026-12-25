@@ -92,6 +92,12 @@
  * flux (NOAA SAMF's cnvwt), for the convective cloud handed to the radiation. */
 #define NS_CNVW   22
 
+/* CLOSED BUDGET (bit NSCV_CLOSED of ncloud; gpuwm/core/sas_budget.py): the statements under `closed` are ArWen's.  They hand
+ * the environment the air the updraft detrains with the water the updraft's own equation gave that air, and warm the layer
+ * that gets the detrained ice.  Without the bit every word is WRF's. */
+#define NSCV_CLOSED 16
+#define NSCV_HFUS 3.3358e5f
+
 #define NSCV_STATUS_TOP_TOO_LOW 1
 #define NSCV_STATUS_NONFINITE   2
 
@@ -231,6 +237,8 @@ extern "C" __global__ void shcu_nscv_column(
     const NscvConst c = nscv_constants(cp, cliq, cpv, g, xlv, r_d, r_v,
                                        ep_1, cice, xls, psat);
     const int kte = nz;
+    const bool closed = (ncloud & NSCV_CLOSED) != 0;
+    ncloud &= NSCV_CLOSED - 1;
     const int km1 = kte - 1;
     const float delt = dt;
     const float rdelt = NDIV(1.0f, delt);
@@ -755,6 +763,9 @@ extern "C" __global__ void shcu_nscv_column(
                     /* dellah = 0 + increment: the delta loop ACCUMULATES
                      * onto its zero initialisation (:1147-1167). */
                     dh = NADD(0.0f, dh); dqv = NADD(0.0f, dqv);
+                    if (closed) dqv = NADD(dqv, NDIV(NMUL(NMUL(NMUL(t1e, NADD(
+                        NDIV(NADD(WS(NS_PWO, k), NDIV(NMUL(WS(NS_DELLAL, k), dp), c.g)), etak),
+                        k == ktcon - 1 ? qlko_ktcon : 0.0f)), dz), c.g), dp));
                     du = NADD(0.0f, du); dv = NADD(0.0f, dv);
                 } else {
                     /* cloud top (:1176-1191): ASSIGNED, not accumulated */
@@ -858,6 +869,7 @@ extern "C" __global__ void shcu_nscv_column(
                         NSUB(NSCV_TCR, WS(NS_T1, k)), tcrf)));
                     if (ncloud >= 2) {
                         WS(NS_QI2, k) = NADD(WS(NS_QI2, k), NMUL(tem, tem1));
+                        if (closed) WS(NS_T1, k) = NADD(WS(NS_T1, k), NMUL(NDIV(NSCV_HFUS, cp), NMUL(tem, tem1)));
                         WS(NS_QC2, k) = NADD(WS(NS_QC2, k),
                                              NMUL(tem, NSUB(1.0f, tem1)));
                     } else {

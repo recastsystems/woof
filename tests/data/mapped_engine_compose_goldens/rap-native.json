@@ -1090,7 +1090,7 @@
   "header_rule": "gpuwm-portable-frame-header-v1",
   "mapping": {
     "name": "rw-wps-rap-native-grib2.mapping.json",
-    "sha256": "dac1731f40e9a2334dc48d690419880f0ea01434a6a8f15a955cb1de8b197b27"
+    "sha256": "1023e2571006d3f836938ed56e0c52f995e131e2e0659c4694e7448483ac3cdb"
   },
   "measured_on": {
     "machine": "x86_64",

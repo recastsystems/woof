@@ -362,21 +362,22 @@ fn cdaac_url(mission: &str, day: NaiveDate) -> String {
 fn cdaac_agent() -> ureq::Agent {
     let _ = build_agent();
     let crypto = std::sync::Arc::new(rustls_rustcrypto::provider());
-    ureq::Agent::config_builder()
-        .timeout_resolve(Some(std::time::Duration::from_secs(10)))
-        .timeout_connect(Some(std::time::Duration::from_secs(10)))
-        .timeout_send_request(Some(std::time::Duration::from_secs(30)))
-        .timeout_recv_response(Some(std::time::Duration::from_secs(CDAAC_BODY_TIMEOUT_S)))
-        .timeout_recv_body(Some(std::time::Duration::from_secs(CDAAC_BODY_TIMEOUT_S)))
-        .tls_config(
-            ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::Rustls)
-                .root_certs(ureq::tls::RootCerts::WebPki)
-                .unversioned_rustls_crypto_provider(crypto)
-                .build(),
-        )
-        .build()
-        .new_agent()
+    rw_http::names::agent(
+        ureq::Agent::config_builder()
+            .timeout_resolve(Some(std::time::Duration::from_secs(10)))
+            .timeout_connect(Some(std::time::Duration::from_secs(10)))
+            .timeout_send_request(Some(std::time::Duration::from_secs(30)))
+            .timeout_recv_response(Some(std::time::Duration::from_secs(CDAAC_BODY_TIMEOUT_S)))
+            .timeout_recv_body(Some(std::time::Duration::from_secs(CDAAC_BODY_TIMEOUT_S)))
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::Rustls)
+                    .root_certs(ureq::tls::RootCerts::WebPki)
+                    .unversioned_rustls_crypto_provider(crypto)
+                    .build(),
+            )
+            .build(),
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

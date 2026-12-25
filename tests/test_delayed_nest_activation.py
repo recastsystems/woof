@@ -138,6 +138,7 @@ def _tree(*, delay_s: int, smooth_option: int = 0):
     model._activation_context = {
         "experiment": exp,
         "case_data": SimpleNamespace(source_orography=None,
+                                     preprocess_backend=None,
                                      sfcp_to_sfcp=None),
         "forcing_times": (),
         "radiation_workspace": None,

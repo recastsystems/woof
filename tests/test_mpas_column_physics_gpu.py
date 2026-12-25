@@ -103,7 +103,8 @@ def test_the_slot_table_family_is_bit_identical_through_the_generic_entry():
     physics = {"mp_physics": 28, "ra_physics": 4,
                "ra_rrtmg_variant": "rrtmg_legacy", "sf_sfclay_physics": 5,
                "sf_surface_physics": 3, "bl_pbl_physics": 5, "gwd_opt": 3,
-               "fractional_seaice": 1}
+               "fractional_seaice": 1,
+               "swint_opt": 1}     # the slot table's own choice: the sun follows its height between calls
     plan = suite.column_physics_plan(physics)
     assert plan.n_soil_levels == 9 and len(plan.static_fields) == 20
     seam = cases.build(physics)
@@ -245,6 +246,10 @@ def test_every_registry_option_runs_on_the_column_state(name):
         with pytest.raises(Exception):  # noqa: B017 -- recorded breakage
             cases.run(cp, cases.build_named(name), 3)
         return
+    if name == "microphysics.rcon-mp29":
+        # A run builds RCON's table on first use from sources it downloads, which a test may not do: staged first.
+        from test_microphysics_fast_columns_gpu import _rcon_table
+        _rcon_table()
     absent = _absent_operator_tables(name)
     if absent:
         # Not installed on this machine, and nothing woof ships can make
@@ -262,3 +267,24 @@ def test_every_registry_option_runs_on_the_column_state(name):
         else 0)
     assert set(seam.accumulated_precipitation()) == set(
         seam.plan.surface_accumulators) | {"RAINC"}
+
+
+def test_ruc_with_rdlai2d_keeps_the_leaf_area_its_caller_gives():
+    """THE BREAKAGE THIS PREVENTS: a column caller had no way to give RUC the
+    start's leaf area under rdlai2d (the HRRR's monthly leaf area), so the
+    selection stopped at its first land-surface step."""
+    physics = {"mp_physics": 28, "ra_physics": 4,
+               "ra_rrtmg_variant": "rrtmg_legacy", "sf_sfclay_physics": 5,
+               "sf_surface_physics": 3, "bl_pbl_physics": 5, "gwd_opt": 3,
+               "fractional_seaice": 1, "rdlai2d": True}
+    with pytest.raises(ValueError, match=r"surface\['lai'\]"):
+        cases.build(physics)
+    lai = np.linspace(0.5, 4.5, NCOL).astype(np.float32)
+    seam = cases.build(physics, extra_surface={"lai": lai})
+    np.testing.assert_array_equal(cp.asnumpy(seam._driver.fields["lai"]).reshape(-1), lai)
+    frames = cases.run(cp, seam, 3)
+    assert all(np.all(np.isfinite(frame["theta"])) for frame in frames)
+    np.testing.assert_array_equal(cp.asnumpy(seam._driver.fields["lai"]).reshape(-1), lai)
+    with pytest.raises(ValueError, match="never read"):
+        cases.build(dict(physics, rdlai2d=False), extra_surface={"lai": lai})
+    assert "lai" in suite.COLUMN_SURFACE_EXTRAS

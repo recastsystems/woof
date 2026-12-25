@@ -26,9 +26,10 @@ entries.
 
 ``WOOF_HEX_HISTORY_DEFLATE=off`` writes every frame the single-thread way.
 ``WOOF_HEX_HISTORY_CODEC`` (``woof.hex.history_compression.history_codec``)
-picks ``deflate`` (default, the same bytes) or ``deflate-fast`` (libdeflate
-level 1: the same values, other bytes); ``deflate-fast`` with no library is
-refused by name, never written the default way.
+picks ``deflate-fast`` (the default outside strict numerics: libdeflate level 1,
+the same values, other bytes) or ``deflate`` (the same bytes HDF5 writes). A
+``deflate-fast`` the user named is refused where the library does not load; the
+default is written with zlib there.
 ``WOOF_HEX_HISTORY_DEFLATE_THREADS`` sets the worker count (default: every
 CPU this process may run on), ``WOOF_HEX_HISTORY_DEFLATE_BUDGET_MIB`` the room
 for built chunks, and ``WOOF_HEX_HISTORY_ENCODER_MIB`` (default 4096) the cap
@@ -173,7 +174,7 @@ def status() -> dict[str, Any]:
             "library": str(library_path()) if library_path() else None}
 
 
-def _layout(lengths: Mapping[str, int], dims_list: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+def _layout(lengths: Mapping[str, int | None], dims_list: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
     """The chunking, filters, fill and chunk cache netCDF-C gives each dimension
     tuple of the frame, read from a throwaway file defined the way the writer
     defines it."""
@@ -208,7 +209,9 @@ def _layout(lengths: Mapping[str, int], dims_list: list[tuple[str, ...]]) -> dic
 def _module_layouts(module: Any) -> dict[tuple[str, ...], dict[str, Any]]:
     cells, levels, edges = int(module.N_CELLS), int(module.N_LEVELS), int(module.N_EDGES)
     interfaces, soil = int(module.N_INTERFACES), int(getattr(module, "N_SOIL_LEVELS", 0) or 0)
-    lengths = {"Time": 1, "nCells": cells, "nVertLevels": levels, "nEdges": edges, "nVertLevelsP1": interfaces}
+    # Time is unlimited in the frame (write_snapshot_netcdf), and netCDF-C chunks such a file's fields differently from
+    # one with a fixed Time of 1, so the probe declares it the same way.
+    lengths = {"Time": None, "nCells": cells, "nVertLevels": levels, "nEdges": edges, "nVertLevelsP1": interfaces}
     dims_list = [("Time", "nCells", "nVertLevels"), ("Time", "nEdges", "nVertLevels"),
                  ("Time", "nCells", "nVertLevelsP1"), ("Time", "nCells")]
     if soil:
@@ -224,10 +227,6 @@ def frame(function: Any, args: tuple) -> Iterator[dict[str, Any]]:
     frame closes; ``encode_stats`` holds the per-variable seconds and bytes)."""
 
     codec = history_compression.history_codec()
-    if not (os.environ.get(history_compression.CODEC_ENVIRONMENT, "") or "").strip():
-        from . import turbo_controls as _tc
-        if _tc.fast_io_enabled():
-            codec = "deflate-fast"
     why_not = None
     if getattr(function, "__name__", "") != WRITER:
         why_not = f"{getattr(function, '__qualname__', function)!r} is not {WRITER}"
@@ -238,7 +237,7 @@ def frame(function: Any, args: tuple) -> Iterator[dict[str, Any]]:
         if not all(hasattr(module, name) for name in ("N_CELLS", "N_EDGES", "N_LEVELS", "N_INTERFACES")):
             why_not = "writer has no forecast mesh binding"
     if why_not is not None:
-        if codec != "deflate":
+        if codec != "deflate" and history_compression.named_codec() is not None:
             raise RuntimeError(f"history codec {codec!r} needs the parallel encoder, which is not engaged: {why_not}")
         yield {**status(), "engaged": False, "why_not": why_not}
         return
@@ -257,9 +256,11 @@ def encoder(layouts: Mapping[tuple, Mapping[str, Any]] | None = None, codec: str
 
     stats: dict[str, Any] = {}
     codec = codec or history_compression.history_codec()
+    # A codec the user named is written or refused; the default steps back to HDF5's own zlib.
+    refuse = codec != "deflate" and history_compression.named_codec() is not None
     library = _State.library
     if library is None:
-        if codec != "deflate":
+        if refuse:
             raise RuntimeError(f"history codec {codec!r} needs the parallel encoder: {status()['why_not']}")
         yield {**status(), "engaged": False}
         return
@@ -274,7 +275,7 @@ def encoder(layouts: Mapping[tuple, Mapping[str, Any]] | None = None, codec: str
     if library.hex_he_begin(sizing["workers"], sizing["budget"], sizing["window"], CODECS[codec],
                             error, len(error)) != 0:
         reason = error.value.decode("utf-8", "replace")
-        if codec != "deflate":
+        if refuse:
             raise RuntimeError(f"history codec {codec!r}: the encoder did not open: {reason}")
         yield {**status(), "engaged": False, "why_not": reason}
         return

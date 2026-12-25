@@ -51,13 +51,18 @@ def _pick(value, jj, ii):
 
 
 def _rain_totals(state, jj, ii):
-    from woof.core.nest_physics_feedback import _carriers
+    from woof.core.bucket_totals import size_of, whole
+    from woof.core.nest_physics_feedback import _carriers, _scratch_of
     carriers = _carriers(state)
     picked = {}
     for name in RAIN_TOTAL_FIELDS:
         value = carriers.get(name)
         if value is not None and getattr(value, "ndim", 0) == 2:
             picked[name] = _pick(value, jj, ii)
+            # A total counts what its cells emptied into their bucket counters.
+            counts = _scratch_of(state, "i_" + name)
+            if counts is not None:
+                picked[name] = whole(picked[name], _pick(counts, jj, ii), size_of(state))
     return picked
 
 

@@ -48,7 +48,7 @@ def test_a_lead_past_999_hours_round_trips_through_its_two_folders(lead):
     delivered = render_layout.delivered_name(
         name, domain="d01-12km", product="2m_temperature")
     assert "d01-12km" not in delivered
-    assert delivered == f"arwen_wrf_20260820_0z_{lead}.png"
+    assert delivered == f"arwen_wrf_20260820_0z_{lead}_2m_temperature.png"
     assert render_layout.engine_name(
         delivered, domain="d01-12km", product="2m_temperature") == name
 

@@ -192,17 +192,16 @@ def tendencies(state: GfsState, dt: float) -> dict[str, cp.ndarray]:
     }
     q0 = f["physics_timestep_initial_tracer_concentration"]
     q1 = f["tracer_concentration"]
-    # The same arithmetic, in the same order, as the forecast host's (GfsV17Host.phase_one): the two reciprocals
-    # once, each fraction times its reciprocal, then the difference times 1/dt.  THE BREAKAGE THIS PREVENTS: a
+    # The same arithmetic, in the same order, as the forecast host's (GfsV17Host.phase_one, where the reason for the
+    # step-start dry share is written): the reciprocal once, the fraction's change times it, then times 1/dt.  THE BREAKAGE THIS PREVENTS: a
     # quotient in place of the product by a reciprocal differs in the last place of binary64, and after the
     # hand-over's rounding to binary32 the dynamics took a tendency that was not the forecast's in some words.
     one = d(1.0)
-    inv1 = one / (one - q1[0])
     inv0 = one / (one - q0[0])
     for name in state.present:
         n = TRACERS.index(name)
         if name in _PER_MASS:
-            out["d" + name] = (q1[n] * inv1 - q0[n] * inv0) * rdt
+            out["d" + name] = ((q1[n] - q0[n]) * inv0) * rdt
         else:
             out["d" + name] = (q1[n] - q0[n]) * rdt
     return out

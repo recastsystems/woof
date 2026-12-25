@@ -156,6 +156,10 @@ def test_local_chain_stops_before_completion_binding_when_inputs_change(tmp_path
         return value
     monkeypatch.setattr(runplan, '_run_prep', preparation)
     monkeypatch.setattr(runplan, '_prepare_stage', prepare_stage)
+    # The chain stages this run's geography first (99637fb89c); these inputs are a
+    # stand-in with no domain to fetch tiles for, so the geography is taken as present.
+    from woof import go_cli
+    monkeypatch.setattr(go_cli, "geography_refusal", lambda *a, **k: None)
     monkeypatch.setattr(stage_cli, 'resolve_bundle', lambda *a:pytest.fail('changed inputs reached forecast binding'))
     plan = SimpleNamespace(run_options={'geog_root':str(tmp_path)}, config_intent=None)
     observer = SimpleNamespace(enter_stage=lambda *a,**k:None, finish_stage=lambda *a,**k:None)

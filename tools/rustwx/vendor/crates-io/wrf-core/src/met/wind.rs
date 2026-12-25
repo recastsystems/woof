@@ -296,6 +296,25 @@ pub fn mean_wind_npw(
     (sum_u / count as f64, sum_v / count as f64)
 }
 
+/// The mean wind of a layer by height: the integral over the layer over its depth ([`mean_wind`]).  Missing (NaN) for a
+/// column whose heights are missing.
+///
+/// [`mean_wind_npw`] averages the profile's levels one by one, whatever their spacing: a sounding's evenly spaced rows
+/// give the layer's mean, a model's column, half of whose levels under 6 km are in the lowest 1.5 km, gives mostly the
+/// boundary layer's.
+fn height_weighted_mean_wind(
+    u_prof: &[f64],
+    v_prof: &[f64],
+    height_prof: &[f64],
+    bottom_m: f64,
+    top_m: f64,
+) -> (f64, f64) {
+    if height_prof.len() < 2 || height_prof.iter().any(|h| h.is_nan()) {
+        return (f64::NAN, f64::NAN);
+    }
+    mean_wind(u_prof, v_prof, height_prof, bottom_m, top_m)
+}
+
 /// Bunkers storm motion estimate using the internal dynamics (ID) method.
 ///
 /// Computes right-moving, left-moving, and mean-wind vectors for a supercell
@@ -320,9 +339,9 @@ pub fn bunkers_storm_motion(
 ) -> ((f64, f64), (f64, f64), (f64, f64)) {
     let deviation = 7.5; // m/s perpendicular offset
 
-    let (mw_u, mw_v) = mean_wind_npw(u_prof, v_prof, height_prof, 0.0, 6000.0);
-    let (low_u, low_v) = mean_wind_npw(u_prof, v_prof, height_prof, 0.0, 500.0);
-    let (high_u, high_v) = mean_wind_npw(u_prof, v_prof, height_prof, 5500.0, 6000.0);
+    let (mw_u, mw_v) = height_weighted_mean_wind(u_prof, v_prof, height_prof, 0.0, 6000.0);
+    let (low_u, low_v) = height_weighted_mean_wind(u_prof, v_prof, height_prof, 0.0, 500.0);
+    let (high_u, high_v) = height_weighted_mean_wind(u_prof, v_prof, height_prof, 5500.0, 6000.0);
 
     let shr_u = high_u - low_u;
     let shr_v = high_v - low_v;
@@ -353,7 +372,9 @@ pub fn bunkers_storm_motion(
 }
 
 /// Critical angle between the storm-relative inflow vector and the 0-500 m
-/// shear vector.
+/// shear vector, as it is drawn on the hodograph: the angle at the surface
+/// wind, between the storm motion and the 500 m wind (Esterheld and Giuliano
+/// 2008; SHARPpy). A storm moving farther right makes it larger.
 ///
 /// A critical angle near 90 degrees is most favorable for low-level
 /// mesocyclone development because it means the storm-relative inflow is
@@ -380,9 +401,9 @@ pub fn critical_angle(
     u_500m: f64,
     v_500m: f64,
 ) -> f64 {
-    // Storm-relative inflow vector (surface wind relative to storm)
-    let inflow_u = u_sfc - storm_u;
-    let inflow_v = v_sfc - storm_v;
+    // The side of the angle from the surface wind to the storm motion
+    let inflow_u = storm_u - u_sfc;
+    let inflow_v = storm_v - v_sfc;
 
     // 0-500 m shear vector
     let shear_u = u_500m - u_sfc;
@@ -413,7 +434,7 @@ mod tests {
 
     #[test]
     fn bunkers_matches_documented_layer_mean_sounding() {
-        // Based on the classic MetPy/operational-style Bunkers example profile.
+        // The classic MetPy example profile; the layer means are integrals over height.
         let heights_m = [250.0, 700.0, 1500.0, 3100.0, 5720.0, 7120.0];
         let u_prof = [
             -0.6657395241936066,
@@ -435,12 +456,12 @@ mod tests {
         let ((rm_u, rm_v), (lm_u, lm_v), (mean_u, mean_v)) =
             bunkers_storm_motion(&u_prof, &v_prof, &heights_m);
 
-        assert_close(mean_u, 6.247699656874275);
-        assert_close(mean_v, 10.53760757690408);
-        assert_close(rm_u, 11.1883411258556);
-        assert_close(rm_v, 4.89490770228891);
-        assert_close(lm_u, 1.3070581878929506);
-        assert_close(lm_v, 16.180307451519248);
+        assert_close(mean_u, 7.458002439844735);
+        assert_close(mean_v, 12.906245274808374);
+        assert_close(rm_u, 12.472674424537953);
+        assert_close(rm_v, 7.3292330921129665);
+        assert_close(lm_u, 2.4433304551515187);
+        assert_close(lm_v, 18.483257457503782);
     }
 
     #[test]

@@ -63,9 +63,8 @@ def test_the_long_description_has_no_relative_links():
 
 
 def test_the_cu13_extra_sets_no_nvrtc_ceiling_of_its_own():
-    """0.7.3: no hex-side NVRTC ceiling (it was the newest pack's exact version).  An NVRTC newer than every pack
-    compiles its kernels on first use, a slower first run, not a failure; the engine's own extra, pulled with the
-    same name, still bounds the pair's CUDA stack."""
+    """0.7.3: no hex-side NVRTC ceiling (it was the newest pack's exact version).  A pack serves every NVRTC of its CUDA
+    major, a newer one too; the engine's own extra, pulled with the same name, still bounds the pair's CUDA stack."""
     extra = DECLARATION["project"]["optional-dependencies"]["gpu-cu13"]
     nvrtc = [r for r in extra if r.startswith("nvidia-cuda-nvrtc")]
     assert nvrtc and "<" not in nvrtc[0], extra
@@ -157,10 +156,10 @@ def test_every_text_that_names_this_release_names_the_declared_version():
     lines all had to move back.  One number is declared in pyproject.toml; every text that names this release names
     that one, and the changelog has one entry for it."""
     readme = README.read_text(encoding="utf-8")
-    assert f'pip install "recast-woof[ad]=={VERSION}"' in readme
+    assert f'pip install "recast-woof[ad-example]=={VERSION}"' in readme
     assert f"**New in {VERSION}:**" in readme
     assert set(re.findall(r"/gpuwm-hex/blob/v(\d+\.\d+\.\d+)/", readme)) == {VERSION}
-    assert f'pip install "recast-woof[ad]=={VERSION}"' in (ROOT / "docs/differentiable/README.md").read_text(encoding="utf-8")
+    assert f'pip install "recast-woof[ad-example]=={VERSION}"' in (ROOT / "docs/differentiable/README.md").read_text(encoding="utf-8")
     changelog = ROOT / "CHANGELOG.md"
     if changelog.is_file():  # the repository carries it; the source package does not
         headings = re.findall(r"^## (\d+\.\d+\.\d+)$", changelog.read_text(encoding="utf-8"), re.M)
@@ -206,7 +205,7 @@ def test_the_repository_front_page_is_the_long_description():
 def test_zoom_roster_documents_donor_and_selector_requirements():
     guide = (ROOT / "docs/zoom-roster.md").read_text(encoding="utf-8")
     assert "REFS cannot supply a global donor" in guide
-    assert "woof 3.0.14" in guide and "woof.ensemble.roster.select_members" in guide
+    assert "woof.ensemble.roster.select_members" in guide
     assert "--from-last-hour" in guide
 
 
@@ -239,6 +238,39 @@ def test_public_option_index_matches_parser():
     assert index.is_file()
     actual = {}
     for block in index.read_text(encoding="utf-8").split("\n## ")[1:]:
-        name, flags = block.strip().split("\n", 1)
-        actual[name.strip("`")] = re.findall(r"`(-[^ `]+)`", flags)
+        name, rows = block.strip().split("\n", 1)
+        # One table row an option: its spellings stand in the row's first cell.
+        cells = re.findall(r"^\| ((?:`-[^`]+`(?:, )?)+)[^\n]* \| [^\n|]", rows, re.M)
+        actual[name.strip("`")] = sorted(flag for cell in cells for flag in re.findall(r"`(-[^ `]+)`", cell))
     assert actual == dict(entries(build_parser(), "woof hex"))
+
+
+def test_every_public_option_says_what_it_does():
+    """0.7.13 listed some 1,900 option names with no word on any of them, and 200 said nothing in --help either."""
+    import argparse
+    from woof.hex.cli import build_parser
+    from woof.hex.option_help import commands
+
+    silent = [f"{name} {action.option_strings[0]}" for name, parser, _ in commands(build_parser())
+              for action in parser._actions
+              if action.option_strings and action.help is None and "--help" not in action.option_strings]
+    assert silent == []
+    page = (ROOT / "docs/cli-options.md").read_text(encoding="utf-8")
+    # A number of threads there was the core count of the computer that wrote the page.
+    assert "| `--prep-threads` | threads of each member's preparation | all this computer's cores |" in page
+    regional = page.split("\n## `woof hex regional`\n", 1)[1].split("\n## ", 1)[0]
+    assert regional.index("`--point`") < regional.index("`--hours`") < regional.index("### More options")
+    assert regional.index("### For work on hex itself") < regional.index("`--mesh-exe`")
+
+
+def test_the_ledger_and_the_manual_agree_on_the_two_card_250_m_run():
+    """THE BREAKAGE (0.7.13 docs): the benchmark ledger said "No 250 m two-card forecast has completed on record ...
+    The 250 m run has not been repeated since" while the same-host manual tabulates that domain on two cards at
+    0.7073 s per step, so a reader deciding on cards found two pages that disagree."""
+
+    ledger = (ROOT / "docs/benchmark-ledger.md").read_text(encoding="utf-8")
+    manual = (ROOT / "docs/manual/12-same-host-ranks.md").read_text(encoding="utf-8")
+    row = re.search(r"^\| 250 m, 737,580 x 59 \|[^|]*\| ([0-9.]+) s per 1 s step", manual, re.M)
+    assert row, "the manual's 250 m two-card row"
+    assert "has not been repeated" not in ledger and "No 250 m two-card forecast has completed" not in ledger
+    assert f"{row.group(1)} s per 1 s step" in " ".join(ledger.split())

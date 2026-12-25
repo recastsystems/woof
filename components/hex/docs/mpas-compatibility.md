@@ -45,11 +45,13 @@ output named is compared and none differs. Nothing outside these rows is claimed
 |---|---|---|---|
 | MPAS-A `convection_permitting`, every physics slot on the card; public `x1.2562`, GFS 2023-03-31 12Z, 24 h, every native stream | one card, one process; the hex landing gate: the 0.4.11 release, and the 0.7.6 tree with the same count | native MPAS-A v8.4.2, pinned strict build, one process | 650,457,072 values, 0 different |
 | MPAS-A `mesoscale_reference`, 60 km `x1.163842`, GFS 2024-05-21 00Z, 240 steps (24 h), from two starting analyses (the 0.7.6 door's and the 0.7.5 door's) | 0.7.6 (`--numerics strict --physics-mode exact`), one 32 GB card of compute capability 12.0, one process | unmodified native MPAS-A v8.4.2 (tag f34984b2, GNU Fortran 15.2 strict flags, single precision, glibc 2.43, OpenMP off), 16 MPI ranks | per analysis 12,258,310,728 values, 0 different: 25 hourly history files, the 8, 16 and 24 h restarts and 108 of 109 diagnostic variables every hour. `updraft_helicity_max` is excluded: native itself changes it with its rank count (16 against 12 ranks), and hex equals a one-process native run in every value of it at 0 to 3 h |
+| NOAA RRFS `hrrrv5`, every scheme on; 480 km `x1.2562`, 59 layers, GFS 2023-03-31 12Z, 6 h | the tree of 21 December 2026, before 0.8.0, one card of compute capability 12.0, one process | native RRFS-MPAS 44c0849 with the project's patch lines, one process | 129,420,310 values, 0 different: 7 history, 7 diagnostic and 6 restart outputs. 0.6.1, 0.7.6 and 0.7.13 differ here from the first step, over snow and sea ice in unstable air |
+| NOAA RRFS `hrrrv5`, every scheme on; 3 km regional `q3.96.10739.n41.50w94.50` (10,739 cells around 41.5 N, 94.5 W), 59 layers, HRRR 2024-05-21 12Z start and hourly boundaries, dt 20 s, 6 h (1,080 steps) | the tree of 21 December 2026, before 0.8.0 (`--physics-mode exact --numerics strict`), one card of compute capability 12.0, one process, on two hosts: glibc 2.43 and glibc 2.39 | native RRFS-MPAS 44c0849 with the project's patch lines, one process, glibc 2.43 | 644,285,669 values, 0 different on each host: 7 history, 7 diagnostic and 6 restart outputs (`tools/rrfs_44c0849_reference/whole_forecast.sh`) |
 | NOAA RRFS `hrrrv5`, every scheme on; 120 km `x1.40962`, 59 layers, GFS 2023-03-31 12Z, dt 720 s, the same partition file and init | 8 rank threads on one card, 5 days; and one card, one process, 24 h; both on earlier hex trees, not rerun on 0.7.6 | native RRFS-MPAS 44c0849 with the project's patch lines, 8 MPI processes; one process | 5 days: 121 history, 121 diagnostic and 5 restart outputs, 9,522,378,780 values, 0 different; 24 h: 786,309,080 values, 0 different |
 | NOAA RRFS `hrrrv5`, every scheme on; 60 km `x1.163842`, 59 layers, GFS 2023-03-31 12Z, dt 360 s, 0 to 120 h | 8 rank threads on one 96 GB card, an earlier hex tree, not rerun on 0.7.6 | the same patched RRFS-MPAS, 8 MPI processes, the same partition file | 14,642,243,520 values, 0 different (121 diagnostic, 21 history and 5 restart outputs) |
 
 The `mesoscale_reference` reference links glibc 2.43; for each physics-on row hex and the reference ran on one host,
-whose glibc the receipt names. The `hrrrv5` rows are against a patched reference, never a pristine
+whose glibc the receipt names, unless the row names the hosts' glibc itself. The `hrrrv5` rows are against a patched reference, never a pristine
 one.
 
 **Against an optimised native build** (`gnu-o3`, or Intel) hex differs by
@@ -129,15 +131,30 @@ The forecast door honors supported `&nhyd_model`, `&damping` and
 **four acoustic sub-steps**, three dynamics splits and the monotonic
 limiter. Two sub-steps remains selectable. Radiation defaults to 1,800 s;
 surface/PBL and convection are called every step. The timestep rule is
-6 s per km of nominal mesh spacing, subject to the mesh stability checks.
+6 s per km of nominal mesh spacing, rounded down to divide the hour and the
+history interval, subject to the mesh stability checks. Radiation runs on the
+first step at or after its interval, as in MPAS-A.
 Legacy `config_epssm` is read and ignored, as upstream does.
 I/O, MPI decomposition, native restart, printout, soundings and assimilation
-namelist groups are not implemented by that importer. LES
+namelist groups are not implemented by that importer, and no forecast command
+writes MPAS-A's own sounding text files; `woof hex sounding RUN --point
+LAT,LON` draws and writes one at any point of a finished run. LES
 (`config_les_model` `3d_smagorinsky` or `prognostic_1.5_order`, with
 `config_les_surface`, `config_mix_scalars` and the surface flux and drag
 values) runs on the MPAS route (`--physics-backend mpasphys`), MPAS-A
 v8.4.2's dissipation module on the GPU; other routes refuse it by name. Use `woof hex physics import` to see
 each option's admitted, ignored, outside-scope or refused disposition.
+
+## MPAS schemes this release does not run
+
+A namelist that names one of these is refused while the run is planned, with the choices that do run.
+
+| Namelist choice | Refused on | Why | What to run |
+|---|---|---|---|
+| Noah-MP (`config_lsm_scheme=sf_noahmp`) | every MPAS suite | MPAS-A's Noah-MP is UCAR's version 5 code, whose licence does not let this package ship it | `sf_noah` on MPAS-A's suites, `sf_ruc` or `sf_noah` on `hrrrv5`; for Noah-MP itself, `--physics-suite gfs_v17` or `arwen_mpas_column`, which run this project's own GPU version of it, not MPAS-A's |
+| CAM radiation (`config_radt_lw_scheme=cam_lw`, `config_radt_sw_scheme=cam_sw`) | every MPAS suite | the GPU port has been checked on single columns only: its ozone, aerosol and absorption tables still come from native MPAS, and no whole forecast has run on it | `rrtmg_lw`, `rrtmg_sw` |
+| GSL drag (`config_gwdo_scheme=bl_ugwp_gwdo`) | MPAS-A's suites | it is not connected to these suites | the default drag, or `--physics-suite hrrrv5` |
+| The KIM drag | the RRFS suites other than `hrrrv5` | MPAS-A's own suites and `hrrrv5` run it; on NOAA's older version of MPAS it is not connected | the scheme on `--physics-suite hrrrv5`, `convection_permitting` or `mesoscale_reference` |
 
 ## What is different
 
@@ -145,19 +162,29 @@ The execution is GPU resident CUDA/CuPy, with a NumPy dry reference path.
 It has different compiler and floating-point expression evaluation from
 native Fortran, even when the operators and schedule are the same.
 
-Physics comes from the WOOF/WOOF-ArWen suite set, shared with the `woof`
-distribution. Its verification standard is observations, including MRMS
-and ASOS, with case-specific results and limitations in `docs/obs-referee.md`
-and `docs/declared-divergences.md`. This dry comparison does not establish
-observation-based forecast skill, and choosing an MPAS suite name does not
-substitute native MPAS physics.
+**The physics that runs by default is MPAS-A's own.** A forecast, a region and a country that name no physics run
+`convection_permitting`, MPAS-A v8.4.2's suite, through the ported MPAS physics driver; so does
+`--physics-suite mesoscale_reference`, MPAS-A's Registry default. `--physics-mode exact --numerics strict` runs a suite
+as native MPAS-A does, bit for bit on the measured cases ([the MPAS physics seam](manual/mpas-physics-seam.md)). The
+default mode, `correct`, repairs a short list of upstream defects by name; each run prints the list.
 
-| Available suite choice | Implementations selected |
+| Command, no physics named | Suite | Finest spacing |
+|---|---|---|
+| `forecast`, `regional`, `country`, `moving` | `convection_permitting` | under 10 km |
+| `forecast`, `regional`, `country`, `moving` | `convection_permitting` | 10 km and coarser |
+| `global`, `mesh-plan --global-mesh` | `gfs_v17`: NOAA's GFS v17 physics, not an MPAS suite | any |
+
+The first two rows are `src/hexcore/data/profiles/physics-default.v1.json`; `woof hex global --physics-row mpas` runs
+them on a globe. NOAA's MPAS model, RRFS v2, is `--physics-suite hrrrv5`, which runs NOAA's own suite.
+
+Beside MPAS's suites hex can run WOOF-ArWen's physics, shared with the `woof` distribution, on the same dynamics. It is
+judged against observations, not against MPAS, and has its own register of differences
+(`docs/declared-divergences.md`):
+
+| WOOF-ArWen suite, named | Implementations selected |
 |---|---|
-| `arwen_mpas_column`, default | WSM6, mesh-dependent convection, YSU, revised MM5 surface layer, Noah-MP, YSU gravity-wave drag, legacy RRTMG, Xu-Randall cloud fraction |
-| `arwen_thompson_column` | The default with aerosol-aware Thompson |
-| `rrfs_v2_dev` | Aerosol-aware Thompson, MYNN-EDMF/MYNN surface layer, RUC, GSL drag and legacy RRTMG/MYNN cloud; declared RRFS differences accompany the receipt |
-| `mesoscale_reference`, `convection_permitting`, `hrrrv5` | MPAS-like selector resolution into the available WOOF implementations; unsupported choices are explicitly refused |
+| `arwen_mpas_column` | WSM6, mesh-dependent convection, YSU, revised MM5 surface layer, Noah-MP, YSU gravity-wave drag, legacy RRTMG, Xu-Randall cloud fraction |
+| `arwen_thompson_column` | The same with aerosol-aware Thompson |
 
 The complete suite and override table is in `docs/physics-suites.md`.
 Optional local time stepping is **off by default**. Enabling it changes the

@@ -1169,7 +1169,14 @@ COMPOSED_SOURCES: dict[str, dict[str, object]] = {
     # invariant terrain object -- the acquisition codec inside compose.
     # The ONE row whose inputs are not literals; see `_icon_eu_inputs`
     # for why (252 literals, and the grammar is the fetch door's).
-    "icon-eu": {"primary": (), "supplement": _SUPPLEMENT_NAMED},
+    "icon-eu": {
+        "primary": (), "supplement": _SUPPLEMENT_NAMED,
+        # The sea-ice binding's donor: a GFS analysis no later than the cycle
+        # (DWD publishes no sea ice for ICON-EU), from the AWS archive.
+        "field_source_files": {
+            "seaice_data": _files("crosssource", "gfs.20260817.t00z.pgrb2.0p25.f000"),
+        },
+    },
     # CROSS-SOURCE: an atmosphere-only AI product borrowing seven
     # land-surface fields from the same cycle's GDAS analysis, on an
     # exact coordinate subset, under the analysis broadcast.  The DECODE

@@ -50,6 +50,7 @@ def run_columns(pool_path: str, *, only=(), sizes=(1e-2, 1e-3, 1e-4, 1e-5, 1e-6,
     from woof.core.gfs_state import GfsState
     from . import step as S
     from .check import deep_copy, slot_gates, step_gates
+    from .stabilize import AdStabilizationPolicy
 
     pool = load_pool(pool_path)
     classes = cp.asnumpy(pool["column_class"]) if "column_class" in pool else None
@@ -74,7 +75,10 @@ def run_columns(pool_path: str, *, only=(), sizes=(1e-2, 1e-3, 1e-4, 1e-5, 1e-6,
         if scheme in twins and (not only or scheme in only):
             seed += 1
             t0 = time.time()
-            r = slot_gates(bind[scheme], twins[scheme](), deep_copy(pool), ctx, sizes=sizes, seed=seed,
+            # the slot twin under the process's stabilization policy (WOOF_AD_STABILIZE and its switches), as the
+            # step twin builds it: with nothing set, every twin is the exact one
+            r = slot_gates(bind[scheme], S._instantiate_twin(twins[scheme], AdStabilizationPolicy.from_env()),
+                           deep_copy(pool), ctx, sizes=sizes, seed=seed,
                            classes=classes, iteration=it)
             r["iteration"] = it
             r["wall_s"] = time.time() - t0

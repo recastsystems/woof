@@ -4,7 +4,8 @@ from dataclasses import replace
 from functools import lru_cache
 from itertools import combinations
 import re
-from .registry import Registries, ROOT, SuiteRefusal
+from woof import own_folders
+from .registry import Registries, SuiteRefusal
 from .validator import cycle_row, suite_hash
 from .overrides import argv_flags, effective_row
 
@@ -21,7 +22,7 @@ def recipe_memory(recipe, cards, memory, lead=0, physics=()):
     from woof.experiment import load_experiment
     from woof.core.devices import DeviceOptions
     from woof.core.devices_memory import estimate_devices
-    exp = load_experiment(ROOT / "configs/recipes" / (recipe + ".toml"))
+    exp = load_experiment(own_folders.path("configs/recipes") / (recipe + ".toml"))
     if physics:
         exp = replace(exp, domains=(replace(exp.root, run=replace(exp.root.run, **dict(physics))),))
     if lead:

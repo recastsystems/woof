@@ -2451,7 +2451,8 @@
         "mslp_10m_winds",
         "2m_dewpoint",
         "700mb_rh_height_winds",
-        "bulk_shear_0_6km"
+        "bulk_shear_0_6km",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Choose an observed organized-wind case and retain the storm report/analysis reference separately.",
@@ -2474,7 +2475,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations.",
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check.",
         "The current WOOF-ArWen history renderer does not produce DCAPE. Moisture and temperature context cannot establish downdraft energy; that parcel calculation requires separate analysis."
       ]
     },
@@ -2504,7 +2505,8 @@
         "mslp_10m_winds",
         "2m_dewpoint",
         "700mb_rh_height_winds",
-        "bulk_shear_0_6km"
+        "bulk_shear_0_6km",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Choose an observed organized-wind case and retain the storm report/analysis reference separately.",
@@ -2527,7 +2529,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations.",
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check.",
         "The current WOOF-ArWen history renderer does not produce DCAPE. Moisture and temperature context cannot establish downdraft energy; that parcel calculation requires separate analysis."
       ]
     },
@@ -2557,7 +2559,8 @@
         "mslp_10m_winds",
         "2m_dewpoint",
         "700mb_rh_height_winds",
-        "bulk_shear_0_6km"
+        "bulk_shear_0_6km",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Choose an observed organized-wind case and retain the storm report/analysis reference separately.",
@@ -2593,7 +2596,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations.",
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check.",
         "The current WOOF-ArWen history renderer does not produce DCAPE. Moisture and temperature context cannot establish downdraft energy; that parcel calculation requires separate analysis."
       ]
     },
@@ -3073,7 +3076,8 @@
         "10m_wind_speed_and_direction",
         "qpf_1h",
         "total_qpf",
-        "2m_temperature"
+        "2m_temperature",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Use valid land/sea masks and surface state; start before coast crossing and include the post-landfall interval.",
@@ -3096,7 +3100,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -3125,7 +3129,8 @@
         "10m_wind_speed_and_direction",
         "qpf_1h",
         "total_qpf",
-        "2m_temperature"
+        "2m_temperature",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Use valid land/sea masks and surface state; start before coast crossing and include the post-landfall interval.",
@@ -3148,7 +3153,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -3176,7 +3181,8 @@
         "10m_wind_speed_and_direction",
         "qpf_1h",
         "total_qpf",
-        "2m_temperature"
+        "2m_temperature",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Use valid land/sea masks and surface state; start before coast crossing and include the post-landfall interval.",
@@ -3203,7 +3209,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -3553,7 +3559,8 @@
         "2m_temperature",
         "850mb_temperature_height_winds",
         "qpf_1h",
-        "700mb_rh_height_winds"
+        "700mb_rh_height_winds",
+        "precipitation_type"
       ],
       "input_requirements": [
         "Choose a winter event; save thermodynamic profiles and precipitation fields across the full accumulation window.",
@@ -3575,7 +3582,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations."
+        "The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check."
       ]
     },
     {
@@ -3603,7 +3610,8 @@
         "2m_temperature",
         "850mb_temperature_height_winds",
         "qpf_1h",
-        "700mb_rh_height_winds"
+        "700mb_rh_height_winds",
+        "precipitation_type"
       ],
       "input_requirements": [
         "Choose a winter event; save thermodynamic profiles and precipitation fields across the full accumulation window.",
@@ -3625,7 +3633,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations."
+        "The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check."
       ]
     },
     {
@@ -3652,7 +3660,8 @@
         "2m_temperature",
         "850mb_temperature_height_winds",
         "qpf_1h",
-        "700mb_rh_height_winds"
+        "700mb_rh_height_winds",
+        "precipitation_type"
       ],
       "input_requirements": [
         "Choose a winter event; save thermodynamic profiles and precipitation fields across the full accumulation window.",
@@ -3678,7 +3687,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations."
+        "The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check."
       ]
     },
     {
@@ -3705,7 +3714,8 @@
         "10m_wind_speed_and_direction",
         "850mb_temperature_height_winds",
         "qpf_1h",
-        "2m_temperature"
+        "2m_temperature",
+        "precipitation_type"
       ],
       "input_requirements": [
         "Inspect the actual lake mask, lake/surface temperature and ice state in source/preparation; preserve low-level wind profiles.",
@@ -3727,7 +3737,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations."
+        "The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check."
       ]
     },
     {
@@ -3755,7 +3765,8 @@
         "10m_wind_speed_and_direction",
         "850mb_temperature_height_winds",
         "qpf_1h",
-        "2m_temperature"
+        "2m_temperature",
+        "precipitation_type"
       ],
       "input_requirements": [
         "Inspect the actual lake mask, lake/surface temperature and ice state in source/preparation; preserve low-level wind profiles.",
@@ -3777,7 +3788,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations."
+        "The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check."
       ]
     },
     {
@@ -3804,7 +3815,8 @@
         "10m_wind_speed_and_direction",
         "850mb_temperature_height_winds",
         "qpf_1h",
-        "2m_temperature"
+        "2m_temperature",
+        "precipitation_type"
       ],
       "input_requirements": [
         "Inspect the actual lake mask, lake/surface temperature and ice state in source/preparation; preserve low-level wind profiles.",
@@ -3830,7 +3842,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations."
+        "The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check."
       ]
     },
     {
@@ -3856,7 +3868,9 @@
         "2m_temperature",
         "850mb_temperature_height_winds",
         "2m_relative_humidity",
-        "700mb_temperature_height_winds"
+        "700mb_temperature_height_winds",
+        "precipitation_type",
+        "wetbulb_2m"
       ],
       "input_requirements": [
         "Save vertically resolved temperature/moisture, not only 2 m temperature; place a profile transect across the transition.",
@@ -3878,8 +3892,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations.",
-        "The current WOOF-ArWen history renderer does not produce 2 m wet-bulb temperature. Air temperature and humidity are context only; wet-bulb temperature requires a separate calculation."
+        "The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check."
       ]
     },
     {
@@ -3906,7 +3919,9 @@
         "2m_temperature",
         "850mb_temperature_height_winds",
         "2m_relative_humidity",
-        "700mb_temperature_height_winds"
+        "700mb_temperature_height_winds",
+        "precipitation_type",
+        "wetbulb_2m"
       ],
       "input_requirements": [
         "Save vertically resolved temperature/moisture, not only 2 m temperature; place a profile transect across the transition.",
@@ -3928,8 +3943,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations.",
-        "The current WOOF-ArWen history renderer does not produce 2 m wet-bulb temperature. Air temperature and humidity are context only; wet-bulb temperature requires a separate calculation."
+        "The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check."
       ]
     },
     {
@@ -3955,7 +3969,9 @@
         "2m_temperature",
         "850mb_temperature_height_winds",
         "2m_relative_humidity",
-        "700mb_temperature_height_winds"
+        "700mb_temperature_height_winds",
+        "precipitation_type",
+        "wetbulb_2m"
       ],
       "input_requirements": [
         "Save vertically resolved temperature/moisture, not only 2 m temperature; place a profile transect across the transition.",
@@ -3981,8 +3997,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations.",
-        "The current WOOF-ArWen history renderer does not produce 2 m wet-bulb temperature. Air temperature and humidity are context only; wet-bulb temperature requires a separate calculation."
+        "The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check."
       ]
     },
     {
@@ -4010,7 +4025,9 @@
         "qpf_1h",
         "10m_wind_speed_and_direction",
         "10m_wind_run_max",
-        "mslp_10m_winds"
+        "mslp_10m_winds",
+        "precipitation_type",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Choose a case spanning snow and wind; retain snow-state fields if interpreting existing snow cover.",
@@ -4033,8 +4050,8 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations.",
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations.",
+        "The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check.",
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check.",
         "Air temperature and 10 m wind are shown separately. Wind chill is not calculated by this history-rendering path and requires separate analysis."
       ]
     },
@@ -4064,7 +4081,9 @@
         "qpf_1h",
         "10m_wind_speed_and_direction",
         "10m_wind_run_max",
-        "mslp_10m_winds"
+        "mslp_10m_winds",
+        "precipitation_type",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Choose a case spanning snow and wind; retain snow-state fields if interpreting existing snow cover.",
@@ -4087,8 +4106,8 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations.",
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations.",
+        "The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check.",
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check.",
         "Air temperature and 10 m wind are shown separately. Wind chill is not calculated by this history-rendering path and requires separate analysis."
       ]
     },
@@ -4117,7 +4136,9 @@
         "qpf_1h",
         "10m_wind_speed_and_direction",
         "10m_wind_run_max",
-        "mslp_10m_winds"
+        "mslp_10m_winds",
+        "precipitation_type",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Choose a case spanning snow and wind; retain snow-state fields if interpreting existing snow cover.",
@@ -4144,8 +4165,8 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations.",
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations.",
+        "The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check.",
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check.",
         "Air temperature and 10 m wind are shown separately. Wind chill is not calculated by this history-rendering path and requires separate analysis."
       ]
     },
@@ -4334,7 +4355,8 @@
         "total_qpf",
         "qpf_6h",
         "2m_temperature",
-        "850mb_temperature_height_winds"
+        "850mb_temperature_height_winds",
+        "precipitation_type"
       ],
       "input_requirements": [
         "Retain the offshore moisture corridor and true terrain; save full moisture and wind profiles for external integrated-vapor-transport calculation.",
@@ -4357,7 +4379,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations."
+        "The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check."
       ]
     },
     {
@@ -4386,7 +4408,8 @@
         "total_qpf",
         "qpf_6h",
         "2m_temperature",
-        "850mb_temperature_height_winds"
+        "850mb_temperature_height_winds",
+        "precipitation_type"
       ],
       "input_requirements": [
         "Retain the offshore moisture corridor and true terrain; save full moisture and wind profiles for external integrated-vapor-transport calculation.",
@@ -4409,7 +4432,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations."
+        "The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check."
       ]
     },
     {
@@ -4438,7 +4461,8 @@
         "total_qpf",
         "qpf_6h",
         "2m_temperature",
-        "850mb_temperature_height_winds"
+        "850mb_temperature_height_winds",
+        "precipitation_type"
       ],
       "input_requirements": [
         "Retain the offshore moisture corridor and true terrain; save full moisture and wind profiles for external integrated-vapor-transport calculation.",
@@ -4466,7 +4490,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations."
+        "The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check."
       ]
     },
     {
@@ -4644,7 +4668,9 @@
         "10m_wind_run_max",
         "2m_temperature",
         "2m_relative_humidity",
-        "total_qpf"
+        "total_qpf",
+        "10m_wind_gusts",
+        "vpd_2m"
       ],
       "input_requirements": [
         "Document surface/terrain data and source soil state; use independent fuel observations for any later fire-impact interpretation.",
@@ -4667,8 +4693,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations.",
-        "Air temperature and relative humidity are context only. Vapour-pressure deficit is not calculated by this history-rendering path and requires separate analysis."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -4696,7 +4721,9 @@
         "10m_wind_run_max",
         "2m_temperature",
         "2m_relative_humidity",
-        "total_qpf"
+        "total_qpf",
+        "10m_wind_gusts",
+        "vpd_2m"
       ],
       "input_requirements": [
         "Document surface/terrain data and source soil state; use independent fuel observations for any later fire-impact interpretation.",
@@ -4720,8 +4747,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations.",
-        "Air temperature and relative humidity are context only. Vapour-pressure deficit is not calculated by this history-rendering path and requires separate analysis."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -4748,7 +4774,9 @@
         "10m_wind_run_max",
         "2m_temperature",
         "2m_relative_humidity",
-        "total_qpf"
+        "total_qpf",
+        "10m_wind_gusts",
+        "vpd_2m"
       ],
       "input_requirements": [
         "Document surface/terrain data and source soil state; use independent fuel observations for any later fire-impact interpretation.",
@@ -4776,8 +4804,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations.",
-        "Air temperature and relative humidity are context only. Vapour-pressure deficit is not calculated by this history-rendering path and requires separate analysis."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -4802,7 +4829,8 @@
         "2m_dewpoint",
         "2m_temperature",
         "2m_relative_humidity",
-        "10m_wind_1h_max"
+        "10m_wind_1h_max",
+        "vpd_2m"
       ],
       "input_requirements": [
         "Start before sunset and include sunrise; preserve surface thermal/moisture state.",
@@ -4823,10 +4851,7 @@
       ],
       "requires_existing_state": false,
       "qualification_status": "unqualified",
-      "validation_status": "unvalidated",
-      "further_analysis": [
-        "Air temperature and relative humidity are context only. Vapour-pressure deficit is not calculated by this history-rendering path and requires separate analysis."
-      ]
+      "validation_status": "unvalidated"
     },
     {
       "id": "fire-recovery.slope",
@@ -4852,7 +4877,8 @@
         "2m_dewpoint",
         "2m_temperature",
         "2m_relative_humidity",
-        "10m_wind_1h_max"
+        "10m_wind_1h_max",
+        "vpd_2m"
       ],
       "input_requirements": [
         "Start before sunset and include sunrise; preserve surface thermal/moisture state.",
@@ -4874,10 +4900,7 @@
       ],
       "requires_existing_state": false,
       "qualification_status": "unqualified",
-      "validation_status": "unvalidated",
-      "further_analysis": [
-        "Air temperature and relative humidity are context only. Vapour-pressure deficit is not calculated by this history-rendering path and requires separate analysis."
-      ]
+      "validation_status": "unvalidated"
     },
     {
       "id": "fire-recovery.replay",
@@ -4903,7 +4926,8 @@
         "2m_dewpoint",
         "2m_temperature",
         "2m_relative_humidity",
-        "10m_wind_1h_max"
+        "10m_wind_1h_max",
+        "vpd_2m"
       ],
       "input_requirements": [
         "Start before sunset and include sunrise; preserve surface thermal/moisture state.",
@@ -4929,10 +4953,7 @@
       ],
       "requires_existing_state": true,
       "qualification_status": "unqualified",
-      "validation_status": "unvalidated",
-      "further_analysis": [
-        "Air temperature and relative humidity are context only. Vapour-pressure deficit is not calculated by this history-rendering path and requires separate analysis."
-      ]
+      "validation_status": "unvalidated"
     },
     {
       "id": "fire-dry-convection.environment",
@@ -4959,7 +4980,8 @@
         "700mb_rh_height_winds",
         "var:wrf_lapse_rate_0_3km",
         "2m_temperature",
-        "10m_wind_run_max"
+        "10m_wind_run_max",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Save reflectivity and precipitation fields in addition to fire diagnostics; include the pre-convective dry layer.",
@@ -4986,7 +5008,7 @@
         "The current WOOF-ArWen history renderer does not produce DCAPE. Moisture and temperature context cannot establish downdraft energy; that parcel calculation requires separate analysis.",
         "The stored 0-3 km lapse-rate plot uses plain temperature. It is not the virtual-temperature lapse rate; the virtual-temperature quantity requires separate analysis.",
         "Air temperature and dewpoint are shown separately. Dewpoint depression is not calculated by this history-rendering path and requires separate analysis.",
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -5015,7 +5037,8 @@
         "700mb_rh_height_winds",
         "var:wrf_lapse_rate_0_3km",
         "2m_temperature",
-        "10m_wind_run_max"
+        "10m_wind_run_max",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Save reflectivity and precipitation fields in addition to fire diagnostics; include the pre-convective dry layer.",
@@ -5042,7 +5065,7 @@
         "The current WOOF-ArWen history renderer does not produce DCAPE. Moisture and temperature context cannot establish downdraft energy; that parcel calculation requires separate analysis.",
         "The stored 0-3 km lapse-rate plot uses plain temperature. It is not the virtual-temperature lapse rate; the virtual-temperature quantity requires separate analysis.",
         "Air temperature and dewpoint are shown separately. Dewpoint depression is not calculated by this history-rendering path and requires separate analysis.",
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -5070,7 +5093,8 @@
         "700mb_rh_height_winds",
         "var:wrf_lapse_rate_0_3km",
         "2m_temperature",
-        "10m_wind_run_max"
+        "10m_wind_run_max",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Save reflectivity and precipitation fields in addition to fire diagnostics; include the pre-convective dry layer.",
@@ -5101,7 +5125,7 @@
         "The current WOOF-ArWen history renderer does not produce DCAPE. Moisture and temperature context cannot establish downdraft energy; that parcel calculation requires separate analysis.",
         "The stored 0-3 km lapse-rate plot uses plain temperature. It is not the virtual-temperature lapse rate; the virtual-temperature quantity requires separate analysis.",
         "Air temperature and dewpoint are shown separately. Dewpoint depression is not calculated by this history-rendering path and requires separate analysis.",
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -5125,7 +5149,8 @@
         "mslp_10m_winds",
         "10m_wind_speed_and_direction",
         "10m_wind_run_max",
-        "850mb_height_winds"
+        "850mb_height_winds",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Cover the upstream pressure pattern and document land-surface roughness and terrain.",
@@ -5147,7 +5172,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -5173,7 +5198,8 @@
         "mslp_10m_winds",
         "10m_wind_speed_and_direction",
         "10m_wind_run_max",
-        "850mb_height_winds"
+        "850mb_height_winds",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Cover the upstream pressure pattern and document land-surface roughness and terrain.",
@@ -5195,7 +5221,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -5221,7 +5247,8 @@
         "mslp_10m_winds",
         "10m_wind_speed_and_direction",
         "10m_wind_run_max",
-        "850mb_height_winds"
+        "850mb_height_winds",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Cover the upstream pressure pattern and document land-surface roughness and terrain.",
@@ -5247,7 +5274,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -5319,7 +5346,8 @@
         "bulk_shear_0_1km",
         "10m_wind_speed_and_direction",
         "2m_temperature_10m_winds",
-        "2m_dewpoint_10m_winds"
+        "2m_dewpoint_10m_winds",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Save full vertical winds and thermodynamics; an 850 hPa map alone may miss the jet maximum.",
@@ -5342,7 +5370,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "The comparison uses resolved 10 m wind snapshots. Surface gusts are not calculated by this history-rendering path and require separate analysis or observations."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -5422,7 +5450,8 @@
         "10m_wind_run_max",
         "10m_wind_1h_max",
         "2m_temperature_10m_winds",
-        "mslp_10m_winds"
+        "mslp_10m_winds",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Choose a convective case and retain dense surface and echo output; allow space for outflow beyond the parent echo.",
@@ -5446,7 +5475,7 @@
       "validation_status": "unvalidated",
       "further_analysis": [
         "The current WOOF-ArWen history renderer does not produce DCAPE. Moisture and temperature context cannot establish downdraft energy; that parcel calculation requires separate analysis.",
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -5476,7 +5505,8 @@
         "10m_wind_run_max",
         "10m_wind_1h_max",
         "2m_temperature_10m_winds",
-        "mslp_10m_winds"
+        "mslp_10m_winds",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Choose a convective case and retain dense surface and echo output; allow space for outflow beyond the parent echo.",
@@ -5500,7 +5530,7 @@
       "validation_status": "unvalidated",
       "further_analysis": [
         "The current WOOF-ArWen history renderer does not produce DCAPE. Moisture and temperature context cannot establish downdraft energy; that parcel calculation requires separate analysis.",
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -5529,7 +5559,8 @@
         "10m_wind_run_max",
         "10m_wind_1h_max",
         "2m_temperature_10m_winds",
-        "mslp_10m_winds"
+        "mslp_10m_winds",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Choose a convective case and retain dense surface and echo output; allow space for outflow beyond the parent echo.",
@@ -5557,7 +5588,7 @@
       "validation_status": "unvalidated",
       "further_analysis": [
         "The current WOOF-ArWen history renderer does not produce DCAPE. Moisture and temperature context cannot establish downdraft energy; that parcel calculation requires separate analysis.",
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -5582,7 +5613,9 @@
         "2m_dewpoint",
         "2m_relative_humidity",
         "2m_temp_0_24h_max",
-        "2m_temp_0_24h_min"
+        "2m_temp_0_24h_min",
+        "heat_index_2m",
+        "wetbulb_2m"
       ],
       "input_requirements": [
         "Use at least a complete 24-hour window for daily extrema; preserve source soil moisture, surface state and cloud fields.",
@@ -5602,11 +5635,7 @@
       ],
       "requires_existing_state": false,
       "qualification_status": "unqualified",
-      "validation_status": "unvalidated",
-      "further_analysis": [
-        "Air temperature and relative humidity are shown separately. Heat index is not calculated by this history-rendering path and requires separate analysis.",
-        "The current WOOF-ArWen history renderer does not produce 2 m wet-bulb temperature. Air temperature and humidity are context only; wet-bulb temperature requires a separate calculation."
-      ]
+      "validation_status": "unvalidated"
     },
     {
       "id": "heat-humidity.humidity",
@@ -5632,7 +5661,9 @@
         "2m_dewpoint",
         "2m_relative_humidity",
         "2m_temp_0_24h_max",
-        "2m_temp_0_24h_min"
+        "2m_temp_0_24h_min",
+        "heat_index_2m",
+        "wetbulb_2m"
       ],
       "input_requirements": [
         "Use at least a complete 24-hour window for daily extrema; preserve source soil moisture, surface state and cloud fields.",
@@ -5652,11 +5683,7 @@
       ],
       "requires_existing_state": false,
       "qualification_status": "unqualified",
-      "validation_status": "unvalidated",
-      "further_analysis": [
-        "Air temperature and relative humidity are shown separately. Heat index is not calculated by this history-rendering path and requires separate analysis.",
-        "The current WOOF-ArWen history renderer does not produce 2 m wet-bulb temperature. Air temperature and humidity are context only; wet-bulb temperature requires a separate calculation."
-      ]
+      "validation_status": "unvalidated"
     },
     {
       "id": "heat-humidity.persistence",
@@ -5680,7 +5707,9 @@
         "2m_dewpoint",
         "2m_relative_humidity",
         "2m_temp_0_24h_max",
-        "2m_temp_0_24h_min"
+        "2m_temp_0_24h_min",
+        "heat_index_2m",
+        "wetbulb_2m"
       ],
       "input_requirements": [
         "Use at least a complete 24-hour window for daily extrema; preserve source soil moisture, surface state and cloud fields.",
@@ -5700,11 +5729,7 @@
       ],
       "requires_existing_state": false,
       "qualification_status": "unqualified",
-      "validation_status": "unvalidated",
-      "further_analysis": [
-        "Air temperature and relative humidity are shown separately. Heat index is not calculated by this history-rendering path and requires separate analysis.",
-        "The current WOOF-ArWen history renderer does not produce 2 m wet-bulb temperature. Air temperature and humidity are context only; wet-bulb temperature requires a separate calculation."
-      ]
+      "validation_status": "unvalidated"
     },
     {
       "id": "cold-advection.airmass",
@@ -6033,7 +6058,8 @@
         "2m_temperature",
         "2m_dewpoint",
         "2m_relative_humidity",
-        "10m_wind_speed_and_direction"
+        "10m_wind_speed_and_direction",
+        "visibility"
       ],
       "input_requirements": [
         "Start before sunset and include sunrise; retain cloud and near-surface temperature/moisture fields.",
@@ -6055,7 +6081,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Low cloud cover and near-surface humidity describe the fog environment, not visibility distance. Visibility and verified fog boundaries require separate analysis or observations.",
+        "The visibility map is the model's estimate from its cloud, rain, snow and humidity near the ground. Verified fog boundaries need observations.",
         "Air temperature and dewpoint are shown separately. Dewpoint depression is not calculated by this history-rendering path and requires separate analysis."
       ]
     },
@@ -6085,7 +6111,8 @@
         "2m_temperature",
         "2m_dewpoint",
         "2m_relative_humidity",
-        "10m_wind_speed_and_direction"
+        "10m_wind_speed_and_direction",
+        "visibility"
       ],
       "input_requirements": [
         "Start before sunset and include sunrise; retain cloud and near-surface temperature/moisture fields.",
@@ -6094,7 +6121,7 @@
       ],
       "tracker": null,
       "scenario": null,
-      "comparison": "Compare near-surface saturation and low-cloud diagnostics together; assess visibility separately.",
+      "comparison": "Compare near-surface saturation and low-cloud diagnostics together; compare the visibility map beside them.",
       "limitations": [
         "Near-surface saturation alone does not prove fog or visibility; shallow fog depends on vertical resolution and surface physics.",
         "The stated spacing, span, duration and cadence are proposed experiment settings. Native creation, preparation, memory checks and source-bound execution evidence must qualify the actual run."
@@ -6107,7 +6134,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Low cloud cover and near-surface humidity describe the fog environment, not visibility distance. Visibility and verified fog boundaries require separate analysis or observations.",
+        "The visibility map is the model's estimate from its cloud, rain, snow and humidity near the ground. Verified fog boundaries need observations.",
         "Air temperature and dewpoint are shown separately. Dewpoint depression is not calculated by this history-rendering path and requires separate analysis."
       ]
     },
@@ -6134,7 +6161,8 @@
         "2m_temperature",
         "2m_dewpoint",
         "2m_relative_humidity",
-        "10m_wind_speed_and_direction"
+        "10m_wind_speed_and_direction",
+        "visibility"
       ],
       "input_requirements": [
         "Start before sunset and include sunrise; retain cloud and near-surface temperature/moisture fields.",
@@ -6156,7 +6184,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Low cloud cover and near-surface humidity describe the fog environment, not visibility distance. Visibility and verified fog boundaries require separate analysis or observations.",
+        "The visibility map is the model's estimate from its cloud, rain, snow and humidity near the ground. Verified fog boundaries need observations.",
         "Air temperature and dewpoint are shown separately. Dewpoint depression is not calculated by this history-rendering path and requires separate analysis."
       ]
     },
@@ -6183,7 +6211,8 @@
         "2m_dewpoint",
         "2m_temperature",
         "10m_wind_speed_and_direction",
-        "mslp_10m_winds"
+        "mslp_10m_winds",
+        "visibility"
       ],
       "input_requirements": [
         "Inspect surface temperature and land/sea mask; include upstream moisture and enough time for arrival.",
@@ -6205,7 +6234,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Low cloud cover and near-surface humidity describe the fog environment, not visibility distance. Visibility and verified fog boundaries require separate analysis or observations."
+        "The visibility map is the model's estimate from its cloud, rain, snow and humidity near the ground. Verified fog boundaries need observations."
       ]
     },
     {
@@ -6233,7 +6262,8 @@
         "2m_dewpoint",
         "2m_temperature",
         "10m_wind_speed_and_direction",
-        "mslp_10m_winds"
+        "mslp_10m_winds",
+        "visibility"
       ],
       "input_requirements": [
         "Inspect surface temperature and land/sea mask; include upstream moisture and enough time for arrival.",
@@ -6255,7 +6285,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Low cloud cover and near-surface humidity describe the fog environment, not visibility distance. Visibility and verified fog boundaries require separate analysis or observations."
+        "The visibility map is the model's estimate from its cloud, rain, snow and humidity near the ground. Verified fog boundaries need observations."
       ]
     },
     {
@@ -6284,7 +6314,8 @@
         "2m_dewpoint",
         "2m_temperature",
         "10m_wind_speed_and_direction",
-        "mslp_10m_winds"
+        "mslp_10m_winds",
+        "visibility"
       ],
       "input_requirements": [
         "Inspect surface temperature and land/sea mask; include upstream moisture and enough time for arrival.",
@@ -6306,7 +6337,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Low cloud cover and near-surface humidity describe the fog environment, not visibility distance. Visibility and verified fog boundaries require separate analysis or observations."
+        "The visibility map is the model's estimate from its cloud, rain, snow and humidity near the ground. Verified fog boundaries need observations."
       ]
     },
     {
@@ -6331,7 +6362,8 @@
         "10m_wind_speed_and_direction",
         "10m_wind_run_max",
         "2m_temperature",
-        "cloud_cover_levels"
+        "cloud_cover_levels",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Save full vertical winds and thermodynamic fields for profile inspection; retain the full research route/region.",
@@ -6354,7 +6386,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -6381,7 +6413,8 @@
         "10m_wind_speed_and_direction",
         "10m_wind_run_max",
         "2m_temperature",
-        "cloud_cover_levels"
+        "cloud_cover_levels",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Save full vertical winds and thermodynamic fields for profile inspection; retain the full research route/region.",
@@ -6404,7 +6437,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -6432,7 +6465,8 @@
         "10m_wind_speed_and_direction",
         "10m_wind_run_max",
         "2m_temperature",
-        "cloud_cover_levels"
+        "cloud_cover_levels",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Save full vertical winds and thermodynamic fields for profile inspection; retain the full research route/region.",
@@ -6455,7 +6489,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -6483,7 +6517,8 @@
         "850mb_height_winds",
         "total_qpf",
         "2m_temperature",
-        "850mb_temperature_height_winds"
+        "850mb_temperature_height_winds",
+        "precipitation_type"
       ],
       "input_requirements": [
         "Use real terrain at the intended scale and save thermodynamic profiles; include upstream moisture.",
@@ -6506,7 +6541,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations."
+        "The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check."
       ]
     },
     {
@@ -6535,7 +6570,8 @@
         "850mb_height_winds",
         "total_qpf",
         "2m_temperature",
-        "850mb_temperature_height_winds"
+        "850mb_temperature_height_winds",
+        "precipitation_type"
       ],
       "input_requirements": [
         "Use real terrain at the intended scale and save thermodynamic profiles; include upstream moisture.",
@@ -6558,7 +6594,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations."
+        "The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check."
       ]
     },
     {
@@ -6586,7 +6622,8 @@
         "850mb_height_winds",
         "total_qpf",
         "2m_temperature",
-        "850mb_temperature_height_winds"
+        "850mb_temperature_height_winds",
+        "precipitation_type"
       ],
       "input_requirements": [
         "Use real terrain at the intended scale and save thermodynamic profiles; include upstream moisture.",
@@ -6613,7 +6650,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations."
+        "The precipitation type map is diagnosed from the model's precipitation and temperature profile at each saved time. Surface reports are a separate check."
       ]
     },
     {
@@ -6641,7 +6678,8 @@
         "10m_wind_run_max",
         "2m_temperature",
         "2m_relative_humidity",
-        "700mb_height_winds"
+        "700mb_height_winds",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Save vertical wind and stability profiles upstream; inspect the actual resolved ridge shape.",
@@ -6663,7 +6701,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -6692,7 +6730,8 @@
         "10m_wind_run_max",
         "2m_temperature",
         "2m_relative_humidity",
-        "700mb_height_winds"
+        "700mb_height_winds",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Save vertical wind and stability profiles upstream; inspect the actual resolved ridge shape.",
@@ -6714,7 +6753,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -6742,7 +6781,8 @@
         "10m_wind_run_max",
         "2m_temperature",
         "2m_relative_humidity",
-        "700mb_height_winds"
+        "700mb_height_winds",
+        "10m_wind_gusts"
       ],
       "input_requirements": [
         "Save vertical wind and stability profiles upstream; inspect the actual resolved ridge shape.",
@@ -6768,7 +6808,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "The wind maximum uses stored 10 m wind snapshots. It is not a gust diagnostic; gust magnitude or a gust swath requires separate analysis or observations."
+        "The 10 m gust map is the model's estimate at each saved time, from its surface wind and the mixing in its boundary layer. Station reports are a separate check."
       ]
     },
     {
@@ -7230,7 +7270,8 @@
         "low_cloud_cover",
         "2m_relative_humidity_10m_winds",
         "2m_temperature_10m_winds",
-        "850mb_height_winds"
+        "850mb_height_winds",
+        "visibility"
       ],
       "input_requirements": [
         "Preserve marine surface temperature and full low-level cloud/thermodynamic output; inspect coastal terrain.",
@@ -7253,7 +7294,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Low cloud cover and near-surface humidity describe the fog environment, not visibility distance. Visibility and verified fog boundaries require separate analysis or observations."
+        "The visibility map is the model's estimate from its cloud, rain, snow and humidity near the ground. Verified fog boundaries need observations."
       ]
     },
     {
@@ -7280,7 +7321,8 @@
         "low_cloud_cover",
         "2m_relative_humidity_10m_winds",
         "2m_temperature_10m_winds",
-        "850mb_height_winds"
+        "850mb_height_winds",
+        "visibility"
       ],
       "input_requirements": [
         "Preserve marine surface temperature and full low-level cloud/thermodynamic output; inspect coastal terrain.",
@@ -7303,7 +7345,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Low cloud cover and near-surface humidity describe the fog environment, not visibility distance. Visibility and verified fog boundaries require separate analysis or observations."
+        "The visibility map is the model's estimate from its cloud, rain, snow and humidity near the ground. Verified fog boundaries need observations."
       ]
     },
     {
@@ -7329,7 +7371,8 @@
         "low_cloud_cover",
         "2m_relative_humidity_10m_winds",
         "2m_temperature_10m_winds",
-        "850mb_height_winds"
+        "850mb_height_winds",
+        "visibility"
       ],
       "input_requirements": [
         "Preserve marine surface temperature and full low-level cloud/thermodynamic output; inspect coastal terrain.",
@@ -7356,7 +7399,7 @@
       "qualification_status": "unqualified",
       "validation_status": "unvalidated",
       "further_analysis": [
-        "Low cloud cover and near-surface humidity describe the fog environment, not visibility distance. Visibility and verified fog boundaries require separate analysis or observations."
+        "The visibility map is the model's estimate from its cloud, rain, snow and humidity near the ground. Verified fog boundaries need observations."
       ]
     }
   ]

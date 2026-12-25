@@ -19,7 +19,8 @@
     "WOOF_HEX_FUSED_DAMP_RU": "0",
     "WOOF_HEX_FUSED_COL_SOLVE": "0",
     "WOOF_HEX_REGIONAL_TRANSPORT_HOIST": "0",
-    "WOOF_HEX_HAILCAST": "0"
+    "WOOF_HEX_HAILCAST": "0",
+    "WOOF_HEX_MPAS_LT1": "0"
    },
    "why": {
     "WOOF_HEX_EDGE_HOIST": "the hoisted edge and cell forms have no derivative rows",
@@ -35,7 +36,8 @@
     "WOOF_HEX_FUSED_DAMP_RU": "acoustic_damp_and_ru_chunk_v841 (one card) and acoustic_damp_and_ru_regional_v841: the 0.7.0 speed fold (output words unchanged) made the forecast launch them by default, and they have no derivative row; 0 gives the separate divergence damping and momentum update, the form every example plan was recorded in. A one-card or limited-area recording launches the fused pair",
     "WOOF_HEX_FUSED_COL_SOLVE": "acoustic_column_solve_fused_regional_v841: the 0.7.0 speed fold (output words unchanged) made the forecast launch it by default, and it has no derivative row; 0 gives the one-kernel regional column solve acoustic_column_solve_regional_v841, the form every example plan was recorded in. A limited-area recording launches it",
     "WOOF_HEX_REGIONAL_TRANSPORT_HOIST": "transport_edge_values_regional_hoist_v841 and transport_standard_finish_regional_hoist_v841: the 0.7.0 speed fold (output words unchanged) made the forecast launch them by default, and they have no derivative row; 0 gives the regional transport kernels they re-tile, the form every example plan was recorded in. A limited-area recording launches them",
-    "WOOF_HEX_HAILCAST": "HAILCAST diagnostic kernels (hex_hail_mask, hex_hail_duration, hex_hail_psd_fold) run by default on meshes finer than 4 km and have no default derivative rows (covered only under --hrrrv5-rules experimental); 0 leaves them out so a 3 km derivative recording seals cleanly"
+    "WOOF_HEX_HAILCAST": "HAILCAST diagnostic kernels (hex_hail_mask, hex_hail_duration, hex_hail_psd_fold) run by default on meshes finer than 4 km and have no default derivative rows (covered only under --hrrrv5-rules experimental); 0 leaves them out so a 3 km derivative recording seals cleanly",
+    "WOOF_HEX_MPAS_LT1": "the copy-back of the limited scalar step (fct_copy_back_v841) has a derivative for native MPAS-A's rings, 0 to 2; the forecast's default writes rings 3 to 5 of a region's edge too (hexcore.limited_rings). The default pull toward the boundary file (regional_bdy_adjust_scalars_held_v841) has no derivative of its own either. 0 keeps the rings and the pull the derivatives are of. A window over a region holds its edge zone to the recorded forecast"
    }
   },
   "forecast": {
@@ -57,7 +59,8 @@
     "WOOF_HEX_VERTICAL_FLUX_HOIST": "0",
     "WOOF_HEX_FUSED_DAMP_RU": "0",
     "WOOF_HEX_FUSED_COL_SOLVE": "0",
-    "WOOF_HEX_REGIONAL_TRANSPORT_HOIST": "0"
+    "WOOF_HEX_REGIONAL_TRANSPORT_HOIST": "0",
+    "WOOF_HEX_MPAS_LT1": "0"
    },
    "why": {
     "WOOF_HEX_EDGE_HOIST": "the hoisted edge and cell forms have no derivative rows",
@@ -72,7 +75,8 @@
     "WOOF_HEX_VERTICAL_FLUX_HOIST": "transport_vertical_flux_hoist (a thread per interface): the 0.7.0 speed fold (output words unchanged) made the forecast launch it by default, and it has no derivative row; 0 gives transport_vertical_flux, the kernel it re-tiles, the form every example plan was recorded in. A 120 km 2-rank hrrrv5 recording on this route was refused at sealing for transport_vertical_flux_hoist (16 launches), 2026-11-30",
     "WOOF_HEX_FUSED_DAMP_RU": "acoustic_damp_and_ru_chunk_v841 (one card) and acoustic_damp_and_ru_regional_v841: the 0.7.0 speed fold (output words unchanged) made the forecast launch them by default, and they have no derivative row; 0 gives the separate divergence damping and momentum update, the form every example plan was recorded in. A one-card or limited-area recording launches the fused pair",
     "WOOF_HEX_FUSED_COL_SOLVE": "acoustic_column_solve_fused_regional_v841: the 0.7.0 speed fold (output words unchanged) made the forecast launch it by default, and it has no derivative row; 0 gives the one-kernel regional column solve acoustic_column_solve_regional_v841, the form every example plan was recorded in. A limited-area recording launches it",
-    "WOOF_HEX_REGIONAL_TRANSPORT_HOIST": "transport_edge_values_regional_hoist_v841 and transport_standard_finish_regional_hoist_v841: the 0.7.0 speed fold (output words unchanged) made the forecast launch them by default, and they have no derivative row; 0 gives the regional transport kernels they re-tile, the form every example plan was recorded in. A limited-area recording launches them"
+    "WOOF_HEX_REGIONAL_TRANSPORT_HOIST": "transport_edge_values_regional_hoist_v841 and transport_standard_finish_regional_hoist_v841: the 0.7.0 speed fold (output words unchanged) made the forecast launch them by default, and they have no derivative row; 0 gives the regional transport kernels they re-tile, the form every example plan was recorded in. A limited-area recording launches them",
+    "WOOF_HEX_MPAS_LT1": "the copy-back of the limited scalar step (fct_copy_back_v841) has a derivative for native MPAS-A's rings, 0 to 2; the forecast's default writes rings 3 to 5 of a region's edge too (hexcore.limited_rings). The default pull toward the boundary file (regional_bdy_adjust_scalars_held_v841) has no derivative of its own either. 0 keeps the rings and the pull the derivatives are of. A window over a region holds its edge zone to the recorded forecast"
    }
   }
  }

@@ -1,4 +1,4 @@
-"""RRFS revised MM5 surface layer, shared MMM scheme and fork ice handoff.
+"""RRFS revised and classic MM5 surface layers, shared MMM and WRF schemes and fork ice handoff.
 
 MPAS-Model-rrfs 1d6e370e driver_sfclayer.F:606-615,899-972:
 strict partial-ice mask, ice-side land flag, and deferred FLHC/FLQC blend.
@@ -9,6 +9,7 @@ module's variant: the column kernel always comes from sfclay_mm5_v842.launch_col
 from woof.backend import compilation_target as _compilation_target
 from functools import lru_cache
 from .. import sfclay_mm5_v842 as shared
+from . import part_ice_skin
 from ... import numerics
 
 
@@ -33,7 +34,8 @@ def driver_module(device):
     from ...cuda_backend.aot import direct_image
     with cp.cuda.Device(device):
         module = cp.cuda.function.Module()
-        module.load(direct_image(cuda_source(), numerics.options(shared.COMPILE_OPTIONS),
+        from ..binary32_source import default_text
+        module.load(direct_image(default_text(cuda_source()), numerics.options(shared.COMPILE_OPTIONS),
                     _compilation_target(device, xp=cp), filename='rrfs_mm5.cu'))
     return module
 
@@ -54,6 +56,9 @@ def run_slot(call):
         p['atmosphere'], p['diag_physics'], p['sfc_input'], p['mesh_density'],
         config_len_disp=p['config_len_disp'], config_frac_seaice=frac,
         xice_threshold=p['xice_threshold'], driver_module=module)
+    if part_ice_skin.applies(call):
+        skin = main[shared.FIELDS.index('tsk')]
+        part_ice_skin.separate(skin, p['sfc_input']['sst'], p['sfc_input']['xice'], p['xice_threshold'], own=skin)
     tofd = shared.slot_tofd(call, p)
     shared.launch_columns(main, p['constants'], scheme=call.scheme, tofd=tofd)
     if frac:

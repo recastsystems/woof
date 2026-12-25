@@ -1,6 +1,7 @@
 # Declared divergences
 
-**This register is about the default ArWen physics route.** On that route
+**This register is about the ArWen physics route**, which runs when a command names it (`--physics-suite
+arwen_mpas_column`); it was the default up to 0.4.5. On that route
 woof hex runs WOOF-ArWen's physics, not MPAS's, so whole-model agreement with
 native MPAS-Atmosphere is not reachable there and is not its standard: **the
 dynamical core is byte-identical to native v8.4.2 on the measured cases (see
@@ -362,6 +363,14 @@ different causes:
   the two (0.33 mm/day equivalent against 0.25 removed and 0.44 reported),
   so it does not drive the cold drift. It does inflate RAINC, which bears on
   section 2's live-referee sign.
+  **No longer what a forecast runs.** Those figures are WRF 4.6.1's Grell-Freitas. Since gpuwm 3.0.13, and so on every
+  engine this package takes, the WOOF-ArWen route's Grell-Freitas is WRF 4.8.0's Grell-Freitas-Li, and its rain is the
+  water it removes: over the 48 raining columns of the engine's WRF 4.8.0 reference (CONUS 12 km, `gfl_wrf480_strict239`)
+  the reported rain is 1.017 times the loss of vapour and cloud on dry air and 1.005 times on the scheme's own density
+  (single columns 0.98 to 1.11 there). Scored again with it against observed rain: the 48 to 3 km patch mesh
+  (GFS 3 Oct 2026 12Z, 48 h, `arwen_mpas_column`, MRMS on 3,920 half-degree land boxes over CONUS) rains 1.30
+  times observed, correlation 0.620, threat score at 5 mm 0.595; the cells of 30 km and more 1.48 times
+  (docs/manual/10-whats-new-0.4.md).
 
 **Fixed by default, 2026-10-05: New Tiedtke at 20 km and coarser.** Decided
 on 2026-10-05: New Tiedtke becomes the hex
@@ -370,17 +379,35 @@ coarse-mesh default once a second case confirms it. It supersedes the
 reason is the observation-scored drift above, not parity.
 
 The rule now has three bands:
-- below 3 km, no cumulus scheme (unchanged);
+- below 3 km, no cumulus scheme; on a variable mesh that reaches below 3 km, Grell-Freitas runs in the cells of 3 km
+  and coarser only (0.8.0; before, no cell of such a mesh ran convection). A 192 to 1.5 km globe of 46,770 cells ran
+  3 h that way on an RTX 5090 with no non-finite value and its strongest updraft at 43 m/s;
 - 3 to 20 km, Grell-Freitas (unchanged);
 - 20 km and coarser, New Tiedtke (`woof.hex.convection_admission.NTIEDTKE_AT_OR_ABOVE_M`).
 
-**2026-12-15: P3 and ISHMAEL at 3 km on regional meshes.** On a limited-area mesh whose finest cell is under 4 km,
-P3 and ISHMAEL (mp 50 to 53 and 55) take no cumulus scheme under `auto`, where the second band would run Grell-Freitas.
-HRRR and RRFS run no convection scheme at 3 km. With P3, Grell-Freitas made false bands of echo and a weak stratiform
-shield: in Oklahoma on 6 May 2024 (3 km core graded to 7.7 km, HRRR start, 3 h, against MRMS) FSS at 20 dBZ was 0.56
-with it and 0.69 without (HRRR's own forecast 0.76); in Iowa on 15 July 2024 both were 0.82. The finest cell decides
-for the whole mesh, so a graded region's rim cells run without convection too. Thompson, the default suite, global
-meshes and zoom globes keep the bands above; `--convection gf` runs Grell-Freitas
+**No convection scheme on a 3 km region (2026-12-21; P3 and ISHMAEL since 2026-12-15).** On a limited-area mesh whose
+finest cell is under 4 km no microphysics takes a cumulus scheme under `auto`, where the second band would run
+Grell-Freitas, as HRRR and RRFS run none at 3 km. The default storm physics, on the MPAS route, keeps the scheme out of
+every cell finer than 4 km, on regions and globes alike (`config_hex_convection_off_below_m`). MPAS-A's own
+`convection_permitting` runs scale-aware Grell-Freitas at 3 km, and so does `--physics-mode exact`.
+
+Six 3 km regions of the default storm physics, 420 km wide, HRRR starts, 6 h, against MRMS composite reflectivity every
+30 minutes (fractions skill score on a 39 km box, 20 / 35 dBZ):
+
+| Case | HRRR | scheme on | scheme off |
+|---|---|---|---|
+| Oklahoma, 6 May 2024 21Z | 0.791 / 0.665 | 0.767 / 0.598 | 0.772 / 0.602 |
+| Iowa, 15 July 2024 18Z | 0.313 / 0.289 | 0.297 / 0.183 | 0.260 / 0.230 |
+| New York, 15 July 2024 18Z | 0.517 / 0.344 | 0.517 / 0.275 | 0.531 / 0.300 |
+| Georgia, 15 July 2024 18Z | 0.245 / 0.127 | 0.285 / 0.123 | 0.449 / 0.211 |
+| Texas, 26 May 2026 16Z | 0.767 / 0.459 | 0.801 / 0.497 | 0.803 / 0.499 |
+| Louisiana, 28 December 2024 18Z | 0.881 / 0.633 | 0.879 / 0.620 | 0.887 / 0.620 |
+| Mean | 0.586 / 0.419 | 0.591 / 0.383 | 0.617 / 0.410 |
+
+With P3 on WOOF-ArWen's route the scheme made false bands of echo and a weak stratiform shield: in Oklahoma (3 km core graded
+to 7.7 km, 3 h) FSS at 20 dBZ was 0.56 with it and 0.69 without. The finest cell decides for the whole mesh there, so a
+graded region's rim cells run without convection too. Global meshes and zoom globes on WOOF-ArWen's route keep the bands
+above; `--convection gf` runs Grell-Freitas in every cell of either route
 (`woof.hex.convection_admission.EXPLICIT_ICE_CONVECTION_OFF_BELOW_M`).
 
 20 km is where the registered rows change timestep. Every row at 20 km or
@@ -403,6 +430,37 @@ against -0.05 K and -0.64 against -0.40 K) at about equal RMS.
 The anchor pair is two 72 h runs on two RTX 5090s (sm_120), which wrote 13
 of 13 byte-identical frames. A second pair on one RTX 4090 (sm_89) matched
 too. The receipt is `evidence/dt-anchor-ntiedtke-20261005/RECEIPT.md`.
+
+**2026-12-21: the same scheme on multi-week runs of MPAS-A's suite.** `woof hex s2s` runs the
+`convection_permitting` suite on its 120 km globe, and ran that suite's Grell-Freitas, to which the rule above, a rule
+of WOOF-ArWen's column physics, does not apply. It runs New Tiedtke there now. The table above is WOOF-ArWen's physics on the
+120 km globe. `woof hex global` keeps the suite as named, and `woof hex s2s --physics-suite convection_permitting`
+runs it with Grell-Freitas.
+
+In the suite the two schemes drift in opposite directions. One 30-day member of each, from GFS 2026-11-20 12Z
+(`woof hex s2s --row global-120km --source gfs --cycle 2026-11-20T12 --days 30 --members 1 --history-hours 6`, with
+`--physics-suite convection_permitting` for Grell-Freitas and `--physics-suite gfs_v17` for the GFS v17 suite with its
+SAMF convection), against GFS analyses on the same mesh at days 3, 5, 10, 15, 20, 25, 27 and 30, area-weighted
+temperature bias:
+
+| | Grell-Freitas | New Tiedtke | gfs_v17 |
+|---|---|---|---|
+| 20S-20N, 200-400 hPa, day 3 | +0.9 to +1.0 K | -0.2 to -0.5 K | -0.2 to -0.9 K |
+| 20S-20N, 200-400 hPa, days 10-15 | +1.8 to +2.3 K | -0.4 to -1.0 K | -0.2 to -1.2 K |
+| 20S-20N, 200-400 hPa, days 25-30 | +1.0 to +1.8 K | -1.6 to -2.1 K | -1.2 to -2.2 K |
+| globe, 200-250 hPa, days 25-30 | -0.4 to +0.3 K | -1.8 to -2.3 K | -2.0 to -2.4 K |
+| mean size of the bias, 150-500 hPa, all eight times, 20S-20N | 1.40 K | 1.09 K | 1.11 K |
+| the same over the globe | 0.50 K | 1.13 K | 1.16 K |
+| mean size of the bias, 700-925 hPa, 20S-20N | 0.90 K | 0.50 K | 0.32 K |
+| the same over the globe | 0.93 K | 0.35 K | 0.19 K |
+| mean size of the bias, 150-925 hPa, 20S-20N | 1.23 K | 0.89 K | 0.85 K |
+| the same over the globe | 0.64 K | 0.87 K | 0.84 K |
+
+New Tiedtke removes the suite's warm upper tropics, the largest drift of the first two weeks; from the third week it
+cools the upper troposphere, in the tropics and over the globe, by about as much as Grell-Freitas warmed the tropics.
+Below 700 hPa it is closer to the analyses than Grell-Freitas everywhere. The GFS v17 suite drifts as New Tiedtke does,
+within a few hundredths of a kelvin over the tropics and the globe, and is the closest of the three below 700 hPa. New
+Tiedtke stays the default; one member of one case does not separate it from gfs_v17.
 
 Grell-Freitas stays reachable at every spacing with `--convection gf`. The
 south-polar 15 hPa drift is not touched by this change and stays a named
@@ -619,6 +677,16 @@ microphysics, and a scheme whose reflectivity the engine cannot separate
 from its step (it refuses by name). The referee is observations (MRMS), not
 native's zero.
 
+TEMPO under `gfs_v17` was wrongly counted among the second case up to 0.7.13:
+the observation operator refuses it, though the engine has its reflectivity of
+a state (`woof.core.state_reflectivity`). Its f000 frame held 0 dBZ in every
+cell; it now holds the scheme's own.
+
+NSSL two-moment had an empty f000 map up to 0.7: a start brings it rain, snow and
+graupel but no particle numbers, and its reflectivity draws nothing without them.
+The f000 frame now uses the numbers the scheme gives those masses at its own first
+step, for the picture only; the state, and so the forecast, is unchanged.
+
 On the MPAS suite route in correct mode, a TEMPO suite (hrrrv5 and the
 other RRFS suites on `mp_tempo`) does the same: the held f000 frame's
 `refl10cm`, `refl10cm_max` and `refl10cm_1km` are TEMPO's own
@@ -626,6 +694,61 @@ other RRFS suites on `mp_tempo`) does the same: the held f000 frame's
 the device functions the model's TEMPO step calls), formed on a side thread
 while step 1 runs; the receipt's `f000_reflectivity` names it. An IAU start
 shows the background it starts from. Exact mode writes native's zero.
+
+---
+
+## 6. Hour-0 2 m temperature is the start's, at the model's own ground
+
+Native MPAS-A's hour 0 holds the 2 m temperature that the start program read from the source. That value belongs to the
+source's ground: a 3 km mountain cell reads the warmth of the valley that a 0.25 degree source has there. Hex therefore
+used to write the 2 m temperature of the forecast's first physics call. Over calm snow that is further from the stations
+than the start is: the first call's surface layer lets the skin fall away from the air in its first step.
+
+In correct mode hour 0 now holds the start's own 2 m temperature, moved with 6.5 C per km from the source's ground height
+to the model's. Open sea is not moved. The 2 m dew point stays the first call's, which was nearer the stations in most
+of the cases below, and is held at saturation at the 2 m temperature. The 10 m wind is the start's, as before, and the
+first call's where a start has none. `th2m` follows the temperature. Nothing but the hour-0 file changes.
+
+Mean absolute error of hour 0 against stations, for stations within 100 m of the model's height:
+
+| Start | Stations | 2 m temperature: first call | start's own | 2 m dew point: first call | start's own |
+|---|---|---|---|---|---|
+| HRRR, northern New York, 3 February 2026 00Z | 89 | 3.33 | 1.74 | 1.39 | 2.37 |
+| IFS, eastern France, 18 December 2026 00Z | 50 | 1.26 | 0.91 | 0.67 | 0.87 |
+| GFS, Iowa, 28 July 2026 12Z | 85 | 1.81 | 1.69 | 2.44 | 2.36 |
+
+The move between the two grounds, from a GFS start over Colorado on 19 December 2026 12Z: at the 36 stations where the
+source's ground is more than 75 m above the model's or below it, 4.33 C without the move and 3.96 C with it; at all 60
+stations 4.00 and 3.78 C.
+
+One-hour forecasts from four starts, hour 0 from the first call and hour 0 now, all stations in the region (C):
+
+| Start | Stations | 2 m temperature error: first call | now | mean size of the step to hour 1 over land: first call | now |
+|---|---|---|---|---|---|
+| HRRR, northern New York, 3 February 2026 00Z | 89 | 3.33 | 1.75 | 3.63 | 4.82 |
+| GFS, northern Borneo, 19 December 2026 12Z | 6 | 1.98 | 1.35 | 0.34 | 0.39 |
+| IFS, Arkansas, 12 August 2026 12Z | 34 | 0.86 | 0.94 | 1.41 | 1.29 |
+| GFS, Colorado, 19 December 2026 12Z | 58 | 3.93 | 3.80 | 1.37 | 1.64 |
+
+Hour 1 is the same in both. Over calm snow the step from hour 0 to hour 1 is larger than before: it is the model's own
+cooling of the first hour, which the first call's value had already taken in part.
+
+The start keeps the record for this in a file beside it, `init.nc.two-metre.npz`, and its receipt says so under
+`start_two_metre`. Today's first-call value stays, and the file and the log say why, where
+
+- the source has no 2 m temperature, or its ground height is not on a latitude-longitude grid;
+- the start was made before this release or by another program;
+- the start was changed after it was made, by an analysis or a cycle: its 2 m temperature is no longer that air's.
+
+In the hour-0 file `t2m`, `th2m` and `q2` carry an attribute `hour_0` that says where the values are from, and the
+forecast prints a line `HOUR 0 2 m temperature`. Exact mode writes native's hour 0. (`tests/test_hour0_two_metre.py`)
+
+## 7. Hour-0 radiation and cloud cover are the first physics call's
+
+Native MPAS-A writes hour 0 before its first physics call, so its outgoing longwave, its radiation at the ground and its
+cloud cover are zero there. In correct mode, and on the ArWen physics route, hour 0 holds what the forecast's first
+physics call computes from the start itself. Radiation runs in that call before any dynamics. Accumulated radiation stays
+zero, and exact mode writes native's zeros. (`tests/test_f000_first_call.py`)
 
 ---
 

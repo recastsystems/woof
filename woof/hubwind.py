@@ -128,6 +128,9 @@ def render(args):
     terms = rustwx.product_spec_terms(str(args.products))
     named = [term for term in terms if term.startswith('hub_')]
     all_requested = any(term.casefold() == 'all' for term in terms)
+    if not named and not all_requested and any(term.casefold() == rustwx.STANDARD_KEYWORD for term in terms):
+        # The default set draws hub-height maps for a run whose configuration has a [hubwind] table, and only then.
+        all_requested = bool(configuration(getattr(args, 'hubwind_config', None)))
     if not named and not all_requested:
         return None
     if not named:
@@ -261,10 +264,12 @@ def register_cli(sub):
     commands = parser.add_subparsers(dest='hubwind_command', required=True)
     commands.add_parser('catalog', help='show turbine, hub product and observation rows').set_defaults(func=main)
     fetch = commands.add_parser('fetch-observations', help='acquire a public tall tower day with source and licence receipt')
-    fetch.add_argument('--network', required=True, choices=tuple(r['id'] for r in catalog()['observations']))
+    fetch.add_argument('--network', required=True, choices=tuple(r['id'] for r in catalog()['observations']),
+                       help="the tall-tower observation row to fetch, as hubwind catalog lists it")
     fetch.add_argument('--date', required=True, help='UTC YYYY-MM-DD')
-    fetch.add_argument('--out', required=True, type=Path)
+    fetch.add_argument('--out', required=True, type=Path, help="folder the day's tower file is downloaded to")
     fetch.set_defaults(func=main)
     products = commands.add_parser('products', help='run an explicit native hubwind JSON request')
-    products.add_argument('--request', required=True, type=Path)
+    products.add_argument('--request', required=True, type=Path,
+                          help="the native hubwind JSON request to run")
     products.set_defaults(func=main)

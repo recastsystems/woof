@@ -30,7 +30,7 @@ EXECUTING package is not a workaround for the wheel case, it is the
 correct question in every case.  A gate that hashes a checkout's copy of a
 module while the interpreter runs a different copy is reporting on bytes
 that will not be launched.  The hybrid shape a wheel user is currently
-told to assemble -- ``pip install woof hex`` for the package plus
+told to assemble -- ``pip install recast-woof`` for the package plus
 ``--repo <checkout>/tree`` for the drivers ``tools/`` holds -- is exactly
 that shape, and both gates were silently on the wrong side of it.
 

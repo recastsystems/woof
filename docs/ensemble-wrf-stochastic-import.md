@@ -83,6 +83,11 @@ WRF computes that noise variance from the accepted time step.
 The packaged WRF v4.7.1 vocabulary has the same types, scopes and resolved defaults
 for all 94 `&stoch` entries declared in WRF v4.6.1's `registry.stoch`.
 
+SPPT and SPP patterns have the standard deviation asked for. WRF's own sum counts the waves along the two axes twice,
+which leaves its 0.5 at 0.35 on a 600 km domain, 0.40 on 1500 km and 0.45 over the lower 48; a strict run
+(`GPUWM_WRF_EXACT=1`) keeps that. SKEBS keeps WRF's amplitude in every run: WRF draws unit-variance noise where its
+energy formula takes a variance of 1/12, so about 11 times `tot_backscat_psi` enters the wind.
+
 The engine uses keyed Philox and cuFFT. It does not reproduce WRF's
 date-dependent compiler RNG or WRF realization bytes. Explicit WRF labels use
 `gpuwm-wrf-process-seed-labels.v1`: the leading 64 SHA256 bits of the derivation

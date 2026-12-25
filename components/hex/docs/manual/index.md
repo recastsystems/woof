@@ -25,9 +25,8 @@ independent port and is not affiliated with or endorsed by them.)*
 
 1. [What woof hex is](01-what-this-is.md), plain-language introduction: what
    it does, what it cannot do, and what hardware it needs.
-2. [Quickstart](02-quickstart.md): install, `woof hex doctor`, closing every
-   gap doctor names, obtaining assets, first initial conditions, first
-   forecast, first rendered products.
+2. [Quickstart](02-quickstart.md): install, `woof hex doctor`, the geography, then a global and a regional
+   forecast with one command each. [Each stage by hand](appendix-by-hand.md) is the appendix for your own files.
 3. [Concepts](03-concepts.md): mesh, static, init; the doors; why the
    ported MPAS is matched against native MPAS while WOOF-ArWen's physics is judged
    by observations; what a refusal is and why every refusal names its remedy.
@@ -72,6 +71,7 @@ Door guides outside the chapters: [hex global](../global-door.md),
 [products](../products-door.md),
 [init sources](../init-sources.md), [country rows](../country-door.md),
 [regional forecasts](../hex-point-hrrr.md),
+[wildfire smoke](../smoke.md),
 [observation scorecard](../forecast-observation-scorecard.md),
 [hourly ensemble](../hourly-ensemble.md),
 [local time stepping](../fullstep-local-timestep.md).
@@ -112,7 +112,7 @@ in [`docs/declared-divergences.md`](../declared-divergences.md), and never
 hidden behind an option. The dycore identity result and its scope are in
 [MPAS compatibility](../mpas-compatibility.md). Read both before trusting a number.
 
-**Version.** This manual describes woof hex 0.7.13 with gpuwm 3.0.14 or later
+**Version.** This manual describes woof hex 0.8.0 with gpuwm 3.1.0 or later
 (chapter 9 lists the engines it was tested on). Chapters 1 to 9 were walked against the earlier wheels named in
 *Conventions*; chapter 10 says where each 0.4 result was measured. Where a
 measurement was taken on specific hardware, the card is named beside the
@@ -120,9 +120,10 @@ number.
 
 **Vocabulary.** The *distribution* (what you `pip install`) and the *command*
 (what you type) are both `woof hex`. The *import namespace* is `woof.hex`,
-renamed from `mpas_port` at 0.2.0 and explained in the README. A *door* is a command a
+renamed from `mpas_port` at 0.2.0 and explained in [kernel packs](../kernel-packs.md#the-import-namespace). A *door* is a command a
 user can walk through; a *lane* is a capability path such as the forecast
 or limited-area lane. The *engine* is the `woof` distribution that supplies the physics
 seam and the Rust binaries.
 
 Stochastic global ensembles: [SPPT, SKEB and per-member seeds](../stochastic-physics.md).
+A region held to its driving model over several days: [nudging](../nudging.md) (experimental, off by default).

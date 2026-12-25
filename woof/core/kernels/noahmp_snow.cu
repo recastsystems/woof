@@ -503,7 +503,8 @@ __device__ void combine(Col *c, float *ponding1, float *ponding2)
         isnow_old = c->isnow;
         int mssi = 1;
 
-        for (int i = isnow_old + 1; i <= 0; ++i) {
+        bool combining = true;
+        for (int i = isnow_old + 1; i <= 0 && combining; ++i) {
             if (DZSNSO(i) < DZMIN(mssi - 1)) {
                 int neibor;
                 if (i == c->isnow + 1) {
@@ -532,7 +533,7 @@ __device__ void combine(Col *c, float *ponding1, float *ponding2)
                 }
 
                 c->isnow = c->isnow + 1;
-                if (c->isnow >= -1) break;
+                if (c->isnow >= -1) combining = false;
             } else {
                 mssi = mssi + 1;
             }

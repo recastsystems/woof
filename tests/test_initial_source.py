@@ -544,13 +544,12 @@ def test_rrfs_initial_state_selects_condensate_by_default(tmp_path):
 
 
 def test_rrfs_initial_state_evidence_must_match_the_request(tmp_path):
-    state = "rrfs-prslev-2dfld-state-grib2-v1"
-    root, receipt = _bound_evidence(tmp_path, source="rrfs", profile="rrfs-prslev-2dfld-grib2-v1")
+    root, receipt = _bound_evidence(tmp_path, source="rrfs", profile="rrfs-prslev-2dfld-state-grib2-v1")
     valid = receipt["valid_time"]
     assert validate_initial_evidence(root, receipt, valid_time=valid) == receipt
     path = root / "source-evidence" / "initial" / "request.json"
     doc = json.loads(path.read_text())
-    doc["initial_profile"] = state
+    doc["initial_profile"] = "rrfs-prslev-2dfld-grib2-v1"
     path.write_text(json.dumps(doc))
     receipt["evidence"]["request.json"] = hashlib.sha256(path.read_bytes()).hexdigest()
     with pytest.raises(ValueError, match="profile"):
@@ -566,9 +565,9 @@ def test_a_refs_member_start_borrows_the_companion_condensate_by_default(tmp_pat
     RRFS start."""
     from woof.initial_source import initial_state_profile
     assert initial_state_profile("rrfs-ens") == initial_state_profile("rrfsens") == REFS_CONDENSATE
-    # Alaska, Hawaii and Puerto Rico have no condensate profile: their members keep their own.
-    for source in ("rrfs-ens-ak", "rrfs-ens-hi", "rrfs-ens-pr"):
-        assert initial_state_profile(source) is None
+    # Alaska, Hawaii and Puerto Rico members take the condensate of the RRFS of their own map.
+    for map_ in ("ak", "hi", "pr"):
+        assert initial_state_profile(f"rrfs-ens-{map_}") == f"rrfs-ens-{map_}-member-companion-condensate-grib2-v1"
     assert read_initial_inputs(_request(tmp_path, source="rrfs-ens", blend="refs-gfs"))["profile"] == REFS_CONDENSATE
     assert read_initial_inputs(_request(tmp_path, source="rrfs-ens"))["profile"] == REFS_CONDENSATE
     assert read_initial_inputs(_request(tmp_path, source="rrfs-ens",
@@ -578,14 +577,34 @@ def test_a_refs_member_start_borrows_the_companion_condensate_by_default(tmp_pat
                                      initial_profile="rrfs-ens-member-companion-grib2-v1"))
 
 
-def test_a_refs_member_start_fetch_takes_the_companion_condensate_records():
+@pytest.mark.parametrize("map_", ["ak", "hi", "pr"])
+def test_the_condensate_profiles_of_the_other_rrfs_maps_are_the_conus_one_on_their_own_grid(map_):
+    """Breakage: a REFS member on Alaska, Hawaii or Puerto Rico began with no cloud or rain, for want of the profile
+    that reads them from the deterministic RRFS of the same map."""
+    from woof.source_authorities import packaged_authorities, packaged_composition, packaged_contributing_mappings
+    conus, dry = REFS_CONDENSATE, f"rrfs-ens-{map_}-member-companion-grib2-v1"
+    lent = f"rrfs-ens-{map_}-member-companion-condensate-grib2-v1"
+    read = lambda path: json.loads(Path(path).read_text())
+    role = "rrfs_ens_companion_mapping"
+    companion = read(packaged_contributing_mappings(lent)[role])
+    assert companion["fields"] == read(packaged_contributing_mappings(conus)[role])["fields"]
+    assert companion["grid"] == read(packaged_contributing_mappings(dry)[role])["grid"]
+    assert packaged_authorities(lent)["mapping"] == packaged_authorities(dry)["mapping"], "the member reads as before"
+    source = packaged_composition(lent)["field_sources"]["deterministic_companion"]
+    assert source["source_id"] == companion["name"]
+    assert source["companion"]["lent_columns"] == packaged_composition(conus)["field_sources"][
+        "deterministic_companion"]["companion"]["lent_columns"]
+
+
+@pytest.mark.parametrize("source", ["rrfs-ens", "rrfs-ens-ak", "rrfs-ens-hi", "rrfs-ens-pr"])
+def test_a_refs_member_start_fetch_takes_the_companion_condensate_records(source):
     """The start fetch asks the companion's file for the five condensates; the member's own files stay the member's."""
     from datetime import datetime
     from woof import fetch_routes
     from woof.fetch import record_profile_plan
     from woof.initial_source import initial_state_profile
-    plan = fetch_routes.resolve_request("rrfs-ens", cycle=datetime(2026, 12, 14, 12), hours=0, member="m003")
-    state = record_profile_plan(plan, initial_state_profile("rrfs-ens"))
+    plan = fetch_routes.resolve_request(source, cycle=datetime(2026, 12, 14, 12), hours=0, member="m003")
+    state = record_profile_plan(plan, initial_state_profile(source))
     roles = {obj.role: obj for obj in state.objects}
     assert "/m003/" in roles["prslevnomads"].key and "/m003/" in roles["2dfldnomads"].key
     companion = json.dumps(roles["companion_prslev"].record_index["select"])

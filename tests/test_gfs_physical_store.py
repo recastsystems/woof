@@ -161,7 +161,8 @@ def test_gfs_field_contract_uses_native_rh_height_and_staggering():
     arrays = contract["arrays"]
     renames = {"T": "TT", "U": "UU", "V": "VV"}
     expected_fields = {"field__" + renames.get(name, name)
-                       for name in (*gfs_direct._THREE_D, *gfs_direct._TWO_D)}
+                       for name in (*gfs_direct._THREE_D, *gfs_direct._HYDROMETEORS,
+                                    *gfs_direct._TWO_D, gfs_direct.THICKNESS, gfs_direct.LEAF_WATER)}
     assert expected_fields == {name for name in arrays if name.startswith("field__")}
     assert arrays["field__RH"]["units"] == arrays["field__RH2"]["units"] == "%"
     assert not {"field__PRES", "field__SPFH", "field__Q2"} & arrays.keys()

@@ -257,16 +257,15 @@ per-item verdict table and names the highest-risk hand-check items: hPa vs Pa,
 g/kg vs kg/kg, geopotential vs geopotential height, RH as fraction vs percent
 [docs/adapt-validation-contract.md].
 
-**The headline limit, as prominent as the headline: an authored mapping prepares
-end to end but does not yet run through `woof sim`.** The forecast stage
-certifies only the packaged mapping authorities, pinned by digest; a
-caller-supplied mapping fails that pin, correctly, and the refusal was moved to
-the door so the reader gets the limit rather than an internal hash mismatch
-[docs/public/PIPELINE-STAGES.md; woof/prepared_single_domain_forecast.py:200-235;
-tests/test_stage_seams.py::test_a_users_own_mapping_is_refused_at_the_door_naming_the_limit].
-Closing this needs a second, narrower certificate for caller-supplied authorities;
-until then, the arbitrary-source claim is "prepare arbitrary sources; run the
-packaged ones."
+**An authored mapping prepares and runs.** `woof sim` names a bundle's source
+`mapped` when its copied mapping, composition and manifest match no packaged
+profile, and the forecast stage binds them through the bundle's own receipts and
+the sealed cache identity; the packaged profiles are additionally pinned by digest
+[docs/public/MAPPED-FORECAST.md; woof/prepared_single_domain_forecast.py
+`_validate_packaged_mapped_evidence`;
+tests/test_stage_seams.py::test_a_users_own_mapping_resolves_without_claiming_a_packaged_source].
+Forecast skill from such a mapping is a property of the data and settings, to be
+measured for each.
 
 ## 5.5 Cross-model composition: borrowing fields between sources
 
@@ -438,8 +437,8 @@ through the chain its registry row declares, not through a list of model names
 - **29 rows are refused at the door with the row's own reason** (no runnable
   implementation route yet, no declared boundary cadence, or a required
   composition or member selection), followed by `Next: woof sources`. The
-  generic `mapped` adapter is one of them: an authored mapping prepares stage by
-  stage but does not yet run (section 5.4).
+  generic `mapped` adapter is one of them: an authored mapping prepares with
+  `woof prep --source mapped` and runs with `woof sim` (section 5.4).
 
 `woof sources` prints the verdict per row. `ORCHESTRATED_SOURCES = ("gfs",)`
 survives in `woof/go_cli.py` only as a compatibility export; dispatch does not

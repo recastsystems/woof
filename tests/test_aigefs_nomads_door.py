@@ -183,7 +183,7 @@ def _fetch(tmp_path, *, host=None, probe=lambda url: False, **kwargs):
         "aigefs", cycle=CYCLE, hours=6, host=host, now=NOW, **kwargs)
     receipt = fetch_routes.run_plan(plan, out=tmp_path, downloader=_downloader,
                                     probe=probe, progress=lambda *_: None)
-    donor = tmp_path / "donor-gdas" / "gdas.t12z.pgrb2.0p25.f000"
+    donor = tmp_path / "donor-gfs" / "gfs.t12z.pgrb2.0p25.f000.records.grib2"
     donor.parent.mkdir(parents=True, exist_ok=True)
     donor.write_bytes(_grib(b"donor"))
     fetch_routes.write_handoff(
@@ -218,4 +218,8 @@ def test_the_download_estimate_prices_the_donor_the_profile_reads():
     estimate = download_budget.download_estimate(
         {"source": "aigefs", "cycle": "2026-09-27T12", "hours": 6})
     assert estimate["bytes"] is not None
-    assert "gdas donor" in estimate["basis"]
+    assert "gfs donor record file" in estimate["basis"]
+    # 16 records of the f000, not the whole file (470 MB when GDAS lent them).
+    parts = download_budget.download_estimate(
+        {"source": "aigefs", "cycle": "2026-09-27T12", "hours": 0})
+    assert parts["bytes"] == 77850000 + 3239000 + 7430000

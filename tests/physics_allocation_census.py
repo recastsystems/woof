@@ -288,7 +288,7 @@ def _install_driver_stubs() -> None:
     # the same three on-card buffers, zero-filled, with the same shapes.
     def solar_geometry_device(julian, xtime, gmt, latitude, longitude, *,
                               generation=solar.DEFAULT_SOLAR_GENERATION,
-                              declination=None):
+                              declination=None, year=None):
         import cupy as cp
         solar.solar_generation(generation)
         lat = cp.ascontiguousarray(cp.asarray(latitude, dtype=cp.float32))

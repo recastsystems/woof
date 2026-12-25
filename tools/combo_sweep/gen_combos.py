@@ -1036,13 +1036,13 @@ def main():
         "thompson-mp8-ysu-mm5-noah-rrtmg-legacy-v1",
         "thompson-mp8-shinhong-mm5-noah-rrtmg-legacy-v1",
         "p3-mp50-ysu-mm5-noah-rrtmg-legacy-v1",
-        "wsm6-mynn-mynn-noah-rte-rrtmgp-implemented-unverified-v1",
-        "wsm6-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1",
+        "wsm6-mynn-mynn-noah-rte-rrtmgp-v1",
+        "wsm6-mynn-mynn-ruc-rte-rrtmgp-v1",
         "thompson-mp8-ysu-mm5-noah-validation-v1",
         "wsm6-ysu-mm5-noah-no-radiation-v1",
-        "wsm6-mynn-mynn-noah-no-radiation-implemented-unverified-v1",
-        "wsm6-ysu-mm5-ruc-no-radiation-implemented-unverified-v1",
-        "wsm6-mynn-mynn-ruc-no-radiation-implemented-unverified-v1",
+        "wsm6-mynn-mynn-noah-no-radiation-v1",
+        "wsm6-ysu-mm5-ruc-no-radiation-v1",
+        "wsm6-mynn-mynn-ruc-no-radiation-v1",
     ]
     site_resolved = {aliases.get(p, p) for p in site_profiles}
     twins = []

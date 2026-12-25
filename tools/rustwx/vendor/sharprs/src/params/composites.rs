@@ -44,7 +44,7 @@ fn qc(v: f64) -> bool {
 /// # Formula
 ///
 /// ```text
-/// STP_fixed = (SBCAPE / 1500) * LCL_term * (SRH01 / 150) * BWD6_term
+/// STP_fixed = (SBCAPE / 1500) * LCL_term * (SRH01 / 150) * BWD6_term * CIN_term   (never below 0)
 /// ```
 ///
 /// where
@@ -53,6 +53,13 @@ fn qc(v: f64) -> bool {
 ///   linearly interpolated in between.
 /// * **BWD6_term** = 0-6 km BWD clamped to \[0, 30\] m/s then divided by 20;
 ///   set to 0 when BWD < 12.5 m/s.
+/// * **CIN_term** = (200 + SBCIN) / 150: 1.0 if SBCIN > -50 J/kg, 0.0 if SBCIN < -200 J/kg.
+///
+/// This is the index the Storm Prediction Center publishes for its mesoanalysis ("Significant Tornado Parameter
+/// (fixed layer)", spc.noaa.gov/exper/mesoanalysis/help/help_stor.html). SHARPpy's `stp_fixed` has no CIN term.
+///
+/// It is the ONE fixed-layer index of the project: the sounding window, the maps (`rustwx-calc`, `rw-wrfbatch`), the
+/// ensemble products and the GRIB2 file (`rw-post`) all call it, so a click and the map under it read the same.
 ///
 /// # Reference
 ///
@@ -66,12 +73,11 @@ fn qc(v: f64) -> bool {
 /// SRH), deep-layer shear (0-6 km BWD), and boundary-layer moisture depth
 /// (LCL height) into a single discriminator for significant (EF2+) tornado
 /// environments.  Values >= 1 are considered favourable.
-pub fn stp_fixed(sbcape: f64, sblcl: f64, srh01: f64, bwd6: f64) -> Option<f64> {
+pub fn stp_fixed(sbcape: f64, sblcl: f64, srh01: f64, bwd6: f64, sbcinh: f64) -> Option<f64> {
     if !qc(sbcape) || !qc(sblcl) || !qc(srh01) || !qc(bwd6) {
         return None;
     }
 
-    // LCL term
     let lcl_term = if sblcl < 1000.0 {
         1.0
     } else if sblcl > 2000.0 {
@@ -80,20 +86,20 @@ pub fn stp_fixed(sbcape: f64, sblcl: f64, srh01: f64, bwd6: f64) -> Option<f64> 
         (2000.0 - sblcl) / 1000.0
     };
 
-    // 0-6 km BWD term
-    let bwd6_clamped = if bwd6 < 12.5 {
+    let bwd6_term = if bwd6 < 12.5 {
         0.0
     } else if bwd6 > 30.0 {
-        30.0
+        1.5
     } else {
-        bwd6
+        bwd6 / 20.0
     };
-    let bwd6_term = bwd6_clamped / 20.0;
 
-    let cape_term = sbcape / 1500.0;
-    let srh_term = srh01 / 150.0;
+    // A parcel with no level of free convection has no CIN and no CAPE: the index is 0 there without the term.
+    let cinh_term = if qc(sbcinh) { ((200.0 + sbcinh) / 150.0).clamp(0.0, 1.0) } else { 1.0 };
 
-    Some(cape_term * lcl_term * srh_term * bwd6_term)
+    // The order of the product is the card kernel's (rw-post `woof_severe_indices_v1`), which has the same bits.
+    let stp = (sbcape / 1500.0) * lcl_term * (srh01 / 150.0) * bwd6_term * cinh_term;
+    Some(if stp < 0.0 { 0.0 } else { stp })
 }
 
 // =========================================================================
@@ -1044,7 +1050,7 @@ mod tests {
         // lcl_term = 1.0 (< 1000m)
         // srh_term = 250/150 = 1.6667
         // bwd6_term = 25/20 = 1.25
-        let result = stp_fixed(2500.0, 800.0, 250.0, 25.0).unwrap();
+        let result = stp_fixed(2500.0, 800.0, 250.0, 25.0, 0.0).unwrap();
         let expected = (2500.0 / 1500.0) * 1.0 * (250.0 / 150.0) * (25.0 / 20.0);
         assert!((result - expected).abs() < EPS);
     }
@@ -1052,7 +1058,7 @@ mod tests {
     #[test]
     fn stp_fixed_high_lcl() {
         // LCL at 1500m => lcl_term = (2000-1500)/1000 = 0.5
-        let result = stp_fixed(1500.0, 1500.0, 150.0, 20.0).unwrap();
+        let result = stp_fixed(1500.0, 1500.0, 150.0, 20.0, -30.0).unwrap();
         let expected = 1.0 * 0.5 * 1.0 * 1.0;
         assert!((result - expected).abs() < EPS);
     }
@@ -1060,28 +1066,40 @@ mod tests {
     #[test]
     fn stp_fixed_low_shear() {
         // BWD6 = 10 m/s (< 12.5) => bwd6_term = 0 => STP = 0
-        let result = stp_fixed(3000.0, 500.0, 300.0, 10.0).unwrap();
+        let result = stp_fixed(3000.0, 500.0, 300.0, 10.0, 0.0).unwrap();
         assert!((result - 0.0).abs() < EPS);
     }
 
     #[test]
     fn stp_fixed_lcl_above_2000() {
         // LCL > 2000 m => lcl_term = 0 => STP = 0
-        let result = stp_fixed(3000.0, 2500.0, 300.0, 25.0).unwrap();
+        let result = stp_fixed(3000.0, 2500.0, 300.0, 25.0, 0.0).unwrap();
         assert!((result - 0.0).abs() < EPS);
     }
 
     #[test]
     fn stp_fixed_capped_bwd() {
         // BWD6 = 40 m/s => clamped to 30 => term = 30/20 = 1.5
-        let result = stp_fixed(1500.0, 800.0, 150.0, 40.0).unwrap();
+        let result = stp_fixed(1500.0, 800.0, 150.0, 40.0, 0.0).unwrap();
         let expected = 1.0 * 1.0 * 1.0 * 1.5;
         assert!((result - expected).abs() < EPS);
     }
 
     #[test]
     fn stp_fixed_missing_input() {
-        assert!(stp_fixed(crate::constants::MISSING, 800.0, 150.0, 20.0).is_none());
+        assert!(stp_fixed(crate::constants::MISSING, 800.0, 150.0, 20.0, 0.0).is_none());
+    }
+
+    /// The Storm Prediction Center's CIN term: (200 + SBCIN) / 150, 1 above -50 and 0 below -200 J/kg.
+    #[test]
+    fn stp_fixed_counts_the_cap() {
+        for (cin, term) in [(0.0, 1.0), (-49.0, 1.0), (-50.0, 1.0), (-125.0, 0.5), (-149.0, 0.34), (-200.0, 0.0), (-300.0, 0.0)] {
+            assert!((stp_fixed(1500.0, 800.0, 150.0, 20.0, cin).unwrap() - term).abs() < EPS, "CIN {cin}");
+        }
+        // No level of free convection: no CIN and no CAPE.
+        assert_eq!(stp_fixed(0.0, 800.0, 150.0, 20.0, f64::NAN), Some(0.0));
+        // Anticyclonic helicity counts for nothing.
+        assert_eq!(stp_fixed(1500.0, 800.0, -150.0, 20.0, 0.0), Some(0.0));
     }
 
     // ---- STP CIN ----
@@ -1524,7 +1542,7 @@ mod tests {
     #[test]
     fn missing_propagation() {
         let m = crate::constants::MISSING;
-        assert!(stp_fixed(m, m, m, m).is_none());
+        assert!(stp_fixed(m, m, m, m, m).is_none());
         assert!(stp_cin(m, m, m, m, m).is_none());
         assert!(scp(m, m, m).is_none());
         assert!(ship(m, m, m, m, m, m).is_none());
@@ -1544,7 +1562,7 @@ mod tests {
 
     #[test]
     fn nan_propagation() {
-        assert!(stp_fixed(f64::NAN, 800.0, 150.0, 20.0).is_none());
+        assert!(stp_fixed(f64::NAN, 800.0, 150.0, 20.0, 0.0).is_none());
         assert!(scp(f64::NAN, 200.0, 18.0).is_none());
         assert!(ehi(f64::NAN, 200.0).is_none());
     }

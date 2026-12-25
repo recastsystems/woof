@@ -9,6 +9,7 @@ import types
 from pathlib import Path
 import numpy as np
 from .fullstep_lts import geometric_rates, buffer_rates
+from .fullstep_lts_classes import inner_edges
 from .cuda_courant_fullstep_lts import CudaColumnTransportMonitor
 
 # Re-audited 2026-10-24 (HEX-PHYSICS-PARITY fix group 2, #8): both calls of advance_scalar_transport_cuda_v841 in
@@ -57,7 +58,9 @@ from .cuda_courant_fullstep_lts import CudaColumnTransportMonitor
 # The optional budget observer records inputs and snapshots outside both
 # scalar transport calls. Their text, argument order and syntax trees
 # match the previously audited driver, including positions 4, 6, 7 and 8.
-NATIVE_DRIVER_SHA256 = '3169e94c686f72aed553e86789592bff1ea5527ec0f7c76afab075f6dbdf4aa9'
+# Re-audited 2026-12-21 (hex 0.7.15: a switch of the fused u damping that could never act is gone): both
+# advance_scalar_transport_cuda_v841 calls have the same syntax trees as before.
+NATIVE_DRIVER_SHA256 = '42eddc9ee9376044aeb5ee05a9a2236ae1427c6f533541976b2339cd1bd0bfdf'
 
 
 def driver_source_refusal(source):
@@ -97,6 +100,20 @@ def installed_driver_refusal():
     return None
 
 
+def observed_mesh(driver):
+    """``(dcEdge, cellsOnEdge, cells)`` of the mesh a driver steps, in memory: a region's own mesh, without the one
+    column and edge its card arrays carry more (woof.hex.cuda_regional_forecast_v841.PaddedRegionalHostMesh)."""
+    regional = getattr(driver, 'regional_v841', None)
+    if regional is not None:
+        base = regional.padded.base
+        return (np.asarray(base.arrays['dcEdge']), np.asarray(base.arrays['cellsOnEdge']),
+                int(regional.n_cells_solve))
+    cp, mesh = driver.cp, driver.atmosphere.mesh
+    def host(value):
+        return cp.asnumpy(value) if isinstance(value, cp.ndarray) else np.asarray(value)
+    return host(mesh.dc_edge), host(mesh.cells_on_edge), int(driver.ncells)
+
+
 class FullStepShadow:
     def __init__(self, driver, *, dt, max_rate=16, target=.90, global_cell_ids=None, sink=None):
         import inspect
@@ -106,23 +123,20 @@ class FullStepShadow:
         refusal = driver_source_refusal(Path(inspect.getfile(type(driver))))
         if refusal is not None:   # 0.7.3: one line (see installed_driver_refusal)
             print(f'woof hex: full-step LTS observer: {refusal}; running', flush=True)
-        mesh = driver.atmosphere.mesh
-        self.monitor = CudaColumnTransportMonitor(cp, mesh, driver.atmosphere.state.rho.shape[0])
+        dc_edge, self.coe, self.nc = observed_mesh(driver)
+        self.monitor = CudaColumnTransportMonitor(cp, driver.atmosphere.mesh, driver.atmosphere.state.rho.shape[0],
+                                                  n_cells_solve=self.nc)
         if global_cell_ids is None:
             raise ValueError('shadow needs explicit source-grid global cell IDs; local ordinals may be permuted')
         self.global_cell_ids = np.asarray(global_cell_ids)
-        if self.global_cell_ids.dtype.kind not in 'iu' or np.any(self.global_cell_ids <= 0) or self.global_cell_ids.shape != (self.monitor.nc,) or np.unique(self.global_cell_ids).size != self.monitor.nc:
+        if self.global_cell_ids.dtype.kind not in 'iu' or np.any(self.global_cell_ids <= 0) or self.global_cell_ids.shape != (self.nc,) or np.unique(self.global_cell_ids).size != self.nc:
             raise ValueError('cell ID mapping must identify every owned column once')
-        def host(name):
-            value = getattr(mesh, name)
-            return cp.asnumpy(value) if isinstance(value, cp.ndarray) else np.asarray(value)
-        self.coe = host('cells_on_edge')
-        geometric = geometric_rates(host('dc_edge'), self.coe, self.monitor.nc, max_rate)
+        geometric = geometric_rates(dc_edge, self.coe, self.nc, max_rate)
         self.raw_geometric = geometric
         self.geometric = buffer_rates(geometric, self.coe)
         self.device_geometric = cp.asarray(self.raw_geometric)
-        self.device_coe = cp.asarray(self.coe)
-        self.worst = cp.zeros(self.monitor.nc, dtype=cp.float64)
+        self.device_coe = cp.asarray(inner_edges(self.coe))     # a region's outermost edges join no two cells
+        self.worst = cp.zeros(self.nc, dtype=cp.float64)
         self.samples = 0
         self.last = None
         self.peak = None
@@ -149,7 +163,7 @@ class FullStepShadow:
         cp.maximum(self.worst, out[0], out=self.worst)
         index = int(cp.argmax(out[0]).item())
         self.samples += 1
-        rates = cp.ones(self.monitor.nc, dtype=cp.int32)
+        rates = cp.ones(self.nc, dtype=cp.int32)
         for rate in (1, 2, 4, 8, 16):
             rates[(self.device_geometric >= rate) & (self.dt*rate*out[0] <= self.target)] = rate
         for _ in range(2):

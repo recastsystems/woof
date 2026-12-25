@@ -184,13 +184,13 @@ def test_show_command_for_a_downscale_is_the_line_the_desktop_panel_sends(gui):
     out = server.root / "gfs-parent-d02-x3"
     # A request for a centre with the panel's defaults, as the controller's guide spells it: the positional parent
     # frames folder, --flag=value answers in the guide's order, the boundary ceiling where the guide asks for it,
-    # --out DIR as two tokens, the measured card and every product drawn.
+    # --out DIR as two tokens, the measured card and the standard maps.
     # The page's engine commands run the installed package with -P (gpuwm.gui.jobs.engine_argv).
     assert body["argv"][1:5] == ["-P", "-m", "woof", "downscale"]
     assert body["argv"][5:] == [
         str(history), "--point=39.5,-84", "--parent-restart=latest", "--parent-domain=1", "--ratio=3",
         "--max-boundary-interval-seconds=3600", "--output-interval-seconds=3600", "--tiles=auto", "--out", str(out),
-        "--auto-vram", "--render-products=all"]
+        "--auto-vram", "--render-products=standard"]
     # Show command runs nothing and makes nothing
     assert not out.exists() and runner.detached == [] and runner.checked == []
     assert not (server.root / ".arwen-gui" / "starts").exists()
@@ -200,7 +200,7 @@ def test_show_command_for_a_downscale_is_the_line_the_desktop_panel_sends(gui):
                              body={"mode": "plan", "lat": 39.5, "lon": -84.0, "dry_run": True})
     assert response.status == 200
     args = body["argv"][5:]
-    assert args[args.index("--out") + 2:] == ["--dry-run", "--auto-vram", "--render-products=all"]
+    assert args[args.index("--out") + 2:] == ["--dry-run", "--auto-vram", "--render-products=standard"]
 
 
 def test_the_boundary_ceiling_is_the_cadence_the_chosen_grids_frames_have(gui):

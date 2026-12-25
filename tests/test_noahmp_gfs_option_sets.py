@@ -22,7 +22,7 @@ KERNEL = Path(__file__).resolve().parents[1] / "woof" / "core" / "kernels" / "no
 @pytest.fixture
 def plain(monkeypatch):
     from woof.core import regional_speed
-    for name in (ENV, "WOOF_GFS_V17_LAND_HEAT", "GPUWM_NUMERICS", "GPUWM_WRF_EXACT"):
+    for name in (ENV, "WOOF_GFS_V17_LAND_HEAT", "WOOF_GFS_V17_LAND_WATER", "GPUWM_NUMERICS", "GPUWM_WRF_EXACT"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(regional_speed, "strict_requested", lambda environ=None: False)
     return monkeypatch
@@ -62,6 +62,7 @@ def test_the_python_door_sets_the_same_word(plain):
     ("CRS", ("not WORD=integer",)),
     ("CRS=one", ("not WORD=integer",)),
     ("HEAT=0", ("WOOF_GFS_V17_LAND_HEAT",)),
+    ("WATER=0", ("WOOF_GFS_V17_LAND_WATER",)),
 ])
 def test_a_value_the_forward_cannot_run_is_refused_by_name(plain, text, words):
     from woof.core import noahmp_gfs as N
@@ -79,7 +80,7 @@ def test_every_accepted_value_is_a_branch_of_the_kernel():
     from woof.core import noahmp_gfs as N
     text = KERNEL.read_text(encoding="utf-8")
     for word, values in N.OPTION_VALUES.items():
-        if word in ("SOIL", "PEDO", "CROP", "HEAT", "TRS", "DIAG"):
+        if word in ("SOIL", "PEDO", "CROP", "HEAT", "WATER", "TRS", "DIAG"):
             continue
         seen = {int(v) for v in re.findall(rf"NMP_OPT_{word}\s*==\s*(\d+)", text)}
         assert set(values) <= seen | {N.GFS_V17_OPTIONS[word]}, (word, sorted(seen))
@@ -94,6 +95,8 @@ def test_the_derivative_refuses_another_option_set_by_name(plain):
     from woof.core import noahmp_gfs as N
     assert N.derivative_options() == N.GFS_V17_OPTIONS
     plain.setenv("WOOF_GFS_V17_LAND_HEAT", "0")
+    assert N.derivative_options() == dict(N.GFS_V17_OPTIONS, HEAT=0)
+    plain.setenv("WOOF_GFS_V17_LAND_WATER", "0")
     assert N.derivative_options() == N.SOURCE_OPTIONS
     plain.setenv(ENV, "CRS=1,RUN=3")
     with pytest.raises(N.OptionSetNotDifferentiated) as refusal:

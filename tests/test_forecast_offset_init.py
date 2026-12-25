@@ -513,8 +513,10 @@ def test_a_lead_the_fetch_lacks_is_refused_at_the_door_as_a_sentence(
     # itself must still be exactly one sentence.
     # A completed transfer from an earlier fixture can deliver its final
     # progress line asynchronously; it is not part of this refusal.
+    # In a checkout the door asks git for its revision and gives it a few seconds; on a machine under full load git
+    # did not answer in time, and the door then says that this checkout carries no build stamp.
     lines = [line for line in captured.err.splitlines()
-             if line.strip() and not line.startswith(("warning: ", "fetch gfs: "))]
+             if line.strip() and not line.startswith(("warning: ", "fetch gfs: ", "woof build provenance: "))]
     assert len(lines) == 1, captured.err
     assert lines[0].startswith("rw-wps --source gfs: ")
     assert "f006" in lines[0] and "f000, f003" in lines[0]
@@ -589,9 +591,9 @@ def test_the_wizard_emits_a_cadence_that_contains_the_lead(tmp_path, capsys):
     assert "--forecast-start-hour 4" in line
 
 
-def test_a_lead_on_the_default_grid_still_emits_the_default_cadence(
+def test_a_lead_on_the_3_h_grid_is_fed_hourly_too(
         tmp_path, capsys):
-    """Unchanged where it was already right: f006 stays a 3 h window."""
+    """GFS is hourly to f120, so f006 opens an hourly window like any lead."""
     import tomllib
     from woof.cli import main as cli_main
 
@@ -602,9 +604,9 @@ def test_a_lead_on_the_default_grid_still_emits_the_default_cadence(
         "--forecast-start-hour", "6", "--out", str(out)]) == 0
     printed = capsys.readouterr().out
     assert tomllib.loads(out.read_text(encoding="utf-8"))["fetch"][
-        "cadence"] == 3
+        "cadence"] == 1
     line = next(l for l in printed.splitlines() if "woof fetch" in l)
-    assert "--cadence" not in line
+    assert "--cadence 1" in line
 
 
 def test_go_carries_the_configs_cadence_into_its_fetch(tmp_path):

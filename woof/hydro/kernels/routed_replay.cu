@@ -37,17 +37,13 @@ __device__ __forceinline__ void routed_replay_levelpool_row(int r, int n,
     const float *lateral, float period, double period_double,
     float *height, float *initial_height, float *lp_release, float *lp_height,
     double *clock, double *release, double *assimilated, int *dynamic_type,
-    int *active_source) {
-    float h = height[r], q;
-    initial_height[r] = h;
-    ngen_levelpool(previous_inflow[r], inflow[r], lateral[r], period, h, q,
-        parameters[r], parameters[n+r], parameters[2*n+r], parameters[3*n+r],
-        parameters[4*n+r], parameters[5*n+r], parameters[6*n+r],
-        parameters[7*n+r], parameters[8*n+r]);
-    lp_height[r] = h;
-    lp_release[r] = q;
-    NgenAssimilationResult answer = {double(lp_release[r]), double(lp_height[r]), -9999., 1, 0};
+    int *active_source, double *stage, double *lp_stage) {
+    ngen_levelpool_row(r, n, parameters, previous_inflow, inflow, lateral, period,
+        height, initial_height, lp_release, lp_height, stage, lp_stage);
+    NgenAssimilationResult answer = {double(lp_release[r]),
+        stage ? lp_stage[r] : double(lp_height[r]), -9999., 1, 0};
     height[r] = float(answer.height);
+    if (stage) stage[r] = answer.height;
     release[r] = answer.release;
     assimilated[r] = answer.value;
     dynamic_type[r] = answer.type;
@@ -72,7 +68,8 @@ extern "C" __global__ void routed_replay(
     float *previous_inflow, float *inflow, float *reservoir_lateral, float period,
     double period_double, float *height, float *initial_height, float *lp_release,
     float *lp_height, double *clock, double *release, double *assimilated,
-    int *dynamic_type, int *active_source) {
+    int *dynamic_type, int *active_source, double *stage, double *lp_stage,
+    const int *segment_offsets, float *segments) {
     if ((threadIdx.x & 31) != 0) return;
     int worker = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
     int workers = (gridDim.x * blockDim.x) >> 5;
@@ -95,7 +92,8 @@ extern "C" __global__ void routed_replay(
             __threadfence();
             if (task == -2) {
                 troute_mc_node_with(load, i, dt, short_ts, offsets, upstream, parameters,
-                    lateral, boundary_previous, boundary_current, before, now, diagnostics);
+                    lateral, boundary_previous, boundary_current, before, now, diagnostics,
+                    segment_offsets, segments);
             } else {
                 troute_mc_reservoir_gather_routed_row(load, task, short_ts, node_indices,
                     offsets, upstream, boundary_previous, boundary_current, before, now,
@@ -103,7 +101,7 @@ extern "C" __global__ void routed_replay(
                 routed_replay_levelpool_row(task, reservoir_count, reservoir_parameters,
                     previous_inflow, inflow, reservoir_lateral, period, period_double,
                     height, initial_height, lp_release, lp_height, clock, release,
-                    assimilated, dynamic_type, active_source);
+                    assimilated, dynamic_type, active_source, stage, lp_stage);
                 troute_mc_reservoir_scatter_row(task, node_indices, release, height, now);
             }
             __threadfence();

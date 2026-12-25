@@ -209,7 +209,6 @@ tests/test_obs_dealias.py  # needs librw_superob.so, which the Windows cpu job d
 tests/test_obs_dealias_region.py  # needs librw_superob.so, which the Windows cpu job does not build (emulated 15 Dec 2026)
 tests/test_obs_fss.py  # needs libobs_score.so, which the Windows cpu job does not build (emulated 15 Dec 2026)
 tests/test_obs_grid_writer.py  # needs librw_superob.so, which the Windows cpu job does not build (emulated 15 Dec 2026)
-tests/test_obs_nowcast_score.py  # needs libobs_score.so, which the Windows cpu job does not build (emulated 15 Dec 2026)
 tests/test_obs_radar_grid_build_multi.py  # needs librw_superob.so, which the Windows cpu job does not build (emulated 15 Dec 2026)
 tests/test_obs_scorecard_cli.py  # needs rw_scorecard and rw_verify, which the Windows cpu job does not build (emulated 15 Dec 2026)
 tests/test_obs_scorecard_native.py  # needs rw_scorecard and rw_verify, which the Windows cpu job does not build (emulated 15 Dec 2026)
@@ -277,3 +276,9 @@ tests/test_wrfout_initial_condition_provenance.py  # needs netcdf-writer and lib
 tests/test_wrfout_surface_identity.py  # needs netcdf-writer and libnetcdf_writer.so, which the Windows cpu job does not build (emulated 15 Dec 2026)
 tests/test_wrfout_theta_metadata.py  # needs netcdf-writer and libnetcdf_writer.so, which the Windows cpu job does not build (emulated 15 Dec 2026)
 tests/test_verify_ensemble.py  # needs rw_verify with its ensemble scorer (rw_verify --ensemble-score, rw-wrfbatch), which the Windows cpu job does not build (11 of its 14 tests fail with no native reachable, 15 Dec 2026)
+tests/test_static_fields_entry_points.py  # loads the static-fields library built from tools/rustwx and reads its exported names
+tests/test_thompson_snow_moment_table.py  # builds a C++ library with $CXX, which the Windows cpu job does not have
+tests/test_ice_snow_start.py  # maps its start through gpuwm_preprocess_cpu, which the Windows cpu job does not build
+tests/test_open_water_start.py  # maps its start through gpuwm_preprocess_cpu, which the Windows cpu job does not build
+tests/test_leaf_water_start.py  # maps its start through gpuwm_preprocess_cpu, which the Windows cpu job does not build
+tests/test_aerosol_source_report.py  # prepares a real start through gpuwm_preprocess_cpu, which the Windows cpu job does not build

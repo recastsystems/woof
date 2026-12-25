@@ -46,7 +46,7 @@ def test_fractional_spacing_keeps_requested_geometry_and_event_times():
     assert exp.run_seconds == 21600.
     assert clock(exp.domains[0]) == 60
     assert "adjusted 225.625 -> 60 s" in text
-    assert wizard.root_time_step_s(35.3,45125.) == Fraction(1805,8)
+    assert wizard.root_time_step_s(45125.) == Fraction(1805,8)
 
 
 @pytest.mark.parametrize("lat,dx,history", [(35.3,12000.,3600.),(35.3,9000.,3600.),
@@ -54,12 +54,12 @@ def test_fractional_spacing_keeps_requested_geometry_and_event_times():
 def test_already_compatible_defaults_keep_the_exact_clock(lat,dx,history):
     text=render(lat=lat,dx=dx,history=history)
     exp=experiment_from_text(text,source="<unchanged default>")
-    assert clock(exp.domains[0]) == wizard.root_time_step_s(lat,dx)
+    assert clock(exp.domains[0]) == wizard.root_time_step_s(dx)
     assert "derived root time step adjusted" not in text
 
 
 def test_nested_event_clock_uses_the_complete_ratio_chain_and_restart():
-    selected=wizard.derived_time_step_s(35.3,45125.,run_seconds=3600.,
+    selected=wizard.derived_time_step_s(45125.,run_seconds=3600.,
         ratios=(3,4),history_interval_s=720.,nest_history_interval_s=7.,
         restart_interval_s=60.)
     assert selected == 3
@@ -74,7 +74,7 @@ def test_nested_event_clock_uses_the_complete_ratio_chain_and_restart():
 
 def test_explicit_authored_incompatible_clock_still_refuses_without_rewriting():
     text=render().replace("time_step = 60", "time_step = 225\ntime_step_fract_num = 5\ntime_step_fract_den = 8")
-    with pytest.raises(ValueError,match="history_interval_s"):
+    with pytest.raises(ValueError,match="run_seconds"):
         experiment_from_text(text,source="<explicit user clock>")
     assert tomllib.loads(text)["domain"][0]["time_step"] == 225
     compatible=render().replace("time_step = 60", "time_step = 30")
@@ -89,6 +89,7 @@ def test_public_wizard_prices_and_emits_the_same_requested_event_clock(tmp_path,
     argv=["domain","--source","gfs","--cycle","2026-09-05T00", "--hours","6",
           "--root-dx","45.125","--history-interval","720",
           "--nest-history-interval","720","--vram-gib",("5" if door=="point" else "16"), "--tiles","off",
+          "--physics-profile","morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1",
           "--out",str(out)]
     if door=="point":
         argv += ["--point","35.3,-97.5"]
@@ -123,7 +124,7 @@ def test_non_decimal_clock_round_trips_when_original_periods_are_bound():
     assert clock(exp.domains[0])==Fraction(180,11)
     assert exp.domains[0].run.radt==12.
     assert exp.domains[0].run.cu_physics==0
-    assert wizard.derived_time_step_s(35.3,12000.,run_seconds=1000.,ratios=(),
+    assert wizard.derived_time_step_s(12000.,run_seconds=1000.,ratios=(),
         history_interval_s=720.,restart_interval_s=60.)==20
 
 
@@ -146,7 +147,7 @@ def test_named_suite_preserves_physics_where_omitted_suite_reconciled_defaults()
 def test_selected_clock_is_the_largest_exact_choice_preserving_active_periods():
     exp=experiment_from_text(render(),source="<closest exact clock>")
     dt=clock(exp.root)
-    limit=wizard.root_time_step_s(35.3,45125.)
+    limit=wizard.root_time_step_s(45125.)
     periods=(Fraction(720),Fraction(300),Fraction(21600))
     assert dt==60 and all((period/dt).denominator==1 for period in periods)
     # Every larger output-compatible clock below the recommendation fails

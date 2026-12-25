@@ -376,9 +376,22 @@ __device__ void wsm6_nislfv(int km, const float *c, const float *den,
             if (zi[k] >= za[km]) break;
             for (int kk = kb; kk < km; ++kk)
                 if (zi[k] <= za[kk + 1]) { kb = kk; break; }
+#ifdef FALL_FINDS_LID
+            // repair, not WRF's (its find_kt stops at za(km)): the top of a layer is looked for up to the lid, as WSM3, WSM5 and
+            // WSM7 do here.  Without it the two layers under the lid are left empty in every step in which anything falls in
+            // the column, and what they held is in no other layer and not on the ground.
+            {
+                int ktf = km + 1;
+                for (int kk = kt; kk <= km; ++kk) {
+                    if (zi[k + 1] <= za[kk]) { ktf = kk; break; }
+                }
+                kt = (kb > ktf - 1) ? kb : ktf - 1;
+            }
+#else
             for (int kk = kt; kk < km; ++kk)
                 if (zi[k + 1] <= za[kk]) { kt = kk; break; }
             kt = kt - 1;
+#endif
             if (kt == kb) {
                 const float tl = (zi[k] - za[kb]) / dza[kb];
                 const float th = (zi[k + 1] - za[kb]) / dza[kb];
@@ -818,7 +831,14 @@ __device__ void wsm6_column_impl(
                 if (qik > 0.0f && ifsat != 1) {
                     pidep = (((4.0f * diameter) * xnik) * (rh2 - 1.0f)) / work1_2;
                     const float supice = satdt - prevp;
+#ifdef WSM_TRACE_ICE_SUBLIMES
+                    // default runs, not WRF's: the size of a trace of ice (1e-36 kg/kg with subnormals flushed) is zero, so
+                    // the rate has no sign and dry air took the growth branch; it used the whole deficit and snow could
+                    // not sublimate that step (tests/test_wsm_trace_ice.py)
+                    if (rh2 < 1.0f) {
+#else
                     if (pidep < 0.0f) {
+#endif
                         pidep = wmax(wmax(pidep, satdt / 2.0f), supice);
                         pidep = wmax(pidep, -qik / dtcld);
                     } else {

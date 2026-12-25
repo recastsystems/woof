@@ -52,8 +52,7 @@ def _state(moist_theta):
 
 @pytest.fixture
 def host_cupy(monkeypatch):
-    # Not importorskip("cupy"): the card rule of conftest.py reads that as a module that needs a device, and every case
-    # of this file, the ones on host arrays too, left the processor suite without a word.
+    # Not importorskip: the card rule in conftest.py reads that as a file that opens a device.
     if importlib.util.find_spec("cupy") is None:
         pytest.skip("cupy is not installed")
     from woof.core import microphysics

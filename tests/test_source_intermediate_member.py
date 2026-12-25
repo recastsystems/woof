@@ -60,3 +60,13 @@ def test_member_identity_seals_the_member_into_the_manifest(tmp_path, seen):
     with pytest.raises(_Stop):
         source_intermediate.main(_args(tmp_path, "--member", "3", "--member-identity", "grib-member"))
     assert seen == [("3", "grib-member")]
+
+
+def test_intermediate_names_carry_no_colon_on_windows(monkeypatch):
+    """'MET:2024-05-21_12' on Windows is an empty 'MET' and an alternate data stream no rename reaches (os error 87)."""
+    from woof import source_intermediate as si
+    if si.os.name != "nt":
+        assert si._met_name("MET", "2024-05-21T12:00:00") == "MET:2024-05-21_12"
+    monkeypatch.setattr(si, "NAME_COLON", "\uf03a")
+    assert si._met_name("MET", "2024-05-21T12:00:00") == "MET\uf03a2024-05-21_12"
+    assert ":" not in si._met_name("MET", "2024-05-21T12:15:00")

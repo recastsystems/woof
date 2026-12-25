@@ -31,7 +31,7 @@ def test_ecmwf_rows_plan_the_same_cycle_gfs_sea_ice_analysis_at_any_start_lead(s
     companions = [plan for plan in plans if plan.role == "surface-input"]
     assert len(companions) == 1
     assert companions[0].url.endswith("/gfs.20261028/00/atmos/gfs.t00z.pgrb2.0p25.f000")
-    assert companions[0].index_select["records"] == [["^(LAND|ICEC)$", "^surface$"]]
+    assert companions[0].index_select["records"] == [["^(LAND|ICEC|ICETK)$", "^surface$"]]
 
 
 def _name(path: str) -> str:

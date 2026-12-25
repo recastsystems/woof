@@ -26,8 +26,8 @@ if platform.libc_ver()[0] == "glibc":
 
 @lru_cache(maxsize=1)
 def _strict_library():
-    from .helpers import path as helper_path
-    path = helper_path("libhex_geometry_math.so")
+    from .geometry_math_build import LIBRARY
+    path = Path(__file__).with_name("libexec") / LIBRARY
     if not path.is_file():
         from .geometry_math_build import cached_geometry_math
         path = cached_geometry_math(Path(__file__).parent)

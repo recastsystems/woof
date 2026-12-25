@@ -2,7 +2,7 @@
 
 The breakage this prevents (2.9.4 cut, 2026-10-22): the battery's measurement
 wheel was built from bridges compiled on an Ubuntu glibc 2.43 host and still
-tagged ``manylinux_2_28_x86_64``, because ``setup.py`` took the tag from
+tagged ``manylinux_2_28_x86_64``, because its ``setup.py`` took the tag from
 ``PLATFORM_TAGS`` alone.  pip installed it on the woof hex CI runner (Ubuntu
 24.04, glibc 2.39) and 398 tests failed with ``version `GLIBC_2.43' not
 found`` (rw_mpas_hostprep, rw_mpas_static, rw_wrfbatch).  Bridges built in the
@@ -59,7 +59,7 @@ def _elf(path: Path, *versions: str) -> None:
 
 
 def _probe(staged: Path) -> dict:
-    setup_py = _ROOT / "setup.py"
+    setup_py = _ROOT / "recast-woof-rda" / "setup.py"
     if not setup_py.exists():
         pytest.skip("setup.py is not present outside a source tree")
     completed = subprocess.run([sys.executable, "-c", _PROBE, str(setup_py), str(staged)],

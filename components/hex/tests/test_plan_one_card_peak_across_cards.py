@@ -128,4 +128,4 @@ def test_every_plan_memory_row_names_the_runs_it_rests_on():
             peaks.add((suite, solo["peak_less_card_fixed_mib"]))
     assert len(peaks) == 2                     # one run peak per suite, whatever the card class
     lines = mesh_ask.price_lines(_step, _runs, memory)
-    assert any("1 card rests on this card's fixed term" in line for line in lines)
+    assert any(line.startswith("    1 card rests on a run peak of ") and "this card's fixed" in line for line in lines)

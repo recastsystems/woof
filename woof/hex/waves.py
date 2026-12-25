@@ -776,8 +776,8 @@ class HexWaveService:
              self.backend.wet_to_full, *geometry, np.int32(self.backend.ncell), np.int32(nf), np.int32(nd)))
         # The scalar forcing buffers use the same area operator. Geometry and
         # wet mask stay those of the newly prepared member.
-        from cupyx.scipy.sparse import csr_matrix
-        operator = csr_matrix((overlap, col, ptr), shape=matrix.shape)
+        from woof.hex.csr_product import csr_product
+        operator = csr_product(cp, matrix)
         old_wet = cp.asarray(state["wet_to_full"], dtype=cp.int32)
         new_wet = self.backend.wet_to_full
 

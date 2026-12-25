@@ -42,6 +42,10 @@
 
 #define OSAS_FLAG_WRF_QL_BACKOUT 1
 #define OSAS_FLAG_STAGES 2
+// CLOSED BUDGET (gpuwm/core/sas_budget.py): ArWen's, not WRF's. The layer that gets the detrained ice is warmed by the heat
+// of freezing it, and where the microphysics carries no ice the water stays liquid. The plumes themselves close as WRF has them.
+#define OSAS_FLAG_CLOSED 16
+#define OSAS_FLAG_CLOSED_NO_ICE 32
 
 // ---- gfuncphys table layout (one binary64 buffer) --------------------------
 #define OSAS_NXPVS 7501
@@ -1287,7 +1291,9 @@ __device__ void osas_deep(int km, R8 delt, R8 ps, const OsasColumn& col, R8 rcs,
                     ql1_before = ql1(k);
                     ql2_before = ql2(k);
                     const R8 tem = dellal * xmb * dt2;
-                    const R8 tem1 = uw_max(R8(0.0), uw_min(R8(1.0), (tcr - t1(k)) * tcrf));
+                    R8 tem1 = uw_max(R8(0.0), uw_min(R8(1.0), (tcr - t1(k)) * tcrf));
+                    if (flags & OSAS_FLAG_CLOSED_NO_ICE) tem1 = R8(0.0);
+                    if (flags & OSAS_FLAG_CLOSED) t1(k) = t1(k) + c.hfus / cp * (tem * tem1);
                     if (ql2(k) > OSAS_F(-999.0)) {
                         ql1(k) = ql1(k) + tem * tem1;
                         ql2(k) = ql2(k) + tem * (R8(1.0) - tem1);

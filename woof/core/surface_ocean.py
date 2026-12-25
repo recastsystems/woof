@@ -95,10 +95,18 @@ def launch_ocean_step(fields, *, dt, gamma, relaxation_time, constants_override=
     if constants_override is not None:
         c.update(constants_override)
     coupled = "ice_ocean_heat" in fields
-    get_kernel("oml", "oml_step")(((n+127)//128,), (128,),
+    from woof.ocean.mixed_layer import carry_fields, slab_kernel
+    carry = carry_fields(1)
+    for name in carry:
+        # initialize_ocean makes them.  An ocean state put together without
+        # them has zero there, as a checkpoint without them (io/restart.py).
+        if name not in fields:
+            import cupy as cp
+            fields[name] = cp.zeros_like(fields["tml"])
+    (slab_kernel() if carry else get_kernel("oml", "oml_step"))(((n+127)//128,), (128,),
         tuple(fields[name] for name in (*STATE_FIELDS, "tsk", *FORCING_FIELDS)) +
         (fields.get("ice_ocean_heat", fields["tsk"]),
-         _ice_owned(fields) if coupled else fields["xland"], np.int32(coupled)) +
+         _ice_owned(fields) if coupled else fields["xland"], *(fields[name] for name in carry), np.int32(coupled)) +
         tuple(np.float32(v) for v in (dt, gamma, relaxation_time, c["rhowater"], c["cwater"], c["stbolt"], constants.G)) + (np.int32(n),))
     update_ocean_diagnostics(fields)
 
@@ -165,5 +173,8 @@ def initialize_ocean(fields, cfg, initial=None, *, start=True, continuing=False,
         fields[name] = cp.full(shape, value, dtype=cp.float32) if a.ndim == 0 else cp.ascontiguousarray(a)
     if start and cfg.oml_hml0 <= 0 and bool(cp.any(~cp.isfinite(fields["h0ml"]) | (fields["h0ml"] < 0))):
         raise ValueError("H0ML must be finite and nonnegative: invalid input would leave mixed-layer depth uninitialised")
+    from woof.ocean.mixed_layer import carry_fields
+    for name in carry_fields(1):
+        fields[name] = cp.zeros(shape, dtype=cp.float32)
     launch_ocean_init(fields, cfg.oml_hml0, start=start)
     update_ocean_diagnostics(fields)

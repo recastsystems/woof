@@ -149,3 +149,34 @@ def iter_toml_statements(text: str):
         pending = []
     if pending:
         raise ValueError("Cannot identify a complete validated TOML statement")
+
+
+def why_unreadable(path) -> str | None:
+    """Why the file at ``path`` is no TOML document, with its line; ``None`` when it is one.
+
+    The parser alone says "Cannot overwrite a value (at line 62, column 20)": no file and no key, which is what
+    everybody met who added a setting to a table that already had it."""
+    try:
+        with open(path, encoding="utf-8-sig") as stream:
+            text = stream.read()
+        tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        found = re.search(r"at line (\d+)", str(error))
+        if found is None:
+            return f"{path} is not a TOML file: {error}"
+        number = int(found.group(1))
+        lines = text.splitlines()
+        line = lines[number - 1].strip() if number <= len(lines) else ""
+        key = line.split("=")[0].strip()
+        if "overwrite a value" in str(error) and key:
+            for earlier in range(number - 2, -1, -1):
+                before = lines[earlier].strip()
+                if before.startswith("["):
+                    break
+                if before.split("=")[0].strip() == key:
+                    return (f"{path}: {key} stands twice in one table, in line {earlier + 1} ({before}) and in line "
+                            f"{number} ({line}). Keep one of the two lines.")
+        return f"{path} is not a TOML file: {error}: {line}"
+    except (OSError, UnicodeDecodeError):
+        return None
+    return None

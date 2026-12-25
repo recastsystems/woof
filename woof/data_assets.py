@@ -2,8 +2,10 @@
 
 Two directories of that tree do not ship inside the ``woof`` wheel any
 more.  They ship in the ``recast-woof-data`` distribution, which ``woof``
-declares as a hard dependency at its own exact version, and this module is
-the only place that knows which is which.
+declares as a hard dependency at one exact version, and this module is
+the only place that knows which is which.  The data keeps its version for as
+long as its files stay the same: a ``woof`` release whose tables did not
+change pins the ``recast-woof-data`` that is already published.
 
 Why
 ---
@@ -51,8 +53,8 @@ Both name a concrete breakage and both end in the command that fixes it:
   impossible (it is a hard dependency), so the case this catches is an
   install someone edited: ``pip uninstall recast-woof-data``, a partially
   restored venv, a vendored tree copied without it.
-* version skew -- the two distributions are cut from one commit and
-  pinned ``==``, so a mismatch means a hand-installed sibling.  The tables
+* version skew -- ``woof`` pins its data ``==``, so a mismatch means a
+  hand-installed sibling.  The tables
   are versioned data: reading 2.4.1's RRTMGP k-distribution under 2.5.0's
   radiation code is a silently different numerical setup, not a missing
   file, and that is exactly the class of error a certification capsule
@@ -61,6 +63,7 @@ Both name a concrete breakage and both end in the command that fixes it:
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 #: PyPI name of the companion distribution, spelled once.
@@ -137,15 +140,41 @@ def _public_version(version: str) -> str:
         return version.partition("+")[0]
 
 
-def _required_companion_version() -> str:
-    """The PUBLIC version the installed ``woof`` was built against.
+def _pinned_version(distribution: str, requires=None) -> str | None:
+    """The version ``woof``'s own metadata pins ``distribution`` at, or None.
 
-    Read from distribution metadata rather than restated, because the two
-    are cut from one commit at one version and ``woof`` pins
-    ``recast-woof-data==`` that exact string.
+    ``requires`` is the list of ``Requires-Dist`` lines, the running
+    ``woof``'s own by default.  None when it carries no ``==`` line for the
+    name, which is a ``woof`` older than the companion.
+    """
 
-    PUBLIC, because the companion is cut per public release and only
-    ever published under one.  A PEP 440 local label (``2.6.1+<label>``)
+    if requires is None:
+        from woof import version_distribution
+
+        owner = version_distribution()
+        try:
+            requires = (owner.requires if owner is not None else None) or []
+        except Exception:                               # noqa: BLE001
+            requires = []
+    name = re.escape(distribution).replace(r"\-", "[-_.]")
+    pattern = re.compile(rf"\s*{name}\s*\(?\s*==\s*([^\s;,)]+)", re.I)
+    for line in requires:
+        match = pattern.match(line)
+        if match:
+            return match.group(1)
+    return None
+
+
+def _required_version(distribution: str) -> str:
+    """The PUBLIC version of ``distribution`` this ``woof`` needs.
+
+    The exact pin in ``woof``'s own distribution metadata, which is what pip
+    installs by.  The data keeps its version while its files stay the same
+    (3.0.20 on), so ``woof``'s own version does not answer this question;
+    it is the answer only where the metadata carries no pin.
+
+    PUBLIC, because a companion is only ever published under a public
+    version.  A PEP 440 local label (``2.6.1+<label>``)
     marks a private rebuild of that SAME release: it reads the same
     tables, and no companion wearing that label exists to install.
     Comparing the full string refused the correct companion from every
@@ -161,7 +190,13 @@ def _required_companion_version() -> str:
 
     if __version__ == _UNKNOWN_VERSION:
         return __version__
-    return _public_version(__version__)
+    return _public_version(_pinned_version(distribution) or __version__)
+
+
+def _required_companion_version() -> str:
+    """The PUBLIC ``recast-woof-data`` version the installed ``woof`` pins."""
+
+    return _required_version(COMPANION_DISTRIBUTION)
 
 
 def companion_install_command() -> str:
@@ -343,7 +378,7 @@ _VERSION_CHECKED = False
 
 
 def _check_version() -> None:
-    """Refuse a companion whose version is not this ``woof``'s."""
+    """Refuse a companion that is not the version this ``woof`` pins."""
 
     from importlib.metadata import PackageNotFoundError, version
 
@@ -363,7 +398,7 @@ def _check_version() -> None:
         # Same reasoning as above -- nothing to compare.
         return
     # Both sides stripped to their public version: the comparison asks
-    # "were these two cut from the same release", and a local label on
+    # "is this the data woof pins", and a local label on
     # either half does not change that answer.
     if _public_version(found) == required:
         _VERSION_CHECKED = True
@@ -372,11 +407,12 @@ def _check_version() -> None:
     raise ImportError(
         f"woof REFUSES to read packaged reference data from a "
         f"mismatched companion: woof {installed} requires "
-        f"{COMPANION_DISTRIBUTION} {required}, found {found}.  The two "
-        f"are cut from one commit and pinned `==`, so this install was "
+        f"{COMPANION_DISTRIBUTION} {required}, found {found}.  The pin "
+        f"is exact (`==`), so this install was "
         f"edited.  The tables are versioned data, not interchangeable "
-        f"files: running {required}'s radiation and microphysics against "
-        f"{found}'s k-distribution and lookup tables is a different "
+        f"files: running woof {installed}'s radiation and microphysics "
+        f"against {COMPANION_DISTRIBUTION} {found}'s k-distribution and "
+        f"lookup tables is a different "
         f"numerical setup that produces numbers instead of an error, and "
         f"no certification capsule can see it.  Fix it:\n"
         f"    {companion_install_command()}")
@@ -540,6 +576,14 @@ def companion_reinstall_command() -> str:
 # member of each at run time: ``ruc/oracle`` (``tbq.csv``, the RUC
 # saturation table, ``woof.core.ruc._load_ruc_saturation_table``) and
 # ``urban/oracle`` (``ucm480/schema.json``, ``woof.core.urban_ucm``).
+#
+# 3.0.20: the nine largest trees are back in the woof wheel (gbmpbl, gfs_pbl,
+# keps/oracle, keps/wrf471, mrf, mynn, pxlsm, and the prebuilt images of the
+# opt-in MYNN 4.7.1 and 4.8.0 routes; 22.5 MB compressed).  The compiled
+# bridges left that wheel for recast-woof-rda, so it has the room (57,983,178
+# bytes without them), and with the first-run kernel packs of both CuPy 14.3
+# compilers beside them the gpuwm-kernels wheel measured 121,747,198 bytes
+# against the 104,857,600-byte per-file limit.
 
 #: PyPI name and import name of the companion that carries them.
 VERIFY_ORACLE_DISTRIBUTION = "gpuwm-kernels"
@@ -553,34 +597,14 @@ VERIFY_ORACLE_SUBDIR = "verify_oracles"
 #: gpuwm-kernels/setup.py by tests/test_package_data_coverage.py.
 VERIFY_ORACLE_TREES: tuple[str, ...] = (
     "fogdes/oracle",
-    "gbmpbl/oracle",
     "gecros/oracle",
-    "gfs_pbl/oracle",
-    "keps/oracle",
-    # 3.0.8: the k-epsilon PBL's native WRF 4.7.1 captures (tools/keps_wrf471_oracle,
-    # tests/test_keps_wrf471_parity.py); nothing on a forecast path reads them.
-    # 2,430,964 compressed bytes: the woof manylinux wheel measured 100,242,130
-    # bytes with them, over the 100,000,000-byte per-file limit.
-    "keps/wrf471",
     "lake/oracle",
-    "mrf/oracle",
-    "mynn/oracle",
-    # 3.0.0: not oracles.  The prebuilt cubins of the opt-in MYNN 4.7.1 and
-    # 4.8.0 routes (woof.core.mynn471_gpu / mynn480_gpu), which those routes
-    # read through verify_oracle_path.  The 4.8.0 set (two cards, nz 49 and
-    # 50, fast and strict) is 8,605,899 compressed bytes: with it the woof
-    # manylinux wheel measured 108,670,498 bytes against the 100,000,000-byte
-    # per-file limit, and the cut's wheels stage refused it.  Without the
-    # 4.8.0 set alone it would still be 100,064,599.
-    "mynn471/images",
-    "mynn480/images",
     "noah/oracle",
     "noah/seaice_oracle",
     "noah/ua_oracle",
     "nssl2/driver-oracle",
     "nssl2/fused-gs-oracle",
     "nssl2/oracle",
-    "pxlsm/oracle",
     "pxsfclay/oracle",
     "ruc/oracle_fork",
     "ruc/spp_oracle",
@@ -607,8 +631,9 @@ def _running_from_checkout() -> bool:
 def verify_oracle_path(relative: str | Path) -> Path:
     """Where a verification-oracle path's bytes live.  Never raises.
 
-    A checkout answers out of its own ``woof/data``; an install answers out
-    of the ``gpuwm-kernels`` companion.  With the companion absent the
+    A checkout answers out of its own ``woof/data``, and so does an install
+    for a tree that ships in this wheel; for ``VERIFY_ORACLE_TREES`` an install
+    answers out of the ``gpuwm-kernels`` companion.  With the companion absent the
     in-package spelling comes back, which does not exist on an install;
     :func:`require_verify_oracle` turns that into a plain refusal.  Module
     constants use this form so importing a verifier never fails.
@@ -616,7 +641,7 @@ def verify_oracle_path(relative: str | Path) -> Path:
 
     posix = str(relative).replace("\\", "/").strip("/")
     local = _PACKAGE_DATA_ROOT.joinpath(*posix.split("/"))
-    if _running_from_checkout():
+    if _running_from_checkout() or not _is_verify_oracle(posix):
         return local
     import importlib.resources as resources
 
@@ -630,7 +655,7 @@ def verify_oracle_path(relative: str | Path) -> Path:
 def verify_oracle_install_command() -> str:
     """The pip line that restores the companion carrying the oracles."""
 
-    required = _required_companion_version()
+    required = _required_version(VERIFY_ORACLE_DISTRIBUTION)
     if required == _UNKNOWN_VERSION:
         return f"pip install --force-reinstall {VERIFY_ORACLE_DISTRIBUTION}"
     return (f"pip install --force-reinstall "
@@ -643,6 +668,16 @@ def require_verify_oracle(path: str | Path) -> Path:
     path = Path(path)
     if path.exists():
         return path
+    if path.is_relative_to(_PACKAGE_DATA_ROOT) and not _is_verify_oracle(
+            path.relative_to(_PACKAGE_DATA_ROOT).as_posix()):
+        from woof import __version__
+
+        pin = "" if __version__ == _UNKNOWN_VERSION else f"=={__version__}"
+        raise CompanionDataMissing(
+            f"woof cannot find its verification data: {path} is absent.  It "
+            f"ships in the woof package itself, so this install lost files.  "
+            f"Forecasts are not affected.  Fix it:\n"
+            f"    pip install --force-reinstall --no-deps recast-woof{pin}")
     raise CompanionDataMissing(
         f"woof cannot find its verification data: {path} is absent.  The "
         f"native-WRF reference captures that `woof verify` and the parity "

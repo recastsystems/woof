@@ -6,6 +6,7 @@ from pathlib import Path
 import calendar
 import hashlib
 import importlib.util
+import sys
 import time
 import numpy as np
 
@@ -17,6 +18,12 @@ def engine_kernel_root():
         raise RuntimeError('physics_batch needs the woof engine (its woof/core/kernels float maths headers); '
                            'install woof or pass engine_root=')
     return Path(list(spec.submodule_search_locations)[0]).parent
+
+
+#: The repairs of the start (woof.hex.start_corrections) these kernels hold, and what makes a source one with few levels
+#: near the ground (rw_mpas::source_air): at most this many at or below 700 hPa.
+CORRECTIONS=('level_updraught','lake_ice_share')
+LOW_AIR,MOST_LEVELS=np.float32(70000.),7
 
 
 def load_geometry(static, capsule):
@@ -71,7 +78,15 @@ def monthly_weights(date):
 def physics_batch(kernels, fg, mesh, *, start_time, engine_root=None,
                   extrap_airtemp='lapse-rate', use_spechumd=False,
                   virtual_factor='reproduce-fortran', deep_soil_moisture='reproduce-fortran',
-                  theta_adv_order=3, coef_3rd_order=.25, frac_seaice=True, tsk_seaice_threshold=100.):
+                  theta_adv_order=3, coef_3rd_order=.25, frac_seaice=True, tsk_seaice_threshold=100.,
+                  corrections=None):
+    """``corrections``: the names of :mod:`woof.hex.start_corrections` to take, as ``rw_mpas_init --corrections`` has them
+    (None: what a plain start takes). The three of the air column are the host program's alone: a batch from a source with
+    few levels near the ground (AIFS, IFS, ICON) is made without them, and the receipt and stderr say so."""
+    from .. import start_corrections
+    asked=start_corrections.wanted() if corrections is None else list(corrections)
+    asked=[name for name in asked if name!='ice_number']  # the card start writes no cloud
+    applied=[name for name in asked if name in CORRECTIONS]
     if virtual_factor not in ('reproduce-fortran','consistent'):
         raise ValueError(f'unknown virtual_factor: {virtual_factor}')
     if deep_soil_moisture not in ('reproduce-fortran','corrected'):
@@ -97,6 +112,13 @@ def physics_batch(kernels, fg, mesh, *, start_time, engine_root=None,
     vertical={name:cp.empty(shape,dtype='f4') for name in ('t','rh','sh','p')}
     vertical['psfc']=cp.empty((nb,nc),dtype='f4')
     isobaric=cp.all(fg['p'][:,:,:nf]==0,axis=(1,2)).astype('i4')
+    low=int(np.count_nonzero((fg['vert_level']>=LOW_AIR)&(fg['vert_level']<np.float32(200000.))))
+    if low>MOST_LEVELS or not bool(cp.any(isobaric)):
+        asked=applied  # levels enough near the ground: the others change nothing
+    elif len(asked)>len(applied):
+        print('WARNING woof.hex.init_gpu: the source has few levels near the ground, and these repairs of its air run in '
+              '`woof hex init` only: '+'; '.join(f'{name} ({start_corrections.CORRECTIONS[name].without})'
+              for name in asked if name not in applied),file=sys.stderr,flush=True)
     levels=cp.asarray(fg['vert_level']);sfc=int(np.flatnonzero(fg['vert_level']==np.float32(200100.))[0])
     launch('vertical_cells',nb*nc,[fg[n] for n in ('t','rh','sh','p','z','psfc','soilz')]+
            [levels,device['zgrid'],isobaric,I(nc),I(nb),I(stride),I(nf),I(nz),
@@ -112,7 +134,7 @@ def physics_batch(kernels, fg, mesh, *, start_time, engine_root=None,
         computed[name]=cp.empty((nb,nc),dtype='f4')
     iterations=cp.empty(shape,dtype='i4')
     use_sh=(cp.any(vertical['sh']!=0,axis=(1,2)) & use_spechumd).astype('i4')
-    late=F(1.61 if virtual_factor=='reproduce-fortran' else F(461.6)/F(287.0)-F(1))
+    late=F(1.61 if virtual_factor=='reproduce-fortran' else F(461.6)/F(287.0))
     launch('dynamics_cells',nb*nc,[vertical[n] for n in ('t','p','rh','sh')]+
            [device[n] for n in ('zgrid','zz','fzm','fzp','dzu')]+
            [F(mesh['rdzw'][0]),use_sh,I(nc),I(nb),I(nz),late]+
@@ -120,7 +142,8 @@ def physics_batch(kernels, fg, mesh, *, start_time, engine_root=None,
     computed['w']=cp.empty((nb,nc,nz+1),dtype='f4')
     launch('w_cells',nb*nc*(nz+1),[computed['u'],computed['rho_zz']]+
            [device[n] for n in ('zz','fzm','fzp','zb','zb3','cellsOnEdge','nEdgesOnCell','edgesOnCell')]+
-           [I(nc),I(ne),I(nb),I(nz),I(mesh['edgesOnCell'].shape[-1]),I(theta_adv_order),F(coef_3rd_order),computed['w']])
+           [I(nc),I(ne),I(nb),I(nz),I(mesh['edgesOnCell'].shape[-1]),I(theta_adv_order),F(coef_3rd_order),
+            I('level_updraught' in applied),computed['w']])
     for name in ('skintemp','tmn','xice','seaice','snow','snowc','snowh','xland','sfc_albbck','vegfra','snoalb','shdmin','shdmax','q2'):
         computed[name]=cp.empty((nb,nc),dtype='f4')
     for name in ('tslb','smois','sh2o','dzs','zs'):
@@ -131,7 +154,8 @@ def physics_batch(kernels, fg, mesh, *, start_time, engine_root=None,
     launch('soil_cells',nb*nc,[device[n] for n in ('landmask','ter','soiltemp','albedo12m','greenfrac','snoalb','ivgtyp','isltyp')]+
            [I(mesh['isice_lu'])]+[fg[n] for n in ('soilz','skintemp','snow','xice','st','sm')]+
            [cp.asarray(fg['dzs_cm']),computed['t2m'],computed['rh2'],vertical['psfc'],I(nc),I(nb),I(ns),
-            I(deep_soil_moisture=='corrected'),I(frac_seaice),F(tsk_seaice_threshold),*monthly_weights(start_time)]+
+            I(deep_soil_moisture=='corrected'),I(frac_seaice),F(tsk_seaice_threshold),
+            I('lake_ice_share' in applied),*monthly_weights(start_time)]+
            [computed[n] for n in ('skintemp','tmn','tslb','smois','sh2o','xice','seaice','snow','snowc','snowh',
                                 'xland','sfc_albbck','vegfra','snoalb','ivgtyp','isltyp','shdmin','shdmax','dzs','zs','q2')]+
            [soil_errors,counts])
@@ -144,4 +168,5 @@ def physics_batch(kernels, fg, mesh, *, start_time, engine_root=None,
     cp.cuda.get_current_stream().synchronize()
     return computed,vertical,dict(seconds=time.monotonic()-started,math_headers=hashes,
                                   relhum_negative_zeroed=relhum_negative_zeroed,
+                                  start_corrections=start_corrections.record(asked,applied),
                                   soil_counts=counts.get().tolist(),hydrostatic_max=int(cp.max(iterations).get()))

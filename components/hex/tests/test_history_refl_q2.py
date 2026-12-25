@@ -212,3 +212,13 @@ def test_producer_dewpoint_matches_the_engine_formula() -> None:
     cold = producer.dewpoint_k(np.array([-1.0e-6]), np.array([100000.0]))
     assert np.isfinite(cold[0])
     assert cold[0] < 200.0
+
+
+def test_producer_dewpoint_is_never_above_the_temperature() -> None:
+    producer = _load_producer()
+    t2 = np.array([253.15, 303.15])
+    q2, psfc = np.array([0.00125, 0.010]), np.array([97000.0, 97000.0])
+    free = producer.dewpoint_k(q2, psfc)
+    held = producer.dewpoint_k(q2, psfc, t2)
+    assert free[0] > t2[0] + 3.0
+    np.testing.assert_array_equal(held, np.array([t2[0], free[1]]))

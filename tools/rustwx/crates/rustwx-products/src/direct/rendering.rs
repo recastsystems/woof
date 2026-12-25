@@ -6,7 +6,7 @@ use rustwx_core::{
 };
 use rustwx_models::{PlotRecipe, RenderStyle};
 use rustwx_render::{
-    Color, ColorScale, ContourLayer, DiscreteColorScale, ExtendMode, LegendMode, LevelDensity,
+    Color, ColorScale, ContourLayer, DiscreteColorScale, EmptyNote, ExtendMode, LegendMode, LevelDensity,
     MapRenderRequest, ProductVisualMode, ProjectedContourLineStyle, ProjectedDomain, ProjectedMap,
     RasterSampleMode, WindBarbLayer, WindStreamlineLayer, build_projected_contour_geometry_profile,
     densify_discrete_scale,
@@ -53,26 +53,32 @@ pub(crate) fn direct_recipe_render_controls(
         // One listed colour per band (`crate::qpf::qpf_inches_scale`).
         (Some(crate::qpf::qpf_legend_mode()), None)
     } else if matches!(recipe.style, RenderStyle::WeatherVisibility) {
-        (Some(LegendMode::Thresholds), Some(200.0))
+        (Some(LegendMode::Thresholds), None)
     } else if matches!(recipe.style, RenderStyle::WeatherHail) {
         // Every hail step labelled: the inch steps (25.4, 38.1, 50.8, 76.2 ...) must be read off the bar.
         (Some(LegendMode::Thresholds), None)
-    } else if matches!(recipe.style, RenderStyle::AirQualityPm25 | RenderStyle::AirQualityOzone | RenderStyle::WeatherSnowfall | RenderStyle::WeatherIceLiquid | RenderStyle::WeatherSnowDepthChange)
+    } else if matches!(recipe.style, RenderStyle::AirQualityPm25 | RenderStyle::AirQualityOzone | RenderStyle::WeatherSnowfall | RenderStyle::WeatherIceLiquid | RenderStyle::WeatherSnowDepth | RenderStyle::WeatherSnowDepthChange)
         || matches!(filled_selector.field, CanonicalField::SnowfallLiquidEquivalent | CanonicalField::SnowLiquidAccumulation | CanonicalField::RainAccumulation)
     {
         // Amounts read by class: each class one flat colour, the bar labelled at the class breaks (a blended fill
         // under a linear bar read one class high against its flat swatches).
+        (Some(LegendMode::Thresholds), None)
+    } else if matches!(recipe.style, RenderStyle::WeatherPrecipitableWater) {
+        // One box per band (render-anywhere item 26): on a bar linear in value the bands under a quarter inch (5 mm),
+        // the whole range of an Arctic map, took one twelfth of the bar and could not be read off it.
         (Some(LegendMode::Thresholds), None)
     } else if matches!(recipe.style, RenderStyle::WeatherHaines) {
         (Some(LegendMode::Categories), None)
     } else if matches!(recipe.style, RenderStyle::WeatherLightningThreat | RenderStyle::WeatherFlashRate) {
         (Some(LegendMode::Thresholds), None)
     } else if matches!(recipe.style, RenderStyle::WeatherDewpoint) {
+        let metric = crate::plot_design::active_unit_system()
+            == crate::plot_design::UnitSystem::Metric;
         let tick = matches!(
             filled_selector.vertical,
             VerticalSelector::HeightAboveGroundMeters(2)
         )
-        .then_some(10.0);
+        .then_some(if metric { 5.0 } else { 10.0 });
         (Some(LegendMode::Stepped), tick)
     } else if matches!(recipe.style, RenderStyle::WeatherRh)
         && matches!(
@@ -86,41 +92,39 @@ pub(crate) fn direct_recipe_render_controls(
     }
 }
 
-/// The physical reason a recipe's map can hold nothing to draw, written on
-/// the map when it does (`rustwx_render::empty_map_note`); `None` leaves
-/// the renderer's generic note.
-pub(crate) fn empty_note_for_recipe(recipe: &PlotRecipe, selector: FieldSelector) -> Option<String> {
+/// The physical reason a recipe's map can hold nothing to draw, and when it is true (`rustwx_render::EmptyNote`);
+/// `None` lets the values and the scale speak.
+pub(crate) fn empty_note_for_recipe(recipe: &PlotRecipe, selector: FieldSelector) -> Option<EmptyNote> {
+    let missing = |text: &str| Some(EmptyNote::Missing(text.into()));
+    let zero = |text: &str| Some(EmptyNote::Zero(text.into()));
     if let VerticalSelector::IsothermCelsius(celsius) = selector.vertical {
         // The model top is always colder than any isotherm drawn here, so a
-        // missing level at or below 0 C means the whole column is colder.
-        return Some(if celsius <= 0 {
-            format!("No {celsius} C level: the whole column is colder than {celsius} C")
-        } else {
-            format!("No {celsius} C level in the column")
-        });
+        // missing level means the whole column is colder.
+        return Some(EmptyNote::Missing(format!("No {celsius} C level: the air is colder than {celsius} C at every height")));
+    }
+    // A spread of zero is agreement, not dry weather.
+    if recipe.slug.ends_with("_stddev") {
+        return zero("No spread: every member has the same value");
     }
     match selector.field {
-        CanonicalField::HainesLow => {
-            return Some("Haines low undefined: 950 hPa is below ground here".into());
-        }
-        CanonicalField::HainesMid => {
-            return Some("Haines mid undefined: 850 hPa is below ground here".into());
-        }
-        CanonicalField::HainesHigh => {
-            return Some("Haines high undefined: 700 hPa is below ground here".into());
-        }
-        CanonicalField::SnowfallLiquidEquivalent | CanonicalField::SnowLiquidAccumulation => {
-            return Some("No snowfall accumulated in this window".into());
-        }
-        CanonicalField::IcePelletsAccumulation => return Some("No sleet since the start".into()),
-        CanonicalField::FreezingRainAccumulation => return Some("No freezing rain since the start".into()),
-        CanonicalField::RainAccumulation => return Some("No rain (above freezing) since the start".into()),
+        CanonicalField::HainesLow => return missing("No low-elevation Haines Index: 950 hPa is below ground here"),
+        CanonicalField::HainesMid => return missing("No middle-elevation Haines Index: 850 hPa is below ground here"),
+        CanonicalField::HainesHigh => return missing("No high-elevation Haines Index: 700 hPa is below ground here"),
+        CanonicalField::SnowfallLiquidEquivalent => return zero("No snowfall in this period"),
+        CanonicalField::SnowLiquidAccumulation => return zero("No snow since the start"),
+        CanonicalField::SnowDepth => return zero("No snow on the ground"),
+        CanonicalField::IcePelletsAccumulation => return zero("No sleet since the start"),
+        CanonicalField::FreezingRainAccumulation => return zero("No freezing rain since the start"),
+        CanonicalField::RainAccumulation => return zero("No rain (above freezing) since the start"),
+        CanonicalField::CategoricalRain => return zero("No rain here at this time"),
+        CanonicalField::CategoricalFreezingRain => return zero("No freezing rain here at this time"),
+        CanonicalField::CategoricalIcePellets => return zero("No sleet here at this time"),
+        CanonicalField::CategoricalSnow => return zero("No snow falling here at this time"),
         _ => {}
     }
     match recipe.style {
-        RenderStyle::WeatherSnowfall => Some("No snowfall accumulated in this window".into()),
-        RenderStyle::WeatherQpf => Some("No precipitation accumulated in this window".into()),
-        RenderStyle::WeatherCategorical => Some("Not diagnosed anywhere at this time".into()),
+        RenderStyle::WeatherSnowfall => zero("No snowfall in this period"),
+        RenderStyle::WeatherQpf => zero(crate::qpf::NO_PRECIPITATION_NOTE),
         _ => None,
     }
 }
@@ -157,8 +161,22 @@ pub(super) fn build_render_request(
     native_fill_level_multiplier: usize,
 ) -> Result<(MapRenderRequest, DirectRequestBuildTiming), Box<dyn std::error::Error>> {
     let mut timing = DirectRequestBuildTiming::default();
+    // Units by place (render-anywhere item 11): the fill conversion and its
+    // ladder below both read this map's unit system.
+    let _units = crate::plot_design::enter_unit_system(
+        crate::plot_design::UnitSystem::for_bounds(bounds),
+    );
     let field_prepare_start = Instant::now();
-    let (filled_field, companion_fill) = render_filled_field_marked(recipe, filled, extracted)?;
+    let (mut filled_field, companion_fill) = render_filled_field_marked(recipe, filled, extracted)?;
+    // Vorticity on a map that holds both hemispheres: one sign convention, cyclonic positive, so a storm south of the
+    // equator takes the colours of one north of it. THE BREAKAGE THIS PREVENTS: the whole globe was drawn on the
+    // northern scale as stored, so every southern storm, negative there, lay in the scale's grey end while northern
+    // ones ran orange to purple. A view wholly in one hemisphere keeps the stored sign on that hemisphere's scale.
+    let cyclonic = draws_cyclonic_positive(
+        recipe, filled.selector, bounds, crate::plot_design::styles_fixed_for_the_run());
+    if cyclonic {
+        cyclonic_signed(&mut filled_field.values, &filled.grid.lat_deg);
+    }
     timing.field_prepare_ms = field_prepare_start.elapsed().as_millis();
     let overlay_only = should_render_overlay_only(filled.selector, recipe.contours.is_some());
     let visual_mode = visual_mode_for_direct_recipe(recipe, filled.selector, overlay_only);
@@ -204,7 +222,7 @@ pub(super) fn build_render_request(
                 recipe,
                 filled.selector,
                 &filled_field.values,
-                if fixed { Hemisphere::Northern } else { Hemisphere::for_bounds(bounds) },
+                if fixed || cyclonic { Hemisphere::Northern } else { Hemisphere::for_bounds(bounds) },
                 grid_km,
                 !fixed,
                 Some((crate::plot_design::ScaleHold::for_the_run(), hold_key.as_str())),
@@ -266,6 +284,9 @@ pub(super) fn build_render_request(
     request.projected_polygons = projected.polygons;
     request.projected_place_labels.extend(projected.labels);
     request.inverse_raster_projection = projected.inverse_raster_projection;
+    if cyclonic {
+        add_map_note(&mut request, "cyclonic positive in both hemispheres");
+    }
     let contour_prepare_start = Instant::now();
     if overlay_only {
         request
@@ -644,6 +665,30 @@ pub(super) fn carry_own_field(
     }
 }
 
+/// Say something about the whole map in its header, after any note it already has.
+pub(crate) fn add_map_note(request: &mut MapRenderRequest, note: &str) {
+    request.subtitle_center = Some(match request.subtitle_center.take() {
+        Some(existing) if !existing.is_empty() => format!("{existing}; {note}"),
+        _ => note.to_string(),
+    });
+}
+
+/// Whether a map's vorticity is drawn cyclonic positive on both sides of the equator: it is stored positive
+/// counter-clockwise, and the map (`bounds`: west, east, south, north) holds both hemispheres or shares one scale with
+/// every view of its run (`fixed`). The rows whose fill is already cyclonic positive
+/// (`plot_design::SmoothFill::CyclonicSigned`) are left as they are.
+pub(super) fn draws_cyclonic_positive(
+    recipe: &PlotRecipe,
+    selector: FieldSelector,
+    bounds: (f64, f64, f64, f64),
+    fixed: bool,
+) -> bool {
+    (fixed || (bounds.2 < 0.0 && bounds.3 > 0.0))
+        && recipe.style == RenderStyle::WeatherVorticity
+        && matches!(selector.field, CanonicalField::AbsoluteVorticity | CanonicalField::RelativeVorticity)
+        && crate::plot_design::smooth_fill_row(recipe.slug).is_none()
+}
+
 /// A field times the sign of the latitude, in place: cyclonic positive in both hemispheres
 /// (`plot_design::SmoothFill::CyclonicSigned`). South of the equator the sign is reversed; on and north of it the
 /// field is as it is.
@@ -740,9 +785,39 @@ fn derived_companion_wind_speed_fill(
 /// behind [`convert_filled_field`], factored out so the store viewer
 /// resolver converts raw stored values with the SAME arithmetic.
 /// The hail maps' colour-bar unit: mm, with the inch the scale's steps are built on.
-pub(crate) const HAIL_SIZE_UNITS: &str = "mm (25.4 mm = 1 in)";
+pub(crate) const VISIBILITY_UNITS: &str = "m, 1600 = 1 mi, 4800 = 3 mi, 8000 = 5 mi";
+
+pub(crate) const HAIL_SIZE_UNITS: &str = "mm, 25.4 mm = 1 in";
 
 pub(crate) fn direct_fill_unit_conversion(
+    recipe: &PlotRecipe,
+    selector: FieldSelector,
+) -> (UnitConvert, Option<&'static str>) {
+    let us = us_fill_unit_conversion(recipe, selector);
+    if crate::plot_design::active_unit_system() != crate::plot_design::UnitSystem::Metric {
+        return us;
+    }
+    // A metric map: degrees C for degrees F, millimetres of water and centimetres of snow for inches, on the ladders
+    // `plot_design::metric_fill_scale` makes. Every other unit (kt, hPa, dBZ) is one unit everywhere.
+    match us {
+        (UnitConvert::KelvinToFahrenheit, Some("degF")) => (UnitConvert::KelvinToCelsius, Some("degC")),
+        (UnitConvert::CelsiusToFahrenheit, Some("degF")) => (UnitConvert::None, Some("degC")),
+        (UnitConvert::MmToInches, Some("in"))
+            if crate::plot_design::snow_is_measured_in_centimetres(recipe.style) =>
+        {
+            (UnitConvert::ScaleByDecade(1), Some("cm"))
+        }
+        (UnitConvert::MmToInches, Some("in")) => (UnitConvert::None, Some("mm")),
+        other => other,
+    }
+}
+
+/// The unit the US map of a recipe is drawn in, where the drawing converts the stored values.
+pub(crate) fn us_fill_units(recipe: &PlotRecipe, selector: FieldSelector) -> Option<&'static str> {
+    us_fill_unit_conversion(recipe, selector).1
+}
+
+fn us_fill_unit_conversion(
     recipe: &PlotRecipe,
     selector: FieldSelector,
 ) -> (UnitConvert, Option<&'static str>) {
@@ -779,12 +854,15 @@ pub(crate) fn direct_fill_unit_conversion(
         } else {
             (UnitConvert::KelvinToCelsius, Some("degC"))
         }
+    } else if recipe.style == RenderStyle::WeatherWbgt {
+        // Stored in C; drawn in the F every other 2 m temperature map speaks.
+        (UnitConvert::CelsiusToFahrenheit, Some("degF"))
     } else if selector.field == CanonicalField::PressureReducedToMeanSeaLevel {
         (UnitConvert::PaToHpa, Some("hPa"))
     } else if selector.field == CanonicalField::PrecipitableWater {
         (UnitConvert::MmToInches, Some("in"))
     } else if selector.field == CanonicalField::Visibility {
-        (UnitConvert::None, Some("m"))
+        (UnitConvert::None, Some(VISIBILITY_UNITS))
     } else if selector.field == CanonicalField::AbsoluteVorticity {
         (UnitConvert::PerSecondToE5PerSecond, Some("10^-5 s^-1"))
     } else if matches!(
@@ -982,7 +1060,7 @@ pub(super) fn scale_for_filled_selector_on_fitted(
         // The table's ladder for the whole globe, never one fitted to this
         // frame (plot_design::tile_ladder).
         return match (&recipe.style, scale) {
-            (RenderStyle::WeatherTemperature, ColorScale::Discrete(discrete)) => {
+            (RenderStyle::WeatherTemperature | RenderStyle::WeatherDewpoint, ColorScale::Discrete(discrete)) => {
                 match crate::plot_design::fitted_scale_row(filled_selector) {
                     Some(row) => ColorScale::Discrete(crate::plot_design::tile_ladder(discrete, filled_selector, row)),
                     None => ColorScale::Discrete(discrete),
@@ -1002,17 +1080,14 @@ pub(super) fn scale_for_filled_selector_on_fitted(
     if recipe.slug == "mslp_10m_winds" || recipe.slug == "gefs_avg_mslp_10m_winds" {
         return scale;
     }
-    // Isobaric temperature: the fixed mid-latitude ladder moves onto a
-    // field it would otherwise saturate (a tropical 300 hPa map drew one
-    // colour); unchanged where the field already fits.
     match (&recipe.style, filled_selector.field, filled_selector.vertical, scale) {
         (_, CanonicalField::WindSpeed, VerticalSelector::HeightAboveGroundMeters(10), scale) => scale,
         // A temperature fill's fixed ladder is fitted to its field by the
-        // fitted-scale table (data/fitted-scales.json): isobaric levels move
-        // onto a field outside the ladder; 2 m temperature on a small grid
+        // fitted-scale table (data/fitted-scales.json): isobaric levels and the
+        // 2 m dewpoint widen past a field outside the ladder; 2 m temperature on a small grid
         // gets a narrow ladder cut for it at every frame, and on a larger grid
         // a narrow field's ladder widens smoothly to the fixed one.
-        (RenderStyle::WeatherTemperature, _, _, ColorScale::Discrete(discrete)) => {
+        (RenderStyle::WeatherTemperature | RenderStyle::WeatherDewpoint, _, _, ColorScale::Discrete(discrete)) => {
             match (crate::plot_design::fitted_scale_row(filled_selector), hold) {
                 (Some(row), Some((hold, key))) => ColorScale::Discrete(crate::plot_design::held_fill_scale(
                     hold, key, recipe.slug, discrete, values, row, grid_km)),

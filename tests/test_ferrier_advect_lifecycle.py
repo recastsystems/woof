@@ -22,7 +22,7 @@ def test_qrimef_crosses_the_production_feedback_operator(feedback):
         _seed_state(s, child=bool(i))
         s.qi.fill(np.float32(.001))
         s.qrimef.fill(np.float32(.008 if i else .002))
-    clocks = [DomainClock(SimpleNamespace(step_ticks=dt, dt_fp32=np.float32(dt)),
+    clocks = [DomainClock(SimpleNamespace(step_ticks=dt, dt_fp32=np.float32(dt), lbc_round_ticks=1),
                           tick_den=1, run_ticks=60) for dt in (30, 10)]
     clocks[0].ticks, clocks[0].step_count = 30, 1
     parent = SimpleNamespace(cfg=domains[0], state=states[0], clock=clocks[0])

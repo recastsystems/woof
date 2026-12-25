@@ -52,7 +52,7 @@ def memory_inventory(run, controls):
             for output in ('spectrum', 'filtered'):
                 yield row(output + '/' + name, shape, 8, 'complex64')
             yield row('fft_workspace_bound/' + name, (8, *shape), 8, 'complex64')
-    yield row('clock', (4,), 8, 'float64')
+    yield row('clock', (6 if getattr(run, 'use_adaptive_time_step', False) else 4,), 8, 'float64')
     yield row('error', (1,), 4, 'uint32')
     yield row('stage_times', (2 * len(active),), 8, 'uint64')
     yield row('stage_sums', (len(active),), 8, 'uint64')

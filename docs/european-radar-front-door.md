@@ -132,6 +132,9 @@ ODIM pack the admitted code is `undetect`: the processor reporting that it
 looked and found nothing, which is the most common true observation on any
 scan and every correct negative a skill score is built on.
 
+The mean reflectivity of a cell does not wait for the option: an `undetect` gate counts as an empty one in it, always. A cell half
+full of a 30 dBZ echo is 27 dBZ, not 30. The option decides only whether a cell with no echo at all is written as clear air.
+
 Two ODIM states are **never** admitted, in any configuration:
 
 - `nodata`: the radar reporting it did not look. Unobserved, not empty.

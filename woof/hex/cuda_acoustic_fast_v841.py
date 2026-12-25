@@ -25,14 +25,14 @@ V6 (Round-2) wins over v5:
 """
 
 from __future__ import annotations
-
-AOT_FIRST_USE_ONLY = "opt-in GPUWM_FWD_SPEED=1 fast dycore kernels compiled on first use for width-specialized launches"
+from .graph_launches import launched as _graph_launched
 
 from collections import OrderedDict
 import ctypes
 import os
 import threading
 from typing import Any
+import weakref
 import numpy as np
 
 from .cuda_fp32 import CUDA_FTZ_HELPERS
@@ -1252,8 +1252,9 @@ def _fused_column_enabled(*, one_card_regional: bool = False) -> bool:
     runs everywhere except a limited-area run on one card: there the unfused pair (rs/ts, then the column
     solve, with the 59-level split solve where it applies) is the default, because it measured faster on the
     hrrrv5 3 km la3km-cull case (59,419 cells x 59 levels) on an sm_120 card (RESULT of the
-    hrrrv5-3km-speed-072 package, woof hex 0.7.2). Global runs and multi-card regional runs keep the fused
-    default, which is what they were measured with.
+    hrrrv5-3km-speed-072 package, woof hex 0.7.2). A limited-area rank takes the same pair inside its replayed
+    subcycle (cuda_subcycle_graphs); without the replay it keeps the fused kernel, which this module's own
+    graphs between two Round C exchanges are made of. Global runs keep the fused default.
     """
     text = os.environ.get("WOOF_HEX_FAST_AC_FUSED_COL")
     if text is not None and text.strip() != "":
@@ -1290,6 +1291,12 @@ def _acoustic_graph_enabled(cp: Any, kernel_cache: Any | None) -> bool:
     try:
         stream = cp.cuda.get_current_stream()
         if getattr(stream, "is_capturing", lambda: False)():
+            return False
+        # THE BREAKAGE THIS PREVENTS (0.7.15, a 60 km globe): the passes before the capture took this inner graph, so the
+        # kernels the capture launches in its place were first loaded inside it. Loading waits for the card, which a
+        # capture refuses, and the whole run lost its replayed dynamics.
+        from .cuda_subcycle_graphs import preparing_graph
+        if preparing_graph():
             return False
         if not hasattr(cp.cuda.runtime, "streamCaptureModeThreadLocal"):
             return False
@@ -1354,6 +1361,8 @@ def _get_verified_edge_partition(
     from .partition_process_transport_v841 import ProcessHaloTransport
     from .partition_samehost_pipeline_v841 import StepSlotTransport
 
+    from .cuda_subcycle_graphs import rank_exchanger
+    halo_exchange = rank_exchanger(halo_exchange)
     if type(halo_exchange) is not SameHostHaloExchanger:
         return None
     if type(getattr(halo_exchange, "link", None)) not in (
@@ -1453,32 +1462,37 @@ def _launch_1d(k: Any, count: int, args: tuple[Any, ...], block: int = 256) -> N
     k((blocks,), (block,), args)
 
 
-def _get_k_dss_min(dss: Any, nlev: int, *, vertical: Any | None = None) -> int:
-    """Return lowest vertical index with nonzero DSS damping.
+#: id of a damping array -> (weak reference to it, {levels: lowest damped level}), for arrays a driver has warmed.
+_DSS_MIN: dict[int, tuple[Any, dict[int, int]]] = {}
 
-    Only caches when attached to an immutable ``vertical`` owner explicitly pre-warmed by
-    ``warm_fast_dycore_caches`` (``_fast_dss_warmed=True``); ordinary/standalone calls
-    compute live so in-place array mutations never observe stale values. During active
-    stream capture with no pre-warmed owner, conservatively returns ``1`` (0 D2H sync).
-    """
-    warmed = bool(getattr(vertical, "_fast_dss_warmed", False)) if vertical is not None else False
-    if warmed:
-        cached = getattr(vertical, "_fast_k_dss_min_cache", None)
-        if cached is not None and cached[0] is dss and cached[1] == int(nlev):
-            return int(cached[2])
+
+def warm_k_dss_min(dss: Any, nlev: int) -> int:
+    """Read the lowest damped level back once and keep it with the array, which its driver never writes again.
+
+    THE BREAKAGE THIS PREVENTS (0.4.15 to 0.7.13): the value was kept as an attribute of the vertical grid, whose
+    container takes no new attributes, so every acoustic stage waited for the card and no regional graph was captured."""
+    key = id(dss)
+    held = _DSS_MIN.get(key)
+    if held is None or held[0]() is not dss:
+        held = _DSS_MIN[key] = (weakref.ref(dss, lambda _gone: _DSS_MIN.pop(key, None)), {})
+    held[1].pop(int(nlev), None)
+    held[1][int(nlev)] = value = _get_k_dss_min(dss, nlev)
+    return value
+
+
+def _get_k_dss_min(dss: Any, nlev: int) -> int:
+    """The lowest vertical index with nonzero damping: the warmed value, else read from the card now.
+
+    An array no driver warmed is read live, so a write into it is never missed; inside a capture, where nothing can be
+    read back, such an array gives 1, which damps every level."""
+    held = _DSS_MIN.get(id(dss))
+    if held is not None and held[0]() is dss and int(nlev) in held[1]:
+        return held[1][int(nlev)]
     cp = _base._cupy()
-    stream = cp.cuda.get_current_stream()
-    if getattr(stream, "is_capturing", lambda: False)():
+    if getattr(cp.cuda.get_current_stream(), "is_capturing", lambda: False)():
         return 1
     active = cp.nonzero(cp.any(dss[:nlev] != 0.0, axis=1))[0]
-    k_min = int(active[0].item()) if active.size > 0 else int(nlev)
-    k_min = max(1, k_min)
-    if warmed:
-        try:
-            vertical._fast_k_dss_min_cache = (dss, int(nlev), k_min)
-        except Exception:
-            pass
-    return k_min
+    return max(1, int(active[0].item()) if active.size > 0 else int(nlev))
 
 
 def build_subcycle_edge_pack_v841(
@@ -1669,7 +1683,6 @@ def advance_acoustic_stage_fast_v841(
     spec_zone_mask_cell: Any | None = None,
     n_cells_solve: int | None = None,
     halo_exchange: Any | None = None,
-    vertical: Any | None = None,
     kernel_cache: Any | None = None,
 ) -> tuple[Any, tuple[Any, ...] | None]:
     """Run all ``acoustic_steps`` substeps using zero-copy ping-pong + 1-plane smem fused Thomas.
@@ -1690,7 +1703,7 @@ def advance_acoustic_stage_fast_v841(
     nedges = int(forcing.tend_ru.shape[1])
     pgrad_terr, inv_theta_sum = edge_pack
     write_avg = 1 if int(stage) == 3 else 0
-    k_dss_min = _get_k_dss_min(forcing.dss, nlev, vertical=vertical)
+    k_dss_min = _get_k_dss_min(forcing.dss, nlev)
 
     from .cuda_dycore_fast_v841 import fast_stencil_layout
     (edges_sm, signs_sm) = fast_stencil_layout(
@@ -1708,8 +1721,9 @@ def advance_acoustic_stage_fast_v841(
     ru_avg = cp.empty((nlev, nedges), dtype=cp.float32) if write_avg else dummy_f32
     ww_avg = cp.empty((nlev + 1, ncells), dtype=cp.float32) if write_avg else dummy_f32
 
+    from .cuda_subcycle_graphs import preparing_graph
     use_fused_col = _fused_column_enabled(
-        one_card_regional=(spec_zone_mask_cell is not None and halo_exchange is None)
+        one_card_regional=(spec_zone_mask_cell is not None and (halo_exchange is None or preparing_graph()))
     )
     use_l59_split = _l59_split_enabled(nlev, use_fused_col)
     dts_f = np.float32(dts)
@@ -1803,6 +1817,7 @@ def advance_acoustic_stage_fast_v841(
                     )
                     ring.upload(slot, h_mem, ev, rank_stream)
                     graph.launch(stream=rank_stream)
+                    _graph_launched("acoustic")
                     ring.record_replay_done(rank_stream)
                     launched = True
             if launched:
@@ -1912,6 +1927,7 @@ def advance_acoustic_stage_fast_v841(
                             )
                             mc_ring.upload(slot, h_mem, ev, mc_stream)
                             g_s1.launch(stream=mc_stream)
+                            _graph_launched("acoustic")
                             mc_ring.record_replay_done(mc_stream)
                             did_segment_graph = True
             else:
@@ -1963,6 +1979,7 @@ def advance_acoustic_stage_fast_v841(
                                     )
                                     mc_ring.upload(slot, h_mem, ev, mc_stream)
                                     g_bnd.launch(stream=mc_stream)
+                                    _graph_launched("acoustic")
                                     mc_ring.record_replay_done(mc_stream)
                                     did_segment_graph = True
                             if did_segment_graph:
@@ -2013,6 +2030,7 @@ def advance_acoustic_stage_fast_v841(
                                 )
                                 mc_ring.upload(slot, h_mem, ev, mc_stream)
                                 g_fc.launch(stream=mc_stream)
+                                _graph_launched("acoustic")
                                 mc_ring.record_replay_done(mc_stream)
                                 did_segment_graph = True
                         if did_segment_graph:
@@ -2742,3 +2760,9 @@ def compute_vertical_implicit_coefficients_fast_v841(
         cofwr=cofwr, cofwz=cofwz, coftz=coftz, cofwt=cofwt, cofrz=cofrz,
         a_tri=a_tri, b_tri=None, c_tri=None, alpha_tri=alpha_tri, gamma_tri=gamma_tri,
     )
+
+
+def pack_modules() -> list[tuple[str, str]]:
+    """(module key, source) of every module a fast run asks the kernel cache for (cuda_dycore_fast_v841.pack_modules)."""
+    return [(MODULE_KEY, _FAST_ACOUSTIC_SOURCE), (COEFFS_FAST_MODULE_KEY, _FAST_ACOUSTIC_COEFFS_SOURCE),
+            (L59_SPLIT_MODULE_KEY, _FAST_ACOUSTIC_L59_SPLIT_SOURCE)]

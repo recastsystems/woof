@@ -102,7 +102,7 @@
   "donor": {
     "id": "hrrr-native",
     "mapping": "rw-wps-earth2-hrrr-native-donor.mapping.json",
-    "sha256": "d97b028807c5ac090a95674c10e508dd0598b30b82336f971c57b781d2f12634",
+    "sha256": "ae11ad9bf901080e4f91b24c02182491f8da2bde8e12853b2e4fe25b93b0a284",
     "clock": "source_cycle_analysis_broadcast"
   },
   "vertical_merge": {

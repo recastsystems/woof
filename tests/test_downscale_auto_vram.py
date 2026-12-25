@@ -36,7 +36,9 @@ def test_ambiguous_automatic_sizing_refuses_before_reading_an_archive(tmp_path, 
     assert not (tmp_path / "output").exists()
 
 
-def test_auto_point_plan_uses_one_budget_and_reports_its_basis(tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize("flag", [["--auto-vram"], []])
+def test_auto_point_plan_uses_one_budget_and_reports_its_basis(tmp_path, capsys, monkeypatch, flag):
+    """With no card named the local one is measured; a bare command assumed 24 GB."""
     import woof.downscale as downscale
     import woof.domain_wizard as wizard
     args = _point_args(tmp_path)
@@ -56,8 +58,12 @@ def test_auto_point_plan_uses_one_budget_and_reports_its_basis(tmp_path, capsys,
         return 12, None
     monkeypatch.setattr(wizard, "resolve_sizing_budget", probe)
     monkeypatch.setattr(downscale, "_fit_child_size", fit)
-    assert main([*args, "--auto-vram", "--dry-run"]) == 0
-    output = capsys.readouterr().out
+    assert main([*args, *flag, "--dry-run"]) == 0
+    captured = capsys.readouterr()
+    output = captured.out
+    # The card's line leaves stdout to the plan unless it was asked for.
+    assert "Measured test device" in (output if flag else captured.err)
+    assert flag or "Measured test device" not in output[:output.index("{\n")]
     plan = json.loads(output[output.index("{\n"):])
     assert observed == [(None, None)]
     assert fitted[0]["vram_gib"] == 32.0
@@ -66,6 +72,25 @@ def test_auto_point_plan_uses_one_budget_and_reports_its_basis(tmp_path, capsys,
         "the measured card's own profile prices the fit, not a declared card")
     assert plan["gpu_sizing"]["basis"] == "measured-local"
     assert plan["gpu_sizing"]["free_bytes"] == budget.free_bytes
+
+
+def test_without_a_readable_card_a_drawn_child_is_reviewed_and_a_fitted_one_refused(
+        tmp_path, capsys, monkeypatch):
+    import woof.domain_wizard as wizard
+    args = _point_args(tmp_path)
+    for index in range(3):
+        _add_parent_surface(tmp_path / f"wrfout_d01_1974-04-03_{12 + index:02d}_00_00", ny=18, nx=20)
+    monkeypatch.setattr(wizard, "device_memory_probe_subprocess", lambda **_: None)
+    assert main([*args, "--dry-run"]) == 0
+    captured = capsys.readouterr()
+    plan = json.loads(captured.out[captured.out.index("{\n"):])
+    assert plan["memory"]["vram_gib"] == 24.0
+    assert "priced on a 24 GB card" in captured.err
+    assert main([*args, "--dry-run", "--auto-vram"]) == 2
+    index = args.index("--child-size")
+    del args[index:index + 2]
+    assert main([*args, "--dry-run"]) == 2
+    assert "--vram-gib" in capsys.readouterr().err
 
 
 def test_a_noahmp_parent_is_priced_on_the_measured_card_and_from_the_ceiling_on_a_declared_one(monkeypatch):

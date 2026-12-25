@@ -23,13 +23,13 @@ ROWS = ("global-120km", "global-60km", "global-30km", "global-15km", "global-10k
         "global-60km-morrison", "global-30km-morrison", "global-15km-morrison", "global-10km-morrison",
         "global-120km-high-top")
 SUITES = (None, "gfs_v17", "mesoscale_reference")
-#: The uncoupled plan's step on every global row and suite, as woof hex 0.7.6 planned it before the coupled step.
+#: The uncoupled plan's step on every global row and suite: the mesh's own, or its physics arm's cap.
 UNCOUPLED_STEP = {
-    "global-120km": (720.0, 720.0, 600.0), "global-60km": (360.0, 360.0, 360.0),
+    "global-120km": (720.0, 720.0, 720.0), "global-60km": (360.0, 360.0, 360.0),
     "global-30km": (180.0, 180.0, 180.0), "global-15km": (90.0, 90.0, 90.0), "global-10km": (60.0, 60.0, 60.0),
-    "global-120km-morrison": (300.0, 720.0, 600.0), "global-60km-morrison": (300.0, 360.0, 360.0),
+    "global-120km-morrison": (300.0, 720.0, 720.0), "global-60km-morrison": (300.0, 360.0, 360.0),
     "global-30km-morrison": (180.0, 180.0, 180.0), "global-15km-morrison": (90.0, 90.0, 90.0),
-    "global-10km-morrison": (60.0, 60.0, 60.0), "global-120km-high-top": (600.0, 720.0, 600.0),
+    "global-10km-morrison": (60.0, 60.0, 60.0), "global-120km-high-top": (720.0, 720.0, 720.0),
 }
 
 
@@ -94,7 +94,7 @@ def test_a_named_dt_that_does_not_divide_the_window_is_refused_before_anything_i
         _plan(tmp_path, monkeypatch, "global-120km", None, COUPLED, "--forecast-arg=--dt=720")
     words = str(caught.value)
     assert "720 s does not divide the coupling window 900 s" in words
-    assert "--forecast-arg=--dt=450" in words and "--forecast-arg=--dt=900" in words
+    assert "--dt=450" in words and "--dt=900" in words
     assert "Nothing was built" in words
     assert not (tmp_path / "run").exists() and not (tmp_path / "cache").exists()
 

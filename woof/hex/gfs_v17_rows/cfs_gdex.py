@@ -45,6 +45,7 @@ R = MAXSMC (5.79e-9 / SATDK) ** (1 / (2 BB + 3)); wilting = 0.5 MAXSMC (200 / SA
 """
 from __future__ import annotations
 
+from ..met_names import met_name
 import os
 import subprocess
 import uuid
@@ -248,7 +249,7 @@ def _decode(met_intermediate: Path, vtable: Path, date: str, map_source: str, ou
 def decode_extra(ctx, grib: Path) -> Path:
     """The EXTRA_VTABLE records of ``grib`` as a WPS intermediate in the row's work folder (engine decoder)."""
     from woof.hex.gfs_v17_start import engine_met_intermediate
-    out = Path(ctx.workdir) / f"EXTRA:{ctx.valid:%Y-%m-%d_%H}"
+    out = Path(ctx.workdir) / met_name("EXTRA", f"{ctx.valid:%Y-%m-%d_%H}")
     token = f"{os.getpid()}.{uuid.uuid4().hex[:8]}"
     vtable = Path(ctx.workdir) / f"Vtable.gfs_v17-extra.{token}"
     tmp = Path(ctx.workdir) / f".EXTRA.{token}.part"

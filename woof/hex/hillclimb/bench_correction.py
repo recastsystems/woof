@@ -11,9 +11,10 @@ package) is run the same way, by an interpreter that carries ecCodes (an install
 
 Where WOOF-RDA is (no path is ever part of a recipe):
 
-* ``WOOF_HEX_WOOF_RDA_PYTHON``: the interpreter that runs the driver (default: this one);
-* ``WOOF_HEX_WOOF_RDA``: a folder put first on that interpreter's ``PYTHONPATH`` (a checkout's ``recast-woof-rda``
-  folder), when the package is not installed in it;
+* ``GPUWM_HEX_HILLCLIMB_RDA_PYTHON``: the interpreter that runs the driver (default: this one), the same setting the
+  observation decoder reads;
+* ``GPUWM_HEX_HILLCLIMB_RDA_PYTHONPATH``: a folder put first on that interpreter's ``PYTHONPATH`` (a checkout's
+  ``recast-woof-rda`` folder), when the package is not installed in it;
 * ``WOOF_HEX_WOOF_RDA_INGEST_PYTHON``: the interpreter that runs the ingester (default: the driver's).
 
 THE NO-FUTURE RULE: no observation valid at or after the start time t0 reaches the start.  It holds by construction
@@ -52,6 +53,7 @@ import time
 from typing import Any, Callable, Mapping, Sequence
 import uuid
 
+from . import pool
 from .. import card_queue
 from ..netcdf_lock import NETCDF
 
@@ -68,13 +70,10 @@ PREPBUFR_URL = "https://data.gdex.ucar.edu/d337000/tarfiles/{year}/prepbufr.{ymd
 PREPBUFR_MEMBER = "prepbufr.gdas.{ymd}.t{hh}z.nr"
 #: A GDAS cycle's prepbufr carries the reports within 3 h of the cycle time.
 CYCLE_HALF_SPAN = timedelta(hours=3)
-#: The card pool's runner is the host's, named in ``WOOF_HEX_POOL_RUN`` (``RUNNER NAME --cards N --vram-mib M
-#: --host-mib H --est S -- COMMAND``); hexcore names none of its own.  POOL_NAME is the lease's job name.
+#: The job's name on a host with a card queue (:mod:`.pool`); without one the fit runs on the visible card.
 POOL_NAME = "hex-start-correction"
-ENV_PYTHON = "WOOF_HEX_WOOF_RDA_PYTHON"
-ENV_PATH = "WOOF_HEX_WOOF_RDA"
+ENV_PYTHON, ENV_PATH = pool.RDA_PYTHON[0], pool.RDA_PATH[0]
 ENV_INGEST_PYTHON = "WOOF_HEX_WOOF_RDA_INGEST_PYTHON"
-ENV_POOL_RUN = "WOOF_HEX_POOL_RUN"
 TOKEN_ENV = "WOOF_HEX_CORRECTION_TOKEN"
 OBS_RECEIPT = "prestart-obs-receipt.json"
 RECEIPT_NAME = "init.nc.correction.json"
@@ -82,7 +81,8 @@ FAILED_RECEIPT_NAME = "init.nc.correction-failed.json"
 DRIVER_RECEIPT = "receipt_native_15km_4dvar.json"
 #: Copied beside the corrected start: the gfs_v17 forecast start reads the first; the other two record the start's
 #: source analysis and its soil.
-SIDECARS = ("init-source-receipt.json", "init.nc.provenance.json", "init.nc.soil-remap.json")
+SIDECARS = ("init-source-receipt.json", "init.nc.provenance.json", "init.nc.soil-remap.json",
+            "init.nc.two-metre.npz")
 REQUIRED_SIDECARS = ("init-source-receipt.json",)
 #: The fields the driver's analysis changes; each must be finite everywhere.
 ANALYSIS_FIELDS = ("theta", "rho", "qv", "u")
@@ -285,8 +285,8 @@ def _epoch_iso(epoch: float) -> str:
 
 def locate_woof_rda(python: str | None = None, woof_rda_path: str | Path | None = None) -> dict[str, Any]:
     """Where the driver's interpreter finds WOOF-RDA; refuses by name when it cannot import the driver."""
-    python = str(python or os.environ.get(ENV_PYTHON) or sys.executable)
-    extra = woof_rda_path or os.environ.get(ENV_PATH) or None
+    python = str(python or pool.setting(pool.RDA_PYTHON) or sys.executable)
+    extra = woof_rda_path or pool.setting(pool.RDA_PATH)
     env = _driver_env(extra)
     env["CUDA_VISIBLE_DEVICES"] = ""   # the probe imports; it never opens a card outside the pool
     probe = ("import json, importlib, woof_rda\n"
@@ -382,23 +382,33 @@ def card_argv(driver: Sequence[str], ranks: int, log: Path, stamp: Path) -> list
 
 
 def pool_runner(settings: Mapping[str, Any], name: str = POOL_NAME) -> Callable[[list[str], dict], int]:
-    """``run_card`` through the host's card pool: one card, the settings' card and host memory and hold."""
-    run_sh = os.environ.get(ENV_POOL_RUN, "").strip()
-    if not run_sh or not Path(run_sh).is_file():
-        raise CorrectionRefused(f"no card pool runner here ({ENV_POOL_RUN}={run_sh or 'unset'}): pass run_card, or "
-                                f"name in {ENV_POOL_RUN} a runner taking NAME --cards N --vram-mib M --host-mib H "
-                                "--est S -- COMMAND")
+    """``run_card`` through the host's card queue when it has one (one card, the settings' card and host memory and
+    hold), else on the visible card."""
 
     def run(argv: list[str], env: dict) -> int:
-        # inside a caller's own card lease (the bench's warm chain holds the card for all its steps) no second lease
-        # is taken: a nested request would wait for the card its own caller holds
-        if os.environ.get("WOOF_HEX_HILLCLIMB_IN_LEASE") == "1":
-            return subprocess.run(argv, env=env).returncode
-        lease = [run_sh, name, "--cards", "1", "--vram-mib", str(int(settings["vram_mib"])),
-                 "--host-mib", str(int(settings["host_mib"])), "--est", str(int(settings["est_s"])), "--", *argv]
-        return subprocess.run(lease, env=env).returncode
+        lease = pool.prefix(name, est_s=settings["est_s"], vram_mib=settings["vram_mib"], host_mib=settings["host_mib"])
+        if not lease and not card_queue.granted(env):
+            env = {**env, card_queue.names(card_queue.CARDS)[0]: visible_card(env, int(settings["vram_mib"]))}
+        return subprocess.run([*lease, *argv], env=env).returncode
 
     return run
+
+
+def visible_card(env: Mapping[str, str], need_mib: int = 0) -> str:
+    """The physical index of the first card CUDA_VISIBLE_DEVICES names (an index, a UUID, or a UUID's beginning); with
+    it unset, of the first card that holds the run.  The driver sets each rank's card by that index."""
+    said = [word.strip() for word in env.get("CUDA_VISIBLE_DEVICES", "").split(",") if word.strip()]
+    if said and said[0].isdigit():
+        return said[0]
+    done = subprocess.run(["nvidia-smi", "--query-gpu=index,uuid,memory.total", "--format=csv,noheader,nounits"],
+                          capture_output=True, text=True, timeout=60)
+    cards = [[part.strip() for part in line.split(",")] for line in done.stdout.splitlines() if line.count(",") == 2]
+    for index, uuid_, total in cards:
+        if (uuid_.startswith(said[0]) if said else int(float(total)) >= int(need_mib)):
+            return index
+    if said:
+        raise CorrectionRefused(f"CUDA_VISIBLE_DEVICES names {said[0]}, which is no card nvidia-smi lists here")
+    return "0"
 
 
 def card_memory_mib() -> list[int]:
@@ -619,7 +629,8 @@ def correct_start(init_dir: Path, t0: datetime, out_dir: Path, correction: Mappi
     ``out_dir/init.nc`` is the driver's analysis: a copy of the start with theta, rho, qv and u (and the surface
     diagnostics) changed.  The sidecars (:data:`SIDECARS`) are copied beside it and the receipt is written to
     ``out_dir/init.nc.correction.json`` and returned.  ``run_card(argv, env)`` runs a command on a card and returns
-    its exit code; None runs it through the card pool the host names (:func:`pool_runner`).
+    its exit code; None runs it through the host's card queue, or on the visible card without one
+    (:func:`pool_runner`).
     """
     began = time.monotonic()
     settings = validate_correction(correction)
@@ -707,8 +718,8 @@ def correct_start(init_dir: Path, t0: datetime, out_dir: Path, correction: Mappi
     receipt["driver_log"] = str(log)
     try:
         if rc != 0 and started is None:
-            raise CorrectionFailed(f"the card command never started (rc={rc}): the card pool refused or ended the lease "
-                                   f"(its message is on stderr); the lease asked for {settings['vram_mib']} MiB of "
+            raise CorrectionFailed(f"the card command never started (rc={rc}): the card queue refused or ended the job "
+                                   f"(its message is on stderr); it asked for {settings['vram_mib']} MiB of "
                                    f"card memory and {settings['host_mib']} MiB of host memory")
         if rc != 0:
             raise CorrectionFailed(f"the WOOF-RDA driver failed rc={rc}: {_tail(log)}")

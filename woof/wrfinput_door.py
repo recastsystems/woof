@@ -576,7 +576,9 @@ def resolve_wrfinput_run(directory: str | Path, *, name: str | None = None,
                          edge_hold: float | None = None,
                          edge_advect_minutes: int | None = None,
                          lake_state: str | None = None,
-                         lake_state_path: str | Path | None = None) -> WrfinputRun:
+                         lake_state_path: str | Path | None = None,
+                         tiles: str | None = None,
+                         tiles_vram_gib: float | None = None) -> WrfinputRun:
     """Read, translate and CHECK one real.exe handoff.  No field is decoded.
 
     Every refusal this door owns fires here, on CPU, before any state
@@ -722,8 +724,13 @@ def resolve_wrfinput_run(directory: str | Path, *, name: str | None = None,
     # --lake-state, through the one function the met_em door calls too.
     from woof.ingest.lake_state import select_lake_state
     toml_text, lake_state_note = select_lake_state(toml_text, lake_state, lake_state_path)
+    # --tiles: the [tiles] table, through the met_em door's one writer.
+    from woof.metem_door import refuse_unstreamable, with_tiles_table
+    toml_text = with_tiles_table(toml_text, tiles, vram_gib=tiles_vram_gib)
     experiment = build_experiment(
         tomllib.loads(toml_text), source=f"{directory}:wrfinput")
+    if tiles == "on":
+        refuse_unstreamable(experiment)
     kind = "wrfrst" if warm else "wrfinput"
     if len(experiment.domains) != len(metadata):
         raise ConfigurationRefused(
@@ -765,6 +772,13 @@ def resolve_wrfinput_run(directory: str | Path, *, name: str | None = None,
     check_boundary_coverage(coverage, experiment.run_seconds,
                             source=str(namelist))
     _check_start_time(experiment, metadata, coverage, source=str(namelist))
+    if (warm and restart_clock.last_step is not None
+            and not experiment.domains[0].run.use_adaptive_time_step):
+        raise ValueError(
+            f"{restart_clock.path} was written by a run on WRF's adaptive time step, "
+            f"whose last step was {float(restart_clock.last_step):g} s, and {namelist} "
+            "asks for a fixed one. Set use_adaptive_time_step = .true. in its &domains, "
+            "as the run that wrote the file had")
     if warm and restart_clock.elapsed_seconds >= float(experiment.run_seconds):
         raise ValueError(
             f"the restart instant lies {restart_clock.elapsed_seconds:g} s into "

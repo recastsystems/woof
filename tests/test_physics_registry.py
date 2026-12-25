@@ -272,6 +272,27 @@ def test_composition_exemptions_do_not_report_current_exact_suite_verification()
     assert "carries WRF-verification evidence" not in status["sentence"]
 
 
+def test_only_an_experimental_scheme_is_announced_at_launch():
+    """Every default run said its physics was "not yet WRF-verified", beside the matched run its registry row named."""
+    from types import SimpleNamespace
+    from woof.physics_compat import single_domain_verification_status
+    from woof.physics_registry import DEFAULT_TEMPLATE_ID
+    templates = physics_registry()["templates"]
+    announced = []
+    for profile in templates:
+        try:
+            status = single_domain_verification_status(SimpleNamespace(**single_domain_runtime_switches(profile)))
+        except (KeyError, ValueError):
+            continue  # a suite of the domain-tree route alone
+        assert status["warns"] is bool(status["experimental_components"])
+        if status["warns"]:
+            announced.append(profile)
+            assert "experimental" in status["sentence"]
+        else:
+            assert "not yet" not in status["sentence"] and "WRF-verified" not in status["sentence"]
+    assert DEFAULT_TEMPLATE_ID not in announced
+
+
 def test_tracked_registry_is_the_exact_canonical_gpuwm_authority():
     registry = physics_registry()
     raw = REGISTRY_PATH.read_bytes()
@@ -1214,7 +1235,8 @@ def test_the_aerosol_aware_suite_is_offered_on_the_prepared_single_domain_route(
         surface_layer="eta-similarity", land_surface="noah")
     suites = template_ids_with_components(microphysics="thompson-aerosol-mp28")
     assert sorted(suites) == sorted([
-        suite, "thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1"]), suites
+        suite, "thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1",
+        "thompson-mp28-mynn-gsd41-mynn-ruc-grell-freitas-rrtmg-legacy-v1"]), suites
     single = routes["tools.prepared_single_domain_forecast"]
     assert suite not in (single.get("refused_template_ids") or {})
     assert suite in single["source_template_ids"]["gfs"]
@@ -1611,7 +1633,7 @@ def test_opaque_future_maturity_warns_conservatively_without_blocking():
 
 def test_template_maturity_and_warning_are_preserved_for_20cr_profile():
     template_id = (
-        "20crv3-wsm6-ysu-mm5-noah-kf-rte-rrtmgp-implemented-unverified-v1"
+        "20crv3-wsm6-ysu-mm5-noah-kf-rte-rrtmgp-v1"
     )
     plan = _single_plan(template_id)
     plan["context"]["source_id"] = "20crv3"
@@ -2623,8 +2645,9 @@ def test_mp28_has_its_own_suite_and_is_still_no_default():
     ]
     generic_suite = "thompson-aerosol-mp28-myj-eta-noah-rte-rrtmgp-v1"
     source_suite = "thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1"
-    # These two compositions select mp28, and neither is the default.
-    assert sorted(selecting) == [generic_suite, source_suite], selecting
+    coarse_suite = "thompson-mp28-mynn-gsd41-mynn-ruc-grell-freitas-rrtmg-legacy-v1"
+    # These three compositions select mp28, and none is the registry's default.
+    assert sorted(selecting) == [generic_suite, coarse_suite, source_suite], selecting
     assert DEFAULT_TEMPLATE_ID not in selecting
     assert DEFAULT_TEMPLATE_ID == THOMPSON_KF_TEMPLATE_ID
     assert registry["templates"][DEFAULT_TEMPLATE_ID]["components"][

@@ -52,6 +52,7 @@ def main(pin, pout):
                     ccnty=ccnty, restart=bool(restart))
     fields = {ENGINE[n]: dev[n] for n in ENGINE}
     fields["w"] = dev["W"]
+    fields["rho_dry"] = 1.0 / dev["ALT"]
     z2 = lambda: cp.zeros((1, ncol), dtype=cp.float32)
     surface = dict(rainnc=dev["RAINNC"], rainncv=z2(), snownc=dev["SNOWNC"],
                    snowncv=z2(), graupelnc=dev["GRAPNC"], graupelncv=z2(),

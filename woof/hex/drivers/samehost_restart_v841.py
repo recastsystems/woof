@@ -9,10 +9,13 @@ from pathlib import Path
 
 import numpy as np
 
+from woof.hex import restart_resplit
 from woof.hex.checkpoint_io import checkpoint_time
+from woof.hex import wind_max
 from woof.hex.uh_layers import checkpoint_words
 
 SCHEMA = "gpuwm-hex.samehost-checkpoint/v1"
+RANK_COUNT = "rank_count"
 
 
 #: Constructor receipt fields that name where a run's files are, not what they hold. THE BREAKAGE THIS PREVENTS
@@ -93,12 +96,13 @@ def validate(checkpoint, *, expected, schedule, rank_count, detail=None, earlier
     (``identity(..., with_paths=True)``); such a checkpoint resumes in its own work dir as it did."""
     if not isinstance(checkpoint, dict) or checkpoint.get("schema") != SCHEMA:
         raise ValueError("same-host restart needs a rank-local checkpoint; a single-card checkpoint lacks rank halo and physics state")
+    if len(checkpoint.get("ranks", [])) != rank_count:   # first: another count is another partition, which says less
+        from woof.hex.restart_ranks import count_words
+        raise ValueError(count_words(len(checkpoint.get("ranks", [])), rank_count))
     if checkpoint.get("identity") != expected and (earlier is None or checkpoint.get("identity") != earlier):
         differs = identity_diff(checkpoint.get("identity"), expected, checkpoint.get("identity_detail"), detail)
         raise ValueError("same-host checkpoint mesh, partition, configuration or species differ; its local arrays would "
                          "resume on different columns or physics. Differs: " + "; ".join(differs))
-    if len(checkpoint.get("ranks", [])) != rank_count:
-        raise ValueError("same-host checkpoint rank count differs from the requested partition")
     step = int(checkpoint["step"])
     if not 0 <= step < int(schedule["steps"]):
         raise ValueError("checkpoint must be at a committed step before the end; --start-time/--hours name the ORIGINAL run")
@@ -131,7 +135,9 @@ def download_rank(stack, layout, forcing):
             "stochastic": (stack["driver"].stochastic.process.snapshot()
                            if hasattr(stack["driver"], "stochastic") else None),
             "uh_layers": checkpoint_words(stack.get("uh_layers")),
-            gfs_history.CHECKPOINT_KEY: gfs_history.rank_checkpoint(stack)}
+            "wind_max": wind_max.checkpoint_words(stack.get("wind_max")),
+            gfs_history.CHECKPOINT_KEY: gfs_history.rank_checkpoint(stack),
+            restart_resplit.COLUMNS: restart_resplit.columns(layout)}
 
 
 def constructor_kwargs(entry):
@@ -188,12 +194,19 @@ def restore_forcing(entry, stack):
     return carrier
 
 
-def write(path, *, entries, expected, step, schedule, dt, extra=None, detail=None):
-    payload = {"schema": SCHEMA, "identity": expected, "identity_detail": detail, "ranks": entries,
-               "step": step, "valid_time": checkpoint_time(schedule, step), "dt_seconds": dt}
+def sealed(*, entries, expected, step, schedule, dt, extra=None, detail=None):
+    """The checkpoint of every rank's state at ``step``."""
+    # Every rank naming its columns, the checkpoint resumes on any count (woof.hex.restart_resplit).
+    named = {restart_resplit.KEY: 1} if all(restart_resplit.COLUMNS in entry for entry in entries) else {}
+    payload = {"schema": SCHEMA, RANK_COUNT: len(entries), **named, "identity": expected, "identity_detail": detail,
+               "ranks": entries, "step": step, "valid_time": checkpoint_time(schedule, step), "dt_seconds": dt}
     # ``extra``: records a restart reads besides the rank state (the IAU window, woof.hex.iau_native).
     payload.update(extra or {})
+    return payload
+
+
+def write(path, **values):
     from woof.hex.checkpoint_io import write_checkpoint
     path = Path(path)
-    write_checkpoint(path, payload)
-    return {"path": str(path), "bytes": path.stat().st_size, "step": step}
+    write_checkpoint(path, sealed(**values))
+    return {"path": str(path), "bytes": path.stat().st_size, "step": values["step"]}

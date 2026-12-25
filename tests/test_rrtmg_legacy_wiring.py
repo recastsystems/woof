@@ -718,13 +718,11 @@ def test_night_columns_are_driver_zeroed(adapter, env, baseline):
     # day columns radiate
     assert np.abs(sw_cols[day]).max() > 0
     assert swdown[day].min() > 0
-    # wrapper-level bundle: COSZR plus every SW_NIGHT_ZEROED member,
-    # always materialized (woof's always-present diagnostic contract)
-    outs = adapter._night_outputs
-    assert outs is not None
-    bits_equal("coszr", np.asarray(outs["coszr"]), coszen[night])
-    for name in SW_NIGHT_ZEROED:
-        assert name in outs and not np.asarray(outs[name]).any(), name
+    # The wrapper-level night bundle (COSZR and SW_NIGHT_ZEROED) reaches
+    # no RadiationResult field; the adapter no longer fills it on the host
+    # at every call (test_rrtmg_legacy_prep holds the helper itself).
+    assert "_night_outputs" not in adapter.__dict__
+    assert SW_NIGHT_ZEROED
 
 
 @gpu_gate
@@ -1218,11 +1216,11 @@ def test_live_latitude_cache_matches_fresh_owners(env, monkeypatch):
         p_top=env.p_top)
     assert not getattr(reused, "geography_cache_dependencies", {})
     assert not hasattr(reused, "_ozone_lat_interp")
-    interp = wrf_ozone.ozn_latitude_time_int
+    interp = wrf_ozone.ozn_latitude_time_int_device
     seen = []
-    def measured(julday, julian, xlat, *args, **kwargs):
-        seen.append(np.array(xlat, copy=True))
-        return interp(julday, julian, xlat, *args, **kwargs)
+    def measured(julian, xlat, *args, **kwargs):
+        seen.append(cp.asnumpy(xlat).copy())
+        return interp(julian, xlat, *args, **kwargs)
     for latitude in (env.lat, -env.lat, env.lat):
         fresh = RRTMGLegacyRadiation(
             START, latitude.reshape(shape).copy(), env.lon.reshape(shape),
@@ -1231,7 +1229,7 @@ def test_live_latitude_cache_matches_fresh_owners(env, monkeypatch):
         want_ozone = fresh._o33d_grid.copy()
         reused.latitude_deg[:] = latitude.reshape(shape)
         with monkeypatch.context() as patch:
-            patch.setattr(wrf_ozone, "ozn_latitude_time_int", measured)
+            patch.setattr(wrf_ozone, "ozn_latitude_time_int_device", measured)
             seen.clear()
             for _ in range(DUAL_RUNS):
                 got = _host_result(_call(reused, env))
@@ -1240,7 +1238,7 @@ def test_live_latitude_cache_matches_fresh_owners(env, monkeypatch):
             assert len(seen) == DUAL_RUNS
             for xlat in seen:
                 np.testing.assert_array_equal(
-                    xlat, latitude.reshape(-1).astype(np.float32))
+                    xlat.astype(np.float32), latitude.reshape(-1).astype(np.float32))
 
 
 @gpu_gate

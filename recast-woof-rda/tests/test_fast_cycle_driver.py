@@ -339,7 +339,7 @@ def test_status_json_failed_state_passes_word_guard(tmp_path):
     t0 = dt.datetime(2026, 12, 6, 19, 0, tzinfo=dt.timezone.utc)
     W.write_status_files(
         tmp_path, "c_20261206T1900Z", t0, "failed", {},
-        {"radar_z": 100, "radar_vr": 50, "radar_wind_profile_obs": 25, "asos": 10},
+        {"radar_z": 100, "radar_vr": 50, "asos": 10},
         "National hourly analysis (2026-12-06 18:00Z)",
         done=False,
         public_label="Rapid-Update Forecast",
@@ -358,7 +358,7 @@ def test_midrun_failure_writes_failed_status_and_cleans_shm(tmp_path):
     grid = tmp_path / "g.nc"; grid.write_bytes(b"x")
     static = tmp_path / "s.nc"; static.write_bytes(b"x")
     mrows = tmp_path / "rows.json"; mrows.write_text("{}")
-    lbc_dir = tmp_path / "lbc"; lbc_dir.mkdir(); (lbc_dir / "lbc.2026-12-06_18.00.00.nc").write_bytes(b"x")
+    lbc_dir = tmp_path / "lbc"; lbc_dir.mkdir(); [(lbc_dir / f"lbc.2026-12-06_{h}.00.00.nc").write_bytes(b"x") for h in range(18, 22)]
     init_nc = tmp_path / "init.nc"
     with nc.Dataset(str(init_nc), "w") as ds:
         ds.createDimension("Time", 1)
@@ -373,8 +373,10 @@ def test_midrun_failure_writes_failed_status_and_cleans_shm(tmp_path):
     obs_dir = tmp_path / "obs"
     for wn in ("w30_1800_1830Z", "w30_1830_1900Z"):
         wd = obs_dir / wn; wd.mkdir(parents=True)
-        (wd / "radar_z.nc4").write_bytes(b"x")
-        (wd / "radar_vr.nc4").write_bytes(b"x")
+        for name in ("radar_z.nc4", "radar_vr.nc4"):
+            with nc.Dataset(wd / name, "w") as ds:
+                ds.createDimension("n", 1)
+                ds.createGroup("MetaData").createVariable("dateTime", "i8", ("n",))[:] = int(dt.datetime(2026, 12, 6, 18, 30, tzinfo=dt.timezone.utc).timestamp())
     (obs_dir / "surface_obs_20261206_19Z.nc4").write_bytes(b"x")
     out_dir = tmp_path / "out_fail"
     cid = "c_20261206T1900Z"

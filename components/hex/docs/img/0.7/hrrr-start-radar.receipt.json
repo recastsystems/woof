@@ -1,0 +1,34 @@
+{
+  "cycle": "2024-05-21T12",
+  "source": "hrrr",
+  "hours": 2.0,
+  "history_every_minutes": 60,
+  "suite": "arwen_mpas_column",
+  "mesh": "point-n41.50w94.50-3000m-r120km",
+  "cells": 10739,
+  "levels": 55,
+  "dt_s": 18,
+  "product": "composite reflectivity, forecast hour 0",
+  "valid_time_utc": "2024-05-21T12:00:00Z",
+  "largest_dbz": 53.9,
+  "first_guess_hydrometeors": {
+    "chosen_by": "default",
+    "records": [
+      "QC",
+      "QG",
+      "QI",
+      "QNC",
+      "QNI",
+      "QNR",
+      "QR",
+      "QS"
+    ]
+  },
+  "gpuwm_hex": "0.7.15",
+  "gpuwm": "3.0.19",
+  "command": "gpuwm-hex regional --point 41.5,-94.5 --fine-dx-m 3000 --radius-km 120 --source hrrr --cycle 2024-05-21T12 --hours 2 --history-every-minutes 60 --physics-suite arwen_mpas_column --work-dir iowa",
+  "source_sha256": {
+    "cuda-history.2024-05-21_12.00.00.nc": "7714ee93e915c0fdf72770e314cc2f6a272c5d977985ef00dc0c942a9e237262",
+    "hrrr-start-radar.png": "991c39953b5365ee781171239ed8c444aa5df9c8ee0698833374b016da11d34e"
+  }
+}

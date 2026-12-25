@@ -13,13 +13,14 @@ The page shows:
 - the cell share by regime (under 5 km, 5-10 km, 10-18 km, over 18 km);
 - a comparison with a 3 km CONUS cap and a uniform 15 km globe.
 
-**Export spec** writes `custom.json`, the generator's resolution spec. It also prints the two commands
-that size and build that spec:
+**Export spec** writes `custom.json`, the generator's resolution spec. It also prints the commands
+that size it, build it and run a forecast on it:
 
 ```sh
 woof hex mesh-plan --spec custom.json               # the generator's own count and every gate
-woof hex mesh-plan --spec custom.json --card CARD   # adds the device footprint on that card
-rw_mpas_mesh --geometry 2 --rings keep --spec custom.json --out grid.nc
+woof hex mesh-plan --spec custom.json --card CARD   # adds the device footprint on that card; an unknown name lists the known ones
+woof hex mesh-plan --spec custom.json --generate --out-dir my-mesh   # builds the mesh, its land and terrain
+woof hex zoom --spec custom.json --work-dir my-run   # builds it and runs a forecast on it
 ```
 
 The page counts cells with the generator's own rule. It sums 2 / (sqrt 3 dx^2) over the

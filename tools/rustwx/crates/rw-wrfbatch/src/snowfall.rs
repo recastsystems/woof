@@ -85,6 +85,13 @@ pub use rustwx_calc::snow::{column_max, kuchera_slr};
 use rustwx_calc::snow::SnowMethod;
 
 pub fn column_tmax_500(file: &WrfFile, timeidx: usize, cells: usize) -> Result<Vec<f32>, String> {
+    if cells != file.ny * file.nx {
+        return Err(format!("a temperature maximum of {cells} columns was asked of a frame of {}", file.ny * file.nx));
+    }
+    crate::row_bands::planes(file, |part| column_tmax_of(part, timeidx, part.ny * part.nx))
+}
+
+fn column_tmax_of(file: &WrfFile, timeidx: usize, cells: usize) -> Result<Vec<f32>, String> {
     let t = compute_var(file, "temp", timeidx, Some("K"))?;
     let p = compute_var(file, "pres", timeidx, Some("Pa"))?;
     if t.shape != [file.nz, file.ny, file.nx] || p.shape != t.shape || cells != file.ny * file.nx {
@@ -169,21 +176,68 @@ pub fn accumulate(
     rustwx_calc::snow::accumulate(acc, previous, current, tmax, SnowMethod::Kuchera)
 }
 
-/// Neighboring files of the same WRF domain. Other domains and scratch
+/// The history files an import was handed, as given, with the folder each is in, under each of those folders
+/// ([`hand_history`]).
+#[allow(dead_code)]
+pub static HANDED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Vec<(PathBuf, PathBuf)>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The one [`HANDED`] of the process: the library's. The binary compiles its own copy of this module while it reads
+/// the precipitation type totals through the library's (`rw_wrfbatch::ptype_series`), so a copy of its own left those
+/// totals without the files handed to the import.
+fn handed() -> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf, Vec<(PathBuf, PathBuf)>>> {
+    rw_wrfbatch::snowfall::HANDED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// A file's folder, the same however the file was named.
+fn folder_of(path: &Path) -> PathBuf {
+    let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf())
+}
+
+/// Makes every file of one import part of the history of each of them, whichever folder it is in.
+///
+/// THE BREAKAGE THIS PREVENTS (a 3 km Great Lakes forecast from HRRR, 21 Dec 2026 00Z, stopped at 02:59 and resumed
+/// with `woof go --restart`): a resumed forecast writes its frames into a new folder, and the frames before its
+/// checkpoint stay in the folder beside the checkpoint. The render hands both, but the snowfall totals, the snow depth
+/// change and the rain, sleet and freezing rain totals looked for their history in the drawn frame's own folder only:
+/// every one that begins at 00Z was refused at every hour after the restart for want of the 00Z frame, and the model
+/// snowfall total and the 24 h snowfall windows were folded without the hours before it.
+pub fn hand_history(files: &[PathBuf]) {
+    let named: Vec<(PathBuf, PathBuf)> = files.iter().map(|file| (folder_of(file), file.clone())).collect();
+    let mut handed = handed();
+    for (folder, _) in &named {
+        let held = handed.entry(folder.clone()).or_default();
+        held.extend(named.iter().cloned());
+        held.sort();
+        held.dedup();
+    }
+}
+
+/// Neighboring files of the same WRF domain, and those handed with them
+/// from another folder ([`hand_history`]). Other domains and scratch
 /// files cannot enter a snowfall integration or its cache identity.
 pub(crate) fn history_paths(path: &Path) -> Result<Vec<PathBuf>, String> {
     let mut paths = vec![path.to_path_buf()];
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
     if name.starts_with("wrfout_d") && name.as_bytes().get(10) == Some(&b'_') {
         let prefix = &name[..11];
-        for entry in
-            std::fs::read_dir(path.parent().unwrap_or(Path::new("."))).map_err(|e| e.to_string())?
-        {
+        let folder = path.parent().unwrap_or(Path::new("."));
+        for entry in std::fs::read_dir(folder).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
             let n = entry.file_name();
             let n = n.to_string_lossy();
             if n.starts_with(prefix) && n.len() == prefix.len() + 19 {
                 paths.push(entry.path());
+            }
+        }
+        // A file of this folder is read once, under the name read above.
+        let own = folder_of(path);
+        let handed = handed();
+        for (theirs, file) in handed.get(&own).into_iter().flatten() {
+            let n = file.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if *theirs != own && n.starts_with(prefix) && n.len() == prefix.len() + 19 {
+                paths.push(file.clone());
             }
         }
     }
@@ -406,7 +460,7 @@ fn window_cached(
     };
     let ratio_identity = nbm.as_ref().map(|run| run.identity()).unwrap_or_default();
     let window_key = format!(
-        "snow-v3-typed\u{0}{}\u{0}{prefix}\u{0}{:?}\u{0}{start}\u{0}{method:?}{ratio_identity}",
+        "snow-v5-typed\u{0}{}\u{0}{prefix}\u{0}{:?}\u{0}{start}\u{0}{method:?}{ratio_identity}",
         directory.display(),
         axis.reference_unix
     );

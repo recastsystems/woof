@@ -2165,6 +2165,7 @@ extern "C" __global__ void nssl2_sediment_all_parallel_64(
 
 extern "C" __global__ void nssl2_driver_reduce_precipitation(
     const float* __restrict__ category_export,
+    const float* __restrict__ cloud_export,
     float* __restrict__ rainnc,
     float* __restrict__ rainncv,
     float* __restrict__ snownc,
@@ -2179,10 +2180,16 @@ extern "C" __global__ void nssl2_driver_reduce_precipitation(
     const int column = blockDim.x * blockIdx.x + threadIdx.x;
     if (column >= ncol) return;
 
-    // category_export order is rain, cloud ice, snow, graupel, hail.  WRF's
-    // standard surface reducer intentionally does not include cloud-ice xfall.
+    // category_export order is rain, cloud ice, snow, graupel, hail.
+#ifdef NSSL2_GROUND_GETS_ALL
+    // Not WRF's: the cloud ice and the cloud drops that settle out of the lowest layer are booked, with snow and rain.
+    const float rain = category_export[column] + cloud_export[column];
+    const float snow = category_export[2 * ncol + column] + category_export[ncol + column];
+#else
+    // WRF's standard surface reducer does not include their fall.
     const float rain = category_export[column];
     const float snow = category_export[2 * ncol + column];
+#endif
     const float graupel = category_export[3 * ncol + column];
     const float hail = category_export[4 * ncol + column];
     const float total = rain + snow + graupel + hail;

@@ -447,8 +447,9 @@ def _module(device: int):
                 # binary from silently invalidating native word identity.
                 raise ValueError('New Tiedtke NVRTC artifact source/options/architecture/hash mismatch')
         else:
+            from .binary32_source import default_text
             binary, _ = compiler.compile_using_nvrtc(
-                cuda_source(), options=_hex_numerics.options(CUDA_OPTIONS), arch=arch)
+                default_text(cuda_source()), options=_hex_numerics.options(CUDA_OPTIONS), arch=arch)
         module = cp.cuda.function.Module()
         module.load(binary)
         return module
@@ -478,9 +479,10 @@ def source_receipt() -> dict[str, Any]:
     return result
 
 
-def convection_from_MPAS(fields: Mapping[str, Any], *, len_disp: float) -> dict[str, Any]:
+def convection_from_MPAS(fields: Mapping[str, Any], *, len_disp: float, corrections=()) -> dict[str, Any]:
     """mpas_atmphys_driver_convection.F:790-851, bottom-up (level,cell)."""
     import cupy as cp
+    from .convection_water import supply_per_moist_air    # WB6, correct mode
     exner = fields["exner"]
     if exner.dtype != cp.float32 or exner.ndim != 2 or not exner.flags.c_contiguous:
         raise ValueError("MPAS forcing kernels require contiguous float32 (level,cell) arrays")
@@ -502,6 +504,7 @@ def convection_from_MPAS(fields: Mapping[str, Any], *, len_disp: float) -> dict[
     module.get_function("mpas_ntiedtke_forcing")(((size + 127) // 128,), (128,),
         tuple(fields[n] for n in ("rthdynten", "rthblten", "rthratenlw", "rthratensw", "exner", "rqvdynten", "rqvblten"))
         + (output["thften"], output["qvften"], np.int32(size)))
+    supply_per_moist_air(corrections, output["qvften"], fields["qv3d"])
     ncol = shape[1]
     module.get_function("mpas_ntiedtke_dx")(((ncol + 127) // 128,), (128,),
         (density, np.float32(len_disp), output["dx"], np.int32(ncol)))
@@ -739,11 +742,15 @@ def _slot_launcher(constants: Constants):
 
 def _execute_binding(call, binding: DriverBinding, port: NewTiedtkeV842):
     """mpas_atmphys_driver_convection.F:476-478,580-608,790-851,891-983."""
-    fields = convection_from_MPAS(binding.fields, len_disp=binding.len_disp)
+    fields = convection_from_MPAS(binding.fields, len_disp=binding.len_disp, corrections=getattr(call, "corrections", ()))
     result = port(fields, dt=binding.dt_dyn, stepcu=binding.stepcu,
                   itimestep=call.itimestep, restart=binding.restart,
                   f_qc=binding.f_qc, f_qi=binding.f_qi, previous=binding.target)
     convection_to_MPAS(result, binding.target)
+    from .convection_water import per_dry_air    # WB6, correct mode
+    levels, cells = binding.target["rqvcuten"].shape
+    per_dry_air(call, binding.target, binding.fields["qv3d"], cells, levels,
+                new_dry_share_dt=float(np.float32(binding.dt_dyn) * np.float32(binding.stepcu)))
     if "cu_act_flag" in binding.target:
         binding.target["cu_act_flag"][...] = result["cu_act_flag"]
     return result

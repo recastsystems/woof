@@ -307,6 +307,8 @@ class RankedRun(multigpu.MultiGPUDomain):
     #: raised AttributeError: 'RankedRun' object has no attribute 'hosts'.
     hosts = None
     _crosshost = None
+    #: Set by :meth:`setup_changed`; the next sweep gathers the setup again.
+    _setup_stale = False
 
     def __init__(self, store, cfg, *, options, scalars, geography, template,
                  clock=None, seam="zeros", boundaries=None,
@@ -322,6 +324,8 @@ class RankedRun(multigpu.MultiGPUDomain):
         if step_mode not in ("threads", "sequential"):
             raise RankedRunError(f"unknown ranked step mode {step_mode!r}")
         self.cfg = cfg
+        #: The split this run was cut by; a moved nest is cut by it again.
+        self.options = options
         self.step_mode = step_mode
         self._step_timings = [] if os.environ.get("WOOF_RANK_TIMING") == "1" else None
         self.nz, self.ny, self.nx = int(cfg.nz), int(cfg.ny), int(cfg.nx)
@@ -769,18 +773,21 @@ class RankedRun(multigpu.MultiGPUDomain):
                 placement["reason"] = f"binding refused by the kernel: {exc}"
         from woof.core import health_ledger
         from woof.core.radiation_columns import rank_halo
+        from woof.ingest.lateral_bc import recording_hydrometeor_ring
         halos = getattr(self, "_radiation_halo", None)
         while True:
             job = self._jobs[rank].get()
             if job is None:
                 return
-            ledger, job = job
+            ledger, ring, job = job
             try:
                 # The executor's ledger is a ContextVar set on ITS thread for
                 # the step; this persistent thread never sees it, so the
-                # rank's own ledger travels with each job.
+                # rank's own ledger travels with each job.  So does the
+                # forecast's record of what its edges served (ring).
                 halo = None if halos is None else halos.ranks[rank]
-                with health_ledger.deferring(ledger), rank_halo(halo):
+                with health_ledger.deferring(ledger), rank_halo(halo), \
+                        recording_hydrometeor_ring(ring):
                     self._step_rank(rank, *job)
             except BaseException as exc:
                 if self._stage is not None:
@@ -1414,8 +1421,30 @@ class RankedRun(multigpu.MultiGPUDomain):
                 for event in events:
                     stream.wait_event(event)
 
+    def setup_changed(self):
+        """A nest's feedback or a checkpoint wrote this domain's base state or geography."""
+        self._setup_stale = True
+
+    def _gather_setup(self):
+        """Give every slab the domain's setup again, as its constructor did."""
+        import cupy as cp
+        if not self._setup_stale:
+            return
+        geography = self._window_geography
+        flags = driver.geography_scalars(geography)
+        for rank, dev in enumerate(self.devices):
+            with cp.cuda.Device(dev), self.compute_streams[rank]:
+                tile = self.tiles[rank]
+                gather.gather_tile(geography, tile, self.specs[rank],
+                    self.compute_streams[rank],
+                    inventory_fn=driver.geography_inventory, nz=self.nz)
+                for key, value in flags.items():
+                    setattr(tile, key, value)
+        self._setup_stale = False
+
     def _gather_exposed(self):
         import cupy as cp
+        self._gather_setup()
         if not self._exposed:
             return
         self._finish_gather_timing()
@@ -1499,7 +1528,14 @@ class RankedRun(multigpu.MultiGPUDomain):
         """Resolve live slab arrays and immutable setup for a window batch."""
         setup = [key for key in keys if key.startswith('setup/')]
         tile = self.tiles[rank]
-        live = self.inventory_fn(tile, tuple(key for key in keys if key not in setup))
+        names = tuple(key for key in keys if key not in setup)
+        reads = self.__dict__.get("_carrier_reads", {}).get(rank)
+        if reads and self.__dict__.get("_carrier_read_checks", {}).get(rank, 1) <= 0:
+            # Each key read where refresh_rank reads it, instead of a walk of every attribute for a few keys.
+            table = dict(reads)
+            live = {key: table[key](tile) for key in names if key in table}
+        else:
+            live = self.inventory_fn(tile, names)
         if setup:
             live.update(driver.geography_inventory(tile, setup))
         return live
@@ -1661,15 +1697,18 @@ class RankedRun(multigpu.MultiGPUDomain):
         self.scalars.clear()
         self.scalars.update(self._clock)
 
-    def impose_domain_clock(self, seconds, *, start_offset=None):
+    def impose_domain_clock(self, seconds, *, start_offset=None, interval_origin=None):
         """Integer ticks are the domain authority between model operations.
 
         ``start_offset``: the model second the domain started at, which every
-        slab numbers its physics steps from (StreamedDomain.impose_clock).
+        slab numbers its physics steps from (StreamedDomain.impose_clock);
+        ``interval_origin``: the one its hourly totals and means count from.
         """
         self._clock["elapsed_seconds"] = float(seconds)
         if start_offset is not None:
             self._clock["domain_start_offset"] = float(start_offset)
+        if interval_origin is not None:
+            self._clock["_interval_origin"] = float(interval_origin)
 
     def impose_nwp_itimestep(self, step):
         """The domain's NWP step counter (WRF ITIMESTEP) for the next sweep.
@@ -1682,6 +1721,10 @@ class RankedRun(multigpu.MultiGPUDomain):
         card does: on the 3 km HRRR-route case every W_MEAN word differed.
         """
         self._clock["_nwp_itimestep"] = int(step)
+
+    def impose_history_window(self, window):
+        """(seconds since the latest history frame, whether this step ends on one)."""
+        self._clock["_history_window"] = window
 
     def _drain_after_error(self):
         import cupy as cp
@@ -1718,6 +1761,7 @@ class RankedRun(multigpu.MultiGPUDomain):
     def sweep(self, nsteps=1, *, step_kwargs=None, report=None, progress=None,
               live_config=None, physics_control=None, step_function=None):
         from woof.core import dycore, health_ledger
+        from woof.ingest.lateral_bc import hydrometeor_ring_ledger
         self._require_open()
         kwargs = dict(step_kwargs or {})
         for name in ("mass_flux_observer", "mass_flux_accumulator"):
@@ -1777,13 +1821,14 @@ class RankedRun(multigpu.MultiGPUDomain):
                             and len(self._step_timings) < 128:
                         sample = _RankStepTiming(self._generation + 1, self.ngpu)
                         dispatch_started = perf_counter()
+                    ring = hydrometeor_ring_ledger()
                     if sample is None:
                         for jobs, ledger in zip(self._jobs, ledgers):
-                            jobs.put((ledger, (kwargs, physics_control, step_function)))
+                            jobs.put((ledger, ring, (kwargs, physics_control, step_function)))
                     else:
                         for jobs, ledger, rank_timing in zip(self._jobs, ledgers, sample.ranks):
-                            jobs.put((ledger, (kwargs, physics_control, step_function,
-                                               rank_timing)))
+                            jobs.put((ledger, ring, (kwargs, physics_control, step_function,
+                                                     rank_timing)))
                     schedule = None if timing or replaced else self.exchange_schedule()
                     if sample is not None:
                         schedule.timing = sample

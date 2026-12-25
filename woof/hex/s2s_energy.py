@@ -187,7 +187,7 @@ def build_energy_products(value, state, args, env):
     renderer = resolve(RENDERER)
     abi = subprocess.run([str(renderer), "--ensemble-products-abi"], capture_output=True, text=True, check=True).stdout
     if "s2s-energy-scales" not in abi:
-        raise S2SError("renderer lacks s2s-energy-scales; apply docs/s2s/engine-patches/0002-s2s-energy-scales.patch and rebuild both renderers")
+        raise S2SError("renderer lacks s2s-energy-scales; the wheel's own has them, tools/build_s2s_diagnostics.sh builds it from source")
     rendered = []
     map_fields = [name for name in receipt["windows"][0]["field_summary"] if not name.endswith("_energy")]
     if config["climatology"]:

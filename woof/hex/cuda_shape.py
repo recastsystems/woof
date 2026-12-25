@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import operator
+import os
 import re
 
 
@@ -46,8 +47,20 @@ def specialize(source: str, name: str, dimensions: tuple[tuple[str, int], ...]) 
     return result, suffix
 
 
+#: The sizes a mesh gives a kernel.  The others (levels, slots of a vertex or an edge) are the same on every mesh.
+MESH_SIZES = frozenset({"ncells", "nedges", "nvertices"})
+
+
 def resolve(cache, name, source, module_key, dimensions=()):
-    """Resolve once at the caller's existing shape/instance cache miss."""
+    """Resolve once at the caller's existing shape/instance cache miss.
+
+    A segment of a moving run keeps its mesh's sizes out of the text.  THE BREAKAGE THIS PREVENTS (gfs_v17, 22 Dec 2026):
+    every region has its own sizes in every rate class, so each move compiled two kernels a class again, half a second
+    each, while the forecast stood.
+    """
+    from .moving_control import CONTROL_ENV
+    if os.environ.get(CONTROL_ENV):
+        dimensions = [row for row in dimensions if row[0] not in MESH_SIZES]
     specialized, suffix = specialize(source, name, tuple(dimensions))
     kernel = cache.raw_kernel(name, specialized, module_key=module_key + suffix)
     if suffix:

@@ -564,14 +564,23 @@ extern "C" __global__ void nssl2_nucond_default(
 
             const float mass_level_w = 0.5f * (
                 w_interface[idx] + w_interface[idx + horizontal_size]);
+#ifdef NSSL2_STILL_AIR_MAKES_DROPS
+            // Not WRF's: the water has condensed and warmed the air.  In air that does not rise WRF gives it no drops,
+            // and water without drops goes back to vapour below with its heat left in the air.  It gets here what WRF
+            // gives the weakest updraft, the 4-micron drops of the lower bound.
+            const float updraft = fmaxf(mass_level_w, 0.0f);
+            if (initial_cloud_increment > qxmin_cloud) {
+#else
+            const float updraft = mass_level_w;
             if (initial_cloud_increment > qxmin_cloud
                     && mass_level_w > 0.0f) {
+#endif
                 const float activation_pool = predicted_ccn
                     ? fmaxf(ccn_number, background_ccn)
                     : diagnostic_cnuc;
                 float activated = 23.984773635864258f
                     * powf(activation_pool, 0.7692307829856873f)
-                    * powf(mass_level_w, 0.3461538553237915f);
+                    * powf(updraft, 0.3461538553237915f);
                 const float four_micron_mass =
                     1000.0f * (4.0f * pi / 3.0f)
                     * (4.0e-6f * 4.0e-6f * 4.0e-6f);

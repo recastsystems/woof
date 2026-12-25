@@ -41,6 +41,8 @@ def validate_controls(args, *, metem=False):
         consumed.add("config")
     if not metem:
         consumed.update(("edge_hold", "edge_advect_minutes"))
+        if getattr(args, "tiles", None) in _TILES_MODES:
+            consumed.add("tiles")
     if metem:
         consumed.difference_update({"benchmark", "dry_run", "run_stamp", "soil_source",
                                     "rrtmg_variant", "thompson_version", "restart_from",
@@ -55,7 +57,9 @@ def validate_controls(args, *, metem=False):
 
 def _dry_run(run, directory, outdir, *, run_seconds=None, restart=None, lake_state=None):
     import json
-    from woof.wrfinput_forecast import lake_plan_lines, wrfinput_window_seconds
+    from woof.wrfinput_forecast import lake_plan_lines, refuse_incomplete_wrfinput, wrfinput_window_seconds
+    if restart is None:
+        refuse_incomplete_wrfinput(run)
     seconds = (run.experiment.run_seconds if run_seconds is None
                else wrfinput_window_seconds(run, run_seconds))
     # What each domain's lakes will start from, as the run's plan review
@@ -78,13 +82,22 @@ def _dry_run(run, directory, outdir, *, run_seconds=None, restart=None, lake_sta
     return 0
 
 
+#: ``--tiles`` modes this route writes; ``off`` names what it does unasked.
+_TILES_MODES = ("on", "auto")
+
+
 def _resolve_inputs(directory, args):
     from woof.wrfinput_door import resolve_wrfinput_run
-    return resolve_wrfinput_run(directory, **{
+    return resolve_wrfinput_run(directory, **_tiles(args), **{
         name: getattr(args, name) for name in (
             "rrtmg_variant", "thompson_version", "restart_from",
             "lake_state", "lake_state_path", "edge_hold", "edge_advect_minutes")
         if getattr(args, name, None) is not None})
+
+
+def _tiles(args):
+    mode = getattr(args, "tiles", None)
+    return {"tiles": mode} if mode in _TILES_MODES else {}
 
 
 def _launch_flag_inputs(args):
@@ -116,6 +129,7 @@ def _launch_flag_inputs(args):
                and getattr(args, key, None) is not None
                and getattr(args, key) is not False},
             **({"run_seconds": args.run_seconds} if getattr(args, "run_seconds", None) is not None else {}),
+            **_tiles(args),
             render_products=args.render_products,
             **({"ensemble_request": request.receipt()} if request is not None else {}))
 
@@ -159,6 +173,7 @@ def launch(args, *, observer=None):
                and getattr(args, key, None) is not None
                and getattr(args, key) is not False},
             **({"run_seconds": args.run_seconds} if getattr(args, "run_seconds", None) is not None else {}),
+            **_tiles(args),
             allow_shared_gpu=getattr(args, "allow_shared_gpu", False),
             **({} if request is None else {"ensemble_request": request.receipt()}))
 
@@ -178,7 +193,8 @@ def add_go_input_arguments(parser):
                         help='WRF inputs: original met_em and Vtable directory for soil recovery')
     add('--rrtmg-variant', choices=('rrtmg_legacy', 'rte-rrtmgp'), default=None,
                         help='WRF inputs: preserve legacy RRTMG unless explicitly overridden')
-    add('--thompson-version', choices=('wrf_461', 'wrf_44'), default=None)
+    add('--thompson-version', choices=('wrf_461', 'wrf_44'), default=None,
+        help="WRF inputs: classic Thompson generation; default: the one the files' producer TITLE names")
     add('--restart-from', type=Path, default=None, metavar='WRFRST',
                         help='WRF inputs: start from native WRF restart state')
     add('--checkpoint-at', default=None, metavar='TIMES',

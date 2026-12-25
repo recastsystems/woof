@@ -112,7 +112,7 @@ _MODES = {"default": {}, "fast_defaults_0": {"WOOF_FAST_DEFAULTS": "0"},
 @requires_gpu
 @pytest.mark.parametrize("mode", sorted(_MODES))
 def test_tiled_launch_is_word_identical_to_the_flat_row_at_the_3km_grid(mode):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GPUWM_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GPUWM_", "WOOF_"))}
     env.update(_MODES[mode])
     env["PYTHONPATH"] = os.pathsep.join([str(ROOT)] + [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p])
     proc = subprocess.run([sys.executable, "-c", _CHECK], capture_output=True, text=True, env=env, cwd=ROOT,

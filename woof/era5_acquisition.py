@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,105 @@ from woof.filesystem_paths import publish_new
 
 _RECEIPT = "era5-acquisition.json"
 _SCHEMA = "arwen.era5-acquisition.v1"
+
+
+class OutputHoldsAnotherRequest(FileExistsError, ValueError):
+    """The output folder's file cannot stand in for this request, and is kept.
+
+    A ValueError as well, because that is what the command line prints as one
+    sentence: as a bare FileExistsError it ended ``woof fetch`` in a traceback.
+    """
+
+
+#: Finished CDS parts of a retrieval that has not published yet, kept in the output folder.
+_KEPT = ".era5-cds-kept"
+#: The folder one attempt works in; a killed attempt leaves it behind.
+_STAGE = ".era5-cds-"
+
+
+def _part_name(request) -> str:
+    return hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()[:32] + ".grib"
+
+
+def _keep_part(kept: Path, request, part: Path) -> Path:
+    """Keep one finished part under its request, its digest written last."""
+    from woof import fetch, fetch_guard
+
+    kept.mkdir(exist_ok=True)
+    held = kept / _part_name(request)
+    os.replace(part, held)
+    fetch_guard.atomic_write_text(held.with_suffix(".json"), json.dumps(
+        {"bytes": held.stat().st_size, "sha256": fetch.sha256_file(held)}) + "\n", tag="era5")
+    return held
+
+
+def _kept_part(kept: Path, request) -> Path | None:
+    """The kept part of ``request``, when its bytes are still the ones that were kept."""
+    from woof import fetch
+
+    held = kept / _part_name(request)
+    try:
+        noted = json.loads(held.with_suffix(".json").read_text(encoding="utf-8"))
+        if held.stat().st_size == noted["bytes"] and fetch.sha256_file(held) == noted["sha256"]:
+            return held
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def _same_but_shorter(prior, identity, times) -> bool:
+    """Whether ``prior`` asked for some of this request's times and nothing else different."""
+    from woof import fetch
+
+    window = ("cycle", "hours", "cadence_hours", "requests")
+    if ({key: value for key, value in prior.items() if key not in window}
+            != {key: value for key, value in identity.items() if key not in window}):
+        return False
+    held = fetch._era5_times(datetime.fromisoformat(prior["cycle"].rstrip("Z")),
+                             prior["hours"], prior["cadence_hours"])
+    return set(held) < set(times)
+
+
+def _keep_parts_of(target: Path, receipt, requests, kept: Path, stage: Path) -> int:
+    """Cut the parts this request asks for again out of the shorter window's file."""
+    offset = moved = 0
+    with target.open("rb") as source:
+        for item in receipt.get("parts") or ():
+            if item["request"] in requests:
+                source.seek(offset)
+                part = stage / "part-from-file.grib"
+                remaining = item["bytes"]
+                with part.open("wb") as stream:
+                    while remaining and (chunk := source.read(min(remaining, 8 << 20))):
+                        stream.write(chunk)
+                        remaining -= len(chunk)
+                _keep_part(kept, item["request"], part)
+                moved += 1
+            offset += item["bytes"]
+    return moved
+
+
+def _request_difference(prior, identity) -> str:
+    """What the file on disk was fetched for and what is asked for now, one line a key."""
+    return "\n".join(
+        f"  {key}: on disk {json.dumps(prior.get(key))}, requested {json.dumps(identity.get(key))}"
+        for key in ("cycle", "hours", "cadence_hours", "area", "product_type", "member")
+        if prior.get(key) != identity.get(key))
+
+
+def _another_request(target: Path, difference: str) -> OutputHoldsAnotherRequest:
+    return OutputHoldsAnotherRequest(
+        (f"{target} was fetched for another request:\n{difference}\n" if difference else
+         f"{target} and its receipt do not verify, so it cannot be tied to a request.\n")
+        + "  remedy: fetch into a different --out, or pass --force-refetch to move the "
+        "existing files aside (nothing is deleted) and download this request.")
+
+
+def _clear_attempts(out: Path, *, stage: str, keep: str) -> None:
+    """Remove the folders of attempts that were killed. The output folder's lock is held."""
+    for path in out.glob(stage + "*"):
+        if path.name != keep and path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors=True)
 
 
 def _silent(*args, **kwargs):
@@ -163,14 +263,20 @@ def retrieve_era5(*, cycle: datetime | str, hours: int, area,
         for path in (target, receipt_path):
             if os.path.lexists(path) and (path.is_symlink() or not path.is_file()):
                 raise FileExistsError(f"ERA5 retrieval preserves the non-regular path: {path}")
+        extends = None
         if not force and (target.exists() or receipt_path.exists()):
+            difference = ""
             try:
                 prior = json.loads(receipt_path.read_text(encoding="utf-8"))
                 artifact = prior["artifact"]
-                matches = (prior["schema"] == _SCHEMA and prior["request"] == identity
-                           and target.stat().st_size == artifact["bytes"]
-                           and fetch.sha256_file(target) == artifact["sha256"])
-                if matches:
+                verified = (prior["schema"] == _SCHEMA
+                            and target.stat().st_size == artifact["bytes"]
+                            and fetch.sha256_file(target) == artifact["sha256"])
+                if verified and prior["request"] != identity:
+                    difference = _request_difference(prior["request"], identity)
+                    if _same_but_shorter(prior["request"], identity, times):
+                        extends = prior
+                elif verified:
                     if member is not None:
                         check_member(target, member, bridge=member_bridge)
                     _validate(target, times=times, area=area)
@@ -182,19 +288,33 @@ def retrieve_era5(*, cycle: datetime | str, hours: int, area,
                         return target
             except (OSError, ValueError, KeyError, TypeError):
                 pass
-            raise FileExistsError(
-                f"ERA5 output is not a verified match for this request: {target}. "
-                "Choose another output directory or explicitly force a refetch; existing files were preserved.")
+            if extends is None:
+                raise _another_request(target, difference)
 
-        client = _client(information)
         out.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".era5-cds-", dir=out) as temporary:
+        _clear_attempts(out, stage=_STAGE, keep=_KEPT)
+        kept = out / _KEPT
+        client = None
+        if any(_kept_part(kept, request) is None for request in requests):
+            # Asked for before anything is moved: a missing key refuses here.
+            client = _client(information)
+        with tempfile.TemporaryDirectory(prefix=_STAGE, dir=out) as temporary:
             stage = Path(temporary)
             parts = []
+            if extends is not None:
+                held = _keep_parts_of(target, extends, requests, kept, stage)
+                progress(f"fetch era5: {target.name} holds an earlier part of this window; "
+                         f"{held} of {len(requests)} requests are taken from it")
             with progress_mod.TransferMonitor("fetch era5", interval=0.25) as monitor:
                 for index, request in enumerate(requests):
                     part = stage / f"part-{index:04d}.grib"
                     day = request["request"]
+                    held = _kept_part(kept, request)
+                    if held is not None:
+                        progress(f"fetch era5: CDS request {index + 1}/{len(requests)} is already here")
+                        parts.append(held)
+                        publish("request_completed", requests_completed=index + 1)
+                        continue
                     progress(f"fetch era5: CDS request {index + 1}/{len(requests)} "
                              f"{request['dataset']} {day['year'][0]}-{day['month'][0]}-{day['day'][0]}")
                     publish("requesting", request_index=index + 1, dataset=request["dataset"])
@@ -215,8 +335,8 @@ def retrieve_era5(*, cycle: datetime | str, hours: int, area,
                         raise ValueError(retrieval_refusal(error)) from None
                     if not part.is_file() or part.stat().st_size == 0:
                         raise ValueError("CDS returned no ERA5 data file; nothing was published")
-                    parts.append(part)
                     monitor.finish(part.name, size=part.stat().st_size)
+                    parts.append(_keep_part(kept, request, part))
                     publish("request_completed", requests_completed=index + 1)
             combined = stage / fetch.ERA5_COMBINED_NAME
             with combined.open("xb") as stream:
@@ -226,7 +346,10 @@ def retrieve_era5(*, cycle: datetime | str, hours: int, area,
                 stream.flush()
                 os.fsync(stream.fileno())
             selection_report = None
+            pieces = [{"request": request, "bytes": part.stat().st_size}
+                      for request, part in zip(requests, parts)]
             if member is not None:
+                pieces = None  # the published file is one member cut out of the parts
                 progress(f"fetch era5: verifying all ten EDA identities and selecting member {member}")
                 selected = stage / "era5-single-member.grib"
                 selection_report = select_member(combined, selected, member, bridge=member_bridge)
@@ -239,11 +362,17 @@ def retrieve_era5(*, cycle: datetime | str, hours: int, area,
                              "sha256": fetch.sha256_file(combined)},
                 "validation": {"checks": list(report.checks), "failures": []},
                 "forecast_started": False}
+            if pieces is not None:
+                receipt["parts"] = pieces
             if selection_report is not None:
                 receipt["member_selection"] = selection_report
             staged_receipt = stage / _RECEIPT
             fetch_guard.atomic_write_text(staged_receipt,
                 json.dumps(receipt, indent=2, sort_keys=True) + "\n", tag="era5")
+            if extends is not None:
+                # The new file holds every time of the old one.
+                receipt_path.unlink()
+                target.unlink()
             if force:
                 for path in (receipt_path, target):
                     if os.path.lexists(path):
@@ -264,6 +393,7 @@ def retrieve_era5(*, cycle: datetime | str, hours: int, area,
                     target.unlink()
                 raise
             fetch_guard._fsync_dir(out)
+        shutil.rmtree(kept, ignore_errors=True)
         publish("ready", files_completed=len(requests), forcing_times_completed=len(times), bytes_available=target.stat().st_size)
         progress(f"fetch era5: published validated inputs in {target}")
         return target

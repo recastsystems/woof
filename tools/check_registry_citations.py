@@ -257,7 +257,7 @@ RESOLVED: dict[str, tuple[str, str]] = {
     # lines more, to :1437, and development branch (the topo_wind arm,
     # shinhong_column_body<TOPO>, and sh_tanhf above the body) 161 more,
     # to :1598.  Anchor unchanged.
-    "kernels/shinhong.cu:1602": (
+    "kernels/shinhong.cu:1603": (
 
         "woof/core/kernels/shinhong.cu",
         "kpbl < kte"),
@@ -351,10 +351,14 @@ RESOLVED: dict[str, tuple[str, str]] = {
     # the registry now cites :1627 and :1724.  Anchors unchanged.)
     # (3.0.16 ArWen+ fold: its two hooks in the slow tendencies moved both launchers 19 lines down;
     # the registry now cites :1646 and :1743.  Anchors unchanged.)
-    "woof/core/dycore.py:1646": (
+    # (3.0.20 damp_opt = 1: the diffusive layer's launcher above them moved both launchers down;
+    # the registry now cites :1683 and :1782.  Anchors unchanged.)
+    # (3.0.20, after the merges of 21 Dec: d7c794c0e4 re-cites them at :1699 and :1798.  Anchors unchanged.)
+    # (3.1, WENO transport and the diffusive layer with every closure: :1756 and :1858.  Anchors unchanged.)
+    "woof/core/dycore.py:1756": (
         "woof/core/dycore.py",
         "WRF v4.6.1 km_opt=2:"),
-    "woof/core/dycore.py:1743": (
+    "woof/core/dycore.py:1858": (
         "woof/core/dycore.py",
         "WRF v4.6.1 km_opt=3:"),
 }

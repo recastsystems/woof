@@ -13,10 +13,11 @@ What this file gates, and the breakage each one prevents:
   So a member of each moved tree is hashed THROUGH the resolver against a
   recorded digest, which also proves the resolver reaches the real files
   rather than an empty directory.
-* **Version lockstep.**  The version string is restated in three places
-  that pip and setuptools each read separately.  If they drift, `pip
-  install woof` resolves to a companion that was never built with it, and
-  the failure is numeric rather than loud.
+* **The exact pin.**  The data keeps its version while its files stay the
+  same, so the engine's ``==`` pin, the companion's own VERSION and the
+  record of which content carries that version must agree.  If they drift,
+  `pip install recast-woof` resolves to a companion that was never built with it,
+  and the failure is numeric rather than loud.
 * **The refusals.**  A missing or skewed companion must say so by name and
   end in the pip line that fixes it.  A bare ``FileNotFoundError`` deep in a
   NetCDF open names nothing.
@@ -149,36 +150,74 @@ def test_every_moved_tree_is_covered_by_a_recorded_hash() -> None:
         "MOVED_MEMBER_SHA256")
 
 
-def test_the_two_distributions_state_one_version() -> None:
-    """pyproject version, companion VERSION file, and the `==` pin agree.
+def test_the_engine_pins_the_data_package_at_the_version_it_states() -> None:
+    """The `==` pin and the companion's VERSION file agree, and neither is ahead of woof.
 
-    Three restatements, one truth: ``[project].version`` in the root
-    pyproject.toml.  It stays a static literal there because
-    ``woof.provenance`` reads it straight out of the file for the
-    code-version receipt, so this gate -- not a dynamic lookup -- is what
-    keeps the other two from drifting.
+    The data has a version of its own since 3.0.20: it moves when the files
+    move (tools/release/bump_version.py holds the content to the recorded
+    digest, tests/test_release_bump_version.py), and a release whose tables
+    did not change pins the version that is already published.
 
     Drift is not cosmetic.  ``pip install recast-woof==2.5.0`` resolving a
-    companion built for another release pairs versioned physics with
+    companion built for another content pairs versioned physics with
     versioned tables, and the result is numbers rather than an error.
     """
 
     _require_source_tree()
-    declared = _declared_version()
-
     version_file = COMPANION_VERSION_FILE.read_text(encoding="utf-8").strip()
-    assert version_file == declared, (
-        f"recast-woof-data/woof_data/VERSION is {version_file!r} but "
-        f"pyproject.toml's [project].version is {declared!r}")
+    number = lambda text: tuple(int(part) for part in text.split("."))
+    assert number(version_file) <= number(_declared_version())
 
     with PYPROJECT.open("rb") as stream:
         dependencies = tomllib.load(stream)["project"]["dependencies"]
     pins = [entry for entry in dependencies
             if entry.replace("_", "-").startswith(
                 data_assets.COMPANION_DISTRIBUTION)]
-    assert pins == [f"{data_assets.COMPANION_DISTRIBUTION}=={declared}"], (
+    assert pins == [f"{data_assets.COMPANION_DISTRIBUTION}=={version_file}"], (
         f"woof must depend on exactly "
-        f"{data_assets.COMPANION_DISTRIBUTION}=={declared}; found {pins}")
+        f"{data_assets.COMPANION_DISTRIBUTION}=={version_file}; found {pins}")
+
+
+class _Installed:
+    def __init__(self, version: str, requires: list[str] | None) -> None:
+        self.version, self.requires = version, requires
+
+
+def test_the_required_version_is_the_pin_and_not_gpuwms_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """gpuwm 3.0.20 beside recast-woof-data 3.0.19 is the pair pip installs.
+
+    Comparing the companion with woof's own version refused exactly the data
+    a release with unchanged tables pins, and named `pip install
+    recast-woof-data==3.0.20`, which is not published.  The oracles' companion keeps
+    woof's version, and its remedy reads its own pin.
+    """
+
+    import woof
+
+    monkeypatch.setattr(woof, "__version__", "3.0.20")
+    monkeypatch.setattr(woof, "version_distribution", lambda: _Installed(
+        "3.0.20", ["numpy>=2.0", "recast-woof-data==3.0.19", "gpuwm-kernels==3.0.20",
+                   "gpuwm-kernels-startup==3.0.20", 'cupy-cuda13x>=14; extra == "gpu-cu13"']))
+    assert data_assets._required_companion_version() == "3.0.19"
+    assert data_assets.companion_install_command() == "pip install recast-woof-data==3.0.19"
+    assert data_assets.verify_oracle_install_command() == (
+        "pip install --force-reinstall gpuwm-kernels==3.0.20")
+    monkeypatch.setattr(data_assets, "_VERSION_CHECKED", False)
+    monkeypatch.setattr("importlib.metadata.version", lambda _name: "3.0.19")
+    data_assets._check_version()  # must not raise
+    monkeypatch.setattr(data_assets, "_VERSION_CHECKED", False)
+    monkeypatch.setattr("importlib.metadata.version", lambda _name: "3.0.20")
+    with pytest.raises(ImportError, match="requires recast-woof-data 3.0.19, found 3.0.20"):
+        data_assets._check_version()
+
+
+@pytest.mark.parametrize("line", ["recast-woof-data==3.0.19", "recast_woof_data == 3.0.19", "recast-woof-data (==3.0.19)",
+                                  'recast-woof-data==3.0.19; python_version >= "3.11"'])
+def test_the_pin_is_read_in_every_spelling_metadata_uses(line: str) -> None:
+    assert data_assets._pinned_version("recast-woof-data", ["numpy>=2.0", line]) == "3.0.19"
+    assert data_assets._pinned_version("gpuwm-kernels", [line]) is None
 
 
 def test_the_companion_declares_no_dependency_of_its_own() -> None:
@@ -657,7 +696,9 @@ def test_a_front_door_with_an_incomplete_companion_refuses_without_a_traceback(
     _link_directory(source / "data" / "thompson",
                     package / "data" / "thompson")
 
-    result = _run_front_door(root, tmp_path, *_DOMAIN_ARGV,
+    # A suite that reads the k-distributions, named: the default no longer does.
+    result = _run_front_door(root, tmp_path, *_DOMAIN_ARGV, "--physics-profile",
+                             "morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1",
                              "--out", str(tmp_path / "case.toml"))
     output = result.stdout + result.stderr
 
@@ -799,6 +840,7 @@ def test_the_remedy_names_a_version_that_was_published(
     import woof
 
     monkeypatch.setattr(woof, "__version__", "2.6.1+label.1")
+    monkeypatch.setattr(woof, "version_distribution", lambda: _Installed("2.6.1+label.1", ["recast-woof-data==2.6.1"]))
     assert data_assets.companion_install_command() == (
         f"pip install {data_assets.COMPANION_DISTRIBUTION}==2.6.1")
 

@@ -2,8 +2,7 @@
 
 THE BREAKAGES THESE PREVENT:
 - The table stopped at 30,120 cells on 59 levels, so a hrrrv5 region of about 120k cells and a zoom globe of 163,522
-  cells matched no row and took one member a card with nothing saying whether that was measured.  Each new row names
-  the run it rests on, and a row above one member a card only where that run measured it faster per member.
+  cells took one member a card on any card. A mesh no row covers takes its card's count and the priced memory decides.
 - A zoom globe has no kind of its own: the planner would price it as a quasi-uniform globe, and the forecast process's
   own roster admission (``multi_member.admit_suite_group``) reads "global" for any mesh without boundaries, so the two
   admissions could read different rows and disagree (the planner packs N, the runtime refuses and splits).
@@ -27,37 +26,29 @@ GIB = 1024**3
 ZOOM_R400_CELLS = 163_522
 
 
-def _new_rows():
-    return [row for row in CO_TENANCY_ROWS
-            if row.mesh_kind == VR_GLOBE_MESH_KIND
-            or (row.mesh_kind == "point-cull" and row.maximum_levels == 59 and row.maximum_cells > 30_120)]
+REGION_R480_CELLS = 120_453
 
 
-def test_the_region_and_zoom_shapes_have_rows():
-    region = [row for row in _new_rows() if row.mesh_kind == "point-cull" and row.maximum_levels == 59]
-    zoom = [row for row in _new_rows() if row.mesh_kind == VR_GLOBE_MESH_KIND and row.maximum_levels == 59]
-    assert region and max(row.maximum_cells for row in region) >= 115_000
-    assert zoom and max(row.maximum_cells for row in zoom) >= ZOOM_R400_CELLS
+@pytest.mark.parametrize("kind, cells", [("point-cull", REGION_R480_CELLS), (VR_GLOBE_MESH_KIND, ZOOM_R400_CELLS)])
+def test_memory_decides_at_a_size_no_row_was_measured_at(kind, cells):
+    """THE BREAKAGE THIS PREVENTS: a 3 km region of 120,453 cells and a zoom globe of 163,522 were held to one member on
+    any card, a 96 GB card included."""
+    asked = dict(mesh_kind=kind, cells=cells, levels=59, suite="hrrrv5")
+    assert [co_tenancy_table(**asked, card_bytes=size * GIB) for size in (12, 16, 31, 95)] == [1, 2, 3, 4]
+    assert co_tenancy_table(**dict(asked, levels=80), card_bytes=95 * GIB) == 1     # no price measured at 80 levels
+    # The priced memory holds a large member to fewer: 28 GiB each on 95 GiB free is three, 60 GiB each is one.
+    held = dict(asked, card_bytes=95 * GIB, free_bytes=95 * GIB)
+    assert min(co_tenancy_limits(**held, solo_required_bytes=28 * GIB)) == 3
+    assert min(co_tenancy_limits(**held, solo_required_bytes=60 * GIB)) == 1
 
 
-def test_every_new_row_names_the_run_it_rests_on():
-    for row in _new_rows():
-        assert row.receipt.strip(), row
-        if row.maximum_members > 1:
-            # A row that packs members rests on a measured run: never one marked unmeasured, and it says how much
-            # faster per member the packed members were than one after another.
-            assert not row.receipt.startswith("unmeasured"), row
-            assert "per member" in row.receipt and "MiB" in row.receipt, row
-
-
-def test_unmeasured_rows_leave_the_default_at_one_member_a_card():
-    for row in _new_rows():
-        if row.receipt.startswith("unmeasured"):
-            assert row.maximum_members == 1, row
+def test_a_row_with_a_suite_names_the_run_it_rests_on():
+    for row in CO_TENANCY_ROWS:
+        assert row.suite is None or "per member" in row.receipt and "MiB" in row.receipt, row
 
 
 def test_the_table_is_read_by_kind_cells_levels_card_and_suite(monkeypatch):
-    rows = (CoTenancyRow("vr-globe", 100_000, 59, 0, 1, receipt="unmeasured"),
+    rows = (CoTenancyRow("vr-globe", 100_000, 59, 0, 1, receipt="run A"),
             CoTenancyRow("vr-globe", 100_000, 59, 30 * GIB, 2, receipt="run A, 1.13x per member, 28,026 MiB",
                          suite="convection_permitting"))
     monkeypatch.setattr(device_admission, "CO_TENANCY_ROWS", rows)
@@ -65,9 +56,10 @@ def test_the_table_is_read_by_kind_cells_levels_card_and_suite(monkeypatch):
     assert co_tenancy_table(**table, suite="convection_permitting") == 2
     assert co_tenancy_table(**table, suite="hrrrv5") == 1             # measured on another suite: not this one's
     assert co_tenancy_table(**table) == 1                             # no suite named: suite rows do not apply
-    assert co_tenancy_table(**{**table, "mesh_kind": "global"}, suite="convection_permitting") == 1
     assert co_tenancy_table(**{**table, "card_bytes": 16 * GIB}, suite="convection_permitting") == 1
-    assert co_tenancy_table(**{**table, "cells": 100_001}, suite="convection_permitting") == 1
+    # No row covers these: the card's own count, below the priced memory.
+    assert co_tenancy_table(**{**table, "mesh_kind": "global"}, suite="convection_permitting") == 3
+    assert co_tenancy_table(**{**table, "cells": 100_001}, suite="convection_permitting") == 3
     # co_tenancy_limits reads the same table
     limits = co_tenancy_limits(**table, free_bytes=30 * GIB, solo_required_bytes=10 * GIB,
                                suite="convection_permitting")
@@ -177,6 +169,6 @@ def test_group_limit_reads_the_vr_globe_rows(monkeypatch):
              "commands": {"forecast": ["forecast", "--physics-suite", "hrrrv5"]}}
     auto = SimpleNamespace(members_per_card="auto", devices=None)
     assert global_ensemble.group_limit(value, auto, VR_GLOBE_MESH_KIND) == 2
-    assert global_ensemble.group_limit(value, auto, "global") == 1
+    assert global_ensemble.group_limit(value, auto, "global") == 4        # no row covers it: the card's count
     other = {**value, "commands": {"forecast": ["forecast", "--physics-suite", "convection_permitting"]}}
-    assert global_ensemble.group_limit(other, auto, VR_GLOBE_MESH_KIND) == 1
+    assert global_ensemble.group_limit(other, auto, VR_GLOBE_MESH_KIND) == 4

@@ -221,7 +221,8 @@ def test_the_gfs_preparation_asks_before_it_decodes():
 
     source = inspect.getsource(gfs_direct)
     assert "ensure_descriptor_headroom(" in source
-    assert "len(_THREE_D) + len(_TWO_D)" in source
+    # The starts carry GFS's cloud, rain, snow and graupel too since 748ded8f62: the ask counts them.
+    assert "len(_THREE_D) + len(_HYDROMETEORS) + len(_TWO_D)" in " ".join(source.split())
     # And that count is the one the failure was made of.
     assert (len(gfs_direct._THREE_D) + len(gfs_direct._TWO_D)
             == DEFAULT_ARRAYS_PER_FORCING_TIME)

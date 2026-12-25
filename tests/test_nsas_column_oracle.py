@@ -173,7 +173,7 @@ def test_production_launcher_returns_wrfs_held_rate():
               for n, j in (("xland", 3), ("pblh", 4), ("hfx", 5), ("qfx", 6))}
     cfg = run_config_fake(dx=float(h[1]), dt=float(h[0]), clock_dt=0.,
                           sas_pgcon=float(h[2]), mp_physics=6,
-                          nsas_dx_factor=int(fx["hdr_i"][i, 5]))
+                          nsas_dx_factor=int(fx["hdr_i"][i, 5]), sas_closed_budget=False)     # WRF's own words
     launcher = ColumnCumulus(96)
     launcher.bind_driver(SimpleNamespace(stepcu=int(fx["hdr_i"][i, 6])))
     result = launcher(atmosphere=atmosphere, fields=fields, state=state, cfg=cfg)

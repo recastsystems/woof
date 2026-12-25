@@ -145,7 +145,8 @@ def _validate_prepared_near_surface(result, met, cfg) -> Mapping[str, np.ndarray
     specs = {
         "surface_pressure": (result.surface_pressure, (ny, nx), 1_000.0, 120_000.0),
         "surface_qv": (result.surface_qv, (ny, nx), 0.0, 0.2),
-        "T2": (met_fields["T2"], (ny, nx), 100.0, 400.0),
+        "T2": (met_fields["T2"] if getattr(result, "surface_temperature", None) is None
+               else result.surface_temperature, (ny, nx), 100.0, 400.0),
         "SKINTEMP": (met_fields["SKINTEMP"], (ny, nx), 100.0, 400.0),
         "U10": (met_fields["U10"], (ny, nx + 1), -250.0, 250.0),
         "V10": (met_fields["V10"], (ny + 1, nx), -250.0, 250.0),
@@ -237,14 +238,16 @@ def initialize_prepared_physics(
             f"{sorted(required_attrs)}")
     state = result.state
     update_diagnostics(state, cfg.hypsometric_opt)
+    # WRF's CEN_LAT, the whole domain's: a slab of a split or streamed grid is
+    # handed it, since its own rows have another centre.
+    domain_center_lat = float(getattr(grid, "cen_lat", grid.ref_lat)
+                              if center_lat is None else center_lat)
     landuse = initialize_landuse(
         static["LU_INDEX"], soil_type=static["SCT_DOM"],
         urban_legend=int(getattr(cfg, "sf_urban_physics", 0)) > 0,
         landmask=static["LANDMASK"], snow=fields["SNOW"],
         xice=fields["SEAICE"], valid_time=valid_time,
-        cen_lat=float(
-            getattr(grid, "cen_lat", grid.ref_lat)
-            if center_lat is None else center_lat),
+        cen_lat=domain_center_lat,
         mminlu=str(landuse_attrs["MMINLU"]),
         iswater=int(landuse_attrs["ISWATER"]),
         islake=int(landuse_attrs["ISLAKE"]),
@@ -268,7 +271,10 @@ def initialize_prepared_physics(
                         else simulation_start_time)
     radiation = make_radiation(
         cfg, radiation_origin, lat, lon, p_top=p_top, column_chunk=column_chunk,
-        trace_gas_overrides=trace_gas_overrides, ozone_parent=ozone_parent)
+        trace_gas_overrides=trace_gas_overrides, ozone_parent=ozone_parent,
+        # Goddard shortwave picks its ozone profile by the domain's centre.
+        **({"center_lat": domain_center_lat}
+           if int(getattr(cfg, "ra_sw_physics", 0)) == 2 else {}))
     driver = initialize_physics(
         state, cfg, landuse=landuse, radiation=radiation, tsk=fields["TSK"],
         # The coupled hydro exchange binds to this exact parent grid (2.9.3
@@ -284,6 +290,7 @@ def initialize_prepared_physics(
         snow=fields["SNOW"], snow_depth=fields["SNOWH"],
         sst=fields.get("SST", fields["TSK"]),
         lake_input_skin=near_surface_host["SKINTEMP"],
+        ice_thickness=getattr(met, "fields", {}).get("ICETK"),
         glw=constant_glw_wm2,
         radiation_start_time=radiation_origin, radiation_latitude=lat,
         radiation_longitude=lon,
@@ -299,7 +306,8 @@ def initialize_prepared_physics(
         **({"cam_ozone": cam_ozone} if cam_ozone is not None else {}))
     from woof.core.landuse import surface_snow_albedo
     driver.fields["snoalb"][...] = cp.asarray(
-        surface_snow_albedo(cfg, static, driver.noah_params),
+        surface_snow_albedo(cfg, static, driver.noah_params,
+                            mminlu=landuse_attrs["MMINLU"]),
         dtype=cp.float32)
     driver.fields["lai"][...] = cp.asarray(lai, dtype=cp.float32)
     driver.fields["shdmin"][...] = cp.asarray(
@@ -323,6 +331,8 @@ def initialize_prepared_physics(
         near_surface["V10"][:-1] + near_surface["V10"][1:])
     from woof.core.myjsfc import seed_eta_family_10m_winds
     seed_eta_family_10m_winds(driver.fields, cfg.sf_sfclay_physics)
+    from woof.ingest import leaf_water
+    leaf_water.seed(driver, cfg, getattr(met, "fields", {}))
     if getattr(cfg, "sf_surface_mosaic", 0) == 1:
         from woof.core.noah_mosaic_door import attach_noah_mosaic_to_driver
         attach_noah_mosaic_to_driver(
@@ -429,6 +439,20 @@ def _seed_initial_cldfra(driver, state, cfg, met=None) -> None:
     cldfra[...] = values.astype(cldfra.dtype).reshape(cldfra.shape)
 
 
+def start_land_state(grid, valid_time):
+    """Where and when a HRRR start is, for the observed snow analysis.
+
+    The prepared surface was solved without it until December 2026, so a run
+    started from HRRR's native files over the contiguous US kept HRRR's own
+    snow, while every other source's start, and a nest inside the same run,
+    took SNODAS's.  ``GPUWM_WRF_EXACT=1`` keeps the file's snow, as WPS does.
+    """
+
+    from woof.ingest.land_state import land_state_context
+    from woof.wrf_exact import ENABLED as wrf_exact
+    return None if wrf_exact else land_state_context(grid, valid_time)
+
+
 def resolve_prepared_noah_surface(met, cfg, static, *, surface=None, soil_mesh=None,
                                   land_state=None):
     """The canonical Noah surface this state initializes its land model from.
@@ -511,6 +535,7 @@ def resolve_prepared_noah_surface(met, cfg, static, *, surface=None, soil_mesh=N
         # between "six levels is unverified" and "six levels is
         # unreachable on this route".
         num_soil_layers=soil_layer_count(cfg),
+        flag_sm_adj=int(getattr(cfg, "flag_sm_adj", 0)),
         soil_type=static["SCT_DOM"],
         deep_soil_temperature=static["SOILTEMP"], soil_mesh=soil_mesh,
         water_temperature=getattr(met, "water_temperature", None),
@@ -549,11 +574,10 @@ def initialize_hrrr_physics(
             from woof.ingest.soil_downscale import soil_mesh_plan_from_case
             soil_mesh = soil_mesh_plan_from_case(
                 None, grid, source_grid=hrrr_source_grid())
-    from woof.ingest.land_state import land_state_context
     surface = resolve_prepared_noah_surface(
         met, cfg, static, surface=surface, soil_mesh=soil_mesh,
         land_state=(None if surface is not None
-                    else land_state_context(grid, valid_time)))
+                    else start_land_state(grid, valid_time)))
     landuse_attrs = {
         name: attrs[name] for name in ("MMINLU", "ISWATER", "ISLAKE", "ISICE")
     }
@@ -566,4 +590,5 @@ def initialize_hrrr_physics(
 
 
 __all__ = ["initialize_hrrr_physics", "initialize_prepared_physics",
-           "resolve_prepared_noah_surface", "initial_vegetation_fraction"]
+           "resolve_prepared_noah_surface", "start_land_state",
+           "initial_vegetation_fraction"]

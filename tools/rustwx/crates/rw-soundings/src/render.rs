@@ -75,6 +75,10 @@ pub struct SoundingScene {
     pub style: SkewTStyle,
     pub patches: NativeDiagnosticPatchBoard,
     pub overlay: Option<Overlay>,
+    /// The members' own indices, on a picture whose tables are the averaged profile's; empty on every other picture.
+    pub member_spread: Vec<crate::analysis::MemberSpread>,
+    /// Metric readouts (options::DisplayOpts::metric).
+    pub metric: bool,
 }
 
 pub enum Job {
@@ -458,7 +462,7 @@ fn draw_job(ui: &mut egui::Ui, job: &Job) {
     ui.ctx()
         .layer_painter(egui::LayerId::background())
         .rect_filled(screen, 0.0, bg);
-    draw_sounding(ui, s);
+    sharppyrs::with_metric_units(s.metric, || draw_sounding(ui, s));
 }
 
 fn draw_sounding(ui: &mut egui::Ui, s: &SoundingScene) {
@@ -539,7 +543,14 @@ fn draw_sounding(ui: &mut egui::Ui, s: &SoundingScene) {
             draw_hodo_overlay(ui, h, s.layout.hodo_zoom_kts, ov);
         }
     }
-    draw_corner_legends(ui.painter(), skew, &s.style, s.overlay.as_ref().map(|ov| ov.legend.as_str()));
+    let mut legend: Vec<&str> = s.overlay.iter().map(|ov| ov.legend.as_str()).collect();
+    if !s.member_spread.is_empty() {
+        legend.push(MEAN_PROFILE_LEGEND);
+        if let Some(h) = hodo {
+            draw_member_spread(ui.painter(), h, &s.style, &s.member_spread);
+        }
+    }
+    draw_corner_legends(ui.painter(), skew, &s.style, &legend);
 }
 
 /// Port of the sharppyrs skew-T `Geom` transform (SHARPpy backgroundSkewT):
@@ -797,17 +808,58 @@ fn draw_overlay(ui: &mut egui::Ui, skew: Rect, ov: &Overlay, _st: &SkewTStyle) {
 /// not SHARPpy's sum of every negative layer below 500 hPa).
 pub const CIN_LEGEND: &str = "CIN: below LFC of main buoyant layer";
 
+/// On an ensemble's picture: whose indices the tables hold ([`crate::analysis::member_spread`] says why it matters).
+pub const MEAN_PROFILE_LEGEND: &str = "Tables: indices of the mean profile, not the members' mean";
+
+/// The members' own indices, median and 10 to 90 range, in the hodograph's lower left quarter (winds from the northeast,
+/// the emptiest one), above its critical angle line. Nothing where the cell is too small to hold them: the legend and the
+/// picture's JSON still say it. Returns the rectangle drawn.
+fn draw_member_spread(painter: &egui::Painter, hodo: Rect, st: &SkewTStyle, rows: &[crate::analysis::MemberSpread]) -> Option<Rect> {
+    const ROW: f32 = 16.0;
+    const WIDTH: f32 = 292.0;
+    let height = ROW * (rows.len() as f32 + 1.0) + 8.0;
+    let quarter = Rect::from_min_max(hodo.left_center(), hodo.center_bottom());
+    if quarter.width() < WIDTH + 12.0 || quarter.height() < height + 44.0 {
+        return None;
+    }
+    let min = Pos2::new(hodo.min.x + 8.0, hodo.max.y - 40.0 - height);
+    let r = Rect::from_min_size(min, Vec2::new(WIDTH, height));
+    let back = Color32::from_rgba_unmultiplied(st.bg_color.r(), st.bg_color.g(), st.bg_color.b(), 215);
+    painter.rect_filled(r, 0.0, back);
+    let text = |x: f32, y: f32, align: Align2, t: String| {
+        painter.text(Pos2::new(r.min.x + x, r.min.y + y), align, t, st.regular_font(12.0), st.fg_color);
+    };
+    let count = rows.iter().map(|m| m.members).max().unwrap_or(0);
+    text(4.0, 4.0, Align2::LEFT_TOP, format!("{count} members' own"));
+    text(186.0, 4.0, Align2::RIGHT_TOP, "median".into());
+    text(WIDTH - 4.0, 4.0, Align2::RIGHT_TOP, "P10 to P90".into());
+    for (i, m) in rows.iter().enumerate() {
+        let y = 4.0 + ROW * (i as f32 + 1.0);
+        // A value that rounds to nothing is 0, never "-0".
+        let n = |x: f64| {
+            let t = format!("{x:.*}", m.decimals);
+            if t.trim_start_matches(['-', '0', '.']).is_empty() { t.trim_start_matches('-').to_string() } else { t }
+        };
+        let unit = if m.unit.is_empty() { String::new() } else { format!(" ({})", m.unit) };
+        text(4.0, y, Align2::LEFT_TOP, format!("{}{unit}", m.label));
+        let (median, range) = if m.members == 0 { ("--".into(), "--".into()) } else { (n(m.p50), format!("{} to {}", n(m.p10), n(m.p90))) };
+        text(186.0, y, Align2::RIGHT_TOP, median);
+        text(WIDTH - 4.0, y, Align2::RIGHT_TOP, range);
+    }
+    Some(r)
+}
+
 /// The skew-T's top-right corner legends, each line under the one before: the CIN legend on every sounding, then an
 /// ensemble's overlay legend ("16 members (thin) · P10-P90 band · thick = ensemble mean"). Drawn after the overlay's
 /// traces so they stay readable. Returns the rectangles drawn, top first.
 ///
 /// THE BREAKAGE THIS PREVENTS (a sixteen-member ensemble, 11 Dec 2026): both lines were drawn at the
 /// same corner anchor, so every ensemble sounding window printed its legend line over the CIN legend.
-fn draw_corner_legends(painter: &egui::Painter, skew: Rect, st: &SkewTStyle, overlay: Option<&str>) -> Vec<Rect> {
+fn draw_corner_legends(painter: &egui::Painter, skew: Rect, st: &SkewTStyle, more: &[&str]) -> Vec<Rect> {
     let c = Geom::new(skew).clip();
     let mut y = c.min.y + 4.0;
     let mut drawn = Vec::new();
-    let lines = std::iter::once((CIN_LEGEND, 11.0)).chain(overlay.filter(|t| !t.trim().is_empty()).map(|t| (t, 12.0)));
+    let lines = std::iter::once((CIN_LEGEND, 11.0)).chain(more.iter().filter(|t| !t.trim().is_empty()).map(|t| (*t, 12.0)));
     for (text, size) in lines {
         let r = painter.text(Pos2::new(c.max.x - 6.0, y), Align2::RIGHT_TOP, text, st.regular_font(size), st.fg_color);
         y = r.max.y + 2.0;
@@ -820,24 +872,26 @@ fn draw_corner_legends(painter: &egui::Painter, skew: Rect, st: &SkewTStyle, ove
 mod corner_legend_tests {
     use super::*;
 
-    fn drawn(overlay: Option<&str>) -> (Rect, Vec<Rect>) {
+    fn drawn(more: &[&str]) -> (Rect, Vec<Rect>) {
         let ctx = egui::Context::default();
         let _ = ctx.run(egui::RawInput::default(), |ctx| sharppyrs::install_fonts(ctx));
         let skew = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(900.0, 700.0));
         let mut rects = Vec::new();
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             let painter = ctx.layer_painter(egui::LayerId::background());
-            rects = draw_corner_legends(&painter, skew, &SkewTStyle::default(), overlay);
+            rects = draw_corner_legends(&painter, skew, &SkewTStyle::default(), more);
         });
         (Geom::new(skew).clip(), rects)
     }
 
     #[test]
     fn an_ensemble_legend_stands_under_the_cin_legend_not_on_it() {
-        let (clip, rects) = drawn(Some("16 members (thin) · P10-P90 band · thick = ensemble mean"));
-        assert_eq!(rects.len(), 2);
-        assert!(!rects[0].intersects(rects[1]), "legend lines overlap: {:?} {:?}", rects[0], rects[1]);
-        assert!(rects[1].min.y >= rects[0].max.y);
+        let (clip, rects) = drawn(&["16 members (thin) · P10-P90 band · thick = ensemble mean", MEAN_PROFILE_LEGEND]);
+        assert_eq!(rects.len(), 3);
+        for two in rects.windows(2) {
+            assert!(!two[0].intersects(two[1]), "legend lines overlap: {:?} {:?}", two[0], two[1]);
+            assert!(two[1].min.y >= two[0].max.y);
+        }
         for r in &rects {
             assert!(clip.contains_rect(*r), "{r:?} outside the skew-T {clip:?}");
         }
@@ -845,8 +899,8 @@ mod corner_legend_tests {
 
     #[test]
     fn a_single_sounding_has_the_cin_legend_alone() {
-        assert_eq!(drawn(None).1.len(), 1);
-        assert_eq!(drawn(Some(" ")).1.len(), 1);
+        assert_eq!(drawn(&[]).1.len(), 1);
+        assert_eq!(drawn(&[" "]).1.len(), 1);
     }
 }
 

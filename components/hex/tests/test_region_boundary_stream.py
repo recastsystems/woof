@@ -203,7 +203,7 @@ def test_the_boundary_writer_stops_by_name_when_an_hour_failed(tmp_path, monkeyp
     """lbc --stream waited 1800 s for an hour whose download had failed; it now stops at once, naming it."""
     from argparse import Namespace
     from woof.hex.hrrr_intermediate import IntermediateRefusal
-    monkeypatch.setattr(lbc_producer, "lbc_physics_mode", lambda engine, mode: ([], None))
+    monkeypatch.setattr(lbc_producer, "lbc_physics_mode", lambda engine, mode, hydrometeors=None: ([], None))
     met_dir, out = tmp_path / "boundary-met", tmp_path / "lbc"
     met_dir.mkdir()
     (met_dir / lbc_producer.ENDPOINTS_FAILED).write_text(json.dumps({"valid_time": "2026-12-12_06:00:00",

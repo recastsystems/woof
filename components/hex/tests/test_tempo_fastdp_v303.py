@@ -25,7 +25,9 @@ def test_fast_column_keeps_binary64_only_in_storage_and_maths_shim():
     from woof.hex.mpasphys.rrfs.tempo_fastsed_v303 import fast_sed_source
     from woof.hex.mpasphys.rrfs.tempo_tinymass_v303 import tiny_mass_source
     fast = fast_dp_source(fast_sed_source(tempo._COLUMN))
-    assert composed == tiny_mass_source(all_float_source(fast))
+    # Outermost: the phase cleanup keeps TEMPO's separately rounded products.
+    from woof.hex.mpasphys.rrfs.tempo_fastdp_v303 import rounded_step_source
+    assert composed == rounded_step_source(tiny_mass_source(all_float_source(fast)))
     left = [line.strip() for line in fast.splitlines() if re.search(r"\bdouble\b", line)]
     allowed = ("#define TEMPO_TX_MEMBER", "TEMPO_HD int tnint(double", "TEMPO_HD double tempo_", "struct TempoPowBase {",
                "TEMPO_HD TempoPowBase tempo_pow_base(double", "TEMPO_HD double tempo_pow_with(", "const double ehi",

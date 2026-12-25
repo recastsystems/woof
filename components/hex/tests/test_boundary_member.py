@@ -219,7 +219,9 @@ def test_a_refs_start_takes_another_refs_members_edges(tmp_path, engine_ok):
     value = _refs(tmp_path, "--boundary-member", "m001")
     assert value["boundary_source"]["id"] == "rrfs-ens" and value["split_boundary"] and value["boundary_member"] == 1
     start, edges = door._met_series(value)
-    assert door._series_words(start) == ["--member", "3"] and door._series_words(edges) == ["--member", "1"]
+    assert door._series_words(start) == ["--member", "3"]
+    # the edges stay as published: a lent cloud companion is for the state the run starts from
+    assert door._series_words(edges) == ["--member", "1", "--start-condensate", "source"]
     assert edges["paths"]["met"].endswith("lbc-met") and edges["paths"]["grib"].endswith("grib/boundaries")
     same = _refs(tmp_path / "same", "--boundary-member", "3")
     assert not same["split_boundary"] and "boundary_member" not in same

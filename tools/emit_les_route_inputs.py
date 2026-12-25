@@ -266,7 +266,7 @@ def build(exp, *, stock: bool) -> str:
  kvdif                               = {each('kvdif', '{:.1f}')}
  non_hydrostatic                     = {_logical([True] * n)}
  moist_adv_opt                       = {each('moist_adv_opt')}
- scalar_adv_opt                      = {_col([1] * n)}
+ scalar_adv_opt                      = {each('scalar_adv_opt')}
  time_step_sound                     = {each('time_step_sound')}
  smdiv                               = {each('smdiv')}
  emdiv                               = {each('emdiv')}

@@ -860,6 +860,21 @@ def test_a_route_declared_omission_leaves_the_hex_written_default_stream(tmp_pat
     assert table['mpasphys_rrfs_44c0849']['default_streams_omit'] == omit
 
 
+@pytest.mark.parametrize('framework', ['mpasphys-framework-rrfs', 'mpasphys-framework-rrfs-44c0849'])
+def test_the_omission_names_every_pv_field_of_each_fork_registry(framework):
+    """THE BREAKAGE THIS PREVENTS: at 1d6e370e, the commit of rrfs_mesoscale_reference and rrfs_convection_permitting, the
+    output stream also lists the PV budget (depv_dt_*), and both suites stopped before the first step."""
+    import json
+    from pathlib import Path
+    import xml.etree.ElementTree as ET
+    data = Path(__file__).resolve().parents[1] / '../../woof/hex/data'
+    root = ET.parse(data / framework / 'src/core_atmosphere/Registry.xml').getroot()
+    listed = {var.get('name') for var in root.find("./streams/stream[@name='output']").findall('var')}
+    pv = {name for name in listed if name.endswith('_pv') or name.startswith('depv_dt') or name in ('iLev_DT', 'dtheta_dt_mp')}
+    table = json.loads((data / 'profiles/mpas-physics-suites.v1.json').read_text(encoding='utf-8'))
+    assert pv and pv <= set(table['mpasphys_rrfs']['default_streams_omit']['output']['fields'])
+
+
 def test_a_default_stream_member_with_a_zero_length_dimension_is_left_out(tmp_path):
     """hrrrv5 hex region (2026-10-29): the fork's chemistry Registry puts ddvel (nChem x nCells, no package) in the
     default output stream; nChem is num_chem = 0 without smoke and the first write refused.  Only the unlimited

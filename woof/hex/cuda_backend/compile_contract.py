@@ -117,6 +117,44 @@ def _thread_captures() -> list["NvrtcCompileCapture"]:
     return stack
 
 
+#: NVRTC's flags that take one value.
+_ONE_VALUE_FLAGS = frozenset(("fmad", "ftz", "prec-div", "prec-sqrt", "std"))
+_ONE_VALUE_MARK = "_hex_one_value_flags"
+
+
+def one_value_each(options: Iterable[str]) -> tuple[str, ...]:
+    """The options with each one-value flag once, at its last value, which is the one NVRTC takes."""
+    options = tuple(options)
+    names = [str(option).lstrip("-").split("=", 1)[0] if str(option).startswith("-") else "" for option in options]
+    last = {name: index for index, name in enumerate(names)}
+    return tuple(option for index, (name, option) in enumerate(zip(names, options))
+                 if name not in _ONE_VALUE_FLAGS or last[name] == index)
+
+
+def accept_repeated_flags(compiler: Any = None) -> None:
+    """Give NVRTC each one-value flag once, whatever the caller's option list repeats.
+
+    THE BREAKAGE THIS ENDS (21 Dec 2026, a 3 km hrrrv5 forecast in an install with PyTorch 2.10.0): a unit's own flags
+    follow the cache's base flags, so ``--fmad=true`` stands twice.  NVRTC 12.9 and later take the last one; 12.8, the
+    compiler a CUDA 12 PyTorch brings, answered "--fmad (-fmad) defined more than once" to the first kernel no pack
+    held, and the forecast stopped before its first step.  Cache and pack keys keep the options as they were asked for.
+    """
+    if compiler is None:
+        from cupy.cuda import compiler
+    program = getattr(compiler, "_NVRTCProgram", None)
+    with _CAPTURE_LOCK:
+        if program is None or getattr(program.compile, _ONE_VALUE_MARK, False):
+            return
+        original = program.compile
+
+        def compile_once_each(self: Any, options: Iterable[str] = (), *args: Any, **kwargs: Any) -> Any:
+            return original(self, one_value_each(options), *args, **kwargs)
+
+        setattr(compile_once_each, _ONE_VALUE_MARK, True)
+        compile_once_each.__wrapped__ = original
+        program.compile = compile_once_each
+
+
 def _install_capture_hook(compiler: Any) -> None:
     """Make an observing hook the outermost ``_compile_using_nvrtc_no_warning``.
 
@@ -134,6 +172,7 @@ def _install_capture_hook(compiler: Any) -> None:
     the next capture, so a capture still observes at the outermost entry as
     before; the per-thread flag keeps nested hooks from recording a call twice.
     """
+    accept_repeated_flags(compiler)
     with _CAPTURE_LOCK:
         current = compiler._compile_using_nvrtc_no_warning
         if getattr(current, _HOOK_MARK, False):
@@ -518,6 +557,13 @@ class CompileManifest:
                         "translation unit, options, or compiler"
                     )
                 return
+            # woof changes some units on their way to the compiler, and the evidence names the text the compiler saw.
+            # Such an entry carries both digests; without the second one a run on several cards of one machine stopped
+            # at its first step, because the ranks' comparison found another text than the one declared.
+            from .aot import compiled_text
+            compiled = source_sha256(compiled_text(source, options))
+            if compiled != entry["source_sha256"]:
+                entry["compiled_source_sha256"] = compiled
             self._modules[key] = entry
 
     def record_effective_compile(

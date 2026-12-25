@@ -14,12 +14,14 @@ import json
 import os
 import shutil
 import sys
+import time
 import urllib.request
 import uuid
 from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
+from woof.fetch_endpoints import TRANSIENT_ATTEMPTS, TRANSIENT_WAIT_LIMIT_S, retry_delay
 from woof.filesystem_paths import replace_file_with_retry
 
 GFS_RADIATION_MANIFEST_SCHEMA = "gpuwm-gfs-v17-radiation-fix-v1"
@@ -261,8 +263,22 @@ def _stage_entry(entry: dict, dest_dir: Path, *, url_base: str | None = None, ve
             return
         opener = urlopen_fn or urllib.request.urlopen
         req = urllib.request.Request(url, headers={"User-Agent": "gpuwm-gfs-v17-fix/1"})
-        with opener(req, timeout=300) as resp, open(partial, "wb") as out:
-            shutil.copyfileobj(resp, out, length=1 << 20)
+        # The server closed a request without an answer in two release gates (2026-12-23), and a first run stopped there.
+        # Asked again as every other download of this package is; the caller checks size and sha256 as before.
+        for attempt in range(1, TRANSIENT_ATTEMPTS + 1):
+            try:
+                with opener(req, timeout=300) as resp, open(partial, "wb") as out:
+                    shutil.copyfileobj(resp, out, length=1 << 20)
+                    promised, got = int((getattr(resp, "headers", None) or {}).get("Content-Length") or 0), out.tell()
+                if got < promised:
+                    raise ConnectionResetError(f"{got} of {promised} bytes arrived")
+                return
+            except Exception as error:
+                wait = retry_delay(error, attempt, wait_limit_s=TRANSIENT_WAIT_LIMIT_S)
+                if wait is None or attempt == TRANSIENT_ATTEMPTS:
+                    raise
+                print(f"{entry['runtime_name']}: the download was cut off ({error}); asking again in {wait:.0f} s", file=sys.stderr)
+                time.sleep(wait)
 
     return _publish_verified(target, write, entry["runtime_name"], verify=verify, env_var=env_var)
 

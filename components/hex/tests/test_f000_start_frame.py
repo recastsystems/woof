@@ -172,6 +172,23 @@ def test_a_start_file_for_another_mesh_is_refused():
         )
 
 
+def test_the_start_frame_strongest_wind_holds_its_own_wind():
+    # THE BREAKAGE (woof hex 0.7.15, ArWen-physics suites): hour 0's strongest-wind map was 0 m/s everywhere, because
+    # the maximum was folded from the surface layer's +0 placeholders before the first physics call.
+    snapshot = _start_frame()
+    arrays = snapshot["arrays"]
+    arrays["v10"] = np.full(N_CELLS, 3.0, dtype=np.float32)
+    arrays["wind_speed_10m_max"] = np.zeros(N_CELLS, dtype=np.float32)
+    arrays["wind_speed_10m_max"][:4] = 40.0   # a cell already above its own wind keeps its maximum
+    snapshot["receipt"]["arrays"]["wind_speed_10m_max"] = forecast._snapshot_array_record(arrays["wind_speed_10m_max"])
+    forecast.complete_f000_surface_diagnostics(snapshot, _not_carried())
+    most, speed = arrays["wind_speed_10m_max"], np.hypot(arrays["u10"], arrays["v10"])
+    assert most.dtype == np.float32 and most.shape == (N_CELLS,)
+    assert np.all(most[:4] == 40.0)
+    np.testing.assert_allclose(most[4:], speed[4:], rtol=1e-6)
+    assert snapshot["receipt"]["arrays"]["wind_speed_10m_max"] == forecast._snapshot_array_record(most)
+
+
 def test_saturation_curve_is_the_init_writers():
     # rw_mpas_init's diagnose_q2 at rh2 = 100 %: es = 6.112 exp(17.27 (T -
     # 273.16) / (T - 35.86)) hPa, rs = 0.622 es 100 / (psfc - es 100).

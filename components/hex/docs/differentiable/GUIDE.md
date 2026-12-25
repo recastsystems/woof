@@ -1,6 +1,7 @@
 # Using the tangent-linear and adjoint
 
-A guide for a scientist who wants gradients from woof hex 0.6.1: what the tangent and adjoint are, what they hold,
+A guide for a scientist who wants gradients from woof hex (written for 0.6.1, with its measurements taken on 0.6
+builds; [LIMITS.md](LIMITS.md) is kept for 0.8.0): what the tangent and adjoint are, what they hold,
 how to take a gradient of your own measure, how to check it yourself, what a recording costs, how to drive the
 linear model from a variational system, exact against fast mode, and what "bit for bit with NOAA's RRFS-MPAS" means.
 Start with [FIRST-HOUR.md](FIRST-HOUR.md) if nothing has run yet. Every limit is in [LIMITS.md](LIMITS.md).
@@ -26,8 +27,8 @@ They are linearisations around one recorded forecast, over one window. What they
   (stratocumulus, low stratus under an inversion) a sensitivity is that of the older boundary layer. The bit-for-bit
   forward results (section 7) are of the forward model, not of the linear model.
 - **Not evidence of accuracy by itself.** The dot tests show that the adjoint is the transpose of the tangent. How
-  well the gradient predicts the real forecast is a separate measurement (section 3 and the README's *How far in
-  time the gradient can be trusted*).
+  well the gradient predicts the real forecast is a separate measurement (section 3 and [README.md](README.md#how-far-the-gradient-can-be-trusted),
+  *How far the gradient can be trusted*).
 - **Not for a composite-reflectivity measure.** The forecast itself jumps there (ice nucleation in one cell changes a
   hundredfold under a nudge of one part in a thousand); the commands refuse it by name. Use temperature, moisture,
   pressure, density or vertical-wind measures.
@@ -184,7 +185,7 @@ km, 14 min 45 s at 3 km for temperature, not for moisture).
 
 ## 4. Recordings: how they work and what they cost
 
-> **In WOOF 1.2.11** recording a plan from a user-supplied start (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.12** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 The examples ship their recordings (plan packages), so nothing is recorded in the first hour. For another start, a
 plan is recorded on your card first:
@@ -280,12 +281,14 @@ Two different switches carry the word "exact"; keep them apart.
 the reference's: zero differing values, no tolerance. It is a claim about the forward model under
 `--numerics strict`, on stated cases. The default (fast) forecast is not bit for bit.
 
-**What is claimed in this release** (README, *RRFS-MPAS*; each with its case):
+**What is claimed in this release** ([MPAS compatibility](../mpas-compatibility.md#what-agrees-and-how-tightly), *What agrees, and how tightly*; each with its case):
 
 - `hrrrv5` on `x1.2562`, 2023-03-31 12Z, one process, every physics slot on the GPU, 6 hours: 0 of 129,420,310
-  history, diagnostics and restart values different at every hour, f000 to f006 (steps 5 to 7 as written, on this
-  release's wheel and one RTX 5090). Both runs read NOAA's published TEMPO tables and `ccn_activate.bin` (step 6
-  names the native run folder); tables built with the strict recipe (step 2's note) change the forecast.
+  history, diagnostics and restart values different at every hour, f000 to f006 (steps 5 to 7 as written, on one card of
+  compute capability 12.0). Both runs read NOAA's published TEMPO tables and `ccn_activate.bin` (step 6
+  names the native run folder); tables built with the strict recipe (step 2's note) change the forecast. In 0.6.1,
+  0.7.6 and 0.7.13 an image built by NVRTC 12.9 for compute capability 12.0 lost the surface layer's stability
+  correction over snow and sea ice in unstable air, and the same case differs from the first step.
 - `hrrrv5` on `x1.40962` (120 km, 59 levels), 2023-03-31 12Z, 24 hours: 8 same-host ranks on one card against native
   at 8 MPI ranks on the same partition, 0 of 1,958,644,100 history, diagnostics and restart values different; one
     card against one native rank, 0 of 786,309,080.
@@ -293,10 +296,14 @@ the reference's: zero differing values, no tolerance. It is a claim about the fo
   one RTX 5090: the 12 km cut (2,890 cells, NOAA's 12 km cumulus on), 0 of 86,751,014 values different in 27 files;
   the 3 km storm box (38,278 cells), 0 of 624,931,668 in 11 files. The same 12 km hour on one RTX 4090: 0 of
   86,751,014.
+- `hrrrv5` on the 3 km region `q3.96.10739.n41.50w94.50` (10,739 cells), the HRRR 2024-05-21 12Z start and its hourly
+  boundaries, six hours (1,080 steps of 20 s), one process: 0 of 644,285,669 history, diagnostics and restart values
+  different at every hour, f000 to f006, on one card of compute capability 12.0 under glibc 2.43 and again under glibc
+  2.39 (native under glibc 2.43).
 
 Other meshes, dates, process counts and longer runs are not claimed. The steps below walk the six-hour `x1.2562`
-case; this release gives no walk for the two limited-area hours. Native MPAS is not bit for bit across process
-counts, so every claim fixes the count.
+case, and the script at their end runs a region the same way. Native MPAS is not bit for bit across process counts,
+so every claim fixes the count.
 
 **The reference is patched, and says so.** It is RRFS-MPAS at 44c0849 built with a strict GNU recipe (single
 precision, no floating-point contraction) plus exactly four labelled lines, each where native reads a value it never
@@ -332,12 +339,14 @@ step 6 then measures your build, not the reference of record.
 **0. Fetch REF** (18 s):
 
 ```sh
-T=/path/to/gpuwm_hex-0.6.1/tools/rrfs_44c0849_reference   # the unpacked sdist
+T=/path/to/gpuwm_hex-0.8.0/tools/rrfs_44c0849_reference   # the unpacked sdist
 bash $T/make_ref.sh REF
 ```
 
 REF then holds `SOURCE-PINS.json`, `src/MPAS-Model` (RRFSx/MPAS-Model 44c0849 with its nine submodules, each cloned at
-its pin) and `MPAS-Data` (MPAS-Dev/MPAS-Data c57dbc7b, the WRF-physics data files).
+its pin) and `MPAS-Data` (MPAS-Dev/MPAS-Data c57dbc7b, the WRF-physics data files). Only the pinned files are fetched,
+not their history. One folder is left out: `physics_noahmp`, Noah-MP v5.0, whose licence allows no sale. `hrrrv5`'s land
+model is RUC and never calls it; the build puts an interface stub there, and a run that asks for Noah-MP stops by name.
 
 **1. Build the patched reference** (80 s and 37 s with `make -j 8`):
 
@@ -347,8 +356,9 @@ bash $T/rebuild.sh REF WORK-atm atmosphere
 bash $T/rebuild.sh REF WORK-init init_atmosphere
 ```
 
-Each ends `BUILD-OK`. `WORK-atm/build/atmosphere_model` has sha256 `a128a1e86806c089...` and
-`WORK-init/build/init_atmosphere_model` `fdfff07df75b280d...`; each build folder holds `SOURCE-PINS.json`
+Each ends `BUILD-OK`. The programs the walk of record made had sha256 `a128a1e86806c089...` (`atmosphere_model`) and
+`fdfff07df75b280d...` (`init_atmosphere_model`); they held the compiled Noah-MP v5.0 that the stub has replaced since,
+so a build made now has other sums. Each build folder holds `SOURCE-PINS.json`
 (`"referee": "patched"`), `source-correction.diff`, `flag-audit.json` (`all_ok`) and `toolchain.txt`.
 `RRFS_BUILD_CPUS=8-23` pins the build to those processors.
 
@@ -406,8 +416,7 @@ OMP_NUM_THREADS=1 WORK-init/build/init_atmosphere_model
 
 **5. Run native** (81 s, one process). In a folder NATIVE with `DECK/*` (namelist, streams, `stream_list/`),
 `init.nc`, `invariant.nc`, `ugwp_oro_data.nc`, every file of `WORK-atm/build/src/core_atmosphere/physics/physics_wrf/files/`,
-`WORK-atm/build/src/core_atmosphere/physics/physics_noahmp/parameters/NoahmpTable.TBL`, `ccn_activate.bin` and the three
-TEMPO tables of step 2:
+`ccn_activate.bin`, `QNWFA_QNIFA_SIGMA_MONTHLY.dat` and the three TEMPO tables of step 2:
 
 ```sh
 cd NATIVE && OMP_NUM_THREADS=1 ../WORK-atm/build/atmosphere_model
@@ -445,6 +454,18 @@ python $T/compare_outputs.py NATIVE HEX OUT.json
 
 It reads each history, diagnostics, restart and tracer file of NATIVE, finds the same file in HEX, and compares the
 storage words of every variable, NaN payloads included.
+
+**Steps 3 and 5 to 7 in one script, for the globe and for a region.** Put the case in a folder with a `case.env`
+(`$T/whole_forecast.sh` lists the files and the words), then:
+
+```sh
+export RRFS44_NATIVE=WORK-atm/build RRFS44_TABLES=TABLES      # TABLES also holds step 4's two NOAA files
+bash $T/whole_forecast.sh native CASE OUT && bash $T/whole_forecast.sh hex CASE OUT && bash $T/whole_forecast.sh compare CASE OUT
+```
+
+It ends with the count of stored values that differ and returns 1 unless that is 0. For a region, `CASE` holds the
+`init.nc`, `*-cull.grid.nc` (as `grid.nc`), `*.ugwp_oro_data.nc` and `lbc.*.nc` that `woof hex regional ...
+--physics-suite hrrrv5 --skip forecast` writes, and `REGION=1`; at 3 km use `DT=20` and `RADT=15`, NOAA's own.
 
 ## 8. Where the rest is
 

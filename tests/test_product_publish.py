@@ -165,6 +165,33 @@ def test_live_worker_publishes_priority_before_launching_full_set(tmp_path):
     assert row["complete"] and row["online_at"] <= row["all_products_online_at"]
 
 
+def test_a_forecast_taken_back_to_a_checkpoint_stays_one_forecast_on_the_page(tmp_path):
+    """THE BREAKAGE: 12, 3 and 1 km from 12:00 went unstable at 12:35 and went on from 12:30. The frames of 12:45 and 13:00
+    were listed as hours 0 and 0.25 of a second forecast that began at 12:45."""
+    from netCDF4 import Dataset
+    from woof.live_products import LiveProducts
+    root = tmp_path / "www"
+
+    def runner(argv):
+        pictures(Path(argv[argv.index("--out") + 1]))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    for minutes in ((0, 15, 30), (45, 60)):         # before the stop, and after it
+        live = LiveProducts(dict(render=tmp_path / "png", render_products="all", publish_root=root), runner=runner,
+                            report=lambda row: None, warn=lambda *args, **kwargs: None)
+        for minute in minutes:
+            valid = CYCLE + timedelta(minutes=minute)
+            frame = tmp_path / f"wrfout_d01_{valid:%Y-%m-%d_%H_%M_%S}"
+            with Dataset(frame, "w") as history:
+                history.SIMULATION_START_DATE = f"{CYCLE:%Y-%m-%d_%H:%M:%S}"
+            live.frame_submitted(domain=1, valid_time=valid)
+            live.frame_committed(domain=1, valid_time=valid, path=frame)
+        live.stop(timeout=30)
+    hours = json.loads((root / "manifest.json").read_text())["hours"]
+    assert {row["cycle"] for row in hours} == {f"{CYCLE:%Y%m%dT%H%M%SZ}"}
+    assert sorted(row["forecast_hour"] for row in hours) == [0, 0.25, 0.5, 0.75, 1]
+
+
 def test_final_render_takes_all_available_cores_after_stepping(tmp_path, monkeypatch):
     from woof import first_products, live_products
     calls = []
@@ -212,3 +239,76 @@ def test_publish_command_and_root_reach_runner_without_shell_expansion(tmp_path)
             "--io-mode", "history", "--outdir", str(tmp_path / "run"), *flags])
         assert args.publish_root == root
         assert args.publish_cmd == command
+
+
+def _named(root, slugs, *, day="2026-10-21", hour=3):
+    paths = []
+    for slug in slugs:
+        path = root / "d01-3km" / slug / day / f"arwen_wrf_20261021_00z_f{hour:03d}.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(slug.encode())
+        paths.append(path)
+    return paths
+
+
+def test_the_results_page_reads_its_list_from_disk(tmp_path):
+    """THE BREAKAGE: double-clicked, the page said "Loading forecast hours" for ever, because a
+    browser refuses to fetch a JSON file from disk.  It runs a script from disk."""
+
+    root, source = tmp_path / "www", tmp_path / "render"
+    publisher = LocalPublisher(root, cycle=CYCLE)
+    for hour in (1, 2):
+        publish(publisher, source, _named(source, PRIORITY_PRODUCTS, hour=hour), hour=hour)
+    page = (root / "index.html").read_text(encoding="utf-8")
+    assert "fetch(" not in page and "maps.js" in page
+    script = (root / "maps.js").read_text(encoding="utf-8")
+    assert script.startswith("forecastHours(") and script.endswith(");\n")
+    rows = json.loads(script[len("forecastHours("):-3])
+    assert [row["hour"] for row in rows] == [1.0, 2.0]
+    assert [name for name, _ in rows[0]["maps"]] == list(PRIORITY_PRODUCTS)
+    for row in rows:
+        for _name, url in row["maps"]:
+            assert (root / url).is_file()
+
+
+def test_a_storm_keeps_its_own_maps_apart():
+    from woof.product_publish import _product_key
+
+    assert _product_key("d02-1km/storm1/2m_temperature/2026-10-21/a.png") == "storm1/2m_temperature"
+    assert _product_key("d02-1km/500mb_height_winds/20261021/a.png") == "500mb_height_winds"
+
+
+def test_the_page_in_a_browser_opened_from_disk(tmp_path):
+    playwright = pytest.importorskip("playwright.sync_api")
+    root, source = tmp_path / "www", tmp_path / "render"
+    publisher = LocalPublisher(root, cycle=CYCLE)
+    for hour in (1, 2, 3):
+        slugs = [s for s in PRIORITY_PRODUCTS if hour != 2 or s != "qpf_1h"]
+        publish(publisher, source, _named(source, slugs, hour=hour), hour=hour)
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except Exception as error:  # noqa: BLE001 - no browser on this computer
+            pytest.skip(f"no browser: {str(error).splitlines()[0]}")
+        tab = browser.new_page()
+        tab.goto((root / "index.html").as_uri())
+        playwright.expect(tab.locator("#when")).to_have_text("hour 3, 2026-10-21 03:00 UTC")
+        assert "f03" in tab.locator("#picture").get_attribute("src")
+        assert "composite_reflectivity" in tab.locator("#picture").get_attribute("src")
+        tab.locator("#map").select_option("qpf_1h")
+        tab.locator("#back").click()
+        playwright.expect(tab.locator("#missing")).to_be_visible()
+        tab.locator("#back").click()
+        playwright.expect(tab.locator("#picture")).to_have_attribute(
+            "src", __import__("re").compile("f01.*qpf_1h"))
+        browser.close()
+
+
+def test_the_run_ends_with_the_pages_path(tmp_path):
+    from woof import go_cli
+
+    assert go_cli.results_page_line(None, tmp_path / "www") is None
+    source = tmp_path / "render"
+    publish(LocalPublisher(tmp_path / "www", cycle=CYCLE), source, _named(source, PRIORITY_PRODUCTS))
+    line = go_cli.results_page_line(None, tmp_path / "www")
+    assert line == f"go: open this page in a browser to see the maps: {tmp_path / 'www' / 'index.html'}"

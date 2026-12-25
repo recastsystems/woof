@@ -48,8 +48,7 @@ def test_small_transpose_uses_untiled_kernel():
 def test_switch_off_uses_stock_copy_plan(monkeypatch):
     from woof.hex.mpasphys.rrfs import glue_plan
 
-    for flag in ('GPUWM_FWD_SPEED', 'WOOF_HEX_INLINE_SCRUB'):
-        monkeypatch.delenv(flag, raising=False)
+    monkeypatch.delenv('GPUWM_FWD_SPEED', raising=False)
     sources = []
     launches = []
 
@@ -74,10 +73,11 @@ def test_switch_off_uses_stock_copy_plan(monkeypatch):
 
 
 def test_opt_in_build_flattens_dense_copy_descriptors(monkeypatch):
+    from woof.hex import numerics
     from woof.hex.mpasphys.rrfs.glue_plan import CopyPlan, _OP
 
-    monkeypatch.delenv('GPUWM_FWD_SPEED', raising=False)
-    monkeypatch.setenv('WOOF_HEX_INLINE_SCRUB', '1')
+    monkeypatch.setattr(numerics, 'is_strict', lambda: False)
+    monkeypatch.setenv('GPUWM_FWD_SPEED', '1')
     monkeypatch.setitem(sys.modules, 'cupy', SimpleNamespace(asarray=np.asarray, uint8=np.uint8))
     plan = CopyPlan('dense copy')
     strides = [0, 0, 5, 1]
@@ -91,10 +91,11 @@ def test_opt_in_build_flattens_dense_copy_descriptors(monkeypatch):
 
 def test_opt_in_word_paths_preserve_strides_and_tails(monkeypatch):
     cp = pytest.importorskip('cupy')
+    from woof.hex import numerics
     from woof.hex.mpasphys.rrfs.glue_plan import CopyPlan
 
-    monkeypatch.delenv('GPUWM_FWD_SPEED', raising=False)
-    monkeypatch.setenv('WOOF_HEX_INLINE_SCRUB', '1')
+    monkeypatch.setattr(numerics, 'is_strict', lambda: False)
+    monkeypatch.setenv('GPUWM_FWD_SPEED', '1')
     rng = np.random.default_rng(183)
     words = rng.integers(0, 2**32, size=(5, 12), dtype=np.uint32)
     words[0, :4] = [0x80000000, 0x7fc01234, 0x7f800001, 0xffffffff]

@@ -285,9 +285,11 @@ def fetch_pinned(row: PinnedFile, dest: Path, *, progress=print,
     if transport is None:
         binary = _rust_backbone()
         if binary is None:
+            from woof import native_package
+
             progress(f"{row.id}: the Rust fetch backbone (rw_fetch) is not "
                      "installed here, so each source is read on one stream; "
-                     "`woof fetch-bridges` installs it")
+                     f"`{native_package.stage_command('rw_fetch')}` installs it")
     attempts: list[Attempt] = []
     for index, source in enumerate(sources):
         begun = time.monotonic()

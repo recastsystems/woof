@@ -4,10 +4,10 @@ import threading
 from types import SimpleNamespace
 
 import numpy as np
-from .moving_cuda_work import independent_stream
+from .moving_cuda_work import BINARY64_OPTIONS, independent_stream
 
 _LOCK = threading.RLock()
-OPTIONS = ('--fmad=false',)
+OPTIONS = BINARY64_OPTIONS
 
 
 @lru_cache(maxsize=2)

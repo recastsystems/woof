@@ -33,9 +33,11 @@ that remains names the failure it prevents.
   outputs would be one rank's share.
 - The sm_120 pin of the FTZ, dual-run and x1 proof harnesses (it refuses only parts newer than sm_120): their bytes
   are held by recorded evidence pins, and editing them would void that evidence.
-- The moving-region height remap: an excess over its 128 eps roundoff bounds is a line up to 2^15 times them;
-  beyond that the map or column is corrupted (the cases the tests feed are 1e-5 relative and a 25% area excess) and
-  it still refuses.
+- The moving-region height remap: an excess of a map's totals over the 128 eps roundoff bounds is a line up to 2^15
+  times them; beyond that the map is corrupted (the tests feed a 25% area excess) and it still refuses. A column whose
+  cumulative mass turns back with height is refused above what binary64 rounding of its own donors can do, on the card
+  and on the processor alike (`moving_vertical.reversal_allowance`; 1.4e-14 to 3.6e-14 of the column's mass at a move of
+  a 12 km region in a 60 km globe, where the largest reversal made was 4e-16).
 - The acoustic Courant bound, dvEdge/dcEdge below 1e-3, a mesh file that cannot be read as netCDF, TC diagnostics
   on a restart, a TC member with no low at all, outlines of 90 degrees or more, non-zero `2d_fixed` coefficients (the
   dycore has no fixed-coefficient branch), and the RRFS init-pin check under strict numerics.

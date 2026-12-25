@@ -104,6 +104,18 @@ def is_strict() -> bool:
     return mode() == "strict"
 
 
+def strict_promised() -> bool:
+    """Whether this process runs strict numerics (``GPUWM_WRF_EXACT=1`` included), asked without fixing the mode.
+
+    For defaults settled while a configuration is read, before any kernel compiles.  Strict promises what WRF
+    computes under the same namelist, so a default that departs from WRF takes WRF's value here.  An invalid
+    ``GPUWM_NUMERICS`` reads as not strict: the first compile refuses it by name."""
+    try:
+        return peek() == "strict"
+    except ValueError:
+        return False
+
+
 def effective_options(options) -> tuple[str, ...]:
     """Final arithmetic options, including opt-in WRF controls, before cache lookup."""
     options = tuple(options)
@@ -123,7 +135,20 @@ def effective_options(options) -> tuple[str, ...]:
     # summed terms apart on an RTX 4090 (sm_89; the model top's log-pressure extrapolation amplifies the rounding),
     # and 0.5 to 0.9 without. They run only with the adjoint attached: the forecast's own kernels are not touched.
     ad_no_contraction = "-DGPUWM_AD_NO_CONTRACTION=1" in options
-    if mode() != "strict" and not (preparation_identity or mskf_operation_order or ad_no_contraction):
+    # A kernel that forms a cell's terms in the block that owns it and again in the next block over (ArWen+'s slow
+    # step) keeps no contraction in fast mode: contracted, the two came out a last bit apart, so the forecast depended
+    # on where its blocks began, and one 3 km domain on two cards parted from one card at the first step.
+    block_edges = "-DGPUWM_BLOCK_EDGES_NO_CONTRACTION=1" in options
+    # UDM (mp_physics 27) keeps no contraction in fast mode: contracted, 478 of 153,600 cells of test columns held rain
+    # after an 18 s call where strict has none and 48 the other way, and the echo stood 0.15 dBZ higher on average.  A last-bit
+    # nudge of the start moves 187 and 171.  Uncontracted: 58 and 75, no shift, and 3.00 ms a call for 2.93 (RTX 4090).
+    # It is the drop count of warm levels (WRF's line 2371): used up whole, fused it keeps a remainder, and what rain is left
+    # falls at another speed.  Rounding that product alone takes the 469 cells of a processor run to 56.
+    # Deng's shallow clouds (shcu_physics 5) the same: contracted, their liquid stood 2.4 % higher on average, up in 306 of
+    # the 495 cells that moved by 1e-6 kg/kg; uncontracted 141 of 311, as a nudge does (153 of 310).
+    rounds_each_product = "-DGPUWM_ROUNDS_EACH_PRODUCT=1" in options
+    if mode() != "strict" and not (preparation_identity or mskf_operation_order or ad_no_contraction or block_edges
+                                       or rounds_each_product):
         options = tuple(option for option in options if option not in _NO_CONTRACTION)
     if os.environ.get("GPUWM_WRF_EXACT", "0") == "1":
         # The program hook applies these even to direct NVRTC. Its image
@@ -170,6 +195,7 @@ def install(compiler=None) -> None:
         return
     original_cache = compiler._compile_with_cache_cuda
     original_program = compiler._NVRTCProgram.compile
+    from woof.fp32 import as_written, source_for
 
     @functools.wraps(original_cache)
     def cached(source, options, *args, **kwargs):
@@ -187,7 +213,14 @@ def install(compiler=None) -> None:
             outer = compiler._compile_with_cache_cuda
             if outer is not cached:
                 return outer(source, options, *args, **kwargs)
-        return original_cache(source, effective_options(options), *args, **kwargs)
+        text = source_for(source, options)
+        try:
+            return original_cache(text, effective_options(options), *args, **kwargs)
+        except Exception as error:
+            text = as_written(text, error)
+            if text is None:
+                raise
+        return original_cache(text, effective_options(options), *args, **kwargs)
 
     @functools.wraps(original_program)
     def program(self, options=(), log_stream=None):
@@ -197,6 +230,8 @@ def install(compiler=None) -> None:
 
     compiler._compile_with_cache_cuda = cached
     compiler._NVRTCProgram.compile = program
+    from woof.fp32 import install as install_binary32
+    install_binary32(compiler)
     compiler._gpuwm_numerics_fast = True
     _STATE["installed"] = True
 

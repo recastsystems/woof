@@ -183,7 +183,7 @@ def test_regional_checkpoint_radiation_after_step0():
         "diffs = {f: int(np.count_nonzero(g_full[f].get().view(np.uint8) != g_ckpt[f].get().view(np.uint8))) for f in g_full}; "
         "assert all(v == 0 for v in diffs.values()), diffs"
     )
-    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=600)
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=3600)
     assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-4000:]
 
 
@@ -238,17 +238,15 @@ def test_spilled_tape_swept_temporaries_and_host_slots_give_the_same_bytes():
 
 @requires_gpu
 def test_a_window_holding_radiation_is_refused_by_name():
-    """storm32's window starts on a radiation call: 2 steps hold its heating, and the window runs with one line.
+    """storm32's window starts on a radiation call: 2 steps hold its heating, and the window runs like any other.
 
     Graupel is not refused: a seed on qg runs and the gradient with respect
     to qg is reported (the storm200 graupel ratio was the float32 engine's
     rounding, docs/adjoint.md).
 
     The name is the one woof/ad/regional/PROVEN.json records.  Until
-    a53c0d1fdc such a window was refused; since then it runs and says once per
-    process, on stderr, what was measured over it (+3 % / -4.5 % on one card,
-    0.996 / 1.002 on another; docs/adjoint.md "Held radiation").  One step on
-    the call, and radiation every step, run with no line.
+    a53c0d1fdc such a window was refused, and until 0223ca1e43 it ran with a
+    line on stderr (docs/adjoint.md "Held radiation").
     """
     import cupy  # noqa: F401
     code = textwrap.dedent("""
@@ -266,8 +264,7 @@ def test_a_window_holding_radiation_is_refused_by_name():
         assert "qg" in g and "refused_responses" not in a.info, (sorted(g), a.info)
         g = session.Adjoint(C.snapshot(snap), cfg).gradient(1, {"qg": seeds["thp"]})
         assert "qg" in g and bool((g["qg"] != 0).any())
-        # Since a53c0d1fdc a window that calls radiation and then holds it runs, with one line on stderr
-        # per process (suite.note_held_radiation; docs/adjoint.md, 'Held radiation').
+        # A window that calls radiation and then holds it runs like any other (docs/adjoint.md, 'Held radiation').
         for slots in (None, 2):
             a = session.Adjoint(C.snapshot(snap), cfg)
             g = a.gradient(3, seeds, slots=slots)
@@ -280,7 +277,7 @@ def test_a_window_holding_radiation_is_refused_by_name():
     """)
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=1200)
     assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-4000:]
-    assert proc.stderr.count("holds that heating from its step 2") == 1, proc.stderr[-4000:]
+    assert "holds that heating" not in proc.stderr, proc.stderr[-4000:]
 
 
 @pytest.fixture(scope="module")

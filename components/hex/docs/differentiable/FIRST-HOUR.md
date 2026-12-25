@@ -14,7 +14,7 @@ engine is and is not is in [GUIDE.md](GUIDE.md); every current limit is in [LIMI
 | | forward forecasts (`woof hex forecast`, `global`, `regional`, ...) | the four adjoint commands (`tangent`, `adjoint-test`, `sensitivity`, `param-grad`) |
 |---|---|---|
 | NVIDIA Blackwell, compute capability 12.0 (GeForce RTX 50 series, RTX PRO Blackwell) | run; the strict-numerics proofs were measured on this family | run. The 12 km example has run on a 32 GB RTX 5090; the 3 km and 120 km examples on a 96 GB RTX PRO 6000 Blackwell |
-| NVIDIA Ada (compute capability 8.9: RTX 40 series, L4, L40S, RTX 6000 Ada) and Ampere 8.6 (RTX 30 series, RTX A6000) | run; this release's numerical contract was measured again on 8.6 and 8.9 (README, *Requirements*) | stop before any download and say why. Run on a real RTX 4090: the command names the cards that run the row and exits 2 |
+| NVIDIA Ada (compute capability 8.9: RTX 40 series, L4, L40S, RTX 6000 Ada) and Ampere 8.6 (RTX 30 series, RTX A6000) | run; this release's numerical contract was measured again on 8.6 and 8.9 ([the package README](../../README.md#which-card-runs-what), *Which card runs what*) | stop before any download and say why. Run on a real RTX 4090: the command names the cards that run the row and exits 2 |
 | NVIDIA H100 and H200 (9.0) | run; the receipt says the card is not anchored | run on the 3 km storm box (`--row hrrrv5-q3.96.38278.n40.60w91.30`), experimental, from a plan recorded on such a card, with the 9.0 images (a separate pinned download the command fetches); proven on one 140 GB card (`adjoint-test`, `tangent` and `sensitivity` up to 15 steps, `param-grad` up to 2). A card with less memory than that run held (up to 141,818 MiB: an 80 GB H100) is refused before the window starts; every other row stops before any download and says why ([hrrrv5-reference.md](hrrrv5-reference.md), the Hopper row) |
 | NVIDIA A100 (8.0), Turing (7.5) | run; the receipt says the card is not anchored | stop before any download and say why |
 | AMD | experimental, opt-in (`--backend amd`) | not available |
@@ -32,6 +32,10 @@ What else to bring:
 | 120 km global (40,962 cells, 3 steps of 720 s) | 73,156 MiB (80,000 MiB for the full-physics row) | 110,592 MiB (the same for the full-physics row) | about 2.4 GB | 271.9 to 307 s for its 1-step `adjoint-test` (about 4.5 to 5 minutes) |
 | 3 km storm box (38,278 cells, 59 steps of 15 s) | 96,600 MiB | 258,057 MiB for a first `sensitivity` (it runs the answer check), 249,661 MiB later. `adjoint-test` on this row keeps every step boundary, so its need follows the host: at least 102,948 MiB available (on a smaller host than the runner's default suits, more of its store goes to the run folder), and it held 254,885 to 262,306 MiB on 512 GiB hosts, and 420,360 MiB on the run that read PASS at the row's five step sizes | about 2.7 GB | about 12 minutes for `sensitivity` |
 
+On a card whose whole memory is less than the 120 km example's 73,156 MiB, or in a Python other than 3.14, a command
+that names no row, mesh, plan or start runs the GFS v17 window at 120 km instead (about 30,000 MiB free; [gfs-v17-sensitivity.md](../gfs-v17-sensitivity.md)),
+from a start it makes once with `woof hex global`; it prints that line first.
+
 Each command checks, before it downloads the example, first what only you can change (the card's family and
 whole size, Python, the `ad` extra, a bump or region off the mesh) and then what is free on the machine now (card
 memory, host memory, the run folder's disk), and stops with one sentence saying what is missing. Exit codes: 0
@@ -45,19 +49,20 @@ byte):
 
 ```bash
 python3.14 -m venv hexad && . hexad/bin/activate   # Debian and Ubuntu: sudo apt install python3-venv first
-pip install "recast-woof[ad]"
+pip install "recast-woof[ad-example]"
 woof hex version
 ```
 
-Install the `ad` extra in a Python 3.14 environment of its own, not on top of `[gpu]`: each of the two extras brings its own CuPy package, one environment holds one, and pip does not remove the other. `[ad]` installs the CUDA 13 CuPy, so it needs a driver that serves CUDA 13; the forecast commands of this release were run from a `[gpu]` environment. `woof hex doctor` reports two CuPy packages as a required gap and prints the command that leaves one.
+Install the `ad-example` extra in a Python 3.14 environment of its own, not on top of `[gpu]`: each of the two extras brings its own CuPy package, one environment holds one, and pip does not remove the other. `[ad-example]` is `[ad]` with the CuPy (14.2.0) and CUDA toolkit (13.4.3) builds whose library files the recorded examples replay byte for byte; `[ad]` alone runs windows of your own (the `hrrrv5-any` rows) and installs beside woof's `[torch]`. Both install the CUDA 13 CuPy, so it needs a driver that serves CUDA 13; the forecast commands of this release were run from a `[gpu]` environment. `woof hex doctor` reports two CuPy packages as a required gap and prints the command that leaves one.
 
 Ubuntu 26.04's system Python is 3.14, so the first line runs there as printed. Ubuntu 24.04's is 3.12 and it has
 no `python3.14`, so there the line stops with `python3.14: command not found`: use Ubuntu 26.04, or install a
 Python 3.14 first and name it in place of `python3.14`. (The `[gpu]` forecast install runs on 24.04's `python3`.)
 
-The package itself installs into Python 3.11 or newer (the forecast runs there), so `pip` does not stop you in
-Python 3.12 or 3.13; the adjoint commands then refuse in one sentence, before any download, and say to make a
-Python 3.14 environment.
+The package itself installs into Python 3.11 or newer (the forecast runs there), so `pip` does not stop an install in
+Python 3.12 or 3.13. There a command that names no row, mesh, plan or start runs the GFS v17 window at 120 km and
+says why ([gfs-v17-sensitivity.md](../gfs-v17-sensitivity.md)); the hrrrv5 examples refuse in one sentence, before
+any download, and say to make a Python 3.14 environment.
 
 `woof hex doctor` checks the whole forecast install. On a fresh install it exits 1 and names one missing item,
 `WPS_GEOG`, the geography archive the forecast's static builder needs. The adjoint commands on this page do not
@@ -161,7 +166,7 @@ woof hex param-grad   --steps 3 --check --out pg
 On a 32 GB card each of these stops at once, before any download, in one sentence; the 3 km command's reads "card 0
 has 32607 MiB in all; this row's window needs 96600 MiB, more than the whole card, so it cannot run on this card"
 (the 120 km rows name their own need, 73,156 or 80,000 MiB). What they need and cost on a 96 GB card
-is in the README (*The differentiable engine*). `adjoint-test` on the 3 km example takes about 45 minutes and ends
+is in [README.md](README.md#larger-meshes-what-box-to-bring-and-how-long-a-gradient-takes) (*Larger meshes*). `adjoint-test` on the 3 km example takes about 45 minutes and ends
 PASS on its default route today (the bump and the descent inside) and FAIL on the
 exact route ([LIMITS.md](LIMITS.md), *3 km*). The wheel carries both sets as scripts, with the numbers to expect: `woof hex examples` prints their folder and
 `woof hex examples --copy DIR` copies them ([examples/differentiable/](../../examples/differentiable/README.md)

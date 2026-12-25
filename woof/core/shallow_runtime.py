@@ -35,8 +35,10 @@ def before_compose(driver, atmosphere, state, cfg):
                      wstar=f.get('shcu_wstar', zero), pblh=f['pblh'],
                      delta=f.get('shcu_delta', zero), raincv=raincv,
                      kpbl=f['kpbl'], dt=cfg.dt)
+        # GRIMS closes on the moist air's mass; the mixing ratio stands on the dry air's (finding WB4).
+        rqv = out.rqvshten * (np.float32(1.0) + a['qv']) if cfg.shallow_dry_mass_coupling else out.rqvshten
         driver.shallow_tendencies = couple_column_tendencies(
-            state, cfg, rtheta=out.rthshten, rqv=out.rqvshten)
+            state, cfg, rtheta=out.rthshten, rqv=rqv)
     else:
         from woof.core.shcu_nscv import launch_shcu_nscv
         held = getattr(driver, '_nscv_output', None)
@@ -48,13 +50,18 @@ def before_compose(driver, atmosphere, state, cfg):
             hfx=f['hfx'], qfx=f['qfx'], hbot=f['hbot'], htop=f['htop'],
             dt=cfg.dt, mp_physics=cfg.mp_physics, pgcon=cfg.sas_pgcon,
             f_qc=getattr(state, 'qc', None) is not None,
-            f_qi=getattr(state, 'qi', None) is not None, out=held)
+            f_qi=getattr(state, 'qi', None) is not None, out=held,
+            closed=cfg.nscv_closed_budget)
         driver._nscv_output = out
-        driver.shallow_tendencies = couple_column_tendencies(
-            state, cfg, ru=out['rushten'], rv=out['rvshten'],
-            rtheta=out['rthshten'], rqv=out['rqvshten'],
-            rqc=out['rqcshten'] if state.qc is not None else None,
-            rqi=out['rqishten'] if getattr(state, 'qi', None) is not None else None)
+        rates = dict(ru=out['rushten'], rv=out['rvshten'], rtheta=out['rthshten'], rqv=out['rqvshten'],
+                     rqc=out['rqcshten'] if state.qc is not None else None,
+                     rqi=out['rqishten'] if getattr(state, 'qi', None) is not None else None)
+        if cfg.shallow_dry_mass_coupling:
+            # Its layer mass is the Arakawa-Schubert schemes' (finding WB4).
+            from woof.core.sas_budget import to_model_layers
+            names = ('rtheta', 'rqv', 'rqc', 'rqi', 'ru', 'rv')
+            rates = dict(zip(names, to_model_layers(a, gas_constant=287.0, **rates)))
+        driver.shallow_tendencies = couple_column_tendencies(state, cfg, **rates)
         increment = out['pratesh'] * np.float32(cfg.dt)
         f['rainsh'] += increment
         driver._pending_rainbl += cp.maximum(increment, np.float32(0.))

@@ -121,8 +121,12 @@ auditable local deltas required by the native GFS bridge:
   bytes state 0.121813 degrees where the end points sit 0.121833 apart
   (about 1 km off by the domain edge).  Its tests read those real Section 3
   bytes.  These too are original local changes, with no new upstream import.
+  2026-12-22 a statistical record whose Section 4 lists zero time ranges
+  (one accumulated WEASD in every f00 file of HRRR version 1) is listed
+  with zero ranges and the process "missing" instead of refusing its file;
+  a truncated range list is still an error of the file.
   Patched-file SHA-256:
-  `afa01f4ad09a1ae849373334ed3db848aee7a246abaee0e79273c9b47e8d6332`.
+  `da4170450e4f408af876e5ecf1e75b77c2dfdb71641c150d37fde300c210be3d`.
 - `src/grib2/mod.rs` re-exports that identification value object and
   `DECODE_TEMPLATES`, `StatisticalTimeRange`, and `MissingValueMode` / `missing_value_mode`
   beside the unpackers, (A135, 2026-09-30) `StoredRect` and
@@ -182,9 +186,11 @@ auditable local deltas required by the native GFS bridge:
   validation of `unpack_message`, then applies g2lib's binary32 scaling;
   the binary64 entry points keep their arithmetic and missing-value
   behaviour (tools/grib1_bridge/VENDOR.md, "Native WPS GRIB2 arithmetic").
+  2026-12-22 every unpack refuses a statistical record with zero time
+  ranges by discipline, category, number, level and template.
   Patched-file SHA-256 values are respectively
   `22254047da83fafcc06816170b7687127cb9f64bc7e82e4de2d239861c149547`
-  and `b99a8e8cbe1edcaf37d5e664ed615b34867f257e0ddf72ec4549e58de0fbdc26`.
+  and `cf9216828cb2f5a98c7062e2198b9ca83b302cd920fde3e2e453fed6b54633b3`.
 - `src/grib2/grid.rs` fails closed on a grid-definition template it has no
   point placement for: `grid_latlon` returns `crate::Result` and refuses
   naming the template number (and that supporting it needs the template's

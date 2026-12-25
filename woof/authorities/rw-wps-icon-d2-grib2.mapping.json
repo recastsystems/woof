@@ -1133,6 +1133,36 @@
    },
    "time_binding": "cycle_invariant"
   },
+  "sea_ice_thickness": {
+    "optional": true,
+   "selectors": [
+    {
+     "format": "grib2",
+     "discipline": 10,
+     "category": 2,
+     "parameter": 1,
+     "level_type": 1
+    }
+   ],
+   "units": {
+    "source": "m",
+    "target": "m"
+   },
+   "source_axes": [
+    "y",
+    "x"
+   ],
+   "target_axes": [
+    "y",
+    "x"
+   ],
+   "location": "surface",
+   "staggering": "none",
+   "missing": {
+    "kind": "reject"
+   },
+   "time_binding": "cycle_invariant"
+  },
   "cloud_water_mixing_ratio": {
    "units": {
     "source": "kg kg-1",

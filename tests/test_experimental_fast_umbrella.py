@@ -86,14 +86,14 @@ def test_zero_keeps_the_nest_interp_and_the_slow_forcing_off(monkeypatch):
     assert dycore_fast.acoustic_enabled()
 
 
-def test_unset_turns_on_the_fast_defaults_only(monkeypatch):
+def test_unset_turns_on_every_member(monkeypatch):
     from woof.core import dycore_fast, nest_interp
     _clear(monkeypatch)
-    assert not nest_interp.fast_interp_enabled()
-    assert not dycore_fast.slow_enabled()
+    assert nest_interp.fast_interp_enabled()
+    assert dycore_fast.slow_enabled()
     for m in rs.ALL_FAST_MEMBERS:
-        assert rs.requested_by(m) == (rs.BY_DEFAULT if m in rs.FAST_DEFAULT_ENVS else None), m
-    assert set(rs.FAST_DEFAULT_ENVS) <= set(rs.ALL_FAST_MEMBERS)
+        assert rs.requested_by(m) == (None if m == rs.MASTER_ENV else rs.BY_DEFAULT), m
+    assert set(rs.ALL_FAST_MEMBERS) - {rs.MASTER_ENV} <= set(rs.FAST_DEFAULT_ENVS)
     monkeypatch.setenv(rs.FAST_DEFAULTS_ENV, "0")
     assert all(rs.requested_by(m) is None for m in rs.ALL_FAST_MEMBERS)
     for mode in ("strict",):

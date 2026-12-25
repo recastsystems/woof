@@ -2846,7 +2846,7 @@ def test_rrtmgp_zenith_midpoint_and_solcon_scaling():
     # capture-safe since 2.9.0 round 2), never by the host _solar_constant,
     # so that is the knob to double.
     radiation._solar_constant_device = (
-        lambda valid_time: cp.asarray(2.0 * solcon, dtype=cp.float32))
+        lambda valid_time, generation=None: cp.asarray(2.0 * solcon, dtype=cp.float32))
     doubled = radiation(atmosphere=atmosphere, fields=fields, state=state,
                         cfg=cfg)
     swdown_base = cp.asnumpy(base.swdown)

@@ -338,7 +338,7 @@ def test_era5_prepare_publishes_worker_request_and_forecast_binding(tmp_path, mo
                         lambda *a, **kw: grid)
     snapshots = tuple(SimpleNamespace(
         valid_time=exp.start_time + timedelta(hours=hour),
-        levels_hpa=np.asarray([1000., 50.]),
+        levels_hpa=np.asarray([1000., 50.]), analyzed_species=None,
         fields={"SKINTEMP": np.ones((3, 3)), "SOILGEO": np.zeros((3, 3))})
         for hour in (0, 3))
     monkeypatch.setattr(era5_direct, "cached_era5_snapshots", lambda *a, **kw: snapshots)

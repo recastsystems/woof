@@ -243,8 +243,7 @@ _PYTHON_TRANSPORT_TAX = (
     "whole-file branch: every object is pulled as hundreds of serial "
     ".idx range GETs, measured at 560 s for one 419 MB HRRR file "
     "against 27-35 s for the same file taken whole through the rust "
-    "backbone -- roughly a 16x tax.  Install the bridges bundle "
-    "(`woof setup`, or `woof fetch-bridges`) to get the fast path.")
+    "backbone -- roughly a 16x tax.  {route} to get the fast path.")
 
 _PYTHON_TRANSPORT_TAX_WHY = (
     "The Python transport is the always-available fallback and it is "
@@ -425,9 +424,10 @@ GFS_CONTAINER_SOURCES = ("gfs", "gdas")
 
 #: woof source name -> S3 object prefix and directory stem.
 GFS_CONTAINER_PREFIX = {"gfs": "gfs", "gdas": "gdas"}
-#: One NOMADS-subset GFS pgrb2.0p25 file carries exactly the 124 records
-#: the fail-closed ``gfs_grib2_bridge`` selects (21 pressure levels x
-#: {GHT, T, RH, U, V} + 11 surface/near-surface + 8 soil-layer records).
+#: One NOMADS-subset GFS pgrb2.0p25 file carries exactly the 231 records
+#: ``gfs_grib2_bridge`` selects (21 pressure levels x {GHT, T, RH, U, V,
+#: cloud water, cloud ice, rain, snow, graupel} + 13 surface/near-surface
+#: + 8 soil-layer records).
 #: This is now the **certified tripwire** rather than the bar itself:
 #: the bar applied to a download is derived from the live inventory, and
 #: a disagreement with this constant is a loud, explicitly acknowledged
@@ -458,7 +458,8 @@ NCEP_IDX_NAMES = {
     (0, 1, 25): "SNMR", (0, 1, 32): "GRLE", (0, 2, 2): "UGRD",
     (0, 2, 3): "VGRD", (0, 3, 0): "PRES", (0, 3, 1): "PRMSL",
     (0, 3, 5): "HGT", (2, 0, 0): "LAND", (2, 0, 2): "TSOIL",
-    (2, 0, 192): "SOILW", (10, 2, 0): "ICEC",
+    (2, 0, 192): "SOILW", (10, 2, 0): "ICEC", (10, 2, 1): "ICETK",
+    (2, 0, 13): "CNWAT", (2, 0, 196): "CNWAT",
 }
 
 
@@ -520,7 +521,8 @@ def mapped_record_levels(source: str, *, profile: str | None = None,
 PROFILE_IDX_NAMES = {**NCEP_IDX_NAMES, (0, 0, 6): "DPT", (0, 1, 82): "CIMIXR"}
 
 #: The second name an older index gives one of those records.  NCEP's cloud
-#: water is CLWMR in the 2021 RAP indexes and CLMR since.  Breakage it
+#: water is CLWMR in the 2021 RAP indexes, and in GFS's and GDAS's until
+#: February 2023, and CLMR since.  Breakage it
 #: prevents: a 2021 RAP start asked the index for CLMR alone, found none and
 #: moved the whole 236 MB object for 100 MB of records.
 IDX_SECOND_NAMES = {"CLMR": "CLWMR"}
@@ -533,6 +535,21 @@ def _idx_name_pattern(name: str) -> str:
 
     other = IDX_SECOND_NAMES.get(name)
     return re.escape(name) + (f"|{re.escape(other)}" if other else "")
+
+
+#: A record some files lack, and the one every file has that it is asked for with: NCEP publishes the sea-ice thickness
+#: since 22 March 2021, and not every product has the water on the leaves.  Asked for by itself it made such an index
+#: "have no record matching", and the whole object moved.
+IDX_ASKED_WITH = {"ICETK": "ICEC", "CNWAT": "SNOD"}
+
+
+def _idx_clauses(wanted: Mapping[str, set[str]]) -> list[tuple[str, set[str]]]:
+    """``[(NAME pattern, {LEVEL})]`` of ``{VAR: {LEVEL}}``, a record of :data:`IDX_ASKED_WITH` within its companion's."""
+
+    alone = [var for var in sorted(wanted) if IDX_ASKED_WITH.get(var) not in wanted]
+    return [("|".join(_idx_name_pattern(name) for name in (
+        var, *(other for other, base in IDX_ASKED_WITH.items() if base == var and other in wanted))), wanted[var])
+        for var in alone]
 
 
 def _mapping_record_levels(mapping: Mapping[str, object], fields=None,
@@ -650,9 +667,9 @@ def record_profile_plan(plan, profile: str):
         # height or soil). Keep mapped selectors in that domain only:
         # the pressure half of a pair cannot carry the surface clauses.
         domains = [clause[1] for clause in obj.record_index["select"]]
-        selected = [[_idx_name_pattern(var), "|".join(re.escape(v) for v in sorted(levels)
+        selected = [[names, "|".join(re.escape(v) for v in sorted(levels)
                      if any(re.fullmatch(pattern, v) for pattern in domains))]
-                    for var, levels in sorted(wanted.items())]
+                    for names, levels in _idx_clauses(wanted)]
         selected = [clause for clause in selected if clause[1]]
         selection = {"format": "ncep-idx", "select": selected,
                      "why": f"packaged profile {profile}, file role {obj.role}"}
@@ -697,11 +714,12 @@ def gfs_record_selection(source: str,
         return None
     variables = sorted({variable for variable, _level in pairs})
     levels = sorted({level for _variable, level in pairs})
-    select = [["|".join(re.escape(name) for name in variables),
+    # Under both of its index names: the archive's GFS and GDAS cycles from 2021 into February 2023 list cloud water as
+    # CLWMR, and a start made from one had every cloud but its cloud water, with nothing said.
+    select = [["|".join(_idx_name_pattern(name) for name in variables),
                "|".join(re.escape(level) for level in levels)]]
-    select += [[re.escape(name), "|".join(re.escape(level)
-                                          for level in sorted(wanted))]
-               for name, wanted in sorted(mapped.items())]
+    select += [[names, "|".join(re.escape(level) for level in sorted(wanted))]
+               for names, wanted in _idx_clauses(mapped)]
     return validate_declaration({
         "format": "ncep-idx",
         "select": select,
@@ -905,18 +923,24 @@ class Area:
                 self.lat_south, _wrap_lon_east(self.lon_east)]
 
     def as_nomads(self) -> dict[str, float]:
-        """NOMADS subregion in [0, 360] longitudes with left < right.
+        """NOMADS subregion with left < right: [0, 360] longitudes, or a signed west edge over 0 degrees.
 
-        A box crossing the prime meridian cannot be expressed with one
-        ``0 <= left < right <= 360`` request; it widens to the full
-        longitude band.  The fetch path must disclose that amplification.
+        A box crossing the prime meridian is one request with a negative left edge: the filter answers
+        ``leftlon=-5&rightlon=5`` with one grid of 41 columns from 355 to 5 degrees.  The breakage this
+        prevents (GFS 2026-12-21T00Z f000 TMP 2 m, 42-52 N, asked of NOMADS on 21 Dec 2026): the box widened to
+        the whole band, 1440 columns and 96,119 bytes against 41 columns and 2,491 bytes, so a domain over
+        western Europe or West Africa moved its whole latitude ring every hour.  Only a request spanning the
+        whole globe is the band.
         """
         left = self.lon_west % 360.0
         right = self.lon_east % 360.0
         if right == 0.0 and self.lon_east != 0.0:
             right = 360.0
         if not left < right:
-            left, right = 0.0, 360.0
+            if self.longitude_span_degrees < 360.0:
+                left -= 360.0
+            else:
+                left, right = 0.0, 360.0
         return {"left_lon": left, "right_lon": right,
                 "bottom_lat": self.lat_south, "top_lat": self.lat_north}
 
@@ -1474,18 +1498,35 @@ def hrrr_reach_refusal(host: str, cycle: datetime, hour: int, kind: str,
         f"  The request URL was {error.url}")
 
 
-def container_default_cadence(source: str) -> int:
-    """The spacing, in hours, a container fetch takes when none is named.
+def default_fetch_cadence(source: str, hours: int | None = None,
+                          start: int | None = None, *, cycle=None,
+                          transport: str | None = None,
+                          product: str | None = None) -> int:
+    """The spacing, in hours, a fetch takes when no cadence is named.
 
-    The registry row's own forcing interval, which is also the spacing the
-    front door writes into ``[fetch]`` and the one the source's
-    preparation declares.  It was a literal 3 for both container sources,
-    so a bare GDAS fetch took a 3 h ladder the row does not declare and
-    refused ``--hours 1`` over a cadence nobody had asked for.
+    :func:`woof.source_adapters.default_edge_interval_seconds`, the rule
+    the front door writes into ``[fetch]``: the finest spacing the source
+    publishes over the whole window, so a table with no ``cadence`` and the
+    door that wrote one describe the same download.  ERA5 is hourly, and
+    GFS is hourly to f120 and 3-hourly for a window that runs past it.
     """
 
-    return int(source_adapters.source_forcing_interval_seconds(
-        fetch_routes.canonical_source(source)) // 3600)
+    return int(source_adapters.default_edge_interval_seconds(
+        fetch_routes.canonical_source(source), start_hour=start or 0,
+        hours=hours, product=product, cycle=cycle, transport=transport) // 3600)
+
+
+def container_default_cadence(source: str, hours: int | None = None,
+                              start: int | None = None, *, cycle=None,
+                              transport: str | None = None) -> int:
+    """The spacing, in hours, a container fetch takes when none is named.
+
+    It was a literal 3 for both container sources, so a bare GDAS fetch
+    took a 3 h ladder the row does not declare and refused ``--hours 1``
+    over a cadence nobody had asked for.
+    """
+
+    return default_fetch_cadence(source, hours, start, cycle=cycle, transport=transport)
 
 
 def gdas_forecast_hours(hours: int, cadence: int | None = None,
@@ -1527,7 +1568,8 @@ def gdas_forecast_hours(hours: int, cadence: int | None = None,
 
 def container_forecast_hours(source: str, hours: int,
                              cadence: int | None = None,
-                             start: int | None = None) -> tuple[int, ...]:
+                             start: int | None = None, *, cycle=None,
+                             transport: str | None = None) -> tuple[int, ...]:
     """The published ladder for one GFS-container window.
 
     The dispatcher BOTH doors call: ``woof fetch``'s own argument
@@ -1545,8 +1587,8 @@ def container_forecast_hours(source: str, hours: int,
     if source == "gdas":
         return gdas_forecast_hours(hours, cadence, start)
     return gfs_forecast_hours(
-        hours, container_default_cadence(source) if cadence is None else cadence,
-        start)
+        hours, container_default_cadence(source, hours, start, cycle=cycle, transport=transport)
+        if cadence is None else cadence, start)
 
 
 def hrrr_forecast_hours(hours: int, cycle: datetime,
@@ -2492,7 +2534,7 @@ def resolve_latest_cycle(source: str, last_hour: int, *,
         # primary's endpoints held it.
         if cycle not in donors_published:
             donors_published[cycle] = all(
-                _donor_published(donor.source, cycle, max(donor.leads),
+                _donor_published(donor.source, fetch_routes.donor_cycle(donor, cycle), max(donor.leads),
                                  now=now, probe=probe)
                 for donor in donors)
         return donors_published[cycle]
@@ -2506,8 +2548,8 @@ def resolve_latest_cycle(source: str, last_hour: int, *,
                 return cycle
     tried = " or ".join(endpoint.name for endpoint in ladder)
     needs = "".join(
-        f" (with its same-cycle {donor.source.upper()} "
-        f"f{max(donor.leads):03d})" for donor in donors)
+        f" (with its {'same-cycle' if donor.cycle == 'same' else 'earlier'} "
+        f"{donor.source.upper()} f{max(donor.leads):03d})" for donor in donors)
     raise RuntimeError(
         f"no complete {source.upper()} cycle covering f{last_hour:03d}"
         f"{needs} was found on {tried} within the last "
@@ -2594,7 +2636,23 @@ def requested_as_posted(args) -> bool:
     return DEFAULT_AS_POSTED if value is None else bool(value)
 
 
+def requested_when_late(args) -> str:
+    """What this fetch does with a lead later than its budget (``--when-late``)."""
+
+    from woof import earlier_cycle
+
+    return getattr(args, "when_late", None) or earlier_cycle.STOP
+
+
 def _posting_flag_refusal(args, as_posted: bool) -> None:
+    from woof import earlier_cycle
+
+    if (requested_when_late(args) == earlier_cycle.PREVIOUS_CYCLE
+            and not as_posted):
+        raise ValueError(
+            "--when-late says what an as-posted fetch does with a late lead, "
+            "and --whole-cycle asks for the whole cycle at once; drop one of "
+            "the two")
     for flag, key in (("--late-after-minutes", "late_after_minutes"),
                       ("--wait-timeout-minutes", "wait_timeout_minutes")):
         value = getattr(args, key, None)
@@ -2619,7 +2677,8 @@ def _posting_flag_refusal(args, as_posted: bool) -> None:
 
 
 def _posting_loop(source: str, cycle: datetime, args, *, leads,
-                  plan=None, transport: str | None = None):
+                  plan=None, transport: str | None = None,
+                  earlier_plan=None):
     """The as-posted loop for this window, or None where there is nothing to wait on.
 
     A source whose posting row is not waited on (a keyed job, an
@@ -2649,7 +2708,8 @@ def _posting_loop(source: str, cycle: datetime, args, *, leads,
         window, args.out,
         late_after_minutes=getattr(args, "late_after_minutes", None),
         wait_timeout_minutes=getattr(args, "wait_timeout_minutes", None),
-        native_extras=_native_extras_argument(args) if source == "hrrr" else ())
+        native_extras=_native_extras_argument(args) if source == "hrrr" else (),
+        when_late=requested_when_late(args), earlier_plan=earlier_plan)
     # A cycle whose start is days ahead is refused before any wait, naming
     # its date (readiness.MAX_START_WAIT names the breakage).
     if not getattr(args, "wait_for_cycle", False):
@@ -2894,16 +2954,18 @@ def _posted_hrrr_transport(loop, cycle, leads):
     """Choose one host for the prefix, waiting within the existing posting budget."""
 
     while True:
+        # A lead taken from an earlier cycle is not an object of this one.
+        own = tuple(lead for lead in leads if not loop.from_earlier(lead))
         try:
             return resolve_hrrr_transport(
-                cycle, "auto", last_hour=leads[-1], required_leads=leads)
+                cycle, "auto", last_hour=own[-1], required_leads=own)
         except _HrrrPrefixNotPosted as error:
             # Every host said an object of the prefix is missing, though
             # individual leads may be present on different hosts. Never
             # fall back to a host known to lack a prefix object; re-ask
             # within this lead's existing deadline instead.
-            loop.wait_again((leads[-1],), error)
-            loop(leads[-1])
+            loop.wait_again((own[-1],), error)
+            loop(own[-1])
 
 
 def _hrrr_pacing_advice(*, pinned: str | None, mode: str, cached: bool,
@@ -3413,6 +3475,43 @@ def require_matching_request(out: Path, *, source: str, cycle: datetime,
             "other would publish a manifest mixing two requests' bytes."))
 
 
+def lacking_variables(receipt, source: str) -> list[str]:
+    """The index names this version reads that the selected records of ``receipt`` were cut without.
+
+    Breakage this prevents: a GFS folder of 3.0.20 or earlier holds no cloud
+    and no rain, 3.1 reads both, and a run that went on in such a folder
+    started with a clear sky and dry edges.  Empty for whole objects, for
+    crops (``requested_variables`` says theirs) and for a receipt that does
+    not say what it selected.
+    """
+
+    try:
+        held = {name for names, _levels in receipt["record_selection"]["select"] for name in names.split("|")}
+        today = gfs_record_selection(source, (1000.0,))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return []
+    if receipt.get("mode") != GFS_RECORDS_MODE or today is None:
+        return []
+    return sorted({name for names, _levels in today["select"] for name in names.split("|")} - held)
+
+
+def other_crop_selection(receipt, source: str) -> bool:
+    """Were the NOMADS crops of ``receipt`` cut to another variable list than this version asks for?
+
+    ``woof go`` keys its download folder on the request, which does not
+    name the variables. Without this question it took the folder a 3.0
+    release had filled and stopped there, on every run of that file.
+    """
+
+    from tools import download_gfs_native_subset as transport
+
+    if (receipt.get("mode") or "nomads-cgi-subset") != "nomads-cgi-subset":
+        return False
+    recorded = receipt.get("requested_variables")
+    return (source in GFS_CONTAINER_PREFIX and (recorded is not None or source == "gdas")
+            and recorded != list(transport.nomads_variables(source)))
+
+
 def cached_request_complete(out: Path, *, source: str, cycle: datetime,
                             area: Area | None, hours: tuple[int, ...],
                             mode: str | None = None,
@@ -3463,6 +3562,11 @@ def cached_request_complete(out: Path, *, source: str, cycle: datetime,
                if isinstance(entry, dict)
                and entry.get("forecast_hour") in wanted]
     if {entry.get("forecast_hour") for entry in payload} != wanted:
+        return False
+    if lacking := lacking_variables(prior, source):
+        if progress is not None:
+            progress(f"fetch {source}: the files in {out} came from an earlier woof, without "
+                     f"{', '.join(lacking)}, which this version reads; the fetch takes them again")
         return False
     if source == "hrrr" and _hrrr_receipt_has_old_subsets(prior, payload):
         # Every file is here, but a subset predates the optional surface
@@ -3621,8 +3725,8 @@ def latest_cycle_request(args) -> tuple[str, int, dict]:
     transport = fetch_endpoints.policy_transport(
         source, pinned_host(getattr(args, "transport", None)))
     if source in GFS_CONTAINER_SOURCES:
-        hours = container_forecast_hours(source, args.hours, args.cadence,
-                                         start)
+        hours = container_forecast_hours(source, args.hours, args.cadence, start,
+                                         cycle=getattr(args, "cycle", None), transport=transport)
         return source, hours[-1], stated(
             transport=transport, as_posted=as_posted,
             start_hour=hours[0] if as_posted else None,
@@ -4065,11 +4169,12 @@ def container_record_count(source: str, levels: tuple[float, ...]) -> int:
     The certified record bar the fetch holds every file to.  The declared
     selection gives five records per isobaric level plus its single-level
     records (``record_count_for_levels``).  A variable the crop asks for
-    because the source's packaged mapping binds it adds one record per
-    level the mapping says the publisher writes it on that the request
-    asks for: GDAS's five hydrometeors are written on 22 levels
-    (``published_levels``: 50..1000 hPa, no 70 hPa), 110 records on its
-    whole 41-level ladder, 334 in all.
+    beside them (:func:`tools.download_gfs_native_subset.
+    companion_record_levels`) adds one record per level the publisher
+    writes it on that the request asks for: the five hydrometeors are
+    written on 22 levels (50..1000 hPa, no 70 hPa), and the sea-ice
+    thickness and leaf water at the surface, so GFS's 21-level crop carries
+    231 records and GDAS's whole 41-level ladder 336.
     """
 
     from tools import download_gfs_native_subset as transport
@@ -4077,7 +4182,7 @@ def container_record_count(source: str, levels: tuple[float, ...]) -> int:
     declared = {name for name, _level in fetch_bars.nomads_selector_pairs(
         transport.declared_variables(source), ("lev_surface",), ())}
     mapped = {name: published for name, published
-              in (mapped_record_levels(source) or {}).items()
+              in transport.companion_record_levels(source).items()
               if name not in declared}
     asked = fetch_bars.nomads_selector_pairs(
         tuple(fetch_bars.filter_variable(name) for name in mapped),
@@ -4195,7 +4300,7 @@ def _fetch_gfs_locked(*, cycle: datetime, hours: tuple[int, ...], area: Area,
         # files would otherwise pass every per-file bar here.
         require_matching_request(out, source=source, cycle=cycle, area=area,
                                  mode="nomads-cgi-subset")
-    if source == "gdas" and not force and any(out.glob("gdas.*.subset.grib2")):
+    if not force and any(out.glob(f"{prefix}.*.subset.grib2")):
         # Before the receipt answers the record bar: a folder cut to
         # another variable selection is refused for that, not as an
         # upstream inventory change.
@@ -4203,15 +4308,15 @@ def _fetch_gfs_locked(*, cycle: datetime, hours: tuple[int, ...], area: Area,
         previous = json.loads(previous_path.read_text(encoding="utf-8")) if previous_path.is_file() else {}
         wanted = list(transport.nomads_variables(source))
         recorded = previous.get("requested_variables")
-        if recorded != wanted:
+        if recorded != wanted and (source == "gdas" or recorded is not None):
             missing = [name.removeprefix("var_") for name in wanted
                        if name not in (recorded or ())]
             raise ValueError(
-                f"{out}: these GDAS crops were fetched "
+                f"{out}: these {source.upper()} crops were fetched "
                 + (f"without {', '.join(missing)}"
                    if recorded is not None and missing
                    else "with another variable selection")
-                + ", and the packaged GDAS mapping reads every variable "
+                + ", and the preparation reads every variable "
                 "this request asks for.  Fetch into a new folder, or pass "
                 "--force-refetch to move the old files aside and fetch "
                 "them again.")
@@ -4394,6 +4499,9 @@ def _fetch_gfs_locked(*, cycle: datetime, hours: tuple[int, ...], area: Area,
 
     def transfer(hour: int, name: str, url: str) -> dict:
         path = out / name
+        standing = _standing_earlier(out, name, f"{source} f{hour:03d}", progress)
+        if standing is not None:
+            return standing
         # The stopwatch starts on the WHOLE hour, not on the
         # download alone: a verify-skip re-hashes the file on disk
         # and that is real wall clock a reader of the manifest is
@@ -4525,6 +4633,23 @@ def _fetch_gfs_locked(*, cycle: datetime, hours: tuple[int, ...], area: Area,
     finally:
         monitor.close()
     return out / FETCH_MANIFEST_NAME
+
+
+def _standing_earlier(out: Path, name: str, label: str, progress) -> dict | None:
+    """The entry of a file taken from an earlier cycle for a late lead, or None.
+
+    :func:`woof.earlier_cycle.take_lead` put it here before the transfer, so
+    no host is asked for an object the run's own cycle has not posted.
+    """
+
+    from woof import earlier_cycle
+
+    entry = earlier_cycle.standing(out, name)
+    if entry is not None:
+        its = entry[earlier_cycle.ENTRY_KEY]
+        progress(f"fetch {label}: {name} is {its['cycle']} f{int(its['lead']):03d}, "
+                 f"{int(entry['bytes']):,} B")
+    return entry
 
 
 def _gfs_index_record_count(index_url: str, *, progress, label: str
@@ -4797,6 +4922,10 @@ def _fetch_gfs_fullfile_locked(*, cycle: datetime, hours: tuple[int, ...],
         _force_quarantine_output(out, progress, source)
     prior_digests = _prior_manifest_digests(out)
     prior_entries = _prior_manifest_entries(out)
+    # Selected-record files an earlier woof cut without records this one
+    # reads: each is taken again, and stays until its successor has landed.
+    outgrown = (set() if selection is None or not lacking_variables(_load_fetch_manifest(out) or {}, source)
+                else {name for name, entry in prior_entries.items() if entry.get("role") == records_role})
     if settled is not None:
         # Whole objects a run found beside this folder; each is held to its
         # host's index below, as any file here no receipt claims is.
@@ -4952,7 +5081,7 @@ def _fetch_gfs_fullfile_locked(*, cycle: datetime, hours: tuple[int, ...],
     # about it: a finished folder re-runs without a provider.
     object_ladders = _probe_object_ladders(
         ladder, keys=[key for _hour, name, key in planned
-                      if not (out / name).exists()],
+                      if name in outgrown or not (out / name).exists()],
         source=source, pinned=pinned_host, workers=file_workers,
         progress=progress)
     # The fetch's chunk-stream budget, split over the files in flight,
@@ -4964,6 +5093,9 @@ def _fetch_gfs_fullfile_locked(*, cycle: datetime, hours: tuple[int, ...],
 
     def transfer(hour: int, name: str, key: str) -> dict:
         path = out / name
+        standing = _standing_earlier(out, name, f"{source} f{hour:03d}", progress)
+        if standing is not None:
+            return standing
         rungs = object_ladders.get(key, ladder)
         url = rungs[0].url(key)
         endpoint_name = rungs[0].name
@@ -4971,12 +5103,12 @@ def _fetch_gfs_fullfile_locked(*, cycle: datetime, hours: tuple[int, ...],
         # route's note.  A manifest that recorded only the download's
         # seconds would under-report the wall a caller waited.
         file_started = time.perf_counter()
-        downloaded = not path.exists()
+        downloaded = name in outgrown or not path.exists()
         role = whole_role
         # What a selected-record file's receipt carries beside the
         # common fields: its index, the object it was cut from.
         extra: dict = {}
-        if path.exists():
+        if not downloaded:
             digest = existing_file_digest(path)
             recorded = prior_digests.get(name)
             if recorded is not None and digest != recorded:
@@ -5161,7 +5293,7 @@ def _fetch_gfs_fullfile_locked(*, cycle: datetime, hours: tuple[int, ...],
         # failed check refuses rather than fetching the file again.  A
         # file on disk the receipt never admitted still has its census
         # read from the host's index.
-        return (out / name).exists() and name in prior_entries
+        return (out / name).exists() and name in prior_entries and name not in outgrown
 
     def job_url(name: str, key: str) -> str | None:
         # No host for a vouched file, so it is held under no host's cap.
@@ -5947,7 +6079,12 @@ def _force_quarantine_output(out: Path, progress, label: str) -> list[str]:
 def _degrade_to_python_transport(reason: str) -> FetchEngineChoice:
     """Say the tax out loud, once per degrade, and record it."""
 
-    explain.warn(_PYTHON_TRANSPORT_TAX.format(reason=reason),
+    from woof import native_package
+
+    route = "Install the bridges bundle (`woof setup`, or `woof fetch-bridges`)"
+    if native_package.stage_cause("rw_fetch"):
+        route = f"Run `{native_package.stage_command('rw_fetch')}`"
+    explain.warn(_PYTHON_TRANSPORT_TAX.format(reason=reason, route=route),
                  _PYTHON_TRANSPORT_TAX_WHY)
     return FetchEngineChoice(
         "python", None, PYTHON_FALLBACK_SELECTION, reason)
@@ -6563,7 +6700,7 @@ class _HrrrBoxStore:
         # A caller with no exit stack for the locks shares nothing.
         self.root = fetch_store.store_root(out) if share else None
         if self.root is not None:
-            fetch_store.prune(self.root)
+            fetch_store.prune_behind(self.root)
         selectors = {
             "atmosphere": list(range_transport.atmosphere_selectors(
                 extras, analyzed_aerosol=analyzed_aerosol)),
@@ -6711,12 +6848,13 @@ def _native_extras_argument(args) -> tuple[str, ...]:
     """
 
     from woof.ingest.native_extras import requested_extra_fields
-    from woof.preparation_assets import HRRR_START_EXTRAS
+    from woof.preparation_assets import hrrr_start_extras
 
     text = getattr(args, "native_extras", None)
     if text is None:
         return requested_extra_fields(
-            HRRR_START_EXTRAS if getattr(args, "source", None) == "hrrr" else ())
+            hrrr_start_extras(getattr(args, "cycle", None))
+            if getattr(args, "source", None) == "hrrr" else ())
     if text == "none":
         return ()
     return requested_extra_fields(name for name in str(text).split(",") if name)
@@ -7130,6 +7268,10 @@ def _fetch_hrrr_locked(*, cycle: datetime, hours: tuple[int, ...],
     def transfer_product(hour: int, kind: str, source_name: str,
                          dest_name: str, product: str) -> dict:
         dest = out / dest_name
+        standing = _standing_earlier(out, dest_name, f"hrrr f{hour:02d} {kind}",
+                                     progress)
+        if standing is not None:
+            return standing
         # A prior full-file transfer recorded its own census; only
         # fall back to the certified subset count when the manifest
         # predates that key.
@@ -7472,7 +7614,10 @@ def _fetch_hrrr_locked(*, cycle: datetime, hours: tuple[int, ...],
                 on_hour_ready(hour, manifest)
             # This hour's downloads are verified and claimed: keep them in
             # the box store and let another fetch waiting on them link them.
-            box.store_hour(hour, files, bars, bar_kinds)
+            # An earlier cycle's file is not that object: it is not kept there.
+            if not any(item["forecast_hour"] == hour and "earlier_cycle" in item
+                       for item in files):
+                box.store_hour(hour, files, bars, bar_kinds)
 
     if wait:
         # Live-cycle mode follows publication by definition: each
@@ -7560,6 +7705,9 @@ def era5_request_template(*, cycle: datetime, hours: int, area: Area,
     pressure["variable"] = [
         "geopotential", "temperature", "u_component_of_wind",
         "v_component_of_wind", "relative_humidity",
+        "specific_cloud_liquid_water_content",
+        "specific_cloud_ice_water_content",
+        "specific_rain_water_content", "specific_snow_water_content",
     ]
     pressure["pressure_level"] = [
         str(level) for level in ERA5_PRESSURE_LEVELS_HPA]
@@ -7570,7 +7718,7 @@ def era5_request_template(*, cycle: datetime, hours: int, area: Area,
         "2m_temperature", "2m_dewpoint_temperature", "land_sea_mask",
         "skin_temperature", "sea_surface_temperature", "sea_ice_cover",
         "lake_mix_layer_temperature", "lake_ice_temperature", "lake_ice_depth",
-        "snow_depth",
+        "snow_depth", "snow_density",
         "soil_temperature_level_1", "soil_temperature_level_2",
         "soil_temperature_level_3", "soil_temperature_level_4",
         "volumetric_soil_water_layer_1", "volumetric_soil_water_layer_2",
@@ -7717,8 +7865,8 @@ if __name__ == "__main__":
 
 
 ERA5_INSTRUCTIONS = """\
-ERA5 acquisition is manual: the Copernicus CDS API requires a personal
-account and key, which woof will not embed.
+This request is for a retrieval by hand: the Copernicus CDS API requires a
+personal account and key, which woof will not embed.
 
 1. Create an account at https://cds.climate.copernicus.eu and write your
    key to ~/.cdsapirc as documented there.  "~" is the home directory of
@@ -8374,10 +8522,25 @@ def _route_fetch_main(args, source: str) -> int:
         if not args.force_refetch:
             fetch_routes.check_prior_request(args.out, plan)
         loop = None
-        if as_posted and (args.force_refetch
-                          or not fetch_routes.request_cached(plan, args.out)):
+        # A folder that holds the request, or a box store that holds every object of it, moves nothing from a
+        # host: nothing is waited for and no host is asked (fetch_routes.request_stored).
+        cached = not args.force_refetch and fetch_routes.request_cached(plan, args.out)
+        held = cached or (not args.force_refetch and fetch_routes.request_stored(plan, args.out))
+        if held and not cached:
+            print(f"fetch {source}: every object of this request is in the box store; "
+                  "linking them, no host asked", flush=True)
+        if as_posted and not held:
+            def earlier_plan(its_cycle, its_lead):
+                its = fetch_routes.resolve_request(
+                    source, cycle=its_cycle, hours=0, start_hour=its_lead,
+                    host=args.transport, member=args.member, out=args.out,
+                    source_parameters=getattr(args, "source_parameters", None))
+                return (record_profile_plan(its, args.record_profile)
+                        if getattr(args, "record_profile", None) else its)
+
             loop = _posting_loop(source, cycle, args, leads=plan.leads,
-                                 plan=plan, transport=args.transport)
+                                 plan=plan, transport=args.transport,
+                                 earlier_plan=earlier_plan)
             if loop is not None:
                 loop.verified = settled.verified()
         if loop is not None:
@@ -8388,9 +8551,7 @@ def _route_fetch_main(args, source: str) -> int:
         # offline and after the cycle has left the provider's retention.
         # Anything else asks whether the named cycle is published before a
         # byte moves, as the latest path did while resolving it.
-        if args.cycle != "latest" and (
-                args.force_refetch
-                or not fetch_routes.request_cached(plan, args.out)):
+        if args.cycle != "latest" and not held:
             require_published_cycle(source, cycle, last, **options)
         # A declared donor is a second download of the same request.
         # Resolving latest already chose a cycle whose donor was
@@ -8405,7 +8566,7 @@ def _route_fetch_main(args, source: str) -> int:
                 except RuntimeError as error:
                     raise RuntimeError(
                         f"--source {source} takes part of its start from the "
-                        f"{donor.source.upper()} analysis of its own cycle, "
+                        f"{donor.source.upper()} analysis of {donor.cycle:%Y-%m-%d %H} UTC, "
                         f"and {error}") from None
         donor_files = _fetch_route_donors(plan, args)
         bound = False
@@ -8458,6 +8619,7 @@ def _route_fetch_as_posted(plan, args, loop, *, last: int, options: dict) -> int
     # The question a whole-cycle fetch asks first, through the same
     # function: a window whose final lead is out needs no waiting.
     whole = (False if (fetch_endpoints.policy_uses_aws(source)
+                       or loop.takes_earlier
                        or any(fetch_endpoints.policy_uses_aws(donor.source)
                               for donor in plan.donors)) else
              _window_posted(loop.window, lambda said: require_published_cycle(
@@ -8478,7 +8640,7 @@ def _route_fetch_as_posted(plan, args, loop, *, last: int, options: dict) -> int
                     break
                 raise RuntimeError(
                     f"--source {source} takes part of its start from the "
-                    f"{donor.source.upper()} analysis of its own cycle, "
+                    f"{donor.source.upper()} analysis of {donor.cycle:%Y-%m-%d %H} UTC, "
                     f"and {error}") from None
     else:
         loop.wait_start()
@@ -8755,6 +8917,11 @@ def fetch_main(args) -> int:
         raise SystemExit("woof fetch: --source is required (or --prefetch "
                          "CONFIG to download everything a configuration's "
                          "preparation reads)")
+    args.source, chosen = source_adapters.typed_source(args.source, getattr(args, "cycle", None))
+    if chosen:
+        print(chosen, flush=True)
+    if source_adapters.is_publication_name(args.source) or chosen:
+        args.source = source_adapters.canonical_source_token(args.source)
     from woof.earth2_licensing import check_namespace
     check_namespace(args)
     from woof.fetch_as_posted import SourceBehind
@@ -8792,12 +8959,18 @@ def _settle_folder(args, request: dict, examine):
     folder from here on; a plain ``woof fetch`` keeps the one it was given.
     """
 
-    from woof import fetch_as_posted, fetch_folder
+    from woof import earlier_cycle, fetch_as_posted, fetch_folder
 
     asked = args.out
+    note = fetch_folder.note_path(args)
+    takes_earlier = requested_when_late(args) == earlier_cycle.PREVIOUS_CYCLE
+    if note is None and not takes_earlier:
+        earlier_cycle.set_aside(args.out)
     settled = fetch_folder.settle(
-        args.out, request={"source": args.source, **request}, examine=examine,
-        note=fetch_folder.note_path(args))
+        args.out, request={"source": args.source, **request},
+        examine=earlier_cycle.screen(
+            examine, keep=args.out if takes_earlier else None),
+        note=note)
     args.settled_folder = settled
     args.out = settled.folder
     told = getattr(args, "folder_told", None)
@@ -8808,9 +8981,104 @@ def _settle_folder(args, request: dict, examine):
     return settled
 
 
+#: ERA5 cycles older than this are in the keyless store without asking it
+#: (ERA5 is published about a week behind real time, the store a day or two after).
+ERA5_KEYLESS_SETTLED_DAYS = 30
+
+
+def era5_default_provider(cycle: datetime | None, last_hour: int, *,
+                          start_hour: int = 0, now: datetime | None = None
+                          ) -> tuple[str, datetime | None]:
+    """Which ERA5 copy a request that names none reads, and the newest cycle the keyless one holds.
+
+    Google's public store has no key and no queue, so it serves every window it
+    holds, on a computer with a Copernicus key too: such a computer waited in
+    the Copernicus queue, one request after another, for hours a computer
+    without a key downloaded at once.  Copernicus is read only for a window the
+    store does not hold yet, and only where a key is present.  ``cycle`` None is
+    ``latest``, which means the newest the keyless store holds.  The second
+    value is None when the store was not asked or did not answer.
+    """
+
+    if cycle is None:
+        return "arco", None
+    now = datetime.now(timezone.utc).replace(tzinfo=None) if now is None else now
+    end = cycle + timedelta(hours=start_hour + last_hour)
+    settled = end <= now - timedelta(days=ERA5_KEYLESS_SETTLED_DAYS)
+    if settled:
+        return "arco", None
+    try:
+        newest = resolve_latest_cycle(
+            "era5", start_hour + last_hour, provider="arco",
+            **({"start_hour": start_hour} if start_hour else {}))
+    except (RuntimeError, OSError, ValueError):
+        # The store's bounds could not be read; the fetch itself checks the
+        # same attribute and says so.
+        newest = None
+    held = newest is not None and cycle <= newest
+    if held or not cds_credentials_present():
+        return "arco", newest
+    return "cds", newest
+
+
+def _choose_era5_provider(args) -> None:
+    """Settle where an ERA5 command reads, so a plain one downloads.
+
+    With no provider named the command used to write a Copernicus request file,
+    exit 0 and say to get a key, while the keyless store held the same hours.
+    It reads that store now.  The CDS is read when it is named, for the ensemble
+    members only it serves, and on a computer with a key for a window the
+    keyless store does not hold yet (:func:`era5_default_provider`).
+    ``--write-cds-request`` writes the request file for a retrieval by hand.
+    """
+
+    if args.source != "era5":
+        if getattr(args, "write_cds_request", False):
+            raise ValueError("--write-cds-request applies to --source era5 only")
+        return
+    provider = getattr(args, "era5_provider", None)
+    if getattr(args, "write_cds_request", False):
+        if provider == "arco" or getattr(args, "retrieve", False):
+            raise ValueError(
+                "--write-cds-request writes a Copernicus request to retrieve by hand and "
+                "downloads nothing; remove it, or remove "
+                + ("--era5-provider arco" if provider == "arco" else "--retrieve"))
+        args.era5_provider = "cds"
+        return
+    if provider is None and args.validate is None:
+        members = (getattr(args, "era5_product", None) == "ensemble_members"
+                   or getattr(args, "member", None) is not None)
+        newest = None
+        if members:
+            args.era5_provider = "cds"
+        else:
+            raw = getattr(args, "cycle", None)
+            try:
+                cycle = (parse_cycle(raw, "era5") if isinstance(raw, str)
+                         and raw.strip().lower() != "latest" else None)
+            except ValueError:
+                cycle = None  # the fetch's own parser refuses it, in words
+            args.era5_provider, newest = era5_default_provider(
+                cycle if cds_credentials_present() else None,
+                math.ceil(getattr(args, "hours", None) or 0),
+                start_hour=getattr(args, "forecast_start_hour", None) or 0)
+        if getattr(args, "readiness", False):
+            pass
+        elif args.era5_provider == "arco":
+            print("fetch era5: reading Google's public ERA5 store, which needs no key "
+                  "(--era5-provider cds reads the Copernicus CDS with yours)", flush=True)
+        elif not members:
+            print("fetch era5: reading the Copernicus CDS with the key at "
+                  f"{cds_credentials_path()}: Google's public ERA5 store does not hold this window yet"
+                  + ("" if newest is None else f" (its newest cycle for it is {newest:%Y-%m-%dT%H}Z)"),
+                  flush=True)
+    args.retrieve = True
+
+
 def _fetch_main(args) -> int:
     args.source = source_adapters.source_for_cycle(args.source, getattr(args, "cycle", None))
     source = args.source
+    _choose_era5_provider(args)
     if fetch_endpoints.policy_uses_aws(source):
         args.transport = fetch_endpoints.policy_transport(source)
         if source in GFS_CONTAINER_SOURCES and args.mode != "full-file":
@@ -8871,8 +9139,7 @@ def _fetch_main(args) -> int:
     if args.transport is not None and not fetch_endpoints.has_ladder(source):
         raise ValueError(
             f"--transport: --source {source} has no host to choose "
-            "between (ERA5 is a manual CDS retrieval; the template is "
-            "written locally)")
+            "between (--era5-provider picks where ERA5 is read)")
     if source not in ("hrrr",) + GFS_CONTAINER_SOURCES:
         transported = sorted(
             flag for flag, value in (
@@ -8883,8 +9150,7 @@ def _fetch_main(args) -> int:
         if transported:
             raise ValueError(
                 f"{', '.join(transported)}: --source hrrr or "
-                f"{'/'.join(GFS_CONTAINER_SOURCES)} only (ERA5 is a "
-                "manual CDS retrieval)")
+                f"{'/'.join(GFS_CONTAINER_SOURCES)} only")
     # The GFS container sources have three byte transports, and --mode
     # chooses between them: the NOMADS grib-filter crop (the default;
     # spatial subregion + exact record selection), --mode idx-subset
@@ -9038,7 +9304,9 @@ def _fetch_main(args) -> int:
     if source == "era5" and args.validate:
         from woof.era5_member import validate_selection, check_member
         member = validate_selection(product_type=era5_product, member=getattr(args, "member", None),
-            provider=era5_provider, cadence=args.cadence if args.cadence is not None else 6,
+            provider=era5_provider, cadence=(
+                args.cadence if args.cadence is not None else
+                default_fetch_cadence(source, args.hours, product=era5_product)),
             cycle=parse_cycle(args.cycle, source) if args.cycle is not None else None)
         if member is not None:
             for path in args.validate:
@@ -9046,7 +9314,8 @@ def _fetch_main(args) -> int:
         expected = None
         if args.cycle is not None and args.hours is not None:
             cycle = parse_cycle(args.cycle, source)
-            cadence = args.cadence if args.cadence is not None else 6
+            cadence = (args.cadence if args.cadence is not None else
+                       default_fetch_cadence(source, args.hours, product=era5_product))
             expected = _era5_times(cycle, args.hours, cadence)
         report = validate_era5_files(
             tuple(args.validate), expected_times=expected,
@@ -9070,6 +9339,13 @@ def _fetch_main(args) -> int:
             "empty.  Raise --hours to one cadence step, or drop "
             "--author-front-door-manifest and keep the analysis.")
     validate_fetch_cadence(source, args.cadence)
+    if getattr(args, "analyzed_aerosol", False):
+        # Before: ignored for every source but HRRR, and the preparation stopped after the download.
+        from woof.preparation_assets import analyzed_aerosol_refusal
+
+        lacking = analyzed_aerosol_refusal(source)
+        if lacking is not None:
+            raise ValueError(lacking)
     if args.cadence is not None and not fetch_accepts_cadence(source):
         # Plan review, and through the same function the [fetch] table's
         # config-load check asks, so the flag and the table cannot hold
@@ -9081,7 +9357,8 @@ def _fetch_main(args) -> int:
     if source == "era5":
         if area is None:
             raise ValueError("era5 fetch requires --area or --point")
-        cadence = args.cadence if args.cadence is not None else 6
+        cadence = (args.cadence if args.cadence is not None else
+                   default_fetch_cadence(source, args.hours, product=era5_product))
         # Validate the duration before selecting a date or creating a template.
         _era5_times(datetime(2000, 1, 1), args.hours, cadence)
         cycle = (resolve_latest_cycle(source, args.hours, provider=era5_provider)
@@ -9094,9 +9371,7 @@ def _fetch_main(args) -> int:
             _grid, basis = provider_cycle_grid(source, era5_provider)
             print(f"fetch era5: latest analysis window {cycle:%Y-%m-%dT%H}Z..{end:%Y-%m-%dT%H}Z "
                   f"from {basis}, not a live completeness probe")
-        if member is not None and not getattr(args, "retrieve", False):
-            raise ValueError("ERA5 EDA requires --retrieve so native member verification runs before publication")
-        if getattr(args, "retrieve", False) or era5_provider == "arco":
+        if not getattr(args, "write_cds_request", False):
             if era5_provider == "arco":
                 from woof.era5_arco import retrieve_era5_arco as retrieve
             else:
@@ -9118,7 +9393,8 @@ def _fetch_main(args) -> int:
                 "takes the whole-globe objects instead, and there --area "
                 "is optional request identity)")
         hours = container_forecast_hours(
-            source, args.hours, args.cadence, args.forecast_start_hour)
+            source, args.hours, args.cadence, args.forecast_start_hour,
+            cycle=args.cycle, transport=getattr(args, "transport", None))
         if fetch_routes.prepares_through_packaged_composition(source):
             # Plan review for the preparation handoff this fetch will
             # publish.  Asked here, before the transfer, because the
@@ -9216,9 +9492,14 @@ def _fetch_main(args) -> int:
                     if endpoint.idx_available]))
         if (not gfs_fullfile and gfs_named_mode is None and settled.known
                 and set(gfs_names(source, cycle, hours, whole=True).values())
-                <= set(settled.known)):
+                <= set(settled.known)
+                and (_load_fetch_manifest(args.out) or {}).get("mode") != GFS_RECORDS_MODE
+                and not any(entry.get("role") == f"{source}-records"
+                            for _path, entry in settled.known.values())):
             # Every hour is here as the whole object its host publishes,
             # downloaded by hand: it carries every record a crop would.
+            # (The archive route's record files carry the same names; taken
+            # for whole objects they stopped the second run of a past cycle.)
             gfs_fullfile = True
             print(f"fetch {source}: using the whole pgrb2.0p25 objects found "
                   "for every hour")
@@ -9304,29 +9585,33 @@ def _fetch_main(args) -> int:
                               source, cycle=cycle,
                               pinned=pinned_host(args.transport)))
                       + ")")
-                def transfer(window, force):
+                def transfer(window, force, *, cycle=cycle, out=args.out,
+                             host=pinned_host(args.transport), settled=settled):
                     return fetch_gfs_fullfile(
-                        cycle=cycle, hours=window, area=area, out=args.out,
+                        cycle=cycle, hours=window, area=area, out=out,
                         force=force, source=source,
                         engine=engine, engine_bin=engine_bin,
                         engine_selection=choice.selection,
                         cache_dir=args.cache_dir,
                         top_pressure_pa=args.p_top_pa,
                         all_levels=args.all_levels,
-                        transport=pinned_host(args.transport),
+                        transport=host,
                         file_workers=args.fetch_workers,
                         records=gfs_records,
-                        **({"settled": settled} if settled.known else {}))
+                        **({"settled": settled}
+                           if settled is not None and settled.known else {}))
             else:
-                def transfer(window, force):
+                def transfer(window, force, *, cycle=cycle, out=args.out,
+                             host=None, settled=settled):
                     return fetch_gfs(
-                        cycle=cycle, hours=window, area=area, out=args.out,
+                        cycle=cycle, hours=window, area=area, out=out,
                         force=force, source=source,
                         accept_inventory_change=args.accept_inventory_change,
                         top_pressure_pa=args.p_top_pa,
                         all_levels=args.all_levels,
                         file_workers=args.fetch_workers,
-                        **({"settled": settled} if settled.known else {}))
+                        **({"settled": settled}
+                           if settled is not None and settled.known else {}))
             manifest = _legacy_transfer(loop, transfer, hours,
                                         force=args.force_refetch)
     elif source == "hrrr":
@@ -9381,6 +9666,13 @@ def _fetch_main(args) -> int:
                   f"cycle is {cycle:%Y-%m-%dT%H}Z")
         else:
             cycle = parse_cycle(args.cycle, source)
+        if getattr(args, "analyzed_aerosol", False):
+            from woof.preparation_assets import analyzed_aerosol_note, analyzed_aerosol_refusal
+
+            lacking = analyzed_aerosol_refusal(source, cycle)
+            if lacking is not None:
+                raise ValueError(lacking)
+            print(f"fetch hrrr: {analyzed_aerosol_note(source)}")
         hours = hrrr_forecast_hours(args.hours, cycle, start_hour)
         from woof.fetch_examine import examine_hrrr
 
@@ -9482,11 +9774,15 @@ def _fetch_main(args) -> int:
             advise_pacing(transport)
             requested_transport = transport
 
-            def transfer(window, force, *, on_hour_ready=None):
+            def transfer(window, force, *, on_hour_ready=None, cycle=cycle,
+                         out=args.out, host=None, settled=settled):
                 # The host is decided per call: under the loop the
                 # window's final hour is the newest posted one.
-                host = requested_transport
-                if loop is not None and not whole:
+                if host is not None:
+                    pass
+                elif loop is None or whole:
+                    host = requested_transport
+                else:
                     host = (pinned_host(args.transport)
                             or _posted_hrrr_transport(loop, cycle, window))
                     # As posted, the transport above stays unresolved, so
@@ -9494,7 +9790,7 @@ def _fetch_main(args) -> int:
                     # is said here, before the first prefix it serves.
                     advise_pacing(host)
                 return fetch_hrrr(
-                    cycle=cycle, hours=window, area=area, out=args.out,
+                    cycle=cycle, hours=window, area=area, out=out,
                     force=force, transport=host,
                     engine=engine, engine_bin=engine_bin,
                     engine_selection=choice.selection, mode=mode,
@@ -9505,7 +9801,8 @@ def _fetch_main(args) -> int:
                     runtime_surface=getattr(args, "runtime_surface", None),
                     analyzed_aerosol=bool(getattr(args, "analyzed_aerosol", False)),
                     extras=_native_extras_argument(args),
-                    **({"settled": settled} if settled.examined else {}),
+                    **({"settled": settled}
+                       if settled is not None and settled.examined else {}),
                     **({} if on_hour_ready is None else {
                         "on_hour_ready": on_hour_ready}))
 
@@ -9581,7 +9878,7 @@ def _fetch_main(args) -> int:
         # named in comments.
         print(f"fetch {source}: next: author the front-door input "
               "manifest.  This half is bound:")
-        print(f"  woof fetch --source {source} "
+        print(f"  woof fetch --source {source_adapters.written_source_name(source)} "
               f"--author-front-door-manifest --out "
               f"{shlex.quote(str(args.out))}")
         print("  # and these two are yours to point at: --wps-namelist "
@@ -9642,7 +9939,7 @@ def _legacy_transfer(loop, transfer, hours, *, force: bool,
         fetch_legacy_as_posted, legacy_objects, marker_name)
 
     window = loop.window
-    if (incremental_transfer is not None
+    if (incremental_transfer is not None or loop.takes_earlier
             or fetch_endpoints.policy_uses_aws(window.source)):
         # Native hourly completions belong to an individually gated
         # prefix, even when a final-lead probe called the window whole.
@@ -9675,6 +9972,8 @@ def _legacy_transfer(loop, transfer, hours, *, force: bool,
         publish_verified(lead, legacy_objects(document, lead))
 
     def move(leads, fresh):
+        for lead in leads:
+            loop.bring_earlier(lead, transfer)
         if incremental_transfer is None:
             return transfer(leads, fresh)
         return incremental_transfer(leads, fresh, ready)
@@ -9724,14 +10023,15 @@ def _resolve_manifest_bridge(source: str) -> Path:
     names a file that is not there.
     """
 
-    from woof import bridges
+    from woof import bridges, native_package
 
     found = bridges.find_bridge(bridges.SOURCE_DECODERS[source])
     if found is None:
+        command = native_package.stage_command(bridges.SOURCE_DECODERS[source])
         raise ValueError(
             f"--author-front-door-manifest needs the built "
             f"{bridges.SOURCE_DECODERS[source]}, and none is resolvable on "
-            "this install -- run `woof fetch-bridges` (or pass --bridge "
+            f"this install -- run `{command}` (or pass --bridge "
             "PATH), then re-run this command; `woof doctor` prints the "
             "exact steps for this install")
     return found
@@ -9761,6 +10061,9 @@ FETCH_HINT_ROWS = key_rows(
     KeyRow("initial_member", ("string", "integer"), None,
            "EXPERIMENTAL: the ensemble member of initial_source's analysis (a blend row's inside source), "
            "for example m001 of rrfs-ens under refs-gfs; absent is the route's control"),
+    KeyRow("initial_lead_hours", "integer", None,
+           "EXPERIMENTAL: start from initial_source's run this many hours before the start, its forecast valid at the "
+           "start (an HRRR run 6 h older: 6); absent is the newest run's own start"),
     KeyRow("initial_inputs", "string", None,
            "EXPERIMENTAL: a gpuwm-initial-source-v1 inventory of local analysis files for initial_source "
            "(a hex-global export frame), used in place of fetching the analysis; relative to the config"),
@@ -9821,6 +10124,11 @@ FETCH_HINT_ROWS = key_rows(
            "how far past its scheduled time a lead may be before the run "
            "stops with exit 75; absent takes the source table's posting "
            "late_after_minutes"),
+    KeyRow("when_late", "string", "stop",
+           "what a lead later than its budget does: 'stop' ends the run with "
+           "exit 75 and the same command goes on from there; "
+           "'previous-cycle' takes that hour from the newest earlier cycle "
+           "that holds it, and the run finishes"),
     KeyRow("wait_for_cycle", "boolean", False,
            "wait for a cycle whose first hours are due more than 24 h from "
            "now (`woof fetch --wait-for-cycle`); false refuses such a "
@@ -9982,6 +10290,19 @@ def validate_fetch_hints(table: dict, *, source: str) -> None:
             declared_runtime_surface_fields(table["runtime_surface"], adapter)
         except ValueError as error:
             raise ValueError(f"{prefix}: {error}") from None
+    when_late = table.get("when_late")
+    if when_late is not None:
+        from woof import earlier_cycle
+
+        if when_late not in earlier_cycle.WHEN_LATE:
+            raise ValueError(
+                f"when_late = {when_late!r} in {prefix} must be one of "
+                f"{list(earlier_cycle.WHEN_LATE)}")
+        if (when_late == earlier_cycle.PREVIOUS_CYCLE
+                and table.get("as_posted") is False):
+            raise ValueError(
+                f"when_late in {prefix} says what an as-posted fetch does "
+                "with a late lead, and as_posted = false waits for nothing")
     late = table.get("late_after_minutes")
     if late is not None and not (math.isfinite(float(late)) and float(late) > 0):
         # A zero budget fails every lead a second late (DESIGN A136 2.1).
@@ -10036,14 +10357,15 @@ def validate_fetch_hints(table: dict, *, source: str) -> None:
             raise ValueError(f"{sorted(era5_keys)} apply to ERA5 only")
         if name == "era5":
             from woof.era5_member import validate_selection
+            era5_step = default_fetch_cadence(name, table.get("hours"), product=table.get("era5_product"))
             validate_selection(
                 product_type=FETCH_HINT_ROWS["era5_product"].get(table, where=prefix),
                 member=table.get("member"),
                 provider=FETCH_HINT_ROWS["era5_provider"].get(table, where=prefix),
-                cadence=6 if cadence is None else cadence, cycle=cycle)
-            if table.get("era5_product") == "ensemble_members" and table.get("retrieve") is not True:
-                raise ValueError("ERA5 EDA requires retrieve = true (--retrieve) so native member "
-                                 "verification checks the selected payload before publication.")
+                cadence=era5_step if cadence is None else cadence, cycle=cycle)
+            # No retrieve = true for EDA members any more: since 2fb0658f3f every ERA5
+            # fetch downloads, and a CDS member is checked natively as it lands
+            # (era5_acquisition.retrieve_era5, check_member), at both doors.
         elif name in fetch_routes.route_ids():
             fetch_routes.resolve_member(fetch_routes.route_for(name), table.get("member"))
         elif "member" in table:
@@ -10125,7 +10447,7 @@ def validate_fetch_hints(table: dict, *, source: str) -> None:
             else:
                 raise errors[-1]
         elif name == "era5":
-            step = 6 if cadence is None else cadence
+            step = era5_step if cadence is None else cadence
             if hours is not None:
                 _era5_times(cycle or datetime(2000, 1, 1), hours, step)
         elif native_cf_fetch_contract(name) is not None and not local_source:
@@ -10133,7 +10455,9 @@ def validate_fetch_hints(table: dict, *, source: str) -> None:
             if hours is not None:
                 validate_window(name, cycle or datetime(2000, 1, 1), hours, cadence)
         elif name in GFS_CONTAINER_SOURCES:
-            step = container_default_cadence(name) if cadence is None else cadence
+            step = (container_default_cadence(name, hours, start, cycle=raw_cycle,
+                                              transport=table.get("transport"))
+                    if cadence is None else cadence)
             if name == "gdas":
                 gdas_forecast_hours(step if hours is None else hours, step, start)
             else:
@@ -10197,6 +10521,8 @@ def source_argument(value: str) -> str:
     import argparse as _argparse
 
     name = str(value).strip().lower().replace("_", "-")
+    if source_adapters.is_publication_name(name):
+        return name  # the cycle decides which files it means (fetch_main)
     try:
         source_id = source_adapters.get_source_adapter(name).source_id
     except ValueError:
@@ -10249,11 +10575,13 @@ def register_cli(subparsers) -> None:
              "conditions, donor) with no GPU, so it can run outside a card lease; the same "
              "command with a card then generates from it. Implied when CUDA devices are hidden")
     parser.add_argument("--retrieve", action="store_true",
-        help="ERA5: download and validate with the selected provider (default CDS); otherwise write a CDS retrieval template")
+        help="ERA5: download and validate, which is what every ERA5 fetch does now, with or without this option")
+    parser.add_argument("--write-cds-request", action="store_true",
+        help="ERA5: write the Copernicus request and a script that retrieves it by hand, and download nothing")
     parser.add_argument("--era5-provider", choices=("cds", "arco"), default=None,
-        help="ERA5 provider: cds uses Copernicus credentials; arco downloads Google's public hourly ERA5 Zarr archive without a key")
+        help="ERA5 provider: arco (the default) downloads Google's public hourly ERA5 Zarr archive without a key; cds uses Copernicus credentials, and is the default only where a key is present and the public archive does not hold the window yet")
     parser.add_argument("--era5-product", choices=("reanalysis", "ensemble_members"), default=None,
-        help="ERA5 product: reanalysis (default), or ten-member EDA with explicit --member 0..9 --retrieve, on a cadence that is a whole multiple of its three-hourly clock")
+        help="ERA5 product: reanalysis (default), or ten-member EDA with explicit --member 0..9, on a cadence that is a whole multiple of its three-hourly clock")
     parser.add_argument(
         "--source", default=None, type=source_argument, metavar="MODEL",
         help="public data source: "
@@ -10330,14 +10658,16 @@ def register_cli(subparsers) -> None:
         "--cadence", type=int, default=None, metavar="HOURS",
         help="forecast-hour cadence: gfs any positive whole-hour spacing whose "
              f"requested leads are published (default "
-             f"{container_default_cadence('gfs')}); gdas any "
+             f"{container_default_cadence('gfs')} to f{GFS_HOURLY_MAX_FORECAST_HOUR:03d}, "
+             f"{container_default_cadence('gfs', GFS_HOURLY_MAX_FORECAST_HOUR + 1)} past it); gdas any "
              "whole number of hours that divides --hours, on its hourly "
              f"f{GDAS_PUBLISHED_HOURS[0]:03d}..f{GDAS_MAX_FORECAST_HOUR:03d} "
              f"ladder (default {container_default_cadence('gdas')}; --hours 0 "
              "is a single lead, which a "
              "cadence has nothing to space); era5 any positive whole number of "
-             "hours that divides --hours (default 6; the EDA product "
-             "publishes 3-hourly, so it takes multiples of 3); hrrr is "
+             f"hours that divides --hours (default {default_fetch_cadence('era5')}; the EDA product "
+             "publishes 3-hourly, so it takes multiples of 3, default "
+             f"{default_fetch_cadence('era5', product='ensemble_members')}); hrrr is "
              "hourly.  On a table route any whole number of hours at "
              "which the cycle's ladder publishes every lead of the window "
              "and the preparation takes the series, default the row's own "
@@ -10402,6 +10732,13 @@ def register_cli(subparsers) -> None:
         help="how far past its scheduled time a lead may be before the "
              "fetch stops with exit 75 (default: the source table's "
              "posting late_after_minutes)")
+    parser.add_argument(
+        "--when-late", choices=("stop", "previous-cycle"), default=None,
+        help="what a lead later than its budget does: 'stop' (the default) "
+             "ends the fetch with exit 75; 'previous-cycle' takes that hour "
+             "from the newest earlier cycle that holds the same valid time "
+             "and goes on.  The start is never taken from another cycle; "
+             "posting/earlier-cycle.json names every hour that was")
     parser.add_argument(
         "--wait-timeout-minutes", type=float, default=None, metavar="MIN",
         help="a cap on the whole window, for every source: exit 75 if the "
@@ -10486,9 +10823,11 @@ def register_cli(subparsers) -> None:
              "(an object whose host keeps no index moves whole); omitted "
              "or 'auto', the NOMADS grib-filter crop remains the default "
              "(the archive's records for a cycle the crop host no longer "
-             "keeps, and under the hosted AWS policy).  The other "
-             "forecast sources take whole objects, and "
-             "'auto' there is that same full-file default")
+             "keeps, and under the hosted AWS policy).  A table route "
+             "whose rows declare a record index (RRFS, HRRR native and "
+             "pressure, RAP 13 km, GEFS, the ECMWF open-data routes, AIFS, "
+             "GFS pressure) takes only the records its mapping binds; the "
+             "others take whole objects; 'auto' is that route's default")
     parser.add_argument(
         "--cache-dir", type=Path, default=None, metavar="DIR",
         help="--engine rust only (hrrr, gfs/gdas --mode full-file): "
@@ -10549,7 +10888,7 @@ def register_cli(subparsers) -> None:
         "--bridge", type=Path, default=None, metavar="EXE",
         help="built gfs_grib2_bridge executable; omit it and the same "
              "resolver `woof go` uses finds the one this install has "
-             "(checkout build, libexec, then ~/.woof/bridges -- see "
+             "(checkout build, recast-woof-rda, then ~/.woof/bridges -- see "
              "woof doctor)")
     front.add_argument(
         "--wps-namelist", type=Path, default=None, metavar="WPS",

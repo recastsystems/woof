@@ -20,7 +20,9 @@ Param| Type |Level1|Level2| Name     | Units   | Description                    
  172 |  1   |      |      | LANDSEA  | 0/1 Flag| Land/Sea flag                            |  2  |  0  |  0  |  1  |
  141 |  1   |   0  |      | SNOW_EC  | m       |                                          |  0  |  1  | 254 |  1  |
      |  1   |   0  |      | SNOW     | kg m-2  | Water equivalent of accumulated snow     |     |     |     |     |
+  33 |  1   |   0  |      | SNOW_DEN | kg m-3  | Snow density                             |  0  |  1  | 61  |  1  |
   65 |  1   |   0  |      | SNOW     | kg m-2  | Snow water equivalent (GFS WEASD donor)  |  0  |  1  | 13  |  1  |
+  66 |  1   |   0  |      | SNOD     | m       | Snow depth, as published (GFS donor)     |  0  |  1  | 11  |  1  |
   31 |  1   |   0  |      | SEAICE   | fraction| Sea-ice area fraction                    | 10  |  2  |  0  |  1  |
  139 | 112  |   0  |   1  | ST000007 | K       | T of 0-7 cm ground layer                 |  2  |  3  | 18  | 151 |
  170 | 112  |   1  |   2  | ST007028 | K       | T of 7-28 cm ground layer                |  2  |  3  | 18  | 151 |
@@ -38,6 +40,15 @@ Param| Type |Level1|Level2| Name     | Units   | Description                    
   40 | 112  |   *  |      | SM007028 | fraction| Soil moisture 7-28 cm (2024: swvl2)      | 192 | 128 |  40 | 106 |
   41 | 112  |   *  |      | SM028100 | fraction| Soil moisture 28-100 cm (2024: swvl3)    | 192 | 128 |  41 | 106 |
   42 | 112  |   *  |      | SM100289 | fraction| Soil moisture 100-289 cm (2024: swvl4)   | 192 | 128 |  42 | 106 |
+ 136 |  1   |   0  |      | TCW      | kg m-2  | Total column water, vapour and cloud     |  0  |  1  |  51 |  1  |
+ 137 |  1   |   0  |      | TCWV     | kg m-2  | Total column water vapour                |  0  |  1  |  64 |  1  |
+  78 |  1   |   0  |      | TCLW     | kg m-2  | Total column cloud liquid water          |  0  |  1  |  69 |  1  |
+  79 |  1   |   0  |      | TCIW     | kg m-2  | Total column cloud ice                   |  0  |  1  |  70 |  1  |
+ 228 |  1   |   0  |      | TCRW     | kg m-2  | Total column rain water                  |  0  |  1  |  45 |  1  |
+ 164 |  1   |   0  |      | TCC      | fraction| Total cloud cover                        |  0  |  6  | 192 |  1  |
+ 186 |  1   |   0  |      | LCC      | fraction| Low cloud cover                          |  0  |  6  | 193 |  1  |
+ 187 |  1   |   0  |      | MCC      | fraction| Middle cloud cover                       |  0  |  6  | 194 |  1  |
+ 188 |  1   |   0  |      | HCC      | fraction| High cloud cover                         |  0  |  6  | 195 |  1  |
 -----+------+------+------+----------+---------+------------------------------------------+-----------------------+
 #  RW-WPS authored authority for ECMWF open-data GRIB2 (IFS oper and AIFS
 #  single, 0.25-degree lat-lon).  Authored from real 2026-08-16/17 00Z bytes
@@ -73,6 +84,9 @@ Param| Type |Level1|Level2| Name     | Units   | Description                    
 # Snow donor: ECMWF open data published no sd before the 2025-11-20 12Z run, and AIFS
 # publishes none; those rows add the same cycle's GFS WEASD (0-1-13, surface, kg m-2)
 # as a snow_donor input, decoded here straight to SNOW on its own GFS grid (the init
-# reads SNOW unmasked, record by record). Not doubled: the ncep-gfs doubling is a
-# map-source rule of GFS files, and the GRIB2 unit is already kg m-2. A file never
-# carries both: the IFS rows stop taking the donor when their own sd begins.
+# reads SNOW unmasked, record by record). Its depth (SNOD, 0-1-11) comes with it. The ncep-gfs
+# doubling is a map-source rule of GFS files, so this SNOW is as published; the start doubles it
+# (snow_depth). A file never carries both: the IFS rows stop taking the donor when their own sd begins.
+# Cloud: the column's amount (tcw less tcwv; tclw and tciw apart, with the rain, tcrw, from the 2026-10-20 12Z run) and the cover (tcc from
+# 2025-11-20 12Z; lcc, mcc, hcc from 2026-10-20 12Z). ECMWF open data has no cloud by level; column_cloud places it.
+# Snow depth: the start takes sd over the published density (rsn, 0-1-61), snow_depth.

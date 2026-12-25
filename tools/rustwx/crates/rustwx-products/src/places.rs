@@ -6,6 +6,8 @@ use rustwx_render::{
 };
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod world;
+
 const KM_PER_DEG_LAT: f64 = 111.32;
 pub const DEFAULT_PLACE_HALF_HEIGHT_DEG: f64 = 1.9;
 pub const AUX_PLACE_HALF_HEIGHT_DEG: f64 = 1.05;
@@ -285,7 +287,34 @@ impl PlaceLabelOverlay {
         let Some(plan) = self.label_plan_for_domain(domain) else {
             return Vec::new();
         };
-        select_places_for_label_plan(domain, plan, self)
+        let world = self.world_candidates(domain);
+        if world.is_empty() {
+            return select_places_for_label_plan(domain, plan, self);
+        }
+        let (west, east, south, north) = domain.bounds;
+        let narrow = (0.5 * (south + north)).to_radians().cos().abs();
+        let stood = world
+            .into_iter()
+            .map(|place| {
+                let stand = world::Stand::in_box(
+                    place.lon * narrow, place.lat, west * narrow, east * narrow, south, north);
+                (place, stand)
+            })
+            .collect();
+        world::select(stood, plan.max_count, plan.min_center_spacing_km)
+    }
+
+    /// The places a model's own frame may name when it reaches outside the US ([`world`]); empty for a named US
+    /// domain, for a frame inside the US and for a caller that lists its own places.
+    fn world_candidates(&self, domain: &DomainSpec) -> Vec<world::Candidate> {
+        if self.frame_plan.is_none()
+            || self.density == PlaceLabelDensityTier::None
+            || !self.included_place_slugs.is_empty()
+            || place_label_plan_for_domain(domain).is_some()
+        {
+            return Vec::new();
+        }
+        world::candidates(domain.bounds, &self.filtered_catalog())
     }
 
     /// The named domain's plan, or the frame plan for any other domain.
@@ -628,27 +657,30 @@ pub fn apply_place_label_overlay(
     grid_lon_deg: &[f32],
     projection: Option<&GridProjection>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    add_place_labels(request, overlay, domain, grid_lat_deg, grid_lon_deg, projection).map(|_| ())
+}
+
+/// [`apply_place_label_overlay`], with the places it named, in the order their labels were added.
+pub(crate) fn add_place_labels(
+    request: &mut MapRenderRequest,
+    overlay: &PlaceLabelOverlay,
+    domain: &DomainSpec,
+    grid_lat_deg: &[f32],
+    grid_lon_deg: &[f32],
+    projection: Option<&GridProjection>,
+) -> Result<Vec<SelectedPlace>, Box<dyn std::error::Error>> {
     // A Cartesian model plane has no places: its "degrees" are kilometres,
     // and a city projected onto it would be a made-up place on the map.
     let plane = rustwx_core::is_cartesian_projection(projection)
         || request.resolved_projection.is_some_and(|resolved| resolved.is_cartesian());
-    if plane || request.projected_domain.is_none() {
-        return Ok(());
-    }
-
-    let Some(plan) = overlay.label_plan_for_domain(domain) else {
-        return Ok(());
+    let Some(extent) = request.projected_domain.as_ref().map(|drawn| drawn.extent.clone()).filter(|_| !plane) else {
+        return Ok(Vec::new());
     };
 
-    let selected = select_places_for_label_plan(domain, plan, overlay);
-    if selected.is_empty() {
-        return Ok(());
-    }
+    let Some(plan) = overlay.label_plan_for_domain(domain) else {
+        return Ok(Vec::new());
+    };
 
-    let geographic_points = selected
-        .iter()
-        .map(|place| (place.center_lat, place.center_lon))
-        .collect::<Vec<_>>();
     // The labels go in the frame the fill was drawn in.  A regular lat-lon
     // grid (MAP_PROJ 6, e.g. a hex export window) is drawn in a regional
     // presentation projection (Lambert, metres) while its native projection
@@ -657,15 +689,38 @@ pub fn apply_place_label_overlay(
     // labels piled at one point (hex-regional box G sheet, 2026-10-23: six
     // cities stacked in central Kansas).  The panel's published transform is
     // the exact frame, so it wins whenever the caller set it.
-    let projected = match request.resolved_projection {
-        Some(resolved) => geographic_points
-            .iter()
-            .map(|&(lat, lon)| resolved.project(lat, lon))
-            .collect::<Vec<_>>(),
-        None => {
-            project_geographic_points(&geographic_points, grid_lat_deg, grid_lon_deg, projection)?
+    let resolved = request.resolved_projection;
+    let project = |points: &[(f64, f64)]| -> Result<Vec<(f64, f64)>, Box<dyn std::error::Error>> {
+        match resolved {
+            Some(resolved) => Ok(points.iter().map(|&(lat, lon)| resolved.project(lat, lon)).collect()),
+            None => project_geographic_points(points, grid_lat_deg, grid_lon_deg, projection),
         }
     };
+
+    let world = overlay.world_candidates(domain);
+    let selected = if world.is_empty() {
+        select_places_for_label_plan(domain, plan, overlay)
+    } else {
+        // Judged in the frame as drawn: the corners of the frame's lat-lon box lie outside a curved grid, and a city
+        // there would take a name's place and never be seen.
+        let points = world.iter().map(|place| (place.lat, place.lon)).collect::<Vec<_>>();
+        let stood = world
+            .into_iter()
+            .zip(project(&points)?)
+            .map(|(place, (x, y))| {
+                (place, world::Stand::in_box(x, y, extent.x_min, extent.x_max, extent.y_min, extent.y_max))
+            })
+            .collect();
+        world::select(stood, plan.max_count, plan.min_center_spacing_km)
+    };
+    if selected.is_empty() {
+        return Ok(Vec::new());
+    }
+    let geographic_points = selected
+        .iter()
+        .map(|place| (place.center_lat, place.center_lon))
+        .collect::<Vec<_>>();
+    let projected = project(&geographic_points)?;
     let center_lon = (domain.bounds.0 + domain.bounds.1) * 0.5;
     let center_lat = (domain.bounds.2 + domain.bounds.3) * 0.5;
 
@@ -673,7 +728,7 @@ pub fn apply_place_label_overlay(
         .projected_place_labels
         .extend(
             selected
-                .into_iter()
+                .iter()
                 .zip(projected.into_iter())
                 .map(|(place, (x, y))| {
                     let is_anchor = plan
@@ -698,7 +753,7 @@ pub fn apply_place_label_overlay(
                 }),
         );
 
-    Ok(())
+    Ok(selected)
 }
 
 pub fn default_place_label_overlay_for_domain(
@@ -967,6 +1022,13 @@ fn tuned_place_label_plan(
 }
 
 fn place_catalog_tier_for_slug(slug: &str) -> PlaceCatalogTier {
+    if let Some(size) = world::size_class(slug) {
+        return match size {
+            2 => PlaceCatalogTier::Major,
+            1 => PlaceCatalogTier::Aux,
+            _ => PlaceCatalogTier::Micro,
+        };
+    }
     if MAJOR_US_CITY_PRESETS
         .iter()
         .any(|preset| preset.slug == slug)

@@ -257,7 +257,7 @@ def _fp32_geopotential_split(base, coord, dry_mass, alpha, hypsometric_opt=1, *,
 
 def _thermo(t, p, q, operation, minimum_qv=0.0):
     cp = _cp()
-    if operation in (0, 1, 5):
+    if operation in (0, 1, 5, 6):
         t, p = _arrays(t, p)
         q = t
     else:
@@ -310,7 +310,9 @@ def _mixing_ratio_to_relative_humidity(temperature, pressure, mixing_ratio, *,
 
 
 def _surface_relative_humidity(dewpoint, temperature):
-    return _thermo(dewpoint, temperature, 0.0, 5)[0]
+    from woof.wrf_exact import ENABLED as wrf_exact
+
+    return _thermo(dewpoint, temperature, 0.0, 5 if wrf_exact else 6)[0]
 
 
 def surface_pressure_from_surface(psfc_in, source_orography, terrain, surface_temperature, surface_qv):

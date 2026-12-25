@@ -422,6 +422,27 @@ def call_alpha_fd(call) -> float:
     return float(options.get("config_ugwp_alpha_fd", ALPHA_FD_DEFAULT))
 
 
+#: UG1 (correct mode): the seconds in the divisor of the small-scale drag are the 20 s the drag was tuned at (HRRR,
+#: ``deltim`` of bl_ugwp.F:673-675 at its own step), at every time step.  A 20 s step gives the pin's words.
+#: THE BREAKAGE THIS REPAIRS: the divisor holds the model step, so on a calm night the wind over hills loses 37 % more
+#: speed at a 12 s step than at 20 s (7 % more at 18 s, 14 % less at 25 s; 35,874 columns).
+SMALL_SCALE_SECONDS = "UG1"
+_UG1 = (("tauwavex0=vtemp2*u[1]/(1.0f+vtemp2*dt);", "tauwavex0=vtemp2*u[1]/(1.0f+vtemp2*20.0f);", 1),
+        ("tauwavey0=vtemp2*v[1]/(1.0f+vtemp2*dt);", "tauwavey0=vtemp2*v[1]/(1.0f+vtemp2*20.0f);", 1))
+CORRECTIONS = {SMALL_SCALE_SECONDS: _UG1}
+
+
+def _corrected(source: str, corrections=()) -> str:
+    from .driver_v842 import correct_source
+    return correct_source(source, CORRECTIONS, corrections, "ugwp_oro_v842")
+
+
+def call_corrections(call) -> tuple[str, ...]:
+    """The repairs of this scheme one call runs with (none in exact mode)."""
+    from .driver_v842 import slot_corrections
+    return slot_corrections(call, CORRECTIONS)
+
+
 def _fast_math_source() -> str:
     """Pure-FP32 hardware CUDA math for UGWP orographic drag under GPUWM_FWD_SPEED=1 (0 .f64 ops)."""
     return r"""
@@ -434,9 +455,14 @@ __device__ __forceinline__ float gfk_pow(float x, float y) {
 """
 
 
-def fast_cuda_source(levels: int, alpha_fd: float = ALPHA_FD_DEFAULT) -> str:
+#: The compile options and program name of :func:`fast_cuda_source`; the prebuilt packs hold the image under the same ones.
+FAST_COMPILE_OPTIONS = ("--std=c++17", "--fmad=true", "--ftz=true", "--prec-div=false", "--prec-sqrt=false")
+FAST_PROGRAM_NAME = "ugwp_oro_fast_v842.cu"
+
+
+def fast_cuda_source(levels: int, alpha_fd: float = ALPHA_FD_DEFAULT, corrections=()) -> str:
     """Pure-FP32 UGWP source with hardware math and atan2f (GPUWM_FWD_SPEED=1 only)."""
-    body = CUDA_SOURCE
+    body = _corrected(CUDA_SOURCE, corrections)
     body = body.replace(
         "const float wdir=__double2float_rn(atan2((double)ubar,(double)vbar))+pi_c;",
         "const float wdir=atan2f(ubar,vbar)+pi_c;",
@@ -517,17 +543,17 @@ def fast_cuda_source(levels: int, alpha_fd: float = ALPHA_FD_DEFAULT) -> str:
 
 
 @lru_cache(maxsize=None)
-def _module_cached(device: int, levels: int, alpha_fd: float = ALPHA_FD_DEFAULT, fast_speed: bool = False):
+def _module_cached(device: int, levels: int, alpha_fd: float = ALPHA_FD_DEFAULT, fast_speed: bool = False,
+                   corrections: tuple[str, ...] = ()):
     """MPAS bl_ugwp.F:15-1059 compilation preserving native gradual underflow when OFF."""
     import cupy as cp
     from woof import nvrtc_ptx_cache as compiler
     if fast_speed:
-        source = fast_cuda_source(levels, alpha_fd)
-        opts = ("--std=c++17", "--fmad=true", "--ftz=true", "--prec-div=false", "--prec-sqrt=false")
-        name = "ugwp_oro_fast_v842.cu"
+        source = fast_cuda_source(levels, alpha_fd, corrections)
+        opts, name = FAST_COMPILE_OPTIONS, FAST_PROGRAM_NAME
     else:
         source = (_shared_math_source() + f"\n#define UGWP_LEVELS {levels}\n"
-                  + f"#define UGWP_ALPHA_FD {alpha_fd_literal(alpha_fd)}\n" + CUDA_SOURCE)
+                  + f"#define UGWP_ALPHA_FD {alpha_fd_literal(alpha_fd)}\n" + _corrected(CUDA_SOURCE, corrections))
         opts = _hex_numerics.options(COMPILE_OPTIONS)
         name = "ugwp_oro_v842.cu"
     with cp.cuda.Device(device):
@@ -537,9 +563,9 @@ def _module_cached(device: int, levels: int, alpha_fd: float = ALPHA_FD_DEFAULT,
     return module
 
 
-def _module(device: int, levels: int, alpha_fd: float = ALPHA_FD_DEFAULT):
+def _module(device: int, levels: int, alpha_fd: float = ALPHA_FD_DEFAULT, corrections: tuple[str, ...] = ()):
     from ..turbo_controls import fwd_speed_enabled as _fwd_ugwp
-    return _module_cached(device, levels, alpha_fd, bool(_fwd_ugwp()))
+    return _module_cached(device, levels, alpha_fd, bool(_fwd_ugwp()), tuple(corrections))
 
 
 def _resident(name, value, shape, dtype):
@@ -569,7 +595,7 @@ def _on_stream(function):
 @_on_stream
 def bl_ugwp_run(columns: Mapping[str, object], *, g, cp, rd, rv, fv, pi, deltim,
                 ugwp_diags: bool = False, alpha_fd: float = ALPHA_FD_DEFAULT,
-                stream=None) -> dict[str, object]:
+                corrections: tuple[str, ...] = (), stream=None) -> dict[str, object]:
     """MPAS bl_ugwp.F:15-1059; module_bl_ugwp_gwdo.F:325-357,385-429.
 
     Returns candidate outputs without mutating PBL tendencies. Optional
@@ -591,7 +617,7 @@ def bl_ugwp_run(columns: Mapping[str, object], *, g, cp, rd, rv, fv, pi, deltim,
     out = cupy.empty((12,nz,nc), dtype=cupy.float32)
     sout = cupy.empty((10,nc), dtype=cupy.float32)
     status = cupy.zeros((1,), dtype=cupy.int32)
-    module = _module(cupy.cuda.runtime.getDevice(), nz, float(alpha_fd))
+    module = _module(cupy.cuda.runtime.getDevice(), nz, float(alpha_fd), tuple(corrections))
     kernel = module.get_function("ugwp_oro_run")
     kernel(((nc+63)//64,), (64,),
            (layers, columns["prsi"], surface, columns["kpbl"], out, sout, status,
@@ -664,14 +690,15 @@ def gwdo_to_MPAS(fields: Mapping[str, object], outputs: Mapping[str, object], *,
 
 @_on_stream
 def driver_gwdo(fields: Mapping[str, object], *, len_disp, g, cp, rd, rv, fv, pi,
-                deltim, ugwp_diags=False, alpha_fd=ALPHA_FD_DEFAULT, stream=None):
+                deltim, ugwp_diags=False, alpha_fd=ALPHA_FD_DEFAULT, corrections=(), stream=None):
     """MPAS mpas_atmphys_driver_gwdo.F:753-822,829: orographic driver slice.
 
     p15 composes its nonstationary call after this operator when enabled.
     """
     columns = gwdo_from_MPAS(fields,len_disp=len_disp,stream=stream)
     outputs = bl_ugwp_run(columns,g=g,cp=cp,rd=rd,rv=rv,fv=fv,pi=pi,
-                          deltim=deltim,ugwp_diags=ugwp_diags,alpha_fd=alpha_fd,stream=stream)
+                          deltim=deltim,ugwp_diags=ugwp_diags,alpha_fd=alpha_fd,
+                          corrections=corrections,stream=stream)
     return gwdo_to_MPAS(fields,outputs,stream=stream)
 
 
@@ -719,6 +746,7 @@ def register_backend(registry, *, get_fields, get_constants, commit_outputs,
         columns = gwdo_from_MPAS(fields, len_disp=constants.pop("len_disp"), stream=stream)
         outputs = bl_ugwp_run(columns, **constants, deltim=call.dt,
                              ugwp_diags=bool(call.options["config_ugwp_diags"]), alpha_fd=call_alpha_fd(call),
+                             corrections=call_corrections(call),
                              stream=stream)
         if ngw:
             outputs = nonstationary(call, fields, outputs)
@@ -814,7 +842,8 @@ def run_slot(call):
     for name, target in zip(("sina", "cosa", "dxmeter"), packet["orientation"]):
         target[...] = columns[name]
     outputs = bl_ugwp_run(columns, **constants, deltim=call.dt,
-                         ugwp_diags=bool(call.options["config_ugwp_diags"]), alpha_fd=call_alpha_fd(call))
+                         ugwp_diags=bool(call.options["config_ugwp_diags"]), alpha_fd=call_alpha_fd(call),
+                         corrections=call_corrections(call))
     if ngw:
         outputs = nonstationary(call, fields, outputs)
     outputs = gwdo_to_MPAS(fields, outputs)

@@ -64,13 +64,14 @@ def initialize(state, cfg):
     for name, shape in scratch_shapes(cfg).items():
         state.scratch(shape, name, dtype=np.int32 if name == "clwrf_nsteps" else np.float32)
 
-def launch(inputs, output, counter, *, dt, xtime, seconds, interval):
+def launch(inputs, output, counter, *, dt, xtime, seconds, interval, marks=-1):
     """One lane per horizontal point, including a native INTEGER counter."""
     from woof.core.kernels import get_kernel
     count = counter.size
     get_kernel("clwrf", "clwrf_output_calc")(((count + 255) // 256,), (256,),
         (*(inputs[name] for name in INPUTS), *(output[name] for name in HISTORY), counter,
-         np.int32(count), np.float32(dt), np.float32(xtime), np.float32(seconds), np.int32(interval)))
+         np.int32(count), np.float32(dt), np.float32(xtime), np.float32(seconds), np.int32(interval),
+         np.int32(marks)))
 
 def update(state, cfg, *, curr_secs2=None):
     if not enabled(cfg):
@@ -84,8 +85,15 @@ def update(state, cfg, *, curr_secs2=None):
     for name in ("raincv", "rainncv"):
         if inputs[name] is None:
             inputs[name] = zero
+    from woof.core.domain_step import domain_elapsed
+    from woof.core.output_diagnostics import domain_marks, interval_marks
+    # WRF's curr_secs2: this domain's own seconds, a late nest's included.
+    seconds = domain_elapsed(state) if curr_secs2 is None else curr_secs2
+    def marks(minutes):
+        return (domain_marks(state, cfg, minutes) if curr_secs2 is None
+                else interval_marks(cfg, seconds, minutes))
     launch(inputs, {name: state.existing_scratch(name) for name in HISTORY},
            state.existing_scratch("clwrf_nsteps"), dt=cfg.dt,
            xtime=state.elapsed_seconds / 60.,
-           seconds=state.elapsed_seconds if curr_secs2 is None else curr_secs2,
-           interval=cfg.auxhist3_interval)
+           seconds=seconds, interval=cfg.auxhist3_interval,
+           marks=marks(cfg.auxhist3_interval))

@@ -31,7 +31,7 @@ MINNEAPOLIS = "46.25,-93.65"
 #: Inside ICON-EU and ICON-D2.
 EUROPE = "50.0,10.0"
 # The REFS member rows of NOAA's other maps plan at a region inside their own map (the regions measured there).
-OWN_MAP = {"rrfs-ens-ak": ("61.2,-149.9", "220"), "rrfs-ens-hi": ("21.05,-157.55", "90"),
+OWN_MAP = {"rrfs-ens-ak": ("61.2,-149.9", "220"), "hrrr-ak": ("61.2,-149.9", "220"), "rrfs-ens-hi": ("21.05,-157.55", "90"),
            "rrfs-ens-pr": ("18.3,-66.5", "180")}
 TABLE = load_table()
 ROWS = {row["id"]: row for row in TABLE["sources"]}
@@ -70,9 +70,14 @@ def _assert_series_moist(summary, what):
                           f"which writes {sorted(held)}, under use_spechumd {switch}: its qv would be 0")
 
 
+#: A retired model is planned at a cycle it has (the NAM ended on 3 Nov 2026).
+OWN_CYCLE = {"nam": "2026-04-01T12"}
+
+
 def _plan(tmp_path, *words):
+    cycle = next((OWN_CYCLE[word] for word in words if word in OWN_CYCLE), CYCLE)
     return door.plan(build_parser().parse_args(
-        ["regional", "--cycle", CYCLE, "--hours", "3", "--work-dir", str(tmp_path / "run"), *words]))
+        ["regional", "--cycle", cycle, "--hours", "3", "--work-dir", str(tmp_path / "run"), *words]))
 
 
 def _plans(tmp_path):
@@ -125,19 +130,20 @@ def test_every_series_of_every_pairing_reads_a_moisture_field_its_road_writes(tm
 
 
 def test_the_rrfs_doors_gfs_boundaries_take_gfss_table_road_at_the_plans_hourly_step(tmp_path):
-    value = _plan(tmp_path, "--point", MINNEAPOLIS, "--source", "rrfs")
+    value = _plan(tmp_path, "--point", MINNEAPOLIS, "--source", "rrfs", "--boundary-source", "gfs")
     start, boundary = door._met_series(value)
     assert boundary["source"] == {**boundary["source"], "id": "gfs", "intermediate_row": None}
     assert boundary["source"]["first_guess"]["use_spechumd"] == "no" and "RH" in _vtable_humidity(ROWS["gfs"])
     assert value["boundary_interval_hours"] == 1 and boundary["boundary_series"]
     # Asking for composition keeps the mapped road, with that road's own first guess.
-    asked = _plan(tmp_path, "--point", MINNEAPOLIS, "--source", "rrfs", "--source-parameters", "storm=none")
+    asked = _plan(tmp_path, "--point", MINNEAPOLIS, "--source", "rrfs", "--boundary-source", "gfs",
+                  "--source-parameters", "storm=none")
     assert asked["boundary_source"]["intermediate_row"] == "gfs"
     assert asked["boundary_source"]["first_guess"] == ROWS["gfs"]["intermediate"]["first_guess"]
 
 
 def test_a_split_boundary_series_takes_no_cold_land_donor_on_any_hour(tmp_path, monkeypatch):
-    value = _plan(tmp_path, "--point", MINNEAPOLIS, "--source", "rrfs")
+    value = _plan(tmp_path, "--point", MINNEAPOLIS, "--source", "rrfs", "--boundary-source", "gfs")
     _, boundary = door._met_series(value)
     seen = []
 

@@ -25,10 +25,11 @@ updated_utc, eta_s, state, reason, log -- so the WOOF-ArWen Desktop global tab
 and WOOF's global module read either one by switching the schema id they pin;
 the hex schema adds ``events`` (the events.jsonl path) and ``row``.
 
-THE STATES.  ``running``, ``done``, ``failed`` and ``refused``.  ``refused``
-is apart from ``failed`` on purpose: a refusal is this package declining to
-do something and naming why, and a workspace shows it as an answer, not as a
-crash.
+THE STATES.  ``running``, ``done``, ``failed``, ``refused`` and ``stopped``.
+``refused`` is apart from ``failed`` on purpose: a refusal is this package
+declining to do something and naming why, and a workspace shows it as an
+answer, not as a crash.  ``stopped`` is a person or a host ending the run
+(Ctrl-C or SIGTERM, woof.hex.run_stop).
 
 Nothing here knows what a workspace is, and nothing here draws one.  A
 directory that cannot be created leaves the command running without a
@@ -58,7 +59,7 @@ SCHEMA = "gpuwm-hex-status-v1"
 #: The schema id every events.jsonl line carries.
 EVENTS_SCHEMA = "gpuwm-hex-events-v1"
 
-STATES = ("running", "done", "failed", "refused")
+STATES = ("running", "done", "failed", "refused", "stopped")
 
 
 def utc_now() -> str:
@@ -83,6 +84,10 @@ class StatusWriter:
     _eta_s: float | None = field(default=None, init=False)
     _started: str = field(default_factory=utc_now, init=False)
     _state: str = field(default="running", init=False)
+    #: Why the run is refused, failed or stopped; None while it runs and when it is done.
+    reason: str | None = field(default=None, init=False)
+    #: Called with (kind, payload) after each event is written (woof.hex.run_screen).
+    listeners: list = field(default_factory=list, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.outdir = Path(self.outdir)
@@ -95,6 +100,8 @@ class StatusWriter:
         self._log = self.outdir / f"{self.command.replace(' ', '-')}.log"
         self.event("start", stages=list(self.stages), row=self.row)
         self._write("running")
+        from .forecast_resume import leave_door
+        leave_door(self.outdir)
 
     # -- what a command drives -------------------------------------------
 
@@ -109,6 +116,10 @@ class StatusWriter:
     @property
     def state(self) -> str:
         return self._state
+
+    @property
+    def current_stage(self) -> str | None:
+        return self._stage
 
     def stage(self, name: str, *, step_count: int = 0, eta_s: float | None = None) -> None:
         """Enter a named stage.  ``step_count`` sizes its progress bar."""
@@ -156,6 +167,10 @@ class StatusWriter:
         self.event("refused", stage=self._stage, reason=reason)
         self._write("refused", reason=reason)
 
+    def stopped(self, reason: str) -> None:
+        self.event("stopped", stage=self._stage, reason=reason)
+        self._write("stopped", reason=reason)
+
     # -- the two writers -------------------------------------------------
 
     def event(self, kind: str, **payload: Any) -> None:
@@ -178,9 +193,12 @@ class StatusWriter:
                     stream.write(f"{record['utc']} {kind} {text}".rstrip() + "\n")
             except OSError:
                 pass
+        for listener in tuple(self.listeners):
+            listener(kind, payload)
 
     def _write(self, state: str, *, reason: str | None = None) -> None:
         self._state = state
+        self.reason = reason
         if self._path is None:
             return
         stage = (self.stages[self._stage_index]

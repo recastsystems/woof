@@ -41,6 +41,34 @@
             }
           ]
         }
+      ],
+      "fire_variables": [
+        {
+          "species": "fire_power",
+          "selector": "FRP_MEAN",
+          "units": "MW",
+          "no_fire_sentinel": -1,
+          "masks": [
+            {
+              "selector": "QA",
+              "minimum": 2,
+              "maximum": 3
+            }
+          ]
+        },
+        {
+          "species": "fire_energy",
+          "selector": "FRE",
+          "units": "MJ",
+          "no_fire_sentinel": -1,
+          "masks": [
+            {
+              "selector": "QA",
+              "minimum": 2,
+              "maximum": 3
+            }
+          ]
+        }
       ]
     },
     {

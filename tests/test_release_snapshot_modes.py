@@ -95,4 +95,5 @@ def test_the_readme_leads_with_the_mode_independent_form():
     readme = (REPO / "README.md").read_text(encoding="utf-8")
     assert "bash install.sh" in readme
     # And it must say what to do if the mode bit is missing anyway.
-    assert "Permission denied" in readme
+    setup = (REPO / "docs/public/SETUP.md").read_text(encoding="utf-8")
+    assert "bash install.sh" in setup and "Permission denied" in setup

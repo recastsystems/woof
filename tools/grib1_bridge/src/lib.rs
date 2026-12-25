@@ -621,6 +621,28 @@ impl VerticalScratch {
     }
 }
 
+/// `RunConfig.vinterp_ground_floor`: whether the lower of the two overlapping parabolas serves a target in the interval
+/// `lower`.  Above the ground it holds no level the source placed below it, and above the first source level it holds no
+/// ground value that lies closer under that level than half the next gap.
+pub(crate) fn parabola_below_fits(x: &[f32], lower: usize, ground: usize, fits_upper: bool) -> bool {
+    if lower < ground {
+        return lower >= 1;
+    }
+    let close = fits_upper && lower == ground + 1 && x[ground] - x[lower] < 0.5 * (x[lower] - x[lower + 1]);
+    lower > ground && !close
+}
+
+/// `RunConfig.vinterp_ground_floor`: a target whose parabola holds the ground value (the two intervals above the ground
+/// and the two below it) stays between the two values around it.  The parabola through the ground value and a level a few
+/// hPa above it overshoots both by tens of kelvins under an inversion.
+pub(crate) fn between_ground_neighbours(value: f32, y: &[f32], lower: usize, ground: usize) -> f32 {
+    if lower + 2 < ground || lower > ground + 1 {
+        return value;
+    }
+    let (a, b) = (y[lower], y[lower + 1]);
+    value.max(a.min(b)).min(a.max(b))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn vertical_column(
     field: &[f32],
@@ -635,6 +657,7 @@ fn vertical_column(
     column: usize,
     interp_in_logp: bool,
     extrap_temperature: bool,
+    ground_floor: bool,
     force_surface: usize,
     zap_close_levels: f32,
     vboundb: usize,
@@ -665,6 +688,8 @@ fn vertical_column(
     ox.clear();
     oy.clear();
     x.clear();
+    // The ground value's place in the assembled column.
+    let mut ground = 0usize;
     if first_above > 0 {
         for level in 0..first_above {
             ox.push(source_pressure[level * ncolumn + column]);
@@ -674,6 +699,7 @@ fn vertical_column(
             ox.pop();
             oy.pop();
         }
+        ground = ox.len();
         ox.push(psfc);
         oy.push(surface_field[column]);
         let mut next = first_above;
@@ -764,8 +790,12 @@ fn vertical_column(
             // clippy rewrite to `k >= vboundb` (3b41df516e) dropped the wrap.
             if target_level.wrapping_add(1) >= vboundb.wrapping_add(1) {
                 let fits_upper = lower + 2 < x.len();
-                let fits_lower = lower >= 1;
-                if fits_upper && fits_lower {
+                let fits_lower = if ground_floor {
+                    parabola_below_fits(x, lower, ground, fits_upper)
+                } else {
+                    lower >= 1
+                };
+                let value = if fits_upper && fits_lower {
                     0.5 * (lagrange(&x[lower..lower + 3], &oy[lower..lower + 3], 2, target_x)
                         + lagrange(
                             &x[lower - 1..lower + 2],
@@ -784,7 +814,8 @@ fn vertical_column(
                     )
                 } else {
                     return Err(ERR_INTERPOLATION_WINDOW);
-                }
+                };
+                if ground_floor { between_ground_neighbours(value, oy, lower, ground) } else { value }
             } else {
                 lagrange(&x[lower..lower + 2], &oy[lower..lower + 2], 1, target_x)
             }
@@ -818,6 +849,9 @@ fn vertical_column(
 ///
 /// Every pointer must address the complete contiguous buffer implied by the
 /// dimensions.  Input and output buffers must not overlap.
+///
+/// `extrap_temperature` holds two bits: 1 is WRF's temperature form below the ground, 2 is the near-ground rule of
+/// `vinterp_ground_floor`.  A library from before the second refuses it as a bad dimension.
 #[no_mangle]
 pub unsafe extern "C" fn gpuwm_wrf_vert_interp_f32(
     field: *const f32,
@@ -854,7 +888,7 @@ pub unsafe extern "C" fn gpuwm_wrf_vert_interp_f32(
             || !zap_close_levels.is_finite()
             || zap_close_levels < 0.0
             || !(0..=1).contains(&interp_in_logp)
-            || !(0..=1).contains(&extrap_temperature)
+            || !(0..=3).contains(&extrap_temperature)
         {
             return ERR_DIMENSION;
         }
@@ -894,7 +928,8 @@ pub unsafe extern "C" fn gpuwm_wrf_vert_interp_f32(
                             ncolumn,
                             column,
                             interp_in_logp != 0,
-                            extrap_temperature != 0,
+                            extrap_temperature & 1 != 0,
+                            extrap_temperature & 2 != 0,
                             force_surface,
                             zap_close_levels,
                             vboundb,
@@ -1141,9 +1176,26 @@ mod tests {
         let result = vertical_column(
             &field, &[291.0], source, &[100000.0], &[target],
             output.as_mut_ptr() as usize, source.len(), 1, 1, 0,
-            logp, false, 0, 500.0, 4,
+            logp, false, false, 0, 500.0, 4,
             &mut VerticalScratch::new(source.len() + 1));
         (result, output[0])
+    }
+
+    /// The breakage this prevents: with the ground 6 hPa under 850 hPa and 12 K colder, real.exe's averaged parabolas
+    /// put air at 770 hPa 38 K from the source's own line.
+    #[test]
+    fn a_ground_value_close_under_a_level_does_not_bend_the_air_above() {
+        let source = [100000.0f32, 92500.0, 85000.0, 70000.0, 60000.0, 50000.0];
+        let field = [271.15f32, 269.15, 261.15, 253.15, 245.15, 235.15];
+        let run = |ground_floor: bool| {
+            let mut output = [0.0f32; 1];
+            vertical_column(
+                &field, &[249.15], &source, &[85650.0], &[77000.0], output.as_mut_ptr() as usize, source.len(), 1, 1, 0,
+                true, false, ground_floor, 0, 500.0, 0, &mut VerticalScratch::new(source.len() + 1)).unwrap();
+            output[0]
+        };
+        assert!((run(false) - 257.0).abs() > 20.0, "{}", run(false));
+        assert!((run(true) - 257.0).abs() < 1.0, "{}", run(true));
     }
 
     /// The target reads exactly what a target AT the source top reads:

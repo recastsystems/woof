@@ -7,12 +7,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const BIN: &str = env!("CARGO_BIN_EXE_rw_mpas_static");
-const TOOLS: [(&str, &str); 5] = [
+const TOOLS: [(&str, &str); 6] = [
     ("bounded", "rw_mpas_static_bounded"),
     ("words", "rw_mpas_static_words"),
     ("gwd-replace", "rw_mpas_gwd_replace"),
     ("gwd-review", "rw_mpas_gwd_review"),
     ("verify", "rw_mpas_verify"),
+    ("albedo-place", "rw_mpas_albedo_place"),
 ];
 
 fn scratch(name: &str) -> PathBuf {
@@ -79,6 +80,7 @@ fn every_former_binary_name_and_subcommand_reaches_its_tool() {
             "gwd-replace" => (1, "usage: rw_mpas_static gwd-replace"),
             "gwd-review" => (1, "usage: rw_mpas_static gwd-review"),
             "verify" => (2, "rw_mpas_verify: usage: rw_mpas_verify --request JSON --out JSON"),
+            "albedo-place" => (2, "usage: rw_mpas_static albedo-place"),
             _ => unreachable!(),
         };
         for output in [run(Path::new(BIN), &[name]), run(&by_name, &[]), run(&staged, &[]), run(&copied, &[])] {

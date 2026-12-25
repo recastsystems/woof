@@ -5526,45 +5526,29 @@ extern "C" __global__ void ruc_math_probe(float *x,float *y,float *out,int n) {
 ''')
 
 
-def fast_math_source():
-    """Pure-FP32 hardware CUDA math + native FMA for RUC LSM under GPUWM_FWD_SPEED=1 (0 .f64 ops)."""
-    return r"""typedef float real;
-__device__ __forceinline__ float ruc_fadd(float a, float b) { return a + b; }
-__device__ __forceinline__ float ruc_fsub(float a, float b) { return a - b; }
-__device__ __forceinline__ float ruc_fmul(float a, float b) { return a * b; }
-__device__ __forceinline__ float ruc_fdiv(float a, float b) { return a / b; }
-__device__ __forceinline__ float ruc_fsqrt(float a) { return sqrtf(a); }
-__device__ __forceinline__ float gfk_log(float x) { return __logf(x); }
-__device__ __forceinline__ float gfk_exp_fma(float x) { return __expf(x); }
-__device__ __noinline__ float ruc_pow_slow(float x, float y) { return powf(x, y); }
-__device__ __forceinline__ float gfk_pow(float x, float y) {
-    return (x > 0.0f && isfinite(x) && isfinite(y)) ? exp2f(y * __log2f(x)) : ruc_pow_slow(x, y);
-}
-__device__ __forceinline__ float glibc_cosf(float x) { return __cosf(x); }
-__device__ __forceinline__ float sfire_tanhf(float x) { return tanhf(x); }
-__device__ __forceinline__ float ruc_log10f_rn(float x) { return __log10f(x); }
-extern "C" __global__ void ruc_math_probe(float *x,float *y,float *out,int n) {
- int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n)return;
- out[i]=ruc_fmul(x[i],y[i]);
- out[n+i]=gfk_pow(x[i],y[i]);
- out[2*n+i]=gfk_log(x[i]);
- out[3*n+i]=gfk_exp_fma(x[i]);
- out[4*n+i]=sfire_tanhf(x[i]);
- out[5*n+i]=glibc_cosf(x[i]);
- out[6*n+i]=ruc_log10f_rn(x[i]);
-}
-"""
+def forecast_source(numerics=None, snow=None, transpiration=None, water=None, heat=None, cover=None, ground=None):
+    """The RUC source of a forecast, with the snow, transpiration, water, heat, ground cover and ground step forms the caller
+    or the environment names (ruc_snow_hrrr, ruc_transpiration, ruc_water, ruc_heat, ruc_ground_cover, ruc_ground_step)."""
+    from . import ruc_ground_cover, ruc_ground_step, ruc_heat, ruc_snow_hrrr, ruc_transpiration, ruc_water
+    numerics = numerics or _hex_numerics.mode()
+    source = _rain_source(numerics)
+    source = ruc_transpiration.apply(source, ruc_transpiration.form(transpiration, numerics))
+    source = ruc_snow_hrrr.apply(source) if ruc_snow_hrrr.form(snow, numerics) == "hrrr" else source
+    source = ruc_water.apply(source) if ruc_water.form(water, numerics) == "whole" else source
+    source = ruc_heat.apply(source) if ruc_heat.form(heat, numerics, water) == "whole" else source
+    source = ruc_ground_step.apply(source) if ruc_ground_step.form(ground, numerics) == "corrected" else source
+    return ruc_ground_cover.apply(source) if ruc_ground_cover.form(cover, numerics) == "plants" else source
 
 
 @lru_cache(maxsize=2)
-def forecast_source(numerics=None):
+def _rain_source(numerics):
     """Convert intercepted depths to soil input rates for default runs.
 
     With a snowpack, the two tiles both use infwater and neither consumes
     the original drip. On bare ground soilmoist already gets that depth.
     The pinned strict image retains the reference arithmetic.
     """
-    if (numerics or _hex_numerics.mode()) == "strict":
+    if numerics == "strict":
         return CUDA_SOURCE
     source = CUDA_SOURCE
     edits = (
@@ -5585,17 +5569,20 @@ def forecast_source(numerics=None):
     return source
 
 
-def fast_cuda_source():
-    """RUC LSM CUDA source with pure-FP32 hardware math & FFMA enabled (GPUWM_FWD_SPEED=1 only)."""
-    src = forecast_source()
-    src = (
-        src.replace("__fadd_rn(", "ruc_fadd(")
-        .replace("__fsub_rn(", "ruc_fsub(")
-        .replace("__fmul_rn(", "ruc_fmul(")
-        .replace("__fdiv_rn(", "ruc_fdiv(")
-        .replace("__fsqrt_rn(", "ruc_fsqrt(")
-    )
-    return fast_math_source() + src
+#: The compile options of :func:`fast_cuda_source`; the prebuilt packs hold the image under the same ones: contraction
+#: and exact division, subnormals kept (the land schemes' soil drainage runs through them).
+FAST_CUDA_OPTIONS = _hex_numerics.options(CUDA_OPTIONS, keep_ftz=True, numerics="fast")
+
+
+def fast_cuda_source(numerics=None, snow=None, transpiration=None, water=None, heat=None, cover=None, ground=None):
+    """The RUC land text of a default run: the forecast's own statements in binary32 with CUDA's expf, logf, powf and
+    log10f (mpasphys.binary32_source.default_text); the arguments are :func:`forecast_source`'s.
+
+    THE BREAKAGE THIS PREVENTS: this form used __expf, __logf, exp2f(y*__log2f(x)) and approximate division until
+    0.7.15. In the Noah land scheme those intrinsics shut the evaporation down and left the tropical land skin 8.6 K
+    too warm, so no land scheme takes them."""
+    from ..binary32_source import default_text
+    return default_text(shared_math_source() + forecast_source(numerics, snow, transpiration, water, heat, cover, ground), "fast")
 
 
 def source_digest():
@@ -5603,7 +5590,7 @@ def source_digest():
 
 
 @lru_cache(maxsize=None)
-def _module_cached(device, ice_entry_context=False, fast_speed=False, explicit_image=''):
+def _module_cached(device, ice_entry_context=False, fast_speed=False, explicit_image='', forms=('ruclsm',) * 6):
     import cupy as cp
     from cupy.cuda import compiler
     with cp.cuda.Device(device):
@@ -5620,16 +5607,12 @@ def _module_cached(device, ice_entry_context=False, fast_speed=False, explicit_i
                 raise ValueError('RUC device image architecture differs from selected CUDA device')
             module.load(binary)
         elif fast_speed:
-            from cupy_backends.cuda.libs import nvrtc as _nvrtc
+            from woof.hex.cuda_backend.aot import stored_image_name
             arch = _compilation_target(device, xp=cp)
-            nvrtc_ver = '.'.join(map(str, _nvrtc.getVersion()))
-            opts = (
-                "--std=c++17", "--fmad=true", "--ftz=true",
-                "--prec-div=false", "--prec-sqrt=false",
-            ) + (('-DRUC_ICE_ENTRY_CONTEXT',) if ice_entry_context else ())
+            opts = FAST_CUDA_OPTIONS + (('-DRUC_ICE_ENTRY_CONTEXT',) if ice_entry_context else ())
             src = fast_cuda_source()
             cdir = Path(os.environ.get('XDG_CACHE_HOME', str(Path.home() / '.cache'))) / 'woof hex' / 'ruc-fast'
-            ckey = hashlib.sha256((src + "|" + arch + "|" + nvrtc_ver + "|" + "|".join(opts)).encode("utf-8")).hexdigest()[:24]
+            ckey = stored_image_name(src, opts, arch)[:24]
             cfile = cdir / f"ruc_fast_{'ice_' if ice_entry_context else ''}{arch}_{ckey}.cubin"
             loaded = False
             if cfile.exists():
@@ -5653,7 +5636,8 @@ def _module_cached(device, ice_entry_context=False, fast_speed=False, explicit_i
                 except OSError:
                     pass
         else:
-            binary, _ = compiler.compile_using_nvrtc(shared_math_source() + forecast_source(),
+            from ..binary32_source import default_text
+            binary, _ = compiler.compile_using_nvrtc(default_text(shared_math_source() + forecast_source()),
                 options=_hex_numerics.options(CUDA_OPTIONS, keep_ftz=True)+(('-DRUC_ICE_ENTRY_CONTEXT',) if ice_entry_context else ()), arch=_compilation_target(device, xp=cp), cache_in_memory=True)
             module.load(binary)
         # The shared saturation table every land and sea-ice launch of this module reads (ruc_tbq_init), filled
@@ -5666,7 +5650,16 @@ def _module_cached(device, ice_entry_context=False, fast_speed=False, explicit_i
 def _module(device, ice_entry_context=False):
     from ...turbo_controls import fwd_speed_enabled as _fwd_ruc
     explicit = os.environ.get('MPAS_RUC_ICE_DEVICE_IMAGE' if ice_entry_context else 'MPAS_RUC_DEVICE_IMAGE') or ''
-    return _module_cached(device, ice_entry_context, bool(_fwd_ruc()), explicit)
+    from . import ruc_ground_cover, ruc_ground_step, ruc_heat, ruc_snow_hrrr, ruc_transpiration, ruc_water
+    # A prebuilt image was made from the pinned source: it runs its own form, and only a setting that names the other stops.
+    numerics = 'strict' if explicit else _hex_numerics.mode()
+    parts = {'snow': ruc_snow_hrrr, 'transpiration': ruc_transpiration, 'water': ruc_water, 'heat': ruc_heat,
+             'ground cover': ruc_ground_cover, 'ground step': ruc_ground_step}
+    forms = tuple(part.form(None, numerics) for part in parts.values())
+    for part, env, word in zip(parts, (part.FORM_ENV for part in parts.values()), forms):
+        if explicit and word != 'ruclsm':
+            raise ValueError(f'a prebuilt RUC device image holds the pinned {part} form; {env} names {word}')
+    return _module_cached(device, ice_entry_context, bool(_fwd_ruc()), explicit, forms)
 
 
 @lru_cache(maxsize=None)
@@ -6037,6 +6030,7 @@ class ResidentRucProvider:
         self.retained = []
         self.work = {}
         self.workspace = None
+        self.own_ice_skin = False
 
     def _scalar(self, name, n, value=None, dtype='float32'):
         import cupy as cp
@@ -6162,6 +6156,10 @@ class ResidentRucProvider:
         correction.update(xice_thresh=result['xice_threshold'],tsk=result['soilt'],
                           tsk_sea=physics['tsk_sea'][...,cells],tsk_ice=cp.empty(n,cp.float32))
         self._boundary('drivers_correct_tsk_over_seaice',correction)
+        if self.own_ice_skin:
+            from .part_ice_skin import separate
+            separate(correction['tsk'],sfc['sst'][...,cells],correction['xice'],self.scalars['xice_threshold'],
+                     own=correction['tsk_ice'],water=correction['tsk_sea'])
         cp.copyto(result['soilt'],correction['tsk_ice'])
         # Surface-layer work values are available before the RUC ice call.
         for name in ICE_FINISH_FIELDS:
@@ -6352,6 +6350,9 @@ def _bind_native_ruc(provider, call, entry):
     interval = _native_interval(provider) if entry != 'diags_sfcdiags_ruclsm' else None
     required = {pool:set() for pool in ('sfc_input','diag_physics','mesh','diag','physics')}
     required['sfc_input'].add('skintemp')
+    from .part_ice_skin import applies
+    own_ice_skin = entry == 'ice_ruc_ice' and applies(call)
+    if own_ice_skin: required['sfc_input'].add('sst')
     for field in ARGUMENTS[entry]:
         name = field['name']
         if not field['dim']:
@@ -6405,6 +6406,7 @@ def _bind_native_ruc(provider, call, entry):
     # the common pointer, which is not dereferenced by that entry.
     tables = cp.empty(TABLE_WORDS,cp.float32) if landuse is None else _native_ruc_tables(native,cp,landuse)
     resident = ResidentRucProvider(pools, scalars, tables)
+    resident.own_ice_skin = own_ice_skin
     return dict(resident=resident, native=native, entry=entry, lower=lower,
                 prepared_shapes=prepared_shapes, dt=interval)
 

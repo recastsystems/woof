@@ -16,6 +16,13 @@ woof hex chem-sources prepare --source gbbepx-global-pm25 \
   --output emissions.nc --threads 14 --map-output emissions-map.nc
 ```
 
+Most public sources are netCDF-4 files. The bundled decoder reads the classic
+format, so `prepare` first copies the variables the row names, as stored, to a
+temporary classic file, and removes it when the decoder has finished.
+
+For NOAA's own smoke scheme on an RRFS suite, `--smoke` does the fetch, the
+mapping and the settings in one flag: see [wildfire smoke](smoke.md).
+
 The source table is `woof/hex/data/chem-sources.v1.json`. `--table` selects a
 user table with the same schema. `--species` selects an explicit subset of a
 composition row without loading unrelated tracers. Unit strings are exact

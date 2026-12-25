@@ -1,6 +1,7 @@
 """The namelist contract: what ``woof import-namelist`` accepts, as a table.
 
     python -m woof.namelist_contract --out namelist-contract.json
+    python -m woof.namelist_contract --page docs/public/WRF-NAMELIST-VALUES.md
 
 A site that takes WRF namelists (WOOF) should tell a user about every
 setting the engine will refuse BEFORE a GPU box boots, and it should do so
@@ -297,6 +298,9 @@ def _value_rules() -> dict[tuple[str, str], dict]:
     for key in ("mosaic_lu", "mosaic_soil"):
         rule("physics", key, [0, 1],
              "must be 0 or 1; nonzero requires RUC land surface.", scalar=True)
+    rule("physics", "flag_sm_adj", [0, 1],
+         "real.exe's Noah-to-RUC soil moisture adjustment; must be 0 or 1, "
+         "and nonzero requires RUC land surface.", scalar=True)
     rule("physics", "kf_edrates", [0, 1],
          "1 publishes KF entrainment/detrainment profiles and convective "
          "timescale; requires cu_physics=99.")
@@ -311,6 +315,13 @@ def _value_rules() -> dict[tuple[str, str], dict]:
     rule("dynamics", "diff_opt", [1, 2],
          "1 selects model-coordinate diffusion for km_opt=2/4; "
          "2 selects the metric stress/scalar form.")
+    for key, words in (("moist_adv_opt", "moisture"), ("scalar_adv_opt", "numbers, volumes and aerosol")):
+        rule("dynamics", key, [0, 1, 2, 3, 4],
+             f"transport of {words}: 0 ordinary, 1 positive definite, 2 monotonic, "
+             "3 WENO, 4 WENO with the positive-definite limiter (3 and 4 experimental).")
+    rule("dynamics", "momentum_adv_opt", [1, 3],
+         "1 standard, 3 fifth-order WENO; the positive-definite WENO, 4, belongs to "
+         "moist_adv_opt and scalar_adv_opt.")
     rule("dynamics", "mix_full_fields", [False, True],
          "must contain Fortran logicals; the coordinate operator and named "
          "source requests import supplied values as declared. Generic metric-operator "
@@ -716,13 +727,72 @@ def build_namelist_contract() -> dict:
     }
 
 
+_PAGE_HEAD = """# Which WRF namelist values import
+
+Written by `python -m woof.namelist_contract --page` from the tables
+`woof import-namelist` runs; `tests/test_namelist_values_page.py` fails when the
+two differ. A key that is not here takes any value WRF allows, or a value the
+importer checks against the other keys. Pairings of schemes, the geometry of nests
+and output intervals are checked by the importer itself: run
+`woof import-namelist` on the namelist to see them all at once.
+
+`use_adaptive_time_step`, `use_theta_m` 0 and 1, and `max_dom` up to 21 import as
+they are. A nest that moves imports too: `num_moves` and its rows become
+`[[relocation.move]]`, and `vortex_interval`, `track_level`, `max_vortex_speed`
+and `corral_dist` become `[relocation.follow]`
+([every key](../rw-wps-namelist-compatibility.md)). `--storm-nests` makes a
+storm-following nest without a namelist ([storm nests](../storm-nests.md)).
+"""
+
+
+def values_page() -> str:
+    """The value rules as one Markdown page, a table for each namelist group."""
+
+    def cell(text) -> str:
+        return " ".join(str(text).split()).replace("|", "\\|")
+
+    def fortran(value) -> str:
+        return f".{str(value).lower()}." if isinstance(value, bool) else str(value)
+
+    groups: dict[str, list[str]] = {}
+    for (section, key), row in sorted(_value_rules().items()):
+        why = cell(row["why"])
+        if row["values"] is None:
+            values = ", ".join(f"`{token}`" for token in row["tokens"])
+        else:
+            values = ", ".join(f"`{fortran(value)}`" for value in row["values"])
+        if row.get("unported") is not None or section == "noah_mp" and len(
+                row["values"] or ()) > 1:
+            why = "WRF has no other value that WOOF-ArWen runs"
+        why = why.split("; only the WRF 4.8.0 Registry default")[0]
+        for name, chosen in (row.get("applies_when") or {}).items():
+            why = why.rstrip(".") + f". Checked only with `{name.split('/')[-1]}` = " \
+                   f"{', '.join(map(str, chosen))}."
+        groups.setdefault(section, []).append(f"| `{key}` | {values} | {why} |")
+        for value, reason in (row.get("unported") or {}).items():
+            groups[section].append(f"| `{key} = {value}` | refused | {cell(reason)} |")
+    parts = [_PAGE_HEAD]
+    for section, rows in groups.items():
+        parts.append(f"\n## `&{section}`\n\n| key | imports | why the rest is refused |\n"
+                     "|---|---|---|\n" + "\n".join(rows) + "\n")
+    return "".join(parts)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m woof.namelist_contract",
         description=__doc__.splitlines()[0])
-    parser.add_argument("--out", type=Path, required=True,
-                        help="where to write the JSON table")
+    parser.add_argument("--out", type=Path, help="where to write the JSON table")
+    parser.add_argument("--page", type=Path,
+                        help="where to write the value rules as a Markdown page")
     args = parser.parse_args(argv)
+    if args.out is None and args.page is None:
+        parser.error("name --out, --page or both")
+    if args.page is not None:
+        args.page.write_text(values_page(), encoding="utf-8", newline="\n")
+        print(f"wrote {args.page}")
+    if args.out is None:
+        return 0
     contract = build_namelist_contract()
     text = json.dumps(contract, indent=1, sort_keys=False) + "\n"
     args.out.parent.mkdir(parents=True, exist_ok=True)

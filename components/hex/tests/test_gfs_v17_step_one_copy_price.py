@@ -105,8 +105,9 @@ def test_each_rank_process_is_priced_the_whole_mesh_field(engine, key, width):
 
 def test_a_completed_shape_holds_the_copy_only_in_the_room_over_its_run_and_the_margin(engine):
     for version in ("3.0.17", "3.0.18"):
-        # 60 km binary32: 31,600 MiB leaves 463.4 MiB over 28,306 MiB plus the margin, room for its 35.0 MiB
-        assert one_card(engine, version, X60, 55, B32) / MIB == pytest.approx(31_600.0, abs=0.01)
+        # 60 km binary32: 31,600 MiB leaves 463.4 MiB over 28,306 MiB plus the margin, room for its 35.0 MiB; the ask is
+        # that less what the compact physics scratch leaves free (woof.hex.physics_scratch)
+        assert one_card(engine, version, X60, 55, B32) / MIB == pytest.approx(31_600.0 - 2_723.0, abs=0.1)
         # the completed 60 km + 30 km box shape still fits an idle 32 GB card
         assert one_card(engine, version, LEG_A, 55, B32) / MIB < IDLE_32GB_FREE_MIB
     # 120 km binary32: its ask is its run's peak plus the margin, so the whole 8.75 MiB is added

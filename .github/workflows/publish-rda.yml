@@ -1,6 +1,11 @@
 name: publish-rda
 
-# Publishes recast-woof-rda (WOOF-RDA, experimental) to PyPI from the GitHub release's own assets.
+# Publishes recast-woof-rda (WOOF-RDA, experimental, and WOOF's native programs) to PyPI
+# from the GitHub release's own assets.
+#
+# The Linux wheel, which holds the programs, goes up first and the wheel for
+# every other system after it, so that no Linux install can take the wheel
+# without programs because the other one is not there yet.
 #
 # The only automatic trigger is a published release. Nothing here fires on a
 # push or on a tag alone. workflow_dispatch exists to retry a failed upload for
@@ -56,6 +61,7 @@ jobs:
           VERSION="${TAG#v}"
           mkdir -p dist
           files=(
+            "recast_woof_rda-${VERSION}-py3-none-manylinux_2_28_x86_64.whl"
             "recast_woof_rda-${VERSION}-py3-none-any.whl"
             "recast_woof_rda-${VERSION}.tar.gz"
           )
@@ -72,10 +78,19 @@ jobs:
             [ "$want" = "$have" ] || { echo "$f digest $have does not match SHA256SUMS $want"; exit 1; }
             echo "$have  $f"
           done
+          mkdir -p dist-any
+          mv "dist/recast_woof_rda-${VERSION}-py3-none-any.whl" dist-any/
 
-      - name: publish to PyPI
+      - name: publish the Linux wheel and the source archive to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/
+          attestations: true
+          print-hash: true
+
+      - name: publish the wheel for every other system to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist-any/
           attestations: true
           print-hash: true

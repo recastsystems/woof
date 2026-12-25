@@ -113,7 +113,8 @@ def _driver_case(oracle, arm):
     cfg = validate_run_config(RunConfig(
         nx=12, ny=8, nz=nz, dx=12000., dy=12000., ztop=14000.,
         run_seconds=0., moist=True, dt=dt, cu_physics=2,
-        cudt_minutes=dt*stepcu/60.0))
+        cudt_minutes=dt*stepcu/60.0,
+        cumulus_dry_mass_coupling=False))   # WRF's own rates, word for word
     # The callable check deliberately exercises both oracle arms without
     # invoking radiation. The full-state check below uses real radiation.
     from dataclasses import replace

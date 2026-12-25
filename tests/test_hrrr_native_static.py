@@ -51,9 +51,10 @@ def _arrays(target, *, bad_monthly_shape=False):
     return fields
 
 
-def _fixture(tmp_path, *, bad_monthly_shape=False):
+def _fixture(tmp_path, *, bad_monthly_shape=False, more=()):
     target = _target()
     fields = _arrays(target, bad_monthly_shape=bad_monthly_shape)
+    fields.update({name: np.full((target.ny, target.nx), 420.0) for name in more})
     cache = tmp_path / "native-static.npz"
     np.savez(cache, **fields)
     dataset = tmp_path / "geog-source"
@@ -132,6 +133,18 @@ def test_strict_static_verifier_accepts_exact_complete_inventory(tmp_path):
     fields, evidence = verify_hrrr_native_static(cache, receipt, target)
     assert set(fields) == set(evidence["array_sha256"])
     assert all(value.dtype == np.float64 for value in fields.values())
+
+
+def test_the_highest_ground_of_wrf480_drag_stays_in_the_hrrr_cache(tmp_path):
+    """A WRF namelist with gwd_opt = 1 on the HRRR route prepared to its end and was refused at the first step, because its
+    static file held no ELVMAX: neither the build was asked for it nor would this reader have taken it."""
+    from types import SimpleNamespace
+    from woof.static.orographic import required_static_fields_for
+    asked = required_static_fields_for(SimpleNamespace(topo_wind=0, gwd_opt=1, gwdo_version="wrf_480"))
+    assert "ELVMAX" in asked
+    target, cache, receipt = _fixture(tmp_path, more=("ELVMAX",))
+    fields, _ = verify_hrrr_native_static(cache, receipt, target)
+    assert (fields["ELVMAX"] == 420.0).all()
 
 
 def test_strict_static_verifier_rejects_extra_leading_month_axis(tmp_path):

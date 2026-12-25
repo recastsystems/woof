@@ -29,7 +29,7 @@ from woof.source_coverage import (COVERAGE_WINDOW_TYPES, CoverageWindow,
                                    RegularLatLonWindow, RotatedLatLonWindow)
 from woof.source_cycles import CycleGrid
 from woof.source_availability import ArchiveWindow
-from woof import fetch_endpoints
+from woof import fetch_endpoints, own_folders
 from woof.grid_requirements import NATIVE_TARGET_INTERIOR_AXIS
 from woof.source_credentials import (CredentialLocation, SourceCredential,
                                       credential_declaration)
@@ -191,6 +191,12 @@ class SourceAdapter:
     #: (the generic ``mapped`` route reads it from the caller's own mapping),
     #: and the wizard refuses to plan such a source by name.
     forcing_interval_seconds: float | None = None
+    #: The spacing a forecast's edges take by default where the source is
+    #: published finer than ``forcing_interval_seconds``, and the last lead
+    #: it is published that finely at (``None``: every hour of the archive).
+    #: Read through :func:`default_edge_interval_seconds`.
+    edge_interval_seconds: float | None = None
+    edge_interval_through_hour: int | None = None
     #: The acquisition consumes every native frame; a cadence cannot subsample it.
     fetch_entire_window: bool = False
     #: How a run on the same machine publishes this source's leads as it
@@ -296,6 +302,11 @@ class SourceAdapter:
     # requirement for children initialized by a different target operation.
     root_target_interior_axis: int | None = field(
         default=None, compare=False, repr=False, kw_only=True)
+    #: The spacing of the source's own grid, in metres, for a row that
+    #: declares no ``coverage_window`` to measure it from
+    #: (:attr:`native_spacing_m` reads either).
+    grid_spacing_m: float | None = field(
+        default=None, compare=False, repr=False, kw_only=True)
     #: What the source's bytes ARE, for a person choosing between them:
     #: ``"forecast"`` (a model run forward from a start), ``"analysis"``
     #: (the forecast system's own estimate of the weather at each cycle)
@@ -358,6 +369,26 @@ class SourceAdapter:
     notes: str = ""
 
     @property
+    def native_spacing_m(self) -> float | None:
+        """The source grid's own spacing in metres, or ``None`` undeclared.
+
+        ``grid_spacing_m`` when the row states it, else measured from its
+        coverage window: a projected window carries ``dx_m``, a latitude
+        and longitude one its increment (111.195 km a degree).
+        """
+
+        if self.grid_spacing_m is not None:
+            return float(self.grid_spacing_m)
+        window = self.coverage_window
+        if window is None:
+            return None
+        if hasattr(window, "dx_m"):
+            return float(window.dx_m)
+        degrees = (window.dlat_deg if hasattr(window, "dlat_deg")
+                   else (window.north - window.south) / (window.ny - 1))
+        return float(degrees) * 111195.0
+
+    @property
     def display_title(self) -> str:
         """The declared display name, or the id when none is declared."""
 
@@ -394,10 +425,19 @@ class SourceAdapter:
             raise ValueError(
                 f"{self.source_id}: forcing_interval_seconds must be a "
                 "positive number of seconds between source valid times")
+        if self.edge_interval_seconds is not None and not (
+                self.forcing_interval_seconds is not None
+                and 0.0 < self.edge_interval_seconds < self.forcing_interval_seconds):
+            raise ValueError(
+                f"{self.source_id}: edge_interval_seconds must be finer than "
+                "the row's own forcing_interval_seconds")
 
     def to_dict(self) -> dict[str, object]:
         value = asdict(self)
         value.pop("root_target_interior_axis")
+        value.pop("grid_spacing_m")
+        value.pop("edge_interval_seconds")
+        value.pop("edge_interval_through_hour")
         if value["static_source"] is None:
             value.pop("static_source")
         if not value["runtime_surface_fields"]:
@@ -490,6 +530,8 @@ def _adapter(
     ensemble_control_source: str | None = None,
     requires_ensemble_calibration: bool = False,
     forcing_interval_seconds: float | None = None,
+    edge_interval_seconds: float | None = None,
+    edge_interval_through_hour: int | None = None,
     fetch_entire_window: bool = False,
     local_posting: str | None = None,
     window_export: str | None = None,
@@ -503,6 +545,7 @@ def _adapter(
     cycles: CycleGrid | None = None,
     archives: tuple[ArchiveWindow, ...] = (),
     root_target_interior_axis: int | None = None,
+    grid_spacing_m: float | None = None,
     record: str = "forecast",
     notes: str = "",
     seed_fields: tuple[str, ...] = (),
@@ -565,6 +608,8 @@ def _adapter(
         ensemble_control_source=ensemble_control_source,
         requires_ensemble_calibration=requires_ensemble_calibration,
         forcing_interval_seconds=forcing_interval_seconds,
+        edge_interval_seconds=edge_interval_seconds,
+        edge_interval_through_hour=edge_interval_through_hour,
         fetch_entire_window=fetch_entire_window,
         local_posting=local_posting,
         window_export=window_export,
@@ -578,6 +623,7 @@ def _adapter(
         cycle_grid=cycles,
         archive_windows=archives,
         root_target_interior_axis=root_target_interior_axis,
+        grid_spacing_m=grid_spacing_m,
         record_kind=record,
         display_name=name,
         credentials=tuple(credentials),
@@ -617,13 +663,21 @@ HEX_EXPORT_WINDOW_MARGIN_DEG = 10 * 60.0 / (6370.0 * math.pi / 180.0)
 #: two grids were measured byte-identical in every geolocating octet
 #: (gauntlet staging, rrfs/DIFF-MEASURED-rrfs-vs-hrrr.txt): RRFS is HRRR's
 #: operational successor on HRRR's grid, and writing the numbers twice
-#: would invite them to drift.  Reproduces
-#: :func:`woof.ingest.hrrr_target.hrrr_coverage_envelope` exactly, which
-#: is gated in tests/test_source_wizard_facts.py.
+#: would invite them to drift.  (HRRR's place on
+#: the ground is :data:`_HRRR_CONUS_LAMBERT`.)
 _CONUS_3KM_LAMBERT = LambertGridWindow(
     nx=1799, ny=1059,
     lat1=21.138123, lon1=-122.719528,
     dx_m=3000.0, truelat1=38.5, truelat2=38.5, stand_lon=-97.5)
+
+#: The same header read where HRRR's cells are: WPS's 6,370 km sphere, on
+#: which the model integrates (:func:`woof.ingest.hrrr.hrrr_source_grid`).
+#: RRFS's post interpolates to the header's sphere, so its rows keep that.
+_HRRR_CONUS_LAMBERT = LambertGridWindow(
+    nx=1799, ny=1059,
+    lat1=21.138123, lon1=-122.719528,
+    dx_m=3000.0, truelat1=38.5, truelat2=38.5, stand_lon=-97.5,
+    earth_radius_m=6370000.0)
 
 #: RRFS v1's three further domains, each read from Section 3 of the real
 #: 2026-12-07 00Z prslev f000 file (deterministic and member alike):
@@ -1175,7 +1229,7 @@ _ADAPTERS = (
                   "not by a declared delay; a whole run is usually "
                   "published within 3 hours of its start (measured "
                   "2026-09-26 on the public mirror)"),
-        coverage=_CONUS_3KM_LAMBERT,
+        coverage=_HRRR_CONUS_LAMBERT,
         notes=(
             "Certified slice: one CONUS Lambert specified domain, WSM6, YSU, "
             "classic MM5 surface layer (option 91), Noah, and an explicit "
@@ -1217,7 +1271,7 @@ _ADAPTERS = (
         runner="mapped_composition_v1",
         packaged_profile="hrrr-prs-grib2-v1",
         forcing_interval_seconds=3600.0,
-        coverage=_CONUS_3KM_LAMBERT,
+        coverage=_HRRR_CONUS_LAMBERT,
         notes=(
             "HRRR's public wrfprs product through the GENERIC mapped route: "
             "one wrfprs file per valid time carries the 39-level pressure "
@@ -1428,8 +1482,9 @@ _ADAPTERS = (
             "before prep; the packaged mapping then reads the 20-level "
             "pressure ladder, FR_LAND and HSURF, and the TERRA soil column "
             "(temperature at nine depth nodes, soil water as "
-            "column-integrated kg m-2 over eight layers) as before.  No "
-            "sea-ice fraction: ICON-EU publishes none.  Cycles every 3 h; "
+            "column-integrated kg m-2 over eight layers) as before.  "
+            "ICON-EU publishes no sea ice; its fraction is that of the "
+            "newest GFS analysis at least 3 h older.  Cycles every 3 h; "
             "00/06/12/18Z to f120, the others to f051.  Data: Deutscher "
             "Wetterdienst, CC BY 4.0.  Not yet accepted by unchanged "
             "stock WRF."
@@ -1474,6 +1529,7 @@ _ADAPTERS = (
     _adapter(
         "hrrr-ak",
         archives=(_HRRR_AK_ARCHIVE,),
+        grid_spacing_m=3000.0,
         name="HRRR Alaska (3 km polar stereographic)",
         aliases=("hrrrak", "hrrr-alaska"),
         file_family="GRIB2",
@@ -1532,12 +1588,16 @@ _ADAPTERS = (
         runnable=True,
         runner="gfs_pgrb2_0p25_v1", canonical_preparation_source="gfs-pressure",
         forcing_interval_seconds=10800.0,
+        # Published every hour through f120 and every 3 h after it.
+        edge_interval_seconds=3600.0, edge_interval_through_hour=120,
         # The certified 21-level pgrb2 ladder stops at 100 hPa.  The
         # product publishes every field up to 0.01 hPa, and the fetch
         # extends the ladder to a run's own model top, so a run asking
         # for 50 hPa fetches the 70 and 50 hPa levels by default.
         certified_source_top_pa=10000.0,
         extendable_source_top_pa=1.0,
+        # CLMR, ICMR, RWMR, SNMR and GRLE on every lead, 50 to 1000 hPa.
+        boundary_species=("qc", "qr", "qi", "qs", "qg"),
         # No delay is declared because the completeness probe decides
         # publication object by object; a delay could only start the
         # walk after a cycle the probe would have accepted.
@@ -1594,8 +1654,8 @@ _ADAPTERS = (
         cycles=CycleGrid(hours=(0, 6, 12, 18), search_hours=48,
             usual_delay_hours=8.0, basis="Conservative allowance; exact object publication is probed, timing unmeasured"),
         notes="Regional coverage from each GRIB grid. STORM and DOMAIN are acquisition table parameters. "
-              "Five hydrometeor mass species; no published number moments. Same-cycle GDAS soil donor. "
-              "Snow and sea ice use the declared GDAS donor; forecast acceptance pending.",
+              "Five hydrometeor mass species; no published number moments. Same-cycle GFS soil donor. "
+              "Snow and sea ice use the declared GFS donor; forecast acceptance pending.",
     ),
     _adapter(
         "hafs-b", name="HAFS-B pressure-level parent or storm nest", aliases=("hfsb",),
@@ -1608,8 +1668,8 @@ _ADAPTERS = (
         cycles=CycleGrid(hours=(0, 6, 12, 18), search_hours=48,
             usual_delay_hours=8.0, basis="Conservative allowance; exact object publication is probed, timing unmeasured"),
         notes="Regional coverage from each GRIB grid. STORM and DOMAIN are acquisition table parameters. "
-              "Five hydrometeor mass species; no published number moments. Same-cycle GDAS soil donor. "
-              "Snow and sea ice use the declared GDAS donor; forecast acceptance pending.",
+              "Five hydrometeor mass species; no published number moments. Same-cycle GFS soil donor. "
+              "Snow and sea ice use the declared GFS donor; forecast acceptance pending.",
     ),
     _adapter(
         "gdas",
@@ -1843,7 +1903,7 @@ _ADAPTERS = (
         ),
     ),
     _adapter(
-        "aigfs", parent_family="ai", lineage_donor_source="gdas",
+        "aigfs", parent_family="ai", lineage_donor_source="gfs",
         ensemble_source="aigefs",
         name="AIGFS (NOAA AI global forecast)", aliases=("ai-gfs",),
         decoder=(
@@ -1866,7 +1926,7 @@ _ADAPTERS = (
             "AIGFS publishes no soil temperature or moisture, no land-sea "
             "mask, no orography, no skin temperature, no surface pressure "
             "(PRMSL only) and no 2 m humidity; the hybrid profile borrows "
-            "the land-surface state from the SAME CYCLE's GDAS 0.25-degree "
+            "the land-surface state from the SAME CYCLE's GFS 0.25-degree "
             "analysis (the caller's one supplement) through the "
             "cross-source composition and derives surface pressure at "
             "every lead from AIGFS's own PRMSL at the analysis terrain "
@@ -1879,7 +1939,7 @@ _ADAPTERS = (
             "3-D fields on 13 pressure levels topping at 50 hPa, plus 2 m "
             "temperature, 10 m wind and PRMSL) rides the generic mapped "
             "route while the six land-surface canonicals the product does "
-            "not publish are composition_bound to the same-cycle GDAS "
+            "not publish are composition_bound to the same-cycle GFS "
             "analysis donor, decoded through the donor's own SHA-256-pinned "
             "mapping under the source_cycle_analysis_broadcast clock (one "
             "analysis record, carried to every lead, carried times named "
@@ -1904,7 +1964,7 @@ _ADAPTERS = (
         ),
     ),
     _adapter(
-        "aigefs", parent_family="ai", lineage_donor_source="gdas",
+        "aigefs", parent_family="ai", lineage_donor_source="gfs",
         ensemble_source="aigefs",
         archives=(_AIGEFS_ARCHIVE,),
         name="AIGEFS (NOAA AI global ensemble member)", aliases=("ai-gefs",),
@@ -2120,11 +2180,10 @@ _ADAPTERS = (
             "two-layer ordinal soil column; the land mask and surface "
             "geopotential ride the 0-hour file alone, so every lead takes "
             "them from its cycle's 0-hour file, which a later start "
-            "fetches too.  THREE limits a reader must know.  (1) The "
-            "soil column reaches 0.28 m: Noah's four layers are WRF's own "
-            "shallow-column interpolation bracketed by the skin "
-            "temperature at 0 m and the static deep-soil temperature at "
-            "3 m, smoother than a full-depth soil analysis.  (2) No snow "
+            "fetches too.  THREE limits a reader must know.  (1) AIFS "
+            "publishes soil to 0.28 m; the two layers below it, to 2.89 m, "
+            "come from ECMWF's own forecast (IFS open data) of the same "
+            "time.  (2) No snow "
             "on the ground and no sea-ice fraction are published, so both "
             "come from the same cycle's GFS analysis, the snow placed on the "
             "grid by height between points with and without it.  (3) An AI "
@@ -2260,7 +2319,7 @@ _ADAPTERS = (
         stock_wrf_gate="live-unchanged-stock-wrf-gate-pending",
         runnable=True, runner="mapped_composition_v1",
         packaged_profile="hrrr-native-grib2-v1",
-        forcing_interval_seconds=3600.0, coverage=_CONUS_3KM_LAMBERT,
+        forcing_interval_seconds=3600.0, coverage=_HRRR_CONUS_LAMBERT,
         boundary_species=("qc", "qr", "qi", "qs", "qg"),
         notes=(
             "The generic mapped route reads the fifty native hybrid levels "
@@ -2422,13 +2481,13 @@ _ADAPTERS = (
         max_hour=51,
         upstream_ingest="declarative_mapping_v1_over_packaged_profile",
         status=AdapterStatus.RUNNABLE_NOT_CERTIFIED,
-        field_mapping="packaged-rw-wps-rap-wrfprs-grib2-v1",
+        field_mapping="packaged-rw-wps-rap-wrfprs-state-grib2-v1",
         level_mapping="39-pressure-level-to-explicit-wrf-eta-v2",
         cadence_mapping="uniform-hourly-forecast-series-v1",
         stock_wrf_gate="live-unchanged-stock-wrf-gate-pending",
         runnable=True,
         runner="mapped_composition_v1",
-        packaged_profile="rap-wrfprs-grib2-v1",
+        packaged_profile="rap-wrfprs-state-grib2-v1",
         forcing_interval_seconds=3600.0,
         coverage=_NORTH_AMERICA_13KM_ROTATED,
         notes=(
@@ -2583,13 +2642,13 @@ _ADAPTERS = (
         max_hour=84,
         upstream_ingest="declarative_mapping_v1_over_packaged_profile",
         status=AdapterStatus.RUNNABLE_NOT_CERTIFIED,
-        field_mapping="packaged-rw-wps-rrfs-prslev-2dfld-grib2-v1",
+        field_mapping="packaged-rw-wps-rrfs-prslev-2dfld-state-grib2-v1",
         level_mapping="45-pressure-level-to-explicit-wrf-eta-v2",
         cadence_mapping="uniform-hourly-forecast-series-v1",
         stock_wrf_gate="live-unchanged-stock-wrf-gate-pending",
         runnable=True,
         runner="mapped_composition_v1",
-        packaged_profile="rrfs-prslev-2dfld-grib2-v1",
+        packaged_profile="rrfs-prslev-2dfld-state-grib2-v1",
         forcing_interval_seconds=3600.0,
         coverage=_CONUS_3KM_LAMBERT,
         notes=(
@@ -2844,7 +2903,7 @@ _ADAPTERS = (
         max_hour=84,
         upstream_ingest="declarative_mapping_v1_over_packaged_profile",
         status=AdapterStatus.RUNNABLE_NOT_CERTIFIED,
-        field_mapping="packaged-rw-wps-rrfs-prslev-2dfld-grib2-v1",
+        field_mapping="packaged-rw-wps-rrfs-prslev-2dfld-state-grib2-v1",
         level_mapping="45-pressure-level-to-explicit-wrf-eta-v2",
         cadence_mapping="uniform-hourly-forecast-series-v1",
         stock_wrf_gate="live-unchanged-stock-wrf-gate-pending",
@@ -2854,7 +2913,7 @@ _ADAPTERS = (
         # pair in one file, on the same grid (octet-identical grid section)
         # and the same 45 levels, so the rrfs profile reads it with that
         # one file in both roles.
-        packaged_profile="rrfs-prslev-2dfld-grib2-v1",
+        packaged_profile="rrfs-prslev-2dfld-state-grib2-v1",
         forcing_interval_seconds=3600.0,
         coverage=_CONUS_3KM_LAMBERT,
         cycles=CycleGrid(
@@ -2932,9 +2991,15 @@ _ADAPTERS = (
         runner="era5_combined_grib1_v1",
         # fetch.ERA5_PRESSURE_LEVELS_HPA: the complete 37-level ladder.
         certified_source_top_pa=100.0,
+        # clwc, crwc, ciwc and cswc by pressure level; no graupel.  Google's
+        # archive has the two cloud masses, the Climate Data Store all four,
+        # and a run carries what its own file holds (ingest/source_cloud.py).
+        boundary_species=("qc", "qr", "qi", "qs"),
         case_data_file="era5-combined.grib",
         case_data_vtable="data/vtables/Vtable.ERA5_CDO",
         forcing_interval_seconds=21600.0,
+        # An analysis every hour, in the CDS and in the keyless store.
+        edge_interval_seconds=3600.0,
         fetch_requires_retrieve=True,
         # THE ROW THAT MADE THE COLUMN.  `--cycle latest` used to be
         # refused here with the sentence "a reanalysis published with
@@ -3072,12 +3137,12 @@ _ADAPTERS = (
             "Runnable exact-member profile with filename-plus-hash-manifest "
             "member identity, packaged mapping/composition/provenance "
             "authorities, paired pressure/surface inputs, and native one-way "
-            "Lambert hierarchy export through the mapping's max_dom=4. "
+            "Lambert hierarchy export for up to 21 domains. "
             "The member files' snow depth is not read, so a start begins "
             "without snow on the ground and says so; sea ice is read. "
             "The route is not yet accepted by unchanged stock WRF and does "
-            "not certify other 20CR products, arbitrary members mixed in one "
-            "run, or a larger domain count."
+            "not certify other 20CR products or arbitrary members mixed in one "
+            "run."
         ),
     ),
     _adapter(
@@ -3471,6 +3536,58 @@ def source_forcing_interval_seconds(source: str) -> float:
     return float(adapter.forcing_interval_seconds)
 
 
+def _archives_hold_spacing(source_id: str, seconds: float, cycle,
+                           transport: str | None) -> bool:
+    """Whether some host that keeps this cycle publishes leads SECONDS apart.
+
+    Read from the dated layout rows (``rw-wps-archive-layouts.v1.json``): a
+    row with no ``lead_segments`` holds everything the producer wrote.
+    """
+
+    rows = [row for row in fetch_endpoints.archive_rows(source_id)
+            if transport is None or row["transport"] == transport]
+    if cycle is not None and str(cycle).strip().lower() != "latest":
+        stamp = (cycle.strftime("%Y-%m-%dT%H") if isinstance(cycle, datetime)
+                 else str(cycle).strip()[:13])
+        rows = [row for row in rows if stamp >= row["record_start"]
+                and (not row.get("cycle_until") or stamp < row["cycle_until"])]
+    return not rows or any(
+        not row.get("lead_segments")
+        or row["lead_segments"][0]["step"] * 3600 <= seconds for row in rows)
+
+
+def default_edge_interval_seconds(source: str, *, start_hour: int = 0,
+                                  hours: float | None = None,
+                                  product: str | None = None, cycle=None,
+                                  transport: str | None = None) -> float | None:
+    """Seconds between the boundary times a forecast takes when none is named.
+
+    The finest spacing SOURCE publishes over the whole window: the row's
+    ``edge_interval_seconds`` while the window ends by
+    ``edge_interval_through_hour``, else its ``forcing_interval_seconds``.
+
+    THE BREAKAGE THIS PREVENTS (3.0.20): a forecast took new weather at its
+    edges every 6 h from ERA5 and every 3 h from GFS, both published hourly,
+    so a front or a cloud band was smeared across the gap as it came in.
+
+    ``product`` is a named product of the source other than its default
+    (ERA5's ten-member EDA is published 3-hourly): it keeps the row's spacing.
+    ``cycle`` and ``transport`` ask the archive that keeps that date: GFS
+    before 2021, and the NCEI and GDEX copies at any date, are 3-hourly.
+    """
+
+    adapter = get_source_adapter(source)
+    usual, fine = adapter.forcing_interval_seconds, adapter.edge_interval_seconds
+    if fine is None or product not in (None, "reanalysis", adapter.default_product):
+        return usual
+    last = adapter.edge_interval_through_hour
+    if last is not None and int(start_hour or 0) + math.ceil(hours or 0) > last:
+        return usual
+    if not _archives_hold_spacing(adapter.source_id, fine, cycle, transport):
+        return usual
+    return fine
+
+
 def source_coverage_window(source: str) -> CoverageWindow | None:
     """SOURCE's declared native-grid window, or ``None`` when it is global."""
 
@@ -3553,7 +3670,7 @@ def _current_config_sha256(name: str, canonical_sha256: str) -> str:
     evidence manifest must report the bytes the runtime will actually consume,
     rather than a hash copied from a different checkout platform.
     """
-    path = Path(__file__).resolve().parents[1] / "configs" / name
+    path = own_folders.path("configs") / name
     if not path.is_file():
         return canonical_sha256
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -3602,7 +3719,7 @@ def source_capability_manifest() -> dict[str, object]:
                     "rw-wps-era5-1974-terrain.composition.json"
                 ),
                 "mapping_sha256": (
-                    "2ceb90e63d3265c0ebf871de4bfc7f622284681a9861c17e78e9fc11e3dc15b2"
+                    "bd9410dae65efbc038bf3486f2863eae0824044ddda6d1cb1a4ea008f1b62852"
                 ),
                 "composition_sha256": (
                     "9aa8c7aec96a1d52e83f61c470cdb2a636ca092af902581bafb05fc433ab57f3"
@@ -3614,7 +3731,7 @@ def source_capability_manifest() -> dict[str, object]:
                 "mapping_config": "rw-wps-gfs-pressure-grib2.mapping.json",
                 "composition_config": "rw-wps-gfs-terrain.composition.json",
                 "mapping_sha256": (
-                    "5b0f41a7f4ddee1116ce8310dfd67827761413908d45402e1f55f32facc61d86"
+                    "449df7217fdd67c32ba64b09ac886e3a45b86c434e046c5de5e6ef21f4235e87"
                 ),
                 "composition_sha256": (
                     "e0c2adae105263b177d7e8f8bb87d0e99731bc4cda9cb6a4217971a0b49b18e1"
@@ -3720,7 +3837,7 @@ def source_capability_manifest() -> dict[str, object]:
                 "replacement_mapping_sha256": (
                     _current_config_sha256(
                         "rw-wps-gfs-pressure-grib2.mapping.json",
-                        "5b0f41a7f4ddee1116ce8310dfd67827761413908d45402e1f55f32facc61d86",
+                        "449df7217fdd67c32ba64b09ac886e3a45b86c434e046c5de5e6ef21f4235e87",
                     )
                 ),
                 "replacement_composition_sha256": (
@@ -3757,7 +3874,7 @@ def source_capability_manifest() -> dict[str, object]:
                 "replacement_mapping_sha256": (
                     _current_config_sha256(
                         "rw-wps-era5-netcdf.mapping.json",
-                        "d2c9ee08e45478a64e4d2bba689e9bad1d2e97bde713477ee2a4de26e31d7ad3",
+                        "8b1f53ed5ac15e8bcbcf380e79d25840664a2bf0109b6d43a3230ee50166a50f",
                     )
                 ),
                 "replacement_composition_sha256": (
@@ -3777,6 +3894,52 @@ def source_capability_manifest() -> dict[str, object]:
         ],
         "sources": [adapter.to_dict() for adapter in _ADAPTERS],
     }
+
+
+def _publication_names() -> dict:
+    import json
+    return json.loads((Path(__file__).parent / "authorities" /
+                       "source-publications.v1.json").read_text(encoding="utf-8"))["names"]
+
+
+def typed_source(name: str, cycle) -> tuple[str, str | None]:
+    """``(source, what was chosen)`` for a source name a person typed.
+
+    A model's plain name (``rap``, ``ifs``) means its finest grid on the
+    dates that has files, and the coarser set before them; the note says
+    which, and the name that asks for the other.  Any other spelling comes
+    back unchanged with no note.  Only the doors where a person types a
+    name call this: a configuration's ``source`` keeps the meaning it was
+    written with (:func:`written_source_name`).
+    """
+    from datetime import datetime, timezone
+    row = _publication_names().get(str(name).strip().lower().replace("_", "-"))
+    if row is None:
+        return name, None
+    if isinstance(cycle, str) and cycle != "latest":
+        from woof.source_availability import parse_cycle
+        cycle = parse_cycle(cycle)
+    first = datetime.fromisoformat(row["valid_from"])
+    if isinstance(cycle, datetime) and cycle.tzinfo is not None:
+        cycle = cycle.astimezone(timezone.utc).replace(tzinfo=None)
+    if isinstance(cycle, datetime) and cycle < first:
+        return row["otherwise"], (
+            f"--source {name}: {row['otherwise_grid']} ({row['otherwise']}); "
+            f"{row['grid']} ({row['source']}) begins at {first:%Y-%m-%d %H}Z")
+    return row["source"], (f"--source {name}: {row['grid']} ({row['source']}); "
+                           f"--source {row['otherwise']} asks for {row['otherwise_grid']}")
+
+
+def is_publication_name(name: str) -> bool:
+    """Whether :func:`typed_source` must see ``name`` as it was typed."""
+    names = _publication_names()
+    return name in names or name in {row["otherwise"] for row in names.values()}
+
+
+def written_source_name(source: str) -> str:
+    """The spelling of a registry id that :func:`typed_source` leaves alone."""
+    row = _publication_names().get(str(source))
+    return row["otherwise"] if row is not None else source
 
 
 def source_for_cycle(source: str, cycle) -> str:

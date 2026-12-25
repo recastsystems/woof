@@ -10,6 +10,7 @@ import importlib.util
 from pathlib import Path
 import subprocess
 
+import netCDF4
 import numpy as np
 import pytest
 
@@ -23,10 +24,22 @@ Capture, replay, transport = _replay_module.Capture, _replay_module.replay, _rep
 
 @pytest.fixture
 def library():
-    path = os.environ.get('MPAS_NATIVE_LIBRARY')
+    # The capture build is the same source with its probe programs and capture writer beside it: it runs every case here.
+    path = os.environ.get('MPAS_NATIVE_TAP_LIBRARY') or os.environ.get('MPAS_NATIVE_LIBRARY')
     if not path:
         pytest.skip('requires the actual strict MPAS shared library')
     assert Path(path).is_file()
+    return path
+
+
+@pytest.fixture
+def tapped():
+    """The library built with the capture transport, its capture program beside it, and the published mesh pair."""
+    path = os.environ.get('MPAS_NATIVE_TAP_LIBRARY') or os.environ.get('MPAS_NATIVE_LIBRARY') or ''
+    mesh, graph = os.environ.get('MPAS_NATIVE_MESH'), os.environ.get('MPAS_NATIVE_GRAPH')
+    if not mesh or not graph or not Path(path).with_name('probe_cloudiness_capture').is_file():
+        pytest.skip('requires published mesh, graph partitions and f1 native capture writer '
+                    '(HX11_PARTS=tap tools/hx11_referee/build_physics.sh)')
     return path
 
 
@@ -546,14 +559,20 @@ def prepare_stream_block(b, ids, owned, *, clock_options=None):
     b.streams()
 
 
+def constants_probe(library):
+    probe = Path(library).with_name('probe_constants')
+    if not probe.is_file():
+        pytest.skip('requires the direct constants probe (HX11_PARTS=tap tools/hx11_referee/build_physics.sh)')
+    return probe
+
+
 def test_native_compiled_constants(library):
     """Compare constant-expression words with independent compiled Fortran uses.
 
     MPAS source: src/core_atmosphere/physics/mpas_atmphys_constants.F:8-103;
     src/framework/mpas_constants.F:43-56.
     """
-    probe = Path(library).with_name('probe_constants')
-    words = dict(line.split() for line in subprocess.check_output([str(probe)], text=True).splitlines())
+    words = dict(line.split() for line in subprocess.check_output([str(constants_probe(library))], text=True).splitlines())
     with NativePhysics(library, test_only=True) as b:
         for name, word in words.items():
             if name == 'rounded_time':
@@ -572,8 +591,7 @@ def test_native_post_dynamics_time(library, tmp_path, clock_advanced):
     MPAS source: src/core_atmosphere/mpas_atm_core.F:264-277;
     src/core_atmosphere/dynamics/mpas_atm_time_integration.F:1835-1852.
     """
-    probe = Path(library).with_name('probe_constants')
-    words = dict(line.split() for line in subprocess.check_output([str(probe)], text=True).splitlines())
+    words = dict(line.split() for line in subprocess.check_output([str(constants_probe(library))], text=True).splitlines())
     with NativePhysics(library, test_only=True) as b:
         prepare_stream_block(b, [1], 1, clock_options=dict(
             start='2024-02-28_23:59:59', stop='2024-02-29_00:00:01', dt=1.))
@@ -600,8 +618,8 @@ def test_native_post_dynamics_time(library, tmp_path, clock_advanced):
         for name in ('Time', 'xtime', 'initial_time'):
             b.stream_field('time', name)
         b.transfer_stream('time', read=False, level=2)
-    header = subprocess.check_output(['ncdump', '-h', str(filename)], text=True)
-    assert 'seconds since 2024-02-28 23:59:59' in header
+    with netCDF4.Dataset(filename) as written:
+        assert written['Time'].units == 'seconds since 2024-02-28 23:59:59'
 
 
 def test_native_stream_filename_rotation(library, tmp_path):
@@ -625,9 +643,10 @@ def test_native_stream_filename_rotation(library, tmp_path):
     files = sorted(tmp_path.glob('history.*.nc'))
     assert [p.name for p in files] == [f'history.2000-01-01_0{i}.00.00.nc' for i in range(3)]
     for value, path in enumerate(files):
-        output = subprocess.check_output(['ncdump', '-v', 'sample', str(path)], text=True)
-        assert 'Time = UNLIMITED ; // (1 currently)' in output
-        assert f'sample =\n  {value + 3} ;' in output
+        with netCDF4.Dataset(path) as written:
+            time = written.dimensions['Time']
+            assert time.isunlimited() and len(time) == 1
+            assert np.asarray(written['sample'][:]).tolist() == [[value + 3.]]
 
 
 def test_native_stream_roundtrip(library, tmp_path):
@@ -864,27 +883,28 @@ def test_f1_format_driver_replay(library, tmp_path, scheme, flags):
 
 
 @pytest.mark.parametrize('scheme', ['cld_incidence', 'cld_fraction', 'cld_fraction_thompson'])
-def test_native_real_mesh_partition(library, tmp_path, scheme):
-    _native_mesh_partition(library, tmp_path, scheme)
+def test_native_real_mesh_partition(tapped, tmp_path, scheme):
+    _native_mesh_partition(tapped, tmp_path, scheme)
 
 
 @pytest.mark.parametrize('scheme', ['cld_incidence', 'cld_fraction', 'cld_fraction_thompson'])
-def test_native_real_case_columns(library, tmp_path, scheme):
+def test_native_real_case_columns(tapped, tmp_path, scheme):
     init = os.environ.get('MPAS_NATIVE_INIT')
     state = os.environ.get('MPAS_NATIVE_STATE')
     if not init or not state:
         pytest.skip('requires published initialization and strict native initial diagnostic output')
-    _native_mesh_partition(library, tmp_path, scheme, case_files=(init, state))
+    _native_mesh_partition(tapped, tmp_path, scheme, case_files=(init, state))
 
 
 @pytest.mark.gpu
 @pytest.mark.parametrize('scheme', ['cld_incidence', 'cld_fraction', 'cld_fraction_thompson'])
-def test_native_device_driver_seam(library, tmp_path, scheme):
+def test_native_device_driver_seam(tapped, tmp_path, scheme):
     # GPU use requires explicit opt-in under the GPU queue; importing tests opens no GPU.
     # MPAS source: src/core_atmosphere/physics/mpas_atmphys_driver_cloudiness.F:175-372.
     if os.environ.get('MPAS_NATIVE_DEVICE_TEST') != '1':
         pytest.skip('requires an explicit the GPU queue job')
     import cupy as cp
+    library = tapped
     mesh = os.environ['MPAS_NATIVE_MESH']
     graph = os.environ['MPAS_NATIVE_GRAPH']
     probe = Path(library).with_name('probe_cloudiness_capture')
@@ -926,8 +946,6 @@ def _native_mesh_partition(library, tmp_path, scheme, case_files=()):
     mesh = os.environ.get('MPAS_NATIVE_MESH')
     graph = os.environ.get('MPAS_NATIVE_GRAPH')
     probe = Path(library).with_name('probe_cloudiness_capture')
-    if not mesh or not graph or not probe.is_file():
-        pytest.skip('requires published mesh, graph partitions and f1 native capture writer')
     receipts = []
     baseline = None
     for parts in (1, 2, 4):
@@ -981,6 +999,10 @@ def test_native_complete_noahmp_io_transport(library):
         fields = native.abi.get('noahmp_io')
         if fields is None:
             pytest.skip('historical immutable provider predates complete derived IO export')
+        receipt = json.loads(Path(library).with_name('build-receipt.json').read_text(encoding='utf-8'))
+        if 'licence_stub' in json.dumps(receipt):
+            assert fields == {}, 'a library built with the Noah-MP interface stub exports no member of Noah-MP'
+            return
         assert len(fields) == 808
         assert 'infxsrt' not in fields  # WRF-only member must not shift the MPAS ABI.
         direct = native.lib.native_noahmp_io_copy

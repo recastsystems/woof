@@ -667,8 +667,8 @@ def test_the_moving_door_carries_the_word_in_the_case() -> None:
     assert moving_members.mesh_words({"mesh": bend}) == ["--geometry", "2", "--ramp-onset", "1", "--rings", "keep"]
     with pytest.raises(MovingCaseError, match="is not 1 or 2"):
         moving_author.mesh_block(3.0, 60.0, 200.0, geometry=4)
-    with pytest.raises(MovingCaseError, match="geometry 2 is not built for a corridor case"):
-        moving_members.mesh_words({"mesh": {**block, "corridor": {"cross_track_km": 450.0}}})
+    # A corridor under geometry 2 is built with the same words: its fixed rings are regions the generator keeps.
+    assert moving_members.mesh_words({"mesh": {**block, "corridor": {"cross_track_km": 450.0}}}) == WORDS
     parsed = build_parser().parse_args(["moving", "template", "--fine-km", "3", "--background-km", "60",
                                         "--out-dir", "x", "--geometry", "2"])
     assert parsed.geometry == 2
@@ -735,6 +735,41 @@ def test_the_dry_run_with_the_word_counts_the_ramp_and_the_onset() -> None:
     assert ladder["predicted_cells"] == pytest.approx(149_317, rel=0.005)
 
 
+def _built(tmp_path, *words: str):
+    import netCDF4
+
+    grid = tmp_path / "built.grid.nc"
+    done = subprocess.run([str(_engine()), *words, "--geometry", "2", "--rings", "keep", "--out", str(grid),
+                           "--receipt", str(tmp_path / "built.json")], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr[-600:]
+    with netCDF4.Dataset(grid) as data:
+        return data["dcEdge"][:].data, data["dvEdge"][:].data, data["areaCell"][:].data
+
+
+@needs_engine
+def test_the_default_zoom_globe_has_no_pinched_edge(tmp_path) -> None:
+    """hex 0.7.15. THE BREAKAGE THIS PREVENTS: `woof hex zoom --point 35.5,-97.5` ran on a globe with 35 edges whose
+    two vertices were under 0.15 of the cells' distance apart, the closest 0.080; the dycore divides the potential
+    vorticity's change along an edge by that distance."""
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps(mesh_ask.expand(g2(zones=[
+        {"name": "core", "shape": {"kind": "cap", "center_deg": [35.5, -97.5], "radius_km": 200.0},
+         "fine_dx_m": 3000.0}]))["spec"]), encoding="utf-8")
+    dc, dv, _area = _built(tmp_path, "--spec", str(spec))
+    assert (dv / dc).min() >= 0.15
+
+
+@needs_engine
+def test_a_globe_asked_for_at_one_spacing_holds_it(tmp_path) -> None:
+    """hex 0.7.15. THE BREAKAGE THIS PREVENTS: a globe asked for at 120 km had cells 93 to 126 km wide (the spacing of
+    the hexagon of the same area), 4.2 % rms about the mean, and one at 60 km 43 to 65 km, 6.3 %; the published globes
+    hold 1.8 % at every size."""
+    _dc, _dv, area = _built(tmp_path, "--background-km", "120")
+    width = (2.0 * area / math.sqrt(3.0)) ** 0.5
+    assert len(width) == 40_932
+    assert width.std() / width.mean() < 0.02 and width.max() / width.min() < 1.25
+
+
 @needs_engine
 def test_the_generator_refuses_bad_words_in_plain_words(tmp_path) -> None:
     engine = _engine()
@@ -793,22 +828,25 @@ def test_the_printed_minutes_name_the_run_they_stand_on() -> None:
     assert "gfs_v17 was not timed" in other and "arwen_mpas_column's" in other
 
 
-def test_a_regional_point_plan_says_the_row_step_the_regional_forecast_runs(monkeypatch) -> None:
-    """THE BREAKAGE (0.7.6 walk, a 3 km Montana region, 8 Dec 2026): `woof hex regional` passes --dt row, so the
-    forecast logged "MPAS suite timestep 18 s (row: ...)", while its plan said "step hrrrv5 ... the forecast runs
-    20 s: hrrrv5 deck row conus3km" and priced the card at 20 s.  The plan's step is now the row's."""
+def test_a_regional_point_plan_says_the_step_the_regional_forecast_runs(monkeypatch) -> None:
+    """THE BREAKAGE (0.7.6 walk, a 3 km Montana region, 8 Dec 2026): the plan said "the forecast runs 20 s" while the
+    forecast ran 18 s and priced the card at a step the run never took.  Since row 729 (20 Dec 2026 list) the
+    regional door runs the global door's step where the cut's limit holds it (physics_default.region_step), and the
+    plan says that same step."""
+    from woof.hex.physics_default import region_step
+
     _fake_dry_run(monkeypatch, [])
     words = ("--point=46.5,-111.0", "--fine-dx-m", "3000", "--radius-km", "280", "--background-km", "96")
     plan = mesh_point.plan_point(mesh_point.request_from_arguments(_parse(*words, "--geometry", "2")))
     assert plan["step"]["dt_seconds"] == 18.0
-    assert plan["forecast_step"]["hrrrv5"]["dt_seconds"] == 18.0
-    assert "--dt row" in plan["forecast_step"]["hrrrv5"]["source"]
-    assert "would ask 20 s" in plan["forecast_step"]["hrrrv5"]["source"]       # the deck step is named, not run
-    assert plan["forecast_step"]["convection_permitting"]["dt_seconds"] == 18.0
+    for suite in ("hrrrv5", "convection_permitting"):
+        runs = region_step({"suite": suite}, 18.0, 3000.0, plan["step"]["courant_limit_seconds"])
+        assert plan["forecast_step"][suite]["dt_seconds"] == runs["dt_seconds"], suite
+    assert plan["forecast_step"]["hrrrv5"]["dt_seconds"] == 20.0
     text = "\n".join(mesh_point._report(plan))
-    assert "the forecast runs 18 s" in text and "the forecast runs 20 s" not in text
+    assert "the forecast runs 20 s" in text
     # A region row through mesh-plan --spec runs through the same door, so it says the same step; a globe keeps
     # the deck step its door runs (test_the_plan_counts_under_geometry_2_and_says_the_step_that_will_run).
     region = mesh_ask.plan(g2(domain={"kind": "region", "rim_km": 300.0}), samples=200_000)
-    assert region["forecast_step"]["hrrrv5"]["dt_seconds"] == 18.0
+    assert region["forecast_step"]["hrrrv5"]["dt_seconds"] == 20.0
     assert mesh_ask.plan(g2(), samples=200_000)["forecast_step"]["hrrrv5"]["dt_seconds"] == 20.0

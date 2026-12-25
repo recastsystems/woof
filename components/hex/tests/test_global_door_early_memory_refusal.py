@@ -16,10 +16,11 @@ from woof.hex import cli, global_door
 MIB = 1024 * 1024
 
 
-def _args(tmp_path, *extra):
+def _args(tmp_path, *extra, host_memory="off"):
     return cli.build_parser().parse_args(
         ["global", "--row", "global-120km", "--cycle", "2026-10-11T12", "--work-dir", str(tmp_path / "run"),
-         "--cache-dir", str(tmp_path / "cache"), "--hours", "6", "--forecast-arg=--physics-suite=gfs_v17", *extra])
+         "--cache-dir", str(tmp_path / "cache"), "--hours", "6", "--forecast-arg=--physics-suite=gfs_v17", *extra]
+        + ([f"--forecast-arg=--host-memory={host_memory}"] if host_memory else []))
 
 
 @pytest.fixture
@@ -70,6 +71,22 @@ def test_the_plain_gfs_v17_fast_default_is_not_refused_early(tmp_path, card16, m
     value = global_door.plan(_args(tmp_path))
     assert turbo_controls.apply_gfs_v17_fast_default("gfs_v17")
     assert global_door.forecast_memory_refusal(value) is None
+
+
+@pytest.mark.parametrize("asked, used_mib, early", [(None, 200, False), ("on", 200, False), (None, 4_000, True)])
+def test_a_card_that_could_never_hold_it_is_left_to_the_door_that_takes_the_machines_memory(
+        tmp_path, card16, monkeypatch, asked, used_mib, early):
+    """556: the forecast door runs it with its rest in the machine's memory (woof.hex.host_memory), so it is not refused
+    here first; a card somebody else uses is, by default, and the refusal names the forecast word."""
+    from woof.hex import host_memory
+    monkeypatch.setenv("WOOF_HEX_GFS_V17_FAST_DEFAULT", "0")
+    monkeypatch.setattr(host_memory, "offered", lambda: True)
+    monkeypatch.setattr(host_memory, "host_free_bytes", lambda meminfo="": 64 << 30)
+    monkeypatch.setattr(global_door, "_visible_card_free", lambda: [int((15_841.8 - used_mib) * MIB)])
+    words = global_door.forecast_memory_refusal(global_door.plan(_args(tmp_path, host_memory=asked)))
+    assert (words is not None) is early
+    if early:
+        assert "--forecast-arg=--host-memory=on" in words and "Or give --host-memory on" not in words
 
 
 def test_no_card_read_leaves_the_decision_to_the_forecast_door(tmp_path, card16, monkeypatch):

@@ -13,6 +13,11 @@ def test_real_cupy_bridge_preserves_template_name_mapping(tmp_path, monkeypatch)
     from woof.kernel_aot_build import compile_entry
 
     source = 'typedef unsigned int word; template<typename T> __global__ void aot_copy_template(const T* a, T* b) { b[threadIdx.x] = a[threadIdx.x]; }'
+    for name in ("_compile_with_cache_cuda", "compile_using_nvrtc", "_compile_using_nvrtc_no_warning"):
+        plain = getattr(compiler, name)  # one process holds one bridge: an earlier test's would keep this pack out
+        while getattr(plain, "__wrapped__", None) is not None:
+            plain = plain.__wrapped__
+        monkeypatch.setattr(compiler, name, plain)
     names = ["aot_copy_template<unsigned int>"]
     options = ("--std=c++17", "--fmad=false")
     with capture_requests() as requests:
@@ -42,6 +47,9 @@ def test_real_cupy_bridge_preserves_template_name_mapping(tmp_path, monkeypatch)
     monkeypatch.setattr(compiler, "_compile_using_nvrtc_no_warning", count)
     install(cp, Pack(path))
     monkeypatch.setenv("CUPY_CACHE_DIR", str(tmp_path / "empty-cupy"))
+    if hasattr(compiler, "_kernel_cache_backend"):  # CuPy 14.2 reads that variable once, at import
+        monkeypatch.setattr(compiler, "_kernel_cache_backend",
+                            type(compiler._kernel_cache_backend)(str(tmp_path / "empty-cupy")))
     results = []
     words = np.array([1, 0x80000001, 0x7fc00001], dtype=np.uint32)
     first = cp.RawModule(code=source, options=options, name_expressions=names)

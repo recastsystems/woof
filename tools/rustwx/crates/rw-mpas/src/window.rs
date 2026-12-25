@@ -1383,6 +1383,40 @@ impl Window {
         }
     }
 
+    /// The window a [`Window::spec_json`] describes (its description is not part of that text).
+    pub fn from_spec_json(text: &str) -> MpasResult<Window> {
+        let refuse = |what: String| MpasError::Refusal(format!("window specification {text}: {what}"));
+        let doc: serde_json::Value = serde_json::from_str(text).map_err(|e| refuse(e.to_string()))?;
+        let number = |key: &str| {
+            doc.get(key).and_then(|v| v.as_f64()).ok_or_else(|| refuse(format!("no number {key}")))
+        };
+        let count = |key: &str| {
+            doc.get(key).and_then(|v| v.as_u64()).map(|v| v as usize).ok_or_else(|| refuse(format!("no count {key}")))
+        };
+        match doc.get("kind").and_then(|v| v.as_str()) {
+            Some("latlon") => Ok(Window::LatLon(LatLonWindow {
+                south: number("south")?,
+                north: number("north")?,
+                west: number("west")?,
+                east: number("east")?,
+                spacing_degrees: number("spacing_degrees")?,
+                description: String::new(),
+            })),
+            Some("lambert") => Ok(Window::Lambert(LambertWindow {
+                centre_lat: number("centre_lat")?,
+                centre_lon: number("centre_lon")?,
+                dx_metres: number("dx_metres")?,
+                nx: count("nx")?,
+                ny: count("ny")?,
+                truelat1: number("truelat1")?,
+                truelat2: number("truelat2")?,
+                stand_lon: number("stand_lon")?,
+                description: String::new(),
+            })),
+            other => Err(refuse(format!("kind {other:?} is not latlon or lambert"))),
+        }
+    }
+
     /// The same specification with no spaces, which is the form the weights
     /// digest hashes (`json.dumps(separators=(",", ":"))`).
     pub fn spec_json_compact(&self) -> String {
@@ -1714,6 +1748,18 @@ impl LambertProjection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A store's record of a view is enough to have its points again, to the last bit.
+    #[test]
+    fn a_window_is_read_back_from_its_own_specification() {
+        for name in ["latlon:-90,90,-180,179.6,0.4", "latlon:24.1,52.3,-130.2,-60.1,0.1", "focus"] {
+            let window = Window::named(name).unwrap();
+            let back = Window::from_spec_json(&window.spec_json()).unwrap();
+            assert_eq!(back.spec_json(), window.spec_json());
+            assert_eq!(back.coordinates().unwrap(), window.coordinates().unwrap(), "{name}");
+        }
+        assert!(Window::from_spec_json("{\"kind\": \"mercator\"}").is_err());
+    }
     use sha2::Digest as _;
 
     /// A mesh as this derivation sees one: `(latitude, longitude, spacing)`

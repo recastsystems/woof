@@ -393,7 +393,7 @@ def resolve_case(args: argparse.Namespace, door: str) -> dict:
     if raw is None:
         raise GfsV17DoorError(f"{door} --suite gfs_v17: --init INIT is needed: the window steps your forecast's "
                               "own start, so INIT is the run folder of a woof hex global run with "
-                              "--forecast-arg=--physics-suite=gfs_v17 (or the init.nc inside it). Nothing ran")
+                              "--physics-suite gfs_v17 (or the init.nc inside it). Nothing ran")
     init = Path(raw).expanduser()
     if init.is_dir():
         for cand in (init / "init" / "init.nc", init / "init.nc"):
@@ -798,6 +798,10 @@ def host_refusal(door: str, mesh: str, need_mib: int, avail_mib: int, parts: dic
             "larger card share of the tape) needs less. Nothing ran")
 
 
+#: what a card keeps for its own context and the driver when the window plans for its whole memory (--wait-card)
+WAIT_CARD_CONTEXT_MIB = 700
+
+
 def card_room_mib(card: str) -> int | None:
     """The card memory a window gets: what is free, or a card scheduler's share when that is less (MiB; None: not known)."""
     free, share = card_free_mib(card), os.environ.get("WOOF_HEX_CARD_SHARE_MIB", "")
@@ -1027,6 +1031,15 @@ class Run:
         free = card_room_mib(self.card)
         total = D.total_mib(self.card)
         lease = os.environ.get("WOOF_HEX_CARD_SHARE_MIB", "")   # a card scheduler's share of a shared card, when it says
+        free_now = free
+        waits = float(getattr(args, "wait_card", 0.0) or 0.0) > 0 and total is not None
+        if waits:
+            # --wait-card: the window is judged and planned for the memory it waits for, not what another job holds
+            # now.  THE BREAKAGE THIS PREVENTS (0.7.15, a shared card with 23,561 MiB free): the window-length rule
+            # read the memory free at the start and refused a window that --wait-card would have run once the other
+            # job let go, so --wait-card could never wait for a GFS v17 window.
+            room = int(total) - WAIT_CARD_CONTEXT_MIB
+            free = min(room, int(lease)) if lease.isdigit() and int(lease) > 0 else room
         shown = None
         if ruled:   # now with the card's memory: a small card's windows are shorter
             if not getattr(args, "steps", None):
@@ -1136,8 +1149,11 @@ class Run:
         if door == "adjoint-test" and lease.isdigit() and 0 < int(lease) < self.need_mib:
             raise D.CardMemoryError(f"{door} --suite gfs_v17: one seed needs about {self.need_mib:,} MiB of card "
                                     f"memory; WOOF_HEX_CARD_SHARE_MIB grants {int(lease):,} MiB. Nothing ran")
-        if free is not None and self.need_mib > free:
-            waited = D.admit_card(self.card, self.need_mib, float(getattr(args, "wait_card", 0.0) or 0.0))
+        # with --wait-card a window that was run waits for the memory it was run in (its tape share on the card was
+        # planned for that room), not only for the priced need
+        want = max(self.need_mib, shown.card_mib) if waits and shown else self.need_mib
+        if (free_now if waits else free) is not None and want > (free_now if waits else free):
+            waited = D.admit_card(self.card, want, float(getattr(args, "wait_card", 0.0) or 0.0))
             self.price["admitted"] = waited
 
     def watch_card(self) -> None:
@@ -1184,7 +1200,7 @@ class Run:
             raise GfsV17DoorError(f"{self.door} --suite gfs_v17: --init {self.case['init']} is not inside a "
                                   "woof hex global run folder (no global-plan.json beside it). The window "
                                   "steps the forecast's own start, which that plan names: pass the run folder "
-                                  "of woof hex global --forecast-arg=--physics-suite=gfs_v17. Nothing ran")
+                                  "of woof hex global --physics-suite gfs_v17. Nothing ran")
         try:
             handed = FS.hand_over(FS.forecast_command(plan, grid=Path(self.mesh["grid"]), init=Path(self.case["init"]),
                                                       out=self.out / "forecast-start",
@@ -1466,7 +1482,8 @@ class Run:
 def _preset_receipt(args) -> dict:
     """The receipt's record of --ad-preset: its name and the policy the window's twins built from it."""
     from woof.ad.gfs_v17.stabilize import AdStabilizationPolicy
-    return {"name": args.ad_preset, "experimental": True, "policy": AdStabilizationPolicy.from_env().to_dict()}
+    return {"name": args.ad_preset, "engine_preset": AD_PRESETS.get(args.ad_preset, args.ad_preset),
+            "experimental": True, "policy": AdStabilizationPolicy.from_env().to_dict()}
 
 
 #: Kernels the window launches that have no derivative rule and need none: a check that writes a flag, and the
@@ -2818,15 +2835,22 @@ def _engine_version() -> str:
         return "woof, version unknown"
 
 
+#: --ad-preset words and the engine preset each runs (WOOF_AD_STAB_PRESET).  ``damped`` is the held and damped model
+#: that 0.7.13 called ``6h``: it has been run over 2 steps (24 minutes at 120 km, 12 at 60 km), not six hours
+#: (docs/gfs-v17-sensitivity.md), so the name says what it does; ``6h`` is still read, and says so.
+AD_PRESETS = {"damped": "6h", "6h": "6h"}
+
+
 def apply_ad_preset(args: argparse.Namespace, door: str, env=None) -> str | None:
     """--ad-preset NAME (experimental, off by default): the engine's named stabilisation preset, written to
     WOOF_AD_STAB_PRESET before the restart so every twin of the window builds its policy from it; the name, or None
     without the word (nothing is written then).  THE BREAKAGE THIS PREVENTS: a preset or WOOF_AD_STABILIZE=0 already
     in the environment would run another setting under a receipt naming this one, and an engine without the preset
     would fail after the window was built; each is refused by name before any card."""
-    name = getattr(args, "ad_preset", None)
-    if not name:
+    word = getattr(args, "ad_preset", None)
+    if not word:
         return None
+    name = AD_PRESETS.get(word, word)   # the engine's name of the preset
     target = os.environ if env is None else env
     try:
         from woof.ad.gfs_v17.stabilize import STAB_PRESETS
@@ -2844,10 +2868,11 @@ def apply_ad_preset(args: argparse.Namespace, door: str, env=None) -> str | None
         raise GfsV17DoorError(f"{door} --suite gfs_v17 --ad-preset {name}: WOOF_AD_STABILIZE turns the "
                               "stabilisation off and the preset needs it on; unset it. Nothing ran on a card")
     if not target.get(REEXEC_ENV):
-        print(f"woof hex {door}: gfs_v17: stabilisation preset {name} (experimental, off by default): the derivative "
-              "is of the held and damped model, not the exact one", flush=True)
+        print(f"woof hex {door}: gfs_v17: stabilisation preset {word} (experimental, off by default): the derivative "
+              "is of the held and damped model, not the exact one; it has been run over 2 steps, not shown over hours"
+              + ("; 6h is the older name of --ad-preset damped" if word == "6h" else ""), flush=True)
     target[PRESET_ENV] = name
-    return name
+    return word
 
 
 def run(door: str, args: argparse.Namespace) -> int:

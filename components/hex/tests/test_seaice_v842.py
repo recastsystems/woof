@@ -17,11 +17,11 @@ def test_frac_seaice_preserves_native_threshold_and_fixed_controls():
 def test_both_noah_schemes_register_on_independent_seaice_slot():
     class Registry:
         def __init__(self): self.calls=[]
-        def register(self,*args): self.calls.append(args)
+        def register(self,*args,corrections=()): self.calls.append((*args,tuple(corrections)))
     registry=Registry()
     register_backend(registry)
-    assert registry.calls == [('seaice','sf_noah','hex-cuda',launch_slot),
-                              ('seaice','sf_noahmp','hex-cuda',launch_slot)]
+    assert registry.calls == [('seaice','sf_noah','hex-cuda',launch_slot,('LB2','SD2','RP3')),
+                              ('seaice','sf_noahmp','hex-cuda',launch_slot,('LB2','SD2','RP3'))]
 
 
 def test_written_forecast_proof_rejects_bit_changes_new_gaps_and_disappearing_fields():

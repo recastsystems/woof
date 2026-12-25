@@ -37,6 +37,13 @@ KERNEL_ALIASES: dict[str, tuple[str, int]] = {
 UNFUSED_FORWARD_WORDS: dict[str, str] = {
     "WOOF_HEX_FUSED_DAMP_RU": "0",
     "WOOF_HEX_FUSED_COL_SOLVE": "0",
+    # the scalar transport computes one of the species that are zero everywhere and copies its result to the others.
+    # THE BREAKAGE THIS PREVENTS: that copy has no rule, so every such species but the first lost the derivative of
+    # its transport (a start with no cloud, rain, ice, snow or graupel); "0" transports each species, same output words
+    "WOOF_HEX_TRANSPORT_ZERO_REUSE": "0",
+    # the transport's launch size is held. THE BREAKAGE THIS PREVENTS: with every species transported the pass has a new
+    # width, the forward tries five sizes three times each on it, and the 30 trial launches were stored on the tape
+    "WOOF_HEX_HOIST_LPT": "8",
 }
 
 _LOCK = threading.Lock()

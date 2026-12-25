@@ -64,7 +64,7 @@ class CardPeak:
         while not self._stop.is_set():
             try:
                 out = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
-                                     capture_output=True, text=True, timeout=10).stdout
+                                     capture_output=True, text=True, timeout=120).stdout
                 for line in out.splitlines():
                     parts = [p.strip() for p in line.split(",")]
                     if len(parts) == 2 and parts[0] == str(self.pid):

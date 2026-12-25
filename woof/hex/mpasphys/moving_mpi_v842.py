@@ -140,6 +140,11 @@ def rank_carrier(carrier):
         # Every rank learns that the carrier holds a wave state, and its clock origin (runtime_v842 checks the wave
         # mode; waves.attach_mpas reads the origin); the state itself reaches rank 0 alone (wave_state below).
         result['waves'] = wave_marker(carrier['waves'])
+    if carrier.get('stochastic') is not None:
+        # The SPPT/SKEB process is spectral, one state for the whole member: every rank and rate class restores it.
+        # THE BREAKAGE THIS FIXES (0.7.15): the storm-following ensemble's members, SPPT and SKEB on, stopped at their
+        # first move ("stochastic restart is absent from this native carrier").
+        result['stochastic'] = carrier['stochastic']
     return result
 
 
@@ -240,6 +245,7 @@ def prepare_moving(route, inputs, config, layout, payload, arguments, *, partiti
         dict(directory=route.control.directory, seal_every_seconds=route.control.seal_every_seconds))
     worker_route = copy(route)
     worker_route.control = None
+    worker_route.period_totals = None          # each rank and class gets its own cells (project_restored_words)
     worker_route.carrier = None if route.carrier is None else rank_carrier(route.carrier)
     continuation = None if route.carrier is None else route.carrier['physics'].get('continuation')
     waves = None if route.carrier is None else route.carrier.get('waves')
@@ -253,7 +259,10 @@ def prepare_moving(route, inputs, config, layout, payload, arguments, *, partiti
         wave_state=wave_state,
         restored=native.written_words() if route.carrier is not None else {},
         restore_receipt=restored,
-        accumulators=None if continuation is None else continuation.get('output_accumulators'),
+        # A move starts its maxima anew, and the seal's are on the old mesh: only a continuation takes them.
+        accumulators=(continuation.get('output_accumulators')
+                      if continuation is not None and getattr(route, 'resume_continues', False) else None),
+        period_totals=getattr(route, 'period_totals', None),
         window=None if session.precipitation_window is None else session.precipitation_window.snapshot(),
         surface_service=None if session.surface_service is None else session.surface_service.restart_state(),
         ocean_pwp=None if getattr(session, 'ocean_pwp', None) is None else session.ocean_pwp.restart_state())
@@ -323,8 +332,12 @@ def project_restored_words(moving, layout, partitions, *, workers=None, gpu=Fals
         # A continuation's running accumulators, owned cells only (DistributedMoving.restore_continuation).
         sums = None if not accumulators else {
             name: np.ascontiguousarray(np.asarray(value)[..., cells]) for name, value in accumulators.items()}
+        # A move's period sums, owned cells first in every local order (restore_period_totals).
+        periods = None if not moving.get('period_totals') else {
+            name: (np.ascontiguousarray(words[cells]), closed)
+            for name, (words, closed) in moving['period_totals'].items()}
         result.append(dict(pools={key: words[which] for key, words in zip(keys, projected)}, window=owned,
-                           service=moving['surface_service'], accumulators=sums,
+                           service=moving['surface_service'], accumulators=sums, period_totals=periods,
                            ocean=project_owned(moving.get('ocean_pwp'), partition)))
     return result
 
@@ -457,11 +470,22 @@ def assemble_continuation(ranks, partitions):
     accumulators = None
     if first['output_accumulators'] is not None:
         accumulators = {}
+        # A diagnostic that stopped in one rank or class (HAILCAST says so and the forecast goes on) has no whole field.
         for name in first['output_accumulators']:
+            if any(name not in (rank['output_accumulators'] or {}) for rank in ranks):
+                continue
             words = assemble_columns([rank['output_accumulators'][name] for rank in ranks], partitions,
                                      entity='cell')
             accumulators[name] = np.concatenate((words, np.zeros((*words.shape[:-1], 1), words.dtype)), axis=-1)
     return dict(first, output_accumulators=accumulators)
+
+
+def assemble_period_totals(ranks, partitions):
+    """Every rank's or class's owned words of the period sums (``moving_v842.period_total_state``) as one card's."""
+    if not ranks[0]:
+        return None
+    return {name: (assemble_columns([rank[name][0] for rank in ranks], partitions, entity='cell'), closed)
+            for name, (_, closed) in ranks[0].items()}
 
 
 class ManagerWords:
@@ -495,6 +519,7 @@ def rank_words(route, layout, session, dycore, columns=None, *, continuation=Fal
         psfc=None if columns is None else dycore.cp.asnumpy(columns.psfc_p),
         ocean=None if getattr(session, 'ocean_pwp', None) is None else session.ocean_pwp.restart_state(),
         continuation=rank_continuation(session) if continuation else None,
+        period_totals=mv.period_total_state(session),
         # Rank 0's wave service state at this step (waves.RankWaveBinding: every rank handed its forcing at this
         # step's end, so the service stands where one card's does); None on every other rank and with waves off.
         waves=_wave_snapshot(session))
@@ -544,7 +569,8 @@ def assemble_snapshot(pieces, layout, partitions, *, config, manager, maps=None)
         precipitation_window=None if global_window is None else WindowWords(global_window),
         surface_service=None if services[0] is None else ServiceWords(services[0]),
         ocean_pwp=None if global_ocean is None else OceanWords(global_ocean),
-        continuation=None if continuations[0] is None else assemble_continuation(continuations, partitions))
+        continuation=None if continuations[0] is None else assemble_continuation(continuations, partitions),
+        period_totals=assemble_period_totals([piece.get('period_totals') for piece in pieces], partitions))
     global_dycore = SimpleNamespace(cp=HostArrays, atmosphere=SimpleNamespace(
         state=SimpleNamespace(**state), saved=SimpleNamespace(**saved)))
     global_columns = None if pieces[0]['psfc'] is None else SimpleNamespace(
@@ -644,7 +670,13 @@ class DistributedMoving:
             restored = pickle.load(handle)
         apply_restored(session, restored)
         self._accumulators = restored.get('accumulators')
+        self._period_totals = restored.get('period_totals')
         return self.prepared['restore_receipt']
+
+    def restore_period_totals(self, diagnostics):
+        """``MovingRoute.restore_period_totals`` with this rank's own cells."""
+        totals, self._period_totals = getattr(self, '_period_totals', None), None
+        return mv.hand_on_period_totals(totals, diagnostics)
 
     def _restore_direct(self, session, layout, piece):
         """The rank's own sealed pools, window, surface service and ocean into its session, and its continuation (scheme
@@ -733,8 +765,12 @@ class DistributedMoving:
                                              continuation=continuation), root=0)
         if self.comm.Get_rank() != 0:
             return None
-        return assemble_snapshot(pieces, layout, self.partitions, config=session.config,
-                                 manager=getattr(getattr(session, 'driver', None), 'manager', None))
+        proxy, global_dycore, global_columns = assemble_snapshot(
+            pieces, layout, self.partitions, config=session.config,
+            manager=getattr(getattr(session, 'driver', None), 'manager', None))
+        # The member's one spectral process, which carrier_payload seals (rank_carrier hands it to every rank).
+        global_dycore.stochastic = getattr(dycore, 'stochastic', None)
+        return proxy, global_dycore, global_columns
 
     def after_step(self, step, **values):
         model_seconds = self.route.offset_seconds + step * values['dt']
@@ -800,8 +836,20 @@ class DistributedMoving:
             )
         writer.wait()
         route, layout = self.route, self.prepared['layout']
-        token = self.comm.bcast(os.urandom(16).hex() if rank == 0 else None, root=0)
         target = route.checkpoint_target(step, values['dt'], values['out'])
+        token = None
+        if rank == 0:
+            token = os.urandom(16).hex()
+            if getattr(route, 'rolls_at', lambda *_: False)(step, values['dt']):
+                # A rolling checkpoint: rank 0 answers for every rank whether this host has the room for it.
+                rolling = route.rolling_files(values['out'])
+                if target.exists() or not rolling.admit(ranks=size):
+                    token = None
+                else:
+                    rolling.begin(target)
+        token = self.comm.bcast(token, root=0)
+        if token is None:
+            return
         words = rank_words(route, layout, values['session'], values['dycore'],
                            continuation=hasattr(route, 'restore_continuation'))
         manifest = on_sealed = None
@@ -816,6 +864,8 @@ class DistributedMoving:
 
             def on_sealed(receipt, index=index):
                 route.checkpoints[index] = receipt
+                from ..checkpoint_io import keep_newest
+                keep_newest(target, route.checkpoints)
         writer.submit(target, token, words, step_seconds=time.perf_counter() - began,
                       publish_seconds=publish_seconds, manifest=manifest, on_sealed=on_sealed)
 

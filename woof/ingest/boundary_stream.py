@@ -370,8 +370,9 @@ def source_behind_sentence(details: Mapping[str, object]) -> str:
                  f"{_model_words(details['model_elapsed_seconds'], details.get('model_valid_time'))}; "
                  "the frames through that time are kept.")
     return (head + f"\nwhat to do: launch the same config again once {lead} "
-            "posts (it resumes from the fetched prefix), or raise [fetch] "
-            "late_after_minutes for this source.")
+            "posts (it goes on from where it stopped), add --when-late "
+            "previous-cycle to finish now on the cycle before, or raise "
+            "[fetch] late_after_minutes for this source.")
 
 
 class SourceBehind(BoundaryProducerFailed):
@@ -425,23 +426,14 @@ def chained_enabled(environ: Mapping[str, str] | None = None) -> bool:
 
 
 def chained_resident_forcing_slots(exp, environ: Mapping[str, str] | None = None) -> int | None:
-    """Forcing intervals a chained ``woof go`` forecast holds on the card.
+    """Forcing intervals a forecast holds on the card: one, on every route.
 
-    A one-domain, one-card forecast started on a chained preparation's head
-    streams its root's lateral intervals through one device slot
-    (:func:`woof.ingest.lateral_bc.attach_streaming_lateral_boundaries`),
-    so it holds 1.  ``None`` means the whole schedule: chaining off
-    (``WOOF_CHAINED_PREP=0``, a sealed restore), a nested tree, or a split
-    across cards.  The go gate and ``woof check`` both read this, so the two
-    never disagree about one card: the check priced all 19 hourly hrrr-prs
-    intervals of an 18 h full-grid HRRR (8.24 GiB of boundary tables) and
-    refused it on a 96 GB card by 0.5 GiB while ``woof go`` prices one slot.
+    :func:`woof.ingest.lateral_bc.attach_lateral_boundaries` and the chained
+    restore both serve the root's lateral intervals through one device slot,
+    for one grid, a nested tree, a split across cards and a run on the user's
+    own files alike.  The go gate, ``woof check``, ``run-plan --estimate`` and
+    the wizard all read this, so they price what the run holds.
     """
-    if not chained_enabled(environ) or len(exp.domains) != 1:
-        return None
-    devices = getattr(exp, "devices", None)
-    if getattr(devices, "enabled", False):
-        return None
     return 1
 
 
@@ -2728,6 +2720,8 @@ class PreparedTreeWriter:
             raise RuntimeError(
                 "an as-posted seal names the digest of every document its "
                 "head bound an identity key to, and only those")
+        from woof.ingest.stream_resume import held_cache_facts
+        identity, _ = held_cache_facts(identity)
         check_as_posted_identity(
             self.head["basis"]["cache"]["identity"], identity,
             plan_sha256=posted["input_plan_sha256"],
@@ -2913,6 +2907,30 @@ POSTED_LEAD_POLL_SECONDS = 1.0
 
 def posted_lead_marker_name(lead: int) -> str:
     return f"f{int(lead):03d}.json"
+
+
+def scheduled_leads_posted(schedule, now=None) -> int:
+    """How many of a posting schedule's leads, from the first, the source has posted by ``now`` (naive UTC, the clock).
+
+    A lead counts once its ``expected_at`` has passed; one without a readable time counts as posted.
+    """
+
+    from datetime import datetime, timezone
+
+    if now is None:
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+    count = 0
+    for row in schedule.get("leads") or ():
+        try:
+            due = datetime.fromisoformat(str(row.get("expected_at")).replace("Z", "+00:00"))
+        except ValueError:
+            due = None
+        if due is not None and due.tzinfo is not None:
+            due = due.astimezone(timezone.utc).replace(tzinfo=None)
+        if due is not None and due > now:
+            break
+        count += 1
+    return count
 
 
 class PostedLeads:
@@ -3173,7 +3191,7 @@ def domain_tree_head_fields(domain_labels: Sequence[str], *,
 #: What a start state's head restore gives back itself; every other
 #: attribute of an initialization result is kept by :class:`TreeStartStates`.
 _RESTORED_RESULT_NAMES = frozenset({
-    "state", "coord", "base", "surface_pressure", "surface_qv"})
+    "state", "coord", "base", "surface_pressure", "surface_qv", "surface_temperature"})
 
 
 def _array_valued(value) -> bool:

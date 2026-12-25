@@ -26,7 +26,8 @@ MIB = A.MIB
 CONUS30 = 184_939          # g60-conus30, geometry 2: the generator's dry run in the refused plan
 X60 = 163_842              # x1.163842, the global door's 60 km mesh
 STATE_WORDS = ("GPUWM_FWD_SPEED", "WOOF_GFS_V17_FP32_POOL", "WOOF_HEX_GFS_V17_FAST_DEFAULT", "GPUWM_WRF_EXACT",
-               "WOOF_SATMEDMF_FAST_FLOAT", "WOOF_SATMEDMF_SCALAR_PROMOTE", "WOOF_SAS_FAST_FLOAT")
+               "WOOF_SATMEDMF_FAST_FLOAT", "WOOF_SATMEDMF_SCALAR_PROMOTE", "WOOF_SAS_FAST_FLOAT", "WOOF_BINARY32",
+               "WOOF_FAST_DEFAULTS")
 
 
 @pytest.fixture(autouse=True)
@@ -81,11 +82,12 @@ def test_a_plain_gfs_v17_plan_asks_what_the_door_asks_for_the_binary32_default(f
     fit = _plan(CONUS30)
     fit.update(card_fit.by_card_count(CONUS30, card=_card()[0], levels=55, dt_seconds=180, hours=24,
                                       suite="gfs_v17"))
-    assert fit["required_free_mib"] == pytest.approx(34_020.7, abs=0.1)
-    assert not fit["fits"] and fit["fewest_cards_that_fit"] == 2
-    # 60 km on one 32 GB card: the door's own ask in its run of 17 Dec 2026 (29,843.2 + 1,756.8 MiB), which fits.
+    # With the compact physics scratch (0.7.15) that shape asks 2,723 MiB less and one idle 32 GB card holds it.
+    assert fit["required_free_mib"] == pytest.approx(34_020.7 - 2_723.0, abs=0.1)
+    assert fit["fits"] and fit["fewest_cards_that_fit"] == 1
+    # 60 km on one 32 GB card: the door's own ask in its run of 17 Dec 2026 (29,843.2 + 1,756.8 MiB) less the same.
     sixty = _plan(X60)
-    assert sixty["required_free_mib"] == pytest.approx(29_843.2 + 1_756.8, abs=0.1) and sixty["fits"]
+    assert sixty["required_free_mib"] == pytest.approx(29_843.2 + 1_756.8 - 2_723.0, abs=0.1) and sixty["fits"]
     assert dict(os.environ) == before, "the plan never sets the door's words in its own process"
 
 
@@ -136,7 +138,7 @@ def test_strict_numerics_named_for_the_plan_or_its_forecast_prices_binary64_with
 def test_the_speed_words_keep_the_binary32_price_and_say_so(fast, word):
     fast.setenv(word, "1")
     fit = _plan(CONUS30)
-    assert fit["required_free_mib"] == pytest.approx(34_020.7, abs=0.1)
+    assert fit["required_free_mib"] == pytest.approx(34_020.7 - 2_723.0, abs=0.1)
     assert fit["physics_state"]["why"].startswith(f"{word}=1")
 
 
@@ -205,12 +207,15 @@ def test_the_door_prints_the_state_and_the_host_memory(fast, tmp_path, capsys):
     printed = capsys.readouterr().out
     plan = json.loads(out.read_text())["prediction_before_generation"]
     assert plan["physics_state"]["priced_as"] == "gfs_v17:binary32"
-    assert plan["required_free_mib"] == pytest.approx(34_020.7, abs=0.1) and plan["fewest_cards_that_fit"] == 2
-    assert "state            priced as gfs_v17:binary32: the GFS physics state in binary32" in printed
-    assert "host memory      32,016 MiB, derived" in printed and "covers the whole command" in printed
-    with pytest.raises(MpasPortError, match=r"requires 34,020\.7 MiB per card .* It fits 2 cards"):
-        mesh_plan_door.run_global_mesh(request("--generate"))
+    assert plan["required_free_mib"] == pytest.approx(34_020.7 - 2_723.0, abs=0.1)
+    assert plan["fewest_cards_that_fit"] == 1
+    # The plan a forecaster reads gives the computer's memory in GB; the state it is priced in is in the receipt.
+    assert "computer    about 31 GB of the computer's own memory" in printed and "binary32" not in printed
+    assert json.loads(out.read_text())["prediction_before_generation"]["host_memory"]["figure_mib"] == pytest.approx(
+        32_016, abs=1)
+    with pytest.raises(MpasPortError, match=r"needs \d\d,\d{3} MiB free on the card.* It fits \d cards"):
+        mesh_plan_door.run_global_mesh(request("--generate", "--forecast-arg=--numerics=strict"))
     assert mesh_plan_door.run_global_mesh(request("--forecast-arg=--numerics=strict")) == 0
     strict = json.loads(out.read_text())["prediction_before_generation"]
     assert strict["physics_state"]["priced_as"] == "gfs_v17" and strict["physics_state"]["why"] == "strict numerics"
-    assert "host memory      not priced: no run of gfs_v17 on 1 card" in capsys.readouterr().out
+    assert strict["host_memory"]["figure_mib"] is None and "computer " not in capsys.readouterr().out

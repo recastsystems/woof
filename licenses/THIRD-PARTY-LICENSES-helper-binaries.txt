@@ -34,23 +34,25 @@ WHAT IT COVERS
 --------------
   gpuwm commit             5bf7ed8ca24e0b759c43f987c77fb70496405cf9
   tools/rustwx/Cargo.lock  sha256 85f14d85e51df49cb1473ea6125567db5ecd109d0fbf7609b30bd8a7206dc1ae
-  engine-bridges.json      sha256 e64145d7e9f66192f367df496528dc611535d517b0fee7f28a154639cd633dfe
+  engine-bridges.json      sha256 22cd064d57a1c7f763a89b3bf97b6caab9c7b53b55738b8a2df36cedf69c0ed3
   source notice            licenses/THIRD-PARTY-LICENSES-bridge-binaries.txt at that commit,
-                           sha256 3d0481923cc8f01eefd20f7688b56881033c4584137d2238933bac1b681f4bd7
+                           sha256 c5534e416fd7e9fc1b9244ce15767776e019cfcfc30ca831437251d14120f934
 
 The source identity above is the resolved build workspace. The hashed bridge
 manifest retains each binary's own source identity and lock override;
 its top-level identity is the fallback for entries without an override.
-  scorer resolved against  gpuwm commit 724766dafff50777128d79bc2004f4654ec474ff,
-                           Cargo.lock sha256 a6281f824dcdd8beeed74861a4fc42be576134540743ca9f7793d6bb357c960b
+  scorer resolved against  gpuwm v3.1.0, tools/rustwx tree 9055cef71b224f3949a9ebaa055ea693b886927f,
+                           Cargo.lock sha256 a801170a44d437b29dfae0c17012608e15f9b5abb6531e7c3fbe9f30605ef9d2
+  [B] also resolved against gpuwm commit 14338200e0f06cda847e9179ab278fb5bc6a8c4a,
+                           Cargo.lock sha256 3a176598557be29fa075e2fd6a198a7f64ba17e11e0af5faff974806abd6fd20
+  [B] also resolved against gpuwm commit 2daf2e0595cabb0c92125249ef171ddfeeedcc79,
+                           Cargo.lock sha256 a801170a44d437b29dfae0c17012608e15f9b5abb6531e7c3fbe9f30605ef9d2
   [B] also resolved against gpuwm commit 5c0788584beb4016c9d8cfb88caf3518baef34af,
                            Cargo.lock sha256 2ec7a4d81a4e4e42c7226f881eaf897108b69308c23e74fe9c920532258f2597
-  [B] also resolved against gpuwm commit 96eedf6efab916ecac957d3c9bbb36da511d0906,
-                           Cargo.lock sha256 946e453d80ac753d4b885bc0207aa988fa10e48c69cbcce44e1776bafa0cd4f2
   [G] resolved against     gpuwm commit 06099559bad7249ccebb39cabad78683aceea315,
                            Cargo.lock sha256 a9166e01e517eae0edfe70f7535a86bfe322bf5f22eb772537ea2ff35525ea31
-  [W][C] resolved against   gpuwm commit 07d2b8133d828fc2ef1287590cef7432a679a291,
-                           Cargo.lock sha256 a0391aeb590e5d6a275e391989e2086c5d4d8990cd5130bbf0a0c896ec9a4f88
+  [W][C] resolved against   gpuwm commit 2daf2e0595cabb0c92125249ef171ddfeeedcc79,
+                           Cargo.lock sha256 a801170a44d437b29dfae0c17012608e15f9b5abb6531e7c3fbe9f30605ef9d2
 
 The crate lists use cargo tree -e normal,no-proc-macro, with all targets
 for the engine workspace and x86_64-unknown-linux-gnu for the separate
@@ -109,6 +111,7 @@ rust/wave-products (hex-wave-products) are this project's own code (Apache-2.0).
   rw-mpas-store 0.1.0
   rw-nexrad 0.1.0
   rw-obs 0.1.0
+  rw-post 0.1.0
   rw-s2s 0.1.0
   rw-sat 0.1.0
   rw-scoreboard 0.1.0
@@ -497,7 +500,7 @@ SOFTWARE.
 3.  RUST CRATES -- INVENTORY
 ------------------------------------------------------------------------------
 
-386 crate name-and-version pairs.  The column after the grant
+389 crate name-and-version pairs.  The column after the grant
 names the programs that link the crate (key above); the bracketed numbers
 point at the texts in section 4.  A crate with no number vendored no
 licence file of its own, and its grant is the SPDX expression its
@@ -783,7 +786,7 @@ permissive one is taken; no copyleft branch is taken.
   sha2 0.10.9                                  MIT OR Apache-2.0                                    B,C,D,E,F,G,K,O,P,S,W,X[7,142]
   shapefile 0.7.0                              MIT                                                  G,K,O,S,W,X[47]
   sharppyrs 0.1.0                              BSD-3-Clause                                         G,K,X [SOURCE-f87cde96e2ed36b2]
-  sharprs 0.1.0                                MIT AND BSD-3-Clause                                 G,K,X [SOURCE-0458d2401154cef2]
+  sharprs 0.1.0                                MIT AND BSD-3-Clause                                 G,K,S,W,X[SOURCE-0458d2401154cef2]
   signature 2.2.0                              Apache-2.0 OR MIT                                    G,K,O,S,W,X[7,56]
   simd-adler32 0.3.10                          MIT                                                  B,C,D,E,F,G,K,O,S,W,X[145]
   skrifa 0.40.0                                MIT OR Apache-2.0                                    G,K,X [SOURCE-a14f7d685a79c0f4,SOURCE-8a62fa27ffdccc3d]
@@ -874,6 +877,7 @@ permissive one is taken; no copyleft branch is taken.
   wx-core 0.3.9                                MIT                                                  K,O,S,W,X
   wx-field 0.3.6                               MIT                                                  G,K,O,S,W,X
   wx-math 0.3.6                                MIT                                                  G,K,O,S,W,X
+  wx-math 0.3.6+arwen                          MIT                                                  K,S,W,X
   wx-radar 0.3.6                               MIT                                                  G,K,O,S,W,X
   x25519-dalek 2.0.1                           BSD-3-Clause                                         G,K,O,S,W,X[170]
   yoke 0.8.4                                   Unicode-3.0                                          F     [SOURCE-f367c1b8e1aa2624]
@@ -890,6 +894,8 @@ permissive one is taken; no copyleft branch is taken.
   zstd-safe 7.3.0                              BSD-3-Clause                                         F     [SOURCE-ce4868c8e4ebe47a]
   zstd-sys 2.0.16+zstd.1.5.7                   MIT/Apache-2.0                                       B,C,E,G,K,O,S,W,X[62,177,178,179]
   zstd-sys 2.1.2+zstd.1.5.7                    BSD-3-Clause                                         F     [SOURCE-ce4868c8e4ebe47a,SOURCE-bf7017a73a95ea63]
+  zune-core 0.5.3                              MIT OR Apache-2.0 OR Zlib                            K,S,W,X[SOURCE-c71d239df91726fc,SOURCE-d30047bca3b51663,SOURCE-d201d14804d3bcd3]
+  zune-jpeg 0.5.15                             MIT OR Apache-2.0 OR Zlib                            K,S,W,X[SOURCE-c71d239df91726fc,SOURCE-d30047bca3b51663,SOURCE-d201d14804d3bcd3]
 
 Crates that vendored no licence text of their own, as the source notice
 records them:
@@ -905,6 +911,7 @@ records them:
   wx-core 0.3.9                   MIT                                       Fahrenheit Research's own
   wx-field 0.3.6                  MIT                                       Fahrenheit Research's own
   wx-math 0.3.6                   MIT                                       Fahrenheit Research's own
+  wx-math 0.3.6+arwen             MIT                                       Fahrenheit Research's own
   wx-radar 0.3.6                  MIT                                       Fahrenheit Research's own
 
 Run only while compiling and not linked into any of the programs (procedural
@@ -944,7 +951,7 @@ macros and what they alone need):
 4.  RUST CRATES -- LICENCE TEXTS
 ------------------------------------------------------------------------------
 
-311 distinct texts.  Each is headed by the crates here that carried it
+313 distinct texts.  Each is headed by the crates here that carried it
 and the SHA-256 of the file as the crate vendored it.
 
 ------------------------------------------------------------------------------
@@ -21730,7 +21737,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
     SOFTWARE
 
 ------------------------------------------------------------------------------
-[SOURCE-c71d239df91726fc]  as carried by: codespan-reporting 0.13.1, self_cell 1.3.0
+[SOURCE-c71d239df91726fc]  as carried by: codespan-reporting 0.13.1, self_cell 1.3.0, zune-core 0.5.3, zune-jpeg 0.5.15
      sha256 c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4
 ------------------------------------------------------------------------------
                                  Apache License
@@ -22257,6 +22264,56 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+------------------------------------------------------------------------------
+[SOURCE-d201d14804d3bcd3]  as carried by: zune-core 0.5.3, zune-jpeg 0.5.15
+     sha256 d201d14804d3bcd3b944147173175e4abfbd838b7c8069b6bd3452496bf13e6c
+------------------------------------------------------------------------------
+zlib License
+
+(C) zune-image developers
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
+
+------------------------------------------------------------------------------
+[SOURCE-d30047bca3b51663]  as carried by: zune-core 0.5.3, zune-jpeg 0.5.15
+     sha256 d30047bca3b516639339a3c279bb84c3483124fb5a9dafe3c75056a85090e745
+------------------------------------------------------------------------------
+MIT License
+
+Copyright (c) zune-image developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ------------------------------------------------------------------------------
 [SOURCE-dc0d97139e820581]  as carried by: naga 29.0.4, wgpu 29.0.4, wgpu-core 29.0.4, wgpu-core-deps-apple 29.0.4, wgpu-core-deps-emscripten 29.0.4, wgpu-core-deps-wasm 29.0.4, wgpu-core-deps-windows-linux-android 29.0.4, wgpu-hal 29.0.4, wgpu-naga-bridge 29.0.4, wgpu-types 29.0.4

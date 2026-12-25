@@ -85,8 +85,9 @@ def test_standalone_helpers_leave_the_active_column_source_frozen():
     from woof.core.kernels import _EXTRA_HEADERS
     # Pin this scheme's bytes. Shared math headers evolve with the candidate;
     # they require a fresh numerical replay rather than an old assembled pin.
+    # a372fe53a65: graupel that rain collects above 0 C melts at the air's expense.
     source = ORACLE.parents[1] / 'woof/core/kernels/gsfcgce4ice.cu'
-    assert hashlib.sha256(source.read_bytes()).hexdigest() == 'a2e623b5f60bc5c540a23dc651807292faa874e35703605a0c10aaa59326c793'
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == '57e72c8c2b8eaa324522f96ad9bf78871c353ba05992b4456619e2b50a707d93'
     assert _EXTRA_HEADERS['gsfcgce4ice'] == ('glibc_flt32.cuh', 'glibc_flt64.cuh', 'gsfcgce4ice_log10.cuh')
 
 

@@ -268,27 +268,30 @@ __device__ int gd_cup_kbcon(float cap_inc, int iloop, int& k22, GdCol he_cup,
     int kbcon = 1;
     if (ierr != 0) return kbcon;
     kbcon = k22;
-    for (;;) {
-        // label 32
-        while (he_cup[k22] < hes_cup[kbcon]) {
-            // label 31
+    // One way out of the search (gpuwm/loop_exits.py): labels 31 and 32 in one loop.
+    bool searching = true;
+    while (searching) {
+        if (he_cup[k22] < hes_cup[kbcon]) {
             kbcon = kbcon + 1;
             if (kbcon > kbmax + 2) {
                 if (iloop < 4) ierr = 3;
-                return kbcon;
+                searching = false;
+            }
+        } else if (kbcon - k22 == 1) {
+            searching = false;
+        } else {
+            float pbcdif = FADD(-p_cup[kbcon], p_cup[k22]);
+            float plus = gd_max(25.f, FSUB(cap_max, FMUL((float)(iloop - 1), cap_inc)));
+            if (iloop == 4) plus = cap_max;
+            if (pbcdif > plus) {
+                k22 = k22 + 1;
+                kbcon = k22;
+            } else {
+                searching = false;
             }
         }
-        if (kbcon - k22 == 1) return kbcon;
-        float pbcdif = FADD(-p_cup[kbcon], p_cup[k22]);
-        float plus = gd_max(25.f, FSUB(cap_max, FMUL((float)(iloop - 1), cap_inc)));
-        if (iloop == 4) plus = cap_max;
-        if (pbcdif > plus) {
-            k22 = k22 + 1;
-            kbcon = k22;
-            continue;
-        }
-        return kbcon;
     }
+    return kbcon;
 }
 
 // cup_up_he (3810-3908)
@@ -321,14 +324,15 @@ __device__ int gd_cup_ktop(int ilo, GdCol dby, int kbcon, int& ierr, int ktf)
 {
     int ktop = 1;
     if (ierr != 0) return ktop;
-    for (int k = kbcon + 1; k <= ktf - 1; ++k) {
+    bool rising = true;
+    for (int k = kbcon + 1; k <= ktf - 1 && rising; ++k) {
         if (dby[k] <= 0.f) {
             ktop = k - 1;
             for (int kk = ktop + 1; kk <= ktf; ++kk) dby[kk] = 0.f;
-            return ktop;
+            rising = false;
         }
     }
-    if (ilo == 1) ierr = 5;
+    if (rising && ilo == 1) ierr = 5;
     return ktop;
 }
 
@@ -422,7 +426,12 @@ __device__ void gd_cup_dd_moisture(GdCol zd, GdCol hcd, GdCol hes_cup,
                                             FADD(1.f, gamma_cup[ki]))), dh));
         float dqeva = FSUB(qcd[ki], qrcd[ki]);
         if (dqeva > 0.f) dqeva = 0.f;
+#ifdef GD_CLOSED_BUDGET
+        // evaporated from the air that enters the level, before it detrains
+        pwd[ki] = FMUL(FMUL(zd[ki + 1], FSUB(FADD(1.f, FMUL(entr, dz)), hc)), dqeva);
+#else
         pwd[ki] = FMUL(zd[ki], dqeva);
+#endif
         qcd[ki] = qrcd[ki];
         pwev = FADD(pwev, pwd[ki]);
     }
@@ -463,11 +472,25 @@ __device__ void gd_cup_up_moisture(int ierr, GdCol z_cup, GdCol qc, GdCol qrc,
                               FMUL(FMUL(rxl, FDIV(gamma_cup[k],
                                                   FADD(1.f, gamma_cup[k]))),
                                    dby[k]));
+#ifdef GD_CLOSED_BUDGET
+            // Cloud base holds the source air: the plume entrains above it only (zu is 1 to
+            // there), as its moist static energy has it (cup_up_he).
+            if (k == kbcon) qc[k] = qe_cup[k22];
+            // The parcel gives c0*dz*r and pw below counts that times the mass flux, as
+            // Grell-Freitas has it.  WRF takes zu times as much from the parcel (:4040).
+            float r = FDIV(FSUB(qc[k], qrch), FADD(1.f, FMUL(c0, dz)));
+#else
             float r = FDIV(FSUB(qc[k], qrch),
                            FADD(1.f, FMUL(FMUL(c0, dz), zu[k])));
+#endif
             if (r < 0.f) r = 0.f;
             qrc[k] = r;
+#ifdef GD_CLOSED_BUDGET
+            float carried = (k == kbcon) ? zu[k] : FMUL(zu[k - 1], FSUB(FADD(1.f, FMUL(mentr_rate, dz)), hc));
+            pw[k] = FMUL(FMUL(FMUL(c0, dz), r), carried);
+#else
             pw[k] = FMUL(FMUL(FMUL(c0, dz), r), zu[k]);
+#endif
             qc[k] = FADD(r, qrch);
             pwav_l = FADD(pwav_l, pw[k]);
         }
@@ -572,7 +595,7 @@ __device__ void gd_cup_dellas(int ierr, GdCol z_cup, GdCol p_cup, GdCol hcd,
                               GdCol della, float mentrd_rate, GdCol zu,
                               float g, GdCol cd, GdCol hc, int ktop, int k22,
                               int kbcon, float mentr_rate, int jmin,
-                              GdCol he_cup, int kdet, int kpbl, int ktf)
+                              GdCol he_cup, int kdet, int kpbl, int ktf, float dd_start)
 {
     for (int k = 2; k <= ktf; ++k) della[k] = 0.f;
     if (ierr != 0) return;
@@ -594,14 +617,27 @@ __device__ void gd_cup_dellas(int ierr, GdCol z_cup, GdCol p_cup, GdCol hcd,
         if (k > kdet) detdo = 0.f;
         if (k == ktop) { detupk = zu[ktop]; subin = 0.f; }
         if (k < kbcon) detup = 0.f;
+#ifdef GD_CLOSED_BUDGET
+        // p_cup[k] is the pressure at the foot of layer k (z_cup[k]), so the layer's
+        // air is p_cup[k] - p_cup[k + 1], as Grell-Freitas and this scheme's own cloud
+        // water have it.  WRF divides by the layer below (module_cu_gd.F:2187).
+        float dp = FMUL(100.f, FSUB(p_cup[k], p_cup[k + 1]));
+#else
         float dp = FMUL(100.f, FSUB(p_cup[k - 1], p_cup[k]));
+#endif
         float s = FSUB(FMUL(subin, he_cup[k + 1]), FMUL(subdown, he_cup[k]));
         s = FADD(s, FMUL(FMUL(detup, .5f), FADD(hc[k + 1], hc[k])));
         s = FADD(s, FMUL(FMUL(detdo, .5f), FADD(hcd[k + 1], hcd[k])));
         s = FSUB(s, FMUL(entup, he[k]));
         s = FSUB(s, FMUL(entdo, he[k]));
         s = FSUB(s, FMUL(entupk, he_cup[k22]));
+#ifdef GD_CLOSED_BUDGET
+        // The downdraft leaves layer jmin with its own starting value, saturated for the
+        // moist static energy: the heat that evaporated that water is this layer's.
+        s = FSUB(s, FMUL(entdoj, dd_start));
+#else
         s = FSUB(s, FMUL(entdoj, he_cup[jmin]));
+#endif
         s = FADD(s, FMUL(detupk, hc[ktop]));
         della[k] = FDIV(FMUL(s, g), dp);
     }
@@ -828,7 +864,7 @@ gd_grelldrv(const float* __restrict__ lvin, const float* __restrict__ scin,
             int ki = jmini;
             hcdo[ki] = heso_cup[ki];
             float dh = 0.f;
-            for (int k = ki - 1; k >= 1; --k) {
+            for (int k = ki - 1; k >= 1 && ierr == 0; --k) {  // one way out (gpuwm/loop_exits.py)
                 hcdo[k] = heso_cup[jmini];
                 float dz = FSUB(zo_cup[k + 1], zo_cup[k]);
                 dh = FADD(dh, FMUL(dz, FSUB(hcdo[k], heso_cup[k])));
@@ -838,7 +874,6 @@ gd_grelldrv(const float* __restrict__ lvin, const float* __restrict__ scin,
                         keep_going = true;
                     } else {
                         ierr = 9;
-                        break;
                     }
                 }
             }
@@ -884,13 +919,18 @@ gd_grelldrv(const float* __restrict__ lvin, const float* __restrict__ scin,
             pwo_ens[iedt - 1][k] = 0.f;
         }
         // della in the bottom layer, then everywhere else
-        dellah[1] = gd_cup_dellabot(heo_cup, ierr, zo_cup, po, hcdo, edto,
+#ifdef GD_CLOSED_BUDGET
+        GdCol pbot = po_cup;    // surface to the first layer's top; WRF hands the level pressures (:1072)
+#else
+        GdCol pbot = po;
+#endif
+        dellah[1] = gd_cup_dellabot(heo_cup, ierr, zo_cup, pbot, hcdo, edto,
                                     zdo, cdd, heo, mentrd_rate, g);
-        dellaq[1] = gd_cup_dellabot(qo_cup, ierr, zo_cup, po, qrcdo, edto,
+        dellaq[1] = gd_cup_dellabot(qo_cup, ierr, zo_cup, pbot, qrcdo, edto,
                                     zdo, cdd, qo, mentrd_rate, g);
         gd_cup_dellas(ierr, zo_cup, po_cup, hcdo, edto, zdo, cdd, heo, dellah,
                       mentrd_rate, zuo, g, cd, hco, ktop, k22, kbcon,
-                      mentr_rate, jmin, heo_cup, kdet, k22, ktf);
+                      mentr_rate, jmin, heo_cup, kdet, k22, ktf, ierr == 0 ? hcdo[jmin] : 0.f);
         for (int k = 1; k <= ktf - 1; ++k) {
             scr1[k] = 0.f;
             dellaqc[k] = 0.f;
@@ -900,9 +940,16 @@ gd_grelldrv(const float* __restrict__ lvin, const float* __restrict__ scin,
                     dellaqc[k] = FDIV(FMUL(FMUL(FMUL(.01f, zuo[ktop]),
                                                 qrco[ktop]), 9.81f),
                                       FSUB(po_cup[k], po_cup[k + 1]));
+#ifdef GD_CLOSED_BUDGET
+                // the detrainment of layer k is cd[k + 1], from cloud base on (gd_cup_dellas)
+                if (k < ktop && k >= kbcon) {
+                    float cdk = cd[k + 1];
+#else
                 if (k < ktop && k > kbcon) {
+                    float cdk = cd[k];
+#endif
                     float dz = FSUB(zo_cup[k + 1], zo_cup[k]);
-                    float a = FMUL(FMUL(FMUL(FMUL(GDK_C01G, cd[k]), dz),
+                    float a = FMUL(FMUL(FMUL(FMUL(GDK_C01G, cdk), dz),
                                         zuo[k]), .5f);
                     dellaqc[k] = FDIV(FMUL(a, FADD(qrco[k], qrco[k + 1])),
                                       FSUB(po_cup[k], po_cup[k + 1]));
@@ -911,7 +958,7 @@ gd_grelldrv(const float* __restrict__ lvin, const float* __restrict__ scin,
         }
         gd_cup_dellas(ierr, zo_cup, po_cup, qrcdo, edto, zdo, cdd, qo, dellaq,
                       mentrd_rate, zuo, g, cd, scr1, ktop, k22, kbcon,
-                      mentr_rate, jmin, qo_cup, kdet, k22, ktf);
+                      mentr_rate, jmin, qo_cup, kdet, k22, ktf, ierr == 0 ? qo_cup[jmin] : 0.f);
 
         // the mbdt-perturbed environment
         const float mbdt = mbdt_ens[1];
@@ -1146,6 +1193,17 @@ gd_grelldrv(const float* __restrict__ lvin, const float* __restrict__ scin,
         if (xmb > 100.f) ierr = 19;
     }
     xfac1 = xmb_ave;
+#ifdef GD_CLOSED_BUDGET
+    // One mass flux for the whole column: the limits below are met first.  WRF lowers it on
+    // the way up, after the layers beneath have been written with the larger one (:3645-3660).
+    for (int k = 1; ierr == 0 && k <= ktop; ++k) {
+        float dtt = FADD(FADD(dellat_ens[0][k], dellat_ens[1][k]), dellat_ens[2][k]);
+        float outtes = FDIV(FMUL(FMUL(dtt, xmb), 86400.f), 3.f);
+        if (outtes > FMUL(2.f, ddtes) && k > 2) xmb = FMUL(FDIV(FMUL(2.f, ddtes), outtes), xmb);
+        if (outtes < -ddtes) xmb = -FMUL(FDIV(ddtes, outtes), xmb);
+        if (outtes > FMUL(.5f, ddtes) && k <= 2) xmb = FMUL(FDIV(FMUL(.5f, ddtes), outtes), xmb);
+    }
+#endif
     for (int k = 1; k <= ktf; ++k) {
         float dtt = 0.f, dtq = 0.f, dtqc = 0.f, dtpw = 0.f;
         if (ierr == 0 && k <= ktop) {
@@ -1155,6 +1213,7 @@ gd_grelldrv(const float* __restrict__ lvin, const float* __restrict__ scin,
                 dtqc = FADD(dtqc, dellaqc_ens[n][k]);
                 dtpw = FADD(dtpw, pwo_ens[n][k]);
             }
+#ifndef GD_CLOSED_BUDGET
             float outtes = FDIV(FMUL(FMUL(dtt, xmb), 86400.f), 3.f);
             if (outtes > FMUL(2.f, ddtes) && k > 2) {
                 xmb = FMUL(FDIV(FMUL(2.f, ddtes), outtes), xmb);
@@ -1168,6 +1227,7 @@ gd_grelldrv(const float* __restrict__ lvin, const float* __restrict__ scin,
                 xmb = FMUL(FDIV(ddtes, outtes), xmb);
                 outtes = FMUL(.5f, ddtes);
             }
+#endif
             outt[k] = FDIV(FMUL(xmb, dtt), 3.f);
             outq[k] = FDIV(FMUL(xmb, dtq), 3.f);
             outqc[k] = FDIV(FMUL(xmb, dtqc), 3.f);

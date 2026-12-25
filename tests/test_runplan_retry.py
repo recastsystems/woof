@@ -207,6 +207,14 @@ def test_an_untouched_run_directory_builds(tmp_path):
     assert decision["reason"] == "nothing is prepared here yet"
 
 
+@pytest.fixture(autouse=True)
+def git_has_the_time_it_needs(monkeypatch):
+    """The engine's identity asks git, which gets 30 s; past that a bundle is built anew, the safe side.  On a machine at twice
+    its load (25 Dec 2026, 450 runnable on 215 processors) git took longer and the reuse below was read as broken."""
+    from woof import runtime_manifest
+    monkeypatch.setattr(runtime_manifest, "_GIT_TIMEOUT_S", 600)
+
+
 def test_a_bundle_this_run_would_rebuild_identically_is_reused(tmp_path):
     """The whole point: the second pass spends nothing.
 
@@ -693,6 +701,12 @@ def _chain_that_fails_at_the_forecast(tmp_path, monkeypatch):
 
     prepares: list[list[str]] = []
     fetches: list[list[str]] = []
+
+    # Every attempt here is the same engine.  Its identity holds the checkout's git status, which a program another
+    # test builds in the checkout moves between two attempts; the retry then rightly prepares again, and the test
+    # was red for its neighbour (3.1.0, 25 Dec 2026).  What a changed engine does is asked further up.
+    engine = dict(stage_reuse.engine_source_identity())
+    monkeypatch.setattr(stage_reuse, "engine_source_identity", lambda: dict(engine))
 
     def fake_fetch(arguments, run_dir, **_kwargs):
         out = Path(arguments[arguments.index("--out") + 1])

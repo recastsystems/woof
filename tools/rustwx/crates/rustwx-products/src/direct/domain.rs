@@ -232,7 +232,7 @@ fn should_normalize_periodic_direct_crop_longitudes(
 }
 
 fn normalize_grid_longitudes_around(grid: &mut rustwx_core::LatLonGrid, center_lon: f64) {
-    for lon in &mut grid.lon_deg {
+    for lon in std::sync::Arc::make_mut(&mut grid.lon_deg) {
         let mut value = *lon as f64;
         while value - center_lon > 180.0 {
             value -= 360.0;

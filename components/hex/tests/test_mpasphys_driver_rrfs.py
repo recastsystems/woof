@@ -30,11 +30,12 @@ class TraceHooks:
 
 
 def driver(config, dt=60, streams=None, hooks=None, run_slot=None):
+    from woof.hex.mpasphys.rrfs.fork_corrections import FORK_CORRECTIONS
     registry = SlotRegistry()
     for slot,scheme in config.selectors.items():
         if config.active(slot) and not config.native_embedded(slot):
             registry.register(slot,scheme,config.backends[slot],run_slot or (lambda call: None),
-                              corrections=config.corrections)
+                              corrections=[c for c in config.corrections if scheme in FORK_CORRECTIONS[c].get('schemes', (scheme,))])
     instance = PhysicsDriver(config,PhysicsManager(config,dt,streams=streams),registry,hooks or TraceHooks())
     instance.initialize({})
     return instance

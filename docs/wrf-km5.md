@@ -48,7 +48,7 @@ WRF pairing rule is invented for this source defect.
 | `mix_upper_bound` | 0.1 | Retained WRF setting; used by other closures, not SMS-3DTKE |
 | `tke_mix2_off` | false | WRF ignores this switch for km_opt=5 and always mixes TKE horizontally |
 | `tke_mix6_off` | false | Disables the separate sixth-order TKE filter when that filter is selected |
-| `tke_adv_opt` | 1 | Positive-definite TKE transport; other TKE transport algorithms are not implemented |
+| `tke_adv_opt` | 1 | Positive-definite TKE transport; 3 is WRF's fifth-order WENO transport and 4 the same with the positive-definite limiter (both experimental) |
 | `sfs_opt` | 0 | Nonlinear backscatter stresses are not implemented |
 | `m_opt` | 0 | Additional WRF stress-output arrays are not implemented |
 

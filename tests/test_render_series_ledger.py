@@ -15,6 +15,10 @@ def test_a_running_ledger_is_not_identity():
     assert not _history_identity_attribute("GPUWM_CARRIER_SOURCE")
 
 
+def test_the_live_step_of_an_adaptive_clock_is_not_identity():
+    assert not _history_identity_attribute("DT")
+
+
 def test_run_identity_is_still_identity():
     for name in ("START_DATE", "GRID_ID", "DX", "MP_PHYSICS", "GPUWM_INITIAL_CONDITION_CYCLE"):
         assert _history_identity_attribute(name), name

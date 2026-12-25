@@ -70,6 +70,14 @@ all.  ``clear_air_source`` in the written file records which regime
 produced the zeroes, so a consumer always knows which coverage and which
 error model it is holding.
 
+**The regime decides what is clear air, never what the mean is.**  A cell's
+mean reflectivity is over every gate the radar put in it, and a gate the
+decoder calls below threshold is one of them.  Those gates enter the mean
+whenever the pack names them, in either regime.  A ``v1`` pack does not:
+there the mean is over the echo gates and the finite ones below the floor,
+partly filled cells read high (by 2.3 dB on average on a KTLX volume), and
+the file says so.
+
 **Aliasing is masked by default, and corrected on request.**  With
 ``SuperobParams.dealias`` left at its default ``None`` nothing in this
 module has changed: the four fail-closed masks below are the whole of the
@@ -1003,6 +1011,18 @@ class RadarContribution:
     start_time: str | None = None
     end_time: str | None = None
     availability_time: str | None = None
+    #: Per cell, every gate known to hold no echo: those of ``z0_count`` and
+    #: the ones the decoder called below threshold.  With ``z_count`` it is
+    #: the number of gates the cell's mean is over.  A contribution made by
+    #: hand without it has none beyond ``z0_count``.
+    z_below_count: np.ndarray | None = None
+    #: Whether the pack told empty gates from missing ones, so that
+    #: ``z_below_count`` is complete.  None on one made by hand.
+    empty_gates_known: bool | None = None
+
+    def __post_init__(self):
+        if self.z_below_count is None:
+            self.z_below_count = self.z0_count
 
     @property
     def window(self) -> tuple[int, int, int, int]:
@@ -1235,6 +1255,7 @@ def superob_volume(volume: RadarVolume, grid: TargetGrid, *,
     z_sumsq_dbz = zeros()
     z_count = np.zeros(shape, dtype=np.int64)
     z0_count = np.zeros(shape, dtype=np.int64)
+    z_below_count = np.zeros(shape, dtype=np.int64)
     z_max_dbz = np.full(shape, -np.inf, dtype=np.float64)
     vr_sum = zeros()
     vr_sumsq = zeros()
@@ -1345,10 +1366,16 @@ def superob_volume(volume: RadarVolume, grid: TargetGrid, *,
                 # one.  Read for both moments so the range-folded refusal
                 # can be counted accurately, consulted for clear air only on
                 # reflectivity.
-                codes = (None if moment.censor is None or censor_counts is None
+                codes = (None if moment.censor is None
                          else moment.censor[start:stop][:, in_range])
-                clear_flag = np.zeros(values.shape, dtype=bool)
-                if codes is not None:
+                empty_flag = np.zeros(values.shape, dtype=bool)
+                if codes is not None and product == REFLECTIVITY:
+                    # Equality with ONE code, never "not an echo".  This
+                    # is the line that keeps range-folded gates out of
+                    # the clear-air path: code 2 is not code 1, and no
+                    # setting of any parameter makes it so.
+                    empty_flag = codes == Censor.BELOW_THRESHOLD
+                if codes is not None and censor_counts is not None:
                     folded = codes == Censor.RANGE_FOLDED
                     censor_counts.range_folded_gates_refused += int(
                         folded.sum())
@@ -1361,15 +1388,10 @@ def superob_volume(volume: RadarVolume, grid: TargetGrid, *,
                         censor_counts.sentinel_ambiguous_gates_refused += int(
                             (codes == Censor.SENTINEL_AMBIGUOUS).sum())
                     if product == REFLECTIVITY:
-                        # Equality with ONE code, never "not an echo".  This
-                        # is the line that keeps range-folded gates out of
-                        # the clear-air path: code 2 is not code 1, and no
-                        # setting of any parameter makes it so.
-                        clear_flag = codes == Censor.BELOW_THRESHOLD
                         censor_counts.reflectivity_measured += int(
                             (codes == Censor.MEASURED).sum())
                         censor_counts.reflectivity_below_threshold += int(
-                            clear_flag.sum())
+                            empty_flag.sum())
                         censor_counts.reflectivity_range_folded += int(
                             folded.sum())
                         censor_counts.reflectivity_not_collected += int(
@@ -1477,27 +1499,30 @@ def superob_volume(volume: RadarVolume, grid: TargetGrid, *,
                 counts.gates_nonfinite += int((~finite).sum())
 
                 # A gate is worth placing if it is a measurement OR if the
-                # decoder said the radar looked here and found nothing.  In
-                # the measurement-only regime ``clear_flag`` is all false
-                # and this is exactly ``finite``, which is why every count
-                # below is unchanged there.
-                usable = finite | clear_flag.ravel()
+                # decoder said the radar looked here and found nothing.  The
+                # second kind always counts in the cell's mean; it is an
+                # observation of its own, and in the refusal counts, only
+                # where the regime reads it as clear air.
+                empty = empty_flag.ravel()
+                usable = finite | empty
+                counted = usable if censor_counts is not None else finite
 
                 i_frac, j_frac = grid.mass_index(lat.ravel(), lon.ravel())
                 i_index = np.rint(i_frac).astype(np.intp)
                 j_index = np.rint(j_frac).astype(np.intp)
                 on_grid = grid.inside(i_index, j_index) & usable
-                counts.gates_out_of_grid += int(usable.sum() - on_grid.sum())
+                counts.gates_out_of_grid += int((counted & ~on_grid).sum())
                 if not np.any(on_grid):
                     continue
 
-                clear_on_grid = clear_flag.ravel()[on_grid]
+                empty_on_grid = empty[on_grid]
                 i_index = i_index[on_grid]
                 j_index = j_index[on_grid]
                 level = grid.level_index(i_index, j_index,
                                          height.ravel()[on_grid])
                 in_column = level >= 0
-                counts.gates_out_of_column += int((~in_column).sum())
+                counts.gates_out_of_column += int(
+                    (counted[on_grid] & ~in_column).sum())
                 if not np.any(in_column):
                     continue
 
@@ -1537,7 +1562,7 @@ def superob_volume(volume: RadarVolume, grid: TargetGrid, *,
                 flat = np.ravel_multi_index(
                     (level[in_column], j_local, i_local), shape)
                 value_sel = values.ravel()[on_grid][in_column]
-                clear_sel = clear_on_grid[in_column]
+                empty_sel = empty_on_grid[in_column]
 
                 if product == REFLECTIVITY:
                     # A below-threshold gate is NaN, and NaN >= x is False,
@@ -1545,10 +1570,10 @@ def superob_volume(volume: RadarVolume, grid: TargetGrid, *,
                     # which is the point: it is below the floor by the
                     # radar's own report rather than by our arithmetic.
                     echo = value_sel >= params.min_reflectivity_dbz
-                    counts.gates_below_floor += int((~echo & ~clear_sel).sum())
+                    counts.gates_below_floor += int((~echo & ~empty_sel).sum())
                     if censor_counts is not None:
                         censor_counts.clear_air_gates_admitted += int(
-                            clear_sel.sum())
+                            empty_sel.sum())
                     # --- clear air: the radar looked here and measured
                     # nothing significant ---
                     #
@@ -1556,9 +1581,8 @@ def superob_volume(volume: RadarVolume, grid: TargetGrid, *,
                     # conditions, and every one of them is essential for
                     # the claim "observed clear" rather than "no data":
                     #
-                    # 1. ACCOUNTED FOR.  ``on_grid`` above ANDs in
-                    #    ``usable``, which is ``finite`` plus -- only in the
-                    #    censored regime -- gates the decoder explicitly
+                    # 1. ACCOUNTED FOR.  It is ``finite`` or -- only in the
+                    #    censored regime -- a gate the decoder explicitly
                     #    marked below threshold.  A gate that is NaN for any
                     #    OTHER reason never arrives: not a range-folded
                     #    gate (raw 1, which may be a storm), not a gate on a
@@ -1584,7 +1608,9 @@ def superob_volume(volume: RadarVolume, grid: TargetGrid, *,
                     # echo count and the minimum-gate threshold, because a
                     # cell containing one clear gate and one echo gate is a
                     # cell with echo in it.
-                    flat_clear = flat[~echo]
+                    np.add.at(z_below_count.reshape(-1), flat[~echo], 1)
+                    flat_clear = (flat[~echo] if censor_counts is not None
+                                  else flat[~echo & ~empty_sel])
                     if flat_clear.size:
                         np.add.at(z0_count.reshape(-1), flat_clear, 1)
                     flat_z = flat[echo]
@@ -1735,6 +1761,8 @@ def superob_volume(volume: RadarVolume, grid: TargetGrid, *,
         site_id=site.id, lat_deg=site.lat_deg, lon_deg=site.lon_deg,
         alt_m=site.alt_m, valid_time=volume.valid_time,
         z_linear_sum=z_linear_sum, z_count=z_count, z0_count=z0_count,
+        z_below_count=z_below_count,
+        empty_gates_known=_empty_gates_known(volume, params),
         z_max_dbz=z_max_dbz,
         z_sumsq_dbz=z_sumsq_dbz, z_sum_dbz=z_sum_dbz,
         vr_sum=vr_sum, vr_sumsq=vr_sumsq, vr_count=vr_count,
@@ -1839,6 +1867,7 @@ def _superob_volume_rust(lib, volume: RadarVolume, grid: TargetGrid, *,
         site_id=site.id, lat_deg=site.lat_deg, lon_deg=site.lon_deg,
         alt_m=site.alt_m, valid_time=volume.valid_time,
         **acc,
+        empty_gates_known=_empty_gates_known(volume, params),
         counts=counts, provenance=volume.provenance(),
         clear_air_source=_clear_air_source(volume, clear_air_from_censor),
         fold_suspicion=fold_suspicion, j0=int(j0), i0=int(i0),
@@ -1865,6 +1894,14 @@ def _require_considered_gates(volume, counts, skipped_products):
             f"and not one gate was considered{detail}. An observation file "
             "built from this would be empty, well-formed and silent about "
             "it, so it is refused here instead")
+
+
+def _empty_gates_known(volume, params) -> bool:
+    """Does every reflectivity plane this pass reads name its empty gates?"""
+    return all(sweep.moments[REFLECTIVITY].censor is not None
+               for sweep in volume.sweeps
+               if REFLECTIVITY in sweep.moments
+               and sweep.elevation_angle_deg <= params.max_elevation_deg)
 
 
 def _clear_air_source(volume, clear_air_from_censor: bool) -> str:
@@ -1961,6 +1998,10 @@ class GriddedObservations:
     #: or None on a hand-built set that never said.  The writer records it
     #: in the file's ``superob_params`` so ``z_obs`` is never ambiguous.
     z_reduce: str | None = None
+    #: Whether every radar's pack told empty gates from missing ones, so
+    #: that the mean is over all the gates of a cell; None on a hand-built
+    #: set.  The writer says it in ``z_mean``'s own description.
+    empty_gates_known: bool | None = None
 
     @property
     def windowed(self) -> bool:
@@ -2073,8 +2114,11 @@ def merge_contributions(contributions, grid: TargetGrid, *,
                                      None),
     } for contribution in contributions]
 
+    known = [getattr(c, "empty_gates_known", None) for c in contributions]
     return GriddedObservations(
         **out,
+        empty_gates_known=(False if False in known
+                           else None if None in known else True),
         clear_air_source=clear_air_source,
         z_reduce=z_reduce,
         radars=radars,
@@ -2122,7 +2166,7 @@ def _merge_arrays_reference(contributions, grid, params, z_reduce, shape):
         # share of echo gates, so a distant radar that saw nothing does not
         # thin out what a near one measured.
         echo = contribution.z_count
-        share = echo / np.maximum(echo + contribution.z0_count, 1)
+        share = echo / np.maximum(echo + contribution.z_below_count, 1)
         z_linear[slot] += contribution.z_linear_sum * share
         z_count[slot] += contribution.z_count
         z0_count[slot] += contribution.z0_count

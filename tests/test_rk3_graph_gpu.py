@@ -252,6 +252,31 @@ def test_rk3_graph_adaptive_dt_specified_matches_eager(monkeypatch, qv_mass):
         )
 
 
+@pytest.mark.parametrize("options, captures", [
+    (dict(moist_adv_opt=4, scalar_adv_opt=4, momentum_adv_opt=3), 0), (dict(moist_adv_opt=3), 0), (dict(scalar_adv_opt=4), 0),
+    (dict(moist_adv_opt=2), 0), (dict(momentum_adv_opt=3), 1)])
+def test_a_recorded_step_moves_with_the_transport_asked_for(monkeypatch, options, captures):
+    """The recorded step has pointer kernels for the last stages 0 and 1 only.  With 2, 3 or 4 it stopped on an argument
+    those do not take, or moved with other fluxes; such a run takes the ordinary step.  WENO momentum has no step length in
+    its kernels and is recorded."""
+    from woof.core import dycore, rk3_graph
+
+    one, cfg = _make_domain(specified=True)
+    cfg = dataclasses.replace(cfg, v_mom_adv_order=5, v_sca_adv_order=5, **options)
+    two = _clone_state(one, cfg)
+    monkeypatch.delenv("WOOF_RK3_GRAPH", raising=False)
+    for _ in range(5):
+        dycore.step(one, cfg)
+    rk3_graph.reset_stats()
+    rk3_graph.clear_graphs()
+    monkeypatch.setenv("WOOF_RK3_GRAPH", "1")
+    for _ in range(5):
+        dycore.step(two, cfg)
+    assert rk3_graph.get_stats()["captures"] == captures
+    for field in ("u", "v", "w", "thp", "php", "mup", "qv", "qc", "qr"):
+        _assert_bit_identical(cp.asnumpy(getattr(one, field)), cp.asnumpy(getattr(two, field)), field)
+
+
 def test_rk3_graph_pointer_invalidation_after_reallocation(monkeypatch):
     from woof.core import dycore, rk3_graph
 

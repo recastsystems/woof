@@ -373,8 +373,15 @@ frames' value for that run, with a warning; it never stops a preparation.
 - **Snow** (`woof/data/snow/snow-analysis.v1.json`). Where NOHRSC's masked
   CONUS SNODAS analysis covers a land cell, its newest 06Z analysis at or
   before the start, at most 36 h old, replaces the frames' snow water and depth
-  with the mean of the analysis pixels in the cell. Cells outside it keep the
-  frames' snow. `WOOF_SNOW_ANALYSIS=off` keeps the frames' snow everywhere.
+  with the mean of the analysis pixels in the cell. It is then carried to the
+  hour of the start with HRRR's hourly analyses (read from the NOAA archive on
+  AWS, else on Google): each day at 1 C above freezing melts 4 mm of water by the
+  2 m temperature and 2 mm by the 2 m dew point, and the snow HRRR gained since
+  06Z is added. HRRR's own snow is not taken. Starts before 30 September 2014,
+  or without those files, keep the 06Z snow, and the start says so. Cells
+  outside the analysis keep the frames' snow; within 200 km of its edge that
+  snow takes a share of the analysis's correction, so there is no step along the
+  border. `WOOF_SNOW_ANALYSIS=off` keeps the frames' snow everywhere.
 - **Soil moisture** (`woof/data/soil/land-state.v1.json`;
   [how it is converted](soil-texture-downscaling.md#soil-water-from-another-land-model)). The frames carry
   hex's Noah soil (0-10-40-100-200 cm). For a RUC land surface

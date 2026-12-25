@@ -15,17 +15,30 @@ struct DevicePlanes {
     Clock*clock;
     float *theta,*stress,*eta,*inundation;
     int*bad;
+    float *sx,*sy;
 };
-__global__ void device_init(DeviceParameters p,DevicePlanes a){
+extern "C" __global__ void device_init(DeviceParameters p,DevicePlanes a){
     int k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=p.nx*p.ny)return;
     double h=a.wet[k]>.5f?fmax(double(p.initial_level)-a.bed[k],0.):0.;
     a.u[k]={h,0,0};a.eta[k]=float(h+a.bed[k]);a.inundation[k]=a.wet[k]>.5f?0.f:float(h);
 }
-__global__ void device_clock(Clock*c,float dt){c->dt=dt;}
+// True width of every cell on the ground, from its neighbours' coordinates. A geographic grid's cells narrow toward the
+// pole and a projected grid's by its map factor; one spacing for all of them puts that ratio into every slope.
+__device__ double ground(const float*lat,const float*lon,int a,int b){
+    double y=.5*RAD*(double(lat[b])-lat[a]),x=.5*RAD*remainder(double(lon[b])-lon[a],360.);
+    double s=sin(y)*sin(y)+cos(lat[a]*RAD)*cos(lat[b]*RAD)*sin(x)*sin(x);return 2*EARTH*asin(sqrt(fmin(1.,s)));
+}
+extern "C" __global__ void device_metric(DeviceParameters p,DevicePlanes a,const float*lon){
+    int k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=p.nx*p.ny)return;int i=k%p.nx,j=k/p.nx;
+    int w=i>0?1:0,e=i+1<p.nx?1:0,s=j>0?1:0,n=j+1<p.ny?1:0;
+    double x=ground(a.lat,lon,k-w,k+e)/(w+e),y=ground(a.lat,lon,k-s*p.nx,k+n*p.nx)/(s+n);
+    a.sx[k]=float(x>0?x:p.dx);a.sy[k]=float(y>0?y:p.dy);  // planes without coordinates keep the grid's spacing
+}
+extern "C" __global__ void device_clock(Clock*c,float dt){c->dt=dt;}
 // Radiation stress divided by water density, in grid coordinates. Linear
 // finite-depth dispersion and group/phase-speed ratio retain shallow-water
 // setup; Hs is depth limited by the 0.78 breaking index.
-__global__ void device_stress(DeviceParameters p,DevicePlanes a,const State*u){
+extern "C" __global__ void device_stress(DeviceParameters p,DevicePlanes a,const State*u){
     int k=blockIdx.x*blockDim.x+threadIdx.x,n=p.nx*p.ny;if(k>=n)return;
     float h=float(u[k].h),height=a.hs[k],period=a.tp[k];
     float xx=0,xy=0,yy=0;
@@ -54,7 +67,7 @@ __device__ Flux boundary_flux(State l,State r,float bed,int normal,float dry){
         f={(sr*fa.h-sl*fb.h+sl*sr*(b.h-a.h))*inv,(sr*fa.x-sl*fb.x+sl*sr*(b.x-a.x))*inv,(sr*fa.y-sl*fb.y+sl*sr*(b.y-a.y))*inv};}
     return {f.h,f.x,f.y,0,0};
 }
-__global__ void device_boundary(DeviceParameters p,DevicePlanes a,const State*u){
+extern "C" __global__ void device_boundary(DeviceParameters p,DevicePlanes a,const State*u){
     int id=blockIdx.x*blockDim.x+threadIdx.x;if(id>=2*(p.nx+p.ny))return;
     bool normal=id>=2*p.ny;int q=normal?id-2*p.ny:id;
     int len=normal?p.nx:p.ny;bool left=q<len;int index=q%len;
@@ -63,36 +76,49 @@ __global__ void device_boundary(DeviceParameters p,DevicePlanes a,const State*u)
     if(!(p.boundary_mask&bit)||a.wet[k]<=.5f||u[k].h<=p.dry)return;
     State inner=primitive(u[k],a.bed[k],p.dry),ghost=inner;
     float ext=p.boundary_level+(p.reference_pressure-a.pressure[k])/(RHO*G);
-    ghost.h=ext;float velocity=(left?-1.f:1.f)*sqrtf(G/u[k].h)*(inner.h-ext);
-    if(normal)ghost.y=velocity;else ghost.x=velocity;
+    // The sea outside stands at the external level and carries no current of its own. The Riemann flux between it and
+    // the cell then lets an outgoing wave (hu = c*(eta-ext)) leave whole. A ghost that also moves at the radiation
+    // speed counts that outflow twice, and a third of every wave comes back into the domain with its sign turned.
+    ghost.h=ext;if(normal)ghost.y=0;else ghost.x=0;
     Flux f=boundary_flux(left?ghost:inner,left?inner:ghost,a.bed[k],normal,p.dry);
     if(normal)a.yf[(left?0:p.ny)*p.nx+index]=f;else a.xf[index*(p.nx+1)+(left?0:p.nx)]=f;
 }
-__global__ void device_draining(DeviceParameters p,DevicePlanes a,const State*u){
+// Lengths of a cell's four faces and its area. A face has one length for the two cells that share it.
+struct Cell { double w,e,s,n,area; };
+__device__ Cell cell(DeviceParameters p,DevicePlanes a,int k){
+    int i=k%p.nx,j=k/p.nx;double x=a.sx[k],y=a.sy[k];
+    return {i>0?.5*(y+a.sy[k-1]):y,i+1<p.nx?.5*(y+a.sy[k+1]):y,
+            j>0?.5*(x+a.sx[k-p.nx]):x,j+1<p.ny?.5*(x+a.sx[k+p.nx]):x,x*y};
+}
+extern "C" __global__ void device_draining(DeviceParameters p,DevicePlanes a,const State*u){
     int k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=p.nx*p.ny)return;int i=k%p.nx,j=k/p.nx;
-    double leaving=(fmax(0.,a.xf[j*(p.nx+1)+i+1].h)+fmax(0.,-a.xf[j*(p.nx+1)+i].h))/p.dx
-                  +(fmax(0.,a.yf[(j+1)*p.nx+i].h)+fmax(0.,-a.yf[j*p.nx+i].h))/p.dy;
+    Cell c=cell(p,a,k);
+    double leaving=(c.e*fmax(0.,a.xf[j*(p.nx+1)+i+1].h)+c.w*fmax(0.,-a.xf[j*(p.nx+1)+i].h)
+                   +c.n*fmax(0.,a.yf[(j+1)*p.nx+i].h)+c.s*fmax(0.,-a.yf[j*p.nx+i].h))/c.area;
     a.theta[k]=leaving>0?float(fmin(1.,fmax(u[k].h,0.)/(a.clock->dt*leaving)*(1-2e-7))):1.f;
 }
 __device__ float derivative(const float*f,int k,int stride,int index,int length,double spacing){
     int lo=index>0?k-stride:k,hi=index+1<length?k+stride:k;
     return float((f[hi]-f[lo])/((index>0&&index+1<length?2:1)*spacing));
 }
-__global__ void device_advance(DeviceParameters p,DevicePlanes a,const State*u,State*out,int stage){
+extern "C" __global__ void device_advance(DeviceParameters p,DevicePlanes a,const State*u,State*out,int stage){
     int k=blockIdx.x*blockDim.x+threadIdx.x,n=p.nx*p.ny;if(k>=n)return;int i=k%p.nx,j=k/p.nx;
     State v=u[k];float dt=a.clock->dt;
     Flux w=a.xf[j*(p.nx+1)+i],e=a.xf[j*(p.nx+1)+i+1],b=a.yf[j*p.nx+i],t=a.yf[(j+1)*p.nx+i];
-    double dh=-(e.h-w.h)/p.dx-(t.h-b.h)/p.dy;
-    double qx=-(e.x+e.pl-w.x-w.pr)/p.dx-(t.x-b.x)/p.dy;
-    double qy=-(e.y-w.y)/p.dx-(t.y+t.pl-b.y-b.pr)/p.dy;
+    Cell c=cell(p,a,k);double dx=a.sx[k],dy=a.sy[k],still=.5*G*v.h*v.h;
+    double dh=-(c.e*e.h-c.w*w.h+c.n*t.h-c.s*b.h)/c.area;
+    // The pressure on faces of unequal length is balanced by the pressure on the sides between them (still).
+    double qx=-(c.e*(e.x+e.pl)-c.w*(w.x+w.pr)+c.n*t.x-c.s*b.x-still*(c.e-c.w))/c.area;
+    double qy=-(c.e*e.y-c.w*w.y+c.n*(t.y+t.pl)-c.s*(b.y+b.pr)-still*(c.n-c.s))/c.area;
     if(v.h>p.dry){
-        float px=derivative(a.pressure,k,1,i,p.nx,p.dx),py=derivative(a.pressure,k,p.nx,j,p.ny,p.dy);
+        float px=derivative(a.pressure,k,1,i,p.nx,dx),py=derivative(a.pressure,k,p.nx,j,p.ny,dy);
         float tx=a.ca[k]*a.tx[k]+a.sa[k]*a.ty[k],ty=-a.sa[k]*a.tx[k]+a.ca[k]*a.ty[k];
         if(!isfinite(tx)||!isfinite(ty)||!isfinite(px)||!isfinite(py)){atomicAdd(a.bad+3,1);tx=ty=px=py=0;}
-        float f=1.458423e-4f*sinf(a.lat[k]*RAD);
-        qx+=tx/RHO-v.h/RHO*px+f*v.y-derivative(a.stress,k,1,i,p.nx,p.dx)-derivative(a.stress+n,k,p.nx,j,p.ny,p.dy);
-        qy+=ty/RHO-v.h/RHO*py-f*v.x-derivative(a.stress+n,k,1,i,p.nx,p.dx)-derivative(a.stress+2*n,k,p.nx,j,p.ny,p.dy);
-        double c=sqrt(G*v.h),rate=(fabs(v.x)/v.h+c)/p.dx+(fabs(v.y)/v.h+c)/p.dy;
+        // Coriolis and the turning of the grid lines themselves.
+        float f=1.458423e-4f*sinf(a.lat[k]*RAD)+float((v.y*(c.e-c.w)-v.x*(c.n-c.s))/(v.h*c.area));
+        qx+=tx/RHO-v.h/RHO*px+f*v.y-derivative(a.stress,k,1,i,p.nx,dx)-derivative(a.stress+n,k,p.nx,j,p.ny,dy);
+        qy+=ty/RHO-v.h/RHO*py-f*v.x-derivative(a.stress+n,k,1,i,p.nx,dx)-derivative(a.stress+2*n,k,p.nx,j,p.ny,dy);
+        double gravity=sqrt(G*v.h),rate=(fabs(v.x)/v.h+gravity)/dx+(fabs(v.y)/v.h+gravity)/dy;
         if(dt*rate>p.cfl*(1+1e-5))atomicAdd(a.bad+2,1);
     }
     v={v.h+dt*dh,float(v.x+dt*qx),float(v.y+dt*qy)};
@@ -103,37 +129,4 @@ __global__ void device_advance(DeviceParameters p,DevicePlanes a,const State*u,S
     if(stage&&v.h>p.dry){float damping=1+dt*G*p.manning*p.manning*hypotf(v.x,v.y)/powf(v.h,7.f/3.f);v.x/=damping;v.y/=damping;}
     out[k]=v;
     if(stage){a.eta[k]=float(v.h+a.bed[k]);a.inundation[k]=a.wet[k]>.5f?0.f:float(v.h);}
-}
-// Pointer table contains only device addresses; its host lifetime ends after
-// launch arguments have been copied by the CUDA runtime. No allocation,
-// synchronization, graph operation, or host field transfer occurs here.
-static DevicePlanes bind(void**a){
-    return {(float*)a[0],(float*)a[1],(float*)a[2],(float*)a[3],(float*)a[4],(float*)a[5],
-        (float*)a[6],(float*)a[7],(float*)a[8],(float*)a[9],(float*)a[10],
-        (State*)a[11],(State*)a[12],(State*)a[13],(Flux*)a[14],(Flux*)a[15],
-        (Clock*)a[16],(float*)a[17],(float*)a[18],(float*)a[19],(float*)a[20],(int*)a[21]};
-}
-extern "C" int surge_device_init(const DeviceParameters*p,void**pointers,cudaStream_t stream){
-    auto a=bind(pointers);device_init<<<(p->nx*p->ny+255)/256,256,0,stream>>>(*p,a);return cudaGetLastError();
-}
-extern "C" int surge_device_step(const DeviceParameters*p,void**pointers,cudaStream_t stream,float dt,int pieces){
-    auto a=bind(pointers);Parameters base={};base.nx=p->nx;base.ny=p->ny;base.dry=p->dry;
-    int n=p->nx*p->ny,blocks=(n+255)/256,xb=((p->nx+1)*p->ny+255)/256,yb=(p->nx*(p->ny+1)+255)/256;
-    device_clock<<<1,1,0,stream>>>(a.clock,dt);
-    for(int sub=0;sub<pieces;++sub){
-        for(int stage=0;stage<2;++stage){
-            const State*u=stage?a.first:a.u;State*out=stage?a.second:a.first;
-            device_stress<<<blocks,256,0,stream>>>(*p,a,u);
-            faces<<<xb,256,0,stream>>>(base,u,a.bed,nullptr,nullptr,nullptr,a.clock,a.xf,0,stage);
-            faces<<<yb,256,0,stream>>>(base,u,a.bed,nullptr,nullptr,nullptr,a.clock,a.yf,1,stage);
-            device_boundary<<<(2*(p->nx+p->ny)+255)/256,256,0,stream>>>(*p,a,u);
-            device_draining<<<blocks,256,0,stream>>>(*p,a,u);
-            limit_faces<<<xb,256,0,stream>>>(base,a.xf,a.theta,a.clock,0);
-            limit_faces<<<yb,256,0,stream>>>(base,a.yf,a.theta,a.clock,1);
-            device_advance<<<blocks,256,0,stream>>>(*p,a,u,out,stage);
-        }
-        cudaError_t rc=cudaMemcpyAsync(a.u,a.second,n*sizeof(State),cudaMemcpyDeviceToDevice,stream);
-        if(rc!=cudaSuccess)return rc;
-    }
-    return cudaGetLastError();
 }

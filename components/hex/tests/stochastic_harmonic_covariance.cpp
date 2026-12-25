@@ -27,7 +27,7 @@ int main() {
     const double lon[] = {0, 1.3, -.7, 2.1, 0, pi,
                           -1.24, 2*pi-1.24, pi-1.24, pi-1e-10};
     constexpr int points = sizeof(lat)/sizeof(lat[0]);
-    const int degrees[] = {1, 12, 48, 132, 512};
+    const int degrees[] = {1, 12, 48, 132, 512, 1800};
     std::cout << std::setprecision(17) << "{\"points\":" << points
               << ",\"pairs_per_degree\":" << points*(points+1)/2 << ",\"cases\":[";
     bool failed = false;

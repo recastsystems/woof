@@ -35,11 +35,12 @@ extern "C" __global__ void clwrf_output_calc(
  float* u10mean,float* v10mean,float* spduv10mean,float* u10std,float* v10std,float* spduv10std,
  float* raincmax,float* raincmean,float* raincstd,float* traincmax,
  float* rainncmax,float* rainncmean,float* rainncstd,float* trainncmax,
- int* nsteps,int count,float dt,float xtime,float seconds,int interval) {
+ int* nsteps,int count,float dt,float xtime,float seconds,int interval,int marks) {
  int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=count)return;
  int period=clwrf_nint(interval*60.f/dt);
  bool reset=clwrf_nint(seconds/dt)%period==0;
  bool finish=clwrf_nint((seconds+dt)/dt)%period==0;
+ if(marks>=0){reset=marks&1;finish=marks&2;} // the host's interval clock
  int n=reset?1:nsteps[i]+1;nsteps[i]=n;
  float tt=xtime+dt/60.f;
  clwrf_six(t2[i]-273.f,tt,reset,finish,n,t2min[i],t2max[i],t2mean[i],t2std[i],tt2min[i],tt2max[i],true);

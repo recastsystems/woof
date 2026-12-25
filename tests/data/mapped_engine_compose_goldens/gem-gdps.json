@@ -5,7 +5,7 @@
   },
   "mapping": {
     "name": "rw-wps-gem-gdps-grib2.mapping.json",
-    "sha256": "093f2286700f539baa33b425e0d2a2f30a8622bbff3918f588c189b2c1c3f9fa"
+    "sha256": "b40127e6c51b54f3053c5f8457074a776b42fdb210e034c082da41f36363901c"
   },
   "measured_on": {
     "machine": "AMD64",

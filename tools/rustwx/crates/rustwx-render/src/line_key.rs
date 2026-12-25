@@ -1,5 +1,9 @@
-//! A line key: the names of a map's line sets (an ensemble's members on a paintball or spaghetti map), each in the
-//! colour of its lines, drawn in the legend column beside the map, where a colour bar goes, and never over the map.
+//! A line key: the names of a map's line sets (an ensemble's members on a paintball or spaghetti map), each after a
+//! short piece of its line, drawn in the legend column beside the map, where a colour bar goes, and never over the map.
+//!
+//! THE BREAKAGE THE PIECES OF LINE CLOSE (science check, 23 Dec 2026): a name stood alone, in its line's colour
+//! darkened until small type reads on a light page. Darkened, the colours no longer told the members apart: 5 of 10
+//! names, and 30 of 40, were nearer to another member's line than to their own.
 //!
 //! THE BREAKAGE THIS CLOSES (gpuwm 3.0.16, a 10-member HRRR ensemble, 14 Dec 2026): the
 //! paintball key was drawn as map labels at grid points near the domain's north-east corner. Once the ensemble maps
@@ -10,8 +14,8 @@
 //! The key takes the slot a colour bar has: a column beside the map from its top (a planned canvas's right gutter,
 //! or the fixed layout's vertical bar room), or rows under it (a wide map's bottom bar band). The map box is the one
 //! a colour-bar map of the same canvas has, so a paintball's map and georef stay the control map's. Labels are set
-//! as large as the slot holds them all, from the colour bar's tick size down to about seven tenths of it, a long
-//! label wrapping at its spaces. A roster that still does not fit (about 45 members in a 700 px column) is set once
+//! as large as the slot holds them all, from the colour bar's tick size down to about seven tenths of it: each on one
+//! line where that is large enough, else a long label wrapping at its spaces. A roster that still does not fit (about 45 members in a 700 px column) is set once
 //! more with the words every label shares ("Member") as a heading and the rest ("1", "2", ...) in columns. A roster of
 //! long names beyond that (the site's 16-member storm-scale roster, `gpuwm/data/roster-storm-scale-16.json`) is set
 //! with each label's place number in front ("3 HRRR start, start and edges nudged ..."), so every member stays told
@@ -56,11 +60,23 @@ pub struct KeyLine {
     pub h: u32,
 }
 
+/// The piece of line drawn before a label, in canvas pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeySwatch {
+    pub entry: usize,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
 /// A key laid out in its slot, at one text size.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeyLayout {
     pub size: f32,
     pub lines: Vec<KeyLine>,
+    /// One for each label, before its first line.
+    pub swatches: Vec<KeySwatch>,
     /// Every label is drawn whole, inside the slot. False only for a roster too long for the slot even in its
     /// compact form: each label keeps its place number and is cut to its room, and the render warns.
     pub whole: bool,
@@ -77,6 +93,30 @@ fn sizes(largest: f32, smallest: f32) -> Vec<f32> {
     let largest = largest.max(smallest);
     let steps = 8;
     (0..=steps).map(|k| largest - (largest - smallest) * k as f32 / steps as f32).collect()
+}
+
+/// The piece of line before a label in rows of `line_h`: its width and height.
+fn swatch_size(line_h: u32) -> (u32, u32) {
+    (((line_h as f32) * 0.8).round().max(8.0) as u32, ((line_h as f32) * 0.28).round().max(3.0) as u32)
+}
+
+/// The room a label's text leaves on its left for its piece of line.
+fn indent(line_h: u32) -> u32 {
+    swatch_size(line_h).0 + ((line_h as f32) * 0.25).round().max(3.0) as u32
+}
+
+/// Each label's piece of line, level with the middle of the label's first line of text.
+fn swatches(lines: &[KeyLine]) -> Vec<KeySwatch> {
+    let mut out: Vec<KeySwatch> = Vec::new();
+    for line in lines {
+        let Some(entry) = line.entry else { continue };
+        if out.iter().any(|swatch| swatch.entry == entry) {
+            continue;
+        }
+        let (w, h) = swatch_size(line.h);
+        out.push(KeySwatch { entry, x: line.x.saturating_sub(indent(line.h)), y: line.y + line.h.saturating_sub(h) / 2, w, h });
+    }
+    out
 }
 
 /// `label` broken at its spaces into lines no wider than `room`; None when one word alone is wider.
@@ -109,16 +149,21 @@ fn column_gap(line_h: u32) -> u32 {
     ((line_h as f32) * 0.8).round().max(4.0) as u32
 }
 
-/// The whole labels down one column at `size`, or None when they do not all fit.
-fn column(labels: &[&str], slot: KeySlot, size: f32, face: &KeyFace) -> Option<Vec<KeyLine>> {
+/// The whole labels down one column at `size`, or None when they do not all fit. `one_line`: no label is wrapped.
+fn column(labels: &[&str], slot: KeySlot, size: f32, face: &KeyFace, one_line: bool) -> Option<Vec<KeyLine>> {
     let lh = (face.line_h)(size);
     let gap = row_gap(lh);
+    let room = slot.w.checked_sub(indent(lh))?;
     let mut lines = Vec::new();
     let mut y = slot.y;
     for (entry, label) in labels.iter().enumerate() {
-        for text in wrap(label, slot.w, size, face)? {
+        let own = wrap(label, room, size, face)?;
+        if one_line && own.len() > 1 {
+            return None;
+        }
+        for text in own {
             let w = (face.width)(&text, size);
-            lines.push(KeyLine { entry: Some(entry), text, x: slot.x, y, w, h: lh });
+            lines.push(KeyLine { entry: Some(entry), text, x: slot.x + indent(lh), y, w, h: lh });
             y += lh;
         }
         y += gap;
@@ -134,15 +179,17 @@ fn rows(items: &[(Option<usize>, String)], slot: KeySlot, size: f32, face: &KeyF
     let (mut x, mut y) = (slot.x, slot.y);
     for (entry, text) in items {
         let w = (face.width)(text, size);
-        if w > slot.w {
+        // A shared heading names no line of its own.
+        let before = entry.map_or(0, |_| indent(lh));
+        if before + w > slot.w {
             return None;
         }
-        if x > slot.x && x + w > slot.x + slot.w {
+        if x > slot.x && x + before + w > slot.x + slot.w {
             x = slot.x;
             y += lh + gap_y;
         }
-        lines.push(KeyLine { entry: *entry, text: text.clone(), x, y, w, h: lh });
-        x += w + gap_x;
+        lines.push(KeyLine { entry: *entry, text: text.clone(), x: x + before, y, w, h: lh });
+        x += before + w + gap_x;
     }
     (y + lh <= slot.y + slot.h).then_some(lines)
 }
@@ -160,7 +207,8 @@ fn grid(heading: &str, items: &[(Option<usize>, String)], slot: KeySlot, size: f
         top += lh;
     }
     top += gap;
-    let cell = items.iter().map(|(_, text)| (face.width)(text, size)).max().unwrap_or(0) + column_gap(lh);
+    let before = indent(lh);
+    let cell = before + items.iter().map(|(_, text)| (face.width)(text, size)).max().unwrap_or(0) + column_gap(lh);
     let columns = (((slot.w + column_gap(lh)) / cell.max(1)) as usize).max(1);
     let per_column = items.len().div_ceil(columns).max(1);
     if top + per_column as u32 * (lh + gap) - gap > slot.y + slot.h {
@@ -169,11 +217,11 @@ fn grid(heading: &str, items: &[(Option<usize>, String)], slot: KeySlot, size: f
     for (k, (entry, text)) in items.iter().enumerate() {
         let (c, r) = (k / per_column, k % per_column);
         let w = (face.width)(text, size);
-        if w > slot.w {
+        if before + w > slot.w {
             return None;
         }
-        lines.push(KeyLine { entry: *entry, text: text.clone(), x: slot.x + c as u32 * cell, y: top + r as u32 * (lh + gap),
-                             w, h: lh });
+        lines.push(KeyLine { entry: *entry, text: text.clone(), x: slot.x + c as u32 * cell + before,
+                             y: top + r as u32 * (lh + gap), w, h: lh });
     }
     Some(lines)
 }
@@ -286,12 +334,14 @@ fn numbered_column(texts: &[String], slot: KeySlot, size: f32, face: &KeyFace) -
     }
     let lh = (face.line_h)(size).max(1);
     let gap = row_gap(lh);
+    let before = indent(lh);
+    let room = slot.w.checked_sub(before)?;
     // n labels of their lines and n - 1 gaps in the slot's height.
     let budget = (slot.h + gap).checked_sub(n * gap)? / lh;
     if budget < n {
         return None;
     }
-    let wrapped: Vec<Vec<String>> = texts.iter().map(|text| wrap_breaking(text, slot.w, size, face)).collect();
+    let wrapped: Vec<Vec<String>> = texts.iter().map(|text| wrap_breaking(text, room, size, face)).collect();
     let need: Vec<u32> = wrapped.iter().map(|own| own.len().max(1) as u32).collect();
     let given = |cap: u32| need.iter().map(|&lines| lines.min(cap)).sum::<u32>();
     let most = need.iter().copied().max().unwrap_or(1);
@@ -311,12 +361,12 @@ fn numbered_column(texts: &[String], slot: KeySlot, size: f32, face: &KeyFace) -
         }
         let take = take as usize;
         for (i, text) in own.iter().take(take).enumerate() {
-            let text = if i + 1 == take && own.len() > take { cut(&own[i..].join(" "), slot.w, size, face) } else { text.clone() };
+            let text = if i + 1 == take && own.len() > take { cut(&own[i..].join(" "), room, size, face) } else { text.clone() };
             let w = (face.width)(&text, size);
-            if w > slot.w {
+            if w > room {
                 return None;
             }
-            lines.push(KeyLine { entry: Some(entry), text, x: slot.x, y, w, h: lh });
+            lines.push(KeyLine { entry: Some(entry), text, x: slot.x + before, y, w, h: lh });
             y += lh;
         }
         y += gap;
@@ -324,18 +374,33 @@ fn numbered_column(texts: &[String], slot: KeySlot, size: f32, face: &KeyFace) -
     Some((lines, whole))
 }
 
-/// Lay out `labels` in `slot`, as large as the slot holds them all whole between `largest` and `smallest`.
+/// Lay out `labels` in `slot`, each after a piece of its line, as large as the slot holds them all whole between
+/// `largest` and `smallest`.
 pub fn layout_line_key(labels: &[&str], slot: KeySlot, largest: f32, smallest: f32, face: &KeyFace) -> KeyLayout {
+    let (size, lines, whole) = lay_out(labels, slot, largest, smallest, face);
+    KeyLayout { size, swatches: swatches(&lines), lines, whole }
+}
+
+/// The text of [`layout_line_key`]: its size, its lines, and whether every label is whole.
+fn lay_out(labels: &[&str], slot: KeySlot, largest: f32, smallest: f32, face: &KeyFace) -> (f32, Vec<KeyLine>, bool) {
     let sizes = sizes(largest, smallest);
+    // Down a column a short name ("Member 10") reads best on one line, if a little smaller.
+    if slot.flow == KeyFlow::Column {
+        for &size in &sizes {
+            if let Some(lines) = column(labels, slot, size, face, true) {
+                return (size, lines, true);
+            }
+        }
+    }
     let whole: Vec<(Option<usize>, String)> =
         labels.iter().enumerate().map(|(k, label)| (Some(k), label.trim().to_string())).collect();
     for &size in &sizes {
         let lines = match slot.flow {
-            KeyFlow::Column => column(labels, slot, size, face),
+            KeyFlow::Column => column(labels, slot, size, face, false),
             KeyFlow::Rows => rows(&whole, slot, size, face),
         };
         if let Some(lines) = lines {
-            return KeyLayout { size, lines, whole: true };
+            return (size, lines, true);
         }
     }
     if let Some((heading, rest)) = shared_heading(labels) {
@@ -350,7 +415,7 @@ pub fn layout_line_key(labels: &[&str], slot: KeySlot, largest: f32, smallest: f
                 }
             };
             if let Some(lines) = lines {
-                return KeyLayout { size, lines, whole: true };
+                return (size, lines, true);
             }
         }
     }
@@ -360,7 +425,7 @@ pub fn layout_line_key(labels: &[&str], slot: KeySlot, largest: f32, smallest: f
     let texts: Vec<String> = labels.iter().enumerate().map(|(k, label)| numbered(k, label)).collect();
     if slot.flow == KeyFlow::Column {
         if let Some((lines, whole)) = numbered_column(&texts, slot, smallest, face) {
-            return KeyLayout { size: smallest, lines, whole };
+            return (smallest, lines, whole);
         }
     }
     // Too many for even one line each: in as many columns (or rows) as the slot needs, each label cut to its cell.
@@ -368,15 +433,16 @@ pub fn layout_line_key(labels: &[&str], slot: KeySlot, largest: f32, smallest: f
     let lh = (face.line_h)(size);
     let gap = row_gap(lh);
     let pitch = lh + gap;
+    let before = indent(lh);
     let lines = match slot.flow {
         KeyFlow::Column => {
             let per_column = (((slot.h + gap) / pitch.max(1)) as usize).max(1);
             let columns = labels.len().div_ceil(per_column).max(1);
             let cell = slot.w / columns as u32;
             texts.iter().enumerate().map(|(k, label)| {
-                let text = cut(label, cell.saturating_sub(column_gap(lh) / 2), size, face);
+                let text = cut(label, cell.saturating_sub(column_gap(lh) / 2 + before), size, face);
                 let w = (face.width)(&text, size);
-                KeyLine { entry: Some(k), text, x: slot.x + (k / per_column) as u32 * cell,
+                KeyLine { entry: Some(k), text, x: slot.x + (k / per_column) as u32 * cell + before,
                           y: slot.y + (k % per_column) as u32 * pitch, w, h: lh }
             }).collect()
         }
@@ -385,22 +451,29 @@ pub fn layout_line_key(labels: &[&str], slot: KeySlot, largest: f32, smallest: f
             let per_row = labels.len().div_ceil(rows_fit).max(1);
             let cell = slot.w / per_row as u32;
             texts.iter().enumerate().map(|(k, label)| {
-                let text = cut(label, cell.saturating_sub(column_gap(lh) / 2), size, face);
+                let text = cut(label, cell.saturating_sub(column_gap(lh) / 2 + before), size, face);
                 let w = (face.width)(&text, size);
-                KeyLine { entry: Some(k), text, x: slot.x + (k % per_row) as u32 * cell,
+                KeyLine { entry: Some(k), text, x: slot.x + (k % per_row) as u32 * cell + before,
                           y: slot.y + (k / per_row) as u32 * pitch, w, h: lh }
             }).collect()
         }
     };
-    KeyLayout { size, lines, whole: false }
+    (size, lines, false)
 }
 
-/// Draw a laid-out key: each label in its colour, the shared heading of a compact key in `heading_color`.
-pub(crate) fn draw_line_key(img: &mut RgbaImage, layout: &KeyLayout, colors: &[Rgba], heading_color: Rgba,
+/// Draw a laid-out key: before each label a piece of its line in `colors`, and every word in `text_color`.
+pub(crate) fn draw_line_key(img: &mut RgbaImage, layout: &KeyLayout, colors: &[Rgba], text_color: Rgba,
                             draw: &dyn Fn(&mut RgbaImage, &str, i32, i32, Rgba, f32)) {
+    for swatch in &layout.swatches {
+        let Some(color) = colors.get(swatch.entry) else { continue };
+        for y in swatch.y..(swatch.y + swatch.h).min(img.height()) {
+            for x in swatch.x..(swatch.x + swatch.w).min(img.width()) {
+                img.put_pixel(x, y, image::Rgba([color.r, color.g, color.b, 255]));
+            }
+        }
+    }
     for line in &layout.lines {
-        let color = line.entry.and_then(|k| colors.get(k).copied()).unwrap_or(heading_color);
-        draw(img, &line.text, line.x as i32, line.y as i32, color, layout.size);
+        draw(img, &line.text, line.x as i32, line.y as i32, text_color, layout.size);
     }
 }
 
@@ -464,6 +537,17 @@ mod tests {
                         assert!(!overlaps(line, other), "{line:?} overlaps {other:?}: {what}");
                     }
                 }
+                // Before each label stands one piece of its line, inside the slot and off every word.
+                assert_eq!(key.swatches.iter().map(|s| s.entry).collect::<Vec<_>>(), (0..labels.len()).collect::<Vec<_>>(), "{what}");
+                for swatch in &key.swatches {
+                    let first = key.lines.iter().find(|l| l.entry == Some(swatch.entry)).unwrap();
+                    assert!(swatch.x >= slot.x && swatch.x + swatch.w < first.x && swatch.w >= 8 && swatch.h >= 3
+                        && swatch.y >= first.y && swatch.y + swatch.h <= first.y + first.h, "{swatch:?} {first:?}: {what}");
+                    for line in &key.lines {
+                        assert!(swatch.x + swatch.w <= line.x || line.x + line.w <= swatch.x
+                            || swatch.y + swatch.h <= line.y || line.y + line.h <= swatch.y, "{swatch:?} on {line:?}: {what}");
+                    }
+                }
                 // The whole text of each label is on the canvas, in order: its own lines, after the shared heading
                 // when the key is compact.
                 let heading = key.lines.iter().filter(|l| l.entry.is_none()).map(|l| l.text.as_str())
@@ -478,9 +562,10 @@ mod tests {
         }
     }
 
-    /// The run's 10 members are set at the colour bar's own tick size on both of its domains.
+    /// The run's 10 members are each on one line on both of its domains, no smaller than three quarters of the colour
+    /// bar's tick size.
     #[test]
-    fn ten_members_are_set_at_the_bars_tick_size_on_the_runs_domains() {
+    fn ten_members_are_each_on_one_line_on_the_runs_domains() {
         let (width, line_h) = planned_face();
         let face = KeyFace { width: &*width, line_h: &*line_h };
         for aspect in [854.0 / 704.0, 864.0 / 694.0] {
@@ -492,7 +577,7 @@ mod tests {
             let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
             let key = layout_line_key(&refs, slot, plan.tick_px, plan.tick_px * 0.72, &face);
             assert!(key.whole && key.lines.len() == 10, "{key:?}");
-            assert!(key.size >= plan.tick_px - 1.0, "{key:?}");
+            assert!(key.size >= plan.tick_px * 0.75, "{key:?}");
         }
     }
 
@@ -594,6 +679,26 @@ mod tests {
         // A label already ending in its number keeps it once.
         assert_eq!(numbered(2, "Member 3"), "Member 3");
         assert_eq!(numbered(2, "Lagged 3 h"), "3 Lagged 3 h");
+    }
+
+    /// A label's piece of line is in its line's own colour and its words in the key's one ink, whatever the colour.
+    #[test]
+    fn a_name_stands_after_its_own_line_and_is_set_in_one_ink() {
+        let (width, line_h) = planned_face();
+        let face = KeyFace { width: &*width, line_h: &*line_h };
+        let slot = KeySlot { x: 4, y: 4, w: 90, h: 60, flow: KeyFlow::Column };
+        let key = layout_line_key(&["Member 1", "Member 2"], slot, 14.0, 10.0, &face);
+        let colors = [Rgba::with_alpha(255, 187, 120, 255), Rgba::with_alpha(17, 119, 187, 255)];
+        let ink = Rgba::with_alpha(30, 30, 30, 255);
+        let mut img = RgbaImage::from_pixel(100, 70, image::Rgba([255; 4]));
+        let inks = std::cell::RefCell::new(Vec::new());
+        draw_line_key(&mut img, &key, &colors, ink, &|_, _, _, _, color, _| inks.borrow_mut().push(color));
+        assert!(inks.borrow().iter().all(|color| *color == ink), "{inks:?}");
+        for swatch in &key.swatches {
+            let at = img.get_pixel(swatch.x + swatch.w / 2, swatch.y + swatch.h / 2).0;
+            let line = colors[swatch.entry];
+            assert_eq!(at, [line.r, line.g, line.b, 255]);
+        }
     }
 
     /// Only a roster beyond even the compact form is cut, and the layout says so.

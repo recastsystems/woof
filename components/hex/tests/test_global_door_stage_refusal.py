@@ -71,6 +71,7 @@ def test_main_once_relays_a_door_refusal_to_the_file(tmp_path, monkeypatch):
     parser = argparse.ArgumentParser()
     parser.add_argument("word")
     parser.set_defaults(handler=handler, command="word")
+    monkeypatch.setattr(cli, "_print_help", list)       # "word" is none of the program's commands
     monkeypatch.setattr(cli, "build_parser", lambda word: parser)
     monkeypatch.setattr(cli, "_fold_stochastic_switches", lambda arguments: None)
     monkeypatch.setattr(cli, "_select_numerics", lambda arguments: None)

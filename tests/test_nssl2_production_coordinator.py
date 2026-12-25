@@ -124,7 +124,7 @@ def test_production_order_keeps_one_concentration_workspace_until_scatter(monkey
         }
         return workspace
 
-    def reduce_precip(actual_workspace, *outputs, air_density, dt_s):
+    def reduce_precip(actual_workspace, *outputs, air_density, dt_s, shapes):
         events.append("precip")
         assert actual_workspace is workspace
         assert air_density is density

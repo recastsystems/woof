@@ -243,11 +243,13 @@ def _wind_component_m_s(direction_deg: float, speed_m_s: float, component: str):
 
 
 def _altimeter_station_pa(altimeter_in_hg: float, elevation_m: float) -> float:
-    # The altimeter setting is defined as the ISA sea-level reduction of
-    # station pressure, so inverting it with the ISA column recovers station
-    # pressure at station elevation.
-    return (altimeter_in_hg * INHG_TO_PA) * (
-        1.0 - ISA_LAPSE_K_M * elevation_m / ISA_SEA_LEVEL_K
+    # The altimeter setting is the ISA sea-level pressure of the column whose
+    # pressure altitude at the station is that of the measured station
+    # pressure, A = p0 ((p/p0)^k + L h/T0)^(1/k); this is its inverse.  A
+    # times the ISA ratio at h is the same only at the standard setting.
+    return ISA_SEA_LEVEL_PA * (
+        (altimeter_in_hg * INHG_TO_PA / ISA_SEA_LEVEL_PA) ** (1.0 / ISA_EXPONENT)
+        - ISA_LAPSE_K_M * elevation_m / ISA_SEA_LEVEL_K
     ) ** ISA_EXPONENT
 
 

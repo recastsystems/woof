@@ -330,15 +330,15 @@ def test_a_bare_gdas_fetch_takes_the_row_spacing():
     """An omitted cadence is the registry row's, so any whole window plans."""
 
     assert fetch.container_default_cadence("gdas") == 1
-    assert fetch.container_default_cadence("gfs") == 3
+    assert fetch.container_default_cadence("gfs") == 1
     assert fetch.container_forecast_hours("gdas", 1) == (0, 1)
     assert fetch.container_forecast_hours("gdas", 3) == (0, 1, 2, 3)
     assert fetch.gdas_forecast_hours(2) == (0, 1, 2)
     fetch.validate_fetch_hints(
         {"source": "gdas", "cycle": "2023-03-31T18", "hours": 1},
         source=fetch.COMMAND_LINE_HINTS)
-    # The GFS default is the same number it always was.
-    assert fetch.container_forecast_hours("gfs", 6) == (0, 3, 6)
+    # GFS is hourly to f120 (it was 3-hourly until 3.0.20).
+    assert fetch.container_forecast_hours("gfs", 6) == (0, 1, 2, 3, 4, 5, 6)
 
 
 # --------------------------------------------------------------------------

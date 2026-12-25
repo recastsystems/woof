@@ -618,6 +618,11 @@ vert_interp.cu's wrf_vi_pressure_log uses the Arm logf tables from
 glibc_flt32.cuh and reproduces its range reduction and polynomial with
 fused binary64 operations.
 
+woof/table_kernels/glibc_libm64.cuh, which the Thompson table kernels use, is
+generated from Arm's own v24.01 release (math/exp.c, math/log.c, math/pow.c,
+math/expf.c, math/logf.c, math/powf.c and their data files, all MIT), not from
+glibc's copy.
+
 The sinf / cosf cores and their tables in
 woof/core/kernels/glibc_trig_flt32.cuh are also Arm's work. Their sources
 are math/sinf.c, math/cosf.c, math/sincosf.h and math/sincosf_data.c.
@@ -984,7 +989,7 @@ Py-ART (UChicago Argonne, LLC)
 tools/region_global_dealias/ is a Rust port of Py-ART's
 dealias_region_based, driven from woof/obs/dealias_region.py and
 shipped as a compiled library in the release bridge bundles and in
-platform wheels. Py-ART is "Copyright (c) 2013, UChicago Argonne, LLC",
+the recast-woof-rda wheels. Py-ART is "Copyright (c) 2013, UChicago Argonne, LLC",
 produced under U.S. Government contract DE-AC02-06CH11357 for Argonne
 National Laboratory, and is BSD 3-Clause with an added government-rights
 paragraph requiring that modified derivatives be clearly marked so as
@@ -1016,8 +1021,8 @@ mpas_in_cell from mpas_geometry_utils.F, the constants of mpas_constants.F,
 and the soil and surface companions of
 core_atmosphere/physics/mpas_atmphys_initialize_real.F. It builds the five
 rw_mpas_* executables -- mesh, static, init, convert, lbc -- which are
-distributed COMPILED, in the release bridge bundles and in platform wheels
-at woof/libexec/bridges/.
+distributed COMPILED, in the release bridge bundles and in the recast-woof-rda
+wheels at recast_woof_native/bridges/.
 
 MPAS-Model is BSD 3-Clause, "Copyright (c) 2013-2019, Los Alamos National
 Security, LLC (LANS) ... and the University Corporation for Atmospheric
@@ -1070,7 +1075,8 @@ beside the code at tools/static_rust_port/numpy_src/ and
 tools/rustwx/crates/static-fields/. Clause 2, binary form: static_fields
 is one of the artifacts named in woof.bridge_assets.BUNDLED_ARTIFACTS and
 the rw_mpas_* executables link it, so it reaches users compiled, in the
-release bridge bundles and in platform wheels; the same text is reproduced
+release bridge bundles and in the recast-woof-rda wheels; the same text is
+reproduced
 in the binary-form notice described under "Compiled artifacts" below.
 
 This entry arrived late and the reason is recorded because it is the shape
@@ -1081,6 +1087,25 @@ package, false of a first-party crate that ports NumPy's kernels into
 itself. A file carrying third-party expression while belonging to no
 dependency tree is in neither bucket. MPAS above was found the same way and
 in the same pass.
+
+--------------------------------------------------------------------------
+
+SHARPpy
+
+tools/rustwx/crates/rw-post/src/severe/sharppy.rs and
+tools/rustwx/crates/rw-post/kernels/severe_c.cu carry SHARPpy's parcel
+routines (its thermodynamic polynomials, the ascent, CAPE and CIN, and the
+LFC and EL searches), rewritten in Rust and in CUDA C++ after the vendored
+crate sharprs, so that the CAPE of a GRIB2 file is the one of the maps and
+of the soundings.
+
+SHARPpy is BSD 3-Clause: "Copyright (c) 2011, Patrick T. Marsh & John
+Hart", "Copyright (c) 2012, MetPy Developers" and "Copyright (c) 2020,
+Kelton Halbert, Greg Blumberg & Tim Supinie". The full text is at
+tools/rustwx/vendor/sharprs/LICENSE. The code reaches users compiled, in the
+release bridge bundles and in the recast-woof-rda and gpuwm-kernels wheels; the
+same text is reproduced in the binary-form notice described under "Compiled
+artifacts" below.
 
 --------------------------------------------------------------------------
 
@@ -1120,12 +1145,13 @@ below; a renderer shipped without it would satisfy clause 2 nowhere.
 
 --------------------------------------------------------------------------
 
-Compiled artifacts (release bridge bundles and platform wheels)
+Compiled artifacts (release bridge bundles and recast-woof-rda wheels)
 
 98 Rust executables and libraries (woof.bridge_assets
 .BUNDLED_ARTIFACTS) are distributed in compiled form: as GitHub release
-bridge bundles, and staged into platform wheels at woof/libexec/bridges/.
-A platform wheel carries all of them except the on-demand set
+bridge bundles, and staged into the recast-woof-rda wheels at
+recast_woof_native/bridges/ (through 3.0.19, into gpuwm's own platform wheels).
+A recast-woof-rda wheel carries all of them except the on-demand set
 (woof.bridge_assets.on_demand_artifacts: the observation-stream and
 observation readers, the sounding renderer and the gauge verifier), which
 are fetched from the bundle on first use. Renderer tools share the rw_wrfbatch
@@ -1303,7 +1329,8 @@ Map and boundary data
 
 The renderer's basemap assets, carried in the release bridge bundles,
 are Natural Earth 110m and 10m vector layers (public domain,
-https://www.naturalearthdata.com/) and the U.S. Census Bureau
+https://www.naturalearthdata.com/), whose 10m populated places also name
+the cities on a map outside the U.S., and the U.S. Census Bureau
 cartographic boundary file cb_2023_us_county_5m (a work of the United
 States Government, not subject to copyright under 17 U.S.C. 105).
 Neither carries a redistribution condition. Source URLs and status are
@@ -1363,8 +1390,9 @@ terms of their own:
     machine learning", PLOS ONE 12(2): e0169748), licensed CC BY 4.0
     (https://creativecommons.org/licenses/by/4.0/); NCAR generated the
     WPS tiles and the mirror does not modify them.
-  * soiltemp_era5_1deg (the default deep-soil temperature) is built on
-    the user's machine from the ERA5 1990-2019 hourly climatology
+  * soiltemp_era5_1deg (the default deep-soil temperature,
+    woof/data/geog/soiltemp_era5_1deg) is built from the ERA5 1990-2019
+    hourly climatology
     published by WeatherBench 2 (Rasp et al. 2024, doi:10.1029/
     2023MS004019) under the Licence to Use Copernicus Products. Credit:
     Contains modified Copernicus Climate Change Service information
@@ -1430,6 +1458,12 @@ cover carries terms of its own:
     whole class numbers without the source's packing. Neither the European
     Commission nor ECMWF is responsible for any use of this information.
 
+  * woof/data/soil/terra-soil-class-icon-0p125.npz (DWD's soil class, used
+    to convert the soil water of a start from ICON) is the static soil type
+    field of the ICON global model, Deutscher Wetterdienst open data,
+    licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
+    Modified: nearest cell of a 0.125 degree grid, whole class numbers.
+
 
 --------------------------------------------------------------------------
 
@@ -1449,7 +1483,7 @@ are reproduced at:
 
 BowEcho's PYART-LICENSE.txt is byte-identical to the grant already retained
 at licenses/LICENSE-PyART-Argonne-BSD-3-Clause.txt. The compiled radar
-bridge's notices accompany both bridge bundles and platform wheels in
+bridge's notices accompany both bridge bundles and recast-woof-rda wheels in
 licenses/THIRD-PARTY-LICENSES-bridge-binaries.txt. No optional scattering
 lookup-table pack is included in these source trees or binary notices.
 
@@ -1512,18 +1546,16 @@ modification statement, is woof/core/kernels/tempo325/NOTICE-TEMPO.txt.
 tempo325/tempo_common.cuh's device log10 is likewise FDLIBM's e_log10.c and is
 covered by the FDLIBM notice above.
 
-The NextGen example manifest woof/data/hydro/demos.v1.json identifies inputs
-from NOAA-OWP/t-route at 12a8eae0cdfed437143c590659fa7077605a5e70.
-The repository software Apache-2.0 licence and NOAA disclaimer are retained in
-licenses/LICENSE-t-route-Apache-2.0.txt and
-licenses/NOTICE-t-route-NOAA-terms.md. Dataset-specific licence verification
-is recorded separately in the example receipt; no NOAA endorsement is implied.
-No native t-route source or executable is included with this example manifest.
-The v201 example dataset has no verified source-specific licence here and its
-acquisition is held. Lynker hydrofabric v2.2 data is CC BY-NC-SA 4.0 and is
-restricted to noncommercial development/referee work, excluded from shipped
-data, demo kits and default downloads. The public demo awaits a separately
-verified public-domain hydrofabric recipe or NOAA dataset.
+The river demo table woof/data/hydro/demos.v2.json names places and forecast
+cycles only; it identifies no river data. The river network of a run is built on
+the user's machine from the provider rows of
+woof/data/hydro/fabric-providers.v1.json, which record each source's terms.
+The NOAA-OWP/t-route software licence (Apache-2.0) and NOAA disclaimer are
+retained in licenses/LICENSE-t-route-Apache-2.0.txt and
+licenses/NOTICE-t-route-NOAA-terms.md; no NOAA endorsement is implied. No native
+t-route source or executable is included. Lynker hydrofabric v2.2 data is
+CC BY-NC-SA 4.0 and is restricted to noncommercial development/referee work,
+excluded from shipped data, demo kits and default downloads.
 
 NextGen reservoir kernels
 ------------------------

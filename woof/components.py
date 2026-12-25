@@ -6,10 +6,10 @@ as a subpackage, regional and global (``woof hex global``).  It keeps its own
 complete command-line parser, so the front door hands the rest of the command
 line to it unchanged instead of re-declaring its options here.
 
-(1.2.3) WOOF-RDA, rapid data assimilation on GPUs, is a separate distribution (recast-woof-rda,
-``pip install "recast-woof[rda]"``), experimental and off by default.  Its door is an optional
-component: it is listed and dispatched only when ``importlib.util.find_spec("woof_rda")`` finds the
-package, so an install without it has the same ``woof --help`` and the same doors as before.
+WOOF-RDA, rapid data assimilation on GPUs (``woof_rda``), is experimental and runs only when it is
+called.  It is in the distribution recast-woof-rda, which every install brings from 1.2.12 on because the
+native programs are in it too.  Its door is listed and dispatched only when
+``importlib.util.find_spec("woof_rda")`` finds the package, so a source tree without it has the other doors.
 
 The spectral global model (``woof global``) was retired in WOOF 1.1.1; the
 word stays only to say so and to name the global model that replaced it.
@@ -113,6 +113,12 @@ def dispatch_component(tokens: list[str]) -> int | None:
             return code
         print(code, file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        # Ctrl-C, answered as woof.cli.main answers it for its own commands. THE BREAKAGE THIS PREVENTS (24 Dec 2026):
+        # Ctrl-C on `woof hex global --stage score` had stopped everything and then ended in a page of traceback.
+        print(f"\n{' '.join([prog, *tokens[1:2]])}: interrupted (Ctrl-C); stopped here. What had finished is kept.",
+              file=sys.stderr)
+        return 130
     finally:
         sys.argv[0] = saved
     return 0 if result is None else int(result)

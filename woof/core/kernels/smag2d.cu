@@ -2383,6 +2383,54 @@ void wrf_calc_n2(WRF_SMAG_GRID_ARGS,
     bn2[IDX3(k, j, i)] = value;
 }
 
+// 1 + s^2 / 4, with s the rise of a coordinate surface over one cell in layer
+// depths: the factor by which a slope raises the explicit diffusion number.
+//
+// smag_km bounds xkmh by mix_upper_bound * l_h^2 / dt (:1899), tke_km the
+// same (:2216).  That holds the explicit step on level surfaces only.
+// horizontal_diffusion_u_2/_v_2/_s also difference across the layers through
+// zx and zy.  The level part takes neighbouring cells, the slope part the
+// layers two apart, so along each direction the gradient of the shortest wave
+// is at most |2 sin a + s cos a| / l_h and its square (4 + s^2) / l_h^2:
+// 1 + s^2 / 4 times the level value.  At 3 km over 19 m layers s is 3 on a
+// 60 m rise and native WRF v4.8.0 blows up there.  smag2d_km (km_opt=4)
+// divides by its own slope factor for the same reason (:2023-2037); smag_km
+// and tke_km have none.  Under slope_cap, which default numerics ask for with
+// diff_opt=2 (diff_opt=1 mixes along the surfaces and has no slope part), both
+// hold K_h * dt * (1 + s^2 / 4) / l_h^2 <= mix_upper_bound.  Over level ground
+// that is WRF's cap word for word, with one exception: tke_km's anisotropic
+// branch leaves xkhh at 3 * xkmh with no cap, past the level limit itself once
+// sqrt(TKE) is over 0.22 l_h / dt (18 m/s at 3 km and 36 s); it is held too.
+//
+// The rise is the base state's, which is the terrain's; a wave tilts a
+// surface by a small part of a layer depth.  s is taken at the steepest of
+// the cell's own faces, because every face flux averages the coefficients of
+// the cells beside it.  The map factor is common to both parts and cancels.
+__device__ __forceinline__
+real wrf_base_rise(const WrfSmagGrid& q, int kw, int j1, int i1, int j0, int i0)
+{
+    if (!q.phb3d) return 0.0f;
+    return fabsf(q.phb[I3(kw, wrf_iy(q, j1), wrf_ix(q, i1), q.ny, q.nx)]
+                 - q.phb[I3(kw, wrf_iy(q, j0), wrf_ix(q, i0), q.ny, q.nx)]);
+}
+
+__device__ __forceinline__
+real wrf_slope_number(const WrfSmagGrid& q, int k, int j, int i)
+{
+    real rx = fmaxf(fmaxf(wrf_base_rise(q, k, j, i, j, i - 1),
+                          wrf_base_rise(q, k, j, i + 1, j, i)),
+                    fmaxf(wrf_base_rise(q, k + 1, j, i, j, i - 1),
+                          wrf_base_rise(q, k + 1, j, i + 1, j, i)));
+    real ry = fmaxf(fmaxf(wrf_base_rise(q, k, j, i, j - 1, i),
+                          wrf_base_rise(q, k, j + 1, i, j, i)),
+                    fmaxf(wrf_base_rise(q, k + 1, j, i, j - 1, i),
+                          wrf_base_rise(q, k + 1, j + 1, i, j, i)));
+    real rdzw = wrf_rdzw(q, k, j, i);
+    real sx = __fdiv_rn(rx, G) * rdzw;
+    real sy = __fdiv_rn(ry, G) * rdzw;
+    return 1.0f + 0.25f * (sx * sx + sy * sy);
+}
+
 // WRF smag_km (:1777-1929): the full 3-D deformation invariant with the
 // off-diagonal tensors averaged to mass points BEFORE squaring, the
 // buoyancy reduction sqrt(max(0, D^2 - N^2/pr)), and the two mix_isotropic
@@ -2395,7 +2443,7 @@ void wrf_smag3d_km(WRF_SMAG_GRID_ARGS,
                    const real* bn2,
                    real* xkmh, real* xkhh, real* xkmv, real* xkhv,
                    int nz, int ny, int nx, int phb3d,
-                   int boundary_x, int boundary_y)
+                   int boundary_x, int boundary_y, int slope_cap)
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     int j = blockIdx.y * blockDim.y + threadIdx.y;
@@ -2439,18 +2487,25 @@ void wrf_smag3d_km(WRF_SMAG_GRID_ARGS,
     if (isotropic == 0) {
         real mlen_h = sqrtf(area);
         real mlen_v = 1.0f / rdzw_c;
+        real hcap = mix_upper_bound * mlen_h * mlen_h / dt;
+        if (slope_cap) hcap = hcap / wrf_slope_number(q, k, j, i);
         kmh = fmaxf(c_s * c_s * mlen_h * mlen_h * tmp, 1.0e-6f * mlen_h * mlen_h);
-        kmh = fminf(kmh, mix_upper_bound * mlen_h * mlen_h / dt);
+        kmh = fminf(kmh, hcap);
         kmv = fmaxf(c_s * c_s * mlen_v * mlen_v * tmp, 1.0e-6f * mlen_v * mlen_v);
         kmv = fminf(kmv, mix_upper_bound * mlen_v * mlen_v / dt);
-        khh = fminf(kmh / prandtl, mix_upper_bound * mlen_h * mlen_h / dt);
+        khh = fminf(kmh / prandtl, hcap);
         khv = fminf(kmv / prandtl, mix_upper_bound * mlen_v * mlen_v / dt);
     } else {
         real deltas = WRF_KM3_POWF(area / rdzw_c, 0.33333333f);
+        real hcap = mix_upper_bound * dx / map * dy / map / dt;
         kmh = fmaxf(c_s * c_s * deltas * deltas * tmp, 1.0e-6f * deltas * deltas);
-        kmh = fminf(kmh, mix_upper_bound * dx / map * dy / map / dt);
+        kmh = fminf(kmh, hcap);
         kmv = fminf(kmh, mix_upper_bound / rdzw_c / rdzw_c / dt);
-        khh = fminf(kmh / prandtl, mix_upper_bound * dx / map * dy / map / dt);
+        if (slope_cap) {  // after xkmv, which WRF takes from the uncut xkmh
+            hcap = hcap / wrf_slope_number(q, k, j, i);
+            kmh = fminf(kmh, hcap);
+        }
+        khh = fminf(kmh / prandtl, hcap);
         khv = fminf(kmv / prandtl, mix_upper_bound / rdzw_c / rdzw_c / dt);
     }
 #else
@@ -2458,19 +2513,26 @@ void wrf_smag3d_km(WRF_SMAG_GRID_ARGS,
         real mlen_h2 = dxm * dym;
         real mlen_v = 1.0f / rdzw_c;
         real mlen_v2 = mlen_v * mlen_v;
+        real hcap = mix_upper_bound * mlen_h2 / dt;
+        if (slope_cap) hcap = hcap / wrf_slope_number(q, k, j, i);
         kmh = fmaxf(c_s * c_s * mlen_h2 * tmp, 1.0e-6f * mlen_h2);
-        kmh = fminf(kmh, mix_upper_bound * mlen_h2 / dt);
+        kmh = fminf(kmh, hcap);
         kmv = fmaxf(c_s * c_s * mlen_v2 * tmp, 1.0e-6f * mlen_v2);
         kmv = fminf(kmv, mix_upper_bound * mlen_v2 / dt);
-        khh = fminf(kmh / prandtl, mix_upper_bound * mlen_h2 / dt);
+        khh = fminf(kmh / prandtl, hcap);
         khv = fminf(kmv / prandtl, mix_upper_bound * mlen_v2 / dt);
     } else {
         real deltas = powf(dxm * dym / rdzw_c, 0.33333333f);
         real deltas2 = deltas * deltas;
+        real hcap = mix_upper_bound * dxm * dym / dt;
         kmh = fmaxf(c_s * c_s * deltas2 * tmp, 1.0e-6f * deltas2);
-        kmh = fminf(kmh, mix_upper_bound * dxm * dym / dt);
+        kmh = fminf(kmh, hcap);
         kmv = fminf(kmh, mix_upper_bound / rdzw_c / rdzw_c / dt);
-        khh = fminf(kmh / prandtl, mix_upper_bound * dxm * dym / dt);
+        if (slope_cap) {
+            hcap = hcap / wrf_slope_number(q, k, j, i);
+            kmh = fminf(kmh, hcap);
+        }
+        khh = fminf(kmh / prandtl, hcap);
         khv = fminf(kmv / prandtl,
                     mix_upper_bound / rdzw_c / rdzw_c / dt);
     }
@@ -2711,7 +2773,7 @@ void wrf_tke_km(WRF_SMAG_GRID_ARGS,
                 int isotropic, real tke_seed,
                 real* xkmh, real* xkhh, real* xkmv, real* xkhv,
                 int nz, int ny, int nx, int phb3d,
-                int boundary_x, int boundary_y)
+                int boundary_x, int boundary_y, int slope_cap)
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     int j = blockIdx.y * blockDim.y + threadIdx.y;
@@ -2782,15 +2844,21 @@ void wrf_tke_km(WRF_SMAG_GRID_ARGS,
             mlen_v = fminf(mlen_v, mlen_s);
         }
         kmh = fmaxf(c_k * tmp * mlen_h, 1.0e-6f * mlen_h * mlen_h);
-        kmh = fminf(kmh, mix_upper_bound * mlen_h * mlen_h / dt);
+        real hcap = mix_upper_bound * mlen_h * mlen_h / dt;
+        if (slope_cap)
+            hcap = hcap / wrf_slope_number(q, k, j, i);
+        kmh = fminf(kmh, hcap);
         kmv = fmaxf(c_k * tmp * mlen_v, 1.0e-6f * deltas * deltas);
         kmv = fminf(kmv, mix_upper_bound * deltas * deltas / dt);
         khh = kmh * (1.0f / prandtl);            // uncapped (WRF asymmetry)
+        if (slope_cap) khh = fminf(khh, hcap);
         khv = kmv * (1.0f + 2.0f * mlen_v / deltas);
     } else {
         real deltas = wrf_tke_deltas(dx, dy, map, rdzw_c);
         real l = wrf_l_scale(tke[idx], bn2[idx], deltas);
         real hcap = wrf_tke_hcap(mix_upper_bound, dx, dy, map, dt);
+        if (slope_cap)
+            hcap = hcap / wrf_slope_number(q, k, j, i);
         kmh = c_k * tmp * l;
         kmh = fminf(hcap, kmh);
         kmv = c_k * tmp * l;

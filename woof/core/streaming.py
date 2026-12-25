@@ -289,6 +289,16 @@ class StreamingOptions:
     #: The host store drops the device snapshot before it builds buffers.
     resident_snapshot_bytes: int = field(default=0, repr=False, compare=False)
     snapshot_released: bool = field(default=False, repr=False, compare=False)
+    #: Whether a configuration carries this table. A run that names no road
+    #: streams when its card cannot hold it
+    #: (:func:`streams_when_the_card_cannot_hold_it`); one that names a road,
+    #: ``mode = "off"`` included, keeps it.
+    declared: bool = field(default=True, repr=False, compare=False)
+    #: The whole run held resident, as the door that refused it priced it. Set
+    #: only by a door that writes ``vram_budget_bytes`` itself, as the free
+    #: memory less what the run keeps on the card. No user declared that
+    #: budget, so a refusal must not say one did.
+    door_resident_bytes: int = field(default=0, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.mode not in STREAMING_MODES:
@@ -434,7 +444,7 @@ class StreamingOptions:
 #: [tiles] carries THIS, and :func:`identity_payload_entry` returns
 #: nothing for it, so every fingerprint written before streaming existed is
 #: byte-identical afterwards.
-OFF = StreamingOptions()
+OFF = StreamingOptions(declared=False)
 
 
 def with_vram_budget(options, limit):
@@ -582,9 +592,14 @@ def _halo_for(cfg, options=None) -> int:
     from woof.core.adaptive_clock import acoustic_step_ceiling
     from tilestream.harness import halo_radius
 
+    from woof.core.topo_radiation import shadow_reach
+
     factor = getattr(options, "acoustic_map_factor", None)
     ns = acoustic_step_ceiling(cfg, 1.0 if factor is None else factor)
-    return int(halo_radius(replace(cfg, time_step_sound=ns)))
+    # slope_rad's shadow scan reads static terrain up to shadlen toward the
+    # sun: the tile needs that reach, not the step's cone on top of it.
+    return max(int(halo_radius(replace(cfg, time_step_sound=ns))),
+               shadow_reach(cfg))
 
 
 def _options_with_map_factor(options, state, cfg):
@@ -639,7 +654,7 @@ def cold_admission_machine(planning_machine=None, *, options=None):
 
 def admit_resident_road(exp, decision=None, *, machine=None, estimate=None,
                         forcing_intervals=None, source=None,
-                        urban_columns=None,
+                        urban_columns=None, pin_width=True,
                         what="this forecast, held resident on the card"):
     """``off`` means resident: admitted, or refused by name, before the build.
 
@@ -684,7 +699,8 @@ def admit_resident_road(exp, decision=None, *, machine=None, estimate=None,
     may walk; admitted there, the widest width that fits the card is
     pinned for this process before the build allocates a workspace
     (:func:`fit_resident_mynn_width`), so the run never holds a wider
-    workspace than the card was priced to hold.
+    workspace than the card was priced to hold.  ``pin_width=False`` only
+    asks: it prices the same way and pins nothing.
     """
     if decision is not None and (decision.stream
                                  or decision.budget_bytes is not None):
@@ -733,10 +749,45 @@ def admit_resident_road(exp, decision=None, *, machine=None, estimate=None,
                    free_bytes=free,
                    stage="while building the domain state or attaching its "
                          "physics", envelope=True)
-    if narrowed:
+    if narrowed and pin_width:
         record = dict(record, mynn_column_chunk=fit_resident_mynn_width(
             exp, price, free_bytes=free, what=what))
     return record
+
+
+def streams_when_the_card_cannot_hold_it(exp, *, machine=None, log=print,
+                                         what="this run"):
+    """``exp`` with ``[tiles] mode = "auto"`` when it names no road and is too big.
+
+    ``woof go`` streams a fetched configuration the card cannot hold; the
+    same domain from a configuration that names its own input files, which is
+    every ERA5 one the wizard writes, was refused by ``woof run`` with the
+    advice to write the table by hand.  Whether it fits is
+    :func:`admit_resident_road`'s own answer.  A configuration that names a
+    road, a split over several cards, ``--no-memory-gate`` and a card nobody
+    can read keep the run as it is.
+    """
+    from dataclasses import replace
+
+    from woof.core.resident_admission import (ResidentMemoryRefused,
+                                               memory_gate_overridden)
+
+    tiles = getattr(exp, "tiles", None) or OFF
+    if (tiles.declared or tiles.enabled
+            or any(getattr(dc, "tiles", None) is not None for dc in exp.domains)
+            or getattr(getattr(exp, "devices", None), "enabled", False)
+            or memory_gate_overridden()):
+        return exp
+    card = machine or cold_admission_machine(None, options=tiles)
+    try:
+        admit_resident_road(exp, None, machine=card, pin_width=False, what=what)
+    except ResidentMemoryRefused as refusal:
+        log(f"{str(refusal).splitlines()[0]}")
+        log(f"{what} names no [tiles] mode, so it runs through host memory: "
+            "[tiles] mode = 'auto' (identical output; mode = 'off' refuses "
+            "instead)")
+        return replace(exp, tiles=StreamingOptions(mode="auto", declared=False))
+    return exp
 
 
 def fit_resident_mynn_width(exp, price, *, free_bytes: int, what: str) -> int:
@@ -1141,7 +1192,19 @@ def _auto_without_tiles(cfg, options, error, *, admission, card_bytes,
                     "tile_road_declined": declined,
                     "inside_external_margin_bytes": int(envelope - budget)})
     short = max(0, envelope - int(card_bytes))
-    if declared_budget:
+    door = int(getattr(options, "door_resident_bytes", 0) or 0)
+    if door and measured_free_bytes is not None:
+        # The door's own budget (``[tiles]`` is not a setting of the WRF-input
+        # door) and its own price of the resident run, every boundary time
+        # included: the card is short of that by its free memory.
+        envelope = door
+        short = max(0, envelope - int(measured_free_bytes))
+        where = (f"the card has {_gib(measured_free_bytes)} free, "
+                 f"{_gib(card_bytes)} of it left for tiles beside what this "
+                 f"run keeps on the card")
+        ways = [f"run it on a card with at least {_gib(envelope)} free, "
+                "so it fits resident"]
+    elif declared_budget:
         where = f"the declared [tiles] vram_budget_bytes of {_gib(card_bytes)}"
         if measured_free_bytes is not None:
             where += f" (the card itself measured {_gib(measured_free_bytes)} free)"
@@ -1149,10 +1212,13 @@ def _auto_without_tiles(cfg, options, error, *, admission, card_bytes,
                 "if the card has it"]
     else:
         where = f"the card has {_gib(card_bytes)} free"
-        ways = [f"free at least {_gib(short)} of card memory (close other "
-                "programs using the GPU) and run it again",
-                "set [tiles] mode = 'off' to run it resident once the card "
-                "has that much free"]
+        ways = [f"run it on a card with at least {_gib(envelope)} free "
+                "(closing other programs that use the GPU frees memory), "
+                "so it fits resident"]
+    store, pinned = detail.get("store_bytes"), detail.get("host_budget")
+    if door and getattr(error, "resource", None) == "host" and store and pinned:
+        ways.append(f"let this run pin at least {_gib(int(store) - int(pinned))} "
+                    "more host memory, so it can stream")
     ways.append("draw a smaller box or use coarser grid spacing, so the "
                 "domain fits resident")
     if "redundancy" in detail:
@@ -2225,9 +2291,13 @@ class StreamedDomain:
             if getattr(old_state, "_streamed_domain", None) is self:
                 delattr(old_state, "_streamed_domain")
         state._streamed_domain = self
+        # The planning view: a split domain's ``store`` would gather its slabs here and have the next sweep send
+        # them all back.
         setattr(state, STREAMED_SCRATCH_ATTR,
-                {key.split("/", 1)[1]: value for key, value in self.store.items()
+                {key.split("/", 1)[1]: value for key, value in self._planning_store().items()
                  if key.startswith("scratch/")})
+        if self._ranked_road():
+            setattr(state, _STORE_ATTR, self._run.raw_store)
 
     @property
     def store(self) -> dict:
@@ -2518,7 +2588,14 @@ class StreamedDomain:
                 fields = round_tripped_canonical_frame(
                     source, self._run.cfg, fields, self._frame.plan,
                     chunk_shape=chunks, destinations=self._strict_frame_destinations)
-        return fields
+        return self._start_rows(fields)
+
+    def _start_rows(self, fields):
+        """The first frame with its surface layer filled in, as a resident domain's (:mod:`woof.core.start_surface`)."""
+        if self.steps:
+            return fields
+        from woof.core.start_surface import fill_streamed
+        return fill_streamed(fields, self._frame.host_member, self._run.cfg)
 
     # -- the ranked road's output ------------------------------------------
     #
@@ -2575,7 +2652,12 @@ class StreamedDomain:
         temperature_snapshot = (
             wrf_exact and self.steps and getattr(state, "_wrf_history_has_children", False)
             and "scratch/wrf_history_t" in self._store_keys())
-        run.download(self._frame_keys(temperature_snapshot=temperature_snapshot))
+        keys = self._frame_keys(temperature_snapshot=temperature_snapshot)
+        if not self.steps:
+            from woof.core.start_surface import CARRIERS
+            present = set(self._store_keys())
+            keys = tuple(dict.fromkeys((*keys, *(key for key in ("fields/" + name for name in CARRIERS) if key in present))))
+        run.download(keys)
         # This frame's own downloads (its reflectivity's and its members'),
         # captured now: the writer thread waits for exactly these.
         downloads = run.pending_downloads()
@@ -2590,6 +2672,10 @@ class StreamedDomain:
                 self._frame.fields(temperature_snapshot=temperature_snapshot), self._frame.plan,
                 chunk_shape=tuple(min(128, n) for n in streamed_chunk_shape(state)),
                 destinations={})
+        if not self.steps and not wrf_exact:
+            # Nothing steps yet, so the first frame may as well be assembled here, on the thread that owns the card.
+            run.wait_downloads(downloads)
+            return self._start_rows(self._frame.fields())
         return _output.DeferredStoreFrame(
             self._frame, lambda: run.wait_downloads(downloads),
             temperature_snapshot=temperature_snapshot)
@@ -3117,6 +3203,15 @@ class StreamedDomain:
         info = validated.apply()
         if getattr(validated, "restart_only", None):
             self._run.install_restart_only_members(validated.restart_only)
+        if getattr(self, "_state", None) is not None:
+            from woof.core.cam_ozone import forget_ozone_transfer
+            forget_ozone_transfer(self._state)
+        # A checkpoint of a version that computed radiation on the first step
+        # of each interval: call it at once, as the resident reader does.
+        from woof.radiation_phase import call_on_the_first_step
+        call_on_the_first_step(
+            getattr(getattr(self, "_state", None), "physics", None), getattr(self._run, "cfg", None),
+            ((getattr(validated, "header", None) or {}).get("config") or {}).get("ra_call_offset", 0))
         # The checkpoint's HAILCAST generation, on every buffer that steps
         # this domain and the template the next checkpoint's header reads.
         from woof.core.hail import adopt_generation
@@ -3260,7 +3355,8 @@ class StreamedDomain:
         return True
 
     def impose_clock(self, seconds: float, *,
-                     start_offset: float | None = None) -> None:
+                     start_offset: float | None = None,
+                     interval_origin: float | None = None) -> None:
         """Set the DOMAIN clock the next sweep imposes on every tile.
 
         ``start_offset`` is the model second the domain itself started at
@@ -3272,6 +3368,8 @@ class StreamedDomain:
         and boundary-layer calls were skipped or taken as later ones, and
         every cell of the nest left the one-card forecast within its first
         minute (2 m temperature by up to 2.1 K in five, on a 1 km nest).
+        ``interval_origin`` is where its hourly totals and means count from
+        (:func:`woof.core.domain_step.interval_origin`).
 
         ``woof.core.clock`` is the calendar authority for a resident domain:
         ``execute_experiment`` calls ``refresh_model_time`` before and after
@@ -3316,11 +3414,23 @@ class StreamedDomain:
         self.scalars["elapsed_seconds"] = float(seconds)
         if start_offset is not None:
             self.scalars["domain_start_offset"] = float(start_offset)
+        if interval_origin is not None:
+            self.scalars["_interval_origin"] = float(interval_origin)
         if getattr(self, "ranked", False):
-            self._run.impose_domain_clock(seconds, **(
-                {} if start_offset is None else {"start_offset": start_offset}))
+            self._run.impose_domain_clock(seconds, **{
+                name: value for name, value in (("start_offset", start_offset),
+                                                ("interval_origin", interval_origin))
+                if value is not None})
             if "_nwp_itimestep" in self.scalars:
                 self._run.impose_nwp_itimestep(self.scalars["_nwp_itimestep"])
+
+    def impose_history_window(self, since_frame: float, rings: bool) -> None:
+        """Seconds since the latest history frame, and whether the next sweep's
+        step ends on one: the interval maxima start and finish there."""
+        window = (float(since_frame), bool(rings))
+        self.scalars["_history_window"] = window
+        if getattr(self, "ranked", False):
+            self._run.impose_history_window(window)
 
     # -- the store, projected onto the state --------------------------------
     #
@@ -5099,18 +5209,10 @@ def attach(state, cfg, decision: StreamingDecision, *, tile_state_factory,
     """
     if getattr(cfg, "umove", 0.0) or getattr(cfg, "vmove", 0.0):
         raise StreamingRefused("umove/vmove need resident stepping: tile scatter does not carry the initialized wind-frame marker, so tile reuse would subtract translation again")
-    if int(getattr(cfg, "slope_rad", 0) or 0) == 1:
-        # Named breakage: the slope radiation (woof.core.topo_radiation)
-        # derives the slope from its neighbours and searches up to shadlen
-        # of terrain toward the sun, and a tile holds neither; its held
-        # radiation-time state is not among the carriers a tile streams.
-        raise StreamingRefused(
-            f"grid_id = {int(getattr(cfg, 'grid_id', 0))} sets slope_rad = "
-            "1, which reads the whole domain's terrain (the slope from its "
-            "neighbours, the shadow search up to shadlen toward the sun) and "
-            "holds radiation-time state no tile carries, so it cannot run "
-            "streamed.  Run this domain resident ([tiles] mode = 'off'), or "
-            "set slope_rad = 0.")
+    # slope_rad = 1 streams: the tile halo is as wide as the shadow scan
+    # reaches (_halo_for), the slope and the held radiation-time state are
+    # driver fields and so carriers, and the scheme's latitude and longitude
+    # are gathered per tile (tilestream.driver._SCHEME_GEOGRAPHY).
     for key, reads in (
             ("cloud_shadow_3d", "the ray to the sun crosses up to a hundred "
              "kilometres of neighbouring columns at a low sun"),
@@ -5121,6 +5223,13 @@ def attach(state, cfg, decision: StreamingDecision, *, tile_state_factory,
                 f"grid_id = {int(getattr(cfg, 'grid_id', 0))} sets {key} = 1: "
                 f"{reads}, so it cannot run streamed.  Run this domain resident "
                 f"([tiles] mode = 'off'), or set {key} = 0.")
+    from woof.core.devices import whole_domain_physics
+    reason = whole_domain_physics(cfg)
+    if reason:
+        raise StreamingRefused(
+            f"grid_id = {int(getattr(cfg, 'grid_id', 0))} {reason}, and a tile "
+            "sees only its own window, so it cannot run streamed.  Run this "
+            "domain resident ([tiles] mode = 'off').")
     # sf_surface_mosaic = 1 streams: prepared_tile_state_factory builds each
     # buffer's land-use tiles with the initialization door's own builder
     # (_attach_tile_noah_mosaic) and the carrier gather fills them from the
@@ -5147,6 +5256,13 @@ def attach(state, cfg, decision: StreamingDecision, *, tile_state_factory,
                 "zero, so it cannot run streamed.  Run this domain resident "
                 "([tiles] mode = 'off'), or give it specified or open lateral "
                 "boundaries.")
+    from woof.core.column_cumulus import split_row_refusal
+    refusal = (split_row_refusal(cfg, min(t.cnx for t in tile_specs(cfg, decision)))
+               if decision.stream else None)
+    if refusal:
+        raise StreamingRefused(f"{refusal}, so it cannot run streamed that way.  Give "
+                               "[tiles] a tile_nx of the whole row, or run it resident "
+                               "([tiles] mode = 'off').")
     from tilestream import driver as _driver
     from tilestream import gather as _gather
     from tilestream import physics_inventory as _physics
@@ -5444,6 +5560,8 @@ def _twin_rrtmg_legacy(scheme, cls, lat, lon):
                # WRF's ghg_input (2.9.10): a buffer's twin reads the same
                # CAMtr gases as the domain's adapter.
                ghg_input=getattr(scheme, "ghg_input", 0),
+               cldovrlp=getattr(scheme, "cldovrlp", 2),
+               idcor=getattr(scheme, "idcor", 0),
                **smoke_options)
 
 
@@ -5610,7 +5728,7 @@ _TWIN_RECIPES = {
                               "ozone_routing", "o3input", "longwave",
                               "shortwave", "aer_opt", "trace_gas_overrides", "smoke_provider",
                               "aer3_type_source", "transported_smoke",
-                              "ghg_input"}),
+                              "ghg_input", "cldovrlp", "idcor"}),
         # WRF's radiation call counter; the domain's adapter has stepped
         # when a buffer is built mid-run, a fresh twin has not, and that
         # difference is not dropped policy.
@@ -6532,8 +6650,12 @@ def ranked_halo(cfg, *, max_map_factor=1.0, stage_exchange=True) -> int:
     # frame width is not paid: tilestream.realcase.seam_fiction_width.
     forced = bool(cfg.specified) or bool(getattr(cfg, "nested", False))
     from tilestream.sfire import dependency_halo
+    # slope_rad's shadow scan reads terrain up to shadlen toward the sun;
+    # terrain is static, so the halo needs that reach, not the step's cone
+    # on top of it (woof.core.topo_radiation.shadow_reach).
+    from woof.core.topo_radiation import shadow_reach
     return max(int(halo_radius(padded)) + (seam_fiction_width(cfg) if forced else 0),
-               dependency_halo(cfg))
+               dependency_halo(cfg), shadow_reach(cfg))
 
 
 def ranked_specs(cfg, options, *, halo):
@@ -6554,6 +6676,12 @@ def ranked_decision(cfg, options, *, max_map_factor=1.0, stage_exchange=True):
     validate_ranked_physics(cfg)
     halo = ranked_halo(cfg, max_map_factor=max_map_factor, stage_exchange=stage_exchange)
     specs = ranked_specs(cfg, options, halo=halo)
+    from woof.core.column_cumulus import split_row_refusal
+    refusal = split_row_refusal(cfg, min(s.cnx for s in specs))
+    if refusal:
+        from woof.core.devices import DevicesRefused
+        raise DevicesRefused(f"[devices] {refusal}. Cut the grid in y only "
+                             "([devices] grid = \"Nx1\"), or run it on one card.")
     return StreamingDecision(
         stream=True, reason="resident ranks", store="host", road="ranks",
         halo=halo, nbuffers=options.count, ntiles=options.count,

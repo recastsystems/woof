@@ -414,6 +414,9 @@ impl WrfProcessOptions {
         if self.should_process("SNOW_LEVEL_FT", Some("wrf_snow_level_ft"), WrfProductGroup::Raw) {
             names.push("wrf_snow_level_ft".to_string());
         }
+        if self.should_process("PTYPE_RATE", Some(PRECIP_TYPE_RATE), WrfProductGroup::Raw) {
+            names.push(PRECIP_TYPE_RATE.to_string());
+        }
         names.extend(crate::snowfall::PRODUCTS.iter()
             .filter(|(name,field)| self.should_process(&FieldSelector::surface(*field).key(), Some(name), WrfProductGroup::Diagnostic))
             .map(|(name,_)| name.to_string()));
@@ -791,6 +794,7 @@ fn surface_only_store_name(store_name: &str) -> bool {
             | "updraft_helicity_0to2km"
             | "updraft_helicity_0to3km"
             | "heat_index_2m"
+            | "wind_chill_2m"
             | "apparent_temperature_2m"
             | "wetbulb_2m"
             | "fire_weather_composite"
@@ -817,7 +821,29 @@ pub fn required_fields_for_products(products: &str) -> Option<Vec<String>> {
     let mut derived = rustwx_products::derived::store_derived_recipe_slugs();
     derived.extend(rustwx_products::derived::store_heavy_recipe_slugs());
     let mut names = Vec::new();
-    for term in products.split(',').map(str::trim).filter(|term| !term.is_empty()) {
+    // The standard maps are a closed set too: their import holds what those maps read, not the whole plan.
+    let standard = |term: &str, windows: bool| -> Vec<&'static str> {
+        use rustwx_products::standard_maps::{STANDARD_KEYWORD, STANDARD_MAPS, STANDARD_WINDOWS_KEYWORD};
+        let wanted = term == if windows { STANDARD_WINDOWS_KEYWORD } else { STANDARD_KEYWORD };
+        let is_window = |slug: &str| HrrrWindowedProduct::from_slug(slug).is_some();
+        let mut maps: Vec<&'static str> =
+            STANDARD_MAPS.iter().copied().filter(|slug| wanted && (!windows || is_window(slug))).collect();
+        // The type map of the set is drawn from the one plane of type and rate, which its slug does not name.
+        if maps.contains(&"precipitation_type") {
+            maps.push("var:wrf_precip_type_rate");
+        }
+        maps
+    };
+    let terms: Vec<&str> = products
+        .split(',')
+        .map(str::trim)
+        .filter(|term| !term.is_empty())
+        .flat_map(|term| {
+            let maps = [standard(term, false), standard(term, true)].concat();
+            if maps.is_empty() { vec![term] } else { maps }
+        })
+        .collect();
+    for term in terms {
         // The windowed group is a closed set of windows: it scopes to what
         // every one of them reads, so the end-of-run windowed pass imports
         // a handful of 2-D planes per frame, not the whole frame.
@@ -839,6 +865,9 @@ pub fn required_fields_for_products(products: &str) -> Option<Vec<String>> {
                     .filter_map(|requirement| requirement.selector)
                     .map(store_name_for_selector),
             );
+        } else if shared_light_recipe_slugs().contains(&term) {
+            // The shared recipe lane reads the hour's volumes and surface planes: the whole hour.
+            return None;
         } else if derived.iter().any(|slug| *slug == term) {
             names.push(term.to_string());
             if term == "theta_e_2m_10m_winds" {
@@ -1252,6 +1281,9 @@ const ISO_VOLUME_NAMES: &[&str] = &[
 /// (gpuwm/physics_consumer_export_v1.json).
 pub const RAW_EXTRA_CATALOG: &[&str] = &[
     "ALBEDO",
+    // The live albedo of a run with the sun-angle albedo (alb_sol = 1, the
+    // HRRR suite), whose ALBEDO stays at the start's value.
+    "ALBSOL",
     "PBLH",
     "HFX",
     "LH",
@@ -1311,9 +1343,9 @@ const PROFILE_FNV64_PRIME: u64 = 0x0000_0100_0000_01b3;
 /// v10: a frame with no cloud fraction stores its four cloud planes in [`rustwx_models::CLOUD_YES_NO_UNITS`], not
 /// "%" ([`cloud_cover_units`]); a store whose run manifest names an older writer may hold yes/no cloud stored as "%"
 /// ([`old_store_cloud_mask`]).
-/// v11 (WOOF 1.2.11): the satellite picture sees snow, graupel, thin cloud and water vapour, so an import that stored the
-/// old plane is not reused. gpuwm 3.0.20 names its v11 otherwise: it changes the gust and the globe temperature too.
-const WRF_PROCESS_SCIENCE_MARKER: &str = "wrf_science_v11_satellite_sees_snow";
+/// v11 (3.0.20): the satellite picture sees snow, graupel and thin cloud, the gust is the GRIB2 file's, and wet-bulb
+/// globe temperature takes a gusty wind, so an import that stored the old planes is not reused.
+const WRF_PROCESS_SCIENCE_MARKER: &str = "wrf_science_v11_satellite_gust_wbgt";
 
 /// The first science version whose import stores yes/no cloud planes in their own units.
 pub const CLOUD_UNITS_SCIENCE_VERSION: u32 = 10;
@@ -1391,7 +1423,15 @@ pub struct WrfProcessSummary {
 pub struct WrfRunContext {
     disclosure: Option<Option<String>>,
     model_label: Option<String>,
+    /// The outer rows the run's lateral boundary holds, as its files state
+    /// them ([`BOUNDARY_ROWS_ATTRIBUTE`]); 0 when they state none.
+    boundary_rows: usize,
 }
+
+/// The global attribute a limited-area run states the width of its lateral
+/// boundary in: the outer rows on each side that are blended toward the model
+/// that drives it (`gpuwm/io/wrfout.py` `BOUNDARY_ROWS_ATTR`).
+pub const BOUNDARY_ROWS_ATTRIBUTE: &str = "GPUWM_BOUNDARY_ROWS";
 
 impl WrfRunContext {
     /// The context as JSON, for a draw served from a saved import (`--save-import`).
@@ -1400,6 +1440,7 @@ impl WrfRunContext {
             "disclosure_recorded": self.disclosure.is_some(),
             "disclosure": self.disclosure.clone().flatten(),
             "model_label": self.model_label,
+            "boundary_rows": self.boundary_rows,
         })
     }
 
@@ -1413,7 +1454,14 @@ impl WrfRunContext {
         WrfRunContext {
             disclosure: recorded.then(|| text("disclosure")),
             model_label: text("model_label"),
+            boundary_rows: value.get("boundary_rows").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
         }
+    }
+
+    /// Have every map of the stored run `run` drawn without the rows its
+    /// boundary holds.
+    pub fn state_boundary_rows(&self, run: &str) {
+        rusty_weather::render_all::set_boundary_rows(run, self.boundary_rows);
     }
 
     pub fn apply(&self) {
@@ -1428,8 +1476,9 @@ impl WrfRunContext {
 /// memory budget. A frame's working set, with its products computed at once,
 /// is about 270 to 350 bytes per 3-D grid point (measured peak RSS of a
 /// one-frame import: 1.5 GB for a 300x300x49 wrfout, 15.2 GB for a
-/// 1440x721x55 converted hex frame); 352 is budgeted.
-const FRAME_BYTES_PER_POINT: u64 = 352;
+/// 1440x721x55 converted hex frame); 352 is budgeted
+/// (`row_bands::FRAME_BYTES_PER_POINT`). A frame imported in bands of rows
+/// (`row_bands`) is budgeted its band and its planes instead.
 /// Levels assumed for a post-processed source, whose level count the
 /// preflight does not read.
 const POSTPROCESSED_BUDGET_LEVELS: usize = 64;
@@ -1494,16 +1543,15 @@ struct LaneOutcome {
 }
 
 fn plan_frame_bytes(plan: &WrfSourcePlan) -> u64 {
-    let levels = plan.levels.unwrap_or(POSTPROCESSED_BUDGET_LEVELS).max(1) as u64;
-    (plan.cells as u64)
-        .saturating_mul(levels)
-        .saturating_mul(FRAME_BYTES_PER_POINT)
+    crate::row_bands::import_bytes(plan.cells, plan.levels.unwrap_or(POSTPROCESSED_BUDGET_LEVELS), plan.banded)
 }
 
 /// How many lanes one import runs its frames on: one per frame, no more
 /// than the host has threads or the budget has room for the largest frame.
+/// Frames imported in bands go one at a time: each band is computed on every
+/// thread, so a second frame beside it adds its memory and no speed.
 fn frame_lane_count(plans: &[WrfSourcePlan], jobs: usize) -> usize {
-    if jobs <= 1 {
+    if jobs <= 1 || plans.iter().any(|plan| plan.banded) {
         return 1;
     }
     let threads = std::thread::available_parallelism()
@@ -1549,6 +1597,12 @@ pub(crate) struct WrfHourFields {
     derived: Vec<OwnedDerivedField>,
     volumes: Vec<IsoVolume>,
     pub(crate) notes: Vec<String>,
+}
+
+impl WrfHourFields {
+    fn mark(&self) -> HourMark {
+        HourMark { canonical: self.canonical.len(), derived: self.derived.len() }
+    }
 }
 
 struct OwnedDerivedField {
@@ -1731,9 +1785,11 @@ struct WrfSourcePlan {
     /// each (raw wrfouts only): a nest fixed in a parent that moved keeps
     /// its recorded place and changes only this ([`plan_nest_moves`]).
     ground: Option<[(f32, f32); 2]>,
-    /// Grid cells and (raw wrfouts only) levels, for the frame budget.
+    /// Grid cells and (raw wrfouts only) levels, for the frame budget, and
+    /// whether the frame is imported in bands of rows (`row_bands`).
     cells: usize,
     levels: Option<usize>,
+    banded: bool,
 }
 
 /// A series whose frames sit at more than one place of one moving nest: the
@@ -2036,7 +2092,7 @@ fn preflight_wrf_sources(
     let mut sources = Vec::with_capacity(files.len());
     let mut kinds = Vec::with_capacity(files.len());
     let mut places = Vec::with_capacity(files.len());
-    let mut sizes = Vec::<(usize, Option<usize>)>::with_capacity(files.len());
+    let mut sizes = Vec::<(usize, Option<usize>, bool)>::with_capacity(files.len());
     let mut model_labels = Vec::<Option<String>>::with_capacity(files.len());
     let mut context = WrfRunContext::default();
     for path in files {
@@ -2066,13 +2122,15 @@ fn preflight_wrf_sources(
                     crate::local_import::model_label(&file)
                         .unwrap_or_else(|reason| unusable_model_label(tx, path, &reason)),
                 );
+                let rows = file.global_attr_i32(BOUNDARY_ROWS_ATTRIBUTE).unwrap_or(0);
+                context.boundary_rows = context.boundary_rows.max(usize::try_from(rows).unwrap_or(0));
                 let times = crate::local_import::wrf_source_times(&file, path)?;
                 places.push((
                     crate::nest_move::NestPlacement::of(&file),
                     file.global_attr_f64("DX").ok(),
                     crate::nest_move::corner_ground(&file),
                 ));
-                sizes.push((file.nx * file.ny, Some(file.nz)));
+                sizes.push((file.nx * file.ny, Some(file.nz), crate::row_bands::of(&file).is_some()));
                 (WrfSourceKind::Raw, times, (file.nx, file.ny))
             }
             Err(_) => {
@@ -2088,13 +2146,15 @@ fn preflight_wrf_sources(
                     crate::local_import::netcdf_model_label(&nc)
                         .unwrap_or_else(|reason| unusable_model_label(tx, path, &reason)),
                 );
+                let rows = nc.attribute(BOUNDARY_ROWS_ATTRIBUTE).and_then(|attr| attr.as_f64()).unwrap_or(0.0);
+                context.boundary_rows = context.boundary_rows.max(rows.max(0.0) as usize);
                 let times = crate::local_import::netcdf_source_times(&nc, path)
                     .map_err(|err| format!("Read times from {} failed: {err}", path.display()))?;
                 let shape = crate::local_import::netcdf_grid_shape(&nc, path).map_err(|err| {
                     format!("Read grid shape from {} failed: {err}", path.display())
                 })?;
                 places.push((None, None, None));
-                sizes.push((shape.0 * shape.1, None));
+                sizes.push((shape.0 * shape.1, None, false));
                 (WrfSourceKind::Postprocessed, times, shape)
             }
         };
@@ -2109,7 +2169,7 @@ fn preflight_wrf_sources(
     rustwx_products::shared_context::set_model_label(context.model_label.clone());
     let timeline = crate::local_import::ForecastHourTimeline::plan_all(&sources)?;
     let mut plans = Vec::with_capacity(sources.len());
-    for (index, ((((path, _), kind), (placement, dx_m, ground)), (cells, levels))) in
+    for (index, ((((path, _), kind), (placement, dx_m, ground)), (cells, levels, banded))) in
         sources.into_iter().zip(kinds).zip(places).zip(sizes).enumerate()
     {
         let records = timeline
@@ -2130,6 +2190,7 @@ fn preflight_wrf_sources(
             ground,
             cells,
             levels,
+            banded,
         });
     }
     let run = timeline.run_name(source_identity, processing_profile);
@@ -2203,6 +2264,7 @@ fn process_paths_with_target(
     if files.is_empty() {
         return Err("No supported WRF files selected".to_string());
     }
+    crate::snowfall::hand_history(&files);
 
     // The snowfall integration reads neighboring history records too.
     // Include them in both cache identity and the end-of-import mutation
@@ -2316,6 +2378,7 @@ fn process_paths_with_target(
     // The run name keys every byte of the sources and the processing plan, so
     // a complete run already published under it, by this same binary, is the
     // import this call would write.  It is answered from the store.
+    run_context.state_boundary_rows(&run);
     if live_target.is_none() && !incremental {
         if let Some(record) = published_import_record(store_root, &model, &run, &plans) {
             let _ = tx.send(WrfProcessMessage::Progress(format!(
@@ -3037,6 +3100,8 @@ fn write_incremental_record(store: &Path, model: &str, run: &str, plan: &WrfSour
         .and_then(|_| std::fs::rename(&temporary, &path)).map_err(|e| e.to_string())
 }
 
+/// One frame's hour: whole, or, for a frame too large to hold ([`crate::row_bands`]), band by band. The same fields in
+/// the same order with the same values either way.
 fn read_wrf_products(
     file: &WrfFile,
     path: &Path,
@@ -3046,10 +3111,321 @@ fn read_wrf_products(
     progress: &mut (impl FnMut(String) + Send),
     snowfall_cache: &mut crate::snowfall::WindowCache,
 ) -> Result<WrfHourFields, String> {
+    if let Some(bands) = crate::row_bands::of(file) {
+        match read_frame_in_bands(file, path, timeidx, options, stored_plane_index, progress, snowfall_cache, &bands)? {
+            Ok(fields) => return Ok(fields),
+            Err(difference) => progress(format!(
+                "{}: its bands of rows gave different fields ({difference}), so the frame is read whole and needs the \
+                 memory of all its 3-D fields",
+                display_name(path)
+            )),
+        }
+    }
+    read_frame(file, path, timeidx, options, stored_plane_index, progress, snowfall_cache, None).map(|(fields, _)| fields)
+}
+
+/// How many fields an hour held where a part that is computed on the whole frame joins it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct HourMark {
+    canonical: usize,
+    derived: usize,
+}
+
+/// What a band leaves to the whole frame.
+#[derive(Default)]
+struct BandParts {
+    marks: BandMarks,
+    /// What its columns give the PR92 flash rate, which is a rate of the whole domain.
+    pr92: Option<rustwx_calc::lightning_threat::Pr92Columns>,
+}
+
+/// Where the parts a band leaves to the whole frame join the hour.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct BandMarks {
+    precipitation: HourMark,
+    snowfall: HourMark,
+    observed_radar: HourMark,
+}
+
+/// The fields of a frame's bands so far, each plane the rows read so far.
+struct JoinedBands {
+    canonical: Vec<(String, FieldSelector, String, Vec<f32>)>,
+    derived: Vec<OwnedDerivedField>,
+    volumes: Vec<IsoVolume>,
+    notes: Vec<String>,
+    marks: BandMarks,
+    pr92: Option<rustwx_calc::lightning_threat::Pr92Columns>,
+    cells: usize,
+}
+
+impl JoinedBands {
+    /// Add the rows of a band. `Err` names what this band has and the bands before it do not.
+    fn add(&mut self, first: bool, band: WrfHourFields, parts: BandParts, kept: std::ops::Range<usize>) -> Result<(), String> {
+        let cells = self.cells;
+        let marks = parts.marks;
+        if let Some(columns) = &parts.pr92 {
+            self.pr92.get_or_insert_with(Default::default).join(columns, kept.clone())?;
+        }
+        let plane = || Vec::with_capacity(cells);
+        if first {
+            self.marks = marks;
+            self.canonical = band.canonical.iter()
+                .map(|(name, field)| (name.clone(), field.selector.clone(), field.units.clone(), plane())).collect();
+            self.derived = band.derived.iter()
+                .map(|field| OwnedDerivedField { name: field.name.clone(), units: field.units.clone(), values: plane() })
+                .collect();
+            self.volumes = band.volumes.iter()
+                .map(|volume| IsoVolume {
+                    name: volume.name.clone(),
+                    units: volume.units.clone(),
+                    levels: volume.levels.iter().map(|(level, _)| (*level, plane())).collect(),
+                })
+                .collect();
+        }
+        for note in band.notes {
+            if !self.notes.contains(&note) {
+                self.notes.push(note);
+            }
+        }
+        if marks != self.marks || band.canonical.len() != self.canonical.len() || band.derived.len() != self.derived.len()
+            || band.volumes.len() != self.volumes.len()
+        {
+            return Err(format!(
+                "{} + {} + {} fields against {} + {} + {}",
+                band.canonical.len(), band.derived.len(), band.volumes.len(),
+                self.canonical.len(), self.derived.len(), self.volumes.len()
+            ));
+        }
+        for ((name, field), joined) in band.canonical.into_iter().zip(&mut self.canonical) {
+            if name != joined.0 || field.selector != joined.1 || field.units != joined.2 {
+                return Err(format!("{name} [{}] against {} [{}]", field.units, joined.0, joined.2));
+            }
+            joined.3.extend_from_slice(&field.values[kept.clone()]);
+        }
+        for (field, joined) in band.derived.into_iter().zip(&mut self.derived) {
+            if field.name != joined.name || field.units != joined.units {
+                return Err(format!("{} [{}] against {} [{}]", field.name, field.units, joined.name, joined.units));
+            }
+            joined.values.extend_from_slice(&field.values[kept.clone()]);
+        }
+        for (volume, joined) in band.volumes.into_iter().zip(&mut self.volumes) {
+            if volume.name != joined.name || volume.units != joined.units || volume.levels.len() != joined.levels.len() {
+                return Err(format!("volume {} against {}", volume.name, joined.name));
+            }
+            for ((level, values), (joined_level, joined_values)) in volume.levels.into_iter().zip(&mut joined.levels) {
+                if level != *joined_level {
+                    return Err(format!("volume {} at {level} hPa against {joined_level}", volume.name));
+                }
+                joined_values.extend_from_slice(&values[kept.clone()]);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The hour of a frame computed band by band ([`crate::row_bands`]). What needs the whole grid (the sea-level pressure's
+/// smoothing, the precipitation total with a moved nest's carry, the snowfall windows, observed radar) or finished
+/// planes alone (the model's own planes, the shared recipes) is computed on the joined hour, each where it stands in
+/// a whole import. The inner `Err` says how two bands differed in what they hold.
+#[allow(clippy::too_many_arguments)]
+fn read_frame_in_bands(
+    file: &WrfFile,
+    path: &Path,
+    timeidx: usize,
+    options: &WrfProcessOptions,
+    stored_plane_index: Option<&netcrust::File>,
+    progress: &mut (impl FnMut(String) + Send),
+    snowfall_cache: &mut crate::snowfall::WindowCache,
+    bands: &[crate::row_bands::Band],
+) -> Result<Result<WrfHourFields, String>, String> {
+    let shape = GridShape::new(file.nx, file.ny).map_err(|err| err.to_string())?;
+    let (grid, projection) = wrf_horizontal_grid(file, path, timeidx, shape)?;
+    let nx = file.nx;
+    let mut joined = JoinedBands {
+        canonical: Vec::new(),
+        derived: Vec::new(),
+        volumes: Vec::new(),
+        notes: Vec::new(),
+        marks: BandMarks::default(),
+        pr92: None,
+        cells: shape.len(),
+    };
+    for (index, band) in bands.iter().enumerate() {
+        progress(format!(
+            "Computing rows {} to {} of {} ({} of {} bands)",
+            band.keep.start + 1, band.keep.end, file.ny, index + 1, bands.len()
+        ));
+        let part = file.open_band(band.read.clone()).map_err(|err| format!("{}: {err}", path.display()))?;
+        let read = band.read.start * nx..band.read.end * nx;
+        let part_grid = LatLonGrid::new(
+            GridShape::new(nx, band.read.len()).map_err(|err| err.to_string())?,
+            grid.lat_deg[read.clone()].to_vec(),
+            grid.lon_deg[read].to_vec(),
+        )
+        .map_err(|err| err.to_string())?;
+        // Every band says the same things; the first one's are passed on.
+        let mut said = |message: String| if index == 0 { progress(message) };
+        let (fields, parts) = read_frame(&part, path, timeidx, options, stored_plane_index, &mut said, snowfall_cache,
+                                         Some((part_grid, projection.clone())))?;
+        drop(part);
+        if let Err(difference) = joined.add(index == 0, fields, parts, band.kept_cells(nx)) {
+            return Ok(Err(difference));
+        }
+    }
+
+    let part = || WrfHourFields {
+        grid: grid.clone(),
+        projection: projection.clone(),
+        canonical: Vec::new(),
+        derived: Vec::new(),
+        volumes: Vec::new(),
+        notes: Vec::new(),
+    };
+    let (mut precipitation, mut snowfall, mut radar) = (part(), part(), part());
+    push_total_precipitation(&mut precipitation, file, timeidx, &grid, projection.clone(), options);
+    crate::snowfall::push(&mut snowfall, file, path, timeidx, options, &grid, projection.clone(), snowfall_cache);
+    push_observed_radar(&mut radar, file, timeidx, shape, options, progress);
+    let mut whole_parts = [
+        (joined.marks.precipitation, precipitation),
+        (joined.marks.snowfall, snowfall),
+        (joined.marks.observed_radar, radar),
+    ];
+
+    if let Some(columns) = joined.pr92 {
+        let rates: Vec<f32> = columns.rates().into_iter().map(|rate| rate as f32).collect();
+        for plane in joined.canonical.iter_mut().filter(|plane| plane.0 == derived_diagnostics::PR92) {
+            plane.3.clone_from(&rates);
+        }
+    }
+
+    let mut fields = part();
+    fields.notes = joined.notes;
+    fields.volumes = joined.volumes;
+    let mut canonical = joined.canonical.into_iter();
+    let mut derived = joined.derived.into_iter();
+    let (mut canonical_taken, mut derived_taken) = (0, 0);
+    let smoothed = |name: &str, mut values: Vec<f32>| {
+        if name == "mslp" {
+            smooth_mslp(&mut values, file, timeidx, &grid, projection.as_ref());
+        }
+        values
+    };
+    for (mark, whole) in whole_parts.iter_mut() {
+        for (name, selector, units, values) in canonical.by_ref().take(mark.canonical - canonical_taken) {
+            let values = smoothed(&name, values);
+            push_canonical_values(&mut fields, &grid, projection.clone(), &name, selector, &units, values);
+        }
+        fields.derived.extend(derived.by_ref().take(mark.derived - derived_taken));
+        (canonical_taken, derived_taken) = (mark.canonical, mark.derived);
+        fields.canonical.append(&mut whole.canonical);
+        fields.derived.append(&mut whole.derived);
+        fields.notes.append(&mut whole.notes);
+    }
+    for (name, selector, units, values) in canonical {
+        push_canonical_values(&mut fields, &grid, projection.clone(), &name, selector, &units, values);
+    }
+    fields.derived.extend(derived);
+    push_model_own_planes(&mut fields, file, timeidx, &grid, projection.clone(), options);
+    file.clear_cache();
+    push_shared_light_recipe_grids(&mut fields, options, progress);
+    if options.heavy_ecape {
+        push_shared_heavy_recipe_grids(&mut fields, options, progress);
+    }
+    Ok(Ok(fields))
+}
+
+/// Sea-level pressure smoothed over high ground, over the frame's own terrain ([`display_mslp_on_grid`]).
+fn smooth_mslp(values: &mut [f32], file: &WrfFile, timeidx: usize, grid: &LatLonGrid, projection: Option<&GridProjection>) {
+    if let Ok(terrain) = file.terrain(timeidx) {
+        if terrain.len() == values.len() {
+            let terrain: Vec<f32> = terrain.iter().map(|&z| z as f32).collect();
+            display_mslp_on_grid(values, &terrain, grid, projection);
+        }
+    }
+}
+
+/// Precipitation since the run began ([`total_precip`]).
+fn push_total_precipitation(
+    fields: &mut WrfHourFields,
+    file: &WrfFile,
+    timeidx: usize,
+    grid: &LatLonGrid,
+    projection: Option<GridProjection>,
+    options: &WrfProcessOptions,
+) {
+    if options.should_process("apcp", Some("apcp"), WrfProductGroup::Core) {
+        if let Some(values) = total_precip(file, timeidx, grid.lat_deg.len()) {
+            push_canonical_values(fields, grid, projection, "apcp", core_field_selector("apcp"), "kg/m^2", values);
+        }
+    }
+}
+
+/// The planes a render names that no catalog publishes (`var:NAME@LEVEL`, observed radar).
+fn asked_planes(options: &WrfProcessOptions) -> Vec<String> {
+    let mut asked: Vec<String> =
+        options.asked_planes.iter().chain(options.required_fields.iter().flatten()).cloned().collect();
+    asked.sort();
+    asked.dedup();
+    asked
+}
+
+/// `var:obs_radar_lowest_tilt` / `var:obs_radar_composite`: observed radar gridded onto this frame
+/// (crate::observed_radar), where a render asks for it.
+fn push_observed_radar(
+    fields: &mut WrfHourFields,
+    file: &WrfFile,
+    timeidx: usize,
+    shape: GridShape,
+    options: &WrfProcessOptions,
+    progress: &mut (impl FnMut(String) + Send),
+) {
+    let required = &asked_planes(options);
+    if !required.iter().any(|name| name == crate::observed_radar::LOWEST_TILT || name == crate::observed_radar::COMPOSITE) {
+        return;
+    }
+    let valid = file
+        .times()
+        .ok()
+        .and_then(|times| times.get(timeidx).cloned())
+        .and_then(|stamp| crate::observed_radar::parse_valid(&stamp));
+    match (valid, file.xlat(timeidx), file.xlong(timeidx)) {
+        (Some(valid), Ok(lat), Ok(lon)) if lat.len() == shape.len() && lon.len() == shape.len() => {
+            let spec = std::env::var(crate::observed_radar::VOLUMES_ENV).ok();
+            let (planes, notes) = crate::observed_radar::planes(&lat, &lon, valid, required, spec.as_deref());
+            for (name, values) in planes {
+                fields.derived.push(OwnedDerivedField { name, units: "dBZ".to_string(), values });
+            }
+            for note in notes {
+                progress(String::clone(&note));
+                fields.notes.push(note);
+            }
+        }
+        _ => fields.notes.push("observed radar: the frame's valid time or coordinates could not be read".into()),
+    }
+}
+
+/// The hour of the columns `file` reads: a whole frame, or (`band`: its grid and the frame's projection) a band of rows,
+/// which leaves out what [`read_frame_in_bands`] computes on the whole frame and says where it belongs.
+#[allow(clippy::too_many_arguments)]
+fn read_frame(
+    file: &WrfFile,
+    path: &Path,
+    timeidx: usize,
+    options: &WrfProcessOptions,
+    stored_plane_index: Option<&netcrust::File>,
+    progress: &mut (impl FnMut(String) + Send),
+    snowfall_cache: &mut crate::snowfall::WindowCache,
+    band: Option<(LatLonGrid, Option<GridProjection>)>,
+) -> Result<(WrfHourFields, BandParts), String> {
     // Validate hostile/corrupt dimensions before xlat/xlong can allocate
     // coordinate planes. GridShape owns the shared desktop cell ceiling.
     let shape = GridShape::new(file.nx, file.ny).map_err(|err| err.to_string())?;
-    let (grid, projection) = wrf_horizontal_grid(file, path, timeidx, shape)?;
+    let whole = band.is_none();
+    let mut marks = BandMarks::default();
+    let (grid, projection) = match band {
+        Some(band) => band,
+        None => wrf_horizontal_grid(file, path, timeidx, shape)?,
+    };
 
     let mut fields = WrfHourFields {
         grid: grid.clone(),
@@ -3252,33 +3628,20 @@ fn read_wrf_products(
                 core_field_selector("wind_speed_10m"),
                 Some("m/s")
             );
-            // Sea-level pressure.  A WRF file keeps wrf-core's `slp` (wrf-python's
-            // DCOMPUTESEAPRS, the parity the WRF readers certify against).  A frame
-            // converted from MPAS-mesh history (rw_mpas_convert stamps
-            // MPAS_BRIDGE_SCHEMA) is reduced the way the GFS analysis it is compared
-            // with is reduced, NCEP's Shuell method (rw_mpas::mslp): DCOMPUTESEAPRS
-            // warms every cold column toward 290.66 K and read hex's MSLP up to
-            // 54 hPa low over Antarctica, Greenland and high terrain against the
-            // GFS analysis on the 120 km mesh (79 hPa on 15 km), with the state's
-            // own surface pressure right to 0.05 hPa.
-            // Either reduction is then smoothed over ground above 500 m the way
-            // operational graphics draw it (crate::mslp_smoothing): at 3 km the
-            // raw reduction over the Rockies was a tangle of closed isobars.
+            // Sea-level pressure: every frame, WRF-shaped or converted from an MPAS mesh, is reduced the way the
+            // analyses it is compared with are reduced, NCEP's Shuell method (rw_mpas::mslp).  wrf-core's `slp`
+            // (wrf-python's DCOMPUTESEAPRS) warms every cold column toward 290.66 K: it read hex's pressure up to
+            // 54 hPa low over Antarctica, Greenland and high terrain against the GFS analysis on the 120 km mesh, and
+            // an ArWen start over northern Japan (2026-12-20 12Z, 3 km) 4.1 hPa low over land above 300 m against the
+            // ECMWF analysis it was started from, by up to 18 hPa, with the state's own surface pressure right.
+            // The reduction is then smoothed over rough ground the way operational graphics draw it
+            // (crate::mslp_smoothing): at 3 km the raw reduction over hills was a tangle of closed isobars.
             if options.should_process("slp", Some("mslp"), WrfProductGroup::Core) {
-                let reduced = if file.global_attr_str("MPAS_BRIDGE_SCHEMA").is_ok() {
-                    mpas_bridge_mslp(file, timeidx, shape.len())
-                } else {
-                    compute_var(file, "slp", timeidx, Some("Pa"))
-                        .and_then(|output| single_plane(output, shape.len()))
-                        .map(|(values, _units)| values)
-                };
+                let reduced = shuell_mslp(file, timeidx, shape.len());
                 match reduced {
                     Ok(mut values) => {
-                        if let Ok(terrain) = file.terrain(timeidx) {
-                            if terrain.len() == values.len() {
-                                let terrain: Vec<f32> = terrain.iter().map(|&z| z as f32).collect();
-                                display_mslp_on_grid(&mut values, &terrain, grid, projection.as_ref());
-                            }
+                        if whole {
+                            smooth_mslp(&mut values, file, timeidx, grid, projection.as_ref());
                         }
                         push_canonical_values(
                             &mut fields,
@@ -3406,20 +3769,8 @@ fn read_wrf_products(
         });
         scope.spawn(move |_| {
             let _timer = ImportStageTimer::new("ge-apcp", report);
-            #[allow(unused_mut)]
-            let mut fields = ge;
-            if options.should_process("apcp", Some("apcp"), WrfProductGroup::Core) {
-                if let Some(values) = total_precip(file, timeidx, shape.len()) {
-                    push_canonical_values(
-                        &mut fields,
-                        &grid,
-                        projection.clone(),
-                        "apcp",
-                        core_field_selector("apcp"),
-                        "kg/m^2",
-                        values,
-                    );
-                }
+            if whole {
+                push_total_precipitation(ge, file, timeidx, grid, projection.clone(), options);
             }
         });
         scope.spawn(move |_| {
@@ -3449,9 +3800,9 @@ fn read_wrf_products(
         });
         scope.spawn(move |_| {
             let _timer = ImportStageTimer::new("gj-snowfall", report);
-            #[allow(unused_mut)]
-            let mut fields = gj;
-            crate::snowfall::push(&mut fields, file, path, timeidx, options, &grid, projection.clone(), snowfall_cache);
+            if whole {
+                crate::snowfall::push(gj, file, path, timeidx, options, grid, projection.clone(), snowfall_cache);
+            }
         });
         scope.spawn(move |_| {
             let _timer = ImportStageTimer::new("gk-diagnostics", report);
@@ -3502,7 +3853,7 @@ fn read_wrf_products(
                     index + 1,
                     def.name
                 ));
-                match compute_var(file, def.name, timeidx, None) {
+                match compute_var_cyclonic(file, def.name, timeidx) {
                     Ok(output) => push_derived_output_into(&mut slot.0, &mut slot.1, def.name, output, cells),
                     Err(err) => slot.1.push(format!("{} unavailable: {err}", def.name)),
                 }
@@ -3542,7 +3893,7 @@ fn read_wrf_products(
                     // Native WRF can emit ALBEDO=-9999 at night without a
                     // fill attribute. Albedo outside its physical interval
                     // is missing, so it must not enter maps or differences.
-                    if *raw == "ALBEDO" {
+                    if matches!(*raw, "ALBEDO" | "ALBSOL") {
                         for value in &mut output.data {
                             if !(0.0..=1.0).contains(value) { *value = f64::NAN; }
                         }
@@ -3560,7 +3911,7 @@ fn read_wrf_products(
                     // Native WRF uses "-" and the GPU writer uses an empty
                     // attribute for this dimensionless fraction. Publish the
                     // same unit so comparison panels accept either producer.
-                    if *raw == "ALBEDO" {
+                    if matches!(*raw, "ALBEDO" | "ALBSOL") {
                         output.units = "1".to_owned();
                     }
                     push_derived_output(&mut fields, raw, output, shape.len());
@@ -3569,7 +3920,13 @@ fn read_wrf_products(
         });
         });
     }
-    for part in parts {
+    // The parts in the order above: `ge`, the precipitation total, is the fifth and `gj`, the snowfall, the tenth.
+    for (index, part) in parts.into_iter().enumerate() {
+        match index {
+            4 => marks.precipitation = fields.mark(),
+            9 => marks.snowfall = fields.mark(),
+            _ => {}
+        }
         fields.canonical.extend(part.canonical);
         fields.derived.extend(part.derived);
         fields.notes.extend(part.notes);
@@ -3586,42 +3943,19 @@ fn read_wrf_products(
     push_stored_planes(&mut fields, stored_read, shape, progress);
     // `var:NAME@LEVEL`: a 3-D field on a height, pressure or model level a
     // render names (crate::wrf_level_planes).  Only on request.
-    let mut asked: Vec<String> =
-        options.asked_planes.iter().chain(options.required_fields.iter().flatten()).cloned().collect();
-    asked.sort();
-    asked.dedup();
+    let asked = asked_planes(options);
     if !asked.is_empty() {
-        let required = &asked;
-        let (planes, notes) = crate::wrf_level_planes::planes(file, timeidx, required);
+        let (planes, notes) = crate::wrf_level_planes::planes(file, timeidx, &asked);
         for plane in planes {
             if plane.values.len() == shape.len() {
                 fields.derived.push(OwnedDerivedField { name: plane.name, units: plane.units, values: plane.values });
             }
         }
         fields.notes.extend(notes);
-        // `var:obs_radar_lowest_tilt` / `var:obs_radar_composite`: observed
-        // radar gridded onto this frame (crate::observed_radar).
-        if required.iter().any(|name| name == crate::observed_radar::LOWEST_TILT || name == crate::observed_radar::COMPOSITE) {
-            let valid = file
-                .times()
-                .ok()
-                .and_then(|times| times.get(timeidx).cloned())
-                .and_then(|stamp| crate::observed_radar::parse_valid(&stamp));
-            match (valid, file.xlat(timeidx), file.xlong(timeidx)) {
-                (Some(valid), Ok(lat), Ok(lon)) if lat.len() == shape.len() && lon.len() == shape.len() => {
-                    let spec = std::env::var(crate::observed_radar::VOLUMES_ENV).ok();
-                    let (planes, notes) = crate::observed_radar::planes(&lat, &lon, valid, required, spec.as_deref());
-                    for (name, values) in planes {
-                        fields.derived.push(OwnedDerivedField { name, units: "dBZ".to_string(), values });
-                    }
-                    for note in notes {
-                        progress(String::clone(&note));
-                        fields.notes.push(note);
-                    }
-                }
-                _ => fields.notes.push("observed radar: the frame's valid time or coordinates could not be read".into()),
-            }
-        }
+    }
+    marks.observed_radar = fields.mark();
+    if whole {
+        push_observed_radar(&mut fields, file, timeidx, shape, options, progress);
     }
 
     tail_stage(&mut *progress, "stored-planes", &mut since);
@@ -3647,7 +3981,7 @@ fn read_wrf_products(
         volumes: Vec::new(),
         notes: Vec::new(),
     };
-    derived_diagnostics::compute(&mut derived_part, file, timeidx, &grid, projection.clone(), options);
+    let pr92 = derived_diagnostics::compute(&mut derived_part, file, timeidx, &grid, projection.clone(), options);
     tail_stage(&mut *progress, "derived", &mut since);
 
 
@@ -3703,7 +4037,11 @@ fn read_wrf_products(
         // Asked of the whole grid on a column sample, so a frame too large
         // for this host's memory is refused its volumes exactly as an
         // import of the whole frame is.
-        let volume_cells = file.column_sample().map_or(shape.len(), |sample| sample.full_cells());
+        // A band of rows holds its own columns alone.
+        let volume_cells = match file.column_sample() {
+            Some(sample) if whole => sample.full_cells(),
+            _ => shape.len(),
+        };
         let volumes_result = match preflight_iso_volume_shape(file.nz, volume_cells) {
             Ok(_) => isolate_panics("isobaric volumes", || {
                 build_iso_volumes(file, timeidx, shape.len(), progress)
@@ -3754,7 +4092,9 @@ fn read_wrf_products(
     fields.derived.extend(derived_part.derived);
     fields.notes.extend(derived_part.notes);
 
-    push_model_own_planes(&mut fields, file, timeidx, &grid, projection.clone(), options);
+    if whole {
+        push_model_own_planes(&mut fields, file, timeidx, &grid, projection.clone(), options);
+    }
     tail_stage(&mut *progress, "model-planes", &mut since);
 
     // Release wrf-core's per-timestep intermediate cache before the caller
@@ -3784,11 +4124,16 @@ fn read_wrf_products(
     // input pair and handed to `compute_store_heavy_grids`. Runs after the
     // wrf-core cache is released, so the f64 input volumes do not stack on
     // top of it.
-    if options.heavy_ecape {
-        push_shared_heavy_recipe_grids(&mut fields, options, progress);
+    // The catalog recipes wrf-core has no diagnostic for come from the same shared recipe lane the GRIB ingest
+    // calls, on this hour's surface planes and `*_iso` volumes ([`shared_light_recipe_slugs`]).
+    if whole {
+        push_shared_light_recipe_grids(&mut fields, options, progress);
+        if options.heavy_ecape {
+            push_shared_heavy_recipe_grids(&mut fields, options, progress);
+        }
     }
 
-    Ok(fields)
+    Ok((fields, BandParts { marks, pr92 }))
 }
 
 /// The model's own 2-D fields standing in for the planes this import computes from 3-D state, when a frame carries
@@ -3984,8 +4329,11 @@ fn push_model_own_planes(
                     })) else {
                         continue;
                     };
-                    dew[c] = (wrf_core::diag::moisture::dewpoint_2m_c(q, p_pa) + 273.15) as f32;
                     let t_c = t_k - 273.15;
+                    dew[c] = (wrf_core::diag::moisture::at_most_temperature(
+                        wrf_core::diag::moisture::dewpoint_2m_c(q, p_pa),
+                        t_c,
+                    ) + 273.15) as f32;
                     let e = q * (p_pa / 100.0) / (0.622 + q);
                     let es = 6.112 * (17.67 * t_c / (t_c + 243.5)).exp();
                     rh[c] = (e / es * 100.0).clamp(0.0, 100.0) as f32;
@@ -4006,7 +4354,7 @@ fn push_model_own_planes(
             }
         }
     }
-    // Sea-level pressure by the history route's own reduction (NCEP Shuell, rw_mpas::mslp, as mpas_bridge_mslp reduces
+    // Sea-level pressure by the history route's own reduction (NCEP Shuell, rw_mpas::mslp, as shuell_mslp reduces
     // a frame with its 3-D state), from the diag stream's fields: the exact surface pressure (T2 / TH2M), the lowest
     // model level's temperature (MPAS temperature_surface IS that level's) and vapour (from dewpoint_surface), at the
     // terrain. THE BREAKAGE THIS PREVENTS (store-is-the-record proof 2, 24 Nov 2026): the model's own mslp (the
@@ -4111,6 +4459,88 @@ fn push_model_own_planes(
 /// authoritative diagnostics keep their names and only the gaps are filled.
 /// A missing input degrades to a note: the 2-D fields and the soundings
 /// still write.
+/// The non-heavy catalog recipes the wrfout import's core computes no plane for (lifted index, DCAPE, 0-3 km EHI,
+/// the virtual-temperature lapse rates, the surface LCL, ...): the shared recipe lane computes them.
+/// THE BREAKAGE THIS PREVENTS (a 3 km Iowa frame, 20 Dec 2026): each was refused by name, "not stored: ingest did
+/// not realize this recipe grid", though every input it reads was in the hour.
+pub(crate) fn shared_light_recipe_slugs() -> Vec<&'static str> {
+    // The heat, fire and lightning planes the import computes itself (`derived_diagnostics`) are not the lane's.
+    let own = |slug: &str| {
+        derived_diagnostics::SURFACE.contains(&slug) || derived_diagnostics::PRODUCTS.iter().any(|(name, _)| *name == slug)
+    };
+    rustwx_products::derived::store_derived_recipe_slugs()
+        .into_iter()
+        .filter(|slug| wrf_core_diagnostic_for_store_name(slug).is_none() && !own(slug))
+        .collect()
+}
+
+fn push_shared_light_recipe_grids(
+    fields: &mut WrfHourFields,
+    options: &WrfProcessOptions,
+    progress: &mut impl FnMut(String),
+) {
+    let wanted: Vec<&'static str> = shared_light_recipe_slugs()
+        .into_iter()
+        .filter(|slug| options.should_process(slug, Some(slug), WrfProductGroup::Diagnostic))
+        .filter(|slug| {
+            !fields.canonical.iter().any(|(name, _)| name == slug)
+                && !fields.derived.iter().any(|field| field.name == *slug)
+        })
+        .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    if fields.volumes.is_empty() {
+        fields.notes.push(format!(
+            "recipe grids {} unavailable: this hour has no isobaric sounding volumes for their columns",
+            wanted.join(", ")
+        ));
+        return;
+    }
+    progress(format!("computing the shared recipe grids wrf-core carries no diagnostic for: {}", wanted.join(", ")));
+    let grid = fields.grid.clone();
+    let projection = fields.projection.clone();
+    let outcome = {
+        let canonical = &fields.canonical;
+        let volumes = &fields.volumes;
+        isolate_panics("shared recipe grids", || {
+            let (surface, pressure, basis) =
+                crate::local_import::wrf_heavy_compute_inputs(&grid, projection.clone(), canonical, volumes)?;
+            rustwx_products::derived::compute_store_derived_grids_for(&surface, &pressure, &wanted)
+                .map(|grids| (grids, basis))
+                .map_err(|err| format!("shared recipe lane: {err}"))
+        })
+    };
+    let (grids, basis) = match outcome {
+        Ok(value) => value,
+        Err(err) => {
+            fields.notes.push(format!("recipe grids {} unavailable: {err}", wanted.join(", ")));
+            return;
+        }
+    };
+    if !basis.substituted.is_empty() {
+        fields.notes.push(format!(
+            "shared recipe grids computed from lowest-model-level surface stand-ins for {}: this file carries no \
+             true 2 m / 10 m plane for them",
+            basis.substituted.join(", ")
+        ));
+    }
+    let mut added = Vec::new();
+    for grid_values in grids {
+        fields.derived.push(OwnedDerivedField {
+            name: grid_values.slug.to_string(),
+            units: grid_values.units,
+            values: grid_values.values.into_iter().map(|value| value as f32).collect(),
+        });
+        added.push(grid_values.slug);
+    }
+    fields.notes.push(format!(
+        "shared recipe grids added from {} isobaric levels: {}",
+        basis.levels,
+        added.join(", ")
+    ));
+}
+
 fn push_shared_heavy_recipe_grids(
     fields: &mut WrfHourFields,
     options: &WrfProcessOptions,
@@ -5168,11 +5598,11 @@ fn checked_horizontal_cells(ny: usize, nx: usize) -> Result<usize, String> {
     })
 }
 
-/// Sea-level pressure (Pa) of an MPAS-bridge frame by the NCEP Shuell
+/// Sea-level pressure (Pa) of a frame by the NCEP Shuell
 /// reduction ([`rw_mpas::mslp`]) from the frame's own fields: the lowest
 /// model level's temperature, vapour and height, the surface pressure and the
 /// terrain.  Layout: wrf-core's planes, level-major, `cells` per level.
-pub(crate) fn mpas_bridge_mslp(
+pub(crate) fn shuell_mslp(
     file: &WrfFile,
     timeidx: usize,
     cells: usize,
@@ -5206,6 +5636,45 @@ pub(crate) fn mpas_bridge_mslp(
         .collect())
 }
 
+/// One plane as the map store holds it: what a map of this frame draws.
+#[derive(Debug, Clone)]
+pub struct MapPlane {
+    pub units: String,
+    pub values: Vec<f32>,
+}
+
+/// The map store's own planes of one frame, by store name (`names`), with
+/// the import's notes: the very import a render runs, scoped to these
+/// names, so whoever reads a plane here reads the numbers on the map.
+///
+/// WHAT BREAKAGE THIS PREVENTS (item 178, 20 Dec 2026): the GRIB2 option
+/// that promises the maps' numbers asked wrf-core for `cloudfrac` and
+/// `maxdbz`, while the maps had moved to the model's own cloud fraction and
+/// REFL_10CM: 0 % high cloud in the file where the map was overcast, and
+/// reflectivity up to 36 dBZ apart.
+pub fn map_planes(
+    file: &WrfFile,
+    path: &Path,
+    timeidx: usize,
+    names: &[&str],
+) -> Result<(std::collections::BTreeMap<String, MapPlane>, Vec<String>), String> {
+    let options = WrfProcessOptions {
+        required_fields: Some(names.iter().map(|name| (*name).to_string()).collect()),
+        ..WrfProcessOptions::default()
+    }
+    .normalized();
+    let fields = read_wrf_products(file, path, timeidx, &options, None, &mut |_| {},
+                                   &mut crate::snowfall::WindowCache::default())?;
+    let mut planes = std::collections::BTreeMap::new();
+    for (name, field) in fields.canonical {
+        planes.entry(name).or_insert(MapPlane { units: field.units, values: field.values });
+    }
+    for field in fields.derived {
+        planes.entry(field.name).or_insert(MapPlane { units: field.units, values: field.values });
+    }
+    Ok((planes, fields.notes))
+}
+
 pub fn compute_var(
     file: &WrfFile,
     name: &str,
@@ -5223,6 +5692,90 @@ pub fn compute_var(
     // import dies with "WRF worker stopped unexpectedly".
     isolate_panics(name, || {
         getvar(file, name, Some(timeidx), &opts).map_err(|err| err.to_string())
+    })
+}
+
+/// Helicity-family diagnostics drawn the CYCLONIC way in either hemisphere (render-anywhere items 14 and 46).
+const CYCLONIC_HELICITY_FAMILY: &[&str] = &["srh1", "srh3", "srh", "ehi"];
+
+/// `compute_var` for every diagnostic, with the helicity family drawn the cyclonic way in either hemisphere: north of
+/// the equator exactly as before (Bunkers right mover), south of it about the Bunkers LEFT mover with the sign turned,
+/// so cyclonic helicity is positive everywhere and the maps' tables (0 up) colour the dangerous kind in both
+/// hemispheres. EHI follows the helicity's sign; the fixed-layer STP is made from its own five terms with the
+/// cyclonic 0-1 km helicity ([`cyclonic_stp_fixed`]). A grid with no southern point is computed exactly as before.
+///
+/// THE BREAKAGE THIS PREVENTS (render-anywhere items 14 and 46, the Western Cape, GFS 2026-11-22 12Z): the 0-3 km
+/// helicity map read +100 to +200 m2/s2 around Matroosberg about the right mover, the harmless (anticyclonic) kind
+/// south of the equator, while the sounding there read -307 about the left mover; a southern supercell's helicity
+/// would never be coloured on any SRH, EHI or STP map. Any longitude: the rule reads only each point's latitude.
+pub(crate) fn compute_var_cyclonic(file: &WrfFile, name: &str, timeidx: usize) -> Result<VarOutput, String> {
+    if matches!(name, "stp" | "stp_fixed") {
+        return cyclonic_stp_fixed(file, timeidx);
+    }
+    let mut output = compute_var(file, name, timeidx, None)?;
+    if !CYCLONIC_HELICITY_FAMILY.contains(&name) {
+        return Ok(output);
+    }
+    let Ok(lat) = compute_var(file, "lat", timeidx, None) else {
+        return Ok(output);
+    };
+    let cells = lat.data.len();
+    let southern: Vec<usize> = (0..cells).filter(|&ij| lat.data[ij] < 0.0).collect();
+    if southern.is_empty() || output.data.len() != cells {
+        return Ok(output);
+    }
+    let rm = compute_var(file, "bunkers_rm", timeidx, None)?;
+    let lm = compute_var(file, "bunkers_lm", timeidx, None)?;
+    if rm.data.len() != 2 * cells || lm.data.len() != 2 * cells {
+        return Ok(output);
+    }
+    let (mut storm_u, mut storm_v) = (rm.data[..cells].to_vec(), rm.data[cells..].to_vec());
+    for &ij in &southern {
+        storm_u[ij] = lm.data[ij];
+        storm_v[ij] = lm.data[cells + ij];
+    }
+    let left_opts = ComputeOpts {
+        storm_motion: Some(wrf_core::StormMotion::Grid { u: storm_u, v: storm_v }),
+        ..ComputeOpts::default()
+    };
+    let left = |var: &str| -> Result<Vec<f64>, String> {
+        isolate_panics(var, || {
+            getvar(file, var, Some(timeidx), &left_opts)
+                .map(|out| out.data)
+                .map_err(|err| err.to_string())
+        })
+    };
+    let values = left(name)?;
+    if values.len() == cells {
+        for &ij in &southern {
+            output.data[ij] = -values[ij];
+        }
+    }
+    Ok(output)
+}
+
+/// The fixed-layer STP of a frame: the surface parcel, the cyclonic 0-1 km helicity and the 0-6 km shear of the maps of
+/// those names, put together by the one function the sounding window, the ensembles and the GRIB2 file use
+/// ([`rustwx_calc::compute_stp_fixed`]).
+fn cyclonic_stp_fixed(file: &WrfFile, timeidx: usize) -> Result<VarOutput, String> {
+    let srh1 = compute_var_cyclonic(file, "srh1", timeidx)?;
+    let term = |name: &str, units: Option<&str>| compute_var(file, name, timeidx, units).map(|out| out.data);
+    let (cape, cin, lcl) = (term("sbcape", None)?, term("sbcin", None)?, term("lcl", None)?);
+    let shear = term("shear_0_6km", Some("m/s"))?;
+    let data = rustwx_calc::compute_stp_fixed(rustwx_calc::FixedStpInputs {
+        grid: GridShape::new(file.nx, file.ny).map_err(|err| err.to_string())?,
+        sbcape_jkg: &cape,
+        sbcin_jkg: &cin,
+        lcl_m: &lcl,
+        srh_1km_m2s2: &srh1.data,
+        shear_6km_ms: &shear,
+    })
+    .map_err(|err| err.to_string())?;
+    Ok(VarOutput {
+        data,
+        shape: srh1.shape,
+        units: "dimensionless".into(),
+        description: "Significant tornado parameter, fixed layer (Storm Prediction Center)".into(),
     })
 }
 
@@ -5255,14 +5808,23 @@ pub(crate) fn isolate_panics<T>(
 /// replaced in its totals there (the parent's own minus the nest's, WRF's "avg" rule), summed per cell. It is added
 /// back, so the run total and every window differenced from it are the rain that fell rather than the replacement.
 /// The counters in the file stay as WRF writes them.
+///
+/// Rain a run emptied into its bucket counters (`bucket_mm`) is added back plane by plane
+/// ([`rustwx_calc::buckets`]); a frame that emptied a bucket and does not say its size draws no total.
 fn total_precip(file: &WrfFile, timeidx: usize, cells: usize) -> Option<Vec<f32>> {
-    let planes: Vec<Vec<f64>> = ["RAINC", "RAINNC", "RAINSH"]
-        .iter()
-        .filter_map(|name| {
-            let output = compute_var(file, name, timeidx, None).ok()?;
-            single_plane_raw(output, cells).ok().map(|(values, _)| values)
-        })
-        .collect();
+    let mut planes: Vec<Vec<f64>> = Vec::new();
+    for name in ["RAINC", "RAINNC", "RAINSH"] {
+        let Some((mut values, _)) =
+            compute_var(file, name, timeidx, None).ok().and_then(|output| single_plane_raw(output, cells).ok())
+        else {
+            continue;
+        };
+        if let Err(error) = rustwx_calc::buckets::refill_from(file, name, timeidx, &mut values) {
+            eprintln!("apcp: no precipitation total from this frame: {error}");
+            return None;
+        }
+        planes.push(values);
+    }
     let refs: Vec<&[f64]> = planes.iter().map(Vec::as_slice).collect();
     let mut values = rustwx_calc::surface::total_precip(&refs, cells)?;
     if let Ok(head) = file.global_attr_str(RAIN_RELOCATION_CARRY) {
@@ -6022,7 +6584,7 @@ fn writer_build() -> &'static str {
         env!("CARGO_PKG_NAME"),
         " ",
         env!("CARGO_PKG_VERSION"),
-        " wrf_science_v11_satellite_sees_snow"
+        " wrf_science_v11_satellite_gust_wbgt"
     )
 }
 
@@ -7092,31 +7654,19 @@ fn winter_selectors() -> Vec<(&'static str, FieldSelector)> {
     rows
 }
 
-/// 10 m wind gust: the wind at the top of the boundary layer mixed down,
-/// damped as the layer deepens:
-/// gust = w10 + (w_pbltop - w10) * (1 - min(0.5, PBLH / 2000 m)), never
-/// below w10, where PBLH is the MODEL's own PBL height (the history's
-/// PBLH) and w_pbltop is the wind speed on the first mass level at or above
-/// it.  wrf-python defines no gust, so this is the definition the renderer
-/// uses for every model's files.
+/// 10 m wind gust: rw-post's gust, the one formula of the map, the GRIB2 file, the column store and the ensembles.
 ///
-/// It is the single-level form of the NCEP post-processor's gust, NOT the
-/// form NCEP applies to RAP/HRRR (and RRFS/GFS): for those, UPP diagnoses
-/// its own PBL depth from virtual potential temperature (a 0.5 K excess
-/// over the lowest level, then smoothed over many grid lengths) and takes
-/// the MAXIMUM over every level from the second up to just above that
-/// depth, each level damped by its own height above ground.  The HRRR
-/// `GUST` message is therefore a different quantity from this plane; a
-/// like-for-like comparison runs this function on the reference's own
-/// native state (`rw_native_wrfout`), measured 2026-10-21 on the HRRR 06Z
-/// f01: WOOF minus NOAA-through-this-function mean -0.06 m/s, rms 0.71
-/// m/s, where WOOF minus NOAA's GUST message was +1.5 m/s, rms 2.9 m/s.
-/// The plane is only as good as PBLH: at a run's initial time PBLH is 0
-/// until the PBL scheme has run (as in WRF), so the gust is the 10 m wind.
-/// Published on the canonical 10 m WindGust selector, so the catalog's
-/// `10m_wind_gusts` product and its standard gust table draw it.
-/// Breakage it prevents: WOOF wrfouts carry no gust field, so a downslope
-/// wind event had only sustained-wind maps (the gust product was "missing").
+/// Where the history carries turbulence (QKE, or TKE_PBL) it is the mixed-layer TKE gust (Brasseur, Mon. Wea. Rev.
+/// 129 (2001) 5-25): the strongest wind of the boundary layer that the turbulence below it can carry to the ground
+/// against the stability. Where it carries none (YSU, ACM2, MRF, Shin-Hong, and every run's initial frame) the same
+/// formula takes the surface layer's turbulence, from the friction velocity and the fluxes (`gust::surface_energy`; the
+/// engine works those out for the initial frame, gpuwm/core/start_surface.py). Never below the 10 m wind, and at most
+/// the surface-layer similarity gust (the 10 m wind and 7.71 times the surface layer's turbulent wind): on a windy day the
+/// map drew 15 m/s at three quarters of the airport reports where one in eight had it.
+/// Breakage it prevents: the wind at the boundary-layer top was mixed down whatever the stability, so a calm summer
+/// night under a low-level jet was drawn with 25 kt gusts (15-16 Jul 2024, 3 km: 18.7 kt mean at 03-06Z over 98
+/// one-minute ASOS sites whose own peaks averaged 11.6).
+/// Published on the canonical 10 m WindGust selector, so the catalog's `10m_wind_gusts` product draws it.
 fn push_gust_10m(
     fields: &mut WrfHourFields,
     file: &WrfFile,
@@ -7131,20 +7681,77 @@ fn push_gust_10m(
     if !options.should_process("GUST", Some(&key), WrfProductGroup::Core) {
         return;
     }
-    let get = |var: &str| compute_var(file, var, timeidx, None).ok();
-    let (Some(hagl), Some(wspd), Some(pblh), Some(w10)) =
-        (get("height_agl"), get("wspd"), get("PBLH"), get("wspd10"))
-    else {
-        fields.notes.push("10 m gust skipped: needs U, V, PH, PHB, PBLH".to_string());
-        return;
-    };
-    if hagl.shape.len() != 3 || wspd.shape != hagl.shape || pblh.data.len() != cells || w10.data.len() != cells {
-        fields.notes.push("10 m gust skipped: unexpected field shapes".to_string());
-        return;
+    match gust_10m_plane(file, timeidx, cells) {
+        Ok(values) => push_canonical_values(fields, grid, projection, &key, selector, "m/s", values),
+        Err(why) => fields.notes.push(format!("10 m gust skipped: {why}")),
     }
-    // The formula lives in rustwx-calc so the any-point column store's gust plane is this one.
-    let values = rustwx_calc::surface::gust_10m(&hagl.data, &wspd.data, &pblh.data, &w10.data, hagl.shape[0], cells);
-    push_canonical_values(fields, grid, projection, &key, selector, "m/s", values);
+}
+
+/// The gust plane of [`push_gust_10m`], or why this frame cannot give one.
+pub fn gust_10m_plane(file: &WrfFile, timeidx: usize, cells: usize) -> Result<Vec<f32>, String> {
+    use rw_post::group_e::gust::{GustInputs, choose_tke, plane, theta_v};
+    let get = |var: &str| -> Option<Vec<f64>> { compute_var(file, var, timeidx, None).ok().map(|v| v.data) };
+    let need = |var: &str| get(var).ok_or_else(|| format!("the frame gives no {var}"));
+    let narrow = |v: Vec<f64>| -> Vec<f32> { v.into_iter().map(|x| x as f32).collect() };
+    let hagl = need("height_agl")?;
+    if cells == 0 || hagl.len() % cells != 0 {
+        return Err("unexpected field shapes".to_string());
+    }
+    let nz = hagl.len() / cells;
+    let (theta, qv) = (need("theta")?, need("QVAPOR")?);
+    if theta.len() != hagl.len() || qv.len() != hagl.len() {
+        return Err("unexpected field shapes".to_string());
+    }
+    let thv: Vec<f32> = theta.iter().zip(&qv).map(|(t, q)| theta_v(*t, *q)).collect();
+    drop((theta, qv));
+    let (u, v, hagl) = (narrow(need("ua")?), narrow(need("va")?), narrow(hagl));
+    let tke = choose_tke(cells, nz, |name| Ok(get(name).map(narrow)))?;
+    let (psfc, u10, v10) = (narrow(need("PSFC")?), narrow(need("U10")?), narrow(need("V10")?));
+    let two = |name: &str| get(name).map(narrow);
+    let (ust, t2, q2, hfx, qfx, lh) = (two("UST"), two("T2"), two("Q2"), two("HFX"), two("QFX"), two("LH"));
+    plane(
+        &GustInputs {
+            cells,
+            nz,
+            theta_v: &thv,
+            height_agl: &hagl,
+            u: &u,
+            v: &v,
+            tke: tke.as_ref().map(|t| t.0.as_slice()),
+            psfc: &psfc,
+            u10: &u10,
+            v10: &v10,
+            ust: ust.as_deref(),
+            t2: t2.as_deref(),
+            q2: q2.as_deref(),
+            hfx: hfx.as_deref(),
+            qfx: qfx.as_deref(),
+            lh: lh.as_deref(),
+        },
+        None,
+    )
+    .map(|(values, _)| values)
+}
+
+/// The stored plane of the one precipitation-type map: a kind and a rate class in one code
+/// (`rustwx_products::viewer::precipitation_type_code`).
+pub const PRECIP_TYPE_RATE: &str = "wrf_precip_type_rate";
+
+/// Store the types (rain, freezing rain, ice pellets, snow: 0 or 1) and the rate in mm of water an hour as the one plane
+/// [`PRECIP_TYPE_RATE`]; dry ground is `PRECIPITATION_NONE`.
+fn push_precip_type_rate(fields: &mut WrfHourFields, flags: &[Vec<f32>; 4], rate_mm_h: &[f32]) {
+    use rustwx_products::viewer::{PRECIPITATION_NONE, precipitation_type_code};
+    let values = rate_mm_h.iter().enumerate().map(|(i, &rate)| {
+        let cell = [flags[0][i], flags[1][i], flags[2][i], flags[3][i]];
+        if cell.iter().any(|flag| flag.is_nan()) || rate.is_nan() {
+            f32::NAN
+        } else if cell.iter().all(|&flag| flag == 0.0) {
+            PRECIPITATION_NONE
+        } else {
+            precipitation_type_code(precipitation_kind(cell), rate)
+        }
+    }).collect();
+    fields.derived.push(OwnedDerivedField { name: PRECIP_TYPE_RATE.to_string(), units: "code".to_string(), values });
 }
 
 /// Precipitation type at the ground from the microphysics, as the four
@@ -7156,9 +7763,14 @@ fn push_gust_10m(
 /// liquid-equivalent rate reaches 0.1 mm/h.  Frozen share >= 0.7: snow, or
 /// ice pellets when graupel outweighs snow beneath a melting layer (T > 0 C
 /// within 3 km above a sub-freezing 2 m).  Frozen share <= 0.3: rain, or
-/// freezing rain where T2 <= 0 C.  Between: a mix, rain and snow both set.
+/// freezing rain where T2 <= 0 C or the ground is below it.  Between: snow
+/// with rain, or with freezing rain where T2 <= 0 C.  Where T2 is 3 C or more:
+/// rain whatever falls (rustwx-calc ptype.rs).
 /// Breakage it prevents: WOOF wrfouts carry no categorical type, so a
 /// winter forecast had no precipitation-type map at all.
+///
+/// The same types and rates are stored as one plane as well ([`PRECIP_TYPE_RATE`]), which one map draws with a colour
+/// for each type, darker where it falls harder.
 fn push_precip_type(
     fields: &mut WrfHourFields,
     file: &WrfFile,
@@ -7181,14 +7793,33 @@ fn push_precip_type(
             options.should_process("PTYPE", Some(&key), WrfProductGroup::Core)
         })
         .collect();
-    if !wanted.iter().any(|w| *w) {
+    let coded = options.should_process("PTYPE_RATE", Some(PRECIP_TYPE_RATE), WrfProductGroup::Raw);
+    if !coded && !wanted.iter().any(|w| *w) {
         return;
     }
+    let get = |var: &str| compute_var(file, var, timeidx, None).ok();
     // The run's own categorical type where the frame carries it (ptype_series::ROUTE_TYPE_CARRIERS), so the type
     // map is the one the amounts by type are made from, and a frame without graupel can still say sleet.
     if crate::ptype_series::has_route_type(file) {
         match crate::ptype_series::route_type_cells(file, timeidx) {
             Ok((out, _)) => {
+                if coded {
+                    let rate = match (get("QRAIN"), get("QSNOW"), get("T2"), get("PSFC")) {
+                        (Some(qr), Some(qs), Some(t2), Some(psfc)) if qr.data.len() >= cells && qs.data.len() >= cells
+                            && t2.data.len() == cells && psfc.data.len() == cells =>
+                        {
+                            let qg = get("QGRAUP").filter(|q| q.data.len() >= cells);
+                            Some(rustwx_calc::ptype::fall_rate_mm_h(&qr.data, &qs.data,
+                                qg.as_ref().map(|q| q.data.as_slice()), &t2.data, &psfc.data, cells))
+                        }
+                        _ => None,
+                    };
+                    match rate {
+                        Some(rate) => push_precip_type_rate(fields, &out, &rate),
+                        None => fields.notes.push(
+                            "precipitation type and rate skipped: needs QRAIN, QSNOW, T2, PSFC".to_string()),
+                    }
+                }
                 for ((field, values), want) in flags.iter().zip(out).zip(wanted) {
                     if want {
                         let selector = FieldSelector::surface(*field);
@@ -7200,7 +7831,6 @@ fn push_precip_type(
         }
         return;
     }
-    let get = |var: &str| compute_var(file, var, timeidx, None).ok();
     let (Some(qr), Some(qs), Some(t2), Some(psfc), Some(temp), Some(hagl)) =
         (get("QRAIN"), get("QSNOW"), get("T2"), get("PSFC"), get("temp"), get("height_agl"))
     else {
@@ -7217,13 +7847,33 @@ fn push_precip_type(
     let nz = temp.shape[0];
     // The classifier lives in rustwx-calc, so the any-point column store's ptype planes are this map's.
     let warm = rustwx_calc::ptype::warm_layer_aloft(&temp.data, &hagl.data, &t2.data, nz, cells);
-    let out = rustwx_calc::ptype::classify(
-        &qr.data, &qs.data, qg.as_ref().map(|q| q.data.as_slice()), &t2.data, &psfc.data, &warm, cells);
+    let skin = get("TSK").filter(|s| s.data.len() == cells);
+    let out = rustwx_calc::ptype::classify(&qr.data, &qs.data, qg.as_ref().map(|q| q.data.as_slice()), &t2.data,
+        &psfc.data, skin.as_ref().map(|s| s.data.as_slice()), &warm, cells);
+    if coded {
+        let rate = rustwx_calc::ptype::fall_rate_mm_h(
+            &qr.data, &qs.data, qg.as_ref().map(|q| q.data.as_slice()), &t2.data, &psfc.data, cells);
+        push_precip_type_rate(fields, &out, &rate);
+    }
     for ((field, values), want) in flags.iter().zip(out).zip(wanted) {
         if want {
             let selector = FieldSelector::surface(*field);
             push_canonical_values(fields, grid, projection.clone(), &selector.key(), selector, "0/1", values);
         }
+    }
+}
+
+/// The one kind of a cell's four yes/no flags (rain, freezing rain, ice pellets, snow; at least one set).
+fn precipitation_kind(flags: [f32; 4]) -> rustwx_products::viewer::PrecipitationKind {
+    use rustwx_products::viewer::PrecipitationKind::*;
+    match flags.map(|flag| flag > 0.5) {
+        [true, _, _, true] => RainAndSnow,
+        // Snow and rain that freezes where it lands: the ice is what the map has to show.
+        [_, true, _, true] => FreezingRain,
+        [_, _, _, true] => Snow,
+        [_, _, true, _] => IcePellets,
+        [_, true, _, _] => FreezingRain,
+        _ => Rain,
     }
 }
 
@@ -7339,6 +7989,33 @@ mod model_own_cloud_cover_tests {
 }
 
 #[cfg(test)]
+mod precipitation_type_plane_tests {
+    use super::*;
+    use rustwx_products::viewer::{PrecipitationKind, precipitation_type_code};
+
+    /// The four yes/no flags and the rate become one plane: a mix is its own kind.
+    #[test]
+    fn one_plane_holds_every_kind_and_its_rate() {
+        let kinds = [
+            ([1.0, 0.0, 0.0, 0.0], PrecipitationKind::Rain),
+            ([0.0, 1.0, 0.0, 0.0], PrecipitationKind::FreezingRain),
+            ([0.0, 0.0, 1.0, 0.0], PrecipitationKind::IcePellets),
+            ([1.0, 0.0, 0.0, 1.0], PrecipitationKind::RainAndSnow),
+            ([0.0, 0.0, 0.0, 1.0], PrecipitationKind::Snow),
+        ];
+        // Snow with rain that freezes where it lands is drawn as the freezing rain.
+        assert_eq!(precipitation_kind([0.0, 1.0, 0.0, 1.0]), PrecipitationKind::FreezingRain);
+        for (flags, kind) in kinds {
+            assert_eq!(precipitation_kind(flags), kind);
+        }
+        let mut codes: Vec<f32> =
+            kinds.iter().flat_map(|(_, kind)| [0.5, 2.0, 9.0].map(|rate| precipitation_type_code(*kind, rate))).collect();
+        codes.dedup();
+        assert_eq!(codes, (0..15).map(|v| v as f32).collect::<Vec<_>>(), "fifteen classes, no two alike");
+    }
+}
+
+#[cfg(test)]
 mod store_repair2_tests {
     use super::*;
 
@@ -7380,7 +8057,7 @@ mod store_repair2_tests {
 
     #[test]
     fn the_diag_reduction_is_the_history_routes_reduction() {
-        // The same column: what mpas_bridge_mslp reduces from the frame's 3-D state, and what the diag stand-in
+        // The same column: what shuell_mslp reduces from the frame's 3-D state, and what the diag stand-in
         // reduces from T2/TH2M, temperature_surface and dewpoint_surface, with the lowest level at the ground.
         let (ps, z, t1, q1) = (84_000.0_f64, 1_600.0_f64, 279.0_f64, 0.004_f64);
         let history = rw_mpas::mslp::shuell_mslp_pa(ps, z, t1, q1, z);
@@ -7553,7 +8230,7 @@ mod globe_open_products_tests {
         let old = "rw-wrfbatch 0.1.0 wrf_science_v9_refc_holds_parameterised_rain";
         let new = writer_build();
         assert_eq!(writer_science_version(old), Some(9));
-        assert!(writer_science_version(new) >= Some(CLOUD_UNITS_SCIENCE_VERSION));
+        assert!(writer_science_version(new) >= Some(CLOUD_UNITS_SCIENCE_VERSION), "{new}");
         assert_eq!(writer_science_version("rw-wrfbatch 0.1.0"), None);
         let mask = [0.0_f32, 100.0, f32::NAN, 0.0];
         assert!(old_store_cloud_mask(old, "%", &mask));
@@ -7628,6 +8305,15 @@ mod cartesian_plane_tests {
     }
 
     fn write_history(tag: &str, coordinates: Coordinates, dx: Option<f32>) -> (PathBuf, PathBuf) {
+        write_history_stating(tag, coordinates, dx, &[])
+    }
+
+    fn write_history_stating(
+        tag: &str,
+        coordinates: Coordinates,
+        dx: Option<f32>,
+        stated: &[(&str, i32)],
+    ) -> (PathBuf, PathBuf) {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let folder = std::env::temp_dir().join(format!(
             "rw-cartesian-plane-{tag}-{}-{}",
@@ -7652,9 +8338,9 @@ mod cartesian_plane_tests {
                 .put_global_attr(name, AttrValue::Text(value.into()))
                 .unwrap();
         }
-        for (name, value) in [("MAP_PROJ", 0i32), ("GRID_ID", 1)] {
+        for (name, value) in [("MAP_PROJ", 0i32), ("GRID_ID", 1)].iter().chain(stated) {
             schema
-                .put_global_attr(name, AttrValue::Ints(vec![value]))
+                .put_global_attr(name, AttrValue::Ints(vec![*value]))
                 .unwrap();
         }
         let mut floats = vec![("DY", 120.0f32), ("CEN_LAT", 37.7), ("CEN_LON", -84.1)];
@@ -7739,6 +8425,28 @@ mod cartesian_plane_tests {
         assert!(close(&north, &[0.06, 0.18]), "north km {north:?}");
     }
 
+    /// The width a regional run states for its lateral boundary reaches the draw, from the files and from a saved
+    /// import; a file that states none (a periodic or a global run, another model's) leaves the whole grid drawn.
+    #[test]
+    fn the_width_of_the_boundary_a_file_states_reaches_the_draw() {
+        let context_of = |tag: &str, stated: &[(&str, i32)]| {
+            let (folder, path) = write_history_stating(tag, Coordinates::LatLon, Some(120.0), stated);
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let (_, _, context) = preflight_wrf_sources(&[path], "identity", "", &tx).unwrap();
+            let _ = std::fs::remove_dir_all(&folder);
+            context
+        };
+        let regional = context_of("rows", &[(BOUNDARY_ROWS_ATTRIBUTE, 5)]);
+        assert_eq!(regional.boundary_rows, 5);
+        assert_eq!(WrfRunContext::from_json(&regional.to_json()), regional);
+        regional.state_boundary_rows("a_regional_run");
+        assert_eq!(rusty_weather::render_all::boundary_rows("a_regional_run"), 5);
+        let periodic = context_of("norows", &[]);
+        assert_eq!(periodic.boundary_rows, 0);
+        periodic.state_boundary_rows("a_regional_run");
+        assert_eq!(rusty_weather::render_all::boundary_rows("a_regional_run"), 0);
+    }
+
     #[test]
     fn a_les_batch_history_without_coordinates_is_a_plane_dx_by_dy() {
         let (grid, projection) = horizontal_grid(Coordinates::Absent, Some(120.0), "absent")
@@ -7800,15 +8508,8 @@ mod cartesian_plane_tests {
         let mut on_plane = bump.clone();
         display_mslp_on_grid(&mut on_plane, &terrain, &grid, Some(&plane));
         let mut expected = bump.clone();
-        let passes = crate::mslp_smoothing::passes_for(
-            crate::mslp_smoothing::effective_length_m(
-                crate::mslp_smoothing::smoothing_length_m(),
-                1200.0,
-            ),
-            1200.0,
-        );
-        crate::mslp_smoothing::smooth_over_high_terrain(&mut expected, &terrain, nx, ny, passes);
-        assert_eq!(on_plane, expected, "smoothed with {passes} passes on DX");
+        crate::mslp_smoothing::display_mslp_on_plane(&mut expected, &terrain, nx, ny, 1200.0);
+        assert_eq!(on_plane, expected, "smoothed on DX");
 
         let mut as_degrees = bump.clone();
         display_mslp_on_grid(&mut as_degrees, &terrain, &grid, None);

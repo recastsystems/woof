@@ -6,6 +6,7 @@ import math
 
 import pytest
 
+from woof.hex.case_interval import widen
 from woof.hex.hillclimb import bench, tools, trials
 from woof.hex.hillclimb.bench_common import load_scorer
 
@@ -38,7 +39,8 @@ def test_pooled_delta_is_not_the_mean_of_case_deltas():
     expected = .1 * (1 - math.sqrt(5)) / ref
     assert r["composite_delta"] == pytest.approx(expected)
     assert r["terms"]["t850_rmse"]["contribution"] == pytest.approx(expected)
-    assert r["pooled_ci90"] == pytest.approx([-.2 / ref, 0])
+    # The draws of two cases run from both bad to both good, about the pooled change, at the width two cases need.
+    assert r["pooled_ci90"] == pytest.approx(widen(expected, -.2 / ref, 0, 2, 0.90))
     assert trials.pair(a, b, A)["pooled_ci90"] is None
     assert trials.pair(a, b, A)["composite_delta"] == 0
     with pytest.raises(ValueError, match="different case sets"):

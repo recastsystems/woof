@@ -63,7 +63,7 @@ def _rw_hydro_init() -> Path:
     override = os.environ.get(INIT_ENV)
     if override:
         return Path(override)
-    # The bridge ladder (checkout build, wheel libexec, staged bundle), then
+    # The bridge ladder (checkout build, recast-woof-rda, staged bundle), then
     # the on-demand stage a wheel install uses (woof.bridge_assets).
     from .door import _executable
     found = _executable({"env": INIT_ENV, "filename": "rw_hydro_init",
@@ -301,16 +301,13 @@ def source_last_time(row: dict) -> datetime | None:
 
 
 def _download(url: str, path: Path) -> dict:
-    """Opaque bytes to a file (decoding stays in Rust); size and SHA-256."""
-    import urllib.request
-    part = path.with_name(path.name + ".part")
-    digest, size = hashlib.sha256(), 0
-    with urllib.request.urlopen(url, timeout=120) as response, part.open("wb") as stream:
-        for block in iter(lambda: response.read(1 << 20), b""):
-            digest.update(block)
-            size += len(block)
-            stream.write(block)
-    part.replace(path)
+    """Opaque bytes to a file (decoding stays in Rust); size and SHA-256.  A dropped or cut answer is asked for again: one
+    of them sent the rivers of a forecast back to soil water carried over from days before."""
+    from woof.hydro.acquire import _download as ask
+    path.unlink(missing_ok=True)
+    _, size = ask(url, path, timeout=120, attempts=4)
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256")
     return {"url": url, "size_bytes": size, "sha256": digest.hexdigest()}
 
 
@@ -844,8 +841,10 @@ def register_cli(commands):
     p.add_argument("--fabric", type=Path, required=True, help="HYDRO-WORLD contract GeoPackage")
     p.add_argument("--date", required=True, help="forecast start, e.g. 2023-01-01T00:00:00Z")
     p.add_argument("--source", default="era5-arco", help="row in init-state-sources.v1.json")
-    p.add_argument("--spinup-days", type=int, default=0)
+    p.add_argument("--spinup-days", type=int, default=0,
+                   help="days of CFE spin-up before the forecast start (default 0, none)")
     p.add_argument("--params", type=Path, help="CFE parameter row file when the fabric has no model_attributes")
-    p.add_argument("--outdir", type=Path, required=True)
+    p.add_argument("--outdir", type=Path, required=True,
+                   help="folder for the initial state files and init-run.json")
     p.set_defaults(func=lambda a: (prepare(fabric=a.fabric, date=a.date, out=a.outdir, source=a.source,
                                            spinup_days=a.spinup_days, params=a.params), 0)[1])

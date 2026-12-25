@@ -140,6 +140,16 @@ UNCLASSIFIED = "unclassified"
 _GROUP_KEYWORDS = frozenset({"all", "direct", "derived", "heavy", "windowed",
                              "variables"})
 
+#: Maps whose name in the renderer changed: old name -> name. gpuwm 3.1.0 names the grid-scale snow total for what it
+#: shows; its catalog lists that name only, so ``nc`` was "not in the renderer catalog" while the renderer draws it.
+RENAMED_PRODUCTS = {"nc": "snow_accumulation_liquid"}
+
+
+def current_products(products: str) -> str:
+    """A comma list of maps in the renderer's present names, each once."""
+    tokens = (token.strip() for token in products.split(","))
+    return ",".join(dict.fromkeys(RENAMED_PRODUCTS.get(token, token) for token in tokens if token))
+
 #: The door's window names and the converter window each one asks for.
 #: ``global`` is the whole sphere AT THE MESH'S OWN SPACING
 #: (``global-mesh``): the frozen 0.25 degree overview rendered a 15 km mesh on a
@@ -355,15 +365,8 @@ def tile_workers(count: int, histories: list[Path] | None, frame_jobs: int) -> t
 
     cpus = os.cpu_count() or 1
     workers = max(1, min(count, cpus // 8 or 1))
-    available = None
-    try:
-        with open("/proc/meminfo", encoding="ascii", errors="replace") as stream:
-            for line in stream:
-                if line.startswith("MemAvailable:"):
-                    available = int(line.split()[1]) * 1024
-                    break
-    except (OSError, ValueError, IndexError):
-        available = None
+    from .products_door import available_memory_bytes
+    available = available_memory_bytes()
     size = 0
     for item in histories or []:
         try:
@@ -700,18 +703,43 @@ def theme_levels() -> dict:
             and all(a < b for a, b in zip(v, v[1:]))}
 
 
+#: The host's own theme laid under each map's: a theme file this door names as the ``extends`` of every map theme it
+#: writes (source_credit_theme), and as ``$RUSTWX_THEME`` of every renderer it starts where it writes none
+#: (renderer_environment). WOOF names a theme of the wind alone there (``{"wind": {"arrows": "curved-quivers"}}``, no
+#: ``extends``), so a run asked with curved wind arrows draws them on every wind map, from every door that draws its maps
+#: inside itself (global, regional, country, mesh-plan, moving), while each map keeps its own credited source line and
+#: rain bars. Unset, or naming no file, every map is drawn as before.
+#: THE BREAKAGE THIS PREVENTS (WOOF curved arrows, 18 Dec 2026, carried on 0.7.8 by a site row): a host could add a theme
+#: key only through ``$RUSTWX_THEME``, and with it set this door writes no map theme, so every map would lose its
+#: credited line and its rain bars; the arrow flags (--curved-quivers) reach only the products and render commands.
+THEME_BASE_ENV = "WOOF_HEX_THEME_BASE"
+
+
+def host_base_theme() -> str | None:
+    """The host's base theme (``$WOOF_HEX_THEME_BASE``) as an absolute path when it names a file; else None."""
+
+    value = os.environ.get(THEME_BASE_ENV, "").strip()
+    if not value or not Path(value).is_file():
+        return None
+    return str(Path(value).resolve())
+
+
 def source_credit_theme(scratch: Path, label: str | None, width: int, height: int,
                         credit: str | None = None) -> str | None:
     """The render theme carrying this map's credited source line (credited_source_line), written in ``scratch``; None
     when the run needs no credit or the host names a theme of its own (``$RUSTWX_THEME``). ``credit`` is the run's line
     (woof.hex.start_credit.for_maps), else the line set for this command (``$WOOF_HEX_SOURCE_CREDIT``). The
-    theme names no ``extends``: the renderer keeps its plain look and only the source line changes."""
+    theme names no ``extends`` but the host's base theme (THEME_BASE_ENV): the renderer keeps its plain look and only
+    the source line changes."""
 
     credit = for_maps() if credit is None else credit
     levels = theme_levels()
     if not (credit or levels) or os.environ.get("RUSTWX_THEME"):
         return None
     theme: dict = {}
+    base = host_base_theme()
+    if base:
+        theme["extends"] = base
     if credit:
         theme["text"] = {"source_label": credited_source_line(label, credit, width, height)}
     if levels:
@@ -728,6 +756,9 @@ def renderer_environment(basemap_dir: Path) -> dict[str, str]:
 
     env = dict(os.environ)
     env[BASEMAP_ENV] = str(basemap_dir)
+    base = host_base_theme()
+    if base and not env.get("RUSTWX_THEME"):
+        env["RUSTWX_THEME"] = base
     return env
 
 
@@ -852,6 +883,9 @@ def converter_window(window: str) -> str:
 #: The most grid columns the ``global`` window's picture grid carries: the converter's own ceiling for an explicit
 #: lat-lon window (rw_mpas_convert refuses more: "explicit latlon exceeds 2000 points per side").
 PICTURE_GRID_MAX_COLUMNS = 2000
+#: The coarsest whole-globe picture grid, degrees.  The renderer takes a grid for the whole globe from 359 degrees of
+#: longitude, padding included, which a step above 1.1 does not reach.
+GLOBE_COARSEST_STEP_DEG = 1.0
 #: MPAS's sphere: rw_mpas_convert's per-cell spacing is sqrt(2 * areaCell / sqrt(3)) on the unit sphere times this.
 _MPAS_EARTH_RADIUS_M = 6_371_229.0
 #: The lat-lon window's sphere (rw-mpas WRF_EARTH_RADIUS_M): global-mesh's columns are pi * this / spacing, times 2.
@@ -937,6 +971,11 @@ def global_picture_window(mesh: Path | None, width: int) -> tuple[str, str] | No
     whatever the mesh and however long the run. A mesh coarser than that (60 and 120 km globes) keeps its own spacing,
     and its picture is unchanged; its subtitle names the render grid either way.
 
+    A mesh whose own spacing is more than 1.1 degrees is drawn at 1 degree (:data:`GLOBE_COARSEST_STEP_DEG`).  THE
+    BREAKAGE THIS PREVENTS (the 240 km row's first whole run, 20 Dec 2026): on its 2.143-degree grid the renderer did not
+    see a whole globe, centred the map on 179 E and broke every isobar along a white line there, and its smoothing,
+    which counts grid points, hid a 964 hPa low from the L marks while a weaker one was marked.
+
     THE BREAKAGE THIS PREVENTS, MEASURED (a canary run, 48 h 96 -> 3 km Arizona zoom globe on
     one RTX PRO 6000 box, 2026-10-30): ``global-mesh`` takes the mesh's MEDIAN cell spacing, three cells in four of that
     mesh are its 3 km core, so the global view was the whole sphere at 9.4 km, 4240 x 2121 = 9.0 M points, for a
@@ -953,6 +992,11 @@ def global_picture_window(mesh: Path | None, width: int) -> tuple[str, str] | No
     if median is None or median <= 0.0:
         return None
     mesh_columns = 2 * math.ceil(math.pi * _GLOBAL_WINDOW_RADIUS_M / median)
+    if 360.0 / mesh_columns > 1.1 * GLOBE_COARSEST_STEP_DEG and columns >= round(360.0 / GLOBE_COARSEST_STEP_DEG):
+        step = GLOBE_COARSEST_STEP_DEG
+        return f"latlon:-90,90,-180,{180.0 - step!r},{step!r}", (
+            f"the mesh's median spacing {median / 1000.0:.0f} km is coarser than a whole globe is drawn at; drawn at {step:g} "
+            f"degree ({round(360.0 / step)} x {round(180.0 / step) + 1})")
     if mesh_columns <= columns:
         return None
     step = 180.0 / (columns // 2)
@@ -1029,7 +1073,7 @@ def global_column_window(mesh: Path | None, picture_window: str) -> tuple[str, s
     return f"latlon:-90,90,-180,{180.0 - step!r},{step!r}", why
 
 
-#: The renderer's word for a whole-globe map's central meridian (rustwx-products, engine patch 0006). A renderer
+#: The renderer's word for a whole-globe map's central meridian (rustwx-products, engine-patches/renderer.patch). A renderer
 #: without the patch ignores it and draws about 0, as before.
 GLOBE_CENTRAL_MERIDIAN_ENV = "RUSTWX_GLOBE_CENTRAL_MERIDIAN"
 #: A mesh whose finest plateau holds more than this share of its cells is a uniform globe: no place to centre on.
@@ -1068,33 +1112,51 @@ SCALE_HOLD_ENV = "RUSTWX_SCALE_HOLD"
 #: ``plot_design::parse_user_scales``).
 SCALES_ENV = "RUSTWX_SCALES"
 
-#: The products whose fixed colours a whole-globe map keeps whatever its coldest air is.
-GLOBE_STANDARD_SCALES = ("2m_temperature_10m_winds", "2m_temperature")
-
 #: The folder of a delivered tree that :data:`SCALE_HOLD_ENV` names, one folder in it per run start.
 SCALE_HOLD_FOLDER = ".colour-scales"
 
 
-def scale_environment(root: Path, start: str | None, *, globe: bool, env: dict | None = None) -> dict[str, str]:
+def scale_environment(root: Path, start: str | None, *, env: dict | None = None) -> dict[str, str]:
     """The renderer's words that keep one colour scale per product and view for a whole run.
 
     THE BREAKAGE THIS PREVENTS (a 120 km globe, 19 Dec 2026): every hour is drawn by a renderer start of its own, and
     each chose its scale from its own field. The 2 m temperature of the whole globe ran -60 to 120 F at hours 0 and 1,
     and about 13 and 16 F lower at hours 2 and 3, because more of Antarctica had passed -60 F: the same warm sea changed
-    from dark red to pink in the loop. The hours now share the scale the first one drawn set. A whole globe keeps the
-    2 m temperature's fixed colours too, so two runs compare; air beyond its ends takes the end colour under the
-    colour bar's arrow. A value the caller has set is kept."""
+    from dark red to pink in the loop. The hours now share the scale the first one drawn set. A field beyond a fixed
+    scale's ends adds bands there and moves no colour, so two runs compare. A value the caller has set is kept.
+
+    THE BREAKAGE THIS PREVENTS (0.7.13, a 60 km globe, 22 May 2024 12Z): this door held a globe's 2 m temperature to
+    -60 to 120 F by name, so all of Antarctica below -60 F was one colour, while the renderer had the bands."""
 
     env = dict(os.environ) if env is None else env
-    out: dict[str, str] = {}
-    if not env.get(SCALE_HOLD_ENV):
-        out[SCALE_HOLD_ENV] = str(Path(root).resolve() / SCALE_HOLD_FOLDER / (re.sub(r"\D", "", str(start or "")) or "run"))
-    if globe:
-        said = [term.strip() for term in env.get(SCALES_ENV, "").split(";") if term.strip()]
-        named = {term.partition("=")[0].strip() for term in said}
-        if "all" not in named:
-            out[SCALES_ENV] = ";".join(said + [f"{p}=standard" for p in GLOBE_STANDARD_SCALES if p not in named])
-    return out
+    if env.get(SCALE_HOLD_ENV):
+        return {}
+    return {SCALE_HOLD_ENV: str(Path(root).resolve() / SCALE_HOLD_FOLDER / (re.sub(r"\D", "", str(start or "")) or "run"))}
+
+
+#: The maps that say something only in heat or in cold (rustwx-products ``heat_and_cold::HEAT_AND_COLD_MAPS``). A door's
+#: own list draws each from the first frame of the run with something to show on it; a map asked for by name is always drawn.
+HEAT_AND_COLD_PRODUCTS = ("heat_index_2m", "wbgt_2m", "wind_chill_2m")
+#: How the renderer's reason for such a map begins (``heat_and_cold::NOTHING_TO_SHOW``).
+NOTHING_TO_SHOW = "nothing to show yet: "
+
+
+def when_shown_arguments(renderer_exe: Path, products) -> list[str]:
+    """The renderer's words for the maps of ``products`` a door's own list names; none for a renderer without them."""
+    if not products or not engine_accepts(renderer_exe, "--when-shown"):
+        return []
+    return ["--when-shown", ",".join(products)]
+
+
+def without_undue(skipped: list[dict[str, str]]) -> tuple[list[dict[str, str]], dict[str, str]]:
+    """``skipped`` less the maps that had nothing to show, and those with their reasons.
+
+    THE BREAKAGE THIS PREVENTS (0.7.13, a January snowstorm at 3 km): the default set drew a wet bulb globe temperature
+    map every hour, a single dark blue because every value lay below the scale. Such a map is not due: it is neither a
+    skipped map of its frame nor a failure, and it is named once, with the reason, in ``products_unavailable``."""
+    undue = {item["product"]: item["reason"][item["reason"].index(NOTHING_TO_SHOW):]
+             for item in skipped if NOTHING_TO_SHOW in item["reason"]}
+    return [item for item in skipped if NOTHING_TO_SHOW not in item["reason"]], undue
 
 
 def units_place(mesh: Path | None) -> str | None:
@@ -1491,6 +1553,29 @@ def renderer_slots(count: int):
         _RENDERER_GATE = previous
 
 
+#: The renderer's last line when it drew nothing it was asked for and failed at nothing.
+_NOTHING_DUE = re.compile(r"batch render incomplete: (?:pass \S+ )?rendered=0 skipped=\d+ failed=0$")
+
+
+def nothing_was_due(rendered, skipped, products: str, stderr: str | None) -> bool:
+    """Whether a renderer that exited non-zero failed at nothing: it drew no map, gave a reason for every map it was
+    asked for, and its own last line counts no failure.
+
+    THE BREAKAGE THIS PREVENTS (0.7.6 to 0.7.13, a zoom globe with maps every 15 minutes): the windowed maps close at
+    whole forecast hours, so a quarter-hour frame asked for them alone draws none, the renderer calls that incomplete,
+    and a run with every one of its maps ended as a failed products step."""
+    asked = {name.strip() for name in products.split(",") if name.strip()}
+    lines = [line.strip() for line in (stderr or "").splitlines() if line.strip()]
+    return (not rendered and bool(asked) and asked <= {item["product"] for item in skipped} and bool(lines)
+            and _NOTHING_DUE.search(lines[-1]) is not None)
+
+
+def window_is_due(lead_seconds: int, minimum_hours: int) -> bool:
+    """Whether a map that needs ``minimum_hours`` of run (0: a frame's own map) can close at this lead. A windowed map
+    closes at a whole forecast hour, so none is due at a frame between two."""
+    return lead_seconds >= minimum_hours * 3600 and not (minimum_hours and lead_seconds % 3600)
+
+
 def exit_words(returncode: int, stderr: str | None = None) -> str:
     """A failed child's exit in words: a signal by name (SIGKILL named as the out-of-memory killer's signal), with the
     child's last stderr line.  THE BREAKAGE THIS PREVENTS (hex 0.7.6 walk, 8 Dec 2026): a renderer killed for memory
@@ -1606,6 +1691,47 @@ def histories_run_start(histories: list[Path]) -> str | None:
     return value
 
 
+#: The formats a converted frame can be written in: compressed netCDF-4 (what every netCDF 4 reader opens), and the two
+#: uncompressed classic ones for a reader that has nothing newer (CDF-5 holds a variable over 4 GiB, CDF-2 does not).
+NC_FORMATS = ("netcdf4", "cdf5", "cdf2")
+#: The converter's own words: ``none`` has it write the classic format named by ``--format``, else it writes netCDF-4.
+COMPRESSION_ENV = "GPUWM_HISTORY_COMPRESSION"
+COMPRESSION_ENV_LEGACY = "GPUWM_RENDER_NETCDF4_DEFLATE"
+
+
+def written_format(path) -> str | None:
+    """The format a netCDF file is in, from its first bytes; None for a file that cannot be read or is not one."""
+
+    try:
+        with open(path, "rb") as stream:
+            head = stream.read(4)
+    except (OSError, TypeError):
+        return None
+    if head == b"\x89HDF":
+        return "netcdf4"
+    return {b"CDF\x01": "cdf1", b"CDF\x02": "cdf2", b"CDF\x05": "cdf5"}.get(head)
+
+
+def asked_format(nc_format: str) -> str:
+    """The format ``--nc-format`` writes here: the one asked for, but CDF-5 for netCDF-4 on a host whose own setting
+    (``GPUWM_HISTORY_COMPRESSION=none``) turns compression off."""
+
+    return "cdf5" if nc_format == "netcdf4" and os.environ.get(COMPRESSION_ENV, "").strip().lower() == "none" else nc_format
+
+
+def format_environment(nc_format: str, env: dict[str, str] | None) -> dict[str, str] | None:
+    """The converter's environment for ``nc_format``: a classic format asked for by name is written, uncompressed.
+
+    THE BREAKAGE THIS PREVENTS (0.7.13): ``export --nc-format cdf2`` and ``cdf5`` both wrote compressed netCDF-4, and the
+    receipt said cdf2 or cdf5, so a program that reads classic netCDF alone could not open what it was promised."""
+
+    if nc_format not in ("cdf2", "cdf5"):
+        return env
+    out = {**(os.environ if env is None else env), COMPRESSION_ENV: "none"}
+    out.pop(COMPRESSION_ENV_LEGACY, None)
+    return out
+
+
 def convert_frames(convert_exe: Path, *, histories: list[Path] | None,
                    mesh: Path | None, scratch: Path, window: str,
                    field_set: str, simulation_start: str | None,
@@ -1679,7 +1805,7 @@ def convert_frames(convert_exe: Path, *, histories: list[Path] | None,
         "--out-dir", str(frames_dir),
         "--window", window,
         "--field-set", field_set,
-        "--format", nc_format,
+        "--format", "cdf5" if nc_format == "netcdf4" else nc_format,
         "--clobber",
         "--json", str(report_path),
     ))
@@ -1734,7 +1860,7 @@ def convert_frames(convert_exe: Path, *, histories: list[Path] | None,
                 parts.append(part)
                 invocation = invocation or made
             return {**parts[0], "frames": [frame for part in parts for frame in part.get("frames") or []]}, invocation
-    result = _run(command, log_prefix="CONVERT", env=env)
+    result = _run(command, log_prefix="CONVERT", env=format_environment(nc_format, env))
     for line in (result.stdout or "").splitlines():
         if line.startswith(("WINDOW\t", "WEIGHTS\t", "CONVERTED\t",
                             "COMPOSITE\t", "SEAM\t", "FINISHED\t",
@@ -1797,13 +1923,25 @@ def _history_token(history: Path) -> str | None:
     return f"{Path(history).name}.{st.st_size}.{st.st_mtime_ns}"
 
 
+#: What the windowed maps of a moving run read from the hours before its last move: every plane, and the columns the
+#: snowfall's ratio and the soundings are worked out from. The full set's number concentrations, turbulence and smoke
+#: are read by no windowed map.
+WINDOW_FIELD_SET = "surface"
+
+
 def convert_moving_frames(cache: Path | None, convert_exe: Path, *, histories: list[Path],
-                          sources: dict, **kwargs) -> tuple[dict, list[list[str]]]:
+                          sources: dict, joins: dict | None = None, **kwargs) -> tuple[dict, list[list[str]]]:
     """Convert each segment on its own mesh onto the current segment's exact map grid.
 
     Array indices on two moving meshes are not geographic locations. Derive the
     target window from the current mesh once, then give that explicit grid to
     every earlier source before the renderer differences rain or takes maxima.
+
+    ``joins`` (products_door.moving_window) names the older mesh's frame at each move; with it the run totals of the
+    frames after a move continue the ones before it, cell of the map by cell of the map (:mod:`woof.hex.moving_totals`).
+
+    The earlier meshes' frames are read for the windowed maps alone (:data:`WINDOW_FIELD_SET`) and by this pass alone,
+    so they stay out of the frame cache and take the joined totals where they are.
     """
     current = (Path(kwargs['mesh']).resolve(), Path(kwargs['init']).resolve() if kwargs.get('init') else None)
     groups = {}
@@ -1835,14 +1973,18 @@ def convert_moving_frames(cache: Path | None, convert_exe: Path, *, histories: l
         raise RenderDoorError(f'moving window needs the converter target grid, got {spec!r}') from error
     frames = dict(zip(map(str, current_frames), report['frames']))
     invocations = [invocation]
-    provenance = []
+    provenance, own = [], []
+    earlier = {**kwargs, 'window': explicit}
+    if kwargs.get('field_set') == 'full':
+        earlier['field_set'] = WINDOW_FIELD_SET
     for index, ((mesh, init), frames_here) in enumerate(groups.items()):
-        options = {**kwargs, 'mesh': mesh, 'init': init, 'window': explicit,
+        options = {**earlier, 'mesh': mesh, 'init': init,
                    'scratch': Path(kwargs['scratch']) / f'moving-source-{index:03d}'}
-        converted, command = convert_frames_cached(cache, convert_exe, histories=frames_here, **options)
+        converted, command = convert_frames_cached(None, convert_exe, histories=frames_here, **options)
         if len(converted.get('frames', ())) != len(frames_here):
             raise RenderDoorError(f'moving window source {mesh} did not convert every requested frame')
         frames.update(zip(map(str, frames_here), converted['frames']))
+        own += [Path(frame['output']) for frame in converted['frames']]
         invocations.append(command)
         provenance.append({'mesh': str(mesh), 'init': str(init) if init else None,
                            'histories': list(map(str, frames_here)), 'window': explicit,
@@ -1850,6 +1992,21 @@ def convert_moving_frames(cache: Path | None, convert_exe: Path, *, histories: l
                            'weights_sha256': converted.get('weights_sha256')})
     if len(frames) != len(histories):
         raise RenderDoorError('moving window conversion did not cover every history frame')
+    crossed = {}
+    for index, (stamp, (history, mesh, init)) in enumerate(sorted((joins or {}).items())):
+        options = {**earlier, 'mesh': mesh, 'init': init,
+                   'scratch': Path(kwargs['scratch']) / f'moving-join-{index:03d}'}
+        converted, command = convert_frames_cached(None, convert_exe, histories=[history], **options)
+        invocations.append(command)
+        crossed[stamp] = Path(converted['frames'][0]['output'])
+    from .moving_totals import join_frames
+    from .products_door import frame_stamp
+    joined = join_frames([(frame_stamp(h), Path(frames[str(h)]['output'])) for h in histories], crossed,
+                         Path(kwargs['scratch']) / 'moving-totals', own)
+    for index in range(len(crossed)):
+        shutil.rmtree(Path(kwargs['scratch']) / f'moving-join-{index:03d}', ignore_errors=True)     # read by the join
+    for history, path in zip(histories, joined):
+        frames[str(history)] = {**frames[str(history)], 'output': str(path)}
     return {**report, 'frames': [frames[str(h)] for h in histories], 'moving_sources': provenance}, invocations
 
 
@@ -2352,17 +2509,18 @@ def merge_overlays(graticule: Path | None, extra: Path, scratch: Path) -> Path:
     """
     # rings (radii in km about a point) are the renderer's own entry too: a tropical cyclone's wind radii
     # (woof.hex.tc_products, render-anywhere item 25).
-    merged = {"lines": [], "labels": [], "points": [], "rings": []}
+    # areas shade the map outside a limited-area forecast (woof.hex.forecast_area).
+    merged = {"lines": [], "labels": [], "points": [], "rings": [], "areas": []}
     for path in (graticule, extra):
         if path is None:
             continue
         doc = json.loads(Path(path).read_text(encoding="utf-8"))
         if not isinstance(doc, dict):
-            raise RenderDoorError(f"--overlays {path}: a JSON object with lines, labels, points and rings")
+            raise RenderDoorError(f"--overlays {path}: a JSON object with lines, labels, points, rings and areas")
         for key, value in doc.items():
             if key not in merged or not isinstance(value, list):
-                raise RenderDoorError(f"--overlays {path}: unknown entry {key!r} (lines, labels, points and rings "
-                                      "only)")
+                raise RenderDoorError(f"--overlays {path}: unknown entry {key!r} (lines, labels, points, rings and "
+                                      "areas only)")
             merged[key].extend(value)
     out = Path(scratch) / "overlays.json"
     out.write_text(json.dumps({k: v for k, v in merged.items() if v}) + "\n", encoding="utf-8")
@@ -2512,7 +2670,8 @@ def render_frame(renderer_exe: Path, wrfout: Path | list[Path], *, scratch: Path
     for line in (result.stderr or "").splitlines():
         if line.startswith("FAILED "):
             failed.append(line[len("FAILED "):])
-    if result.returncode < 0 or (result.returncode != 0 and not failed):
+    if result.returncode < 0 or (result.returncode != 0 and not failed
+                                 and not nothing_was_due(rendered, skipped, products, result.stderr)):
         failed.append(exit_words(result.returncode, result.stderr))
     return rendered, skipped, failed, [str(part) for part in command]
 
@@ -2584,6 +2743,28 @@ def arrow_key_knots(text: str) -> float:
     return speed
 
 
+#: The renderer's own word for the unit system (rustwx-products ``plot_design::UnitSystem``).
+UNITS_ENV = "RUSTWX_UNITS"
+UNIT_SYSTEMS = ("auto", "us", "metric")
+
+
+def add_units_argument(parser) -> None:
+    parser.add_argument("--units", default=None, choices=UNIT_SYSTEMS,
+                        help="the units of every map, sounding and meteogram: us (F, inches), metric (C, mm), or auto "
+                             "(default): US units inside the United States and metric elsewhere, by the place the run "
+                             f"was made for, one system a view. Default: {UNITS_ENV}, else auto")
+
+
+def set_units(args) -> None:
+    """``--units`` for every renderer this command starts, the point pictures' included."""
+
+    units = getattr(args, "units", None)
+    if units == "auto":
+        os.environ.pop(UNITS_ENV, None)
+    elif units:
+        os.environ[UNITS_ENV] = units
+
+
 def add_wind_arrow_arguments(parser) -> None:
     """``--quivers``, ``--curved-quivers`` and ``--quiver-reference``, as ``woof render`` has them."""
     style = parser.add_mutually_exclusive_group()
@@ -2624,6 +2805,7 @@ def checked_frame_jobs(value) -> int:
 def run_render(args) -> int:
     """The ``mpas-port render`` handler.  Returns the process exit code."""
 
+    set_units(args)
     view = getattr(args, "view", None) or default_view(str(getattr(args, "window", None) or "global"))
     with step_watch.watching("RENDER"), step_watch.step(f"view {view}"):
         return _run_render(args)[0]
@@ -2691,6 +2873,8 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
     manifest file, the column store and the further cuts to the full pass that called it."""
 
     started = time.monotonic()
+    if getattr(args, "products", None):
+        args.products = current_products(args.products)
     out_root = Path(args.out)
     scratch = Path(args.scratch) if args.scratch else default_scratch(out_root)
     refuse_scratch_inside_out(scratch, out_root)
@@ -2756,7 +2940,8 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
             raise RenderDoorError("--source-label needs 1-160 printable ASCII characters")
         if not engine_accepts(renderer_exe, "--source-label"):
             raise RenderDoorError(f"{renderer_exe} does not support --source-label")
-    wind_arrows = wind_arrow_arguments(args, renderer_exe)
+    when_shown = tuple(getattr(args, "when_shown", None) or ())
+    wind_arrows = wind_arrow_arguments(args, renderer_exe) + when_shown_arguments(renderer_exe, when_shown)
     grid_label_asked = getattr(args, "grid_label", None)
     if grid_label_asked and compose is not None:
         raise RenderDoorError(
@@ -2888,7 +3073,7 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
     if place is not None:
         renderer_env = {**renderer_env, UNITS_PLACE_ENV: place}
     renderer_env = {**renderer_env, **scale_environment(out_root, getattr(args, "simulation_start", None),
-                                                        globe=whole_sphere_window(window), env=renderer_env)}
+                                                        env=renderer_env)}
 
     scratch.mkdir(parents=True, exist_ok=True)
     out_root.mkdir(parents=True, exist_ok=True)
@@ -2903,7 +3088,8 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
     frame_cache = getattr(args, "frame_cache", None)
     history_sources = getattr(args, 'history_sources', None)
     convert = convert_moving_frames if history_sources else convert_frames_cached
-    moving_options = {'sources': history_sources} if history_sources else {}
+    moving_options = {'sources': history_sources, 'joins': getattr(args, 'history_joins', None)
+                      } if history_sources else {}
     report, convert_invocation = convert(
         Path(frame_cache) / view if frame_cache else None,
         convert_exe, histories=histories, mesh=mesh, scratch=scratch,
@@ -3093,6 +3279,16 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
             Path(frames_meta[0]["output"]), scratch,
             central_meridian=globe_meridian[0] if globe_meridian else None)
     print(f"GRATICULE {graticule if graticule else 'none'}", flush=True)
+    if frames_meta and engine_accepts(renderer_exe, "--overlays"):
+        from . import forecast_area
+
+        area = forecast_area.overlay(mesh, histories)
+        if area is not None:
+            area_file = Path(scratch) / "forecast-area.json"
+            area_file.write_text(json.dumps({"areas": [area]}) + "\n", encoding="utf-8")
+            overlays_path = merge_overlays(overlays_path, area_file, Path(scratch))
+            print(f"FORECAST AREA outlined: {sum(len(ring) for ring in area['rings'])} points, the map outside it "
+                  "shaded", flush=True)
     if getattr(args, "overlays", None):
         overlays_path = merge_overlays(overlays_path, Path(args.overlays), Path(scratch))
     not_offered: dict[str, str] = {}
@@ -3176,6 +3372,7 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
         products_effective = ",".join(keep)
 
     results: list[FrameResult] = []
+    undue: dict[str, str] = {}
     total_rendered = total_skipped = total_failed = 0
     series_parts: dict[int, tuple[list, list, list]] = {}
     preserved_by_lead = {}
@@ -3195,8 +3392,7 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
                 lead = lead_token(meta.get("lead_seconds"), str(meta["output"]))
                 pending = []
                 for slug in products_effective.split(","):
-                    minimum = getattr(args, "minimum_window_hours", {}).get(slug, 0)
-                    if leads[index] < minimum * 3600:
+                    if not window_is_due(leads[index], getattr(args, "minimum_window_hours", {}).get(slug, 0)):
                         continue
                     name = product_file_name(label if getattr(args, "label", None) else grid_token(file_grid_label, ""),
                                              file_view, slug, lead)
@@ -3207,6 +3403,11 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
                         print(f"PRESERVED {slug} {destination}", flush=True)
                     else:
                         pending.append(slug)
+                if preserved_by_lead.get(leads[index]):
+                    # The draw during the run left these out of this frame: no renderer start to be told so again.
+                    undue.update({slug: f"{NOTHING_TO_SHOW}no frame drawn during the run reached its scale; name the "
+                                        "map to draw it all the same" for slug in pending if slug in when_shown})
+                    pending = [slug for slug in pending if slug not in when_shown]
                 if pending:
                     r, sk, f, invocation = render_frame(renderer_exe, series_outputs, scratch=scratch, index=0,
                         products=",".join(pending), frames=str(index), width=width, height=height,
@@ -3291,6 +3492,8 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
             raw_out = Path(scratch) / f"raw-{index:03d}"
         if leads is not None:
             frame.preserved = preserved_by_lead.get(leads[index], [])
+        skipped, undue_here = without_undue(skipped)
+        undue.update(undue_here)
         frame.skipped = skipped
         frame.failed = failed
         moved: dict[str, str] = {}
@@ -3330,6 +3533,12 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
                   flush=True)
         for item in failed:
             print(f"  FAILED {item}", flush=True)
+    with_pictures = {slug for frame in results for slug in (*frame.rendered, *frame.preserved)}
+    undue = {slug: reason for slug, reason in undue.items() if slug not in with_pictures}
+    for slug, reason in undue.items():
+        unavailable[slug] = reason
+        print(f"UNAVAILABLE {slug} {reason}", flush=True)
+    products_effective = ",".join(slug for slug in products_effective.split(",") if slug not in undue)
 
     manifest = {
         "schema": MANIFEST_SCHEMA,
@@ -3401,7 +3610,7 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
     if tile is not None:
         # A cut of a tiled render: its pictures are filed; the full pass keeps the receipt, the
         # column store (the full window's) and the scratch it sits in.
-        ok = total_failed == 0 and total_rendered + total_preserved > 0
+        ok = total_failed == 0 and (total_rendered + total_preserved > 0 or (undue and not total_skipped))
         if ok and not args.keep_scratch:
             shutil.rmtree(scratch, ignore_errors=True)
         print(f"TILE {tile['name']} rendered={total_rendered} skipped={total_skipped} "
@@ -3433,7 +3642,14 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
     manifest_path = write_new_json(receipt_dir, "render-manifest", manifest)
     print(f"MANIFEST {manifest_path}", flush=True)
 
-    ok = total_failed == 0 and total_rendered + total_preserved > 0
+    # Every map asked for was one with nothing to show: none was due, and none failed.
+    # Nor was one due where the renderer drew them all at hours another segment of the run holds: it closes a window on
+    # whole hours only. THE BREAKAGE THIS PREVENTS (a moving gfs_v17 run, 22 Dec 2026): a last segment of half an hour
+    # drew its 290 maps and then reported every view as not drawn, for the 1 h rain and the run's strongest wind.
+    parts = series_parts.values() if getattr(args, "output_leads", None) is not None else ()
+    elsewhere = any(part[0] for part in parts) and not any(part[2] for part in parts)
+    none_due = (bool(undue) or elsewhere) and total_rendered + total_preserved + total_skipped + total_failed == 0
+    ok = total_failed == 0 and (total_rendered + total_preserved > 0 or none_due)
     if ok and not args.keep_scratch:
         shutil.rmtree(scratch, ignore_errors=True)
         print(f"SCRATCH cleared {scratch}", flush=True)
@@ -3447,6 +3663,10 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
         # The maps are filed; the hours without a sounding fail the door, named (column_store.write).
         print(f"DOOR {missing}", flush=True)
         return 1, manifest
+    if none_due:
+        print("DOOR no map was due: each of them " + ("had nothing to show" if undue else
+              "is drawn on whole hours, and this part of the run has none"), flush=True)
+        return 0, manifest
     if total_rendered + total_preserved == 0:
         print("DOOR nothing rendered: every requested product was skipped "
               "or failed; see the manifest's frames[] for each reason",
@@ -3561,6 +3781,7 @@ def add_render_arguments(parser) -> None:
         help="source credit printed on each picture (1-160 printable ASCII "
              "characters); default: WOOF-HEX-A and the version, where the renderer supports it")
     add_wind_arrow_arguments(parser)
+    add_units_argument(parser)
     parser.add_argument(
         "--grid-label", default=None, metavar="TEXT",
         help="the picture's headline grid name in place of the mesh's (e.g. "
@@ -3619,8 +3840,9 @@ def add_render_arguments(parser) -> None:
         "--heavy", action="store_true",
         help="include the heavy product family (off by default)")
     parser.add_argument(
-        "--nc-format", default="cdf2", choices=("cdf2", "cdf5"),
-        help="converted frame netCDF variant (default: cdf2)")
+        "--nc-format", default="netcdf4", choices=NC_FORMATS,
+        help="format of the converted frames kept with --keep-scratch: netcdf4 (default, compressed), or cdf5 or cdf2, "
+             "the uncompressed classic formats")
     parser.add_argument(
         "--scratch", default=None, metavar="DIR",
         help="conversion/render scratch dir OUTSIDE --out "

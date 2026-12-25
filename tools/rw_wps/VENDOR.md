@@ -175,8 +175,8 @@ f8209a0637501ae1cf048ba53d1fb77a2f0542a8383de99265b5ad8d5d386256 *crates/rw-wps/
 4048cda22d99f90c494d985c348985c3221a12c019670a09c8ce059d3e9985f5 *crates/rw-wps/src/main.rs
 987805fbe2f53cae1fdcb0cec1ecb83ea455361c2b8213ce7f7266bfeeff1302 *crates/rw-wps/src/mapping.rs
 9f1014069ab52a8210efb736c98beec3ccb38f8e79827177d202ff255844264e *crates/rw-wps/src/namelist.rs
-d2c9ee08e45478a64e4d2bba689e9bad1d2e97bde713477ee2a4de26e31d7ad3 *crates/rw-wps/tests/fixtures/rw-wps-era5-netcdf.mapping.json
-5b0f41a7f4ddee1116ce8310dfd67827761413908d45402e1f55f32facc61d86 *crates/rw-wps/tests/fixtures/rw-wps-gfs-pressure-grib2.mapping.json
+8b1f53ed5ac15e8bcbcf380e79d25840664a2bf0109b6d43a3230ee50166a50f *crates/rw-wps/tests/fixtures/rw-wps-era5-netcdf.mapping.json
+449df7217fdd67c32ba64b09ac886e3a45b86c434e046c5de5e6ef21f4235e87 *crates/rw-wps/tests/fixtures/rw-wps-gfs-pressure-grib2.mapping.json
 2f3bd3348236cb499f10e00a1625c4ca2ab5433392b0a6efec6f2152913058d4 *crates/rw-wps/tests/mapping_schema_parity.rs
 881e30ee3b9dfd9b8f3efe4fbfc200772b84f6770084f0c74a9ad2dc49156ec6 *vendor/grib-core/Cargo.toml
 6df14e9e90167aa9961694d24d0215acfdf4bfdaf48dd197f4f39a6a64508641 *vendor/grib-core/src/grib1/grid.rs

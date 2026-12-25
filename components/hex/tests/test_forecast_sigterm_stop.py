@@ -123,7 +123,7 @@ FAKE = textwrap.dedent('''
 def _source_root() -> Path:
     import woof.hex
 
-    return Path(woof.hex.__file__).resolve().parent.parent
+    return Path(woof.hex.__file__).resolve().parent.parent.parent
 
 
 def _follower_gone(marks: Path) -> None:

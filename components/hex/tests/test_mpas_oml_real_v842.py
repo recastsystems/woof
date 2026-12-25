@@ -18,7 +18,8 @@ from woof.hex.mpasphys import oml_v842 as oml
 from test_mpas_oml_v842 import oracle, gpu
 
 NAMES = (*oml.STATE_FIELDS, "uair", "vair", "f")
-CAPTURES = json.loads(os.environ.get("MPAS_OML_CAPTURES", "[]"))
+CAPTURES = json.loads(os.environ.get("MPAS_OML_CAPTURES", "[]")) or [
+    pytest.param("", marks=pytest.mark.skip(reason="MPAS_OML_CAPTURES names no captured ocean columns"))]
 
 
 @pytest.fixture(scope="module")

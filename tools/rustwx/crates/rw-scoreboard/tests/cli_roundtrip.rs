@@ -91,7 +91,8 @@ fn frame(
         .write_record(
             0,
             refl,
-            VarData::F32(&[10., 10., 10., 10., 20., 20., 20., 20.]),
+            // One storm cell, at 1 N 1 E; the largest value of the column counts.
+            VarData::F32(&[10., 10., 10., 10., -35., -35., -35., 53.]),
         )
         .unwrap();
     writer.finish().unwrap();
@@ -236,6 +237,56 @@ fn executable_reports_zero_pair_coverage_without_scoring_unpaired_grids() {
         result["coverage"],
         json!({"forecastSamples":3,"baselineSamples":0,"observationSamples":3})
     );
+    clean(&root);
+}
+#[test]
+fn echo_is_the_nearest_cells_and_two_placement_rules_are_never_scored_together() {
+    let root = scratch();
+    let input = root.join("wrfout");
+    frame(&input, "2026-10-01_01:00:00", 300., 4., true, 60.);
+    // Four points a quarter of a cell from each corner: only the one beside the storm cell has the storm.
+    let grid = json!({"south":0.25,"west":0.25,"dlat":0.5,"dlon":0.5,"nx":2,"ny":2,"dx_m":50000.0});
+    let made = root.join("new.json");
+    call(
+        &root,
+        "extract-echo",
+        json!({"action":"extract","format":"wrf","input":input,"valid_time":"2026-10-01T01:00:00Z","init_time":"2026-10-01T00:00:00Z","lead_minutes":60,"stations":[],"grid":grid,"output":made}),
+    );
+    let mut a: Value = serde_json::from_slice(&fs::read(&made).unwrap()).unwrap();
+    let echo = a["grids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|g| g["variable"] == "reflectivity")
+        .unwrap();
+    assert_eq!(a["grids"][echo]["values"], json!([10.0, 10.0, 10.0, 53.0]));
+    assert_eq!(a["grids"][echo]["placement"], "nearest_cell");
+    let score = |name: &str, observations: &Path| {
+        call(
+            &root,
+            name,
+            json!({"action":"score","forecast":made,"observations":observations,"variable":"reflectivity"}),
+        )
+    };
+    let same = score("same-rule", &made);
+    assert!(
+        same["pairs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["placement"] == "nearest_cell")
+    );
+    assert!(!same["pairs"].as_array().unwrap().is_empty());
+    // The same map as an older program wrote it carries no mark.
+    a["grids"][echo]
+        .as_object_mut()
+        .unwrap()
+        .remove("placement");
+    let old = root.join("old.json");
+    fs::write(&old, serde_json::to_vec(&a).unwrap()).unwrap();
+    let mixed = score("two-rules", &old);
+    assert_eq!(mixed["pairs"], json!([]));
+    assert_eq!(mixed["summary"][0]["state"], "echo_placed_by_two_rules");
     clean(&root);
 }
 #[test]

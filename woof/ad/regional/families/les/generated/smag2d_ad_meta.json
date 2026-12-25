@@ -1,6 +1,6 @@
 {
   "source": "gpuwm/core/kernels/smag2d.cu",
-  "source_sha256": "7dec200c373ce4a01684df3dca4d3797b511bba4c50c0c71465f979a2fb380a2",
+  "source_sha256": "bcbec696c8cad79ef66bdde7ed40ce6ee7d982dc716a0481be2f0cb043ca6be4",
   "scalar_type": "real",
   "kernels": [
     {
@@ -626,7 +626,8 @@
         {"name": "nx", "type": "int", "role": "passive_scalar"},
         {"name": "phb3d", "type": "int", "role": "passive_scalar"},
         {"name": "boundary_x", "type": "int", "role": "passive_scalar"},
-        {"name": "boundary_y", "type": "int", "role": "passive_scalar"}
+        {"name": "boundary_y", "type": "int", "role": "passive_scalar"},
+        {"name": "slope_cap", "type": "int", "role": "passive_scalar"}
       ]
     },
     {
@@ -831,7 +832,8 @@
         {"name": "nx", "type": "int", "role": "passive_scalar"},
         {"name": "phb3d", "type": "int", "role": "passive_scalar"},
         {"name": "boundary_x", "type": "int", "role": "passive_scalar"},
-        {"name": "boundary_y", "type": "int", "role": "passive_scalar"}
+        {"name": "boundary_y", "type": "int", "role": "passive_scalar"},
+        {"name": "slope_cap", "type": "int", "role": "passive_scalar"}
       ]
     },
     {

@@ -212,7 +212,30 @@ def _bin_index(x: np.ndarray, xs: np.ndarray, nbin: int) -> np.ndarray:
     return np.clip(np.count_nonzero(xs <= x, axis=0) - 1, 0, nbin - 1)
 
 
-def remap_layer_means(src_edges, values, dst_edges) -> np.ndarray:
+def _limited_slopes(v: np.ndarray, xs: np.ndarray) -> np.ndarray:
+    """Slope of each source layer, limited so its ends stay between its neighbours.
+
+    The centred difference where the layer lies between its neighbours, held
+    to twice the smaller one-sided jump across the layer; zero at an extremum
+    and in the first and last layer.  No new extremum and no sign change can
+    come out of a reconstruction built on it.
+    """
+
+    out = np.zeros_like(v)
+    if v.shape[0] < 3:
+        return out
+    centre = 0.5 * (xs[1:] + xs[:-1])
+    width = np.diff(xs, axis=0)[1:-1]
+    below, above = v[1:-1] - v[:-2], v[2:] - v[1:-1]
+    slope = (v[2:] - v[:-2]) / (centre[2:] - centre[:-2])
+    bound = 2.0 * np.minimum(np.abs(below), np.abs(above)) / width
+    out[1:-1] = np.where(below * above > 0.0,
+                         np.sign(slope) * np.minimum(np.abs(slope), bound), 0.0)
+    return out
+
+
+def remap_layer_means(src_edges, values, dst_edges, *,
+                      linear: bool = False) -> np.ndarray:
     """Exact integral rebinning of a layer-mean field between two ladders.
 
     Conservative, monotone and positivity preserving: the result is the exact
@@ -221,6 +244,13 @@ def remap_layer_means(src_edges, values, dst_edges) -> np.ndarray:
     value with NO arithmetic at all, which makes a matched pair of ladders
     the exact bitwise identity and makes a pure refinement exact wherever a
     child layer nests inside a parent layer.
+
+    ``linear`` gives each source layer a limited slope
+    (:func:`_limited_slopes`) instead of one value.  It keeps every property
+    above; a layer that is refined is then a profile, not a stair, which a
+    field with a vertical gradient the physics reads (potential temperature,
+    vapour, wind) needs: a stair in potential temperature is neutral inside
+    every parent layer and twice as stable at its edge.
     """
 
     src = np.asarray(src_edges, dtype=np.float64)
@@ -245,6 +275,7 @@ def remap_layer_means(src_edges, values, dst_edges) -> np.ndarray:
     np.cumsum(v * np.diff(xs, axis=0), axis=0, out=cum[1:])
 
     col = np.arange(ncol)
+    slope = _limited_slopes(v, xs) if linear else None
     out = np.empty((nd, ncol), dtype=np.float64)
     for j in range(nd):
         a, b = xd[j], xd[j + 1]
@@ -255,7 +286,18 @@ def remap_layer_means(src_edges, values, dst_edges) -> np.ndarray:
         ib = _bin_index(b, xs, ns)
         lower = _cumulative_at(a, ia, xs, cum, col)
         upper = _cumulative_at(b, ib, xs, cum, col)
-        out[j] = np.where(contained, v[ia, col], (upper - lower) / (b - a))
+        inside = v[ia, col]
+        if slope is not None:
+            # The profile v + s*(x - centre): its mean over [a, b] inside one
+            # layer, and its integral from a layer's lower edge to x.
+            x0, x1 = xs[ia, col], xs[ia + 1, col]
+            whole = (a == x0) & (b == x1)
+            inside = np.where(whole, inside, inside
+                              + slope[ia, col] * 0.5 * ((a + b) - (x0 + x1)))
+            lower = lower - 0.5 * slope[ia, col] * (a - x0) * (x1 - a)
+            y0, y1 = xs[ib, col], xs[ib + 1, col]
+            upper = upper - 0.5 * slope[ib, col] * (b - y0) * (y1 - b)
+        out[j] = np.where(contained, inside, (upper - lower) / (b - a))
     return out.reshape((nd,) + cols)
 
 

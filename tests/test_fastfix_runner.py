@@ -170,16 +170,20 @@ def test_installed_checks_refuse_tracked_or_untracked_development_source(
 def _source_probe_environment(tmp_path, monkeypatch):
     for name, directory in [("woof", "woof"), ("woof_data", "recast-woof-data/woof_data"),
                             ("gpuwm_kernels", "gpuwm-kernels/gpuwm_kernels"),
-                            ("gpuwm_kernels_startup", "gpuwm-kernels-startup/gpuwm_kernels_startup")]:
+                            ("gpuwm_kernels_startup", "gpuwm-kernels-startup/gpuwm_kernels_startup"),
+                            ("recast_woof_native", "recast-woof-rda/recast_woof_native")]:
         module = ModuleType(name)
         module.__file__ = str(tmp_path / directory / "__init__.py")
         monkeypatch.setitem(sys.modules, name, module)
+    # The data keeps its own version (here 2.6.4) while its files stay the same.
+    (tmp_path / "recast-woof-data/woof_data").mkdir(parents=True)
+    (tmp_path / "recast-woof-data/woof_data/VERSION").write_text("2.6.4\n", encoding="utf-8")
     monkeypatch.setattr(sys, "argv", ["source-probe", str(tmp_path), "2.7.0"])
-    monkeypatch.setattr(importlib.metadata, "version", lambda _: "2.7.0")
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "2.6.4" if name == "recast-woof-data" else "2.7.0")
     monkeypatch.setattr(importlib.metadata, "distributions", lambda: [])
 
 
-@pytest.mark.parametrize("name", ["woof", "woof_data", "gpuwm_kernels", "gpuwm_kernels_startup"])
+@pytest.mark.parametrize("name", ["woof", "woof_data", "gpuwm_kernels", "gpuwm_kernels_startup", "recast_woof_native"])
 def test_source_probe_refuses_either_package_from_another_checkout(
         tmp_path, monkeypatch, name):
     _source_probe_environment(tmp_path, monkeypatch)
@@ -188,10 +192,10 @@ def test_source_probe_refuses_either_package_from_another_checkout(
         exec(runner().SOURCE_PROBE, {})
 
 
-@pytest.mark.parametrize("name", ["woof", "recast-woof-data", "gpuwm-kernels", "gpuwm-kernels-startup"])
+@pytest.mark.parametrize("name", ["woof", "recast-woof-data", "gpuwm-kernels", "gpuwm-kernels-startup", "recast-woof-rda"])
 def test_source_probe_refuses_either_packages_wrong_metadata(tmp_path, monkeypatch, name):
     _source_probe_environment(tmp_path, monkeypatch)
-    monkeypatch.setattr(importlib.metadata, "version", lambda key: "0.0.1" if key == name else "2.7.0")
+    monkeypatch.setattr(importlib.metadata, "version", lambda key: "0.0.1" if key == name else "2.6.4" if key == "recast-woof-data" else "2.7.0")
     with pytest.raises(RuntimeError, match="mismatched metadata: " + name):
         exec(runner().SOURCE_PROBE, {})
 

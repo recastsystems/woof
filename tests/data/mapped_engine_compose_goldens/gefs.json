@@ -95,6 +95,38 @@
           "staggering": "none",
           "units": "K"
         },
+        "canopy_water": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "d9abced86f61f02c1218875de2753e37d29e512e3dacd6a640d7f88a8ed377d3",
+          "shape": [
+            361,
+            720
+          ],
+          "staggering": "none",
+          "units": "kg m-2"
+        },
+        "cloud_water_mixing_ratio": {
+          "axes": [
+            "vertical",
+            "y",
+            "x"
+          ],
+          "location": "mass",
+          "missing_count": 0,
+          "sha256": "23745bb1067882a9abb2be6dbeb2820c52ebe126ecd4832860b79d849fe41436",
+          "shape": [
+            31,
+            361,
+            720
+          ],
+          "staggering": "none",
+          "units": "kg kg-1"
+        },
         "eastward_wind": {
           "axes": [
             "vertical",
@@ -205,6 +237,21 @@
           ],
           "staggering": "none",
           "units": "1"
+        },
+        "sea_ice_thickness": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "4625080c8127aa30abcb1abfc27df8829cff9ac89de156c68cc9173cc3395bb2",
+          "shape": [
+            361,
+            720
+          ],
+          "staggering": "none",
+          "units": "m"
         },
         "skin_temperature": {
           "axes": [
@@ -376,7 +423,7 @@
         "sha256": "bb709163fcd88bd948757947974374a990c3521fa80398961a782ac8fc96906c"
       },
       "member": "0",
-      "portable_header_sha256": "96ca84db371453e89c7ff358d3fe993ab64039641d27eb5067ec16a48b9c2b42",
+      "portable_header_sha256": "07a92cb141c96d482d5c8d115de488654787739cfbb022df606742f308d8f866",
       "source_cycle": "2026-08-17T00:00:00",
       "valid_time": "2026-08-17T00:00:00",
       "vertical": {
@@ -436,6 +483,38 @@
           ],
           "staggering": "none",
           "units": "K"
+        },
+        "canopy_water": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "be8eb0109c59bec5b3e69e26ea320b97ab440da9f3edbdca5e4c85713c72d715",
+          "shape": [
+            361,
+            720
+          ],
+          "staggering": "none",
+          "units": "kg m-2"
+        },
+        "cloud_water_mixing_ratio": {
+          "axes": [
+            "vertical",
+            "y",
+            "x"
+          ],
+          "location": "mass",
+          "missing_count": 0,
+          "sha256": "4c6804f9b49fbc9a7779cfa7174610f88970886add1c9d5b66c2ea1b8828a238",
+          "shape": [
+            31,
+            361,
+            720
+          ],
+          "staggering": "none",
+          "units": "kg kg-1"
         },
         "eastward_wind": {
           "axes": [
@@ -547,6 +626,21 @@
           ],
           "staggering": "none",
           "units": "1"
+        },
+        "sea_ice_thickness": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "5e579c1212493631dccfa11ffbca31d0c62a3edcfa0b9aa59c91cb88fcca2255",
+          "shape": [
+            361,
+            720
+          ],
+          "staggering": "none",
+          "units": "m"
         },
         "skin_temperature": {
           "axes": [
@@ -718,7 +812,7 @@
         "sha256": "bb709163fcd88bd948757947974374a990c3521fa80398961a782ac8fc96906c"
       },
       "member": "0",
-      "portable_header_sha256": "7f90907c77702a137e6bd857c561bf7076bf87a741ea6aa17bab004d1716600e",
+      "portable_header_sha256": "d6a9a57c211162e070377fe6c17e56f73a958b79c207f495506ae62e221d9e10",
       "source_cycle": "2026-08-17T00:00:00",
       "valid_time": "2026-08-17T03:00:00",
       "vertical": {
@@ -732,7 +826,7 @@
   "header_rule": "gpuwm-portable-frame-header-v1",
   "mapping": {
     "name": "rw-wps-gefs-ensemble-grib2.mapping.json",
-    "sha256": "e6ea614ba7c37ca3fc5dd1d9b17d6fb1055f6ac58dc1ef905752705847f66f23"
+    "sha256": "4464aaa05df2ac226f386f14b19cadda30eb792fff3af66060a0aedd5f5752e1"
   },
   "measured_on": {
     "machine": "x86_64",

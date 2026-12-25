@@ -121,7 +121,7 @@ def test_the_form_is_preparation_inert():
 # authored from any other source, or put on a file by the physics catalog
 # (sensitivity '-ruc-' members, the marine-fog preset), did not.
 
-RUC_SUITE = "thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-implemented-unverified-v1"
+RUC_SUITE = "thompson-mp8-mynn-mynn-ruc-rte-rrtmgp-v1"
 
 
 def _authored(profile, source="gfs"):

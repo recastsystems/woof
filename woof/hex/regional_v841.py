@@ -894,6 +894,7 @@ def bdy_adjust_scalars(
     scalars_driving: FloatArray,
     dt: float,
     dt_rk: np.float32,
+    held: bool = False,
 ) -> None:
     """``atm_bdy_adjust_scalars_work`` (F:8305-8416), in place.
 
@@ -904,6 +905,9 @@ def bdy_adjust_scalars(
     take the driving values outright.  Both land in temporary storage and
     are copied back for every cell with ``mask > 1``: ring 1 is never
     nudged (the native copy-back condition at F:8402).
+
+    ``held``: LT1 (:mod:`woof.hex.limited_rings`), the default run's form: what the filter takes out of a cell for its
+    neighbours is held to what the cell has, and they get that part of it.
     """
 
     dtype = scalars_new.dtype
@@ -931,8 +935,43 @@ def bdy_adjust_scalars(
     cell_signs = edge_signs_on_cells(mesh).astype(dtype, copy=False)
     bdy_cell = masks.bdy_mask_cell
 
+    def fluxes(cell: int, filter_coef: Any):
+        """(neighbour, what the filter term brings into ``cell`` from it) of every edge."""
+        for slot in range(int(counts[cell])):
+            edge = int(edges_on_cell[cell, slot])
+            edge_sign = cell_signs[cell, slot] * dv_edge[edge] * inv_dc[edge] * filter_coef
+            cell1, cell2 = int(cells_on_edge[edge, 0]), int(cells_on_edge[edge, 1])
+            yield cell2 if cell1 == cell else cell1, edge_sign * (
+                (scalars_new[:, :, cell2] - scalars_driving[:, :, cell2])
+                - (scalars_new[:, :, cell1] - scalars_driving[:, :, cell1]))
+
+    def part(cell: int) -> FloatArray:
+        """The part (0 to 1) of the filter's outflow the cell can give."""
+        whole = np.ones(scalars_new.shape[:2], dtype=dtype)
+        ring = int(bdy_cell[cell])
+        if ring < 2 or ring > N_RELAX_ZONE:
+            return whole
+        filter_coef = dtype.type(dtype.type(dt_rk) * (dtype.type(np.float32(ring)) - one) / five
+                                 / (ten_dt * mesh_scaling_regional_cell[cell]))
+        given = np.zeros_like(whole)
+        for _, flux in fluxes(cell, filter_coef):
+            given = np.where(flux < 0, given - flux, given)
+        excess = scalars_new[:, :, cell] - scalars_driving[:, :, cell]
+        have = np.where(excess > 0, scalars_new[:, :, cell] - dtype.type(filter_coef / five) * excess, scalars_new[:, :, cell])
+        short = ~((given <= have) | (given <= 0))
+        whole[short] = np.where(have[short] > 0, have[short] / given[short], 0)
+        return whole
+
     updates: Dict[int, FloatArray] = {}
-    for cell in masks.relax_cells:
+    for cell in masks.relax_cells if held else ():
+        filter_coef = dtype.type(dtype.type(dt_rk) * (dtype.type(np.float32(bdy_cell[cell])) - one) / five
+                                 / (ten_dt * mesh_scaling_regional_cell[cell]))
+        column, own = scalars_new[:, :, cell].copy(), part(int(cell))
+        for beside, flux in fluxes(int(cell), filter_coef):
+            column = column + np.where(flux > 0, part(beside) * flux, own * flux)
+        updates[int(cell)] = column - dtype.type(filter_coef / five) * (
+            scalars_new[:, :, cell] - scalars_driving[:, :, cell])
+    for cell in () if held else masks.relax_cells:
         filter_coef = dtype.type(
             dtype.type(dt_rk)
             * (dtype.type(np.float32(bdy_cell[cell])) - one)

@@ -237,17 +237,30 @@
       }
     },
     {
-      "id": "recast-woof-1.2.11",
-      "engine_commit": "524a7abfa0ec172f71855bb597bd6f7c746b066e",
+      "id": "engine-3.0.20-source",
+      "engine_commit": "b8218efbaa9361d5e51bd5569df2c8aa4947e7a9",
+      "description": "Exact gpuwm 3.0.20 radiation helpers, measured from its final text at bd5e98ea2. Admission establishes source identity only; it does not claim unchanged forecast numerics.",
       "sources": {
         "woof/core/kernels/rrtmg_sw.cu": "43134d6d6d2be4b3e668c7ab92d5850f1f992a09812dd09c9536fce5d9ab791e",
-        "woof/core/rrtmg_legacy_prep.py": "204c88b50f28048fd29f19b48de5b7e036fe6b0cad95ffafa61235e8b516f0ca",
-        "woof/core/rrtmg_lw.py": "a0bc9071c003bedcbef1e6956133c7b8d7f81aaa8dc663b41a03ab3ace8b357e",
-        "woof/core/rrtmg_mcica.py": "e10565486f485b279c5f9588b2eabbfcb4a7aa4e9933c3a310b45e65366366bd",
-        "woof/core/rrtmg_sw.py": "2ca833cad5be723a1735cbf05575f32f6f1bb1282422f2101acd8ea0ec45970d",
-        "woof/ingest/wrf_ozone.py": "f7a38ba78799f033be3ee1412c46ea6a5df4e7986387ffb54b9cc627ed59296f"
+        "woof/core/rrtmg_legacy_prep.py": "fc5268ae57975a025832a762b971bc6248a8a61b3bd7cae28607af749b0df5dd",
+        "woof/core/rrtmg_lw.py": "97fa49e3319a0275255c45d605a439540446f269d12c046be170bb3e00aa4ab6",
+        "woof/core/rrtmg_mcica.py": "a8a20d422c82ce562300bc8323a93648a8793003b08cfd430fd9727637520b82",
+        "woof/core/rrtmg_sw.py": "9e85924fc41a63caf3d655fe33b6370ecacebd2a0808aefe555cd5a71f085755",
+        "woof/ingest/wrf_ozone.py": "3e8b7f6da0c258960ec76dc91090a47c2c068a0e9e7d4483ea317b4b6942350d"
+      }
+    },
+    {
+      "id": "recast-woof-1.2.12",
+      "engine_commit": "5b4deac859eb4de058b3e50bd7eae0798c3b2f30",
+      "sources": {
+        "woof/core/kernels/rrtmg_sw.cu": "43134d6d6d2be4b3e668c7ab92d5850f1f992a09812dd09c9536fce5d9ab791e",
+        "woof/core/rrtmg_legacy_prep.py": "bd2a27624d7aca02630d201535538f7fb68d57acd3ef8531cf5d1624578fb717",
+        "woof/core/rrtmg_lw.py": "e159f82761a57efe335593a908c4bff1c2a2960c1cf07f1bb01b0b99f1d32445",
+        "woof/core/rrtmg_mcica.py": "1e61caa0c20d7a17ce2270344c34a9e7549a08ffac5abac24891ed49b7398517",
+        "woof/core/rrtmg_sw.py": "5f673ad9428b7af163159fd81bca84a2b1f621d00afb183c98c61cf74b68f96e",
+        "woof/ingest/wrf_ozone.py": "cba9a8a009fa08492b89e70e25f74a8fca2eb05efd414b0b58d577e2b4716718"
       },
-      "description": "Recast WOOF 1.2.11: the radiation helpers of the engine this distribution was assembled from (524a7abfa0ec) as it ships them (moved to woof/ and their comments and messages reworded by the assembly; no code token differs); byte-equal in source to the hex row engine-3.0.16-source. Admission establishes source identity only."
+      "description": "Recast WOOF 1.2.12: the radiation helpers of the engine this distribution was assembled from (5b4deac859eb) as it ships them (moved to woof/ and their comments and messages reworded by the assembly; no code token differs); byte-equal in source to the hex row engine-3.0.20-source. Admission establishes source identity only."
     }
   ]
 }

@@ -14,13 +14,15 @@ potential temperature, the EOS pressure, the interface heights and vertical velo
 * moist_physics_finish: the theta change clamped to +/- mp_tend_lim * dt and added to the pre-call theta once.
 
 The derivative of each TEMPO call is the generated column twin (:class:`woof.ad.tempo_gfs.runtime.TempoGfsTwin`,
-branch-held, compensated sweeps); the hand-over (Exner, temperature, depths, the float32 rounding between calls,
+branch-held, compensated sweeps), the one to a condensate that is absent or a trace taken at a small amount of it
+(:mod:`woof.ad.tempo_gfs.clear_air`); the hand-over (Exner, temperature, depths, the float32 rounding between calls,
 the clamp) is differentiated here line by line.  Nothing in the forecast imports this module.
 """
 from __future__ import annotations
 
 import numpy as np
 
+from . import clear_air as CA
 from . import runtime as R
 
 SPECIES = ("qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr")
@@ -101,12 +103,14 @@ class TempoPhase2:
 
     def __init__(self, nz: int, dt: float, *, inner_seconds: float = 0.0, mp_tend_lim: float = 10.0,
                  tile: int = 512, runtime=None, stabilize_policy=None,
-                 ad_mode: str = "full", ad_damping_scale: float = 1.0):
+                 ad_mode: str = "full", ad_damping_scale: float = 1.0,
+                 clear_air_amount: float = CA.CLEAR_AIR_AMOUNT):
         if ad_mode not in AD_MODES:
             raise ValueError(f"Invalid ad_mode={ad_mode!r}; expected one of {AD_MODES}")
         damping_scale = float(ad_damping_scale)
         if not np.isfinite(damping_scale) or damping_scale <= 0.0:
             raise ValueError(f"Invalid ad_damping_scale={ad_damping_scale!r}; expected finite > 0")
+        self.clear_air_amount = CA.checked_amount(clear_air_amount)
         self.ad_mode = str(ad_mode)
         self.ad_damping_scale = damping_scale
         from types import SimpleNamespace
@@ -128,7 +132,8 @@ class TempoPhase2:
         # identity check) alone, so it is kept small
         self.rt = runtime if runtime is not None else TempoRuntime(
             table_dir=ensure_tempo_tables(), nz_max=self.nz, hailaware=False, version="v3.2.5",
-            precision="auto", host_constants="gfs", max_work_bytes=256 << 20)
+            precision="auto", host_constants="gfs", max_work_bytes=256 << 20,
+            snow_moments="upstream")  # the twins linearize TEMPO v3.2.5's own snow moments
         # the stabilisation policy decides the twin (R.twin_choice): held precipitation takes the regularized twin
         # with or without WOOF_GFS_V17_ANALYTICAL_AD
         self.tw, self.twin_choice = R.build_twin(self.rt, self.nz, self.stabilize_policy)
@@ -328,6 +333,10 @@ class TempoPhase2:
             del rec
         return res
 
+    def _derivative(self, f, x: dict, adjoint: bool):
+        """:meth:`_sweep`, the derivative to a condensate that is absent or a trace taken at a small amount (:mod:`.clear_air`)."""
+        return CA.derivative(_xp_of(f["t"]), self._sweep, f, x, adjoint, getattr(self, "clear_air_amount", 0.0))
+
     def tl(self, rec: dict, dtheta, dpressure, dz_interface, dw_interface, dspecies: dict) -> dict:
         cp = _xp_of(rec["pii"])
         pol = getattr(self, "stabilize_policy", None)
@@ -360,7 +369,7 @@ class TempoPhase2:
             x = {"t": dth * pii + th * dpii, "p": dp, "w": dw, "dz": ddz}
             for k in SPECIES:
                 x[k] = dq[k]
-            yd = self._sweep(f, x, adjoint=False)
+            yd = self._derivative(f, x, adjoint=False)
             th = (y["t"] / pii).astype(cp.float32).astype(cp.float64)
             dth = yd["t"] / pii - y["t"] * dpii / (pii * pii)
             for k in SPECIES:
@@ -376,7 +385,8 @@ class TempoPhase2:
         if w_mp is not None:
             from woof.ad.gfs_v17.stabilize import apply_phase2_damping_tl
             dq0 = {k: cp.asarray(dspecies[k], dtype=cp.float64) for k in SPECIES}
-            raw_out = apply_phase2_damping_tl(dth0, dq0, raw_out, w_mp, rec.get("stab_w_sfc"))
+            raw_out = apply_phase2_damping_tl(dth0, dq0, raw_out, w_mp, rec.get("stab_w_sfc"),
+                                              gains=dict(pol.species_gains) if pol is not None else None)
         if ad_mode == "damped":
             dw_mp, dw_sfc = self._resolve_ad_damping_weights(rec)
             w_f = cp.asarray(dw_mp, dtype=cp.float32)
@@ -441,7 +451,8 @@ class TempoPhase2:
         if w_mp is not None:
             from woof.ad.gfs_v17.stabilize import apply_phase2_damping_ad_split
             at, aq, asurface, at_byp, aq_byp = apply_phase2_damping_ad_split(
-                atheta, {k: aspecies[k] for k in SPECIES}, asurface, w_mp, rec.get("stab_w_sfc")
+                atheta, {k: aspecies[k] for k in SPECIES}, asurface, w_mp, rec.get("stab_w_sfc"),
+                gains=dict(pol.species_gains) if pol is not None else None,
             )
         else:
             at = cp.asarray(atheta, dtype=cp.float64)
@@ -465,7 +476,7 @@ class TempoPhase2:
             yb["sfc"] = {k: (cp.asarray(asurface[k], dtype=cp.float64) if k in asurface else _z_sfc) for k in SURFACE[:4]}
             if i == last and "frozen_fraction" in asurface:
                 yb["sfc"]["frozen_fraction"] = cp.asarray(asurface["frozen_fraction"], dtype=cp.float64)
-            xb = self._sweep(f, yb, adjoint=True)
+            xb = self._derivative(f, yb, adjoint=True)
             # t_in = theta_{i-1} * pii
             th_prev = (rec["calls"][i - 1][1]["t"] / pii).astype(cp.float32).astype(cp.float64) if i > 0 \
                 else rec["theta0"].astype(cp.float64)

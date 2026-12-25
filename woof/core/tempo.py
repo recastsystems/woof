@@ -25,7 +25,9 @@ TEMPO's ``tempo_run`` arguments the way MPAS/RRFS calls it:
 """
 from __future__ import annotations
 
+import functools
 import os
+import threading
 
 import cupy as cp
 
@@ -44,6 +46,23 @@ REQUIRED_SURFACE_FIELDS = ("nwfa2d",)
 
 _RUNTIME = {}
 _FIRST_CALL = True
+_CARD_LOCKS: dict[int, threading.RLock] = {}
+
+
+def _one_caller_per_card(call):
+    """Run ``call`` with this card's TEMPO runtime to itself.
+
+    A card has one runtime (its tables are large) with kept work arrays, and more than one window
+    may step on the card: the tile buffers of a ``[tiles]`` run, each on its stream, and ranks that
+    share a card, each on its thread.  One caller at a time issues its launches, queued behind the
+    last caller's stream."""
+    @functools.wraps(call)
+    def alone(*args, **kwargs):
+        from woof.core import column_scratch
+        with _CARD_LOCKS.setdefault(int(cp.cuda.Device().id), threading.RLock()):
+            column_scratch.take_turn("tempo runtime", every_thread=True)
+            return call(*args, **kwargs)
+    return alone
 
 
 def keep_checkpoint_boundary(experiment, restart):
@@ -146,8 +165,17 @@ def tempo_version(cfg) -> str:
     return getattr(cfg, "tempo_version", TEMPO_DEFAULT_VERSION)
 
 
+def _card_key() -> tuple:
+    """The card's part of a runtime key: none on card 0 (the published keys) or where no card answers."""
+    try:
+        card = int(cp.cuda.Device().id)
+    except cp.cuda.runtime.CUDARuntimeError:
+        return ()
+    return ("card", card) if card else ()
+
+
 def _runtime(cfg, nz: int):
-    """One device blob and compiled module per process, table set and nz.
+    """One device blob and compiled module per card, table set and nz.
 
     The column work area is batched to ``WOOF_TEMPO_WORK_BYTES`` (default
     1 GiB) so the call's transient footprint is bounded whatever the domain.
@@ -156,6 +184,7 @@ def _runtime(cfg, nz: int):
     from woof.core.tempo_runtime import TempoRuntime
 
     work = int(os.environ.get("WOOF_TEMPO_WORK_BYTES", str(1 << 30)))
+    card = _card_key()
     version = tempo_version(cfg)
     # RunConfig tempo_precision ("mixed": woof.core.tempo_mixed, opt-in); a
     # strict process refuses a named "mixed" here, before the first call.
@@ -176,13 +205,13 @@ def _runtime(cfg, nz: int):
         # (woof.core.tempo_profile; woof.core.tempo_runtime.with_gfs_host_constants).
         from woof.tempo_assets import ensure_tempo_tables
         root = ensure_tempo_tables()
-        key = ("tables", str(root), nz, version, mixed, "gfs_v17")
+        key = ("tables", str(root), nz, version, mixed, "gfs_v17") + card
         if key not in _RUNTIME:
             _RUNTIME[key] = TempoRuntime(table_dir=root, nz_max=nz, max_work_bytes=work, hailaware=False,
                                          version=version, precision=precision, host_constants="gfs")
         return _RUNTIME[key]
     if blob_path:
-        key = ("blob", blob_path, nz, version, mixed) + w30
+        key = ("blob", blob_path, nz, version, mixed) + w30 + card
         if key not in _RUNTIME:
             with micro_w30.tempo_headers(version):
                 _RUNTIME[key] = TempoRuntime(blob_path, nz_max=nz, max_work_bytes=work,
@@ -201,12 +230,12 @@ def _runtime(cfg, nz: int):
         from woof.core import arwen_plus_tempo
         if arwen_plus_tempo.enabled(version, mixed) and not w30:
             dry, runtime_class = ("arwen-plus",), arwen_plus_tempo.ArwenPlusTempoRuntime
-    default_key = ("tables", str(tempo_table_root()), nz, version, mixed) + dry + w30
+    default_key = ("tables", str(tempo_table_root()), nz, version, mixed) + dry + w30 + card
     cached = _RUNTIME.get(default_key)
     if cached is not None:
         return cached
     root = ensure_tempo_tables()
-    key = ("tables", str(root), nz, version, mixed) + dry + w30
+    key = ("tables", str(root), nz, version, mixed) + dry + w30 + card
     if key not in _RUNTIME:
         with micro_w30.tempo_headers(version):
             _RUNTIME[key] = runtime_class(table_dir=root, nz_max=nz, max_work_bytes=work,
@@ -256,6 +285,7 @@ def _substepped(rt, fields, dt, n_sub, tcfg, exner, emission, qc_bl, fraction_bl
     return total
 
 
+@_one_caller_per_card
 def apply(state, cfg, dt: float, *, refl_10cm_due: bool = False) -> MicrophysicsDiagnostics:
     """TEMPO over the whole mass grid for one model step of ``dt`` seconds: one call, or, only when a
     RunConfig word asks (woof.core.tempo_substep, experimental, opt-in), one call per inner step:
@@ -370,6 +400,10 @@ def apply(state, cfg, dt: float, *, refl_10cm_due: bool = False) -> Microphysics
         step_kwargs["skip_coldiag"] = True
     if fused is not None:
         step_kwargs["transient_block"] = state.transient_block()
+    if gfs:
+        land = sea_droplets_mask(state, pbl)
+        if land is not None:
+            step_kwargs["land"] = land
     # The inner TEMPO step (woof.core.tempo_substep, experimental, opt-in): with the semi-Lagrangian
     # sedimentation max(nint(dt / inner), 1) calls (inner 300 s: one call up to 449 s); with the explicit
     # one, only RunConfig tempo_inner_seconds above 0 makes a longer step call TEMPO ceil(dt / inner)
@@ -465,6 +499,55 @@ def apply(state, cfg, dt: float, *, refl_10cm_due: bool = False) -> Microphysics
         graupelnc=graupelnc, graupelncv=graupelncv)
 
 
+#: ``0`` gives the cloud over sea the land droplet number, as NOAA's TEMPO driver does.
+SEA_DROPLETS_ENV = "WOOF_GFS_V17_SEA_DROPLETS"
+
+
+def gfs_land_mask(xland, xice):
+    """GFS's land mask for cloud droplets: land, else ocean; sea ice counts as ocean."""
+    return (xland < 1.5) if xice is None else ((xland < 1.5) & (xice < 0.15))
+
+
+def sea_droplets_mask(state, physics_fields):
+    """Land (1) or sea (0) for the gfs_v17 microphysics, or None where every column takes the land number.
+
+    TEMPO's single-moment cloud has two droplet numbers, 1e8 m-3 over land and 5e7 over sea.  NOAA's GFS v17
+    driver passes TEMPO no land mask, so its rain formation takes the land number everywhere while its radiation
+    takes the sea number over sea.  Twice the droplets rain out later: cloud water built up over the sea alone.
+    Fast forecasts hand TEMPO the mask radiation already uses.  Strict numerics keeps the driver's one number,
+    which is what the Fortran holds, and so does every gfs_v17 derivative: woof hex runs those in strict numerics.
+    """
+    import os
+    from woof.core.regional_speed import _FALSY, fast_default_holds
+    xland = physics_fields.get("xland") if hasattr(physics_fields, "get") else None
+    if xland is None or os.environ.get(SEA_DROPLETS_ENV, "").strip().lower() in _FALSY:
+        return None
+    if not fast_default_holds(SEA_DROPLETS_ENV):
+        return None
+    _, ny, nx = state.p.shape
+    out = state.scratch((ny, nx), "mp_tempo_land")
+    out[...] = gfs_land_mask(xland, physics_fields.get("xice")).reshape(ny, nx)
+    return out
+
+
+@_one_caller_per_card
+def start_radii(state, cfg) -> None:
+    """The radii (microns) TEMPO's own effective_radius gives the state as it stands, as a step leaves them: the
+    state's droplet number and TEMPO's bounds, 0 where a species is absent.  For the first radiation call, which no
+    step has preceded (woof.core.start_sizes)."""
+    nz, ny, nx = state.p.shape
+    rt = _runtime(cfg, nz)
+    pii = state.scratch((nz, ny, nx), "gfs_rad_exner")
+    rt.exner(state.p, pii)
+    zero = state.scratch((nz, ny, nx), "gfs_rad_zero")
+    zero.fill(0)
+    fields = {name: zero for name in ("w", "dz", "qr", "qg", "nr", "nwfa", "nifa", "ng", "qb")}
+    fields.update({"t": cp.ascontiguousarray(state.total_theta()), "p": state.p, "qv": state.qv, "qc": state.qc,
+                   "qi": state.qi, "qs": state.qs, "ni": state.ni, "nc": state.nc})
+    rt.gfs_radii(fields, None, exner=pii, eff_out=(state.effc, state.effi, state.effs))
+
+
+@_one_caller_per_card
 def gfs_radiation_radii(state, cfg, physics_fields) -> None:
     """The cloud, ice and snow radii (microns) radiation reads under tempo_profile = "gfs_v17", formed as GFS
     v17 forms them for TEMPO in its radiation pre-step (GFS_rrtmg_pre.F90:793-819, :984-1003;
@@ -487,7 +570,6 @@ def gfs_radiation_radii(state, cfg, physics_fields) -> None:
     fields = {name: zero for name in ("w", "dz", "qr", "qg", "nr", "nc", "nwfa", "nifa", "ng", "qb")}
     fields.update({"t": th, "p": state.p, "qv": state.qv, "qc": state.qc, "qi": state.qi, "qs": state.qs,
                    "ni": state.ni})
-    xice = physics_fields.get("xice")
-    land = (xland < 1.5) if xice is None else ((xland < 1.5) & (xice < 0.15))
+    land = gfs_land_mask(xland, physics_fields.get("xice"))
     rt.gfs_radii(fields, cp.ascontiguousarray(land.reshape(ny, nx), dtype=cp.float32), exner=pii,
                  eff_out=(state.effc, state.effi, state.effs))

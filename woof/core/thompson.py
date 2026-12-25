@@ -2164,6 +2164,31 @@ def launch_adapter_entry(
          np.int32(ny * nx)))
 
 
+def launch_layer_air(temperature, pressure, qv, interface_scratch) -> None:
+    """The dry air of each layer from the state handed in (kernels/thompson_fall.cu), kept in the first ``nz`` levels of
+    ``interface_scratch`` until :func:`launch_fall_air`."""
+    layer_air = interface_scratch[:-1]
+    _, size = _validate_fields({"temperature": temperature, "pressure": pressure, "qv": qv, "layer_air": layer_air})
+    get_kernel("thompson_fall", "thompson_layer_air")(
+        _element_grid(size), (_ELEMENT_TPB,), (temperature, pressure, qv, layer_air, np.int32(size)))
+
+
+def launch_fall_air(temperature, qv, interface_scratch, frozen_density, rain_density):
+    """Set the fall on the layers' own dry air and return the pressure its kernels are handed.
+
+    Thompson works the density out again after the phase changes, while the model's layers keep theirs, so the ground got
+    more or less water than the layers lost.  ``frozen_density`` and ``rain_density`` (its zero and its sign stay) become
+    the layers' own, and at the pressure returned the kernels' own expression gives it too.
+    """
+    layer_air = interface_scratch[:-1]
+    _, size = _validate_fields({"temperature": temperature, "qv": qv, "layer_air": layer_air,
+                                "frozen_density": frozen_density, "rain_density": rain_density})
+    get_kernel("thompson_fall", "thompson_fall_air")(
+        _element_grid(size), (_ELEMENT_TPB,),
+        (temperature, qv, layer_air, frozen_density, rain_density, np.int32(size)))
+    return layer_air
+
+
 def launch_adapter_masks(qr, qg, entry_graupel, rain_columns,
                          graupel_columns) -> None:
     """The post-source rain and graupel fallout column masks in one launch.
@@ -2243,6 +2268,7 @@ __all__ = [
     "launch_cold_rain_source_network",
     "launch_cold_rain_snow_graupel_network",
     "launch_effective_radius",
+    "launch_fall_air",
     "launch_final_phase_cleanup",
     "launch_frozen_vapor_network",
     "launch_frozen_vapor_network_from_owner",
@@ -2257,6 +2283,7 @@ __all__ = [
     "launch_ice_deposition",
     "launch_ice_nucleation",
     "launch_ice_sedimentation",
+    "launch_layer_air",
     "launch_rain_evaporation",
     "launch_rain_freezing",
     "launch_rain_graupel_collection",

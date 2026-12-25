@@ -1281,13 +1281,13 @@ pub fn process_fetched_hour(
                 .grid
                 .lat_deg
                 .iter()
-                .zip(&reference.grid.lat_deg)
+                .zip(reference.grid.lat_deg.iter())
                 .all(|(a, b)| a.to_bits() == b.to_bits())
                 && candidate
                     .grid
                     .lon_deg
                     .iter()
-                    .zip(&reference.grid.lon_deg)
+                    .zip(reference.grid.lon_deg.iter())
                     .all(|(a, b)| a.to_bits() == b.to_bits());
             if !coords_match {
                 return Err(other(format!(

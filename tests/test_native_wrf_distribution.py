@@ -338,7 +338,7 @@ def test_native_wrf_contract_is_versioned_and_explicit():
         == "rust-parallel-fp32-v1"
     assert "parallel CPU" in contract["public_controls"]["gfs"]["preprocessing"]
     assert "parallel CPU" in contract["public_controls"]["era5"]["preprocessing"]
-    assert "max_dom=4" in contract["public_controls"]["20crv3"]["domain"]
+    assert "up to 21 domains" in contract["public_controls"]["20crv3"]["domain"]
     assert "packaged" in contract["public_controls"]["20crv3"]["authorities"]
     assert "d01 through d04" in (
         contract["public_controls"]["mapped"]["real_gates"]
@@ -2417,5 +2417,6 @@ def test_standalone_gpu_extra_is_the_parent_gpu_cu12_extra():
 
     parent = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     standalone = tomllib.loads(release._STANDALONE_PYPROJECT)
+    # (WOOF) the parent's extra also brings NCCL for the multi-card hex forecast, which this wheel does not carry
     assert (standalone["project"]["optional-dependencies"]["gpu"]
-            == parent["project"]["optional-dependencies"]["gpu-cu12"])
+            == [row for row in parent["project"]["optional-dependencies"]["gpu-cu12"] if "nccl" not in row])

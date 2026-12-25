@@ -13,6 +13,7 @@ no microphysics must say so instead of inventing a field.
 """
 from __future__ import annotations
 
+import dataclasses
 from types import SimpleNamespace
 
 import numpy as np
@@ -66,6 +67,31 @@ def test_a_storm_column_gives_the_wsm6_diagnostic_itself():
         np.testing.assert_array_equal(refl[:, column], np.asarray(expected, dtype=np.float32))
     assert refl[:, 0].max() > 30.0, "a column with 4 g/kg rain must show a storm at f000"
     assert refl[:, 1].max() < -30.0, "a dry column stays at the clear-air floor"
+
+
+@pytest.mark.gpu
+def test_an_nssl_start_without_numbers_shows_its_storm():
+    """The engine's start frame reads the view as hex hands it over, and writes none of it."""
+    cp = pytest.importorskip("cupy")
+    from woof.config import RunConfig
+    from woof.core.refl import START_FRAME
+    from woof.core.state_reflectivity import diagnose
+    theta, pressure, species = _storm_columns()
+    zero = np.zeros_like(theta)
+    species = {name: cp.asarray(species.get(name, zero)) for name in (
+        "qv", "qc", "qr", "qi", "qs", "qg", "qh", "qndrop", "qnr", "qni", "qns", "qng", "qnh", "qnn", "qvolg", "qvolh")}
+    rho = pressure / (np.float32(constants.RD) * theta * (pressure / np.float32(constants.P0)) ** np.float32(constants.RCP))
+    view = InitialReflectivityViewV841(theta=cp.asarray(theta), pressure=cp.asarray(pressure), species=species,
+                                       melting=False, cp=cp, rho_dry=cp.asarray(rho))
+    # the seam hands over the engine's RunConfig: its own NSSL switches, as they stand without a namelist
+    cfg = SimpleNamespace(mp_physics=18, **{item.name: item.default for item in dataclasses.fields(RunConfig)
+                                            if item.name.startswith("nssl_")})
+    before = {name: value.get() for name, value in species.items()}
+    assert float(obsop.simulated_reflectivity(view, cfg).max()) == 0.0, "no number, no echo: the old first map"
+    refl = diagnose(view, cfg, frame=START_FRAME).get().reshape(theta.shape)
+    assert refl[:, 0].max() > 30.0 and refl[:, 1].max() == 0.0
+    for name, value in before.items():
+        np.testing.assert_array_equal(species[name].get(), value)
 
 
 def test_the_view_reads_the_initial_arrays_and_writes_none_of_them():

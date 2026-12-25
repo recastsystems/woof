@@ -1,7 +1,8 @@
 # Third-party licences
 
-recast-woof-rda ships no third-party code. It depends on the packages below, installed by pip
-under the licences their projects publish.
+The Python code of recast-woof-rda holds no third-party code. WOOF's native programs, in
+`recast_woof_native/bridges` of the Linux wheel, do: the notices and licence texts are in the wheel's
+`licenses/` folder. The packages below are installed by pip under the licences their projects publish.
 
 ## Required
 

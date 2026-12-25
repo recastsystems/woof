@@ -62,7 +62,7 @@ def test_every_member_runs_once_and_reports_its_own_result(tmp_path, monkeypatch
     members = [_member(tmp_path, f"mem{index:03d}") for index in range(1, 6)]
     roster = _roster(tmp_path, members, workers_per_card=2)
     receipt_path = tmp_path / "batch-receipt.json"
-    src = Path(forecast_batch.__file__).resolve().parents[1]
+    src = Path(forecast_batch.__file__).resolve().parents[2]
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(src), os.environ.get("PYTHONPATH", "")]))
     monkeypatch.setenv("CARD_QUEUE_CARDS", "5,6")
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-x,GPU-y")

@@ -1,0 +1,22 @@
+{
+ "what": "The RTX 4090's own words for the trajectories of diff2-3020-baseline.npz and diff2-3020-legacy.npz (compute capability 12.0), which stay the comparison on 12.0 cards.",
+ "why": "NVRTC contracts a*b + c*d to a fused multiply-add and picks the product to fuse per card family. In the vertical acoustic solver's two sums (acoustic.cu, dph and the explicit w update) it picks the other one for 8.9 than for 12.0. With --fmad=false in every kernel both cards give the same words; with only those two sums written in 12.0's choice the 4090 differs in 24 baseline words and no legacy word.",
+ "engine_commit": "157d2126fc",
+ "device": "NVIDIA GeForce RTX 4090",
+ "compute_capability": "8.9",
+ "nvrtc": "13.4.92",
+ "cupy": "14.2.0",
+ "numerics": "GPUWM_NUMERICS=strict, as tests/conftest.py sets it",
+ "recorded": "2026-12-23",
+ "also_true_of_3.0.19": "61290cab82 on the same card differs from its own 12.0 pins in 2692 baseline and 164 legacy words.",
+ "baseline_sha256": "07bee01f4c5230bf3eb0ddac454705e6706e615d20ca9e2b38bfd37ea39dbda9",
+ "baseline_capability_12_sha256": "abff3aba5eefb7724589e09d7cbb29ded0fc95f270ed126a82e5ad7d39ea2ae5",
+ "baseline_words": 101808,
+ "baseline_words_unlike_12": 2604,
+ "baseline_largest_share_of_a_fields_maximum": 2.3245397132423016e-07,
+ "legacy_sha256": "be7049c020f1d8652165864c3d3ce4f114842144e62eefaf1a6cb39b35bbbe5a",
+ "legacy_capability_12_sha256": "36ea0579bf84ce5a6c23857c975a067576f1e5ee320bf0177e2cbd79b3937883",
+ "legacy_words": 21564,
+ "legacy_words_unlike_12": 169,
+ "legacy_largest_share_of_a_fields_maximum": 1.437636617409722e-07
+}
